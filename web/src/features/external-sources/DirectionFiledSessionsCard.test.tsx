@@ -100,4 +100,39 @@ describe("DirectionFiledSessionsCard", () => {
     const row = host.querySelector('[data-testid="direction-filed-session-row"]')!;
     expect(row.querySelector("button")).toBeNull();
   });
+
+  it("ignores a late readDetail resolution after unmount", async () => {
+    let resolveDetail!: (detail: DirectionDetailRead) => void;
+    let capturedSignal: AbortSignal | undefined;
+    const onDetailLoaded = vi.fn();
+
+    act(() => {
+      root.render(
+        <DirectionFiledSessionsCard
+          id="lead-a"
+          onDetailLoaded={onDetailLoaded}
+          readDetail={(_id, signal) => {
+            capturedSignal = signal;
+            return new Promise<DirectionDetailRead>((resolve) => {
+              resolveDetail = resolve;
+            });
+          }}
+        />,
+      );
+    });
+    await flush();
+
+    act(() => root.unmount());
+    expect(capturedSignal?.aborted).toBe(true);
+
+    resolveDetail({
+      id: "lead-a",
+      name: "Stale Product",
+      sessions: [],
+      sessions_unavailable: false,
+    });
+    await flush();
+
+    expect(onDetailLoaded).not.toHaveBeenCalled();
+  });
 });

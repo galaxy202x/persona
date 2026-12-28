@@ -374,14 +374,17 @@ Tapping a partially visible button scrolls it into view.
 
 ## Native data updates
 
-**Conversation pins (#31269, unified in #44826).** `ClientModel` refreshes the active manager's
-`pinned_conversations` on `assistant_settings`. Offline snapshots keep the list for display but strip
-`conversation_pins_supported`. Only a live `true` enables instant **Pin** / **Unpin** (`POST`/`DELETE
-/api/v1/assistant/conversations/{id}/pin`, with no confirmation dialog); `DirectionMembershipSheet`, legacy
+**Conversation pins and sidebar tag groups (#31269, unified in #44826 and #45539, #45603, #45617).** `ClientModel`
+refreshes the active manager's `pinned_conversations` and `conversation_groups` on `assistant_settings`. Offline
+snapshots keep the lists for display but strip `conversation_pins_supported` and `conversation_groups_conditional`.
+Only a live `true` enables instant **Pin** / **Unpin** (`POST`/`DELETE /api/v1/assistant/conversations/{id}/pin`, with
+no confirmation dialog) and direct **Pinned ↔ custom group** moves (**New group…** / **Move to group** with no
+unpin-first hold, keeping optimistic pin and group-tag state single-slot); `DirectionMembershipSheet`, legacy
 direction-role dialogs, manual filing menus, inline direction badges, and the All Chats `Directions` filter chip
-were retired in #44850. Pinned conversations and legacy leaders share one `Pinned` section, sidebar branch chevrons
-appear only when tasks exist, and taskless pinned conversations are omitted from task-board direction groupings.
-`SidebarNavigation` excludes both profile fields from navigation writes.
+were retired in #44850. Pinned conversations and legacy leaders share one top `Pinned` quick group above custom sidebar
+tag groups; active (unarchived) pinned and grouped chats are protected from deletion while archived chats remain exempt
+(#45617), sidebar branch chevrons appear only when tasks exist, and taskless pinned conversations are omitted from
+task-board direction groupings. `SidebarNavigation` excludes profile pin/group fields from navigation writes.
 
 When a different worktree has an unresolved rename, the phone can check its original request and the current host inventory. If the original workspace has been removed and the current workspace is uniquely identified, the rename form offers to close the old local record. Confirming rechecks both identities and preserves the old request. The current name is submitted only when the user confirms the new form.
 

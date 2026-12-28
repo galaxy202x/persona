@@ -332,6 +332,44 @@ struct DuoChatsHeadingTests {
         #expect(find("sidebar-recent-fold") == nil)
     }
 
+    /// Unfolded iPhone Duo landscape (`isPhone`, regular width, `sideBars`, not drawer) shares one tight bottom
+    /// baseline across the left sidebar footer and right chat composer, while compact iPhones, folded Duo outer
+    /// cover displays, unfolded Duo portrait, and iPads remain completely untouched.
+    @Test func duoExpandedLandscapeBottomLayoutAlignsColumnsAndLeavesOtherPosturesUntouched() {
+        // Active ONLY on unfolded iPhone Duo landscape.
+        #expect(DuoExpandedBottomLayout.isActive(isPhone: true, isRegularWidth: true, sideBars: true, inDrawer: false))
+        // Zero regression on all other postures.
+        #expect(!DuoExpandedBottomLayout.isActive(isPhone: true, isRegularWidth: false, sideBars: false, inDrawer: false), "compact iPhone")
+        #expect(!DuoExpandedBottomLayout.isActive(isPhone: true, isRegularWidth: false, sideBars: true, inDrawer: false), "folded Duo outer screen")
+        #expect(!DuoExpandedBottomLayout.isActive(isPhone: true, isRegularWidth: true, sideBars: false, inDrawer: false), "unfolded Duo portrait")
+        #expect(!DuoExpandedBottomLayout.isActive(isPhone: false, isRegularWidth: true, sideBars: true, inDrawer: false), "iPad")
+        #expect(!DuoExpandedBottomLayout.isActive(isPhone: true, isRegularWidth: true, sideBars: true, inDrawer: true), "drawer")
+
+        // Tightened resting bottom clearance clears the Home Indicator and display corners without stacking 34 + 8 pt.
+        let withIndicator = DuoExpandedBottomLayout.restingBottomClearance(windowSafeBottom: 34)
+        let withoutIndicator = DuoExpandedBottomLayout.restingBottomClearance(windowSafeBottom: 0)
+        #expect(withIndicator == Theme.Space.l + Theme.Space.xs)
+        #expect(withoutIndicator == Theme.Space.l)
+
+        // Chat composer bottom padding: tightened on Duo landscape at rest, compact above docked keyboard, unchanged elsewhere.
+        #expect(DuoExpandedBottomLayout.chatFooterBottomPadding(duoLandscapeClearance: withIndicator, composerTyping: false) == withIndicator)
+        #expect(DuoExpandedBottomLayout.chatFooterBottomPadding(duoLandscapeClearance: nil, composerTyping: true) == Theme.Space.xs)
+        #expect(DuoExpandedBottomLayout.chatFooterBottomPadding(duoLandscapeClearance: nil, composerTyping: false) == Theme.Space.s)
+
+        // Left sidebar footer aligns optically on the composer midline (44 pt pills + 2 pt = 48 pt composer) and never clips at 0 safe area.
+        let sidebarLandscape = DuoExpandedBottomLayout.sidebarFooterBottomPadding(duoLandscapeSafeBottom: 34, isDuoRegularSidebar: true)
+        #expect(sidebarLandscape == withIndicator + Theme.Space.xxs)
+        let sidebarZeroSafe = DuoExpandedBottomLayout.sidebarFooterBottomPadding(duoLandscapeSafeBottom: 0, isDuoRegularSidebar: true)
+        #expect(sidebarZeroSafe == withoutIndicator + Theme.Space.xxs)
+        // Duo portrait / iPad and compact keep existing paddings.
+        #expect(DuoExpandedBottomLayout.sidebarFooterBottomPadding(duoLandscapeSafeBottom: nil, isDuoRegularSidebar: true) == Theme.Space.s)
+        #expect(DuoExpandedBottomLayout.sidebarFooterBottomPadding(duoLandscapeSafeBottom: nil, isDuoRegularSidebar: false) == Theme.Space.m)
+
+        // Floating transcript overlap avoids double-counting `paneSafeBottom` when container bottom safe area is ignored.
+        #expect(DuoExpandedBottomLayout.floatingUnderFooter(footerHeight: 80, paneSafeBottom: 34, ignoresContainerBottomSafeArea: true) == 80)
+        #expect(DuoExpandedBottomLayout.floatingUnderFooter(footerHeight: 80, paneSafeBottom: 34, ignoresContainerBottomSafeArea: false) == 114)
+    }
+
     private func automation(_ enabled: Bool) throws {
         let library = try #require(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
         defer { dlclose(library) }

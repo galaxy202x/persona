@@ -52,9 +52,9 @@ func TestProposalAllowedAntiNaggingGates(t *testing.T) {
 }
 
 func TestCalibrationImmutableFields(t *testing.T) {
-	baseline, target, budget := 100.0, 80.0, 120.0
+	baseline, target := 100.0, 80.0
 	current := []okrwire.MetricSpec{{
-		ID: "latency", Direction: okrwire.LowerIsBetter, Baseline: &baseline, Target: &target, BudgetLimit: &budget,
+		ID: "latency", Direction: okrwire.LowerIsBetter, Baseline: &baseline, Target: &target,
 		DefinitionVersion: "v1",
 	}}
 	clone := func() []okrwire.MetricSpec {
@@ -74,13 +74,6 @@ func TestCalibrationImmutableFields(t *testing.T) {
 	relaxedTarget[0].Target = &weaker
 	if code := guidanceCode(ValidateCalibration(current, relaxedTarget, false)); code != okrwire.ReasonTargetRelaxed {
 		t.Fatalf("target relaxation code = %s", code)
-	}
-
-	relaxedBudget := clone()
-	larger := 130.0
-	relaxedBudget[0].BudgetLimit = &larger
-	if code := guidanceCode(ValidateCalibration(current, relaxedBudget, false)); code != okrwire.ReasonBudgetRelaxed {
-		t.Fatalf("budget relaxation code = %s", code)
 	}
 
 	if problem := ValidateCalibration(current, relaxedTarget, true); problem != nil {

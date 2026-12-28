@@ -66,7 +66,7 @@ export function conversationTasksEnabled(manager: string | undefined): boolean {
   const state = getState();
   if (entry?.tasks_contracts_v1 === false) return false;
   if (entry?.tasks_contracts_v1 !== true &&
-      !taskDomainBackboneEnabled(state.features, state.assistant?.tasks_kernel)) return false;
+      !taskDomainBackboneEnabled(state.features)) return false;
   return taskConversationFilterEnabled(state.features, entry?.online, entry?.tasks_conversation_filter_v1);
 }
 
@@ -119,7 +119,7 @@ async function readOlderClosed(
   const cursors: Record<string, TodoClosedCursor> = {};
   const added = new Map<string, Todo>();
   const errors = { ...previousErrors };
-  const domainGate = taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel);
+  const domainGate = taskDomainBackboneEnabled(getState().features);
   for (const [manager, start] of starts) {
     delete errors[manager];
     let cursor = start.next_cursor;

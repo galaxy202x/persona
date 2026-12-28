@@ -35,6 +35,7 @@ type app struct {
 	storeKeys map[string]storeKey
 	connMu    sync.Mutex // one sign-in at a time; held across the network, so never with mu
 	mu        sync.Mutex
+	configGen uint64
 	token     string
 	// machine is the computer whose op the extension uses instead of the token, when one is picked (#376); nodes
 	// reaches its program there.
@@ -88,6 +89,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.connMu.Lock()
 	defer a.connMu.Unlock()
 	a.mu.Lock()
+	a.configGen++
 	a.token = strings.TrimSpace(in.Secrets[tokenSecret])
 	a.locale = in.Hub.Locale
 	a.machine = ""
@@ -111,17 +113,24 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	return nil, nil
 }
 
+func (a *app) currentGen() uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.configGen
+}
+
 // client is op on the picked computer when there is one; otherwise it signs in with the token on first use and keeps
 // the client for the rest of the run (a new token or computer restarts the program).
 func (a *app) client(ctx context.Context) (opAPI, error) {
-	return a.openClient(ctx, a.record)
+	gen := a.currentGen()
+	return a.openClient(ctx, func(err error) error { return a.recordFor(gen, err) })
 }
 
 func (a *app) openClient(ctx context.Context, onError func(error) error) (opAPI, error) {
 	a.connMu.Lock()
 	defer a.connMu.Unlock()
 	a.mu.Lock()
-	api, token, machine, nodes := a.api, a.token, a.machine, a.nodes
+	gen, api, token, machine, nodes := a.configGen, a.api, a.token, a.machine, a.nodes
 	a.mu.Unlock()
 	if machine != "" && nodes != nil {
 		return nodeAPI{call: nodes, machine: machine}, nil
@@ -137,15 +146,41 @@ func (a *app) openClient(ctx context.Context, onError func(error) error) (opAPI,
 		return nil, onError(err)
 	}
 	a.mu.Lock()
-	a.api = api
+	if a.configGen == gen {
+		a.api = api
+	}
 	a.mu.Unlock()
 	return api, nil
 }
 
 // record notes how a call to 1Password went, and returns err redacted (nil for nil).
 func (a *app) record(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.recordLocked(err)
+}
+
+// recordFor records an outcome only when gen still matches the active configuration,
+// preventing late failures from a superseded token or computer from poisoning status.
+func (a *app) recordFor(gen uint64, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.configGen != gen {
+		if err == nil {
+			return nil
+		}
+		return a.clean(err)
+	}
+	return a.recordLocked(err)
+}
+
+func (a *app) recordLocked(err error) error {
 	if err == nil {
 		a.lastOK, a.lastErr, a.rateErr, a.rateAt = a.now(), nil, nil, time.Time{}
 		return nil
@@ -161,6 +196,9 @@ func (a *app) record(err error) error {
 // clean is err as it may leave the program: the token removed, one line, clipped. A rate limit keeps its code.
 // Called with mu held.
 func (a *app) clean(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded // its words carry nothing secret, and the page tells it apart
 	}
@@ -338,15 +376,16 @@ func (a *app) readVaults(ctx context.Context, again bool) ([]vaultInfo, error) {
 	vs, err := cachedRead(ctx, a, again, func(c *metaCache) (kept[[]vaultInfo], bool) { return c.getVaults() },
 		func(c *metaCache, k kept[[]vaultInfo]) { c.vaults = &k },
 		func() ([]vaultInfo, error) {
+			gen := a.currentGen()
 			api, err := a.client(ctx)
 			if err != nil {
 				return nil, err
 			}
 			raw, err := api.listVaults(ctx)
 			if err != nil {
-				return nil, a.record(err)
+				return nil, a.recordFor(gen, err)
 			}
-			a.record(nil)
+			a.recordFor(gen, nil)
 			out := make([]vaultInfo, 0, len(raw))
 			for _, v := range raw {
 				out = append(out, vaultFromSDK(v))
@@ -393,15 +432,16 @@ func (a *app) readItems(ctx context.Context, vaultID string, again bool) ([]item
 			putBounded(c.items, vaultID, k)
 		},
 		func() ([]itemInfo, error) {
+			gen := a.currentGen()
 			api, err := a.client(ctx)
 			if err != nil {
 				return nil, err
 			}
 			raw, err := api.listItems(ctx, vaultID)
 			if err != nil {
-				return nil, a.record(err)
+				return nil, a.recordFor(gen, err)
 			}
-			a.record(nil)
+			a.recordFor(gen, nil)
 			out := make([]itemInfo, 0, len(raw))
 			for _, it := range raw {
 				out = append(out, itemFromOverview(it))
@@ -431,15 +471,16 @@ func (a *app) readItem(ctx context.Context, vaultID, itemID string, again bool) 
 			putBounded(c.details, key, k)
 		},
 		func() (itemDetail, error) {
+			gen := a.currentGen()
 			api, err := a.client(ctx)
 			if err != nil {
 				return itemDetail{}, err
 			}
 			raw, err := api.getItem(ctx, vaultID, itemID)
 			if err != nil {
-				return itemDetail{}, a.record(err)
+				return itemDetail{}, a.recordFor(gen, err)
 			}
-			a.record(nil)
+			a.recordFor(gen, nil)
 			return itemMetadata(raw, a.metaNameKey), nil
 		})
 	d.Tags, d.Websites, d.Fields = slices.Clone(d.Tags), slices.Clone(d.Websites), slices.Clone(d.Fields)

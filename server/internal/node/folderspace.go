@@ -58,9 +58,9 @@ func (n *Node) terminalWorkspaces() []folderWorkspace {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var out []folderWorkspace
-	for kind, l := range n.layouts {
+	for kind, l := range n.hostBook.Layouts() {
 		h := n.hosts.Get(kind)
-		for _, w := range l.spaces {
+		for w := range l.SpaceValues() {
 			if w.Cwd != "" && !homeSpaceCandidate(h, w) {
 				out = append(out, folderWorkspace{kind, w})
 			}

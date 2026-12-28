@@ -93,9 +93,15 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	var notifier hubNotifier
+	if hub != nil {
+		notifier = hub
+	}
 	a.mu.Lock()
 	prev := a.sync
-	a.client, a.hub, a.receipts = newClient(apiURL, in.Secrets["api_key"]), hub, store
+	oldClient := a.client
+	a.client, a.hub, a.receipts = newClient(apiURL, in.Secrets["api_key"]), notifier, store
+	a.lastOK, a.lastErr = time.Time{}, nil
 	a.teams, a.teamsAt = nil, time.Time{}
 	a.ws, a.wsAt, a.cache = workspace{}, time.Time{}, nil
 	env := ext.Env()
@@ -105,9 +111,14 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 	a.sync = a.newSync(openSyncStore(in.Info().DataDir), todos)
 	a.sync.parentCtx = ctx
-	a.sync.sent = ledger(hub)
+	if hub != nil {
+		a.sync.sent = ledger(hub)
+	}
 	nextSync := a.sync
 	a.mu.Unlock()
+	if oldClient != nil && oldClient.http != nil {
+		oldClient.http.CloseIdleConnections()
+	}
 	if prev != nil {
 		prev.stopKick()
 	}
@@ -128,6 +139,9 @@ func ledger(hub *ext.Hub) func(context.Context, syncLink, string, string) {
 }
 
 func (a *app) record(err error) {
+	if err != nil && errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err == nil {

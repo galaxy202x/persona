@@ -140,30 +140,27 @@ func ObservedReply(settled bool, sentAt, baselineUpdatedAt time.Time, baselineRe
 	return false
 }
 
-// ReconcileTarget inspects sess against a tracked agent_send target's baseline and reports whether the target
-// settled, updating sawWorking in place and returning the settled outcome string.
-func ReconcileTarget(sentAt, baselineUpdatedAt time.Time, baselineRev int64, sawWorking *bool, sess *proto.Session, now time.Time, offlineGrace time.Duration, turnOutcome func(proto.Session) string) (string, bool) {
+// reconcile compares the latest session with this send's baseline.
+func (t *replyTarget) reconcile(sess *proto.Session, now time.Time) (string, bool) {
 	if sess != nil && sess.Status == proto.StatusWorking {
-		if sawWorking != nil {
-			*sawWorking = true
-		}
+		t.sawWorking = true
 		return "", false
 	}
 	if sess != nil && NeedsYou(sess) {
 		return "needs_you", true
 	}
 	if sess == nil || sess.Status == proto.StatusOffline {
-		if now.Sub(sentAt) < offlineGrace {
+		if now.Sub(t.sentAt) < ReplyOfflineGrace {
 			return "", false
 		}
 		return "offline", true
 	}
-	if (sawWorking == nil || !*sawWorking) && sess.Rev <= baselineRev && !sess.UpdatedAt.After(baselineUpdatedAt) {
+	if !t.sawWorking && sess.Rev <= t.baselineRev && !sess.UpdatedAt.After(t.baselineUpdatedAt) {
 		return "", false
 	}
 	switch sess.Status {
 	case proto.StatusDone, proto.StatusIdle:
-		return turnOutcome(*sess), true
+		return replyTurnOutcome(*sess), true
 	case proto.StatusInterrupted:
 		return "interrupted", true
 	}

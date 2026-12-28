@@ -82,6 +82,63 @@ file ID and ETag, plus a byte length for every file.
 
 The UI reviews the new path and content before writing. Web drafts are capped at 10,000 UTF-8 bytes; agent-created notes at 30,000 bytes. No deletion, moves, shares, existing-file edits or permission changes are exposed.
 
+### Review a long note in full
+
+The Assistant card can show 16,000 characters, including the destination
+and instructions. The file limit is still 30,000 UTF-8 bytes. A long
+draft can fit the file limit while exceeding the card. The ordinary
+`nextcloud_create_note` action remains available for notes whose full
+description fits. A longer note uses a sequence of explicit confirmations.
+
+Ask Assistant to prepare the exact path and text with
+`nextcloud_prepare_note` first. The read-only preparation step makes no
+network request. It returns byte and character counts, the action to use
+and, for a longer note, a temporary review ID and ordered character ranges.
+The plan contains no body text. Do not share its review ID.
+
+1. Use `nextcloud_create_note` for all note creation. If the full note
+   fits one card, submit the exact `path` and `text` and review it once.
+2. For a longer note, include the original top-level `path` and **entire**
+   `text` at every step, plus `review` and `part`. Start with `next_part`
+   from the preparation. Review the destination, part number, character
+   range and text. The program checks both the path and the full body
+   against the prepared note before showing or accepting that part.
+3. After an intermediate approval the creation is still incomplete.
+   The connector returns `review_required` with the next part number.
+   Clients can show this as an unsuccessful creation. No upload has
+   happened. Call `nextcloud_note_review_status` with just `review` to
+   read `approved_parts`, `next_part`, `parts` and `expires`. Continue
+   with the same full input and the indicated next part. Do not continue
+   after a refusal or treat any other error as permission to proceed.
+4. The final card explicitly asks to create the complete note. Only this
+   confirmation uploads the original bytes in one conditional request.
+   An existing file remains intact. A missing progress record cannot
+   tell you whether a note exists.
+
+The same connector action and top-level fields reach the manager on
+each proposed creation. Existing rules on action, path and text apply.
+The sent ledger receives the final action's text under its usual limits.
+Local steps do not report successful writes. The former token-only
+creation route is no longer available. Start a new review after upgrading
+if a previous multi-part draft was still open.
+
+Each section holds up to 14,000 characters, preferring a newline near
+the cut. Blank lines, indentation and final newlines are preserved. At
+most four drafts are kept in process memory. They expire after 15 minutes
+and are cleared on restart or connection replacement. An edit requires
+preparing a new draft. An expired, superseded or interrupted review never
+resumes on its own.
+
+The confirmation steps before the upload use temporary receipts only.
+Completed uploads still use durable request receipts. An exact retry of
+the final request after restart can return its original result without
+the draft or another upload. This requires the same path, text, connection,
+review ID and part for a multi-part note. If a PUT is canceled in flight,
+the receipt remains uncertain. Caller cancellation does not change service
+health. Check the original account before considering a fresh request.
+
+### Saved request receipts
+
 Before a write, the normalized operation and request ID are stored in `write-receipts.json` in the extension data directory (`0600`, without the app password). A replay after restart returns the original result; different arguments with the same request ID are refused. Up to 256 receipts are retained; new writes stop when full instead of losing replay protection.
 
 A timeout or lost response leaves the outcome **unknown**. Inspect Nextcloud before retrying; an error response is not proof that the note was or was not created.

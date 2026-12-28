@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
@@ -297,6 +298,17 @@ func evidenceSourcePriority(ev entry.Evidence) int {
 	}
 }
 
+// normalizeWireUpdatedAt promotes YYYY-MM-DD timestamps to RFC3339 UTC midnight.
+func normalizeWireUpdatedAt(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) == len(time.DateOnly) {
+		if _, err := time.Parse(time.DateOnly, s); err == nil {
+			return s + "T00:00:00Z"
+		}
+	}
+	return s
+}
+
 // deriveWireUpdatedAt returns the best available timestamp (RFC3339 or YYYY-MM-DD)
 // for a wire Entry.
 func deriveWireUpdatedAt(e *entry.Entry, last string) string {
@@ -376,6 +388,9 @@ func enrichContract2WireEntry(st *store.State, x Entry, e *entry.Entry, last str
 	}
 	if x.UpdatedAt == "" {
 		x.UpdatedAt = deriveWireUpdatedAt(e, last)
+	}
+	if x.Standing {
+		x.UpdatedAt = normalizeWireUpdatedAt(x.UpdatedAt)
 	}
 	return x
 }

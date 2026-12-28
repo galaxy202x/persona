@@ -240,11 +240,11 @@ type Hub struct {
 
 	apiMux *http.ServeMux // the API's routes: the one a request goes to decides what an extension's token may do
 
-	mesh        meshState        // the other hubs of the mesh group (mesh.go)
-	tunnel      linkTunnelState  // raw-TLS Persona Link tunnels over the mesh (peer_tunnel.go)
-	peerFed     *federation.Peer // converged peer dial/link/pair/tunnel/auth core (hub/federation)
-	peerFedOnce sync.Once        // guards one-time federation component construction
-	fleet       fleet            // guards machines and byID (machines.go)
+	mesh        meshState              // the other hubs of the mesh group (mesh.go)
+	tunnel      federation.TunnelState // raw-TLS Persona Link tunnels over the mesh (peer_tunnel.go)
+	peerFed     *federation.Peer       // converged peer dial/link/pair/tunnel/auth core (hub/federation)
+	peerFedOnce sync.Once              // guards one-time federation component construction
+	fleet       fleet                  // guards machines and byID (machines.go)
 	// historyReads are the history rows an extension's or scoped token was given lately, which it may read though
 	// the live list does not have them (sessions_history.go).
 	historyReads sessioncache.HistoryReads
@@ -559,7 +559,7 @@ func (h *Hub) broadcastMachines() {
 	h.machineEventsMu.Lock()
 	h.broadcast(proto.NewMachinesEvent(h.machineList()))
 	h.machineEventsMu.Unlock()
-	h.meshTouch() // a member's record says which of its computers the center can reach through it
+	h.peerComponent().MeshTouch() // a member's record says which of its computers the center can reach through it
 	h.assistantUpdated()
 }
 
@@ -687,7 +687,7 @@ func (h *Hub) writePhoneTools(registration db.PhoneToolRegistration) {
 // first for every conversation and agent (app.call phone, fleet_link.go).
 func (h *Hub) phoneToolList() []proto.Tool {
 	hints := h.phoneDeviceHints()
-	healthOff := h.healthModuleDisabled()
+	access := h.phoneToolAccess()
 	h.mu.Lock()
 	ids := make([]string, 0, len(h.phoneTools))
 	for id := range h.phoneTools {
@@ -700,8 +700,10 @@ func (h *Hub) phoneToolList() []proto.Tool {
 		reg := h.phoneTools[id]
 		isIPad := h.isRegIPadLocked(reg, hints)
 		for _, tool := range reg.Tools {
-			if (isIPad || healthOff) && isPhoneHealthTool(tool.Name) {
-				continue
+			if policy, declared := taskcaps.PhoneToolPolicyFor(tool.Name); declared {
+				if isIPad && policy.SkipIPad() || !access.Allowed(policy) {
+					continue
+				}
 			}
 			if i, ok := byName[tool.Name]; ok {
 				if len([]rune(tool.Description)) > len([]rune(tools[i].Description)) ||
@@ -766,15 +768,15 @@ func (h *Hub) activeIOSFallbackCreds(ctx context.Context, hints phoneDeviceHints
 		if !c.phone || c.device == "" {
 			continue
 		}
-		offersHealth := false
+		offersIPhoneOnly := false
 		for tool := range c.phoneToolNames {
-			if isPhoneHealthTool(tool) {
-				offersHealth = true
+			if taskcaps.PhoneToolSkipsIPad(tool) {
+				offersIPhoneOnly = true
 				break
 			}
 		}
 		connected = append(connected, phonefallback.NewDeviceRecord(
-			c.device, "", false, false, h.clientOSLocked(c, hints), h.isClientIPadLocked(c, hints), offersHealth,
+			c.device, "", false, false, h.clientOSLocked(c, hints), h.isClientIPadLocked(c, hints), offersIPhoneOnly,
 		))
 	}
 	h.mu.Unlock()
@@ -787,8 +789,8 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 }
 
 func (h *Hub) callPhoneWithWaitAutonomousV2(ctx context.Context, name string, args json.RawMessage, report func(proto.MCPWaitKind), autonomous bool) assistantwire.PhoneCallResponse {
-	if isPhoneHealthTool(name) && h.healthModuleDisabled() {
-		return phonefallback.DisabledResponse("Health plugin is disabled; enable Health in Settings › Integrations to use phone health tools.")
+	if policy, declared := taskcaps.PhoneToolPolicyFor(name); declared && !h.phoneToolAccess().Allowed(policy) {
+		return phonefallback.DisabledResponse(policy.DisabledReply())
 	}
 	if result, handled := h.phoneWriteTool(ctx, name, args); handled {
 		return phonefallback.Response(result, nil)
@@ -824,7 +826,7 @@ func (h *Hub) callPhoneWithWaitAutonomousV2(ctx context.Context, name string, ar
 			return phonefallback.Response(h.enqueuePhoneWrite(ctx, name, args), nil)
 		case phoneOnScreenTools[name]:
 			if c == nil {
-				if answer, none := h.healthNoIPhone(name); none {
+				if answer, none := h.phoneIPadOnlyAnswer(name); none {
 					return answer
 				}
 				return phonefallback.Response(proto.TextResult(phoneNotOnScreen, true), nil)
@@ -849,7 +851,7 @@ func (h *Hub) callPhoneWithWaitAutonomousV2(ctx context.Context, name string, ar
 			if device, connected := h.connectedPhoneWithout(name); connected {
 				return phonefallback.NotOfferedResponse(prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Device: device, Tool: name}))
 			}
-			if answer, none := h.healthNoIPhone(name); none {
+			if answer, none := h.phoneIPadOnlyAnswer(name); none {
 				return answer
 			}
 		}
@@ -885,7 +887,7 @@ func (h *Hub) callPhoneWithWaitAutonomousV2(ctx context.Context, name string, ar
 	}
 	select {
 	case r := <-ch:
-		r = compat.AnnotateHealthSnapshot(name, r)
+		r = compat.AnnotatePhoneToolResult(name, r)
 		if !r.IsError && (name == "phone_calendar_create_event" || name == "phone_reminders_create") {
 			h.mu.Lock()
 			r.SourceDeviceName = c.name
@@ -932,7 +934,7 @@ const (
 // it gave none), and whether it is connected without tool.
 func (h *Hub) connectedPhoneWithout(tool string) (string, bool) {
 	hints := h.phoneDeviceHints()
-	skipIPad := phoneToolSkipsIPad(tool)
+	skipIPad := taskcaps.PhoneToolSkipsIPad(tool)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	c := h.phoneClientMatchingLocked("", "", hints, skipIPad, skipIPad)
@@ -971,7 +973,7 @@ func (h *Hub) requestPhoneWake(name string) bool {
 		return false
 	}
 	hints := h.phoneDeviceHints()
-	skipIPad := phoneToolSkipsIPad(name)
+	skipIPad := taskcaps.PhoneToolSkipsIPad(name)
 	h.mu.Lock()
 	primary, offers := h.primaryPhoneLocked(name, hints)
 	connected := h.connectedPhoneIDsLocked()

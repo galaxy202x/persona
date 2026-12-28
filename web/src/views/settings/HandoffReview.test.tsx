@@ -33,7 +33,9 @@ vi.mock("../../lib/extension-market", async (original) => ({
     return Promise.resolve({});
   },
 }));
+import { createPrng } from "../../test/mbt-engine";
 import { HandoffReview, HandoffReviewCard, useHandoffReview } from "./HandoffReviewCard";
+import { HandoffReviewDialog } from "./HandoffReviewDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -168,7 +170,206 @@ describe("the features waiting for the owner", () => {
     hub.refreshFails = false;
     hub.items = [item("briefing")];
     await click(button("重试"));
-    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(document.querySelector('[role="alert"]')?.textContent ?? null).toBeNull();
     expect(confirm()?.disabled).toBe(false);
+  });
+});
+
+describe("HandoffReviewDialog concurrency and recovery fencing", () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  const clickSync = (el: HTMLElement) => {
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  };
+
+  it("blocks duplicate confirm/retry submits, same-tick close, and recovers from onReload rejection without deadlocking", async () => {
+    const reloadGate = deferred<void>();
+    const onReload = vi.fn(() => reloadGate.promise);
+    const onClose = vi.fn();
+
+    hub.previews = { briefing: preview("briefing") };
+    const items = [
+      item("briefing"),
+      item("waiting", { ready: false, market: undefined, permissions_digest: undefined, detail: "waiting" }),
+    ];
+
+    await act(async () => root.render(
+      <HandoffReviewDialog items={items} client={client} onReload={onReload} onClose={onClose} />,
+    ));
+    await flush();
+
+    // 1. Synchronous double-click on Confirm + Retry + Cancel:
+    //    must issue only ONE confirmHandoffs pass, ZERO refresh calls, and NOT close.
+    const confirmBtn = confirm()!;
+    const retryBtn = button("重试")!;
+    const cancelBtn = button("取消")!;
+    await act(async () => {
+      clickSync(confirmBtn);
+      clickSync(confirmBtn);
+      clickSync(retryBtn);
+      clickSync(cancelBtn);
+    });
+    await flush();
+
+    expect(hub.calls.filter((c) => c.startsWith("upgrade"))).toHaveLength(1);
+    expect(hub.calls.filter((c) => c.startsWith("refresh"))).toHaveLength(0);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 2. Reject onReload(): busy MUST clear so the dialog does not deadlock and can be closed.
+    await act(async () => reloadGate.reject(new Error("reload network failed")));
+    await flush();
+    const closeBtn = button("关闭") ?? button("取消");
+    expect(closeBtn).toBeDefined();
+    expect(closeBtn!.disabled).toBe(false);
+    await act(async () => closeBtn!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves single-flight confirm/retry mutual exclusion, failure recovery, and scope/unmount fencing across seeded interleavings", async () => {
+    const hits = {
+      duplicateConfirmBlocked: 0,
+      duplicateRetryBlocked: 0,
+      crossOpBlocked: 0,
+      closeBlockedDuringConfirm: 0,
+      reloadRejectedRecovered: 0,
+      clientSwitched: 0,
+      unmountSettledSafely: 0,
+    };
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = createPrng(seed * 8209);
+      hub.calls = [];
+      hub.previews = { briefing: preview("briefing") };
+      hub.refreshFails = false;
+
+      interface PendingReload {
+        scopeKey: string;
+        resolve: () => void;
+        reject: (err: unknown) => void;
+      }
+
+      const pendingReloads: PendingReload[] = [];
+      let mounted = true;
+      let activeScope = "mgr-a";
+      let confirmPasses = 0;
+      const onClose = vi.fn();
+
+      const makeClient = (mgr: string) => ({ managerId: mgr, key: `key-${mgr}`, read } as unknown as ScopedAssistantClient);
+      const makeItems = (mgr: string) => [
+        item("briefing", { name: `Briefing ${mgr}` }),
+        item("waiting", { ready: false, market: undefined, permissions_digest: undefined, detail: "waiting" }),
+      ];
+
+      const onReload = vi.fn(() => {
+        const scopeKey = activeScope;
+        return new Promise<void>((resolve, reject) => {
+          pendingReloads.push({ scopeKey, resolve, reject });
+        });
+      });
+
+      const renderCurrent = async () => {
+        await act(async () => root.render(
+          <HandoffReviewDialog items={makeItems(activeScope)} client={makeClient(activeScope)} onReload={onReload} onClose={onClose} />,
+        ));
+        await flush();
+      };
+
+      await renderCurrent();
+
+      const settleReload = async (idx: number) => {
+        const [itemReload] = pendingReloads.splice(idx, 1);
+        if (!itemReload) return;
+        const fail = rng.bool(0.45);
+        await act(async () => {
+          if (fail) itemReload.reject(new Error("reload boom"));
+          else itemReload.resolve();
+        });
+        await flush();
+        if (!mounted) {
+          hits.unmountSettledSafely++;
+        } else if (fail && itemReload.scopeKey === activeScope) {
+          const closeBtn = button("关闭") ?? button("取消");
+          expect(closeBtn?.disabled, `seed=${seed}: dialog deadlocked after reload rejection`).toBe(false);
+          hits.reloadRejectedRecovered++;
+        }
+      };
+
+      for (let step = 0; step < 12; step++) {
+        if (seed % 2 === 0 && step >= 5 && pendingReloads.length > 0) break;
+        const roll = rng.next();
+        const hasPendingForScope = pendingReloads.some((p) => p.scopeKey === activeScope);
+
+        if (!hasPendingForScope && roll < 0.42 && confirm()) {
+          const confirmBtn = confirm()!;
+          const retryBtn = button("重试");
+          const cancelBtn = button("取消")!;
+          const upgradesBefore = hub.calls.filter((c) => c.startsWith("upgrade")).length;
+          const refreshesBefore = hub.calls.filter((c) => c.startsWith("refresh")).length;
+          const closeBefore = onClose.mock.calls.length;
+          confirmPasses++;
+          await act(async () => {
+            clickSync(confirmBtn);
+            clickSync(confirmBtn);
+            if (retryBtn) clickSync(retryBtn);
+            clickSync(cancelBtn);
+          });
+          await flush();
+          expect(hub.calls.filter((c) => c.startsWith("upgrade")).length).toBe(upgradesBefore + 1);
+          expect(hub.calls.filter((c) => c.startsWith("refresh")).length).toBe(refreshesBefore);
+          expect(onClose.mock.calls.length).toBe(closeBefore);
+          hits.duplicateConfirmBlocked++;
+          if (retryBtn) hits.crossOpBlocked++;
+          hits.closeBlockedDuringConfirm++;
+        } else if (!hasPendingForScope && roll < 0.72 && button("重试")) {
+          const retryBtn = button("重试")!;
+          const confirmBtn = confirm();
+          const refreshesBefore = hub.calls.filter((c) => c.startsWith("refresh")).length;
+          const upgradesBefore = hub.calls.filter((c) => c.startsWith("upgrade")).length;
+          await act(async () => {
+            clickSync(retryBtn);
+            clickSync(retryBtn);
+            if (confirmBtn) clickSync(confirmBtn);
+          });
+          await flush();
+          expect(hub.calls.filter((c) => c.startsWith("refresh")).length).toBe(refreshesBefore + 1);
+          expect(hub.calls.filter((c) => c.startsWith("upgrade")).length).toBe(upgradesBefore);
+          hits.duplicateRetryBlocked++;
+          if (confirmBtn) hits.crossOpBlocked++;
+        } else if (roll < 0.85) {
+          activeScope = activeScope === "mgr-a" ? "mgr-b" : "mgr-a";
+          await renderCurrent();
+          hits.clientSwitched++;
+        } else if (pendingReloads.length > 0) {
+          await settleReload(rng.int(pendingReloads.length));
+        }
+      }
+
+      expect(confirmPasses).toBeGreaterThanOrEqual(0);
+      if (pendingReloads.length > 0) {
+        mounted = false;
+        await act(async () => root.unmount());
+        while (pendingReloads.length > 0) await settleReload(0);
+      } else {
+        mounted = false;
+        await act(async () => root.unmount());
+      }
+      root = createRoot(host);
+    }
+
+    expect(hits.duplicateConfirmBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.duplicateRetryBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.crossOpBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.closeBlockedDuringConfirm).toBeGreaterThanOrEqual(4);
+    expect(hits.reloadRejectedRecovered).toBeGreaterThanOrEqual(2);
+    expect(hits.clientSwitched).toBeGreaterThanOrEqual(4);
+    expect(hits.unmountSettledSafely).toBeGreaterThanOrEqual(2);
   });
 });

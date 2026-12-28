@@ -195,6 +195,44 @@ type Setting struct {
 	// Describe is a value in force (Value's) on one line, for the before / after approval card, in lang: the language
 	// the card is shown in, an i18n code (en, zh-Hans, ja). A module words it through its Host's Prompts().Translate.
 	Describe func(value json.RawMessage, lang string) string
+	// Meta carries the catalog, metadata and card description for a setting the module owns and the core stores in
+	// its own settings-table row. Nil marks one of the legacy profile-backed keys, which keep their central catalog,
+	// metadata and profile storage. A non-nil Meta must describe the setting completely; AddSetting rejects a partial
+	// one so a new key cannot reach the tool without the text and risk metadata the owner sees.
+	Meta *SettingMeta
+}
+
+// SettingMeta is the owner-facing description of a module-registered setting. Title is the English source shown to
+// the model in the catalog; CardTitle localizes the approval-card title in the card language, the same way Setting
+// Describe localizes the before/after line (a module words it through its Host's Prompts().Translate). The remaining
+// fields feed the manager catalog (About, Value) and the settings metadata sidecar (Default, Scope, Exposure, Risk).
+// The sidecar view is opt-in and no product process enables it yet, so those metadata fields take effect only when a
+// caller wires settingsmeta.NewWithRegistered.
+type SettingMeta struct {
+	// Title is the English catalog title, a short noun phrase, shown to the model.
+	Title string
+	// CardTitle returns the localized approval-card title for lang (en, zh-Hans, ja). Required; a module supplies it
+	// through its Host's Prompts().Translate, like Setting.Describe.
+	CardTitle func(lang string) string
+	// About is the one-paragraph English explanation of what the setting does and its default.
+	About string
+	// Value tells the model the accepted JSON shape and range, e.g. "true or false (default false)".
+	Value string
+	// Default is the shipped baseline id the metadata sidecar fingerprints, e.g. "bool:false", "int:15",
+	// "choice:off". It describes the unconfigured default, not a saved value.
+	Default assistantwire.SettingDefaultID
+	// Scope says whether the setting is account-wide, per device or follows the account with a device override.
+	Scope assistantwire.SettingScope
+	// Exposure says where the setting is shown (basic, advanced, experimental).
+	Exposure assistantwire.SettingExposure
+	// Risk says how sensitive a change is (low, medium, high).
+	Risk assistantwire.SettingRisk
+}
+
+// Complete reports whether Meta carries every field the catalog, card and metadata sidecar require.
+func (m *SettingMeta) Complete() bool {
+	return m != nil && m.Title != "" && m.CardTitle != nil && m.About != "" && m.Value != "" &&
+		m.Default != "" && m.Scope != "" && m.Exposure != "" && m.Risk != ""
 }
 
 // ClientModules are the ids of the feature modules that live only in the clients (web, iOS, Android): the server has

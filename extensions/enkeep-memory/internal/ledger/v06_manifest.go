@@ -113,6 +113,7 @@ func (s *State) StepDownHard(id, at string) bool {
 		r.ConfirmedAt = at
 		s.UpdatedAt = at
 	}
+	r.Revision++
 	return true
 }
 

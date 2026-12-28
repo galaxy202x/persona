@@ -81,7 +81,7 @@ const wire: EarlyWire = {
 function preload(answer = Promise.resolve<EarlyWire | null>(wire)): PersonaEarlyReads {
   return window.__personaEarlyReads = {
     v: 1, instance: clientInstance, token: getToken(), lang: currentLanguage(), manager: "", base: "",
-    assistant: { url: "/api/v1/assistant?startup=1", at: Date.now(), answer, abort: vi.fn() },
+    assistant: { url: "/api/v1/assistant?startup=1&view=main-route", at: Date.now(), answer, abort: vi.fn() },
   };
 }
 
@@ -254,7 +254,7 @@ it("sends the saved token, preferred language and picked manager before the cata
   expect(currentLanguage()).not.toBe("ja");
   startEarlyReads();
 
-  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/v1/assistant?startup=1", expect.objectContaining({ cache: "no-store" }));
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith("/api/v1/assistant?startup=1&view=main-route", expect.objectContaining({ cache: "no-store" }));
   const headers = new Headers(fetcher.mock.calls[0][1]?.headers);
   expect(headers.get("Authorization")).toBe("Bearer saved-token");
   expect(headers.get("Accept-Language")).toBe("ja");
@@ -368,14 +368,14 @@ it("starts the cached main's items before the assistant answer and hands them ou
   fetcher.mockResolvedValueOnce(Response.json(page));
   startEarlyReads();
 
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1", itemsURL(cachedPath)]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route", itemsURL(cachedPath)]);
   const answer = takeEarlyItems(cachedPath, credentialOwner());
   expect(takeEarlyItems(cachedPath, credentialOwner())).toBeUndefined();
   await expect(answer).resolves.toEqual(page);
 
   finishAssistant(Response.json({ ...body, main_machine_id: "main-machine" }));
   await takeEarlyAssistant(context());
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1", itemsURL(cachedPath)]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route", itemsURL(cachedPath)]);
 });
 
 it("ignores a cached page from a different manager and uses the matching assistant answer", async () => {
@@ -385,9 +385,9 @@ it("ignores a cached page from a different manager and uses the matching assista
   fetcher.mockResolvedValueOnce(Response.json(page));
   startEarlyReads();
 
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1"]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route"]);
   await takeEarlyAssistant(context());
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1", itemsURL(mainPath)]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route", itemsURL(mainPath)]);
   expect(takeEarlyItems(cachedPath, credentialOwner())).toBeUndefined();
   await expect(takeEarlyItems(mainPath, credentialOwner())).resolves.toEqual(page);
 });
@@ -415,11 +415,11 @@ it("without a feed cache waits for the assistant before reading the main's items
   fetcher.mockResolvedValueOnce(Response.json(page));
   startEarlyReads();
 
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1"]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route"]);
   expect(takeEarlyItems(mainPath, credentialOwner())).toBeUndefined();
   noteItemsRead(cachedPath);
   await takeEarlyAssistant(context());
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1", itemsURL(mainPath)]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route", itemsURL(mainPath)]);
   await expect(takeEarlyItems(mainPath, credentialOwner())).resolves.toEqual(page);
 });
 
@@ -433,14 +433,14 @@ it.each(["address", "token"])("does not start items if the %s changes while the 
 
   finishAssistant(Response.json({ ...body, main_machine_id: "main-machine" }));
   await expect(answer).resolves.toMatchObject({ body });
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1"]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route"]);
 });
 
 it.each([503, 201])("does not read items when the assistant answers with HTTP %i", async (status) => {
   fetcher.mockResolvedValueOnce(Response.json({ ...body, main_machine_id: "main-machine" }, { status }));
   startEarlyReads();
   await expect(takeEarlyAssistant(context())).rejects.toMatchObject({ status });
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1"]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route"]);
 });
 
 it.each([
@@ -452,7 +452,7 @@ it.each([
   fetcher.mockResolvedValueOnce(Response.json(assistant));
   startEarlyReads();
   await takeEarlyAssistant(context());
-  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1"]);
+  expect(requestPaths()).toEqual(["/api/v1/assistant?startup=1&view=main-route"]);
 });
 
 it.each(["owner", "manager", "language", "age"])("discards early items when the %s no longer matches", async (field) => {

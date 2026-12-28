@@ -706,7 +706,7 @@ func (h webPublishHost) AgentTodoLinks(ctx context.Context, machine, session, cw
 			sup = t.Supervision.Supervisor
 		}
 		if t.PlanID != "" {
-			plans, err := h.s.taskPlanMap(ctx, []string{t.PlanID})
+			plans, err := h.s.planReads().byID(ctx, []string{t.PlanID})
 			if err != nil {
 				return nil, err
 			}

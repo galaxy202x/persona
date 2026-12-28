@@ -212,7 +212,7 @@ export class NativeVisionTools {
     let source: image.ImageSource | undefined = undefined;
     let pixelMap: image.PixelMap | undefined = undefined;
     try {
-      file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+      file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
       source = image.createImageSource(file.fd);
       const info = await source.getImageInfo();
       const maxDim = Math.max(info.size.width, info.size.height);
@@ -231,7 +231,7 @@ export class NativeVisionTools {
       try { await pixelMap?.release(); } catch (_) {}
       try { await source?.release(); } catch (_) {}
       if (file) {
-        try { fileIo.closeSync(file); } catch (_) {}
+        try { await fileIo.close(file); } catch (_) {}
       }
     }
   }

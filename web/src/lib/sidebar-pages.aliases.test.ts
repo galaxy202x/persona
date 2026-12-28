@@ -13,10 +13,7 @@ it("projects Harmony's saved sidebar aliases and saves an edit using shared page
   const pages = ["home", "kb", "routines"].map((k) => ({ k }));
 
   expect(harmony).toEqual(web);
-  // home is a default page since #45073; tuck it explicitly to keep asserting the Harmony alias projection and the
-  // shared `kb` hidden choice under More.
-  const tuckedHome = { ...harmony, hidden: [...harmony.hidden, "home"] };
-  expect(arrangePages(pages, tuckedHome)).toEqual({
+  expect(arrangePages(pages, harmony)).toEqual({
     shown: [{ k: "routines" }],
     more: [{ k: "kb" }, { k: "home" }],
     keys: ["routines", "kb", "home"],

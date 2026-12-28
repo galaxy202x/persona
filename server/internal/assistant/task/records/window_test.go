@@ -192,12 +192,15 @@ func TestHistoryHeaderScanAmortizesStageReads(t *testing.T) {
 		st.ids[i] = fmt.Sprintf("task-%05d", i)
 	}
 	var w Window[int]
+	var mu sync.Mutex
 	var sizes []int
 	var seen []string
 	w.Bind(st, new(sync.RWMutex), new(atomic.Uint64), map[string]*int{}, func(ctx context.Context, ids []string, transient bool) (map[string]*int, error) {
 		if !HeaderOnly(ctx) || !transient {
 			t.Fatal("header scan loaded persistent details")
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		seen = append(seen, ids...)
 		sizes = append(sizes, len(ids))
 		return nil, nil
@@ -205,7 +208,47 @@ func TestHistoryHeaderScanAmortizesStageReads(t *testing.T) {
 	if _, err := w.Missing(WithHeaderOnly(t.Context()), nil); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(seen, st.ids) || !slices.Equal(sizes, []int{2048, 2048, 5}) {
+	slices.Sort(seen)
+	slices.Sort(sizes)
+	if !slices.Equal(seen, st.ids) || !slices.Equal(sizes, []int{5, 2048, 2048}) {
 		t.Fatalf("unexpected header scan: %v", sizes)
+	}
+}
+
+func TestHeaderPagesOverlapAndCancelOnFailure(t *testing.T) {
+	st := historyScanStore{ids: make([]string, 2*headerScanBatch+1)}
+	for i := range st.ids {
+		st.ids[i] = fmt.Sprintf("t%06d", i)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var w Window[int]
+	failure := errors.New("second page failed")
+	var calls atomic.Int32
+	first := make(chan struct{})
+	stopped := make(chan struct{})
+	w.Bind(st, new(sync.RWMutex), new(atomic.Uint64), map[string]*int{}, func(ctx context.Context, ids []string, _ bool) (map[string]*int, error) {
+		calls.Add(1)
+		if ids[0] == st.ids[0] {
+			close(first)
+			<-ctx.Done()
+			close(stopped)
+			return nil, ctx.Err()
+		}
+		select {
+		case <-first:
+			return nil, failure
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}, nil)
+	rows, err := w.Missing(WithHeaderOnly(ctx), nil)
+	if !errors.Is(err, failure) || rows != nil || calls.Load() != 2 {
+		t.Fatalf("rows=%d err=%v calls=%d", len(rows), err, calls.Load())
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("first page still running after failure")
 	}
 }

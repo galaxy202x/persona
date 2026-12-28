@@ -33,6 +33,7 @@ type (
 	AppID           = wire.AppID
 	Grant           = wire.Grant
 	Credentials     = wire.Credentials
+	BotInfo         = wire.BotInfo
 	Endpoint        = wire.Endpoint
 	Token           = wire.Token
 	DeviceChallenge = wire.DeviceChallenge

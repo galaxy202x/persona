@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/task/recovery"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -22,7 +23,9 @@ import (
 // taskRecoveryOf is the Service's restart recovery (internal/assistant/task/recovery). It holds no state, so each use
 // makes it on the Service, a Service a test builds as a literal too, and the move adds no field; it is no Service
 // method, so the move adds none either.
-func taskRecoveryOf(s *Service) *recovery.Component { return recovery.New(taskRecoveryHost{s, s}) }
+func taskRecoveryOf(s *Service) *recovery.Component {
+	return recovery.New(taskRecoveryHost{Base: s, StartClaims: &s.tasks.starts, s: s})
+}
 
 // runtimeBootEpoch is stable for the lifetime of this manager, including in-place restarts.
 func (s *Service) runtimeBootEpoch() string {
@@ -63,6 +66,7 @@ func (s *Service) runRestartRecovery(ctx context.Context, cfg Settings, now time
 // why).
 type taskRecoveryHost struct {
 	platform.Base
+	*taskapp.StartClaims
 	s *Service
 }
 
@@ -102,8 +106,6 @@ func (h taskRecoveryHost) OpenAsks(ctx context.Context) map[string]bool {
 	}
 	return ids
 }
-
-func (h taskRecoveryHost) TaskStartOnWay(id string) bool { return h.s.taskStartOnWay(id) }
 
 func (h taskRecoveryHost) SessionUnresolvedApproval(c proto.Session) bool {
 	return h.s.sessionUnresolvedApproval(c)

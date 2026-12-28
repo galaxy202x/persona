@@ -26,12 +26,29 @@ export struct SharingAddress {
   @Local private showManual: boolean = false;
   private currentSite: () => boolean = (): boolean => false;
   private epoch: number = 0;
+  private openSeq: number = 0;
+  private writeSeq: number = 0;
+  private saving: boolean = false;
   private live: boolean = false;
 
   aboutToAppear(): void { this.live = true; void this.open(); }
-  aboutToDisappear(): void { this.live = false; this.epoch++; }
+  aboutToDisappear(): void {
+    this.live = false;
+    this.epoch++;
+    this.openSeq++;
+    this.writeSeq++;
+    this.busy = false;
+    this.releaseSaving();
+  }
   @Monitor('active', 'model', 'model.profile', 'model.connected', 'model.viewerRole', 'initial')
   contextChanged(): void { if (this.live) void this.open(); }
+
+  private releaseSaving(): void {
+    if (this.saving) {
+      this.saving = false;
+      this.onSaving(false);
+    }
+  }
 
   private allowed(): boolean {
     return this.live && this.active && this.model.connected && !this.model.demo && this.model.viewerRole === 'full';
@@ -44,11 +61,13 @@ export struct SharingAddress {
 
   private async open(): Promise<void> {
     this.epoch++;
+    const openSeq = ++this.openSeq;
+    this.writeSeq++;
     this.site = undefined;
     this.address = '';
     this.showManual = false;
     this.error = '';
-    if (this.busy) this.onSaving(false);
+    this.releaseSaving();
     this.busy = false;
     if (!this.allowed()) {
       this.error = this.model.connected ? 'sharing_address_admin' : 'offline';
@@ -67,7 +86,7 @@ export struct SharingAddress {
     } catch (_) {
       if (current()) this.error = 'sharing_need_site_read';
     } finally {
-      if (current()) this.busy = false;
+      if (openSeq === this.openSeq) this.busy = false;
     }
   }
 
@@ -109,8 +128,11 @@ export struct SharingAddress {
   private async writeOrigin(value: string): Promise<void> {
     if (this.disabled || this.busy || !this.site?.canEdit || !this.currentSite()) return;
     const current = this.guard();
+    const writeSeq = ++this.writeSeq;
+    this.openSeq++;
     this.busy = true;
     this.error = '';
+    this.saving = true;
     this.onSaving(true);
     try {
       // A Hub setting, independent of the selected manager. A lost response can be checked with GET.
@@ -127,7 +149,10 @@ export struct SharingAddress {
     } catch (error) {
       if (current()) this.error = shareSiteError(mapShareHttpCode(error as Object, false));
     } finally {
-      if (current()) { this.busy = false; this.onSaving(false); }
+      if (writeSeq === this.writeSeq) {
+        this.busy = false;
+        this.releaseSaving();
+      }
     }
   }
 

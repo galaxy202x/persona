@@ -50,7 +50,7 @@ type accountRecord struct {
 // LegacyRows splits the original file without opening or re-sealing any secrets.
 func LegacyRows(b []byte) ([]AccountRow, error) {
 	var f accountFile
-	if err := json.Unmarshal(b, &f); err != nil {
+	if err := DecodeStrictJSON(b, &f, false); err != nil {
 		return nil, fmt.Errorf("mail: parse legacy accounts: %w", err)
 	}
 	rows := make([]AccountRow, 0, len(f.Accounts))
@@ -79,7 +79,7 @@ func (r accountRecord) row() (AccountRow, error) {
 // Only the encrypted columns belong to the row. Embedded secrets are ignored.
 func DecodeAccount(box Box, row AccountRow) (*MailAccount, error) {
 	var r accountRecord
-	if err := json.Unmarshal(row.Data, &r); err != nil {
+	if err := DecodeStrictJSON(row.Data, &r, false); err != nil {
 		return nil, fmt.Errorf("mail: parse account %s: %w", row.ID, err)
 	}
 	if row.ID == "" || r.ID != "" && r.ID != row.ID || row.Email != "" && !strings.EqualFold(row.Email, r.Email) {
@@ -94,7 +94,7 @@ func DecodeAccount(box Box, row AccountRow) (*MailAccount, error) {
 				return nil, fmt.Errorf("mail: decrypt oauth for %s: %w", r.Email, err)
 			}
 			a.OAuth = &OAuthCreds{}
-			if json.Unmarshal([]byte(plain), a.OAuth) != nil {
+			if DecodeStrictJSON([]byte(plain), a.OAuth, false) != nil {
 				return nil, errors.New("mail: invalid oauth credentials")
 			}
 		}

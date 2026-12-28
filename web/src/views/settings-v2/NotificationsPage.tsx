@@ -669,7 +669,7 @@ function LowDistractionRows() {
     setBusy(false);
     setHeldOpen(false);
     setState("loading");
-    api<unknown>("/push/ln-mode", { signal: controller.signal }).then(
+    api<unknown>("/push/grading", { signal: controller.signal }).then(
       (r) => {
         if (id !== latest.current) return;
         const on = lnModeEnabled(r);
@@ -700,7 +700,7 @@ function LowDistractionRows() {
     setState({ on });
     setPushGrading(on);
     try {
-      const r = await api<unknown>("/push/ln-mode", { method: "PUT", json: { enabled: on } });
+      const r = await api<unknown>("/push/grading", { method: "PUT", json: { enabled: on } });
       if (id === latest.current) {
         const next = lnModeEnabled(r);
         setState({ on: next });

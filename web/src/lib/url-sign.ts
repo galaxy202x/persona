@@ -1,14 +1,15 @@
 // Short-lived, single-resource-scoped signed URLs and WebSocket auth helpers.
 // What the first screen reads is in lib/url-sign-reads.ts, which this file re-exports. Here: what only lazy chunks call:
-// the batched hook for a list of URLs, whether signs are pending, the signed socket handle, downloads and the new tab.
+// the batched hook for a list of URLs, whether signs are pending, the signed socket handle, the tokenless file route,
+// downloads and the new tab.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { credentialOwner, enc, subscribeCredentialOwner } from "./api";
-import { fileOpenRoutePath, hasSigParam, inFlight, isHubApiURL, peekSignedURL, queued, revokeBlobURL, signSocketURL, signURL } from "./url-sign-reads";
+import { BASE } from "./base";
+import { hasSigParam, inFlight, isHubApiURL, peekSignedURL, queued, revokeBlobURL, signSocketURL, signURL, stripSigParam, toHubApiPath } from "./url-sign-reads";
 
 export {
   authHeaders,
   fetchWithAuth,
-  fileOpenRoutePath,
   isHubApiURL,
   peekSignedURL,
   resetSignedURLCache,
@@ -154,6 +155,31 @@ export function openSignedSocket(wsURL: string, opts?: { token?: string }): Sign
     .catch(() => failClosed());
 
   return proxy;
+}
+
+/** Tokenless SPA route (`/file?...`) for plain links, copied links, and open-in-new-tab without any credential in the URL. */
+export function fileOpenRoutePath(apiURL: string, opts?: { download?: boolean; name?: string }): string {
+  if (!isHubApiURL(apiURL)) return apiURL;
+  const apiPath = stripSigParam(toHubApiPath(apiURL));
+  const m = /^\/api\/v1\/machines\/([^/?#]+)\/file\/download\?(.+)$/.exec(apiPath);
+  if (m && !opts?.download) {
+    const mid = decodeURIComponent(m[1]);
+    const q = new URLSearchParams(m[2]);
+    const path = q.get("path");
+    const cwd = q.get("cwd") ?? "";
+    const inline = q.get("inline") === "1";
+    if (path) {
+      const out = new URLSearchParams({ machine: mid, path });
+      if (cwd) out.set("cwd", cwd);
+      if (inline) out.set("inline", "1");
+      if (opts?.name) out.set("name", opts.name);
+      return `${BASE}/file?${out}`;
+    }
+  }
+  const out = new URLSearchParams({ target: apiPath });
+  if (opts?.download) out.set("download", "1");
+  if (opts?.name) out.set("name", opts.name);
+  return `${BASE}/file?${out}`;
 }
 
 /** Triggers a native streaming browser download using a fresh short-lived single-file signed URL (supports large files). */

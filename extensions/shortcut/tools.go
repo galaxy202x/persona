@@ -72,11 +72,11 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		me, err := cl.member(ctx)
 		if err != nil {
-			a.record(err)
+			a.recordFor(cl, err)
 			return "", err
 		}
 		page, err := cl.stories(ctx, me.MentionName, in.Next)
-		a.record(err)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}
@@ -99,7 +99,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		item, err := cl.story(ctx, in.StoryID)
-		a.record(err)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}
@@ -110,7 +110,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		workflows, err := cl.workflows(ctx)
-		a.record(err)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}

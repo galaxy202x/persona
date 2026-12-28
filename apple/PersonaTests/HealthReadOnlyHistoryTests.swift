@@ -273,7 +273,8 @@ struct HealthReadOnlyHistoryTests {
                 try? await Task.sleep(for: .milliseconds(60))
                 return Data(#"{"changes":[{"id":"a-late-strength","exercise":"squat","exercise_name":"Squat","weight":100,"reps":5,"warmup":false,"at":"2026-12-24T08:00:00Z","seq":2,"created_at":"2026-12-24T08:00:00Z"}],"next":"2","has_more":false}"#.utf8)
             }
-            return Data(#"{"changes":[{"id":"a-strength","exercise":"bench","exercise_name":"Bench","weight":80,"reps":8,"warmup":false,"at":"2026-12-24T08:00:00Z","seq":1,"created_at":"2026-12-24T08:00:00Z"}],"next":"1","has_more":false}"#.utf8)
+            let rowID = currentDefault == "mgr-a" ? "a-strength" : "b-strength"
+            return Data(#"{"changes":[{"id":"\#(rowID)","exercise":"bench","exercise_name":"Bench","weight":80,"reps":8,"warmup":false,"at":"2026-12-24T08:00:00Z","seq":1,"created_at":"2026-12-24T08:00:00Z"}],"next":"1","has_more":false}"#.utf8)
         }
         hub.on("GET", "/api/v1/machines/m1/health/reports") { req in
             #expect(req.headers[APIClient.managerHeader] == nil)
@@ -320,15 +321,66 @@ struct HealthReadOnlyHistoryTests {
 
         currentDefault = "mgr-b"
         #expect(model.currentScopeKey() != scopeA)
+        // The old in-flight request keeps sleeping; a fresh reload for the new default does not wait on that flag.
+        slowStrengthInFlight = false
         await model.loadInitial(includeCompanions: true)
         await lateStrength.value
 
         #expect(model.state(for: .intake).intakeRows.map(\.id) == ["b-intake"])
-        #expect(model.state(for: .strength).strengthRows.isEmpty)
-        #expect(model.state(for: .strength).loaded == false)
+        // Strength had been loaded (an expanded macOS group) before the switch: scope reset clears it and
+        // `loadInitial` reloads it for the new default instead of leaving the section empty.
+        #expect(model.state(for: .strength).strengthRows.map(\.id) == ["b-strength"])
+        #expect(model.state(for: .strength).loaded == true)
         #expect(model.reports.isEmpty)
         #expect(model.reportPreviews.isEmpty)
         #expect(model.memoryEntries.isEmpty)
+    }
+
+    @Test func historyModelReloadsExpandedStrengthAndSamplesAfterDefaultManagerChange() async {
+        let hub = FakeHub()
+        var currentDefault = "mgr-a"
+        func strengthRow(_ id: String) -> Data {
+            Data(#"{"changes":[{"id":"\#(id)","exercise":"bench","exercise_name":"Bench","weight":80,"reps":8,"warmup":false,"at":"2026-12-24T09:00:00Z","seq":1,"created_at":"2026-12-24T09:00:00Z"}],"next":"1","has_more":false}"#.utf8)
+        }
+        func sampleRow(_ id: String) -> Data {
+            Data(#"{"changes":[{"seq":1,"op":"upsert","uuid":"\#(id)","revision":1,"type":"step_count","value":1,"unit":"count","source_bundle_id":"x","source_name":"x","source_version":"1","generation":1}],"next":"1","has_more":false}"#.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/health/history/intake") { _ in
+            Data(#"{"changes":[{"id":"\#(currentDefault)-intake","kind":"water","amount":1,"at":"2026-12-24T08:00:00Z","note":"","seq":1,"created_at":"2026-12-24T08:00:00Z"}],"next":"1","has_more":false}"#.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/health/history/strength") { _ in
+            strengthRow("\(currentDefault)-strength")
+        }
+        hub.on("GET", "/api/v1/assistant/health/history/samples") { _ in
+            sampleRow("\(currentDefault)-samples")
+        }
+
+        let model = HealthReadOnlyHistoryModel(deps: .init(
+            api: { hub.client },
+            isDemo: { false },
+            hubGroup: { "home" },
+            healthMachineID: { "m1" },
+            defaultManagerID: { currentDefault }
+        ))
+
+        // macOS expands Strength and Samples (each section loads on expand); Intake is the selected dataset.
+        await model.loadInitial(includeCompanions: false)
+        await model.loadDataset(.strength, append: false)
+        await model.loadDataset(.samples, append: false)
+        let strengthCallsA = hub.sent("GET", "/api/v1/assistant/health/history/strength").count
+        let samplesCallsA = hub.sent("GET", "/api/v1/assistant/health/history/samples").count
+        #expect(strengthCallsA == 1 && samplesCallsA == 1)
+
+        currentDefault = "mgr-b"
+        await model.loadInitial(includeCompanions: false)
+
+        // Both expanded groups are reloaded for the new default manager.
+        #expect(hub.sent("GET", "/api/v1/assistant/health/history/strength").count == strengthCallsA + 1)
+        #expect(hub.sent("GET", "/api/v1/assistant/health/history/samples").count == samplesCallsA + 1)
+        #expect(model.state(for: .strength).strengthRows.map(\.id) == ["mgr-b-strength"])
+        #expect(model.state(for: .samples).sampleRows.map(\.uuid) == ["mgr-b-samples"])
+        #expect(model.state(for: .strength).loaded == true)
+        #expect(model.state(for: .samples).loaded == true)
     }
 
     @Test func retryTargetsExplicitDatasetWithoutReloadingSelectedDataset() async {

@@ -171,7 +171,7 @@ export struct HealthRoutePage {
       reference.manager = defaultManager;
       const view = await owner.viewFor(reference);
       if (!this.mounted || seq !== this.probeSeq || this.model !== owner || !owner.owns(generation, scope) || !view.connected) return;
-      const slots = await view.repo().call(extensionSlotsPath(view.features.length ? view.features : owner.features));
+      const slots = await view.repo().call(extensionSlotsPath());
       if (!this.mounted || seq !== this.probeSeq || this.model !== owner || !owner.owns(generation, scope) || !view.connected) return;
       this.defaultOwnerClient = view;
       this.defaultOwnerHasExtensionHome = parseHealthExtensionHomeFromSlotsPayload(slots);

@@ -115,6 +115,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err := validRequestID(requestID); err != nil {
 		return nil, err
 	}
+	c, hub, receipts, gen := a.snapshot()
 	var text string
 	var err error
 	switch name {
@@ -127,8 +128,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return nil, err
 		}
 		keyData, _ := json.Marshal(in)
-		text, err = a.receipts.commitCtx(ctx, requestID, name+":"+string(keyData), func() (string, error) {
-			id, err := a.client.save(ctx, in.URL, in.Title, in.Labels)
+		text, err = receipts.commitCtx(ctx, requestID, name+":"+string(keyData), func() (string, error) {
+			id, err := c.save(ctx, in.URL, in.Title, in.Labels)
 			if err != nil {
 				return "", err
 			}
@@ -143,8 +144,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return nil, err
 		}
 		keyData, _ := json.Marshal(in)
-		text, err = a.receipts.commitCtx(ctx, requestID, name+":"+string(keyData), func() (string, error) {
-			if err := a.client.updateReading(ctx, in.BookmarkID, in.ReadProgress, in.IsMarked, in.Note); err != nil {
+		text, err = receipts.commitCtx(ctx, requestID, name+":"+string(keyData), func() (string, error) {
+			if err := c.updateReading(ctx, in.BookmarkID, in.ReadProgress, in.IsMarked, in.Note); err != nil {
 				return "", err
 			}
 			return "Updated Readeck bookmark " + in.BookmarkID, nil
@@ -155,9 +156,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err != nil {
 		return nil, err
 	}
-	a.record(nil)
-	if a.hub != nil {
-		_ = a.hub.Invalidate(pageUI)
+	a.record(ctx, gen, nil)
+	if hub != nil {
+		_ = hub.Invalidate(pageUI)
 	}
 	return map[string]any{"text": text}, nil
 }

@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
@@ -132,6 +133,12 @@ func DeriveConversationState(in ConversationSignals) ExecutionView {
 		out.exec, out.reason = StateRecovering, "patrol_recovering"
 	case in.draining:
 		out.exec, out.reason = StateRecovering, "relay_draining"
+	// A failed kept message still holds the queue for the owner's Retry or Delete.
+	// Only report recovery while at least one input could still be in flight.
+	case pendingInput && !slices.ContainsFunc(*row.Undelivered, func(m proto.UndeliveredMessage) bool {
+		return m.State != proto.UndeliveredFailed
+	}):
+		out.exec, out.reason = StateBlocked, "input_delivery_failed"
 	case pendingInput:
 		out.exec, out.reason = StateRecovering, "input_delivery_pending"
 	case runtimeWaiting > 0:

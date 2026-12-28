@@ -236,7 +236,7 @@ func computerFillCall(ctx context.Context, bin, session, sound string, sec proto
 	if err != nil {
 		return nil, err
 	}
-	fills, err := fill.steps(args, nonce, time.Now())
+	fills, err := fill.steps(args, session, nonce, time.Now())
 	if err != nil {
 		return nil, errors.New("Nothing was filled: " + err.Error())
 	}

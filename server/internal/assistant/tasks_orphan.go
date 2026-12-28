@@ -255,7 +255,7 @@ func (s *Service) orphanWatch(ctx context.Context, now time.Time) {
 		listed[t.ID] = agents
 		o, orphaned := taskOrphan(t, agents, now)
 		if q, ok := queued[t.ID]; ok && len(agents) == 0 &&
-			!queuedStartWaits(t) && !s.taskStartOnWay(t.ID) {
+			!queuedStartWaits(t) && !s.taskStartInFlight(t.ID) {
 			found[t.ID] = q
 		} else if orphaned {
 			if group := workers[t.ID]; !group.incomplete && len(group.accepted) > 0 && slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {

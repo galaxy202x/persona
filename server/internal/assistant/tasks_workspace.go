@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -393,7 +392,7 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 		return nil
 	}
 	var sourceCwd, sourceAsked string // the inferred cwd's workspace, and the other task that writes there
-	var owner *Todo
+	var ownerID, ownerTitle string
 	var prepared bool
 	var prep proto.WorktreePrepare
 	var prepErr error
@@ -454,11 +453,11 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 				sourceAsked, sourceCwd = t.Cwd, source.Cwd
 				t.cwdStatusResolved = t.Machine + "\x00" + proto.NodeClean(source.Cwd)
 				s.aliasTaskWorktreeStatus(t.Machine, t.Cwd, source.Cwd)
-				owner = s.taskWorkspaceOwner(ctx, t.Machine, source.Cwd, firstNonEmpty(t.TodoID, t.ReuseTodo))
+				ownerID, ownerTitle, _ = s.WorkspaceOccupant(ctx, t.Machine, source.Cwd, firstNonEmpty(t.TodoID, t.ReuseTodo), false)
 				if hasSharedRepo && s.resolvedTaskWorkflow(ctx, *t) == repository.TaskWorkflowSharedBranch {
 					mode = workspaceExisting
 					queueExisting = true
-				} else if eagerPrepare || s.taskWorkspacePreference(ctx) == preferNew || owner != nil {
+				} else if eagerPrepare || s.taskWorkspacePreference(ctx) == preferNew || ownerID != "" {
 					mode = workspaceNew
 				}
 			}
@@ -551,9 +550,9 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 				if !t.WorkspaceInferred || sourceCwd == "" {
 					return i18n.ErrEnglish("assistant-tasks_workspace.no_commits", i18n.Args{"machine": t.Machine, "path": t.Cwd})
 				}
-				if owner != nil {
+				if ownerID != "" {
 					return i18n.ErrEnglish("assistant-tasks_workspace.busy_no_commits",
-						i18n.Args{"id": owner.ID, "title": owner.Title, "machine": t.Machine, "path": sourceCwd})
+						i18n.Args{"id": ownerID, "title": ownerTitle, "machine": t.Machine, "path": sourceCwd})
 				}
 				res.Branch = ""
 				t.Workspace, res.Path = &TaskWorkspace{Mode: workspaceExisting, Existing: t.Cwd}, proto.NodeClean(sourceCwd)
@@ -561,7 +560,7 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 			}
 			if t.WorkspaceInferred && sourceCwd != "" && taskworkspace.EngineCannotPrepare(prepErr) {
 				res.Branch = ""
-				if owner != nil {
+				if ownerID != "" {
 					t.Workspace, res.Shared = &TaskWorkspace{Mode: workspaceNone}, true
 				} else {
 					t.Workspace, res.Path = &TaskWorkspace{Mode: workspaceExisting, Existing: t.Cwd}, proto.NodeClean(sourceCwd)
@@ -580,12 +579,12 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 	return nil
 }
 
-func (s *Service) taskWorkspaceOwner(ctx context.Context, machine, cwd, except string) *Todo {
-	owner, _ := s.taskWorkspaceOccupant(ctx, machine, cwd, except, false)
-	return owner
+func (s *Service) WorkspaceDirectory(ctx context.Context, machine, path string) managedworkspace.Directory {
+	return managedworkspace.At(s.effectiveBoardMachine(machine), s.taskDirKey(ctx, machine)(path))
 }
 
-func (s *Service) taskWorkspaceOccupant(ctx context.Context, machine, cwd, except string, isolated bool) (*Todo, string) {
+// WorkspaceOccupant returns the identity, title and occupied path of a competing writer.
+func (s *Service) WorkspaceOccupant(ctx context.Context, machine, cwd, except string, isolated bool) (string, string, string) {
 	key, container := s.taskDirScope(ctx, machine)
 	machine, want := s.effectiveBoardMachine(machine), key(cwd)
 	// Only an ancestor conflict needs Git evidence. Path is the checkout
@@ -610,34 +609,20 @@ func (s *Service) taskWorkspaceOccupant(ctx context.Context, machine, cwd, excep
 		}
 		return managedworkspace.DirsOverlap(key(dir), want, isContainer)
 	}
-	// Checking an ancestor may call the node. Never hold tasks.mu across that call.
-	s.tasks.mu.Lock()
-	claims := maps.Clone(s.tasks.workspaceClaims)
-	s.tasks.mu.Unlock()
-	owner, ownerDir := claims[machine+"\x00"+want], cwd
-	if owner == "" || owner == except {
-		owner, ownerDir = "", ""
-		for claim, id := range claims {
-			m, dir, ok := strings.Cut(claim, "\x00")
-			if ok && m == machine && id != except && overlaps(dir) {
-				owner, ownerDir = id, dir
-				break
-			}
-		}
-	}
+	owner, ownerDir := s.tasks.workspaces.Claimant(managedworkspace.At(machine, want), cwd, except, overlaps)
 	if owner != "" {
 		if t, ok := s.todoNow(owner); ok {
-			return &t, ownerDir
+			return t.ID, t.Title, ownerDir
 		}
 	}
 	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.ID != except && t.DoneAt == nil && !t.Cancelled() }) {
 		for _, a := range t.Agents {
 			if s.effectiveBoardMachine(a.MachineID) == machine && overlaps(a.Cwd) && s.taskAgentHoldsWorkspace(ctx, a) {
-				return &t, a.Cwd
+				return t.ID, t.Title, a.Cwd
 			}
 		}
 	}
-	return nil, ""
+	return "", "", ""
 }
 
 func (s *Service) taskAgentHoldsWorkspace(ctx context.Context, a TodoAgent) bool {
@@ -661,8 +646,6 @@ func (s *Service) taskDirKey(ctx context.Context, machine string) func(string) s
 	return key
 }
 
-func homeDirKey(dir, home, real string) string { return managedworkspace.HomeDirKey(dir, home, real) }
-
 func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err
@@ -679,13 +662,25 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 		}
 		return s.admitDispatchedWorkspace(ctx, t)
 	}
-	s.tasks.workspaceMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			s.tasks.workspaceMu.Unlock()
-		}
-	}()
+	local := &localWorkspaceAdmission{s: s, task: t}
+	if err := s.tasks.workspaces.Admit(ctx, s, local); err != nil {
+		return err
+	}
+	if local.dispatched {
+		return s.admitDispatchedWorkspace(ctx, t)
+	}
+	return nil
+}
+
+type localWorkspaceAdmission struct {
+	s            *Service
+	task         *PlanTask
+	originalRepo string
+	dispatched   bool
+}
+
+func (a *localWorkspaceAdmission) Prepare(ctx context.Context) error {
+	s, t := a.s, a.task
 	prepared := t.WorkspaceResolved != nil && (t.WorkspaceResolved.Created || t.WorkspaceResolved.Reused)
 	if prepared && t.WorkspaceResolved.Machine != t.Machine {
 		return i18n.ErrEnglish("assistant-tasks_workspace.machine_local", i18n.Args{"from": t.WorkspaceResolved.Machine, "to": t.Machine})
@@ -724,9 +719,8 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 		}
 		if t.Workspace.Mode == workspaceNew {
 			if t.dispatchedWorkspace != nil && t.dispatchedWorkspace.Plan() != nil {
-				s.tasks.workspaceMu.Unlock()
-				locked = false
-				return s.admitDispatchedWorkspace(ctx, t)
+				a.dispatched = true
+				return nil
 			}
 			if err := t.confirmedWorktree.CheckEngineSource(t.Cwd, s.managedWorkspace().CheckoutIdentity(ctx, t.Machine)); err != nil {
 				return err
@@ -754,33 +748,30 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 	}
 	t.Cwd = t.WorkspaceResolved.Path
 	keep := t.Workspace.Mode != workspaceNone || t.WorkspaceResolved.Shared
-	repo := t.Repo
+	a.originalRepo = t.Repo
 	if t.repoOf != t.Machine+"\x00"+proto.NodeClean(t.Cwd) && (keep || t.rememberKind || t.grantSchedule != "") {
 		s.resolveTaskRepo(ctx, t)
 	}
-	if t.Workspace.Mode != workspaceNone {
-		isolated := t.Workspace.Mode == workspaceNew || t.Workspace.Mode == workspaceScratch || t.Workspace.Mode == workspaceSpace
-		if owner, _ := s.taskWorkspaceOccupant(ctx, t.Machine, t.Cwd, t.TodoID, isolated); owner != nil {
-			if s.shouldQueueExistingWorkspace(ctx, *t, owner) {
-				return &workspaceBusyQueueError{
-					machine:    s.effectiveBoardMachine(t.Machine),
-					path:       t.Cwd,
-					ownerID:    owner.ID,
-					ownerTitle: owner.Title,
-				}
-			}
-			return i18n.ErrEnglish("assistant-tasks_workspace.busy", i18n.Args{"id": owner.ID, "title": owner.Title, "machine": t.Machine, "path": t.Cwd})
-		}
-		if t.TodoID != "" {
-			claim := s.effectiveBoardMachine(t.Machine) + "\x00" + s.taskDirKey(ctx, t.Machine)(t.Cwd)
-			s.tasks.mu.Lock()
-			if s.tasks.workspaceClaims == nil {
-				s.tasks.workspaceClaims = map[string]string{}
-			}
-			s.tasks.workspaceClaims[claim] = t.TodoID
-			s.tasks.mu.Unlock()
-		}
+	return nil
+}
+
+func (a *localWorkspaceAdmission) Target() (machine, path, todo string, isolated, exclusive, dispatched bool) {
+	t := a.task
+	mode := t.Workspace.Mode
+	return t.Machine, t.Cwd, t.TodoID, mode == workspaceNew || mode == workspaceScratch || mode == workspaceSpace, mode != workspaceNone, a.dispatched
+}
+
+func (a *localWorkspaceAdmission) Occupied(id, title string) error {
+	t := a.task
+	if a.s.shouldQueueExistingWorkspace(*t, id) {
+		return &workspaceBusyQueueError{machine: a.s.effectiveBoardMachine(t.Machine), path: t.Cwd, ownerID: id, ownerTitle: title}
 	}
+	return i18n.ErrEnglish("assistant-tasks_workspace.busy", i18n.Args{"id": id, "title": title, "machine": t.Machine, "path": t.Cwd})
+}
+
+func (a *localWorkspaceAdmission) Save(ctx context.Context) error {
+	s, t := a.s, a.task
+	keep := t.Workspace.Mode != workspaceNone || t.WorkspaceResolved.Shared
 	if t.planID != "" && keep {
 		return s.patchPlanTask(ctx, t.planID, t.planIndex, func(pt *PlanTask) {
 			pt.confirmedWorktree = t.confirmedWorktree
@@ -788,7 +779,7 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 			pt.WorkspaceInferred, pt.ReservedTodoID, pt.MachinePolicy = t.WorkspaceInferred, t.ReservedTodoID, t.MachinePolicy
 		})
 	}
-	if t.planID != "" && t.Repo != repo { // no workspace, same folder: only what its repository is came out otherwise
+	if t.planID != "" && t.Repo != a.originalRepo { // no workspace, same folder: only what its repository is came out otherwise
 		return s.patchPlanTask(ctx, t.planID, t.planIndex, func(pt *PlanTask) { pt.Repo = t.Repo })
 	}
 	return nil
@@ -814,9 +805,9 @@ func (s *Service) findTaskWorktree(ctx context.Context, t *PlanTask) (proto.Work
 			return proto.WorktreeCreateResult{}, false, err
 		}
 		if at != nil {
-			if owner, _ := s.taskWorkspaceOccupant(ctx, t.Machine, at.Path, t.TodoID, true); owner != nil {
+			if id, title, _ := s.WorkspaceOccupant(ctx, t.Machine, at.Path, t.TodoID, true); id != "" {
 				return proto.WorktreeCreateResult{}, false, i18n.ErrEnglish("assistant-tasks_workspace.busy",
-					i18n.Args{"id": owner.ID, "title": owner.Title, "machine": t.Machine, "path": at.Path})
+					i18n.Args{"id": id, "title": title, "machine": t.Machine, "path": at.Path})
 			}
 			return *at, true, nil
 		}
@@ -839,28 +830,16 @@ func (s *Service) newTaskWorktree(ctx context.Context, t *PlanTask) (proto.Workt
 	return wt, false, err
 }
 
-func (s *Service) releaseWorkspaceClaimsOnly(todoID string) []workspaceTarget {
-	if todoID == "" {
-		return nil
-	}
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	var released []workspaceTarget
-	for key, owner := range s.tasks.workspaceClaims {
-		if owner == todoID {
-			delete(s.tasks.workspaceClaims, key)
-			if m, dir, ok := strings.Cut(key, "\x00"); ok && m != "" && dir != "" {
-				released = append(released, workspaceTarget{machine: m, path: dir})
-			}
-		}
-	}
-	return released
-}
-
 func (s *Service) releaseTaskWorkspace(todoID string) {
-	released := s.releaseWorkspaceClaimsOnly(todoID)
-	if len(released) > 0 {
-		s.drainReleasedWorkspaces(released)
+	released := s.tasks.workspaces.Release(todoID)
+	if len(released) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), taskFailTimeout)
+	defer cancel()
+	for _, dir := range released {
+		machine, path := dir.Location()
+		s.drainWorkspaceQueue(ctx, machine, path)
 	}
 }
 
@@ -874,7 +853,7 @@ func (s *Service) previewPlanWorkspaces(w http.ResponseWriter, r *http.Request) 
 		planErr(w, err)
 		return
 	}
-	if p.State != planOpen && !hasDeferredPermissions(p) {
+	if !planPending(p) {
 		planErr(w, errPlanNotOpen)
 		return
 	}

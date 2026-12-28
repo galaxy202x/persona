@@ -135,6 +135,7 @@ func (a *app) update(fn func(*state) error) error {
 	if err := saveState(a.path, s); err != nil {
 		return fmt.Errorf("没能保存复习记录：%w", err)
 	}
+	a.retireDeckPreviews(s)
 	a.st = s
 	a.changed()
 	return nil

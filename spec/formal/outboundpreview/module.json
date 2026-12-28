@@ -1,0 +1,253 @@
+{
+  "name": "OutboundPreviewU1",
+  "spec": "OutboundPreviewU1.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "TypeOK",
+    "I1_FullBodySeenBeforeApprove",
+    "I2_NoQuickAllowWhenOutwardOrTruncated",
+    "I3_NoDirectSendUnseen",
+    "I4_SinglePreviewSource",
+    "I5_EditMatchesApplied",
+    "I6_TruncatedBlocksNoCardAndAuto",
+    "I7_SingleDecisionRecorded",
+    "I8_RevisionMatchesApplied"
+  ],
+  "required_actions": [
+    "ViewBody",
+    "Expand",
+    "ConfirmFull",
+    "EditText",
+    "SubmitRevision",
+    "ApproveCard",
+    "QuickAllow",
+    "DirectSend",
+    "NoCardSend",
+    "AutonomousApprove",
+    "Deny",
+    "DropPreview"
+  ],
+  "probes": [
+    {
+      "name": "ShortFullWebApproved",
+      "cfg": "cfg/probe_ShortFullWebApproved.cfg",
+      "invariant": "ProbeShortFullWebApproved",
+      "target": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "bodyLen": 120,
+        "previewState": "full",
+        "shown": true,
+        "decision": "approve",
+        "entry": "card",
+        "sendMode": "card",
+        "appliedText": "original",
+        "submittedRev": "r2",
+        "appliedRev": "r2",
+        "records": 1,
+        "edited": false,
+        "requiresReview": false,
+        "outward": true
+      }
+    },
+    {
+      "name": "LongFoldedExpandedApproved",
+      "cfg": "cfg/probe_LongFoldedExpandedApproved.cfg",
+      "invariant": "ProbeLongFoldedExpandedApproved",
+      "target": {
+        "channel": "message_send",
+        "bodyLen": 500,
+        "editable": true,
+        "expanded": true,
+        "shown": true,
+        "decision": "approve",
+        "entry": "card",
+        "edited": false,
+        "appliedText": "original",
+        "submittedRev": "r2",
+        "appliedRev": "r2",
+        "records": 1,
+        "previewState": "full"
+      }
+    },
+    {
+      "name": "EditedApplied",
+      "cfg": "cfg/probe_EditedApplied.cfg",
+      "invariant": "ProbeEditedApplied",
+      "target": {
+        "channel": "message_send",
+        "editable": true,
+        "edited": true,
+        "shown": true,
+        "decision": "approve",
+        "appliedText": "edited",
+        "entry": "card",
+        "submittedRev": "r2",
+        "appliedRev": "r2",
+        "records": 1
+      }
+    },
+    {
+      "name": "RequiresReviewFloor",
+      "cfg": "cfg/probe_RequiresReviewFloor.cfg",
+      "invariant": "ProbeRequiresReviewFloor",
+      "target": {
+        "channel": "mail_send",
+        "surface": "inbox_draft",
+        "previewState": "absent",
+        "requiresReview": true,
+        "shown": false,
+        "previewSource": "summary",
+        "decision": "none",
+        "records": 0,
+        "submittedRev": "r1"
+      }
+    },
+    {
+      "name": "TruncatedExplicitCardApproved",
+      "cfg": "cfg/probe_TruncatedExplicitCardApproved.cfg",
+      "invariant": "ProbeTruncatedExplicitCardApproved",
+      "target": {
+        "channel": "larkx_send",
+        "surface": "notification",
+        "client": "apple",
+        "previewState": "truncated",
+        "truncationReason": "transport_cap",
+        "originalRunes": 1200,
+        "bodyLen": 1200,
+        "shown": true,
+        "decision": "approve",
+        "entry": "card",
+        "sendMode": "card",
+        "appliedText": "original",
+        "submittedRev": "r2",
+        "appliedRev": "r2",
+        "records": 1
+      }
+    },
+    {
+      "name": "DropPreviewReviewFloor",
+      "cfg": "cfg/probe_DropPreviewReviewFloor.cfg",
+      "invariant": "ProbeDropPreviewReviewFloor",
+      "target": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "bodyLen": 120,
+        "previewState": "absent",
+        "previewSource": "summary",
+        "requiresReview": true,
+        "shown": false,
+        "decision": "none",
+        "records": 0
+      }
+    },
+    {
+      "name": "StaleRevisionPending",
+      "cfg": "cfg/probe_StaleRevisionPending.cfg",
+      "invariant": "ProbeStaleRevisionPending",
+      "target": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "bodyLen": 120,
+        "submittedRev": "r1",
+        "rev": "r2",
+        "decision": "none",
+        "records": 0,
+        "shown": false
+      }
+    },
+    {
+      "name": "SenderOptionsPending",
+      "cfg": "cfg/probe_SenderOptionsPending.cfg",
+      "invariant": "ProbeSenderOptionsPending",
+      "target": {
+        "channel": "larkx_send_dm",
+        "senderOptions": true,
+        "previewState": "full",
+        "shown": true,
+        "previewSource": "canonical",
+        "decision": "none",
+        "records": 0
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_full_body_unseen_card_approve",
+      "old": "ApproveShownOK == IF Strict THEN shown ELSE TRUE",
+      "new": "ApproveShownOK == TRUE",
+      "target": "I1_FullBodySeenBeforeApprove"
+    },
+    {
+      "id": "M2_quick_allow_outward",
+      "old": "QuickPolicyOK == IF Strict THEN (~outward /\\ ~senderOptions /\\ previewState = \"full\" /\\ ~requiresReview /\\ (shown \\/ bodyLen <= FoldThreshold)) ELSE TRUE",
+      "new": "QuickPolicyOK == IF Strict THEN (~senderOptions /\\ previewState = \"full\" /\\ ~requiresReview /\\ (shown \\/ bodyLen <= FoldThreshold)) ELSE TRUE",
+      "target": "I2_NoQuickAllowWhenOutwardOrTruncated"
+    },
+    {
+      "id": "M3_direct_send_unseen",
+      "old": "DirectSeenOK == IF Strict THEN (shown \\/ confirmedFull) ELSE TRUE",
+      "new": "DirectSeenOK == TRUE",
+      "target": "I3_NoDirectSendUnseen"
+    },
+    {
+      "id": "M4_drop_preview_drops_review_floor",
+      "old": "  /\\ requiresReview' = IF Strict /\\ outward /\\ ~editable THEN TRUE ELSE requiresReview",
+      "new": "  /\\ requiresReview' = requiresReview",
+      "target": "I4_SinglePreviewSource"
+    },
+    {
+      "id": "M5_edit_apply_original",
+      "old": "AppliedFor == IF edited THEN \"edited\" ELSE \"original\"",
+      "new": "AppliedFor == \"original\"",
+      "target": "I5_EditMatchesApplied"
+    },
+    {
+      "id": "M6_truncated_no_card_and_auto",
+      "old": "AutoSendOK == IF Strict THEN (previewState = \"full\" /\\ shown) ELSE TRUE",
+      "new": "AutoSendOK == IF Strict THEN (TRUE /\\ shown) ELSE TRUE",
+      "target": "I6_TruncatedBlocksNoCardAndAuto"
+    },
+    {
+      "id": "M7_record_decision_twice",
+      "old": "ApproveRecordOK == decision = \"none\" /\\ records = 0",
+      "new": "ApproveRecordOK == records < 2",
+      "target": "I7_SingleDecisionRecorded"
+    },
+    {
+      "id": "M8_revision_mismatch_applied",
+      "old": "RevisionOK == IF Strict THEN (submittedRev \\in Revs /\\ submittedRev = rev) ELSE TRUE",
+      "new": "RevisionOK == TRUE",
+      "target": "I8_RevisionMatchesApplied"
+    }
+  ],
+  "traces": [
+    "traces/short_full_web_approve.jsonl",
+    "traces/long_folded_expand_approve.jsonl",
+    "traces/edited_revision_apply.jsonl",
+    "traces/truncated_quick_blocked.jsonl",
+    "traces/truncated_no_card_and_auto_blocked.jsonl",
+    "traces/stale_revision_pending.jsonl",
+    "traces/drop_preview_review_floor.jsonl",
+    "traces/sender_options_pending.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

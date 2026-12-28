@@ -556,3 +556,33 @@ export function deduplicateAgentPlace(title: string, place: string): string {
 
   return dotParts.join(' · ');
 }
+
+/** Canonical reading column widths matching iOS #45424 (`ChatView.swift`). */
+export const READABLE_WIDTH_VP = 760;
+export const DUO_READABLE_WIDTH_VP = 880;
+export const WIDE_READABLE_WIDTH_VP = 1024;
+
+/**
+ * Wide Width (1024 vp) only applies on regular non-phone screens (tablet / wide unfolded canvas).
+ * Slab phones and foldable cover screens stay at or below `DUO_READABLE_WIDTH_VP` (880 vp), so
+ * showing the Wide Width toggle on phones would be a dead no-op.
+ */
+export function showsWideWidthToggle(isRegular: boolean, isPhone: boolean): boolean {
+  return isRegular && !isPhone;
+}
+
+/**
+ * Resolves the effective reading column maximum width in vp, enabling `WIDE_READABLE_WIDTH_VP`
+ * only when the layout supports the toggle and the user opted in.
+ */
+export function resolveReadingMaxWidth(
+  baseMaxVp: number,
+  isRegular: boolean,
+  isPhone: boolean,
+  wideEnabled: boolean
+): number {
+  if (wideEnabled && showsWideWidthToggle(isRegular, isPhone)) {
+    return Math.max(baseMaxVp, WIDE_READABLE_WIDTH_VP);
+  }
+  return baseMaxVp;
+}

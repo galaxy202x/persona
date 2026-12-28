@@ -480,6 +480,7 @@ fun ConversationPane(
         val lastRow = rows.lastOrNull()
         val tailLength = when (lastRow) {
             is TranscriptRow.MessageRow -> lastRow.text.length
+            is TranscriptRow.SupervisionRow -> lastRow.line.length
             is TranscriptRow.ToolGroupRow -> lastRow.steps.size + workPreviews[lastRow.stableId].orEmpty().length
             null -> 0
         }
@@ -675,6 +676,7 @@ fun ConversationPane(
                         val topGap = if (item.continuesPrevious) 0.dp else SpatialTokens.GapMin
                         Box(modifier = Modifier.fillMaxWidth().padding(top = topGap)) {
                             when (item) {
+                                is TimelineListItem.Supervision -> SpatialSupervisionNotice(item.row.line)
                                 is TimelineListItem.MessageSlice -> {
                                     val starSource = if (starredActions != null && state.starredMessages.supported) {
                                         persona.spacepro.state.SpatialStarredMessagesModel.sourceForRow(session, item.row)
@@ -1163,6 +1165,11 @@ internal sealed interface TimelineListItem {
         override val continuesPrevious: Boolean = chunkIndex > 0
     }
 
+    data class Supervision(val row: TranscriptRow.SupervisionRow) : TimelineListItem {
+        override val key: String = row.stableId
+        override val continuesPrevious: Boolean = false
+    }
+
     data class ToolGroup(val row: TranscriptRow.ToolGroupRow) : TimelineListItem {
         override val key: String = row.stableId
         override val continuesPrevious: Boolean = false
@@ -1567,6 +1574,7 @@ internal fun flattenTimelineItems(
     val out = ArrayList<TimelineListItem>(rows.size)
     rows.forEachIndexed { rowIdx, row ->
         when (row) {
+            is TranscriptRow.SupervisionRow -> out += TimelineListItem.Supervision(row)
             is TranscriptRow.ToolGroupRow -> out += TimelineListItem.ToolGroup(row)
             is TranscriptRow.MessageRow -> {
                 if (row.isUser || row.text.isBlank()) {
@@ -1663,6 +1671,24 @@ internal fun flattenTimelineItems(
         }
     }
     return TimelineFlattenResult(items = out, pendingLargeFinalized = pendingLarge.orEmpty())
+}
+
+@Composable
+internal fun SpatialSupervisionNotice(line: String) {
+    val ink = LocalSpatialPalette.current.secondaryInk
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SpatialLeadingIcon(R.drawable.ic_spacepro_bell, tint = ink)
+        Text(
+            text = if (line.isBlank()) stringResource(R.string.spacepro_models_demo_supervise_name) else line,
+            style = spatialMetaStyle(),
+            color = ink,
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 @Composable

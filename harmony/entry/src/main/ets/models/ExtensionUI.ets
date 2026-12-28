@@ -16,7 +16,7 @@ import type {
 import type { ExtensionUIStreamSnapshot, ExtensionViewRecord } from '../core/ExtensionViewTree';
 import { url, util } from '@kit.ArkTS';
 import { ClientModel } from './ClientModel';
-import { extensionAllSlotsPath, extensionIdentity } from './Compatibility';
+import { extensionIdentity } from './Compatibility';
 import { segment } from './HubRepository';
 import { Wire } from './Wire';
 import type { ResourceRow } from './Wire';
@@ -1276,7 +1276,7 @@ export class ExtensionUIModel implements ExtensionPresentation {
       return this.resolvedUploadSpecs.get(page.ui);
     }
     try {
-      const result = await client.repo().call(extensionAllSlotsPath(client.features));
+      const result = await client.repo().call('/api/v1/extensions/-/ui');
       if (!this.ownerCurrent() || this.client !== client) return undefined;
       const map = new Map<string, ExtensionUploadSpec>();
       for (const row of Wire.rows(result, 'ui')) {

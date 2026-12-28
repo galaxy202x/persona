@@ -242,3 +242,52 @@ func TestOwnerConfirmedRowStartsAtItsRequestedModeOnTheSameTarget(t *testing.T) 
 		t.Fatalf("an unverified row without the owner's confirmation started: %v", err)
 	}
 }
+
+func TestUnverifiedLaunchFailureLogsAndSanitizesDetail(t *testing.T) {
+	var logged string
+	logf := func(format string, args ...any) {
+		logged = format
+	}
+	rawErr := errors.New("failed to reach https://internal.example.test/api for user@example.com at 192.0.2.1 in /Users/alice/secret/repo with bearer tok_secret_value")
+	got := permconfirm.UnverifiedLaunchFailure(
+		assistantwire.TaskPermissionPreview{Requested: proto.ModeBypass, Source: "device", AllowedModes: []string{}},
+		"box", "box", "", rawErr, logf,
+	)
+	if logged == "" {
+		t.Fatal("expected UnverifiedLaunchFailure to log the failure")
+	}
+	if got.Reason != "unverified" || got.UnverifiedCause != assistantwire.PlanUnverifiedCauseLaunchFailed || got.Machine != "box" {
+		t.Fatalf("got %+v, want unverified launch_failed on box", got)
+	}
+	if permconfirm.OwnerConfirmable(got) {
+		t.Fatalf("launch_failed row must not be owner-confirmable: %+v", got)
+	}
+	for _, forbidden := range []string{"https://internal.example.test", "user@example.com", "192.0.2.1", "/Users/alice/secret/repo", "tok_secret_value"} {
+		if strings.Contains(got.UnverifiedDetail, forbidden) {
+			t.Fatalf("unverified_detail leaked %q: %q", forbidden, got.UnverifiedDetail)
+		}
+	}
+	for _, want := range []string{"<url>", "<redacted>", "<ip>", "<path>"} {
+		if !strings.Contains(got.UnverifiedDetail, want) {
+			t.Fatalf("unverified_detail missing %q: %q", want, got.UnverifiedDetail)
+		}
+	}
+
+	drifted := permconfirm.UnverifiedLaunchFailure(
+		assistantwire.TaskPermissionPreview{AllowedModes: []string{}},
+		"box", "box", "", errors.New("resolved launch drifted from explicit preflight choices"), nil,
+	)
+	if drifted.UnverifiedDetail != "Launch settings drifted from preflight choices." {
+		t.Fatalf("drift detail = %q", drifted.UnverifiedDetail)
+	}
+
+	// Older clients that drop unverified_detail when echoing a preview still allow ready rows to start.
+	ready := assistantwire.TaskPermissionPreview{Requested: proto.ModeBypass, Effective: proto.ModeBypass, AllowedModes: []string{proto.ModeBypass}, Revision: "rev-ready"}
+	drifted.Revision = "rev-fail"
+	echoed := slices.Clone([]assistantwire.TaskPermissionPreview{ready, drifted})
+	echoed[1].UnverifiedDetail = ""
+	echoed[1].UnverifiedCause = ""
+	if err := permconfirm.CheckConfirmedReview(echoed, []assistantwire.TaskPermissionPreview{ready, drifted}, 1, 1, true); err != nil {
+		t.Fatalf("older client omitting unverified_detail was refused: %v", err)
+	}
+}

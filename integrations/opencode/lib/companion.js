@@ -2148,6 +2148,7 @@ export function createOpencodeCompanion(options = {}) {
     let route
     let sessionId = ''
     let createdState
+    let nativeRecorded = false
     if (!worker) cancelAcpIdleStop()
     try {
       if (!isAsst || !ownTools) route = await mcpProxy.allocate({ assistant: isAsst })
@@ -2171,7 +2172,10 @@ export function createOpencodeCompanion(options = {}) {
       // Leave model empty until ACP reports its actual currentValue or setConfigOption succeeds.
       if (live.has(sessionId) || closedSessions.has(sessionId) || nativeOwner.has(native)) throw new Error('ACP returned an already-owned session')
       // The rotate channel compares later policies with the one this session was created with, across restarts.
-      if (given || isAsst && supervisionReady?.channel === 'rotate') await policyStore.setNative(sessionId, native, policyFingerprint(initialPolicy))
+      if (given || isAsst && supervisionReady?.channel === 'rotate') {
+        await policyStore.setNative(sessionId, native, policyFingerprint(initialPolicy))
+        nativeRecorded = true
+      }
       const s = createLiveState(sessionId, cwd, {
         assistant: isAsst,
         title: initialTitle,
@@ -2183,6 +2187,9 @@ export function createOpencodeCompanion(options = {}) {
       createdState = s
       s.policy = initialPolicy
       s.policyRecord = record
+      if (isAsst && typeof params.memory_dir === 'string' && params.memory_dir) {
+        s.memoryDir = params.memory_dir
+      }
       if (worker) {
         assistantWorkers.bind(worker, s)
         rt.assistantPid(s.id, acp.pid)
@@ -2223,6 +2230,7 @@ export function createOpencodeCompanion(options = {}) {
           client_msg_id: params.client_msg_id,
           assistant: isAsst,
           mode: reqMode || undefined,
+          ...(isAsst ? { memory_dir: params.memory_dir, context: params.context } : {}),
         })
       }
 
@@ -2234,8 +2242,10 @@ export function createOpencodeCompanion(options = {}) {
       ;(seed?.mcpRoute || route)?.release()
       if (createdState && live.get(sessionId) === createdState) {
         live.delete(sessionId)
+        if (createdState.native !== createdState.id) nativeOwner.delete(createdState.native)
         await acp.closeSession(createdState.native).catch(() => {})
       }
+      if (nativeRecorded) await policyStore.removeNative?.(sessionId).catch(() => {})
       if (worker) await assistantWorkers.discard(worker)
       else scheduleAcpIdleStop()
       await policyStore.remove(record)
@@ -2826,6 +2836,7 @@ export function createOpencodeCompanion(options = {}) {
     await policyStore.stop()
     supervisionReady = null
     live.clear()
+    nativeOwner.clear()
     mcpProxy.stop()
     rt.stop()
     try { db?.close() } catch {}

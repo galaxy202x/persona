@@ -1,4 +1,5 @@
 import type { HubAccess } from '../core/HubAccess';
+import type { MessageReceiptTarget } from '../core/TransportPolicy';
 import type { HubCompatState } from '../core/HubCompat';
 import {
   CLIENT_PROTOCOL,
@@ -7,7 +8,18 @@ import {
   hubCompatFromErrorCode,
   hubCompatHeaders
 } from '../core/HubCompat';
-import { MAX_VIA_CANDIDATES, canonicalUrlKey, isAllowedAltAddress, isLanAltUrl, normalizeViaHttpsUrl } from '../core/MeshPairing';
+import {
+  MAX_VIA_CANDIDATES,
+  canonicalUrlKey,
+  constantTimePinEqual,
+  isAllowedAltAddress,
+  isLanAltUrl,
+  isValidSpkiPin,
+  normalizePinSet,
+  normalizeViaHttpsUrl,
+  pinSetMatches
+} from '../core/MeshPairing';
+import type { SpkiPinSet } from '../core/MeshPairing';
 import { SocketReceiveBuffer } from '../core/SocketReceiveBuffer';
 import { ReconnectEpochFence } from '../core/ReconnectEpochFence';
 import { isMeasuredRequest, isSocketCloseCode, urlTemplate } from '../core/NetworkTelemetry';
@@ -15,10 +27,10 @@ import type { HttpRequestTelemetryInput, LinkSwitchReason, SocketEnd, SocketLife
 import { TransportBackpressureQueue } from '../core/TransportBackpressure';
 import type { OutboundFrameReplaceCategory } from '../core/TransportBackpressure';
 import { NativeScreenVideo } from './NativeScreenVideo';
-import { defaultHealthIntakeRoute, legacyClientHeader, legacyOperationHeader } from '../core/WireCompatibility';
+import { defaultHealthIntakeRoute } from '../core/WireCompatibility';
 import { extensionStreamManagerOverride } from '../core/VoiceManagerRouting';
 import { clientLocale } from '../core/ClientLocale';
-import { bundleManager } from '@kit.AbilityKit';
+import { getCachedBundleInfo, isDebugBundle } from './BundleInfoCache';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -88,11 +100,7 @@ export interface TransportProxy {
 }
 
 export function isDebugAppBuild(): boolean {
-  try {
-    return bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION).appInfo?.debug === true;
-  } catch (_) {
-    return false;
-  }
+  return isDebugBundle();
 }
 
 export function isDebugLoopbackMockUrl(rawUrl: string, debugBuild: boolean = isDebugAppBuild()): boolean {
@@ -108,6 +116,7 @@ export class EndpointConfig {
   readonly hubId: string;
   readonly token: string;
   readonly pin: string;
+  readonly pinNext: string;
   readonly managerId: string;
   readonly alternateUrls: string[];
   readonly viaUrls: string[];
@@ -116,6 +125,7 @@ export class EndpointConfig {
   readonly hubName: string;
   readonly tlsPort: number;
   readonly viaPins: Record<string, string>;
+  readonly viaPinNexts: Record<string, string>;
   readonly proxy: TransportProxy | undefined;
   readonly access: HubAccess | undefined;
   constructor(
@@ -132,14 +142,18 @@ export class EndpointConfig {
     activeIsVia: boolean = false,
     hubName: string = '',
     tlsPort: number = 0,
-    viaPins?: Record<string, string>
+    viaPins?: Record<string, string>,
+    pinNext: string = '',
+    viaPinNexts?: Record<string, string>
   ) {
     // URL parsers can canonicalize aliases such as 127.1 to 127.0.0.1. Check the input too.
     this.literalLoopback = isDebugLoopbackMockUrl(baseUrl, true);
     this.baseUrl = normalizeBaseUrl(baseUrl);
     this.hubId = hubId;
     this.token = token;
-    this.pin = normalizePin(pin);
+    const normalizedPins = normalizePinSet(normalizePin(pin), normalizePin(pinNext));
+    this.pin = normalizedPins.primary;
+    this.pinNext = normalizedPins.next;
     this.managerId = managerId;
     this.proxy = proxy; this.access = access;
     if (alternateUrls.length > 8) throw new Error('invalid_endpoint');
@@ -171,10 +185,24 @@ export class EndpointConfig {
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
         const v = viaPins[k];
-        if (typeof v === 'string' && v.trim()) clonedViaPins[k] = v.trim();
+        if (typeof v === 'string' && v.trim()) clonedViaPins[k] = normalizePin(v);
       }
     }
     this.viaPins = clonedViaPins;
+    const clonedViaPinNexts: Record<string, string> = {};
+    if (viaPinNexts) {
+      const keys = Object.keys(viaPinNexts);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const primaryVia = clonedViaPins[k] || '';
+        const v = viaPinNexts[k];
+        if (primaryVia && typeof v === 'string' && v.trim()) {
+          const normalizedNext = normalizePinSet(primaryVia, normalizePin(v)).next;
+          if (normalizedNext) clonedViaPinNexts[k] = normalizedNext;
+        }
+      }
+    }
+    this.viaPinNexts = clonedViaPinNexts;
   }
 }
 
@@ -276,7 +304,7 @@ export interface HttpTextResponse {
 function normalizePin(pin: string): string {
   if (!pin) return '';
   const normalized = pin.trim();
-  if (!/^[A-Za-z0-9_-]{43}$/.test(normalized)) throw new Error('invalid_pin');
+  if (!isValidSpkiPin(normalized)) throw new Error('invalid_pin');
   return normalized;
 }
 
@@ -381,19 +409,12 @@ function sha256SPKI(publicKey: cryptoFramework.PubKey): string {
   return new util.Base64Helper().encodeToStringSync(digest.data, util.Type.BASIC_URL_SAFE).replace(/=+$/, '');
 }
 
-async function certificateMatchesPin(encoded: cert.EncodingBlob, pin: string): Promise<boolean> {
+async function certificateMatchesPinSet(encoded: cert.EncodingBlob, pin: string, pinNext: string = ''): Promise<boolean> {
   if ((encoded.encodingFormat !== cert.EncodingFormat.FORMAT_DER && encoded.encodingFormat !== cert.EncodingFormat.FORMAT_PEM) ||
     encoded.data.length > 128 * 1024) return false;
   const x509 = await cert.createX509Cert(encoded);
   const actual = await sha256SPKI(x509.getPublicKey());
-  return constantTimeEqual(actual, pin);
-}
-
-function constantTimeEqual(left: string, right: string): boolean {
-  let difference = left.length ^ right.length;
-  const max = Math.max(left.length, right.length);
-  for (let i = 0; i < max; i++) difference |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
-  return difference === 0;
+  return pinSetMatches(actual, pin, pinNext);
 }
 
 function errorCode(body: string, path: string, method: string, status: number): string {
@@ -561,7 +582,8 @@ export class HubTransport {
   private readonly endpoint: ParsedEndpoint;
   private readonly hubId: string;
   private readonly token: string;
-  private readonly pin: string;
+  private pin: string;
+  private pinNext: string;
   private readonly managerId: string;
   private readonly streamPath: string;
   private readonly proxy: TransportProxy | undefined;
@@ -615,8 +637,12 @@ export class HubTransport {
     this.access = config.access; this.credentialOrigin = hubCredentialOrigin(config.baseUrl);
     this.hubId = config.hubId;
     this.token = config.token;
-    // Preserve hub SHA-256 `fp` pins on saved EndpointConfig/HubProfile, stripping only per-connection when dialing LAN HTTP alternates.
-    this.pin = (this.endpoint.scheme !== 'https' && isLanAltUrl(config.baseUrl)) ? '' : config.pin;
+    // Preserve hub SHA-256 `fp`/`fp_next` pins on saved EndpointConfig/HubProfile, stripping only per-connection when dialing LAN HTTP alternates.
+    const stripLanPin = this.endpoint.scheme !== 'https' && isLanAltUrl(config.baseUrl);
+    const emptyPins: SpkiPinSet = { primary: '', next: '' };
+    const activePins: SpkiPinSet = stripLanPin ? emptyPins : normalizePinSet(config.pin, config.pinNext);
+    this.pin = activePins.primary;
+    this.pinNext = activePins.next;
     const isVideoStream = /^\/api\/v1\/machines\/[^/]+\/screen\/video\/connect(?:\?|$)/.test(streamPath);
     this.inboundLimit = streamPath === '/api/v1/ws' ? MAX_HUB_EVENT_BYTES : isVideoStream ? 8 * 1024 * 1024 : MAX_FRAME_BYTES;
     this.managerId = config.managerId; this.streamPath = streamPath; routePath(this.endpoint, streamPath);
@@ -630,6 +656,19 @@ export class HubTransport {
 
   getCloseCode(): number { return this.closeCode; }
   getCloseReason(): string { return this.closeReason; }
+  getPinSet(): SpkiPinSet { return { primary: this.pin, next: this.pinNext }; }
+  updatePinSet(pin: string, pinNext: string = ''): void {
+    if (this.endpoint.scheme !== 'https') {
+      if (pin || pinNext) throw new Error('pin_requires_https');
+      this.pin = '';
+      this.pinNext = '';
+      return;
+    }
+    const normalized = normalizePinSet(normalizePin(pin), normalizePin(pinNext));
+    if (this.pin && !normalized.primary) throw new Error('invalid_pin');
+    this.pin = normalized.primary;
+    this.pinNext = normalized.next;
+  }
 
   private streamNetwork:StreamNetworkRule|undefined;
   private outgoingLimit(opcode:number):number {
@@ -648,7 +687,7 @@ export class HubTransport {
     this.assertLive(this.generation); this.children = this.children.filter((child: HubTransport) => !child.closed);
     if (this.children.length >= 4) throw new Error('stream_limit');
     const streamManager = extensionStreamManagerOverride(path, this.managerId);
-    const config = new EndpointConfig(this.endpoint.origin + this.endpoint.basePath, this.hubId, this.token, this.pin, streamManager, [], this.proxy, this.access);
+    const config = new EndpointConfig(this.endpoint.origin + this.endpoint.basePath, this.hubId, this.token, this.pin, streamManager, [], this.proxy, this.access, [], '', false, '', 0, undefined, this.pinNext);
     config.debugLoopbackMock = this.debugLoopbackMock;
     if (network && (!network.current() || this.proxy && network.directOnly)) throw new Error('audio_network_unverified');
     const child = new HubTransport(config, path); child.streamNetwork=network; this.children.push(child); return child;
@@ -658,10 +697,12 @@ export class HubTransport {
   }
 
   private clientMetadata(): ClientMetadata {
-    const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+    const info = getCachedBundleInfo(false);
     const os: ClientOSMetadata = { name: 'HarmonyOS', version: deviceInfo.osFullName, sdk: deviceInfo.sdkApiVersion };
-    const version = /^[A-Za-z0-9._+-]{1,64}$/.test(info.versionName) ? info.versionName : String(info.versionCode);
-    return { platform: 'harmony', version: version, build: String(info.versionCode), os: os };
+    const versionName = typeof info?.versionName === 'string' ? info.versionName : '';
+    const versionCode = typeof info?.versionCode === 'number' && Number.isFinite(info.versionCode) ? info.versionCode : 0;
+    const version = /^[A-Za-z0-9._+-]{1,64}$/.test(versionName) ? versionName : String(versionCode);
+    return { platform: 'harmony', version: version, build: String(versionCode), os: os };
   }
   private appBuildNumber(): number {
     try {
@@ -683,7 +724,7 @@ export class HubTransport {
     for (const key of Object.keys(compatHeaders)) {
       headers[key] = compatHeaders[key];
     }
-    headers[legacyClientHeader] = identity; return headers;
+    return headers;
   }
 
   hello(features: string[]): boolean {
@@ -747,7 +788,7 @@ export class HubTransport {
       if (context.x509Certs && context.x509Certs.length) encoded = await context.x509Certs[0].getEncoded();
       else if (context.pemCerts && context.pemCerts.length) encoded = { data: utf8(context.pemCerts[0]), encodingFormat: cert.EncodingFormat.FORMAT_PEM };
       else return false;
-      const valid = await certificateMatchesPin(encoded, this.pin);
+      const valid = await certificateMatchesPinSet(encoded, this.pin, this.pinNext);
       setStatus(valid ? 'matched' : 'pin_mismatch');
       return valid;
     } catch (error) {
@@ -758,7 +799,8 @@ export class HubTransport {
   }
 
   private async requestData(path: string, method: string, body: rcp.RequestContent | undefined, contentType: string, limit: number, opId: string, acceptTransfer: boolean = false, transferTimeout: number = REQUEST_TIMEOUT_MS, extraHeaders?: Record<string, string>, allowNotModified: boolean = false, binaryOptions?: BinaryReadOptions,
-    textBytes?: number, previousTry?: HubRequestMetrics, unconditionalRetry: boolean = false, dedicatedSession: boolean = false): Promise<BytesResponse> {
+    textBytes?: number, previousTry?: HubRequestMetrics, unconditionalRetry: boolean = false, dedicatedSession: boolean = false,
+    receiptTarget: MessageReceiptTarget = 'agent'): Promise<BytesResponse> {
     const generation = this.generation; this.assertLive(generation);
     const verb = method.toUpperCase();
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(verb)) throw new Error('invalid_method');
@@ -794,7 +836,7 @@ export class HubTransport {
     if (body !== undefined) headers['Content-Type'] = contentType;
     if (opId) {
       if (!/^[A-Za-z0-9._:-]{1,128}$/.test(opId)) throw new Error('invalid_operation_id');
-      headers['X-Persona-Op-Id'] = opId; headers[legacyOperationHeader] = opId;
+      headers['X-Persona-Op-Id'] = opId;
     }
     const useDedicated = dedicatedSession || !!binaryOptions;
     const session = useDedicated ? this.createRcpSession() : this.acquirePooledHttpSession();
@@ -934,7 +976,7 @@ export class HubTransport {
         if (response.statusCode === 202 && !['GET', 'HEAD'].includes(verb) && !acceptTransfer && !offloadRunRequest && !outboundApprovalPost) {
           const receipt = utf8String(bytes, false);
           if (!recordedDecision202(verb, path, receipt)) {
-            const state = messagePost ? heldReceipt202(receipt, opId) : 'pending';
+            const state = messagePost ? heldReceipt202(receipt, opId, receiptTarget) : 'pending';
             if (state !== 'held') throw new HttpFailure(202, state === 'unknown' ? 'result_unknown' : 'pending', true, state === 'pending');
           }
         }
@@ -993,7 +1035,7 @@ export class HubTransport {
       }
     }
     return this.requestData(path, method, body, contentType, limit, opId, acceptTransfer, transferTimeout, extraHeaders,
-      allowNotModified, binaryOptions, textBytes, metrics, true, dedicatedSession);
+      allowNotModified, binaryOptions, textBytes, metrics, true, dedicatedSession, receiptTarget);
   }
 
   async requestWithResponse(
@@ -1020,7 +1062,8 @@ export class HubTransport {
       headers: response.headers || {}
     };
   }
-  async request(path: string, method: string = 'GET', body: string = '', opId: string = '', messageRequestBytes: number = MAX_HTTP_BYTES, transferTimeout: number = REQUEST_TIMEOUT_MS, extraHeaders?: Record<string, string>): Promise<string> {
+  async request(path: string, method: string = 'GET', body: string = '', opId: string = '', messageRequestBytes: number = MAX_HTTP_BYTES,
+    transferTimeout: number = REQUEST_TIMEOUT_MS, extraHeaders?: Record<string, string>, receiptTarget: MessageReceiptTarget = 'agent'): Promise<string> {
     const verb = method.toUpperCase();
     const requestLimit = maxRequestBytesFor(verb, path, messageRequestBytes);
     const textBytes = utf8(body).length;
@@ -1038,7 +1081,8 @@ export class HubTransport {
       !earlier && /\/items(?:\?|$)/.test(path) ? 'transport_failed' : 'request_updated');
     let response: BytesResponse;
     try {
-      response = await this.requestData(path, method, body || undefined, 'application/json', responseLimit, opId, false, transferTimeout, extraHeaders, false, undefined, textBytes);
+      response = await this.requestData(path, method, body || undefined, 'application/json', responseLimit, opId, false,
+        transferTimeout, extraHeaders, false, undefined, textBytes, undefined, false, false, receiptTarget);
     } catch (error) {
       if (paged && !fence.current(ticket)) throw retired();
       throw error as Error;
@@ -1230,7 +1274,7 @@ export class HubTransport {
     if (this.pin) {
       this.connectionStage = 'cert_pin';
       const remote = await this.withTimeout(ws.getRemoteCertificate(), REQUEST_TIMEOUT_MS, 'certificate_timeout');
-      if (!await certificateMatchesPin(remote, this.pin)) throw new Error('hub_pin_mismatch');
+      if (!await certificateMatchesPinSet(remote, this.pin, this.pinNext)) throw new Error('hub_pin_mismatch');
     }
     this.assertLive(generation); this.socketTrusted = true;
     this.connectionStage = 'upgrade_key';
@@ -1335,7 +1379,7 @@ export class HubTransport {
     const upgrade = (parsed.get('upgrade') || '').toLowerCase().split(',').map((v: string) => v.trim());
     const connection = (parsed.get('connection') || '').toLowerCase().split(',').map((v: string) => v.trim());
     const accept = parsed.get('sec-websocket-accept') || '';
-    if (!accept || !this.socketTrusted || !this.upgradeRequested || !upgrade.includes('websocket') || !connection.includes('upgrade') || !constantTimeEqual(accept, this.expectedAccept)) {
+    if (!accept || !this.socketTrusted || !this.upgradeRequested || !upgrade.includes('websocket') || !connection.includes('upgrade') || !constantTimePinEqual(accept, this.expectedAccept)) {
       this.failSocket(new Error('invalid_upgrade')); return;
     }
     this.rx.consume(end + 4);

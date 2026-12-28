@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/tunnel"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -121,6 +122,7 @@ type Machine struct {
 	dialErrAt           time.Time
 	lastSeen            time.Time
 	sessions            []proto.Session
+	sessionOffsets      proto.SessionOffsets     // first row per ID, installed with sessions under mu
 	sessionsListed      bool                     // the current connection has really supplied a snapshot, successful empty ones included
 	initialListDone     bool                     // at least one sessions.list RPC succeeded on the current connection
 	sessionsComplete    bool                     // the latest accepted session list itself is complete (combined with initialListDone on read)
@@ -263,8 +265,9 @@ type Machine struct {
 	// changes.
 	localNote string
 	// dialTailcat replaces dialing the node over tailcat, probeDirect checking that ssh works (tests).
-	dialTailcat func(context.Context) (net.Conn, error)
-	probeDirect func(context.Context) error
+	dialTailcat  func(context.Context) (net.Conn, error)
+	resetTailcat func()
+	probeDirect  func(context.Context) error
 	// dialNode replaces every way to the node with a connection to an in-process one (tests).
 	dialNode func(context.Context) (net.Conn, error)
 
@@ -570,7 +573,7 @@ type nodePipe struct {
 	lastErr func() string
 	close   func() // ends it and waits until it is gone
 	// activity is when bytes last moved either way (tailcat only: watchTailcat pings only an idle connection).
-	activity *activityConn
+	activity *tunnel.ActivityConn
 }
 
 // shutdownStepTimeout bounds draining a node's pipes once its process is gone.
@@ -596,14 +599,13 @@ func (m *Machine) open(ctx context.Context, via string) (*nodePipe, error) {
 		return m.dialService(ctx)
 	}
 	if via == "tailcat" {
-		dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		c, err := m.tailcatDial(dctx)
 		if err != nil {
 			return nil, err
 		}
-		ac := &activityConn{Conn: c, now: m.timings.now}
-		ac.touch()
+		ac := tunnel.TrackActivity(c, m.timings.now)
 		return &nodePipe{r: ac, w: ac, lastErr: func() string { return "" }, close: func() { _ = c.Close() }, activity: ac}, nil
 	}
 	if via == "ssh" && m.nodeCmd == nil {
@@ -1236,10 +1238,10 @@ func (m *Machine) recordDeltaLocked(delta SessionDelta) {
 }
 
 func (m *Machine) setSessionsStateDelta(list []proto.Session, markInitial, complete bool, delta SessionDelta) bool {
-	m.takeRows(list)
+	offsets := m.takeRows(list)
 	m.mu.Lock()
 	annotated, fences := m.reconcileRouteLeasesLocked(list)
-	m.sessions = list
+	m.sessions, m.sessionOffsets = list, offsets
 	m.sessionsListed = true
 	if markInitial {
 		m.initialListDone = true
@@ -1330,11 +1332,14 @@ func (m *Machine) sessionDeltaBetweenLocked(sinceRev, untilRev uint64) SessionDe
 // one a list can carry (transcript.ListTitle, #16343). A node from before that cut sends whatever its agents stored as
 // a title, a whole opening prompt among them; every reader of the kept list (the assistant, the archive, the list the
 // hub and the apps get) then has the cut one.
-func (m *Machine) takeRows(list []proto.Session) {
+func (m *Machine) takeRows(list []proto.Session) proto.SessionOffsets {
+	offsets := make(proto.SessionOffsets, len(list))
 	for i := range list {
 		list[i].MachineID = m.cfg.ID
 		list[i].Title = transcript.ListTitle(list[i].Title)
+		offsets.Record(list[i].SessionID, i)
 	}
+	return offsets
 }
 
 func (m *Machine) currentConnectionListedLocked(now time.Time) bool {
@@ -1402,37 +1407,34 @@ func (m *Machine) sessionsWhere(keep func(*proto.Session) bool) []proto.Session 
 func (m *Machine) session(id string) (proto.Session, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for i := range m.sessions { // by index: a range value copies every (large) session it passes
-		if m.sessions[i].SessionID == id {
-			return m.sessions[i], true
-		}
-	}
-	return proto.Session{}, false
+	return m.sessionOffsets.Lookup(m.sessions, id)
 }
 
 // decodeSessions decodes a node's sessions.changed as json.Unmarshal does, false when it does not decode: only the
 // sessions whose bytes changed since its last list (proto.SessionListDecoder), unless the event is one
 // proto.ScanSessionList leaves to json.Unmarshal. raws are the rows' bytes, nil for a list json.Unmarshal decoded.
-func (m *Machine) decodeSessions(params json.RawMessage) (list []proto.Session, raws []string, incomplete bool, ok bool) {
+// present reports whether the event carried a "sessions" member, including an explicit null: that is a complete empty
+// list, while a missing member is an inventory the node did not give.
+func (m *Machine) decodeSessions(params json.RawMessage) (list []proto.Session, raws []string, incomplete, present bool, ok bool) {
 	if rest, rows, scanned := proto.ScanSessionList(params); scanned && proto.DecodeChangedSessions {
 		if len(rest) > 2 {
 			var meta struct {
 				Incomplete bool `json:"incomplete"`
 			}
 			if err := json.Unmarshal(rest, &meta); err != nil {
-				return nil, nil, false, false
+				return nil, nil, false, false, false
 			}
 			incomplete = meta.Incomplete
 		}
 		list, raws, err := m.lists.Decode(rows)
-		return list, raws, incomplete, err == nil
+		// ScanSessionList accepts only an array value for sessions, so the member is present here.
+		return list, raws, incomplete, true, err == nil
 	}
-	var p struct {
-		Sessions   []proto.Session `json:"sessions"`
-		Incomplete bool            `json:"incomplete"`
+	var p devicewire.SessionsListReply // the same members as a sessions.list answer
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, nil, false, false, false
 	}
-	err := json.Unmarshal(params, &p)
-	return p.Sessions, nil, p.Incomplete, err == nil
+	return p.Sessions, nil, p.Incomplete, p.SessionsPresent, true
 }
 
 // onEvent takes what is the manager's of a node's event, and passes every event on to the hub as it came.
@@ -1480,29 +1482,33 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		defer m.sessionsEventMu.Unlock() // held through OnEvent and forward below
 		var list []proto.Session
 		var raws []string
-		var incomplete bool
+		var incomplete, present bool
 		var ok bool
 		if patched && patchedList != nil {
 			list, raws, ok = patchedList, patchedRaws, true
+			present = true // a patch rebuilds the whole list
 		} else {
-			list, raws, incomplete, ok = m.decodeSessions(params)
+			list, raws, incomplete, present, ok = m.decodeSessions(params)
 		}
 		if !ok {
 			m.listBase.forget()
 		} else {
-			if incomplete {
+			// A missing sessions member is an inventory the node did not give: treat it as incomplete. An explicit
+			// null is a complete empty list (nodes through v0.24 encode zero sessions as null).
+			complete := present && !incomplete
+			if !complete {
 				m.listBase.lost() // the node writes whole lists until a complete one: no request is outstanding
 			} else {
 				m.listBase.take(list, raws, patched)
 			}
 			var annotated bool
-			if patched && !incomplete {
+			if patched && complete {
 				annotated = m.setSessionsPatchEvent(list, true, patchedDelta)
 			} else {
-				annotated = m.setSessionsEvent(list, !incomplete)
+				annotated = m.setSessionsEvent(list, complete)
 			}
 			if annotated {
-				if raw, err := json.Marshal(sessionEventPayload(list, !incomplete)); err == nil {
+				if raw, err := json.Marshal(sessionEventPayload(list, complete)); err == nil {
 					params = raw
 				}
 			}
@@ -1709,6 +1715,22 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 		if slErr != nil {
 			return nil, slErr
 		}
+		if slSnap.FallbackSeq > 0 {
+			var peerInfo *proto.NodeInfo
+			if conn, ok := ctx.Value(stateLoadConnKey{}).(*nodeConn); ok && conn != nil {
+				peerInfo = conn.negotiatedInfo.Load()
+			} else {
+				m.mu.Lock()
+				if m.peer != nil && (m.info.Protocol > 0 || m.info.Version != "") {
+					infoCopy := m.info
+					peerInfo = &infoCopy
+				}
+				m.mu.Unlock()
+			}
+			if !allowStateLoadStopLossSnapshot(peerInfo, true) {
+				return nil, errors.New("authoritative stop-loss snapshot unavailable")
+			}
+		}
 		answer := map[string]any{"sessions": out, "stop_loss": slSnap, "keeps_rewinds": true}
 		var request struct {
 			AgyIdleQuotas bool `json:"agy_idle_quotas"`
@@ -1737,12 +1759,6 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 			features["sessions"] = true
 		}
 		return features, nil
-	case "usage.resplit.status": // the last week split by directory once (usage_resplit.go)
-		return m.d.usageResplitStatus(ctx, m.cfg.ID, params, time.Now())
-	case "usage.resplit":
-		sctx, cancel := m.storeCtx()
-		defer cancel()
-		return m.d.putUsageResplit(sctx, m.cfg.ID, params, time.Now())
 	case "usage.backfill.status": // the token usage backfill (usage_backfill.go)
 		return m.d.usageBackfillStatus(ctx, m.cfg.ID, params, time.Now())
 	case "usage.backfill":

@@ -324,6 +324,10 @@ func findMatchingJqParen(s string, start, end int) (int, bool) {
 	depth := 1
 	for i := start; i < end; i++ {
 		switch s[i] {
+		case '#':
+			for i < end && s[i] != '\n' {
+				i++
+			}
 		case '"':
 			i++
 			for i < end {

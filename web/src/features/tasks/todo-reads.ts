@@ -163,7 +163,7 @@ async function fetchTodoByDomain(id: string, manager: string | undefined, owner:
     headers: stampedHeaders(manager),
     isAuthContextCurrent: () => owner === credentialOwner(),
   };
-  if (!taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel)) {
+  if (!taskDomainBackboneEnabled(getState().features)) {
     return fetchTodo(id, manager, owner, signal);
   }
   const known = getState().todos.find((t) => t.id === id && (!manager || sameManager(t.manager, manager)));
@@ -284,7 +284,23 @@ export function todoWithDetail(row: Todo | undefined, detail: Snapshot<Todo | nu
   if (!detail.loading && !detail.error && !rowIsNewer && !reread) return full;
   const listCloseGuardAuthoritative = row.close_guard !== undefined || row.close_guard_known === true || row.view !== undefined;
   const preservedCloseGuard = listCloseGuardAuthoritative ? {} : { close_guard: full.close_guard };
-  if (row.notes !== undefined) return rowIsNewer ? row : { ...row, ...preservedCloseGuard, supervision: full.supervision };
+  // Only a Core task summary (`taskSummaryToTodo` row) structurally omits the detail-only decision fields, so it
+  // inherits the detail's while a background refresh is in flight and the owner's card does not flicker away and back.
+  // A row that carries the fields (detail, card or legacy) states their absence itself: a legacy `/todos?fields=list`
+  // row can also hold a phase and no notes preview, but its omission is authoritative. An explicit own undefined is a
+  // confirmed clear (reconcileTodoAnswerRow, DecisionLater.saved), and the summary's ask_pending disproves an ask when
+  // absent.
+  const has = (key: "ask" | "decision_review" | "decision_later") => Object.prototype.hasOwnProperty.call(row, key);
+  const summaryOnly = row.core_summary === true && row.phase !== undefined && row.notes === undefined
+    && row.card_version === undefined && row.notes_preview === undefined;
+  const decision = summaryOnly
+    ? {
+        ask: has("ask") || row.ask_pending !== true ? row.ask : full.ask,
+        decision_review: has("decision_review") ? row.decision_review : full.decision_review,
+        decision_later: has("decision_later") ? row.decision_later : full.decision_later,
+      }
+    : { ask: row.ask, decision_review: row.decision_review, decision_later: row.decision_later };
+  if (row.notes !== undefined) return rowIsNewer ? row : { ...row, ...preservedCloseGuard, ...decision, supervision: full.supervision };
   return {
     ...row,
     manager: row.manager ?? full.manager,
@@ -293,6 +309,7 @@ export function todoWithDetail(row: Todo | undefined, detail: Snapshot<Todo | nu
     lineage: full.lineage ?? row.lineage,
     planned_run: full.planned_run,
     ...preservedCloseGuard,
+    ...decision,
     supervision: rowIsNewer ? mergeProjectedSupervision(row.supervision, full.supervision) : full.supervision,
   };
 }
@@ -318,7 +335,7 @@ export function useTodoSearchNotes(todos: readonly Todo[], searching: boolean) {
     // Strict domain backbone: the legacy bulk `fields=notes` projection has no `/tasks` summary twin (TaskSummary
     // carries no notes). Return an empty window so every projected row is resolved individually through the domain
     // detail reads below (`/tasks/{id}` or the personal item), which do carry full notes.
-    if (taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel)) {
+    if (taskDomainBackboneEnabled(getState().features)) {
       return new Map<string, string>();
     }
     async function readWindow() {

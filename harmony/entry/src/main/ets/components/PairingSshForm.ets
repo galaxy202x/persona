@@ -37,6 +37,7 @@ export struct PairingSshForm {
   @Local private always: boolean = false;
   @Local private env: NativeEnvironment = nativeEnvironment;
   private viewEpoch: number = 0;
+  private verifyEpoch: number = 0;
   private visible: boolean = false;
 
   aboutToAppear(): void {
@@ -50,18 +51,25 @@ export struct PairingSshForm {
       this.targetHost = target.host === '127.0.0.1' ? '' : target.host; this.targetPort = target.port === 18660 ? '' : String(target.port);
     }
     const epoch = ++this.viewEpoch;
+    this.verifyEpoch++;
     SshDeviceIdentity.publicIdentity('persona-' + (deviceInfo.productModel || 'HarmonyOS')).then((identity: SshPublicIdentity) => {
       if (this.visible && this.viewEpoch === epoch) this.identity = identity;
     }).catch(() => { if (this.visible && this.viewEpoch === epoch) this.error = 'ssh_storage_failed'; });
   }
   aboutToDisappear(): void {
-    this.visible = false; this.viewEpoch++; this.draft.cancelServerCheck();
+    this.visible = false; this.viewEpoch++; this.verifyEpoch++; this.checking = false; this.draft.cancelServerCheck();
     this.identity = undefined; this.privateKeyText = ''; this.phrase = '';
+  }
+  private invalidateVerification(): void {
+    this.verifyEpoch++;
+    this.checking = false;
+    this.draft.cancelServerCheck();
+    this.error = '';
   }
   private serverChanged(): void {
     const old = this.draft.configuration;
     this.fingerprint = this.draft.configured && old.sshHost === this.host.trim() && old.sshPort === Number(this.port) ? old.hostKey : '';
-    this.error = '';
+    this.invalidateVerification();
   }
   private previousAddress(): string {
     const raw = this.hubAddress.trim();
@@ -79,6 +87,7 @@ export struct PairingSshForm {
   }
   private alwaysChanged(value: boolean): void {
     this.always = value;
+    this.verifyEpoch++;
     const old = this.draft.configuration;
     if (!this.draft.configured || old.sshHost !== this.host.trim() || old.sshPort !== Number(this.port) ||
       old.username !== this.username.trim() || old.hostKey !== this.fingerprint.trim() || this.pin.trim() !== this.draft.hubPin ||
@@ -88,33 +97,46 @@ export struct PairingSshForm {
     const next = old.copy(); this.applyPolicy(next,target);
     if (next.routePolicy !== old.routePolicy) this.draft.configure(next,'','',this.pin,true,old.deviceIdentity);
   }
-  private showProblem(error: Error): void {
+  private showProblem(error: Error, epoch: number, vEpoch: number): void {
     const codes = ['ssh_invalid_config','ssh_invalid_key','ssh_key_required','ssh_storage_failed','ssh_busy','ssh_timeout',
       'ssh_connect_failed','ssh_host_key_mismatch','ssh_auth_failed','ssh_proxy_failed','ssh_native_failed'];
-    if (this.visible && error.message !== 'ssh_cancelled') this.error = codes.includes(error.message) ? error.message : 'ssh_invalid_config';
+    if (this.visible && epoch === this.viewEpoch && vEpoch === this.verifyEpoch && error.message !== 'ssh_cancelled') {
+      this.error = codes.includes(error.message) ? error.message : 'ssh_invalid_config';
+    }
   }
   private removeRoute(): void {
+    if (!this.visible) return;
+    const epoch = this.viewEpoch;
     this.getUIContext().showAlertDialog({
       title: tr('phone_pair_ssh_remove_title'), message: tr('phone_pair_ssh_remove_help'),
       primaryButton: {value:tr('cancel'),action:():void=>{}},
-      secondaryButton: {value:tr('ssh_disable'),action:():void=>{ if (this.visible) {this.draft.clear();this.onDone();} }}
+      secondaryButton: {value:tr('ssh_disable'),action:():void=>{
+        if (!this.visible || epoch !== this.viewEpoch) return;
+        this.verifyEpoch++;
+        this.checking = false;
+        this.draft.clear();
+        this.onDone();
+      }}
     });
   }
-  private async testAndSave(config: SshConfiguration, target: SshForwardTarget, epoch: number, revision: number): Promise<void> {
-    if (!this.visible || epoch !== this.viewEpoch || revision !== this.draft.serverRevision()) return;
+  private async testAndSave(config: SshConfiguration, target: SshForwardTarget, epoch: number, vEpoch: number, revision: number, fromVerify: boolean = false): Promise<void> {
+    if (!this.visible || epoch !== this.viewEpoch || vEpoch !== this.verifyEpoch || revision !== this.draft.serverRevision() || (!fromVerify && this.checking)) return;
     this.checking = true;
     try {
-      const privateKey = this.importing ? this.privateKeyText : '', phrase = this.importing ? this.phrase : '';
-      await this.draft.testForward(config, privateKey, phrase, !this.importing, target.host, target.port);
-      if (!this.visible || epoch !== this.viewEpoch) return;
-      this.draft.configure(config, privateKey, phrase, this.pin, true, !this.importing);
+      const useDeviceKey = !this.importing;
+      const privateKey = this.importing ? this.privateKeyText : '', phrase = this.importing ? this.phrase : '', pin = this.pin;
+      const pending = this.draft.testForward(config, privateKey, phrase, useDeviceKey, target.host, target.port);
+      const activeRevision = this.draft.serverRevision();
+      await pending;
+      if (!this.visible || epoch !== this.viewEpoch || vEpoch !== this.verifyEpoch || activeRevision !== this.draft.serverRevision()) return;
+      this.draft.configure(config, privateKey, phrase, pin, true, useDeviceKey);
       this.privateKeyText = ''; this.phrase = ''; this.onDone();
-    } catch (error) { this.showProblem(error as Error); }
-    finally { if (this.visible && epoch === this.viewEpoch) this.checking = false; }
+    } catch (error) { this.showProblem(error as Error, epoch, vEpoch); }
+    finally { if (this.visible && epoch === this.viewEpoch && vEpoch === this.verifyEpoch) this.checking = false; }
   }
   private async verify(): Promise<void> {
-    if (!this.ready()) return;
-    const epoch = this.viewEpoch;
+    if (!this.visible || !this.ready()) return;
+    const epoch = this.viewEpoch, vEpoch = this.verifyEpoch;
     const config = new SshConfiguration();
     config.sshHost = this.host.trim(); config.sshPort = Number(this.port); config.username = this.username.trim();
     const previous = this.fingerprint.trim();
@@ -122,12 +144,12 @@ export struct PairingSshForm {
     try {
       const target = this.forwardTarget(); this.applyPolicy(config,target);
       const identity = await this.draft.observeServer(config.sshHost, config.sshPort);
-      if (!this.visible || epoch !== this.viewEpoch) return;
+      if (!this.visible || epoch !== this.viewEpoch || vEpoch !== this.verifyEpoch) return;
       const revision = this.draft.serverRevision();
       config.hostKey = identity.fingerprint;
       const old = this.draft.configuration;
       if (this.draft.configured && old.sshHost === config.sshHost && old.sshPort === config.sshPort && old.hostKey === config.hostKey) {
-        await this.testAndSave(config, target, epoch, revision); return;
+        await this.testAndSave(config, target, epoch, vEpoch, revision, true); return;
       }
       const changed = !!previous && previous !== config.hostKey;
       const server = config.sshHost + ':' + config.sshPort + '\n';
@@ -138,11 +160,11 @@ export struct PairingSshForm {
         message: server + message + '\n\n' + tr('phone_pair_ssh_confirm_peer'),
         primaryButton: { value: tr('cancel'), action: (): void => {} },
         secondaryButton: { value: tr(changed ? 'phone_pair_ssh_trust_replacement' : 'phone_pair_ssh_trust'), action: (): void => {
-          this.testAndSave(config, target, epoch, revision);
+          void this.testAndSave(config, target, epoch, vEpoch, revision, false);
         }}
       });
-    } catch (error) { this.showProblem(error as Error); }
-    finally { if (this.visible && epoch === this.viewEpoch) this.checking = false; }
+    } catch (error) { this.showProblem(error as Error, epoch, vEpoch); }
+    finally { if (this.visible && epoch === this.viewEpoch && vEpoch === this.verifyEpoch) this.checking = false; }
   }
   private ready(): boolean {
     return !this.checking && !!this.host.trim() && !!this.username.trim() && /^\d{1,5}$/.test(this.port) && Number(this.port) > 0 && Number(this.port) <= 65535 &&
@@ -154,13 +176,14 @@ export struct PairingSshForm {
     return {host:this.targetHost.trim().replace(/^\[|\]$/g,'') || '127.0.0.1',port:this.targetPort.trim() ? Number(this.targetPort) : 18660};
   }
   private async copy(restricted: boolean): Promise<void> {
-    const identity = this.identity; if (!identity) return;
+    const identity = this.identity; if (!this.visible || !identity) return;
+    const epoch = this.viewEpoch;
     try {
       let line = identity.line;
       if (restricted) { const target = this.forwardTarget(); line = identity.restrictedLine(target.host, target.port); }
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, line));
-      if (this.visible) this.getUIContext().getPromptAction().showToast({message: tr('phone_pair_ssh_copied')});
-    } catch (_) { if (this.visible) this.error = 'ssh_invalid_config'; }
+      if (this.visible && epoch === this.viewEpoch) this.getUIContext().getPromptAction().showToast({message: tr('phone_pair_ssh_copied')});
+    } catch (_) { if (this.visible && epoch === this.viewEpoch) this.error = 'ssh_invalid_config'; }
   }
   @Builder devicePublicKey() {
     this.subtitle(tr('phone_pair_ssh_this_key'))
@@ -254,7 +277,7 @@ export struct PairingSshForm {
               onValue:(v:string):void=>{ this.port=v;this.serverChanged(); }})
             Divider().color(Colors.divider).strokeWidth(0.5).margin({left:18})
             SshEndpointRow({label:tr('phone_pair_ssh_user'),value:this.username,prompt:'user',fieldId:'ssh.user',maxLength:128,
-              onValue:(v:string):void=>{ this.username=v; }})
+              onValue:(v:string):void=>{ this.username=v;this.invalidateVerification(); }})
             if (this.fingerprint && this.draft.configured) Column({space:3}) {
               Text(tr('phone_pair_ssh_saved_key'))
                 .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
@@ -270,28 +293,28 @@ export struct PairingSshForm {
             }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(Colors.surface).accessibilityGroup(true).id('ssh.hostKey')
           }.width('100%').backgroundColor(Colors.surface).borderRadius(14).clip(true)
           SshRouteFields({host:this.targetHost,port:this.targetPort,always:this.always,
-            onHost:(value: string): void => {this.targetHost=value;},onPort:(value: string): void => {this.targetPort=value;},
+            onHost:(value: string): void => {this.targetHost=value;this.invalidateVerification();},onPort:(value: string): void => {this.targetPort=value;this.invalidateVerification();},
             onAlways:(value: boolean): void => this.alwaysChanged(value)})
           Button(tr(this.importing ? 'phone_pair_ssh_use_device' : 'phone_pair_ssh_import'),{buttonStyle:ButtonStyleMode.TEXTUAL})
             .constraintSize({minHeight:Tokens.touch})
             .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('buttonSecondary'))
             .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-            .fontColor(Colors.link).onClick(()=>{this.importing=!this.importing;this.privateKeyText='';this.phrase='';}).id('ssh.chooseIdentity')
+            .fontColor(Colors.link).onClick(()=>{this.importing=!this.importing;this.privateKeyText='';this.phrase='';this.invalidateVerification();}).id('ssh.chooseIdentity')
           if (this.importing) Column({space:6}) {
             this.subtitle(tr('phone_pair_ssh_key_help'))
-            if (!this.draft.configured) this.field(tr('ssh_host_key'),this.fingerprint,'ssh.expectedKey',50,InputType.Normal,(v:string)=>{ this.fingerprint=v; })
+            if (!this.draft.configured) this.field(tr('ssh_host_key'),this.fingerprint,'ssh.expectedKey',50,InputType.Normal,(v:string)=>{ this.fingerprint=v;this.invalidateVerification(); })
             TextArea({text:this.privateKeyText,placeholder:tr(this.draft.configured ? 'ssh_replace_key' : 'ssh_private_key')})
               .maxLength(32768).constraintSize({minHeight:100})
               .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
               .minFontScale(Tokens.typeMinScale('secondary'))
               .maxFontScale(Tokens.typeMaxScale('secondary'))
               .placeholderFont({size:Tokens.cappedFontVp('secondary', this.env.fontScale, this.env.isCompactSlab)})
-              .backgroundColor(Colors.surface).onChange((v:string)=>{this.privateKeyText=v;}).id('ssh.privateKey')
-            this.field(tr('ssh_passphrase'),this.phrase,'ssh.passphrase',4096,InputType.Password,(v:string)=>{ this.phrase=v; })
+              .backgroundColor(Colors.surface).onChange((v:string)=>{this.privateKeyText=v;this.invalidateVerification();}).id('ssh.privateKey')
+            this.field(tr('ssh_passphrase'),this.phrase,'ssh.passphrase',4096,InputType.Password,(v:string)=>{ this.phrase=v;this.invalidateVerification(); })
           }.borderRadius(14).clip(true)
           this.subtitle(tr('phone_pair_ssh_tls_help'))
-          this.field(tr('phone_pair_ssh_tls_pin'),this.pin,'ssh.hubPin',43,InputType.Normal,(v:string)=>{ this.pin=v; })
+          this.field(tr('phone_pair_ssh_tls_pin'),this.pin,'ssh.hubPin',43,InputType.Normal,(v:string)=>{ this.pin=v;this.invalidateVerification(); })
           if (this.draft.configured) Button(tr('ssh_disable'),{buttonStyle:ButtonStyleMode.TEXTUAL})
             .constraintSize({minHeight:Tokens.touch})
             .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))

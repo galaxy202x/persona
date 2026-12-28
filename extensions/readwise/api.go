@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -154,7 +155,25 @@ func redactSecrets(message, token string) string {
 			message = strings.ReplaceAll(message, escaped, "[REDACTED]")
 		}
 	}
-	for _, keyword := range []string{"token", "authorization", "x-api-key", "bearer", "basic"} {
+	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		raw := strings.TrimSpace(os.Getenv(envKey))
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u != nil && u.User != nil {
+			pass, hasPass := u.User.Password()
+			if userInfo := u.User.String(); userInfo != "" && (hasPass || len(userInfo) >= 4) {
+				message = strings.ReplaceAll(message, userInfo, "[REDACTED]")
+			}
+			if hasPass && pass != "" {
+				message = strings.ReplaceAll(message, pass, "[REDACTED]")
+				if escaped := url.QueryEscape(pass); escaped != pass {
+					message = strings.ReplaceAll(message, escaped, "[REDACTED]")
+				}
+			}
+		}
+	}
+	for _, keyword := range []string{"token", "authorization", "proxy-authorization", "x-api-key", "bearer", "basic"} {
 		message = redactHeaderValue(message, keyword)
 	}
 	return message
@@ -180,7 +199,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %s", errUnavailable, redactSecrets(err.Error(), c.token))
 	}
 	req.Header.Set("Authorization", "Token "+c.token)
 	req.Header.Set("Accept", "application/json")
@@ -192,8 +211,14 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
 		}
 		return fmt.Errorf("%w: %s", errUnavailable, redactSecrets(err.Error(), c.token))
 	}
@@ -202,6 +227,9 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
 		}
 		return errUnavailable
 	}

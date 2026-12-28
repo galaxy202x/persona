@@ -236,7 +236,7 @@ func TestConversationTagsToolCommitsOnlyTheConfirmedProposal(t *testing.T) {
 				args, before = `{"id":"work-000","tags":["trip","keep"]}`, `["trip","keep"]`
 			}
 			path := g.Root + "/conversations/" + work + "/tags"
-			new(g.Trace).Edit(t, s, http.MethodPut, path, `{"tags":`+before+`}`, 200, true)
+			new(g.Trace).Do(t, s, http.MethodPut, path, `{"tags":`+before+`}`, 200)
 			card, answer := pending(t, s, n, args)
 			var proposal struct {
 				ID   string   `json:"id"`
@@ -249,7 +249,7 @@ func TestConversationTagsToolCommitsOnlyTheConfirmedProposal(t *testing.T) {
 			case "group changed":
 				new(g.Trace).Edit(t, s, http.MethodPost, g.Rename, `{"from":"trip","to":"travel","expected_conversation_groups":`+groups+`}`, 200, true)
 			case "tags changed", "unchanged proposal overtaken":
-				new(g.Trace).Edit(t, s, http.MethodPut, path, `{"tags":["elsewhere"]}`, 200, true)
+				new(g.Trace).Do(t, s, http.MethodPut, path, `{"tags":["elsewhere"]}`, 200)
 			}
 			old := g.Pair(t, st)
 			res := answer(true)

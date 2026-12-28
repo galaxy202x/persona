@@ -79,7 +79,7 @@ func (n *residentNode) dial(context.Context) (net.Conn, error) {
 			p.EnableResume(resumeWindow)
 			caps = append(caps, nodeproto.NodeResume)
 		}
-		p.OnLost = func(error) { n.cut() }
+		// Peer closes the lost transport. An asynchronous n.cut could close its replacement.
 		p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 			switch method {
 			case "node.info":

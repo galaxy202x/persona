@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/echomatch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -79,8 +80,8 @@ func TestEchoLiteralDoesNotClaimEarlierVisibleContext(t *testing.T) {
 		},
 		{
 			name:    "long shared prefix",
-			literal: "<system-reminder>" + strings.Repeat("界", echoTextLen) + "</system-reminder>",
-			earlier: "<system-reminder>" + strings.Repeat("界", echoTextLen) + "</system-reminder>\nvisible ordinary text",
+			literal: "<system-reminder>" + strings.Repeat("界", echomatch.TextLen) + "</system-reminder>",
+			earlier: "<system-reminder>" + strings.Repeat("界", echomatch.TextLen) + "</system-reminder>\nvisible ordinary text",
 		},
 	}
 	for _, tc := range cases {
@@ -213,7 +214,7 @@ func TestEchoLiteralRoundTripAfterRestart(t *testing.T) {
 // The optional literal is bounded like Text and is not added to ordinary, mixed hook, image, or whitespace-only
 // records. Its raw prefix still matches when the original literal is longer than the bound.
 func TestEchoLiteralRecordBounds(t *testing.T) {
-	long := "<system-reminder>" + strings.Repeat("界", echoTextLen) + "</system-reminder>"
+	long := "<system-reminder>" + strings.Repeat("界", echomatch.TextLen) + "</system-reminder>"
 	var log echoLog
 	log.expect(echoRecord{SessionID: "s", ClientMsgID: "long", Text: long, SentAt: time.Now(), In: echoInRuntime})
 	r, ok := log.record("s", "long")
@@ -229,7 +230,7 @@ func TestEchoLiteralRecordBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	literal, ok := fields["literal"].(string)
-	if !ok || len([]rune(literal)) != echoTextLen || literal != string([]rune(long)[:echoTextLen]) {
+	if !ok || len([]rune(literal)) != echomatch.TextLen || literal != string([]rune(long)[:echomatch.TextLen]) {
 		t.Fatalf("bounded literal %q (%d runes) in %s", literal, len([]rune(literal)), wire)
 	}
 	items := []proto.Item{{ID: "long#0", Seq: 1, TS: time.Now(), Role: "user", Kind: proto.KindText, Text: long}}

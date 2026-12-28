@@ -24,6 +24,19 @@ var (
 	ErrValidation        = errors.New("invalid proposal payload")
 )
 
+// userMessage keeps known domain explanations and hides storage paths or other internal failure details.
+func userMessage(err error) string {
+	switch {
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrBadID), errors.Is(err, ErrBadDecisionID),
+		errors.Is(err, ErrHighRiskRejected), errors.Is(err, ErrCategoryCooldown),
+		errors.Is(err, ErrDuplicateProposal), errors.Is(err, ErrDeckFull), errors.Is(err, ErrExpired),
+		errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrAlreadyExecuting), errors.Is(err, ErrValidation):
+		return err.Error()
+	default:
+		return "internal error"
+	}
+}
+
 // ProposalID is a named identifier minted by Store (e.g. "qp_000001").
 type ProposalID string
 
@@ -300,6 +313,8 @@ type ProposeInput struct {
 	ExecSpec      ExecSpec   `json:"exec_spec"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	Force         bool       `json:"force,omitempty"`
+	// SupersedePrefix is internal: active pending proposals with this DedupeKey or its ":" prefix are expired when this proposal is added.
+	SupersedePrefix string `json:"-"`
 }
 
 // Validate checks ProposeInput against spec constraints.

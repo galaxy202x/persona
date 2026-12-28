@@ -65,6 +65,11 @@ func (d *DB) CommitTodoAnswer(ctx context.Context, id string, decisions []TodoDe
 			if err := writeTodoDoneEdit(ctx, tx, &cur, true, false, d.todoState, nil); err != nil {
 				return err
 			}
+			if imgAskKey, replyImgs, ok := decisionReplyImagesCommit(ctx); ok {
+				if err := replaceDecisionImagesTx(ctx, tx, id, imgAskKey, replyImgs); err != nil {
+					return err
+				}
+			}
 			row = &cur
 		}
 		return putSettings(ctx, tx, d.settingsTable(), keys, raws)

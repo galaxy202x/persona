@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -46,7 +47,35 @@ const (
 	maxStateValueBytes  = 256 << 10 // 256 KiB compacted JSON value bound
 	maxIdentifierBytes  = 256
 	maxJSONDepth        = 128
+	maxJSONTokens       = 1 << 20 // bounds validation work and decoded elements for bounded bodies
+	maxRenderReviews    = 16384
+	maxRenderComments   = 65536
+	maxRenderEvents     = 65536
+	rpcErrorGrace       = 100 * time.Millisecond // lets a concurrent RPC error land without waiting on a blocked stdin read
 )
+
+var renderCollectionLimits = map[string]int{
+	"reviews":  maxRenderReviews,
+	"comments": maxRenderComments,
+	"events":   maxRenderEvents,
+}
+
+type jsonValidationBudget struct {
+	tokens           int
+	maxTokens        int
+	collectionLimits map[string]int
+}
+
+func (b *jsonValidationBudget) spend() error {
+	if b == nil {
+		return nil
+	}
+	b.tokens++
+	if b.maxTokens > 0 && b.tokens > b.maxTokens {
+		return errors.New("JSON value count exceeds limit")
+	}
+	return nil
+}
 
 type fromViewArgs struct {
 	ID      *string `json:"id,omitempty"`
@@ -112,18 +141,21 @@ var (
 	commentsAllowedKeys = keySet("id", "section_key", "include_comments")
 )
 
-func validateJSONObject(raw []byte, maxDepth int, allowedKeys map[string]struct{}, nestedAllowed map[string]map[string]struct{}) error {
+func validateJSONObject(raw []byte, maxDepth int, allowedKeys map[string]struct{}, nestedAllowed map[string]map[string]struct{}, budget *jsonValidationBudget) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	tok, err := dec.Token()
 	if err != nil {
 		return err
 	}
+	if err := budget.spend(); err != nil {
+		return err
+	}
 	delim, ok := tok.(json.Delim)
 	if !ok || delim != '{' {
 		return errors.New("arguments must be a JSON object")
 	}
-	if err := validateObjectBody(dec, 1, maxDepth, allowedKeys, nestedAllowed); err != nil {
+	if err := validateObjectBody(dec, 1, maxDepth, allowedKeys, nestedAllowed, 0, budget); err != nil {
 		return err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -132,24 +164,41 @@ func validateJSONObject(raw []byte, maxDepth int, allowedKeys map[string]struct{
 	return nil
 }
 
-func validateObjectBody(dec *json.Decoder, depth, maxDepth int, allowedKeys map[string]struct{}, nestedAllowed map[string]map[string]struct{}) error {
+func validateObjectBody(dec *json.Decoder, depth, maxDepth int, allowedKeys map[string]struct{}, nestedAllowed map[string]map[string]struct{}, maxMembers int, budget *jsonValidationBudget) error {
 	if depth > maxDepth {
 		return errors.New("JSON nesting depth exceeds limit")
 	}
-	seen := make(map[string]struct{})
+	var firstKey string
+	var seen map[string]struct{}
+	members := 0
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
+			return err
+		}
+		if err := budget.spend(); err != nil {
 			return err
 		}
 		key, ok := tok.(string)
 		if !ok {
 			return errors.New("invalid JSON object key")
 		}
-		if _, dup := seen[key]; dup {
-			return fmt.Errorf("duplicate key %q", key)
+		members++
+		if maxMembers > 0 && members > maxMembers {
+			return errors.New("JSON collection exceeds limit")
 		}
-		seen[key] = struct{}{}
+		if members == 1 {
+			firstKey = key
+		} else {
+			if seen == nil {
+				seen = make(map[string]struct{}, 4)
+				seen[firstKey] = struct{}{}
+			}
+			if _, dup := seen[key]; dup {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = struct{}{}
+		}
 		if allowedKeys != nil {
 			if _, ok := allowedKeys[key]; !ok {
 				return fmt.Errorf("unknown field %q", key)
@@ -159,12 +208,24 @@ func validateObjectBody(dec *json.Decoder, depth, maxDepth int, allowedKeys map[
 		if nestedAllowed != nil {
 			childAllowed = nestedAllowed[key]
 		}
-		if err := validateJSONValue(dec, depth+1, maxDepth, childAllowed); err != nil {
+		childLimit := 0
+		if depth == 1 && budget != nil && budget.collectionLimits != nil {
+			for limitKey, limit := range budget.collectionLimits {
+				if strings.EqualFold(limitKey, key) {
+					childLimit = limit
+					break
+				}
+			}
+		}
+		if err := validateJSONValue(dec, depth+1, maxDepth, childAllowed, childLimit, budget); err != nil {
 			return err
 		}
 	}
 	tok, err := dec.Token()
 	if err != nil {
+		return err
+	}
+	if err := budget.spend(); err != nil {
 		return err
 	}
 	delim, ok := tok.(json.Delim)
@@ -174,9 +235,12 @@ func validateObjectBody(dec *json.Decoder, depth, maxDepth int, allowedKeys map[
 	return nil
 }
 
-func validateJSONValue(dec *json.Decoder, depth, maxDepth int, allowedKeys map[string]struct{}) error {
+func validateJSONValue(dec *json.Decoder, depth, maxDepth int, allowedKeys map[string]struct{}, maxItems int, budget *jsonValidationBudget) error {
 	tok, err := dec.Token()
 	if err != nil {
+		return err
+	}
+	if err := budget.spend(); err != nil {
 		return err
 	}
 	delim, ok := tok.(json.Delim)
@@ -185,18 +249,26 @@ func validateJSONValue(dec *json.Decoder, depth, maxDepth int, allowedKeys map[s
 	}
 	switch delim {
 	case '{':
-		return validateObjectBody(dec, depth, maxDepth, allowedKeys, nil)
+		return validateObjectBody(dec, depth, maxDepth, allowedKeys, nil, maxItems, budget)
 	case '[':
 		if depth > maxDepth {
 			return errors.New("JSON nesting depth exceeds limit")
 		}
+		items := 0
 		for dec.More() {
-			if err := validateJSONValue(dec, depth+1, maxDepth, nil); err != nil {
+			items++
+			if maxItems > 0 && items > maxItems {
+				return errors.New("JSON collection exceeds limit")
+			}
+			if err := validateJSONValue(dec, depth+1, maxDepth, nil, 0, budget); err != nil {
 				return err
 			}
 		}
 		end, err := dec.Token()
 		if err != nil {
+			return err
+		}
+		if err := budget.spend(); err != nil {
 			return err
 		}
 		endDelim, ok := end.(json.Delim)
@@ -210,7 +282,7 @@ func validateJSONValue(dec *json.Decoder, depth, maxDepth int, allowedKeys map[s
 }
 
 func decode(raw []byte, target any, allowedKeys map[string]struct{}, nestedAllowed map[string]map[string]struct{}) error {
-	if err := validateJSONObject(raw, maxJSONDepth, allowedKeys, nestedAllowed); err != nil {
+	if err := validateJSONObject(raw, maxJSONDepth, allowedKeys, nestedAllowed, &jsonValidationBudget{maxTokens: maxJSONTokens}); err != nil {
 		return err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -471,7 +543,7 @@ func decodeRenderBody(out http.ResponseWriter, req *http.Request, target any) er
 	if err != nil {
 		return err
 	}
-	if err := validateJSONObject(raw, maxJSONDepth, nil, nil); err != nil {
+	if err := validateJSONObject(raw, maxJSONDepth, nil, nil, &jsonValidationBudget{maxTokens: maxJSONTokens, collectionLimits: renderCollectionLimits}); err != nil {
 		return err
 	}
 	return json.Unmarshal(raw, target)
@@ -607,22 +679,26 @@ func coordinateRun(runCtx context.Context, cancel context.CancelFunc, serveHTTP 
 		rpcDone <- serveRPC(runCtx)
 	}()
 	var rpcErr error
+	rpcReceived := false
 	select {
 	case <-runCtx.Done():
 	case rpcErr = <-rpcDone:
+		rpcReceived = true
 		if errors.Is(rpcErr, io.EOF) {
 			rpcErr = nil
 		}
 	}
 	cancel()
 	httpErr := <-httpDone
-	if rpcErr == nil {
+	if !rpcReceived && rpcErr == nil {
+		timer := time.NewTimer(rpcErrorGrace)
 		select {
 		case err := <-rpcDone:
+			timer.Stop()
 			if !errors.Is(err, io.EOF) {
 				rpcErr = err
 			}
-		default:
+		case <-timer.C:
 		}
 	}
 	return errors.Join(rpcErr, httpErr)

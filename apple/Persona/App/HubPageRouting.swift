@@ -293,6 +293,7 @@ extension AppModel {
         }
         let pages: [SettingsPage] = switch tab ?? "" {
         case "persona": [.assistant]
+        case "inbox-twin": [.inboxTwin(manager: item)]
         case "avatar": [.persona]
         case "models": [.models]
         case "agents": [.agents]

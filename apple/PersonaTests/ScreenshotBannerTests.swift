@@ -259,5 +259,109 @@ import UIKit
         #expect(hidden.contains { !$0.isUserInteractionEnabled })
     }
 
+    // MARK: - iPhone status-bar screenshot mark geometry
+
+    @Test func phoneStatusBarSlotFitsDynamicIslandAndNotchPortrait() throws {
+        // iPhone 17 Pro portrait (402×874, safeTop 62)
+        let pro = try #require(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: CGRect(x: 0, y: 62, width: 402, height: 58),
+            windowBounds: CGRect(x: 0, y: 0, width: 402, height: 874),
+            safeAreaInsets: UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0),
+            contentWidth: 132
+        ))
+        let proInWindow = pro.rect.offsetBy(dx: 0, dy: 62)
+        #expect(abs(proInWindow.midX - 201) <= 1)
+        #expect(proInWindow.minY >= 4 && proInWindow.maxY <= 62)
+        #expect(proInWindow.width >= 132)
+        #expect(proInWindow.minX >= PhoneScreenshotStatusBarLayout.minimumSideReserve - 1)
+        #expect(402 - proInWindow.maxX >= PhoneScreenshotStatusBarLayout.minimumSideReserve - 1)
+
+        // iPhone 14 / 15 portrait (390×844, safeTop 47)
+        let notch = try #require(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: CGRect(x: 0, y: 47, width: 390, height: 58),
+            windowBounds: CGRect(x: 0, y: 0, width: 390, height: 844),
+            safeAreaInsets: UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0),
+            contentWidth: 132
+        ))
+        let notchInWindow = notch.rect.offsetBy(dx: 0, dy: 47)
+        #expect(abs(notchInWindow.midX - 195) <= 1)
+        #expect(notchInWindow.minY >= 4 && notchInWindow.maxY <= 47)
+    }
+
+    @Test func phoneStatusBarSlotSkipsWhenUnsafeOrTight() {
+        let portraitBounds = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let portraitHost = CGRect(x: 0, y: 62, width: 402, height: 58)
+        let portraitSafe = UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0)
+
+        // Classic Home-button iPhone (SE: safeTop 20, clock centered) -> skip.
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: CGRect(x: 0, y: 20, width: 375, height: 58),
+            windowBounds: CGRect(x: 0, y: 0, width: 375, height: 667),
+            safeAreaInsets: UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0)
+        ) == nil)
+
+        // Landscape iPhone -> skip.
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: CGRect(x: 62, y: 0, width: 750, height: 58),
+            windowBounds: CGRect(x: 0, y: 0, width: 874, height: 402),
+            safeAreaInsets: UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 62)
+        ) == nil)
+
+        // Hidden status bar -> skip.
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: portraitHost,
+            windowBounds: portraitBounds,
+            safeAreaInsets: portraitSafe,
+            statusBarHidden: true
+        ) == nil)
+
+        // Expanded taller status bar (e.g. call / hotspot banner) -> skip.
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: portraitHost,
+            windowBounds: portraitBounds,
+            safeAreaInsets: portraitSafe,
+            statusBarFrame: CGRect(x: 0, y: 0, width: 402, height: 80)
+        ) == nil)
+
+        // Bar sharing the status-bar row (open iPhone Duo upright) -> skip.
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: portraitHost,
+            windowBounds: portraitBounds,
+            safeAreaInsets: portraitSafe,
+            statusBarRow: StatusBarRow(lift: 30, leading: 0, trailing: 140)
+        ) == nil)
+
+        // Narrow phone / lockup wider than available gap -> skip rather than overlap clock/battery.
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: CGRect(x: 0, y: 50, width: 320, height: 58),
+            windowBounds: CGRect(x: 0, y: 0, width: 320, height: 693),
+            safeAreaInsets: UIEdgeInsets(top: 50, left: 0, bottom: 34, right: 0),
+            contentWidth: 132
+        ) == nil)
+
+        // Sheet or split column not spanning window top edge -> skip.
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: CGRect(x: 0, y: 120, width: 402, height: 58),
+            windowBounds: portraitBounds,
+            safeAreaInsets: portraitSafe
+        ) == nil)
+        #expect(PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: CGRect(x: 120, y: 62, width: 282, height: 58),
+            windowBounds: portraitBounds,
+            safeAreaInsets: portraitSafe
+        ) == nil)
+    }
+
+    @Test func phoneStatusBarLockupRendersRepositoryText() throws {
+        let renderer = ImageRenderer(content: PersonaScreenshotRepoLockup()
+            .padding(Theme.Space.xs)
+            .background(Color.white)
+            .environment(AppModel.shared))
+        renderer.scale = 2
+        let image = try #require(renderer.uiImage)
+        #expect(image.size.width > 80 && image.size.width < 170)
+        #expect(image.size.height > 12 && image.size.height < 30)
+    }
+
     private func allViews(_ v: UIView) -> [UIView] { [v] + v.subviews.flatMap(allViews) }
 }

@@ -149,7 +149,7 @@ func observe(j w.Job, s w.JobSnapshot, inGrace, rateDegraded, rateHold, workAdva
 		// kept separately so the stable episode identity does not change.
 		alert = "stalled"
 	}
-	if s.State == w.StateResting && alert == "healthy" && s.ResumeAt.After(now) {
+	if s.State == w.StateResting && alert == "healthy" && s.ResumeAt != nil && s.ResumeAt.After(now) {
 		j.NextPollAt = now.Add(min(max(5*time.Minute, seconds(j.PollIntervalSec)), s.ResumeAt.Sub(now)))
 	}
 	reason := model.ParseText(s.ReasonCode).Wire()

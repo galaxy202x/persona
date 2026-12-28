@@ -247,7 +247,7 @@ describe("UI 插槽", () => {
   it("draws an icon it does not know as the extension's", () => {
     expect(["chart", "money", "doc", "rocket", undefined, ""].map(uiIcon)).toEqual(["chart", "money", "doc", "extension", "extension", "extension"]);
   });
-  it("changes a badge in place from the plugin_ui event; null clears it", () => {
+  it("changes a badge in place from the extension_ui event; null clears it", () => {
     const a = applyBadge(list, { extension: "g", id: "usage", badge: { text: "5", tone: "caution" } });
     expect(a[0].badge).toEqual({ text: "5", tone: "caution" });
     expect(a[1]).toBe(list[1]);

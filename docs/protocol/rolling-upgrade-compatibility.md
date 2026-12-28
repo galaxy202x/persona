@@ -17,9 +17,8 @@ Protocol 2 meets the floor. It removed the dependency on the legacy `todos_v2`, 
 The current clients declare `client_protocol = 3` and `min_hub_protocol = 1`. Check the declarations in
 [Web](../../web/src/lib/early-contract.ts),
 [Android](../../android/core/contracts/src/main/kotlin/persona/core/contracts/api/HubNotice.kt),
-[HarmonyOS](../../harmony/entry/src/main/ets/core/HubCompat.ts),
-[iOS](../../apple/Shared/RequestClientMetadata.swift) and
-[native macOS](../../apple/Mac/Sources/PersonaMacKit/HubCompatibility.swift).
+[HarmonyOS](../../harmony/entry/src/main/ets/core/HubCompat.ts) and
+[iOS / Apple](../../apple/Shared/RequestClientMetadata.swift) (the Electron desktop client loads Web).
 
 The [recommended bridge](../../server/internal/upgrade/candidate.go) remains `v0.20.0`. That stable release
 carries protocol 2 on all five clients. The [release policy](../../server/internal/upgrade/release_policy.go)
@@ -46,9 +45,14 @@ under `keep`. A provider can specify a Go type, field and exact count to disting
 
 Protocol 2 makes no promise about the mixed `/api/v1/todos` collection or `tasks_kernel`. Migrate callers
 and establish the protocol guarantee separately. Check GET and POST independently. Replace the old
-`/push/ln-mode` calls before removing the aliases. Verify MCP, CLI and extension usage of the retired
-model-led bundle separately. Keep the stored `model_led` to `guided` conversion until old data can no
-longer be restored.
+`/push/ln-mode` calls before removing the aliases. The retired model-led bundle routes and the
+`assistant.model_led_bundle` key were removed in `v0.28.0`: the only clients that still called them were
+`v0.12.0`–`v0.15.0`, which declare client protocol 1 and are rejected by the protocol-2 floor, and no MCP, CLI,
+script or extension caller used them. The stored `model_led` to `guided` conversion stays in the ledger's
+permanent `keep` targets because `v0.12.0`–`v0.15.0` can jump directly to the latest release; the
+`assistant.model-led-storage` item remains as the record of that migration but is not a removal target. The
+monotonicity guard requires every item ID from the merge base to remain, so it cannot be moved into `keep` or
+marked `removed`; the conversion selectors are also copied into `keep` to pin them.
 
 For each new item, use a stable ID and `deprecated` state. Scan by method and route, exact JSON key,
 symbol, nested JSON configuration path or literal. Check reported locations, including shipped generated
@@ -113,6 +117,7 @@ read wins over that older response. Keep this compatibility path while older man
 - A new hub reports `persona_contracts_v1` in the authenticated `hello.features` and in the protected health endpoint's capabilities; an app may report the same capability in the WebSocket URL's `features` or in `client_hello.features`.
 - **A side that does not report the capability is an old one** (hub or client): never guess that from the build, the time, the product display name or an unknown version string. The protocol version itself is not raised by the brand change.
 - New clients must read both the pre-rename and the new identifiers. Against a hub without the capability, send the pre-rename fields/XML tags/names; HTTP request headers may send both name sets with the same values at once.
+- **Apps may drop the old names towards the hub.** Every stable hub release, from the first one (v0.1.0) on, announces `persona_contracts_v1`, `extensions` and `extension_ui_slots`, reads `X-Persona-Client`, `X-Persona-Op-Id`, `X-Persona-CSRF` and `persona-context`, and sends `started_by_persona` and the `extension_ui` event. No released hub needs an app to send or read the old spelling of these, so the "new clients" rules here bind an app only until it removes them; HarmonyOS and Web have. Stored history, links, saved choices and push keep their own rules in the table, and the hub keeps serving older apps.
 - A new hub dual-reads the old/new request headers and data identifiers; the session's boolean source field is emitted under both keys (including `false`), and on read the new key wins when present; a boolean OR must not replace a presence check.
 - Signatures, TLS pins, authentication, permissions, manager ownership and operation deduplication are not relaxed for compatibility. A side-effecting request must not be retried under the other name after a failure. Conflicting old/new idempotency headers must be rejected; the operation must not run twice.
 - Push encryption envelopes carry no domain-version marker: the derivation context keeps the pre-rename bytes, and new decryptors also accept the new contexts produced during the short rename window; user keys are not rebuilt. The push-to-start attribute type is chosen separately, by the persisted `devices.features`; it must not rely on the current socket's hello alone.
@@ -123,7 +128,7 @@ read wins over that older response. Keep this compatibility path while older man
 | Identifier | Old name / bytes | New name / bytes | New server accepts older clients | New clients accept old servers |
 | --- | --- | --- | --- | --- |
 | Capability | none | `persona_contracts_v1` | Old default when absent | Dual-read; send the old default when absent |
-| admin CSRF / cookie | `X-Jarvis-CSRF`, `jarvis_admin`, `persona_admin_tls` | `X-Persona-CSRF`, `__Host-persona_admin` (TLS) / `persona_admin` (HTTP) | Dual-read CSRF headers; write canonical cookie only, read legacy names only when canonical is absent, fail closed on duplicate same-name cookies, clear canonical + legacy on sign-out | Web sends both CSRF headers; existing signed-in cookies keep working across upgrade without relaxing origin/session checks |
+| admin CSRF / cookie | `X-Jarvis-CSRF`, `jarvis_admin`, `persona_admin_tls` | `X-Persona-CSRF`, `__Host-persona_admin` (TLS) / `persona_admin` (HTTP) | Dual-read CSRF headers; write canonical cookie only, read legacy names only when canonical is absent, fail closed on duplicate same-name cookies, clear canonical + legacy on sign-out | Web sends only `X-Persona-CSRF`, which every stable hub release reads; existing signed-in cookies keep working across upgrade without relaxing origin/session checks |
 | HTTP client and idempotency headers | `X-Jarvis-Client`, `X-Jarvis-Op-Id` | `X-Persona-Client`, `X-Persona-Op-Id` | Dual-read; the same value may coexist under both; reject idempotency conflicts | Send both with the same values |
 | hub mesh forwarding headers | `X-Jarvis-Peer-{Ttl,Source,Node,From}` | `X-Persona-Peer-{Ttl,Source,Node,From}` | Dual-read while keeping authentication/TTL/source checks | Send both with the same values |
 | mesh node Upgrade | `jarvis-node` | `persona-node` | Accept both | Use the legacy Upgrade when unnegotiated |
@@ -709,7 +714,7 @@ on a new transport, through the same relays:
 
 Nothing is stored: tokens live in each process's memory, so a restarted manager or node connects anew.
 
-### Conversation pins (#31269, #32533, unified in #44826)
+### Conversation pins and resident sidebar groups (#31269, #32533, unified in #44826 and #45539)
 
 The hub removes client-supplied `X-Persona-Conversation-Pins` and sets it to `1` on full-device profile
 requests when it routes the pin operations (`POST`/`PUT`/`DELETE /api/v1/assistant/conversations/{id}/pin` and
@@ -719,22 +724,34 @@ together.
 
 - Without route support, clients disable pin writes (or fall back to legacy leader routes where supported). Cached pins and another manager's profile grant no access.
 - With route support alone (older intermediate managers), clients keep Directions, Pinned and Recent separate.
-- With both flags on a current (#44826) manager, `POST`/`PUT …/pin` atomically syncs `pinned_conversations` and
-  `assistant.leaders` (shared cap 100), and `DELETE …/pin` removes both without handing open tasks back to main
-  (active tasks stay under live side supervision). Current clients expose only instant **Pin** / **Unpin** and retire
-  manual direction-filing UI.
+- With both flags on a current (#44826, #45539) manager, `POST`/`PUT …/pin` atomically syncs `pinned_conversations`
+  (cap 100) and `assistant.leaders` (shared resident cap 200 across Pinned, custom sidebar tag groups, and outside
+  directions) and strips sidebar group tags from `assistant.conversation_tags` (preserving ordinary filter tags);
+  `DELETE …/pin` removes both without handing open tasks back to main (active tasks stay under live side supervision).
+  Likewise, moving a pinned chat into a sidebar tag group (`PUT …/conversations/{id}/group`, `POST …/conversation-groups/apply`,
+  or `PUT …/conversation-groups`) atomically removes its pin while keeping it continuously in `assistant.leaders`.
+  Current clients expose instant **Pin** / **Unpin** and direct **Pinned ↔ custom group ↔ Recent** moves without an
+  unpin-first hold, and retire manual direction-filing UI.
+- **New client against an older hub with `conversation_groups_conditional: true` (before #45539)**: an older hub's
+  `PUT …/conversations/{id}/group` updates tags without atomically removing the conversation from `pinned_conversations`.
+  When confirming a Pinned → custom group move, current clients check pin removal in the refreshed profile: Web re-reads
+  once and falls back to an explicit `DELETE …/pin` (surfacing an unconfirmed error and rolling back the preview if the
+  fallback fails); Android performs one bounded authoritative re-read before converging cleanly on the confirmed group
+  write without false failure.
 - Older clients continue to interoperate during rolling upgrades: legacy `/directions/{id}/make`, `/start`, `/end`,
   and `/end-and-pin` routes and read-only `direction_sessions` read paths remain live on the manager. Older clients
   still list leads in Directions, omit duplicates from Pinned, and can call `end-and-pin` (including on an already
   pinned lead, still handing open tasks back to main).
 - On rollback, never retry a failed conversion as `end` with a body flag or as separate end and pin calls.
-- Because #44826 raised `convpins.Limit` from 50 to 100 to match `leadersMost`, rolling back to an older manager with
-  more than 50 pins preserves the existing list while blocking additional manual pins until the count falls below 50.
+- Because #44826 raised `convpins.Limit` from 50 to 100 and #45539 raised `leadersMost` (`convpins.ResidentLimit`) to
+  200 while keeping `convpins.Limit = 100`, rolling back to an older manager with more than 50 pins or more than 100
+  leaders preserves the existing lists while blocking additional promotions/pins until the count falls below the older
+  manager's limit.
 
-The first upgrade appends active lead chats without importing client-local IDs. Preserving writers carry the
-migration marker through unrelated edits. A manager that enforces mutual exclusion can still remove a lead's pin
-on a profile write during rollback. Re-upgrade respects the saved marker and never reapplies defaults to those
-directions. Archive and deletion records continue to hide inactive references.
+The first upgrade appends active lead chats that are not already in an effective sidebar group without importing
+client-local IDs. Preserving writers carry the migration marker through unrelated edits. A manager that enforces mutual
+exclusion can still remove a lead's pin on a profile write during rollback. Re-upgrade respects the saved marker and
+never reapplies defaults to those directions. Archive and deletion records continue to hide inactive references.
 
 ### Direction session filings (#11463, #11490; UI retired in #44826)
 

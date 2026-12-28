@@ -63,7 +63,8 @@ type Curator struct {
 	// patterns first, internal/overview).
 	ProfileInput profile.InputProvider
 	// Workers > 1: the daily pass makes up to this many model calls at once (curate/prefetch.go); 0 or 1: one at a time.
-	Workers int
+	Workers   int
+	workersMu sync.RWMutex
 	// Pressure, when set, is the host's pressure: the daily pass gives way to it (curate/yield.go). nil: never.
 	Pressure pressure.Source
 	// TuneGovernor adjusts a pass's governor before it starts (tests replace its clock; nil in production).
@@ -282,7 +283,7 @@ func (c *Curator) CloneForIsolatedRun(st *store.Store, src kbsrc.Source) *Curato
 		Logf:         c.Logf,
 		Extension:    c.Extension,
 		ProfileInput: c.ProfileInput,
-		Workers:      c.Workers,
+		Workers:      c.workers(),
 		Hub:          c.Hub,
 		Collect:      c.Collect,
 		PostWeekly:   c.PostWeekly,
@@ -321,17 +322,22 @@ func (c *Curator) BackgroundPaused() bool {
 	return c.Config().PauseBackground
 }
 
-// weeklyWorkers bounds concurrent model calls for weekly parallel stages (mergeClasses, reviewImpact) to [1, 4].
-func (c *Curator) weeklyWorkers() int {
-	w := c.Workers
-	if w < 1 {
-		w = 1
-	}
-	if w > model.LimitConcurrent {
-		w = model.LimitConcurrent
-	}
-	return w
+// SetWorkers updates the worker width used by subsequent curation stages.
+func (c *Curator) SetWorkers(n int) {
+	c.workersMu.Lock()
+	c.Workers = n
+	c.workersMu.Unlock()
 }
+
+// workers bounds concurrent curation model work to [1, model.LimitConcurrent].
+func (c *Curator) workers() int {
+	c.workersMu.RLock()
+	w := c.Workers
+	c.workersMu.RUnlock()
+	return min(max(w, 1), model.LimitConcurrent)
+}
+
+func (c *Curator) weeklyWorkers() int { return c.workers() }
 
 // Kinds of entities the daily pass reads. Every source goes through one pipeline: chats of any source (Lark, mail,
 // WeChat, GitHub…), documents, meetings, events and recordings, and the hub's other sources (internal/sources: agent

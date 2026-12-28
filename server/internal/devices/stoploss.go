@@ -77,7 +77,36 @@ func heldStartStopLossTarget(machine string, meta devicewire.HeldStartMeta) stop
 	return target
 }
 
-func (d *Devices) stopLossSyncTargets() []stopLossSyncTarget {
+// shouldPushStopLossSnapshot decides whether a peer with connection-scoped negotiated NodeInfo
+// (nil when node.info has not completed) may receive a ControlLane stop-loss push (broadcast or resume).
+// Authoritative snapshots require StopLossSync; partial fallback snapshots (FallbackSeq > 0) also
+// require StopLossFallbackSeq so older stoploss_sync_v1-only fences are never pinned to a partial revision.
+func shouldPushStopLossSnapshot(info *proto.NodeInfo, partial bool) bool {
+	if info == nil || !nodeHas(*info, nodeproto.StopLossSync) {
+		return false
+	}
+	return !partial || nodeHas(*info, nodeproto.StopLossFallbackSeq)
+}
+
+// allowStateLoadStopLossSnapshot decides whether a peer with connection-scoped negotiated NodeInfo
+// (nil when node.info has not completed) may receive a stop-loss snapshot in a state.load reply.
+// Authoritative snapshots are always allowed. Partial fallback snapshots (FallbackSeq > 0) require
+// either StopLossFallbackSeq or a confirmed legacy peer without StopLossSync; incomplete negotiation
+// and stoploss_sync_v1-only peers fail closed.
+func allowStateLoadStopLossSnapshot(info *proto.NodeInfo, partial bool) bool {
+	if !partial {
+		return true
+	}
+	if info == nil {
+		return false
+	}
+	if nodeHas(*info, nodeproto.StopLossFallbackSeq) {
+		return true
+	}
+	return !nodeHas(*info, nodeproto.StopLossSync)
+}
+
+func (d *Devices) stopLossSyncTargets(partial bool) []stopLossSyncTarget {
 	if d == nil {
 		return nil
 	}
@@ -89,7 +118,7 @@ func (d *Devices) stopLossSyncTargets() []stopLossSyncTarget {
 		m.mu.Lock()
 		peer, info, derived := m.peer, m.info, m.derived
 		m.mu.Unlock()
-		if derived || peer == nil || !nodeHas(info, nodeproto.StopLossSync) {
+		if derived || peer == nil || !shouldPushStopLossSnapshot(&info, partial) {
 			continue
 		}
 		select {
@@ -152,7 +181,7 @@ func (d *Devices) BroadcastStopLossDetailed(ctx context.Context, snap proto.Stop
 	if d == nil {
 		return 0, 0, nil
 	}
-	targets := d.stopLossSyncTargets()
+	targets := d.stopLossSyncTargets(snap.FallbackSeq > 0)
 	if len(targets) == 0 {
 		return 0, 0, nil
 	}
@@ -200,7 +229,15 @@ func (d *Devices) BroadcastStopLossDetailed(ctx context.Context, snap proto.Stop
 // syncStopLossOnResume asynchronously pushes the authoritative stop-loss snapshot over ControlLane
 // after a resumable resident node reconnects via rpc.resume without re-running state.load.
 func (m *Machine) syncStopLossOnResume(c *nodeConn) {
-	if m == nil || c == nil || c.peer == nil || !m.nodeConnected(c.peer) || !nodeHas(c.info, nodeproto.StopLossSync) {
+	if m == nil || c == nil || c.peer == nil || !m.nodeConnected(c.peer) {
+		return
+	}
+	info := c.negotiatedInfo.Load()
+	if info == nil {
+		infoCopy := c.info
+		info = &infoCopy
+	}
+	if !shouldPushStopLossSnapshot(info, false) {
 		return
 	}
 	if m.d == nil || m.d.opts.StopLossSnapshot == nil {
@@ -218,6 +255,10 @@ func (m *Machine) syncStopLossOnResume(c *nodeConn) {
 		snap, err := m.d.stopLossSnapshotForMachine(sctx, m.cfg.ID)
 		if err != nil {
 			m.d.logf("[%s] stop-loss resync on resume skipped (snapshot unavailable): %v", m.cfg.ID, err)
+			return
+		}
+		if !shouldPushStopLossSnapshot(info, snap.FallbackSeq > 0) {
+			m.d.logf("[%s] stop-loss resync on resume skipped (node lacks %s for partial fallback)", m.cfg.ID, nodeproto.StopLossFallbackSeq)
 			return
 		}
 		_, _ = m.d.syncStopLossPeer(sctx, m.cfg.ID, c.peer, snap)

@@ -740,8 +740,9 @@ export async function main(prog: Program) {
     return;
   }
   let server: { stop(): void } | undefined;
+  let sock = "";
   if (prog.fetch) {
-    const sock = env().socket;
+    sock = env().socket;
     if (!sock) {
       console.error("no PERSONA_EXTENSION_SOCKET: runtime.http is not set in the manifest");
       process.exit(2);
@@ -756,7 +757,28 @@ export async function main(prog: Program) {
     });
   }
   const conn = connect(prog, (l) => process.stdout.write(l + "\n"));
-  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => process.exit(0));
+  let stopping = false;
+  let serverStopped = false;
+  const stopServer = () => {
+    if (serverStopped) return;
+    serverStopped = true;
+    try { server?.stop(); } catch {}
+    if (sock) {
+      try { require("node:fs").unlinkSync(sock); } catch {}
+    }
+  };
+  const detachSignals = () => {
+    for (const sig of ["SIGTERM", "SIGINT"] as const) process.off(sig, onSignal);
+  };
+  const onSignal = () => {
+    if (stopping) return;
+    stopping = true;
+    detachSignals();
+    try { conn.close(); } catch {}
+    stopServer();
+    process.exit(0);
+  };
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, onSignal);
   const decoder = new TextDecoder();
   let buf = "";
   let spoke = false;
@@ -776,11 +798,14 @@ export async function main(prog: Program) {
   // Start accepted requests before closing the hub; a queued handler may need to issue its own hub call at EOF.
   await Promise.resolve();
   await Promise.resolve();
-  await conn.shutdown();
+  await conn.shutdown().catch(() => {});
   // rpc: none (only HTTP): the hub sends nothing on stdin; serve until it stops the program.
   if (server && !spoke) return;
+  if (stopping) return;
+  stopping = true;
+  detachSignals();
   // stdout is buffered on pipes; completion of the handler's write is not completion of the actual output.
   await new Promise<void>(resolve => process.stdout.end(resolve));
-  server?.stop();
+  stopServer();
   process.exit(0);
 }

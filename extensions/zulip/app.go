@@ -89,6 +89,9 @@ func (a *app) record(c *client, err error) {
 	if a == nil || c == nil {
 		return
 	}
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, errNotFound)) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.client != c {
@@ -105,7 +108,7 @@ func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	state := "ok"
-	if a.client.email == "" || a.client.token == "" {
+	if a.client == nil || a.client.base == "" || a.client.email == "" || a.client.token == "" {
 		state = "not_configured"
 	}
 	out := map[string]any{"state": state, "account": "Zulip 未读消息"}
@@ -127,6 +130,9 @@ func (a *app) status() map[string]any {
 }
 
 func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var in struct {
 		Contribution string          `json:"contribution"`
 		Name         string          `json:"name"`

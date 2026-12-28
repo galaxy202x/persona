@@ -76,7 +76,7 @@ type approvalFunc = func(context.Context, string, json.RawMessage) bool
 func (s *Service) sendTool(ctx context.Context, args json.RawMessage, approve, approveFiles approvalFunc) (toolResult, string) {
 	d, err := portable.ParseSend(args)
 	if err != nil {
-		return textResult(err.Error(), true), ""
+		return textResult(toolError(ctx, err), true), ""
 	}
 	if approve != nil && !approve(ctx, portable.SendSummary(d), args) {
 		return textResult("The user declined to send this email.", true), ""
@@ -92,7 +92,7 @@ func (s *Service) sendTool(ctx context.Context, args json.RawMessage, approve, a
 		return textResult("maybe_sent: "+i18n.T(i18n.From(ctx), "mail-errors.send_unknown", i18n.Args{"id": id}), true), id
 	}
 	if err != nil {
-		return textResult(err.Error(), true), ""
+		return textResult(toolError(ctx, err), true), ""
 	}
 	return textResult("Mail sent to "+portable.SendRecipients(d.SendRequest)+".", false), id
 }

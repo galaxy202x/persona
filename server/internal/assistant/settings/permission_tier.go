@@ -77,12 +77,25 @@ func PermissionTierDecisionClass(target string) proto.DecisionClass {
 func PermissionTierChange(raw json.RawMessage, before string, hasStore bool) (
 	tier string, summary string, unchanged bool, class proto.DecisionClass, cardFn func(i18n.Lang) string, err error,
 ) {
+	return PermissionTierChangeWithSync(raw, before, true, hasStore)
+}
+
+// PermissionTierChangeWithSync behaves like PermissionTierChange, except persistedInSync reports whether
+// the stored profile already explicitly persists permission_tier and all of its derived fields
+// (default_permission_mode, orchestration_policy, auto_approve_reversible_settings, park_watch_auto_approve).
+// When persistedInSync is false (for example an upgraded profile with only legacy
+// default_permission_mode=bypassPermissions and guided orchestration), re-saving the same tier is NEVER
+// treated as unchanged so the owner can persist and reconcile the derived fields (with owner confirmation
+// still enforced whenever the target is bypassPermissions).
+func PermissionTierChangeWithSync(raw json.RawMessage, before string, persistedInSync, hasStore bool) (
+	tier string, summary string, unchanged bool, class proto.DecisionClass, cardFn func(i18n.Lang) string, err error,
+) {
 	tier, normalized, err := ValidatePermissionTierToolWrite(raw)
 	if err != nil {
 		return "", "", false, "", nil, err
 	}
 	beforeNorm := dispatchcap.NormalizePermissionTier(before)
-	if tier == beforeNorm {
+	if tier == beforeNorm && persistedInSync {
 		msg := PermissionTierKey + " is unchanged"
 		if normalized {
 			msg += " (legacy value normalized to " + tier + ")"
@@ -99,6 +112,20 @@ func PermissionTierChange(raw json.RawMessage, before string, hasStore bool) (
 		}
 		return text
 	}, nil
+}
+
+// PermissionTierPersistedInSync reports whether the stored settings fields already explicitly persist
+// tier along with every derived field produced by ApplyTierEffects.
+func PermissionTierPersistedInSync(explicitTier, defaultMode, orchPolicy string, reversible, parkWatch *bool) bool {
+	parsed, ok := dispatchcap.ParsePermissionTier(explicitTier)
+	if !ok {
+		return false
+	}
+	eff := dispatchcap.DeriveGlobalEffects(parsed)
+	return strings.TrimSpace(defaultMode) == eff.DefaultPermissionMode() &&
+		NormalizeOrchestrationPolicy(orchPolicy) == eff.OrchestrationPolicy() &&
+		reversible != nil && *reversible == eff.AutoApproveReversibleSettings() &&
+		parkWatch != nil && *parkWatch == eff.ParkWatchAutoApprove()
 }
 
 var (
@@ -131,14 +158,7 @@ func ApplyPermissionTierPatch(
 		return nil
 	}
 	if hasOrch {
-		*dstOrch = inOrch
-		if *dstTier != "" {
-			if inOrch == OrchestrationAutonomous {
-				ApplyTierEffects(dispatchcap.TierFullAccess, dstTier, dstDefaultMode, dstOrch, dstReversible, dstParkWatch)
-			} else if *dstTier == dispatchcap.TierFullAccess {
-				ApplyTierEffects(dispatchcap.TierDefault, dstTier, dstDefaultMode, dstOrch, dstReversible, dstParkWatch)
-			}
-		}
+		ReconcileOrchestrationPolicyWrite(inOrch, dstTier, dstDefaultMode, dstOrch, dstReversible, dstParkWatch)
 	}
 	if inDefaultMode != "" {
 		if *dstTier != "" {
@@ -155,21 +175,24 @@ func ApplyPermissionTierPatch(
 	return nil
 }
 
-// ReconcileOrchestrationPolicyWrite updates orchestration_policy and, when an explicit permission_tier
-// is active, transitions permission_tier and all derived persisted fields in lockstep so tool writes
-// to assistant.orchestration_policy never become silent no-ops or leave mixed rollback state.
+// ReconcileOrchestrationPolicyWrite updates orchestration_policy and transitions permission_tier
+// along with all derived persisted fields in lockstep:
+//   - Setting autonomous always applies TierFullAccess effects (even when permission_tier was empty on
+//     a pre-unification profile, so permission_tier, auto_approve_reversible_settings, and
+//     park_watch_auto_approve stay synchronized).
+//   - Setting guided when an explicit TierFullAccess is active downgrades to TierDefault and recomputes
+//     all derived fields so rollback never sees mixed state.
 func ReconcileOrchestrationPolicyWrite(
 	policy string,
 	dstTier, dstDefaultMode, dstOrch *string,
 	dstReversible, dstParkWatch **bool,
 ) {
 	*dstOrch = policy
-	if *dstTier == "" {
-		return
-	}
 	if policy == OrchestrationAutonomous {
 		ApplyTierEffects(dispatchcap.TierFullAccess, dstTier, dstDefaultMode, dstOrch, dstReversible, dstParkWatch)
-	} else if *dstTier == dispatchcap.TierFullAccess {
+		return
+	}
+	if *dstTier == dispatchcap.TierFullAccess {
 		ApplyTierEffects(dispatchcap.TierDefault, dstTier, dstDefaultMode, dstOrch, dstReversible, dstParkWatch)
 	}
 }

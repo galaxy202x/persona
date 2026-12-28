@@ -2,10 +2,8 @@ package node
 
 import (
 	"context"
-	"errors"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -95,48 +93,4 @@ func (n *Node) closeStrayEffortPicker(ctx context.Context, pane string, ansi boo
 		}
 	}
 	return n.readPane(ctx, pane, "visible", 60)
-}
-
-// staleBlockSettle is how long a send waits for the host's blocked status to catch up with a screen that shows no
-// dialog; staleBlockPoll the interval between tries. Tests shorten both.
-var (
-	staleBlockSettle = 4 * time.Second
-	staleBlockPoll   = 300 * time.Millisecond
-)
-
-// promptPastStaleBlock retries a prompt to Claude that the host refused as blocked (blocked, nothing typed) while the
-// screen, read just before, showed no dialog: the host's status lags the screen. An Esc that closed the dialog (an
-// interrupt, closeEffortPicker) leaves herdr calling the agent blocked for a moment, and the interrupt's next
-// instruction was refused for a dialog already gone. Before each try the screen is read again: a dialog on it now
-// refuses the send as that dialog (its first line), nothing typed; one the screen cannot show keeps the host's refusal.
-// The first answer other than blocked is returned.
-func (n *Node) promptPastStaleBlock(ctx context.Context, pane, text string, blocked error) error {
-	for end := time.Now().Add(staleBlockSettle); time.Now().Before(end); {
-		select {
-		case <-ctx.Done():
-			return blocked
-		case <-time.After(staleBlockPoll):
-		}
-		s, err := n.readPane(ctx, pane, "visible", 60)
-		if err != nil {
-			return blocked
-		}
-		if plain := screen.Plain(s); screen.DialogHead(plain) != "" || screen.Choosing(plain) {
-			return dialogRefusal(plain)
-		}
-		if err := n.prompt(ctx, pane, text); !hostSaysBlocked(err) {
-			if err == nil {
-				n.logf("send to %s: went in once the host stopped calling the agent blocked", pane)
-			}
-			return err
-		}
-	}
-	n.logf("send to %s refused: the host still calls the agent blocked though its screen shows no dialog", pane)
-	return blocked
-}
-
-// hostSaysBlocked: the host refused a prompt, nothing typed, because it holds the agent blocked on a dialog (herdr's
-// agent_blocked, herdr-core's blocked, Orca's permission wait).
-func hostSaysBlocked(err error) bool {
-	return errors.Is(err, host.ErrAgentBlocked) || errors.Is(err, host.ErrNotDelivered) && errors.Is(err, host.ErrDialogOpen)
 }

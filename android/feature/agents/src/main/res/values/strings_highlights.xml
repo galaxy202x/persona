@@ -1,0 +1,13 @@
+<resources>
+    <string name="agents_highlights">Highlights</string>
+    <string name="agents_highlights_focused">In focus</string>
+    <string name="agents_highlights_recent">Recently viewed</string>
+    <string name="agents_highlights_pinned">Pinned</string>
+    <string name="agents_highlights_progress">New progress</string>
+    <string name="agents_highlights_message">Recently messaged</string>
+    <string name="agents_highlights_viewed">Viewed %1$s</string>
+    <string name="agents_highlights_failed">Couldn’t load highlights.</string>
+    <string name="agents_highlights_stale">Couldn’t refresh. Showing the last highlights.</string>
+    <string name="agents_highlights_empty">No highlights here yet</string>
+    <string name="agents_highlights_hint">Pinned, active and recently viewed sessions appear here. Choose another grouping to see all sessions.</string>
+</resources>

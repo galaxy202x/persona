@@ -153,3 +153,48 @@ func TestQuoteBookConcurrentKeepAndVerified(t *testing.T) {
 		t.Fatal("the kept quote disappeared")
 	}
 }
+
+func TestHandoverToAnswerStaleReleaseDoesNotClearNewerClaim(t *testing.T) {
+	st := newMemSettings()
+	b := newTestHandoverBook(st)
+	id, forget := b.For("main", "lead", "Lead", "main", "m1")
+	defer forget()
+	if !b.Set(id, HandoverQueued, "", nil) {
+		t.Fatal("queue")
+	}
+	inDoubt := func(string, string) (map[string][]time.Time, map[string]bool) {
+		return nil, map[string]bool{id: true}
+	}
+
+	got1, release1 := b.ToAnswer("lead", "main", inDoubt)
+	if got1 != id {
+		t.Fatalf("first ToAnswer = %q, want %q", got1, id)
+	}
+
+	// Simulate an earlier in-flight reply that predates a retry/resend.
+	b.Mu.Lock()
+	b.Replying[id] = time.Now().UTC().Add(-time.Second)
+	b.Mu.Unlock()
+	b.Retried(id)
+
+	got2, release2 := b.ToAnswer("lead", "main", inDoubt)
+	if got2 != id {
+		t.Fatalf("second ToAnswer after Retried = %q, want %q", got2, id)
+	}
+
+	// The stale reply finishes and releases; it must not drop the newer reply's active claim.
+	release1()
+
+	if got3, release3 := b.ToAnswer("lead", "main", inDoubt); got3 != "" {
+		release3()
+		t.Fatalf("third ToAnswer double-claimed %q while second reply was still active", got3)
+	}
+
+	// Once the newer reply finishes, the hand-over is claimable again.
+	release2()
+	got4, release4 := b.ToAnswer("lead", "main", inDoubt)
+	if got4 != id {
+		t.Fatalf("ToAnswer after second release = %q, want %q", got4, id)
+	}
+	release4()
+}

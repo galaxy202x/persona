@@ -143,7 +143,9 @@ struct AppearanceSection: View {
                 // system has no layer to keep the bar out of a screenshot.
                 if ScreenshotBanner.isAvailable {
                     SettingsSwitchRow(title: String(localized: "Persona Banner in Screenshots"),
-                                      detail: String(localized: "Screenshots and screen recordings of chats show your assistant's picture and name at the top"),
+                                      detail: ScreenshotBanner.usesPhoneStatusBarMark
+                                          ? String(localized: "Screenshots and screen recordings of chats keep the top bar and add GitHub and nwverse/persona centered above it when space allows")
+                                          : String(localized: "Screenshots and screen recordings of chats show your assistant's picture and name at the top"),
                                       symbol: Theme.Icon.screenshotBanner, tint: Theme.persona,
                                       accessibilityID: "settings-screenshot-banner", isOn: $screenshotBanner)
                     CaptureHeaderSettingsPreview(enabled: screenshotBanner)

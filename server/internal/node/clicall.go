@@ -923,7 +923,7 @@ func (n *Node) panesForKnownPID(pid int) []string {
 	var codexChecks []checkedPane
 	var claudePanes []string
 	n.mu.Lock()
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		if a.PaneID != "" && a.ForegroundPID == pid {
 			add(a.PaneID)
 		}
@@ -1060,7 +1060,7 @@ func (n *Node) harmonyCodexCaller(reqPane, thread, claimed string, verify func(s
 			continue
 		}
 		n.mu.Lock()
-		codex := n.agents[id].Agent == "codex"
+		codex := n.panes.Agent(id).Agent == "codex"
 		n.mu.Unlock()
 		if codex && verify(pane) && n.sessionOfPane(pane) == id {
 			return id
@@ -1077,7 +1077,7 @@ func (n *Node) liveCodexAgentForThread(thread string) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if a, ok := n.agents[thread]; ok && a.Agent == "codex" {
+	if a, ok := n.panes.AgentOK(thread); ok && a.Agent == "codex" {
 		return thread
 	}
 	return ""

@@ -93,20 +93,36 @@ def class_work(code):
     return found
 
 
+TYPE_DECL = re.compile(r"\b(?:class|struct|enum|actor|extension)\s+(\w+)")
+
+
 def scan_sources(sources):
     code = {name: source_code(src) for name, src in sources.items()}
     expensive = {}
-    for src in code.values():
-        expensive.update(class_work(src))
+    per_file = {}
+    for name, src in code.items():
+        per_file[name] = class_work(src)
+        expensive.update(per_file[name])
+    # `Outer.Inner()` names a type nested in Outer, so only the files that declare or extend Outer can hold it. An
+    # unrelated class with the same simple name elsewhere must not make a plain nested struct look expensive.
+    type_files = {}
+    for name, src in code.items():
+        for match in TYPE_DECL.finditer(src):
+            type_files.setdefault(match[1], set()).add(name)
     counts, sites = {}, []
     for name, src in sorted(code.items()):
         found = []
         for match in STATE.finditer(src):
-            kind = match[2].split(".")[-1]
-            if kind in expensive:
-                found.append(kind)
-                line = src.count("\n", 0, match.start()) + 1
-                sites.append(f"{name}:{line} {match[1]} = {match[2]}(...) ({expensive[kind]})")
+            initializer = match[2]
+            kind = initializer.split(".")[-1]
+            if kind not in expensive:
+                continue
+            owners = type_files.get(initializer.split(".")[0]) if "." in initializer else None
+            if owners and not any(kind in per_file[owner] for owner in owners):
+                continue
+            found.append(kind)
+            line = src.count("\n", 0, match.start()) + 1
+            sites.append(f"{name}:{line} {match[1]} = {match[2]}(...) ({expensive[kind]})")
         if found:
             counts[name] = dict(sorted(Counter(found).items()))
     return counts, sites
@@ -188,6 +204,31 @@ class AppleStateInitialValueTests(unittest.TestCase):
         self.assertEqual(class_work(source_code('class DefaultCallback { '
                                                'init(load: () -> Void = { fetch() }) { self.load = load } }')), {})
         self.assertEqual(class_work(source_code('class Strings { let text = #"Timer() { }"# }')), {})
+
+    def test_qualified_nested_type_is_scoped_to_its_owner_file(self):
+        models = '''
+        class State { let log = OrderedMap<String, Item>() }
+        '''
+        views = '''
+        struct WorktreeForm { struct State { var branch = "" } }
+        struct WorktreeView {
+            @State private var form = WorktreeForm.State()
+        }
+        '''
+        counts, sites = scan_sources({"models.swift": models, "views.swift": views})
+        self.assertEqual(counts, {})
+        self.assertEqual(sites, [])
+
+    def test_qualified_nested_class_in_another_files_extension_is_still_counted(self):
+        nested = "extension WorktreeForm { final class State { let log = OrderedMap<String, Item>() } }"
+        views = '''
+        struct WorktreeForm {}
+        struct WorktreeView {
+            @State private var form = WorktreeForm.State()
+        }
+        '''
+        counts, _ = scan_sources({"nested.swift": nested, "views.swift": views})
+        self.assertEqual(counts, {"views.swift": {"State": 1}})
 
 
 if __name__ == "__main__":

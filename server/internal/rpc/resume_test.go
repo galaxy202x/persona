@@ -399,6 +399,25 @@ func TestResumeKeepIsBounded(t *testing.T) {
 	require(t, !lw.resumable(), "frames kept unacknowledged past resumeKeepAge: still resumable")
 }
 
+func TestStaleHeartbeatCannotLoseResumedTransport(t *testing.T) {
+	l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, nil)
+	epoch, live := l.h.TransportEpoch()
+	require(t, live, "initial transport is unavailable")
+	late := make(chan struct{})
+	result := async(func() bool {
+		<-late
+		return l.h.LoseTransport(epoch, errors.New("old ping expired"))
+	})
+	l.cutAndWait()
+	err := l.resume()
+	close(late)
+	handled := <-result
+	requireOK(t, err)
+	current, live := l.h.TransportEpoch()
+	require(t, handled && live && current != epoch, "old probe retired the replacement")
+	requireOK(t, l.h.Call(testTimeout(t, 5*time.Second), "echo", nil, nil))
+}
+
 func TestResumeLosesASilentTransport(t *testing.T) {
 	resumeTimings(t, 300*time.Millisecond, 20*time.Millisecond, allAckDelay)
 	l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, nil)

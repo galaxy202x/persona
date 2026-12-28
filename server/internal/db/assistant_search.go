@@ -604,6 +604,22 @@ func (d *DB) SearchReset(ctx context.Context) (int64, error) {
 	return n, err
 }
 
+// assistantSearchFreshGenerationSQL hides stale-generation rows in the gap between a durable history switch
+// and indexer reconciliation. Sessions without a durable history row or cursor keep legacy live-index behavior.
+// A logical (switched) conversation's generation is its logical history; its root durable row holds only segment 1.
+const assistantSearchFreshGenerationSQL = `
+			  AND NOT EXISTS (
+				SELECT 1 FROM conversation_histories ch
+				JOIN assistant_search_cursors sc
+				  ON sc.machine_id = ch.machine_id AND sc.session_id = ch.session_id
+				LEFT JOIN logical_conversations lc
+				  ON lc.machine_id = ch.machine_id AND lc.session_id = ch.session_id
+				WHERE ch.machine_id = assistant_search_items.machine_id
+				  AND ch.session_id = assistant_search_items.session_id
+				  AND coalesce(lc.history, ch.history) <> '' AND sc.history <> ''
+				  AND coalesce(lc.history, ch.history) <> sc.history
+			  )`
+
 // SearchAssistantItems returns the messages of the given conversations (machines[i]/sessions[i]) whose folded text
 // holds every one of words (already folded), at most perConversation of each conversation (its newest), newest
 // first. A substring scan of the text (no trigram index: docs/design/proposals/assistant-search.md "The index").
@@ -623,24 +639,7 @@ func (d *DB) SearchAssistantItems(ctx context.Context, machines, sessions, words
 				count(*) OVER (PARTITION BY machine_id, session_id) AS hits
 			FROM assistant_search_items
 			WHERE role IN ('user', 'assistant')
-			  AND (machine_id, session_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))`+match+`
-			  AND NOT EXISTS (
-				-- A generation switch replaces the durable history token while the derived index is still at the old
-				-- generation until the indexer prunes/rebuilds. The cursor records the generation the rows belong to;
-				-- hide stale-generation rows in the same query so a replaced transcript is not searchable in the gap.
-				-- Sessions without a durable history row or cursor keep the legacy behavior (indexed live).
-				-- A logical (switched) conversation's generation is its logical history, which the index reads and
-				-- records in the cursor; its root's durable row only holds the first segment's history.
-				SELECT 1 FROM conversation_histories ch
-				JOIN assistant_search_cursors sc
-				  ON sc.machine_id = ch.machine_id AND sc.session_id = ch.session_id
-				LEFT JOIN logical_conversations lc
-				  ON lc.machine_id = ch.machine_id AND lc.session_id = ch.session_id
-				WHERE ch.machine_id = assistant_search_items.machine_id
-				  AND ch.session_id = assistant_search_items.session_id
-				  AND coalesce(lc.history, ch.history) <> '' AND sc.history <> ''
-				  AND coalesce(lc.history, ch.history) <> sc.history
-			  )
+			  AND (machine_id, session_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))`+match+assistantSearchFreshGenerationSQL+`
 		) m WHERE n <= $3 ORDER BY ts DESC NULLS LAST, seq DESC, item_id DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -703,7 +702,7 @@ func (d *DB) SearchAssistantItemsAny(ctx context.Context, machines, sessions, te
 			FROM assistant_search_items
 			WHERE role IN ('user', 'assistant')
 			  AND (machine_id, session_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))
-			  AND (` + strings.Join(conds, " OR ") + `)
+			  AND (` + strings.Join(conds, " OR ") + `)` + assistantSearchFreshGenerationSQL + `
 		), ranked AS (
 			SELECT machine_id, session_id, seq, item_id, role, ts, body, match_count,
 				row_number() OVER (PARTITION BY machine_id, session_id ORDER BY match_count DESC, ts DESC NULLS LAST, seq DESC, item_id DESC) AS n,
@@ -739,7 +738,8 @@ func (d *DB) SearchAssistantItemsAny(ctx context.Context, machines, sessions, te
 // time for is left out.
 func (d *DB) SearchUserItemsBetween(ctx context.Context, from, to time.Time, limit int) ([]SearchHitRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT machine_id, session_id, seq, item_id, role, ts, body FROM assistant_search_items
-		WHERE role = 'user' AND ts >= $1 AND ts < $2 ORDER BY ts, seq, item_id LIMIT $3`, from, to, limit)
+		WHERE role = 'user' AND ts >= $1 AND ts < $2`+assistantSearchFreshGenerationSQL+`
+		ORDER BY ts, seq, item_id LIMIT $3`, from, to, limit)
 	if err != nil {
 		return nil, err
 	}

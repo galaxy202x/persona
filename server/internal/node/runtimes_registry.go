@@ -397,7 +397,7 @@ func (b *runtimeRegistry) registerHello(h *runtimeConn, hello runtimeHello, rese
 	b.drainConnWorkersLocked(h)
 	h.mu.Lock()
 	h.hello, h.ready, h.proc = hello, true, proc
-	h.driverHello = remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver, h.serial).WithExtID(h.relayExt)
+	h.driverHello = remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver, h.serial)
 	h.capGen++
 	h.mu.Unlock()
 	if isAgyDesktopRuntimeHello(hello) {

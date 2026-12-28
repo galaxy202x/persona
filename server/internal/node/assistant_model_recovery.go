@@ -104,11 +104,6 @@ func (n *Node) releaseModelRecoveryLocked(id, configured string) (dropped bool) 
 	return nodeassistant.W122ReleaseLocked(w122ModelDeps{n}, id, configured)
 }
 
-// configuredModelAvailable probes the configured model via W122ConfiguredAvailable.
-func (n *Node) configuredModelAvailable(ctx context.Context, id string) bool {
-	return nodeassistant.W122ConfiguredAvailable(w122ModelDeps{n}, ctx, id)
-}
-
 // launcherModelAnswers is one availability probe of model through launcher's gateway (assistantModelProbe, replaceable
 // in tests): a one-token request whose answer says whether the model is served and has quota right now.
 func (n *Node) launcherModelAnswers(ctx context.Context, launcher, model string) bool {

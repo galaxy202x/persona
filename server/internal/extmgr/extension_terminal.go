@@ -40,18 +40,20 @@ type extTerminalBufferedFrame struct {
 }
 
 type extTerminalSession struct {
-	id         string
-	extension  string
-	target     string
-	title      string
-	cols       int
-	rows       int
-	proc       extTerminalProc
-	subs       map[string]extwire.UIPrincipal // connection key -> principal
-	lastActive time.Time
-	frames     []extTerminalBufferedFrame
-	bufBytes   int
-	closed     bool
+	id          string
+	extension   string
+	target      string
+	title       string
+	cols        int
+	rows        int
+	proc        extTerminalProc
+	subs        map[string]extwire.UIPrincipal // connection key -> principal
+	lastActive  time.Time
+	frames      []extTerminalBufferedFrame
+	bufBytes    int
+	closed      bool
+	closeReason string
+	closedByExt bool
 }
 
 type extTerminalProc interface {
@@ -232,22 +234,49 @@ func (h *Manager) extTerminalOpen(ctx context.Context, who extwire.UIPrincipal, 
 	}, &res)
 	if err != nil {
 		tm.mu.Lock()
-		delete(tm.sessions, sessionID)
+		alreadyClosed := sess.closed
+		_, stillSub := sess.subs[extTermSubKey(who)]
+		if tm.sessions[sessionID] == sess {
+			delete(tm.sessions, sessionID)
+		}
 		sess.closed = true
 		tm.mu.Unlock()
-		code, message := extTerminalRPCError(err)
-		h.extTerminalError(who, typedSessionID, extID, msg.Target, code, message)
+		if !alreadyClosed && stillSub {
+			code, message := extTerminalRPCError(err)
+			h.extTerminalError(who, typedSessionID, extID, msg.Target, code, message)
+		}
 		return
 	}
 
 	tm.mu.Lock()
+	if sess.closed || tm.sessions[sessionID] != sess {
+		reason := sess.closeReason
+		if reason == "" {
+			reason = "closed_during_open"
+		}
+		closedByExt := sess.closedByExt
+		tm.mu.Unlock()
+		if !closedByExt {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = proc.Call(closeCtx, wire.MethodTerminalClose, wire.TerminalCloseParams{
+				SessionID: typedSessionID,
+				Reason:    reason,
+			}, nil)
+			closeCancel()
+		}
+		return
+	}
 	if res.Title != "" {
 		sess.title = res.Title
 	}
 	sess.lastActive = tm.clock()
 	title, finalCols, finalRows := sess.title, sess.cols, sess.rows
+	_, stillSub := sess.subs[extTermSubKey(who)]
 	tm.mu.Unlock()
 
+	if !stillSub {
+		return
+	}
 	h.extTerminalEmit(who, extwire.ExtTerminalEvent{
 		Type:      extwire.ExtTerminalEventOpened,
 		SessionID: typedSessionID,
@@ -413,6 +442,7 @@ func (h *Manager) extTerminalClose(who extwire.UIPrincipal, msg extwire.ExtTermi
 	}
 	delete(tm.sessions, sessID)
 	sess.closed = true
+	sess.closeReason = reason
 	subs := make([]extwire.UIPrincipal, 0, len(sess.subs))
 	for _, sub := range sess.subs {
 		subs = append(subs, sub)
@@ -501,6 +531,8 @@ func (h *Manager) extTerminalClosed(extID string, params json.RawMessage) {
 	}
 	delete(tm.sessions, sessID)
 	sess.closed = true
+	sess.closeReason = ev.Reason
+	sess.closedByExt = true
 	subs := make([]extwire.UIPrincipal, 0, len(sess.subs))
 	for _, sub := range sess.subs {
 		subs = append(subs, sub)
@@ -534,6 +566,7 @@ func (h *Manager) extTerminalDisconnect(who extwire.UIPrincipal) {
 		if len(sess.subs) == 0 && !sess.closed {
 			delete(tm.sessions, id)
 			sess.closed = true
+			sess.closeReason = "disconnected"
 			orphaned = append(orphaned, sess)
 		}
 	}
@@ -551,26 +584,36 @@ func (h *Manager) extTerminalDisconnect(who extwire.UIPrincipal) {
 
 // extTerminalDropExtension closes all terminal sessions belonging to extID (or all if extID == "").
 func (h *Manager) extTerminalDropExtension(extID string) {
+	type dropped struct {
+		sess *extTerminalSession
+		subs []extwire.UIPrincipal
+	}
 	tm := &h.extTerms
 	tm.mu.Lock()
-	var gone []*extTerminalSession
+	var gone []dropped
 	for id, sess := range tm.sessions {
 		if extID == "" || sess.extension == extID {
 			delete(tm.sessions, id)
 			sess.closed = true
-			gone = append(gone, sess)
+			sess.closeReason = "extension_stopped"
+			subs := make([]extwire.UIPrincipal, 0, len(sess.subs))
+			for _, sub := range sess.subs {
+				subs = append(subs, sub)
+			}
+			gone = append(gone, dropped{sess: sess, subs: subs})
 		}
 	}
 	tm.mu.Unlock()
 
-	for _, sess := range gone {
+	for _, item := range gone {
+		sess := item.sess
 		ev := extwire.ExtTerminalEvent{
 			Type:      extwire.ExtTerminalEventClosed,
 			SessionID: wire.TerminalSessionID(sess.id),
 			Extension: sess.extension,
 			Reason:    "extension_stopped",
 		}
-		for _, sub := range sess.subs {
+		for _, sub := range item.subs {
 			h.extTerminalEmit(sub, ev)
 		}
 		go func(s *extTerminalSession) {
@@ -586,27 +629,37 @@ func (h *Manager) extTerminalDropExtension(extID string) {
 
 // extTerminalSweep reaps sessions idle longer than idleLimit.
 func (h *Manager) extTerminalSweep(now time.Time) {
+	type reaped struct {
+		sess *extTerminalSession
+		subs []extwire.UIPrincipal
+	}
 	tm := &h.extTerms
 	limit := tm.idleLimit()
 	tm.mu.Lock()
-	var expired []*extTerminalSession
+	var expired []reaped
 	for id, sess := range tm.sessions {
 		if !sess.closed && now.Sub(sess.lastActive) >= limit {
 			delete(tm.sessions, id)
 			sess.closed = true
-			expired = append(expired, sess)
+			sess.closeReason = "idle_timeout"
+			subs := make([]extwire.UIPrincipal, 0, len(sess.subs))
+			for _, sub := range sess.subs {
+				subs = append(subs, sub)
+			}
+			expired = append(expired, reaped{sess: sess, subs: subs})
 		}
 	}
 	tm.mu.Unlock()
 
-	for _, sess := range expired {
+	for _, item := range expired {
+		sess := item.sess
 		ev := extwire.ExtTerminalEvent{
 			Type:      extwire.ExtTerminalEventClosed,
 			SessionID: wire.TerminalSessionID(sess.id),
 			Extension: sess.extension,
 			Reason:    "idle_timeout",
 		}
-		for _, sub := range sess.subs {
+		for _, sub := range item.subs {
 			h.extTerminalEmit(sub, ev)
 		}
 		go func(s *extTerminalSession) {

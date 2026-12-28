@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
 )
 
 const sampleGrokConfig = `# my grok
@@ -112,8 +114,8 @@ func TestTomlSetDottedRemoves(t *testing.T) {
 
 func TestTomlSetDottedTopLevelAndInline(t *testing.T) {
 	got, err := tomlSetDotted(sampleCodexConfig, "model", "gpt-5.5")
-	if err != nil || got != tomlSet(sampleCodexConfig, "model", "gpt-5.5") {
-		t.Fatalf("a top-level key goes through tomlSet: %v\n%s", err, got)
+	if err != nil || got != codexmodel.TomlSet(sampleCodexConfig, "model", "gpt-5.5") {
+		t.Fatalf("a top-level key goes through codexmodel.TomlSet: %v\n%s", err, got)
 	}
 	got, err = tomlSetDotted("ui.yolo = true\n", "ui.yolo", false)
 	if err != nil || got != "ui.yolo = false\n" {

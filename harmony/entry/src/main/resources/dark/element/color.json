@@ -198,7 +198,7 @@
     },
     {
       "name": "persona_sheet_background",
-      "value": "#1C1C1E"
+      "value": "#000000"
     },
     {
       "name": "task_failure_secondary",
@@ -218,11 +218,11 @@
     },
     {
       "name": "persona_sheet_card",
-      "value": "#2C2C2E"
+      "value": "#1C1C1E"
     },
     {
       "name": "persona_sheet_control",
-      "value": "#3A3A3C"
+      "value": "#2C2C2E"
     },
     {
       "name": "phone_project_search_field",
@@ -522,7 +522,7 @@
     },
     {
       "name": "persona_sheet_transparent",
-      "value": "#001C1C1E"
+      "value": "#00000000"
     },
     {
       "name": "persona_code_surface_transparent",
@@ -835,6 +835,14 @@
     {
       "name": "persona_skeleton_shimmer",
       "value": "#2EFFFFFF"
+    },
+    {
+      "name": "persona_tab_bar_badge",
+      "value": "#D93025"
+    },
+    {
+      "name": "persona_tab_bar_badge_ink",
+      "value": "#FFFFFF"
     }
   ]
 }

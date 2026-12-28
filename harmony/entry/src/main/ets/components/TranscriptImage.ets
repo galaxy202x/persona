@@ -231,13 +231,31 @@ export struct TranscriptImage {
     this.loaded = undefined;
   }
 
-  private preview(): void {
+  private async preview(): Promise<void> {
     const gallery = this.galleryWindow();
     if (!this.active || !this.mounted || !this.pixels || !gallery ||
       !sameMessageImageSource(gallery.entries[gallery.selectedIndex], this.sourceEntry())) return;
+    const model = this.model;
+    const scope = model.scope();
+    const hub = model.profile.hubId || model.profile.id;
+    const target = model.target();
+    const revision = this.revision;
+    const activityVisit = this.activityVisit;
+    const sourceVisit = this.sourceVisit;
+    const galleryVisit = this.galleryVisit;
+    const source = this.sourceEntry();
+    const loaded = this.loaded;
     const path = this.cachePath();
-    this.onPreview({ gallery, scope:this.model.scope(), hub:this.model.profile.hubId || this.model.profile.id,
-      thumbnail:path ? readThumbnail(path) : undefined, original:this.loadedOwnerCurrent() ? this.loaded : undefined });
+    const thumbnail = path ? await readThumbnail(path) : undefined;
+    const latestGallery = this.galleryWindow();
+    if (!this.active || !this.mounted || !this.pixels || !latestGallery ||
+      this.model !== model || this.revision !== revision || this.activityVisit !== activityVisit ||
+      this.sourceVisit !== sourceVisit || this.galleryVisit !== galleryVisit ||
+      this.model.scope() !== scope || (this.model.profile.hubId || this.model.profile.id) !== hub ||
+      this.model.target() !== target ||
+      !sameMessageImageSource(latestGallery.entries[latestGallery.selectedIndex], source)) return;
+    this.onPreview({ gallery: latestGallery, scope, hub,
+      thumbnail, original: this.loaded === loaded && this.loadedOwnerCurrent() ? loaded : undefined });
   }
 
   private openInspector(): void {
@@ -327,7 +345,7 @@ export struct TranscriptImage {
               .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
           }
         }.width('100%').height(this.fillTile || this.maximumThumbnailWidth > 0 ? '100%' : undefined)
-          .onClick(() => this.preview()).bindContextMenu(this.imageMenu, ResponseType.LongPress)
+          .onClick(() => { void this.preview(); }).bindContextMenu(this.imageMenu, ResponseType.LongPress)
           .accessibilityText(this.label || tr('image')).id('chat.image.thumbnail')
       } else if (this.busy) {
         LoadingProgress().width(this.maximumThumbnailWidth > 0 ? Tokens.symbol : Tokens.touch)

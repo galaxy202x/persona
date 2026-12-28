@@ -222,7 +222,7 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
       }}
     >
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] border border-line bg-page shadow-lg">
-        <div className="absolute top-3 right-3 z-10 flex shrink-0 items-center gap-0.5 rounded-[10px] border border-line bg-surface/90 p-1 shadow-overlay backdrop-blur-md">
+        <div className="absolute top-3 right-3 z-10 flex shrink-0 items-center gap-0.5 rounded-control border border-line bg-surface/90 p-1 shadow-overlay backdrop-blur-md">
           <IconButton icon="minus" label={t("ui-mermaid.zoom_out")} size={36} onClick={() => controls.current?.zoom(1 / STEP)} />
           <IconButton icon="plus" label={t("ui-mermaid.zoom_in")} size={36} onClick={() => controls.current?.zoom(STEP)} />
           <IconButton icon="external" label={t("ui-mermaid.fit")} size={36} onClick={() => controls.current?.fit()} />

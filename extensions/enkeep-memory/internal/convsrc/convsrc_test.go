@@ -83,6 +83,9 @@ func source(t *testing.T) (kbsrc.Source, string) {
 func TestConversationDay(t *testing.T) {
 	src, _ := source(t)
 	ctx := context.Background()
+	if _, err := src.Recent(ctx, time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
 	r, err := src.Day(ctx, "persona-0a1b2c3d", "2026-11-05")
 	if err != nil {
 		t.Fatal(err)
@@ -192,16 +195,17 @@ func TestTranscriptsOnlyUserOpened(t *testing.T) {
 	ctx := context.Background()
 	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for name, origins := range map[string]map[string]string{
-		"task":  {session: "task"},
-		"agent": {session: "lark_agent"},
-		"none":  nil,
+		"task":      {session: "task"},
+		"agent":     {session: "lark_agent"},
+		"extension": {session: "extension"},
+		"none":      nil,
 	} {
 		src := FromDir(emptySource{}, dir, origins, loc)
 		if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 0 {
 			t.Errorf("%s: read %+v", name, es)
 		}
 	}
-	for _, origin := range []string{"channel", "extension", "spawned"} {
+	for _, origin := range []string{"channel", "spawned"} {
 		src := FromDir(emptySource{}, dir, map[string]string{session: origin}, loc)
 		if es, _ := src.Recent(ctx, since, time.Time{}); len(es) != 1 {
 			t.Errorf("%s: %+v", origin, es)

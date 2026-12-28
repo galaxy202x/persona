@@ -217,10 +217,42 @@ class HttpMachineManagement internal constructor(
 
     override suspend fun setOrcaChatStarts(machineId: String, on: Boolean): Boolean = setBoolSwitch(machineId, "orca-chat-starts", on)
 
-    override suspend fun claudeLiveReplies(machineId: String): Boolean? = boolSwitch(machineId, "claude-live-replies")
+    override suspend fun claudeLiveReplies(machineId: String): Boolean? = try {
+        boolOn(call(api("machines", machineId, "live-replies"), "GET"), "live-replies")
+    } catch (failure: HubFailure) {
+        if (!failure.isRouterRouteMissing()) throw failure
+        try {
+            boolOn(call(api("machines", machineId, "claude-live-replies"), "GET"), "claude-live-replies")
+        } catch (legacyFailure: HubFailure) {
+            // Neither route: the page hides the switch.
+            if (legacyFailure.isRouterRouteMissing()) null else throw legacyFailure
+        }
+    }
 
-    override suspend fun setClaudeLiveReplies(machineId: String, on: Boolean): Boolean =
-        setBoolSwitch(machineId, "claude-live-replies", on)
+    override suspend fun setClaudeLiveReplies(machineId: String, on: Boolean): Boolean {
+        val body = buildJsonObject { put("on", on) }
+        return try {
+            boolOn(call(api("machines", machineId, "live-replies"), "PUT", body), "live-replies")
+        } catch (failure: HubFailure) {
+            if (!failure.isRouterRouteMissing()) throw failure
+            // One legacy attempt; if the old route is absent too, its failure is thrown as before.
+            boolOn(call(api("machines", machineId, "claude-live-replies"), "PUT", body), "claude-live-replies")
+        }
+    }
+
+    /** Same strict pre-handler proof as the task-twin reads: a handler's bare `not_found` with a domain sentence is not a miss. */
+    private fun HubFailure.isRouterRouteMissing(): Boolean {
+        if (status == 404) {
+            val standardMessage = message.trim() in ROUTER_STANDARD_NOT_FOUND_MESSAGES ||
+                body?.trim().orEmpty() in ROUTER_STANDARD_NOT_FOUND_MESSAGES
+            if (code.isNullOrEmpty()) return standardMessage
+            return code == ROUTER_NOT_FOUND_CODE && standardMessage
+        }
+        if (status != 405) return false
+        if (code.isNullOrEmpty()) return body?.trim() == ROUTER_PLAIN_METHOD_NOT_ALLOWED
+        return code == ROUTER_METHOD_NOT_ALLOWED_CODE &&
+            message.trim() in ROUTER_STANDARD_METHOD_NOT_ALLOWED_MESSAGES
+    }
 
     private suspend fun boolSwitch(machineId: String, route: String): Boolean? = try {
         boolOn(call(api("machines", machineId, route), "GET"), route)

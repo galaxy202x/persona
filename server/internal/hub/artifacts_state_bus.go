@@ -94,7 +94,7 @@ func (h *Hub) busArtifactsStateList(ctx context.Context, c *busConn, p assistant
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactStateListResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactStateListResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsStateList.Name, p, &out); err != nil {
 			return assistantwire.ArtifactStateListResult{}, err
@@ -116,7 +116,7 @@ func (h *Hub) busArtifactsStateGet(ctx context.Context, c *busConn, p assistantw
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactStateGetResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactStateGetResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsStateGet.Name, p, &out); err != nil {
 			return assistantwire.ArtifactStateGetResult{}, err
@@ -138,7 +138,7 @@ func (h *Hub) busArtifactsStateSet(ctx context.Context, c *busConn, p assistantw
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactStateSetResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactStateSetResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsStateSet.Name, p, &out); err != nil {
 			return assistantwire.ArtifactStateSetResult{}, err
@@ -162,7 +162,7 @@ func (h *Hub) busArtifactsStateDelete(ctx context.Context, c *busConn, p assista
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactStateDeleteResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactStateDeleteResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsStateDelete.Name, p, &out); err != nil {
 			return assistantwire.ArtifactStateDeleteResult{}, err
@@ -186,7 +186,7 @@ func (h *Hub) busArtifactsStateBindCard(ctx context.Context, c *busConn, p assis
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return buswire.None{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out buswire.None
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsStateBindCard.Name, p, &out); err != nil {
 			return buswire.None{}, err
@@ -215,7 +215,7 @@ func (h *Hub) busArtifactsStateCancel(ctx context.Context, c *busConn, p assista
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return buswire.None{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out buswire.None
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsStateCancel.Name, p, &out); err != nil {
 			return buswire.None{}, err
@@ -373,7 +373,7 @@ func (h *Hub) notifyArtifactStateSettled(op *artifactapp.Operation, ev assistant
 }
 
 func (h *Hub) meshHandleArtifactsStateSettled(_ context.Context, from string, params json.RawMessage) (any, error) {
-	if !h.isMember() || from == "" || from != h.centerID() {
+	if !h.peerComponent().IsMember() || from == "" || from != h.peerComponent().CenterID() {
 		return nil, &rpc.Error{Code: "forbidden", Message: "unauthorized state settlement"}
 	}
 	var req meshArtifactStateSettled

@@ -726,6 +726,14 @@ export struct AssistantSearchSheet {
     .id('assistant.search.visual.' + (hit.itemId || hit.imagePath))
   }
 
+  @Builder localArchiveHeader() {
+    ListItem() {
+      PersonaSectionLabel({ text: tr('offline_archive_section_title') })
+        .padding({ top: Tokens.spaceXxs, bottom: Tokens.spaceXxs })
+    }
+    .id('assistant.search.archive.header')
+  }
+
   @Builder localArchiveRow(hit: ArchiveSearchHit) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: Tokens.spaceM }) {
@@ -1169,11 +1177,7 @@ export struct AssistantSearchSheet {
           } else {
             List({ space: Tokens.spaceS }) {
               if (this.query.trim() && this.localArchiveHits.length > 0) {
-                ListItem() {
-                  PersonaSectionLabel({ text: tr('offline_archive_section_title') })
-                    .padding({ top: Tokens.spaceXxs, bottom: Tokens.spaceXxs })
-                }
-                .id('assistant.search.archive.header')
+                this.localArchiveHeader()
                 ForEach(this.localArchiveHits, (hit: ArchiveSearchHit) => {
                   ListItem() {
                     this.localArchiveRow(hit)
@@ -1241,11 +1245,7 @@ export struct AssistantSearchSheet {
           } else {
             List({ space: Tokens.spaceS }) {
               if (this.query.trim() && this.localArchiveHits.length > 0) {
-                ListItem() {
-                  PersonaSectionLabel({ text: tr('offline_archive_section_title') })
-                    .padding({ top: Tokens.spaceXxs, bottom: Tokens.spaceXxs })
-                }
-                .id('assistant.search.archive.header')
+                this.localArchiveHeader()
                 ForEach(this.localArchiveHits, (hit: ArchiveSearchHit) => {
                   ListItem() {
                     this.localArchiveRow(hit)

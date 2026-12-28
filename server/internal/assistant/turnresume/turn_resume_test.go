@@ -1096,6 +1096,7 @@ func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
 		toolOK             = `{"type":"user","uuid":"tr-t1","timestamp":"2026-01-01T12:00:03Z","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]}}`
 		narrationWithQuote = `{"type":"assistant","uuid":"a-nq","timestamp":"2026-01-01T12:00:02Z","isSidechain":false,"message":{"id":"m-nq","model":"fallback-model","role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"Checking why the doc mentions: This request has been flagged for possible cybersecurity risk. Safeguards sometimes flag harmless images."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sample"}}]}}`
 		claudeRefusal      = `{"type":"assistant","uuid":"a1","timestamp":"2026-01-01T12:00:04Z","isSidechain":false,"isApiErrorMessage":true,"message":{"id":"m1","model":"<synthetic>","role":"assistant","stop_reason":"refusal","content":[{"type":"text","text":"API Error: Opus 5.5's safeguards flagged this message"}]}}`
+		geminiRefusal      = `{"type":"assistant","uuid":"a1g","timestamp":"2026-01-01T12:00:04Z","isSidechain":false,"error":"invalid_request","apiErrorStatus":400,"isApiErrorMessage":true,"message":{"id":"m1g","model":"<synthetic>","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry."}]}}`
 		claudePolicy       = `{"type":"assistant","uuid":"a2","timestamp":"2026-01-01T12:00:04Z","isSidechain":false,"isApiErrorMessage":true,"message":{"id":"m2","model":"<synthetic>","role":"assistant","stop_reason":"refusal","content":[{"type":"text","text":"API Error: unable to respond to this request, which appears to violate our Usage Policy."}]}}`
 		claudeBusy         = `{"type":"assistant","uuid":"a-503","timestamp":"2026-01-01T12:00:04Z","isSidechain":false,"error":"server_error","apiErrorStatus":503,"isApiErrorMessage":true,"message":{"id":"m-503","model":"<synthetic>","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"API Error: 503 Service Unavailable"}]}}`
 		claudeBusyNamed    = `{"type":"assistant","uuid":"a-503m","timestamp":"2026-01-01T12:00:04Z","isSidechain":false,"error":"server_error","apiErrorStatus":503,"isApiErrorMessage":true,"message":{"id":"m-503m","model":"<synthetic>","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"API Error: 503 Service Unavailable for fallback-model"}]}}`
@@ -1120,6 +1121,7 @@ func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
 	}{
 		{"claude no-fallback row and refusal reply", []string{noFallbackRow, claudeRefusal}},
 		{"claude text-only safeguards refusal", []string{claudeRefusal}},
+		{"gemini prohibited content guidelines refusal", []string{geminiRefusal}},
 		{"claude tool work followed by refusal", []string{toolUse, toolOK, noFallbackRow, claudeRefusal}},
 		{"claude no-fallback row and policy wording", []string{noFallbackRow, claudePolicy}},
 		{"claude fallback row then fallback 404 record", []string{fallbackRow, fallback404Record}},
@@ -1158,6 +1160,7 @@ func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
 		{"failed tool quoting codex bio_policy wording", []string{toolUse, toolErr("fixture: This content was flagged for possible biological risk.")}},
 		{"failed tool quoting codex invalid_prompt wording", []string{toolUse, toolErr("fixture: Invalid prompt: we've limited access to this content for safety reasons.")}},
 		{"failed tool quoting claude safeguards sometimes flag wording", []string{toolUse, toolErr("fixture: Safeguards sometimes flag harmless images.")}},
+		{"failed tool quoting gemini prohibited content guidelines wording", []string{toolUse, toolErr("fixture: Request blocked due to prohibited content guidelines.")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sent, state := runParsed(t, tc.lines...)
@@ -1173,6 +1176,7 @@ func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
 		"The doc notes: This content was flagged for possible biological risk.",
 		"Example message: Invalid prompt: we've limited access to this content for safety reasons.",
 		"Claude says: Safeguards sometimes flag harmless images.",
+		"Gemini says: Request blocked due to prohibited content guidelines. Please modify your input and retry.",
 		"Explanation: The model's safeguards flagged this message.",
 	} {
 		t.Run("ordinary assistant text quoting refusal/"+quote[:24], func(t *testing.T) {

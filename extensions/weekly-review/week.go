@@ -54,6 +54,39 @@ func windowAt(end time.Time, loc *time.Location) (from, to time.Time, id reviewI
 	return from, to, weekID(fmt.Sprintf("%04d-W%02d", year, week)), week
 }
 
+// preparedWindow resolves the stored review window for preparation in the current home
+// zone. The stored timestamps keep the offsets they were created with, so a review begun
+// before a zone change is rebuilt from its end instant in loc: its start moves to the
+// local day boundary and its timestamps are rewritten to match. A window whose ISO week
+// changed or whose timestamps do not describe a seven-day week cannot be prepared.
+func preparedWindow(data reviewData, loc *time.Location) (from, to time.Time, moved, ok bool) {
+	stored, valid := savedWindow(data)
+	if !valid {
+		return time.Time{}, time.Time{}, false, false
+	}
+	from, fromErr := time.Parse(time.RFC3339, data.From)
+	to, toErr := time.Parse(time.RFC3339, data.To)
+	if fromErr != nil || toErr != nil {
+		return time.Time{}, time.Time{}, false, false
+	}
+	loc = zoneOrUTC(loc)
+	from, to = from.In(loc), to.In(loc)
+	expectedFrom, expectedTo, expectedID, _ := windowAt(to, loc)
+	if !expectedTo.Equal(to) || expectedID != data.ID || expectedFrom.In(loc).Hour() > 1 {
+		return time.Time{}, time.Time{}, false, false
+	}
+	first := civilDate(expectedFrom.In(loc))
+	last := civilDate(expectedTo.Add(-time.Nanosecond).In(loc))
+	cutoff := expectedTo.In(loc).Hour()*60 + expectedTo.In(loc).Minute()
+	if cutoff == 0 {
+		cutoff = 1440
+	}
+	if expectedFrom.Equal(from) && first.Equal(stored.first) && last.Equal(stored.last) && cutoff == stored.cutoff {
+		return from, to, false, true
+	}
+	return expectedFrom, expectedTo, true, true
+}
+
 func dueIn(now time.Time, loc *time.Location, weekday, minutes int) time.Time {
 	loc = zoneOrUTC(loc)
 	local := now.In(loc)

@@ -217,7 +217,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			return nil, errors.New("invalid PR ID")
 		}
 		item, err := c.pullRequest(ctx, st.Project, st.Repo, st.PRID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -225,7 +225,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			return nil, err
 		}
 		activities, err := c.activities(ctx, st.Project, st.Repo, st.PRID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +236,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return nil, errors.New("project and repository are required")
 	}
 	items, more, err := a.collectPullRequests(ctx, st.Project, st.Repo, st.Start)
-	a.record(err)
+	a.recordFor(c, err)
 	if err != nil {
 		return nil, err
 	}

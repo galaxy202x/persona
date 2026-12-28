@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -747,7 +746,7 @@ func TestLoadStateRejectsCorruptNullEmptyIDOverCapAndSpecialFiles(t *testing.T) 
 		}
 	}
 	fifo := filepath.Join(dir, "pipe.json")
-	if err := syscall.Mkfifo(fifo, 0o600); err == nil {
+	if err := makeTestFIFO(fifo, 0o600); err == nil {
 		if _, err := loadState(fifo); err == nil {
 			t.Fatal("loadState opened a FIFO")
 		}

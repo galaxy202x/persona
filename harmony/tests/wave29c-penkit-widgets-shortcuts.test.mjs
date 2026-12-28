@@ -950,3 +950,19 @@ test('B5+B6+P5+P6+P7+P8 guards, 4-locale parity, and PackingCheck schema validat
     }
   }
 });
+
+test('B45 delayed background reconciliation cannot acknowledge a newer WorkScheduler flag', async () => {
+  widgetSharedStore.resetForTests();
+  w29cState.walTables.clear();
+  const ctx = { applicationInfo: { name: 'com.example.persona.harmony' } };
+  const scheduler = new NativeWorkSchedulerController();
+  await scheduler.flagReconcileNeededOnResume(ctx, 1, 'first');
+  const previous = await scheduler.peekReconcileNeededOnResume(ctx);
+  await scheduler.flagReconcileNeededOnResume(ctx, 2, 'second');
+  const latest = await scheduler.peekReconcileNeededOnResume(ctx);
+  assert.equal(latest?.pendingCount, 2);
+  await scheduler.clearReconcileNeededOnResume(ctx, previous);
+  assert.deepEqual(await scheduler.peekReconcileNeededOnResume(ctx), latest);
+  await scheduler.clearReconcileNeededOnResume(ctx, latest);
+  assert.equal(await scheduler.peekReconcileNeededOnResume(ctx), undefined);
+});

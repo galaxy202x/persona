@@ -1233,3 +1233,63 @@ func TestRapidInterruptedHandoffRecoveryInvariants(t *testing.T) {
 		}
 	})
 }
+
+func TestAutomaticReworkKeepsProducerCheckout(t *testing.T) {
+	const repo, assistant = "/repo/task", "/test/.persona/assistant"
+	for _, tc := range []struct {
+		name             string
+		active, worktree bool
+		reviewDir        string
+	}{
+		{"linked reviewer moved", true, true, repo},
+		{"released reviewer", false, true, assistant},
+		{"plain repository", true, false, repo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			p, err := Normalize("t1", "Implement and review", assistantwire.RolePipelineStartRequest{
+				Stages: []assistantwire.RolePipelineStage{{Role: "@codeximpl", Prompt: "fix"}, {Role: "@codexreview", Prompt: "review"}},
+			}, 2, now, restartTestRoles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Stages[0].Worktree = tc.worktree
+			head := strings.Repeat("a", 40)
+			BindStageSession(p, assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "writer", Agent: "codex", Cwd: repo, Worktree: tc.worktree}, now)
+			if _, err := Decide(p, assistantwire.RolePipelineReceipt{Kind: assistantwire.RoleReceiptDone, Head: head}, now); err != nil {
+				t.Fatal(err)
+			}
+			BindStageSession(p, assistantwire.RolePipelineStageSession{StageIndex: 1, MachineID: "box", SessionID: "review", Agent: "codex", Cwd: tc.reviewDir, ReadOnly: true}, now)
+			decision, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 1, Kind: assistantwire.RoleReceiptDone, Head: head,
+				Verdict: assistantwire.RoleVerdictChanges, Findings: []string{"fix race"}}, now)
+			if err != nil || !decision.Rework || p.Current != 0 || p.ReworkRounds != 1 {
+				t.Fatalf("expected first rework, got %+v, %v", decision, err)
+			}
+			rig := newRestartHandoffRig(t, p)
+			rig.active, rig.activeSession, rig.activeAgent, rig.activeCwd = tc.active, "review", "codex", assistant
+			if err := AdvanceStage(t.Context(), rig.managerHost(), "t1", p, decision, now); err != nil {
+				t.Fatal(err)
+			}
+			rig.waitDeliverySettled(5 * time.Second)
+			ss, ok := StageSessionFor(rig.doc(), 0)
+			if !ok || ss.Cwd != repo || ss.Worktree != tc.worktree || ss.MachineID != "box" || ss.SessionID == "writer" || ss.SessionID == "review" {
+				t.Fatalf("expected a fresh writer in %s, got session=%s cwd=%s worktree=%t", repo, ss.SessionID, ss.Cwd, ss.Worktree)
+			}
+		})
+	}
+}
+
+func TestReworkDoesNotBorrowAnotherMachinesCheckout(t *testing.T) {
+	p := testPipeline(t, 2)
+	p.Current, p.State = 1, assistantwire.RolePipelineStateRework
+	p.StageSessions = []assistantwire.RolePipelineStageSession{
+		{StageIndex: 1, MachineID: "box", SessionID: "old", Cwd: "/old", Worktree: true},
+		{StageIndex: 1, MachineID: "other", SessionID: "writer", Cwd: "/repo", Worktree: true},
+		{StageIndex: 2, MachineID: "box", SessionID: "review", Cwd: "/old", ReadOnly: true},
+	}
+	rig := newRestartHandoffRig(t, p)
+	rig.active = false
+	if plan, err := PlanStageDispatch(t.Context(), rig.managerHost(), "t1", p, 1, time.Now()); !errors.Is(err, ErrConflict) || plan != nil {
+		t.Fatalf("expected a conflict after the writer moved, got %+v, %v", plan, err)
+	}
+}

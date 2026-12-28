@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"pgregory.net/rapid"
 )
@@ -160,7 +163,7 @@ func TestRapidValidRemoteResolution(t *testing.T) {
 		validSupervisor := true
 		if fromSupervisor {
 			validAction := false
-			if ix.Kind == proto.IxPermission && res.AnsweredBy == proto.AnsweredByAssistant && res.Allow != nil {
+			if ix.Kind == proto.IxPermission && res.AnsweredBy == proto.AnsweredByAssistant && res.Allow != nil && !cancel {
 				switch action {
 				case "", "accept":
 					validAction = allow
@@ -170,11 +173,101 @@ func TestRapidValidRemoteResolution(t *testing.T) {
 			}
 			validSupervisor = validAction
 		}
+		// A refusal grants nothing, so the assistant's counts without a supervisor's mark.
+		refused := !ixQuestion && answeredByAssistant && hasAllow && !allow && !cancel && (action == "" || action == "decline")
 		want := reqErrV == nil && ctxErrV == nil && !dismiss && !remembered &&
-			(res.AnsweredBy == "" || fromSupervisor) && !late && (!cancel || validCancel) && validSupervisor
+			(res.AnsweredBy == "" || fromSupervisor || refused) && !late && (!cancel || validCancel) && (validSupervisor || refused)
 
 		if got := ValidRemoteResolution(reqErrV, ctxErrV, res, fromSupervisor, ix, declineSupported); got != want {
 			t.Fatalf("ValidRemoteResolution = %v want %v (res=%+v ix=%+v)", got, want, res, ix)
+		}
+	})
+}
+
+// TestRapidRefusalIsAlwaysDelivered: whichever decisions Codex lists, a refusal reaches it as a refusal, one that stops
+// the turn only when it is offered, and neither ever turns into a permission.
+func TestRapidRefusalIsAlwaysDelivered(t *testing.T) {
+	remember := json.RawMessage(`{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["go","test"]}}`)
+	rapid.Check(t, func(t *rapid.T) {
+		method := rapid.SampledFrom([]string{"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}).Draw(t, "method")
+		listed := rapid.SliceOfNDistinct(rapid.SampledFrom([]string{`"accept"`, `"acceptForSession"`, `"decline"`, `"cancel"`, string(remember)}), 0, 5, rapid.ID).Draw(t, "listed")
+		no, cancels, always := false, rapid.Bool().Draw(t, "cancels"), rapid.Bool().Draw(t, "always")
+		r := remoteRequest{Command: json.RawMessage(`"go test ./..."`), ExecAmendment: json.RawMessage(`["go","test"]`)}
+		if rapid.Bool().Draw(t, "says what it offers") {
+			r.AvailableDecisions = []json.RawMessage{}
+			for _, d := range listed {
+				r.AvailableDecisions = append(r.AvailableDecisions, json.RawMessage(d))
+			}
+		}
+		ports := NewRemoteAskPorts(func(s string) string { return s }, func(s string) string { return s }, i18n.Default)
+		plan, ok := PlanRemoteAsk(NewRemoteAskInput(method, r, proto.Interaction{}, nil, "", ports))
+		if !ok {
+			t.Fatal("no card for an approval")
+		}
+		res := proto.Resolution{Allow: &no, Always: always, Message: rapid.SampledFrom([]string{"", "Not here."}).Draw(t, "words")}
+		if cancels {
+			res.Action = "cancel"
+		}
+		reply, delivered := plan.Respond()(res)
+		got := string(marshalJSON(reply))
+		if want := `{"decision":"decline"}`; !cancels && (!delivered || got != want) {
+			t.Fatalf("a refusal went out as %s (delivered %v) with %q listed", got, delivered, listed)
+		}
+		if want := `{"decision":"cancel"}`; cancels && (got != want || delivered != r.OffersDecision("cancel")) {
+			t.Fatalf("a stop went out as %s (delivered %v) with %q listed", got, delivered, listed)
+		}
+	})
+}
+
+// TestRapidUnansweredSaysWhy: an answer goes to Codex or there is a reason why not, never both, and a question that its
+// owner left to the terminal, or that nobody answered, is not shown again.
+func TestRapidUnansweredSaysWhy(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		yes := rapid.Bool().Draw(t, "allow")
+		res := proto.Resolution{Allow: &yes, Dismiss: rapid.Bool().Draw(t, "dismiss"), Remembered: rapid.Bool().Draw(t, "remembered"), Late: rapid.Bool().Draw(t, "late"),
+			AnsweredBy: rapid.SampledFrom([]string{"", proto.AnsweredByAssistant, proto.AnsweredByTerminal}).Draw(t, "by")}
+		var reqErr, ctxErr error
+		if rapid.Bool().Draw(t, "refused") {
+			reqErr = errors.New("call failed")
+		}
+		if rapid.Bool().Draw(t, "over") {
+			ctxErr = context.DeadlineExceeded
+		}
+		ix, supervisor := proto.Interaction{Kind: proto.IxPermission}, rapid.Bool().Draw(t, "supervisor")
+		why, again := RemoteUnanswered(reqErr, ctxErr, res, supervisor, ix)
+		if goes := ValidRemoteResolution(reqErr, ctxErr, res, supervisor, ix); goes != (why == "") || goes && again {
+			t.Fatalf("goes to Codex %v, but why = %q, again = %v", goes, why, again)
+		}
+		if again && (ctxErr != nil || reqErr != nil || res.Dismiss || res.AnsweredBy == proto.AnsweredByTerminal) {
+			t.Fatalf("shown again after %q", why)
+		}
+	})
+}
+
+// TestRapidKeptAnswers: a kept answer is given to the same question of the same thread only, as often as Codex asks and until
+// it says that it has it, whatever order things come in.
+func TestRapidKeptAnswers(t *testing.T) {
+	type question struct{ thread, id, params string }
+	rapid.Check(t, func(t *rapid.T) {
+		var kept KeptAnswers
+		model := map[[2]string]string{} // by thread and id: the question's words and the answer
+		for range rapid.IntRange(1, 30).Draw(t, "steps") {
+			q := question{rapid.SampledFrom([]string{"t1", "t2"}).Draw(t, "thread"), rapid.SampledFrom([]string{"0", "1"}).Draw(t, "id"),
+				rapid.SampledFrom([]string{`{"itemId":"a"}`, `{"itemId":"b"}`}).Draw(t, "question")}
+			r, at := RemoteRequest{Request: Request{ThreadID: q.thread}}, [2]string{q.thread, q.id}
+			switch yes := rapid.Bool().Draw(t, "allow"); rapid.SampledFrom([]string{"keep", "ask", "settled"}).Draw(t, "step") {
+			case "keep":
+				kept.Keep(r, q.id, json.RawMessage(q.params), proto.Resolution{Allow: &yes})
+				model[at] = fmt.Sprint(q.params, yes)
+			case "settled":
+				kept.Settled(q.thread, q.id)
+				delete(model, at)
+			case "ask":
+				res, ok := kept.Answer(r, q.id, json.RawMessage(q.params))
+				if ok != strings.HasPrefix(model[at], q.params) || ok && fmt.Sprint(q.params, *res.Allow) != model[at] {
+					t.Fatalf("%+v: kept %v %+v, want %q", q, ok, res, model[at])
+				}
+			}
 		}
 	})
 }
@@ -298,8 +391,9 @@ func TestSupervisorPermissionActionValidation(t *testing.T) {
 				t.Fatalf("ValidSupervisorPermissionDecision = %v, want %v (%+v)", got, tc.want, tc.res)
 			}
 			ix := proto.Interaction{Kind: proto.IxPermission}
-			if got := ValidRemoteResolution(nil, nil, tc.res, true, ix, tc.declineSupported); got != tc.want {
-				t.Fatalf("ValidRemoteResolution = %v, want %v", got, tc.want)
+			want := tc.want || strings.HasSuffix(tc.name, "decline unavailable") // Codex takes a refusal that it does not list
+			if got := ValidRemoteResolution(nil, nil, tc.res, true, ix, tc.declineSupported); got != want {
+				t.Fatalf("ValidRemoteResolution = %v, want %v", got, want)
 			}
 		})
 	}

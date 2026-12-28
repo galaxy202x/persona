@@ -27,7 +27,7 @@ Read the local `CLAUDE.md` when present. For reviews, apply [review guidance](..
 | [`schema/`](../schema/), [`spec/`](../spec/) | Schemas, shared behavior, fixtures and UI governance | [Architecture](#architecture) |
 | [`integrations/`](../integrations/) | Runtime adapters and runtime SDKs | [Agents and runtimes](#agents-and-runtimes) |
 | [`apple/`](../apple/) | iOS, Apple Watch, visionOS, widgets and shared packages | [Apple](#apple) |
-| ↳ [`apple/Mac/`](../apple/Mac/), [`PersonaLink/`](../apple/PersonaLink/) | Native Loom client and the separate Mac connector | [Desktop](#desktop) |
+| ↳ [`apple/PersonaLink/`](../apple/PersonaLink/) | Separate Mac connector (menu bar app and recording helper) | [Desktop](#desktop) |
 | [`android/`](../android/) | Android and PICO Space Pro clients | [Android and PICO](#android-and-pico) |
 | [`harmony/`](../harmony/) | HarmonyOS phone and foldable client | [HarmonyOS](#harmonyos) |
 | [`native/app-core/`](../native/app-core/) | Shared Rust client core | [Build and bindings](../native/app-core/README.md) |
@@ -245,6 +245,8 @@ see [Extensions](#extensions).
 - [`docs/extensions/disklessly.md`](extensions/disklessly.md) Cache cleanup and session offload
 - [`docs/extensions/github.md`](extensions/github.md) Pull requests outside the Inbox
 - [`docs/extensions/magpie-usage.md`](extensions/magpie-usage.md) Sidebar allowances
+- [`docs/extensions/direction-workspace.md`](extensions/direction-workspace.md) Direction briefs, decisions, handoffs and reviewed suggestions
+- [`docs/extensions/project-hub.md`](extensions/project-hub.md) Project coordination, causal evolution topology and controlled KB write-back
 - [`docs/extensions/model-vitals.md`](extensions/model-vitals.md) Local model speed, reasoning and tool telemetry
 - [`docs/extensions/sentry.md`](extensions/sentry.md) Log collection
 
@@ -291,6 +293,7 @@ see [Extensions](#extensions).
 - [`docs/extensions/lark-migration.md`](extensions/lark-migration.md) Feature migration history
 - [`docs/extensions/lark-migration-inventory.md`](extensions/lark-migration-inventory.md) Source ownership and migration checklist
 - [`docs/extensions/deepseek-speech.md`](extensions/deepseek-speech.md) DeepSeek speech
+- [`docs/extensions/doubao-asr.md`](extensions/doubao-asr.md) Doubao ASR (unofficial private endpoint)
 - [`docs/extensions/openai-speech.md`](extensions/openai-speech.md) OpenAI-compatible speech
 - [`docs/extensions/volcengine-speech.md`](extensions/volcengine-speech.md) Volcengine speech
 
@@ -377,11 +380,10 @@ See [Web guidance](../web/CLAUDE.md) and [implementation tokens and variants](..
 
 ### Desktop
 
-The [native Mac package](../apple/Mac/Package.swift), [Electron shell](../desktop/) and [Persona Link](operations/link.md) are separate projects.
+The [Electron shell](../desktop/) is the Mac and Windows desktop client; [Persona Link](operations/link.md) is a separate project.
 
 - [`docs/desktop/desktop.md`](desktop/desktop.md) Electron shell, packaging and local Link controls
 - [`docs/desktop/mac-acceptance.md`](desktop/mac-acceptance.md) Physical Mac checks for Electron
-- [`docs/plans/plan-loom-mac.md`](plans/plan-loom-mac.md) Native macOS client design, phases and parity
 
 ### Operations
 
@@ -436,7 +438,7 @@ Check the [rolling-upgrade contract](protocol/rolling-upgrade-compatibility.md) 
 
 ### Plans
 
-Check the corresponding guide and source to see which phases have shipped. The [native Mac plan](plans/plan-loom-mac.md) is under [Desktop](#desktop).
+Check the corresponding guide and source to see which phases have shipped.
 
 - [`docs/plans/plan-typed-core.md`](plans/plan-typed-core.md) Typed Core boundary
 - [`docs/plans/plan-kb-recording-port.md`](plans/plan-kb-recording-port.md) Recording storage

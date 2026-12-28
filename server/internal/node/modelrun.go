@@ -86,7 +86,7 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 	// Resolve the read-only agent decision through the unified Rules engine at
 	// the model-invocation purpose; the resulting family drives the strict
 	// closed-set parse and the registered headless invoker.
-	plan, err := n.resolveLauncherPlan(ctx, p.Launcher, agentexec.ModelInvocation)
+	plan, err := n.resolveLauncherPlan(ctx, proto.Launcher{Name: p.Launcher}, agentexec.ModelInvocation)
 	if err != nil {
 		return nil, fmt.Errorf("model.run: %s: %w", p.Launcher, err)
 	}
@@ -141,6 +141,13 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 // SetDriverRegistry injects the process-level agentexec registry; direct
 // construction and tests use the built-in default.
 func (n *Node) SetDriverRegistry(registry *agentexec.Registry) { n.driverRegistry = registry }
+
+// WithDriverRegistry is the construction-time form of SetDriverRegistry, used
+// by the node process assembly so the descriptor facts are present before the
+// first request resolves a launcher.
+func WithDriverRegistry(registry *agentexec.Registry) NodeOption {
+	return func(n *Node) { n.driverRegistry = registry }
+}
 
 func (n *Node) modelRunRegistry() *agentexec.Registry {
 	if n.driverRegistry != nil {

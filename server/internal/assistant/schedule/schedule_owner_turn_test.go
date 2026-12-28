@@ -18,6 +18,8 @@ import (
 type ownerTurnHost struct {
 	Host
 	items                                     []proto.Item
+	turnOrigin                                *proto.TurnOrigin
+	partial, fallback                         bool
 	sent                                      map[string]string
 	pictures                                  map[string]bool
 	first                                     string
@@ -30,7 +32,11 @@ func (h *ownerTurnHost) Call(_ context.Context, _, method string, _ any, out any
 	if method != assistantwire.DeviceSessionItems {
 		return nil
 	}
-	raw, err := json.Marshal(map[string]any{"items": h.items})
+	payload := map[string]any{"items": h.items, "partial": h.partial, "fallback": h.fallback}
+	if h.turnOrigin != nil {
+		payload["turn_origin"] = h.turnOrigin
+	}
+	raw, err := json.Marshal(payload)
 	if err == nil {
 		err = json.Unmarshal(raw, out)
 	}

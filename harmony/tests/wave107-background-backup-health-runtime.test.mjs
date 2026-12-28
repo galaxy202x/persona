@@ -33,15 +33,36 @@ const mocks = new Map([
   ['@kit.FormKit', 'export const formBindingData = {}, formProvider = {};'],
   ['@kit.HealthServiceKit', 'export const healthStore = s.health;'],
   ['@kit.PerformanceAnalysisKit', 'export const hilog = { info() {} };'],
-  ['@kit.ArkTS', 'export const util = { TextEncoder: class { encodeInto(text) { return Buffer.from(text); } } };'],
+  ['@kit.ArkTS', `export const util = {
+    TextEncoder: class { encodeInto(text) { return Buffer.from(text); } },
+    TextDecoder: { create: () => ({ decodeToString(view) { return Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString('utf8'); } }) }
+  };`],
+  ['@kit.BasicServicesKit', 'export class BusinessError extends Error {}'],
   ['@kit.CoreFileKit', `export class BackupExtensionAbility {}
     export const fileIo = {
-      OpenMode: {}, accessSync: path => s.files.has(path), unlinkSync: path => s.files.delete(path),
-      openSync(path) { s.files.set(path, ''); return {fd:path}; },
-      writeSync(path, data) { s.files.set(path, Buffer.from(data).toString()); return data.byteLength; },
-      fsyncSync() {}, closeSync() {}, renameSync(src, dst) { s.files.set(dst, s.files.get(src)); s.files.delete(src); },
-      statSync: path => ({size: Buffer.byteLength(s.files.get(path)) + (s.shortRead ? 1 : 0)}),
-      readTextSync: path => s.files.get(path)
+      OpenMode: { READ_ONLY: 0, CREATE: 1, READ_WRITE: 2, TRUNC: 4 },
+      async access(path) { return s.files.has(path); },
+      async unlink(path) { s.files.delete(path); },
+      async open(path, mode) {
+        if (mode === 0) {
+          if (!s.files.has(path)) throw Object.assign(new Error('ENOENT'), { code: 13900002 });
+          return { fd: path };
+        }
+        s.files.set(path, '');
+        return { fd: path };
+      },
+      async write(path, data) { s.files.set(path, Buffer.from(data).toString()); return data.byteLength; },
+      async fsync() {},
+      async close() {},
+      async rename(src, dst) { s.files.set(dst, s.files.get(src)); s.files.delete(src); },
+      async stat(path) { return { size: Buffer.byteLength(s.files.get(path)) + (s.shortRead ? 1 : 0) }; },
+      async read(path, buf) {
+        const bytes = Buffer.from(s.files.get(path));
+        const view = new Uint8Array(buf);
+        const len = Math.min(bytes.byteLength, view.byteLength);
+        view.set(bytes.subarray(0, len));
+        return len;
+      }
     };`],
   ['@kit.ArkData', `export const preferences = { async getPreferences(_, name) {
     if (!s.prefs.has(name)) s.prefs.set(name, new Map());

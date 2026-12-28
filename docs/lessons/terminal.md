@@ -172,6 +172,16 @@ one read shows is not enough either way: a screen caught half drawn, Codex's tra
 to its footer all look as though the question were gone. A read that fails says only that nobody can tell. Put the card
 away then, say so, and take it back as the same one: "answered elsewhere" would be a lie, and a second push a nuisance.
 
+## A screen that did not change does not say the key was lost (#45688)
+
+- herdr 0.8.0 reads a full-screen program's history (`--source recent`, plain) by scrolling it page by page, about 4 s
+  for 100 lines and up to about 15 s. Keys arrive at once meanwhile, but `--source visible` gives the picture from before
+  the read began. The mode switch pressed shift+tab again whenever the footer had not changed after 350 ms, so after
+  somebody scrolled back it went past the target: accept edits to plan ended in auto, with accept edits still listed.
+- After a key, wait for its effect and only then decide on the next one; when the effect stays unseen, stop, say the
+  outcome is unknown, and take the state from the next screen that shows another one (`modelpool.DriveTuiMode`,
+  `SeeMode`). Pressing again is right only for a key that does nothing the second time.
+
 ## A terminal with no session row, and a wait with no end (#6327)
 
 - A gate keyed on the session row (`session(key)?.canTerminal == true`) silently drops a terminal addressed by its pane (`pane:<id>`, a plain shell), which has no row: iOS sent no `terminal_subscribe` for Open Terminal Here and the page sat on Taking over… for good. When a capability check guards a stream, decide what an address with no row means (`AppModel.terminalUsable`), and let the caller know when nothing went out (`terminalSubscribe` returns false) rather than letting it wait for an answer.

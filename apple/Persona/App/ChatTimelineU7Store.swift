@@ -153,9 +153,16 @@ final class ChatTimelineU7Store {
     }
 
     /// Sync a conversation's complete in-memory feed (initial load, continuation pages, live pushes and catch-up).
-    func recordFeed(_ conversation: String, cards: [FeedItem]) {
+    /// `liveCardIDs` marks individual cards delivered through a live WebSocket push rather than a loaded feed
+    /// snapshot; `confirmedLoadedIDs` names cards an authoritative HTTP feed load returned.
+    func recordFeed(
+        _ conversation: String, cards: [FeedItem], liveCardIDs: Set<String> = [],
+        confirmedLoadedIDs: Set<String> = []
+    ) {
         guard !isForgotten(conversation), !cards.isEmpty || timelines[conversation] != nil else { return }
-        timeline(for: conversation).syncFeed(cards.map(\.u7Card))
+        timeline(for: conversation).syncFeed(
+            cards.map(\.u7Card), liveCardIDs: liveCardIDs, confirmedLoadedIDs: confirmedLoadedIDs
+        )
     }
 
     /// Sync the currently loaded transcript snapshot for a conversation (used before every causal projection).
@@ -167,17 +174,19 @@ final class ChatTimelineU7Store {
     }
 
     /// Apply an authoritative branch rewind: classify every known card with the three-state keep/defer/retire verdict
-    /// and rebuild the bounded rewind window from the post-rewrite transcript snapshot.
+    /// and rebuild the bounded rewind window from the post-rewrite transcript snapshot. `liveCardIDs` carries the
+    /// per-card live WebSocket provenance of the cached feed so a rebuilt timeline keeps live-only post-clear cards
+    /// distinct from loaded pre-clear rows.
     func applyBranchRewind(
         conversation: String, items: [Item], cards: [FeedItem], toTurn: Int64, hasMore: Bool,
-        evidence: U7.RewindEvidence? = nil
+        liveCardIDs: Set<String> = [], evidence: U7.RewindEvidence? = nil
     ) {
         guard !isForgotten(conversation) else { return }
         let timeline = timeline(for: conversation)
         timeline.syncTranscript(
             items.u7Items(), beforeClear: false, earlierHistoryPending: hasMore, allowsRemoteRewind: false
         )
-        timeline.syncFeed(cards.map(\.u7Card))
+        timeline.syncFeed(cards.map(\.u7Card), liveCardIDs: liveCardIDs)
         _ = timeline.applyBranchRewind(
             toTurn: evidence?.toTurn ?? toTurn, earlierHistoryPending: hasMore, evidence: evidence
         )

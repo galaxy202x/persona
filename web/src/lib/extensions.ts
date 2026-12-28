@@ -5,6 +5,7 @@ import { api, ApiError, enc } from "./api";
 import type { Machine } from "./types";
 import { placeOf, type UIPlace } from "./extension-ui";
 import { extRoot, listOf } from "./extension-api";
+import type { ExtensionSignature } from "./extension-market";
 import { refreshExtensionPlaces } from "./extension-slots";
 import { EXTENSIONS_CHANGED } from "./extension-prompts";
 import type { Contribution, DependencyState, PackMember } from "./extension-model";
@@ -59,6 +60,8 @@ export interface HubExtension {
   skip_write_approval?: boolean;
   /** The market it upgrades from, kept after that market is removed (a hub from before it: none, though `auto_upgrade` is set). */
   market?: string;
+  /** How an installed market extension was verified by the hub (ExtensionView.market_signature). */
+  market_signature?: ExtensionSignature;
   upgrade?: ExtensionUpgrade;
   upgrade_note?: ExtensionUpgradeNote;
   /** An extension with a program on computers: how that program is on each machine it is switched on for. */
@@ -297,6 +300,8 @@ export interface HubExtensionDetail extends HubExtension {
   publisher?: string;
   homepage?: string;
   origin?: string;
+  /** Official provenance of the installed package. Only older managers omit the verdict. */
+  official_package?: boolean;
   previous_version?: string;
   /** hub.json's: switched and set up there only. */
   read_only?: boolean;
@@ -338,7 +343,7 @@ const base = (id: string) => `${extRoot()}/${enc(id)}/-`;
 // entry-list or plain-object-list editors immediately after a save or lifecycle operation.
 const withEntryLists = (path: string) => `${path}${path.includes("?") ? "&" : "?"}entry_lists=1&object_lists=1`;
 
-type ListAnswer = { extensions?: HubExtension[]; plugins?: HubExtension[]; can_install?: boolean; markets?: boolean };
+type ListAnswer = { extensions?: HubExtension[]; can_install?: boolean; markets?: boolean };
 
 export const listExtensions = () => api<ListAnswer>(extRoot()).then((r) => listOf(r));
 /** The list with what this hub allows: installing at all (a database), and markets (docs/extensions/extensions.md "Extension marketplace"). */
@@ -348,7 +353,7 @@ export const listExtensionsInfo = (isAuthContextCurrent?: () => boolean, client?
     canInstall: !!r.can_install,
     markets: !!r.markets,
   }));
-/** A detail as either kind of hub sends it, its pages' places read with the new keys. */
+/** A detail as the hub sends it, its pages' places read with the new keys. */
 export const detailOf = (d: HubExtensionDetail): HubExtensionDetail => (d?.ui ? { ...d, ui: d.ui.map(placeOf) } : d);
 export const extensionDetail = (id: string, options?: Pick<Parameters<typeof api>[1] & object, "headers" | "signal" | "isAuthContextCurrent">, client?: ScopedAssistantClient) => {
   const path = withEntryLists(`${base(id)}/`);

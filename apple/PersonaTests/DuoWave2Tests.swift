@@ -92,4 +92,17 @@ struct DuoWave2Tests {
         #expect(mapped["ans-live"] == nil)
         #expect(mapped["ans-1"]?.map(\.host) == ["swift.org", "github.com"])
     }
+
+    @Test func wideWidthToggleOnlyShowsOnRegularNonPhoneScreens() throws {
+        #expect(ChatView.showsWideWidthToggle(isRegular: true, isPhone: false))
+        #expect(!ChatView.showsWideWidthToggle(isRegular: true, isPhone: true))
+        #expect(!ChatView.showsWideWidthToggle(isRegular: false, isPhone: false))
+        #expect(!ChatView.showsWideWidthToggle(isRegular: false, isPhone: true))
+
+        // SourceMessage stretches full width without trailing xxl inset so Agent conversation cards align with capsules.
+        let appleRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let sourceMessage = try String(contentsOf: appleRoot.appending(path: "Persona/Views/Chat/SourceMessage.swift"), encoding: .utf8)
+        #expect(!sourceMessage.contains(".padding(.trailing, Theme.Space.xxl)"))
+        #expect(sourceMessage.contains(".frame(maxWidth: .infinity, alignment: .leading)"))
+    }
 }

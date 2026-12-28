@@ -23,10 +23,24 @@ export function HandoffReviewDialog({ items, client, onReload, onClose }: {
   const [busy, setBusy] = useState<"" | "confirm" | "retry">("");
   const [error, setError] = useState("");
   const live = useRef(true);
+  const busyRef = useRef<"" | "confirm" | "retry">("");
+  const scopeEpochRef = useRef(0);
+  const scopeKey = `${client.key}\0${client.managerId}`;
   useEffect(() => {
     live.current = true;
-    return () => { live.current = false; };
-  }, []);
+    const epoch = ++scopeEpochRef.current;
+    busyRef.current = "";
+    setConfirmed(null);
+    setSkipped(new Set());
+    setResults({});
+    setBusy("");
+    setError("");
+    return () => {
+      live.current = false;
+      if (scopeEpochRef.current === epoch) scopeEpochRef.current++;
+      busyRef.current = "";
+    };
+  }, [scopeKey]);
 
   const shown = confirmed ?? items;
   const chosen = items.filter((item) => item.ready && !skipped.has(item.id));
@@ -35,28 +49,62 @@ export function HandoffReviewDialog({ items, client, onReload, onClose }: {
   const confirmable = busy === "confirm" || (!confirmed && items.some((item) => item.ready));
 
   const confirm = async () => {
+    if (busyRef.current !== "" || !live.current || confirmed !== null || chosen.length === 0) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = "confirm";
     setConfirmed(items);
     setBusy("confirm");
-    await confirmHandoffs(chosen, client.managerId, (id, result) => {
-      if (live.current) setResults((all) => ({ ...all, [id]: result }));
-    });
-    await onReload();
-    if (live.current) setBusy("");
+    setError("");
+    try {
+      await confirmHandoffs(chosen, client.managerId, (id, result) => {
+        if (live.current && epoch === scopeEpochRef.current) setResults((all) => ({ ...all, [id]: result }));
+      });
+      if (!live.current || epoch !== scopeEpochRef.current) return;
+      await onReload();
+    } catch (e) {
+      if (live.current && epoch === scopeEpochRef.current) {
+        setError(t("settings-handoffreview.retry_failed", { error: errorText(e) }));
+      }
+    } finally {
+      if (epoch === scopeEpochRef.current) {
+        busyRef.current = "";
+        if (live.current) setBusy("");
+      }
+    }
   };
   // Back to the list as the hub has it now, with the marketplace read again.
   const retry = async () => {
+    if (busyRef.current !== "" || !live.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = "retry";
     setBusy("retry");
     setError("");
     try {
-      await rereadOfficialMarket(client);
+      try {
+        await rereadOfficialMarket(client);
+      } catch (e) {
+        if (live.current && epoch === scopeEpochRef.current) {
+          setError(t("settings-handoffreview.retry_failed", { error: errorText(e) }));
+        }
+      }
+      if (!live.current || epoch !== scopeEpochRef.current) return;
+      await onReload();
+      if (!live.current || epoch !== scopeEpochRef.current) return;
+      setConfirmed(null);
+      setResults({});
     } catch (e) {
-      if (live.current) setError(t("settings-handoffreview.retry_failed", { error: errorText(e) }));
+      if (live.current && epoch === scopeEpochRef.current) {
+        setError(t("settings-handoffreview.retry_failed", { error: errorText(e) }));
+      }
+    } finally {
+      if (epoch === scopeEpochRef.current) {
+        busyRef.current = "";
+        if (live.current) setBusy("");
+      }
     }
-    await onReload();
-    if (!live.current) return;
-    setConfirmed(null);
-    setResults({});
-    setBusy("");
+  };
+  const closeDialog = () => {
+    if (busy !== "confirm" && busyRef.current !== "confirm") onClose();
   };
   const toggle = (id: string) => setSkipped((was) => {
     const next = new Set(was);
@@ -67,7 +115,7 @@ export function HandoffReviewDialog({ items, client, onReload, onClose }: {
   return (
     <Dialog
       open
-      onClose={() => busy !== "confirm" && onClose()}
+      onClose={closeDialog}
       width={520}
       title={t("settings-handoffreview.title")}
       footer={
@@ -77,7 +125,7 @@ export function HandoffReviewDialog({ items, client, onReload, onClose }: {
               {t("settings-handoffreview.retry")}
             </Button>
           )}
-          <Button tone={confirmable ? "quiet" : "primary"} className="whitespace-nowrap pointer-coarse:min-h-11" disabled={busy === "confirm"} onClick={onClose}>
+          <Button tone={confirmable ? "quiet" : "primary"} className="whitespace-nowrap pointer-coarse:min-h-11" disabled={busy === "confirm"} onClick={closeDialog}>
             {t(confirmable ? "common.cancel" : "settings-handoffreview.close")}
           </Button>
           {confirmable && (

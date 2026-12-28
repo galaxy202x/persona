@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { assignAwaitingSteps, interactionAwaitsCall, resolveAwaitingCall, resultIsApprovalDenied } from "./approval-wait";
+import { assignAwaitingSteps, interactionAwaitsCall, resolveAwaitingCall } from "./approval-wait";
+import { resultIsApprovalDenied } from "./approval-denied";
 import prefixesRaw from "./approval-denial-prefixes.json?raw";
 import type { Interaction, Item } from "./types";
 

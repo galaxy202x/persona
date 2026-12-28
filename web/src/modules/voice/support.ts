@@ -3,7 +3,7 @@
 // page comes back into view; the last answer stays until the new one comes, so the voice button does not blink.
 // Also the model a call starts with (the use `plugin.<id>`, as iOS's VoiceModelPick and Android's resolveVoiceModel).
 import { useSyncExternalStore } from "react";
-import { api, ApiError, enc } from "../../lib/api";
+import { api, ApiError, credentialOwner, enc, onCredentialChange, subscribeCredentialOwner } from "../../lib/api";
 import { listOf, extRoot } from "../../lib/extension-api";
 import type { HubExtension } from "../../lib/extensions";
 import { itemHeaders, onDefaultManager, ownedSub } from "../../lib/manager-choice";
@@ -20,7 +20,8 @@ export const PROBE_TTL = 60_000;
 
 let probe: VoiceProbe = {};
 let askedAt = 0;
-let asking = false;
+let activeGen: number | null = null;
+let activeController: AbortController | null = null;
 let probeGeneration = 0;
 let hello: { public_url?: unknown; endpoints?: unknown } = {};
 const listeners = new Set<() => void>();
@@ -31,17 +32,33 @@ function publish(next: VoiceProbe) {
   listeners.forEach((l) => l());
 }
 
+function invalidateProbe(clearState = false) {
+  probeGeneration++;
+  askedAt = 0;
+  activeGen = null;
+  activeController?.abort();
+  activeController = null;
+  if (clearState) {
+    hello = {};
+    publish({});
+  }
+}
+
 onHubEvent("hello", (msg) => {
   hello = { public_url: msg.public_url, endpoints: msg.endpoints };
-  probeGeneration++;
-  askedAt = 0; // a new connection (a hub restart, an upgrade): ask again
+  invalidateProbe(false); // a new connection (a hub restart, an upgrade): abort stale probe and ask again
   if (listeners.size) void refreshVoice();
 });
 onDefaultManager(() => {
-  probeGeneration++;
-  askedAt = 0;
+  invalidateProbe(false);
   if (listeners.size) void refreshVoice();
 });
+const onCredentialSwitch = () => {
+  invalidateProbe(true);
+  if (listeners.size) void refreshVoice();
+};
+if (typeof window !== "undefined") subscribeCredentialOwner(onCredentialSwitch);
+else onCredentialChange(onCredentialSwitch);
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") askedAt = 0;
@@ -55,42 +72,66 @@ export function helloAddresses() {
 
 /** Asks the hub unless its answer is younger than a minute (a failed /info is asked again at once next time). */
 export async function refreshVoice(now = Date.now()): Promise<void> {
-  if (asking) return;
-  if (probe.extensions && now - askedAt < PROBE_TTL && probe.info?.kind !== "failed") return;
-  asking = true;
   const gen = probeGeneration;
+  if (activeGen === gen) return;
+  if (probe.extensions && now - askedAt < PROBE_TTL && probe.info?.kind !== "failed") return;
+  activeController?.abort();
+  const ac = new AbortController();
+  const owner = credentialOwner();
+  activeGen = gen;
+  activeController = ac;
+  const isCurrent = () =>
+    gen === probeGeneration && !ac.signal.aborted && credentialOwner() === owner;
   try {
     let extensions: HubExtension[];
     try {
-      extensions = listOf(await api<{ extensions?: HubExtension[]; plugins?: HubExtension[] }>(extRoot()));
+      extensions = listOf(
+        await api<{ extensions?: HubExtension[] }>(extRoot(), {
+          signal: ac.signal,
+          dedupe: false,
+        }),
+      );
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) extensions = [];
       else return;
     }
+    if (!isCurrent()) return;
     const voice = pickVoice(extensions);
-    const info = voice ? await askInfo(voice.id, voice.manager) : undefined;
-    if (gen !== probeGeneration) return;
+    const info = voice ? await askInfo(voice.id, voice.manager, ac.signal) : undefined;
+    if (!isCurrent()) return;
     askedAt = Date.now();
     publish({ extensions, info });
   } finally {
-    const stale = gen !== probeGeneration;
-    asking = false;
-    if (stale && listeners.size) void refreshVoice();
+    if (activeController === ac) {
+      activeController = null;
+      if (activeGen === gen) activeGen = null;
+    }
   }
 }
 
 /** For tests: clear cached voice probe state so each test starts fresh. */
 export function resetVoiceProbe() {
   probeGeneration++;
+  activeController?.abort();
+  activeController = null;
+  activeGen = null;
   probe = {};
   askedAt = 0;
-  asking = false;
   hello = {};
 }
 
-async function askInfo(id: string, manager?: string): Promise<VoiceInfoState> {
+async function askInfo(id: string, manager?: string, signal?: AbortSignal): Promise<VoiceInfoState> {
   try {
-    return { kind: "info", info: readInfo(await api<unknown>(`${extRoot()}/${encodeURIComponent(id)}/info`, { headers: itemHeaders(manager) })) };
+    return {
+      kind: "info",
+      info: readInfo(
+        await api<unknown>(`${extRoot()}/${encodeURIComponent(id)}/info`, {
+          headers: itemHeaders(manager),
+          signal,
+          dedupe: false,
+        }),
+      ),
+    };
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return { kind: "missing" };
     if (e instanceof ApiError && e.status === 403) return { kind: "forbidden" };

@@ -101,8 +101,6 @@ describe("folding the whole sidebar", () => {
     setPageShown("home", true);
     setPageShown("inbox", true);
     setPageShown("todos", true);
-    // #45073 keeps the everyday pages in the list by default; tuck the pages used now and then under More explicitly
-    for (const k of ["routines", "kb", "machines", "settings"]) setPageShown(k, false);
     act(() => root.render(<SidebarRail route={{ name: "settings" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const links = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));

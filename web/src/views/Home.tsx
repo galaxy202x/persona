@@ -166,7 +166,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // switched-off, later-recovered, or dismissed failures stay in the list as history, not ones to see to now
   const failed = recap.filter(isActiveRecapFailure).length;
   const meetings = agenda.filter((r) => r.kind === "meeting").length;
-  const pressing = failed > 0 || needs > 0 || follow.rows.some((r) => r.due === "today" || r.due === "overdue");
+  const pressing = failed > 0 || needs > 0 || follow.rows.some((r) => !r.waitHeld && (r.due === "today" || r.due === "overdue"));
   // the page's light takes the colour of what matters most this morning: something to see to, else all calm
   const glow = pressing ? "var(--attention)" : "var(--green)";
 

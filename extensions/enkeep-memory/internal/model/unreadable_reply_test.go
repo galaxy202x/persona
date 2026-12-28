@@ -15,6 +15,38 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+func TestRequiredOutputChecksVisibleTextBeforeDecodedJSON(t *testing.T) {
+	const answer = `{"observations":[]}`
+	req := Request{Step: "daily", Schema: json.RawMessage(`{"type":"object"}`), RequireValidOutput: true}
+	for _, tc := range []struct {
+		name string
+		out  wire.ModelCompleteResult
+	}{
+		{
+			name: "reasoning_only",
+			out:  wire.ModelCompleteResult{Text: " ", JSON: json.RawMessage(answer), Usage: wire.ModelUsage{OutputTokens: 16384}},
+		},
+		{
+			name: "truncated_json",
+			out:  wire.ModelCompleteResult{Text: answer, JSON: json.RawMessage(answer), StopReason: "max_tokens"},
+		},
+		{
+			name: "missing_schema_check",
+			out:  wire.ModelCompleteResult{Text: answer, StopReason: "end_turn"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := Hub{TestCall: func(_ context.Context, _, out any) error {
+				*out.(*wire.ModelCompleteResult) = tc.out
+				return nil
+			}}
+			if got, err := hub.Complete(context.Background(), req); !errors.Is(err, ErrUnreadableOutput) || got.Text != "" {
+				t.Fatalf("Complete = %+v, %v, want no accepted answer", got, err)
+			}
+		})
+	}
+}
+
 func TestFromInvalidOutputRejectsNonJSONAndKeepsValidJSONObject(t *testing.T) {
 	cases := []struct {
 		name     string

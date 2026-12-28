@@ -2,10 +2,15 @@ package workspace
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestInsideVisibleConfinesAReadToItsFolders(t *testing.T) {
@@ -224,5 +229,24 @@ func TestWideRootsWhenHomeCannotBeFollowed(t *testing.T) {
 	}
 	if wideRoots(home, filepath.EvalSymlinks)(ordinary, ordinary) {
 		t.Fatal("a folder below a followable home was taken as wide")
+	}
+}
+
+func TestReadMissingMapsOffLimitsToBoundaryRPCError(t *testing.T) {
+	wrapped := fmt.Errorf("read blocked: %w", localpath.ErrOffLimits)
+	got := ReadMissing(wrapped)
+	if !errors.Is(got, localpath.ErrOffLimits) {
+		t.Fatalf("ReadMissing(ErrOffLimits) dropped ErrOffLimits identity: %v", got)
+	}
+	var re *rpc.Error
+	if !errors.As(got, &re) || re.Code != proto.CodeMachineFileBoundary || re.Message != wrapped.Error() {
+		t.Fatalf("ReadMissing(ErrOffLimits) rpc.Error = %#v, want code=%q msg=%q", re, proto.CodeMachineFileBoundary, wrapped.Error())
+	}
+	if again := ReadMissing(got); again != got {
+		t.Fatalf("ReadMissing should be idempotent on boundary errors: got %#v, want %#v", again, got)
+	}
+	existing := &rpc.Error{Code: proto.CodeNoThumbnail, Message: "no thumb"}
+	if got := ReadMissing(existing); got != existing {
+		t.Fatalf("ReadMissing modified unrelated rpc.Error: %#v", got)
 	}
 }

@@ -1,7 +1,7 @@
 // Changing a file's or folder's permissions in the Files panel (#5831; iOS FilePermissionsSheet): read, write and run
 // for the owner, the group and everyone else; Save asks first and says what changes. Not for a Windows computer, nor
 // where the computer takes no changes. docs/protocol/protocol.md "Changing files" (`files/chmod`).
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { api, enc, errorText, isAbort } from "../../../lib/api";
 import { opErrorText } from "../../../lib/file-ops";
@@ -30,42 +30,88 @@ export function PermissionsDialog({ mid, cwd, path, mode, onClose, onChanged }: 
   onClose: () => void;
   onChanged: (mode: number) => void;
 }) {
-  const [old, setOld] = useState<number | null>(mode === undefined ? null : mode & 0o777);
-  const [bits, setBits] = useState(mode === undefined ? 0 : mode & 0o777);
+  const scopeKey = JSON.stringify([mid, cwd, path]);
+  const initialMode = mode === undefined ? null : mode & 0o777;
+  const [old, setOld] = useState<number | null>(initialMode);
+  const [bits, setBits] = useState(initialMode ?? 0);
   const [names, setNames] = useState<{ owner?: string; group?: string }>({});
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
+  const prevScopeRef = useRef(scopeKey);
+  const onCloseRef = useRef(onClose);
+  const onChangedRef = useRef(onChanged);
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+    onChangedRef.current = onChanged;
+  });
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      epochRef.current += 1;
+      busyRef.current = false;
+      setOld(initialMode);
+      setBits(initialMode ?? 0);
+      setNames({});
+      setAsking(false);
+      setBusy(false);
+      setError("");
+    }
+    const epoch = epochRef.current;
     const ac = new AbortController();
     api<{ stats: FileInfo[] }>(`/machines/${enc(mid)}/stat?path=${enc(path)}&cwd=${enc(cwd)}&detail=1`, { signal: ac.signal })
       .then((r) => {
+        if (ac.signal.aborted || !mountedRef.current || epochRef.current !== epoch) return;
         const info = r.stats[0];
         setNames({ owner: info?.owner, group: info?.group });
-        if (old === null && info?.mode !== undefined) {
+        if (initialMode === null && info?.mode !== undefined) {
           setOld(info.mode & 0o777);
           setBits(info.mode & 0o777);
         }
       })
       // An abort is this effect cleaning up (a closed dialog, or React mounting it twice in development): not an error.
-      .catch((e) => !isAbort(e) && old === null && setError(errorText(e)));
+      .catch((e) => {
+        if (!ac.signal.aborted && !isAbort(e) && mountedRef.current && epochRef.current === epoch && initialMode === null) {
+          setError(errorText(e));
+        }
+      });
     return () => ac.abort();
-    // read once per path
+    // read once per target path
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mid, cwd, path]);
+  }, [scopeKey, mid, cwd, path]);
 
   const save = async () => {
+    if (busyRef.current || !mountedRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       const r = await api<{ mode: number }>(`/machines/${enc(mid)}/files/chmod`, { method: "POST", json: { path, cwd, mode: bits } });
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       toast(t("files-perm.changed"), "ok");
-      onChanged(r.mode);
-      onClose();
+      onChangedRef.current(r.mode);
+      onCloseRef.current();
     } catch (e) {
-      setAsking(false);
-      setError(opErrorText(e));
+      if (mountedRef.current && epochRef.current === epoch) {
+        setAsking(false);
+        setError(opErrorText(e));
+      }
     } finally {
-      setBusy(false);
+      if (epochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -133,12 +179,12 @@ export function PermissionsDialog({ mid, cwd, path, mode, onClose, onChanged }: 
       </Dialog>
       <Dialog
         open={asking}
-        onClose={() => setAsking(false)}
+        onClose={() => { if (!busyRef.current) setAsking(false); }}
         title={t("files-perm.confirm_title", { name: fileName(path) })}
         footer={
           <>
-            <Button onClick={() => setAsking(false)}>{t("files-editor.cancel")}</Button>
-            <Button tone="primary" busy={busy} onClick={() => void save()}>{t("files-perm.change")}</Button>
+            <Button disabled={busy} onClick={() => setAsking(false)}>{t("files-editor.cancel")}</Button>
+            <Button tone="primary" busy={busy} disabled={busy} onClick={() => void save()}>{t("files-perm.change")}</Button>
           </>
         }
       >

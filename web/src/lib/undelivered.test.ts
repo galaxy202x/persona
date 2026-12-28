@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { assertDelivered, deliverySummary, isKept, secondsLeft, shownUndelivered } from "./undelivered";
+import { assertDelivered, deliverySummary, isKept, shownUndelivered } from "./undelivered";
+import { secondsLeft } from "../views/chat/UndeliveredBubbles";
 
 describe("undelivered messages (#10194)", () => {
   it("reads 202 delivered later as kept, never as delivered", () => {

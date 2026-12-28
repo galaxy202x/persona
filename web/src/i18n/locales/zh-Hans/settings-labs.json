@@ -336,5 +336,10 @@
   "workflow_preview_off": "关闭：一行计数，每个 Agent 一个方块。",
   "workflow_preview_on": "开启：每个阶段一条进度条，最后一条是整次运行的。",
   "workflow_preview_before": "之前",
-  "workflow_preview_after": "之后"
+  "workflow_preview_after": "之后",
+  "area_compaction_single_editor": "自动压缩",
+  "compaction_single_editor_title": "仅在「自动化」编辑自动压缩设置",
+  "compaction_single_editor_hint": "默认关闭。开启后，只在「自动化」保留自动压缩与空闲释放设置，移除「模型」中的重复设置，并将旧压缩链接与搜索结果导向「自动化」。",
+  "compaction_single_editor_activation": "仅限当前浏览器，开启后在设置页立即生效。",
+  "compaction_single_editor_rollback": "随时关闭即可恢复原有「模型」卡片、链接和搜索结果，不会丢失已保存设置或未保存草稿。"
 }

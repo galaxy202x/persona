@@ -2100,7 +2100,7 @@ describe("assistant isolation across integration routes", () => {
     const fetcher = vi.mocked(fetch);
     await act(async () => root.render(show(null)));
     await flush();
-    expect(headersFor("/plugins", "GET")).toEqual(["work"]);
+    expect(headersFor("/extensions", "GET")).toEqual(["work"]);
     expect(headersFor("/channels", "GET")).toEqual(["work"]);
     expect(headersFor("/connectors", "GET")).toEqual(["work"]);
     expect(headersFor("/subscriptions", "GET")).toEqual(["work"]);
@@ -2109,7 +2109,7 @@ describe("assistant isolation across integration routes", () => {
     fetcher.mockClear();
     await act(async () => root.render(show("ext:larkx@assistant")));
     await flush();
-    expect(headersFor("/plugins", "GET")).toEqual(["assistant"]);
+    expect(headersFor("/extensions", "GET")).toEqual(["assistant"]);
     expect(headersFor("/channels", "GET")).toEqual(["assistant"]);
     expect(headersFor("/connectors", "GET")).toEqual(["assistant"]);
   });

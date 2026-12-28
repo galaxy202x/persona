@@ -31,7 +31,9 @@ export function itemsPageQuery(foldBackground = false, timeline?: ItemsTimelineQ
 
 const MAX_AGE_MS = 15_000;
 type AssistantContext = { owner: string; token: string; page: string; route: string };
-type AssistantAnswer = { body: AssistantInfo; etag: string | null | undefined };
+type MainRoute = Pick<AssistantInfo, "manager" | "main" | "main_machine_id" | "main_background_folded" | "main_background_to_notifications"> & { startup_route: true };
+type EarlyProfile = MainRoute | (AssistantInfo & { startup_route?: false });
+type AssistantAnswer = { body: EarlyProfile; etag: string | null | undefined };
 type EarlyContext = AssistantContext & {
   lang: ReturnType<typeof preferredLanguage>;
   at: number;
@@ -92,7 +94,7 @@ function startupContext(): EarlyContext | undefined {
 function canTakePreload(preload: PersonaEarlyReads, context: EarlyContext): boolean {
   return preload.v === 1 && preload.token === context.token && preload.lang === context.lang
     && preload.manager === context.route && preload.base === BASE && preload.instance === clientInstance
-    && preload.assistant.url === `${BASE}/api/v1/assistant?startup=1` && context.at - preload.assistant.at <= MAX_AGE_MS;
+    && preload.assistant.url === `${BASE}/api/v1/assistant?startup=1&view=main-route` && context.at - preload.assistant.at <= MAX_AGE_MS;
 }
 
 function decodeAssistant(wire: EarlyWire | null): AssistantAnswer {
@@ -101,12 +103,12 @@ function decodeAssistant(wire: EarlyWire | null): AssistantAnswer {
     throw new ApiError(wire.status || 401, t("lib-api.hub_no_response"), {}, false);
   }
   if (wire.status !== 200) throw new ApiError(wire.status, `HTTP ${wire.status}`, {}, false);
-  return { body: compatibleEnvelope(JSON.parse(wire.text) as AssistantInfo), etag: wire.etag };
+  return { body: compatibleEnvelope(JSON.parse(wire.text) as EarlyProfile), etag: wire.etag };
 }
 
 function readAssistantEarly(context: EarlyContext): Promise<AssistantAnswer> {
   let etag: string | null | undefined;
-  return readEarly<AssistantInfo>("/assistant?startup=1", context, context.route, (headers) => {
+  return readEarly<EarlyProfile>("/assistant?startup=1&view=main-route", context, context.route, (headers) => {
     etag = headers.get("ETag");
   }).then((body) => ({ body, etag }));
 }
@@ -140,7 +142,7 @@ export function startEarlyReads(): void {
       if (!body.main || !isMainConversationAddress() || !matches(context, currentContext(credentialOwner()), preferredLanguage())) return;
       const manager = context.route || (defaultKnown() ? defaultManager() : "");
       if (manager && body.manager && body.manager !== manager) return;
-      const mid = mainConversationMachine(body);
+      const mid = body.startup_route ? body.main_machine_id : mainConversationMachine(body);
       // Match ChatView's main-page query when the profile supplies the fold preference.
       if (mid) startItems(context, mid, body.main, readPaths,
         body.main_background_folded === true && !body.main_background_to_notifications);
@@ -177,7 +179,7 @@ export function prefetchSessionItems(mid: string, sid: string): void {
 
 export function takeEarlyItems(
   path: string, owner: string,
-  { replacing = false, foldBackground = false, query }: { replacing?: boolean; foldBackground?: boolean; query?: string } = {},
+  { replacing = false, foldBackground = false, query, peek }: { replacing?: boolean; foldBackground?: boolean; query?: string; peek?: boolean } = {},
 ): Promise<ItemsPage> | undefined {
   const early = items;
   if (!early) return undefined;
@@ -189,7 +191,7 @@ export function takeEarlyItems(
   // does not change the returned items or folds. fold_classes/fold_background differences never match.
   const expectedQuery = (query ?? itemsPageQuery(foldBackground)).replace("&timeline_meta=1", "");
   if (early.path !== path || replacing || early.query !== expectedQuery) return undefined;
-  items = undefined;
+  if (!peek) items = undefined;
   if (!matches(early, currentContext(owner)) || early.itemRoute !== (managerHeaderFor(path) ?? "")) return undefined;
   return early.answer;
 }

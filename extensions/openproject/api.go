@@ -61,11 +61,17 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errUnavailable, err)
+		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			return context.Canceled
+		}
+		return fmt.Errorf("%w: %w", errUnavailable, err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil {
+		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			return context.Canceled
+		}
 		return errUnavailable
 	}
 	if len(data) > 4<<20 {

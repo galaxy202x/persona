@@ -570,6 +570,31 @@ func CheckReplayChoice(choice, recommend, recorded string, blocked bool, recorde
 	return optionErr
 }
 
+// CheckReplayAnswer verifies the recorded choice, full custom reply text (preventing clipped-Choice collisions), and
+// any attached reply image digest. When a blocked round is resent via a choice-only Resend button (rawText == "" and
+// digest == ""), it allows re-sending the already-persisted answer verbatim.
+func CheckReplayAnswer(choice, rawText, recommend, recorded, recordedAnswer, recordedRelayText, digest, recordedDigest string, blocked bool, recordedErr, optionErr error) error {
+	if err := CheckReplayChoice(choice, recommend, recorded, blocked, recordedErr, optionErr); err != nil {
+		return err
+	}
+	if blocked && rawText == "" && digest == "" {
+		return nil
+	}
+	if digest != recordedDigest {
+		if blocked {
+			return recordedErr
+		}
+		return optionErr
+	}
+	if recordedAnswer == "" && rawText != "" && strings.TrimSpace(rawText) != strings.TrimSpace(recordedRelayText) {
+		if blocked {
+			return recordedErr
+		}
+		return optionErr
+	}
+	return nil
+}
+
 // NeedsReplay reports whether a stored receipt still needs settlement, pipeline resume, temporary link cleanup, or hub retell.
 func (r *decisionAnswerReceipt) NeedsReplay(retell time.Duration) bool {
 	return r != nil && (r.Unsettled() || r.HandedUnconfirmed() || r.PipelineResumePending || r.NeedsTemporaryCleanup() || time.Since(r.UpdatedAt) < retell)

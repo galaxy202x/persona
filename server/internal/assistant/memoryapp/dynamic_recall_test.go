@@ -377,3 +377,109 @@ func TestApplyTurnProvenanceSkipsSupervisionScheduledAndAutomatedTurns(t *testin
 		}
 	})
 }
+
+func TestTurnEntityQueryStripsBotAndSupervisionHeaders(t *testing.T) {
+	notifyRule, ok, _ := memoryapp.FromWire(wire.MemoryEntry{
+		ID:       "rule-notify",
+		Status:   "active",
+		Layer:    "fact",
+		Domain:   "work",
+		Text:     "Supervision tool rule for notify_user and ask_user closeout",
+		Subjects: []string{"notify_user", "ask_user", "supervision_finish"},
+	})
+	if !ok {
+		t.Fatal("expected valid notifyRule entry")
+	}
+	alphaRule, ok, _ := memoryapp.FromWire(wire.MemoryEntry{
+		ID:       "rule-alpha",
+		Status:   "active",
+		Layer:    "fact",
+		Domain:   "work",
+		Text:     "Alpha gateway uses staging port 8443",
+		Subjects: []string{"alpha-gateway"},
+	})
+	if !ok {
+		t.Fatal("expected valid alphaRule entry")
+	}
+	entries := []memoryapp.Entry{notifyRule, alphaRule}
+
+	t.Run("feishu bot header stripped before entity matching", func(t *testing.T) {
+		msg := prompts.RenderBotMessage(prompts.BotMessage{
+			Persona:  true,
+			Topic:    true,
+			Language: "English",
+			Text:     "Please inspect alpha-gateway deployment status",
+			Todo:     &prompts.BotTodo{ID: "todo_demo", Title: "Check notify_user and ask_user alerts"},
+		})
+		if !strings.Contains(msg, "notify_user") || !strings.Contains(msg, "ask_user") {
+			t.Fatalf("fixture should include bot header tool hints: %q", msg)
+		}
+		stripped := memoryapp.TurnEntityQuery(msg)
+		if stripped != "Please inspect alpha-gateway deployment status" {
+			t.Fatalf("TurnEntityQuery(bot) = %q", stripped)
+		}
+		scene := memoryapp.NewScene("", "", nil, "").WithQuery(stripped)
+		section, _ := scene.Dynamic(entries, "English", 2048, memrecall.NewTurnDedup(), strings.ToLower, func(memoryapp.Entry) string { return "" }, nil)
+		if strings.Contains(section, "notify_user") || strings.Contains(section, "ask_user") {
+			t.Fatalf("bot header leaked into entity recall:\n%s", section)
+		}
+		if !strings.Contains(section, "Alpha gateway uses staging port 8443") {
+			t.Fatalf("owner entity lost after stripping bot header:\n%s", section)
+		}
+	})
+
+	t.Run("supervision system headers stripped completely", func(t *testing.T) {
+		supervisionHeaders := []struct {
+			name  string
+			query string
+		}{
+			{
+				name:  "supervision policy instructions",
+				query: prompts.RenderSupervisionInstructionsFor(prompts.SupervisionParts{Main: true, Leader: true}),
+			},
+			{
+				name:  "autonomous supervision policy",
+				query: prompts.RenderSupervisionInstructionsFor(prompts.SupervisionParts{Main: true, Autonomous: true}),
+			},
+			{
+				name:  "supervision digest",
+				query: prompts.RenderSupervise(prompts.Supervise{Fresh: true, Entries: []prompts.SuperviseEntry{{ID: "todo_demo", Title: "Check notify_user", Kind: "review"}}}),
+			},
+			{
+				name:  "routed supervision card",
+				query: prompts.RenderRoutedCard(prompts.RoutedCard{Supervisory: true, Source: "agent", InteractionID: "i1", Kind: "question", Answer: true, Language: "en"}),
+			},
+			{
+				name:  "context block supervision closeout header only",
+				query: "<persona-context kind=\"context\" title=\"Task supervision\">Call supervision_finish, avoid notify_user, use ask_user only for owner decisions.</persona-context>",
+			},
+			{
+				name:  "truncated oversized leading context header",
+				query: "<persona-context kind=\"context\" title=\"Lark bot\" url=\"\">\nDo not call notify_user again. Use ask_user as usual. " + strings.Repeat("x", 4096),
+			},
+		}
+		for _, tc := range supervisionHeaders {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := memoryapp.TurnEntityQuery(tc.query); got != "" {
+					t.Fatalf("TurnEntityQuery(%s) = %q, want empty", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("leading supervision context block stripped while preserving owner question", func(t *testing.T) {
+		raw := "<persona-context kind=\"context\" title=\"Task supervision\">Use supervision_finish and avoid notify_user or ask_user.</persona-context>\nInspect alpha-gateway logs"
+		stripped := memoryapp.TurnEntityQuery(raw)
+		if stripped != "Inspect alpha-gateway logs" {
+			t.Fatalf("TurnEntityQuery = %q, want owner question only", stripped)
+		}
+		scene := memoryapp.NewScene("", "", nil, "").WithQuery(stripped)
+		section, _ := scene.Dynamic(entries, "English", 2048, memrecall.NewTurnDedup(), strings.ToLower, func(memoryapp.Entry) string { return "" }, nil)
+		if strings.Contains(section, "notify_user") || strings.Contains(section, "supervision_finish") {
+			t.Fatalf("supervision header leaked into entity recall:\n%s", section)
+		}
+		if !strings.Contains(section, "Alpha gateway uses staging port 8443") {
+			t.Fatalf("owner entity missing after stripping supervision header:\n%s", section)
+		}
+	})
+}

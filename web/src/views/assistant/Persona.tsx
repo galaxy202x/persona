@@ -285,7 +285,7 @@ export function usePersona(): CurrentPersona {
 /** The look on screen: the chosen package once the hub listed it, else the built-in (named Persona). *//**
  * A still face in a circle: the package's avatar at the size it needs (its SVG, its dark one on a dark page), else the
  * built-in look on screen. With `persona` given (a card in the picker), that package's, or `fallback` when its file
- * does not load.
+ * does not load. A null persona asks for the neutral built-in face.
  */
 function useFacePersona(persona?: PersonaInfo | null) {
   const current = usePersona();
@@ -294,7 +294,7 @@ function useFacePersona(persona?: PersonaInfo | null) {
 
 export function PersonaAvatar({ size, persona, fallback, className }: { size: number; persona?: PersonaInfo | null; fallback?: React.ReactNode; className?: string }) {
   const face = useFacePersona(persona);
-  return <PackagePersonaAvatar size={size} persona={face.persona} fallback={fallback} className={className} current={face.current} />;
+  return <PackagePersonaAvatar size={size} persona={face.persona} fallback={fallback} className={className} current={face.current || (persona === null && !fallback)} />;
 }
 
 /**

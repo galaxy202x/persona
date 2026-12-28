@@ -135,6 +135,26 @@ type AdmissionSettings struct {
 	// has both signals disabled. The node-local file paths are configured on each node; the Hub only resolves freshness
 	// and the host freeze threshold from this setting.
 	ExternalSignals map[string]ExternalSignalConfig `json:"external_signals,omitempty"`
+	// SlowCandidateBackoff configures optional per-(task, machine) short cooldown and safe failover across ranked
+	// candidates during automatic placement fallback. Nil or Enabled=false (the default) keeps the legacy behavior.
+	SlowCandidateBackoff *SlowCandidateBackoffConfig `json:"slow_candidate_backoff,omitempty"`
+}
+
+// SlowCandidateBackoffConfig controls optional per-(task, machine) short cooldown and read-only probe failover
+// during automatic placement fallback. Zero fields select built-in defaults; Enabled defaults to false.
+type SlowCandidateBackoffConfig struct {
+	// Enabled turns on per-candidate read-only probe timeouts, short (task, machine) cooldowns, and safe failover
+	// to the next healthy candidate before workspace preparation. False (the default) disables the feature.
+	Enabled bool `json:"enabled,omitempty"`
+	// ProbeTimeoutMS bounds one candidate's read-only placement probes in milliseconds when positive; zero uses the
+	// built-in default (2500 ms), always clamped to the remaining assignment budget.
+	ProbeTimeoutMS int `json:"probe_timeout_ms,omitempty"`
+	// CooldownSeconds is how long a timed-out candidate cools down for the same task before retrying; zero uses the
+	// built-in default (45 s).
+	CooldownSeconds int `json:"cooldown_seconds,omitempty"`
+	// MaxCandidates caps how many ranked candidates one fallback pass may probe within the assignment budget; zero
+	// leaves the pass bounded by the remaining assignment budget and the kernel's candidate limit.
+	MaxCandidates int `json:"max_candidates,omitempty"`
 }
 
 // ExternalSignalConfig is the Hub-side policy for the node-reported external signals. Zero durations select the

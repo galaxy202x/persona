@@ -70,7 +70,7 @@ func (c *Component) kbProviderSentMarkersRPC(ctx context.Context, req assistantw
 	if err != nil || day.SentOrigin != "available" {
 		return nil, &rpc.Error{Code: "unavailable", Message: "sent markers unavailable"}
 	}
-	// The ledger lookup can span a change to the selected account, retention or plan.
+	// Use the original run context even if a replacement is already serving.
 	if !c.HistoryAvailable(ctx) || !c.kbApprovalCurrent(ctx, req, b, cp.Approval) {
 		return nil, kbProviderDenied()
 	}

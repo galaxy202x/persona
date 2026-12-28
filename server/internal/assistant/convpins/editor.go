@@ -164,10 +164,19 @@ func ApplyLeaders(
 
 // Migrate appends existing direction chats in leader order. The manual limit
 // applies only to new pins. Offline leads keep their recorded computer.
+// Conversations already placed in a sidebar group stay in that single group slot
+// rather than being auto-pinned during first-time migration.
 func Migrate(ctx context.Context, write settings.ProfileEdit, pins *[]assistantwire.ConversationPin, leaders []string,
-	sameMachine func(string, string) bool, fallback func(string) string) error {
+	sameMachine func(string, string) bool, fallback func(string) string, grouped ...func() (func(string) bool, error)) error {
 	if len(leaders) == 0 {
 		return nil
+	}
+	var shouldSkip func(string) bool
+	if len(grouped) > 0 && grouped[0] != nil {
+		var err error
+		if shouldSkip, err = grouped[0](); err != nil {
+			return err
+		}
 	}
 	facts, err := readEvidence(ctx, write.ReadGuarded, sameMachine)
 	if err != nil {
@@ -192,7 +201,7 @@ func Migrate(ctx context.Context, write settings.ProfileEdit, pins *[]assistantw
 	next := slices.Clone(*pins)
 	for _, id := range leaders {
 		d := directions[id]
-		if _, external := outside[id]; external || d.EndedAt != nil || contains(next, id) {
+		if _, external := outside[id]; external || d.EndedAt != nil || contains(next, id) || (shouldSkip != nil && shouldSkip(id)) {
 			continue
 		}
 		machine := d.Machine
@@ -321,15 +330,25 @@ func EndDirectionForDelete(id string) Command {
 }
 
 func (cmd Command) IsInternal() bool { return cmd.internal }
+func (cmd Command) IsPin() bool      { return cmd.pin && !cmd.convert && !cmd.internal }
 
 func (cmd Command) Apply(ctx context.Context, write settings.ProfileEdit, pins *[]assistantwire.ConversationPin, leaders *[]string,
 	main, background string, sameMachine func(string, string) bool, resolve func(string) (string, error)) (assistantwire.ConversationPinReceipt, error) {
-	return cmd.ApplyTracked(ctx, write, pins, leaders, main, background, sameMachine, resolve, nil)
+	return cmd.ApplyTrackedWithLimit(ctx, write, pins, leaders, main, background, ResidentLimit, sameMachine, resolve, nil)
 }
 
 // ApplyTracked applies cmd and, when promoted is non-nil, records whether cmd newly added cmd.id to leaders.
 func (cmd Command) ApplyTracked(ctx context.Context, write settings.ProfileEdit, pins *[]assistantwire.ConversationPin, leaders *[]string,
 	main, background string, sameMachine func(string, string) bool, resolve func(string) (string, error), promoted *bool) (assistantwire.ConversationPinReceipt, error) {
+	return cmd.ApplyTrackedWithLimit(ctx, write, pins, leaders, main, background, ResidentLimit, sameMachine, resolve, promoted)
+}
+
+// ApplyTrackedWithLimit applies cmd using maxLeaders as the resident leader capacity limit.
+func (cmd Command) ApplyTrackedWithLimit(ctx context.Context, write settings.ProfileEdit, pins *[]assistantwire.ConversationPin, leaders *[]string,
+	main, background string, maxLeaders int, sameMachine func(string, string) bool, resolve func(string) (string, error), promoted *bool) (assistantwire.ConversationPinReceipt, error) {
+	if maxLeaders <= 0 {
+		maxLeaders = ResidentLimit
+	}
 	if promoted != nil {
 		*promoted = false
 	}
@@ -401,8 +420,8 @@ func (cmd Command) ApplyTracked(ctx context.Context, write settings.ProfileEdit,
 			if _, err := resolve(cmd.id); err != nil {
 				return receipt, err
 			}
-			if len(*leaders) >= Limit {
-				return receipt, ErrFull
+			if len(*leaders) >= maxLeaders {
+				return receipt, DirectionLimitError(maxLeaders)
 			}
 			*leaders = append(slices.Clone(*leaders), cmd.id)
 			if promoted != nil {
@@ -425,8 +444,8 @@ func (cmd Command) ApplyTracked(ctx context.Context, write settings.ProfileEdit,
 	if cmd.convert {
 		receipt.Ended = End(leaders, cmd.id)
 	} else if !slices.Contains(*leaders, cmd.id) {
-		if len(*leaders) >= Limit {
-			return receipt, ErrFull
+		if len(*leaders) >= maxLeaders {
+			return receipt, DirectionLimitError(maxLeaders)
 		}
 		*leaders = append(slices.Clone(*leaders), cmd.id)
 		if promoted != nil {

@@ -3,7 +3,7 @@ import { findLeadingContextBlocks } from "./compatibility";
 import type { Injected, Item, MessageSource } from "./types";
 
 const RELAY_TITLE = /\btitle="来自对话「(.*?)」"/u; // i18n-ignore: canonical relay template
-const RELAY_BODY = /^这条消息不是用户本人发的，是 Persona 的另一段对话（([^\s（）]+)）用 ([a-z][a-z0-9_]*) 发来的，第 ([0-9]+) 跳（最多 ([0-9]+) 跳）。\n按里面说的做。要把结果告诉那段对话就用 conversation_send 发回 ([^\s；]+)；只是确认收到就不要回，免得两段对话来回发。$/u; // i18n-ignore: canonical relay template
+export const RELAY_BODY = /^这条消息不是用户本人发的，是 Persona 的另一段对话（([^\s（）]+)）用 ([a-z][a-z0-9_]*) 发来的，第 ([0-9]+) 跳（最多 ([0-9]+) 跳）。\n按里面说的做。要把结果告诉那段对话就用 conversation_send 发回 ([^\s；]+)；只是确认收到就不要回，免得两段对话来回发。$/u; // i18n-ignore: canonical relay template
 const A2A_DELIVERY_PREFIX = "persona-a2a-";
 const SEGMENT_ONCE_PREFIX = "segment-once:";
 const SEGMENT_ONCE_RELAY_PREFIX = "segment-once:relay-";
@@ -59,12 +59,6 @@ export function legacyConversationSource(raw: string): MessageSource | undefined
     const body = RELAY_BODY.exec(context.text);
     if (/\bkind="context"/.test(context.attrs) && title && body && body[1] === body[5]) return { kind: "conversation", conversation_id: body[1], title: unescape(title[1]) };
   }
-}
-
-/** Only the verified relay control envelope is omitted; selected/knowledge contexts remain inspectable. */
-export function isRelayContext(context: { kind: string; title?: string; text: string }): boolean {
-  const body = RELAY_BODY.exec(context.text.trim());
-  return context.kind === "context" && /^来自对话「.*」$/u.test(context.title ?? "") && Boolean(body && body[1] === body[5]); // i18n-ignore: canonical relay title
 }
 
 // The quote block the hub renders right after a relay's own context (prompts.ParseRelayQuoteID): its attributes carry

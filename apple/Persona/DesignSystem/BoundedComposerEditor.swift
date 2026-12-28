@@ -15,6 +15,7 @@ struct BoundedComposerMetrics: Equatable {
     var lineHeight: CGFloat
     /// Whether the draft exceeds `maximumLines` at the committed width.
     var exceedsMaxLines: Bool
+    var visualLines: Int = 1
 }
 
 /// Bounded native iOS composer editor leaf hosting a single `UITextView` inside a fixed-contract container.
@@ -44,6 +45,7 @@ struct BoundedComposerEditor: View {
     var listKeys: ComposerListKeys?
     var onReturnSend: () -> Void
     var onMetricsChange: (BoundedComposerMetrics) -> Void
+    var phonePage = false
 
     @StoredValue(ReturnSends.enabledKey) private var returnSendsEnabled = false
 
@@ -66,7 +68,8 @@ struct BoundedComposerEditor: View {
             setSelection: { selection = $0 },
             setFocused: { focused = $0 },
             onReturnSend: onReturnSend,
-            onMetricsChange: onMetricsChange
+            onMetricsChange: onMetricsChange,
+            phonePage: phonePage
         )
     }
 }
@@ -77,6 +80,21 @@ struct BoundedComposerTypography: Equatable {
     var legibilityWeight: LegibilityWeight?
     var fontDesign: Font.Design
     var displayScale: CGFloat
+    var phoneComposer = false
+
+    /// Keep measurement and the editable TextKit document on precisely the same baseline grid.
+    func lineStep(_ font: UIFont) -> CGFloat {
+        // TextKit adds paragraph leading to the line fragment (about 2 pt at the default size).
+        let minimum = phoneComposer ? (Theme.PhoneChats.editorLine - Theme.Space.xxs) * Theme.textScale(dynamicTypeSize) : 0
+        return BoundedComposerQuantize.ceilToPixel(max(minimum, font.lineHeight), scale: effectiveScale)
+    }
+
+    func paragraph(_ font: UIFont) -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = lineStep(font)
+        paragraph.maximumLineHeight = paragraph.minimumLineHeight
+        return paragraph
+    }
 
     var contentSizeCategory: UIContentSizeCategory {
         UIContentSizeCategory(dynamicTypeSize)
@@ -254,7 +272,7 @@ nonisolated enum BoundedComposerSelection {
     func measure(text: String, width: CGFloat, font: UIFont, typography: BoundedComposerTypography, maximumLines: Int) -> Result {
         let scale = typography.effectiveScale
         let quantizedWidth = BoundedComposerQuantize.floorToPixel(width, scale: scale)
-        let singleLine = BoundedComposerQuantize.ceilToPixel(font.lineHeight, scale: scale)
+        let singleLine = typography.lineStep(font)
         let clampedMaxLines = max(1, maximumLines)
 
         guard !text.isEmpty, quantizedWidth > 0 else {
@@ -267,7 +285,9 @@ nonisolated enum BoundedComposerSelection {
             )
         }
 
-        let targetLines = clampedMaxLines + 1
+        // Small windows may scroll before the fifth line. Still resolve the reveal threshold, not the full draft.
+        let reveal = typography.phoneComposer && clampedMaxLines > 1 ? Theme.PhoneChats.editorExpandAt : 0
+        let targetLines = max(clampedMaxLines + 1, reveal)
         let slice = Self.extractPrefix(from: text, width: quantizedWidth, font: font, targetLines: targetLines)
         let key = CacheKey(slice: slice, width: quantizedWidth, typography: typography, maximumLines: clampedMaxLines)
         if key == lastKey, let cached = lastResult {
@@ -288,8 +308,13 @@ nonisolated enum BoundedComposerSelection {
         }
 
         let manager = layoutManager
+        // Keep the measuring and editable documents on the same baseline grid in the phone trial.
+        let useLeading = !typography.phoneComposer
+        if manager.usesFontLeading != useLeading { manager.usesFontLeading = useLeading }
         textContainer.size = CGSize(width: quantizedWidth, height: 0)
-        textStorage.attributedString = NSAttributedString(string: sample, attributes: [.font: font])
+        var attributes: [NSAttributedString.Key: Any] = [.font: font]
+        if typography.phoneComposer { attributes[.paragraphStyle] = typography.paragraph(font) }
+        textStorage.attributedString = NSAttributedString(string: sample, attributes: attributes)
 
         var lineCount = 0
         var heightAtMaxLines: CGFloat = 0
@@ -319,6 +344,10 @@ nonisolated enum BoundedComposerSelection {
             }
         }
 
+        if typography.phoneComposer {
+            heightAtMaxLines = max(heightAtMaxLines, singleLine * CGFloat(min(lineCount, clampedMaxLines)))
+            heightAtTargetLines = max(heightAtTargetLines, singleLine * CGFloat(min(lineCount, targetLines)))
+        }
         let finalCommitted = BoundedComposerQuantize.ceilToPixel(max(singleLine, heightAtMaxLines), scale: scale)
         let finalTextHeight = BoundedComposerQuantize.ceilToPixel(max(finalCommitted, heightAtTargetLines), scale: scale)
         let finalLineHeight = BoundedComposerQuantize.ceilToPixel(firstLineHeight, scale: scale)
@@ -422,6 +451,7 @@ final class ComposerTextView: UITextView {
 
     var draftRevision: UInt64 = 0
     var currentText: String = ""
+    var phonePage = false
     var maximumLines: Int = ComposerGrowth.maximumLines
     var reservedTrailingWidth: CGFloat = 0
     var isActive: Bool = true
@@ -460,7 +490,7 @@ final class ComposerTextView: UITextView {
         self.currentTypography = typography
         let font = typography.resolveFont()
         self.currentFont = font
-        let lineHeight = BoundedComposerQuantize.ceilToPixel(font.lineHeight, scale: typography.effectiveScale)
+        let lineHeight = typography.lineStep(font)
         self.singleLineHeight = lineHeight
         self.committedHeight = lineHeight
         self.textView = ComposerTextView(usingTextLayoutManager: true)
@@ -513,6 +543,7 @@ final class ComposerTextView: UITextView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let previousHeight = textView.frame.height
+        let previousWidth = textView.frame.width
         if textView.frame != bounds {
             textView.frame = bounds
         }
@@ -532,6 +563,10 @@ final class ComposerTextView: UITextView {
         if isActive, textView.isFirstResponder, abs(bounds.height - previousHeight) > 0.5 {
             TextViewScroll.settle(textView)
         }
+        if currentTypography.phoneComposer, textView.isFirstResponder,
+           abs(previousWidth - bounds.width) > 0.5 || previousHeight > bounds.height + 0.5 {
+            settleEditScrollIfNeeded()
+        }
     }
 
     /// Strictly O(1) parent sizing: never touches TextKit, `UITextView.sizeThatFits`, `ensureLayout`,
@@ -549,7 +584,7 @@ final class ComposerTextView: UITextView {
 
         let height: CGFloat
         if let proposedHeight = proposal.height, proposedHeight.isFinite, proposedHeight > 0 {
-            height = min(committedHeight, max(singleLineHeight, proposedHeight))
+            height = phonePage ? proposedHeight : min(committedHeight, max(singleLineHeight, proposedHeight))
         } else {
             height = committedHeight
         }
@@ -567,7 +602,7 @@ final class ComposerTextView: UITextView {
         let font = typography.resolveFont()
         currentFont = font
         textView.font = font
-        let lineHeight = BoundedComposerQuantize.ceilToPixel(font.lineHeight, scale: typography.effectiveScale)
+        let lineHeight = typography.lineStep(font)
         singleLineHeight = lineHeight
         if currentText.isEmpty && committedHeight != lineHeight {
             committedHeight = lineHeight
@@ -684,7 +719,8 @@ final class ComposerTextView: UITextView {
         // Unreserved width only affects `ComposerGrowth.showsExpandButton` for single-paragraph drafts that reach the
         // expand threshold at the narrower reserved width; keeping it current avoids both redundant passes on short
         // drafts and a 1-frame expand-button flicker when blurring a boundary-length draft (#32104).
-        let couldNeedUnreserved = quantizedReserved > 0 && !currentText.isEmpty && !currentText.contains("\n")
+        let phone = currentTypography.phoneComposer
+        let couldNeedUnreserved = quantizedReserved > 0 && !currentText.isEmpty && (phone || !currentText.contains("\n"))
 
         let input = MeasurementInput(
             revision: draftRevision,
@@ -705,8 +741,9 @@ final class ComposerTextView: UITextView {
         )
 
         let expandTextHeight: CGFloat
+        var lines = visible.lineCount
         if couldNeedUnreserved,
-           ComposerGrowth.offersExpansion(textHeight: visible.textHeight, lineHeight: visible.lineHeight, maximumLines: maximumLines) {
+           phone || ComposerGrowth.offersExpansion(textHeight: visible.textHeight, lineHeight: visible.lineHeight, maximumLines: maximumLines) {
             let unreserved = unreservedMeasurer.measure(
                 text: currentText,
                 width: width + quantizedReserved,
@@ -715,6 +752,7 @@ final class ComposerTextView: UITextView {
                 maximumLines: maximumLines
             )
             expandTextHeight = unreserved.textHeight
+            lines = unreserved.lineCount
         } else {
             expandTextHeight = visible.textHeight
         }
@@ -723,7 +761,8 @@ final class ComposerTextView: UITextView {
             committedHeight: visible.committedHeight,
             textHeight: expandTextHeight,
             lineHeight: visible.lineHeight,
-            exceedsMaxLines: visible.exceedsMaxLines
+            exceedsMaxLines: visible.exceedsMaxLines,
+            visualLines: phone ? lines : 1
         )
 
         let heightChanged = abs(committedHeight - metrics.committedHeight) > 0.25
@@ -790,6 +829,7 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
     var setFocused: (Bool) -> Void
     var onReturnSend: () -> Void
     var onMetricsChange: (BoundedComposerMetrics) -> Void
+    var phonePage = false
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -827,7 +867,8 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
             dynamicTypeSize: env.dynamicTypeSize,
             legibilityWeight: env.legibilityWeight,
             fontDesign: StyleSpec.current.fontDesign,
-            displayScale: env.displayScale
+            displayScale: env.displayScale,
+            phoneComposer: env.phoneChatComposer
         )
     }
 
@@ -839,7 +880,13 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
         let isEnabled = env.isEnabled
         let effectivelyActive = isActive && container.isSceneActive
 
+        let gridChanged = container.currentTypography.phoneComposer != typography.phoneComposer
+        let updateParagraph = initial || container.currentTypography != typography
         container.updateTypographyIfNeeded(typography)
+        if gridChanged || (initial && typography.phoneComposer) {
+            textView.textLayoutManager?.usesFontLeading = !typography.phoneComposer
+        }
+        container.phonePage = phonePage
         container.maximumLines = maximumLines
         container.reservedTrailingWidth = reservedTrailingWidth
         container.isFocusedState = isFocused
@@ -880,8 +927,11 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
         textView.listKeys = listKeys
         textView.returnSendsEnabled = returnSendsEnabled
         textView.returnSendsPaused = returnSendsPaused
-        let targetReturnKey: UIReturnKeyType = returnSendsEnabled ? .send : .default
-        if textView.returnKeyType != targetReturnKey {
+        let dismissal: UIScrollView.KeyboardDismissMode = phonePage ? .interactive : .none
+        if textView.keyboardDismissMode != dismissal { textView.keyboardDismissMode = dismissal }
+        let targetReturnKey: UIReturnKeyType = returnSendsEnabled && !phonePage ? .send : .default
+        // Reloading the input views while changing shape would accept a pending candidate.
+        if textView.returnKeyType != targetReturnKey, !typography.phoneComposer || textView.markedTextRange == nil {
             textView.returnKeyType = targetReturnKey
             if textView.isFirstResponder {
                 textView.reloadInputViews()
@@ -957,6 +1007,16 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
                 coordinator.lastIncomingText = text
                 coordinator.lastIncomingSelection = desiredSelection
             }
+        }
+
+        if typography.phoneComposer, textView.markedTextRange == nil, updateParagraph || appliedExternalText {
+            let style = typography.paragraph(container.currentFont)
+            coordinator.isApplyingExternalUpdate = true
+            if textView.textStorage.length > 0 {
+                textView.textStorage.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: textView.textStorage.length))
+            }
+            textView.typingAttributes[.paragraphStyle] = style
+            coordinator.isApplyingExternalUpdate = false
         }
 
         // Synchronize programmatic focus transitions without racing user taps, `Keyboard.dismiss()`, or mutating SwiftUI state synchronously.
@@ -1055,6 +1115,10 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingExternalUpdate, let container else { return }
             // Materialize native UTF-8 storage so String.Index values in `TextSelection` always match SwiftUI's `String` encoding.
+            if container.currentTypography.phoneComposer, textView.markedTextRange == nil,
+               textView.typingAttributes[.paragraphStyle] as? NSParagraphStyle == nil {
+                textView.typingAttributes[.paragraphStyle] = container.currentTypography.paragraph(container.currentFont)
+            }
             let raw = textView.text ?? ""
             let updated = String(decoding: raw.utf8, as: UTF8.self)
             container.currentText = updated

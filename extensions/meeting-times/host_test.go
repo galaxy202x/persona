@@ -107,7 +107,7 @@ func TestMeetingToolMetadataMatchesThePackagedProgram(t *testing.T) {
 		len(prog.Namespaces) != 1 || len(prog.UI) != 0 {
 		t.Fatal("unexpected privileges or version", runtime)
 	}
-	expected := []string{findTool, checkTool, calendarTool, seriesTool, seriesCalendarTool, busyTool}
+	expected := []string{findTool, checkTool, calendarTool, seriesTool, seriesCalendarTool, busyTool, individualTool, individualCalendarTool}
 	if len(runtime.Contributes.Tools) != len(expected) {
 		t.Fatal(runtime.Contributes)
 	}
@@ -142,7 +142,7 @@ func TestMeetingRefusalsUseTheCurrentLanguageAndOmitPrivateLabels(t *testing.T) 
 		if err := json.Unmarshal(data, &labels); err != nil {
 			t.Fatal(err)
 		}
-		for _, code := range []error{errInput, errWindow, errZone, errInstant, errSelection, errScope, errSeries, errSeriesSelection, errBusyFormat, errBusyLimit, errBusySeries, errBusyClock, errBusyRange} {
+		for _, code := range []error{errInput, errWindow, errZone, errInstant, errSelection, errScope, errSeries, errSeriesSelection, errBusyFormat, errBusyLimit, errBusySeries, errBusyClock, errBusyRange, errIndividual, errIndividualSelection, errFixedSession} {
 			if labels[code.Error()] == "" {
 				t.Error(lang, code)
 			}

@@ -604,7 +604,7 @@ func (n *Service) Execute(ctx context.Context, method string, raw, start json.Ra
 		}
 	case "release":
 		if j.Launch != nil && j.Launch.UseID == req.UseID {
-			if !e.launchStopped(ctx) {
+			if !e.launchStopped(ctx, true) {
 				rec := e.conflict(req, "worktree_in_use", "release")
 				owner := j.Launch.SessionID
 				if owner == "" {
@@ -673,7 +673,7 @@ func (e *Executor) inspectOccupancy(ctx context.Context, reconcile bool) *taskwo
 			if reconcile && !row.Starting && row.SessionID != "" &&
 				(row.Status == proto.StatusInterrupted || row.Status == proto.StatusOffline ||
 					row.Status == proto.StatusIdle || row.Status == proto.StatusDone) &&
-				e.n.host.LaunchStopped(ctx, root, row.SessionID, false) {
+				e.n.host.LaunchStopped(ctx, root, row.SessionID, false, false) {
 				continue
 			}
 			return taskworkspace.FailureReason("worktree_in_use", "inspect", j.OperationID, "", root,

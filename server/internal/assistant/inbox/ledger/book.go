@@ -262,7 +262,7 @@ func (x *Threads) OpenFor(thread string) (open, done *record.InboxItem) {
 			if open == nil || NewerItem(it, open) {
 				open = it
 			}
-		} else if done == nil || it.UpdatedAt.After(done.UpdatedAt) {
+		} else if done == nil || NewerItem(it, done) {
 			done = it
 		}
 	}
@@ -321,6 +321,20 @@ func (b *Book) SnapshotItemListed(id string) (record.InboxItem, bool) {
 		return it.Listed(), true
 	}
 	return record.InboxItem{}, false
+}
+
+// Judge asks judge about the live item (nil: none is held under id) under the lock: a flow's read-only verdict, with
+// the item as listed.
+func (b *Book) Judge(id string, judge func(*record.InboxItem) error) (record.InboxItem, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	it := b.items[id]
+	var out record.InboxItem
+	err := judge(it)
+	if it != nil {
+		out = it.Listed()
+	}
+	return out, err
 }
 
 func (b *Book) SnapshotListedOf(it *record.InboxItem) record.InboxItem {

@@ -415,7 +415,7 @@ func (h *orgHost) StorePlanPresets(ctx context.Context, ids []string) map[string
 	if store == nil {
 		return out
 	}
-	rows, err := store.TaskPlansByID(ctx, ids)
+	rows, err := h.s.tasks.planBook.ByID(ctx, store, ids)
 	if err != nil {
 		return out
 	}

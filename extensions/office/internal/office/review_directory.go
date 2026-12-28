@@ -105,6 +105,7 @@ func (s *wordScan) discover(parts map[string]wordStory, relationships bool) erro
 	depth := 0
 	namespace := ""
 	ids := map[string]bool{}
+	first := true
 	for {
 		tok, err := s.guard.nextToken(d, &depth)
 		if errors.Is(err, io.EOF) {
@@ -116,11 +117,13 @@ func (s *wordScan) discover(parts map[string]wordStory, relationships bool) erro
 		if err != nil {
 			return err
 		}
+		isFirst := first
+		first = false
 		switch v := tok.(type) {
 		case xml.Directive:
 			return errWordReview
 		case xml.CharData:
-			if depth == 0 && strings.TrimSpace(string(v)) != "" {
+			if depth == 0 && !isXMLPreamble(string(v), isFirst) {
 				return errWordReview
 			}
 		case xml.StartElement:

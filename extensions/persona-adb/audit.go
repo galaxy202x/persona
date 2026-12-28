@@ -18,6 +18,7 @@ const (
 	maxAuditTailReadBytes int64 = 256 << 10 // bounded suffix read per file in tail()
 	maxAuditArgBytes            = 512
 	maxAuditErrorBytes          = 512
+	maxAuditFieldBytes          = 256
 	maxAuditArgItems            = 64
 )
 
@@ -74,14 +75,14 @@ func (a *auditLog) maxSize() int64 {
 
 func ensureSafeDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return errors.New("directory cannot be created or accessed")
 	}
 	fi, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return errors.New("directory cannot be inspected")
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return errors.New("audit directory must be a non-symlink directory")
+		return errors.New("directory must be a non-symlink directory")
 	}
 	return nil
 }
@@ -92,7 +93,7 @@ func rejectSymlink(path string) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return err
+		return errors.New("refused path that cannot be inspected")
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return errors.New("refused symlink or non-regular file")
@@ -264,7 +265,17 @@ func redactSensitive(s string) string {
 	return out
 }
 
+func clipAuditField(s string) string {
+	return adbwire.ClipUTF8(redactSensitive(s), maxAuditFieldBytes, "…")
+}
+
 func sanitizeAuditEntry(e auditEntry) auditEntry {
+	e.Tool = clipAuditField(e.Tool)
+	e.Op = clipAuditField(e.Op)
+	e.Serial = clipAuditField(e.Serial)
+	e.Machine = clipAuditField(e.Machine)
+	e.ConfirmMode = clipAuditField(e.ConfirmMode)
+	e.SessionID = clipAuditField(e.SessionID)
 	if len(e.Argv) > 0 {
 		n := len(e.Argv)
 		if n > maxAuditArgItems {

@@ -124,7 +124,7 @@ func choreSeries(c model.Chore, today, through model.Day) ChoreLine {
 	on := max(c.Next, today)
 	for on <= through {
 		row.Dates = append(row.Dates, on)
-		if c.Every <= 0 || c.Every > MaxRosterDays {
+		if !(c.Every > 0) || c.Every > MaxRosterDays {
 			break
 		}
 		on = on.Add(int(math.Ceil(c.Every)))

@@ -53,6 +53,7 @@ describe("hubNotice", () => {
     const n = hubNotice(told, nobody, [])!;
     expect(n).toMatchObject({ title: "Persona", body: "The report is ready", key: "server/main", path: "/s/server/main", needs: false, hush: false });
     expect(n.tag).toMatch(/^assistant:/);
+    expect(hubNotice({ ...told, quiet: true }, nobody, [])!.hush).toBe(true); // one that goes in a card's place, in quiet hours
     expect(hubNotice({ ...told }, nobody, [])!.tag).toBe(n.tag);
     expect(hubNotice({ ...told, body: "Another thing" }, nobody, [])!.tag).not.toBe(n.tag);
   });

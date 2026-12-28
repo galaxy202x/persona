@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -65,6 +66,10 @@ const (
 	vecMaxPerRefresh = 4000 // chunks embedded per refresh with a remote endpoint (the rest next time)
 	vecFormat        = 2
 )
+
+// maxVectorIndexBytes bounds the vector index file read at startup; a larger or non-regular file is ignored and
+// rebuilt by the next refresh. A var so tests can shrink it.
+var maxVectorIndexBytes = int64(1 << 30)
 
 // semHint is a session the hub's vector index found close to a query, on the computer it is sent to.
 type semHint struct {
@@ -126,16 +131,18 @@ func openVectorIndex(dir string, emb embedder) *vectorIndex {
 	v := &vectorIndex{emb: emb, sessions: map[string]*vecSession{}}
 	if dir != "" {
 		v.path = vectorPath(dir, emb)
-		if f, err := os.Open(v.path); err == nil {
-			var vf vecFile
-			if gob.NewDecoder(f).Decode(&vf) == nil && vf.Format == vecFormat && vf.Embedder == emb.ID() {
-				for _, s := range vf.Sessions {
-					if s != nil {
-						v.sessions[vecKey(s.Machine, s.SessionID)] = s
+		if f, err := openRegularFile(v.path); err == nil {
+			defer f.Close()
+			if fi, err := f.Stat(); err == nil && fi.Size() <= maxVectorIndexBytes {
+				var vf vecFile
+				if gob.NewDecoder(io.LimitReader(f, maxVectorIndexBytes+1)).Decode(&vf) == nil && vf.Format == vecFormat && vf.Embedder == emb.ID() {
+					for _, s := range vf.Sessions {
+						if s != nil {
+							v.sessions[vecKey(s.Machine, s.SessionID)] = s
+						}
 					}
 				}
 			}
-			f.Close()
 		}
 	}
 	return v
@@ -167,25 +174,25 @@ func (v *vectorIndex) save() error {
 // write stores vf at v.path through a temporary file of its own in the same directory.
 func (v *vectorIndex) write(vf *vecFile) error {
 	if err := os.MkdirAll(filepath.Dir(v.path), 0o700); err != nil {
-		return err
+		return withoutPath(err)
 	}
 	f, err := os.CreateTemp(filepath.Dir(v.path), filepath.Base(v.path)+".*.tmp")
 	if err != nil {
-		return err
+		return withoutPath(err)
 	}
 	tmp := f.Name()
 	if err := gob.NewEncoder(f).Encode(vf); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return withoutPath(err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
+		_ = os.Remove(tmp)
+		return withoutPath(err)
 	}
 	if err := os.Rename(tmp, v.path); err != nil {
-		os.Remove(tmp)
-		return err
+		_ = os.Remove(tmp)
+		return withoutPath(err)
 	}
 	return nil
 }

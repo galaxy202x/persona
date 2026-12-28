@@ -372,13 +372,10 @@ func (m *Machine) reconfigureClaudeDirs(ctx context.Context) {
 		m.d.logf("[%s] configure claude dirs: %v", m.cfg.ID, err)
 		return
 	}
-	var list struct {
-		Sessions   []proto.Session `json:"sessions"`
-		Incomplete bool            `json:"incomplete"`
-	}
+	var list devicewire.SessionsListReply
 	snapshot := new(sessionSnapshot)
 	if err := m.callWithSnapshot(ctx, "sessions.list", map[string]any{}, &list, snapshot); err == nil {
-		m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
+		m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, list.Complete(), true)
 	}
 }
 

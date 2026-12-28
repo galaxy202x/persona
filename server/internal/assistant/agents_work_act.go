@@ -36,19 +36,18 @@ func stoppedTransientLine(l i18n.Lang, c proto.Session, errText string, repeated
 	return turnrecovery.StoppedTransientLine(l, c.Assistant, transientRateLimited(c), capacityUnavailableTurn(c), up, errText, repeatedNoProgress)
 }
 
-// stopTransientRetry applies the same policy when scheduling and before sending a continuation.
-func (s *Service) stopTransientRetry(ctx context.Context, machine string, c proto.Session, e *db.SessionWork, cfg assistantwire.TriageConfig) (stopped, tryBackup bool) {
-	fullErr := cmp.Or(c.TurnError, e.Work.Wait)
+// evalTransientStop evaluates turnrecovery.StopTransientDecision on a copy of e.Work without mutating e or logging.
+func (s *Service) evalTransientStop(ctx context.Context, machine string, c proto.Session, e db.SessionWork, cfg assistantwire.TriageConfig) (nextRateRetries int, nextRateLauncher string, w proto.WorkState, stopped, resetRetries, tryBackup bool, reason string) {
+	w = e.Work
+	fullErr := cmp.Or(c.TurnError, w.Wait)
 	invalidArg := upstreamInvalidArgument(c)
 	invalidArgGoOn := false
 	if invalidArg {
 		auto := s.autonomousOrchestration(ctx) && s.triageSwitches(ctx).transientOn()
 		invalidArgGoOn, _ = turnrecovery.InvalidArgumentContinue(auto, e.Retries, auto && e.Retries == 1 && s.invalidArgumentModel(ctx, machine, c) != "")
 	}
-	var resetRetries bool
-	var reason string
-	e.RateLimitRetries, e.RateLimitLauncher, stopped, resetRetries, tryBackup, reason = turnrecovery.StopTransientDecision(
-		func() i18n.Lang { return s.lang(ctx) }, c, &e.Work, e.Retries, transientMaxRetries(cfg), maxRateLimitRetries, e.RateLimitRetries, e.RateLimitLauncher,
+	nextRateRetries, nextRateLauncher, stopped, resetRetries, tryBackup, reason = turnrecovery.StopTransientDecision(
+		func() i18n.Lang { return s.lang(ctx) }, c, &w, e.Retries, transientMaxRetries(cfg), maxRateLimitRetries, e.RateLimitRetries, e.RateLimitLauncher,
 		transientRateLimited(c), modelretry.LocalNetworkFailure(fullErr), models.AccountPoolRetryAllowed(c, e.Retries, cfg.AccountExhaustionMaxRetries),
 		modelretry.AccountExhausted(fullErr), modelretry.AccountExhausted(c.TurnError), capacityUnavailableTurn(c),
 		modelretry.GatewayOrUpstreamFailure(c.TurnError), invalidArg, invalidArgGoOn, sessionTurnErrorCode(c), cfg.AccountExhaustionMaxRetries,
@@ -58,6 +57,14 @@ func (s *Service) stopTransientRetry(ctx context.Context, machine string, c prot
 			}
 			return "", false
 		})
+	return nextRateRetries, nextRateLauncher, w, stopped, resetRetries, tryBackup, reason
+}
+
+// stopTransientRetry applies the same policy when scheduling and before sending a continuation.
+func (s *Service) stopTransientRetry(ctx context.Context, machine string, c proto.Session, e *db.SessionWork, cfg assistantwire.TriageConfig) (stopped, tryBackup bool) {
+	var resetRetries bool
+	var reason string
+	e.RateLimitRetries, e.RateLimitLauncher, e.Work, stopped, resetRetries, tryBackup, reason = s.evalTransientStop(ctx, machine, c, *e, cfg)
 	if !stopped {
 		return false, false
 	}

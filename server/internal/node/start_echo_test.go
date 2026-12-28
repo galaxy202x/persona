@@ -1,6 +1,7 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/echomatch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"path/filepath"
 	"slices"
@@ -24,7 +25,7 @@ func TestStartEchoCorrelatesItsFirstInput(t *testing.T) {
 		t.Fatal("first transcript input did not receive the start correlator")
 	}
 	rec, ok := n.echoes.record(startID, "inline-first")
-	if !ok || !rec.StartInput || rec.Text != echoClip(prompt+"\n\n"+attachments) || rec.AfterSeq != 0 {
+	if !ok || !rec.StartInput || rec.Text != echomatch.Clip(prompt+"\n\n"+attachments) || rec.AfterSeq != 0 {
 		t.Fatalf("record %+v present=%v", rec, ok)
 	}
 }

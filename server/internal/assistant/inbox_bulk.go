@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/bulkretry"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
@@ -231,6 +233,28 @@ func (s *Service) inboxBulkRoutes() {
 		w http.ResponseWriter, r *http.Request, action string, raw []inboxreconcile.BulkTarget,
 		rf *inboxreconcile.BulkFilter, asOf, now time.Time,
 	) {
+		if action == "retry" {
+			ctx := r.Context()
+			cfg, err := s.inboxConfigFresh(ctx)
+			if err != nil {
+				apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, errInboxUnavailable)
+				return
+			}
+			book := &s.inbox
+			providers := s.inboxVisibilityProviders(cfg.Visibility)
+			policy := compileReplyPolicy(cfg.ReplyPolicy)
+			bulkretry.Serve(w, ctx, book.Book, raw, rf, asOf, inboxBulkMax,
+				func(item *InboxItem) bool {
+					return inboxVisibilityWithMembersAllowedLocked(book, item, cfg.Visibility, providers)
+				},
+				func(id string) bool { return s.ownerStyleInboxItemIDExcluded(ctx, id, cfg.Visibility, true) },
+				func(item *InboxItem) bool {
+					return cfg.Agent.Enabled && book.policyTwin(item) != TwinNever && (!policy.enabled || replyPolicyAllowsQueueLocked(item, policy))
+				}, func(ctx context.Context, machine, sid string) bool {
+					return s.ownerStyleSessionBlocked(ctx, machine, sid, true)
+				}, book.prepareInboxRetry, s.handInbox)
+			return
+		}
 		inboxcontext.ServeBulk(inboxVisGate(s), w, r, rf != nil, toBulkTargets(raw),
 			func(t inboxBulkTarget) string { return t.ID },
 			func(ctx context.Context, kept []inboxBulkTarget) (inboxBulkReply, error) {

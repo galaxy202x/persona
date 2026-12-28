@@ -33,8 +33,8 @@ func (i *taskInventory) SetTasksObserved(observed bool)                { i.obser
 func (i *taskInventory) TasksRevision() uint64                         { return i.revision }
 func (i *taskInventory) BumpTasksRevision()                            { i.revision++ }
 func (i *taskInventory) SetLastActive(time.Time)                       {}
-func (i *taskInventory) UpdateInventory(change func(current, kept bool) bool) {
-	if change(i.current, false) {
+func (i *taskInventory) CommitTasks(o TaskObservation) {
+	if o.CommitLocked(i, i.current, false) {
 		i.saves++
 	}
 }

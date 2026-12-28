@@ -124,6 +124,11 @@ func (g *meetingGuard) Check(in guardInput, policy guardPolicy, now time.Time) g
 	if in.SpeechSeq != g.speechSeq {
 		g.speechSeq, g.speechAt = in.SpeechSeq, now
 	}
+	// New speech after a quiet reminder ends that silent stretch so a later
+	// genuine quiet period can remind and auto-end instead of staying disabled.
+	if at := g.remindedAt[ReminderQuiet]; !at.IsZero() && (in.SpeechSeq != g.quietSpeechSeq || in.SpeechTo > g.quietSpeech) {
+		delete(g.remindedAt, ReminderQuiet)
+	}
 
 	var quietDue, longDue bool
 	var longMinutes int

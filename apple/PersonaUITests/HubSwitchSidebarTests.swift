@@ -233,9 +233,9 @@ final class HubSwitchSidebarTests: XCTestCase {
             .min { $0.frame.minY < $1.frame.minY }
     }
 
-    /// The conversation's menu (its name in the Merged layout) is about the conversation: no hub to pick there (#12594).
+    /// The conversation's menu is about the conversation: no hub to pick there (#12594).
     @MainActor private func expectNoHubInConversationMenu(_ app: XCUIApplication) {
-        let button = app.descendants(matching: .any).matching(identifier: "persona-avatar").firstMatch
+        let button = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["assistant-top-more", "persona-avatar"])).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 10), "no conversation menu:\n\(app.debugDescription)")
         button.tap()
         XCTAssertTrue(app.buttons["Knowledge"].firstMatch.waitForExistence(timeout: 10)

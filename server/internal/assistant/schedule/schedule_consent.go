@@ -102,27 +102,35 @@ func (c *Component) verifiedOwnerTurn(ctx context.Context, machine, session stri
 	if !c.host.UserOpened(ctx, session) {
 		return nil, false
 	}
-	var res struct {
-		Items    []proto.Item `json:"items"`
-		Partial  bool         `json:"partial"`
-		Fallback bool         `json:"fallback"`
-	}
+	var res proto.TurnOriginPage
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := c.host.Call(cctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": session, "turns": 1, "lazy_images": true}, &res); err != nil {
 		return nil, false
 	}
-	if res.Partial || res.Fallback || len(res.Items) == 0 || len(res.Items) >= sharedelegation.HandoffTurnMost {
+	if res.Partial || res.Fallback || len(res.Items) == 0 {
 		return nil, false
 	}
-	if scheduledTurn(res.Items) {
+	turnItems := res.Items
+	if res.TurnOrigin != nil {
+		if !res.TurnOrigin.Complete || res.TurnOrigin.Opening == nil || len(res.TurnOrigin.UserItems) == 0 {
+			return nil, false
+		}
+		turnItems = res.TurnOrigin.UserItems
+	} else if len(res.Items) >= sharedelegation.HandoffTurnMost {
 		return nil, false
 	}
-	if first := res.Items[0]; first.Role != "user" || (first.Kind != proto.KindText && first.Kind != proto.KindImage) || first.Queued {
+	if scheduledTurn(turnItems) {
+		return nil, false
+	}
+	if first := turnItems[0]; first.Role != "user" || (first.Kind != proto.KindText && first.Kind != proto.KindImage) || first.Queued {
 		return nil, false
 	}
 	var texts []string
-	for idx, it := range res.Items {
+	for idx, it := range turnItems {
+		if it.Wake {
+			return nil, false
+		}
 		if it.Role != "user" || it.Kind == proto.KindToolResult || it.ToolUseID != "" {
 			continue
 		}

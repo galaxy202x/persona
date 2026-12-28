@@ -6,5 +6,4 @@ import type { GroupHold } from "./conversation-groups-scope";
 export const groupHoldText = (hold: GroupHold): string => ({
   saving: t("conversation-groups.hold_saving"), loading: t("conversation-groups.hold_loading"),
   changed: t("conversation-groups.hold_changed"), task: t("conversation-groups.hold_task"),
-  pinned: t("conversation-groups.hold_pinned"),
 })[hold];

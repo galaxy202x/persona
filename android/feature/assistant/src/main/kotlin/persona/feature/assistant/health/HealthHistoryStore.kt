@@ -74,7 +74,12 @@ internal class HealthReadOnlyHistoryController(
      */
     fun bindScope(hubScope: String, manager: String? = null, defaultManager: String? = null): Boolean {
         val effectiveManager = HealthHistoryContract.effectiveManagerOverride(manager, defaultManager)
-        val nextKey = "$hubScope|${effectiveManager.orEmpty()}"
+        // The 404/unsupported verdict belongs to the concrete Manager endpoint. With no explicit
+        // override the request targets the current default Manager (HealthSpaceBody always passes
+        // manager = null), so the key must include that default identity; otherwise switching the
+        // default Manager reuses the old Manager's cached 404 (#41744).
+        val targetManager = effectiveManager ?: defaultManager?.trim()?.takeIf { it.isNotEmpty() }
+        val nextKey = "$hubScope|${targetManager.orEmpty()}"
         if (mutable.value.scopeKey == nextKey && activeDefaultManager == defaultManager) {
             return false
         }

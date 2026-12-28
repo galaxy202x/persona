@@ -17,23 +17,43 @@ export struct TaskStartupQuestionCard {
   @Local choiceWidth:number=0;
   @Local submitting:string='';
   private async pick(choice:string,attempt:string):Promise<void> {
-    if (!this.recovery.canAnswer(choice,attempt)) return;
+    if (this.unmounted || this.expired || this.submitting || !this.recovery.canAnswer(choice,attempt)) return;
     const request=JSON.stringify([attempt,choice]);
+    const seq=(this.submitSeq || 0)+1;
+    this.submitSeq=seq;
     this.submitting=request;
     try { await this.recovery.act('answer',choice,attempt); }
-    finally { if (this.submitting===request) this.submitting=''; }
+    catch (_) {}
+    finally { if (this.submitSeq===seq && this.submitting===request) this.submitting=''; }
   }
   private timer:number=-1;
-  aboutToAppear():void { this.watchQuestion(); }
-  aboutToDisappear():void { clearTimeout(this.timer); }
-  @Monitor('question') watchQuestion():void {
-    clearTimeout(this.timer); this.details=false; this.expired=!this.question.open();
-    if (!this.expired && Number.isFinite(this.question.until)) this.tick();
+  private mounted:boolean=false;
+  private unmounted:boolean=false;
+  private watchEpoch:number=0;
+  private submitSeq:number=0;
+  private clearTimer():void {
+    if (this.timer!==-1) { clearTimeout(this.timer); this.timer=-1; }
   }
-  private tick():void {
+  aboutToAppear():void { this.mounted=true; this.unmounted=false; this.watchQuestion(); }
+  aboutToDisappear():void {
+    this.mounted=false; this.unmounted=true; this.watchEpoch++; this.submitSeq++;
+    this.clearTimer(); this.submitting='';
+  }
+  @Monitor('question','recovery') watchQuestion():void {
+    this.watchEpoch++; this.submitSeq++; this.clearTimer();
+    this.details=false; this.submitting='';
+    this.expired=!this.question.open();
+    if (this.mounted && !this.expired && Number.isFinite(this.question.until)) this.tick(this.watchEpoch);
+  }
+  private tick(epoch:number):void {
+    if (!this.mounted || epoch!==this.watchEpoch) return;
     const remaining=this.question.until-Date.now();
-    if (remaining<=0) {this.expired=true;return;}
-    this.timer=setTimeout(()=>this.tick(),Math.min(remaining,2147483647));
+    if (remaining<=0) { this.timer=-1; this.expired=true; return; }
+    this.timer=setTimeout(()=>{
+      this.timer=-1;
+      if (!this.mounted || epoch!==this.watchEpoch) return;
+      this.tick(epoch);
+    },Math.min(remaining,2147483647));
   }
   private hint():string {
     const question=this.question;
@@ -70,7 +90,7 @@ export struct TaskStartupQuestionCard {
     }.padding({left:ReadinessStyle.choiceInset,right:ReadinessStyle.choiceInset})
       .constraintSize({minHeight:ReadinessStyle.metric(32,39.3),maxWidth:'100%'}).backgroundColor(Colors.readinessControl)
       .border({width:Tokens.divider,color:Colors.readinessEdge}).accessibilityText(this.label(choice))
-      .enabled(this.recovery.canAnswer(choice,attempt)).onClick(()=>this.pick(choice,attempt))
+      .enabled(!this.submitting && this.recovery.canAnswer(choice,attempt)).onClick(()=>{ void this.pick(choice,attempt); })
       .id('readiness-choice-'+choice)
   }
   @Builder actions() {

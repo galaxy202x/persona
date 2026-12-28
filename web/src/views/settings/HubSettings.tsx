@@ -664,7 +664,7 @@ function HubUpdates() {
         {view.kind === "unchecked" && source !== "web-dev" && !status.error && (
           <div role="status"><SettingsHint>{t(checking || status.state === "checking" ? "settings-hubsettings.checking" : "settings-hubsettings.unchecked")}</SettingsHint></div>
         )}
-        {!selectedBackup && view.kind === "current" && (source !== "web-dev" || status.last_check) && !status.error && !recoveryBlocked && (
+        {!selectedBackup && !guidance && view.kind === "current" && (source !== "web-dev" || status.last_check) && !status.error && !recoveryBlocked && (
           <div role="status" className="flex items-center gap-2 px-4 py-3 text-meta text-green">
             <Icon name="check" size={14} stroke={2.4} />
             {t("settings-hubsettings.up_to_date")}

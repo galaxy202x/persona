@@ -332,6 +332,11 @@ func (r *readOnlySessionHandlers) revokeAll(w http.ResponseWriter, req *http.Req
 		}
 		ok, err := store.RevokeDeviceToken(req.Context(), t.ID)
 		if err != nil {
+			if revoked > 0 {
+				r.d.DisconnectClients()
+				r.d.SendRevocations()
+				r.d.Logf("revoked %d read-only sessions before error: %v", revoked, err)
+			}
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -359,6 +364,8 @@ func (r *readOnlySessionHandlers) revokeOne(w http.ResponseWriter, req *http.Req
 		return
 	}
 	id := req.PathValue("id")
+	r.d.Mu.Lock()
+	defer r.d.Mu.Unlock()
 	list, err := store.DeviceTokens(req.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)

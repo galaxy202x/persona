@@ -43,19 +43,20 @@ type ScheduledRunDispatch struct {
 	Report          bool      `json:"report,omitempty"`
 	PageID          string    `json:"page_id,omitempty"`
 
-	RunManual       bool      `json:"run_manual,omitempty"`
-	RunBriefing     bool      `json:"run_briefing,omitempty"`
-	RunID           string    `json:"run_id,omitempty"`
-	RunAt           time.Time `json:"run_at,omitzero"`
-	RunOf           time.Time `json:"run_of,omitzero"`
-	RunMachineID    string    `json:"run_machine_id,omitempty"`
-	RunMachineName  string    `json:"run_machine_name,omitempty"`
-	RunSessionID    string    `json:"run_session_id,omitempty"`
-	RunConversation string    `json:"run_conversation,omitempty"`
-	PromptRunID     string    `json:"prompt_run_id,omitempty"`
-	QuietOK         bool      `json:"quiet_ok,omitempty"`
-	StateRunKey     string    `json:"state_run_key,omitempty"`
-	StateRevision   uint64    `json:"state_revision,omitempty"`
+	RunManual       bool       `json:"run_manual,omitempty"`
+	RunBriefing     bool       `json:"run_briefing,omitempty"`
+	RunID           string     `json:"run_id,omitempty"`
+	RunAt           time.Time  `json:"run_at,omitzero"`
+	RunOf           time.Time  `json:"run_of,omitzero"`
+	RunMachineID    string     `json:"run_machine_id,omitempty"`
+	RunMachineName  string     `json:"run_machine_name,omitempty"`
+	RunSessionID    string     `json:"run_session_id,omitempty"`
+	RunConversation string     `json:"run_conversation,omitempty"`
+	PromptRunID     string     `json:"prompt_run_id,omitempty"`
+	QuietOK         bool       `json:"quiet_ok,omitempty"`
+	StateRunKey     string     `json:"state_run_key,omitempty"`
+	QuestionChecks  checkBatch `json:"question_checks,omitzero"`
+	StateRevision   uint64     `json:"state_revision,omitempty"`
 	// BaselineTurnErrorHash fingerprints the session error captured before the scheduled prompt was sent. A pointer
 	// preserves captured-empty versus an older dispatch without evidence; the error text itself is never persisted.
 	BaselineTurnErrorHash *string `json:"baseline_turn_error_hash,omitempty"`
@@ -69,6 +70,7 @@ type ScheduledRunDispatch struct {
 
 func (d *ScheduledRunDispatch) SetWatching(run ScheduleRun, machineName, promptRunID string, quietOK bool, stateRunKey string, stateRevision uint64) {
 	d.RunID = run.ID
+	d.QuestionChecks = run.QuestionChecks
 	d.RunManual = run.Manual
 	if run.Push != "" {
 		d.DispatchPush = run.Push
@@ -744,6 +746,9 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	}
 	if w.scheduledRetry() != nil {
 		run.Retried = true
+	}
+	if run.QuestionChecks == (checkBatch{}) {
+		run.QuestionChecks = d.QuestionChecks
 	}
 	run.Manual = run.Manual || d.RunManual
 	if run.Push == "" {

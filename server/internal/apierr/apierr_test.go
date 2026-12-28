@@ -1114,6 +1114,10 @@ func TestNodeSendErrorMapping(t *testing.T) {
 			{"runtime_away", `{"reason":"orca_away","delivered":"none"}`, "rpc-errors.orca_away", "none", true},
 			{"handover", "", "assistant-conversation_segments.unavailable", "none", true},
 			{"node_restarting", "", "assistant-conversation_segments.unavailable", "none", true},
+			{"node_restarting", `{"delivered":"none"}`, "assistant-conversation_segments.unavailable", "none", true},
+			{"node_restarting", `{"delivered":"yes","retryable":true}`, "assistant-conversation_segments.unavailable", "unknown", false},
+			{"node_restarting", `{"delivered":"unknown"}`, "assistant-conversation_segments.unavailable", "unknown", false},
+			{"node_restarting", `{"delivered":null}`, "assistant-conversation_segments.unavailable", "unknown", false},
 		} {
 			for _, lang := range []i18n.Lang{"", i18n.En, i18n.ZhHans, i18n.Ja} {
 				rec := httptest.NewRecorder()
@@ -1345,5 +1349,12 @@ func TestCallStatusNodeDisconnectCodes(t *testing.T) {
 				t.Fatalf("disconnect error must never emit connect_model action: %v", body)
 			}
 		})
+	}
+}
+
+func TestRestartingRefusalRejectsNil(t *testing.T) {
+	var absent *rpc.Error
+	if IsRestartingRefusal(nil) || IsRestartingRefusal(absent) {
+		t.Fatal("nil error is not a restart refusal")
 	}
 }

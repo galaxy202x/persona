@@ -14,7 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/host"
-	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
@@ -47,7 +48,8 @@ var recordFieldRules = []struct{ load, put, adopt, restore, fields string }{
 	{"in+own", "own|in", "own+in", "own", "SegmentInputs"},
 	{"own|in", "own|in", "own", "own", "SegmentOperation LaunchTranscript TodoCreationID RuntimeAssistant"},
 	{"own", "own|in", "own", "own", "CreationID IsSubagent OrcaBackendWorkspace"},
-	{"own", "max", "own", "own", "RetiredAtEpoch MinSegmentEpoch StopCauseAt"},
+	{"max", "max", "own", "own", "RetiredAtEpoch MinSegmentEpoch"},
+	{"own", "max", "own", "own", "StopCauseAt"},
 	{"own", "in|own", "own", "own", "RanAt OrcaTerminal"},
 	{"own|in", "own", "own", "own", "CodexGoalPause"},
 	{"in|own", "own", "own", "own", "DiscussionLedger"}, // two readable ledgers: compaction/discussion
@@ -75,8 +77,8 @@ var combinedFields = map[string][3]any{
 	"Opening":        {testOpening(1, "own", false), testOpening(2, "in", false), testOpening(2, "in", false)},
 }
 
-func testOpening(revision int, text string, refresh bool) *nodeassistant.OpeningRecord {
-	r := new(nodeassistant.OpeningRecord)
+func testOpening(revision int, text string, refresh bool) *record.OpeningRecord {
+	r := new(record.OpeningRecord)
 	if err := json.Unmarshal(fmt.Appendf(nil, `{"version":1,"revision":%d,"fixed_instructions":%q,"needs_refresh":%v}`, revision, text, refresh), r); err != nil {
 		panic(err)
 	}
@@ -251,13 +253,13 @@ func TestStateFieldsWithOneRecord(t *testing.T) {
 	}
 	// A pending switch and a queued model take each other's place; a queue that failed leaves the switch.
 	s := newState()
-	s.Sessions[recordFieldID] = sessionState{PendingModel: &queuedModel{}}
-	s.setPendingSwitch(recordFieldID, &proto.PendingSwitch{Launcher: "x"})
+	s.Sessions[recordFieldID] = sessionState{PendingModel: &recordwire.QueuedModel{}}
+	s.queueSwitch(recordFieldID, &proto.PendingSwitch{Launcher: "x"})
 	requireRecord(t, s.Sessions[recordFieldID], sessionState{PendingSwitch: &proto.PendingSwitch{Launcher: "x"}})
-	s.setQueuedModel(recordFieldID, &queuedModel{Error: "failed"})
-	requireRecord(t, s.Sessions[recordFieldID], sessionState{PendingSwitch: &proto.PendingSwitch{Launcher: "x"}, PendingModel: &queuedModel{Error: "failed"}})
-	s.setQueuedModel(recordFieldID, &queuedModel{})
-	requireRecord(t, s.Sessions[recordFieldID], sessionState{PendingModel: &queuedModel{}})
+	s.queueModel(recordFieldID, &recordwire.QueuedModel{Error: "failed"})
+	requireRecord(t, s.Sessions[recordFieldID], sessionState{PendingSwitch: &proto.PendingSwitch{Launcher: "x"}, PendingModel: &recordwire.QueuedModel{Error: "failed"}})
+	s.queueModel(recordFieldID, &recordwire.QueuedModel{})
+	requireRecord(t, s.Sessions[recordFieldID], sessionState{PendingModel: &recordwire.QueuedModel{}})
 }
 
 // Which records each query answers from, and that nothing done to an answer reaches them.
@@ -266,7 +268,7 @@ func TestRecordQueriesReturnCopies(t *testing.T) {
 	records := func() map[string]sessionState {
 		orca := sessionState{Cwd: "/a", IsMain: true, RuntimeAssistant: true, Pane: "p", WorkspaceHost: host.Orca, WorkspaceID: "w", TaskID: "t", OrcaTerminal: &orcaTerminalOwner{Pane: "p", Workspace: "w", TaskID: "t"}}
 		first, guest := orca, orca
-		first.ConfigDir, first.SegmentOperation, first.Tasks, first.PendingModel, first.ModelRecovery = "/c", "op", []string{"x", "y"}, &queuedModel{}, &proto.ModelRecovery{To: "m"}
+		first.ConfigDir, first.SegmentOperation, first.Tasks, first.PendingModel, first.ModelRecovery = "/c", "op", []string{"x", "y"}, &recordwire.QueuedModel{}, &proto.ModelRecovery{To: "m"}
 		guest.ConfigDir, guest.Cwd, guest.Guest, guest.Pane, guest.Compaction = "/c", "/g", []string{}, "q", &proto.Compaction{State: proto.CompactionRunning}
 		return map[string]sessionState{a: first, c: guest, // c's terminal is another pane's
 			b:      {ConfigDir: "default", IsMain: true, RuntimeAssistant: true, Origin: originInbox, WorkspaceID: "w", TaskID: "t", SegmentOperation: "op", Compaction: &proto.Compaction{State: proto.CompactionDone}},

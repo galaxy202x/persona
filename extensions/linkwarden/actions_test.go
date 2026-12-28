@@ -160,3 +160,44 @@ func TestSuccessfulActionSyncsAndInvalidatesOnce(t *testing.T) {
 		t.Fatalf("replay invalidated %d times total, want 1", got)
 	}
 }
+
+func TestUnconfiguredDoActionDoesNotPoisonReceiptStore(t *testing.T) {
+	dir := t.TempDir()
+	store, err := openWriteStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"url":"https://example.com/new"}`)
+
+	for name, cl := range map[string]*client{
+		"empty_client":  newClient("", ""),
+		"missing_token": newClient("https://linkwarden.example.com", ""),
+		"missing_base":  newClient("", testKey),
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &app{client: cl, receipts: store}
+			reqID := "unconfigured-" + name
+			if _, err := a.doAction(t.Context(), reqID, "linkwarden_save", args); err == nil {
+				t.Fatalf("doAction(%s) unexpectedly succeeded", name)
+			}
+			store.mu.Lock()
+			_, persisted := store.entries[reqID]
+			store.mu.Unlock()
+			if persisted {
+				t.Fatalf("unconfigured doAction(%s) left a pending receipt for %q even though no HTTP request was sent", name, reqID)
+			}
+
+			// After configuring credentials, retrying with the same request_id must succeed.
+			f := newFakeLinkwarden(t)
+			configured := f.app()
+			configured.receipts = store
+			res, err := configured.doAction(t.Context(), reqID, "linkwarden_save", args)
+			if err != nil {
+				t.Fatalf("retry after configuring credentials failed: %v", err)
+			}
+			if res["text"] != "Saved to Linkwarden: 102" {
+				t.Fatalf("unexpected retry result: %+v", res)
+			}
+		})
+	}
+}

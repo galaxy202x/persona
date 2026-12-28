@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { applyFilter, extendKept, filterCounts, matchesFilter, matchingKeys } from "./agent-filter";
-import { formatSnoozeWakeTime, isSessionSnoozed, snoozePresetUntil, toDateTimeLocalValue } from "./session-snooze";
+import { formatSnoozeWakeTime, isSessionSnoozed } from "./session-snooze";
+import { snoozePresetUntil, toDateTimeLocalValue } from "./session-snooze-presets";
 import type { Session } from "./types";
 
 function makeSession(overrides: Partial<Session> = {}): Session {

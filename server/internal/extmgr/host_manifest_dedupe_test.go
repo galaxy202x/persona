@@ -354,12 +354,12 @@ func TestHostContributionEnabledOnlyHonorsDeclaredItems(t *testing.T) {
 		Record: extension.Record{DisabledContributions: []string{key}},
 		Full:   declared,
 	}
-	if hostContributionEnabled(disabled, name) {
+	if disabled.HostMCPToolEnabled(name) {
 		t.Fatal("a declared mcp_tools item carrying a stored disable key must be suppressed")
 	}
 
 	enabled := &extension.Extension{Full: declared}
-	if !hostContributionEnabled(enabled, name) {
+	if !enabled.HostMCPToolEnabled(name) {
 		t.Fatal("a declared mcp_tools item without a disable key must stay offered")
 	}
 
@@ -378,7 +378,7 @@ func TestHostContributionEnabledOnlyHonorsDeclaredItems(t *testing.T) {
 		Record: extension.Record{DisabledContributions: []string{key}},
 		Full:   upgraded,
 	}
-	if !hostContributionEnabled(staleKey, name) {
+	if !staleKey.HostMCPToolEnabled(name) {
 		t.Fatal("a disable key for an mcp_tools item removed by the upgrade must have no effect")
 	}
 }

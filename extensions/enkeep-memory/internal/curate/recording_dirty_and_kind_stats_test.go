@@ -425,6 +425,9 @@ func TestRunDailyConcurrentDirtyMarkNotLostOnCommit(t *testing.T) {
 
 	m := &funcModel{
 		answer: func(step string, _ map[string]any) any {
+			if step == "daily" {
+				return json.RawMessage(`{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`)
+			}
 			return map[string]any{}
 		},
 	}

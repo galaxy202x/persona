@@ -493,7 +493,7 @@ func (s *Service) prepareStandingLaunchAttempt(ctx context.Context, t *PlanTask,
 		}
 		claimID, changed := "lc_"+randomHex(8), false
 		if t.planID != "" {
-			changed, err = s.claimPlanTaskWithStandingRevision(ctx, t.planID, t.planIndex, list.Revision, func(pt *PlanTask) error {
+			changed, err = s.editPlanTask(ctx, t.planID, t.planIndex, &list.Revision, func(pt *PlanTask) error {
 				if (t.TodoID != "" && pt.TodoID != t.TodoID) || pt.StandingHoldPlanID != "" || (pt.run != nil && t.run != nil && *pt.run != *t.run) {
 					return errLaunchClaimMismatch
 				}

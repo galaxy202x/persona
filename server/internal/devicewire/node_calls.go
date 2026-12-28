@@ -1,6 +1,8 @@
 package devicewire
 
 import (
+	"encoding/json"
+
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -40,6 +42,35 @@ type SessionsListReply struct {
 	// PersonaFilter is the Persona-only filter's accounting for this inventory (newer nodes); nil on older nodes or
 	// when the node did not attach it.
 	PersonaFilter *PersonaFilterCounts `json:"persona_filter,omitempty"`
+	// UpdateBusy is the legacy node_update_idle answer: the node itself says a commit would refuse now.
+	UpdateBusy *bool `json:"update_busy,omitempty"`
+	// SessionsPresent records that the reply carried a "sessions" member, even when its value is null. Nodes through
+	// v0.24 encode an empty inventory as null; that is a complete empty list, while a missing member means the list
+	// was not given and stays incomplete. It is not part of the wire.
+	SessionsPresent bool `json:"-"`
+}
+
+// UnmarshalJSON decodes the reply and remembers whether "sessions" was present, including as null.
+func (r *SessionsListReply) UnmarshalJSON(data []byte) error {
+	type reply SessionsListReply
+	var decoded reply
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*r = SessionsListReply(decoded)
+	var fields struct {
+		Sessions json.RawMessage `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	r.SessionsPresent = fields.Sessions != nil
+	return nil
+}
+
+// Complete reports whether the reply is a whole list: the node gave one, null included, and did not mark it incomplete.
+func (r SessionsListReply) Complete() bool {
+	return r.SessionsPresent && !r.Incomplete
 }
 
 // SessionsExistsParams names the session id or alias to find in the node's current visible inventory.

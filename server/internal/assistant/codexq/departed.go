@@ -18,6 +18,17 @@ func Departed(archived, unlisted, ended bool) bool {
 	return archived || unlisted && ended
 }
 
+// FirstHeard is when the manager first held the card a listing brings now: now, unless its store already has the
+// same occurrence (stored, the record read for the listing). Then the manager held the card before, in an earlier
+// run, and the listing only reached it before the stored cards were restored: the card is a restored one, with no
+// time of its own (zero), so that an archive from before the restart still counts against it (Weighed.Ends).
+func FirstHeard(now time.Time, stored *db.InteractionRecord, ix proto.Interaction, sameOccurrence func(a, b proto.Interaction) bool) time.Time {
+	if stored != nil && sameOccurrence(stored.Interaction, ix) {
+		return time.Time{}
+	}
+	return now
+}
+
 // Weighed is the evidence about the sessions of the native questions that were pending when the manager looked,
 // read without its lock. The zero Weighed ends no card.
 type Weighed struct {
@@ -92,8 +103,20 @@ func SessionOver() Outcome {
 	return Outcome{status: "cancelled", by: db.EndedByWithdrawn, yields: true}
 }
 
+// RetryExpired distinguishes a delivery loop reaching the question deadline
+// from a failed answer. Only a card with a deadline gets an expiry pass.
+func RetryExpired(ix proto.Interaction, failure string, now time.Time) bool {
+	return failure == proto.CodexAnswerGone && ix.IsNativeCodexQuestion() && !ix.ExpiresAt.IsZero() && !now.Before(ix.ExpiresAt)
+}
+
+// Expired withdraws an overdue question without claiming its queued answer was delivered.
+// As with SessionOver, an attempt already at the node gets to settle first.
+func Expired() Outcome {
+	return Outcome{status: "expired", by: db.EndedByExpired, yields: true}
+}
+
 // Hold takes the card's attempt slot for as long as the outcome is being saved, and reports whether the outcome
-// may be saved now. Rollout facts and a confirmed answer always may, and take nothing. A SessionOver outcome may
+// may be saved now. Rollout facts and a confirmed answer always may, and take nothing. A withdrawal or expiry may
 // not while an answer is at the node: that attempt's result decides, and the caller asks again once it is back.
 func (o Outcome) Hold(slot chan struct{}) (release func(), ok bool) {
 	if !o.yields {
@@ -102,7 +125,7 @@ func (o Outcome) Hold(slot chan struct{}) (release func(), ok bool) {
 	return holdSlots([]chan struct{}{slot})
 }
 
-// Close updates the queued-answer fields of the card the outcome just ended: a SessionOver outcome drops the saved
+// Close updates the queued-answer fields of the card the outcome just ended: a withdrawal or expiry drops the saved
 // answer and wakes its delivery worker, which finds the card gone and sends nothing; any other marks it delivered.
 func (o Outcome) Close(intent **db.CodexQuestionIntent, delivery *proto.AnswerDelivery, waitReason *string, recheckCh chan<- struct{}) {
 	if o.yields {

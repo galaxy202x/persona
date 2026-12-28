@@ -221,6 +221,15 @@ type Uses struct {
 	HealthProbe        bool `json:"health_probe"`
 	TerminalPane       bool `json:"terminal_pane"`
 	ResumeSession      bool `json:"resume_session"`
+	// OwnService reports that the node can determine whether this family's
+	// harness already provides a usable model service of its own on the
+	// computer (launchers.own_service). It is a local detection fact only and
+	// grants no execution, read-only or guest authority.
+	OwnService bool `json:"own_service,omitempty"`
+	// LauncherRepair reports that the node can repair this family's launcher
+	// itself (launchers.repair upgrade_cli). It is a local maintenance fact,
+	// not a grant to run arbitrary actions.
+	LauncherRepair bool `json:"launcher_repair,omitempty"`
 }
 
 // DispatchCapabilities is the inbox/review/headless matrix today held by

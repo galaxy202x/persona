@@ -754,7 +754,7 @@ func (n *Node) watchClaudeExit(p *assistantProc, cmd *exec.Cmd, cacheProxy assis
 	}
 	o := p.ownerOr(owner)
 	o.recordAssistantExitError(id, p, waitErr)
-	o.emitDelta(id, "")
+	o.emitLive(p, "")
 	o.notifySessions()
 	p.mu.Lock()
 	pending := p.tui || p.round // a supervision round runs without the bridge that replays what waits
@@ -820,11 +820,6 @@ func (n *Node) awaitLocalLauncher(ctx context.Context, p *assistantProc, resume 
 
 // assistantStopWait bounds the wait for a stopped process to be reaped: stop gives a shell this long before SIGKILL.
 const assistantStopWait = 7 * time.Second
-
-// stderrLines are the last lines the process printed on stderr.
-func (p *assistantProc) stderrLines() []string {
-	return nodeassistant.StderrLines(w123StartProc{p})
-}
 
 // checkFirstTurn is the turn error of a local launcher's new conversation whose first turn, which ended well, left no
 // record in the chosen directory: its script sends Claude Code elsewhere, so Persona could neither show nor resume it.

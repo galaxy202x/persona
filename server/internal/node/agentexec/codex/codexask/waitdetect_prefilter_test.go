@@ -13,7 +13,7 @@ func TestThreadFilterMetaAccepts(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	began := base.Add(-time.Minute)
 	const waitCwd, resolvedCwd = "/w", "/resolved"
-	f := NewThreadFilter("pane", waitCwd, resolvedCwd, began, nil, nil)
+	f := NewThreadFilter("pane", waitCwd, resolvedCwd, began, nil, nil, nil)
 
 	// The freshness cutoff is began - 1s; equality is still fresh.
 	cutoff := began.Add(-time.Second)
@@ -44,6 +44,25 @@ func TestThreadFilterMetaAccepts(t *testing.T) {
 	}
 }
 
+func TestThreadFilterMetaAcceptsEquivalentDirectoryAndRejectsOtherDirectory(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0).UTC()
+	began := base.Add(-time.Minute)
+	const requestedCwd = "/Users/example/workspace"
+	const recordedCwd = "/Users/example/Workspace"
+	const otherCwd = "/Users/example/other"
+	sameDir := func(left, right string) bool {
+		return (left == requestedCwd && right == recordedCwd) || (left == recordedCwd && right == requestedCwd)
+	}
+	f := NewThreadFilter("pane", requestedCwd, requestedCwd, began, nil, nil, sameDir)
+
+	if !f.MetaAccepts(false, recordedCwd, began) {
+		t.Fatal("case-variant cwd was rejected even though the injected identity port matched it")
+	}
+	if f.MetaAccepts(false, otherCwd, began) {
+		t.Fatal("different cwd was accepted by the injected identity port")
+	}
+}
+
 // TestSelectNewLazyThreadsDefersIOUntilMetadataPasses proves the P2 ordering
 // regression from the SelectNewThreads extraction (#33387): a rollout rejected
 // by subagent/cwd/mtime metadata never invokes the disk-read port (the node's
@@ -52,7 +71,7 @@ func TestThreadFilterMetaAccepts(t *testing.T) {
 func TestSelectNewLazyThreadsDefersIOUntilMetadataPasses(t *testing.T) {
 	began := time.Unix(1_700_000_000, 0).UTC().Add(-time.Minute)
 	const cwd, resolved = "/w", "/resolved"
-	f := NewThreadFilter("pane", cwd, resolved, began, nil, nil)
+	f := NewThreadFilter("pane", cwd, resolved, began, nil, nil, nil)
 	fresh := began.Add(30 * time.Second)
 	stale := began.Add(-time.Hour)
 

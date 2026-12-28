@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -132,16 +131,9 @@ func (n *Node) useBotmux(on, fallback bool) {
 	// agents as they were. A refresh still asking botmux drops its answer (refreshHosts), so they do not come back.
 	resolved := n.resolveCodexRows(nil)
 	n.mu.Lock()
-	n.engEpoch++
+	n.hostBook.RemoveBotmux()
 	n.outsideListGen.Add(1)
-	delete(n.hostAgents, host.Botmux)
-	n.onAgentsList = maps.Clone(n.onAgentsList) // as detachHostViews
-	for id, a := range n.agents {
-		if host.ParsePane(a.PaneID).Kind == host.Botmux {
-			delete(n.agents, id)
-			delete(n.onAgentsList, id)
-		}
-	}
+	n.panes.RemoveKindAgents([]string{host.Botmux})
 	n.revokeExitedReadonlyReportsLocked(resolved)
 	n.mu.Unlock()
 }
@@ -298,10 +290,10 @@ func (n *Node) botmuxCodexHomes() []string {
 // botmuxSessionID identifies a BotMux transcript and reports whether its session can be refreshed.
 func (n *Node) botmuxSessionID(sessionID string) (id string, live bool) {
 	n.mu.Lock()
-	agent, listed := n.agents[sessionID]
+	agent, listed := n.panes.AgentOK(sessionID)
 	pane := agent.PaneID
 	if !listed {
-		pane = n.lastPanes[sessionID]
+		pane = n.panes.LastPane(sessionID)
 	}
 	n.mu.Unlock()
 	if ref := host.ParsePane(pane); ref.Kind == host.Botmux {

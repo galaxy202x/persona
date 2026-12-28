@@ -39,6 +39,7 @@
   "busy_skipped": "The last run is still going, so this one was skipped",
   "previous_round_task_running": "The previous run's task \"{title}\" is still going, so this one was skipped",
   "busy_wait": "The last run is still going. Try again when it’s done.",
+  "question_checks_missing": "Some source checks were not saved. Outstanding questions remain in the review queue.",
   "run_failed": "Scheduled task failed: {name}",
   "run_unconfirmed": "Result unconfirmed for {name}",
   "conclusion_done": "Scheduled task “{name}” finished",

@@ -81,9 +81,10 @@ func (h *Hub) withClientOp(kind string, next http.HandlerFunc) http.HandlerFunc 
 		var timing *hubttft.Timing
 		timing, r = hubttft.Admitted(r, h.logger, kind == "message", id, started)
 		caller := principalOf(r.Context()).ID
+		keyedStart := kind == "assistant_start" && r.Context().Value(assistantStartOpIDKey{}) == true
 		op, claimed, err := h.store.BeginClientOp(clientop.DBContext(r.Context(), kind), db.ClientOp{
 			ID: id, DeviceID: caller, Kind: kind, Digest: digest,
-			Target: clientop.ClaimTarget(kind, target, r.Context().Value(assistantStartOpIDKey{}) == true),
+			Target: clientop.ClaimTarget(kind, target, keyedStart),
 		})
 		timing.Mark("admission_done", err == nil && op != nil)
 		if err != nil || op == nil {
@@ -120,6 +121,12 @@ func (h *Hub) withClientOp(kind string, next http.HandlerFunc) http.HandlerFunc 
 				h.waitClientOp(w, r, op)
 				return
 			}
+		}
+		if claimed && keyedStart {
+			clientop.ServeStart(w, r, h.requestLang(r), recoverPanics(h, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h.executeClientOp(w, r, kind, id, next, nil, nil, fence)
+			})))
+			return
 		}
 		h.executeClientOp(w, r, kind, id, next, original, release, fence)
 	}
@@ -178,13 +185,6 @@ func (w *clientOpWriter) Write(b []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
 	return w.body.Write(b)
 }
-
-// clientOpForgetter drops a receipt claimed for nothing (db.DB): the operation's retry runs it again.
-type clientOpForgetter interface {
-	ForgetClientOp(ctx context.Context, id string) error
-}
-
-var _ clientOpForgetter = (*db.DB)(nil)
 
 // Forget only safe retries. Keep uncertain starts bound and message refusals available until the next POST.
 func clientOpRetry(kind string, body []byte) bool { return clientop.Retry(kind, body) }

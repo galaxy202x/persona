@@ -114,7 +114,7 @@ func TestHealthPageDuringARun(t *testing.T) {
 		t.Fatal("the run never reached a daily call")
 	}
 	page = viewText(t, a)
-	for _, s := range []string{"整理中", "正在整理：日级 2026-11-04 · 摘要 1/", "分拣 2026-11-03", "模型拒答 2026-11-03"} {
+	for _, s := range []string{"整理中", "正在整理：日级 2026-11-04 · 摘要 0/", "分拣 2026-11-03", "模型拒答 2026-11-03"} {
 		if !strings.Contains(page, s) {
 			t.Errorf("during the run the page does not show %q: %s", s, page)
 		}

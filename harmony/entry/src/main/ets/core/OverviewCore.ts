@@ -75,59 +75,83 @@ export function isOverviewEndpointUnsupportedStatus(status: number): boolean {
 
 export interface OverviewComputersTileSummary {
   readonly fleet: ResourcesFleetSummary;
-  readonly cpuTrend: number[];
+  readonly cpuTrend: Array<number | null>;
   readonly previewExceptions: ResourcesFleetException[];
 }
 
 export interface FleetCpuTrendSeries {
   readonly cores: number;
-  readonly samples: readonly number[];
+  readonly samples: ReadonlyArray<number | null>;
+  readonly timed?: boolean;
 }
 
-export function normalizeCpuTrendSamples(raw: Object | null | undefined, limit: number = 24): number[] {
-  let arr: Object[] = [];
-  if (Array.isArray(raw)) {
-    arr = raw as Object[];
-  } else {
-    const root = asObj(raw);
-    if (!root) return [];
-    if (Array.isArray(root['points'])) arr = root['points'] as Object[];
-    else if (Array.isArray(root['samples'])) arr = root['samples'] as Object[];
+// The 24h response has about 360 four-minute points, plus explicit gap markers.
+const MAX_HISTORY_POINTS: number = 768;
+const CPU_BUCKET_MS: number = 30 * 60_000;
+
+function historyPoints(raw: Object | null | undefined): Object[] {
+  const root = asObj(raw);
+  const metrics = asObj(root?.['metrics']) ?? root;
+  const points = Array.isArray(raw) ? raw : metrics?.['points'] ?? metrics?.['samples'];
+  return Array.isArray(points) ? (points as Object[]).slice(-MAX_HISTORY_POINTS) : [];
+}
+
+function pointCpu(point: Record<string, Object> | null): number | null {
+  if (!point || point['gap'] === true) return null;
+  const value = asNum(asObj(point['cpu'])?.['percent'] ?? point['cpu_percent'] ?? point['cpu'], Number.NaN);
+  return Number.isFinite(value) ? value : null;
+}
+
+export function normalizeCpuTrendSamples(raw: Object | null | undefined, limit: number = 24): Array<number | null> {
+  return historyPoints(raw).slice(-Math.max(1, limit)).map((item: Object): number | null => {
+    const cpu = pointCpu(asObj(item));
+    return cpu === null ? null : Math.max(0, Math.min(100, cpu)) / 100;
+  });
+}
+
+/** PersonaWire OverviewSummary.Computers uses elapsed half-hours since local midnight.
+ * Keep empty buckets in place. Servers send Unix seconds and may omit an offline period entirely.
+ */
+export function fleetCpuTrendSeries(raw: Object, cores: number, nowMs: number): FleetCpuTrendSeries {
+  const points = historyPoints(raw);
+  if (!points.some((item: Object): boolean => asObj(item)?.['t'] !== undefined)) {
+    return { cores, samples: normalizeCpuTrendSamples(points) };
   }
-  const values: number[] = [];
-  for (const entry of arr) {
-    const obj = asObj(entry);
-    if (!obj) continue;
-    const cpuObj = asObj(obj['cpu']);
-    const pct = cpuObj?.['percent'] !== undefined
-      ? asNum(cpuObj['percent'], Number.NaN)
-      : asNum(obj['cpu_percent'] ?? obj['cpu'], Number.NaN);
-    if (Number.isFinite(pct)) {
-      values.push(Math.max(0, Math.min(100, pct)));
-    }
+  const start = new Date(nowMs).setHours(0, 0, 0, 0);
+  const size = Math.floor((nowMs - start) / CPU_BUCKET_MS) + 1;
+  if (!Number.isFinite(size) || size < 1 || size > 52) return { cores, samples: [], timed: true };
+  const sums = new Array<number>(size).fill(0);
+  const counts = new Array<number>(size).fill(0);
+  for (const entry of points) {
+    const point = asObj(entry);
+    const at = asNum(point?.['t'], Number.NaN) * 1000;
+    const cpu = pointCpu(point);
+    if (!Number.isFinite(at) || at < start || at > nowMs || cpu === null || cpu < 0 || cpu > 100) continue;
+    const bucket = Math.floor((at - start) / CPU_BUCKET_MS);
+    sums[bucket] += cpu;
+    counts[bucket]++;
   }
-  if (!values.length) return [];
-  const sliced = values.slice(Math.max(0, values.length - Math.max(1, limit)));
-  return sliced.map((v: number) => Math.max(0, Math.min(1, v / 100)));
+  const samples = sums.map((sum: number, i: number): number | null => counts[i] ? sum / counts[i] / 100 : null);
+  return { cores, samples, timed: true };
 }
 
 /**
- * Computes a core-weighted fleet CPU trend across multiple online hosts/owners.
- * Series are right-aligned (most recent bucket at the tail) so machines with shorter retention
- * still contribute accurately to the most recent hours.
+ * Weight each host's mean once, excluding only hosts missing from that bucket.
+ * Older hubs without timestamps can only be right-aligned with other untimed series.
  */
 export function aggregateFleetCpuTrend(
   seriesList: readonly FleetCpuTrendSeries[],
   limit: number = 24
-): number[] {
-  const nonEmpty = seriesList.filter((s: FleetCpuTrendSeries) => s.samples.length > 0);
+): Array<number | null> {
+  const timed = seriesList.some((s: FleetCpuTrendSeries): boolean => s.timed === true && s.samples.length > 0);
+  const nonEmpty = seriesList.filter((s: FleetCpuTrendSeries) => s.samples.length > 0 && (!timed || s.timed));
   if (nonEmpty.length === 0) return [];
   let maxLen = 0;
   for (const s of nonEmpty) {
     if (s.samples.length > maxLen) maxLen = s.samples.length;
   }
-  const len = Math.min(Math.max(1, limit), maxLen);
-  const out: number[] = [];
+  const len = timed ? maxLen : Math.min(Math.max(1, limit), maxLen);
+  const out: Array<number | null> = [];
   for (let idx = 0; idx < len; idx++) {
     const offsetFromEnd = len - 1 - idx;
     let weightedSum = 0;
@@ -135,20 +159,23 @@ export function aggregateFleetCpuTrend(
     for (const s of nonEmpty) {
       const sIdx = s.samples.length - 1 - offsetFromEnd;
       if (sIdx < 0) continue;
+      const sample = s.samples[sIdx];
+      if (sample === null || !Number.isFinite(sample)) continue;
       const cores = Math.max(1, s.cores);
-      weightedSum += Math.max(0, Math.min(1, s.samples[sIdx])) * cores;
+      weightedSum += Math.max(0, Math.min(1, sample)) * cores;
       totalCores += cores;
     }
-    out.push(totalCores > 0 ? weightedSum / totalCores : 0);
+    out.push(totalCores > 0 ? weightedSum / totalCores : null);
   }
-  return out;
+  return out.some((v: number | null): boolean => v !== null) ? out : [];
 }
 
 export function buildOverviewComputersSummary(
   machines: readonly ResourcesFleetMachineInput[],
-  cpuTrend: readonly number[] = []
+  cpuTrend: ReadonlyArray<number | null> = [],
+  missingOwners: boolean = false
 ): OverviewComputersTileSummary {
-  const fleet = computeResourcesFleetSummary(machines);
+  const fleet = computeResourcesFleetSummary(machines, missingOwners);
   return {
     fleet,
     cpuTrend: cpuTrend.slice(),

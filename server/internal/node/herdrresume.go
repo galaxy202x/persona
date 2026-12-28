@@ -35,26 +35,6 @@ type agentLaunch = herdr.Launch
 
 type claudeLaunch = agentLaunch
 
-// claudeCommandLine starts Claude for spec with args; the body is herdr.ClaudeCommandLine.
-func (n *Node) claudeCommandLine(spec claudeLaunch, args string, q func(string) string) string {
-	return herdr.ClaudeCommandLine(resumeBuildDeps{n: n}, spec, args, q)
-}
-
-func withDispatchReadonlyEnv(cmd string, readonly bool) string {
-	if readonly {
-		return localEnvironment(nodeclient.DispatchReadonlyEnv, "1", cmd)
-	}
-	return cmd
-}
-
-func withVisitorEnv(cmd string, visitor bool) string {
-	if !visitor {
-		return cmd
-	}
-	cmd = localEnvironment("ENABLE_TOOL_SEARCH", "false", cmd)
-	return localEnvironment("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1", cmd)
-}
-
 // dquote quotes s for a POSIX shell without apostrophes (herdr refuses them); body in herdr/resume_core.go.
 var dquote = herdr.Dquote
 
@@ -415,7 +395,8 @@ func (d resumeBuildDeps) PaneSession(pane string) string { return d.n.panes.Sess
 
 func (d resumeBuildDeps) LayoutTabTokens() map[string]string {
 	out := map[string]string{}
-	for _, p := range d.n.layouts[host.Herdr].panes {
+	l, _ := d.n.hostBook.LayoutOf(host.Herdr)
+	for p := range l.Panes() {
 		if tok := p.Tokens[personaTabToken]; tok != "" {
 			out[p.PaneID] = tok
 		}

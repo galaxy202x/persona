@@ -77,7 +77,7 @@ func measureProgramDuplexTurn(t *testing.T) (firstPCM, cleared, result time.Dura
 		}
 	})
 	hub := agentHub(t)
-	form := fmt.Sprintf(`{"url":%q,"dialect":"live","models":["m1"]}`, up.url())
+	form := serviceForm(up.url(), DialectLive)
 	_, _, api := startProgram(t, form, hub.server(t).URL, "en")
 	a := dialAt(t, api, boundStart("a1", map[string]any{"echo_cancellation": true}))
 	if a.until(ofType("ready"))["model"] != "custom/m1" {

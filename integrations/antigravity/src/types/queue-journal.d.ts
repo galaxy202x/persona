@@ -5,11 +5,13 @@ declare module "*/runtime-sdk/lib/queue-journal.js" {
     clientMsgId?: string;
     onceId?: string;
     resumeKey?: string;
+    waitingOnly?: true;
     dispatch?: Marker;
   }
   export interface Receipt<Echo> {
     clientMsgId?: string;
     onceId?: string;
+    dismissed?: true;
     echo?: Echo;
   }
   export interface QueueState<Marker, Echo> {
@@ -32,6 +34,6 @@ declare module "*/runtime-sdk/lib/queue-journal.js" {
     state(id: string): QueueState<Marker, Echo> | undefined;
     unavailable(id: string): boolean;
     clear(id: string): void;
-    lookup(id: string, clientMsgId?: string, onceId?: string): "waiting" | "uncertain" | "confirmed" | "withdrawn" | undefined;
+    lookup(id: string, clientMsgId?: string, onceId?: string): "waiting" | "uncertain" | "confirmed" | "withdrawn" | "dismissed" | undefined;
   };
 }

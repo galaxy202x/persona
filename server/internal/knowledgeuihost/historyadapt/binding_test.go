@@ -55,7 +55,8 @@ func TestChatsFromThePlanWhileStopped(t *testing.T) {
 	at := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
 	want := []connectorwire.HistoryChat{{ID: "d1", Name: "Direct One", Kind: "dm", Bot: true, Estimate: 7},
 		{ID: "p1", Name: "Posts", Kind: "group", Collapsed: true, Source: "posts"}}
-	chats, listed, cached, err := New(fakeHost{assets: stoppedArchive{listed: at, chats: want}}).Chats(t.Context(), data, "chat")
+	c := kbhistory.NewControls(source{Host: fakeHost{assets: stoppedArchive{listed: at, chats: want}}}, "owner")
+	chats, listed, cached, err := c.Chats(t.Context(), data, "chat")
 	if err != nil || !cached || !listed.Equal(at) || len(chats) != 2 || chats[0] != want[0] || chats[1] != want[1] {
 		t.Fatalf("chats %+v listed %v cached %v err %v", chats, listed, cached, err)
 	}
@@ -63,7 +64,7 @@ func TestChatsFromThePlanWhileStopped(t *testing.T) {
 
 // Why Chats failed, as the selection page says it: no history, stopped (with why) or failed (with the error's code).
 func TestChatsProblem(t *testing.T) {
-	l := New(fakeHost{})
+	l := controls{}
 	if p, text := l.ChatsProblem(kbhistory.ErrUnavailable, i18n.Lang("en")); p != "no_history" || text != "" {
 		t.Fatalf("unavailable: %s %q", p, text)
 	}
@@ -118,7 +119,8 @@ func TestToolRendersExistingPaceStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		got, err := New(statusHost{lang: lang, data: data}).Call(t.Context(), "kb_history_status", nil)
+		c := kbhistory.NewControls(source{Host: statusHost{lang: lang, data: data}}, "owner")
+		got, err := c.Call(t.Context(), "kb_history_status", nil)
 		if err != nil || strings.ContainsAny(got, "{}") || strings.Contains(got, "assistant-kb_history.") || strings.Count(got, "6500") != 1 {
 			t.Fatalf("incomplete or duplicate event in %s: %s (%v)", lang, got, err)
 		}
@@ -177,7 +179,8 @@ func TestSupervisedJobsHistoryWakeAndSnapshot(t *testing.T) {
 	if h.source != "chat" || h.notices != 1 {
 		t.Fatal(h.source, h.notices)
 	}
-	jobs := New(h).JobSnapshots(t.Context())
+	_, r := New(h)
+	jobs := r.JobSnapshots(t.Context())
 	if len(jobs) != 1 || jobs[0].JobKey != "chat" || jobs[0].State != "unknown" || jobs[0].ReasonCode != "needs_search_index" {
 		t.Fatal(jobs)
 	}

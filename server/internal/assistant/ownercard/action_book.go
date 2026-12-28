@@ -340,7 +340,7 @@ func (book *ActionBook) ProposalOutcome(ctx context.Context, batchID, itemID str
 				switch item.State {
 				case ActionPending:
 					return false, false, nil
-				case ActionGranted, ActionConsumed:
+				case ActionGranted, ActionConsumed, ActionStopped:
 					return true, true, nil
 				case ActionDenied, ownerActionCancelled:
 					return false, true, nil
@@ -370,6 +370,8 @@ func (batch ActionBatch) FillResult(result *ActionDecisionResult) {
 		case ActionGranted, ActionConsumed:
 			result.Allow = true
 			result.ApprovedItemIDs = append(result.ApprovedItemIDs, item.ID)
+		case ActionStopped:
+			result.Allow = true
 		}
 	}
 }

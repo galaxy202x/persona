@@ -153,6 +153,9 @@ func missedRoutineFailures(tasks []schedule.Task, runs []schedule.ScheduleRun, s
 			cursor = maxTime(cursor, ack.AlertAt) // a silent miss has no run to advance the cursor
 		}
 		due := task.Next(cursor, now.Location())
+		if !due.IsZero() && !task.SkipNextAt.IsZero() && task.SkipNextAt.Unix() == due.Unix() {
+			due = task.Next(due, now.Location()) // the owner explicitly skipped this exact occurrence
+		}
 		if due.IsZero() || due.After(now.Add(-missedRoutineGrace(task))) || !task.Until.IsZero() && !due.Before(task.Until) {
 			// No overdue expected occurrence. A scheduler-recorded miss is still current until a later run starts.
 			if e == nil || !genericMissedSkip(e.latest) {
@@ -164,9 +167,6 @@ func missedRoutineFailures(tasks []schedule.Task, runs []schedule.ScheduleRun, s
 			}
 			out = append(out, missedFailure(task, owner(task), e.latest, latestAt, max(1, e.missedCount)))
 			continue
-		}
-		if !task.SkipNextAt.IsZero() && task.SkipNextAt.Unix() == due.Unix() {
-			continue // the owner explicitly skipped this exact occurrence
 		}
 		if radarview.Acknowledged(task.RadarMissedAck, due) {
 			continue

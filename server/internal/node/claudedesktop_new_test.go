@@ -247,7 +247,7 @@ func TestADesktopStartWithNoFolderRunsInTheScratchFolder(t *testing.T) {
 		id := strings.Replace("ffffffff-0000-4000-8000-00000000000x", "x", string(rune('1'+i)), 1)
 		writeDesktopEntry(t, app.index, id, id, false, nil, fmt.Sprintf(`,"cwd":%q`, cwd))
 	}
-	if got, want := n.desktopScratchDir(), filepath.Join(projects, desktop.DesktopScratchName); got != want {
+	if got, want := desktop.DesktopNewScratchDir(n.home, desktop.ReadIndex(n.home).About), filepath.Join(projects, desktop.DesktopScratchName); got != want {
 		t.Fatalf("scratch %s, want %s", got, want)
 	}
 	s, err := startDesktop(t, n, map[string]any{"cwd": "", "launcher": "claude-desktop"})
@@ -264,13 +264,13 @@ func TestADesktopStartWithNoFolderRunsInTheScratchFolder(t *testing.T) {
 	// No session in the app yet: in Documents, or the home folder without one.
 	n2, home2 := testNode(t)
 	useDesktopDirs(t)
-	if got := n2.desktopScratchDir(); got != filepath.Join(home2, desktop.DesktopScratchName) {
+	if got := desktop.DesktopNewScratchDir(n2.home, desktop.ReadIndex(n2.home).About); got != filepath.Join(home2, desktop.DesktopScratchName) {
 		t.Fatalf("scratch with no Documents: %s", got)
 	}
 	if err := os.MkdirAll(filepath.Join(home2, "Documents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := n2.desktopScratchDir(); got != filepath.Join(home2, "Documents", desktop.DesktopScratchName) {
+	if got := desktop.DesktopNewScratchDir(n2.home, desktop.ReadIndex(n2.home).About); got != filepath.Join(home2, "Documents", desktop.DesktopScratchName) {
 		t.Fatalf("scratch: %s", got)
 	}
 }

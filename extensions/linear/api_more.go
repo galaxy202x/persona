@@ -84,16 +84,23 @@ func contains(list []string, v string) bool {
 	return false
 }
 
+func teamFilterOr(team string) map[string]any {
+	or := []any{
+		map[string]any{"key": map[string]any{"eqIgnoreCase": team}},
+		map[string]any{"name": map[string]any{"eqIgnoreCase": team}},
+	}
+	if uuidPattern.MatchString(team) {
+		or = append([]any{map[string]any{"id": map[string]any{"eq": team}}}, or...)
+	}
+	return map[string]any{"or": or}
+}
+
 // graphql turns the filter into Linear's IssueFilter. Only typed comparators are built; no
 // caller text reaches the query document.
 func (f issueFilter) graphql() map[string]any {
 	out := map[string]any{}
 	if f.Team != "" {
-		or := []any{map[string]any{"key": map[string]any{"eqIgnoreCase": f.Team}}, map[string]any{"name": map[string]any{"eqIgnoreCase": f.Team}}}
-		if uuidPattern.MatchString(f.Team) {
-			or = append([]any{map[string]any{"id": map[string]any{"eq": f.Team}}}, or...)
-		}
-		out["team"] = map[string]any{"or": or}
+		out["team"] = teamFilterOr(f.Team)
 	}
 	switch f.Project {
 	case "":
@@ -210,11 +217,7 @@ func (f projectFilter) validate() error {
 func (f projectFilter) graphql() map[string]any {
 	out := map[string]any{}
 	if f.Team != "" {
-		out["accessibleTeams"] = map[string]any{"some": map[string]any{"or": []any{
-			map[string]any{"id": map[string]any{"eq": f.Team}},
-			map[string]any{"key": map[string]any{"eqIgnoreCase": f.Team}},
-			map[string]any{"name": map[string]any{"eqIgnoreCase": f.Team}},
-		}}}
+		out["accessibleTeams"] = map[string]any{"some": teamFilterOr(f.Team)}
 	}
 	switch f.Status {
 	case "", "active":

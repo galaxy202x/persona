@@ -2,7 +2,7 @@
 // inline agent-embed tags, code inside links/table cells and path links. They only touch the HAST tree, so the
 // Markdown worker runs them off the main thread; the DOM-free parts live in lib/.
 import { parseStandaloneAgentEmbedTag } from "../lib/agent-embed";
-import { isMachineRef } from "../lib/files";
+import { isMachineRef } from "../lib/machine-refs";
 import { codePathRef, findPathRefs, splitAtRefs, type PathRef } from "../lib/path-refs";
 import { optionValue, pathNames } from "../lib/path-labels";
 

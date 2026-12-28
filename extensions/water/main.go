@@ -79,6 +79,8 @@ func program() ext.Program {
 		current  atomic.Pointer[app]
 		initMu   sync.Mutex
 		stopPrev context.CancelFunc
+		prevDone chan struct{}
+		prevApp  *app
 	)
 	get := func() (*app, error) {
 		a := current.Load()
@@ -89,30 +91,64 @@ func program() ext.Program {
 	}
 	return ext.Program{ID: "water", Version: m.Version, Manifest: manifest,
 		Init: func(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
+			if in == nil {
+				return nil, fmt.Errorf("missing initialization parameters")
+			}
+			if ctx == nil {
+				ctx = context.Background()
+			}
 			c := defaults()
 			if err := in.Config(&c); err != nil {
+				return nil, err
+			}
+			if err := c.validate(); err != nil {
 				return nil, err
 			}
 			if in.Info().DataDir == "" {
 				return nil, fmt.Errorf("没有可用的记录目录")
 			}
+
+			initMu.Lock()
+			defer initMu.Unlock()
+			if stopPrev != nil {
+				stopPrev()
+				<-prevDone
+				stopPrev = nil
+				prevDone = nil
+			}
+			if prevApp != nil && prevApp.hub != nil && prevApp.hub.client != nil {
+				prevApp.hub.client.CloseIdleConnections()
+			}
+			prevApp = nil
+
 			a, err := openApp(filepath.Join(in.Info().DataDir, "water.json"), c, newHub(in.Hub.URL, in.Hub.Token, in.Hub.Scopes), time.Now(), in.Hub.Timezone)
 			if err != nil {
+				current.Store(nil)
 				return nil, err
 			}
 			if hub != nil {
 				a.invalidate = hub.Invalidate
 			}
 			runCtx, runCancel := context.WithCancel(ctx)
-			initMu.Lock()
-			if stopPrev != nil {
-				stopPrev()
-			}
+			done := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				a.sendWidgets(runCtx)
+			}()
+			go func() {
+				defer wg.Done()
+				a.run(runCtx)
+			}()
+			go func() {
+				wg.Wait()
+				close(done)
+			}()
 			stopPrev = runCancel
+			prevDone = done
+			prevApp = a
 			current.Store(a)
-			initMu.Unlock()
-			go a.sendWidgets(runCtx)
-			go a.run(runCtx)
 			return m.Contributes, nil
 		}, Shortcuts: map[string]ext.Shortcut{"log_water": func(ctx context.Context, r *ext.ShortcutRequest) (*wire.ShortcutResult, error) {
 			a, err := get()

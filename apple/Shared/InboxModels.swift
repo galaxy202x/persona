@@ -777,6 +777,12 @@ extension APIClient {
         try await post("/api/v1/inbox/bulk", body: undo, as: InboxBulkReply.self)
     }
 
+    func retryFailedInbox(_ items: [InboxItem]) async throws -> InboxBulkReply {
+        let body = InboxRetryBody(ids: items.map(\.id))
+        let data = try await request("POST", "/api/v1/inbox/bulk", body: body)
+        return try await Task.detached { try JSON.decoder.decode(InboxBulkReply.self, from: data) }.value
+    }
+
     private nonisolated struct InboxMutes: Decodable, Sendable { var mutes: [InboxMute] }
     private nonisolated struct MuteBody: Encodable, Sendable { var itemID: String; var tag: String
         enum CodingKeys: String, CodingKey { case tag, itemID = "item_id" }
@@ -1221,6 +1227,11 @@ nonisolated struct InboxBulkBody: Encodable, Sendable {
     var items: [Target]
 }
 
+private nonisolated struct InboxRetryBody: Encodable, Sendable {
+    let action = "retry"
+    let ids: [String]
+}
+
 private nonisolated struct InboxBulkActionBody: Encodable, Sendable {
     var action: String
     var items: [InboxBulkBody.Target]
@@ -1238,6 +1249,7 @@ nonisolated struct InboxBulkReply: Decodable, Sendable, Equatable {
     var ids: [String]
     var unchanged: [String]
     var skipped: [InboxBulkResult.Skip]
+    var failed: [String] = []
     var undo: Undo?
 
     init(action: String? = nil, changed: [InboxItem] = [], ids: [String]? = nil, unchanged: [String] = [],
@@ -1253,10 +1265,11 @@ nonisolated struct InboxBulkReply: Decodable, Sendable, Equatable {
         ids = try c.decodeIfPresent([String].self, forKey: .ids) ?? changed.map(\.id)
         unchanged = try c.decodeIfPresent([String].self, forKey: .unchanged) ?? []
         skipped = try c.decodeIfPresent([InboxBulkResult.Skip].self, forKey: .skipped) ?? []
+        failed = try c.decodeIfPresent([String].self, forKey: .failed) ?? []
         undo = try c.decodeIfPresent(Undo.self, forKey: .undo)
     }
 
-    private enum CodingKeys: String, CodingKey { case action, changed, ids, unchanged, skipped, undo }
+    private enum CodingKeys: String, CodingKey { case action, changed, ids, unchanged, skipped, failed, undo }
 }
 
 /// What a bulk Done / Undo did: the items it moved (as the hub has them now), the ones already so, and the ones it

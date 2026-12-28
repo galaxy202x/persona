@@ -48,11 +48,12 @@ export function orthogonalSidebarChats(
   group: string,
   manager: string,
   order: readonly string[] = [],
-  runningIds?: ReadonlySet<string>
+  runningIds?: ReadonlySet<string>,
+  groupedIds?: ReadonlySet<string>
 ): SidebarChats {
   const result = new SidebarChats();
   const background = Wire.text(options, 'background_supervisor');
-  const pinEntries = effectiveConversationPins(options);
+  const pinEntries = effectiveConversationPins(options, groupedIds);
   const pinnedById = new Map<string, ConversationPin>();
   for (const pin of pinEntries) pinnedById.set(pin.conversation_id, pin);
   const showScheduled = Wire.bool(options, 'recent_task_chats');

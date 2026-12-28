@@ -33,6 +33,9 @@ type busyInput struct {
 }
 
 type busyReport struct {
+	Dates              []busyDate   `json:"dates"`
+	NoElapsedWindow    bool         `json:"no_elapsed_window,omitempty"`
+	PublishedSeconds   int64        `json:"published_window_seconds"`
 	Zone               string       `json:"zone"`
 	From               string       `json:"from"`
 	Through            string       `json:"through"`
@@ -64,30 +67,38 @@ type busyReader struct {
 	result          busyReport
 	home            *time.Location
 	zones           map[string]*time.Location
-	window          interval
+	windows         []interval
+	dates           []importDate
 	busy, published []interval
 }
 
 func (r *busyReader) include(span interval) {
-	clipped := interval{max(span.start, r.window.start), min(span.end, r.window.end)}
-	if clipped.end <= clipped.start {
-		r.result.Outside++
-		return
+	var covered int64
+	rounded := false
+	for _, window := range r.windows {
+		clipped, ok := intersection(span, window)
+		if !ok {
+			continue
+		}
+		covered += clipped.end - clipped.start
+		// Availability is minute-grained. Never expose part of an
+		// occupied minute as free, including before the Unix epoch.
+		start := time.Unix(clipped.start, 0).Truncate(time.Minute).Unix()
+		end := time.Unix(clipped.end, 0).Truncate(time.Minute).Unix()
+		if end < clipped.end {
+			end += 60
+		}
+		rounded = rounded || start != clipped.start || end != clipped.end
+		r.busy = append(r.busy, interval{start, end})
 	}
-	if clipped != span {
+	if covered == 0 {
+		r.result.Outside++
+	} else if covered < span.end-span.start {
 		r.result.Clipped++
 	}
-	// Availability is minute-grained. Never expose part of an occupied
-	// minute as free, even for an instant before the Unix epoch.
-	start := time.Unix(clipped.start, 0).Truncate(time.Minute).Unix()
-	end := time.Unix(clipped.end, 0).Truncate(time.Minute).Unix()
-	if end < clipped.end {
-		end += 60
-	}
-	if start != clipped.start || end != clipped.end {
+	if rounded {
 		r.result.Rounded++
 	}
-	r.busy = append(r.busy, interval{start, end})
 }
 
 func combineBusy(spans []interval, gap int) ([]interval, int) {
@@ -113,10 +124,14 @@ func combineBusy(spans []interval, gap int) ([]interval, int) {
 
 func (r *busyReader) finish() busyReport {
 	out := r.result
-	_, out.PublishedMinutes = combineBusy(r.published, 0)
-	out.PartialPublication = out.FreeBusy > 0 && out.PublishedMinutes < out.WindowMinutes
+	published, _ := combineBusy(r.published, 0)
 	exact, occupied := combineBusy(r.busy, 0)
-	merged, reserved := combineBusy(exact, out.Join)
+	merged, reserved := r.joinSelected(exact)
+	r.dailyBreakdown(&out, published, exact, merged)
+	if out.WindowMinutes == 0 {
+		out.NoElapsedWindow = true
+		return out
+	}
 	out.BusyMinutes, out.ReservedMinutes, out.AddedMinutes = occupied, reserved, reserved-occupied
 	out.Segments = len(merged)
 	if len(merged) > maxBusyPeriods {
@@ -159,20 +174,11 @@ func convertBusy(ctx context.Context, raw []byte) (busyReport, error) {
 	if err != nil {
 		return none, err
 	}
-	lower, err := resolveWall(from, loc)
-	if err != nil {
+	r := busyReader{home: loc, zones: map[string]*time.Location{q.Zone: loc}}
+	r.result = busyReport{Zone: q.Zone, From: q.From, Through: until.AddDate(0, 0, -1).Format(time.DateOnly), Join: q.Join}
+	if err := r.selectDates(from, until); err != nil {
 		return none, err
 	}
-	upper, err := resolveWall(until, loc)
-	if err != nil {
-		return none, err
-	}
-	if lower.Unix()%60 != 0 || upper.Unix()%60 != 0 || !upper.After(lower) || lower.Year() < 1 || upper.Year() >= 9999 {
-		return none, errBusyClock
-	}
-	r := busyReader{home: loc, zones: map[string]*time.Location{q.Zone: loc}, window: interval{lower.Unix(), upper.Unix()}}
-	r.result = busyReport{Zone: q.Zone, From: q.From, Through: until.AddDate(0, 0, -1).Format(time.DateOnly), Join: q.Join,
-		WindowMinutes: int((upper.Unix() - lower.Unix()) / 60)}
 	if err := r.calendar(ctx, q.Calendar); err != nil {
 		return none, err
 	}

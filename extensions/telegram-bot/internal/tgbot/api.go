@@ -326,15 +326,31 @@ func (c *Client) call(ctx context.Context, method string, body any, out any) err
 	return c.doJSON(req, out)
 }
 
+func (c *Client) wrapTransportErr(ctx context.Context, err error) error {
+	message := c.scrub(err.Error())
+	if ctx != nil && ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", message, ctx.Err())
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s: %w", message, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w", message, context.DeadlineExceeded)
+	}
+	var oe *net.OpError
+	if errors.As(err, &oe) && (oe.Op == "dial" || oe.Op == "proxyconnect") {
+		return &unreachedError{message}
+	}
+	return errors.New(message)
+}
+
 func (c *Client) doJSON(req *http.Request, out any) error {
 	resp, err := c.http.Do(req)
 	if err != nil {
-		message := c.scrub(err.Error())
-		var oe *net.OpError
-		if errors.As(err, &oe) && (oe.Op == "dial" || oe.Op == "proxyconnect") {
-			return &unreachedError{message}
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
 		}
-		return errors.New(message)
+		return c.wrapTransportErr(req.Context(), err)
 	}
 	defer resp.Body.Close()
 	if resp.ContentLength > maxAPIResponseBytes {
@@ -342,7 +358,7 @@ func (c *Client) doJSON(req *http.Request, out any) error {
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
 	if err != nil {
-		return errors.New(c.scrub(err.Error()))
+		return c.wrapTransportErr(req.Context(), err)
 	}
 	if len(raw) > maxAPIResponseBytes {
 		return errors.New("telegram response too large")
@@ -536,7 +552,10 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string, maxBytes int
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, errors.New(c.scrub(err.Error()))
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, c.wrapTransportErr(req.Context(), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -547,7 +566,7 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string, maxBytes int
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, errors.New(c.scrub(err.Error()))
+		return nil, c.wrapTransportErr(req.Context(), err)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, errors.New("file too large")

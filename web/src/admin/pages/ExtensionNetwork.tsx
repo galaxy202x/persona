@@ -30,6 +30,21 @@ export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onCh
   const [lit, setLit] = useState(false);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    const epoch = ++scopeEpochRef.current;
+    busyRef.current = false;
+    setBusy(false);
+    setAsking(false);
+    return () => {
+      mountedRef.current = false;
+      if (scopeEpochRef.current === epoch) scopeEpochRef.current++;
+      busyRef.current = false;
+    };
+  }, [p.id, assistantId]);
   useEffect(() => {
     if (!linked || !box.current) return;
     // The markets above load after the list and push it down: keep the block in view while the page settles, until the
@@ -52,15 +67,23 @@ export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onCh
   if (!s || p.source !== "installed") return null;
   // Back to the default when the new value is the default: the switch has no separate "default" position.
   const set = async (on: boolean) => {
+    if (busyRef.current || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
-      onChanged(await setExtensionSandbox(p.id, on === (s.default ?? true) ? null : on, assistantId));
+      const updated = await setExtensionSandbox(p.id, on === (s.default ?? true) ? null : on, assistantId);
+      if (!mountedRef.current || epoch !== scopeEpochRef.current) return;
+      onChanged(updated);
       toast(t(on ? "admin-pages-extensions.sandbox_turned_on" : "admin-pages-extensions.sandbox_turned_off", { name: p.name }), "ok");
       setAsking(false);
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current && epoch === scopeEpochRef.current) toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      if (epoch === scopeEpochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   const note = s.enabled && !s.active ? (s.why ?? "") : t(
@@ -82,7 +105,7 @@ export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onCh
             {note && <div className="mt-0.5 text-submeta leading-snug break-words text-ink-3">{note}</div>}
             {s.enabled && !s.active && <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("admin-pages-extensions.sandbox_proxy_still")}</div>}
           </div>
-          <Switch on={s.enabled} disabled={busy} onChange={(on) => (on ? void set(true) : setAsking(true))} label={t("admin-pages-extensions.sandbox_switch_label", { name: p.name })} />
+          <Switch on={s.enabled} disabled={busy} onChange={(on) => (!busyRef.current && (on ? void set(true) : setAsking(true)))} label={t("admin-pages-extensions.sandbox_switch_label", { name: p.name })} />
         </div>
         {!s.enabled && (
           <div className="px-3 py-2.5">
@@ -106,10 +129,10 @@ export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onCh
       {s.enabled && <OwnerHosts p={p} onChanged={onChanged} />}
       <Dialog
         open={asking}
-        onClose={() => !busy && setAsking(false)}
+        onClose={() => !busy && !busyRef.current && setAsking(false)}
         title={t("admin-pages-extensions.sandbox_off_title", { name: p.name })}
         footer={<>
-          <Button tone="quiet" onClick={() => setAsking(false)} disabled={busy}>{t("admin-parts.cancel")}</Button>
+          <Button tone="quiet" onClick={() => !busyRef.current && setAsking(false)} disabled={busy}>{t("admin-parts.cancel")}</Button>
           <Button tone="danger" busy={busy} onClick={() => void set(false)}>{t("admin-pages-extensions.sandbox_off_confirm")}</Button>
         </>}
       >
@@ -134,29 +157,65 @@ function OwnerHosts({ p, onChanged }: { p: AdminExtension; onChanged: (p: AdminE
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    const epoch = ++scopeEpochRef.current;
+    busyRef.current = false;
+    setBusy("");
+    setError("");
+    return () => {
+      mountedRef.current = false;
+      if (scopeEpochRef.current === epoch) scopeEpochRef.current++;
+      busyRef.current = false;
+    };
+  }, [p.id, assistantId]);
+  const revoke = async (host: string, undo = false, expectedEpoch?: number) => {
+    if (busyRef.current || !mountedRef.current) return;
+    if (expectedEpoch !== undefined && expectedEpoch !== scopeEpochRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
+    setBusy(host);
+    try {
+      const updated = await revokeExtensionHost(p.id, host, assistantId);
+      if (!mountedRef.current || epoch !== scopeEpochRef.current) return;
+      onChanged(updated);
+      if (!undo) toast(t("admin-pages-extensions.host_revoked", { host }), "ok");
+    } catch (e) {
+      if (mountedRef.current && epoch === scopeEpochRef.current) toast(errorText(e), "error");
+    } finally {
+      if (epoch === scopeEpochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
+    }
+  };
   const allow = async (host: string, typed: boolean) => {
+    if (busyRef.current || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(host);
     setError("");
     try {
-      onChanged(await allowExtensionHost(p.id, host, assistantId));
-      if (typed) setDraft("");
-      toast(t("admin-pages-extensions.host_allowed", { host }), "ok", { label: t("admin-pages-extensions.host_undo"), run: () => void revoke(host, true) });
+      const updated = await allowExtensionHost(p.id, host, assistantId);
+      if (!mountedRef.current || epoch !== scopeEpochRef.current) return;
+      onChanged(updated);
+      if (typed) setDraft((cur) => (cur.trim() === host ? "" : cur));
+      toast(t("admin-pages-extensions.host_allowed", { host }), "ok", {
+        label: t("admin-pages-extensions.host_undo"),
+        run: () => void revoke(host, true, epoch),
+      });
     } catch (e) {
+      if (!mountedRef.current || epoch !== scopeEpochRef.current) return;
       if (typed) setError(errorText(e));
       else toast(errorText(e), "error");
     } finally {
-      setBusy("");
-    }
-  };
-  const revoke = async (host: string, undo = false) => {
-    setBusy(host);
-    try {
-      onChanged(await revokeExtensionHost(p.id, host, assistantId));
-      if (!undo) toast(t("admin-pages-extensions.host_revoked", { host }), "ok");
-    } catch (e) {
-      toast(errorText(e), "error");
-    } finally {
-      setBusy("");
+      if (epoch === scopeEpochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   };
   return (

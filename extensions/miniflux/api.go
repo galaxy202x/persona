@@ -70,6 +70,15 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
+		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			return fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
+		}
+		if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
+		}
 		return fmt.Errorf("%w: %s", errUnavailable, redactSecrets(err.Error(), c.token))
 	}
 	defer func() {

@@ -14,50 +14,109 @@ export interface RenderOptions {
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
 
-const ALLOWED_SVG_TAGS = new Set([
-  "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
-  "text", "tspan", "defs", "lineargradient", "radialgradient", "stop",
-  "clippath", "mask", "pattern", "marker", "title", "desc", "symbol", "use",
-]);
+const SVG_TAG_MAP: ReadonlyMap<string, string> = new Map(
+  [
+    "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+    "text", "tspan", "defs", "linearGradient", "radialGradient", "stop",
+    "clipPath", "mask", "pattern", "marker", "title", "desc", "symbol", "use",
+  ].map((tag) => [tag.toLowerCase(), tag]),
+);
 
-const ALLOWED_SVG_ATTRS = new Set([
-  "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
-  "cx", "cy", "r", "rx", "ry", "d", "points", "transform",
-  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
-  "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "opacity", "id",
-  "preserveaspectratio", "offset", "stop-color", "stop-opacity",
-  "gradientunits", "gradienttransform", "patternunits",
-  "clip-path", "mask", "marker-start", "marker-mid", "marker-end",
-  "markerwidth", "markerheight", "refx", "refy", "orient",
-  "font-family", "font-size", "font-weight", "text-anchor",
-  "dominant-baseline", "dx", "dy", "textlength",
-  "href", "xlink:href", "role", "aria-label",
-]);
+const SVG_ATTR_MAP: ReadonlyMap<string, string> = new Map(
+  [
+    "viewBox", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
+    "cx", "cy", "r", "rx", "ry", "d", "points", "transform",
+    "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+    "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "opacity", "id",
+    "preserveAspectRatio", "offset", "stop-color", "stop-opacity",
+    "gradientUnits", "gradientTransform", "patternUnits",
+    "clip-path", "mask", "marker-start", "marker-mid", "marker-end",
+    "markerWidth", "markerHeight", "refX", "refY", "orient",
+    "font-family", "font-size", "font-weight", "text-anchor",
+    "dominant-baseline", "dx", "dy", "textLength",
+    "href", "xlink:href", "role", "aria-label",
+  ].map((attr) => [attr.toLowerCase(), attr]),
+);
+
+function stripAsciiControlsAndSpaces(val: string): string {
+  let out = "";
+  for (let i = 0; i < val.length; i++) {
+    if (val.charCodeAt(i) > 0x20) out += val[i];
+  }
+  return out;
+}
+
+function isSafeSvgFragment(val: string): boolean {
+  if (val.length < 2 || !val.startsWith("#")) return false;
+  for (let i = 1; i < val.length; i++) {
+    const ch = val[i];
+    const code = val.charCodeAt(i);
+    if (
+      code <= 0x20 ||
+      ch === '"' ||
+      ch === "'" ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "\\" ||
+      ch === "<" ||
+      ch === ">"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function isSafeSvgValue(attr: string, val: string): boolean {
-  const lower = val.trim().toLowerCase();
-  if (lower.includes("javascript:") || lower.includes("vbscript:") || lower.includes("data:")) {
+  const trimmed = val.trim();
+  const compact = stripAsciiControlsAndSpaces(trimmed).toLowerCase();
+  if (compact.includes("javascript:") || compact.includes("vbscript:") || compact.includes("data:")) {
     return false;
   }
   if (attr === "href" || attr === "xlink:href") {
-    return val.trim().startsWith("#");
+    return isSafeSvgFragment(trimmed);
   }
-  if (lower.includes("url(") && !lower.includes("url(#")) {
-    return false;
+  const urlStart = /url\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = urlStart.exec(trimmed)) !== null) {
+    const contentStart = match.index + match[0].length;
+    const closeIdx = trimmed.indexOf(")", contentStart);
+    if (closeIdx === -1) return false;
+    let inner = trimmed.slice(contentStart, closeIdx).trim();
+    if (
+      (inner.startsWith('"') && inner.endsWith('"') && inner.length >= 2) ||
+      (inner.startsWith("'") && inner.endsWith("'") && inner.length >= 2)
+    ) {
+      inner = inner.slice(1, -1).trim();
+    }
+    if (!isSafeSvgFragment(inner)) return false;
+    urlStart.lastIndex = closeIdx + 1;
   }
   return true;
 }
 
 function cloneSafeSvgNode(src: Element): Element | null {
-  const tag = src.localName.toLowerCase();
-  if (!ALLOWED_SVG_TAGS.has(tag)) return null;
-  const el = document.createElementNS(SVG_NS, tag);
+  const canonicalTag = SVG_TAG_MAP.get(src.localName.toLowerCase());
+  if (!canonicalTag) return null;
+  const el = document.createElementNS(SVG_NS, canonicalTag);
   for (const attr of Array.from(src.attributes)) {
-    const name = attr.name.toLowerCase();
-    if (name.startsWith("on") || name === "style" || !ALLOWED_SVG_ATTRS.has(name)) continue;
-    if (!isSafeSvgValue(name, attr.value)) continue;
-    el.setAttribute(attr.name, attr.value);
+    const lowerName =
+      attr.namespaceURI === XLINK_NS && attr.localName.toLowerCase() === "href"
+        ? "xlink:href"
+        : attr.name.toLowerCase();
+    if (lowerName.startsWith("on") || lowerName === "style") continue;
+    const canonicalAttr = SVG_ATTR_MAP.get(lowerName);
+    if (!canonicalAttr) continue;
+    if (!isSafeSvgValue(lowerName, attr.value)) continue;
+    if (canonicalAttr === "xlink:href") {
+      el.setAttributeNS(XLINK_NS, "xlink:href", attr.value.trim());
+    } else if (canonicalAttr === "href") {
+      el.setAttribute("href", attr.value.trim());
+    } else {
+      el.setAttribute(canonicalAttr, attr.value);
+    }
   }
   for (const child of Array.from(src.childNodes)) {
     if (child.nodeType === Node.TEXT_NODE) {

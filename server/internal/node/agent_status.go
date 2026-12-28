@@ -18,7 +18,7 @@ import (
 // agent is the live agent of session id, with its status as liveStatus says.
 func (n *Node) agent(id string) (host.Agent, bool) {
 	n.mu.Lock()
-	a, ok := n.agents[id]
+	a, ok := n.panes.AgentOK(id)
 	n.mu.Unlock()
 	if ok {
 		a.AgentStatus = n.liveStatus(id, a, time.Now())

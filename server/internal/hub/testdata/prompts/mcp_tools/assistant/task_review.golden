@@ -1,6 +1,6 @@
 {
   "name": "task_review",
-  "description": "Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-review.md. 方案/建议：开落地子待办或发卡问是否落地。",
+  "description": "Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-review.md 方案/建议：开落地子待办或发卡问是否落地。",
   "input_schema": {
     "type": "object",
     "required": [
@@ -109,7 +109,7 @@
       },
       "quality_defect": {
         "type": "boolean",
-        "description": "unmet goal/worker fault"
+        "description": "goal/worker fault"
       },
       "checks": {
         "type": "array",
@@ -177,7 +177,7 @@
       },
       "note": {
         "type": "string",
-        "description": "Rework in Chinese, else note"
+        "description": "Chinese rework, else note"
       },
       "outcome": {
         "type": "string",
@@ -231,7 +231,7 @@
           "external_event",
           "date"
         ],
-        "description": "someone_else: prefer wake_on; date: owner decision ID"
+        "description": "someone_else: wake_on; date: owner decision ID"
       },
       "until": {
         "type": "string"
@@ -323,7 +323,7 @@
             }
           }
         },
-        "description": "best first. grants_execute=writes. can_wait=briefing"
+        "description": "best first;grants_execute=writes;can_wait=briefing"
       },
       "cost_of_waiting": {
         "type": "string",
@@ -364,14 +364,14 @@
         "properties": {
           "reason": {
             "type": "string",
-            "description": "accepted: why override a blocking/failed auto-review"
+            "description": "why override a failed review"
           }
         }
       },
       "deferred_scope": {
         "type": "string",
         "maxLength": 600,
-        "description": "accepted only. user_check=owner Pass"
+        "description": "accepted only; user_check Pass"
       },
       "follow_up_todo_id": {
         "type": "string"
@@ -654,7 +654,7 @@
             }
           }
         },
-        "description": "owner=card. wake_on reply=lark IDs. watch: read-only check, match_regex=Go RE2, match=字面量子串. max_wait_s/stall_after_s:0=4h/90m,-1=off"
+        "description": "owner=card. wake_on reply=lark IDs. watch: read-only check; sole binding (no url/pr_event), match_regex=Go RE2, match=字面量子串. max_wait_s\u003e0\u003cuntil,0=4h;stall_after_s 0=90m,-1=off"
       }
     }
   }

@@ -53,17 +53,17 @@ globalThis.galleryBoundary = {
   load: async () => ({ data: new Uint8Array([1, 2, 3]).buffer, mime: 'image/jpeg' }),
   io: {
     OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
-    statSync(path) { if (!directories.has(path)) throw new Error('missing'); return {}; },
-    mkdirSync(path) { directories.add(path); },
-    listFileSync(path) {
+    async stat(path) { if (!directories.has(path)) throw new Error('missing'); return {}; },
+    async mkdir(path) { directories.add(path); },
+    async listFile(path) {
       if (!directories.has(path)) throw Object.assign(new Error('missing'), { code: 13900002 });
       return [...files.keys()].filter((key) => key.startsWith(path + '/')).map((key) => key.slice(path.length + 1));
     },
-    openSync(path) { return { fd: path }; },
-    writeSync(path, data) { files.set(path, new Uint8Array(data.slice(0))); return data.byteLength; },
-    closeSync() {},
-    unlinkSync(path) { files.delete(path); },
-    rmdirSync(path) { directories.delete(path); }
+    async open(path) { return { fd: path }; },
+    async write(path, data) { files.set(path, new Uint8Array(data.slice(0))); return data.byteLength; },
+    async close() {},
+    async unlink(path) { files.delete(path); },
+    async rmdir(path) { directories.delete(path); }
   },
   preview: {
     async canPreview() { return canPreview(); },
@@ -188,7 +188,7 @@ test('native gallery opens the selected Hub-scoped set with the OS multi-image p
   assert.match(opened[0].previews[0].uri, /message-images\/hub%2Fone\/.*\.jpg$/);
   assert.match(opened[0].previews[1].uri, /message-images\/hub%2Fone\/.*\.png$/);
   await previewMessageImageGallery({ cacheDir: '/cache' }, 'hub/two', [image('c', 'image/jpeg')], 0, () => true);
-  clearImagePreviews({ cacheDir: '/cache' }, 'hub/one');
+  await clearImagePreviews({ cacheDir: '/cache' }, 'hub/one');
   assert.equal([...files.keys()].some((path) => path.includes('hub%2Fone')), false);
   assert.equal([...files.keys()].some((path) => path.includes('hub%2Ftwo')), true);
 });

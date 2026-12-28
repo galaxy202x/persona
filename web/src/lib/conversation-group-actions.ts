@@ -1,7 +1,26 @@
 // Only the lazily loaded group heading, editor and save flow need these operations.
+import { PINNED_DROP_TARGET } from "./conversation-groups";
 import { activityOf, backgroundWaiting } from "./format";
 import type { FoldedCounts } from "./folded-counts";
 import type { ConversationGroup, Session } from "./types";
+
+/** Structured sidebar drop target so built-in slots (Pinned, Recent) never collide with user tag names. */
+export type SidebarDropTarget =
+  | { kind: "pinned" }
+  | { kind: "recent" }
+  | { kind: "group"; tag: string };
+
+/** Encodes a custom group tag into a `data-arrange-group*` token disjoint from Pinned/Recent sentinels. */
+export function groupDropTarget(tag: string): string {
+  return `g:${tag}`;
+}
+
+/** Parses a `data-arrange-group*` token into a structured sidebar drop target. */
+export function parseDropTarget(raw: string): SidebarDropTarget {
+  if (raw === PINNED_DROP_TARGET) return { kind: "pinned" };
+  if (raw === "") return { kind: "recent" };
+  return { kind: "group", tag: raw.startsWith("g:") ? raw.slice(2) : raw };
+}
 
 /** The group a chat with these tags is in: the first group in list order whose tag it carries; "" for none. */
 export function groupOf(tags: readonly string[] | undefined, groups: readonly Pick<ConversationGroup, "tag">[]): string {

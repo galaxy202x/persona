@@ -651,11 +651,13 @@ nonisolated struct ActionTrayContent: Equatable, Sendable {
     /// The entries the bar shows: hide empty 0-count summary entries (`needsYou`, `running`, `verify`) unless their
     /// tray is currently open so the collapsed bar never wastes vertical/horizontal space on empty zero chips;
     /// `finished` appears only while its tray is open; `summary` appears when a summary card exists (or is open).
-    func entries(open: ActionTray?) -> [ActionTray] {
+    func entries(open: ActionTray?, reading: Bool = false) -> [ActionTray] {
         ActionTray.allCases.filter {
             switch $0 {
             case .needsYou: !needsYou.isEmpty || open == .needsYou
-            case .running: count(.running) > 0 || open == .running
+            case .running:
+                // In the phone trial this tray is also the way back to finished or shelved work.
+                count(.running) > 0 || open == .running || (reading && (!finished.isEmpty || !shelved.isEmpty))
             case .verify: !verify.isEmpty || open == .verify
             case .finished: open == .finished
             case .summary: summary != nil || open == .summary
@@ -815,6 +817,7 @@ struct AssistantActionBar: View {
     @State private var pipelineHandoffFlash: String?
     private var store: TasksStore { .shared }
 
+    @Environment(\.chatLayout) private var layout
     private var entryRow: AnyLayout { AnyLayout(HStackLayout(spacing: Theme.Space.s)) }
 
     var body: some View {
@@ -883,7 +886,7 @@ struct AssistantActionBar: View {
         let dockIDs = dock != nil ? QuestionDock.cards(own: dockOwn, conversation: conversation, shown: shown).map(\.id) : []
         let hasOpenTray = open != nil || (pipelineOpen && !pipelineItems.isEmpty) || (wrapUpOpen && inMain)
         let showsSummary = Self.showsSummaryChips(composerTyping: composerTyping, hasOpenTray: hasOpenTray)
-        let entries = showsSummary ? content.entries(open: open) : []
+        let entries = showsSummary ? content.entries(open: open, reading: layout.reading) : []
         let showsSteer = steerMode != nil && onToggleSteer != nil
         let footerModules = showsSummary
             ? Modules.registry.views(at: .chatFooter).filter { $0.shows(.init(activity: computer)) }

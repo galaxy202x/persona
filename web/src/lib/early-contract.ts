@@ -9,11 +9,10 @@ export const CLIENT_PROTOCOL = 3;
 export const MIN_HUB_PROTOCOL = 1;
 export const CLIENT_PROTOCOL_HEADER = "X-Persona-Client-Protocol";
 export const MIN_HUB_PROTOCOL_HEADER = "X-Persona-Min-Hub-Protocol";
-export const CLIENT_HEADERS = ["X-Persona-Client", "X-Jarvis-Client"] as const;
+export const CLIENT_HEADER = "X-Persona-Client";
 
 export const CLIENT_HTTP_HEADERS = {
-  [CLIENT_HEADERS[0]]: `${CLIENT_PLATFORM}/${CLIENT_VERSION}`,
-  [CLIENT_HEADERS[1]]: `${CLIENT_PLATFORM}/${CLIENT_VERSION}`,
+  [CLIENT_HEADER]: `${CLIENT_PLATFORM}/${CLIENT_VERSION}`,
   [CLIENT_PROTOCOL_HEADER]: String(CLIENT_PROTOCOL),
   [MIN_HUB_PROTOCOL_HEADER]: String(MIN_HUB_PROTOCOL),
 };

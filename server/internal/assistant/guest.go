@@ -187,7 +187,7 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 		return false
 	}
 	o, known := s.originOf(ctx, session)
-	return !known || outwardOrigin(o) || o == nil && s.startingAssistants.Active(s.canonical(machine)) || s.visitor(ctx, machine, session) != ""
+	return !known || outwardOrigin(o) || o == nil && s.startingAssistants.OutwardPendingForContext(ctx, s.canonical(machine), session) || s.visitor(ctx, machine, session) != ""
 }
 
 // visitor is whose visitor's tree conversation or Agent session is, as its own record (a guest; convOrigin.DM, or its

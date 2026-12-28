@@ -123,11 +123,18 @@ func instanceURL(raw string) (string, error) {
 }
 
 func (a *app) record(err error) {
-	if errors.Is(err, context.Canceled) {
+	a.recordFor(nil, err)
+}
+
+func (a *app) recordFor(cli *client, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errNotFound) {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if cli != nil && a.client != cli {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {
@@ -236,5 +243,5 @@ var about = func() (out struct{ ID, Version string }) {
 func program(a *app) ext.Program {
 	return ext.Program{ID: about.ID, Version: about.Version, Manifest: manifest, Init: a.init,
 		UI:         map[string]ext.Page{pageUI: {Render: a.render, Action: a.action}},
-		Namespaces: map[string]ext.Handler{"connector": a.connector}}
+		Namespaces: map[string]ext.Handler{"connector": a.connector, ext.RepositoryNamespace: a.repository()}}
 }

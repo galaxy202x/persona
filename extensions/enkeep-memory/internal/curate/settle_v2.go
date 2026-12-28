@@ -37,6 +37,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/exitline"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/settle"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
 // Settle v2 switch values and the environment override (same convention as
@@ -1069,10 +1070,12 @@ func WriteSettleShadowSummary(dir string, rep *SettleV2Report) error {
 
 // FastFactCorrectionEvents compares the pre-fast effective state (base) with
 // the entries the isolated fast digest produced (staged) and emits one
-// CorrectionCorrect event per fuse-protected SINGLE core slot whose value a
-// qualifying new self evidence row conflicts with. The event tombstones the
-// old value fingerprint and carries the new value as a replay claim; the
-// nightly settle replays the log and applies the fuse.
+// CorrectionCorrect event per fuse-protected SINGLE core slot whose value an
+// unambiguous qualifying new direct-self evidence row conflicts with. The event
+// tombstones ALL conflicting old value fingerprints in that single-value core
+// slot (persisting ValueFP for backwards compatibility and ValueFPs when
+// multiple incumbents conflict) and carries the new value as a replay claim;
+// the nightly settle replays the log and applies the fuse.
 //
 // Eligibility guards:
 //   - only core single-cardinality slots are considered (multi slots coexist
@@ -1080,109 +1083,252 @@ func WriteSettleShadowSummary(dir string, rep *SettleV2Report) error {
 //   - only this run's new output is inspected: a brand-new staged entry id, or
 //     the trailing evidence rows appended to an id already in base; stock
 //     entries with no new evidence are ignored;
-//   - the backing row must be the user's own, in a trusted direct session,
-//     non-speech, and derive via entry.ChannelOf to C1 correct or a
-//     change-cued C2 typed row. C3 recordings (ASR floor), C4 derived and
-//     untrusted-session rows, and a single non-chg C2 row never qualify.
+//   - the backing row must satisfy per-message direct owner provenance
+//     (WhoSelf + RoleUser, non-relayed/non-unverified speaker, non-history era,
+//     trusted direct session after merged base/staged QuoteHint checks,
+//     non-speech, and ChannelOfWithHint deriving C1 correct with verifiable
+//     correction wording when quoted or a change-cued C2 typed row);
+//   - when the same fast pass produces two distinct conflicting new values for
+//     one single-value slot, ambiguity is deferred (0 events emitted).
 func FastFactCorrectionEvents(base, staged *store.State, nowRFC string) []settle.CorrectionEvent {
 	if base == nil || staged == nil {
 		return []settle.CorrectionEvent{}
 	}
-	// Base slot incumbents: live eligible core-single entries only.
-	baseIncumbent := map[string]*entry.Entry{}
+	// Base slot incumbents: collect all live eligible core-single entries per slot
+	// so one direct correction can supersede every conflicting incumbent in the slot.
+	baseEntriesBySlot := map[string][]*entry.Entry{}
 	for _, id := range sortedKeys(base.Entries) {
 		e := base.Entries[id]
-		if !settleV2EntryEligible(e) {
+		if !settleV2EntryEligible(e) || e.Kind == entry.KindRule || e.Kind == entry.KindTrait {
 			continue
 		}
 		res, ok := ResolveEntrySlot(e)
 		if !ok || !res.Core || !res.Spec.IsSingle() {
 			continue
 		}
-		if existing, ok := baseIncumbent[res.Slot]; !ok {
-			baseIncumbent[res.Slot] = e
-		} else if best := legacySlotIncumbent([]*entry.Entry{existing, e}); best != nil {
-			baseIncumbent[res.Slot] = best
-		}
+		baseEntriesBySlot[res.Slot] = append(baseEntriesBySlot[res.Slot], e)
 	}
 
-	type pending struct {
-		ev  settle.CorrectionEvent
-		key string
+	type stagedCandidate struct {
+		entryID string
+		res     SlotResolution
+		normVal string
+		qual    *entry.Evidence
+		quote   string
 	}
-	var out []pending
-	seenSlot := map[string]bool{}
+	bySlot := map[string][]stagedCandidate{}
 	for _, id := range sortedKeys(staged.Entries) {
 		e := staged.Entries[id]
-		if e == nil {
+		if !settleV2EntryEligible(e) || e.Kind == entry.KindRule || e.Kind == entry.KindTrait {
 			continue
 		}
 		res, ok := ResolveEntrySlot(e)
-		if !ok || !res.Core || !res.Spec.IsSingle() || seenSlot[res.Slot] {
+		if !ok || !res.Core || !res.Spec.IsSingle() {
 			continue
 		}
-		// Only this fast run's new output: a new entry id, or newly appended
-		// trailing evidence rows on an existing id.
-		// Note: base may be an unlocked published snapshot with lazy evidence, so use
-		// EntryEvidenceCount/EntryEvidence instead of reading raw slices directly.
+		// Only this fast run's new output: a new entry id, or evidence rows not
+		// already present in base.Entries[id] (diffed by coordinate so re-corrections
+		// onto an existing entry ID or trim-capped rows are never dropped).
 		var newRows []entry.Evidence
 		stagedEvs := staged.EntryEvidence(e)
 		if baseE := base.Entries[id]; baseE == nil {
 			newRows = stagedEvs
-		} else if baseCnt := base.EntryEvidenceCount(baseE); len(stagedEvs) > baseCnt {
-			newRows = stagedEvs[baseCnt:]
 		} else {
-			continue
+			type evCoord struct {
+				ref, day string
+				n, seq   int
+			}
+			baseEvs := base.EntryEvidence(baseE)
+			seen := make(map[evCoord]bool, len(baseEvs))
+			for _, bev := range baseEvs {
+				seen[evCoord{ref: bev.Ref, day: bev.Day, n: bev.N, seq: bev.Seq}] = true
+			}
+			for _, sev := range stagedEvs {
+				if !seen[evCoord{ref: sev.Ref, day: sev.Day, n: sev.N, seq: sev.Seq}] {
+					newRows = append(newRows, sev)
+				}
+			}
+			if len(newRows) == 0 {
+				continue
+			}
 		}
-		qual := qualifyingFastCorrectionRow(newRows)
+		qual, quote := qualifyingFastCorrectionRowWithQuote(base, staged, newRows)
 		if qual == nil || strings.TrimSpace(qual.Ref) == "" || strings.TrimSpace(qual.Day) == "" {
 			continue
 		}
-		old := baseIncumbent[res.Slot]
-		if old == nil {
+		normVal := settle.NormalizeValue(res.Value, nil)
+		if normVal == "" {
+			continue
+		}
+		bySlot[res.Slot] = append(bySlot[res.Slot], stagedCandidate{
+			entryID: id,
+			res:     res,
+			normVal: normVal,
+			qual:    qual,
+			quote:   quote,
+		})
+	}
+
+	slots := make([]string, 0, len(bySlot))
+	for slot := range bySlot {
+		slots = append(slots, slot)
+	}
+	sort.Strings(slots)
+
+	events := make([]settle.CorrectionEvent, 0, len(slots))
+	for _, slot := range slots {
+		cands := bySlot[slot]
+		if len(cands) == 0 {
+			continue
+		}
+		// Ambiguity deferral: if the same fast pass yields multiple distinct
+		// conflicting target values for a single-value slot, do not guess.
+		ambiguous := false
+		for i := 1; i < len(cands); i++ {
+			if cands[i].normVal != cands[0].normVal {
+				ambiguous = true
+				break
+			}
+		}
+		if ambiguous {
+			continue
+		}
+		cand := cands[0]
+		incumbents := baseEntriesBySlot[slot]
+		if len(incumbents) == 0 {
 			continue // empty core slot: the nightly fill path owns it
 		}
-		oldRes, _ := ResolveEntrySlot(old)
-		if settle.NormalizeValue(oldRes.Value, nil) == settle.NormalizeValue(res.Value, nil) {
-			continue // same value: no correction
+		// Identify primary incumbent (matching legacy selection) and collect every
+		// distinct conflicting old value fingerprint in this slot.
+		var conflicting []*entry.Entry
+		fpSet := map[string]bool{}
+		for _, old := range incumbents {
+			oldRes, ok := ResolveEntrySlot(old)
+			if !ok {
+				continue
+			}
+			if settle.NormalizeValue(oldRes.Value, nil) == cand.normVal {
+				continue
+			}
+			conflicting = append(conflicting, old)
+			fpSet[settle.Fingerprint(slot, oldRes.Value)] = true
+		}
+		if len(conflicting) == 0 || len(fpSet) == 0 {
+			continue
+		}
+		primaryOld := legacySlotIncumbent(conflicting)
+		if primaryOld == nil {
+			primaryOld = conflicting[0]
+		}
+		primaryOldRes, _ := ResolveEntrySlot(primaryOld)
+		primaryFP := settle.Fingerprint(slot, primaryOldRes.Value)
+		allFPs := make([]string, 0, len(fpSet))
+		for fp := range fpSet {
+			allFPs = append(allFPs, fp)
+		}
+		sort.Strings(allFPs)
+		var extraFPs []string
+		if len(allFPs) > 1 {
+			extraFPs = allFPs
 		}
 		ev := settle.CorrectionEvent{
 			ID:       NewCorrectionEventID("fc"),
 			At:       nowRFC,
 			Type:     settle.CorrectionCorrect,
-			Slot:     res.Slot,
-			ValueFP:  settle.Fingerprint(res.Slot, oldRes.Value),
-			NewValue: res.Value,
-			Quote:    clipCorrectionQuote(qual.Quote),
+			Slot:     slot,
+			ValueFP:  primaryFP,
+			ValueFPs: extraFPs,
+			NewValue: cand.res.Value,
+			Quote:    clipCorrectionQuote(cand.quote),
 			Ref: settle.CorrectionRef{
-				Source: qual.Source, Ref: qual.Ref, Day: qual.Day, N: qual.N,
+				Source: cand.qual.Source, Ref: cand.qual.Ref, Day: cand.qual.Day, N: cand.qual.N,
 			},
 			By: settle.CorrectionByUser,
 		}
 		if reason := settle.ValidateCorrection(ev); reason != "" {
 			continue
 		}
-		seenSlot[res.Slot] = true
-		out = append(out, pending{ev: ev, key: res.Slot})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
-	events := make([]settle.CorrectionEvent, 0, len(out))
-	for _, p := range out {
-		events = append(events, p.ev)
+		events = append(events, ev)
 	}
 	return events
 }
 
+// mergedSessionQuoteHint conservatively merges persisted session hints from base
+// and staged so any managed, dispatched, scheduled, meta_dev, coding_agent, or
+// revoked/unverified provenance signal in either store fails closed.
+func mergedSessionQuoteHint(base, staged *store.State, ref string) entry.SessionQuoteHint {
+	hb := base.QuoteHint(ref)
+	hs := staged.QuoteHint(ref)
+	out := hb
+	out.ByPersona = hb.ByPersona || hs.ByPersona
+	out.FirstMsgOrigin = entry.StrongerFirstMsgOrigin(hb.FirstMsgOrigin, hs.FirstMsgOrigin)
+	out.FirstMsgRelay = entry.StrongerFirstMsgRelay(hb.FirstMsgRelay, hs.FirstMsgRelay)
+	if entry.SessionClassStrength(hs.SessionClass) > entry.SessionClassStrength(out.SessionClass) ||
+		(out.SessionClass == entry.SessionDirectHuman && hs.SessionClass == entry.SessionCodingAgent) {
+		out.SessionClass = hs.SessionClass
+	}
+	revokedBase := hb.SessionClass == "" && strings.TrimSpace(hb.StickyBy) == entry.ReasonRevokedUnverifiedLegacy
+	revokedStaged := hs.SessionClass == "" && strings.TrimSpace(hs.StickyBy) == entry.ReasonRevokedUnverifiedLegacy
+	if revokedBase || revokedStaged {
+		if !out.SessionClass.IsUntrusted() {
+			out.SessionClass = ""
+		}
+		out.StickyBy = entry.ReasonRevokedUnverifiedLegacy
+	} else if out.StickyBy == "" {
+		out.StickyBy = hs.StickyBy
+	}
+	if strings.TrimSpace(out.Cwd) == "" || (entry.HasWeakTaskTodoPath(hs.Cwd) && !entry.HasWeakTaskTodoPath(out.Cwd)) {
+		out.Cwd = hs.Cwd
+	}
+	return out
+}
+
+func resolveFastCorrectionQuote(base, staged *store.State, ev entry.Evidence) (string, bool) {
+	qRef := strings.TrimSpace(ev.QuoteRef)
+	if qRef == "" && strings.TrimSpace(ev.Quote) != "" {
+		qRef = entry.QuoteRefFor(ev.Quote)
+	}
+	if qRef != "" && ((staged != nil && staged.IsQuoteRedacted(qRef)) || (base != nil && base.IsQuoteRedacted(qRef))) {
+		return "", true
+	}
+	if staged != nil {
+		if q := strings.TrimSpace(staged.QuoteOf(ev)); q != "" {
+			return q, false
+		}
+	}
+	if base != nil {
+		if q := strings.TrimSpace(base.QuoteOf(ev)); q != "" {
+			return q, false
+		}
+	}
+	if q := strings.TrimSpace(ev.Quote); q != "" && ev.QuoteRef == "" {
+		return q, false
+	}
+	return "", false
+}
+
 // qualifyingFastCorrectionRow returns the first newly-added evidence row that
-// is allowed to back a fast-path CorrectionCorrect event. ChannelOf is the
-// single channel authority: it floors recording/transcript rows to ChannelASR
-// (never C1) and caps relayed/AI/untrusted-session/derived locations to
-// ChannelDerived. A plain single C2 typed row without a change cue does
-// not satisfy the correction fuse and is rejected here.
-func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
+// is allowed to back a fast-path CorrectionCorrect event.
+func qualifyingFastCorrectionRow(base, staged *store.State, rows []entry.Evidence) *entry.Evidence {
+	ev, _ := qualifyingFastCorrectionRowWithQuote(base, staged, rows)
+	return ev
+}
+
+// qualifyingFastCorrectionRowWithQuote enforces per-message owner provenance,
+// merged strict session-hint exclusion, non-history era, non-speech floor,
+// redaction-safe non-empty quote resolution, and verifiable correction/fact-change
+// wording (failing closed on empty quotes or plain statements even if Authority
+// was stamped AuthDirectSelfCorrection or ev.Chg was set by the model).
+func qualifyingFastCorrectionRowWithQuote(base, staged *store.State, rows []entry.Evidence) (*entry.Evidence, string) {
 	for i := range rows {
 		ev := &rows[i]
-		if ev.Who != entry.WhoSelf {
+		if ev.Who != entry.WhoSelf || ev.Role != voice.RoleUser {
+			continue
+		}
+		if entry.IsNonOwnerOrUnverifiedSpeaker(ev.Speaker) || voice.Automated(ev.Speaker) {
+			continue
+		}
+		if ev.Reported || strings.EqualFold(strings.TrimSpace(ev.Era), entry.EraHistory) || ev.Ch == entry.ChannelASR {
 			continue
 		}
 		if ev.SessionClass.IsUntrusted() {
@@ -1190,15 +1336,49 @@ func qualifyingFastCorrectionRow(rows []entry.Evidence) *entry.Evidence {
 		}
 		src := strings.TrimSpace(ev.Source)
 		ref := strings.TrimSpace(ev.Ref)
-		if src == entry.SrcRecording || strings.HasPrefix(ref, "recordings/") {
+		refLower := strings.ToLower(ref)
+		if src == entry.SrcRecording || src == entry.SrcMemory || src == entry.SrcTools || src == entry.SrcLedger ||
+			strings.EqualFold(src, "seed") ||
+			strings.HasPrefix(refLower, "recordings/") ||
+			strings.HasPrefix(refLower, "memory/") ||
+			strings.HasPrefix(refLower, "segments/") ||
+			strings.HasPrefix(refLower, "ledger/") ||
+			strings.HasPrefix(refLower, "cron/") ||
+			strings.HasPrefix(refLower, "scheduled/") ||
+			strings.HasPrefix(refLower, "seed") {
 			continue
 		}
-		ch := entry.ChannelOf(*ev, entry.UnitMeta{})
-		if ch == entry.ChannelCorrect || (ch == entry.ChannelTyped && ev.Chg) {
-			return ev
+		hint := mergedSessionQuoteHint(base, staged, ref)
+		if hint.SessionClass.IsUntrusted() || entry.HasWeakTaskTodoPath(hint.Cwd) ||
+			strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), "persona_weak") ||
+			strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), "weak") {
+			continue
+		}
+		prof := entry.ProfileDefault
+		if src == entry.SrcAgent || strings.HasPrefix(refLower, "agents/") {
+			prof = entry.ProfileStrict
+		}
+		if entry.ClassifyOwnerQuote(*ev, hint, prof) != entry.OwnerQuoteDirect {
+			continue
+		}
+		quote, redacted := resolveFastCorrectionQuote(base, staged, *ev)
+		if redacted || quote == "" || isNonDirectCorrectionText("", quote) {
+			continue
+		}
+		ch := entry.ChannelOfWithHint(*ev, entry.UnitMeta{}, hint)
+		if ch == entry.ChannelCorrect {
+			if hasVerifiableCorrectionCue(quote, "") || (ev.Chg && MatchesFastFactCue(quote)) {
+				return ev, quote
+			}
+			continue
+		}
+		if ch == entry.ChannelTyped && ev.Chg {
+			if hasVerifiableCorrectionCue(quote, "") || MatchesFastFactCue(quote) {
+				return ev, quote
+			}
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 // recordFastFactCorrections derives fast fact correction events and applies

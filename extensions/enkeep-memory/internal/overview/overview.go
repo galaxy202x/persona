@@ -25,6 +25,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -140,6 +141,22 @@ type Pattern struct {
 	// Principle v2 shadow fields (empty under overview_principle_v2=off).
 	ContrastQuoteRef string   `json:"contrast_quote_ref,omitempty"`
 	SubSituations    []string `json:"sub_situations,omitempty"`
+}
+
+func ComputePatternPrivacyTier(p *Pattern, lookup entry.PrivacyLookup, relabelVer int, explicit map[string]string) (entry.PrivacyTier, string, bool) {
+	if p == nil {
+		return entry.PrivacyUnset, "nil_pattern", false
+	}
+	texts := []string{p.Text, p.Situation, p.Choice, p.Rejected, p.Exception}
+	for _, pole := range p.Poles {
+		texts = append(texts, pole.When, pole.Choice)
+	}
+	own, ownReason := entry.ClassifyOwnMeta("", "", p.OriginSpace, p.Categories, explicit, false, relabelVer, texts...)
+	mode := entry.DerivedStrict
+	if entry.IsWorkMethodFacet(entry.Facet(p.Facet)) {
+		mode = entry.DerivedWorkMethod
+	}
+	return entry.ResolveDerivedTier(own, ownReason, mode, append(slices.Clone(p.EvidenceIDs), p.CoveredIDs...), "", "", lookup, nil)
 }
 
 // KindOf returns the pattern's L1 kind (profile_core, principle, contract, or ops_runbook), inferring from Facet for

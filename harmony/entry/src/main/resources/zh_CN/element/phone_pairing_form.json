@@ -113,6 +113,22 @@
       "value": "内嵌相机预览暂不可用，可使用全屏扫码或从照片选取。"
     },
     {
+      "name": "phone_pair_camera_denied",
+      "value": "未授予相机权限。请在系统设置中开启相机权限，或使用全屏扫码/从照片选取。"
+    },
+    {
+      "name": "phone_pair_open_settings",
+      "value": "去开启"
+    },
+    {
+      "name": "phone_pair_camera_failed",
+      "value": "无法启动扫码相机，请检查相机是否被占用或改用从照片选取/手动输入。"
+    },
+    {
+      "name": "phone_pair_scan_unavailable",
+      "value": "当前设备不支持系统扫码，请使用从照片选取或手动输入。"
+    },
+    {
       "name": "phone_pair_computer_link",
       "value": "这是添加电脑（Persona Link）的二维码，不能用于手机配对。"
     },
@@ -123,6 +139,26 @@
     {
       "name": "hub_identity_error",
       "value": "Hub 身份或 TLS 指纹校验失败，请重新扫码或检查地址与指纹。"
+    },
+    {
+      "name": "credentials_require_https",
+      "value": "此地址不支持明文传输配对凭据，请使用带 TLS 的 HTTPS 地址或重新扫描二维码。"
+    },
+    {
+      "name": "invalid_pairing",
+      "value": "配对链接或配对码无效，请重新生成后再试。"
+    },
+    {
+      "name": "invalid_pin",
+      "value": "TLS 指纹格式无效，请重新扫描配对二维码。"
+    },
+    {
+      "name": "hub_unavailable",
+      "value": "暂时无法连接该 Hub，请检查网络、地址或防火墙设置。"
+    },
+    {
+      "name": "pairing_already_used",
+      "value": "该配对链接已使用或失效，请重新生成二维码。"
     }
   ]
 }

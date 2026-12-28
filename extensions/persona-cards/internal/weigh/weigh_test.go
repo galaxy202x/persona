@@ -2,8 +2,10 @@ package weigh
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
+	_ "time/tzdata"
 )
 
 var now = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -166,5 +168,27 @@ func TestQuotesComeFromDifferentDaysAndOnlyOwnWords(t *testing.T) {
 		if q.Label == Inferred {
 			t.Fatal("an inference is never quoted")
 		}
+	}
+}
+
+func TestDecayUsesOwnerCalendarDays(t *testing.T) {
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	p := Policy{Now: time.Date(2026, 12, 10, 0, 30, 0, 0, loc), HalfLifeDays: 90}
+	want := math.Pow(0.5, 1.0/90)
+	if got := decay("2026-12-09", p); math.Abs(got-want) > 1e-9 {
+		t.Fatalf("decay one calendar day old at local midnight = %v, want %v", got, want)
+	}
+	if got := decay("2026-12-10", p); got != 1 {
+		t.Fatalf("today's statements decay = %v, want 1", got)
+	}
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("timezone database unavailable: %v", err)
+	}
+	// 2026-03-08 is the DST start; two calendar days later is two days of decay, not 47/24 or 64/24.
+	p2 := Policy{Now: time.Date(2026, 3, 10, 12, 0, 0, 0, ny), HalfLifeDays: 90}
+	want2 := math.Pow(0.5, 2.0/90)
+	if got := decay("2026-03-08", p2); math.Abs(got-want2) > 1e-9 {
+		t.Fatalf("decay across DST = %v, want %v", got, want2)
 	}
 }

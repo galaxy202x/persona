@@ -58,6 +58,10 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 		metadataChanged = true
 		return nil
 	}
+	// The model can return extra fields even when asked for metadata alone.
+	if current.SummaryPolicy == summaryOff {
+		d.Summary, d.OneLine = "", ""
+	}
 	wroteOneLine := oneLine(d.OneLine) != "" && !taggingFieldLocked(&current.Tagging, "one_line")
 	if wroteOneLine {
 		current.OneLine = oneLine(d.OneLine)

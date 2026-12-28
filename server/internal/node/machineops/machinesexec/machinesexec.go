@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -49,13 +50,31 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// trimIncompleteTrailingUTF8 removes a single incomplete multi-byte UTF-8 rune
+// split at the end of b (at most utf8.UTFMax-1 bytes).
+func trimIncompleteTrailingUTF8(b []byte) []byte {
+	n := len(b)
+	for back := 1; back <= n && back < utf8.UTFMax; back++ {
+		if utf8.RuneStart(b[n-back]) {
+			if !utf8.FullRune(b[n-back:]) {
+				return b[:n-back]
+			}
+			return b
+		}
+	}
+	return b
+}
+
 func (w *limitedWriter) snapshot() (string, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	b := w.buf.Bytes()
-	// Avoid splitting a multi-byte UTF-8 rune at the truncation boundary.
-	for len(b) > 0 && !utf8.Valid(b) {
-		b = b[:len(b)-1]
+	if w.truncated {
+		// Avoid splitting a multi-byte UTF-8 rune at the truncation boundary.
+		b = trimIncompleteTrailingUTF8(b)
+	}
+	if !utf8.Valid(b) {
+		return strings.ToValidUTF8(string(b), "\uFFFD"), w.truncated
 	}
 	return string(b), w.truncated
 }
@@ -101,17 +120,41 @@ func Run(ctx context.Context, raw json.RawMessage, home, machineID string) (wire
 		}
 	}
 
+	id := p.MachineID
+	if machineID != "" {
+		id = wire.HubMachineID(machineID)
+	}
+	if ctx.Err() != nil {
+		return wire.MachinesExecResult{
+			MachineID: id,
+			ExitCode:  -1,
+			Cancelled: true,
+		}, nil
+	}
+
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+
 	var cmd *exec.Cmd
 	if len(p.Argv) > 0 {
-		cmd = exec.Command(p.Argv[0], p.Argv[1:]...)
+		cmd = exec.CommandContext(execCtx, p.Argv[0], p.Argv[1:]...)
 	} else {
-		cmd = exec.Command("/bin/sh", "-c", p.Command)
+		cmd = exec.CommandContext(execCtx, "/bin/sh", "-c", p.Command)
 	}
 	cmd.Stdin = nil
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	setProcGroup(cmd)
+	var canceledByCtx atomic.Bool
+	cmd.Cancel = func() error {
+		canceledByCtx.Store(true)
+		if cmd.Process != nil {
+			killProcGroup(cmd.Process.Pid)
+		}
+		return nil
+	}
+	cmd.WaitDelay = time.Second
 
 	out := &limitedWriter{limit: maxOut}
 	cmd.Stdout = out
@@ -119,31 +162,31 @@ func Run(ctx context.Context, raw json.RawMessage, home, machineID string) (wire
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return wire.MachinesExecResult{
+				MachineID: id,
+				ExitCode:  -1,
+				Cancelled: true,
+			}, nil
+		}
+		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+			return wire.MachinesExecResult{
+				MachineID: id,
+				ExitCode:  -1,
+				TimedOut:  true,
+			}, nil
+		}
 		return wire.MachinesExecResult{}, &rpc.Error{Code: "exec_failed", Message: err.Error()}
 	}
 
-	waitCh := make(chan error, 1)
-	go func() {
-		waitCh <- cmd.Wait()
-	}()
-
-	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
-
-	var waitErr error
+	waitErr := cmd.Wait()
 	var timedOut, cancelled bool
-	select {
-	case waitErr = <-waitCh:
-	case <-execCtx.Done():
+	if canceledByCtx.Load() {
 		if errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			timedOut = true
 		} else {
 			cancelled = true
 		}
-		if cmd.Process != nil {
-			killProcGroup(cmd.Process.Pid)
-		}
-		waitErr = <-waitCh
 	}
 
 	durationMs := time.Since(start).Milliseconds()
@@ -152,6 +195,8 @@ func Run(ctx context.Context, raw json.RawMessage, home, machineID string) (wire
 		var ee *exec.ExitError
 		if errors.As(waitErr, &ee) {
 			exitCode = ee.ExitCode()
+		} else if errors.Is(waitErr, exec.ErrWaitDelay) && cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
 		} else {
 			exitCode = -1
 		}
@@ -162,10 +207,6 @@ func Run(ctx context.Context, raw json.RawMessage, home, machineID string) (wire
 		}
 	}
 	text, truncated := out.snapshot()
-	id := p.MachineID
-	if machineID != "" {
-		id = wire.HubMachineID(machineID)
-	}
 	return wire.MachinesExecResult{
 		MachineID:  id,
 		ExitCode:   exitCode,

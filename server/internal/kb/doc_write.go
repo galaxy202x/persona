@@ -137,11 +137,17 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 	it.Locked = true
 	it.TaggedAt = now
 
+	itemRef := KindDoc + "/" + id
 	var linked []string
 	for _, slug := range norm.Projects {
-		if !slices.Contains(it.Excluded["projects"], slug) {
-			linked = append(linked, slug)
+		if taggingExcludes(&it.Tagging, "projects", slug) {
+			continue
 		}
+		p, ok := st.Project(slug)
+		if !ok || !p.Live() || taggingExcludes(&p.Tagging, "items", itemRef) {
+			continue
+		}
+		linked = append(linked, p.Slug)
 	}
 	it.Projects = addUnique(it.Projects, linked...)
 
@@ -154,8 +160,8 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 		st.SearchIndexPurge()
 	}
 	for _, slug := range linked {
-		if p, ok := st.Project(slug); ok && !slices.Contains(p.Items, KindDoc+"/"+id) {
-			p.Items = addUnique(p.Items, KindDoc+"/"+id)
+		if p, ok := st.Project(slug); ok && p.Live() && !taggingExcludes(&p.Tagging, "items", itemRef) && !slices.Contains(p.Items, itemRef) {
+			p.Items = addUnique(p.Items, itemRef)
 			if err := st.putEntity(KindProject, p.Slug, p, &p.Tagging, false); err != nil {
 				return DocWriteResult{ID: norm.ID}, err
 			}
@@ -239,11 +245,9 @@ func (e *Engine) checkDocWrite(w DocWrite) (normalizedDocWrite, error) {
 	}
 	var projects []string
 	for _, slug := range w.Projects {
-		p, found := e.Store.Project(slug)
+		p, found := e.placedProject(slug)
 		if !found {
-			if p = e.FindProject(slug); p == nil {
-				return normalizedDocWrite{}, badDoc("no project %q", slug)
-			}
+			return normalizedDocWrite{}, badDoc("no project %q", slug)
 		}
 		projects = append(projects, p.Slug)
 	}

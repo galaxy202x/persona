@@ -23,6 +23,8 @@ var readTools = []tool{
 		}}},
 	{Name: "arxiv_paper", Description: "Read one arXiv paper by exact ID using id_list. Returns title, authors, abstract, category and original arXiv link; no PDF or source attachment is downloaded.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"paper_id"}, "properties": map[string]any{"paper_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 100}}}},
+	checkReferencesDefinition(),
+	exportReferencesDefinition(),
 }
 
 func decode(raw json.RawMessage, out any) error {
@@ -41,6 +43,15 @@ func decode(raw json.RawMessage, out any) error {
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	switch name {
+	case checkReferencesTool:
+		return a.checkReferences(ctx, raw)
+	case exportReferencesTool:
+		return a.exportReferences(ctx, raw)
+	}
 	var in struct {
 		Query   string `json:"query"`
 		Recent  bool   `json:"recent"`

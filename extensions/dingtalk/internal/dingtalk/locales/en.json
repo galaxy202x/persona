@@ -29,6 +29,7 @@
   "login.creds_hint": "In the DingTalk developer console, create an internal app, add the Robot capability with Stream mode for receiving messages, and publish it. Then enter the app's Client ID and Client Secret.",
   "login.creds_missing": "Enter both the Client ID and the Client Secret",
   "login.creds_refused": "DingTalk didn't accept these credentials: {error}",
+  "login.changed": "The binding changed while these credentials were checked. Try again.",
   "login.pair_expired": "The pairing code expired. Start binding again",
   "login.pair_hint": "In DingTalk, send this code to the robot in a one-to-one chat within 10 minutes. Only the person who sends it can use the robot."
 }

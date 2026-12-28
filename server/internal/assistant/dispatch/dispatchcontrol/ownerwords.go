@@ -89,9 +89,7 @@ func OwnerWordsRelay(ctx context.Context, machine, self, text string, call NodeC
 	if call == nil || ownerText == nil {
 		return false, ErrRejected
 	}
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
+	var res proto.TurnOriginPage
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := call(cctx, machine, assistantwire.DeviceSessionItems,
@@ -101,5 +99,11 @@ func OwnerWordsRelay(ctx context.Context, machine, self, text string, call NodeC
 		}
 		return false, err
 	}
-	return OwnerWordsAllowed(res.Items, text, ownerText), nil
+	if OwnerWordsAllowed(res.Items, text, ownerText) {
+		return true, nil
+	}
+	if !res.Partial && !res.Fallback && res.TurnOrigin != nil && res.TurnOrigin.Complete {
+		return OwnerWordsAllowed(res.TurnOrigin.UserItems, text, ownerText), nil
+	}
+	return false, nil
 }

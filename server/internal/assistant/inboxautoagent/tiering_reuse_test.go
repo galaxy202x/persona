@@ -245,6 +245,14 @@ func TestChatSessionReuseTrackerSelectionAndHealth(t *testing.T) {
 		t.Fatalf("SelectReusableChatSession = (%+v, %v), want item a / twin-a", cand, ok)
 	}
 
+	for _, machine := range []string{"m2", ""} {
+		previous := items["a"]
+		previous.machine = machine
+		if _, ok := SelectReusableChatSession(map[string]mockItem{"a": previous}, "b", previous.chatKey, "m1", now, 20*time.Minute, MaxSameChatSessionReuses, nil, nil, &tracker, &brakes, inspect); ok {
+			t.Fatalf("reused session from %q on m1", machine)
+		}
+	}
+
 	// Reservation prevents a second concurrent adopter from selecting the same session.
 	if !tracker.TryReserve("m1", "twin-a", "b") {
 		t.Fatal("TryReserve(b) failed")

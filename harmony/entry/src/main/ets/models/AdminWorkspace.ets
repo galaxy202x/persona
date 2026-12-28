@@ -346,7 +346,9 @@ export class AdminWorkspace {
       if (this.page === 'managers') this.selectedManager = Wire.text(saved, 'selected_manager');
       if (this.page === 'managers' && Wire.bool(saved, 'dirty')) this.managerNameDraft = Wire.text(Wire.parse(this.draftJson), 'name');
       if (this.page === 'launchers') this.selectedLauncher = Wire.text(saved, 'selected_launcher');
-      if (['engine', 'node_update'].includes(this.page)) this.selectedMachine = Wire.text(saved, 'selected_machine', this.selectedMachine);
+      if (['engine', 'node_update'].includes(this.page) && !this.selectedMachine) {
+        this.selectedMachine = Wire.text(saved, 'selected_machine', this.selectedMachine);
+      }
     } catch (_) { /* A local draft read failure does not block a read-only page load. */ }
   }
 
@@ -573,7 +575,8 @@ export class AdminWorkspace {
         const stub = new ResourceRow('', manager.name, 'machine'); stub.manager = manager.id;
         let owner: ClientModel;
         try { owner = await model.viewFor(stub); } catch (_) { continue; }
-        if (!this.admits(snapshot) || !owner.connected) return;
+        if (!this.admits(snapshot)) return;
+        if (!owner.connected) continue;
         const generation = owner.connectionGeneration(), scope = owner.scope();
         try {
           const response = await owner.repo().call('/api/v1/machines', 'GET', {}, '', (): boolean => this.admits(snapshot) && owner.owns(generation, scope));
@@ -859,7 +862,10 @@ export class AdminWorkspace {
     this.memoryDreamingError = '';
     try {
       const result = await this.write(snapshot, path, 'PUT', buildMemoryDreamingPayload(enabled));
-      if (!this.admits(snapshot, path) || writeRev !== this.dreamingWriteRevision) return false;
+      const sameMemoryRoute = writeRev === this.dreamingWriteRevision && this.visible && this.page === 'memory' &&
+        this.isCurrentRoot() && snapshot.profile === this.rootProfile && snapshot.scope === this.rootScope &&
+        snapshot.manager === this.rootManager && snapshot.generation === this.rootGeneration;
+      if (!sameMemoryRoute) return false;
       const confirmed = !!result && verifyMemoryDreamingEcho(result, this.memoryDreamingManager, enabled);
       if (confirmed && result) {
         this.assistantData = result;
@@ -869,10 +875,12 @@ export class AdminWorkspace {
       }
       this.memoryDreaming = previous;
       this.assistantData = previousData;
-      this.memoryDreamingError = result ? 'memory_dreaming_unconfirmed' : (this.error || 'memory_dreaming_unconfirmed');
-      if (result) {
-        this.error = 'memory_dreaming_unconfirmed';
-        this.writeState = 'failed';
+      if (this.admits(snapshot, path)) {
+        this.memoryDreamingError = result ? 'memory_dreaming_unconfirmed' : (this.error || 'memory_dreaming_unconfirmed');
+        if (result) {
+          this.error = 'memory_dreaming_unconfirmed';
+          this.writeState = 'failed';
+        }
       }
       return false;
     } finally {
@@ -911,7 +919,11 @@ export class AdminWorkspace {
     if (!result) return false;
     if (!this.admits(snapshot)) return true;
     this.memoryRows = this.memoryRows.filter((item: AdminMemory) => item.name !== target);
-    this.selectedMemory = this.memoryRows[0]?.name || ''; this.memoryDraft = ''; this.memoryDirty = false;
+    this.selectedMemory = this.memoryRows[0]?.name || '';
+    this.memoryDraft = this.memoryRows[0]?.content || '';
+    this.memoryDirty = false;
+    this.memoryDraftRevision++;
+    this.revision++;
     try { await this.refreshMemory(this.capture()); } catch (_) { this.refreshFailed = true; this.error = 'admin_refresh_failed'; }
     return true;
   }

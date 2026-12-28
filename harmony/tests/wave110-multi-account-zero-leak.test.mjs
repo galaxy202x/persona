@@ -67,16 +67,13 @@ const context = { getApplicationContext: () => ({ filesDir: 'sandbox' }) };
 const locks = new Map(), fsFiles = new Map(), fdPaths = new Map();
 let nextFd = 1;
 const fileIo = {
-  OpenMode: {},
-  accessSync(path) { return fsFiles.has(path); },
-  statSync(fd) {
+  OpenMode: { READ_ONLY: 1, CREATE: 2, WRITE_ONLY: 4, READ_WRITE: 8, TRUNC: 16, NOFOLLOW: 32 },
+  async stat(fd) {
     const bytes = fsFiles.get(fdPaths.get(fd));
     return { size: bytes ? bytes.byteLength : 0 };
   },
-  openSync(path) { const fd = nextFd++; fdPaths.set(fd, path); return { fd }; },
-  closeSync(file) { if (file) fdPaths.delete(file.fd); },
-  async close(file) { if (file) fdPaths.delete(file.fd); },
-  readSync(fd, buf) {
+  async close(file) { if (file) fdPaths.delete(typeof file === 'number' ? file : file.fd); },
+  async read(fd, buf) {
     const bytes = fsFiles.get(fdPaths.get(fd));
     if (!bytes) return 0;
     const view = new Uint8Array(buf);
@@ -84,7 +81,7 @@ const fileIo = {
     view.set(bytes.subarray(0, len));
     return len;
   },
-  writeSync(fd, data, opts) {
+  async write(fd, data, opts) {
     const bytes = typeof data === 'string'
       ? new TextEncoder().encode(data)
       : new Uint8Array(data, 0, opts?.length);
@@ -95,15 +92,18 @@ const fileIo = {
     fsFiles.set(fdPaths.get(fd), bytes.slice());
     return bytes.byteLength;
   },
-  fsyncSync(fd) { fsyncedPaths.push(fdPaths.get(fd)); },
-  renameSync(oldPath, newPath) {
+  async fsync(fd) { fsyncedPaths.push(fdPaths.get(fd)); },
+  async rename(oldPath, newPath) {
     if (!fsFiles.has(oldPath)) throw Error('ENOENT');
     fsFiles.set(newPath, fsFiles.get(oldPath));
     fsFiles.delete(oldPath);
   },
-  unlinkSync(path) { fsFiles.delete(path); },
-  async open(path) {
+  async unlink(path) { fsFiles.delete(path); },
+  async open(path, mode = 0) {
     if (beforeOpen) await beforeOpen(path);
+    if (mode === (fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW) && !fsFiles.has(path)) {
+      throw Object.assign(Error('ENOENT'), { code: 13900002 });
+    }
     const fd = nextFd++; fdPaths.set(fd, path);
     const gate = Promise.withResolvers();
     return {
@@ -121,9 +121,10 @@ globalThis.wave110SDK = { openDatabase, asset, widget, fileIo };
 const sdk = new Map([
   ['@kit.BasicServicesKit', 'export const screenLock = { async isScreenLocked() { return false; } };'],
   ['@kit.LocalizationKit', 'export const i18n = {};'],
+  ['@kit.PerformanceAnalysisKit', 'export const hilog = { info() {}, warn() {}, error() {}, debug() {} };'],
   ['@kit.CoreFileKit', 'export const fileIo = globalThis.wave110SDK.fileIo;'],
   ['route-dependencies', `export const common={}, KeyCode={}, UIContext={}, util={}, photoAccessHelper={}, detectBarcode={},
-    scanBarcode={}, scanCore={}, BusinessError=Error, ClientModel={}, ResourceRow={}, Wire={}, ProjectCatalog={},
+    scanBarcode={}, scanCore={}, hilog={info(){},warn(){},error(){},debug(){}}, BusinessError=Error, ClientModel={}, ResourceRow={}, Wire={}, ProjectCatalog={},
     ProjectWorktree={}, NavigationContext={}, AgentReconnectRetryCoordinator={}, AgentStartBlocker={}, resolveDefaultAgentFolder={},
     Pairing={}, PairingTarget={}, PairingSsh={}, classifyUnrecognizedPairQr=()=>'phone_pair_qr_unrecognized', phonePairScanner={scanWithSystemUI:async()=>''}, phonePasswordLogin={}, isPairingAddress={}, deviceFeatures={}, urgentCallCenter={},
     nativeVoipCall={}, toastCenter={}, Haptics={}, tr={}, trError={}, formatSharedDraftText={}, formatSharedMediaUrisSummary={};`],

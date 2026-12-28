@@ -217,7 +217,6 @@ func (h *steerHost) Prompt(_ context.Context, _ host.PaneRef, text string) error
 }
 
 func TestSteerClaudeAgent(t *testing.T) {
-	withSubmitGrace(t, 0)
 	const empty = "────────────\n❯ \n────────────\n  ? for shortcuts"
 	const thinking = `{"type":"assistant","uuid":"k","parentUuid":"u","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"}]}}`
 	reply := assistantLine("a", time.Now(), "working")
@@ -239,8 +238,9 @@ func TestSteerClaudeAgent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &steerHost{t: t, screenHost: screenHost{bareHost: bareHost{kind: host.Herdr}, screen: empty}}
 			n := remoteTestNode(t)
+			n.claudeTiming.Grace = 0
 			n.hosts = host.NewRegistry(h)
-			n.agents = map[string]host.Agent{"s1": {Agent: "claude", AgentStatus: proto.StatusWorking, PaneID: "w1:p1"}}
+			seedLiveAgentsLocked(n, map[string]host.Agent{"s1": {Agent: "claude", AgentStatus: proto.StatusWorking, PaneID: "w1:p1"}})
 			if tc.name != "unknown" {
 				h.path = writeRefusalTranscript(t, n, "s1", userLine("u", time.Now(), "start"), tc.output)
 			}

@@ -1,5 +1,6 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { bundleManager } from '@kit.AbilityKit';
+import { getCachedVersionCode } from '../platform/BundleInfoCache';
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { BackupExtensionAbility, type BundleVersion, fileIo } from '@kit.CoreFileKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
@@ -45,14 +46,8 @@ interface RestoreStore {
  */
 export default class EntryBackupAbility extends BackupExtensionAbility {
   private resolveInstalledVersionCode(): number {
-    try {
-      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      const ver = info?.versionCode;
-      if (typeof ver === 'number' && Number.isSafeInteger(ver) && ver > 0) {
-        return ver;
-      }
-    } catch (_) {}
-    return 0;
+    const ver = getCachedVersionCode();
+    return Number.isSafeInteger(ver) && ver > 0 ? ver : 0;
   }
 
   private async readAllowlistedStores(): Promise<StoreReadResult> {
@@ -75,56 +70,68 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
     return { stores: out, failedStores: failedStores };
   }
 
-  private unlinkQuietly(filePath: string): void {
+  private async unlinkQuietly(filePath: string): Promise<void> {
     try {
-      if (filePath && fileIo.accessSync(filePath)) {
-        fileIo.unlinkSync(filePath);
+      if (filePath && await fileIo.access(filePath)) {
+        await fileIo.unlink(filePath);
       }
     } catch (_) {}
   }
 
-  private writeFileAtomically(targetPath: string, tmpPath: string, content: string): void {
+  private async writeFileAtomically(targetPath: string, tmpPath: string, content: string): Promise<void> {
     let file: fileIo.File | undefined = undefined;
     try {
       // Remove any stale temp file before starting the write.
-      this.unlinkQuietly(tmpPath);
+      await this.unlinkQuietly(tmpPath);
       const encoder = new util.TextEncoder();
       const bytes = encoder.encodeInto(content);
-      file = fileIo.openSync(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      file = await fileIo.open(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       let offset = 0;
       while (offset < bytes.byteLength) {
         const sliceBuf = bytes.buffer.slice(
           bytes.byteOffset + offset,
           bytes.byteOffset + bytes.byteLength
         );
-        const written = fileIo.writeSync(file.fd, sliceBuf);
+        const written = await fileIo.write(file.fd, sliceBuf);
         if (typeof written !== 'number' || !Number.isSafeInteger(written) || written <= 0 || written > sliceBuf.byteLength) {
           throw new Error('backup_incomplete_write');
         }
         offset += written;
       }
-      fileIo.fsyncSync(file.fd);
-      fileIo.closeSync(file);
+      await fileIo.fsync(file.fd);
+      const closingFile = file;
       file = undefined;
-      fileIo.renameSync(tmpPath, targetPath);
-      this.unlinkQuietly(tmpPath);
+      await fileIo.close(closingFile);
+      await fileIo.rename(tmpPath, targetPath);
+      await this.unlinkQuietly(tmpPath);
     } catch (_) {
       if (file !== undefined) {
+        const closingFile = file;
+        file = undefined;
         try {
-          fileIo.closeSync(file);
-        } catch (_) {}
+          await fileIo.close(closingFile);
+        } catch (closeErr) {
+          const code = closeErr ? (closeErr as Object as Record<string, Object>)['code'] : undefined;
+          hilog.warn(DOMAIN, TAG, 'write close failed code=%{public}d', typeof code === 'number' ? code : 0);
+        }
       }
-      this.unlinkQuietly(tmpPath);
+      await this.unlinkQuietly(tmpPath);
       throw new Error('backup_write_failed');
     }
   }
 
-  private readManifestSafely(targetPath: string): ManifestReadResult {
+  private async readManifestSafely(targetPath: string): Promise<ManifestReadResult> {
+    let file: fileIo.File | undefined = undefined;
     try {
-      if (!fileIo.accessSync(targetPath)) {
-        return { status: 'missing', content: '' };
+      try {
+        file = await fileIo.open(targetPath, fileIo.OpenMode.READ_ONLY);
+      } catch (openError) {
+        if ((openError as BusinessError)?.code === 13900002) {
+          return { status: 'missing', content: '' };
+        }
+        return { status: 'io_error', content: '' };
       }
-      const stat = fileIo.statSync(targetPath);
+      const stat = await fileIo.stat(file.fd);
       if (!stat || typeof stat.size !== 'number' || !Number.isFinite(stat.size)) {
         return { status: 'io_error', content: '' };
       }
@@ -134,7 +141,12 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
       if (stat.size > BACKUP_MANIFEST_MAX_BYTES) {
         return { status: 'too_large', content: '' };
       }
-      const content = fileIo.readTextSync(targetPath, { length: stat.size });
+      const buf = new ArrayBuffer(stat.size);
+      const read = await fileIo.read(file.fd, buf, { offset: 0, length: stat.size });
+      if (typeof read !== 'number' || read !== stat.size) {
+        return { status: 'io_error', content: '' };
+      }
+      const content = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(buf, 0, read));
       if (typeof content !== 'string' || !content.trim()) {
         return { status: 'empty', content: '' };
       }
@@ -144,6 +156,15 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
       return { status: 'ok', content: content };
     } catch (_) {
       return { status: 'io_error', content: '' };
+    } finally {
+      if (file !== undefined) {
+        try {
+          await fileIo.close(file);
+        } catch (closeErr) {
+          const code = closeErr ? (closeErr as Object as Record<string, Object>)['code'] : undefined;
+          hilog.warn(DOMAIN, TAG, 'read close failed code=%{public}d', typeof code === 'number' ? code : 0);
+        }
+      }
     }
   }
 
@@ -159,11 +180,11 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
     return restoring ? staging.replace(/\/+$/, '') + '/restore' + files : files;
   }
 
-  private cleanupTempFiles(): void {
+  private async cleanupTempFiles(): Promise<void> {
     try {
       const backupDir = this.manifestDirectory(false);
       const tmpPath = resolveSafeBackupFilePath(backupDir, BACKUP_MANIFEST_TMP_FILENAME);
-      this.unlinkQuietly(tmpPath);
+      await this.unlinkQuietly(tmpPath);
     } catch (_) {}
   }
 
@@ -189,7 +210,7 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
         return buildBackupExtensionResultJson(-1, 'installed_version_unavailable');
       }
       const exported = sanitizeBackupManifestForExport(readResult.stores, Date.now(), installedVer);
-      this.writeFileAtomically(targetPath, tmpPath, exported.json);
+      await this.writeFileAtomically(targetPath, tmpPath, exported.json);
       hilog.info(
         DOMAIN,
         TAG,
@@ -200,7 +221,7 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
       );
       return buildBackupExtensionResultJson(0, 'ok');
     } catch (_) {
-      this.cleanupTempFiles();
+      await this.cleanupTempFiles();
       return buildBackupExtensionResultJson(-1, 'backup_failed');
     }
   }
@@ -258,7 +279,7 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
       if (!targetPath) {
         return buildBackupExtensionResultJson(-1, 'invalid_backup_dir');
       }
-      const readResult = this.readManifestSafely(targetPath);
+      const readResult = await this.readManifestSafely(targetPath);
       if (readResult.status === 'missing') {
         return buildBackupExtensionResultJson(0, 'no_manifest');
       }
@@ -342,7 +363,6 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
   }
 
   async onRelease(_scenario: number): Promise<void> {
-    this.cleanupTempFiles();
-    await Promise.resolve();
+    await this.cleanupTempFiles();
   }
 }

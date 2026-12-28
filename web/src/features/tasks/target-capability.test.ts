@@ -13,6 +13,8 @@ describe("resolveTargetTasksCapability", () => {
       status: "supported", manager: current.id, canWrite: true,
     });
     const readError = new ApiError(409, "Contract unavailable", { code: "tasks_contracts_unavailable" });
+    // The roster entry exists but omits the flag (the real hub never sends false): the scoped refusal confirms
+    // legacy for a known manager; only a missing entry stays retryable.
     const legacyTarget = { status: "confirmed_legacy", manager: older.id, canWrite: false };
     expect(resolveTargetTasksCapability({ roster, selectedManager, linkManager: ` ${older.id} `, readError })).toEqual(legacyTarget);
     expect(resolveTargetTasksCapability({ roster, selectedManager: older.id, readError })).toEqual(legacyTarget);
@@ -56,11 +58,57 @@ describe("resolveTargetTasksCapability", () => {
     { status: 401, code: "unauthorized", expected: "forbidden" },
     { status: 403, code: "other_manager", expected: "forbidden" },
     { status: 404, code: "no_manager", expected: "unknown" },
-    { status: 409, code: "tasks_contracts_unavailable", expected: "confirmed_legacy" },
   ])("uses the addressed read's $status $code over a previously advertised capability", ({ status, code, expected }) => {
     const readError = new ApiError(status, code, { code });
     expect(resolveTargetTasksCapability({ roster, linkManager: current.id, readError })).toEqual({
       status: expected, manager: current.id, canWrite: false,
+    });
+  });
+
+  const contractRefusal = new ApiError(409, "Contract unavailable", { code: "tasks_contracts_unavailable" });
+
+  it.each([
+    {
+      name: "no entry (manager not registered yet)",
+      rosterManagers: [current],
+      manager: "pending",
+      expected: "unknown",
+    },
+    {
+      name: "entry present, flag omitted (the real legacy projection)",
+      rosterManagers: [current, older],
+      manager: older.id,
+      expected: "confirmed_legacy",
+    },
+    {
+      name: "entry present, explicit flag false",
+      rosterManagers: [current, { ...older, tasks_contracts_v1: false }],
+      manager: older.id,
+      expected: "confirmed_legacy",
+    },
+    {
+      name: "entry present, flag true wins over the stale refusal",
+      rosterManagers: [current],
+      manager: current.id,
+      expected: "supported",
+    },
+  ] as const)("scoped 409 + roster: $name", ({ rosterManagers, manager, expected }) => {
+    const result = resolveTargetTasksCapability({
+      roster: { default: current.id, managers: [...rosterManagers] },
+      linkManager: manager,
+      readError: contractRefusal,
+    });
+    expect(result.status).toBe(expected);
+    if (expected === "supported") {
+      expect(result).toEqual({ status: "supported", manager: current.id, canWrite: true });
+    } else {
+      expect(result.manager).toBe(manager);
+    }
+  });
+
+  it("keeps an omitted flag unknown without a refusal so the gate keeps probing", () => {
+    expect(resolveTargetTasksCapability({ roster, linkManager: older.id })).toEqual({
+      status: "unknown", manager: older.id, canWrite: false,
     });
   });
 

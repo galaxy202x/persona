@@ -35,6 +35,7 @@ The program is `<skill dir>/bin/office` (`bin/office.exe` on Windows; write the 
 | `office notes-template talk.md` | Print an empty JSON speaker script with one row per slide |
 | `office pptx talk.md --speaker-notes talk.notes.json` | Include the selected speaker notes in a newly generated deck |
 | `office notes deck.pptx` | Locate speaker notes without displaying the text |
+| `office word-diff old.docx new.docx` | Compare stored main text, including table paragraphs |
 | `office compare old.xlsx new.xlsx` | Compare saved worksheet data, formulas and visibility |
 
 Without `-o` the output goes next to the input. After writing it prints JSON with `file` (the absolute path), `bytes` and `check`. It never writes over its input, `-o` can only name a file of the same kind, and a failed write leaves the earlier file as it was. Exit codes: 0 success, 1 failure (one line on stderr), 2 bad usage. What the Markdown, JSON and CSV may contain is in `SKILL.md`.
@@ -183,6 +184,65 @@ report still contains three entries in file order. Only the second has the marke
 The slide and its title stay in the file, and the raw report still contains the title.
 The check does not change the presentation or predict which slides a custom show will
 play. Ordinary slides and older versions omit the marker.
+
+## Compare two Word drafts
+
+When revision tracking was off or edits were accepted, compare the two saved files directly.
+The order is earlier file first. Neither file is edited, rendered or sent anywhere.
+
+```sh
+office word-diff earlier.docx revised.docx
+office word-diff earlier.docx revised.docx --section tables --limit 5
+office word-diff earlier.docx revised.docx --section replaced --excerpts
+```
+
+- `before` and `after` give counts for both files. `totals` counts retained paragraphs,
+  additions, removals, likely moves, replacements and unresolved ranges. `different`
+  applies to all compared text. `matches` counts changes in the selected section.
+  Choose `all` (default), `body`, `tables`, `added`, `removed`, `moved`, `replaced` or `unresolved`.
+- Paragraph numbers start at one and include empty paragraphs. Table, row, physical cell
+  and in-cell paragraph positions are also one-based. Nested tables have their own
+  numbers in document order. Merged cells do not expand into extra columns.
+- Text and filenames are omitted by default. `--excerpts` includes up to 120 Unicode code
+  points per side, focused on the first difference for replacements. `excerpt_start` and
+  `changed.start` count from one. `changed.length` spans the text between the common
+  prefix and suffix. Zero length marks an insertion point. `clipped` signals omitted context.
+- A page holds 20 changes by default. Use `--limit` from 1 to 100. Pass `next_offset`
+  as `--offset` together with `--revision` from the previous page. Keep the same files,
+  order, section and excerpt setting. Restart on any change to those inputs.
+
+The comparison joins runs and preserves spaces, tabs and explicit breaks. It compares
+nonempty paragraphs in the main document and table cells, including inserted text,
+move destinations and saved field results. It excludes field instructions, deleted
+and move-source containers, runs marked directly as hidden, other parts such as
+headers and comments, drawings and math. Style-based visibility, numbering, layout,
+table structure and accepting revisions are outside this comparison. Field results
+can be stale. Use `review` to inspect retained markup in each file. Text boxes,
+alternate content and embedded document references in the body stop the comparison.
+
+A [row marked as deleted](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.deleted?view=openxml-3.0.1)
+or a [cell marked as deleted](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.celldeletion?view=openxml-3.0.1)
+can still hold ordinary text. The comparison skips its paragraphs and nested tables.
+`excluded_deleted_rows` and `excluded_deleted_cells` count current deletion markers.
+`excluded_deleted_table_paragraphs` counts the paragraphs skipped for those markers,
+also included in `empty_or_excluded_paragraphs`. A deleted paragraph mark alone does
+not exclude its text. Historical property snapshots do not change the current row.
+
+The reported locations and structural counts use the original document. Matching
+uses the surviving rows, cells and tables after these exclusions. A retained cell
+can therefore match the same text in an earlier physical column when the preceding
+cell deletion is accepted. A late or contradictory deletion marker stops comparison.
+Exact text in the same surviving column and table can also survive a row insertion.
+A unique paragraph crossing retained text can be reported as moved. An isolated pair
+in the same body or table position can be reported as replaced. These are inferences
+from stored text. Small gaps use a bounded common subsequence calculation. Larger
+ones use unique paragraphs in increasing order. If a gap remains ambiguous,
+`alignment_limited` is true. Inspect both endpoints in `--section unresolved` manually,
+including any mixed body and table content. The tool never invents pairs for that gap.
+
+Each file has the normal archive and XML limits, plus 20,000 main paragraphs, 8 MiB of
+collected text and 256 KiB per paragraph. An invalid file or exceeded limit fails the
+command without returning a partial comparison.
 
 ## Compare two Excel files
 

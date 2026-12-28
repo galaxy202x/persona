@@ -73,17 +73,12 @@ import kotlin.coroutines.coroutineContext
  * Settings › Extensions over the pairing's connection (docs/extensions/extensions.md "Hub API"). The hub's own routes are under the
  * reserved `-` segment of an extension (`/api/v1/extensions/{id}/-/…`); everything else there goes to the extension. The hub-wide
  * ones (markets, the catalog, where extensions draw) are under `/api/v1/extensions/-/…`.
- *
- * A hub from before #1844 has these routes only under their old name, `/api/v1/plugins/…`, and answers with the old keys
- * (`plugins`, `plugin`, `plugin_name`): [legacy] is that hub (its hello has no `extensions` feature). The types read both.
  */
 class HttpExtensionManagement internal constructor(
     private val request: suspend (String, String, RequestBody?, Long?, Long?) -> Response,
     override val available: Flow<Boolean> = flowOf(true),
     /** The app's side of every view's context: time zone, language, platform, UI version (read on each call). */
     private val device: () -> ExtensionUiContext = { deviceContext() },
-    /** The hub answers only under `/api/v1/plugins` (before #1844). */
-    private val legacy: Boolean = false,
     private val streamConnection: OkHttpHubConnection? = null,
     private val iconBase: () -> String? = { streamConnection?.route?.value?.endpoint?.url },
     private val webBundleCapable: Boolean = false,
@@ -93,33 +88,31 @@ class HttpExtensionManagement internal constructor(
         request: suspend (String, String, RequestBody?, Long?) -> Response,
         available: Flow<Boolean> = flowOf(true),
         device: () -> ExtensionUiContext = { deviceContext() },
-        legacy: Boolean = false,
         streamConnection: OkHttpHubConnection? = null,
         iconBase: () -> String? = { streamConnection?.route?.value?.endpoint?.url },
         webBundleCapable: Boolean = false,
         discover: (suspend (String, Map<String, String>) -> Response)? = null,
-    ) : this({ path, method, body, readTimeout, _ -> request(path, method, body, readTimeout) }, available, device, legacy,
+    ) : this({ path, method, body, readTimeout, _ -> request(path, method, body, readTimeout) }, available, device,
         streamConnection, iconBase, webBundleCapable, discover)
 
     internal constructor(
         request: suspend (String, String, RequestBody?) -> Response,
         available: Flow<Boolean> = flowOf(true),
         device: () -> ExtensionUiContext = { deviceContext() },
-        legacy: Boolean = false,
         streamConnection: OkHttpHubConnection? = null,
         iconBase: () -> String? = { streamConnection?.route?.value?.endpoint?.url },
-    ) : this({ path, method, body, _, _ -> request(path, method, body) }, available, device, legacy, streamConnection, iconBase)
+    ) : this({ path, method, body, _, _ -> request(path, method, body) }, available, device, streamConnection, iconBase)
 
     override val nativeStream = streamConnection?.let { connection ->
         extensionStreamBindings(connection) { "paired" to "primary" }
     } ?: flowOf(null)
-    override val webBundles: Flow<persona.core.contracts.api.ExtensionWebBundleApi?> = if (webBundleCapable && !legacy && streamConnection != null) {
+    override val webBundles: Flow<persona.core.contracts.api.ExtensionWebBundleApi?> = if (webBundleCapable && streamConnection != null) {
         streamConnection.state.map { state ->
             if (state == persona.core.contracts.api.ConnectionState.Online) HttpExtensionWebBundleApi(streamConnection) else null
         }
     } else flowOf(null)
 
-    constructor(connection: OkHttpHubConnection, available: Flow<Boolean>, legacy: Boolean = false, webBundleCapable: Boolean = false) : this(
+    constructor(connection: OkHttpHubConnection, available: Flow<Boolean>, webBundleCapable: Boolean = false) : this(
         request = { path, method, body, readTimeout, writeTimeout ->
             connection.request(
                 path = path,
@@ -131,19 +124,18 @@ class HttpExtensionManagement internal constructor(
             )
         },
         available = available,
-        legacy = legacy,
         streamConnection = connection,
         webBundleCapable = webBundleCapable,
         discover = { path, headers -> connection.request(path, headers = headers) },
     )
 
-    private val base = if (legacy) "api/v1/plugins" else "api/v1/extensions"
+    private val base = "api/v1/extensions"
 
     override suspend fun extensions(): List<HubExtension> = listing().extensions
 
     override suspend fun listing(): ExtensionListing {
         val body = parse(call(path(), "GET")) as? JsonObject ?: throw HubFailure(HubError.Protocol)
-        val list = body[if (legacy) "plugins" else "extensions"] as? JsonArray ?: throw HubFailure(HubError.Protocol)
+        val list = body["extensions"] as? JsonArray ?: throw HubFailure(HubError.Protocol)
         fun flag(name: String) = (body[name] as? JsonPrimitive)?.booleanOrNull == true
         val extensions = decode { JsonCodec.decodeFromJsonElement(ListSerializer(HubExtension.serializer()), list) }
         return ExtensionListing(extensions, canInstall = flag("can_install"), markets = flag("markets"))
@@ -217,7 +209,7 @@ class HttpExtensionManagement internal constructor(
         val path = url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
         val headers = buildMap {
             put("X-Persona-UI-Platform", "android")
-            if (webBundleCapable && !legacy) put("X-Persona-UI-Capabilities", "web_bundle")
+            if (webBundleCapable) put("X-Persona-UI-Capabilities", "web_bundle")
         }
         val raw = discover?.invoke(path, headers)?.use { response ->
             if (!response.isSuccessful) throw HubFailure.from(response)
@@ -245,8 +237,8 @@ class HttpExtensionManagement internal constructor(
 
     /**
      * Streams user-picked [files] to the manager in chunks bounded by the server's `chunk_bytes`
-     * (`docs/extensions/extensions.md` "Files from the user", #29546). A hub that accepts uploads always serves
-     * `/api/v1/extensions/{id}/-`, regardless of legacy feature flags. Bytes are streamed through a fixed 64 KiB
+     * (`docs/extensions/extensions.md` "Files from the user", #29546). The route is always
+     * `/api/v1/extensions/{id}/-`. Bytes are streamed through a fixed 64 KiB
      * buffer and never loaded whole into memory; on failure or cancellation any started uploads are deleted.
      */
     override suspend fun uploadUiFiles(
@@ -501,7 +493,7 @@ class HttpExtensionManagement internal constructor(
     }
 
     override suspend fun previewFromMarket(market: String, extension: String): ExtensionPreview =
-        read(call(hubPath("catalog", "preview"), "POST", buildJsonObject { put("market", market); put(if (legacy) "plugin" else "extension", extension) }),
+        read(call(hubPath("catalog", "preview"), "POST", buildJsonObject { put("market", market); put("extension", extension) }),
             ExtensionPreview.serializer())
 
     override suspend fun install(preview: ExtensionPreview): ExtensionDetail =
@@ -721,7 +713,7 @@ class HttpExtensionManagement internal constructor(
     /** Every detail-returning settings request opts into entry lists and plain object lists so responses never hide those editors. */
     private fun withEntryLists(path: String): String = "$path${if ('?' in path) '&' else '?'}entry_lists=1&object_lists=1"
 
-    /** `/api/v1/extensions[/id/…]` (or `/api/v1/plugins`); an empty last segment keeps the trailing slash the detail route has. */
+    /** `/api/v1/extensions[/id/…]`; an empty last segment keeps the trailing slash the detail route has. */
     private fun path(id: String? = null, vararg rest: String): String {
         if (id != null) require(id.matches(ExtensionId)) { "Invalid extension id" }
         return HttpUrl.Builder().scheme("https").host("example.com").addPathSegments(base).apply {

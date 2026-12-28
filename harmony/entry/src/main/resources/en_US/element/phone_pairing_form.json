@@ -113,6 +113,22 @@
       "value": "Inline camera preview isn't available here. Use Full-Screen Scanner or Choose from Photos."
     },
     {
+      "name": "phone_pair_camera_denied",
+      "value": "Camera permission is off. Enable it in Settings, or use Full-Screen Scanner or Choose from Photos."
+    },
+    {
+      "name": "phone_pair_open_settings",
+      "value": "Settings"
+    },
+    {
+      "name": "phone_pair_camera_failed",
+      "value": "Couldn't start the scanner camera. Check if it's in use, or choose a photo / enter manually."
+    },
+    {
+      "name": "phone_pair_scan_unavailable",
+      "value": "System scanner isn't supported on this device. Choose from Photos or enter manually."
+    },
+    {
       "name": "phone_pair_computer_link",
       "value": "This QR code is for adding a computer (Persona Link), not connecting a phone."
     },
@@ -123,6 +139,26 @@
     {
       "name": "hub_identity_error",
       "value": "Hub identity or TLS pin verification failed. Scan a fresh QR code or check the address and fingerprint."
+    },
+    {
+      "name": "credentials_require_https",
+      "value": "This address doesn't allow plaintext pairing credentials. Use HTTPS with TLS or scan a fresh QR code."
+    },
+    {
+      "name": "invalid_pairing",
+      "value": "The pairing link or code is invalid. Generate a new one and try again."
+    },
+    {
+      "name": "invalid_pin",
+      "value": "Invalid TLS fingerprint format. Scan a fresh pairing QR code."
+    },
+    {
+      "name": "hub_unavailable",
+      "value": "Can't reach this hub right now. Check the network, address, or firewall settings."
+    },
+    {
+      "name": "pairing_already_used",
+      "value": "This pairing link has already been used or expired. Generate a new QR code."
     }
   ]
 }

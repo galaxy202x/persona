@@ -232,14 +232,32 @@ func atomicWriteJSON(path string, v any) error {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(b); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
+	cleanup = false
 	return nil
 }
 
@@ -282,6 +300,18 @@ func (s *Store) AddProposal(in ProposeInput) (Proposal, error) {
 		}
 	}
 
+	beforeProposals := append([]Proposal(nil), s.proposals...)
+	beforeNextSeq := s.nextSeq
+	if in.SupersedePrefix != "" {
+		for i := range s.proposals {
+			q := &s.proposals[i]
+			if q.Status == StatusPending && (q.DedupeKey == in.SupersedePrefix || strings.HasPrefix(q.DedupeKey, in.SupersedePrefix+":")) {
+				q.Status = StatusExpired
+				q.UndoUntil = nil
+				q.UpdatedAt = now
+			}
+		}
+	}
 	s.nextSeq++
 	id := ProposalID(fmt.Sprintf("qp_%06d", s.nextSeq))
 	p := Proposal{
@@ -316,6 +346,8 @@ func (s *Store) AddProposal(in ProposeInput) (Proposal, error) {
 	evicted := stored.Status != StatusPending
 
 	if err := s.saveProposalsLocked(); err != nil {
+		s.proposals = beforeProposals
+		s.nextSeq = beforeNextSeq
 		return Proposal{}, err
 	}
 	auditEvent := "proposed"
@@ -334,6 +366,77 @@ func (s *Store) AddProposal(in ProposeInput) (Proposal, error) {
 		return stored.Clone(), ErrDeckFull
 	}
 	return stored.Clone(), nil
+}
+
+// ExpirePendingPrefix marks active pending proposals whose DedupeKey is prefix or begins with prefix + ":" expired.
+func (s *Store) ExpirePendingPrefix(prefix string) (int, error) {
+	if prefix == "" {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now().UTC()
+	var matched []int
+	for i := range s.proposals {
+		p := &s.proposals[i]
+		if p.Status == StatusPending && (p.DedupeKey == prefix || strings.HasPrefix(p.DedupeKey, prefix+":")) {
+			matched = append(matched, i)
+		}
+	}
+	if len(matched) == 0 {
+		return 0, nil
+	}
+	snapshot := append([]Proposal(nil), s.proposals...)
+	for _, i := range matched {
+		s.proposals[i].Status = StatusExpired
+		s.proposals[i].UndoUntil = nil
+		s.proposals[i].UpdatedAt = now
+	}
+	if err := s.saveProposalsLocked(); err != nil {
+		copy(s.proposals, snapshot)
+		return 0, err
+	}
+	for _, i := range matched {
+		p := &s.proposals[i]
+		_ = s.appendAuditLocked(AuditEntry{
+			Timestamp:  now,
+			Event:      "expired",
+			ProposalID: p.ID,
+			Status:     p.Status,
+			Tool:       p.ExecSpec.Tool,
+			Detail:     p.Title,
+		})
+	}
+	return len(matched), nil
+}
+
+// evictLowestPendingLocked expires the lowest-priority unexpired pending proposal other than except.
+func (s *Store) evictLowestPendingLocked(now time.Time, except ProposalID) bool {
+	idx := -1
+	for i := range s.proposals {
+		p := &s.proposals[i]
+		if p.ID == except || p.Status != StatusPending || p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
+			continue
+		}
+		if idx < 0 {
+			idx = i
+			continue
+		}
+		cur := &s.proposals[idx]
+		score := float64(p.Confidence) * s.taste[p.Category].Weight
+		curScore := float64(cur.Confidence) * s.taste[cur.Category].Weight
+		if score < curScore || score == curScore && p.CreatedAt.Before(cur.CreatedAt) {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	s.proposals[idx].Status = StatusExpired
+	s.proposals[idx].UndoUntil = nil
+	s.proposals[idx].UpdatedAt = now
+	return true
 }
 
 // evictExcessPendingLocked enforces cfg.MaxPending by expiring the lowest-priority pending items.
@@ -563,6 +666,9 @@ func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID Decis
 	if p.Status != StatusPending && !(p.Status == StatusDeferred && decision == DecisionApprove) {
 		return DecideResult{}, fmt.Errorf("%w: cannot apply %s from %s", ErrInvalidTransition, decision, p.Status)
 	}
+	if p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
+		return DecideResult{}, ErrExpired
+	}
 
 	before, rec := *p, s.taste[p.Category]
 	prior := &TasteSnapshot{ConsecutiveSkips: rec.ConsecutiveSkips}
@@ -628,6 +734,18 @@ func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID Decis
 	return DecideResult{Proposal: p.Clone(), Idempotent: false}, nil
 }
 
+// pendingCountLocked counts unexpired pending proposals, excluding expired ones not yet swept.
+func (s *Store) pendingCountLocked(now time.Time) int {
+	n := 0
+	for i := range s.proposals {
+		p := &s.proposals[i]
+		if p.Status == StatusPending && (p.ExpiresAt == nil || p.ExpiresAt.After(now)) {
+			n++
+		}
+	}
+	return n
+}
+
 // Undo restores a proposal from undo_wait, rejected, or deferred back to pending and rolls back taste.
 func (s *Store) Undo(id ProposalID) (Proposal, error) {
 	s.mu.Lock()
@@ -650,6 +768,24 @@ func (s *Store) Undo(id ProposalID) (Proposal, error) {
 		// Allowed.
 	default:
 		return Proposal{}, fmt.Errorf("%w: cannot undo from %s", ErrInvalidTransition, p.Status)
+	}
+	if p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
+		return Proposal{}, ErrExpired
+	}
+	undoingApproval := p.Status == StatusUndoWait
+	var snapshot []Proposal
+	if undoingApproval {
+		excess := s.pendingCountLocked(now) + 1 - s.cfg.MaxPending
+		if excess > 0 {
+			snapshot = append([]Proposal(nil), s.proposals...)
+			for i := 0; i < excess; i++ {
+				if !s.evictLowestPendingLocked(now, id) {
+					break
+				}
+			}
+		}
+	} else if s.pendingCountLocked(now) >= s.cfg.MaxPending {
+		return Proposal{}, ErrDeckFull
 	}
 
 	before, rec := *p, s.taste[p.Category]
@@ -681,7 +817,18 @@ func (s *Store) Undo(id ProposalID) (Proposal, error) {
 
 	oldTaste := s.taste[p.Category]
 	s.taste[p.Category] = rec
-	if err := s.saveDecisionLocked(p, before, oldTaste); err != nil {
+	if snapshot != nil {
+		if err := s.saveProposalsLocked(); err != nil {
+			copy(s.proposals, snapshot)
+			s.taste[p.Category] = oldTaste
+			return Proposal{}, err
+		}
+		if err := s.saveTasteLocked(); err != nil {
+			copy(s.proposals, snapshot)
+			s.taste[p.Category] = oldTaste
+			return Proposal{}, errors.Join(err, s.saveProposalsLocked())
+		}
+	} else if err := s.saveDecisionLocked(p, before, oldTaste); err != nil {
 		return Proposal{}, err
 	}
 	_ = s.appendAuditLocked(AuditEntry{
@@ -711,6 +858,9 @@ func (s *Store) Requeue(id ProposalID) (Proposal, error) {
 	}
 	if p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
 		return Proposal{}, ErrExpired
+	}
+	if s.pendingCountLocked(now) >= s.cfg.MaxPending {
+		return Proposal{}, ErrDeckFull
 	}
 	before := *p
 	p.Status = StatusPending

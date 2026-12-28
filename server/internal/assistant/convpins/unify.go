@@ -87,11 +87,19 @@ func ShouldApplyConversationNotes(isLeader, hasRecord, conversationOnly, ended, 
 
 // DeleteProtectionKey returns the i18n key protecting conversation id from deletion, or "" when unprotected.
 func DeleteProtectionKey(isMainOrBg, isDirectionLead, isPinned bool) string {
+	return DeleteProtectionKeyWithGroup(isMainOrBg, isDirectionLead, isPinned, false)
+}
+
+// DeleteProtectionKeyWithGroup returns the i18n key protecting conversation id from deletion,
+// distinguishing Pinned, custom sidebar tag groups, and direction leads.
+func DeleteProtectionKeyWithGroup(isMainOrBg, isDirectionLead, isPinned, isGrouped bool) string {
 	switch {
 	case isMainOrBg:
 		return "assistant-conversation_delete.protected"
 	case isPinned:
 		return "assistant-conversation_delete.pinned_protected"
+	case isGrouped:
+		return "assistant-conversation_delete.grouped_protected"
 	case isDirectionLead:
 		return "assistant-conversation_delete.lead_protected"
 	default:
@@ -102,10 +110,16 @@ func DeleteProtectionKey(isMainOrBg, isDirectionLead, isPinned bool) string {
 // DeleteProtectionKeyFor returns the i18n key protecting conversation id from deletion, allowing an active
 // direction lead (and its direction pin) to pass when endDirection is explicitly requested.
 func DeleteProtectionKeyFor(isMainOrBg, isDirectionLead, isPinned, endDirection bool) string {
+	return DeleteProtectionKeyForWithGroup(isMainOrBg, isDirectionLead, isPinned, false, endDirection)
+}
+
+// DeleteProtectionKeyForWithGroup returns the i18n key protecting conversation id from deletion,
+// allowing an active direction lead (and its pin or sidebar group) to pass when endDirection is explicitly requested.
+func DeleteProtectionKeyForWithGroup(isMainOrBg, isDirectionLead, isPinned, isGrouped, endDirection bool) string {
 	if endDirection && isDirectionLead {
-		return DeleteProtectionKey(isMainOrBg, false, false)
+		return DeleteProtectionKeyWithGroup(isMainOrBg, false, false, false)
 	}
-	return DeleteProtectionKey(isMainOrBg, isDirectionLead, isPinned)
+	return DeleteProtectionKeyWithGroup(isMainOrBg, isDirectionLead, isPinned, isGrouped)
 }
 
 // DeleteEndDirection applies the profile mutation for deleting an active direction conversation:

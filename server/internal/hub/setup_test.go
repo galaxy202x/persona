@@ -24,6 +24,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -179,7 +180,7 @@ func fakeHubWith(t *testing.T, token *string, passwordSet bool, builtinOnline fu
 			w.WriteHeader(401)
 			return
 		}
-		writeJSON(w, map[string]any{"managers": []managerInfo{{ID: "assistant", Builtin: true, Online: builtinOnline(), Deploy: "service"}}})
+		writeJSON(w, map[string]any{"managers": []federation.ManagerInfo{{ID: "assistant", Builtin: true, Online: builtinOnline(), Deploy: "service"}}})
 	})
 	mux.HandleFunc("POST /api/v1/admin/setup-code", func(w http.ResponseWriter, r *http.Request) {
 		if passwordSet {

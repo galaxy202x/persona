@@ -1,0 +1,13 @@
+<resources>
+    <string name="agents_highlights">推荐</string>
+    <string name="agents_highlights_focused">正在关注</string>
+    <string name="agents_highlights_recent">最近看过</string>
+    <string name="agents_highlights_pinned">已置顶</string>
+    <string name="agents_highlights_progress">有新进展</string>
+    <string name="agents_highlights_message">最近发过消息</string>
+    <string name="agents_highlights_viewed">%1$s看过</string>
+    <string name="agents_highlights_failed">暂时无法加载推荐。</string>
+    <string name="agents_highlights_stale">刷新失败，正在显示上次的推荐。</string>
+    <string name="agents_highlights_empty">暂时没有推荐</string>
+    <string name="agents_highlights_hint">这里会显示已置顶、正在进行和最近看过的会话。切换分组可查看全部会话。</string>
+</resources>

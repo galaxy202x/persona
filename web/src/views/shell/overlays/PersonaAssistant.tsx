@@ -1,5 +1,5 @@
 import { storeValue } from "../../../lib/compatibility";
-import { api, errorText } from "../../../lib/api";
+import { api, credentialOwner, errorText } from "../../../lib/api";
 // The Persona tab: the headless assistant on the hub's machine (docs/assistant/assistant.md). `/` (and the old `/persona`) is the main
 // conversation, `/persona/<id>` one of them, `/persona/new` a new one-off conversation. With no main conversation yet, the first
 // message on `/` starts it.
@@ -214,7 +214,14 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
     return page && (page.manager ?? "") === manager ? page : null;
   }, [scope, manager, sid, fresh, assistant]);
   const roster = useRoster();
-  const hinted = !sid && !fresh && !assistant && !cached ? rosterMain(roster, manager) : null;
+  const routeHint = useStore((s) => s.startupMain);
+  // During a restart the first roster may know the manager but not its main yet.
+  // Keep the mounted transcript until a complete route or a different identity arrives.
+  const fallback = routeHint && routeHint.owner === credentialOwner()
+    && (!(manager || roster?.default) || routeHint.manager === (manager || roster?.default))
+    && (!roster || roster.managers.some((m) => m.id === routeHint.manager && m.online && (!m.main || m.main === routeHint.sessionID)))
+    ? routeHint : null;
+  const hinted = !sid && !fresh && !assistant && !cached ? rosterMain(roster, manager) ?? fallback : null;
   const main = assistant?.main ?? cached?.sessionID ?? hinted?.sessionID;
   // this tab cleared the main conversation's context (/clear, lib/main-clear.ts): until the next one starts, its page
   // keeps the conversation's layout

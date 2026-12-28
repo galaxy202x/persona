@@ -74,7 +74,7 @@ func TestCodexCardsListed(t *testing.T) {
 		t.Errorf("approval card %+v", a)
 	}
 	// Not blocked: the screen is not read for an approval.
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusIdle}
+	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusIdle})
 	f.reset()
 	if cards := n.codexCardsNow(context.Background(), ""); len(cards) != 1 || len(f.trace("pane.read")) != 0 {
 		t.Errorf("idle: cards %d, reads %v", len(cards), f.trace("pane.read"))
@@ -96,9 +96,9 @@ func TestOSC7501GatesPeriodicCodexApprovalReads(t *testing.T) {
 		{"cleared", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := n.agents[cxID]
+			a := n.panes.Agent(cxID)
 			a.OSC7501 = tc.report
-			n.agents[cxID] = a
+			seedLiveAgentLocked(n, cxID, a)
 			f.reset()
 			cards := n.codexCardsNow(t.Context(), "")
 			if len(cards) == 0 || len(cards[0].ix.Questions) != 1 {
@@ -642,9 +642,9 @@ func TestCodexDismissedApprovalKeptOverAFailedRead(t *testing.T) {
 	if err := n.codexAnswer(context.Background(), cxID, id, proto.Resolution{Dismiss: true}); err != nil {
 		t.Fatal(err)
 	}
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusWorking, Cwd: "/private/tmp/project"}
+	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusWorking, Cwd: "/private/tmp/project"})
 	n.syncCodexCards(context.Background()) // not blocked: the screen is not read
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusBlocked, Cwd: "/private/tmp/project"}
+	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusBlocked, Cwd: "/private/tmp/project"})
 	n.syncCodexCards(context.Background())
 	if n.cx.sent != "" {
 		t.Fatalf("listed again without the dialog having gone: %q", n.cx.sent)
@@ -675,9 +675,9 @@ func TestCodexAnsweredApprovalAskedAgainIsListedAtOnce(t *testing.T) {
 
 	// Held but never seen gone (the screen not read: the session not blocked), it stays held.
 	n.cx.hold(cxID, id)
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusWorking, Cwd: "/private/tmp/project"}
+	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusWorking, Cwd: "/private/tmp/project"})
 	n.syncCodexCards(context.Background())
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusBlocked, Cwd: "/private/tmp/project"}
+	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: proto.StatusBlocked, Cwd: "/private/tmp/project"})
 	n.syncCodexCards(context.Background())
 	if n.cx.sent != "" {
 		t.Fatalf("listed during its hold without the dialog having gone: %q", n.cx.sent)

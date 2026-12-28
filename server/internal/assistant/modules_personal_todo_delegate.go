@@ -37,7 +37,7 @@ func (p personalTodoPort) delegateLocked(ctx context.Context, store db.PersonalT
 	if !ok {
 		return modapi.PersonalTodoDelegation{}, false, modapi.ErrPersonalTodoNotFound
 	}
-	item, err := p.projectOne(ctx, current)
+	item, err := p.projectOne(ctx, current, nil)
 	if err != nil {
 		return modapi.PersonalTodoDelegation{}, false, err
 	}

@@ -17,7 +17,7 @@ func TestSwitchLoadAndAbsentRowDefault(t *testing.T) {
 	var reads atomic.Int32
 	sw := NewSwitch(time.Minute, clock.now, nil, nil, func() (bool, bool, bool) {
 		reads.Add(1)
-		return true, false, true // absent hub.ln_mode row
+		return true, false, true // implicit enabled field
 	}, nil)
 	sw.Load()
 	if enabled, explicit := sw.State(); !enabled || explicit {

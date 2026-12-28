@@ -39,6 +39,7 @@ vi.mock("./api", async (orig) => {
   };
 });
 
+import { setToken } from "./api";
 import { activateInboxScopes, chooseScope, getInboxScopes, loadScopes, parseScopes, parseUnavailable, reloadScoped, resetInboxScopesForTests, SCOPE_KEY, SCOPE_POLL_MS, scopedOutcome, scopeForSession, scopeSections, scopeWaiting, useInboxScopePolling, useInboxScopeRows, type InboxScope, type InboxScopeState, type ScopedResult } from "./inbox-scopes";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -333,6 +334,105 @@ describe("the store", () => {
     chooseScope(reviewer);
     await flush();
     expect(getInboxScopes()).toMatchObject({ pick: reviewer, members: null, status: "failed" });
+  });
+
+  it("does not block the next manager's scoped read or leave busy false when switching managers mid-flight", async () => {
+    let releaseM1!: () => void;
+    localStorage.setItem(SCOPE_KEY, JSON.stringify({ "m-1": reviewer, "m-2": release }));
+    hub.answer = (path) => {
+      if (path === "/inbox/scopes") return Promise.resolve({ status: 200, body: { scopes: [reviewer, release] } });
+      if (path.includes(encodeURIComponent(reviewer.id))) {
+        return new Promise<Reply>((done) => {
+          releaseM1 = () => done({ status: 200, body: scoped(["stale-m1"]) });
+        });
+      }
+      return Promise.resolve({ status: 200, body: { items: [{ id: "fresh-m2" }], scope: { id: release.id, name: release.name, channels: [] } } });
+    };
+    activateInboxScopes("m-1");
+    await flush();
+    expect(getInboxScopes().busy).toBe(true);
+
+    // Switch to m-2 while m-1's scoped read is still pending: m-2 must load immediately without waiting for m-1.
+    activateInboxScopes("m-2");
+    await flush();
+    expect(getInboxScopes().manager).toBe("m-2");
+    expect(getInboxScopes().status).toBe("ok");
+    expect([...getInboxScopes().members!]).toEqual(["fresh-m2"]);
+
+    // Late m-1 response must not overwrite m-2.
+    releaseM1();
+    await flush();
+    expect([...getInboxScopes().members!]).toEqual(["fresh-m2"]);
+    expect(getInboxScopes().busy).toBe(false);
+  });
+
+  it("clears busy immediately when switching to all channels mid-flight and does not block a newly chosen scope", async () => {
+    let releaseFirst!: () => void;
+    hub.answer = (path) => {
+      if (path === "/inbox/scopes") return Promise.resolve({ status: 200, body: { scopes: [reviewer, release] } });
+      if (path.includes(encodeURIComponent(reviewer.id))) {
+        return new Promise<Reply>((done) => {
+          releaseFirst = () => done({ status: 200, body: scoped(["stale"]) });
+        });
+      }
+      return Promise.resolve({ status: 200, body: { items: [{ id: "release-item" }], scope: { id: release.id, name: release.name, channels: [] } } });
+    };
+    activateInboxScopes("");
+    chooseScope(reviewer);
+    await flush();
+    expect(getInboxScopes().busy).toBe(true);
+
+    chooseScope(null);
+    expect(getInboxScopes().busy).toBe(false);
+
+    chooseScope(release);
+    await flush();
+    expect([...getInboxScopes().members!]).toEqual(["release-item"]);
+
+    releaseFirst();
+    await flush();
+    expect([...getInboxScopes().members!]).toEqual(["release-item"]);
+  });
+
+  it("clears scopes, persisted picks, and in-flight reads on credential change", async () => {
+    let releaseOldScopes!: () => void;
+    let releaseOldScoped!: () => void;
+    setToken("token-a");
+    try {
+      serve({ scopes: [reviewer] }, { status: 200, body: scoped(["secret-a"]), etag: 'W/"etag-a"' });
+      activateInboxScopes("");
+      chooseScope(reviewer);
+      await flush();
+      expect([...getInboxScopes().members!]).toEqual(["secret-a"]);
+      expect(localStorage.getItem(SCOPE_KEY)).not.toBeNull();
+
+      // Start slow requests under Account A, then switch credentials to Account B before they settle.
+      hub.answer = (path) => {
+        if (path === "/inbox/scopes") {
+          return new Promise<Reply>((done) => {
+            releaseOldScopes = () => done({ status: 200, body: { scopes: [projects] } });
+          });
+        }
+        return new Promise<Reply>((done) => {
+          releaseOldScoped = () => done({ status: 200, body: scoped(["stale-secret-a"]) });
+        });
+      };
+      void loadScopes(true);
+      void reloadScoped();
+      await flush();
+
+      setToken("token-b");
+      expect(getInboxScopes()).toMatchObject({ manager: null, scopes: null, pick: null, members: null, etag: "", status: "idle", busy: false });
+      expect(localStorage.getItem(SCOPE_KEY)).toBeNull();
+
+      // Late responses from Account A must not land in Account B.
+      releaseOldScopes();
+      releaseOldScoped();
+      await flush();
+      expect(getInboxScopes()).toMatchObject({ manager: null, scopes: null, pick: null, members: null, status: "idle" });
+    } finally {
+      setToken("");
+    }
   });
 });
 

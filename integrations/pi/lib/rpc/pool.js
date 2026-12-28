@@ -12,6 +12,12 @@ function busyError(message) {
   return error
 }
 
+function stoppingError() {
+  const error = new Error('worker pool is stopping')
+  error.code = 'runtime_away'
+  return error
+}
+
 export function createWorkerPool({
   create,
   busy,
@@ -68,17 +74,14 @@ export function createWorkerPool({
   }
 
   async function reserve(seed) {
-    if (stopped) {
-      const error = new Error('worker pool is stopping')
-      error.code = 'runtime_away'
-      throw error
-    }
+    if (stopped) throw stoppingError()
     if (workers.size >= limit) {
       const oldest = [...workers].filter(available).sort((a, b) => a.usedAt - b.usedAt)[0]
       if (!oldest) {
         throw busyError('All assistant execution processes are busy; try again shortly')
       }
       await retire(oldest)
+      if (stopped) throw stoppingError()
     }
     const worker = { acp: null, session: null, leases: 1, retiring: false, usedAt: now() }
     workers.add(worker)
@@ -87,6 +90,10 @@ export function createWorkerPool({
     } catch (err) {
       workers.delete(worker)
       throw err
+    }
+    if (stopped) {
+      await retire(worker).catch(() => {})
+      throw stoppingError()
     }
     return worker
   }
@@ -101,11 +108,7 @@ export function createWorkerPool({
   }
 
   async function acquire(session) {
-    if (stopped) {
-      const error = new Error('worker pool is stopping')
-      error.code = 'runtime_away'
-      throw error
-    }
+    if (stopped) throw stoppingError()
     const existing = sessions.get(session.id)
     if (existing && !existing.retiring) {
       existing.leases += 1
@@ -132,7 +135,9 @@ export function createWorkerPool({
   }
 
   async function reap() {
+    if (stopped) return
     for (const worker of [...workers]) {
+      if (stopped) return
       if (available(worker) && now() - worker.usedAt >= idleMs) {
         await retire(worker)
       }
@@ -183,7 +188,11 @@ export function createWorkerPool({
     release,
     discard: (worker) => serial(() => retire(worker)),
     reap: () => serial(() => reap()),
-    stop: () => serial(() => stop()),
+    stop: () => {
+      stopped = true
+      clearReaper()
+      return serial(() => stop())
+    },
   }
 }
 

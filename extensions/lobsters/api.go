@@ -35,6 +35,13 @@ func newClient(base string) *client {
 	}, cache: map[string]cached{}}
 }
 
+func isContextCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+}
+
 func (c *client) get(ctx context.Context, path string, fresh time.Duration) ([]byte, error) {
 	c.mu.Lock()
 	old, ok := c.cache[path]
@@ -49,6 +56,9 @@ func (c *client) get(ctx context.Context, path string, fresh time.Duration) ([]b
 	req.Header.Set("Accept", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
+		if isContextCanceled(ctx, err) {
+			return nil, context.Canceled
+		}
 		if ok {
 			return old.data, fmt.Errorf("cached Lobsters data is stale: %w", errUnavailable)
 		}
@@ -57,6 +67,9 @@ func (c *client) get(ctx context.Context, path string, fresh time.Duration) ([]b
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil {
+		if isContextCanceled(ctx, err) {
+			return nil, context.Canceled
+		}
 		return nil, errUnavailable
 	}
 	if len(data) > 4<<20 {
@@ -122,8 +135,14 @@ func (c *client) story(ctx context.Context, id string) (story, error) {
 }
 
 func validID(id string) error {
-	if len(id) == 0 || len(id) > 32 || strings.TrimSpace(id) != id || strings.ContainsAny(id, "\x00\r\n/") {
+	if len(id) == 0 || len(id) > 32 {
 		return errors.New("invalid Lobsters story ID")
+	}
+	for i := range len(id) {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return errors.New("invalid Lobsters story ID")
+		}
 	}
 	return nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -214,6 +216,72 @@ func TestRunDailyFailureAfterCommitStartedEmitsPublish(t *testing.T) {
 	}
 	if got := publishCalls.Load(); got < 1 {
 		t.Fatalf("Publish() calls after commit-started failure = %d, want >= 1", got)
+	}
+}
+
+// TestRunDailyFailureInCommitTxnEmitsPublish verifies that when CommitTxn()
+// itself fails (e.g., staged items-v3.txn.json promotion fails before stage1 /
+// Save runs), RunDaily still treats commit as started and emits Publish()
+// during rollback even when pause == nil, noted == 0, and split is unused.
+func TestRunDailyFailureInCommitTxnEmitsPublish(t *testing.T) {
+	dir := t.TempDir()
+	c := openCkptCurator(t, dir, &failingAfterUsageModel{err: errors.New("unexpected model call")}, ckptClock(), false)
+	c.Live = &Live{}
+	c.St.Lock()
+	c.St.S.Entries["e-commit-txn-fail"] = &entry.Entry{
+		ID: "e-commit-txn-fail", Facet: entry.Work, Grain: entry.Class, Status: entry.Stable,
+		Text: "CommitTxn failure still publishes rollback snapshot", Count: 3, First: "2026-12-01", Last: "2026-12-05",
+		Evidence: []entry.Evidence{
+			{Source: entry.SrcChat, Ref: "chats/c-1", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", Quote: "commit txn check"},
+		},
+	}
+	if err := c.St.Save(); err != nil {
+		c.St.Unlock()
+		t.Fatalf("Save seed: %v", err)
+	}
+	// Seed items-v3.json so AcquireItems()/release stages items-v3.txn.json during the daily transaction.
+	if err := os.WriteFile(filepath.Join(dir, store.ItemsSidecarFile), []byte("{}\n"), 0o600); err != nil {
+		c.St.Unlock()
+		t.Fatalf("write items sidecar: %v", err)
+	}
+	c.Publish()
+	c.St.Unlock()
+
+	c.Src = &failingDaySource{Source: c.Src, err: nil}
+	var publishCalls atomic.Int32
+	c.OnPublish = func(*store.State) { publishCalls.Add(1) }
+
+	var preCommitErr error
+	hooks := DailyCommitHooks{
+		PreCommit: func(string, *store.Run) {
+			rel, err := c.St.AcquireItems()
+			if err != nil {
+				preCommitErr = err
+				return
+			}
+			rel()
+			// Remove staged items-v3.txn.json so CommitTxn()'s os.Rename fails directly.
+			if err := os.Remove(filepath.Join(dir, "items-v3.txn.json")); err != nil {
+				preCommitErr = err
+			}
+		},
+	}
+
+	_, err := c.RunDaily(WithDailyCommitHooks(context.Background(), hooks), ckptDay, false)
+	if preCommitErr != nil {
+		t.Fatalf("PreCommit setup failed: %v", preCommitErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "promote staged items") {
+		t.Fatalf("expected CommitTxn promote-staged-items error from RunDaily, got %v", err)
+	}
+	if c.St.LastReloadSwappedSplit() {
+		t.Fatal("expected non-split store to have LastReloadSwappedSplit() == false so commitStarted is tested in isolation")
+	}
+	if got := c.St.LastReloadReplayedHistory(); got != 0 {
+		t.Fatalf("expected LastReloadReplayedHistory() == 0, got %d", got)
+	}
+	if got := publishCalls.Load(); got < 1 {
+		t.Fatalf("Publish() calls after CommitTxn() failure = %d, want >= 1", got)
 	}
 }
 

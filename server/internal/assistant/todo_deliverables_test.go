@@ -43,7 +43,7 @@ func TestTaskDeliverablesFinalReplyIsBoundAndEnded(t *testing.T) {
 			if mode == "peer" {
 				prompt.From = "another-session"
 			}
-			items := []proto.Item{prompt, {Role: "assistant", Kind: proto.KindText, Text: "file: /tmp/report.html\nfile: /tmp/preview.png\nhttps://example.com/report", TS: at}}
+			items := []proto.Item{prompt, {Role: "system", Kind: proto.KindNotice, Text: "Persona refused an action.", TS: at}, {Role: "assistant", Kind: proto.KindText, Text: "file: /tmp/report.html\nfile: /tmp/preview.png\nhttps://example.com/report", TS: at}}
 			if mode != "running" {
 				items = append(items, proto.Item{ID: "end", Kind: "turn_duration", TS: at})
 			}

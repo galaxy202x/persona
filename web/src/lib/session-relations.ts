@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { cleanWorkerTitle, isAtsTaskSession } from "./agent-groups";
+import { isAtsTaskSession } from "./agent-groups";
 import { autoOrigin, type TaskChatFallback } from "./conversation-origins";
 import { conversationPage, spacePage } from "./conversation-page";
 import { conversationTitle } from "./conversations";
@@ -8,6 +8,23 @@ import type { Route } from "./router";
 import { timeMs } from "./times";
 import type { Todo } from "./todos";
 import type { Session } from "./types";
+
+/** Strip noisy ATS / prompt boilerplate prefixes so worker titles stay readable in compact navigation controls. */
+export function cleanWorkerTitle(title: string | undefined, fallback?: string): string {
+  let text = (title ?? "").replace(/\s+/g, " ").trim();
+  text = text.replace(/^ATS\s*·\s*/i, "").trim();
+  const boilerplate = /^(?:你是《[^》]+》(?:\s*[（(]todo_[^）)]+[）)])?\s*(?:的)?|\[To-do context handoff[^\]]*\]\s*)/i;
+  if (boilerplate.test(text)) {
+    const stripped = text.replace(boilerplate, "").replace(/^[：:·\-\s]+/, "").trim();
+    const cleanFallback = (fallback ?? "").replace(/^ATS\s*·\s*/i, "").trim();
+    if (cleanFallback && !boilerplate.test(cleanFallback) && (!stripped || stripped.length > 48)) {
+      text = cleanFallback;
+    } else if (stripped) {
+      text = stripped;
+    }
+  }
+  return text || (fallback ?? "").trim();
+}
 
 interface SessionAddress {
   sid: string;

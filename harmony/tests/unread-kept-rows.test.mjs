@@ -33,7 +33,7 @@ registerHooks({
     }
     if (context.parentURL?.includes('/entry/src/main/ets/')) {
       const resolved = new URL(specifier, context.parentURL);
-      if (['/SessionRelations','/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire', '/VoiceLintWire'].some((n) => resolved.pathname.endsWith(n))) {
+      if (['/SessionArchive', '/SessionRelations','/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire', '/VoiceLintWire'].some((n) => resolved.pathname.endsWith(n))) {
         resolved.pathname += '.ets';
       } else if (!/\.[a-z]+$/i.test(resolved.pathname)) {
         resolved.pathname += '.ts';

@@ -94,6 +94,12 @@ const CASES: Case[] = [
     sessions: [session("s_ask", "t_ask", { state: "needs_you", status: "blocked" })],
   },
   {
+    name: "its Agent waits in its terminal, no detail read",
+    full: wide("t_term", { agents: [agent("s_term")], view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 } }),
+    summary: narrow("t_term", { phase: "needs_you", needs: { kind: "terminal", since: at(2) } }),
+    sessions: [session("s_term", "t_term", { state: "needs_you", status: "blocked" })],
+  },
+  {
     name: "settled supervised finish, unseen (judge unable to assess)",
     full: wide("t_fin", {
       agents: [agent("s_fin")],

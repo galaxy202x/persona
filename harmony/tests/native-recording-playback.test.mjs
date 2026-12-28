@@ -7,15 +7,16 @@ let sdk;
 globalThis.__playbackSdk = () => sdk;
 const modules = {
   '@kit.AbilityKit': 'export const abilityAccessCtrl = {}, common = {}, Permissions = {};',
-  '@kit.CoreSpeechKit': 'export const speechRecognizer = {}; export const textToSpeech={createEngine(){throw new Error("unexpected meeting speech output");}};',
-  '@kit.ArkTS': 'export const util = {};',
+  '@kit.CoreSpeechKit': 'export const speechRecognizer = { createEngine: (...args) => globalThis.__playbackSdk().createSpeechEngine(...args) }; export const textToSpeech={createEngine(){throw new Error("unexpected meeting speech output");}};',
+  '@kit.ArkTS': 'export const util = { generateRandomUUID: () => "speech-session-1" };',
   '@kit.CoreFileKit': `export const fileIo = {
     OpenMode: {READ_ONLY: 0},
-    statSync: (...args) => globalThis.__playbackSdk().stat(...args),
-    readTextSync: (...args) => globalThis.__playbackSdk().manifest(...args),
-    openSync: (...args) => globalThis.__playbackSdk().open(...args),
-    readSync: (...args) => globalThis.__playbackSdk().read(...args),
-    closeSync: (...args) => globalThis.__playbackSdk().close(...args)
+    stat: async (...args) => globalThis.__playbackSdk().stat(...args),
+    readText: async (...args) => globalThis.__playbackSdk().manifest(...args),
+    open: async (...args) => globalThis.__playbackSdk().open(...args),
+    read: async (...args) => globalThis.__playbackSdk().read(...args),
+    fsync: async (...args) => globalThis.__playbackSdk().fsync?.(...args),
+    close: async (...args) => globalThis.__playbackSdk().close(...args)
   };`,
   '@kit.AudioKit': `export const audio = {
     AudioState: {STATE_RUNNING: 2}, AudioChannel: {CHANNEL_1: 1},
@@ -39,7 +40,7 @@ registerHooks({
     return next(url, context);
   }
 });
-const {NativeRecording} = await import('../entry/src/main/ets/platform/NativeRecording.ets');
+const {NativeMeetingSpeech, NativeRecording} = await import('../entry/src/main/ets/platform/NativeRecording.ets');
 
 async function fixture() {
   const id = '00000000-0000-4000-8000-000000000001';
@@ -49,7 +50,7 @@ async function fixture() {
   const renderer = {
     state: 0, started: 0, stopped: 0, drained: 0, released: 0,
     on(name, ...args) {
-      if (name === 'markReach') assert.equal(args[0], 3);
+      if (name === 'markReach') assert.equal(args[0], Math.floor(state.size / 2));
       events.set(name, args.at(-1));
     },
     off(name) { events.delete(name); },
@@ -72,7 +73,7 @@ async function fixture() {
       for (let i = 0; i < length; i++) bytes[i] = ++this.readBytes;
       return length;
     },
-    close(file) { assert.equal(file.fd, 42); this.closed++; },
+    close(file) { if (typeof file === 'object') assert.equal(file.fd, 42); this.closed++; },
     async createRenderer(config) {
       this.creates++;
       assert.deepEqual(config.streamInfo, {samplingRate: 16000, channels: 1, sampleFormat: 16, encodingType: 0});
@@ -110,6 +111,7 @@ test('an owner revoked during native output creation cannot start or read local 
   let active = true, completions = 0;
   const opening = platform.playLocal(entry, () => active, () => completions++);
   const rejected = assert.rejects(opening, /request_updated/);
+  for (let i = 0; i < 20 && state.creates === 0; i++) await new Promise((r) => setImmediate(r));
   assert.equal(state.creates, 1);
   active = false; await platform.stopPlayback(); gate.resolve(); await rejected;
   assert.deepEqual([renderer.started, state.readBytes, state.closed, renderer.released, completions], [0, 0, 1, 1, 0]);
@@ -157,4 +159,95 @@ test('a stop racing an unfinished synthetic echo reconfiguration releases the ne
   const change=platform.enableSpeakerEcho(entry.id);await created.promise;
   const stop=platform.stop();gate.resolve();assert.equal(await change,false);await stop;
   assert.deepEqual([starts,releases,platform.capturer,platform.fileDescriptor],[0,1,undefined,-1]);
+});
+
+test('stopping NativeMeetingSpeech before onStart settles finish and open immediately without calling engine.finish or waiting on timers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { state } = await fixture();
+  const listening = Promise.withResolvers();
+  const engine = {
+    finishCalls: 0,
+    cancelCalls: 0,
+    shutdownCalls: 0,
+    setListener() {},
+    startListening() { listening.resolve(); },
+    finish() { this.finishCalls++; },
+    cancel() { this.cancelCalls++; },
+    shutdown() { this.shutdownCalls++; }
+  };
+  state.createSpeechEngine = async () => engine;
+
+  const speech = new NativeMeetingSpeech();
+  let openSettled = false;
+  let finishSettled = false;
+  let failedCalls = 0;
+
+  const opening = speech.open(() => {}, () => { failedCalls++; }).then(() => { openSettled = true; });
+  await listening.promise;
+
+  // User stops recording before Core Speech emits onStart.
+  const finishing = speech.finish().then(() => { finishSettled = true; });
+  await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+
+  assert.equal(finishSettled, true, 'finish() must settle immediately when engine never reached onStart');
+  assert.equal(openSettled, true, 'open() must unblock immediately when release() runs before onStart');
+  assert.equal(engine.finishCalls, 0, 'engine.finish() must not be called on an unstarted recognizer');
+  assert.equal(engine.cancelCalls, 1);
+  assert.equal(engine.shutdownCalls, 1);
+  assert.equal(failedCalls, 0);
+  await Promise.all([opening, finishing]);
+});
+
+test('stopPlayback waits for an in-flight async prefetch fileIo.read before closing the PCM fd', async () => {
+  const { platform, entry, state, events } = await fixture();
+  const totalBytes = 200 * 1024;
+  state.size = totalBytes;
+  state.entry = { ...entry, audioBytes: totalBytes };
+  const largeEntry = { ...entry, audioBytes: totalBytes };
+
+  let readCallCount = 0;
+  let closeDuringRead = false;
+  let readInFlight = false;
+  const thirdReadEntered = Promise.withResolvers();
+  const thirdReadGate = Promise.withResolvers();
+
+  state.read = async (fd, buffer, { length }) => {
+    assert.equal(fd, 42);
+    readCallCount++;
+    readInFlight = true;
+    try {
+      if (readCallCount === 3) {
+        thirdReadEntered.resolve();
+        await thirdReadGate.promise;
+      }
+      const bytes = new Uint8Array(buffer);
+      bytes.fill(readCallCount & 0xff, 0, length);
+      return length;
+    } finally {
+      readInFlight = false;
+    }
+  };
+  const origClose = state.close.bind(state);
+  state.close = (file) => {
+    if (readInFlight) closeDuringRead = true;
+    return origClose(file);
+  };
+
+  await platform.playLocal(largeEntry, () => true, () => {});
+  // Initial prefetch read chunks 1 & 2 (128KiB). Consuming 64KiB triggers chunk 3 async prefetch.
+  const writeData = events.get('writeData');
+  assert.equal(writeData(new ArrayBuffer(64 * 1024)), 1);
+  await thirdReadEntered.promise;
+
+  // Call stopPlayback while chunk 3 fileIo.read is still in flight.
+  let stopDone = false;
+  const stopping = platform.stopPlayback().then(() => { stopDone = true; });
+  await new Promise((r) => setImmediate(() => setImmediate(r)));
+  assert.equal(stopDone, false, 'stopPlayback must wait for in-flight async fileIo.read');
+  assert.equal(state.closed, 0, 'fd must not be closed while fileIo.read is in flight');
+
+  thirdReadGate.resolve();
+  await stopping;
+  assert.equal(closeDuringRead, false, 'fileIo.close must never race an active fileIo.read');
+  assert.equal(state.closed, 1);
 });

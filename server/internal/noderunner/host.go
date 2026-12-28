@@ -27,6 +27,7 @@ type Options struct {
 	dataDir, conv, binaryVersion string
 	command                      []string
 	orphanTimeout                time.Duration
+	detachLimit                  time.Duration
 	environment                  []string
 	cwd                          string
 	commandLine                  string
@@ -70,6 +71,7 @@ type host struct {
 	holder       string // the Controller that attached last, connected or not
 	idle         bool
 	detached     time.Time
+	detachLimit  time.Duration
 	stop         chan struct{}
 	stopOnce     sync.Once
 	cache        cacheCapability
@@ -151,8 +153,15 @@ func Run(ctx context.Context, o Options) error {
 	if unix, ok := ln.(*osproc.UnixListener); ok {
 		unix.SetUnlinkOnClose(false)
 	}
+	// Record verified pre-metadata socket ownership so forced termination before
+	// conv.json is published can safely reclaim this runner's stale socket.
+	// Defer order is LIFO: remove ownerPath before unlinking socket so a replacement
+	// runner cannot bind socket and lose its own stamp to this defer.
+	ownerPath := socket + ".owner"
+	_ = writeSocketOwner(ownerPath, os.Getpid(), id.Start)
 	defer ln.Close()
 	defer os.Remove(socket)
+	defer os.Remove(ownerPath)
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
 	}
@@ -164,7 +173,7 @@ func Run(ctx context.Context, o Options) error {
 		return err
 	}
 	defer os.RemoveAll(j.dir)
-	h := &host{meta: runnerproto.Metadata{Conv: o.conv, PID: os.Getpid(), StartTime: id.Start, RunnerProtocol: runnerproto.Protocol, BinaryVersion: o.binaryVersion, Socket: socket, Runtime: o.runtime}, journal: j, cache: o.cache, cachePolicy: o.cachePolicy, cacheTripped: make(chan struct{}), stop: make(chan struct{}), firstControl: make(chan struct{}), detached: time.Now(), inputGrace: cmp.Or(o.inputGrace, inputLostGrace)}
+	h := &host{meta: runnerproto.Metadata{Conv: o.conv, PID: os.Getpid(), StartTime: id.Start, RunnerProtocol: runnerproto.Protocol, BinaryVersion: o.binaryVersion, Socket: socket, Runtime: o.runtime}, journal: j, cache: o.cache, cachePolicy: o.cachePolicy, cacheTripped: make(chan struct{}), stop: make(chan struct{}), firstControl: make(chan struct{}), detached: time.Now(), detachLimit: o.detachLimit, inputGrace: cmp.Or(o.inputGrace, inputLostGrace)}
 	if h.cache != nil {
 		h.cache.SetTripHandler(func() {
 			h.tripOnce.Do(func() { close(h.cacheTripped) })
@@ -256,6 +265,8 @@ func Run(ctx context.Context, o Options) error {
 		<-exited
 		return err
 	}
+	// conv.json now owns the verified runner identity; drop the temporary pre-metadata stamp.
+	_ = os.Remove(ownerPath)
 	if o.ready != nil {
 		if err := o.ready(h.meta); err != nil {
 			_ = osproc.StopSession(h.child.Process.Pid, true)
@@ -279,7 +290,11 @@ func Run(ctx context.Context, o Options) error {
 	if o.orphanTimeout <= 0 {
 		o.orphanTimeout = 24 * time.Hour
 	}
-	tick := time.NewTicker(min(o.orphanTimeout, time.Minute))
+	interval := min(o.orphanTimeout, time.Minute)
+	if o.detachLimit > 0 {
+		interval = min(interval, time.Second)
+	}
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	var result error
 	running := true
@@ -318,6 +333,7 @@ func Run(ctx context.Context, o Options) error {
 			ctxDone = nil
 			h.requestStop()
 		case <-tick.C:
+			h.expireDetached(time.Now())
 			if h.cache != nil {
 				h.mu.Lock()
 				policy, idle := h.cachePolicy, h.idle
@@ -373,6 +389,45 @@ func Run(ctx context.Context, o Options) error {
 	}
 }
 
+// A detached local companion gets three edge release budgets (20s each),
+// including activation and rollback. A busy child has the same deadline.
+func (h *host) expiredLocked(now time.Time) bool {
+	return h.detachLimit > 0 && h.control == nil && now.Sub(h.detached) >= h.detachLimit
+}
+
+func (h *host) expireDetached(now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.expiredLocked(now) {
+		h.requestStop()
+	}
+}
+
+// Commit expiry and controller replacement under the same lock, before
+// sending Ready. A late connection cannot revive a retiring child.
+func (h *host) claimController(c net.Conn, controller string, reattach bool, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.detachLimit > 0 {
+		if h.expiredLocked(now) {
+			h.requestStop()
+		}
+		select {
+		case <-h.stop:
+			return false
+		default:
+		}
+	}
+	if reattach && controller != h.holder {
+		return false
+	}
+	if h.control != nil {
+		h.control.Close()
+	}
+	h.control, h.holder = c, controller
+	return true
+}
+
 func (h *host) serve(c net.Conn) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
@@ -399,17 +454,10 @@ func (h *host) serve(c net.Conn) {
 			return
 		}
 	}
-	h.mu.Lock()
-	if hello.Reattach && hello.Controller != h.holder {
-		h.mu.Unlock()
+	if !h.claimController(c, hello.Controller, hello.Reattach, time.Now()) {
 		_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: "another controller took this one's place"})
 		return
 	}
-	if h.control != nil {
-		h.control.Close()
-	}
-	h.control, h.holder = c, hello.Controller
-	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
 		if h.control == c {

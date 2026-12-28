@@ -12,7 +12,7 @@ import (
 // pick Session's promoted MarshalJSONTo.
 func TestRuntimeOriginSummaryCompatibility(t *testing.T) {
 	summary := RuntimeSummary(proto.Session{StartedByPersona: true, Host: "paseo", Background: []proto.BackgroundTask{{ID: "bg"}}})
-	for _, v := range []any{summary, &summary, []RuntimeRowSummary{summary}} {
+	for _, v := range []any{summary, &summary, []runtimeRowSummary{summary}} {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)

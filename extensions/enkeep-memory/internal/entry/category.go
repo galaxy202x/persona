@@ -288,6 +288,16 @@ func HasPersonalRelationshipCue(texts ...string) bool {
 	return false
 }
 
+// CanExemptGuardrailTexts reports whether texts carry no concrete private disclosure under guardrailConcretePrivateRe.
+func CanExemptGuardrailTexts(texts ...string) bool {
+	for _, raw := range texts {
+		if t := strings.TrimSpace(raw); t != "" && guardrailConcretePrivateRe.MatchString(t) {
+			return false
+		}
+	}
+	return true
+}
+
 // CanExemptGuardrail reports whether e is eligible for pure-interaction guardrail exemption:
 // meta-constraints on how the AI should avoid misreading the user, carrying no concrete private event, diagnosis,
 // financial figure, or legal-ID disclosure.
@@ -298,12 +308,7 @@ func CanExemptGuardrail(e *Entry) bool {
 	if !IsGuardrailExempt(e) && !strings.EqualFold(strings.TrimSpace(e.Type), LedgerKindGuardrail) {
 		return false
 	}
-	for _, raw := range e.PayloadTexts() {
-		if t := strings.TrimSpace(raw); t != "" && guardrailConcretePrivateRe.MatchString(t) {
-			return false
-		}
-	}
-	return true
+	return CanExemptGuardrailTexts(e.PayloadTexts()...)
 }
 
 // SanitizeGuardrailCategories clears non-user sensitive labels and space confinement on a GuardrailExempt entry.

@@ -152,6 +152,7 @@ func TestItemsCacheHistoryChangeWithNonZeroCursorRereadsFromZero(t *testing.T) {
 				if got := c.sessions["m1/s1"]; got == nil || got.top != 2 || got.history != next {
 					t.Fatalf("stale cache entry not replaced: %+v", got)
 				}
+				c.CommitRewrite(by, "m1", "s1", v.RewriteGen, "2|2026-11-04")
 				if next != "" {
 					h.items = append(h.items, hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "after-rewrite"})
 					v2 := readCache(t, c, h, ItemsRead{By: by, Updated: at(4, 11), After: 2, Cursor: "2|2026-11-04"})
@@ -203,9 +204,10 @@ func TestItemsCacheRewriteShortenedPropagatesAcrossReaders(t *testing.T) {
 			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "rewritten-2"},
 		}
 		fast1 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
-		if !fast1.Rewritten || len(fast1.Items) != 2 {
+		if !fast1.Rewritten || fast1.RewriteGen == 0 || len(fast1.Items) != 2 {
 			t.Fatalf("fast1: %+v", fast1)
 		}
+		c.CommitRewrite(ReadFast, "m1", "s1", fast1.RewriteGen, "")
 		h.items = append(h.items, hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "rewritten-3"})
 		fast2 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 100, Cursor: "100|2026-11-03"})
 		if fast2.Rewritten || fast2.Base != 0 || fast2.After != 0 || len(fast2.Items) != 3 || !reflect.DeepEqual(h.afters(), []int{0, 100, 0, 2}) {
@@ -321,9 +323,10 @@ func TestItemsCacheNonStaleFallbackPreservesUnnotifiedResetFor(t *testing.T) {
 
 	// Fast path detects shortened rewrite first (cold cache, no history), leaving daily and signals unnotified.
 	fast1 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
-	if !fast1.Rewritten || len(fast1.Items) != 2 {
+	if !fast1.Rewritten || fast1.RewriteGen == 0 || len(fast1.Items) != 2 {
 		t.Fatalf("fast1: %+v", fast1)
 	}
+	c.CommitRewrite(ReadFast, "m1", "s1", fast1.RewriteGen, "")
 	// A second non-stale fast read rebuilds the cache entry via the fallback path (history == "").
 	h.items = append(h.items, hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "rewritten-3"})
 	fast2 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 2, Cursor: "2|2026-11-04"})
@@ -526,9 +529,10 @@ func TestItemsCachePutReplaceIntersectsResetForAndMergesStaleCursors(t *testing.
 		h.items = slices.Clone(rewrittenTwo)
 		h.mu.Unlock()
 		fast := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 2, Cursor: "2|2026-11-03"})
-		if !fast.Rewritten || len(fast.Items) != 2 {
+		if !fast.Rewritten || fast.RewriteGen == 0 || len(fast.Items) != 2 {
 			t.Errorf("concurrent fast rewrite read: %+v", fast)
 		}
+		c.CommitRewrite(ReadFast, "m1", "s1", fast.RewriteGen, "")
 		sig := readCache(t, c, h, ItemsRead{By: ReadSignals, Updated: at(4, 10), After: 0, CursorSeq: 2, Cursor: "sig:2|2026-11-03"})
 		if !sig.Rewritten || sig.Stats.Reads != 0 || len(sig.Items) != 2 {
 			t.Errorf("concurrent signals rewrite read: %+v", sig)
@@ -962,5 +966,309 @@ func TestAgentFilter(t *testing.T) {
 		if missing := s.Status()["S3/agents"].Missing; (missing == "off") != tc.filter.Off {
 			t.Errorf("%+v: missing %q", tc.filter, missing)
 		}
+	}
+}
+
+// Zero-After rereads (same-day reruns, lookbacks, and history-less fast-only sessions) still detect shortened
+// rewrites when CursorSeq or a cached item top is above the shortened transcript's max endSeq.
+func TestItemsCacheZeroAfterRereadShortenedRewrite(t *testing.T) {
+	t.Run("cold_cache_zero_after_with_cursor_seq", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "short-1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "short-2"},
+		}}, history: "v2"}
+		c := NewItemsCache()
+		v := readCache(t, c, h, ItemsRead{
+			By: ReadDaily, Updated: at(4, 10), After: 0, CursorSeq: 80, Cursor: "80|2026-11-04",
+		})
+		if !v.Rewritten || v.RewriteGen == 0 || v.Base != 0 || v.After != 0 || len(v.Items) != 2 {
+			t.Fatalf("cold zero-after shortened view: %+v", v)
+		}
+		if want := []hubapi.ItemsQuery{{Fold: true}}; !reflect.DeepEqual(h.queries, want) {
+			t.Fatalf("queries = %+v, want single zero-after read %+v", h.queries, want)
+		}
+	})
+
+	t.Run("no_history_warm_cache_zero_cursor_seq_shortened", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: []hubapi.Item{
+			{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "m1"},
+			{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "m2"},
+			{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "m3"},
+			{Seq: 4, At: at(4, 12), Kind: hubapi.KindAgent, Text: "m4"},
+			{Seq: 5, At: at(4, 13), Kind: hubapi.KindUser, Text: "m5"},
+		}}, history: ""}
+		c := NewItemsCache()
+		first := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 13)})
+		if first.Rewritten || len(first.Items) != 5 {
+			t.Fatalf("first read: %+v", first)
+		}
+
+		h.items = []hubapi.Item{
+			{Seq: 1, At: at(4, 14), Kind: hubapi.KindUser, Text: "short-1"},
+			{Seq: 2, At: at(4, 15), Kind: hubapi.KindAgent, Text: "short-2"},
+		}
+		second := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 15)})
+		if !second.Rewritten || second.RewriteGen == 0 || len(second.Items) != 2 || second.Items[0].Text != "short-1" {
+			t.Fatalf("shortened no-history fast read: %+v", second)
+		}
+	})
+
+	t.Run("source_same_day_and_lookback_cold_cache_resets_cursor", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{
+			sessions: []hubapi.Session{{Machine: "m1", ID: "s1", Started: at(3, 8), Updated: at(4, 12)}},
+			items: []hubapi.Item{
+				{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "rewritten-day4"},
+				{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "reply-day4"},
+			},
+		}, history: ""}
+		s := With(&kb{}, h, time.UTC)
+		st := &store.State{Cursors: map[string]string{"S3/m1/s1": "80|2026-11-04"}}
+		lines := passDay(t, s, st, "2026-11-04")
+		if len(lines) != 2 || !strings.Contains(lines[0], "rewritten-day4") {
+			t.Fatalf("same-day cold rewrite lines: %v", lines)
+		}
+		if got := st.Cursors["S3/m1/s1"]; got != "2|2026-11-04" {
+			t.Fatalf("same-day cold rewrite cursor = %q, want 2|2026-11-04", got)
+		}
+
+		// Lookback to an earlier day (day < through) on a cold cache also passes CursorSeq and resets the cursor.
+		sLookback := With(&kb{}, h, time.UTC)
+		stLookback := &store.State{Cursors: map[string]string{"S3/m1/s1": "80|2026-11-04"}}
+		passDay(t, sLookback, stLookback, "2026-11-03")
+		if got := stLookback.Cursors["S3/m1/s1"]; got != "0|2026-11-03" {
+			t.Fatalf("lookback cold rewrite cursor = %q, want 0|2026-11-03", got)
+		}
+	})
+}
+
+// An uncommitted ReadFast rewrite keeps reporting Rewritten: true on retry (for example after cancellation before
+// FastSeen is persisted), and stops reporting Rewritten only after CommitRewrite for that generation runs.
+func TestItemsCacheFastRewriteStaysRewrittenUntilCommitted(t *testing.T) {
+	var initial []hubapi.Item
+	for i := 1; i <= 100; i++ {
+		initial = append(initial, hubapi.Item{Seq: i, At: at(3, 9), Kind: hubapi.KindUser, Text: "before"})
+	}
+	h := &versionedHub{hub: &hub{items: initial}, history: "v1"}
+	c := NewItemsCache()
+	readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(3, 10)})
+
+	h.history = "v2"
+	h.items = []hubapi.Item{
+		{Seq: 1, At: at(4, 9), Kind: hubapi.KindUser, Text: "v2-1"},
+		{Seq: 2, At: at(4, 10), Kind: hubapi.KindAgent, Text: "v2-2"},
+	}
+	fast1 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+	if !fast1.Rewritten || fast1.RewriteGen == 0 {
+		t.Fatalf("fast1: %+v", fast1)
+	}
+
+	// Simulate RunFast cancelled before persisting FastSeen: retrying with the same old cursor still reports Rewritten.
+	fastRetry := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+	if !fastRetry.Rewritten || fastRetry.RewriteGen != fast1.RewriteGen || fastRetry.After != 0 || len(fastRetry.Items) != 2 {
+		t.Fatalf("uncommitted fast retry: %+v", fastRetry)
+	}
+
+	// Even if ReadDaily commits a new cursor in the meantime, uncommitted ReadFast still receives Rewritten.
+	daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 100, Cursor: "100|2026-11-03"})
+	if !daily.Rewritten {
+		t.Fatalf("daily: %+v", daily)
+	}
+	c.CommitRewrite(ReadDaily, "m1", "s1", daily.RewriteGen, "2|2026-11-04")
+	fastAfterDaily := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 10), After: 2, Cursor: "2|2026-11-04"})
+	if !fastAfterDaily.Rewritten || fastAfterDaily.RewriteGen != fast1.RewriteGen {
+		t.Fatalf("uncommitted fast after daily commit: %+v", fastAfterDaily)
+	}
+
+	// Once ReadFast commits its FastSeen reset, subsequent reads (even with an old snapshot cursor) stop reporting Rewritten.
+	c.CommitRewrite(ReadFast, "m1", "s1", fastAfterDaily.RewriteGen, "")
+	h.items = append(h.items, hubapi.Item{Seq: 3, At: at(4, 11), Kind: hubapi.KindUser, Text: "v2-3"})
+	fastCommitted := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 100, Cursor: "100|2026-11-03"})
+	if fastCommitted.Rewritten || fastCommitted.Base != 0 || fastCommitted.After != 0 || len(fastCommitted.Items) != 3 {
+		t.Fatalf("fast after commit with old cursor: %+v", fastCommitted)
+	}
+
+	// A stale generation commit must not clear a subsequent rewrite's pending fast reset.
+	h.history = "v3"
+	h.items = []hubapi.Item{{Seq: 1, At: at(4, 12), Kind: hubapi.KindUser, Text: "v3-1"}}
+	dailyV3 := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 12), After: 2, Cursor: "2|2026-11-04"})
+	if !dailyV3.Rewritten || dailyV3.RewriteGen == fast1.RewriteGen {
+		t.Fatalf("dailyV3: %+v", dailyV3)
+	}
+	c.CommitRewrite(ReadFast, "m1", "s1", fast1.RewriteGen, "")
+	fastV3 := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 12), After: 2, Cursor: "2|2026-11-04"})
+	if !fastV3.Rewritten || fastV3.RewriteGen != dailyV3.RewriteGen || len(fastV3.Items) != 1 {
+		t.Fatalf("fastV3 after stale gen commit: %+v", fastV3)
+	}
+}
+
+// A same-day rewrite ending at the exact pre-rewrite seq produces the same cursor string ("5|2026-11-04");
+// committing the replacement cursor clears stale-cursor markers for that reader so subsequent reads do not loop
+// on Rewritten, while concurrent cache puts cannot resurrect pruned stale cursors.
+func TestItemsCacheSameDaySameSeqRewriteClearsStaleCursorOnCommit(t *testing.T) {
+	makeItems := func(n int, day int, text string) []hubapi.Item {
+		out := make([]hubapi.Item, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, hubapi.Item{Seq: i, At: at(day, 9), Kind: hubapi.KindUser, Text: text})
+		}
+		return out
+	}
+
+	t.Run("daily_same_day_same_seq_does_not_loop", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{
+			sessions: []hubapi.Session{{Machine: "m1", ID: "s1", Started: at(4, 8), Updated: at(4, 10)}},
+			items:    makeItems(5, 4, "v1"),
+		}, history: "v1"}
+		s := With(&kb{}, h, time.UTC)
+		st := &store.State{}
+		passDay(t, s, st, "2026-11-04")
+		if got := st.Cursors["S3/m1/s1"]; got != "5|2026-11-04" {
+			t.Fatalf("initial cursor = %q, want 5|2026-11-04", got)
+		}
+
+		// Same-day rewrite ending at the exact same seq 5.
+		h.history = "v2"
+		h.sessions = []hubapi.Session{{Machine: "m1", ID: "s1", Started: at(4, 8), Updated: at(4, 11)}}
+		h.items = makeItems(5, 4, "v2")
+		lines := passDay(t, s, st, "2026-11-04")
+		if len(lines) != 5 || !strings.Contains(lines[0], "v2") {
+			t.Fatalf("rewritten same-seq lines: %v", lines)
+		}
+		if got := st.Cursors["S3/m1/s1"]; got != "5|2026-11-04" {
+			t.Fatalf("rewritten cursor = %q, want 5|2026-11-04", got)
+		}
+
+		// Subsequent daily reads with the newly committed "5|2026-11-04" must NOT report Rewritten or full-scan.
+		next := readCache(t, s.SessionItems(), h, ItemsRead{
+			By: ReadDaily, Updated: at(5, 9), After: 5, CursorSeq: 5, Cursor: "5|2026-11-04",
+		})
+		if next.Rewritten || next.After != 5 {
+			t.Fatalf("post-commit daily read looped on rewrite: %+v", next)
+		}
+		// Uncommitted ReadFast and ReadSignals still receive Rewritten until they commit.
+		fast := readCache(t, s.SessionItems(), h, ItemsRead{
+			By: ReadFast, Updated: at(5, 9), After: 0, CursorSeq: 5, Cursor: "5|2026-11-04",
+		})
+		if !fast.Rewritten {
+			t.Fatalf("uncommitted fast after daily same-seq commit should still receive Rewritten: %+v", fast)
+		}
+		s.SessionItems().CommitRewrite(ReadFast, "m1", "s1", fast.RewriteGen, "")
+		fast2 := readCache(t, s.SessionItems(), h, ItemsRead{
+			By: ReadFast, Updated: at(5, 9), After: 5, CursorSeq: 5, Cursor: "5|2026-11-04",
+		})
+		if fast2.Rewritten || fast2.After != 5 {
+			t.Fatalf("committed fast should not loop on same-seq cursor: %+v", fast2)
+		}
+	})
+
+	t.Run("regrowth_to_pre_rewrite_seq_does_not_retrigger", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: makeItems(10, 4, "v1")}, history: "v1"}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), After: 0, Cursor: "10|2026-11-04"})
+
+		h.history = "v2"
+		h.items = makeItems(5, 4, "v2")
+		rew := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 0, CursorSeq: 10, Cursor: "10|2026-11-04"})
+		if !rew.Rewritten {
+			t.Fatalf("expected rewrite: %+v", rew)
+		}
+		c.CommitRewrite(ReadDaily, "m1", "s1", rew.RewriteGen, "5|2026-11-04")
+
+		// v2 later grows back to 10 on the same day, committing "10|2026-11-04" again.
+		h.items = makeItems(10, 4, "v2")
+		grown := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 12), After: 0, CursorSeq: 5, Cursor: "5|2026-11-04"})
+		if grown.Rewritten {
+			t.Fatalf("grown v2 should not report rewritten: %+v", grown)
+		}
+		afterRegrow := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(5, 9), After: 10, CursorSeq: 10, Cursor: "10|2026-11-04"})
+		if afterRegrow.Rewritten || afterRegrow.After != 10 {
+			t.Fatalf("after regrowth to pre-rewrite seq must not report rewritten: %+v", afterRegrow)
+		}
+	})
+
+	t.Run("concurrent_put_cannot_resurrect_committed_stale_cursor", func(t *testing.T) {
+		h := &versionedHub{hub: &hub{items: makeItems(5, 4, "v1")}, history: "v1"}
+		c := NewItemsCache()
+		readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), Cursor: "5|2026-11-04"})
+
+		h.history = "v2"
+		h.items = makeItems(5, 4, "v2")
+		rew := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 0, CursorSeq: 5, Cursor: "5|2026-11-04"})
+		if !rew.Rewritten {
+			t.Fatalf("expected rewrite: %+v", rew)
+		}
+
+		// Start a concurrent ReadFast that snapshots staleCursors containing "5|2026-11-04"; during its hub read,
+		// ReadDaily commits "5|2026-11-04". When ReadFast calls put(), it must not resurrect "5|2026-11-04".
+		h.items = makeItems(6, 4, "v2")
+		h.during = func() {
+			c.CommitRewrite(ReadDaily, "m1", "s1", rew.RewriteGen, "5|2026-11-04")
+		}
+		fast := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 12), After: 0, CursorSeq: 5, Cursor: "5|2026-11-04"})
+		if !fast.Rewritten || len(fast.Items) != 6 {
+			t.Fatalf("concurrent fast: %+v", fast)
+		}
+		dailyAfter := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 12), After: 5, CursorSeq: 5, Cursor: "5|2026-11-04"})
+		if dailyAfter.Rewritten || dailyAfter.After != 5 {
+			t.Fatalf("daily after concurrent put resurrected stale cursor: %+v", dailyAfter)
+		}
+	})
+}
+
+func TestItemsCacheFastCommitPrunesFastStaleCursorBits(t *testing.T) {
+	makeItems := func(n int, day int, text string) []hubapi.Item {
+		out := make([]hubapi.Item, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, hubapi.Item{Seq: i, At: at(day, 9), Kind: hubapi.KindUser, Text: text})
+		}
+		return out
+	}
+
+	h := &versionedHub{hub: &hub{items: makeItems(5, 4, "v1")}, history: "v1"}
+	c := NewItemsCache()
+	readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 10), Cursor: "5|2026-11-04"})
+
+	// Same-day rewrite ending at the same seq 5; ReadFast observes the rewrite first.
+	h.history = "v2"
+	h.items = makeItems(5, 4, "v2")
+	fast := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 0, CursorSeq: 5, Cursor: "5|2026-11-04"})
+	if !fast.Rewritten || fast.RewriteGen == 0 {
+		t.Fatalf("fast rewrite: %+v", fast)
+	}
+
+	// Committing ReadFast must clear maskFast from staleCursors while keeping maskDaily until ReadDaily commits.
+	c.CommitRewrite(ReadFast, "m1", "s1", fast.RewriteGen, "")
+	c.mu.Lock()
+	gotMask := c.sessions["m1/s1"].staleCursors["5|2026-11-04"]
+	c.mu.Unlock()
+	if gotMask&maskFast != 0 || gotMask&maskDaily == 0 {
+		t.Fatalf("staleCursors mask after fast commit = %#x, want maskDaily only", gotMask)
+	}
+
+	// With maskFast pruned, a subsequent ReadFast using the same-seq cursor must not force After to 0.
+	fastAfter := readCache(t, c, h, ItemsRead{By: ReadFast, Updated: at(4, 11), After: 5, CursorSeq: 5, Cursor: "5|2026-11-04"})
+	if fastAfter.Rewritten || fastAfter.After != 5 {
+		t.Fatalf("fast after commit forced zero/rewrite: %+v", fastAfter)
+	}
+
+	// ReadDaily has not committed yet: it still receives Rewritten, and recording its stale cursor must not
+	// re-introduce the already-committed maskFast bit.
+	daily := readCache(t, c, h, ItemsRead{By: ReadDaily, Updated: at(4, 11), After: 5, CursorSeq: 5, Cursor: "5|2026-11-04"})
+	if !daily.Rewritten || daily.After != 0 || daily.RewriteGen != fast.RewriteGen {
+		t.Fatalf("uncommitted daily after fast commit: %+v", daily)
+	}
+	c.mu.Lock()
+	gotMaskAfterDailyRead := c.sessions["m1/s1"].staleCursors["5|2026-11-04"]
+	c.mu.Unlock()
+	if gotMaskAfterDailyRead&maskFast != 0 || gotMaskAfterDailyRead&maskDaily == 0 {
+		t.Fatalf("staleCursors mask after daily read = %#x, want maskDaily only", gotMaskAfterDailyRead)
+	}
+
+	// Once ReadDaily also commits, staleCursors is deleted completely.
+	c.CommitRewrite(ReadDaily, "m1", "s1", daily.RewriteGen, "5|2026-11-04")
+	c.mu.Lock()
+	remaining := c.sessions["m1/s1"].staleCursors
+	c.mu.Unlock()
+	if len(remaining) != 0 {
+		t.Fatalf("staleCursors after both readers commit = %v, want empty", remaining)
 	}
 }

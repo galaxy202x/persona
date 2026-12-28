@@ -1878,7 +1878,7 @@ func HasCurlDataFile(val string) bool {
 }
 
 // IsLarkFilter reports whether words invokes a pure output-only filter from LarkFilters, rejecting
-// flags that write files, execute programs, or mutate system state (#8413).
+// flags that write files, execute programs, read arbitrary files, or mutate system state (#8413).
 func IsLarkFilter(words []string) bool {
 	if len(words) == 0 {
 		return false
@@ -1889,14 +1889,130 @@ func IsLarkFilter(words []string) bool {
 	case "head":
 		// Gate projections also accept a leading plus in a head count.
 		return shellread.StdinHeadTailArgs(words[1:])
-	case "sed", "awk", "cat", "jq", "grep", "fgrep":
+	case "tail", "sed", "awk", "cat", "jq", "grep", "egrep", "fgrep", "column":
 		return shellread.StreamFilter(words)
+	case "cut":
+		return isStdinCutArgs(words[1:])
+	case "wc":
+		return isSafeWCArgs(words[1:])
 	case "yq":
 		return shellread.YqQuery(words)
 	}
 	// rg can search the working tree without a file operand. Leave it to the
 	// local read policy, which also checks the command supplying its input.
 	return LarkFilters[words[0]] && IsSafeFilterInvocation(words[0], words[1:])
+}
+
+// isStdinCutArgs accepts cut invocations that read strictly from stdin with no file operands.
+func isStdinCutArgs(args []string) bool {
+	hasSelector := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return hasSelector && i == len(args)-1
+		}
+		if strings.HasPrefix(a, "--") {
+			key, val, inline := strings.Cut(a, "=")
+			switch key {
+			case "--complement", "--only-delimited", "--zero-terminated":
+				if inline {
+					return false
+				}
+			case "--bytes", "--characters", "--fields":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if val == "" {
+					return false
+				}
+				hasSelector = true
+			case "--delimiter", "--output-delimiter":
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || len(a) < 2 {
+			return false
+		}
+		for j := 1; j < len(a); j++ {
+			switch a[j] {
+			case 's', 'n', 'z':
+			case 'b', 'c', 'f':
+				val := a[j+1:]
+				if val == "" {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				if val == "" {
+					return false
+				}
+				hasSelector = true
+				j = len(a)
+			case 'd':
+				if j+1 == len(a) {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+				}
+				j = len(a)
+			default:
+				return false
+			}
+		}
+	}
+	return hasSelector
+}
+
+// isSafeWCArgs accepts wc invocations with known count flags and optional safe read-only
+// file operands, rejecting --files0-from, unknown flags, and sensitive credential paths.
+func isSafeWCArgs(args []string) bool {
+	afterEnd := false
+	for _, a := range args {
+		if !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && strings.HasPrefix(a, "--") {
+			switch a {
+			case "--bytes", "--lines", "--words", "--chars", "--max-line-length":
+				continue
+			default:
+				return false
+			}
+		}
+		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
+			for j := 1; j < len(a); j++ {
+				switch a[j] {
+				case 'c', 'l', 'w', 'm', 'L':
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		if a == "-" && !afterEnd {
+			continue
+		}
+		if !larkgateport.SafeReadOnlyPath(a) {
+			return false
+		}
+	}
+	return true
 }
 
 func IsSafeFilterInvocation(base string, args []string) bool {

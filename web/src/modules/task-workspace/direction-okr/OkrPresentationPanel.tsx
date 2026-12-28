@@ -9,7 +9,7 @@
 // - Clears state and aborts in-flight requests on credential change or scope remount.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { t } from "../../../i18n";
-import { errorText, subscribeCredentialOwner } from "../../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../../lib/api";
 import { Button, IconButton } from "../../../ui/atoms";
 import { ContextView, type ContextViewDegradeReason } from "../../../ui/ContextView";
 import { DisclosureChevron, DisclosurePanel } from "../../../ui/Disclosure";
@@ -114,10 +114,15 @@ export function OkrPresentationPanel({
   const [degradeReason, setDegradeReason] = useState<ContextViewDegradeReason | null>(null);
   const [autoRefreshCount, setAutoRefreshCount] = useState(0);
 
+  const scopeKey = `${owner}\0${manager ?? ""}\0${directionId}\0${tenureId ?? ""}`;
   const aliveRef = useRef(true);
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
+  const foregroundInFlightRef = useRef(false);
+  const activeScopeRef = useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+  const prevScopeRef = useRef(scopeKey);
   const anchorRef = useRef<OkrPresentationAnchor | null>(anchor);
   anchorRef.current = anchor;
   const currentPageRef = useRef<number>(presentation?.page ?? 1);
@@ -127,13 +132,14 @@ export function OkrPresentationPanel({
   const prevRefreshTickRef = useRef(refreshTick);
 
   const abortInFlight = useCallback(() => {
+    requestSeqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
     inFlightRef.current = false;
+    foregroundInFlightRef.current = false;
   }, []);
 
   const resetLocalState = useCallback(() => {
-    requestSeqRef.current += 1;
     abortInFlight();
     setOpen(false);
     setPresentation(null);
@@ -154,6 +160,14 @@ export function OkrPresentationPanel({
     };
   }, [abortInFlight]);
 
+  // Reset cached presentation and abort in-flight fetches when scope props change directly without remount.
+  useEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      resetLocalState();
+    }
+  }, [resetLocalState, scopeKey]);
+
   // Clear cached presentation immediately when the logged-in account changes
   // (including cross-tab storage updates), even before parent props remount this scope.
   useEffect(() => subscribeCredentialOwner(resetLocalState), [resetLocalState]);
@@ -168,11 +182,14 @@ export function OkrPresentationPanel({
       if (!aliveRef.current) return;
       if (opts.background && inFlightRef.current) return;
 
-      const seq = ++requestSeqRef.current;
       abortInFlight();
+      const seq = ++requestSeqRef.current;
+      const reqScope = activeScopeRef.current;
+      const reqCredOwner = credentialOwner();
       const ac = new AbortController();
       abortRef.current = ac;
       inFlightRef.current = true;
+      if (!opts.background) foregroundInFlightRef.current = true;
 
       if (!opts.background) {
         setLoading(true);
@@ -193,7 +210,15 @@ export function OkrPresentationPanel({
           observationId: pinned?.observationId || undefined,
           signal: ac.signal,
         });
-        if (ac.signal.aborted || !aliveRef.current || requestSeqRef.current !== seq) return;
+        if (
+          ac.signal.aborted ||
+          !aliveRef.current ||
+          requestSeqRef.current !== seq ||
+          activeScopeRef.current !== reqScope ||
+          credentialOwner() !== reqCredOwner
+        ) {
+          return;
+        }
 
         const incoming = board.presentation ?? null;
         setLoaded(true);
@@ -217,7 +242,14 @@ export function OkrPresentationPanel({
           setAnchor(null);
         }
       } catch (err) {
-        if (isAbortLikeError(err) || ac.signal.aborted || !aliveRef.current || requestSeqRef.current !== seq) {
+        if (
+          isAbortLikeError(err) ||
+          ac.signal.aborted ||
+          !aliveRef.current ||
+          requestSeqRef.current !== seq ||
+          activeScopeRef.current !== reqScope ||
+          credentialOwner() !== reqCredOwner
+        ) {
           return;
         }
         if (!opts.background) {
@@ -226,6 +258,7 @@ export function OkrPresentationPanel({
       } finally {
         if (requestSeqRef.current === seq) {
           inFlightRef.current = false;
+          foregroundInFlightRef.current = false;
           if (abortRef.current === ac) abortRef.current = null;
           if (aliveRef.current && !opts.background) {
             setLoading(false);
@@ -236,11 +269,17 @@ export function OkrPresentationPanel({
     [abortInFlight, directionId, manager, owner, tenureId],
   );
 
-  // When the parent triggers an explicit refresh while expanded, reload the latest snapshot.
+  // When the parent triggers an explicit refresh while expanded, reload the latest snapshot;
+  // when collapsed, mark cached state stale so the next expansion loads fresh data without eager fetching.
   useEffect(() => {
     if (prevRefreshTickRef.current === refreshTick) return;
     prevRefreshTickRef.current = refreshTick;
-    if (!openRef.current) return;
+    if (!openRef.current) {
+      setLoaded(false);
+      setDrift(null);
+      setAutoRefreshCount(0);
+      return;
+    }
     void fetchPage({ page: 1, pinAnchor: false, resetAutoBudget: true });
   }, [fetchPage, refreshTick]);
 
@@ -308,7 +347,7 @@ export function OkrPresentationPanel({
   const handleToggle = useCallback(() => {
     const next = !open;
     setOpen(next);
-    if (next && !loaded && !loading) {
+    if (next && !loaded && !loading && !foregroundInFlightRef.current) {
       void fetchPage({ page: 1, pinAnchor: false, resetAutoBudget: true });
     } else if (!next) {
       abortInFlight();
@@ -317,12 +356,13 @@ export function OkrPresentationPanel({
   }, [abortInFlight, fetchPage, loaded, loading, open]);
 
   const handleReloadLatest = useCallback(() => {
+    if (loading || foregroundInFlightRef.current) return;
     void fetchPage({ page: 1, pinAnchor: false, resetAutoBudget: true });
-  }, [fetchPage]);
+  }, [fetchPage, loading]);
 
   const handleGoToPage = useCallback(
     (targetPage: number) => {
-      if (targetPage < 1 || loading) return;
+      if (targetPage < 1 || loading || foregroundInFlightRef.current) return;
       void fetchPage({ page: targetPage, pinAnchor: true });
     },
     [fetchPage, loading],

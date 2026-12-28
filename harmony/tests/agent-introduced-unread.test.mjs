@@ -15,7 +15,7 @@ registerHooks({
   resolve(spec, ctx, next) {
     if (spec === 'libpersona_core_ohos.so') return { url: 'agent-intro-core:', shortCircuit: true };
     if (ctx.parentURL?.endsWith('/AgentWorkspace.ets') && spec === './Wire') return { url: new URL('./Wire.ets', ctx.parentURL).href, shortCircuit: true };
-    if (ctx.parentURL?.includes('/entry/src/main/ets/')) { const u = new URL(spec, ctx.parentURL); u.pathname += ['/SessionRelations', '/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire', '/VoiceLintWire'].some((n) => u.pathname.endsWith(n)) ? '.ets' : /\.[a-z]+$/i.test(u.pathname) ? '' : '.ts'; return { url: u.href, shortCircuit: true }; }
+    if (ctx.parentURL?.includes('/entry/src/main/ets/')) { const u = new URL(spec, ctx.parentURL); u.pathname += ['/SessionArchive', '/SessionRelations', '/Wire', '/AgentActivityGroups', '/AgentRepositoryPlace', '/MachineDashboard', '/InteractionDecision', '/AgentViews', '/AgentViewWire', '/VoiceLintWire'].some((n) => u.pathname.endsWith(n)) ? '.ets' : /\.[a-z]+$/i.test(u.pathname) ? '' : '.ts'; return { url: u.href, shortCircuit: true }; }
     return next(spec, ctx);
   },
   load(url, ctx, next) {

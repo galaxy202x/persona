@@ -33,7 +33,7 @@ import SwiftUI
             unavailable = false
             failed = false
         } catch {
-            guard ticket == revision, !Task.isCancelled else { return }
+            guard ticket == revision, !Task.isCancelled, !error.isCancellation else { return }
             if let error = error as? APIError, error.status == 404 || error.status == 405 {
                 unavailable = true
             } else {
@@ -66,10 +66,40 @@ import SwiftUI
             saving = false
         } catch {
             guard ticket == revision else { return }
-            saving = false
-            await load()
-            let undo = status?.history.first(where: { $0.id == id })?.change?.undo
-            if undo == nil || undo == .available { failed = true }
+            if error.isCancellation || Task.isCancelled {
+                saving = false
+                return
+            }
+            // Keep saving set while re-reading: an ordinary poll must not supersede this read and swallow the failure.
+            revision += 1
+            let recovery = revision
+            do {
+                let data = try await api.request("GET", path, timeout: 8)
+                guard recovery == revision else { return }
+                if Task.isCancelled {
+                    saving = false
+                    return
+                }
+                let read = try JSON.decoder.decode(MemoryDreamStatus.self, from: data)
+                if read != status { status = read }
+                unavailable = false
+                failed = false
+                saving = false
+                let undo = read.history.first(where: { $0.id == id })?.change?.undo
+                if undo == nil || undo == .available { failed = true }
+            } catch {
+                guard recovery == revision else { return }
+                if Task.isCancelled || error.isCancellation {
+                    saving = false
+                    return
+                }
+                saving = false
+                if let error = error as? APIError, error.status == 404 || error.status == 405 {
+                    unavailable = true
+                } else {
+                    failed = true
+                }
+            }
         }
     }
 }
@@ -212,9 +242,9 @@ private struct MemoryDreamRunDetail: View {
                 }
             }
             Section {
-                if change.undo == .available || change.undo == .pending {
+                if change.undo == .available {
                     Button("Undo Memory Change", role: .destructive) { confirmUndo = true }
-                        .disabled(history.saving || change.undo == .pending)
+                        .disabled(history.saving)
                         .accessibilityIdentifier("memory-dream-undo")
                 }
                 if history.saving || change.undo == .pending {

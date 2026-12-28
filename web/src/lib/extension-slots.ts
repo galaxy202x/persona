@@ -2,7 +2,7 @@
 // A known manager can draw its snapshot before hello, then refresh on reconnect or when its places change.
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { credentialOwner, subscribeCredentialOwner } from "./api";
-import { extIdOf, hubHasExt, newRoutes } from "./extension-api";
+import { extIdOf, hubHasExt } from "./extension-api";
 import { applyBadge, inboxItemPlace, placeOf, placesOf, uiPlaces, type BadgeEvent, type SlotName, type UIPlace } from "./extension-ui-slots";
 import { feedCacheScope, scopedKey } from "./feed-cache";
 import { knownDefaultManager, messageManager, useKnownDefault } from "./manager-choice";
@@ -122,8 +122,6 @@ function start() {
     if (places !== bucket.snapshot.places) publish(bucket, { ...bucket.snapshot, places });
   };
   onHubEvent("extension_ui", badge);
-  // A hub with the new names sends both events. Older hubs send only plugin_ui.
-  onHubEvent("plugin_ui", (msg) => { if (!newRoutes()) badge(msg); });
   onHubEvent("assistant_pages", (msg) => {
     const manager = messageManager(msg);
     const bucket = buckets.get(manager);

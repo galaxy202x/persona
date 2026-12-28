@@ -260,7 +260,7 @@ func (s *Service) todoRunsChanged(machine string, refreshTree bool) {
 	s.todoViewSettleLocked()
 	b.mu.Unlock()
 	if refreshTree {
-		s.directionTreeSoon()
+		s.refreshDirectionTree(false)
 	}
 }
 

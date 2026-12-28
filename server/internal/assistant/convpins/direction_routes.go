@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -30,6 +31,41 @@ const (
 )
 
 var directionNotesClose = lazyre.New(`(?i)<\s*/\s*direction-notes\s*>`)
+
+// OfferBookLoad loads the stored route-offer map when not yet loaded.
+func OfferBookLoad[O any](ctx context.Context, st platform.Store, key string, loaded *bool, m *map[string]*O, logf func(string, ...any)) bool {
+	if *loaded {
+		return true
+	}
+	rows := map[string]*O{}
+	if st != nil {
+		if _, err := st.Setting(ctx, key, &rows); err != nil {
+			logf("load route offers: %v", err)
+			return false
+		}
+	}
+	if rows == nil {
+		rows = map[string]*O{}
+	}
+	*m, *loaded = rows, true
+	return true
+}
+
+// OfferBookSave drops expired offers and writes the map to st.
+func OfferBookSave[O any](ctx context.Context, st platform.Store, key string, m map[string]*O, current func(*O) bool, logf func(string, ...any)) {
+	for id, o := range m {
+		if !current(o) {
+			delete(m, id)
+		}
+	}
+	if st != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := st.PutSetting(ctx, key, m); err != nil {
+			logf("save route offers: %v", err)
+		}
+	}
+}
 
 // CleanDirectionNotes trims direction notes, preserves lines, drops closing tags, and clips via clipFn.
 func CleanDirectionNotes(notes string, clipFn func(string, int) string) string {

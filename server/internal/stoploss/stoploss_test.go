@@ -604,7 +604,8 @@ func TestControllerFallbackSnapshotReplacedBySameRevisionAuthoritativeRead(t *te
 			t.Fatalf("Clear fallback: found=%v err=%v", found, err)
 		}
 
-		// Strictly older authoritative snapshot (rev 5 < rev 6) must still be rejected.
+		// Strictly older authoritative snapshot (rev 5 < rev 6) must not regress revision or resurrect
+		// sl-drop, stays non-authoritative, and rebases newer peer directives from rev 5.
 		st.mu.Lock()
 		st.failSnap = false
 		st.rev = 5
@@ -613,11 +614,14 @@ func TestControllerFallbackSnapshotReplacedBySameRevisionAuthoritativeRead(t *te
 		if err != nil {
 			t.Fatalf("stale-rev Hydrate: %v", err)
 		}
-		if olderOut.Revision != 6 || len(olderOut.Directives) != 0 {
-			t.Fatalf("older authoritative snapshot regressed fallback: %+v", olderOut)
+		if olderOut.Revision != 6 || olderOut.FallbackSeq <= 0 || ctrl.isCacheAuthoritative() {
+			t.Fatalf("older authoritative snapshot regressed revision or marked authoritative: %+v", olderOut)
+		}
+		if hasDirectiveID(olderOut.Directives, "sl-drop") || !hasDirectiveID(olderOut.Directives, "sl-peer") {
+			t.Fatalf("older authoritative snapshot rebased directives = %+v, want [sl-peer] without sl-drop", olderOut.Directives)
 		}
 
-		// Authoritative rev 6 snapshot restores sl-peer while keeping sl-drop cleared.
+		// Authoritative rev 6 snapshot heals to authoritative (FallbackSeq == 0) with [sl-peer].
 		st.mu.Lock()
 		st.rev = 6
 		st.mu.Unlock()
@@ -625,8 +629,8 @@ func TestControllerFallbackSnapshotReplacedBySameRevisionAuthoritativeRead(t *te
 		if err != nil {
 			t.Fatalf("Hydrate after Clear fallback: %v", err)
 		}
-		if healed.Revision != 6 || len(healed.Directives) != 1 || healed.Directives[0].ID != "sl-peer" {
-			t.Fatalf("healed snapshot = %+v, want [sl-peer] at rev 6", healed)
+		if healed.Revision != 6 || healed.FallbackSeq != 0 || !ctrl.isCacheAuthoritative() || len(healed.Directives) != 1 || healed.Directives[0].ID != "sl-peer" {
+			t.Fatalf("healed snapshot = %+v, want authoritative [sl-peer] at rev 6", healed)
 		}
 	})
 }

@@ -263,7 +263,7 @@ func (h *Manager) guardExtensionPlan(ctx context.Context, previews []*extension.
 		if claimsGitHub(pv.Manifest) && (pv.Market == "" || !githubHandoff(pv.Manifest)) {
 			return nil, extension.ErrIdentity
 		}
-		if claimsRecording(pv.Manifest) && (pv.Market == "" || !recordingHandoffShape(pv.Manifest)) {
+		if recordingSlot.Claims(pv.Manifest) && (pv.Market == "" || !recordingSlot.Complete(pv.Manifest)) {
 			return nil, extension.ErrIdentity
 		}
 	}

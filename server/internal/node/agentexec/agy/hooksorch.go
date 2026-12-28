@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,9 +45,9 @@ type hooksOrchDeps struct {
 	Unlock           func()
 	AgentTerms       func(pane string) string
 	TabMarkID        func(pane string) string
-	HostAgents       func() map[string][]host.Agent
+	HostAgents       func() iter.Seq2[string, []host.Agent]
 	PersonaTabLocked func(p host.Agent) string
-	LayoutPanes      func() []host.Agent
+	LayoutPanes      func() iter.Seq[host.Agent]
 	PaneLive         func(ctx context.Context, pane string) (*host.Agent, bool)
 	LiveProbe        func(ctx context.Context, liveCheck func(context.Context) bool) bool
 	Probe            func(ctx context.Context, pane string) bool
@@ -181,7 +182,7 @@ func HooksOrchOwnedPane(d HooksOrchDeps, ctx context.Context, pane string) bool 
 			}
 		}
 	}
-	for _, p := range d.LayoutPanes() {
+	for p := range d.LayoutPanes() {
 		if p.PaneID != pane {
 			continue
 		}

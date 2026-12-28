@@ -11,11 +11,14 @@ import (
 	"testing"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A runtime that starts a new native session when a conversation's policy changes (caps.supervision_policy_rotates,
-// OpenCode 2.x): the node sends that input with the full context and the compaction recovery. Both sides decide with
-// the cases in spec/fixtures/runtime-policy-rotation; the OpenCode companion replays the same file
+// OpenCode 2.x) still compares the input with the text the conversation runs on. Since the opening content is frozen
+// at conversation creation, a mid-conversation policy, tone-card or demotion change neither rotates the session nor
+// carries recovery; the frozen layer is replaced only after compaction. Both sides decide with the cases in
+// spec/fixtures/runtime-policy-rotation; the OpenCode companion replays the same file
 // (integrations/opencode/test/supervision-rotate.test.js).
 
 type rotationCase struct {
@@ -169,40 +172,93 @@ func (r *rotationRuntime) lastContext() string {
 	return p.Context
 }
 
+// lastField unmarshals one string field of the last session.send.
+func (r *rotationRuntime) lastField(field string) string {
+	r.t.Helper()
+	sends := r.host.got("session.send")
+	if len(sends) == 0 {
+		r.t.Fatal("no session.send")
+	}
+	var p map[string]json.RawMessage
+	if err := json.Unmarshal(sends[len(sends)-1], &p); err != nil {
+		r.t.Fatal(err)
+	}
+	var v string
+	_ = json.Unmarshal(p[field], &v)
+	return v
+}
+
 func (r *rotationRuntime) recoveryPending() bool {
 	st, _ := r.n.state.get(rotationSession)
 	return st.RecoveryPending != ""
 }
 
-func TestRotatingRuntimeGetsFullContextWithItsNewSession(t *testing.T) {
-	r := newRotationRuntime(t, true)
-	r.send("first", "POLICY_A", "")
-	r.send("same policy", "POLICY_A", "")
-	if strings.Contains(r.lastContext(), "RECOVERY_BLOCK") || r.recoveryPending() {
-		t.Fatal("an unchanged policy must not reset the conversation's context")
+// compact runs the real assistant.compact entry and settles it as a companion does: a working then a done row. It
+// touches neither the opening record nor recovery state directly.
+func (r *rotationRuntime) compact() {
+	r.t.Helper()
+	if _, err := nodeCall(r.t, r.n, "assistant.compact", map[string]any{"session_id": rotationSession}); err != nil {
+		r.t.Fatal(err)
 	}
-	for _, step := range []struct{ name, policy, style string }{
-		{"changed policy", "POLICY_B", ""},
-		{"changed style card", "POLICY_B", "CARD_A"},
-		{"demotion", "", ""},
-	} {
-		r.send(step.name, step.policy, step.style)
-		if !strings.Contains(r.lastContext(), "RECOVERY_BLOCK") {
-			t.Fatalf("%s: the input that starts a new native session must carry the compaction recovery, got %q", step.name, r.lastContext())
-		}
-		r.send("after "+step.name, step.policy, step.style)
-		if strings.Contains(r.lastContext(), "RECOVERY_BLOCK") {
-			t.Fatalf("after %s: the recovery goes with one input only", step.name)
+	for i, status := range []string{proto.StatusWorking, proto.StatusDone} {
+		if err := r.host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
+			{SessionID: rotationSession, Cwd: r.dir, Status: status, Rev: int64(i + 1)},
+		}}); err != nil {
+			r.t.Fatal(err)
 		}
 	}
+	waitFor(r.t, "compaction to settle", func() bool {
+		c := listed(r.t, r.n)[rotationSession].Compaction
+		return c != nil && c.State == proto.CompactionDone
+	})
 }
 
-func TestNonRotatingRuntimeKeepsContextWhenPolicyChanges(t *testing.T) {
-	r := newRotationRuntime(t, false)
-	r.send("first", "POLICY_A", "")
-	r.send("changed", "POLICY_B", "CARD_A")
-	if strings.Contains(r.lastContext(), "RECOVERY_BLOCK") || r.recoveryPending() {
-		t.Fatal("a runtime that keeps its native session keeps the context")
+// The opening layer is captured once at creation and stays frozen across policy, tone-card and demotion changes, on
+// both rotating and non-rotating runtimes: no new native session and no recovery content. Only compaction replaces it,
+// and the recovery block rides the first input after compaction once. The former non-rotating test is the same frozen
+// assertion, so the rotating flag covers both.
+func TestRotatingRuntimeKeepsFrozenOpeningUntilCompaction(t *testing.T) {
+	for _, rotating := range []bool{true, false} {
+		name := "rotating"
+		if !rotating {
+			name = "keeps session"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRotationRuntime(t, rotating)
+			r.send("first", "POLICY_A", "")
+			frozen := r.lastField("supervision_instructions")
+			if frozen == "" || len(r.host.got("session.start")) != 1 {
+				t.Fatalf("first input: layer=%q starts=%d", frozen, len(r.host.got("session.start")))
+			}
+			for _, step := range []struct{ name, policy, style string }{
+				{"changed policy", "POLICY_B", ""},
+				{"changed style card", "POLICY_B", "CARD_A"},
+				{"demotion", "", ""},
+			} {
+				r.send(step.name, step.policy, step.style)
+				if got := r.lastField("supervision_instructions"); got != frozen {
+					t.Fatalf("%s: plugin got %q, want creation layer", step.name, got)
+				}
+				if strings.Contains(r.lastContext(), "RECOVERY_BLOCK") || r.recoveryPending() || len(r.host.got("session.start")) != 1 {
+					t.Fatalf("%s: must keep the session and carry no recovery", step.name)
+				}
+			}
+			if !rotating {
+				return
+			}
+			r.compact()
+			r.send("after compaction", "POLICY_B", "CARD_A")
+			if got := r.lastField("supervision_instructions"); !strings.Contains(got, "POLICY_B") || !strings.Contains(got, "CARD_A") {
+				t.Fatalf("first input after compaction must carry the new opening, got %q", got)
+			}
+			if got := r.lastContext(); strings.Count(got, "RECOVERY_BLOCK") != 1 || r.recoveryPending() {
+				t.Fatalf("recovery must ride the first post-compaction input once and be consumed, got %q pending=%v", got, r.recoveryPending())
+			}
+			r.send("after compaction again", "POLICY_B", "CARD_A")
+			if strings.Contains(r.lastContext(), "RECOVERY_BLOCK") {
+				t.Fatal("the recovery goes with one input only")
+			}
+		})
 	}
 }
 

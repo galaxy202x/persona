@@ -122,6 +122,8 @@
   "missing_pieces_other": "{count} parts of this answer couldn't be sent to Lark (parts {pieces}); see the whole answer in the app.",
   "file_too_large": "These files were too large to pass on: {files}. Put them on a computer and tell the assistant the path.",
   "file_too_large_only": "the file is too large ({files}). Put it on a computer and tell the assistant the path.",
+  "file_restricted": "These attachments couldn't be downloaded because of Lark file or group restrictions: {files}. Your message was passed on without them.",
+  "file_restricted_only": "The attachment couldn't be downloaded because of Lark file or group restrictions ({files}). Put it on a computer and tell the assistant the path.",
   "thread_unbound": "This topic isn't tied to a to-do, so your message was not passed on. Send \"/ai\" and a line about what you want done to open one, or tie the topic to a to-do in the app.",
   "thread_done": "The to-do tied to this topic is already done, so your reply was not passed on. Reopen it in the app to go on.",
   "thread_question": "Reply in the Lark topic",

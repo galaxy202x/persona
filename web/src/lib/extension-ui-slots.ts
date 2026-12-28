@@ -20,7 +20,7 @@ export interface UIPlace {
   icon?: string;
   /** The page (nav_page or plugin_page of the same extension) an overview_card opens. */
   opens?: string;
-  /** On a nav_page's entry; updated by the plugin_ui event. */
+  /** On a nav_page's entry; updated by the extension_ui event. */
   badge?: UIBadge | null;
   /** The connector whose inbox items an inbox_item draws (the items' `source`). */
   connector?: string;
@@ -63,14 +63,11 @@ export function uiPlaces(placement: string, launcher?: string, machine?: string,
   }).then((r) => (Array.isArray(r.ui) ? r.ui.map(placeOf) : []));
 }
 
-/** A place as either kind of hub lists it: the extension's id and name under the new keys (an older hub says plugin,
- *  plugin_name). Strips any legacy full-color `icon_url` field so navigation chrome never renders it (#18267). */
-export function placeOf(u: UIPlace & { plugin?: string; plugin_name?: string; icon_url?: unknown }): UIPlace {
-  const out: UIPlace & { plugin?: string; plugin_name?: string; icon_url?: unknown } = { ...u };
-  const ext = out.extension ?? out.plugin ?? "";
-  const extName = out.extension_name ?? out.plugin_name;
-  delete out.plugin;
-  delete out.plugin_name;
+/** A place as the hub lists it. Strips any legacy full-color `icon_url` field so navigation chrome never renders it (#18267). */
+export function placeOf(u: UIPlace & { icon_url?: unknown }): UIPlace {
+  const out: UIPlace & { icon_url?: unknown } = { ...u };
+  const ext = out.extension ?? "";
+  const extName = out.extension_name;
   delete out.icon_url;
   if (typeof out.nav_icon_url !== "string") delete out.nav_icon_url;
   return { ...out, extension: ext, ...(extName ? { extension_name: extName } : {}) };
@@ -120,7 +117,7 @@ export const placesOf = (list: readonly UIPlace[], placement: SlotName) => list.
 export const inboxItemPlace = (list: readonly UIPlace[], source?: string): UIPlace | undefined =>
   source ? list.find((u) => u.placement === "inbox_item" && !!u.connector && u.connector === source) : undefined;
 
-/** The plugin_ui event: a nav_page's badge changed (null clears it). */
+/** The extension_ui event: a nav_page's badge changed (null clears it). */
 export interface BadgeEvent {
   extension: string;
   id: string;

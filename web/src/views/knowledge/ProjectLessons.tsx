@@ -5,7 +5,8 @@
 // this one's place. Nothing is drawn while the project has no lessons (or the hub has no such route).
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { api, ApiError, enc, errorText } from "../../lib/api";
+import { api, ApiError, enc } from "../../lib/api";
+import { plainErrorText } from "./plain-error";
 import { ago } from "../../lib/format";
 import { composing } from "../../lib/send-history";
 import { sameValue } from "../../lib/stable-lines";
@@ -105,7 +106,7 @@ export interface ProjectLessonsDeps {
   formatAgo?: (iso: string) => string;
   /** Show toast notifications (defaults to `atoms.toast`). */
   notify?: (message: string, tone: ProjectLessonNoticeTone) => void;
-  /** Format thrown errors (defaults to `api.errorText`). */
+  /** Format thrown errors (defaults to `plainErrorText`). */
   formatError?: (error: unknown) => string;
   /** Error observer invoked when edit or delete fails in the active scope. */
   onError?: (message: string) => void;
@@ -141,11 +142,11 @@ function formatLastSeen(
 }
 
 function safeFormatError(fmt: ((error: unknown) => string) | undefined, error: unknown): string {
-  if (!fmt) return errorText(error);
+  if (!fmt) return plainErrorText(error);
   try {
     return fmt(error);
   } catch {
-    return errorText(error);
+    return plainErrorText(error);
   }
 }
 

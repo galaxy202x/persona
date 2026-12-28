@@ -36,7 +36,7 @@ func e2Replay20Fixture() (*Unit, triage.Decision, *known, string) {
 			Kind:  "assistant",
 			Name:  "Synth Replay20 Chat",
 			Space: "synth-space",
-			Tags:  []string{"workspace:synth-ws"},
+			Tags:  []string{"workspace:synth-ws", "hub_origin:user"},
 		},
 		Lines: []norm.Line{
 			{N: 1, Speaker: norm.Me, Body: "Before merging, show me the rollback plan first."},

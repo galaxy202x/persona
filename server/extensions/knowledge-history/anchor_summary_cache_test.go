@@ -52,7 +52,7 @@ func TestHistoryAnchorsSummaryCacheSkipsRepeatedParses(t *testing.T) {
 
 	before := defaultAnchorSummaryCache.parseCount()
 	for i := range 6 {
-		why, _ := ht.d.historyBlock(cfg, &info, ht.e, sel)
+		why, _ := historyBlock(ht.data, cfg, &info, ht.e, sel)
 		if why != "done" {
 			t.Fatalf("iter %d historyBlock = %q, want done", i, why)
 		}
@@ -105,7 +105,7 @@ func TestHistoryAnchorsSummaryCacheUpdatesOnAppendReplaceAndDelete(t *testing.T)
 
 	before := defaultAnchorSummaryCache.parseCount()
 	// Cold read parses once and sees Done=false.
-	if why, _ := ht.d.historyBlock(cfg, &info, ht.e, sel); why != "" {
+	if why, _ := historyBlock(ht.data, cfg, &info, ht.e, sel); why != "" {
 		t.Fatalf("incomplete anchors historyBlock = %q, want empty", why)
 	}
 	if jobs := ht.driver.JobSnapshots(t.Context()); len(jobs) != 1 || string(jobs[0].State) == "completed" {
@@ -130,7 +130,7 @@ func TestHistoryAnchorsSummaryCacheUpdatesOnAppendReplaceAndDelete(t *testing.T)
 	if !sum.Done || len(sum.unlistedChats(p)) != 1 || sum.unlistedChats(p)[0].ID != "unlisted-1" {
 		t.Fatalf("after append: done=%v unlisted=%+v", sum.Done, sum.unlistedChats(p))
 	}
-	if why, _ := ht.d.historyBlock(cfg, &info, ht.e, sel); why != "" {
+	if why, _ := historyBlock(ht.data, cfg, &info, ht.e, sel); why != "" {
 		t.Fatalf("unlisted chat present: historyBlock = %q, want empty", why)
 	}
 	if parses := defaultAnchorSummaryCache.parseCount() - before; parses != 1 {
@@ -161,7 +161,7 @@ func TestHistoryAnchorsSummaryCacheUpdatesOnAppendReplaceAndDelete(t *testing.T)
 	if err := os.Rename(tmpPath, path); err != nil {
 		t.Fatal(err)
 	}
-	if why, _ := ht.d.historyBlock(cfg, &info, ht.e, sel); why != "done" {
+	if why, _ := historyBlock(ht.data, cfg, &info, ht.e, sel); why != "done" {
 		t.Fatalf("after atomic replace: historyBlock = %q, want done", why)
 	}
 	if jobs := ht.driver.JobSnapshots(t.Context()); len(jobs) != 1 || string(jobs[0].State) != "completed" {
@@ -243,8 +243,7 @@ func TestHistoryAnchorsSummaryCacheConcurrentReadWriteRace(t *testing.T) {
 				default:
 				}
 				_ = ht.driver.JobSnapshots(t.Context())
-				d := historyDriver{data: ht.data}
-				_, _ = d.historyBlock(cfg, &info, ht.e, sel)
+				_, _ = historyBlock(ht.data, cfg, &info, ht.e, sel)
 				_, _ = loadHistoryAnchorsSummary(ht.data, testSource)
 			}
 		}()

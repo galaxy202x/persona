@@ -140,7 +140,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			out := weigh.Decide(groups, weigh.DefaultPolicy(now))
+			out := weigh.Decide(groups, weigh.DefaultPolicy(now.In(s.tz)))
 			for _, r := range out.Rules {
 				if !hasNew(r.Items) {
 					continue
@@ -197,6 +197,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 			ev  asOwnerEvidence
 		}
 		var evUpdates []outwardEv
+		processedSettings := make(map[string]bool, len(cards.Outward))
 		for _, key := range cards.Outward {
 			tier := cards.TierOf(key)
 			if !draftedSettings[tier] {
@@ -204,7 +205,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 			}
 			sample := bySetting[tier]
 			if len(sample) < minNewLines {
-				continue
+				continue // leave this setting's chats uncommitted so the lines accumulate for the next pass
 			}
 			existing, d, _ := currentRules(ctx, s, key)
 			if d == nil {
@@ -214,6 +215,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 			if err != nil {
 				return added, err
 			}
+			processedSettings[tier] = true
 			rules, _ := verifyTraits(scrub, out, sample, tier)
 			for _, r := range rules {
 				if r.Days < 2 || saysAlready(existing, r.Text) {
@@ -240,9 +242,16 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 		if err != nil {
 			return added, err
 		}
-		committedChats := chatWM.Chats
-		if len(draftedSettings) < len(cards.Outward) {
-			committedChats = chatsForSettings(lines, chatWM.Chats, draftedSettings)
+		committedChats := chatsForSettings(lines, chatWM.Chats, processedSettings)
+		withLines := make(map[string]bool, len(lines))
+		for _, l := range lines {
+			withLines[l.Chat] = true
+		}
+		for id, day := range chatWM.Chats {
+			// A chat with no owner lines has nothing to propose: advance it so silent chats are not re-read weekly.
+			if !withLines[id] && day > committedChats[id] {
+				committedChats[id] = day
+			}
 		}
 		if err := p.mergeWatermarks(s.st, func(cur *watermarks) {
 			for id, day := range committedChats {

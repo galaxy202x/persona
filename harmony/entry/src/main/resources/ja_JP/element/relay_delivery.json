@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "relay_waiting",
-      "value": "他のチャットからの保留中のメッセージ · {count} 件"
+      "value": "他のチャットから静かに保留中（{count}件）"
     },
     {
       "name": "relay_deliver",
-      "value": "今すぐ届ける"
+      "value": "今すぐ配信"
     },
     {
       "name": "relay_deliver_label",
-      "value": "他のチャットからの保留中のメッセージを今すぐ届ける"
+      "value": "他のチャットから保留中のメッセージを今すぐ配信"
     },
     {
       "name": "relay_delivering",

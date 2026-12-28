@@ -182,7 +182,7 @@ class Router(
         }
         CoreTasksRoute -> ResolvedRoute(AppTab.Persona, key)
         is CoreTaskDetailRoute -> key.takeIf { it.manager.isNotBlank() && it.taskId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
-        PersonalTodosRoute -> ResolvedRoute(AppTab.Persona, key)
+        PersonalCalendarRoute, PersonalTodosRoute -> ResolvedRoute(AppTab.Persona, key)
         is PersonalTodoDetailRoute -> key.takeIf { it.manager.isNotBlank() && it.todoId.isNotBlank() }?.let { ResolvedRoute(AppTab.Persona, it) }
         is CompareRunsRoute -> key.takeIf { it.groupId.isNotBlank() }?.let { ResolvedRoute(AppTab.Agents, it) }
         is SpaceRoute -> key.takeIf { it.spaceId.isNotBlank() && '/' in it.spaceId }?.let { ResolvedRoute(AppTab.Agents, it) }

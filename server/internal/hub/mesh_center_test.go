@@ -24,6 +24,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/mdns"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -46,7 +47,7 @@ func joinHubs(t *testing.T, a, b *testHub) {
 }
 
 func (h *Hub) centerReachable() bool {
-	center := h.centerID()
+	center := h.peerComponent().CenterID()
 	return center == h.hubID() || h.topologyView().Reachable(center)
 }
 
@@ -75,21 +76,21 @@ func (mh *testHub) waitRevoked(t *testing.T, token string) {
 
 func (mh *testHub) makeCenter(t *testing.T, id string, confirm bool) {
 	t.Helper()
-	_, err := mh.h.setCenter(t.Context(), id, confirm)
+	_, err := mh.h.peerComponent().SetCenter(t.Context(), id, confirm)
 	meshNoError(t, err)
 }
 
 func (mh *testHub) waitCenter(t *testing.T, center string) {
 	t.Helper()
 	eventually(t, 20*time.Second, mh.h.cfg.Name+" takes "+shortID(center)+" for the center", func() bool {
-		return mh.h.centerID() == center
+		return mh.h.peerComponent().CenterID() == center
 	})
 }
 
 func (mh *testHub) waitCenterOffline(t *testing.T, within time.Duration) {
 	t.Helper()
 	eventually(t, within, "primary is offline", func() bool {
-		id := mh.h.centerID()
+		id := mh.h.peerComponent().CenterID()
 		return id != mh.id() && !mh.h.topologyView().Reachable(id)
 	})
 }
@@ -114,26 +115,26 @@ func TestConcurrentMeshRecordBuildKeepsCurrentNeighbors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &Hub{cfg: defaultConfig()}
 			h.public.id = hubA
-			h.peerComponent().ResetFixture(true, meshGroup{}, nil, nil, nil)
+			h.peerComponent().ResetFixture(true, federation.Group{}, nil, nil, nil)
 
 			var connected atomic.Bool
-			build := func() *hubRecord {
-				rec := &hubRecord{HubID: hubA}
+			build := func() *federation.Record {
+				rec := &federation.Record{HubID: hubA}
 				if connected.Load() {
-					rec.Neighbors = []recNeighbor{{HubID: hubB}}
+					rec.Neighbors = []federation.Neighbor{{HubID: hubB}}
 				}
 				return rec
 			}
 			if tc.published {
 				connected.Store(true)
-				h.meshPublishRecord(false, build)
+				h.peerComponent().MeshPublishRecord(false, build)
 				connected.Store(false)
 			}
 
 			captured, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			go func() {
 				var first sync.Once
-				h.meshPublishRecord(tc.force, func() *hubRecord {
+				h.peerComponent().MeshPublishRecord(tc.force, func() *federation.Record {
 					rec := build()
 					first.Do(func() {
 						close(captured)
@@ -145,13 +146,13 @@ func TestConcurrentMeshRecordBuildKeepsCurrentNeighbors(t *testing.T) {
 			}()
 			<-captured
 			connected.Store(true)
-			h.meshPublishRecord(false, build)
-			current := h.recordOf(hubA)
+			h.peerComponent().MeshPublishRecord(false, build)
+			current := h.peerComponent().RecordOf(hubA)
 			close(resume)
 			<-done
 
-			final := h.recordOf(hubA)
-			if _, ok := recordLists(final, hubB); !ok {
+			final := h.peerComponent().RecordOf(hubA)
+			if _, ok := federation.RecordLists(final, hubB); !ok {
 				t.Fatal("older snapshot removed the current neighbor")
 			}
 			if advanced := final.Rev > current.Rev; advanced != tc.force {
@@ -177,7 +178,7 @@ func TestCenterMemberForwardsEverything(t *testing.T) {
 	// A device paired with the member before it joined keeps working afterwards.
 	oldTok, _ := member.deviceToken(t, roleFull)
 	joinAtCenter(t, member, center, hubB)
-	if member.h.isCenter() || !center.h.isCenter() {
+	if member.h.peerComponent().IsCenter() || !center.h.peerComponent().IsCenter() {
 		t.Fatal("two centers")
 	}
 	tok, _ := center.deviceToken(t, roleFull)
@@ -295,7 +296,7 @@ func TestCenterUnreachable(t *testing.T) {
 		t.Fatalf("with the center gone: %d %s", code, b)
 	}
 	time.Sleep(time.Second)
-	if member.h.isCenter() {
+	if member.h.peerComponent().IsCenter() {
 		t.Fatal("the member made itself the center")
 	}
 	// Its own routes still answer.
@@ -347,13 +348,13 @@ func TestCenterSetAndOldCenterReturns(t *testing.T) {
 	a := startTestHub(t, hubA, "家里", nil, nil)
 	joinAtCenter(t, a, b, hubB)
 	b.waitReachable(t, hubA)
-	term := b.h.group().Term
+	term := b.h.peerComponent().Group().Term
 
 	// Handed over while both are there.
 	b.makeCenter(t, hubA, false)
 	a.waitCenter(t, hubA)
 	b.waitCenter(t, hubA)
-	if g := a.h.group(); g.Term != term+1 {
+	if g := a.h.peerComponent().Group(); g.Term != term+1 {
 		t.Fatalf("term %d, want %d", g.Term, term+1)
 	}
 
@@ -364,20 +365,20 @@ func TestCenterSetAndOldCenterReturns(t *testing.T) {
 	b.waitCenter(t, hubB)
 	b.stop()
 	a.waitCenterOffline(t, 20*time.Second)
-	if _, err := a.h.setCenter(context.Background(), hubA, false); err == nil {
+	if _, err := a.h.peerComponent().SetCenter(context.Background(), hubA, false); err == nil {
 		t.Fatal("took over from an unreachable center without confirming")
 	}
 	a.makeCenter(t, hubA, true)
-	if !a.h.isCenter() {
+	if !a.h.peerComponent().IsCenter() {
 		t.Fatal("A is not the center")
 	}
-	aTerm := a.h.group().Term
+	aTerm := a.h.peerComponent().Group().Term
 
 	// B comes back with its old term: it hears A's and becomes a member.
 	b2 := b.restartEmpty(t)
 	b2.waitCenter(t, hubA)
 	eventually(t, 20*time.Second, "after B came back: A has hubA, B has aTerm", func() bool {
-		return a.h.centerID() == hubA && b2.h.group().Term == aTerm
+		return a.h.peerComponent().CenterID() == hubA && b2.h.peerComponent().Group().Term == aTerm
 	})
 }
 
@@ -482,7 +483,7 @@ func TestCredsRevokedTakesOnlyAppCredentials(t *testing.T) {
 	meshNoError(t, center.store.CreateDeviceToken(ctx, linkDT, hashToken("link")))
 	send := func(from string, list ...db.ExportedToken) error {
 		raw, _ := json.Marshal(map[string]any{"tokens": list})
-		_, err := center.h.meshLocalCall(ctx, from, "creds.revoked", raw)
+		_, err := center.h.peerComponent().MeshLocalCall(ctx, from, "creds.revoked", raw)
 		return err
 	}
 	gone := db.ExportedToken{DeviceToken: db.DeviceToken{ID: "dev_gone", Name: "old", Kind: "phone", Role: roleFull}, Hash: hashToken("gone")}
@@ -830,7 +831,7 @@ func TestCredsImportForgetsEarlierUnknownTokenAnswer(t *testing.T) {
 	center.request(t, http.MethodGet, "/api/v1/machines", tok, "", http.StatusUnauthorized)
 	dt := db.DeviceToken{ID: "dev_late", Name: "phone", Kind: "phone", Role: roleFull}
 	raw, _ := json.Marshal(map[string]any{"tokens": []db.ExportedToken{{DeviceToken: dt, Hash: hashToken(tok)}}})
-	if _, err := center.h.meshLocalCall(context.Background(), hubA, "creds.import", raw); err != nil {
+	if _, err := center.h.peerComponent().MeshLocalCall(context.Background(), hubA, "creds.import", raw); err != nil {
 		t.Fatal(err)
 	}
 	center.request(t, http.MethodGet, "/api/v1/machines", tok, "", http.StatusOK)
@@ -854,7 +855,7 @@ func TestCenterMemberPairingViaAndTokenExchange(t *testing.T) {
 		Endpoint{URL: memberPublicURL, Kind: "name", Port: 18662, Scheme: "https"},
 	)
 	member.h.public.mu.Unlock()
-	member.h.meshPublish(true)
+	member.h.peerComponent().MeshPublish(true)
 
 	joinAtCenter(t, member, center, hubB)
 	center.waitReachable(t, hubA)
@@ -1124,7 +1125,7 @@ func TestCenterBlockedClientPairsOnlyThroughMemberVia(t *testing.T) {
 		Endpoint{URL: memberPublicURL, Kind: "name", Port: 18662, Scheme: "https"},
 	)
 	member.h.public.mu.Unlock()
-	member.h.meshPublish(true)
+	member.h.peerComponent().MeshPublish(true)
 
 	joinHubs(t, member, center)
 	member.waitCenter(t, hubB)
@@ -1356,35 +1357,35 @@ func TestCenterBlockedClientPairsOnlyThroughMemberVia(t *testing.T) {
 
 func TestMeshLastUnpairDuringElectionOutage(t *testing.T) {
 	for _, wasMember := range []bool{false, true} {
-		s := &historyGroupStore{meshStore: newMeshStore(), groups: map[string]meshGroup{"self": {Center: "other", Term: 2}}, failSave: true}
+		s := &historyGroupStore{meshStore: newMeshStore(), groups: map[string]federation.Group{"self": {Center: "other", Term: 2}}, failSave: true}
 		h := historyHub("self", s)
 		if wasMember {
-			h.loadGroup(t.Context())
+			h.peerComponent().LoadGroup(t.Context())
 		} else {
-			s.groups["self"] = h.group()
+			s.groups["self"] = h.peerComponent().Group()
 		}
 		l := historyLink(h, "other", "self", "current")
-		requireNoError(t, h.registerLink(l))
-		otherPeer, _ := h.pairedWith("other")
+		requireNoError(t, h.peerComponent().RegisterLink(l))
+		otherPeer, _ := h.peerComponent().PairedWith("other")
 		requireNoError(t, s.SavePeer(t.Context(), otherPeer))
-		h.adoptPeerGroup(l, meshGroup{Center: "other", Term: 5}, "direct peer")
-		removed, err := h.unpairPeer(t.Context(), "other", false)
+		h.peerComponent().AdoptPeerGroup(l, federation.Group{Center: "other", Term: 5}, "direct peer")
+		removed, err := h.peerComponent().UnpairPeer(t.Context(), "other", false)
 		requireNoError(t, err)
-		requireThat(t, removed && h.isCenter(), "last unpair left the app on %v", h.group())
+		requireThat(t, removed && h.peerComponent().IsCenter(), "last unpair left the app on %v", h.peerComponent().Group())
 		s.failSave = false
 		if wasMember {
 			// Recovery from the empty peers table also works if the process
 			// exited after deletion and before its first successful retry.
 			restart := historyHub("self", s)
 			restart.initMesh(t.Context())
-			requireThat(t, restart.isCenter(), "restart restored departed primary %v", restart.group())
+			requireThat(t, restart.peerComponent().IsCenter(), "restart restored departed primary %v", restart.peerComponent().Group())
 		}
-		h.retryGroup()
-		h.adoptPeerGroup(l, meshGroup{Center: "other", Term: 9}, "late record")
+		h.peerComponent().RetryGroup()
+		h.peerComponent().AdoptPeerGroup(l, federation.Group{Center: "other", Term: 9}, "late record")
 		center, _, _, err := s.MeshGroup(t.Context(), "self")
 		requireNoError(t, err)
 		meshEqual(t, "durable primary", center, "self")
-		meshEqual(t, "running primary", h.centerID(), "self")
+		meshEqual(t, "running primary", h.peerComponent().CenterID(), "self")
 	}
 }
 
@@ -1418,25 +1419,25 @@ func TestMeshJoinSelectsRequestedPrimaryDuringElectionOutage(t *testing.T) {
 	a.store.mu.Lock()
 	a.store.groupErr = unavailable
 	a.store.mu.Unlock()
-	code, err := b.h.newPeerCode(t.Context())
+	code, err := b.h.peerComponent().NewPeerCode(t.Context())
 	requireNoError(t, err)
-	_, err = a.h.joinPeer(t.Context(), code.Code)
+	_, err = a.h.peerComponent().JoinPeer(t.Context(), code.Code)
 	requireErrorIs(t, err, unavailable)
 	a.requirePeerCredentialsRevoked(t)
 	restart := historyHub(a.id(), a.store)
 	restart.initMesh(t.Context())
-	_, paired := restart.pairedWith(b.id())
-	requireThat(t, !paired && restart.isCenter(), "failed election left a pairing after restart")
+	_, paired := restart.peerComponent().PairedWith(b.id())
+	requireThat(t, !paired && restart.peerComponent().IsCenter(), "failed election left a pairing after restart")
 	a.store.mu.Lock()
 	a.store.groupErr = nil
 	a.store.mu.Unlock()
-	code, err = b.h.newPeerCode(t.Context())
+	code, err = b.h.peerComponent().NewPeerCode(t.Context())
 	requireNoError(t, err)
-	_, err = a.h.joinPeer(t.Context(), code.Code)
+	_, err = a.h.peerComponent().JoinPeer(t.Context(), code.Code)
 	requireNoError(t, err)
 	restart = historyHub(a.id(), a.store)
 	restart.initMesh(t.Context())
-	_, paired = restart.pairedWith(b.id())
+	_, paired = restart.peerComponent().PairedWith(b.id())
 	rec := restart.buildRecord()
 	requireThat(t, paired && rec.Center == b.id() && rec.Term > 0, "restart advertised %q at term %d, paired=%t", rec.Center, rec.Term, paired)
 }
@@ -1445,8 +1446,8 @@ func TestMeshRepairsPeerMetadataFromSnapshot(t *testing.T) {
 	s := newMeshStore()
 	p := db.Peer{HubID: "other", Name: "before", CredentialID: "generation"}
 	requireNoError(t, s.SavePeer(t.Context(), p))
-	rec := &hubRecord{HubID: p.HubID, Name: "after", Endpoints: []string{"https://peer.example.test"}}
-	requireNoError(t, s.PutSetting(t.Context(), "mesh.records", map[string]keptRecord{p.HubID: {Record: rec, Seen: time.Now()}}))
+	rec := &federation.Record{HubID: p.HubID, Name: "after", Endpoints: []string{"https://peer.example.test"}}
+	requireNoError(t, s.PutSetting(t.Context(), "mesh.records", map[string]federation.KeptRecord{p.HubID: {Record: rec, Seen: time.Now()}}))
 	h := historyHub("self", s)
 	h.initMesh(t.Context())
 	eventually(t, time.Second, "persisted metadata repaired from snapshot", func() bool {
@@ -1457,8 +1458,8 @@ func TestMeshRepairsPeerMetadataFromSnapshot(t *testing.T) {
 
 func TestMeshCenterReportsElectionStoreError(t *testing.T) {
 	h := historyHub("self", &historyGroupStore{meshStore: newMeshStore(), failSave: true})
-	h.mesh.view.Store(newTopologyView("", map[string]*topologyViewHub{"other": {Reachable: true}}))
-	_, err := h.setCenter(t.Context(), "other", false)
-	requireErrorIs(t, err, errMeshElection)
-	meshEqual(t, "last committed center", h.centerID(), "self")
+	h.mesh.view.Store(federation.NewTopologyView("", map[string]*federation.ViewHub{"other": {Reachable: true}}))
+	_, err := h.peerComponent().SetCenter(t.Context(), "other", false)
+	requireErrorIs(t, err, federation.ErrMeshElection)
+	meshEqual(t, "last committed center", h.peerComponent().CenterID(), "self")
 }

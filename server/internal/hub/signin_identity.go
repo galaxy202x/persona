@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/hub/federation"
 	"html"
 	"io"
 	"mime"
@@ -19,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/personas"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -36,22 +36,16 @@ const (
 
 var signInHexColorRe = lazyre.New(`^#[0-9a-fA-F]{6}$`)
 
-// signInAccent is the chosen look's light/dark accent color pair (#rrggbb).
-type signInAccent = federation.SignInAccent
-
 // signInIdentity is the minimal unauthenticated identity exposed for the signed-out web sign-in page.
 // Nothing else (no owner name, machines, conversations, settings, or extra IDs) belongs here.
 type signInIdentity struct {
-	AssistantName string        `json:"assistant_name"`
-	LookID        string        `json:"look_id"`
-	LookRev       string        `json:"look_rev,omitempty"`
-	AvatarLight   string        `json:"avatar_light,omitempty"`
-	AvatarDark    string        `json:"avatar_dark,omitempty"`
-	Accent        *signInAccent `json:"accent,omitempty"`
+	AssistantName string                   `json:"assistant_name"`
+	LookID        string                   `json:"look_id"`
+	LookRev       string                   `json:"look_rev,omitempty"`
+	AvatarLight   string                   `json:"avatar_light,omitempty"`
+	AvatarDark    string                   `json:"avatar_dark,omitempty"`
+	Accent        *federation.SignInAccent `json:"accent,omitempty"`
 }
-
-// meshSignInIdentity is the federation wire DTO alias.
-type meshSignInIdentity = federation.SignInIdentity
 
 // indexSignInMeta holds everything serveIndex needs to personalize index.html before first paint.
 type indexSignInMeta struct {
@@ -139,7 +133,7 @@ func pickSignInAvatarFile(m signInLookManifest, px int, dark bool) string {
 
 // extractSignInAccent mirrors web/src/ui/look.ts personaAccent: valid #rrggbb light/dark accent colors,
 // filling a missing scheme from the other.
-func extractSignInAccent(m signInLookManifest) *signInAccent {
+func extractSignInAccent(m signInLookManifest) *federation.SignInAccent {
 	if m.Colors == nil {
 		return nil
 	}
@@ -159,7 +153,7 @@ func extractSignInAccent(m signInLookManifest) *signInAccent {
 	if dark == "" {
 		dark = light
 	}
-	return &signInAccent{Light: light, Dark: dark}
+	return &federation.SignInAccent{Light: light, Dark: dark}
 }
 
 // localizedLookName mirrors web/src/lib/persona.ts localized: exact language, else English (except zh-Hans),
@@ -283,12 +277,12 @@ func (h *Hub) resolveSignInIdentityLocked(ctx context.Context, lang i18n.Lang, p
 
 // meshSignInIdentity builds the center hub's compact sign-in branding for hubRecord. Returns nil when the hub
 // uses default branding (built-in look + no custom name) so default hubRecords carry zero extra fields.
-func (h *Hub) meshSignInIdentity(ctx context.Context) *meshSignInIdentity {
+func (h *Hub) meshSignInIdentity(ctx context.Context) *federation.SignInIdentity {
 	res := h.resolveSignInIdentity(ctx, i18n.Default, "")
 	if res.identity.LookID == extension.DefaultLook && res.customName == "" {
 		return nil
 	}
-	out := &meshSignInIdentity{
+	out := &federation.SignInIdentity{
 		AssistantName: res.customName,
 		LookID:        res.identity.LookID,
 		LookRev:       res.identity.LookRev,
@@ -309,9 +303,9 @@ func (h *Hub) meshSignInIdentity(ctx context.Context) *meshSignInIdentity {
 func (h *Hub) indexSignInIdentity(r *http.Request) *indexSignInMeta {
 	lang := h.requestLang(r)
 	prefix := webasset.ForwardedPrefix(r)
-	if h.isMember() {
-		centerID := h.centerID()
-		rec := h.recordOf(centerID)
+	if h.peerComponent().IsMember() {
+		centerID := h.peerComponent().CenterID()
+		rec := h.peerComponent().RecordOf(centerID)
 		if rec == nil || rec.HubID != centerID || rec.Center != centerID {
 			return nil
 		}
@@ -333,7 +327,7 @@ func (h *Hub) indexSignInIdentity(r *http.Request) *indexSignInMeta {
 	}
 }
 
-func indexMetaFromMesh(ms *meshSignInIdentity, lang i18n.Lang, prefix string) *indexSignInMeta {
+func indexMetaFromMesh(ms *federation.SignInIdentity, lang i18n.Lang, prefix string) *indexSignInMeta {
 	lookID := extension.DefaultLook
 	if ms.LookID != "" {
 		lookID = ms.LookID

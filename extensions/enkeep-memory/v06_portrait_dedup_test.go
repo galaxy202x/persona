@@ -38,14 +38,14 @@ func newV06PR2App(t *testing.T) *app {
 	return a
 }
 
-// waitWarmMemoryPool joins the standalone async pool-warm worker started by a portrait mutation.
-// The warm scan reads the live *entry.Entry values through the memory source without taking the
-// store lock, so a test that rewrites seeded entry fields directly must wait for the scan to
-// finish first; otherwise the race detector reports the concurrent field access.
+// waitWarmMemoryPool drains any pending publish refresh and joins both the
+// recall-worker warm path (memory_recall.go) and standalone warmMemoryPoolAsync workers.
 func waitWarmMemoryPool(t *testing.T, a *app) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
+		a.DrainPublish()
+		a.waitRecallIndexBuild()
 		a.warmWG.Wait()
 		close(done)
 	}()
@@ -211,10 +211,13 @@ func TestRejectedClaimNeverResurrectsAcrossSeedAndLineageMerge(t *testing.T) {
 		t.Fatalf("ledger rule resurrected after AbsorbSeed: %+v", r)
 	}
 
-	// Reword the L0 seed entry and rebuild portrait with Existing + shared RejectedLineages.
+	// Reword the L0 seed entry via MutateEntry (CoW) so concurrent readers of the
+	// prior published snapshot never race, then rebuild portrait with Existing + shared RejectedLineages.
 	a.c.St.Lock()
-	a.c.St.S.Entries[l0ID].Text = rewordedText
-	a.c.St.S.Entries[l0ID].Last = "2026-12-02"
+	if e := a.c.St.MutateEntry(l0ID); e != nil {
+		e.Text = rewordedText
+		e.Last = "2026-12-02"
+	}
 	a.c.Publish()
 	snap := a.c.St.ReadProjection(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC))
 	a.c.St.Unlock()
@@ -651,15 +654,28 @@ func TestHealthPageTombstoneCollateralObservability(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if sec, ok := pt.Section(entry.PortraitDimValuesBeliefs); ok {
+	// Build a fresh Portrait snapshot instead of mutating the already-published pt
+	// in place, upholding portraitSnap's copy-on-write immutability contract while
+	// background warmMemoryPoolForSnapshot readers may still inspect pt.
+	pt2 := portrait.New("zh-Hans")
+	pt2.DataThrough = "2026-12-01"
+	if sec, ok := pt2.Section(entry.PortraitDimGuardrails); ok {
+		sec.Claims = append(sec.Claims, portrait.PortraitClaim{
+			ID: "pt-origin", Dimension: entry.PortraitDimGuardrails, Text: "Origin rule text",
+			Status: entry.PortraitStatusConfirmed, LedgerRef: "lg-origin",
+			EvidenceIDs: []string{"lg-origin", "i-ev-shared"},
+		})
+	}
+	pt2.RejectByLineage("lg-origin", []string{"i-ev-shared"}, "Origin rule text", "ledger_retire", "2026-12-02", "retired")
+	if sec, ok := pt2.Section(entry.PortraitDimValuesBeliefs); ok {
 		sec.Claims = append(sec.Claims, portrait.PortraitClaim{
 			ID: "pt-collat", Dimension: entry.PortraitDimValuesBeliefs,
 			Text: "Distinct belief sharing evidence", Status: entry.PortraitStatusRejected,
 			EvidenceIDs: []string{"i-ev-shared"},
 		})
 	}
-	pt.Normalize()
-	a.setPortrait(pt)
+	pt2.Normalize()
+	a.setPortrait(pt2)
 
 	hvAlert, err := a.health(context.Background(), &ext.UIRequest{})
 	if err != nil {

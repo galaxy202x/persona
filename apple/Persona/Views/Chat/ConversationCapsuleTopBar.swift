@@ -5,7 +5,7 @@ import PersonaWire
 /// two-line Liquid Glass capsule top bars.
 ///
 /// Design rules:
-/// - Context percentage is rendered as a pure percentage (`89%`), never prefixed/suffixed with "left" / "还剩".
+/// - Context percentage is rendered as a pure percentage (`89%`), never prefixed/suffixed with "left" / 「还剩」.
 /// - Model name is omitted whenever the bottom composer already displays it (always omitted on Persona top bar;
 ///   only included on Agent top bar when the bottom composer does not display a model picker/title).
 nonisolated enum ConversationTopBarSubtitle {

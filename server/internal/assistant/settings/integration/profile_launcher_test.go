@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -35,8 +37,24 @@ func TestManagedProfileRemoveStaleLauncher(t *testing.T) {
 	}
 	// A stale entry cannot be put back while its launcher is missing. Even a trusted caller needs a card.
 	_, card, shown := runToolWithCardDeny(t, s, hub, call)
-	if !shown || card.DecisionClass != proto.DecisionDirection || !strings.Contains(card.Summary, "launchers.retired.one.model") || !strings.Contains(card.Summary, "old-main") {
+	if !shown || !strings.Contains(card.Summary, "launchers.retired.one.model") || !strings.Contains(card.Summary, "old-main") {
 		t.Fatalf("expected removal preview, shown=%t class=%s summary=%s", shown, card.DecisionClass, card.Summary)
+	}
+	for _, external := range []bool{true, false} {
+		caller := autonomy.EvaluateCaller(autonomy.NewCallerContext(settings.OrchestrationAutonomous, "server", "main-1").
+			WithRoles(true, false, false, false).WithExternalDataTurn(external))
+		if decision := autonomy.EvaluatePreparedCard(caller, card, func() bool { return false }, nil); decision.Allowed() {
+			t.Errorf("non-restorable removal approved without owner, external=%t class=%s", external, card.DecisionClass)
+		}
+	}
+	if card.DecisionClass != proto.DecisionInPerson {
+		t.Fatalf("expected owner confirmation, got %s", card.DecisionClass)
+	}
+	// A simultaneous metered edit must not downgrade the owner-only requirement.
+	mixed := call
+	mixed.Arguments = json.RawMessage(`{"action":"set","key":"model_profiles.bindings","value":{"profile":"work","launchers":{"retired.one":null,"metered":{"model":"new"}}}}`)
+	if _, combined, shown := runToolWithCardDeny(t, s, hub, mixed); !shown || combined.DecisionClass != proto.DecisionInPerson {
+		t.Fatalf("mixed removal: shown=%t class=%s", shown, combined.DecisionClass)
 	}
 	if len(read(1)) != 2 {
 		t.Fatal("denial changed the profile")
@@ -95,5 +113,47 @@ func TestManagedProfileLauncherRestoreRoundTrip(t *testing.T) {
 			t.Fatalf("missing audit at step %d", step)
 		}
 		call.Name, call.Arguments = input.Restore.Tool, input.Restore.Arguments
+	}
+}
+
+func TestManagedProfileCaptureRequiresOwner(t *testing.T) {
+	for _, name := range []string{"proxy", "retired"} {
+		t.Run(name, func(t *testing.T) {
+			s, hub, store, _, _, _ := newFleetHarness(t, true)
+			ctx := t.Context()
+			seedAutonomousDirectionSettings(ctx, t, store, "main-1")
+			if err := store.PutSetting(ctx, models.ModelRecordKey("assistant"), models.ModelRecord{
+				Binding: assistant.ModelBinding{Provider: "launcher.proxy"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			initial := models.ModelProfiles{Revision: 1, Profiles: []models.ModelProfile{{
+				ID: "work", Name: "Work", Launchers: map[string]models.LauncherModels{name: {Model: models.ProfileValue("saved")}},
+			}}}
+			if err := store.PutSetting(ctx, models.ModelProfilesKey, initial); err != nil {
+				t.Fatal(err)
+			}
+			call := assistant.ToolCall{Name: "model_profile_capture", MachineID: "server", SessionID: "main-1", Arguments: json.RawMessage(`{"id":"work"}`)}
+			_, card, shown := runToolWithCardDeny(t, s, hub, call)
+			if !shown || card.DecisionClass != proto.DecisionInPerson {
+				t.Fatalf("expected owner approval, shown=%t class=%s", shown, card.DecisionClass)
+			}
+			var saved models.ModelProfiles
+			if ok, err := store.Setting(ctx, models.ModelProfilesKey, &saved); err != nil || !ok || saved.Revision != initial.Revision {
+				t.Fatalf("denied capture changed the profile: %+v %v", saved, err)
+			}
+			res, card, shown := runToolWithCardAllow(t, s, hub, call)
+			if res.IsError || !shown || card.DecisionClass != proto.DecisionInPerson || store.auditCount() != 0 {
+				t.Fatalf("expected confirmed capture without automatic restore: %+v, audits=%d", res, store.auditCount())
+			}
+			var captured models.ModelProfiles
+			if ok, err := store.Setting(ctx, models.ModelProfilesKey, &captured); err != nil || !ok || captured.Revision != 2 || len(captured.Profiles) != 1 {
+				t.Fatalf("confirmed capture was not saved: %+v %v", captured, err)
+			}
+			live := captured.Profiles[0].Launchers
+			if _, stale := live["retired"]; stale || live["proxy"].SmallModel == nil || live["proxy"].Effort == nil {
+				t.Fatalf("unexpected captured overrides: %+v", live)
+			}
+		})
 	}
 }

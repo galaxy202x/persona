@@ -346,14 +346,14 @@ func TestTodosV2BlockerGuardRunPlanTaskStartFromWorkspaceAndGatewayClaims(t *tes
 		}
 		upsertActiveExternalPRBlocker(t, st, todo.ID, prURL)
 
-		if !s.preclaimWorkspace(ctx, "server", "/work/app", todo.ID) {
-			t.Fatal("expected preclaimWorkspace to succeed")
+		if id, _, _ := s.tasks.workspaces.Reserve(ctx, s, "server", "/work/app", todo.ID, false); id != "" {
+			t.Fatal("expected the directory reservation to succeed")
 		}
 		admissionReleased := false
 		task := plan.Tasks[0]
 		task.admissionRelease = func() { admissionReleased = true }
 
-		s.runPlanTaskStart(plan.ID, plan.Conversation, 0, task, false)
+		s.startPlanTask(plan.ID, plan.Conversation, 0, task, false)
 
 		if len(f.started()) != 0 {
 			t.Fatalf("expected 0 started agents, got %d", len(f.started()))
@@ -361,7 +361,7 @@ func TestTodosV2BlockerGuardRunPlanTaskStartFromWorkspaceAndGatewayClaims(t *tes
 		if !admissionReleased {
 			t.Fatal("expected admissionRelease to be called on blocker defer")
 		}
-		if owner := s.taskWorkspaceOwner(ctx, "server", "/work/app", ""); owner != nil {
+		if owner, _, _ := s.WorkspaceOccupant(ctx, "server", "/work/app", "", false); owner != "" {
 			t.Fatalf("expected workspace claim released, still owned by %+v", owner)
 		}
 		reloaded, err := s.loadPlan(ctx, plan.ID)
@@ -411,7 +411,7 @@ func TestTodosV2BlockerGuardRunPlanTaskStartFromWorkspaceAndGatewayClaims(t *tes
 		task := plan.Tasks[0]
 		task.admissionRelease = func() { admissionReleased = true }
 
-		s.runPlanTaskStart(plan.ID, plan.Conversation, 0, task, false)
+		s.startPlanTask(plan.ID, plan.Conversation, 0, task, false)
 
 		if len(f.started()) != 0 {
 			t.Fatalf("expected 0 started agents, got %d", len(f.started()))
@@ -508,7 +508,7 @@ func TestTodosV2BlockerGuardRetainsExplicitWaitWithLabsOff(t *testing.T) {
 	// A persisted explicit PR wait survives disabling the Labs view.
 	upsertActiveExternalPRBlocker(t, st, todo.ID, prURL)
 
-	s.runPlanTaskStart(plan.ID, plan.Conversation, 0, plan.Tasks[0], false)
+	s.startPlanTask(plan.ID, plan.Conversation, 0, plan.Tasks[0], false)
 
 	if got := len(f.started()); got != 0 {
 		t.Fatalf("turning Labs off released an active PR wait; started=%d", got)

@@ -55,7 +55,7 @@ class SshOwner {
   readonly scope: string;
   readonly generation: number;
   readonly baseUrl: string;
-  readonly pin: string;
+  pin: string;
   readonly epoch: number;
   readonly pairing: number;
   readonly admit: () => boolean;
@@ -104,6 +104,7 @@ export class SshTunnel {
   private directCheck: (() => Promise<string>) | undefined;
   private directRestore: (() => boolean) | undefined;
   private directProbing: boolean = false;
+  private directProbeSeq: number = 0;
 
   initialize(_context: common.UIAbilityContext): void { if (!this.vault) this.vault = new SshCredentialVault(); }
   async bind(client: ClientModel, admitForeground: () => boolean = (): boolean => true): Promise<void> {
@@ -132,6 +133,15 @@ export class SshTunnel {
       throw new Error('ssh_invalid_config');
   }
   profileAddress(): string { return this.owner?.baseUrl || ''; }
+  /** Reconcile the bound SSH owner pin after an authenticated Hub hello promotes a staged SPKI pin. */
+  adoptRotatedPin(previousPin: string, nextPin: string): boolean {
+    const owner = this.owner;
+    if (!owner || !previousPin || !nextPin || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(nextPin)) return false;
+    if (owner.pin !== previousPin) return false;
+    if (owner.client.profile.id !== owner.profile || owner.client.profile.pin !== nextPin) return false;
+    owner.pin = nextPin;
+    return true;
+  }
   usingDirectAddress(): void {
     if (this.owner?.current() && !this.lease && this.configuration.enabled && this.configuration.routePolicy !== 'legacy') {
       this.phase = 'direct'; this.error = '';
@@ -145,7 +155,9 @@ export class SshTunnel {
     if (this.directRecheck !== -1 || this.directProbing) return;
     this.directRecheck = setTimeout(async (): Promise<void> => {
       this.directRecheck = -1;
-      await this.runDirectProbe(lease, check, restore);
+      const latestCheck = this.directCheck, latestRestore = this.directRestore;
+      if (this.lease !== lease || !lease.isCurrent() || !latestCheck || !latestRestore) return;
+      await this.runDirectProbe(lease, latestCheck, latestRestore);
     }, 120000);
   }
   /** Immediately probes direct Hub reachability on network recovery / handover instead of waiting 120s. */
@@ -159,21 +171,25 @@ export class SshTunnel {
     return this.runDirectProbe(lease, check, restore);
   }
   private async runDirectProbe(lease: SshProxyLease, check: () => Promise<string>, restore: () => boolean): Promise<boolean> {
-    if (!lease.isCurrent() || this.directProbing) return false;
+    if (this.lease !== lease || !lease.isCurrent() || this.directProbing) return false;
+    const probeSeq = ++this.directProbeSeq;
     this.directProbing = true;
     let restored = false;
     try {
       await check();
       // A path change can retire the result between check and restore. Keep
       // polling the retained lease unless the controller accepted the switch.
-      restored = lease.isCurrent() && restore();
+      restored = this.lease === lease && lease.isCurrent() && restore();
       return restored;
     } catch (_) {
       return false;
     } finally {
-      this.directProbing = false;
-      if (!restored && lease.isCurrent() && this.directCheck === check && this.directRestore === restore && this.directRecheck === -1) {
-        this.watchDirect(check, restore);
+      if (probeSeq === this.directProbeSeq) {
+        this.directProbing = false;
+        const nextCheck = this.directCheck, nextRestore = this.directRestore;
+        if (!restored && this.lease === lease && lease.isCurrent() && nextCheck && nextRestore && this.directRecheck === -1) {
+          this.watchDirect(nextCheck, nextRestore);
+        }
       }
     }
   }
@@ -205,12 +221,19 @@ export class SshTunnel {
       committed = true;
       if (this.current(owner, attempt)) { this.configuration = config; this.phase = 'idle'; }
       owner.client.retireHubConnections(owner.profile);
-      if (createdRef && oldRef && oldRef !== createdRef) await vault.remove(owner.profile, oldRef);
+      if (createdRef && oldRef && oldRef !== createdRef) await vault.remove(owner.profile, oldRef).catch(() => {});
     } catch (error) {
       // A saved metadata reference must not be invalidated by a route disappearing after the write.
-      if (createdRef && !committed) await vault.remove(owner.profile, createdRef);
-      if (this.current(owner, attempt)) { this.phase = 'failed'; this.error = this.code(error as Error); }
-      throw new Error(this.code(error as Error));
+      if (createdRef && !committed) await vault.remove(owner.profile, createdRef).catch(() => {});
+      const code = this.code(error as Error);
+      if (this.current(owner, attempt)) {
+        if (code === 'ssh_cancelled' && !admit()) {
+          this.phase = 'idle';
+        } else {
+          this.phase = 'failed'; this.error = code;
+        }
+      }
+      throw new Error(code);
     } finally { SshTunnel.savingProfiles.delete(owner.profile); }
   }
   /** The SSH route and the Hub's device credential become usable together. Retain the previous key until commit. */
@@ -366,6 +389,7 @@ export class SshTunnel {
     this.directCheck = undefined;
     this.directRestore = undefined;
     this.directProbing = false;
+    this.directProbeSeq++;
     this.attempt++; const pending = this.pendingId, active = this.lease?.id || '';
     this.pendingId = ''; this.lease = undefined; this.opening = undefined; this.phase = 'idle';
     for (const cancel of this.dnsWaiters) cancel();

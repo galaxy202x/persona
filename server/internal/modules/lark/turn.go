@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/botcodec"
 	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -117,12 +118,17 @@ func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Dura
 		if sum == prog.sentCard {
 			return // nothing new
 		}
-		if f.kitProgress(ctx, r, prog, c) { // a card entity: written into, its words streamed (stream.go)
-			prog.sentCard = sum
-			return
-		}
 		if now.Before(prog.quietUntil) {
 			return // Feishu asked us to slow down: a later tick sends the latest
+		}
+		if f.kitProgress(ctx, r, prog, c) { // a card entity: written into, its words streamed (stream.go)
+			if !now.Before(prog.quietUntil) {
+				prog.sentCard = sum
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		err := s.botUpdateCard(ctx, card, c)
 		switch {
@@ -132,8 +138,9 @@ func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Dura
 			prog.backoff = min(max(2*prog.backoff, cardBackoffFirst), cardBackoffMost)
 			prog.quietUntil = now.Add(prog.backoff)
 			s.logf("bots: progress update: %v; quiet for %s", err, prog.backoff)
-		case botcard.MessageGone(err):
-			// Withdrawn or deleted: the next tick posts a new card, and the answer does not go into this one.
+		case botcard.MessageGone(err) || botcard.NotCard(err) || botcodec.CardUpdateUneditableCode(kitErrCode(err)):
+			// Withdrawn, deleted, non-card fallback, or past its edit window: the next tick posts a new card,
+			// and the answer does not go into this one.
 			s.forgetProgressCard(r, prog)
 			s.logf("bots: progress card gone: %v", err)
 		default:

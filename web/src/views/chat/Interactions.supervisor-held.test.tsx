@@ -84,6 +84,42 @@ describe("a card the task's supervisor holds", () => {
     expect(offers(t("chat-interactions.deny"))).toBe(false);
   });
 
+  it("shows the command a held permission would run, beside its description", async () => {
+    const held = { ...permission, tool_input: { command: "rm -rf build", description: "Clear the build output" }, delegating: true };
+    getState().interactions = [held];
+    render(held);
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(host.querySelector("[data-card]")?.textContent).toContain("rm -rf build");
+    });
+    expect(host.querySelector("[data-permission-action]")).toBeNull();
+    expect(offers(t("chat-interactions.allow"))).toBe(false);
+  });
+
+  it.each([
+    ["cannot be answered from this page", [{ machine_id: "m", session_id: "s", agent: "claude", status: "blocked", state: "needs_you", capabilities: { approve: false } } as Session]],
+    ["is not on this page", []],
+  ])("opens the whole command of a held permission when its session %s, without asking for an explanation", async (_, rows) => {
+    const command = "example-tool --scan\nexample-tool --report"; // unknown to the page, so an owner's card would ask for an explanation
+    const held = { ...permission, tool_input: { command }, created_at: "2026-11-10T08:00:00Z", manager: "assistant", delegating: true } as Interaction;
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
+    Object.assign(getState(), { sessions: { m: rows }, interactions: [held], assistant: { manager: "assistant", machine_id: "m", conversations: [], approval_plain_explain: true } });
+    render(held);
+    const toggle = () => host.querySelector<HTMLButtonElement>("[data-approval-command-toggle]")!;
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(toggle()).not.toBeNull();
+    });
+    expect(toggle().matches(":disabled")).toBe(false);
+    expect(host.querySelector("fieldset")!.className).toBe("contents");
+    act(() => toggle().click());
+    expect(host.querySelector("[data-approval-command-preview]")?.textContent).toBe(command);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="approval-details-toggle"]')?.matches(":disabled")).toBe(false);
+    expect(host.querySelector("[data-permission-action]")).toBeNull();
+    expect(offers(t("chat-interactions.allow"))).toBe(false);
+    expect(fetched.mock.calls.filter(([url]) => String(url).includes("/explanation"))).toEqual([]);
+  });
+
   it("says what a held permission asks, not the owner's question (#38758)", () => {
     const held = { ...permission, delegating: true };
     getState().interactions = [held];

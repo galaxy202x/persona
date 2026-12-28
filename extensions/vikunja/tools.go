@@ -20,6 +20,7 @@ var readTools = []tool{
 		InputSchema: map[string]any{"type": "object", "required": []string{"task_id"}, "properties": map[string]any{"task_id": map[string]any{"type": "integer", "minimum": 1}}}},
 	{Name: "vikunja_projects", Description: "List accessible, non-archived Vikunja projects. Returns exact project IDs for confirmed task creation.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"page": map[string]any{"type": "integer", "minimum": 1}}}},
+	blockerTool(),
 }
 
 var actionTools = []tool{
@@ -36,6 +37,9 @@ func decode(raw json.RawMessage, out any) error {
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	if name == "vikunja_blockers" {
+		return a.blockers(ctx, raw)
+	}
 	var in struct {
 		TaskID int64  `json:"task_id"`
 		Query  string `json:"query"`
@@ -47,14 +51,19 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 	if in.Page == 0 {
 		in.Page = 1
 	}
+	cl, _, _ := a.snapshot()
+	if cl == nil {
+		cl = newClient("", "")
+	}
 	switch name {
 	case "vikunja_tasks":
-		me, err := a.client.currentUser(ctx)
+		me, err := cl.currentUser(ctx)
 		if err != nil {
+			a.recordFor(cl, err)
 			return "", err
 		}
-		page, err := a.client.tasks(ctx, me.Username, in.Query, in.Page)
-		a.record(err)
+		page, err := cl.tasks(ctx, me.Username, in.Query, in.Page)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}
@@ -73,8 +82,8 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		return clipToolText(b.String()), nil
 	case "vikunja_task":
-		item, err := a.client.task(ctx, in.TaskID)
-		a.record(err)
+		item, err := cl.task(ctx, in.TaskID)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}
@@ -92,8 +101,8 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		return clipToolText(b.String()), nil
 	case "vikunja_projects":
-		page, err := a.client.projects(ctx, in.Page)
-		a.record(err)
+		page, err := cl.projects(ctx, in.Page)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}

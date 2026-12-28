@@ -193,9 +193,7 @@ func (s *Service) machinePlacementReviewer(ctx context.Context, workload ...stri
 			exclusions = append(exclusions, placementrank.NewHit("machine_blocked_by_scheduler", nil))
 		}
 		lim := s.limitsForAt(ctx, now, id, "", "", cfg)
-		if len(workload) > 0 {
-			lim.Workload = workload[0]
-		}
+		lim.Workload = placementrank.ResolveWorkloadArg(workload...)
 		if !lim.MinMemoryExplicit {
 			lim.RaiseMinMemory(recommendMinMemoryBytes)
 		}

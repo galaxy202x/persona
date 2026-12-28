@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,8 +42,12 @@ type webTokenRecord struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+func (t *webTokenRecord) validAt(now time.Time) bool {
+	return t != nil && t.AccessToken != "" && now.Before(t.ExpireAt.Add(-60*time.Second))
+}
+
 func (t *webTokenRecord) valid() bool {
-	return t != nil && t.AccessToken != "" && time.Now().Before(t.ExpireAt.Add(-60*time.Second))
+	return t.validAt(time.Now())
 }
 
 // webClient is a minimal JSON client with automatic refresh.
@@ -52,6 +57,8 @@ type webClient struct {
 	http     *http.Client
 	now      func() time.Time
 	deviceID string
+	gate     *credentialGate
+	gen      uint64
 
 	// Base URLs are overridable in tests.
 	apiBase    string
@@ -97,10 +104,41 @@ func (r *webTokenRecord) workDrive() string {
 	return firstNonEmpty(r.ResourceDrive, r.DefaultDrive)
 }
 
+func (c *webClient) currentTime() time.Time {
+	if c != nil && c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *webClient) stale() bool {
+	return c != nil && c.gate != nil && c.gate.current() != c.gen
+}
+
+// saveWebCurrent writes rec while the caller holds the token path lock (when a
+// gate is configured), so generation fencing stays atomic with the write.
+func (c *webClient) saveWebCurrent(rec *webTokenRecord) error {
+	write := func() error { return c.store.saveWeb(rec) }
+	if c.gate != nil {
+		return c.gate.ifCurrent(c.gen, write)
+	}
+	return write()
+}
+
 // resolveWorkDrive returns the preferred working drive, discovering
 // resource_drive_id from the user host on first use and persisting it. It
 // never blocks operations on discovery failure: callers fall back to the token
 // default drive.
+func tokenAccountKey(r *webTokenRecord) string {
+	if r == nil {
+		return ""
+	}
+	if r.UserID != "" {
+		return "uid:" + r.UserID
+	}
+	return "token:" + r.AccessToken
+}
+
 func (c *webClient) resolveWorkDrive(ctx context.Context) (string, *webTokenRecord, error) {
 	rec, err := c.token(ctx)
 	if err != nil {
@@ -109,16 +147,55 @@ func (c *webClient) resolveWorkDrive(ctx context.Context) (string, *webTokenReco
 	if id := rec.workDrive(); id != "" && rec.ResourceDrive != "" {
 		return id, rec, nil
 	}
+	accountKey := tokenAccountKey(rec)
 	if raw, perr := c.getUserInfoRaw(ctx); perr == nil {
 		var u struct {
 			ResourceDriveID string `json:"resource_drive_id"`
 		}
 		if jsonUnmarshal(raw, &u) == nil && u.ResourceDriveID != "" {
+			c.mu.Lock()
+			unlockPath := func() {}
+			if c.gate != nil && c.store != nil {
+				unlockPath = c.gate.lockToken(c.store.path)
+			}
+			if c.stale() {
+				unlockPath()
+				c.mu.Unlock()
+				return "", nil, errCredentialGeneration
+			}
+			cur, lerr := c.store.loadWeb()
+			if lerr != nil || cur == nil {
+				// Never write the pre-discovery record back: a concurrent
+				// login may have replaced it with another account's token.
+				unlockPath()
+				c.mu.Unlock()
+				return rec.workDrive(), rec, nil
+			}
+			if tokenAccountKey(cur) != accountKey {
+				// The account changed while discovery was in flight; the
+				// drive id belongs to the old account and must not be
+				// persisted onto the new token.
+				unlockPath()
+				c.mu.Unlock()
+				return cur.workDrive(), cur, nil
+			}
+			rec = cur
 			rec.ResourceDrive = u.ResourceDriveID
 			// Best-effort persistence; a failure here only costs a rediscovery.
-			_ = c.store.saveWeb(rec)
+			serr := c.saveWebCurrent(rec)
+			unlockPath()
+			c.mu.Unlock()
+			if errors.Is(serr, errCredentialGeneration) {
+				return "", nil, serr
+			}
 			return u.ResourceDriveID, rec, nil
 		}
+	}
+	if c.stale() {
+		return "", nil, errCredentialGeneration
+	}
+	if cur, lerr := c.store.loadWeb(); lerr == nil && cur != nil {
+		rec = cur
 	}
 	return rec.workDrive(), rec, nil
 }
@@ -132,11 +209,14 @@ func (c *webClient) base() string {
 
 // token returns a valid access token, refreshing when close to expiry.
 func (c *webClient) token(ctx context.Context) (*webTokenRecord, error) {
+	if c.stale() {
+		return nil, errCredentialGeneration
+	}
 	rec, err := c.store.loadWeb()
 	if err != nil {
 		return nil, err
 	}
-	if rec.valid() {
+	if rec.validAt(c.currentTime()) {
 		return rec, nil
 	}
 	if rec.RefreshToken == "" {
@@ -149,11 +229,43 @@ func (c *webClient) token(ctx context.Context) (*webTokenRecord, error) {
 func (c *webClient) refresh(ctx context.Context, old *webTokenRecord) (*webTokenRecord, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Another goroutine may have refreshed while we waited.
-	if cur, err := c.store.loadWeb(); err == nil && cur.valid() {
+	if c.gate != nil && c.store != nil {
+		unlock := c.gate.lockToken(c.store.path)
+		defer unlock()
+	}
+	if c.stale() {
+		return nil, errCredentialGeneration
+	}
+	now := c.currentTime()
+	// Another goroutine may have refreshed while we waited. Reuse the stored
+	// token only if it is valid and replaces the rejected access token.
+	cur, loadErr := c.store.loadWeb()
+	if loadErr == nil && cur.validAt(now) && (old == nil || cur.AccessToken != old.AccessToken) {
 		return cur, nil
 	}
-	payload := map[string]any{"refresh_token": old.RefreshToken}
+	var oldRT, oldUID, oldNick, oldUser, oldDefault, oldResource string
+	if old != nil {
+		oldRT = old.RefreshToken
+		oldUID = old.UserID
+		oldNick = old.Nickname
+		oldUser = old.UserName
+		oldDefault = old.DefaultDrive
+		oldResource = old.ResourceDrive
+	}
+	var curRT, curUID, curNick, curUser, curDefault, curResource string
+	if loadErr == nil && cur != nil {
+		curRT = cur.RefreshToken
+		curUID = cur.UserID
+		curNick = cur.Nickname
+		curUser = cur.UserName
+		curDefault = cur.DefaultDrive
+		curResource = cur.ResourceDrive
+	}
+	refreshToken := firstNonEmpty(curRT, oldRT)
+	if refreshToken == "" {
+		return nil, fmt.Errorf("access token expired and no refresh token; please log in again")
+	}
+	payload := map[string]any{"refresh_token": refreshToken}
 	body, err := c.postJSON(ctx, c.refreshURL, "", payload, nil)
 	if err != nil {
 		return nil, fmt.Errorf("refresh token: %w", err)
@@ -178,19 +290,20 @@ func (c *webClient) refresh(ctx context.Context, old *webTokenRecord) (*webToken
 	if expires <= 0 {
 		expires = 7200
 	}
+	now = c.currentTime()
 	rec := &webTokenRecord{
 		AccessToken:   rr.AccessToken,
-		RefreshToken:  firstNonEmpty(rr.RefreshToken, old.RefreshToken),
+		RefreshToken:  firstNonEmpty(rr.RefreshToken, refreshToken),
 		TokenType:     firstNonEmpty(rr.TokenType, "Bearer"),
-		UserID:        firstNonEmpty(rr.UserID, old.UserID),
-		Nickname:      firstNonEmpty(rr.NickName, old.Nickname),
-		UserName:      firstNonEmpty(rr.UserName, old.UserName),
-		DefaultDrive:  firstNonEmpty(rr.DefaultDriveID, old.DefaultDrive),
-		ResourceDrive: firstNonEmpty(old.ResourceDrive),
-		ExpireAt:      c.now().Add(time.Duration(expires) * time.Second),
-		UpdatedAt:     c.now(),
+		UserID:        firstNonEmpty(rr.UserID, curUID, oldUID),
+		Nickname:      firstNonEmpty(rr.NickName, curNick, oldNick),
+		UserName:      firstNonEmpty(rr.UserName, curUser, oldUser),
+		DefaultDrive:  firstNonEmpty(rr.DefaultDriveID, curDefault, oldDefault),
+		ResourceDrive: firstNonEmpty(curResource, oldResource),
+		ExpireAt:      now.Add(time.Duration(expires) * time.Second),
+		UpdatedAt:     now,
 	}
-	if err := c.store.saveWeb(rec); err != nil {
+	if err := c.saveWebCurrent(rec); err != nil {
 		return nil, err
 	}
 	return rec, nil
@@ -243,7 +356,14 @@ func (c *webClient) postJSON(ctx context.Context, url string, token string, payl
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return raw, &apiError{Status: resp.StatusCode, Code: "http_error", Message: redactedSnippet(raw, 300)}
+		code := "http_error"
+		var probe struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(raw, &probe) == nil && probe.Code != "" {
+			code = probe.Code
+		}
+		return raw, &apiError{Status: resp.StatusCode, Code: code, Message: redactedSnippet(raw, 300)}
 	}
 	if err := validateJSONBody(resp.StatusCode, raw); err != nil {
 		return raw, &apiError{Status: resp.StatusCode, Code: "empty_response", Message: err.Error()}
@@ -269,7 +389,7 @@ func (c *webClient) do(ctx context.Context, url string, payload any) ([]byte, *w
 	}
 	raw, err := c.postJSON(ctx, url, rec.AccessToken, payload, nil)
 	if err != nil {
-		if ae, ok := err.(*apiError); ok && isTokenExpiredCode(ae.Code) {
+		if ae, ok := err.(*apiError); ok && (ae.Status == http.StatusUnauthorized || isTokenExpiredCode(ae.Code)) {
 			rec2, rerr := c.refresh(ctx, rec)
 			if rerr != nil {
 				return raw, rec, err
@@ -284,7 +404,7 @@ func (c *webClient) do(ctx context.Context, url string, payload any) ([]byte, *w
 
 func isTokenExpiredCode(code string) bool {
 	switch strings.ToLower(code) {
-	case "accesstokenexpired", "invalidaccesstoken", "tokenexpired", "unauthorized":
+	case "accesstokenexpired", "accesstokeninvalid", "invalidaccesstoken", "tokenexpired", "unauthorized":
 		return true
 	}
 	return strings.Contains(strings.ToLower(code), "token") && strings.Contains(strings.ToLower(code), "expired")

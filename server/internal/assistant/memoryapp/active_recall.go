@@ -42,6 +42,8 @@ func RecallByQuery(
 	isUnsupported func(error) bool,
 	norm func(string) string,
 ) ([]proto.AssistantEntry, string) {
+	ownership, query := ApplyTurnProvenance(ownership, q.Query())
+	q = q.WithQuery(query)
 	projects, ok := scene.ActiveRecallProjects(q.Domain(), project)
 	if !ok {
 		return nil, ""

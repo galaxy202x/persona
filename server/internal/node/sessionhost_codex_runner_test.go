@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhost"
+	"github.com/nwverse/persona/server/internal/sessionhost/handover"
 )
 
 const codexHandoverTestThread = "01a10000-0000-7000-8000-000000000340"
@@ -59,6 +60,9 @@ func TestFakeCodexHandoverAppServer(t *testing.T) {
 	if dir == "" || thread == "" {
 		return
 	}
+	// Visitor handover tests need the read-only thread attestation and a
+	// sequence of the three approval requests a visitor conversation can hit.
+	visitorAsks := os.Getenv("PERSONA_FAKE_CODEX_VISITOR_ASKS") == "1"
 	in, err := os.OpenFile(filepath.Join(dir, "in.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		exitNodeTest(2)
@@ -91,6 +95,22 @@ func TestFakeCodexHandoverAppServer(t *testing.T) {
 			continue // a notification of the node's
 		}
 		if m.Method == "" { // the node answering a request of ours
+			if visitorAsks {
+				switch string(m.ID) {
+				case `"ask-1"`:
+					say(map[string]any{"id": "ask-2", "method": "item/fileChange/requestApproval", "params": map[string]any{
+						"threadId": thread, "turnId": "turn-1", "itemId": "item-2", "cwd": ".",
+						"grantRoot": "", "filePaths": []string{"visitor-edit.txt"}}})
+				case `"ask-2"`:
+					say(map[string]any{"id": "ask-3", "method": "item/permissions/requestApproval", "params": map[string]any{
+						"threadId": thread, "turnId": "turn-1", "itemId": "item-3",
+						"permissions": map[string]any{"network": true}}})
+				case `"ask-3"`:
+					say(map[string]any{"method": "turn/completed", "params": map[string]any{
+						"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": "completed"}}})
+				}
+				continue
+			}
 			if string(m.ID) == `"ask-1"` {
 				say(map[string]any{"method": "turn/completed", "params": map[string]any{
 					"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": "completed"}}})
@@ -101,6 +121,13 @@ func TestFakeCodexHandoverAppServer(t *testing.T) {
 		switch m.Method {
 		case "thread/start":
 			result["thread"] = map[string]any{"id": thread}
+			if visitorAsks {
+				// The visitor policy attests a read-only thread and names no inherited MCP server.
+				result["approvalPolicy"] = "never"
+				result["sandbox"] = map[string]any{"type": "readOnly"}
+			}
+		case "config/read":
+			result = map[string]any{"config": map[string]any{"mcp_servers": map[string]any{"persona": map[string]any{}}}}
 		case "turn/start":
 			result["turn"] = map[string]any{"id": "turn-1", "status": "inProgress"}
 		case "thread/queue/list":
@@ -124,9 +151,14 @@ func TestFakeCodexHandoverAppServer(t *testing.T) {
 			result["deleted"] = true
 		case "turn/steer":
 			result["turnId"] = "turn-1"
+		case "persona/test/visitor-asks":
+			// Only the node that took the visitor conversation over triggers
+			// the chain of approval requests.
+			say(map[string]any{"id": "ask-1", "method": "item/commandExecution/requestApproval", "params": map[string]any{
+				"threadId": thread, "turnId": "turn-2", "itemId": "item-1", "command": "touch handed-over"}})
 		}
 		say(map[string]any{"id": m.ID, "result": result})
-		if m.Method == "turn/start" {
+		if m.Method == "turn/start" && !visitorAsks {
 			say(map[string]any{"method": "turn/started", "params": map[string]any{
 				"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": "inProgress"}}})
 			say(map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{
@@ -342,6 +374,189 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	}
 	if n := codexHandoverAnswers(wire, `"ask-1"`); n != 1 {
 		t.Fatalf("the approval was answered %d times", n)
+	}
+}
+
+// A visitor conversation keeps its limits across a real runner handover: the
+// serialized adapter state is written to the generation store, read back from
+// disk by the taking-over node, and every command, file-change and permission
+// request is declined without ever reaching a phone card.
+func TestCodexVisitorLimitsSurviveHandover(t *testing.T) {
+	fakeCodexHome(t, codexHandoverTestThread)
+	wire := t.TempDir()
+	t.Setenv("PERSONA_FAKE_CODEX_HANDOVER", wire)
+	t.Setenv("PERSONA_FAKE_CODEX_HANDOVER_THREAD", codexHandoverTestThread)
+	t.Setenv("PERSONA_FAKE_CODEX_VISITOR_ASKS", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nexec " + shellQuote(exe) + " -test.run='^TestFakeCodexHandoverAppServer$'\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "codex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := shortTempDir(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	logs := &syncBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("node log:\n%s\napp-server read:\n%s", logs.String(), readFileOrEmpty(filepath.Join(wire, "in.jsonl")))
+		}
+	})
+
+	a := codexTestNode(t)
+	a.dir = dir
+	a.logger = log.New(logs, "A ", 0)
+	fhA := withFakeHub(t, a)
+	fhA.setCatalog("launch", nil)
+	t.Cleanup(func() { a.gates().close() })
+
+	execution := modelExecution{StartupContext: withNewID(ctx, codexHandoverTestThread), Strict: true, Visitor: true}
+	execution.Source.Role, execution.Source.Routine = "routine", "job"
+	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "", execution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.visitor {
+		t.Fatal("visitor session was not marked on spawn")
+	}
+	if p.runner == nil || p.runner.runtime != runnerRuntimeCodex {
+		t.Fatalf("not runner-hosted: %+v", p.runner)
+	}
+	c := p.cx
+	key := c.key
+	t.Cleanup(func() { _, _ = noderunner.Reclaim(context.Background(), dir, key) })
+	if err := c.call(ctx, "turn/start", map[string]any{"threadId": codexHandoverTestThread, "input": []any{}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitWithin(t, 20*time.Second, "visitor thread started", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.threadID == codexHandoverTestThread
+	})
+
+	// Real handover persistence: the adapter blob goes into a generation
+	// snapshot under the data directory and is read back from disk.
+	cursor, ok := p.runner.handOff(runnerHandoverWithin)
+	if !ok {
+		t.Fatal("the runner was not handed over")
+	}
+	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff(dir, p, cursor, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := handover.NewStore(runnerHandoverStoreDir(dir))
+	snap, err := store.Write(sessionhost.Snapshot{
+		Generation: 1, FromInstance: "v1", CreatedAt: time.Now(),
+		Entries: []sessionhost.Hosted{{
+			Conv: sessionhost.ConvID(key), Runtime: runnerRuntimeCodex, HostImpl: sessionhost.ImplNodeRunner,
+			OutSeq: cursor, InSeq: runnerInputs.Written(sessionhost.ConvID(key)), Phase: sessionhost.PhaseRunning,
+			AdapterBlob: blob,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(snap.Generation); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := loaded.Entries[0]
+
+	a.mu.Lock()
+	a.processes.Forget(p.id, "", a.processes.Session(p.id))
+	a.processes.Forget(key, "", a.processes.Session(key))
+	a.mu.Unlock()
+	liveAssistants.Delete(p)
+
+	b := codexTestNode(t)
+	b.dir = dir
+	b.logger = log.New(logs, "B ", 0)
+	fhB := withFakeHub(t, b)
+	fhB.setCatalog("launch", nil)
+	t.Cleanup(func() { b.gates().close() })
+
+	listed, err := runnerSessionHost{dataDir: dir}.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listedEntry *sessionhost.Hosted
+	for i := range listed {
+		if string(listed[i].Conv) == key {
+			listedEntry = &listed[i]
+		}
+	}
+	if listedEntry == nil {
+		t.Fatalf("runner of %s not listed: %+v", key, listed)
+	}
+	// The generation snapshot's adapter blob is what production adoption restores.
+	entry.HostPID, entry.HostStart = listedEntry.HostPID, listedEntry.HostStart
+	entry.ChildPID, entry.ChildStart = listedEntry.ChildPID, listedEntry.ChildStart
+	entry.OutSeq, entry.InSeq = listedEntry.OutSeq, listedEntry.InSeq
+	stream, err := runnerSessionHost{dataDir: dir}.Attach(ctx, entry.Ref(), entry.Cursor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.restoreRunner(ctx, runnerSessionHost{dataDir: dir}, entry, stream) {
+		t.Fatal("restoreRunner failed")
+	}
+	q, err := b.assistantQueueProc(codexHandoverTestThread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		q.stop()
+		select {
+		case <-q.exited:
+		case <-time.After(15 * time.Second):
+		}
+	})
+	// Trigger the three request kinds on B. Every one must be declined before
+	// the node creates a phone interaction.
+	if err := q.cx.call(ctx, "persona/test/visitor-asks", map[string]any{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitWithin(t, 20*time.Second, "visitor chain finished", func() bool {
+		q.cx.mu.Lock()
+		defer q.cx.mu.Unlock()
+		return q.cx.endedTurnID == "turn-1"
+	})
+	if asked := fhB.interactions(); len(asked) != 0 {
+		t.Fatalf("visitor requests reached the phone: %+v", asked)
+	}
+	// The fake asks command (ask-1), file change (ask-2) and permission
+	// escalation (ask-3) in order; each must be answered with a refusal.
+	answers := map[string]json.RawMessage{}
+	for _, w := range codexHandoverWires(wire) {
+		if w.Method == "" && len(w.Result) > 0 {
+			answers[string(w.ID)] = w.Result
+		}
+	}
+	for id, want := range map[string]string{
+		`"ask-1"`: `"decision":"decline"`,
+		`"ask-2"`: `"decision":"decline"`,
+	} {
+		result, ok := answers[id]
+		if !ok {
+			t.Fatalf("B did not answer %s", id)
+		}
+		if !bytes.Contains(result, []byte(want)) {
+			t.Fatalf("B answered %s with %s, want %s", id, result, want)
+		}
+	}
+	perm, ok := answers[`"ask-3"`]
+	if !ok {
+		t.Fatal("B did not answer ask-3")
+	}
+	var permReply struct {
+		Permissions map[string]any `json:"permissions"`
+	}
+	if err := json.Unmarshal(perm, &permReply); err != nil || permReply.Permissions == nil || len(permReply.Permissions) != 0 {
+		t.Fatalf("B answered the permission request with %s, want an empty grant", perm)
 	}
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import {
@@ -62,16 +62,47 @@ export function showConnectorHubSideNote(c: HubConnector, ctx?: boolean | Connec
 /** What a page's actions share: busy while one runs, the hub's errors as toasts. */
 export function useActions(reload: () => Promise<void>, client: ScopedAssistantClient) {
   const [busy, setBusy] = useState("");
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy("");
+    return () => {
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, [client]);
+
   const run = async (what: string, fn: () => Promise<unknown>, done?: (r: unknown) => void) => {
+    if (busyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(what);
     try {
       const r = await fn();
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       done?.(r);
       await reload();
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       toast(errorText(e), "error");
     } finally {
-      setBusy("");
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   };
   return { busy, run, client };
@@ -110,6 +141,10 @@ export function FeedsGroup({ c, a }: { c: HubConnector; a: Actions }) {
 export function DataGroup({ c, a, logout }: { c: HubConnector; a: Actions; logout: boolean }) {
   const [confirm, setConfirm] = useState<"" | "logout" | "delete">("");
   const [deleted, setDeleted] = useState("");
+  useEffect(() => {
+    setConfirm("");
+    setDeleted("");
+  }, [a.client, c.id]);
   // A bound account is a session the user may still want to forget (to re-sign manually) even while the coarse
   // status is a transient `error` from a restarting upstream; the sign-out action must not vanish with green status.
   const showsLogout = logout && (isSignedIn(c) || !!c.via || hasBoundAccount(c));
@@ -182,22 +217,78 @@ export function GitHubSections({ c, reload, client }: { c: HubConnector; reload:
   const [authError, setAuthError] = useState("");
   const [choosing, setChoosing] = useState<string | null>(null);
   const [signIn, setSignIn] = useState(0); // remounts the sign-in when the source changes
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const authSeqRef = useRef(0);
+  const choosingRef = useRef(false);
+
+  const isScopeCurrent = useCallback(
+    (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch,
+    [],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      authSeqRef.current += 1;
+      choosingRef.current = false;
+    };
+  }, []);
 
   const loadAuth = useCallback(() => {
-    githubAuth(client).then((x) => (setAuth(x), setAuthError("")), (e) => setAuthError(errorText(e)));
-  }, [client]);
-  useEffect(loadAuth, [loadAuth]);
+    const epoch = scopeEpochRef.current;
+    const seq = ++authSeqRef.current;
+    githubAuth(client).then(
+      (x) => {
+        if (!isScopeCurrent(epoch) || authSeqRef.current !== seq) return;
+        setAuth(x);
+        setAuthError("");
+      },
+      (e) => {
+        if (!isScopeCurrent(epoch) || authSeqRef.current !== seq) return;
+        setAuthError(errorText(e));
+      },
+    );
+  }, [client, isScopeCurrent]);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    authSeqRef.current += 1;
+    choosingRef.current = false;
+    setChoosing(null);
+    setAuth(null);
+    setAuthError("");
+    loadAuth();
+    return () => {
+      scopeEpochRef.current += 1;
+      authSeqRef.current += 1;
+      choosingRef.current = false;
+    };
+  }, [loadAuth]);
 
   const choose = async (machine: string | null) => {
+    if (choosingRef.current) return;
+    const epoch = scopeEpochRef.current;
+    choosingRef.current = true;
+    authSeqRef.current += 1;
     setChoosing(machine ?? "device");
     try {
-      setAuth(await setGitHubAuth(machine, client));
+      const next = await setGitHubAuth(machine, client);
+      if (!isScopeCurrent(epoch)) return;
+      setAuth(next);
+      setAuthError("");
       setSignIn((n) => n + 1);
       await reload();
     } catch (e) {
+      if (!isScopeCurrent(epoch)) return;
       toast(errorText(e), "error");
     } finally {
-      setChoosing(null);
+      if (scopeEpochRef.current === epoch) {
+        choosingRef.current = false;
+        if (mountedRef.current) setChoosing(null);
+      }
     }
   };
 
@@ -269,7 +360,35 @@ export function GitHubInbox({
   const [repo, setRepo] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      savingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    savingRef.current = false;
+    setO(options);
+    setRepo("");
+    setError("");
+    setSaving(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client]);
+
+  useEffect(() => {
+    if (!savingRef.current) setO(options);
+  }, [options]);
+
   const save = async (change: { ci: string } | RepoMuteChange) => {
+    if (savingRef.current) return;
+    const epoch = scopeEpochRef.current;
     const before = o;
     const patch = "ci" in change
       ? { options: { ci: change.ci, ignore_branches: o.ignore_branches } }
@@ -277,21 +396,30 @@ export function GitHubInbox({
     const next = "ci" in change
       ? { ...o, ci: change.ci }
       : { ...o, muted_repos: change.muted ? [...o.muted_repos, change.repo] : o.muted_repos.filter((r) => r !== change.repo) };
+    savingRef.current = true;
     setO(next);
     setSaving(true);
     try {
       const saved = await setConnector("github", patch, undefined, client);
-      setO(githubOptions(saved.options) ?? next);
+      if (scopeEpochRef.current !== epoch) return;
       onSaved(saved);
-      setError("");
+      if (mountedRef.current) {
+        setO(githubOptions(saved.options) ?? next);
+        setError("");
+      }
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       setO(before);
       setError(t("settings-hubconnector.save_failed", { error: errorText(e) }));
     } finally {
-      setSaving(false);
+      if (scopeEpochRef.current === epoch) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   };
   const add = () => {
+    if (savingRef.current) return;
     const r = mutableRepo(repo, o.muted_repos);
     if (!r) return;
     setRepo("");
@@ -339,18 +467,52 @@ export function LarkCLIDocuments({ options, onSaved, client, embedded = false }:
   const [o, setO] = useState(options);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      savingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    savingRef.current = false;
+    setO(options);
+    setError("");
+    setSaving(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client]);
+
+  useEffect(() => {
+    if (!savingRef.current) setO(options);
+  }, [options]);
+
   const save = async (next: LarkCLIInboxOptions) => {
+    if (savingRef.current) return;
+    const epoch = scopeEpochRef.current;
     const before = o;
+    savingRef.current = true;
     setO(next);
     setSaving(true);
     try {
-      onSaved(await setConnector("larkcli", { options: next }, undefined, client));
-      setError("");
+      const saved = await setConnector("larkcli", { options: next }, undefined, client);
+      if (scopeEpochRef.current !== epoch) return;
+      onSaved(saved);
+      if (mountedRef.current) setError("");
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       setO(before);
       setError(t("settings-hubconnector.save_failed", { error: errorText(e) }));
     } finally {
-      setSaving(false);
+      if (scopeEpochRef.current === epoch) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   };
   const body = (
@@ -416,16 +578,50 @@ export function LarkCLITriage({ options, onSaved, client, embedded = false }: {
   const [text, setText] = useState(options.triage_rules);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      savingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    savingRef.current = false;
+    setText(options.triage_rules);
+    setError("");
+    setSaving(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client]);
+
+  useEffect(() => {
+    if (!savingRef.current) setText(options.triage_rules);
+  }, [options.triage_rules]);
+
   const changed = text.trim() !== options.triage_rules.trim();
   const save = async () => {
+    if (savingRef.current || !changed) return;
+    const epoch = scopeEpochRef.current;
+    savingRef.current = true;
     setSaving(true);
     try {
-      onSaved(await setConnector("larkcli", { options: { ...options, triage_rules: text } }, undefined, client));
-      setError("");
+      const saved = await setConnector("larkcli", { options: { ...options, triage_rules: text } }, undefined, client);
+      if (scopeEpochRef.current !== epoch) return;
+      onSaved(saved);
+      if (mountedRef.current) setError("");
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       setError(t("settings-hubconnector.save_failed", { error: errorText(e) }));
     } finally {
-      setSaving(false);
+      if (scopeEpochRef.current === epoch) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   };
   const body = (

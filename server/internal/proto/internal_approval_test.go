@@ -225,4 +225,56 @@ func TestAutonomousAllowed(t *testing.T) {
 			t.Errorf("IsBotInviteSenderKey(%q) = %v, want %v", tc.key, got, tc.want)
 		}
 	}
+
+	// AutonomousApprovalEligibleWithUserSender / AutonomousAllowedWithUserSender allow a unique
+	// enabled personal ("user") sender only when allowUserSender=true, while still failing closed on
+	// disabled/duplicate/bot_invite/unknown-identity/private/hard-blocked interactions.
+	userMsgIx := Interaction{
+		Kind: IxPermission, ToolName: "message_send", ExpiresAt: now.Add(time.Minute),
+		SenderOptions: []SenderOption{
+			{Key: "larkcli:bot", Identity: OutboundIdentityBot, Disabled: true},
+			{Key: "lark:acct:1:user", Identity: OutboundIdentityUser},
+		},
+		DefaultSender: "lark:acct:1:user",
+	}
+	if AutonomousApprovalEligible(userMsgIx) || AutonomousAllowed(userMsgIx, validRes, now) {
+		t.Fatal("default AutonomousApprovalEligible/AutonomousAllowed must keep rejecting user sender")
+	}
+	if !AutonomousApprovalEligibleWithUserSender(userMsgIx, true) || !AutonomousAllowedWithUserSender(userMsgIx, validRes, now, true) {
+		t.Fatal("expected WithUserSender(true) to admit unique enabled user sender")
+	}
+	for name, badIx := range map[string]Interaction{
+		"disabled_user": {
+			Kind: IxPermission, ToolName: "message_send", ExpiresAt: now.Add(time.Minute),
+			SenderOptions: []SenderOption{{Key: "lark:acct:1:user", Identity: OutboundIdentityUser, Disabled: true}},
+			DefaultSender: "lark:acct:1:user",
+		},
+		"duplicate_user": {
+			Kind: IxPermission, ToolName: "message_send", ExpiresAt: now.Add(time.Minute),
+			SenderOptions: []SenderOption{
+				{Key: "lark:acct:1:user", Identity: OutboundIdentityUser},
+				{Key: "lark:acct:1:user", Identity: OutboundIdentityUser},
+			},
+			DefaultSender: "lark:acct:1:user",
+		},
+		"bot_invite": {
+			Kind: IxPermission, ToolName: "message_send", ExpiresAt: now.Add(time.Minute),
+			SenderOptions: []SenderOption{{Key: "larkcli:bot_invite", Identity: OutboundIdentityBot}},
+			DefaultSender: "larkcli:bot_invite",
+		},
+		"unknown_identity": {
+			Kind: IxPermission, ToolName: "message_send", ExpiresAt: now.Add(time.Minute),
+			SenderOptions: []SenderOption{{Key: "custom:x", Identity: ""}},
+			DefaultSender: "custom:x",
+		},
+		"private": {
+			Kind: IxPermission, ToolName: "message_send", Private: true, ExpiresAt: now.Add(time.Minute),
+			SenderOptions: []SenderOption{{Key: "lark:acct:1:user", Identity: OutboundIdentityUser}},
+			DefaultSender: "lark:acct:1:user",
+		},
+	} {
+		if AutonomousAllowedWithUserSender(badIx, validRes, now, true) {
+			t.Errorf("WithUserSender(true) unexpectedly allowed %s", name)
+		}
+	}
 }

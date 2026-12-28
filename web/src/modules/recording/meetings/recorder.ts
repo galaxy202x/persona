@@ -510,19 +510,32 @@ export async function startRecording(
   deviceController?.dispose();
   deviceController = null;
   if (mode === "device") {
-    const controller = new DeviceMeetingController(
+    let controller: DeviceMeetingController | null = null;
+    const isCurrent = () => gen === recordingGen && controller !== null && deviceController === controller;
+    controller = new DeviceMeetingController(
       {
         setInitial: (rec) => {
+          if (!isCurrent()) return;
           current = rec;
           listeners.forEach((l) => l());
         },
-        patch: (p) => set(p),
+        patch: (p) => {
+          if (!isCurrent()) return;
+          set(p);
+        },
         meter: (rms) => {
+          if (!isCurrent()) return;
           meterLevel.current = rms;
         },
-        state: () => current,
-        guard,
-        endedElsewhere: () => endedElsewhere(),
+        state: () => (isCurrent() ? current : null),
+        guard: (on) => {
+          if (!isCurrent()) return;
+          guard(on);
+        },
+        endedElsewhere: () => {
+          if (!isCurrent()) return;
+          endedElsewhere();
+        },
       },
       {
         upload: deps.upload,

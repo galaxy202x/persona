@@ -78,7 +78,7 @@ function apiFixture(path, url) {
   if (/\/claude-dirs$/.test(path)) return { dirs: [], blocked: [], home: "/example", live: true };
   if (/\/agent-dirs\/hidden$/.test(path)) return { rules: [], home: "/example" };
   if (/\/herdr\/sessions$/.test(path)) return { sessions: [], blocked: [], live: true };
-  if (/\/claude-live-replies$/.test(path)) return { on: true };
+  if (/\/live-replies$/.test(path)) return { on: true };
   if (/\/(claude|codex|agy|omp|grok)-settings$/.test(path)) return { settings: [] };
   if (/\/launchers$/.test(path)) return { launchers: [] };
   if (path === "/skills") return { skills: [] };

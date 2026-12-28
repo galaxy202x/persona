@@ -92,6 +92,10 @@ func SignedMarket(test *testing.T, database *db.DB, root, program string) string
 		test.Fatalf("invalid %s catalog: %v", id, verified.Warnings)
 	}
 	now := time.Now()
+	// A package signed by the compiled-in official key runs without a sandbox by default. This throwaway key is not that
+	// one, so make the same choice here: otherwise the program never starts on a machine without bubblewrap. Leave
+	// "seeded" to the manager, which reads it as proof of an older installation and then keeps upgrade-only modules on.
+	Check(test, database.PutSetting(test.Context(), "extension_sandbox", map[string]any{"on": map[string]bool{program: false}}))
 	Check(test, database.PutExtensionMarket(test.Context(), extension.MarketRecord{ID: id, Spec: extension.Official.Spec + "@" + id, SigningKey: extension.Official.SigningKey, Index: index, FetchedAt: &now, AddedAt: now}))
 	// Identical manifest and executable, signed by a different market.
 	other, signing, err := ed25519.GenerateKey(rand.Reader)

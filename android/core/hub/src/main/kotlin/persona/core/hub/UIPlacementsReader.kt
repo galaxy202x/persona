@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -69,6 +70,7 @@ class UIPlacementsReader internal constructor(
     private val assistant: StateFlow<AssistantManagerChoice.Choice>?,
     private val write: suspend (SocketHello, UIPlacementOwnerRef, UIPlacementPatch) -> UIPlacementReceipt,
     private val plan: suspend (SocketHello, UIPlacementOwnerRef, UIPlacementScope, UIPlacementPlanSource) -> UIPlacementPlan? = { _, _, _, _ -> null },
+    private val offered: StateFlow<SocketHello?> = connection.currentHello,
     private val read: suspend (SocketHello, UIPlacementOwnerRef) -> UIPlacementSnapshot?,
 ) : UIPlacementEditor {
     constructor(
@@ -79,6 +81,7 @@ class UIPlacementsReader internal constructor(
         scope, connection, assistant,
         { socket, owner, patch -> connection.placementRequest(socket, owner, patch) },
         { socket, owner, targetScope, source -> connection.placementPlanRequest(socket, owner, targetScope, source) },
+        connection.offeredHello,
         { socket, owner -> connection.placementRequest<UIPlacementSnapshot>(socket, owner) },
     )
 
@@ -91,15 +94,12 @@ class UIPlacementsReader internal constructor(
 
     init {
         scope.launch {
-            val sources = assistant?.let { combine(connection.currentHello, it, ::Source) }
-                ?: connection.currentHello.map { Source(it, null) }
-            sources.collectLatest { source ->
+            val sources = assistant?.let { combine(offered, it, ::source) } ?: offered.map { source(it, null) }
+            // `features_changed` says every feature again: the same placements neither end an edit nor cause a read.
+            sources.distinctUntilChanged().collectLatest { source ->
                 if (!source.isCurrent()) return@collectLatest
                 val (socket, choice) = source
-                val publicOwner = socket?.hello?.uiPlacementsOwner?.takeIf {
-                    !socket.hello.readOnly && it.kind == UIPlacementOwnerKind.HubPublic &&
-                        it.hubScope.isNotBlank() && it.hubScope == socket.hello.hubId && it.managerId.raw.isNotBlank()
-                }
+                val publicOwner = socket?.publicOwner()
                 val owner = if (choice == null) publicOwner else
                     choice.hubId?.takeIf { it.isNotBlank() && it == socket?.hello?.hubId }
                         ?.let { UIPlacementOwnerRef(UIPlacementOwnerKind.AssistantPrivate, it, UIPlacementManagerID(choice.shown)) }
@@ -148,7 +148,11 @@ class UIPlacementsReader internal constructor(
         }
     }
 
-    private fun Source.isCurrent() = socket == connection.currentHello.value && assistant == this@UIPlacementsReader.assistant?.value
+    private fun source(socket: SocketHello?, choice: AssistantManagerChoice.Choice?) =
+        // A private route is negotiated with its own assistant: the public owner's features say nothing about it.
+        Source(if (choice != null && socket?.publicOwner() != null) socket.withFeatures(emptyList()) else socket?.placementsOnly(), choice)
+
+    private fun Source.isCurrent() = this == source(offered.value, this@UIPlacementsReader.assistant?.value)
 
     override fun refresh() {
         val session = active.value
@@ -374,6 +378,18 @@ private fun HubFailure?.layoutEditResult(): UIPlacementEditResult {
     }
 }
 
+private val PlacementFeatures = listOf(UIPlacementsFeature, UIPlacementEntryPresentationFeature, UIPlacementPlanFeature,
+    UIPlacementResolvedFeature, UIPlacementTimelineFeature, UIPlacementTimelineV2Feature)
+
+private fun SocketHello.withFeatures(features: List<String>) = copy(hello = hello.copy(features = features))
+
+private fun SocketHello.placementsOnly() = withFeatures(PlacementFeatures.filter { it in hello.features })
+
+private fun SocketHello.publicOwner() = hello.uiPlacementsOwner?.takeIf {
+    !hello.readOnly && it.kind == UIPlacementOwnerKind.HubPublic &&
+        it.hubScope.isNotBlank() && it.hubScope == hello.hubId && it.managerId.raw.isNotBlank()
+}
+
 private fun SocketHello.entryPresentation(owner: UIPlacementOwnerRef) =
     owner.kind == UIPlacementOwnerKind.HubPublic && UIPlacementsFeature in hello.features && UIPlacementEntryPresentationFeature in hello.features
 
@@ -411,7 +427,7 @@ private suspend inline fun <reified T> OkHttpHubConnection.placementRequest(
     patch: UIPlacementPatch? = null,
 ): T = withContext(RequestManager("")) {
     val selected = route.value ?: throw HubFailure(HubError.NoNetwork)
-    if (currentHello.value != socket) throw HubFailure(HubError.NoNetwork)
+    if (currentHello.value?.generation != socket.generation) throw HubFailure(HubError.NoNetwork)
     val body = patch?.let { JsonCodec.encodeToString(UIPlacementPatch.serializer(), it).toRequestBody("application/json".toMediaType()) }
     val path = if (owner.kind == UIPlacementOwnerKind.AssistantPrivate) {
         HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/managers")
@@ -443,7 +459,7 @@ private suspend fun OkHttpHubConnection.placementPlanRequest(
     source: UIPlacementPlanSource,
 ): UIPlacementPlan = withContext(RequestManager("")) {
     val selected = route.value ?: throw HubFailure(HubError.NoNetwork)
-    if (currentHello.value != socket) throw HubFailure(HubError.NoNetwork)
+    if (currentHello.value?.generation != socket.generation) throw HubFailure(HubError.NoNetwork)
     val url = HttpUrl.Builder()
         .scheme("https")
         .host("example.com")

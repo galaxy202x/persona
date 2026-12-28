@@ -34,11 +34,12 @@ type Once struct {
 }
 
 type flight struct {
-	done    chan struct{}
-	joined  int // calls waiting on this card besides the one asking (under Once.mu)
-	ok      bool
-	outcome string // how the card ended (proto.Resolution.Outcome)
-	err     error
+	done           chan struct{}
+	joined         int // calls waiting on this card besides the one asking (under Once.mu)
+	ok             bool
+	outcome        string // how the card ended (proto.Resolution.Outcome)
+	err            error
+	leaderCanceled bool // true when ask returned the leader's own context error
 }
 
 // Key identifies a hand-off and, when supplied, its exact proposal and privacy authority.
@@ -63,62 +64,71 @@ func (o *Once) ConfirmOnce(ctx context.Context, key string, ask func() (bool, st
 }
 
 func (o *Once) confirm(ctx context.Context, key string, remember bool, ask func() (bool, string, error)) (bool, string, error) {
-	if err := ctx.Err(); err != nil {
-		return false, "", err
-	}
-	now := time.Now()
-	o.mu.Lock()
-	if o.allowed == nil {
-		o.allowed, o.flight = map[string]time.Time{}, map[string]*flight{}
-	}
-	for k, at := range o.allowed {
-		if now.Sub(at) > allowedFor {
-			delete(o.allowed, k)
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, "", err
 		}
-	}
-	if remember {
-		if _, ok := o.allowed[key]; ok {
-			o.mu.Unlock()
-			return true, "", nil
+		now := time.Now()
+		o.mu.Lock()
+		if o.allowed == nil {
+			o.allowed, o.flight = map[string]time.Time{}, map[string]*flight{}
 		}
-	}
-	if f, ok := o.flight[key]; ok {
-		f.joined++
-		o.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.ok, f.outcome, f.err
-		case <-ctx.Done():
-			return false, "", ctx.Err()
-		}
-	}
-	f := &flight{done: make(chan struct{})}
-	o.flight[key] = f
-	o.mu.Unlock()
-
-	finished := false
-	defer func() {
-		if !finished {
-			f.err = errConfirmAborted
-			o.mu.Lock()
-			if o.flight[key] == f {
-				delete(o.flight, key)
+		for k, at := range o.allowed {
+			if now.Sub(at) > allowedFor {
+				delete(o.allowed, k)
 			}
-			o.mu.Unlock()
-			close(f.done)
 		}
-	}()
+		if remember {
+			if _, ok := o.allowed[key]; ok {
+				o.mu.Unlock()
+				return true, "", nil
+			}
+		}
+		if f, ok := o.flight[key]; ok {
+			f.joined++
+			o.mu.Unlock()
+			select {
+			case <-f.done:
+				if f.leaderCanceled && ctx.Err() == nil {
+					continue
+				}
+				return f.ok, f.outcome, f.err
+			case <-ctx.Done():
+				return false, "", ctx.Err()
+			}
+		}
+		f := &flight{done: make(chan struct{})}
+		o.flight[key] = f
+		o.mu.Unlock()
 
-	f.ok, f.outcome, f.err = ask()
-	finished = true
-	o.mu.Lock()
-	if o.flight[key] == f {
-		delete(o.flight, key)
+		finished := false
+		defer func() {
+			if !finished {
+				f.err = errConfirmAborted
+				o.mu.Lock()
+				if o.flight[key] == f {
+					delete(o.flight, key)
+				}
+				o.mu.Unlock()
+				close(f.done)
+			}
+		}()
+
+		f.ok, f.outcome, f.err = ask()
+		if ctxErr := ctx.Err(); f.err != nil && ctxErr != nil {
+			cause := context.Cause(ctx)
+			f.leaderCanceled = errors.Is(f.err, ctxErr) || (cause != nil && errors.Is(f.err, cause))
+		}
+		finished = true
+		o.mu.Lock()
+		if o.flight[key] == f {
+			delete(o.flight, key)
+		}
+		if remember && f.err == nil && f.ok {
+			o.allowed[key] = time.Now()
+		}
+		o.mu.Unlock()
+		close(f.done)
+		return f.ok, f.outcome, f.err
 	}
-	if remember && f.err == nil && f.ok {
-		o.allowed[key] = time.Now()
-	}
-	o.mu.Unlock()
-	close(f.done)
-	return f.ok, f.outcome, f.err
 }

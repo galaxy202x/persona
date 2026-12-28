@@ -397,7 +397,9 @@ func TestDictationRequiresLiveUpstream(t *testing.T) {
 	pl := testPlugin(t, Config{Default: "codex/m1", Providers: []Provider{{
 		ID: "codex", URL: live.URL(), Dialect: DialectCodex, Key: "k", Models: []string{"m1"},
 	}}}, hub.server(t))
-	a := dialApp(t, pl, dictationTestStart())
+	start := dictationTestStart()
+	start["model"] = "codex/m1"
+	a := dialApp(t, pl, start)
 	dictationTestFatal(t, a, codeNoUpstream)
 	dictationTestClosed(t, a)
 	if handshakes := live.Handshakes(); handshakes != 0 {

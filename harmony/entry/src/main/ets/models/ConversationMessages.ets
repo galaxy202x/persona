@@ -14,6 +14,8 @@ import type { ConversationPlan } from '../core/ConversationPlan';
 import { ConversationRevisionLease, restoreAcknowledgedSessionDraft } from '../core/ConversationRevisionLease';
 import { SessionRevision, SessionRevisionOutcome } from './SessionRevision';
 import type { BranchBannerState, BranchSwitcherState, RewindEligibility, TailDisclosureState } from '../core/RewindEdit';
+import { canonicalRewindPointTarget, stuckRewindTurn } from '../core/RewindPoints';
+import type { RewindPointChatSnapshot } from '../core/RewindPoints';
 import { conversationImageEntries, conversationImageKey } from '../core/MessageImageGallery';
 import type { MessageImageGalleryEntry } from '../core/MessageImageGallery';
 import { offersReplyTranslation, ttsLocaleForTarget } from '../core/ReplyTranslation';
@@ -173,7 +175,7 @@ export class ConversationMessages {
     const rawFeed: JsonObject[] = this.feed.items.map((item: Record<string, Object>): JsonObject => item as Object as JsonObject);
     const view = this.revisions.branchView(rawFeed);
     const keepBranchWhileLoading = !view.viewing_history && this.revisions.branchLoading && this.lastBranchMessages.length > 0;
-    this.viewingHistory = view.viewing_history || keepBranchWhileLoading;
+    this.syncHistoryRevisionVisibility(view.viewing_history || keepBranchWhileLoading, this.revisions.branchLoading);
     this.branchBanner = keepBranchWhileLoading ? this.lastBranchBanner : view.banner;
     this.branchPartial = view.partial;
     this.branchSwitchers = keepBranchWhileLoading ? this.lastBranchSwitchers : view.switchers;
@@ -691,12 +693,19 @@ export class ConversationMessages {
   private revisionKey: string = '';
   private revisionVersion: number = -1;
   private revisionContextKey: string = '';
+  private wasBranchLoading: boolean = false;
+  private stuckRewindCacheKey: string = '';
+  private stuckRewindCacheSelRaw: string = '';
+  private stuckRewindCacheSessRaw: string = '';
+  private stuckRewindCacheConvRaw: string = '';
+  private stuckRewindCacheValue: string = '';
   revisionVisibilityRevision: number = 0;
   private revisionMenuLease: ConversationRevisionLease | undefined = undefined;
   syncRevision(): void {
     if (!this.active || !this.model.connected || !this.model.isChat()) {
       if (this.revisionContextKey) this.invalidateRevisionMenuContext();
       this.revisionContextKey = '';
+      this.wasBranchLoading = false;
       this.revisions.hide(); this.revisionKey = ''; return;
     }
     const key = JSON.stringify([this.model.connectionGeneration(), this.model.scope(), this.model.target()]);
@@ -732,8 +741,17 @@ export class ConversationMessages {
   retireRevision(): void {
     this.invalidateRevisionMenuContext();
     this.revisionContextKey = '';
+    this.wasBranchLoading = false;
     this.revisions.hide();
     this.revisionKey = '';
+  }
+  syncHistoryRevisionVisibility(nextViewingHistory: boolean, loadingBranch: boolean): void {
+    const wasViewingHistory = this.viewingHistory;
+    this.viewingHistory = nextViewingHistory;
+    if ((!wasViewingHistory && this.viewingHistory) || (!this.wasBranchLoading && loadingBranch)) {
+      this.invalidateRevisionMenuContext();
+    }
+    this.wasBranchLoading = loadingBranch;
   }
   private invalidateRevisionMenuContext(): void { this.revisionVisibilityRevision++; this.revisionMenuLease = undefined; }
   captureRevisionMenuLease(message: ChatMessage): void {
@@ -789,6 +807,143 @@ export class ConversationMessages {
       return empty;
     }
     return this.revisions.eligibility(message.itemId);
+  }
+  isSubagentSession(): boolean {
+    const selected = this.model.selected;
+    const sid = selected.session || selected.id;
+    const sessData = typeof this.model.revisionSessionRow === 'function' ? this.model.revisionSessionRow(selected).data() : selected.data();
+    const convRow = typeof this.model.revisionConversationRow === 'function' ? this.model.revisionConversationRow(selected) : undefined;
+    const convData: Record<string, Object> = convRow ? convRow.data() : {};
+    return sid.includes('@') ||
+      Wire.bool(sessData, 'is_subagent') || Wire.bool(convData, 'is_subagent') ||
+      Wire.text(sessData, 'source_kind') === 'subagent_transcript' || Wire.text(convData, 'source_kind') === 'subagent_transcript';
+  }
+  supportsRewindAnyPoint(): boolean {
+    if (this.isSubagentSession() || !this.model.isChat()) return false;
+    const selected = this.model.selected;
+    const sessData = typeof this.model.revisionSessionRow === 'function' ? this.model.revisionSessionRow(selected).data() : selected.data();
+    const convRow = typeof this.model.revisionConversationRow === 'function' ? this.model.revisionConversationRow(selected) : undefined;
+    const convData: Record<string, Object> = convRow ? convRow.data() : {};
+    const sessCaps = Wire.object(sessData, 'capabilities');
+    if (Wire.has(sessCaps, 'rewind_any_point')) return Wire.bool(sessCaps, 'rewind_any_point');
+    const convCaps = Wire.object(convData, 'capabilities');
+    return Wire.has(convCaps, 'rewind_any_point') && Wire.bool(convCaps, 'rewind_any_point');
+  }
+  rewindPointChatSnapshot(): RewindPointChatSnapshot {
+    const selected = this.model.selected;
+    const sessRow = typeof this.model.revisionSessionRow === 'function' ? this.model.revisionSessionRow(selected) : selected;
+    const sessData = sessRow.data();
+    const convRow = typeof this.model.revisionConversationRow === 'function' ? this.model.revisionConversationRow(selected) : undefined;
+    const convData: Record<string, Object> = convRow ? convRow.data() : {};
+    const states = [Wire.text(sessData, 'state'), Wire.text(sessData, 'status'), Wire.text(convData, 'state'), Wire.text(convData, 'status'), sessRow.state, selected.state];
+    const starting = Wire.bool(sessData, 'starting') || Wire.bool(convData, 'starting');
+    const pendingInteractions = Math.max(
+      Wire.number(sessData, 'pending_interactions'),
+      Wire.number(convData, 'pending_interactions'),
+      Wire.number(sessData, 'pending_questions'),
+      Wire.number(convData, 'pending_questions'),
+    );
+    const hasOpenDecision = !!this.model.decision &&
+      this.model.decision.machine === selected.machine &&
+      this.model.decision.session === (selected.session || selected.id) &&
+      ['open', 'pending', 'unknown', 'answering'].includes(this.model.decision.status);
+    const running = states.includes('working') || states.includes('needs_you') || states.includes('blocked') ||
+      starting || pendingInteractions > 0 || hasOpenDecision;
+    const queuedCount = Array.isArray(sessData['queued'])
+      ? (sessData['queued'] as Object[]).length
+      : Array.isArray(convData['queued'])
+        ? (convData['queued'] as Object[]).length
+        : 0;
+    const pendingSwitch =
+      Object.keys(Wire.object(sessData, 'pending_switch')).length > 0 ||
+      Object.keys(Wire.object(convData, 'pending_switch')).length > 0;
+    const switching = Wire.bool(sessData, 'switching') || Wire.bool(convData, 'switching') || pendingSwitch;
+    const canFork = Wire.bool(selected.data(), 'can_fork') === true;
+    const history = this.model.transcriptHistory();
+    const listSignature = [
+      history,
+      running ? '1' : '0',
+      String(queuedCount),
+      String(pendingInteractions),
+      hasOpenDecision ? '1' : '0',
+      switching ? '1' : '0',
+      pendingSwitch ? '1' : '0',
+      canFork ? '1' : '0',
+      this.model.viewerRole || 'full',
+      String(this.revisions.branchRevision),
+      running ? '' : String(this.model.revisionItemsVersion),
+    ].join('|');
+    return { history, running, queuedCount, items: this.model.transcriptItems(), listSignature };
+  }
+  canonicalRewindItemId(itemId: string): string {
+    if (!itemId.includes('#')) return itemId;
+    return canonicalRewindPointTarget(itemId, this.model.transcriptItems());
+  }
+  stuckRewindTurnItemId(): string {
+    if (this.viewingHistory || !this.model.connected || !this.model.isChat()) return '';
+    if (this.revisions.rewindState === 'rewinding' || this.revisions.branchLoading || this.revisions.editState !== 'idle') return '';
+    const selected = this.model.selected;
+    const sessRow = typeof this.model.revisionSessionRow === 'function' ? this.model.revisionSessionRow(selected) : selected;
+    const convRow = typeof this.model.revisionConversationRow === 'function' ? this.model.revisionConversationRow(selected) : undefined;
+    const convRaw = convRow ? convRow.raw : '';
+    const decision = this.model.decision;
+    const localSending = typeof this.model.hasLocalSendInFlight === 'function' && this.model.hasLocalSendInFlight();
+    const compacting = typeof this.model.hasCompactionInFlight === 'function' && this.model.hasCompactionInFlight();
+    const cacheKey = [
+      this.model.target(),
+      selected.key(),
+      selected.state,
+      sessRow.key(),
+      sessRow.state,
+      convRow ? convRow.key() : '',
+      convRow ? convRow.state : '',
+      String(this.model.revisionItemsVersion),
+      this.model.viewerRole || 'full',
+      decision ? decision.machine + ':' + decision.session + ':' + decision.status : '',
+      localSending ? '1' : '0',
+      compacting ? '1' : '0',
+      this.revisions.rewindState,
+      String(this.revisions.currentEpoch()),
+      String(this.revisions.branchRevision),
+      this.revisions.isCurrent() ? '1' : '0',
+    ].join('|');
+    if (
+      cacheKey === this.stuckRewindCacheKey &&
+      selected.raw === this.stuckRewindCacheSelRaw &&
+      sessRow.raw === this.stuckRewindCacheSessRaw &&
+      convRaw === this.stuckRewindCacheConvRaw
+    ) {
+      return this.stuckRewindCacheValue;
+    }
+    let result = '';
+    if (this.supportsRewindAnyPoint()) {
+      const sessData = sessRow.data();
+      const convData: Record<string, Object> = convRow ? convRow.data() : {};
+      const states = [Wire.text(sessData, 'state'), Wire.text(sessData, 'status'), Wire.text(convData, 'state'), Wire.text(convData, 'status'), sessRow.state, selected.state];
+      const starting = Wire.bool(sessData, 'starting') || Wire.bool(convData, 'starting');
+      const unlisted = Wire.bool(sessData, 'unlisted') || Wire.bool(convData, 'unlisted');
+      if (!states.includes('working') && !starting && !unlisted) {
+        const failed = [
+          Wire.text(sessData, 'turn_error'), Wire.text(sessData, 'turn_error_kind'), Wire.text(sessData, 'turn_error_code'),
+          Wire.text(convData, 'turn_error'), Wire.text(convData, 'turn_error_kind'), Wire.text(convData, 'turn_error_code'),
+        ].some((value: string): boolean => value.trim().length > 0);
+        const items = this.model.transcriptItems();
+        const entry = stuckRewindTurn(items, failed);
+        if (entry) {
+          const canonicalId = canonicalRewindPointTarget(entry.id, items);
+          const canonicalItem = canonicalId === entry.id ? entry : items.find((item: TranscriptItem): boolean => item.id === canonicalId) ?? entry;
+          if (this.revisions.rewindPointEligibility(canonicalItem.id, canonicalItem).canRewind) {
+            result = canonicalItem.id;
+          }
+        }
+      }
+    }
+    this.stuckRewindCacheKey = cacheKey;
+    this.stuckRewindCacheSelRaw = selected.raw;
+    this.stuckRewindCacheSessRaw = sessRow.raw;
+    this.stuckRewindCacheConvRaw = convRaw;
+    this.stuckRewindCacheValue = result;
+    return result;
   }
   switcherForMessage(message: ChatMessage): BranchSwitcherState | undefined {
     const key = message.itemId || message.id;

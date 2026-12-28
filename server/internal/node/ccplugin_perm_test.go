@@ -107,7 +107,7 @@ func TestCCPluginServesManualClaudePanes(t *testing.T) {
 				if len(refs) != 1 {
 					t.Fatalf("pane refs = %v", refs)
 				}
-				n.hostAgents = map[string][]host.Agent{tc.kind: {{Agent: "claude", PaneID: refs[0]}}}
+				n.hostBook.AcceptAnswer(tc.kind, 1, []host.Agent{{Agent: "claude", PaneID: refs[0]}}, nil)
 				if n.outsideSource(c) != "" {
 					t.Fatal("fixture must belong to an engine pane")
 				}

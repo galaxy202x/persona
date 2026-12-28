@@ -1,90 +1,63 @@
 package extension
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// A node program that asks for agent_runtimes parses into the typed permission and validates as a packaged program.
-func TestNodeAgentRuntimesParses(t *testing.T) {
-	m := mustParse(t)(withNode(t, func(node, _ map[string]any) {
-		node["permissions"] = map[string]any{"agent_runtimes": true}
-	}))
-	if !m.Node.Permissions.AgentRuntimes {
-		t.Fatal("node.permissions.agent_runtimes did not decode")
-	}
-	if errs := m.Node.validate(m); len(errs) != 0 {
-		t.Fatalf("a legal command with agent_runtimes must validate: %v", errs)
-	}
-}
-
-// agent_runtimes hands out a runtime socket relay, so it must sit on a real packaged node.command. A commandless
-// (or builtin) node fails validation deterministically.
-func TestNodeAgentRuntimesRequiresCommand(t *testing.T) {
+// The withdrawn node.permissions.agent_runtimes is refused for a new manifest with a readable error: it must never be
+// silently ignored or accepted as an empty field.
+func TestNodeAgentRuntimesRejected(t *testing.T) {
 	raw := withNode(t, func(node, _ map[string]any) {
-		node["command"] = map[string]any{}
 		node["permissions"] = map[string]any{"agent_runtimes": true}
 	})
-	if _, err := Parse(raw); err == nil || !strings.Contains(err.Error(), "agent_runtimes") {
-		t.Fatalf("agent_runtimes without a per-platform command must be rejected, got err=%v", err)
+	_, err := Parse(raw)
+	if err == nil {
+		t.Fatal("a manifest still declaring node.permissions.agent_runtimes must be rejected")
+	}
+	if !strings.Contains(err.Error(), "node.permissions.agent_runtimes") {
+		t.Fatalf("error must name node.permissions.agent_runtimes, got %v", err)
 	}
 }
 
-// Adding the node agent_runtimes permission changes the consent digest and is an upgrade that asks again.
-func TestNodeAgentRuntimesDigestAndReconsent(t *testing.T) {
-	base := mustParse(t)(withNode(t, nil))
-	more := mustParse(t)(withNode(t, func(node, _ map[string]any) {
-		node["permissions"] = map[string]any{"agent_runtimes": true}
-	}))
-	if Digest(base) == Digest(more) {
-		t.Fatal("adding node agent_runtimes must change the permission digest")
+// A manifest stored by v0.26/v0.27 that still carries the field keeps loading from the database row: restore reads
+// the old record without failing and without the field in the typed manifest.
+func TestStoredNodeAgentRuntimesRecordRestored(t *testing.T) {
+	raw := withNode(t, func(node, _ map[string]any) {
+		node["permissions"] = map[string]any{"agent_runtimes": true, "files": true}
+	})
+	m, err := ParseStored(raw)
+	if err != nil {
+		t.Fatalf("a stored record carrying the withdrawn field must still read: %v", err)
 	}
-	if Digest(base) == Digest(base) { // stability: the digest is deterministic
+	if m.Node == nil || !m.Node.Permissions.Files {
+		t.Fatalf("the rest of the node program must survive restore: %+v", m.Node)
 	}
-	if !NodeAdds(base, more) {
-		t.Fatal("NodeAdds must report the new agent_runtimes permission")
+	if _, err := Parse(raw); err == nil {
+		t.Fatal("the same manifest as a new install must still be refused")
 	}
-	if !MorePermissions(&Extension{Full: base}, more) {
-		t.Fatal("MorePermissions must ask again when agent_runtimes is added")
-	}
-	cur := &Extension{Full: base, Record: Record{GrantedDigest: Digest(base)}}
-	if !AutoUpgradeNeedsConsent(cur, more) {
-		t.Fatal("an upgrade adding node agent_runtimes must require consent again")
-	}
-	// Re-requesting the same grant asks for nothing.
-	same := mustParse(t)(withNode(t, func(node, _ map[string]any) {
-		node["permissions"] = map[string]any{"agent_runtimes": true}
-	}))
-	if NodeAdds(more, same) {
-		t.Fatal("the same agent_runtimes grant must not ask again")
-	}
-}
 
-// The install and upgrade consent lines name the new permission with non-empty human text.
-func TestNodeAgentRuntimesConsentLine(t *testing.T) {
-	m := mustParse(t)(withNode(t, func(node, _ map[string]any) {
-		node["permissions"] = map[string]any{"agent_runtimes": true}
-	}))
-	var found bool
-	for _, line := range Explain(m) {
-		if line.Key == "node_agent_runtimes" {
-			found = true
-			if line.Title == "" || line.Detail == "" {
-				t.Fatalf("consent line has empty text: %+v", line)
-			}
-		}
+	// Through the registry restore path (the plugin row the manager loads at startup), with the package directory
+	// present so the package-missing problem does not mask the manifest result.
+	r, store, _ := newTestRegistry(t)
+	dir := filepath.Join(r.dir, "installed", "example-notes", "1.0.0")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if !found {
-		t.Fatal("Explain must include node_agent_runtimes")
+	if err := os.WriteFile(filepath.Join(dir, ManifestFile), raw, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	added := Added(mustParse(t)(withNode(t, nil)), m)
-	var addedFound bool
-	for _, line := range added {
-		if line.Key == "node_agent_runtimes" {
-			addedFound = true
-		}
+	store.rows["example-notes"] = Record{
+		ID: "example-notes", Source: SourceInstalled, Version: "1.0.0",
+		StorageID: "example-notes", Enabled: true, Manifest: raw,
 	}
-	if !addedFound {
-		t.Fatal("Added must include node_agent_runtimes for an upgrade that adds it")
+	p := r.fromRow(store.rows["example-notes"])
+	if p.Problem != "" {
+		t.Fatalf("restored record must not be marked unreadable: %s", p.Problem)
+	}
+	if p.Manifest.Node == nil {
+		t.Fatal("restored manifest lost its node program")
 	}
 }

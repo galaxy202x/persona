@@ -62,6 +62,7 @@ import persona.spacepro.pairing.ParsedPairingInput
 import persona.spacepro.pairing.QrPairingScanActivity
 import persona.spacepro.photo.PhotoCaptureActivity
 import persona.spacepro.photo.PhotoFailure
+import persona.spacepro.remote.DemoWebAssetServer
 import persona.spacepro.remote.ScreenPhase
 import persona.spacepro.tunnel.SpaceProSshTunnel
 import persona.spacepro.tunnel.SpaceProTunnelStore
@@ -257,6 +258,15 @@ class SpatialAppController(
         onConcreteParityObservedLocked = { hubGen ->
             extensionMarketsCoordinator.onOwnerlessDetailInvalidatedLocked(hubGen)
         },
+        onSnapshotTodoMutationSeqsLocked = { todosCoordinator.snapshotTodoMutationSeqsLocked() },
+        onCurrentTodoMutationSeqLocked = { todoId -> todosCoordinator.currentTodoMutationSeqLocked(todoId) },
+        onSnapshotTodoHydrationSeqsLocked = { todosCoordinator.snapshotTodoHydrationSeqsLocked() },
+        onCurrentTodoHydrationSeqLocked = { todoId -> todosCoordinator.currentTodoHydrationSeqLocked(todoId) },
+        onCurrentTodoHydratedCacheVersionLocked = { todoId -> todosCoordinator.currentTodoHydratedCacheVersionLocked(todoId) },
+        onNoteTodoMutatedLocked = { todoId -> todosCoordinator.noteExternalTodoMutationLocked(todoId) },
+        onCurrentTodoInvalidationGenLocked = { todoId -> todosCoordinator.currentTodoInvalidationGenLocked(todoId) },
+        onInvalidateTodoDetailReadLocked = { todoId -> todosCoordinator.invalidateTodoDetailReadLocked(todoId) },
+        onCancelSupersededDetailReadLocked = { todoId -> todosCoordinator.cancelSupersededDetailReadLocked(todoId) },
         defaultManagerDiscovery = assistantDefaultManagerDiscovery,
     )
 
@@ -614,6 +624,9 @@ class SpatialAppController(
         activeTasksApiLocked = { runtime.activeTasksApi },
         onTodosChanged = { hubGen ->
             if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+        onRelinquishOptimisticDoneLocked = { todoId ->
+            parityCoordinator.relinquishOptimisticDoneLocked(todoId)
         },
     )
 
@@ -1920,7 +1933,9 @@ class SpatialAppController(
 
     fun dismissTodosFeedback(expectedHubGen: Long? = null) =
         todosCoordinator.dismissFeedback(expectedHubGen)
-    fun updateTodoDetails(todoId: String, title: String, notes: String, expectedHubGen: Long? = null) =
+    fun loadTodoDetail(todoId: String, force: Boolean = false, expectedHubGen: Long? = null) =
+        todosCoordinator.loadTodoDetail(todoId, force, expectedHubGen)
+    fun updateTodoDetails(todoId: String, title: String?, notes: String?, expectedHubGen: Long? = null) =
         todosCoordinator.updateTodoDetails(todoId, title, notes, expectedHubGen)
     fun setTodoPriority(todoId: String, priority: String, expectedHubGen: Long? = null) =
         todosCoordinator.setTodoPriority(todoId, priority, expectedHubGen)
@@ -2234,6 +2249,22 @@ class SpatialAppController(
         serverSettingsCoordinator.stopActiveUpdateCheck()
         swarmBoardCoordinator.reconcileVisibility()
         connectionCoordinator.resumeDeferredStartupRestoreIfIdle()
+    }
+
+    fun setPreferMacDesktopWebShell(enabled: Boolean) {
+        _state.update { it.copy(preferMacDesktopWebShell = enabled) }
+    }
+
+    fun switchToNativeSpatialUi() = setPreferMacDesktopWebShell(false)
+
+    fun navigateDesktopWebRoute(route: String) {
+        val normalized = DemoWebAssetServer.normalizeSpaRoute(route) ?: return
+        _state.update {
+            it.copy(
+                webShellRoute = normalized,
+                webShellRouteEpoch = it.webShellRouteEpoch + 1L,
+            )
+        }
     }
 
     // ---- Native Agent Mode Controls (Wave 15, strictly Agents surfaces) ----
@@ -4610,9 +4641,18 @@ class SpatialAppController(
 
     fun handleIncomingCommand(context: Context, command: PicoOsHooks.ResolvedIntentCommand) {
         when (command) {
-            PicoOsHooks.ResolvedIntentCommand.OpenAssistant -> selectPrimaryDestination(PrimaryDestination.Assistant)
-            PicoOsHooks.ResolvedIntentCommand.OpenAgents -> selectPrimaryDestination(PrimaryDestination.Agents)
-            PicoOsHooks.ResolvedIntentCommand.ReviewNeedsYou -> reviewNextNeedsYou()
+            PicoOsHooks.ResolvedIntentCommand.OpenAssistant -> {
+                if (_state.value.preferMacDesktopWebShell) navigateDesktopWebRoute("/")
+                else selectPrimaryDestination(PrimaryDestination.Assistant)
+            }
+            PicoOsHooks.ResolvedIntentCommand.OpenAgents -> {
+                if (_state.value.preferMacDesktopWebShell) navigateDesktopWebRoute("/agents")
+                else selectPrimaryDestination(PrimaryDestination.Agents)
+            }
+            PicoOsHooks.ResolvedIntentCommand.ReviewNeedsYou -> {
+                if (_state.value.preferMacDesktopWebShell) navigateDesktopWebRoute("/todos")
+                else reviewNextNeedsYou()
+            }
             PicoOsHooks.ResolvedIntentCommand.StartQrPairing -> QrPairingScanActivity.launch(context)
             PicoOsHooks.ResolvedIntentCommand.StartVoiceInput -> {
                 PicoOsHooks.openVoiceOrbWindow(context)
@@ -4623,14 +4663,17 @@ class SpatialAppController(
                     startVoiceListening(context)
                 }
             }
-            PicoOsHooks.ResolvedIntentCommand.EnterDemo -> enterDemo(context)
+            PicoOsHooks.ResolvedIntentCommand.EnterDemo -> {
+                if (_state.value.preferMacDesktopWebShell) navigateDesktopWebRoute("/")
+                enterDemo(context)
+            }
             is PicoOsHooks.ResolvedIntentCommand.PairLink -> onQrPairingScanned(context, command.link)
             is PicoOsHooks.ResolvedIntentCommand.OpenAgentWindow -> {
-                val target = if (!command.machineId.isNullOrBlank() && !command.sessionId.isNullOrBlank()) {
-                    SessionKey(command.machineId, command.sessionId)
-                } else {
-                    _state.value.agentSessions.firstOrNull()?.key
-                }
+                val target = DemoWindowTargets.resolveAgentSession(
+                    state = _state.value,
+                    requestedMachineId = command.machineId,
+                    requestedSessionId = command.sessionId,
+                )
                 if (target != null) popOutAgentWindow(context, target)
             }
             is PicoOsHooks.ResolvedIntentCommand.OpenRemoteScreen -> {
@@ -4984,14 +5027,18 @@ class SpatialAppController(
     internal fun simulateHubRouteChangeForTest(newUrl: String) {
         synchronized(runtime.hubStorageLock) {
             agentModesCoordinator.onHubRouteChangedLocked(runtime.lifecycleGen, newUrl)
+            runtime.activeHubUrl = newUrl
             _state.update { current ->
                 val mode = current.workspaceMode as? WorkspaceMode.Live ?: return@update current
                 val existingCreds = current.remoteScreenCredentials
-                val updatedCreds = if (existingCreds != null) {
-                    existingCreds.copy(hubUrl = newUrl)
-                } else {
-                    RemoteScreenCredentials(hubUrl = newUrl)
-                }
+                val refreshedWebAccess = runtime.resolveHubWebAccessLocked()
+                val updatedCreds = RemoteScreenTargets.credentialsFor(
+                    webAccess = refreshedWebAccess,
+                    fallbackUrl = refreshedWebAccess?.hubUrl ?: newUrl,
+                    token = runtime.activeToken,
+                    fingerprint = runtime.activeFingerprint,
+                    systemOrigins = runtime.activeSystemOrigins,
+                )
                 val updatedTargets = RemoteScreenTargets.rehydrateForRoute(
                     targets = current.remoteScreenTargets,
                     credentials = updatedCreds,
@@ -5004,6 +5051,7 @@ class SpatialAppController(
                 )
                 current.copy(
                     workspaceMode = mode.copy(hubAddress = newUrl),
+                    hubWebAccess = refreshedWebAccess,
                     remoteScreenCredentials = updatedCreds,
                     remoteScreenTargets = updatedTargets,
                     remoteScreenRouteEpoch = runtime.remoteScreenRouteEpoch,
@@ -5059,6 +5107,8 @@ class SpatialAppController(
         ): HubWebAccess? = SpatialHubEndpoints.resolveHubWebAccess(liveUrl, allAllowedUrls, token, fingerprint, systemOrigins)
         fun buildAuthenticatedWebUrl(access: HubWebAccess, path: String): String? =
             SpatialHubEndpoints.buildAuthenticatedWebUrl(access, path)
+        fun buildDesktopShellWebUrl(access: HubWebAccess, route: String): String? =
+            SpatialHubEndpoints.buildDesktopShellWebUrl(access, route)
         internal fun parseLocalHealthPayload(endpoint: String, bodyText: String): LocalHubProbeState =
             SpatialHubEndpoints.parseLocalHealthPayload(endpoint, bodyText)
         internal fun parseInboxItems(root: JsonObject): List<InboxItemSummary> =

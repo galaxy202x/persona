@@ -55,7 +55,7 @@ const catalog: ExecutionCatalog = {
 
 type Call = { url: string; method: string; body?: Record<string, unknown> };
 let calls: Call[];
-let validate: (body: Record<string, unknown>) => CombinationVerdict;
+let validate: (body: Record<string, unknown>) => CombinationVerdict | Promise<CombinationVerdict>;
 let lastGood: unknown;
 let restore: () => Response;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -78,7 +78,7 @@ beforeEach(async () => {
     const url = String(input);
     const call: Call = { url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
-    if (url.includes("/execution/validate")) return json(validate(call.body ?? {}));
+    if (url.includes("/execution/validate")) return json(await validate(call.body ?? {}));
     if (url.includes("/execution/catalog")) return json(catalog);
     if (url.endsWith("/model/last-good")) return json({ last_good: lastGood });
     if (url.endsWith("/model/restore")) return restore();
@@ -750,4 +750,87 @@ it("renders an unlisted default as Automatic, and permits IDs on legacy empty ch
   await act(async () => root.render(<RouteFields catalog={listed} spec={{ channel: "fixed", model: "default" }} onChange={onChange} />));
   expect(testId<HTMLSelectElement>("route-model")!.value).toBe("default");
   expect(testId("route-model-id")).toBeNull();
+});
+
+describe("useVerdict async fencing", () => {
+  it("clears stale routeVerdict immediately when switching route channel so Use this route stays disabled until revalidated", async () => {
+    let releaseSolo: ((v: CombinationVerdict) => void) | undefined;
+    validate = (body) => {
+      const spec = body.spec as CombinationVerdict["spec"];
+      if (spec.channel === "solo") {
+        return new Promise<CombinationVerdict>((resolve) => { releaseSolo = resolve; });
+      }
+      return { spec, level: "allowed", recommended: true };
+    };
+    await act(async () => root.render(
+      <ExecutionCheck machine="mac" launcher="claude" runtime="claude" channel="native:claude" model="m1" effort="high" catalog={catalog} onPick={vi.fn()} />,
+    ));
+    await settle();
+    await click(testId("execution-route-toggle"));
+    await choose("route-channel", "gw");
+    await settle();
+    expect(testId<HTMLButtonElement>("execution-route-use")!.disabled).toBe(false);
+
+    // Switching to another channel must clear the previous allowed verdict immediately while revalidating.
+    await choose("route-channel", "solo");
+    expect(testId<HTMLButtonElement>("execution-route-use")!.disabled).toBe(true);
+
+    await settle();
+    expect(releaseSolo).toBeDefined();
+    expect(testId<HTMLButtonElement>("execution-route-use")!.disabled).toBe(true);
+
+    await act(async () => {
+      releaseSolo?.({ spec: { runtime: "claude", channel: "solo", model: "m1", effort: "high" }, level: "allowed", recommended: true });
+    });
+    await flush();
+    expect(testId<HTMLButtonElement>("execution-route-use")!.disabled).toBe(false);
+  });
+
+  it("ignores stale A -> B -> A validation responses so an earlier slow request cannot overwrite a newer verdict", async () => {
+    const pendingForA: Array<(v: CombinationVerdict) => void> = [];
+    validate = (body) => {
+      const spec = body.spec as CombinationVerdict["spec"];
+      if (spec.runtime === "codex" && spec.channel === "gw") {
+        return new Promise<CombinationVerdict>((resolve) => { pendingForA.push(resolve); });
+      }
+      return { spec, level: "allowed", recommended: true };
+    };
+    const onBlocked = vi.fn();
+    const renderSpec = (runtime: string) =>
+      act(async () => root.render(
+        <ExecutionCheck machine="mac" launcher="gw-codex" runtime={runtime} channel="gw" model="m9" effort="high" catalog={catalog} scope="form-race" part="cand-1" onBlocked={onBlocked} onPick={vi.fn()} />,
+      ));
+
+    // Request #1 for A (codex + gw) starts in flight.
+    await renderSpec("codex");
+    await settle();
+    expect(pendingForA).toHaveLength(1);
+
+    // Switch A -> B -> A so Request #2 for A starts while Request #1 is still pending.
+    await renderSpec("claude");
+    await renderSpec("codex");
+    await settle();
+    expect(pendingForA).toHaveLength(2);
+
+    // Request #2 resolves first with allowed; stale Request #1 resolves later with blocked.
+    await act(async () => {
+      pendingForA[1]({ spec: { runtime: "codex", channel: "gw", model: "m9", effort: "high" }, level: "allowed", recommended: true });
+    });
+    await flush();
+    expect(anyBlocked("form-race")).toBe(false);
+
+    await act(async () => {
+      pendingForA[0]({
+        spec: { runtime: "codex", channel: "gw", model: "m9", effort: "high" },
+        level: "blocked",
+        recommended: false,
+        reasons: [{ code: "stale_block", text: "Stale blocked verdict." }],
+      });
+    });
+    await flush();
+
+    expect(anyBlocked("form-race")).toBe(false);
+    expect(onBlocked).not.toHaveBeenCalledWith(true);
+    expect(host.textContent).not.toContain("Stale blocked verdict.");
+  });
 });

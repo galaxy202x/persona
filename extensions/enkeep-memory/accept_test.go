@@ -189,7 +189,7 @@ func fakeCLI(t *testing.T) string {
 		t.Skip("shell script")
 	}
 	cmd := filepath.Join(t.TempDir(), "fake-model")
-	script := "#!/bin/sh\ncat > /dev/null\necho '{\"is_error\":false,\"structured_output\":{},\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n"
+	script := "#!/bin/sh\ncat > /dev/null\necho '{\"is_error\":false,\"structured_output\":{\"summary\":[],\"facts\":[],\"mentions\":[],\"assertions\":[],\"observations\":[]},\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n"
 	if err := os.WriteFile(cmd, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

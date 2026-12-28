@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extmgr/autohandoff"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -548,6 +549,32 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 	return up, rec, e, true
 }
 
+// failureNoteFacts reads the current runtime state of p for the failed-upgrade
+// note rule, using the same statuses watchUpgrade and summaryView report.
+func (u *extensionUpgrades) failureNoteFacts(p *extension.Extension) autohandoff.FailureNoteFacts {
+	f := autohandoff.FailureNoteFacts{InstalledVersion: p.Record.Version}
+	hp := u.h.extensions.get(p.Record.ID)
+	if hp == nil {
+		return f
+	}
+	if hp.proc != nil {
+		f.HasProgram = true
+		state, err := hp.proc.Status()
+		f.Running = state == host.StateRunning
+		f.StartError = err
+		return f
+	}
+	// No process: a declarations-only extension is live, and a call-started one waits for its first call. Mirror
+	// watchUpgrade: a failed creation is hp.status error/incompatible, with hp.err when it explains why.
+	f.ProgramOnDemand = p.Manifest != nil && (p.Manifest.Runtime == nil ||
+		slices.Contains(p.Manifest.Activation(), extension.OnCall))
+	f.StartError = hp.err
+	if f.StartError == "" && (hp.status == host.StateError || hp.status == extensionIncompatible) {
+		f.StartError = hp.status
+	}
+	return f
+}
+
 // upgrade installs every newer version that may go in now, and tells the user once of one that asks for more while
 // automatic upgrades are on for it. With either switch off a version that asks for more is only shown on the plugin's
 // page (#1828): no note, no broadcast, no push, as for any other new version; the user is told once both are on again.
@@ -560,8 +587,15 @@ func (u *extensionUpgrades) upgrade(ctx context.Context) {
 			u.mu.Lock()
 			n, had := u.settings.Last[id]
 			u.mu.Unlock()
-			if had && (n.Kind == upgradeNeedsConsent || n.Kind == upgradeFailed) { // the user upgraded it
+			if had && n.Kind == upgradeNeedsConsent {
+				// The permission request is no longer a candidate: its note is stale.
 				_ = u.change(ctx, func(s *extensionUpgradeSettings) { delete(s.Last, id) })
+			} else if had && n.Kind == upgradeFailed {
+				// The installed build may be the one that failed to come up: keep its note until the owner moves to
+				// another version or this version is observed healthy, instead of assuming it was upgraded.
+				if autohandoff.FailureNoteCleared(n.To, u.failureNoteFacts(p)) {
+					_ = u.change(ctx, func(s *extensionUpgradeSettings) { delete(s.Last, id) })
+				}
 			}
 			continue
 		}

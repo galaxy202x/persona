@@ -261,9 +261,11 @@ test('Part B4/C/D: 4-locale key parity, Mate X7 polish, ArkTS warning fixes, and
   const overlaySrc = readFileSync(resolve(etsRoot, 'components/ShellOverlayHost.ets'), 'utf8');
   assert.match(overlaySrc, /this\.isWide \? \(this\.model\.demo \? 46 : 12\)/);
 
-  const bookingUiSrc = readFileSync(resolve(etsRoot, 'components/MeetingsBookingSection.ets'), 'utf8');
-  assert.doesNotMatch(bookingUiSrc, /\bButton\s*\(/);
-  assert.doesNotMatch(bookingUiSrc, /\.onClick\s*\(/);
+  assert.equal(existsSync(resolve(etsRoot, 'components/MeetingsBookingSection.ets')), false,
+    'dead unimported MeetingsBookingSection.ets duplicate must stay removed');
+  assert.match(knowledgeSrc, /\.id\('meetings\.booking\.section'\)/);
+  assert.match(knowledgeSrc, /\.id\('meetings\.booking\.error'\)/);
+  assert.match(knowledgeSrc, /\.id\('meetings\.join\.active_card'\)/);
 
   const primSrc = readFileSync(resolve(etsRoot, 'components/AssistantV14Primitives.ets'), 'utf8');
   assert.match(primSrc, /@Monitor\('item', 'env\.dark'\)/);

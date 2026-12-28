@@ -401,6 +401,9 @@
   "admission_disk_exempt": "設定なし（対象外）",
   "admission_dedicated_none": "共有（すべてのタスク）",
   "admission_runtime_busy_wait": "混雑した Agent ランタイムを待つ最長時間（分）",
+  "admission_slow_candidate_backoff": "低速候補の配置バックオフ",
+  "admission_slow_candidate_backoff_off": "オフ（プローブ上限 {probe_ms} ms、クールダウン {cooldown_s}秒、最大候補 {max_candidates}）",
+  "admission_slow_candidate_backoff_on": "オン（プローブ上限 {probe_ms} ms、クールダウン {cooldown_s}秒、最大候補 {max_candidates}）",
   "admission_machine_memory": "エージェントの開始に必要な空きメモリー、{machine}",
   "admission_machine_session_memory": "コーディングセッション 1 件の予約メモリー見積もり、{machine}",
   "admission_machine_working": "同時に作業するエージェント数、{machine}",
@@ -574,7 +577,7 @@
   "title_outbound_doc_brief_mode": "提案ドキュメント意思決定ブリーフ",
   "change_outbound_doc_brief_mode": "「提案ドキュメント意思決定ブリーフ」：{before} → {after}",
   "title_outbound_user_confirm": "あなた名義のメッセージは送信前に確認",
-  "change_outbound_user_confirm_off": "あなた名義のメッセージを毎回確認しなくなります。「まとめて任せる」が有効なとき、全文を表示できる単独のメッセージや返信はカードなしで送信され、すべて記録されます。スクリプト、全体を読み取れないコマンド、全員へのメンション、コメント、メール、その他の外部への操作は引き続き確認します。",
+  "change_outbound_user_confirm_off": "あなた名義のメッセージを毎回確認しなくなります。「まとめて任せる」が有効なとき、全文を表示できる単独のコマンド送信・返信、または利用可能な本人送信者が一意に決まる message_send はカードなしで送信され、すべて記録されます。スクリプト、全体を読み取れないコマンド、全員へのメンション、送信者が曖昧な場合、コメント、メール、その他の外部への操作は引き続き確認します。",
   "change_outbound_user_confirm_on": "あなた名義のメッセージは、毎回送信前に確認します。",
   "title_hide_dispatched_agents": "会話から派遣した Agent は会話配下のみに表示",
   "change_hide_dispatched_agents": "「会話から派遣した Agent は会話配下のみに表示」：{before} → {after}。オンにすると、会話から派遣された Agent は元の会話とタスクの下にのみ表示され、Agent 一覧には表示されなくなります。手動で開いた独立の Agent には影響しません。",
@@ -919,5 +922,6 @@
   "title_spending_cap": "API 利用額上限",
   "change_spending_cap": "API 利用額上限：{before} → {after}",
   "title_workflow_budget": "ワークフロー予算ポリシー",
-  "change_workflow_budget": "ワークフロー予算ポリシー：{before} → {after}"
+  "change_workflow_budget": "ワークフロー予算ポリシー：{before} → {after}",
+  "change_module_registered": "「{title}」: {before} → {after}"
 }

@@ -14,8 +14,6 @@ object ProtocolCompatibility {
     val phoneConfirmationActions = setOf("persona.phone.confirm", "jarvis.phone.confirm")
     val appSchemes = setOf("persona", "jarvis")
     val personaServers = setOf("persona", "jarvis")
-    val clientHeaders = listOf("X-Persona-Client", "X-Jarvis-Client")
-    val operationHeaders = listOf("X-Persona-Op-Id", "X-Jarvis-Op-Id")
     val legacyBuiltins = setOf("jarvis", "jarvis-circuit", "jarvis-pixel", "jarvis-facet", "jarvis-blob")
     val contextTag = Regex("<(?:persona|jarvis)-context\\b([^>]*)>([\\s\\S]*?)</(?:persona|jarvis)-context>")
     val contextBlock = Regex("${contextTag.pattern}\\s*")
@@ -39,11 +37,6 @@ object ProtocolCompatibility {
         LinearTagScanner(text, replacement, ::isSupervisionTagName, ::isSupervisionTagName).strip()
     val fileTag = Regex("\\s*<(?:persona|jarvis)-file\\b([^>]*?)/?>(?:\\s*</(?:persona|jarvis)-file>)?\\s*")
     private val contextToken = Regex("(?<!&lt;)<(?:persona|jarvis)-context(?:\\s+[^<>]*)?>|(?<!&lt;)</(?:persona|jarvis)-context\\s*>")
-    private val legacyOpenTag = Regex("^<persona-context(?=[\\s>])")
-    private val legacyCloseTag = Regex("^</persona-context(?=[\\s>])")
-    private val outgoingFileElement = Regex("<\\s*/?\\s*(?:persona|jarvis)-file\\b[^>]*>", RegexOption.IGNORE_CASE)
-    private val outgoingFileTag = Regex("(^<\\s*/?\\s*)persona-(file)", RegexOption.IGNORE_CASE)
-    private val outgoingURL = Regex("(\\burl=[\"'])persona://")
 
     data class ContextBlockSpan(
         val start: Int,
@@ -168,40 +161,8 @@ object ProtocolCompatibility {
         else -> name
     }
 
-    /** Canonical fields win, including explicit false; opaque tool JSON never passes through this alias lookup. */
-    fun fieldAliases(name: String): List<String> = when (name) {
-        "started_by_persona" -> listOf("started_by_jarvis")
-        else -> emptyList()
-    }
-
     fun replyReceiptSeed(kind: String, clientId: String) = "jarvis:reply:$kind:$clientId"
-    fun operationHeaders(id: String) = operationHeaders.associateWith { id }
-
-    private fun rewriteFileTags(segment: String): String = outgoingFileElement.replace(segment) { tag ->
-        outgoingURL.replace(outgoingFileTag.replaceFirst(tag.value, "$1jarvis-$2"), "$1jarvis://")
-    }
-
-    /** Use old spellings until the target explicitly advertises its contract; the UI still composes canonical markup.
-     *  Rewrites only outer matched protocol context block tags and standalone file tags, never literal tags inside bodies or prose. */
-    fun messageForHub(text: String, features: Collection<String> = emptyList()): String {
-        if (CAPABILITY in features) return text
-        if (!text.contains("persona-")) return text
-        val blocks = findContextBlocks(text)
-        if (blocks.isEmpty()) return rewriteFileTags(text)
-        val out = StringBuilder(text.length)
-        var prev = 0
-        for (b in blocks) {
-            if (b.start > prev) out.append(rewriteFileTags(text.substring(prev, b.start)))
-            val openTag = outgoingURL.replace(legacyOpenTag.replaceFirst(text.substring(b.start, b.openEnd), "<jarvis-context"), "$1jarvis://")
-            val closeTag = legacyCloseTag.replaceFirst(text.substring(b.closeAt, b.end), "</jarvis-context")
-            out.append(openTag)
-            out.append(b.body)
-            out.append(closeTag)
-            prev = b.end
-        }
-        if (prev < text.length) out.append(rewriteFileTags(text.substring(prev)))
-        return out.toString()
-    }
+    fun operationHeaders(id: String): Map<String, String> = mapOf("X-Persona-Op-Id" to id)
 }
 
 private const val TAG_NORMAL = 0

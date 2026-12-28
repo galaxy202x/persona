@@ -19,13 +19,23 @@ export default class PersonaShareExtensionAbility extends ShareExtensionAbility 
   private destroyed: boolean = false;
   private sessionBridges: Map<UIExtensionContentSession, ShareLaunchBridge> = new Map();
 
+  private bindResources(): void {
+    try {
+      const rm = this.context?.resourceManager;
+      if (rm) {
+        Strings.bind(rm);
+      }
+    } catch (_) {}
+  }
+
   onCreate(_launchParam: AbilityConstant.LaunchParam): void {
     this.destroyed = false;
-    Strings.bind(this.context.resourceManager);
+    this.bindResources();
   }
 
   onSessionCreate(want: Want, session: UIExtensionContentSession): void {
-    Strings.bind(this.context.resourceManager);
+    if (this.destroyed || !session) return;
+    this.bindResources();
     const initialPayload = normalizeIncomingShare([]);
     this.onSessionDestroy(session);
 
@@ -37,7 +47,12 @@ export default class PersonaShareExtensionAbility extends ShareExtensionAbility 
     storage.setOrCreate('shareLaunchBridge', bridge);
     storage.setOrCreate('shareSession', session);
     storage.setOrCreate('sharePayloadJson', bridge.payloadJson);
-    session.loadContent('pages/ShareSheetPage', storage);
+    try {
+      session.loadContent('pages/ShareSheetPage', storage);
+    } catch (_) {
+      this.onSessionDestroy(session);
+      return;
+    }
 
     ShareReceiver.readPayload(want).then((payload: ShareExtensionPayload): void => {
       if (this.destroyed || bridge.disposed || this.sessionBridges.get(session) !== bridge) return;

@@ -30,6 +30,18 @@ type hubNotifier interface{ Invalidate(string) error }
 
 func newApp() *app { return &app{client: newClient("", ""), receipts: newWriteStore("")} }
 
+func (a *app) snapshot() (*client, hubNotifier, *writeStore) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.client, a.hub, a.receipts
+}
+
+func closeClientIdle(c *client) {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
+
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	var cfg struct {
 		InstanceURL string `json:"instance_url"`
@@ -37,7 +49,21 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	if err := in.Config(&cfg); err != nil {
 		return nil, err
 	}
+	var notifier hubNotifier
+	if hub != nil {
+		notifier = hub
+	}
 	if strings.TrimSpace(cfg.InstanceURL) == "" && strings.TrimSpace(in.Secrets["api_token"]) == "" {
+		store, err := openWriteStore(in.Info().DataDir)
+		if err != nil {
+			return nil, err
+		}
+		a.mu.Lock()
+		oldClient := a.client
+		a.client, a.hub, a.receipts = newClient("", ""), notifier, store
+		a.lastOK, a.lastErr = time.Time{}, nil
+		a.mu.Unlock()
+		closeClientIdle(oldClient)
 		return nil, nil
 	}
 	base, err := instanceURL(cfg.InstanceURL)
@@ -49,12 +75,11 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		return nil, err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	var notifier hubNotifier
-	if hub != nil {
-		notifier = hub
-	}
+	oldClient := a.client
 	a.client, a.hub, a.receipts = newClient(base, in.Secrets["api_token"]), notifier, store
+	a.lastOK, a.lastErr = time.Time{}, nil
+	a.mu.Unlock()
+	closeClientIdle(oldClient)
 	return nil, nil
 }
 
@@ -69,9 +94,15 @@ func instanceURL(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-func (a *app) record(err error) {
+func (a *app) record(c *client, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if c != nil && a.client != c {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {
@@ -83,7 +114,7 @@ func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	state := "ok"
-	if a.client.token == "" {
+	if a.client == nil || a.client.base == "" || a.client.token == "" {
 		state = "not_configured"
 	}
 	out := map[string]any{"state": state, "account": "OpenProject 分配给我的工作包"}

@@ -493,4 +493,120 @@ describe("public viewer lifetime, race fences, and bidirectional pagination", ()
     expect(viewer.state.phase).toBe("ready");
     viewer.dispose();
   });
+
+  it("preserves a deep-link around target across 409 conflict and transient backoff retries", async () => {
+    vi.useFakeTimers();
+    const aroundPage = page({
+      messages: [{ message_id: "m-42", role: "assistant", text: "Deep-linked message" }],
+      before_cursor: "b-42",
+      after_cursor: "a-42",
+      has_older: true,
+      has_newer: true,
+    });
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new PublicReadError(409, "share_changed"))
+      .mockRejectedValueOnce(new PublicReadError(503, "unavailable"))
+      .mockResolvedValueOnce(aroundPage);
+    const viewer = new Viewer("A".repeat(64), () => {}, read, 30);
+    viewer.start("m-42");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read.mock.calls[0][1]).toEqual({ mode: "around", messageId: "m-42", limit: 30 });
+    expect(viewer.state.phase).toBe("loading");
+
+    // After 409 cooldown (1000ms), retry must still request around m-42 rather than mode: initial.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls[1][1]).toEqual({ mode: "around", messageId: "m-42", limit: 30 });
+    expect(viewer.state.phase).toBe("error");
+
+    // After 503 backoff (5000ms), retry must still request around m-42 and emit replace-around.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls[2][1]).toEqual({ mode: "around", messageId: "m-42", limit: 30 });
+    expect(viewer.state).toMatchObject({
+      phase: "ready",
+      transition: "replace-around",
+      targetMessageId: "m-42",
+    });
+    viewer.dispose();
+  });
+
+  it("preserves an explicit jumpToStart requested during a notBefore cooldown", async () => {
+    vi.useFakeTimers();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(page({ open_at: "latest", before_cursor: "cur-old", has_older: true }))
+      .mockRejectedValueOnce(new PublicReadError(409, "share_changed"))
+      .mockResolvedValueOnce(page({
+        open_at: "latest",
+        messages: [{ message_id: "m-1", role: "user", text: "First" }],
+        has_older: false,
+        has_newer: true,
+      }));
+    const viewer = new Viewer("A".repeat(64), () => {}, read, 30);
+    viewer.start();
+    await vi.advanceTimersByTimeAsync(0);
+    viewer.loadOlder();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // During the 1000ms 409 cooldown, user explicitly asks to jump to the start.
+    viewer.jumpToStart();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read.mock.calls[2][1]).toEqual({ mode: "start", limit: 30 });
+    expect(viewer.state.transition).toBe("replace-start");
+    viewer.dispose();
+  });
+
+  it("does not wipe prepended history when a periodic poll overlaps an in-flight loadOlder", async () => {
+    vi.useFakeTimers();
+    const older = deferred<PublicSharePage>();
+    const initialPage = page({
+      publication_status: "live",
+      poll_after_seconds: 15,
+      open_at: "latest",
+      messages: [
+        { message_id: "m-5", role: "user", text: "Five" },
+        { message_id: "m-6", role: "assistant", text: "Six" },
+      ],
+      before_cursor: "cur-before-5",
+      has_older: true,
+      has_newer: false,
+    });
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(initialPage)
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValue(initialPage);
+    const viewer = new Viewer("A".repeat(64), () => {}, read, 2);
+    viewer.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Start loadOlder right before the 15s live poll timer fires.
+    await vi.advanceTimersByTimeAsync(14950);
+    viewer.loadOlder();
+    await vi.advanceTimersByTimeAsync(100);
+
+    older.resolve(page({
+      publication_status: "live",
+      poll_after_seconds: 15,
+      open_at: "latest",
+      messages: [
+        { message_id: "m-3", role: "user", text: "Three" },
+        { message_id: "m-4", role: "assistant", text: "Four" },
+      ],
+      before_cursor: "cur-before-3",
+      after_cursor: "cur-after-5",
+      has_older: true,
+      has_newer: true,
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Prepended history must stay intact without triggering an immediate initial reset.
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(viewer.state.transition).toBe("prepend");
+    expect(viewer.state.page?.messages.map((m) => m.message_id)).toEqual(["m-3", "m-4", "m-5", "m-6"]);
+    viewer.dispose();
+  });
 });

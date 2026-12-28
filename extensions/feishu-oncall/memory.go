@@ -3,10 +3,16 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+)
+
+const (
+	maxSnapshotMemoryBytes = 1 << 20
+	maxCaseReportBytes     = 16 << 20
 )
 
 const defaultSoulMD = `# Feishu On-Call
@@ -79,10 +85,37 @@ func atomicWriteFile(filePath, content string) error {
 }
 
 func readMemoryFile(path string) ([]byte, error) {
-	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
+	return readMemoryFileLimited(path, 0)
+}
+
+func readMemoryFileLimited(path string, maxBytes int64) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("missing or invalid memory file")
 	}
-	return os.ReadFile(path)
+	if maxBytes > 0 && st.Size() > maxBytes {
+		return nil, fmt.Errorf("memory file exceeds size limit")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	cur, err := f.Stat()
+	if err != nil || !os.SameFile(st, cur) || !cur.Mode().IsRegular() {
+		return nil, fmt.Errorf("memory file changed while opening")
+	}
+	if maxBytes <= 0 {
+		return io.ReadAll(f)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("memory file exceeds size limit")
+	}
+	return raw, nil
 }
 
 func fmtMemoryTime(ms int64) string {
@@ -336,7 +369,7 @@ func syncPublicMemoryIndex(dataDir string, store *oncallStore) {
 func readPublicMemorySnapshot(dataDir string) oncallMemorySnapshot {
 	memDir, _, _, casesIndexPath, pitfallsPath, _, _ := memoryPaths(dataDir)
 	readSafe := func(fp string) string {
-		raw, err := os.ReadFile(fp)
+		raw, err := readMemoryFileLimited(fp, maxSnapshotMemoryBytes)
 		if err != nil {
 			return ""
 		}
@@ -352,7 +385,7 @@ func readPublicMemorySnapshot(dataDir string) oncallMemorySnapshot {
 func readCaseReportMarkdown(dataDir, caseID string) (string, string) {
 	_, casesDir, _, _, _, _, _ := memoryPaths(dataDir)
 	reportPath := filepath.Join(casesDir, caseID+".md")
-	raw, err := os.ReadFile(reportPath)
+	raw, err := readMemoryFileLimited(reportPath, maxCaseReportBytes)
 	if err != nil {
 		return reportPath, ""
 	}

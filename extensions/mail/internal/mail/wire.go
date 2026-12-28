@@ -28,7 +28,6 @@ type (
 	MailMessage       = mailwire.MailMessage
 	ListOptions       = mailwire.ListOptions
 	ListResult        = mailwire.ListResult
-	SetFlagsRequest   = mailwire.SetFlagsRequest
 	MoveRequest       = mailwire.MoveRequest
 	MoveResult        = mailwire.MoveResult
 	BatchMoveStatus   = mailwire.BatchMoveStatus
@@ -38,6 +37,15 @@ type (
 	SendRequest       = mailwire.SendRequest
 	MessageIDs        = mailwire.MessageIDs
 )
+
+// SetFlagsRequest updates the seen/flagged flags of one message, optionally
+// pinning the mailbox generation with UIDValidity.
+type SetFlagsRequest struct {
+	Mailbox     string `json:"mailbox"`
+	Seen        *bool  `json:"seen,omitempty"`
+	Flagged     *bool  `json:"flagged,omitempty"`
+	UIDValidity uint32 `json:"uid_validity,omitempty"`
+}
 
 const (
 	AuthPassword = mailwire.AuthPassword

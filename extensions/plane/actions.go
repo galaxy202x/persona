@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -58,6 +59,7 @@ const (
 	maxSummaryDescChars  = 300
 	maxProjectIdentChars = 32
 	maxProjectIdentBytes = 128
+	detachedWriteTimeout = 30 * time.Second
 )
 
 func validText(value string, limit int, multiline bool) error {
@@ -240,14 +242,20 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if !c.configured() {
 				return "", asPreWriteErr(errNotConfigured)
 			}
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedWriteTimeout)
+			defer cancel()
 			if in.StateID != "" {
-				if err := checkState(ctx, c, workspace, in.ProjectID, in.StateID); err != nil {
+				if err := checkState(writeCtx, c, workspace, in.ProjectID, in.StateID); err != nil {
 					return "", asPreWriteErr(err)
 				}
 			}
-			item, err := c.create(ctx, workspace, in.ProjectID, body)
+			item, err := c.create(writeCtx, workspace, in.ProjectID, body)
 			if err != nil {
 				return "", err
+			}
+			a.record(gen, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Created Plane work item #%d: %s", item.SequenceID, sanitizeInline(item.Name)), nil
 		}
@@ -281,28 +289,28 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if !c.configured() {
 				return "", asPreWriteErr(errNotConfigured)
 			}
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedWriteTimeout)
+			defer cancel()
 			if in.StateID != "" {
-				if err := checkState(ctx, c, workspace, in.ProjectID, in.StateID); err != nil {
+				if err := checkState(writeCtx, c, workspace, in.ProjectID, in.StateID); err != nil {
 					return "", asPreWriteErr(err)
 				}
 			}
-			if _, err := c.update(ctx, workspace, in.ProjectID, in.WorkItemID, body); err != nil {
+			if _, err := c.update(writeCtx, workspace, in.ProjectID, in.WorkItemID, body); err != nil {
 				return "", err
+			}
+			a.record(gen, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return "Updated Plane work item " + sanitizeInline(in.WorkItemID), nil
 		}
 	default:
 		return toolCallResult{}, fmt.Errorf("unknown action %q", name)
 	}
-	text, replayed, err := receipts.commitCtx(ctx, requestID, canonicalKey, legacyKey, fn)
+	text, _, err := receipts.commitCtx(ctx, requestID, canonicalKey, legacyKey, fn)
 	if err != nil {
 		return toolCallResult{}, err
-	}
-	if !replayed {
-		a.record(gen, nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
-		}
 	}
 	return toolCallResult{Text: text}, nil
 }

@@ -1075,3 +1075,115 @@ test("HubRouteController bounded seeded state-machine model maintains single in-
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("switching networks clears the prior network's failover cooldown and drains aborted mid-probe failures", async () => {
+  const clock = new FakeClock();
+  let network = "network-a";
+  let samples: readonly (number | ProbeOutcome)[] = ["unreachable", 20, "unreachable"];
+  const { controller, reroutes } = rttController(clock, () => samples, {
+    network: () => network,
+  });
+
+  // 1. Failover succeeds on network-a (primary -> secondary), arming the 10 s cooldown on network-a.
+  const first = controller.handleActiveFailure();
+  await clock.advance(20);
+  await first;
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+
+  // 2. Immediately switch to network-b where secondary is unreachable and primary answers.
+  // The old network's cooldown must not lock out failover on the new network.
+  network = "network-b";
+  samples = [20, "unreachable", "unreachable"];
+  const afterSwitch = controller.handleActiveFailure();
+  await clock.advance(20);
+  await afterSwitch;
+  assert.deepEqual(reroutes, [secondary.hub.url.href, primary.hub.url.href]);
+
+  // 3. Start a failover on network-b, then switch to network-c mid-probe while a new connectivity
+  // failure arrives: the aborted network-b failover must not burn network-c's cooldown.
+  samples = ["unreachable", 200, "unreachable"];
+  const midProbe = controller.handleActiveFailure();
+  await clock.advance(10);
+  network = "network-c";
+  samples = ["unreachable", "unreachable", 15];
+  const queued = controller.handleActiveFailure();
+  await clock.advance(30);
+  await midProbe;
+  await queued;
+  assert.deepEqual(reroutes, [secondary.hub.url.href, primary.hub.url.href, third.hub.url.href]);
+  controller.stop();
+});
+
+test("setActive clears stale failover cooldown from the previous route", async () => {
+  const clock = new FakeClock();
+  let samples: readonly (number | ProbeOutcome)[] = ["unreachable", 20, "unreachable"];
+  const { controller, reroutes } = rttController(clock, () => samples);
+
+  // Trigger a failover on primary -> secondary, arming cooldown.
+  const first = controller.handleActiveFailure();
+  await clock.advance(20);
+  await first;
+  assert.deepEqual(reroutes, [secondary.hub.url.href]);
+
+  // Externally switch active route to third; an immediate failure on third must not be suppressed.
+  controller.setActive(third.hub);
+  samples = [15, "unreachable", "unreachable"];
+  const next = controller.handleActiveFailure();
+  await clock.advance(20);
+  await next;
+  assert.deepEqual(reroutes, [secondary.hub.url.href, primary.hub.url.href]);
+  controller.stop();
+});
+
+test("bounded seeded interleavings reset failover cooldown on network switches while keeping same-network throttling", async () => {
+  const nets = ["net-0", "net-1", "net-2", "net-3"];
+  for (let seed = 1; seed <= 32; seed++) {
+    let state = (seed * 2654435761) >>> 0;
+    const rand = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state;
+    };
+    const clock = new FakeClock();
+    let network = nets[0]!;
+    let failingIndex = 0;
+    let reachableIndex = 1;
+    const { controller, reroutes } = rttController(
+      clock,
+      () => [0, 1, 2].map(idx => (idx === failingIndex ? "unreachable" : idx === reachableIndex ? 15 : "unreachable")),
+      { network: () => network },
+    );
+
+    for (let step = 0; step < 12; step++) {
+      const prevNet = network;
+      const switchNet = (rand() % 2) === 0;
+      if (switchNet) {
+        network = nets[(nets.indexOf(prevNet) + 1 + (rand() % 3)) % nets.length]!;
+      }
+      const activeIdx = [primary, secondary, third].findIndex(c => c.hub.url.href === controller.active.url.href);
+      failingIndex = activeIdx;
+      reachableIndex = (activeIdx + 1) % 3;
+      const beforeReroutes = reroutes.length;
+
+      // Advance well below cooldown (50 ms << 10 000 ms).
+      await clock.advance(50);
+      const p = controller.handleActiveFailure();
+      await clock.advance(30);
+      await p;
+
+      if (switchNet || step === 0) {
+        assert.equal(
+          reroutes.length,
+          beforeReroutes + 1,
+          `seed=${seed} step=${step}: network switch ${prevNet}->${network} must allow immediate failover`,
+        );
+      } else {
+        assert.equal(
+          reroutes.length,
+          beforeReroutes,
+          `seed=${seed} step=${step}: same-network failure within cooldown must stay throttled`,
+        );
+      }
+    }
+    controller.stop();
+  }
+});

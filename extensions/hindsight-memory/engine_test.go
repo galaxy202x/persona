@@ -1676,3 +1676,67 @@ func TestHindsightPurgeSkipsUnmanagedModel(t *testing.T) {
 	}
 	retainComplete(t, restarted, fixtureGlobalRetain("three", "Third", "shared_with_workers"))
 }
+
+func TestHindsightRecallScorePolicy(t *testing.T) {
+	literal := providerMemory{Scores: &recallScores{}, Text: "記憶検索の結果"} // i18n-ignore: provider text
+	if !literal.supportsQuery("記憶検索") || literal.supportsQuery("") {    // i18n-ignore: query
+		t.Fatal("expected a nonempty literal match without a keyword score")
+	}
+	f, e := newFake(t)
+	r := retainComplete(t, e, fixtureRetain("default", "world", "atlas", "Orchard irrigation schedule", 1))
+	a := fixtureAccess("default", "atlas")
+	for _, tc := range []struct {
+		scores string
+		want   int
+	}{
+		{"null", 1},
+		{`{"final":1.09,"semantic":0.82,"keyword":null,"reranker":null}`, 0},
+		{`{"final":1.09,"keyword":0}`, 0},
+		{`{"final":1.09,"keyword":0.1,"reranker":null}`, 1},
+		{`{"final":0.001,"reranker":0.001,"keyword":null}`, 1},
+	} {
+		var scores *recallScores
+		if err := json.Unmarshal([]byte(tc.scores), &scores); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		for id, m := range f.banks[r.BankID].units {
+			m.Scores = scores
+			f.banks[r.BankID].units[id] = m
+		}
+		f.mu.Unlock()
+		if got := len(recallFixture(t, e, a).Candidates); got != tc.want {
+			t.Errorf("scores %s: got %d, want %d", tc.scores, got, tc.want)
+		}
+	}
+}
+
+func TestHindsightRecallOptions(t *testing.T) {
+	f, e := newFake(t)
+	retainComplete(t, e, fixtureRetain("default", "world", "atlas", "Synthetic gate code", 1))
+	for _, tc := range []struct{ settings, rerank, floor string }{
+		{`{}`, `{"prune":true}`, ""},
+		{`{"recall_rerank_prune":false,"recall_min_score":1.08}`, `{"prune":false}`, `{"final":1.08}`},
+	} {
+		cfg := config{Endpoint: e.cfg.Endpoint, Enabled: true, OwnerID: e.cfg.OwnerID}
+		if err := json.Unmarshal([]byte(tc.settings), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		e.cfg, err = normalizeConfig(cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		recallFixture(t, e, fixtureAccess("default", "atlas"))
+		f.mu.Lock()
+		body := f.recallBodies[len(f.recallBodies)-1]
+		f.mu.Unlock()
+		if string(body["rerank"]) != tc.rerank || string(body["min_scores"]) != tc.floor {
+			t.Errorf("unexpected options for %s: %s %s", tc.settings, body["rerank"], body["min_scores"])
+		}
+	}
+	negative := -0.1
+	if _, err := normalizeConfig(config{RecallMinScore: &negative}, ""); err == nil {
+		t.Fatal("accepted negative minimum")
+	}
+}

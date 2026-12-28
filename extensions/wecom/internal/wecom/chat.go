@@ -107,20 +107,28 @@ func (b *Bot) markSeenLocked(id string) {
 // forward hands the owner's message to the hub and says whether the hub took it. When it did not, the owner hears so
 // once per message.
 func (b *Bot) forward(ctx context.Context, c *api.Client, gen uint64, m api.Message) bool {
-	msg := b.compose(ctx, c, m)
 	if ctx.Err() != nil {
 		return false
 	}
-	b.mu.Lock()
-	stale := gen != b.sessionGen || b.st.BotID == "" || b.st.Owner == nil || b.st.Owner.UserID != m.From.UserID
-	b.mu.Unlock()
-	if stale {
+	isStale := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return gen != b.sessionGen || b.st.BotID == "" || b.st.Owner == nil || b.st.Owner.UserID != m.From.UserID
+	}
+	if isStale() {
+		return false
+	}
+	msg := b.compose(ctx, c, m)
+	if ctx.Err() != nil || isStale() {
 		return false
 	}
 	if empty(msg) || b.opt.Hub == nil {
 		return true
 	}
 	if err := b.opt.Hub.Receive(ctx, msg); err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
 		log.Printf("wecom: handing a message to the hub: %s", api.Redact(err))
 		b.mu.Lock()
 		if gen != b.sessionGen || b.st.BotID == "" || b.st.Owner == nil || b.st.Owner.UserID != m.From.UserID {
@@ -192,7 +200,8 @@ func (b *Bot) tell(ctx context.Context, gen uint64, userID, text string) {
 }
 
 // Send is the hub's channel.send: Markdown to the owner, in their chat with the robot. Before anyone paired, or
-// while not connected, there is nowhere to send to: errCannotSend.
+// with no binding, there is nowhere to send to: errCannotSend. While bound and paired but not connected, nothing
+// was sent and the failure is retryable (sendFailed), so the hub tries the same ref again once the connection is back.
 func (b *Bot) Send(ctx context.Context, p wire.ChannelSendParams) (wire.ChannelSendResult, error) {
 	return b.send(ctx, 0, false, p)
 }
@@ -207,10 +216,15 @@ func (b *Bot) send(ctx context.Context, gen uint64, checkGen bool, p wire.Channe
 		b.mu.Unlock()
 		return wire.ChannelSendResult{}, errCannotSend
 	}
-	s, o := b.session, b.st.Owner
+	s, o, bound := b.session, b.st.Owner, b.st.BotID != ""
 	b.mu.Unlock()
-	if s == nil || o == nil {
+	if !bound || o == nil {
 		return wire.ChannelSendResult{}, errCannotSend
+	}
+	if s == nil {
+		// Bound and paired, but the long connection is down or still coming up: nothing was sent, so the
+		// failure is retryable and the hub tries the same ref again once the connection returns.
+		return wire.ChannelSendResult{}, sendFailed{b.lang()}
 	}
 	pieces := Chunk(strings.TrimSpace(p.Text), MaxText)
 	if len(pieces) == 0 {
@@ -219,6 +233,17 @@ func (b *Bot) send(ctx context.Context, gen uint64, checkGen bool, p wire.Channe
 	// nothing is sent again here: WeCom keeps no idempotency key, and a send whose answer did not come back may
 	// already be in the owner's chat
 	for i, part := range pieces {
+		if err := ctx.Err(); err != nil {
+			return wire.ChannelSendResult{}, keep(i, err)
+		}
+		if i > 0 {
+			b.mu.Lock()
+			stale := (checkGen && b.sessionGen != gen) || b.session != s || b.st.Owner == nil || b.st.Owner.UserID != o.UserID
+			b.mu.Unlock()
+			if stale {
+				return wire.ChannelSendResult{}, keep(i, errCannotSend)
+			}
+		}
 		err := s.SendMarkdown(ctx, o.UserID, part)
 		var e *api.Error
 		switch {
@@ -269,9 +294,15 @@ func empty(m wire.ChannelMessage) bool {
 // compose is the owner's message as the hub takes it: the text (a voice message's transcript), the quote, the
 // pictures and the files; what cannot be brought is named for the assistant.
 func (b *Bot) compose(ctx context.Context, c *api.Client, m api.Message) wire.ChannelMessage {
+	if ctx.Err() != nil {
+		return wire.ChannelMessage{}
+	}
 	out := wire.ChannelMessage{ID: m.ID, Text: m.PlainText(), Quote: m.QuoteText()}
 	left := int64(blobsMost) // bytes of pictures and files still allowed
 	for _, p := range m.Parts() {
+		if ctx.Err() != nil {
+			return wire.ChannelMessage{}
+		}
 		switch p.Kind {
 		case api.KindText:
 		case api.KindVoice:
@@ -289,6 +320,9 @@ func (b *Bot) compose(ctx context.Context, c *api.Client, m api.Message) wire.Ch
 				continue
 			}
 			data, _, err := c.Download(ctx, p.URL, p.AESKey, most)
+			if ctx.Err() != nil {
+				return wire.ChannelMessage{}
+			}
 			switch {
 			case errors.Is(err, api.ErrTooLarge) && most < imageMost:
 				out.Unsupported = append(out.Unsupported, tooMuch)
@@ -309,6 +343,9 @@ func (b *Bot) compose(ctx context.Context, c *api.Client, m api.Message) wire.Ch
 				continue
 			}
 			data, given, err := c.Download(ctx, p.URL, p.AESKey, most)
+			if ctx.Err() != nil {
+				return wire.ChannelMessage{}
+			}
 			name := rawName
 			if name == "" {
 				name = api.SanitizeFileName(given)
@@ -333,6 +370,9 @@ func (b *Bot) compose(ctx context.Context, c *api.Client, m api.Message) wire.Ch
 		default:
 			out.Unsupported = append(out.Unsupported, "一条暂不支持的企业微信消息") // i18n-ignore: what the assistant reads
 		}
+	}
+	if ctx.Err() != nil {
+		return wire.ChannelMessage{}
 	}
 	fitFrame(&out)
 	out.Unsupported = slices.Compact(out.Unsupported)

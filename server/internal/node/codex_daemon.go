@@ -54,7 +54,7 @@ func (n *Node) joinCodexPanes(ctx context.Context) {
 	}
 	n.mu.Lock()
 	var ids []string
-	for id, a := range n.agents {
+	for id, a := range n.panes.Agents() {
 		// A botmux pane alone does not trigger a join because botmux delivers its own messages.
 		if a.Agent == "codex" && a.PaneID != "" && host.ParsePane(a.PaneID).Kind != host.Botmux {
 			ids = append(ids, id)

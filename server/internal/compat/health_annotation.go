@@ -16,12 +16,13 @@ var HealthSnapshotTools = map[string]bool{
 	"phone_health_sources": true,
 }
 
-// AnnotateHealthSnapshot makes the locked-phone fallback explicit to callers: when the iPhone
-// answered a HealthSnapshotTools call from its on-disk snapshot, the JSON already carries
+// AnnotatePhoneToolResult applies the declared locked-phone snapshot annotation to a phone tool result.
+// It is a no-op for tools outside HealthSnapshotTools. When the iPhone answered a HealthSnapshotTools
+// call from its on-disk snapshot, the JSON already carries
 // "source":"snapshot" and "as_of", and the hub prepends a plain-text note saying so. The JSON
 // content itself is untouched, so callers that read the existing fields keep working. Everything
 // else (live answers, errors, other tools) passes through.
-func AnnotateHealthSnapshot(name string, result proto.ToolResult) proto.ToolResult {
+func AnnotatePhoneToolResult(name string, result proto.ToolResult) proto.ToolResult {
 	if !HealthSnapshotTools[name] || result.IsError || len(result.Content) == 0 {
 		return result
 	}

@@ -142,7 +142,7 @@ func (n *Node) agyRootKnownFor(conversation string) string {
 func (n *Node) agyScanRoots() bool {
 	var reported []agy.ReportedPane
 	n.mu.Lock()
-	for _, agents := range n.hostAgents {
+	for _, agents := range n.hostBook.AllAgents() {
 		for _, a := range agents {
 			if a.Agent != agyAgent || a.PaneID == "" {
 				continue

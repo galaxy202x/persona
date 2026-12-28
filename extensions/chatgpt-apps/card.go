@@ -11,9 +11,20 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+const actionWriteTimeout = 110 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(base, actionWriteTimeout)
+}
 
 // recipientKeys are argument names that say who a change reaches: shown as the card's "who will see it".
 var recipientKeys = []string{"to", "cc", "bcc", "recipient", "recipients", "attendees", "emails", "email", "channel",
@@ -187,7 +198,9 @@ func firstLine(s string) string {
 
 // do answers actions.do: the change the user just approved, once per request id.
 func (a *App) do(ctx context.Context, p wire.ConnectorDoParams) (wire.ConnectorCallResult, error) {
-	return a.getLedger().once(p.RequestID, func() (wire.ConnectorCallResult, error) {
+	return a.getLedger().onceCtx(ctx, p.RequestID, func() (wire.ConnectorCallResult, error) {
+		writeCtx, cancel := detachedWriteContext(ctx)
+		defer cancel()
 		args, err := decodeArgs(p.Args)
 		if err != nil {
 			return wire.ConnectorCallResult{}, err
@@ -200,17 +213,17 @@ func (a *App) do(ctx context.Context, p wire.ConnectorDoParams) (wire.ConnectorC
 			if len(args.Arguments) > 0 && string(args.Arguments) != "null" && !jsonObject(args.Arguments) {
 				return wire.ConnectorCallResult{}, errors.New("arguments must be an object")
 			}
-			t, err := a.findTool(ctx, args.Name)
+			t, err := a.findTool(writeCtx, args.Name)
 			if err != nil {
 				return wire.ConnectorCallResult{}, err
 			}
-			text, err := a.callTool(ctx, t, args.Arguments)
+			text, err := a.callTool(writeCtx, t, args.Arguments)
 			return wire.ConnectorCallResult{Text: text}, err
 		case "chatgpt_plugin_install":
-			text, err := a.install(ctx, args.Plugin)
+			text, err := a.install(writeCtx, args.Plugin)
 			return wire.ConnectorCallResult{Text: text}, err
 		case "chatgpt_plugin_uninstall":
-			text, err := a.uninstall(ctx, args.Plugin)
+			text, err := a.uninstall(writeCtx, args.Plugin)
 			return wire.ConnectorCallResult{Text: text}, err
 		}
 		return wire.ConnectorCallResult{}, fmt.Errorf("no action %q", p.Name)
@@ -228,9 +241,11 @@ type ledger struct {
 }
 
 type ledgerEntry struct {
-	done chan struct{}
-	res  wire.ConnectorCallResult
-	err  error
+	done     chan struct{}
+	res      wire.ConnectorCallResult
+	err      error
+	panicked bool
+	panicVal any
 }
 
 const ledgerSize = 500
@@ -252,17 +267,61 @@ func newLedger(dataDir string) *ledger {
 	return l
 }
 
-var errAlreadyRan = errors.New("this change already ran (the same request again); its result was not kept, so look it up instead of running it again")
+var (
+	errAlreadyRan    = errors.New("this change already ran (the same request again); its result was not kept, so look it up instead of running it again")
+	errActionAborted = errors.New("this change aborted unexpectedly; inspect it before retrying")
+)
 
 func (l *ledger) once(id string, run func() (wire.ConnectorCallResult, error)) (wire.ConnectorCallResult, error) {
+	return l.onceCtx(context.Background(), id, run)
+}
+
+func waitLedgerEntry(ctx context.Context, e *ledgerEntry, rethrowPanic bool) (wire.ConnectorCallResult, error) {
+	select {
+	case <-e.done:
+		if rethrowPanic && e.panicked {
+			panic(e.panicVal)
+		}
+		return e.res, e.err
+	default:
+	}
+	if ctx == nil {
+		<-e.done
+		if rethrowPanic && e.panicked {
+			panic(e.panicVal)
+		}
+		return e.res, e.err
+	}
+	select {
+	case <-e.done:
+		if rethrowPanic && e.panicked {
+			panic(e.panicVal)
+		}
+		return e.res, e.err
+	case <-ctx.Done():
+		return wire.ConnectorCallResult{}, ctx.Err()
+	}
+}
+
+func (l *ledger) onceCtx(ctx context.Context, id string, run func() (wire.ConnectorCallResult, error)) (wire.ConnectorCallResult, error) {
 	if id == "" {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return wire.ConnectorCallResult{}, err
+			}
+		}
 		return run()
 	}
 	l.mu.Lock()
 	if e, ok := l.results[id]; ok {
 		l.mu.Unlock()
-		<-e.done
-		return e.res, e.err
+		return waitLedgerEntry(ctx, e, false)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			l.mu.Unlock()
+			return wire.ConnectorCallResult{}, err
+		}
 	}
 	order := append(slices.Clone(l.order), id)
 	if len(order) > ledgerSize {
@@ -281,9 +340,19 @@ func (l *ledger) once(id string, run func() (wire.ConnectorCallResult, error)) (
 	}
 	l.order = order
 	l.mu.Unlock()
-	e.res, e.err = run()
-	close(e.done)
-	return e.res, e.err
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				e.panicked = true
+				e.panicVal = r
+				e.err = errActionAborted
+			}
+			close(e.done)
+		}()
+		e.res, e.err = run()
+	}()
+	return waitLedgerEntry(ctx, e, true)
 }
 
 // persist writes order as the ledger's ids (0600, through a synced temporary file); no path (a ledger without a data

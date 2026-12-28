@@ -19,7 +19,8 @@ import {
   pinnedConversationIds,
   readConversationPins,
   removeConversationFromSidebarConfig,
-  serializeConversationPins
+  serializeConversationPins,
+  syncSidebarConfigGroups
 } from '../core/ConversationPins';
 import {
   CONVERSATION_ORDER_UNSUPPORTED,
@@ -576,15 +577,20 @@ export class ClientSessionStore {
     payload['conversation_pins_supported'] = pins.supported;
     payload['conversation_pins_orthogonal'] = pins.orthogonal;
     payload['pinned_conversations'] = serializeConversationPins(pins.pins);
+    const syncedPayload = Array.isArray(assistant['conversation_groups'])
+      ? syncSidebarConfigGroups(payload, assistant['conversation_groups'] as Record<string, Object>[])
+      : Wire.has(assistant, 'conversation_groups')
+        ? syncSidebarConfigGroups(payload, undefined, assistant)
+        : payload;
     for (const navKey of ['pages', 'hidden', 'hidden_pages', 'start', 'overview']) {
-      if (Wire.has(assistant, navKey)) payload[navKey] = assistant[navKey];
+      if (Wire.has(assistant, navKey)) syncedPayload[navKey] = assistant[navKey];
     }
-    if (Array.isArray(assistant['sidebar_omitted'])) payload['sidebar_omitted'] = readSidebarOmitted(assistant['sidebar_omitted']);
-    if (Array.isArray(assistant['sidebar_enabled'])) payload['sidebar_enabled'] = readSidebarEnabled(assistant['sidebar_enabled']);
-    const config = JSON.stringify(payload);
+    if (Array.isArray(assistant['sidebar_omitted'])) syncedPayload['sidebar_omitted'] = readSidebarOmitted(assistant['sidebar_omitted']);
+    if (Array.isArray(assistant['sidebar_enabled'])) syncedPayload['sidebar_enabled'] = readSidebarEnabled(assistant['sidebar_enabled']);
+    const config = JSON.stringify(syncedPayload);
     if (this.model.sidebarConfig !== config) this.model.sidebarConfig = config;
-    if (Wire.has(payload, 'start') && typeof payload['start'] === 'string') {
-      this.model.startPageKey = payload['start'] as string;
+    if (Wire.has(syncedPayload, 'start') && typeof syncedPayload['start'] === 'string') {
+      this.model.startPageKey = syncedPayload['start'] as string;
     }
     // A scoped settings page can use a detached model. Publish its confirmed Hub preference to the visible drawer only for the same owner.
     const parent = this.host.directoryParent();
@@ -594,7 +600,12 @@ export class ClientSessionStore {
       current['conversation_pins_supported'] = pins.supported;
       current['conversation_pins_orthogonal'] = pins.orthogonal;
       current['pinned_conversations'] = serializeConversationPins(pins.pins);
-      parent.sidebarConfig = JSON.stringify(current);
+      const syncedParent = Array.isArray(assistant['conversation_groups'])
+        ? syncSidebarConfigGroups(current, assistant['conversation_groups'] as Record<string, Object>[])
+        : Wire.has(assistant, 'conversation_groups')
+          ? syncSidebarConfigGroups(current, undefined, assistant)
+          : current;
+      parent.sidebarConfig = JSON.stringify(syncedParent);
     }
   }
   conversationPinsSupported(): boolean {
@@ -1135,7 +1146,7 @@ export class ClientSessionStore {
       }
       this.host.replaceHeldReceipts(owner, restored);
       this.model.sessionsReady = Wire.has(snapshot, 'sessions');
-      this.model.sessions = Wire.rows(snapshot, 'sessions').map((data: Record<string, Object>): ResourceRow => this.cachedRow(data, 'session')).filter((row: ResourceRow): boolean => !Wire.bool(row.data(), 'deleted'));
+      this.model.sessions = Wire.rows(snapshot, 'sessions').map((data: Record<string, Object>): ResourceRow => this.cachedRow(data, 'session')).filter((row: ResourceRow): boolean => !Wire.bool(row.readData(), 'deleted'));
       const restoredSidebar = sanitizeSnapshotSidebarConfig(Wire.text(snapshot, 'sidebarConfig')) || '';
       this.model.sidebarConfig = restoredSidebar;
       if (this.model.sidebarConfig) {
@@ -1143,12 +1154,12 @@ export class ClientSessionStore {
         this.model.mainId=Wire.text(config,'main'); this.model.mainMachineId=Wire.text(config,'main_machine_id');
         this.model.startPageKey = typeof config['start'] === 'string' ? (config['start'] as string) : '';
       }
-      this.model.conversations = Wire.rows(snapshot, 'conversations').map((data: Record<string, Object>): ResourceRow => this.cachedRow(data, 'conversation')).filter((row: ResourceRow): boolean => !Wire.bool(row.data(), 'deleted')); this.host.publishDirectory();
+      this.model.conversations = Wire.rows(snapshot, 'conversations').map((data: Record<string, Object>): ResourceRow => this.cachedRow(data, 'conversation')).filter((row: ResourceRow): boolean => !Wire.bool(row.readData(), 'deleted')); this.host.publishDirectory();
     } catch (_) { if (this.model.owns(generation, scope)) this.model.error = 'cache_unavailable'; }
   }
   managerCapabilitiesRoster(): HarmonyManagerCapabilitiesEntry[] {
     return this.model.managers.map((row: ResourceRow): HarmonyManagerCapabilitiesEntry =>
-      extractHarmonyManagerCapabilitiesEntry(row.id, row.data())
+      extractHarmonyManagerCapabilitiesEntry(row.id, row.readData())
     );
   }
   managerSupportsCapabilitiesCatalog(managerId?: string): boolean {
@@ -1159,7 +1170,7 @@ export class ClientSessionStore {
     const target = ((managerId !== undefined ? managerId : '') || this.model.profile.manager || this.model.rosterDefaultId || '').trim();
     const row = this.model.managers.find((item: ResourceRow): boolean => item.id.trim() === target);
     if (row) {
-      const title = (row.title || Wire.text(row.data(), 'name')).trim();
+      const title = (row.title || Wire.text(row.readData(), 'name')).trim();
       if (title) return title;
     }
     return target;
@@ -1327,7 +1338,7 @@ export class ClientSessionStore {
       }
       if (managersReadOk && repo.transport === transport) {
         const carrier = this.model.managers.find((row: ResourceRow): boolean => row.id === this.host.placementReads().carrier);
-        if (carrier) void this.host.placementReads().setCarrierAvailable(carrier.id, Wire.bool(carrier.data(), UI_PLACEMENTS_FEATURE));
+        if (carrier) void this.host.placementReads().setCarrierAvailable(carrier.id, Wire.bool(carrier.readData(), UI_PLACEMENTS_FEATURE));
         this.host.updatePrivatePlacementAvailability();
       }
       if (!this.model.isDetached() && this.syncedGeneration !== generation) {
@@ -1344,7 +1355,7 @@ export class ClientSessionStore {
       if (!this.model.isDetached()) nativeLiveView.syncFromModel(this.model).catch((): void => {});
       const beforeSelection = this.model.selected, beforeRaw = beforeSelection.raw, beforeState = beforeSelection.state;
       if (this.model.selected.kind === 'session') {
-        const archived = Wire.bool(this.model.selected.data(), 'archived');
+        const archived = Wire.bool(this.model.selected.readData(), 'archived');
         const selected = this.cachedSessionByTarget(this.model.target(this.model.selected)) ||
           (archived || this.model.selected.session.includes('@') ? this.model.sessionFamily(this.model.selected).find(this.model.selected) : undefined);
         if (selected) {
@@ -2108,7 +2119,7 @@ export class ClientSessionStore {
   }
   showsTurnChanges(): boolean {
     const row = this.sessionRow();
-    const data: Record<string, Object> = row.kind ? row.data() : Wire.parse('{}');
+    const data: Record<string, Object> = row.kind ? row.readData() : Wire.parse('{}');
     return canShowTurnChangesCard(
       this.model.turnChangesShown,
       this.model.demo,
@@ -2510,7 +2521,7 @@ export class ClientSessionStore {
   activePendingSignalsFor(row: ResourceRow): ActivePendingSignals {
     const convId = (row.id || '').trim();
     const sid = row.session || row.id;
-    const rowMgr = this.resolveAssistantManager(row.manager || Wire.text(row.data(), 'manager'));
+    const rowMgr = this.resolveAssistantManager(row.manager || Wire.text(row.readData(), 'manager'));
     const activeToolUseIds = new Set<string>();
     const activeInteractionIds = new Set<string>();
     const activePlanIds = new Set<string>();
@@ -2596,7 +2607,7 @@ export class ClientSessionStore {
     for (let i = 0; i < aliases.length; i++) matchedPlanConvs.add(aliases[i]);
     for (let i = 0; i < this.model.todos.length; i++) {
       const todo = this.model.todos[i];
-      const tData = todo.data();
+      const tData = todo.readData();
       const tMgr = todo.manager || Wire.text(tData, 'manager');
       if (tMgr && rowMgr && tMgr !== rowMgr) continue;
       const tSid = Wire.text(tData, 'conversation', Wire.text(tData, 'session_id'));
@@ -2604,7 +2615,7 @@ export class ClientSessionStore {
       const pid = Wire.text(tData, 'plan_id');
       if (pid && !resolvedPlanIds.has(pid) && Wire.text(tData, 'plan_state') === 'open') activePlanIds.add(pid);
     }
-    const rowData = row.data();
+    const rowData = row.readData();
     const pendingStateUnknown = !this.model.demo && (
       !this.rawPendingInteractionsLoaded ||
       ((Wire.number(rowData, 'pending_interactions') > 0 || row.state === 'needs_you') &&
@@ -2619,7 +2630,7 @@ export class ClientSessionStore {
     const canonical = canonicalTodosNeedsYouCount(auth.countsViews, hub, auth.features, this.host.peerSessionStore(auth).countsRosterEntries(), this.model.profile.manager);
     if (canonical !== undefined) return canonical;
     return this.model.todos.filter((row: ResourceRow): boolean =>
-      (!row.manager || row.manager === this.model.profile.manager) && !row.isDone() && !Wire.bool(row.data(), 'quiet')).length;
+      (!row.manager || row.manager === this.model.profile.manager) && !row.isDone() && !Wire.bool(row.readData(), 'quiet')).length;
   }
   private newOperationId(): string {
     try { return util.generateRandomUUID(); }
@@ -2650,7 +2661,7 @@ export class ClientSessionStore {
   eligibleLaunchComputers(): AssistantLaunchComputer[] {
     const pool = this.model.machines.length > 0 ? this.model.machines : this.model.directoryMachines;
     const mapped: RawMachineRecordLike[] = pool.map((row: ResourceRow): RawMachineRecordLike => {
-      const data = row.data();
+      const data = row.readData();
       const pending = Wire.text(data, 'trust') === 'pending' ||
         Wire.bool(data, 'pending_confirm') || Wire.bool(data, 'pending');
       return {
@@ -2784,7 +2795,7 @@ export class ClientSessionStore {
   private sessionNeedsSeen(row: ResourceRow): boolean {
     if (row.kind !== 'session') return false;
     if (row.state === 'unread') return true;
-    const data = row.data();
+    const data = row.readData();
     if (row.state === 'idle' && Wire.bool(Wire.object(data, 'work'), 'just_finished')) return true;
     const view = Wire.object(data, 'view');
     const reason = Wire.object(view, 'reason');
@@ -2815,11 +2826,15 @@ export class ClientSessionStore {
     return next;
   }
   private applyOptimisticSeen(row: ResourceRow): void {
-    const machine = row.machine || Wire.text(row.data(), 'machine_id');
-    const session = row.session || Wire.text(row.data(), 'session_id') || row.id;
-    const matches = (item: ResourceRow): boolean => item.kind === 'session' &&
-      (item.machine || Wire.text(item.data(), 'machine_id')) === machine &&
-      (item.session || Wire.text(item.data(), 'session_id') || item.id) === session;
+    const rowData = row.readData();
+    const machine = row.machine || Wire.text(rowData, 'machine_id');
+    const session = row.session || Wire.text(rowData, 'session_id') || row.id;
+    const matches = (item: ResourceRow): boolean => {
+      if (item.kind !== 'session') return false;
+      const itemData = item.readData();
+      return (item.machine || Wire.text(itemData, 'machine_id')) === machine &&
+        (item.session || Wire.text(itemData, 'session_id') || item.id) === session;
+    };
     let changed = false;
     this.model.sessions = this.model.sessions.map((item: ResourceRow): ResourceRow => {
       if (!matches(item)) return item;
@@ -2871,9 +2886,11 @@ export class ClientSessionStore {
     const timer = setTimeout((): void => {
       this.pendingSeenTimers.delete(seenKey);
       if (!this.model.owns(generation, scope)) return;
-      const current = this.model.sessions.find((item: ResourceRow): boolean =>
-        (item.machine || Wire.text(item.data(), 'machine_id')) === machine &&
-        (item.session || Wire.text(item.data(), 'session_id') || item.id) === session);
+      const current = this.model.sessions.find((item: ResourceRow): boolean => {
+        const itemData = item.readData();
+        return (item.machine || Wire.text(itemData, 'machine_id')) === machine &&
+          (item.session || Wire.text(itemData, 'session_id') || item.id) === session;
+      });
       if (current) {
         const obsMs = Date.parse(observedAt);
         const curMs = Date.parse(Wire.text(current.readData(), 'updated_at'));
@@ -2881,7 +2898,7 @@ export class ClientSessionStore {
       }
       if (current && !this.sessionNeedsSeen(current) && this.model.connected && this.model.owns(generation, scope)) {
         // Optimistic update already cleared local state; confirm over HTTP once if hub hasn't pushed a seen_at yet.
-        if (!Wire.text(current.data(), 'seen_at')) sendHttp();
+        if (!Wire.text(current.readData(), 'seen_at')) sendHttp();
       } else {
         sendHttp();
       }
@@ -2908,7 +2925,7 @@ export class ClientSessionStore {
   }
   inputMachineOnline(machine: ResourceRow): boolean {
     if (machine.raw !== this.lastMachineRaw) {
-      this.lastMachineOnline = Wire.bool(machine.data(), 'online', true);
+      this.lastMachineOnline = Wire.bool(machine.readData(), 'online', true);
       this.lastMachineRaw = machine.raw;
     }
     return this.lastMachineOnline;
@@ -2920,13 +2937,13 @@ export class ClientSessionStore {
     for (let i = 0; i < previous.length; i++) {
       const row = previous[i];
       if (row.kind !== 'session') continue;
-      priorByTarget.set(this.model.target(row), row.data());
+      priorByTarget.set(this.model.target(row), row.readData());
     }
     return incoming.map((row: ResourceRow): ResourceRow => {
       if (row.kind !== 'session') return row;
       const prevData = priorByTarget.get(this.model.target(row));
       if (!prevData) return row;
-      const nextData = row.data();
+      const nextData = row.readData();
       if (Wire.has(nextData, 'withdrawn_queued_ids') && Array.isArray(nextData['withdrawn_queued_ids'])) return row;
       const merged = mergeWithdrawnQueuedIdsIntoSummary(prevData, nextData);
       if (!merged || !merged.length) return row;
@@ -2953,7 +2970,7 @@ export class ClientSessionStore {
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       if (row.kind !== 'session') continue;
-      const withdrawn = withdrawnQueuedIdSet(row.data());
+      const withdrawn = withdrawnQueuedIdSet(row.readData());
       if (!withdrawn.size) continue;
       const rowTarget = this.model.target(row);
       const feedback = this.host.sendAttempts().get(rowTarget);
@@ -3086,7 +3103,7 @@ export class ClientSessionStore {
 
   async acknowledgeVisibleSession(row: ResourceRow): Promise<void> {
     if (row.kind !== 'session' || (row.session || row.id).includes('@') || !this.host.chatVisible() || !this.model.connected || this.model.target(row) !== this.model.target()) return;
-    const session = this.sessionRow(row), raw = session.data();
+    const session = this.sessionRow(row), raw = session.readData();
     if (session.state !== 'unread' && !(session.state === 'idle' && Wire.bool(Wire.object(raw, 'work'), 'just_finished'))) return;
     const target = this.model.target(row), repo = this.model.repo(), generation = this.model.connectionGeneration(), scope = this.model.scope();
     const path = '/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/seen';
@@ -3117,7 +3134,7 @@ export class ClientSessionStore {
 
   sessionFamily(row: ResourceRow): SessionRelations {
     const foldGroups = this.model.features.includes('sessions_side_fold') ? new Set<string>([this.model.profile.id, row.group].filter((v: string): boolean => !!v)) : new Set<string>();
-    return sessionRelations(Wire.bool(row.data(), 'archived') ? this.model.archives.rows : this.model.sessions, unavailableSessionSources([this.model]), undefined, foldGroups);
+    return sessionRelations(Wire.bool(row.readData(), 'archived') ? this.model.archives.rows : this.model.sessions, unavailableSessionSources([this.model]), undefined, foldGroups);
   }
   // An accepted Retry follows the manager's instruction even if the displayed message changes.
   matchingHeldInstruction(expected: HeldAgentMessage, row: ResourceRow): HeldAgentMessage | undefined {
@@ -3230,8 +3247,9 @@ export class ClientSessionStore {
     return JSON.stringify([this.model.scope(), this.model.connectionGeneration(), row.machine, sid]);
   }
   canAutoRenameAgent(row: ResourceRow): boolean {
-    if (!this.model.connected || row.kind !== 'session' || Wire.bool(row.data(), 'assistant')) return false;
-    const data = row.data();
+    if (!this.model.connected || row.kind !== 'session') return false;
+    const data = row.readData();
+    if (Wire.bool(data, 'assistant')) return false;
     const sid = row.session || row.id;
     if (sid.includes('@') || Wire.bool(data, 'is_subagent') || Wire.text(data, 'source_kind') === 'subagent_transcript') return false;
     if (!this.model.demo && !this.model.features.includes('agent_autoname')) return false;
@@ -3277,7 +3295,7 @@ export class ClientSessionStore {
     const _rev = this.model.launchDisplayRevision;
     void _rev;
     if (!row || !row.id) return '';
-    const data = row.data();
+    const data = row.readData();
     const key = this.launchDisplayKey(row.machine, row.session || row.id);
     const cached = this.launchDisplayModels.get(key) || '';
     if (Wire.text(data, 'model').trim() || Wire.has(data, 'requested_model')) {
@@ -3349,7 +3367,7 @@ export class ClientSessionStore {
   }
 
   rowUpdatedTimestamp(row: ResourceRow): number {
-    const data = row.data();
+    const data = row.readData();
     const raw = Wire.text(data, 'updated_at', Wire.text(data, 'last_at', Wire.text(data, 'created_at')));
     const parsed = raw ? Date.parse(raw) : NaN;
     return Number.isFinite(parsed) ? parsed : Date.now();
@@ -3365,7 +3383,7 @@ export class ClientSessionStore {
       const row = combined[i];
       const sid = row.session || row.id;
       if (!sid) continue;
-      const data = row.data();
+      const data = row.readData();
       const chatKey = encodeArchiveChatKey(row.kind || 'conversation', row.machine || '', sid);
       const summary = Wire.text(data, 'last_text') || row.detail || Wire.text(data, 'cwd') || '';
       const title = row.title || sid;

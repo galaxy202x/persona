@@ -301,7 +301,7 @@ if command -v journalctl >/dev/null 2>&1; then
   journalctl --disk-usage 2>/dev/null || true
 fi
 if [ -d /var/log ]; then
-  if rot_out=$(run_bounded find /var/log -maxdepth 2 -type f \( -name '*.gz' -o -name '*.1' -o -name '*.old' \) -exec du -k {} +); then
+  if rot_out=$(run_bounded find -H /var/log -maxdepth 2 -type f \( -name '*.gz' -o -name '*.1' -o -name '*.old' \) -exec du -k {} +); then
     rot_kb=$(printf '%s\n' "$rot_out" | awk '{s+=$1} END {print s+0}')
     if [ -n "$rot_kb" ] && [ "$rot_kb" -gt 0 ] 2>/dev/null; then
       printf 'logs-rotated\ttmp-logs\t系统换下来的旧日志\t/var/log\t%s\tsafe\t/var/log 里换下来的旧日志文件（.gz 压缩的和 .1、.old 结尾的），正在写的日志不碰\n' "$rot_kb"
@@ -311,7 +311,7 @@ if [ -d /var/log ]; then
   fi
 fi
 if [ -d /tmp ]; then
-  if tmp_out=$(run_bounded find /tmp -mindepth 1 -maxdepth 1 -user "$(id -u)" \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec du -xsk {} +); then
+  if tmp_out=$(run_bounded find -H /tmp -mindepth 1 -maxdepth 1 -user "$(id -u)" \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec du -xsk {} +); then
     tmp_kb=$(printf '%s\n' "$tmp_out" | awk '{s+=$1} END {print s+0}')
     if [ -n "$tmp_kb" ] && [ "$tmp_kb" -gt 0 ] 2>/dev/null; then
       printf 'tmp-stale\ttmp-logs\t临时文件夹里的旧文件和编译剩下的文件\t/tmp\t%s\tsafe\t临时文件夹 /tmp 里编译和安装剩下的文件（go-build、playwright、npm、pnpm、cargo-install 等开头的，最近的也删）和放了 7 天以上的文件\n' "$tmp_kb"

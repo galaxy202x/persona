@@ -38,7 +38,7 @@ func TestCodexTerminalQueueDispatchRequiresLivePaneAndBusyOwner(t *testing.T) {
 	pane := "herdr:w1:p7"
 	route := proto.SessionRouteRef{Kind: proto.SessionRouteTerminal, ID: terminalRouteID(pane)}
 	n.mu.Lock()
-	n.agents = map[string]host.Agent{id: {Agent: "codex", PaneID: pane, AgentStatus: proto.StatusWorking}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{id: {Agent: "codex", PaneID: pane, AgentStatus: proto.StatusWorking}})
 	n.mu.Unlock()
 
 	// Owner exists but the fixture thread is idle right after connect: not busy yet.
@@ -92,7 +92,7 @@ func TestCodexTerminalQueueHelperAddsPersistentQueueAndProjects(t *testing.T) {
 	ctx, queued := withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, "cmid-1"))
 	pane := "herdr:w1:p7"
 	n.mu.Lock()
-	n.agents = map[string]host.Agent{id: {Agent: "codex", PaneID: pane, AgentStatus: proto.StatusWorking}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{id: {Agent: "codex", PaneID: pane, AgentStatus: proto.StatusWorking}})
 	n.mu.Unlock()
 	ctx = withSessionRoute(ctx, proto.SessionRouteRef{Kind: proto.SessionRouteTerminal, ID: terminalRouteID(pane)})
 	if err := n.send(ctx, id, "terminal marker", nil, sendOpts{}); err != nil {

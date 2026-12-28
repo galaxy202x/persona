@@ -276,3 +276,28 @@ func TestPutSessionWorkIfWakeDueDoesNotRearmAcknowledgedWake(t *testing.T) {
 		t.Fatalf("after loser attempt: rows=%+v err=%v", rows, err)
 	}
 }
+
+func TestWorkEventBatchOrderedInsert(t *testing.T) {
+	d := open(t)
+	ctx := Background(t.Context())
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	events := []WorkEvent{
+		{At: at, MachineID: "one", SessionID: "first", Kind: "asked"},
+		{At: at, MachineID: "two", SessionID: "second", Kind: "answered", Detail: map[string]any{"key": "value"}},
+	}
+	if err := d.AddWorkEvents(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	events[0].Detail = map[string]any{}
+	got, err := d.WorkEvents(ctx, at.Add(-time.Second))
+	for i := range got {
+		got[i].At = got[i].At.UTC()
+	}
+	if err != nil || !reflect.DeepEqual(got, events) {
+		t.Fatalf("events=%+v err=%v", got, err)
+	}
+	var commits int
+	if err := d.pool.QueryRow(ctx, "SELECT count(DISTINCT xmin::text) FROM session_work_events").Scan(&commits); err != nil || commits != 1 {
+		t.Fatalf("transactions=%d err=%v", commits, err)
+	}
+}

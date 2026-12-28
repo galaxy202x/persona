@@ -234,7 +234,7 @@ func TestKBSelectionSourcesAdvertisesHistorySources(t *testing.T) {
 		}}, nil
 	})
 	s := kbServiceOn(t, f, newKBStore(), t.TempDir(), nil)
-	s.ui = stubUI{} // the module present: the advertisement asks it nothing
+	s.BindHistory(activeHistory) // the module present: the advertisement asks it nothing
 
 	w := selectionCall(s, "GET", "/api/v1/kb/selection/sources", "", "full")
 	if w.Code != 200 {

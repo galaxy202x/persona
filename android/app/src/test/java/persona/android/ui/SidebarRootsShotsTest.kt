@@ -94,6 +94,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AssistantSnapshot
+import persona.core.contracts.api.SidebarPrefs
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.InboxEntry
 import persona.core.designsystem.AppStyle
@@ -597,6 +598,9 @@ private fun SidebarRootsHarness(
                     todoCount = 1, showTodos = true, inboxCount = 2, settingsCount = 0, settingsDot = false,
                     settingsBadge = null, pages = emptyList(), onPage = { _ -> }, onRetired = { _ -> },
                     fullWindowSearch = true,
+                    sidebarPrefs = SidebarPrefs(shown = listOf("inbox", "todos")),
+                    // Settings stays enabled but unplaced so it keeps the More group used as the shade reference.
+                    sidebarEnabled = listOf("inbox", "todos", "settings"),
                     shadedPlace = hosts.current.firstOrNull()?.let { sidebarShadeKey(it) })
             },
             width = if (overlay) persona.android.navigation.PaneSplits.DefaultLeft.dp else 320.dp,

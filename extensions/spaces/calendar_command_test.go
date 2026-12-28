@@ -158,3 +158,21 @@ func TestCalendarCLILostReceiptCannotDuplicateAReservation(t *testing.T) {
 		t.Fatal(fresh)
 	}
 }
+
+func TestCalendarCLIRefusesRepeatedFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"preview", "--trip", "x", "--calendar", "a", "--calendar", "b"},
+		{"preview", "--trip", "x", "--calendar=a", "--calendar=b"},
+		{"preview", "--trip", "x", "--trip", "y", "--calendar", "a"},
+		{"apply", "--trip", "x", "--calendar", "a", "--preview", "p", "--select", "1", "--select", "2"},
+		{"apply", "--trip", "x", "--calendar", "a", "--preview", "p", "--select=1", "--select=2"},
+		{"restore", "--trip", "x", "--plan", "p", "--preview", "t", "--preview", "u"},
+	} {
+		if _, err := parseCalendarCommand(args); err == nil {
+			t.Errorf("accepted repeated flag: %v", args)
+		}
+	}
+	if c, err := parseCalendarCommand([]string{"apply", "--trip", "x", "--calendar=a", "--preview=p", "--select=1,2"}); err != nil || c.input.Calendar != "a" || c.token != "p" {
+		t.Fatalf("valid flags refused: %+v %v", c, err)
+	}
+}

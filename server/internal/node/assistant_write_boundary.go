@@ -12,6 +12,8 @@ import (
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/node/secgate"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
@@ -237,7 +239,7 @@ func (n *Node) claudeWriteBoundarySettings(cwd, base string) (string, error) {
 		return "", errors.New("main conversation settings prevent the write boundary hook from running")
 	}
 	command := rootAssign(n.dir, shellQuote) + shellQuote(n.bin) + " hook"
-	entry := map[string]any{"matcher": claudeWriteMatcher, "hooks": []any{claudeNodeHook(runtime.GOOS, n.bin, n.dir, command, 86400)}}
+	entry := map[string]any{"matcher": claudeWriteMatcher, "hooks": []any{secgate.ClaudeNodeHook(runtime.GOOS, n.bin, n.dir, command, nodeclient.HomeFlag, 86400)}}
 	out, err := marshalJSON(mergeClaudeSettings(settings, map[string]any{"hooks": map[string]any{"PreToolUse": []any{entry}}}))
 	if err != nil {
 		return "", err

@@ -174,3 +174,67 @@ test("main decodes a last line whose multibyte character is split across reads",
   expect(answers.get("e")).toEqual({ id: "e", result: { text } });
   expect(code).toBe(0);
 });
+
+test("main disposes mounted component pages and stops HTTP server on SIGTERM", async () => {
+  const entry = join(dir, "sigterm-cleanup.ts");
+  const marker = join(dir, "disposed.txt");
+  const socket = join(dir, "sigterm.sock");
+  writeFileSync(entry, `import { appendFileSync } from "node:fs";
+import { componentPage, main } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+import { useEffect, View, Section, Text } from ${JSON.stringify(join(import.meta.dir, "ui.ts"))};
+import { jsx } from ${JSON.stringify(join(import.meta.dir, "jsx-runtime.ts"))};
+function Page() {
+  useEffect((signal) => {
+    signal.addEventListener("abort", () => appendFileSync(${JSON.stringify(marker)}, "aborted\\n"));
+    return () => appendFileSync(${JSON.stringify(marker)}, "cleaned\\n");
+  }, []);
+  return jsx(View, { title: "T", children: jsx(Section, { children: jsx(Text, { text: "hi" }, "t") }, "s") }, "v");
+}
+main({
+  id: "x",
+  version: "1",
+  ui: { home: componentPage(() => jsx(Page, {}, "p")) },
+  fetch: () => new Response("ok"),
+});
+`);
+  const proc = Bun.spawn([process.execPath, "run", entry], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "inherit",
+    env: { ...process.env, PERSONA_EXTENSION_SOCKET: socket },
+  });
+  const timeout = setTimeout(() => proc.kill("SIGKILL"), 3000);
+  try {
+    proc.stdin.write(`${init}\n${JSON.stringify({ id: "m", method: "ui.page.mount", params: { session: "s1", params: { contribution: "home" } } })}\n`);
+    await proc.stdin.flush();
+    const decoder = new TextDecoder();
+    const reader = proc.stdout.getReader();
+    let buf = "";
+    let mounted = false;
+    while (!mounted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      for (const line of buf.split("\n")) {
+        if (!line.trim()) continue;
+        const frame = JSON.parse(line);
+        if (frame.id === "m" && frame.result) mounted = true;
+      }
+    }
+    reader.releaseLock();
+    expect(mounted).toBe(true);
+
+    proc.kill("SIGTERM");
+    expect(await proc.exited).toBe(0);
+    const { readFileSync, existsSync } = await import("node:fs");
+    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(socket)).toBe(false);
+    const content = readFileSync(marker, "utf8");
+    expect(content).toContain("aborted");
+    expect(content).toContain("cleaned");
+  } finally {
+    proc.kill("SIGKILL");
+    await proc.exited;
+    clearTimeout(timeout);
+  }
+});

@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { onDraftEvent } from "../../lib/drafts";
+import { when, whenExact } from "../../lib/format";
 import type { Session } from "../../lib/types";
 
 const hub = vi.hoisted(() => ({
@@ -171,6 +172,23 @@ describe("All Persona chats rows", () => {
     expect(mark("dir-unpinned", "row-pinned")).toBeNull();
     expect(mark("plain-pinned", "row-direction")).toBeNull();
     expect(mark("plain-pinned", "row-pinned")).not.toBeNull();
+  });
+
+  it("draws each row's time by the one time rule: a moment before today is its date, not 'Yesterday'", async () => {
+    const at = "2026-11-01T09:00:00Z";
+    hub.fetched = [conv("main", { updated_at: at })];
+    hub.state = {
+      assistant: { machine_id: "server", main: "main", conversations: hub.fetched },
+      sessions: { server: hub.fetched },
+    };
+    await mount();
+
+    const time = row("main")?.querySelector("time");
+    expect(time).not.toBeNull();
+    expect(time!.getAttribute("datetime")).toBe(at);
+    expect(time!.querySelector('[aria-hidden="true"]')?.textContent).toBe(when(at));
+    expect(time!.textContent).not.toMatch(/Yesterday|昨天|昨日/);
+    expect(time!.getAttribute("title")).toBe(whenExact(at));
   });
 });
 

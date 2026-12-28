@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,7 +37,7 @@ func seedChatDayMessages(t *testing.T, e *kb.Engine, chatID string, msgs []kb.Li
 
 func renderChatDayTool(e *kb.Engine, chatID, section, day string, recent *int, limit, maxBytes, offset int, outward bool, allow func(string) bool) (string, error) {
 	return RenderKBGetTool(
-		e, kb.KindChat, chatID, section, day, "", "", recent,
+		context.Background(), nil, e, kb.KindChat, chatID, section, day, "", "", recent,
 		limit, maxBytes, offset, outward, allow, time.UTC, i18n.En, nil, nil, nil,
 	)
 }
@@ -132,7 +133,7 @@ func TestKBGetChatDayValidationAndAuthorization(t *testing.T) {
 	})
 
 	// Reject day on non-chat kinds.
-	if _, err := RenderKBGetTool(e, kb.KindProject, "alpha", "", "2025-02-10", "", "", nil, 0, 0, 0, false, nil, time.UTC, i18n.En, nil, nil, nil); err == nil || !strings.Contains(err.Error(), `day is supported only for kind="chats"`) {
+	if _, err := RenderKBGetTool(context.Background(), nil, e, kb.KindProject, "alpha", "", "2025-02-10", "", "", nil, 0, 0, 0, false, nil, time.UTC, i18n.En, nil, nil, nil); err == nil || !strings.Contains(err.Error(), `day is supported only for kind="chats"`) {
 		t.Fatalf("non-chat day error = %v", err)
 	}
 

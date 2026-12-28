@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -1552,24 +1553,9 @@ func (s *Service) retireInlineApprovalResult(ctx context.Context, to, id string,
 	if a.ID != "" {
 		s.approvals.RetireResult(journalPort(s), ctx, a)
 	}
-	b := &s.relays
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.relayLocked(ctx) {
-		return
-	}
-	q := b.st.Queue[to]
-	kept := slices.DeleteFunc(q, func(m relayMsg) bool {
-		return m.Continuation && m.From == approvalResultFrom+id && matchesContinuation(m.ContinuationDigest, m.At)
+	relay.Drop(ctx, &s.relays.mu, relayQueues{s}, to, func(m relayMsg) bool {
+		return approvaldurable.IsConsumedInline(approvalResultFrom, id, m.From, m.Continuation, m.ContinuationDigest, m.At, matchesContinuation)
 	})
-	if len(kept) == len(q) {
-		return
-	}
-	b.st.Queue[to] = kept
-	if len(kept) == 0 {
-		delete(b.st.Queue, to)
-	}
-	s.saveRelayBestEffortLocked()
 }
 
 // retainDetachedWaiting is the JournalPort.RetainDetachedWaiting callback. It

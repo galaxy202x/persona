@@ -20,7 +20,6 @@ import (
 
 const (
 	maxTodoSplitChildren = 20
-	maxTodoTopologyBody  = 128 << 10
 )
 
 type topologyBadRequestError struct{ err error }
@@ -49,45 +48,7 @@ type todoMergeRequest struct {
 	ForceWithActiveAgent bool   `json:"force_with_active_agent,omitempty"`
 }
 
-// todoTopologyOpsRoutes registers atomic split and merge endpoints strictly gated under todos_v2=true (#16433).
-func (s *Service) todoTopologyOpsRoutes() {
-	s.handle("POST /api/v1/todos/{id}/split", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
-			return
-		}
-		var in todoSplitRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTodoTopologyBody)).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		res, err := s.splitTodo(r.Context(), r.PathValue("id"), in)
-		if err != nil {
-			writeTopologyError(w, err)
-			return
-		}
-		apierr.WriteJSON(w, res)
-	})
-
-	s.handle("POST /api/v1/todos/{id}/merge", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
-			return
-		}
-		var in todoMergeRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTodoTopologyBody)).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		res, err := s.mergeTodos(r.Context(), r.PathValue("id"), in)
-		if err != nil {
-			writeTopologyError(w, err)
-			return
-		}
-		apierr.WriteJSON(w, res)
-	})
-}
-
+// writeTopologyError answers a failed split, merge or blocker change.
 func writeTopologyError(w http.ResponseWriter, err error) {
 	var badReq topologyBadRequestError
 	var conflict topologyConflictError

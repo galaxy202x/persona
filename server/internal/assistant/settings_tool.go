@@ -263,8 +263,8 @@ func (s *Service) moduleSettingGet(key string) func(context.Context) (string, er
 	return func(ctx context.Context) (string, error) { return moduleValues(s, ctx).Get(ctx, key) }
 }
 
-func bindModuleSetting(service *Service, key string) ownSetting {
-	return ownSetting{Setting: settings.ManagerEntry(key, []string{"get", "set"}), get: service.moduleSettingGet(key),
+func bindModuleSetting(service *Service, ctx context.Context, key string) ownSetting {
+	return ownSetting{Setting: settings.EntryFor(service.moduleKernel(ctx), key, []string{"get", "set"}), cardTitle: settings.CardTitleFunc(service.moduleKernel(ctx), key), get: service.moduleSettingGet(key),
 		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 			proposal, summary, err := moduleValues(service, ctx).Prepare(ctx, key, raw)
 			if err != nil {
@@ -601,7 +601,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 				return fmt.Sprint(s.memoryDreamingOn(ctx, s.settings(ctx))), nil
 			},
 			set: s.setMemoryDreaming},
-		boolSettingWith(s, settings.MemoryTurnDisplayKey, "assistant-settings_tool.change_memory_turn_display", getSet, func(ctx context.Context) bool { return settings.DefaultOn(s.settings(ctx).MemoryTurnDisplay) }, func(v *Settings) **bool { return &v.MemoryTurnDisplay }),
+		s.offByDefaultBoolSetting(settings.MemoryTurnDisplayKey, "assistant-settings_tool.change_memory_turn_display", getSet, func(v *Settings) **bool { return &v.MemoryTurnDisplay }),
 		{Setting: settings.ManagerEntry("assistant.close_ended_terminals", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.closeEndedTerminals(ctx)), nil },
 			set: s.setCloseEndedTerminals},
@@ -774,7 +774,10 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		s.trustSetting(),
 	}
 	for _, key := range settings.ModuleSettingKeys {
-		own = append(own, bindModuleSetting(s, key))
+		own = append(own, bindModuleSetting(s, ctx, key))
+	}
+	for _, key := range settings.RegisteredSettingKeys(s.moduleKernel(ctx)) {
+		own = append(own, bindModuleSetting(s, ctx, key))
 	}
 	own = append(own, ownSetting{Setting: settings.ManagerEntry(settings.RecordingDayAudioUploadKey, getSet), get: settings.RecordingDayAudioUploadGet(s.Store), set: settings.RecordingDayAudioUploadSet(s.Store, adaptSettingsChange, s.settingsChanged)}, ownSetting{Setting: settings.ManagerEntry(settings.MemoryDreamLeadersKey, getSet), get: settings.MemoryDreamLeadersGet(s.Store), set: settings.MemoryDreamLeadersSet(s.Store, adaptSettingsChange, s.settingsChanged)})
 	for _, key := range settings.MeetingCompanionSettingKeys() {
@@ -1034,20 +1037,13 @@ func (s *Service) guardBatchWrite(values map[string]any, write func() error) err
 	return nil
 }
 
-func missingManagedSettingErr(key string) error {
-	if key == settings.UIPlacementsUsageKey {
-		return uiplacementshttp.ErrUnavailable
-	}
-	return settings.MissingManagedSettingError(key, uiplacementshttp.ErrUnavailable, errNoDirection)
-}
-
 func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key string, value json.RawMessage, l i18n.Lang) (settings.PreparedSetting, error) {
 	o, found, err := s.lookupManagedOwnSetting(ctx, key)
 	if err != nil {
 		return settings.PreparedSetting{}, err
 	}
 	if !found {
-		if err := missingManagedSettingErr(key); err != nil {
+		if err := settings.MissingManagedSettingError(s.moduleKernel(ctx), key, uiplacementshttp.ErrUnavailable, errNoDirection); err != nil {
 			return settings.PreparedSetting{}, err
 		}
 		return settings.PreparedSetting{}, errors.New("not a managed built-in setting; use a single persona_settings call")
@@ -1111,9 +1107,6 @@ func (s *Service) runBatchPersonaSettings(ctx context.Context, call ToolCall, re
 
 // managedSettingTool binds the settings tool to the manager's setters and exact owner grants.
 func (s *Service) managedSettingTool(ctx context.Context, call ToolCall, a personaSettingsInput) (proto.ToolResult, bool) {
-	if a.Key == settings.RetiredModelLedBundleKey { // retired with model_led: say so, store nothing
-		return proto.TextResult(settings.ErrModelLedBundleRetired.Error(), true), true
-	}
 	var execution *ownerActionExecution
 	if a.Action == "set" || a.Action == "add" || a.Action == "remove" || a.Action == "reset" {
 		var err error
@@ -1149,7 +1142,7 @@ func (s *Service) managedSettingTool(ctx context.Context, call ToolCall, a perso
 	if execution != nil {
 		return fail(fmt.Errorf("%s is no longer a managed built-in setting", a.Key))
 	}
-	if err := missingManagedSettingErr(a.Key); err != nil {
+	if err := settings.MissingManagedSettingError(s.moduleKernel(ctx), a.Key, uiplacementshttp.ErrUnavailable, errNoDirection); err != nil {
 		return proto.TextResult(err.Error(), true), true
 	}
 	return proto.ToolResult{}, false
@@ -2260,7 +2253,7 @@ func (s *Service) setAgentCardsToOwner(ctx context.Context, v json.RawMessage) (
 // The older switch is kept in step (scope == off) for older readers and downgrades.
 func (s *Service) setAgentCardSupervision(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	var scope string
-	if err := json.Unmarshal(v, &scope); err != nil || !slices.Contains(agentCardSupervisionScopes, scope) {
+	if err := json.Unmarshal(v, &scope); err != nil || !slices.Contains(cardpolicy.SupervisionScopes(), scope) {
 		return nil, errors.New("value must be off, main_only, supervised or all")
 	}
 	before := s.agentCardSupervision(ctx)

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -548,8 +549,8 @@ func TestRuntimeUserInputsSingleflightCoalescesIsolatesCancelAndInvalidates(t *t
 			sessionID:  "agy-sf-1",
 			metaOnly:   true,
 			highlights: true,
-			pendingKey: canonicalIDSetKey([]string{"p1", "p2"}),
-			starredKey: canonicalIDSetKey([]string{"a1#0", "x"}),
+			pendingKey: transcriptindex.CanonicalIDSetKey([]string{"p1", "p2"}),
+			starredKey: transcriptindex.CanonicalIDSetKey([]string{"a1#0", "x"}),
 		}
 		for n.runtimeUserInputsFlights.fg.Waiters(key) != 3 {
 			runtime.Gosched()

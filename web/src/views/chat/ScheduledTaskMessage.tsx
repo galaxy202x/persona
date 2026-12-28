@@ -2,7 +2,7 @@ import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { replaceContextBlocks } from "../../lib/compatibility";
 import { clock } from "../../lib/format";
-import { isRelayContext, sourceLabel } from "../../lib/message-source";
+import { sourceLabel } from "../../lib/message-source";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { parseUserText } from "../../lib/turns";
 import { cx } from "../../ui/atoms";
@@ -15,7 +15,7 @@ import { useExpanded } from "./expanded";
 import { useFullText } from "./FullText";
 import { keepLineBreaks } from "../shell/chat/Messages";
 import { useReveal } from "./search-reveal";
-import { FADE, sourceItemIds, type SourceProps } from "./SourceMessage";
+import { FADE, isRelayContext, sourceItemIds, type SourceProps } from "./SourceMessage";
 
 /** A Codex-style automation input: two lines that cannot scroll, with the rest behind a disclosure.
  *  In direction leader conversations (`compactAutomated`), renders as a left-aligned single-line muted strip. */

@@ -143,11 +143,12 @@ func TestDecisionRelayWaitsForOngoingHandoff(t *testing.T) {
 	s, f, todos := newBatchDecisionEnvForStore(t, st)
 	todo := todos[0]
 	raiseDecision(t, s, f, todo, todos, releaseDecision())
-	start := &taskStart{done: make(chan struct{})}
-	s.tasks.mu.Lock()
-	s.tasks.reusing[todo.ID] = true
-	s.tasks.taking[todo.ID] = start
-	s.tasks.mu.Unlock()
+	hold, err := s.claimTodoTakeover(todo.ID)
+	mustDo(t, err)
+	start, claimed := s.tasks.starts.Claim(todo.ID)
+	if claimed {
+		t.Fatal("message missed the takeover")
+	}
 	replacement := proto.Session{MachineID: "box", SessionID: "s-handoff", Cwd: "/code/app", Agent: "claude"}
 	result := make(chan error, 1)
 	go func() {
@@ -155,7 +156,9 @@ func TestDecisionRelayWaitsForOngoingHandoff(t *testing.T) {
 			"Wait for Monday", routedRelay, "Wait for Monday", nil, start)
 		result <- err
 	}()
-	s.endTaskStart(todo.ID, start, replacement)
+	f.setSessions("box", replacement)
+	mustDo(t, s.linkTodoAgent(t.Context(), todo.ID, replacement.MachineID, replacement.SessionID, todo.Title, replacement.Cwd, replacement.Agent))
+	s.tasks.starts.Finish(hold, proto.Session{}, false)
 	select {
 	case err := <-result:
 		if err != nil {

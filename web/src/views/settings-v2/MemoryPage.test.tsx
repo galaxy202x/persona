@@ -613,9 +613,9 @@ describe("MemoryPage", () => {
     }
   }, 20_000);
 
-  it("persists and rolls back memory_turn_display and hides the row when older hubs omit it", async () => {
+  it("defaults memory_turn_display off, persists toggles across reload, rolls back failures, and hides the row when older hubs omit it", async () => {
     const puts: Array<Record<string, unknown>> = [];
-    let serverValue: boolean | undefined = true;
+    let serverValue: boolean | undefined = false;
     let replyOverride: (() => Response) | null = null;
 
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -645,19 +645,31 @@ describe("MemoryPage", () => {
     const row = host.querySelector<HTMLElement>('[data-settings-row="memory-turn-display-switch"]');
     expect(row).not.toBeNull();
     const toggle = row!.querySelector<HTMLButtonElement>('[role="switch"]')!;
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
 
-    // Toggle off -> persists.
+    // Toggle on -> persists across reload.
     await act(async () => toggle.click());
     await flush();
+    expect(puts.at(-1)).toEqual({ memory_turn_display: true });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await renderMemory();
+    const reloadedToggle = host.querySelector<HTMLButtonElement>('[data-settings-row="memory-turn-display-switch"] [role="switch"]')!;
+    expect(reloadedToggle.getAttribute("aria-checked")).toBe("true");
+
+    // Toggle off -> persists.
+    await act(async () => reloadedToggle.click());
+    await flush();
     expect(puts.at(-1)).toEqual({ memory_turn_display: false });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(reloadedToggle.getAttribute("aria-checked")).toBe("false");
 
     // Mismatched manager reply rolls back.
     replyOverride = () => json({ manager: "other", memory_turn_display: true });
-    await act(async () => toggle.click());
+    await act(async () => reloadedToggle.click());
     await flush();
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(reloadedToggle.getAttribute("aria-checked")).toBe("false");
 
     // Older hub omitting memory_turn_display hides the row.
     replyOverride = null;

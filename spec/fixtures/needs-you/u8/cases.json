@@ -67,22 +67,6 @@
       ],
       "known_differences": [
         {
-          "client": "web",
-          "decision": "U8-P1-1-STALE-TREE",
-          "why": "Web keeps a supervised closed failed start from the stale direction tree because suppression only removes named rows while the tree count still includes the anonymous remainder.",
-          "source": [
-            "web/src/lib/conversation-subtask-status.ts:488",
-            "web/src/lib/conversation-subtask-status.ts:787",
-            "web/src/lib/conversation-subtask-status.ts:792",
-            "web/src/lib/conversation-subtask-status.ts:928",
-            "server/internal/assistant/todo/projection/view.go:362"
-          ],
-          "replace": {
-            "requests.r1.total_count": 1,
-            "surface_totals.section_header": 2
-          }
-        },
-        {
           "client": "android",
           "decision": "U8-P1-3-NATIVE-SUPERVISED",
           "why": "Android counts supervised failures and interruptions because waits does not check supervision.",
@@ -694,21 +678,6 @@
         "web/src/views/assistant/Tasks.tsx:746"
       ],
       "known_differences": [
-        {
-          "client": "web",
-          "decision": "U8-P1-2-WEB-DOCK-ONLY",
-          "why": "Web counts the cardless pipeline only in the pipeline dock, not in the needs-you tray surface.",
-          "source": [
-            "web/src/views/assistant/Tasks.tsx:746",
-            "web/src/views/assistant/Tasks.tsx:772",
-            "web/src/views/assistant/Tasks.tsx:793",
-            "web/src/views/assistant/role-pipeline-open.ts:43"
-          ],
-          "replace": {
-            "requests.r1.counts.main_tray": 0,
-            "requests.r1.counts.dock": 1
-          }
-        },
         {
           "client": "apple",
           "decision": "U8-P1-2-APPLE-IGNORES-PIPELINE",
@@ -2218,23 +2187,6 @@
         "web/src/views/shell/navigation/Sidebar.tsx:607",
         "web/src/lib/direction-names.ts:141"
       ],
-      "known_differences": [
-        {
-          "client": "web",
-          "decision": "U8-P2-2-SIDEBAR-HEADER-OVERFLOW",
-          "why": "The Web sidebar passes every direction id, including overflow-hidden ones, to visibleSectionCounts, so the section header counts overflow-hidden directions.",
-          "source": [
-            "web/src/views/shell/navigation/Sidebar.tsx:607",
-            "web/src/views/shell/navigation/Sidebar.tsx:608",
-            "web/src/lib/direction-names.ts:141",
-            "web/src/lib/direction-names.ts:148",
-            "web/src/lib/direction-names.ts:154"
-          ],
-          "replace": {
-            "surface_totals.section_header": 2
-          }
-        }
-      ],
       "expected": {
         "converged": true,
         "requests": {
@@ -2862,22 +2814,6 @@
         "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:428"
       ],
       "known_differences": [
-        {
-          "client": "web",
-          "decision": "U8-P2-1-WEB-SCOPE-AMBIGUITY",
-          "why": "Web mainDirectionCounts merges the main tray and sidebar tree counts, so both main-scope requests draw on the main tray.",
-          "source": [
-            "web/src/views/assistant/use-main-waiting.ts:113",
-            "web/src/views/assistant/use-main-waiting.ts:165",
-            "web/src/views/assistant/use-main-waiting.ts:166",
-            "web/src/views/shell/navigation/Sidebar.tsx:607",
-            "web/src/views/shell/navigation/Sidebar.tsx:610"
-          ],
-          "replace": {
-            "surface_totals.main_tray": 2,
-            "surface_totals.main_badge": 0
-          }
-        },
         {
           "client": "apple",
           "decision": "U8-P2-1-APPLE-SCOPE-AMBIGUITY",

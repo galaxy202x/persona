@@ -15,6 +15,7 @@ export function clipboardHtml(source: Node | string): string {
   else template.content.append(source.cloneNode(true));
   template.content.querySelectorAll(
     "button, [aria-hidden='true'], [hidden], [data-code-bar], [data-code-notice], [data-mermaid-actions], " +
+    "[data-reply-bar], [data-reply-touch-bar], [data-side-bar], [data-reply-model], [data-latest-time], [data-reaction-badge], [data-table-copy], " +
     "script, style, template, iframe, object, embed, svg, link, meta, base, form, textarea, select",
   ).forEach((el) => el.remove());
 

@@ -152,6 +152,8 @@ export struct SpacesSheet {
   private editorSaveSeq: number = 0;
   private archiveSeq: number = 0;
   private createSeq: number = 0;
+  private createKindsSeq: number = 0;
+  private pullRefreshSeq: number = 0;
   private autoResumeSeq: number = 0;
   private lastScope: string = '';
   private harmonyShareId: string = 'spaces:' + util.generateRandomUUID();
@@ -239,30 +241,62 @@ export struct SpacesSheet {
     this.editorSaveSeq++;
     this.archiveSeq++;
     this.createSeq++;
+    this.createKindsSeq++;
+    this.pullRefreshSeq++;
     this.startConvSeq++;
     this.autoResumeSeq++;
+    this.loading = false;
+    this.pullRefreshing = false;
+    this.conversationsLoading = false;
+    this.mdLoading = false;
+    this.editorLoading = false;
+    this.editorSaving = false;
+    this.archiving = false;
+    this.createBusy = false;
+    this.startingConversation = false;
   }
 
   @Monitor('model', 'model.connected', 'model.profile')
   onModelChanged(): void {
+    if (!this.mounted) return;
     const scope = this.model.scope();
+    this.detailRevision++;
+    this.editorRevision++;
     this.editorSaveSeq++;
     this.archiveSeq++;
     this.createSeq++;
+    this.createKindsSeq++;
+    this.pullRefreshSeq++;
+    this.startConvSeq++;
+    this.pullRefreshing = false;
+    this.conversationsLoading = false;
+    this.mdLoading = false;
+    this.editorLoading = false;
     this.editorSaving = false;
     this.archiving = false;
     this.createBusy = false;
+    this.startingConversation = false;
     if (scope !== this.lastScope) {
+      this.listRevision++;
+      this.loading = false;
+      this.supported = true;
       this.lastScope = scope;
       this.selectedSlug = '';
       this.mode = 'list';
       this.allTracks = [];
       this.spaceConversations = [];
+      this.conversationsError = '';
       this.spaceMd = undefined;
+      this.mdUnavailable = false;
       this.editorMd = undefined;
       this.editorParts = [];
       this.editorEditable = [];
       this.editorEdits = {};
+      this.editorReadError = '';
+      this.editorSaveErrorKind = '';
+      this.editorSaveDetail = '';
+      this.createKinds = [];
+      this.createError = '';
       this.loadError = '';
       this.autoResumeEnabled = false;
       this.failedStart = undefined;
@@ -285,6 +319,7 @@ export struct SpacesSheet {
   }
 
   private async loadTracks(): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const rev = ++this.listRevision;
     if (!owner.connected && !owner.demo) {
@@ -294,11 +329,12 @@ export struct SpacesSheet {
     }
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const admit = (): boolean => this.mounted && rev === this.listRevision && owner === this.model && owner.owns(generation, scope);
     this.loading = true;
     this.loadError = '';
     try {
-      const res = await owner.repo().call(tracksPath());
-      if (!this.mounted || rev !== this.listRevision || owner !== this.model || !owner.owns(generation, scope)) return;
+      const res = await owner.repo().call(tracksPath(), 'GET', {}, '', admit);
+      if (!admit()) return;
       const parsed = parseTracksResponse(res);
       if (!parsed.supported) {
         this.supported = false;
@@ -311,7 +347,7 @@ export struct SpacesSheet {
         this.openSpaceHome(this.initialSlug);
       }
     } catch (err) {
-      if (!this.mounted || rev !== this.listRevision || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!admit()) return;
       const status = err instanceof HttpFailure ? err.status : 0;
       if (status === 404 || status === 405) {
         this.supported = false;
@@ -320,14 +356,31 @@ export struct SpacesSheet {
       }
       this.loadError = trError((err as Error).message || 'failed');
     } finally {
-      if (this.mounted && rev === this.listRevision && owner === this.model && owner.owns(generation, scope)) {
+      if (rev === this.listRevision) {
         this.loading = false;
       }
     }
   }
 
+  private cancelSubmodeOperations(): void {
+    this.detailRevision++;
+    this.editorRevision++;
+    this.editorSaveSeq++;
+    this.startConvSeq++;
+    this.createSeq++;
+    this.createKindsSeq++;
+    this.conversationsLoading = false;
+    this.mdLoading = false;
+    this.editorLoading = false;
+    this.editorSaving = false;
+    this.startingConversation = false;
+    this.createBusy = false;
+  }
+
   private openSpaceHome(slug: string, forceHome: boolean = false): void {
+    if (!this.mounted) return;
     Haptics.selection();
+    this.cancelSubmodeOperations();
     this.selectedSlug = slug;
     this.mode = 'home';
     this.mdExpanded = false;
@@ -339,11 +392,18 @@ export struct SpacesSheet {
   }
 
   private async loadSpaceHome(slug: string, allowAutoResume: boolean = false): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const rev = ++this.detailRevision;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
-    const current = (): boolean => this.mounted && rev === this.detailRevision && owner === this.model && owner.owns(generation, scope);
+    const current = (): boolean =>
+      this.mounted &&
+      rev === this.detailRevision &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.mode === 'home' &&
+      this.selectedSlug === slug;
     this.spaceConversations = [];
     this.conversationsError = '';
     this.conversationsLoading = true;
@@ -353,7 +413,7 @@ export struct SpacesSheet {
 
     const loadConvs = async (): Promise<void> => {
       try {
-        const res = await owner.repo().call(spaceConversationsPath(slug));
+        const res = await owner.repo().call(spaceConversationsPath(slug), 'GET', {}, '', current);
         if (!current()) return;
         const parsed = parseSpaceConversationsResponse(res, slug).conversations;
         const liveConvs = owner.conversations
@@ -372,20 +432,20 @@ export struct SpacesSheet {
         if (!current()) return;
         this.conversationsError = trError((err as Error).message || 'failed');
       } finally {
-        if (current()) this.conversationsLoading = false;
+        if (rev === this.detailRevision) this.conversationsLoading = false;
       }
     };
 
     const loadMd = async (): Promise<void> => {
       try {
-        const res = await owner.repo().call(spaceMdPath(slug));
+        const res = await owner.repo().call(spaceMdPath(slug), 'GET', {}, '', current);
         if (!current()) return;
         this.spaceMd = parseSpaceMdResponse(res);
       } catch (_) {
         if (!current()) return;
         this.mdUnavailable = true;
       } finally {
-        if (current()) this.mdLoading = false;
+        if (rev === this.detailRevision) this.mdLoading = false;
       }
     };
 
@@ -393,6 +453,7 @@ export struct SpacesSheet {
   }
 
   private async sendStarterPrompt(promptOverride: string = ''): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const slug = this.selectedSlug;
     const prompt = (promptOverride || this.composerDraft).trim();
@@ -405,7 +466,13 @@ export struct SpacesSheet {
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
     const seq = ++this.startConvSeq;
-    const admit = (): boolean => this.mounted && seq === this.startConvSeq && owner === this.model && owner.owns(generation, scope);
+    const admit = (): boolean =>
+      this.mounted &&
+      seq === this.startConvSeq &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.mode === 'home' &&
+      this.selectedSlug === slug;
     this.startingConversation = true;
     if (!promptOverride) this.composerDraft = '';
     this.failedStart = undefined;
@@ -440,7 +507,7 @@ export struct SpacesSheet {
         at: Date.now()
       };
     } finally {
-      if (this.mounted && seq === this.startConvSeq) {
+      if (seq === this.startConvSeq) {
         this.startingConversation = false;
       }
     }
@@ -458,24 +525,36 @@ export struct SpacesSheet {
   }
 
   private openMdEditor(): void {
-    if (!this.selectedSlug) return;
+    if (!this.mounted || !this.selectedSlug) return;
     Haptics.selection();
+    this.detailRevision++;
+    this.startConvSeq++;
+    this.conversationsLoading = false;
+    this.mdLoading = false;
+    this.startingConversation = false;
     this.mode = 'edit_md';
     void this.loadMdEditor(this.selectedSlug);
   }
 
   private async loadMdEditor(slug: string): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const rev = ++this.editorRevision;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
-    const current = (): boolean => this.mounted && rev === this.editorRevision && owner === this.model && owner.owns(generation, scope);
+    const current = (): boolean =>
+      this.mounted &&
+      rev === this.editorRevision &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.mode === 'edit_md' &&
+      this.selectedSlug === slug;
     this.editorLoading = true;
     this.editorReadError = '';
     this.editorSaveErrorKind = '';
     this.editorSaveDetail = '';
     try {
-      const res = await owner.repo().call(spaceMdPath(slug));
+      const res = await owner.repo().call(spaceMdPath(slug), 'GET', {}, '', current);
       if (!current()) return;
       const md = parseSpaceMdResponse(res);
       this.applyLoadedEditorMd(md, true);
@@ -485,7 +564,7 @@ export struct SpacesSheet {
       const kind = classifySpaceMdError(status);
       this.editorReadError = tr(spaceMdErrorKey(kind));
     } finally {
-      if (this.mounted && rev === this.editorRevision) this.editorLoading = false;
+      if (rev === this.editorRevision) this.editorLoading = false;
     }
   }
 
@@ -525,6 +604,7 @@ export struct SpacesSheet {
   }
 
   private async saveMdEditor(): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const md = this.editorMd;
     if (!md || this.editorSaving || !this.isEditorChanged()) return;
@@ -537,7 +617,13 @@ export struct SpacesSheet {
     const scope = owner.scope();
     const slug = this.selectedSlug;
     const seq = ++this.editorSaveSeq;
-    const admit = (): boolean => this.mounted && seq === this.editorSaveSeq && owner === this.model && owner.owns(generation, scope);
+    const admit = (): boolean =>
+      this.mounted &&
+      seq === this.editorSaveSeq &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.mode === 'edit_md' &&
+      this.selectedSlug === slug;
     this.editorSaving = true;
     this.editorSaveErrorKind = '';
     this.editorSaveDetail = '';
@@ -563,7 +649,7 @@ export struct SpacesSheet {
       this.editorSaveDetail = (err as Error).message || '';
       Haptics.error();
     } finally {
-      if (this.mounted && seq === this.editorSaveSeq) {
+      if (seq === this.editorSaveSeq) {
         this.editorSaving = false;
       }
     }
@@ -583,7 +669,7 @@ export struct SpacesSheet {
         value: tr('space_archive_action'),
         fontColor: Colors.danger,
         action: () => {
-          if (owner !== this.model || !owner.owns(generation, scope)) return;
+          if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
           void this.archiveSpace(track);
         }
       }
@@ -591,6 +677,7 @@ export struct SpacesSheet {
   }
 
   private async archiveSpace(track: AssistantTrack): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     if (this.archiving) return;
     const generation = owner.connectionGeneration();
@@ -611,6 +698,7 @@ export struct SpacesSheet {
       this.allTracks = this.allTracks.map((item: AssistantTrack) => item.slug === updated.slug ? updated : item);
       Haptics.success();
       toastCenter.success(tr('space_archived_toast').replace('{name}', trackDisplayName(track)));
+      this.cancelSubmodeOperations();
       this.selectedSlug = '';
       this.mode = 'list';
     } catch (err) {
@@ -618,14 +706,16 @@ export struct SpacesSheet {
       Haptics.error();
       toastCenter.error(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted && seq === this.archiveSeq) {
+      if (seq === this.archiveSeq) {
         this.archiving = false;
       }
     }
   }
 
   private openCreateSpace(): void {
+    if (!this.mounted) return;
     Haptics.selection();
+    this.cancelSubmodeOperations();
     this.createTitle = '';
     this.createAbout = '';
     this.createIcon = SPACE_ICON_TOKENS[0];
@@ -637,12 +727,20 @@ export struct SpacesSheet {
   }
 
   private async loadCreateKinds(): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const seq = ++this.createKindsSeq;
+    const admit = (): boolean =>
+      this.mounted &&
+      seq === this.createKindsSeq &&
+      this.mode === 'create' &&
+      owner === this.model &&
+      owner.owns(generation, scope);
     try {
-      const res = await owner.repo().call(trackKindsPath());
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      const res = await owner.repo().call(trackKindsPath(), 'GET', {}, '', admit);
+      if (!admit()) return;
       const filtered = spaceKinds(parseTrackKindsResponse(res));
       this.createKinds = filtered;
       this.createKind = reconciledSpaceKind(this.createKind, filtered);
@@ -659,13 +757,19 @@ export struct SpacesSheet {
   }
 
   private async submitCreateSpace(): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const cleanTitle = this.createTitle.trim();
     if (!cleanTitle || this.createBusy) return;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
     const seq = ++this.createSeq;
-    const admit = (): boolean => this.mounted && seq === this.createSeq && owner === this.model && owner.owns(generation, scope);
+    const admit = (): boolean =>
+      this.mounted &&
+      seq === this.createSeq &&
+      this.mode === 'create' &&
+      owner === this.model &&
+      owner.owns(generation, scope);
     this.createBusy = true;
     this.createError = '';
     const taken = this.allTracks.map((t: AssistantTrack) => t.slug);
@@ -723,7 +827,7 @@ export struct SpacesSheet {
         }
       }
     } finally {
-      if (this.mounted && seq === this.createSeq) {
+      if (seq === this.createSeq) {
         this.createBusy = false;
       }
     }
@@ -744,10 +848,15 @@ export struct SpacesSheet {
 
   private handleHeaderClose(): void {
     if (this.mode === 'edit_md') {
+      this.editorRevision++;
+      this.editorSaveSeq++;
+      this.editorLoading = false;
+      this.editorSaving = false;
       this.mode = 'home';
       return;
     }
     if (this.mode === 'home' || this.mode === 'create') {
+      this.cancelSubmodeOperations();
       this.mode = 'list';
       return;
     }
@@ -1051,8 +1160,11 @@ export struct SpacesSheet {
       .height('100%')
       .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceL })
       }.layoutWeight(1).width('100%').onRefreshing(() => {
+        const refreshSeq = ++this.pullRefreshSeq;
         this.pullRefreshing = true;
-        this.loadTracks().finally(() => { this.pullRefreshing = false; });
+        this.loadTracks().finally(() => {
+          if (refreshSeq === this.pullRefreshSeq) this.pullRefreshing = false;
+        });
       })
     }
   }

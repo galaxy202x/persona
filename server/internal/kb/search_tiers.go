@@ -51,12 +51,13 @@ func searchLayerTag(layer int) string {
 // tieredHit carries the source layer, strict score and fallback match metadata.
 type tieredHit struct {
 	Hit
-	Layer        int
-	WordHits     int
-	WindowHits   int
-	Recency      time.Time
-	Score        float64
-	kind, entity string
+	Layer              int
+	WordHits           int
+	WindowHits         int
+	Recency            time.Time
+	Score              float64
+	kind, entity       string
+	startLine, endLine int
 }
 
 // searchReport is the result of searchTiered; FormatSearchReport renders it for the kb_search tool.
@@ -435,7 +436,7 @@ func (s *tieredScan) evaluate(d *scanDocument, rank bool) {
 		for _, snippet := range proximitySnippets(d.lines, s.ws, n) {
 			s.coverage.matchDecoded(rel, metadata, metaDecoded)
 			s.matched++
-			h.Line = snippet
+			h.Line, h.startLine, h.endLine = snippet.text, snippet.start, snippet.end
 			b.offer(h, s.limit, s.entityCap)
 		}
 		return
@@ -448,7 +449,7 @@ func (s *tieredScan) evaluate(d *scanDocument, rank bool) {
 			}
 			s.coverage.matchDecoded(rel, metadata, metaDecoded)
 			s.matched++
-			h.Line = ln.trimmed
+			h.Line, h.startLine, h.endLine = ln.trimmed, ln.number, ln.number
 			h.WordHits = countWordHits(ln.folded, s.ws)
 			h.WindowHits = windowWordHits(lines, i, s.ws)
 			b.offer(h, s.limit, s.entityCap)
@@ -458,8 +459,9 @@ func (s *tieredScan) evaluate(d *scanDocument, rank bool) {
 
 	decay := searchDecay(s.now, h.Recency)
 	uniform := !strings.HasSuffix(rel, ".json")
-	matched := 0
+	matched, line := 0, 0
 	for l := range strings.SplitSeq(t.raw, "\n") {
+		line++
 		if !s.matches(t, l) || lineSkipped(l, s.skips) {
 			continue
 		}
@@ -472,7 +474,7 @@ func (s *tieredScan) evaluate(d *scanDocument, rank bool) {
 			continue
 		}
 		if !uniform || matched < s.entityCap {
-			h.Line = strings.TrimSpace(l)
+			h.Line, h.startLine, h.endLine = strings.TrimSpace(l), line, line
 			if s.alias == nil {
 				h.Score = fieldWeight(rel, h.Line, s.ws) * decay
 			} else {
@@ -794,15 +796,7 @@ func (e *Engine) SearchTieredResultsContextOutcome(ctx context.Context, query, k
 	byKey := map[string]*Result{}
 	var order []*Result
 	for _, h := range rep.Hits {
-		ek, eid, ok := entryOf(h.Path)
-		if !ok {
-			parts := strings.Split(filepath.ToSlash(h.Path), "/")
-			if len(parts) == 2 && parts[0] == KindDoc {
-				if id, trimmed := strings.CutSuffix(parts[1], ".md"); trimmed && id != "" {
-					ek, eid, ok = KindDoc, id, true
-				}
-			}
-		}
+		ek, eid, ok := searchEntryOf(h.Path)
 		key := h.Path
 		if ok {
 			key = ek + "/" + eid
@@ -861,6 +855,14 @@ func (e *Engine) SearchKindText(query, kind string, messages bool, limit int, sk
 	}
 	defer release()
 	return formatScopedSearch(e.searchTieredCovered(ctx, nil, query, kind, messages, limit, skipPath, skip...), kind)
+}
+
+// Search also indexes Markdown bodies alongside document metadata.
+func searchEntryOf(rel string) (string, string, bool) {
+	if stem, ok := strings.CutSuffix(filepath.ToSlash(rel), ".md"); ok && strings.HasPrefix(stem, KindDoc+"/") {
+		return entryOf(stem + ".json")
+	}
+	return entryOf(rel)
 }
 
 func formatScopedSearch(rep searchReport, kind string) string {

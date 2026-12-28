@@ -75,8 +75,17 @@ type RelayMessage[Request, Reply any] struct {
 	Looks        int       `json:"looks,omitempty"`
 	LookAfter    time.Time `json:"look_after,omitzero"`
 	ConfirmFails int       `json:"confirm_fails,omitempty"`
+	// ConfirmPending charges a supervision retry only once its transcript pass finishes.
+	ConfirmPending bool `json:"confirm_pending,omitempty"`
 	// DeliveryQueued records that the logical input queue or runtime accepted this exact send for later execution.
 	DeliveryQueued bool `json:"delivery_queued,omitempty"`
+	// Inclusive sequence range checked during the current transcript pass.
+	ScanFrom     int `json:"scan_from,omitempty"`
+	ScanThrough  int `json:"scan_through,omitempty"`
+	ReadFailures int `json:"read_failures,omitempty"`
+	// CancellationCount records consecutive explicit cancellation replies.
+	CancellationCount int  `json:"cancellation_count,omitempty"`
+	RetryStopped      bool `json:"retry_stopped,omitempty"` // sender notice saved, only retirement remains
 	// ReviewRefusal retains a terminal refusal while its task receipt cannot
 	// be written. A drain retries only the ledger write, never the send.
 	ReviewRefusal assistantwire.TaskResultState `json:"review_refusal,omitempty"`
@@ -103,6 +112,9 @@ type RelayMessage[Request, Reply any] struct {
 	WakeReason     string              `json:"wake_reason,omitempty"`
 	CoalescedCount int                 `json:"coalesced_count,omitempty"`
 	ContentTaint   *proto.ContentTaint `json:"content_taint,omitzero"`
+	// DecisionImageRefs encodes lightweight (todo_id, ask_key) references to durable decision_images reply rows so
+	// supervisor and expired-question relays attach image bytes at send time without persisting base64 in relay state.
+	DecisionImageRefs string `json:"decision_image_refs,omitempty"`
 	// LaterID belongs to the dedicated persistence row and is never serialized into relay state.
 	LaterID int64 `json:"-"`
 }

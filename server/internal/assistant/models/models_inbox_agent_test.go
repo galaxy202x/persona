@@ -15,6 +15,45 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func TestInboxMachineDefaultLauncher(t *testing.T) {
+	component, hub, _ := modelService(t)
+	hub.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude", Source: "builtin"}}
+	if !component.inboxBackupReady(t.Context(), "server") {
+		t.Fatal("default launcher should be available on the backup")
+	}
+}
+
+func TestInboxMachinePhysicalPlacement(t *testing.T) {
+	component, hub, _ := modelService(t)
+	ctx := t.Context()
+	for _, machine := range []string{"source", "missing", "unhealthy", "ready", "later"} {
+		hub.sessions[machine] = nil
+	}
+	hub.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex", Source: "path"}}
+	hub.zshrc = map[string][]proto.Launcher{"missing": {{Name: "other", Source: "path"}}}
+	setModel(t, component, "agent.new", assistantwire.ModelBinding{Provider: "launcher.codex"})
+	component.RecordHealth(ctx, "unhealthy", "codex", HealthResult{Kind: ErrKindAuth, Err: "refused", Source: HealthSourceCheck})
+	link := func(_ context.Context, machine string) (bool, bool, bool) {
+		return machine != "source" && machine != "offline", false, true
+	}
+	backups := []string{"offline", "missing", "unhealthy", "ready", "later"}
+	for _, check := range []struct {
+		explicit, primary, want string
+		order                   []string
+	}{
+		{"source", "server", "ready", backups},
+		{"", "source", "ready", backups},
+		{"server", "source", "server", backups},
+		{"", "server", "server", backups},
+		{"", "source", "source", backups[:3]},
+		{"", "source", "source", nil},
+	} {
+		if got := component.InboxMachine(ctx, check.explicit, check.primary, check.order, link); got != check.want {
+			t.Errorf("%+v: got %q", check, got)
+		}
+	}
+}
+
 func TestInboxAgentModelValidationAndProviderUse(t *testing.T) {
 	s, _, _ := modelService(t)
 	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "twin-fast"}})

@@ -9,6 +9,13 @@ struct HubPageLinkTests {
 
     func page(_ s: String, hubs: [URL] = Self.hubs) -> HubPage? { HubPageLink.page(URL(string: s)!, hubs: hubs) }
 
+    @Test func inboxTwinSettings() {
+        let settings = Self.hub.absoluteString + "/settings?tab=persona"
+        #expect(page(settings + "#inbox-twin") == .settings(tab: "inbox-twin", item: nil))
+        #expect(page(settings + "&manager=other#inbox-twin") == .settings(tab: "inbox-twin", item: "other"))
+        #expect(page(settings + "#other") == .settings(tab: "persona", item: nil))
+    }
+
     @Test func agentSessions() {
         #expect(page("http://hub.example.com:18660/s/box1/06f51a1a-88cf-41e6-8c84-13de3620fd4e")
             == .agent(machine: "box1", session: "06f51a1a-88cf-41e6-8c84-13de3620fd4e", item: nil))

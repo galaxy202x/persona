@@ -19,11 +19,18 @@ export interface ParsedPairingLink {
   readonly code: string;
   readonly hubId: string;
   readonly pin: string;
+  readonly pinNext: string;
   readonly tlsPort: number;
   readonly alt: string[];
   readonly via: string[];
   readonly viaPins: Record<string, string>;
+  readonly viaPinNexts: Record<string, string>;
   readonly usesViaPairing: boolean;
+}
+
+export interface SpkiPinSet {
+  readonly primary: string;
+  readonly next: string;
 }
 
 export interface ParsedHealthIdentity {
@@ -46,8 +53,10 @@ export interface MeshRouteCandidate {
   readonly url: string;
   readonly isVia: boolean;
   readonly addressIndex: number;
-  /** Primary SPKI pin; MUST stay empty for `via` member candidates (system CA trust only). */
+  /** Primary SPKI pin; MUST stay empty for `via` member candidates without `via_fp`. */
   readonly pin: string;
+  /** Optional staged next SPKI pin; empty unless `pin` applies and `pinNext !== pin`. */
+  readonly pinNext: string;
 }
 
 export interface RankedProbeAttempt<T> {
@@ -371,8 +380,77 @@ function decodeQueryComponent(raw: string): string {
   }
 }
 
-function isValidSpkiPin(pin: string): boolean {
-  return /^[A-Za-z0-9_-]{43}$/.test(pin);
+/**
+ * Validate a canonical 43-character unpadded base64url SHA-256 SPKI pin,
+ * matching Go `link.ValidPin` (`base64.RawURLEncoding.Strict()`) and Apple `SPKIPin(base64URL:)`.
+ * The 43rd character carries 2 unused trailing bits that must be zero (`[AEIMQUYcgkosw048]`).
+ */
+export function isValidSpkiPin(pin: string): boolean {
+  return /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(pin);
+}
+
+/** Constant-time string comparison via XOR accumulation (matching Apple `SPKIPin.constantTimeEquals`). */
+export function constantTimePinEqual(left: string, right: string): boolean {
+  let diff = left.length ^ right.length;
+  const max = Math.max(left.length, right.length);
+  for (let i = 0; i < max; i++) {
+    diff |= (left.charCodeAt(i) || 0) ^ (right.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+/** Normalize an `(primary, next)` SPKI pin pair: drops `next` when `primary` is empty or `next === primary`. */
+export function normalizePinSet(primary: string, next: string = ''): SpkiPinSet {
+  const p = (primary || '').trim();
+  const n = (next || '').trim();
+  if (!p) return { primary: '', next: '' };
+  if (!n || constantTimePinEqual(p, n)) return { primary: p, next: '' };
+  return { primary: p, next: n };
+}
+
+/** Constant-time match of a certificate SPKI fingerprint against `primary` or distinct staged `next`. */
+export function pinSetMatches(actual: string, primary: string, next: string = ''): boolean {
+  const candidate = (actual || '').trim();
+  const set = normalizePinSet(primary, next);
+  if (!candidate || !set.primary) return false;
+  const primaryMatch = constantTimePinEqual(candidate, set.primary);
+  const nextMatch = set.next ? constantTimePinEqual(candidate, set.next) : false;
+  return primaryMatch || nextMatch;
+}
+
+/**
+ * Apply an authenticated Hub `hello` (`fp`, `fp_next`) announcement to the current pin set.
+ * Mirrors Apple `SPKIPinSet.applyingAnnouncement(fp:fpNext:)` 1:1:
+ * - Refuses unknown `fp` against MITM.
+ * - Leaves current pin set untouched if `fp` is missing/malformed or non-empty `fp_next` is malformed.
+ * - Promotes `next -> primary` when `fp === next`, clears `next` when empty or equal to `primary`.
+ */
+export function applyPinAnnouncement(
+  primary: string,
+  next: string,
+  announcedFp: string | undefined | null,
+  announcedFpNext: string | undefined | null
+): SpkiPinSet {
+  const current = normalizePinSet(primary, next);
+  if (!current.primary) return current;
+  const rawPrimary = typeof announcedFp === 'string' ? announcedFp.trim() : '';
+  if (!rawPrimary || !isValidSpkiPin(rawPrimary)) return current;
+  let announcedNext = '';
+  if (announcedFpNext !== undefined && announcedFpNext !== null) {
+    if (typeof announcedFpNext !== 'string') return current;
+    const rawNext = announcedFpNext.trim();
+    if (rawNext) {
+      if (!isValidSpkiPin(rawNext)) return current;
+      announcedNext = rawNext;
+    }
+  }
+  if (constantTimePinEqual(rawPrimary, current.primary)) {
+    return normalizePinSet(current.primary, announcedNext);
+  }
+  if (current.next && constantTimePinEqual(rawPrimary, current.next)) {
+    return normalizePinSet(current.next, announcedNext);
+  }
+  return current;
 }
 
 function isIpLiteralHost(host: string): boolean {
@@ -489,10 +567,14 @@ export function parsePairingLink(input: string): ParsedPairingLink {
     throw new Error('invalid_pairing');
   }
   const pin = single('fp');
-  const pinNext = single('fp_next');
-  if (pinNext && !isValidSpkiPin(pinNext)) {
+  if (pin && !isValidSpkiPin(pin)) {
     throw new Error('invalid_pairing');
   }
+  const rawPinNext = single('fp_next');
+  if (rawPinNext && !isValidSpkiPin(rawPinNext)) {
+    throw new Error('invalid_pairing');
+  }
+  const pinNext = normalizePinSet(pin, rawPinNext).next;
   const tlsText = single('tls');
   const tlsPort = parseTlsPort(tlsText);
 
@@ -516,6 +598,7 @@ export function parsePairingLink(input: string): ParsedPairingLink {
   const excluded = [baseUrl].concat(alt);
   const via = parseViaCandidates(rawVia, excluded);
   const viaPins: Record<string, string> = {};
+  const viaPinNexts: Record<string, string> = {};
   const viaSet = new Set<string>(via.map((u: string) => canonicalUrlKey(u)));
   for (let i = 0; i < rawVia.length; i++) {
     const rawPin = i < rawViaFp.length ? rawViaFp[i].trim() : '';
@@ -524,6 +607,9 @@ export function parsePairingLink(input: string): ParsedPairingLink {
     const key = canonicalUrlKey(normalized);
     if (viaSet.has(key) && !viaPins[key]) {
       viaPins[key] = rawPin;
+      const rawViaNext = i < rawViaFpNext.length ? rawViaFpNext[i].trim() : '';
+      const normalizedViaNext = normalizePinSet(rawPin, rawViaNext).next;
+      if (normalizedViaNext) viaPinNexts[key] = normalizedViaNext;
     }
   }
 
@@ -532,10 +618,12 @@ export function parsePairingLink(input: string): ParsedPairingLink {
     code,
     hubId,
     pin,
+    pinNext,
     tlsPort,
     alt,
     via,
     viaPins,
+    viaPinNexts,
     usesViaPairing: !!hubId && via.length > 0
   };
 }
@@ -680,6 +768,21 @@ export function candidateTlsPin(
   return primaryPin;
 }
 
+/** Staged `fp_next` / `via_fp_next` pin applies under the exact same scoping rules as `candidateTlsPin`. */
+export function candidateTlsPinNext(
+  primaryPin: string,
+  primaryPinNext: string,
+  isViaCandidate: boolean,
+  candidateUrl: string = '',
+  tlsPort: number = 0,
+  viaPin: string = '',
+  viaPinNext: string = ''
+): string {
+  const activePin = candidateTlsPin(primaryPin, isViaCandidate, candidateUrl, tlsPort, viaPin);
+  if (!activePin) return '';
+  return normalizePinSet(activePin, isViaCandidate ? viaPinNext : primaryPinNext).next;
+}
+
 /** Whether a candidate URL targets a private/LAN/loopback/link-local host rather than a public address. */
 export function isPrivateOrLanHost(rawUrl: string): boolean {
   const parts = parseCandidateUrlParts(rawUrl, false);
@@ -751,7 +854,7 @@ export function resolveHelloHubIdentity(
   return { valid: true, hubId: gotHubId, hubName: gotHubName };
 }
 
-/** List the primary URL and alternates, followed by `via` members with per-member `via_fp` (or empty) pin. */
+/** List the primary URL and alternates, followed by `via` members with per-member `via_fp`/`via_fp_next` (or empty) pin. */
 export function buildMeshRouteCandidates(
   primaryUrl: string,
   altUrls: readonly string[],
@@ -759,7 +862,9 @@ export function buildMeshRouteCandidates(
   primaryPin: string,
   preserveAltOrder: boolean = false,
   tlsPort: number = 0,
-  viaPins?: Readonly<Record<string, string>>
+  viaPins?: Readonly<Record<string, string>>,
+  primaryPinNext: string = '',
+  viaPinNexts?: Readonly<Record<string, string>>
 ): MeshRouteCandidate[] {
   const candidates: MeshRouteCandidate[] = [];
   const seen = new Set<string>();
@@ -771,7 +876,8 @@ export function buildMeshRouteCandidates(
       url: normalizedPrimary,
       isVia: false,
       addressIndex: 0,
-      pin: candidateTlsPin(primaryPin, false, normalizedPrimary, tlsPort)
+      pin: candidateTlsPin(primaryPin, false, normalizedPrimary, tlsPort),
+      pinNext: candidateTlsPinNext(primaryPin, primaryPinNext, false, normalizedPrimary, tlsPort)
     });
   }
 
@@ -789,7 +895,8 @@ export function buildMeshRouteCandidates(
       url: normalizedAlt,
       isVia: false,
       addressIndex: altIndex++,
-      pin: candidateTlsPin(primaryPin, false, normalizedAlt, tlsPort)
+      pin: candidateTlsPin(primaryPin, false, normalizedAlt, tlsPort),
+      pinNext: candidateTlsPinNext(primaryPin, primaryPinNext, false, normalizedAlt, tlsPort)
     });
   }
 
@@ -801,13 +908,134 @@ export function buildMeshRouteCandidates(
     if (seen.has(key)) continue;
     seen.add(key);
     const memberPin = viaPins ? (viaPins[key] || '') : '';
+    const memberPinNext = viaPinNexts ? (viaPinNexts[key] || '') : '';
     candidates.push({
       url: normalizedVia,
       isVia: true,
       addressIndex: viaIndex++,
-      pin: candidateTlsPin(primaryPin, true, normalizedVia, 0, memberPin)
+      pin: candidateTlsPin(primaryPin, true, normalizedVia, 0, memberPin),
+      pinNext: candidateTlsPinNext(primaryPin, primaryPinNext, true, normalizedVia, 0, memberPin, memberPinNext)
     });
   }
 
   return candidates;
+}
+
+export interface MeshHubPinAnnouncement {
+  readonly hubId: string;
+  readonly center: boolean;
+  readonly endpoints: readonly string[];
+  readonly tlsPort: number;
+  readonly hasFp: boolean;
+  readonly fp: string;
+  readonly hasValidFpNext: boolean;
+  readonly fpNext: string;
+}
+
+export interface RelayPinReconcileResult {
+  readonly changed: boolean;
+  readonly viaPins: Record<string, string>;
+  readonly viaPinNexts: Record<string, string>;
+  readonly updatedKeys: string[];
+}
+
+interface ResolvedRelayAnnouncement {
+  readonly hubId: string;
+  readonly fp: string;
+  readonly fpNext: string;
+}
+
+/**
+ * Reconcile authenticated `hello.mesh.hubs[]` relay TLS pin announcements into stored
+ * `viaPins`/`viaPinNexts` maps.
+ *
+ * Security invariants:
+ * - Ignores entries without a non-empty `hubId`, center entries, and entries matching `centerHubId`.
+ * - Never invents pins for unpinned/reverse-proxied relay URLs (updates only existing `viaPins` keys).
+ * - Order-independent & fail-closed on ambiguity: if multiple distinct member `hubId`s (or conflicting
+ *   announcements) claim the same canonical URL, that URL is rejected unchanged regardless of row order.
+ * - Evaluates every unambiguous announcement against the immutable input `(currentViaPins, currentViaPinNexts)`
+ *   snapshot via `applyPinAnnouncement` (rotation continuity + MITM refusal + malformed `fp_next` preservation).
+ */
+export function reconcileMeshRelayPins(
+  centerHubId: string,
+  currentViaPins: Readonly<Record<string, string>>,
+  currentViaPinNexts: Readonly<Record<string, string>>,
+  hubs: readonly MeshHubPinAnnouncement[]
+): RelayPinReconcileResult {
+  const nextViaPins: Record<string, string> = {};
+  const nextViaPinNexts: Record<string, string> = {};
+  const pinKeys = Object.keys(currentViaPins);
+  for (let i = 0; i < pinKeys.length; i++) {
+    const k = pinKeys[i];
+    nextViaPins[k] = currentViaPins[k];
+  }
+  const nextKeys = Object.keys(currentViaPinNexts);
+  for (let i = 0; i < nextKeys.length; i++) {
+    const k = nextKeys[i];
+    nextViaPinNexts[k] = currentViaPinNexts[k];
+  }
+  const updatedKeys: string[] = [];
+  if (pinKeys.length === 0 || hubs.length === 0) {
+    return { changed: false, viaPins: nextViaPins, viaPinNexts: nextViaPinNexts, updatedKeys };
+  }
+  const cleanCenter = (centerHubId || '').trim();
+  const candidatesByUrl = new Map<string, ResolvedRelayAnnouncement>();
+  const blockedUrls = new Set<string>();
+
+  // Pre-scan all eligible member hubs so overlapping/conflicting claims on any canonical URL fail closed
+  // independent of input row order.
+  for (let i = 0; i < hubs.length; i++) {
+    const hub = hubs[i];
+    const hubId = (hub.hubId || '').trim();
+    if (!hubId || hub.center || (cleanCenter && hubId === cleanCenter)) continue;
+    const seenInHub = new Set<string>();
+    for (let j = 0; j < hub.endpoints.length; j++) {
+      const rawEndpoint = hub.endpoints[j];
+      if (!rawEndpoint || !rawEndpoint.trim()) continue;
+      let normalizedUrl = '';
+      try {
+        normalizedUrl = normalizeViaHttpsUrl(rawEndpoint);
+      } catch (_) {
+        continue;
+      }
+      if (hub.tlsPort > 0 && !pinAppliesToUrl(normalizedUrl, hub.tlsPort, false)) continue;
+      const key = canonicalUrlKey(normalizedUrl);
+      if (!currentViaPins[key] || seenInHub.has(key)) continue;
+      seenInHub.add(key);
+      if (!hub.hasFp || !hub.hasValidFpNext) {
+        blockedUrls.add(key);
+        continue;
+      }
+      const existing = candidatesByUrl.get(key);
+      if (!existing) {
+        candidatesByUrl.set(key, { hubId, fp: hub.fp, fpNext: hub.fpNext });
+      } else if (existing.hubId !== hubId || existing.fp !== hub.fp || existing.fpNext !== hub.fpNext) {
+        blockedUrls.add(key);
+      }
+    }
+  }
+
+  let changed = false;
+  for (let i = 0; i < pinKeys.length; i++) {
+    const key = pinKeys[i];
+    if (blockedUrls.has(key)) continue;
+    const announcement = candidatesByUrl.get(key);
+    if (!announcement) continue;
+    const existingPrimary = currentViaPins[key] || '';
+    if (!existingPrimary) continue;
+    const existingNext = currentViaPinNexts[key] || '';
+    const currentSet = normalizePinSet(existingPrimary, existingNext);
+    const rotated = applyPinAnnouncement(currentSet.primary, currentSet.next, announcement.fp, announcement.fpNext);
+    if (rotated.primary === currentSet.primary && rotated.next === currentSet.next) continue;
+    nextViaPins[key] = rotated.primary;
+    if (rotated.next) {
+      nextViaPinNexts[key] = rotated.next;
+    } else {
+      delete nextViaPinNexts[key];
+    }
+    changed = true;
+    updatedKeys.push(key);
+  }
+  return { changed, viaPins: nextViaPins, viaPinNexts: nextViaPinNexts, updatedKeys };
 }

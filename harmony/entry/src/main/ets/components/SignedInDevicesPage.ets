@@ -162,7 +162,7 @@ export struct SignedInDevicesPage {
       if (this.environment.fontScale >= 1.5) {
         Select([{ value: this.groupLabel(false) }, { value: this.groupLabel(true) }])
           .attributeModifier(SelectStyles.inline).selected(this.revoked ? 1 : 0).value(this.groupLabel(this.revoked))
-          .layoutWeight(1).onSelect((index: number) => this.selectGroup(index)).id('devices.groups')
+          .layoutWeight(1).onSelect((index: number) => this.selectGroup(index)).id('devices.groups.select')
       } else {
         CapsuleSegmentButtonV2({
           items: new SegmentButtonV2Items([{ text: this.groupLabel(false) }, { text: this.groupLabel(true) }]),

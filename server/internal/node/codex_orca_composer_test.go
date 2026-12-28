@@ -110,7 +110,8 @@ func TestRefreshHostsDropsStaleOutOfOrderOrcaSnapshot(t *testing.T) {
 	assertCodexLiveWritable(t, n, "orca:tab1:leaf1")
 
 	n.mu.Lock()
-	paneCount := len(n.layouts[host.Orca].panes)
+	l, _ := n.hostBook.LayoutOf(host.Orca)
+	paneCount := l.PaneCount()
 	n.mu.Unlock()
 	if paneCount != 1 {
 		t.Fatalf("orca layout panes=%d after stale snapshot, want 1", paneCount)
@@ -124,8 +125,9 @@ func TestRefreshHostsDropsStaleOutOfOrderOrcaSnapshot(t *testing.T) {
 		t.Fatalf("subsequent empty refreshHosts: %v", err)
 	}
 	n.mu.Lock()
-	_, stillLive := n.agents[cxID]
-	afterPaneCount := len(n.layouts[host.Orca].panes)
+	_, stillLive := n.panes.AgentOK(cxID)
+	l, _ = n.hostBook.LayoutOf(host.Orca)
+	afterPaneCount := l.PaneCount()
 	n.mu.Unlock()
 	if stillLive || afterPaneCount != 0 {
 		t.Fatalf("newer empty snapshot did not apply: stillLive=%v panes=%d", stillLive, afterPaneCount)
@@ -197,9 +199,9 @@ func TestRefreshHostForPaneStrictDropsStaleSnapshot(t *testing.T) {
 func TestSetAgentsAtGenDropsSupersededCommit(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	n.mu.Lock()
-	epoch := n.engEpoch
-	n.agentsGen, n.agentsCommitted = 2, 2
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: "orca:tab1:leaf1", Cwd: orcaCwd}
+	epoch := n.hostBook.Epoch()
+	n.hostBook.CommitMerge(2) // a newer merge is already committed
+	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: "orca:tab1:leaf1", Cwd: orcaCwd})
 	n.mu.Unlock()
 
 	committed, epochChanged := n.setAgentsAtGen(nil, epoch, 1, map[string]bool{host.Orca: true})
@@ -207,7 +209,7 @@ func TestSetAgentsAtGenDropsSupersededCommit(t *testing.T) {
 		t.Fatalf("superseded gen committed=%v epochChanged=%v, want false, false", committed, epochChanged)
 	}
 	n.mu.Lock()
-	got := n.agents[cxID]
+	got := n.panes.Agent(cxID)
 	n.mu.Unlock()
 	if got.PaneID != "orca:tab1:leaf1" {
 		t.Fatalf("superseded setAgentsAtGen overwrote newer live binding: %+v", got)
@@ -220,9 +222,10 @@ func TestSetAgentsAtGenDropsSupersededCommit(t *testing.T) {
 func TestSetAgentsAtGenCommitsBeforeANewerRunningMerge(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	n.mu.Lock()
-	epoch := n.engEpoch
-	n.agentsGen = 2 // merges 1 and 2 are taken; neither is written
-	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: "orca:tab1:leaf1", Cwd: orcaCwd}
+	epoch := n.hostBook.Epoch()
+	n.hostBook.BeginMerge()
+	n.hostBook.BeginMerge() // merges 1 and 2 are taken; neither is written
+	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: "orca:tab1:leaf1", Cwd: orcaCwd})
 	n.mu.Unlock()
 	heard := map[string]bool{host.Orca: true}
 
@@ -277,15 +280,15 @@ func TestRefreshHostsSupersededSnapshotListsTheNewerOne(t *testing.T) {
 	// taken, not yet written.
 	h := n.hosts.Get(host.Orca)
 	n.mu.Lock()
-	epoch, seq := n.engEpoch, n.nextHostSnapSeqLocked(host.Orca)
+	epoch, seq := n.hostBook.BeginOne(host.Orca)
 	n.mu.Unlock()
 	agents, _, _, err := n.lookAtSnapshotWithRaw(ctx, h, epoch, seq, false, "")
 	if err != nil || len(agents) == 0 {
 		t.Fatalf("newer snapshot: %v, %d agents", err, len(agents))
 	}
 	n.mu.Lock()
-	n.hostAgentsSeq[host.Orca], n.hostAgents[host.Orca] = seq, agents
-	n.agentsGen++
+	n.hostBook.AcceptAnswer(host.Orca, seq, agents, nil)
+	n.hostBook.BeginMerge()
 	n.mu.Unlock()
 
 	close(releaseOlder)
@@ -294,9 +297,9 @@ func TestRefreshHostsSupersededSnapshotListsTheNewerOne(t *testing.T) {
 	}
 	assertCodexLiveWritable(t, n, "orca:tab1:leaf1")
 	n.mu.Lock()
-	kept := len(n.hostAgents[host.Orca])
+	kept := n.hostBook.HostAnswered(host.Orca)
 	n.mu.Unlock()
-	if kept == 0 {
+	if !kept {
 		t.Fatal("the older empty snapshot replaced the newer one in hostAgents")
 	}
 }

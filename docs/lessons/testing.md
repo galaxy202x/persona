@@ -663,6 +663,20 @@ The `scripts/ci/` lanes are written for the hosted runners; on a Mac developer m
 - `scripts/ci/apple.sh` refuses anything but Xcode 26.0.x (`DEVELOPER_DIR` defaults to `/Applications/Xcode_26.0.1.app`) and creates its own stock 26.0 simulator. On a Mac with only a newer Xcode, run a copy kept outside the repository that changes only those two things (drops the version check, picks the simulator runtime matching the selected Xcode's SDK) and sources the worktree's `common.sh`; every other step runs as written. Say in the PR which Xcode ran it.
 - The wire-types ratchet (`scripts/ci/wire_types_ratchet.py`) used to spawn `go test -count=1 -run ^TestEmit$ ./internal/archguard/wirecount/` from inside the Python comparison. Every local `merge-pr.sh` run (`merge_wire_types.py` counts the merge result and the base), every direct ratchet or `--update` run and every Python suite run on a Mac with Go on `PATH` therefore compiled the counter and rewrote the shared `go-build` cache (a cold rebuild is about 100 MiB for this package; after a cache cleanup the regeneration was visible several times a day). The Go counter already emitted its JSON document to `WIRE_COUNTS_OUT`; #23480 added the matching Python backend: `--counts-file` or `WIRE_COUNTS_FILE` reads that document and runs the identical comparison with no Go process. The Go backend stays the default for `guards.sh`, the scripts lane and the merge gate, so CI strictness is unchanged; a machine that must not compile Go produces the artifact on a Go-capable gate runner and points the ratchet at it. The Go-backed `CounterTests`/`MergeGateTests` still enable themselves when `go` is on `PATH`; on a Mac, check the no-Go path with `scripts/test/test_wire_ratchet_backend.py` and the `RatchetTests` under a `PATH` that has no Go.
 
+## "The module never becomes ready" in a switch test: read the extension host's log first (2026-12-28, #45504)
+
+A module view with an empty `loaded` and `restart_required: true` looks like one product bug. Here it was three fixture
+faults, and the host's log named two of them at once, but the fixtures passed no `Logf`.
+
+- `restart_required` compares the saved choices with those the service started with. Give the service (`ModulesOff`) and
+  the extension host (`Modules`) the same startup choices, as `assistant/main.go` does.
+- A test market signs with a throwaway key, so its packages are not trusted and get a sandbox. Without bubblewrap they
+  never start. Save `on: {<id>: false}` in `extension_sandbox`, but not `seeded`: that reads as an older installation
+  and keeps upgrade-only modules on.
+- Do not stand a market binary in for a compiled built-in with `BuiltinExecutable`. The version check refuses it when
+  the two versions differ, and every other built-in gets the wrong program too. Install the package instead.
+- An opt-in module is turned on by naming it in `enabled`. Leaving it out of `disabled` keeps it off.
+
 ## Test database setup (2026-11-10, #2786)
 
 - To prove a batch settings write rolls back after its first update (#29754), advance a sequence from the first

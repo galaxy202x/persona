@@ -89,7 +89,9 @@ func rapidDecodeSeatbeltString(literal string) (string, bool) {
 }
 
 func rapidParseSeatbeltProfile(profile string) ([]string, bool) {
-	const header = "(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-data (literal \"/dev/null\" \"/dev/tty\"))\n"
+	const header = "(version 1)\n(allow default)\n(deny file-write*)\n" +
+		"(allow file-write-data (literal \"/dev/null\" \"/dev/tty\" \"/dev/ptmx\"))\n" +
+		"(allow file-write-data (require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n"
 	if !strings.HasPrefix(profile, header) {
 		return nil, false
 	}

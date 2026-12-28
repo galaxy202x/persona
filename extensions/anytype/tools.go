@@ -73,7 +73,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		page, err := c.spaces(ctx, in.Offset)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -88,7 +88,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		page, err := c.objects(ctx, in.SpaceID, in.Offset)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -103,7 +103,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		page, err := c.search(ctx, in.Query, in.Offset)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -118,7 +118,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		item, err := c.object(ctx, in.SpaceID, in.ObjectID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}

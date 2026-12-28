@@ -1,0 +1,9 @@
+# Migration glue left in the node root package (internal/node), one total per kind; each only falls.
+# node_coupling_guards_test.go has the exact rules:
+#   forwarders: one-statement functions that only call a node subpackage or a receiver field;
+#   subpackage_aliases: type/var/const aliases targeting a package under internal/node;
+#   test_assigned_vars: package-level variables that only test files assign.
+# Lower a number when the glue is removed; do not raise it.
+forwarders 1809
+subpackage_aliases 520
+test_assigned_vars 286

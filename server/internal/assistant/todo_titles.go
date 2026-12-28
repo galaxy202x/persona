@@ -2,8 +2,6 @@ package assistant
 
 import (
 	"context"
-	"errors"
-	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -11,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/titleguard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -190,29 +187,6 @@ func (s *Service) retitleTodo(ctx context.Context, id, from, to string) (Todo, b
 		s.todoRowSet(ctx, doneKeys)
 	}
 	return t, ok, nil
-}
-
-// todoRetitleRoute: POST /api/v1/todos/retitle (?dry_run=1 lists only) renames the todos tasks opened before #2775
-// with their prompt's first line: a todo from a conversation (origin set) whose title is titleguard.Retitleable. Any other
-// title is taken as the assistant's or the user's and left.
-func (s *Service) todoRetitleRoute() {
-	s.handle("POST /api/v1/todos/retitle", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
-			return
-		}
-		dry := r.URL.Query().Get("dry_run")
-		out, err := s.retitleTodos(r.Context(), dry != "" && dry != "0" && dry != "false")
-		if err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, errTodosUnavailable) {
-				status = http.StatusServiceUnavailable
-			}
-			apierr.Write(w, status, err)
-			return
-		}
-		apierr.WriteJSON(w, out)
-	})
 }
 
 func (s *Service) retitleTodos(ctx context.Context, dryRun bool) (assistantwire.WorkspaceRetitleResult, error) {

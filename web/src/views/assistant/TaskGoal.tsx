@@ -1,13 +1,13 @@
 import { useRef, useState } from "react";
 import { t } from "../../i18n";
-import { credentialOwner, errorText } from "../../lib/api";
+import { credentialOwner, errorText, HubTimeoutError } from "../../lib/api";
 import { defaultManager } from "../../lib/manager-choice";
 import { preloadRoutedAnswer, sendRouted } from "../../lib/feed";
 import { type Todo } from "../../lib/todos";
 import { personalVerificationAsk } from "../../lib/todos-ask";
 import { CardOption } from "../../ui/CardHead";
 import { DisclosureSection } from "../../ui/DisclosureSection";
-import { Button, Dialog, toast } from "../../ui/atoms";
+import { Button, Dialog } from "../../ui/atoms";
 
 /** The manager has classified this as a goal, never a countable acceptance criterion. */
 export function TaskGoal({ todo }: { todo: Todo }) {
@@ -27,24 +27,41 @@ export function GoalReturn({ todo, disabled, option, onBusyChange, onReturned }:
   const [target, setTarget] = useState<{ askedAt?: string; owner: string; todoId: string; origin: string; manager?: string }>();
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const admitted = useRef(false);
+  const request = useRef<AbortController | null>(null);
+  const [failure, setFailure] = useState("");
+  const close = () => {
+    request.current?.abort();
+    setTarget(undefined);
+  };
   if (!origin) return null;
   const submit = async () => {
-    if (!target || !reason.trim() || admitted.current || target.owner !== credentialOwner() || target.todoId !== todo.id) return;
-    admitted.current = true; setBusy(true); onBusyChange?.(true);
+    if (!target || !reason.trim() || request.current || target.owner !== credentialOwner() || target.todoId !== todo.id) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setFailure("");
+    setBusy(true);
+    onBusyChange?.(true);
     try {
-      await sendRouted(target.origin, t("criterion-review.goal_return_message", { reason: reason.trim() }), {
+      const sent = await sendRouted(target.origin, t("criterion-review.goal_return_message", { reason: reason.trim() }), {
         todoId: target.todoId,
         askedAt: target.askedAt ?? "",
         manager: target.manager,
         verification: !!target.askedAt,
+        signal: controller.signal,
       });
+      if (!sent || controller.signal.aborted) return;
       setTarget(undefined); setReason("");
       onReturned?.();
-    } catch (error) { toast(errorText(error), "error"); }
-    finally { admitted.current = false; setBusy(false); onBusyChange?.(false); }
+    } catch (error) {
+      if (!controller.signal.aborted) setFailure(error instanceof HubTimeoutError ? t("lib-api.computer_timeout") : errorText(error));
+    } finally {
+      request.current = null;
+      setBusy(false);
+      onBusyChange?.(false);
+    }
   };
   const openReturn = () => {
+    setFailure("");
     void preloadRoutedAnswer();
     setTarget({ askedAt: ask?.asked_at, owner: credentialOwner(), todoId: todo.id, origin, manager: todo.manager ?? defaultManager() });
   };
@@ -52,13 +69,14 @@ export function GoalReturn({ todo, disabled, option, onBusyChange, onReturned }:
     {option
       ? <CardOption label={t("criterion-review.acceptance_return_short")} detail={option.detail} disabled={disabled} busy={busy} onClick={openReturn} testId="accept-return" onFill />
       : <Button size="sm" tone="secondary" className="touch-hit font-normal!" disabled={disabled || busy} onClick={openReturn}>{t("criterion-review.acceptance_return_short")}</Button>}
-    <Dialog open={!!target} onClose={() => { if (!busy) setTarget(undefined); }} title={t("criterion-review.goal_return_title")} footer={<>
-      <Button disabled={busy} onClick={() => setTarget(undefined)}>{t("common.cancel")}</Button>
+    <Dialog open={!!target} onClose={close} title={t("criterion-review.goal_return_title")} footer={<>
+      <Button onClick={close}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy} disabled={!reason.trim()} onClick={() => void submit()}>{t("criterion-review.acceptance_return_short")}</Button>
     </>}>
       <label className="block text-meta text-ink-2">{t("criterion-review.acceptance_reason")}
         <textarea value={reason} onChange={(e) => setReason(e.target.value)} disabled={busy} maxLength={1000} className="mt-2 min-h-24 w-full rounded-control border border-line bg-field p-3 text-body text-ink" />
       </label>
+      {failure && <p role="alert" className="mt-2 text-meta text-danger">{failure}</p>}
     </Dialog>
   </>;
 }

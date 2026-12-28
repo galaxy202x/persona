@@ -245,7 +245,11 @@ private fun PushGradingGroup(host: PushGradingHost) {
             is PushGradingSwitchState.Error -> {
                 JNotice(
                     text = sw.detail ?: stringResource(R.string.settings_push_grading_load_failed),
-                    title = stringResource(R.string.settings_push_grading_load_failed),
+                    title = if (sw.detail != null) {
+                        stringResource(R.string.settings_push_grading_load_failed)
+                    } else {
+                        null
+                    },
                     status = Status.NeedsYou,
                     actionLabel = stringResource(R.string.settings_push_grading_retry),
                     onAction = { host.scope.launch { host.controller.loadSwitch() } },
@@ -313,7 +317,11 @@ private fun AttentionModeGroup(host: PushGradingHost) {
                 JSectionHeader(stringResource(R.string.settings_push_grading_attention_title))
                 JNotice(
                     text = attn.detail ?: stringResource(R.string.settings_push_grading_attention_load_failed),
-                    title = stringResource(R.string.settings_push_grading_attention_load_failed),
+                    title = if (attn.detail != null) {
+                        stringResource(R.string.settings_push_grading_attention_load_failed)
+                    } else {
+                        null
+                    },
                     status = Status.NeedsYou,
                     actionLabel = stringResource(R.string.settings_push_grading_retry),
                     onAction = { host.scope.launch { host.controller.loadAttention(host.requestManager) } },

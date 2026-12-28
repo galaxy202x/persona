@@ -76,7 +76,7 @@ class HttpAgentCreationService(
         // An empty launcher follows the hub's "New Agent" model configuration (docs/assistant/model-config.md).
         // A resume request may omit cwd because the node restores it from the stopped session.
         require(request.machineId.isNotBlank() && (request.cwd.isNotBlank() || isResume))
-        val body = compatibleRequestBody("/api/v1/sessions", JsonCodec.encodeToString(request).toRequestBody("application/json".toMediaType()))!!
+        val body = JsonCodec.encodeToString(request).toRequestBody("application/json".toMediaType())
         var definiteResumeRefusal: HubFailure? = null
         // A lost response must be reconciled through operation(), never by posting again.
         val result = try {

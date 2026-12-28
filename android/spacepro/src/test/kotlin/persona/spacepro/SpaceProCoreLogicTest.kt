@@ -41,6 +41,7 @@ import persona.spacepro.state.SubwindowMode
 import persona.spacepro.state.withPendingInteractions
 import persona.spacepro.state.OptimisticMessage
 import persona.spacepro.state.OptimisticStatus
+import persona.spacepro.state.RemoteScreenTargets
 import persona.spacepro.state.RemoteScreenTarget
 import persona.spacepro.state.SecureHubStore
 import persona.spacepro.state.SpatialAppController
@@ -638,6 +639,149 @@ class SpaceProCoreLogicTest {
             listOf("http://127.0.0.1:18660", "https://127.0.0.1:18662", "https://hub.example.com:18662"),
             prioritized,
         )
+    }
+
+    @Test
+    fun hubWebAccessFallsBackFromLanHttpToSafePairedCandidates() {
+        val validPin = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(MessageDigest.getInstance("SHA-256").digest("lan-web-spki".toByteArray()))
+
+        val loopbackFirst = SpatialAppController.resolveHubWebAccess(
+            liveUrl = "http://hub.example.test:18660",
+            allAllowedUrls = listOf(
+                "http://127.0.0.1:18660",
+                "https://127.0.0.1:18662",
+                "https://hub.example.test:18662",
+                "http://hub.example.test:18660",
+            ),
+            token = "jd_loopback_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertNotNull(loopbackFirst)
+        assertEquals("https://hub.example.test:18662", loopbackFirst!!.hubUrl)
+        assertFalse(loopbackFirst.loopbackPreferred)
+        assertFalse(loopbackFirst.systemTrusted)
+        assertEquals(validPin, loopbackFirst.hubFingerprint)
+        assertFalse(loopbackFirst.toString().contains("jd_loopback_token"))
+
+        val loopbackCreds = RemoteScreenTargets.credentialsFor(
+            webAccess = loopbackFirst,
+            fallbackUrl = "http://hub.example.test:18660",
+            token = "jd_loopback_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertEquals("https://hub.example.test:18662", loopbackCreds.hubUrl)
+        assertEquals(validPin, loopbackCreds.hubFingerprint)
+        assertFalse(loopbackCreds.systemTrusted)
+
+        val lanHttps = SpatialAppController.resolveHubWebAccess(
+            liveUrl = "http://hub.example.test:18660",
+            allAllowedUrls = listOf(
+                "http://hub.example.test:18660",
+                "https://hub.example.test:18662",
+            ),
+            token = "jd_lan_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertNotNull(lanHttps)
+        assertEquals("https://hub.example.test:18662", lanHttps!!.hubUrl)
+        assertEquals(validPin, lanHttps.hubFingerprint)
+        assertFalse(lanHttps.systemTrusted)
+        assertFalse(lanHttps.loopbackPreferred)
+
+        val lanHttpAfterLoopback = SpatialAppController.resolveHubWebAccess(
+            liveUrl = "http://hub.example.test:18660",
+            allAllowedUrls = listOf(
+                "http://127.0.0.1:18660",
+                "https://127.0.0.1:18662",
+                "https://hub.example.test:18662",
+                "http://hub.example.test:18660",
+            ),
+            token = "jd_lan_failover_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertEquals("https://hub.example.test:18662", lanHttpAfterLoopback!!.hubUrl)
+        assertEquals(validPin, lanHttpAfterLoopback.hubFingerprint)
+        assertFalse(lanHttpAfterLoopback.loopbackPreferred)
+
+        val lanHttpsAfterLoopback = SpatialAppController.resolveHubWebAccess(
+            liveUrl = "https://hub.example.test:18662",
+            allAllowedUrls = listOf(
+                "http://127.0.0.1:18660",
+                "https://127.0.0.1:18662",
+                "https://hub.example.test:18662",
+            ),
+            token = "jd_lan_https_failover_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertEquals("https://hub.example.test:18662", lanHttpsAfterLoopback!!.hubUrl)
+        assertEquals(validPin, lanHttpsAfterLoopback.hubFingerprint)
+        assertFalse(lanHttpsAfterLoopback.loopbackPreferred)
+
+        val liveLoopbackStillPreferred = SpatialAppController.resolveHubWebAccess(
+            liveUrl = "http://127.0.0.1:18660",
+            allAllowedUrls = listOf(
+                "http://127.0.0.1:18660",
+                "https://hub.example.test:18662",
+                "http://hub.example.test:18660",
+            ),
+            token = "jd_loopback_live_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertEquals("http://127.0.0.1:18660", liveLoopbackStillPreferred!!.hubUrl)
+        assertTrue(liveLoopbackStillPreferred.loopbackPreferred)
+
+        val lanCreds = RemoteScreenTargets.credentialsFor(
+            webAccess = lanHttps,
+            fallbackUrl = "http://hub.example.test:18660",
+            token = "jd_lan_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertEquals("https://hub.example.test:18662", lanCreds.hubUrl)
+        assertEquals(validPin, lanCreds.hubFingerprint)
+        assertFalse(lanCreds.systemTrusted)
+
+        val plainLanOnly = SpatialAppController.resolveHubWebAccess(
+            liveUrl = "http://hub.example.test:18660",
+            allAllowedUrls = listOf("http://hub.example.test:18660"),
+            token = "jd_plain_lan_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertNull(plainLanOnly)
+
+        val blankLiveFallsBackToLoopback = SpatialAppController.resolveHubWebAccess(
+            liveUrl = "",
+            allAllowedUrls = listOf(
+                "http://127.0.0.1:18660",
+                "https://hub.example.test:18662",
+            ),
+            token = "jd_blank_live_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertEquals("http://127.0.0.1:18660", blankLiveFallsBackToLoopback!!.hubUrl)
+        assertTrue(blankLiveFallsBackToLoopback.loopbackPreferred)
+
+        val unsafeFallbackCreds = RemoteScreenTargets.credentialsFor(
+            webAccess = plainLanOnly,
+            fallbackUrl = "http://hub.example.test:18660",
+            token = "jd_plain_lan_token",
+            fingerprint = validPin,
+            systemOrigins = emptySet(),
+        )
+        assertEquals("http://hub.example.test:18660", unsafeFallbackCreds.hubUrl)
+        val fallbackHubUrl = requireNotNull(unsafeFallbackCreds.hubUrl)
+        assertFalse(HubScreenPage.isAllowedHubUrl(fallbackHubUrl))
+        assertEquals(validPin, unsafeFallbackCreds.hubFingerprint)
+        assertFalse(unsafeFallbackCreds.systemTrusted)
     }
 
     @Test

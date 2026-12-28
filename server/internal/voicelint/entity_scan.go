@@ -896,35 +896,7 @@ func maskURLsAndExtractIDs(s string, masked []bool, handlePrefixes []string) (ma
 		}
 
 		start := i
-		j := i + schemeLen
-		parenDepth := 0
-		for j < n && !masked[j] {
-			r, sz := utf8.DecodeRuneInString(s[j:])
-			if unicode.IsSpace(r) || r < 0x21 || r >= 0x2000 {
-				break
-			}
-			if r == '<' || r == '>' || r == '"' || r == '\'' || r == '`' || r == '{' || r == '}' || r == '[' || r == ']' || r == '|' || r == '\\' || r == '^' {
-				break
-			}
-			if r == '(' {
-				parenDepth++
-			} else if r == ')' {
-				if parenDepth == 0 {
-					break
-				}
-				parenDepth--
-			}
-			j += sz
-		}
-		end := j
-		for end > start+schemeLen {
-			last := s[end-1]
-			if last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?' {
-				end--
-				continue
-			}
-			break
-		}
+		end := bareHTTPBodyEnd(s, start+schemeLen, masked)
 		if end <= start+schemeLen {
 			i = start + schemeLen
 			continue

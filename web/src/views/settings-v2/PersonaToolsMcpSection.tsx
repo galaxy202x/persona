@@ -4,6 +4,7 @@
 // custom/extension MCP maintenance, and bounded internal scroll.
 import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
+import { plainErrorText } from "./plain-error-text";
 import { bytes, when, whenExact } from "../../lib/format";
 import { Button, Collapse, Dialog, IconButton, Loading, SECRET_INPUT, Switch } from "../../ui/atoms";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
@@ -58,9 +59,11 @@ export interface PersonaToolsMcpSectionProps {
   mcpUnsupported: boolean;
   installedExtensions?: ManagerExtensionCatalog | null;
   busyKey: string | null;
+  /** Per-row in-flight keys; a Set lets independent rows stay locked at the same time. */
+  busyKeys?: ReadonlySet<string>;
   onSetToolPin: (toolName: string, mode: CapabilityPinMode) => Promise<void>;
   onToggleToolVisibility: (toolName: string, enabled: boolean) => Promise<void>;
-  onSaveMCPServer: (update: MCPServerUpdate, clearOverride?: boolean) => Promise<void>;
+  onSaveMCPServer: (update: MCPServerUpdate, clearOverride?: boolean, options?: { silent?: boolean }) => Promise<void>;
   onOpenIntegration?: OpenIntegrationHandler;
   onInspectTool?: (toolName: string) => void;
   onRetryUsage: () => void;
@@ -124,6 +127,7 @@ export function PersonaToolsMcpSection({
   mcpUnsupported,
   installedExtensions,
   busyKey,
+  busyKeys,
   onSetToolPin,
   onToggleToolVisibility,
   onSaveMCPServer,
@@ -134,6 +138,7 @@ export function PersonaToolsMcpSection({
   onSelectEditableScene,
 }: PersonaToolsMcpSectionProps) {
   const readOnly = scene === "all";
+  const busyFor = (key: string) => Boolean(busyKeys?.has(key)) || busyKey === key;
   const revealModified = useContext(SettingsAdvancedReveal);
   const tabBase = useId();
   const [activeTab, setActiveTab] = useState<InnerTab>("tools");
@@ -383,8 +388,8 @@ export function PersonaToolsMcpSection({
                     {filteredTools.map((entry) => {
                       const expanded = expandedTool === entry.name;
                       const isDisabled = entry.visibility === "disabled";
-                      const pinBusy = busyKey === `pin:tool:${entry.name}`;
-                      const visBusy = busyKey === `vis:${entry.name}`;
+                      const pinBusy = busyFor(`pin:tool:${entry.name}`);
+                      const visBusy = busyFor(`vis:${entry.name}`);
                       const stateBadgeText =
                         entry.effective_state === "aggregate"
                           ? defaultStateShort(entry.effective_state)
@@ -634,7 +639,7 @@ export function PersonaToolsMcpSection({
                       const expanded = expandedMcp === srv.name;
                       const pinValue = effectiveMCPPinMode(srv);
                       const isCustom = srv.source === "custom";
-                      const busy = busyKey === `mcp:${srv.source}:${srv.name}`;
+                      const busy = busyFor(`mcp:${srv.source}:${srv.name}`);
                       const endpoint = srv.transport === "http" ? srv.url_host : srv.command;
                       const extensionJump =
                         !isCustom && srv.enabled && onOpenIntegration
@@ -738,7 +743,7 @@ export function PersonaToolsMcpSection({
                                         name: srv.name,
                                         source: "custom",
                                         enabled: nextOn ? "enabled" : "disabled",
-                                      })
+                                      }).catch(() => undefined)
                                     }
                                   />
                                   <Button
@@ -756,13 +761,12 @@ export function PersonaToolsMcpSection({
                                     confirm={t("settings-v2.cap_mcp_delete_confirm")}
                                     busy={busy}
                                     onCancel={() => setDeletingMcp(null)}
-                                    onConfirm={async () => {
-                                      await onSaveMCPServer({
+                                    onConfirm={() => {
+                                      void onSaveMCPServer({
                                         name: srv.name,
                                         source: "custom",
                                         delete: true,
-                                      });
-                                      setDeletingMcp(null);
+                                      }).then(() => setDeletingMcp(null), () => undefined);
                                     }}
                                     trigger={
                                       <Button
@@ -833,7 +837,7 @@ export function PersonaToolsMcpSection({
         server={editingMcp.server}
         onClose={() => setEditingMcp((cur) => ({ ...cur, open: false }))}
         onSubmit={async (update) => {
-          await onSaveMCPServer(update);
+          await onSaveMCPServer(update, undefined, { silent: true });
           setEditingMcp((cur) => ({ ...cur, open: false }));
         }}
       />
@@ -936,6 +940,7 @@ function CustomMCPDialog({
   const [removedEnvKeys, setRemovedEnvKeys] = useState<string[]>([]);
   const [newEnvRows, setNewEnvRows] = useState<Array<{ key: string; value: string }>>([]);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [formError, setFormError] = useState("");
 
   const toggleRemoveExistingKey = (key: string) => {
@@ -943,6 +948,7 @@ function CustomMCPDialog({
   };
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     setFormError("");
     const trimmedName = (server ? server.name : name).trim();
     if (!isEdit && !isValidMCPServerName(trimmedName)) {
@@ -1007,12 +1013,14 @@ function CustomMCPDialog({
     };
     const payload = buildCustomMCPServerUpdate(input, server);
 
+    savingRef.current = true;
     setSaving(true);
     try {
       await onSubmit(payload);
     } catch (e) {
-      setFormError(e instanceof Error ? e.message : String(e));
+      setFormError(plainErrorText(e));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

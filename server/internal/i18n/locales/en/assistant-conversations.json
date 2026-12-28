@@ -15,6 +15,7 @@
   "inbox_notice_source": "Inbox update",
   "background_supervisor": "Background supervisor",
   "notice_delivery_refused": "This conversation refused an update from Persona about a task or a chat. It was not delivered and will not be sent again.",
+  "relay_retry_stopped": "Persona could not confirm delivery and has stopped retrying. Please resend if needed. Message begins: {excerpt}",
   "relay_delivery_failed": "Message could not be delivered",
   "relay_rewound": "The message this chat sent at {time} was rewound away there. That chat no longer has it, and it is not sent again.",
   "relay_sign_in_changed": "This conversation was started with a sign-in that Antigravity on this computer no longer uses, so it can't continue and messages to it are not delivered. Continue its work in a new conversation.",

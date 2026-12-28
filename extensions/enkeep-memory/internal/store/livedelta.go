@@ -1039,6 +1039,9 @@ func ApplyLiveDeltaOverlay(base *State, snap *LiveDeltaSnapshot) (*State, []entr
 	if telemetry != nil {
 		out.FastCueTelemetry = telemetry
 	}
+	if len(clonedEntry) > 0 && base.privacyIdx != nil {
+		out.privacyIdx = BuildPrivacyIndexFromCold(&out, base.privacyIdx.cold, base.privacyIdx.Explicit)
+	}
 	return &out, activeTS, restoredTS
 }
 

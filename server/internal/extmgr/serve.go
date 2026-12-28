@@ -325,7 +325,7 @@ func (h *Manager) SocketRelay(options Options) *Manager {
 	}
 	stopped := make(chan struct{})
 	close(stopped)
-	return &Manager{opts: options, stopped: stopped, cfg: &Config{}, guestDM: guestdm.NopService{}}
+	return &Manager{opts: options, stopped: stopped, cfg: &Config{}, guestDM: guestdm.NewRegistry(nil)}
 }
 
 // assistantSocket hands one of assistantwire.SocketRoutes to the assistant in this process (Options.AssistantSocket).

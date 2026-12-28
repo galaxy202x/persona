@@ -32,10 +32,12 @@ type writeReceipt struct {
 }
 
 type inflightWrite struct {
-	digest string
-	done   chan struct{}
-	text   string
-	err    error
+	digest   string
+	done     chan struct{}
+	text     string
+	err      error
+	panicked bool
+	panicVal any
 }
 
 type writeStore struct {
@@ -148,7 +150,7 @@ func (s *writeStore) commit(ctx context.Context, id, rawKey string, preflight fu
 		}
 		if call, active := s.inflight[id]; active {
 			s.mu.Unlock()
-			return waitInflight(ctx, call)
+			return waitInflight(ctx, call, false)
 		}
 		s.mu.Unlock()
 		return "", false, errors.New("the previous Memos change has an unknown outcome; inspect it before retrying")
@@ -159,7 +161,7 @@ func (s *writeStore) commit(ctx context.Context, id, rawKey string, preflight fu
 			return "", false, errors.New("request_id was already used for different Memos parameters")
 		}
 		s.mu.Unlock()
-		return waitInflight(ctx, call)
+		return waitInflight(ctx, call, false)
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -190,6 +192,12 @@ func (s *writeStore) commit(ctx context.Context, id, rawKey string, preflight fu
 	}
 	s.mu.Unlock()
 
+	go s.runInflight(id, digest, call, pending, preflight, fn)
+
+	return waitInflight(ctx, call, true)
+}
+
+func (s *writeStore) runInflight(id, digest string, call *inflightWrite, pending writeReceipt, preflight func() error, fn func() (string, error)) {
 	completed := false
 	finish := func(resText string, resErr error) {
 		call.text = resText
@@ -199,9 +207,14 @@ func (s *writeStore) commit(ctx context.Context, id, rawKey string, preflight fu
 	}
 	defer func() {
 		if !completed {
+			rec := recover()
 			s.mu.Lock()
-			delete(s.inflight, id)
+			if s.inflight[id] == call {
+				delete(s.inflight, id)
+			}
 			s.mu.Unlock()
+			call.panicked = true
+			call.panicVal = rec
 			call.err = errors.New("Memos change aborted unexpectedly; inspect it before retrying")
 			close(call.done)
 		}
@@ -210,36 +223,32 @@ func (s *writeStore) commit(ctx context.Context, id, rawKey string, preflight fu
 	if preflight != nil {
 		if err := preflight(); err != nil {
 			s.mu.Lock()
-			delete(s.inflight, id)
+			if s.inflight[id] == call {
+				delete(s.inflight, id)
+			}
 			s.mu.Unlock()
 			finish("", err)
-			return "", false, err
-		}
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				s.mu.Lock()
-				delete(s.inflight, id)
-				s.mu.Unlock()
-				finish("", err)
-				return "", false, err
-			}
+			return
 		}
 		s.mu.Lock()
 		if len(s.entries) >= maxReceipts {
-			delete(s.inflight, id)
+			if s.inflight[id] == call {
+				delete(s.inflight, id)
+			}
 			s.mu.Unlock()
-			err := errors.New("Memos write receipt history is full; preserve it before more changes")
-			finish("", err)
-			return "", false, err
+			finish("", errors.New("Memos write receipt history is full; preserve it before more changes"))
+			return
 		}
 		pending = writeReceipt{Key: digest, Status: "pending", StartedAt: time.Now().UTC()}
 		s.entries[id] = pending
 		if err := s.write(); err != nil {
 			delete(s.entries, id)
-			delete(s.inflight, id)
+			if s.inflight[id] == call {
+				delete(s.inflight, id)
+			}
 			s.mu.Unlock()
 			finish("", err)
-			return "", false, err
+			return
 		}
 		s.mu.Unlock()
 	}
@@ -247,42 +256,57 @@ func (s *writeStore) commit(ctx context.Context, id, rawKey string, preflight fu
 	text, err := fn()
 	s.mu.Lock()
 	if err != nil {
-		delete(s.inflight, id)
+		if s.inflight[id] == call {
+			delete(s.inflight, id)
+		}
 		s.mu.Unlock()
-		outErr := fmt.Errorf("Memos change outcome is unknown; inspect it before retrying: %w", err)
-		finish("", outErr)
-		return "", false, outErr
+		finish("", fmt.Errorf("Memos change outcome is unknown; inspect it before retrying: %w", err))
+		return
 	}
 	storedText := clipReceiptText(text)
 	s.entries[id] = writeReceipt{Key: pending.Key, Status: "done", StartedAt: time.Now().UTC(), Text: storedText}
 	if err := s.write(); err != nil {
 		// Roll back in-memory state to pending so replays remain consistent with disk.
 		s.entries[id] = pending
-		delete(s.inflight, id)
+		if s.inflight[id] == call {
+			delete(s.inflight, id)
+		}
 		s.mu.Unlock()
-		outErr := fmt.Errorf("the Memos change may have completed; inspect it before retrying: %w", err)
-		finish("", outErr)
-		return "", false, outErr
+		finish("", fmt.Errorf("the Memos change may have completed; inspect it before retrying: %w", err))
+		return
 	}
-	delete(s.inflight, id)
+	if s.inflight[id] == call {
+		delete(s.inflight, id)
+	}
 	s.mu.Unlock()
 	finish(storedText, nil)
-	return storedText, false, nil
 }
 
-func waitInflight(ctx context.Context, call *inflightWrite) (string, bool, error) {
+func waitInflight(ctx context.Context, call *inflightWrite, isLeader bool) (string, bool, error) {
+	finish := func() (string, bool, error) {
+		if call.panicked {
+			if isLeader {
+				panic(call.panicVal)
+			}
+			return "", false, call.err
+		}
+		if call.err != nil {
+			return "", false, call.err
+		}
+		return call.text, !isLeader, nil
+	}
 	if ctx == nil {
 		<-call.done
-		return call.text, call.err == nil, call.err
+		return finish()
 	}
 	select {
 	case <-call.done:
-		return call.text, call.err == nil, call.err
+		return finish()
 	default:
 	}
 	select {
 	case <-call.done:
-		return call.text, call.err == nil, call.err
+		return finish()
 	case <-ctx.Done():
 		return "", false, ctx.Err()
 	}

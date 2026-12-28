@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/resident"
+	"pgregory.net/rapid"
 )
 
 func TestNextMetricsEpochMonotonicAcrossConnections(t *testing.T) {
@@ -68,7 +69,7 @@ func TestStateDirtyReconcileStatesAndClaudeDirs(t *testing.T) {
 		Launcher  string    `json:"launcher"`
 		Cwd       string    `json:"cwd"`
 		Model     string    `json:"model,omitempty"`
-		IsMain    bool      `json:"is_main,omitempty"`
+		IsLeader  bool      `json:"is_leader,omitempty"`
 		StartedAt time.Time `json:"started_at"`
 	}
 
@@ -78,8 +79,8 @@ func TestStateDirtyReconcileStatesAndClaudeDirs(t *testing.T) {
 
 	loc := time.FixedZone("UTC+8", 8*3600)
 	t0 := time.Date(2026, 12, 19, 22, 0, 0, 123456789, loc)
-	// s1 matches remote (ignoring node-only IsMain and UTC/microsecond normalization).
-	resident.RecordState(sd, "s1", sampleState{Launcher: "claude", Cwd: "/a", IsMain: true, StartedAt: t0})
+	// s1 matches remote (ignoring node-only IsLeader and UTC/microsecond normalization).
+	resident.RecordState(sd, "s1", sampleState{Launcher: "claude", Cwd: "/a", IsLeader: true, StartedAt: t0})
 	// s2 is missing on remote (dropped due to DB timeout).
 	v2 := resident.RecordState(sd, "s2", sampleState{Launcher: "codex", Cwd: "/b", Model: "gpt-5"})
 	// s3 diverged (remote still has older model).
@@ -147,7 +148,7 @@ func TestStateDirtyTwoGenerationReconnectFreshNode2(t *testing.T) {
 		Guest             []string  `json:"guest"`
 		GuestKind         string    `json:"guest_kind,omitempty"`
 		CodexStartTier    string    `json:"codex_start_tier,omitempty"`
-		DesktopImportPlan string    `json:"desktop_import_plan,omitempty"`
+		DesktopImportPlan bool      `json:"desktop_import_plan,omitempty"`
 		GuestWebRead      *bool     `json:"guest_web_read,omitempty"`
 	}
 
@@ -209,7 +210,7 @@ func TestStateDirtyTwoGenerationReconnectFreshNode2(t *testing.T) {
 	// Transient-only keys match remote and clear cleanly.
 	resident.RecordState(sd, "s-transient", fullState{
 		Launcher: "codex", Cwd: "/t", StartedAt: now,
-		CodexStartTier: "pro", DesktopImportPlan: "plan", GuestWebRead: &webRead,
+		CodexStartTier: "pro", DesktopImportPlan: true, GuestWebRead: &webRead,
 	})
 	// >60d omitted session resyncs at most once across reconnects.
 	resident.RecordState(sd, "s-aged-65d", fullState{Launcher: "claude", Cwd: "/old", StartedAt: now.Add(-65 * 24 * time.Hour)})
@@ -221,7 +222,7 @@ func TestStateDirtyTwoGenerationReconnectFreshNode2(t *testing.T) {
 		"s-updated-merged": {Launcher: "claude", Cwd: "/upd", Model: "sonnet", StartedAt: now, SegmentInputs: []string{"hub-in"}},
 		"g-local-revoked":  {Launcher: "claude", Cwd: "/g-loc", StartedAt: now, Guest: []string{"Read"}},
 		"g-remote-revoked": {Launcher: "claude", Cwd: "/g-rem", StartedAt: now, Guest: []string{}, GuestKind: "revoked"},
-		"s-transient":      {Launcher: "codex", Cwd: "/t", StartedAt: now},
+		"s-transient":      {Launcher: "codex", Cwd: "/t", StartedAt: now, DesktopImportPlan: true},
 	}
 
 	pushed := map[string]fullState{}
@@ -290,6 +291,39 @@ func TestStateDirtyTwoGenerationReconnectFreshNode2(t *testing.T) {
 	}
 }
 
+func TestRestartFieldsReconcileAfterLostWrite(t *testing.T) {
+	for _, tc := range []struct{ key, saved, local string }{
+		{"is_main", "true", "false"},
+		{"plan_then", `"default"`, `""`},
+		{"task_execution", "true", "false"},
+		{"desktop_import_plan", "true", "false"},
+		{"retired_at_epoch", "1", "10"},
+		{"min_segment_epoch", "2", "20"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			sd := resident.NewStateDirty()
+			snapshot := func(value string) []byte {
+				return []byte(fmt.Sprintf(`{%q:%s}`, tc.key, value))
+			}
+			stored, local := snapshot(tc.saved), snapshot(tc.local)
+			for _, pair := range []struct{ pending, remote []byte }{{stored, []byte("{}")}, {local, stored}} {
+				sd.Record("s", pair.pending)
+				for i, remote := range [][]byte{pair.remote, pair.remote, pair.pending} {
+					sd.NextConnEpoch()
+					resend := sd.ReconcileRemote(map[string][]byte{"s": remote})
+					if i < 2 {
+						if len(resend) != 1 || string(resend[0].Payload()) != string(pair.pending) {
+							t.Fatalf("reconnect %d: expected resend of %s against %s", i+1, pair.pending, remote)
+						}
+					} else if len(resend) != 0 || len(sd.SnapshotDirty()) != 0 {
+						t.Fatalf("matching load did not confirm %s", pair.pending)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestStateMatchesRemoteTracksRouterFieldsAsDurable(t *testing.T) {
 	local := []byte(`{"launcher":"opencode","cwd":"/a","session_profile":"router","system_prompt":"Route only.","router_preassigned_id":"pre-1"}`)
 	remoteMissing := []byte(`{"launcher":"opencode","cwd":"/a"}`)
@@ -299,5 +333,92 @@ func TestStateMatchesRemoteTracksRouterFieldsAsDurable(t *testing.T) {
 	remoteFull := []byte(`{"launcher":"opencode","cwd":"/a","session_profile":"router","system_prompt":"Route only.","router_preassigned_id":"pre-1"}`)
 	if !resident.StateMatchesRemote(local, remoteFull) {
 		t.Fatal("StateMatchesRemote rejected identical durable router state")
+	}
+}
+
+type readonlySnapshot struct {
+	Model    string `json:"model"`
+	Dispatch bool   `json:"dispatch_readonly,omitempty"`
+	Runtime  string `json:"enforce_readonly_runtime,omitempty"`
+	Sandbox  bool   `json:"enforce_readonly_os_sandbox,omitempty"`
+}
+
+// Each connection starts with empty memory. Only the pending record and the manager's reply survive.
+func reconnectReadonly(sd *resident.StateDirty, remote readonlySnapshot, send func(readonlySnapshot)) readonlySnapshot {
+	sd.NextConnEpoch()
+	var cur readonlySnapshot
+	resident.ReconcileMerged(sd, map[string]readonlySnapshot{"s": remote},
+		func(rows map[string]readonlySnapshot) {
+			if cur == (readonlySnapshot{}) {
+				cur = rows["s"]
+			}
+		},
+		func(string) (readonlySnapshot, bool, bool) { return cur, cur != (readonlySnapshot{}), false },
+		func(readonlySnapshot) bool { return false },
+		func(_ string, v readonlySnapshot, _, _ uint64) { send(v) })
+	return cur
+}
+
+func TestReadonlyReconcileAfterLostWrite(t *testing.T) {
+	sd := resident.NewStateDirty()
+	local := readonlySnapshot{Model: "m", Dispatch: true, Runtime: "agy", Sandbox: true}
+	stored := readonlySnapshot{Model: "m"}
+	resident.RecordState(sd, "s", local)
+	for i, want := range []struct{ sends, pending int }{{1, 1}, {1, 1}, {0, 0}} {
+		var sends []readonlySnapshot
+		cur := reconnectReadonly(sd, stored, func(v readonlySnapshot) {
+			sends = append(sends, v)
+			if i == 1 { // The first notification was lost. Only the next connection's write reaches storage.
+				stored = v
+			}
+		})
+		if cur != local || len(sends) != want.sends || (want.sends > 0 && sends[0] != local) {
+			t.Fatalf("reconnect %d: restored %+v, sent %+v, want %+v and %d sends", i+1, cur, sends, local, want.sends)
+		}
+		if pending := len(sd.SnapshotDirty()); pending != want.pending {
+			t.Fatalf("reconnect %d: %d pending records, expected confirmation on the third load", i+1, pending)
+		}
+	}
+}
+
+func TestReadonlyReconcile(t *testing.T) {
+	for name, local := range map[string]readonlySnapshot{
+		"builtin":  {Model: "m", Dispatch: true},
+		"external": {Model: "m", Dispatch: true, Runtime: "agy", Sandbox: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rapid.Check(t, func(t *rapid.T) {
+				sd := resident.NewStateDirty()
+				reconnect := func(remote readonlySnapshot, want int) {
+					t.Helper()
+					var sends []readonlySnapshot
+					cur := reconnectReadonly(sd, remote, func(v readonlySnapshot) { sends = append(sends, v) })
+					if cur != local || len(sends) != want || (want > 0 && sends[0] != local) {
+						t.Fatalf("remote %+v: restored %+v, sent %+v, want %+v and %d sends", remote, cur, sends, local, want)
+					}
+				}
+				legacy := readonlySnapshot{Model: "m"}
+				for range rapid.IntRange(2, 5).Draw(t, "versions") {
+					resident.RecordState(sd, "s", local)
+					reconnect(legacy, 1)
+					reconnect(legacy, 1)
+					reconnect(legacy, 1)
+					for range rapid.IntRange(1, 5).Draw(t, "reconnects") {
+						switch rapid.IntRange(0, 2).Draw(t, "snapshot") {
+						case 0:
+							reconnect(legacy, 1)
+						case 1:
+							reconnect(readonlySnapshot{Model: "older"}, 1) // unrelated differences must still be sent
+						case 2:
+							reconnect(readonlySnapshot{Model: "m", Runtime: "other"}, 1) // a conflicting binding is not an omission
+						}
+					}
+				}
+				reconnect(local, 0)
+				if len(sd.SnapshotDirty()) != 0 {
+					t.Fatal("the stored read-only state was not acknowledged")
+				}
+			})
+		})
 	}
 }

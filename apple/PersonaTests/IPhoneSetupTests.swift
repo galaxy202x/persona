@@ -4,6 +4,29 @@ import Testing
 @testable import Persona
 import PersonaWire
 
+private actor IPhoneSetupGate {
+    private var entered = false
+    private var enteredContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func pause() async {
+        entered = true
+        enteredContinuation?.resume()
+        enteredContinuation = nil
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredContinuation = $0 }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
 /// The iPhone's guided setup (#8199): each step's state from what the hub says, the order the user goes through them,
 /// what the Developer Mode and pairing steps wait for, and what the model calls (pairing starts by itself once this
 /// iPhone is on the cable, once; the consent only for the iPhone matched). Made-up values.
@@ -230,6 +253,102 @@ struct IPhoneSetupTests {
         #expect(consents == ["dev-1 true"])
         await setup.tryIt()
         #expect(setup.tried?.opened == true)
+    }
+
+    private func model(list: @escaping () async throws -> IPhoneList?,
+                       setExtension: @escaping (Bool) async throws -> Void = { _ in },
+                       machineIPhone: @escaping (String) async throws -> MachineIPhone = { _ in
+                           MachineIPhone(enabled: true, installed: true, devices: [])
+                       }) -> IPhoneSetupModel {
+        var machine = Machine(id: "mb", name: "MacBook", kind: "ssh", online: true)
+        machine.os = "darwin"
+        return IPhoneSetupModel(deps: IPhoneSetupModel.Deps(
+            list: list, machines: { [machine] }, machineIPhone: machineIPhone,
+            setExtension: setExtension, setComputer: { _, _ in MachineIPhone(enabled: true, installed: true, devices: []) },
+            job: { _, _, _ in MachineIPhone(enabled: true, installed: true, devices: []) },
+            consent: { _, _ in IPhoneSeen(device: self.cable, consented: true) },
+            tryIt: { _ in IPhoneTryResult(opened: false, app: "") },
+            askEvery: { false }, setAskEvery: { _ in },
+            model: "iPhone18,1", ios: "27.0", picked: { nil }, pick: { _ in }, chosen: { "mb" }, choose: { _ in }))
+    }
+
+    @Test func aCancelledSetupLoadWritesNoErrorAndStops() async {
+        var machineReads = 0
+        let setup = model(list: { throw CancellationError() }, machineIPhone: { _ in
+            machineReads += 1
+            return MachineIPhone(enabled: true, installed: true, devices: [])
+        })
+        await setup.load()
+        #expect(setup.error == nil)
+        #expect(!setup.loaded)
+        #expect(machineReads == 0)
+    }
+
+    @Test func aTransportFailureDuringSetupLoadShowsPlainLanguage() async throws {
+        let setup = model(list: { throw URLError(.badServerResponse) })
+        await setup.load()
+        let text = try #require(setup.error)
+        #expect(text == String(localized: "Can't reach the hub"))
+        #expect(!text.contains("NSURLErrorDomain") && !text.contains("error -"))
+    }
+
+    @Test func aHubRefusalDuringSetupLoadKeepsTheHubsWords() async {
+        let setup = model(list: { throw APIError(status: 503, message: "hub down") })
+        await setup.load()
+        #expect(setup.error?.contains("hub down") == true)
+    }
+
+    @Test func aCancelledSetupActionWritesNoError() async {
+        let setup = model(list: { nil }, setExtension: { _ in throw CancellationError() })
+        await setup.turnOn()
+        #expect(setup.error == nil)
+        #expect(setup.busy == nil)
+    }
+
+    @Test func aTransportFailureDuringSetupActionShowsPlainLanguage() async throws {
+        let setup = model(list: { nil }, setExtension: { _ in throw URLError(.badServerResponse) })
+        await setup.turnOn()
+        let text = try #require(setup.error)
+        #expect(text == String(localized: "Can't reach the hub"))
+        #expect(!text.contains("NSURLErrorDomain") && !text.contains("error -"))
+        #expect(setup.busy == nil)
+    }
+
+    @Test func aHubRefusalDuringSetupActionKeepsTheHubsWords() async {
+        let setup = model(list: { nil }, setExtension: { _ in throw APIError(status: 503, message: "hub down") })
+        await setup.turnOn()
+        #expect(setup.error?.contains("hub down") == true)
+    }
+
+    @Test func aCancelledSetupLoadWithATransportErrorWritesNoError() async {
+        let gate = IPhoneSetupGate()
+        let setup = model(list: {
+            await gate.pause()
+            throw URLError(.badServerResponse)
+        })
+        let pending = Task { await setup.load() }
+        await gate.waitUntilEntered()
+        pending.cancel()
+        await gate.release()
+        await pending.value
+        #expect(setup.error == nil)
+        #expect(!setup.loaded)
+    }
+
+    @Test func aCancelledSetupLoadStopsBeforeUsingTheList() async {
+        let gate = IPhoneSetupGate()
+        let setup = model(list: {
+            await gate.pause()
+            return IPhoneList(on: true, devices: [])
+        })
+        let pending = Task { await setup.load() }
+        await gate.waitUntilEntered()
+        pending.cancel()
+        await gate.release()
+        await pending.value
+        #expect(setup.list == nil)
+        #expect(!setup.loaded)
+        #expect(setup.error == nil)
     }
 }
 

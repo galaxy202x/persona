@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
@@ -96,10 +96,10 @@ func (c *codexConn) askPhone(ctx context.Context, ix proto.Interaction, accept, 
 	return map[string]any{"decision": decision}
 }
 
-// tellModel passes why something was refused (the user's words on the phone, the gate's reason) into the running
-// turn: Codex's "decline" carries no message, unlike a Claude hook's deny.
-func (c *codexConn) tellModel(reason string) {
-	if strings.TrimSpace(reason) == "" {
+// tellModel passes why something was refused (the user's words on the phone, the gate's reason as Persona's) into the
+// running turn: Codex's "decline" carries no message, unlike a Claude hook's deny.
+func (c *codexConn) tellModel(refusal proto.Resolution) {
+	if strings.TrimSpace(refusal.Message) == "" {
 		return
 	}
 	go func() {
@@ -111,8 +111,7 @@ func (c *codexConn) tellModel(reason string) {
 		if turn == "" {
 			return
 		}
-		input := []map[string]any{{"type": "text", "text": prompts.RenderRefused(reason), "text_elements": []any{}}}
-		if err := c.call(ctx, "turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": turn}, nil); err != nil {
+		if err := c.call(ctx, "turn/steer", codexask.RefusalSteer(thread, turn, "", refusal), nil); err != nil {
 			c.p.ownerOr(c.n).logger.Printf("assistant codex %s: pass the refusal on: %v", short(thread), err)
 		}
 	}()
@@ -203,11 +202,12 @@ func (d w123CodexApproveDeps) ResolveFileBoundary(ctx context.Context, cwd strin
 	return handled, allow, res.Message, boundary.Action() == writeboundary.Allow
 }
 
-func (d w123CodexApproveDeps) LarkCheck(ctx context.Context, sessionID, cwd, command string, ix proto.Interaction) (string, string, error) {
-	return d.node().larkCheck(ctx, sessionID, cwd, command, ix)
+func (d w123CodexApproveDeps) LarkCheck(ctx context.Context, sessionID, cwd, command string, ix proto.Interaction) (string, proto.Resolution, error) {
+	out, err := d.node().larkCheckOutcome(ctx, sessionID, cwd, command, ix)
+	return out.decision, nodeassistant.GateRefusal(out.userNote, out.reason), err
 }
 
-func (d w123CodexApproveDeps) TellModel(reason string) { d.c.tellModel(reason) }
+func (d w123CodexApproveDeps) TellModel(refusal proto.Resolution) { d.c.tellModel(refusal) }
 
 func (d w123CodexApproveDeps) Ask(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
 	return d.node().ask(ctx, ix)

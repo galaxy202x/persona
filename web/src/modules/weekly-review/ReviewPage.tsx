@@ -2,10 +2,10 @@
 // failed with Try again, or its pages. Back opens the integration detail with past reviews.
 // /reviews/<id>/call/<call id> is the review meeting's call answered here (call.ts): Persona walks the review there; a
 // call this page does not hold (a reload) shows the review as it is.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { moduleOn, useModuleStates, type ModulePageProps } from "../../core/module-host";
 import { t } from "../../i18n";
-import { credentialOwner, errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { navigate } from "../../lib/router";
 import { Button, IconButton, Loading, toast } from "../../ui/atoms";
 import { reviewPath, reviewSettingsHref, startReview, useReview } from "./api";
@@ -14,10 +14,11 @@ import { Presenter } from "./Presenter";
 import { ReviewCall } from "./ReviewCall";
 
 export function ReviewPage({ path, manager, onToggleSidebar }: ModulePageProps) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const id = path[0];
   if (!id) return null;
   const callId = path[1] === "call" ? path[2] : undefined;
-  return <ReviewView key={JSON.stringify([manager, id, callId])} id={id} callId={callId} manager={manager} onToggleSidebar={onToggleSidebar} />;
+  return <ReviewView key={JSON.stringify([owner, manager, id, callId])} id={id} callId={callId} manager={manager} onToggleSidebar={onToggleSidebar} />;
 }
 
 function ReviewView({ id, callId, manager, onToggleSidebar }: { id: string; callId?: string; manager?: string; onToggleSidebar?: () => void }) {
@@ -46,8 +47,10 @@ function ReviewView({ id, callId, manager, onToggleSidebar }: { id: string; call
     } catch (e) {
       if (current()) toast(t("weekly-review.start_failed", { error: errorText(e) }), "error");
     } finally {
-      startingRef.current = false;
-      if (alive.current) setStarting(false);
+      if (current()) {
+        startingRef.current = false;
+        setStarting(false);
+      }
     }
   };
   if (review?.state === "ready" && call && review.pages?.length) return <ReviewCall review={review} call={call} manager={manager} onToggleSidebar={onToggleSidebar} />;

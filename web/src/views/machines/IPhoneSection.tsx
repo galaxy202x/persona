@@ -5,7 +5,7 @@
 // those runs, Forget in a paired iPhone's menu. Developer Mode and the iPhone's own consent are given on the iPhone, so
 // for those the section says where. The hub is asked again when the page opens, every 2 s while a job runs and every
 // 5 s while the next step is at the iPhone, only while the tab is shown.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { iphonePollEvery, iphoneView, newerIPhone, type IPhoneAction, type IPhoneRow, type IPhoneTone, type MachineIPhone } from "../../lib/iphone";
 import { stateName } from "../../lib/state-labels";
 import { Button, cx, EASE, IconButton, Menu, Spinner, useMenu } from "../../ui/atoms";
@@ -15,10 +15,38 @@ import { useMachineExtensionControl } from "./useMachineExtensionControl";
 import { t } from "../../i18n";
 
 export function IPhoneSection({ mid, iphone, online, mac }: { mid: string; iphone: MachineIPhone; online: boolean; mac: boolean }) {
-  // The action whose request is on the way: its row shows it at once, before the hub answers (principle 7).
-  const [asked, setAsked] = useState<{ action: IPhoneAction; device?: string } | null>(null);
+  // The action whose request is on the way, keyed per machine so switching A -> B -> A keeps A's fence until its POST settles (principle 7).
+  const [askedByMid, setAskedByMid] = useState<ReadonlyMap<string, { action: IPhoneAction; device?: string }>>(() => new Map());
   const menu = useMenu();
-  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{ mid: string; device: string } | null>(null);
+  const mountedRef = useRef(true);
+  const runSeqRef = useRef(0);
+  const runningByMidRef = useRef<Map<string, number>>(new Map());
+  const closeMenuRef = useRef(menu.close);
+  closeMenuRef.current = menu.close;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const runningByMid = runningByMidRef.current;
+    return () => {
+      mountedRef.current = false;
+      runSeqRef.current += 1;
+      runningByMid.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    setMenuState(null);
+    closeMenuRef.current();
+  }, [mid]);
+
+  useEffect(() => {
+    if (!online) {
+      setMenuState(null);
+      closeMenuRef.current();
+    }
+  }, [online]);
+
   const { shown, enabled, saving, checking, toggle, postAction, recheck } = useMachineExtensionControl({
     mid,
     resource: "iphone",
@@ -30,12 +58,33 @@ export function IPhoneSection({ mid, iphone, online, mac }: { mid: string; iphon
       on ? t("machines-iphonesection.turn_on_failed", { error }) : t("machines-iphonesection.turn_off_failed", { error }),
   });
 
+  const asked = askedByMid.get(mid) ?? null;
+  const menuFor = menuState?.mid === mid ? menuState.device : null;
+
   const run = async (action: IPhoneAction, device?: string) => {
-    setAsked({ action, device });
+    const targetMid = mid;
+    if (runningByMidRef.current.has(targetMid)) return;
+    const seq = ++runSeqRef.current;
+    runningByMidRef.current.set(targetMid, seq);
+    setAskedByMid((cur) => {
+      const next = new Map(cur);
+      next.set(targetMid, { action, device });
+      return next;
+    });
     try {
       await postAction(action, device ? { device } : {});
     } finally {
-      setAsked(null);
+      if (runningByMidRef.current.get(targetMid) === seq) {
+        runningByMidRef.current.delete(targetMid);
+        if (mountedRef.current) {
+          setAskedByMid((cur) => {
+            if (!cur.has(targetMid)) return cur;
+            const next = new Map(cur);
+            next.delete(targetMid);
+            return next;
+          });
+        }
+      }
     }
   };
 
@@ -108,7 +157,7 @@ export function IPhoneSection({ mid, iphone, online, mac }: { mid: string; iphon
                         run={run}
                         menuOpen={menuFor === r.device.id && !!menu.anchor}
                         openMenu={(e) => {
-                          setMenuFor(r.device.id);
+                          setMenuState({ mid, device: r.device.id });
                           menu.open(e);
                         }}
                       />

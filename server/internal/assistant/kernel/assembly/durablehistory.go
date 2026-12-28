@@ -112,23 +112,43 @@ type historyLoopPorts struct {
 }
 
 // RunHistoryLoop does bounded revision-driven pulls, without a session subscription or a connected UI. It also catches
-// up after manager/node reconnects and rollback, and keeps the logical, conversation-switch and machine-fallback
-// sweeps on the same cadence as before.
+// up after manager/node reconnects and rollback, while keeping logical, conversation-switch and machine-fallback
+// sweeps decoupled from slow durable-history sweeps so switches and queued inputs are never head-of-line blocked.
 func RunHistoryLoop(ctx context.Context, history *durablehistory.Component, p HistoryLoopPorts) {
 	if _, ok := p.Store().(durablehistory.PageStore); !ok {
 		return
 	}
+	histWake := make(chan struct{}, 1)
+	histDone := make(chan struct{})
+	go func() {
+		defer close(histDone)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-histWake:
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if st := history.DB(ctx); st != nil {
+				history.Sweep(ctx, st)
+			} else if st, ok := p.Store().(durablehistory.PageStore); ok && p.HasLogicalIndex(ctx) {
+				syncCtx := context.WithValue(context.WithValue(ctx, histguard.LogicalSourceKey{}, true), histguard.LogicalHistoryOnlyKey{}, true)
+				history.Sweep(syncCtx, st)
+			}
+		}
+	}()
+	defer func() { <-histDone }()
 	history.Wake()
 	wake := history.Wakes()
 	for {
 		p.LogicalSweep(ctx)
 		p.ConvSwitchWake()
 		p.MachineFallbackSweep(ctx, time.Now())
-		if st := history.DB(ctx); st != nil {
-			history.Sweep(ctx, st)
-		} else if st, ok := p.Store().(durablehistory.PageStore); ok && p.HasLogicalIndex(ctx) {
-			syncCtx := context.WithValue(context.WithValue(ctx, histguard.LogicalSourceKey{}, true), histguard.LogicalHistoryOnlyKey{}, true)
-			history.Sweep(syncCtx, st)
+		select {
+		case histWake <- struct{}{}:
+		default:
 		}
 		timer := time.NewTimer(5 * time.Second)
 		select {

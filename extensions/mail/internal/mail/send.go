@@ -209,7 +209,7 @@ type Draft = wire.Draft
 
 func ParseSend(args json.RawMessage) (Draft, error) {
 	var d Draft
-	if err := json.Unmarshal(args, &d); err != nil {
+	if err := DecodeStrictJSON(args, &d, true); err != nil {
 		return Draft{}, fmt.Errorf("invalid arguments: %w", err)
 	}
 	if d.AccountID == "" {
@@ -250,7 +250,7 @@ func AttachmentTargets(d Draft) string {
 func (s *IMAP) writeAttachments(ctx context.Context, d Draft, w *gomail.Writer) error {
 	left := int64(MaxAttachmentBytes)
 	for _, f := range d.Attachments {
-		_, err := s.ReadAttachment(ctx, d.AccountID.String(), f.UID, f.Mailbox, f.ID.String(), left, func(a Attachment, r io.ReadSeeker) error {
+		_, err := s.ReadAttachmentWithValidity(ctx, d.AccountID.String(), f.UID, f.Mailbox, f.UIDValidity, f.ID.String(), left, func(a Attachment, r io.ReadSeeker) error {
 			if a.Filename != f.Filename {
 				return errAttachmentNotFound
 			}

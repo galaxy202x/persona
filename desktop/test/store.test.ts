@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -82,4 +82,39 @@ test("settled write chains release their static pendingWrites entry after normal
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(pendingWrites.has(file), false, "failed write chain must also be evicted from static pendingWrites");
+});
+
+test("update rejects non-ENOENT read errors instead of overwriting existing state, while still recovering corrupt JSON", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "persona-store-eacces-"));
+  t.after(async () => {
+    await chmod(join(directory, "desktop-state.json"), 0o600).catch(() => {});
+    await rm(directory, { recursive: true, force: true });
+  });
+  const file = join(directory, "desktop-state.json");
+  const store = new JSONStore(file);
+  await store.update({ hub: "https://keep.example/", recentHubs: ["https://keep.example/"] });
+
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    // Make existing state unreadable (EACCES) while parent directory remains writable:
+    // update() must fail rather than treating the read error as ENOENT and wiping saved fields.
+    await chmod(file, 0o000);
+    await assert.rejects(store.update({ window: { width: 1024 } }), (err: NodeJS.ErrnoException) => err.code === "EACCES");
+    await chmod(file, 0o600);
+    const preserved = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(preserved.hub, "https://keep.example/", "transient EACCES must not wipe saved hub");
+    assert.deepEqual(preserved.recentHubs, ["https://keep.example/"]);
+    assert.deepEqual(await readdir(directory), ["desktop-state.json"]);
+
+    // Subsequent write succeeds and merges with preserved fields.
+    await store.update({ window: { width: 1024 } });
+    const merged = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(merged.hub, "https://keep.example/");
+    assert.equal(merged.window.width, 1024);
+  }
+
+  // Corrupt JSON on disk still returns undefined from read() and allows Setup to recover via update().
+  await writeFile(file, "{truncated", "utf8");
+  assert.equal(await store.read(), undefined);
+  await store.update({ hub: "https://recovered.example/" });
+  assert.deepEqual(await store.read(), { hub: "https://recovered.example/" });
 });

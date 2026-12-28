@@ -94,10 +94,12 @@ type ThreadFilter struct {
 	ownerPane map[string]string
 	// agentPane reports the pane of a live agent for a public thread id.
 	agentPane func(id string) (string, bool)
+	// sameDir reports whether two cwd values identify the same directory.
+	sameDir func(left, right string) bool
 }
 
 // NewThreadFilter builds the selection filter.
-func NewThreadFilter(pane, waitCwd, resolvedCwd string, began time.Time, ownerPane map[string]string, agentPane func(id string) (string, bool)) ThreadFilter {
+func NewThreadFilter(pane, waitCwd, resolvedCwd string, began time.Time, ownerPane map[string]string, agentPane func(id string) (string, bool), sameDir func(left, right string) bool) ThreadFilter {
 	return ThreadFilter{
 		pane:        pane,
 		waitCwd:     waitCwd,
@@ -105,20 +107,28 @@ func NewThreadFilter(pane, waitCwd, resolvedCwd string, began time.Time, ownerPa
 		began:       began,
 		ownerPane:   ownerPane,
 		agentPane:   agentPane,
+		sameDir:     sameDir,
 	}
 }
 
-// MetaAccepts is the cheap completed-index gate that runs before a rollout is
-// opened/parsed or its public id is registered. It reads only index metadata:
-// subagent rollouts, a directory other than the wait's (raw or symlink-resolved)
-// and a file older than the wait's start window are rejected without IO.
+// MetaAccepts is the completed-index gate that runs before a rollout is
+// opened/parsed or its public id is registered. Subagent rollouts and files
+// older than the wait's start window are rejected before directory identity
+// lookup. Fresh cwd candidates use the raw, symlink-resolved or injected
+// equivalent directory identity port.
 func (f ThreadFilter) MetaAccepts(sub bool, cwd string, mtime time.Time) bool {
-	return !sub && (cwd == f.waitCwd || cwd == f.resolvedCwd) &&
-		!mtime.Before(f.began.Add(-time.Second))
+	return !sub && !mtime.Before(f.began.Add(-time.Second)) && f.cwdMatches(cwd)
+}
+
+func (f ThreadFilter) cwdMatches(cwd string) bool {
+	if cwd == f.waitCwd || cwd == f.resolvedCwd {
+		return true
+	}
+	return f.sameDir != nil && (f.sameDir(cwd, f.waitCwd) || f.sameDir(cwd, f.resolvedCwd))
 }
 
 // SelectNewThreads applies rule 3's filters in the original order: subagent
-// rollouts, directory match (raw or symlink-resolved), freshness of the file
+// rollouts, directory match (raw, symlink-resolved or equivalent), freshness of the file
 // and of the parsed thread start, blank first message, dedup by public id,
 // ownership by another pane's process and a live agent in another pane.
 func SelectNewThreads(candidates []ThreadCandidate, f ThreadFilter) []Thread {

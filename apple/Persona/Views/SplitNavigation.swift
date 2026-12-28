@@ -69,6 +69,9 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
     /// triggers a safe-area feedback loop, #12777).
     @State private var listPad: CGFloat = Theme.Space.l
     @State private var pagePad: CGFloat = Theme.Space.l
+    /// Window bottom safe-area inset measured under side bars on unfolded iPhone Duo landscape, shared across both
+    /// split columns so the left sidebar footer and right chat composer align on one crisp bottom baseline.
+    @State private var windowSafeBottom: CGFloat = 0
     #else
     /// No system bars down the side off iOS (#9310): visionOS's split passes `SplitDetail` none, as the Mac's does.
     private var sideBars: Bool { false }
@@ -225,6 +228,12 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
             #if os(iOS)
             .environment(\.duoRegularWindow, true)
             .environment(\.leadingIconRailShown, leadingRail)
+            .environment(\.duoExpandedSafeBottom, DuoExpandedBottomLayout.isActive(
+                isPhone: UIDevice.current.userInterfaceIdiom == .phone,
+                isRegularWidth: true,
+                sideBars: sideBars
+            ) ? windowSafeBottom : nil)
+            .background { readsSafeBottom { if abs(windowSafeBottom - $0) >= 1 { windowSafeBottom = $0 } } }
             .background {
                 if rootsSwap, let unified {
                     SplitKeyboardShortcuts(
@@ -384,6 +393,12 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
     @ViewBuilder private func readsSafeTop(_ read: @escaping (CGFloat) -> Void) -> some View {
         if sideBars {
             Color.clear.onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.top.rounded() }, action: read)
+        }
+    }
+
+    @ViewBuilder private func readsSafeBottom(_ read: @escaping (CGFloat) -> Void) -> some View {
+        if sideBars && UIDevice.current.userInterfaceIdiom == .phone {
+            Color.clear.onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom.rounded() }, action: read)
         }
     }
 
@@ -650,7 +665,69 @@ extension EnvironmentValues {
     /// The system puts its bars down the side beside the next `SplitNavigation` (the Sidebar layout on the open iPhone Duo
     /// on its side): its columns take a top margin (#4853).
     @Entry var splitSideBars = false
+    /// Measured window bottom safe-area inset on unfolded iPhone Duo in landscape (`DuoExpandedBottomLayout.isActive`);
+    /// `nil` on folded outer Duo, compact iPhones, unfolded Duo portrait, and iPads so those layouts stay untouched.
+    @Entry var duoExpandedSafeBottom: CGFloat? = nil
     #endif
+}
+
+/// Unified bottom-edge clearance contract for unfolded iPhone Duo in landscape (`sideBars == true`, regular width,
+/// phone idiom). Aligns the left sidebar footer (`New Chat` + `Search | Settings`) and the right chat composer on one
+/// baseline above the Home Indicator and display corners, preventing both excess composer whitespace and sidebar
+/// bottom clipping. All other postures return `false` for `isActive` and remain unchanged.
+nonisolated enum DuoExpandedBottomLayout {
+    static func isActive(
+        isPhone: Bool,
+        isRegularWidth: Bool,
+        sideBars: Bool,
+        inDrawer: Bool = false
+    ) -> Bool {
+        isPhone && isRegularWidth && sideBars && !inDrawer
+    }
+
+    /// Distance from the physical screen bottom edge to the bottom of the right chat composer when resting (no docked
+    /// software keyboard). Clears the Home Indicator and curved display corners while removing the stacked
+    /// `safeAreaInsets.bottom + extra padding` void.
+    static func restingBottomClearance(windowSafeBottom: CGFloat) -> CGFloat {
+        windowSafeBottom > 0 ? Theme.Space.l + Theme.Space.xs : Theme.Space.l
+    }
+
+    /// Bottom padding for `ChatView.mainFooter` / `ShellHome.homeFooter`.
+    /// When `duoLandscapeClearance` is non-nil (unfolded Duo landscape with no docked software keyboard, where container
+    /// bottom safe area is ignored), applies that exact clearance from the screen bottom; otherwise preserves existing
+    /// `Theme.Space.xs` (typing) / `Theme.Space.s` (idle).
+    static func chatFooterBottomPadding(
+        duoLandscapeClearance: CGFloat?,
+        composerTyping: Bool
+    ) -> CGFloat {
+        if let duoLandscapeClearance { return duoLandscapeClearance }
+        return composerTyping ? Theme.Space.xs : Theme.Space.s
+    }
+
+    /// Bottom padding for the left sidebar's `shellFooter`.
+    /// On unfolded Duo landscape (`duoLandscapeSafeBottom != nil`), aligns the 44 pt sidebar capsules on the exact
+    /// vertical midline of the ~48 pt single-line composer while keeping them cleanly clear of the screen bottom edge
+    /// even if `NavigationSplitView`'s primary column reports zero bottom safe area.
+    static func sidebarFooterBottomPadding(
+        duoLandscapeSafeBottom: CGFloat?,
+        isDuoRegularSidebar: Bool
+    ) -> CGFloat {
+        if let safeBottom = duoLandscapeSafeBottom {
+            return restingBottomClearance(windowSafeBottom: safeBottom) + Theme.Space.xxs
+        }
+        return isDuoRegularSidebar ? Theme.Space.s : Theme.Space.m
+    }
+
+    /// Effective transcript overlap under a floating composer (`ChatView.underFooter`).
+    /// When the chat pane ignores container bottom safe area on Duo landscape, `footerHeight` already includes the
+    /// bottom clearance down to the physical bottom edge, so `paneSafeBottom` must not be added a second time.
+    static func floatingUnderFooter(
+        footerHeight: CGFloat,
+        paneSafeBottom: CGFloat,
+        ignoresContainerBottomSafeArea: Bool
+    ) -> CGFloat {
+        ignoresContainerBottomSafeArea ? footerHeight : footerHeight + paneSafeBottom
+    }
 }
 
 /// Brings a `SplitNavigation`'s list column back, or (the Sidebar layout's Persona page, its sidebar button, #6332)

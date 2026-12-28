@@ -186,7 +186,7 @@ func (n *Node) reconcileQuietCodexTurnWith(p *assistantProc, turn staleCodexTurn
 	}
 	p.cx.requestTaskSync()
 	n.logf("assistant codex %s: thread/read confirmed the quiet turn ended", short(p.id))
-	n.emitDelta(p.id, "")
+	n.emitLive(p, "")
 	n.notifySessions()
 }
 
@@ -223,7 +223,7 @@ func (n *Node) recycleQuietCodexTurnWith(p *assistantProc, turn staleCodexTurn, 
 	n.clearTasks(p.id)
 	n.logf("assistant codex %s: thread/read timed out after %s of inactivity; recycled process with empty background inventory",
 		short(p.id), p.quiet().Round(time.Second))
-	n.emitDelta(p.id, "")
+	n.emitLive(p, "")
 	n.notifySessions()
 }
 

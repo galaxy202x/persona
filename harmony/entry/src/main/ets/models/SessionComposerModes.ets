@@ -186,6 +186,7 @@ export class SessionComposerModes {
   private stagedSource: Fields | undefined;
   /** What this device asked of the ultracode switch while its request is out. */
   @Trace ultracodeAsk: UltracodeAsk | undefined = undefined;
+  private savingUltracode: boolean = false;
   private sequence: number = 0;
   private key: string = '';
   private owner: ClientModel | undefined;
@@ -213,6 +214,8 @@ export class SessionComposerModes {
     this.pending = '';
     this.stagedSource = undefined;
     this.stagedSwitch = undefined;
+    this.ultracodeAsk = undefined;
+    this.savingUltracode = false;
     this.locked = false;
   }
 
@@ -263,7 +266,8 @@ export class SessionComposerModes {
   /** This device's ask counts while its request is out and while the node says the change waits for the turn. */
   ultracodeSwitch(client: ClientModel): UltracodeSwitch {
     const d = this.data(client);
-    return ultracodeSwitch(d, this.saving || Wire.bool(d, 'ultracode_pending') ? this.ultracodeAsk : undefined);
+    const active = !!this.current(client) && (this.savingUltracode || Wire.bool(d, 'ultracode_pending'));
+    return ultracodeSwitch(d, active ? this.ultracodeAsk : undefined);
   }
 
   // readData() is stable only for one roster row and raw revision. A mode reply (including a clear)
@@ -466,14 +470,15 @@ export class SessionComposerModes {
     const needLaunchers = this.canSwitchLauncher(client);
     if (!needModels && !needLaunchers) return;
     const seq = this.sequence;
+    const admit = (): boolean => seq === this.sequence && !!this.current(client);
     this.loading = true;
     try {
       const mid = row.machine || client.mainMachineId;
       const modelPromise: Promise<Fields | undefined> = needModels
-        ? this.repo.call('/api/v1/machines/' + encodeURIComponent(mid) + '/launchers/' + encodeURIComponent(launcher(row)) + '/models')
+        ? this.repo.call('/api/v1/machines/' + encodeURIComponent(mid) + '/launchers/' + encodeURIComponent(launcher(row)) + '/models', 'GET', {}, '', admit)
         : Promise.resolve(undefined);
       const launcherPromise: Promise<Fields | undefined> = needLaunchers
-        ? this.repo.call('/api/v1/machines/' + encodeURIComponent(mid) + '/launchers').catch((): Fields => Wire.payload([], []))
+        ? this.repo.call('/api/v1/machines/' + encodeURIComponent(mid) + '/launchers', 'GET', {}, '', admit).catch((): Fields => Wire.payload([], []))
         : Promise.resolve(undefined);
       const modelResult = await modelPromise;
       const launcherResult = await launcherPromise;
@@ -488,7 +493,7 @@ export class SessionComposerModes {
     } catch (_) {
       if (this.current(client) && seq === this.sequence) this.error = 'flow_models_offline';
     } finally {
-      if (this.current(client) && seq === this.sequence) this.loading = false;
+      if (seq === this.sequence) this.loading = false;
     }
   }
 
@@ -544,7 +549,7 @@ export class SessionComposerModes {
       }
       return false;
     } finally {
-      if (this.current(client) && seq === this.sequence) this.saving = false;
+      if (seq === this.sequence) this.saving = false;
     }
   }
 
@@ -599,8 +604,10 @@ export class SessionComposerModes {
       : Wire.payload([field === 'custom_model' ? 'model' : field === 'header_permission' ? 'permission_mode' : field], [value]);
     if (!plan && field === 'effort') body['queue_effort'] = true;
     this.saving = true;
+    this.savingUltracode = field === 'ultracode';
     this.error = '';
     if (field === 'ultracode') this.ultracodeAsk = { on: value === 'on' };
+    let ultracodeConfirmed = false;
     // Recheck the exact intent after journaling: a live push can turn a queue into a cancel, or
     // a normal pick into an unsafe immediate switch. Never apply a previous sheet's intent.
     let source = row.readData();
@@ -621,10 +628,14 @@ export class SessionComposerModes {
       }
       const result = await repo.call(path, 'POST', body, op, (): boolean => admitted(op, !!plan?.clearLauncher));
       if (!this.current(client) || this.sequence !== seq) return false;
+      if (field === 'ultracode') ultracodeConfirmed = true;
       if (!plan && field !== 'service_tier') this.pending = Wire.text(result, 'pending_effort');
       this.reconcileSwitch(client, seq, source, result);
       await client.refresh();
       this.reconcileSwitch(client, seq);
+      if (field === 'ultracode' && this.sequence === seq && (!this.current(client) || !Wire.bool(this.data(client), 'ultracode_pending'))) {
+        this.ultracodeAsk = undefined;
+      }
       // A live Agent takes separate mode requests. Only restore a level if a confirmed
       // switch actually reset it to this model's default. Never overwrite a newer choice.
       if (target && keep && this.sequence === seq && this.current(client) && showing()) {
@@ -648,10 +659,14 @@ export class SessionComposerModes {
       if (this.current(client) && this.sequence === seq) {
         this.error = mapSessionModeSwitchError(e as Object as Fields);
       }
-      if (field === 'ultracode') this.ultracodeAsk = undefined;
+      if (field === 'ultracode' && seq === this.sequence) this.ultracodeAsk = undefined;
       return false;
     } finally {
-      if (this.current(client) && seq === this.sequence) this.saving = false;
+      if (seq === this.sequence) {
+        this.saving = false;
+        this.savingUltracode = false;
+        if (field === 'ultracode' && !ultracodeConfirmed) this.ultracodeAsk = undefined;
+      }
     }
   }
 }

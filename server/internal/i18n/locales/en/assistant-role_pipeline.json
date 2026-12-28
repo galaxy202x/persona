@@ -19,6 +19,7 @@
   "reason_closed": "The pipeline is closed.",
   "reason_archived": "The pipeline was archived.",
   "reason_task_waiting": "The task is waiting on another step before the pipeline continues.",
+  "reason_user_check": "The supervisor accepted the work. The pipeline is waiting for your check.",
   "reason_handoff_pending": "The pipeline is handing off to the next stage.",
   "err_revision_conflict": "The pipeline changed since it was loaded. Refresh and try again.",
   "err_action_not_allowed": "This action is not available for the pipeline's current state.",

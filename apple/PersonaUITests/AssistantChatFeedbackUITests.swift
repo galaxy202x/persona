@@ -18,7 +18,7 @@ final class AssistantChatFeedbackUITests: XCTestCase {
                                "-app.navigation", "tabs", "-shell.tabs.noticeSeen", "YES",
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"] + extra
         app.launchPinned()
-        XCTAssertTrue(app.buttons["persona-avatar"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(element("persona-avatar", in: app).waitForExistence(timeout: 15))
         return app
     }
 
@@ -31,14 +31,14 @@ final class AssistantChatFeedbackUITests: XCTestCase {
         let working = element("assistant-working-subtitle", in: app)
         XCTAssertTrue(working.waitForExistence(timeout: 15))
         XCTAssertEqual(working.label, "Working…")
-        let title = app.buttons["persona-avatar"].firstMatch
+        let title = element("persona-avatar", in: app)
         let titleFrame = title.frame
         XCTAssertLessThanOrEqual(titleFrame.maxY, working.frame.minY)
         let sidebarFrame = app.buttons["assistant-sidebar-button"].firstMatch.frame
         app.terminate()
 
         let connecting = try launch(main, extra: ["-showConnection", "connecting"])
-        let connectingTitle = connecting.buttons["persona-avatar"].firstMatch
+        let connectingTitle = element("persona-avatar", in: connecting)
         XCTAssertTrue(connectingTitle.label.contains("Connecting"))
         XCTAssertFalse(element("assistant-working-subtitle", in: connecting).exists)
         XCTAssertEqual(connectingTitle.frame.minY, titleFrame.minY, accuracy: 1)
@@ -58,7 +58,7 @@ final class AssistantChatFeedbackUITests: XCTestCase {
         let composer = element("shell-composer-field", in: app)
         XCTAssertTrue(composer.waitForExistence(timeout: 15))
         let composerFrame = composer.frame
-        let title = app.buttons["persona-avatar"].firstMatch
+        let title = element("persona-avatar", in: app)
         let titleText = title.label
         let message = app.staticTexts[pending].firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 15))

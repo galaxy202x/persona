@@ -4,12 +4,12 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module';
 // Run the sidebar handlers, projections and journal on the host. Only native APIs and ArkUI builders are replaced.
 export function registerSidebarGroupHost() {
   const nativeImports = ['@kit.ArkUI', '@kit.ArkTS', '../platform/HubTransport', '../platform/LocalStore',
-    '../design/Colors', '../design/Symbols', '../design/Tokens', '../design/Strings',
+    '../design/Colors', '../design/Controls', '../design/Symbols', '../design/Tokens', '../design/Strings',
     '../models/ClientModel', '../models/ToastCenter', '../platform/Haptics', './DeviceLook', './DirectionBranch'];
   return registerHooks({
     resolve(spec, context, next) {
       if (nativeImports.includes(spec) || (context.parentURL?.endsWith('/SidebarLayoutSettings.ets') &&
-        ['../design/Controls', '../design/NormalizedPrimitives', '../platform/NativeEnvironment', './LayoutMoveButtons'].includes(spec))) {
+        ['../design/NormalizedPrimitives', '../platform/NativeEnvironment', './LayoutMoveButtons'].includes(spec))) {
         return { url: 'wave44a:native', shortCircuit: true };
       }
       if (spec.startsWith('.') && context.parentURL?.includes('/main/ets/')) {

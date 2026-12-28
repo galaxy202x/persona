@@ -46,6 +46,9 @@ func (a *app) nativeList(ctx context.Context, args toolArgs) (any, error) {
 	if p == "" {
 		p = "/"
 	}
+	if err := validateRemotePath(p); err != nil {
+		return map[string]any{"ok": false, "error": "bad_path", "message": err.Error()}, nil
+	}
 	driveID, _, err := rt.web.resolveWorkDrive(ctx)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_logged_in", "message": safeErr(err, 500)}, nil
@@ -134,8 +137,8 @@ func (a *app) nativeShareCreate(ctx context.Context, args toolArgs) (any, error)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_logged_in", "message": safeErr(err, 500)}, nil
 	}
-	// Resolve the shared path to a file id.
-	_, fileID, resolvedDrive, err := rt.web.resolvePath(ctx, driveID, p)
+	// Resolve the shared path to a folder or file id.
+	fileID, resolvedDrive, err := rt.web.resolveShareTarget(ctx, driveID, p)
 	if err != nil {
 		return map[string]any{"ok": false, "error": "not_found", "path": p, "message": safeErr(err, 500)}, nil
 	}

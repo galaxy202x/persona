@@ -53,6 +53,26 @@ for (const [name, conditions, times = 1] of [
   })
 }
 
+// An agy left open in a terminal for days says which conversation it has, by the lock it holds.
+for (const [name, terminal, unplaced, dead] of [
+  ['one that no terminal ever had is dead beside it', false, null, ['a']],
+  ['nor does it matter when an agy that says nothing started later', false, 500, ['a']],
+  ['an older agy that says nothing still counts', false, 80_000, []],
+  ['one that a terminal had stays at work', true, null, []],
+  ['a node program that does not tell them apart leaves it at work', false, undefined, []],
+]) {
+  test(`an older agy that has another conversation open: ${name}`, async () => {
+    const began = Date.now(), found = [], one = { id: 'a', waits: true, steps: 7, writtenAt: began - 60_000, terminal }
+    createDeadConversations({
+      suspects: () => found.length ? [] : [{ ...one }], dead: (s) => found.push(s.id), lives: () => true, log: assert.fail,
+      processes: async () => ({ oldest_agy: { pid: 1, at: began - 90_000 }, commands: null,
+        ...unplaced !== undefined && { oldest_unplaced: unplaced && { pid: 2, at: began - unplaced } } }),
+    }, TIMES)()
+    await sleep(8 * BETWEEN)
+    assert.deepEqual(found, dead)
+  })
+}
+
 test('once the agy that held a verdict up has ended, it is asked again', async () => {
   let runs = true
   const { dead, asked } = await look({ oldest: (n) => (n === 1 ? 90_000 : 500), lives: () => runs, meanwhile: () => { runs = false } })
@@ -129,12 +149,12 @@ test('a command runs when something runs that started with it, and what else run
 test('the node program is asked what runs, and nothing is claimed when it does not say', async () => {
   const asked = []
   const answer = (err, text) => (...call) => { asked.push(call.slice(0, 2)); call.at(-1)(err, text) }
-  const said = { oldest_agy: { pid: 7, at: 1000 }, commands: { [ID]: [2000, 3000], '': [] } }
+  const said = { oldest_agy: { pid: 7, at: 1000 }, oldest_unplaced: { pid: 8, at: 1500 }, commands: { [ID]: [2000, 3000], '': [] } }
   const found = await agyProcesses('/bin/persona-node', '/opt/agy', answer(null, JSON.stringify(said)))
   assert.deepEqual(asked, [['/bin/persona-node', ['node', 'agy-processes', '/opt/agy']]])
   const host = found.oldest_agy.at - 1000 // Linux counts from the host's start
   assert.ok(process.platform === 'linux' ? host > 0 && host < Date.now() - uptime() * 1000 + 2000 : host === 0, `host started at ${host}`)
-  assert.deepEqual(found, { oldest_agy: { pid: 7, at: host + 1000 }, commands: { [ID]: [host + 2000, host + 3000], '': [] } })
+  assert.deepEqual(found, { oldest_agy: { pid: 7, at: host + 1000 }, oldest_unplaced: { pid: 8, at: host + 1500 }, commands: { [ID]: [host + 2000, host + 3000], '': [] } })
   assert.deepEqual(await agyProcesses('n', 'agy', answer(null, '{"oldest_agy":null,"commands":null}')), { oldest_agy: null, commands: null })
   for (const [err, text] of [[new Error('no such command'), ''], [null, ''], [null, 'usage: …']]) {
     assert.equal(await agyProcesses('n', 'agy', answer(err, text)), undefined, `${err} ${text}`)

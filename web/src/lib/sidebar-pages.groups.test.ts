@@ -20,9 +20,6 @@ const PAGES = [
 const drawn = (prefs: SidebarPrefs, pages = PAGES) =>
   arrangeSections(pages, prefs).sections.map((s) => [s.id, s.title ?? "Pages", s.pages.map((p) => p.k)]);
 const ids = () => pageGroups(PAGES, getSidebarPrefs()).map((g) => g.id);
-// Put the everyday built-in pages explicitly under More so a case that checks extension groups and More keeps its
-// original scope (#45073 made them default to the Pages list; `hidden` is the user's own choice).
-const TUCKED_BUILTINS: SidebarPrefs = { ...NONE, hidden: ["home", "inbox", "routines", "settings"] };
 
 const saved = vi.fn<(prefs: SidebarPrefs) => void>();
 beforeEach(() => {
@@ -33,21 +30,14 @@ beforeEach(() => {
 afterEach(() => resetSidebarPrefs());
 
 describe("the default layout", () => {
-  it("lists the everyday built-ins in Pages by default, while grouped extension pages still fill up to EXTENSION_CAP", () => {
+  it("keeps built-ins out of Pages by default while grouped extension pages still fill up to EXTENSION_CAP", () => {
     const plain = PAGES.map(({ k }) => ({ k }));
-    // #45073: the everyday built-ins (home, inbox, routines, settings) stay in Pages by default.
-    expect(drawn(NONE, plain)).toEqual([["", "Pages", ["home", "inbox", "routines", "settings"]]]);
-    expect(arrangeSections(plain, NONE).more.map((p) => p.k)).toEqual(["p:console/today", "p:console/calendar", "p:notes/notes"]);
-    // an explicit choice puts the built-ins under More, as this test used to assert for the old default
-    expect(drawn(TUCKED_BUILTINS, plain)).toEqual([["", "Pages", []]]);
-    expect(arrangeSections(plain, TUCKED_BUILTINS).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
+    expect(drawn(NONE, plain)).toEqual([["", "Pages", []]]);
+    expect(arrangeSections(plain, NONE).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
     // grouped extension pages past EXTENSION_CAP wait under More
     const grouped = [...PAGES.slice(0, -1), { k: "p:x/a", group: WORK }, { k: "p:x/b", group: WORK }, { k: "p:x/c", group: WORK }, { k: "settings" }];
     expect(arrangeSections(grouped, NONE).sections[1].pages.map((p) => p.k)).toEqual(["p:console/today", "p:console/calendar", "p:x/a"]);
-    expect(arrangeSections(grouped, NONE).more.map((p) => p.k)).toEqual(["p:notes/notes", "p:x/b", "p:x/c"]);
-    // with the built-ins tucked explicitly, the extension cap still works and the built-ins wait under More
-    expect(arrangeSections(grouped, TUCKED_BUILTINS).sections[1].pages.map((p) => p.k)).toEqual(["p:console/today", "p:console/calendar", "p:x/a"]);
-    expect(arrangeSections(grouped, TUCKED_BUILTINS).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:notes/notes", "p:x/b", "p:x/c", "settings"]);
+    expect(arrangeSections(grouped, NONE).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:notes/notes", "p:x/b", "p:x/c", "settings"]);
   });
 });
 
@@ -55,26 +45,23 @@ describe("an extension's group", () => {
   it("omits entries after placement, including Settings, without promoting other extensions out of More", () => {
     const pages = [...PAGES, { k: "p:x/a", group: WORK }, { k: "p:x/b", group: WORK }];
     const omitted = new Set(["p:console/today", "p:notes/notes", "settings"]);
-    // the built-ins are tucked under More explicitly so omission stays the only filter under test
-    const { sections, more, keys } = arrangeSections(pages, TUCKED_BUILTINS, omitted);
+    const { sections, more, keys } = arrangeSections(pages, NONE, omitted);
     expect(sections[1].pages.map((page) => page.k)).toEqual(["p:console/calendar", "p:x/a"]);
     expect(more.map((page) => page.k)).toEqual(["home", "inbox", "routines", "p:x/b"]);
     expect(keys).toEqual(pages.map((page) => page.k).filter((key) => !omitted.has(key)));
   });
 
   it("places its pages in a group after Pages, titled as the manifest says", () => {
-    expect(drawn(TUCKED_BUILTINS)).toEqual([
+    expect(drawn(NONE)).toEqual([
       ["", "Pages", []],
       ["workbench", "工作台", ["p:console/today", "p:console/calendar"]],
     ]);
-    expect(arrangeSections(PAGES, TUCKED_BUILTINS).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:notes/notes", "settings"]);
+    expect(arrangeSections(PAGES, NONE).more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:notes/notes", "settings"]);
   });
 });
 
 describe("the user's arrangement", () => {
   it("overrides the manifest: a page moved to Pages or to the user's own group stays there, Settings included", () => {
-    // tuck the other everyday built-ins so the assertion is about the moves in this case, not the new default Pages
-    adoptSidebarPrefs(TUCKED_BUILTINS);
     setPageGroup("p:console/today", "");
     const life = addPageGroup(ids(), "生活");
     setPageGroup("routines", life);
@@ -104,7 +91,6 @@ describe("the user's arrangement", () => {
   });
 
   it("removes a user group in one save and returns its pages to their default groups", () => {
-    adoptSidebarPrefs(TUCKED_BUILTINS);
     const life = addPageGroup(ids(), "生活");
     placePage([], "routines", { group: life });
     placePage([], "p:console/today", { group: life });
@@ -114,7 +100,7 @@ describe("the user's arrangement", () => {
     removePageGroup(life);
 
     expect(saved).toHaveBeenCalledExactlyOnceWith({
-      ...TUCKED_BUILTINS, hidden: ["home", "settings"], shown: ["routines", "p:console/today"], groups: [{ id: "" }, { id: WORK.id }], assign: { inbox: WORK.id },
+      ...NONE, shown: ["routines", "p:console/today"], groups: [{ id: "" }, { id: WORK.id }], assign: { inbox: WORK.id },
     }, expect.any(Function));
     expect(drawn(getSidebarPrefs())).toEqual([
       ["", "Pages", ["routines"]],
@@ -123,17 +109,16 @@ describe("the user's arrangement", () => {
   });
 
   it("removing an extension's group returns its unplaced pages to More without losing any, and Undo brings it back", () => {
-    adoptSidebarPrefs(TUCKED_BUILTINS);
     const before = getSidebarPrefs();
     removePageGroup("workbench");
-    expect(saved).toHaveBeenCalledExactlyOnceWith({ ...TUCKED_BUILTINS, groups: [], assign: {}, removed: ["workbench"] }, expect.any(Function));
+    expect(saved).toHaveBeenCalledExactlyOnceWith({ ...NONE, groups: [], assign: {}, removed: ["workbench"] }, expect.any(Function));
     const after = arrangeSections(PAGES, getSidebarPrefs());
     expect(drawn(getSidebarPrefs())).toEqual([["", "Pages", []]]);
     expect(after.more.map((p) => p.k)).toEqual(["home", "inbox", "routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
     // every page is still reachable (shown + More)
     expect([...after.sections.flatMap((s) => s.pages), ...after.more].map((p) => p.k).sort()).toEqual(PAGES.map((p) => p.k).sort());
     restoreSidebarPrefs(before);
-    expect(drawn(getSidebarPrefs())).toEqual(drawn(TUCKED_BUILTINS));
+    expect(drawn(getSidebarPrefs())).toEqual(drawn(NONE));
   });
 
   it("a page moved to a group that is gone goes back to where it would be", () => {
@@ -158,8 +143,6 @@ describe("editing groups from an assistant that cannot see every extension", () 
   const shared = { id: "u:shared", title: "Shared" };
   const original = {
     ...NONE,
-    // the everyday built-ins are tucked under More explicitly so this case stays about other assistants' groups
-    hidden: ["home", "inbox", "routines", "settings"],
     groups: [work, { id: "" }, library, shared],
     assign: { "p:console/today": WORK.id, "p:console/calendar": shared.id, "p:library/index": library.id },
   };

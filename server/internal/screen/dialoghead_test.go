@@ -1,6 +1,9 @@
 package screen
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // #2553: the first line of the dialog holding the terminal, for "Needs You"'s reason.
 func TestDialogHead(t *testing.T) {
@@ -25,8 +28,10 @@ func TestDialogHead(t *testing.T) {
 
 // Only a notice that Enter closes is one: confirmations, permissions, pickers and questions never are.
 func TestNoticeOnly(t *testing.T) {
-	if !NoticeOnly(fixture(t, "claude-2.1.309-auto-mode-notice-120.txt")) {
-		t.Fatal("the auto mode notice")
+	for _, name := range []string{"claude-2.1.309-auto-mode-notice-120.txt", "claude-2.1.358-upgrade-notice-status-120.txt"} {
+		if !NoticeOnly(fixture(t, name)) {
+			t.Errorf("%s not taken for a notice", name)
+		}
 	}
 	for _, name := range []string{"claude-2.1.312-trust-162.txt", "claude-2.1.312-model-picker-162.txt",
 		"claude-2.1.316-danger-rm-120.txt", "claude-2.1.303-questions-preview-198.txt", "claude-2.1.316-multiselect-100.txt",
@@ -46,5 +51,44 @@ func TestNoticeOnly(t *testing.T) {
 	// The footer must be all there is: «Enter to continue · Tab to amend» offers more than closing.
 	if NoticeOnly("────────\n Note\n\n Enter to continue · Tab to amend\n") {
 		t.Fatal("a footer with more keys")
+	}
+}
+
+// Moving the exact notice footer above a status row must not turn a real choice into a notice.
+func TestNoticeOnlyRejectsChoicesAboveAStatusRow(t *testing.T) {
+	const status = "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents\n"
+	for _, name := range []string{
+		"claude-2.1.312-trust-162.txt", "claude-2.1.316-danger-rm-120.txt",
+		"claude-2.1.316-multiselect-100.txt", "claude-2.1.358-bypass-confirm-53.txt",
+	} {
+		text := fixture(t, name)
+		text = strings.NewReplacer(
+			"Enter to confirm · Esc to cancel", "Enter to continue · Esc to cancel",
+			"Enter to select · ↑/↓ to navigate · Esc to cancel", "Enter to continue · Esc to cancel",
+			"Esc to cancel · Tab to amend", "Enter to continue · Esc to cancel",
+		).Replace(text)
+		if !strings.Contains(text, "Enter to continue · Esc to cancel") {
+			t.Fatalf("%s: test did not put the notice footer on the dialog", name)
+		}
+		if NoticeOnly(text + status) {
+			t.Errorf("%s with a status row taken for a notice", name)
+		}
+	}
+	for name, text := range map[string]string{
+		"plan approval": "────────\n Approve this plan?\n ❯ 1. Approve\n   2. Reject\n\n",
+		"login and 2FA": "────────\n Log in to Claude\n ❯ 1. Browser login\n   2. Enter a 2FA code\n\n",
+	} {
+		if NoticeOnly(text + " Enter to continue · Esc to cancel\n" + status) {
+			t.Errorf("%s with a status row taken for a notice", name)
+		}
+	}
+	if NoticeOnly("────────\n Old notice\n Enter to continue · Esc to cancel\n ❯ 1. Yes\n" + status) {
+		t.Fatal("a selected row below an old notice footer taken for a notice")
+	}
+	if NoticeOnly("────────\n Old notice\n Enter to continue · Esc to cancel\n Enter to confirm · Esc to cancel\n" + status) {
+		t.Fatal("a confirmation footer below an old notice footer taken for a notice")
+	}
+	if NoticeOnly("────────\n Old notice\n Enter to continue · Esc to cancel\n Enter to continue · Tab to amend\n" + status) {
+		t.Fatal("a richer footer below an old notice footer taken for a notice")
 	}
 }

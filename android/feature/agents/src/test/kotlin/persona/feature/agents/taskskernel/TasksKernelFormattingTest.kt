@@ -196,6 +196,7 @@ class TasksKernelFormattingTest {
             CoreTaskNeedsKind.Tool to R.string.agents_tasks_kernel_needs_tool,
             CoreTaskNeedsKind.Secret to R.string.agents_tasks_kernel_needs_secret,
             CoreTaskNeedsKind.Form to R.string.agents_tasks_kernel_needs_form,
+            CoreTaskNeedsKind.Terminal to R.string.agents_tasks_kernel_needs_terminal,
         )
         for ((kind, expectedRes) in expectedByKind) {
             val row = summary("t-${kind.raw}", "Task", CoreTaskPhase.NeedsYou).copy(needs = CoreTaskNeeds(kind = kind))

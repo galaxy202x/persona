@@ -180,6 +180,8 @@ const claimBase = (id: string) => `/extensions/${enc(id)}/-/health-claim`;
 export function isOfficialHealthExtension(d: HubExtensionDetail | null | undefined): boolean {
   if (!d || d.id !== HEALTH_EXTENSION_ID) return false;
   if (d.source !== "installed" || d.attached || d.read_only) return false;
+  if (d.official_package !== undefined) return d.official_package === true;
+  if (d.market_signature?.state) return d.market_signature.state === "official";
   const market = marketOf(d.origin) || d.market || "";
   return market === "official";
 }

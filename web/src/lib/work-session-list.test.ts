@@ -89,4 +89,79 @@ describe("WorkSessionList", () => {
     expect(state.has("direction")).toBe(false);
     expect(state.has("group_by")).toBe(false);
   });
+
+  it("queues more() when clicked during an in-flight invalidate refresh instead of silently dropping it", async () => {
+    mock.mockResolvedValueOnce(page(rows(PAGE_SIZE), "r1", more));
+    const list = new WorkSessionList(query);
+    await list.load();
+    expect(list.getSnapshot().rows).toHaveLength(PAGE_SIZE);
+
+    let resolveRefresh!: (value: unknown) => void;
+    const refresh = new Promise((resolve) => { resolveRefresh = resolve; });
+    mock
+      .mockReturnValueOnce(refresh as ReturnType<typeof api>)
+      .mockResolvedValueOnce(page(rows(2, 100 + PAGE_SIZE), "r2"));
+
+    list.invalidate();
+    await vi.waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
+
+    // User clicks "Load more" while the background refresh is still in flight.
+    const morePromise = list.more();
+    resolveRefresh(page(rows(PAGE_SIZE, 100), "r2", "r2-page-2"));
+    await morePromise;
+
+    expect(mock).toHaveBeenCalledTimes(3);
+    expect(requestParams()[2].get("cursor")).toBe("r2-page-2");
+    expect(list.getSnapshot()).toMatchObject({
+      rows: rows(52, 100),
+      hasMore: false,
+      loading: false,
+    });
+  });
+
+  it("reloads the expanded prefix atomically when both more() and invalidate() arrive mid-flight", async () => {
+    mock.mockResolvedValueOnce(page(rows(PAGE_SIZE), "r1", more));
+    const list = new WorkSessionList(query);
+    await list.load();
+
+    let resolveRefresh!: (value: unknown) => void;
+    const refresh = new Promise((resolve) => { resolveRefresh = resolve; });
+    mock
+      .mockReturnValueOnce(refresh as ReturnType<typeof api>)
+      .mockResolvedValueOnce(page(rows(PAGE_SIZE, 200), "r3", "r3-page-2"))
+      .mockResolvedValueOnce(page(rows(2, 200 + PAGE_SIZE), "r3"));
+
+    list.invalidate();
+    await vi.waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
+
+    const morePromise = list.more();
+    list.invalidate();
+    resolveRefresh(page(rows(PAGE_SIZE, 100), "r2", "r2-page-2"));
+    await morePromise;
+
+    expect(list.getSnapshot()).toMatchObject({
+      rows: rows(52, 200),
+      hasMore: false,
+      loading: false,
+    });
+  });
+
+  it("clears snapshot.loading and notifies subscribers when stop() aborts an in-flight load", async () => {
+    let signal: AbortSignal | undefined;
+    mock.mockImplementationOnce((_url, init) => {
+      signal = init?.signal ?? undefined;
+      return new Promise(() => {}) as ReturnType<typeof api>;
+    });
+    const list = new WorkSessionList(query);
+    const snapshots: boolean[] = [];
+    list.subscribe(() => snapshots.push(list.getSnapshot().loading));
+
+    void list.load();
+    await vi.waitFor(() => expect(list.getSnapshot().loading).toBe(true));
+
+    list.stop();
+    expect(signal?.aborted).toBe(true);
+    expect(list.getSnapshot().loading).toBe(false);
+    expect(snapshots).toEqual([true, false]);
+  });
 });

@@ -53,7 +53,7 @@ func (h *ownedWorktreeTestHost) AgentCwd(context.Context, string, string) (strin
 }
 func (h *ownedWorktreeTestHost) DesktopLauncher(string) bool { return false }
 func (h *ownedWorktreeTestHost) StartFailed(error) bool      { return false }
-func (h *ownedWorktreeTestHost) LaunchStopped(context.Context, string, string, bool) bool {
+func (h *ownedWorktreeTestHost) LaunchStopped(context.Context, string, string, bool, bool) bool {
 	return true
 }
 func (h *ownedWorktreeTestHost) StartSession(context.Context, json.RawMessage) (*proto.Session, any, error) {

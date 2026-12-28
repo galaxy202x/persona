@@ -294,7 +294,7 @@ func (s *importer) readerDay(start time.Time) ([]segment, error) {
 	}
 	var rows []line
 	dayStart := start.UnixMilli()
-	dayStop := start.AddDate(0, 0, 1).UnixMilli()
+	dayStop := localDayEnd(start).UnixMilli()
 	for _, f := range files {
 		id, ok := strings.CutSuffix(f.Name(), ".json")
 		if !ok || !hexKey.MatchString(id) {

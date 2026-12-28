@@ -1,11 +1,8 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestDisplayMirrorUpdatesAndResolvesTogether(t *testing.T) {
@@ -969,34 +965,11 @@ func TestDisplayMirrorRecordedReceiptRejectsArbitraryAlias(t *testing.T) {
 
 func mirrorManagerRequests(t *testing.T, h *Hub) <-chan assistantwire.HTTPRequest {
 	t.Helper()
-	hubIn, assistantOut := io.Pipe()
-	assistantIn, hubOut := io.Pipe()
-	hp, ap := rpc.New("h", hubOut), rpc.New("a", assistantOut)
 	got := make(chan assistantwire.HTTPRequest, 8)
-	ap.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
-		if method != assistantwire.MethodHTTP {
-			return nil, errors.New("unexpected " + method)
-		}
-		var req assistantwire.HTTPRequest
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, err
-		}
+	connectReplyStatusManager(t, h, func(req assistantwire.HTTPRequest) assistantwire.HTTPResponse {
 		got <- req
-		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"ok":true}`)}, nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go hp.Serve(ctx, hubIn)
-	go ap.Serve(ctx, assistantIn)
-	t.Cleanup(func() {
-		cancel()
-		hp.Close(io.EOF)
-		ap.Close(io.EOF)
-		_ = hubIn.Close()
-		_ = assistantIn.Close()
-		_ = hubOut.Close()
-		_ = assistantOut.Close()
+		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"ok":true}`)}
 	})
-	h.bus.current = map[string]*busConn{busAssistant: {peer: hp}}
 	return got
 }
 

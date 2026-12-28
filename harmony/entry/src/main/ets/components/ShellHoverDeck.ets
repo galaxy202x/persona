@@ -12,10 +12,14 @@ import { AgentDecisionCard, AgentDecisionQueue } from '../models/AgentDecisionQu
 import { UrgentCallCenter, urgentCallCenter } from '../models/UrgentCallCenter';
 import {
   interactionCanSubmit,
+  interactionIsActionBatchProposal,
   interactionIsSecretHandoff,
   interactionIsSecretRun,
+  interactionOutwardWrite,
   interactionOwnerApprovalPhrase,
-  interactionRequiresCardInput
+  interactionRawData,
+  interactionRequiresCardInput,
+  interactionToolName
 } from '../models/InteractionDecision';
 import { Decision, ResourceRow, Wire } from '../models/Wire';
 import { toastCenter } from '../models/ToastCenter';
@@ -63,6 +67,29 @@ export struct ShellHoverDeck {
   @Local private hoverApprovalBusy: boolean = false;
   @Local private activeRecordings: ActiveRecordingsStore = activeRecordingsStore;
   @Local private urgentCalls: UrgentCallCenter = urgentCallCenter;
+  private mounted: boolean = false;
+  private approvalEpoch: number = 0;
+  private approvalSeq: number = 0;
+  private confirmDialogOpen: boolean = false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.approvalEpoch++;
+    this.approvalSeq++;
+    this.confirmDialogOpen = false;
+    this.hoverApprovalBusy = false;
+  }
+
+  @Monitor('hoverActive', 'model', 'model.profile', 'detailModel', 'detailModel.profile', 'detailModel.selected', 'hoverDecisions')
+  contextChanged(): void {
+    this.approvalEpoch++;
+    this.confirmDialogOpen = false;
+    this.hoverApprovalBusy = false;
+  }
 
   private hoverFleetRows(): ResourceRow[] {
     const rows = this.model.directoryReady && this.model.directorySessions.length
@@ -105,13 +132,37 @@ export struct ShellHoverDeck {
   }
 
   private isSafeHoverQuickDecision(dec: Decision): boolean {
-    return dec.kind === 'permission' &&
-      !dec.fields.length &&
-      interactionCanSubmit(dec) &&
-      !interactionRequiresCardInput(dec) &&
-      !interactionOwnerApprovalPhrase(dec) &&
-      !interactionIsSecretHandoff(dec) &&
-      !interactionIsSecretRun(dec);
+    if (
+      dec.kind !== 'permission' ||
+      dec.fields.length > 0 ||
+      !interactionCanSubmit(dec) ||
+      interactionRequiresCardInput(dec) ||
+      !!interactionOwnerApprovalPhrase(dec) ||
+      interactionIsSecretHandoff(dec) ||
+      interactionIsSecretRun(dec) ||
+      interactionOutwardWrite(dec) ||
+      interactionIsActionBatchProposal(dec)
+    ) {
+      return false;
+    }
+    const raw = interactionRawData(dec);
+    const tool = interactionToolName(dec).trim().toLowerCase();
+    const outwardChannels = [
+      'message_send',
+      'larkx_send',
+      'larkx_send_dm',
+      'larkx_edit',
+      'mail_send',
+      'collab_send',
+      'mcp_outward',
+      'larkcli'
+    ];
+    if (outwardChannels.includes(tool)) return false;
+    if (Wire.bool(raw, 'requires_review') || Wire.bool(raw, 'truncated')) return false;
+    if (Object.keys(Wire.object(raw, 'message_preview')).length > 0 || Wire.text(raw, 'message_preview').trim().length > 0) {
+      return false;
+    }
+    return true;
   }
 
   private resolveHoverPendingTarget(): HoverPendingTarget | undefined {
@@ -163,7 +214,7 @@ export struct ShellHoverDeck {
   }
 
   private confirmHoverQuickApproval(approve: boolean, snapshot: HoverPendingTarget): void {
-    if (!snapshot.canQuickDecide || this.hoverApprovalBusy) return;
+    if (!this.mounted || !this.hoverActive || !snapshot.canQuickDecide || this.hoverApprovalBusy || this.confirmDialogOpen) return;
     const pinned: HoverPendingTarget = {
       source: snapshot.source,
       row: snapshot.row,
@@ -173,45 +224,106 @@ export struct ShellHoverDeck {
       card: snapshot.card,
       canQuickDecide: snapshot.canQuickDecide
     };
-    this.getUIContext().showAlertDialog({
-      title: tr(approve ? 'hover_deck_approve_confirm_title' : 'hover_deck_deny_confirm_title'),
-      message: pinned.preview,
-      primaryButton: { value: tr('cancel'), action: () => {} },
-      secondaryButton: {
-        value: tr(approve ? 'hover_deck_quick_approve' : 'hover_deck_quick_deny'),
-        fontColor: approve ? Colors.link : Colors.danger,
-        action: () => {
-          void this.executeHoverQuickApproval(approve, pinned);
+    const epoch = this.approvalEpoch;
+    const ownerModel = this.model;
+    const modelScope = ownerModel.scope();
+    const modelGen = ownerModel.connectionGeneration();
+    const ownerDetail = this.detailModel;
+    const detailScope = ownerDetail.scope();
+    const detailGen = ownerDetail.connectionGeneration();
+    const ownerQueue = this.hoverDecisions;
+    this.confirmDialogOpen = true;
+    const releaseDialog = (): void => {
+      if (epoch === this.approvalEpoch) this.confirmDialogOpen = false;
+    };
+    try {
+      this.getUIContext().showAlertDialog({
+        title: tr(approve ? 'hover_deck_approve_confirm_title' : 'hover_deck_deny_confirm_title'),
+        message: pinned.preview,
+        cancel: releaseDialog,
+        primaryButton: { value: tr('cancel'), action: releaseDialog },
+        secondaryButton: {
+          value: tr(approve ? 'hover_deck_quick_approve' : 'hover_deck_quick_deny'),
+          fontColor: approve ? Colors.link : Colors.danger,
+          action: () => {
+            releaseDialog();
+            void this.executeHoverQuickApproval(
+              approve,
+              pinned,
+              epoch,
+              ownerModel,
+              modelScope,
+              modelGen,
+              ownerDetail,
+              detailScope,
+              detailGen,
+              ownerQueue
+            );
+          }
         }
-      }
-    });
+      });
+    } catch (_) {
+      releaseDialog();
+    }
   }
 
-  private async executeHoverQuickApproval(approve: boolean, snapshot: HoverPendingTarget): Promise<void> {
-    if (this.hoverApprovalBusy) return;
+  private async executeHoverQuickApproval(
+    approve: boolean,
+    snapshot: HoverPendingTarget,
+    epoch: number = this.approvalEpoch,
+    ownerModel: ClientModel = this.model,
+    modelScope: string = this.model.scope(),
+    modelGen: number = this.model.connectionGeneration(),
+    ownerDetail: ClientModel = this.detailModel,
+    detailScope: string = this.detailModel.scope(),
+    detailGen: number = this.detailModel.connectionGeneration(),
+    ownerQueue: AgentDecisionQueue = this.hoverDecisions
+  ): Promise<void> {
+    if (!this.mounted || !this.hoverActive || this.hoverApprovalBusy || epoch !== this.approvalEpoch) return;
     const choice = approve ? 'allow' : 'deny';
+    const seq = ++this.approvalSeq;
     this.hoverApprovalBusy = true;
     try {
       if (snapshot.source === 'active' && snapshot.decision) {
         const expected = snapshot.decision;
-        const live = this.detailModel.decision?.id === expected.id
-          ? this.detailModel.decision
-          : this.detailModel.pendingDecisions.find((d: Decision) => d.id === expected.id);
+        const activeOwned = (): boolean =>
+          this.mounted &&
+          this.hoverActive &&
+          epoch === this.approvalEpoch &&
+          seq === this.approvalSeq &&
+          this.detailModel === ownerDetail &&
+          ownerDetail.owns(detailGen, detailScope) &&
+          ownerDetail.selected?.key() === snapshot.row.key();
+        const findLiveDecision = (): Decision | undefined =>
+          ownerDetail.decision?.id === expected.id
+            ? ownerDetail.decision
+            : ownerDetail.pendingDecisions.find((d: Decision) => d.id === expected.id);
+        const live = activeOwned() ? findLiveDecision() : undefined;
         if (
           !live ||
           live.raw !== expected.raw ||
-          !this.detailModel.canApprove() ||
+          !ownerDetail.canApprove() ||
           !this.isSafeHoverQuickDecision(live)
         ) {
-          Haptics.error();
-          toastCenter.error(tr('request_updated'));
+          if (this.mounted && seq === this.approvalSeq) {
+            Haptics.error();
+            toastCenter.error(tr('request_updated'));
+          }
           return;
         }
-        await this.detailModel.answer(choice, {}, live, (): boolean => this.hoverActive && live.raw === expected.raw);
-        if (this.detailModel.error) {
+        let admitFailed = false;
+        const admit = (): boolean => {
+          const current = activeOwned() ? findLiveDecision() : undefined;
+          const ok = !!current && current.raw === expected.raw && ownerDetail.canApprove() && this.isSafeHoverQuickDecision(current);
+          if (!ok) admitFailed = true;
+          return ok;
+        };
+        await ownerDetail.answer(choice, {}, live, admit);
+        if (!activeOwned()) return;
+        if (ownerDetail.error) {
           Haptics.error();
-          toastCenter.error(trError(this.detailModel.error));
-        } else {
+          toastCenter.error(trError(ownerDetail.error));
+        } else if (!admitFailed) {
           if (approve) Haptics.success(); else Haptics.warning();
           toastCenter.success(tr(approve ? 'hover_deck_approved_toast' : 'hover_deck_denied_toast'));
         }
@@ -219,40 +331,67 @@ export struct ShellHoverDeck {
       }
       if (snapshot.source === 'queue' && snapshot.card) {
         const expectedCard = snapshot.card;
-        const liveCard = this.hoverDecisions.cards.find((c: AgentDecisionCard) =>
-          c.key === expectedCard.key && c.request.id === expectedCard.request.id && c.request.raw === expectedCard.request.raw
-        );
+        const queueOwned = (): boolean =>
+          this.mounted &&
+          this.hoverActive &&
+          epoch === this.approvalEpoch &&
+          seq === this.approvalSeq &&
+          this.model === ownerModel &&
+          ownerModel.owns(modelGen, modelScope) &&
+          this.hoverDecisions === ownerQueue;
+        const findLiveCard = (): AgentDecisionCard | undefined =>
+          ownerQueue.cards.find((c: AgentDecisionCard) =>
+            c.key === expectedCard.key && c.request.id === expectedCard.request.id && c.request.raw === expectedCard.request.raw
+          );
+        const liveCard = queueOwned() ? findLiveCard() : undefined;
         if (
           !liveCard ||
-          !this.hoverDecisions.enabled(this.model, snapshot.row, liveCard) ||
+          !ownerQueue.enabled(ownerModel, snapshot.row, liveCard) ||
           !this.isSafeHoverQuickDecision(liveCard.request) ||
           !liveCard.quickOptions().includes(choice)
         ) {
-          Haptics.error();
-          toastCenter.error(tr('request_updated'));
+          if (this.mounted && seq === this.approvalSeq) {
+            Haptics.error();
+            toastCenter.error(tr('request_updated'));
+          }
           return;
         }
-        await this.hoverDecisions.answer(
-          this.model,
+        let admitFailed = false;
+        const visible = (): boolean => {
+          const current = queueOwned() ? findLiveCard() : undefined;
+          const ok = !!current &&
+            ownerQueue.enabled(ownerModel, snapshot.row, current) &&
+            this.isSafeHoverQuickDecision(current.request) &&
+            current.quickOptions().includes(choice);
+          if (!ok) admitFailed = true;
+          return ok;
+        };
+        await ownerQueue.answer(
+          ownerModel,
           snapshot.row,
           liveCard,
           choice,
           util.generateRandomUUID(),
-          (): boolean => this.hoverActive && liveCard.request.raw === expectedCard.request.raw
+          visible
         );
-        if (this.hoverDecisions.error) {
+        if (!queueOwned()) return;
+        if (ownerQueue.error) {
           Haptics.error();
-          toastCenter.error(trError(this.hoverDecisions.error));
-        } else {
+          toastCenter.error(trError(ownerQueue.error));
+        } else if (!admitFailed) {
           if (approve) Haptics.success(); else Haptics.warning();
           toastCenter.success(tr(approve ? 'hover_deck_approved_toast' : 'hover_deck_denied_toast'));
         }
       }
     } catch (_) {
-      Haptics.error();
-      toastCenter.error(tr('hover_deck_approval_failed'));
+      if (this.mounted && seq === this.approvalSeq) {
+        Haptics.error();
+        toastCenter.error(tr('hover_deck_approval_failed'));
+      }
     } finally {
-      this.hoverApprovalBusy = false;
+      if (seq === this.approvalSeq) {
+        this.hoverApprovalBusy = false;
+      }
     }
   }
 

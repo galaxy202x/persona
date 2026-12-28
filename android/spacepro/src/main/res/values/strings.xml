@@ -1382,6 +1382,8 @@
     <string name="spacepro_todo_edit_cta">Edit</string>
     <string name="spacepro_todo_edit_title_placeholder">To-do title</string>
     <string name="spacepro_todo_edit_notes_placeholder">Notes (optional)</string>
+    <string name="spacepro_todo_edit_notes_loading">Loading notes…</string>
+    <string name="spacepro_todo_edit_notes_load_failed">Could not load existing notes. Retry before editing notes.</string>
     <string name="spacepro_todo_edit_save_cta">Save changes</string>
     <string name="spacepro_todo_seen_got_it">Got it</string>
     <string name="spacepro_todo_seen_undo">Mark unseen</string>

@@ -26,7 +26,7 @@ func TestDeliveryOutcomesShownAsPlainChinese(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := fakeServer(func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/push/ln-mode":
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/push/grading":
 					io.WriteString(w, `{"enabled":false}`)
 				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/notify":
 					code, _ := strconv.Atoi(tc.status)

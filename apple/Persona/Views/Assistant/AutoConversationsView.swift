@@ -33,6 +33,7 @@ struct AutoConversationsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filter: Filter
     @State private var deleting = ConversationDeleteController()
+    @State private var creatingGroupFor: ConversationGroupRequest?
     private let taskChats = AssistantTaskChatsStore.shared
     var open: (SessionKey) -> Void
 
@@ -104,6 +105,7 @@ struct AutoConversationsView: View {
                 }
             }
             .confirmPermanentDelete(deleting)
+            .newConversationGroupAlert($creatingGroupFor)
         }
     }
 
@@ -251,6 +253,9 @@ struct AutoConversationsView: View {
         .contextMenu {
             if !builtIn {
                 ConversationRoleMenuItems(session: s)
+                ConversationGroupMenuItems(session: s, tasks: taskChats.known(on: model.api)) { target in
+                    creatingGroupFor = target
+                }
                 Button { Task { await model.archiveConversation(s.key, true) } } label: {
                     Label("Archive", systemImage: Theme.Icon.archive)
                 }

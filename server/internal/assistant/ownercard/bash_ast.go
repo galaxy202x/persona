@@ -342,7 +342,7 @@ func gitSubcommandRiskText(sub string, rest []*syntax.Word) (string, bool) {
 		if !allLit {
 			return "", false
 		}
-		if gitReadCommandHasUnsafeFlag(args) {
+		if gitReadCommandHasUnsafeFlag(args) || (sub == "grep" && gitGrepHasPagerFlag(args)) {
 			return "", false
 		}
 		return "", true
@@ -373,7 +373,10 @@ func gitSubcommandRiskText(sub string, rest []*syntax.Word) (string, bool) {
 		return "", false
 
 	case "checkout", "switch":
-		if hasGitFlag(rest, func(a string) bool { return a == "-f" || a == "--force" }) {
+		if hasGitFlag(rest, func(a string) bool {
+			return a == "--force" || (sub == "switch" && a == "--discard-changes") ||
+				(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'f'))
+		}) {
 			return "git " + sub + " delete", true
 		}
 		if _, allLit := literalWords(rest); !allLit {
@@ -404,7 +407,11 @@ func gitSubcommandRiskText(sub string, rest []*syntax.Word) (string, bool) {
 		}
 		if sub == "rebase" {
 			for _, a := range args {
-				if a == "-x" || a == "--exec" || strings.HasPrefix(a, "--exec=") || strings.HasPrefix(a, "-x") {
+				if a == "--" {
+					break
+				}
+				if a == "--exec" || strings.HasPrefix(a, "--exec=") ||
+					(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'x')) {
 					return "", false
 				}
 			}
@@ -431,15 +438,6 @@ func gitSubcommandRiskText(sub string, rest []*syntax.Word) (string, bool) {
 		return gitMessageCommandRiskText(rest, false)
 
 	case "notes":
-		if len(rest) > 0 {
-			first, p, ok := literalWordWithPattern(rest[0])
-			if !ok || p != wordNoPattern {
-				return "", false
-			}
-			if first == "remove" || first == "prune" {
-				return "git notes delete", true
-			}
-		}
 		return gitNotesRiskText(rest)
 
 	case "stash":
@@ -500,6 +498,21 @@ func gitReadCommandHasUnsafeFlag(args []string) bool {
 		}
 		if a == "--output" || strings.HasPrefix(a, "--output=") ||
 			a == "--ext-diff" || a == "--textconv" {
+			return true
+		}
+	}
+	return false
+}
+
+// gitGrepHasPagerFlag reports whether `git grep` carries `-O` (including bundled short flags) or
+// `--open-files-in-pager`, which executes an arbitrary pager command on matched files.
+func gitGrepHasPagerFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--open-files-in-pager" || strings.HasPrefix(a, "--open-files-in-pager=") ||
+			(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'O')) {
 			return true
 		}
 	}
@@ -591,7 +604,8 @@ func gitPushWordsRiskText(words []*syntax.Word) (string, bool) {
 				if val == "--delete" || val == "-d" ||
 					val == "--force" || val == "-f" ||
 					val == "--force-with-lease" || strings.HasPrefix(val, "--force-with-lease=") ||
-					val == "--force-if-includes" {
+					val == "--force-if-includes" ||
+					val == "--mirror" || val == "--prune" {
 					hasIrreversible = true
 					continue
 				}
@@ -703,12 +717,51 @@ func isSafeShortMessageCluster(flags string, isCommit bool) bool {
 }
 
 func gitNotesRiskText(words []*syntax.Word) (string, bool) {
-	for i := 0; i < len(words); i++ {
+	subIdx := 0
+	hasUnsafePrefix := false
+	for subIdx < len(words) {
+		val, pat, ok := literalWordWithPattern(words[subIdx])
+		if !ok {
+			if len(words[subIdx].Parts) > 0 {
+				if lit, isLit := words[subIdx].Parts[0].(*syntax.Lit); isLit && strings.HasPrefix(lit.Value, "--ref=") {
+					hasUnsafePrefix = true
+					subIdx++
+					continue
+				}
+			}
+			break
+		}
+		if pat == wordNoPattern && val == "--ref" {
+			if subIdx+1 >= len(words) {
+				return "", false
+			}
+			if _, ok := literalWordValue(words[subIdx+1]); !ok {
+				hasUnsafePrefix = true
+			}
+			subIdx += 2
+			continue
+		}
+		if pat == wordNoPattern && strings.HasPrefix(val, "--ref=") {
+			subIdx++
+			continue
+		}
+		break
+	}
+	if subIdx < len(words) {
+		op, opPat, ok := literalWordWithPattern(words[subIdx])
+		if !ok || opPat != wordNoPattern {
+			return "", false
+		}
+		if op == "remove" || op == "prune" {
+			return "git notes delete", !hasUnsafePrefix
+		}
+	}
+	if hasUnsafePrefix {
+		return "", false
+	}
+	for i := subIdx; i < len(words); i++ {
 		lit, ok := literalWordValue(words[i])
 		if ok {
-			if i == 0 && (lit == "remove" || lit == "prune") {
-				return "git notes delete", true
-			}
 			if lit == "-m" || lit == "--message" {
 				if i+1 >= len(words) || !isSafeMessageWord(words[i+1]) {
 					return "", false
@@ -836,7 +889,8 @@ func knownLocalDevCallRiskText(prog string, args []string, redirs []*syntax.Redi
 					if strings.HasPrefix(a, "-") {
 						flag := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
 						if flag == "exec" || strings.HasPrefix(flag, "exec=") ||
-							flag == "toolexec" || strings.HasPrefix(flag, "toolexec=") {
+							flag == "toolexec" || strings.HasPrefix(flag, "toolexec=") ||
+							(args[0] == "vet" && (flag == "vettool" || strings.HasPrefix(flag, "vettool="))) {
 							return "", false
 						}
 					}

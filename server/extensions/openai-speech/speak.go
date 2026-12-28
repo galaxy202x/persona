@@ -123,6 +123,7 @@ func (pl *Plugin) serveSpeak(w http.ResponseWriter, r *http.Request) {
 	text := strings.TrimSpace(req.Text)
 	n := utf8.RuneCountInString(text)
 	cfg := pl.snapshot()
+	print := fingerprint(cfg.key, cfg.form)
 	endpoint, _, urlErr := cfg.form.ttsEndpoint()
 	switch {
 	case n == 0:
@@ -185,17 +186,17 @@ func (pl *Plugin) serveSpeak(w http.ResponseWriter, r *http.Request) {
 		outcome = "the app hung up"
 	case err != nil && sentBytes > 0:
 		outcome = "cut off: " + kindOf(err)
-		pl.board.set(serviceTTS, err, 0, sourceUse)
+		pl.board.recordIfCurrent(print, serviceTTS, err, 0, sourceUse)
 	case err != nil:
 		status, code := speakStatus(err)
 		outcome = fmt.Sprintf("failed, %d %s", status, code)
-		pl.board.set(serviceTTS, err, 0, sourceUse)
+		pl.board.recordIfCurrent(print, serviceTTS, err, 0, sourceUse)
 		speakError(w, status, code, "speech server did not read it: "+kindOf(err))
 	case sentBytes == 0:
 		outcome = "done (quiet)"
 		speakError(w, http.StatusGatewayTimeout, "no_audio", "speech server sent no audio")
 	default:
-		pl.board.set(serviceTTS, nil, first, sourceUse)
+		pl.board.recordIfCurrent(print, serviceTTS, nil, first, sourceUse)
 	}
 	pl.logf("speak %d: voice %s, %d characters: %s; %d bytes at %d Hz in %v (first audio %v)%s",
 		id, voice, n, outcome, sentBytes, actualRate, since(began), first.Round(time.Millisecond), errNote(err))

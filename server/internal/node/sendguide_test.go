@@ -44,11 +44,11 @@ func guidePane(t *testing.T, f *fakeHerdr, home, cwd string, guideAt func(prompt
 
 func guideNode(t *testing.T, transcript bool) (*Node, *fakeHerdr, string, string) {
 	t.Helper()
-	withSubmitGrace(t, 50*time.Millisecond)
 	old := noticeSettle
 	noticeSettle = 0
 	t.Cleanup(func() { noticeSettle = old })
 	n, f, home := herdrNode(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, ""))
 	if transcript { // an earlier turn: the file is there, without the message being sent

@@ -75,7 +75,8 @@ func (s *Service) checkPlanInteraction(machine string, p *pending) {
 func (s *Service) finishExternalPlan(p *pending) {
 	taken := s.fleet.takeCardIf(p, func(cur *pending) bool {
 		// The phone answered, a newer card replaced this one, or a prepared coordinator owns it.
-		return cur.prepared == nil && !cur.claimed
+		cur.inTerminal = cur.prepared == nil && !cur.claimed
+		return cur.inTerminal
 	})
 	if taken == nil {
 		return

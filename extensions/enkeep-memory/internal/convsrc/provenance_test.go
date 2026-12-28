@@ -2,9 +2,12 @@ package convsrc
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
 type stubReader struct {
@@ -20,15 +23,14 @@ func (r stubReader) Messages(_ context.Context, id string, _, _ time.Time) ([]Tu
 	return r.msgs[id], nil
 }
 
-// Required test #2: when platform message-level origin/sender_kind fields are missing,
-// main chat (origin=""), regular chat ("user"), channel ("channel"), and extension-opened
-// ("extension") conversations still attribute user turns to owner ("我"), while "task" and
-// "spawned" fall back to non-owner ("其他会话") until platform fields arrive.
+// When platform message-level origin/sender_kind fields are missing, only explicitly known
+// "user" and "channel" conversations attribute user turns to owner ("我"); empty origin and
+// unknown sessions stay unresolved, while "extension", "task", and "spawned" are non-owner.
 func TestConvsrcMissingPlatformFieldsDirectOwnerPreservation(t *testing.T) {
 	at := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	r := stubReader{
 		convs: []Conversation{
-			{ID: "c-main", Title: "Main chat", Origin: "", Updated: at},
+			{ID: "c-empty", Title: "Empty origin chat", Origin: "", Updated: at},
 			{ID: "c-user", Title: "Regular chat", Origin: "user", Updated: at},
 			{ID: "c-chan", Title: "Channel chat", Origin: "channel", Updated: at},
 			{ID: "c-ext", Title: "Extension chat", Origin: "extension", Updated: at},
@@ -36,12 +38,13 @@ func TestConvsrcMissingPlatformFieldsDirectOwnerPreservation(t *testing.T) {
 			{ID: "c-spawn", Title: "Spawned chat", Origin: "spawned", Updated: at},
 		},
 		msgs: map[string][]Turn{
-			"c-main":  {{At: at, User: true, Text: "Main chat owner note"}},
-			"c-user":  {{At: at, User: true, Text: "Regular chat owner note"}},
-			"c-chan":  {{At: at, User: true, Text: "Channel owner note"}},
-			"c-ext":   {{At: at, User: true, Text: "Extension owner note"}},
-			"c-task":  {{At: at, User: true, Text: "Task turn without platform proof"}},
-			"c-spawn": {{At: at, User: true, Text: "Spawned turn without platform proof"}},
+			"c-empty":   {{At: at, User: true, Text: "Empty origin turn"}},
+			"c-unknown": {{At: at, User: true, Text: "Unknown session turn"}},
+			"c-user":    {{At: at, User: true, Text: "Regular chat owner note"}},
+			"c-chan":    {{At: at, User: true, Text: "Channel owner note"}},
+			"c-ext":     {{At: at, User: true, Text: "Extension script prompt"}},
+			"c-task":    {{At: at, User: true, Text: "Task turn without platform proof"}},
+			"c-spawn":   {{At: at, User: true, Text: "Spawned turn without platform proof"}},
 		},
 	}
 	src := With(emptySource{}, r, time.UTC)
@@ -51,12 +54,13 @@ func TestConvsrcMissingPlatformFieldsDirectOwnerPreservation(t *testing.T) {
 	}
 
 	wantSpeaker := map[string]string{
-		"persona-c-main":  "我:",
-		"persona-c-user":  "我:",
-		"persona-c-chan":  "我:",
-		"persona-c-ext":   "我:",
-		"persona-c-task":  "其他会话:",
-		"persona-c-spawn": "其他会话:",
+		"persona-c-empty":   voice.UnverifiedSpeaker + ":",
+		"persona-c-unknown": voice.UnverifiedSpeaker + ":",
+		"persona-c-user":    "我:",
+		"persona-c-chan":    "我:",
+		"persona-c-ext":     "其他会话:",
+		"persona-c-task":    "其他会话:",
+		"persona-c-spawn":   "其他会话:",
 	}
 	for chat, want := range wantSpeaker {
 		res, err := src.Day(ctx, chat, "2026-12-20")
@@ -68,7 +72,21 @@ func TestConvsrcMissingPlatformFieldsDirectOwnerPreservation(t *testing.T) {
 		}
 	}
 
-	// Once #43490 platform fields are present, they override conversation-level fallback in both directions.
+	// Verify Get emits hub_origin tag for known origins and omits it for unknown/empty.
+	detUser, err := src.Get(ctx, "chats", "persona-c-user")
+	if err != nil || !strings.Contains(string(detUser.Meta), `"hub_origin:user"`) {
+		t.Fatalf("Get(c-user) meta = %s (err=%v), want hub_origin:user", detUser.Meta, err)
+	}
+	detEmpty, err := src.Get(ctx, "chats", "persona-c-empty")
+	if err != nil || strings.Contains(string(detEmpty.Meta), "hub_origin:") {
+		t.Fatalf("Get(c-empty) meta = %s (err=%v), must omit hub_origin", detEmpty.Meta, err)
+	}
+	detUnknown, err := src.Get(ctx, "chats", "persona-c-unknown")
+	if err != nil || strings.Contains(string(detUnknown.Meta), "hub_origin:") {
+		t.Fatalf("Get(c-unknown) meta = %s (err=%v), must omit hub_origin", detUnknown.Meta, err)
+	}
+
+	// Once per-message platform fields are present, they override conversation-level fallback in both directions.
 	r.msgs["c-task"] = []Turn{{At: at, User: true, Text: "Verified human reply", Origin: "human_direct", SenderKind: "human"}}
 	r.msgs["c-user"] = []Turn{{At: at, User: true, Text: "Injected alert", Origin: "alert", SenderKind: "system"}}
 	resTask, err := src.Day(ctx, "persona-c-task", "2026-12-20")
@@ -80,7 +98,7 @@ func TestConvsrcMissingPlatformFieldsDirectOwnerPreservation(t *testing.T) {
 		t.Fatalf("system alert in user chat = %+v (err=%v), want non-owner", resAlert, err)
 	}
 
-	// M4.6: missing Origin with explicit SenderKind="human" counts as owner; non-human SenderKind does not.
+	// Missing Origin with SenderKind alone (even SenderKind="human") must NOT count as owner.
 	r.msgs["c-user"] = []Turn{
 		{At: at, User: true, Text: "Human sender without origin", Origin: "", SenderKind: "human"},
 		{At: at.Add(time.Minute), User: true, Text: "Bot sender without origin", Origin: "", SenderKind: "bot"},
@@ -89,14 +107,14 @@ func TestConvsrcMissingPlatformFieldsDirectOwnerPreservation(t *testing.T) {
 	if err != nil || len(resSender.Messages) != 2 {
 		t.Fatalf("Day(c-user sender_kind) = %+v (err=%v)", resSender, err)
 	}
-	if !strings.Contains(resSender.Messages[0].Text, "我:") {
-		t.Fatalf("M4.6: SenderKind=human with empty Origin misattributed: %+v", resSender.Messages[0])
+	if !strings.Contains(resSender.Messages[0].Text, voice.UnverifiedSpeaker+":") {
+		t.Fatalf("SenderKind=human with empty Origin must stay unresolved, not become owner or a definite non-owner: %+v", resSender.Messages[0])
 	}
 	if !strings.Contains(resSender.Messages[1].Text, "其他会话:") {
-		t.Fatalf("M4.6: SenderKind=bot with empty Origin misattributed: %+v", resSender.Messages[1])
+		t.Fatalf("SenderKind=bot with empty Origin misattributed: %+v", resSender.Messages[1])
 	}
 
-	// R2-N4: Origin="human_direct" with SenderKind="bot" must be rejected (not owner).
+	// Origin="human_direct" with SenderKind="bot" must be rejected (not owner).
 	r.msgs["c-user"] = []Turn{{At: at, User: true, Text: "Bot spoofing human_direct", Origin: "human_direct", SenderKind: "bot"}}
 	resSpoof, err := src.Day(ctx, "persona-c-user", "2026-12-20")
 	if err != nil || len(resSpoof.Messages) != 1 || !strings.Contains(resSpoof.Messages[0].Text, "其他会话:") {
@@ -104,7 +122,74 @@ func TestConvsrcMissingPlatformFieldsDirectOwnerPreservation(t *testing.T) {
 	}
 }
 
-// Verify #44526 probed-cache hit path and unverified fallback path both enforce isDirectOwnerTurn.
+// Verify every (Origin, SenderKind) combination and legacy empty-field fallback in isDirectOwnerTurn.
+func TestIsDirectOwnerTurnProvenanceMatrix(t *testing.T) {
+	at := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	r := stubReader{
+		convs: []Conversation{
+			{ID: "c-user", Title: "Main chat", Origin: "user", Updated: at},
+			{ID: "c-channel", Title: "Feishu topic", Origin: "channel", Updated: at},
+			{ID: "c-empty", Title: "Empty origin chat", Origin: "", Updated: at},
+			{ID: "c-spawned", Title: "Spawned chat", Origin: "spawned", Updated: at},
+		},
+		msgs: map[string][]Turn{},
+	}
+	src := With(emptySource{}, r, time.UTC)
+	ctx := context.Background()
+	if _, err := src.Recent(ctx, at.Add(-time.Hour), at.Add(time.Hour)); err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+
+	cases := []struct {
+		name           string
+		chatID         string
+		origin         string
+		senderKind     string
+		wantOwner      bool
+		wantUnverified bool
+	}{
+		{"human_direct + empty sender_kind", "c-channel", "human_direct", "", true, false},
+		{"human_direct + human", "c-spawned", "human_direct", "human", true, false},
+		{"human_direct + bot", "c-user", "human_direct", "bot", false, false},
+		{"human_direct + agent", "c-user", "human_direct", "agent", false, false},
+		{"human_direct + system", "c-user", "human_direct", "system", false, false},
+		{"channel_human + empty sender_kind", "c-channel", "channel_human", "", false, true},
+		{"channel_human + human (channel speaker)", "c-channel", "channel_human", "human", false, true},
+		{"channel_human + bot", "c-channel", "channel_human", "bot", false, false},
+		{"dispatched conversation + agent", "c-spawned", "conversation", "agent", false, false},
+		{"other origin conversation + human", "c-user", "conversation", "human", false, true},
+		{"other origin alert + system", "c-user", "alert", "system", false, false},
+		{"other origin unknown + human", "c-user", "unknown", "human", false, true},
+		{"empty origin + human sender_kind only", "c-user", "", "human", false, true},
+		{"empty origin + bot sender_kind only", "c-user", "", "bot", false, false},
+		{"legacy both empty on user conversation", "c-user", "", "", true, false},
+		{"legacy both empty on channel conversation", "c-channel", "", "", true, false},
+		{"legacy both empty on empty-origin conversation", "c-empty", "", "", false, true},
+		{"legacy both empty on spawned conversation", "c-spawned", "", "", false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r.msgs[tc.chatID] = []Turn{{At: at, User: true, Text: "Check provenance", Origin: tc.origin, SenderKind: tc.senderKind}}
+			res, err := src.Day(ctx, Prefix+tc.chatID, "2026-12-20")
+			if err != nil || len(res.Messages) != 1 {
+				t.Fatalf("Day(%s) = %+v (err=%v)", tc.chatID, res, err)
+			}
+			gotOwner := strings.Contains(res.Messages[0].Text, "我:")
+			if gotOwner != tc.wantOwner {
+				t.Fatalf("origin=%q sender_kind=%q chat=%s -> gotOwner=%v (%q), want %v",
+					tc.origin, tc.senderKind, tc.chatID, gotOwner, res.Messages[0].Text, tc.wantOwner)
+			}
+			wantUnverified := strings.Contains(res.Messages[0].Text, voice.UnverifiedSpeaker+":")
+			if wantUnverified != tc.wantUnverified {
+				t.Fatalf("origin=%q sender_kind=%q chat=%s -> unverified=%v (%q), want %v",
+					tc.origin, tc.senderKind, tc.chatID, wantUnverified, res.Messages[0].Text, tc.wantUnverified)
+			}
+		})
+	}
+}
+
+// Verify the probed-cache hit path and unverified fallback path both enforce direct-owner attribution.
 func TestConvsrcProbedAndUnverifiedDirectOwnerGuard(t *testing.T) {
 	dayStart := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 	dayEnd := dayStart.AddDate(0, 0, 1)
@@ -163,5 +248,30 @@ func TestConvsrcProbedAndUnverifiedDirectOwnerGuard(t *testing.T) {
 		if !strings.Contains(msg.Text, "其他会话:") {
 			t.Fatalf("unverified fallback turn[%d] misattributed to owner: %+v", i, msg)
 		}
+	}
+}
+
+// Verify Hub.Messages wires per-message origin and sender_kind onto Turn.
+func TestHubMessagesWiresOriginAndSenderKind(t *testing.T) {
+	at := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	hub := hubFor(t, map[string]func(json.RawMessage) (any, error){
+		"assistant.messages": func(json.RawMessage) (any, error) {
+			return map[string]any{
+				"messages": []map[string]any{
+					{"seq": 1, "at": at, "role": "user", "text": "Direct owner words", "origin": "human_direct", "sender_kind": "human"},
+					{"seq": 2, "at": at.Add(time.Minute), "role": "user", "text": "Relayed task note", "origin": "conversation", "sender_kind": "agent"},
+				},
+			}, nil
+		},
+	})
+	turns, err := (Hub{H: hub}).Messages(context.Background(), "c-1", at.Add(-time.Hour), at.Add(time.Hour))
+	if err != nil || len(turns) != 2 {
+		t.Fatalf("Messages = %+v (err=%v), want 2 turns", turns, err)
+	}
+	if turns[0].Origin != "human_direct" || turns[0].SenderKind != "human" {
+		t.Fatalf("turns[0] provenance = (%q, %q), want (human_direct, human)", turns[0].Origin, turns[0].SenderKind)
+	}
+	if turns[1].Origin != "conversation" || turns[1].SenderKind != "agent" {
+		t.Fatalf("turns[1] provenance = (%q, %q), want (conversation, agent)", turns[1].Origin, turns[1].SenderKind)
 	}
 }

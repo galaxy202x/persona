@@ -165,17 +165,6 @@ func CursorModelEffortPatch(currentModel, currentEffort, reportedModel, reported
 	return model, effort, model != currentModel || effort != currentEffort
 }
 
-// SpecificGuestKind returns the first trimmed non-empty guest kind that is not the generic "revoked" fallback.
-func SpecificGuestKind(kinds ...string) string {
-	for _, k := range kinds {
-		k = strings.TrimSpace(k)
-		if k != "" && k != "revoked" {
-			return k
-		}
-	}
-	return ""
-}
-
 // FilterLaunchers keeps at most maxCount entries whose name is a shell or runtime id and whose agent is a valid
 // runtime id, deduplicating by name. prepare clips each accepted entry in place before it is appended.
 func FilterLaunchers[T any](list []T, maxCount int, shellNameValid, idValid func(string) bool, fields func(T) (name, agent string), prepare func(*T)) []T {

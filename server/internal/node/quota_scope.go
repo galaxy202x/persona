@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -25,7 +26,7 @@ func runtimeQuotaScope(runtime, launcher string) string {
 func (n *Node) runtimeQuotaScope(runtime, launcher string) string {
 	if runtime == agyRuntimeID && launcher == agyAgent && n != nil && n.home != "" &&
 		os.Getenv("GEMINI_API_KEY") == "" && os.Getenv("GOOGLE_API_KEY") == "" {
-		if stamp := agyEffectiveSignInStamp(filepath.Join(n.agyDataRoot(), "antigravity-oauth-token"), nil); stamp != "" && stamp != "none" {
+		if stamp := agy.EffectiveSignInStamp(filepath.Join(n.agyDataRoot(), "antigravity-oauth-token"), nil); stamp != "" && stamp != "none" {
 			return proto.RuntimeAccountQuotaScope(runtime, launcher, stamp)
 		}
 	}

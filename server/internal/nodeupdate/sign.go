@@ -100,14 +100,25 @@ func (m *Manager) signInstalledLocked(ctx context.Context) (string, error) {
 		return "", err
 	}
 	newSum, err := fileHash(signed)
+	// Capture the signed staging file's identity before rename so a concurrent external
+	// replacement arriving after renameStill (e.g., during syncDir) can never be absorbed
+	// into m.identity.
+	var signedID os.FileInfo
+	var signedIDErr error
+	if err == nil {
+		signedID, signedIDErr = executableInfo(signed)
+	}
+	var refreshIdentity bool
 	if err == nil {
 		err = locked(m.exe, func() error {
 			if updatePending(m.exe) {
 				return errors.New("a node update began meanwhile")
 			}
+			before, beforeErr := executableInfo(m.exe)
 			if err := renameStill(signed, m.exe, sum); err != nil {
 				return err
 			}
+			refreshIdentity = shouldRefreshSignedIdentity(m.identity, before, beforeErr, want.Version, m.version, signedID, signedIDErr)
 			return syncDir(filepath.Dir(m.exe))
 		})
 	}
@@ -115,11 +126,23 @@ func (m *Manager) signInstalledLocked(ctx context.Context) (string, error) {
 		_ = os.Remove(signed)
 		return "", err
 	}
-	// Keep the installed identity after signing so a later Commit can detect external replacements.
-	if st, err := executableInfo(m.exe); err == nil {
-		m.identity = st
+	// Refresh the installed identity only when signing replaced the running version's
+	// own undrifted file; preserve drift detection for externally deployed builds.
+	if refreshIdentity {
+		m.identity = signedID
 	}
 	return "sha256 " + newSum, nil
+}
+
+func shouldRefreshSignedIdentity(runningID, beforeID os.FileInfo, beforeErr error, signedVersion, runningVersion string, signedID os.FileInfo, signedIDErr error) bool {
+	return beforeErr == nil &&
+		signedIDErr == nil &&
+		runningID != nil &&
+		beforeID != nil &&
+		signedID != nil &&
+		signedVersion != "" &&
+		signedVersion == runningVersion &&
+		os.SameFile(runningID, beforeID)
 }
 
 // prepareReplacement keeps the upload retryable. HiShell requires a signature

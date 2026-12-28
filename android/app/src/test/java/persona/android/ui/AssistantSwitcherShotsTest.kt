@@ -58,6 +58,7 @@ import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AssistantSnapshot
 import persona.core.contracts.api.HubManager
 import persona.core.contracts.api.HubManagers
+import persona.core.contracts.api.SidebarPrefs
 import persona.core.contracts.api.ManagerCode
 import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.api.waiting
@@ -179,7 +180,9 @@ class AssistantSwitcherShotsTest {
                             AssistantSwitcher(fake, waiting, hubOnline = true, onManage = onManage, headModifier = head,
                                 ticking = false, trailing = trailing, fallback = fallback)
                         },
-                        fullWindowSearch = true)
+                        fullWindowSearch = true,
+                        sidebarPrefs = SidebarPrefs(shown = listOf("inbox")),
+                        sidebarEnabled = listOf("inbox"))
                 }, width = 328.dp, pageStart = 328.dp, shown = true) {}
             }
         }

@@ -155,15 +155,16 @@ func mainExplicitlyNames(x proto.AssistantEntryPlace, place [4]string, main bool
 	return false
 }
 
-// whoAllows checks a limited actor list. An empty list, an unknown current
-// role and any/unstated modes fail open, exactly like unknown place facts.
+// whoAllows checks a limited actor list. An empty list and any/unstated modes fail open; once the list names roles,
+// an empty or unknown current role fails closed so a conversation that has not established its role cannot receive
+// entries restricted to main, leader, worker or background.
 func whoAllows(w *proto.AssistantEntryWho, role string) bool {
 	if w == nil || w.Mode != proto.AssistantEntryApplicabilityLimited || len(w.Executors) == 0 {
 		return true
 	}
 	role = placeCoord(role)
 	if !slices.Contains([]string{"main", "leader", "worker", "background"}, role) {
-		return true
+		return false
 	}
 	return slices.Contains(w.Executors, role)
 }

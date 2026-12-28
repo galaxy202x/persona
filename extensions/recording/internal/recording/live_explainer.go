@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -30,10 +31,12 @@ const (
 )
 
 type explainerRunState struct {
-	running bool
-	pending bool
-	lastRun time.Time
-	timer   *time.Timer
+	running  bool
+	pending  bool
+	stopped  bool
+	lastRun  time.Time
+	timer    *time.Timer
+	timerGen uint64
 }
 
 type explainerView struct {
@@ -127,6 +130,46 @@ func (a *runtimeApp) onLiveLines(id string) {
 	a.kickExplainer(id, false)
 }
 
+// explainerTimerGen issues process-wide monotonic generations so a stale timer
+// callback from before stopExplainer deleted a recording's state can never match
+// a recreated entry's timer generation.
+var explainerTimerGen atomic.Uint64
+
+func (a *runtimeApp) scheduleExplainerTimerLocked(id string, st *explainerRunState, wait time.Duration) {
+	if st.timer != nil {
+		return
+	}
+	gen := explainerTimerGen.Add(1)
+	st.timerGen = gen
+	st.timer = time.AfterFunc(wait, func() {
+		a.onExplainerTimer(id, gen)
+	})
+}
+
+func (a *runtimeApp) onExplainerTimer(id string, gen uint64) {
+	a.explainerMu.Lock()
+	cur := a.explainers[id]
+	if cur == nil || cur.stopped || cur.timer == nil || cur.timerGen != gen {
+		a.explainerMu.Unlock()
+		return
+	}
+	cur.timer = nil
+	if cur.running {
+		cur.pending = true
+		a.explainerMu.Unlock()
+		return
+	}
+	release, err := a.gate.admit()
+	if err != nil {
+		a.explainerMu.Unlock()
+		return
+	}
+	cur.running = true
+	cur.pending = false
+	a.explainerMu.Unlock()
+	go a.runExplainerLoop(id, release)
+}
+
 func (a *runtimeApp) kickExplainer(id string, force bool) {
 	if a == nil || id == "" {
 		return
@@ -140,6 +183,7 @@ func (a *runtimeApp) kickExplainer(id string, force bool) {
 		st = &explainerRunState{}
 		a.explainers[id] = st
 	}
+	st.stopped = false
 	if st.running {
 		st.pending = true
 		a.explainerMu.Unlock()
@@ -149,16 +193,7 @@ func (a *runtimeApp) kickExplainer(id string, force bool) {
 	now := time.Now()
 	if !force && !st.lastRun.IsZero() {
 		if wait := interval - now.Sub(st.lastRun); wait > 0 {
-			if st.timer == nil {
-				st.timer = time.AfterFunc(wait, func() {
-					a.explainerMu.Lock()
-					if cur := a.explainers[id]; cur != nil {
-						cur.timer = nil
-					}
-					a.explainerMu.Unlock()
-					a.kickExplainer(id, true)
-				})
-			}
+			a.scheduleExplainerTimerLocked(id, st, wait)
 			a.explainerMu.Unlock()
 			return
 		}
@@ -166,6 +201,7 @@ func (a *runtimeApp) kickExplainer(id string, force bool) {
 	if st.timer != nil {
 		st.timer.Stop()
 		st.timer = nil
+		st.timerGen = explainerTimerGen.Add(1)
 	}
 	release, err := a.gate.admit()
 	if err != nil {
@@ -188,7 +224,12 @@ func (a *runtimeApp) stopExplainer(id string) {
 			st.timer.Stop()
 			st.timer = nil
 		}
+		st.timerGen = explainerTimerGen.Add(1)
 		st.pending = false
+		st.stopped = true
+		if !st.running {
+			delete(a.explainers, id)
+		}
 	}
 	a.explainerMu.Unlock()
 }
@@ -206,6 +247,17 @@ func (a *runtimeApp) runExplainerLoop(id string, release func()) {
 		if ranModel {
 			st.lastRun = time.Now()
 		}
+		if st.stopped && !st.pending {
+			st.running = false
+			if st.timer != nil {
+				st.timer.Stop()
+				st.timer = nil
+			}
+			st.timerGen = explainerTimerGen.Add(1)
+			delete(a.explainers, id)
+			a.explainerMu.Unlock()
+			return
+		}
 		rerun := st.pending
 		st.pending = false
 		if !rerun {
@@ -216,16 +268,7 @@ func (a *runtimeApp) runExplainerLoop(id string, release func()) {
 		if ranModel {
 			interval := a.explainerIntervalOr()
 			st.running = false
-			if st.timer == nil {
-				st.timer = time.AfterFunc(interval, func() {
-					a.explainerMu.Lock()
-					if cur := a.explainers[id]; cur != nil {
-						cur.timer = nil
-					}
-					a.explainerMu.Unlock()
-					a.kickExplainer(id, true)
-				})
-			}
+			a.scheduleExplainerTimerLocked(id, st, interval)
 			a.explainerMu.Unlock()
 			return
 		}

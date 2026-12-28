@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,9 +45,11 @@ const MID = "hub", MAIN = "main-chat", MANAGER = "manager-a";
 const row: Session = { machine_id: MID, session_id: MAIN, title: "Persona", cwd: "/example", status: "idle", state: "idle", assistant: true };
 const assistant = { machine_id: MID, main: MAIN, leaders: [], conversations: [row], manager: MANAGER };
 const roster = { managers: [{ id: MANAGER, name: "A", online: true, feed_tail: true, assistant_timeline_v1: true }], default: MANAGER };
-const { cases } = JSON.parse(readFileSync("../spec/fixtures/background-fold/cases.json", "utf8")) as {
-  cases: { name: string; items: Item[] }[];
-};
+const backgroundFoldFiles = import.meta.glob<{ cases: { name: string; items: Item[] }[] }>(
+  "../../../../spec/fixtures/background-fold/cases.json",
+  { eager: true, import: "default" },
+);
+const { cases } = backgroundFoldFiles["../../../../spec/fixtures/background-fold/cases.json"]!;
 const failedRound = cases.find((c) => c.name === "failed_tool_then_failed_reply")!.items;
 const quietRound = cases.find((c) => c.name === "quiet_patrol")!.items;
 const FAILURE = "The remote endpoint timed out.";

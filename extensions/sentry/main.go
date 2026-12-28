@@ -55,18 +55,19 @@ type app struct {
 	now    func() time.Time
 	rand   func() float64
 
-	mu      sync.Mutex
-	dsn     DSN
-	opts    Options
-	sample  float64
-	logs    bool
-	queue   chan wire.ErrorReport
-	paused  time.Time // Sentry said to wait until then
-	minute  time.Time
-	inMin   int
-	sent    int
-	dropped int
-	started bool
+	mu        sync.Mutex
+	dsn       DSN
+	opts      Options
+	sample    float64
+	logs      bool
+	queue     chan wire.ErrorReport
+	paused    time.Time // Sentry said to wait until then
+	minute    time.Time
+	inMin     int
+	sent      int
+	dropped   int
+	gen       uint64
+	cancelRun context.CancelFunc
 }
 
 func newApp(logf func(string, ...any)) *app {
@@ -85,6 +86,9 @@ func (a *app) program() ext.Program {
 }
 
 func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var cfg Config
 	if err := in.Config(&cfg); err != nil {
 		return nil, err
@@ -92,7 +96,13 @@ func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]an
 	raw := strings.TrimSpace(in.Secrets["dsn"])
 	if raw == "" { // the hub starts it only with its DSN; without one (a test of the protocol) it sends nothing
 		a.mu.Lock()
+		if a.cancelRun != nil {
+			a.cancelRun()
+			a.cancelRun = nil
+		}
 		a.dsn = DSN{}
+		a.paused = time.Time{}
+		a.gen++
 		a.mu.Unlock()
 		a.logf("sentry: no DSN, nothing is sent")
 		return nil, nil
@@ -106,12 +116,13 @@ func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]an
 	}
 	a.configure(dsn, cfg)
 	a.mu.Lock()
-	start := !a.started
-	a.started = true
-	a.mu.Unlock()
-	if start {
-		go a.run(ctx)
+	if a.cancelRun != nil {
+		a.cancelRun()
 	}
+	runCtx, cancel := context.WithCancel(ctx)
+	a.cancelRun = cancel
+	a.mu.Unlock()
+	go a.run(runCtx)
 	a.logf("sentry: forwarding to %s", dsn)
 	return nil, nil
 }
@@ -119,6 +130,10 @@ func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]an
 func (a *app) configure(dsn DSN, cfg Config) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.dsn != dsn {
+		a.gen++
+		a.paused = time.Time{}
+	}
 	a.dsn = dsn
 	a.opts = Options{Environment: strings.TrimSpace(cfg.Environment), Client: "persona-sentry/" + version}
 	if a.opts.Environment == "" {
@@ -198,7 +213,7 @@ func (a *app) send(ctx context.Context, r wire.ErrorReport) {
 		return
 	}
 	a.inMin++
-	dsn, opts := a.dsn, a.opts
+	dsn, opts, gen := a.dsn, a.opts, a.gen
 	a.mu.Unlock()
 
 	ev := Event(r, opts)
@@ -212,8 +227,14 @@ func (a *app) send(ctx context.Context, r wire.ErrorReport) {
 	var limited errLimited
 	switch {
 	case errors.As(err, &limited):
-		a.paused = limited.until
-		a.dropped++
+		if a.gen == gen && limited.until.After(a.paused) {
+			a.paused = limited.until
+		}
+		if limited.accepted {
+			a.sent++
+		} else {
+			a.dropped++
+		}
 		// neutral words: the manager reports its extensions' log lines that read like errors
 		a.logf("sentry: Sentry asks to wait until %s; reports until then are skipped", limited.until.Format(time.RFC3339))
 	case err != nil:

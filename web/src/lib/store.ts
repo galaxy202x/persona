@@ -1,5 +1,5 @@
 import { onQuietSettingsSaved, refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
-import { isMainFirstScreenPending, startupSidebarRead } from "./first-screen-gate";
+import { afterFirstMessages, isMainFirstScreenPending, startupSidebarRead } from "./first-screen-gate";
 import { setPublishedImageLimits } from "./image-limits";
 import { forgetSentHistory } from "./send-history";
 import { availableConversation, clearConversationDeletions, conversationDeleted, conversationKeyDeleted, deletedConversation, hasDeletedConversations, rememberConversationDeleted } from "./conversation-deleted";
@@ -164,6 +164,7 @@ export interface State {
   /** What the user changed a delegated answer to, by interaction id (interaction_reanswered or this page's own). */
   reanswered: Record<string, Reanswer>;
   assistant: AssistantInfo | null;
+  startupMain?: { sessionID: string; machineID: string; manager: string; owner: string };
   assistantError: string | null;
   /** Confirmed Labs receipts for the shown assistant. Null is an older hub, undefined is still loading. */
   labsSeen: string[] | null | undefined;
@@ -418,7 +419,7 @@ function holdSeen(next: State, patch: Partial<State>): State {
 }
 
 let listedFull = new Map<string, Session>();
-const rowHints = new Map<string, Session>();
+export const rowHints = new Map<string, Session>();
 const ROW_HINT_LIMIT = 100;
 runtimeSessions.subscribe(() => {
   const { rows, counts } = runtimeSessions.getSnapshot();
@@ -2739,7 +2740,7 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
   const solo = !last && dedupe && roster?.managers.length === 1 && roster.managers[0];
   const early = last?.owner === owner && last.roster && last.roster === rosterManagers()
     ? readClosedWindows(last.managers, dedupe)
-    : solo && solo.online && solo.tasks_contracts_v1 && !solo.installing && taskDomainBackboneEnabled(state.features, false)
+    : solo && solo.online && solo.tasks_contracts_v1 && !solo.installing && taskDomainBackboneEnabled(state.features)
       ? readClosedWindows([solo.id], true) : undefined;
   let cursor: string | undefined;
   // Page the active domain to the whole open list the legacy `/todos` backbone carried (the Core route caps one
@@ -2859,12 +2860,27 @@ let discoveredRead: { answer: Promise<boolean>; invalidate?: boolean; invalidate
 let finishTaskDiscovery: ((current: boolean) => void) | undefined;
 function beginTaskDiscovery() {
   taskDiscovery = new Promise((resolve) => {
-    // An older hub without a working socket must still get its HTTP fallback.
-    // Allow one extra interval only for a live socket waiting for the manager relay.
+    // Allow one extra interval only while the default manager is absent from the roster or offline there: the hub
+    // sends task flags only for a connected manager. Once it is online, an omitted contract flag is the
+    // authoritative "no contract" projection, so a legacy hub releases after the first interval.
     const release = () => finishTaskDiscovery?.(true);
-    let timer = setTimeout(() => {
-      if (state.assistant?.tasks_kernel && appSocketReady()) timer = setTimeout(release, 4_000);
-      else release();
+    // The extension is granted at most once, so an unadvertising legacy hub still releases after the first interval
+    // when its roster entry is already known, and after one bounded extra interval while registration is pending.
+    const contractStillPending = (): boolean => {
+      if (state.features.includes(TASK_CONTRACTS_FEATURE)) return false;
+      const roster = currentRoster();
+      const managerId = roster?.default || defaultManager();
+      if (!roster || !managerId) return true;
+      return !roster.managers.some((m) => m.id === managerId && m.online);
+    };
+    let extended = false;
+    let timer = setTimeout(function tick() {
+      if (!extended && contractStillPending() && appSocketReady()) {
+        extended = true;
+        timer = setTimeout(tick, 4_000);
+      } else {
+        release();
+      }
     }, 4_000);
     finishTaskDiscovery = (current) => {
       clearTimeout(timer);
@@ -2880,7 +2896,7 @@ async function readTodos(dedupe = false) {
   // Capability-gated strict domain cutover: hubs that advertise the Core Task contract (or the kernel profile) read
   // the split domains; an unadvertised/N-1 hub keeps the merged legacy transport. The domain reader itself performs
   // the one strict pre-handler fallback when the `/tasks` route is missing despite the advertisement.
-  if (taskDomainBackboneEnabled(state.features, state.assistant?.tasks_kernel)) {
+  if (taskDomainBackboneEnabled(state.features)) {
     return readTodosByDomains(dedupe, kept, owner);
   }
   return readTodosLegacy(dedupe, kept, owner);
@@ -3038,6 +3054,27 @@ async function refreshState(readAssistant: () => Promise<unknown> = refreshAssis
   await Promise.all([todosDone, assistantDone]);
 }
 
+const DECISION_CLEAR_KEYS = ["ask", "decision_review", "decision_later"] as const;
+
+/** A confirmed clear is the own `undefined` `putTodo` records on the row (reconcileTodoAnswerRow, DecisionLater.saved,
+ *  TaskDecision). A successful list read replaces the row with a bare Core task summary that structurally omits the
+ *  detail-only decision fields, so carry the clear across the replacement; otherwise a stale detail snapshot merged
+ *  while its refresh is in flight or after it failed could restore the cleared card. A row that states the key itself,
+ *  or a summary whose ask_pending says an ask is open, wins. */
+function keepDecisionClears(previous: Todo | undefined, next: Todo): Todo {
+  if (!previous) return next;
+  let row = next;
+  for (const key of DECISION_CLEAR_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(next, key) || !Object.prototype.hasOwnProperty.call(previous, key)
+      || previous[key] !== undefined || (key === "ask" && next.ask_pending === true)) continue;
+    if (row === next) row = { ...next };
+    if (key === "ask") row.ask = undefined;
+    else if (key === "decision_review") row.decision_review = undefined;
+    else row.decision_later = undefined;
+  }
+  return row;
+}
+
 function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boardReady, completeConversationFields }: TodosRead) {
   if (notModified) {
     if (revision && keptTodos && keptTodos.etag === etag) keptTodos.revision = revision;
@@ -3051,16 +3088,14 @@ function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boar
   const { olderClosedTodos, scopedTodoBoard } = state;
   const { settings_revision, settings_revisions_by_manager, todo_contract, count_revision, count_revisions_by_manager } = answer;
   const listed = new Set<string>();
-  const previousById = completeConversationFields
-    ? new Map(state.todos.map((todo) => [todo.id, todo]))
-    : undefined;
+  const previousById = new Map(state.todos.map((todo) => [todo.id, todo]));
   for (const t of list) {
     listed.add(t.id);
     if (t.manager) noteItemManager(`/todos/${encodeURIComponent(t.id)}`, t.manager);
-    const previous = previousById?.get(t.id);
+    const previous = previousById.get(t.id);
     // Only a relation-complete legacy refresh can disprove an old direct conversation. A narrow Core summary keeps
     // the overlay: its missing conversation_id is not a clear, and a global refresh must not drop scoped proofs.
-    if (previous) invalidateRemovedDirectConversations(previous, t);
+    if (previous && completeConversationFields) invalidateRemovedDirectConversations(previous, t);
   }
   const firstSeen = { ...state.todoFirstSeen };
   const refetchDone = { ...state.todoRefetchDone };
@@ -3070,8 +3105,9 @@ function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boar
   }
   // A fresh row replaces its history copy. Rows outside the bounded window stay until an explicit write.
   const older = olderClosedTodos.filter(({ id }) => !listed.has(id));
+  const rows = list.map((t) => keepDecisionClears(previousById.get(t.id), t));
   publishTodoCache({
-    todos: [...list, ...older],
+    todos: [...rows, ...older],
     olderClosedTodos: older,
     sharedBlockers: answer.shared_blockers ?? [],
     todoBoard: board,
@@ -3250,7 +3286,7 @@ export function todosPushed() {
     // Positional hooks keep their property names out of the first-screen chunk; the lazy module names the tuple.
     // The revision token and endpoint follow the active backbone domain: the strict `/tasks` domain reuses only the
     // Core snapshot (`X-Persona-Tasks-Revision`), while personal-side changes keep the coarse full-list refresh.
-    const domainBackbone = taskDomainBackboneEnabled(state.features, state.assistant?.tasks_kernel);
+    const domainBackbone = taskDomainBackboneEnabled(state.features);
     m.push([
       () => {
         if (!keptTodos || keptTodos.owner !== credentialOwner()) return "";
@@ -3520,7 +3556,7 @@ function showAssistant(assistant: AssistantInfo | null, fetched = false, read?: 
     ? keepLabsSeen(mgr, shown.labs_seen)
     : fetched ? null : undefined;
   carryGroupPreview(state.assistant, shown);
-  set({ assistant: shown, assistantError: null, labsSeen });
+  set({ assistant: shown, startupMain: undefined, assistantError: null, labsSeen });
 }
 
 /** A different default owns every no-header answer still on its way. Retire those reads and ask once for the new one. */
@@ -3569,7 +3605,7 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
   const token = getToken();
   let status = 200;
   let etag: string | null | undefined;
-  const read = (dedupe: boolean, validator?: string) => api<AssistantInfo>("/assistant", {
+  const fetchProfile = (dedupe: boolean, validator?: string) => api<AssistantInfo>("/assistant", {
     dedupe,
     cache: "no-store",
     allowNotModified: true,
@@ -3583,15 +3619,36 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
       etag = headers?.get("ETag");
     },
   });
+  const read = (dedupe: boolean, validator?: string) => {
+    // A routed main can paint without the sidebar. Share the bounded first-message
+    // gate with tasks, including overlapping profile refreshes during hello.
+    if (!reconcile && state.startupMain?.owner === owner && isMainFirstScreenPending()) {
+      return afterFirstMessages().then(() => {
+        if (owner !== credentialOwner() || from !== pageOf()) throw new DOMException("Aborted", "AbortError");
+        return fetchProfile(true, validator);
+      });
+    }
+    return fetchProfile(dedupe, validator);
+  };
   // Only the first cold-start read can take the early answer, before the socket opens and while the page can
   // show only an older localStorage snapshot. It gets its read number now, so this relies on the post-hello
   // read in afterStartupRead to pick up changes since the early request.
   const early = !reconcile && takeEarlyAssistant({ owner, token, page: from, route });
-  const asked = assistantAsked.ask(() => {
+  const asked = assistantAsked.ask<AssistantInfo>(() => {
     if (!early) return read(coalesce, kept?.etag);
     return early.then((answer) => {
+      const hint = answer.body;
+      if (hint.startup_route) {
+        // A route can open the transcript, but has no authority over profile or sidebar state.
+        const manager = routedManager();
+        if (hint.main && hint.main_machine_id && hint.manager && (!manager || manager === hint.manager)
+            && fresh(false) && owner === credentialOwner()) {
+          set({ startupMain: { sessionID: hint.main, machineID: hint.main_machine_id, manager: hint.manager, owner } });
+        }
+        return read(true, kept?.etag);
+      }
       etag = answer.etag;
-      return answer.body;
+      return hint;
     }, () => read(coalesce, kept?.etag));
   });
   const fresh = (apply = true) => (!reconcile || (reconcile.current() && shownManager() === reconcile.manager))
@@ -3651,7 +3708,7 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
   } catch (err) {
     readBackoff.recordFailure("/assistant", err);
     if (fresh()) {
-      set({ assistantError: errorText(err) });
+      set({ assistantError: errorText(err), startupMain: undefined });
     }
     throw err;
   }
@@ -3968,6 +4025,7 @@ export function reset() {
     reanswered: {},
     assistant: null,
     assistantError: null,
+    startupMain: undefined,
     labsSeen: undefined,
     launches: {},
     outbox: {},

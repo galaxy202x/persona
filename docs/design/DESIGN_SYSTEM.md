@@ -1040,6 +1040,12 @@ real name stays a tap away for the people who need it (#26534, `docs/assistant/m
 
 ### 3.3 Cards and surfaces
 
+Android Overview (#47544) uses the iPhone morning layout for people checking their day. Its date, greeting and work
+summary lead into equal-height pairs of Computers, Tokens today, Knowledge base and Calendar cards. Use one column
+when two readable cards would not fit at the chosen text scale. Use the existing card, hue, sparkline, section and row
+components. Keep the clock column separate from the title in Today. Open personal items in their own calendar and
+preserve the order and visibility of the existing arranged sections.
+
 Web task acceptance uses one inset card per criterion: readable status, original evidence, dated external observations, and reviewer provenance. Existing authenticated file/HTML viewers and image thumbnails open the evidence. Unknown or old PR observations never imply a current merge. Review-list progress counts the criteria marked met by the current ledger, excluding server-expired evidence. The Needs You panel places decisions above optional owner acceptance, retaining their existing separate count meanings; combined tasks appear once, with a compact acceptance summary below their decision. Full detail uses the same order. Revision-bound per-item Pass/Return reuse Button and Dialog; returning requires a reason, preserves that draft on failure, and never changes another criterion or answers a task-level decision.
 
 
@@ -1223,6 +1229,10 @@ existing overview list style.
 
 ### 3.4 Lists and rows
 
+In Android Agents (#47544) the existing Labs choice offers Highlights first in the grouping menu. It stays unselected
+until chosen. Use the usual session rows and menus, keep Needs you open and show a disclosure for In focus and
+Recently viewed. Preserve server order across the local sorting choices. An ordinary grouping exits Highlights.
+
 **Deferred owner decisions (#21149).** Decisions marked `can_wait` remain immediately visible and counted in the existing owner-decision entry. The server uses Needs you placement while retaining the deferred urgency marker; delaying a briefing or notification never hides the decision. Reuse the current decision row and actions, without generating a second card or an additional push. On the web, a row listed for a delivery that waits on the owner opens its held decision as that same card, in the tray and in the task's side panel (`web/src/lib/decision-card.ts`); Mark done never stands in for the answer. A plain awaiting-reply row remains in Can wait.
 
 **Prose-only Assistant questions (#21623).** Ordinary prose does not create a Needs you entry, card, count or push.
@@ -1286,15 +1296,18 @@ on upgrade; existing shared structured-question components and explicit decision
   opens the row as a single click does, so a single click never waits to see whether a second follows; the second
   opens nothing. Only rows whose menu offers Rename and that show the title the rename writes; touch screens and the
   keyboard keep the menu's **Rename…**.
-- **Directions and pinned chats** (#31269, unified in #44826): all conversations are equal work conversations, and
-  pinning is the single explicit resident switch across Web, Apple, Android, and HarmonyOS. After Main, show
-  **Pinned** (or **Directions** + **Pinned** on older hubs without `conversation_pins_orthogonal`) in the manager's
-  pin order, before tag groups, Waiting for you and Recent where present. Omit empty sections, show each chat once
-  per navigation list, and show task-tree disclosure chevrons only when a conversation has open work (never inline
-  direction badges or a separate All Chats **Directions** filter chip). **Pin** and **Unpin** take effect immediately
-  with no confirmation dialog: pinning atomically adds the chat to `pinned_conversations` and `assistant.leaders`
-  (shared cap 100), and unpinning drops both while keeping open tasks under the conversation's live side supervision
-  rather than handing them back to Main. Offer pin writes only with `conversation_pins_supported: true`.
+- **Directions and pinned chats** (#31269, unified in #44826 and #45539): all conversations are equal work conversations,
+  and **Pinned** plus custom sidebar tag groups (`conversation_groups`) form one single-slot resident grouping model
+  across Web, Apple, Android, and HarmonyOS. **Pinned** is the built-in top quick group: after Main, show **Pinned**
+  (or **Directions** + **Pinned** on older hubs without `conversation_pins_orthogonal`) in the manager's pin order,
+  before custom tag groups, Waiting for you, and Recent where present. Each conversation occupies at most one sidebar
+  slot (**Pinned**, one custom group, or **Recent**). Omit empty sections, show each chat once per navigation list, and
+  show task-tree disclosure chevrons only when a conversation has open work (never inline direction badges or a separate
+  All Chats **Directions** filter chip). **Pin** and **Unpin** take effect immediately with no confirmation dialog:
+  pinning atomically adds the chat to `pinned_conversations` (cap 100), promotes it into `assistant.leaders` (shared
+  resident cap 200 across Pinned, custom sidebar groups, and outside directions), and clears any sidebar group tag
+  (preserving ordinary filter tags); unpinning drops both while keeping open tasks under the conversation's live side
+  supervision rather than handing them back to Main. Offer pin writes only with `conversation_pins_supported: true`.
 - Web sidebar hierarchy (#7609): peer section titles such as **Persona chats** and **Agents** start at the same inset. **Agents → Bots** uses the existing personal-Agent directory and conversation components for explicitly registered bot endpoints; its title and navigation say **Bots**, not a runtime or provider engine. The Agents page's Bots control uses the existing quiet button, and bot rows retain the shared session row, unread, pin, draft, outbox and composer behavior. No provider-specific composer or message store is introduced. Peer section titles also stand evenly apart (#10637): each top-level heading's title row is one box, the `sidebar-heading` utility (`--sidebar-heading`, 2.5), with the controls beside its title centred in it and never setting its height, so Pages with only a count, Persona chats with New chat and Agents with its counts, quick sort, ⋯ and + are equally tall, folded or not (`Section`'s `top`; the Agents list's title row, complete and paged; fold all and Filter live inside the ⋯ menu, below). A group's heading inside a list keeps its own row. In a nested list, use the shared `sidebar-indent` utility (`--sidebar-indent`, 12 px) once at each parent boundary. In Persona chats, **Directions**, **Pinned** and **Recent** sit one step in. Directions and Pinned share the existing `core/navigation.conversation-pinned-section` placement ("Directions & Pinned"). Hiding it returns ordinary chats to their usual groups or lists without changing their pins. Recent chats sit another step in and end with **View all chats** (#22912), using the same muted label and trailing chevron as a direction’s **View all** link (`SidebarFooterLink`). The footer stays reachable when Recent has no chats. Without subgroups it ends the flat list. The unarchived count belongs to the footer only; the folded Recent heading shows only unread chats in that recent list. The expanded Recent heading has a separate **About Recent** `InfoTip` beside the disclosure, reachable by touch and keyboard. Folding Recent hides the help control and leaves the unread tally in the trailing column. A conversation row there keeps its chat icon at rest and draws its state in that icon's slot: the working arc, or a reply nobody has opened (Unread's glowing dot with the unread title weight, Just finished's plain dot), opened away at once; folded, **Persona chats** and **Recent** count the Unread chats they hide with the Agents list's folded tally, spoken as chats (#13425). The same unit indents children in the sidebar's nested trees. Indent the content wrapper so the right edge stays available for counts and menus. A fold is a button with a chevron and `aria-expanded`. A destination uses a link with `aria-current` when selected. Keep help beside the control in an InfoTip when the scope or count needs explanation.
 - Web sidebar groups share visible disclosure chevrons and sticky, interactive headings in every grouping (to-do, computer, repository, project and state). A heading's fold chevron never gives way: where a heading also has a + and a ⋯ (a workspace By computer, `HeadingMenuButton` `beside`), they show left of the chevron on hover or keyboard focus, over the count they hide, and on a touch screen the ⋯ stays left of it with the count keeping room for it (the owner, 2026-12-02: a chevron that vanished under the pointer read as gone). Nested group headings stack below their parents and the measured Persona row; the next sibling replaces the current heading as it scrolls past. The Agents title, grouping segments and quick filters form one sticky toolbar below Persona (at the viewport top on the phone Agents page). The list's one Collapse all / Expand all is the `fold-all` menu row that `useGroupFoldItem` in `web/src/views/SidebarParts.tsx` supplies near the top of the Agents title row's ⋯ menu (`ListMenuButton`): after **Filter** in the paged and complete sidebar lists (`BoundedAgentsBlock` and `LegacyAgentsBlock` in `web/src/views/shell/navigation/Sidebar.tsx`, where Filter is prepended), and first in the Highlights block's menu, which has no Filter row; since 2026-12-02 it replaced the standalone chevron `GroupFoldButton` that `FoldAllButton` drew in `web/src/ui/FoldAllButton.tsx`, which is no longer mounted. The `collapse-tree` and `expand-tree` keyboard shortcuts still fold and unfold every group (#6447). The row's icon and its label name the next action: corners pointing in (`foldToggle`) for Collapse all, pointing out (`unfoldToggle`) for Expand all, so a folded list's row reads **Expand all**. It acts on the list under the controls only: the Agents title, grouping segments, quick filters, search and Filter never fold with it. Its action follows what is on screen, so a click always changes something (`agentsFoldAction`): Collapse all while any visible group is open folds every group to its heading, and Expand all when they are all folded opens them; with the list folded under the Agents title (the title's own click), Expand all opens the list and every group in it. The chat-list view, and a list with no groups at all (a grouping still loading, nothing listed), have no headings to fold to, so `useGroupFoldItem` returns `null` and the row is absent: folding a flat list's rows would leave a blank under the search that reads as an empty list, and a flat list gets no invented heading (below). A first fix folded the whole block there, taking the controls with it; the owner rejected it. The row's visible label is also its accessible name and names the next action outright, with no second line explaining it: the owner found Collapse all / Expand all needs none; the former icon-only chevron's 300 ms hover and focus tooltip retired when the control moved into the ⋯ menu. Why: before #6447 it acted on the groups alone, so in the chat-list view and under a folded block a click only flipped its own label. The toolbar stays above the section headings on an opaque theme background, with no fog over the first heading. A heading pinned over its group's rows, the innermost one only, draws the Persona row's divider under it (a 1 px `--line` hairline at the same inset), and no heading does at rest: a row half under a pinned heading on the same background, with no edge, read as text run into it (audit item 51 of the 2026-11-14 web usability audit). A hairline, not a fade, for the same reason the toolbar has no fog. Individual folds remain independently reversible; flat conversation lists have no invented group headings.
 - A grouping's top level is one kind of row (#6458): in the web's **By to-do** that is the to-do's row (chevron, mark, title, count, state word, each in the same place), and the groups beside the to-dos (Not on a to-do, Recent (not running)) are rows of that kind, never a heading of another look. Where an Agent came from is its row's source mark (Terminal, Lark, Desktop app), not a group of its own: the Agents opened by hand in a terminal are in Not on a to-do (#6591). A group's state is the most urgent of its sessions', after its count, as a to-do's is; a to-do's word is the one its own page uses (5.6). No grouping nests a location (repository, folder) under a grouping that is not by location. What a group holds, when its name does not say, is an ⓘ beside its title (3.8 "Info tips") and the group's empty state, never a line always shown under it. Rows that fold groups select no text (`select-none`): a drag over them painted the grey `::selection` behind each line.
@@ -1701,6 +1714,20 @@ Android's `JMenu` takes a choice list in groups: an action can open a group with
   shows only the composer at the foot, with the drawer as the way out. Who it serves:
   anyone on a phone — the assistant and whatever they use daily, one thumb away. The layout is Settings › Appearance ›
   Sidebar › Tab Bar, what a phone gets with nothing picked (`docs/apple/ios.md` "Tab Bar layout").
+- **Chats first (iPhone trial, #42803)**: for people who want to resume a conversation without navigating a work tree.
+  Initially off. Settings › About & Labs › Labs changes this phone only, without writing the saved navigation layout,
+  console template, shared pins or Messages placement. Turning it off restores the previous layout. On, the two-stroke
+  history button and leading-edge swipe reveal the main conversation, pinned and recent conversations, search and New Chat
+  on a full-width material layer. The conversation stays still. The title uses the assistant's identity on Main Chat and
+  the chat title elsewhere. Prose uses the page, not a second box; pending decisions and work still have their own rows.
+  Chats and More bound a strip of up to four shortcuts. Agent is available in More without needing a shortcut.
+  A custom strip is necessary here: a system tab bar would make its own overflow and cannot receive an interactive
+  insertion preview across navigation stacks. More shares the chat field's inset and baseline. Hold a card until it
+  lifts, move it to the strip, then release. Drag along the strip to reorder or back up to return a card. Edit also
+  supports taps, including moving a shortcut one place or returning it. Only Done commits. Cancel, an interruption or
+  changing the owner discards the edit. Keep a full touch target for each shortcut even at the smallest width.
+  `Theme.PhoneChats` owns the inset, tile and strip metrics, hold threshold and history travel. Reduce Transparency
+  uses an opaque page and Reduce Motion removes settling and reordering animations.
 - **Phone tab bar (web, opt-in, #16761)**: Settings › Appearance › **Phone navigation** › **Tab bar** puts four
   places along the bottom of a narrow web page: the main chat, Agents, **External** (the chats Lark /agent and other
   extensions opened, `/history/external`) and Settings (`web/src/views/shell/navigation/PhoneTabBar.tsx`, `web/src/lib/phone-nav.ts`).
@@ -4969,13 +4996,19 @@ All chats keeps its automatic row of one chip per tag in use until the user choo
 
 The filter bar is a controlled component: its caller owns the entries, order, selection and editing state, and the bar owns only its draft and pending action. It can therefore move into another pane without moving conversation-list state with it. Default chips have no persistent editing controls, a fresh install with no tags has no empty row, and no sidebar structure, navigation pattern, token or dialog is added.
 
-## Conversation groups in the sidebar (web, #25940)
+## Conversation groups in the sidebar (web & cross-client, #25940, unified in #45539)
 
-Who it serves: anyone who keeps several Persona chats about the same thing and wants them together in the sidebar. The
-groups work like a browser's tab groups (the owner, 2026-12-08: no tag button on the rows; right-click a chat to make a
-group, drag chats in, or move them from the menu). A group **is a tag**: a chat is in "planning" exactly when it carries
-the tag "planning". A chat is in one group at a time, which the hub keeps on every tag write (`docs/assistant/assistant.md`,
-"Conversation tags"): moving it replaces its group tag and keeps its other tags. The list, its order and its colors are the hub's
+Who it serves: anyone who keeps several Persona chats about the same thing and wants them together in the sidebar.
+**Pinned** is the built-in top quick group, and custom sidebar tag groups work alongside it like a browser's tab groups
+(the owner, 2026-12-08: no tag button on the rows; right-click a chat to make a group, drag chats in, or move them from
+the menu). A custom group **is a tag**: a chat is in "planning" exactly when it carries the tag "planning". Every
+conversation lives in at most one sidebar slot (**Pinned**, one custom sidebar group, or **Recent**), which the hub
+enforces atomically on every pin, group, and tag write (`docs/assistant/assistant.md`, "Conversation groups"): moving
+between **Pinned**, custom groups, and **Recent** replaces the previous slot directly while keeping ordinary filter
+tags intact. All conversations in **Pinned** or any custom sidebar group share identical resident capabilities
+(main-chat overview bounded by `SnapshotActiveConversationCap = 24`, automatic new-Agent routing, session keepalive,
+memory dreaming & notes, and active delete protection until unpinned/ungrouped, under a shared 200-seat resident cap);
+loose ordinary tags outside `conversation_groups` remain filter-only. The list, its order and its colors are the hub's
 `conversation_groups`, separate from All chats' filter entries (#12018), which stand in until it is set.
 
 - **A group** is a label (`rounded-chip`, a step tighter than the rows' own corner; the group's `--hue-*` at 18 % over
@@ -4987,12 +5020,17 @@ the tag "planning". A chat is in one group at a time, which the hub keeps on eve
   teal); red is left for errors, and white text on a solid color would be under 4.5:1 for seven of them.
 - **On a group**: ✎ at the end of its row on hover (always on a touch screen) edits its name and color in place; a right
   click (a long press) opens Edit group…, Move up, Move down and Ungroup. Ungroup removes only the group: its chats keep
-  the tag and go back to Recent, and the toast's Undo puts it back. A label is dragged to reorder the groups, with the
+  the tag, return to Recent, and exit resident status non-destructively (open tasks stay under live side supervision),
+  and the toast's Undo puts the group back. A label is dragged to reorder the groups, with the
   directions' 2 px accent drop line.
-- **On a chat** (Recent's or a group's; not the main chat, a direction lead or the built-in supervisor): its menu starts
-  with **New group…**, **Move to group ›** (each group with its color dot, the current one checked, New group… last) and
-  **Remove from group** while it is in one. A chat dragged onto another group's
-  label, its rows or its empty line goes into it, and onto Recent leaves its group; the label takes a 2 px accent ring.
+- **On a chat** (Pinned, a custom group's, or Recent's; not the main chat, an outside reporting direction, or the
+  built-in supervisor): its menu offers **New group…**, **Move to group ›** (each group with its color dot, the current
+  one checked, New group… last) and **Remove from group** while it is in a custom group. Pinned chats move directly into
+  a new or existing group with no unpin-first hold (atomically unpinning while preserving continuous resident status),
+  and clicking **Pin** on a grouped chat atomically moves it into Pinned and removes its sidebar group tag. A chat
+  dragged onto **Pinned**, another group's label/rows/empty line, or **Recent** moves directly to that slot (with a
+  collision-free structured drop target so a custom group named `__pinned__` stays a normal group); the target heading
+  takes a 2 px accent ring.
   As with a browser's tab, no hold is needed (#39557): a press that moves more than 5 px lifts the row at once, for the
   groups alone. Changing the order still takes the 300 ms hold of "Arranging conversations in place", so a hand that slips
   never changes it. Released anywhere else, a direct drag changes nothing and does not open the chat. It also works while

@@ -57,12 +57,11 @@ func blockState(code string) string {
 	return code
 }
 
-func (d *historyDriver) recordBlock(source string, why historyReason) bool {
-	a := d.alerts
+func (a *historyAlerts) recordBlock(data, source string, why historyReason, now time.Time, logf func(string, ...any)) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	state := blockState(why.Code)
-	key := alertKey{d.data, source, state, why.Code}
+	key := alertKey{data, source, state, why.Code}
 	if a.seen == nil {
 		a.seen = make(map[alertKey]bool)
 	}
@@ -70,18 +69,18 @@ func (d *historyDriver) recordBlock(source string, why historyReason) bool {
 	a.seen[key] = true
 	// Suppress the less specific follow-up even when status cannot be saved.
 	if state == "not_approved" || state == "no_plan" {
-		a.seen[alertKey{d.data, source, state, state}] = true
+		a.seen[alertKey{data, source, state, state}] = true
 	}
-	st := d.status(source)
+	st := readStatus(data)[source]
 	if st.State == state && st.LastStop != nil && (st.LastStop.Code == why.Code || why.Code == state && blockState(st.LastStop.Code) == state) {
 		return false
 	}
-	err := updateStatus(d.data, source, func(st *sourceStatus) {
+	err := updateStatus(data, source, func(st *sourceStatus) {
 		st.State, st.Until = state, time.Time{}
-		st.LastStop = &statusEvent{At: d.now().UTC(), historyReason: why}
+		st.LastStop = &statusEvent{At: now.UTC(), historyReason: why}
 	})
 	if err != nil && !repeated {
-		d.logf("kb history: save blocked status: %v", err)
+		logf("kb history: save blocked status: %v", err)
 	}
 	return !repeated
 }
@@ -420,12 +419,12 @@ func (d *historyDriver) setStatus(source string, f func(*sourceStatus)) {
 // recordChatProgress mirrors a saved chat state into status.json under the log's hashed chat reference, never the
 // raw source id. It is best effort, like every status update: the state file, not this mirror, decides where the
 // import resumes.
-func (d *historyDriver) recordChatProgress(filing, rawID string, st history.HistoryState) {
-	id := historyHash(d.key, filing, rawID)
-	if d.source == "" || id == "" {
+func recordChatProgress(data, source string, key []byte, filing, rawID string, st history.HistoryState) {
+	id := historyHash(key, filing, rawID)
+	if source == "" || id == "" {
 		return
 	}
-	d.setStatus(d.source, func(ss *sourceStatus) {
+	changeStatus(data, source, func(ss *sourceStatus) {
 		if ss.Chats == nil {
 			ss.Chats = map[string]historyChatStatus{}
 		}

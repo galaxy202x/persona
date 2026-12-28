@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 // The ids these tests add (cleared first: the test database outlives a run).
@@ -213,7 +214,7 @@ func TestComputerCodeCallers(t *testing.T) {
 	}
 	h.cfg.PublicURL = "https://hub.example.com"
 
-	h.peerComponent().SetRunningGroup(true, meshGroup{Center: "another-hub", Term: 1})
+	h.peerComponent().SetRunningGroup(true, federation.Group{Center: "another-hub", Term: 1})
 	askCode(t, h, tok, body, 409, "mesh_member")
 	h.peerComponent().SetRunning(false)
 	if h.cfgEntry("onb-a") != nil {

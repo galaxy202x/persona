@@ -3,6 +3,8 @@ package botcard
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -533,4 +535,62 @@ func TestRapidInboundDeliveryInvariants(t *testing.T) {
 			rt.Fatalf("SelectThreadRoutes inconsistency: len(routes)=%d err=%v", len(routes), err)
 		}
 	})
+}
+
+func TestInboundNodeRefusalNeedsProofBeforeRetry(t *testing.T) {
+	for _, code := range []string{"node_restarting", "machine_offline", "node_reconnecting", "busy", "conversation_busy", "compacting"} {
+		err := &rpc.Error{Code: code}
+		if !IsInboundTransient(err) || !IsInboundNotDelivered(err) {
+			t.Errorf("temporary refusal %s did not retry", code)
+		}
+		err.Data = []byte(`{"delivered":"unknown"}`)
+		if IsInboundNotDelivered(err) || IsInboundTransient(err) {
+			t.Errorf("ambiguous %s allowed replay", code)
+		}
+	}
+	for _, err := range []error{
+		errors.New("context deadline exceeded"),
+		rpc.ErrClosed,
+		io.EOF,
+		fmt.Errorf("HTTP 502 bad gateway: %w", rpc.ErrClosed),
+		errors.New("HTTP 502 bad gateway"),
+		errors.New("HTTP 503 service unavailable"),
+		errors.New("read tcp: connection reset by peer"),
+	} {
+		if !IsInboundTransient(err) {
+			t.Errorf("IsInboundTransient(%v) = false, want true", err)
+		}
+	}
+	if IsInboundTransient(rpc.ErrDropped) {
+		t.Error("ErrDropped must not be treated as inbound transient")
+	}
+	for _, err := range []error{
+		&rpc.Error{Code: "busy", Data: []byte(`{"delivered":""}`)},
+		&rpc.Error{Code: "busy", Data: []byte("null")},
+		&rpc.Error{Code: "busy", Data: []byte("   ")},
+		&rpc.Error{Code: "busy", Data: []byte(`{"delivered":"no\u006ee"}`)},
+		&rpc.Error{Code: assistantwire.CodeDeliveryUnknown},
+	} {
+		if IsInboundTransient(err) || IsInboundNotDelivered(err) {
+			t.Errorf("in-doubt error %v allowed inbound retry", err)
+		}
+	}
+	for _, err := range []error{
+		fmt.Errorf("wrapped: %w", rpc.ErrNotWritten),
+		errors.New("send failed: NOT CONNECTED TO THE HUB"),
+		errors.New("relay: Hub Stopping during call"),
+	} {
+		if !IsInboundNotDelivered(err) {
+			t.Errorf("IsInboundNotDelivered(%v) = false, want true", err)
+		}
+	}
+	for _, err := range []error{
+		errors.Join(rpc.ErrNotWritten, rpc.ErrDropped),
+		errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded),
+		fmt.Errorf("not connected to the hub: %w", rpc.ErrDropped),
+	} {
+		if IsInboundNotDelivered(err) {
+			t.Errorf("IsInboundNotDelivered(%v) = true, want false", err)
+		}
+	}
 }

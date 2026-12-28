@@ -430,7 +430,7 @@ type cursorACPProc struct {
 
 	onNotify  func(method string, params json.RawMessage)
 	onRequest func(ctx context.Context, method string, params json.RawMessage) (any, *acpRPCError)
-	onExit    func(err error)
+	onExit    func(proc *cursorACPProc, err error)
 
 	done chan struct{}
 }
@@ -441,7 +441,7 @@ func startCursorACPProc(
 	extraEnv map[string]string,
 	onNotify func(method string, params json.RawMessage),
 	onRequest func(ctx context.Context, method string, params json.RawMessage) (any, *acpRPCError),
-	onExit func(err error),
+	onExit func(proc *cursorACPProc, err error),
 ) (*cursorACPProc, acpInitializeResult, error) {
 	procCtx, cancel := context.WithCancel(context.Background())
 	tr, err := openCursorACPTransport(procCtx, cwd, model, extraEnv)
@@ -604,7 +604,7 @@ func (p *cursorACPProc) readLoop(ctx context.Context, stdout io.Reader) {
 	}
 	p.pendMu.Unlock()
 	if p.onExit != nil {
-		p.onExit(exitErr)
+		p.onExit(p, exitErr)
 	}
 }
 

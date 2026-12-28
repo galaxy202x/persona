@@ -77,6 +77,9 @@ nonisolated enum AgentPermissionCopy {
         case (_, .computerOffline?):
             return (String(localized: "\(machine) isn’t connected right now. [Agent Permissions]"),
                     String(localized: "Choose this once the computer is back. To use another one, have Persona start a new task. [Agent Permissions]"))
+        case (_, .launchFailed?):
+            return (String(localized: "Couldn’t verify this task’s launch settings on \(machine). [Agent Permissions]"),
+                    String(localized: "To go on: check the computer’s launch settings or have Persona start a new task with another model or computer. [Agent Permissions]"))
         case (_, .targetUnresolved?):
             return (String(localized: "Persona couldn’t settle ahead of time the computer, folder or launcher this task needs. [Agent Permissions]"),
                     String(localized: "To go on: have Persona close this read-only task and start a new one that names the computer and folder. [Agent Permissions]"))

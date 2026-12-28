@@ -23,6 +23,8 @@ import {
   parseStrictRfc3339Ms
 } from '../core/MeetingsBooking';
 import type { MeetingOccurrenceView } from '../core/MeetingsBooking';
+import type { XiaoYiDelivery } from '../core/XiaoYiDelivery';
+import type { MessageReceiptTarget } from '../core/TransportPolicy';
 import type {
   XiaoYiInteraction,
   XiaoYiMachine,
@@ -44,7 +46,8 @@ import {
   buildPushItem,
   buildXiaoYiScopedDeepLink,
   enqueueOutboxItem,
-  extractLatestAssistantAnswer,
+  XiaoYiReplyWindow,
+  xiaoYiDelivery,
   extractPublishedModules,
   formatStatusSummary,
   formatWatchesSummary,
@@ -80,7 +83,8 @@ import { HubProfile, Wire } from '../models/Wire';
 import { taskAckRow, domainDetailRow, isRouteAbsenceFailure } from '../models/TaskRouteCompat';
 import type { RouteAbsenceEvidence } from '../models/TaskRouteCompat';
 import { CredentialVault } from '../platform/CredentialVault';
-import { candidateTlsPin } from '../core/MeshPairing';
+import { candidateTlsPin, candidateTlsPinNext, constantTimePinEqual, isValidSpkiPin, normalizePinSet } from '../core/MeshPairing';
+import type { SpkiPinSet } from '../core/MeshPairing';
 import { Pairing } from '../platform/Pairing';
 import { EndpointConfig, HttpFailure, HubTransport } from '../platform/HubTransport';
 import { LocalStore } from '../platform/LocalStore';
@@ -92,6 +96,7 @@ const CONTEXT_TTL_MS: number = 24 * 60 * 60 * 1000;
 const DEFAULT_ASK_TIMEOUT_MS: number = 24000;
 const HEALTH_PROBE_TIMEOUT_MS: number = 2500;
 const POLL_INTERVAL_MS: number = 900;
+const MAX_ASK_PAGES: number = 48;
 
 export class HeadlessHubFailure extends Error {
   readonly code: string;
@@ -130,6 +135,7 @@ export interface HeadlessAskOptions {
 export interface HeadlessAskResult {
   answer: string;
   pending: boolean;
+  delivery: XiaoYiDelivery;
   machineId: string;
   sessionId: string;
   profileId: string;
@@ -144,6 +150,7 @@ export interface HeadlessSendTaskResult {
   sessionId: string;
   sessionTitle: string;
   createdNew: boolean;
+  delivery: XiaoYiDelivery;
   deepLinkUri: string;
 }
 
@@ -263,6 +270,11 @@ export interface HeadlessVoiceCaptureResult {
 }
 
 type SshRouteMode = 'none' | 'fallback' | 'required';
+type ReconcileResult = 'ok' | 'transient' | 'invalid';
+
+interface AskPageBudget {
+  remaining: number;
+}
 
 interface ActiveProfileSnapshot {
   profile: HubProfile;
@@ -380,7 +392,7 @@ function mapHttpError(error: Error, host: string, target: string = ''): Headless
   return new HeadlessHubFailure('xiaoyi_failed', host, target);
 }
 
-function isTransientPushError(error: Error): boolean {
+function isTransientHubError(error: Error): boolean {
   if (error instanceof HttpFailure) {
     return error.status === 0 || error.status === 502 || error.status === 503 || error.status === 504;
   }
@@ -506,15 +518,39 @@ function decodeInteractions(rows: Record<string, Object>[]): XiaoYiInteraction[]
   });
 }
 
+function usableTranscriptPage(page: Record<string, Object>): boolean {
+  const rows = page['items'];
+  // A nil Go slice can represent an empty page. Require an explicit coverage cursor then.
+  if (!(Array.isArray(rows) || (rows === null && Wire.has(page, 'to_seq')))) return false;
+  if (Wire.bool(page, 'stale') || Wire.bool(page, 'partial') || Wire.bool(page, 'fallback')) return false;
+  if (Wire.has(page, 'more_after') && typeof page['more_after'] !== 'boolean') return false;
+  if (Wire.has(page, 'history') && typeof page['history'] !== 'string') return false;
+  for (const field of ['from_seq', 'to_seq']) {
+    const cursor = Wire.number(page, field, -1);
+    if (Wire.has(page, field) && (!Number.isSafeInteger(cursor) || cursor < 0)) return false;
+  }
+  return true;
+}
+
 function decodeTranscriptEntries(rows: Record<string, Object>[]): XiaoYiTranscriptEntry[] {
   return rows.map((row: Record<string, Object>): XiaoYiTranscriptEntry => {
     return {
+      id: Wire.text(row, 'id'),
       seq: Wire.number(row, 'seq'),
       kind: Wire.text(row, 'kind'),
       role: Wire.text(row, 'role'),
-      text: Wire.text(row, 'text')
+      text: Wire.text(row, 'text'),
+      clientMsgId: Wire.text(row, 'client_msg_id'),
+      withdrawn: Wire.bool(row, 'withdrawn'),
+      truncated: Wire.number(row, 'full_size') > 0
     };
   });
+}
+
+function interactionKey(item: XiaoYiInteraction): string {
+  return item.id
+    ? 'id#' + item.id
+    : 'sig#' + item.kind + '\u0000' + item.createdAt + '\u0000' + item.summary + '\u0000' + item.toolName;
 }
 
 function sessionRouteUri(profileId: string, managerId: string, machineId: string, sessionId: string): string {
@@ -639,9 +675,24 @@ export class HeadlessHubService implements A2AReplayStore {
       profile.addresses = Wire.strings(item, 'addresses');
       profile.viaAddresses = Wire.strings(item, 'viaAddresses');
       profile.viaPins = Wire.stringMap(item, 'viaPins');
+      const rawViaPinNexts = Wire.stringMap(item, 'viaPinNexts');
+      const cleanViaPinNexts: Record<string, string> = {};
+      for (const k of Object.keys(rawViaPinNexts)) {
+        const vp = profile.viaPins[k] || '';
+        const vn = rawViaPinNexts[k];
+        if (vp && vn && isValidSpkiPin(vn) && !constantTimePinEqual(vp, vn)) cleanViaPinNexts[k] = vn;
+      }
+      profile.viaPinNexts = cleanViaPinNexts;
       profile.manualAddressOrder = Wire.bool(item, 'manualAddressOrder');
       profile.hubId = Wire.text(item, 'hubId');
-      profile.pin = Wire.text(item, 'pin');
+      const rawPin = Wire.text(item, 'pin');
+      const rawPinNext = Wire.text(item, 'pinNext');
+      const fallbackPins: SpkiPinSet = { primary: rawPin, next: '' };
+      const normalizedPins: SpkiPinSet = isValidSpkiPin(rawPin)
+        ? normalizePinSet(rawPin, isValidSpkiPin(rawPinNext) ? rawPinNext : '')
+        : fallbackPins;
+      profile.pin = normalizedPins.primary;
+      profile.pinNext = normalizedPins.next;
       profile.tlsPort = Wire.number(item, 'tlsPort', 0);
       if (Wire.has(item, 'manager') && typeof item['manager'] !== 'string') throw new HeadlessHubFailure('xiaoyi_needs_screen');
       profile.manager = Wire.text(item, 'manager');
@@ -663,11 +714,12 @@ export class HeadlessHubService implements A2AReplayStore {
       const profile = matches[0];
       const emptyPins: Record<string, string> = {};
       return profile.hubId === prior.hubId && profile.manager === owner.selectedManager &&
-        profile.baseUrl === prior.baseUrl && profile.pin === prior.pin && (profile.tlsPort || 0) === (prior.tlsPort || 0) &&
+        profile.baseUrl === prior.baseUrl && profile.pin === prior.pin && (profile.pinNext || '') === (prior.pinNext || '') && (profile.tlsPort || 0) === (prior.tlsPort || 0) &&
         profile.manualAddressOrder === prior.manualAddressOrder &&
         JSON.stringify(profile.addresses) === JSON.stringify(prior.addresses) &&
         JSON.stringify(profile.viaAddresses) === JSON.stringify(prior.viaAddresses) &&
-        JSON.stringify(profile.viaPins || emptyPins) === JSON.stringify(prior.viaPins || emptyPins);
+        JSON.stringify(profile.viaPins || emptyPins) === JSON.stringify(prior.viaPins || emptyPins) &&
+        JSON.stringify(profile.viaPinNexts || emptyPins) === JSON.stringify(prior.viaPinNexts || emptyPins);
     } catch (_) {
       return false;
     }
@@ -677,12 +729,16 @@ export class HeadlessHubService implements A2AReplayStore {
     return selection.selectionEpoch === owner.selectionEpoch && this.current(owner) && this.matchesProfile(owner, selection.registry);
   }
 
-  private async checkCurrent(conn: ActiveHubConnection): Promise<void> {
+  private async checkSnapshotOwner(owner: ActiveProfileSnapshot, host: string): Promise<void> {
     try {
-      const generation = await this.vault.pairingGeneration(conn.profile.id);
-      if (generation && generation === conn.pairingGeneration && this.ownsSelection(conn, this.local.profileSelectionSync())) return;
+      const generation = await this.vault.pairingGeneration(owner.profile.id);
+      if (generation && generation === owner.pairingGeneration && this.ownsSelection(owner, this.local.profileSelectionSync())) return;
     } catch (_) { /* Unreadable ownership cannot admit a request or its result. */ }
-    throw new HeadlessHubFailure('xiaoyi_auth_expired', conn.host);
+    throw new HeadlessHubFailure('xiaoyi_auth_expired', host);
+  }
+
+  private async checkCurrent(conn: ActiveHubConnection): Promise<void> {
+    await this.checkSnapshotOwner(conn, conn.host);
   }
 
   private async saveResult(owner: ActiveProfileSnapshot, key: string, value?: string): Promise<void> {
@@ -890,7 +946,9 @@ export class HeadlessHubService implements A2AReplayStore {
     const viaList = profile.viaAddresses || [];
     let activeUrl = profile.baseUrl;
     let activePin = candidateTlsPin(profile.pin, false, profile.baseUrl, profile.tlsPort || 0);
+    let activePinNext = candidateTlsPinNext(profile.pin, profile.pinNext || '', false, profile.baseUrl, profile.tlsPort || 0);
     let activeIsVia = false;
+    let routeCancelled = false;
     if (viaList.length > 0) {
       try {
         const route = await Pairing.reachableRoute(
@@ -906,20 +964,26 @@ export class HeadlessHubService implements A2AReplayStore {
           true,
           profile.manualAddressOrder,
           profile.tlsPort || 0,
-          profile.viaPins
+          profile.viaPins,
+          profile.pinNext || '',
+          profile.viaPinNexts
         );
         activeUrl = route.url;
         activePin = route.pin;
+        activePinNext = route.pinNext || '';
         activeIsVia = route.isVia;
-      } catch (_) {
+      } catch (error) {
+        if ((error as Error).message === 'request_updated') routeCancelled = true;
         // Keep primary endpoint so requestJson maps offline / SSH fallback cleanly.
       }
     }
     // Older pairings may predate manager selection. Only a single authenticated owner (or a
     // legacy Hub without a roster) is unambiguous. Never silently adopt a multi-owner default.
     if (!root && !profile.manager) {
+      if (routeCancelled) throw new HeadlessHubFailure('xiaoyi_auth_expired', host);
+      await this.checkSnapshotOwner(owner, host);
       const probe = new HubTransport(new EndpointConfig(activeUrl, profile.hubId || profile.id, token, activePin,
-        '', profile.addresses, undefined, access, viaList, activeUrl, activeIsVia));
+        '', profile.addresses, undefined, access, viaList, activeUrl, activeIsVia, '', 0, undefined, activePinNext));
       try {
         const roster = Wire.parse(await probe.request('/api/v1/managers'));
         assertOwner(roster, profile);
@@ -935,7 +999,7 @@ export class HeadlessHubService implements A2AReplayStore {
     }
     const manager = profile.manager;
     const config = new EndpointConfig(activeUrl, profile.hubId || profile.id, token, activePin,
-      manager, profile.addresses, undefined, access, viaList, activeUrl, activeIsVia);
+      manager, profile.addresses, undefined, access, viaList, activeUrl, activeIsVia, '', 0, undefined, activePinNext);
     return {
       profile: profile,
       selectedManager: selectedManager,
@@ -957,7 +1021,8 @@ export class HeadlessHubService implements A2AReplayStore {
     path: string,
     method: string = 'GET',
     body?: Record<string, Object>,
-    opId: string = ''
+    opId: string = '',
+    receiptTarget: MessageReceiptTarget = 'agent'
   ): Promise<Record<string, Object>> {
     const id = conn.profile.id;
     const payload = body !== undefined ? JSON.stringify(body) : '';
@@ -975,14 +1040,22 @@ export class HeadlessHubService implements A2AReplayStore {
       }
     }
     await this.checkCurrent(conn);
+    const message = method === 'POST' && path.endsWith('/messages');
+    let received = false;
     try {
-      const raw = await conn.transport.request(path, method, payload, opId);
+      const raw = await conn.transport.request(path, method, payload, opId, undefined, undefined, undefined, receiptTarget);
+      received = true;
       await this.checkCurrent(conn);
+      if (message && raw.trim() && !raw.trim().startsWith('{')) return Wire.payload(['state'], ['unknown']);
       const response = Wire.parse(raw);
       assertResponseScope(response, conn.profile);
       return response;
     } catch (error) {
       await this.checkCurrent(conn);
+      if (message && !(error instanceof HeadlessHubFailure)) {
+        if (error instanceof HttpFailure && error.resultPending) return Wire.payload(['state'], ['pending']);
+        if (received || (error instanceof HttpFailure && error.resultUnknown)) return Wire.payload(['state'], ['unknown']);
+      }
       if (error instanceof HttpFailure && error.status === 401 && !error.code.startsWith('cloudflare_access_')) {
         conn.transport.close();
         await this.vault.removeIfMatches(id, conn.usedToken, conn.pairingGeneration).catch((): void => {});
@@ -1131,16 +1204,41 @@ export class HeadlessHubService implements A2AReplayStore {
       // Never retry a stale conversation on main, nor replay old replies after a failed baseline read.
       const sessionPath = '/api/v1/sessions/' + segment(machineId) + '/' + segment(sessionId);
       const itemsPathBase = sessionPath + '/items';
-      let baselineSeq = 0;
+      const baselineInteractionKeys = new Set<string>();
+      let turn: XiaoYiReplyWindow;
+      let delivery: XiaoYiDelivery;
       try {
-        const initialItems = await this.requestJson(conn, itemsPathBase + '?lines=20&fold_work=1&lazy_images=1');
+        const initialItems = await this.requestJson(conn, itemsPathBase + '?limit=20&fold_work=1&lazy_images=1');
+        if (!usableTranscriptPage(initialItems) || Wire.bool(initialItems, 'more_after')) {
+          throw new HeadlessHubFailure('xiaoyi_needs_screen');
+        }
         const entries = decodeTranscriptEntries(Wire.rows(initialItems, 'items'));
-        for (let i = 0; i < entries.length; i++) baselineSeq = Math.max(baselineSeq, entries[i].seq);
+        const hasSpanCoverage = Wire.has(initialItems, 'to_seq');
+        const legacy = !hasSpanCoverage && !Wire.text(initialItems, 'history');
+        let baselineSeq = Wire.number(initialItems, 'to_seq', 0);
+        for (const entry of entries) {
+          if (!Number.isSafeInteger(entry.seq) || entry.seq <= 0) throw new HeadlessHubFailure('xiaoyi_needs_screen');
+          baselineSeq = Math.max(baselineSeq, entry.seq);
+        }
+        if (!hasSpanCoverage) {
+          // Capture open interactions already present BEFORE posting on legacy/hybrid hubs so
+          // stale interactions from prior turns are never attributed to this turn (even across
+          // provisional supersession), while fresh post-POST interactions are never blacklisted.
+          const baselineInterRes = await this.requestJson(conn, '/api/v1/interactions');
+          const baselineInters = decodeInteractions(Wire.rows(baselineInterRes, 'interactions'));
+          for (const item of baselineInters) {
+            if (item.machineId === machineId && item.sessionId === sessionId &&
+              !isInteractionClosed(item.status) &&
+              (item.kind === 'question' || item.kind === 'permission' || item.kind === 'plan')) {
+              baselineInteractionKeys.add(interactionKey(item));
+            }
+          }
+        }
         if (conn.isCancelled?.()) throw new HeadlessHubFailure('xiaoyi_cancelled');
         if (options?.onTarget) options.onTarget(machineId, sessionId);
         const opSend = options?.operation?.id ?? util.generateRandomUUID().toLowerCase();
-        await this.requestJson(conn, sessionPath + '/messages', 'POST',
-          Wire.payload(['text', 'client_msg_id'], [text, opSend]), opSend);
+        turn = new XiaoYiReplyWindow(opSend, text, baselineSeq, Wire.text(initialItems, 'history'), legacy, hasSpanCoverage);
+        delivery = await this.submitMessage(conn, sessionPath, text, opSend, 'assistant');
         options?.operation?.onCommitted();
       } catch (error) {
         if (error instanceof HeadlessHubFailure && (error.status === 404 || error.status === 410)) {
@@ -1148,82 +1246,187 @@ export class HeadlessHubService implements A2AReplayStore {
         }
         throw error as Error;
       }
-      if (contextId) {
+      if (contextId && (delivery === 'submitted' || delivery === 'waiting')) {
         this.contextOwners.set(contextId, conn.scope);
         await this.writeContext(contextId, machineId, sessionId, conn, conn.scope);
       }
 
-      const timeoutMs = options?.timeoutMs ?? DEFAULT_ASK_TIMEOUT_MS;
+      const timeoutMs = Math.min(options?.timeoutMs ?? DEFAULT_ASK_TIMEOUT_MS, DEFAULT_ASK_TIMEOUT_MS);
       const deadline = Date.now() + timeoutMs;
       let latestText = '';
+      let emittedProgress = false;
       let askUserPrompt = '';
       let finished = false;
 
-      while (Date.now() < deadline) {
-        if (options?.isCancelled && options.isCancelled()) {
-          await this.interruptSessionWithConn(conn, machineId, sessionId);
-          break;
-        }
-        await sleepMs(POLL_INTERVAL_MS);
-        if (options?.isCancelled && options.isCancelled()) {
-          await this.interruptSessionWithConn(conn, machineId, sessionId);
-          break;
-        }
-
-        const pollRes = await this.requestJson(
-          conn,
-          itemsPathBase + '?after_seq=' + String(baselineSeq) + '&lines=80&fold_work=1&lazy_images=1'
-        );
-        const extracted = extractLatestAssistantAnswer(decodeTranscriptEntries(Wire.rows(pollRes, 'items')), baselineSeq);
-        if (extracted.hasReply && extracted.text !== latestText) {
-          latestText = extracted.text;
+      const syncProgress = async (nextText: string, emitNonEmpty: boolean): Promise<void> => {
+        if (nextText === latestText) return;
+        latestText = nextText;
+        if (latestText) {
+          if (emitNonEmpty) {
+            await this.requireUnlocked();
+            if (options?.onProgress && !conn.isCancelled?.()) {
+              emittedProgress = true;
+              options.onProgress(latestText, false);
+            }
+          }
+        } else if (emittedProgress) {
+          emittedProgress = false;
           await this.requireUnlocked();
-          if (options?.onProgress && !conn.isCancelled?.()) options.onProgress(latestText, false);
+          if (options?.onProgress && !conn.isCancelled?.()) {
+            options.onProgress('', false);
+          }
         }
+      };
 
-        // Check if assistant is still working or posted an ask_user question.
+      const budget: AskPageBudget = { remaining: MAX_ASK_PAGES };
+      let more = false;
+      while (delivery === 'submitted' && Date.now() < deadline && budget.remaining > 0) {
+        if (options?.isCancelled && options.isCancelled()) {
+          await this.interruptSessionWithConn(conn, machineId, sessionId);
+          break;
+        }
+        if (!more) await sleepMs(POLL_INTERVAL_MS);
+        if (options?.isCancelled && options.isCancelled()) {
+          await this.interruptSessionWithConn(conn, machineId, sessionId);
+          break;
+        }
+        if (Date.now() >= deadline || budget.remaining <= 0) break;
+
+        budget.remaining--;
+        let pollRes: Record<string, Object>;
+        try {
+          pollRes = await this.requestJson(conn,
+            itemsPathBase + '?after_seq=' + String(turn.pollCursor()) + '&limit=80&fold_work=1&lazy_images=1');
+        } catch (error) {
+          if (!(error instanceof HeadlessHubFailure) || !isTransientHubError(error as Error)) throw error as Error;
+          break;
+        }
+        more = Wire.bool(pollRes, 'more_after');
+        const echoBeforePoll = turn.matchedSeq();
+        if (!usableTranscriptPage(pollRes) || !turn.advance(decodeTranscriptEntries(Wire.rows(pollRes, 'items')),
+          Wire.number(pollRes, 'from_seq', -1), Wire.number(pollRes, 'to_seq', -1), Wire.text(pollRes, 'history'), more)) {
+          await syncProgress('', false);
+          break;
+        }
+        if (more) {
+          const partial = turn.answer();
+          if (latestText && (turn.matchedSeq() !== echoBeforePoll || !partial.startsWith(latestText))) {
+            await syncProgress('', false);
+          }
+          continue;
+        }
+        await syncProgress(turn.answer(), true);
+
+        if (turn.closed) {
+          const status = await this.reconcileReplyTail(conn, itemsPathBase, turn, deadline, budget);
+          if (status === 'ok') {
+            if (!turn.closed) {
+              // Authoritative exact-opId echo superseded an earlier provisional legacy match;
+              // retract/replace provisional progress and keep polling our live open turn.
+              await syncProgress(turn.answer(), true);
+              continue;
+            }
+            const finalAnswer = turn.answer();
+            if (finalAnswer) {
+              latestText = finalAnswer;
+              finished = true;
+            } else {
+              await syncProgress('', false);
+            }
+          } else {
+            await syncProgress('', false);
+          }
+          break;
+        }
+        if (!turn.acceptsQuestion()) continue;
+        if (Date.now() >= deadline) break;
+        // A missing question/status snapshot cannot certify a completed answer.
         try {
           const interRes = await this.requestJson(conn, '/api/v1/interactions');
           const inters = decodeInteractions(Wire.rows(interRes, 'interactions'));
-          const pendingAsk = inters.find((item: XiaoYiInteraction): boolean =>
+          const matchingOpen = inters.filter((item: XiaoYiInteraction): boolean =>
             item.machineId === machineId && item.sessionId === sessionId &&
             !isInteractionClosed(item.status) &&
             (item.kind === 'question' || item.kind === 'permission' || item.kind === 'plan')
           );
+          const pendingAsk = matchingOpen.find((item: XiaoYiInteraction): boolean =>
+            !baselineInteractionKeys.has(interactionKey(item))
+          );
           if (pendingAsk) {
+            const echoBefore = turn.matchedSeq();
+            const status = await this.reconcileReplyTail(conn, itemsPathBase, turn, deadline, budget);
+            if (status !== 'ok' || !turn.acceptsQuestion()) {
+              await syncProgress('', false);
+              break;
+            }
+            if (turn.matchedSeq() !== echoBefore) {
+              // Interaction snapshot predated confirming exact-opId ownership: sync/retract
+              // provisional progress and re-verify on the authoritative turn without blacklisting
+              // fresh post-POST interactions.
+              await syncProgress(turn.answer(), true);
+              continue;
+            }
+            const finalAnswer = turn.answer();
+            if (finalAnswer) {
+              latestText = finalAnswer;
+            } else {
+              await syncProgress('', false);
+            }
             askUserPrompt = pendingAsk.summary || pendingAsk.toolName || pendingAsk.kind;
             finished = true;
             break;
           }
-        } catch (_) {
-          // Non-fatal during polling.
+        } catch (error) {
+          if (!(error instanceof HeadlessHubFailure) || !isTransientHubError(error as Error)) throw error as Error;
+          break;
         }
 
+        if (Date.now() >= deadline) break;
         try {
           const sessionsRes = await this.requestJson(conn, '/api/v1/sessions');
           const sessions = decodeSessions(Wire.rows(sessionsRes, 'sessions'));
           const current = sessions.find((s: XiaoYiSession): boolean => s.machineId === machineId && s.id === sessionId);
-          const stillWorking = current ? (current.state === 'working' || current.status === 'working' || current.status === 'running') : false;
-          if (!stillWorking && extracted.hasReply) {
-            finished = true;
+          if (!current) {
             break;
           }
-        } catch (_) {
-          if (extracted.hasReply) {
-            finished = true;
-            break;
+          const busy = ['working', 'running'].includes(current.state) || ['working', 'running'].includes(current.status);
+          if (!busy && ['idle', 'done', 'unread'].includes(current.state || current.status)) {
+            // Re-read from immediately before our owner echo after idle settlement so any
+            // same-sequence streaming rewrite or late withdrawal replaces partial text.
+            const echoBefore = turn.matchedSeq();
+            const status = await this.reconcileReplyTail(conn, itemsPathBase, turn, deadline, budget);
+            if (status !== 'ok') {
+              await syncProgress('', false);
+              break;
+            }
+            if (turn.matchedSeq() !== echoBefore) {
+              // Session idle snapshot predated superseding exact-opId ownership: retract/update and confirm new turn idle.
+              await syncProgress(turn.answer(), true);
+              continue;
+            }
+            const finalAnswer = turn.answer();
+            if (finalAnswer) {
+              latestText = finalAnswer;
+              finished = true;
+              break;
+            }
+            await syncProgress('', false);
           }
+        } catch (error) {
+          if (!(error instanceof HeadlessHubFailure) || !isTransientHubError(error as Error)) throw error as Error;
+          break;
         }
       }
 
       await this.requireUnlocked();
-      if (latestText && options?.onProgress && !(options?.isCancelled && options.isCancelled())) {
+      if (finished && latestText && options?.onProgress && !(options?.isCancelled && options.isCancelled())) {
         options.onProgress(latestText, true);
       }
 
       return {
         answer: latestText,
-        pending: !finished && !latestText,
+        pending: !finished,
+        delivery: delivery,
         machineId: machineId,
         sessionId: sessionId,
         profileId: conn.profile.id,
@@ -1235,6 +1438,42 @@ export class HeadlessHubService implements A2AReplayStore {
       conn.transport.close();
       if (localClaim) await releaseQuestion(this, localClaim);
     }
+  }
+
+  private async reconcileReplyTail(
+    conn: ActiveHubConnection,
+    itemsPathBase: string,
+    turn: XiaoYiReplyWindow,
+    deadline: number,
+    budget: AskPageBudget
+  ): Promise<ReconcileResult> {
+    if (Date.now() >= deadline || budget.remaining <= 0) return 'transient';
+    if (!turn.beginReconcile()) return 'invalid';
+    while (budget.remaining > 0 && Date.now() < deadline) {
+      if (conn.isCancelled?.()) {
+        turn.cancelReconcile();
+        return 'transient';
+      }
+      budget.remaining--;
+      let pollRes: Record<string, Object>;
+      try {
+        pollRes = await this.requestJson(conn,
+          itemsPathBase + '?after_seq=' + String(turn.pollCursor()) + '&limit=80&fold_work=1&lazy_images=1');
+      } catch (error) {
+        turn.cancelReconcile();
+        if (!(error instanceof HeadlessHubFailure) || !isTransientHubError(error as Error)) throw error as Error;
+        return 'transient';
+      }
+      const more = Wire.bool(pollRes, 'more_after');
+      if (!usableTranscriptPage(pollRes) || !turn.advance(decodeTranscriptEntries(Wire.rows(pollRes, 'items')),
+        Wire.number(pollRes, 'from_seq', -1), Wire.number(pollRes, 'to_seq', -1), Wire.text(pollRes, 'history'), more)) {
+        turn.cancelReconcile();
+        return 'invalid';
+      }
+      if (!more) return turn.isReconciling() ? 'invalid' : 'ok';
+    }
+    turn.cancelReconcile();
+    return 'transient';
   }
 
   private async interruptSessionWithConn(conn: ActiveHubConnection, machineId: string, sessionId: string): Promise<void> {
@@ -1260,13 +1499,19 @@ export class HeadlessHubService implements A2AReplayStore {
     }
   }
 
+  private async submitMessage(conn: ActiveHubConnection, sessionPath: string, text: string,
+    opId: string, receiptTarget: MessageReceiptTarget = 'agent'): Promise<XiaoYiDelivery> {
+    const result = await this.requestJson(conn, sessionPath + '/messages', 'POST',
+      Wire.payload(['text', 'client_msg_id'], [text, opId]), opId, receiptTarget);
+    return xiaoYiDelivery(result, opId, receiptTarget);
+  }
+
   private async postDirectMessage(conn: ActiveHubConnection, machine: string, session: string,
-    text: string, opId: string): Promise<void> {
+    text: string, opId: string, receiptTarget: MessageReceiptTarget = 'agent'): Promise<XiaoYiDelivery> {
     if (!conn.profile.manager) throw new HeadlessHubFailure('xiaoyi_needs_screen');
     const claim = await reserveQuestion(this, conversationKey(this.workspace(conn.profile), machine, session));
     try {
-      await this.requestJson(conn, '/api/v1/sessions/' + segment(machine) + '/' + segment(session) + '/messages',
-        'POST', Wire.payload(['text', 'client_msg_id'], [text, opId]), opId);
+      return await this.submitMessage(conn, '/api/v1/sessions/' + segment(machine) + '/' + segment(session), text, opId, receiptTarget);
     } finally {
       await releaseQuestion(this, claim);
     }
@@ -1325,6 +1570,7 @@ export class HeadlessHubService implements A2AReplayStore {
           sessionId: sessionId,
           sessionTitle: title,
           createdNew: true,
+          delivery: xiaoYiDelivery(created, opId),
           deepLinkUri: sessionRouteUri(conn.profile.id, conn.profile.manager, machine.id, sessionId)
         };
       }
@@ -1338,8 +1584,9 @@ export class HeadlessHubService implements A2AReplayStore {
       }
       const session = pickedSession.session;
       if (choiceScope && sessionName && session.id !== sessionName) throw new HeadlessHubFailure('xiaoyi_needs_screen');
+      let delivery: XiaoYiDelivery;
       try {
-        await this.postDirectMessage(conn, machine.id, session.id, cleanPrompt, opId);
+        delivery = await this.postDirectMessage(conn, machine.id, session.id, cleanPrompt, opId);
       } catch (error) {
         if (error instanceof HeadlessHubFailure && error.code === 'xiaoyi_hub_update_required') {
           throw new HeadlessHubFailure('xiaoyi_no_live_session', conn.host, session.title || session.id);
@@ -1352,6 +1599,7 @@ export class HeadlessHubService implements A2AReplayStore {
         sessionId: session.id,
         sessionTitle: session.title || session.id,
         createdNew: false,
+        delivery: delivery,
         deepLinkUri: sessionRouteUri(conn.profile.id, conn.profile.manager, machine.id, session.id)
       };
     } finally {
@@ -1389,13 +1637,15 @@ export class HeadlessHubService implements A2AReplayStore {
         throw new HeadlessHubFailure('xiaoyi_no_live_session', conn.host);
       }
       const opId = (clientMsgId || '').trim() || util.generateRandomUUID().toLowerCase();
-      await this.postDirectMessage(conn, targetMachine, targetSession, cleanText, opId);
+      const delivery = await this.postDirectMessage(conn, targetMachine, targetSession, cleanText, opId,
+        machineId || sessionId ? 'agent' : 'assistant');
       return {
         machineId: targetMachine,
         machineName: targetMachine,
         sessionId: targetSession,
         sessionTitle: targetSession,
         createdNew: false,
+        delivery: delivery,
         deepLinkUri: sessionRouteUri(conn.profile.id, conn.profile.manager, targetMachine, targetSession)
       };
     } finally {
@@ -1665,7 +1915,7 @@ export class HeadlessHubService implements A2AReplayStore {
         };
       } catch (error) {
         if (!this.current(conn)) throw new HeadlessHubFailure('xiaoyi_auth_expired', conn.host);
-        if (isTransientPushError(error as Error)) {
+        if (isTransientHubError(error as Error)) {
           await this.requireUnlocked();
           await this.saveOutbox(conn, merged);
           return {

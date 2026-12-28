@@ -467,12 +467,16 @@ func TestAllFiveWithdrawalEntriesImmediateZeroLeakAndNoInFlightBackfill(t *testi
 		t.Fatalf("seed ledger: %v", err)
 	}
 	pt := portrait.New("en")
+	// Use ModeModel so the standalone synthetic portrait claim survives async
+	// onPublish light refreshes (portraitRefreshLightCore preserves model-mode
+	// confirmed claims while deterministic mode rebuilds strictly from st).
+	pt.Mode = portrait.ModeModel
 	pt.Day = day
 	pt.GeneratedAt = day + "T08:00:00Z"
 	pt.Sections = []portrait.DimensionSection{{
 		Dimension: entry.PortraitDimThinkingDecision, Group: "general",
 		Claims: []portrait.PortraitClaim{{
-			ID: "pc-reject", Text: "WITHDRAWN_PORTRAIT_CLAIM", SourceKind: portrait.SourceSelfStatement, Status: entry.PortraitStatusConfirmed,
+			ID: "pc-reject", Dimension: entry.PortraitDimThinkingDecision, Text: "WITHDRAWN_PORTRAIT_CLAIM", SourceKind: portrait.SourceSelfStatement, Status: entry.PortraitStatusConfirmed,
 		}},
 	}}
 	if err := portrait.Save(st.Dir, pt); err != nil {
@@ -558,7 +562,9 @@ func TestAllFiveWithdrawalEntriesImmediateZeroLeakAndNoInFlightBackfill(t *testi
 
 	// 3b. sensitive category addition -> immediate read reflects sensitive category.
 	st.Lock()
-	st.S.Entries["w-sens"].Categories = append(st.S.Entries["w-sens"].Categories, entry.Category{Name: "health", By: entry.ByUser})
+	if e := st.MutateEntry("w-sens"); e != nil {
+		e.Categories = append(e.Categories, entry.Category{Name: "health", By: entry.ByUser})
+	}
 	_ = st.Save()
 	a.c.Publish()
 	st.Unlock()

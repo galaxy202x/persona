@@ -83,9 +83,9 @@ func TestManagerOfflineModuleHelloHold(t *testing.T) {
 		WaitOffline: func(t *testing.T, id string) {
 			eventually(t, 5*time.Second, "offline", func() bool { h.bus.mu.Lock(); defer h.bus.mu.Unlock(); return h.bus.current[id] == nil })
 		},
-		AdvanceClock:         func(d time.Duration) { clockMu.Lock(); now = now.Add(d); clockMu.Unlock() },
-		SeedUntrustedReport:  func(id string, feats []string) { h.keepExtReport(id, &extwire.Report{Features: feats}) },
-		HealthModuleDisabled: h.healthModuleDisabled, RevokeManager: h.revokeBusToken, ForgetManager: h.forgetManagerState,
+		AdvanceClock:        func(d time.Duration) { clockMu.Lock(); now = now.Add(d); clockMu.Unlock() },
+		SeedUntrustedReport: func(id string, feats []string) { h.keepExtReport(id, &extwire.Report{Features: feats}) },
+		HealthModuleState:   h.phoneToolAccess, RevokeManager: h.revokeBusToken, ForgetManager: h.forgetManagerState,
 	})
 }
 

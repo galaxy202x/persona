@@ -121,7 +121,7 @@ func (n *Node) lookOnce(id, pane string) bool {
 // Both callers hold the session input lock. Never wait for it under a push lock.
 func (n *Node) lookForWithdrawalLocked(ctx context.Context, id, pane string, sending bool) (withdrawnTurn, bool) {
 	n.mu.Lock()
-	target := n.agents[id]
+	target := n.panes.Agent(id)
 	n.mu.Unlock()
 	if target.Agent != "claude" || target.PaneID != pane {
 		n.missedWithdrawal(id, "Claude pane changed")

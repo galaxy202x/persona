@@ -155,7 +155,7 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		if !s.assistantCaller(ctx, machine, p.SessionID) {
 			return ContextResult{}, true, nil
 		}
-		contextbudget.Authorized(ctx)
+		contextbudget.AuthorizedWithStanding(ctx, func(c context.Context) string { return s.standingMemorySection(c, machine, p.SessionID) })
 		return s.Context(ctx, ContextParams{SessionID: p.SessionID, MachineID: machine, Cwd: p.Cwd, Ack: p.Ack, RecoveryID: p.RecoveryID, Checkpoint: p.Checkpoint, RecoveryOnly: p.RecoveryOnly, PrepareRecovery: p.PrepareRecovery, Query: p.Query}), true, nil
 	}
 	return nil, false, nil

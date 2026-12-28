@@ -93,7 +93,7 @@ func TestDispatchedPlanCardRefreshesAnOlderItemInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.State, p.Tasks[0].TodoID = planStarted, "todo_existing"
-	if ok, err := s.movePlan(ctx, p, planOpen); err != nil || !ok {
+	if ok, err := s.movePlanVersion(ctx, p, planOpen, nil); err != nil || !ok {
 		t.Fatalf("save start: %v %v", ok, err)
 	}
 	since := url.QueryEscape(at.Add(time.Second).Format(time.RFC3339Nano))

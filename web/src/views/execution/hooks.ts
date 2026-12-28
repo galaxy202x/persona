@@ -1,6 +1,6 @@
 // The execution catalog and one combination's verdict, read for a picker (lib/execution.ts). A hub without the routes
 // (older than the four dimensions) answers 404: the catalog is then null and the pickers keep their launcher lists.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ApiError, errorText } from "../../lib/api";
 import { cleanSpec, peekExecutionCatalog, readExecutionCatalog, validateExecution, type CombinationVerdict, type ExecutionCatalog, type ExecutionSpec } from "../../lib/execution";
 
@@ -58,26 +58,33 @@ export function useExecutionCatalog(machine: string | undefined, enabled = true,
 /** POST /execution/validate for `spec` on `machine`, a moment after it last changed; null until answered, and when the
  *  hub could not say (a check that fails blocks nothing). `known`: a verdict the caller has already (the catalog's). */
 export function useVerdict(spec: ExecutionSpec | null, machine: string | undefined, known?: CombinationVerdict | null, purpose?: string): { verdict: CombinationVerdict | null; checking: boolean } {
-  const [verdict, setVerdict] = useState<CombinationVerdict | null>(null);
-  const [checking, setChecking] = useState(false);
+  const [state, setState] = useState<{ key: string; verdict: CombinationVerdict | null; checking: boolean }>({
+    key: "",
+    verdict: null,
+    checking: false,
+  });
   const key = spec ? JSON.stringify([cleanSpec(spec), machine ?? "", purpose ?? ""]) : "";
-  const asked = useRef("");
   useEffect(() => {
-    asked.current = key;
     if (!spec || known) {
-      setVerdict(null);
-      setChecking(false);
+      setState({ key, verdict: null, checking: false });
       return;
     }
-    setChecking(true);
+    let live = true;
+    setState({ key, verdict: null, checking: true });
     const timer = setTimeout(() => {
       validateExecution(spec, machine || undefined, purpose || undefined)
-        .then((v) => asked.current === key && setVerdict(v && typeof v.level === "string" ? v : null))
-        .catch(() => asked.current === key && setVerdict(null))
-        .finally(() => asked.current === key && setChecking(false));
+        .then((v) => live && setState({ key, verdict: v && typeof v.level === "string" ? v : null, checking: false }))
+        .catch(() => live && setState({ key, verdict: null, checking: false }));
     }, 200);
-    return () => clearTimeout(timer);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for spec, machine and purpose
   }, [key, known]);
-  return { verdict: known ?? verdict, checking: known ? false : checking };
+  if (known) return { verdict: known, checking: false };
+  if (!spec) return { verdict: null, checking: false };
+  return state.key === key
+    ? { verdict: state.verdict, checking: state.checking }
+    : { verdict: null, checking: true };
 }

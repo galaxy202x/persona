@@ -407,9 +407,9 @@ final class AssistantModelPickerUITests: XCTestCase {
                 XCTAssertTrue(scrollTo(row, app))
             }
             func openTitlePicker() {
-                let title = app.buttons["persona-avatar"].firstMatch
-                XCTAssertTrue(title.waitForExistence(timeout: 10))
-                title.tap()
+                let trigger = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["assistant-top-more", "persona-avatar"])).firstMatch
+                XCTAssertTrue(trigger.waitForExistence(timeout: 10))
+                trigger.tap()
                 let actions = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
                                                                "assistant-session-actions", "Conversation Actions")).firstMatch
                 XCTAssertTrue(actions.waitForExistence(timeout: 5))

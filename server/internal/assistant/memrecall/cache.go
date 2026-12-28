@@ -114,14 +114,21 @@ func (c *BatchCache[T]) Get(ctx context.Context, wait time.Duration, errSlow err
 	}
 }
 
-// Cached returns the current configuration generation's cached batch without waiting,
-// starting a background refresh when needed. During a live data invalidation refresh
-// (Invalidate/NotifyChange) on the same configuration generation, Cached continues to
-// return the last non-expired batch (stale-while-revalidate) so hot-path prompt assembly
-// never drops standing or leader project memory while the refresh is in flight.
+// Cached returns the cached batch without waiting, starting a background refresh
+// when needed. During a live invalidation or configuration generation refresh
+// (such as extension settings change or upgrade), Cached continues returning the
+// last non-expired non-empty batch (stale-while-revalidate) until a new successful
+// read arrives so prompt assembly never drops standing memory mid-reload.
 func (c *BatchCache[T]) Cached(ctx context.Context) T {
 	b, _, _ := c.current(ctx, false)
 	return b
+}
+
+// Healthy reports whether the cache has committed a non-failing read for the current generation.
+func (c *BatchCache[T]) Healthy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.at.IsZero() && !c.failed && c.lastGen == c.gen()
 }
 
 // Invalidate marks the current cached batch stale immediately without waiting for the
@@ -200,6 +207,9 @@ func (c *BatchCache[T]) current(ctx context.Context, requireFreshInv bool) (T, b
 		var zero T
 		c.batch, c.goodAt, c.staleSince = zero, time.Time{}, time.Time{}
 	}
+	if !requireFreshInv {
+		recordCacheHealth(ctx, !c.at.IsZero() && !c.failed && c.lastGen == gen)
+	}
 	sameGen := !c.at.IsZero() && c.lastGen == gen
 	invFresh := c.lastInv == c.inv
 	reason := CacheRefreshReason(c.at, sameGen, invFresh, c.failed, c.failures, now)
@@ -210,6 +220,9 @@ func (c *BatchCache[T]) current(ctx context.Context, requireFreshInv bool) (T, b
 		c.reading = make(chan struct{})
 		// Request-triggered reads are shared and outlive their caller (each source call has its own timeout).
 		go c.runRead(WithCacheRefreshReason(context.WithoutCancel(ctx), reason), gen, c.inv, c.reading)
+	}
+	if !requireFreshInv && !c.goodAt.IsZero() && (c.nonEmpty == nil || c.nonEmpty(c.batch)) {
+		return c.batch, true, c.reading
 	}
 	if sameGen && (!requireFreshInv || invFresh) {
 		return c.batch, true, c.reading

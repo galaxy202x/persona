@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -148,7 +150,9 @@ func (s *Component) urgentRetry(ctx context.Context, st CallStore, c db.UrgentCa
 		}
 	}
 	set, _ := s.Settings(ctx)
-	if !set.Enabled || set.Quiet.InQuiet(now.In(s.host.Location(ctx))) {
+	quiet := set.Quiet.InQuiet(now.In(s.host.Location(ctx))) &&
+		!(set.OncallP0BreakQuiet && set.OncallTrigger().Enabled && s.isOncallP0Call(ctx, c))
+	if !set.Enabled || quiet {
 		at := now.Add(urgentRemindFirst)
 		c.NextAt, c.Step = &at, StepRemind
 		if s.saveCall(ctx, st, c) {
@@ -166,6 +170,20 @@ func (s *Component) urgentRetry(ctx context.Context, st CallStore, c db.UrgentCa
 	if res := s.ring(ctx, c); res.Devices == 0 {
 		s.urgentMissed(ctx, st, c, now) // the second ring went nowhere: as missed, the push and reminders
 	}
+}
+
+// isOncallP0Call reports whether c is a Feishu oncall P0 call, consulting the stored context packet
+// first and falling back to the persisted RuleText when the runtime packet is absent or evicted.
+func (s *Component) isOncallP0Call(ctx context.Context, c db.UrgentCall) bool {
+	if c.RuleID != string(assistantwire.UrgentTriggerOncall) {
+		return false
+	}
+	if rt, err := s.loadRuntime(ctx); err == nil {
+		if pkt, ok := rt.Packets[c.ID]; ok {
+			return pkt.Purpose == assistantwire.OutboundPurposeOncall && pkt.Severity == connectorwire.OncallSeverityP0
+		}
+	}
+	return c.RuleText == "Feishu oncall "+string(connectorwire.OncallSeverityP0)
 }
 
 // urgentRemind pushes a missed matter again (after 10 and 30 minutes) until it is settled.

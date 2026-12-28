@@ -50,7 +50,10 @@ interface ShellWorkstationHost {
   sidebarMounted: () => boolean;
   shownName: () => string;
   openPersona: () => void;
-  ensureMainDestination: () => void;
+  ensureMainDestination?: (force?: boolean) => void;
+  capturePostureScroll?: () => [string, number];
+  restorePostureContinuity?: (selectedKey: string, draftText: string) => void;
+  clearPostureScroll?: () => void;
   stackEmpty: () => boolean;
   screenRow: () => ResourceRow | undefined;
   relayRows: () => ResourceRow[];
@@ -124,6 +127,7 @@ export class ShellWorkstation {
 
   clearContinuity(): void {
     this.coverContinuity.clear();
+    this.host.clearPostureScroll?.();
     this.resetWindowFocus();
     this.floatWindow.reconcilePrimaryOwner(this.model.scope(), this.model.profile.id || (this.model.demo ? 'demo' : ''));
   }
@@ -468,6 +472,7 @@ export class ShellWorkstation {
       working: this.floatWindow.pulseWorking,
       unread: this.floatWindow.pulseUnread,
       topPendingTitle: this.floatWindow.pulseTopTitle,
+      topPendingProfile: this.floatWindow.pulseTopProfile,
       topPendingManager: this.floatWindow.pulseTopManager,
       topPendingMachine: this.floatWindow.pulseTopMachine,
       topPendingSession: this.floatWindow.pulseTopSession
@@ -505,16 +510,30 @@ export class ShellWorkstation {
       String(this.breakpoint), candidate.posture, String(isWideShell(candidateBpWide, candidate.navigationMode)));
     this.postureStabilizer.submit(candidate, this.effectiveWindowWidthVp(), (nextLayout: FoldAdaptiveLayout): void => {
       const prevWide = this.lastCommittedWide; const nextWide = isWideShell(candidateBpWide, nextLayout.navigationMode);
+      const postureChanged = !!this.lastFoldPosture && this.lastFoldPosture !== nextLayout.posture;
+      const scrollPos: [string, number] = postureChanged && this.host.capturePostureScroll ? this.host.capturePostureScroll() : ['', 0];
       const captured = this.lastFoldPosture && this.lastFoldPosture !== nextLayout.posture
-        ? this.coverContinuity.capture(this.model.scope(), this.detailModel.selected?.key() || this.model.selected?.key() || '', this.detailModel.draft || '', '', 0, this.foldWorkbenchTab, this.focusedPane, this.lastFoldPosture)
+        ? this.coverContinuity.capture(this.model.scope(), this.detailModel.selected?.key() || this.model.selected?.key() || '', this.detailModel.draft || '', scrollPos[0], scrollPos[1], this.foldWorkbenchTab, this.focusedPane, this.lastFoldPosture)
         : null;
       this.committedFoldLayout = nextLayout; this.committedBpWide = candidateBpWide; this.lastCommittedWide = nextWide;
       const plan = planPostureTransition({ previousPosture: this.lastFoldPosture, nextLayout, workstation: this.workstationLayout, oldWide: prevWide, nextWide, currentInspectorOpen: this.foldInspectorOpen, currentInspectorUserToggled: this.foldInspectorUserToggled, currentInspectorTab: this.foldWorkbenchTab, currentCollapsed: this.collapsed, currentInspectorCollapsedRail: this.foldInspectorCollapsedRail, hasProfile: !!this.model.profile.id, narrowFullscreen: this.host.narrowFullscreen() });
       this.applyPostureTransitionPlan(plan);
-      if (prevWide !== nextWide && nextWide && this.model.section === 1 && this.host.stackEmpty() && this.model.sessions.length) {
-        const restored = captured !== null ? this.coverContinuity.restore(this.model.scope(), nextLayout.posture, this.workstationLayout) : null;
-        const pickKey = resolveFoldTargetKey(this.model.sessions.map((row: ResourceRow): string => row.key()), this.model.selected.key(), restored ? restored.snapshot.selectedKey : '');
-        this.host.openRow(this.model.sessions.find((row: ResourceRow): boolean => row.key() === pickKey) || this.model.sessions[0]);
+      const restored = captured !== null ? this.coverContinuity.restore(this.model.scope(), nextLayout.posture, this.workstationLayout) : null;
+      if (restored !== null) {
+        const panes = availableWorkstationPanes(nextWide, this.showFoldInspector());
+        const candidatePane = restored.snapshot.focusedPane as WorkstationPaneId;
+        if (panes.includes(candidatePane)) {
+          this.focusedPane = candidatePane;
+        }
+        this.host.restorePostureContinuity?.(restored.snapshot.selectedKey, restored.snapshot.draftText);
+      }
+      if (prevWide !== nextWide && nextWide && this.host.stackEmpty()) {
+        if (this.model.section === 0) {
+          this.host.ensureMainDestination?.(true);
+        } else if (this.model.section === 1 && this.model.sessions.length) {
+          const pickKey = resolveFoldTargetKey(this.model.sessions.map((row: ResourceRow): string => row.key()), this.model.selected.key(), restored ? restored.snapshot.selectedKey : '');
+          this.host.openRow(this.model.sessions.find((row: ResourceRow): boolean => row.key() === pickKey) || this.model.sessions[0]);
+        }
       }
     }, candidateBpWide);
   }
@@ -576,7 +595,7 @@ export class ShellWorkstation {
     this.pendingDropNotice = notice;
     this.host.openPersona();
     if (this.host.shownName() === 'resources' || this.host.stackEmpty()) {
-      this.host.ensureMainDestination();
+      this.host.ensureMainDestination?.();
     }
     this.flushPendingDropSnippet();
   }

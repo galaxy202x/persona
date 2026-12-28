@@ -847,7 +847,7 @@ export function createPiHost(deps, options = {}) {
    */
   async function approval(s, e, ctx) {
     const name = e?.toolName ?? e?.name
-    const asst = assistantState(ctx.sessionManager)
+    let asst = assistantState(ctx.sessionManager)
     if (asst?.closed) return { block: true, reason: 'This execution session is retired' }
     // Persona actions retain their dedicated approval/scope path even when
     // ordinary native tools use bypassPermissions. Failed rule reads stay closed.
@@ -863,6 +863,11 @@ export function createPiHost(deps, options = {}) {
       } catch {
         return { block: true, reason: 'Persona command rules are unavailable. Nothing ran.' }
       }
+      // Re-read assistant state after awaiting rt.tools(): concurrent retirement
+      // or permission tightening (bypassPermissions -> default, or memory
+      // revocation) must apply before auto-approval checks run.
+      asst = assistantState(ctx.sessionManager)
+      if (!asst || asst.closed) return { block: true, reason: 'This execution session is retired' }
     }
     if (asst?.mode === 'default' && asst.memoryDir && memoryFileAllowed(s.pi, asst.memoryDir, e)) return undefined
     if (asst?.mode === 'bypassPermissions') return undefined
@@ -871,6 +876,9 @@ export function createPiHost(deps, options = {}) {
     if (alwaysAllowed(entries, name)) return undefined // "Always allow" on an earlier card of this session
     const input = e.input ?? e.args ?? {}
     const summary = summaryOf(name, input)
+    const checkRetired = () => assistantState(ctx.sessionManager)?.closed
+      ? { block: true, reason: 'This execution session is retired' }
+      : undefined
     /** The phone's answer: { out } when it answered (out undefined = allowed), undefined when nobody did there. */
     const askPhone = async () => {
       const res = await rt.ask({
@@ -879,6 +887,8 @@ export function createPiHost(deps, options = {}) {
         // Offered only where it can be kept: the grant is written into the session (ALLOW_ENTRY).
         ...(typeof s.pi.appendEntry === 'function' ? { always_label: `本会话不再问 ${toolName(name)}` } : {}),
       }, { signal: ctx.signal })
+      const retired = checkRetired()
+      if (retired) return { out: retired }
       if (res?.allow === true) {
         if (res.always === true && typeof s.pi.appendEntry === 'function' && !alwaysAllowed(ctx.sessionManager.getEntries(), name)) {
           s.pi.appendEntry(legacyCustomType(ALLOW_ENTRY), { tool: name })
@@ -889,7 +899,11 @@ export function createPiHost(deps, options = {}) {
       if (res?.allow === false) return { out: { block: true, reason: res.message?.trim() || '用户在手机上拒绝了' } }
       return undefined
     }
-    if (web && !listDisk && ctx.hasUI) await refreshBrowsers() // whether a browser has it open decides who goes first
+    if (web && !listDisk && ctx.hasUI) {
+      await refreshBrowsers() // whether a browser has it open decides who goes first
+      const retired = checkRetired()
+      if (retired) return retired
+    }
     const phoneFirst = rt.phoneFirst(s.id)
     if (phoneFirst) {
       const answered = await askPhone()
@@ -904,6 +918,8 @@ export function createPiHost(deps, options = {}) {
       } finally {
         release()
       }
+      const retired = checkRetired()
+      if (retired) return retired
       return ok ? undefined : { block: true, reason: '用户拒绝了' }
     }
     if (!phoneFirst && rt.hubConnected) {

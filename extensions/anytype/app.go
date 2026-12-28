@@ -40,6 +40,13 @@ type connectorTextResponse struct {
 
 func newApp() *app { return &app{client: newClient("", ""), receipts: newWriteStore("")} }
 
+func hubNotifierFrom(hub *ext.Hub) hubNotifier {
+	if hub == nil {
+		return nil
+	}
+	return hub
+}
+
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	if a == nil || in == nil {
 		return nil, errors.New("missing init parameters")
@@ -66,7 +73,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	if apiKey == "" {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.client, a.hub, a.receipts = newClient("", ""), hub, store
+		a.client, a.hub, a.receipts = newClient("", ""), hubNotifierFrom(hub), store
 		a.lastOK, a.lastErr = time.Time{}, nil
 		return nil, nil
 	}
@@ -79,7 +86,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.client, a.hub, a.receipts = newClient(base, apiKey), hub, store
+	a.client, a.hub, a.receipts = newClient(base, apiKey), hubNotifierFrom(hub), store
 	a.lastOK, a.lastErr = time.Time{}, nil
 	return nil, nil
 }
@@ -155,6 +162,27 @@ func (a *app) record(err error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err == nil {
+		a.lastOK, a.lastErr = time.Now(), nil
+	} else {
+		a.lastErr = err
+	}
+}
+
+func (a *app) recordFor(c *client, err error) {
+	if a == nil || c == nil {
+		return
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) || !isServiceHealthError(err) {
+			return
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.client != c {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {

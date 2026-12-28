@@ -11,7 +11,7 @@ export interface GroupEditorSource { action: GroupWriteContext; anchor: HTMLElem
 export type RowGroups = { action: GroupWriteContext; chat: Session } | {
   action?: undefined;
   hold: GroupHold;
-  /** The row-specific structural reason (`pinned`/`task`), kept separate from the displayed `hold`: a global hold can
+  /** The row-specific structural reason (`task`), kept separate from the displayed `hold`: a global hold can
    *  explain the blocked actions while this row still must not show Remove from group. */
   structuralHold?: GroupHold;
   groups: readonly ConversationGroup[];
@@ -56,9 +56,6 @@ export function useSidebarGroups(profile: AssistantInfo | null, groups: readonly
     if (menu.main || !menu.scope || !groupsSupported(profile)) return;
     const liveChat = chats.find(c => sameGroupChat(c, menu.s, profile));
     const target = liveChat ?? menu.s;
-    // The structural role (pinned / scheduled task) is independent of the hold shown at the top of the menu: such rows
-    // never belong to a tag group, so their Remove from group item stays hidden even while a global hold explains why
-    // the other actions are blocked.
     const structuralHold = structuralGroupHold(target, profile, {
       taskChats: holdOptions?.taskChats,
       showPinnedSection: holdOptions?.showPinnedSection,
@@ -67,7 +64,7 @@ export function useSidebarGroups(profile: AssistantInfo | null, groups: readonly
     });
     // The press-bound scope is checked first, matching dropChat: after a re-pair or assistant switch the old scope can
     // already be stale while the new live profile has not arrived yet, and the stale-scope explanation wins over the
-    // not-loaded one. Both profile and scope holds outrank the row-specific pinned/task guidance (#41146 P2, #39427).
+    // not-loaded one. Both profile and scope holds outrank the row-specific task guidance (#41146 P2).
     if (!scopeCurrent(menu.scope)) return { hold: "changed", structuralHold, groups, chat: target };
     const profileHold = groupHold(profile);
     if (profileHold) return { hold: profileHold, structuralHold, groups, chat: target };

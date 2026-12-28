@@ -12,13 +12,10 @@ import (
 const defaultSwitchTTL = 15 * time.Second
 
 // SwitchRead reads the persisted owner switch. ok is false when the store did
-// not answer. A successful read of an absent row returns (true, false, true):
-// grading defaults on and was not explicitly configured.
+// not answer. An implicit default returns (true, false, true).
 type SwitchRead func() (enabled, explicit, ok bool)
 
-// SwitchWrite persists one owner switch value. The hub adapter owns the store
-// timeout and the choice between the versioned switch transaction and a plain
-// setting write.
+// SwitchWrite persists the owner choice and rollback mirror atomically.
 type SwitchWrite func(context.Context, bool) error
 
 // Switch owns the owner's push-grading switch state: the last known value, its
@@ -74,7 +71,7 @@ func (s *Switch) nowTime() time.Time {
 
 // State reports the last known switch value without waiting on the store. The
 // zero value and a nil receiver default to on and not explicit, matching an
-// absent hub.ln_mode row. A stale cached value starts at most one background
+// unset enabled field. A stale cached value starts at most one background
 // refresh and continues to serve the last known answer.
 func (s *Switch) State() (enabled, explicit bool) {
 	if s == nil {

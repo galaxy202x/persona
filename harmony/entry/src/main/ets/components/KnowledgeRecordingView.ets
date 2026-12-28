@@ -546,7 +546,7 @@ export struct KnowledgeRecordingView {
         Text(this.model.entry!.transcript)
           .fontSize(Tokens.typeSize('bodyReading', this.environment.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('bodyReading')).maxFontScale(Tokens.typeMaxScale('bodyReading'))
-          .fontColor(Colors.ink).copyOption(CopyOptions.LocalDevice).id('knowledge.recording.transcript')
+          .fontColor(Colors.ink).copyOption(CopyOptions.LocalDevice).id('knowledge.recording.local_transcript')
       }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
         .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(this.environment.dark),radius:PhoneStyle.cardRadius})
         .shadow(PhoneStyle.cardElevation(this.environment.dark))

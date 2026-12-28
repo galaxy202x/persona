@@ -179,6 +179,34 @@ func ObserveInput[Value any](ctx context.Context, observed Value, read func(cont
 	}
 }
 
+// ObserveInFlight reads which open rows currently have an in-flight Agent start and records a cache check on ctx
+// so cached list responses invalidate when a launch starts or settles.
+func ObserveInFlight[Row any](ctx context.Context, rows []Row, openID func(Row) (string, bool), active func(string) bool) map[string]bool {
+	var ids []string
+	for i := range rows {
+		if id, ok := openID(rows[i]); ok {
+			ids = append(ids, id)
+		}
+	}
+	read := func(context.Context) map[string]bool {
+		var out map[string]bool
+		for _, id := range ids {
+			if active(id) {
+				if out == nil {
+					out = map[string]bool{}
+				}
+				out[id] = true
+			}
+		}
+		return out
+	}
+	got := read(ctx)
+	if len(ids) != 0 {
+		ObserveInput(ctx, got, read)
+	}
+	return got
+}
+
 // RejectInput marks the current projection incomplete, so its response is not retained.
 func RejectInput(ctx context.Context) {
 	if inputs, ok := InputsFromContext(ctx); ok {

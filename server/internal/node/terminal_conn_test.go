@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr/classic"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -45,7 +46,7 @@ func servedTerminalNode(t *testing.T, n *Node) (call func(method string, params 
 func TestTerminalControlEndsWithTheConnection(t *testing.T) {
 	bin, log, _ := fakeControlHerdr(t)
 	classic.ControlSupport.Set(bin, true)
-	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, state: newState(),
+	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: bin})}
 	call, end := servedTerminalNode(t, n)
 	if err := call("terminal.watch", map[string]any{"session_id": "s1", "control": map[string]any{"cols": 44, "rows": 30}}); err != nil {
@@ -75,7 +76,7 @@ esac
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, state: newState(),
+	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: bin})}
 	call, end := servedTerminalNode(t, n)
 	if err := call("terminal.watch", map[string]any{"session_id": "s1"}); err != nil {
@@ -132,7 +133,7 @@ esac
 // slotNode is a node on the computer whose herdr is bin: session s1 runs in pane w1:p1, s2 in w1:p2.
 func slotNode(bin string) *Node {
 	classic.ControlSupport.Set(bin, true)
-	return &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}, "s2": {PaneID: "w1:p2"}},
+	return &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}, "s2": {PaneID: "w1:p2"}}, nil),
 		state: newState(), hosts: herdrHosts(&herdr.Client{Bin: bin})}
 }
 

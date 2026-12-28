@@ -65,29 +65,28 @@ func (h *Hub) todoViewFeatures() []string {
 	return nil
 }
 
-func (h *Hub) allManagersFeature(capability string) []string {
+func (h *Hub) allManagersFeature(capabilities ...string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, capability) != http.StatusOK {
-			return nil
+	managers := h.listManagers(ctx)
+	var out []string
+	for _, capability := range capabilities {
+		if !slices.ContainsFunc(managers, func(id string) bool { return h.archiveManagerHas(id, capability) != http.StatusOK }) {
+			out = append(out, capability)
 		}
 	}
-	return []string{capability}
+	return out
 }
 
 // todoRevisionFeatures promises the cheap merged read only when every manager has it. Otherwise the web sends no extra
 // probe at all and keeps the original full-list refresh throughout a rolling upgrade.
 func (h *Hub) todoRevisionFeatures() []string { return h.allManagersFeature(featureTodoRevision) }
-
 func (h *Hub) todoListNotesFeatures() []string {
 	return h.allManagersFeature(assistantwire.CapabilityTodoListNotes)
 }
-
 func (h *Hub) todoRelatedConversationFeatures() []string {
 	return h.allManagersFeature(assistantwire.CapabilityTodoRelatedConversation)
 }
-
 func (h *Hub) todoDecisionLaterFeatures() []string {
 	return h.allManagersFeature(assistantwire.CapabilityTodoDecisionLater)
 }
@@ -368,76 +367,7 @@ func todoClosedCursors(answers []listAnswer) map[string]assistantwire.TodoClosed
 }
 
 func mergeSharedBlockers(all []json.RawMessage) (json.RawMessage, bool) {
-	if len(all) == 0 {
-		return nil, false
-	}
-	var valid [][]assistantwire.TodoSharedBlocker
-	var first json.RawMessage
-	for _, raw := range all {
-		var list []assistantwire.TodoSharedBlocker
-		if json.Unmarshal(raw, &list) != nil || len(list) == 0 {
-			continue
-		}
-		if first == nil {
-			first = raw
-		}
-		valid = append(valid, list)
-	}
-	switch len(valid) {
-	case 0:
-		return nil, false
-	case 1:
-		return first, true
-	}
-	type group struct {
-		entry assistantwire.TodoSharedBlocker
-		todos map[wireids.TodoID]bool
-	}
-	groups := map[string]*group{}
-	for _, list := range valid {
-		for _, item := range list {
-			if item.Key == "" {
-				continue
-			}
-			g := groups[item.Key]
-			if g == nil {
-				g = &group{entry: item, todos: map[wireids.TodoID]bool{}}
-				groups[item.Key] = g
-			} else if item.TargetTodoID != "" && g.entry.TargetTodoID == "" {
-				g.entry = item
-			} else if (item.TargetTodoID != "") == (g.entry.TargetTodoID != "") &&
-				item.Label != "" && (g.entry.Label == "" || item.Label < g.entry.Label) {
-				g.entry.Label, g.entry.TargetStatus = item.Label, item.TargetStatus
-			}
-			for _, id := range item.TodoIds {
-				if id != "" {
-					g.todos[id] = true
-				}
-			}
-		}
-	}
-	var merged []assistantwire.TodoSharedBlocker
-	for _, g := range groups {
-		if len(g.todos) < 2 {
-			continue
-		}
-		ids := make([]wireids.TodoID, 0, len(g.todos))
-		for id := range g.todos {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
-		g.entry.TodoIds = ids
-		g.entry.Count = len(ids)
-		merged = append(merged, g.entry)
-	}
-	if len(merged) == 0 {
-		return nil, false
-	}
-	slices.SortFunc(merged, func(a, b assistantwire.TodoSharedBlocker) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Key, b.Key))
-	})
-	b, err := json.Marshal(merged)
-	return b, err == nil
+	return todoids.MergeSharedBlockers(all)
 }
 
 // mergedMember is the top-level member name of a, one answer of a list merged under key, as the merge reads it; false

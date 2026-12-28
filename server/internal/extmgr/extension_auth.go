@@ -377,6 +377,9 @@ func (ps *extensions) keepAuthAt(p *extension.Extension, epoch uint64, st authSt
 // forgetAuth drops what is known of id's sign-in (its program stopped, it was removed) and tells the apps.
 func (ps *extensions) forgetAuth(id string) {
 	ps.loopback.dropExtension(id)
+	if ps.h != nil {
+		ps.h.connectorOAuth.cancel("extension:" + id)
+	}
 	if !ps.auth.drop(id) {
 		return
 	}
@@ -505,6 +508,7 @@ func (h *Manager) authRoutes(api *http.ServeMux, full func(f func(w http.Respons
 			writeExtensionResponseError(w, r, http.StatusConflict, "not_running", i18n.Err("hub-extension_auth.not_running"))
 			return
 		}
+		epoch := ps().auth.epochOf(p.Record.ID)
 		sessionID := "extension:" + p.Record.ID
 		if in.Step == "" {
 			h.connectorOAuth.cancel(sessionID)
@@ -556,8 +560,17 @@ func (h *Manager) authRoutes(api *http.ServeMux, full func(f func(w http.Respons
 				return
 			}
 			id, step, callback := p.Record.ID, wp.Step, in.CallbackURL
+			live := ps().reg.Snapshot(id)
+			if live == nil || live.Full == nil || live.Full.Auth == nil || ps().authProc(live) != proc || ps().auth.epochOf(id) != epoch {
+				writeExtensionResponseError(w, r, http.StatusConflict, "not_running", i18n.Err("hub-extension_auth.not_running"))
+				return
+			}
 			err := h.connectorOAuth.register(&connectorOAuthSession{lang: i18n.From(r.Context()), id: sessionID, actor: actor(r), state: string(wp.State), callback: callback, step: step, expires: prompt.ExpiresAt, prompt: prompt,
 				complete: func(ctx context.Context, values map[string]string) (connector.Prompt, error) {
+					live := ps().reg.Snapshot(id)
+					if live == nil || live.Full == nil || live.Full.Auth == nil || ps().authProc(live) != proc || ps().auth.epochOf(id) != epoch {
+						return connector.Prompt{}, i18n.Err("hub-extension_auth.not_running")
+					}
 					result, err := buswire.Call(ctx, proc, extwire.AuthStepMethod, wire.AuthStepParams{Step: step, Values: values, CallbackURL: callback})
 					if err != nil {
 						return connector.Prompt{}, err
@@ -567,7 +580,9 @@ func (h *Manager) authRoutes(api *http.ServeMux, full func(f func(w http.Respons
 					out.State = string(result.State)
 					out.ExpiresAt = result.ExpiresAt
 					if out.Done {
-						_, _ = ps().askAuth(context.WithoutCancel(ctx), id)
+						if cur := ps().reg.Snapshot(id); cur != nil && ps().authProc(cur) == proc && ps().auth.epochOf(id) == epoch {
+							_, _ = ps().askAuth(context.WithoutCancel(ctx), id)
+						}
 					}
 					return out, nil
 				}})

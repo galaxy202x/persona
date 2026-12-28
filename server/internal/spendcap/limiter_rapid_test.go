@@ -1552,6 +1552,15 @@ func (s *rapidWindowStore) LoadSpendCapWindow(_ context.Context, window string, 
 	return u, s.updated[k], ok, nil
 }
 
+func (s *rapidWindowStore) UpsertSpendCapWindows(ctx context.Context, windows []assistantwire.SpendingCapWindowUsage, _ int64) error {
+	for _, u := range windows {
+		if err := s.UpsertSpendCapWindow(ctx, u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *rapidWindowStore) UpsertSpendCapWindow(_ context.Context, u assistantwire.SpendingCapWindowUsage) error {
 	s.mu.Lock()
 	hook, uerr, clock, epochFn := s.onUpsert, s.upsertErr, s.clock, s.epochFn

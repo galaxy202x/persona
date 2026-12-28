@@ -850,3 +850,95 @@ func TestEnqueueAndLeaseRollbackOnSaveError(t *testing.T) {
 		t.Fatalf("LeaseTask left dirty in-memory state after save failure: %+v", got)
 	}
 }
+
+func TestScopedModelExhaustionKeepsOtherTiersSchedulable(t *testing.T) {
+	now := testStart
+	used20 := 0.2
+	used30 := 0.3
+	used100 := 1.0
+
+	t.Run("unscoped healthy window with exhausted strong model keeps account active", func(t *testing.T) {
+		ga := GenericGatewayAccounts{
+			Sources: []GenericGatewaySource{{ID: "pool", Name: "Pool", Type: "relay"}},
+			Accounts: []GenericGatewayAccount{{
+				Source:    "pool",
+				AccountID: "acc_1",
+				Status:    "active",
+				Windows: []GenericGatewayWindow{
+					{Label: "5h", UsedRatio: &used20},
+					{Label: "opus-weekly", ScopedModel: "claude-opus-4", UsedRatio: &used100, Exhausted: true},
+				},
+			}},
+		}
+		st := ParseGatewayAccounts(ga, now)
+		if st.Exhausted || st.ActiveAccounts != 1 || st.RemainingPct != 80 {
+			t.Fatalf("scoped strong exhaustion should not exhaust whole account: %+v", st)
+		}
+		if st.TierRemainingPct[TierStrong] != 0 || st.TierRemainingPct[TierStandard] != 80 || st.TierRemainingPct[TierFast] != 80 {
+			t.Fatalf("unexpected tier remaining: %+v", st.TierRemainingPct)
+		}
+
+		q := newTestQueue(t, DefaultQueueConfig())
+		_ = q.SetMachines([]MachineSlot{{Name: testMachine, Online: true, MaxSlots: 2}})
+		_ = q.SetQuotaStatus(st)
+		hard := mustEnqueue(t, q, EnqueueInput{Title: "hard task", Difficulty: DifficultyHard})
+		med := mustEnqueue(t, q, EnqueueInput{Title: "med task", Difficulty: DifficultyMedium})
+
+		plan := q.PlanSchedule(now)
+		if plan.AdmissionMode != AdmissionFull {
+			t.Fatalf("admission mode = %s, want %s", plan.AdmissionMode, AdmissionFull)
+		}
+		if len(plan.AdmittedCandidates) != 2 {
+			t.Fatalf("expected both tasks admitted (hard falling back to standard), got admitted=%+v deferred=%+v",
+				plan.AdmittedCandidates, plan.DeferredCandidates)
+		}
+		tiers := map[string]string{}
+		for _, c := range plan.AdmittedCandidates {
+			tiers[c.TaskID] = c.EffectiveTier
+		}
+		if tiers[hard.ID] != TierStandard || tiers[med.ID] != TierStandard {
+			t.Fatalf("expected hard->standard fallback and med->standard, got %+v", tiers)
+		}
+	})
+
+	t.Run("scoped-only windows stay active while any tier has quota", func(t *testing.T) {
+		ga := GenericGatewayAccounts{
+			Sources: []GenericGatewaySource{{ID: "pool", Name: "Pool", Type: "relay"}},
+			Accounts: []GenericGatewayAccount{{
+				Source:    "pool",
+				AccountID: "acc_1",
+				Status:    "active",
+				Windows: []GenericGatewayWindow{
+					{Label: "opus", ScopedModel: "claude-opus-4", UsedRatio: &used100, Exhausted: true},
+					{Label: "sonnet", ScopedModel: "claude-sonnet-4", UsedRatio: &used30},
+				},
+			}},
+		}
+		st := ParseGatewayAccounts(ga, now)
+		if st.Exhausted || st.ActiveAccounts != 1 || st.RemainingPct != 70 {
+			t.Fatalf("scoped-only account with healthy sonnet should stay active: %+v", st)
+		}
+		if st.TierRemainingPct[TierStrong] != 0 || st.TierRemainingPct[TierStandard] != 70 {
+			t.Fatalf("unexpected tier remaining: %+v", st.TierRemainingPct)
+		}
+	})
+
+	t.Run("unscoped exhaustion still exhausts whole account", func(t *testing.T) {
+		ga := GenericGatewayAccounts{
+			Sources: []GenericGatewaySource{{ID: "pool", Name: "Pool", Type: "relay"}},
+			Accounts: []GenericGatewayAccount{{
+				Source:    "pool",
+				AccountID: "acc_1",
+				Status:    "active",
+				Windows: []GenericGatewayWindow{
+					{Label: "5h", UsedRatio: &used100, Exhausted: true},
+					{Label: "sonnet", ScopedModel: "claude-sonnet-4", UsedRatio: &used20},
+				},
+			}},
+		}
+		st := ParseGatewayAccounts(ga, now)
+		if !st.Exhausted || st.ActiveAccounts != 0 || st.RemainingPct != 0 {
+			t.Fatalf("unscoped exhaustion must exhaust whole account: %+v", st)
+		}
+	})
+}

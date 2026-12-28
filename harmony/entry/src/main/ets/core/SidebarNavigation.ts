@@ -408,7 +408,7 @@ export interface NavigationPatchOptions {
 function navigationPassthrough(record: Record<string, Object>): Record<string, Object> {
   const fields: Record<string, Object> = copyOtherFields(record, [
     'type', 'manager', 'machine_id', 'main', 'main_machine_id', 'leaders', 'conversations', 'background_supervisor', 'recent_task_chats',
-    'pinned_conversations', 'conversation_pins_supported', 'conversation_pins_orthogonal',
+    'pinned_conversations', 'conversation_pins_supported', 'conversation_pins_orthogonal', 'conversation_groups',
     'start', 'pages', 'overview', 'tabs', 'hidden', 'hidden_pages', 'sidebar_omitted', 'sidebar_enabled'
   ]) || {};
   if (Array.isArray(record['sidebar_omitted'])) fields['sidebar_omitted'] = readSidebarOmitted(record['sidebar_omitted']);

@@ -1,0 +1,706 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "outbound-preview-u1.schema.json",
+  "title": "U1 outbound preview full-content visibility fixtures",
+  "description": "Machine-verifiable cross-client contract fixtures for the U1 outbound preview full-content visibility clauses U1-V1 through U1-V7. See README.md for the reference replay rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "cases"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 31,
+      "items": {
+        "$ref": "#/$defs/Case"
+      }
+    }
+  },
+  "$defs": {
+    "Channel": {
+      "enum": [
+        "message_send",
+        "larkx_send",
+        "larkx_send_dm",
+        "larkx_edit",
+        "mail_send",
+        "collab_send",
+        "mcp_outward",
+        "larkcli"
+      ]
+    },
+    "Surface": {
+      "enum": [
+        "notification",
+        "lockscreen",
+        "watch",
+        "siri",
+        "tray",
+        "inbox_draft",
+        "inbox_suggestion",
+        "feed_message",
+        "agents_list",
+        "glass_needs_you",
+        "overview",
+        "spacepro",
+        "xiaoyi_inline",
+        "feishu_card"
+      ]
+    },
+    "Client": {
+      "enum": [
+        "server",
+        "web",
+        "apple",
+        "android",
+        "harmony",
+        "legacy"
+      ]
+    },
+    "KnownDiffClient": {
+      "enum": [
+        "server",
+        "web",
+        "apple",
+        "android",
+        "harmony"
+      ]
+    },
+    "Entry": {
+      "enum": [
+        "card",
+        "quick",
+        "direct",
+        "open"
+      ]
+    },
+    "PreviewState": {
+      "enum": [
+        "absent",
+        "full",
+        "truncated"
+      ]
+    },
+    "TruncationReason": {
+      "enum": [
+        "transport_cap",
+        "preview_cap",
+        "summary_cap",
+        "card_cap"
+      ]
+    },
+    "ContractClause": {
+      "enum": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V3",
+        "U1-V4",
+        "U1-V5",
+        "U1-V6",
+        "U1-V7"
+      ]
+    },
+    "NullableString": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "NullableInteger": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "NullableBoolean": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "Target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TargetValue"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "TargetValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "id": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "kind": {
+          "enum": [
+            "group",
+            "dm",
+            "topic",
+            null
+          ]
+        }
+      }
+    },
+    "SenderOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label",
+        "identity"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "identity": {
+          "enum": [
+            "bot",
+            "user"
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ReplyPreview": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReplyPreviewValue"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ReplyPreviewValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sender",
+        "text"
+      ],
+      "properties": {
+        "sender": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "Truncation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TruncationValue"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "TruncationValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "original_runes"
+      ],
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/TruncationReason"
+        },
+        "original_runes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        }
+      }
+    },
+    "Initial": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "channel",
+        "surface",
+        "client",
+        "entry",
+        "outward_write",
+        "requires_review",
+        "body_runes",
+        "body_lines",
+        "fold_lines",
+        "preview_state",
+        "truncation",
+        "editable_text",
+        "summary",
+        "target",
+        "mentions",
+        "sender_options",
+        "default_sender",
+        "attachments",
+        "reply_preview",
+        "outbound_user_confirm",
+        "autonomous",
+        "revision"
+      ],
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/Channel"
+        },
+        "surface": {
+          "$ref": "#/$defs/Surface"
+        },
+        "client": {
+          "$ref": "#/$defs/Client"
+        },
+        "entry": {
+          "$ref": "#/$defs/Entry"
+        },
+        "outward_write": {
+          "type": "boolean"
+        },
+        "requires_review": {
+          "type": "boolean"
+        },
+        "body_runes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "body_lines": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "fold_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "preview_state": {
+          "$ref": "#/$defs/PreviewState"
+        },
+        "truncation": {
+          "$ref": "#/$defs/Truncation"
+        },
+        "editable_text": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "summary": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sender_options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SenderOption"
+          }
+        },
+        "default_sender": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reply_preview": {
+          "$ref": "#/$defs/ReplyPreview"
+        },
+        "outbound_user_confirm": {
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        "autonomous": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^r[0-9]+$"
+        },
+        "body_text": {
+          "$ref": "#/$defs/NullableString"
+        }
+      }
+    },
+    "Event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "view",
+            "expand",
+            "confirm_full_body",
+            "edit",
+            "submit",
+            "quick_allow",
+            "direct_send",
+            "approve",
+            "deny",
+            "no_card_send",
+            "autonomous_approve",
+            "truncate_preview",
+            "degrade_preview"
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "edited_text": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "revision": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "draft_sha256": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "reason": {
+          "$ref": "#/$defs/TruncationReason"
+        },
+        "checkpoint": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "approved_text_sha256": {
+          "$ref": "#/$defs/NullableString"
+        }
+      }
+    },
+    "Refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "reason"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "CheckpointExpectation": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "Expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shown_full_body",
+        "expanded",
+        "confirmed_full_body",
+        "decision",
+        "decision_entry",
+        "send_mode",
+        "decisions_recorded",
+        "displayed_text",
+        "submitted_text",
+        "applied_body",
+        "applied_text_source",
+        "hash_bound",
+        "revision",
+        "submitted_revision",
+        "applied_revision",
+        "preview_state",
+        "preview_source",
+        "requires_review",
+        "truncation",
+        "truncation_notice",
+        "target_visible",
+        "sender_visible",
+        "mentions_visible",
+        "attachments_visible",
+        "reply_visible",
+        "quick_allow_offered",
+        "direct_send_offered",
+        "no_card_send_allowed",
+        "autonomous_allowed",
+        "refusals"
+      ],
+      "properties": {
+        "shown_full_body": {
+          "type": "boolean"
+        },
+        "expanded": {
+          "type": "boolean"
+        },
+        "confirmed_full_body": {
+          "type": "boolean"
+        },
+        "decision": {
+          "enum": [
+            "none",
+            "approve",
+            "deny"
+          ]
+        },
+        "decision_entry": {
+          "enum": [
+            "card",
+            "quick",
+            "direct",
+            "open",
+            "none"
+          ]
+        },
+        "send_mode": {
+          "enum": [
+            "card",
+            "no_card",
+            "autonomous",
+            "none"
+          ]
+        },
+        "decisions_recorded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "displayed_text": {
+          "type": "string"
+        },
+        "submitted_text": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "applied_body": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "applied_text_source": {
+          "enum": [
+            "none",
+            "original",
+            "edited"
+          ]
+        },
+        "hash_bound": {
+          "$ref": "#/$defs/NullableBoolean"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "submitted_revision": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "applied_revision": {
+          "$ref": "#/$defs/NullableString"
+        },
+        "preview_state": {
+          "$ref": "#/$defs/PreviewState"
+        },
+        "preview_source": {
+          "enum": [
+            "canonical",
+            "summary"
+          ]
+        },
+        "requires_review": {
+          "type": "boolean"
+        },
+        "truncation": {
+          "$ref": "#/$defs/Truncation"
+        },
+        "truncation_notice": {
+          "type": "boolean"
+        },
+        "target_visible": {
+          "type": "boolean"
+        },
+        "sender_visible": {
+          "type": "boolean"
+        },
+        "mentions_visible": {
+          "type": "boolean"
+        },
+        "attachments_visible": {
+          "type": "boolean"
+        },
+        "reply_visible": {
+          "type": "boolean"
+        },
+        "quick_allow_offered": {
+          "type": "boolean"
+        },
+        "direct_send_offered": {
+          "type": "boolean"
+        },
+        "no_card_send_allowed": {
+          "type": "boolean"
+        },
+        "autonomous_allowed": {
+          "type": "boolean"
+        },
+        "refusals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Refusal"
+          }
+        },
+        "checkpoints": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CheckpointExpectation"
+          }
+        }
+      }
+    },
+    "KnownDifference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client",
+        "decision",
+        "why",
+        "source",
+        "replace"
+      ],
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/KnownDiffClient"
+        },
+        "decision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_./-]+:[0-9]+$"
+          }
+        },
+        "replace": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": true
+        }
+      }
+    },
+    "Case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "description",
+        "contract",
+        "initial",
+        "events",
+        "expected",
+        "source"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contract": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ContractClause"
+          }
+        },
+        "initial": {
+          "$ref": "#/$defs/Initial"
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        },
+        "expected": {
+          "$ref": "#/$defs/Expected"
+        },
+        "source": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_./-]+:[0-9]+$"
+          }
+        },
+        "known_differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnownDifference"
+          }
+        }
+      }
+    }
+  }
+}

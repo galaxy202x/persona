@@ -924,6 +924,7 @@ describe("a turn the safeguards refused in a Persona chat", () => {
   it.each([
     ["a 429's code", "API Error: 429 Sample's safeguards flagged this session.", { turn_error_code: "rate_limited" }],
     ["another service", "API Error: This request has been flagged for possible cybersecurity risk.", {}],
+    ["Gemini prohibited content guidelines", "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry.", {}],
     ["no error on the session yet", REFUSED, { turn_error: undefined }],
   ])("sends the message, never \"continue\": %s", async (_, text, over) => {
     refused({ turn_error: text, ...over });

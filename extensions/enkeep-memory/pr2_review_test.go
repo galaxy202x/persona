@@ -40,7 +40,7 @@ func TestPR2ReviewGroupsMixedStatuses(t *testing.T) {
 		pr2Proposal("K-accepted", "accepted", "pin_fact", "low"),
 		pr2Proposal("K-expired", "expired", "pin_fact", "low"),
 	}
-	g := reviewGroupsClassify(st)
+	g := a.reviewGroupsClassify(st)
 	if len(g.Priority) != 2 || len(g.Normal) != 2 || len(g.Later) != 1 || len(g.Record) != 3 {
 		t.Fatalf("groups = pri %d norm %d later %d record %d", len(g.Priority), len(g.Normal), len(g.Later), len(g.Record))
 	}
@@ -60,7 +60,7 @@ func TestPR2ReviewGroupsMixedStatuses(t *testing.T) {
 		t.Errorf("inactive proposals leaked into the queue: %v", seen)
 	}
 	// Home priority count and card use the same classification.
-	if got := len(proposalPriority(st)); got != 2 {
+	if got := len(a.proposalPriority(st)); got != 2 {
 		t.Fatalf("proposalPriority = %d, want 2", got)
 	}
 	card := a.todayCard(trOf("zh-Hans", ""), st, 6)

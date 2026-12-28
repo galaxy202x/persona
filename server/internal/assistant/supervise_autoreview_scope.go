@@ -4,10 +4,10 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -99,10 +99,8 @@ func (s *Service) autoReviewTargetWithList(ctx context.Context, t Todo) (proto.S
 		})
 	}
 	if !prepared {
-		s.tasks.mu.Lock()
-		claim := s.tasks.workspaceClaims[machine+"\x00"+bound]
-		s.tasks.mu.Unlock()
-		if !matches || task.Workspace.Mode != workspaceExisting || task.WorkspaceInferred || claim != t.ID {
+		owned := s.tasks.workspaces.Owns(managedworkspace.At(machine, bound), t.ID)
+		if !matches || task.Workspace.Mode != workspaceExisting || task.WorkspaceInferred || !owned {
 			return proto.Session{}, "", nil, whyReviewNoOwner
 		}
 	}
@@ -142,10 +140,8 @@ func (s *Service) autoReviewNonGitTarget(ctx context.Context, t Todo, task PlanT
 	prepared := task.usesPreparedWorkspace() && (w.OperationID != "" || w.BackendWorkspaceID != "" || w.Created || w.Reused) ||
 		(task.Workspace.Mode == workspaceScratch || task.Workspace.Mode == workspaceNew) && (w.Created || w.Reused)
 	if !prepared {
-		s.tasks.mu.Lock()
-		claim := s.tasks.workspaceClaims[machine+"\x00"+bound]
-		s.tasks.mu.Unlock()
-		if task.Workspace.Mode != workspaceExisting || task.WorkspaceInferred || claim != t.ID {
+		owned := s.tasks.workspaces.Owns(managedworkspace.At(machine, bound), t.ID)
+		if task.Workspace.Mode != workspaceExisting || task.WorkspaceInferred || !owned {
 			return proto.Session{}, "", nil, whyReviewNoOwner
 		}
 	}
@@ -170,14 +166,9 @@ func (s *Service) reviewDirOccupied(ctx context.Context, todoID string, worker p
 		return true
 	}
 	machine := s.effectiveBoardMachine(worker.MachineID)
-	s.tasks.mu.Lock()
-	for claim, owner := range s.tasks.workspaceClaims {
-		if dir, ok := strings.CutPrefix(claim, machine+"\x00"); ok && owner != todoID && usesPath(dir) {
-			s.tasks.mu.Unlock()
-			return true
-		}
+	if s.tasks.workspaces.OtherClaim(machine, todoID, usesPath) {
+		return true
 	}
-	s.tasks.mu.Unlock()
 	for _, other := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.ID != todoID && t.DoneAt == nil }) {
 		for _, link := range other.Agents {
 			if !link.active() || s.effectiveBoardMachine(link.MachineID) != machine {

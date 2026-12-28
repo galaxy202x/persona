@@ -1,10 +1,11 @@
 // The account menu's rows for the other hubs (#1014, lib/hubs.ts). Kept apart from Hubs.tsx so the first screen, which
 // draws that menu in the assistant switcher, does not load Settings' hub list and dialogs (and SettingsParts with them,
 // #13319).
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { DesktopBridge, DesktopSwitchHubResult } from "../../../spec/desktop-bridge";
 import { here, hubTitle, loadHubs, onHubsChange, switchURL, type SavedHub } from "../lib/hubs";
 import { sameValue } from "../lib/stable-lines";
+import { normalizedHubURL, useDesktopSnapshot } from "../lib/desktop-hub-rosters";
 import { errorText } from "../lib/api";
 import { toast, type MenuItem } from "../ui/atoms";
 import { t } from "../i18n";
@@ -17,6 +18,7 @@ export interface UseHubsDeps {
 }
 
 export interface GoToHubDeps {
+  managerId?: string;
   /** Controlled hubs list or getter carried in `#hubs=` (defaults to `loadHubs`). */
   hubs?: readonly SavedHub[] | (() => readonly SavedHub[]);
   /** Custom switch URL builder (defaults to `lib/hubs.switchURL`). */
@@ -42,42 +44,20 @@ export function useHubBadges(deps?: {
   readonly enabled?: boolean;
 }): Readonly<Record<string, number>> {
   const bridge = deps?.enabled === false ? undefined : deps?.bridge ?? (typeof window === "undefined" ? undefined : window.personaDesktop);
-  const store = useMemo(() => {
-    const read = bridge?.hubBadges;
-    const listen = bridge?.onHubBadgesChange;
-    if (typeof read !== "function" || typeof listen !== "function") return emptyHubBadgeStore;
-    let snapshot = cleanHubBadges(read());
-    return {
-      getSnapshot: () => snapshot,
-      subscribe(listener: () => void) {
-        const update = (raw: Readonly<Record<string, number>>) => {
-          const next = cleanHubBadges(raw);
-          if (sameValue(snapshot, next)) return;
-          snapshot = next;
-          listener();
-        };
-        const unsubscribe = listen(update);
-        update(read());
-        return unsubscribe;
-      },
-    };
-  }, [bridge]);
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, emptyHubBadgeStore.getSnapshot);
+  return useDesktopSnapshot(bridge?.hubBadges, bridge?.onHubBadgesChange, EMPTY_HUB_BADGES, cleanHubBadges);
 }
 
 function cleanHubBadges(value: Readonly<Record<string, number>> | undefined): Readonly<Record<string, number>> {
   if (!value || typeof value !== "object") return EMPTY_HUB_BADGES;
   const cleaned: Record<string, number> = {};
   for (const [key, count] of Object.entries(value)) {
-    const normalized = key.replace(/\/+$/, "");
+    const normalized = normalizedHubURL(key);
     if (normalized && Number.isSafeInteger(count) && count > 0) cleaned[normalized] = count;
   }
   return Object.keys(cleaned).length ? cleaned : EMPTY_HUB_BADGES;
 }
 
 export const noopSubscribe = () => () => {};
-
-const emptyHubBadgeStore = { subscribe: noopSubscribe, getSnapshot: () => EMPTY_HUB_BADGES };
 
 function subscribeDefaultHubs(listener: () => void): () => void {
   const off = onHubsChange(listener);
@@ -133,7 +113,8 @@ export function goToHub(h: SavedHub, deps?: GoToHubDeps) {
     const targetUrl = (deps?.buildSwitchURL ?? switchURL)(h.url, list);
     if (deps?.navigateTo) return deps.navigateTo(targetUrl, h);
     if (typeof window !== "undefined" && window.personaDesktop?.switchHub) {
-      return window.personaDesktop.switchHub(targetUrl).then((result: DesktopSwitchHubResult) => {
+      const switched = deps?.managerId ? window.personaDesktop.switchHub(targetUrl, { managerId: deps.managerId }) : window.personaDesktop.switchHub(targetUrl);
+      return switched.then((result: DesktopSwitchHubResult) => {
         if (!result.ok && !result.cancelled) throw new Error(result.error?.trim() || t("lib-api.hub_unavailable", { detail: t("hubs.switch") }));
       });
     }
@@ -149,7 +130,7 @@ export function hubMenuItems(list: readonly SavedHub[], deps?: HubMenuItemsDeps)
   return list
     .filter((h) => h.url !== cur)
     .map((h, i) => {
-      const count = deps?.badges?.[h.url.replace(/\/+$/, "")] ?? 0;
+      const count = deps?.badges?.[normalizedHubURL(h.url)] ?? 0;
       return {
         key: `hub:${h.url}`,
         label: hubTitle(h),

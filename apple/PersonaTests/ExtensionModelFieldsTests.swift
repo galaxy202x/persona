@@ -3,6 +3,75 @@ import Testing
 @testable import Persona
 import PersonaWire
 
+/// Confirms the second caller has entered `ensure` before the first read is released.
+@MainActor
+private final class ExtensionCatalogCallHandshake {
+    private var entered = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func enter() {
+        entered = true
+        waiter?.resume()
+        waiter = nil
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+}
+
+private actor ExtensionCatalogProbe {
+    private var started = 0
+    private var active = 0
+    private var peak = 0
+    private let hold: Bool
+    private var released = false
+    private var startedWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(hold: Bool) {
+        self.hold = hold
+    }
+
+    func begin() async -> Int {
+        started += 1
+        active += 1
+        peak = max(peak, active)
+        let current = started
+        var remaining: [(Int, CheckedContinuation<Void, Never>)] = []
+        for (target, continuation) in startedWaiters {
+            if target <= current {
+                continuation.resume()
+            } else {
+                remaining.append((target, continuation))
+            }
+        }
+        startedWaiters = remaining
+        if hold && !released {
+            await withCheckedContinuation { releaseWaiters.append($0) }
+        }
+        active -= 1
+        return current
+    }
+
+    func waitForStarted(_ count: Int) async {
+        if started >= count { return }
+        await withCheckedContinuation { startedWaiters.append((count, $0)) }
+    }
+
+    func open() {
+        released = true
+        for continuation in releaseWaiters {
+            continuation.resume()
+        }
+        releaseWaiters.removeAll()
+    }
+
+    func startedCount() -> Int { started }
+    func peakCount() -> Int { peak }
+}
+
 /// Linked model and thinking effort fields and plain object lists in extension settings (#26266, #27904): the rules of
 /// the web's lib/extension-model-fields.ts, the `object_lists=1` opt-in, and the object-list draft (default rows, an
 /// explicit `[]`, Restore defaults, a launcher change that clears what no longer applies).
@@ -537,5 +606,131 @@ struct ExtensionModelFieldsTests {
                 #expect(sent().last?["config"] == .object([:]))
             }
         }
+    }
+
+    // MARK: ExtensionModelCatalogs
+
+    @Test func catalogReadsDeduplicateConcurrentAsks() async {
+        let catalogs = ExtensionModelCatalogs()
+        let probe = ExtensionCatalogProbe(hold: true)
+        let ref = ExtensionModelCatalogRef(launcher: "claude")
+        let claude = Self.claude
+        let first = Task {
+            await catalogs.ensure(ref) { _ in
+                _ = await probe.begin()
+                return claude
+            }
+        }
+        await probe.waitForStarted(1)
+        #expect(catalogs.entry(ref)?.loading == true)
+        let handshake = ExtensionCatalogCallHandshake()
+        let second = Task {
+            handshake.enter()
+            await catalogs.ensure(ref) { _ in
+                _ = await probe.begin()
+                return claude
+            }
+        }
+        await handshake.waitUntilEntered()
+        #expect(await probe.startedCount() == 1)
+        #expect(catalogs.entry(ref)?.loading == true)
+        await probe.open()
+        await first.value
+        await second.value
+        #expect(catalogs.entry(ref)?.catalog == claude)
+        #expect(catalogs.entry(ref)?.loading == false)
+        #expect(catalogs.entry(ref)?.error == nil)
+        #expect(await probe.startedCount() == 1)
+    }
+
+    @Test func failedCatalogReadIsRetriedAndSuccessIsKept() async {
+        let catalogs = ExtensionModelCatalogs()
+        let probe = ExtensionCatalogProbe(hold: false)
+        let ref = ExtensionModelCatalogRef(launcher: "codex")
+        let codex = Self.codex
+        let load: ExtensionModelCatalogs.Loader = { _ in
+            let attempt = await probe.begin()
+            if attempt == 1 { throw URLError(.badServerResponse) }
+            return codex
+        }
+        await catalogs.ensure(ref, load: load)
+        #expect(catalogs.entry(ref)?.catalog == nil)
+        #expect((catalogs.entry(ref)?.error ?? "").isEmpty == false)
+        #expect(catalogs.entry(ref)?.loading == false)
+        #expect(await probe.startedCount() == 1)
+
+        await catalogs.ensure(ref, load: load)
+        #expect(catalogs.entry(ref)?.catalog == codex)
+        #expect(catalogs.entry(ref)?.error == nil)
+        #expect(catalogs.entry(ref)?.loading == false)
+        #expect(await probe.startedCount() == 2)
+
+        await catalogs.ensure(ref, load: load)
+        #expect(await probe.startedCount() == 2)
+        #expect(catalogs.entry(ref)?.catalog == codex)
+    }
+
+    @Test func resetDiscardsALateCatalogAnswer() async {
+        let catalogs = ExtensionModelCatalogs()
+        let probe = ExtensionCatalogProbe(hold: true)
+        let ref = ExtensionModelCatalogRef(launcher: "claude")
+        let claude = Self.claude
+        let codex = Self.codex
+        let pending = Task {
+            await catalogs.ensure(ref) { _ in
+                _ = await probe.begin()
+                return claude
+            }
+        }
+        await probe.waitForStarted(1)
+        #expect(catalogs.entry(ref)?.loading == true)
+        catalogs.reset()
+        #expect(catalogs.entries.isEmpty)
+        await probe.open()
+        await pending.value
+        #expect(catalogs.entries.isEmpty)
+
+        await catalogs.ensure(ref) { _ in codex }
+        #expect(catalogs.entry(ref)?.catalog == codex)
+        #expect(catalogs.entry(ref)?.loading == false)
+        #expect(catalogs.entry(ref)?.error == nil)
+    }
+
+    @Test func emptyLauncherIsSkippedWithoutReading() async {
+        let catalogs = ExtensionModelCatalogs()
+        let probe = ExtensionCatalogProbe(hold: false)
+        await catalogs.ensure(ExtensionModelCatalogRef(launcher: "   ")) { _ in
+            _ = await probe.begin()
+            return nil
+        }
+        #expect(catalogs.entries.isEmpty)
+        #expect(await probe.startedCount() == 0)
+    }
+
+    @Test func ensureAllReadsEveryCatalogInParallel() async {
+        let catalogs = ExtensionModelCatalogs()
+        let probe = ExtensionCatalogProbe(hold: true)
+        let claudeRef = ExtensionModelCatalogRef(launcher: "claude")
+        let codexRef = ExtensionModelCatalogRef(launcher: "codex")
+        let claude = Self.claude
+        let codex = Self.codex
+        let pending = Task {
+            await catalogs.ensureAll([claudeRef, codexRef]) { ref in
+                _ = await probe.begin()
+                return ref.launcher == "claude" ? claude : codex
+            }
+        }
+        await probe.waitForStarted(2)
+        #expect(await probe.peakCount() == 2)
+        #expect(catalogs.entry(claudeRef)?.loading == true)
+        #expect(catalogs.entry(codexRef)?.loading == true)
+        await probe.open()
+        await pending.value
+        #expect(catalogs.entry(claudeRef)?.catalog == claude)
+        #expect(catalogs.entry(codexRef)?.catalog == codex)
+        #expect(catalogs.entry(claudeRef)?.loading == false)
+        #expect(catalogs.entry(codexRef)?.loading == false)
+        #expect(catalogs.entry(claudeRef)?.error == nil)
+        #expect(catalogs.entry(codexRef)?.error == nil)
     }
 }

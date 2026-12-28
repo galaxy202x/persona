@@ -126,6 +126,10 @@ export function createLlmProxy({
   let server = null
   let port = 0
   let started = false
+  let startPromise = null
+  let closePromise = null
+  let lifecycleGen = 0
+  let cancelPendingStart = null
 
   function issueKey(sessionId, { epoch = null } = {}) {
     const key = randomBytes(32).toString('hex')
@@ -376,40 +380,104 @@ export function createLlmProxy({
   }
 
   function start() {
-    if (started) return Promise.resolve({ port, address: `127.0.0.1:${port}` })
-    started = true
-    return new Promise((resolveStart, rejectStart) => {
-      server = http.createServer((req, res) => {
-        handle(req, res).catch((err) => {
-          log(`pi-companion proxy: handler error: ${err?.stack || err}`)
-          jsonError(res, 500, 'proxy internal error')
+    if (startPromise) return startPromise
+    if (started && server && !closePromise) return Promise.resolve({ port, address: `127.0.0.1:${port}` })
+    const myGen = ++lifecycleGen
+    const waitClose = closePromise
+    let pending = null
+    pending = (async () => {
+      if (waitClose) await waitClose
+      if (myGen !== lifecycleGen) throw new Error('llm_proxy_closed')
+      return await new Promise((resolveStart, rejectStart) => {
+        const srv = http.createServer((req, res) => {
+          handle(req, res).catch((err) => {
+            log(`pi-companion proxy: handler error: ${err?.stack || err}`)
+            jsonError(res, 500, 'proxy internal error')
+          })
+        })
+        server = srv
+        let settled = false
+        const fail = (err) => {
+          if (settled) return
+          settled = true
+          if (cancelPendingStart === cancel) cancelPendingStart = null
+          if (startPromise === pending) startPromise = null
+          const ownsServer = server === srv
+          if (ownsServer) {
+            server = null
+            started = false
+            port = 0
+            try { srv.close() } catch {}
+            try { srv.closeAllConnections?.() } catch {}
+          }
+          rejectStart(err)
+        }
+        const cancel = (err) => fail(err)
+        cancelPendingStart = cancel
+        srv.on('error', (err) => {
+          log(`pi-companion proxy: server error: ${err?.message || err}`)
+          if (!settled) fail(err)
+        })
+        srv.listen(0, '127.0.0.1', () => {
+          if (settled || myGen !== lifecycleGen) {
+            if (server === srv) {
+              server = null
+              started = false
+              port = 0
+            }
+            try { srv.close() } catch {}
+            try { srv.closeAllConnections?.() } catch {}
+            if (!settled) fail(new Error('llm_proxy_closed'))
+            return
+          }
+          settled = true
+          started = true
+          port = srv.address()?.port || 0
+          if (cancelPendingStart === cancel) cancelPendingStart = null
+          if (startPromise === pending) startPromise = null
+          resolveStart({ port, address: `127.0.0.1:${port}` })
         })
       })
-      server.on('error', (err) => {
-        started = false
-        rejectStart(err)
-      })
-      server.listen(0, '127.0.0.1', () => {
-        port = server.address()?.port || 0
-        resolveStart({ port, address: `127.0.0.1:${port}` })
-      })
+    })().finally(() => {
+      if (startPromise === pending) startPromise = null
     })
+    startPromise = pending
+    return pending
   }
 
-  async function close() {
-    if (!server) return
+  function close() {
+    ++lifecycleGen
+    const abortStart = cancelPendingStart
+    cancelPendingStart = null
+    startPromise = null
     const active = server
     server = null
     started = false
-    await new Promise((resolveClose) => {
-      active.close(() => resolveClose())
+    port = 0
+    keyByValue.clear()
+    sessionKeys.clear()
+    if (abortStart) abortStart(new Error('llm_proxy_closed'))
+    if (closePromise) return closePromise
+    if (!active) return Promise.resolve()
+    const closing = new Promise((resolveClose) => {
+      let finished = false
+      const done = () => {
+        if (finished) return
+        finished = true
+        if (closePromise === closing) closePromise = null
+        resolveClose()
+      }
+      try {
+        active.close(done)
+      } catch {
+        done()
+      }
       // Keep-alive sockets can outlive server.close()'s callback; force them
       // shut so teardown never hangs on an idle connection.
       try { active.closeAllConnections?.() } catch {}
     })
-    for (const key of keyByValue.keys()) keyByValue.delete(key)
-    sessionKeys.clear()
-    port = 0
+    closePromise = closing
+    return closing
   }
 
   function baseUrlFor(providerId) {

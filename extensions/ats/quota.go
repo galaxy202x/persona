@@ -238,14 +238,14 @@ func ParseGatewayAccounts(ga GenericGatewayAccounts, now time.Time) QuotaStatus 
 	}
 }
 
-func summarizeWindows(ws []GenericGatewayWindow) (minRemaining float64, earliestReset *time.Time, tierRemaining map[string]float64, anyExhausted bool) {
-	minRemaining = 100.0
+func summarizeWindows(ws []GenericGatewayWindow) (overallRemaining float64, earliestReset *time.Time, tierRemaining map[string]float64, accountExhausted bool) {
+	unscopedMin := 100.0
+	hasUnscoped := false
 	tierRemaining = make(map[string]float64)
 	for _, w := range ws {
 		rem := windowRemainingPct(w)
 		if w.Exhausted || rem <= 0 {
 			rem = 0
-			anyExhausted = true
 		}
 		if w.ScopedModel != "" {
 			tier := classifyModelTier(w.ScopedModel)
@@ -253,8 +253,12 @@ func summarizeWindows(ws []GenericGatewayWindow) (minRemaining float64, earliest
 				tierRemaining[tier] = rem
 			}
 		} else {
-			if rem < minRemaining {
-				minRemaining = rem
+			hasUnscoped = true
+			if rem < unscopedMin {
+				unscopedMin = rem
+			}
+			if w.Exhausted || rem <= 0 {
+				accountExhausted = true
 			}
 		}
 		if w.ResetsAt != nil {
@@ -264,19 +268,49 @@ func summarizeWindows(ws []GenericGatewayWindow) (minRemaining float64, earliest
 			}
 		}
 	}
-	if len(tierRemaining) > 0 && minRemaining == 100.0 {
-		for _, v := range tierRemaining {
-			if v < minRemaining {
-				minRemaining = v
+	if hasUnscoped {
+		if accountExhausted {
+			unscopedMin = 0
+		}
+		overallRemaining = unscopedMin
+		for tier, v := range tierRemaining {
+			if v > overallRemaining {
+				tierRemaining[tier] = overallRemaining
 			}
+		}
+	} else if len(tierRemaining) > 0 {
+		maxTier := 0.0
+		for _, v := range tierRemaining {
+			if v > maxTier {
+				maxTier = v
+			}
+		}
+		overallRemaining = maxTier
+		if maxTier <= 0 {
+			accountExhausted = true
+		}
+	} else {
+		overallRemaining = 100.0
+	}
+	if !accountExhausted && len(tierRemaining) == 3 {
+		allExhausted := true
+		for _, tk := range []string{TierFast, TierStandard, TierStrong} {
+			if tierRemaining[tk] > 0 {
+				allExhausted = false
+				break
+			}
+		}
+		if allExhausted {
+			overallRemaining = 0
+			accountExhausted = true
 		}
 	}
 	for _, tk := range []string{TierFast, TierStandard, TierStrong} {
 		if _, ok := tierRemaining[tk]; !ok {
-			tierRemaining[tk] = minRemaining
+			tierRemaining[tk] = overallRemaining
 		}
 	}
-	return roundPct(minRemaining), earliestReset, tierRemaining, anyExhausted
+	return roundPct(overallRemaining), earliestReset, tierRemaining, accountExhausted
 }
 
 func windowRemainingPct(w GenericGatewayWindow) float64 {

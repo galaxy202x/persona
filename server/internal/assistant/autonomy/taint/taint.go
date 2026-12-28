@@ -44,6 +44,7 @@ type Tracker struct {
 	handledHumanMsgs map[handledHumanMsgKey]handledHumanMsgEntry
 	sessionTaints    map[externalDataKey]sessionTaintEntry
 	clearedAt        map[externalDataKey]time.Time
+	pivotClearedAt   map[externalDataKey]time.Time
 	pivotBreakers    map[externalDataKey]taintPivotRecord
 	pivotSnap        atomic.Pointer[taintPivotCache]
 	now              atomic.Pointer[func() time.Time] // nil: the wall clock
@@ -277,7 +278,7 @@ func (e *Tracker) TrackTurnSource(machine string, p map[string]any, source *prot
 	id, _ := p["session_id"].(string)
 	text, _ := p["text"].(string)
 	now = e.at(now)
-	incoming := contentTaintFromParam(p[proto.ParamContentTaint])
+	incoming := contentTaintFromParams(p)
 	var detected *proto.ContentTaint
 	if reason := DetectExternalDataTurn(text, source, isMeeting); reason != "" {
 		if id != "" {

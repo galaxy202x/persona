@@ -9,6 +9,7 @@ import { PhonePairPreview } from './PhonePairPreview';
 
 @ComponentV2
 export struct PhonePairingForm {
+  @Param wide: boolean = false;
   @Param password: boolean = false;
   @Param manual: boolean = false;
   @Param address: string = '';
@@ -27,6 +28,7 @@ export struct PhonePairingForm {
   @Event onSystemScan: () => void = () => {};
   @Event onPhoto: () => void = () => {};
   @Event onScanned: (value: string) => void = () => {};
+  @Event onPermissionPrompt: (active: boolean) => void = () => {};
   @Event onAccessExpanded: (expanded: boolean) => void = () => {};
   @Event onAccessID: (value: string) => void = () => {};
   @Event onAccessSecret: (value: string) => void = () => {};
@@ -256,12 +258,30 @@ export struct PhonePairingForm {
     }.width('100%').margin({ bottom: this.password ? 0 : 17.67 })
   }
 
+  @Builder
+  private pairCommandSection() {
+    Column() {
+      this.sectionHeading(tr('phone_pair_command'))
+      Text('personad hub pair')
+        .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('secondary'))
+        .maxFontScale(Tokens.typeMaxScale('secondary'))
+        .fontFamily('monospace')
+        .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE).fontColor(Colors.ink)
+        .padding({ left: 20, right: 20, top: 12, bottom: 12 }).width('100%').constraintSize({ minHeight: this.typeMetric(52.33, 59.33) })
+        .borderRadius(20).backgroundColor(Colors.sheetCard).id('pair.command')
+      this.footer(tr('phone_pair_command_info'))
+    }
+  }
+
   build() {
     Column() {
       this.header()
       Scroll() {
         Column() {
-          this.method()
+          if (!this.wide) {
+            this.method()
+          }
           if (this.error) {
             Row({ space: 10 }) {
               SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
@@ -284,25 +304,26 @@ export struct PhonePairingForm {
             .alignItems(VerticalAlign.Center)
             .id('pair.error')
           }
-          if (this.password || this.manual) {
+          if (this.wide) {
+            this.addressFields()
+            if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+              Column() {
+                this.actionRow(tr('scan_qr'), $r('sys.symbol.qrcode'), 'pair.scan', () => this.onSystemScan())
+              }.margin({ bottom: 18 })
+            }
+            this.pairCommandSection()
+          } else if (this.password || this.manual) {
             this.addressFields()
             if (!this.password) {
               this.sshSection()
-              Column() {
-                this.sectionHeading(tr('phone_pair_command'))
-                Text('personad hub pair')
-                  .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
-                  .minFontScale(Tokens.typeMinScale('secondary'))
-                  .maxFontScale(Tokens.typeMaxScale('secondary'))
-                  .fontFamily('monospace')
-                  .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE).fontColor(Colors.ink)
-                  .padding({ left: 20, right: 20, top: 12, bottom: 12 }).width('100%').constraintSize({ minHeight: this.typeMetric(52.33, 59.33) })
-                  .borderRadius(20).backgroundColor(Colors.sheetCard).id('pair.command')
-                this.footer(tr('phone_pair_command_info'))
-              }
+              this.pairCommandSection()
             }
           } else {
-            PhonePairPreview({ active: !this.busy, onCode: (value: string) => this.onScanned(value) })
+            PhonePairPreview({
+              active: !this.busy,
+              onCode: (value: string) => this.onScanned(value),
+              onPermissionPrompt: (active: boolean) => this.onPermissionPrompt(active)
+            })
             Column({ space: 12 }) {
               this.actionRow(tr('phone_pair_system_scan'), $r('sys.symbol.qrcode'), 'pair.systemScan', () => this.onSystemScan())
               this.actionRow(tr('phone_pair_photo'), $r('sys.symbol.picture_on_square'), 'pair.choosePhoto', () => this.onPhoto())
@@ -312,8 +333,8 @@ export struct PhonePairingForm {
               this.footer(tr('phone_pair_other_info'))
             }.margin({ top: 17.67 })
           }
-          if (!this.password) { this.accessSection() }
-        }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 32 })
+          if (!this.wide && !this.password) { this.accessSection() }
+        }.width('100%').constraintSize({ maxWidth: this.wide ? 520 : undefined }).padding({ left: 16, right: 16, top: 12, bottom: 32 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).clip(true)
     }.width('100%').height('100%').backgroundColor(Colors.sheetBackground)
   }

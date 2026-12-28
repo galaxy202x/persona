@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
+import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
 registerHooks({
@@ -21,9 +21,10 @@ const {
 } = await import('../entry/src/main/ets/core/MeshPairing.ts');
 const { agentRowPreview, plainPreview } = await import('../entry/src/main/ets/core/AgentRowPreview.ts');
 const { buildQuickCommandGroups } = await import('../entry/src/main/ets/core/QuickCommandPalette.ts');
+const { planWidePairingReconciliation } = await import('../entry/src/main/ets/core/ShellRouteState.ts');
 
 const PRIMARY_PIN = '71dmctsOeehBotB3dfA7hu5U9RqDaWkaZNB5KMCNLE8';
-const NEXT_PIN = '82emdutPffiCpuC4egB8iv6V0SrEbXlbZOC6LNDOMF9';
+const NEXT_PIN = '82emdutPffiCpuC4egB8iv6V0SrEbXlbZOC6LNDOMF8';
 const VIA_PIN = '93fnevuQggjDqvD5fhC9jw7W1TsFcYmcZPD7MOEPNG0';
 const HUB_ID = 'b1a33139-db23-4902-b637-76dca6abd714';
 
@@ -89,10 +90,13 @@ test('pairing parser accepts fp_next, via_fp, and via_fp_next and isolates membe
     `&via_fp_next=${NEXT_PIN}`;
 
   const parsed = parsePairingLink(link);
+  assert.equal(parsed.pinNext, NEXT_PIN);
   assert.equal(parsed.usesViaPairing, true);
   assert.deepEqual(parsed.via, ['https://member-proxy.example.com/', 'https://203.0.113.5:18662/']);
   assert.equal(parsed.viaPins['https://member-proxy.example.com/'], undefined);
   assert.equal(parsed.viaPins['https://203.0.113.5:18662/'], VIA_PIN);
+  assert.equal(parsed.viaPinNexts['https://member-proxy.example.com/'], undefined);
+  assert.equal(parsed.viaPinNexts['https://203.0.113.5:18662/'], NEXT_PIN);
 
   const candidates = buildMeshRouteCandidates(
     parsed.baseUrl,
@@ -101,14 +105,19 @@ test('pairing parser accepts fp_next, via_fp, and via_fp_next and isolates membe
     parsed.pin,
     false,
     parsed.tlsPort,
-    parsed.viaPins
+    parsed.viaPins,
+    parsed.pinNext,
+    parsed.viaPinNexts
   );
   assert.equal(candidates.length, 3);
   assert.equal(candidates[0].pin, ''); // reverse-proxied primary
+  assert.equal(candidates[0].pinNext, '');
   assert.equal(candidates[1].isVia, true);
   assert.equal(candidates[1].pin, ''); // reverse-proxied member (empty via_fp)
+  assert.equal(candidates[1].pinNext, '');
   assert.equal(candidates[2].isVia, true);
   assert.equal(candidates[2].pin, VIA_PIN); // direct-TLS member uses ONLY its own via_fp
+  assert.equal(candidates[2].pinNext, NEXT_PIN); // and retains its own via_fp_next
 
   // Reject malformed via_fp or extra via_fp beyond via count
   assert.throws(() => parsePairingLink(
@@ -180,7 +189,7 @@ test('Demo exit, tlsPort/viaPins persistence, scanner lifecycle, and refresh saf
 
   const indexSrc = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
   assert.ok(indexSrc.includes("await this.model.forgetProfile('demo')"));
-  assert.ok(indexSrc.includes("this.openSheet('connect', this.model.demo ? 'scan' : 'password')"));
+  assert.ok(indexSrc.includes("this.openSheet('connect', 'scan')"));
 
   const storeSrc = readFileSync(new URL('../entry/src/main/ets/models/ClientSessionStore.ets', import.meta.url), 'utf8');
   assert.match(storeSrc, /const minIntervalMs = this\.backgroundBurstCount >= 6 \? 5000 : this\.backgroundBurstCount >= 3 \? 2500 : 800;/);
@@ -197,4 +206,331 @@ test('Demo exit, tlsPort/viaPins persistence, scanner lifecycle, and refresh saf
   assert.ok(cardSrc.includes('reviewVerdictText('));
   assert.ok(cardSrc.includes("if (verdict === 'parked') return tr('todo_wait_kind_parked')"));
   assert.ok(cardSrc.includes('const cardsBySession=new Map<string,AgentDecisionCard[]>()'));
+});
+
+test('Pairing callbacks guard stale trust/cancel/catch mutations and clear scanAllowWide on throw', async () => {
+  const helpersSrc = readFileSync(new URL('../entry/src/main/ets/pages/IndexRouteHelpers.ets', import.meta.url), 'utf8');
+  const start = helpersSrc.indexOf('export function runIndexConfirmScannedPairing(');
+  const end = helpersSrc.indexOf('export function indexPermissionChoiceTitle(');
+  const code = stripTypeScriptTypes(helpersSrc.slice(start, end).replaceAll('export ', ''));
+  const compile = (deps) => new Function(...Object.keys(deps), `${code}\nreturn { runIndexConfirmScannedPairing, runIndexChoosePairingPhoto, runIndexConnectPairing };`)(...Object.values(deps));
+
+  // 1. Stale trust dialog callbacks & catch never mutate a reopened attempt.
+  let dialog, rejectInspect, inspectCalled = 0;
+  let verifying = false, cancels = 0, failures = 0, redeems = 0;
+  let activeAttempt = true, sameSheet = true, scanning = false, scanRev = 0;
+  const fns = compile({
+    tr: k => k,
+    canIUse: () => true,
+    scanCore: { isDefaultScanSupported: () => true, ScanType: { QR_CODE: 1 } },
+    phonePairScanner: { scanWithSystemUI: async () => 'persona://pair?url=https://hub.example' },
+    photoAccessHelper: {}, detectBarcode: {}, hilog: { error() {} },
+    isPairingAddress: () => true,
+    classifyUnrecognizedPairQr: () => 'phone_pair_qr_unrecognized',
+    Pairing: { parse: () => ({ initialAddress: 'https://hub.example', setCloudflareAccess() {} }), manual: () => ({ setCloudflareAccess() {} }) }
+  });
+  const baseHost = () => ({
+    uiContext: { getHostContext: () => ({}), showAlertDialog: d => { dialog = d; } },
+    model: { busy: false, error: '', connectionGeneration: () => 1, scope: () => 's', owns: () => true },
+    pairSsh: {
+      cancelAttempt: () => { cancels++; },
+      prepare: () => ({ inspect: () => inspectCalled++ === 0
+        ? Promise.resolve({ name: 'Hub', baseUrl: 'https://hub.example', hubId: 'h1' })
+        : new Promise((_, rej) => { rejectInspect = rej; }) })
+    },
+    address: 'persona://pair?url=https://hub.example', pairCode: '', accessID: '', accessSecret: '',
+    getScanning: () => scanning, setScanning: v => { scanning = v; },
+    nextScanRevision: () => ++scanRev, getScanRevision: () => scanRev,
+    getConfirmingScan: () => false, setConfirmingScan() {},
+    setVerifyingTrust: v => { verifying = v; },
+    setScanAllowWide() {},
+    isPhotoActive: () => sameSheet, isScanActive: () => sameSheet,
+    isConnectCurrent: () => activeAttempt,
+    stillSamePairingRevision: () => sameSheet,
+    onScannedConfirmed() {},
+    redeemPairing: async () => { redeems++; },
+    onPairFailure: () => { failures++; }
+  });
+  await fns.runIndexConnectPairing(baseHost());
+  assert.equal(verifying, true);
+  activeAttempt = false;
+  sameSheet = false;
+  dialog.cancel();
+  dialog.primaryButton.action();
+  dialog.secondaryButton.action();
+  assert.equal(verifying, true);
+  assert.equal(cancels, 0);
+  assert.equal(redeems, 0);
+
+  // Reconnect (same sheet open, stale connectionGeneration) still clears verifyingTrust without redeeming.
+  sameSheet = true;
+  dialog.secondaryButton.action();
+  assert.equal(verifying, false);
+  assert.equal(redeems, 0);
+  verifying = true;
+  dialog.cancel();
+  assert.equal(verifying, false);
+  assert.equal(cancels, 1);
+
+  verifying = true;
+  cancels = 0;
+  activeAttempt = true;
+  sameSheet = true;
+  const inflight = fns.runIndexConnectPairing(baseHost());
+  activeAttempt = false;
+  sameSheet = false;
+  rejectInspect(new Error('late_error'));
+  await inflight;
+  assert.equal(verifying, true);
+  assert.equal(cancels, 0);
+  assert.equal(failures, 0);
+
+  // 2. scanAllowWide and scanning both reset even when nextScanRevision advances inside runIndexConfirmScannedPairing.
+  const wideStates = [];
+  const throwingFns = compile({
+    tr: k => k,
+    canIUse: () => true,
+    scanCore: { isDefaultScanSupported: () => true, ScanType: { QR_CODE: 1 } },
+    phonePairScanner: { scanWithSystemUI: async () => 'persona://pair?url=https://hub.example' },
+    photoAccessHelper: {}, detectBarcode: {}, hilog: { error() {} },
+    isPairingAddress: () => true,
+    classifyUnrecognizedPairQr: () => 'phone_pair_qr_unrecognized',
+    Pairing: { parse: () => { throw new Error('boom'); }, manual: () => ({}) }
+  });
+  sameSheet = true;
+  const throwHost = baseHost();
+  throwHost.setScanAllowWide = v => wideStates.push(v);
+  throwHost.uiContext.showAlertDialog = () => { throw new Error('dialog_failed'); };
+  await throwingFns.runIndexChoosePairingPhoto(throwHost, true, true);
+  assert.deepEqual(wideStates, []);
+  assert.equal(scanning, false);
+  wideStates.length = 0;
+  const dialogThrowFns = compile({
+    tr: k => k,
+    canIUse: () => true,
+    scanCore: { isDefaultScanSupported: () => true, ScanType: { QR_CODE: 1 } },
+    phonePairScanner: { scanWithSystemUI: async () => 'persona://pair?url=https://hub.example' },
+    photoAccessHelper: {}, detectBarcode: {}, hilog: { error() {} },
+    isPairingAddress: () => true,
+    classifyUnrecognizedPairQr: () => 'phone_pair_qr_unrecognized',
+    Pairing: { parse: () => ({ initialAddress: 'https://hub.example' }) }
+  });
+  let confirming = false;
+  throwHost.getConfirmingScan = () => confirming;
+  throwHost.setConfirmingScan = v => { confirming = v; };
+  await dialogThrowFns.runIndexChoosePairingPhoto(throwHost, true, true);
+  assert.deepEqual(wideStates, [true, false]);
+  assert.equal(confirming, false);
+  assert.equal(scanning, false);
+
+  // 3. Index.ets pairingHost separates sameScope (dialogs/password) from sameAttempt (redeem/connect).
+  const indexSrc = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  assert.match(indexSrc, /private pairingHost\(\): IndexPairingHost \{\s*const model = this\.model, revision = this\.pairingRevision;\s*const generation = model\.connectionGeneration\(\), scope = model\.scope\(\);/);
+  assert.match(indexSrc, /const sameScope = \(\): boolean => sameSheet\(\) && model\.scope\(\) === scope;/);
+  assert.match(indexSrc, /isPasswordActive: \(addr: string\): boolean => sameScope\(\) && this\.pairByPassword && this\.address === addr,/);
+  assert.match(indexSrc, /onClose: \(\) => \{\s*this\.pairingRevision\+\+; this\.scanRevision\+\+; phonePasswordLogin\.cancel\(\); this\.pairSsh\.cancelAttempt\(\);/);
+  const previewSrc = readFileSync(new URL('../entry/src/main/ets/components/PhonePairPreview.ets', import.meta.url), 'utf8');
+  assert.match(previewSrc, /if \(this\.lifetime !== lifetime\) return;\s*if \(this\.owner === owner\) this\.owner = 0;/);
+});
+
+test('Wave 6 wide-mode pairing fixes: photo QR allowWide try/finally, credentials_require_https expandAccess, and wide state reconciliation', async () => {
+  const helpersSrc = readFileSync(new URL('../entry/src/main/ets/pages/IndexRouteHelpers.ets', import.meta.url), 'utf8');
+
+  // 1. classifyIndexPairFailure expands Cloudflare Access on credentials_require_https iff Access credentials were supplied.
+  const classifyStart = helpersSrc.indexOf('export interface PairFailureResolution {');
+  const classifyEnd = helpersSrc.indexOf('export function resolveStarredRowForOpen(');
+  const classifyCode = stripTypeScriptTypes(helpersSrc.slice(classifyStart, classifyEnd).replaceAll('export ', ''));
+  const { classifyIndexPairFailure } = new Function('tr', `${classifyCode}\nreturn { classifyIndexPairFailure };`)(k => k);
+
+  assert.deepEqual(
+    classifyIndexPairFailure(new Error('credentials_require_https'), true),
+    { diagnosticCode: 'credentials_require_https', errorKey: 'credentials_require_https', expandAccess: true }
+  );
+  assert.deepEqual(
+    classifyIndexPairFailure(new Error('credentials_require_https'), false),
+    { diagnosticCode: 'credentials_require_https', errorKey: 'credentials_require_https', expandAccess: false }
+  );
+  assert.deepEqual(
+    classifyIndexPairFailure(new Error('credentials_require_https')),
+    { diagnosticCode: 'credentials_require_https', errorKey: 'credentials_require_https', expandAccess: false }
+  );
+
+  // 2. runIndexChoosePairingPhoto sets setScanAllowWide(true) for photo QR (useSystemScan === false) and resets on throw.
+  const pairStart = helpersSrc.indexOf('export function runIndexConfirmScannedPairing(');
+  const pairEnd = helpersSrc.indexOf('export function indexPermissionChoiceTitle(');
+  const pairCode = stripTypeScriptTypes(helpersSrc.slice(pairStart, pairEnd).replaceAll('export ', ''));
+  const compilePair = (deps) => new Function(...Object.keys(deps), `${pairCode}\nreturn { runIndexConfirmScannedPairing, runIndexChoosePairingPhoto, runIndexConnectPairing };`)(...Object.values(deps));
+
+  const wideStates = [];
+  let confirming = false, scanning = false, scanRev = 0, dialogShown = false;
+  const photoDeps = (dialogImpl) => ({
+    tr: k => k,
+    canIUse: () => true,
+    scanCore: { isDefaultScanSupported: () => true, ScanType: { QR_CODE: 1 } },
+    phonePairScanner: { scanWithSystemUI: async () => '' },
+    photoAccessHelper: {
+      PhotoSelectOptions: class {},
+      PhotoViewMIMETypes: { IMAGE_TYPE: 'image' },
+      PhotoViewPicker: class { async select() { return { photoUris: ['file://qr.png'] }; } }
+    },
+    detectBarcode: { decode: async () => [{ originalValue: 'persona://pair?url=https://hub.example' }] },
+    hilog: { error() {} },
+    isPairingAddress: () => true,
+    classifyUnrecognizedPairQr: () => 'phone_pair_qr_unrecognized',
+    Pairing: { parse: () => ({ initialAddress: 'https://hub.example', setCloudflareAccess() {} }), manual: () => ({ setCloudflareAccess() {} }) }
+  });
+  const photoHost = (dialogImpl) => ({
+    uiContext: { getHostContext: () => ({}), showAlertDialog: dialogImpl },
+    model: { busy: false, error: '', connectionGeneration: () => 1, scope: () => 's', owns: () => true },
+    address: '', pairCode: '', accessID: '', accessSecret: '',
+    getScanning: () => scanning, setScanning: v => { scanning = v; },
+    nextScanRevision: () => ++scanRev, getScanRevision: () => scanRev,
+    getConfirmingScan: () => confirming, setConfirmingScan: v => { confirming = v; },
+    setScanAllowWide: v => wideStates.push(v),
+    isPhotoActive: () => true, isScanActive: () => true,
+    isConnectCurrent: () => true, stillSamePairingRevision: () => true,
+    onScannedConfirmed() {}, redeemPairing: async () => {}, onPairFailure() {}
+  });
+
+  // Photo QR success on wide mode keeps scanAllowWide=true while confirmation dialog is open.
+  const okFns = compilePair(photoDeps());
+  await okFns.runIndexChoosePairingPhoto(photoHost(() => { dialogShown = true; }), false, true);
+  assert.equal(dialogShown, true);
+  assert.equal(confirming, true);
+  assert.equal(scanning, false);
+  assert.deepEqual(wideStates, [true]);
+
+  // Photo QR dialog throw resets scanAllowWide=false inside try/finally and clears scanning.
+  wideStates.length = 0;
+  confirming = false;
+  await okFns.runIndexChoosePairingPhoto(photoHost(() => { throw new Error('dialog_failed'); }), false, true);
+  assert.deepEqual(wideStates, [true, false]);
+  assert.equal(confirming, false);
+  assert.equal(scanning, false);
+
+  // 3. runIndexConnectPairing works cleanly when wide-mode pairingHost omits pairSsh (undefined).
+  let trustDialog, inspectCount = 0;
+  const wideConnectFns = compilePair({
+    ...photoDeps(),
+    Pairing: {
+      parse: () => ({
+        setCloudflareAccess(id, sec) { assert.equal(id, ''); assert.equal(sec, ''); },
+        inspect: async () => { inspectCount++; return { name: 'WideHub', baseUrl: 'https://hub.example/', hubId: 'h1' }; }
+      }),
+      manual: () => { throw new Error('unexpected_manual'); }
+    }
+  });
+  const wideConnectHost = {
+    ...photoHost(d => { trustDialog = d; }),
+    pairSsh: undefined,
+    address: 'persona://pair?url=https://hub.example'
+  };
+  await wideConnectFns.runIndexConnectPairing(wideConnectHost);
+  assert.equal(inspectCount, 1);
+  assert.ok(trustDialog);
+  trustDialog.cancel();
+
+  // 4. planWidePairingReconciliation reconciles invisible compact-only auth fields and compact scans on wide connect.
+  const baseState = {
+    isWideConnect: true,
+    pairByPassword: false,
+    passwordAuthorizing: false,
+    editingPairSsh: false,
+    pairAccessID: '',
+    pairAccessSecret: '',
+    pairAccessExpanded: false,
+    pairSshConfigured: false,
+    verifyingTrust: false,
+    confirmingScan: false,
+    compactScanActive: false,
+    scanAllowWide: false
+  };
+  assert.equal(planWidePairingReconciliation(baseState).reconcile, false);
+  assert.equal(planWidePairingReconciliation({ ...baseState, isWideConnect: false, pairByPassword: true, pairAccessID: 'id' }).reconcile, false);
+
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, pairByPassword: true }),
+    { reconcile: true, bumpPairingRevision: false, clearTransport: false, cancelPasswordLogin: true, retireCompactScan: false }
+  );
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, pairByPassword: true, passwordAuthorizing: true }),
+    { reconcile: true, bumpPairingRevision: true, clearTransport: true, cancelPasswordLogin: true, retireCompactScan: false }
+  );
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, pairAccessID: 'cf-id', pairAccessSecret: 'cf-sec' }),
+    { reconcile: true, bumpPairingRevision: true, clearTransport: true, cancelPasswordLogin: false, retireCompactScan: false }
+  );
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, pairSshConfigured: true }),
+    { reconcile: true, bumpPairingRevision: true, clearTransport: true, cancelPasswordLogin: false, retireCompactScan: false }
+  );
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, editingPairSsh: true }),
+    { reconcile: true, bumpPairingRevision: true, clearTransport: true, cancelPasswordLogin: false, retireCompactScan: false }
+  );
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, pairAccessExpanded: true }),
+    { reconcile: true, bumpPairingRevision: false, clearTransport: false, cancelPasswordLogin: false, retireCompactScan: false }
+  );
+
+  // P1 #4: compact-to-wide fold mid-photo-scan or mid-confirmation retires compact scan without disturbing active wide scan.
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, compactScanActive: true }),
+    { reconcile: true, bumpPairingRevision: false, clearTransport: false, cancelPasswordLogin: false, retireCompactScan: true }
+  );
+  assert.deepEqual(
+    planWidePairingReconciliation({ ...baseState, confirmingScan: true, scanAllowWide: false }),
+    { reconcile: true, bumpPairingRevision: false, clearTransport: false, cancelPasswordLogin: false, retireCompactScan: true }
+  );
+  assert.equal(
+    planWidePairingReconciliation({ ...baseState, confirmingScan: true, scanAllowWide: true }).reconcile,
+    false
+  );
+
+  // P1 #4 defense-in-depth: runIndexConfirmScannedPairing never wedges confirmingScan=true when isScanActive is false
+  // (either immediately after unfolding mid-photo-picker or when mode changes while dialog is open).
+  let wedgedDialog = null, confirmedCount = 0;
+  confirming = false;
+  const inactiveHost = {
+    ...photoHost(d => { wedgedDialog = d; }),
+    isScanActive: () => false,
+    onScannedConfirmed: () => { confirmedCount++; }
+  };
+  okFns.runIndexConfirmScannedPairing(inactiveHost, 'persona://pair?url=https://hub.example');
+  assert.equal(confirming, false, 'must immediately clear confirmingScan if isScanActive is false');
+  assert.equal(wedgedDialog, null, 'must not show confirmation dialog that cannot be confirmed or cancelled');
+
+  let scanActiveNow = true;
+  let staleDialog = null;
+  confirming = false;
+  const unfoldedHost = {
+    ...photoHost(d => { staleDialog = d; }),
+    isScanActive: () => scanActiveNow,
+    onScannedConfirmed: () => { confirmedCount++; }
+  };
+  okFns.runIndexConfirmScannedPairing(unfoldedHost, 'persona://pair?url=https://hub.example');
+  assert.equal(confirming, true);
+  assert.ok(staleDialog);
+  scanActiveNow = false;
+  staleDialog.secondaryButton.action();
+  assert.equal(confirming, false, 'Connect after unfold must clear confirmingScan instead of wedging busy');
+  assert.equal(confirmedCount, 0, 'stale unfolded Connect must not submit');
+  // Cancel after unfold also clears confirmingScan.
+  scanActiveNow = true;
+  okFns.runIndexConfirmScannedPairing(unfoldedHost, 'persona://pair?url=https://hub.example');
+  assert.equal(confirming, true);
+  scanActiveNow = false;
+  staleDialog.primaryButton.action();
+  assert.equal(confirming, false, 'Cancel after unfold must clear confirmingScan instead of wedging busy');
+
+  // 5. Index.ets wires wide-mode state reconciliation, compactScanActive retirement, and strips compact-only auth from wide pairingHost.
+  const indexSrc = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  assert.ok(indexSrc.includes("this.pairByPassword = !this.wide() && connectionStart === 'password';"));
+  assert.ok(indexSrc.includes('this.reconcileWidePairingState();'));
+  assert.ok(indexSrc.includes('if (plan.retireCompactScan)'));
+  assert.ok(indexSrc.includes('if (!allowWide) this.compactScanActive = true;'));
+  assert.ok(indexSrc.includes('pairSsh: wideMode ? undefined : this.pairSsh,'));
+  assert.ok(indexSrc.includes("accessID: wideMode ? '' : this.pairAccessID,"));
+  assert.ok(indexSrc.includes("accessSecret: wideMode ? '' : this.pairAccessSecret,"));
+  assert.ok(indexSrc.includes('if (resolved.expandAccess && this.compactPairing()) this.pairAccessExpanded = true;'));
 });

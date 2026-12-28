@@ -54,7 +54,7 @@ async function isolated(t,fields) {
     requests.push([req.method,req.url,text ? JSON.parse(text) : {}]);
     if(hold && req.method==='GET' && req.url==='/api/v1/assistant'){hold=false;arrival();await new Promise(r=>pause=r);}
     if(req.method==='PUT')Object.assign(state,JSON.parse(text));
-    const payload=req.url.includes('plugins') || req.url.includes('extensions') ? {plugins:[{id:'test',name:'Isolated service',contributes:{transcription:['speech']}}]} : state;
+    const payload=req.url.includes('/api/v1/extensions') ? {extensions:[{id:'test',name:'Isolated service',contributes:{transcription:['speech']}}]} : state;
     res.setHeader('content-type','application/json');res.end(JSON.stringify(payload));
   });
   t.after(() => new Promise(resolve => {

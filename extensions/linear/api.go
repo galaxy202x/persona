@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -21,6 +23,8 @@ var (
 	errRateLimited = errors.New("Linear rate limit reached; try again later")
 	// errRejected is a definite refusal: Linear answered and did not apply the operation.
 	errRejected = errors.New("Linear rejected the operation")
+
+	authTokenSecretRe = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s"'` + "`" + `,;)\]]+`)
 )
 
 // notApplied reports that Linear certainly did not carry out a write: it answered and refused.
@@ -46,11 +50,49 @@ func newClient(url, key string) *client {
 	}}
 }
 
-func sanitizeSecret(text, secret string) string {
-	if secret == "" || text == "" {
+func scrubURLUserinfo(text string) string {
+	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
 		return text
 	}
-	return strings.ReplaceAll(text, secret, "[redacted]")
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); {
+		idx := strings.Index(text[i:], "://")
+		if idx < 0 {
+			out.WriteString(text[i:])
+			break
+		}
+		authStart := i + idx + 3
+		out.WriteString(text[i:authStart])
+		rest := text[authStart:]
+		end := strings.IndexAny(rest, "/?# \t\r\n\"'<>()[]")
+		if end < 0 {
+			end = len(rest)
+		}
+		authority := rest[:end]
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			out.WriteString("[redacted]@")
+			out.WriteString(authority[at+1:])
+		} else {
+			out.WriteString(authority)
+		}
+		i = authStart + end
+	}
+	return out.String()
+}
+
+func sanitizeSecret(text, secret string) string {
+	if text == "" {
+		return ""
+	}
+	text = scrubURLUserinfo(text)
+	if secret != "" {
+		text = strings.ReplaceAll(text, secret, "[redacted]")
+		if escaped := url.QueryEscape(secret); escaped != "" && escaped != secret {
+			text = strings.ReplaceAll(text, escaped, "[redacted]")
+		}
+	}
+	return authTokenSecretRe.ReplaceAllString(text, "${1} [redacted]")
 }
 
 func (c *client) call(ctx context.Context, query string, variables map[string]any, out any) error {
@@ -73,6 +115,9 @@ func (c *client) call(ctx context.Context, query string, variables map[string]an
 	req.Header.Set("Accept", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		if ce := ctx.Err(); ce != nil {
 			return fmt.Errorf("%w: %w", errUnavailable, ce)
 		}

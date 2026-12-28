@@ -208,18 +208,21 @@ export class FileTransfer {
   private createRecordKey: string = '';
   private visibilityRevision: number = 0;
 
-  bind(model: ClientModel, sourceMachineId: string, managerId: string): void {
-    const nextTarget = model.target(), nextScope = model.scope(), nextRowKey = model.selected.key();
+  private detachedRow?: ResourceRow;
+  bind(model: ClientModel, sourceMachineId: string, managerId: string, detachedRow?: ResourceRow): void {
+    const row = detachedRow || model.selected;
+    const nextTarget = model.target(row), nextScope = model.scope(), nextRowKey = row.key();
     const nextGeneration = model.connectionGeneration();
     const nextProfileId = model.profile.id, nextHubId = model.profile.hubId;
     const nextViewLease = model.captureView(JOURNAL_KEY);
     const nextJournalEpoch = nextViewLease.epoch;
-    if (this.model === model && this.ownerTarget === nextTarget && this.ownerScope === nextScope &&
+    if (this.model === model && this.detachedRow === detachedRow && this.ownerTarget === nextTarget && this.ownerScope === nextScope &&
       this.ownerGeneration === nextGeneration && this.ownerProfileId === nextProfileId && this.ownerHubId === nextHubId &&
       this.ownerJournalEpoch === nextJournalEpoch && this.sourceMachineId === sourceMachineId && this.managerId === managerId) return;
     this.hide();
     this.unsubscribeJournal();
     this.model = model;
+    this.detachedRow = detachedRow;
     this.ownerScope = nextScope;
     this.ownerTarget = nextTarget;
     this.ownerRowKey = nextRowKey;
@@ -271,8 +274,9 @@ export class FileTransfer {
 
   private owns(owner: FileTransferOwner, needConnection: boolean = false): boolean {
     const client = this.model;
-    return client === owner.client && client.owns(owner.generation, owner.scope) && client.target() === owner.target &&
-      client.selected.key() === owner.rowKey && this.managerId === owner.manager && this.sourceMachineId === owner.sourceMachine &&
+    const row = this.detachedRow || client?.selected;
+    return !!row && client === owner.client && client.owns(owner.generation, owner.scope) && client.target(row) === owner.target &&
+      row.key() === owner.rowKey && this.managerId === owner.manager && this.sourceMachineId === owner.sourceMachine &&
       (!needConnection || client.connected && this.connected);
   }
 

@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -68,10 +70,13 @@ func TestSendToAnExitedAgentIsRefused(t *testing.T) {
 		t.Fatalf("typed into the shell or kept exited agent: typed=%v live=%v", f.trace("pane.send_text"), live)
 	}
 	m, _ := newExitNode(t, []string{"zsh"}, nil)
-	m.agents, m.layouts = map[string]host.Agent{sidA: {PaneID: "orca:t1:l1"}}, map[string]layout{host.Orca: {panes: []host.Agent{{PaneID: "orca:t1:l1"}}, paneIndex: map[string]int{"orca:t1:l1": 0}}}
+	seedLiveAgentsLocked(m, map[string]host.Agent{sidA: {PaneID: "orca:t1:l1"}})
+	m.hostBook.AcceptLayout(host.Orca, 0, panes.NewLayout(nil, nil, []host.Agent{{PaneID: "orca:t1:l1"}}, map[string]int{"orca:t1:l1": 0}, time.Time{}))
 	m.reconcilePromptFailure("orca:t1:l1", m.typeable(context.Background(), "orca:t1:l1"))
-	if _, live := m.agent(sidA); live || len(m.layouts[host.Orca].panes) != 1 || m.layouts[host.Orca].paneIndex["orca:t1:l1"] != 0 {
-		t.Fatalf("non-herdr shell-only eviction: live=%v layout=%+v", live, m.layouts[host.Orca])
+	l, _ := m.hostBook.LayoutOf(host.Orca)
+	pi, indexOK := l.PaneIndex("orca:t1:l1")
+	if _, live := m.agent(sidA); live || l.PaneCount() != 1 || !indexOK || pi != 0 {
+		t.Fatalf("non-herdr shell-only eviction: live=%v layout=%+v", live, l)
 	}
 }
 

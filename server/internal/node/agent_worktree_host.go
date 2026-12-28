@@ -9,7 +9,6 @@ package node
 
 import (
 	"context"
-	"maps"
 	"path/filepath"
 	"strings"
 
@@ -180,7 +179,7 @@ func (n *Node) agentRunningIn(dir string) (string, string, bool) {
 func (n *Node) workspaceAgent(dir string) (string, string, string) {
 	d := realPath(filepath.Clean(dir))
 	n.mu.Lock()
-	agents := maps.Clone(n.agents)
+	agents := n.panes.AgentsSnapshot()
 	n.mu.Unlock()
 	for id, a := range agents {
 		if a.AgentStatus == proto.StatusOffline {

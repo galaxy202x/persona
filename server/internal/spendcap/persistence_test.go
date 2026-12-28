@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
@@ -48,6 +49,15 @@ func (m *memWindowStore) LoadSpendCapWindow(_ context.Context, w string, start t
 	defer m.mu.Unlock()
 	u, ok := m.rows[m.key(w, start)]
 	return u, time.Now().UTC(), ok, nil
+}
+
+func (m *memWindowStore) UpsertSpendCapWindows(ctx context.Context, windows []assistantwire.SpendingCapWindowUsage, _ int64) error {
+	for _, u := range windows {
+		if err := m.UpsertSpendCapWindow(ctx, u); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *memWindowStore) UpsertSpendCapWindow(_ context.Context, u assistantwire.SpendingCapWindowUsage) error {
@@ -1050,5 +1060,47 @@ func TestSpendCapBackwardClockPersistenceAndBreakerBounds(t *testing.T) {
 	case <-trailingDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("trailing persist timer stalled after backward wall-clock step")
+	}
+}
+
+func TestSpendCapAdaptiveCheckpoints(t *testing.T) {
+	for _, monthly := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			limit := int64(100)
+			policy := assistantwire.SpendingCapPolicy{Enabled: true}
+			if monthly {
+				policy.Monthly.MaxTokens = &limit
+			} else {
+				policy.Daily.MaxTokens = &limit
+			}
+			st := new(memWindowStore)
+			l := spendcap.New(spendcap.WithWindowStore(st), spendcap.WithPolicy(policy))
+			record := func(tokens int64) { l.RecordAgentUsage(t.Context(), "machine", "model", "agent", tokens, 0, 0, 0, 0) }
+			check := func(after time.Duration, rows int32) {
+				t.Helper()
+				<-time.After(after)
+				synctest.Wait()
+				if got := st.upserts.Load(); got != rows {
+					t.Fatalf("monthly=%v: wrote %d windows, want %d", monthly, got, rows)
+				}
+			}
+			record(1)
+			record(87)
+			check(4999*time.Millisecond, 2)
+			check(time.Millisecond, 4)
+			record(1) // arm the five-second timer
+			check(200*time.Millisecond, 4)
+			record(1) // 90% shortens the pending timer
+			check(799*time.Millisecond, 4)
+			check(time.Millisecond, 6)
+			record(0)
+			check(5*time.Second, 6)
+			record(1)
+			record(1)
+			if err := l.Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			check(5*time.Second, 10)
+		})
 	}
 }

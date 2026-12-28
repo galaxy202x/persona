@@ -111,7 +111,7 @@ async function startPipeline(id) {
   return await api('POST', `/api/v1/todos/${encodeURIComponent(id)}/pipeline`, { max_rework_rounds: 2, stages });
 }
 async function receipt(id, r) {
-  return await api('POST', `/api/v1/todos/${encodeURIComponent(id)}/pipeline/receipt`, { receipt: r });
+  return await api('POST', `/api/v1/tasks/${encodeURIComponent(id)}/pipeline/receipt`, { receipt: r });
 }
 
 async function waitFor(page, fn, arg, timeout = 20000) {

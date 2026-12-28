@@ -286,8 +286,11 @@ func isPersonaDispatchedHint(hint SessionQuoteHint) bool {
 func ResolveEvidenceSessionProvenance(ev Evidence, hint SessionQuoteHint) EvidenceSessionProvenance {
 	if isPersonaDispatchedHint(hint) ||
 		isManagedSessionClass(hint.SessionClass) || ev.Authority == AuthAutomatedDispatch ||
-		(hint.SessionClass != SessionDirectHuman && isManagedSessionClass(ev.SessionClass)) {
+		isManagedSessionClass(ev.SessionClass) {
 		cls := hint.SessionClass
+		if !isManagedSessionClass(cls) && isManagedSessionClass(ev.SessionClass) {
+			cls = ev.SessionClass
+		}
 		if cls == "" {
 			cls = ev.SessionClass
 		}

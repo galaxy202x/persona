@@ -12,16 +12,37 @@ import (
 )
 
 // Sidecar is disabled at its zero value. An adopter must explicitly enable it at the read boundary.
-type Sidecar struct{ enabled bool }
+type Sidecar struct {
+	enabled bool
+	extra   []assistantwire.SettingMetadata
+}
 
 func New(enabled bool) Sidecar { return Sidecar{enabled: enabled} }
+
+// NewWithRegistered enables the sidecar and appends metadata entries derived from module-registered settings. The
+// entries come from the same modapi.Setting.Meta the manager catalog uses, so a registered key is described once.
+func NewWithRegistered(enabled bool, registered []assistantwire.SettingMetadata) Sidecar {
+	return Sidecar{enabled: enabled, extra: slices.Clone(registered)}
+}
+
+// mergedCatalog returns the static catalog with the registered entries appended, sorted and rehashed. View and
+// Compare must use the same merged set so a client comparing a View's own keys and hash sees no drift.
+func (s Sidecar) mergedCatalog() assistantwire.SettingsMetadataCatalog {
+	view := catalog()
+	if len(s.extra) > 0 {
+		view.Entries = append(slices.Clone(view.Entries), s.extra...)
+		slices.SortFunc(view.Entries, func(a, b assistantwire.SettingMetadata) int { return cmp.Compare(a.Key, b.Key) })
+		view.CatalogHash = schemaHash(view.Entries)
+	}
+	return view
+}
 
 // View returns a detached copy of the catalog, or no view when disabled.
 func (s Sidecar) View() (assistantwire.SettingsMetadataCatalog, bool) {
 	if !s.enabled {
 		return assistantwire.SettingsMetadataCatalog{}, false
 	}
-	view := catalog()
+	view := s.mergedCatalog()
 	view.Entries = slices.Clone(view.Entries)
 	return view, true
 }
@@ -61,7 +82,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 
 	add(followAccount, basic, low, "choice:default", settings.UIPlacementsKey, "web.fonts.sans", "web.fonts.mono")
 	add(account, basic, low, off, settings.HideDispatchedAgentsKey)
-	add(account, basic, low, on, settings.MemoryTurnDisplayKey)
+	add(account, basic, low, off, settings.MemoryTurnDisplayKey)
 	add(account, advanced, medium, on, settings.EmptyTurnNudgeKey)
 	add(account, advanced, medium, "int:2", settings.EmptyTurnNudgeMaxAttemptsKey)
 	add(followAccount, advanced, medium, "empty:list", settings.UIPlacementsUsageKey)

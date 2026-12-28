@@ -67,12 +67,14 @@ function TaskWorkspaceSettingsForManager({
   const [reloadTick, setReloadTick] = useState(0);
   const [ownerWordsTriageBusy, setOwnerWordsTriageBusy] = useState(false);
   const ownerWordsTriageBusyRef = useRef(false);
+  const digestSaveSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      digestSaveSeqRef.current += 1;
     };
   }, []);
 
@@ -93,7 +95,7 @@ function TaskWorkspaceSettingsForManager({
         signal: controller.signal,
       }),
     ]).then(([attnRes, assistantRes]) => {
-      if (!live || controller.signal.aborted) return;
+      if (!live || controller.signal.aborted || credentialOwner() !== owner) return;
 
       if (attnRes.status === "rejected") {
         const err = attnRes.reason;
@@ -165,7 +167,7 @@ function TaskWorkspaceSettingsForManager({
         headers: { [MANAGER_HEADER]: manager },
         body: JSON.stringify({ owner_words_triage_enabled: next }),
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || credentialOwner() !== owner) return;
       const confirmed = typeof updated?.owner_words_triage_enabled === "boolean"
         ? updated.owner_words_triage_enabled
         : next;
@@ -175,19 +177,21 @@ function TaskWorkspaceSettingsForManager({
       }
       toast(t("task-workspace.settings_owner_words_triage_saved"), "ok");
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || credentialOwner() !== owner) return;
       setOwnerWordsTriage(prev);
       toast(t("task-workspace.settings_owner_words_triage_failed", { error: errorText(err) }), "error");
     } finally {
       ownerWordsTriageBusyRef.current = false;
-      if (mountedRef.current) {
+      if (mountedRef.current && credentialOwner() === owner) {
         setOwnerWordsTriageBusy(false);
       }
     }
   };
 
   const saveDigestWindow = async (minutes: TodosV2DigestWindowMinutes) => {
+    const seq = ++digestSaveSeqRef.current;
     const res = await saveWorkspaceAttentionPrefs(minutes, { manager, owner });
+    if (!mountedRef.current || credentialOwner() !== owner || seq !== digestSaveSeqRef.current) return;
     const confirmed = res.digest_window_minutes;
     setAttentionPrefs((prev) =>
       prev ? { ...prev, todos_v2_digest_window_minutes: confirmed } : prev,
@@ -199,6 +203,7 @@ function TaskWorkspaceSettingsForManager({
   };
 
   const handlePrefsSaved = (patch: TodosV2AttentionPrefsPatch) => {
+    if (!mountedRef.current || credentialOwner() !== owner) return;
     setAttentionPrefs((prev) => (prev ? { ...prev, ...patch } : prev));
   };
 

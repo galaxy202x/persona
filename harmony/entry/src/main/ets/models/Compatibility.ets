@@ -24,18 +24,15 @@ export function wireForwardBlock(source: Record<string, Object>, tag: string): s
 }
 
 export function hasExtensionSlots(features: string[]): boolean {
-  return features.includes('extension_ui_slots') || features.includes('plugin_ui_slots');
+  return features.includes('extension_ui_slots');
 }
-export function extensionSlotsPath(features: string[]): string {
-  return '/api/v1/' + (features.includes('extensions') ? 'extensions' : 'plugins') + '/-/ui?placement=nav_page';
+export function extensionSlotsPath(): string {
+  return '/api/v1/extensions/-/ui?placement=nav_page';
 }
-export function extensionSidePanelSlotsPath(features: string[]): string {
-  return '/api/v1/' + (features.includes('extensions') ? 'extensions' : 'plugins') + '/-/ui?placement=side_panel';
+export function extensionSidePanelSlotsPath(): string {
+  return '/api/v1/extensions/-/ui?placement=side_panel';
 }
-export function extensionAllSlotsPath(features: string[]): string {
-  return '/api/v1/' + (features.includes('extensions') ? 'extensions' : 'plugins') + '/-/ui';
-}
-export function extensionIdentity(data: Record<string, Object>): string { return Wire.text(data, 'extension') || Wire.text(data, 'plugin'); }
+export function extensionIdentity(data: Record<string, Object>): string { return Wire.text(data, 'extension'); }
 export function extensionCatalogueEvent(kind: string): boolean {
   return ['extension_auth', 'extension_operation', 'extension_upgrade', 'plugin_upgrade', 'extensions', 'plugins'].includes(kind);
 }
@@ -75,10 +72,10 @@ function contextBlock(source: Record<string, Object>, tag: string): string {
 }
 
 // Naming literals are confined to the compatibility boundary, as on the other clients.
-export function withSourceContext(text: string, context: string, features: string[]): string {
+export function withSourceContext(text: string, context: string): string {
   if (!context) return text;
   const data = Wire.parse(context);
-  const tag = features.includes('persona_contracts_v1') ? 'persona-context' : 'jarvis-context';
+  const tag = 'persona-context';
   const entries = Wire.rows(data, 'contexts');
   const sources = entries.length ? entries : [data];
   return sources.map((source: Record<string, Object>) => {

@@ -285,13 +285,16 @@ test('a resolved LiveViewKit partial failure is not a successful start, update o
   const lv = controller(t);
   const a = live('a', base - 30_000);
   const send = (state, rev) => lv.startOrUpdateMeeting(state, base, 'hub', '', rev);
-  for (const method of ['start', 'update', 'stop']) {
-    t.mock.method(globalThis.__wave104, method, () => ({ resultCode: 4 }), { times: 1 });
-  }
+  const partial = () => ({ resultCode: 4 });
+  const stopSpy = t.mock.method(globalThis.__wave104, 'stop');
+  t.mock.method(globalThis.__wave104, 'start', partial, { times: 1 });
   assert.equal(await send(a, 1), false);
+  assert.equal(stopSpy.mock.callCount(), 1, 'a partial start must compensate with stopLiveView');
   assert.equal(await send(a, 1), true);
+  t.mock.method(globalThis.__wave104, 'update', partial, { times: 1 });
   assert.equal(await send(live('b', base - 3000), 2), false);
   assert.equal(lv.meetingState.meetingId, 'a');
+  t.mock.method(globalThis.__wave104, 'stop', partial, { times: 1 });
   assert.equal(await send({ ...a, phase: 'ended' }, 2), false);
   assert.equal(lv.meetingActive, true);
   assert.equal(await send({ ...a, phase: 'ended' }, 2), true);

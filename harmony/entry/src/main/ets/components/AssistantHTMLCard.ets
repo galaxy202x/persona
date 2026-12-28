@@ -68,6 +68,7 @@ export struct AssistantHTMLCard {
   private modalController: webview.WebviewController = new webview.WebviewController();
   private inlineAttached: boolean = false;
   private modalAttached: boolean = false;
+  private mounted: boolean = false;
   private allowInlineBlankLoad: boolean = true;
   private allowModalBlankLoad: boolean = true;
   private inlineDocPending: boolean = false;
@@ -85,6 +86,7 @@ export struct AssistantHTMLCard {
   });
 
   aboutToAppear(): void {
+    this.mounted = true;
     this.unsubscribeBudget = HTMLExecutionBudget.shared.subscribe(() => {
       this.syncBudget();
     });
@@ -92,6 +94,7 @@ export struct AssistantHTMLCard {
   }
 
   aboutToDisappear(): void {
+    this.mounted = false;
     this.unsubscribeBudget?.();
     this.unsubscribeBudget = undefined;
     this.teardownExecution();
@@ -222,14 +225,16 @@ export struct AssistantHTMLCard {
 
   private resetControllerToBlank(controller: webview.WebviewController, inline: boolean): void {
     const attached = inline ? this.inlineAttached : this.modalAttached;
-    if (!attached) return;
     if (inline) {
+      this.inlineAttached = false;
       this.allowInlineBlankLoad = true;
       this.inlineDocPending = false;
     } else {
+      this.modalAttached = false;
       this.allowModalBlankLoad = true;
       this.modalDocPending = false;
     }
+    if (!attached) return;
     try {
       controller.stop();
       controller.loadUrl('about:blank');
@@ -302,6 +307,18 @@ export struct AssistantHTMLCard {
           JSON.stringify(frame.html) + ',' + (frame.finalized ? 'true' : 'false') + ');'
       ).catch(() => {});
     } catch (_) {}
+  }
+
+  @Monitor('expanded')
+  expandedChanged(): void {
+    if (this.expanded) {
+      this.resetControllerToBlank(this.inlineController, true);
+      this.modalAttached = false;
+    } else {
+      this.resetControllerToBlank(this.modalController, false);
+      this.inlineAttached = false;
+    }
+    this.loadedSignature = '';
   }
 
   @Monitor('active', 'env.foreground')
@@ -421,7 +438,13 @@ export struct AssistantHTMLCard {
   private applyDisplayMode(mode: HTMLCardDisplayMode): void {
     const wantExpanded = mode === 'fullscreen' || mode === 'side_panel';
     if (this.expanded === wantExpanded) return;
-    this.modalAttached = false;
+    if (wantExpanded) {
+      this.resetControllerToBlank(this.inlineController, true);
+      this.modalAttached = false;
+    } else {
+      this.resetControllerToBlank(this.modalController, false);
+      this.inlineAttached = false;
+    }
     this.loadedSignature = '';
     this.expanded = wantExpanded;
   }
@@ -525,10 +548,14 @@ export struct AssistantHTMLCard {
     }
     this.model.performHTMLAction(Wire.text(this.item, 'key') || this.componentKey, request, capturedVersion)
       .then((ok: boolean): void => {
-        this.actionState.complete(request, ok);
+        if (this.mounted && this.model.viewVersion === capturedVersion) {
+          this.actionState.complete(request, ok);
+        }
       })
       .catch((): void => {
-        this.actionState.complete(request, false);
+        if (this.mounted && this.model.viewVersion === capturedVersion) {
+          this.actionState.complete(request, false);
+        }
       });
   }
 
@@ -588,50 +615,81 @@ export struct AssistantHTMLCard {
       .clip(true)
   }
 
+  private badgeFontSize(floating: boolean): number {
+    return floating ? Tokens.typeSize('label', true) : Tokens.typeSize('caption', this.env.isCompactSlab);
+  }
+
+  private badgeMinScale(floating: boolean): number {
+    return floating ? Tokens.typeMinScale('label') : Tokens.typeMinScale('caption');
+  }
+
+  private badgeMaxScale(floating: boolean): number {
+    return floating ? Tokens.typeMaxScale('label') : Tokens.typeMaxScale('caption');
+  }
+
+  @Builder
+  private sandboxBadge(floating: boolean) {
+    Text(tr('html_card_sandbox_badge'))
+      .fontSize(this.badgeFontSize(floating))
+      .minFontScale(this.badgeMinScale(floating))
+      .maxFontScale(this.badgeMaxScale(floating))
+      .fontColor(Colors.v35InkTertiary)
+      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+      .backgroundColor(floating ? Colors.v35Wash : Colors.v35Inset)
+      .borderRadius(Tokens.radiusCapsule)
+      .flexShrink(0)
+      .id('assistant.html.badge')
+  }
+
+  @Builder
+  private expandCardButton(floating: boolean) {
+    if (this.isExecuting()) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right')).fontSize(floating ? '15vp' : '17vp').fontColor([Colors.v35InkSecondary])
+      }
+      .width(floating ? 28 : 32)
+      .height(floating ? 28 : 32)
+      .padding(0)
+      .backgroundColor(floating ? Colors.v35Wash : Colors.v35ButtonBg)
+      .responseRegion(ButtonStyles.touchRegion(floating ? 28 : 32))
+      .accessibilityText(tr('html_card_expand'))
+      .bindTips(tr('html_card_expand'))
+      .onClick((): void => {
+        this.modalAttached = false;
+        this.loadedSignature = '';
+        this.expanded = true;
+      })
+      .id('assistant.html.expand')
+    }
+  }
+
+  @Builder
+  private stopCardButton(floating: boolean) {
+    if (this.isExecuting()) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(IconActions.symbol('knowledge_recording_stop')).fontSize(floating ? '15vp' : '17vp').fontColor([Colors.v35Ink])
+      }
+      .width(floating ? 28 : 32)
+      .height(floating ? 28 : 32)
+      .padding(0)
+      .backgroundColor(floating ? Colors.v35Wash : Colors.v35ButtonBg)
+      .responseRegion(ButtonStyles.touchRegion(floating ? 28 : 32))
+      .accessibilityText(tr('html_card_stop'))
+      .bindTips(tr('html_card_stop'))
+      .onClick((): void => {
+        this.stopExecution();
+      })
+      .id('assistant.html.stop')
+    }
+  }
+
   @Builder
   private floatingControls() {
     Row({ space: Tokens.fine }) {
-      Text(tr('html_card_sandbox_badge'))
-        .fontSize(Tokens.typeSize('label', true))
-        .minFontScale(Tokens.typeMinScale('label'))
-        .maxFontScale(Tokens.typeMaxScale('label'))
-        .fontColor(Colors.v35InkTertiary)
-        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-        .backgroundColor(Colors.v35Wash)
-        .borderRadius(Tokens.radiusCapsule)
-        .id('assistant.html.badge')
+      this.sandboxBadge(true)
       if (this.isExecuting()) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right')).fontSize('15vp').fontColor([Colors.v35InkSecondary])
-        }
-        .width(28)
-        .height(28)
-        .padding(0)
-        .backgroundColor(Colors.v35Wash)
-        .responseRegion(ButtonStyles.touchRegion(28))
-        .accessibilityText(tr('html_card_expand'))
-        .bindTips(tr('html_card_expand'))
-        .onClick((): void => {
-          this.modalAttached = false;
-          this.loadedSignature = '';
-          this.expanded = true;
-        })
-        .id('assistant.html.expand')
-
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(IconActions.symbol('knowledge_recording_stop')).fontSize('15vp').fontColor([Colors.v35Ink])
-        }
-        .width(28)
-        .height(28)
-        .padding(0)
-        .backgroundColor(Colors.v35Wash)
-        .responseRegion(ButtonStyles.touchRegion(28))
-        .accessibilityText(tr('html_card_stop'))
-        .bindTips(tr('html_card_stop'))
-        .onClick((): void => {
-          this.stopExecution();
-        })
-        .id('assistant.html.stop')
+        this.expandCardButton(true)
+        this.stopCardButton(true)
       }
     }
     .alignItems(VerticalAlign.Center)
@@ -699,49 +757,11 @@ export struct AssistantHTMLCard {
       }
       if (!this.isDenoised()) {
         Row({ space: Tokens.spaceSm }) {
-          Text(tr('html_card_sandbox_badge'))
-            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-            .minFontScale(Tokens.typeMinScale('caption'))
-            .maxFontScale(Tokens.typeMaxScale('caption'))
-            .fontColor(Colors.v35InkTertiary)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .backgroundColor(Colors.v35Inset)
-            .borderRadius(Tokens.radiusCapsule)
-            .flexShrink(0)
-            .id('assistant.html.badge')
+          this.sandboxBadge(false)
           Blank().layoutWeight(1)
           if (this.isExecuting()) {
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right')).fontSize('17vp').fontColor([Colors.v35InkSecondary])
-            }
-            .width(32)
-            .height(32)
-            .padding(0)
-            .backgroundColor(Colors.v35ButtonBg)
-            .responseRegion(ButtonStyles.touchRegion(32))
-            .accessibilityText(tr('html_card_expand'))
-            .bindTips(tr('html_card_expand'))
-            .onClick((): void => {
-              this.modalAttached = false;
-              this.loadedSignature = '';
-              this.expanded = true;
-            })
-            .id('assistant.html.expand')
-
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph(IconActions.symbol('knowledge_recording_stop')).fontSize('17vp').fontColor([Colors.v35Ink])
-            }
-            .width(32)
-            .height(32)
-            .padding(0)
-            .backgroundColor(Colors.v35ButtonBg)
-            .responseRegion(ButtonStyles.touchRegion(32))
-            .accessibilityText(tr('html_card_stop'))
-            .bindTips(tr('html_card_stop'))
-            .onClick((): void => {
-              this.stopExecution();
-            })
-            .id('assistant.html.stop')
+            this.expandCardButton(false)
+            this.stopCardButton(false)
           }
         }
         .width('100%')

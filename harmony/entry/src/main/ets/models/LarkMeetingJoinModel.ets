@@ -27,6 +27,7 @@ import {
 export class LarkMeetingJoinModel {
   @Trace visible: boolean = false;
   @Trace loadingUpcoming: boolean = false;
+  @Trace granting: boolean = false;
   @Trace joining: boolean = false;
   @Trace cancelling: boolean = false;
   @Trace enablingPermissions: boolean = false;
@@ -38,6 +39,7 @@ export class LarkMeetingJoinModel {
   @Trace errorText: string = '';
   @Trace permissionApplyUrl: string = '';
 
+  private boundModel: ClientModel | undefined = undefined;
   private ownerKey: string = '';
   private scopeEpoch: number = 0;
   private upcomingSeq: number = 0;
@@ -55,9 +57,11 @@ export class LarkMeetingJoinModel {
     this.pollSeq += 1;
     this.cancelSeq += 1;
     this.permSeq += 1;
+    this.boundModel = undefined;
     this.ownerKey = '';
     this.visible = false;
     this.loadingUpcoming = false;
+    this.granting = false;
     this.joining = false;
     this.cancelling = false;
     this.enablingPermissions = false;
@@ -72,9 +76,10 @@ export class LarkMeetingJoinModel {
 
   private ensureOwner(model: ClientModel): number {
     const nextKey = String(model.connectionGeneration()) + '|' + model.scope();
-    if (this.ownerKey && this.ownerKey !== nextKey) {
+    if ((this.boundModel && this.boundModel !== model) || (this.ownerKey && this.ownerKey !== nextKey)) {
       this.reset();
     }
+    this.boundModel = model;
     this.ownerKey = nextKey;
     return this.scopeEpoch;
   }
@@ -82,7 +87,7 @@ export class LarkMeetingJoinModel {
   private captureGuard(model: ClientModel, epoch: number, isLatest: () => boolean): () => boolean {
     const gen = model.connectionGeneration();
     const scope = model.scope();
-    return (): boolean => this.scopeEpoch === epoch && isLatest() && model.owns(gen, scope);
+    return (): boolean => this.scopeEpoch === epoch && this.boundModel === model && model.connected && isLatest() && model.owns(gen, scope);
   }
 
   private handleHttpError(error: Object): void {
@@ -102,6 +107,8 @@ export class LarkMeetingJoinModel {
   async refreshUpcoming(model: ClientModel): Promise<void> {
     const epoch = this.ensureOwner(model);
     if (!model.connected || !isLarkMeetingJoinSupported(model.features)) {
+      this.upcomingSeq += 1;
+      this.loadingUpcoming = false;
       this.visible = false;
       return;
     }
@@ -131,8 +138,10 @@ export class LarkMeetingJoinModel {
     if (!model.connected || !isLarkMeetingJoinSupported(model.features)) return '';
     // Per schema contract: never POST calendar-grant again while grantPending already has grantLink.
     if (this.grantPending && this.grantLink) return this.grantLink;
+    if (this.granting) return '';
     const seq = ++this.grantSeq;
     const current = this.captureGuard(model, epoch, (): boolean => this.grantSeq === seq);
+    this.granting = true;
     this.errorText = '';
     try {
       const res = await model.repo().call(LARK_MEETING_CALENDAR_GRANT_PATH, 'POST', {}, '', current);
@@ -147,6 +156,8 @@ export class LarkMeetingJoinModel {
       if (!current()) return '';
       this.handleHttpError(error as Object);
       return '';
+    } finally {
+      if (this.scopeEpoch === epoch && this.grantSeq === seq) this.granting = false;
     }
   }
 
@@ -157,7 +168,7 @@ export class LarkMeetingJoinModel {
     eventId: string = ''
   ): Promise<LarkMeetingJoinResult | null> {
     const epoch = this.ensureOwner(model);
-    if (!model.connected || !isLarkMeetingJoinSupported(model.features)) return null;
+    if (!model.connected || !isLarkMeetingJoinSupported(model.features) || this.joining || this.cancelling) return null;
     const body = buildLarkMeetingJoinRequest(rawMeetingNo, password, eventId);
     if (!body) {
       this.errorText = 'invalid_meeting_no';
@@ -186,11 +197,12 @@ export class LarkMeetingJoinModel {
 
   async pollOnce(model: ClientModel): Promise<LarkMeetingJoinResult | null> {
     const epoch = this.ensureOwner(model);
+    if (this.joining || this.cancelling) return null;
     const id = this.activeJoin?.recordingId || '';
     const path = larkMeetingJoinPollPath(id);
     if (!path || !model.connected) return null;
     const seq = ++this.pollSeq;
-    const current = this.captureGuard(model, epoch, (): boolean => this.pollSeq === seq);
+    const current = this.captureGuard(model, epoch, (): boolean => this.pollSeq === seq && !this.joining && !this.cancelling);
     try {
       const res = await model.repo().call(path, 'GET', undefined, '', current);
       if (!current()) return null;
@@ -211,6 +223,7 @@ export class LarkMeetingJoinModel {
 
   async cancelWait(model: ClientModel): Promise<boolean> {
     const epoch = this.ensureOwner(model);
+    if (this.cancelling || this.joining) return false;
     const id = this.activeJoin?.recordingId || '';
     const path = larkMeetingJoinStopPath(id);
     if (!path || !model.connected) return false;
@@ -244,7 +257,7 @@ export class LarkMeetingJoinModel {
 
   async enableMeetingPermissions(model: ClientModel): Promise<boolean> {
     const epoch = this.ensureOwner(model);
-    if (!model.connected) return false;
+    if (!model.connected || this.enablingPermissions) return false;
     const seq = ++this.permSeq;
     const current = this.captureGuard(model, epoch, (): boolean => this.permSeq === seq);
     this.enablingPermissions = true;

@@ -146,30 +146,8 @@ func parseOutingRequest(raw json.RawMessage) (outingRequest, error) {
 				return invalid, errOutingInput
 			}
 		case "min_c", "max_c", "max_gust_kmh", "max_precipitation_percent":
-			var n float64
-			if json.Unmarshal(value, &n) != nil {
+			if !setOutingLimit(&q.limits, key, value) {
 				return invalid, errOutingInput
-			}
-			switch key {
-			case "min_c", "max_c":
-				if n < -100 || n > 80 {
-					return invalid, errOutingInput
-				}
-				if key == "min_c" {
-					q.limits.Minimum = &n
-				} else {
-					q.limits.Maximum = &n
-				}
-			case "max_gust_kmh":
-				if n < 0 || n > 500 {
-					return invalid, errOutingInput
-				}
-				q.limits.Gust = &n
-			case "max_precipitation_percent":
-				if n < 0 || n > 100 {
-					return invalid, errOutingInput
-				}
-				q.limits.Precipitation = &n
 			}
 		default:
 			return invalid, errOutingInput
@@ -187,4 +165,35 @@ func parseOutingRequest(raw json.RawMessage) (outingRequest, error) {
 		return invalid, errOutingInput
 	}
 	return q, nil
+}
+
+func setOutingLimit(limits *outingLimits, key string, value json.RawMessage) bool {
+	var n float64
+	if json.Unmarshal(value, &n) != nil {
+		return false
+	}
+	switch key {
+	case "min_c", "max_c":
+		if n < -100 || n > 80 {
+			return false
+		}
+		if key == "min_c" {
+			limits.Minimum = &n
+		} else {
+			limits.Maximum = &n
+		}
+	case "max_gust_kmh":
+		if n < 0 || n > 500 {
+			return false
+		}
+		limits.Gust = &n
+	case "max_precipitation_percent":
+		if n < 0 || n > 100 {
+			return false
+		}
+		limits.Precipitation = &n
+	default:
+		return false
+	}
+	return true
 }

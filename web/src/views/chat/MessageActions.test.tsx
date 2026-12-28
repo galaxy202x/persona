@@ -26,7 +26,7 @@ describe("the reply bar", () => {
   it("keeps the latest reply's row while its bar loads", () => {
     const html = render({ ...base, fork: () => {} }, "u1#0");
     expect(html).toContain('data-reply-bar="loading"');
-    expect(html).toMatch(/data-reply-bar="loading" class="mt-1\.5 hidden h-6 \[@media\(hover:hover\)\]:block"/);
+    expect(html).toMatch(/data-reply-bar="loading" class="mt-1\.5 hidden h-6 select-none \[@media\(hover:hover\)\]:block"/);
   });
   it("is not there without `bar` (narration, words still streaming): the menus only", () => {
     const html = render({ ...base, fork: () => {} }, "u1#0", false);

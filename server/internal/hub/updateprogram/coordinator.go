@@ -520,7 +520,8 @@ func (u *coordinator) RecordRolledBack(ctx context.Context) {
 	u.hub.Logf("update: %s went back to %s: %s", rb.ToVersion, u.hub.Version(), rb.Reason)
 }
 
-// Confirm checks that the database answers. Ordinary updates also wait for the previously connected Nodes.
+// Confirm checks that the database answers. Ordinary updates wait for all previously connected Nodes,
+// accepting one real reconnection per connection kind only at the deadline.
 // A controlled cutover starts confirmation once the local Hub listens and waits for its own Manager to be ready.
 func (u *coordinator) Confirm(ctx context.Context, p update.Pending) {
 	u.Set("confirming", "", "")
@@ -528,6 +529,7 @@ func (u *coordinator) Confirm(ctx context.Context, p update.Pending) {
 	deadline := time.Now().Add(u.ConfirmIn)
 	childGen, childDeadline := hubedge.ChildConfirmDeadline(controlled, u.hub.Slot() != nil, u.hub.Config().AssistantStartsBuiltin, time.Now())
 	childConfirmed := childDeadline.IsZero()
+	var missing []string
 	for ctx.Err() == nil {
 		dbOK := u.hub.Store() == nil
 		if !dbOK {
@@ -544,12 +546,12 @@ func (u *coordinator) Confirm(ctx context.Context, p update.Pending) {
 				return
 			}
 		}
-		var missing []string
+		var blocked []string
 		var ready bool
 		if controlled {
 			ready = u.hub.ManagerReady(p.ToVersion)
 		} else {
-			missing = u.hub.Activity.Offline(p.Online)
+			missing, blocked = u.missingNodes(p.Online)
 			ready = len(missing) == 0 && childConfirmed
 		}
 		if dbOK && ready {
@@ -559,11 +561,13 @@ func (u *coordinator) Confirm(ctx context.Context, p update.Pending) {
 			if controlled {
 				u.hub.Logf("update: still waiting to confirm committed build %d (database ready: %t, built-in manager ready: %t)", p.ToBuild, dbOK, ready)
 				deadline = time.Time{}
+			} else if dbOK && childConfirmed && len(blocked) == 0 {
+				break
 			} else {
 				l := u.hub.Lang()
 				why := updateText(l, "reason_no_database")
 				if dbOK {
-					why = updateText(l, "reason_machines_missing", i18n.Args{"machines": strings.Join(missing, updateText(l, "list_sep"))})
+					why = updateText(l, "reason_machines_missing", i18n.Args{"machines": strings.Join(blocked, updateText(l, "list_sep"))})
 				}
 				if err := u.Rollback(p, why); err != nil {
 					u.settleFailedRollback(ctx, p, why, err)
@@ -582,7 +586,7 @@ func (u *coordinator) Confirm(ctx context.Context, p update.Pending) {
 		return
 	}
 	if controlled {
-		if missing := u.hub.Activity.Offline(p.Online); len(missing) > 0 {
+		if missing, _ := u.missingNodes(p.Online); len(missing) > 0 {
 			u.hub.Logf("update: %d previously connected Nodes still offline during controlled confirmation", len(missing))
 		}
 	}
@@ -592,17 +596,12 @@ func (u *coordinator) Confirm(ctx context.Context, p update.Pending) {
 		u.hub.Logf("update: controlled confirmation requires local recovery: %v", err)
 		return
 	}
-	if controlled || p.Development != nil {
-		receipt, claimed := LoadAdoption(u.Dir)
-		if !claimed || !receipt.InstallComplete || receipt.ToBuild != p.ToBuild || receipt.ControlledAttempt != p.ControlledAttempt {
-			err = update.ClaimConfirmation(u.Dir)
-		}
-	} else {
-		err = os.Remove(update.PendingPath(u.Dir))
+	receipt, claimed := LoadAdoption(u.Dir)
+	if !claimed || !receipt.InstallComplete || receipt.ToBuild != p.ToBuild || receipt.ControlledAttempt != p.ControlledAttempt {
+		err = update.ClaimConfirmation(u.Dir)
 	}
 	if err != nil {
-		// The watchdog claimed the marker at its deadline and is putting the old version back (update.Watch):
-		// recording this update as done would contradict the rollback the old version records.
+		// The watchdog or Edge may have claimed the marker for rollback. Only the winner can finish.
 		u.hub.Logf("update: %s -> %s: cannot claim confirmation: %v", p.FromVersion, p.ToVersion, err)
 		if resolve != nil {
 			u.clearControlledProgress()
@@ -617,6 +616,9 @@ func (u *coordinator) Confirm(ctx context.Context, p update.Pending) {
 			return
 		}
 		u.clearControlledProgress()
+	}
+	if len(missing) > 0 {
+		u.hub.Logf("update: build %d accepted at the deadline with computers still offline: %s", p.ToBuild, strings.Join(missing, ", "))
 	}
 	u.FinishConfirmation(ctx, p)
 }

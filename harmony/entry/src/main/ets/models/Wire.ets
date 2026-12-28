@@ -17,7 +17,6 @@ import type { ApprovalDecisionLike } from '../core/ApprovalWait';
 import type { HeldMessageStatusInput, UndeliveredBackgroundTask } from '../core/HeldMessagePresentation';
 
 export class Wire {
-  static readonly legacyStartedBy: string = 'started_by_jarvis';
   static payload(keys: string[], values: Object[]): Record<string, Object> {
     const result: Record<string, Object> = {}; keys.forEach((key: string, index: number) => result[key] = values[index]); return result;
   }
@@ -577,8 +576,10 @@ export class HubProfile {
   manualAddressOrder: boolean = false;
   viaAddresses: string[] = [];
   viaPins: Record<string, string> = {};
+  viaPinNexts: Record<string, string> = {};
   hubId: string = '';
   pin: string = '';
+  pinNext: string = '';
   tlsPort: number = 0;
   manager: string = '';
   constructor(id: string = '', name: string = '', baseUrl: string = '') { this.id = id; this.name = name; this.baseUrl = baseUrl; }
@@ -593,8 +594,14 @@ export class HubProfile {
       for (const key of Object.keys(this.viaPins)) clonedPins[key] = this.viaPins[key];
     }
     copy.viaPins = clonedPins;
+    const clonedPinNexts: Record<string, string> = {};
+    if (this.viaPinNexts) {
+      for (const key of Object.keys(this.viaPinNexts)) clonedPinNexts[key] = this.viaPinNexts[key];
+    }
+    copy.viaPinNexts = clonedPinNexts;
     copy.hubId = this.hubId;
     copy.pin = this.pin;
+    copy.pinNext = this.pinNext || '';
     copy.tlsPort = this.tlsPort || 0;
     copy.manager = manager !== undefined ? manager : this.manager;
     return copy;

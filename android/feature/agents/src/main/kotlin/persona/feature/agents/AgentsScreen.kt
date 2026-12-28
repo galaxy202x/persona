@@ -244,7 +244,12 @@ internal fun AgentsScreen(
     val layout = LocalWindowLayout.current
     val optionsInSelectedTab = homeChrome && !layout.expanded && !layout.tabletop &&
         connection == ConnectionState.Online
-    val firstPageIncomplete = !page.loaded && page.list.groups.isEmpty()
+    val highlights = rememberHighlights(
+        model, assistant, !agentConsole && directory.shown(DirectoryGrouping), page, connection, listState,
+    )
+    val ranked = highlights?.takeIf { it.selected }
+    val groupingMenu = groupingChoices(groupings, page.preferences.grouping, highlights)
+    val firstPageIncomplete = ranked == null && !page.loaded && page.list.groups.isEmpty()
     val newAgentState = rememberSaveable { mutableStateOf(false) }
     var newAgent by newAgentState
     val historyMachineState = rememberSaveable { mutableStateOf<String?>(null) }
@@ -438,12 +443,13 @@ internal fun AgentsScreen(
     // By Repository draws the repository tree across every style (#4338 A7, A8): each repository a card, its header
     // and working trees' lines in it, the agents' rows under their line and the idle ones behind one quiet line;
     // each computer's idle repositories a row each in its Idle Repositories.
-    val repoTree = page.preferences.grouping == AgentGrouping.Repo
+    val repoTree = ranked == null && page.preferences.grouping == AgentGrouping.Repo
     // By project and By Machine fold opened idle agents again with "Hide N Idle" across every style (#4338 A8 / #9319).
     val hideIdle = page.preferences.grouping == AgentGrouping.Machine ||
         page.preferences.grouping == AgentGrouping.MachineSpace
     val underBots = sidebar != null && bots != null
-    val tree = remember(page.list, page.settings.machineFilter, tabs, page.preferences.foldedTabs, page.preferences.mutes, expandedTasks, repoTree, hideIdle, underBots) {
+    val highlightsList = ranked?.rememberList(page, sessionsByKey, everySession, needsYou, assistant, group, operations)
+    val tree = highlightsList?.tree ?: remember(page.list, page.settings.machineFilter, tabs, page.preferences.foldedTabs, page.preferences.mutes, expandedTasks, repoTree, hideIdle, underBots) {
         agentTreeEntries(page.list, page.settings.machineFilter, tabs, page.preferences.foldedTabs, page.preferences.mutes, expandedTasks,
             showAll = page.settings.expandedAll.takeIf {
                 page.settings.query.isEmpty() && page.settings.quick == AgentQuickFilter.All && !page.pagination.paged
@@ -463,7 +469,7 @@ internal fun AgentsScreen(
         model.machine("", animate = true)
         onMachineSelected("")
     }
-    val paginationFooter = page.pagination.paged && !firstPageIncomplete
+    val paginationFooter = ranked == null && page.pagination.paged && !firstPageIncomplete
     val controls = page.settings
     // Use the effective sort and the user's fold choices, which are kept separately from the live list projection.
     // Display includes the Compact/Detailed preference in every style.
@@ -472,7 +478,7 @@ internal fun AgentsScreen(
         onProgrammaticScroll = listTapMotion::onProgrammaticScroll,
     )
     KeepAgentReadingPosition(listState, tree, paginationFooter,
-        scope = listOf(group?.namespace, assistant.id, assistant.group, controls.grouping, controls.sort,
+        scope = listOf(group?.namespace, assistant.id, assistant.group, controls.grouping, ranked != null, controls.sort,
             controls.quick, controls.machineFilter, controls.query, page.preferences.hiddenBotmuxHubs,
             controls.folded, controls.expandedIdle, controls.expandedQuiet, controls.expandedAll, page.preferences.foldedTabs, expandedTasks,
             page.preferences.range, page.preferences.display, PersonaTheme.style),
@@ -553,15 +559,15 @@ internal fun AgentsScreen(
                         waiting = filter == AgentQuickFilter.BackgroundWaiting)
                 }
                 if (homeChrome) JAgentFilterCapsule(bays, shown.indexOf(page.settings.quick), { model.filter(shown[it]) },
-                    groupLabel = "${stringResource(R.string.agents_group_by)}: ${page.preferences.grouping.label}",
-                    groupActions = groupings.filter { directory.pinned(DirectoryGrouping) }.map { grouping ->
-                        JAction(grouping.label, checked = page.preferences.grouping == grouping, onClick = { model.grouping(grouping) })
+                    groupLabel = "${stringResource(R.string.agents_group_by)}: ${groupingMenu.firstOrNull { it.checked }?.label.orEmpty()}",
+                    groupActions = groupingMenu.filter { directory.pinned(DirectoryGrouping) }.map { grouping ->
+                        JAction(grouping.label, checked = grouping.checked, onClick = { model.grouping(grouping) })
                     }, modifier = Modifier.padding(vertical = Tokens.Space.s))
                 else HomeAgentFilters(bays, shown.indexOf(page.settings.quick), { model.filter(shown[it]) }, Modifier.padding(vertical = Tokens.Space.s))
             }
             if (homeChrome && !directory.pinned(DirectoryFilters) && directory.pinned(DirectoryGrouping)) item("group-by") {
-                AgentPlacementMore(groupings.map { grouping ->
-                    JAction(grouping.label, checked = page.preferences.grouping == grouping, onClick = { model.grouping(grouping) })
+                AgentPlacementMore(groupingMenu.map { grouping ->
+                    JAction(grouping.label, checked = grouping.checked, onClick = { model.grouping(grouping) })
                 }, stringResource(R.string.agents_group_by), PersonaIcons.filter)
             }
             // The computer the list is narrowed to (iOS's "Only <computer>", #1659): with the shared home chrome the computer
@@ -680,7 +686,7 @@ internal fun AgentsScreen(
                     page.settings.revealAgentIntroducedUnread, model::toggleRevealAgentIntroducedUnread, model::enableHideAgentIntroducedUnread,
                     model::dismissAgentIntroducedUnreadHint)
             }
-            if (page.settings.quick == AgentQuickFilter.Unread && page.list.unreadShown.isNotEmpty()) item("mark-read") {
+            if (ranked == null && page.settings.quick == AgentQuickFilter.Unread && page.list.unreadShown.isNotEmpty()) item("mark-read") {
                 // The same set iOS counts and marks: the list's unread ids, whichever groups (or none) draw them.
                 val markAll = remember(page.list, page.sessions) {
                     val rows = page.list.groups.flatMap { it.rows }.associateBy { it.id }
@@ -707,18 +713,19 @@ internal fun AgentsScreen(
             // No session yet with a computer to start one on: the empty state's New session (and the star pill under it).
             val firstRun = page.allCount == 0 && page.settings.query.isEmpty() &&
                 !(page.machines.isEmpty() && page.settings.machineFilter.isEmpty())
-            val showArchivedSearch = sidebar == null && page.settings.query.isNotBlank() && archivedSearchHits.isNotEmpty()
-            if (page.loaded && page.list.groups.isEmpty() && !showArchivedSearch && (bots == null || !page.botsAnswer)) item("empty") {
+            val showArchivedSearch = ranked == null && sidebar == null && page.settings.query.isNotBlank() && archivedSearchHits.isNotEmpty()
+            if (ranked == null && page.loaded && page.list.groups.isEmpty() && !showArchivedSearch && (bots == null || !page.botsAnswer)) item("empty") {
                 AgentsEmptyStateContent(agentConsole, consoleSegment, assistant, page, firstRun, directory.pinned(DirectoryNew),
                     onAddComputer = { navigator.navigate(persona.core.navigation.AddComputerRoute()) },
                     onNewSession = { newSession() },
                     onShowAll = { model.filter(AgentQuickFilter.All) })
             }
-            if (starPrompt != null && starState != null && page.loaded && page.list.groups.isEmpty() && firstRun && showsStarPill(starState)) {
+            if (ranked == null && starPrompt != null && starState != null && page.loaded && page.list.groups.isEmpty() && firstRun && showsStarPill(starState)) {
                 item("star-pill") { StarPill(onStar = { starPrompt.star(context) }, onHide = starPrompt::hidePill) }
             }
-            agentsDirectoryBarItem(sidebar != null, page, directory, model::toggleIncludeHidden)
-            if (page.pagination.hasPrevious) item("sessions-previous", contentType = "pagination") {
+            if (ranked == null) agentsDirectoryBarItem(sidebar != null, page, directory, model::toggleIncludeHidden)
+            else highlightStatus(ranked, tree.isEmpty() && needsYou.isEmpty())
+            if (ranked == null && page.pagination.hasPrevious) item("sessions-previous", contentType = "pagination") {
                 JTextButton(stringResource(R.string.agents_page_previous), model::loadPrevious)
             }
             tree.forEach { entry ->
@@ -742,6 +749,10 @@ internal fun AgentsScreen(
                     }
                     is TreeGroupEntry -> item(entry.key, contentType = if (entry.space) "space" else "section") {
                         val group = entry.group
+                        if (ranked != null) {
+                            HighlightHeading(ranked, group, page.settings.query.isBlank())
+                            return@item
+                        }
                         if (entry.startsProjectGroup) JSectionHeader(
                             group.workspaceProject?.group?.name ?: stringResource(R.string.agents_other_projects),
                         )
@@ -875,7 +886,8 @@ internal fun AgentsScreen(
                                 onClose = closeSwipe(row, operations.busy) { operationDialog = AgentOperationDialog.Close(row.session) },
                                 launcher = entry.launcher, branch = entry.branch, hideState = entry.inStateSection,
                                 requestCount = cardCounts[row.session.key] ?: 0, card = requestCards[row.session.key],
-                                mixesComputers = mixesComputers || page.preferences.grouping == AgentGrouping.Recent, showHost = showHost, style = page.preferences.rowStyle,
+                                highlightReason = highlightsList?.reasons?.get(row.session.key)?.reasonText(now),
+                                mixesComputers = ranked != null || mixesComputers || page.preferences.grouping == AgentGrouping.Recent, showHost = showHost, style = page.preferences.rowStyle,
                                 preferHerdrTabName = page.preferences.prefersHerdrTabName(row.session),
                                 heldChildren = heldChildrenByParent[row.session.key].orEmpty(),
                                 onOpenSubagents = { openRowSubagents(row) },
@@ -931,7 +943,9 @@ internal fun AgentsScreen(
                     }
                     is TreeShowAllEntry -> item(entry.key, contentType = "idle") {
                         val slot = repoSlots[entry.key]
-                        AgentShowAllRow(entry.count, entry.expanded, onClick = { model.showAll(entry.group, !entry.expanded) },
+                        AgentShowAllRow(entry.count, entry.expanded, onClick = {
+                            if (ranked != null) ranked.expanded = !entry.expanded else model.showAll(entry.group, !entry.expanded)
+                        },
                             modifier = if (slot != null) Modifier.repoCard(slot.first, slot.last) else Modifier, depth = slot?.level ?: entry.depth)
                     }
                 }
@@ -965,7 +979,7 @@ internal fun AgentsScreen(
             }
     }
     // State Cards float on the page, each a card of its own: By Repository's cards give way to them, as iOS's do (#4338 A9).
-    JAgentHomeSurface(page.preferences.grouping == AgentGrouping.Repo && page.preferences.display != AgentListDisplay.Cards) {
+    JAgentHomeSurface(repoTree && page.preferences.display != AgentListDisplay.Cards) {
     Box(Modifier.fillMaxSize()) {
         if (sidebar != null) {
             Column(Modifier.fillMaxSize().imePadding()) {
@@ -999,8 +1013,8 @@ internal fun AgentsScreen(
             connection = connection,
             connectionDetails = connectionDetails,
             onMenu = { menu = true },
-            refreshing = refreshing,
-            onRefresh = model::refresh,
+            refreshing = refreshing || ranked?.refreshing == true && ranked.sections != null,
+            onRefresh = { ranked?.refresh(); model.refresh() },
             listTapMotion = listTapMotion,
             navigator = navigator,
             optionsInSelectedTab = optionsInSelectedTab,
@@ -1025,7 +1039,7 @@ internal fun AgentsScreen(
     AgentsOverlaysHost(overlays, showArchivesState, searchVisibleState, newAgentState, historyMachineState,
         historySessionState, allRequestsState, requestDetailState, model, navigator, metadata, creationModel,
         onMachineSelected, groups, terminalPanes, homeTerminal, sidebar, page, connection, assistant, archives, todos, everyRequest,
-        everySession, everyMachine, requests, delivery, requestHistory, commandInputErrors, now, names, groupings,
+        everySession, everyMachine, requests, delivery, requestHistory, commandInputErrors, now, names, groupingMenu, ranked,
         homeChrome, requestsInMenu, creation, takeoverClient, takeoverCoordinator, feedback, resources,
         open = { open(it) }, reachable = ::reachable)
     OrcaWorktreeDialogs(worktrees)
@@ -1479,7 +1493,7 @@ internal fun AgentsListSettingsMenu(
     menuState: MutableState<Boolean>, showArchivesState: MutableState<Boolean>, searchVisibleState: MutableState<Boolean>,
     allRequestsState: MutableState<Boolean>, model: AgentsViewModel, navigator: Navigator,
     onMachineSelected: (String) -> Unit, terminalPanes: Boolean, homeTerminal: Boolean, sidebar: AgentsSidebarLayout?, page: AgentsPageState,
-    archives: AgentArchivesState?, groupings: List<AgentGrouping>, homeChrome: Boolean, requestsInMenu: Boolean,
+    archives: AgentArchivesState?, groupings: List<GroupingChoice>, ranked: HighlightsView?, homeChrome: Boolean, requestsInMenu: Boolean,
     onNewAgent: (() -> Unit)? = null,
 ) {
     var menu by menuState
@@ -1517,11 +1531,13 @@ internal fun AgentsListSettingsMenu(
         if (archives?.api?.supported == true) add(null to JAction(stringResource(R.string.agents_archives_title), PhIcons.Archive,
             onClick = { showArchives = true }))
         AgentRange.entries.filter { it != AgentRange.History || history.shown(HistoryFilter) }.forEach { range -> add(null to JAction(stringResource(R.string.agents_menu_range, range.label), checked = page.preferences.range == range, onClick = { model.range(range) })) }
-        if (directory.more(DirectoryGrouping) || !homeChrome && directory.shown(DirectoryGrouping)) groupings.forEach { grouping -> add(DirectoryGrouping to JAction(grouping.label, checked = page.preferences.grouping == grouping, onClick = { model.grouping(grouping) })) }
-        if (directory.more(DirectorySort)) addAll(directorySortActions(model, page).map { DirectorySort to it })
+        if (directory.more(DirectoryGrouping) || !homeChrome && directory.shown(DirectoryGrouping)) groupings.forEach { grouping ->
+            add(DirectoryGrouping to JAction(grouping.label, checked = grouping.checked, onClick = { model.grouping(grouping) }))
+        }
+        if (ranked == null && directory.more(DirectorySort)) addAll(directorySortActions(model, page).map { DirectorySort to it })
         if (directory.more(DirectoryStyle)) addAll(directoryStyleActions(model, page).map { DirectoryStyle to it })
         // Recently Used is a flat list: Collapse / Expand All have nothing to fold (iOS AgentsMenus).
-        val recentFlat = page.preferences.grouping == AgentGrouping.Recent
+        val recentFlat = ranked != null || page.preferences.grouping == AgentGrouping.Recent
         if (!recentFlat) {
             add(null to JAction(stringResource(R.string.agents_menu_collapse_all), checked = page.list.allCollapsed, separatorBefore = true, onClick = { model.foldAll(true) }))
             add(null to JAction(stringResource(R.string.agents_menu_expand_all), checked = page.list.groups.isNotEmpty() && page.list.groups.none { it.folded } && page.list.machines.none { it.folded } &&
@@ -1545,7 +1561,7 @@ internal fun AgentsListSettingsMenu(
 private fun AgentsListSettingsSheet(content: @Composable () -> Unit) = content()
 
 @Composable
-private fun AgentsListPlaceholder() {
+internal fun AgentsListPlaceholder() {
     val loading = stringResource(persona.core.designsystem.R.string.designsystem_loading)
     val fill = PersonaTheme.palette.sunken
     val shape = PersonaTheme.shapes.controlShape
@@ -1658,6 +1674,7 @@ internal fun SlotRow(
     onOpenSide: ((SessionKey) -> Unit)? = null,
     /** Flat Agents directory row (#26541): always names the computer, shows a fallback preview, and uses pending-approval plurals. */
     directDirectory: Boolean = false,
+    highlightReason: String? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     val session = row.session
@@ -1702,6 +1719,7 @@ internal fun SlotRow(
         agent = session.agentLabel.takeIf { !session.isClaude && source == null },
         statusText = content.stateWord?.text(),
         facts = buildList {
+            highlightReason?.let { add(RowFact(it)) }
             // Where its closeout stands on merged and deployed (#3612), first: the facts' line is cut at its end.
             session.closeoutFacts.forEach { add(RowFact(it.text.text(), caution = it.contradicted)) }
             // Place-line layouts say where it runs, its source, model and to-do on the third line ([place]); view only stays a fact.

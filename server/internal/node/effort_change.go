@@ -31,19 +31,10 @@ func (d updateDeps) CheckEffortPane(ctx context.Context, pane string) error {
 func (d updateDeps) StrayPicker(ctx context.Context, pane string) (bool, error) {
 	return d.n.strayEffortPicker(ctx, pane)
 }
-func (d updateDeps) PersistEffort(id, effort string) {
+func (d updateDeps) ConfirmModelEffort(id, effort string) {
 	n := d.n
 	if n.state != nil {
-		n.state.update(id, func(st *sessionState) bool {
-			if st.ModelEffort == effort && (st.AppEffort == "" || st.AppEffort == effort) {
-				return false
-			}
-			st.ModelEffort = effort
-			if st.AppEffort != "" {
-				st.AppEffort = effort
-			}
-			return true
-		})
+		n.state.confirmModelEffort(id, effort)
 	}
 	if serving := n.switches().serving(); serving != nil && serving != n {
 		serving.notifySessionsSoon()

@@ -215,6 +215,40 @@ func TestEarlyEventCompletenessSurvivesInitialListRevisionFence(t *testing.T) {
 	}
 }
 
+func TestSessionsChangedNullIsCompleteEmptyList(t *testing.T) {
+	d := newTestDevices(t)
+	a, b := net.Pipe()
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+	peer := rpc.New("m", a)
+	m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh"})
+	m.mu.Lock()
+	m.peer, m.online, m.initialListDone, m.sessionsListed = peer, true, true, true
+	m.mu.Unlock()
+	d.addEntry(m)
+
+	for _, tc := range []struct {
+		name     string
+		params   string
+		complete bool
+	}{
+		{name: "explicit null", params: `{"sessions":null}`, complete: true},
+		{name: "empty array", params: `{"sessions":[]}`, complete: true},
+		{name: "missing member", params: `{}`, complete: false},
+		{name: "null marked incomplete", params: `{"sessions":null,"incomplete":true}`, complete: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.onEvent("sessions.changed", json.RawMessage(tc.params))
+			_, ok, complete := d.SessionsSnapshot("box")
+			if !ok {
+				t.Fatal("machine missing")
+			}
+			if complete != tc.complete {
+				t.Fatalf("SessionsSnapshot complete=%v, want %v", complete, tc.complete)
+			}
+		})
+	}
+}
+
 func TestSessionsSnapshotConcurrentReadWrite(t *testing.T) {
 	d := newTestDevices(t)
 	a, b := net.Pipe()

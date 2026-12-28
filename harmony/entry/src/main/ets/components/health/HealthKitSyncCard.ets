@@ -28,23 +28,32 @@ export struct HealthKitSyncCard {
   @Local private healthSyncSummary: HealthKitDailySummary | undefined = undefined;
   @Local private healthSyncBusy: boolean = false;
   private active: boolean = false;
-  private healthSyncRevision: number = 0;
+  private scopeEpoch: number = 0;
+  private refreshSeq: number = 0;
+  private opSeq: number = 0;
 
   aboutToAppear(): void {
     this.active = true;
-    this.healthSyncRevision++;
+    this.scopeEpoch++;
+    this.refreshSeq++;
+    this.opSeq++;
+    this.healthSyncBusy = false;
     this.refreshHealthKitSyncState().catch(() => {});
   }
 
   aboutToDisappear(): void {
     this.active = false;
-    this.healthSyncRevision++;
+    this.scopeEpoch++;
+    this.refreshSeq++;
+    this.opSeq++;
     this.healthSyncBusy = false;
   }
 
   @Monitor('model', 'model.profile')
   profileChanged(): void {
-    this.healthSyncRevision++;
+    this.scopeEpoch++;
+    this.refreshSeq++;
+    this.opSeq++;
     this.healthSyncEnabled = false;
     this.healthSyncState = 'unavailable';
     this.healthSyncSummary = undefined;
@@ -56,8 +65,7 @@ export struct HealthKitSyncCard {
 
   @Monitor('model.connected')
   connectionChanged(): void {
-    if (!this.active) return;
-    this.healthSyncRevision++;
+    if (!this.active || this.healthSyncBusy) return;
     this.refreshHealthKitSyncState().catch(() => {});
   }
 
@@ -70,13 +78,22 @@ export struct HealthKitSyncCard {
     catch (_) { return undefined; }
   }
 
-  private isHealthSyncCurrent(rev: number, scope: string): boolean {
-    return this.active && rev === this.healthSyncRevision && scope === this.model.scope() && !this.isDemoSession();
+  private isRefreshCurrent(epoch: number, seq: number, owner: ClientModel, scope: string): boolean {
+    return this.active && epoch === this.scopeEpoch && seq === this.refreshSeq &&
+      this.model === owner && scope === owner.scope() && !this.isDemoSession();
+  }
+
+  private isOpCurrent(epoch: number, seq: number, owner: ClientModel, scope: string): boolean {
+    return this.active && epoch === this.scopeEpoch && seq === this.opSeq &&
+      this.model === owner && scope === owner.scope() && !this.isDemoSession();
   }
 
   private async refreshHealthKitSyncState(): Promise<void> {
-    const rev = ++this.healthSyncRevision;
-    const scope = this.model.scope();
+    if (!this.active || this.healthSyncBusy) return;
+    const epoch = this.scopeEpoch;
+    const seq = ++this.refreshSeq;
+    const owner = this.model;
+    const scope = owner.scope();
     if (this.isDemoSession()) {
       this.healthSyncEnabled = false;
       this.healthSyncState = 'unavailable';
@@ -85,66 +102,100 @@ export struct HealthKitSyncCard {
       return;
     }
     const host = this.hostContext();
-    const optedIn = await nativeHealthSync.isOptedIn(host, scope);
-    if (!this.isHealthSyncCurrent(rev, scope)) return;
-    this.healthSyncEnabled = optedIn;
-    const status = await nativeHealthSync.checkStatus(host);
-    if (!this.isHealthSyncCurrent(rev, scope)) return;
-    this.healthSyncState = status;
+    try {
+      const optedIn = await nativeHealthSync.isOptedIn(host, scope);
+      if (!this.isRefreshCurrent(epoch, seq, owner, scope)) return;
+      this.healthSyncEnabled = optedIn;
+      if (!optedIn) {
+        this.healthSyncSummary = undefined;
+      }
+      const status = await nativeHealthSync.checkStatus(host);
+      if (!this.isRefreshCurrent(epoch, seq, owner, scope)) return;
+      this.healthSyncState = status;
+    } catch (_) {
+      if (this.isRefreshCurrent(epoch, seq, owner, scope)) {
+        this.healthSyncState = 'error';
+      }
+    }
   }
 
   private async toggleHealthKitSync(enabled: boolean): Promise<void> {
-    if (this.isDemoSession()) return;
-    const rev = ++this.healthSyncRevision;
-    const scope = this.model.scope();
+    if (!this.active || this.isDemoSession() || this.healthSyncBusy) return;
+    const epoch = this.scopeEpoch;
+    const opSeq = ++this.opSeq;
+    this.refreshSeq++;
+    const owner = this.model;
+    const scope = owner.scope();
     const host = this.hostContext() as common.UIAbilityContext | undefined;
+    const previousEnabled = this.healthSyncEnabled;
     this.healthSyncEnabled = enabled;
     this.healthSyncBusy = true;
     try {
-      await nativeHealthSync.setOptIn(host, scope, enabled);
-      if (!this.isHealthSyncCurrent(rev, scope)) return;
+      try {
+        await nativeHealthSync.setOptIn(host, scope, enabled);
+      } catch (_) {
+        if (this.isOpCurrent(epoch, opSeq, owner, scope)) {
+          this.healthSyncEnabled = previousEnabled;
+          this.healthSyncState = 'error';
+        }
+        return;
+      }
+      if (!this.isOpCurrent(epoch, opSeq, owner, scope)) return;
       if (enabled) {
         const authState = await nativeHealthSync.requestAuthorization(host);
-        if (!this.isHealthSyncCurrent(rev, scope) || !this.healthSyncEnabled) return;
+        if (!this.isOpCurrent(epoch, opSeq, owner, scope) || !this.healthSyncEnabled) return;
         this.healthSyncState = authState;
         if (authState === 'ready') {
-          await this.runHealthKitSyncNow(rev, scope);
+          await this.runHealthKitSyncNow(epoch, opSeq, owner, scope);
         }
       } else {
         this.healthSyncSummary = undefined;
         const status = await nativeHealthSync.checkStatus(host);
-        if (!this.isHealthSyncCurrent(rev, scope)) return;
+        if (!this.isOpCurrent(epoch, opSeq, owner, scope)) return;
         this.healthSyncState = status;
       }
+    } catch (_) {
+      if (this.isOpCurrent(epoch, opSeq, owner, scope)) {
+        this.healthSyncState = 'error';
+      }
     } finally {
-      if (rev === this.healthSyncRevision) {
+      if (opSeq === this.opSeq) {
         this.healthSyncBusy = false;
       }
     }
   }
 
-  private async runHealthKitSyncNow(rev: number, scope: string): Promise<void> {
-    if (!this.isHealthSyncCurrent(rev, scope) || !this.healthSyncEnabled) return;
+  private async runHealthKitSyncNow(epoch: number, opSeq: number, owner: ClientModel, scope: string): Promise<void> {
+    if (!this.isOpCurrent(epoch, opSeq, owner, scope) || !this.healthSyncEnabled) return;
     this.healthSyncState = 'syncing';
     const host = this.hostContext() as common.UIAbilityContext | undefined;
-    const result = await nativeHealthSync.syncDailySummary(host, this.waterMl, this.proteinGrams, this.isDemoSession());
-    if (!this.isHealthSyncCurrent(rev, scope) || !this.healthSyncEnabled) return;
-    this.healthSyncState = result.state;
-    if (result.summary) {
-      this.healthSyncSummary = result.summary;
+    try {
+      const result = await nativeHealthSync.syncDailySummary(host, this.waterMl, this.proteinGrams, this.isDemoSession());
+      if (!this.isOpCurrent(epoch, opSeq, owner, scope) || !this.healthSyncEnabled) return;
+      this.healthSyncState = result.state;
+      if (result.summary) {
+        this.healthSyncSummary = result.summary;
+      }
+    } catch (_) {
+      if (this.isOpCurrent(epoch, opSeq, owner, scope)) {
+        this.healthSyncState = 'error';
+      }
     }
   }
 
   private async triggerHealthKitSyncNow(): Promise<void> {
-    if (this.isDemoSession() || !this.healthSyncEnabled || this.healthSyncBusy || this.healthSyncState === 'syncing') return;
+    if (!this.active || this.isDemoSession() || !this.healthSyncEnabled || this.healthSyncBusy || this.healthSyncState === 'syncing') return;
     Haptics.tap();
-    const rev = ++this.healthSyncRevision;
-    const scope = this.model.scope();
+    const epoch = this.scopeEpoch;
+    const opSeq = ++this.opSeq;
+    this.refreshSeq++;
+    const owner = this.model;
+    const scope = owner.scope();
     this.healthSyncBusy = true;
     try {
-      await this.runHealthKitSyncNow(rev, scope);
+      await this.runHealthKitSyncNow(epoch, opSeq, owner, scope);
     } finally {
-      if (rev === this.healthSyncRevision) {
+      if (opSeq === this.opSeq) {
         this.healthSyncBusy = false;
       }
     }
@@ -189,8 +240,9 @@ export struct HealthKitSyncCard {
           Toggle({ type: ToggleType.Switch, isOn: this.healthSyncEnabled })
             .selectedColor(Colors.healthRose)
             .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
+            .enabled(!this.healthSyncBusy)
             .onChange((isOn: boolean) => {
-              if (isOn !== this.healthSyncEnabled) {
+              if (!this.healthSyncBusy && isOn !== this.healthSyncEnabled) {
                 this.toggleHealthKitSync(isOn).catch(() => {});
               }
             })

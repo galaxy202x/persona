@@ -26,7 +26,7 @@ func TestReceiveFullSessionFlagForwarded(t *testing.T) {
 	}`)
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, phase1Message("om_full_1", "u1", "oc1")); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", phase1Message("om_full_1", "u1", "oc1")); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 || !h.turns[0].FullSession {

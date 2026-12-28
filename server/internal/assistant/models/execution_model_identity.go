@@ -16,6 +16,27 @@ type execModelScope struct{ machine, launcher string }
 // semantics.
 var claudeTierAliases = []string{"opus", "sonnet", "haiku", "fable"}
 
+// applyClaudeModelRows extracts Claude Code tier aliases from rows into d.modelAliases and returns a cloned slice
+// whose alias rows are rewritten to their resolved canonical model IDs, keeping warm-cache and cold-probe declarations consistent.
+func (d *ExecDecl) applyClaudeModelRows(machine, launcher string, rows []proto.AgentModel) []proto.AgentModel {
+	if len(rows) == 0 {
+		return rows
+	}
+	if d.modelAliases == nil {
+		d.modelAliases = map[execModelScope]execModelAliases{}
+	}
+	out := slices.Clone(rows)
+	a := execModelAliases{}
+	a.addRows(out, d.noAliasContextMarker[launcher])
+	d.modelAliases[execModelScope{machine: machine, launcher: launcher}] = a
+	for i, row := range out {
+		if target, _ := d.modelAlias(machine, launcher, row.ID); target != "" {
+			out[i].ID = target
+		}
+	}
+	return out
+}
+
 // claudePickAlias is id as one of claudeTierAliases, with its context marker if it has one; "" for anything else.
 func claudePickAlias(id string) string {
 	id = strings.ToLower(strings.TrimSpace(id))

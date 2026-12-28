@@ -102,7 +102,7 @@ func TestStuckWatchWaitsForOpenAndQueuedPlans(t *testing.T) {
 	p.State = planStarted
 	p.Tasks[0].TodoID = task.TodoID
 	p.Tasks[0].Queue = &TaskQueue{Key: workspaceQueueKey}
-	if moved, err := s.movePlan(ctx, p, planOpen); err != nil || !moved {
+	if moved, err := s.movePlanVersion(ctx, p, planOpen, nil); err != nil || !moved {
 		t.Fatalf("save admitted plan: %t, %v", moved, err)
 	}
 	if got := s.stuckWatch(ctx, wakeAt, nil); len(got) != 0 {

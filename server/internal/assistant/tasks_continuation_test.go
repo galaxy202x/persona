@@ -99,7 +99,7 @@ func TestContinuationUnknownStartKeepsPredecessor(t *testing.T) {
 		t.Fatalf("unknown start dispatched %d times", len(starts))
 	}
 	next := PlanTask{ReuseTodo: todo.ID, Continues: todo.ID}
-	if _, err := e.s.takeTodoForTask(ctx, "next-plan", "m1", &next); err == nil {
+	if _, _, err := e.s.takeTodoForTask(ctx, "next-plan", "m1", &next); err == nil {
 		t.Fatal("another plan could dispatch before the previous start was confirmed")
 	}
 	assertOneStopFor(t, e.todoEnv, "agent01")
@@ -226,9 +226,7 @@ func TestContinuationStopFailureDoesNotSplitOrReleaseTodo(t *testing.T) {
 	if todoCount(e.s) != 1 || len(e.f.starts) != 0 || todoNow(e.s, "todo_x").Agents[0].ReleasedAt != nil {
 		t.Fatalf("failed takeover changed ownership or started a replacement: %q", result)
 	}
-	e.s.tasks.mu.Lock()
-	defer e.s.tasks.mu.Unlock()
-	if e.s.tasks.reusing["todo_x"] {
+	if held, busy := e.s.tasks.starts.TakeoverStatus("todo_x"); held || busy {
 		t.Fatal("failed takeover retained its admission hold")
 	}
 }
@@ -557,11 +555,10 @@ func TestContinuationTakeoverHoldPreventsConcurrentReplacement(t *testing.T) {
 	putTodo(e.s, Todo{ID: "todo_x", Title: "Ship the fix", Origin: "m1",
 		Agents: []TodoAgent{{MachineID: "box", SessionID: "agent01"}}})
 	task := PlanTask{ReuseTodo: "todo_x", Continues: "todo_x"}
-	if _, err := e.s.takeTodoForTask(ctx, "first-plan", "m1", &task); err != nil {
-		t.Fatal(err)
-	}
-	defer e.s.releaseTakenTodo("todo_x")
-	if _, err := e.s.takeTodoForTask(ctx, "second-plan", "m1", &task); err == nil || !strings.Contains(err.Error(), "another plan") {
+	_, hold, err := e.s.takeTodoForTask(ctx, "first-plan", "m1", &task)
+	mustDo(t, err)
+	defer e.s.tasks.starts.Finish(hold, proto.Session{}, false)
+	if _, _, err := e.s.takeTodoForTask(ctx, "second-plan", "m1", &task); err == nil || !strings.Contains(err.Error(), "another plan") {
 		t.Fatalf("concurrent continuation was not refused: %v", err)
 	}
 	if len(e.f.stopped) != 1 || todoCount(e.s) != 1 {

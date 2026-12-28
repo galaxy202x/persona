@@ -181,9 +181,6 @@ export const isPersonaStateDir = (name: string): boolean => name === ".persona" 
 export const canonicalAppURL = (url: string): string => url.replace(/^jarvis:\/\//i, "persona://");
 export const isAppLink = (url: string): boolean => APP_SCHEMES.has(/^([a-z]+):\/\//i.exec(url)?.[1]?.toLowerCase() ?? "");
 export const PERSONA_SERVERS = new Set(["persona", "jarvis"]);
-export { CLIENT_HEADERS } from "./early-contract";
-export const OP_HEADERS = ["X-Persona-Op-Id", "X-Jarvis-Op-Id"] as const;
-export const CSRF_HEADERS = ["X-Persona-CSRF", "X-Jarvis-CSRF"] as const;
 export const CONTEXT_TAG_RE = /<(\s*\/?\s*(?:persona|jarvis)-context\b)/gi;
 export const ESCAPED_CONTEXT_TAG_RE = /&lt;(\s*\/?\s*(?:persona|jarvis)-context\b)/gi;
 // Escaped client-parsed attachment wrapper from the hub's GuestQuestionBody; restored only after real bare-tag
@@ -288,52 +285,13 @@ const LEGACY_CODEX_ROUTE_NOTICES = new Set([
 export const isLegacyCodexRouteNotice = (text?: string): boolean => Boolean(text && LEGACY_CODEX_ROUTE_NOTICES.has(text.trim()));
 export const legacyBuiltins = ["jarvis", "jarvis-circuit", "jarvis-pixel", "jarvis-facet", "jarvis-blob"];
 
-/** Apply only to typed session objects; tool input and message text stay opaque. */
-export function compatibleSession<T extends { started_by_persona?: boolean }>(s: T): T {
-  if (!s || typeof s !== "object") return s;
-  const old = (s as T & { started_by_jarvis?: unknown }).started_by_jarvis;
-  return s.started_by_persona === undefined && typeof old === "boolean" ? { ...s, started_by_persona: old } : s;
-}
-
 /** Normalize REST/session-event envelopes, not arbitrary keys within messages or tool arguments. */
 export function compatibleEnvelope<T>(value: T): T {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const v = value as Record<string, unknown>;
-  if (Array.isArray(v.sessions)) return { ...v, sessions: v.sessions.map(s => compatibleSession(s)) } as T;
-  if (Array.isArray(v.upsert)) return { ...v, upsert: v.upsert.map(s => compatibleSession(s)) } as T;
   if (Array.isArray(v.looks)) return { ...v, looks: v.looks.map(l => l.source === "builtin" ? { ...l, id: canonicalBuiltin(l.id), app_icon: canonicalBuiltin(l.app_icon) } : l), current: compatibleEnvelope(v.current) } as T;
   if (typeof v.effective === "string") return { ...v, id: typeof v.id === "string" ? canonicalBuiltin(v.id) : v.id, effective: canonicalBuiltin(v.effective) } as T;
-  if (v.session && typeof v.session === "object") return { ...v, session: compatibleSession(v.session) } as T;
   return value;
-}
-
-const rewriteFileTags = (s: string) => s.replace(/<\s*\/?\s*(?:persona|jarvis)-file\b[^>]*>/gi, tag =>
-  tag.replace(/(^<\s*\/?\s*)persona-(file)/i, "$1jarvis-$2").replace(/(\burl=["'])persona:\/\//g, "$1jarvis://"));
-
-/** Old-default wire spelling, until the target explicitly advertises the new identifiers.
- *  Rewrites only outer matched protocol context block tags and standalone file tags, never literal tags inside bodies or prose. */
-export function messageForHub(text: string, features: readonly string[] = hubFeatures): string {
-  if (features.includes("persona_contracts_v1") || !text.includes("persona-")) return text;
-  const blocks = findContextBlocks(text);
-  if (!blocks.length) return rewriteFileTags(text);
-  let out = "", prev = 0;
-  for (const b of blocks) {
-    if (b.start > prev) out += rewriteFileTags(text.slice(prev, b.start));
-    out += text.slice(b.start, b.openEnd).replace(/^<persona-context(?=[\s>])/, `<${LEGACY_SCHEME}-context`).replace(/(\burl=["'])persona:\/\//g, "$1jarvis://")
-      + b.body
-      + text.slice(b.closeAt, b.end).replace(/^<\/persona-context(?=[\s>])/, `</${LEGACY_SCHEME}-context`);
-    prev = b.end;
-  }
-  return out + (prev < text.length ? rewriteFileTags(text.slice(prev)) : "");
-}
-
-/** Only message submission endpoints contain generated attachment/context markup. */
-export function requestForHub(path: string, json: unknown, features: readonly string[] = hubFeatures): unknown {
-  if (path === "/looks/current" && json && typeof json === "object" && "id" in json && typeof json.id === "string") return { ...json, id: builtinForHub(json.id, features) };
-  if (!json || typeof json !== "object" || Array.isArray(json) || !/(?:\/messages|\/queue|\/fork|\/rewind|\/sessions|\/assistant\/(?:send|conversations))\/?$/.test(path)) return json;
-  const body = { ...json } as Record<string, unknown>;
-  for (const field of ["text", "prompt"]) if (typeof body[field] === "string") body[field] = messageForHub(body[field], features);
-  return body;
 }
 
 export const URL_SIGN_FEATURE = "url_sign";
@@ -353,4 +311,3 @@ export const focusSource = (source: unknown): "client" | "persona" | "other" => 
 
 const BUILTIN_ALIASES: Record<string, string> = { jarvis: "persona-visor", "jarvis-circuit": "persona-circuit", "jarvis-pixel": "persona-pixel", "jarvis-facet": "persona-facet", "jarvis-blob": "persona-blob" };
 export const canonicalBuiltin = (id: string): string => BUILTIN_ALIASES[id] ?? id;
-export const builtinForHub = (id: string, features: readonly string[] = hubFeatures): string => features.includes("persona_contracts_v1") ? id : Object.entries(BUILTIN_ALIASES).find(([, value]) => value === id)?.[0] ?? id;

@@ -104,8 +104,10 @@ func nonGitAutoReviewTask(t *testing.T, store Store, dir, mode string, repos []B
 		task.WorkspaceResolved = res
 	})
 	if mode == workspaceExisting {
-		s.releaseWorkspaceClaimsOnly(todo.ID)
-		failSupervisionIf(t, !s.preclaimWorkspace(t.Context(), "box", dir, todo.ID), "could not claim existing non-git workspace %q", dir)
+		s.tasks.workspaces.Release(todo.ID)
+		if id, _, _ := s.tasks.workspaces.Reserve(t.Context(), s, "box", dir, todo.ID, false); id != "" {
+			t.Fatalf("could not claim existing non-git workspace %q", dir)
+		}
 	}
 	setReviewWorkMode(t, s, todo, assistantwire.WorkModeExecute)
 	reviewConfigured(f)
@@ -192,7 +194,7 @@ func TestAutoReviewNonGitOwnershipGuards(t *testing.T) {
 					task.WorkspaceInferred = false
 					task.WorkspaceResolved = &TaskWorkspaceResolved{Machine: "box", Path: nonGitWorkspace}
 				})
-				s.releaseWorkspaceClaimsOnly(todo.ID)
+				s.tasks.workspaces.Release(todo.ID)
 			},
 		},
 	} {

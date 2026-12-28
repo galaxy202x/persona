@@ -1283,6 +1283,9 @@ func TestCodexStartRefusedItsFirstMessageLeavesNothing(t *testing.T) {
 			return before(method, p)
 		}
 	}
+	stuck := func(_ *testing.T, f *fakeHerdr, _ *remoteFixture, _ string) {
+		f.reply("tab.close", herdrFail{Code: "unavailable", Message: "terminal unavailable"})
+	}
 	for _, tc := range []struct {
 		name   string
 		before func(t *testing.T, f *fakeHerdr, rf *remoteFixture, rollout string) // the terminal is up, the message not sent
@@ -1315,15 +1318,10 @@ func TestCodexStartRefusedItsFirstMessageLeavesNothing(t *testing.T) {
 				return before(method, p)
 			}
 		}, proto.CodeAgentStartStalled, 0, false, false},
-		{"its tab cannot be closed", func(_ *testing.T, f *fakeHerdr, _ *remoteFixture, _ string) {
-			f.reply("tab.close", herdrFail{Code: "unavailable", Message: "terminal unavailable"})
-		}, proto.CodeAgentStartStalled, 1, false, true},
-		{"its tab cannot be closed, and somebody writes in it later", func(_ *testing.T, f *fakeHerdr, _ *remoteFixture, _ string) {
-			f.reply("tab.close", herdrFail{Code: "unavailable", Message: "terminal unavailable"})
-		}, proto.CodeAgentStartStalled, 1, false, false},
-		{"its tab cannot be closed, and it is being restarted later", func(_ *testing.T, f *fakeHerdr, _ *remoteFixture, _ string) {
-			f.reply("tab.close", herdrFail{Code: "unavailable", Message: "terminal unavailable"})
-		}, proto.CodeAgentStartStalled, 1, false, false},
+		{"its tab cannot be closed", stuck, proto.CodeAgentStartStalled, 1, false, true},
+		{"its tab cannot be closed, and Codex does not archive it either", stuck, proto.CodeAgentStartStalled, 1, false, false},
+		{"its tab cannot be closed, and somebody writes in it later", stuck, proto.CodeAgentStartStalled, 1, false, false},
+		{"its tab cannot be closed, and it is being restarted later", stuck, proto.CodeAgentStartStalled, 1, false, false},
 		{"Codex does not archive it", func(_ *testing.T, _ *fakeHerdr, rf *remoteFixture, _ string) {
 			rf.archive, rf.drop = nil, "thread/archive"
 		}, "codex_refused", 1, false, false},
@@ -1350,10 +1348,9 @@ func TestCodexStartRefusedItsFirstMessageLeavesNothing(t *testing.T) {
 					made.close()
 				}
 				if tc.before != nil {
-					rollout := rolloutPath(home, remoteRaw)
 					rf.mu.Lock()
 					defer rf.mu.Unlock()
-					tc.before(t, f, rf, rollout)
+					tc.before(t, f, rf, rolloutPath(home, remoteRaw))
 				}
 			})
 			start := func() (*proto.Session, error) {
@@ -1375,10 +1372,12 @@ func TestCodexStartRefusedItsFirstMessageLeavesNothing(t *testing.T) {
 			} else if strings.HasSuffix(tc.name, "later") {
 				appendLine(t, rolloutPath(home, remoteRaw), `{"timestamp":"2026-01-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user"}}`)
 			}
-
 			f.reply("tab.close", map[string]any{"type": "ok"})
 			rf.mu.Lock()
-			rf.reject, rf.hangup, rf.drop = "", "", ""
+			unanswered := strings.HasSuffix(tc.name, "archive it either")
+			if rf.reject, rf.hangup, rf.drop = "", "", ""; unanswered {
+				rf.archive, rf.drop = nil, "thread/archive"
+			}
 			rf.mu.Unlock()
 			if tc.code == "" || strings.HasPrefix(tc.name, "the connection") {
 				return // its connection is gone, and nobody starts it again by itself
@@ -1387,12 +1386,13 @@ func TestCodexStartRefusedItsFirstMessageLeavesNothing(t *testing.T) {
 			if err != nil || s.SessionID != second || archiveIn(t, home, second) || archiveIn(t, home, remoteRaw) != tc.healed {
 				t.Fatalf("started again: %+v, %v; the first session archived %v", s, err, archiveIn(t, home, remoteRaw))
 			}
+			hidden := func() bool { made.mu.Lock(); defer made.mu.Unlock(); return !made.discardedStarts[remoteRaw].IsZero() }()
 			want := tc.closes
-			if tc.healed && !tc.gone {
+			if tc.healed && !tc.gone || unanswered {
 				want++
 			}
-			if closes := len(f.trace("tab.close")); closes != want || len(n.codexAbandoned) != 0 {
-				t.Fatalf("%d tries to close a tab, want %d; still to close: %v", closes, want, n.codexAbandoned)
+			if closes := len(f.trace("tab.close")); closes != want || len(n.codexAbandoned) != 0 || hidden != (tc.healed || tc.code == "codex_refused" || unanswered) {
+				t.Fatalf("%d tries to close a tab, want %d; still to close: %v; the first thread is kept out of the list: %v", closes, want, n.codexAbandoned, hidden)
 			}
 		})
 	}

@@ -547,6 +547,7 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 		}
 		if len(needMeta) > 0 && scopeBlocked["meta"] == nil {
 			metas, failed, err := r.batchDocMeta(ctx, direct, needMeta)
+			var metaBatchErr error
 			if err != nil {
 				if fatal(err) {
 					return err
@@ -559,7 +560,11 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 					case wire.ErrKindScope:
 						r.noteScopeGap("meta", err.Error())
 						scopeBlocked["meta"] = err
+					default:
+						metaBatchErr = err
 					}
+				} else {
+					metaBatchErr = err
 				}
 			}
 			for _, i := range needMeta {
@@ -604,6 +609,8 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 					}
 				} else if code, ok := failed[tok]; ok {
 					direct[i].metaFailCode = code
+				} else if metaBatchErr != nil {
+					direct[i].metaErr = metaBatchErr
 				}
 			}
 		}
@@ -621,14 +628,19 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 				r.markPendingFailure(c.objToken, linkStatusScopeMissing, reason, 0)
 				continue
 			}
-			if c.objType == "file" && c.title == "" {
+			if needsMetaBeforeRead(c.objType, c.title) {
 				if serr := scopeBlocked["meta"]; serr != nil {
 					reason := unreadableReason(serr)
 					r.recordUnreadableEntries(c.resource, c.entries, c.objToken, c.objType, c.alias, c.url, reason, c.signals...)
 					r.markPendingFailure(c.objToken, linkStatusScopeMissing, reason, 0)
 					continue
 				}
-				if c.metaFailCode != 0 {
+				if c.metaErr != nil {
+					r.fail("links:"+c.objToken, c.metaErr)
+					r.markPendingFailure(c.objToken, linkStatusFailed, unreadableReason(c.metaErr), transientLinkRetryWait)
+					continue
+				}
+				if c.objType == "file" && c.metaFailCode != 0 {
 					reason := fmt.Sprintf("unreadable: drive metadata failed (code %d)", c.metaFailCode)
 					r.recordUnreadableEntries(c.resource, c.entries, c.objToken, c.objType, c.alias, c.url, reason, c.signals...)
 					if isPermissionCode(c.metaFailCode) {
@@ -695,4 +707,19 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 		r.partial = true
 	}
 	return nil
+}
+
+// needsMetaBeforeRead reports whether a linked candidate requires Drive metadata when its title is still unknown:
+// Drive files need their filename extension to decide whether to download text (otherwise fileBody would drop them as
+// non-text), and metadata-only types (doc, mindnote, slides) have no separate content endpoint.
+func needsMetaBeforeRead(objType, title string) bool {
+	if title != "" {
+		return false
+	}
+	switch objType {
+	case "docx", "sheet", "bitable":
+		return false
+	default:
+		return true
+	}
 }

@@ -203,10 +203,7 @@ func TestSpeakRefusesBeforeASession(t *testing.T) {
 
 // Without an upstream set up: 503 no_upstream, as a call's error.
 func TestSpeakWithoutAnUpstream(t *testing.T) {
-	cfg, err := Merge(Sources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := Config{}
 	pl := New(cfg, "http://127.0.0.1:1", "hubtoken", log.New(io.Discard, "", 0))
 	srv := httptest.NewServer(pl.Handler())
 	defer srv.Close()

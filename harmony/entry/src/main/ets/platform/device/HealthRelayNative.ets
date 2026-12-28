@@ -631,7 +631,10 @@ export class HealthRelaySnapshotCache implements HealthRelayCache {
       return;
     }
     const scope = accountKey || this.environment.scope();
-    for (const typeName of Array.from(this.knownKeys)) {
+    const toRemove = new Set<string>(this.knownKeys);
+    const persisted = await nativeHealthSync.listWatchedSnapshotTypesForCleanup(backing, scope, 'relay_');
+    for (let i = 0; i < persisted.length; i++) toRemove.add(persisted[i]);
+    for (const typeName of Array.from(toRemove)) {
       // The captured backing belongs to the retiring account. Its cleanup method bypasses the
       // already-false live-scope check while retaining exact key and epoch validation.
       await nativeHealthSync.removeWatchedSampleSnapshot(backing, typeName, scope, true);

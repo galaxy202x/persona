@@ -122,6 +122,54 @@ func (a *InboxAgent) StartDue(now time.Time) bool {
 	return (a.RetryAfter == nil || !a.RetryAfter.After(now)) && (a.DebounceUntil.IsZero() || !a.DebounceUntil.After(now))
 }
 
+func (it *InboxItem) RetryableFailure() bool {
+	failed := it.Handling != nil && it.Handling.State == HandlingFailed ||
+		it.Handling == nil && it.Agent != nil && it.Agent.State == AgentFailed
+	return it.Open() && failed && CurrentSuggestion(it) == nil && (it.Agent == nil || !it.Agent.SavingRetry())
+}
+
+func (it *InboxItem) PrepareRetry(now time.Time) string {
+	a := &InboxAgent{Task: it.Summary, Reason: it.Reason}
+	if it.Agent != nil {
+		*a = *it.Agent
+		a.Pending = slices.Clone(a.Pending)
+		// The explicit retry schedules delivery of every retained note, including held source notices.
+		for index := range a.Pending {
+			a.Pending[index].Deferred = false
+		}
+	}
+	reason := a.Error
+	if h := it.Handling; h != nil {
+		reason = h.Error
+		if a.SessionID == "" {
+			a.MachineID, a.SessionID = h.MachineID, h.SessionID
+		}
+	}
+	// The superseded turn cannot write suggestions or finish an in-flight delivery against the new attempt.
+	a.ProcessingTurn = rand.Text()
+	a.Back, a.Wake, a.DeferredAt, a.WakeSlot = "", false, nil, false
+	a.Attempts, a.RetryAfter, a.DebounceUntil, a.StartedAt, a.DraftedAt, a.RecoveryAttempts, a.TurnRetries = 0, nil, time.Time{}, &now, nil, 0, 0
+	a.Lost = inboxreconcile.TrimLostSessions(a.Lost)
+	a.ClearDeliveryBackoff()
+	a.HoldForRetry()
+	it.Agent = a
+	// Of advances when escalation queues source messages. The pending notes above already carry those messages.
+	if a.SessionID != "" && a.Of != it.Last && it.Context != "" {
+		a.QueueNote(InboxNote{Name: prompts.NoteNewMessages, Context: it.Context})
+	}
+	a.Of = it.Last
+	return reason
+}
+
+func (a *InboxAgent) DeferRetry(now time.Time, ready bool) {
+	for index := range a.Pending {
+		a.Pending[index].Deferred = true
+	}
+	if ready {
+		a.DeferredAt, a.Wake = &now, false
+	}
+}
+
 func (a *InboxAgent) HasRetryNote() bool {
 	return slices.ContainsFunc(a.Pending, func(n InboxNote) bool { return n.Retry })
 }

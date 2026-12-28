@@ -89,7 +89,7 @@ func TestLongRunningDiscoverySkipsUnroutableOwner(t *testing.T) {
 func TestDiscoveryLateBindingAndInvalidKeys(t *testing.T) {
 	f := newReconcileFixture()
 	var b Binding
-	m := WithExtensions(f, f, &b)
+	m := WithExtensions(f, &b, f)
 	now := time.Now()
 	m.discoverLongRunning(t.Context(), f, now)
 	if !m.discoverNext.IsZero() || m.rates == nil {
@@ -132,7 +132,7 @@ func routedDiscovery(t *testing.T) (*Module, *routedFixture, *discoveryFleet) {
 	fleet := &discoveryFleet{reconcileFixture: f.reconcileFixture}
 	var b Binding
 	b.Bind(fleet)
-	m := WithExtensions(f, &fixture{snapshots: []w.JobSnapshot{}}, &b)
+	m := WithExtensions(f, &b, &fixture{snapshots: []w.JobSnapshot{}})
 	return &m, f, fleet
 }
 
@@ -157,7 +157,7 @@ func TestRoundWithoutProvidersNeverAsksForDevices(t *testing.T) {
 	now := time.Date(2030, 2, 3, 12, 0, 0, 0, time.UTC)
 	for range 5 {
 		now = now.Add(5 * time.Second)
-		m.round(t.Context(), "", now, false)
+		m.round(t.Context(), nil, now, false)
 	}
 	if f.deviceReads != 0 || !m.discoverNext.IsZero() || f.saves != 0 {
 		t.Fatalf("idle rounds: %d device reads, next discovery %v, %d saves", f.deviceReads, m.discoverNext, f.saves)
@@ -167,11 +167,11 @@ func TestRoundWithoutProvidersNeverAsksForDevices(t *testing.T) {
 	fleet.providers = []string{"alpha"}
 	f.declare("job-a")
 	now = now.Add(5 * time.Second)
-	m.round(t.Context(), "", now, false)
+	m.round(t.Context(), nil, now, false)
 	if f.deviceReads != 1 || f.owner("job-a") != "bg" || !m.discoverNext.Equal(now.Add(discoveryInterval)) {
 		t.Fatalf("first provider: %d device reads, owner %q, next discovery %v", f.deviceReads, f.owner("job-a"), m.discoverNext)
 	}
-	m.round(t.Context(), "", now.Add(5*time.Second), false)
+	m.round(t.Context(), nil, now.Add(5*time.Second), false)
 	if f.deviceReads != 1 {
 		t.Fatalf("a round within the discovery period asked for devices: %d reads", f.deviceReads)
 	}

@@ -46,9 +46,12 @@ export class SavedPromptsStore {
   private boundConnected: boolean = false;
   private scopeEpoch: number = 0;
   private readSeq: number = 0;
+  private orderPending: boolean = false;
+  private hubUnsupported: boolean = false;
+  private localIdSeq: number = 0;
   private stopObservingEvents: (() => void) | undefined = undefined;
 
-  configure(model: ClientModel): boolean {
+  configure(model: ClientModel, skipRefresh: boolean = false): boolean {
     const scope = model.scope();
     const generation = model.connectionGeneration();
     const demo = model.demo;
@@ -66,6 +69,8 @@ export class SavedPromptsStore {
       }
       this.scopeEpoch++;
       this.readSeq++;
+      this.orderPending = false;
+      this.hubUnsupported = false;
       this.boundModel = model;
       this.boundScope = scope;
       this.boundGeneration = generation;
@@ -79,13 +84,20 @@ export class SavedPromptsStore {
       this.stopObservingEvents = model.observeEvents((payload: string, type: string) => {
         this.handleModelEvent(model, payload, type);
       });
-      void this.refresh(model);
+      if (!skipRefresh) {
+        void this.refresh(model);
+      }
       return true;
     }
 
     if (connected !== this.boundConnected) {
       this.boundConnected = connected;
-      void this.refresh(model);
+      if (connected && !demo && !this.hubUnsupported && this.mode === 'local') {
+        this.mode = 'hub';
+      }
+      if (!skipRefresh) {
+        void this.refresh(model);
+      }
       return true;
     }
     return false;
@@ -94,7 +106,16 @@ export class SavedPromptsStore {
   private handleModelEvent(model: ClientModel, payload: string, type: string): void {
     if (model !== this.boundModel) return;
     if (type === 'hello') {
-      void this.refresh(model);
+      if (model.connected) {
+        void this.refresh(model);
+      } else {
+        const epoch = this.scopeEpoch;
+        Promise.resolve().then(() => {
+          if (model === this.boundModel && epoch === this.scopeEpoch) {
+            void this.refresh(model);
+          }
+        });
+      }
       return;
     }
     if (type === 'assistant_saved_prompts') {
@@ -106,14 +127,15 @@ export class SavedPromptsStore {
     }
   }
 
-  private configureIfNeeded(model: ClientModel): void {
+  private configureIfNeeded(model: ClientModel, skipRefresh: boolean = false): void {
     if (
       model !== this.boundModel ||
       model.scope() !== this.boundScope ||
       model.connectionGeneration() !== this.boundGeneration ||
-      model.demo !== this.boundDemo
+      model.demo !== this.boundDemo ||
+      model.connected !== this.boundConnected
     ) {
-      this.configure(model);
+      this.configure(model, skipRefresh);
     }
   }
 
@@ -181,11 +203,9 @@ export class SavedPromptsStore {
   }
 
   async refresh(model: ClientModel): Promise<void> {
-    this.configureIfNeeded(model);
+    this.configureIfNeeded(model, true);
     const epoch = this.scopeEpoch;
     const seq = ++this.readSeq;
-    const generation = model.connectionGeneration();
-    const scope = model.scope();
     const lease = model.captureView(SAVED_PROMPTS_CACHE_KEY);
 
     if (this.prompts.length === 0) {
@@ -236,10 +256,11 @@ export class SavedPromptsStore {
         'GET',
         {},
         '',
-        () => model.owns(generation, scope)
+        () => this.matchesScope(model, epoch) && seq === this.readSeq && model.connected && !model.demo
       );
       if (!this.matchesScope(model, epoch) || seq !== this.readSeq) return;
       const remote = parseSavedPromptsResponse(response);
+      this.hubUnsupported = false;
       this.mode = 'hub';
       this.prompts = remote;
       this.state = 'ready';
@@ -248,7 +269,15 @@ export class SavedPromptsStore {
     } catch (error) {
       if (!this.matchesScope(model, epoch) || seq !== this.readSeq) return;
       const errObj = error as Object;
-      if (this.isUnsupportedStatus(errObj) || this.isOfflineFailure(model, errObj)) {
+      if (this.isUnsupportedStatus(errObj)) {
+        this.hubUnsupported = true;
+        this.mode = 'local';
+        this.prompts = cached.length > 0 ? cached : this.prompts;
+        this.state = 'ready';
+        this.error = '';
+        return;
+      }
+      if (this.isOfflineFailure(model, errObj)) {
         this.mode = 'local';
         this.prompts = cached.length > 0 ? cached : this.prompts;
         this.state = 'ready';
@@ -266,7 +295,7 @@ export class SavedPromptsStore {
     rawName: string,
     rawText: string
   ): Promise<boolean> {
-    this.configureIfNeeded(model);
+    this.configureIfNeeded(model, true);
     const id = (editingId || '').trim();
     const nameCheck = validateSavedPromptName(rawName, this.prompts, id);
     if (!nameCheck.valid) {
@@ -289,11 +318,9 @@ export class SavedPromptsStore {
     }
 
     const epoch = this.scopeEpoch;
-    const generation = model.connectionGeneration();
-    const scope = model.scope();
     const lease = model.captureView(SAVED_PROMPTS_CACHE_KEY);
     const pendingKey = id || '__new__';
-    if (this.isPending(pendingKey)) return false;
+    if (this.orderPending || this.isPending(pendingKey)) return false;
 
     this.setPending(pendingKey, true);
     this.error = '';
@@ -319,7 +346,7 @@ export class SavedPromptsStore {
         method,
         body,
         '',
-        () => model.owns(generation, scope)
+        () => this.matchesScope(model, epoch) && model.connected && !model.demo
       );
       if (!this.matchesScope(model, epoch)) return false;
       const saved = parseSavedPromptResponse(response);
@@ -345,6 +372,7 @@ export class SavedPromptsStore {
       if (!this.matchesScope(model, epoch)) return false;
       const errObj = error as Object;
       if (errObj instanceof HttpFailure && ([405, 501].includes(errObj.status) || (!id && errObj.status === 404))) {
+        this.hubUnsupported = true;
         return await this.saveLocally(model, epoch, lease, id, nameCheck.value, textCheck.value);
       }
       this.error = this.formatFailure(errObj, 'failed');
@@ -384,7 +412,7 @@ export class SavedPromptsStore {
       next = this.prompts.map((p: SavedPrompt) => (p.id === id ? updated : p));
     } else {
       const created: SavedPrompt = {
-        id: 'local-sp-' + String(Date.now()) + '-' + String(this.prompts.length + 1),
+        id: 'local-sp-' + String(Date.now()) + '-' + String(++this.localIdSeq),
         name: cleanName,
         text: cleanText,
         created_at: now,
@@ -405,15 +433,14 @@ export class SavedPromptsStore {
   }
 
   async move(model: ClientModel, id: string, direction: -1 | 1): Promise<boolean> {
-    this.configureIfNeeded(model);
+    this.configureIfNeeded(model, true);
     const reordered = swapSavedPromptOrder(this.prompts, id, direction);
     const changed = reordered.some((p: SavedPrompt, index: number) => p.id !== this.prompts[index]?.id);
-    if (!changed || this.isPending(id)) return false;
+    if (!changed || this.orderPending || this.pendingIds.length > 0) return false;
 
     const epoch = this.scopeEpoch;
-    const generation = model.connectionGeneration();
-    const scope = model.scope();
     const lease = model.captureView(SAVED_PROMPTS_CACHE_KEY);
+    this.orderPending = true;
     this.setPending(id, true);
 
     try {
@@ -434,7 +461,7 @@ export class SavedPromptsStore {
         'PUT',
         orderBody,
         '',
-        () => model.owns(generation, scope)
+        () => this.matchesScope(model, epoch) && model.connected && !model.demo
       );
       if (!this.matchesScope(model, epoch)) return false;
       this.readSeq++;
@@ -448,6 +475,7 @@ export class SavedPromptsStore {
       if (!this.matchesScope(model, epoch)) return false;
       const errObj = error as Object;
       if (this.isUnsupportedStatus(errObj)) {
+        this.hubUnsupported = true;
         return await this.moveLocally(model, epoch, lease, reordered);
       }
       Haptics.error();
@@ -460,6 +488,7 @@ export class SavedPromptsStore {
       return false;
     } finally {
       if (epoch === this.scopeEpoch) {
+        this.orderPending = false;
         this.setPending(id, false);
       }
     }
@@ -482,12 +511,10 @@ export class SavedPromptsStore {
   }
 
   async remove(model: ClientModel, id: string): Promise<boolean> {
-    this.configureIfNeeded(model);
-    if (!id || this.isPending(id)) return false;
+    this.configureIfNeeded(model, true);
+    if (!id || this.orderPending || this.isPending(id)) return false;
 
     const epoch = this.scopeEpoch;
-    const generation = model.connectionGeneration();
-    const scope = model.scope();
     const lease = model.captureView(SAVED_PROMPTS_CACHE_KEY);
     this.setPending(id, true);
 
@@ -506,7 +533,7 @@ export class SavedPromptsStore {
         'DELETE',
         {},
         '',
-        () => model.owns(generation, scope)
+        () => this.matchesScope(model, epoch) && model.connected && !model.demo
       );
       if (!this.matchesScope(model, epoch)) return false;
       this.readSeq++;
@@ -521,8 +548,20 @@ export class SavedPromptsStore {
     } catch (error) {
       if (!this.matchesScope(model, epoch)) return false;
       const errObj = error as Object;
-      if (this.isUnsupportedStatus(errObj)) {
+      if (errObj instanceof HttpFailure && [405, 501].includes(errObj.status)) {
+        this.hubUnsupported = true;
         return await this.removeLocally(model, epoch, lease, id);
+      }
+      if (errObj instanceof HttpFailure && errObj.status === 404) {
+        this.readSeq++;
+        const next = this.prompts.filter((p: SavedPrompt) => p.id !== id);
+        this.prompts = next;
+        this.state = 'ready';
+        this.error = '';
+        await this.writeCache(lease, next);
+        Haptics.success();
+        toastCenter.success(tr('saved_prompts_deleted_toast'));
+        return true;
       }
       Haptics.error();
       toastCenter.error(this.formatFailure(errObj, 'failed'));

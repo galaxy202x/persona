@@ -17,16 +17,16 @@ export async function shareForwardImages(context:common.UIAbilityContext,ready:C
       !canIUse('SystemCapability.DistributedDataManager.UDMF.Core')) throw new Error('share_unavailable');
   } catch (_) { throw new Error('share_unavailable'); }
   const dir=context.cacheDir+'/chat-export';
-  if(!fileIo.accessSync(dir))fileIo.mkdirSync(dir,true);
+  if(!(await fileIo.access(dir)))await fileIo.mkdir(dir,true);
   try {
-    if (fileIo.lstatSync(dir).isSymbolicLink()) throw new Error('share_unavailable');
+    if ((await fileIo.lstat(dir)).isSymbolicLink()) throw new Error('share_unavailable');
   } catch (_) {
     throw new Error('share_unavailable');
   }
-  for(const name of fileIo.listFileSync(dir)){
+  for(const name of await fileIo.listFile(dir)){
     if(!/^[a-f\d-]+-\d+\.png$/i.test(name))continue;
     const path=dir+'/'+name;
-    try{if(Date.now()-fileIo.statSync(path).mtime*1000>86400000)fileIo.unlinkSync(path);}catch(_){}
+    try{if(Date.now()-(await fileIo.stat(path)).mtime*1000>86400000)await fileIo.unlink(path);}catch(_){}
   }
   const width=1080,height=1552,margin=54,step=44;
   const canvas=new OffscreenCanvasRenderingContext2D(width,height,new RenderingContextSettings(true),LengthMetricsUnit.PX);
@@ -41,9 +41,9 @@ export async function shareForwardImages(context:common.UIAbilityContext,ready:C
       const png=await packer.packToData(pixels,{format:'image/png',quality:100});
       if(!valid())throw new Error('request_updated');
       const path=dir+'/'+batch+'-'+String(paths.length+1)+'.png';
-      const f=fileIo.openSync(path,fileIo.OpenMode.CREATE|fileIo.OpenMode.WRITE_ONLY|fileIo.OpenMode.TRUNC|fileIo.OpenMode.NOFOLLOW);
+      const f=await fileIo.open(path,fileIo.OpenMode.CREATE|fileIo.OpenMode.WRITE_ONLY|fileIo.OpenMode.TRUNC|fileIo.OpenMode.NOFOLLOW);
       paths.push(path);
-      try{if(fileIo.writeSync(f.fd,png)!==png.byteLength)throw new Error('share_unavailable');}finally{fileIo.closeSync(f);}
+      try{if((await fileIo.write(f.fd,png))!==png.byteLength)throw new Error('share_unavailable');}finally{try{await fileIo.close(f);}catch(err){const code=err?(err as Object as Record<string,Object>)['code']:undefined;console.warn('cleanup:share_close',typeof code==='number'?code:0);}}
     }finally{try{await packer.release();}catch(_){}try{await pixels.release();}catch(_){}}
     reset();
   };
@@ -96,5 +96,5 @@ export async function shareForwardImages(context:common.UIAbilityContext,ready:C
       for(const path of paths.slice(1))records.addRecord(record(path));
       await new systemShare.ShareController(records).show(context,{});started=true;
     } catch (_) { throw new Error('share_unavailable'); }
-  }finally{if(!started)for(const path of paths)try{fileIo.unlinkSync(path);}catch(_){}}
+  }finally{if(!started)for(const path of paths)try{await fileIo.unlink(path);}catch(_){}}
 }

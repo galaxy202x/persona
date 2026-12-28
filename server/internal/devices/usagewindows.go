@@ -812,6 +812,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		claudeDetails := naming < 0 && namedLocal >= 0 && provider == "claude"
 		if naming >= 0 {
 			acct.Name, acct.Plan = members[naming].Name, members[naming].Plan
+			acct.Forwarded = members[naming].Forwarded
 		} else if claudeDetails {
 			// A Claude persona_account sample owns its plan exclusively via Details.Plan; ignore any
 			// heuristic top-level Name/Plan from local samples (including legacy/restored nodes).

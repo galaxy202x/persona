@@ -7,20 +7,20 @@ import { testFixture } from './support/test-resources.mjs';
 const recordingSdkFiles = new Map();
 const recordingSdkDirectories = new Set();
 const recordingFileIo = {
-  statSync(path) {
+  async stat(path) {
     if (recordingSdkDirectories.has(path) || recordingSdkFiles.has(path)) return {};
     throw new Error('not_found');
   },
-  mkdirSync(path) { recordingSdkDirectories.add(path); },
-  listFileSync(directory) {
+  async mkdir(path) { recordingSdkDirectories.add(path); },
+  async listFile(directory) {
     const prefix = directory + '/';
     return [...recordingSdkFiles.keys()].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
   },
-  readTextSync(path) {
+  async readText(path) {
     if (!recordingSdkFiles.has(path)) throw new Error('not_found');
     return recordingSdkFiles.get(path);
   },
-  unlinkSync(path) {
+  async unlink(path) {
     if (!recordingSdkFiles.delete(path)) throw new Error('not_found');
   }
 };
@@ -556,4 +556,115 @@ test('an invalid audio file reports a local playback error without requesting a 
   platform.playLocal=async()=>{throw new Error('invalid audio');};
   assert.equal(await model.playSelected(),false);assert.equal(model.playingId,'');
   assert.equal(model.error,'phone_record_play_failed');assert.equal(state.calls.length,before);
+});
+
+test('P1 Astra repro: A -> B -> A selection switch and consent withdrawal fences stale async room/consent recovery', async () => {
+  const { model, platform, state } = await opened();
+  const nowIso = new Date().toISOString();
+  const entryA = {
+    id: '00000000-0000-4000-8000-0000000000aa',
+    profileId: state.client.profile.id,
+    hubId: state.client.profile.hubId,
+    managerId: state.client.profile.manager,
+    startedAt: nowIso,
+    endedAt: nowIso,
+    duration: 10,
+    audioBytes: 320000,
+    language: 'zh-CN',
+    title: 'Meeting A',
+    kind: 'meeting',
+    transcript: '',
+    revision: 0,
+    captureState: 'stopped',
+    transcriptionState: 'idle',
+    uploadState: 'idle',
+    serverStatus: '',
+    serverRevision: 0,
+    interrupted: false,
+    error: '',
+    uploadError: '',
+    roomRole: 'listener',
+    askedTranscription: 'hub',
+    effectiveTranscription: 'hub'
+  };
+  const entryB = {
+    ...entryA,
+    id: '00000000-0000-4000-8000-0000000000bb',
+    title: 'Meeting B',
+    askedTranscription: 'device',
+    effectiveTranscription: 'device'
+  };
+  model.entries = [entryA, entryB];
+  state.client.repo = () => ({
+    transport: {
+      meetingCredentialKey: () => 'A'.repeat(43),
+      stream: () => ({ close() {} }),
+      request: async () => '{}'
+    },
+    call: async () => ({})
+  });
+  state.client.observeEvents = () => () => {};
+
+  const firstConsentGate = Promise.withResolvers();
+  let consentCalls = 0;
+  let resumeStoppedCalls = 0;
+  const origResumeStopped = model.hubAudio.resumeStopped.bind(model.hubAudio);
+  model.hubAudio.resumeStopped = (...args) => {
+    resumeStoppedCalls++;
+    return origResumeStopped(...args);
+  };
+
+  platform.loadRoom = async (id) => ({
+    id,
+    profileId: entryA.profileId,
+    hubId: entryA.hubId,
+    managerId: entryA.managerId,
+    startedAt: nowIso,
+    title: 'Meeting',
+    language: 'zh-CN',
+    role: 'listener',
+    privateMark: false,
+    transcription: 'hub',
+    effectiveTranscription: 'hub',
+    lines: [],
+    asks: [],
+    next: 0
+  });
+  platform.saveRoom = async () => {};
+  platform.meetingConsent = async (id) => {
+    consentCalls++;
+    if (consentCalls === 1) {
+      await firstConsentGate.promise;
+    }
+    return {
+      id,
+      profileId: entryA.profileId,
+      hubId: entryA.hubId,
+      managerId: entryA.managerId,
+      endpoint: state.client.profile.baseUrl,
+      pin: state.client.profile.pin,
+      serviceRef: 'svc/asr',
+      serviceName: 'ASR',
+      wifiOnly: true,
+      credentialKey: 'A'.repeat(43)
+    };
+  };
+  platform.clearMeetingConsent = async () => {};
+
+  // 1. Select A (visit #1): enters resumeMeetingAudio and blocks awaiting first meetingConsent(A).
+  model.selectEntry(entryA.id);
+  for (let i = 0; i < 20 && consentCalls === 0; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(consentCalls, 1);
+
+  // 2. Switch A -> B -> A, then withdraw consent on visit #2 before visit #1 resolves.
+  model.selectEntry(entryB.id);
+  model.selectEntry(entryA.id);
+  model.withdrawHubAudio();
+
+  // 3. Visit #1's stale meetingConsent(A) resolves while model.entry is A again!
+  firstConsentGate.resolve();
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+
+  assert.equal(resumeStoppedCalls, 0, 'stale A visit must NEVER restart audio recovery after A -> B -> A and consent withdrawal');
+  await model.dispose();
 });

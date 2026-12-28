@@ -950,6 +950,9 @@ func (j *trJob) sessionGone(s *trSession, err error) {
 	}
 	s.lost = true
 	s.end()
+	if s.up != nil {
+		s.forceClose()
+	}
 	j.usageDone += s.usage
 	j.all = slices.DeleteFunc(j.all, func(x *trSession) bool { return x == s })
 	if s.closing.Load() {

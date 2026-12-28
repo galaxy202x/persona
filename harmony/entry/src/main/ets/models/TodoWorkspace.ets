@@ -1,9 +1,12 @@
 import type { TaskStartRecovery } from './TaskStartRecovery';
+import { OperationSlot } from '../core/OperationSlot';
+import { TodoDirectoryIndex, TodoRelationIndex, TodoStatusIndex } from './TodoSectionIndex';
+import { TodoDeleteWindow } from './TodoDeleteWindow';
 import { ClientModel } from './ClientModel';
 import { HubRepository, segment } from './HubRepository';
 import { taskAckRow, domainDetailRow, readCompleteCursorPages, readLegacyTodoPages, taskRowToWide } from './TaskRouteCompat';
 import { HttpFailure } from '../platform/HubTransport';
-import { todoDetailPatchAccepted } from './PhoneTodoDetailEditor';
+import { todoDetailPatchAccepted, todoInlineChanges } from './PhoneTodoDetailEditor';
 import { ResourceRow, Wire } from './Wire';
 import type { TodoID } from './IDsWire';
 import { TODO_HUB_CHOICES, TODO_HUB_SECTIONS, TodoHubCounts, TodoHubRow, todoHubChoiceIncludes, todoHubLabel } from './TodoHubView';
@@ -31,6 +34,7 @@ import {
 import { todoCalendarYearRange } from '../core/TodoCalendarMath';
 import { localCalendarDayKey } from '../core/TimeRule';
 import {
+  bindPersonalTodoVersion,
   buildPersonalTodoCalendarRequest,
   buildPersonalTodoDelegateRequest,
   buildPersonalTodoItemRequest,
@@ -41,6 +45,7 @@ import {
   parsePersonalTodoDelegation,
   parsePersonalTodoItemResponse,
   parsePersonalTodoPage,
+  planTodoEdit,
   resolvePersonalTodosSource
 } from '../core/PersonalTodos';
 import type {
@@ -48,7 +53,9 @@ import type {
   PersonalTodoDelegation,
   PersonalTodoItem,
   PersonalTodoRequest,
-  PersonalTodosSource
+  PersonalTodosSource,
+  TodoDraft,
+  TodoEditPlan
 } from '../core/PersonalTodos';
 import { type TodoWait, type TodoWaitContact, type TodoWaitPRBlocker, parseTodoWaitKind, parseTodoWaitPRBlocker } from './TodoWaitWire';
 import type { TodoPhonePlacement } from './TodoPhoneSections';
@@ -189,9 +196,8 @@ const TODO_STATUS_ORDER: string[] = ['needs_you', 'checking', 'working', 'follow
 
 interface TodoSeenChange { id:string; manager:string; stamp:string; otherOpen:boolean; }
 
-interface TodoDraft {
-  readonly title: string;
-  readonly notes: string;
+function todoDraftOf(row: TodoWorkspaceItem): TodoDraft {
+  return { title: row.title, notes: row.notes };
 }
 
 interface TodoOwnerSnapshot extends TodoDetachedOwner {
@@ -734,6 +740,8 @@ export interface TodoBatchTargetRef {
 }
 
 export interface TodoDetachedOwner {
+  readonly binding: number;
+  readonly ownerProfileId: string;
   readonly root: ClientModel;
   readonly client: ClientModel;
   readonly repo: HubRepository;
@@ -744,6 +752,33 @@ export interface TodoDetachedOwner {
   readonly groupId: string;
   readonly managerId: string;
   readonly source: PersonalTodosSource;
+}
+
+export interface TodoBatchCompletion {
+  readonly updated: number;
+  readonly failedIds: string[];
+  readonly lastError: string;
+  readonly aborted: boolean;
+}
+
+export interface TodoDeleteReceipt {
+  readonly count: number;
+  readonly undo: () => number;
+  readonly remainingMs: number;
+  readonly onAllExpired: (listener: () => void) => void;
+}
+
+class TodoDraftWriteState {
+  confirmed: string = '';
+  loaded: boolean = false;
+}
+
+function sameTodoDeleteScope(left: TodoDetachedOwner, right: TodoDetachedOwner): boolean {
+  return left.root === right.root && left.client === right.client && left.repo === right.repo &&
+    left.rootGeneration === right.rootGeneration && left.rootScope === right.rootScope &&
+    left.generation === right.generation && left.scope === right.scope &&
+    left.groupId === right.groupId && left.ownerProfileId === right.ownerProfileId &&
+    left.managerId === right.managerId && left.source === right.source;
 }
 
 export interface BatchDeleteResult {
@@ -794,7 +829,8 @@ function acceptanceStands(todo: TodoWorkspaceItem): boolean {
 }
 
 /** The native six-state view, projected from the server's todo and live session fields. */
-export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceRow[]): string {
+export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceRow[],
+  directory?: Map<string, ResourceRow>): string {
   // A failed task start is stored as done_at + start_error. It still needs the owner's
   // attention until they retry or close it explicitly, so inspect this before done_at.
   if (todo.startError) return 'needs_you';
@@ -809,7 +845,8 @@ export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceR
   let needsYou: boolean = false;
   for (const agent of active) {
     if (agent.startError) continue;
-    const session = todoAgentSession(active, sessions, agent);
+    const session = directory ? directory.get(JSON.stringify([agent.machineId, agent.sessionId])) :
+      todoAgentSession(active, sessions, agent);
     if (!session) continue;
     const data = session.data();
     const state = session.state || Wire.text(data, 'state', Wire.text(data, 'status'));
@@ -839,27 +876,25 @@ export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceR
   return active.length ? 'followup' : 'not_started';
 }
 
+function indexTodoStatuses(items: TodoWorkspaceItem[], sessions: ResourceRow[], manager: string): TodoStatusIndex {
+  const directory = new Map<string, ResourceRow>();
+  for (const row of sessions) {
+    if (row.kind !== 'session') continue;
+    const key = JSON.stringify([row.machine, row.session || row.id]);
+    if (!directory.has(key)) directory.set(key, row);
+  }
+  return new TodoStatusIndex(items, manager,
+    (item: TodoWorkspaceItem): string => todoWorkspaceStatus(item, sessions, directory));
+}
+
 export function activeSubtaskWorkspaceStatus(
   parentId: string,
   todos: TodoWorkspaceItem[],
   sessions: ResourceRow[],
   manager: string = ''
 ): string {
-  const cleanParent = (parentId || '').trim();
-  if (!cleanParent) return '';
-  const cleanManager = (manager || '').trim();
-  let sawWaiting = false;
-  for (const child of todos) {
-    const cleanChildId = (child.id || '').trim();
-    if (!cleanChildId || cleanChildId === cleanParent || child.isDone() || cleanChildId.startsWith('todo_od_')) continue;
-    if ((child.partOf || '').trim() !== cleanParent) continue;
-    const childManager = (child.manager || '').trim();
-    if (cleanManager && childManager && childManager !== cleanManager) continue;
-    const status = todoWorkspaceStatus(child, sessions);
-    if (status === 'working') return 'working';
-    if (child.wait !== undefined || (child.hubView && child.hubView.section === 'waiting')) sawWaiting = true;
-  }
-  return sawWaiting ? 'waiting' : '';
+  if (!parentId.trim()) return '';
+  return indexTodoStatuses(todos, sessions, manager).subtasks(parentId, manager);
 }
 
 export function normalizeTodoGroupKey(value: string): string {
@@ -868,45 +903,9 @@ export function normalizeTodoGroupKey(value: string): string {
   return clean;
 }
 
-function normalizedTitle(value: string): string {
-  return value.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
-}
-
-function relationKeys(todo: TodoWorkspaceItem): string[] {
-  const keys: string[] = [];
-  if (todo.planId) keys.push('plan:' + todo.planId);
-  const pr = todo.prUrl.trim().replace(/[#?].*$/, '').replace(/\/+$/, '').toLowerCase();
-  if (pr) keys.push('pr:' + pr);
-  const issue = todo.title.match(/#([0-9]{2,7})\b/);
-  if (issue) keys.push('issue:' + issue[1]);
-  const title = normalizedTitle(todo.title);
-  if (title.length >= 6) keys.push('title:' + title);
-  return keys;
-}
-
-function related(left: TodoWorkspaceItem, right: TodoWorkspaceItem): boolean {
-  if (left.manager!==right.manager || left.id===right.id || left.isDone()!==right.isDone() ||
-    !left.isDone() && (left.kind==='concern' || right.kind==='concern')) return false;
-  const rightKeys = relationKeys(right);
-  return relationKeys(left).some((key: string) => rightKeys.includes(key));
-}
-
 export function relatedTodoMembers(items: TodoWorkspaceItem[], todo: TodoWorkspaceItem): TodoWorkspaceItem[] {
-  const matching: TodoWorkspaceItem[] = [];
-  const seen: Set<string> = new Set([todo.id]);
-  const queue: TodoWorkspaceItem[] = [todo];
-  while (queue.length) {
-    const current = queue.shift();
-    if (!current) continue;
-    for (const candidate of items) {
-      if (seen.has(candidate.id) || !related(current, candidate)) continue;
-      seen.add(candidate.id);
-      queue.push(candidate);
-      matching.push(candidate);
-    }
-  }
-  matching.sort((left: TodoWorkspaceItem, right: TodoWorkspaceItem) => compareTodoRecent(left, right));
-  return [todo].concat(matching.filter((item: TodoWorkspaceItem) => item.id !== todo.id));
+  const others = new TodoRelationIndex(items).members(todo).slice(1);
+  return [todo].concat(others.sort(compareTodoRecent));
 }
 
 function compareTodoRecent(left: TodoWorkspaceItem, right: TodoWorkspaceItem): number {
@@ -921,9 +920,9 @@ function statusRank(value: string): number {
   return index < 0 ? TODO_STATUS_ORDER.length : index;
 }
 
-function groupLead(items: TodoWorkspaceItem[], sessions: ResourceRow[]): TodoWorkspaceItem[] {
+function groupLead(items: TodoWorkspaceItem[], status: TodoStatusIndex): TodoWorkspaceItem[] {
   return items.slice().sort((left: TodoWorkspaceItem, right: TodoWorkspaceItem) => {
-    const byState = statusRank(todoWorkspaceStatus(left, sessions)) - statusRank(todoWorkspaceStatus(right, sessions));
+    const byState = statusRank(status.own(left)) - statusRank(status.own(right));
     return byState || compareTodoRecent(left, right);
   });
 }
@@ -987,6 +986,10 @@ export class TodoWorkspace {
   @Trace selected: TodoWorkspaceItem = new TodoWorkspaceItem();
   @Trace loading: boolean = false;
   @Trace saving: boolean = false;
+  private readonly writeSlot: OperationSlot = new OperationSlot((busy: boolean): void => {
+    this.saving = busy;
+    if (!busy && this.writeState === 'sending') this.writeState = '';
+  });
   @Trace seenPreview:TodoSeenChange|undefined = undefined;
   @Trace seenUndo:TodoSeenChange|undefined = undefined;
   private seenRequest:Promise<boolean>|undefined = undefined;
@@ -1004,16 +1007,21 @@ export class TodoWorkspace {
   @Trace projects: ResourceRow[] = [];
   @Trace source: PersonalTodosSource = 'legacy';
 
+  private static readonly sharedDeletes: WeakMap<ClientModel, TodoDeleteWindow[]> = new WeakMap();
   private rootClient: ClientModel | undefined;
   private ownerClient: ClientModel | undefined;
   private boundRepo: HubRepository | undefined;
   private active: boolean = false;
+  private pendingDeletes: TodoDeleteWindow[] = [];
+  private deleteObservers: Map<TodoDeleteWindow, (window: TodoDeleteWindow, confirmed: Set<string>) => void> = new Map();
   private revision: number = 0;
   private listRequestRevision: number = 0;
   private latestListReadRevision: number = 0;
   private latestListRead: Promise<void> | undefined;
   private rootGeneration: number = 0;
   private rootScope: string = '';
+  private binding: number = 0;
+  private ownerProfileId: string = '';
   private ownerGeneration: number = 0;
   private ownerScope: string = '';
   private groupId: string = '';
@@ -1022,6 +1030,12 @@ export class TodoWorkspace {
   private draftTimer: number = -1;
   private editVersion: number = 0;
   private draftDirty: boolean = false;
+  // Exact confirmed bytes on disk for the active editor session and storage key.
+  private draftState: TodoDraftWriteState = new TodoDraftWriteState();
+  private editBase: TodoDraft | undefined;
+  @Trace editConflict: TodoEditPlan | undefined = undefined;
+  @Trace checkingEdit: boolean = false;
+  private editCheckSeq: number = 0;
   private readonly backgroundFlusher: () => Promise<void> = (): Promise<void> => this.flushSelectedDraft();
   private initialRow: ResourceRow | undefined;
   private listMode: boolean = true;
@@ -1036,6 +1050,8 @@ export class TodoWorkspace {
   async open(client: ClientModel, row?: ResourceRow, list: boolean = true, weekStart: number = 1): Promise<void> {
     this.flushSelectedDraft().catch(() => undefined);
     this.rootClient?.unregisterBackgroundFlush?.(this.backgroundFlusher);
+    this.detachPendingBatchDeletes();
+    this.binding++;
     const revision = ++this.revision, openListRevision = ++this.listRequestRevision;
     this.active = true; this.initialRow = row; this.listMode = list; this.detailReadOnly=false; this.detailProjects=[];
     this.source = todoWorkspaceSource(client, row?.manager);
@@ -1048,7 +1064,7 @@ export class TodoWorkspace {
     this.rootScope = client.scope();
     this.groupId = client.profile.id;
     this.loading = true;
-    this.saving = false;
+    this.writeSlot.invalidate();
     this.error = '';
     this.writeState = '';
     this.items = [];
@@ -1085,6 +1101,7 @@ export class TodoWorkspace {
     this.directions = [];
     this.selected = new TodoWorkspaceItem();
     this.editorOpen = false;
+    this.resetEditBase();
     this.titleDraft = '';
     this.notesDraft = '';
     this.draftReady = false;
@@ -1094,12 +1111,14 @@ export class TodoWorkspace {
       if (row && row.manager && row.manager !== client.profile.manager) owner = await client.viewFor(row);
       if (!this.loadCurrent(client, revision)) return;
       this.ownerClient = owner;
+      this.ownerProfileId = owner.profile.id;
       this.ownerGeneration = owner.connectionGeneration();
       this.ownerScope = owner.scope();
       this.managerId = owner.profile.manager || (this.usesPersonalTodos() ? owner.rosterDefaultId : '');
       await this.loadView(owner, revision);
       if (!this.loadCurrent(client, revision)) return;
       this.boundRepo = owner.repo();
+      this.attachPendingBatchDeletes();
       this.syncSessions(owner);
       if (this.source === 'legacy' && (this.effectiveGroup() === 'direction' || this.viewMode === 'board')) {
         this.loadDirections().catch(() => undefined);
@@ -1137,6 +1156,7 @@ export class TodoWorkspace {
     this.calendarReady=false;
     this.calendarTimeZone = '';
     this.active = false;
+    this.detachPendingBatchDeletes();
     this.revision++;
     this.listRequestRevision++;
     this.latestListReadRevision = 0;
@@ -1144,7 +1164,7 @@ export class TodoWorkspace {
     this.rootClient = undefined;
     this.ownerClient = undefined;
     this.boundRepo = undefined;
-    this.saving = false;
+    this.writeSlot.invalidate();
     this.items = [];
     this.outOfScopeTodoId = '';
     this.outOfScopeTodoTitle = '';
@@ -1162,6 +1182,7 @@ export class TodoWorkspace {
     this.projects = [];
     this.directions = [];
     this.selected = new TodoWorkspaceItem();
+    this.resetEditBase();
     this.draftReady = false;
     this.targetGone = false;
   }
@@ -1337,26 +1358,15 @@ export class TodoWorkspace {
   }
 
   captureBatchOwner(): TodoDetachedOwner | undefined {
-    const owner = this.capture(undefined);
-    if (!owner) return undefined;
-    return {
-      root: owner.root,
-      client: owner.client,
-      repo: owner.repo,
-      rootGeneration: owner.rootGeneration,
-      rootScope: owner.rootScope,
-      generation: owner.generation,
-      scope: owner.scope,
-      groupId: owner.groupId,
-      managerId: owner.managerId,
-      source: owner.source
-    };
+    return this.capture(undefined);
   }
 
   static ownsDetachedOwner(owner: TodoDetachedOwner): boolean {
     if (owner.root.connectionGeneration() !== owner.rootGeneration || owner.root.scope() !== owner.rootScope ||
       owner.client.connectionGeneration() !== owner.generation || owner.client.scope() !== owner.scope ||
-      owner.root.profile.id !== owner.groupId || !owner.root.connected || !owner.client.connected ||
+      owner.root.profile.id !== owner.groupId || owner.client.profile.id !== owner.ownerProfileId ||
+      (owner.client.profile.manager || (owner.source === 'personal_todos' ? owner.client.rosterDefaultId : '')) !== owner.managerId ||
+      !owner.root.connected || !owner.client.connected ||
       todoWorkspaceSource(owner.root, owner.managerId) !== owner.source) {
       return false;
     }
@@ -1441,6 +1451,10 @@ export class TodoWorkspace {
       if (Wire.bool(live,'read_only',Wire.bool(live,'readonly')) || Wire.has(live,'can_write') && !Wire.bool(live,'can_write')) {
         this.upsert(live,owner.managerId); this.error='permission_denied'; return false;
       }
+      if (owner.source === 'personal_todos' && (!request.body || !bindPersonalTodoVersion(request.body, live))) {
+        this.error = 'request_updated';
+        return false;
+      }
       const result=await this.write(request,row,true,
         ():boolean => current() && this.items.some((a:TodoWorkspaceItem)=>a.id===todo.id && a.manager===row.manager && sameTodoDue(old,{at:a.dueAt,day:a.dueDate})));
       if (!result || !current()) {
@@ -1473,6 +1487,10 @@ export class TodoWorkspace {
     return item;
   }
 
+  matchesDue(todo: TodoWorkspaceItem, expected: TodoCalendarDue): boolean {
+    return sameTodoDue(expected, { at: todo.dueAt, day: todo.dueDate });
+  }
+
   async rescheduleById(id: string, manager: string, due: TodoCalendarDue, undo: boolean = false): Promise<boolean> {
     const live = this.findLiveItem(id, manager);
     if (!live) {
@@ -1488,7 +1506,7 @@ export class TodoWorkspace {
 
   async undoCalendarMove():Promise<boolean> {
     const item=this.movedItem();
-    if (!item || !sameTodoDue(this.movedTo,{at:item.dueAt,day:item.dueDate})) { this.undoTodo=''; this.error='request_updated'; return false; }
+    if (!item || !this.matchesDue(item, this.movedTo)) { this.undoTodo=''; this.error='request_updated'; return false; }
     return this.reschedule(item,this.movedFrom,true);
   }
 
@@ -1527,8 +1545,9 @@ export class TodoWorkspace {
     return new Set<string>(this.scopedItems().map((item: TodoWorkspaceItem) => item.id));
   }
   dueFilterCount(key: string, now: number = Date.now(), firstWeekday: number = 1): number {
+    const directory = this.sectionDirectory();
     return this.scopedItems().filter((item: TodoWorkspaceItem) =>
-      this.searchMatches(item, this.search) && todoMatchesDue(item, key, now, firstWeekday)
+      this.searchMatches(item, this.search, directory) && todoMatchesDue(item, key, now, firstWeekday)
     ).length;
   }
   noDueCount(): number {
@@ -1590,24 +1609,28 @@ export class TodoWorkspace {
     if (!this.active || !root || !client || !repo || !root.connected || !client.connected) return undefined;
     if (root.connectionGeneration() !== this.rootGeneration || root.scope() !== this.rootScope ||
       client.connectionGeneration() !== this.ownerGeneration || client.scope() !== this.ownerScope) return undefined;
-    if (this.source === 'core_tasks' || todoWorkspaceSource(root, this.managerId) !== this.source ||
+    if (root.profile.id !== this.groupId || client.profile.id !== this.ownerProfileId ||
+      (client.profile.manager || (this.usesPersonalTodos() ? client.rosterDefaultId : '')) !== this.managerId ||
+      this.source === 'core_tasks' || todoWorkspaceSource(root, this.managerId) !== this.source ||
       (this.usesPersonalTodos() && !this.managerId)) return undefined;
     try {
       if (root.repo() === undefined || client.repo() !== repo) return undefined;
     } catch (_) { return undefined; }
     if (todo && todo.manager && todo.manager !== this.managerId) return undefined;
-    return { root: root, client: client, repo: repo, rootGeneration: this.rootGeneration, rootScope: this.rootScope,
+    return { binding: this.binding, ownerProfileId: this.ownerProfileId, root: root, client: client, repo: repo,
+      rootGeneration: this.rootGeneration, rootScope: this.rootScope,
       generation: this.ownerGeneration, scope: this.ownerScope, revision: this.revision, groupId: this.groupId,
       managerId: this.managerId, source: this.source, todoId: todo?.id || '', todoManagerId: todo?.manager || this.managerId };
   }
 
-  private ownsScope(owner: TodoOwnerSnapshot): boolean {
-    if (!this.active || this.rootClient !== owner.root || this.ownerClient !== owner.client ||
-      owner.root.connectionGeneration() !== owner.rootGeneration || owner.root.scope() !== owner.rootScope ||
-      owner.client.connectionGeneration() !== owner.generation || owner.client.scope() !== owner.scope ||
-      owner.root.profile.id !== owner.groupId || !owner.root.connected || !owner.client.connected ||
-      todoWorkspaceSource(owner.root, owner.managerId) !== owner.source) return false;
-    try { return owner.client.repo() === owner.repo && this.boundRepo === owner.repo; } catch (_) { return false; }
+  ownsBatchOwner(owner: TodoDetachedOwner): boolean {
+    return this.groupId === owner.groupId && this.managerId === owner.managerId &&
+      this.source === owner.source && this.ownsScope(owner);
+  }
+
+  private ownsScope(owner: TodoDetachedOwner): boolean {
+    return this.active && this.binding === owner.binding && this.rootClient === owner.root &&
+      this.ownerClient === owner.client && this.boundRepo === owner.repo && TodoWorkspace.ownsDetachedOwner(owner);
   }
 
   private ownsListRequest(owner: TodoOwnerSnapshot, revision: number): boolean {
@@ -1650,6 +1673,7 @@ export class TodoWorkspace {
       if (error.status === 401 || error.status === 403) return 'permission_denied';
       if (error.status === 404) return 'todo_gone';
       if (error.status === 409 || error.status === 410) return 'request_updated';
+      if (error.status === 503 && error.code === 'assistant_offline') return 'assistant_offline';
     }
     return error.message === 'offline' ? 'offline' : 'failed';
   }
@@ -1661,6 +1685,7 @@ export class TodoWorkspace {
   refresh(): Promise<void> {
     const revision = ++this.listRequestRevision, root = this.rootClient;
     if (!this.active || !root || !root.connected || root.scope() !== this.rootScope) {
+      this.writeSlot.invalidate();
       if (revision === this.listRequestRevision) { this.error = 'offline'; this.loading = false; }
       return Promise.resolve();
     }
@@ -1683,6 +1708,7 @@ export class TodoWorkspace {
       }
       if (!previousOwner || !repositoryCurrent || rootGeneration !== this.rootGeneration ||
         previousOwner.connectionGeneration() !== this.ownerGeneration || previousOwner.scope() !== this.ownerScope) {
+        this.writeSlot.invalidate();
         const ref = new ResourceRow('owner', '', 'manager');
         ref.manager = this.managerId || this.initialRow?.manager || root.profile.manager;
         const next = await root.viewFor(ref);
@@ -1691,15 +1717,18 @@ export class TodoWorkspace {
         this.hubCounts = undefined;
         this.boardProjection = undefined;
         this.boardDue = undefined;
-        this.heldDeleteKeys = [];
+        this.cancelPendingBatchDeletes();
         this.resetCalendarMove();
         this.clearSeenActions();
+        this.binding++;
         this.ownerClient = next;
+        this.ownerProfileId = next.profile.id;
         this.boundRepo = next.repo();
         this.ownerGeneration = next.connectionGeneration();
         this.ownerScope = next.scope();
         this.rootGeneration = rootGeneration;
         this.managerId = next.profile.manager || (this.usesPersonalTodos() ? next.rosterDefaultId : '');
+        this.attachPendingBatchDeletes();
         this.syncSessions(next);
       }
       const owner = this.capture(undefined);
@@ -1755,6 +1784,13 @@ export class TodoWorkspace {
         if (selected) {
           this.selected = selected;
           this.targetGone = false;
+        } else if (this.listMode && !this.editorOpen) {
+          this.selected = new TodoWorkspaceItem();
+          this.resetEditBase();
+          this.titleDraft = '';
+          this.notesDraft = '';
+          this.draftReady = false;
+          this.targetGone = false;
         } else this.targetGone = true;
       }
       this.error = this.targetGone ? 'todo_gone' : '';
@@ -1794,7 +1830,25 @@ export class TodoWorkspace {
 
   private async readPersonalItem(owner: TodoOwnerSnapshot, id: string): Promise<Record<string, Object>> {
     const result = await owner.repo.callPersonalTodo(buildPersonalTodoItemRequest(owner.managerId, id));
-    return personalTodoData(parsePersonalTodoItemResponse(result, id));
+    return this.decodePersonalItem(result, id, owner.managerId);
+  }
+
+  private decodePersonalItem(result: Record<string, Object>, id: string, manager: string): Record<string, Object> {
+    const data = personalTodoData(parsePersonalTodoItemResponse(result, id, manager));
+    if (!id || !Wire.has(result, 'todo')) return data;
+    // A wide ledger row does not project the module's schedule-only restriction.
+    // Only a new module projection can release it for this item and manager.
+    const previous = this.selected.id === id && (this.selected.manager || manager) === manager ?
+      this.selected : this.findLiveItem(id, manager);
+    const scheduleOnly = previous ? previous.scheduleOnly :
+      !!this.initialRow && this.initialRow.id === id &&
+      (!this.initialRow.manager || this.initialRow.manager === manager) &&
+      Wire.bool(this.initialRow.data(), 'schedule_only');
+    if (!scheduleOnly) return data;
+    const restricted: Record<string, Object> = {};
+    for (const key of Object.keys(data)) restricted[key] = data[key];
+    restricted['schedule_only'] = true;
+    return restricted;
   }
 
   /** Canonical Core Task detail ({task} rich row); the strict fallback may answer legacy {todo}. */
@@ -1852,8 +1906,10 @@ export class TodoWorkspace {
     if (!owner || !todo.id || todo.manager && todo.manager !== owner.managerId) { this.error = 'offline'; return; }
     const flushed = this.flushSelectedDraft().catch(() => undefined);
     this.revision++;
+    this.writeSlot.invalidate();
     if (this.selected.id!==todo.id || this.selected.manager!==todo.manager) this.detailReadOnly=false;
     this.selected = todo;
+    this.resetEditBase();
     this.targetGone = false;
     this.titleDraft = todo.title;
     this.notesDraft = todo.notes;
@@ -1879,9 +1935,21 @@ export class TodoWorkspace {
         return;
       }
     }
+    let loadedRaw: string | undefined = undefined;
+    let parsedOk: boolean = false;
     try {
-      const saved = Wire.parse(await snapshot.client.loadView(this.draftStorageKey(snapshot, todo)));
+      const raw = await snapshot.client.loadView(this.draftStorageKey(snapshot, todo));
       if (!this.owns(snapshot)) return;
+      loadedRaw = typeof raw === 'string' ? raw : undefined;
+      const saved = Wire.parse(raw);
+      parsedOk = true;
+      this.draftState.confirmed = raw;
+      this.draftState.loaded = true;
+      const hasDraft = Wire.has(saved, 'title') || Wire.has(saved, 'notes');
+      const base = Wire.object(saved, 'base');
+      this.editBase = !hasDraft ? todoDraftOf(detail) :
+        (typeof base['title'] === 'string' && typeof base['notes'] === 'string'
+          ? { title: Wire.text(base, 'title'), notes: Wire.text(base, 'notes') } : undefined);
       this.draftReady = true;
       if (edits !== this.editVersion) {
         this.persistSelectedDraft();
@@ -1889,7 +1957,39 @@ export class TodoWorkspace {
       }
       this.titleDraft = Wire.text(saved, 'title', detail.title);
       this.notesDraft = Wire.text(saved, 'notes', detail.notes);
-    } catch (_) { if (this.owns(snapshot)) { this.draftReady = true; this.error = 'draft_restore_failed'; } }
+      if (hasDraft && this.editBase) {
+        const restored = this.currentDraft();
+        this.rebaseCleanFields(todoDraftOf(detail));
+        if (this.titleDraft !== restored.title || this.notesDraft !== restored.notes) {
+          this.persistSelectedDraft();
+          await this.flushSelectedDraft();
+        }
+      }
+    } catch (failure) {
+      if (!this.owns(snapshot)) return;
+      // Local draft restore failed or found corrupt bytes after the canonical item read
+      // succeeded: report the failure, fall back to the canonical detail with a defined
+      // edit base, and keep editing and CAS save unblocked.
+      // Only malformed JSON bytes may be replaced/cleared via CAS; a loadView rejection
+      // or an oversized draft (response_too_large) keeps confirmed = '' with loaded = true
+      // so flushSelectedDraft() never lazily reads and overwrites a live or oversized draft.
+      const error = failure as Error;
+      const malformedJson = !parsedOk && loadedRaw !== undefined && loadedRaw.length <= Wire.maxBytes &&
+        !(error instanceof Error && error.message === 'response_too_large');
+      this.draftState.confirmed = malformedJson && loadedRaw !== undefined ? loadedRaw : '';
+      this.draftState.loaded = true;
+      this.error = 'draft_restore_failed';
+      this.draftReady = true;
+      if (edits !== this.editVersion) {
+        this.editBase = todoDraftOf(todo);
+        this.rebaseCleanFields(todoDraftOf(detail));
+        this.persistSelectedDraft();
+        return;
+      }
+      this.editBase = todoDraftOf(detail);
+      this.titleDraft = detail.title;
+      this.notesDraft = detail.notes;
+    }
   }
 
   startCreate(dueDate:string = '', dueAt:string = ''): void {
@@ -1897,26 +1997,88 @@ export class TodoWorkspace {
     if (!current) { this.error = 'offline'; return; }
     this.flushSelectedDraft().catch(() => undefined);
     this.revision++;
+    this.writeSlot.invalidate();
     const snapshot = this.capture(undefined);
     if (!snapshot) { this.error = 'offline'; return; }
     this.selected = new TodoWorkspaceItem(Wire.payload(['manager','due_date','due_at'], [snapshot.managerId,dueDate,dueAt]),snapshot.managerId);
     this.targetGone = false;
+    this.resetEditBase();
     this.titleDraft = '';
     this.notesDraft = '';
     this.draftReady = true;
     this.editorOpen = true;
     this.writeState = '';
-    void this.restoreDraft(snapshot, this.selected, ++this.editVersion);
+    void this.restoreDraft(snapshot, this.selected, ++this.editVersion, this.draftState);
+  }
+
+  private resetEditBase(): void {
+    this.editCheckSeq++;
+    this.checkingEdit = false;
+    this.editBase = undefined;
+    this.draftState = new TodoDraftWriteState();
+    this.editConflict = undefined;
+  }
+
+  private rebaseCleanFields(latest: TodoDraft): void {
+    const base = this.editBase;
+    if (!base) return;
+    const cleanTitle = this.titleDraft.trim() === base.title;
+    const cleanNotes = this.notesDraft === base.notes;
+    if (cleanTitle) this.titleDraft = latest.title;
+    if (cleanNotes) this.notesDraft = latest.notes;
+    this.editBase = { title: cleanTitle ? latest.title : base.title, notes: cleanNotes ? latest.notes : base.notes };
+  }
+
+  resolveEditConflict(conflict: TodoEditPlan, keepDraft: boolean): boolean {
+    if (this.editConflict !== conflict || !this.editorOpen || !this.draftReady || !this.isSelected(this.selected)) return false;
+    this.rebaseCleanFields(conflict.latest);
+    if (!keepDraft && conflict.titleConflict) this.titleDraft = conflict.latest.title;
+    if (!keepDraft && conflict.notesConflict) this.notesDraft = conflict.latest.notes;
+    this.editBase = conflict.latest;
+    this.editConflict = undefined;
+    this.editVersion++;
+    this.error = '';
+    this.persistSelectedDraft();
+    return true;
   }
 
   beginEdit(todo: TodoWorkspaceItem): void {
-    this.openRow(todo).then(() => { if (this.isSelected(todo)) this.editorOpen = true; });
+    if (this.draftReady && this.isSelected(todo)) {
+      this.rebaseCleanFields(todoDraftOf(this.selected));
+      this.editorOpen = true;
+      return;
+    }
+    this.openRow(todo).then(() => { if (this.draftReady && this.isSelected(todo)) this.editorOpen = true; });
   }
 
-  closeEditor(): void { this.flushSelectedDraft().catch(() => undefined); this.editorOpen = false; }
+  closeEditor(): void {
+    this.editCheckSeq++;
+    this.checkingEdit = false;
+    this.editConflict = undefined;
+    this.flushSelectedDraft().catch(() => undefined);
+    this.editorOpen = false;
+    if (this.listMode && this.targetGone) {
+      this.selected = new TodoWorkspaceItem();
+      this.resetEditBase();
+      this.titleDraft = '';
+      this.notesDraft = '';
+      this.draftReady = false;
+      this.targetGone = false;
+      if (this.error === 'todo_gone') this.error = '';
+    }
+  }
 
-  setTitleDraft(value: string): void { this.editVersion++; this.titleDraft = value; this.persistSelectedDraft(); }
-  setNotesDraft(value: string): void { this.editVersion++; this.notesDraft = value; this.persistSelectedDraft(); }
+  setTitleDraft(value: string): void {
+    if (this.titleDraft === value) return;
+    this.editConflict = undefined;
+    this.editVersion++; this.titleDraft = value; this.persistSelectedDraft();
+  }
+
+  setNotesDraft(value: string): void {
+    if (this.notesDraft === value) return;
+    this.editConflict = undefined;
+    this.editVersion++; this.notesDraft = value; this.persistSelectedDraft();
+  }
 
   applyNlpPrefill(dueDate: string, dueAt: string, location: string, locationPrefix: string = ''): void {
     const updateDue = !this.selected.id && !!(dueAt || dueDate);
@@ -1927,12 +2089,15 @@ export class TodoWorkspace {
     if (updateDue) {
       const previous = this.selected;
       const owner = this.capture(undefined);
+      const oldState = this.draftState;
       this.selected = new TodoWorkspaceItem(
         Wire.payload(['manager', 'due_date', 'due_at'], [this.managerId, dueDate, dueAt]),
         this.managerId
       );
+      this.draftState = new TodoDraftWriteState();
       if (owner) {
-        this.clearDraft(owner, previous, this.currentDraft()).catch(() => undefined);
+        this.enqueueClearDraft(owner, previous, oldState)
+          .catch(() => { if (this.owns(owner, false)) this.error = 'draft_save_failed'; });
       }
     }
     if (appendLocation) {
@@ -1960,13 +2125,22 @@ export class TodoWorkspace {
     return 'todo:draft:' + JSON.stringify(this.draftIdentity(owner.groupId,owner.managerId,todo));
   }
 
-  private async restoreDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, edits: number): Promise<void> {
+  private async restoreDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, edits: number,
+    state: TodoDraftWriteState): Promise<void> {
     const current = (): boolean => this.owns(owner, false) && this.editVersion === edits;
+    const sameSession = (): boolean => this.owns(owner, false) && this.draftState === state;
+    const key = this.draftStorageKey(owner, todo);
     try {
       await this.draftWrites;
+      if (!sameSession()) return;
+      const raw = await owner.client.loadView(key);
+      if (!sameSession()) return;
+      if (!state.loaded) {
+        state.confirmed = raw;
+        state.loaded = true;
+      }
       if (!current()) return;
-      const saved = Wire.parse(await owner.client.loadView(this.draftStorageKey(owner, todo)));
-      if (!current()) return;
+      const saved = Wire.parse(raw);
       this.titleDraft = Wire.text(saved, 'title', this.titleDraft);
       this.notesDraft = Wire.text(saved, 'notes', this.notesDraft);
     } catch (_) { if (current()) this.error = 'draft_restore_failed'; }
@@ -1990,13 +2164,41 @@ export class TodoWorkspace {
     const root = this.rootClient, client = this.ownerClient;
     if (!this.draftReady || !this.active || !root || !client || root.scope() !== this.rootScope || client.scope() !== this.ownerScope) return this.draftWrites;
     const rootScope = this.rootScope, scope = this.ownerScope, group = this.groupId, key = 'todo:draft:' + JSON.stringify(this.draftIdentity(this.groupId,this.managerId,this.selected));
-    const value = JSON.stringify(Wire.payload(['title', 'notes'], [this.titleDraft, this.notesDraft])), epoch = client.viewRevision(key);
+    const record = Wire.payload(['title', 'notes'], [this.titleDraft, this.notesDraft]);
+    if (this.selected.id && this.editBase) record['base'] = this.editBase;
+    const value = JSON.stringify(record), epoch = client.viewRevision(key);
     const current = (): boolean => root.scope() === rootScope && client.scope() === scope && root.profile.id === group;
     if (!current()) return this.draftWrites;
-    // Invoke saveView synchronously while the owning profile/scope is active so viewKey(key) binds before hub/profile changes.
-    const write = client.saveView(key, value, epoch);
-    this.draftWrites = this.draftWrites.catch(() => {}).then(async () => { await write; })
-      .catch(() => { if (current()) this.error = 'draft_save_failed'; });
+    // Capture the lease before navigation. LocalStore serializes CAS writes and
+    // confirms disk bytes before advancing state.confirmed, so failed writes never
+    // poison subsequent writes.
+    const lease = client.captureView(key), state = this.draftState, revision = this.revision;
+    if (lease.compareAndWrite) {
+      const cas = lease.compareAndWrite;
+      this.draftWrites = this.draftWrites.then(async (): Promise<void> => {
+        try {
+          if (!state.loaded) {
+            state.confirmed = await lease.read();
+            state.loaded = true;
+          }
+          if (state.confirmed === value) return;
+          await cas(state.confirmed, value);
+          state.confirmed = value;
+        } catch (_) {
+          if (current() && revision === this.revision && this.active) this.error = 'draft_save_failed';
+        }
+      });
+    } else {
+      // Invoke saveView synchronously while the owning profile/scope is active so viewKey(key) binds before hub/profile changes.
+      const write = client.saveView(key, value, epoch);
+      const completed = write.then((): void => {
+        state.confirmed = value;
+        state.loaded = true;
+      }, (): void => {
+        if (current() && revision === this.revision && this.active) this.error = 'draft_save_failed';
+      });
+      this.draftWrites = this.draftWrites.then((): Promise<void> => completed);
+    }
     return this.draftWrites;
   }
 
@@ -2004,15 +2206,21 @@ export class TodoWorkspace {
     return { title: this.titleDraft, notes: this.notesDraft };
   }
 
-  private async clearDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, submitted: TodoDraft, moved?: TodoDraft): Promise<void> {
-    if (!this.owns(owner, false)) return;
+  private enqueueClearDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, state: TodoDraftWriteState): Promise<void> {
+    if (!this.owns(owner, false)) return Promise.resolve();
     const lease = owner.client.captureView(this.draftStorageKey(owner, todo));
-    const raw = await lease.read();
-    if (!raw || !this.owns(owner, false)) return;
-    const saved = Wire.parse(raw);
-    const matches = (draft: TodoDraft): boolean =>
-      Wire.text(saved, 'title') === draft.title && Wire.text(saved, 'notes') === draft.notes;
-    if (matches(submitted) || (moved && matches(moved))) await lease.clearIfUnchanged(raw);
+    const step = this.draftWrites.then(async (): Promise<void> => {
+      const expected = state.confirmed;
+      if (!expected) return;
+      const raw = await lease.read();
+      if (raw !== expected) return;
+      await lease.clearIfUnchanged(expected);
+      // Update state.confirmed unconditionally once disk bytes are cleared so a
+      // reopen+edit queued behind this cleanup never compares against deleted bytes.
+      if (state.confirmed === expected) state.confirmed = '';
+    });
+    this.draftWrites = step.then((): void => undefined, (): void => undefined);
+    return step;
   }
 
   private async write(request: TodoWorkspaceRequest, todo: TodoWorkspaceItem | undefined, listRow:boolean=false,
@@ -2021,19 +2229,22 @@ export class TodoWorkspace {
     const owner = this.capture(todo);
     if (!owner) { this.error = 'offline'; return undefined; }
     const personal = owner.source === 'personal_todos' ? request as PersonalTodoRequest : undefined;
-    if (personal && (!personal.headers || this.saving)) return undefined;
+    if (this.saving || (personal && !personal.headers)) return undefined;
     const path = request.path, method = request.method, body = request.body || {};
-    const admit=():boolean => (!extraCheck || extraCheck()) && this.owns(owner,!!todo && !listRow) && (!listRow || !!todo && this.items.some((item:TodoWorkspaceItem) =>
-      item.id === todo.id && (item.manager || owner.managerId) === owner.todoManagerId && item.isDone() === todo.isDone()));
-    if (listRow && (this.saving || !todo || !this.items.includes(todo) || !admit())) return undefined;
+    const current = (): boolean => this.owns(owner, !!todo && !listRow);
+    const valid = (): boolean => current() && (!extraCheck || extraCheck()) && (!listRow || !!todo &&
+      this.items.some((item: TodoWorkspaceItem) => item.id === todo.id &&
+        (item.manager || owner.managerId) === owner.todoManagerId && item.isDone() === todo.isDone()));
+    if ((listRow && (!todo || !this.items.includes(todo))) || !valid()) return undefined;
     if (owner.client.operationBlocked(path)) { this.error = 'todo_write_pending'; return undefined; }
-    this.saving = true;
+    const ticket = this.writeSlot.begin();
+    const admit = (): boolean => this.writeSlot.owns(ticket) && valid();
     this.writeState = 'sending';
     this.error = '';
     try {
       const result = personal ? await owner.repo.callPersonalTodo(personal, admit) :
-        listRow || extraCheck ? await owner.repo.call(path,method,body,'',admit) : await owner.repo.call(path,method,body);
-      if (!this.owns(owner, !!todo && !listRow)) return undefined;
+        await owner.repo.call(path, method, body, '', admit);
+      if (!this.writeSlot.owns(ticket) || !current()) return undefined;
       if (listRow && todo && !this.items.some((item:TodoWorkspaceItem) => item.id === todo.id && (item.manager || owner.managerId) === owner.todoManagerId)) {
         this.writeState=''; return undefined;
       }
@@ -2041,14 +2252,17 @@ export class TodoWorkspace {
       this.writeState = 'done';
       return result;
     } catch (failure) {
-      if (!this.owns(owner, !!todo && !listRow)) return undefined;
+      if (!this.writeSlot.owns(ticket) || !current()) return undefined;
       this.writeState = failure instanceof HttpFailure && failure.resultPending ? 'pending' :
         failure instanceof HttpFailure && failure.resultUnknown ? 'unknown' : 'failed';
       const unsupported = !!extraCheck && !listRow && failure instanceof HttpFailure &&
         ([405,501].includes(failure.status) || ['unsupported_field','unknown_field','not_implemented'].includes(failure.code));
       this.error = unsupported ? 'todo_detail_unsupported' : this.errorCode(failure as Error);
       return undefined;
-    } finally { if (this.owns(owner, !!todo && !listRow)) this.saving = false; }
+    } finally {
+      // A stale reply must release its own indicator, never the next route's.
+      this.writeSlot.finish(ticket);
+    }
   }
 
   private itemWriteData(result: Record<string, Object>, owner: TodoOwnerSnapshot, id: string = ''): Record<string, Object> {
@@ -2059,7 +2273,7 @@ export class TodoWorkspace {
       // require the wide row and must not be pointed at the narrow envelope.
       return taskAckRow(result) || Wire.object(result, 'todo');
     }
-    try { return personalTodoData(parsePersonalTodoItemResponse(result, id)); }
+    try { return this.decodePersonalItem(result, id, owner.managerId); }
     catch (_) { return {}; }
   }
 
@@ -2096,7 +2310,7 @@ export class TodoWorkspace {
     this.refreshAfterMutation();
   }
 
-  private refreshAfterMutation(): void {
+  private refreshAfterMutation(reconcileDue: boolean = false): void {
     // Mutation acknowledgements carry a row, while bucket membership comes from the next read.
     if (this.usesPersonalTodos()) {
       if (this.listMode) {
@@ -2105,7 +2319,8 @@ export class TodoWorkspace {
       }
       return;
     }
-    if (!this.hubCounts) return;
+    // Legacy lists can carry due buckets without the todo_view count contract.
+    if (!this.hubCounts && !(reconcileDue && this.boardDue)) return;
     this.hubCounts = undefined;
     this.refresh().catch(() => undefined);
   }
@@ -2154,51 +2369,172 @@ export class TodoWorkspace {
     }
   }
 
+  // Read the authoritative fields and optional per-item write condition together.
+  // The workspace may switch editor, connection or selection while this GET is in flight.
+  private async readEditTarget(owner: TodoOwnerSnapshot, row: TodoWorkspaceItem, edits: number,
+    allowSchedule: boolean = false): Promise<TodoWorkspaceItem | undefined> {
+    const check = ++this.editCheckSeq;
+    const fromEditor = this.editorOpen;
+    this.checkingEdit = true;
+    try {
+      const latest = new TodoWorkspaceItem(await this.readPersonalItem(owner, row.id), owner.managerId);
+      if (!this.owns(owner) || check !== this.editCheckSeq || (fromEditor && !this.editorOpen)) return undefined;
+      if (this.targetGone || (latest.scheduleOnly && !allowSchedule) || latest.manager !== owner.managerId ||
+        this.editVersion !== edits || (this.selected !== row && this.selected.raw !== latest.raw)) {
+        this.error = 'request_updated';
+        return undefined;
+      }
+      this.selected = latest;
+      return latest;
+    } catch (failure) {
+      if (this.owns(owner) && check === this.editCheckSeq) this.error = this.errorCode(failure as Error);
+      return undefined;
+    } finally {
+      if (check === this.editCheckSeq) this.checkingEdit = false;
+    }
+  }
+
+  // Keep both editing surfaces on one three-way merge and one durable draft.
+  // Never retry a rejected PATCH. A conflict read is solely for review.
+  private async retainEdit(owner: TodoOwnerSnapshot, edits: number, origin?: TodoWorkspaceItem, title: string = ''): Promise<void> {
+    if (!this.owns(owner) || edits !== this.editVersion || !this.draftReady) return;
+    const latest = todoDraftOf(this.selected);
+    if (origin && title) {
+      this.rebaseCleanFields(latest);
+      this.editBase = this.editBase ? { title: origin.title, notes: this.editBase.notes } : undefined;
+      this.titleDraft = title;
+      this.editVersion++;
+      this.editorOpen = true;
+    }
+    const plan = planTodoEdit(this.editBase, this.currentDraft(), latest);
+    this.editConflict = plan.titleConflict || plan.notesConflict ? plan : undefined;
+    this.persistSelectedDraft();
+    await this.flushSelectedDraft();
+  }
+
   async save(): Promise<boolean> {
-    if (this.saving || this.selected.scheduleOnly || (this.selected.id && this.rejectGoneTarget(this.selected))) return false;
+    if (!this.draftReady || this.checkingEdit || this.saving || this.selected.scheduleOnly ||
+      (this.selected.id && this.rejectGoneTarget(this.selected))) return false;
     const title = this.titleDraft.trim();
     if (!title) { this.error = 'todo_title_required'; return false; }
-    const todo = this.selected, manager = this.managerId;
+    const todo = this.selected;
     const creating = !todo.id;
     const owner = this.capture(creating ? undefined : todo);
     if (!owner) { this.error = 'offline'; return false; }
+    this.editConflict = undefined;
     const edits = ++this.editVersion;
     const submitted = this.currentDraft();
-    const body = Wire.payload(['title', 'notes'], [title, submitted.notes]);
-    if (creating && Number.isFinite(todo.due)) {
+    let body = Wire.payload(['title', 'notes'], [title, submitted.notes]);
+    let checked = todo;
+    if (!creating) {
+      if (owner.source === 'personal_todos') {
+        const latest = await this.readEditTarget(owner, todo, edits);
+        if (!latest || !this.owns(owner) || edits !== this.editVersion) return false;
+        checked = latest;
+      }
+      const plan = planTodoEdit(this.editBase, submitted, todoDraftOf(checked));
+      if (plan.titleConflict || plan.notesConflict) {
+        this.error = 'request_updated';
+        await this.retainEdit(owner, edits);
+        return false;
+      }
+      body = plan.patch;
+      if (!Object.keys(body).length) {
+        this.error = '';
+        await this.finishDraftSave(owner, todo, checked, submitted, edits, body);
+        return true;
+      }
+      if (owner.source === 'personal_todos' && !bindPersonalTodoVersion(body, checked.data())) {
+        this.error = 'request_updated';
+        await this.flushSelectedDraft();
+        return false;
+      }
+    } else if (Number.isFinite(todo.due)) {
       if (todo.dueAt) body['due_at']=todo.dueAt;
       else if (todo.dueDate) body['due_date']=todo.dueDate;
     }
-    const result = await this.write(itemWrite(owner, creating ? 'POST' : 'PATCH', todo.id, body), creating ? undefined : todo);
-    if (!result || !this.owns(owner, !creating)) return false;
-    const data = this.itemWriteData(result, owner, todo.id);
-    if (!Wire.text(data, 'id')) { this.error = 'failed'; return false; }
-    const updated = this.upsert(data, manager);
-    this.recordOutOfScopeIfNeeded(updated);
-    this.selected = updated;
-    if (edits !== this.editVersion) {
-      if (creating) {
-        // A later save must edit the created item, even if the new draft already flushed under "new".
-        const moved = this.currentDraft();
-        this.persistSelectedDraft();
-        await this.flushSelectedDraft();
-        if (this.error !== 'draft_save_failed') {
-          try { await this.clearDraft(owner, todo, submitted, moved); } catch (_) { this.error = 'draft_save_failed'; }
-        }
+    const editFromSheet = this.editorOpen;
+    const admit = (): boolean => this.draftReady && !this.targetGone && this.editVersion === edits &&
+      (!editFromSheet || this.editorOpen) && this.selected.title === checked.title && this.selected.notes === checked.notes;
+    const result = await this.write(itemWrite(owner, creating ? 'POST' : 'PATCH', todo.id, body),
+      creating ? undefined : checked, false, creating ? undefined : admit);
+    if (!this.owns(owner, !creating)) return false;
+    if (!result) {
+      if (!creating && owner.source === 'personal_todos' && this.error === 'request_updated' &&
+        edits === this.editVersion && (!editFromSheet || this.editorOpen)) {
+        const latest = await this.readEditTarget(owner, this.selected, edits);
+        if (latest) await this.retainEdit(owner, edits);
       }
-      return true;
+      if (this.owns(owner, !creating)) await this.flushSelectedDraft();
+      return false;
     }
+    const data = this.itemWriteData(result, owner, todo.id);
+    if (!Wire.text(data, 'id') || (!creating && Wire.text(data, 'id') !== todo.id) ||
+      Wire.text(data, 'manager', owner.managerId) !== owner.managerId) {
+      this.error = 'request_updated';
+      await this.flushSelectedDraft();
+      return false;
+    }
+    const updated = this.upsert(data, owner.managerId);
+    // The Go port returns a separate Get after Edit. The ID can still be right
+    // when another device has already replaced a submitted field.
+    if (!creating && !todoDetailPatchAccepted(body, data)) {
+      this.error = 'request_updated';
+      await this.retainEdit(owner, edits);
+      return false;
+    }
+    this.recordOutOfScopeIfNeeded(updated);
+    await this.finishDraftSave(owner, todo, updated, submitted, edits, body);
+    return true;
+  }
+
+  private async finishDraftSave(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, updated: TodoWorkspaceItem,
+    submitted: TodoDraft, edits: number, patch: Record<string, Object>): Promise<void> {
+    const oldState = this.draftState;
+    const priorBase = this.editBase;
+    if (!todo.id) {
+      const createdState = new TodoDraftWriteState();
+      createdState.loaded = true;
+      this.draftState = createdState;
+    }
+    this.selected = updated;
+    this.editConflict = undefined;
+    if (edits !== this.editVersion) {
+      // Keep post-submit changes, advance untouched fields, and preserve the
+      // original editBase for any dirty field that was NOT submitted in this PATCH.
+      const titleUntouched = this.titleDraft === submitted.title;
+      const notesUntouched = this.notesDraft === submitted.notes;
+      if (titleUntouched) this.titleDraft = updated.title;
+      if (notesUntouched) this.notesDraft = updated.notes;
+      const keepTitleBase = !titleUntouched && !!todo.id && !Wire.has(patch, 'title');
+      const keepNotesBase = !notesUntouched && !!todo.id && !Wire.has(patch, 'notes');
+      if ((keepTitleBase || keepNotesBase) && !priorBase) {
+        this.editBase = undefined;
+      } else {
+        this.editBase = {
+          title: keepTitleBase && priorBase ? priorBase.title : updated.title,
+          notes: keepNotesBase && priorBase ? priorBase.notes : updated.notes
+        };
+      }
+      this.persistSelectedDraft();
+      await this.flushSelectedDraft();
+      if (!todo.id && this.error !== 'draft_save_failed') {
+        try { await this.enqueueClearDraft(owner, todo, oldState); } catch (_) { this.error = 'draft_save_failed'; }
+      }
+      return;
+    }
+    this.editBase = todoDraftOf(updated);
     this.editorOpen = false;
     this.titleDraft = updated.title;
     this.notesDraft = updated.notes;
     this.draftReady = true;
     this.cancelSelectedDraftTimer();
     this.draftDirty = false;
-    await this.draftWrites;
-    if (edits === this.editVersion) {
-      try { await this.clearDraft(owner, todo, submitted); } catch (_) { this.error = 'draft_save_failed'; }
+    if (edits === this.editVersion && this.owns(owner, false)) {
+      try {
+        await this.enqueueClearDraft(owner, todo, oldState);
+      } catch (_) { if (this.owns(owner, false)) this.error = 'draft_save_failed'; }
     }
-    return true;
   }
 
   openTaskStart(recovery:TaskStartRecovery, visible:()=>boolean):void {
@@ -2230,30 +2566,118 @@ export class TodoWorkspace {
     } catch (_) { if (this.owns(owner)) this.detailProjects=this.projects; }
   }
 
-  async updateInlineDetail(todo: TodoWorkspaceItem, body: Record<string,Object>): Promise<boolean> {
-    const owner=this.capture(todo), keys=Object.keys(body);
-    if (!owner || !this.owns(owner) || !this.detailEditable() || this.saving || !keys.length ||
+  inlineEditKey(): string {
+    return JSON.stringify([this.binding, this.revision, this.selected.manager, this.selected.id]);
+  }
+
+  inlineEditOrigin(): TodoWorkspaceItem {
+    // Keep a value snapshot. A refresh may mutate the bound row in place.
+    const row = this.selected, data = row.data();
+    data['title'] = row.title;
+    data['priority'] = row.priority;
+    data['project'] = row.project;
+    data['due_at'] = row.dueAt;
+    data['due_date'] = row.dueDate;
+    return new TodoWorkspaceItem(data, row.manager);
+  }
+
+  advanceInlinePlanOrigin(origin: TodoWorkspaceItem, fields: readonly string[]): TodoWorkspaceItem {
+    // Advance only the acknowledged fields so chained edits compare against
+    // what we just saved, while untouched fields still detect remote edits.
+    const data = origin.data(), current = this.selected, latest = current.data();
+    const next: Record<string, Object> = {};
+    for (const key of Object.keys(data)) {
+      if (key === 'remind_at' && fields.includes('remind') && !Wire.has(latest, 'remind_at')) continue;
+      if ((key === 'due_at' || key === 'due_date') && fields.includes('due')) continue;
+      next[key] = data[key];
+    }
+    next['title'] = origin.title;
+    next['priority'] = fields.includes('priority') ? current.priority : origin.priority;
+    next['project'] = fields.includes('project') ? current.project : origin.project;
+    if (fields.includes('due')) {
+      if (current.dueAt) next['due_at'] = current.dueAt;
+      if (current.dueDate) next['due_date'] = current.dueDate;
+    } else {
+      if (origin.dueAt) next['due_at'] = origin.dueAt;
+      if (origin.dueDate) next['due_date'] = origin.dueDate;
+    }
+    if (fields.includes('remind') && Wire.has(latest, 'remind_at')) next['remind_at'] = latest['remind_at'];
+    return new TodoWorkspaceItem(next, current.manager || origin.manager);
+  }
+
+  private async acceptInlineEdit(latest: TodoWorkspaceItem, title: string): Promise<boolean> {
+    this.error = '';
+    this.rebaseCleanFields(todoDraftOf(latest));
+    if (title && this.titleDraft.trim() === title && this.editBase) {
+      this.editBase = { title: latest.title, notes: this.editBase.notes };
+      this.titleDraft = latest.title;
+    }
+    if (this.draftState.confirmed || this.draftDirty) {
+      this.persistSelectedDraft();
+      await this.flushSelectedDraft();
+    }
+    return true;
+  }
+
+  async updateInlineDetail(
+    todo: TodoWorkspaceItem,
+    intent: Record<string, Object>,
+    submittedKeys?: string[],
+    shouldRetainTitle?: () => boolean
+  ): Promise<boolean> {
+    const owner=this.capture(todo), keys=Object.keys(intent), edits=this.editVersion, titleDraftAtStart=this.titleDraft;
+    if (!owner || !this.owns(owner) || !this.detailEditable() || this.saving || this.checkingEdit || !keys.length ||
       !keys.every((key:string) => ['title','due_at','due_date','remind_at','priority','project'].includes(key))) return false;
     if (owner.source === 'personal_todos' && (keys.includes('project') || (todo.scheduleOnly && keys.includes('title')))) return false;
-    const result=await this.write(itemWrite(owner, 'PATCH', todo.id, body),todo,false,():boolean => this.detailEditable());
+    const title=Wire.text(intent,'title'), personal=owner.source==='personal_todos';
+    const retain=async ():Promise<boolean> => {
+      if (title && (!shouldRetainTitle || shouldRetainTitle()) &&
+        (edits === this.editVersion || this.titleDraft === titleDraftAtStart)) {
+        await this.retainEdit(owner, this.editVersion, todo, title);
+      }
+      return false;
+    };
+    const checked=personal ? await this.readEditTarget(owner,this.selected,edits,!title) : this.selected;
     if (!this.owns(owner)) return false;
-    if (!result) { if (this.error==='permission_denied') this.detailReadOnly=true; return false; }
+    if (edits !== this.editVersion) return retain();
+    if (!checked || !this.detailEditable()) return retain();
+    const body=todoInlineChanges(todo,checked,intent);
+    if (!body) { this.error='request_updated'; return retain(); }
+    if (!Object.keys(body).length) return this.acceptInlineEdit(checked,title);
+    const wireKeys = Object.keys(body);
+    if (personal && !bindPersonalTodoVersion(body,checked.data())) { this.error='request_updated'; return retain(); }
+    const result=await this.write(itemWrite(owner, 'PATCH', todo.id, body),checked,false,():boolean =>
+      this.detailEditable() && edits===this.editVersion && this.selected===checked);
+    if (!this.owns(owner)) return false;
+    if (!result) {
+      if (this.error==='permission_denied') this.detailReadOnly=true;
+      if (personal && this.error==='request_updated' && edits===this.editVersion) {
+        await this.readEditTarget(owner,this.selected,edits,!title);
+      }
+      return retain();
+    }
     let data: Record<string, Object>;
     if (owner.source === 'core_tasks') {
       // Core TaskWritten is narrow for non-v2 managers; confirm the field set via the rich
       // detail read before accepting the inline edit.
       const confirmed = await this.confirmCoreTaskWrite(owner, todo.id, body, result);
-      if (!confirmed) { this.error='todo_detail_unsupported'; return false; }
+      if (!this.owns(owner)) return false;
+      if (!confirmed) { this.error='todo_detail_unsupported'; return retain(); }
       data = confirmed;
     } else {
       data = this.itemWriteData(result, owner, todo.id);
     }
-    if (Wire.text(data,'id')!==todo.id || Wire.text(data,'manager',owner.managerId)!==owner.managerId) { this.error='request_updated'; return false; }
+    if (Wire.text(data,'id')!==todo.id || Wire.text(data,'manager',owner.managerId)!==owner.managerId) { this.error='request_updated'; return retain(); }
     const updated=this.upsert(data,owner.managerId);
     this.recordOutOfScopeIfNeeded(updated);
-    if (!this.editorOpen && this.titleDraft===todo.title) this.titleDraft=updated.title;
-    if (owner.source !== 'core_tasks' && !todoDetailPatchAccepted(body,data)) { this.error='todo_detail_unsupported'; return false; }
-    return true;
+    if (owner.source !== 'core_tasks' && !todoDetailPatchAccepted(body,data)) {
+      this.error=personal ? 'request_updated' : 'todo_detail_unsupported';
+      return retain();
+    }
+    if (submittedKeys) {
+      for (const key of wireKeys) submittedKeys.push(key);
+    }
+    return this.acceptInlineEdit(updated,title);
   }
 
   private clearSeenActions():void {
@@ -2335,16 +2759,170 @@ export class TodoWorkspace {
     }
   }
 
-  async setDone(todo: TodoWorkspaceItem, done: boolean, listRow:boolean=false): Promise<boolean> {
+  private async patchCompletion(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, done: boolean, listRow: boolean,
+    body: Record<string, Object>): Promise<Record<string, Object> | undefined> {
+    const result = await this.write(itemWrite(owner, 'PATCH', todo.id, body), todo, listRow);
+    if (!result || !this.owns(owner, !listRow)) return undefined;
+    const data = this.itemWriteData(result, owner, todo.id);
+    if (Wire.text(data, 'id') !== todo.id || Wire.text(data, 'manager', owner.managerId) !== owner.managerId ||
+      !!Wire.text(data, 'done_at') !== done || Wire.text(data, 'start_error')) {
+      this.error = 'request_updated';
+      return undefined;
+    }
+    return data;
+  }
+
+  async setDone(todo: TodoWorkspaceItem, done: boolean, listRow: boolean = false): Promise<boolean> {
     if (!todo.id || todo.scheduleOnly || this.rejectGoneTarget(todo)) return false;
     const owner = this.capture(todo);
     if (!owner) { this.error = 'offline'; return false; }
-    const result = await this.write(itemWrite(owner, 'PATCH', todo.id, Wire.payload(['done'], [done])), todo,listRow);
-    if (!result || !this.owns(owner,!listRow)) return false;
-    const data = this.itemWriteData(result, owner, todo.id);
-    if (Wire.text(data,'id') !== todo.id || Wire.text(data,'manager') && Wire.text(data,'manager') !== (todo.manager || owner.managerId)) { this.error = 'failed'; return false; }
-    this.upsert(data, todo.manager || this.managerId);
+    const body = Wire.payload(['done'], [done]);
+    if (owner.source === 'personal_todos') {
+      let versionSource = todo.data();
+      if (!Wire.has(versionSource, 'state_revision')) {
+        try {
+          versionSource = await this.readPersonalItem(owner, todo.id);
+        } catch (failure) {
+          if (this.owns(owner, !listRow)) this.error = this.errorCode(failure as Error);
+          return false;
+        }
+        if (!this.owns(owner, !listRow)) return false;
+        const live = new TodoWorkspaceItem(versionSource, owner.managerId);
+        if (live.id !== todo.id || live.manager !== owner.managerId || !this.completionMatches(live, todo)) {
+          this.error = 'request_updated';
+          return false;
+        }
+      }
+      if (!bindPersonalTodoVersion(body, versionSource)) {
+        this.error = 'request_updated';
+        return false;
+      }
+    }
+    const data = await this.patchCompletion(owner, todo, done, listRow, body);
+    if (!data || !this.owns(owner, !listRow)) return false;
+    this.upsert(data, owner.managerId);
     return true;
+  }
+
+  private completionMatches(row: TodoWorkspaceItem, original: TodoWorkspaceItem): boolean {
+    const data = row.data();
+    return !row.scheduleOnly && row.isDone() === original.isDone() && row.startError === original.startError &&
+      !Wire.bool(data, 'read_only', Wire.bool(data, 'readonly')) && (!Wire.has(data, 'can_write') || Wire.bool(data, 'can_write'));
+  }
+
+  // A later completion can have the same timestamp as ours. Bind the reversal
+  // to the acknowledged item revision and original workspace, never a list ID.
+  async toggleDoneWithUndo(todo: TodoWorkspaceItem, done: boolean): Promise<(() => Promise<boolean>) | undefined> {
+    const owner = this.capture(todo);
+    if (!owner || !this.items.includes(todo) || todo.scheduleOnly || !todo.id || this.saving) return undefined;
+    const receipt = await this.toggleCompletion(owner, todo, done, false);
+    if (!receipt || !this.owns(owner, false)) return undefined;
+    let consumed = false;
+    return async (): Promise<boolean> => {
+      if (consumed || !this.owns(owner, false)) return false;
+      consumed = true;
+      return !!(await this.toggleCompletion(owner, receipt, !done, true));
+    };
+  }
+
+  private async toggleCompletion(owner: TodoOwnerSnapshot, original: TodoWorkspaceItem, done: boolean,
+    undo: boolean): Promise<TodoWorkspaceItem | undefined> {
+    const manager = owner.managerId, id = original.id, personal = owner.source === 'personal_todos';
+    const body = Wire.payload(['done'], [done]);
+    let detail: Record<string, Object>;
+    try {
+      detail = personal ? await this.readPersonalItem(owner, id) :
+        owner.source === 'core_tasks' ? await this.readCoreItem(owner, id) :
+        domainDetailRow(await owner.repo.call('/api/v1/todos/' + pathPart(id) + managerQuery(manager))) || {};
+    } catch (failure) {
+      if (this.owns(owner, false)) this.error = this.errorCode(failure as Error);
+      return undefined;
+    }
+    if (!this.owns(owner, false)) return undefined;
+    const live = new TodoWorkspaceItem(detail, manager), row = this.findLiveItem(id, manager);
+    const prior = original.data();
+    if (!row || live.id !== id || live.manager !== manager || !this.completionMatches(live, original) ||
+      !this.completionMatches(row, original) || (undo && live.doneAt !== original.doneAt) ||
+      (undo && !Wire.has(prior, 'state_revision') && live.updatedAt !== original.updatedAt) ||
+      (Wire.has(prior, 'state_revision') && prior['state_revision'] !== detail['state_revision']) ||
+      !bindPersonalTodoVersion(body, detail)) {
+      this.error = 'request_updated';
+      return undefined;
+    }
+    const data = await this.patchCompletion(owner, row, done, true, body);
+    if (!data || !this.owns(owner, false)) return undefined;
+    const updated = this.upsert(data, manager);
+    // Edit and Get are separate server operations. A later revision is not our receipt.
+    if (Wire.has(body, 'expected_version') && data['state_revision'] !== Wire.number(body, 'expected_version') + 1) {
+      this.error = 'request_updated';
+      return undefined;
+    }
+    return updated;
+  }
+
+  async completeBatch(targets: readonly TodoWorkspaceItem[], done: boolean): Promise<TodoBatchCompletion> {
+    const owner = this.capture(undefined);
+    const failedIds: string[] = [];
+    const applied = new Map<string, Record<string, Object>>();
+    let lastError = '';
+    const current = (): boolean => !!owner && this.owns(owner, false);
+    const aborted: TodoBatchCompletion = { updated: 0, failedIds: [], lastError: '', aborted: true };
+    if (!owner || !current()) return aborted;
+
+    // Keep one identity plan. List reads may replace all objects between two writes.
+    for (const original of targets) {
+      if (!current()) return aborted;
+      const id = original.id, manager = original.manager || owner.managerId;
+      const body = Wire.payload(['done'], [done]);
+      if (!id || manager !== owner.managerId || original.scheduleOnly) {
+        failedIds.push(id);
+        lastError = 'request_updated';
+        continue;
+      }
+      if (owner.source === 'personal_todos') {
+        try {
+          const detail = await this.readPersonalItem(owner, id);
+          if (!current()) return aborted;
+          const live = new TodoWorkspaceItem(detail, manager);
+          if (live.manager !== manager || !this.completionMatches(live, original) || !bindPersonalTodoVersion(body, detail)) {
+            failedIds.push(id);
+            lastError = 'request_updated';
+            continue;
+          }
+        } catch (failure) {
+          if (!current()) return aborted;
+          failedIds.push(id);
+          lastError = this.errorCode(failure as Error);
+          continue;
+        }
+      }
+      const row = this.findLiveItem(id, manager);
+      if (!row || !this.completionMatches(row, original)) {
+        failedIds.push(id);
+        lastError = row ? 'request_updated' : 'todo_gone';
+        continue;
+      }
+      const data = await this.patchCompletion(owner, row, done, true, body);
+      if (!current()) return aborted;
+      if (data) applied.set(id, data);
+      else {
+        failedIds.push(id);
+        lastError = this.error || 'request_updated';
+      }
+    }
+    // Publish the verified acknowledgements together. Never reinsert a row
+    // removed by a newer projection, and refresh server-owned buckets once.
+    if (applied.size > 0) {
+      this.items = this.items.map((row: TodoWorkspaceItem): TodoWorkspaceItem => {
+        const data = applied.get(row.id);
+        if (!data || (row.manager || owner.managerId) !== owner.managerId) return row;
+        const changed = this.projectCalendarDue(new TodoWorkspaceItem(preserveTodoClassificationOnWrite(row.data(), data), owner.managerId));
+        if (this.selected.id === row.id && (this.selected.manager || owner.managerId) === owner.managerId) this.selected = changed;
+        return changed;
+      });
+      this.refreshAfterMutation(true);
+    }
+    return { updated: applied.size, failedIds, lastError, aborted: false };
   }
 
   async markPersonalTodo(todo: TodoWorkspaceItem, mark: 'someday' | 'active' | 'restored'): Promise<boolean> {
@@ -2375,14 +2953,19 @@ export class TodoWorkspace {
     if (!owner) { this.error = 'offline'; return false; }
     const result = await this.write(itemWrite(owner, 'DELETE', todo.id), todo, listRow);
     if (!result || !this.owns(owner, !listRow)) return false;
-    const targetManager = todo.manager || owner.managerId;
+    this.applyDeleted(owner, new Set<string>([todo.id]));
+    return true;
+  }
+
+  private applyDeleted(owner: TodoDetachedOwner, confirmed: Set<string>): void {
+    if (!confirmed.size || !this.ownsBatchOwner(owner)) return;
+    this.invalidateListReads();
     this.items = this.items.filter((item: TodoWorkspaceItem) =>
-      item.id !== todo.id || (item.manager || owner.managerId) !== targetManager
-    );
+      !confirmed.has(item.id) || (item.manager || owner.managerId) !== owner.managerId);
     if (this.boardDue) {
       this.boardDue = {
         groups: (this.boardDue.groups || []).map((group: TodoBoardDueGroup): TodoBoardDueGroup => {
-          const filteredIds = (group.todo_ids || []).filter((id: TodoID) => String(id) !== todo.id);
+          const filteredIds = (group.todo_ids || []).filter((id: TodoID) => !confirmed.has(String(id)));
           const removedCount = (group.todo_ids || []).length - filteredIds.length;
           return {
             key: group.key,
@@ -2395,87 +2978,226 @@ export class TodoWorkspace {
         zone: this.boardDue.zone
       };
     }
-    if (this.selected.id === todo.id) this.selected = new TodoWorkspaceItem();
-    this.targetGone = false;
-    if (this.initialRow?.id === todo.id && (!this.initialRow.manager || this.initialRow.manager === targetManager))
+    if (confirmed.has(this.selected.id) && (this.selected.manager || owner.managerId) === owner.managerId) {
+      this.selected = new TodoWorkspaceItem();
+      this.targetGone = false;
+    }
+    if (this.initialRow && confirmed.has(this.initialRow.id) && (this.initialRow.manager || owner.managerId) === owner.managerId)
       this.initialRow = undefined;
-    this.refreshAfterMutation();
-    return true;
+    this.refreshAfterMutation(true);
+  }
+
+  private deleteTargets(todos: readonly TodoWorkspaceItem[], owner: TodoDetachedOwner): TodoBatchTargetRef[] {
+    return todos.map((todo: TodoWorkspaceItem): TodoBatchTargetRef => ({
+      id: todo.id, manager: todo.manager || owner.managerId
+    }));
+  }
+
+  private static pruneSharedDeletes(root: ClientModel): TodoDeleteWindow[] {
+    const existing = TodoWorkspace.sharedDeletes.get(root);
+    if (!existing || !existing.length) return [];
+    const live: TodoDeleteWindow[] = [];
+    for (const entry of existing) {
+      if (!entry.active()) continue;
+      if (entry.pending() && !TodoWorkspace.ownsDetachedOwner(entry.owner)) {
+        entry.undo();
+        continue;
+      }
+      live.push(entry);
+    }
+    if (live.length) TodoWorkspace.sharedDeletes.set(root, live);
+    else TodoWorkspace.sharedDeletes.delete(root);
+    return live;
+  }
+
+  private static removeSharedDelete(window: TodoDeleteWindow): void {
+    const existing = TodoWorkspace.sharedDeletes.get(window.owner.root);
+    if (!existing) return;
+    const next = existing.filter((entry: TodoDeleteWindow) => entry !== window);
+    if (next.length) TodoWorkspace.sharedDeletes.set(window.owner.root, next);
+    else TodoWorkspace.sharedDeletes.delete(window.owner.root);
+  }
+
+  private static matchingSharedDeletes(owner: TodoDetachedOwner): TodoDeleteWindow[] {
+    return TodoWorkspace.pruneSharedDeletes(owner.root).filter((entry: TodoDeleteWindow) =>
+      entry.active() && sameTodoDeleteScope(entry.owner, owner));
+  }
+
+  static liveBatchDeleteReceipt(owner: TodoDetachedOwner): TodoDeleteReceipt | undefined {
+    const offered = TodoWorkspace.matchingSharedDeletes(owner).filter((entry: TodoDeleteWindow) => entry.pending());
+    if (!offered.length) return undefined;
+    const count = offered.reduce((sum: number, entry: TodoDeleteWindow) => sum + entry.count, 0);
+    let remainingMs = 0;
+    for (const entry of offered) {
+      const left = entry.remainingMs();
+      if (left > remainingMs) remainingMs = left;
+    }
+    return {
+      count,
+      remainingMs,
+      undo: (): number => {
+        let restored = 0;
+        for (const entry of offered) if (entry.undo()) restored += entry.count;
+        return restored;
+      },
+      onAllExpired: (listener: () => void): void => {
+        let fired = false;
+        const check = (): void => {
+          if (fired) return;
+          if (offered.some((entry: TodoDeleteWindow) => entry.pending())) return;
+          fired = true;
+          listener();
+        };
+        for (const entry of offered) entry.onExpire(check);
+        check();
+      }
+    };
+  }
+
+  private observeDeleteWindow(window: TodoDeleteWindow): void {
+    if (this.deleteObservers.has(window) || !window.active()) return;
+    const listener = (settled: TodoDeleteWindow, confirmed: Set<string>): void => {
+      this.deleteObservers.delete(settled);
+      this.pendingDeletes = this.pendingDeletes.filter((candidate: TodoDeleteWindow) => candidate !== settled);
+      const current = this.captureBatchOwner();
+      if (current && sameTodoDeleteScope(current, settled.owner)) {
+        this.applyDeleted(current, confirmed);
+      }
+      const stillHeld = new Set<string>();
+      for (const active of this.pendingDeletes) {
+        if (!active.active()) continue;
+        for (const key of active.heldKeys) stillHeld.add(key);
+      }
+      const release = new Set<string>(settled.heldKeys.filter((key: string) => !stillHeld.has(key)));
+      if (release.size && this.heldDeleteKeys.length) {
+        this.heldDeleteKeys = this.heldDeleteKeys.filter((key: string) => !release.has(key));
+      }
+    };
+    this.deleteObservers.set(window, listener);
+    this.pendingDeletes.push(window);
+    window.observe(listener);
+    const nextHeld = new Set<string>(this.heldDeleteKeys);
+    for (const key of window.heldKeys) nextHeld.add(key);
+    this.heldDeleteKeys = Array.from(nextHeld);
+  }
+
+  private attachPendingBatchDeletes(): void {
+    const owner = this.captureBatchOwner();
+    if (!owner) return;
+    const matching = TodoWorkspace.matchingSharedDeletes(owner);
+    for (const window of matching) this.observeDeleteWindow(window);
+  }
+
+  stageBatchDelete(todos: readonly TodoWorkspaceItem[],
+    report: (result: BatchDeleteResult, liveUndo?: TodoDeleteReceipt) => void): TodoDeleteReceipt | undefined {
+    const owner = this.captureBatchOwner();
+    if (!owner || !this.ownsBatchOwner(owner)) return undefined;
+    this.attachPendingBatchDeletes();
+    const held = new Set<string>(this.heldDeleteKeys);
+    for (const existing of TodoWorkspace.matchingSharedDeletes(owner)) {
+      for (const key of existing.heldKeys) held.add(key);
+    }
+    const batch = todos.filter((todo: TodoWorkspaceItem) => {
+      const key = this.heldDeleteKey(todo);
+      if (held.has(key) || !this.canDelete(todo)) return false;
+      held.add(key);
+      return true;
+    });
+    if (!batch.length) return undefined;
+    const heldKeys = batch.map((todo: TodoWorkspaceItem): string => this.heldDeleteKey(todo));
+    const window = new TodoDeleteWindow(owner, this.deleteTargets(batch, owner), heldKeys,
+      TodoWorkspace.commitDetachedBatchDelete,
+      (result: BatchDeleteResult): void => {
+        report(result, TodoWorkspace.liveBatchDeleteReceipt(owner));
+      },
+      (settled: TodoDeleteWindow): void => {
+        TodoWorkspace.removeSharedDelete(settled);
+      });
+    const list = TodoWorkspace.sharedDeletes.get(owner.root) || [];
+    list.push(window);
+    TodoWorkspace.sharedDeletes.set(owner.root, list);
+    this.observeDeleteWindow(window);
+    // ToastCenter has one visible action. Snapshot all still-reversible groups
+    // across active and reopened pages without extending any timer.
+    return TodoWorkspace.liveBatchDeleteReceipt(owner);
+  }
+
+  detachPendingBatchDeletes(): void {
+    this.deleteObservers.forEach((listener: (window: TodoDeleteWindow, confirmed: Set<string>) => void,
+      window: TodoDeleteWindow) => {
+      window.unobserve(listener);
+    });
+    this.deleteObservers.clear();
+    this.pendingDeletes = [];
+  }
+
+  cancelPendingBatchDeletes(): void {
+    const owner = this.captureBatchOwner();
+    const targets = new Set<TodoDeleteWindow>(this.pendingDeletes);
+    if (owner) {
+      for (const entry of TodoWorkspace.matchingSharedDeletes(owner)) targets.add(entry);
+    } else if (this.rootClient) {
+      TodoWorkspace.pruneSharedDeletes(this.rootClient);
+    }
+    this.detachPendingBatchDeletes();
+    targets.forEach((window: TodoDeleteWindow) => {
+      window.undo();
+    });
+    this.clearHeldDeletes();
   }
 
   async commitBatchDelete(todos: readonly TodoWorkspaceItem[]): Promise<BatchDeleteResult> {
-    const owner = this.capture(undefined);
+    const owner = this.captureBatchOwner();
     if (!owner) {
       this.releaseBatchDelete(todos);
       this.error = 'offline';
       return { deleted: 0, failed: todos.length, aborted: false, lastError: 'offline' };
     }
-    let deleted = 0;
-    let failed = 0;
-    let aborted = false;
-    let lastError = '';
-    for (let i = 0; i < todos.length; i++) {
-      const todo = todos[i];
-      if (!this.active || !this.ownsScope(owner)) {
-        aborted = true;
-        this.releaseBatchDelete(todos.slice(i));
-        break;
-      }
-      const stillPresent = this.items.find((item: TodoWorkspaceItem) =>
-        item.id === todo.id && (item.manager || this.managerId) === (todo.manager || this.managerId)
-      );
-      if (!stillPresent) {
-        this.releaseBatchDelete([todo]);
-        deleted++;
-        continue;
-      }
-      const ok = await this.remove(stillPresent, true);
-      this.releaseBatchDelete([stillPresent]);
-      if (ok) {
-        deleted++;
-      } else {
-        failed++;
-        if (this.error) lastError = this.error;
-      }
+    const confirmed = new Set<string>();
+    const result = await TodoWorkspace.commitDetachedBatchDelete(owner, this.deleteTargets(todos, owner), confirmed);
+    if (this.ownsBatchOwner(owner)) {
+      this.applyDeleted(owner, confirmed);
+      this.releaseBatchDelete(todos);
     }
-    return { deleted, failed, aborted, lastError };
+    return result;
   }
 
-  static async commitDetachedBatchDelete(
-    owner: TodoDetachedOwner,
-    targets: readonly TodoBatchTargetRef[]
-  ): Promise<BatchDeleteResult> {
-    let deleted = 0;
+  static async commitDetachedBatchDelete(owner: TodoDetachedOwner, targets: readonly TodoBatchTargetRef[],
+    confirmed: Set<string> = new Set<string>()): Promise<BatchDeleteResult> {
     let failed = 0;
     let aborted = false;
     let lastError = '';
+    const sent = new Set<string>();
+    const admit = (): boolean => TodoWorkspace.ownsDetachedOwner(owner);
     for (const target of targets) {
-      if (!TodoWorkspace.ownsDetachedOwner(owner)) {
-        aborted = true;
-        break;
-      }
-      if (target.manager && target.manager !== owner.managerId) { aborted = true; break; }
-      const request = itemWrite(owner, 'DELETE', target.id);
-      if (owner.client.operationBlocked(request.path)) {
+      if (!admit() || (target.manager && target.manager !== owner.managerId)) { aborted = true; break; }
+      if (sent.has(target.id)) continue;
+      sent.add(target.id);
+      if (!target.id.trim() || target.id.startsWith('todo_od_')) {
         failed++;
-        lastError = 'todo_write_pending';
+        lastError = 'request_updated';
         continue;
       }
       try {
-        const admit = (): boolean => TodoWorkspace.ownsDetachedOwner(owner);
+        const request = itemWrite(owner, 'DELETE', target.id);
+        if (owner.client.operationBlocked(request.path)) {
+          failed++;
+          lastError = 'todo_write_pending';
+          continue;
+        }
         if (owner.source === 'personal_todos') await owner.repo.callPersonalTodo(request as PersonalTodoRequest, admit);
         else await owner.repo.call(request.path, request.method, Wire.payload([], []), '', admit);
-        deleted++;
+        if (!admit()) { aborted = true; break; }
+        // A personal DELETE returns HTTP 204. Only a successful transport
+        // acknowledgement counts, regardless of the current calendar range.
+        confirmed.add(target.id);
       } catch (failure) {
-        if (!TodoWorkspace.ownsDetachedOwner(owner)) {
-          aborted = true;
-          break;
-        }
+        if (!admit()) { aborted = true; break; }
         failed++;
         lastError = TodoWorkspace.errorCodeOf(failure as Error);
       }
     }
-    return { deleted, failed, aborted, lastError };
+    return { deleted: confirmed.size, failed, aborted, lastError };
   }
 
   async linkAgent(todo: TodoWorkspaceItem, session: ResourceRow): Promise<boolean> {
@@ -2614,17 +3336,49 @@ export class TodoWorkspace {
     return session.state || Wire.text(session.data(), 'state', Wire.text(session.data(), 'status')) || 'followup';
   }
 
-  state(todo: TodoWorkspaceItem): string {
-    const own = todoWorkspaceStatus(todo, this.sessions);
-    if (own === 'not_started' && !todo.isDone()) {
-      const rolled = activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions, todo.manager || this.managerId);
-      if (rolled) return rolled;
+  // The list, undated footer, and calendar row keys share one indexed status
+  // projection per (items, sessions, manager) snapshot instead of rescanning.
+  private filterIndex?: TodoStatusIndex;
+  private cachedStatusItems?: TodoWorkspaceItem[];
+  private cachedStatusItemsLen: number = -1;
+  private cachedStatusSessions?: ResourceRow[];
+  private cachedStatusSessionsLen: number = -1;
+  private cachedStatusManager: string = '';
+  private cachedStatusIndex?: TodoStatusIndex;
+
+  private statusIndex(): TodoStatusIndex {
+    if (this.filterIndex) return this.filterIndex;
+    if (this.cachedStatusIndex &&
+      this.cachedStatusItems === this.items &&
+      this.cachedStatusItemsLen === this.items.length &&
+      this.cachedStatusSessions === this.sessions &&
+      this.cachedStatusSessionsLen === this.sessions.length &&
+      this.cachedStatusManager === this.managerId) {
+      return this.cachedStatusIndex;
     }
-    return own;
+    const index = indexTodoStatuses(this.items, this.sessions, this.managerId);
+    this.cachedStatusItems = this.items;
+    this.cachedStatusItemsLen = this.items.length;
+    this.cachedStatusSessions = this.sessions;
+    this.cachedStatusSessionsLen = this.sessions.length;
+    this.cachedStatusManager = this.managerId;
+    this.cachedStatusIndex = index;
+    return index;
+  }
+
+  private withStatusIndex(status: TodoStatusIndex, filter: () => TodoWorkspaceItem[]): TodoWorkspaceItem[] {
+    const previous = this.filterIndex;
+    this.filterIndex = status;
+    try { return filter(); }
+    finally { this.filterIndex = previous; }
+  }
+
+  state(todo: TodoWorkspaceItem): string {
+    return this.statusIndex().state(todo);
   }
 
   hasActiveSubtasks(todo: TodoWorkspaceItem): boolean {
-    return !todo.isDone() && (todo.hasActiveStepView() || !!activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions, todo.manager || this.managerId));
+    return !todo.isDone() && (todo.hasActiveStepView() || !!this.statusIndex().subtasks(todo.id, todo.manager || this.managerId));
   }
 
   subtasksFor(todo: TodoWorkspaceItem = this.selected): TodoWorkspaceItem[] {
@@ -2665,36 +3419,43 @@ export class TodoWorkspace {
     return todo.wait !== undefined || (todo.hubView !== undefined && todo.hubView.section === 'waiting');
   }
 
-  directionKey(todo: TodoWorkspaceItem): string {
+  directionKey(todo: TodoWorkspaceItem, directory?: TodoDirectoryIndex): string {
     const id = (todo.effectiveDirectionId || todo.directionId || '').trim();
     if (!id) return 'uncategorized';
-    const match = this.directions.find((d: TodoDirectionNode) => d.id === id);
+    const match = directory ? directory.directions.get(id) : this.directions.find((d: TodoDirectionNode) => d.id === id);
     if (match && match.secretary) return 'secretary';
     return 'dir:' + id;
   }
 
-  directionTitle(todo: TodoWorkspaceItem): string {
+  directionTitle(todo: TodoWorkspaceItem, directory?: TodoDirectoryIndex): string {
     const id = (todo.effectiveDirectionId || todo.directionId || '').trim();
     if (!id) return 'todo_direction_uncategorized';
-    const treeNode = this.directions.find((d: TodoDirectionNode) => d.id === id);
+    const treeNode = directory ? directory.directions.get(id) : this.directions.find((d: TodoDirectionNode) => d.id === id);
     if (treeNode && treeNode.name) return treeNode.name;
     if (todo.effectiveDirectionName.trim()) return todo.effectiveDirectionName.trim();
-    const conv = this.conversations.find((row: ResourceRow) => row.id === id);
+    const conv = directory ? directory.conversations.get(id) : this.conversations.find((row: ResourceRow) => row.id === id);
     if (conv && conv.title) return conv.title;
     return id;
   }
 
   stateLabelKey(todo: TodoWorkspaceItem): string { return 'todo_state_' + this.state(todo); }
 
-  projectTitle(todo: TodoWorkspaceItem): string {
+  projectTitle(todo: TodoWorkspaceItem, directory?: TodoDirectoryIndex): string {
     if (!todo.project) return '';
-    const project = this.projects.find((row: ResourceRow) => row.id === todo.project);
+    const project = directory ? directory.projects.get(todo.project) : this.projects.find((row: ResourceRow) => row.id === todo.project);
     return project?.title || todo.project;
   }
 
   threadTitle(todo: TodoWorkspaceItem): string { return Wire.text(todo.thread, 'title') || Wire.text(todo.thread, 'thread_id'); }
 
-  searchMatches(todo: TodoWorkspaceItem, query: string): boolean {
+  private sectionDirectory(mode: string = ''): TodoDirectoryIndex | undefined {
+    const search = !!this.search.trim();
+    if (!search && mode !== 'project' && mode !== 'direction') return undefined;
+    return new TodoDirectoryIndex(search || mode === 'project' ? this.projects : [], search ? this.machines : [],
+      mode === 'direction' ? this.conversations : [], mode === 'direction' ? this.directions : []);
+  }
+
+  searchMatches(todo: TodoWorkspaceItem, query: string, directory?: TodoDirectoryIndex): boolean {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return true;
     if (matchesPersonalTodoSearch({
@@ -2705,18 +3466,22 @@ export class TodoWorkspace {
     }, query)) {
       return true;
     }
-    const values: string[] = [todo.project, this.projectTitle(todo),
+    const values: string[] = [todo.project, this.projectTitle(todo, directory),
       Wire.text(todo.thread, 'title'), Wire.text(todo.source, 'channel'),
       todo.wait?.waiting_on || '', todo.wait?.reason || '', todo.wait?.step || ''];
     todo.agents.forEach((agent: TodoWorkspaceAgent) => values.push(agent.title, agent.cwd));
-    todo.spaces.forEach((space: TodoWorkspaceSpace) => values.push(space.space, this.machineName(space.machineId)));
+    todo.spaces.forEach((space: TodoWorkspaceSpace) => {
+      const title = directory ? directory.machines.get(space.machineId)?.title || space.machineId : this.machineName(space.machineId);
+      values.push(space.space, title);
+    });
     return values.some((value: string) => value.toLocaleLowerCase().includes(needle));
   }
 
   private phonePlacements(now:number,triage:TodoPhoneSections=new TodoPhoneSections(this.sessions,now)):Map<TodoWorkspaceItem,TodoPhonePlacement> {
     const placed=new Map<TodoWorkspaceItem,TodoPhonePlacement>();
+    const replaced = TodoRelationIndex.superseded(this.items);
     this.items.forEach((item:TodoWorkspaceItem)=>{
-      const superseded=!!item.startError && item.isDone() && relatedTodoMembers(this.items,item).some((other:TodoWorkspaceItem)=>other.isDone() && !other.startError);
+      const superseded = replaced.has(item);
       const preview=this.seenPreview;
       const stamp=preview && preview.id===item.id && preview.manager===(item.manager || this.managerId) ? preview.stamp : undefined;
       const placement = triage.place(item, superseded, stamp);
@@ -2729,29 +3494,31 @@ export class TodoWorkspace {
     return placed;
   }
 
-  private groupsFor(visible: TodoWorkspaceItem[],directory:TodoPhoneSections,phone?:Map<TodoWorkspaceItem,TodoPhonePlacement>): TodoWorkspaceGroup[] {
+  private groupsFor(visible: TodoWorkspaceItem[], directory: TodoPhoneSections, status: TodoStatusIndex,
+    phone?: Map<TodoWorkspaceItem, TodoPhonePlacement>): TodoWorkspaceGroup[] {
+    const relations = new TodoRelationIndex(visible);
     const remaining: Set<TodoWorkspaceItem> = new Set(visible);
     const groups: TodoWorkspaceGroup[] = [];
     for (const todo of visible) {
       if (!remaining.has(todo)) continue;
-      const members = relatedTodoMembers(visible,todo).filter((item:TodoWorkspaceItem)=>remaining.has(item));
+      const members = relations.members(todo).filter((item:TodoWorkspaceItem)=>remaining.has(item));
       const sorted = phone ? members.slice().sort((a:TodoWorkspaceItem,b:TodoWorkspaceItem)=>{
         const left=phone.get(a)!,right=phone.get(b)!;
         return TODO_PHONE_SECTIONS.indexOf(left.section)-TODO_PHONE_SECTIONS.indexOf(right.section) ||
           Number(left.superseded)-Number(right.superseded) || right.last-left.last || a.id.localeCompare(b.id);
-      }) : groupLead(members,this.sessions);
+      }) : groupLead(members, status);
       sorted.forEach((item:TodoWorkspaceItem)=>remaining.delete(item));
       const group = new TodoWorkspaceGroup(sorted.map((item: TodoWorkspaceItem) => item.id).sort().join('|'), '',
-        this.state(sorted[0] || todo), sorted);
+        status.state(sorted[0] || todo), sorted);
       group.phone = directory.rowContext(group.lead,phone?.get(group.lead));
       groups.push(group);
     }
     return groups;
   }
 
-  hubSection(item: TodoWorkspaceItem, now: number): string {
+  hubSection(item: TodoWorkspaceItem, now: number, status?: TodoStatusIndex): string {
     if (item.hubView) return item.hubView.section;
-    const local = this.state(item);
+    const local = status ? status.state(item) : this.state(item);
     if (local === 'needs_you' || local === 'working' || local === 'waiting') return local;
     if (local === 'checking') return 'just_finished';
     if (local === 'done') {
@@ -2769,7 +3536,7 @@ export class TodoWorkspace {
     return TODO_HUB_SECTIONS.every((key: string) => key === 'todo' || counts.sections.get(key) === 0);
   }
 
-  private hubSections(visible: TodoWorkspaceItem[], now: number): TodoWorkspaceSection[] {
+  private hubSections(visible: TodoWorkspaceItem[], now: number, status: TodoStatusIndex): TodoWorkspaceSection[] {
     const grouped = new Map<string, TodoWorkspaceGroup[]>();
     const open = new Set<string>();
     this.items.forEach((item: TodoWorkspaceItem) => {
@@ -2782,7 +3549,7 @@ export class TodoWorkspace {
     for (const item of visible.slice().sort(compareTodoRecent)) {
       const identity = JSON.stringify([item.manager, item.id]);
       if (!searching && item.partOf && item.partOf !== item.id && open.has(JSON.stringify([item.manager, item.partOf]))) continue;
-      const key = this.hubSection(item, now);
+      const key = this.hubSection(item, now, status);
       if (!todoHubChoiceIncludes(choice, key)) continue;
       if (!item.hubView) {
         const group = JSON.stringify([item.manager, key]);
@@ -2813,10 +3580,12 @@ export class TodoWorkspace {
   hiddenWaiting(now:number, firstWeekday:number): number {
     if (this.dueFilter === 'all') return 0;
     const phone=this.effectiveGroup()==='hub' ? undefined : this.phonePlacements(now);
+    const status = phone ? undefined : indexTodoStatuses(this.items, this.sessions, this.managerId);
+    const directory = this.sectionDirectory();
     const hidden = new Set<string>();
     this.scopedItems().forEach((item: TodoWorkspaceItem) => {
-      if (this.searchMatches(item,this.search) && !todoMatchesDue(item,this.dueFilter,now,firstWeekday) &&
-        (phone ? phone.get(item)!.section : this.hubSection(item,now))==='needs_you') hidden.add(JSON.stringify([item.manager,item.id]));
+      if (this.searchMatches(item, this.search, directory) && !todoMatchesDue(item,this.dueFilter,now,firstWeekday) &&
+        (phone ? phone.get(item)!.section : this.hubSection(item, now, status))==='needs_you') hidden.add(JSON.stringify([item.manager,item.id]));
     });
     return hidden.size;
   }
@@ -2857,9 +3626,9 @@ export class TodoWorkspace {
     });
   }
 
-  private visibleForList(now: number, firstWeekday: number): TodoWorkspaceItem[] {
+  private visibleForList(now: number, firstWeekday: number, directory?: TodoDirectoryIndex): TodoWorkspaceItem[] {
     const searching = !!this.search.trim();
-    return this.scopedItems().filter((item: TodoWorkspaceItem) => this.searchMatches(item, this.search) &&
+    return this.scopedItems().filter((item: TodoWorkspaceItem) => this.searchMatches(item, this.search, directory) &&
       (todoMatchesDue(item, this.dueFilter, now, firstWeekday) || (searching && item.isDone() && !item.startError)));
   }
 
@@ -2880,8 +3649,12 @@ export class TodoWorkspace {
   }
 
   dueUndatedCount(now: number = Date.now(), firstWeekday: number = 1): number {
-    let visible = this.visibleForList(now, firstWeekday);
-    if (this.statusFilter !== 'all') visible = visible.filter((item: TodoWorkspaceItem) => this.state(item) === this.statusFilter);
+    let visible = this.visibleForList(now, firstWeekday, this.sectionDirectory());
+    if (this.statusFilter !== 'all') {
+      const status = indexTodoStatuses(this.items, this.sessions, this.managerId);
+      visible = this.withStatusIndex(status, () =>
+        visible.filter((item: TodoWorkspaceItem) => this.state(item) === this.statusFilter));
+    }
     return this.projectDueOutcome(visible, now).undatedCount;
   }
 
@@ -2898,7 +3671,8 @@ export class TodoWorkspace {
     return projectPersonalDueSections(groups, visible, narrowed);
   }
 
-  dueSections(visible: TodoWorkspaceItem[], now: number = Date.now()): TodoWorkspaceSection[] {
+  dueSections(visible: TodoWorkspaceItem[], now: number = Date.now(),
+    status: TodoStatusIndex = indexTodoStatuses(this.items, this.sessions, this.managerId)): TodoWorkspaceSection[] {
     const directory = new TodoPhoneSections(this.sessions, now);
     const placements = this.phonePlacements(now, directory);
     const drawn = new Set<string>();
@@ -2912,7 +3686,7 @@ export class TodoWorkspace {
         for (const item of personal.items) {
           drawn.add(item.id);
           const identity = JSON.stringify([item.manager || this.managerId, item.id]);
-          const group = new TodoWorkspaceGroup(identity, '', this.state(item), [item]);
+          const group = new TodoWorkspaceGroup(identity, '', status.state(item), [item]);
           group.phone = directory.rowContext(item, placements.get(item));
           rows.push(group);
         }
@@ -2934,7 +3708,7 @@ export class TodoWorkspace {
           if (!item) continue;
           drawn.add(id);
           const identity = JSON.stringify([item.manager || this.managerId, item.id]);
-          const group = new TodoWorkspaceGroup(identity, '', this.state(item), [item]);
+          const group = new TodoWorkspaceGroup(identity, '', status.state(item), [item]);
           group.phone = directory.rowContext(item, placements.get(item));
           rows.push(group);
         }
@@ -2950,12 +3724,12 @@ export class TodoWorkspace {
       if (drawn.has(item.id)) continue;
       if ((item.isDone() || isTodoCancelled(item)) && !item.startError) {
         const identity = JSON.stringify([item.manager || this.managerId, item.id]);
-        const group = new TodoWorkspaceGroup(identity, '', this.state(item), [item]);
+        const group = new TodoWorkspaceGroup(identity, '', status.state(item), [item]);
         group.phone = directory.rowContext(item, placements.get(item));
         doneRows.push(group);
       } else if (placements.get(item)?.section === 'shelved') {
         const identity = JSON.stringify([item.manager || this.managerId, item.id]);
-        const group = new TodoWorkspaceGroup(identity, '', this.state(item), [item]);
+        const group = new TodoWorkspaceGroup(identity, '', status.state(item), [item]);
         group.phone = directory.rowContext(item, placements.get(item));
         shelvedRows.push(group);
       }
@@ -2972,29 +3746,33 @@ export class TodoWorkspace {
 
   sections(now:number=Date.now(),firstWeekday:number=1): TodoWorkspaceSection[] {
     const searching = !!this.search.trim();
-    let visible = this.visibleForList(now, firstWeekday);
-    if (this.effectiveGroup() === 'hub') return this.hubSections(visible, now);
-    if (this.statusFilter !== 'all') visible = visible.filter((item: TodoWorkspaceItem) => this.state(item) === this.statusFilter);
-    if (this.effectiveGroup() === 'due') return this.dueSections(visible, now);
+    const mode = this.effectiveGroup();
+    const metadata = this.sectionDirectory(mode);
+    let visible = this.visibleForList(now, firstWeekday, metadata);
+    const status = indexTodoStatuses(this.items, this.sessions, this.managerId);
+    if (mode === 'hub') return this.hubSections(visible, now, status);
+    if (this.statusFilter !== 'all') visible = this.withStatusIndex(status, () =>
+      visible.filter((item: TodoWorkspaceItem) => this.state(item) === this.statusFilter));
+    if (mode === 'due') return this.dueSections(visible, now, status);
     const directory = new TodoPhoneSections(this.sessions,now);
-    const phone=this.effectiveGroup()==='status' ? this.phonePlacements(now,directory) : undefined;
-    const groups = this.groupsFor(visible,directory,phone);
+    const phone = mode === 'status' ? this.phonePlacements(now, directory) : undefined;
+    const groups = this.groupsFor(visible, directory, status, phone);
     const grouped: Map<string, TodoWorkspaceGroup[]> = new Map();
     const titles: Map<string, string> = new Map();
     for (const group of groups) {
-      let key = this.state(group.lead), title = this.stateLabelKey(group.lead);
+      let key = group.state, title = 'todo_state_' + group.state;
       if (phone) {
         key=phone.get(group.lead)!.section;
         title=this.usesPersonalTodos() && key==='shelved' ? 'flow_todo_someday' : phoneTodoTitle(key);
       }
       else if (searching && group.lead.isDone() && !group.lead.startError) {
         key = 'done'; title = phoneTodoTitle('done');
-      } else if (this.effectiveGroup() === 'project') {
-        key = group.lead.project || 'unsorted'; title = group.lead.project ? this.projectTitle(group.lead) : 'todo_unsorted';
-      } else if (this.effectiveGroup() === 'direction') {
-        key = this.directionKey(group.lead);
-        title = this.directionTitle(group.lead);
-      } else if (this.effectiveGroup() === 'thread') {
+      } else if (mode === 'project') {
+        key = group.lead.project || 'unsorted'; title = group.lead.project ? this.projectTitle(group.lead, metadata) : 'todo_unsorted';
+      } else if (mode === 'direction') {
+        key = this.directionKey(group.lead, metadata);
+        title = this.directionTitle(group.lead, metadata);
+      } else if (mode === 'thread') {
         const chatId = Wire.text(group.lead.thread, 'chat_id'), threadId = Wire.text(group.lead.thread, 'thread_id');
         key = chatId && threadId ? JSON.stringify([Wire.text(group.lead.thread, 'channel'), chatId, threadId]) : 'unthreaded';
         title = this.threadTitle(group.lead) || 'todo_no_thread';

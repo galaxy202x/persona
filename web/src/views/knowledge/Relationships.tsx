@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { api, enc, errorText } from "../../lib/api";
+import { api, enc } from "../../lib/api";
+import { plainErrorText } from "./plain-error";
 import { importanceTone, linkGroups, type KBDetail, type KBDetailResponse, type KBEntry } from "../../lib/kb";
 import { matchesRemovalEnd, relationshipAllowance, relationshipRemoval, removalConfirmed, removalUpdate, type Allowance, type Removal } from "../../lib/kb-relationships";
 import { href } from "../../lib/router";
@@ -89,7 +90,7 @@ function RemovedLinks(props: Props & { onAllowed: () => void }) {
       if (r.detail.removed?.some((y) => y.kind === x.kind && y.id === x.id)) setFailure({ key, text: t("knowledge-relationships.allow_unconfirmed", { name: x.name }) });
       else { props.onAllowed(); props.onSaved(); }
     } catch (err) {
-      if (props.current()) setFailure({ key, text: t("knowledge-relationships.allow_failed", { error: errorText(err) }) });
+      if (props.current()) setFailure({ key, text: t("knowledge-relationships.allow_failed", { error: plainErrorText(err) }) });
     } finally {
       setBusy("");
     }
@@ -146,7 +147,7 @@ function RemovalDialog({ intent, open, auth, current, onRefreshed, onClose, onCo
     const details: KBDetail[] = [];
     let failure = "";
     results.forEach((result, i) => {
-      if (result.status === "rejected") { failure ||= errorText(result.reason); return; }
+      if (result.status === "rejected") { failure ||= plainErrorText(result.reason); return; }
       const r = result.value;
       if (!matchesRemovalEnd(intent, r.detail, i)) { failure ||= t("knowledge-confirmedfacts.entry_changed"); return; }
       details[i] = r.detail;
@@ -172,7 +173,7 @@ function RemovalDialog({ intent, open, auth, current, onRefreshed, onClose, onCo
       await api(`/kb/${enc(intent.target.kind)}/${enc(intent.target.id)}`, { ...auth, method: "PUT", json: removalUpdate(intent, lockLists) });
       attempt.current.accepted = true;
     } catch (err) {
-      attempt.current.error = errorText(err);
+      attempt.current.error = plainErrorText(err);
     }
     // A failed multi-entity write can already have changed either end. Reread before offering the same idempotent intent.
     if (valid()) await readback();

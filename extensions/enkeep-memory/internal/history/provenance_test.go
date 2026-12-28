@@ -382,6 +382,10 @@ func TestArchiveProvenanceAdapterEdges(t *testing.T) {
 				Kind: "chats", ID: "persona-cron-meta",
 				Meta: json.RawMessage(`{"id":"persona-cron-meta","kind":"assistant","name":"Daily cron patrol"}`),
 			},
+			"chats/persona-synth-user": {
+				Kind: "chats", ID: "persona-synth-user",
+				Meta: json.RawMessage(`{"id":"persona-synth-user","kind":"assistant","name":"Synthetic User Chat","tags":["hub_origin:user"]}`),
+			},
 		},
 	}
 	deps := ExecDeps{KB: NewKBSourceAdapter(src)}
@@ -426,13 +430,18 @@ func TestArchiveProvenanceAdapterEdges(t *testing.T) {
 		t.Errorf("archiveProvenance(chats/synth-dm-bypersona) = %+v, want %+v", gotDM, wantDM)
 	}
 
-	// 6. S1 persona chat: bare id with human lines -> direct_human; without lines -> empty (no guess);
+	// 6. S1 persona chat: human lines without conversation origin stay unresolved;
+	// hub_origin:user makes this unit direct_human; without lines it stays empty;
 	// all-cron lines or scheduled meta name -> scheduled.
 	humanDay := KBDay{Day: "2026-06-01", Messages: []KBMessage{{N: 1, Text: "09:00 Me: Summarize the release checklist."}}}
 	cronDay := KBDay{Day: "2026-06-01", Messages: []KBMessage{{N: 1, Text: "09:00 Me: [cron] send the summary to the user"}}}
 	if got := archiveProvenance(ctx, deps, QueueItem{Chat: "persona-synth-human", Day: "2026-06-01"}, humanDay); got == nil ||
+		got.System != entry.SrcAssistant || got.SessionClass != "" {
+		t.Errorf("bare S1 with human lines and no origin = %+v, want S1 / empty session_class", got)
+	}
+	if got := archiveProvenance(ctx, deps, QueueItem{Chat: "persona-synth-user", Day: "2026-06-01"}, humanDay); got == nil ||
 		got.System != entry.SrcAssistant || got.SessionClass != string(entry.SessionDirectHuman) {
-		t.Errorf("bare S1 with human lines = %+v, want S1 / direct_human", got)
+		t.Errorf("S1 with hub_origin:user and human lines = %+v, want S1 / direct_human", got)
 	}
 	if got := archiveProvenance(ctx, deps, QueueItem{Chat: "persona-synth-nolines", Day: "2026-06-01"}, KBDay{}); got == nil ||
 		got.System != entry.SrcAssistant || got.SessionClass != "" {

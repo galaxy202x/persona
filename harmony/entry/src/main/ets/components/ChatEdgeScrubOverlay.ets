@@ -508,7 +508,7 @@ export struct ChatEdgeScrubOverlay {
                     y: Math.max(12, Math.min(this.viewportHeight - 64, edgeScrubYOf(this.column!, this.pickedIndex) - 18))
                   })
                   .translate({ x: this.side === 'left' ? 34 : -264 })
-                  .id('chat.edgeScrub.preview')
+                  .id('chat.edgeScrub.preview.compact')
               }
             }
           }

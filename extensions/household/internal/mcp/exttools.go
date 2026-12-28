@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/household/internal/imports"
 	"github.com/nwverse/persona-extensions/extensions/household/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/kernel"
 )
 
@@ -30,6 +31,7 @@ type ExtHandler struct {
 	imp      *imports.Store
 	loc      *time.Location
 	locale   string
+	dir      string
 	changed  func()
 	receipts *receiptStore
 	doMu     sync.Mutex
@@ -46,6 +48,7 @@ func NewExtHandler(dir string, st kernel.Storage, imp *imports.Store, loc *time.
 		st:       st,
 		imp:      imp,
 		loc:      loc,
+		dir:      dir,
 		changed:  changed,
 		receipts: openReceiptStore(dir),
 	}
@@ -77,7 +80,7 @@ func (h *ExtHandler) handleCall(raw json.RawMessage) (any, error) {
 	if !tool.Read {
 		return nil, unsupported(fmt.Sprintf("%s 是写工具，请先调用 describe 并在用户确认后调用 do", tool.Name))
 	}
-	srv := &server{st: h.st, loc: h.loc, imp: h.imp}
+	srv := &server{st: h.st, loc: h.loc, imp: h.imp, assistantLocale: &h.locale}
 	data, err := srv.run(tool, json.RawMessage(params.Args))
 	if err != nil {
 		return nil, h.toolError(err)
@@ -128,6 +131,11 @@ func (h *ExtHandler) handleDo(raw json.RawMessage) (any, error) {
 	if strings.TrimSpace(reqID) == "" || utf8.RuneCountInString(reqID) > maxRequestIDRunes {
 		return nil, invalidParams("需要有效的 request_id（1 到 64 个字符）")
 	}
+	if tool.Name == "household_restock" && hasSupply(json.RawMessage(params.Args)) {
+		if _, err := parseSupply(json.RawMessage(params.Args), true); err != nil {
+			return nil, h.toolError(err)
+		}
+	}
 	if tool.Name == "household_purchase" && hasCheckout(json.RawMessage(params.Args)) {
 		if _, _, err := parseCheckout(json.RawMessage(params.Args), true); err != nil {
 			return nil, h.toolError(err)
@@ -150,7 +158,7 @@ func (h *ExtHandler) handleDo(raw json.RawMessage) (any, error) {
 			return nil, h.toolError(err)
 		}
 	}
-	argsHash, err := canonicalArgsHash(json.RawMessage(params.Args))
+	argsHash, argsHashV2, err := receiptStoredHashes(json.RawMessage(params.Args))
 	if err != nil {
 		return nil, classifyError(err)
 	}
@@ -159,9 +167,9 @@ func (h *ExtHandler) handleDo(raw json.RawMessage) (any, error) {
 	defer h.doMu.Unlock()
 
 	if rec, found, err := h.receipts.lookup(reqID); err != nil {
-		return nil, &ext.Error{Code: "failed", Message: err.Error()}
+		return nil, &ext.Error{Code: "failed", Message: safefile.Sanitize(err, h.dir).Error()}
 	} else if found {
-		if rec.Contribution != tool.Name || rec.ArgsHash != argsHash {
+		if rec.Contribution != tool.Name || !receiptArgsMatch(rec, json.RawMessage(params.Args), argsHashV2) {
 			return nil, &ext.Error{Code: "conflict", Message: "同一个 request_id 已用于不同的操作或参数，请勿复用"}
 		}
 		if rec.Pending {
@@ -174,13 +182,14 @@ func (h *ExtHandler) handleDo(raw json.RawMessage) (any, error) {
 		RequestID:    reqID,
 		Contribution: tool.Name,
 		ArgsHash:     argsHash,
+		ArgsHashV2:   argsHashV2,
 		At:           time.Now().UTC(),
 	}); err != nil {
 		log.Printf("家庭管家：持久化执行前占位回执失败（写操作未执行）：%v", err)
-		return nil, &ext.Error{Code: "failed", Message: fmt.Sprintf("无法保存执行回执，操作未执行：%v", err)}
+		return nil, &ext.Error{Code: "failed", Message: fmt.Sprintf("无法保存执行回执，操作未执行：%s", safefile.Sanitize(err, h.dir).Error())}
 	}
 
-	srv := &server{st: h.st, loc: h.loc, imp: h.imp}
+	srv := &server{st: h.st, loc: h.loc, imp: h.imp, assistantLocale: &h.locale}
 	data, err := srv.run(tool, json.RawMessage(params.Args))
 	if err != nil {
 		if abortErr := h.receipts.abort(reqID); abortErr != nil {
@@ -194,11 +203,12 @@ func (h *ExtHandler) handleDo(raw json.RawMessage) (any, error) {
 		RequestID:    reqID,
 		Contribution: tool.Name,
 		ArgsHash:     argsHash,
+		ArgsHashV2:   argsHashV2,
 		ResultText:   resultText,
 		At:           time.Now().UTC(),
 	}); err != nil {
 		log.Printf("家庭管家：保存执行回执失败（写操作已生效，request_id 已保持占位防止重复执行）：%v", err)
-		return nil, &ext.Error{Code: "failed", Message: fmt.Sprintf("写操作已生效，但保存执行回执失败：%v", err)}
+		return nil, &ext.Error{Code: "failed", Message: fmt.Sprintf("写操作已生效，但保存执行回执失败：%s", safefile.Sanitize(err, h.dir).Error())}
 	}
 	return wire.MCPToolCallResult{Text: resultText}, nil
 }
@@ -218,6 +228,9 @@ func decodeEnvelope(raw json.RawMessage, v any) error {
 	}
 	if trimmed[0] != '{' {
 		return invalidParams("参数不对：需要 JSON 对象")
+	}
+	if err := validateJSONShape(trimmed, maxEnvelopeBytes, maxJSONNestDepth); err != nil {
+		return invalidJSONParams(err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()

@@ -498,12 +498,11 @@ Apple shell placement is split into a pure value layer and an app wiring layer.
 [`AppleShellPlacements`](../../apple/Packages/PersonaModuleAPI/Sources/PersonaModuleAPI/ShellHosts.swift) is an
 `Equatable` / `Sendable` value projection over existing `UIPlacementProjection` snapshots, narrowed by region
 (header, messages, composer, sidebar, phone tabs). It holds no persistence, introduces no parallel state machine and
-preserves legacy or default visibility when a projection is absent. The per-hub readers live in the app layer:
-the iOS reader in [`HubLinks.swift`](../../apple/Persona/App/HubLinks.swift) and the macOS reader in
-[`AppController.swift`](../../apple/Mac/Sources/PersonaMac/AppController.swift) build the scoped
-`UIPlacementReader` and construct the region-narrow `AppleShellPlacements` views, so each SwiftUI host observes only
-the region it draws. [`parity.py`](../../scripts/ci/ui_governance/parity.py) pins both readers as the Apple host
-sources.
+preserves legacy or default visibility when a projection is absent. The per-hub reader lives in the app layer:
+[`HubLinks.swift`](../../apple/Persona/App/HubLinks.swift) builds the scoped
+`UIPlacementReader` and constructs the region-narrow `AppleShellPlacements` views, so each SwiftUI host observes only
+the region it draws. [`parity.py`](../../scripts/ci/ui_governance/parity.py) pins `HubLinks.swift` as the Apple host
+source for both iOS and the shared regular-width (`macos:regular`) placement contract.
 
 The native lexer in [`native_host_guard.py`](../../scripts/ci/ui_governance/native_host_guard.py) matches display
 calls structurally rather than by label text:
@@ -535,7 +534,7 @@ diff guard cannot prove, and they are deliberately not merged into one suite:
   manifest commands to the action registry, the exact ordered classic content-script subset, the absence of
   programmatic scripting permission and the shipped-file boundary.
 - **Apple:** [`apple/verify/shell_boundaries.py`](../../apple/verify/shell_boundaries.py) and its positive/negative
-  `test_shell_boundaries.py` check SwiftUI and Mac Loom shell module and import boundaries with the shared native
+  `test_shell_boundaries.py` check SwiftUI shell module and import boundaries with the shared native
   lexer and slot catalog. [`scripts/test/test_apple_shell_boundaries.py`](../../scripts/test/test_apple_shell_boundaries.py)
   bridges that suite into the Python scripts lane.
 - **HarmonyOS:** the node:test parity and placement suites under [`harmony/tests/`](../../harmony/tests/)

@@ -103,7 +103,7 @@ func TestStopContinuedTaskAgentsDoesNotForgiveAnErrorWhileListedLive(t *testing.
 // row (the engine gave the conversation another pane). For this short id form the legacy invalid-id
 // text is otherwise trusted, so alias matching is the one thing that keeps a live conversation fail
 // closed here. (The companion agy-<uuid> form is additionally guarded by
-// stopErrSaysSessionGone's form check.)
+// taskapp.StopErrSaysSessionGone's form check.)
 func TestStopContinuedTaskAgentsDoesNotForgiveALiveAliasRow(t *testing.T) {
 	const oldPaneID = "agy-oldpane01"
 	const newPaneID = "agy-newpane02"
@@ -198,9 +198,9 @@ func takeAndReplace(t *testing.T, e *todoEnv, oldID string) (string, TodoAgent) 
 	const id = "todo_take"
 	putTodo(e.s, Todo{ID: id, Title: "rework", Origin: "m1", Agents: []TodoAgent{{MachineID: "server", SessionID: oldID}}})
 	task := PlanTask{ReuseTodo: id, Continues: id, TodoID: id}
-	_, err := e.s.takeTodoForTask(t.Context(), "plan_next", "m1", &task)
+	_, hold, err := e.s.takeTodoForTask(t.Context(), "plan_next", "m1", &task)
 	mustDo(t, err)
-	defer e.s.releaseTakenTodo(id)
+	defer e.s.tasks.starts.Finish(hold, proto.Session{}, false)
 	assertOneStopFor(t, e, oldID)
 	if _, ok := findActiveLinkedAgent(todoNow(e.s, id), "server", oldID); !ok {
 		t.Fatal("predecessor released before confirmation")
@@ -337,18 +337,7 @@ func TestStopContinuedCompanionUUIDAliasOwnedByAnotherTodo(t *testing.T) {
 // non-hex otherSession row such as opencode's omp-w1-p2 must stay fail-closed even with the exact text.
 func TestStopContinuedTaskAgentsDoesNotForgiveLegacyTextForNonAgyRow(t *testing.T) {
 	const ompID = "omp-w1-p2"
-
-	// Classifier-level pin: typed not_found is still accepted for the non-agy id, legacy text is not.
 	legacy := &rpc.Error{Message: fmt.Sprintf("invalid session id %q", ompID)}
-	if stopErrSaysSessionGone(legacy, ompID) {
-		t.Fatal("legacy invalid-id text must not be forgiven for a non-agy otherSession id")
-	}
-	if !stopErrSaysSessionGone(&rpc.Error{Code: codeSessionNotFound, Message: "gone"}, ompID) {
-		t.Fatal("typed not_found must remain authoritative for every id form")
-	}
-	if !legacyAgyPaneID(goneAgySessionID) || legacyAgyPaneID("agy-11111111-2222-3333-4444-555555555555") || legacyAgyPaneID(ompID) {
-		t.Fatal("legacyAgyPaneID must accept a short agy pane id and reject companion uuid / non-agy ids")
-	}
 
 	// End-to-end through stopContinuedTaskAgents: exact legacy text for omp-w1-p2 is a hard error,
 	// nothing is released, and the stop was attempted with the right target.

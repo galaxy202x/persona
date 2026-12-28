@@ -15,5 +15,4 @@ type Request = requestType
 type BackfillFile = backfillFile
 type Limiter = limiter
 type LimitedReader = limitedReader
-type ResplitStatus = resplitStatus
 type HostPorts = hostPorts

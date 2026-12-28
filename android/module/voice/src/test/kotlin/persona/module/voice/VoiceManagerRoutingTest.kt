@@ -92,7 +92,6 @@ class VoiceManagerRoutingTest {
                 baseUrl = server.url("/").toString(),
                 token = "fixture-token",
                 client = OkHttpClient(),
-                legacy = { false },
                 defaultManager = { "assistant" },
             )
 
@@ -169,7 +168,6 @@ class VoiceManagerRoutingTest {
                     baseUrl = server.url("/").toString(),
                     token = "fixture-token",
                     client = hubHttp.client,
-                    legacy = { false },
                 )
                 for (stamp in listOf("assistant", null, "")) {
                     server.enqueue(MockResponse().setBody("""{"models":[{"id":"deep"}],"default":"deep"}"""))
@@ -229,7 +227,6 @@ class VoiceManagerRoutingTest {
                 baseUrl = server.url("/").toString(),
                 token = "fixture-token",
                 client = OkHttpClient(),
-                legacy = { false },
             )
 
             // Before the roster is read, defaultId is "assistant": an extension stamped "assistant" sends no header.
@@ -283,12 +280,12 @@ class VoiceManagerRoutingTest {
         }
     }
 
-    @Test fun legacyPluginsPrefixAndRouteTokenSwitchKeepManagerHeader() = runBlocking<Unit> {
+    @Test fun routeTokenSwitchKeepsManagerHeader() = runBlocking<Unit> {
         MockWebServer().use { primary ->
             MockWebServer().use { member ->
                 var currentAddress = primary.url("/").toString().trimEnd('/')
                 var currentToken = "primary-token"
-                val features = MutableStateFlow(emptySet<String>()) // legacy /api/v1/plugins
+                val features = MutableStateFlow(emptySet<String>())
                 val moduleHub = object : ModuleHub {
                     override val identity = "pairing-1"
                     override val features = features
@@ -299,21 +296,21 @@ class VoiceManagerRoutingTest {
                 }
                 val voice = (VoiceModule.services(moduleHub) as VoiceServices).extensions
 
-                primary.enqueue(MockResponse().setBody("""{"plugins":[{"id":"voice","name":"Voice","kind":"voice","status":"running","manager":"m-2"}]}"""))
+                primary.enqueue(MockResponse().setBody("""{"extensions":[{"id":"voice","name":"Voice","kind":"voice","status":"running","manager":"m-2"}]}"""))
                 val ext = voice.voiceExtension()!!
                 assertEquals("m-2", ext.manager)
                 val listReq = primary.takeRequest()
-                assertEquals("/api/v1/plugins", listReq.path)
+                assertEquals("/api/v1/extensions", listReq.path)
                 assertNull(listReq.getHeader(ManagerHeader))
 
-                // Switch active route and token to member hub while keeping legacy prefix.
+                // Switch active route and token to member hub.
                 currentAddress = member.url("/").toString().trimEnd('/')
                 currentToken = "member-token"
 
                 member.enqueue(MockResponse().setBody("""{"voices":[{"id":"alloy","name":"Alloy"}],"default":"alloy"}"""))
                 voice.voices(ext.id, null, ext.manager)
                 val voicesReq = member.takeRequest()
-                assertEquals("/api/v1/plugins/voice/voices", voicesReq.path)
+                assertEquals("/api/v1/extensions/voice/voices", voicesReq.path)
                 assertEquals("Bearer member-token", voicesReq.getHeader("Authorization"))
                 assertEquals("m-2", voicesReq.getHeader(ManagerHeader))
             }

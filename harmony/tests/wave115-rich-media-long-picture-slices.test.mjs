@@ -168,7 +168,7 @@ async function openDraft(sizes, perMessage, fault = '') {
   };
   const dependencies = Object.assign({
     image, isAttachmentCopyName, ResourceRow: class {}, HttpFailure: class extends Error {},
-    fileIo: { statSync() { return { size: 64 }; } },
+    fileIo: { async stat() { return { size: 64 }; } },
     util: { Base64Helper: class { encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); } },
       TextEncoder: { create: () => ({ encodeInto: text => new TextEncoder().encode(text) }) } },
     LocalStore: class {
@@ -498,7 +498,7 @@ test('contained slices keep the clipped tile, scrim and preview target at full s
     assert.ok(image.includes(`this.fillTile && this.maximumThumbnail${dimension} > 0 ? this.maximumThumbnail${dimension} :`));
   }
   assert.match(image, /\.width\('100%'\)\s*\.height\('100%'\)\s*\.backgroundColor\(Colors.subtleScrim\)/);
-  assert.match(image, /\.width\('100%'\)\.height\(this.fillTile .*'100%' : undefined\)\s*\.onClick\(\(\) => this.preview\(\)\)/);
+  assert.match(image, /\.width\('100%'\)\.height\(this.fillTile .*'100%' : undefined\)\s*\.onClick\(\(\) => \{ void this\.preview\(\); \}\)/);
   assert.match(image, /\.borderRadius\(this.tileRadius .*\n\s*\.border\(\{ width: !this.fillTile .*Tokens.hairline : 0,.*\n\s*\.clip\(this.fillTile /);
 });
 

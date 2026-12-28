@@ -63,6 +63,11 @@ func TestDelegateBlockedInteractionWebPublishAndP0Allowlists(t *testing.T) {
 		name string
 		ix   proto.Interaction
 	}{
+		{"a shared Codex's question", func() proto.Interaction {
+			ix := baseAsk("Which shard?")
+			ix.Agent, ix.ID, ix.ToolName, ix.ToolInput = "codex", "codex-1", "request_user_input", nil
+			return ix
+		}()},
 		{"empty ask_user ToolInput", func() proto.Interaction { ix := baseAsk("Which shard?"); ix.ToolInput = nil; return ix }()},
 		{"empty JSON object ToolInput", func() proto.Interaction {
 			ix := baseAsk("Which shard?")

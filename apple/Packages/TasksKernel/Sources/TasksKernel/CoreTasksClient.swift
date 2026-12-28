@@ -13,20 +13,6 @@ public actor CoreTasksClient {
         try await transport.request(["managers"]).decode(TaskManagerRoster.self)
     }
 
-    public func settings(for manager: TaskManagerID) async throws -> TaskKernelSettings {
-        try await transport.request(["assistant"], manager: manager).decode(TaskKernelSettings.self)
-    }
-
-    public func setExperiment(enabled: Bool, for manager: TaskManagerID) async throws -> TaskKernelSettings {
-        let body = try JSONEncoder().encode(["tasks_kernel": enabled])
-        let settings = try await transport.request(["assistant"], method: "PUT", manager: manager, body: body)
-            .decode(TaskKernelSettings.self)
-        guard settings.experiment == (enabled ? .enabled : .disabled) else {
-            throw TaskRequestError.invalidResponse
-        }
-        return settings
-    }
-
     public func list(
         scope: TaskScope,
         filter: CoreTaskFilter = .all,

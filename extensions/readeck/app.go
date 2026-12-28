@@ -21,13 +21,33 @@ type app struct {
 	client   *client
 	hub      hubNotifier
 	receipts *writeStore
+	gen      uint64
 	lastOK   time.Time
 	lastErr  error
 }
 
 type hubNotifier interface{ Invalidate(string) error }
 
+func toHubNotifier(hub *ext.Hub) hubNotifier {
+	if hub == nil {
+		return nil
+	}
+	return hub
+}
+
 func newApp() *app { return &app{client: newClient("", ""), receipts: newWriteStore("")} }
+
+func (a *app) snapshot() (*client, hubNotifier, *writeStore, uint64) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.client, a.hub, a.receipts, a.gen
+}
+
+func closeIdleClient(c *client) {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
 
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	var cfg struct {
@@ -37,6 +57,15 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		return nil, err
 	}
 	if strings.TrimSpace(cfg.InstanceURL) == "" && strings.TrimSpace(in.Secrets["api_token"]) == "" {
+		a.mu.Lock()
+		old := a.client
+		a.gen++
+		a.client = newClient("", "")
+		a.hub = toHubNotifier(hub)
+		a.receipts = newWriteStore("")
+		a.lastOK, a.lastErr = time.Time{}, nil
+		a.mu.Unlock()
+		closeIdleClient(old)
 		return nil, nil
 	}
 	base, err := instanceURL(cfg.InstanceURL)
@@ -48,8 +77,12 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		return nil, err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.client, a.hub, a.receipts = newClient(base, in.Secrets["api_token"]), hub, store
+	old := a.client
+	a.gen++
+	a.client, a.hub, a.receipts = newClient(base, in.Secrets["api_token"]), toHubNotifier(hub), store
+	a.lastOK, a.lastErr = time.Time{}, nil
+	a.mu.Unlock()
+	closeIdleClient(old)
 	return nil, nil
 }
 
@@ -64,9 +97,15 @@ func instanceURL(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-func (a *app) record(err error) {
+func (a *app) record(ctx context.Context, gen uint64, err error) {
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if gen != a.gen {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {
@@ -78,7 +117,7 @@ func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	state := "ok"
-	if a.client.token == "" {
+	if a.client == nil || a.client.token == "" {
 		state = "not_configured"
 	}
 	out := map[string]any{"state": state, "account": "Readeck 本地阅读库"}

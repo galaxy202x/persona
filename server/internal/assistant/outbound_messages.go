@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -841,7 +842,11 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		replyPreview = ""
 	}
 
-	defaultSender := outboundvoice.ChooseMessageSendDefaultSender(prepOptions, in.Channel, in.Target, in.ReplyTo, in.SourceAccount, identity)
+	allowUserAuto := func(allowed bool) bool {
+		return !settings.OutboundUserConfirm(ctx, s.store()) && allowed && quietOn(s.settings(ctx).ApprovalInlinePreview) && !prepared.HasAllMention()
+	}
+	usedUserFallback := allowUserAuto(s.autonomousCaller(ctx, machine, session).Allowed())
+	defaultSender := outboundvoice.ChooseMessageSendDefaultSenderWithUserFallback(prepOptions, in.Channel, in.Target, in.ReplyTo, in.SourceAccount, identity, usedUserFallback)
 	protoOpts := outboundvoice.ToProtoSenderOptions(prepOptions, outboundtext.SanitizeDisplay)
 	var autoFixes []proto.VoiceAutoFixCode
 	if fixedRaw, fixes := outboundvoice.AutoFixMessageSendRaw(gateMode, in.Text, identity, protoOpts); fixedRaw != in.Text && len(fixes) > 0 {
@@ -859,8 +864,8 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		replyPreview = s.lookupInboxReplyPreview(in.Channel, in.Target, in.ReplyTo, visCfg)
 	}
 	// A failed standing probe must not become autonomous delivery through another option.
-	autoSendEligible := grant == nil && !outboundvoice.IsGroupBotKey(defaultSender) &&
-		autonomy.MessageSendSenderAllowsAutonomous(identity, protoOpts, defaultSender) && s.autonomousCaller(ctx, machine, session).Allowed()
+	callerNowAllowed := s.autonomousCaller(ctx, machine, session).Allowed()
+	defaultSender, autoSendEligible := outboundvoice.ResolveMessageSendAutoSend(prepOptions, protoOpts, in.Channel, in.Target, in.ReplyTo, in.SourceAccount, identity, defaultSender, grant != nil, usedUserFallback, allowUserAuto(callerNowAllowed), callerNowAllowed, autonomy.MessageSendSenderAllowsAutonomousWithUser)
 	if !needsPrivacyReview && autoSendEligible && privacyScreenedText != prepared.WireText {
 		needsPrivacyReview, privacyScreenedText = s.outboundPrivacyNeedsOwner(ctx, outboundcomposeadapt.JoinPrivacyText(prepared.WireText, msgIntent)), prepared.WireText
 	}

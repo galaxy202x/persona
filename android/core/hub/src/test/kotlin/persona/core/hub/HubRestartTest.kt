@@ -31,7 +31,7 @@ class HubRestartTest {
     @Test fun theSocketUrlCarriesTheResumePoint() {
         Fixture().use { fixture ->
             val base = "https://hub.example:8443/".toHttpUrl()
-            val socket = "https://hub.example:8443/api/v1/ws?features=sessions_list%2Csessions_hierarchy%2Cextension_ui_stream_v1%2Capproval_mirrors%2Cpersona_contracts_v1%2Ctool_views%2Ccounts_view%2Cws_snapshot_pages_v1%2Cui_placements_v1%2Csession_live%2Ctodo_send_state"
+            val socket = "https://hub.example:8443/api/v1/ws?features=sessions_list%2Csessions_hierarchy%2Cextension_ui_stream_v1%2Capproval_mirrors%2Cpersona_contracts_v1%2Ctool_views%2Ccounts_view%2Cws_snapshot_pages_v1%2Cui_placements_v1%2Csession_live%2Ctodo_send_state%2Cfeatures_changed"
             assertEquals(socket, (fixture.connection.socketUrl(base, null).toString()).zhAny())
             assertEquals("$socket&event_stream=s%201&event_seq=42",
                 (fixture.connection.socketUrl(base, "s 1" to 42L).toString()).zhAny())
@@ -42,7 +42,7 @@ class HubRestartTest {
         Fixture().use { fixture ->
             fixture.hello = { """{"type":"hello","hub_id":"test-hub","event_stream":"s1","event_seq":5,"resumed":false}""" }
             val first = fixture.start()
-            assertEquals("sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,persona_contracts_v1,tool_views,counts_view,ws_snapshot_pages_v1,ui_placements_v1,session_live,todo_send_state", first.request.url.queryParameter("features"))
+            assertEquals("sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,persona_contracts_v1,tool_views,counts_view,ws_snapshot_pages_v1,ui_placements_v1,session_live,todo_send_state,features_changed", first.request.url.queryParameter("features"))
             assertNull(first.request.url.queryParameter("event_stream"))
             assertFalse(fixture.connection.resumed)
             assertEquals("s1" to 5L, (fixture.connection.resumePoint).zhAny())

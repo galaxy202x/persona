@@ -23,6 +23,8 @@ export class NativeTemplateStore {
   @Trace pendingLink: string = '';
   @Trace revision: number = 0;
   private store: preferences.Preferences | undefined = undefined;
+  private loadingPromise: Promise<void> | undefined = undefined;
+  private appliedRevision: number = 0;
 
   get agentsConsole(): boolean { return this.enabled; }
   get plainMainChat(): boolean { return this.enabled; }
@@ -32,19 +34,65 @@ export class NativeTemplateStore {
     return { enabled: this.enabled, templateName: this.templateName };
   }
 
+  private applyLoadedStore(store: preferences.Preferences, startAppliedRevision: number): void {
+    if (this.store) return;
+    this.store = store;
+    if (this.appliedRevision !== startAppliedRevision) {
+      // User or link applied a template while async load was in flight; persist latest state.
+      try {
+        store.putSync(NATIVE_TEMPLATE_ENABLED_KEY, this.enabled);
+        store.putSync(NATIVE_TEMPLATE_NAME_KEY, this.templateName);
+        store.flush().catch(() => {});
+      } catch (err) {
+        console.warn('native_template:persist_failed', err instanceof Error ? err.name : 'error');
+      }
+      return;
+    }
+    const enabled = store.getSync(NATIVE_TEMPLATE_ENABLED_KEY, false) === true;
+    const savedName = enabled ? String(store.getSync(NATIVE_TEMPLATE_NAME_KEY, '')) : '';
+    this.enabled = enabled;
+    this.templateName = savedName;
+    this.revision++;
+  }
+
   load(context: common.Context | undefined): void {
-    if (this.store || !context) return;
+    if (this.store || !context || this.loadingPromise) return;
+    const startAppliedRevision = this.appliedRevision;
     try {
       const store = preferences.getPreferencesSync(context, { name: NATIVE_TEMPLATE_STORAGE_PREFS });
-      const enabled = store.getSync(NATIVE_TEMPLATE_ENABLED_KEY, false) === true;
-      const savedName = enabled ? String(store.getSync(NATIVE_TEMPLATE_NAME_KEY, '')) : '';
-      this.enabled = enabled;
-      this.templateName = savedName;
-      this.store = store;
-      this.revision++;
+      this.applyLoadedStore(store, startAppliedRevision);
     } catch (_) {
-      this.enabled = DEFAULT_NATIVE_TEMPLATE_STATE.enabled;
-      this.templateName = DEFAULT_NATIVE_TEMPLATE_STATE.templateName;
+      if (this.appliedRevision === startAppliedRevision) {
+        this.enabled = DEFAULT_NATIVE_TEMPLATE_STATE.enabled;
+        this.templateName = DEFAULT_NATIVE_TEMPLATE_STATE.templateName;
+      }
+    }
+  }
+
+  async loadAsync(context: common.Context | undefined): Promise<void> {
+    if (this.store || !context) return;
+    if (this.loadingPromise) return this.loadingPromise;
+    const startAppliedRevision = this.appliedRevision;
+    const task = (async (): Promise<void> => {
+      try {
+        if (typeof preferences.getPreferences === 'function') {
+          const store = await preferences.getPreferences(context, { name: NATIVE_TEMPLATE_STORAGE_PREFS });
+          this.applyLoadedStore(store, startAppliedRevision);
+        } else {
+          this.load(context);
+        }
+      } catch (_) {
+        if (this.appliedRevision === startAppliedRevision) {
+          this.enabled = DEFAULT_NATIVE_TEMPLATE_STATE.enabled;
+          this.templateName = DEFAULT_NATIVE_TEMPLATE_STATE.templateName;
+        }
+      }
+    })();
+    this.loadingPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.loadingPromise === task) this.loadingPromise = undefined;
     }
   }
 
@@ -57,6 +105,7 @@ export class NativeTemplateStore {
     if (!outcome.applied) return false;
     this.enabled = outcome.state.enabled;
     this.templateName = outcome.state.templateName;
+    this.appliedRevision++;
     this.revision++;
     const store = this.store;
     if (store) {

@@ -113,3 +113,11 @@ func TestRecordStoreRetireDropsKeysAndRunsRemove(t *testing.T) {
 		t.Fatalf("Retire must drop all keys, got %d", len(rs.written))
 	}
 }
+
+// The answers that Codex has not confirmed yet are one table for every Node of the process; without a kernel there is still one.
+func TestKeptAnswersOutliveANode(t *testing.T) {
+	kernel := New("")
+	if kernel.KeptAnswers() != kernel.KeptAnswers() || (*Resident)(nil).KeptAnswers() == nil {
+		t.Fatal("two Nodes of one process would keep different answers")
+	}
+}

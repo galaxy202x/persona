@@ -136,6 +136,14 @@ function fixture(options = {}) {
       async loadView(key) { return shared.views.get(state.scope + ':' + key) || ''; },
       viewRevision(){return state.epoch||0;},
       async saveView(key, value) { shared.views.set(state.scope + ':' + key, value); },
+      captureView(key) {
+        const scope = state.scope, epoch = client.viewRevision(key);
+        const valid = () => state.scope === scope && client.viewRevision(key) === epoch;
+        return { epoch, valid, read: () => client.loadView(key), compareAndWrite: async (expected, next) => {
+          if (!valid() || (shared.views.get(scope + ':' + key) || '') !== expected) throw new Error('request_updated');
+          await client.saveView(key, next, epoch);
+        } };
+      },
       async viewFor(row) { return owners.get(row.manager)?.client || client; },
       async handoff(row) {
         shared.handoffs.push(row.key());
@@ -242,8 +250,14 @@ test('project metadata includes project-only status and kind, and agent drafts r
   workspace.setAgentDraft('Review the latest plan'); workspace.setAgentLauncher('claude');
   await workspace.draftWrite;
   const editorKey = 'hub:owner:knowledge-draft:["owner","projects","project-1"]';
-  assert.deepEqual(JSON.parse(shared.views.get(editorKey)), { importance: 'P0', relevance: '88', tags: 'focus, mobile',
-    project_kind: 'long', status: 'paused', agent_prompt: 'Review the latest plan', agent_launcher: 'claude', metadata_dirty: true });
+  const saved = JSON.parse(shared.views.get(editorKey));
+  const versions = saved.metadata_revisions;
+  assert.deepEqual(Object.keys(versions).sort(), ['importance', 'project_kind', 'relevance', 'status', 'tags']);
+  assert.equal(new Set(Object.values(versions)).size, 5);
+  for (const value of Object.values(versions)) assert.ok(typeof value === 'string' && value.length > 0);
+  assert.deepEqual(saved, { importance: 'P0', relevance: '88', tags: 'focus, mobile',
+    project_kind: 'long', status: 'paused', agent_prompt: 'Review the latest plan', agent_launcher: 'claude',
+    metadata_dirty: true, metadata_revisions: versions });
   assert.equal(await workspace.saveEdit(), true);
   assert.deepEqual(owner.state.updatedMetadata, { importance: 'P0', relevance: 88, tags: ['focus', 'mobile'], status: 'paused', project_kind: 'long' });
 });

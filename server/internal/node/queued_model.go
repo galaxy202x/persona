@@ -9,13 +9,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
-	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
-
-type queuedModel = modelswitch.QueuedModel
 
 var errQueuedModelGone = modelpool.ErrQueuedModelGone
 var modelAtRest = modelpool.ModelAtRest
@@ -33,7 +31,7 @@ type queuedModelRetry struct {
 	status      string
 }
 
-func (n *Node) queuedModelOf(id string) *queuedModel {
+func (n *Node) queuedModelOf(id string) *recordwire.QueuedModel {
 	if n.state != nil {
 		if st, ok := n.state.get(id); ok && st.PendingModel != nil {
 			return st.PendingModel
@@ -54,14 +52,14 @@ func (n *Node) queuedModelRow(id string) *proto.QueuedModel {
 
 // putQueuedModel is called with typing locked. A new pick replaces a launcher
 // switch in the same state write or under the same memory lock.
-func (n *Node) putQueuedModel(id string, q *queuedModel) {
-	recorded := n.state != nil && n.state.setQueuedModel(id, q)
+func (n *Node) putQueuedModel(id string, q *recordwire.QueuedModel) {
+	recorded := n.state != nil && n.state.queueModel(id, q)
 	s := n.switches()
 	s.mu.Lock()
 	delete(s.queuedModels, id)
 	if !recorded && q != nil {
 		if s.queuedModels == nil {
-			s.queuedModels = make(map[string]*queuedModel)
+			s.queuedModels = make(map[string]*recordwire.QueuedModel)
 		}
 		s.queuedModels[id] = q
 	}
@@ -245,8 +243,8 @@ func (d updateDeps) ResolveModel(ctx context.Context, launcher, model string) (s
 func (d updateDeps) LiveProcess(ctx context.Context, id string) (int, string) {
 	return d.n.liveClaudeProcess(ctx, id)
 }
-func (d updateDeps) QueuedModel(id string) *queuedModel       { return d.n.queuedModelOf(id) }
-func (d updateDeps) PutQueuedModel(id string, q *queuedModel) { d.n.putQueuedModel(id, q) }
+func (d updateDeps) QueuedModel(id string) *recordwire.QueuedModel       { return d.n.queuedModelOf(id) }
+func (d updateDeps) PutQueuedModel(id string, q *recordwire.QueuedModel) { d.n.putQueuedModel(id, q) }
 func (d updateDeps) StartRetry(id string, at time.Time, status string) {
 	s := d.n.switches()
 	s.mu.Lock()
@@ -257,12 +255,12 @@ func (d updateDeps) StartRetry(id string, at time.Time, status string) {
 	s.modelRetries[id] = queuedModelRetry{at: at, status: status}
 }
 func (d updateDeps) ClearRetry(id string) { d.n.clearQueuedModelRetry(id) }
-func (d updateDeps) ApplyModel(ctx context.Context, id, model, effort string, q *queuedModel) (bool, string, error) {
+func (d updateDeps) ApplyModel(ctx context.Context, id, model, effort string, q *recordwire.QueuedModel) (bool, string, error) {
 	_, changed, applied, err := d.n.setModelAndModes(ctx, id, model, "", effort, false, q)
 	return changed, applied, err
 }
 
-func (d updateDeps) Backoff(id string, q *queuedModel) {
+func (d updateDeps) Backoff(id string, q *recordwire.QueuedModel) {
 	s := d.n.switches()
 	s.mu.Lock()
 	defer s.mu.Unlock()

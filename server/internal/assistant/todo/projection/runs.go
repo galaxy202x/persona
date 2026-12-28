@@ -55,10 +55,18 @@ type run struct {
 	orphaned bool
 	kind     runKind
 	card     *proto.Interaction
+	carded   bool // the hub holds a card of this run, also one that card does not name
 }
 
 // noSession is the session of a run the hub does not list: the zero session, never written.
 var noSession proto.Session
+
+// waitsInTerminal says whether what the run waits for can only be answered in its terminal: the hub holds no card of it, its
+// reply asked nothing, a message would not start it, and there is a terminal to go to.
+func (r run) waitsInTerminal() bool {
+	return !r.carded && r.card == nil && r.s.Asks == "" && !r.s.AwaitingFirstMessage &&
+		r.s.PaneID != "" && (r.s.Capabilities == nil || r.s.Capabilities.Terminal)
+}
 
 // title is the run's title as the session list has it, else as the link recorded it.
 func (r run) title() string {
@@ -131,6 +139,25 @@ func linkedParkCard(f *Facts, a Agent) *proto.Interaction {
 	return nil
 }
 
+// pendingCards are the pending cards run a asks by (asksBefore): user is the first that waits on the owner, held the
+// first its supervisor still has. Each is nil when there is none.
+func pendingCards(f *Facts, a Agent) (user, held *proto.Interaction) {
+	for i := range f.Interactions {
+		c := &f.Interactions[i]
+		if !cardForRun(c, a) {
+			continue
+		}
+		if c.Delegating {
+			if held == nil || asksBefore(c, held) {
+				held = c
+			}
+		} else if user == nil || asksBefore(c, user) {
+			user = c
+		}
+	}
+	return user, held
+}
+
 // activeRuns are the to-do's runs that still work for it, in the list's order (the newest link first), each read off
 // its session. A released, archived or deleted worker with the park's exact pending card remains for that request.
 func activeRuns(f *Facts, now time.Time) []run {
@@ -151,6 +178,7 @@ func activeRuns(f *Facts, now time.Time) []run {
 		if linked == nil && r.found && (r.s.Archived || r.s.IsDeleted()) {
 			continue
 		}
+		r.carded = slices.ContainsFunc(f.Interactions, func(c proto.Interaction) bool { return cardForRun(&c, a) })
 		if f.Canonical != nil {
 			if f.Canonical.ExecutionState == "waiting_agent_input" {
 				for i := range f.Interactions {
@@ -164,20 +192,7 @@ func activeRuns(f *Facts, now time.Time) []run {
 			out = append(out, r)
 			continue
 		}
-		var userCard, heldCard *proto.Interaction
-		for i := range f.Interactions {
-			c := &f.Interactions[i]
-			if !cardForRun(c, a) {
-				continue
-			}
-			if c.Delegating {
-				if heldCard == nil || asksBefore(c, heldCard) {
-					heldCard = c
-				}
-			} else if userCard == nil || asksBefore(c, userCard) {
-				userCard = c
-			}
-		}
+		userCard, heldCard := pendingCards(f, a)
 		if userCard != nil {
 			r.card = userCard
 		} else {

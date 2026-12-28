@@ -571,7 +571,7 @@ func changeGitHubUI(t *testing.T, m *extension.Manifest, change func([]extension
 func TestGitHubHandoffApprovedManifestShapes(t *testing.T) {
 	legacy, a2 := githubContractFixtures(t)
 	for name, m := range map[string]*extension.Manifest{"legacy": legacy, "a2": a2} {
-		if !githubHandoff(m) || !githubHandoffActive(m) {
+		if !githubHandoff(m) || !githubHandoffActive(m) || (name == "a2" && !githubRepositoryShape(m.Contributes["repository_providers"])) {
 			t.Fatalf("%s manifest rejected", name)
 		}
 	}
@@ -717,17 +717,11 @@ func TestGitHubHandoffRejectsAnyExtraOrChangedField(t *testing.T) {
 	}
 }
 
-// githubRepositoryFixture is the A2 package with the one repository_providers declaration the handoff accepts.
+// githubRepositoryFixture is the A2 package as shipped on disk, with its one repository_providers declaration.
 func githubRepositoryFixture(t *testing.T) *extension.Manifest {
 	t.Helper()
 	_, m := githubContractFixtures(t)
-	m = cloneGitHubContractManifest(t, m)
-	m.Contributes["repository_providers"] = json.RawMessage(`[{"id":"github","name":"GitHub",` +
-		`"hosts":["github.com","www.github.com","api.github.com","ssh.github.com"],"capabilities":["pr_status"]}]`)
-	if err := m.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	return m
+	return cloneGitHubContractManifest(t, m)
 }
 
 func TestGitHubHandoffAcceptsTheRepositoryProvider(t *testing.T) {
@@ -756,10 +750,10 @@ func TestGitHubHandoffAcceptsTheRepositoryProvider(t *testing.T) {
 	}
 	cur := h.extensions.reg.SnapshotExact(githubwire.ID)
 	var asked bool
-	for _, line := range extension.Added(a2, m) {
+	for _, line := range extension.Added(legacy, m) {
 		asked = asked || line.Key == "repository_provider" && strings.Contains(line.Detail, "api.github.com")
 	}
-	if !asked || !extension.AutoUpgradeNeedsConsent(cur, m) || extension.Digest(a2) == extension.Digest(m) {
+	if !asked || !extension.AutoUpgradeNeedsConsent(cur, m) || extension.Digest(legacy) == extension.Digest(m) {
 		t.Fatal("the owner is not asked about the repository hosts")
 	}
 }

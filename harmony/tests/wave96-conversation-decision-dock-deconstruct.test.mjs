@@ -55,7 +55,7 @@ test('one persistent dock model serves two single-root surfaces, with host-bound
 
 test('all Conversation id expressions, including both fallback anchors, stay in the host', () => {
   const ids = [...host.matchAll(/\.id\((.+?)\)(?=\s*(?:\.|$))/gm)].map(m => m[1]);
-  assert.equal(host.match(/\.(?:bindSheet|bindContextMenu|bindMenu|bindPopup|bindSelectionMenu|bindTips|showAlertDialog)\(/g)?.length, 38);
+  assert.equal(host.match(/\.(?:bindSheet|bindContextMenu|bindMenu|bindPopup|bindSelectionMenu|bindTips|showAlertDialog)\(/g)?.length, 39);
   assert.deepEqual(ids, [
     'this.attachmentNodeId', 'this.messageMenuItemID(action)', "'chat.turn.process.' + entry.item.processReply!.itemId",
     "'chat.sentTime.' + message.id", "'chat.attachmentTime.' + message.id", "'chat.pick.'+(entry.item.message!.itemId || entry.item.message!.id)",

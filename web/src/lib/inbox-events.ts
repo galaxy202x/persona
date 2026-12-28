@@ -208,6 +208,12 @@ export function handlingFailed(it: InboxItem): boolean {
   return it.handling?.state === "failed";
 }
 
+export function canRetryHandling(item: InboxItem): boolean {
+  const state = item.agent?.state;
+  return !item.done_at && !item.suggestion && state !== "running" && state !== "queued" &&
+    (item.handling ? handlingFailed(item) : item.now === "failed" || state === "failed");
+}
+
 /** Whether an agent suggestion targets an existing linked Agent session instead of starting a new one. */
 export function isContinueAgentSuggestion(s: Pick<InboxSuggestion, "kind" | "session_id">): boolean {
   return s.kind === "agent" && Boolean(s.session_id?.trim());

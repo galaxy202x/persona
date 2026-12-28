@@ -1,8 +1,8 @@
 // Settings › Notifications › Low-distraction mode (#8157) against the fake hub: the hub's switch is the page's last group,
-// after the note that the rows above are this browser's; it reads what GET /api/v1/push/ln-mode says, a tap writes it
+// after the note that the rows above are this browser's; it reads what GET /api/v1/push/grading says, a tap writes it
 // (the fake hub keeps it, so its GET answers the new value), and a second tap puts it back. Wide (1280) and narrow
 // (390), light and dark, in Chinese, plus English wide and light; --shots saves the group off and on. Last, a hub without
-// the route (the page's ln-mode request answered 404 in the browser): the group is there and says to update the hub.
+// the route (the page's grading request answered 404 in the browser): the group is there and says to update the hub.
 //
 //   PORT=18797 python3 scripts/mock/mock_hub.py &
 //   (cd web && PERSONA_HUB_URL=http://127.0.0.1:18797 npx vite --port 5197 --strictPort &)
@@ -40,7 +40,7 @@ const TEXT = {
 };
 
 async function hubSwitch(body) {
-  const r = await fetch(`${hub}/api/v1/push/ln-mode`, {
+  const r = await fetch(`${hub}/api/v1/push/grading`, {
     method: body ? "PUT" : "GET", headers: { Authorization: "Bearer mock", "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(5000),
   });
@@ -82,7 +82,7 @@ async function run(browser, lang, theme, width) {
 
   await toggle.click();
   await page.waitForFunction((name) => document.querySelector(`[role="switch"][aria-label="${name}"]`)?.getAttribute("aria-checked") === "true", t.label, { timeout: 8000 });
-  if (!(await hubSwitch())) fail(`${tag}: GET /api/v1/push/ln-mode does not say on after the tap`);
+  if (!(await hubSwitch())) fail(`${tag}: GET /api/v1/push/grading does not say on after the tap`);
   ok(`${tag}: a tap turns the hub's switch on`);
   if (shots) {
     await page.waitForTimeout(300);
@@ -100,7 +100,7 @@ async function olderHub(browser, lang, theme, width) {
   const tag = `${lang}-${width}-${theme}-older-hub`;
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2, colorScheme: theme, locale: lang === "en" ? "en-US" : "zh-CN" });
   const page = await ctx.newPage();
-  await page.route("**/api/v1/push/ln-mode", (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not found"}' }));
+  await page.route("**/api/v1/push/grading", (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"not found"}' }));
   await page.goto(`${base}/?token=mock`);
   await page.waitForSelector("main", { timeout: 20000 });
   await page.evaluate(([th, l]) => {

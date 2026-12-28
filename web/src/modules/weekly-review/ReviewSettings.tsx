@@ -1,10 +1,10 @@
 // Settings › Integrations › Weekly review (docs/assistant/weekly-review.md "Settings"): whether Persona prepares a review on its own
 // each week and when, what it may read, Review my week, and the past reviews. Off by default; every change is the whole
 // settings object, saved at once (the hub answers the settings now in force).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { moduleOn, useModuleStates, type ModuleSettingsProps } from "../../core/module-host";
 import { formatLocale, t } from "../../i18n";
-import { credentialOwner, errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { navigate } from "../../lib/router";
 import { Button, Loading, Pill, toast } from "../../ui/atoms";
 import { Group, Row, RowFailed, settingsInputClass, Switch } from "../../views/settings/SettingsParts";
@@ -26,45 +26,111 @@ export function ReviewSettings({ manager }: ModuleSettingsProps) {
 }
 
 function ReviewOptions({ manager }: { manager?: string }) {
-  const [value, setValue] = useState<WeeklyReviewSettings | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [optionsState, setOptionsState] = useState<{
+    owner: string;
+    value: WeeklyReviewSettings | null;
+    failed: string | null;
+    busy: boolean;
+  }>({ owner, value: null, failed: null, busy: false });
   const [round, setRound] = useState(0);
   const alive = useRef(true);
-  const savingRef = useRef(false);
+  const epochRef = useRef(0);
+  const readSeqRef = useRef(0);
+  const savingEpochRef = useRef<number | null>(null);
+
+  const value = optionsState.owner === owner ? optionsState.value : null;
+  const failed = optionsState.owner === owner ? optionsState.failed : null;
+  const busy = optionsState.owner === owner ? optionsState.busy : false;
+  const setFailed = (next: string | null) =>
+    setOptionsState((prev) =>
+      prev.owner === owner ? { ...prev, failed: next } : { owner, value: null, failed: next, busy: false },
+    );
+
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
+    return () => {
+      alive.current = false;
+      epochRef.current += 1;
+      readSeqRef.current += 1;
+      savingEpochRef.current = null;
+    };
   }, []);
+
+  useLayoutEffect(() => {
+    epochRef.current += 1;
+    readSeqRef.current += 1;
+    savingEpochRef.current = null;
+    setOptionsState({ owner, value: null, failed: null, busy: false });
+  }, [owner, manager]);
+
   useEffect(() => {
-    let live = true;
-    const owner = credentialOwner();
+    const requestOwner = owner;
+    const epoch = epochRef.current;
+    const seq = ++readSeqRef.current;
+    const current = () =>
+      alive.current && epochRef.current === epoch && readSeqRef.current === seq && credentialOwner() === requestOwner;
     getReviewSettings(manager).then(
-      (v) => { if (live && credentialOwner() === owner) setValue(v); },
-      (e: unknown) => { if (live && credentialOwner() === owner) setFailed(errorText(e)); },
+      (v) => {
+        if (!current()) return;
+        setOptionsState((prev) => ({
+          owner: requestOwner,
+          value: v,
+          failed: null,
+          busy: prev.owner === requestOwner ? prev.busy : false,
+        }));
+      },
+      (e: unknown) => {
+        if (!current()) return;
+        setOptionsState((prev) => ({
+          owner: requestOwner,
+          value: prev.owner === requestOwner ? prev.value : null,
+          failed: errorText(e),
+          busy: prev.owner === requestOwner ? prev.busy : false,
+        }));
+      },
     );
-    return () => { live = false; };
-  }, [round, manager]);
+    return () => {
+      if (readSeqRef.current === seq) readSeqRef.current += 1;
+    };
+  }, [round, manager, owner]);
 
   const save = async (next: WeeklyReviewSettings) => {
-    if (savingRef.current) return;
+    const requestOwner = owner;
+    const epoch = epochRef.current;
+    if (savingEpochRef.current === epoch || credentialOwner() !== requestOwner) return;
     const before = value;
-    const owner = credentialOwner();
-    const current = () => alive.current && credentialOwner() === owner;
-    savingRef.current = true;
-    setValue(next); // shown at once; put back if the hub refuses it
-    setBusy(true);
+    const current = () => alive.current && epochRef.current === epoch && credentialOwner() === requestOwner;
+    savingEpochRef.current = epoch;
+    readSeqRef.current += 1;
+    setOptionsState({ owner: requestOwner, value: next, failed: null, busy: true }); // shown at once; put back if the hub refuses it
     try {
       const saved = await putReviewSettings(next, manager);
-      if (current()) setValue(saved);
+      if (current()) {
+        setOptionsState((prev) => ({
+          owner: requestOwner,
+          value: saved,
+          failed: null,
+          busy: prev.owner === requestOwner ? prev.busy : false,
+        }));
+      }
     } catch (e) {
       if (current()) {
-        setValue(before);
+        setOptionsState((prev) => ({
+          owner: requestOwner,
+          value: before,
+          failed: prev.owner === requestOwner ? prev.failed : null,
+          busy: prev.owner === requestOwner ? prev.busy : false,
+        }));
         toast(t("weekly-review.save_failed", { error: errorText(e) }), "error");
       }
     } finally {
-      savingRef.current = false;
-      if (alive.current) setBusy(false);
+      if (savingEpochRef.current === epoch) {
+        savingEpochRef.current = null;
+        if (current()) {
+          setOptionsState((prev) => (prev.owner === requestOwner ? { ...prev, busy: false } : prev));
+        }
+      }
     }
   };
 
@@ -135,39 +201,96 @@ function ReviewOptions({ manager }: { manager?: string }) {
 
 /** Review my week, then the kept reviews, newest first; each opens its presenter. */
 function PastReviews({ canStart, manager }: { canStart: boolean; manager?: string }) {
-  const [list, setList] = useState<WeeklyReviewSummary[] | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [pastState, setPastState] = useState<{
+    owner: string;
+    list: WeeklyReviewSummary[] | null;
+    failed: string | null;
+    starting: boolean;
+  }>({ owner, list: null, failed: null, starting: false });
   const [round, setRound] = useState(0);
-  const [starting, setStarting] = useState(false);
   const alive = useRef(true);
-  const startingRef = useRef(false);
+  const epochRef = useRef(0);
+  const readSeqRef = useRef(0);
+  const startingEpochRef = useRef<number | null>(null);
+
+  const list = pastState.owner === owner ? pastState.list : null;
+  const failed = pastState.owner === owner ? pastState.failed : null;
+  const starting = pastState.owner === owner ? pastState.starting : false;
+  const setFailed = (next: string | null) =>
+    setPastState((prev) =>
+      prev.owner === owner ? { ...prev, failed: next } : { owner, list: null, failed: next, starting: false },
+    );
+
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
+    return () => {
+      alive.current = false;
+      epochRef.current += 1;
+      readSeqRef.current += 1;
+      startingEpochRef.current = null;
+    };
   }, []);
+
+  useLayoutEffect(() => {
+    epochRef.current += 1;
+    readSeqRef.current += 1;
+    startingEpochRef.current = null;
+    setPastState({ owner, list: null, failed: null, starting: false });
+  }, [owner, manager]);
+
   useEffect(() => {
-    let live = true;
-    const owner = credentialOwner();
+    const requestOwner = owner;
+    const epoch = epochRef.current;
+    const seq = ++readSeqRef.current;
+    const current = () =>
+      alive.current && epochRef.current === epoch && readSeqRef.current === seq && credentialOwner() === requestOwner;
     listReviews(manager).then(
-      (v) => { if (live && credentialOwner() === owner) setList(v.reviews ?? []); },
-      (e: unknown) => { if (live && credentialOwner() === owner) setFailed(errorText(e)); },
+      (v) => {
+        if (!current()) return;
+        setPastState((prev) => ({
+          owner: requestOwner,
+          list: v.reviews ?? [],
+          failed: null,
+          starting: prev.owner === requestOwner ? prev.starting : false,
+        }));
+      },
+      (e: unknown) => {
+        if (!current()) return;
+        setPastState((prev) => ({
+          owner: requestOwner,
+          list: prev.owner === requestOwner ? prev.list : null,
+          failed: errorText(e),
+          starting: prev.owner === requestOwner ? prev.starting : false,
+        }));
+      },
     );
-    return () => { live = false; };
-  }, [round, manager]);
+    return () => {
+      if (readSeqRef.current === seq) readSeqRef.current += 1;
+    };
+  }, [round, manager, owner]);
+
   const start = async () => {
-    if (startingRef.current) return;
-    const owner = credentialOwner();
-    const current = () => alive.current && credentialOwner() === owner;
-    startingRef.current = true;
-    setStarting(true);
+    const requestOwner = owner;
+    const epoch = epochRef.current;
+    if (startingEpochRef.current === epoch || credentialOwner() !== requestOwner) return;
+    const current = () => alive.current && epochRef.current === epoch && credentialOwner() === requestOwner;
+    startingEpochRef.current = epoch;
+    setPastState((prev) =>
+      prev.owner === requestOwner ? { ...prev, starting: true } : { owner: requestOwner, list: null, failed: null, starting: true },
+    );
     try {
       const r = await startReview(manager);
       if (current()) navigate(reviewPath(r.id, manager));
     } catch (e) {
       if (current()) toast(t("weekly-review.start_failed", { error: errorText(e) }), "error");
     } finally {
-      startingRef.current = false;
-      if (alive.current) setStarting(false);
+      if (startingEpochRef.current === epoch) {
+        startingEpochRef.current = null;
+        if (current()) {
+          setPastState((prev) => (prev.owner === requestOwner ? { ...prev, starting: false } : prev));
+        }
+      }
     }
   };
   return (

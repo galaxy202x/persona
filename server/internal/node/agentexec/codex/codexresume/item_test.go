@@ -79,7 +79,7 @@ func codeOf(err error) string {
 func TestResolveItemAlignsWithCodexTurns(t *testing.T) {
 	const context = "<persona-context>live snapshot</persona-context>\n"
 	spec := []rolloutTurn{
-		{"t1", [][2]string{{"u-t1", context + "first ask"}, {"u-t1-steer", "first ask"}}},
+		{"t1", [][2]string{{"u-t1", context + "first ask"}, {"u-t1-steer", "first ask"}, {"u-t1-refused", prompts.RenderRefused("Blocked by task boundary_constraints (write_denied): writes are off.")}}},
 		{"t2", [][2]string{{"u-t2", "<heartbeat><automation_id>auto-1</automation_id><current_time_iso>2026-12-08T09:00:00Z</current_time_iso><instructions>first ask</instructions></heartbeat>"}}},
 		{"t3", [][2]string{{"u-t3", "<paseo-system version=\"1\" kind=\"agent-message\" source-agent-id=\"peer-1\" message-id=\"m1\">\nfirst ask\n</paseo-system>"}}},
 		{"t4", [][2]string{{"u-t4", "<paseo-system version=\"1\" kind=\"agent-notification\" source-agent-id=\"child-1\" message-id=\"m2\" event=\"finished\">\nAgent child-1 (helper) finished.\n</paseo-system>"}}},
@@ -87,8 +87,9 @@ func TestResolveItemAlignsWithCodexTurns(t *testing.T) {
 		{"t6", [][2]string{{"u-t6", context + "second ask"}}},
 	}
 	f := rollout(t, spec)
+	spec[0].users = spec[0].users[:2] // Persona's word on a refused action is in neither (Items.UserTexts)
 	prompt, occ, after, id, err := codexresume.ResolveItem(f, "u-t1#0")
-	if err != nil || prompt != "first ask" || occ != 2 || after != 6 || id != "u-t1#0" {
+	if err != nil || prompt != "first ask" || occ != 1 || after != 5 || id != "u-t1#0" {
 		t.Fatalf("ResolveItem = %q occ=%d after=%d id=%q, %v", prompt, occ, after, id, err)
 	}
 	o := codexresume.NewOptions(prompt, occ, &after)
@@ -100,7 +101,7 @@ func TestResolveItemAlignsWithCodexTurns(t *testing.T) {
 	if idx, matched, err := codexresume.PlanTarget(native, o); err != nil || idx != 0 || matched != "first ask" {
 		t.Fatalf("PlanTarget = %d %q, %v", idx, matched, err)
 	}
-	for _, other := range []string{"u-t1-steer#0", "u-t2#0", "u-t3#0", "u-t4#0", "u-t5#0"} {
+	for _, other := range []string{"u-t1-steer#0", "u-t1-refused#0", "u-t2#0", "u-t3#0", "u-t4#0", "u-t5#0"} {
 		if _, _, _, _, err := codexresume.ResolveItem(f, other); codeOf(err) != codexresume.CodeUnsupported {
 			t.Fatalf("ResolveItem(%s): %v", other, err)
 		}

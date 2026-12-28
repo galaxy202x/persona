@@ -70,12 +70,16 @@ export function afterFirstMessages(): Promise<void> {
 
 /** Run now unless the main conversation's first messages are pending. */
 export function whenFirstMessages(run: () => void): () => void {
-  if (!isMainFirstScreenPending()) {
+  return schedule(run, isMainFirstScreenPending() ? afterFirstMessages() : undefined);
+}
+
+function schedule(run: () => void, ready?: Promise<void>): () => void {
+  if (!ready) {
     run();
     return () => {};
   }
   let cancelled = false;
-  void afterFirstMessages().then(() => {
+  void ready.then(() => {
     if (!cancelled) run();
   });
   return () => { cancelled = true; };
@@ -103,19 +107,46 @@ export function openFirstScreenGateForRoute(route: Route): void {
   else mainScreen = true;
 }
 
+// Automatic reads and the device timezone write can each build an expensive
+// profile or inbox. Give the first sidebar request up to a second alone.
+// Direct navigation and explicit usage reads do not depend on this promise.
+let sidebar: Promise<void> | undefined;
+export function afterStartupSidebar(): Promise<void> {
+  return afterFirstMessages().then(() => sidebar);
+}
+
+export function whenStartupSidebar(run: () => void): () => void {
+  return schedule(run, isMainFirstScreenPending() ? afterStartupSidebar() : sidebar);
+}
+
 /** On the main screen, let the socket advertise the task contract before
  * choosing a transport. A late hello must still reconcile a speculative read. */
 export function startupSidebarRead(current: () => boolean, read: () => Promise<void>) {
   let greeted = false;
   let started: Promise<void> | undefined;
   const ready = afterFirstMessages();
+  let releaseSidebarWork!: () => void;
+  const waiting = new Promise<void>(resolve => { releaseSidebarWork = resolve; });
+  sidebar = waiting;
+  let cap: ReturnType<typeof setTimeout>;
+  const finish = () => {
+    clearTimeout(cap);
+    if (sidebar === waiting) sidebar = undefined;
+    releaseSidebarWork();
+  };
   void ready.then(() => {
-    if (!greeted && current()) started = read().catch(() => {});
+    if (!current()) return finish();
+    cap = setTimeout(finish, 1000);
+    if (!greeted) started = read().catch(() => {}).finally(finish);
   });
   return async () => {
     greeted = true;
     await ready;
     if (started) await started;
-    if (current()) await read();
+    try {
+      if (current()) await read();
+    } finally {
+      finish();
+    }
   };
 }

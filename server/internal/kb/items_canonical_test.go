@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
@@ -373,4 +375,139 @@ func TestCollectItemsCanonicalSignalsUnionAndSelection(t *testing.T) {
 	if it, _ := e.Store.Item(KindDoc, "doxPromoted"); !slices.Equal(it.Signals, []string{kbwire.SignalMentions, kbwire.SignalViewed}) || !it.TaggedAt.IsZero() {
 		t.Fatalf("promoted doc = %+v, want signals [mentions viewed] and cleared TaggedAt", it)
 	}
+}
+
+func TestMergeCanonicalPopulatesKeyAndBodyHashOnSameRevision(t *testing.T) {
+	e := testEngine(t, nil)
+	if err := e.Store.PutItem(&Item{
+		Kind: KindDoc, ID: "wikcnSameRev", Source: "lark", Title: "Design Spec",
+		URL: "https://example.feishu.cn/wiki/wikcnSameRev", Content: "body text",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	syncItem := kbwire.Item{
+		Kind: KindDoc, ID: "doxcnSameRev", Title: "Design Spec",
+		URL:          "https://example.feishu.cn/docx/doxcnSameRev",
+		CanonicalKey: larksyncwire.KeyDoc + "doxcnSameRev",
+		Aliases:      []string{"wikcnSameRev"},
+		Revision:     0, Content: "body text", BodyHash: "hash-body-text",
+		Sources: []kbwire.SourceRef{syncRef("b1", larksyncwire.EntryWiki)},
+	}
+	collect(t, e, larksyncwire.ConnectorID, syncItem)
+	got, ok := e.Store.Item(KindDoc, "wikcnSameRev")
+	if !ok {
+		t.Fatal("stored item missing")
+	}
+	if got.CanonicalKey != larksyncwire.KeyDoc+"doxcnSameRev" {
+		t.Fatalf("CanonicalKey = %q, want %q", got.CanonicalKey, larksyncwire.KeyDoc+"doxcnSameRev")
+	}
+	if got.BodyHash != "hash-body-text" {
+		t.Fatalf("BodyHash = %q, want hash-body-text", got.BodyHash)
+	}
+	// A subsequent rev-0 update with a new body hash must now be recognized as DecideNewer.
+	updated := syncItem
+	updated.Content = "body text v2"
+	updated.BodyHash = "hash-body-text-v2"
+	collect(t, e, larksyncwire.ConnectorID, updated)
+	got, _ = e.Store.Item(KindDoc, "wikcnSameRev")
+	if got.Content != "body text v2" || got.BodyHash != "hash-body-text-v2" {
+		t.Fatalf("follow-up rev-0 content update ignored: content=%q hash=%q", got.Content, got.BodyHash)
+	}
+}
+
+func TestLegacyUpdatePreservesCanonicalBodyAndSignals(t *testing.T) {
+	e := testEngine(t, nil)
+	fetchedAt := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	if err := e.Store.PutItem(&Item{
+		Kind: KindDoc, ID: "wikcnStub", Source: "lark", Title: "Initial",
+		URL: "https://example.feishu.cn/wiki/wikcnStub",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	synced := kbwire.Item{
+		Kind: KindDoc, ID: "doxcnFull", Title: "Synced Doc",
+		URL:          "https://example.feishu.cn/docx/doxcnFull",
+		CanonicalKey: larksyncwire.KeyDoc + "doxcnFull", Aliases: []string{"wikcnStub"},
+		Revision: 0, Content: "full synced body", BodyHash: "hash-full",
+		BodyState: kbwire.BodyComplete, BodyBytes: len("full synced body"), BodyFetchedAt: fetchedAt,
+		Signals: []string{kbwire.SignalAuthored},
+		Sources: []kbwire.SourceRef{syncRef("b1", larksyncwire.EntryDrive)},
+	}
+	collect(t, e, larksyncwire.ConnectorID, synced)
+
+	// Legacy owner re-observes the doc as a pending_sync/denied_permission stub with only a weaker signal.
+	collect(t, e, "lark", kbwire.Item{
+		Kind: KindDoc, ID: "wikcnStub", Title: "Renamed by gateway",
+		BodyState: kbwire.BodyDeniedPermission,
+		Signals:   []string{kbwire.SignalViewed},
+	})
+	got, ok := e.Store.Item(KindDoc, "wikcnStub")
+	if !ok {
+		t.Fatal("item missing")
+	}
+	if got.Content != "full synced body" || got.BodyHash != "hash-full" || got.BodyState != kbwire.BodyComplete || got.BodyBytes != len("full synced body") {
+		t.Fatalf("denied_permission legacy update wiped canonical body: content=%q hash=%q state=%q bytes=%d",
+			got.Content, got.BodyHash, got.BodyState, got.BodyBytes)
+	}
+	if !slices.Contains(got.Signals, kbwire.SignalAuthored) || !slices.Contains(got.Signals, kbwire.SignalViewed) {
+		t.Fatalf("legacy update dropped canonical signals: %v", got.Signals)
+	}
+	if !got.BodyFetchedAt.Equal(fetchedAt) {
+		t.Fatalf("BodyFetchedAt = %v, want %v", got.BodyFetchedAt, fetchedAt)
+	}
+}
+
+func TestKeepCanonicalAndMergeInvariantsProperty(t *testing.T) {
+	signalPool := []string{kbwire.SignalAuthored, kbwire.SignalMentions, kbwire.SignalCommentMentions, kbwire.SignalViewed}
+	stubStates := []string{"", kbwire.BodyPendingSync, kbwire.BodyDeniedPermission, kbwire.BodyNoMinutes}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		oldSignals := rapid.SliceOfN(rapid.SampledFrom(signalPool), 0, 4).Draw(rt, "old_signals")
+		newSignals := rapid.SliceOfN(rapid.SampledFrom(signalPool), 0, 4).Draw(rt, "new_signals")
+		stubState := rapid.SampledFrom(stubStates).Draw(rt, "stub_state")
+		oldBody := rapid.StringMatching(`[a-z]{4,16}`).Draw(rt, "old_body")
+		oldRev := rapid.Int64Range(0, 5).Draw(rt, "old_rev")
+		fetchedAt := time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)
+
+		old := &Item{
+			Kind: KindDoc, ID: "doc-1", Source: "lark",
+			CanonicalKey:  larksyncwire.KeyDoc + "obj-1",
+			Aliases:       []string{"obj-1"},
+			Sources:       []kbwire.SourceRef{syncRef("b1", larksyncwire.EntryDrive)},
+			Revision:      oldRev,
+			Content:       oldBody,
+			BodyHash:      "hash-" + oldBody,
+			BodyState:     kbwire.BodyComplete,
+			BodyBytes:     len(oldBody),
+			BodyFetchedAt: fetchedAt,
+			Signals:       kbwire.CanonicalSignals(oldSignals),
+		}
+		incoming := &Item{
+			Kind:      KindDoc,
+			ID:        "doc-1",
+			Source:    "lark",
+			Title:     "Gateway Refresh",
+			BodyState: stubState,
+			Signals:   kbwire.CanonicalSignals(newSignals),
+		}
+
+		carryOver(incoming, old)
+		keepCanonical(incoming, old)
+
+		if incoming.CanonicalKey != old.CanonicalKey {
+			rt.Fatalf("CanonicalKey lost: got %q want %q", incoming.CanonicalKey, old.CanonicalKey)
+		}
+		if incoming.Content != old.Content || incoming.BodyHash != old.BodyHash || incoming.BodyState != kbwire.BodyComplete {
+			rt.Fatalf("complete body lost under stubState=%q: content=%q hash=%q state=%q",
+				stubState, incoming.Content, incoming.BodyHash, incoming.BodyState)
+		}
+		if incoming.Revision < old.Revision {
+			rt.Fatalf("Revision regressed: got %d < %d", incoming.Revision, old.Revision)
+		}
+		for _, sig := range old.Signals {
+			if !slices.Contains(incoming.Signals, sig) {
+				rt.Fatalf("signal %q dropped: old=%v new=%v got=%v", sig, old.Signals, newSignals, incoming.Signals)
+			}
+		}
+	})
 }

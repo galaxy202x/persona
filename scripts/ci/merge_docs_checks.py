@@ -18,10 +18,13 @@ The docs English-only ratchet is not here: scripts/ci/changed_ratchets.py counts
 Exit codes: 0 the merge may go ahead, 1 a check the PR breaks, 2 the check could not run.
 """
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+NO_HOOKS = ("-c", "core.hooksPath=" + os.devnull)
 
 CHECKS = (
     ("doc paths", ["scripts/test/test_doc_paths.py"]),
@@ -42,7 +45,8 @@ def changes_docs(paths):
 
 
 def git(cwd, *args, check=True):
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, encoding="utf-8", check=check, timeout=300)
+    return subprocess.run(["git", *NO_HOOKS, "-C", str(cwd), *args], capture_output=True, encoding="utf-8",
+                          check=check, timeout=300)
 
 
 def run_checks(tree, only=None):
@@ -65,7 +69,8 @@ def check(root, base, head, out=print):
     # Resolve refs in the calling checkout for both the merge and the later checkout of the base.
     base = git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").stdout.strip()
     head = git(root, "rev-parse", "--verify", "--end-of-options", head + "^{commit}").stdout.strip()
-    changed = git(root, "diff", "--name-only", base + "..." + head).stdout.split()
+    changed = [p for p in git(root, "diff", "--no-renames", "--name-only", "-z",
+                              base + "..." + head).stdout.split("\0") if p]
     if not changes_docs(changed):
         out("merge docs checks: the PR changes no doc; not run")
         return []
@@ -73,10 +78,21 @@ def check(root, base, head, out=print):
         tree = Path(temp) / "tree"
         git(root, "worktree", "add", "-q", "--detach", str(tree), base)
         try:
-            merged = git(tree, "-c", "user.name=merge-pr", "-c", "user.email=merge-pr@example.com", "merge", "-q",
-                         "--no-edit", head, check=False)
+            merged = git(
+                tree,
+                "-c", "user.name=merge-pr",
+                "-c", "user.email=merge-pr@example.com",
+                "-c", "commit.gpgSign=false",
+                "-c", "tag.gpgSign=false",
+                "-c", "merge.verifySignatures=false",
+                "merge", "-q", "--no-edit", "--no-verify", "--no-gpg-sign", head,
+                check=False,
+            )
             if merged.returncode != 0:
-                return ["merge docs checks: the PR does not merge cleanly onto the base; merge origin/main into it first"]
+                unmerged = git(tree, "ls-files", "-u", check=False).stdout.strip()
+                if unmerged:
+                    return ["merge docs checks: the PR does not merge cleanly onto the base; merge origin/main into it first"]
+                raise subprocess.CalledProcessError(merged.returncode, merged.args, merged.stdout, merged.stderr)
             on_merge = run_checks(tree)
             failed = [name for name, (passed, _) in on_merge.items() if not passed]
             on_base = {}

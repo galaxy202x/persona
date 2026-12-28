@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import {
@@ -44,12 +44,28 @@ export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback:
   const [published, setPublished] = useState<ArtifactDTO | null>(null);
   const [openingPublished, setOpeningPublished] = useState(false);
   const [declined, setDeclined] = useState(false);
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
+  const openingRef = useRef(false);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    openingRef.current = false;
     const parsed = parseArtifactConfirmPayload(ix.tool_input);
     setDraft(parsed);
     setExpiryChoice(normalizeDraftExpiryChoice(parsed?.suggested_expiry_days, Boolean(parsed?.target_artifact_id)));
     setAutoUpdate(false);
+    setBusy(null);
     setError("");
     setChangedNotice(false);
     setPublished(null);
@@ -61,10 +77,13 @@ export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback:
 
   const isUpdate = Boolean(draft.target_artifact_id);
 
-  const reloadDraft = async () => {
+  const reloadDraft = async (draftId: string, epoch: number, holdLock = false) => {
+    if (!holdLock && busyRef.current) return;
+    if (!holdLock) busyRef.current = true;
     setBusy("refresh");
     try {
-      const latest = await getArtifactDraft(draft.draft_id);
+      const latest = await getArtifactDraft(draftId);
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       const nextIsUpdate = Boolean(latest.draft.target_artifact_id);
       const nextSuggested = normalizeDraftSuggestedExpiry(latest.draft.suggested_expiry_days, nextIsUpdate);
       setDraft({
@@ -95,60 +114,84 @@ export function ArtifactDraftCard({ ix, fallback }: { ix: Interaction; fallback:
       });
       if (!latest.draft.allow_auto_update_opt_in) setAutoUpdate(false);
     } catch (e) {
-      setError(errorText(e));
+      if (mountedRef.current && epochRef.current === epoch) setError(errorText(e));
     } finally {
-      setBusy(null);
+      if (epochRef.current === epoch) {
+        if (!holdLock) busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   };
 
   const handlePublish = async () => {
+    if (busyRef.current) return;
+    const epoch = epochRef.current;
+    const draftId = draft.draft_id;
+    busyRef.current = true;
     setBusy("publish");
     setError("");
     setChangedNotice(false);
     try {
-      const res = await publishArtifactDraft(draft.draft_id, {
+      const res = await publishArtifactDraft(draftId, {
         expected_revision: draft.revision,
         content_sha256: draft.content_sha256,
         confirmed: true,
         ...(expiryChoice !== null ? { expires_in_days: expiryChoice } : {}),
         auto_update: draft.allow_auto_update_opt_in ? autoUpdate : false,
       });
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       setPublished(res.artifact);
       toast(t("artifacts.published_toast"), "ok");
     } catch (e) {
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       if (isArtifactErrorCode(e, "draft_changed") || isArtifactErrorCode(e, "revision_conflict")) {
         setChangedNotice(true);
-        await reloadDraft();
+        await reloadDraft(draftId, epoch, true);
         return;
       }
       setError(errorText(e));
     } finally {
-      setBusy(null);
+      if (epochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   };
 
   const handleDecline = async () => {
+    if (busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy("decline");
     setError("");
     try {
       await declineArtifactDraft(draft.draft_id, draft.revision);
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       setDeclined(true);
     } catch (e) {
-      setError(errorText(e));
+      if (mountedRef.current && epochRef.current === epoch) setError(errorText(e));
     } finally {
-      setBusy(null);
+      if (epochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   };
 
   const handleOpenPublished = async () => {
-    if (!published || openingPublished) return;
+    if (!published || openingRef.current) return;
+    const epoch = epochRef.current;
+    openingRef.current = true;
     setOpeningPublished(true);
     try {
       await openArtifactAsOwner(published.artifact_id);
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current && epochRef.current === epoch) toast(errorText(e), "error");
     } finally {
-      setOpeningPublished(false);
+      if (epochRef.current === epoch) {
+        openingRef.current = false;
+        if (mountedRef.current) setOpeningPublished(false);
+      }
     }
   };
 

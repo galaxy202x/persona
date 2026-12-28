@@ -236,16 +236,18 @@ describe("the extensions' places on reload", () => {
     expect(entries()).toBe("First assistant(7)");
   });
 
-  it("routes a legacy plugin_ui badge only to its source manager", async () => {
+  it("routes a badge only to its source manager and ignores its old-name copy", async () => {
     keep("assistant", [place("today", "First assistant", "3")]);
     keep("m-2", [place("today", "Second assistant", "4")]);
     draw("m-2");
     draw("assistant");
-    act(() => emit("plugin_ui", { plugin: "example-today", id: "today", badge: null }));
+    act(() => emit("plugin_ui", { plugin: "example-today", id: "today", badge: { text: "9" } }));
+    expect(entries()).toBe("First assistant(3)");
+    act(() => emit("extension_ui", { extension: "example-today", id: "today", badge: null }));
     expect(entries()).toBe("First assistant");
     draw("m-2");
     expect(entries()).toBe("Second assistant(4)");
-    act(() => emit("plugin_ui", { plugin: "example-today", id: "today", badge: { text: "5" }, manager: "m-2" }));
+    act(() => emit("extension_ui", { extension: "example-today", id: "today", badge: { text: "5" }, manager: "m-2" }));
     expect(entries()).toBe("Second assistant(5)");
   });
 

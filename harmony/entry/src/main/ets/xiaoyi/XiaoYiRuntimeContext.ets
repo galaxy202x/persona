@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { formatXiaoYiError } from '../core/XiaoYiActions';
+import type { XiaoYiDelivery } from '../core/XiaoYiDelivery';
 import { tr } from '../design/Strings';
 import { HeadlessHubFailure, HeadlessHubService } from './HeadlessHubService';
 
@@ -28,6 +29,16 @@ export class XiaoYiRuntimeContext {
       throw new HeadlessHubFailure('xiaoyi_not_paired');
     }
     return new HeadlessHubService(ctx);
+  }
+
+  static deliveryText(state: XiaoYiDelivery | 'draft' | 'answer_pending'): string {
+    if (state === 'waiting') return tr('xiaoyi_delivery_waiting');
+    if (state === 'failed') return tr('xiaoyi_delivery_failed');
+    if (state === 'unknown') return tr('xiaoyi_delivery_unknown');
+    if (state === 'pending') return tr('xiaoyi_delivery_pending');
+    if (state === 'draft') return tr('xiaoyi_delivery_draft');
+    if (state === 'answer_pending') return tr('xiaoyi_delivery_answer_pending');
+    return '';
   }
 
   static formatError(error: Error | HeadlessHubFailure): string {

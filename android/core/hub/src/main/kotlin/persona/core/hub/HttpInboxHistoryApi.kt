@@ -33,7 +33,7 @@ import persona.core.contracts.api.PushGradingApi
  * Independent Hub HTTP client for the Inbox History tab:
  * - `GET /api/v1/assistant/notifications?limit=...`
  * - `POST /api/v1/assistant/notifications/{id}/ack`
- * - Delegates `GET /api/v1/push/ln-mode` and `GET /api/v1/push/intercepts` to [PushGradingApi].
+ * - Delegates `GET /api/v1/push/grading` and `GET /api/v1/push/intercepts` to [PushGradingApi].
  */
 class HttpInboxHistoryApi private constructor(
     private val execute: suspend (path: String, method: String, body: RequestBody?, headers: Map<String, String>) -> Response,

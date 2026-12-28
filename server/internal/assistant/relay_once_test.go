@@ -548,13 +548,13 @@ func TestRelayFailedReadWaitsForLateTranscript(t *testing.T) {
 	if got := triesOf(f, tries); len(got) != 1 || reads != 1 {
 		t.Fatalf("before the scheduled check: tries %v, transcript reads %d, want one of each", got, reads)
 	}
-	advanceRelayLook(t, s, "conv1", 1)
+	advanceRelayLook(t, s, "conv1", 0)
 	drainRelayTest(t, s, idle) // readable now, but the line has not been written yet
 	if got := triesOf(f, tries); len(got) != 1 {
 		t.Fatalf("retried after an early transcript miss: %v", got)
 	}
 	f.setItems([]proto.Item{{Role: "user", Kind: proto.KindText, Text: relayDeliveryText(msg, quoteWords{}), TS: time.Now()}}...)
-	advanceRelayLook(t, s, "conv1", 2)
+	advanceRelayLook(t, s, "conv1", 1)
 	drainRelayTest(t, s, idle)
 	if got := triesOf(f, tries); len(got) != 1 || s.queuedFor("conv1") != 0 {
 		t.Fatalf("late line did not settle the relay: tries %v, queue depth %d", got, s.queuedFor("conv1"))
@@ -575,11 +575,11 @@ func TestRelayRetriesAfterBoundedUnreadableTranscript(t *testing.T) {
 	f.mu.Lock()
 	f.failAssistant = nil
 	f.mu.Unlock()
-	for look := 1; look < relayLookLimit; look++ {
-		if got := triesOf(f, tries); len(got) != 1 {
-			t.Fatalf("retried before the look budget expired: %v", got)
+	for _, misses := range []int{0, 0, 0, 1, 2} { // two more failed reads, then three complete misses
+		if len(triesOf(f, tries)) != 1 {
+			t.Fatal("unreadable transcript counted as a miss")
 		}
-		advanceRelayLook(t, s, "conv1", look)
+		advanceRelayLook(t, s, "conv1", misses)
 		drainRelayTest(t, s, idle)
 	}
 	if got := triesOf(f, tries); len(got) != 2 || got[0] == "" || got[0] != got[1] || s.queuedFor("conv1") != 0 {

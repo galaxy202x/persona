@@ -352,6 +352,23 @@ struct AssistantView: View {
         return shell?.drawer ?? drawer
     }
 
+    private struct ChatVisit: Hashable {
+        let key: SessionKey
+        let readingOwner: String?
+    }
+
+    private func readingOwner(for key: SessionKey) -> String? {
+        #if os(iOS)
+        guard model.usesPhoneChats, let scope = model.phoneChats.scope else { return nil }
+        if let other = model.otherAssistant(of: key) {
+            return PhoneChatResume.Scope(group: scope.group, account: scope.account, assistant: other.id).suffix
+        }
+        return scope.suffix
+        #else
+        return nil
+        #endif
+    }
+
     /// The stack's root page. Each branch is erased in an `@inline(never) -> AnyView` helper so cold first-render
     /// metadata never combines `ChatView` + `ShellHome` + `AssistantHome` on one stack frame (`MainPagesStackTests`).
     @inline(never) private func buildRoot() -> AnyView {
@@ -375,8 +392,10 @@ struct AssistantView: View {
 
     @inline(never) private func buildRootChat(_ key: SessionKey) -> AnyView {
         // Another assistant's conversation not listed yet: read through the manager it was opened for.
-        ChatView(key: key, style: .assistant, itemManager: model.assistantItemManagers[key])
-            .id(key)
+        let visit = ChatVisit(key: key, readingOwner: readingOwner(for: key))
+        return ChatView(key: key, style: .assistant, itemManager: model.assistantItemManagers[key],
+                        readingOwner: visit.readingOwner)
+            .id(visit)
             #if os(iOS)
             .environment(\.messageLiftHost, liftHost)
             .background {
@@ -504,12 +523,15 @@ struct AssistantView: View {
                             openSidebar: toggleSidebar,
                             // In a health conversation New opens Health's new conversation page, whose list has the
                             // space's past ones (#4329); elsewhere the assistant's.
-                            newConversation: newFromTopBar,
+                            newConversation: shell?.phoneChats == true ? newConversation : newFromTopBar,
                             openKnowledge: { if placesByValue { show(.knowledge) } else { showKnowledge = true } },
                             openProfile: { if placesByValue { show(.profile) } else { navPath.wrappedValue.append(AssistantProfileRootRoute()) } })
             .modifier(BesideStatusBar())
             #if os(iOS)
             .liftBlur(host: liftHost)
+            .opacity(shell?.phoneEditorOpen == true ? 0 : 1)
+            .allowsHitTesting(shell?.phoneEditorOpen != true)
+            .accessibilityHidden(shell?.phoneEditorOpen == true)
             #endif
         }
         // A space conversation's categories under the bar (#13500); the conversation leaves their height free.
@@ -1381,7 +1403,8 @@ struct AssistantView: View {
         // From an open conversation, New chat is the welcome page. The empty page after Clear context stays only
         // when New chat is tapped from that page (nothing is open) (#5100).
         model.forgetMainClearForNewChat(from: current)
-        withAnimation(Theme.Motion.standard) {
+        if shell?.phoneChats == true { model.noteNewAssistantChat() }
+        withAnimation(Theme.Motion.reduced ? nil : Theme.Motion.standard) {
             starterEffort = nil
             model.assistantCurrent = nil
             pending = nil
@@ -2541,6 +2564,8 @@ struct StarterComposer: View {
                     #endif
                 }
                 #if os(iOS)
+                .modifier(StarterPhoneEffort(modes: shell, starter: starterModels, disabled: disabled, gated: gate != nil,
+                                             source: { effortSource }))
                 .environment(\.composerPlacement, composerPlacement)
                 #endif
                 .environment(\.composerListKeys, activeListKeys)

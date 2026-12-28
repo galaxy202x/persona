@@ -413,7 +413,7 @@ type agyLivePane struct {
 func (n *Node) agyLivePanes() map[string]agyLivePane {
 	live := map[string]host.Agent{}
 	n.mu.Lock()
-	for candidate, ag := range n.agents {
+	for candidate, ag := range n.panes.Agents() {
 		if ag.Agent == agyAgent && ag.AgentStatus != proto.StatusOffline && ag.AgentStatus != proto.StatusInterrupted {
 			live[candidate] = ag
 		}

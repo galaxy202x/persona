@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	mrand "math/rand/v2"
 	"slices"
 	"strconv"
@@ -294,6 +295,8 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 		excludedMentionsDropped    int
 		droppedNotReinserted       int
 		aroundProofCovered         int
+		deletedMentionProofDone    int
+		wave2DeletedMentionCheck   int
 		ownerMismatchRejected      int
 		widenedPlanReset           int
 		narrowedPlanPreserved      int
@@ -328,6 +331,8 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 		validMentionSet := map[int]bool{}
 		excludedMentionSet := map[int]bool{}
 		deletedPos := -1
+		deletedIsMention := false
+		deletedInWave2 := false
 
 		numMine := 1 + rng.IntN(3)
 		for k := 0; k < numMine; k++ {
@@ -361,11 +366,71 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 			}
 		}
 
-		// Pick one deleted mine anchor on every third seed to exercise certified around-proof coverage.
-		if seed%3 == 1 {
-			for p := 3; p < convLen-3; p++ {
-				if !mineSet[p] && !validMentionSet[p] && !excludedMentionSet[p] {
+		// Pick one deleted anchor: Wave-1 (alternating mine and mention-with-span) on seed%3 == 1,
+		// and Wave-2 deleted mention inside an existing Wave-1 mine window on seed%9 == 2 to
+		// deterministically exercise both provedAround and Wave-2 checkQuery paths.
+		sortedMine := slices.Sorted(maps.Keys(mineSet))
+		sortedValidMention := slices.Sorted(maps.Keys(validMentionSet))
+		sortedExcludedMention := slices.Sorted(maps.Keys(excludedMentionSet))
+		switch {
+		case seed%9 == 2:
+			deletedIsMention = true
+			deletedInWave2 = true
+			if mineSpan == 0 {
+				mineSpan = 2
+			}
+			if mentionSpan <= mineSpan {
+				mentionSpan = mineSpan + 2
+			}
+			for _, mp := range sortedMine {
+				cand := mp + 1
+				if cand >= convLen-1 {
+					cand = mp - 1
+				}
+				if cand >= 1 && cand < convLen-1 && !mineSet[cand] && !validMentionSet[cand] && !excludedMentionSet[cand] {
+					deletedPos = cand
+					break
+				}
+			}
+		case seed%3 == 1:
+			// Prefer a position isolated from other anchors' ±6 around pages so provedAround runs directly.
+			isIsolated := func(p int) bool {
+				const margin = 8
+				for _, other := range sortedMine {
+					if max(p-other, other-p) <= margin {
+						return false
+					}
+				}
+				for _, other := range sortedValidMention {
+					if max(p-other, other-p) <= margin {
+						return false
+					}
+				}
+				for _, other := range sortedExcludedMention {
+					if max(p-other, other-p) <= margin {
+						return false
+					}
+				}
+				return true
+			}
+			for _, requireIsolated := range []bool{true, false} {
+				for p := 3; p < convLen-3; p++ {
+					if mineSet[p] || validMentionSet[p] || excludedMentionSet[p] {
+						continue
+					}
+					if requireIsolated && !isIsolated(p) {
+						continue
+					}
 					deletedPos = p
+					if seed%2 == 0 {
+						deletedIsMention = true
+						if mentionSpan == 0 {
+							mentionSpan = 2
+						}
+					}
+					break
+				}
+				if deletedPos >= 0 {
 					break
 				}
 			}
@@ -380,28 +445,31 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 				wave2 = append(wave2, a)
 			}
 		}
-		for pos := range mineSet {
+		for _, pos := range sortedMine {
 			m := msgs[pos]
 			// On some seeds, initially discover a mine message only as a mention hit, then upgrade it via page/wave2.
-			if rng.IntN(3) == 0 {
+			if deletedInWave2 {
+				addWave(history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Mine: true}, true)
+			} else if rng.IntN(3) == 0 {
 				addWave(history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Mention: true}, true)
 				addWave(history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Mine: true}, false)
 			} else {
 				addWave(history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Mine: true}, rng.IntN(2) == 0)
 			}
 		}
-		for pos := range validMentionSet {
+		for _, pos := range sortedValidMention {
 			m := msgs[pos]
 			addWave(history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Mention: true}, rng.IntN(2) == 0)
 		}
-		for pos := range excludedMentionSet {
+		for _, pos := range sortedExcludedMention {
 			m := msgs[pos]
 			addWave(history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Mention: true}, true)
 		}
 		if deletedPos >= 0 {
 			addWave(history.HistoryAnchor{
-				Chat: "g", Position: strconv.Itoa(deletedPos), At: msgs[deletedPos].At, Mine: true,
-			}, true)
+				Chat: "g", Position: strconv.Itoa(deletedPos), At: msgs[deletedPos].At,
+				Mine: !deletedIsMention, Mention: deletedIsMention,
+			}, !deletedInWave2)
 		}
 		if len(wave1) == 0 && len(wave2) > 0 {
 			wave1 = append(wave1, wave2[0])
@@ -414,12 +482,18 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 			convs:   map[string][]history.SourceMessage{"g": msgs},
 			pageCap: 3, // small pages force multi-step positional coverage + directional fills
 		}
+		proofServed := false
+		wave2CheckServed := false
 		if deletedPos >= 0 {
 			delStr := strconv.Itoa(deletedPos)
 			delLo := int64(deletedPos)
 			delHi := int64(deletedPos)
 			src.hook = func(_ int, q history.HistoryQuery) (history.HistoryPage, error, bool) {
 				if q.Around == delStr {
+					proofServed = true
+					if deletedInWave2 && q.Limit == 1 {
+						wave2CheckServed = true
+					}
 					return history.HistoryPage{
 						Deferred:       true,
 						DeferredReason: "history_around_incomplete",
@@ -582,7 +656,7 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 					}
 				}
 			}
-			if deletedPos >= 0 && !historyCovered(beforeHave, int64(deletedPos)) && historyCovered(st.Positions.Have, int64(deletedPos)) {
+			if deletedPos >= 0 && proofServed && !historyCovered(beforeHave, int64(deletedPos)) && historyCovered(st.Positions.Have, int64(deletedPos)) {
 				cov.aroundProofCovered++
 			}
 			if done {
@@ -712,7 +786,7 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 					}
 				}
 			}
-			if deletedPos >= 0 && !historyCovered(beforeHave, int64(deletedPos)) && historyCovered(st.Positions.Have, int64(deletedPos)) {
+			if deletedPos >= 0 && proofServed && !historyCovered(beforeHave, int64(deletedPos)) && historyCovered(st.Positions.Have, int64(deletedPos)) {
 				cov.aroundProofCovered++
 			}
 			assertWindowInvariants(st.Positions, fmt.Sprintf("final-%d", step))
@@ -726,6 +800,12 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 				seed, converged, st.State, st.Positions.WindowsDone)
 		}
 		cov.convergedDone++
+		if deletedPos >= 0 && deletedIsMention && proofServed {
+			cov.deletedMentionProofDone++
+		}
+		if wave2CheckServed {
+			cov.wave2DeletedMentionCheck++
+		}
 
 		// Final coverage & archive oracle check:
 		// 1. Every surviving eligible anchor window must be 100% covered in ps.Have.
@@ -744,7 +824,11 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 			}
 		}
 		if deletedPos >= 0 {
-			for p := max(0, deletedPos-mineSpan); p <= min(convLen-1, deletedPos+mineSpan); p++ {
+			sp := mineSpan
+			if deletedIsMention {
+				sp = mentionSpan
+			}
+			for p := max(0, deletedPos-sp); p <= min(convLen-1, deletedPos+sp); p++ {
 				if p != deletedPos {
 					oracleKept[p] = true
 				}
@@ -784,6 +868,8 @@ func TestAnchorWindowAndCheckpointStateMachineProperty(t *testing.T) {
 		{"excludedMentionsDropped", cov.excludedMentionsDropped, 5},
 		{"droppedNotReinserted", cov.droppedNotReinserted, 5},
 		{"aroundProofCovered", cov.aroundProofCovered, 5},
+		{"deletedMentionProofDone", cov.deletedMentionProofDone, 4},
+		{"wave2DeletedMentionCheck", cov.wave2DeletedMentionCheck, 2},
 		{"ownerMismatchRejected", cov.ownerMismatchRejected, numSeeds},
 		{"widenedPlanReset", cov.widenedPlanReset, numSeeds},
 		{"narrowedPlanPreserved", cov.narrowedPlanPreserved, numSeeds},

@@ -46,6 +46,7 @@ func (e Events) Turn(t *testing.T, row proto.Session, burst bool) {
 		release()
 	}
 	e.Fence(t)
+	e.Fence(t) // SessionsChanged queues behind the lists that were waiting
 }
 
 func (e Events) Reconnect(t *testing.T, reconnect func(bool), check func() time.Time) {

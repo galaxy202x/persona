@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
@@ -285,4 +287,243 @@ func TestRecordingEntryPreservesUpdatedAndExposesModifiedMetadata(t *testing.T) 
 	if !slices.Equal(en.Tags, []string{"planning"}) {
 		t.Fatalf("tags = %v", en.Tags)
 	}
+}
+
+func TestPutDocResolvesMergedProjectsAndRejectsDanglingMerge(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: st}
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	for _, p := range []*Project{
+		{Slug: "live-target", Name: "Live Target", Kind: "long", Status: "active"},
+		{Slug: "merged-hop1", Name: "Old Hop 1", Kind: "short", Status: "merged", MergedInto: "live-target"},
+		{Slug: "merged-hop2", Name: "Old Hop 2", Kind: "short", Status: "merged", MergedInto: "merged-hop1"},
+		{Slug: "dangling-merged", Name: "Dangling", Kind: "short", Status: "merged", MergedInto: "missing-target"},
+		{Slug: "cycle-a", Name: "Cycle A", Kind: "short", Status: "merged", MergedInto: "cycle-b"},
+		{Slug: "cycle-b", Name: "Cycle B", Kind: "short", Status: "merged", MergedInto: "cycle-a"},
+	} {
+		if err := st.PutProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Single-hop and multi-hop merged slugs must resolve to the live survivor, never link to the dead merged project.
+	res, err := e.PutExtensionDoc(DocWrite{
+		ID:       "doc-merged-ref",
+		Title:    "Merged Project Ref",
+		Body:     "body content",
+		Projects: []string{"merged-hop1", "merged-hop2"},
+	}, "ext-a", now)
+	if err != nil {
+		t.Fatalf("PutExtensionDoc(merged chain): %v", err)
+	}
+	if !res.Created {
+		t.Fatalf("expected Created=true, got %+v", res)
+	}
+	doc, ok := st.Item(KindDoc, "doc-merged-ref")
+	if !ok {
+		t.Fatal("missing doc-merged-ref")
+	}
+	if !slices.Equal(doc.Projects, []string{"live-target"}) {
+		t.Fatalf("doc.Projects = %v, want [live-target]", doc.Projects)
+	}
+	if p, _ := st.Project("live-target"); !slices.Contains(p.Items, KindDoc+"/doc-merged-ref") {
+		t.Fatalf("live-target.Items = %v, missing docs/doc-merged-ref", p.Items)
+	}
+	for _, dead := range []string{"merged-hop1", "merged-hop2"} {
+		if p, _ := st.Project(dead); slices.Contains(p.Items, KindDoc+"/doc-merged-ref") {
+			t.Fatalf("merged project %s unexpectedly gained doc link: %v", dead, p.Items)
+		}
+	}
+
+	// Dangling or cyclic merged targets must be rejected as ErrBadDoc without writing the document.
+	for _, bad := range []string{"dangling-merged", "cycle-a"} {
+		if _, err := e.PutExtensionDoc(DocWrite{
+			ID:       DocID("doc-bad-" + bad),
+			Title:    "Bad Target",
+			Body:     "body content",
+			Projects: []string{bad},
+		}, "ext-a", now); !errors.Is(err, ErrBadDoc) {
+			t.Fatalf("PutExtensionDoc(%q): err = %v, want ErrBadDoc", bad, err)
+		}
+		if _, exists := st.Item(KindDoc, "doc-bad-"+bad); exists {
+			t.Fatalf("doc-bad-%s was written despite non-live project %q", bad, bad)
+		}
+	}
+}
+
+func TestPutDocHonorsProjectSideExclusions(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: st}
+	now := time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
+
+	// Project excludes docs/doc-excl on its own side (e.g. user removed the item from the project).
+	p := &Project{
+		Slug:   "alpha",
+		Name:   "Alpha",
+		Kind:   "long",
+		Status: "active",
+		Tagging: Tagging{
+			Excluded: map[string][]string{"items": {KindDoc + "/doc-excl"}},
+		},
+	}
+	if err := st.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutProject(&Project{Slug: "beta", Name: "Beta", Kind: "long", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.PutExtensionDoc(DocWrite{
+		ID:       "doc-excl",
+		Title:    "Excluded On Project",
+		Body:     "body content",
+		Projects: []string{"alpha", "beta"},
+	}, "ext-a", now); err != nil {
+		t.Fatalf("PutExtensionDoc: %v", err)
+	}
+
+	doc, ok := st.Item(KindDoc, "doc-excl")
+	if !ok {
+		t.Fatal("missing doc-excl")
+	}
+	if slices.Contains(doc.Projects, "alpha") {
+		t.Fatalf("doc.Projects = %v, must not link project alpha that excludes docs/doc-excl", doc.Projects)
+	}
+	if !slices.Equal(doc.Projects, []string{"beta"}) {
+		t.Fatalf("doc.Projects = %v, want [beta]", doc.Projects)
+	}
+	alpha, _ := st.Project("alpha")
+	if slices.Contains(alpha.Items, KindDoc+"/doc-excl") {
+		t.Fatalf("alpha.Items = %v, must not contain excluded docs/doc-excl", alpha.Items)
+	}
+	beta, _ := st.Project("beta")
+	if !slices.Contains(beta.Items, KindDoc+"/doc-excl") {
+		t.Fatalf("beta.Items = %v, want docs/doc-excl", beta.Items)
+	}
+}
+
+func TestPutDocProjectLinkInvariantsRapid(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		st, err := NewStore(t.TempDir())
+		if err != nil {
+			rt.Fatal(err)
+		}
+		e := &Engine{Store: st}
+		now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+
+		// Construct live projects, merged chains, and one dangling merged project.
+		liveSlugs := []string{"live-0", "live-1"}
+		for i, slug := range liveSlugs {
+			proj := &Project{Slug: slug, Name: fmt.Sprintf("Live %d", i), Kind: "long", Status: "active"}
+			if rapid.Bool().Draw(rt, "exclProject_"+slug) {
+				proj.Excluded = map[string][]string{"items": {KindDoc + "/prop-doc"}}
+			}
+			if err := st.PutProject(proj); err != nil {
+				rt.Fatal(err)
+			}
+		}
+		// Merged chains targeting live-0 and live-1, plus a dangling merged project.
+		if err := st.PutProject(&Project{Slug: "m-to-0", Name: "M0", Kind: "short", Status: "merged", MergedInto: "live-0"}); err != nil {
+			rt.Fatal(err)
+		}
+		if err := st.PutProject(&Project{Slug: "m-chain-0", Name: "MC0", Kind: "short", Status: "merged", MergedInto: "m-to-0"}); err != nil {
+			rt.Fatal(err)
+		}
+		if err := st.PutProject(&Project{Slug: "m-dead", Name: "MDead", Kind: "short", Status: "merged", MergedInto: "no-such"}); err != nil {
+			rt.Fatal(err)
+		}
+
+		// Optionally pre-create the doc with doc-side exclusions.
+		docExcl := map[string]bool{}
+		if rapid.Bool().Draw(rt, "preCreateDoc") {
+			var excl []string
+			for _, slug := range liveSlugs {
+				if rapid.Bool().Draw(rt, "docExcl_"+slug) {
+					excl = append(excl, slug)
+					docExcl[slug] = true
+				}
+			}
+			res, err := e.PutExtensionDoc(DocWrite{ID: "prop-doc", Title: "Initial", Body: "v1"}, "ext-p", now)
+			if err != nil || !res.Created {
+				rt.Fatalf("seed PutExtensionDoc: %+v %v", res, err)
+			}
+			if len(excl) > 0 {
+				it, _ := st.Item(KindDoc, "prop-doc")
+				it.Excluded = map[string][]string{"projects": excl}
+				if err := st.putEntity(KindDoc, it.ID, it, &it.Tagging, true); err != nil {
+					rt.Fatal(err)
+				}
+			}
+		}
+
+		pool := []string{"live-0", "live-1", "m-to-0", "m-chain-0", "m-dead"}
+		k := rapid.IntRange(0, 4).Draw(rt, "reqCount")
+		reqProjects := make([]string, k)
+		wantErr := false
+		wantResolved := map[string]bool{}
+		for i := range k {
+			ref := rapid.SampledFrom(pool).Draw(rt, fmt.Sprintf("ref_%d", i))
+			reqProjects[i] = ref
+			switch ref {
+			case "live-0", "m-to-0", "m-chain-0":
+				wantResolved["live-0"] = true
+			case "live-1":
+				wantResolved["live-1"] = true
+			case "m-dead":
+				wantErr = true
+			}
+		}
+
+		_, err = e.PutExtensionDoc(DocWrite{
+			ID:       "prop-doc",
+			Title:    "Updated",
+			Body:     "v2",
+			Projects: reqProjects,
+		}, "ext-p", now.Add(time.Minute))
+
+		if wantErr {
+			if !errors.Is(err, ErrBadDoc) {
+				rt.Fatalf("PutExtensionDoc(%v) err = %v, want ErrBadDoc", reqProjects, err)
+			}
+			return
+		}
+		if err != nil {
+			rt.Fatalf("PutExtensionDoc(%v) unexpected err: %v", reqProjects, err)
+		}
+
+		doc, ok := st.Item(KindDoc, "prop-doc")
+		if !ok {
+			rt.Fatal("missing prop-doc after successful PutExtensionDoc")
+		}
+		// Every linked project on the doc must be live, non-excluded on both sides, and bidirectionally synced.
+		for _, slug := range doc.Projects {
+			p, ok := st.Project(slug)
+			if !ok || !p.Live() {
+				rt.Fatalf("doc linked non-live project %q", slug)
+			}
+		}
+		for _, slug := range liveSlugs {
+			p, _ := st.Project(slug)
+			excluded := docExcl[slug] || slices.Contains(p.Excluded["items"], KindDoc+"/prop-doc")
+			wantLink := wantResolved[slug] && !excluded
+			gotDoc := slices.Contains(doc.Projects, slug)
+			gotProj := slices.Contains(p.Items, KindDoc+"/prop-doc")
+			if gotDoc != wantLink || gotProj != wantLink {
+				rt.Fatalf("slug=%s wantLink=%v gotDoc=%v gotProj=%v (req=%v docExcl=%v projExcl=%v)",
+					slug, wantLink, gotDoc, gotProj, reqProjects, docExcl[slug], p.Excluded["items"])
+			}
+		}
+		for _, dead := range []string{"m-to-0", "m-chain-0", "m-dead"} {
+			if p, _ := st.Project(dead); slices.Contains(p.Items, KindDoc+"/prop-doc") {
+				rt.Fatalf("merged project %s gained link to prop-doc", dead)
+			}
+		}
+	})
 }

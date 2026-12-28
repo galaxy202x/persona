@@ -32,7 +32,7 @@ func resumeBackoffPace(mult float64, waiting string, until time.Time) *historyPa
 
 func mustCallResume(t *testing.T, ht *historyTest, args string) {
 	t.Helper()
-	if _, err := ht.driver.Call(context.Background(), "kb_history_resume", []byte(args)); err != nil {
+	if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume", []byte(args)); err != nil {
 		t.Fatalf("kb_history_resume %s: %v", args, err)
 	}
 }

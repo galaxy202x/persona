@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type fakeReservationRow struct {
@@ -504,5 +505,57 @@ func TestPoolReservationsSweepDeletesExpiredLocalRowAndKeepsRestoredReadOnly(t *
 	}
 	if !restoredStillPresent {
 		t.Fatal("restored reservation was deleted by sweep (must stay read-only)")
+	}
+}
+
+func TestReleaseStartedPoolSlotExpiredOrRepeatedNoPanic(t *testing.T) {
+	ps := newFakePersistentSettings()
+	h := newPersistentFakeHost(t, ps)
+	svc := New(h)
+	ctx := t.Context()
+	seedCappedPool(t, svc, "cap1", 1)
+
+	_, id, err := svc.reserveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "cap1"}, i18n.En)
+	if err != nil || id == "" {
+		t.Fatalf("reserve: id=%q err=%v", id, err)
+	}
+
+	releaseViaBus := func(resID assistantwire.ExecutionPoolReservationID, machineID, sessionID string) bool {
+		raw, err := json.Marshal(assistantwire.ExecutionPoolReleaseParams{
+			ReservationID: resID,
+			MachineID:     wireids.MachineID(machineID),
+			SessionID:     wireids.SessionID(sessionID),
+		})
+		if err != nil {
+			t.Fatalf("marshal release params: %v", err)
+		}
+		out, err := svc.HandleBus(ctx, assistantwire.MethodExecutionPoolRelease, func(v any) error {
+			return json.Unmarshal(raw, v)
+		})
+		if err != nil {
+			t.Fatalf("HandleBus release(%q): %v", resID, err)
+		}
+		return out.(assistantwire.ExecutionPoolReleaseResult).Released
+	}
+
+	// First release succeeds and notes the started session's pool ownership.
+	if !releaseViaBus(id, "m1", "sess-1") {
+		t.Fatal("first release returned Released=false, want true")
+	}
+	if got := h.PoolOwner(ctx)("m1", "sess-1"); got != "cap1" {
+		t.Fatalf("PoolOwner(m1, sess-1) = %q, want cap1", got)
+	}
+
+	// Repeating the same release with machine_id and session_id must be a safe no-op, not a nil dereference.
+	if releaseViaBus(id, "m1", "sess-1") {
+		t.Fatal("repeated release returned Released=true, want false")
+	}
+
+	// Releasing an expired or unknown reservation with machine_id and session_id must also be a safe no-op.
+	if releaseViaBus("res-expired-missing", "m1", "sess-2") {
+		t.Fatal("expired/missing release returned Released=true, want false")
+	}
+	if got := h.PoolOwner(ctx)("m1", "sess-2"); got != "" {
+		t.Fatalf("PoolOwner(m1, sess-2) = %q, want empty", got)
 	}
 }

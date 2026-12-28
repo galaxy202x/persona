@@ -223,6 +223,9 @@ func humanReason(p *assistantwire.RolePipeline, facts TaskFacts, effective assis
 	case assistantwire.RolePipelineEffectiveStateFailed:
 		return i18n.T(lang, "assistant-role_pipeline.reason_failed")
 	case assistantwire.RolePipelineEffectiveStateTaskWaiting:
+		if !facts.Waiting && facts.UserCheck {
+			return i18n.T(lang, "assistant-role_pipeline.reason_user_check")
+		}
 		return i18n.T(lang, "assistant-role_pipeline.reason_task_waiting")
 	}
 	if p.HandedOffToSupervisor {

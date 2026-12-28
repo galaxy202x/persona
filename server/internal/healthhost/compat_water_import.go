@@ -28,30 +28,38 @@ func serveClaimedWaterImport(w http.ResponseWriter, r *http.Request, transport C
 		writeWaterImportError(w, http.StatusNotFound, err)
 		return nil
 	}
-	validRawJSON := func(raw json.RawMessage) bool {
+	normalizeRawJSON := func(raw json.RawMessage) (json.RawMessage, bool) {
 		trimmed := bytes.TrimSpace(raw)
-		return len(trimmed) == 0 || json.Valid(trimmed)
+		if len(trimmed) == 0 {
+			return nil, true
+		}
+		if !json.Valid(trimmed) {
+			return nil, false
+		}
+		return trimmed, true
 	}
-	if !validRawJSON(before.State) || !validRawJSON(before.Config) {
+	beforeState, okState := normalizeRawJSON(before.State)
+	beforeConfig, okConfig := normalizeRawJSON(before.Config)
+	if !okState || !okConfig {
 		err := fmt.Errorf("water extension state or configuration is invalid")
 		writeWaterImportError(w, http.StatusBadRequest, err)
 		return nil
 	}
 
-	post := func(v *assistantwire.WaterExtension, validateOnly bool, target http.ResponseWriter) error {
+	post := func(state, config json.RawMessage, v *assistantwire.WaterExtension, validateOnly bool, target http.ResponseWriter) (bool, error) {
 		body, err := json.Marshal(struct {
 			State        json.RawMessage `json:"state"`
 			Config       json.RawMessage `json:"config"`
 			Version      string          `json:"version"`
 			Enabled      bool            `json:"enabled"`
 			ValidateOnly bool            `json:"validate_only,omitempty"`
-		}{State: v.State, Config: v.Config, Version: v.Version, Enabled: before.Enabled, ValidateOnly: validateOnly})
+		}{State: state, Config: config, Version: v.Version, Enabled: before.Enabled, ValidateOnly: validateOnly})
 		if err != nil {
-			return err
+			return false, err
 		}
 		out, err := newCompatRequest(ctx, http.MethodPost, compatWaterImportSuffix, bytes.NewReader(body))
 		if err != nil {
-			return err
+			return false, err
 		}
 		out.ContentLength = int64(len(body))
 		out.Header.Set("Content-Type", "application/json")
@@ -59,7 +67,7 @@ func serveClaimedWaterImport(w http.ResponseWriter, r *http.Request, transport C
 		if lang := r.Header.Get("Accept-Language"); lang != "" {
 			out.Header.Set("Accept-Language", lang)
 		}
-		return dispatchCompat(transport, target, out, compatWaterImportSuffix)
+		return true, dispatchCompat(transport, target, out, compatWaterImportSuffix)
 	}
 	copyResponse := func(source *httptest.ResponseRecorder) {
 		for key, values := range source.Header() {
@@ -74,7 +82,7 @@ func serveClaimedWaterImport(w http.ResponseWriter, r *http.Request, transport C
 	// Validate the complete snapshot through the same importer before the first disabling write. A malformed or
 	// unsupported source must leave Water running, just as the legacy prevalidation did.
 	validation := httptest.NewRecorder()
-	if err := post(before, true, validation); err != nil {
+	if _, err := post(beforeState, beforeConfig, before, true, validation); err != nil {
 		if validation.Body.Len() == 0 {
 			writeWaterImportError(w, http.StatusServiceUnavailable, err)
 		} else {
@@ -101,7 +109,18 @@ func serveClaimedWaterImport(w http.ResponseWriter, r *http.Request, transport C
 		writeWaterImportError(w, http.StatusConflict, err)
 		return err
 	}
-	return post(after, false, w)
+	afterState, okAfterState := normalizeRawJSON(after.State)
+	afterConfig, okAfterConfig := normalizeRawJSON(after.Config)
+	if !okAfterState || !okAfterConfig {
+		err := fmt.Errorf("water extension state or configuration is invalid")
+		writeWaterImportError(w, http.StatusBadRequest, err)
+		return nil
+	}
+	dispatched, err := post(afterState, afterConfig, after, false, w)
+	if err != nil && !dispatched {
+		writeWaterImportError(w, http.StatusServiceUnavailable, err)
+	}
+	return err
 }
 
 func writeWaterImportError(w http.ResponseWriter, status int, err error) {

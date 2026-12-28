@@ -24,11 +24,15 @@ func isSafeAwkProgram(prog string) bool {
 		return false
 	}
 	var stack []byte
-	parenDepth := 0
 	inPrint := false
-	printParenDepth := 0
+	printStackDepth := 0
+	// lastContinuesPrint tracks operators that continue a print/printf statement across newlines.
+	lastContinuesPrint := false
 	// regexAllowed is true when `/` begins a regex literal rather than division.
 	regexAllowed := true
+	// expectControlParen marks that the next `(` opens an if/while/for header,
+	// whose closing `)` begins a statement where `/` starts a regex literal.
+	expectControlParen := false
 	hasToken := false
 
 	for i := 0; i < len(prog); {
@@ -37,8 +41,19 @@ func isSafeAwkProgram(prog string) bool {
 			i++
 			continue
 		}
+		if b == '\\' {
+			if i+1 < len(prog) && prog[i+1] == '\n' {
+				i += 2
+				continue
+			}
+			if i+2 < len(prog) && prog[i+1] == '\r' && prog[i+2] == '\n' {
+				i += 3
+				continue
+			}
+			return false
+		}
 		if b == '\n' {
-			if inPrint && parenDepth == printParenDepth {
+			if inPrint && len(stack) == printStackDepth && !lastContinuesPrint {
 				inPrint = false
 			}
 			regexAllowed = true
@@ -57,6 +72,7 @@ func isSafeAwkProgram(prog string) bool {
 		hasToken = true
 		switch {
 		case b == '"':
+			expectControlParen = false
 			i++
 			closed := false
 			for i < len(prog) {
@@ -77,31 +93,30 @@ func isSafeAwkProgram(prog string) bool {
 			if !closed {
 				return false
 			}
+			lastContinuesPrint = false
 			regexAllowed = false
 		case b == '/' && regexAllowed:
+			expectControlParen = false
 			i++
 			closed := false
-			inClass := false
 			for i < len(prog) {
 				c := prog[i]
 				if c == '\\' {
-					if i+1 >= len(prog) {
+					if i+1 >= len(prog) || prog[i+1] == '\n' {
 						return false
 					}
 					i += 2
 					continue
 				}
-				if c == '[' && !inClass {
-					inClass = true
-					i++
+				if c == '[' {
+					next, ok := scanAwkRegexBracket(prog, i)
+					if !ok {
+						return false
+					}
+					i = next
 					continue
 				}
-				if c == ']' && inClass {
-					inClass = false
-					i++
-					continue
-				}
-				if c == '/' && !inClass {
+				if c == '/' {
 					i++
 					closed = true
 					break
@@ -114,87 +129,131 @@ func isSafeAwkProgram(prog string) bool {
 			if !closed {
 				return false
 			}
+			lastContinuesPrint = false
 			regexAllowed = false
 		case b == '@' || b == '`':
 			return false
 		case b == '|':
+			expectControlParen = false
 			if i+1 < len(prog) && prog[i+1] == '|' {
 				i += 2
+				lastContinuesPrint = true
 				regexAllowed = true
 				continue
 			}
 			// Reject single `|` (pipe to command) and `|&` (coprocess).
 			return false
+		case b == '&' && i+1 < len(prog) && prog[i+1] == '&':
+			expectControlParen = false
+			i += 2
+			lastContinuesPrint = true
+			regexAllowed = true
+			continue
+		case b == ',' || b == '?' || b == ':':
+			expectControlParen = false
+			i++
+			lastContinuesPrint = true
+			regexAllowed = true
 		case b == '>':
+			expectControlParen = false
 			if i+1 < len(prog) && prog[i+1] == '>' {
 				return false // reject `>>` append redirection
 			}
 			if i+1 < len(prog) && prog[i+1] == '=' {
 				i += 2
+				lastContinuesPrint = false
 				regexAllowed = true
 				continue
 			}
-			// Inside a print/printf statement at top-level paren depth, `>` is output redirection.
-			if inPrint && parenDepth == printParenDepth {
+			// Inside a print/printf statement at its starting delimiter depth, `>` is output redirection.
+			if inPrint && len(stack) == printStackDepth {
 				return false
 			}
 			i++
+			lastContinuesPrint = false
 			regexAllowed = true
 		case b == ';' || b == '}':
+			expectControlParen = false
 			if b == '}' {
 				if len(stack) == 0 || stack[len(stack)-1] != '{' {
 					return false
 				}
 				stack = stack[:len(stack)-1]
-			}
-			if inPrint && parenDepth == printParenDepth {
+				if inPrint && len(stack) < printStackDepth {
+					inPrint = false
+				}
+			} else if inPrint && len(stack) == printStackDepth {
 				inPrint = false
 			}
 			i++
+			lastContinuesPrint = false
 			regexAllowed = true
 		case b == '{':
+			expectControlParen = false
 			stack = append(stack, '{')
 			i++
+			lastContinuesPrint = false
 			regexAllowed = true
 		case b == '(':
-			stack = append(stack, '(')
-			parenDepth++
+			if expectControlParen {
+				stack = append(stack, 'C')
+				expectControlParen = false
+			} else {
+				stack = append(stack, '(')
+			}
 			i++
+			lastContinuesPrint = false
 			regexAllowed = true
 		case b == ')':
-			if len(stack) == 0 || stack[len(stack)-1] != '(' {
+			expectControlParen = false
+			if len(stack) == 0 || (stack[len(stack)-1] != '(' && stack[len(stack)-1] != 'C') {
 				return false
 			}
+			open := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			parenDepth--
 			i++
-			regexAllowed = false
+			lastContinuesPrint = false
+			regexAllowed = open == 'C'
 		case b == '[':
+			expectControlParen = false
 			stack = append(stack, '[')
 			i++
+			lastContinuesPrint = false
 			regexAllowed = true
 		case b == ']':
+			expectControlParen = false
 			if len(stack) == 0 || stack[len(stack)-1] != '[' {
 				return false
 			}
 			stack = stack[:len(stack)-1]
 			i++
+			lastContinuesPrint = false
 			regexAllowed = false
 		case isJqIdentStart(b):
+			expectControlParen = false
 			start := i
 			for i < len(prog) && isJqIdentPart(prog[i]) {
 				i++
 			}
 			ident := prog[start:i]
+			lastContinuesPrint = false
 			switch ident {
-			case "system", "getline", "ENVIRON", "ARGV", "ARGC", "PROCINFO", "SYMTAB", "FUNCTAB", "close":
+			case "system", "getline", "ENVIRON", "ARGV", "ARGC", "PROCINFO", "SYMTAB", "FUNCTAB", "close", "switch":
 				return false
 			case "print", "printf":
 				inPrint = true
-				printParenDepth = parenDepth
+				printStackDepth = len(stack)
 				regexAllowed = true
-			case "return", "if", "else", "while", "for", "do", "in", "delete":
-				if inPrint && parenDepth == printParenDepth {
+			case "in":
+				regexAllowed = true
+			case "if", "while", "for":
+				if inPrint && len(stack) == printStackDepth {
+					inPrint = false
+				}
+				expectControlParen = true
+				regexAllowed = true
+			case "return", "else", "do", "delete", "exit", "next", "break", "continue":
+				if inPrint && len(stack) == printStackDepth {
 					inPrint = false
 				}
 				regexAllowed = true
@@ -202,14 +261,20 @@ func isSafeAwkProgram(prog string) bool {
 				regexAllowed = false
 			}
 		case b >= '0' && b <= '9':
+			expectControlParen = false
 			for i < len(prog) && ((prog[i] >= '0' && prog[i] <= '9') || prog[i] == '.') {
 				i++
 			}
+			lastContinuesPrint = false
 			regexAllowed = false
 		case b == '$':
+			expectControlParen = false
 			i++
-			regexAllowed = false
+			lastContinuesPrint = false
+			regexAllowed = true
 		default:
+			expectControlParen = false
+			lastContinuesPrint = false
 			if (b == '+' && i+1 < len(prog) && prog[i+1] == '+') || (b == '-' && i+1 < len(prog) && prog[i+1] == '-') {
 				i += 2
 				regexAllowed = false
@@ -220,6 +285,66 @@ func isSafeAwkProgram(prog string) bool {
 		}
 	}
 	return hasToken && len(stack) == 0
+}
+
+// scanAwkRegexBracket scans a POSIX ERE bracket expression `[...]` inside an
+// awk regex literal, failing closed on sequences where BSD awk, gawk, and mawk
+// disagree on class/regex termination (`\]`, `\/`, `\[`, unescaped `/`, `[.`, `[=`).
+func scanAwkRegexBracket(s string, start int) (int, bool) {
+	j := start + 1
+	if j < len(s) && s[j] == '^' {
+		j++
+	}
+	if j < len(s) && s[j] == ']' {
+		j++
+	}
+	for j < len(s) {
+		switch s[j] {
+		case '\\':
+			if j+1 >= len(s) || s[j+1] == ']' || s[j+1] == '/' || s[j+1] == '[' || s[j+1] == '\n' {
+				return len(s), false
+			}
+			j += 2
+		case '/', '\n':
+			return len(s), false
+		case '[':
+			if j+1 < len(s) && (s[j+1] == ':' || s[j+1] == '.' || s[j+1] == '=') {
+				if s[j+1] != ':' {
+					return len(s), false
+				}
+				j += 2
+				body := j
+				closed := false
+				for j+1 < len(s) {
+					if s[j] == ':' && s[j+1] == ']' {
+						switch s[body:j] {
+						case "alnum", "alpha", "blank", "cntrl", "digit", "graph",
+							"lower", "print", "punct", "space", "upper", "xdigit":
+						default:
+							return len(s), false
+						}
+						j += 2
+						closed = true
+						break
+					}
+					if s[j] < 'a' || s[j] > 'z' {
+						return len(s), false
+					}
+					j++
+				}
+				if !closed {
+					return len(s), false
+				}
+				continue
+			}
+			j++
+		case ']':
+			return j + 1, true
+		default:
+			j++
+		}
+	}
+	return len(s), false
 }
 
 // StreamFilter accepts only projections over stdin. No file operands, programs,
@@ -607,10 +732,29 @@ func stdinGrep(args []string, isRG bool) bool {
 	return patternSeen
 }
 
-func stdinAwk(args []string) bool { return awkReadArgs(args, false) }
+func stdinAwk(args []string) bool {
+	files, sawPostProgDashDash, ok := parseAwkArgs(args)
+	return ok && len(files) == 0 && !sawPostProgDashDash
+}
 
 // AwkReads reports whether awk args run a safe print-only program over stdin or file operands.
-func AwkReads(args []string) bool { return awkReadArgs(args, true) }
+func AwkReads(args []string) bool {
+	_, _, ok := parseAwkArgs(args)
+	return ok
+}
+
+// AwkFiles returns the operands that require path validation for a safe awk invocation.
+func AwkFiles(args []string) ([]string, bool) {
+	files, sawPostProgDashDash, ok := parseAwkArgs(args)
+	if !ok {
+		return nil, false
+	}
+	if sawPostProgDashDash && len(files) > 0 {
+		// BSD awk opens a post-program "--" as a literal filename.
+		files = append([]string{"--"}, files...)
+	}
+	return files, true
+}
 
 func isValidAwkAssign(s string) bool {
 	if strings.ContainsRune(s, 0) {
@@ -632,9 +776,9 @@ func isValidAwkAssign(s string) bool {
 	return true
 }
 
-func awkReadArgs(args []string, allowFiles bool) bool {
+func parseAwkArgs(args []string) (files []string, sawPostProgDashDash bool, ok bool) {
 	if len(args) == 0 {
-		return false
+		return nil, false, false
 	}
 	afterEnd := false
 	i := 0
@@ -646,38 +790,38 @@ func awkReadArgs(args []string, allowFiles bool) bool {
 			i++
 		case a == "-F" || a == "--field-separator":
 			if i+1 >= len(args) || args[i+1] == "" || strings.ContainsRune(args[i+1], 0) {
-				return false
+				return nil, false, false
 			}
 			i += 2
 			continue
 		case strings.HasPrefix(a, "-F") && len(a) > 2:
 			if strings.ContainsRune(a[2:], 0) {
-				return false
+				return nil, false, false
 			}
 			i++
 			continue
 		case strings.HasPrefix(a, "--field-separator="):
 			sep := strings.TrimPrefix(a, "--field-separator=")
 			if sep == "" || strings.ContainsRune(sep, 0) {
-				return false
+				return nil, false, false
 			}
 			i++
 			continue
 		case a == "-v" || a == "--assign":
 			if i+1 >= len(args) || !isValidAwkAssign(args[i+1]) {
-				return false
+				return nil, false, false
 			}
 			i += 2
 			continue
 		case strings.HasPrefix(a, "-v") && len(a) > 2:
 			if !isValidAwkAssign(a[2:]) {
-				return false
+				return nil, false, false
 			}
 			i++
 			continue
 		case strings.HasPrefix(a, "--assign="):
 			if !isValidAwkAssign(strings.TrimPrefix(a, "--assign=")) {
-				return false
+				return nil, false, false
 			}
 			i++
 			continue
@@ -686,33 +830,53 @@ func awkReadArgs(args []string, allowFiles bool) bool {
 	}
 	args = args[i:]
 	if len(args) == 0 || (!afterEnd && strings.HasPrefix(args[0], "-")) || !isSafeAwkProgram(args[0]) {
-		return false
+		return nil, false, false
 	}
-	files := args[1:]
-	if !allowFiles {
-		return len(files) == 0
-	}
-	for _, f := range files {
+	for _, f := range args[1:] {
 		if !afterEnd && f == "--" {
 			afterEnd = true
+			sawPostProgDashDash = true
 			continue
 		}
 		if !afterEnd && strings.HasPrefix(f, "-") && f != "-" {
-			return false
+			return nil, false, false
 		}
-		if strings.Contains(f, "=") || strings.ContainsRune(f, 0) {
-			return false
+		if f == "" || strings.Contains(f, "=") || strings.ContainsRune(f, 0) {
+			return nil, false, false
 		}
+		if !afterEnd && f == "-" {
+			continue // Explicit stdin.
+		}
+		files = append(files, f)
 	}
-	return true
+	return files, sawPostProgDashDash, true
 }
 
-func stdinSed(args []string) bool { return sedReadArgs(args, false) }
+func stdinSed(args []string) bool {
+	files, sawPostPosDashDash, ok := parseSedArgs(args)
+	return ok && len(files) == 0 && !sawPostPosDashDash
+}
 
 // SedReads reports whether sed args run safe read-only filter scripts over stdin or file operands.
-func SedReads(args []string) bool { return sedReadArgs(args, true) }
+func SedReads(args []string) bool {
+	_, _, ok := parseSedArgs(args)
+	return ok
+}
 
-func sedReadArgs(args []string, allowFiles bool) bool {
+// SedFiles returns the operands that require path validation for a safe sed invocation.
+func SedFiles(args []string) ([]string, bool) {
+	files, sawPostPosDashDash, ok := parseSedArgs(args)
+	if !ok {
+		return nil, false
+	}
+	if sawPostPosDashDash && len(files) > 0 {
+		// BSD sed opens "--" after a positional script or file operand as a literal filename.
+		files = append([]string{"--"}, files...)
+	}
+	return files, true
+}
+
+func parseSedArgs(args []string) (files []string, sawPostPosDashDash bool, ok bool) {
 	var scripts []string
 	hasE := false
 	seenPos := false
@@ -721,24 +885,28 @@ func sedReadArgs(args []string, allowFiles bool) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !afterEnd && a == "--" {
+			if seenPos || hasFile {
+				// BSD sed can open a literal "--" after a positional script or file operand.
+				sawPostPosDashDash = true
+			}
 			afterEnd = true
 			continue
 		}
 		if !afterEnd && strings.HasPrefix(a, "--") {
 			if seenPos || hasFile {
-				return false
+				return nil, false, false
 			}
 			flag, val, inline := strings.Cut(a, "=")
 			switch flag {
 			case "--quiet", "--silent", "--regexp-extended", "--unbuffered",
 				"--null-data", "--posix", "--sandbox":
 				if inline {
-					return false
+					return nil, false, false
 				}
 			case "--expression":
 				if !inline {
 					if i+1 >= len(args) {
-						return false
+						return nil, false, false
 					}
 					i++
 					val = args[i]
@@ -746,13 +914,13 @@ func sedReadArgs(args []string, allowFiles bool) bool {
 				hasE = true
 				scripts = append(scripts, val)
 			default:
-				return false
+				return nil, false, false
 			}
 			continue
 		}
 		if !afterEnd && strings.HasPrefix(a, "-") && len(a) > 1 {
 			if seenPos || hasFile {
-				return false
+				return nil, false, false
 			}
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
@@ -761,7 +929,7 @@ func sedReadArgs(args []string, allowFiles bool) bool {
 					val := a[j+1:]
 					if val == "" {
 						if i+1 >= len(args) {
-							return false
+							return nil, false, false
 						}
 						i++
 						val = args[i]
@@ -770,30 +938,31 @@ func sedReadArgs(args []string, allowFiles bool) bool {
 					scripts = append(scripts, val)
 					j = len(a)
 				default:
-					return false
+					return nil, false, false
 				}
 			}
 			continue
 		}
 		if seenPos || hasE {
-			if !allowFiles {
-				return false
+			if a == "" || strings.ContainsRune(a, 0) {
+				return nil, false, false
 			}
 			hasFile = true
+			files = append(files, a) // BSD sed treats "-" as a filename.
 			continue
 		}
 		seenPos = true
 		scripts = append(scripts, a)
 	}
 	if len(scripts) == 0 {
-		return false
+		return nil, false, false
 	}
 	for _, sc := range scripts {
 		if !isSafeSedFilterScript(sc) {
-			return false
+			return nil, false, false
 		}
 	}
-	return true
+	return files, sawPostPosDashDash, true
 }
 
 func isSafeSedFilterScript(s string) bool {

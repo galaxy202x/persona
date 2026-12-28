@@ -128,6 +128,7 @@ func BuildChannelTurn(ctx context.Context, p TurnPort, binding Binding, v channe
 	if err != nil {
 		return nil, err
 	}
+	watchContext(ctx, rt.Machine())
 	locale, owner, assistantName := p.Hello(ctx)
 	lang := i18n.Lang(locale)
 	// Files are offered where an answer's are read: in a private reply, from a conversation in the assistant directory

@@ -74,6 +74,24 @@ function machineOwner(model: ClientModel, row: ResourceRow): ClientModel | undef
   return model.directoryOwnerFor(row) || (model.connected || model.demo ? model : undefined);
 }
 
+function machineOwnerScope(owner: ClientModel): string {
+  return typeof owner.scope === 'function' ? owner.scope() : owner.profile.id;
+}
+
+function machineOwnerGeneration(owner: ClientModel): number {
+  return typeof owner.connectionGeneration === 'function' ? owner.connectionGeneration() : 0;
+}
+
+function machineOwnerStillOwns(owner: ClientModel, generation: number, scope: string): boolean {
+  return typeof owner.owns === 'function' ? owner.owns(generation, scope) : true;
+}
+
+function machineTargetKey(model: ClientModel, row: ResourceRow): string {
+  const owner = machineOwner(model, row);
+  const ownerKey = owner ? machineOwnerScope(owner) + ':' + String(machineOwnerGeneration(owner)) : '';
+  return row.key() + '|' + ownerKey;
+}
+
 export function machineAlertDisplayLabel(alert: MachineAlert): string {
   if (alert.kind === 'processes' || alert.kind === 'open_files' || (alert.kind === 'disk' && alert.problem)) {
     return formatMachineAlertLabel(
@@ -286,9 +304,11 @@ export struct MachineDesktopSection {
   @Local private loading: boolean = false;
   private mounted: boolean = false;
   private rev: number = 0;
+  private lastTargetKey: string = '';
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.lastTargetKey = machineTargetKey(this.model, this.row);
     void this.refresh();
   }
 
@@ -299,6 +319,16 @@ export struct MachineDesktopSection {
 
   @Monitor('row', 'online')
   onTargetChanged(): void {
+    const nextKey = machineTargetKey(this.model, this.row);
+    if (nextKey !== this.lastTargetKey) {
+      this.lastTargetKey = nextKey;
+      this.rev++;
+      this.fresh = undefined;
+      this.loading = false;
+    } else if (!this.online) {
+      this.rev++;
+      this.loading = false;
+    }
     void this.refresh();
   }
 
@@ -311,21 +341,38 @@ export struct MachineDesktopSection {
   }
 
   private async refresh(): Promise<void> {
-    if (!this.online) return;
-    const owner = machineOwner(this.model, this.row);
-    if (!owner) return;
+    if (!this.online) {
+      this.rev++;
+      this.loading = false;
+      return;
+    }
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
+    if (!owner) {
+      this.rev++;
+      this.loading = false;
+      return;
+    }
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
     const rev = ++this.rev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.rev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.loading = true;
     try {
       const raw = typeof owner.prefetchComputerStatus === 'function'
-        ? await owner.prefetchComputerStatus(this.row, true)
-        : await owner.repo().call(machineDesktopPath(this.row.id));
-      if (!raw || !this.mounted || rev !== this.rev) return;
+        ? await owner.prefetchComputerStatus(capturedRow, true)
+        : await owner.repo().call(machineDesktopPath(capturedRow.id));
+      if (!raw || !isCurrent()) return;
       this.fresh = parseMachineDesktop(raw);
     } catch (_) {
       // 404 means screen-share module off or non-Linux; keep roster desktop info.
     } finally {
-      if (this.mounted && rev === this.rev) this.loading = false;
+      if (isCurrent()) this.loading = false;
     }
   }
 
@@ -431,26 +478,55 @@ export struct MachineComputerControlSection {
 
   private mounted: boolean = false;
   private rev: number = 0;
+  private mutationRev: number = 0;
+  private lastTargetKey: string = '';
   private pollTimer: number = -1;
 
   aboutToAppear(): void {
     this.mounted = true;
-    const initial = Wire.object(this.row.data(), 'computer');
-    if (Object.keys(initial).length > 0) {
-      this.info = parseMachineComputer(initial);
-    }
+    this.lastTargetKey = machineTargetKey(this.model, this.row);
+    this.syncInitialInfo();
     void this.refresh();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
     this.rev++;
+    this.mutationRev++;
     this.clearPoll();
   }
 
   @Monitor('row', 'online')
   onTargetChanged(): void {
+    const nextKey = machineTargetKey(this.model, this.row);
+    if (nextKey !== this.lastTargetKey) {
+      this.lastTargetKey = nextKey;
+      this.resetForTargetChange();
+    } else if (!this.online) {
+      this.clearPoll();
+      this.rev++;
+      this.loading = false;
+    }
     void this.refresh();
+  }
+
+  private syncInitialInfo(): void {
+    const initial = Wire.object(this.row.data(), 'computer');
+    this.info = Object.keys(initial).length > 0 ? parseMachineComputer(initial) : undefined;
+  }
+
+  private resetForTargetChange(): void {
+    this.clearPoll();
+    this.rev++;
+    this.mutationRev++;
+    this.syncInitialInfo();
+    this.apps = [];
+    this.appsManager = '';
+    this.loading = false;
+    this.saving = false;
+    this.busyAction = '';
+    this.unavailable = false;
+    this.hasSavedCredential = false;
   }
 
   private clearPoll(): void {
@@ -464,21 +540,33 @@ export struct MachineComputerControlSection {
     try { this.getUIContext().getPromptAction().showToast({ message }); } catch (_) { /* ignore */ }
   }
 
-  private async checkSavedCredential(owner: ClientModel, rev: number): Promise<void> {
+  private async checkSavedCredential(
+    owner: ClientModel,
+    capturedRow: ResourceRow,
+    rev: number,
+    targetKey: string,
+    generation: number,
+    scope: string
+  ): Promise<void> {
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.rev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     if (!owner.profile.id || !owner.profile.hubId || owner.demo) {
-      this.hasSavedCredential = false;
+      if (isCurrent()) this.hasSavedCredential = false;
       return;
     }
     try {
-      const data = this.row.data();
+      const data = capturedRow.data();
       const uid = Wire.text(data, 'machine_uid');
-      const manager = this.row.manager || owner.profile.manager;
+      const manager = capturedRow.manager || owner.profile.manager;
       const store = new ScreenCredentialStore(
         owner.profile.id,
         owner.profile.hubId,
         owner.profile.pin || owner.profile.baseUrl,
         manager,
-        this.row.id,
+        capturedRow.id,
         uid
       );
       const saved = await store.load();
@@ -487,111 +575,195 @@ export struct MachineComputerControlSection {
         saved.account = '';
         saved.password = '';
       }
-      if (this.mounted && rev === this.rev) {
+      if (isCurrent()) {
         this.hasSavedCredential = found;
       }
     } catch (_) {
-      if (this.mounted && rev === this.rev) this.hasSavedCredential = false;
+      if (isCurrent()) this.hasSavedCredential = false;
     }
   }
 
   private async refresh(): Promise<void> {
     this.clearPoll();
-    if (!this.online) return;
-    const owner = machineOwner(this.model, this.row);
-    if (!owner) return;
+    if (!this.online) {
+      this.rev++;
+      this.loading = false;
+      return;
+    }
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
+    if (!owner) {
+      this.rev++;
+      this.loading = false;
+      return;
+    }
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
     const rev = ++this.rev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.rev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.loading = true;
-    void this.checkSavedCredential(owner, rev);
+    void this.checkSavedCredential(owner, capturedRow, rev, targetKey, generation, scope);
     try {
       const raw = typeof owner.prefetchComputerStatus === 'function'
-        ? await owner.prefetchComputerStatus(this.row, true)
-        : await owner.repo().call(machineComputerPath(this.row.id));
-      if (!raw || !this.mounted || rev !== this.rev) return;
+        ? await owner.prefetchComputerStatus(capturedRow, true)
+        : await owner.repo().call(machineComputerPath(capturedRow.id));
+      if (!raw || !isCurrent()) return;
       const parsed = parseMachineComputer(raw);
       this.info = parsed;
       this.unavailable = false;
       if (parsed.enabled) {
         try {
-          const appsRaw = await owner.repo().call(machineComputerAppsPath(this.row.id));
-          if (this.mounted && rev === this.rev) {
+          const appsRaw = await owner.repo().call(machineComputerAppsPath(capturedRow.id));
+          if (isCurrent()) {
             const parsedApps = parseComputerApps(appsRaw);
             this.apps = parsedApps.apps;
             this.appsManager = parsedApps.manager;
           }
         } catch (_) { /* optional */ }
       }
-      if (parsed.job?.running) {
+      if (parsed.job?.running && isCurrent()) {
         this.pollTimer = setTimeout((): void => {
-          if (this.mounted && rev === this.rev) void this.refresh();
+          if (isCurrent()) void this.refresh();
         }, 2500);
       }
     } catch (err) {
-      if (this.mounted && rev === this.rev && err instanceof HttpFailure && err.status === 404) {
+      if (isCurrent() && err instanceof HttpFailure && err.status === 404) {
         this.unavailable = true;
       }
     } finally {
-      if (this.mounted && rev === this.rev) this.loading = false;
+      if (isCurrent()) this.loading = false;
     }
   }
 
-  private async putFlag(field: 'enabled' | 'no_auto_lock' | 'screen_x264', value: boolean): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+  private async putFlag(
+    field: 'enabled' | 'no_auto_lock' | 'screen_x264',
+    value: boolean,
+    expectedTargetKey: string = ''
+  ): Promise<void> {
+    const capturedRow = this.row;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    if (expectedTargetKey && expectedTargetKey !== targetKey) return;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.saving) return;
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const mRev = ++this.mutationRev;
+    this.rev++;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      mRev === this.mutationRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.saving = true;
     try {
       const payload = Wire.payload([field], [value]);
-      const raw = await owner.repo().call(machineComputerPath(this.row.id), 'PUT', payload);
-      if (typeof owner.updateComputerStatusCache === 'function') owner.updateComputerStatusCache(this.row, raw);
-      if (!this.mounted) return;
+      const raw = await owner.repo().call(machineComputerPath(capturedRow.id), 'PUT', payload);
+      if (typeof owner.updateComputerStatusCache === 'function' && machineOwnerStillOwns(owner, generation, scope)) {
+        owner.updateComputerStatusCache(capturedRow, raw);
+      }
+      if (!isCurrent()) return;
       this.info = parseMachineComputer(raw);
       Haptics.selection();
     } catch (err) {
-      if (this.mounted) this.toggleRevision++;
+      if (!isCurrent()) return;
+      this.toggleRevision++;
       this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted) this.saving = false;
+      if (this.mounted && mRev === this.mutationRev && targetKey === machineTargetKey(this.model, this.row)) {
+        this.saving = false;
+      }
     }
   }
 
   private confirmFlagOn(field: 'no_auto_lock' | 'screen_x264', titleKey: string, bodyKey: string): void {
+    const capturedTargetKey = machineTargetKey(this.model, this.row);
+    const capturedMRev = this.mutationRev;
     this.getUIContext().showAlertDialog({
       title: tr(titleKey),
       message: tr(bodyKey),
-      primaryButton: { value: tr('cancel'), action: (): void => { this.toggleRevision++; } },
-      secondaryButton: { value: tr('computer_turn_on'), action: (): void => { void this.putFlag(field, true); } },
+      primaryButton: {
+        value: tr('cancel'),
+        action: (): void => {
+          if (this.mounted && capturedTargetKey === machineTargetKey(this.model, this.row)) {
+            this.toggleRevision++;
+          }
+        }
+      },
+      secondaryButton: {
+        value: tr('computer_turn_on'),
+        action: (): void => {
+          if (!this.mounted || capturedTargetKey !== machineTargetKey(this.model, this.row) || capturedMRev !== this.mutationRev) {
+            return;
+          }
+          void this.putFlag(field, true, capturedTargetKey);
+        }
+      },
       cancel: (): void => { this.toggleRevision++; }
     });
   }
 
   private async runAction(action: 'install' | 'grant' | 'cancel' | 'lock'): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.busyAction) return;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const mRev = ++this.mutationRev;
+    const rev = ++this.rev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      mRev === this.mutationRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.busyAction = action;
     try {
-      const raw = await owner.repo().call(machineComputerActionPath(this.row.id, action), 'POST', {});
-      if (typeof owner.updateComputerStatusCache === 'function') owner.updateComputerStatusCache(this.row, raw);
-      if (!this.mounted) return;
+      const raw = await owner.repo().call(machineComputerActionPath(capturedRow.id, action), 'POST', {});
+      if (typeof owner.updateComputerStatusCache === 'function' && machineOwnerStillOwns(owner, generation, scope)) {
+        owner.updateComputerStatusCache(capturedRow, raw);
+      }
+      if (!isCurrent()) return;
       const parsed = parseMachineComputer(raw);
       this.info = parsed;
       Haptics.tap();
       if (parsed.job?.running) {
         this.clearPoll();
-        this.pollTimer = setTimeout((): void => { if (this.mounted) void this.refresh(); }, 2000);
+        this.pollTimer = setTimeout((): void => {
+          if (isCurrent() && rev === this.rev) void this.refresh();
+        }, 2000);
       }
     } catch (err) {
-      this.toast(trError((err as Error).message || 'failed'));
+      if (isCurrent()) this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted) this.busyAction = '';
+      if (this.mounted && mRev === this.mutationRev && targetKey === machineTargetKey(this.model, this.row)) {
+        this.busyAction = '';
+      }
     }
   }
 
   private async removeApprovedApp(app: ComputerApprovedApp): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner) return;
+    const capturedManager = this.appsManager;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const mRev = ++this.mutationRev;
+    this.rev++;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      mRev === this.mutationRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     try {
       const raw = await owner.repo().call(
-        machineComputerAppRemovePath(this.row.id, app.bundle_id, this.appsManager),
+        machineComputerAppRemovePath(capturedRow.id, app.bundle_id, capturedManager),
         'DELETE',
         {},
         '',
@@ -600,13 +772,13 @@ export struct MachineComputerControlSection {
         undefined,
         true
       );
-      if (!this.mounted) return;
+      if (!isCurrent()) return;
       const parsed = parseComputerApps(raw);
       this.apps = parsed.apps;
       if (parsed.manager) this.appsManager = parsed.manager;
       Haptics.tap();
     } catch (err) {
-      this.toast(trError((err as Error).message || 'failed'));
+      if (isCurrent()) this.toast(trError((err as Error).message || 'failed'));
     }
   }
 
@@ -617,13 +789,20 @@ export struct MachineComputerControlSection {
 
   private async triggerOneTapUnlock(): Promise<void> {
     Haptics.tap();
-    const name = this.row.title || this.row.id;
+    const capturedRow = this.row;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const owner = machineOwner(this.model, capturedRow);
+    const generation = owner ? machineOwnerGeneration(owner) : 0;
+    const scope = owner ? machineOwnerScope(owner) : '';
+    const name = capturedRow.title || capturedRow.id;
     const auth = await ScreenBiometricAuth.authenticate(tr('screen_unlock_auth_title').replace('{name}', name));
+    if (!this.mounted || targetKey !== machineTargetKey(this.model, this.row)) return;
+    if (owner && !machineOwnerStillOwns(owner, generation, scope)) return;
     if (!auth.authenticated) {
       if (auth.reason !== 'canceled') this.toast(tr('screen_unlock_auth_failed'));
       return;
     }
-    this.onOpenScreen(this.row, true);
+    this.onOpenScreen(capturedRow, true);
   }
 
   build() {
@@ -934,25 +1113,46 @@ export struct MachineClipboardSection {
 
   private mounted: boolean = false;
   private rev: number = 0;
+  private opRev: number = 0;
+  private lastTargetKey: string = '';
 
   aboutToAppear(): void {
     this.mounted = true;
-    const listed = this.row.data()['clipboard'];
-    if (listed) {
-      this.state = parseMachineClipboardState(listed);
-      this.loaded = true;
-    }
+    this.lastTargetKey = machineTargetKey(this.model, this.row);
+    this.syncListedState();
     void this.refresh();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
     this.rev++;
+    this.opRev++;
   }
 
   @Monitor('row', 'online')
   onTargetChanged(): void {
+    const nextKey = machineTargetKey(this.model, this.row);
+    if (nextKey !== this.lastTargetKey) {
+      this.lastTargetKey = nextKey;
+      this.rev++;
+      this.opRev++;
+      this.fetchedPreview = '';
+      this.saving = false;
+      this.busy = '';
+      this.syncListedState();
+    }
     void this.refresh();
+  }
+
+  private syncListedState(): void {
+    const listed = this.row.data()['clipboard'];
+    if (listed) {
+      this.state = parseMachineClipboardState(listed);
+      this.loaded = true;
+    } else {
+      this.state = { supported: false, enabled: false, reason: '', reason_code: '', usable: false };
+      this.loaded = false;
+    }
   }
 
   private toast(message: string): void {
@@ -960,87 +1160,140 @@ export struct MachineClipboardSection {
   }
 
   private async refresh(): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
-    if (!owner) return;
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
+    if (!owner) {
+      this.rev++;
+      return;
+    }
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
     const rev = ++this.rev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.rev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     try {
-      const raw = await owner.repo().call(machineClipboardSettingsPath(this.row.id));
-      if (!this.mounted || rev !== this.rev) return;
+      const raw = await owner.repo().call(machineClipboardSettingsPath(capturedRow.id));
+      if (!isCurrent()) return;
       this.state = parseMachineClipboardState(raw);
       this.loaded = true;
     } catch (_) { /* Keep listed state if hub does not expose clipboard settings. */ }
   }
 
   private async setEnabled(on: boolean): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.saving) return;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const opRev = ++this.opRev;
+    this.rev++;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      opRev === this.opRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.saving = true;
     try {
       const raw = await owner.repo().call(
-        machineClipboardSettingsPath(this.row.id),
+        machineClipboardSettingsPath(capturedRow.id),
         'PUT',
         Wire.payload(['enabled'], [on])
       );
-      if (!this.mounted) return;
+      if (!isCurrent()) return;
       this.state = parseMachineClipboardState(raw);
       Haptics.selection();
     } catch (err) {
-      if (this.mounted) this.toggleRevision++;
+      if (!isCurrent()) return;
+      this.toggleRevision++;
       this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted) this.saving = false;
+      if (this.mounted && opRev === this.opRev && targetKey === machineTargetKey(this.model, this.row)) {
+        this.saving = false;
+      }
     }
   }
 
   private async sendClipboard(): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.busy) return;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const opRev = ++this.opRev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      opRev === this.opRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.busy = 'send';
     try {
       const data = await pasteboard.getSystemPasteboard().getData();
+      if (!isCurrent()) return;
       const text = data ? (data.getPrimaryText() || '') : '';
       if (!text) {
         this.toast(tr('screen_clipboard_phone_empty'));
         return;
       }
       await owner.repo().call(
-        machineClipboardPath(this.row.id),
+        machineClipboardPath(capturedRow.id),
         'PUT',
         Wire.payload(['text'], [text])
       );
+      if (!isCurrent()) return;
       Haptics.tap();
-      this.toast(tr('screen_clipboard_sent').replace('{name}', this.row.title || this.row.id));
+      this.toast(tr('screen_clipboard_sent').replace('{name}', capturedRow.title || capturedRow.id));
     } catch (err) {
-      this.toast(trError((err as Error).message || 'failed'));
+      if (isCurrent()) this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted) this.busy = '';
+      if (this.mounted && opRev === this.opRev && targetKey === machineTargetKey(this.model, this.row)) {
+        this.busy = '';
+      }
     }
   }
 
   private async getClipboard(): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.busy) return;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const opRev = ++this.opRev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      opRev === this.opRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.busy = 'get';
     try {
-      const raw = await owner.repo().call(machineClipboardPath(this.row.id));
-      if (!this.mounted) return;
+      const raw = await owner.repo().call(machineClipboardPath(capturedRow.id));
+      if (!isCurrent()) return;
       const content = parseMachineClipboardContent(raw);
       if (content.kind === 'text' && content.text) {
         await pasteboard.getSystemPasteboard().setData(
           pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, content.text)
         );
+        if (!isCurrent()) return;
         this.fetchedPreview = content.text;
         Haptics.tap();
-        this.toast(tr('screen_clipboard_copied').replace('{name}', this.row.title || this.row.id));
+        this.toast(tr('screen_clipboard_copied').replace('{name}', capturedRow.title || capturedRow.id));
       } else if (content.kind === 'concealed') {
         this.toast(tr('machine_clipboard_concealed'));
       } else {
-        this.toast(tr('screen_clipboard_remote_empty').replace('{name}', this.row.title || this.row.id));
+        this.toast(tr('screen_clipboard_remote_empty').replace('{name}', capturedRow.title || capturedRow.id));
       }
     } catch (err) {
-      this.toast(trError((err as Error).message || 'failed'));
+      if (isCurrent()) this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted) this.busy = '';
+      if (this.mounted && opRev === this.opRev && targetKey === machineTargetKey(this.model, this.row)) {
+        this.busy = '';
+      }
     }
   }
 
@@ -1155,9 +1408,11 @@ export struct MachineNodeDoctorSection {
 
   private mounted: boolean = false;
   private rev: number = 0;
+  private lastTargetKey: string = '';
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.lastTargetKey = machineTargetKey(this.model, this.row);
     void this.check();
   }
 
@@ -1168,6 +1423,16 @@ export struct MachineNodeDoctorSection {
 
   @Monitor('row', 'online')
   onTargetChanged(): void {
+    const nextKey = machineTargetKey(this.model, this.row);
+    if (nextKey !== this.lastTargetKey) {
+      this.lastTargetKey = nextKey;
+      this.rev++;
+      this.report = undefined;
+      this.loading = false;
+      this.fixing = false;
+      this.unavailable = '';
+      this.errorText = '';
+    }
     this.showAll = false;
     void this.check();
   }
@@ -1178,23 +1443,39 @@ export struct MachineNodeDoctorSection {
 
   private async check(): Promise<void> {
     if (!this.online) {
+      this.rev++;
+      this.loading = false;
+      this.fixing = false;
       this.report = undefined;
       this.unavailable = 'offline';
       this.errorText = '';
       return;
     }
-    const owner = machineOwner(this.model, this.row);
-    if (!owner) return;
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
+    if (!owner) {
+      this.rev++;
+      this.loading = false;
+      return;
+    }
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
     const rev = ++this.rev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.rev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.loading = true;
     this.unavailable = '';
     this.errorText = '';
     try {
-      const raw = await owner.repo().call(machineDoctorPath(this.row.id));
-      if (!this.mounted || rev !== this.rev) return;
+      const raw = await owner.repo().call(machineDoctorPath(capturedRow.id));
+      if (!isCurrent()) return;
       this.report = parseDoctorReport(raw);
     } catch (err) {
-      if (!this.mounted || rev !== this.rev) return;
+      if (!isCurrent()) return;
       const status = err instanceof HttpFailure ? err.status : 0;
       const msg = (err as Error).message || '';
       const kind = classifyDoctorUnavailable(status, msg);
@@ -1204,29 +1485,49 @@ export struct MachineNodeDoctorSection {
         this.errorText = trError(msg || 'failed');
       }
     } finally {
-      if (this.mounted && rev === this.rev) this.loading = false;
+      if (isCurrent()) this.loading = false;
     }
   }
 
   private confirmRepair(): void {
     if (!this.report) return;
+    const capturedTargetKey = machineTargetKey(this.model, this.row);
+    const capturedRev = this.rev;
     const files = fixableDoctorChecks(this.report).map((c: DoctorCheckItem) => c.name).join(', ');
     this.getUIContext().showAlertDialog({
       title: tr('doctor_repair_confirm_title'),
       message: tr('doctor_repair_confirm_body').replace('{files}', files),
       primaryButton: { value: tr('cancel'), action: (): void => {} },
-      secondaryButton: { value: tr('doctor_repair'), action: (): void => { void this.runFix(); } }
+      secondaryButton: {
+        value: tr('doctor_repair'),
+        action: (): void => {
+          if (!this.mounted || capturedTargetKey !== machineTargetKey(this.model, this.row) || capturedRev !== this.rev) {
+            return;
+          }
+          void this.runFix(capturedTargetKey);
+        }
+      }
     });
   }
 
-  private async runFix(): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+  private async runFix(expectedTargetKey: string = ''): Promise<void> {
+    const capturedRow = this.row;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    if (expectedTargetKey && expectedTargetKey !== targetKey) return;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.fixing) return;
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
     const rev = ++this.rev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.rev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.fixing = true;
     try {
-      const raw = await owner.repo().call(machineDoctorFixPath(this.row.id), 'POST', {});
-      if (!this.mounted || rev !== this.rev) return;
+      const raw = await owner.repo().call(machineDoctorFixPath(capturedRow.id), 'POST', {});
+      if (!isCurrent()) return;
       const next = parseDoctorReport(raw);
       this.report = next;
       Haptics.tap();
@@ -1239,9 +1540,9 @@ export struct MachineNodeDoctorSection {
         this.toast(tr('doctor_fixed_none'));
       }
     } catch (err) {
-      this.toast(trError((err as Error).message || 'failed'));
+      if (isCurrent()) this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted && rev === this.rev) this.fixing = false;
+      if (isCurrent()) this.fixing = false;
     }
   }
 
@@ -1492,9 +1793,12 @@ export struct MachineEngineSection {
 
   private mounted: boolean = false;
   private rev: number = 0;
+  private opRev: number = 0;
+  private lastTargetKey: string = '';
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.lastTargetKey = machineTargetKey(this.model, this.row);
     this.syncFromRow();
     void this.loadBotmux();
   }
@@ -1502,10 +1806,21 @@ export struct MachineEngineSection {
   aboutToDisappear(): void {
     this.mounted = false;
     this.rev++;
+    this.opRev++;
   }
 
   @Monitor('row')
   onRowChanged(): void {
+    const nextKey = machineTargetKey(this.model, this.row);
+    if (nextKey !== this.lastTargetKey) {
+      this.lastTargetKey = nextKey;
+      this.rev++;
+      this.opRev++;
+      this.botmuxLoaded = false;
+      this.botmuxOn = false;
+      this.saving = false;
+      this.botmuxSaving = false;
+    }
     this.syncFromRow();
     void this.loadBotmux();
   }
@@ -1521,12 +1836,24 @@ export struct MachineEngineSection {
   }
 
   private async loadBotmux(): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
-    if (!owner) return;
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
+    if (!owner) {
+      this.rev++;
+      return;
+    }
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
     const rev = ++this.rev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.rev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     try {
-      const raw = await owner.repo().call(machineBotmuxPath(this.row.id));
-      if (!this.mounted || rev !== this.rev) return;
+      const raw = await owner.repo().call(machineBotmuxPath(capturedRow.id));
+      if (!isCurrent()) return;
       if (Wire.has(raw, 'on')) {
         this.botmuxOn = Wire.bool(raw, 'on', false);
         this.botmuxLoaded = true;
@@ -1535,42 +1862,69 @@ export struct MachineEngineSection {
   }
 
   private async saveEngine(): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.saving || this.selectedEngine === this.currentEngine) return;
+    const savedEngine = this.selectedEngine;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const opRev = ++this.opRev;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      opRev === this.opRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.saving = true;
     try {
-      const body = buildEngineSaveBody(this.selectedEngine, this.row.data());
-      await owner.repo().call(machineEnginePath(this.row.id), 'PUT', body);
-      if (!this.mounted) return;
-      this.currentEngine = this.selectedEngine;
+      const body = buildEngineSaveBody(savedEngine, capturedRow.data());
+      await owner.repo().call(machineEnginePath(capturedRow.id), 'PUT', body);
+      if (!isCurrent()) return;
+      this.currentEngine = savedEngine;
       Haptics.tap();
       this.toast(tr('machine_engine_saved'));
       this.onUpdated();
     } catch (err) {
-      this.toast(trError((err as Error).message || 'failed'));
+      if (isCurrent()) this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted) this.saving = false;
+      if (this.mounted && opRev === this.opRev && targetKey === machineTargetKey(this.model, this.row)) {
+        this.saving = false;
+      }
     }
   }
 
   private async setBotmux(on: boolean): Promise<void> {
-    const owner = machineOwner(this.model, this.row);
+    const capturedRow = this.row;
+    const owner = machineOwner(this.model, capturedRow);
     if (!owner || this.botmuxSaving) return;
+    const targetKey = machineTargetKey(this.model, capturedRow);
+    const generation = machineOwnerGeneration(owner);
+    const scope = machineOwnerScope(owner);
+    const opRev = ++this.opRev;
+    this.rev++;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      opRev === this.opRev &&
+      targetKey === machineTargetKey(this.model, this.row) &&
+      machineOwnerStillOwns(owner, generation, scope);
     this.botmuxSaving = true;
     try {
       const raw = await owner.repo().call(
-        machineBotmuxPath(this.row.id),
+        machineBotmuxPath(capturedRow.id),
         'PUT',
         Wire.payload(['on'], [on])
       );
-      if (!this.mounted) return;
+      if (!isCurrent()) return;
       this.botmuxOn = Wire.bool(raw, 'on', on);
       Haptics.selection();
     } catch (err) {
-      if (this.mounted) this.toggleRevision++;
+      if (!isCurrent()) return;
+      this.toggleRevision++;
       this.toast(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted) this.botmuxSaving = false;
+      if (this.mounted && opRev === this.opRev && targetKey === machineTargetKey(this.model, this.row)) {
+        this.botmuxSaving = false;
+      }
     }
   }
 

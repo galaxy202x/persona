@@ -43,6 +43,7 @@ Place necessary historical text under its module directory and list it below.
 | [`apple/mac-records.md`](apple/mac-records.md) | Mac acceptance checklist review history and real-window roles and checklist rules (2026-11-01 to 2026-11-03, #403) |
 | [`apple/mac.md`](apple/mac.md) | Retired native Mac app: its former frozen scope, implementation and performance records (#6770) |
 | [`apple/mac-design.md`](apple/mac-design.md) | Retired native Mac design language and historical layout conventions (#6770) |
+| [`apple/plan-loom-mac.md`](apple/plan-loom-mac.md) | Retired Loom-based native Mac client plan, phases and parity notes (#23942, removed in #45641) |
 | [`apple/persona-native-6152-acceptance.md`](apple/persona-native-6152-acceptance.md) | Apple native naming migration acceptance (previous tracker `#6152`) |
 | [`apple/persona-native-6152-reversible-acceptance.md`](apple/persona-native-6152-reversible-acceptance.md) | Apple reversible native-state compatibility acceptance (previous tracker `#6152`) |
 | [`assistant/assistant-rich-ui-predeployment-2026-11-06.md`](assistant/assistant-rich-ui-predeployment-2026-11-06.md) | Main chat rich UI: pre-deployment acceptance |

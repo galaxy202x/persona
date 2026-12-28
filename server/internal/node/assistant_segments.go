@@ -338,7 +338,7 @@ func (d w122SegmentDeps) W122ProcessSession(id string) any {
 }
 func (d w122SegmentDeps) W122RefreshCodexTasks(ctx context.Context, process any) {
 	if p, ok := process.(*assistantProc); ok && p != nil {
-		p.refreshCodexTasksForRetire(ctx)
+		nodeassistant.RefreshCodexTasksForRetire(w12ProcDeps(p), ctx)
 	}
 }
 func (d w122SegmentDeps) W122RuntimeState(id string) nodeassistant.W122SegmentRuntimeState {

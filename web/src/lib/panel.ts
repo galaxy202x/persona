@@ -120,8 +120,9 @@ export type Panel =
   | { kind: "team"; mid: string; sid: string; worker?: string; at?: string }
   /** A session's side sessions (#7944, lib/side-panel.ts): the Team panel's strip of them and the conversation of `side`
    *  (else the one lib/side-panel.ts shownSide picks), landed at `at` (a search hit's message). `sid` is the parent's: the
-   *  panel stays while the page shows the parent. */
-  | { kind: "sides"; mid: string; sid: string; side?: string; at?: string }
+   *  panel stays while the page shows the parent. `kept`: brought back by lib/panel-memory.ts, so a side gone since falls
+   *  back quietly. */
+  | { kind: "sides"; mid: string; sid: string; side?: string; at?: string; kept?: boolean }
   /** An Agent's background work (#5421, cindy's Background tasks tab; lib/background-panel.ts): its /loop, background tasks
    *  and workflow runs. `run`: a workflow run's task_id; `task`: a background command's id; `from`: Session overview when
    *  that view opened the detail. */

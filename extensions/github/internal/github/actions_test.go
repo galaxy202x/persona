@@ -129,3 +129,17 @@ func TestDescribeRefusesBadWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestDescribeMarksWriteCardMarkdown(t *testing.T) {
+	c, _, _ := fakeWrites(t)
+	for _, name := range []string{"github_comment", "github_review"} {
+		act, _, err := c.Describe(context.Background(), name, json.RawMessage(
+			`{"repo":"example/repo","number":12,"body":"**bold**","event":"COMMENT"}`))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if act.Format != connector.FormatMarkdown {
+			t.Fatalf("%s format = %q, want %q", name, act.Format, connector.FormatMarkdown)
+		}
+	}
+}

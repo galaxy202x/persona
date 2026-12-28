@@ -56,6 +56,14 @@ func (s Snapshot) RoutineChecks() []string {
 	return s.checksFor(false)
 }
 
+// RenderQuestionChecks adds only the selected IDs and their instructions.
+func (s Snapshot) RenderQuestionChecks(task string) string {
+	return render("assistant/task_question_checks", struct {
+		Task string
+		Snapshot
+	}{task, s})
+}
+
 func (s Snapshot) checksFor(mine bool) []string {
 	var ids []string
 	for _, a := range s.Asked {

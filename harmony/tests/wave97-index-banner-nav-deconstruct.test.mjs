@@ -58,7 +58,7 @@ test('Index stays below 5,500 lines and owns the registered controls passed thro
   assert.match(strips, /@Require @Param workstation: ShellWorkstation;/);
   assert.match(strips, /@BuilderParam demo: \(\) => void;\s+@BuilderParam activeRecording: \(\) => void;/);
   assert.match(method(strips, 'build'), /^  build\(\) \{\s+Column\(\{ space: 0 }\) \{[^]*?\n    }\.width\('100%'\)\n  }$/);
-  assert.match(index, /ShellBannerOverlayHost\(\{ workstation: this\.workstation,\s+demo: \(\): void => this\.demoBanner\(\), activeRecording: \(\): void => this\.activeRecordingWorkspaceBanner\(\) }\)\s+if \(!this\.wide\(\)[^\n]+this\.phoneHeader\(\)\s+Navigation\(this\.stack\)/);
+  assert.match(index, /ShellBannerOverlayHost\(\{ workstation: this\.workstation,\s+demo: \(\): void => this\.demoBanner\(\), activeRecording: \(\): void => this\.activeRecordingWorkspaceBanner\(\) }\)\s+if \(!this\.wide\(\)[^\n]+this\.phoneHeader\(\)\s+Stack\(\{ alignContent: Alignment\.TopStart \}\) \{\s+if \(this\.showSplitEmptyDetail\(\)\) \{\s+this\.splitEmptyDetail\(\)\s+\}\s+Navigation\(this\.stack\)/);
   for (const leaf of [nav, banner, sheets]) {
     assert.doesNotMatch(leaf, /\b(?:Button|MenuItem)\(|\.onClick\(|\b(?:any|unknown)\b/);
   }
@@ -213,16 +213,31 @@ test('late sheet and modal dismissals from scan A leave scan B open and pending'
   assert.equal(host.sheets.docScanSheetOpen, false);
 });
 
-test('clipboard completion reads the current detail owner; recording callbacks reject stale connections', async () => {
+test('clipboard insertion requires the original detail owner; recording callbacks reject stale connections', async () => {
   const helpers = stripTypeScriptTypes(banner.slice(banner.indexOf('export function toastBottomOffset')).replaceAll('export ', ''));
-  const events = [];
+  const events = [], successes = [];
   const { insertClipboardOffer, confirmStopWorkspaceRecording } = new Function('tr', 'Colors', 'Haptics', 'toastCenter',
     `${helpers}\nreturn { insertClipboardOffer, confirmStopWorkspaceRecording }`)(key => key, {}, { attention() {} },
-    { success() {}, error: key => events.push(key) });
-  let detail = { insertDraftText: () => assert.fail('stale owner') };
-  const pending = insertClipboardOffer({ insertOfferIntoChat: async () => 'text' }, () => detail);
-  detail = { insertDraftText: text => events.push(text) };
+    { success: key => successes.push(key), error: key => events.push(key) });
+  const editor = draft => ({
+    draft, draftRevision: 'v1', sourceContext: '', composerPlacementTarget: () => 'same-target',
+    scope: () => 'scope', connectionGeneration: () => 1, pairingRevision: () => 1,
+    owns: () => true, isForegroundChat: () => true, canCompose: () => true, decisionBlocksMessage: () => false,
+    insertDraftText(text) { this.draft += text; events.push(text); }
+  });
+  const a = editor('draft-a'), b = editor('draft-b');
+  const clipboard = { insertOfferIntoChat: async () => 'text' };
+  let detail = a;
+  const pending = insertClipboardOffer(clipboard, () => detail);
+  detail = b;
   await pending;
+  assert.deepEqual([a.draft, b.draft], ['draft-a', 'draft-b']);
+  assert.deepEqual(events, ['request_updated']);
+  assert.deepEqual(successes, []);
+  events.length = 0;
+  await insertClipboardOffer(clipboard, () => detail);
+  assert.deepEqual([a.draft, b.draft], ['draft-a', 'draft-btext']);
+  assert.deepEqual(successes, ['clipboard_offer_inserted_toast']);
   let generation = 0;
   let stop;
   const owner = { scope: () => 'scope', connectionGeneration: () => generation,

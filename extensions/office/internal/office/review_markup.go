@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
-	"strings"
 )
 
 const (
@@ -236,6 +235,7 @@ func (s *wordScan) readPart(file, root, kind string, index int) error {
 	p := wordPartScan{wordScan: s, wordLocation: wordLocation{Part: kind, PartNumber: index}}
 	depth := 0
 	started := false
+	first := true
 	for {
 		token, err := s.guard.nextToken(d, &depth)
 		if errors.Is(err, io.EOF) {
@@ -247,6 +247,8 @@ func (s *wordScan) readPart(file, root, kind string, index int) error {
 		if err != nil {
 			return err
 		}
+		isFirst := first
+		first = false
 		switch v := token.(type) {
 		case xml.StartElement:
 			if err := wordAttrs(v); err != nil {
@@ -266,7 +268,7 @@ func (s *wordScan) readPart(file, root, kind string, index int) error {
 			}
 		case xml.CharData:
 			if depth == 0 {
-				if strings.TrimSpace(string(v)) != "" {
+				if !isXMLPreamble(string(v), isFirst) {
 					return errWordReview
 				}
 			} else if err := p.text(v); err != nil {

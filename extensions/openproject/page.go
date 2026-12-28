@@ -124,19 +124,21 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
-	if a.client.base == "" || a.client.token == "" {
+	c, _, _ := a.snapshot()
+	if c == nil || c.base == "" || c.token == "" {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.missingConfig}}}}}, nil
 	}
 	if st.Mode == "create" || st.Mode == "review-create" {
 		return a.createView(ctx, r, st)
 	}
 	if st.Mode == "projects" {
-		page, err := a.client.projects(ctx, 1)
-		a.record(err)
+		page, err := c.projects(ctx, 1)
+		a.record(c, err)
 		if err != nil {
 			return nil, err
 		}
-		types, err := a.client.types(ctx, 1)
+		types, err := c.types(ctx, 1)
+		a.record(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -164,8 +166,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return &wire.View{Title: t.projects, State: ext.EncodeState(st), Sections: []wire.Section{section, {Items: []wire.Component{{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}}}}}}, nil
 	}
 	if st.Mode == "detail" {
-		item, err := a.client.workPackage(ctx, st.WorkID)
-		a.record(err)
+		item, err := c.workPackage(ctx, st.WorkID)
+		a.record(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -174,14 +176,14 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.Mode != "" {
 		return nil, errors.New("invalid work package view")
 	}
-	me, err := a.client.currentUser(ctx)
+	me, err := c.currentUser(ctx)
 	if err != nil {
-		a.record(err)
+		a.record(c, err)
 		return nil, err
 	}
 	st.Offset = max(1, st.Offset)
-	items, more, truncated, err := a.collectWorkPackages(ctx, me.ID, st.Offset)
-	a.record(err)
+	items, more, truncated, err := a.collectWorkPackagesWithClient(ctx, c, me.ID, st.Offset)
+	a.record(c, err)
 	if err != nil {
 		return nil, err
 	}
@@ -226,10 +228,18 @@ const maxViewWorkPackages = 250
 // of fetched pages is bounded independently of the requested offset so a server that keeps linking empty pages
 // cannot drive unbounded requests from a crafted page state.
 func (a *app) collectWorkPackages(ctx context.Context, userID int64, page int) (items []workPackage, more bool, truncated bool, err error) {
+	c, _, _ := a.snapshot()
+	return a.collectWorkPackagesWithClient(ctx, c, userID, page)
+}
+
+func (a *app) collectWorkPackagesWithClient(ctx context.Context, c *client, userID int64, page int) (items []workPackage, more bool, truncated bool, err error) {
+	if c == nil {
+		return nil, false, false, errors.New("OpenProject API token is not configured")
+	}
 	maxPages := maxViewWorkPackages / workPackagePageSize
 	var next bool
 	for pos := 1; pos <= page && pos <= maxPages && len(items) < maxViewWorkPackages; pos++ {
-		batch, err := a.client.workPackages(ctx, userID, pos)
+		batch, err := c.workPackages(ctx, userID, pos)
 		if err != nil {
 			return nil, false, false, err
 		}

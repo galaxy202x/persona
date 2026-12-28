@@ -143,3 +143,69 @@ func TestWaitForAnswerFallsBackToSessionListWhenInfoOmitsStatus(t *testing.T) {
 		t.Fatalf("expected fallback to /api/v1/sessions list, got %d calls", listCalls)
 	}
 }
+
+func TestGetSessionInfoDoesNotLeakUnrelatedSessionFromList(t *testing.T) {
+	t.Run("does not fall back to unrelated first session when target is absent", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/node-1/sess-target/info":
+				_ = json.NewEncoder(w).Encode(map[string]any{"model": "fast-model"})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sessions": []map[string]any{
+						{
+							"session_id": "sess-other-private",
+							"machine_id": "node-1",
+							"state":      "idle",
+							"last_text":  "SECRET_FROM_OTHER_CHAT",
+						},
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := New(srv.URL, "tok-test")
+		info, err := c.GetSessionInfo(t.Context(), SessionRef{MachineID: "node-1", SessionID: "sess-target"})
+		if err != nil {
+			t.Fatalf("GetSessionInfo failed: %v", err)
+		}
+		if info.SessionID != "" || info.LastText != "" || info.State != "" {
+			t.Fatalf("GetSessionInfo leaked unrelated session[0]: %+v", info)
+		}
+	})
+
+	t.Run("ignores matching session ID on a different machine", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/node-1/sess-target/info":
+				_ = json.NewEncoder(w).Encode(map[string]any{"model": "fast-model"})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"sessions": []map[string]any{
+						{
+							"session_id": "sess-target",
+							"machine_id": "node-2",
+							"state":      "idle",
+							"last_text":  "WRONG_MACHINE_REPLY",
+						},
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := New(srv.URL, "tok-test")
+		info, err := c.GetSessionInfo(t.Context(), SessionRef{MachineID: "node-1", SessionID: "sess-target"})
+		if err != nil {
+			t.Fatalf("GetSessionInfo failed: %v", err)
+		}
+		if info.SessionID != "" || info.LastText != "" || info.State != "" {
+			t.Fatalf("GetSessionInfo matched session on wrong machine: %+v", info)
+		}
+	})
+}

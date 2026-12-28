@@ -541,7 +541,7 @@ func TestSendCodexInATerminal(t *testing.T) {
 		{"working, by the terminal", "turn-1", false, terminal, queued, []string{queue("m-1")}, nil},
 		{"idle, by the app-server", "", false, leased(proto.SessionRouteAppServer, "one"), delivered, []string{start}, nil},
 		{"by another pane", "", false, leased(proto.SessionRouteTerminal, "herdr:w9:p9"),
-			notSent("agent_stopped", "这个 Agent 已经停了：对话和终端还在，它不再收消息，这次没有发送。要它接着做，在它的终端页点「恢复」。"), nil, nil},
+			unavailable(proto.SessionRouteTerminal, "herdr:w9:p9"), nil, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n := startNode(t, nil)

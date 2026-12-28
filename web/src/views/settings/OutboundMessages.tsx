@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError } from "../../lib/api";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
@@ -25,11 +25,46 @@ export function OutboundMessages({ manager, changed }: { manager: string; change
   const [target, setTarget] = useState("");
   const [all, setAll] = useState(false);
   const [scenario, setScenario] = useState<Scope["scenario"]>("inbox_reply");
+  const [renderedManager, setRenderedManager] = useState(manager);
   const [submitting, setSubmitting] = useState(false);
-  const [approvalID, setApprovalID] = useState("");
-  const busy = submitting || approvalID !== "";
+  const [approval, setApproval] = useState<{ manager: string; id: string } | null>(null);
   const [notice, setNotice] = useState("");
   const [reload, setReload] = useState(0);
+
+  if (renderedManager !== manager) {
+    setRenderedManager(manager);
+    setIdentity(null);
+    setPrivacy(null);
+    setRegistry(null);
+    setSubmitting(false);
+    setApproval(null);
+    setNotice("");
+  }
+
+  const activeApprovalID = approval?.manager === manager ? approval.id : "";
+  const busy = submitting || activeApprovalID !== "";
+
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const submittingRef = useRef(false);
+  const requestAbortRef = useRef<AbortController | null>(null);
+  const changedRef = useRef(changed);
+  useLayoutEffect(() => {
+    changedRef.current = changed;
+  });
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    const epoch = ++scopeEpochRef.current;
+    submittingRef.current = false;
+    return () => {
+      mountedRef.current = false;
+      if (scopeEpochRef.current === epoch) scopeEpochRef.current++;
+      submittingRef.current = false;
+      requestAbortRef.current?.abort();
+      requestAbortRef.current = null;
+    };
+  }, [manager]);
+
   useEffect(() => {
     const controller = new AbortController();
     const options = { headers: { [MANAGER_HEADER]: manager }, signal: controller.signal };
@@ -47,7 +82,7 @@ export function OutboundMessages({ manager, changed }: { manager: string; change
         setPrivacyChoice(current.privacy ?? "rules_and_model");
         setRegistry(grants);
         if (current.approval_id) {
-          setApprovalID(current.approval_id);
+          setApproval({ manager, id: current.approval_id });
           setNotice(t("settings-outbound.pending"));
         }
       },
@@ -56,13 +91,13 @@ export function OutboundMessages({ manager, changed }: { manager: string; change
   }, [manager, reload]);
 
   useEffect(() => {
-    if (!approvalID) return;
+    if (!activeApprovalID) return;
     const controller = new AbortController();
     const options = { headers: { [MANAGER_HEADER]: manager }, signal: controller.signal };
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
       try {
-        const { status } = await api<Approval>(`${path}?approval=${encodeURIComponent(approvalID)}`, options);
+        const { status } = await api<Approval>(`${path}?approval=${encodeURIComponent(activeApprovalID)}`, options);
         if (controller.signal.aborted) return;
         if (status !== "pending") {
           const [current, grants] = await Promise.all([
@@ -75,15 +110,15 @@ export function OutboundMessages({ manager, changed }: { manager: string; change
           setPrivacy(current.privacy ?? null);
           setPrivacyChoice(current.privacy ?? "rules_and_model");
           setRegistry(grants);
-          setApprovalID("");
+          setApproval(null);
           setNotice(t(status === "approved" ? "settings-outbound.saved" :
             status === "declined" ? "settings-outbound.declined" : "settings-outbound.failed"));
-          if (status === "approved") changed();
+          if (status === "approved") changedRef.current();
           return;
         }
       } catch (err) {
         if (!controller.signal.aborted && err instanceof ApiError && err.status === 404) {
-          setApprovalID("");
+          setApproval(null);
           setNotice(t("settings-outbound.failed"));
           return;
         }
@@ -93,30 +128,42 @@ export function OutboundMessages({ manager, changed }: { manager: string; change
     };
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [approvalID, manager, changed]);
+  }, [activeApprovalID, manager]);
 
   const request = async (change: Change) => {
-    if (busy || !registry) return;
+    if (submittingRef.current || busy || !registry || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const reqManager = manager;
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
+    submittingRef.current = true;
     setSubmitting(true);
     setNotice(t("settings-outbound.pending"));
     try {
-      const approval = await api<Approval>(path, {
-        method: "POST", headers: { [MANAGER_HEADER]: manager },
+      const approvalRes = await api<Approval>(path, {
+        method: "POST", headers: { [MANAGER_HEADER]: reqManager },
         body: JSON.stringify(change),
+        signal: controller.signal,
       });
-      if (approval.status === "pending" && approval.approval_id) {
-        setApprovalID(approval.approval_id);
-      } else if (approval.status === "unchanged") {
+      if (!mountedRef.current || epoch !== scopeEpochRef.current) return;
+      if (approvalRes.status === "pending" && approvalRes.approval_id) {
+        setApproval({ manager: reqManager, id: approvalRes.approval_id });
+      } else if (approvalRes.status === "unchanged") {
         setNotice("");
         setReload(n => n + 1);
       } else {
         throw new Error("Invalid approval receipt");
       }
     } catch {
+      if (!mountedRef.current || epoch !== scopeEpochRef.current) return;
       setNotice(t("settings-outbound.failed"));
       setReload(n => n + 1);
     } finally {
-      setSubmitting(false);
+      if (requestAbortRef.current === controller) requestAbortRef.current = null;
+      if (epoch === scopeEpochRef.current) {
+        submittingRef.current = false;
+        if (mountedRef.current) setSubmitting(false);
+      }
     }
   };
   const scope: Scope = { channel: "larkcli", target: all ? "" : target.trim(), scenario, identity: identity ?? "bot" };

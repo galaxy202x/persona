@@ -27,27 +27,22 @@ func approvedIMessageProvider(rec extension.Record, specOf func(string) (string,
 	return rec.ID == imessagewire.ID && officialPackage(rec, specOf)
 }
 
-// imessageReaderRunsLocally excludes two ways a program with otherwise valid provenance could read Messages
-// without being the local Mac reader: an attached or remote process reached through Record.Remote, and a node
-// program granted agent_runtimes. The Messages package has no use for either capability; retaining its package
-// signature does not broaden this data path.
-func imessageReaderRunsLocally(rec extension.Record, m *extension.Manifest) bool {
-	if rec.Remote != nil {
-		return false
-	}
-	return m == nil || m.Node == nil || !m.Node.Permissions.AgentRuntimes
+// imessageReaderRunsLocally excludes an attached or remote process reached through Record.Remote: the Messages
+// package must be the local Mac reader.
+func imessageReaderRunsLocally(rec extension.Record) bool {
+	return rec.Remote == nil
 }
 
 // The same source and read-only contract govern registration, the Mac
 // program, host RPCs, and direct Inbox admission, including on trimmed builds.
 func (h *Manager) approvedIMessageReader(rec extension.Record, m *extension.Manifest) bool {
-	return imessageReaderRunsLocally(rec, m) && m != nil && approvedIMessageProvider(rec, h.marketSpec) && builtinHandoffShape(imessagewire.ID, m)
+	return imessageReaderRunsLocally(rec) && m != nil && approvedIMessageProvider(rec, h.marketSpec) && builtinHandoffShape(imessagewire.ID, m)
 }
 
 // Only the compiled registration or a verified market successor owns this slot. Provenance alone is not enough:
-// the row must also be a local program without the agent-runtime grant.
+// the row must also be a local program.
 func (h *Manager) trustedIMessageReader(row *extension.Extension) bool {
-	return row != nil && row.Record.ID == imessagewire.ID && imessageReaderRunsLocally(row.Record, row.Manifest) &&
+	return row != nil && row.Record.ID == imessagewire.ID && imessageReaderRunsLocally(row.Record) &&
 		(row.Record.Source == extension.SourceBuiltin && len(row.Manifest.Connectors()) != 0 ||
 			h.approvedIMessageReader(row.Record, row.Manifest))
 }

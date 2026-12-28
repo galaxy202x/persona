@@ -13,8 +13,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"sync"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -23,71 +21,12 @@ import (
 // orcaChatStartsKey is the settings key holding map[machineID]bool: the computers the user turned the switch on for.
 const orcaChatStartsKey = "machine_orca_chat_starts"
 
-// orcaChatSwitches caches orcaChatStartsKey, loaded on first use (machine lists read it on every report), trusted for
-// fileTransferFresh as the file transfer switches are: another manager process on the same settings (a blue-green
-// switch) may have changed one.
-type orcaChatSwitches struct {
-	mu       sync.Mutex
-	loadedAt time.Time // zero: never loaded
-	failedAt time.Time
-	on       map[string]bool
-}
-
-// orcaChatStartsOn is whether the user turned the switch on for machine; off when never set, and off while the
-// settings cannot be read (starts then stay where they always went).
 func (d *Devices) orcaChatStartsOn(machine string) bool {
-	c := &d.orcaChats
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Since(c.loadedAt) >= fileTransferFresh && (c.failedAt.IsZero() || time.Since(c.failedAt) >= engineRetry) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := d.loadOrcaChatsLocked(ctx); err != nil {
-			d.logf("orca chat start switches: %v (retried in %s)", err, engineRetry)
-			c.failedAt, c.on = time.Now(), nil
-		}
-	}
-	return c.on[machine]
+	return d.switchOn(&d.orcaChats, orcaChatStartsKey, "orca chat start", machine)
 }
 
-func (d *Devices) loadOrcaChatsLocked(ctx context.Context) error {
-	c := &d.orcaChats
-	on := map[string]bool{}
-	if d.opts.Store != nil {
-		if _, err := d.opts.Store.Setting(ctx, orcaChatStartsKey, &on); err != nil {
-			return err
-		}
-	}
-	c.on, c.loadedAt, c.failedAt = on, time.Now(), time.Time{}
-	return nil
-}
-
-// setOrcaChatStarts stores machine's switch: read, changed and written under the lock, so two switches flipped at once
-// both stay.
 func (d *Devices) setOrcaChatStarts(ctx context.Context, machine string, on bool) error {
-	if d.opts.Store == nil {
-		return i18n.Err("devices-api.no_store")
-	}
-	c := &d.orcaChats
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := d.loadOrcaChatsLocked(ctx); err != nil {
-		return err
-	}
-	next := make(map[string]bool, len(c.on)+1)
-	for id, v := range c.on {
-		next[id] = v
-	}
-	if on {
-		next[machine] = true
-	} else {
-		delete(next, machine)
-	}
-	if err := d.opts.Store.PutSetting(ctx, orcaChatStartsKey, next); err != nil {
-		return err
-	}
-	c.on = next
-	return nil
+	return d.setSwitch(ctx, &d.orcaChats, orcaChatStartsKey, machine, on)
 }
 
 // OrcaChatStarts is whether a person's New Agent starts on machine id go to its Orca chat launchers (the assistant's

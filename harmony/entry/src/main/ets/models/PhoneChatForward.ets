@@ -10,6 +10,7 @@ import { segment } from './HubRepository';
 import { sessionSpaceSlotLabel } from './SessionSpace';
 import { tr } from '../design/Strings';
 import { parseMessageContent } from '../core/MessageContent';
+import { messageAttachmentImages } from '../core/MessageImageGallery';
 import { forwardLimit, forwardMaximum, forwardTimestamp, forwardedBody, makeForward } from '../core/ChatForwardWire';
 import { effectiveConversationPins } from '../core/ConversationPins';
 import { withSourceContext } from './Compatibility';
@@ -24,6 +25,32 @@ export class CompletedForward {
   transfer:string=util.generateRandomUUID();
 }
 function itemID(m:ChatMessage):string { return m.itemId || m.id; }
+
+const FORWARD_MAX_IMAGES: number = 4;
+
+interface ForwardPhoto {
+  readonly reference: string;
+  readonly imageItem: string;
+  readonly path: string;
+}
+
+/** Match the gallery order. A full read can add paths missing from the clipped preview.
+ * Sibling image blocks have their own download ID but belong to the text reference. */
+function collectForwardPhotos(message: ChatMessage, target: string, raw: string, photos: ForwardPhoto[]): void {
+  const reference = itemID(message);
+  const paths = new Set<string>(parseMessageContent(raw).images);
+  const ids = new Set<string>();
+  for (const image of messageAttachmentImages(message, target)) {
+    if (image.remotePath) paths.add(image.remotePath);
+    else if (image.itemId) ids.add(image.itemId);
+  }
+  if (photos.length + paths.size + ids.size > FORWARD_MAX_IMAGES) {
+    throw new Error('chat_attachment_limit_reached');
+  }
+  for (const path of paths) photos.push({ reference: reference, imageItem: reference, path: path });
+  for (const id of ids) photos.push({ reference: reference, imageItem: id, path: '' });
+}
+
 function address(r:ResourceRow):string { return JSON.stringify([r.machine,r.session||r.id]); }
 function label(row:ResourceRow):string {
   const data=row.data(),agent=Wire.text(data,'agent',Wire.text(data,'agent_type')).toLowerCase();
@@ -269,23 +296,42 @@ export class PhoneChatForward {
       if(!admit())throw new Error('request_updated');
       return ready;
     }
-    const selected=this.selected(source);if(!selected.length || selected.length>forwardMaximum)throw new Error('request_updated');
-    const ready=new CompletedForward();
-    for(const m of selected){
-      const raw=await this.raw(source,m,true,admit);if(!admit())throw new Error('request_updated');
-      const ref=this.ref(source,m,raw,selected.length,uncut);ready.refs.push(ref);
-      if(photos && Wire.text(ref,'role')==='user'){
-        for(const path of parseMessageContent(raw).images){
-          if(ready.images.length>=4)break;
-          try{
-            const data=await loadMessageImage(source,itemID(m),path);if(!admit())throw new Error('request_updated');
-            const encoded=await ChatAttachments.forwardImage(data.data),file=new DraftForwardImage();
-            file.id=util.generateRandomUUID();file.item=itemID(m);file.mime=encoded.mime;file.data=encoded.data;ready.images.push(file);
-          }catch(_){if(!admit())throw new Error('request_updated');}
-        }
+    const selected = this.selected(source);
+    if (!selected.length || selected.length > forwardMaximum) throw new Error('request_updated');
+    const current = (): boolean => this.valid(source) && admit();
+    const ready = new CompletedForward();
+    const pending: ForwardPhoto[] = [];
+    for (const message of selected) {
+      const raw = await this.raw(source, message, true, current);
+      if (!current()) throw new Error('request_updated');
+      const ref = this.ref(source, message, raw, selected.length, uncut);
+      ready.refs.push(ref);
+      if (photos && Wire.text(ref, 'role') === 'user') {
+        collectForwardPhotos(message, source.target(), raw, pending);
       }
     }
-    if(!admit())throw new Error('request_updated');return ready;
+    // Validate the entire selection before the first binary request. A partial
+    // download stays local to this attempt and can never be appended to a draft.
+    for (const photo of pending) {
+      if (!current()) throw new Error('request_updated');
+      try {
+        const data = await loadMessageImage(source, photo.imageItem, photo.path);
+        if (!current()) throw new Error('request_updated');
+        const encoded = await ChatAttachments.forwardImage(data.data);
+        if (!current()) throw new Error('request_updated');
+        const file = new DraftForwardImage();
+        file.id = util.generateRandomUUID();
+        file.item = photo.reference;
+        file.mime = encoded.mime;
+        file.data = encoded.data;
+        ready.images.push(file);
+      } catch (error) {
+        if (!current() || (error instanceof Error && error.message === 'request_updated')) throw new Error('request_updated');
+        throw new Error('chat_attachment_file_read_failed');
+      }
+    }
+    if (!current()) throw new Error('request_updated');
+    return ready;
   }
   async choose(source:ClientModel,row:ResourceRow):Promise<boolean> {
     const allowSelected=!!this.externalRef;
@@ -329,7 +375,7 @@ export class PhoneChatForward {
     const ready=this.newFor(owner);
     if(!ready)return note;
     if(ready.images.length)return '';
-    return withSourceContext(note,JSON.stringify(Wire.payload(['contexts'],[ready.refs])),owner.features).trimEnd();
+    return withSourceContext(note,JSON.stringify(Wire.payload(['contexts'],[ready.refs]))).trimEnd();
   }
   // An accepted launch may outlive its form. Deliver to that row without selecting
   // it, reading another form's forward tray or replacing the current chat draft.
@@ -340,7 +386,7 @@ export class PhoneChatForward {
     const images = ready.images.map((image: DraftForwardImage): Object => Wire.payload(['mime', 'data'], [image.mime, image.data]));
     let prompt: string;
     try {
-      prompt = withSourceContext(text, JSON.stringify(Wire.payload(['contexts'], [ready.refs])), owner.features);
+      prompt = withSourceContext(text, JSON.stringify(Wire.payload(['contexts'], [ready.refs])));
     } catch (_) { throw new Error('failed'); }
     const repo = owner.repo();
     // HubRepository awaits prepare() after durable journal admission, then runs synchronous valid()

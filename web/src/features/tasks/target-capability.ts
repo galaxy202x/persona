@@ -28,12 +28,18 @@ export function resolveTargetTasksCapability({ roster, linkManager, selectedMana
   if (entry?.online === false || isTaskManagerOfflineError(readError)) {
     return { status: "offline", manager, canWrite: false };
   }
-  if (manager && (entry?.tasks_contracts_v1 === false || isTasksContractsUnavailableError(readError))) {
-    return { status: "confirmed_legacy", manager, canWrite: false };
-  }
+  // A live roster flag is authoritative over a stale scoped refusal: right after a manager (re)connects, the first
+  // `/tasks` probe can still answer `tasks_contracts_unavailable` before the roster snapshot publishes the contract.
+  // When the roster catches up, this branch wins over `readError` and the gate navigates automatically.
   if (entry?.tasks_contracts_v1 === true) {
     return { status: "supported", manager: entry.id, canWrite: entry.tasks_write_routes_v1 === true };
   }
-  // The hub can omit flags before a new connection's first snapshot. A scoped contract refusal confirms unavailability.
+  // Protocol: older/opted-out managers omit the flag and the hub never serializes an explicit `false`; a scoped 409 is
+  // therefore legacy evidence only once the roster knows this manager. A missing entry means the manager registration
+  // snapshot has not arrived yet, so the same 409 stays retryable instead of foreclosing the transient window.
+  if (manager && entry && (entry.tasks_contracts_v1 === false || isTasksContractsUnavailableError(readError))) {
+    return { status: "confirmed_legacy", manager, canWrite: false };
+  }
+  // The hub can omit flags before a new connection's first snapshot.
   return { status: "unknown", manager, canWrite: false };
 }

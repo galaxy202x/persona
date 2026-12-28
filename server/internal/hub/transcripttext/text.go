@@ -125,6 +125,8 @@ func noticeText(l i18n.Lang, s string) string {
 	switch {
 	case s == transcript.InterruptedNotice:
 		return T(l, "interrupted")
+	case s == transcript.RefusedNotice:
+		return i18n.T(l, "injected.refused")
 	case s == transcript.OmpStoppedNotice:
 		return T(l, "omp_stopped")
 	case s == loopFired:

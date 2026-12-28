@@ -37,6 +37,7 @@ export interface PersonalTodoLinkedTask {
 /** Date-only values are civil dates and timestamps are RFC 3339 instants. */
 export interface PersonalTodoItem {
   readonly id: string;
+  readonly state_revision?: number;
   readonly title: string;
   readonly notes?: string;
   readonly created_at: string;
@@ -54,6 +55,46 @@ export interface PersonalTodoItem {
   readonly checklist?: PersonalTodoStep[];
   readonly handoffs?: PersonalTodoHandoff[];
   readonly linked_tasks?: PersonalTodoLinkedTask[];
+}
+
+export interface TodoDraft {
+  readonly title: string;
+  readonly notes: string;
+}
+
+// The list may replace selected while the editor owns its own text. Compare the
+// user's intent with the opening snapshot, never with a refreshed list row.
+export interface TodoEditPlan {
+  readonly patch: Record<string, Object>;
+  readonly latest: TodoDraft;
+  readonly titleConflict: boolean;
+  readonly notesConflict: boolean;
+}
+
+export function planTodoEdit(base: TodoDraft | undefined, draft: TodoDraft, latest: TodoDraft): TodoEditPlan {
+  const patch: Record<string, Object> = {};
+  const title = draft.title.trim();
+  const changedTitle = title !== base?.title && title !== latest.title;
+  const changedNotes = draft.notes !== base?.notes && draft.notes !== latest.notes;
+  if (changedTitle) patch['title'] = title;
+  if (changedNotes) patch['notes'] = draft.notes;
+  // A pre-upgrade local draft carries no base. Require review before treating a
+  // difference as a deliberate change to the current server row.
+  return {
+    patch, latest,
+    titleConflict: changedTitle && latest.title !== base?.title,
+    notesConflict: changedNotes && latest.notes !== base?.notes
+  };
+}
+
+// The item GET advertises conditional writes. A legacy GET omits the revision.
+// Never use a list revision or silently drop a malformed advertised condition.
+export function bindPersonalTodoVersion(body: Record<string, Object>, live: Record<string, Object>): boolean {
+  if (!Object.keys(live).includes('state_revision')) return true;
+  const version = live['state_revision'];
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) return false;
+  body['expected_version'] = version;
+  return true;
 }
 
 export interface PersonalTodoDue {
@@ -210,8 +251,23 @@ function parseItem(raw: Object | undefined, id: string = ''): PersonalTodoItem {
   return item as Object as PersonalTodoItem;
 }
 
-export function parsePersonalTodoItemResponse(raw: Record<string, Object>, id: string = ''): PersonalTodoItem {
-  return parseItem(raw['item'], id);
+export function parsePersonalTodoItemResponse(raw: Record<string, Object>, id: string = '',
+  manager: string = ''): PersonalTodoItem {
+  // The strict N-1 twin returns {todo} on both GET and PATCH. Never rescue
+  // a malformed module row by taking a second, possibly unrelated envelope.
+  const keys = Object.keys(raw), wide = keys.includes('todo');
+  if (wide === keys.includes('item')) throw invalidResponse();
+  const row = record(raw[wide ? 'todo' : 'item']);
+  if (manager && row['manager'] !== undefined && row['manager'] !== manager) throw invalidResponse();
+  // Go Todo omits a zero ledger revision. Older module {item} responses, in
+  // contrast, advertise no version support when the key is absent.
+  if (wide && !Object.keys(row).includes('state_revision')) {
+    const ledger: Record<string, Object> = {};
+    for (const key of Object.keys(row)) ledger[key] = row[key];
+    ledger['state_revision'] = 0;
+    return parseItem(ledger, id);
+  }
+  return parseItem(row, id);
 }
 
 export function parsePersonalTodoPage(raw: Record<string, Object>): PersonalTodoPage {
@@ -269,5 +325,6 @@ export function parsePersonalTodoHandoffOffers(raw: Record<string, Object>): Per
 
 export function parsePersonalTodoHandoffResult(raw: Record<string, Object>, id: string): PersonalTodoHandoffResult {
   if (typeof raw['reused'] !== 'boolean') throw invalidResponse();
-  return { item: parsePersonalTodoItemResponse(raw, id), session: parseSession(raw['session']), reused: raw['reused'] as boolean };
+  // Handoff has no legacy twin. Only its module envelope is valid here.
+  return { item: parseItem(raw['item'], id), session: parseSession(raw['session']), reused: raw['reused'] as boolean };
 }

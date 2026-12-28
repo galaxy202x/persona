@@ -260,32 +260,9 @@ func cdpClearCookies(ctx context.Context, client *cdpClient, sites []string, cle
 		return removed, nil
 	}
 
-	wanted := map[string]bool{}
-	for _, s := range sites {
-		wanted[s] = true
-		if reg := siteOf(s); reg != "" {
-			wanted[reg] = true
-		}
-	}
-	matchesSite := func(domain string) bool {
-		d := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), ".")
-		if d == "" {
-			return false
-		}
-		if wanted[d] || wanted[siteOf(d)] {
-			return true
-		}
-		for _, s := range sites {
-			if d == s || strings.HasSuffix(d, "."+s) {
-				return true
-			}
-		}
-		return false
-	}
-
 	var toDelete []cdpFullCookie
 	for _, c := range before {
-		if matchesSite(c.Domain) {
+		if cookieDomainMatchesClearSite(c.Domain, sites) {
 			toDelete = append(toDelete, c)
 		}
 	}
@@ -373,13 +350,7 @@ func cdpBrowserCookies(ctx context.Context, method string, params json.RawMessag
 		}, nil
 
 	case "browser.cookies.clear":
-		sites := make([]string, 0, len(p.Sites))
-		for _, s := range p.Sites {
-			s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), ".")
-			if s != "" && !strings.ContainsAny(s, "/ :\t\r\n") && !slices.Contains(sites, s) {
-				sites = append(sites, s)
-			}
-		}
+		sites := normalizeClearSites(p.Sites)
 		if !p.All && len(sites) == 0 {
 			return nil, errors.New("specify sites to clear or set all=true")
 		}
@@ -419,6 +390,57 @@ func cdpBrowserCookiesExport(ctx context.Context, sites []string) (*proto.Browse
 	return &proto.BrowserCookieExport{
 		Cookies: filterExportCookies(all, sites, time.Now()),
 	}, nil
+}
+
+// normalizeClearSites filters and canonicalizes site entries for browser.cookies.clear on both macOS and Linux:
+// trims whitespace, allows at most one leading dot, rejects control characters, slashes, colons, empty labels
+// (".." / trailing "."), and bare ICANN public suffixes (such as "com" or "co.uk") so a clear call cannot wipe
+// an entire top-level domain.
+func normalizeClearSites(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" || strings.HasPrefix(s, "..") || strings.HasSuffix(s, ".") || strings.Contains(s, "..") {
+			continue
+		}
+		bad := false
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c <= 0x20 || c == 0x7f || c == '/' || c == ':' {
+				bad = true
+				break
+			}
+		}
+		if bad {
+			continue
+		}
+		s = strings.TrimPrefix(s, ".")
+		if s == "" {
+			continue
+		}
+		if suffix, icann := publicsuffix.PublicSuffix(s); icann && suffix == s {
+			continue
+		}
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// cookieDomainMatchesClearSite matches a cookie domain against requested clear sites by exact host or subdomain
+// boundary (matching macOS cookieScript), never widening a subdomain request to sibling subdomains of its eTLD+1.
+func cookieDomainMatchesClearSite(domain string, sites []string) bool {
+	d := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	if d == "" {
+		return false
+	}
+	for _, s := range sites {
+		if d == s || strings.HasSuffix(d, "."+s) {
+			return true
+		}
+	}
+	return false
 }
 
 // browserCookiesExport answers browser.cookies.export on both Linux CDP and macOS ego nodes.

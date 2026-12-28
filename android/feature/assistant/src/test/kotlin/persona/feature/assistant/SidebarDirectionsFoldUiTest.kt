@@ -16,14 +16,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -128,6 +131,37 @@ class SidebarDirectionsFoldUiTest {
         rule.onAllNodesWithTag("sidebar-directions-overflow-toggle").assertCountEquals(0)
         rule.onAllNodesWithTag("sidebar-directions-folded-tally").assertCountEquals(0)
         assertFalse(SidebarFoldStore(context).directionsFolded)
+    }
+
+    @Test fun aDirectionInItsOwnSectionOffersEditTags() {
+        val store = AppStyleStore(context)
+        val groups = sampleGroups()
+        var edited: String? = null
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store, LocalHomeDrawer provides true) {
+                PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                    Box(Modifier.width(360.dp).height(900.dp).background(PersonaTheme.palette.background)) {
+                        AssistantDrawer(
+                            query = "",
+                            onQuery = {},
+                            groups = groups,
+                            active = groups.main?.key,
+                            hasMain = true,
+                            onEnd = null,
+                            onMain = {},
+                            onOpen = {},
+                            onInfo = {},
+                            onNew = {},
+                            onSettings = {},
+                            onEditTags = { edited = it.sessionId },
+                        )
+                    }
+                }
+            }
+        }
+        rule.onNodeWithText("Weekend Trip").performTouchInput { longClick() }
+        rule.onNodeWithText(context.getString(R.string.assistant_edit_tags_menu)).performClick()
+        rule.runOnIdle { assertEquals("d1", edited) }
     }
 
     @Test fun wholeSectionCollapsePersistsShowsTallyAndRevealsActiveDirectionWithoutOverwritingPreference() {

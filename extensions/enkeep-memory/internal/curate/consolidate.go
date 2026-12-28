@@ -396,10 +396,7 @@ func (c *Curator) consolidateExec(ctx context.Context, m model.Model, day string
 	j := &consJudge{c: c, m: m, day: day, run: run, lockStore: lockStore, checkPause: checkPause}
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	workers := c.weeklyWorkers()
-	if !lockStore {
-		workers = max(1, c.Workers)
-	}
+	workers := c.workers()
 	multipleFacets := len(jobs) >= 2
 	parallel(jctx, workers, len(jobs), func(i int) {
 		// Store entry IDs rather than raw pointers when unlocked so CoW replacements are always resolved fresh.

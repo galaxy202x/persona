@@ -116,7 +116,7 @@ func DecidePermission(ctx context.Context, auth *Authorizer, s PermissionSession
 		if res.Always && inner != "" && !assistant && !guest && mayHoldFoldGrants(s, c, in) {
 			c.GrantFold(in, inner)
 		}
-	case res.Always && !assistant && !guest && !s.TaintEnforced(in):
+	case res.Always && !assistant && !guest && mayHoldSessionGrants(s, in):
 		d = AllowPermissionForSession(in.ToolName)
 	}
 	if !assistant { // Claude may not take it: its safety checks keep their dialog (allowwatch.go, #3752)
@@ -127,10 +127,16 @@ func DecidePermission(ctx context.Context, auth *Authorizer, s PermissionSession
 	return d, nil
 }
 
+// mayHoldSessionGrants reports whether the session may hold a session-wide tool grant right now.
+// Every predicate is re-evaluated live because session state can change while the card is up.
+func mayHoldSessionGrants(s PermissionSession, in hookwire.Input) bool {
+	return !s.IsGuest(in) && !s.IsVisitor(in) && !s.IsAssistant(in) && !s.TaintEnforced(in) && !s.IsReadOnly(in)
+}
+
 // mayHoldFoldGrants says whether the session may use and keep grants for folded tools, and drops those of one that may
 // not. It is asked again before a grant is kept, because the session can change while the card is up.
 func mayHoldFoldGrants(s PermissionSession, c PermissionChecks, in hookwire.Input) bool {
-	if s.IsGuest(in) || s.IsVisitor(in) || s.IsAssistant(in) || s.TaintEnforced(in) || s.IsReadOnly(in) {
+	if !mayHoldSessionGrants(s, in) {
 		c.ClearFoldGrants(in)
 		return false
 	}

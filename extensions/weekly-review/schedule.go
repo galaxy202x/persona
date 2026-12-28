@@ -124,16 +124,17 @@ func (svc *service) prepare(ctx context.Context, id reviewID) error {
 		return err
 	}
 	result := record.reviewData
-	from, fromErr := time.Parse(time.RFC3339, result.From)
-	to, toErr := time.Parse(time.RFC3339, result.To)
-	if fromErr != nil || toErr != nil {
+	from, to, moved, ok := preparedWindow(result, svc.loc)
+	if !ok {
 		result.State, result.Problem = reviewStateFailed, textFor(svc.lang, "problem_window")
 	} else {
 		settings, _, err := svc.settings(ctx)
 		if err != nil {
 			return err
 		}
-		from, to = from.In(svc.loc), to.In(svc.loc)
+		if moved {
+			result.From, result.To = stamp(from, svc.loc), stamp(to, svc.loc)
+		}
 		inputs := svc.gather(ctx, settings.Sources, from, to)
 		result.Pages, result.Sources = pagesOf(svc.lang, svc.loc, from, to, inputs)
 		result.State = reviewStateReady

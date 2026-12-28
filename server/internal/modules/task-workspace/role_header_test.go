@@ -350,8 +350,8 @@ func TestNilPortsGuardBoardHistoryAndProgressRegistration(t *testing.T) {
 		if err := (Module{}).Register(h); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
-		if len(h.jobs) != 0 || len(h.tools) != 12 {
-			t.Fatalf("without ports: jobs=%d tools=%d, want 0 and 12 OKR tools", len(h.jobs), len(h.tools))
+		if len(h.jobs) != 0 || len(h.tools) != 13 {
+			t.Fatalf("without ports: jobs=%d tools=%d, want 0 and 13 workspace tools", len(h.jobs), len(h.tools))
 		}
 		for _, path := range []string{
 			modapi.TaskWorkspacePath + "/board",

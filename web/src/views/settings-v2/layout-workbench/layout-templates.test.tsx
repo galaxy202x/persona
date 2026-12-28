@@ -336,6 +336,32 @@ describe("how Standard and Compact differ", () => {
     expect(standard).not.toBe(compact);
     expect(hub.patches).toEqual([]);
   });
+
+  it("keeps the newer template selection when an earlier in-flight switch PATCH finishes first", async () => {
+    const hub = fakeHub();
+    hub.state = { mode: "standard", custom: { [TASKS]: "hidden", [FILES]: "more" } };
+    await openPage();
+    expect(choices()).toEqual(["standard", "compact", "custom"]);
+    expect(mode()).toBe("standard");
+
+    const releaseFirst = hub.hold();
+    const releaseSecond = hub.hold();
+
+    await choose("compact");
+    expect(mode()).toBe("compact");
+
+    await choose("custom");
+    expect(mode()).toBe("custom");
+
+    // First PATCH ("compact") settles while second PATCH ("custom") is still in flight:
+    // the active button must stay on "custom" instead of snapping back to "compact".
+    await releaseFirst();
+    expect(mode()).toBe("custom");
+
+    await releaseSecond();
+    expect(mode()).toBe("custom");
+    expect(hub.state.mode).toBe("custom");
+  });
 });
 
 describe("390px phone single-control edit stability (#45099)", () => {

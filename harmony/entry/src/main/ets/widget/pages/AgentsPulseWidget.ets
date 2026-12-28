@@ -13,6 +13,8 @@ struct AgentsPulseWidget {
   @LocalStorageProp('topAgentState') topAgentState: string = '';
   @LocalStorageProp('topAgentMachine') topAgentMachine: string = '';
   @LocalStorageProp('topAgentSession') topAgentSession: string = '';
+  @LocalStorageProp('profileId') profileId: string = '';
+  @LocalStorageProp('managerId') managerId: string = '';
   @LocalStorageProp('topAgentProfile') topAgentProfile: string = '';
   @LocalStorageProp('topAgentManager') topAgentManager: string = '';
   @LocalStorageProp('demoMode') demoMode: boolean = false;
@@ -37,7 +39,8 @@ struct AgentsPulseWidget {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: widgetRouteParams('AgentsPulseWidget', 'agents', this.topAgentProfile, this.topAgentManager)
+      params: widgetRouteParams('AgentsPulseWidget', 'agents', this.profileId || this.topAgentProfile,
+        this.profileId ? this.managerId : this.topAgentManager)
     });
   }
 

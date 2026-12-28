@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { conversationHandedOutIds } from "../../lib/assistant-entries";
+import { conversationHandedOutIds, directUserInteraction } from "../../lib/assistant-entries";
 import { useFeed } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
 import { sameManager } from "../../lib/manager-choice";
@@ -24,9 +24,9 @@ import RolePipelineMiniRail from "./RolePipelineMiniRail";
 import { PipelineAttentionSummary, PipelineRecoveryActions, PipelineTechnicalDetails, rolePipelineRecoveryError } from "./role-pipeline-recovery";
 import { VerifySeatPills } from "./role-pipeline-seats";
 import {
-  rolePipelineAttention, rolePipelineAttentionWord, rolePipelineAutoProcessing, rolePipelineEffectiveState,
-  rolePipelineHandlerText, rolePipelineInConversation, rolePipelineNeedsOwner, rolePipelineParked, rolePipelineResumeLabelKey,
-  rolePipelineStateWord, rolePipelineTone, rolePipelineVisibleInDock, useStoppedStages, type StoppedStage,
+  rolePipelineAttention, rolePipelineAttentionWord, rolePipelineAutoProcessing, rolePipelineDockOwnsCount, rolePipelineEffectiveState,
+  rolePipelineHandlerText, rolePipelineHasLiveDirectAsk, rolePipelineInConversation, rolePipelineNeedsOwner, rolePipelineParked,
+  rolePipelineResumeLabelKey, rolePipelineStateWord, rolePipelineTone, rolePipelineVisibleInDock, useStoppedStages, type StoppedStage,
 } from "./role-pipeline-status";
 
 const LINGER_COMPLETED_MS = 3000;
@@ -103,6 +103,7 @@ interface MainPipelineDockProps {
 function useConversationPipelines(conversation: string, isMain: boolean, manager: string | undefined) {
   const on = useStore((s) => s.assistant?.collaboration_roles === true);
   const todos = useStore((s) => s.todos);
+  const interactions = useStore((s) => s.interactions);
   const plans = useFeed((s) => s.plans);
   const cards = useFeed((s) => s.taskCards[conversation] ?? EMPTY_CARDS);
   const feed = useFeed((s) => s.feeds[conversation] ?? EMPTY_FEED);
@@ -190,13 +191,13 @@ function useConversationPipelines(conversation: string, isMain: boolean, manager
   const rawStops = useStoppedStages(combined);
   const sorted = useMemo(() => {
     return combined
-      .map((todo, i) => ({ todo, stopped: rawStops[i] }))
+      .map((todo, i) => ({ todo, stopped: rawStops[i], hasLiveAsk: rolePipelineHasLiveDirectAsk(todo, interactions, directUserInteraction) }))
       .sort((a, b) => {
         const rankDiff = urgencyRank(a.todo, a.stopped) - urgencyRank(b.todo, b.stopped);
         if (rankDiff !== 0) return rankDiff;
         return (b.todo.role_pipeline!.updated_at || "").localeCompare(a.todo.role_pipeline!.updated_at || "");
       });
-  }, [combined, rawStops]);
+  }, [combined, rawStops, interactions]);
 
   return { on, items: sorted };
 }
@@ -292,7 +293,7 @@ function PipelineCapsule({
   onToggle,
   className,
 }: {
-  items: { todo: Todo; stopped?: StoppedStage }[];
+  items: { todo: Todo; stopped?: StoppedStage; hasLiveAsk?: boolean }[];
   open: boolean;
   panelId: string;
   onToggle: () => void;
@@ -301,11 +302,14 @@ function PipelineCapsule({
   const single = items.length === 1 ? items[0] : undefined;
   const handoffText = useStageHandoff(single?.todo);
   const hasFatal = items.some((x) => x.stopped?.red);
-  const needsCount = items.filter((x) => rolePipelineNeedsOwner(x.todo)).length;
+  // Only a pipeline with no scope home and no live direct ask is counted on the dock surface; a scope-homed or
+  // live-asked pipeline is a non-additive view of its owning tray/tree count (U8-PIPELINE-ONCE).
+  const ownerNeeds = items.filter((x) => rolePipelineNeedsOwner(x.todo)).length;
+  const needsCount = items.filter((x) => rolePipelineDockOwnsCount(x.todo, x.hasLiveAsk)).length;
   const autoCount = items.filter((x) => rolePipelineAutoProcessing(x.todo)).length;
   const reworkCount = items.filter((x) => rolePipelineAutoProcessing(x.todo) && rolePipelineEffectiveState(x.todo.role_pipeline) === "rework").length;
   const allGreen = items.every((x) => rolePipelineEffectiveState(x.todo.role_pipeline) === "completed" || rolePipelineEffectiveState(x.todo.role_pipeline) === "pending_review");
-  const isAlert = needsCount > 0 || reworkCount > 0;
+  const isAlert = ownerNeeds > 0 || reworkCount > 0;
   const reduce = reducedMotion();
 
   let labelText: string;
@@ -372,7 +376,7 @@ function PipelineCapsule({
       data-pipeline-dock-capsule
       data-pipeline-dock-count={items.length}
       data-pipeline-dock-needs={needsCount}
-      data-pipeline-dock-attention={single ? rolePipelineAttention(single.todo.role_pipeline) : needsCount > 0 ? "owner_action_required" : "auto_processing"}
+      data-pipeline-dock-attention={single ? rolePipelineAttention(single.todo.role_pipeline) : ownerNeeds > 0 ? "owner_action_required" : "auto_processing"}
       data-pipeline-dock-handler={single?.todo.role_pipeline?.handler?.kind}
       data-pipeline-dock-state={single ? rolePipelineEffectiveState(single.todo.role_pipeline) : isAlert ? "attention" : "active"}
       aria-expanded={open}
@@ -418,7 +422,7 @@ function PipelineExpandedPanel({
   manager,
   onClose,
 }: {
-  items: { todo: Todo; stopped?: StoppedStage }[];
+  items: { todo: Todo; stopped?: StoppedStage; hasLiveAsk?: boolean }[];
   panelId: string;
   conversation: string;
   isMain: boolean;
@@ -442,7 +446,8 @@ function PipelineExpandedPanel({
     );
   }
 
-  const needsCount = items.filter((x) => rolePipelineNeedsOwner(x.todo)).length;
+  const ownerNeeds = items.filter((x) => rolePipelineNeedsOwner(x.todo)).length;
+  const needsCount = items.filter((x) => rolePipelineDockOwnsCount(x.todo, x.hasLiveAsk)).length;
   const autoCount = items.filter((x) => rolePipelineAutoProcessing(x.todo)).length;
   const reworkCount = items.filter((x) => rolePipelineAutoProcessing(x.todo) && rolePipelineEffectiveState(x.todo.role_pipeline) === "rework").length;
   const titleSuffix = needsCount > 0
@@ -465,7 +470,7 @@ function PipelineExpandedPanel({
         <Icon name="workflow" size={14} className="shrink-0 text-ink-3" />
         <h2 id={headingId} className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">
           {t("role-pipeline.dock_title_multi", { count: items.length })}
-          {titleSuffix && <span className={cx("font-normal", needsCount > 0 || reworkCount > 0 ? "text-orange" : "text-ink-3")}>{titleSuffix}</span>}
+          {titleSuffix && <span className={cx("font-normal", ownerNeeds > 0 || reworkCount > 0 ? "text-orange" : "text-ink-3")}>{titleSuffix}</span>}
         </h2>
         <Button
           tone="quiet"

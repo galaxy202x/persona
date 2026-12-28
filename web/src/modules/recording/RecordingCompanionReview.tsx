@@ -37,7 +37,10 @@ export function RecordingCompanionReview({
   onJump: (lineId: string) => void;
 }) {
   const heading = useId();
-  const [filter, setFilter] = useState<FilterKind>("all");
+  const [filterState, setFilterState] = useState<{ id: string; value: FilterKind }>(() => ({
+    id: detail.id,
+    value: "all",
+  }));
 
   const explanations = useMemo(
     () => (Array.isArray(detail.explanations) ? detail.explanations.filter((x) => x && x.term && x.explanation) : []),
@@ -76,13 +79,14 @@ export function RecordingCompanionReview({
 
   if (items.length === 0) return null;
 
+  const hasBoth = explanations.length > 0 && asks.length > 0;
+  const filter: FilterKind = hasBoth && filterState.id === detail.id ? filterState.value : "all";
   const visible = items.filter((it) => {
     if (filter === "explanations") return it.kind === "explanation";
     if (filter === "asks") return it.kind === "ask";
     return true;
   });
 
-  const hasBoth = explanations.length > 0 && asks.length > 0;
   const canJump = !rec.trimmedAt && rec.lines.some((l) => !l.bookmark);
 
   return (
@@ -100,7 +104,7 @@ export function RecordingCompanionReview({
             compact
             label={t("recording.companion_review_title")}
             value={filter}
-            onChange={setFilter}
+            onChange={(value) => setFilterState({ id: detail.id, value })}
             options={[
               { v: "all", label: t("recording.companion_review_tab_all", { count: items.length }), testId: "companion-review-tab-all" },
               { v: "explanations", label: t("recording.companion_review_tab_explanations", { count: explanations.length }), testId: "companion-review-tab-explanations" },

@@ -88,6 +88,9 @@ func (c *apiClient) call(ctx context.Context, method, path string, query url.Val
 	// No permanent-copy redirect: credentials stay on the configured public API origin.
 	res, err := c.http.Do(req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
 			return fmt.Errorf("%w: timeout", errUnreachable)
@@ -98,6 +101,9 @@ func (c *apiClient) call(ctx context.Context, method, path string, query url.Val
 	const limit = 4 << 20
 	data, readErr := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if readErr != nil {
+		if errors.Is(readErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
 		return errUnreachable
 	}
 	if int64(len(data)) > limit {
@@ -187,7 +193,7 @@ func (c *apiClient) search(ctx context.Context, collectionID int64, query, sort 
 			return page{}, err
 		}
 		combined.Items = append(combined.Items, result.Items...)
-		combined.Count, combined.Page = result.Count, result.Page
+		combined.Count, combined.Page = result.Count, pageNumber+n
 		if len(result.Items) < 50 {
 			break
 		}

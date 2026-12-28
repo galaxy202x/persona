@@ -552,13 +552,17 @@ export function ChatScene({
   const taskTrayExpanded = activeRegionId === "core/conversation.task-tray" || showHidden;
   const taskTrayCapsules = shown(taskTrayBarEntry)
     ? chatTaskTrayRegion.items.filter(
-        (e) => e.item.id !== "core/conversation.task-tray-bar" && shown(e),
+        (e) =>
+          e.item.id !== "core/conversation.task-tray-bar" &&
+          e.item.id !== "core/conversation.decision-reply-images" &&
+          shown(e),
       ).filter(
         (e) => taskTrayExpanded || PRIMARY_TRAY_IDS.has(e.item.id) || focusedItemId === e.item.id,
       )
     : [];
 
   const backgroundActivityEntry = entryOf(messageProcessBlocksRegion, "core/message.background-activity");
+  const turnMemoryEntry = entryOf(messageProcessBlocksRegion, "core/message.turn-memory");
   const visibleProcessBlocks = messageProcessBlocksRegion.items.filter(
     (e) => e.item.visibilityLocked || e.visibility !== "hidden" || showHidden,
   );
@@ -783,6 +787,25 @@ export function ChatScene({
                   const id = entry.item.id;
                   const ghost = !entry.item.visibilityLocked && showHidden && entry.visibility === "hidden";
                   const focused = focusedItemId === id;
+                  if (id === "core/message.turn-memory") {
+                    return shown(turnMemoryEntry) && (
+                      <button
+                        key={id}
+                        type="button"
+                        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 self-start rounded-full border border-line bg-inset px-2.5 py-1 text-left text-label font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
+                        data-turn-memory="2"
+                        data-ui-placement={entry.item.id}
+                        data-ui-focused={focused ? "true" : undefined}
+                        data-ui-ghost={ghost ? "true" : undefined}
+                        onClick={pickItem("core/message.process-blocks", entry.item.id)}
+                      >
+                        <Icon name="sparkles" size={13} className="shrink-0 text-ai" />
+                        <span className="min-w-0 truncate tabular-nums">
+                          {t("settings-ui-layout.sample_turn_memory")}
+                        </span>
+                      </button>
+                    );
+                  }
                   if (id === "core/message.thinking-block") {
                     return (
                       <button

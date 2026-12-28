@@ -12,6 +12,7 @@
   "guide.long_connection": "在 API 配置里把连接方式选为「使用长连接」，获取机器人的 BotID 和 Secret。",
   "login.bot_id_label": "BotID",
   "login.bot_id_placeholder": "智能机器人的 BotID",
+  "login.canceled": "已退出登录，这次绑定已取消。请重新绑定。",
   "login.creds_hint": "在企业微信管理后台创建智能机器人，配置模式选 API 模式、连接方式选「使用长连接」，然后复制 BotID 和 Secret。同一个机器人同时只能有一个程序保持长连接。",
   "login.creds_missing": "请同时填写 BotID 和 Secret",
   "login.creds_refused": "企业微信没有接受这组凭证：{error}",

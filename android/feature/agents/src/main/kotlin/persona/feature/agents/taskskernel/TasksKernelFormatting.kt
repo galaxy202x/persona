@@ -145,6 +145,7 @@ object TasksKernelFormat {
         CoreTaskNeedsKind.Tool -> R.string.agents_tasks_kernel_needs_tool
         CoreTaskNeedsKind.Secret -> R.string.agents_tasks_kernel_needs_secret
         CoreTaskNeedsKind.Form -> R.string.agents_tasks_kernel_needs_form
+        CoreTaskNeedsKind.Terminal -> R.string.agents_tasks_kernel_needs_terminal
         is CoreTaskNeedsKind.Unknown -> null
     }
 

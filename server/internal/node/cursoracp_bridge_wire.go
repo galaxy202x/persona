@@ -75,7 +75,7 @@ func (rh *RuntimeHost) runCursorACPBridge(ctx context.Context) error {
 	defer cancel()
 	hostEnd, bridgeEnd := net.Pipe()
 	go func() {
-		rh.serveConn(ctx, hostEnd, "", "")
+		rh.serveConn(ctx, hostEnd, "")
 		cancel()
 	}()
 	home := userHome()

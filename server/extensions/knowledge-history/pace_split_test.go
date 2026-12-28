@@ -660,7 +660,7 @@ func TestHistoryLocalPacerSafetyGates(t *testing.T) {
 			Years: []historyAnchorYear{{Year: end.Year(), Since: cut, Until: end,
 				Periods: []historyAnchorPeriod{{Since: cut, Until: end}}}},
 		})
-		if _, err := ht.driver.Call(context.Background(), "kb_history_resume",
+		if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume",
 			[]byte(`{"source":"chat","slow":true}`)); err != nil {
 			t.Fatalf("kb_history_resume(slow=true): %v", err)
 		}
@@ -1158,7 +1158,7 @@ func TestHistoryDualTrackRemoteHoldWakesOnRequeueDeferred(t *testing.T) {
 				}
 				if !requeued && ht.clock.Now().Sub(runStart) >= historyWaitStep {
 					requeued = true
-					if _, err := ht.driver.Call(ctx, "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
+					if _, err := ht.driver.control.Call(ctx, "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
 						t.Errorf("kb_history_resume: %v", err)
 					}
 				}

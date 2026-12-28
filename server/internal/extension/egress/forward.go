@@ -39,6 +39,9 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, ext string, dial
 	_ = http.NewResponseController(w).EnableFullDuplex()
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
+		if r.Context().Err() != nil {
+			w.Header().Set("Connection", "close")
+		}
 		http.Error(w, "persona: "+err.Error(), http.StatusBadGateway)
 		return
 	}

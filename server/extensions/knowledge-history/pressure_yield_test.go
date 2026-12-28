@@ -350,7 +350,7 @@ func TestStandaloneDriverWithoutPressureProviderDegradesSafely(t *testing.T) {
 	}
 	// Embedding testHost inside a struct that does NOT expose PressureProvider via
 	// an explicit wrapper tests the fallback wiring in NewDriver.newRun.
-	d := NewDriver(minimalHost{}, "standalone")
+	d := testDriver(minimalHost{}, "standalone")
 	r := d.newRun(t.TempDir())
 	if r.pressureProbe == nil {
 		t.Fatal("standalone driver should install local OS fallback probe")

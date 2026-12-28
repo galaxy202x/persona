@@ -5,6 +5,7 @@
     <string name="designsystem_perm_reason_unverified_agent_unknown_any">Persona 认不出这项任务的启动器会运行哪个 Agent，没法替你核对权限。</string>
     <string name="designsystem_perm_reason_unverified_agent_settings">这个 Agent 的权限由它自己的设置决定，Persona 没法在这里替你放行。</string>
     <string name="designsystem_perm_reason_unverified_offline">%1$s 现在没连上。</string>
+    <string name="designsystem_perm_reason_unverified_launch_failed">无法在 %1$s 上完成这项任务的启动前检查。</string>
     <string name="designsystem_perm_reason_unverified_target">Persona 没法提前定下这项任务要用的电脑、文件夹或启动器。</string>
     <string name="designsystem_perm_reason_unverified_card_outdated">这张卡和任务现在的会话或文件夹对不上了。</string>
     <string name="designsystem_perm_reason_unverified_refresh">暂时无法确认执行权限，请刷新后重试。</string>
@@ -13,6 +14,8 @@
     <string name="designsystem_perm_reason_unverified_next_agent_settings">要继续：让 Persona 关掉这项只读任务，另开一个新任务来做。</string>
     <string name="designsystem_perm_reason_unverified_next_offline">等它连上后再开，或者点「编辑」换一台电脑。</string>
     <string name="designsystem_perm_reason_unverified_next_offline_decision">等它连上后再选这一项。要换电脑，就让 Persona 另开一个新任务。</string>
+    <string name="designsystem_perm_reason_unverified_next_launch_failed">点「编辑」调整电脑、模型或启动设置，或者跟 Persona 说要怎么改。</string>
+    <string name="designsystem_perm_reason_unverified_next_launch_failed_decision">要继续：检查这台电脑的启动设置，或让 Persona 换个模型或电脑另开一个新任务。</string>
     <string name="designsystem_perm_reason_unverified_next_target">点「编辑」选好电脑，或者跟 Persona 说要怎么调整。</string>
     <string name="designsystem_perm_reason_unverified_next_target_decision">要继续：让 Persona 关掉这项只读任务，另开一个新任务，说清在哪台电脑、哪个文件夹里做。</string>
     <string name="designsystem_perm_reason_unverified_next_card_outdated">刷新后还是这样，就让 Persona 重新发一张卡。</string>

@@ -607,7 +607,7 @@ test('AssistantNotificationsStore: fetches interactions/history, supports /runs 
               ]
             };
           }
-          if (path === '/api/v1/push/ln-mode') return { enabled: false };
+          if (path === '/api/v1/push/grading') return { enabled: false };
           if (path.startsWith('/api/v1/interactions/history?')) {
             return {
               interactions: [

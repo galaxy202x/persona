@@ -10,16 +10,5 @@
   },
   "web/src/lib/personal-todos-address.ts": {
     "PERSONAL_TODOS_PAGE/personal-todos": 1
-  },
-  "web/src/lib/sidebar-pages.ts": {
-    "TOP_PAGES/home": 1,
-    "TOP_PAGES/inbox": 1,
-    "TOP_PAGES/kb": 1,
-    "TOP_PAGES/machines": 1,
-    "TOP_PAGES/personal-todos": 1,
-    "TOP_PAGES/routines": 1,
-    "TOP_PAGES/settings": 1,
-    "TOP_PAGES/tasks": 1,
-    "TOP_PAGES/todos": 1
   }
 }

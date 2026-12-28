@@ -1,4 +1,4 @@
-Create or update a direction OKR cycle and its metric, environment-series and measurement definitions. Use expected_revision 0 to create and the current revision to update. Activating a cycle requires target_accepted. Give each metric its baseline, target and definition_version, and each series its env_fingerprint, role and positive expected_cadence (nanoseconds). To configure automated collection, draft a versioned measurement definition (script, declared_read_scope, fact_spec and expected_cadence); it runs only after owner approval, and any change requires fresh approval. Producer-supplied attribution state or delta values are not accepted.{{template "shared/mcp_language" .}}
+Create or update a direction OKR cycle and its key-result judgments, metric, environment-series and measurement definitions. Use expected_revision 0 to create and the current revision to update. Activating a cycle requires target_accepted. Key results (`key_results`, at most 8 ordered entries) are the lead's judgments: each needs a stable unique `id`, a one-sentence `title`, a closed `status` of `met`/`partial`/`not_met`/`paused`, `acceptance` and `reason`; `gap` may be empty when met, and `next` is plain text without date fields. Omit `key_results` on an update to keep the stored list unchanged (older callers do not delete it); send an empty array to clear it. Metric definitions are optional: a cycle may carry key results with no metrics, and `metric_ids` on a key result may only reference metrics defined on the same cycle. Give each metric its baseline, optional target and definition_version, and each series its env_fingerprint, role and positive expected_cadence (nanoseconds). To configure automated collection, draft a versioned measurement definition (script, declared_read_scope, fact_spec and expected_cadence); it runs only after owner approval, and any change requires fresh approval.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -21,7 +21,77 @@ Create or update a direction OKR cycle and its metric, environment-series and me
         "status": {"type": "string", "enum": ["draft", "active", "paused", "completed", "archived"]},
         "period_start": {"type": "string", "format": "date-time"},
         "period_end": {"type": "string", "format": "date-time"},
-        "previous_cycle_id": {"type": "string"}
+        "previous_cycle_id": {"type": "string"},
+        "key_results": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "Lead judgments for this cycle. Omit on update to preserve; empty array clears.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "status", "acceptance", "reason"],
+            "properties": {
+              "id": {"type": "string", "maxLength": 128},
+              "title": {"type": "string", "maxLength": 200},
+              "status": {"type": "string", "enum": ["met", "partial", "not_met", "paused"]},
+              "acceptance": {"type": "string", "maxLength": 2000},
+              "reason": {"type": "string", "maxLength": 2000},
+              "gap": {"type": "string", "maxLength": 2000},
+              "next": {"type": "string", "maxLength": 2000},
+              "evidence": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["title", "url"],
+                  "properties": {
+                    "title": {"type": "string", "maxLength": 200},
+                    "url": {"type": "string", "maxLength": 2048}
+                  }
+                }
+              },
+              "verified_commit": {"type": "string", "maxLength": 128},
+              "verified_at": {"type": "string", "format": "date-time"},
+              "metric_ids": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+            }
+          }
+        }
+      }
+    },
+    "key_results": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Lead judgments for this cycle. Omit on update to preserve; empty array clears.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "status", "acceptance", "reason"],
+        "properties": {
+          "id": {"type": "string", "maxLength": 128},
+          "title": {"type": "string", "maxLength": 200},
+          "status": {"type": "string", "enum": ["met", "partial", "not_met", "paused"]},
+          "acceptance": {"type": "string", "maxLength": 2000},
+          "reason": {"type": "string", "maxLength": 2000},
+          "gap": {"type": "string", "maxLength": 2000},
+          "next": {"type": "string", "maxLength": 2000},
+          "evidence": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["title", "url"],
+              "properties": {
+                "title": {"type": "string", "maxLength": 200},
+                "url": {"type": "string", "maxLength": 2048}
+              }
+            }
+          },
+          "verified_commit": {"type": "string", "maxLength": 128},
+          "verified_at": {"type": "string", "format": "date-time"},
+          "metric_ids": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+        }
       }
     },
     "metrics": {
@@ -38,7 +108,6 @@ Create or update a direction OKR cycle and its metric, environment-series and me
           "direction": {"type": "string", "enum": ["lower_is_better", "higher_is_better"]},
           "baseline": {"type": "number"},
           "target": {"type": "number"},
-          "budget_limit": {"type": "number"},
           "definition_version": {"type": "string"},
           "measurement_scope": {"type": "string"},
           "ratio_scope": {
@@ -49,16 +118,6 @@ Create or update a direction OKR cycle and its metric, environment-series and me
               "numerator_id": {"type": "string"},
               "denominator_id": {"type": "string"},
               "population_id": {"type": "string"}
-            }
-          },
-          "noise_policy": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "absolute_threshold": {"type": "number", "minimum": 0},
-              "relative_threshold": {"type": "number", "minimum": 0},
-              "min_sample_count": {"type": "integer", "minimum": 0},
-              "confirmation_windows": {"type": "integer", "minimum": 0}
             }
           }
         }

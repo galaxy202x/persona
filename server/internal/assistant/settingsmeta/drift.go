@@ -38,7 +38,7 @@ func (s Sidecar) Compare(client *assistantwire.SettingsClientSchema) (*assistant
 		}
 		keys[entry.Key] = entry.Default
 	}
-	view := catalog()
+	view := s.mergedCatalog()
 	report := &assistantwire.SettingsDrift{CatalogHash: view.CatalogHash}
 	for _, entry := range view.Entries {
 		value, ok := keys[entry.Key]

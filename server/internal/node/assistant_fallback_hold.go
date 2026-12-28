@@ -88,11 +88,6 @@ func (d w12FallbackDeps) Unavailable() map[string]time.Time {
 }
 func (d w12FallbackDeps) OneMillionSuffix() string { return oneMillionSuffix }
 
-// recoveryChoice projects the root execution's identity onto the node-free policy value.
-func recoveryChoice(e modelExecution) assistantrecovery.Choice {
-	return nodeassistant.Choice(e.Execution)
-}
-
 // sameModelChoice: two requests for the same model, whatever the message around them.
 func sameModelChoice(a, b modelExecution) bool {
 	return nodeassistant.SameChoice(a.Execution, b.Execution)

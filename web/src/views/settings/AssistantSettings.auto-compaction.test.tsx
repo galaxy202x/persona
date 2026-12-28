@@ -279,3 +279,13 @@ it("guards against same-tick double-submit, malformed replies, and unmount while
   expect(warn).not.toHaveBeenCalled();
   warn.mockRestore();
 });
+
+it("keeps legacy AssistantSettings independent from Settings v2 compaction draft storage", async () => {
+  sessionStorage.clear();
+  await render();
+  await edit(input("release"), "29");
+  expect(sessionStorage.length).toBe(0);
+  const unload = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(false);
+});

@@ -94,13 +94,6 @@ export interface XiaoYiPushItem {
   createdAtMs: number;
 }
 
-export interface XiaoYiTranscriptEntry {
-  seq: number;
-  kind: string;
-  role: string;
-  text: string;
-}
-
 export interface XiaoYiAssistantAnswer {
   text: string;
   maxSeq: number;
@@ -225,7 +218,7 @@ export interface XiaoYiSwarmSummary {
 
 export interface XiaoYiVoiceCapturePlan {
   ok: boolean;
-  errorCode: 'xy2_capture_empty' | 'xiaoyi_unlock_required' | 'xiaoyi_needs_screen' | '';
+  errorCode: 'xy2_capture_empty' | 'xiaoyi_unlock_required' | 'xiaoyi_needs_screen' | 'xiaoyi_draft_too_long' | '';
   target: 'todo' | 'draft';
   title: string;
   notes: string;
@@ -250,7 +243,10 @@ import {
   isOptInHubModuleAllowed
 } from './HubModules.ts';
 import { sha256Hex } from './DraftSha256.ts';
-import { buildXiaoYiRouteUri, createXiaoYiRoute } from './XiaoYiRoutes.ts';
+import { buildXiaoYiRouteUri, createXiaoYiRoute, checkedXiaoYiDraftUri } from './XiaoYiRoutes.ts';
+import type { XiaoYiTranscriptEntry } from './XiaoYiDelivery.ts';
+export type { XiaoYiTranscriptEntry } from './XiaoYiDelivery.ts';
+export { XiaoYiReplyWindow, xiaoYiDelivery, xiaoYiIntentStatus } from './XiaoYiDelivery.ts';
 
 export { HUB_MODULES_MARKER, HUB_MODULE_PREFIX, RECORDING_MODULE_FEATURE, extractPublishedModules };
 
@@ -663,6 +659,7 @@ export function formatXiaoYiError(code: string, host: string = '', target: strin
     'xiaoyi_no_online_machine',
     'xiaoyi_no_live_session',
     'xiaoyi_hub_update_required',
+    'xiaoyi_draft_too_long',
     'xiaoyi_need_app_for_new_session',
     'xiaoyi_nothing_pending',
     'xiaoyi_needs_screen',
@@ -874,7 +871,7 @@ export function buildXiaoYiScopedDeepLink(
     route.session = safeSession;
   }
   if (dest === 'share' && text && !hasSensitiveXiaoYiText(text)) {
-    route.text = text;
+    return checkedXiaoYiDraftUri(profileId, managerId, text);
   }
   return buildXiaoYiRouteUri(route);
 }
@@ -1382,7 +1379,7 @@ export function planXiaoYiVoiceCapture(
       redacted: true
     };
   }
-  const cleanedText = sanitizeXiaoYiMultiline(rawText, target === 'todo' ? XIAOYI_CAPTURE_TITLE_MAX : XIAOYI_CAPTURE_BODY_MAX);
+  const cleanedText = target === 'draft' ? normText : sanitizeXiaoYiMultiline(rawText, XIAOYI_CAPTURE_TITLE_MAX);
   const cleanedNotes = sanitizeXiaoYiMultiline(rawNotes, XIAOYI_CAPTURE_BODY_MAX);
   if (!cleanedText) {
     return {
@@ -1411,6 +1408,12 @@ export function planXiaoYiVoiceCapture(
         redacted: true
       };
     }
+    const uri = validXiaoYiText(rawText, XIAOYI_CAPTURE_BODY_MAX)
+      ? checkedXiaoYiDraftUri(profileId, managerId, cleanedText) : '';
+    if (!uri) {
+      return { ok: false, errorCode: 'xiaoyi_draft_too_long', target: 'draft', title: '', notes: '',
+        draftText: '', deepLinkUri: '', autoSend: false, redacted: true };
+    }
     return {
       ok: true,
       errorCode: '',
@@ -1418,7 +1421,7 @@ export function planXiaoYiVoiceCapture(
       title: '',
       notes: '',
       draftText: cleanedText,
-      deepLinkUri: buildXiaoYiScopedDeepLink('share', profileId, managerId, '', '', cleanedText),
+      deepLinkUri: uri,
       autoSend: false,
       redacted: false
     };

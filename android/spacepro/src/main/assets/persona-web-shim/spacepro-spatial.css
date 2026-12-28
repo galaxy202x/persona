@@ -1,0 +1,138 @@
+/* Space Pro headset WebView refinements for the Mac Persona web UI.
+ * This file only tunes presentation; it must not replace Mac design tokens.
+ */
+
+:root {
+  --spacepro-line: #e4e4e9;
+  --spacepro-ink: #111113;
+  --spacepro-surface: #ffffff;
+  --spacepro-page: #f7f7f9;
+  --spacepro-canvas: #f1f1f4;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  overscroll-behavior: none;
+  background: var(--spacepro-page);
+}
+
+/* Keep thin, quiet scrollbars in the headset while retaining visible drag affordance. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c8c8d0 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #c8c8d0;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 8px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #a9a9b2;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* Ray/touch targeting: increase only compact icon controls slightly without changing desktop layout metrics. */
+button,
+a,
+[role="button"],
+[role="menuitem"],
+[role="tab"],
+summary,
+input[type="checkbox"],
+input[type="radio"] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  button,
+  a[href],
+  [role="button"],
+  [role="menuitem"],
+  [role="tab"] {
+    min-height: 30px;
+  }
+
+  .group\/row,
+  [data-testid="todo-row"],
+  [data-item] {
+    min-height: 34px;
+  }
+}
+
+/* Preserve focus visibility for spatial ray interaction without adding colored bubbles. */
+:focus-visible {
+  outline: 2px solid var(--spacepro-ink);
+  outline-offset: 1px;
+}
+
+/* The Electron/Mac traffic-light drag reserve is absent in PICO WebView. Remove only empty titlebar spacing. */
+[data-mac-chrome],
+.mac-titlebar,
+.titlebar-drag,
+[data-electron-drag] {
+  -webkit-app-region: no-drag !important;
+}
+
+/* The PICO WebView has no macOS traffic lights. Remove Electron-only titlebar inset and drag padding. */
+html[data-spacepro-webview="1"]:root,
+html[data-spacepro-webview="1"] {
+  --mac-titlebar-inset: 0px !important;
+}
+
+@media (width >= 64rem) {
+  html[data-spacepro-webview="1"] [data-app-shell][data-mac-bay="expanded"] [data-sidebar-root],
+  html[data-spacepro-webview="1"] [data-app-shell][data-sidebar-animating="1"][data-mac-chrome="windowed"] [data-sidebar-root] {
+    padding-top: 0 !important;
+  }
+
+  html[data-spacepro-webview="1"] [data-app-shell][data-mac-bay="rail"] [data-sidebar-rail],
+  html[data-spacepro-webview="1"] [data-app-shell][data-sidebar-animating="1"][data-mac-chrome="windowed"] [data-sidebar-rail] {
+    padding-top: 0 !important;
+  }
+
+  html[data-spacepro-webview="1"] [data-app-shell]:is([data-mac-bay="rail"], [data-mac-bay="hidden"]) > main > .min-h-0 :is(header.h-14, header[data-terminal-header]),
+  html[data-spacepro-webview="1"] [data-app-shell][data-sidebar-animating="1"][data-mac-chrome="windowed"] > main > .min-h-0 :is(header.h-14, header[data-terminal-header]) {
+    padding-left: 0 !important;
+  }
+}
+
+/* Avoid accidental text selection on repeated ray clicks in dense desktop chrome. */
+[data-app-shell] header,
+[data-sidebar-column],
+[role="toolbar"],
+nav[aria-label] {
+  user-select: none;
+}
+
+/* Keep the native floating spatial capsule in the lower-left safe area without covering sidebar history/settings. */
+html[data-spacepro-webview="1"] [data-sidebar-root] {
+  padding-bottom: 56px !important;
+}
+
+html[data-spacepro-webview="1"] [data-sidebar-scroller] {
+  padding-bottom: 56px !important;
+}

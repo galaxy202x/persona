@@ -28,6 +28,12 @@ type hubNotifier interface{ Invalidate(string) error }
 
 func newApp() *app { return &app{client: newClient("", ""), receipts: newWriteStore("")} }
 
+func (a *app) snapshot() (*client, hubNotifier, *writeStore) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.client, a.hub, a.receipts
+}
+
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	if strings.TrimSpace(in.Secrets["api_token"]) == "" {
 		a.clearCredential()
@@ -68,9 +74,15 @@ func (a *app) clearCredential() {
 	}
 }
 
-func (a *app) record(err error) {
+func (a *app) record(c *client, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if c != nil && a.client != c {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {
@@ -82,7 +94,7 @@ func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	state := "ok"
-	if a.client.token == "" {
+	if a.client == nil || a.client.token == "" {
 		state = "not_configured"
 	}
 	out := map[string]any{"state": state, "account": "monday 个人工作项"}

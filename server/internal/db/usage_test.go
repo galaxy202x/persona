@@ -549,3 +549,24 @@ func TestUsageByDir(t *testing.T) {
 		}
 	}
 }
+
+// A temporary folder's temp never replaces another resolution of its directory (a worktree removed since keeps its
+// repository), while a repository replaces temp (#16827).
+func TestUsageDirsTempKeepsRepository(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	wt := proto.UsageDir{Dir: "/tmp/app-lane-x", Project: "git:github.com/acme/app", Name: "acme/app", Host: "github.com", Place: "/tmp/app-lane-x", Worktree: true}
+	if err := d.PutUsageDirs(ctx, "m", []proto.UsageDir{wt, {Dir: "/tmp/scratch", Project: "temp"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PutUsages(ctx, []UsageWrite{{Machine: "m", Dirs: []proto.UsageDir{{Dir: wt.Dir, Project: "temp"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutUsageDirs(ctx, "m", []proto.UsageDir{{Dir: wt.Dir, Project: "temp"}, {Dir: "/tmp/scratch", Project: wt.Project,
+		Name: wt.Name, Host: wt.Host, Place: "/tmp/scratch"}}); err != nil {
+		t.Fatal(err)
+	}
+	dirs, err := d.UsageDirs(ctx)
+	if err != nil || len(dirs) != 2 || dirs[0].UsageDir != wt || dirs[1].Dir != "/tmp/scratch" || dirs[1].Project != wt.Project {
+		t.Fatalf("dirs = %+v, %v", dirs, err)
+	}
+}

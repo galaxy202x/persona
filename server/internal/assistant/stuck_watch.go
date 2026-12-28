@@ -298,7 +298,7 @@ func (s *Service) realProgressAt(agents []proto.Session) time.Time {
 // stuckStartQueued reports a start that is waiting or on its way. Its queue reports wait details independently.
 func (s *Service) stuckStartQueued(ctx context.Context, t Todo) bool {
 	if len(t.Agents) > 0 {
-		return s.taskStartOnWay(t.ID)
+		return s.taskStartInFlight(t.ID)
 	}
 	_, waiting := s.stuckStart(ctx, t, nil)
 	return waiting
@@ -307,7 +307,7 @@ func (s *Service) stuckStartQueued(ctx context.Context, t Todo) bool {
 // stuckStart checks a no-Agent to-do against the current execution binding. A reused to-do keeps its original
 // PlanID (possibly empty), and an open plan card has no execution binding.
 func (s *Service) stuckStart(ctx context.Context, t Todo, history func(context.Context) ([]*TaskPlan, error)) (dispatchedAt time.Time, waiting bool) {
-	if s.taskStartOnWay(t.ID) {
+	if s.taskStartInFlight(t.ID) {
 		return time.Time{}, true
 	}
 	p, i, err := s.currentPlanAssignmentIn(ctx, t, history)

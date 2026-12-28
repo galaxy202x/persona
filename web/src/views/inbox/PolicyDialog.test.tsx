@@ -6,10 +6,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type InboxItem, type InboxPolicy } from "../../lib/inbox";
 import { policyFor, policySummary } from "../../lib/inbox-page";
-import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { resetRoster, setRoster } from "../../lib/managers";
 
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
-import { PolicyDialog, RulesDialog } from "./PolicyDialog";
+import { openPolicyDialog, PolicyDialog, PolicyDialogHost, RulesDialog } from "./PolicyDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,6 +68,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  resetRoster();
   resetManagerChoice();
 });
 
@@ -156,5 +158,160 @@ describe("收件箱规则", () => {
     act(() => button("移除")!.click());
     await flush();
     expect(managerOf("PATCH", "/api/v1/inbox/policies/p1")).toBeNull();
+  });
+
+  it("deduplicates rapid double-clicks on Save and does not close a replacement PolicyDialogHost target when an earlier save settles", async () => {
+    let resolveSave!: () => void;
+    let postCount = 0;
+    fetcher.mockImplementation(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url === "/api/v1/settings/inbox-twin") return Response.json({ error: "not found" }, { status: 404 });
+      if (url === "/api/v1/inbox/policies" && (init?.method ?? "GET") === "GET") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ policies: [] }) };
+      }
+      if (url === "/api/v1/inbox/policies" && init?.method === "POST") {
+        postCount += 1;
+        await new Promise<void>((r) => { resolveSave = r; });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ policy: policy(JSON.parse(init.body ?? "{}")) }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    });
+
+    act(() => root.render(<PolicyDialogHost />));
+    try {
+      act(() => openPolicyDialog({ item: item(), option: sender, source: "lark" }));
+      await flush();
+      act(() => button("始终需要你")!.click());
+      const saveBtn = button("保存")!;
+      act(() => {
+        saveBtn.click();
+        saveBtn.click();
+      });
+      expect(postCount).toBe(1);
+
+      // User cancels the first dialog while the save is still in flight and opens another rule dialog.
+      act(() => button("取消")!.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      act(() => openPolicyDialog({ item: item({ id: "lark:c2:2", title: "Other" }), option: chat, source: "lark" }));
+      await flush();
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+      // When the first dialog's in-flight save settles, it must not close the replacement dialog.
+      await act(async () => { resolveSave(); });
+      await flush();
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    } finally {
+      const cancel = button("取消");
+      if (cancel) act(() => cancel.click());
+    }
+  });
+
+  it("clears stale rules and ignores late responses across manager switches in RulesDialog", async () => {
+    setRoster({
+      default: "m-a",
+      managers: [
+        { id: "m-a", name: "Manager A", online: true },
+        { id: "m-b", name: "Manager B", online: true },
+      ],
+    });
+    chooseManager("m-a");
+
+    let resolveA!: (policies: InboxPolicy[]) => void;
+    let resolveB!: (policies: InboxPolicy[]) => void;
+    fetcher.mockImplementation(async (url: string, init?: { method?: string; headers?: HeadersInit }) => {
+      if (url === "/api/v1/inbox/policies" && (init?.method ?? "GET") === "GET") {
+        const mgr = new Headers(init?.headers).get("X-Persona-Manager");
+        const policies = await new Promise<InboxPolicy[]>((resolve) => {
+          if (mgr === "m-a") resolveA = resolve;
+          else resolveB = resolve;
+        });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ policies }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    });
+
+    act(() => root.render(<RulesDialog onClose={() => {}} />));
+    await flush();
+
+    // Switch to Manager B before Manager A responds, then let B resolve first and A resolve late.
+    act(() => chooseManager("m-b"));
+    await flush();
+    await act(async () => { resolveB([policy({ id: "pb", name: "Rule B", tier: "action", manager: "m-b" })]); });
+    await flush();
+    expect(document.querySelector('[data-policy="pb"]')).not.toBeNull();
+
+    await act(async () => { resolveA([policy({ id: "pa", name: "Rule A", tier: "fyi", manager: "m-a" })]); });
+    await flush();
+    expect(document.querySelector('[data-policy="pb"]')).not.toBeNull();
+    expect(document.querySelector('[data-policy="pa"]')).toBeNull();
+
+    // Switching back to Manager A immediately hides Manager B's rules while A is loading.
+    act(() => chooseManager("m-a"));
+    expect(document.querySelector('[data-policy="pb"]')).toBeNull();
+  });
+
+  it("skips background reloads while editing a rule and prevents stale reads from overwriting edited rules", async () => {
+    const resolvers: Array<(policies: InboxPolicy[]) => void> = [];
+    fetcher.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === "/api/v1/settings/inbox-twin") return Response.json({ error: "not found" }, { status: 404 });
+      if (url === "/api/v1/inbox/policies" && (init?.method ?? "GET") === "GET") {
+        const policies = await new Promise<InboxPolicy[]>((resolve) => { resolvers.push(resolve); });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ policies }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    });
+
+    act(() => root.render(<><RulesDialog onClose={() => {}} /><PolicyDialogHost /></>));
+    try {
+      await flush();
+      expect(resolvers).toHaveLength(1);
+      await act(async () => { resolvers[0]([policy({ id: "p1", name: "Rule 1", tier: "fyi" })]); });
+      await flush();
+      expect(document.querySelector('[data-policy="p1"]')?.textContent).toContain("知悉");
+
+      // Clicking Edit opens PolicyDialog and must NOT start a redundant RulesDialog GET.
+      act(() => button("编辑")!.click());
+      await flush();
+      expect(resolvers).toHaveLength(1);
+
+      // Closing the edit dialog triggers one fresh GET; even if an older retry GET existed it must not overwrite.
+      act(() => button("取消")!.click());
+      await flush();
+      expect(resolvers).toHaveLength(2);
+      await act(async () => { resolvers[1]([policy({ id: "p1", name: "Rule 1", tier: "action" })]); });
+      await flush();
+      expect(document.querySelector('[data-policy="p1"]')?.textContent).toContain("始终需要你");
+    } finally {
+      const cancel = button("取消");
+      if (cancel) act(() => cancel.click());
+    }
+  });
+
+  it("deduplicates rapid double-clicks on Remove in RulesDialog", async () => {
+    listed = [policy({ id: "p1", tier: "fyi", source_name: "飞书" })];
+    let deleteCount = 0;
+    let resolveDelete!: () => void;
+    fetcher.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === "/api/v1/inbox/policies" && (init?.method ?? "GET") === "GET") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ policies: listed }) };
+      }
+      if (url === "/api/v1/inbox/policies/p1" && init?.method === "DELETE") {
+        deleteCount += 1;
+        await new Promise<void>((r) => { resolveDelete = r; });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    });
+
+    act(() => root.render(<RulesDialog onClose={() => {}} />));
+    await flush();
+    const removeBtn = button("移除")!;
+    act(() => {
+      removeBtn.click();
+      removeBtn.click();
+    });
+    expect(deleteCount).toBe(1);
+    await act(async () => { resolveDelete(); });
+    await flush();
+    expect(document.querySelector('[data-policy="p1"]')).toBeNull();
   });
 });

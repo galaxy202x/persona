@@ -16,6 +16,13 @@ const CursorProgram = "cursor-agent"
 type WorkAgent struct {
 	Herdr   Family
 	Program string
+	// PlanMode reports that the pane CLI accepts Persona's plan permission mode.
+	PlanMode bool
+	// Orchestrator reports that the family accepts orchestrator planner/executor settings.
+	Orchestrator bool
+	// ReadonlyStartUnsupported reports that the terminal start rejects an enforced-readonly start or a
+	// dispatch-readonly resume of this family before the generic work-agent resume refusal.
+	ReadonlyStartUnsupported bool
 }
 
 // WorkAgentForFamily returns the terminal work-agent descriptor for the
@@ -27,9 +34,9 @@ func WorkAgentForFamily(family Family) (WorkAgent, bool) {
 	case FamilyPi:
 		return WorkAgent{Herdr: FamilyPi, Program: string(FamilyPi)}, true
 	case FamilyCursor:
-		return WorkAgent{Herdr: FamilyCursor, Program: CursorProgram}, true
+		return WorkAgent{Herdr: FamilyCursor, Program: CursorProgram, PlanMode: true}, true
 	case FamilyAgy:
-		return WorkAgent{Herdr: FamilyAgy, Program: string(FamilyAgy)}, true
+		return WorkAgent{Herdr: FamilyAgy, Program: string(FamilyAgy), PlanMode: true, Orchestrator: true, ReadonlyStartUnsupported: true}, true
 	default:
 		return WorkAgent{}, false
 	}

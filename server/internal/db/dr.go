@@ -803,15 +803,8 @@ func (d *DB) PromoteHubDBTx(ctx context.Context, promoteRef, selfHubID, operator
 			return err
 		}
 
-		// Follow global settings -> hub_settings lock order (settings.go:syncOlderHub).
-		var hasSharedSettings bool
-		if err := tx.QueryRow(ctx, `SELECT to_regclass('public.settings') IS NOT NULL`).Scan(&hasSharedSettings); err != nil {
+		if err := discardSharedEventLog(ctx, tx); err != nil {
 			return err
-		}
-		if hasSharedSettings {
-			if _, err := tx.Exec(ctx, `DELETE FROM settings WHERE key = 'hub.event_log'`); err != nil {
-				return err
-			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO hub_settings (key, value, updated_at) VALUES ($1, to_jsonb($2::text), now())
 			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, DRInstanceSettingKey, newInstance); err != nil {

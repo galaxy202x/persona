@@ -116,6 +116,7 @@ export class PhoneKnowledgeSelectionModel {
   private reads:number=0;
   private picks:number=0;
   private mapReads:number=0;
+  private activeMapBusyRead:number=0;
   private topicReads:number=0;
   private pickerKind:string='';
   private offEvents:(()=>void)|undefined;
@@ -138,7 +139,7 @@ export class PhoneKnowledgeSelectionModel {
     await Promise.all([this.load(),this.loadTopics()]);
   }
   close():void {
-    this.offEvents?.(); this.offEvents=undefined; this.epoch++; this.reads++; this.picks++; this.mapReads++; this.topicReads++; this.client=undefined;
+    this.offEvents?.(); this.offEvents=undefined; this.epoch++; this.reads++; this.picks++; this.mapReads++; this.activeMapBusyRead=0; this.topicReads++; this.client=undefined;
     this.loading=false; this.saving=false; this.problem=''; this.data={}; this.topicsOn=undefined; this.topicSaving=false;
     this.topicProblem=''; this.entries=[]; this.pickerBusy=false; this.pickerError=''; this.mapMode='topics'; this.mapRows=[]; this.mapDetails={}; this.mapBusy=false; this.mapError='';
   }
@@ -154,8 +155,9 @@ export class PhoneKnowledgeSelectionModel {
     return doc;
   }
   async load():Promise<void> {
-    const client=this.client, epoch=this.epoch, read=++this.reads;
+    const client=this.client, epoch=this.epoch;
     if (!client || !this.live(epoch) || this.saving) return;
+    const read=++this.reads;
     this.loading=true; this.problem='';
     try {
       const data=await client.repo().call(this.path(DOCUMENT));
@@ -182,17 +184,18 @@ export class PhoneKnowledgeSelectionModel {
     if (!edit(shown)) { this.problem='ks_changed'; return false; }
     if (!validSelection(shown)) { this.problem='ks_invalid'; return false; }
     if (same(shown,before)) return true;
-    this.reads++; this.loading=false; this.saving=true; this.problem=''; this.data=shown;
+    const read=++this.reads; this.loading=false; this.saving=true; this.problem=''; this.data=shown;
     const live=():boolean => this.live(epoch);
+    const ownsSlot=():boolean => this.epoch===epoch && this.reads===read;
     let rollback=before;
     try {
       const current=this.checked(await client.repo().call(path));
-      if (!live()) return false;
+      if (!live()) { if (ownsSlot()) this.data=rollback; return false; }
       rollback=current;
       const next=copy(current);
       if (!edit(next) || !validSelection(next)) { this.data=current; this.problem='ks_changed'; return false; }
       const saved=same(next,current) ? current : this.checked(await client.repo().call(path,'PUT',next,'',live,false,validSelection));
-      if (!live()) return false;
+      if (!live()) { if (ownsSlot()) this.data=rollback; return false; }
       this.data=saved;
       return true;
     } catch (failure) {
@@ -200,6 +203,8 @@ export class PhoneKnowledgeSelectionModel {
         const why=failure as Error;
         this.problem=why.message==='ks_future' ? 'ks_future' : this.selectionFailure(why,false);
         this.data=this.problem==='ks_future' || this.problem==='ks_old_hub' ? {} : rollback;
+      } else if (ownsSlot()) {
+        this.data=rollback;
       }
       return false;
     } finally { if (this.epoch===epoch) this.saving=false; }
@@ -296,19 +301,26 @@ export class PhoneKnowledgeSelectionModel {
   async setTopics(on:boolean):Promise<void> {
     const client=this.client, epoch=this.epoch, previous=this.topicsOn;
     if (!client || !this.live(epoch) || previous===undefined || previous===on || this.topicSaving) return;
+    const topicRead=++this.topicReads;
+    const ownsSlot=():boolean => this.epoch===epoch && this.topicReads===topicRead;
     this.topicSaving=true; this.topicsOn=on; this.topicProblem='';
     try {
       const path=this.path('/api/v1/assistant');
       if (client.operationBlocked(path)) throw new Error('result_unknown');
       const response=await client.repo().call(path,'PUT',Wire.payload(['kb_topics'],[on]),'',() => this.live(epoch));
       if (this.live(epoch)) this.topicsOn=Wire.bool(response,'kb_topics',on);
-    } catch (error) { if (this.live(epoch)) { this.topicsOn=previous; this.topicProblem=this.selectionFailure(error as Error,false); } }
+      else if (ownsSlot()) this.topicsOn=previous;
+    } catch (error) {
+      if (this.live(epoch)) { this.topicsOn=previous; this.topicProblem=this.selectionFailure(error as Error,false); }
+      else if (ownsSlot()) { this.topicsOn=previous; }
+    }
     finally { if (this.epoch===epoch) this.topicSaving=false; }
   }
   /** Load the list and its real child details as a single ownership-checked outline snapshot. */
   async readOutline(mode:string):Promise<KnowledgeMapData|undefined> {
-    const client=this.client, epoch=this.epoch, read=++this.mapReads;
+    const client=this.client, epoch=this.epoch;
     if (!client || !this.live(epoch) || (mode!=='topics' && mode!=='projects')) return undefined;
+    const read=++this.mapReads;
     const current=():boolean=>this.live(epoch) && read===this.mapReads;
     const path='/api/v1/kb/'+mode;
     const response=await client.repo().call(this.path(path));
@@ -342,10 +354,11 @@ export class PhoneKnowledgeSelectionModel {
 
   async map(mode:string,entry:string=''):Promise<void> {
     if (!['topics','projects'].includes(mode)) return;
-    const client=this.client,epoch=this.epoch,read=++this.mapReads;
+    const client=this.client, epoch=this.epoch;
     if (!client || !this.live(epoch)) return;
+    const read=++this.mapReads;
     if (this.mapMode!==mode || !entry) { this.mapRows=[]; this.mapDetails={}; }
-    this.mapMode=mode; this.mapBusy=true; this.mapError='';
+    this.mapMode=mode; this.activeMapBusyRead=read; this.mapBusy=true; this.mapError='';
     try {
       const response=await client.repo().call(this.path('/api/v1/kb/'+mode+(entry ? '/'+encodeURIComponent(entry) : '')));
       if (!this.live(epoch) || read!==this.mapReads) return;
@@ -354,6 +367,11 @@ export class PhoneKnowledgeSelectionModel {
         const d=copy(this.mapDetails); d[entry]=Wire.object(response,'detail'); this.mapDetails=d;
       }
     } catch (_) { if (this.live(epoch) && read===this.mapReads) this.mapError='ks_load_error'; }
-    finally { if (read===this.mapReads) this.mapBusy=false; }
+    finally {
+      if (this.activeMapBusyRead===read) {
+        this.activeMapBusyRead=0;
+        this.mapBusy=false;
+      }
+    }
   }
 }

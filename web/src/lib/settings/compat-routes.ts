@@ -2,6 +2,7 @@
 import { parseSettingsPath } from "../deep-links";
 import type { AgentTab, CoreTab } from "../settings-href";
 import { decodeURIComponentSafe } from "../uri";
+import { compactionSingleEditorLab } from "./compaction-single-editor-lab";
 
 export const SETTINGS_CATEGORY_GROUPS = {
   preferences: ["general", "appearance", "interface-layout", "notifications", "shortcuts"],
@@ -116,6 +117,13 @@ const ANCHORS = new Map<string, SettingsV2Route>([
   ["task-workspace-settings", TASK_WORKSPACE],
 ]);
 const LEGACY_SECTION_TABS = new Set(["general", "advanced", "persona", "assistant"]);
+const COMPACTION_ANCHORS = new Set([
+  "auto-compaction",
+  "main-compact-window",
+  "idle-auto-compact",
+  "agy-idle-auto-compact",
+  "idle-release",
+]);
 
 function tabRoute(tab: string | null): SettingsV2Route | undefined {
   const category = CATEGORIES.find((id) => id === tab);
@@ -126,7 +134,11 @@ function tabRoute(tab: string | null): SettingsV2Route | undefined {
 /** Read a Settings address after removing the app's base path. The page still owns its detail query parameters. */
 export function resolveSettingsV2Route(
   { pathname, search, hash }: Pick<URL, "pathname" | "search" | "hash">,
-  { taskWorkspace = false, fallbackToGeneral = true } = {},
+  {
+    taskWorkspace = false,
+    fallbackToGeneral = true,
+    compactionSingleEditor = compactionSingleEditorLab(),
+  } = {},
 ): SettingsV2Route | null {
   if (pathname !== "/settings" && !pathname.startsWith("/settings/")) return null;
   const query = new URLSearchParams(search);
@@ -143,7 +155,8 @@ export function resolveSettingsV2Route(
   }
 
   const route = tabRoute(tab);
-  if (!fallbackToGeneral && !route && (tab || !anchor || !ANCHORS.has(anchor))) return null;
+  const compactionAnchor = Boolean(compactionSingleEditor && anchor && COMPACTION_ANCHORS.has(anchor));
+  if (!fallbackToGeneral && !route && (tab || !anchor || (!ANCHORS.has(anchor) && !compactionAnchor))) return null;
   const selected = route ?? { category: "general" };
   if (!anchor) return selected;
   if (tab === "task-workspace") {
@@ -152,11 +165,26 @@ export function resolveSettingsV2Route(
   }
   if (selected.category === "integrations" && anchor === "lark") return { ...selected, anchor: "lark-display" };
   // An explicit detail page owns its fragments, including when it reuses a Settings section's name.
-  const anchored = anchor === "direction-notes" && taskWorkspace ? TASK_WORKSPACE : ANCHORS.get(anchor);
+  const legacyAnchored = anchor === "direction-notes" && taskWorkspace
+    ? TASK_WORKSPACE
+    : ANCHORS.get(anchor);
   // about-persona moved out of Hub to General, read-group (Manual mark as read) to Notifications and
   // workflow-board to Agents (#44167): old /settings/hub#… links still land on the anchor's new owner.
   const movedFromHub = selected.category === "hub" &&
     (anchor === "about-persona" || anchor === "read-group" || anchor === "workflow-board" || anchor === "agent-group");
-  const canMove = !route || LEGACY_SECTION_TABS.has(tab ?? "") || movedFromHub;
-  return { ...((canMove && anchored) || selected), anchor };
+  const legacyCanMove = !route || LEGACY_SECTION_TABS.has(tab ?? "") || movedFromHub;
+  const legacyDestination: SettingsV2Route = { ...((legacyCanMove && legacyAnchored) || selected), anchor };
+
+  if (compactionAnchor) {
+    // Under the single-editor trial, legacy compaction bookmarks move to Automation unless the
+    // legacy destination is Models and the address names an explicit model detail (purpose/launcher/add).
+    const explicitModelDetail = Boolean(
+      query.get("purpose") || query.get("launcher") || query.get("add") === "1",
+    );
+    const eligibleSource = !route || LEGACY_SECTION_TABS.has(tab ?? "") || legacyDestination.category === "models";
+    if (eligibleSource && !(legacyDestination.category === "models" && explicitModelDetail)) {
+      return { category: "automation", anchor };
+    }
+  }
+  return legacyDestination;
 }

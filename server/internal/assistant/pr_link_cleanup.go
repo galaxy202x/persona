@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
@@ -173,7 +174,7 @@ func (s *Service) pruneTaskStagePRs(ctx context.Context, id string, excluded map
 		}
 	}
 	cur.EarlierPRStatus = facts
-	cur.Check = clearCheckEvidence(cur.Check)
+	cur.Check = deliveryverify.ClearTaskCheckEvidence(cur.Check)
 	cur.pruneDeployments()
 	if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
 		b.mu.Unlock()

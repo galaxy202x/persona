@@ -9,6 +9,7 @@ import { t } from "../../i18n";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { parseConversationPins } from "../../lib/assistant-conversation-pins";
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
+import { conversationGroups } from "../../lib/conversation-groups";
 import { ago } from "../../lib/format";
 import type { AssistantInfo } from "../../lib/types";
 import { Button, cx, Loading, toast } from "../../ui/atoms";
@@ -83,25 +84,32 @@ async function listDirectionsAndPinnedConversations(scoped: typeof api): Promise
   } catch {
     return leaders;
   }
-  const pins = parseConversationPins(assistant?.pinned_conversations).filter(
-    (pin) =>
-      pin.conversation_id
-      && pin.conversation_id !== assistant?.main
-      && !isBackgroundSupervisor(assistant, pin.conversation_id)
-      && !seen.has(pin.conversation_id),
-  );
-  if (!pins.length) return leaders;
-
+  const extraIds: string[] = [];
+  const pushExtra = (id: string) => {
+    if (!id || id === assistant?.main || isBackgroundSupervisor(assistant, id) || seen.has(id)) return;
+    seen.add(id);
+    extraIds.push(id);
+  };
+  for (const pin of parseConversationPins(assistant?.pinned_conversations)) {
+    pushExtra(pin.conversation_id);
+  }
+  const groupTagSet = new Set(conversationGroups(assistant).map((g) => g.tag));
   const titleById = new Map<string, string>();
   for (const conv of assistant?.conversations ?? []) {
-    if (conv.session_id && !conv.deleted && !conv.archived && conv.title?.trim()) {
+    if (!conv.session_id || conv.deleted || conv.archived) continue;
+    if (conv.title?.trim()) {
       titleById.set(conv.session_id, conv.title.trim());
     }
+    if (groupTagSet.size > 0 && conv.tags?.some((tag) => groupTagSet.has(tag))) {
+      pushExtra(conv.session_id);
+    }
   }
-  const pinnedEntries = await Promise.all(
-    pins.map((pin) => readPinnedConversationNotes(scoped, pin.conversation_id, titleById.get(pin.conversation_id))),
+  if (!extraIds.length) return leaders;
+
+  const extraEntries = await Promise.all(
+    extraIds.map((id) => readPinnedConversationNotes(scoped, id, titleById.get(id))),
   );
-  return [...leaders, ...pinnedEntries];
+  return [...leaders, ...extraEntries];
 }
 
 export function directionNotesDeps(scoped: typeof api = api): DirectionNotesDeps {

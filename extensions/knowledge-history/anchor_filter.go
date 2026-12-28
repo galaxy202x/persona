@@ -100,6 +100,22 @@ func (f *anchorFilter) near(m history.SourceMessage, mine bool) {
 // State is the filter's state to keep between pages (with the buffered messages' identity hints left out).
 func (f *anchorFilter) State() history.AnchorFilterState { return f.st.Clean() }
 
+// normalizeCounters reconciles carried-over older-side counters against the active anchor
+// predicates and widths so a narrowed checkpoint never emits context for a disabled class or
+// spills past a reduced span.
+func (f *anchorFilter) normalizeCounters(mineWidth, mentionWidth int) {
+	if f.Anchor == nil {
+		f.st.Older = 0
+	} else if f.st.Older > mineWidth {
+		f.st.Older = mineWidth
+	}
+	if f.MentionAnchor == nil {
+		f.st.OlderMention = 0
+	} else if f.st.OlderMention > mentionWidth {
+		f.st.OlderMention = mentionWidth
+	}
+}
+
 // Push takes the next page read backwards: pages come newest first, but each page's messages oldest first (as
 // sources return a page). It returns what to write: the kept messages and the omission lines of the gaps that
 // closed, oldest first (WriteHistory takes them in any order, but within a minute this order is the one written).
@@ -109,101 +125,122 @@ func (f *anchorFilter) Push(page []history.SourceMessage) []history.SourceMessag
 	}
 	var out []history.SourceMessage // newest first while it is built
 	mineWidth, mentionWidth := f.span(), f.mentionSpanWidth()
+	f.normalizeCounters(mineWidth, mentionWidth)
+	out = f.replayRingSingleClass(out, mineWidth, mentionWidth)
 	for i := len(page) - 1; i >= 0; i-- {
-		m := page[i]
 		f.st.Read++
-		isMineAnchor := f.Anchor != nil && f.Anchor(m)
-		isMentionAnchor := f.MentionAnchor != nil && f.MentionAnchor(m)
-		if isMineAnchor || isMentionAnchor {
-			// The current anchor message is itself the next older-side message of any still-active prior window:
-			// consume one counter step for it first. If it opens that same class, the self-tag below fires the near
-			// callback (so do not tag it here); otherwise it belongs to the prior class's window and gets that
-			// class's near tag. Without this tick an interleaved anchor would skip a count and the counter would
-			// spill one message past the span at the far edge.
-			if f.st.Older > 0 {
-				if !isMineAnchor {
-					f.near(m, true)
-				}
-				f.st.Older--
-			}
-			if f.st.OlderMention > 0 {
-				if !isMentionAnchor {
-					f.near(m, false)
-				}
-				f.st.OlderMention--
-			}
-			// The ring holds the messages newer than this anchor, newest first, capped at the largest configured
-			// span. Only the closest context width of the class(es) hitting this anchor belongs to its window; any
-			// earlier buffered message is outside them and goes through drop (omitted, or kept on its own by Keep)
-			// before closing the gap so all omitted messages preceding this window fold into one omission line.
-			hadGap := f.st.Omitted > 0
-			droppedBefore := f.st.Dropped
-			ringWidth := 0
-			if isMineAnchor {
-				ringWidth = max(ringWidth, mineWidth)
-			}
-			if isMentionAnchor {
-				ringWidth = max(ringWidth, mentionWidth)
-			}
-			ring := f.st.Ring
-			if keep := min(len(ring), ringWidth); len(ring)-keep > 0 {
-				for _, x := range ring[:len(ring)-keep] {
-					out = f.drop(out, x)
-				}
-				ring = ring[len(ring)-keep:]
-			}
-			// A new window unless this one touches the last: nothing was left out since it (still within an older
-			// span, or every message since stayed kept).
-			if f.st.Windows == 0 || hadGap || f.st.Dropped > droppedBefore {
-				f.st.Windows++
-			}
-			out = f.closeGap(out, true)
-			// ring is the closest kept entries, newest-first; distance d from the anchor is 1 for the tail.
-			for idx, x := range ring {
-				dist := len(ring) - idx
-				if isMineAnchor && dist <= mineWidth {
-					f.near(x, true)
-				}
-				if isMentionAnchor && dist <= mentionWidth {
-					f.near(x, false)
-				}
-				out = append(out, x)
-			}
-			if isMineAnchor {
-				f.near(m, true)
-				// Extend the mine older-side count without touching the mention counter: overlapping windows of the
-				// two classes must never truncate each other.
-				f.st.Older = max(f.st.Older, mineWidth)
-			}
-			if isMentionAnchor {
-				f.near(m, false)
-				f.st.OlderMention = max(f.st.OlderMention, mentionWidth)
-			}
-			out = append(out, m)
-			f.st.Ring = nil
-			continue
-		}
-		if f.st.Older > 0 || f.st.OlderMention > 0 {
-			// Each class consumes its own remaining older-side count; a message in both ranges is reported to both
-			// near callbacks and emitted once.
-			if f.st.Older > 0 {
-				f.near(m, true)
-				f.st.Older--
-			}
-			if f.st.OlderMention > 0 {
-				f.near(m, false)
-				f.st.OlderMention--
-			}
-			out = append(out, m)
-			continue
-		}
-		f.st.Ring = append(f.st.Ring, m)
-		if len(f.st.Ring) > f.ringCap() {
-			out = f.drop(out, f.st.Ring[0])
-			f.st.Ring = slices.Delete(f.st.Ring, 0, 1)
-		}
+		out = f.stepSingleClass(out, page[i], mineWidth, mentionWidth)
 	}
 	slices.Reverse(out)
+	return out
+}
+
+// replayRingSingleClass drains any buffered ring entries through single-class logic without
+// double-counting Read. When a checkpoint was saved by pushTwoClass (which buffers unprocessed
+// anchors and pending older-side neighbors inside Ring) and resumed after narrowing to one or
+// zero anchor classes, this recovers every surviving anchor and adjacent neighbor in order and
+// trims any excess entries when the configured span shrank.
+func (f *anchorFilter) replayRingSingleClass(out []history.SourceMessage, mineWidth, mentionWidth int) []history.SourceMessage {
+	if len(f.st.Ring) == 0 {
+		return out
+	}
+	buffered := f.st.Ring
+	f.st.Ring = nil
+	for _, m := range buffered {
+		out = f.stepSingleClass(out, m, mineWidth, mentionWidth)
+	}
+	return out
+}
+
+func (f *anchorFilter) stepSingleClass(out []history.SourceMessage, m history.SourceMessage, mineWidth, mentionWidth int) []history.SourceMessage {
+	isMineAnchor := f.Anchor != nil && f.Anchor(m)
+	isMentionAnchor := f.MentionAnchor != nil && f.MentionAnchor(m)
+	if isMineAnchor || isMentionAnchor {
+		// The current anchor message is itself the next older-side message of any still-active prior window:
+		// consume one counter step for it first. If it opens that same class, the self-tag below fires the near
+		// callback (so do not tag it here); otherwise it belongs to the prior class's window and gets that
+		// class's near tag. Without this tick an interleaved anchor would skip a count and the counter would
+		// spill one message past the span at the far edge.
+		if f.st.Older > 0 {
+			if !isMineAnchor {
+				f.near(m, true)
+			}
+			f.st.Older--
+		}
+		if f.st.OlderMention > 0 {
+			if !isMentionAnchor {
+				f.near(m, false)
+			}
+			f.st.OlderMention--
+		}
+		// The ring holds the messages newer than this anchor, newest first, capped at the largest configured
+		// span. Only the closest context width of the class(es) hitting this anchor belongs to its window; any
+		// earlier buffered message is outside them and goes through drop (omitted, or kept on its own by Keep)
+		// before closing the gap so all omitted messages preceding this window fold into one omission line.
+		hadGap := f.st.Omitted > 0
+		droppedBefore := f.st.Dropped
+		ringWidth := 0
+		if isMineAnchor {
+			ringWidth = max(ringWidth, mineWidth)
+		}
+		if isMentionAnchor {
+			ringWidth = max(ringWidth, mentionWidth)
+		}
+		ring := f.st.Ring
+		if keep := min(len(ring), ringWidth); len(ring)-keep > 0 {
+			for _, x := range ring[:len(ring)-keep] {
+				out = f.drop(out, x)
+			}
+			ring = ring[len(ring)-keep:]
+		}
+		// A new window unless this one touches the last: nothing was left out since it (still within an older
+		// span, or every message since stayed kept).
+		if f.st.Windows == 0 || hadGap || f.st.Dropped > droppedBefore {
+			f.st.Windows++
+		}
+		out = f.closeGap(out, true)
+		// ring is the closest kept entries, newest-first; distance d from the anchor is 1 for the tail.
+		for idx, x := range ring {
+			dist := len(ring) - idx
+			if isMineAnchor && dist <= mineWidth {
+				f.near(x, true)
+			}
+			if isMentionAnchor && dist <= mentionWidth {
+				f.near(x, false)
+			}
+			out = append(out, x)
+		}
+		if isMineAnchor {
+			f.near(m, true)
+			// Extend the mine older-side count without touching the mention counter: overlapping windows of the
+			// two classes must never truncate each other.
+			f.st.Older = max(f.st.Older, mineWidth)
+		}
+		if isMentionAnchor {
+			f.near(m, false)
+			f.st.OlderMention = max(f.st.OlderMention, mentionWidth)
+		}
+		f.st.Ring = nil
+		return append(out, m)
+	}
+	if f.st.Older > 0 || f.st.OlderMention > 0 {
+		// Each class consumes its own remaining older-side count; a message in both ranges is reported to both
+		// near callbacks and emitted once.
+		if f.st.Older > 0 {
+			f.near(m, true)
+			f.st.Older--
+		}
+		if f.st.OlderMention > 0 {
+			f.near(m, false)
+			f.st.OlderMention--
+		}
+		return append(out, m)
+	}
+	f.st.Ring = append(f.st.Ring, m)
+	for len(f.st.Ring) > f.ringCap() {
+		out = f.drop(out, f.st.Ring[0])
+		f.st.Ring = slices.Delete(f.st.Ring, 0, 1)
+	}
 	return out
 }
 
@@ -224,12 +261,14 @@ func (f *anchorFilter) drop(out []history.SourceMessage, m history.SourceMessage
 // and the gap after the oldest window gets its omission line.
 func (f *anchorFilter) Flush() []history.SourceMessage {
 	var out []history.SourceMessage // newest first while it is built
+	mineWidth, mentionWidth := f.span(), f.mentionSpanWidth()
+	f.normalizeCounters(mineWidth, mentionWidth)
 	if f.Anchor != nil && f.MentionAnchor != nil {
-		mineWidth, mentionWidth := f.span(), f.mentionSpanWidth()
 		for len(f.st.Ring) > 0 {
 			out = f.popTwoClass(out, mineWidth, mentionWidth)
 		}
 	} else {
+		out = f.replayRingSingleClass(out, mineWidth, mentionWidth)
 		for _, m := range f.st.Ring {
 			out = f.drop(out, m)
 		}
@@ -248,7 +287,11 @@ func (f *anchorFilter) Flush() []history.SourceMessage {
 func (f *anchorFilter) pushTwoClass(page []history.SourceMessage) []history.SourceMessage {
 	var out []history.SourceMessage // newest first while it is built
 	mineWidth, mentionWidth := f.span(), f.mentionSpanWidth()
+	f.normalizeCounters(mineWidth, mentionWidth)
 	ringCap := f.ringCap()
+	for len(f.st.Ring) > ringCap {
+		out = f.popTwoClass(out, mineWidth, mentionWidth)
+	}
 	for i := len(page) - 1; i >= 0; i-- {
 		m := page[i]
 		f.st.Read++
@@ -271,7 +314,7 @@ func (f *anchorFilter) pushTwoClass(page []history.SourceMessage) []history.Sour
 			continue
 		}
 		f.st.Ring = append(f.st.Ring, m)
-		if len(f.st.Ring) > ringCap {
+		for len(f.st.Ring) > ringCap {
 			out = f.popTwoClass(out, mineWidth, mentionWidth)
 		}
 	}

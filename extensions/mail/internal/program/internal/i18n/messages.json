@@ -37,7 +37,11 @@
     "mail-errors.move_batch_summary": "Move {count} emails in {account} from {source} to {target}",
     "mail-errors.move_batch_summary_one_skipped": "Move 1 email in {account} from {source} to {target} ({missing} missing skipped)",
     "mail-errors.move_batch_summary_skipped": "Move {count} emails in {account} from {source} to {target} ({missing} missing skipped)",
-    "mail-errors.move_batch_more": "... and {count} more"
+    "mail-errors.move_batch_more": "... and {count} more",
+    "mail-errors.message_too_large": "This email exceeds the size limit ({limit}).",
+    "mail-errors.message_too_large_sized": "This email is too large ({size}; limit {limit}).",
+    "mail-errors.attachment_too_large": "This attachment is too large to download.",
+    "mail-errors.response_too_large": "The response is too large to return."
   },
   "ja": {
     "mail-preset.guide_qq": "QQメールにはQQのパスワードではなく認証コードが必要です。Web版 {site} で 設定 › アカウントとセキュリティ › セキュリティ設定 を開き、「POP3/IMAP/SMTP/Exchange/CardDAVサービス」をオンにし、案内に従って認証したあと「認証コードを生成」をクリックして、16文字の認証コードをパスワードとして使ってください",
@@ -77,7 +81,11 @@
     "mail-errors.move_batch_summary": "{account} の {count} 通のメールを {source} から {target} に移動",
     "mail-errors.move_batch_summary_one_skipped": "{account} の 1 通のメールを {source} から {target} に移動（見つからない {missing} 通をスキップ）",
     "mail-errors.move_batch_summary_skipped": "{account} の {count} 通のメールを {source} から {target} に移動（見つからない {missing} 通をスキップ）",
-    "mail-errors.move_batch_more": "…ほか {count} 通は省略"
+    "mail-errors.move_batch_more": "…ほか {count} 通は省略",
+    "mail-errors.message_too_large": "このメールはサイズ上限（{limit}）を超えています。",
+    "mail-errors.message_too_large_sized": "このメールは大きすぎます（{size}、上限 {limit}）。",
+    "mail-errors.attachment_too_large": "この添付ファイルは大きすぎてダウンロードできません。",
+    "mail-errors.response_too_large": "応答が大きすぎて返せません。"
   },
   "zh-Hans": {
     "mail-preset.guide_qq": "QQ 邮箱要用授权码，不是 QQ 密码：在网页版 {site} 打开 设置 › 账号与安全 › 安全设置，开启「POP3/IMAP/SMTP/Exchange/CardDAV 服务」，按提示验证后点「生成授权码」，用这个 16 位授权码当密码",
@@ -117,6 +125,10 @@
     "mail-errors.move_batch_summary": "将 {account} 中的 {count} 封邮件从 {source} 移到 {target}",
     "mail-errors.move_batch_summary_one_skipped": "将 {account} 中的 1 封邮件从 {source} 移到 {target}（跳过 {missing} 封已不存在的邮件）",
     "mail-errors.move_batch_summary_skipped": "将 {account} 中的 {count} 封邮件从 {source} 移到 {target}（跳过 {missing} 封已不存在的邮件）",
-    "mail-errors.move_batch_more": "……其余 {count} 封已省略"
+    "mail-errors.move_batch_more": "……其余 {count} 封已省略",
+    "mail-errors.message_too_large": "这封邮件超出了大小限制（{limit}）。",
+    "mail-errors.message_too_large_sized": "这封邮件太大（{size}，上限 {limit}）。",
+    "mail-errors.attachment_too_large": "这个附件太大，无法下载。",
+    "mail-errors.response_too_large": "响应内容太大，无法返回。"
   }
 }

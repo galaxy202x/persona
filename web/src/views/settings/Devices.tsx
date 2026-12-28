@@ -1,5 +1,5 @@
-import { Suspense, useEffect, useMemo, useState } from "react";
-import { api, enc, errorText } from "../../lib/api";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, credentialOwner, enc, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { groupDevices, type DeviceGroupKey } from "../../lib/devices";
 import { ago } from "../../lib/format";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
@@ -28,12 +28,57 @@ interface DeviceToken {
 const BrowserExtensionCard = lazyPage(() => import("./BrowserExtensionCard").then((m) => m.BrowserExtensionCard), { listed: false });
 
 export function Devices() {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [renderedOwner, setRenderedOwner] = useState(owner);
   const [data, setData] = useState<{ tokens: DeviceToken[]; current?: string; online: Set<string> } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokingOthers, setRevokingOthers] = useState(false);
   const [connecting, setConnecting] = useState(false);
+
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeOwnerRef = useRef(owner);
+  const loadSeqRef = useRef(0);
+  const getCtrlRef = useRef<AbortController | null>(null);
+  const mutatingRef = useRef(false);
+
+  if (renderedOwner !== owner) {
+    setRenderedOwner(owner);
+    setData(null);
+    setError("");
+    setLoading(false);
+    setConfirm(null);
+    setRevokingId(null);
+    setRevokingOthers(false);
+    setConnecting(false);
+  }
+
+  useLayoutEffect(() => {
+    if (activeOwnerRef.current !== owner) {
+      activeOwnerRef.current = owner;
+      scopeEpochRef.current += 1;
+      loadSeqRef.current += 1;
+      mutatingRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    }
+  }, [owner]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      loadSeqRef.current += 1;
+      mutatingRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, []);
+
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
   const pairedVis = useMemo(
@@ -41,23 +86,69 @@ export function Devices() {
     [publicPlacements, narrow],
   );
   const connectMoreMenu = useMenu();
-  const load = () => {
+
+  const load = useCallback(() => {
+    if (!mountedRef.current) return Promise.resolve();
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    const seq = ++loadSeqRef.current;
+    getCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    getCtrlRef.current = ctrl;
     setLoading(true);
-    return api<{ tokens: DeviceToken[]; current?: string; online?: string[] }>("/auth/tokens")
-      .then((r) => (setData({ tokens: r.tokens ?? [], current: r.current, online: new Set(r.online ?? []) }), setError("")))
-      .catch((e) => setError(errorText(e)))
-      .finally(() => setLoading(false));
-  };
-  useEffect(() => void load(), []);
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ctrl.signal.aborted &&
+      scopeEpochRef.current === epoch &&
+      loadSeqRef.current === seq &&
+      credentialOwner() === targetOwner;
+    return api<{ tokens: DeviceToken[]; current?: string; online?: string[] }>("/auth/tokens", { signal: ctrl.signal })
+      .then((r) => {
+        if (!isCurrent()) return;
+        setData({ tokens: r.tokens ?? [], current: r.current, online: new Set(r.online ?? []) });
+        setError("");
+      })
+      .catch((e) => {
+        if (isCurrent() && !isAbort(e)) setError(errorText(e));
+      })
+      .finally(() => {
+        if (getCtrlRef.current === ctrl) getCtrlRef.current = null;
+        if (mountedRef.current && scopeEpochRef.current === epoch && loadSeqRef.current === seq) {
+          setLoading(false);
+        }
+      });
+  }, [owner]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const revoke = async (id: string) => {
+    if (!mountedRef.current || mutatingRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    mutatingRef.current = true;
+    setRevokingId(id);
+    loadSeqRef.current += 1;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     try {
       await api(`/auth/tokens/${enc(id)}`, { method: "DELETE" });
+      if (!isCurrent()) return;
       toast(t("settings.revoked_toast"), "ok");
       setConfirm(null);
       void load();
     } catch (e) {
-      toast(errorText(e), "error");
+      if (isCurrent()) toast(errorText(e), "error");
+    } finally {
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        mutatingRef.current = false;
+        setRevokingId(null);
+      }
     }
   };
   const { groups: grouped, revoked } = groupDevices(data?.tokens ?? [], data?.current, data?.online);
@@ -68,25 +159,43 @@ export function Devices() {
   const otherBrowsers = (grouped.find((g) => g.key === "browsers")?.items ?? []).filter((tok) => tok.id !== data?.current);
   const hasBrowsersGroup = groups.some(({ key }) => key === "browsers");
   const revokeOtherBrowsers = async () => {
-    if (revokingOthers || otherBrowsers.length === 0) return;
+    if (!mountedRef.current || mutatingRef.current || otherBrowsers.length === 0) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    const targets = [...otherBrowsers];
+    mutatingRef.current = true;
     setRevokingOthers(true);
+    loadSeqRef.current += 1;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     let ok = 0;
     let firstError = "";
     try {
-      for (const tok of otherBrowsers) {
+      for (const tok of targets) {
+        if (!isCurrent()) return;
         try {
           await api(`/auth/tokens/${enc(tok.id)}`, { method: "DELETE" });
+          if (!isCurrent()) return;
           ok++;
         } catch (e) {
+          if (!isCurrent()) return;
           if (!firstError) firstError = errorText(e);
         }
       }
+      if (!isCurrent()) return;
       setConfirm(null);
       if (ok > 0) toast(t("settings.revoked_other_browsers_toast", { count: ok }), "ok");
       if (firstError) toast(firstError, "error");
       void load();
     } finally {
-      setRevokingOthers(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        mutatingRef.current = false;
+        setRevokingOthers(false);
+      }
     }
   };
 
@@ -136,11 +245,12 @@ export function Devices() {
         <RowConfirm
           open={confirm === tok.id}
           confirm={t("settings.confirm_revoke")}
-          onCancel={() => setConfirm(null)}
+          busy={revokingId === tok.id}
+          onCancel={() => { if (!mutatingRef.current) setConfirm(null); }}
           onConfirm={() => void revoke(tok.id)}
           trigger={
             /* revokes an individual paired device token */
-            <Button tone="quiet" onClick={() => setConfirm(tok.id)} className="whitespace-nowrap text-red enabled:hover:text-red">
+            <Button tone="quiet" disabled={revokingId !== null || revokingOthers} onClick={() => setConfirm(tok.id)} className="whitespace-nowrap text-red enabled:hover:text-red">
               {t("settings.revoke")}
             </Button>
           }
@@ -178,13 +288,15 @@ export function Devices() {
     <RowConfirm
       open={confirm === "__other_browsers__"}
       confirm={t("settings.confirm_revoke_other_browsers")}
-      onCancel={() => setConfirm(null)}
+      busy={revokingOthers}
+      onCancel={() => { if (!mutatingRef.current) setConfirm(null); }}
       onConfirm={() => void revokeOtherBrowsers()}
       trigger={
         /* revokes other browser sessions from the paired devices list */
         <Button
           tone="quiet"
           busy={revokingOthers}
+          disabled={revokingId !== null}
           onClick={() => setConfirm("__other_browsers__")}
           className="whitespace-nowrap text-red enabled:hover:text-red"
         >

@@ -1100,8 +1100,10 @@ func TestAppWirePlaceIndexSwapAndOffModeByteIdentical(t *testing.T) {
 	a.asOfDay = "2026-08-15"
 
 	a.c.St.Lock()
-	a.c.St.S.Entries["e-botanical-000"].Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-wt"}}
-	a.c.St.S.Entries["e-botanical-000"].Evidence[0].Workspace = "orchard-wt"
+	if e := a.c.St.MutateEntry("e-botanical-000"); e != nil {
+		e.Scopes = []entry.Scope{{Kind: entry.ScopeProject, Name: "orchard-wt"}}
+		e.Evidence[0].Workspace = "orchard-wt"
+	}
 	a.c.Publish()
 	a.c.St.Unlock()
 

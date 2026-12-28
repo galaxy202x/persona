@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 )
@@ -36,18 +37,49 @@ func ClassifyTool(tool string) ActionClass {
 }
 
 // TaskIDFromArgs extracts the target task/to-do identifier ("id" or "todo_id") from tool arguments.
+// It fails closed ("") on malformed JSON, trailing tokens, duplicate top-level keys, case-variant
+// "id"/"todo_id" keys, non-string IDs, or disagreeing "id" and "todo_id" values so parser differentials
+// (such as alias folding key reordering) cannot bypass task-ownership screening.
 func TaskIDFromArgs(input json.RawMessage) string {
 	if len(bytes.TrimSpace(input)) == 0 {
 		return ""
 	}
-	var raw struct {
-		ID     string `json:"id"`
-		TodoID string `json:"todo_id"`
-	}
-	if err := json.Unmarshal(input, &raw); err != nil {
+	fields, ok := decodeStrictTopLevelObject(input)
+	if !ok {
 		return ""
 	}
-	return strings.TrimSpace(cmp.Or(raw.ID, raw.TodoID))
+	for k := range fields {
+		if (strings.EqualFold(k, "id") && k != "id") || (strings.EqualFold(k, "todo_id") && k != "todo_id") {
+			return ""
+		}
+	}
+	idRaw, hasID := fields["id"]
+	todoIDRaw, hasTodoID := fields["todo_id"]
+	var idVal, todoIDVal string
+	if hasID {
+		var ok bool
+		if idVal, ok = parseStrictStringField(idRaw); !ok {
+			return ""
+		}
+	}
+	if hasTodoID {
+		var ok bool
+		if todoIDVal, ok = parseStrictStringField(todoIDRaw); !ok {
+			return ""
+		}
+	}
+	if hasID && hasTodoID {
+		if idVal == "" || idVal != todoIDVal {
+			return ""
+		}
+		return idVal
+	}
+	return cmp.Or(idVal, todoIDVal)
+}
+
+var taskCrossBoundaryFields = []string{
+	"topic_message_id", "direction_id", "conversation_id",
+	"audience", "part_of", "transfer_supervision",
 }
 
 // TaskWriteStaysInternal reports whether a task/to-do create or update payload stays within self's own
@@ -58,42 +90,88 @@ func TaskWriteStaysInternal(tool string, input json.RawMessage, self string) boo
 		return true
 	}
 	switch tool {
-	case "todo_create":
-		var in struct {
-			TopicMessageID json.RawMessage `json:"topic_message_id"`
-			DirectionID    json.RawMessage `json:"direction_id"`
-			ConversationID json.RawMessage `json:"conversation_id"`
-			Audience       json.RawMessage `json:"audience"`
-			PartOf         json.RawMessage `json:"part_of"`
-		}
-		if err := json.Unmarshal(input, &in); err != nil {
+	case "task_create", "todo_create", "task_update", "todo_update":
+		fields, ok := decodeStrictTopLevelObject(input)
+		if !ok {
 			return false
 		}
-		if hasNonEmptyStringField(in.TopicMessageID) || hasNonEmptyStringField(in.Audience) || hasNonEmptyStringField(in.PartOf) {
+		for k := range fields {
+			for _, reserved := range taskCrossBoundaryFields {
+				if strings.EqualFold(k, reserved) && k != reserved {
+					return false
+				}
+			}
+		}
+		if hasNonEmptyStringField(fields["topic_message_id"]) ||
+			hasNonEmptyStringField(fields["audience"]) ||
+			hasNonEmptyStringField(fields["part_of"]) ||
+			hasEnabledBoolField(fields["transfer_supervision"]) {
 			return false
 		}
-		if assignedToOther(in.DirectionID, self) || assignedToOther(in.ConversationID, self) {
-			return false
-		}
-	case "todo_update":
-		var in struct {
-			TransferSupervision bool            `json:"transfer_supervision"`
-			DirectionID         json.RawMessage `json:"direction_id"`
-			ConversationID      json.RawMessage `json:"conversation_id"`
-			Audience            json.RawMessage `json:"audience"`
-			PartOf              json.RawMessage `json:"part_of"`
-		}
-		if err := json.Unmarshal(input, &in); err != nil {
-			return false
-		}
-		if in.TransferSupervision || hasNonEmptyStringField(in.Audience) || hasNonEmptyStringField(in.PartOf) {
-			return false
-		}
-		if assignedToOther(in.DirectionID, self) || assignedToOther(in.ConversationID, self) {
+		if assignedToOther(fields["direction_id"], self) || assignedToOther(fields["conversation_id"], self) {
 			return false
 		}
 	}
 	return true
+}
+
+func decodeStrictTopLevelObject(input json.RawMessage) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(input))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	fields := make(map[string]json.RawMessage)
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		k, ok := ktok.(string)
+		if !ok {
+			return nil, false
+		}
+		if _, dup := fields[k]; dup {
+			return nil, false
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, false
+		}
+		fields[k] = raw
+	}
+	tok, err = dec.Token()
+	if err != nil || tok != json.Delim('}') {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	return fields, true
+}
+
+func parseStrictStringField(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(value), true
+}
+
+func hasEnabledBoolField(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var value bool
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return true // fail closed on non-boolean field
+	}
+	return value
 }
 
 func hasNonEmptyStringField(raw json.RawMessage) bool {

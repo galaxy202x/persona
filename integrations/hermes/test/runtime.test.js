@@ -1287,3 +1287,169 @@ test('permissions inherit active tool metadata and prefer explicit fields', asyn
   await check(4, 'Bash', 'Run empty', { command: 'ls' })
   await check(5, 'Grep', 'Search repo', { pattern: 'x' })
 })
+
+test('interrupting session.start during initial reload stops replacement worker and fences late load', { timeout: 10_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-rollback-worker-'))
+  const storage = join(root, 'profile')
+  const cwd = join(root, 'workspace')
+  await Promise.all([mkdir(storage), mkdir(cwd)])
+  const node = await startFakeNode(t, { strict: true })
+  const hold = join(storage, 'load-hold')
+  const loadStarted = join(storage, 'load-started')
+  const origCall = HermesAcp.prototype.call
+  let firstNew = true
+  let reloadedAcp
+  t.mock.method(HermesAcp.prototype, 'call', async function (method, params, timeout) {
+    if (method === 'session/load') reloadedAcp = this
+    const result = await origCall.call(this, method, params, timeout)
+    if (method === 'session/new' && firstNew) {
+      firstNew = false
+      await writeFile(hold, '')
+      await writeFile(join(storage, `${result.sessionId}.json`), JSON.stringify({
+        info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
+        updates: [sessionText('user_message_chunk', 'persisted')],
+        holdLoad: true,
+      }))
+      this.child.stdin.end()
+    }
+    return result
+  })
+
+  const runtime = createHermesRuntime({
+    bin: fixture, socketPath: node.path,
+    env: { ...process.env, HERMES_HOME: storage, HERMES_TEST_STATE: storage },
+    retryMs: 20, scanMs: 60_000, idleMs: 60_000,
+  })
+  t.after(async () => {
+    await rm(hold, { force: true })
+    await runtime.stop()
+    await removeRoot(root)
+  })
+  await runtime.start()
+  await until('runtime hello', () => node.hellos > 0 && node.peer)
+
+  const requestedId = 'interrupted-start'
+  const starting = node.peer.call('session.start', { cwd, session_id: requestedId, prompt: 'initial prompt' })
+  await until('replacement load started', () => access(loadStarted).then(() => true, () => false))
+  await until(
+    'session published before interrupt',
+    () => node.last('runtime.sessions')?.sessions?.some((row) => row.session_id === requestedId),
+  )
+
+  const interrupted = node.peer.call('session.interrupt', { session_id: requestedId })
+  await assert.rejects(starting, { code: 'not_delivered' })
+  await interrupted
+
+  assert.ok(reloadedAcp, 'expected a replacement ACP worker to have been created by loaded()')
+  assert.equal(reloadedAcp.closed, true, 'rollback must stop the replacement ACP worker spawned during begin()')
+  assert.ok(!node.last('runtime.session_pids')?.pids?.[requestedId], 'rollback must clear session PID')
+  await until(
+    'interrupted start removed from runtime.sessions',
+    () => !node.last('runtime.sessions')?.sessions?.some((row) => row.session_id === requestedId),
+    1_500,
+  )
+
+  // Release hold and verify late completion cannot resurrect worker, PID, or session row.
+  await rm(hold, { force: true })
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  assert.ok(!node.last('runtime.session_pids')?.pids?.[requestedId])
+  assert.equal(node.last('runtime.sessions')?.sessions?.some((row) => row.session_id === requestedId), false)
+})
+
+test('seeded interleaving: session.start rollback across loaded() async checkpoints leaves no leaked worker or stale PID', { timeout: 20_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hermes-rollback-interleave-'))
+  const storage = join(root, 'profile')
+  const cwd = join(root, 'workspace')
+  await Promise.all([mkdir(storage), mkdir(cwd)])
+  const node = await startFakeNode(t, { strict: true })
+  const origCall = HermesAcp.prototype.call
+
+  // Deterministic PRNG (mulberry32) selecting checkpoint release ordering across rounds.
+  let state = 0x51a7f3c9
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) | 0
+    let z = Math.imul(state ^ (state >>> 15), 1 | state)
+    z ^= z + Math.imul(z ^ (z >>> 7), 61 | z)
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296
+  }
+
+  let activeCase = null
+  const spawnedForCase = new Set()
+  t.mock.method(HermesAcp.prototype, 'call', async function (method, params, timeout) {
+    if (activeCase && activeCase.newDone) {
+      if (method !== 'session/list') spawnedForCase.add(this)
+      if (!activeCase.gateTriggered && method === activeCase.checkpoint) {
+        activeCase.gateTriggered = true
+        activeCase.gateReached.resolve()
+        await activeCase.gateRelease.promise
+      }
+    }
+    const result = await origCall.call(this, method, params, timeout)
+    if (activeCase && method === 'session/new' && !activeCase.newDone) {
+      activeCase.newDone = true
+      spawnedForCase.add(this)
+      await writeFile(join(storage, `${result.sessionId}.json`), JSON.stringify({
+        info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
+        updates: [],
+      }))
+      this.child.stdin.end()
+    }
+    return result
+  })
+
+  const runtime = createHermesRuntime({
+    bin: fixture, socketPath: node.path,
+    env: { ...process.env, HERMES_HOME: storage, HERMES_TEST_STATE: storage },
+    retryMs: 20, scanMs: 60_000, idleMs: 60_000,
+  })
+  t.after(async () => {
+    activeCase?.gateRelease?.resolve()
+    await runtime.stop()
+    await removeRoot(root)
+  })
+  await runtime.start()
+  await until('runtime hello', () => node.hellos > 0 && node.peer)
+
+  const checkpoints = ['session/list', 'initialize', 'session/load']
+  for (let round = 0; round < 6; round++) {
+    const checkpoint = checkpoints[round % checkpoints.length]
+    const releaseBeforeCheck = nextRand() < 0.5
+    const sessionId = `seeded-rollback-${round}`
+    spawnedForCase.clear()
+    activeCase = {
+      sessionId,
+      checkpoint,
+      newDone: false,
+      gateTriggered: false,
+      gateReached: Promise.withResolvers(),
+      gateRelease: Promise.withResolvers(),
+    }
+
+    const starting = node.peer.call('session.start', { cwd, session_id: sessionId, prompt: `round ${round}` })
+    await activeCase.gateReached.promise
+    await until(
+      `round ${round} published`,
+      () => node.last('runtime.sessions')?.sessions?.some((row) => row.session_id === sessionId),
+    )
+
+    const interrupting = node.peer.call('session.interrupt', { session_id: sessionId })
+    if (releaseBeforeCheck) activeCase.gateRelease.resolve()
+    await assert.rejects(starting, { code: 'not_delivered' })
+    await interrupting
+    if (!releaseBeforeCheck) activeCase.gateRelease.resolve()
+
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    await until(
+      `round ${round} cleared from runtime.sessions`,
+      () => !node.last('runtime.sessions')?.sessions?.some((row) => row.session_id === sessionId),
+      1_500,
+    )
+    await until(
+      `round ${round} workers closed`,
+      () => [...spawnedForCase].every((w) => w.closed),
+      1_500,
+    )
+    assert.ok(!node.last('runtime.session_pids')?.pids?.[sessionId], `round ${round}: stale PID leaked`)
+    activeCase = null
+  }
+})

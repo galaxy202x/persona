@@ -56,6 +56,15 @@ function isInside(root, p) {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel)
 }
 
+function isSafeMemoryTarget(p) {
+  try {
+    const st = lstatSync(p)
+    return st.isFile() && st.nlink === 1
+  } catch (err) {
+    return err?.code === 'ENOENT'
+  }
+}
+
 export function isMemoryWritePath(file, memoryDir, cwd) {
   if (
     typeof file !== 'string' || !file ||
@@ -78,5 +87,6 @@ export function isMemoryWritePath(file, memoryDir, cwd) {
     kTarget = realPath(file, realBase)
     lexTarget = realPath(resolve(cwd, file))
   }
-  return isInside(root, kTarget) && isInside(root, lexTarget)
+  return isInside(root, kTarget) && isInside(root, lexTarget) &&
+    isSafeMemoryTarget(kTarget) && (lexTarget === kTarget || isSafeMemoryTarget(lexTarget))
 }

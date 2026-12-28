@@ -296,6 +296,16 @@ func applyCorrectionOnlyShadow(rOld, rNew *LedgerRule, lookup func(string) *entr
 	for _, grp := range eventGroups {
 		var firstCorr *SightingEvent
 		var firstUnknown *SightingEvent
+		var corrVerifiedEv *SightingEvent
+		var unknownVerifiedEv *SightingEvent
+		pickVerified := func(cur **SightingEvent, cand *SightingEvent) {
+			if !cand.VerifiedDirect {
+				return
+			}
+			if *cur == nil || (!entry.HasDirectCorrectionCue((*cur).Quote) && entry.HasDirectCorrectionCue(cand.Quote)) {
+				*cur = cand
+			}
+		}
 		for i := range grp.events {
 			ev := &grp.events[i]
 			baseID := BaseEntryID(ev.ID)
@@ -308,23 +318,36 @@ func applyCorrectionOnlyShadow(rOld, rNew *LedgerRule, lookup func(string) *entr
 				if firstUnknown == nil {
 					firstUnknown = ev
 				}
+				pickVerified(&unknownVerifiedEv, ev)
 			case strings.EqualFold(strings.TrimSpace(e.Type), "correction"):
 				if firstCorr == nil {
 					firstCorr = ev
 				}
+				pickVerified(&corrVerifiedEv, ev)
 			}
 		}
 		switch {
 		case firstCorr != nil:
 			confirmedCorr++
-			keptEvents = append(keptEvents, *firstCorr)
-			keepID(firstCorr.ID)
-			considerDay(firstCorr.Day)
+			kept := *firstCorr
+			if corrVerifiedEv != nil {
+				mergeSightingFields(&kept, *corrVerifiedEv)
+			}
+			if unknownVerifiedEv != nil {
+				mergeSightingFields(&kept, *unknownVerifiedEv)
+			}
+			keptEvents = append(keptEvents, kept)
+			keepID(kept.ID)
+			considerDay(kept.Day)
 		case firstUnknown != nil:
 			recordUnknown(firstUnknown.ID)
-			keptEvents = append(keptEvents, *firstUnknown)
-			keepID(firstUnknown.ID)
-			considerDay(firstUnknown.Day)
+			kept := *firstUnknown
+			if unknownVerifiedEv != nil {
+				mergeSightingFields(&kept, *unknownVerifiedEv)
+			}
+			keptEvents = append(keptEvents, kept)
+			keepID(kept.ID)
+			considerDay(kept.Day)
 		default:
 			excludedNon++
 		}

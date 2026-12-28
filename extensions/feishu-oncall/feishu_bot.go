@@ -52,6 +52,24 @@ var (
 	appIDConfigRe       = regexp.MustCompile(`"appId"\s*:\s*"(cli_[A-Za-z0-9_-]{1,96})"`)
 )
 
+const maxLarkResponseBytes = 8 << 20
+
+var errLarkResponseTooLarge = errors.New("CLI response exceeds size limit")
+
+// boundedOutput keeps subprocess output memory bounded. A write beyond max
+// fails the command instead of growing an unbounded buffer.
+type boundedOutput struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (o *boundedOutput) Write(p []byte) (int, error) {
+	if o.max > 0 && o.buf.Len()+len(p) > o.max {
+		return 0, errLarkResponseTooLarge
+	}
+	return o.buf.Write(p)
+}
+
 type cachedUserName struct {
 	name           string
 	negative       bool
@@ -468,8 +486,10 @@ func (b *feishuBot) resolveBotIdentity(ctx context.Context) {
 	bin := resolveLarkCliBin()
 	cmd := exec.CommandContext(ctx, bin, "config", "show", "--profile", b.cfg.LarkProfile)
 	cmd.Env = buildLarkSubprocessEnv()
-	if out, err := cmd.Output(); err == nil {
-		if m := appIDConfigRe.FindStringSubmatch(string(out)); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
+	out := boundedOutput{max: maxLarkResponseBytes}
+	cmd.Stdout = &out
+	if err := cmd.Run(); err == nil {
+		if m := appIDConfigRe.FindStringSubmatch(out.buf.String()); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
 			b.mu.Lock()
 			b.appID = strings.TrimSpace(m[1])
 			b.mu.Unlock()
@@ -576,46 +596,54 @@ func (b *feishuBot) runEventConsumerOnce(ctx context.Context, eventKey string) (
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" || !strings.HasPrefix(line, "{") {
-				continue
-			}
-			var raw map[string]any
-			if err := json.Unmarshal([]byte(line), &raw); err != nil {
-				continue
-			}
-			if okVal, exists := raw["ok"]; exists && okVal == false {
-				if errObj, ok := raw["error"].(map[string]any); ok {
-					if fmt.Sprint(errObj["subtype"]) == "failed_precondition" {
-						markNotSubscribed()
-						b.setOptionalHint(eventKey, "Check the event subscription and permissions.")
+		reader := bufio.NewReaderSize(stdout, 64*1024)
+		for {
+			lineBytes, tooLarge, readErr := readMCPStdioLine(reader, 4<<20)
+			if tooLarge {
+				log.Printf("[feishu-oncall] event line too large; skipped event_key=%s", eventKey)
+			} else if len(lineBytes) > 0 {
+				line := strings.TrimSpace(string(lineBytes))
+				if line != "" && strings.HasPrefix(line, "{") {
+					var raw map[string]any
+					if json.Unmarshal([]byte(line), &raw) == nil {
+						if okVal, exists := raw["ok"]; exists && okVal == false {
+							if errObj, ok := raw["error"].(map[string]any); ok {
+								if fmt.Sprint(errObj["subtype"]) == "failed_precondition" {
+									markNotSubscribed()
+									b.setOptionalHint(eventKey, "Check the event subscription and permissions.")
+								}
+							}
+							b.setConsumerError(eventKey)
+						} else {
+							switch eventKey {
+							case "im.message.receive_v1":
+								go func(ev map[string]any) {
+									if err := b.HandleMessageEvent(ctx, ev); err != nil {
+										log.Printf("[feishu-oncall] HandleMessageEvent error: %v", err)
+									}
+								}(raw)
+							case "im.chat.member.bot.added_v1":
+								go func(ev map[string]any) {
+									if err := b.HandleBotAddedEvent(ctx, ev); err != nil {
+										log.Printf("[feishu-oncall] HandleBotAddedEvent error: %v", err)
+									}
+								}(raw)
+							case "card.action.trigger":
+								go func(ev map[string]any) {
+									if err := b.HandleCardActionEvent(ctx, ev); err != nil {
+										log.Printf("[feishu-oncall] HandleCardActionEvent error: %v", err)
+									}
+								}(raw)
+							}
+						}
 					}
 				}
-				b.setConsumerError(eventKey)
-				continue
 			}
-			switch eventKey {
-			case "im.message.receive_v1":
-				go func(ev map[string]any) {
-					if err := b.HandleMessageEvent(ctx, ev); err != nil {
-						log.Printf("[feishu-oncall] HandleMessageEvent error: %v", err)
-					}
-				}(raw)
-			case "im.chat.member.bot.added_v1":
-				go func(ev map[string]any) {
-					if err := b.HandleBotAddedEvent(ctx, ev); err != nil {
-						log.Printf("[feishu-oncall] HandleBotAddedEvent error: %v", err)
-					}
-				}(raw)
-			case "card.action.trigger":
-				go func(ev map[string]any) {
-					if err := b.HandleCardActionEvent(ctx, ev); err != nil {
-						log.Printf("[feishu-oncall] HandleCardActionEvent error: %v", err)
-					}
-				}(raw)
+			if readErr != nil {
+				if !errors.Is(readErr, io.EOF) {
+					b.setConsumerError(eventKey)
+				}
+				return
 			}
 		}
 	}()
@@ -769,7 +797,7 @@ func runLarkRequest(ctx context.Context, timeout time.Duration, args []string, p
 	cmd.Env = buildLarkSubprocessEnv()
 	cmd.Dir = workdir
 	cmd.Stdin = bytes.NewReader(input)
-	var stdout bytes.Buffer
+	stdout := boundedOutput{max: maxLarkResponseBytes}
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
 		if cctx.Err() != nil {
@@ -777,7 +805,7 @@ func runLarkRequest(ctx context.Context, timeout time.Duration, args []string, p
 		}
 		return nil, errLarkFailed
 	}
-	raw := bytes.TrimSpace(stdout.Bytes())
+	raw := bytes.TrimSpace(stdout.buf.Bytes())
 	var envelope map[string]any
 	if json.Unmarshal(raw, &envelope) != nil || envelope == nil {
 		return nil, errLarkInvalidJSON
@@ -945,12 +973,12 @@ func (b *feishuBot) downloadChatImage(ctx context.Context, messageID, fileKey, d
 		)
 		cmd.Dir = destDir
 		cmd.Env = buildLarkSubprocessEnv()
-		var stdout bytes.Buffer
+		stdout := boundedOutput{max: maxLarkResponseBytes}
 		cmd.Stdout = &stdout
 		if err := cmd.Run(); err != nil {
 			return "", errLarkFailed
 		}
-		savedPath = resolveSavedImagePath(destDir, fileKey, stdout.String())
+		savedPath = resolveSavedImagePath(destDir, fileKey, stdout.buf.String())
 	}
 	if strings.TrimSpace(savedPath) == "" {
 		return "", nil
@@ -966,7 +994,7 @@ func (b *feishuBot) downloadChatImage(ctx context.Context, messageID, fileKey, d
 	if absPath != absDir && !strings.HasPrefix(absPath, absDir+string(os.PathSeparator)) {
 		return "", fmt.Errorf("path escapes destDir")
 	}
-	if !noAttachmentSymlinks(absPath) {
+	if !noAttachmentSymlinksWithin(absDir, absPath) {
 		return "", fmt.Errorf("unsafe attachment path")
 	}
 	st, err := os.Lstat(absPath)
@@ -996,12 +1024,12 @@ func (b *feishuBot) downloadImagesByKey(ctx context.Context, caseID string, refs
 		return nil
 	}
 	attachRoot, err := filepath.Abs(b.cfg.AttachmentsDir())
-	if err != nil || !noAttachmentSymlinks(attachRoot) {
+	if err != nil || !noAttachmentSymlinksWithin(attachRoot, attachRoot) {
 		return nil
 	}
 	pruneOldAttachments(attachRoot, attachmentRetention, b.now())
 	parent := filepath.Join(attachRoot, sanitizeAttachmentSegment(caseID))
-	if !noAttachmentSymlinks(parent) || os.MkdirAll(parent, 0o700) != nil {
+	if !noAttachmentSymlinksWithin(attachRoot, parent) || os.MkdirAll(parent, 0o700) != nil {
 		return nil
 	}
 	// Never let the CLI overwrite a pre-existing attachment (or symlink).
@@ -2694,7 +2722,7 @@ func (b *feishuBot) filterValidAttachmentPaths(paths []string) []string {
 			continue
 		}
 		absPath, err := filepath.Abs(p)
-		if err != nil || !strings.HasPrefix(absPath, prefix) || seen[absPath] || !noAttachmentSymlinks(absPath) || strings.ContainsAny(absPath, "\r\n") {
+		if err != nil || !strings.HasPrefix(absPath, prefix) || seen[absPath] || !noAttachmentSymlinksWithin(attachRoot, absPath) || strings.ContainsAny(absPath, "\r\n") {
 			continue
 		}
 		info, err := os.Lstat(absPath)

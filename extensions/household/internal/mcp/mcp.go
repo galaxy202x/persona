@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/household/internal/imports"
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/kernel"
 )
 
@@ -21,7 +22,7 @@ import (
 const (
 	protocolVersion = "2025-06-18"
 	serverName      = "household"
-	serverVersion   = "0.1.0"
+	serverVersion   = "0.9.0"
 )
 
 // JSON-RPC 2.0 error codes.
@@ -42,13 +43,23 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, st kernel.Storage, 
 
 // ServeImports is Serve with the store of the import drafts, which the page shares.
 func ServeImports(ctx context.Context, in io.Reader, out io.Writer, st kernel.Storage, imp *imports.Store, loc *time.Location) error {
-	r := bufio.NewReader(in)
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 64<<10), maxLineBytes)
 	s := &server{st: st, loc: loc, imp: imp}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		line, err := r.ReadBytes('\n')
+		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil {
+				if errors.Is(err, bufio.ErrTooLong) {
+					return fmt.Errorf("请求太长：最多 %d 字节", maxLineBytes)
+				}
+				return err
+			}
+			return nil
+		}
+		line := scanner.Bytes()
 		if len(bytes.TrimSpace(line)) > 0 {
 			if reply := s.handle(line); reply != nil {
 				if _, werr := out.Write(append(reply, '\n')); werr != nil {
@@ -56,20 +67,16 @@ func ServeImports(ctx context.Context, in io.Reader, out io.Writer, st kernel.St
 				}
 			}
 		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
 	}
 }
 
 // server holds what every request needs.
 type server struct {
-	st  kernel.Storage
-	loc *time.Location
-	imp *imports.Store
+	// The standalone stdio server has no Assistant approval card.
+	assistantLocale *string
+	st              kernel.Storage
+	loc             *time.Location
+	imp             *imports.Store
 }
 
 // request is one incoming message. ID is nil for a notification; a null id keeps the bytes "null".
@@ -230,7 +237,7 @@ func (s *server) call(params json.RawMessage) (any, *rpcError) {
 	}
 	data, err := s.run(t, p.Arguments)
 	if err != nil {
-		return callResult{Content: []textItem{{Type: "text", Text: err.Error()}}, IsError: true}, nil
+		return callResult{Content: []textItem{{Type: "text", Text: safefile.Sanitize(err, "").Error()}}, IsError: true}, nil
 	}
 	return callResult{Content: []textItem{{Type: "text", Text: string(data)}}, StructuredContent: data}, nil
 }
@@ -241,9 +248,17 @@ func (s *server) call(params json.RawMessage) (any, *rpcError) {
 func (s *server) run(t Tool, raw json.RawMessage) ([]byte, error) {
 	var out []byte
 	do := func(e env) error {
+		if s.assistantLocale != nil {
+			e.locale = *s.assistantLocale
+		}
 		v, err := t.Run(e, raw)
 		if err != nil {
 			return err
+		}
+		if s.assistantLocale != nil && !t.Read {
+			if _, err := batchSummary(e.locale, v); err != nil {
+				return err
+			}
 		}
 		out, err = json.Marshal(v)
 		return err
@@ -275,6 +290,9 @@ func decode(raw json.RawMessage, v any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil
+	}
+	if err := validateJSONShape(trimmed, maxArgsBytes, maxJSONNestDepth); err != nil {
+		return invalidJSONParams(err)
 	}
 	d := json.NewDecoder(bytes.NewReader(trimmed))
 	d.DisallowUnknownFields()

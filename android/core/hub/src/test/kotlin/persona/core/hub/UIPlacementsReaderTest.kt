@@ -1,6 +1,7 @@
 package persona.core.hub
 
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -10,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -28,7 +30,9 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.CompactFocusPresetId
@@ -42,6 +46,7 @@ import persona.core.contracts.UIPlacementAccess
 import persona.core.contracts.UIPlacementApplyPlanEdit
 import persona.core.contracts.UIPlacementBatchEdit
 import persona.core.contracts.UIPlacementEditResult
+import persona.core.contracts.UIPlacementEntryPresentationFeature
 import persona.core.contracts.UIPlacementGroupedUndoEdit
 import persona.core.contracts.UIPlacementPlanFeature
 import persona.core.contracts.UIPlacementSnapshot
@@ -277,6 +282,66 @@ class UIPlacementsReaderTest {
             request("PATCH")
             assertNoRequests()
         }
+
+    @Test fun aLateAssistantUnlocksThePublicLayoutWithoutAReconnect() = withHub(capable = false, announceOwner = true) {
+        assertEquals(UIPlacementAccess.Unavailable, reader.state.first { it.access != UIPlacementAccess.Loading }.access)
+        assertNoRequests()
+
+        featuresChanged(UIPlacementsFeature, "example")
+        request("GET")
+        assertEquals(UIPlacementRevision("initial"), ready().layout.revision)
+        assertEquals(setOf(UIPlacementsFeature, "example"), features())
+        assertNoRequests()
+    }
+
+    @Test fun aLeavingAssistantKeepsTheLayoutReadOnlyUntilItIsBack() = withHub(presentation = true) {
+        val view = "?view=$UIPlacementEntryPresentationFeature"
+        request("GET", view)
+        val shown = ready()
+
+        featuresChanged()
+        val away = reader.state.first { it.access == UIPlacementAccess.Unavailable }
+        assertEquals(shown, away.snapshot)
+        assertEquals(UIPlacementEditResult.Unavailable, reader.edit(shown, visibilityEdit()))
+        assertNoRequests()
+
+        getReply.set(MockResponse().setBody(body(owner, "back")))
+        featuresChanged(UIPlacementsFeature, UIPlacementEntryPresentationFeature)
+        request("GET", view)
+        assertEquals(UIPlacementRevision("back"), reader.state.first {
+            assertNotNull(it.snapshot)
+            it.access == UIPlacementAccess.Ready
+        }.snapshot?.layout?.revision)
+        assertNoRequests()
+    }
+
+    @Test fun otherFeaturesNeitherReadTheLayoutAgainNorEndAnEdit() = withHub {
+        request("GET")
+        val preview = ready()
+        patchReply.set(receipt("saved").setHeadersDelay(500, TimeUnit.MILLISECONDS))
+        getReply.set(MockResponse().setBody(body(owner, "saved")))
+        coroutineScope {
+            val saving = async { reader.edit(preview, visibilityEdit()) }
+            request("PATCH")
+            featuresChanged(UIPlacementsFeature, "example")
+            assertTrue("example" in features("example"))
+            assertEquals(UIPlacementEditResult.Saved, saving.await())
+        }
+        request("GET") // the write's own reread
+        assertEquals(UIPlacementRevision("saved"), ready().layout.revision)
+        featuresChanged(UIPlacementsFeature)
+        assertEquals(setOf(UIPlacementsFeature), connection.serverFeatures.first { "example" !in it })
+        assertEquals(UIPlacementAccess.Ready, reader.state.value.access)
+        assertNoRequests()
+    }
+
+    @Test fun theSocketsIdentityDoesNotChangeWithItsFeatures() = withHub(capable = false, announceOwner = true) {
+        val socket = connection.currentHello.first { it != null }
+        featuresChanged(UIPlacementsFeature)
+        ready()
+        assertSame(socket, connection.currentHello.value)
+        assertEquals(listOf(UIPlacementsFeature), connection.offeredHello.value?.hello?.features)
+    }
 
     @Test fun presentationAloneCannotEnablePublicPlacements() = runTest {
         val connection = TestConnection()
@@ -1415,7 +1480,7 @@ class UIPlacementsReaderTest {
                     val selection = privateManager?.let { MutableStateFlow(AssistantManagerChoice.Choice("test-hub", it)) }
                     val reader = UIPlacementsReader(scope, connection, selection)
                     withTimeout(10_000) {
-                        LiveHub(reader, sockets.receive(), requests, planRequests, getReply, patchReply, planReply, path, responseOwner).block()
+                        LiveHub(connection, reader, sockets.receive(), requests, planRequests, getReply, patchReply, planReply, path, responseOwner).block()
                     }
                 } finally {
                     scope.cancel()
@@ -1425,6 +1490,7 @@ class UIPlacementsReaderTest {
     }
 
     private inner class LiveHub(
+        val connection: OkHttpHubConnection,
         val reader: UIPlacementsReader,
         private val socket: WebSocket,
         private val requests: Channel<RecordedRequest>,
@@ -1446,6 +1512,13 @@ class UIPlacementsReaderTest {
         }
 
         suspend fun ready() = requireNotNull(reader.state.first { it.access == UIPlacementAccess.Ready }.snapshot)
+
+        fun featuresChanged(vararg features: String) {
+            val list = features.joinToString(",") { "\"$it\"" }
+            assertTrue(socket.send("""{"type":"features_changed","features":[$list],"ui_placements_owner":${ownerJson(owner)}}"""))
+        }
+
+        suspend fun features(wanted: String = UIPlacementsFeature) = connection.serverFeatures.first { wanted in it }
 
         fun invalidate(revision: String) {
             assertTrue(socket.send(JsonCodec.encodeToString(ServerEventSerializer, change(owner, revision))))

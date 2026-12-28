@@ -60,8 +60,11 @@ type Machine struct {
 	// warmUntil: shown as before a restart until then — the hub's, while the manager comes back (calls wait for it in
 	// busNode), or the manager's, while the node comes back (its report's) (devices_warm.go).
 	warmUntil time.Time
-	err       string
-	lastSeen  time.Time
+	// Set once before publishing a restored machine. Its runtime can reconnect
+	// just after the first report clears warmUntil.
+	indexWarmUntil time.Time
+	err            string
+	lastSeen       time.Time
 	// sessions is the manager's last list. A list once kept is never changed in place, only replaced (a change copies
 	// it first): keptSessions hands it out without a copy, to be read after m.mu is let go.
 	sessions             []proto.Session

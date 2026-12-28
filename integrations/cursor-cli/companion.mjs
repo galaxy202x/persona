@@ -20,11 +20,15 @@ export function createCursorRuntime({
   const watched = new Map()
   let timer
   let stopped = false
+  let active = false
+  let runGen = 0
+  let startPromise = null
   let coreSessions = new Map()
 
-  async function refreshCoreSessions() {
+  async function refreshCoreSessions(gen) {
     if (!terminal) return false
     const next = await terminal.available().catch(() => new Map())
+    if (stopped || gen !== runGen) return false
     const changed = next.size !== coreSessions.size || [...next].some(([id, source]) => coreSessions.get(id) !== source)
     coreSessions = next
     return changed
@@ -79,21 +83,32 @@ export function createCursorRuntime({
     },
   }, { runtime: 'cursor-cli', name: 'Cursor CLI', agent: 'cursor', socketPath, log })
 
-  async function poll() {
+  function schedulePoll(gen) {
+    if (stopped || gen !== runGen) return
+    clearTimeout(timer)
+    timer = setTimeout(() => void poll(gen), pollMs)
+    timer.unref?.()
+  }
+
+  async function poll(gen) {
+    if (stopped || gen !== runGen) return
+    timer = undefined
     try {
       const [storeChanged, coreChanged] = await Promise.all([
         store.refresh().catch(err => {
           log(`Cursor CLI inventory: ${err.code ?? err.name}`)
           return false
         }),
-        refreshCoreSessions(),
+        refreshCoreSessions(gen),
       ])
+      if (stopped || gen !== runGen) return
       if (storeChanged || coreChanged) rt.sessionsChanged()
       for (const [id, watch] of watched) {
+        if (stopped || gen !== runGen) break
         try {
           const before = watch.snapshot ?? await watch.initial
           const now = await store.read(id)
-          if (watched.get(id) !== watch || stopped) continue
+          if (watched.get(id) !== watch || stopped || gen !== runGen) continue
           watch.snapshot = now
           if (!before) {
             if (now.toSeq > 0) rt.append(id, { toSeq: now.toSeq, history: now.history, reset: true })
@@ -118,25 +133,39 @@ export function createCursorRuntime({
     } catch (err) {
       log(`Cursor CLI inventory: ${err.code ?? err.name}`)
     } finally {
-      if (!stopped) timer = setTimeout(poll, pollMs)
+      if (!stopped && gen === runGen) schedulePoll(gen)
     }
   }
 
   return {
-    async start() {
-      // An unreadable inventory at startup must not keep the runtime off the socket: listHistory reports the degraded
-      // catalog (complete:false) and the poll loop retries the scan.
-      await Promise.all([
-        store.refresh().catch(err => log(`Cursor CLI initial inventory: ${err?.message ?? err}`)),
-        refreshCoreSessions(),
-      ])
-      if (stopped) return
-      rt.start()
-      timer = setTimeout(poll, pollMs)
+    start() {
+      if (active) return startPromise ?? Promise.resolve()
+      active = true
+      stopped = false
+      const gen = ++runGen
+      const p = (async () => {
+        // An unreadable inventory at startup must not keep the runtime off the socket: listHistory reports the degraded
+        // catalog (complete:false) and the poll loop retries the scan.
+        await Promise.all([
+          store.refresh().catch(err => log(`Cursor CLI initial inventory: ${err?.message ?? err}`)),
+          refreshCoreSessions(gen),
+        ])
+        if (stopped || gen !== runGen) return
+        rt.start()
+        schedulePoll(gen)
+      })().finally(() => {
+        if (startPromise === p) startPromise = null
+      })
+      startPromise = p
+      return p
     },
     stop() {
+      active = false
       stopped = true
+      runGen++
+      startPromise = null
       clearTimeout(timer)
+      timer = undefined
       rt.stop()
     },
   }

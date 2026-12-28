@@ -64,43 +64,40 @@ class HttpExtensionModelTest {
         }
     }
 
-    private fun withHub(legacy: Boolean = false, block: suspend (MockWebServer, HttpExtensionManagement) -> Unit) = runBlocking {
+    private fun withHub(block: suspend (MockWebServer, HttpExtensionManagement) -> Unit) = runBlocking {
         MockWebServer().use { server ->
             val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
             block(server, HttpExtensionManagement({ path, method, body ->
                 http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
-            }, legacy = legacy))
+            }))
         }
     }
 
-    @Test fun contributionSwitchesAndSandboxReadBothRoutes() {
-        for (legacy in listOf(false, true)) withHub(legacy) { server, api ->
-            val root = if (legacy) "plugins" else "extensions"
-            server.enqueue(MockResponse().setBody("""{"id":"example","kind":"ui","contributions":[
-                {"point":"ui","id":"notes","title":"笔记","enabled":false,"can_disable":true},
-                {"point":"connectors","id":"notes","enabled":true,"can_disable":false,"via":"connector"}],
-                "sandbox":{"enabled":true,"default":true,"chosen":false,"active":false,"why":"当前机器无法隔离",
-                    "egress":{"allowed":7,"denied":2,"last_denied":"example.com"}}}"""))
-            val detail = api.setContribution("example", "ui", "notes", false)
-            assertEquals(2, detail.contributions!!.size)
-            assertFalse(detail.extension.sandbox!!.active)
-            assertEquals(2L, detail.extension.sandbox!!.egress!!.denied)
-            server.takeRequest().let {
-                assertEquals("/api/v1/$root/example/-/contributions/ui/notes?entry_lists=1&object_lists=1", (it.path).zhAny())
-                assertEquals("PUT", (it.method).zhAny())
-                assertEquals("""{"enabled":false}""", (it.body.readUtf8()).zhAny())
-            }
-            server.enqueue(MockResponse().setBody("""{"id":"example"}"""))
-            api.setContribution("example", "example-export.notes", "new", true)
-            assertEquals("/api/v1/$root/example/-/contributions/example-export.notes/new?entry_lists=1&object_lists=1", (server.takeRequest().path).zhAny())
-            try { api.setContribution("example", "../notes", "new", false); fail() } catch (_: IllegalArgumentException) { }
-            // The hub lets an extension id start with a digit (1password), so its exported points do too (#5193).
-            server.enqueue(MockResponse().setBody("""{"id":"x"}"""))
-            api.setContribution("x", "1password.vault", "c", true)
-            assertEquals("/api/v1/$root/x/-/contributions/1password.vault/c?entry_lists=1&object_lists=1", (server.takeRequest().path).zhAny())
-            for (bad in listOf("_ext.vault", "1password.2vault", "1password.va-ult", "1password.", "a.b.c"))
-                try { api.setContribution("x", bad, "c", true); fail(bad) } catch (_: IllegalArgumentException) { }
+    @Test fun contributionSwitchesAndSandboxReadBothRoutes() = withHub { server, api ->
+        server.enqueue(MockResponse().setBody("""{"id":"example","kind":"ui","contributions":[
+            {"point":"ui","id":"notes","title":"笔记","enabled":false,"can_disable":true},
+            {"point":"connectors","id":"notes","enabled":true,"can_disable":false,"via":"connector"}],
+            "sandbox":{"enabled":true,"default":true,"chosen":false,"active":false,"why":"当前机器无法隔离",
+                "egress":{"allowed":7,"denied":2,"last_denied":"example.com"}}}"""))
+        val detail = api.setContribution("example", "ui", "notes", false)
+        assertEquals(2, detail.contributions!!.size)
+        assertFalse(detail.extension.sandbox!!.active)
+        assertEquals(2L, detail.extension.sandbox!!.egress!!.denied)
+        server.takeRequest().let {
+            assertEquals("/api/v1/extensions/example/-/contributions/ui/notes?entry_lists=1&object_lists=1", (it.path).zhAny())
+            assertEquals("PUT", (it.method).zhAny())
+            assertEquals("""{"enabled":false}""", (it.body.readUtf8()).zhAny())
         }
+        server.enqueue(MockResponse().setBody("""{"id":"example"}"""))
+        api.setContribution("example", "example-export.notes", "new", true)
+        assertEquals("/api/v1/extensions/example/-/contributions/example-export.notes/new?entry_lists=1&object_lists=1", (server.takeRequest().path).zhAny())
+        try { api.setContribution("example", "../notes", "new", false); fail() } catch (_: IllegalArgumentException) { }
+        // The hub lets an extension id start with a digit (1password), so its exported points do too (#5193).
+        server.enqueue(MockResponse().setBody("""{"id":"x"}"""))
+        api.setContribution("x", "1password.vault", "c", true)
+        assertEquals("/api/v1/extensions/x/-/contributions/1password.vault/c?entry_lists=1&object_lists=1", (server.takeRequest().path).zhAny())
+        for (bad in listOf("_ext.vault", "1password.2vault", "1password.va-ult", "1password.", "a.b.c"))
+            try { api.setContribution("x", bad, "c", true); fail(bad) } catch (_: IllegalArgumentException) { }
     }
 
     @Test fun previewsCarryEveryMembersDigestInOrderAndOldOnesSendNoBundle() = withHub { server, api ->

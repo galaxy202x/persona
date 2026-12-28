@@ -68,9 +68,30 @@ export struct UrgentCallSettingsPage {
   private mounted: boolean = false;
   private loadSequence: number = 0;
   private writeSequence: number = 0;
+  private testSequence: number = 0;
+  private boundScope: string = '';
+
+  private resetScopeState(): void {
+    this.loadSequence++;
+    this.writeSequence++;
+    this.testSequence++;
+    this.loading = false;
+    this.saving = false;
+    this.testing = false;
+    this.unsupported = false;
+    this.error = '';
+    this.settings = undefined;
+    this.today = undefined;
+    this.canWrite = true;
+    this.oncallCandidates = [];
+    this.ruleEditorOpen = false;
+    this.editingRuleId = '';
+    this.ruleDraft = '';
+  }
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.boundScope = this.model.scope();
     this.loadSettings();
   }
 
@@ -78,6 +99,11 @@ export struct UrgentCallSettingsPage {
     this.mounted = false;
     this.loadSequence++;
     this.writeSequence++;
+    this.testSequence++;
+    this.loading = false;
+    this.saving = false;
+    this.testing = false;
+    this.ruleEditorOpen = false;
   }
 
   @Monitor('active')
@@ -85,25 +111,44 @@ export struct UrgentCallSettingsPage {
     if (this.active && this.mounted) this.loadSettings();
   }
 
-  @Monitor('model.profile', 'model.connected')
+  @Monitor('model', 'model.profile', 'model.connected')
   onOwnerChanged(): void {
+    const nextScope = this.model.scope();
+    if (nextScope !== this.boundScope) {
+      this.boundScope = nextScope;
+      this.resetScopeState();
+    }
     if (this.active && this.mounted) this.loadSettings();
   }
 
   private async loadSettings(): Promise<void> {
     if (!this.mounted || !this.active) return;
     const owner = this.model;
-    if (!owner.connected && !owner.demo) return;
+    const scope = owner.scope();
+    if (scope !== this.boundScope) {
+      this.boundScope = scope;
+      this.resetScopeState();
+    }
+    if (!owner.connected && !owner.demo) {
+      this.loadSequence++;
+      this.loading = false;
+      return;
+    }
     const seq = ++this.loadSequence;
     const generation = owner.connectionGeneration();
-    const scope = owner.scope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      this.active &&
+      this.model === owner &&
+      owner.owns(generation, scope) &&
+      (owner.connected || owner.demo) &&
+      seq === this.loadSequence;
     this.loading = true;
     this.error = '';
     this.unsupported = false;
     try {
-      const raw = await owner.repo().call(URGENT_CALL_PATH, 'GET', {}, '',
-        (): boolean => this.mounted && this.active && this.model === owner && owner.owns(generation, scope));
-      if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope) || seq !== this.loadSequence) return;
+      const raw = await owner.repo().call(URGENT_CALL_PATH, 'GET', {}, '', isCurrent);
+      if (!isCurrent()) return;
       const parsed = parseUrgentCallSettingsAnswer(raw);
       if (!parsed) {
         this.error = 'failed';
@@ -120,7 +165,7 @@ export struct UrgentCallSettingsPage {
         this.error = this.errorKeyOf(failure as Error);
       }
     } finally {
-      if (this.mounted && seq === this.loadSequence) this.loading = false;
+      if (seq === this.loadSequence) this.loading = false;
     }
   }
 
@@ -182,7 +227,7 @@ export struct UrgentCallSettingsPage {
   private async saveSettings(next: UrgentCallSettings): Promise<void> {
     const current = this.settings;
     const owner = this.model;
-    if (!current || !this.canWrite || (!owner.connected && !owner.demo)) return;
+    if (!this.mounted || !this.active || !current || !this.canWrite || this.saving || (!owner.connected && !owner.demo)) return;
     const check = validateUrgentCallSettings(next);
     if (!check.valid) {
       toastCenter.error(tr(check.errorKey));
@@ -192,8 +237,17 @@ export struct UrgentCallSettingsPage {
     if (JSON.stringify(payload) === JSON.stringify(serializeUrgentCallSettings(current))) return;
 
     const seq = ++this.writeSequence;
+    this.loadSequence++;
+    this.loading = false;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      this.active &&
+      this.model === owner &&
+      owner.owns(generation, scope) &&
+      (owner.connected || owner.demo) &&
+      seq === this.writeSequence;
     this.settings = next;
     this.saving = true;
     this.error = '';
@@ -204,9 +258,10 @@ export struct UrgentCallSettingsPage {
         'PUT',
         payload,
         'urgent-call-' + String(Date.now()),
-        (): boolean => this.mounted && this.active && this.model === owner && owner.owns(generation, scope)
+        isCurrent
       );
       if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope) || seq !== this.writeSequence) return;
+      this.loadSequence++;
       const parsed = parseUrgentCallSettingsAnswer(raw);
       if (parsed) {
         this.applyAnswer(parsed);
@@ -218,15 +273,23 @@ export struct UrgentCallSettingsPage {
       this.error = msgKey;
       toastCenter.error(trError(msgKey));
     } finally {
-      if (this.mounted && seq === this.writeSequence) this.saving = false;
+      if (seq === this.writeSequence) this.saving = false;
     }
   }
 
   private async sendTestCall(): Promise<void> {
     const owner = this.model;
-    if (this.testing || !this.canWrite || (!owner.connected && !owner.demo)) return;
+    if (!this.mounted || !this.active || this.testing || !this.canWrite || (!owner.connected && !owner.demo)) return;
+    const seq = ++this.testSequence;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      this.active &&
+      this.model === owner &&
+      owner.owns(generation, scope) &&
+      (owner.connected || owner.demo) &&
+      seq === this.testSequence;
     this.testing = true;
     try {
       const raw = await owner.repo().call(
@@ -234,9 +297,9 @@ export struct UrgentCallSettingsPage {
         'POST',
         {},
         'urgent-call-test-' + String(Date.now()),
-        (): boolean => this.mounted && this.active && this.model === owner && owner.owns(generation, scope)
+        isCurrent
       );
-      if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope)) return;
+      if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope) || seq !== this.testSequence) return;
       const devices = Wire.number(raw, 'devices', 0);
       const callObj = Wire.object(raw, 'call');
       const callId = Wire.text(callObj, 'id').trim();
@@ -249,10 +312,10 @@ export struct UrgentCallSettingsPage {
         toastCenter.info(tr('urgent_call_test_no_devices'));
       }
     } catch (failure) {
-      if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope)) return;
+      if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope) || seq !== this.testSequence) return;
       toastCenter.error(trError(this.errorKeyOf(failure as Error)));
     } finally {
-      if (this.mounted) this.testing = false;
+      if (seq === this.testSequence) this.testing = false;
     }
   }
 
@@ -310,7 +373,10 @@ export struct UrgentCallSettingsPage {
 
   private pickQuietClock(which: 'start' | 'end'): void {
     const current = this.settings;
-    if (!current || !current.quiet || !this.canWrite) return;
+    const owner = this.model;
+    if (!current || !current.quiet || !this.canWrite || this.saving) return;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
     const sourceClock = which === 'start' ? current.quiet.start : current.quiet.end;
     const mins = clockToMinutes(sourceClock);
     const seed = new Date();
@@ -319,6 +385,7 @@ export struct UrgentCallSettingsPage {
       selected: seed,
       useMilitaryTime: true,
       onAccept: (result: TimePickerResult): void => {
+        if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope)) return;
         const latest = this.settings;
         if (!latest || !latest.quiet || !this.canWrite) return;
         const h = result.hour ?? Math.floor(mins / 60);

@@ -157,3 +157,9 @@ type Error struct {
 func (e *Error) Error() string {
 	return "lark " + e.Op + ": " + string(e.Kind) + " " + e.Msg
 }
+
+// BotInfo is the app bot's identity on the platform.
+type BotInfo struct {
+	OpenID  string `json:"open_id"`
+	AppName string `json:"app_name"`
+}

@@ -1342,4 +1342,98 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
     expect(more640).not.toContain(t("chat-chatview.copy_session_id"));
     expect(more640).not.toContain(t("chat-chatview.delete_chat"));
   });
+
+  it("offers Direction details in the header overflow menu for direction/leader chats and navigates to /todos?direction=...", async () => {
+    const directionSession: Session = {
+      ...assistantSession,
+      session_id: "dir-leader-1",
+      title: "Release Rollout",
+      manager: "assistant",
+    };
+    const ordinarySession: Session = {
+      ...assistantSession,
+      session_id: "ordinary-1",
+      title: "Ordinary Chat",
+    };
+    const mainSession: Session = {
+      ...assistantSession,
+      session_id: "main-1",
+      title: "Persona",
+    };
+    applyCompleteSessions([directionSession, ordinarySession, mainSession], [], {
+      assistant: {
+        machine_id: "hub",
+        main: "main-1",
+        leaders: ["dir-leader-1"],
+        conversations: [mainSession, directionSession, ordinarySession],
+      },
+    });
+    history.replaceState(null, "", "/persona/dir-leader-1");
+    managed.value = makeSnapshot();
+
+    // Direction conversation exposes "Direction details" inside the header overflow (···) menu by default.
+    act(() => {
+      root.render(
+        <Header
+          session={directionSession}
+          title="Release Rollout"
+          machineName="Hub"
+          siblings={[]}
+          assistant
+          direction
+          onInterrupt={() => {}}
+        />,
+      );
+    });
+    await flush();
+
+    expect(toolbarButtonByLabel(t("external-sources.direction_details"))).toBeUndefined();
+    await openMoreMenu();
+    expect(allMenuLabels(true)).toContain(t("external-sources.direction_details"));
+    const detailsItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((el) => el.textContent?.trim() === t("external-sources.direction_details"));
+    expect(detailsItem).toBeDefined();
+    act(() => detailsItem!.click());
+    await flush();
+    expect(location.pathname + location.search).toBe("/todos?direction=dir-leader-1&manager=assistant");
+
+    // Ordinary non-direction assistant conversation does not expose "Direction details".
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      root.render(
+        <Header
+          session={ordinarySession}
+          title="Ordinary Chat"
+          machineName="Hub"
+          siblings={[]}
+          assistant
+          direction={false}
+          onInterrupt={() => {}}
+        />,
+      );
+    });
+    await flush();
+    await openMoreMenu();
+    expect(allMenuLabels(true)).not.toContain(t("external-sources.direction_details"));
+
+    // Main assistant conversation does not expose "Direction details".
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      root.render(
+        <Header
+          session={mainSession}
+          title="Persona"
+          machineName="Hub"
+          siblings={[]}
+          assistant
+          main
+          direction={false}
+          onInterrupt={() => {}}
+        />,
+      );
+    });
+    await flush();
+    await openMoreMenu();
+    expect(allMenuLabels(true)).not.toContain(t("external-sources.direction_details"));
+  });
 });

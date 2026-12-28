@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"pgregory.net/rapid"
 )
 
 // One canonical declaration per capability. A schema supersedes its Go
@@ -23,10 +25,11 @@ import (
 type publicContracts struct {
 	decl    map[string]string
 	clients map[string][]string // direct SDK methods for each RPC
+	consts  map[string]string   // exported string constants in sdk/go/ext, by ext.Name
 }
 
 func newPublicContracts() publicContracts {
-	return publicContracts{decl: map[string]string{}, clients: map[string][]string{}}
+	return publicContracts{decl: map[string]string{}, clients: map[string][]string{}, consts: map[string]string{}}
 }
 
 func (c publicContracts) schema(file string, data []byte) error {
@@ -105,6 +108,12 @@ func (c publicContracts) sdk(file string, f *ast.File) {
 					strings.HasSuffix(recv, "Host") || strings.HasSuffix(recv, "Service") {
 					c.decl[prefix+name] = file
 				}
+				// A Program builder that returns Program (WithScopedMemory, …) is a
+				// public extension contract even though Program itself is the receiver.
+				// Initialization returns another type and is excluded by the return type.
+				if recv == "Program" && returnsProgram(n.Type.Results) {
+					c.decl[prefix+name] = file
+				}
 			}
 			for _, p := range n.Type.Params.List {
 				typ := receiverType(p.Type)
@@ -122,6 +131,33 @@ func (c publicContracts) sdk(file string, f *ast.File) {
 					}
 				}
 			}
+		case *ast.ValueSpec:
+			// Hub methods declared only as Go string constants (memory.retain, …)
+			// must be visible even without an x-methods schema entry.
+			if f.Name.Name != "ext" {
+				break
+			}
+			for i, id := range n.Names {
+				if !id.IsExported() || i >= len(n.Values) {
+					continue
+				}
+				lit, ok := n.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				value, err := strconv.Unquote(lit.Value)
+				if err != nil || value == "" {
+					continue
+				}
+				c.consts[id.Name] = value
+				if strings.HasSuffix(id.Name, "Method") && strings.Contains(value, ".") {
+					// Host RPCs are dotted namespace.method names; non-dotted Method-suffixed
+					// values (RedirectWriteMethod) are enums, not call contracts.
+					if _, exists := c.decl["rpc:hub."+value]; !exists {
+						c.decl["rpc:hub."+value] = file
+					}
+				}
+			}
 		case *ast.TypeSpec:
 			c.fields(file, n)
 			if body, ok := n.Type.(*ast.InterfaceType); ok && n.Name.IsExported() && n.Name.Name != "Coded" {
@@ -131,6 +167,31 @@ func (c publicContracts) sdk(file string, f *ast.File) {
 			}
 		}
 	}
+}
+
+// returnsProgram reports whether a function result list contains Program,
+// including a pointer or package-qualified form.
+func returnsProgram(results *ast.FieldList) bool {
+	if results == nil {
+		return false
+	}
+	for _, field := range results.List {
+		switch typ := field.Type.(type) {
+		case *ast.Ident:
+			if typ.Name == "Program" {
+				return true
+			}
+		case *ast.StarExpr:
+			if id, ok := typ.X.(*ast.Ident); ok && id.Name == "Program" {
+				return true
+			}
+		case *ast.SelectorExpr:
+			if typ.Sel.Name == "Program" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func calledRPC(call *ast.CallExpr) string {
@@ -387,6 +448,159 @@ func forwardsOnly(body *ast.BlockStmt) bool {
 	return true
 }
 
+// handlerMapValue reports whether a map value type is ext.Handler (possibly
+// package-qualified) or a bare func type matching its signature. A map of
+// ext.Methods is handled separately by the literal-registration case.
+func handlerMapValue(expr ast.Expr) bool {
+	switch t := expr.(type) {
+	case *ast.SelectorExpr:
+		return t.Sel.Name == "Handler"
+	case *ast.FuncType:
+		return true
+	}
+	return false
+}
+
+// namespaceKeyValue resolves a Namespaces map key to its runtime namespace:
+// a string literal or an ext.XxxNamespace constant scanned from the SDK.
+func (c publicContracts) namespaceKeyValue(key ast.Expr) (string, bool) {
+	switch k := key.(type) {
+	case *ast.BasicLit:
+		if k.Kind == token.STRING {
+			value, err := strconv.Unquote(k.Value)
+			if err == nil {
+				return value, true
+			}
+		}
+	case *ast.SelectorExpr:
+		if value, ok := c.consts[k.Sel.Name]; ok {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+// handlerDispatchesMethod reports whether the handler registered for a
+// namespace names the method in its body. The handler may be a method value
+// (v.handleDeploy), a package-level function or an inline closure. Only the
+// handler's method parameter is inspected, so a comparison with another
+// string constant does not count.
+func (c publicContracts) handlerDispatchesMethod(f *ast.File, handlerExpr ast.Expr, method string) bool {
+	for _, h := range handlerBodies(f, handlerExpr) {
+		if h.body == nil || forwardsOnly(h.body) {
+			continue
+		}
+		param := h.param
+		if param == "" {
+			param = "method"
+		}
+		if bodyDispatchesMethod(h.body, param, method) {
+			return true
+		}
+	}
+	return false
+}
+
+type handlerBody struct {
+	body  *ast.BlockStmt
+	param string
+}
+
+// handlerBodies resolves a registered handler expression to its declaration
+// bodies. Without type information (extensions are separate Go modules, so
+// go/types cannot resolve them here), a method value is matched by method
+// name, preferring the receiver variable name written at the call site. When
+// several types declare the name and the receiver cannot be tied to one, all
+// of them are checked; registration is still required to name the method.
+func handlerBodies(f *ast.File, expr ast.Expr) []handlerBody {
+	switch h := expr.(type) {
+	case *ast.FuncLit:
+		return []handlerBody{{body: h.Body, param: funcParamName(h.Type)}}
+	case *ast.SelectorExpr:
+		var sameName, receiverMatch []handlerBody
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || fn.Name.Name != h.Sel.Name || fn.Body == nil {
+				continue
+			}
+			entry := handlerBody{body: fn.Body, param: funcParamName(fn.Type)}
+			sameName = append(sameName, entry)
+			if recv, ok := h.X.(*ast.Ident); ok && fn.Recv.List[0].Names != nil &&
+				fn.Recv.List[0].Names[0].Name == recv.Name {
+				receiverMatch = append(receiverMatch, entry)
+			}
+		}
+		if len(receiverMatch) > 0 {
+			return receiverMatch
+		}
+		return sameName
+	case *ast.Ident:
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if ok && fn.Recv == nil && fn.Name.Name == h.Name && fn.Body != nil {
+				return []handlerBody{{body: fn.Body, param: funcParamName(fn.Type)}}
+			}
+		}
+	}
+	return nil
+}
+
+func bodyDispatchesMethod(body *ast.BlockStmt, param, method string) bool {
+	for n := range ast.Preorder(body) {
+		switch x := n.(type) {
+		case *ast.BinaryExpr:
+			if x.Op != token.EQL && x.Op != token.NEQ {
+				continue
+			}
+			if exprName(x.X) == param && stringLiteralValue(x.Y) == method ||
+				exprName(x.Y) == param && stringLiteralValue(x.X) == method {
+				return true
+			}
+		case *ast.SwitchStmt:
+			if exprName(x.Tag) != param {
+				continue
+			}
+			for _, clause := range x.Body.List {
+				cc, ok := clause.(*ast.CaseClause)
+				if !ok {
+					continue
+				}
+				for _, item := range cc.List {
+					if stringLiteralValue(item) == method {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// funcParamName returns the name of the handler's second parameter, the method
+// name argument. Unnamed parameters and missing signatures fall back to
+// "method" by the caller.
+func funcParamName(ft *ast.FuncType) string {
+	if ft == nil || ft.Params == nil || len(ft.Params.List) < 2 {
+		return ""
+	}
+	for _, name := range ft.Params.List[1].Names {
+		return name.Name
+	}
+	return ""
+}
+
+func stringLiteralValue(expr ast.Expr) string {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return ""
+	}
+	value, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return ""
+	}
+	return value
+}
+
 // Check actual calls or handler registrations, never comments or declarations.
 // Whether the two uses really share semantics remains a review decision.
 func (c publicContracts) productionCall(f *ast.File, id string) bool {
@@ -450,6 +664,33 @@ func (c publicContracts) productionCall(f *ast.File, id string) bool {
 						if lit, ok := kv.Key.(*ast.BasicLit); ok && lit.Value == strconv.Quote(key) {
 							return true
 						}
+						// Registering with ext.MemoryRetainMethod instead of a literal
+						// must count too; resolve the constant from the scanned SDK.
+						if sel, ok := kv.Key.(*ast.SelectorExpr); ok && c.consts[sel.Sel.Name] == callback {
+							return true
+						}
+					}
+				}
+				// A namespace may map to a handler function that dispatches on the
+				// method argument itself (ext.DeployNamespace: v.handleDeploy). The
+				// namespace key must resolve to the RPC's namespace and the registered
+				// handler body must name its method; registration alone is not use.
+				if hub {
+					if mt, ok := x.Type.(*ast.MapType); ok && handlerMapValue(mt.Value) {
+						namespace, methodKey, _ := strings.Cut(callback, ".")
+						for _, elem := range x.Elts {
+							kv, ok := elem.(*ast.KeyValueExpr)
+							if !ok {
+								continue
+							}
+							key, ok := c.namespaceKeyValue(kv.Key)
+							if !ok || key != namespace {
+								continue
+							}
+							if c.handlerDispatchesMethod(f, kv.Value, methodKey) {
+								return true
+							}
+						}
 					}
 				}
 			}
@@ -458,7 +699,7 @@ func (c publicContracts) productionCall(f *ast.File, id string) bool {
 	return false
 }
 
-func twoDomainProblems(root fs.FS, current publicContracts, legacy, registered, businesses []string, replacementLists ...[]string) []string {
+func twoDomainProblems(root fs.FS, current publicContracts, legacy, registered, businesses, singleConsumers []string, replacementLists ...[]string) []string {
 	var rows, problems []string
 	for id, file := range current.decl {
 		rows = append(rows, file+" "+id)
@@ -516,6 +757,21 @@ func twoDomainProblems(root fs.FS, current publicContracts, legacy, registered, 
 			}
 		}
 	}
+	// A contract with one production domain stays on the shrinking single-consumer
+	// list until a second domain registers it in two_domain.txt.
+	var single []string
+	for _, row := range singleConsumers {
+		if !slices.Contains(rows, row) {
+			problems = append(problems, "stale single_consumer_contract.txt entry: "+row)
+			continue
+		}
+		if slices.Contains(listed, row) || slices.Contains(replaced, row) {
+			problems = append(problems, "single_consumer_contract.txt entry has two-domain registration: "+row)
+			continue
+		}
+		single = append(single, row)
+	}
+	slices.Sort(single)
 	for _, row := range missing(listed, newRows) {
 		problems = append(problems, "stale or duplicate two_domain.txt entry: "+row)
 	}
@@ -525,6 +781,7 @@ func twoDomainProblems(root fs.FS, current publicContracts, legacy, registered, 
 		}
 	}
 	accounted := append(slices.Clone(listed), replaced...)
+	accounted = append(accounted, single...)
 	for _, row := range missing(newRows, accounted) {
 		problems = append(problems, "missing two_domain.txt or contract_replacements.txt entry: "+row)
 	}
@@ -542,8 +799,9 @@ func TestPublicContractTwoDomains(t *testing.T) {
 	root := os.DirFS(filepath.Join(serverDir, ".."))
 	replacements := readList(t, "contract_replacements.txt")
 	frozen := frozenContracts(t, "public_contract.txt", replacementSuccessorRows(replacements))
+	singleConsumers := frozenContracts(t, "single_consumer_contract.txt")
 	for _, problem := range twoDomainProblems(root, scanPublicContracts(t, root), frozen,
-		readList(t, "two_domain.txt"), businessIDs(t), replacements) {
+		readList(t, "two_domain.txt"), businessIDs(t), singleConsumers, replacements) {
 		t.Error(guardDiagnostic(t.Name(), problem, "Keep single-domain behavior in its extension. Register shared capabilities in testdata/two_domain.txt or an exact frozen-predecessor rename in testdata/contract_replacements.txt and delete stale entries"))
 	}
 }
@@ -606,7 +864,7 @@ func (Value) Valid() bool { return true }`))
 	if !slices.Contains(c.clients["shared.read"], "Read") {
 		t.Fatal("missed the typed SDK call for shared.read")
 	}
-	problems := twoDomainProblems(nil, c, nil, nil, nil)
+	problems := twoDomainProblems(nil, c, nil, nil, nil, nil)
 	if len(problems) != len(want) {
 		t.Fatalf("unregistered contracts: %v", problems)
 	}
@@ -628,19 +886,19 @@ func TestContractReplacementRequiresFrozenPredecessor(t *testing.T) {
 	replacement := []string{newFile + " " + newID + " " + oldFile + " " + oldID}
 	current := publicContracts{decl: map[string]string{newID: newFile, oldID: oldFile}}
 
-	if got := twoDomainProblems(nil, current, []string{oldRow}, nil, nil, replacement); len(got) != 0 {
+	if got := twoDomainProblems(nil, current, []string{oldRow}, nil, nil, nil, replacement); len(got) != 0 {
 		t.Fatalf("frozen domain rename rejected: %q", got)
 	}
-	if got := twoDomainProblems(nil, current, []string{oldRow, newFile + " " + newID}, nil, nil, replacement); len(got) != 0 {
+	if got := twoDomainProblems(nil, current, []string{oldRow, newFile + " " + newID}, nil, nil, nil, replacement); len(got) != 0 {
 		t.Fatalf("promoted domain rename rejected: %q", got)
 	}
-	if got := twoDomainProblems(nil, current, nil, nil, nil, replacement); !slices.Contains(got,
+	if got := twoDomainProblems(nil, current, nil, nil, nil, nil, replacement); !slices.Contains(got,
 		"replacement predecessor is not frozen in public_contract.txt: "+oldRow) {
 		t.Fatalf("unfrozen predecessor accepted: %q", got)
 	}
 
 	retired := publicContracts{decl: map[string]string{oldID: oldFile}}
-	if got := twoDomainProblems(nil, retired, []string{oldRow}, nil, nil, replacement); len(got) != 1 || !strings.Contains(got[0], "stale contract replacement") {
+	if got := twoDomainProblems(nil, retired, []string{oldRow}, nil, nil, nil, replacement); len(got) != 1 || !strings.Contains(got[0], "stale contract replacement") {
 		t.Fatalf("stale replacement not reported: %q", got)
 	}
 }
@@ -678,28 +936,28 @@ import "github.com/nwverse/persona/sdk/go/ext"
 		b + "copy.go", b + "wrap.go", b + "other.go", b + "missing.go", b + "../alpha/one/run.go",
 	} {
 		line := row + " " + a + "one/run.go " + other
-		if got := twoDomainProblems(root, current, nil, []string{line}, nil); len(got) != 1 || !strings.Contains(got[0], "independent domains") {
+		if got := twoDomainProblems(root, current, nil, []string{line}, nil, nil); len(got) != 1 || !strings.Contains(got[0], "independent domains") {
 			t.Errorf("accepted invalid evidence %s: %q", other, got)
 		}
 	}
 	valid := []string{row + " " + a + "one/run.go " + b + "run.go"}
-	if got := twoDomainProblems(root, current, nil, valid, nil); len(got) != 0 {
+	if got := twoDomainProblems(root, current, nil, valid, nil, nil); len(got) != 0 {
 		t.Fatal(got)
 	}
-	if got := twoDomainProblems(root, current, nil, valid, []string{"read"}); len(got) != 1 || !strings.Contains(got[0], "business-specific") {
+	if got := twoDomainProblems(root, current, nil, valid, []string{"read"}, nil); len(got) != 1 || !strings.Contains(got[0], "business-specific") {
 		t.Fatalf("accepted a dedicated business name: %q", got)
 	}
-	if got := twoDomainProblems(root, current, []string{row}, nil, nil); len(got) != 0 {
+	if got := twoDomainProblems(root, current, []string{row}, nil, nil, nil); len(got) != 0 {
 		t.Fatal(got)
 	}
-	for _, got := range [][]string{twoDomainProblems(root, publicContracts{}, []string{row}, nil, nil), twoDomainProblems(root, publicContracts{}, nil, valid, nil)} {
+	for _, got := range [][]string{twoDomainProblems(root, publicContracts{}, []string{row}, nil, nil, nil), twoDomainProblems(root, publicContracts{}, nil, valid, nil, nil)} {
 		if len(got) != 1 || !strings.Contains(got[0], "stale") {
 			t.Fatalf("retired capability: %q", got)
 		}
 	}
 	const schema = "schema/extension/manifest.schema.json"
 	manifests := []string{schema + " Contributes.cards " + a + "manifest.json " + b + "manifest.json"}
-	if got := twoDomainProblems(root, publicContracts{decl: map[string]string{"Contributes.cards": schema}}, nil, manifests, nil); len(got) != 0 {
+	if got := twoDomainProblems(root, publicContracts{decl: map[string]string{"Contributes.cards": schema}}, nil, manifests, nil, nil); len(got) != 0 {
 		t.Fatal(got)
 	}
 }
@@ -734,7 +992,7 @@ import "github.com/nwverse/persona/sdk/go/ext"
 	current.decl[id] = file
 	reject := func(t *testing.T, root fstest.MapFS, line string) {
 		t.Helper()
-		problems := twoDomainProblems(root, current, nil, []string{line}, nil)
+		problems := twoDomainProblems(root, current, nil, []string{line}, nil, nil)
 		if len(problems) != 1 || !strings.Contains(problems[0], "independent domains") {
 			t.Fatalf("accepted invalid evidence %s: %q", line, problems)
 		}
@@ -742,7 +1000,7 @@ import "github.com/nwverse/persona/sdk/go/ext"
 
 	t.Run("real top-level calls pass without legacy paths", func(t *testing.T) {
 		valid := []string{row + " " + a + "run.go " + b + "run.go"}
-		if got := twoDomainProblems(newRoot(), current, nil, valid, nil); len(got) != 0 {
+		if got := twoDomainProblems(newRoot(), current, nil, valid, nil, nil); len(got) != 0 {
 			t.Fatal(got)
 		}
 	})
@@ -751,7 +1009,7 @@ import "github.com/nwverse/persona/sdk/go/ext"
 		withDecl := newPublicContracts()
 		withDecl.decl[declID] = schema
 		line := schema + " " + declID + " " + a + "persona-extension.json " + b + "persona-extension.json"
-		if got := twoDomainProblems(newRoot(), withDecl, nil, []string{line}, nil); len(got) != 0 {
+		if got := twoDomainProblems(newRoot(), withDecl, nil, []string{line}, nil, nil); len(got) != 0 {
 			t.Fatal(got)
 		}
 	})
@@ -811,7 +1069,7 @@ import "github.com/nwverse/persona/sdk/go/ext"
 		withDecl := newPublicContracts()
 		withDecl.decl[declID] = schema
 		line := schema + " " + declID + " " + a + "persona-extension.json " + b + "persona-extension.json"
-		problems := twoDomainProblems(root, withDecl, nil, []string{line}, nil)
+		problems := twoDomainProblems(root, withDecl, nil, []string{line}, nil, nil)
 		if len(problems) != 1 || !strings.Contains(problems[0], "independent domains") {
 			t.Fatalf("accepted a declaration the manifest does not make: %q", problems)
 		}
@@ -824,4 +1082,405 @@ import "github.com/nwverse/persona/sdk/go/ext"
 		line := row + " " + a + "run.go server/extensions/alpha/run.go"
 		reject(t, root, line)
 	})
+}
+
+// Go-only extension contracts: Program builders and Method-suffixed string
+// constants are public too, even without a schema entry.
+func TestPublicContractGoOnlyContracts(t *testing.T) {
+	c := newPublicContracts()
+	c.sdk("sdk/go/ext/memory.go", parseGo(t, `package ext
+func (p Program) WithScopedMemory(ids ...string) Program { return p }
+func (p Program) Initialization(res any) any { return res }
+const (
+	MemoryEntriesMethod = "memory.entries"
+	MemoryRetainMethod  = "memory.retain"
+)
+const RedirectWriteMethod = "write_method"
+`))
+	for _, id := range []string{"sdk:ext.Program.WithScopedMemory", "rpc:hub.memory.retain"} {
+		if _, ok := c.decl[id]; !ok {
+			t.Errorf("missed Go-only contract %s: %v", id, c.decl)
+		}
+	}
+	if _, ok := c.decl["sdk:ext.Program.Initialization"]; ok {
+		t.Error("Initialization does not return Program and must not be declared as a builder")
+	}
+	if _, ok := c.decl["rpc:hub.write_method"]; ok {
+		t.Error("non-dotted Method-suffixed enum is not a host RPC")
+	}
+	// A schema declaration is canonical: the Go constant keeps the schema row.
+	if err := c.schema("schema/extension/memory.schema.json", []byte(`{
+		"x-methods": {"memory.entries": {"from": "hub"}}
+	}`)); err != nil {
+		t.Fatal(err)
+	}
+	if file := c.decl["rpc:hub.memory.entries"]; file != "schema/extension/memory.schema.json" {
+		t.Errorf("schema must win for memory.entries, got %q", file)
+	}
+}
+
+func TestPublicContractGoOnlyConsumers(t *testing.T) {
+	const (
+		a      = "extensions/alpha/"
+		b      = "extensions/beta/"
+		header = `package work
+import "github.com/nwverse/persona/sdk/go/ext"
+`
+		programID    = "sdk:ext.Program.WithScopedMemory"
+		programIDRow = "sdk/go/ext/memory.go " + programID
+		programUse   = header + `func run(p ext.Program) ext.Program {
+	_ = p
+	return p.WithScopedMemory("x")
+}`
+		retainID   = "rpc:hub.memory.retain"
+		retainRow  = "sdk/go/ext/memory.go " + retainID
+		literalUse = header + `func register() {
+	methods := ext.Methods{"retain": ext.Method(func(ctx context.Context, p any) (any, error) { return nil, nil })}
+	_ = methods
+}`
+		constantUse = header + `func register() {
+	methods := ext.Methods{ext.MemoryRetainMethod: ext.Method(func(ctx context.Context, p any) (any, error) { return nil, nil })}
+	_ = methods
+}`
+	)
+	newRoot := func() fstest.MapFS {
+		return fstest.MapFS{
+			a + "persona-extension.json": {Data: []byte(`{"id":"alpha"}`)},
+			b + "persona-extension.json": {Data: []byte(`{"id":"beta"}`)},
+		}
+	}
+	withDecl := func(id string) publicContracts {
+		c := newPublicContracts()
+		c.decl[id] = "sdk/go/ext/memory.go"
+		c.consts["MemoryRetainMethod"] = "memory.retain"
+		return c
+	}
+
+	t.Run("new Program method with one consumer fails without a list row", func(t *testing.T) {
+		root := newRoot()
+		root[a+"run.go"] = &fstest.MapFile{Data: []byte(programUse)}
+		problems := twoDomainProblems(root, withDecl(programID), nil, nil, nil, nil)
+		if len(problems) != 1 || !strings.Contains(problems[0], "missing two_domain.txt") {
+			t.Fatalf("expected missing registration: %q", problems)
+		}
+		// The frozen single-consumer list exempts the current one-domain use.
+		problems = twoDomainProblems(root, withDecl(programID), nil, nil, nil, []string{programIDRow})
+		if len(problems) != 0 {
+			t.Fatalf("single-consumer row should exempt: %q", problems)
+		}
+	})
+
+	t.Run("new constant method with one consumer fails without a list row", func(t *testing.T) {
+		root := newRoot()
+		root[a+"run.go"] = &fstest.MapFile{Data: []byte(literalUse)}
+		problems := twoDomainProblems(root, withDecl(retainID), nil, nil, nil, nil)
+		if len(problems) != 1 || !strings.Contains(problems[0], "missing two_domain.txt") {
+			t.Fatalf("expected missing registration: %q", problems)
+		}
+		problems = twoDomainProblems(root, withDecl(retainID), nil, nil, nil, []string{retainRow})
+		if len(problems) != 0 {
+			t.Fatalf("single-consumer row should exempt: %q", problems)
+		}
+	})
+
+	t.Run("two independent plugins registering the literal pass", func(t *testing.T) {
+		root := newRoot()
+		root[a+"run.go"] = &fstest.MapFile{Data: []byte(literalUse)}
+		root[b+"run.go"] = &fstest.MapFile{Data: []byte(strings.Replace(literalUse, "register()", "registerBeta()", 1))}
+		line := retainRow + " " + a + "run.go " + b + "run.go"
+		if got := twoDomainProblems(root, withDecl(retainID), nil, []string{line}, nil, nil); len(got) != 0 {
+			t.Fatalf("two-domain registration rejected: %q", got)
+		}
+	})
+
+	t.Run("ext.XxxMethod constant registration counts as a production call", func(t *testing.T) {
+		root := newRoot()
+		root[a+"run.go"] = &fstest.MapFile{Data: []byte(constantUse)}
+		root[b+"run.go"] = &fstest.MapFile{Data: []byte(strings.Replace(constantUse, "register()", "registerBeta()", 1))}
+		line := retainRow + " " + a + "run.go " + b + "run.go"
+		if got := twoDomainProblems(root, withDecl(retainID), nil, []string{line}, nil, nil); len(got) != 0 {
+			t.Fatalf("constant registration not recognized: %q", got)
+		}
+	})
+
+	t.Run("Program method call in two independent plugins passes", func(t *testing.T) {
+		root := newRoot()
+		root[a+"run.go"] = &fstest.MapFile{Data: []byte(programUse)}
+		root[b+"run.go"] = &fstest.MapFile{Data: []byte(strings.Replace(programUse, "func run(", "func runBeta(", 1))}
+		line := programIDRow + " " + a + "run.go " + b + "run.go"
+		if got := twoDomainProblems(root, withDecl(programID), nil, []string{line}, nil, nil); len(got) != 0 {
+			t.Fatalf("Program method call not recognized: %q", got)
+		}
+	})
+
+	t.Run("stale or now two-domain single-consumer rows fail", func(t *testing.T) {
+		root := newRoot()
+		root[a+"run.go"] = &fstest.MapFile{Data: []byte(literalUse)}
+		root[b+"run.go"] = &fstest.MapFile{Data: []byte(strings.Replace(literalUse, "register()", "registerBeta()", 1))}
+		// The contract disappeared: the list row is stale.
+		problems := twoDomainProblems(root, newPublicContracts(), nil, nil, nil, []string{retainRow})
+		if len(problems) != 1 || !strings.Contains(problems[0], "stale single_consumer_contract.txt entry") {
+			t.Fatalf("expected stale single-consumer entry: %q", problems)
+		}
+		// A second domain registered it in two_domain.txt: the list row must go.
+		line := retainRow + " " + a + "run.go " + b + "run.go"
+		problems = twoDomainProblems(root, withDecl(retainID), nil, []string{line}, nil, []string{retainRow})
+		if len(problems) != 1 || !strings.Contains(problems[0], "has two-domain registration") {
+			t.Fatalf("expected two-domain single-consumer entry: %q", problems)
+		}
+	})
+}
+
+func TestSingleConsumerListOnlyShrinks(t *testing.T) {
+	base := "sdk/go/ext/memory.go sdk:ext.Program.WithScopedMemory\n"
+	allowed := []string{
+		"sdk/go/ext/memory.go sdk:ext.Program.WithScopedMemory",
+		"sdk/go/ext/memory.go rpc:hub.memory.retain",
+	}
+	if added := frozenListAdditions(allowed, contractRows(t, listLines(base))); len(added) != 1 ||
+		added[0] != "sdk/go/ext/memory.go rpc:hub.memory.retain" {
+		t.Fatalf("new list row must fail, got %q", added)
+	}
+	if added := frozenListAdditions(allowed[:1], contractRows(t, listLines(base))); len(added) != 0 {
+		t.Fatalf("removing rows must stay allowed: %q", added)
+	}
+}
+
+// A namespace may be registered to a handler function that dispatches on its
+// method argument (extensions/deploy-release-file does this for deploy.check).
+// The registration alone does not count: the handler must actually name the
+// method, and a one-call forwarding shell stays rejected.
+func TestHubNamespaceHandlerDispatch(t *testing.T) {
+	const id = "rpc:hub.deploy.check"
+	newContracts := func() publicContracts {
+		c := newPublicContracts()
+		c.consts["DeployNamespace"] = "deploy"
+		return c
+	}
+	header := `package work
+import "github.com/nwverse/persona/sdk/go/ext"
+`
+	register := func(handler string) string {
+		return header + `func Program(v *Verifier) ext.Program {
+	return ext.Program{Namespaces: map[string]ext.Handler{ext.DeployNamespace: ` + handler + `}}
+}
+`
+	}
+	handler := func(recv, params, body string) string {
+		return `func (` + recv + `) handleDeploy(` + params + `) (any, error) {
+` + body + `
+}
+`
+	}
+	checkIf := `if method != "check" {
+	return nil, ext.UnknownMethod(method)
+}
+return v.Check(ctx, params)`
+	checkSwitch := `switch method {
+case "check":
+	return v.Check(ctx, params)
+default:
+	return nil, ext.UnknownMethod(method)
+}`
+	otherMethod := `if method != "status" {
+	return nil, ext.UnknownMethod(method)
+}
+return v.Status(ctx, params)`
+	forward := `return v.dispatch(ctx, method, params)`
+
+	tests := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{
+			name: "named receiver handler dispatches with an if comparison",
+			src:  register("v.handleDeploy") + handler("v *Verifier", "ctx context.Context, method string, params json.RawMessage", checkIf),
+			want: true,
+		},
+		{
+			name: "named receiver handler dispatches with a switch",
+			src:  register("v.handleDeploy") + handler("v *Verifier", "ctx context.Context, method string, params json.RawMessage", checkSwitch),
+			want: true,
+		},
+		{
+			name: "handler with a renamed method parameter still counts",
+			src:  register("v.handleDeploy") + handler("v *Verifier", "ctx context.Context, name string, params json.RawMessage", strings.Replace(checkIf, "method", "name", 3)),
+			want: true,
+		},
+		{
+			name: "package-level function registered by bare identifier counts",
+			src: header + `func Program() ext.Program {
+	return ext.Program{Namespaces: map[string]ext.Handler{ext.DeployNamespace: handleDeploy}}
+}
+func handleDeploy(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method == "check" { return nil, nil }
+	return nil, ext.UnknownMethod(method)
+}`,
+			want: true,
+		},
+		{
+			name: "closure handler dispatches inline",
+			src: header + `func Program() ext.Program {
+	return ext.Program{Namespaces: map[string]ext.Handler{
+		ext.DeployNamespace: func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			if method == "check" { return v.Check(ctx, params) }
+			return nil, ext.UnknownMethod(method)
+		},
+	}}
+}`,
+			want: true,
+		},
+		{
+			name: "namespace registered but handler never names check",
+			src:  register("v.handleDeploy") + handler("v *Verifier", "ctx context.Context, method string, params json.RawMessage", otherMethod),
+			want: false,
+		},
+		{
+			name: "namespace registered to a forwarding shell",
+			src:  register("v.handleDeploy") + handler("v *Verifier", "ctx context.Context, method string, params json.RawMessage", forward),
+			want: false,
+		},
+		{
+			name: "different namespace key literal does not match",
+			src: strings.Replace(register("v.handleDeploy"), "ext.DeployNamespace", `"other"`, 1) +
+				handler("v *Verifier", "ctx context.Context, method string, params json.RawMessage", checkIf),
+			want: false,
+		},
+		{
+			name: "namespace key constant of another namespace does not match",
+			src: strings.Replace(register("v.handleDeploy"), "ext.DeployNamespace", "ext.ConnectorNamespace", 1) +
+				handler("v *Verifier", "ctx context.Context, method string, params json.RawMessage", checkIf),
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := parseGo(t, tc.src)
+			got := newContracts().productionCall(f, id)
+			if got != tc.want {
+				t.Fatalf("productionCall=%v, want %v\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}
+
+// Property test: for a handler registered under the deploy namespace, the
+// scanner says the RPC is used exactly when a direct method comparison or
+// switch names "check". Renaming the parameter or choosing the if/switch form
+// must not change the verdict, and a forwarding body must never count even
+// when the forwarding call itself mentions the method name.
+func TestHubNamespaceHandlerDispatchRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		const id = "rpc:hub.deploy.check"
+		param := rapid.SampledFrom([]string{"method", "name", "m"}).Draw(t, "param")
+		form := rapid.SampledFrom([]string{"if-neq", "if-eq", "switch"}).Draw(t, "form")
+		namesCheck := rapid.Bool().Draw(t, "names-check")
+		forwarding := rapid.Bool().Draw(t, "forwarding")
+		methodName := "check"
+		if !namesCheck {
+			methodName = rapid.SampledFrom([]string{"status", "other", "checks"}).Draw(t, "other-method")
+		}
+		var body string
+		switch {
+		case forwarding:
+			body = `return v.dispatch(ctx, ` + param + `, raw)`
+		case form == "switch":
+			body = `switch ` + param + ` {
+	case "` + methodName + `":
+		return v.Check(ctx, raw)
+	default:
+		return nil, ext.UnknownMethod(` + param + `)
+	}`
+		case form == "if-eq":
+			body = `if ` + param + ` == "` + methodName + `" {
+		return v.Check(ctx, raw)
+	}
+	return nil, ext.UnknownMethod(` + param + `)`
+		default:
+			body = `if ` + param + ` != "` + methodName + `" {
+		return nil, ext.UnknownMethod(` + param + `)
+	}
+	return v.Check(ctx, raw)`
+		}
+		src := `package work
+import "github.com/nwverse/persona/sdk/go/ext"
+func Program(v *Verifier) ext.Program {
+	return ext.Program{Namespaces: map[string]ext.Handler{ext.DeployNamespace: v.handleDeploy}}
+}
+func (v *Verifier) handleDeploy(ctx context.Context, ` + param + ` string, raw json.RawMessage) (any, error) {
+` + body + `
+}`
+		f, err := parser.ParseFile(token.NewFileSet(), "v.go", src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("generated source does not parse: %v\nsource:\n%s", err, src)
+		}
+		c := newPublicContracts()
+		c.consts["DeployNamespace"] = "deploy"
+		want := namesCheck && !forwarding
+		if got := c.productionCall(f, id); got != want {
+			t.Fatalf("productionCall=%v, want %v\nsource:\n%s", got, want, src)
+		}
+	})
+}
+
+// End-to-end: two independent top-level extensions using the function-handler
+// registration form satisfy the two-domain row; a registration without a
+// method dispatch does not.
+func TestTwoDomainNamespaceHandlerEvidence(t *testing.T) {
+	const (
+		id     = "rpc:hub.deploy.check"
+		file   = "schema/extension/deployment.schema.json"
+		row    = file + " " + id
+		a      = "extensions/alpha/"
+		b      = "extensions/beta/"
+		header = `package work
+import "github.com/nwverse/persona/sdk/go/ext"
+`
+		bodyIf = `func (v *Verifier) handleDeploy(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if method != "check" {
+		return nil, ext.UnknownMethod(method)
+	}
+	return v.Check(ctx, raw)
+}`
+		bodySwitch = `func (v *Verifier) handleDeploy(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	switch method {
+	case "check":
+		return v.Check(ctx, raw)
+	default:
+		return nil, ext.UnknownMethod(method)
+	}
+}`
+	)
+	root := fstest.MapFS{
+		a + "persona-extension.json": {Data: []byte(`{"id":"alpha"}`)},
+		b + "persona-extension.json": {Data: []byte(`{"id":"beta"}`)},
+		a + "verifier.go": {Data: []byte(header + `func Program(v *Verifier) ext.Program {
+	return ext.Program{Namespaces: map[string]ext.Handler{ext.DeployNamespace: v.handleDeploy}}
+}
+` + bodyIf)},
+		b + "verifier.go": {Data: []byte(header + `func Program(v *Verifier) ext.Program {
+	return ext.Program{Namespaces: map[string]ext.Handler{ext.DeployNamespace: v.handleDeploy}}
+}
+` + bodySwitch)},
+	}
+	current := newPublicContracts()
+	current.decl[id] = file
+	current.consts["DeployNamespace"] = "deploy"
+	line := row + " " + a + "verifier.go " + b + "verifier.go"
+	if got := twoDomainProblems(root, current, nil, []string{line}, nil, nil); len(got) != 0 {
+		t.Fatalf("function-handler evidence rejected: %q", got)
+	}
+
+	// Alpha registers the namespace but its handler only forwards.
+	root[a+"verifier.go"] = &fstest.MapFile{Data: []byte(header + `func Program(v *Verifier) ext.Program {
+	return ext.Program{Namespaces: map[string]ext.Handler{ext.DeployNamespace: v.handleDeploy}}
+}
+func (v *Verifier) handleDeploy(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	return v.dispatch(ctx, method, raw)
+}`)}
+	if got := twoDomainProblems(root, current, nil, []string{line}, nil, nil); len(got) != 1 ||
+		!strings.Contains(got[0], "independent domains") {
+		t.Fatalf("forwarding-only registration accepted: %q", got)
+	}
 }

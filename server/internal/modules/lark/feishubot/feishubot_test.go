@@ -346,6 +346,15 @@ func TestConnDeliversEventsAndAnswers(t *testing.T) {
 		}
 		return nil, nil
 	}, t.Logf)
+	pingTick := make(chan time.Time)
+	pingWaits := make(chan time.Duration, 4)
+	conn.pingAfter = func(d time.Duration) <-chan time.Time {
+		select {
+		case pingWaits <- d:
+		default:
+		}
+		return pingTick
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go conn.Run(ctx)
@@ -390,14 +399,25 @@ func TestConnDeliversEventsAndAnswers(t *testing.T) {
 	if st := conn.State(); !st.Connected || st.LastEvent.IsZero() {
 		t.Fatalf("state %+v", st)
 	}
-	// Pings go out at the interval the server gave (1 s).
-	time.Sleep(1500 * time.Millisecond)
-	f.mu.Lock()
-	pings := f.pings
-	f.mu.Unlock()
-	if pings < 2 {
-		t.Fatalf("pings = %d", pings)
+	// The fake server asks for a 1 s ping interval, which is clamped to minPingSec (10 s).
+	select {
+	case d := <-pingWaits:
+		if d != minPingSec*time.Second {
+			t.Fatalf("ping interval = %s, want %s", d, minPingSec*time.Second)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first ping wait")
 	}
+	select {
+	case pingTick <- time.Now():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out triggering second ping")
+	}
+	waitFor(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.pings >= 2
+	}, "second ping frame")
 }
 
 func TestConnReportsABadSecret(t *testing.T) {

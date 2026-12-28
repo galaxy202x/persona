@@ -29,7 +29,7 @@ func TestCodexSessionEffortDoesNotFollowComputerDefault(t *testing.T) {
 			n.registerCodex(filepath.Join(n.home, ".codex"), id, rollout)
 			if terminal {
 				n.mu.Lock()
-				n.agents[id] = host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle}
+				seedLiveAgentLocked(n, id, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
 				n.mu.Unlock()
 			}
 			s := paneRow(t, n, id)

@@ -90,7 +90,7 @@ func (n TerminalEdits) SetTerminalEffort(ctx context.Context, id, pane, effort s
 	share := n.picks
 	if live && a.Agent == "claude" && a.PaneID == pane {
 		share.confirmTerminalEffort(id, pane, effort)
-		n.port.PersistEffort(id, effort)
+		n.port.ConfirmModelEffort(id, effort)
 	} else {
 		n.port.NoteModes(id, "", effort)
 		share.SetEffortChange(id, effortChange{})

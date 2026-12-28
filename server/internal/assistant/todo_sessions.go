@@ -38,7 +38,7 @@ func (s *Service) todosSessionsChanged(ctx context.Context, d DeviceSessions) {
 		return
 	}
 	s.moveSwitchedLinks(ctx, d.MachineID, d.Sessions)
-	if s.autoLinkTodos(d.MachineID, d.Sessions) {
+	if s.autoLinkTodos(d.MachineID, d.Sessions, ctx) {
 		s.linksChanged(ctx)
 		s.todosChanged(ctx)
 	}
@@ -215,7 +215,7 @@ func (s *Service) linkDelayedDoneCreation(machine string, c proto.Session, creat
 func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine string, c proto.Session, startError string, linkedAt time.Time, run *db.TodoRun) (bool, error) {
 	st := s.todoDB()
 	if st == nil {
-		if err := s.writeTodoAgentLink(ctx, todoID, machine, c.SessionID, c.Title, c.Cwd, c.Agent, startError, "assistant_start", todoID, true); err != nil {
+		if err := s.writeTodoAgentMembership(ctx, todoID, machine, c.SessionID, c.Title, c.Cwd, c.Agent, startError, "assistant_start", todoID, todoAgentLinkMode{allowDone: true, recoverStartFailed: startError == ""}); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -245,6 +245,10 @@ func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine 
 	}
 	target := s.todos.todos[todoID]
 	if target != nil {
+		if startError == "" && target.failedStart() {
+			s.todos.applyStartFailureLocked(target, nil, "", linkedAt, target.StateRevision+1)
+			s.todos.activeBySession[[2]string{machine, c.SessionID}] = todoID
+		}
 		// The guarded insert proved no target row existed. Keep that rule in memory too: no dismissed row is revived.
 		found := false
 		for _, a := range target.Agents {
@@ -261,10 +265,17 @@ func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine 
 
 // autoLinkTodos links the online agents of machine that join a todo on their own: spawned by an agent of an open todo
 // (persona_from, the session's spawn_from), or in a workspace linked to one; never one that works for another todo
-// now, or that was ever on the todo (dismissed included). Open-todo links are memory first, so the report says them at
-// once, then go to the store and are undone when it fails; the delayed done-creation path above uses the direct durable
-// write shared with the immediate start confirmations. True when any was linked, so the caller publishes every change.
-func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
+// now, or that was ever on the todo (dismissed included). When todos.soft_binding is enabled, external sessions that
+// declared free/unbound mode (such as free Orca /lead sessions) are not hijacked by automatic linking. Open-todo links
+// are memory first, so the report says them at once, then go to the store and are undone when it fails; the delayed
+// done-creation path above uses the direct durable write shared with the immediate start confirmations. True when any
+// was linked, so the caller publishes every change.
+func (s *Service) autoLinkTodos(machine string, sessions []proto.Session, contexts ...context.Context) bool {
+	ctx := context.Background()
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
+	softBinding := s.todosConfig(ctx).SoftBindingOn()
 	startErrors := s.startErrorsOf(machine, sessions)
 	doneCreations := map[[2]string]bool{}
 	creationRuns := map[[2]string]*db.TodoRun{}
@@ -323,6 +334,9 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 	byChat := s.todos.chatTodos(now)
 	for _, c := range sessions {
 		if c.Status == proto.StatusOffline {
+			continue
+		}
+		if softBinding && isFreeExternalSession(c) {
 			continue
 		}
 		key := [2]string{machine, c.SessionID}
@@ -450,6 +464,60 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 		s.bumpCardOwnershipGen()
 	}
 	return doneLinked || len(pending) > 0
+}
+
+// isFreeExternalSession reports whether c is an external session that declared free/unbound mode (e.g. an external
+// Orca /lead session not started by Persona and not explicitly spawned from a todo), which soft_binding leaves alone
+// during automatic linking. Explicit user-initiated space linking deliberately does not use this predicate.
+func isFreeExternalSession(c proto.Session) bool {
+	switch strings.ToLower(strings.TrimSpace(c.Origin)) {
+	case "free", "unbound", "standalone":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(c.SpawnFrom)) {
+	case "none", "free", "unbound", "standalone":
+		return true
+	}
+	if c.StartedByPersona || strings.Contains(c.SpawnFrom, "@") || c.CreationID() != "" {
+		return false
+	}
+	if c.Host == host.Orca || c.SpaceKind == host.Orca || host.ParsePane(c.PaneID).Kind == host.Orca {
+		return true
+	}
+	for _, s := range []string{c.Title, c.SlotName, c.AgentName} {
+		if hasLeadSessionMarker(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLeadSessionMarker recognizes a standalone /lead token or a [Lead] prefix. Matching only the prefix of
+// /leaderboard or /leads would treat ordinary sessions as free external lead sessions.
+func hasLeadSessionMarker(value string) bool {
+	s := strings.ToLower(strings.TrimSpace(value))
+	if strings.HasPrefix(s, "[lead]") {
+		return true
+	}
+	for start := 0; start < len(s); {
+		rel := strings.Index(s[start:], "/lead")
+		if rel < 0 {
+			return false
+		}
+		i := start + rel
+		end := i + len("/lead")
+		beforeOK := i == 0 || !isLeadWordByte(s[i-1])
+		afterOK := end == len(s) || !isLeadWordByte(s[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
+
+func isLeadWordByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
 func (s *Service) creationLinkRun(id string) (*db.TodoRun, bool) {

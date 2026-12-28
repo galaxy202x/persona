@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 func TestOutboundToneAdaptRouteRequiresFullUserDevice(t *testing.T) {
@@ -27,7 +28,7 @@ func TestOutboundToneAdaptRouteRequiresFullUserDevice(t *testing.T) {
 		{db.DeviceToken{ID: "dev_ro", Name: "RO", Kind: tokenKindReadOnly, Role: roleReadOnly, ExpiresAt: &future}, "jd_ro_tone"},
 		{db.DeviceToken{ID: "dev_scoped", Name: "Scoped", Kind: "other", Role: roleScoped, Scopes: []string{"agents.read"}}, "jd_scoped_tone"},
 		{db.DeviceToken{ID: "dev_link", Name: "Link", Kind: "link", Role: roleLink, MachineID: "box-1"}, "jd_link_tone"},
-		{db.DeviceToken{ID: "dev_peer", Name: "Peer", Kind: "peer", Role: rolePeer, MachineID: "hub-1"}, "jd_peer_tone"},
+		{db.DeviceToken{ID: "dev_peer", Name: "Peer", Kind: "peer", Role: federation.RolePeer, MachineID: "hub-1"}, "jd_peer_tone"},
 	} {
 		if err := store.CreateDeviceToken(t.Context(), entry.dt, hashToken(entry.token)); err != nil {
 			t.Fatal(err)

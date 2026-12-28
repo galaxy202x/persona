@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseAPIError } from "./api-errors";
-import { agentStatus, attachedAgentNotices, buildSessionTaskIndex, buildTaskIndex, isLaunchReceipt, loopCadence, loopLabel, loopNext, loopShortLabel, stableSubagents, taskBadge, taskPill, terminalCalls, wakeSummary } from "./tasks";
+import { agentStatus, attachedAgentNotices, buildSessionTaskIndex, buildTaskIndex, isLaunchReceipt, loopCadence, loopLabel, loopNext, loopShortLabel, stableSubagents, taskPill, terminalCalls, wakeSummary } from "./tasks";
+import { taskBadge } from "./task-badge";
 import { agentSummary, loopTask, modelChipLabel, subagentEnded } from "./task-more";
 import type { BackgroundTask, Item, Session, Subagent } from "./types";
 import type { Step } from "./turns";

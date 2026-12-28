@@ -92,7 +92,7 @@ export const authLogout = (id: string, client?: ScopedAssistantClient) =>
  *  the same id may be installed under several managers, docs/assistant/managers.md "Clients"). */
 export function onAuthChange(l: (id: string, auth: ExtensionAuth, manager: string) => void): () => void {
   return onHubEvent("extension_auth", (msg) => {
-    const id = extIdOf(msg as { extension?: unknown; plugin?: unknown });
+    const id = extIdOf(msg as { extension?: unknown });
     const auth = (msg as { auth?: unknown }).auth;
     if (id && auth && typeof auth === "object") l(id, auth as ExtensionAuth, messageManager(msg));
   });

@@ -156,6 +156,10 @@ func (s *Service) todoDecisionRoutes() {
 			return
 		}
 		s.decisionsChanged(r.Context(), id, at)
+		// PATCH updates an existing row via SetTodoDecisionSupersedes, so decisionInserted does not run.
+		if row != nil {
+			s.bridgeTodoDecision(r.Context(), bridgeEventTodoDecisionUpdated, *row)
+		}
 		apierr.WriteJSON(w, map[string]any{"decision": row})
 	})
 }
@@ -282,9 +286,7 @@ func (s *Service) bindInteractionTodo(ctx context.Context, ix proto.Interaction)
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return "", err
 		}
-		s.todos.mu.RLock()
-		defer s.todos.mu.RUnlock()
-		return wireids.TodoID(s.todos.activeBySession[[2]string{ix.MachineID, ix.SessionID}]), nil
+		return wireids.TodoID(s.activeTodoOf(ix.MachineID, ix.SessionID)), nil
 	}, s.logf)
 }
 
@@ -438,7 +440,8 @@ func (s *Service) agentDecisionTool(ctx context.Context, machine, session, name 
 		return "", fmt.Errorf("too many decisions: at most %d in %d minutes; note only the calls that change the work",
 			reportLimit, int(reportWindow.Minutes()))
 	}
-	if _, err := s.insertDecision(ctx, st, row); err != nil {
+	_, err := s.insertDecision(ctx, st, row)
+	if err != nil {
 		if errors.Is(err, db.ErrDecisionSupersede) {
 			return "", errors.New("supersedes_id must be an earlier decision of this todo (see todo_decisions)")
 		}

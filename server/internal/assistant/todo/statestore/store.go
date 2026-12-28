@@ -48,10 +48,40 @@ func ReadDisplay(row db.TodoStateRow, id string, now time.Time) (assistantwire.T
 	return stateadapt.DisplayOf(observed.snapshot), nil
 }
 
-// DisplayStates restores every canonical row for one projection. observe receives each row before the legacy-axis
+// ListDisplays restores verified terminal headers without a second state
+// query. A missing header always falls back to the ordinary batch reader.
+func ListDisplays(n int, now time.Time,
+	header func(int) (string, *db.TodoTerminalHeader, bool),
+	read func([]string) (map[string]db.TodoStateRow, error),
+	observe func(db.TodoStateRow)) (map[string]assistantwire.TodoDisplayState, error) {
+	ids := make([]string, 0, n)
+	out := make(map[string]assistantwire.TodoDisplayState, n)
+	for i := range n {
+		id, h, cold := header(i)
+		if !cold || h == nil {
+			ids = append(ids, id)
+		} else if h.Lifecycle != "" {
+			row := db.TodoStateRow{State: Record{Lifecycle: h.Lifecycle, CloseReason: h.CloseReason, ExecutionState: h.ExecutionState}}
+			display, err := ReadDisplay(row, id, now)
+			if err != nil {
+				return nil, fmt.Errorf("restore todo state for %s: %w", id, err)
+			}
+			out[id] = display
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := read(ids)
+	if err != nil {
+		return nil, err
+	}
+	return displayStates(out, rows, now, observe)
+}
+
+// displayStates restores every canonical row for one projection. observe receives each row before the legacy-axis
 // skip so list-cache deadlines still see dates on rows the canonical state has not taken over yet.
-func DisplayStates(rows map[string]db.TodoStateRow, now time.Time, observe func(db.TodoStateRow)) (map[string]assistantwire.TodoDisplayState, error) {
-	out := make(map[string]assistantwire.TodoDisplayState, len(rows))
+func displayStates(out map[string]assistantwire.TodoDisplayState, rows map[string]db.TodoStateRow, now time.Time, observe func(db.TodoStateRow)) (map[string]assistantwire.TodoDisplayState, error) {
 	for id, row := range rows {
 		if observe != nil {
 			observe(row)

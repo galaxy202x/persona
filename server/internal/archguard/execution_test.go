@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,7 +24,7 @@ func localExecutor(pkg string) bool {
 // taskWorkspaceLocalExecutor is the original scope of the typed-payload ratchet.
 // Other local executors have separate legacy allowances and must not be pulled in.
 func taskWorkspaceLocalExecutor(pkg string) bool {
-	return under(pkg, "internal/taskworkspace/local") || under(pkg, "internal/node/taskworkspace/local")
+	return under(pkg, "internal/node/taskworkspace/local")
 }
 
 // strictExecutionDomain preserves the pre-move scope of the typed-payload ratchet.
@@ -32,27 +33,40 @@ func strictExecutionDomain(pkg string) bool {
 	return slices.ContainsFunc(strictExecutionDomains, func(root string) bool { return under(pkg, root) })
 }
 
-// executionHomes pairs each logical execution home with its legacy top-level
-// path and its internal/node path. Both paths normalize to the same home during
-// the W10 hybrid window.
+// executionHomes lists the single internal/node path of each logical execution
+// home. The former top-level roots are retired and must not reappear.
 var executionHomes = []struct {
-	home  string
-	roots []string
+	home string
+	root string
 }{
-	{"agentexec", []string{"internal/agentexec", "internal/node/agentexec"}},
-	{"sessionexec", []string{"internal/sessionexec", "internal/node/sessionexec"}},
-	{"hooks", []string{"internal/hooks", "internal/node/hooks"}},
-	{"execpolicy", []string{"internal/execpolicy", "internal/node/execpolicy"}},
-	{"machineops", []string{"internal/machineops", "internal/node/machineops"}},
-	{"preview/local", []string{"internal/preview/local", "internal/node/preview/local"}},
-	{"taskworkspace/local", []string{"internal/taskworkspace/local", "internal/node/taskworkspace/local"}},
+	{"agentexec", "internal/node/agentexec"},
+	{"sessionexec", "internal/node/sessionexec"},
+	{"hooks", "internal/node/hooks"},
+	{"execpolicy", "internal/node/execpolicy"},
+	{"machineops", "internal/node/machineops"},
+	{"preview/local", "internal/node/preview/local"},
+	{"taskworkspace/local", "internal/node/taskworkspace/local"},
+}
+
+// retiredExecutionRoots are the pre-Wave-10 top-level device paths that moved
+// into internal/node. The shared contract roots internal/preview and
+// internal/taskworkspace remain, only their /local executors moved.
+var retiredExecutionRoots = []string{
+	"internal/agentexec",
+	"internal/sessionexec",
+	"internal/hooks",
+	"internal/execpolicy",
+	"internal/machineops",
+	"internal/larkgate",
+	"internal/preview/local",
+	"internal/taskworkspace/local",
 }
 
 // executionHome normalizes pkg to its logical execution home, or "" when pkg is
 // outside the registered execution domains and local executors.
 func executionHome(pkg string) string {
 	for _, h := range executionHomes {
-		if slices.ContainsFunc(h.roots, func(root string) bool { return under(pkg, root) }) {
+		if under(pkg, h.root) {
 			return h.home
 		}
 	}
@@ -152,22 +166,22 @@ func TestExecutionDomainsDoNotImportNode(t *testing.T) {
 }
 
 // Registered execution-home packages may depend on their own subtree and the
-// explicit directed cross-home edges, from both the legacy and node paths.
-// Sibling homes stay isolated and the exemption never covers ordinary node
-// domains or the node root.
+// explicit directed cross-home edges. Sibling homes stay isolated and the
+// exemption never covers ordinary node domains or the node root.
 func TestExecutionAllowsRegisteredNodeHomes(t *testing.T) {
 	cases := map[string][]goFile{
 		"sessionexec to hooks": {
-			{pkg: "internal/sessionexec", imports: []string{modulePath + "internal/node/hooks"}},
+			{pkg: "internal/node/sessionexec", imports: []string{modulePath + "internal/node/hooks"}},
+			{pkg: "internal/node/sessionexec", imports: []string{modulePath + "internal/node/hooks/hookreceipt"}},
 		},
 		"agentexec to hookwire": {
-			{pkg: "internal/agentexec", imports: []string{modulePath + "internal/node/hooks/hookwire"}},
+			{pkg: "internal/node/agentexec", imports: []string{modulePath + "internal/node/hooks/hookwire"}},
 		},
 		"agentexec to sessionexec": {
-			{pkg: "internal/agentexec", imports: []string{modulePath + "internal/node/sessionexec"}},
+			{pkg: "internal/node/agentexec", imports: []string{modulePath + "internal/node/sessionexec"}},
 		},
 		"agentexec to taskworkspace local": {
-			{pkg: "internal/agentexec/modelswitch", imports: []string{modulePath + "internal/node/taskworkspace/local"}},
+			{pkg: "internal/node/agentexec/modelswitch", imports: []string{modulePath + "internal/node/taskworkspace/local"}},
 		},
 		"machineops to agentexec": {
 			{pkg: "internal/node/machineops", imports: []string{modulePath + "internal/node/agentexec/claude"}},
@@ -175,11 +189,8 @@ func TestExecutionAllowsRegisteredNodeHomes(t *testing.T) {
 		"machineops to taskworkspace local": {
 			{pkg: "internal/node/machineops", imports: []string{modulePath + "internal/node/taskworkspace/local"}},
 		},
-		"sessionexec new home to hooks": {
-			{pkg: "internal/node/sessionexec", imports: []string{modulePath + "internal/node/hooks/hookreceipt"}},
-		},
 		"machineops local to taskworkspace local": {
-			{pkg: "internal/machineops/local", imports: []string{modulePath + "internal/node/taskworkspace/local"}},
+			{pkg: "internal/node/machineops/local", imports: []string{modulePath + "internal/node/taskworkspace/local"}},
 		},
 		"execpolicy own subtree": {
 			{pkg: "internal/node/execpolicy", test: true, imports: []string{modulePath + "internal/node/execpolicy"}},
@@ -191,9 +202,6 @@ func TestExecutionAllowsRegisteredNodeHomes(t *testing.T) {
 		"taskworkspace local own subtree": {
 			{pkg: "internal/node/taskworkspace/local", test: true, imports: []string{modulePath + "internal/node/taskworkspace/local"}},
 			{pkg: "internal/node/taskworkspace/local", imports: []string{modulePath + "internal/node/taskworkspace/local/managedworkspace"}},
-		},
-		"node agentexec to legacy contract": {
-			{pkg: "internal/node/agentexec/claude", imports: []string{modulePath + "internal/agentexec"}},
 		},
 	}
 	for name, files := range cases {
@@ -216,8 +224,8 @@ func TestExecutionAllowsRegisteredNodeHomes(t *testing.T) {
 		"internal/hub",
 		"internal/assistant",
 	} {
-		got := executionImportProblems([]goFile{{pkg: "internal/sessionexec", imports: []string{modulePath + dep}}})
-		want := []string{"internal/sessionexec -> " + dep}
+		got := executionImportProblems([]goFile{{pkg: "internal/node/sessionexec", imports: []string{modulePath + dep}}})
+		want := []string{"internal/node/sessionexec -> " + dep}
 		if !slices.Equal(got, want) {
 			t.Errorf("forbidden import %s problems = %v, want %v", dep, got, want)
 		}
@@ -235,13 +243,13 @@ func TestExecutionIsolatesSiblingNodeHomes(t *testing.T) {
 		{"internal/node/hooks", "internal/node/agentexec"},
 		{"internal/node/preview/local", "internal/node/hooks"},
 		{"internal/node/execpolicy", "internal/node/taskworkspace/local"},
-		{"internal/agentexec", "internal/node/preview/local"},
-		{"internal/agentexec", "internal/node/machineops"},
+		{"internal/node/agentexec", "internal/node/preview/local"},
+		{"internal/node/agentexec", "internal/node/machineops"},
 		{"internal/node/sessionexec", "internal/node/agentexec"},
 		{"internal/node/hooks", "internal/node/sessionexec"},
 		{"internal/node/taskworkspace/local", "internal/node/agentexec"},
-		{"internal/sessionexec", "internal/node/machineops"},
-		{"internal/machineops/local", "internal/node/hooks"},
+		{"internal/node/sessionexec", "internal/node/machineops"},
+		{"internal/node/machineops/local", "internal/node/hooks"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.root+" to "+tc.dep, func(t *testing.T) {
@@ -260,13 +268,13 @@ func TestExecutionIsolatesSiblingNodeHomes(t *testing.T) {
 func TestExecutionSharedDependenciesCheckedForEveryRoot(t *testing.T) {
 	shared := "internal/bridge"
 	files := []goFile{
-		{pkg: "internal/agentexec", imports: []string{modulePath + shared}},
-		{pkg: "internal/sessionexec", imports: []string{modulePath + shared}},
+		{pkg: "internal/node/agentexec", imports: []string{modulePath + shared}},
+		{pkg: "internal/node/sessionexec", imports: []string{modulePath + shared}},
 		{pkg: shared, imports: []string{modulePath + "internal/node/nodekit"}},
 	}
 	want := []string{
-		"internal/agentexec -> internal/bridge -> internal/node/nodekit",
-		"internal/sessionexec -> internal/bridge -> internal/node/nodekit",
+		"internal/node/agentexec -> internal/bridge -> internal/node/nodekit",
+		"internal/node/sessionexec -> internal/bridge -> internal/node/nodekit",
 	}
 	for _, ordered := range [][]goFile{files, {files[2], files[1], files[0]}} {
 		got := executionImportProblems(ordered)
@@ -277,15 +285,15 @@ func TestExecutionSharedDependenciesCheckedForEveryRoot(t *testing.T) {
 	}
 }
 
-// A legacy domain keeps its pre-W10 cross-domain edges when the dependency's new
-// home moves under internal/node; the node prefix alone must not make that edge illegal.
-func TestExecutionLegacyDomainAllowsMovedExecutionHome(t *testing.T) {
-	files := []goFile{{
-		pkg:     "internal/agentexec/modelswitch",
-		imports: []string{modulePath + "internal/node/agentexec/claude"},
-	}}
-	if got := executionImportProblems(files); len(got) != 0 {
-		t.Fatalf("legacy domain to moved node home = %v, want none", got)
+// Retired top-level execution roots must not come back: a recreated legacy
+// directory fails before its imports are inspected.
+func TestRetiredExecutionRootsStayAbsent(t *testing.T) {
+	for _, root := range retiredExecutionRoots {
+		if _, err := os.Stat(filepath.Join(serverDir, filepath.FromSlash(root))); err == nil {
+			t.Errorf("retired execution root %s exists; use internal/node/<home>", root)
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 	}
 }
 

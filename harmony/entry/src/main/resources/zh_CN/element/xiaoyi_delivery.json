@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "xiaoyi_delivery_waiting",
+      "value": "消息已暂存，等待送达。可在 Persona 中查看进度。"
+    },
+    {
+      "name": "xiaoyi_delivery_failed",
+      "value": "消息未送达，请在 Persona 中查看详情。"
+    },
+    {
+      "name": "xiaoyi_delivery_pending",
+      "value": "Persona 正在处理消息，请打开对话查看送达情况。"
+    },
+    {
+      "name": "xiaoyi_delivery_unknown",
+      "value": "暂时无法确认消息是否送达。请先在 Persona 中查看对话，以免重复发送。"
+    },
+    {
+      "name": "xiaoyi_delivery_answer_pending",
+      "value": "回复尚未完成，请打开 Persona 查看后续进展。"
+    },
+    {
+      "name": "xiaoyi_delivery_draft",
+      "value": "打开 Persona 即可将这段内容放入草稿。尚未发送。"
+    },
+    {
+      "name": "xiaoyi_draft_too_long",
+      "value": "这段内容太长，无法通过链接放入草稿。请缩短内容，或在 Persona 中粘贴全文。尚未发送。"
+    }
+  ]
+}

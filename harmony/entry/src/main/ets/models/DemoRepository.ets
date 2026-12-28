@@ -2481,7 +2481,6 @@ export class DemoRepository extends HubRepository {
           'delivery_gate',
           'github_auth_status',
           'timeline_highlights',
-          'tasks_kernel',
           'intelligent_ui_v1',
           'visual_answers_density',
           'todos_v2_auto_seen',
@@ -2517,7 +2516,6 @@ export class DemoRepository extends HubRepository {
           this.demoDeliveryGate,
           demoRecord(['state', 'reason'], ['missing', 'GitHub connector not signed in']),
           this.timelineHighlightsFlag,
-          true,
           this.intelligentUIV1Flag,
           this.visualAnswersDensityMode,
           this.todosV2AutoSeenMode,
@@ -5083,7 +5081,7 @@ export class DemoRepository extends HubRepository {
   }
 
   private pushRoute(parts: string[], method: string, body: DemoRecord): DemoRecord {
-    if (parts.length === 2 && parts[1] === 'ln-mode') {
+    if (parts.length === 2 && (parts[1] === 'grading' || parts[1] === 'ln-mode')) {
       if (method === 'GET') return demoRecord(['enabled'], [this.lnModeEnabled]);
       if (method === 'PUT') {
         if (typeof body['enabled'] !== 'boolean') throw new HttpFailure(400, 'demo_invalid_input');

@@ -24,7 +24,7 @@ Options:
   --release        Also build unsigned Release HAP via hvigorw
   --skip-hap       Skip hvigorw HAP builds (useful on Linux or non-DevEco hosts)
   --refresh-deps   Force ohpm install even when oh_modules directories already exist
-  --emulators      Run optional emulator tri-device smoke hook on a Studio runner
+  --emulators      Run HARMONY_EMULATOR_SMOKE_CMD or harmony/scripts/emulator-smoke.sh
   --dry-run        Print planned stages and discovered toolchains without executing heavy steps
   -h, --help       Show this help message
 EOF
@@ -160,6 +160,11 @@ run_in_dir_step() {
   fi
   (
     cd "$dir"
+    if [ "${1:-}" = hvigorw ]; then
+      # Keep the diagnostic verdict inside the same timeout, process group and CI summary.
+      shift
+      set -- python3 "$CI_IMPLEMENTATION_ROOT/scripts/ci/harmony_diagnostics.py" ${@+"$@"}
+    fi
     ci_run "$label" "$timeout_sec" ${@+"$@"}
   )
 }
@@ -388,21 +393,13 @@ run_emulator_smoke() {
   fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    printf '[dry-run] HarmonyOS emulator tri-device smoke: hdc list targets\n'
+    printf '[dry-run] HarmonyOS emulator tri-device smoke requires HARMONY_EMULATOR_SMOKE_CMD or an executable harmony/scripts/emulator-smoke.sh\n'
     return 0
   fi
 
-  if ! command -v hdc >/dev/null 2>&1; then
-    printf 'harmony-native: FAIL --emulators requested but hdc was not found\n' >&2
-    return 1
-  fi
-  local targets
-  targets="$(hdc list targets 2>/dev/null | tr -d '\r' | sed '/^$/d;/^\[Empty\]$/d')"
-  if [ -z "$targets" ]; then
-    printf 'harmony-native: FAIL --emulators requested but no HarmonyOS emulator/device targets are online\n' >&2
-    return 1
-  fi
-  printf 'harmony-native: online hdc targets:\n%s\n' "$targets"
+  # An attached target tells us nothing about app installation or exercised flows.
+  printf 'harmony-native: FAIL --emulators requires HARMONY_EMULATOR_SMOKE_CMD or an executable harmony/scripts/emulator-smoke.sh\n' >&2
+  return 1
 }
 
 discover_deveco_toolchain
@@ -496,4 +493,8 @@ if [ "$RUN_EMULATORS" -eq 1 ]; then
   run_emulator_smoke
 fi
 
-printf 'harmony-native: PASS\n'
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'harmony-native: DRY RUN (plan only)\n'
+else
+  printf 'harmony-native: PASS\n'
+fi

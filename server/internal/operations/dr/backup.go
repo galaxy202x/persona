@@ -99,6 +99,11 @@ type backupResult struct {
 	CreatedAt      string   `json:"created_at"`
 }
 
+var (
+	checkDRBackupClient = backup.CheckClient
+	dumpDRDatabase      = dumpOnlineDatabase
+)
+
 func createBackup(ctx context.Context, opts backupOpts) (backupResult, error) {
 	if opts.output == "" {
 		return backupResult{}, errors.New("--output is required")
@@ -111,6 +116,9 @@ func createBackup(ctx context.Context, opts backupOpts) (backupResult, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return backupResult{}, err
 	}
+	if opts.databaseURL != "" && !opts.homeExplicit && opts.home == identity.HomeDir() {
+		opts.home = ""
+	}
 	if opts.timeout <= 0 {
 		opts.timeout = defaultDRTimeout
 	}
@@ -121,11 +129,11 @@ func createBackup(ctx context.Context, opts backupOpts) (backupResult, error) {
 	if err != nil {
 		return backupResult{}, err
 	}
-	if err := backup.CheckClient(hubTarget, "pg_dump"); err != nil {
+	if err := checkDRBackupClient(hubTarget, "pg_dump"); err != nil {
 		return backupResult{}, err
 	}
 	if hasManager {
-		if err := backup.CheckClient(mgrTarget, "pg_dump"); err != nil {
+		if err := checkDRBackupClient(mgrTarget, "pg_dump"); err != nil {
 			return backupResult{}, err
 		}
 	}
@@ -141,12 +149,12 @@ func createBackup(ctx context.Context, opts backupOpts) (backupResult, error) {
 	defer os.RemoveAll(staging)
 
 	manifest := drManifest{Format: drManifestFormat, CreatedAt: time.Now().UTC()}
-	if manifest.Hub, err = dumpOnlineDatabase(ctx, hubTarget, staging, drHubDumpName); err != nil {
+	if manifest.Hub, err = dumpDRDatabase(ctx, hubTarget, staging, drHubDumpName); err != nil {
 		return backupResult{}, err
 	}
 	dbs := []string{"hub"}
 	if hasManager {
-		mgrEntry, err := dumpOnlineDatabase(ctx, mgrTarget, staging, drMgrDumpName)
+		mgrEntry, err := dumpDRDatabase(ctx, mgrTarget, staging, drMgrDumpName)
 		if err != nil {
 			return backupResult{}, err
 		}

@@ -150,14 +150,48 @@ export struct ProviderWizardSheet {
 
   private debounceTimer: number = -1;
   private keyProbeSerial: number = 0;
+  private customProbeSerial: number = 0;
+  private discoverSerial: number = 0;
+  private saveSerial: number = 0;
+  private claudeTrySerial: number = 0;
+  private importSerial: number = 0;
+  private fallbackSerial: number = 0;
+  private scopeSerial: number = 0;
+  private mounted: boolean = false;
 
   aboutToAppear(): void {
+    this.mounted = true;
     this.initFromParams();
   }
 
   aboutToDisappear(): void {
-    this.clearDebounceTimer();
-    this.keyProbeSerial++;
+    this.mounted = false;
+    this.scopeSerial++;
+    this.fallbackSerial++;
+    this.saveSerial++;
+    this.cancelStepWork();
+  }
+
+  @Monitor('model', 'model.profile')
+  onModelScopeChanged(): void {
+    this.scopeSerial++;
+    this.fallbackSerial++;
+    this.saveSerial++;
+    this.fallbackMachines = [];
+    this.saving = false;
+    this.cancelStepWork();
+  }
+
+  private currentOwnerScope(): string {
+    return typeof this.model.scope === 'function' ? this.model.scope() : (this.model.profile?.id || '');
+  }
+
+  private currentOwnerGeneration(): number {
+    return typeof this.model.connectionGeneration === 'function' ? this.model.connectionGeneration() : 0;
+  }
+
+  private ownerStillOwns(generation: number, scope: string): boolean {
+    return typeof this.model.owns === 'function' ? this.model.owns(generation, scope) : true;
   }
 
   private clearDebounceTimer(): void {
@@ -165,6 +199,29 @@ export struct ProviderWizardSheet {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = -1;
     }
+  }
+
+  private cancelPresetKeyProbe(): void {
+    this.clearDebounceTimer();
+    this.keyProbeSerial++;
+    this.keyTesting = false;
+    this.keyTestResult = undefined;
+  }
+
+  private cancelCustomProbes(): void {
+    this.customProbeSerial++;
+    this.discoverSerial++;
+    this.testing = false;
+    this.discovering = false;
+  }
+
+  private cancelStepWork(): void {
+    this.cancelPresetKeyProbe();
+    this.cancelCustomProbes();
+    this.claudeTrySerial++;
+    this.claudeTrying = false;
+    this.importSerial++;
+    this.importLoading = false;
   }
 
   private initFromParams(): void {
@@ -218,8 +275,15 @@ export struct ProviderWizardSheet {
   }
 
   private async loadFallbackMachines(): Promise<void> {
+    const serial = ++this.fallbackSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
     try {
       const res = await this.model.repo().call('/api/v1/machines');
+      if (!this.mounted || serial !== this.fallbackSerial || scopeSerial !== this.scopeSerial || !this.ownerStillOwns(generation, scope)) {
+        return;
+      }
       this.fallbackMachines = Wire.rows(res, 'machines').map((item: Record<string, Object>): ScopeMachineInfo => ({
         id: Wire.text(item, 'id'),
         name: Wire.text(item, 'name', Wire.text(item, 'id')),
@@ -367,24 +431,22 @@ export struct ProviderWizardSheet {
     this.presetName = '';
     this.presetDisplayName = '';
     this.presetModel = p ? presetDefaultModel(p) : '';
-    this.keyTestResult = undefined;
     this.saveError = '';
-    this.clearDebounceTimer();
-    this.keyProbeSerial++;
+    this.cancelPresetKeyProbe();
     this.keyFrom = from;
     this.step = 'key';
   }
 
   private scheduleKeyAutoTest(): void {
-    this.clearDebounceTimer();
-    this.keyTestResult = undefined;
+    this.cancelPresetKeyProbe();
     const p = this.selectedPreset();
     const trimmed = this.presetKey.trim();
     if (!p || !presetIsTestable(p) || this.presetKeyByRef || trimmed.length < 8) return;
     const serial = ++this.keyProbeSerial;
+    const scopeSerial = this.scopeSerial;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = -1;
-      if (serial === this.keyProbeSerial && this.step === 'key') {
+      if (this.mounted && serial === this.keyProbeSerial && scopeSerial === this.scopeSerial && this.step === 'key' && !this.presetKeyByRef) {
         this.runPresetKeyTest().catch(() => undefined);
       }
     }, KEY_DEBOUNCE_MS);
@@ -395,6 +457,18 @@ export struct ProviderWizardSheet {
     const trimmed = this.presetKey.trim();
     if (!p || !presetIsTestable(p) || this.presetKeyByRef || trimmed.length < 8) return;
     const serial = ++this.keyProbeSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const presetId = p.id;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.keyProbeSerial &&
+      scopeSerial === this.scopeSerial &&
+      this.step === 'key' &&
+      this.selectedPresetId === presetId &&
+      !this.presetKeyByRef &&
+      this.ownerStillOwns(generation, scope);
     const model = this.presetModel.trim();
     const defModel = presetDefaultModel(p);
     const probe = buildProbePayload({
@@ -406,15 +480,25 @@ export struct ProviderWizardSheet {
     this.keyTesting = true;
     try {
       const raw = await this.workspace.testLauncherProbe(this.workspace.capture(), probe);
-      if (serial !== this.keyProbeSerial || !raw) return;
+      if (!isCurrent() || !raw) return;
       this.keyTestResult = parseLauncherProbeResult(raw);
     } finally {
-      if (serial === this.keyProbeSerial) this.keyTesting = false;
+      if (this.mounted && serial === this.keyProbeSerial && scopeSerial === this.scopeSerial) this.keyTesting = false;
     }
   }
 
   private async runCustomTest(): Promise<void> {
     if (!this.canTestCustom()) return;
+    const serial = ++this.customProbeSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.customProbeSerial &&
+      scopeSerial === this.scopeSerial &&
+      this.step === 'connect' &&
+      this.ownerStillOwns(generation, scope);
     this.testing = true;
     try {
       const probe = buildProbePayload({
@@ -428,17 +512,27 @@ export struct ProviderWizardSheet {
         viaMachine: this.existing?.kind === 'api' ? this.viaMachine : undefined
       });
       const raw = await this.workspace.testLauncherProbe(this.workspace.capture(), probe);
-      if (raw) {
+      if (isCurrent() && raw) {
         this.testResult = parseLauncherProbeResult(raw);
       }
     } finally {
-      this.testing = false;
+      if (this.mounted && serial === this.customProbeSerial && scopeSerial === this.scopeSerial) this.testing = false;
     }
   }
 
-  private async runDiscoverModels(): Promise<void> {
+  private async runDiscoverModels(): Promise<boolean> {
     const refPending = this.apiKeyByRef && this.apiKey.trim().length > 0;
-    if (!this.connectionReady() || refPending || this.discovering) return;
+    if (!this.connectionReady() || refPending || this.discovering) return false;
+    const serial = ++this.discoverSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.discoverSerial &&
+      scopeSerial === this.scopeSerial &&
+      this.step === 'connect' &&
+      this.ownerStillOwns(generation, scope);
     this.discovering = true;
     this.discoverError = '';
     try {
@@ -453,16 +547,36 @@ export struct ProviderWizardSheet {
         viaMachine: this.existing?.kind === 'api' ? this.viaMachine : undefined
       });
       const raw = await this.workspace.discoverLauncherModels(this.workspace.capture(), probe);
-      if (!raw) return;
+      if (!isCurrent() || !raw) return false;
       const errMsg = Wire.text(raw, 'error');
       const models = Wire.rows(raw, 'models')
         .map((m: Record<string, Object>): ProviderModel | undefined => parseProviderModel(m))
         .filter((m: ProviderModel | undefined): boolean => m !== undefined) as ProviderModel[];
       this.discoveredModels = models;
       this.discoverError = errMsg;
-    } finally {
-      this.discovering = false;
       this.discoveredOnce = true;
+      return true;
+    } finally {
+      if (this.mounted && serial === this.discoverSerial && scopeSerial === this.scopeSerial) {
+        this.discovering = false;
+      }
+    }
+  }
+
+  private async advanceFromConnect(): Promise<void> {
+    if (!this.connectionReady() || this.discovering) return;
+    if (!this.discoveredOnce && this.allModelChoices().length === 0) {
+      let ok = false;
+      try {
+        ok = await this.runDiscoverModels();
+      } catch (_) {
+        ok = false;
+      }
+      if (ok && this.mounted && this.step === 'connect') {
+        this.step = 'models';
+      }
+    } else {
+      this.step = 'models';
     }
   }
 
@@ -496,6 +610,15 @@ export struct ProviderWizardSheet {
   private async savePreset(): Promise<void> {
     const p = this.selectedPreset();
     if (!p || !this.canSavePreset()) return;
+    const serial = ++this.saveSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.saveSerial &&
+      scopeSerial === this.scopeSerial &&
+      this.ownerStillOwns(generation, scope);
     this.saving = true;
     this.saveError = '';
     try {
@@ -514,6 +637,7 @@ export struct ProviderWizardSheet {
       });
       const snapshot = this.workspace.capture('/api/v1/launchers');
       const result = await this.workspace.saveLauncherWizard(snapshot, payload, true);
+      if (!isCurrent()) return;
       if (result) {
         this.addedResult = parseLauncherAdded(result);
         this.addedAsked = presetRunsClaude(p) && assign;
@@ -526,12 +650,21 @@ export struct ProviderWizardSheet {
         Haptics.error();
       }
     } finally {
-      this.saving = false;
+      if (this.mounted && serial === this.saveSerial && scopeSerial === this.scopeSerial) this.saving = false;
     }
   }
 
   private async saveCustom(): Promise<void> {
     if (!this.canSaveCustom()) return;
+    const serial = ++this.saveSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.saveSerial &&
+      scopeSerial === this.scopeSerial &&
+      this.ownerStillOwns(generation, scope);
     this.saving = true;
     this.saveError = '';
     try {
@@ -574,6 +707,7 @@ export struct ProviderWizardSheet {
       const targetName = this.existing?.name || '';
       const path = isNew ? '/api/v1/launchers' : '/api/v1/launchers/' + encodeURIComponent(targetName);
       const result = await this.workspace.saveLauncherWizard(this.workspace.capture(path), payload, isNew, targetName);
+      if (!isCurrent()) return;
       if (result) {
         this.apiKey = '';
         this.customHeaders = '';
@@ -587,18 +721,28 @@ export struct ProviderWizardSheet {
         Haptics.error();
       }
     } finally {
-      this.saving = false;
+      if (this.mounted && serial === this.saveSerial && scopeSerial === this.scopeSerial) this.saving = false;
     }
   }
 
   private async runClaudeTry(): Promise<void> {
     if (this.claudeTrying) return;
+    const serial = ++this.claudeTrySerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.claudeTrySerial &&
+      scopeSerial === this.scopeSerial &&
+      this.step === 'claude' &&
+      this.ownerStillOwns(generation, scope);
     this.claudeTrying = true;
     this.claudeError = '';
     this.claudeUnsupported = false;
     try {
       const raw = await this.workspace.checkAssistantReadiness(this.workspace.capture(), true);
-      if (!raw) return;
+      if (!isCurrent() || !raw) return;
       if (Wire.bool(raw, 'unsupported')) {
         this.claudeUnsupported = true;
         this.claudeResult = undefined;
@@ -609,32 +753,56 @@ export struct ProviderWizardSheet {
         this.claudeResult = parseAssistantReadiness(raw);
       }
     } finally {
-      this.claudeTrying = false;
+      if (this.mounted && serial === this.claudeTrySerial && scopeSerial === this.scopeSerial) this.claudeTrying = false;
     }
   }
 
   private async loadZshrcPreview(): Promise<void> {
     if (!this.importMachineId || this.importLoading) return;
+    const machineId = this.importMachineId;
+    const serial = ++this.importSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.importSerial &&
+      scopeSerial === this.scopeSerial &&
+      this.step === 'import' &&
+      this.importMachineId === machineId &&
+      this.ownerStillOwns(generation, scope);
     this.importLoading = true;
     this.importError = '';
     try {
-      this.workspace.selectMachine(this.importMachineId);
-      const path = '/api/v1/launchers/import?machine=' + encodeURIComponent(this.importMachineId);
-      await this.workspace.loadImporter(this.workspace.capture(path), this.importMachineId);
+      this.workspace.selectMachine(machineId);
+      const path = '/api/v1/launchers/import?machine=' + encodeURIComponent(machineId);
+      await this.workspace.loadImporter(this.workspace.capture(path), machineId);
+      if (!isCurrent()) return;
       if (this.workspace.error) this.importError = tr(this.workspace.error);
     } finally {
-      this.importLoading = false;
+      if (this.mounted && serial === this.importSerial && scopeSerial === this.scopeSerial) this.importLoading = false;
     }
   }
 
   private async commitZshrcImport(): Promise<void> {
     if (!this.importMachineId || this.workspace.importerSelection.length === 0 || this.saving) return;
+    const machineId = this.importMachineId;
+    const serial = ++this.saveSerial;
+    const scopeSerial = this.scopeSerial;
+    const generation = this.currentOwnerGeneration();
+    const scope = this.currentOwnerScope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      serial === this.saveSerial &&
+      scopeSerial === this.scopeSerial &&
+      this.ownerStillOwns(generation, scope);
     this.saving = true;
     this.importError = '';
     try {
       const providers = this.workspace.importerSelection.slice();
       const snapshot = this.workspace.capture('/api/v1/launchers/import');
-      const ok = await this.workspace.importLaunchers(snapshot, this.importMachineId, providers);
+      const ok = await this.workspace.importLaunchers(snapshot, machineId, providers);
+      if (!isCurrent()) return;
       if (ok) {
         this.importDone = true;
         this.importSummary = String(providers.length) + ' ' + tr('pw_import_done');
@@ -645,7 +813,7 @@ export struct ProviderWizardSheet {
         Haptics.error();
       }
     } finally {
-      this.saving = false;
+      if (this.mounted && serial === this.saveSerial && scopeSerial === this.scopeSerial) this.saving = false;
     }
   }
 
@@ -669,6 +837,7 @@ export struct ProviderWizardSheet {
 
   private goBack(): void {
     this.saveError = '';
+    this.cancelStepWork();
     if (this.step === 'models') {
       this.step = 'connect';
     } else if (this.step === 'key') {
@@ -917,7 +1086,7 @@ export struct ProviderWizardSheet {
                 .selectedColor(Colors.action)
                 .onChange((checked: boolean) => {
                   this.presetKeyByRef = checked;
-                  this.keyTestResult = undefined;
+                  this.cancelPresetKeyProbe();
                 })
             }.width('100%')
           }
@@ -1194,7 +1363,10 @@ export struct ProviderWizardSheet {
             .backgroundColor(Colors.control)
             .borderRadius(Tokens.radiusControl)
             .constraintSize({ minHeight: Tokens.controlTouch })
-            .onChange((v: string) => { this.baseUrl = v; })
+            .onChange((v: string) => {
+              this.baseUrl = v;
+              this.cancelCustomProbes();
+            })
             .id('wizard.url')
 
           Select(AUTHS.map((a: string): SelectOption => ({ value: a === 'bearer' ? 'Bearer' : 'x-api-key' })))
@@ -1202,6 +1374,7 @@ export struct ProviderWizardSheet {
             .value(this.auth === 'bearer' ? 'Bearer' : 'x-api-key')
             .onSelect((idx: number) => {
               this.auth = AUTHS[idx] || 'api_key';
+              this.cancelCustomProbes();
             })
         }
 
@@ -1215,7 +1388,10 @@ export struct ProviderWizardSheet {
               .layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.apiKeyByRef })
               .selectedColor(Colors.action)
-              .onChange((checked: boolean) => { this.apiKeyByRef = checked; })
+              .onChange((checked: boolean) => {
+                this.apiKeyByRef = checked;
+                this.cancelCustomProbes();
+              })
           }.width('100%')
         }
 
@@ -1231,7 +1407,10 @@ export struct ProviderWizardSheet {
           .backgroundColor(Colors.control)
           .borderRadius(Tokens.radiusControl)
           .constraintSize({ minHeight: Tokens.controlTouch })
-          .onChange((v: string) => { this.apiKey = v; })
+          .onChange((v: string) => {
+            this.apiKey = v;
+            this.cancelCustomProbes();
+          })
           .id('wizard.key')
       }
       .width('100%').alignItems(HorizontalAlign.Start).padding(Tokens.spaceL)
@@ -1531,7 +1710,12 @@ export struct ProviderWizardSheet {
             .value(this.machineInfos().find((m: ScopeMachineInfo): boolean => m.id === this.importMachineId)?.name || this.importMachineId)
             .onSelect((idx: number) => {
               const chosen = this.machineInfos()[idx];
-              if (chosen) this.importMachineId = chosen.id;
+              if (chosen && chosen.id !== this.importMachineId) {
+                this.importMachineId = chosen.id;
+                this.importSerial++;
+                this.importLoading = false;
+                this.importError = '';
+              }
             })
         }
         Button(this.importLoading ? '...' : tr('pw_import_load'), { type: ButtonType.Capsule })
@@ -1714,12 +1898,7 @@ export struct ProviderWizardSheet {
         },
         onTrailing: () => {
           if (this.step === 'connect') {
-            if (!this.connectionReady() || this.discovering) return;
-            if (!this.discoveredOnce && this.allModelChoices().length === 0) {
-              this.runDiscoverModels().then(() => { this.step = 'models'; }).catch(() => { this.step = 'models'; });
-            } else {
-              this.step = 'models';
-            }
+            this.advanceFromConnect().catch(() => undefined);
           } else if (this.step === 'key') {
             this.savePreset().catch(() => undefined);
           } else if (this.step === 'models') {

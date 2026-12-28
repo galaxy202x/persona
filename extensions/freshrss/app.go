@@ -127,6 +127,9 @@ func (a *app) record(err error) {
 // recordFor only records an error for the client that produced it, so a late
 // failure from a replaced client cannot overwrite the new instance's state.
 func (a *app) recordFor(c *client, err error) {
+	if err != nil && errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if c != nil && a.client != c {

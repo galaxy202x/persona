@@ -567,24 +567,32 @@ export class ModelSwitchAllModel {
     const headers = this.extraHeaders(client);
     const manager = headers?.[INTEGRATIONS_MANAGER_HEADER] || '';
     const before = this.followAcross;
-    this.acrossGeneration += 1;
+    const acrossGen = ++this.acrossGeneration;
+    const token = ++this.nextMutationToken;
+    this.activeMutationToken = token;
     this.activeMutationKind = 'across';
     this.followAcross = on;
     this.invalidatePreview();
     try {
       const saved = await client.repo().call('/api/v1/assistant', 'PUT', buildFollowAcrossAgentsRequest(on), '',
-        (): boolean => this.sameOwner(client, owner), false, undefined, false, undefined, headers);
-      if (!this.sameOwner(client, owner)) return false;
+        (): boolean => this.sameOwner(client, owner) && this.activeMutationToken === token, false, undefined, false, undefined, headers);
+      if (!this.sameOwner(client, owner) || this.activeMutationToken !== token) {
+        if (this.ownerGeneration === owner && this.acrossGeneration === acrossGen) this.followAcross = before;
+        return false;
+      }
       if (parseFollowAcrossAgents(saved, manager) !== on) throw new Error('request_failed');
       return true;
     } catch (e) {
-      if (this.sameOwner(client, owner)) {
+      if (this.sameOwner(client, owner) && this.activeMutationToken === token) {
         this.followAcross = before;
         this.error = 'request_failed';
+      } else if (this.ownerGeneration === owner && this.acrossGeneration === acrossGen) {
+        this.followAcross = before;
       }
       return false;
     } finally {
-      if (this.ownerGeneration === owner) {
+      if (this.ownerGeneration === owner && this.activeMutationToken === token) {
+        this.activeMutationToken = 0;
         this.activeMutationKind = '';
         this.syncBusy();
       }
@@ -639,6 +647,8 @@ export class ModelSwitchAllModel {
       buildModelOverrideRestoreRequest(this.resetResult?.undoReceipt || '');
     if (!body) return false;
     const path = kind === 'restore' ? '/api/v1/model-config/overrides/restore' : '/api/v1/model-config/overrides/reset';
+    const token = ++this.nextMutationToken;
+    this.activeMutationToken = token;
     this.activeMutationKind = kind;
     this.resetError = '';
     this.syncBusy();
@@ -649,9 +659,9 @@ export class ModelSwitchAllModel {
     }
     try {
       const res = await client.repo().call(path, 'POST', body, '', (): boolean => this.sameOwner(client, owner) &&
-        this.catalog?.overrideWrites === true && this.inheritanceRevision === revision,
+        this.activeMutationToken === token && this.catalog?.overrideWrites === true && this.inheritanceRevision === revision,
         false, undefined, false, undefined, this.extraHeaders(client));
-      if (!this.sameOwner(client, owner) || (preview && generation !== this.resetGeneration)) return false;
+      if (!this.sameOwner(client, owner) || this.activeMutationToken !== token || (preview && generation !== this.resetGeneration)) return false;
       if (kind === 'restore') {
         const restored = parseModelOverrideRestoreResult(res);
         if (!restored) throw new Error('request_failed');
@@ -672,9 +682,9 @@ export class ModelSwitchAllModel {
         this.restoreResult = null;
       }
       await this.loadCatalogMeta(client);
-      return this.sameOwner(client, owner);
+      return this.sameOwner(client, owner) && this.activeMutationToken === token;
     } catch (e) {
-      if (!this.sameOwner(client, owner) || (preview && generation !== this.resetGeneration)) return false;
+      if (!this.sameOwner(client, owner) || this.activeMutationToken !== token || (preview && generation !== this.resetGeneration)) return false;
       const status = e instanceof HttpFailure ? e.status : 0;
       if (kind === 'restore' && (status === 409 || status === 410)) {
         this.resetResult = null;
@@ -686,7 +696,8 @@ export class ModelSwitchAllModel {
       if (status === 409 || !preview) await this.loadCatalogMeta(client);
       return false;
     } finally {
-      if (this.ownerGeneration === owner) {
+      if (this.ownerGeneration === owner && this.activeMutationToken === token) {
+        this.activeMutationToken = 0;
         this.activeMutationKind = '';
         this.syncBusy();
       }
@@ -716,7 +727,7 @@ export class ModelSwitchAllModel {
         undefined,
         headers
       );
-      if (this.sourcesGeneration !== gen || this.ownerGeneration !== ownerGen) return;
+      if (this.sourcesGeneration !== gen || !this.sameOwner(client, ownerGen)) return;
       const parsed = parseModelSwitchSources(res);
       this.unavailable = false;
       this.sources = parsed.sources.slice();
@@ -741,7 +752,7 @@ export class ModelSwitchAllModel {
       }
       this.error = '';
     } catch (e) {
-      if (this.sourcesGeneration !== gen || this.ownerGeneration !== ownerGen) return;
+      if (this.sourcesGeneration !== gen || !this.sameOwner(client, ownerGen)) return;
       if (e instanceof HttpFailure && e.status === 404) {
         this.unavailable = true;
         this.sources = [];
@@ -807,7 +818,7 @@ export class ModelSwitchAllModel {
       failed = true;
     });
     await Promise.all([pinTask, pickTask]);
-    if (this.pinGeneration !== gen || this.ownerGeneration !== ownerGen) return;
+    if (this.pinGeneration !== gen || !this.sameOwner(client, ownerGen)) return;
     const prevSig = this.pinnedTargetSignature(this.pins, this.picks);
     const nextSig = this.pinnedTargetSignature(loadedPins, loadedPicks);
     this.pins = loadedPins;
@@ -1034,7 +1045,7 @@ export class ModelSwitchAllModel {
           undefined,
           headers
         );
-        if (this.previewGeneration !== prevGen || this.ownerGeneration !== ownerGen) return false;
+        if (this.previewGeneration !== prevGen || !this.sameOwner(client, ownerGen)) return false;
         if (this.inheritanceRevision && this.inheritanceRevision !== cleanRev) {
           this.invalidatePreview();
           return false;
@@ -1048,7 +1059,7 @@ export class ModelSwitchAllModel {
         this.previewOtherSkips = parted.otherSkips.slice();
         return true;
       } catch (e) {
-        if (this.previewGeneration !== prevGen || this.ownerGeneration !== ownerGen) return false;
+        if (this.previewGeneration !== prevGen || !this.sameOwner(client, ownerGen)) return false;
         if (e instanceof HttpFailure && e.status === 409) {
           this.invalidatePreview();
           this.error = 'wave61_switch_all_conflict';
@@ -1093,7 +1104,7 @@ export class ModelSwitchAllModel {
         'POST',
         body,
         '',
-        undefined,
+        (): boolean => this.sameOwner(client, ownerGen) && this.activeMutationToken === token,
         false,
         undefined,
         false,
@@ -1102,7 +1113,7 @@ export class ModelSwitchAllModel {
       );
       // The hub already committed the switch: keep its Undo receipt & reload catalog even if
       // `close()` ran while Apply was in flight (#34578). Only an owner change or newer token drops it.
-      if (this.ownerGeneration !== ownerGen || this.activeMutationToken !== token) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activeMutationToken !== token) return false;
       const parsed = parseModelSwitchAllResult(res);
       if (parsed.revision) {
         this.inheritanceRevision = parsed.revision;
@@ -1113,11 +1124,11 @@ export class ModelSwitchAllModel {
       // Clear reviewed preview while keeping `activeMutationKind === 'apply'` locked through refresh.
       this.invalidatePreview();
       if (onCatalogChanged) await onCatalogChanged();
-      if (this.ownerGeneration !== ownerGen || this.activeMutationToken !== token) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activeMutationToken !== token) return false;
       await this.loadPinCounts(client);
-      return this.ownerGeneration === ownerGen && this.activeMutationToken === token;
+      return this.sameOwner(client, ownerGen) && this.activeMutationToken === token;
     } catch (e) {
-      if (this.ownerGeneration !== ownerGen || this.activeMutationToken !== token) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activeMutationToken !== token) return false;
       if (e instanceof HttpFailure && e.status === 409) {
         this.invalidatePreview();
         this.error = 'wave61_switch_all_conflict';
@@ -1161,22 +1172,22 @@ export class ModelSwitchAllModel {
         'POST',
         req,
         '',
-        undefined,
+        (): boolean => this.sameOwner(client, ownerGen) && this.activeMutationToken === token,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (this.ownerGeneration !== ownerGen || this.activeMutationToken !== token) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activeMutationToken !== token) return false;
       this.applied = null;
       this.undone = true;
       if (onCatalogChanged) await onCatalogChanged();
-      if (this.ownerGeneration !== ownerGen || this.activeMutationToken !== token) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activeMutationToken !== token) return false;
       await this.loadPinCounts(client);
-      return this.ownerGeneration === ownerGen && this.activeMutationToken === token;
+      return this.sameOwner(client, ownerGen) && this.activeMutationToken === token;
     } catch (e) {
-      if (this.ownerGeneration !== ownerGen || this.activeMutationToken !== token) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activeMutationToken !== token) return false;
       if (e instanceof HttpFailure && e.status === 410 && this.applied !== null) {
         this.clearUndoReceipt();
         this.undoError = 'wave61_switch_all_undo_expired';
@@ -1285,14 +1296,14 @@ export class ModelSwitchAllModel {
         'PUT',
         buildModelDirectionPinRequest(cleanProvider, cleanModel, cleanEffort),
         '',
-        undefined,
+        (): boolean => this.sameOwner(client, ownerGen) && this.activePinMutationToken === pinToken,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (this.ownerGeneration !== ownerGen || this.activePinMutationToken !== pinToken) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activePinMutationToken !== pinToken) return false;
       const committed: ModelDirectionPin = {
         directionId: cleanId,
         provider: Wire.text(res, 'provider', cleanProvider),
@@ -1303,9 +1314,9 @@ export class ModelSwitchAllModel {
       this.applyLocalDirectionPin(cleanId, committed);
       this.pinNotice = 'wave61_pin_saved';
       await this.loadPinCounts(client);
-      return this.ownerGeneration === ownerGen && this.activePinMutationToken === pinToken;
+      return this.sameOwner(client, ownerGen) && this.activePinMutationToken === pinToken;
     } catch (e) {
-      if (this.ownerGeneration !== ownerGen || this.activePinMutationToken !== pinToken) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activePinMutationToken !== pinToken) return false;
       this.pinError = e instanceof HttpFailure ? (e.userMessage || e.code || 'request_failed') : 'request_failed';
       return false;
     } finally {
@@ -1343,20 +1354,20 @@ export class ModelSwitchAllModel {
         'DELETE',
         Wire.payload([], []),
         '',
-        undefined,
+        (): boolean => this.sameOwner(client, ownerGen) && this.activePinMutationToken === pinToken,
         false,
         undefined,
         true,
         undefined,
         headers
       );
-      if (this.ownerGeneration !== ownerGen || this.activePinMutationToken !== pinToken) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activePinMutationToken !== pinToken) return false;
       this.removeLocalDirectionPin(cleanId);
       this.pinNotice = 'wave61_pin_cleared';
       await this.loadPinCounts(client);
-      return this.ownerGeneration === ownerGen && this.activePinMutationToken === pinToken;
+      return this.sameOwner(client, ownerGen) && this.activePinMutationToken === pinToken;
     } catch (e) {
-      if (this.ownerGeneration !== ownerGen || this.activePinMutationToken !== pinToken) return false;
+      if (!this.sameOwner(client, ownerGen) || this.activePinMutationToken !== pinToken) return false;
       this.pinError = e instanceof HttpFailure ? (e.userMessage || e.code || 'request_failed') : 'request_failed';
       return false;
     } finally {

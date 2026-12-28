@@ -160,6 +160,7 @@ import {
   parseApprovalPlainExplainConfig,
   verifyApprovalPlainExplainResponse
 } from '../core/ApprovalExplanation';
+import { OperationSlot } from '../core/OperationSlot';
 
 @ComponentV2
 export struct SettingsPage {
@@ -273,8 +274,8 @@ export struct SettingsPage {
   @Local private approvalPlainExplain: boolean | undefined = undefined;
   @Local private approvalExplainSaving: boolean = false;
   private approvalExplainManager: string = '';
-  private approvalExplainSeq: number = 0;
-  private approvalExplainWriteSeq: number = 0;
+  private readonly approvalExplainRead: OperationSlot = new OperationSlot();
+  private readonly approvalExplainWrite: OperationSlot = new OperationSlot((busy: boolean): void => { this.approvalExplainSaving = busy; });
   private extensionTrustSeq: number = 0;
   private mailSettingsSeq: number = 0;
   private feishuSettingsSeq: number = 0;
@@ -358,8 +359,10 @@ export struct SettingsPage {
       this.management.loading = false;
       return;
     }
-    await this.management.load(this.basePage(), owner, page==='model_purpose' ? target.id : ''); if (!current()) return;
-    if (page === 'models' || page === 'privacy') {
+    await this.management.load(this.basePage(), owner, page === 'model_purpose' ? target.id : '',
+      page === 'schedules' && this.scheduleEditOpen);
+    if (!current()) return;
+    if (this.showsApprovalPlainExplain()) {
       void this.loadApprovalPlainExplain(owner);
     }
     if (page === 'extension_detail') {
@@ -409,12 +412,49 @@ export struct SettingsPage {
     row.group = this.model.profile.id; row.manager = managerOverride || this.model.profile.manager; row.detail = item?.detail || ''; row.raw = JSON.stringify(item?.raw || Wire.payload([], [])); this.onDetail(page, row);
   }
 
-  aboutToDisappear(): void { this.mounted = false; this.appearanceRevision++; this.machineRevision++; this.approvalExplainSeq++; this.approvalExplainWriteSeq++; this.markRoutinesSeenToken++; this.stopConnectorStartPoll(); if (this.page === 'appearance') this.look.bind(undefined); }
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.appearanceRevision++;
+    this.machineRevision++;
+    this.invalidateApprovalPlainExplain();
+    this.markRoutinesSeenToken++;
+    this.stopConnectorStartPoll();
+    if (this.page === 'appearance') this.look.bind(undefined);
+  }
   @Monitor('management.extensionDetailMissing') extensionRemoved(): void { if (this.mounted && this.active && this.page === 'extension_detail' && this.management.extensionDetailMissing) this.onBack(); }
   @Monitor('active') machineVisibilityChanged(): void { this.appearanceRevision++; if (!this.active) { this.machineRevision++; this.stopConnectorStartPoll(); if (this.page === 'appearance') this.look.bind(undefined); } else if (this.mounted) { this.loadSettingsPage(); this.loadLook(); this.syncConnectorStartPoll(); } }
-  @Monitor('model.connected') settingsConnectionChanged(): void { if (this.mounted && this.active) { if (this.model.connected) this.loadSettingsPage(); this.loadLook(); } this.syncConnectorStartPoll(); }
-  @Monitor('model.profile', 'model.forgottenEpoch', 'model.connected') scheduleOwnerChanged(): void { this.appearanceRevision++; this.approvalPlainExplain = undefined; this.approvalExplainManager = ''; this.approvalExplainSeq++; this.approvalExplainWriteSeq++; this.markRoutinesSeenToken++; this.syncCatalogRows(); this.syncManagementRows(); this.orderScheduleRunBindings(); this.management.scheduleReceiptChat(this.model); this.loadLook(); this.syncConnectorStartPoll(); }
-  @Monitor('page') settingsPageChanged(): void { this.appearanceRevision++; this.markRoutinesSeenToken++; if (this.mounted && this.active && ['session_model', 'session_effort', 'session_permissions', 'session_speed'].includes(this.page)) this.loadSettingsPage(); else if (this.mounted && this.active && ['models', 'privacy'].includes(this.page)) void this.loadApprovalPlainExplain(this.model); this.syncConnectorStartPoll(); }
+  @Monitor('model.connected') settingsConnectionChanged(): void {
+    // Pages with a manager-scoped preference reload after invalidation below.
+    if (this.mounted && this.active && this.model.connected && !this.showsApprovalPlainExplain()) {
+      void this.loadSettingsPage();
+    }
+  }
+  @Monitor('model.profile', 'model.forgottenEpoch', 'model.connected') scheduleOwnerChanged(): void {
+    this.appearanceRevision++;
+    this.invalidateApprovalPlainExplain();
+    this.markRoutinesSeenToken++;
+    this.syncCatalogRows();
+    this.syncManagementRows();
+    this.orderScheduleRunBindings();
+    this.management.scheduleReceiptChat(this.model);
+    this.loadLook();
+    this.syncConnectorStartPoll();
+    if (this.mounted && this.active && this.model.connected && this.showsApprovalPlainExplain()) {
+      void this.loadSettingsPage();
+    }
+  }
+  @Monitor('page') settingsPageChanged(): void {
+    this.appearanceRevision++;
+    this.markRoutinesSeenToken++;
+    if (this.mounted && this.active) {
+      if (['session_model', 'session_effort', 'session_permissions', 'session_speed'].includes(this.page)) {
+        void this.loadSettingsPage();
+      } else if (this.showsApprovalPlainExplain()) {
+        void this.loadApprovalPlainExplain(this.model);
+      }
+    }
+    this.syncConnectorStartPoll();
+  }
   @Monitor('management.catalogRows') catalogRowsChanged(): void { this.syncCatalogRows(); }
 
   @Monitor('management.rows', 'management.scheduleRuns', 'management.scheduleRunsIncomplete', 'management.channelDetail', 'management.selectedId', 'page', 'model.profile', 'model.backgroundSeenRev', 'model.mainBackgroundToNotificationsRev', 'machineOwner')
@@ -865,13 +905,19 @@ export struct SettingsPage {
     });
   }
   private confirmScheduleSave(): void {
-    const scope = this.model.scope(), owner = this.model.profile.manager, id = this.management.scheduleDraft.id;
-    const target = JSON.stringify([scope, owner, id]);
-    this.getUIContext().showAlertDialog({ title: tr('confirm'), message: this.management.scheduleDraft.title,
+    const scope = this.model.scope(), owner = this.model.profile.manager, draft = this.management.scheduleDraft;
+    const target = draft.contentKey(), generation = this.model.connectionGeneration();
+    const review = this.management.scheduleReviewKey(), conflict = draft.conflicts.length > 0;
+    const message = conflict ? tr('schedule_edit_conflict') + '\n' + tr('current_value') + '\n' +
+      this.management.scheduleConflictPreview(tr) : draft.title;
+    this.getUIContext().showAlertDialog({ title: tr('confirm'), message,
       primaryButton: { value: tr('cancel'), action: () => {} },
-      secondaryButton: { value: tr('save'), action: () => {
-        if (this.model.scope() !== scope || this.model.profile.manager !== owner || JSON.stringify([this.model.scope(), this.model.profile.manager, this.management.scheduleDraft.id]) !== target) return;
-        this.management.saveSchedule(this.model).then((ok: boolean) => { if (ok) this.scheduleEditOpen = false; });
+      secondaryButton: { value: tr(conflict ? 'schedule_edit_replace' : 'save'), action: () => {
+        if (this.model.scope() !== scope || this.model.profile.manager !== owner ||
+          this.model.connectionGeneration() !== generation || this.management.scheduleDraft !== draft || draft.contentKey() !== target) return;
+        this.management.saveSchedule(this.model, review).then((ok: boolean) => {
+          if (ok && !this.management.hasScheduleDraft()) this.scheduleEditOpen = false;
+        });
       } } });
   }
   private confirmScheduleDelete(row: ManagementRow): void {
@@ -3013,18 +3059,30 @@ export struct SettingsPage {
     }
   }
 
+  private showsApprovalPlainExplain(): boolean {
+    return this.page === 'models' || this.page === 'privacy';
+  }
+
+  private invalidateApprovalPlainExplain(): void {
+    this.approvalExplainRead.invalidate();
+    this.approvalExplainWrite.invalidate();
+    this.approvalPlainExplain = undefined;
+    this.approvalExplainManager = '';
+  }
+
   private async loadApprovalPlainExplain(owner: ClientModel): Promise<void> {
+    if (!this.mounted || !this.active || !this.showsApprovalPlainExplain() || this.model !== owner) return;
     if (!owner.connected || owner.demo) {
-      this.approvalPlainExplain = undefined;
-      this.approvalExplainManager = '';
+      this.invalidateApprovalPlainExplain();
       return;
     }
-    const seq = ++this.approvalExplainSeq;
+    if (this.approvalExplainWrite.busy) return;
     const gen = owner.connectionGeneration(), scope = owner.scope(), page = this.page;
     const manager = (owner.profile.manager || owner.rosterDefaultId || '').trim();
+    const read = this.approvalExplainRead.begin();
     const fresh = (): boolean =>
       this.mounted && this.active && this.page === page && this.model === owner &&
-      owner.owns(gen, scope) && seq === this.approvalExplainSeq;
+      owner.owns(gen, scope) && this.approvalExplainRead.owns(read);
     try {
       const data = await owner.repo().call(
         '/api/v1/assistant',
@@ -3048,23 +3106,26 @@ export struct SettingsPage {
         this.approvalPlainExplain = undefined;
         this.approvalExplainManager = '';
       }
+    } finally {
+      this.approvalExplainRead.finish(read);
     }
   }
 
   private async saveApprovalPlainExplain(nextValue: boolean): Promise<void> {
     const owner = this.model;
     const previous = this.approvalPlainExplain;
-    if (this.approvalExplainSaving || previous === undefined || nextValue === previous) {
+    if (!this.mounted || !this.active || !this.showsApprovalPlainExplain() ||
+      this.approvalExplainWrite.busy || previous === undefined || nextValue === previous) {
       return;
     }
     if (!owner.connected || owner.demo || owner.viewerRole === 'answer_only' || owner.viewerRole === 'read_only') return;
-    const seq = ++this.approvalExplainWriteSeq;
     const gen = owner.connectionGeneration(), scope = owner.scope();
     const manager = (this.approvalExplainManager || owner.profile.manager || owner.rosterDefaultId || 'assistant').trim();
     const headers: Record<string, string> = { 'X-Persona-Manager': manager };
+    this.approvalExplainRead.invalidate();
+    const write = this.approvalExplainWrite.begin();
     const admit = (): boolean =>
-      this.mounted && seq === this.approvalExplainWriteSeq && this.model === owner && owner.owns(gen, scope);
-    this.approvalExplainSaving = true;
+      this.mounted && this.approvalExplainWrite.owns(write) && this.model === owner && owner.owns(gen, scope);
     this.approvalPlainExplain = nextValue;
     try {
       const result = await owner.repo().call(
@@ -3095,9 +3156,7 @@ export struct SettingsPage {
         toastCenter.error(message);
       }
     } finally {
-      if (this.mounted && seq === this.approvalExplainWriteSeq) {
-        this.approvalExplainSaving = false;
-      }
+      this.approvalExplainWrite.finish(write);
     }
   }
 

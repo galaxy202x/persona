@@ -248,12 +248,6 @@ func nodeTestMain(m *testing.M) int {
 	// (herdrstart_windows.go): a restored pane runs herdrPaneShell's shell, as on macOS and Linux. A test that wants
 	// Windows' sets it (withWindowsRestore).
 	herdrRestoreShells = func(string) []string { return []string{herdrPaneShell()} }
-	// A send looks at the box once after typing and confirms nothing: most fakes never write what was typed into the
-	// transcript, and would wait out the window (#6428). sendconfirm_test.go turns it on (withSubmitWindow).
-	submitWindow = 0
-	// A Codex send goes in through the host's prompt on every system the tests run on: on Windows it would wait for a
-	// box that most fakes never draw (codex_windows_send.go). codex_windows_send_test.go turns it on.
-	codexWaitsForPaste = func() bool { return false }
 	return m.Run()
 }
 
@@ -328,8 +322,8 @@ func TestOrcaListsClaudeTerminals(t *testing.T) {
 // hostorca_sendbox_test.go), checks the claude is in front, pastes the text (our own bracketed paste, no enter), checks
 // again and submits with a separate carriage return; nothing after.
 func TestOrcaSendChecksForADialogThenPrompts(t *testing.T) {
-	withSubmitGrace(t, 50*time.Millisecond)
 	n, o, _ := orcaSession(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	o.SetScreen("term_1", orcaClaudeScreen(orcaManualFooter))
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "hello"}); err != nil {
 		t.Fatal(err)

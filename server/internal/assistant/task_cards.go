@@ -63,24 +63,12 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		if st := s.store(); st != nil {
-			rows, err := st.TaskPlansByID(ctx, missing)
-			if err != nil {
-				return nil, err
-			}
-			for _, row := range rows {
-				plans[row.ID] = planFromRow(row)
-			}
-		} else {
-			s.tasks.mu.Lock()
-			for _, id := range missing {
-				if p := s.tasks.plans[id]; p != nil {
-					cp := *p
-					cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-					plans[id] = &cp
-				}
-			}
-			s.tasks.mu.Unlock()
+		rows, err := s.tasks.planBook.ByID(ctx, s.store(), missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			plans[row.ID] = planFromRow(row)
 		}
 	}
 

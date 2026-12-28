@@ -62,6 +62,8 @@ export class WeeklyReviewModel {
   private scopeEpoch: number = 0;
   private readSeq: number = 0;
   private settingsSeq: number = 0;
+  private walkthroughEpoch: number = 0;
+  private detourSeq: number = 0;
   private abilityContext: common.UIAbilityContext | undefined = undefined;
   private dictation: NativeDictation | undefined = undefined;
   private nextCaptionId: number = 1;
@@ -80,6 +82,8 @@ export class WeeklyReviewModel {
       this.scopeEpoch++;
       this.readSeq++;
       this.settingsSeq++;
+      this.walkthroughEpoch++;
+      this.detourSeq++;
       this.clearAutoAdvance();
       this.stopDictation();
       if (this.voicePlaying || this.walkthroughActive) {
@@ -348,6 +352,10 @@ export class WeeklyReviewModel {
 
   startWalkthrough(model: ClientModel, review: WeeklyReviewEntry, callId: string = ''): void {
     this.ensureOwner(model);
+    this.walkthroughEpoch++;
+    this.detourSeq++;
+    this.clearAutoAdvance();
+    this.stopDictation();
     this.selected = review;
     this.boundCallId = callId;
     this.walkthroughActive = true;
@@ -362,8 +370,10 @@ export class WeeklyReviewModel {
   turnToSlide(index: number): void {
     const list = this.pages();
     if (index < 0 || index >= list.length) return;
+    this.detourSeq++;
     this.clearAutoAdvance();
     this.slideIndex = index;
+    this.detourPending = false;
     this.detourQuestion = '';
     this.detourAnswer = '';
     if (this.walkthroughActive) {
@@ -398,7 +408,7 @@ export class WeeklyReviewModel {
   async handleVoiceCommand(model: ClientModel, spokenText: string): Promise<void> {
     const clean = (spokenText || '').trim();
     if (!clean) return;
-    this.ownerModel = model;
+    this.ensureOwner(model);
     this.appendCaption('owner', clean);
     const list = this.pages();
     const res = applyWeeklyReviewWalkthroughCommand(this.slideIndex, list.length, clean);
@@ -423,7 +433,15 @@ export class WeeklyReviewModel {
   async askOpenQuestion(model: ClientModel, question: string): Promise<string> {
     const clean = (question || '').trim();
     if (!clean) return '';
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const walkEpoch = this.walkthroughEpoch;
+    const detourSeq = ++this.detourSeq;
+    const admit = (): boolean =>
+      this.matchesOwner(model, epoch, generation, scope) &&
+      this.walkthroughEpoch === walkEpoch &&
+      this.detourSeq === detourSeq;
     this.pauseVoice();
     this.detourPending = true;
     this.detourQuestion = clean;
@@ -445,19 +463,30 @@ export class WeeklyReviewModel {
         const conv = useCallConv ? activeCall!.conversation_id : (model.mainId || model.selected.session || model.selected.id);
         if (machine && conv) {
           const path = '/api/v1/sessions/' + encodeURIComponent(machine) + '/' + encodeURIComponent(conv) + '/messages';
-          await model.repo().call(path, 'POST', Wire.payload(['text'], [useCallConv ? clean : ('[' + reviewTitle + '] ' + clean)]));
+          await model.repo().call(
+            path,
+            'POST',
+            Wire.payload(['text'], [useCallConv ? clean : ('[' + reviewTitle + '] ' + clean)]),
+            '',
+            admit
+          );
+          if (!admit()) return '';
           answerText = tr('weekly_review_detour_sent_reply');
         } else {
           answerText = tr('weekly_review_detour_sent_reply');
         }
       }
     } catch (_) {
+      if (!admit()) return '';
       answerText = tr('weekly_review_detour_failed');
     } finally {
-      this.detourPending = false;
-      this.detourAnswer = answerText;
+      if (admit()) {
+        this.detourPending = false;
+        this.detourAnswer = answerText;
+      }
     }
 
+    if (!admit()) return '';
     if (answerText) {
       this.appendCaption('persona', answerText);
       const locale = model.language === 'default' ? undefined : model.language;
@@ -468,38 +497,59 @@ export class WeeklyReviewModel {
   }
 
   startVoiceCommandListen(model: ClientModel): void {
-    this.ownerModel = model;
+    const epoch = this.ensureOwner(model);
     if (this.voiceListening) return;
     const context = this.abilityContext;
     if (!context) return;
+    const generation = model.connectionGeneration();
+    const scope = model.scope();
+    const walkEpoch = this.walkthroughEpoch;
     this.pauseVoice();
     this.stopDictation();
     const locale = model.language === 'default' || !model.language ? i18n.getSystemLanguage() : model.language;
+    let run: NativeDictation | undefined = undefined;
+    const isLiveRun = (): boolean =>
+      run !== undefined &&
+      this.dictation === run &&
+      this.walkthroughEpoch === walkEpoch &&
+      this.matchesOwner(model, epoch, generation, scope);
     const listener: DictationListener = {
-      listening: (): void => { this.voiceListening = true; },
-      preview: (text: string): void => { this.voicePreview = text; },
+      listening: (): void => {
+        if (!isLiveRun()) return;
+        this.voiceListening = true;
+      },
+      preview: (text: string): void => {
+        if (!isLiveRun()) return;
+        this.voicePreview = text;
+      },
       completed: (text: string): void => {
+        if (!isLiveRun()) return;
         this.voiceListening = false;
         this.voicePreview = '';
         this.dictation = undefined;
         void this.handleVoiceCommand(model, text);
       },
       failed: (_key: string): void => {
+        if (!isLiveRun()) return;
         this.voiceListening = false;
         this.voicePreview = '';
         this.dictation = undefined;
       },
       cancelled: (): void => {
+        if (!isLiveRun()) return;
         this.voiceListening = false;
         this.voicePreview = '';
         this.dictation = undefined;
       }
     };
-    const run = new NativeDictation(listener, 'weekly-review');
+    run = new NativeDictation(listener, 'weekly-review');
     this.dictation = run;
     this.voiceListening = true;
     run.start(context, locale).catch(() => {
+      if (!isLiveRun()) return;
       this.voiceListening = false;
+      this.voicePreview = '';
+      this.dictation = undefined;
     });
   }
 
@@ -512,10 +562,15 @@ export class WeeklyReviewModel {
   }
 
   async stopWalkthrough(): Promise<void> {
+    this.walkthroughEpoch++;
+    this.detourSeq++;
     this.clearAutoAdvance();
     this.stopDictation();
     this.voicePlaying = false;
     this.walkthroughActive = false;
+    this.detourPending = false;
+    this.detourQuestion = '';
+    this.detourAnswer = '';
     nativeReadAloud.stop().catch(() => {});
     const callId = this.boundCallId;
     this.boundCallId = '';

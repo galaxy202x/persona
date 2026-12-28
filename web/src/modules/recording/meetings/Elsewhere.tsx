@@ -11,7 +11,7 @@
 // too old to end it; a meeting on another device with such a hub says so: end it on the device that records it.
 // A meeting the hub's Feishu meeting bot records (device "lark") is no device of the owner's: it reads as Persona taking
 // notes in the Feishu meeting, here and in the confirm before recording here too.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { api, ApiError } from "../../../lib/api";
 import { navigate } from "../../../lib/router";
@@ -50,15 +50,17 @@ export function useRecordingsElsewhere(own: string | undefined): RecordingNow[] 
   const [list, setList] = useState<RecordingNow[]>([]);
   useEffect(() => {
     let alive = true;
+    let readSeq = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
       clearTimeout(timer);
       if (document.visibilityState === "visible") {
+        const seq = ++readSeq;
         api<{ now?: unknown }>("/recordings", { query: { now: "1" } }).then(
           async (r) => {
             const rows = Array.isArray(r.now) ? (r.now as RecordingNow[]).filter((x) => x && typeof x.id === "string") : [];
             const held = rows.some((x) => x.device === "computer") ? await heldLocks() : new Set<string>();
-            if (alive) setList(rows.map((x) => ({ ...x, here: held.has(meetingLockName(x.id)) })));
+            if (alive && seq === readSeq) setList(rows.map((x) => ({ ...x, here: held.has(meetingLockName(x.id)) })));
           },
           () => {},
         );
@@ -71,6 +73,7 @@ export function useRecordingsElsewhere(own: string | undefined): RecordingNow[] 
     document.addEventListener("visibilitychange", shown);
     return () => {
       alive = false;
+      readSeq++;
       clearTimeout(timer);
       rereads.delete(read);
       document.removeEventListener("visibilitychange", shown);
@@ -84,26 +87,37 @@ function stopUnknown(e: unknown): boolean {
   return e instanceof ApiError && (e.status === 405 || e.status === 501 || (e.status === 404 && e.code !== "recording_not_found"));
 }
 
+const endingRequests = new Map<string, Promise<"ended" | "stopping" | null>>();
+
 /** Ends meeting `id` through the hub: "ended", "stopping" (its recorder was told), or null when the hub refused or could
  *  not be reached (said in a toast). One this browser records in another tab (`here`) is asked there too, at once. The
- *  list is read again either way. */
-export async function endElsewhere(id: string, here = false): Promise<"ended" | "stopping" | null> {
+ *  list is read again either way. Concurrent calls for the same `id` share one in-flight stop request. */
+export function endElsewhere(id: string, here = false): Promise<"ended" | "stopping" | null> {
+  const existing = endingRequests.get(id);
+  if (existing) return existing;
   if (here) askTabToEnd(id);
-  try {
-    const r = await api<{ state?: string }>(`/recordings/${id}/stop`, { method: "POST" });
-    const state = r.state === "stopping" ? "stopping" : "ended";
-    setTimeout(() => rereads.forEach((f) => f()), state === "stopping" ? AGAIN_MS : 0);
-    return state;
-  } catch (e) {
-    if (here && stopUnknown(e)) {
-      // the tab was asked: it ends and lets go of the meeting, and the hub stops listing it
-      setTimeout(() => rereads.forEach((f) => f()), AGAIN_MS);
-      return "stopping";
+  const req = (async (): Promise<"ended" | "stopping" | null> => {
+    try {
+      const r = await api<{ state?: string }>(`/recordings/${encodeURIComponent(id)}/stop`, { method: "POST" });
+      const state = r.state === "stopping" ? "stopping" : "ended";
+      setTimeout(() => rereads.forEach((f) => f()), state === "stopping" ? AGAIN_MS : 0);
+      return state;
+    } catch (e) {
+      if (here && stopUnknown(e)) {
+        // the tab was asked: it ends and lets go of the meeting, and the hub stops listing it
+        setTimeout(() => rereads.forEach((f) => f()), AGAIN_MS);
+        return "stopping";
+      }
+      toast(t(stopUnknown(e) ? "recording.meet_end_old_hub" : "recording.meet_end_failed"), "error");
+      rereads.forEach((f) => f());
+      return null;
     }
-    toast(t(stopUnknown(e) ? "recording.meet_end_old_hub" : "recording.meet_end_failed"), "error");
-    rereads.forEach((f) => f());
-    return null;
-  }
+  })();
+  endingRequests.set(id, req);
+  void req.finally(() => {
+    if (endingRequests.get(id) === req) endingRequests.delete(id);
+  });
+  return req;
 }
 
 /** A device's name as a recording's detail says it. */
@@ -125,19 +139,33 @@ export function ElsewhereRows({ list }: { list: RecordingNow[] }) {
   const [asking, setAsking] = useState<RecordingNow | null>(null);
   // ended here: gone from the list at once (the hub answered ended), or Ending until the hub no longer lists it
   const [ending, setEnding] = useState<Record<string, "stopping" | "ended">>({});
+  const aliveRef = useRef(true);
+  const inFlightRef = useRef(new Set<string>());
+  useEffect(() => {
+    aliveRef.current = true;
+    const inFlight = inFlightRef.current;
+    return () => {
+      aliveRef.current = false;
+      inFlight.clear();
+    };
+  }, []);
   const shown = list.filter((r) => ending[r.id] !== "ended");
   if (!shown.length) return null;
   const end = (r: RecordingNow) => {
+    if (inFlightRef.current.has(r.id)) return;
+    inFlightRef.current.add(r.id);
     setAsking(null);
     setEnding((e) => ({ ...e, [r.id]: "stopping" }));
-    void endElsewhere(r.id, r.here).then((state) =>
+    void endElsewhere(r.id, r.here).then((state) => {
+      inFlightRef.current.delete(r.id);
+      if (!aliveRef.current) return;
       setEnding((e) => {
         const next = { ...e };
         if (state) next[r.id] = state;
         else delete next[r.id];
         return next;
-      }),
-    );
+      });
+    });
   };
   return (
     <section data-testid="meeting-elsewhere" className="flex flex-col gap-2">

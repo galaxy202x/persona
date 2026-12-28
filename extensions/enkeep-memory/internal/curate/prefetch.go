@@ -178,13 +178,7 @@ type prefetchWindow struct {
 func (c *Curator) newPrefetchWindow(ctx context.Context, day string, metered *model.Metered,
 	admitted []triage.Decision, byRef map[string]*Unit, b *graph.Builder, owner []string, k *known,
 	sharedLexicon, sharedLedger *string, prior *forcedDayDone, opts prefetchOpts) *prefetchWindow {
-	w := c.Workers
-	if w > model.LimitConcurrent {
-		w = model.LimitConcurrent
-	}
-	if w < 1 {
-		w = 1
-	}
+	w := c.workers()
 	winSize := opts.windowSize
 	if winSize <= 0 {
 		winSize = 3 * w
@@ -626,9 +620,8 @@ func (p *prefetchWindow) finishSlot(s *prefetchSlot, resp model.Response, err er
 }
 
 // Complete serves a prefetched daily response when its requestKey matches an active window slot;
-// misses (unreadable splits, rewrites, live registry changes, or non-refusal prefetch errors) pass
-// straight through to the underlying metered model. A prefetched content-policy refusal (ErrRefused)
-// is returned directly without re-sending the refused input. Main goroutine only.
+// misses (including smaller requests after an unreadable reply) use the underlying metered model.
+// Prefetched refusals and unreadable replies go to the batch's failure handling. Main goroutine only.
 func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.Response, error) {
 	p.drainPendingUsage()
 
@@ -701,7 +694,7 @@ func (p *prefetchWindow) Complete(ctx context.Context, r model.Request) (model.R
 	p.mu.Unlock()
 
 	if err != nil {
-		if errors.Is(err, model.ErrRefused) {
+		if errors.Is(err, model.ErrRefused) || errors.Is(err, model.ErrUnreadableOutput) {
 			return model.Response{}, err
 		}
 		return p.next.Complete(ctx, r)

@@ -596,3 +596,131 @@ test('Wave 99 R3: stale detail with empty withdrawn_queued_ids cannot erase a wi
     assert.deepEqual(row.data().withdrawn_queued_ids, ['q']);
   }
 });
+
+test('Astra R2 P1 repro: shutdown() while profiles read is pending fences initialize() and prevents deferred notify/warm/ai/archive tasks', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { nativeNotifications } = await import('client-boundary:../platform/NativeNotifications');
+  const { nativeLiveView } = await import('client-boundary:../platform/NativeLiveView');
+  const { replyTranslationStore } = await import('client-boundary:./ReplyTranslationStore');
+
+  const events = [];
+  const origNotifInit = nativeNotifications.initialize;
+  const origLiveInit = nativeLiveView.initialize;
+  const origReplyPrefs = replyTranslationStore.loadLocalPrefs;
+  t.after(() => {
+    nativeNotifications.initialize = origNotifInit;
+    nativeLiveView.initialize = origLiveInit;
+    replyTranslationStore.loadLocalPrefs = origReplyPrefs;
+  });
+
+  nativeNotifications.initialize = async () => { events.push('notify'); };
+  nativeLiveView.initialize = async () => { events.push('warm'); };
+  replyTranslationStore.loadLocalPrefs = async () => { events.push('warm'); };
+
+  const model = createClient();
+  const profilesEntered = Promise.withResolvers();
+  const profilesGate = Promise.withResolvers();
+  model.local = {
+    async open() {},
+    async close() {},
+    async get(key) {
+      if (key === 'profiles') {
+        profilesEntered.resolve();
+        return profilesGate.promise;
+      }
+      return '';
+    },
+    async put() {},
+    async remove() {}
+  };
+  let archiveClosed = false;
+  model.archiveStore = {
+    isClosed: () => archiveClosed,
+    async open() { events.push('archive.open'); },
+    async close() { archiveClosed = true; }
+  };
+  model.localAiBridge = {
+    async initialize() { events.push('ai.initialize'); },
+    async release() { events.push('ai.release'); }
+  };
+
+  // 1. Start initialize() and pause while executeColdStartStages awaits local.get('profiles').
+  const initPromise = model.initialize({});
+  await profilesEntered.promise;
+
+  // 2. Run shutdown() to completion BEFORE profiles resolves (cancelDeferredColdStart is not set yet).
+  await model.shutdown();
+  events.push('shutdown complete');
+
+  // 3. Profiles resolves after shutdown completed; advance timers 5000ms.
+  profilesGate.resolve('{}');
+  await initPromise;
+  t.mock.timers.tick(5000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(model.ready, false, 'initialize() resolving after shutdown() must not set model.ready = true');
+  assert.deepEqual(events, ['ai.release', 'shutdown complete'],
+    'no deferred notify/warm/ai.initialize/archive.open may run after shutdown()');
+});
+
+test('Astra R3 P1 end-to-end: ClientConnectionController.initialize() binds archiveStore context and retains hub-cleanup when purgeHub fails closed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { CredentialVault } = await import('client-boundary:../platform/CredentialVault');
+  const origVaultRemove = CredentialVault.prototype.remove;
+  CredentialVault.prototype.remove = async () => {};
+  t.after(() => { CredentialVault.prototype.remove = origVaultRemove; });
+
+  const model = createClient();
+  const kv = new Map([
+    ['hub-cleanup', JSON.stringify([['hub-dead', 'hub-dead']])]
+  ]);
+  model.local = {
+    async open() {},
+    async close() {},
+    async keys() { return []; },
+    async get(key) { return kv.get(key) || ''; },
+    async put(key, val) { kv.set(key, val); },
+    async remove(key) { kv.delete(key); },
+    async purgeHub() {},
+    allowHub() {},
+    revision() { return 0; },
+    accepts() { return true; }
+  };
+  let boundCtx = null;
+  let failPurge = true;
+  let purgeCalls = 0;
+  let archiveClosed = false;
+  model.archiveStore = {
+    bindContext(ctx) { boundCtx = ctx; },
+    isClosed: () => archiveClosed,
+    async open() {},
+    async close() { archiveClosed = true; },
+    async purgeHub() {
+      purgeCalls++;
+      if (failPurge) throw new Error('archive_unavailable');
+    }
+  };
+  model.localAiBridge = {
+    async initialize() {},
+    async release() {},
+    async purgeHub() {}
+  };
+
+  // Case 1: purgeHub throws archive_unavailable -> hub-cleanup MUST be retained in LocalStore for retry.
+  const ctx = { tag: 'ability-ctx' };
+  await model.initialize(ctx);
+  assert.equal(boundCtx, ctx, 'initialize() must bind context on archiveStore before retryCleanup');
+  assert.equal(purgeCalls, 1);
+  assert.deepEqual(JSON.parse(kv.get('hub-cleanup')), [['hub-dead', 'hub-dead']], 'failed archive purge must retain hub-cleanup');
+  await model.shutdown();
+
+  // Case 2: next launch succeeds -> purgeHub runs synchronously during initialize() BEFORE 1500ms shutdown and clears hub-cleanup.
+  failPurge = false;
+  archiveClosed = false;
+  await model.initialize(ctx);
+  assert.equal(purgeCalls, 2);
+  assert.equal(kv.get('hub-cleanup') || '[]', '[]', 'successful durable archive purge clears hub-cleanup');
+  await model.shutdown();
+  t.mock.timers.tick(5000);
+});

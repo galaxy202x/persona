@@ -1,0 +1,753 @@
+{
+  "manifest_version": 1,
+  "id": "project-hub",
+  "name": "项目工作台",
+  "version": "0.9.0",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona/blob/main/docs/extensions/project-hub.md",
+  "description": "沙箱零崩溃主管对话抽屉、全局演进脉络拓扑、确凿因果/语义推断双层视觉与事件驱动增量归纳、飞书妙记自动同步防超时、主管会话默认置顶的项目工作台。",
+  "tags": [
+    "项目管理",
+    "因果拓扑",
+    "工作台",
+    "自动化"
+  ],
+  "icon": "assets/icon.png",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/project-hub-linux-amd64",
+      "linux-arm64": "bin/project-hub-linux-arm64",
+      "darwin-arm64": "bin/project-hub-darwin-arm64",
+      "darwin-amd64": "bin/project-hub-darwin-amd64"
+    }
+  },
+  "permissions": {
+    "hub": [
+      "kb.read",
+      "kb.write",
+      "todos.read",
+      "todos.write",
+      "leaders.read",
+      "leaders.write",
+      "assistant.ask",
+      "agents.read",
+      "agents.control",
+      "machines.read",
+      "launchers.read",
+      "notify",
+      "models",
+      "lark.messages.read"
+    ]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "scan_minutes": {
+        "type": "boolean",
+        "title": "飞书妙记与日程双向自动同步",
+        "description": "有活跃项目时响应入库事件并每 5 分钟执行带时间预算的轻量增量补扫，正文后到自动补齐，每场会议精炼为 1 条结构化要点。关闭后仍可手动快速同步。",
+        "default": true
+      },
+      "use_model": {
+        "type": "boolean",
+        "title": "使用 Hub 模型",
+        "description": "允许把摘要素材和会议片段提交给 Hub 配置的模型。关闭时仅使用本地规则。",
+        "default": false
+      },
+      "lark_intake": {
+        "type": "boolean",
+        "title": "从飞书归档接活",
+        "description": "仅对已启用自治、已指定群和发言人的项目生效；只生成本地草稿。",
+        "default": false
+      },
+      "classify": {
+        "type": "boolean",
+        "title": "自动归类新待办",
+        "description": "唯一硬信号可自动收编，其他进入待确认区。",
+        "default": false
+      }
+    }
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "board",
+        "title": "项目工作台",
+        "placement": "nav_page",
+        "icon": "branch",
+        "fallback_ui": "declarative",
+        "web_bundle": {
+          "tier": "privileged",
+          "entry": "index.html",
+          "allowed_queries": [
+            "agent_evidence",
+            "catalog",
+            "context",
+            "home",
+            "kb_projects",
+            "kb_writeback_preview",
+            "leader_conversation",
+            "node_evidence",
+            "preview",
+            "queue",
+            "unassigned",
+            "usage_stats",
+            "workspace"
+          ],
+          "allowed_actions": [
+            "accept_agent",
+            "add_agent_node",
+            "add_record",
+            "approve",
+            "archive_project",
+            "clear_usage_stats",
+            "create_project",
+            "delete_job",
+            "delete_target",
+            "dismiss",
+            "halt_agent",
+            "infer_relations",
+            "kb_put_doc",
+            "kb_writeback_apply",
+            "kb_writeback_undo",
+            "launch_team_agent",
+            "nudge_leader",
+            "pin_project",
+            "promote_record",
+            "refresh_summary",
+            "reject_agent",
+            "remove_agent_node",
+            "resolve_interaction",
+            "run_job",
+            "run_verify",
+            "save_agent_wait",
+            "save_charter",
+            "save_job",
+            "save_target",
+            "save_ui_prefs",
+            "scan_minutes",
+            "send_team_agent",
+            "spawn_leader",
+            "sync_leader_progress",
+            "toggle_inject",
+            "toggle_job",
+            "track_usage",
+            "update_project"
+          ],
+          "action_metadata": {
+            "archive_project": {
+              "confirm": true,
+              "destructive": true
+            },
+            "clear_usage_stats": {
+              "confirm": true,
+              "destructive": true
+            },
+            "delete_job": {
+              "confirm": true,
+              "destructive": true
+            },
+            "halt_agent": {
+              "confirm": true,
+              "destructive": true
+            },
+            "kb_put_doc": {
+              "confirm": true
+            },
+            "kb_writeback_apply": {
+              "confirm": true,
+              "destructive": true
+            },
+            "kb_writeback_undo": {
+              "confirm": true,
+              "destructive": true
+            },
+            "launch_team_agent": {
+              "confirm": true
+            },
+            "remove_agent_node": {
+              "confirm": true,
+              "destructive": true
+            },
+            "spawn_leader": {
+              "confirm": true
+            },
+            "run_verify": {
+              "confirm": true
+            },
+            "delete_target": {
+              "confirm": true,
+              "destructive": true
+            }
+          },
+          "files": [
+            {
+              "path": "app.js",
+              "sha256": "bfad1928818e86b96801d50436a24114a2d2d961d1722a6dd1bb01e493477796",
+              "bytes": 153616
+            },
+            {
+              "path": "bridge.js",
+              "sha256": "31fd1001b4cdab15d1af4a49f0b86059aa7214af29d251bf9d44d9c97f21967b",
+              "bytes": 3301
+            },
+            {
+              "path": "dag.js",
+              "sha256": "a3822be0bd54c8b4c2b7a15074350765e2bb4d65e1388ae3b3984ce55a0a5a77",
+              "bytes": 44028
+            },
+            {
+              "path": "index.html",
+              "sha256": "ee78f73b5d11b4c6f2215f2f0f434dc9fb9a21983790ff0963ed37f629b36dbc",
+              "bytes": 732
+            },
+            {
+              "path": "styles.css",
+              "sha256": "28ff9ba8ae9d0c3cc6d71401099c4d05655b3e72cdfe87a4d1e7e3b9ec480894",
+              "bytes": 56219
+            }
+          ]
+        }
+      },
+      {
+        "id": "declarative",
+        "placement": "extension_page",
+        "title": "项目工作台"
+      },
+      {
+        "id": "overview",
+        "title": "项目概览",
+        "placement": "overview_card",
+        "opens": "board"
+      },
+      {
+        "id": "panel",
+        "title": "项目速览",
+        "placement": "side_panel",
+        "clients": [
+          "web"
+        ]
+      }
+    ],
+    "events": [
+      {
+        "id": "supervision",
+        "subscribe": [
+          "todo.changed",
+          "todo.decision",
+          "agent.needs_you",
+          "agent.finished",
+          "kb.changed",
+          "leader.changed",
+          "leader.report",
+          "lark.messages"
+        ]
+      }
+    ],
+    "schedules": [
+      {
+        "id": "pulse",
+        "title": "例行维护与会话检查",
+        "every_minutes": 5
+      }
+    ],
+    "skills": [
+      {
+        "id": "project-hub",
+        "dir": "skills/project-hub"
+      }
+    ],
+    "assistant": [
+      {
+        "id": "guide",
+        "instructions": "skills/project-hub/instructions.md"
+      }
+    ],
+    "mcp_servers": [
+      {
+        "id": "projecthub",
+        "command": "project-hub",
+        "env": "PERSONA_PROJECT_HUB_BIN",
+        "args": [
+          "mcp"
+        ],
+        "requires": [
+          "mcp"
+        ],
+        "allow": [
+          "canvas_link",
+          "local_project",
+          "local_record",
+          "local_target",
+          "local_prefs"
+        ]
+      }
+    ],
+    "mcp_tools": [
+      {
+        "id": "projecthub_overview",
+        "description": "列出项目卡片；include_catalog=true 附机器与近期会话，include_usage=true 附纯本地功能使用统计。指定 project 看成果、拍板、目标、原则、例行维护、沉淀与因果拓扑；include_history=true 展开会话，include_charter_body=true 展开原则正文。",
+        "access": "read",
+        "sensitivity": "normal",
+        "agents": false,
+        "audience": "read_only",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "project": {
+              "type": "string"
+            },
+            "include_catalog": {
+              "type": "string"
+            },
+            "include_history": {
+              "type": "string"
+            },
+            "include_charter_body": {
+              "type": "string"
+            },
+            "include_usage": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "id": "projecthub_project",
+        "description": "强审批工具：用于 archive 归档、locked/autonomous 边界开关、delete_target 移除指标或无本地 mcp 时的兜底创建/更新。纯本地非破坏性档案与指标维护请优先使用免审批 projecthub 服务器的 local_project / local_target。",
+        "access": "write",
+        "sensitivity": "normal",
+        "agents": false,
+        "audience": "owner_internal",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "goal": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "pinned": {
+              "type": "string"
+            },
+            "dirs": {
+              "type": "string"
+            },
+            "chats": {
+              "type": "string"
+            },
+            "people": {
+              "type": "string"
+            },
+            "aliases": {
+              "type": "string"
+            },
+            "keywords": {
+              "type": "string"
+            },
+            "linked_kb_projects": {
+              "type": "string"
+            },
+            "external_refs": {
+              "type": "string"
+            },
+            "repos": {
+              "type": "string"
+            },
+            "leader": {
+              "type": "string"
+            },
+            "leader_auto_supervise": {
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "launcher": {
+              "type": "string"
+            },
+            "policy": {
+              "type": "string"
+            },
+            "redlines": {
+              "type": "string"
+            },
+            "contacts": {
+              "type": "string"
+            },
+            "locked": {
+              "type": "string"
+            },
+            "autonomous": {
+              "type": "string"
+            },
+            "north_star": {
+              "type": "string"
+            },
+            "product_doc": {
+              "type": "string"
+            },
+            "design_doc": {
+              "type": "string"
+            },
+            "security_doc": {
+              "type": "string"
+            },
+            "verify_skill": {
+              "type": "string"
+            },
+            "target_id": {
+              "type": "string"
+            },
+            "baseline": {
+              "type": "string"
+            },
+            "current": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string"
+            },
+            "targets": {
+              "type": "array",
+              "description": "按 id 更新或新增；无 id 按名称匹配或新增，未列出的目标不变。updated_at 由后端生成。",
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "baseline": {
+                    "type": "string"
+                  },
+                  "current": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "unit": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "command": {
+                    "type": "string"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        }
+      },
+      {
+        "id": "projecthub_record",
+        "description": "强审批兜底工具：新增或用 replace 替代沉淀（column 为 decisions、metrics、facts、pinned、explainers 或 stage）。纯本地非破坏性记录优先使用免审批 projecthub 服务器的 local_record。",
+        "access": "write",
+        "sensitivity": "normal",
+        "agents": false,
+        "audience": "owner_internal",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "project": {
+              "type": "string"
+            },
+            "column": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "content": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "replace": {
+              "type": "string"
+            },
+            "source_ref": {
+              "type": "string"
+            },
+            "inject": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "project",
+            "column",
+            "title",
+            "content"
+          ]
+        }
+      },
+      {
+        "id": "projecthub_team",
+        "description": "强审批执行工具：launch_agent 启动、send 追加指令、accept 验收、reject 返工、resolve_interaction 回复普通问答（权限卡仅原生处理）、halt 停止、wait/unwait 等待、remove_agent 移除；仅在无本地 mcp 时才用 bind_agents 兜底，纯画布连线/补标题优先使用免审批 projecthub 服务器的 canvas_link。",
+        "access": "write",
+        "sensitivity": "normal",
+        "agents": false,
+        "audience": "owner_internal",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "launcher": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "parent_key": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            },
+            "feedback": {
+              "type": "string"
+            },
+            "interaction": {
+              "type": "string"
+            },
+            "approve": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "until": {
+              "type": "string"
+            },
+            "waiting_on": {
+              "type": "string"
+            },
+            "items": {
+              "type": "string",
+              "description": "bind_agents：1–32 项 JSON 数组字符串，每项必填 machine、session，可选 title、parent_key。"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "project"
+          ]
+        }
+      },
+      {
+        "id": "projecthub_autopilot",
+        "description": "原生方向主管 configure/spawn_leader/nudge_leader/sync_leader；例行维护 save_job/toggle_job/run_job/delete_job。preset 可选 verify/dead_code/flaky_tests/optimize/sync_docs/summary。",
+        "access": "write",
+        "sensitivity": "normal",
+        "agents": false,
+        "audience": "owner_internal",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "autonomous": {
+              "type": "string"
+            },
+            "policy": {
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "launcher": {
+              "type": "string"
+            },
+            "leader": {
+              "type": "string"
+            },
+            "leader_auto_supervise": {
+              "type": "string"
+            },
+            "redlines": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "force": {
+              "type": "string"
+            },
+            "auto_supervise": {
+              "type": "string"
+            },
+            "pin": {
+              "type": "string"
+            },
+            "job": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "task": {
+              "type": "string"
+            },
+            "alert": {
+              "type": "string"
+            },
+            "preset": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "project"
+          ]
+        }
+      },
+      {
+        "id": "projecthub_kb_preview",
+        "description": "只读预览工作台项目反写前后的字段与版本。target 为显式关联的原生知识库项目 ID，省略时预览独立简报。",
+        "access": "read",
+        "sensitivity": "normal",
+        "agents": false,
+        "audience": "read_only",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "project": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "project"
+          ]
+        }
+      },
+      {
+        "id": "projecthub_kb_sync",
+        "description": "确认后受控反写。action=apply 需 target、fields（逗号分隔）、revision；undo 需 history、mode（restore/unlock）；put_doc 需独立简报预览 revision。目录和日志仅追加；释放 pinned 将清空。",
+        "access": "write",
+        "sensitivity": "high",
+        "agents": false,
+        "audience": "owner_internal",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "history": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "project"
+          ]
+        }
+      }
+    ]
+  }
+}

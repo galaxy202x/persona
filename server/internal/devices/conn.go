@@ -41,23 +41,26 @@ func (m *Machine) slog() *slog.Logger {
 	return causaltrace.NewLogfAdapter(m.d.logf, "devices")
 }
 
+type stateLoadConnKey struct{}
+
 type nodeConn struct {
-	routeMu       sync.RWMutex
-	path          *nodePath
-	via, trigger  string
-	routeRev      uint64
-	routeStarted  time.Time
-	switching     bool
-	pipeNow       atomic.Pointer[nodePipe]
-	ctx           context.Context
-	peer          *rpc.Peer
-	info          proto.NodeInfo
-	served        chan error
-	cancel        context.CancelFunc
-	connEpoch     uint64
-	restarting    atomic.Bool
-	revoked       atomic.Bool
-	resumeExpired atomic.Bool
+	routeMu        sync.RWMutex
+	path           *nodePath
+	via, trigger   string
+	routeRev       uint64
+	routeStarted   time.Time
+	switching      bool
+	pipeNow        atomic.Pointer[nodePipe]
+	ctx            context.Context
+	peer           *rpc.Peer
+	info           proto.NodeInfo
+	negotiatedInfo atomic.Pointer[proto.NodeInfo]
+	served         chan error
+	cancel         context.CancelFunc
+	connEpoch      uint64
+	restarting     atomic.Bool
+	revoked        atomic.Bool
+	resumeExpired  atomic.Bool
 }
 
 func (c *nodeConn) pipe() *nodePipe            { return c.pipeNow.Load() }
@@ -144,6 +147,18 @@ func (m *Machine) noPath() {
 		}
 	}
 }
+
+// A prepared route may already be using the same address-keyed tunnel.
+func (m *Machine) retireTailcat(next *nodeConn) {
+	if next != nil {
+		p, via := next.route()
+		if via == "tailcat" && p.src != nil && p.src.cfg.TailcatAddr == m.cfg.TailcatAddr {
+			return
+		}
+	}
+	m.tailcatReset()
+}
+
 func (m *Machine) run(ctx context.Context) {
 	var conn *nodeConn
 	var dropAt time.Time
@@ -212,6 +227,10 @@ func (m *Machine) run(ctx context.Context) {
 		)
 		if errors.Is(err, rpc.ErrFrame) {
 			m.noteFrameFailure(err)
+		}
+		// A replacement server needs a fresh peer registration even on a planned restart.
+		if connVia == "tailcat" {
+			connPath.src.retireTailcat(next)
 		}
 		// Peer.Close preserves the first cause: a later reconnect cannot hide a real failure.
 		m.d.pathEndedWithResume(connPath, true, err, routeLasted, planned || conn.restarting.Load() || conn.revoked.Load() || errors.Is(conn.peer.Err(), errReconnect), conn.resumeExpired.Load())
@@ -324,6 +343,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 				}
 				return m.residentRestartBarrier(ctx, peer, *b.RestartBarrier)
 			}
+			ctx = context.WithValue(ctx, stateLoadConnKey{}, c)
 		}
 		return m.onRequest(ctx, method, params)
 	}
@@ -364,8 +384,15 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 			}
 		}
 		replay := m.d.takeReplay(ictx, m.cfg.ID)
+		features := []string{nodeproto.SourcePermissions, nodeproto.ToolVisibility, nodeproto.NetTunnel, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing, nodeproto.SessionListPatch, nodeproto.StopLossSync, nodeproto.StopLossFallbackSeq, nodeproto.NotifyFirstTry, assistantwire.NodeGoalWait, assistantwire.ManagerFeatureGoalSync}
+		m.mu.Lock()
+		warmLocal := via == "local" && m.warmLocked(time.Now())
+		m.mu.Unlock()
+		if warmLocal {
+			features = append(features, nodeproto.DeferredClaudeVersion)
+		}
 		c.info, err = buswire.Call(ictx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{
-			ManagerFeatures:  []string{nodeproto.SourcePermissions, nodeproto.ToolVisibility, nodeproto.NetTunnel, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing, nodeproto.SessionListPatch, nodeproto.StopLossSync, nodeproto.NotifyFirstTry, assistantwire.NodeGoalWait, assistantwire.ManagerFeatureGoalSync},
+			ManagerFeatures:  features,
 			RouteEpochPrefix: m.d.routeEpochs.prefixID(),
 			Replay:           replay,
 			ManagerEpoch:     mgrEpoch,
@@ -382,6 +409,9 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 				go m.d.reportRevokedAlias(wireids.MachineID(m.cfg.ID), devicewire.NodeUID(c.info.MachineUID))
 			}
 			err = errMachineRevoked
+		} else {
+			infoCopy := c.info
+			c.negotiatedInfo.Store(&infoCopy)
 		}
 	}
 	m.mu.Lock()
@@ -530,6 +560,10 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	m.d.learnUID(p, info.MachineUID)
 	sctx, scancel := context.WithCancel(ctx)
 	defer scancel()
+	deferredVersion := nodeHas(info, nodeproto.DeferredClaudeVersion) && info.ClaudeVersion == "" && compat.Incompatible == ""
+	if deferredVersion {
+		go m.retryClaudeVersion(sctx, c.peer)
+	}
 	if via == "tailcat" && p.src == m {
 		go m.watchTailcat(sctx, c)
 	}
@@ -555,7 +589,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 		lcancel()
 		listedOK := err == nil
 		if listedOK {
-			m.acceptSessionsListWithCompleteness(snap, list.Sessions, !list.Incomplete, true)
+			m.acceptSessionsListWithCompleteness(snap, list.Sessions, list.Complete(), true)
 			m.notePersonaFilterCounts(list.PersonaFilter)
 			updates = true
 		} else if ctx.Err() == nil {
@@ -591,7 +625,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 		go m.rewatchRefused(sctx, c.peer, refused, rewatchWait, rewatchTries)
 	}
 	go m.watchPaths(sctx, ctx, c)
-	if info.ClaudeVersion == "" {
+	if !deferredVersion && info.ClaudeVersion == "" {
 		go m.retryClaudeVersion(sctx, c.peer)
 	}
 	var err error
@@ -724,7 +758,7 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 				list, err := buswire.Call(lctx, peer, devicewire.SessionsListMethod, buswire.None{})
 				lcancel()
 				if err == nil {
-					m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
+					m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, list.Complete(), true)
 					m.notePersonaFilterCounts(list.PersonaFilter)
 					listedOK = true
 					m.slog().Info("retried initial sessions.list succeeded", slog.String("event", "initial_list_retry_ok"), slog.String("machine_id", m.cfg.ID), slog.Int("sessions", len(list.Sessions)))
@@ -987,9 +1021,18 @@ func (m *Machine) unavailableWhy() string {
 }
 func (m *Machine) retryClaudeVersion(ctx context.Context, peer *rpc.Peer) {
 	waits := *claudeVersionRetry.Load()
-	for i := 0; sleepCtx(ctx, waits[min(i, len(waits)-1)]); i++ {
+	m.mu.Lock()
+	deferred := m.peer == peer && nodeHas(m.info, nodeproto.DeferredClaudeVersion)
+	m.mu.Unlock()
+	// A deferred probe has not failed. Run it immediately, then use
+	// the usual backoff if the executable is missing.
+	i := 0
+	if deferred {
+		i = -1
+	}
+	for ; ctx.Err() == nil && (i < 0 || sleepCtx(ctx, waits[min(i, len(waits)-1)])); i++ {
 		cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-		info, err := buswire.Call(cctx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{})
+		info, err := buswire.Call(cctx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{ClaudeVersionOnly: deferred})
 		cancel()
 		if err == nil && info.ClaudeVersion != "" {
 			m.mu.Lock()

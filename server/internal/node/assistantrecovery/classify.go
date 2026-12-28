@@ -34,6 +34,11 @@ func SafeguardsRefusal(result string) bool {
 		strings.Contains(t, "safety_classifier") ||
 		strings.Contains(t, "safety refusal") ||
 		strings.Contains(t, "content_filter") ||
+		strings.Contains(t, "flagged for possible cybersecurity risk") || // Codex cyber_policy
+		strings.Contains(t, "flagged for possible biological risk") || // Codex bio_policy
+		strings.Contains(t, "limited access to this content for safety reasons") || // Codex invalid_prompt
+		strings.Contains(t, "safeguards sometimes flag") || // Claude Code 2.1.353 "can't respond to your last message"
+		strings.Contains(t, "prohibited content guidelines") || // Gemini content safety filter
 		strings.Contains(t, `"stop_reason":"refusal"`) ||
 		strings.Contains(t, `"stop_reason": "refusal"`)
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,6 +54,9 @@ func (m myMemory) Translate(ctx context.Context, text, target string) (string, e
 	req.Header.Set("User-Agent", "persona-relingo/"+about.Version)
 	res, err := client.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return "", err
 	}
 	defer res.Body.Close()
@@ -128,10 +132,55 @@ func clipBytes(s string, n int) string {
 	return s[:n]
 }
 
+var (
+	errAuthHeaderRe = regexp.MustCompile(`(?i)\b(proxy-authorization|authorization)\b(\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s,;"]+`)
+	errAuthSchemeRe = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s,;"]+`)
+)
+
+func isAuthorityStop(b byte) bool {
+	switch b {
+	case '/', '?', '#', '\\', ' ', '\t', '\r', '\n', '"', '\'', ')', ']':
+		return true
+	}
+	return false
+}
+
+// redactErrorURLUserinfo strips userinfo up to the last '@' inside each URL
+// authority so proxy passwords containing '@' cannot leak into UI error lines.
+func redactErrorURLUserinfo(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if i+3 <= len(s) && s[i:i+3] == "://" {
+			start := i + 3
+			j := start
+			for j < len(s) && !isAuthorityStop(s[j]) {
+				j++
+			}
+			authority := s[start:j]
+			if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+				b.WriteString(s[i:start])
+				b.WriteString("[redacted]@")
+				i = start + at + 1
+				continue
+			}
+			b.WriteString(s[i:j])
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
 func oneLine(err error) string {
 	if err == nil {
 		return ""
 	}
 	s := strings.Join(strings.Fields(err.Error()), " ")
+	s = redactErrorURLUserinfo(s)
+	s = errAuthHeaderRe.ReplaceAllString(s, "${1}${2}[redacted]")
+	s = errAuthSchemeRe.ReplaceAllString(s, "${1} [redacted]")
 	return clipBytes(s, 180)
 }

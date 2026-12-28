@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "linear",
   "name": "Linear 工作项",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "icon": "assets/icon.png",
   "description": "在 Persona 里处理 Linear 工作：我的工作项、看板、列表和路线图四种视图，按团队/项目/周期/状态/优先级/负责人/标签/计划筛选、分组和排序；在页面内改状态、优先级、负责人、项目、周期、标签和截止日期，读描述、子项、关联 PR 与讨论并发评论；新建工作项与项目、改项目状态和起止日期、加里程碑，一键把工作项交给助手。还可把你提的事项与 Persona 待办双向同步，并把 Linear 项目与 Persona 方向逐个绑定（都默认关闭）。助手的写操作是否先在手机上确认，由你的权限档位决定。个人 API key 加密存在 hub，不执行任意 GraphQL。",
   "publisher": "nwverse",

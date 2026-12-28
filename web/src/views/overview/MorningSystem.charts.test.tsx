@@ -157,6 +157,38 @@ describe("MorningSystem overview charts", () => {
   }, 60_000);
 });
 
+describe("MorningSystem offline computers", () => {
+  it("keeps the computer name visible and lets the reason wrap", async () => {
+    const offline: Machine = {
+      id: "mac-offline",
+      name: "Synthetic offline laptop",
+      online: false,
+      error_code: "link_offline",
+    } as Machine;
+    const reason = t("lib-add-computer.code_link_offline");
+
+    host = document.createElement("div");
+    document.body.append(host);
+    const r = createRoot(host);
+    root = r;
+    await act(async () => {
+      r.render(<Computers machines={[offline]} offlineText={() => reason} />);
+    });
+
+    const row = host.querySelector<HTMLElement>('[data-computer-row="mac-offline"]')!;
+    const name = row.querySelector<HTMLElement>("[data-computer-name]")!;
+    const detail = row.querySelector<HTMLElement>("[data-computer-offline]")!;
+    expect(row).not.toBeNull();
+    expect(name.textContent).toBe("Synthetic offline laptop");
+    expect(detail.textContent).toBe(reason);
+    expect(name.className).toContain("break-words");
+    expect(detail.className).toContain("min-w-0");
+    expect(detail.className).toContain("block");
+    expect(detail.className).toContain("whitespace-normal");
+    expect(detail.className).not.toContain("truncate");
+  });
+});
+
 describe("MorningSystem Hub errors", () => {
   async function renderErrors(errors: number) {
     apiMock.mockImplementation((path) => {

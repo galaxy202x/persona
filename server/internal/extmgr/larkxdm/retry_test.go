@@ -36,7 +36,7 @@ func TestGuestRetryAfterLostReceipt(t *testing.T) {
 	}
 
 	s := new(Service)
-	if _, err := s.Receive(t.Context(), h, raw); err != nil {
+	if _, err := s.Receive(t.Context(), h, "larkx", raw); err != nil {
 		t.Fatalf("first receive: %v", err)
 	}
 	if got := s.outcome("om_retry"); got != seenAdmitted {
@@ -44,7 +44,7 @@ func TestGuestRetryAfterLostReceipt(t *testing.T) {
 	}
 
 	// The connector discarded the first successful receipt and retries the identical payload.
-	handled, err := s.Receive(t.Context(), h, raw)
+	handled, err := s.Receive(t.Context(), h, "larkx", raw)
 	if !handled || err != nil {
 		t.Fatalf("retry after lost receipt: handled=%v err=%v", handled, err)
 	}
@@ -75,13 +75,13 @@ func TestGuestIgnoredDuplicateStaysSilent(t *testing.T) {
 	raw, _ := json.Marshal(m)
 
 	s := new(Service)
-	if _, err := s.Receive(t.Context(), h, raw); err == nil {
+	if _, err := s.Receive(t.Context(), h, "larkx", raw); err == nil {
 		t.Fatal("first miss must carry the ignored error")
 	}
 	if got := s.outcome("om_miss"); got != seenIgnored {
 		t.Fatalf("outcome = %q, want ignored", got)
 	}
-	if _, err := s.Receive(t.Context(), h, raw); err == nil {
+	if _, err := s.Receive(t.Context(), h, "larkx", raw); err == nil {
 		t.Fatal("ignored duplicate must stay silent to the connector")
 	}
 	if len(h.turns) != 1 {

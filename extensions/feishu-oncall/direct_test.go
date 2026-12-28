@@ -132,8 +132,9 @@ func TestEntryBZeroPreemptionThenMainAgentDispatchAndClarification(t *testing.T)
 	time.Sleep(90 * time.Millisecond)
 
 	ev.mu.Lock()
+	wantTime := time.UnixMilli(1704067200000).In(time.Local).Format("15:04")
 	if len(ev.events) != 1 || !strings.HasPrefix(ev.events[0].Title, "[诊断助手触发]") ||
-		!strings.Contains(ev.events[0].Body, "[08:00] demo-author (msg=om_before): 缓存加载失败") ||
+		!strings.Contains(ev.events[0].Body, "["+wantTime+"] demo-author (msg=om_before): 缓存加载失败") ||
 		strings.Contains(ev.events[0].Body, "入群通知") {
 		t.Fatalf("unexpected trigger events: %+v", ev.events)
 	}

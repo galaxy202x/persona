@@ -532,6 +532,7 @@ type linkedCandidate struct {
 	docCandidate
 	resource string
 	entries  []string
+	metaErr  error // non-fatal, non-scope batch error from drive/v1/metas/batch_query
 }
 
 type driveDocMeta struct {

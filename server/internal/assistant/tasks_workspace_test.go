@@ -155,6 +155,13 @@ func TestTaskWorkspaceUsesReturnedEnginePathNotPreview(t *testing.T) {
 	})
 }
 
+func reserveTestWorkspace(t *testing.T, s *Service, path, todo string, isolated bool) {
+	t.Helper()
+	if id, _, _ := s.tasks.workspaces.Reserve(t.Context(), s, "box", path, todo, isolated); id != "" {
+		t.Fatalf("%s already reserved by %s", path, id)
+	}
+}
+
 func TestTaskWorkspaceOwnershipIsMachineLocalAndOnlyActiveLinks(t *testing.T) {
 	s, _ := workspaceTaskService(t)
 	ctx := context.Background()
@@ -162,18 +169,19 @@ func TestTaskWorkspaceOwnershipIsMachineLocalAndOnlyActiveLinks(t *testing.T) {
 	if err := s.linkTodoAgent(ctx, owner.ID, "box", "writer", "", "/code/app", ""); err != nil {
 		t.Fatal(err)
 	}
-	if s.taskWorkspaceOwner(ctx, "another-machine", "/code/app", "") != nil ||
-		s.taskWorkspaceOwner(ctx, "box", "/code/other", "") != nil ||
-		s.taskWorkspaceOwner(ctx, "box", "/code/app", owner.ID) != nil {
+	other, _, _ := s.WorkspaceOccupant(ctx, "another-machine", "/code/app", "", false)
+	sibling, _, _ := s.WorkspaceOccupant(ctx, "box", "/code/other", "", false)
+	self, _, _ := s.WorkspaceOccupant(ctx, "box", "/code/app", owner.ID, false)
+	if other != "" || sibling != "" || self != "" {
 		t.Fatal("ownership leaked across machine, path, or the same task")
 	}
-	if s.taskWorkspaceOwner(ctx, "box", "/code/app/", "") == nil {
+	if id, _, _ := s.WorkspaceOccupant(ctx, "box", "/code/app/", "", false); id == "" {
 		t.Fatal("active canonical path was not occupied")
 	}
 	s.todos.mu.Lock()
 	s.todos.todos[owner.ID].Agents[0].ReleasedAt = &owner.CreatedAt
 	s.todos.mu.Unlock()
-	if s.taskWorkspaceOwner(ctx, "box", "/code/app", "") != nil {
+	if id, _, _ := s.WorkspaceOccupant(ctx, "box", "/code/app", "", false); id != "" {
 		t.Fatal("released task still occupies the checkout")
 	}
 }
@@ -933,7 +941,7 @@ func TestTaskWorkspaceExplicitBranchReuseRefusals(t *testing.T) {
 					owner, err := s.createTodo(ctx, "Other writer", "", "other-chat", "")
 					mustDo(t, err)
 					if tc.reserved {
-						s.tasks.workspaceClaims = map[string]string{"box\x00" + tc.ownerCwd: owner.ID}
+						reserveTestWorkspace(t, s, tc.ownerCwd, owner.ID, false)
 					} else {
 						mustDo(t, s.linkTodoAgent(ctx, owner.ID, "box", "writer", owner.Title, tc.ownerCwd, ""))
 					}
@@ -988,14 +996,13 @@ func TestTaskCheckoutOwnershipOverlapsNestedClaims(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.tasks.workspaceClaims = map[string]string{
-				"box\x00" + proto.NodeKey(tc.root): self.ID,
-				"box\x00" + proto.NodeKey(tc.dir):  owner.ID,
-			}
-			if got := s.taskWorkspaceOwner(ctx, "box", tc.root, self.ID); (got != nil) != tc.owned {
+			reserveTestWorkspace(t, s, tc.root, self.ID, false)
+			// An isolated checkout may be nested in another claim. Look up both with ordinary overlap rules.
+			reserveTestWorkspace(t, s, tc.dir, owner.ID, true)
+			if got, _, _ := s.WorkspaceOccupant(ctx, "box", tc.root, self.ID, false); (got != "") != tc.owned {
 				t.Fatalf("checkout ownership at %s for %s = %+v; want owned=%v", tc.root, tc.dir, got, tc.owned)
 			}
-			if got := s.taskWorkspaceOwner(ctx, "box", tc.dir, owner.ID); (got != nil && got.ID == self.ID) != tc.owned {
+			if got, _, _ := s.WorkspaceOccupant(ctx, "box", tc.dir, owner.ID, false); (got == self.ID) != tc.owned {
 				t.Fatalf("ownership of %s from the claim on %s = %+v; want owned=%v", tc.dir, tc.root, got, tc.owned)
 			}
 		})

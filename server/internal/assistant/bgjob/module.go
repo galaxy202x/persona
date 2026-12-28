@@ -25,7 +25,7 @@ const (
 type Store interface {
 	Setting(context.Context, string, any) (bool, error)
 	SupervisedJobsWritable(context.Context) error
-	DueSupervisedJobs(context.Context, time.Time, string) ([]w.Job, error)
+	DueSupervisedJobs(context.Context, time.Time, string, string, string) ([]w.Job, error)
 	SupervisorJobs(context.Context, w.SupervisorID) ([]w.Job, error)
 	SupervisedJob(context.Context, w.JobID) (w.Job, error)
 	SaveSupervisedJob(context.Context, w.Job) error
@@ -41,15 +41,33 @@ type Host interface {
 	Logf(string, ...any)
 }
 
-type History interface {
+// Source is a trusted task source registered internally with the watcher.
+// The source owns its persisted probe identity, enumerated observations, wake
+// stream and the title used for rows the reconciler creates. The watcher runs
+// the same observation, identity and reconciliation rules for every source;
+// it never names a source itself.
+type Source interface {
+	JobIdentity() (kind, target string)
 	JobSnapshots(context.Context) []w.JobSnapshot
 	JobWakes() <-chan string
+	JobTitle(key string) string
+}
+
+type wakeScope struct {
+	kind, target, key string
+}
+
+// probeID is the persisted probe identity pair used to index registered
+// sources and per-round snapshot caches.
+type probeID struct {
+	kind, target string
 }
 
 type Module struct {
-	host       Host
-	history    History
-	extensions *Binding
+	host        Host
+	sources     []Source
+	sourceIndex map[probeID]Source
+	extensions  *Binding
 
 	// Reconciliation is accessed only by the module loop and its sequential
 	// test calls, so it needs no separate lock.
@@ -61,8 +79,8 @@ type Module struct {
 	discoverNext time.Time
 }
 
-func New(h Host, history History) Module {
-	return Module{host: h, history: history, rates: &rateTracker{}}
+func New(h Host, sources ...Source) Module {
+	return Module{host: h, sources: sources, sourceIndex: indexSources(sources), rates: &rateTracker{}}
 }
 func (Module) Name() seam.ModuleName { return seam.NewModuleName("background-jobs") }
 func (m Module) Register(k seam.Kernel) {
@@ -70,6 +88,19 @@ func (m Module) Register(k seam.Kernel) {
 	for _, name := range []string{"bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"} {
 		k.Tool(seam.NewTool(name, func(ctx context.Context, args json.RawMessage) (string, error) { return m.call(ctx, name, args) }))
 	}
+}
+
+func indexSources(sources []Source) map[probeID]Source {
+	index := make(map[probeID]Source, len(sources))
+	for _, src := range sources {
+		kind, target := src.JobIdentity()
+		index[probeID{kind: kind, target: target}] = src
+	}
+	return index
+}
+
+func (m Module) sourceFor(kind, target string) Source {
+	return m.sourceIndex[probeID{kind: kind, target: target}]
 }
 
 func muted(ctx context.Context, st Store) bool {
@@ -85,9 +116,10 @@ func (m *Module) loop(ctx context.Context) {
 	start := time.Now()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	source := ""
+	wakes := m.wakeEvents(ctx)
+	var scope *wakeScope
 	for ctx.Err() == nil {
-		m.round(ctx, source, time.Now(), time.Since(start) < 45*time.Second)
+		m.round(ctx, scope, time.Now(), time.Since(start) < 45*time.Second)
 		var hints <-chan w.JobHint
 		e := m.probes()
 		if e != nil {
@@ -97,23 +129,56 @@ func (m *Module) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			source = ""
-		case source = <-m.history.JobWakes():
+			scope = nil
+		case event := <-wakes:
+			scope = &event
 		case hint := <-hints:
 			m.drain(ctx, hint, hints, e)
-			source = ""
+			scope = nil
 		}
 	}
 }
 
-func (m *Module) round(ctx context.Context, source string, now time.Time, grace bool) {
+// wakeEvents labels each source key with its source identity and fans every
+// source wake stream into one channel the loop selects on.
+func (m Module) wakeEvents(ctx context.Context) <-chan wakeScope {
+	out := make(chan wakeScope, max(1, len(m.sources)*8))
+	for _, src := range m.sources {
+		kind, target := src.JobIdentity()
+		go func() {
+			ch := src.JobWakes()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case key, ok := <-ch:
+					if !ok {
+						return
+					}
+					select {
+					case out <- wakeScope{kind: kind, target: target, key: key}:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+		}()
+	}
+	return out
+}
+
+func (m *Module) round(ctx context.Context, scope *wakeScope, now time.Time, grace bool) {
 	st := m.host.JobStore()
 	if st == nil || !m.host.JobReady(ctx) || st.SupervisedJobsWritable(ctx) != nil {
 		return
 	}
-	m.reconcileHistorySources(ctx, st, now, source != "")
+	m.reconcileSources(ctx, st, now, scope != nil)
 	m.discoverLongRunning(ctx, st, now)
-	jobs, err := st.DueSupervisedJobs(ctx, now, source)
+	var kind, target, key string
+	if scope != nil {
+		kind, target, key = scope.kind, scope.target, scope.key
+	}
+	jobs, err := st.DueSupervisedJobs(ctx, now, kind, target, key)
 	if err != nil {
 		m.host.Logf("background job scan: %v", err)
 		return
@@ -122,8 +187,7 @@ func (m *Module) round(ctx context.Context, source string, now time.Time, grace 
 		return
 	}
 	batch := newRoundReads(m.probes(), jobs)
-	var samples []w.JobSnapshot
-	read := false
+	samples := map[probeID][]w.JobSnapshot{}
 	for _, j := range jobs {
 		if ctx.Err() != nil {
 			return
@@ -131,29 +195,32 @@ func (m *Module) round(ctx context.Context, source string, now time.Time, grace 
 		// A rolling downgrade must leave registrations from a newer probe alone.
 		if j.ProbeKind == "extension_rpc" || j.ProbeKind == "extension_read_tool" {
 			if batch.provider != nil {
-				if err := m.poll(ctx, st, j, nil, now, grace, batch); err != nil {
+				if err := m.poll(ctx, st, j, nil, nil, now, grace, batch); err != nil {
 					m.host.Logf("extension job %s: %v", j.ID, err)
 				}
 			}
 			continue
 		}
-		if j.ProbeKind != "builtin" || j.ProbeTarget != "kb_history" {
+		src := m.sourceFor(j.ProbeKind, j.ProbeTarget)
+		if src == nil {
 			continue
 		}
-		if !read && j.ObservedState != w.StateCompleted {
-			samples = m.snapshots(ctx)
-			read = true
+		identity := probeID{kind: j.ProbeKind, target: j.ProbeTarget}
+		if j.ObservedState != w.StateCompleted {
+			if _, ok := samples[identity]; !ok {
+				samples[identity] = m.readSnapshots(ctx, src)
+			}
 		}
-		if err := m.poll(ctx, st, j, samples, now, grace, batch); err != nil {
+		if err := m.poll(ctx, st, j, src, samples[identity], now, grace, batch); err != nil {
 			m.host.Logf("background job %s: %v", j.ID, err)
 		}
 	}
 }
 
-func (m Module) snapshots(ctx context.Context) []w.JobSnapshot {
+func (m Module) readSnapshots(ctx context.Context, src Source) []w.JobSnapshot {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return m.history.JobSnapshots(ctx)
+	return src.JobSnapshots(ctx)
 }
 
 func sample(samples []w.JobSnapshot, source string) (w.JobSnapshot, bool) {
@@ -167,7 +234,7 @@ func sample(samples []w.JobSnapshot, source string) (w.JobSnapshot, bool) {
 
 // persist before dispatch, then record only durable admissions. A crash
 // between the two retries the same episode and reminder fingerprint.
-func (m *Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSnapshot, now time.Time, grace bool, batch *roundReads) error {
+func (m *Module) poll(ctx context.Context, st Store, j w.Job, src Source, samples []w.JobSnapshot, now time.Time, grace bool, batch *roundReads) error {
 	if !j.Enabled {
 		return nil
 	}
@@ -185,8 +252,8 @@ func (m *Module) poll(ctx context.Context, st Store, j w.Job, samples []w.JobSna
 				s, readErr = batch.read(ctx, j, retry)
 				return s, readErr == nil
 			}
-			if retry {
-				samples = m.snapshots(ctx)
+			if retry && src != nil {
+				samples = m.readSnapshots(ctx, src)
 			}
 			return sample(samples, j.ProbeSpec.Source)
 		}

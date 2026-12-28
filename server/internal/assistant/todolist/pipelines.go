@@ -96,6 +96,7 @@ func PipelineFacts(f *projection.Facts, review assistantwire.ReconcileReviewStat
 	task = task.WithTaskResult(f.DoneAt, f.StartError)
 	task.Waiting = f.WaitingKind != "" && f.WaitingKind != db.WaitingKindOwnerDecision && f.WaitingKind != db.WaitingKindOwnerAction ||
 		f.WaitState != nil && f.WaitState.WaitingOn != assistantwire.WaitUser || review == assistantwire.ReconcileReviewParked
+	task.UserCheck = review == assistantwire.ReconcileReviewUserCheck
 	task.Reworking = review == assistantwire.ReconcileReviewRework
 	var ask *assistantwire.TodoDecisionAsk
 	task.VerificationKey = ""

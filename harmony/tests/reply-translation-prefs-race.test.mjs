@@ -210,3 +210,103 @@ test('a hub that does not answer leaves translation offered and is asked again',
   assert.equal(asked, 2);
   assert.equal(store.isSwitchedOff('scope-old'), false);
 });
+
+test('in-flight saveRemotePrefs resolving or failing after resetAll does not overwrite Hub B prefs or stick savingPrefs', async () => {
+  const store = new ReplyTranslationStore();
+  const local = new LocalStore();
+
+  let putAStarted;
+  let releasePutA;
+  const putAInFlight = new Promise((resolve) => { putAStarted = resolve; });
+  const putAGate = new Promise((resolve) => { releasePutA = resolve; });
+
+  const ownerA = new ReplyTranslationOwner(
+    'hub-a',
+    async (_path, method) => {
+      if (method === 'PUT') {
+        putAStarted();
+        await putAGate;
+        return { translate: { enabled: true, target: 'en', mail: false } };
+      }
+      return {};
+    },
+    async () => 'dev-a'
+  );
+  const ownerB = new ReplyTranslationOwner(
+    'hub-b',
+    async () => ({ translate: { enabled: false, target: 'ja', mail: true } }),
+    async () => 'dev-b'
+  );
+
+  // Hub A starts saving prefs; before PUT completes, user switches Hubs (resetAll + fetchRemotePrefs for Hub B).
+  const saveA = store.saveRemotePrefs(ownerA, local, { enabled: true, target: 'en', mail: false });
+  await putAInFlight;
+  assert.equal(store.savingPrefs, true);
+
+  store.resetAll();
+  assert.equal(store.savingPrefs, false, 'resetAll must clear in-flight savingPrefs indicator');
+
+  await store.fetchRemotePrefs(ownerB);
+  assert.deepEqual(store.prefs, { enabled: false, target: 'ja', mail: true });
+
+  // Hub A's stale PUT resolves late — must NOT clobber Hub B's prefs or LocalStore!
+  releasePutA();
+  const okA = await saveA;
+  assert.equal(okA, false, 'stale Hub A save after resetAll must return false');
+  assert.deepEqual(
+    store.prefs,
+    { enabled: false, target: 'ja', mail: true },
+    'stale Hub A saveRemotePrefs must not overwrite Hub B prefs'
+  );
+  assert.equal(await local.get('device:translate.prefs'), '', 'stale Hub A save must not persist into LocalStore after resetAll');
+
+  // Same for a stale PUT that rejects after resetAll + Hub B fetch.
+  let putA2Started;
+  let rejectPutA2;
+  const putA2InFlight = new Promise((resolve) => { putA2Started = resolve; });
+  const putA2Gate = new Promise((_resolve, reject) => { rejectPutA2 = reject; });
+  const ownerA2 = new ReplyTranslationOwner(
+    'hub-a',
+    async () => {
+      putA2Started();
+      return await putA2Gate;
+    },
+    async () => 'dev-a'
+  );
+
+  const saveA2 = store.saveRemotePrefs(ownerA2, local, { enabled: true, target: 'fr', mail: false });
+  await putA2InFlight;
+  store.resetAll();
+  await store.fetchRemotePrefs(ownerB);
+  rejectPutA2(new HttpFailure(503, 'hub_unavailable'));
+  assert.equal(await saveA2, false);
+  assert.deepEqual(store.prefs, { enabled: false, target: 'ja', mail: true }, 'stale Hub A save failure must not revert Hub B prefs');
+  assert.equal(store.prefsError, '', 'stale Hub A save failure must not surface error on Hub B');
+});
+
+test('in-flight readSwitch resolving after resetAll does not re-mark scope switched off', async () => {
+  const store = new ReplyTranslationStore();
+  let getStarted;
+  let releaseGet;
+  const getInFlight = new Promise((resolve) => { getStarted = resolve; });
+  const getGate = new Promise((resolve) => { releaseGet = resolve; });
+
+  const owner = new ReplyTranslationOwner(
+    'scope-stale',
+    async () => {
+      getStarted();
+      await getGate;
+      return { purpose: { id: 'translate', can_disable: true, disabled: true } };
+    },
+    async () => 'dev-1'
+  );
+
+  const reading = store.readSwitch(owner);
+  await getInFlight;
+
+  store.resetAll();
+  releaseGet();
+  await reading;
+
+  assert.equal(store.isSwitchedOff('scope-stale'), false, 'stale readSwitch resolving after resetAll must not mark scope switched off');
+});

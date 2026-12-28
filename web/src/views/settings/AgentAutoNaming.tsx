@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { api, credentialOwner, getToken } from "../../lib/api";
-import { MANAGER_HEADER } from "../../lib/manager-choice";
+import { api, credentialOwner, getToken, subscribeCredentialOwner } from "../../lib/api";
+import { chosenManager, MANAGER_HEADER } from "../../lib/manager-choice";
 import { Row, SettingsHint, settingsInputClass, Switch } from "./SettingsParts";
 
 export interface AgentAutoNamingState {
@@ -26,38 +26,86 @@ export function supportsAgentAutoNaming(info: AgentAutoNamingState | null): bool
 export function AgentAutoNaming({ info, manager, owner, onSaved }: {
   info: AgentAutoNamingState; manager: string; owner: string; onSaved: (info: AgentAutoNamingState) => void;
 }) {
-  const [token] = useState(getToken);
-  const lifetime = useRef(0);
-  const admission = useRef(false);
+  const liveOwner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([manager, owner, liveOwner]);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
-  useEffect(() => { lifetime.current++; return () => { lifetime.current++; }; }, []);
+
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
+    setBusy(false);
+    setError("");
+    setAttempt((n) => n + 1);
+  }
+  const activeBusy = renderedScope === scopeKey ? busy : false;
+  const activeError = renderedScope === scopeKey ? error : "";
+  const activeAttempt = renderedScope === scopeKey ? attempt : attempt + 1;
+
+  const mountedRef = useRef(false);
+  const prevScopeRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const onSavedRef = useRef(onSaved);
+  useLayoutEffect(() => {
+    onSavedRef.current = onSaved;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      scopeEpochRef.current++;
+      busyRef.current = false;
+    }
+  }, [scopeKey]);
+
   const enabled = info.agent_auto_naming!;
   const maximum = info.agent_auto_naming_max!;
   const interval = info.agent_auto_naming_interval_hours!;
-  const disabled = busy || info.manager !== manager || owner !== credentialOwner();
+  const disabled = activeBusy || info.manager !== manager || owner !== liveOwner;
   const save = async (patch: Partial<AgentAutoNamingState>) => {
-    if (admission.current || disabled || !supportsAgentAutoNaming(info)) return;
-    admission.current = true;
-    const generation = lifetime.current;
-    const current = () => generation === lifetime.current && owner === credentialOwner();
-    setBusy(true); setError("");
+    const saveOwner = credentialOwner();
+    if (busyRef.current || disabled || !supportsAgentAutoNaming(info) || saveOwner !== owner) return;
+    const saveToken = getToken();
+    const saveEpoch = scopeEpochRef.current;
+    const saveManager = manager;
+    busyRef.current = true;
+    const sameScope = () =>
+      scopeEpochRef.current === saveEpoch
+      && credentialOwner() === saveOwner
+      && (!chosenManager() || chosenManager() === saveManager);
+    const stillMountedInScope = () => mountedRef.current && sameScope();
+    setBusy(true);
+    setError("");
     try {
       const result = await api<AgentAutoNamingState>("/assistant", {
-        method: "PUT", json: patch, token, tokenOwner: owner, headers: { [MANAGER_HEADER]: manager },
+        method: "PUT", json: patch, token: saveToken, tokenOwner: saveOwner, headers: { [MANAGER_HEADER]: saveManager },
       });
-      if (!current()) return;
-      if (result.manager !== manager || !supportsAgentAutoNaming(result)
+      if (!sameScope()) return;
+      if (result.manager !== saveManager || !supportsAgentAutoNaming(result)
         || Object.entries(patch).some(([key, value]) => result[key as keyof AgentAutoNamingState] !== value)) {
         throw new Error("Unconfirmed agent naming settings");
       }
-      onSaved({ agent_auto_naming: result.agent_auto_naming, agent_auto_naming_max: result.agent_auto_naming_max,
+      onSavedRef.current({ agent_auto_naming: result.agent_auto_naming, agent_auto_naming_max: result.agent_auto_naming_max,
         agent_auto_naming_interval_hours: result.agent_auto_naming_interval_hours });
     } catch {
-      if (current()) setError(t("settings-assistantsettings.auto_naming_save_failed"));
+      if (stillMountedInScope()) setError(t("settings-assistantsettings.auto_naming_save_failed"));
     } finally {
-      if (current()) { admission.current = false; setBusy(false); setAttempt((n) => n + 1); }
+      if (scopeEpochRef.current === saveEpoch && credentialOwner() === saveOwner) {
+        busyRef.current = false;
+      }
+      if (stillMountedInScope()) {
+        setBusy(false);
+        setAttempt((n) => n + 1);
+      }
     }
   };
   return <>
@@ -66,7 +114,7 @@ export function AgentAutoNaming({ info, manager, owner, onSaved }: {
     </Row>
     {enabled && <>
       <Row label={t("settings-assistantsettings.auto_naming_max")} hint={t("settings-assistantsettings.auto_naming_max_hint")} wrapHint stackOnNarrow>
-        <NamingNumber key={`max-${attempt}-${maximum}`} value={maximum} max={MAX_NAMES} disabled={disabled}
+        <NamingNumber key={`${scopeKey}-max-${activeAttempt}-${maximum}`} value={maximum} max={MAX_NAMES} disabled={disabled}
           label={t("settings-assistantsettings.auto_naming_max")} onCommit={(value) => void save({ agent_auto_naming_max: value })} />
       </Row>
       <Row label={t("settings-assistantsettings.auto_naming_periodic")} hint={t("settings-assistantsettings.auto_naming_periodic_hint")} wrapHint>
@@ -75,13 +123,13 @@ export function AgentAutoNaming({ info, manager, owner, onSaved }: {
       </Row>
       {interval !== 0 && <>
         <Row label={t("settings-assistantsettings.auto_naming_interval")} hint={t("settings-assistantsettings.auto_naming_interval_hint")} wrapHint stackOnNarrow>
-          <NamingNumber key={`interval-${attempt}-${interval}`} value={interval} max={MAX_HOURS} disabled={disabled}
+          <NamingNumber key={`${scopeKey}-interval-${activeAttempt}-${interval}`} value={interval} max={MAX_HOURS} disabled={disabled}
             label={t("settings-assistantsettings.auto_naming_interval")} onCommit={(value) => void save({ agent_auto_naming_interval_hours: value })} />
         </Row>
         {maximum === 1 && <SettingsHint caution>{t("settings-assistantsettings.auto_naming_raise_max")}</SettingsHint>}
       </>}
     </>}
-    {error && <SettingsHint alert>{error}</SettingsHint>}
+    {activeError && <SettingsHint alert>{activeError}</SettingsHint>}
   </>;
 }
 

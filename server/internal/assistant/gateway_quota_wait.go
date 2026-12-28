@@ -2,13 +2,12 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -27,11 +26,6 @@ type gatewayQuotaWaitError struct {
 }
 
 func (e *gatewayQuotaWaitError) Error() string { return e.queue.Reason }
-
-type gatewayQueueStore interface {
-	UnstartedQueuedTodo(context.Context, string, string, time.Time) (bool, error)
-	ClaimUnstartedTaskQueue(context.Context, string, int, string, time.Time, json.RawMessage, json.RawMessage, json.RawMessage, time.Time, *db.TodoDispatchGate) (bool, error)
-}
 
 type gatewayQueueStateError struct{ cause error }
 
@@ -194,7 +188,7 @@ func (s *Service) retryGatewayWait(ctx context.Context, plan *TaskPlan, i int, t
 
 func (s *Service) gatewayTaskReadyAt(ctx context.Context, task PlanTask, since time.Time) (bool, error) {
 	if st := s.store(); st != nil {
-		if store, ok := st.(gatewayQueueStore); ok {
+		if store, ok := st.(records.QuotaQueueStore); ok {
 			return store.UnstartedQueuedTodo(ctx, task.TodoID, task.planID, since)
 		}
 		return false, errors.New("task store cannot verify the queued start")

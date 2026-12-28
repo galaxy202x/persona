@@ -309,18 +309,34 @@ func TestCloseWhileIdle(t *testing.T) {
 		more         map[string]any
 		want, sent   string
 		cause        string
+		fail         bool
 	}{
 		{"guarded", idleClose, idle, `{"closed":true,"guard_verified":true,"retirement_token":"t-1"}`,
-			`{"expected_rev":3,"expected_updated_at":"2100-01-01T00:00:00Z","idle_retire":true,"reason":"idle_retire","session_id":"` + chat + `","source":"session_close"}`, "idle"},
-		{"archive and close", "session.retire", map[string]any{"close_terminal": true}, `{"closed":true}`, closeChat, "user"},
+			`{"expected_rev":3,"expected_updated_at":"2100-01-01T00:00:00Z","idle_retire":true,"reason":"idle_retire","session_id":"` + chat + `","source":"session_close"}`, "idle", false},
+		{"archive and close", "session.retire", map[string]any{"close_terminal": true}, `{"closed":true}`, closeChat, "user", false},
+		{"archive and close refused", "session.retire", map[string]any{"close_terminal": true}, ``, closeChat, "", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			eachMode(t, func(t *testing.T, n *testNode) {
-				acme := n.connect(closable("acme", func(*pluginConn) (any, error) { return map[string]any{"ok": true, "retirement_token": "t-1"}, nil }))
+				acme := n.connect(closable("acme", func(*pluginConn) (any, error) {
+					if c.fail {
+						return nil, errBusy
+					}
+					return map[string]any{"ok": true, "retirement_token": "t-1"}, nil
+				}))
 				acme.lists(chat, proto.StatusIdle, 3)
-				read(t, n.ask(c.method, chat, c.more), reply{result: c.want})
+				have := n.ask(c.method, chat, c.more)
+				if c.fail {
+					read(t, have, reply{code: "busy", message: "not now", data: `{"retry":true}`})
+				} else {
+					read(t, have, reply{result: c.want})
+				}
 				closedWith(t, acme, c.sent)
-				n.leaves(chat)
+				if c.fail {
+					n.stays(chat)
+				} else {
+					n.leaves(chat)
+				}
 				if have := n.stopCause(chat); have != c.cause {
 					t.Errorf("the session's stop cause is %q, want %q", have, c.cause)
 				}
@@ -395,7 +411,10 @@ func TestCloseAssistantInAPlugin(t *testing.T) {
 		stopped      int
 	}{
 		{"working", proto.StatusWorking, nil, false, delivered, 1},
-		{"working, not stopped", proto.StatusWorking, errBusy, false, delivered, 1},
+		{"working, not stopped", proto.StatusWorking, errBusy, false,
+			reply{code: "busy", message: "not now", data: `{"retry":true}`}, 1},
+		{"turn already over", proto.StatusWorking,
+			&rpc.Error{Code: proto.CodeTurnOverBackground, Message: "the turn had already ended"}, false, delivered, 1},
 		{"at rest", proto.StatusIdle, nil, false, delivered, 0},
 		{"forced", proto.StatusBlocked, nil, true, notSent("agent_busy", "the Agent is no longer waiting for confirmation"), 0},
 	} {

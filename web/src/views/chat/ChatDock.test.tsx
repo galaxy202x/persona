@@ -613,8 +613,8 @@ describe("QueuePanel (#5327, cindy's pending queue)", () => {
       session: { ...persona, queued: ["来自「日报」（不唤醒）：备忘"], queued_relayed: 1 },
       persona: "Nova",
     });
-    expect(quiet).toContain("1 条静默留档来自其他对话");
-    expect(quiet).toContain("免唤醒 · 下次对话自动带入");
+    expect(quiet).toContain("1 条暂存消息来自其他对话");
+    expect(quiet).toContain("未自动唤醒，你下次发消息时带上");
     expect(quiet).toMatch(/data-queue-deliver-now[^>]*class="[^"]*text-ink-2/);
 
     const deferred = panel({

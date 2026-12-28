@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Todo } from "../../lib/todos";
+import type { Todo, TodoDecisionLaterReceipt } from "../../lib/todos";
 
 vi.hoisted(() => {
   window.matchMedia = ((media: string) => ({
@@ -19,7 +19,9 @@ vi.mock("../../lib/new-agent", async (original) => ({
 import { t } from "../../i18n";
 import { getToken, setToken } from "../../lib/api";
 import { resetManagerChoice } from "../../lib/manager-choice";
-import { getState, refreshTodos, reset, todosPushed } from "../../lib/store";
+import { getState, putTodo, refreshTodos, reset, todosPushed } from "../../lib/store";
+import { taskSummaryToTodo } from "../../lib/todo-domain-wire";
+import type { TaskSummary } from "./types";
 import { HandoverDialog } from "./HandoverDialog";
 import { todoWithDetail, useTodoDetail, useTodoSearchNotes } from "./todo-reads";
 import { checklist, reportText } from "../../lib/supervision-more";
@@ -223,6 +225,117 @@ it.each([
     },
   };
   expect(todoWithDetail(olderRow, { ...snapshot, data: full }).supervision).toBe(full.supervision);
+});
+
+const coreSummary = (extra: Partial<TaskSummary> = {}): Todo => taskSummaryToTodo({
+  id: row.id, manager: row.manager, title: row.title, updated_at: at, ...extra,
+} as TaskSummary);
+
+it("keeps the detail's ask and decision review while a background refresh is in flight (Core task summary)", () => {
+  const ask = { outcome: "accept", verdict: "needs_user", asked_at: at, summary: "Check the result" };
+  const detailTodo: Todo = {
+    ...full,
+    ask,
+    decision_review: { review_at: at, dismissal_id: "dismiss-1" },
+    decision_later: { round_at: at, later_until: "2026-12-02T08:00:00Z", receipt: "later-1" as TodoDecisionLaterReceipt },
+  };
+  const summaryRow = coreSummary({ phase: "pending_review", ask_pending: true });
+  const merged = todoWithDetail(summaryRow, { loading: true, data: detailTodo });
+  expect(merged.ask).toEqual(ask);
+  expect(merged.decision_review).toEqual({ review_at: at, dismissal_id: "dismiss-1" });
+  expect(merged.decision_later).toEqual(detailTodo.decision_later);
+});
+
+it("drops the detail's ask when a Core task summary has no open ask pending", () => {
+  const detailTodo: Todo = { ...full, ask: { outcome: "accept", verdict: "needs_user", asked_at: at, summary: "Check the result" } };
+  const summaryRow = coreSummary({ phase: "working" });
+  expect(todoWithDetail(summaryRow, { loading: true, data: detailTodo }).ask).toBeUndefined();
+});
+
+it("honors a row that carries the decision fields and omits them", () => {
+  const detailTodo: Todo = {
+    ...full,
+    ask: { outcome: "accept", verdict: "needs_user", asked_at: at, summary: "Check the result" },
+    decision_review: { review_at: at, dismissal_id: "dismiss-1" },
+    decision_later: { round_at: at, later_until: "2026-12-02T08:00:00Z", receipt: "later-1" as TodoDecisionLaterReceipt },
+  };
+  const merged = todoWithDetail({ ...row, notes: "Review the build output" }, { loading: true, data: detailTodo });
+  expect(merged.ask).toBeUndefined();
+  expect(merged.decision_review).toBeUndefined();
+  expect(merged.decision_later).toBeUndefined();
+});
+
+it("honors omitted decision fields on a legacy list row that carries a phase and empty notes", () => {
+  const detailTodo: Todo = {
+    ...full,
+    ask: { outcome: "accept", verdict: "needs_user", asked_at: at, summary: "Check the result" },
+    decision_review: { review_at: at, dismissal_id: "dismiss-1" },
+    decision_later: { round_at: at, later_until: "2026-12-02T08:00:00Z", receipt: "later-1" as TodoDecisionLaterReceipt },
+  };
+  // A `/todos?fields=list` row: notes are shadowed away, an empty notes preview is omitted, and a structured runtime
+  // report still gives it a phase, so its wire shape alone does not tell it apart from a Core task summary.
+  const legacyRow: Todo = {
+    id: row.id, manager: row.manager, title: row.title, created_at: at, updated_at: at, phase: "working",
+    done_at: null, goal_review: null, spaces: [], agents: [], quiet: false,
+  };
+  const merged = todoWithDetail(legacyRow, { loading: true, data: detailTodo });
+  expect(merged.ask).toBeUndefined();
+  expect(merged.decision_review).toBeUndefined();
+  expect(merged.decision_later).toBeUndefined();
+});
+
+it.each([
+  ["a row carrying the fields", false],
+  ["a Core summary row", true],
+])("honors an explicit clear of the decision fields (%s)", (_name, summaryOnly) => {
+  const detailTodo: Todo = {
+    ...full,
+    ask: { outcome: "accept", verdict: "needs_user", asked_at: at, summary: "Check the result" },
+    decision_review: { review_at: at, dismissal_id: "dismiss-1" },
+    decision_later: { round_at: at, later_until: "2026-12-02T08:00:00Z", receipt: "later-1" as TodoDecisionLaterReceipt },
+  };
+  const base: Todo = summaryOnly ? coreSummary({ phase: "needs_you", ask_pending: true }) : { ...row, notes: "Review the build output" };
+  const cleared: Todo = { ...base, ask: undefined, decision_review: undefined, decision_later: undefined };
+  const merged = todoWithDetail(cleared, { loading: true, data: detailTodo });
+  expect(merged.ask).toBeUndefined();
+  expect(merged.decision_review).toBeUndefined();
+  expect(merged.decision_later).toBeUndefined();
+});
+
+it("keeps a confirmed decision clear across the list refresh that replaces its Core summary row", async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let reads = 0;
+  vi.mocked(fetch).mockImplementation((url, init) => url === listURL
+    ? Promise.resolve(Response.json({ todos: [row] }, { headers: { ETag: `W/"list-${++reads}"`, "X-Persona-Todos-Revision": listRevision } }))
+    : original(url, init));
+  row = coreSummary({ phase: "needs_you", ask_pending: true });
+  await act(refreshTodos);
+  putTodo({ ...getState().todos[0], decision_review: undefined, decision_later: undefined, ask: undefined });
+  // The next successful list read replaces the row with the bare summary, which has none of the decision keys.
+  row = coreSummary({ phase: "working" });
+  await act(refreshTodos);
+  expect(reads).toBe(2);
+  const detailTodo: Todo = {
+    ...full,
+    ask: { outcome: "accept", verdict: "needs_user", asked_at: at, summary: "Check the result" },
+    decision_review: { review_at: at, dismissal_id: "dismiss-1" },
+    decision_later: { round_at: at, later_until: "2026-12-02T08:00:00Z", receipt: "later-1" as TodoDecisionLaterReceipt },
+  };
+  const stale = { loading: false, error: new Error("Detail unavailable"), data: detailTodo };
+  expect(todoWithDetail(getState().todos[0], stale).ask).toBeUndefined();
+  expect(todoWithDetail(getState().todos[0], stale).decision_review).toBeUndefined();
+  expect(todoWithDetail(getState().todos[0], stale).decision_later).toBeUndefined();
+  // A summary that says an ask is open again disproves the ask clear, so the detail's ask shows.
+  row = coreSummary({ phase: "needs_you", ask_pending: true });
+  await act(refreshTodos);
+  expect(todoWithDetail(getState().todos[0], { loading: true, data: detailTodo }).ask).toEqual(detailTodo.ask);
+});
+
+it("keeps the list's ask when it carries one during a background refresh", () => {
+  const listAsk = { outcome: "decide", verdict: "Pick one", asked_at: at, summary: "From the list" };
+  const detailTodo: Todo = { ...full, ask: { outcome: "decide", verdict: "Pick one", asked_at: at, summary: "From the detail" } };
+  const merged = todoWithDetail({ ...row, ask: listAsk }, { loading: true, data: detailTodo });
+  expect(merged.ask).toEqual(listAsk);
 });
 
 it("distinguishes authoritative cleared list from older hub list lacking close_guard on detail refresh failure", () => {

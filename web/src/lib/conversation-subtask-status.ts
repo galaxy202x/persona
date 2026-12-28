@@ -16,7 +16,8 @@ import { sameManager } from "./manager-choice";
 import type { AnsweredCard } from "./store";
 import { decisionDismissed, reviewState } from "./supervision";
 import { hubNeedsYou, hubNeedsYouSection, openByView, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor, supersededFailedStarts, todoBucket } from "./todo-triage";
-import { activeDecisionLater, activeSubtaskStatus, heldForBriefing, isCancelled, isSupersededFailedStart, makeSessionLookup, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { activeDecisionLater, activeSubtaskStatus, failedToStart, heldForBriefing, isCancelled, isClosedForHistory, isSupersededFailedStart, makeSessionLookup, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { rolePipelineDockOwnsCount, rolePipelineNeedsOwner } from "./role-pipeline-attention";
 import { CORE_TASK_PHASES } from "./task-core-wire";
 import type { AgentState, Interaction, Session } from "./types";
 
@@ -106,6 +107,32 @@ function hasLiveStartingAgent(todo: Todo | undefined, treeTask: DirectionTask | 
 
 function isClosedTodo(todo: Todo): boolean {
   return Boolean(todo.done_at) || todo.view?.section === "done" || todo.view?.phase === "done" || isCancelled(todo);
+}
+
+/** A failed start whose task closed on launch under a supervisor: the supervisor's to retry or remedy, never the
+ *  owner's request (U8-P1-1). A stale direction tree count must not keep it on a needs-you surface. */
+export function isSupervisedClosedFailedStart(todo: Todo): boolean {
+  return Boolean(todo.supervision?.supervisor) && Boolean(todo.done_at) && failedToStart(todo);
+}
+
+/** Whether the request is decided or suppressed, so a stale direction-tree count may not keep it listed or counted:
+ *  closed or superseded, dismissed or deferred, held for briefing or Can wait, parked, quiet, or a supervised closed
+ *  failed start. An unsupervised failed start stays the owner's actionable request unless it was cancelled or closed. */
+export function isSuppressedOwnerRequest(todo: Todo): boolean {
+  if (isSupersededFailedStart(todo) || isCancelled(todo) || isClosedForHistory(todo) ||
+    (todo.phase === "done" && todo.view?.reason !== "failed_start") || todo.phase === "cancelled" ||
+    todo.view?.section === "done" || todo.view?.phase === "done" || todo.view?.reason === "canceled") return true;
+  if (failedToStart(todo) && !todo.supervision?.supervisor && !todo.quiet) return false;
+  if (isClosedTodo(todo)) return true;
+  if (decisionDismissed(todo) || activeDecisionLater(todo)) return true;
+  if (heldForBriefing(todo)) return true;
+  const view = todo.view;
+  if (view && (view.section === "can_wait" || view.section === "waiting" || view.section === "done")) return true;
+  if (todo.supervision?.state === "parked") return true;
+  // A quiet task's owner decision follows its supervisor and counts nowhere; an explicit owner delivery approval
+  // on that task is still the owner's request and stays counted once.
+  if (todo.quiet && !ownerDeliveryApproval(todo)) return true;
+  return isSupervisedClosedFailedStart(todo);
 }
 
 /** A named tree row can already represent its Agent's request, independently of the task's Core phase. */
@@ -517,6 +544,13 @@ function classifyTask(
     if (ctx.treeAgentRequest === "live" || treeOnlyAgentRequest || asks.some((ask) => ownerRequestHere || directUserInteraction(ask))) {
       return taskResult("needs_you", false);
     }
+    // A cardless role_pipeline owner action is one owner request on its scope surface (U8-CONSERVATION); a live card
+    // above already represents the same task, so it is never counted twice. A dock-owned pipeline is counted on the
+    // dock instead (U8-PIPELINE-ONCE).
+    if (!briefingHeld && !todo.quiet && !decisionDismissed(todo) && !later && !isSuperseded && !isClosedForHistory(todo) &&
+      rolePipelineNeedsOwner(todo) && !rolePipelineDockOwnsCount(todo, asks.some(directUserInteraction))) {
+      return taskResult("needs_you", false);
+    }
     if (deliveryApproval || (visibleRequest && !hiddenDecision && (hubNeeds === true || quietOwnerDecision || (hubNeeds === undefined && (waits || decision))))) {
       return taskResult("needs_you", false);
     }
@@ -744,7 +778,7 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
       (!heldForBriefing(parent) || ownerDeliveryApproval(parent));
     const parentCarries = (parentId: string): boolean => {
       const parent = todosById.get(parentId);
-      return Boolean(parent && candidateIds.has(parent.id) && openOf(parent.id) && trayCanCarry(parent) &&
+      return Boolean(parent && openOf(parent.id) && trayCanCarry(parent) &&
         (ownerDeliveryApproval(parent) || ((!parent.view || parent.view.steps) && hubNeedsYou(parent, openOf) === true)));
     };
     const nodeHasAnyWorkingAgent = Boolean(
@@ -927,7 +961,18 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
     // starting state from bare counts.working without tasks/todos confirming startup.
     const listedNeeds = node?.tasks?.filter((task) => task.state === "needs_you").length ?? 0;
     if (node) {
-      const treeNeeds = Math.max(0, node.counts.needs_you - suppressedTreeNeeds);
+      // A decided request (closed, superseded, dismissed, deferred, briefing-held, Can wait, parked, quiet or a
+      // supervised closed failed start) that the stale tree still counts in its anonymous remainder is suppressed too,
+      // so it cannot keep needs_you above zero (U8-P1-1, U8-SUPPRESSED-ZERO).
+      const anonymousNeeds = Math.max(0, node.counts.needs_you - listedNeeds);
+      const suppressedIds = new Set(suppressedTreeRows);
+      // Listed tree rows are already accounted for by listedNeeds and suppressedTreeNeeds; only unlisted candidates
+      // can represent the anonymous remainder.
+      const suppressedAnonymous = Math.min(anonymousNeeds, candidates.reduce((n, cand) => {
+        const td = cand.todo;
+        return n + (td && !cand.treeTask && !td.part_of && !suppressedIds.has(td.id) && isSuppressedOwnerRequest(td) ? 1 : 0);
+      }, 0));
+      const treeNeeds = Math.max(0, node.counts.needs_you - suppressedTreeNeeds - suppressedAnonymous);
       if (node.tasks?.length) {
         const keptNamed = Math.max(0, listedNeeds - suppressedTreeNeeds);
         const covered = Math.min(groupedNeedsRoots, keptNamed);

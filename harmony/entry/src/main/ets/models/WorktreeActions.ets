@@ -790,10 +790,17 @@ export class WorktreeActions {
     return parseWorkspaceRemoval(raw, machine, item.id, item.kind);
   }
 
-  static async queryAgentWorktreeStatus(owner: ClientModel, machineId: string, cwd: string, kind: string = ''): Promise<AgentWorktreeStatus> {
+  static async queryAgentWorktreeStatus(owner: ClientModel, machineId: string, cwd: string, kind: string = '',
+    admit?: () => boolean): Promise<AgentWorktreeStatus> {
     if (!owner.connected || !machineId || !cwd.trim()) throw new Error('offline');
+    const generation = owner.connectionGeneration(), scope = owner.scope();
+    const pairing = typeof owner.pairingRevision === 'function' ? owner.pairingRevision() : 0;
+    const current = (): boolean => owner.connected && owner.owns(generation, scope) &&
+      (typeof owner.pairingRevision === 'function' ? owner.pairingRevision() : 0) === pairing && (!admit || admit());
+    if (!current()) throw new Error('request_updated');
     const path = '/api/v1/machines/' + encodeURIComponent(machineId) + '/worktree/status';
-    const raw = await owner.repo().call(path, 'POST', buildWorktreeStatusBody(cwd, kind));
+    const raw = await owner.repo().call(path, 'POST', buildWorktreeStatusBody(cwd, kind), '', current);
+    if (!current()) throw new Error('request_updated');
     return parseWorktreeStatus(raw);
   }
 
@@ -821,20 +828,48 @@ export class WorktreeActions {
     deleteBranch: boolean = false,
     force: boolean = false,
     maxInUseRetries: number = 6,
-    retryDelayMs: number = 1000
+    retryDelayMs: number = 1000,
+    admit?: () => boolean,
+    recheck?: () => Promise<boolean>
   ): Promise<AgentWorktreeRemoved> {
     if (!owner.connected || !machineId || !worktreePath.trim()) throw new Error('offline');
     const path = '/api/v1/machines/' + encodeURIComponent(machineId) + '/worktree/remove';
     const generation = owner.connectionGeneration(), scope = owner.scope();
-    const current = (): boolean => owner.connected && owner.owns(generation, scope);
+    const pairing = typeof owner.pairingRevision === 'function' ? owner.pairingRevision() : 0;
+    const current = (): boolean => owner.connected && owner.owns(generation, scope) &&
+      (typeof owner.pairingRevision === 'function' ? owner.pairingRevision() : 0) === pairing && (!admit || admit());
     const body = buildWorktreeRemoveBody(worktreePath, deleteBranch, force, kind);
+    const acknowledged = (reply: Record<string, Object>): boolean => reply['removed'] === true;
     let attempts = 0;
     while (true) {
       if (!current()) throw new Error('request_updated');
+      const repo = owner.repo();
+      const hasJournal = !!repo.mutations;
+      const prepareErrors: Error[] = [];
+      const runRecheck = async (): Promise<boolean> => {
+        if (!current()) return false;
+        if (!recheck) return true;
+        try {
+          const ok = await recheck();
+          return ok && current();
+        } catch (err) {
+          prepareErrors.push(err instanceof Error ? err : new Error(String(err)));
+          return false;
+        }
+      };
+      if (!hasJournal && recheck && (!await runRecheck())) {
+        throw prepareErrors.length > 0 ? prepareErrors[0] : new Error('request_updated');
+      }
       try {
-        const raw = await owner.repo().call(path, 'POST', body, util.generateRandomUUID(), current);
+        const raw = hasJournal && recheck
+          ? await repo.call(path, 'POST', body, util.generateRandomUUID(), current, false, acknowledged,
+              false, undefined, undefined, undefined, (_recordId: string): Promise<boolean> => runRecheck())
+          : await repo.call(path, 'POST', body, util.generateRandomUUID(), current, false, acknowledged);
+        if (!current()) throw new Error('request_updated');
+        if (!acknowledged(raw)) throw new Error('result_unknown');
         return parseWorktreeRemoved(raw);
       } catch (err) {
+        if (prepareErrors.length > 0) throw prepareErrors[0];
         const failure = err as Object as Record<string, Object>;
         const code = err instanceof HttpFailure ? err.code : Wire.text(failure, 'code', err instanceof Error ? err.message : '');
         const msg = err instanceof Error ? err.message : code;

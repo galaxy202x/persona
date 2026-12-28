@@ -1,0 +1,20 @@
+{
+  "en": {
+    "basis": "The first grade for each card on each local date counts once. Hard, Good and Easy count as recalled. Only a correct standalone practice answer counts as successful practice.",
+    "today": "Today is still in progress. The previous period includes its entire last day.",
+    "limited": "A saved log is at its limit. Earlier results may be missing. A card's first retained grade that day may be a retry.",
+    "topics": "Linked activity uses each card's current topic. Practice without a saved card uses its recorded topic when available."
+  },
+  "zh-Hans": {
+    "basis": "按本地日期统计，每张卡每天的首次评分只算一次。困难、良好和简单均表示想起来了。独立练习只有完全正确才计为答对。",
+    "today": "今天尚未结束，上一个周期的最后一天是完整的一天。",
+    "limited": "有记录已达保存上限，较早的数据可能缺失。当天保留的第一次评分可能已经是重试。",
+    "topics": "有关联卡片时使用卡片当前的主题。没有对应卡片的练习优先使用练习时记录的主题。"
+  },
+  "ja": {
+    "basis": "現地の日付ごとに、各カードの初回評価を一度だけ数えます。難しい、普通、簡単はいずれも思い出せたとみなします。個別の練習は正解のみを成功とします。",
+    "today": "今日はまだ終わっていません。前の期間は最終日の終わりまで含みます。",
+    "limited": "履歴が保存上限に達しています。古い記録が欠け、当日の最初の保存済み評価が再挑戦だった可能性があります。",
+    "topics": "カードに紐づく記録は現在のトピックに集計します。該当するカードがない練習は、記録時のトピックがあれば使います。"
+  }
+}

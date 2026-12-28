@@ -17,6 +17,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -358,7 +359,7 @@ func (b *tuiBridge) awaitReady(ctx context.Context) error {
 			time.Sleep(time.Second)
 			continue
 		}
-		if reason := claudeStartupError(plain); reason != "" {
+		if reason := claude.StartupError(plain); reason != "" {
 			return errors.New(reason)
 		}
 		if strings.Contains(plain, tuiNoTranscript) {
@@ -370,7 +371,7 @@ func (b *tuiBridge) awaitReady(ctx context.Context) error {
 			head, streak = screen.DialogHead(plain), 0
 			continue
 		}
-		if inputBoxVisible(plain) {
+		if claude.InputBoxVisible(plain) {
 			if streak++; streak >= 2 {
 				return nil
 			}

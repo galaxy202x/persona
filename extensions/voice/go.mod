@@ -16,6 +16,7 @@ require (
 	golang.org/x/image v0.41.0
 	golang.org/x/text v0.43.0
 	google.golang.org/protobuf v1.36.12
+	pgregory.net/rapid v1.3.0
 )
 
 require (

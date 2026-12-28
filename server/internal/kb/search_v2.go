@@ -186,6 +186,19 @@ func fileMayContainTerm(p *v2Parsed, term string) bool {
 	return p.lowerBuf != "" && strings.Contains(p.lowerBuf, term)
 }
 
+// fileMayContainEach reports whether every term appears in p.raw or p.lowerBuf.
+// Unlike fileMayContainAll (sound only for single-line matches), multi-line
+// proximity matches can pair a case-folded line in p.lowerBuf with a lowercase
+// or pure-CJK line present only in p.raw.
+func fileMayContainEach(p *v2Parsed, terms []string) bool {
+	for _, term := range terms {
+		if !fileMayContainTerm(p, term) {
+			return false
+		}
+	}
+	return true
+}
+
 func (x *v2Snapshot) exact(terms []string) []int {
 	if len(terms) == 0 || len(x.rows) == 0 {
 		return nil
@@ -222,14 +235,7 @@ func (x *v2Snapshot) nearby(terms []string) bool {
 			continue
 		}
 		p := f.parsed
-		allPresent := true
-		for _, term := range terms {
-			if !fileMayContainTerm(p, term) {
-				allPresent = false
-				break
-			}
-		}
-		if !allPresent {
+		if !fileMayContainEach(p, terms) {
 			continue
 		}
 		for id := f.first; id < f.end; id++ {
@@ -347,7 +353,7 @@ func (e *Engine) searchHybrid(ctx context.Context, epoch uint64, report searchRe
 		} else if stage.mode == fallbackProximity {
 			if x.nearby(stage.ws) {
 				for _, f := range x.files {
-					if f.first != f.end && fileMayContainAll(f.parsed, stage.ws) {
+					if f.first != f.end && fileMayContainEach(f.parsed, stage.ws) {
 						stage.scanText(f.rel, newFindText(f.parsed.stat, f.parsed.raw), true)
 					}
 				}
@@ -505,7 +511,8 @@ func (x *v2Snapshot) appendMatches(hits []tieredHit, scores v2ScoreSet, relaxed 
 				}
 			}
 			for _, m := range top {
-				hits = append(hits, tieredHit{Hit: Hit{Path: f.rel, Line: x.rowText(m.id)},
+				line := int(x.rows[m.id].lineIdx) + 1
+				hits = append(hits, tieredHit{Hit: Hit{Path: f.rel, Line: x.rowText(m.id)}, startLine: line, endLine: line,
 					kind: k, entity: entity, Layer: layer, Recency: f.at, Score: m.score, WordHits: m.overlap})
 			}
 		}
@@ -532,7 +539,8 @@ func (x *v2Snapshot) appendMatches(hits []tieredHit, scores v2ScoreSet, relaxed 
 			}
 			off = end
 			for _, m := range top {
-				hits = append(hits, tieredHit{Hit: Hit{Path: f.rel, Line: x.rowText(m.id)},
+				line := int(x.rows[m.id].lineIdx) + 1
+				hits = append(hits, tieredHit{Hit: Hit{Path: f.rel, Line: x.rowText(m.id)}, startLine: line, endLine: line,
 					kind: k, entity: entity, Layer: layer, Recency: f.at, Score: m.score, WordHits: m.overlap})
 			}
 		}
@@ -566,7 +574,8 @@ func (x *v2Snapshot) appendMatches(hits []tieredHit, scores v2ScoreSet, relaxed 
 		}
 		ids = ids[n:]
 		for _, m := range top {
-			hits = append(hits, tieredHit{Hit: Hit{Path: f.rel, Line: x.rowText(m.id)},
+			line := int(x.rows[m.id].lineIdx) + 1
+			hits = append(hits, tieredHit{Hit: Hit{Path: f.rel, Line: x.rowText(m.id)}, startLine: line, endLine: line,
 				kind: k, entity: entity, Layer: layer, Recency: f.at, Score: m.score, WordHits: m.overlap})
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -161,5 +162,55 @@ func TestRoleHeaderGuard(t *testing.T) {
 				t.Fatalf("status=%d, want %d (body=%s)", rec.Code, tc.want, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestSettingsVoiceAcceptsManifestVoiceIDs(t *testing.T) {
+	// The manifest only bounds the model/voice strings by maxLength 128 and
+	// the hub schema adds no pattern, so saved values must not be narrowed to
+	// the request-override charset. Otherwise an existing schema-valid config
+	// is rejected on initialization and its runtime settings are cleared.
+	cases := []struct {
+		key   string
+		value string
+		want  func(settingsForm) string
+	}{
+		{"tts_voice", "alloy", func(f settingsForm) string { return f.ttsVoice() }},
+		{"tts_voice", "local/voice@1", func(f settingsForm) string { return f.ttsVoice() }},
+		{"tts_voice", "custom:id.v2_x-1", func(f settingsForm) string { return f.ttsVoice() }},
+		{"tts_voice", "  alloy ", func(f settingsForm) string { return f.ttsVoice() }},
+		{"tts_model", "local tts model", func(f settingsForm) string { return f.ttsModel() }},
+		{"stt_model", "local whisper model", func(f settingsForm) string { return f.sttModel() }},
+	}
+	for _, tc := range cases {
+		raw, err := json.Marshal(map[string]string{tc.key: tc.value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := decodeForm(raw)
+		if err != nil {
+			t.Fatalf("decodeForm(%s=%q) rejected a manifest-valid value: %v", tc.key, tc.value, err)
+		}
+		if got := tc.want(f); got != strings.TrimSpace(tc.value) {
+			t.Fatalf("%s = %q, want %q", tc.key, got, strings.TrimSpace(tc.value))
+		}
+	}
+
+	bad := []string{
+		strings.Repeat("a", maxVoiceRunes+1),
+		"voice\x00id",
+		"voice\u202eid",
+		"voice\u200bid",
+		"voice\nid",
+		"voice\rid",
+		"voice\tid",
+	}
+	for _, key := range []string{"tts_voice", "tts_model", "stt_model"} {
+		for _, value := range bad {
+			raw, _ := json.Marshal(map[string]string{key: value})
+			if _, err := decodeForm(raw); err == nil {
+				t.Fatalf("decodeForm(%s=%q) accepted an out-of-contract value", key, value)
+			}
+		}
 	}
 }

@@ -226,6 +226,23 @@ describe("SidebarDirectionsSection direct drag-and-drop reordering", () => {
     expect(host.querySelector("[data-direction-drop-line]")).toBeNull();
   });
 
+  it("does not leave a row stuck dimmed when a capture-phase dragstart listener prevents the native drag", () => {
+    const onReorder = vi.fn();
+    renderControlled({ onReorder });
+    const itemA = host.querySelector<HTMLElement>('[data-direction-drag-item="lead-a"]')!;
+    const handleA = host.querySelector<HTMLElement>('[data-direction-drag-handle="lead-a"]')!;
+    const cancelDrag = (e: Event) => { e.preventDefault(); };
+    window.addEventListener("dragstart", cancelDrag, { capture: true });
+    try {
+      act(() => { handleA.dispatchEvent(dragEvent("dragstart")); });
+    } finally {
+      window.removeEventListener("dragstart", cancelDrag, { capture: true });
+    }
+    expect(itemA.hasAttribute("data-direction-dragging")).toBe(false);
+    expect(itemA.className).not.toContain("opacity-50");
+    expect(onReorder).not.toHaveBeenCalled();
+  });
+
   it("preserves normal row click and chevron disclosure, and ignores dragging inside expanded sub-todo rows", async () => {
     const onReorder = vi.fn();
     const onClickRow = vi.fn();
@@ -248,13 +265,13 @@ describe("SidebarDirectionsSection direct drag-and-drop reordering", () => {
     expect(btnDrag.defaultPrevented).toBe(true);
     expect(host.querySelector("[data-direction-dragging]")).toBeNull();
 
-    // Dragging on an expanded sub-todo link never starts a direction drag.
-    const todoLink = host.querySelector<HTMLAnchorElement>('[data-direction="lead-a"] a[href^="/todos?id=t-1"]')!;
-    expect(todoLink?.getAttribute("href")).toBe("/todos?id=t-1&standalone=1");
-    expect(todoLink).not.toBeNull();
+    // Dragging on an expanded child row never starts a direction drag.
+    const childRow = host.querySelector<HTMLElement>('[data-direction="lead-a"] [data-direction-queued-task="t-1"], [data-direction="lead-a"] [data-conversation-agent]')!;
+    expect(childRow).not.toBeNull();
+    expect(host.querySelector('[data-direction="lead-a"] a[href^="/todos?id="]')).toBeNull();
     const itemB = host.querySelector<HTMLElement>('[data-direction-drag-item="lead-b"]')!;
     mockBox(itemB, 40, 40);
-    act(() => { todoLink.dispatchEvent(dragEvent("dragstart")); });
+    act(() => { childRow.dispatchEvent(dragEvent("dragstart")); });
     act(() => { itemB.dispatchEvent(dragEvent("dragover", { clientY: 60 })); });
     act(() => { itemB.dispatchEvent(dragEvent("drop", { clientY: 60 })); });
     expect(onReorder).not.toHaveBeenCalled();

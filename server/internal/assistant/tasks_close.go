@@ -402,6 +402,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 			*outToken[0] = out.RetirementToken
 		}
 		delete(refused, key)
+		s.compactionCycles.Reset(machine, c.SessionID)
 		s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
 		s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
 		s.logf("%s: closed reversible runtime agent %s/%s via session.retire_guarded", who, machine, c.SessionID)
@@ -416,6 +417,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		return false
 	}
 	delete(refused, key)
+	s.compactionCycles.Reset(machine, c.SessionID)
 	s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
 	s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
 	if msg := taskapp.RetireOutcomeLog(who, machine, c.SessionID, res.Stopped, res.Closed); msg != "" {

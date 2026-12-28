@@ -2,6 +2,7 @@ import { managedProvider } from "../../lib/compatibility";
 import { formatTokens } from "../../lib/tokens";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
+import { plainErrorText } from "../settings-v2/plain-error-text";
 import { agentName, isTraeCli } from "../../lib/agent-kind";
 import { agentApprovalModeTitle, codingAgentPermissionHref } from "../../lib/agent-permission-copy";
 import { modeTitle } from "../../lib/session-actions";
@@ -374,6 +375,11 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [modelRefreshFailed, setModelRefreshFailed] = useState(false);
   const [savingDefaultMode, setSavingDefaultMode] = useState(false);
+  const [busyEntries, setBusyEntries] = useState<ReadonlySet<string>>(() => new Set());
+  const actionInflight = useRef(new Map<string, Promise<void>>());
+  const alive = useRef(true);
+  const openSeq = useRef(0);
+  const openToken = useRef(0);
   const modelRefresh = useRef<AbortController | null>(null);
   const mname = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
   // extensions draw a section here (docs/extensions/extensions.md "Declarative UI" launcher_section)
@@ -384,8 +390,16 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
   // The dialog stays mounted from one launcher to the next: an answer or a test result for a name it no longer shows
   // is dropped, or the body (and Delete) would be another launcher's under this one's title (#5374).
   const entry = machine ? `${name}?machine=${enc(machine)}` : name;
+  const actionBusy = entry !== null && busyEntries.has(entry);
   const shown = useRef(entry);
   shown.current = entry;
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  useEffect(() => {
+    openToken.current = entry === null ? 0 : ++openSeq.current;
+  }, [entry]);
   useEffect(() => {
     setL(null);
     setError("");
@@ -504,6 +518,7 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
   };
 
   const askRemove = () => {
+    if (actionBusy) return;
     setConfirm((c) => !c);
     if (!l || !name || managedProvider(l.source) || uses !== null) return;
     const asked = entry;
@@ -512,29 +527,66 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
       .catch(() => {}); // an older hub: the plain confirmation, as before
   };
 
-  const remove = async () => {
-    if (!l) return;
-    try {
-      await api(enLauncher(l.name), { method: "DELETE" });
-      forgetProviderNames();
-      toast(managedProvider(l.source) ? t("settings.deleted", { name: providerTitle(l) }) : t("settings.hid", { name: providerTitle(l) }), "ok");
-      onChanged();
-      onClose();
-    } catch (e) {
-      launcherWriteFailed(e, l.channel);
-    }
+  const runAction = (target: string, action: (token: number) => Promise<void>): Promise<void> => {
+    const existing = actionInflight.current.get(target);
+    if (existing) return existing;
+    const token = openToken.current;
+    const mark = (busy: boolean) => {
+      if (!alive.current) return;
+      setBusyEntries((prev) => {
+        if (prev.has(target) === busy) return prev;
+        const next = new Set(prev);
+        if (busy) next.add(target);
+        else next.delete(target);
+        return next;
+      });
+    };
+    mark(true);
+    let task: Promise<void>;
+    task = action(token).finally(() => {
+      if (actionInflight.current.get(target) === task) {
+        actionInflight.current.delete(target);
+        mark(false);
+      }
+    });
+    actionInflight.current.set(target, task);
+    return task;
   };
-  const restore = async () => {
-    if (!l) return;
-    try {
-      await api(`${enLauncher(l.name)}/restore`, { method: "POST" });
-      forgetProviderNames();
-      toast(t("settings.restored", { name: providerTitle(l) }), "ok");
-      onChanged();
-      onClose();
-    } catch (e) {
-      toast(errorText(e), "error");
-    }
+  const remove = () => {
+    if (!l || !entry) return Promise.resolve();
+    const target = entry;
+    const existing = actionInflight.current.get(target);
+    if (existing) return existing;
+    return runAction(target, async (token) => {
+      try {
+        await api(enLauncher(l.name), { method: "DELETE" });
+        forgetProviderNames();
+        onChanged();
+        if (shown.current !== target || openToken.current !== token) return;
+        toast(managedProvider(l.source) ? t("settings.deleted", { name: providerTitle(l) }) : t("settings.hid", { name: providerTitle(l) }), "ok");
+        onClose();
+      } catch (e) {
+        launcherWriteFailed(e, l.channel);
+      }
+    });
+  };
+  const restore = () => {
+    if (!l || !entry) return Promise.resolve();
+    const target = entry;
+    const existing = actionInflight.current.get(target);
+    if (existing) return existing;
+    return runAction(target, async (token) => {
+      try {
+        await api(`${enLauncher(l.name)}/restore`, { method: "POST" });
+        forgetProviderNames();
+        onChanged();
+        if (shown.current !== target || openToken.current !== token) return;
+        toast(t("settings.restored", { name: providerTitle(l) }), "ok");
+        onClose();
+      } catch (e) {
+        toast(plainErrorText(e), "error");
+      }
+    });
   };
 
   return (
@@ -548,19 +600,19 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
         l && (
           <>
             {l.channel || (twin && !l.hidden) ? null : l.hidden ? (
-              <Button tone="secondary" onClick={() => void restore()}>
+              <Button tone="secondary" busy={actionBusy} disabled={actionBusy} onClick={() => void restore()}>
                 {t("settings.restore")}
               </Button>
             ) : (
               <span className="relative">
-                <Button tone="quiet" icon={managedProvider(l.source) ? "x" : undefined} onClick={askRemove} className="text-red enabled:hover:text-red">
+                <Button tone="quiet" icon={managedProvider(l.source) ? "x" : undefined} disabled={actionBusy} onClick={askRemove} className="text-red enabled:hover:text-red">
                   {managedProvider(l.source) ? t("settings.delete_provider") : t("settings.hide_in_persona")}
                 </Button>
                 {/* the confirmation comes up right at the button (like the app), not as another dialog */}
                 {confirm && (
                   <span className="absolute bottom-full left-0 mb-1.5 flex flex-col items-start gap-1 rounded-[12px] bg-surface p-1 shadow-overlay" style={{ animation: `pop-in 160ms ${EASE} both` }}>
                     {!managedProvider(l.source) && !!uses?.length && <span className="w-72 px-1 text-[12px] text-ink-2">{t("settings.hide_uses", { uses: uses.join(", ") })}</span>}
-                    <Button tone="danger" onClick={() => void remove()}>
+                    <Button tone="danger" busy={actionBusy} disabled={actionBusy} onClick={() => void remove()}>
                       {managedProvider(l.source) ? t("settings.confirm_delete") : t("settings.confirm_hide")}
                     </Button>
                   </span>
@@ -578,11 +630,11 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
               </>
             )}
             {managedProvider(l.source) && !l.channel && (
-              <Button tone="secondary" onClick={() => onEdit(l)}>
+              <Button tone="secondary" disabled={actionBusy} onClick={() => onEdit(l)}>
                 {t("settings.edit")}
               </Button>
             )}
-            <Button tone="primary" icon={running ? undefined : "run"} busy={running} disabled={testOn.length === 0} onClick={() => void check()}>
+            <Button tone="primary" icon={running ? undefined : "run"} busy={running} disabled={testOn.length === 0 || actionBusy} onClick={() => void check()}>
               {Object.keys(checks).length ? t("settings.test_again") : t("settings.test")}
             </Button>
           </>
@@ -613,7 +665,7 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
           {onRegister && scoped && !twin && registrable(l) && (
             <div className="flex flex-wrap items-center gap-2 rounded-card bg-inset p-3 shadow-hairline">
               <p className="min-w-0 flex-1 basis-52 text-submeta leading-relaxed text-ink-2">{t("settings-providerlocal.register_hint")}</p>
-              <Button tone="secondary" className="whitespace-nowrap" onClick={() => onRegister(l)}>
+              <Button tone="secondary" className="whitespace-nowrap" disabled={actionBusy} onClick={() => onRegister(l)}>
                 {t("settings-providerlocal.register")}
               </Button>
             </div>

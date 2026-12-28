@@ -111,7 +111,7 @@ func TestReviewFormattingHardening(t *testing.T) {
 		}
 	}
 	assertNoRawUnsafeRunes(t, commentsText)
-	if strings.Contains(commentsText, "<") || strings.Contains(commentsText, ">") && strings.Count(commentsText, " -> ") != 1 {
+	if strings.Contains(commentsText, "<") || (strings.Contains(commentsText, ">") && strings.Count(commentsText, " -> ") != 1) {
 		t.Errorf("unexpected raw angle brackets in comments output:\n%s", commentsText)
 	}
 

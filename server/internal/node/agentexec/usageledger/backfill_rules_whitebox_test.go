@@ -70,16 +70,19 @@ func TestBackfillReadLimiter(t *testing.T) {
 
 // A week's requests: whole hours each saying the last hour it holds; the last says the week is read through the hour
 // before its end (hours without usage too) and, for the last week, that the backfill is done; a week without usage is
-// one request with no buckets.
+// one request with no buckets. The fixed chunk size is backfillChunk (2000 hourly buckets).
 func TestBackfillRequests(t *testing.T) {
-	end := time.Unix(100*3600, 0)
+	end := time.Unix(2101*3600, 0)
 	hour := func(h int64) proto.UsageBucket { return proto.UsageBucket{Minute: h * 3600, Model: "m"} }
-	list := []proto.UsageBucket{hour(10), hour(10), hour(20), hour(30)}
-	got := ledgerRequestsToMaps(requestsSized(list, end, true, 2))
-	if len(got) != 2 || got[0]["through"] != int64(10*3600) || got[0]["done"] != false || got[1]["through"] != int64(99*3600) || got[1]["done"] != true {
+	list := make([]proto.UsageBucket, backfillChunk+1)
+	for i := range list {
+		list[i] = hour(int64(i))
+	}
+	got := ledgerRequestsToMaps(Requests(list, end, true))
+	if len(got) != 2 || got[0]["through"] != int64(1999*3600) || got[0]["done"] != false || got[1]["through"] != int64(2100*3600) || got[1]["done"] != true {
 		t.Fatalf("requests = %v", got)
 	}
-	if got := ledgerRequestsToMaps(Requests(nil, end, false)); len(got) != 1 || got[0]["through"] != int64(99*3600) || got[0]["done"] != false {
+	if got := ledgerRequestsToMaps(Requests(nil, end, false)); len(got) != 1 || got[0]["through"] != int64(2100*3600) || got[0]["done"] != false {
 		t.Fatalf("an empty week = %v", got)
 	}
 }
@@ -226,7 +229,7 @@ func TestUsageBackfillScan(t *testing.T) {
 	}
 	lim := &Limiter{Rate: 1 << 30, Start: time.Now()}
 	listed := ledgerBackfillFiles(t, []string{s1, s2})
-	buckets, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, since, before, time.Time{}, lim, 3600)
+	buckets, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, since, before, time.Time{}, lim)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +246,7 @@ func TestUsageBackfillScan(t *testing.T) {
 	// The connection ended: the scan stops.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ScanHorizon(ctx, NewMeter(), listed, nil, nil, since, before, time.Time{}, lim, 3600); err == nil {
+	if _, err := ScanHorizon(ctx, NewMeter(), listed, nil, nil, since, before, time.Time{}, lim); err == nil {
 		t.Fatal("a scan after its connection ended")
 	}
 }
@@ -281,11 +284,11 @@ func TestUsageBackfillWeeks(t *testing.T) {
 	if start := Start(listed, nil, w1.Add(-BackfillSlice)); !start.Equal(w1.Add(time.Hour)) {
 		t.Fatalf("the weeks start at %v, want the first line's hour %v", start, w1.Add(time.Hour))
 	}
-	first, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, w1, w2, time.Time{}, lim, 3600)
+	first, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, w1, w2, time.Time{}, lim)
 	if err != nil || len(first) != 1 || first[0].Requests != 1 || first[0].CacheRead != 100 || first[0].Minute != w1.Add(time.Hour).Unix() {
 		t.Fatalf("the first week = %+v, %v", first, err)
 	}
-	second, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, w2, w2.Add(BackfillSlice), time.Time{}, lim, 3600)
+	second, err := ScanHorizon(context.Background(), NewMeter(), listed, nil, nil, w2, w2.Add(BackfillSlice), time.Time{}, lim)
 	var replies int
 	for _, b := range second {
 		replies += b.Requests

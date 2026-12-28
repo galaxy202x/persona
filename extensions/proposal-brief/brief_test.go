@@ -111,7 +111,7 @@ func TestPrepareAcceptsCoreIntentPurposes(t *testing.T) {
 	// proposal_review value is the engine's primary generation trigger and must
 	// not be rejected as unknown. Matching is case/space tolerant like Core's
 	// ParseIntentPurpose.
-	for _, purpose := range []string{"inform", "ask", "review", "signoff", "proposal_review", "PROPOSAL_REVIEW"} {
+	for _, purpose := range []string{"inform", "ask", "review", "signoff", "handoff", "proposal_review", "HANDOFF", "PROPOSAL_REVIEW"} {
 		h := newBriefHandler()
 		_, err := h.Prepare(context.Background(), wire.OutboundPrepareParams{
 			Surface: "document", Purpose: purpose, Text: longBody(),
@@ -119,6 +119,30 @@ func TestPrepareAcceptsCoreIntentPurposes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("purpose %q must be accepted, got %v", purpose, err)
 		}
+	}
+}
+
+func TestPrepareHandoffRunsPrechecksWithoutModelComposition(t *testing.T) {
+	h := newBriefHandler()
+	stub := &stubCompleter{}
+	h.engine.setCompleter(stub)
+	res, err := h.Prepare(context.Background(), wire.OutboundPrepareParams{
+		Surface: surfaceDocument,
+		Purpose: "handoff",
+		Ask:     "Hand off the migration to the next team",
+		Text:    testProposalBody(),
+	})
+	if err != nil {
+		t.Fatalf("handoff must be accepted as a Core intent purpose: %v", err)
+	}
+	if stub.calls.Load() != 0 {
+		t.Fatalf("handoff must not trigger model composition, got %d calls", stub.calls.Load())
+	}
+	if res.Text != "" || res.Model != "" {
+		t.Fatalf("handoff prepare must not compose a candidate: %+v", res)
+	}
+	if !containsCode(res.GuardCodes, "bare_id_in_background") {
+		t.Fatalf("deterministic prechecks must run for handoff: %v", res.GuardCodes)
 	}
 }
 

@@ -356,10 +356,8 @@ func (s *Service) reconcileStaleBackgroundRungs(ctx context.Context, cfg Setting
 	// The outgrown retirement reservation (relayBook.replacing[id] > 0) is concrete evidence too.
 	r := &s.relays
 	r.mu.Lock()
-	for id, n := range r.replacing {
-		if n > 0 {
-			add(id)
-		}
+	for _, id := range r.replacingRefs().KeysLocked() {
+		add(id)
 	}
 	r.mu.Unlock()
 	for old := range stale {

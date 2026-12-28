@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/docwriter"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // dialFeed opens the capture feed with the bearer token.
@@ -222,4 +225,290 @@ func TestFeedControlFramesDoNotCrash(t *testing.T) {
 	if status != websocket.StatusNormalClosure {
 		t.Fatalf("status %v", status)
 	}
+}
+
+type blockingAudioStore struct {
+	*fakeAudio
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingAudioStore) Append(ctx context.Context, id string, from int64, pcm []byte) (audioState, error) {
+	b.once.Do(func() {
+		close(b.entered)
+		<-b.release
+	})
+	return b.fakeAudio.Append(ctx, id, from, pcm)
+}
+
+type blockingLiveSession struct {
+	mu        sync.Mutex
+	sentAudio int
+	closed    bool
+	closedCh  chan struct{}
+	closeOnce sync.Once
+	audioCh   chan struct{}
+	audioOnce sync.Once
+}
+
+func newBlockingLiveSession() *blockingLiveSession {
+	return &blockingLiveSession{
+		closedCh: make(chan struct{}),
+		audioCh:  make(chan struct{}),
+	}
+}
+
+func (s *blockingLiveSession) Send(_ context.Context, f wire.TranscriptionFrame) error {
+	if f.Type == wire.TFEnd {
+		s.closeOnce.Do(func() { close(s.closedCh) })
+	}
+	return nil
+}
+func (s *blockingLiveSession) SendAudio(_ context.Context, _ []byte) error {
+	s.mu.Lock()
+	s.sentAudio++
+	s.mu.Unlock()
+	s.audioOnce.Do(func() { close(s.audioCh) })
+	return nil
+}
+func (s *blockingLiveSession) Read(ctx context.Context) (wire.TranscriptionFrame, error) {
+	select {
+	case <-s.closedCh:
+		return wire.TranscriptionFrame{}, context.Canceled
+	case <-ctx.Done():
+		return wire.TranscriptionFrame{}, ctx.Err()
+	}
+}
+func (s *blockingLiveSession) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.closeOnce.Do(func() { close(s.closedCh) })
+	return nil
+}
+
+type countingTranscriber struct {
+	dials    atomic.Int32
+	newSess  func() TranscriptionSession
+	mu       sync.Mutex
+	sessions []*blockingLiveSession
+}
+
+func (c *countingTranscriber) Dial(context.Context) (TranscriptionSession, error) {
+	c.dials.Add(1)
+	s := newBlockingLiveSession()
+	c.mu.Lock()
+	c.sessions = append(c.sessions, s)
+	c.mu.Unlock()
+	return s, nil
+}
+
+func TestEndFeedsRejectsPostStopAudioAndSerializesInFlightAppend(t *testing.T) {
+	t.Run("post-stop binary frames are not appended and do not redial live transcription", func(t *testing.T) {
+		s, audio, _ := newTestService(t)
+		tr := &countingTranscriber{}
+		s.transcriber = tr
+
+		c := dialFeed(t, s, "rec-stop-post")
+		_ = readFeedEvent(t, c)
+
+		pcm1 := []byte{1, 0, 2, 0}
+		c.writeBinary(pcm1)
+		if ack := readFeedEvent(t, c); ack.Type != "ack" {
+			t.Fatalf("first ack = %+v", ack)
+		}
+		if tr.dials.Load() != 1 {
+			t.Fatalf("initial dials = %d, want 1", tr.dials.Load())
+		}
+
+		// Hub stops the recording: EndFeeds followed by CloseLiveTranscription (exact stopPhoneAudio order).
+		s.EndFeeds("rec-stop-post", codeRecordingStopped)
+		stillActive := s.hasActiveFeed("rec-stop-post")
+		if err := s.CloseLiveTranscription(context.Background(), "rec-stop-post"); err != nil {
+			t.Fatalf("CloseLiveTranscription: %v", err)
+		}
+
+		// Peer had another frame in flight before processing the server close handshake.
+		pcm2 := []byte{3, 0, 4, 0, 5, 0}
+		writeCtx, cancelWrite := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = c.conn.Write(writeCtx, websocket.MessageBinary, pcm2)
+		cancelWrite()
+
+		texts, _ := c.collectUntilClose()
+		sawFatal := false
+		for _, raw := range texts {
+			var ev feedEvent
+			_ = json.Unmarshal([]byte(raw), &ev)
+			if ev.Type == "error" && ev.Code == codeRecordingStopped && ev.Fatal {
+				sawFatal = true
+			}
+			if ev.Type == "ack" {
+				t.Errorf("forged post-stop ack after fatal error: %v", texts)
+			}
+		}
+		if !sawFatal {
+			t.Errorf("missing fatal recording_stopped error: %v", texts)
+		}
+		if stillActive {
+			t.Error("hasActiveFeed remained true after EndFeeds returned")
+		}
+		if got := audio.lenBytes("rec-stop-post"); got != len(pcm1) {
+			t.Errorf("post-stop audio persisted: got %d bytes, want %d", got, len(pcm1))
+		}
+		if dials := tr.dials.Load(); dials != 1 {
+			t.Errorf("post-stop audio redialed live transcription: dials = %d, want 1", dials)
+		}
+	})
+
+	t.Run("in-flight append finishes before EndFeeds returns so CloseLiveTranscription closes its job", func(t *testing.T) {
+		s, rawAudio, _ := newTestService(t)
+		gated := &blockingAudioStore{
+			fakeAudio: rawAudio,
+			entered:   make(chan struct{}),
+			release:   make(chan struct{}),
+		}
+		s.audio = gated
+		tr := &countingTranscriber{}
+		s.transcriber = tr
+
+		c := dialFeed(t, s, "rec-stop-inflight")
+		_ = readFeedEvent(t, c)
+
+		c.writeBinary([]byte{1, 0, 2, 0})
+		select {
+		case <-gated.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for acceptFeedAudio to enter Append")
+		}
+
+		stopped := make(chan struct{})
+		go func() {
+			s.EndFeeds("rec-stop-inflight", codeRecordingStopped)
+			_ = s.CloseLiveTranscription(context.Background(), "rec-stop-inflight")
+			close(stopped)
+		}()
+
+		// Give EndFeeds a brief window to prove it does not return while Append is still blocked.
+		probe := time.NewTimer(40 * time.Millisecond)
+		select {
+		case <-stopped:
+			probe.Stop()
+			close(gated.release)
+			t.Fatal("EndFeeds + CloseLiveTranscription returned while acceptFeedAudio was still in flight")
+		case <-probe.C:
+		}
+
+		close(gated.release)
+		select {
+		case <-stopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for EndFeeds + CloseLiveTranscription")
+		}
+
+		// CloseLiveTranscription must have seen and closed the live run opened by the in-flight frame.
+		tr.mu.Lock()
+		sessions := append([]*blockingLiveSession(nil), tr.sessions...)
+		tr.mu.Unlock()
+		if len(sessions) != 1 {
+			t.Fatalf("dials = %d, want 1", len(sessions))
+		}
+		sessions[0].mu.Lock()
+		closed := sessions[0].closed
+		sessions[0].mu.Unlock()
+		if !closed {
+			t.Fatal("live transcription session opened by in-flight frame was left open after EndFeeds + CloseLiveTranscription")
+		}
+	})
+
+	t.Run("concurrent EndFeeds callers both wait for in-flight append before returning", func(t *testing.T) {
+		s, rawAudio, _ := newTestService(t)
+		gated := &blockingAudioStore{
+			fakeAudio: rawAudio,
+			entered:   make(chan struct{}),
+			release:   make(chan struct{}),
+		}
+		s.audio = gated
+		tr := &countingTranscriber{}
+		s.transcriber = tr
+
+		c := dialFeed(t, s, "rec-stop-concurrent")
+		_ = readFeedEvent(t, c)
+
+		c.writeBinary([]byte{1, 0, 2, 0})
+		select {
+		case <-gated.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for acceptFeedAudio to enter Append")
+		}
+
+		firstDone := make(chan struct{})
+		go func() {
+			s.EndFeeds("rec-stop-concurrent", codeRecordingStopped)
+			_ = s.CloseLiveTranscription(context.Background(), "rec-stop-concurrent")
+			close(firstDone)
+		}()
+
+		// Wait until the first EndFeeds has marked the feed stopping (so hasActiveFeed is false).
+		waitDeadline := time.NewTimer(5 * time.Second)
+		waitTick := time.NewTicker(2 * time.Millisecond)
+		for s.hasActiveFeed("rec-stop-concurrent") {
+			select {
+			case <-waitTick.C:
+			case <-waitDeadline.C:
+				waitTick.Stop()
+				close(gated.release)
+				t.Fatal("hasActiveFeed stayed true while first EndFeeds was waiting on in-flight append")
+			}
+		}
+		waitTick.Stop()
+		waitDeadline.Stop()
+
+		// A concurrent second EndFeeds (e.g., stopIfGone racing stopPhoneAudio) must ALSO block
+		// until acceptFeedAudio completes rather than returning early with an empty map snapshot.
+		secondDone := make(chan struct{})
+		go func() {
+			s.EndFeeds("rec-stop-concurrent", codeRecordingStopped)
+			_ = s.CloseLiveTranscription(context.Background(), "rec-stop-concurrent")
+			close(secondDone)
+		}()
+
+		probe := time.NewTimer(40 * time.Millisecond)
+		select {
+		case <-firstDone:
+			probe.Stop()
+			close(gated.release)
+			t.Fatal("first EndFeeds returned while acceptFeedAudio was still in flight")
+		case <-secondDone:
+			probe.Stop()
+			close(gated.release)
+			t.Fatal("second concurrent EndFeeds returned while acceptFeedAudio was still in flight")
+		case <-probe.C:
+		}
+
+		close(gated.release)
+		for _, ch := range []chan struct{}{firstDone, secondDone} {
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for concurrent EndFeeds + CloseLiveTranscription")
+			}
+		}
+
+		if s.hasActiveFeed("rec-stop-concurrent") {
+			t.Fatal("hasActiveFeed remained true after concurrent EndFeeds completed")
+		}
+		tr.mu.Lock()
+		sessions := append([]*blockingLiveSession(nil), tr.sessions...)
+		tr.mu.Unlock()
+		if len(sessions) != 1 {
+			t.Fatalf("dials = %d, want 1", len(sessions))
+		}
+		sessions[0].mu.Lock()
+		closed := sessions[0].closed
+		sessions[0].mu.Unlock()
+		if !closed {
+			t.Fatal("live transcription session was left open after concurrent EndFeeds + CloseLiveTranscription")
+		}
+	})
 }

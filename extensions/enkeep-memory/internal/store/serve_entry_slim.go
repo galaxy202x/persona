@@ -757,6 +757,7 @@ func restoreEntryColdFieldsInPlace(dst, src *entry.Entry) {
 	if dst == nil || src == nil {
 		return
 	}
+	dst.ClearFullTextPrivacyHints()
 	dst.Default = src.Default
 	dst.OriginVersion = src.OriginVersion
 	dst.IngestedAt = src.IngestedAt
@@ -1295,6 +1296,7 @@ func (s *Store) dehydrateServeEntriesImpl(committed map[string]*entry.Entry) {
 			msChanged = true
 		}
 		if wantCold {
+			e.SealFullTextPrivacyHints()
 			if meta, stripped := stripEntryColdFieldsInPlace(e); stripped {
 				if coldMap == nil {
 					coldMap = make(map[string]coldLazyMeta, len(s.S.coldLazy)+256)

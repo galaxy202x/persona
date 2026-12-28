@@ -215,3 +215,45 @@ puts JSON.generate({ ok: true })`;
   assert.ifError(check.error);
   assert.equal(check.status, 0, check.stderr + check.stdout);
 });
+
+// Exercise the gate decision with a synthetic target. A connected target
+// supplies no evidence that an application test actually ran.
+function invokeSmoke(command) {
+  const stage = readFileSync(scriptPath, 'utf8').match(/^run_emulator_smoke\(\) \{[\s\S]*?^\}/m);
+  assert.ok(stage);
+  const program = [
+    'set -eu',
+    'CI_ROOT=/dev/null',
+    'DRY_RUN=0',
+    'hdc() { printf "synthetic-target\\n"; }',
+    'run_step() { shift 2; "$@"; }',
+    stage[0],
+    'run_emulator_smoke'
+  ].join('\n');
+  return spawnSync(BASH_BIN, ['-c', program], {
+    encoding: 'utf8', timeout: 5000,
+    env: { PATH: '/usr/bin:/bin', HARMONY_EMULATOR_SMOKE_CMD: command }
+  });
+}
+
+test('native smoke must not pass solely because a target is listed online', () => {
+  const missing = invokeSmoke('');
+  assert.ifError(missing.error);
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /HARMONY_EMULATOR_SMOKE_CMD/);
+});
+
+test('native smoke executes the configured runner exactly once and propagates its outcome', () => {
+  const success = invokeSmoke('printf "verified\\n"');
+  assert.equal(success.status, 0);
+  assert.equal(success.stdout.trim(), 'verified');
+  const failed = invokeSmoke('exit 13');
+  assert.equal(failed.status, 13);
+});
+
+test('native smoke dry run announces an unconfigured hook without claiming test success', () => {
+  const plan = runScript(['--emulators', '--dry-run'], {}, ['HARMONY_EMULATOR_SMOKE_CMD']);
+  assert.equal(plan.status, 0);
+  assert.match(plan.stdout, /HARMONY_EMULATOR_SMOKE_CMD/);
+  assert.doesNotMatch(plan.stdout, /harmony-native: PASS/);
+});

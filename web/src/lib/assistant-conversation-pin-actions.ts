@@ -1,6 +1,7 @@
 // Manager-scoped optimistic mutations load only when needed. Keep the menu imports compatible.
 import { api, credentialOwner, enc, getToken, onCredentialChange } from "./api";
 import { conversationPinsOrthogonal, conversationPinsSupported } from "./assistant-conversation-pins";
+import { conversationGroups, sameTags } from "./conversation-groups";
 import { refreshDirectionTree } from "./direction-tree";
 import { currentHeaders, onDefaultManager, onManagerChoice, ownerHeaders, sameManager, shownManager } from "./manager-choice";
 import { getState, patchAssistant, refreshAssistant } from "./store";
@@ -118,6 +119,7 @@ export async function setConversationPinned(s: Session, pin: boolean): Promise<C
 
   const beforePins = assistant?.pinned_conversations;
   const beforeLeaders = assistant?.leaders;
+  const beforeConversations = assistant?.conversations;
   const orthogonal = conversationPinsOrthogonal(assistant);
   const wasLeader = Boolean(beforeLeaders?.includes(s.session_id));
   const nextPins = optimisticPinList(beforePins, s, pin);
@@ -126,12 +128,33 @@ export async function setConversationPinned(s: Session, pin: boolean): Promise<C
     : !pin && wasLeader
       ? (beforeLeaders ?? []).filter((id) => id !== s.session_id)
       : beforeLeaders;
+  // Single-slot sidebar invariant: pinning a chat from a custom sidebar tag group atomically clears
+  // its group tag(s) while preserving ordinary filter tags, so it never renders in both Pinned and its old group.
+  const groupTags = pin ? new Set(conversationGroups(assistant).map((g) => g.tag)) : null;
+  let beforeChatTags: string[] | undefined;
+  let nextChatTags: string[] | undefined;
+  let conversationsPatched = false;
+  let nextConversations = beforeConversations;
+  if (pin && groupTags && groupTags.size > 0 && beforeConversations) {
+    const idx = beforeConversations.findIndex((c) => c.session_id === s.session_id);
+    if (idx >= 0) {
+      const row = beforeConversations[idx]!;
+      const stripped = (row.tags ?? []).filter((tag) => !groupTags.has(tag));
+      if (!sameTags(row.tags, stripped)) {
+        beforeChatTags = row.tags;
+        nextChatTags = stripped.length > 0 ? stripped : undefined;
+        nextConversations = beforeConversations.map((c, i) => (i === idx ? { ...c, tags: nextChatTags } : c));
+        conversationsPatched = true;
+      }
+    }
+  }
   const pinsPatched = Boolean(assistant) && !samePins(beforePins, nextPins);
   const leadersPatched = Boolean(assistant) && !sameStrings(beforeLeaders, nextLeaders);
-  if (pinsPatched || leadersPatched) {
+  if (pinsPatched || leadersPatched || conversationsPatched) {
     patchAssistant({
       ...(pinsPatched ? { pinned_conversations: nextPins } : {}),
       ...(leadersPatched ? { leaders: nextLeaders } : {}),
+      ...(conversationsPatched ? { conversations: nextConversations } : {}),
     });
   }
 
@@ -178,6 +201,12 @@ export async function setConversationPinned(s: Session, pin: boolean): Promise<C
         }
         if (leadersPatched && sameStrings(cur.leaders, nextLeaders)) {
           rollback.leaders = beforeLeaders;
+        }
+        if (conversationsPatched && cur.conversations) {
+          const idx = cur.conversations.findIndex((c) => c.session_id === s.session_id);
+          if (idx >= 0 && sameTags(cur.conversations[idx]!.tags, nextChatTags)) {
+            rollback.conversations = cur.conversations.map((c, i) => (i === idx ? { ...c, tags: beforeChatTags } : c));
+          }
         }
         if (Object.keys(rollback).length > 0) {
           patchAssistant(rollback);

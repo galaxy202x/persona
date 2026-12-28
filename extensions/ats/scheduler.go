@@ -444,7 +444,9 @@ func evaluateTierAdmission(t *Task, waitMinutes float64, mode string, quota Quot
 		}
 	}
 
-	// Check tier-specific quota even in full mode: if strong tier is low (< reservePct), hold P2/P3 hard/extreme tasks or route medium/easy tasks to fast/standard.
+	// Check tier-specific quota even in full mode: exhausted tiers try fallback or hold;
+	// any tier below reservePct enforces priority-only reserve protection for that tier
+	// so headroom on other tiers never disables reserve protection on a low tier.
 	if reqRem <= 5.0 {
 		// Try fallback tier for non-extreme tasks if a lighter tier has ample headroom.
 		if reqTier == TierStrong && t.Difficulty == DifficultyHard && tierRemaining(quota, TierStandard) >= reservePct {
@@ -455,8 +457,19 @@ func evaluateTierAdmission(t *Task, waitMinutes float64, mode string, quota Quot
 		}
 		return reqTier, false, fmt.Sprintf("tier_%s_quota_exhausted", reqTier)
 	}
-	if reqTier == TierStrong && reqRem < reservePct && effPriority != PriorityP0 && effPriority != PriorityP1 {
-		return reqTier, false, "strong_tier_reserved_for_high_priority"
+	if reqRem < reservePct {
+		if effPriority != PriorityP0 && effPriority != PriorityP1 {
+			if reqTier == TierStrong {
+				return reqTier, false, "strong_tier_reserved_for_high_priority"
+			}
+			return reqTier, false, "held_for_p0_p1_headroom_reserve"
+		}
+		if reqTier == TierStrong && (t.Difficulty == DifficultyExtreme || t.Difficulty == DifficultyHard) && reqRem < 15.0 && effPriority != PriorityP0 {
+			if stdRem := tierRemaining(quota, TierStandard); stdRem >= reservePct && t.Difficulty == DifficultyHard {
+				return TierStandard, true, ""
+			}
+			return reqTier, false, "insufficient_strong_tier_quota"
+		}
 	}
 
 	return reqTier, true, ""

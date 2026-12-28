@@ -21,9 +21,14 @@ func ShouldTrackReplyWake(exit bool, attachments int, obs *Result) bool {
 // ReplySendIsOlder reports whether a late send must not replace a newer tracked send.
 func ReplySendIsOlder(sentAt, trackedSentAt time.Time) bool { return sentAt.Before(trackedSentAt) }
 
+const replyMarker = "|agent_send_replies@"
+
+// ReplyWakeID identifies a recipient across immediate and deferred policies.
+func ReplyWakeID(todo, to string) string { return todo + replyMarker + to }
+
 // LegacyReplyWakeID removes the retired policy suffix from an agent_send_replies storage ID.
 func LegacyReplyWakeID(id string) (string, bool) {
-	if !strings.Contains(id, "|agent_send_replies@") {
+	if !strings.Contains(id, replyMarker) {
 		return id, false
 	}
 	for _, suffix := range []string{":deferred", ":none"} {

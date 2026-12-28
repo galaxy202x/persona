@@ -19,7 +19,8 @@ type residentRecordingHub struct {
 	implicitBroadcastCalls atomic.Int64
 }
 
-func (h *residentRecordingHub) RecordingOn() bool { return true }
+func (h *residentRecordingHub) RecordingModuleOn() bool { return true }
+func (h *residentRecordingHub) RecordingOn() bool       { return true }
 
 // RecordingNowConnectionIDs and BroadcastEvent are deliberately defined on the test host to prove that omitting the
 // explicit Options callbacks never falls back to implicit host type assertions.

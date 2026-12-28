@@ -10,6 +10,7 @@
 // taken back; Cancel while the conversation is still being opened shows "Hanging up…" until that start is over.
 import { useEffect, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
+import { credentialOwner, onCredentialChange } from "../../lib/api";
 import { requestVoiceCall, takeVoiceCall } from "../../lib/voice-request";
 import { toast } from "../../ui/atoms";
 import { closeContexts, openContexts, type VoiceContexts } from "./audio-contexts";
@@ -38,6 +39,8 @@ export interface Dialing {
 let dialing: Dialing | null = null;
 /** The press's audio, until the conversation's page takes it or the call goes. */
 let audio: VoiceContexts | null = null;
+let dialingOwner: string | null = null;
+let stopCredential: (() => void) | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let presses = 0;
 /** How many pages draw the call on its way now (VoiceDialing): with none, the shell's live strip does. */
@@ -48,9 +51,23 @@ function emit() {
   listeners.forEach((l) => l());
 }
 
+function clearForCredentialChange() {
+  if (!dialing) return;
+  closeAudio();
+  if (dialing.sid) takeVoiceCall(dialing.mid!, dialing.sid);
+  set(null);
+}
+
 function set(next: Dialing | null) {
   clearTimeout(timer);
   dialing = next;
+  if (!next) {
+    dialingOwner = null;
+    stopCredential?.();
+    stopCredential = null;
+  } else if (!stopCredential && typeof onCredentialChange === "function") {
+    stopCredential = onCredentialChange(() => clearForCredentialChange());
+  }
   emit();
 }
 
@@ -65,25 +82,41 @@ const current = (id: number) => dialing?.id === id;
  *  call still on its way ends first. */
 export function dial(label: string, open: (wanted: () => boolean) => Promise<{ machine_id: string; session_id: string } | null>, contexts = () => openContexts(DEFAULT_OUTPUT_RATE)): Dialing {
   hangUp();
+  const owner = credentialOwner();
+  const nextAudio = contexts();
   const d: Dialing = { id: ++presses, label, since: Date.now() };
-  audio = contexts();
+  dialingOwner = owner;
+  audio = nextAudio;
   set(d);
+  const wanted = () => current(d.id) && !dialing!.ending && owner === credentialOwner();
   const done = () => {
     if (!current(d.id)) return;
     closeAudio();
     set(null);
   };
-  open(() => current(d.id) && !dialing!.ending).then((c) => (c && current(d.id) && !dialing!.ending ? opened(c.machine_id, c.session_id) : done()), done);
+  try {
+    Promise.resolve(open(wanted)).then(
+      (c) => (c && wanted() ? opened(c.machine_id, c.session_id, owner) : done()),
+      done,
+    );
+  } catch {
+    done();
+  }
   return d;
 }
 
-function opened(mid: string, sid: string) {
-  const next = { ...dialing!, mid, sid };
+function opened(mid: string, sid: string, owner: string) {
+  if (!dialing || owner !== credentialOwner()) {
+    closeAudio();
+    set(null);
+    return;
+  }
+  const next = { ...dialing, mid, sid };
   set(next);
   requestVoiceCall(mid, sid, DIALING_TAKE_MS);
   // its page never took it (it could not call there after all): say so rather than let it fade away
   timer = setTimeout(() => {
-    if (!current(next.id)) return;
+    if (!current(next.id) || owner !== credentialOwner()) return;
     hangUp(next);
     toast(t("voice.dialing_failed"), "error");
   }, DIALING_TAKE_MS);
@@ -106,6 +139,10 @@ export function hangUp(d: Dialing | null = dialing): void {
 export function takeDialing(mid: string, sid: string): VoiceContexts | undefined {
   const d = dialing;
   if (!d || d.mid !== mid || d.sid !== sid) return undefined;
+  if (dialingOwner !== null && dialingOwner !== credentialOwner()) {
+    clearForCredentialChange();
+    return undefined;
+  }
   const taken = audio ?? undefined;
   audio = null;
   set(null);

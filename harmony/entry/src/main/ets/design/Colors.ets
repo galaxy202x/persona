@@ -209,6 +209,8 @@ class NativeColors {
   readonly beautifulCapsuleSpecular: ResourceColor = $r('app.color.persona_beautiful_capsule_specular');
   readonly skeletonBase: ResourceColor = $r('app.color.persona_skeleton_base');
   readonly skeletonShimmer: ResourceColor = $r('app.color.persona_skeleton_shimmer');
+  readonly tabBarBadge: ResourceColor = $r('app.color.persona_tab_bar_badge');
+  readonly tabBarBadgeInk: ResourceColor = $r('app.color.persona_tab_bar_badge_ink');
   // v3.5 Borderless Seamless Flat + 90/8/2 semantic color palette for UI v14 & HTML cards.
   readonly v35Page: ResourceColor = $r('app.color.persona_v35_page');
   readonly v35Card: ResourceColor = $r('app.color.persona_v35_card');

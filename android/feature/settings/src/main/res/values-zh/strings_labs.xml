@@ -11,7 +11,7 @@
     <string name="settings_labs_timeline_highlights_title">在对话时间轴上标出重要回复</string>
     <string name="settings_labs_timeline_highlights_subtitle">默认关闭。在对话时间轴上突出显示待确认、出错、已收藏、确认点与成果交付轮次；随时关闭即可恢复，不影响对话历史。</string>
     <string name="settings_labs_agents_highlights_title">Agents 推荐视图（Highlights）</string>
-    <string name="settings_labs_agents_highlights_subtitle">默认关闭。在 Agent 列表首位增加「推荐」视图，按需要你、近期活跃、置顶与进行中工作排序；随时关闭即可隐藏，会话完整保留。</string>
+    <string name="settings_labs_agents_highlights_subtitle">开启后，在 Agents 列表的分组菜单中选择「推荐」，即可查看当前助手下需要你处理、已置顶、正在进行和最近看过的会话。关闭后会恢复原来的分组。</string>
     <string name="settings_labs_unsupported">请更新当前助手以使用此设置。</string>
     <string name="settings_labs_saved">已保存，更改已立即应用到当前助手。</string>
     <string name="settings_labs_conflict">此设置已在其他设备上更改，已刷新并显示 Hub 上的最新状态。</string>

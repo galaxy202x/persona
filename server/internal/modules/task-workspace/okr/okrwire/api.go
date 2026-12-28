@@ -42,6 +42,7 @@ type ControlsState struct {
 // application-level optimistic version; it increases on every successful save.
 type CycleSnapshot struct {
 	Cycle       Cycle                  `json:"cycle"`
+	KeyResults  []KeyResult            `json:"key_results,omitempty"`
 	Metrics     []MetricSpec           `json:"metrics"`
 	Series      []MetricSeries         `json:"series,omitempty"`
 	Measurement *MeasurementDefinition `json:"measurement,omitempty"`
@@ -52,6 +53,7 @@ type CycleSnapshot struct {
 // CycleInput accepts metric, series and measurement definitions either beside a nested cycle object or inside it.
 type CycleInput struct {
 	Cycle
+	KeyResults  *[]KeyResult           `json:"key_results,omitempty"`
 	Metrics     []MetricSpec           `json:"metrics,omitempty"`
 	Series      []MetricSeries         `json:"series,omitempty"`
 	Measurement *MeasurementDefinition `json:"measurement,omitempty"`
@@ -68,6 +70,7 @@ type CycleSaveRequest struct {
 	ExpectedRevision uint64      `json:"expected_revision,omitempty"`
 	Cycle
 	NestedCycle *CycleInput            `json:"cycle,omitempty"`
+	KeyResults  *[]KeyResult           `json:"key_results,omitempty"`
 	Metrics     []MetricSpec           `json:"metrics,omitempty"`
 	Series      []MetricSeries         `json:"series,omitempty"`
 	Measurement *MeasurementDefinition `json:"measurement,omitempty"`
@@ -99,6 +102,37 @@ func (r CycleSaveRequest) NormalizeMeasurement() *MeasurementDefinition {
 		return r.NestedCycle.Measurement
 	}
 	return r.Measurement
+}
+
+// NormalizeKeyResults returns the key-result list in either accepted request shape. A nil pointer means
+// the field was omitted and stored key results must be preserved; a non-nil pointer to an empty slice is
+// an explicit clear.
+func (r CycleSaveRequest) NormalizeKeyResults() *[]KeyResult {
+	if r.NestedCycle != nil && r.NestedCycle.KeyResults != nil {
+		return r.NestedCycle.KeyResults
+	}
+	return r.KeyResults
+}
+
+// KeyResultUpdateRequest patches one key result by its stable id. Every optional field is a pointer so an
+// omitted field keeps its stored value. ExpectedRevision must match the current CycleSnapshot.Revision.
+type KeyResultUpdateRequest struct {
+	DirectionID      DirectionID `json:"direction_id,omitempty"`
+	TenureID         TenureID    `json:"tenure_id,omitempty"`
+	CycleID          CycleID     `json:"cycle_id"`
+	KeyResultID      KeyResultID `json:"key_result_id"`
+	ExpectedRevision uint64      `json:"expected_revision,omitempty"`
+
+	Title          *string                  `json:"title,omitempty"`
+	Status         *KeyResultStatus         `json:"status,omitempty"`
+	Acceptance     *string                  `json:"acceptance,omitempty"`
+	Reason         *string                  `json:"reason,omitempty"`
+	Gap            *string                  `json:"gap,omitempty"`
+	Next           *string                  `json:"next,omitempty"`
+	Evidence       *[]KeyResultEvidenceLink `json:"evidence,omitempty"`
+	VerifiedCommit *string                  `json:"verified_commit,omitempty"`
+	VerifiedAt     *time.Time               `json:"verified_at,omitempty"`
+	MetricIDs      *[]MetricID              `json:"metric_ids,omitempty"`
 }
 
 // CycleSaveResult returns the saved version.
@@ -134,7 +168,6 @@ type ObservationWriteResult struct {
 	SeriesID      SeriesID      `json:"series_id,omitempty"`
 	Replayed      bool          `json:"replayed,omitempty"`
 	Reconciliation
-	Noise NoiseReport `json:"noise"`
 }
 
 // FreshnessState is the server-computed age of the latest real observation.
@@ -157,29 +190,23 @@ const (
 	CollectionUnconfigured CollectionState = "unconfigured"
 )
 
-// WindowSummary is the authoritative aggregation of the complete series ledger for one time window. NetChange is
-// the sum of interval deltas ending inside the window; the three attribution amounts use the same intervals.
-// Timed windows are unavailable when any ledger interval lacks a real measurement time. The all window remains
-// available for mainline-order-only observations.
+// WindowSummary is the trend aggregation over one time window. Timed windows are unavailable when any interval lacks a
+// real measurement time. The all window remains available for mainline-order-only observations.
 type WindowSummary struct {
-	Window           string  `json:"window"`
-	Available        bool    `json:"available"`
-	HasTimestamps    bool    `json:"has_timestamps"`
-	NetChange        float64 `json:"delta"`
-	VerifiedSelf     float64 `json:"verified_self"`
-	VerifiedExternal float64 `json:"verified_external"`
-	Unverified       float64 `json:"unverified"`
-	EventCount       int     `json:"event_count"`
+	Window        string  `json:"window"`
+	Available     bool    `json:"available"`
+	HasTimestamps bool    `json:"has_timestamps"`
+	NetChange     float64 `json:"delta"`
+	EventCount    int     `json:"event_count"`
 }
 
 // SeriesState is the latest derived result for one independently comparable series.
 type SeriesState struct {
 	Series MetricSeries `json:"series"`
 	Reconciliation
-	Noise         NoiseReport          `json:"noise"`
 	Migration     *DefinitionMigration `json:"migration,omitempty"`
 	Breakpoints   []Breakpoint         `json:"breakpoints,omitempty"`
-	RecentEntries []AttributionEntry   `json:"recent_entries,omitempty"`
+	RecentEntries []TrendEntry         `json:"recent_entries,omitempty"`
 	// LastMeasuredAt is the greatest real measured_at among usable observations, never the rollup UpdatedAt.
 	LastMeasuredAt  time.Time       `json:"last_measured_at,omitzero"`
 	FreshnessState  FreshnessState  `json:"freshness_state"`
@@ -254,7 +281,6 @@ type Board struct {
 	CollectionBinding *CollectionBindingView `json:"collection_binding,omitempty"`
 	Cycle             *CycleSnapshot         `json:"cycle,omitempty"`
 	Metrics           []MetricBoard          `json:"metrics"`
-	RecentChanges     []AttributionEntry     `json:"recent_changes,omitempty"`
 	// Presentation is populated only by the explicitly opt-in board read (presentation=view). The default board
 	// and guidance context never include it, so raw fact rows never leave through the compact response.
 	Presentation *PresentationView `json:"presentation,omitempty"`
@@ -267,26 +293,22 @@ type DirectionQuery struct {
 	TenureID    TenureID    `json:"tenure_id,omitempty"`
 }
 
-// EvidenceKind distinguishes an authoritative mainline change from a timeline milestone.
+// EvidenceID identifies one milestone record inside a cycle.
+type EvidenceID string
+
+// EvidenceKind distinguishes timeline milestones from internal key-result status history.
 type EvidenceKind string
 
 const (
-	// EvidenceChange is a mainline landing that the reconciler may use when its order and provenance are complete.
-	EvidenceChange EvidenceKind = "change"
-	// EvidenceMilestone is a human timeline event; it never changes attribution by itself.
+	// EvidenceMilestone records a human timeline event or a key-result judgment change.
 	EvidenceMilestone EvidenceKind = "milestone"
 )
 
-// EvidenceID identifies one evidence or timeline record inside a cycle.
-type EvidenceID string
-
-// Evidence is one authoritative change or milestone kept in the evidence collection. Change is required for
-// EvidenceChange and ignored for milestones.
+// Evidence is one milestone kept in the evidence collection.
 type Evidence struct {
 	ID         EvidenceID   `json:"id"`
 	Kind       EvidenceKind `json:"kind"`
 	OccurredAt time.Time    `json:"occurred_at,omitempty"`
-	Change     *Change      `json:"change,omitempty"`
 	Title      string       `json:"title,omitempty"`
 	Detail     string       `json:"detail,omitempty"`
 	Reference  string       `json:"reference,omitempty"`
@@ -301,11 +323,11 @@ type CycleHistory struct {
 // HistoryPage is one page of cycle history. When a cycle is selected, Entries and Evidence contain its full
 // recomputed attribution ledger and evidence timeline.
 type HistoryPage struct {
-	DirectionID DirectionID        `json:"direction_id"`
-	TenureID    TenureID           `json:"tenure_id"`
-	Cycles      []CycleHistory     `json:"cycles"`
-	Entries     []AttributionEntry `json:"entries,omitempty"`
-	Evidence    []Evidence         `json:"evidence,omitempty"`
-	NextCursor  string             `json:"next_cursor,omitempty"`
-	HasMore     bool               `json:"has_more,omitempty"`
+	DirectionID DirectionID    `json:"direction_id"`
+	TenureID    TenureID       `json:"tenure_id"`
+	Cycles      []CycleHistory `json:"cycles"`
+	Entries     []TrendEntry   `json:"entries,omitempty"`
+	Evidence    []Evidence     `json:"evidence,omitempty"`
+	NextCursor  string         `json:"next_cursor,omitempty"`
+	HasMore     bool           `json:"has_more,omitempty"`
 }

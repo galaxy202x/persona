@@ -57,7 +57,7 @@ func TestUpdateConfigFields(t *testing.T) {
 
 	// These settings affect work scheduling, future writes, diagnostics,
 	// isolated stance/history pipelines or model calls, not cached projections.
-	hot := `DailyAt WeeklyAt PauseBackground SettleV2 ApplicabilityMergeCoercedFromConfig
+	hot := `ReviewArchiveDays ReviewArchiveThrough DailyAt WeeklyAt CurationConcurrency PauseBackground SettleV2 ApplicabilityMergeCoercedFromConfig
 		StanceV2Mode StanceV2 HistoryLane ModelRoute ModelPrimary ModelLong ModelShort
 		ModelFallback ModelLongAbove ModelTimeout ModelEffort
 		Sources FastIncludeAgents IncludeMachines ExcludeMachines`

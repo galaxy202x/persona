@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/protectedapps"
 )
@@ -93,7 +95,29 @@ func TestCuaCalls(t *testing.T) {
 		{`sh -c -u "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
 		{`sh -c -- "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
 		{`bash -o errexit -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`sh -co errexit "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash -oc errexit "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash -O extglob -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash -cO extglob "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash -Oc extglob "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash -oO errexit extglob -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash +eo errexit -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash --rcfile /dev/null -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`bash --init-file /dev/null -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`zsh -oerrexit -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`zsh -co errexit "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`dash -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`ksh -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`ksh -oerrexit -c "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`eval "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`eval -- "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`builtin eval "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`env -iS "cua-driver call click '{\"pid\": 70}'"`, `click:{"pid": 70}`, true},
+		{`env -iu FOO cua-driver call click '{"pid": 70}'`, `click:{"pid": 70}`, true},
+		{`env -uS cua-driver call list_apps`, `list_apps:`, true},
+		{`eval 'echo "make cua-driver call click safer"'`, ``, true},
 		{`bash script.sh -c "cua-driver call click '{\"pid\": 70}'"`, ``, true},
+		{`bash -O extglob script.sh -c "cua-driver call click '{\"pid\": 70}'"`, ``, true},
 		{`(cua''-driver call click '{"pid": 70}')`, ``, false},
 		{"cat <<EOF | cua''-driver call click\n{}\nEOF", ``, false},
 		// Leading flags before call, flags between tool and JSON, and unparseable forms with leading flags.
@@ -212,6 +236,19 @@ func TestCuaBashVerdict(t *testing.T) {
 		`if true; then cua-driver call launch_app '{"bundle_id": "com.apple.systempreferences"}'; fi`,
 		`env -u FOO cua-driver call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
 		`sh -cu "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`sh -co errexit "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`bash -oc errexit "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`bash -O extglob -c "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`bash -cO extglob "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`bash --rcfile /dev/null -c "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`bash --init-file /dev/null -c "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`zsh -oerrexit -c "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`dash -c "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`ksh -c "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`eval "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`builtin eval "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`env -iS "cua-driver call launch_app '{\"bundle_id\": \"com.apple.systempreferences\"}'"`,
+		`env -iu FOO cua-driver call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
 		`cua-driver --socket /tmp/cua.sock call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
 		`cua-driver --socket=/tmp/cua.sock call launch_app '{"bundle_id": "com.apple.systempreferences"}'`,
 	} {
@@ -231,6 +268,106 @@ func TestCuaBashVerdict(t *testing.T) {
 	if v := cuaBashVerdict(ctx, `cua-driver call click --screenshot-out-file /tmp/out.png '{"app": "Calculator", "element_token": "s1:5"}'`); v != "" {
 		t.Errorf("legitimate call with trailing flag before JSON must pass: %q", v)
 	}
+}
+
+func TestCuaShellWrapperBypassProperty(t *testing.T) {
+	fakeCuaLook(t, gateApps, func() string { return `{"windows": []}` })
+	ctx := context.Background()
+	const protectedCall = `cua-driver call launch_app '{"bundle_id": "com.apple.systempreferences"}'`
+	const safeCall = `cua-driver call list_apps`
+
+	rapid.Check(t, func(rt *rapid.T) {
+		mode := rapid.IntRange(0, 2).Draw(rt, "mode")
+		var protectedCmd, safeCmd string
+
+		switch mode {
+		case 0: // POSIX/bash/zsh/dash/ksh -c with value-taking options and flag clusters
+			shell := rapid.SampledFrom([]string{"sh", "bash", "zsh", "dash", "ksh"}).Draw(rt, "shell")
+			var args []string
+			if shell == "bash" && rapid.Bool().Draw(rt, "longOpt") {
+				flag := rapid.SampledFrom([]string{"--rcfile", "--init-file", "--norc", "--noprofile"}).Draw(rt, "bashLong")
+				args = append(args, flag)
+				if flag == "--rcfile" || flag == "--init-file" {
+					args = append(args, "/dev/null")
+				}
+			}
+			nOpts := rapid.IntRange(0, 3).Draw(rt, "nOpts")
+			for i := 0; i < nOpts; i++ {
+				switch shell {
+				case "bash":
+					kind := rapid.IntRange(0, 3).Draw(rt, "bashOpt")
+					switch kind {
+					case 0:
+						args = append(args, "-o", "errexit")
+					case 1:
+						args = append(args, "+eo", "pipefail")
+					case 2:
+						args = append(args, "-O", "extglob")
+					case 3:
+						args = append(args, "+O", "nullglob")
+					}
+				case "zsh", "ksh":
+					if rapid.Bool().Draw(rt, "attachedO") {
+						args = append(args, "-oerrexit")
+					} else {
+						args = append(args, "-o", "errexit")
+					}
+				default:
+					if rapid.Bool().Draw(rt, "plusO") {
+						args = append(args, "+o", "errexit")
+					} else {
+						args = append(args, "-o", "errexit")
+					}
+				}
+			}
+			cForm := rapid.IntRange(0, 3).Draw(rt, "cForm")
+			switch {
+			case cForm == 0:
+				args = append(args, "-c")
+			case cForm == 1:
+				args = append(args, "-co", "errexit")
+			case cForm == 2 && shell == "bash":
+				args = append(args, "-oc", "errexit")
+			case cForm == 3 && shell == "bash":
+				args = append(args, "-cO", "extglob")
+			default:
+				args = append(args, "-cu")
+			}
+			if rapid.Bool().Draw(rt, "doubleDash") {
+				args = append(args, "--")
+			}
+			prefix := shell + " " + strings.Join(args, " ")
+			protectedCmd = prefix + " " + `"` + strings.ReplaceAll(protectedCall, `"`, `\"`) + `"`
+			safeCmd = prefix + " " + `"` + safeCall + `"`
+		case 1: // eval / builtin eval
+			prefix := rapid.SampledFrom([]string{"eval", "eval --", "builtin eval", "command eval"}).Draw(rt, "evalPrefix")
+			protectedCmd = prefix + " " + `"` + strings.ReplaceAll(protectedCall, `"`, `\"`) + `"`
+			safeCmd = prefix + " " + `"` + safeCall + `"`
+		case 2: // env short-flag clusters with -S or -u
+			if rapid.Bool().Draw(rt, "splitMode") {
+				flag := rapid.SampledFrom([]string{"-S", "-iS", "-vS", "--split-string"}).Draw(rt, "envSplitFlag")
+				protectedCmd = "env " + flag + " " + `"` + strings.ReplaceAll(protectedCall, `"`, `\"`) + `"`
+				safeCmd = "env " + flag + " " + `"` + safeCall + `"`
+			} else {
+				flag := rapid.SampledFrom([]string{"-u", "-iu", "-iv"}).Draw(rt, "envFlag")
+				if flag == "-iv" {
+					protectedCmd = "env " + flag + " " + protectedCall
+					safeCmd = "env " + flag + " " + safeCall
+				} else {
+					protectedCmd = "env " + flag + " FOO " + protectedCall
+					safeCmd = "env " + flag + " FOO " + safeCall
+				}
+			}
+		}
+
+		if verdict := cuaBashVerdict(ctx, protectedCmd); !strings.Contains(verdict, "Refused") {
+			rt.Fatalf("protected command bypassed gate: %q -> verdict=%q", protectedCmd, verdict)
+		}
+		calls, ok := cuaCalls(safeCmd)
+		if !ok || len(calls) != 1 || calls[0].tool != "list_apps" {
+			rt.Fatalf("safe command misparsed: %q -> calls=%+v ok=%v", safeCmd, calls, ok)
+		}
+	})
 }
 
 func TestCuaOnlyHookTakesOnlyCuaDriverCommands(t *testing.T) {

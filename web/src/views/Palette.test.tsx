@@ -8,7 +8,7 @@ import { placeWords } from "./palette/PlaceWords";
 import { initI18n } from "../i18n";
 import { getState } from "../lib/store";
 import type { Session } from "../lib/types";
-import { placeHits } from "../lib/palette";
+import { placeHits } from "../lib/palette-search";
 import { ShortcutHelp } from "./shell/overlays/ShortcutHelp";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
 import { iconNodes } from "../ui/icon-library/Icon";

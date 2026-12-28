@@ -60,6 +60,23 @@ func parseCalendarCommand(args []string) (calendarCommand, error) {
 	default:
 		return calendarCommand{}, errors.New(calendarHelp)
 	}
+	// Refuse repeated flags: a later value must not silently replace the
+	// trip, calendar or reviewed selection.
+	seen := map[string]bool{}
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" || !strings.HasPrefix(arg, "-") || arg == "-" {
+			break
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if name == "" || seen[name] {
+			return calendarCommand{}, errors.New(calendarHelp)
+		}
+		seen[name] = true
+		if !hasValue {
+			i++
+		}
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return calendarCommand{}, err
 	}

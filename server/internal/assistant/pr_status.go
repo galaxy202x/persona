@@ -408,7 +408,7 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 				s.logf("task %s: keep PR status: %v", t.ID, err)
 				continue
 			}
-			if deliveryverify.HasPRReadFailure(todoDeliveryVerification(t)) {
+			if report := todoDeliveryVerification(t); deliveryverify.HasPRReadFailure(report) || deliveryverify.HasMissingGate(report) {
 				if cur, ok := s.todoNow(t.ID); ok && cur.DoneAt == nil && cur.Supervision != nil {
 					reviewDeliveryEvidence(ctx, s, cur, true)
 				}

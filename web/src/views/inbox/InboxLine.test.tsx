@@ -28,7 +28,7 @@ describe("收件箱：线索", () => {
       linked_tasks: [{ id: taskID("task"), title: "Task from the hub", phase: "idle", via: "link" }],
       linked_personal_todos: [{ id: "todo", title: "To-do from the hub", done: false }],
     });
-    const scope = { manager: "work", tasksKernel: true, tasksInbox: true, personalTodos: true };
+    const scope = { manager: "work", coreTasks: true, tasksInbox: true, personalTodos: true };
     const rows = (id: string, personalTodos = true) => lineRows({
       node: { kind: "inbox", id: "b" },
       ancestors: [{ kind: "inbox", id: source.id, item: source }, { kind: "todo", id }],

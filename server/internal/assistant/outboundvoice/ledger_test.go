@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"pgregory.net/rapid"
 )
 
 func TestClassifyOriginKind(t *testing.T) {
@@ -221,6 +222,72 @@ func TestChooseDefaultSenderRejectsMismatchedIdentity(t *testing.T) {
 	if got := ChooseMessageSendDefaultSender(disabledBotPlusInvite, "lark", "oc_team", "", "", "bot"); got != "" {
 		t.Fatalf("ChooseMessageSendDefaultSender(lark alias) auto-selected bot_invite: %q", got)
 	}
+	// When allowUserFallback=true (assistant.outbound_user_confirm=false), a unique enabled user option
+	// is selected when no enabled bot is available (including numeric chat targets), while
+	// enabled bots keep priority under preferredIdentity="bot", bot_invite is never selected, and
+	// multiple enabled user accounts on the same channel fail closed to empty.
+	numericTargetOpts := []assistantwire.InboxOutboundOption{
+		{Key: "larkcli:bot", Connector: "larkcli", OptionKey: "bot", Identity: connectorwire.OutboundIdentityBot, Disabled: true},
+		{Key: "lark:acct:1:user", Connector: "lark", OptionKey: "acct:1:user", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeGroup},
+	}
+	if got := ChooseMessageSendDefaultSender(numericTargetOpts, "lark", "7000000000000000096", "", "", "bot"); got != "" {
+		t.Fatalf("default ChooseMessageSendDefaultSender must not fall back to user on numeric target: %q", got)
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(numericTargetOpts, "lark", "7000000000000000096", "", "", "bot", true); got != "lark:acct:1:user" {
+		t.Fatalf("WithUserFallback numeric target = %q, want lark:acct:1:user", got)
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(numericTargetOpts, "lark", "7000000000000000096", "", "", "user", true); got != "lark:acct:1:user" {
+		t.Fatalf("WithUserFallback user identity = %q, want lark:acct:1:user", got)
+	}
+	ambiguousUsers := []assistantwire.InboxOutboundOption{
+		{Key: "lark:acct:1:user", Connector: "lark", OptionKey: "acct:1:user", Identity: connectorwire.OutboundIdentityUser},
+		{Key: "lark:acct:2:user", Connector: "lark", OptionKey: "acct:2:user", Identity: connectorwire.OutboundIdentityUser},
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(ambiguousUsers, "lark", "7000000000000000096", "", "", "bot", true); got != "" {
+		t.Fatalf("WithUserFallback ambiguous users must stay empty, got %q", got)
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(ambiguousUsers, "lark", "7000000000000000096", "", "2", "bot", true); got != "lark:acct:2:user" {
+		t.Fatalf("WithUserFallback explicit sourceAccount = %q, want lark:acct:2:user", got)
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(disabledBotPlusInvite, "lark", "oc_team", "", "", "bot", true); got != "" {
+		t.Fatalf("WithUserFallback must never select bot_invite: %q", got)
+	}
+	// Regression: explicit sourceAccount must never pick an unrelated account's or unrelated connector's bot,
+	// and conflicting bots for the same sourceAccount must fail closed to empty rather than guessing.
+	mixedAccountBots := []assistantwire.InboxOutboundOption{
+		{Key: "larkcli:bot", Connector: "larkcli", OptionKey: "bot", Identity: connectorwire.OutboundIdentityBot},
+		{Key: "other:acct:2:bot", Connector: "other", OptionKey: "acct:2:bot", Identity: connectorwire.OutboundIdentityBot},
+		{Key: "lark:acct:1:bot", Connector: "lark", OptionKey: "acct:1:bot", Identity: connectorwire.OutboundIdentityBot},
+		{Key: "lark:acct:2:user", Connector: "lark", OptionKey: "acct:2:user", Identity: connectorwire.OutboundIdentityUser},
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(mixedAccountBots, "lark", "7000000000000000096", "", "2", "bot", true); got != "lark:acct:2:user" {
+		t.Fatalf("WithUserFallback sourceAccount=2 with unrelated bots = %q, want lark:acct:2:user", got)
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(mixedAccountBots[:3], "lark", "7000000000000000096", "", "2", "bot", true); got != "" {
+		t.Fatalf("WithUserFallback sourceAccount=2 without matching connector/account sender = %q, want empty", got)
+	}
+	matchingAccountBotAndUser := []assistantwire.InboxOutboundOption{
+		{Key: "lark:acct:1:bot", Connector: "lark", OptionKey: "acct:1:bot", Identity: connectorwire.OutboundIdentityBot},
+		{Key: "lark:acct:2:bot", Connector: "lark", OptionKey: "acct:2:bot", Identity: connectorwire.OutboundIdentityBot},
+		{Key: "lark:acct:2:user", Connector: "lark", OptionKey: "acct:2:user", Identity: connectorwire.OutboundIdentityUser},
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(matchingAccountBotAndUser, "lark", "7000000000000000096", "", "2", "bot", true); got != "lark:acct:2:bot" {
+		t.Fatalf("WithUserFallback sourceAccount=2 with matching bot = %q, want lark:acct:2:bot", got)
+	}
+	conflictingAccountBots := []assistantwire.InboxOutboundOption{
+		{Key: "lark:acct:2:bot:a", Connector: "lark", OptionKey: "acct:2:bot:a", Identity: connectorwire.OutboundIdentityBot},
+		{Key: "lark:acct:2:bot:b", Connector: "lark", OptionKey: "acct:2:bot:b", Identity: connectorwire.OutboundIdentityBot},
+		{Key: "lark:acct:2:user", Connector: "lark", OptionKey: "acct:2:user", Identity: connectorwire.OutboundIdentityUser},
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(conflictingAccountBots, "lark", "7000000000000000096", "", "2", "bot", true); got != "" {
+		t.Fatalf("WithUserFallback conflicting bots on sourceAccount=2 = %q, want empty (fail closed)", got)
+	}
+	crossConnectorUserOnly := []assistantwire.InboxOutboundOption{
+		{Key: "other:acct:2:user", Connector: "other", OptionKey: "acct:2:user", Identity: connectorwire.OutboundIdentityUser},
+	}
+	if got := ChooseMessageSendDefaultSenderWithUserFallback(crossConnectorUserOnly, "lark", "7000000000000000096", "", "2", "bot", true); got != "" {
+		t.Fatalf("WithUserFallback cross-connector user on explicit sourceAccount=2 = %q, want empty", got)
+	}
 	if got := ChooseInboxDefaultSender(botInviteOnly, "larkcli", "", "bot"); got != "" {
 		t.Fatalf("ChooseInboxDefaultSender(larkcli) auto-selected bot_invite: %q", got)
 	}
@@ -417,4 +484,83 @@ func TestMergeAndMetaObservations(t *testing.T) {
 		merged.Observations[1].Code != proto.VoiceLintObservationCodeRAWINTERNALHANDLE || merged.Observations[1].Count != 2 {
 		t.Fatalf("MergeObservations = %+v", merged)
 	}
+}
+
+func TestChooseMessageSendDefaultSenderWithUserFallbackPropertyInvariants(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		channel := rapid.SampledFrom([]string{"lark", "larkcli", "other"}).Draw(t, "channel")
+		target := rapid.SampledFrom([]string{"oc_team", "7000000000000000096", "ou_alice"}).Draw(t, "target")
+		replyTo := rapid.SampledFrom([]string{"", "om_reply_1", "7499991"}).Draw(t, "replyTo")
+		sourceAccount := rapid.SampledFrom([]string{"", "1", "2", "work"}).Draw(t, "sourceAccount")
+		preferredIdentity := rapid.SampledFrom([]string{"", "bot", "user", "unknown"}).Draw(t, "preferredIdentity")
+		allowUserFallback := rapid.Bool().Draw(t, "allowUserFallback")
+
+		optCount := rapid.IntRange(0, 6).Draw(t, "optCount")
+		options := make([]assistantwire.InboxOutboundOption, optCount)
+		for i := range options {
+			conn := rapid.SampledFrom([]string{"lark", "larkcli", "other"}).Draw(t, "conn")
+			optKey := rapid.SampledFrom([]string{
+				"bot", "user", "bot_invite",
+				"acct:1:bot", "acct:2:bot", "acct:work:bot",
+				"acct:1:user", "acct:2:user", "acct:work:user",
+				"acct:2:bot:a", "acct:2:bot:b",
+			}).Draw(t, "optKey")
+			id := rapid.SampledFrom([]connectorwire.OutboundIdentity{
+				"", connectorwire.OutboundIdentityBot, connectorwire.OutboundIdentityUser, connectorwire.OutboundIdentity("delegate"),
+			}).Draw(t, "id")
+			dispatchTarget := rapid.SampledFrom([]string{"", target, "oc_other"}).Draw(t, "dispatchTarget")
+			disabled := rapid.Bool().Draw(t, "disabled")
+			options[i] = assistantwire.InboxOutboundOption{
+				Key:            proto.SenderKey(conn + ":" + optKey),
+				Connector:      conn,
+				OptionKey:      optKey,
+				Identity:       id,
+				DispatchTarget: dispatchTarget,
+				Disabled:       disabled,
+			}
+		}
+
+		got := ChooseMessageSendDefaultSenderWithUserFallback(options, channel, target, replyTo, sourceAccount, preferredIdentity, allowUserFallback)
+		if got == "" {
+			return
+		}
+		if proto.IsBotInviteSenderKey(got) {
+			t.Fatalf("selected bot_invite sender %q", got)
+		}
+		var matches []assistantwire.InboxOutboundOption
+		for _, opt := range options {
+			if opt.Key == got {
+				matches = append(matches, opt)
+			}
+		}
+		if len(matches) == 0 {
+			t.Fatalf("selected sender %q absent from options", got)
+		}
+		hasValidMatch := false
+		for _, chosen := range matches {
+			if IsBotInviteOption(chosen) {
+				continue
+			}
+			if chosen.DispatchTarget != "" && chosen.DispatchTarget != target {
+				continue
+			}
+			if replyTo != "" && !OptionSupportsNativeReply(chosen, target, replyTo) {
+				continue
+			}
+			if sourceAccount != "" {
+				if !allowUserFallback || chosen.Disabled || !OptionMatchesSourceAccount(chosen.OptionKey, sourceAccount) || (channel != "" && chosen.Connector != channel) {
+					continue
+				}
+			}
+			if !allowUserFallback && preferredIdentity != "user" && chosen.Identity == connectorwire.OutboundIdentityUser {
+				continue
+			}
+			hasValidMatch = true
+			break
+		}
+		if !hasValidMatch {
+			t.Fatalf("selected sender %q violates selection invariants (channel=%q target=%q replyTo=%q sourceAccount=%q pref=%q allowUser=%v matches=%+v)",
+				got, channel, target, replyTo, sourceAccount, preferredIdentity, allowUserFallback, matches)
+		}
+	})
 }

@@ -2,8 +2,8 @@
 // Browser elements that cannot send an Authorization header (<img>, <video>, <audio>, <iframe>, streaming downloads,
 // and relayed WebSockets) obtain a short-lived `?sig=` URL from `POST /api/v1/auth/url-sign` instead of embedding the
 // long-lived device token in any URL.
-// This file is what the first screen reads (the sign cache and batching, signURL / useSignedURL, the file route, auth
-// headers and signSocketURL); lib/url-sign.ts re-exports it and adds what only lazy chunks call.
+// This file is what the first screen reads (the sign cache and batching, signURL / useSignedURL, auth headers and
+// signSocketURL); lib/url-sign.ts re-exports it and adds what only lazy chunks call.
 import { setClientHeaders } from "./early-contract";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, ApiError, credentialOwner, getToken, onCredentialChange, subscribeCredentialOwner } from "./api";
@@ -141,7 +141,7 @@ export function hasSigParam(url: string): boolean {
   return /[?&]sig=/.test(url);
 }
 
-function stripSigParam(apiPath: string): string {
+export function stripSigParam(apiPath: string): string {
   const q = apiPath.indexOf("?");
   if (q < 0) return apiPath;
   const params = new URLSearchParams(apiPath.slice(q + 1));
@@ -532,29 +532,4 @@ export async function signSocketURL(wsURL: string, opts?: AbortSignal | { signal
     }
     throw err;
   }
-}
-
-/** Tokenless SPA route (`/file?...`) for plain links, copied links, and open-in-new-tab without any credential in the URL. */
-export function fileOpenRoutePath(apiURL: string, opts?: { download?: boolean; name?: string }): string {
-  if (!isHubApiURL(apiURL)) return apiURL;
-  const apiPath = stripSigParam(toHubApiPath(apiURL));
-  const m = /^\/api\/v1\/machines\/([^/?#]+)\/file\/download\?(.+)$/.exec(apiPath);
-  if (m && !opts?.download) {
-    const mid = decodeURIComponent(m[1]);
-    const q = new URLSearchParams(m[2]);
-    const path = q.get("path");
-    const cwd = q.get("cwd") ?? "";
-    const inline = q.get("inline") === "1";
-    if (path) {
-      const out = new URLSearchParams({ machine: mid, path });
-      if (cwd) out.set("cwd", cwd);
-      if (inline) out.set("inline", "1");
-      if (opts?.name) out.set("name", opts.name);
-      return `${BASE}/file?${out}`;
-    }
-  }
-  const out = new URLSearchParams({ target: apiPath });
-  if (opts?.download) out.set("download", "1");
-  if (opts?.name) out.set("name", opts.name);
-  return `${BASE}/file?${out}`;
 }

@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	// Channel is the visitor-DM channel id; the neutral port owns the literal.
-	Channel          = guestdm.Channel
+	// channelID is this policy's own channel contribution id. The manager root
+	// never names it; the composition root registers this service for it.
+	channelID        = "larkx"
 	guestVersion     = 1
 	modeOff          = "off"
 	modeShadow       = "shadow"
@@ -124,6 +125,13 @@ const (
 type seenRequest struct {
 	at      time.Time
 	outcome string
+	channel string
+}
+
+// NewService assembles the larkx visitor policy for its own channel contribution. The composition root calls this
+// without naming the channel id; the manager root selects it generically by the call's contribution.
+func NewService() guestdm.Service {
+	return guestdm.NewRegistry(map[string]guestdm.Policy{channelID: &Service{}})
 }
 
 // Service owns process-local duplicate, busy and rate-limit state.
@@ -134,14 +142,4 @@ type Service struct {
 	days      map[string][]time.Time
 	running   map[string]bool
 	workspace map[context.Context]context.CancelFunc
-}
-
-// HasGuestMarker selects the separate path before ordinary owner receive can reject or accept it.
-func HasGuestMarker(raw json.RawMessage) bool {
-	var in struct {
-		Message struct {
-			Guest json.RawMessage `json:"guest"`
-		} `json:"message"`
-	}
-	return json.Unmarshal(raw, &in) == nil && len(in.Message.Guest) > 0 && string(in.Message.Guest) != "null"
 }

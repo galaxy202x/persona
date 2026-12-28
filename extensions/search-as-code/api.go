@@ -136,6 +136,11 @@ func (a *app) apiSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	code, text := strings.TrimSpace(q.Get("code")), strings.TrimSpace(q.Get("q"))
+	if err := checkExternalSearchInput(code, text); err != nil {
+		apiFail(w, http.StatusBadRequest, "invalid_program", err.Error())
+		return
+	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	var prog SearchProgram
 	var scan *State
@@ -148,7 +153,7 @@ func (a *app) apiSearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		prog, err = CompileProgram(CompileInput{
-			Query: strings.TrimSpace(q.Get("q")), Code: strings.TrimSpace(q.Get("code")), Recipe: rec,
+			Query: text, Code: code, Recipe: rec,
 			Scope: scope, Harness: q.Get("harness"), Model: q.Get("model"), Since: q.Get("since"),
 			Limit: cmp.Or(limit, defaultLim), ProjectKey: projectKey,
 		})
@@ -157,7 +162,11 @@ func (a *app) apiSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		prog, scan = pinProgram(prog, scope, projectKey), st.scanState()
 	})
-	if err = cmp.Or(rerr, err); err != nil {
+	if rerr != nil {
+		apiFail(w, http.StatusInternalServerError, "state", rerr.Error())
+		return
+	}
+	if err != nil {
 		apiFail(w, http.StatusBadRequest, "invalid_program", err.Error())
 		return
 	}
@@ -355,17 +364,20 @@ func (c *hubClient) Machines(ctx context.Context) ([]hubMachine, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/v1/machines", nil)
 	if err != nil {
-		return nil, err
+		return nil, wrapRedactedHTTPError("GET /api/v1/machines", err, c.token)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.client.Do(req)
+	resp, err := ext.CloneNoRedirectClient(c.client).Do(req)
 	if err != nil {
-		return nil, err
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, wrapRedactedHTTPError("GET /api/v1/machines", err, c.token)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHubMachinesBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("GET /api/v1/machines: read body: %w", err)
+		return nil, wrapRedactedHTTPError("GET /api/v1/machines: read body", err, c.token)
 	}
 	if len(raw) > maxHubMachinesBody {
 		return nil, fmt.Errorf("GET /api/v1/machines: response too large (>%d bytes)", maxHubMachinesBody)
@@ -376,5 +388,8 @@ func (c *hubClient) Machines(ctx context.Context) ([]hubMachine, error) {
 	var out struct {
 		Machines []hubMachine `json:"machines"`
 	}
-	return out.Machines, json.Unmarshal(raw, &out)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, wrapRedactedHTTPError("GET /api/v1/machines", err, c.token)
+	}
+	return out.Machines, nil
 }

@@ -42,7 +42,7 @@ const TAKEOVER_VIEWS = {
 export default function TakeoverAction(props: TakeoverActionProps) {
   const { kind } = resolveTakeover(props.session);
   const View = kind === "claude" || kind === "codex" ? TAKEOVER_VIEWS[kind] : null;
-  return View ? <View {...props} /> : null;
+  return View ? <View key={`${props.session.machine_id}/${props.session.session_id}`} {...props} /> : null;
 }
 
 function CodexTakeoverAction({
@@ -58,25 +58,40 @@ function CodexTakeoverAction({
   const [loading, setLoading] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
   const menu = useMenu();
   const path = `/machines/${enc(session.machine_id)}/codex/${enc(session.session_id)}/takeover`;
   const takeoverAvailable = Boolean(session.capabilities?.takeover);
   const canResume = Boolean(session.capabilities?.takeover?.can_resume);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     onPendingChange?.(Boolean(plan || loading || busy));
   }, [plan, loading, busy, onPendingChange]);
 
-  const commit = async (p: CodexTakeoverPlan, confirm: boolean) => {
+  const commit = async (p: CodexTakeoverPlan, confirm: boolean, holdLock = false) => {
+    if (!holdLock && busyRef.current) return;
     const body = takeoverBody(p, confirm);
     if (!body) return;
+    if (!holdLock) busyRef.current = true;
     setBusy(true);
     try {
       const result = await api<{ session: Session }>(path, { method: "POST", json: body });
       upsertSession({ ...result.session, machine_id: session.machine_id });
-      setPlan(null); setConfirmStop(false);
+      if (mountedRef.current) {
+        setPlan(null);
+        setConfirmStop(false);
+      }
       toast(t("chat-takeover.takeover_done"), "ok");
     } catch (e) {
+      if (!mountedRef.current) return;
       if (e instanceof ApiError && e.code === "codex_takeover_continue_only") {
         setPlan({ ...p, can_resume: false, reason: "encrypted_context" });
         setConfirmStop(false);
@@ -86,31 +101,46 @@ function CodexTakeoverAction({
         setConfirmStop(false);
         toast(errorText(e), "error");
       }
-    } finally { setBusy(false); }
+    } finally {
+      if (!holdLock) busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
   const prepare = async () => {
-    if (loading || busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setLoading(true);
     try {
       const result = await api<CodexTakeoverPlan>(path);
+      if (!mountedRef.current) return;
       setPlan(result);
       if (!result.can_resume) return;
       if (result.running || result.app_owned) { setConfirmStop(true); return; }
-      await commit(result, false);
-    } catch (e) { toast(errorText(e), "error"); }
-    finally { setLoading(false); }
+      await commit(result, false, true);
+    } catch (e) {
+      if (mountedRef.current) toast(errorText(e), "error");
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setLoading(false);
+    }
   };
 
   const continueNew = async () => {
-    if (loading || busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setLoading(true);
     try {
       const result = await api<CodexTakeoverPlan>(path);
+      if (!mountedRef.current) return;
       if (!result.can_resume) { setPlan(result); return; }
       launchAgent(continuationLaunch(result, session.machine_id, session.todo?.id));
-    } catch (e) { toast(errorText(e), "error"); }
-    finally { setLoading(false); }
+    } catch (e) {
+      if (mountedRef.current) toast(errorText(e), "error");
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setLoading(false);
+    }
   };
 
   const prepareRef = useRef(prepare);
@@ -134,7 +164,7 @@ function CodexTakeoverAction({
   }, [continueRequested]);
 
   const continueElsewhere = () => {
-    if (!plan) return;
+    if (!plan || busyRef.current) return;
     launchAgent(continuationLaunch(plan, session.machine_id, session.todo?.id));
     setPlan(null); setConfirmStop(false);
   };

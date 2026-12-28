@@ -202,7 +202,7 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 		ownersWithOutsideContent(prepared[0].SettingKey, "set", prepared[0].KeepsTier)) {
 		return denyGate(reasonOutsideContentSetting)
 	}
-	if reason := denyOutboundSender(ix); reason != "" {
+	if reason := denyOutboundSender(ix, caller.userSends); reason != "" {
 		return denyGate(reason)
 	}
 	switch strings.ToLower(canonicalInnerTool(ix.ToolName)) {
@@ -287,7 +287,7 @@ func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink boo
 	if privacySpaceOutbound() {
 		return denyGate("privacy_space_outbound_protected")
 	}
-	if reason := denyOutboundSender(ix); reason != "" {
+	if reason := denyOutboundSender(ix, false); reason != "" {
 		return denyGate(reason)
 	}
 	inner := strings.ToLower(canonicalInnerTool(ix.ToolName))
@@ -555,7 +555,7 @@ func EvaluateAgentCard(
 		return denyGate("privacy_space_outbound_protected")
 	}
 	if !isPreExecutionPersonaMessageSendPrompt(ix) {
-		if reason := denyOutboundSender(ix); reason != "" {
+		if reason := denyOutboundSender(ix, false); reason != "" {
 			return denyGate(reason)
 		}
 	}

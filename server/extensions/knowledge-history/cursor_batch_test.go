@@ -110,7 +110,7 @@ func TestCursorBatchCapsActiveSetAtMostTenAndPreservesSingleChatPagination(t *te
 		}
 		return history.HistoryPage{}, nil, false
 	}
-	fresh := NewDriver(ht.driver.host, "restart-2").newRun(ht.data)
+	fresh := testDriver(ht.driver.host, "restart-2").newRun(ht.data)
 	fresh.now, fresh.sleep = ht.clock.Now, ht.clock.Sleep
 	fresh.timeout = time.Minute
 	_ = fresh.runOnce(ctx2)
@@ -133,7 +133,7 @@ func TestCursorBatchCapsActiveSetAtMostTenAndPreservesSingleChatPagination(t *te
 		}
 		return history.HistoryPage{}, nil, false
 	}
-	fresh3 := NewDriver(ht.driver.host, "restart-3").newRun(ht.data)
+	fresh3 := testDriver(ht.driver.host, "restart-3").newRun(ht.data)
 	fresh3.now, fresh3.sleep = ht.clock.Now, ht.clock.Sleep
 	fresh3.timeout = time.Minute
 	if err := fresh3.runOnce(context.Background()); err != nil {

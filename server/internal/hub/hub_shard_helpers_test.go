@@ -614,7 +614,7 @@ func doArtifactNodeReq(t *testing.T, n *artifactMeshNode, host, method, path, to
 }
 
 func (n *artifactMeshNode) stop() {
-	n.h.stopPeerLinks()
+	n.h.peerComponent().StopPeerLinks()
 	n.cancel()
 	n.srv.CloseClientConnections()
 	n.srv.Close()
@@ -856,44 +856,38 @@ func (s *settingsStore) PutPushGradingLayer(_ context.Context, _, key, _, manage
 func (s *settingsStore) SetPushGradingSwitch(_ context.Context, baseKey, mirrorKey string, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	obj := map[string]any{"version": 1}
 	if raw, ok := s.vals[baseKey]; ok {
-		var obj map[string]any
 		if err := json.Unmarshal(raw, &obj); err != nil {
 			return err
 		}
-		obj["enabled"] = enabled
-		updated, err := json.Marshal(obj)
-		if err != nil {
-			return err
-		}
-		s.vals[baseKey] = updated
 	}
-	rawSwitch, _ := json.Marshal(enabled)
-	s.vals[mirrorKey] = rawSwitch
+	obj["enabled"] = enabled
+	s.vals[baseKey], _ = json.Marshal(obj)
+	s.vals[mirrorKey], _ = json.Marshal(enabled)
 	s.puts++
 	return nil
 }
 
 func (s *settingsStore) PutPushGradingBase(_ context.Context, baseKey, _, mirrorKey string, value any) error {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	var base struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if err := json.Unmarshal(raw, &base); err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.vals[baseKey] = raw
-	if base.Enabled != nil {
-		raw, _ := json.Marshal(*base.Enabled)
-		s.vals[mirrorKey] = raw
+	base := value.(pushGradingConfig)
+	if base.Enabled.Set && !base.Enabled.Null {
+		s.vals[mirrorKey], _ = json.Marshal(base.Enabled.Value)
+	} else if raw, ok := s.vals[baseKey]; ok {
+		var old pushGradingConfig
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return err
+		}
+		if old.Enabled.Set && !old.Enabled.Null {
+			base.Enabled = old.Enabled
+		}
 	}
 	s.puts++
-	return nil
+	var err error
+	s.vals[baseKey], err = json.Marshal(base)
+	return err
 }
 
 func (s *settingsStore) Settings(_ context.Context, keys []string) (map[string]json.RawMessage, error) {

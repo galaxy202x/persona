@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
@@ -402,7 +403,7 @@ func (s *Service) writeRelayLocked(ctx context.Context) error {
 	if s.relayLaterStore() == nil {
 		s.pruneRelayLaterLocked(now)
 	}
-	maps.DeleteFunc(s.relays.st.CardWakes, func(_ string, wake cardWake) bool { return now.Sub(wake.Msg.At) >= cardWakeKeep })
+	maps.DeleteFunc(s.relays.st.CardWakes, func(_ string, wake cardWake) bool { return now.Sub(wake.Msg.At) >= cardpolicy.CardWakeKeep })
 	s.relays.st.Fanout = s.sendFanout.Snapshot(now)
 	ctx, cancel := context.WithTimeout(ctx, relayWriteTimeout)
 	defer cancel()
@@ -883,6 +884,9 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	hold := s.shouldHoldSupervisionPushes(ctx, to, msg)
 	params := map[string]any{"session_id": to, "text": text, "message_source": source, "resume_only": true, holdPushesParam: hold,
 		"once_id": onceID} // every try of it under one id: the node sends it once (relay_once.go)
+	if err := s.accept.replyImages.LoadSignalImagesToParams(ctx, s.store(), params, msg.DecisionImageRefs); err != nil {
+		return superviseRoundReply{}, false, beforeNodeWrite(DeviceAssistantSend, err)
+	}
 	autonomy.PutContentTaint(params, msg.ContentTaint)
 	relaypriority.ApplyRelayInterject(params, msg.Interject, msg.Owner, relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(to, time.Now()),
 		msg.InterruptAttempted || relaypriority.DigestSignalsInterruptAttempted(msg.Signals))
@@ -1761,7 +1765,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		return fmt.Sprintf("Queued for %q: %d %s in the last %d minutes already (at most %d). It goes in at about %s (in %d min), once, after what waits before it (%d waiting); no need to send it again.%s", name, adm.count, adm.what, int(relayWindow.Minutes()), adm.limit, at.Format("15:04"), int(math.Ceil(time.Until(msg.Due).Minutes())), n, back), nil
 	}
 	interject := effectiveInterject && c.Status == proto.StatusWorking && !c.Starting &&
-		!s.relayReplacing(c.SessionID) && !s.relayHasUnresolvedSupervision(c.SessionID) &&
+		!s.relayReplacing(c.SessionID) &&
 		!s.logicalHistory().DirectionClearInProgress(ctx, c.MachineID, c.SessionID) &&
 		relaypriority.OwnerTurnPreemptAllowed(relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(c.SessionID, time.Now()), quote != nil)
 	running := c.Status == proto.StatusWorking || c.Starting

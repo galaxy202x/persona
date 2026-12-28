@@ -1,8 +1,24 @@
 // Wire types for the external source bindings and policies endpoints.
-import { ApiError, credentialOwner, enc, onCredentialChange } from "../../lib/api";
+import { api, ApiError, credentialOwner, enc, onCredentialChange } from "../../lib/api";
 import type { LeaderInfo } from "../../lib/direction-names";
-import { bindScopedAssistant, ownedAssistant } from "../../lib/scoped-assistant-api";
+import type {
+  Direction,
+  DirectionAgent,
+  DirectionCounts,
+  DirectionFiledSession,
+  DirectionTask,
+  DirectionTaskState,
+  DirectionTree,
+} from "../../lib/direction-tree";
+import { defaultManager, onDefaultManager, sameManager } from "../../lib/manager-choice";
+import { currentRoster } from "../../lib/managers";
+import { bindScopedAssistant, currentAssistant, ownedAssistant } from "../../lib/scoped-assistant-api";
+import { ScopedTreeFence, type ScopedTreeEnv } from "./direction-fence";
 import { onHubEvent } from "../../lib/store";
+import { taskDetailToTodoRow } from "../../lib/todo-domain-wire";
+import type { TodoWaitKind } from "../../lib/todo-wait-wire";
+import type { Todo } from "../../lib/todos";
+import type { TaskDetailRow } from "../tasks/types";
 
 export interface ExternalNode {
   kind: string;
@@ -144,8 +160,11 @@ function externalRefCanonicalKey(ref: ExternalRef): string {
   ]);
 }
 
-function externalClient(manager: string, family: "bindings" | "policies" | "policies-batch" | "directions") {
-  return bindScopedAssistant(ownedAssistant(manager), { kind: "external-sources", id: family });
+function externalClient(
+  manager: string | undefined,
+  family: "bindings" | "policies" | "policies-batch" | "directions" | "direction-task" | "direction-tree",
+) {
+  return bindScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, { kind: "external-sources", id: family });
 }
 
 function withQuery(path: string, params: Record<string, string | undefined>) {
@@ -455,8 +474,261 @@ export function effectiveExternalPolicy(manager: string, ref: ExternalRef, signa
   }), { signal });
 }
 
-export async function readExternalDirections(manager: string, signal?: AbortSignal) {
+export interface DirectionProgressSnapshot {
+  reached?: string;
+  doing?: string;
+  needs_you?: string;
+  links?: string[];
+  at?: string;
+}
+
+/** Wire fields returned by GET /api/v1/assistant/leaders (server/internal/assistant/directions.go leaderView). */
+export interface ExternalDirectionInfo extends LeaderInfo {
+  notes?: string;
+  notes_at?: string | null;
+  progress?: DirectionProgressSnapshot | null;
+}
+
+export async function readExternalDirections(
+  manager: string | undefined,
+  signal?: AbortSignal,
+  fresh = true,
+): Promise<ExternalDirectionInfo[]> {
+  const owner = credentialOwner();
   const client = externalClient(manager, "directions");
-  const result = await client.read<{ leaders: LeaderInfo[] }>("/assistant/leaders", { signal });
+  const result = await client.read<{ leaders: ExternalDirectionInfo[] }>("/assistant/leaders", { signal, fresh });
+  if (signal?.aborted || owner !== credentialOwner()) {
+    throw new DOMException("aborted", "AbortError");
+  }
   return result.leaders ?? [];
+}
+
+/**
+ * Reads at most one task detail for the direction summary's primary needs-you candidate.
+ * Always passes `fresh: true` so a new visit never reuses an in-flight read left behind by an earlier visit.
+ */
+export async function readDirectionTaskDetail(
+  manager: string | undefined,
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<{ todo: Todo | null; notFound?: boolean }> {
+  const owner = credentialOwner();
+  const client = externalClient(manager, "direction-task");
+  try {
+    const result = await client.read<{ task?: TaskDetailRow | null }>(`/tasks/${enc(taskId)}`, { signal, fresh: true });
+    if (signal?.aborted || owner !== credentialOwner()) {
+      throw new DOMException("aborted", "AbortError");
+    }
+    if (!result?.task) return { todo: null };
+    const row = taskDetailToTodoRow(result.task);
+    if (!row || row.id !== taskId) return { todo: null };
+    if (manager && row.manager && !sameManager(row.manager, manager)) return { todo: null };
+    return { todo: row.manager || !manager ? row : { ...row, manager } };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.code === "task_not_found") {
+      return { todo: null, notFound: true };
+    }
+    throw error;
+  }
+}
+
+// -- Scoped direction tree reads bound to (credentialOwner, manager, generation, seq) --
+
+const SCOPED_TREE_PATH = "/assistant/directions/tree";
+const VALID_TREE_STATES = new Set<DirectionTaskState>([
+  "needs_you",
+  "review",
+  "stuck",
+  "working",
+  "waiting",
+  "planned",
+  "queued",
+]);
+
+function scopedDirectionTreePath(): string {
+  try {
+    return localStorage.getItem("persona.sidebar-conversation-tree") === "0"
+      ? SCOPED_TREE_PATH
+      : `${SCOPED_TREE_PATH}?conversation_homes=1`;
+  } catch {
+    return `${SCOPED_TREE_PATH}?conversation_homes=1`;
+  }
+}
+
+const scopedTreeFence = new ScopedTreeFence();
+
+function invalidateScopedDirectionTrees() {
+  scopedTreeFence.invalidate();
+}
+
+onCredentialChange(invalidateScopedDirectionTrees);
+onDefaultManager(invalidateScopedDirectionTrees);
+
+/** Resets scoped direction tree generation and sequence tracking (primarily for tests). */
+export function resetScopedDirectionTrees() {
+  invalidateScopedDirectionTrees();
+}
+
+export function hasActiveTreeAgent(agents: readonly DirectionAgent[] | undefined): boolean {
+  if (!agents?.length) return false;
+  return agents.some((agent) => agent.state === "working" || hasActiveTreeAgent(agent.children));
+}
+
+function validScopedAgent(raw: unknown): raw is DirectionAgent {
+  return Boolean(raw) && typeof (raw as DirectionAgent).machine_id === "string" && typeof (raw as DirectionAgent).session_id === "string";
+}
+
+function normalizeScopedAgent(raw: DirectionAgent): DirectionAgent {
+  return {
+    ...raw,
+    title: raw.title ?? "",
+    state: raw.state ?? "",
+    children: Array.isArray(raw.children) ? raw.children.filter(validScopedAgent).map(normalizeScopedAgent) : [],
+  };
+}
+
+function normalizeScopedSession(raw: unknown): DirectionFiledSession | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Partial<Record<keyof DirectionFiledSession, unknown>>;
+  if (typeof r.machine_id !== "string" || !r.machine_id || typeof r.session_id !== "string" || !r.session_id) return undefined;
+  const at = typeof r.at === "string" && r.at ? r.at : undefined;
+  const agent = typeof r.agent === "string" && r.agent ? r.agent : undefined;
+  return {
+    machine_id: r.machine_id,
+    session_id: r.session_id,
+    title: typeof r.title === "string" ? r.title : "",
+    ...(agent ? { agent } : {}),
+    ...(r.assistant === true ? { assistant: true } : {}),
+    source: typeof r.source === "string" ? r.source : "",
+    ...(at ? { at } : {}),
+    state: typeof r.state === "string" ? r.state : "",
+  };
+}
+
+function normalizeScopedCounts(raw: unknown): DirectionCounts {
+  const c = (raw ?? {}) as Partial<Record<keyof DirectionCounts, unknown>>;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const user_check = n(c.user_check);
+  const waiting = n(c.waiting);
+  return {
+    working: n(c.working),
+    needs_you: n(c.needs_you),
+    stuck: n(c.stuck),
+    review: n(c.review),
+    ...(user_check > 0 ? { user_check } : {}),
+    ...(waiting > 0 ? { waiting } : {}),
+    planned: n(c.planned),
+  };
+}
+
+function normalizeScopedDirectionTree(raw: unknown): DirectionTree | null {
+  const wire = raw as { directions?: unknown } | null;
+  if (!Array.isArray(wire?.directions)) return null;
+  const directions: Direction[] = wire.directions
+    .filter((d): d is Direction => Boolean(d) && typeof (d as Direction).id === "string" && Boolean((d as Direction).id))
+    .map((d) => {
+      const counts = normalizeScopedCounts(d.counts);
+      const sessions = Array.isArray(d.sessions)
+        ? d.sessions.map(normalizeScopedSession).filter((s): s is DirectionFiledSession => s !== undefined)
+        : [];
+      const tasks: DirectionTask[] = (Array.isArray(d.tasks) ? d.tasks : [])
+        .filter((td): td is DirectionTask => Boolean(td) && typeof (td as DirectionTask).id === "string")
+        .map((td) => {
+          const state: DirectionTaskState =
+            td.state === "planned" && (td as { reason?: unknown }).reason === "queued"
+              ? "queued"
+              : VALID_TREE_STATES.has(td.state)
+                ? td.state
+                : "working";
+          const wait_kind =
+            state === "waiting" && typeof td.wait_kind === "string" && td.wait_kind
+              ? (td.wait_kind as TodoWaitKind)
+              : undefined;
+          return {
+            id: td.id,
+            title: td.title ?? "",
+            state,
+            ...(wait_kind ? { wait_kind } : {}),
+            agents: (Array.isArray(td.agents) ? td.agents : []).filter(validScopedAgent).map(normalizeScopedAgent),
+          };
+        });
+      // Strictly preserve the hub's live `running` flag; never treat task state `working` as active execution.
+      const running =
+        typeof d.running === "boolean"
+          ? d.running
+          : tasks.some((td) => hasActiveTreeAgent(td.agents)) || sessions.some((s) => s.state === "working");
+      return {
+        id: d.id,
+        name: typeof d.name === "string" ? d.name : "",
+        ...(d.secretary ? { secretary: true } : {}),
+        counts,
+        running,
+        tasks,
+        ...(sessions.length > 0 ? { sessions } : {}),
+      };
+    });
+  return { directions };
+}
+
+export interface ScopedDirectionTreeSnapshot {
+  readonly owner: string;
+  readonly manager: string;
+  readonly generation: number;
+  readonly seq: number;
+  readonly tree: DirectionTree | null;
+}
+
+export type ScopedDirectionTreeRead =
+  | { status: "stale" }
+  | { status: "ready"; snapshot: ScopedDirectionTreeSnapshot; tree: DirectionTree }
+  | { status: "unavailable"; snapshot: ScopedDirectionTreeSnapshot };
+
+/**
+ * Reads GET /api/v1/assistant/directions/tree bound to `(credentialOwner, manager, generation, seq)`.
+ * Any scope switch (identity, default manager, explicit manager) or newer sequence discards late responses
+ * even across route remounts.
+ */
+export async function readScopedDirectionTree(
+  manager: string | undefined,
+  signal?: AbortSignal,
+): Promise<ScopedDirectionTreeRead> {
+  const owner = credentialOwner();
+  const path = scopedDirectionTreePath();
+  const initialRoster = currentRoster();
+  const explicit = Boolean(manager);
+  const targetManager = manager ?? initialRoster?.default ?? defaultManager();
+  const handle = scopedTreeFence.begin(owner, targetManager, explicit);
+  const env = (): ScopedTreeEnv => ({
+    owner: credentialOwner(),
+    defaultManager: currentRoster()?.default ?? defaultManager(),
+    aborted: Boolean(signal?.aborted),
+  });
+
+  try {
+    const useScopedClient = initialRoster !== null || explicit;
+    const raw = useScopedClient
+      ? await externalClient(manager, "direction-tree").read<unknown>(path, { signal, fresh: true })
+      : await api<unknown>(path, { signal, dedupe: false });
+    if (!scopedTreeFence.isCurrent(handle, env())) return { status: "stale" };
+    if (!useScopedClient) {
+      const settledRoster = currentRoster();
+      if (settledRoster && settledRoster.default !== targetManager) return { status: "stale" };
+    }
+    if (!scopedTreeFence.accept(handle, env())) return { status: "stale" };
+    const tree = normalizeScopedDirectionTree(raw);
+    const snapshot: ScopedDirectionTreeSnapshot = {
+      owner: handle.owner,
+      manager: targetManager,
+      generation: handle.generation,
+      seq: handle.seq,
+      tree,
+    };
+    return tree ? { status: "ready", snapshot, tree } : { status: "unavailable", snapshot };
+  } catch {
+    if (!scopedTreeFence.isCurrent(handle, env())) return { status: "stale" };
+    return {
+      status: "unavailable",
+      snapshot: { owner: handle.owner, manager: targetManager, generation: handle.generation, seq: handle.seq, tree: null },
+    };
+  }
 }

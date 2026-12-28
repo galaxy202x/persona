@@ -671,7 +671,7 @@ func (s *Service) todoReadySignal(ctx context.Context, candidate Todo) (supervis
 	}
 	// The sweep takes a snapshot before reading the plans and prerequisites. A workspace waiter can
 	// finish its automatic dispatch in the meantime. Its cleared queue is no longer a request to start it.
-	if s.isWorkspaceDispatching(candidate.ID) {
+	if s.tasks.workspaces.Dispatching(candidate.ID) {
 		return superviseSignal{}, false, nil
 	}
 	current, ok := s.todoNow(candidate.ID)

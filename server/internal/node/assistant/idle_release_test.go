@@ -76,7 +76,6 @@ type idleReleaseProc struct {
 
 func (p *idleReleaseProc) W122Agent() string               { return p.agent }
 func (p *idleReleaseProc) W122Attributable() bool          { return true }
-func (p *idleReleaseProc) W122Compacting() bool            { return p.compacting }
 func (p *idleReleaseProc) W122Busy() bool                  { return false }
 func (p *idleReleaseProc) W122Manual() bool                { return false }
 func (p *idleReleaseProc) W122ControlsLen() int            { return 0 }
@@ -146,3 +145,21 @@ func TestIdleReleaseTimeAndThreshold(t *testing.T) {
 		t.Fatal("a release policy let a process with background tasks go")
 	}
 }
+
+type interactiveCompactProc struct{ *idleReleaseProc }
+
+func (p *interactiveCompactProc) W122Compacting() (bool, bool) { return p.compacting, true }
+
+func TestInteractiveCompactionReapWindow(t *testing.T) {
+	now := time.Now()
+	p := &idleReleaseProc{lastActive: now, compacting: true}
+	reap := func(proc Proc, elapsed time.Duration) bool {
+		return ReapableWith(proc, now.Add(elapsed), false, IdleTimeout, TaskMaxIdle, InputKeep)
+	}
+	interactive := &interactiveCompactProc{p}
+	if reap(interactive, 13*time.Minute) || !reap(interactive, 17*time.Minute) || !reap(p, 11*time.Minute) {
+		t.Fatal("the interactive bridge needs its full wait with a bounded fallback only for that bridge")
+	}
+}
+
+func (p *idleReleaseProc) W122Compacting() (bool, bool) { return p.compacting, false }

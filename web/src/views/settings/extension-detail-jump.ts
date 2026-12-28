@@ -8,7 +8,6 @@ import { EXTENSIONS_CHANGED } from "../../lib/extension-prompts";
 import type { HubExtension } from "../../lib/extensions";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { integrationHref, integrationScope, type IntegrationsRoute } from "../../lib/settings-href";
-import { useStore } from "../../lib/store";
 
 export type OpenIntegrationHandler = (next: IntegrationsRoute, action?: "push" | "replace" | "root") => void;
 
@@ -129,7 +128,7 @@ export function useInstalledExtensionsForManager(
 ): ManagerExtensionCatalog | null {
   const owner = normalizeToken(managerId);
   const authOwner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
-  const extensionsPath = useStore((s) => extRoot(s.features));
+  const extensionsPath = extRoot();
   const [catalog, setCatalog] = useState<ManagerExtensionCatalog | null>(null);
   const [eventTick, setEventTick] = useState(0);
 

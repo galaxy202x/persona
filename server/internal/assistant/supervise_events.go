@@ -356,6 +356,9 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 	if len(runs) > 0 {
 		run = runs[0]
 	}
+	if directiveAt := s.turnDirectiveAt(ctx, t.ID); !directiveAt.IsZero() && !work.After(directiveAt) {
+		return true
+	}
 	e, ok := s.turnOf(ctx, t.ID)
 	closed, keepAutoHold, untold := false, false, false
 	g := superviseSignal{Todo: t.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano), Detail: ownerWaitDetail(reason)}

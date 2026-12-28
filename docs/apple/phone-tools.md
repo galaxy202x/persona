@@ -57,7 +57,7 @@ Each call goes to one of them (`callPhoneWithWait` in `server/internal/hub/hub.g
   (`docs/architecture/core-and-modules.md`, "Health").
 - **Health and workout tools prefer iOS and skip iPadOS**: HealthKit tools (`phone_health_*`, `phone_workouts_*`,
   `phone_workout_*`, `phone_medications`) skip `iPadOS` devices (identified from `client_hello.os.name`, saved `hub.client_apps`, or push
-  device kind) and prefer `iOS` (iPhone) devices for both live routing and silent-push wake (`phone_health_route.go`).
+  device kind) and prefer `iOS` (iPhone) devices for both live routing and silent-push wake (`server/internal/hub/phone_tool_policy.go`, `server/internal/hub/phone_primary.go`).
   When a paired iPhone is offline or fails to wake while an iPad stays connected, the hub reports the iPhone's
   offline/wake failure instead of falling back to the connected iPad's `tools/phone_tool_not_offered.md`. When only an
   iPad is connected and no paired HealthKit-capable phone exists, the hub returns `tools/phone_health_no_ios_device.md`.

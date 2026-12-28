@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
+	"pgregory.net/rapid"
 )
 
 func TestConcurrentBackendWorkspacePreparesShareOneColdMirrorFetch(t *testing.T) {
@@ -212,5 +214,250 @@ func TestRepoMirrorCommandBudgetStartsAfterAdmission(t *testing.T) {
 			t.Fatalf("mirror command error = %v with outer context error %v", err, ctx.Err())
 		}
 		assertRemoteFetchIdle(t, &n.state.remoteFetches)
+	})
+}
+
+func TestRepoMirrorLiveCallerDoesNotInheritCanceledFlight(t *testing.T) {
+	home := workspaceTemp(t)
+	remote := workspaceRemote(t, "main")
+
+	entered1 := make(chan struct{})
+	canceled1 := make(chan struct{})
+	release1 := make(chan struct{})
+	var fetchCalls atomic.Int32
+
+	n := testService(&Service{home: home, dir: filepath.Join(home, ".persona"), state: &State{mirrors: mirrorManager{
+		beforeFetch: func(ctx context.Context, _ string) error {
+			if fetchCalls.Add(1) == 1 {
+				close(entered1)
+				<-ctx.Done()
+				close(canceled1)
+				<-release1
+				return ctx.Err()
+			}
+			return nil
+		},
+	}}})
+
+	req := repository.MirrorEnsureRequest{
+		RepoID:   "web",
+		Identity: testRepoIdentity(t, "web"),
+		CloneURL: remote,
+	}
+
+	ctxA, cancelA := context.WithCancel(t.Context())
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := n.ensureRepoMirror(ctxA, req)
+		doneA <- err
+	}()
+
+	select {
+	case <-entered1:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first caller never entered fetch")
+	}
+
+	// Cancel the sole waiter while the flight is winding down.
+	cancelA()
+	select {
+	case err := <-doneA:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled caller got err=%v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled caller did not return")
+	}
+	select {
+	case <-canceled1:
+	case <-time.After(5 * time.Second):
+		t.Fatal("flight context was not canceled when last waiter left")
+	}
+
+	// A live caller arriving while the canceled flight is still winding down
+	// must NOT coalesce onto it and inherit context.Canceled.
+	type outcome struct {
+		info repository.MirrorInfo
+		err  error
+	}
+	doneB := make(chan outcome, 1)
+	go func() {
+		info, err := n.ensureRepoMirror(t.Context(), req)
+		doneB <- outcome{info, err}
+	}()
+
+	// Give Caller B a brief window to reach m.flights before releasing the winding-down flight.
+	<-time.After(40 * time.Millisecond)
+	close(release1)
+
+	select {
+	case got := <-doneB:
+		if got.err != nil {
+			t.Fatalf("live caller failed after prior flight canceled: %v", got.err)
+		}
+		if !got.info.Exists || got.info.HeadCommit == "" {
+			t.Fatalf("live caller got incomplete mirror info: %+v", got.info)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("live caller timed out")
+	}
+
+	if calls := fetchCalls.Load(); calls != 2 {
+		t.Fatalf("expected 2 fetch attempts (canceled + fresh), got %d", calls)
+	}
+	n.state.mirrors.mu.Lock()
+	remaining := len(n.state.mirrors.flights)
+	n.state.mirrors.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("leaked %d flight entries after completion", remaining)
+	}
+}
+
+func TestRepoMirrorPreCanceledContextDoesNotStartFlight(t *testing.T) {
+	home := workspaceTemp(t)
+	remote := workspaceRemote(t, "main")
+
+	var fetchCalls atomic.Int32
+	n := testService(&Service{home: home, dir: filepath.Join(home, ".persona"), state: &State{mirrors: mirrorManager{
+		beforeFetch: func(_ context.Context, _ string) error {
+			fetchCalls.Add(1)
+			return nil
+		},
+	}}})
+
+	req := repository.MirrorEnsureRequest{
+		RepoID:   "precanceled",
+		Identity: testRepoIdentity(t, "precanceled"),
+		CloneURL: remote,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := n.ensureRepoMirror(ctx, req)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled ensureRepoMirror got err=%v, want context.Canceled", err)
+	}
+	// Verify no background flight was left running for the pre-canceled caller.
+	n.state.mirrors.mu.Lock()
+	_, active := n.state.mirrors.flights[string(req.RepoID)]
+	n.state.mirrors.mu.Unlock()
+	if active || fetchCalls.Load() != 0 {
+		t.Fatalf("pre-canceled context spawned a background flight (active=%v fetchCalls=%d)", active, fetchCalls.Load())
+	}
+}
+
+func TestRepoMirrorRapidCancelAndLiveCallers(t *testing.T) {
+	home := workspaceTemp(t)
+	remote := workspaceRemote(t, "main")
+	var seq atomic.Int32
+
+	rapid.Check(t, func(rt *rapid.T) {
+		nCancel := rapid.IntRange(1, 3).Draw(rt, "nCancel")
+		nLive := rapid.IntRange(1, 3).Draw(rt, "nLive")
+		forceLive := rapid.Bool().Draw(rt, "forceLive")
+
+		repoID := repository.RepositoryID(fmt.Sprintf("r-%d", seq.Add(1)))
+		entered := make(chan struct{})
+		var enteredOnce sync.Once
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+
+		n := testService(&Service{home: home, dir: filepath.Join(home, ".persona"), state: &State{mirrors: mirrorManager{
+			beforeFetch: func(ctx context.Context, _ string) error {
+				first := false
+				enteredOnce.Do(func() {
+					first = true
+					close(entered)
+				})
+				if first {
+					select {
+					case <-ctx.Done():
+						<-release
+						return ctx.Err()
+					case <-release:
+					}
+				}
+				return nil
+			},
+		}}})
+
+		baseReq := repository.MirrorEnsureRequest{
+			RepoID:   repoID,
+			Identity: testRepoIdentity(t, string(repoID)),
+			CloneURL: remote,
+		}
+
+		// Launch canceling callers first.
+		cancels := make([]context.CancelFunc, nCancel)
+		cancelDone := make([]chan error, nCancel)
+		for i := range nCancel {
+			cctx, ccancel := context.WithCancel(t.Context())
+			cancels[i] = ccancel
+			cancelDone[i] = make(chan error, 1)
+			go func(ch chan error) {
+				_, err := n.ensureRepoMirror(cctx, baseReq)
+				ch <- err
+			}(cancelDone[i])
+		}
+
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			releaseOnce.Do(func() { close(release) })
+			rt.Fatal("initial flight never entered fetch")
+		}
+
+		// Cancel all initial callers and confirm they exit.
+		for _, c := range cancels {
+			c()
+		}
+		for i, ch := range cancelDone {
+			select {
+			case err := <-ch:
+				if !errors.Is(err, context.Canceled) {
+					releaseOnce.Do(func() { close(release) })
+					rt.Fatalf("canceled caller %d got err=%v, want Canceled", i, err)
+				}
+			case <-time.After(5 * time.Second):
+				releaseOnce.Do(func() { close(release) })
+				rt.Fatalf("canceled caller %d did not return", i)
+			}
+		}
+
+		// Launch live callers while the canceled flight is still blocked on release.
+		liveReq := baseReq
+		liveReq.Force = forceLive
+		liveErrs := make([]chan error, nLive)
+		for i := range nLive {
+			liveErrs[i] = make(chan error, 1)
+			go func(ch chan error) {
+				info, err := n.ensureRepoMirror(t.Context(), liveReq)
+				if err == nil && (!info.Exists || info.HeadCommit == "") {
+					err = errors.New("incomplete mirror info")
+				}
+				ch <- err
+			}(liveErrs[i])
+		}
+
+		<-time.After(15 * time.Millisecond)
+		releaseOnce.Do(func() { close(release) })
+
+		for i, ch := range liveErrs {
+			select {
+			case err := <-ch:
+				if err != nil {
+					rt.Fatalf("live caller %d failed: %v", i, err)
+				}
+			case <-time.After(15 * time.Second):
+				rt.Fatalf("live caller %d timed out", i)
+			}
+		}
+
+		n.state.mirrors.mu.Lock()
+		rem := len(n.state.mirrors.flights)
+		n.state.mirrors.mu.Unlock()
+		if rem != 0 {
+			rt.Fatalf("flight map leaked %d entries", rem)
+		}
 	})
 }

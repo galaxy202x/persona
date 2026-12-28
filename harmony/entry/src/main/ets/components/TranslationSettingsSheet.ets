@@ -34,25 +34,54 @@ export struct TranslationSettingsSheet {
   private mounted: boolean = false;
   private syncingDraft: boolean = false;
   private loadSeq: number = 0;
+  private modelSeq: number = 0;
+  private saveSeq: number = 0;
+  private lastScope: string = '';
+  private lastModel: ClientModel | undefined = undefined;
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.lastScope = this.model.scope();
+    this.lastModel = this.model;
     this.loadAll();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
     this.loadSeq++;
+    this.modelSeq++;
+    this.saveSeq++;
+    this.loading = false;
   }
 
   @Monitor('active')
   onActiveChanged(): void {
-    if (this.active && this.mounted) this.loadAll();
+    if (!this.mounted) return;
+    if (this.active) {
+      this.loadAll();
+    } else {
+      this.loadSeq++;
+      this.modelSeq++;
+      this.saveSeq++;
+      this.loading = false;
+    }
   }
 
-  @Monitor('model.profile', 'model.connected')
+  @Monitor('model', 'model.profile', 'model.connected', 'model.rosterDefaultId')
   onOwnerChanged(): void {
-    if (this.active && this.mounted) this.loadAll();
+    if (!this.mounted) return;
+    const scope = this.model.scope();
+    if (this.lastModel !== this.model || scope !== this.lastScope) {
+      this.lastModel = this.model;
+      this.lastScope = scope;
+      this.loadSeq++;
+      this.modelSeq++;
+      this.saveSeq++;
+      this.loading = false;
+      this.modelSummary = '';
+      this.modelPurposeRow = {};
+    }
+    if (this.active) this.loadAll();
   }
 
   private applyStoreDraft(): void {
@@ -71,23 +100,32 @@ export struct TranslationSettingsSheet {
     if (!this.mounted || !this.active) return;
     const owner = this.model;
     const seq = ++this.loadSeq;
+    const modelSeq = ++this.modelSeq;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const current = (): boolean =>
+      this.mounted && this.active && this.model === owner && owner.owns(generation, scope) && seq === this.loadSeq;
+    this.loading = false;
     await owner.loadTranslationLocalPrefs();
-    if (!this.mounted || seq !== this.loadSeq) return;
+    if (!this.mounted || !this.active || this.model !== owner || scope !== owner.scope() || seq !== this.loadSeq) return;
     this.applyStoreDraft();
-    if (!owner.connected && !owner.demo) return;
+    if (!owner.connected && !owner.demo) {
+      this.loading = false;
+      return;
+    }
     this.loading = true;
     try {
       await owner.fetchTranslatePrefs();
-      if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope) || seq !== this.loadSeq) return;
+      if (!current()) return;
       this.applyStoreDraft();
     } catch (_) {
       // Offline/legacy hubs keep device-local fallback cleanly without breaking local Reply Display Mode.
+      if (!current()) return;
     } finally {
-      if (this.mounted && seq === this.loadSeq) this.loading = false;
+      if (seq === this.loadSeq) this.loading = false;
     }
-    this.loadModelSummary(owner, seq, generation, scope).catch(() => {});
+    if (!current()) return;
+    this.loadModelSummary(owner, modelSeq, generation, scope).catch(() => {});
   }
 
   private defaultManagerId(owner: ClientModel = this.model): string {
@@ -95,8 +133,10 @@ export struct TranslationSettingsSheet {
     return owner.profile.manager;
   }
 
-  private async loadModelSummary(owner: ClientModel, seq: number, generation: number, scope: string): Promise<void> {
-    if (!owner.connected && !owner.demo) return;
+  private async loadModelSummary(owner: ClientModel, modelSeq: number, generation: number, scope: string): Promise<void> {
+    const admit = (): boolean =>
+      this.mounted && this.active && this.model === owner && owner.owns(generation, scope) && modelSeq === this.modelSeq;
+    if (!admit() || (!owner.connected && !owner.demo)) return;
     try {
       const targetManager = this.defaultManagerId(owner);
       let modelOwner: ClientModel = owner;
@@ -105,10 +145,10 @@ export struct TranslationSettingsSheet {
         ref.group = owner.profile.id;
         ref.manager = targetManager;
         modelOwner = await owner.viewFor(ref);
-        if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope) || seq !== this.loadSeq) return;
+        if (!admit()) return;
       }
-      const detail = await modelOwner.repo().call('/api/v1/model-config/purposes/translate');
-      if (!this.mounted || !this.active || this.model !== owner || !owner.owns(generation, scope) || seq !== this.loadSeq) return;
+      const detail = await modelOwner.repo().call('/api/v1/model-config/purposes/translate', 'GET', {}, '', admit);
+      if (!admit()) return;
       const purpose = Wire.object(detail, 'purpose');
       this.modelPurposeRow = purpose;
       const effective = Wire.object(purpose, 'effective');
@@ -119,7 +159,7 @@ export struct TranslationSettingsSheet {
       const providerLabel = providerRow ? Wire.text(providerRow, 'name', providerId) : providerId;
       this.modelSummary = [providerLabel, modelId].filter((value: string) => !!value).join(' · ');
     } catch (_) {
-      if (this.mounted && seq === this.loadSeq) {
+      if (admit()) {
         this.modelPurposeRow = {};
         this.modelSummary = '';
       }
@@ -155,6 +195,15 @@ export struct TranslationSettingsSheet {
   }
 
   private async commitPrefs(next: TranslationPrefsData): Promise<void> {
+    if (!this.mounted || !this.active || this.store.savingPrefs) return;
+    const owner = this.model;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    this.loadSeq++;
+    this.loading = false;
+    const saveSeq = ++this.saveSeq;
+    const stillCurrent = (): boolean =>
+      this.mounted && this.active && this.model === owner && owner.owns(generation, scope) && saveSeq === this.saveSeq;
     this.syncingDraft = true;
     try {
       this.translateEnabled = next.enabled;
@@ -163,13 +212,19 @@ export struct TranslationSettingsSheet {
     } finally {
       this.syncingDraft = false;
     }
-    const ok = await this.model.saveTranslatePrefs(next);
-    if (!ok && this.mounted) {
+    let ok = false;
+    try {
+      ok = await owner.saveTranslatePrefs(next);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok && stillCurrent()) {
       this.applyStoreDraft();
     }
   }
 
   private openModelEditor(): void {
+    if (!this.mounted || !this.active) return;
     Haptics.tap();
     this.onOpenModel('translate', tr('settings_translation_model'), this.modelPurposeRow, this.defaultManagerId());
   }

@@ -142,94 +142,109 @@ func TestPaymentLimitsPartialAndVoidHistory(t *testing.T) {
 // allocation algorithm. Independently apply every suggested transfer to
 // signed positions, then verify that the ledger has actually settled.
 func TestSplitAndSettlementProperties(t *testing.T) {
-	random := rand.New(rand.NewPCG(42547, 2026))
-	var sawRefund, sawTie, sawMany, sawFree bool
-	for trial := range 480 {
-		g := Group{Places: trial % 4}
-		for i := range 2 + random.IntN(MaxMembers-1) {
-			g.Names = append(g.Names, fmt.Sprintf("Traveler %d", i+1))
-		}
-		balances := make([]int64, len(g.Names))
-		var charges []Charge
-		for step := range 1 + random.IntN(24) {
-			price := random.Int64N(maxCharge + 1)
-			if step == 0 {
-				price = int64(trial % 11)
+	coverage := map[string]int{}
+	for seed := uint64(0); seed < 12; seed++ {
+		random := rand.New(rand.NewPCG(42547, 2026+seed))
+		for trial := range 40 {
+			g := Group{Places: trial % 4}
+			for i := range 2 + random.IntN(MaxMembers-1) {
+				g.Names = append(g.Names, fmt.Sprintf("Traveler %d", i+1))
 			}
-			if random.IntN(2) == 0 {
-				price = -price
-			}
-			sawRefund = sawRefund || price < 0
-			sawFree = sawFree || price == 0
-			rule := Rule{Payer: 1 + random.IntN(len(g.Names)), Method: Weighted}
-			var weight int64
-			for i := range g.Names {
-				n := 1 + random.IntN(MaxWeight)
+			balances := make([]int64, len(g.Names))
+			var charges []Charge
+			for step := range 1 + random.IntN(24) {
+				price := random.Int64N(maxCharge + 1)
 				if step == 0 {
-					n = 1
-					sawTie = true
+					price = int64(trial % 11)
 				}
-				weight += int64(n)
-				rule.Shares = append(rule.Shares, Share{Member: i + 1, Weight: n})
-			}
-			c, err := g.Split(g.Format(price), rule)
-			if err != nil || c.Price != price {
-				t.Fatal(trial, c, err)
-			}
-			var sum int64
-			balances[rule.Payer-1] += price
-			for i, part := range c.Parts {
-				sum += part
-				errorUnits := part*weight - price*int64(rule.Shares[i].Weight)
-				if errorUnits <= -weight || errorUnits >= weight || part < min(0, price) || part > max(0, price) {
-					t.Fatal(trial, price, c, rule)
+				if random.IntN(2) == 0 {
+					price = -price
 				}
-				balances[i] -= part
+				if price < 0 {
+					coverage["refund"]++
+				}
+				if price == 0 {
+					coverage["free"]++
+				}
+				rule := Rule{Payer: 1 + random.IntN(len(g.Names)), Method: Weighted}
+				var weight int64
+				for i := range g.Names {
+					n := 1 + random.IntN(MaxWeight)
+					if step == 0 {
+						n = 1
+						coverage["tie"]++
+					}
+					weight += int64(n)
+					rule.Shares = append(rule.Shares, Share{Member: i + 1, Weight: n})
+				}
+				c, err := g.Split(g.Format(price), rule)
+				if err != nil || c.Price != price {
+					t.Fatal(trial, c, err)
+				}
+				var sum int64
+				balances[rule.Payer-1] += price
+				for i, part := range c.Parts {
+					sum += part
+					errorUnits := part*weight - price*int64(rule.Shares[i].Weight)
+					if errorUnits <= -weight || errorUnits >= weight || part < min(0, price) || part > max(0, price) {
+						t.Fatal(trial, price, c, rule)
+					}
+					balances[i] -= part
+				}
+				if sum != price {
+					t.Fatal(trial, price, sum)
+				}
+				random.Shuffle(len(rule.Shares), func(i, j int) { rule.Shares[i], rule.Shares[j] = rule.Shares[j], rule.Shares[i] })
+				other, err := g.Split(g.Format(price), rule)
+				if err != nil || !reflect.DeepEqual(other, c) {
+					t.Fatal("permutation changed rounding", trial, err)
+				}
+				charges = append(charges, c)
 			}
-			if sum != price {
-				t.Fatal(trial, price, sum)
+			result, err := g.Balances(charges, nil)
+			if err != nil || len(result.Suggestions) >= len(balances) {
+				t.Fatal(trial, result, err)
 			}
-			random.Shuffle(len(rule.Shares), func(i, j int) { rule.Shares[i], rule.Shares[j] = rule.Shares[j], rule.Shares[i] })
-			other, err := g.Split(g.Format(price), rule)
-			if err != nil || !reflect.DeepEqual(other, c) {
-				t.Fatal("permutation changed rounding", trial, err)
+			if len(result.Suggestions) >= 6 {
+				coverage["many"]++
 			}
-			charges = append(charges, c)
-		}
-		result, err := g.Balances(charges, nil)
-		if err != nil || len(result.Suggestions) >= len(balances) {
-			t.Fatal(trial, result, err)
-		}
-		sawMany = sawMany || len(result.Suggestions) >= 6
-		for i, n := range balances {
-			if result.Balances[i].Net != g.Format(n) {
-				t.Fatal(trial, n, result.Balances[i])
+			for i, n := range balances {
+				if result.Balances[i].Net != g.Format(n) {
+					t.Fatal(trial, n, result.Balances[i])
+				}
 			}
-		}
-		var history []Payment
-		for _, p := range result.Suggestions {
-			n, err := minor(p.Amount, g.Places, maxTransfer)
-			if err != nil || n <= 0 || balances[p.From-1] > -n || balances[p.To-1] < n {
-				t.Fatal(trial, p, err)
+			var history []Payment
+			for _, p := range result.Suggestions {
+				n, err := minor(p.Amount, g.Places, maxTransfer)
+				if err != nil || n <= 0 || balances[p.From-1] > -n || balances[p.To-1] < n {
+					t.Fatal(trial, p, err)
+				}
+				balances[p.From-1] += n
+				balances[p.To-1] -= n
+				history, err = g.Record(charges, history, p)
+				if err != nil {
+					t.Fatal(trial, err)
+				}
 			}
-			balances[p.From-1] += n
-			balances[p.To-1] -= n
-			history, err = g.Record(charges, history, p)
-			if err != nil {
-				t.Fatal(trial, err)
+			for _, n := range balances {
+				if n != 0 {
+					t.Fatal(trial, n)
+				}
 			}
-		}
-		for _, n := range balances {
-			if n != 0 {
-				t.Fatal(trial, n)
+			settled, err := g.Balances(charges, history)
+			if err != nil || settled.Outstanding != g.Format(0) || len(settled.Suggestions) != 0 {
+				t.Fatal(trial, settled, err)
 			}
-		}
-		settled, err := g.Balances(charges, history)
-		if err != nil || settled.Outstanding != g.Format(0) || len(settled.Suggestions) != 0 {
-			t.Fatal(trial, settled, err)
+			coverage["trial"]++
 		}
 	}
-	if !sawRefund || !sawTie || !sawMany || !sawFree {
-		t.Fatal("missing generated case")
+	for _, key := range []string{"trial", "refund", "free", "tie", "many"} {
+		if coverage[key] == 0 {
+			t.Fatalf("missing generated case %q: %v", key, coverage)
+		}
 	}
+	if coverage["trial"] != 480 {
+		t.Fatalf("trials: %v", coverage)
+	}
+	t.Logf("coverage %v", coverage)
 }

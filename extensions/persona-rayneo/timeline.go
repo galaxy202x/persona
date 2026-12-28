@@ -71,6 +71,68 @@ func zoneOf(tz string) *time.Location {
 	}
 	return time.FixedZone("UTC+8", 28800)
 }
+
+func dateBefore(y int, m time.Month, d, targetYear int, targetMonth time.Month, targetDay int) bool {
+	if y != targetYear {
+		return y < targetYear
+	}
+	if m != targetMonth {
+		return m < targetMonth
+	}
+	return d < targetDay
+}
+
+// localDayStart returns the first instant whose local calendar date is on or
+// after the requested date in z. It handles skipped midnights, repeated
+// midnights from backward transitions, and dates skipped entirely by a zone
+// change.
+func localDayStart(year int, month time.Month, day int, z *time.Location) time.Time {
+	target := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	// Every real offset is within a day, so this window brackets the first
+	// matching instant even across a skipped or repeated local date.
+	limit := target.Add(48 * time.Hour)
+	t := target.Add(-48 * time.Hour).In(z)
+	for range 32 {
+		if y, m, d := t.Date(); !dateBefore(y, m, d, year, month, day) {
+			return t
+		}
+		_, offset := t.Zone()
+		candidate := target.Add(-time.Duration(offset) * time.Second).In(z)
+		_, periodEnd := t.ZoneBounds()
+		if periodEnd.IsZero() || periodEnd.After(limit) {
+			periodEnd = limit.In(z)
+		}
+		if !candidate.Before(t) && candidate.Before(periodEnd) &&
+			!dateBefore(candidate.Year(), candidate.Month(), candidate.Day(), year, month, day) {
+			return candidate
+		}
+		if !periodEnd.After(t) {
+			break
+		}
+		t = periodEnd.In(z)
+	}
+	return time.Date(year, month, day, 0, 0, 0, 0, z).In(z)
+}
+
+// localDayBounds returns the [start, end) window of the local calendar date.
+// A date skipped entirely by a time zone change has an empty window.
+func localDayBounds(year int, month time.Month, day int, z *time.Location) (time.Time, time.Time) {
+	start := localDayStart(year, month, day, z)
+	next := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
+	return start, localDayStart(next.Year(), next.Month(), next.Day(), z)
+}
+
+func localDayEnd(start time.Time) time.Time {
+	y, m, d := start.Date()
+	next := time.Date(y, m, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
+	return localDayStart(next.Year(), next.Month(), next.Day(), start.Location())
+}
+
+func calendarDate(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
 func stamp(ms int64, z *time.Location) string { return time.UnixMilli(ms).In(z).Format("15:04") }
 func span(g segment, z *time.Location) string {
 	a, b := stamp(g.From, z), stamp(g.To, z)
@@ -167,7 +229,7 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 	}
 	z := zoneOf(r.TZ)
 	now := time.Now().In(z)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, z)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	oldest := today.AddDate(0, 0, 1-timelineKeep)
 	st := readerState{}
 	if r.DecodeState(&st) != nil || !st.valid() {
@@ -179,7 +241,7 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 	d := today
 	if st.Day != "" {
 		var err error
-		d, err = time.ParseInLocation(time.DateOnly, st.Day, z)
+		d, err = time.Parse(time.DateOnly, st.Day)
 		if err != nil || d.Before(oldest) || d.After(today) {
 			return nil, invalidPage()
 		}
@@ -203,7 +265,7 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		}
 		switch a {
 		case "date", "week":
-			day, err := time.ParseInLocation(time.DateOnly, r.Values[a], z)
+			day, err := time.Parse(time.DateOnly, r.Values[a])
 			if err != nil || day.Before(oldest) || day.After(today) {
 				return nil, invalidPage()
 			}
@@ -280,12 +342,15 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		}
 	}
 	base := s.readerArchive()
+	dayStart, dayEnd := localDayBounds(d.Year(), d.Month(), d.Day(), z)
 	var groups []segment
 	var e error
-	if s.cfg.Gateway {
-		groups, e = s.readerDay(d)
-	} else {
-		groups, e = s.day(d)
+	if dayStart.Before(dayEnd) {
+		if s.cfg.Gateway {
+			groups, e = s.readerDay(dayStart)
+		} else {
+			groups, e = s.day(dayStart)
+		}
 	}
 	if e != nil || base != s.readerArchive() {
 		return nil, invalidPage()
@@ -348,13 +413,13 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 		if !s.cfg.Gateway {
 			v.Tabs = weekTabs(d, today)
 		}
-		dayTitle += sep + utcLabel(d)
+		dayTitle += sep + utcLabel(dayStart)
 		st.TimelinePage = 0
 		s.dayStream(v, groups, z, &st, dayTitle, d.Format(time.DateOnly))
 		if r.Platform == "android" && v.Layout != wire.LayoutSplit {
-			v.Sections[0].Title = "时间线  ·  " + utcLabel(d)
+			v.Sections[0].Title = "时间线  ·  " + utcLabel(dayStart)
 			if s.cfg.Gateway && len(groups) > 0 {
-				v.Sections[0].Title = "智记时间线 · " + utcLabel(d)
+				v.Sections[0].Title = "智记时间线 · " + utcLabel(dayStart)
 			}
 		}
 		manage := part("", wire.Component{Key: "t-manage", Type: "row", Title: "时间线管理", Icon: "settings", Action: nav("manage", "时间线管理", readerState{Mode: "manage", Binding: hashID(base)})})
@@ -401,7 +466,7 @@ func (s *importer) reader(ctx context.Context, r *ext.UIRequest, act bool) (*wir
 			g.apply(annotation{Label: id, Recap: groups[i].Recap})
 			if id == "" {
 				// Clearing a legacy label can rejoin the surrounding episode.
-				updated, err := s.readerDay(d)
+				updated, err := s.readerDay(dayStart)
 				if err != nil {
 					return nil, invalidPage()
 				}

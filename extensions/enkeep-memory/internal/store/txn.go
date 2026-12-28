@@ -363,6 +363,9 @@ func (s *Store) ReloadFromDiskLocked() error {
 	s.doneIdx, s.doneDirty = nil, map[string]struct{}{}
 	s.doneMu.Unlock()
 	s.invalidateItemsIndex()
+	if err := s.refreshPrivacyIndexLocked(); err != nil {
+		return err
+	}
 	s.txnEvents = false
 	s.txnPoisoned.Store(false)
 	s.txnReloads.Add(1)

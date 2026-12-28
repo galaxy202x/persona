@@ -118,7 +118,7 @@ func (s *Service) feishuMirrorChecked(ctx context.Context, machine, session stri
 		return
 	}
 	sess, ok := s.session(ctx, machine, session)
-	if !ok || sess.WokeByTask && !main || s.trackPolicy(ctx, spaceOf(sess)).Redacts() || s.transientRetryTurn(ctx, sess) {
+	if !ok || sess.WokeByTask && !main || s.trackPolicy(ctx, spaceOf(sess)).Redacts() || s.transientRetryPending(ctx, machine, sess) {
 		return
 	}
 	asked, answer, turn, ok := channelpace.LastTurnMatching(ctx, channelPorts{s}, machine, session, schedule.DeliveryTurnFilter(delivery))

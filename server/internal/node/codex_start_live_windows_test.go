@@ -31,6 +31,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 )
 
 // TestCodexStartWindowsLive starts real Codex Agents the way a node on Windows does, and checks what Codex recorded
@@ -85,7 +86,7 @@ func TestCodexStartWindowsLive(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	n := &Node{dir: root, home: home, bin: bin, agents: map[string]host.Agent{},
+	n := &Node{dir: root, home: home, bin: bin, panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil),
 		paths: map[string]string{}, state: newState()}
 
 	prompt := codexLivePrompt()

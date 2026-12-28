@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -137,7 +138,10 @@ func DecodeBulkRequest(w http.ResponseWriter, r *http.Request) (action string, t
 		}{ID: id})
 	}
 	switch {
-	case in.Action != "done" && in.Action != "dismiss" && in.Action != "reopen":
+	case in.Action == "retry" && (!requestrole.Full(r) || r.Header.Get(assistantwire.ExtensionHeader) != ""):
+		apierr.Write(w, http.StatusForbidden, requestrole.ErrAnswerOnly)
+		return "", nil, nil, time.Time{}, false
+	case in.Action != "done" && in.Action != "dismiss" && in.Action != "reopen" && in.Action != "retry":
 		apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.bulk_action"))
 		return "", nil, nil, time.Time{}, false
 	case in.Filter != nil && len(in.Items) > 0, in.Filter == nil && in.Items == nil:

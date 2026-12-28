@@ -352,8 +352,8 @@ func (h *Hub) ready(w http.ResponseWriter, r *http.Request) {
 
 // healthz answers GET /healthz with GET /api/v1/ready's answer, plus 503 center_unreachable on a disconnected member (#28863).
 func (h *Hub) healthz(w http.ResponseWriter, r *http.Request) {
-	if h.isMember() {
-		if l := h.peerComponent().NextLink(h.centerID()); l == nil || l.Proxy == nil { // as forwardToCenter finds no way there
+	if h.peerComponent().IsMember() {
+		if l := h.peerComponent().NextLink(h.peerComponent().CenterID()); l == nil || l.Proxy == nil { // as forwardToCenter finds no way there
 			w.Header().Set("Cache-Control", "no-store")
 			hubhealth.WriteReadyResponse(w, false, false, "center_unreachable", "", false, 0, 0, 0)
 			return

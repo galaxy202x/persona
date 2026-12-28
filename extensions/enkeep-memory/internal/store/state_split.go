@@ -1306,6 +1306,7 @@ func loadSplitIntoWith(dir string, st *State, opts splitLoadOptions) (*splitRunt
 			}
 			st.Entries[id] = e
 			if opts.slimServeEntries {
+				e.SealFullTextPrivacyHints()
 				if meta, stripped := stripEntryColdFieldsInPlace(e); stripped {
 					coldLazyMap[id] = meta
 				}

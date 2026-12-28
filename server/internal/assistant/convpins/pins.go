@@ -9,7 +9,33 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-const Limit = 100
+const (
+	// Limit caps how many conversations can be pinned in the Pinned quick group.
+	Limit = 100
+	// ResidentLimit caps total resident conversations (assistant.leaders across Pinned,
+	// custom sidebar tag groups, and outside reporting directions) so Pinned + custom groups
+	// do not collide at the old 100-entry pin limit.
+	ResidentLimit = 200
+)
+
+// FilterRouteLeaders collects conversation-backed direction leaders in order, aborting with nil when any
+// direction snapshot is unloaded.
+func FilterRouteLeaders[R any](leaders []string, mainID string, inspect func(id string) (loaded, outside bool, item R)) []R {
+	var out []R
+	for _, id := range leaders {
+		if id == "" || id == mainID {
+			continue
+		}
+		loaded, outside, item := inspect(id)
+		if !loaded {
+			return nil
+		}
+		if !outside {
+			out = append(out, item)
+		}
+	}
+	return out
+}
 
 func Normalize(pins []assistantwire.ConversationPin, main, background string, valid func(string) bool) []assistantwire.ConversationPin {
 	if len(pins) == 0 {

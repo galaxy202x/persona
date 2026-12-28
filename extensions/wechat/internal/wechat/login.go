@@ -285,7 +285,7 @@ func (b *Bot) bindLocked(creds ilink.Credentials) uint64 {
 		b.replied = map[string]time.Time{}
 		b.status.LastEvent = time.Time{}
 	}
-	if old == nil || old.Token != creds.Token || accountChanged {
+	if old == nil || *old != creds {
 		b.client = nil
 		b.typing = nil
 		b.typingGen++
@@ -334,7 +334,7 @@ func (b *Bot) Logout(ctx context.Context) error {
 	notSignedIn := wire.ConnectorStatus{State: wire.ConnectorStateNotSignedIn, Error: t(b.lang(), "wechat.not_bound")}
 	b.mu.Lock()
 	b.cancelLoginLocked()
-	rev, c, unbound := b.unbindLocked("", &notSignedIn)
+	rev, c, unbound := b.unbindLocked("", nil, &notSignedIn)
 	if !unbound {
 		b.cancelPollLocked()
 		b.client = nil

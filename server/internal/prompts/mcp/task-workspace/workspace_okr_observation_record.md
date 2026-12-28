@@ -1,4 +1,4 @@
-Record one measured fact and let the server recompute reconciliation and attribution. Repeating the same idempotency_key with identical content returns the earlier success; different content conflicts. Collection authorization is required. Do not send verified_self, verified_external, delta or other attribution claims: pass measurement time, series, value, sample count and artifact references only.{{template "shared/mcp_language" .}}
+Record one measured fact and let the server recompute current value, baseline, trend and freshness. Repeating the same idempotency_key with identical content returns the earlier success; different content conflicts. Collection authorization is required. Pass measurement time, series, value, sample count and artifact references only.{{template "shared/mcp_language" .}}
 
 ```json
 {

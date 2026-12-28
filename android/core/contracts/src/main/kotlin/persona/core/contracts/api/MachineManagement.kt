@@ -146,15 +146,16 @@ interface MachineManagement {
     suspend fun setBlockedClaudeDirs(machineId: String, blocked: List<String>): ClaudeDirsState = throw UnsupportedOperationException()
 
     /**
-     * `GET /api/v1/machines/{id}/claude-live-replies`: whether the Claude Code sessions Persona starts on this
-     * computer send their replies while Claude writes them (#1309, #9178). Null when the hub has no such route
-     * (404, an older hub): the switch is hidden.
+     * `GET /api/v1/machines/{id}/live-replies`: whether the Claude Code sessions Persona starts on this computer send
+     * their replies while Claude writes them (#1309, #9178, #26900; the response's `on` is Claude's choice). Hubs
+     * before v0.18.0 serve only `claude-live-replies`, used once when the general route is provably absent. Null when
+     * neither route exists (router 404/405, an older hub): the switch is hidden; a business 404 is thrown.
      */
     suspend fun claudeLiveReplies(machineId: String): Boolean? = null
 
     /**
-     * `PUT /api/v1/machines/{id}/claude-live-replies {"on"}`: saved at once, and the hub tells the node; returns the
-     * setting in force.
+     * `PUT /api/v1/machines/{id}/live-replies {"on"}`: saved at once, and the hub tells the node; returns the setting
+     * in force. The old `claude-live-replies` route is used once on a pre-handler route miss.
      */
     suspend fun setClaudeLiveReplies(machineId: String, on: Boolean): Boolean =
         throw UnsupportedOperationException("claude live replies")

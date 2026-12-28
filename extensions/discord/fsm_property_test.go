@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -26,15 +27,17 @@ func TestPropertyConnAuthLifecycleFSM(t *testing.T) {
 	seeds := []uint64{101, 202, 303, 404}
 
 	var (
-		totalInvariants      int
-		loginOKCount         int
-		logoutCount          int
-		concurrentBurstCount int
-		revoke401Count       int
-		staleClearBlocked    int
-		badProxyCount        int
-		clearProxyCount      int
-		staleStartDropped    int
+		totalInvariants         int
+		loginOKCount            int
+		logoutCount             int
+		canceledLogoutPreserved int
+		nilHubLogoutNoOp        int
+		concurrentBurstCount    int
+		revoke401Count          int
+		staleClearBlocked       int
+		badProxyCount           int
+		clearProxyCount         int
+		staleStartDropped       int
 	)
 
 	for _, seed := range seeds {
@@ -187,8 +190,8 @@ func TestPropertyConnAuthLifecycleFSM(t *testing.T) {
 		initCtx, initCancel := context.WithCancel(context.Background())
 		t.Cleanup(initCancel)
 
-		for step := 1; step <= 24; step++ {
-			switch rng.IntN(7) {
+		for step := 1; step <= 32; step++ {
+			switch rng.IntN(9) {
 			case 0: // login with tokA or tokB
 				tok := tokA
 				if rng.IntN(2) == 1 {
@@ -308,6 +311,40 @@ func TestPropertyConnAuthLifecycleFSM(t *testing.T) {
 
 			case 6: // read-only status/session probe
 				checkInvariants(step, false)
+
+			case 7: // pre-canceled logout preserves existing session, gen, and stored secret
+				c.mu.Lock()
+				beforeGen := c.gen
+				beforeSess := c.sess
+				c.mu.Unlock()
+				cctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				if _, err := c.logout(cctx, wire.ConnectorParams{}); !errors.Is(err, context.Canceled) {
+					t.Fatalf("seed=%d step=%d canceled logout err = %v, want context.Canceled", seed, step, err)
+				}
+				c.mu.Lock()
+				afterGen := c.gen
+				afterSess := c.sess
+				c.mu.Unlock()
+				if afterGen != beforeGen || afterSess != beforeSess {
+					t.Fatalf("seed=%d step=%d canceled logout mutated state: gen %d->%d sess %p->%p", seed, step, beforeGen, afterGen, beforeSess, afterSess)
+				}
+				canceledLogoutPreserved++
+				checkInvariants(step, true)
+
+			case 8: // uninitialized (nil hub) logout fails closed without mutating loaded/gen
+				uninit := newConn(endpoints{API: srv.URL + "/api/v10", Web: "https://discord.example"}, func(string, ...any) {})
+				if _, err := uninit.logout(context.Background(), wire.ConnectorParams{}); err == nil {
+					t.Fatalf("seed=%d step=%d uninitialized logout succeeded", seed, step)
+				}
+				uninit.mu.Lock()
+				uLoaded, uGen := uninit.loaded, uninit.gen
+				uninit.mu.Unlock()
+				if uLoaded || uGen != 0 {
+					t.Fatalf("seed=%d step=%d uninitialized logout mutated state: loaded=%v gen=%d", seed, step, uLoaded, uGen)
+				}
+				nilHubLogoutNoOp++
+				checkInvariants(step, false)
 			}
 		}
 	}
@@ -318,6 +355,9 @@ func TestPropertyConnAuthLifecycleFSM(t *testing.T) {
 	}
 	if loginOKCount == 0 || logoutCount == 0 || concurrentBurstCount == 0 {
 		t.Fatalf("anti-vacuity: logins=%d logouts=%d bursts=%d (all must be > 0)", loginOKCount, logoutCount, concurrentBurstCount)
+	}
+	if canceledLogoutPreserved == 0 || nilHubLogoutNoOp == 0 {
+		t.Fatalf("anti-vacuity: canceledLogoutPreserved=%d nilHubLogoutNoOp=%d (all must be > 0)", canceledLogoutPreserved, nilHubLogoutNoOp)
 	}
 	if revoke401Count == 0 || staleClearBlocked == 0 {
 		t.Fatalf("anti-vacuity: revoke401=%d staleClearBlocked=%d (all must be > 0)", revoke401Count, staleClearBlocked)

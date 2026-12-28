@@ -244,4 +244,96 @@ describe("saved-word underline", () => {
     expect(painted.size).toBe(121);
     attached.stop();
   });
+
+  it("finishes underlining the remaining document when the node at the walk boundary is removed between frames", async () => {
+    vi.useFakeTimers();
+    const { painted } = stub();
+    let frame: FrameRequestCallback | null = null;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => { frame = cb; return 1; };
+    window.cancelAnimationFrame = () => { frame = null; };
+
+    const paragraphs: HTMLParagraphElement[] = [];
+    for (let i = 0; i < 120; i++) {
+      const p = document.createElement("p");
+      p.textContent = `Line ${i}: deploy`;
+      document.body.append(p);
+      paragraphs.push(p);
+    }
+
+    const attached = attachSavedHighlights();
+    attached.update(["deploy"]);
+    await vi.advanceTimersByTimeAsync(200);
+
+    // Frame 1 paints the first slice (80 nodes), leaving walker.currentNode at paragraphs[79].
+    expect(frame).not.toBeNull();
+    const first: FrameRequestCallback = frame!;
+    frame = null;
+    first(0);
+    expect(painted.size).toBe(80);
+    expect(frame).not.toBeNull();
+
+    // Remove the boundary node before Frame 2 runs.
+    paragraphs[79]!.remove();
+    await Promise.resolve();
+
+    for (let i = 0; i < 20 && frame; i++) {
+      const run: FrameRequestCallback = frame;
+      frame = null;
+      run(0);
+    }
+    expect(painted.size).toBe(119);
+    attached.stop();
+  });
+
+  it("deduplicates repeated streaming mutations to the same text node into a single repaint", async () => {
+    vi.useFakeTimers();
+    let frame: FrameRequestCallback | null = null;
+    let rafCalls = 0;
+    let addCalls = 0;
+    const painted = new Set<AbstractRange>();
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafCalls++;
+      frame = cb;
+      return rafCalls;
+    };
+    window.cancelAnimationFrame = () => { frame = null; };
+    class Highlight {
+      add(range: AbstractRange) { addCalls++; painted.add(range); }
+      delete(range: AbstractRange) { painted.delete(range); }
+    }
+    const highlights = { set: vi.fn(), delete: vi.fn() };
+    vi.stubGlobal("Highlight", Highlight);
+    vi.stubGlobal("CSS", { highlights });
+
+    const p = document.createElement("p");
+    const text = document.createTextNode("start");
+    p.append(text);
+    document.body.append(p);
+
+    const attached = attachSavedHighlights();
+    attached.update(["deploy"]);
+    await vi.advanceTimersByTimeAsync(200);
+    const initial: FrameRequestCallback = frame!;
+    frame = null;
+    initial(0);
+
+    rafCalls = 0;
+    addCalls = 0;
+    // Simulate 120 streamed chunks updating the same text node before the debounce fires.
+    for (let i = 0; i < 120; i++) {
+      text.data = `chunk ${i} deploy`;
+    }
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
+    for (let i = 0; i < 20 && frame; i++) {
+      const run: FrameRequestCallback = frame;
+      frame = null;
+      run(0);
+    }
+
+    expect(rafCalls).toBe(1);
+    expect(addCalls).toBe(1);
+    expect([...painted].map((r) => r.toString())).toEqual(["deploy"]);
+    attached.stop();
+  });
 });

@@ -175,17 +175,37 @@ func (e *originDialError) Unwrap() error { return e.err }
 
 type originStreamConn struct {
 	net.Conn
-	mux  *streams.Mux
-	id   string
-	stop func() bool
-	once sync.Once
+	mux    *streams.Mux
+	id     string
+	stopMu sync.Mutex
+	stop   func() bool
+	closed bool
+	once   sync.Once
+}
+
+func (c *originStreamConn) setStop(fn func() bool) {
+	c.stopMu.Lock()
+	if c.closed {
+		c.stopMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	c.stop = fn
+	c.stopMu.Unlock()
 }
 
 func (c *originStreamConn) Close() error {
 	var err error
 	c.once.Do(func() {
-		if c.stop != nil {
-			c.stop()
+		c.stopMu.Lock()
+		c.closed = true
+		stop := c.stop
+		c.stop = nil
+		c.stopMu.Unlock()
+		if stop != nil {
+			stop()
 		}
 		err = c.Conn.Close()
 		c.mux.Abort(c.id, err)
@@ -951,7 +971,7 @@ func (rt *originRuntime) DialStream(deps OriginDeps, dialCtx, reqCtx context.Con
 	mine, theirs := net.Pipe()
 	mux.Start(id, theirs)
 	sc := &originStreamConn{Conn: mine, mux: mux, id: id}
-	sc.stop = context.AfterFunc(reqCtx, func() { _ = sc.Close() })
+	sc.setStop(context.AfterFunc(reqCtx, func() { _ = sc.Close() }))
 	return sc, nil
 }
 

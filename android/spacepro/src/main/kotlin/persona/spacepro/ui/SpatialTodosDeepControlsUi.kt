@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,7 +47,8 @@ import persona.spacepro.state.SpatialTodosWorkbenchState
 @Immutable
 data class TodosDeepCallbacks(
     val onDismissFeedback: () -> Unit = {},
-    val onUpdateDetails: (todoId: String, title: String, notes: String) -> Unit = { _, _, _ -> },
+    val onLoadTodoDetail: (todoId: String, force: Boolean) -> Unit = { _, _ -> },
+    val onUpdateDetails: (todoId: String, title: String?, notes: String?) -> Unit = { _, _, _ -> },
     val onSetPriority: (todoId: String, priority: String) -> Unit = { _, _ -> },
     val onSetDueDay: (todoId: String, day: LocalDate) -> Unit = { _, _ -> },
     val onClearDue: (todoId: String) -> Unit = {},
@@ -285,14 +287,53 @@ internal fun SpatialTodoManagePanel(
     val activeWatch = remember(todo) { SpatialTodosModel.activeWatch(todo) }
     val justFinished = remember(todo) { SpatialTodosModel.isJustFinished(todo) }
 
-    var editing by rememberSaveable(todo.id) { mutableStateOf(false) }
-    var draftTitle by rememberSaveable(todo.id) { mutableStateOf(todo.title) }
-    var draftNotes by rememberSaveable(todo.id) { mutableStateOf(todo.notes) }
-    var lastEditEpoch by remember(todo.id) { mutableStateOf(todosState.editSaveEpoch) }
-    LaunchedEffect(todosState.editSaveEpoch) {
-        if (todosState.editSaveEpoch > lastEditEpoch) {
-            lastEditEpoch = todosState.editSaveEpoch
+    // The host binds the update callback to one hub generation.
+    val notesUnknown = todo.id in todosState.detailNeededTodoIds
+    val detailEntry = todosState.detailByTodoId[todo.id]
+    val todoEditSaveEpoch = todosState.editSaveEpochsByTodoId[todo.id] ?: 0L
+    var editing by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableStateOf(false) }
+    var draftTitle by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableStateOf(todo.title) }
+    var draftNotes by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableStateOf(todo.notes) }
+    var originalTitle by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableStateOf(todo.title.trim()) }
+    var originalNotes by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableStateOf(todo.notes) }
+    var notesCaptured by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableStateOf(!notesUnknown) }
+    var notesRevalidating by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableStateOf(false) }
+    var lastEditEpoch by rememberSaveable(todo.id, callbacks.onUpdateDetails) { mutableLongStateOf(todoEditSaveEpoch) }
+    LaunchedEffect(todo.id, callbacks.onUpdateDetails, todoEditSaveEpoch) {
+        if (todoEditSaveEpoch > lastEditEpoch) {
+            lastEditEpoch = todoEditSaveEpoch
             editing = false
+            notesRevalidating = false
+        } else if (todoEditSaveEpoch < lastEditEpoch) {
+            lastEditEpoch = todoEditSaveEpoch
+        }
+    }
+    LaunchedEffect(editing, todo.id, notesUnknown, todo.updatedAt, detailEntry == null) {
+        if (editing && notesUnknown) {
+            if (notesCaptured) {
+                notesRevalidating = true
+            }
+            callbacks.onLoadTodoDetail(todo.id, false)
+        }
+    }
+    LaunchedEffect(editing, notesCaptured, notesRevalidating, notesUnknown, todo.notes) {
+        if (editing && !notesUnknown) {
+            if (!notesCaptured) {
+                draftNotes = todo.notes
+                originalNotes = todo.notes
+                notesCaptured = true
+                notesRevalidating = false
+            } else if (notesRevalidating) {
+                if (draftNotes == originalNotes) {
+                    draftNotes = todo.notes
+                }
+                originalNotes = todo.notes
+                notesRevalidating = false
+            } else if (todo.notes != originalNotes && draftNotes == originalNotes) {
+                // Rebase untouched drafts when authoritative notes arrive already hydrated while editing.
+                draftNotes = todo.notes
+                originalNotes = todo.notes
+            }
         }
     }
 
@@ -546,25 +587,61 @@ internal fun SpatialTodoManagePanel(
 
         // 4. Inline Edit Title & Notes.
         if (editing) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val notesInitialBlocked = !notesCaptured && notesUnknown
+            val notesBlocked = notesUnknown
+            val titleChanged = draftTitle.trim() != originalTitle
+            val hasPendingNotesDraft = notesCaptured && draftNotes != originalNotes
+            val canSaveWhileNotesBlocked = titleChanged && !hasPendingNotesDraft
+            Column(verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
                 SpatialKnowledgeTextInput(
                     value = draftTitle,
                     onValueChange = { draftTitle = it },
                     placeholder = stringResource(R.string.spacepro_todo_edit_title_placeholder),
                     enabled = !busy,
                 )
-                SpatialKnowledgeTextInput(
-                    value = draftNotes,
-                    onValueChange = { draftNotes = it },
-                    placeholder = stringResource(R.string.spacepro_todo_edit_notes_placeholder),
-                    enabled = !busy,
-                    multiline = true,
-                )
+                if (!notesInitialBlocked) {
+                    SpatialKnowledgeTextInput(
+                        value = draftNotes,
+                        onValueChange = { draftNotes = it },
+                        placeholder = stringResource(R.string.spacepro_todo_edit_notes_placeholder),
+                        enabled = !busy && !notesBlocked,
+                        multiline = true,
+                    )
+                }
+                if (notesBlocked) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
+                    ) {
+                        val detailError = detailEntry?.error?.takeIf(String::isNotBlank)
+                        val isLoadingDetail = detailEntry == null || detailEntry.loading
+                        val statusText = when {
+                            isLoadingDetail -> stringResource(R.string.spacepro_todo_edit_notes_loading)
+                            detailError != null -> detailError
+                            else -> stringResource(R.string.spacepro_todo_edit_notes_load_failed)
+                        }
+                        Text(
+                            text = statusText,
+                            style = spatialMetaStyle(),
+                            color = if (isLoadingDetail) palette.secondaryInk else palette.dangerAccent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!isLoadingDetail) {
+                            SpatialGitPillButton(
+                                label = stringResource(R.string.spacepro_retry),
+                                onClick = { callbacks.onLoadTodoDetail(todo.id, true) },
+                                enabled = !busy,
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
                     SpatialGitPillButton(
                         label = stringResource(R.string.spacepro_cancel),
                         onClick = {
                             editing = false
+                            notesRevalidating = false
                             draftTitle = todo.title
                             draftNotes = todo.notes
                         },
@@ -572,8 +649,18 @@ internal fun SpatialTodoManagePanel(
                     )
                     SpatialGitPillButton(
                         label = stringResource(R.string.spacepro_todo_edit_save_cta),
-                        onClick = { callbacks.onUpdateDetails(todo.id, draftTitle, draftNotes) },
-                        enabled = !busy && draftTitle.trim().isNotEmpty(),
+                        onClick = {
+                            if (notesBlocked && hasPendingNotesDraft) return@SpatialGitPillButton
+                            val title = draftTitle.trim().takeUnless { it == originalTitle }
+                            val notes = if (notesBlocked) {
+                                null
+                            } else {
+                                draftNotes.trimEnd().takeUnless { draftNotes == originalNotes || it == originalNotes }
+                            }
+                            if (title == null && notes == null) editing = false
+                            else callbacks.onUpdateDetails(todo.id, title, notes)
+                        },
+                        enabled = !busy && draftTitle.trim().isNotEmpty() && (!notesBlocked || canSaveWhileNotesBlocked),
                         tone = SpatialGitButtonTone.Primary,
                     )
                 }
@@ -626,7 +713,18 @@ internal fun SpatialTodoManagePanel(
                         label = stringResource(R.string.spacepro_todo_edit_cta),
                         onClick = {
                             draftTitle = todo.title
-                            draftNotes = todo.notes
+                            originalTitle = todo.title.trim()
+                            if (notesUnknown) {
+                                draftNotes = ""
+                                originalNotes = ""
+                                notesCaptured = false
+                                notesRevalidating = false
+                            } else {
+                                draftNotes = todo.notes
+                                originalNotes = todo.notes
+                                notesCaptured = true
+                                notesRevalidating = false
+                            }
                             editing = true
                         },
                         enabled = !busy,

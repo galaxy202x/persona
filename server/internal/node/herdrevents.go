@@ -45,8 +45,8 @@ func (n *Node) watchHerdr(ctx context.Context) {
 func (n *Node) livePanes() []string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	panes := make([]string, 0, len(n.agents))
-	for _, a := range n.agents {
+	panes := make([]string, 0, n.panes.AgentCount())
+	for _, a := range n.panes.Agents() {
 		if a.PaneID != "" && n.hosts.Ref(a.PaneID).Kind == host.Herdr && !slices.Contains(panes, a.PaneID) {
 			panes = append(panes, a.PaneID)
 		}
@@ -81,7 +81,7 @@ func (n *Node) hostDue(kind string, last time.Time, kicked bool) bool {
 func (n *Node) hostHasTraex(kind string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		if a.Agent == traexAgent && n.hosts.Ref(a.PaneID).Kind == kind {
 			return true
 		}

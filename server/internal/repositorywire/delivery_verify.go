@@ -8,6 +8,9 @@ const (
 	MethodDeliveryCommitExists = "delivery.commit_exists"
 )
 
+// DeliveryGateNotConfigured means the node has no verifier registered for the requested repository.
+const DeliveryGateNotConfigured = "not_configured"
+
 // The rpc.Error codes delivery.commit_exists refuses a task checkout with that git.review has no code for. A checkout
 // folder that is not there is proto.CodeNoFolder and one outside a readable Git repository proto.CodeNotGit, as in
 // git.review. A node from before these codes answers every refusal of the checkout invalid_params.

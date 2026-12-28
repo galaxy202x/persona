@@ -79,7 +79,7 @@ func TestUpdateConfirmTellsTheEdge(t *testing.T) {
 	var attempts atomic.Int32
 	h.upd.EdgeRefresh = func(context.Context, string) error {
 		_, err := os.Stat(update.PendingPath(h.upd.Dir))
-		if !os.IsNotExist(err) || h.upd.View().State != "updated" {
+		if !os.IsNotExist(err) || h.upd.AdoptionUnresolved() || h.upd.View().State != "updated" {
 			t.Error("edge refresh before confirmation cleanup")
 		}
 		if attempts.Add(1) == 1 {
@@ -87,7 +87,7 @@ func TestUpdateConfirmTellsTheEdge(t *testing.T) {
 		}
 		return nil
 	}
-	pending := update.Pending{FromBuild: 202611021500, ToBuild: 202611021700, Target: target, Prev: target + ".prev", Online: []string{"box"}}
+	pending := update.Pending{FromBuild: 202611021500, ToBuild: 202611021700, Target: target, Prev: target + ".prev", Online: []string{"box"}, InstallComplete: true}
 	requireNoError(t, update.Save(update.PendingPath(h.upd.Dir), pending))
 	h.upd.Confirm(t.Context(), pending)
 	requireThat(t, told == 1, "the edge was told %d times", told)

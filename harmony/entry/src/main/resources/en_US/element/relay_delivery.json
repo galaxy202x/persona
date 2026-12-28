@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "relay_waiting",
-      "value": "{count} waiting from other chats"
+      "value": "{count} held quietly from other chats"
     },
     {
       "name": "relay_deliver",
@@ -10,7 +10,7 @@
     },
     {
       "name": "relay_deliver_label",
-      "value": "Deliver waiting messages from other chats now"
+      "value": "Deliver held messages from other chats now"
     },
     {
       "name": "relay_delivering",

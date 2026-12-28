@@ -263,7 +263,7 @@ func (s *Service) localSessionsComplete(machine string) (list []proto.Session, m
 		if list, _, aerr = s.archiveInventory(context.Background(), m.ID, raw, mark); aerr != nil {
 			s.logf("load agent archives: %v", aerr)
 		}
-		list = s.withoutHubDeleted(m.ID, list)
+		list = s.filterHubDeletedInPlace(m.ID, list)
 	}
 	muted = map[string]bool{}
 	for i := range list {

@@ -65,6 +65,123 @@ func decodeSafe(s string) string {
 	return out.String()
 }
 
+func isValidAgyProfileID(id string) bool {
+	if len(id) == 0 || len(id) > 32 || id == "default" || id == "native" {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isLowerAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !isLowerAlphaNum {
+				return false
+			}
+			continue
+		}
+		if !isLowerAlphaNum && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// CanonicalizeManagedBrainPath rewrites a managed Antigravity profile's virtual-HOME brain path
+// (<home>/.persona/agy-profiles/<id>/home/.gemini/antigravity-cli/brain/...) to the shared brain
+// path (<home>/.gemini/antigravity-cli/brain/...), mirroring canonicalizeManagedBrainPath in
+// integrations/antigravity/src/file-links.ts. Any non-brain path, invalid profile ID, or
+// traversal/empty segment is returned untouched.
+func CanonicalizeManagedBrainPath(raw string) string {
+	return rewriteManagedBrainPath(raw, false)
+}
+
+func rewriteManagedBrainPath(raw string, urlEncoded bool) string {
+	if raw == "" || hasControlByte(raw) {
+		return raw
+	}
+	if urlEncoded && strings.Contains(strings.ToLower(raw), "%00") {
+		return raw
+	}
+	lower := strings.ToLower(raw)
+	if !strings.Contains(lower, ".persona") || !strings.Contains(lower, "agy-profiles") || !strings.Contains(lower, "brain") {
+		return raw
+	}
+	var rootLen int
+	switch {
+	case raw[0] == '/':
+		if len(raw) > 1 && raw[1] == '/' {
+			return raw
+		}
+		rootLen = 1
+	case len(raw) >= 3 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) && raw[1] == ':' && (raw[2] == '/' || raw[2] == '\\'):
+		rootLen = 3
+	default:
+		return raw
+	}
+
+	endLimit := len(raw)
+	if endLimit > rootLen && (raw[endLimit-1] == '/' || raw[endLimit-1] == '\\') {
+		endLimit--
+	}
+	type seg struct {
+		text  string
+		start int
+	}
+	var segs []seg
+	for pos := rootLen; pos < endLimit; {
+		next := pos
+		for next < endLimit && raw[next] != '/' && raw[next] != '\\' {
+			next++
+		}
+		text := raw[pos:next]
+		if text == "" || text == "." || text == ".." {
+			return raw
+		}
+		if urlEncoded {
+			dec := decodeSafe(text)
+			if dec == "" || dec == "." || dec == ".." || strings.ContainsAny(dec, `/\`) || hasControlByte(dec) {
+				return raw
+			}
+		}
+		segs = append(segs, seg{text: text, start: pos})
+		pos = next + 1
+		if next < endLimit && pos == endLimit {
+			return raw
+		}
+	}
+
+	for i := range segs {
+		low := strings.ToLower(segs[i].text)
+		if low == "agy-profiles" {
+			return raw
+		}
+		if low != ".persona" {
+			continue
+		}
+		if i < 1 || i+6 >= len(segs) {
+			return raw
+		}
+		if !strings.EqualFold(segs[i+1].text, "agy-profiles") ||
+			!isValidAgyProfileID(segs[i+2].text) ||
+			!strings.EqualFold(segs[i+3].text, "home") ||
+			!strings.EqualFold(segs[i+4].text, ".gemini") ||
+			!strings.EqualFold(segs[i+5].text, "antigravity-cli") ||
+			!strings.EqualFold(segs[i+6].text, "brain") {
+			return raw
+		}
+		return raw[:segs[i].start] + raw[segs[i+4].start:]
+	}
+	return raw
+}
+
 func LocalFileURLToPath(dest string) string {
 	if len(dest) <= 8 || !strings.EqualFold(dest[:7], "file://") {
 		return ""
@@ -106,10 +223,11 @@ func LocalFileURLToPath(dest string) string {
 	if norm == "/api/v1" || strings.HasPrefix(norm, "/api/v1/") {
 		return ""
 	}
+	plain := p
 	if m := winDriveRe.FindStringSubmatch(p); m != nil {
-		return m[1] + ":/" + m[2] + frag
+		plain = m[1] + ":/" + m[2]
 	}
-	return p + frag
+	return rewriteManagedBrainPath(plain, true) + frag
 }
 
 func unescapedBracket(line string, idx int) bool {

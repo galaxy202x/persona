@@ -116,12 +116,6 @@ class HubHttpClientMainPoolTest {
         }
     }
 
-    @Test fun compatibleRequestBodyReusesUnchangedBodyInstance() {
-        val jsonType = "application/json".toMediaType()
-        val body = """{"text":"hello world"}""".toRequestBody(jsonType)
-        assertSame(body, compatibleRequestBody("/api/v1/sessions/s1/messages", body))
-    }
-
     @Test fun boundedInboxJsonSkipsLeadingWhitespace() {
         val jsonType = "application/json".toMediaType()
         val parsed = BoundedInboxJson.read(" \t\r\n{\"ok\":true}".toResponseBody(jsonType)) {}

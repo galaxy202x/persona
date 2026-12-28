@@ -192,7 +192,7 @@ final class PushInterceptsUITests: XCTestCase {
 
     /// How many times the app has read ln mode from the mock.
     private func lnReads() throws -> Int {
-        (try mock("hits")["hits"] as? [String: Any])?["GET /api/v1/push/ln-mode"] as? Int ?? 0
+        (try mock("hits")["hits"] as? [String: Any])?["GET /api/v1/push/grading"] as? Int ?? 0
     }
 
     @MainActor private func shot(_ app: XCUIApplication, _ scheme: String, _ name: String) throws {

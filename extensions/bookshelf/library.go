@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // maxBookBytes: larger files are listed but not opened.
@@ -269,13 +271,38 @@ func (l *Library) meta(e Entry) (string, string) {
 	return title, author
 }
 
-// trimPartial drops a cut character at the end of a file's first bytes (so UTF-8 stays valid).
+// trimPartial drops an incomplete trailing character from a prefix read of a
+// text file so UTF-8 and UTF-16 encoding detection stays accurate.
 func trimPartial(b []byte) []byte {
-	for i := 0; i < 4 && len(b) > 0; i++ {
-		if b[len(b)-1] < 0x80 {
-			return b
+	if len(b) == 0 {
+		return b
+	}
+	if bytes.HasPrefix(b, []byte{0xFF, 0xFE}) || bytes.HasPrefix(b, []byte{0xFE, 0xFF}) {
+		if len(b)%2 != 0 {
+			b = b[:len(b)-1]
 		}
-		b = b[:len(b)-1]
+		if len(b) >= 4 {
+			var last uint16
+			if b[0] == 0xFF {
+				last = uint16(b[len(b)-2]) | uint16(b[len(b)-1])<<8
+			} else {
+				last = uint16(b[len(b)-2])<<8 | uint16(b[len(b)-1])
+			}
+			if last >= 0xD800 && last <= 0xDBFF {
+				b = b[:len(b)-2]
+			}
+		}
+		return b
+	}
+	if utf8.Valid(b) {
+		return b
+	}
+	for cut := 1; cut <= 3 && cut <= len(b); cut++ {
+		prefix := b[:len(b)-cut]
+		tail := b[len(b)-cut:]
+		if !utf8.FullRune(tail) && utf8.Valid(prefix) {
+			return prefix
+		}
 	}
 	return b
 }

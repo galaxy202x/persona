@@ -153,10 +153,9 @@ func TestLookupNormalizedHitsCanonicalUrlAndFeishuKeys(t *testing.T) {
 				t.Fatalf("NormalizeDocKey(%q) = %q, want %q", tc.raw, norm, tc.want)
 			}
 
-			// The double-normalization trap: HashDocKey32 on an already canonical
-			// url: key returns "" because NormalizeDocKey rejects the url: scheme.
-			if len(tc.want) > 4 && tc.want[:4] == "url:" && HashDocKey32(norm) != "" {
-				t.Fatalf("HashDocKey32 must stay the raw-input helper and reject a canonical url: key")
+			// Canonical url: keys normalize idempotently like Core's HashDocKey32.
+			if len(tc.want) > 4 && tc.want[:4] == "url:" && HashDocKey32(norm) != hash32(norm) {
+				t.Fatalf("HashDocKey32(%q) = %q, want %q", norm, HashDocKey32(norm), hash32(norm))
 			}
 
 			// Write from the raw URL (the Observe path), look up by the extracted

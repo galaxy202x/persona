@@ -141,6 +141,36 @@
       }
     },
     {
+      "name": "decision_with_image",
+      "description": "An image-only custom answer on a decision is sent to the task's Agent and ends the decision.",
+      "source": [
+        "schema/wire/todo-view.schema.json TodoAskAnswer",
+        "server/internal/assistant/decision.go answerDecisionText"
+      ],
+      "input": {
+        "state": "decision",
+        "ask": "todo:decision@2026-11-10T09:00:00Z",
+        "answer": {
+          "images": [
+            {
+              "mime": "image/png",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+              "name": "reference.png"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": 200,
+        "answered": {
+          "ask": "todo:decision@2026-11-10T09:00:00Z",
+          "outcome": "answered"
+        },
+        "sent": true,
+        "waits": false
+      }
+    },
+    {
       "name": "decision_in_words_without_origin",
       "description": "A to-do no conversation opened, supervised by the main conversation, is answered in words the same way: the route names no conversation, so the origin guard of the conversation route does not apply.",
       "source": [

@@ -225,6 +225,10 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key string, fn func() (s
 		s.mu.Unlock()
 		return "", errHistoryFull
 	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
 	pending := writeReceipt{Key: digest, Status: "pending", StartedAt: time.Now().UTC()}
 	s.entries[id] = pending
 	if werr := s.write(); werr != nil {
@@ -236,9 +240,11 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key string, fn func() (s
 	s.inflight[id] = flight
 	s.mu.Unlock()
 
-	text, callErr := runWrite(fn)
-	s.finishFlight(id, flight, pending, text, callErr)
-	return flight.text, flight.err
+	go func() {
+		text, callErr := runWrite(fn)
+		s.finishFlight(id, flight, pending, text, callErr)
+	}()
+	return waitForFlight(ctx, flight)
 }
 
 // waitForFlight blocks until the leader finishes or the caller's context ends.

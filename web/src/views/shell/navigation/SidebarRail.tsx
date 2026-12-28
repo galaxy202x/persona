@@ -29,7 +29,7 @@ import { NavPageIcon } from "../../extensions/NavPageIcon";
 import { arrangePageList, railPageRuns } from "../../SidebarPageList";
 import { requestDirectWaiting } from "../../../lib/direct-waiting";
 import { needsYouAutoOpen } from "../../../lib/needs-you-auto-open";
-import { mainDirectionCounts, sidebarHomes, useMainWaiting } from "../../assistant/use-main-waiting";
+import { mainScopeCounts, sidebarHomes, useMainWaiting } from "../../assistant/use-main-waiting";
 import type { UIColor } from "../../../lib/extension-ui-v6";
 import { ShellLive } from "../../../core/ShellSlots";
 import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
@@ -141,8 +141,9 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
     : visibleChatIds(directions, order.displayedPins, order.tagGroups, isFolded, order.plan.waiting,
       convPlacement.showRecentSection ? order.plan.recent : [], recentFolded);
   const homes = sidebarHomes(tree, conversations, visible, assistant?.background_supervisor);
-  const background = mainDirectionCounts(secretaryDirection(unifiedTree, main?.session_id), mainWaiting, homes);
-  const pending = background.needs_you;
+  const mainScope = mainScopeCounts(secretaryDirection(unifiedTree, main?.session_id), mainWaiting, homes);
+  const background = mainScope.counts;
+  const pending = mainScope.total;
   const status = conversationTreeEnabled && (st === "working" || background.running)
     ? "working"
     : pending === 0 && (st === "working" || st === "needs_you" || st === "unread") ? st : undefined;

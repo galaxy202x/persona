@@ -75,9 +75,6 @@ func (m Module) Register(h modapi.Host) error {
 	okr.directionsRequired = true
 	if config != nil {
 		okr.directions = config
-		if delivery, ok := config.(mergeDeliveryPort); ok {
-			okr.delivery = delivery
-		}
 		if lister, ok := config.(okrDirectionLister); ok {
 			okr.directionLister = lister
 		}
@@ -93,11 +90,6 @@ func (m Module) Register(h modapi.Host) error {
 		okr.schedules = schedules
 		okr.owned = schedules
 		if err := schedules.RegisterSlot(okrCollectionSlot, okr); err != nil {
-			return err
-		}
-	}
-	if events := h.Events(); events != nil {
-		if err := events.RegisterEventConsumer(modapi.WorkspaceDeliveryMergedEvent, okr); err != nil {
 			return err
 		}
 	}

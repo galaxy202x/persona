@@ -63,7 +63,7 @@ func TestClaimPendingHasOneWinner(t *testing.T) {
 	if err := ClaimPending(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(path); !errors.Is(err, os.ErrNotExist) {
+	if err := ClaimConfirmation(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a confirmation still found the claimed marker: %v", err)
 	}
 	if !HasPendingRecovery(filepath.Dir(path)) {

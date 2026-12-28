@@ -1,6 +1,397 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "AI twin computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI twin computer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 分身を実行するパソコン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 分身运行电脑"
+          }
+        }
+      }
+    },
+    "Follow assistant default": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow assistant default"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アシスタントの既定のパソコン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随助手默认电脑"
+          }
+        }
+      }
+    },
+    "AI twin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI twin"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 分身"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 分身"
+          }
+        }
+      }
+    },
+    "This Persona server can only show the current setting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Persona server can only show the current setting."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Persona サーバーでは現在の設定を確認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Persona 服务器只能显示当前设置。"
+          }
+        }
+      }
+    },
+    "Update your Persona server to see and change this setting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update your Persona server to see and change this setting."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona サーバーを更新すると、この設定を確認、変更できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 Persona 服务器后即可查看和更改此设置。"
+          }
+        }
+      }
+    },
+    "Couldn’t load the AI twin setting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load the AI twin setting."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 分身の設定を読み込めませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法读取 AI 分身设置。"
+          }
+        }
+      }
+    },
+    "Couldn’t save the AI twin setting. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save the AI twin setting. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 分身の設定を保存できませんでした。もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能保存 AI 分身设置，请重试。"
+          }
+        }
+      }
+    },
+    "Auto-start Agent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-start Agent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent を自動起動"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动启动 Agent"
+          }
+        }
+      }
+    },
+    "Inbox AI Twin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inbox AI Twin"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受信トレイの AI 分身"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收件箱 AI 分身"
+          }
+        }
+      }
+    },
+    "Draft replies to new Inbox messages. Turning this off returns unfinished drafts to Needs You.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draft replies to new Inbox messages. Turning this off returns unfinished drafts to Needs You."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受信トレイの新着メッセージに返信案を作ります。オフにすると、作成途中の下書きは「要対応」に戻ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为收件箱的新消息起草回复。关闭后，未完成的草稿会退回「需要你」。"
+          }
+        }
+      }
+    },
+    "When the AI twin proposes starting an Agent, start it after the wait time unless you act first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When the AI twin proposes starting an Agent, start it after the wait time unless you act first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 分身が Agent の起動を提案した際、待機時間中に操作がなければ自動で起動します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当 AI 分身建议启动 Agent 时，若等待期间你未提前介入，将自动启动。"
+          }
+        }
+      }
+    },
+    "Turn on the AI twin first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on the AI twin first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先に AI 分身をオンにしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先开启 AI 分身。"
+          }
+        }
+      }
+    },
+    "Retry failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry failed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失敗した項目を再試行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试失败项"
+          }
+        }
+      }
+    },
+    "Retry %lld failed items? This can’t be undone.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry %lld failed items? This can’t be undone."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失敗した %lld 件を再試行しますか？この操作は取り消せません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试 %lld 个失败项？此操作无法撤销。"
+          }
+        }
+      }
+    },
+    "Queued for retry: %lld · Unchanged: %lld · Skipped: %lld · Failed: %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued for retry: %lld · Unchanged: %lld · Skipped: %lld · Failed: %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再試行待ち：%lld · 変更なし：%lld · スキップ：%lld · 失敗：%lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已排队重试：%lld · 未变更：%lld · 已跳过：%lld · 失败：%lld"
+          }
+        }
+      }
+    },
+    "%@. Some requests failed: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@. Some requests failed: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@。一部のリクエストに失敗しました：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@。部分请求失败：%@"
+          }
+        }
+      }
+    },
+    "Couldn’t retry %lld items: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t retry %lld items: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件を再試行できませんでした：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能重试 %lld 项：%@"
+          }
+        }
+      }
+    },
     "Quota used up · %@": {
       "extractionState": "manual",
       "localizations": {
@@ -34145,6 +34536,29 @@
       },
       "extractionState": "manual"
     },
+    "Answer in its terminal [Tasks Kernel]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Answer in its terminal"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末で対応"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到它的终端里处理"
+          }
+        }
+      }
+    },
     "Answer question [Tasks Kernel]": {
       "extractionState": "manual",
       "localizations": {
@@ -37338,19 +37752,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Arrives with the next message"
+            "value": "Held quietly for your next message"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "次のメッセージと一緒に届きます"
+            "value": "自動返信せず、次のメッセージに含まれます"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "随下一轮消息送达"
+            "value": "未自动唤醒，你下次发消息时带上"
           }
         }
       },
@@ -119947,19 +120361,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Item %1$lld: %2$@, arrives with the next message"
+            "value": "Item %1$lld: %2$@, held quietly for your next message"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$lld件目：%2$@（次のメッセージと一緒に届きます）"
+            "value": "%1$lld件目：%2$@（自動返信せず、次のメッセージに含まれます）"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "第 %1$lld 条：%2$@，随下一轮消息送达"
+            "value": "第 %1$lld 条：%2$@，未自动唤醒，你下次发消息时带上"
           }
         }
       },
@@ -210608,6 +211022,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "截图等图片，看过一次就不再下载"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Screenshots and screen recordings of chats keep the top bar and add GitHub and nwverse/persona centered above it when space allows": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screenshots and screen recordings of chats keep the top bar and add GitHub and nwverse/persona centered above it when space allows"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットのスクリーンショットや画面収録で元のトップバーを残し、上部に余白があるときは GitHub アイコンと nwverse/persona を中央に表示します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天页截屏、录屏时保留原顶栏，上方有空间时居中显示 GitHub 图标和 nwverse/persona"
           }
         }
       },
@@ -337678,50 +338115,6 @@
         }
       }
     },
-    "Pin a chat to keep it at the top and manage its standing notes here. [Conversation Notes]": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pin a chat to keep it at the top and manage its standing notes here."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "チャットをピン留めすると上部に固定され、ここで専用メモをまとめて管理できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "置顶对话后可使其常驻顶部，并在这里统一管理它的专属说明。"
-          }
-        }
-      }
-    },
-    "Standing notes for pinned chats and active directions. Each chat's notes only apply to that chat and new tasks it starts. [Conversation Notes]": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Standing notes for pinned chats and active directions. Each chat's notes only apply to that chat and new tasks it starts."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ピン留めしたチャットと進行中の方向の専用メモです。各メモはそのチャットとそこから始まる新しいタスクのみに適用されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "覆盖所有已置顶对话与进行中的方向。每条说明仅作用于对应对话及它新发起的任务。"
-          }
-        }
-      }
-    },
     "%@ saved “%@” for next start": {
       "extractionState": "manual",
       "localizations": {
@@ -347957,6 +348350,501 @@
           "stringUnit": {
             "state": "translated",
             "value": "ペアリングが期限切れです。Persona サーバーに接続し直してください。"
+          }
+        }
+      }
+    },
+    "New Group… [Conversation Groups]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Group…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいグループ…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建分组…"
+          }
+        }
+      }
+    },
+    "Enter a group name. [Conversation Groups]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a group name."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループ名を入力してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入分组名称。"
+          }
+        }
+      }
+    },
+    "A group name can be at most %lld characters. [Conversation Groups]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A group name can be at most %lld characters."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループ名は最大%lld文字です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分组名称最多 %lld 个字符。"
+          }
+        }
+      }
+    },
+    "You can keep at most %lld groups. [Conversation Groups]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can keep at most %lld groups."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "グループは最大%lld個まで作成できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多保留 %lld 个分组。"
+          }
+        }
+      }
+    },
+    "There is already a group with that name. [Conversation Groups]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is already a group with that name."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じ名前のグループがすでにあります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存在同名分组。"
+          }
+        }
+      }
+    },
+    "A conversation can carry at most %lld tags. [Conversation Groups]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A conversation can carry at most %lld tags."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1つのチャットに付けられるタグは最大%lld個です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个对话最多带 %lld 个标签。"
+          }
+        }
+      }
+    },
+    "Pin or group a chat to keep it in the sidebar and manage its standing notes here. [Conversation Notes]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin or group a chat to keep it in the sidebar and manage its standing notes here."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットをピン留めまたはグループに追加するとサイドバーに常駐し、ここで専用メモをまとめて管理できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将对话置顶或移入分组后可使其常驻侧边栏，并在这里统一管理它的专属说明。"
+          }
+        }
+      }
+    },
+    "Standing notes for pinned chats, grouped chats, and active directions. Each chat's notes only apply to that chat and new tasks it starts. [Conversation Notes]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standing notes for pinned chats, grouped chats, and active directions. Each chat's notes only apply to that chat and new tasks it starts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ピン留めしたチャット、グループ内の常駐チャット、進行中の方向の専用メモです。各メモはそのチャットとそこから始まる新しいタスクのみに適用されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "覆盖所有已置顶对话、分组内常驻对话与进行中的方向。每条说明仅作用于对应对话及它新发起的任务。"
+          }
+        }
+      }
+    },
+    "Conversation-first navigation [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话优先"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットを優先"
+          }
+        }
+      }
+    },
+    "On this iPhone, open Chats first and arrange shortcuts in More. Turn off to restore your layout. [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Chats first on this iPhone. Arrange the tab bar in More. Turn off to restore your layout."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在这台 iPhone 上优先打开对话。可在「更多」里编辑底栏，关闭后恢复原布局。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この iPhone でチャットを先に開きます。「その他」でタブバーを編集できます。オフにすると元のレイアウトに戻ります。"
+          }
+        }
+      }
+    },
+    "Chats [Phone Chat History]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャット"
+          }
+        }
+      }
+    },
+    "Message %@ [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "给 %@ 发消息"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ にメッセージを送信"
+          }
+        }
+      }
+    },
+    "Send a message [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send a message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发消息"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージを送信"
+          }
+        }
+      }
+    },
+    "Edit Tab Bar [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Tab Bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑底栏"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブバーを編集"
+          }
+        }
+      }
+    },
+    "Move Left [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向左移"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左に移動"
+          }
+        }
+      }
+    },
+    "Move Right [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Right"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向右移"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右に移動"
+          }
+        }
+      }
+    },
+    "Return to More [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return to More"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放回「更多」"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「その他」に戻す"
+          }
+        }
+      }
+    },
+    "The bar is full. Tap a shortcut to move or remove it. [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The bar is full. Tap a shortcut to move or remove it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "底栏已满，轻点图标可调序或放回。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブバーがいっぱいです。アイコンをタップして移動または削除できます。"
+          }
+        }
+      }
+    },
+    "Tap a card to add it. Tap a shortcut to move or remove it. [Phone Chats]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap a card to add it. Tap a shortcut to move or remove it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻点卡片添加，轻点底栏图标调整。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カードをタップして追加、タブバーのアイコンをタップして編集できます。"
+          }
+        }
+      }
+    },
+    "Couldn’t verify this task’s launch settings on %@. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t verify this task’s launch settings on %@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@でこのタスクの起動設定を確認できませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在 %@ 上完成这项任务的启动前检查。"
+          }
+        }
+      }
+    },
+    "Tap “%@” to adjust the computer, model, or launch settings, or tell Persona what to change. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap “%@” to adjust the computer, model, or launch settings, or tell Persona what to change."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」でコンピューターやモデル、起動設定を見直すか、どう変えるかをPersonaに伝えてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点「%@」调整电脑、模型或启动设置，或者跟 Persona 说要怎么改。"
+          }
+        }
+      }
+    },
+    "To go on: check the computer’s launch settings or have Persona start a new task with another model or computer. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To go on: check the computer’s launch settings or have Persona start a new task with another model or computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "続けるには、このコンピューターの起動設定を確認するか、別のモデルやコンピューターで新しいタスクを始めるようPersonaに伝えてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要继续：检查这台电脑的启动设置，或让 Persona 换个模型或电脑另开一个新任务。"
           }
         }
       }

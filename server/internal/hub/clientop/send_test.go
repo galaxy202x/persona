@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -23,6 +24,7 @@ func TestKeepableConflictAndLauncher(t *testing.T) {
 	for _, code := range []string{
 		assistantwire.CodeConversationBusy,
 		assistantwire.CodeConversationCompacting,
+		"node_restarting", "runtime_away", "handover",
 		proto.CodeAgyNotLoggedIn,
 		"auth_required", // Older Antigravity nodes still send this code.
 	} {
@@ -159,6 +161,24 @@ func TestSendOutcomeDispatchBoundary(t *testing.T) {
 		{rpc.NotSent(&rpc.Error{Data: json.RawMessage(`{"delivered":"unknown"}`)}), db.SendStateUnknown},
 		{rpc.NotSent(&rpc.Error{Code: rpc.CodeLimitExceeded, Data: json.RawMessage(`{"delivered":"none","not_dispatched":true}`)}), ""},
 		{&rpc.Error{Code: rpc.CodeLimitExceeded, Message: "rpc: outgoing reply is too large"}, db.SendStateUnknown},
+		{&rpc.Error{Code: devicewire.CodeHeld, Data: json.RawMessage(`{"delivered":"later"}`)}, ""},
+		{&rpc.Error{Code: devicewire.CodeHeld, Data: json.RawMessage(`{"delivered":"unknown"}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: devicewire.CodeNodeClosed, Message: "closed"}, ""},
+		{&rpc.Error{Code: devicewire.CodeNodeClosed, Message: "closed", Data: json.RawMessage(`{"reason":"eof"}`)}, ""},
+		{&rpc.Error{Code: devicewire.CodeNodeClosed, Message: "closed", Data: json.RawMessage(`{"delivered":"unknown"}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage(`{"queued":true}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":"yes"}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":""}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage("   ")}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage("null")}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":"no\u006ee"}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":null}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":1}`)}, db.SendStateUnknown},
+		{&rpc.Error{Code: assistantwire.CodeChannelSendInDoubt}, db.SendStateUnknown},
+		{&rpc.Error{Code: assistantwire.CodeChannelStartEpoch}, db.SendStateUnknown},
+		{&rpc.Error{Code: assistantwire.CodeDeliveryUnknown}, db.SendStateUnknown},
+		{&rpc.Error{Code: proto.CodeStartOutcomeUnknown}, db.SendStateUnknown},
+		{&rpc.Error{Code: proto.CodeEchoUnconfirmed}, db.SendStateUnknown},
 	} {
 		if got := SendOutcome(tc.err); got != tc.want {
 			t.Errorf("%v: got %q, want %q", tc.err, got, tc.want)

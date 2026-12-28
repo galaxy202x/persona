@@ -108,6 +108,8 @@ func (c *Connector) keepSignInLocked(ctx context.Context, in signIn) (connector.
 	defer c.disk.Unlock()
 	c.mu.Lock()
 	switched := c.me.ID != "" && c.me.ID != in.UserID
+	credsChanged := switched || c.keys.AuthMode != k.AuthMode || c.keys.APIKey != k.APIKey ||
+		c.keys.AccessToken != k.AccessToken || c.keys.BearerToken != k.BearerToken
 	c.keys, c.me, c.loaded = k, Account{ID: in.UserID, Username: in.Username, Name: in.Name}, true
 	c.gen++
 	c.status = connector.Status{State: connector.StateOK}
@@ -115,6 +117,9 @@ func (c *Connector) keepSignInLocked(ctx context.Context, in signIn) (connector.
 		c.forgetLocked()
 	}
 	c.mu.Unlock()
+	if credsChanged {
+		c.api.resetLimits()
+	}
 	if switched {
 		_ = c.store.wipe(fileGrok)
 	}
@@ -145,6 +150,7 @@ func (c *Connector) Logout(ctx context.Context) error {
 	c.forgetLocked()
 	notify := c.notify
 	c.mu.Unlock()
+	c.api.resetLimits()
 	errs := []error{c.store.wipe(fileGrok)}
 	c.disk.Unlock()
 	if s != nil {

@@ -247,24 +247,40 @@ func TestRecoverActiveMeetingsConvergesExpiredDisabledAndDuplicateRecords(t *tes
 		t.Fatal(err)
 	}
 
-	// 3. Duplicate active records for the same bot: older one should converge to ended, newest resumes.
+	// 3. Duplicate active records for the SAME meeting (shared meeting_id/meeting_no): older one
+	// converges to ended, newest resumes. Meanwhile a distinct concurrent active meeting on the
+	// same bot ALSO resumes.
 	olderDup := store.MeetingRecord{
 		ID:        "mt_dup_old",
 		BotID:     "bot_ok",
-		MeetingID: "vc_dup_old",
-		Topic:     "Older Duplicate",
+		MeetingID: "vc_dup_same",
+		MeetingNo: "333444555",
+		Topic:     "Older Duplicate Same Meeting",
 		Status:    "active",
 		JoinedAt:  now.Add(-40 * time.Minute),
 	}
 	newerDup := store.MeetingRecord{
 		ID:        "mt_dup_new",
 		BotID:     "bot_ok",
-		MeetingID: "vc_dup_new",
-		Topic:     "Newer Active",
+		MeetingID: "vc_dup_same",
+		MeetingNo: "333444555",
+		Topic:     "Newer Active Same Meeting",
 		Status:    "active",
 		JoinedAt:  now.Add(-10 * time.Minute),
 	}
+	concurrentDistinct := store.MeetingRecord{
+		ID:        "mt_concurrent_distinct",
+		BotID:     "bot_ok",
+		MeetingID: "vc_distinct_2",
+		MeetingNo: "666777888",
+		Topic:     "Concurrent Second Meeting",
+		Status:    "active",
+		JoinedAt:  now.Add(-15 * time.Minute),
+	}
 	if err := st.SaveMeeting(olderDup); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveMeeting(concurrentDistinct); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SaveMeeting(newerDup); err != nil {
@@ -326,8 +342,8 @@ func TestRecoverActiveMeetingsConvergesExpiredDisabledAndDuplicateRecords(t *tes
 		}
 		return nil
 	})
-	if resumed != 1 {
-		t.Fatalf("expected exactly 1 resumed meeting (mt_dup_new), got %d", resumed)
+	if resumed != 2 {
+		t.Fatalf("expected 2 resumed distinct meetings (mt_dup_new + mt_concurrent_distinct), got %d", resumed)
 	}
 
 	gotExp, _ := st.FindMeeting("", "mt_expired")
@@ -356,6 +372,10 @@ func TestRecoverActiveMeetingsConvergesExpiredDisabledAndDuplicateRecords(t *tes
 	gotNewDup, _ := st.FindMeeting("", "mt_dup_new")
 	if gotNewDup.Status != "active" {
 		t.Fatalf("expected newest meeting to remain active while polling, got %+v", gotNewDup)
+	}
+	gotDistinct, _ := st.FindMeeting("", "mt_concurrent_distinct")
+	if gotDistinct.Status != "active" {
+		t.Fatalf("expected distinct concurrent meeting on same bot to remain active, got %+v", gotDistinct)
 	}
 
 	cancel()
@@ -604,9 +624,9 @@ func TestRecoverRespectsInFlightJoinAndKeepsLinesCountMonotonicAndStripsAutoJoin
 	mgr.now = func() time.Time { return now }
 	mgr.pollInterval = time.Hour
 
-	// Simulate an in-flight join reservation on bot_busy.
+	// Simulate an in-flight join reservation on bot_busy for meeting 555666777.
 	mgr.mu.Lock()
-	mgr.joiningByBot["bot_busy"] = "555666777"
+	mgr.addBotJoiningLocked("bot_busy", "555666777")
 	mgr.joiningByMeeting["555666777"] = "bot_busy"
 	mgr.mu.Unlock()
 

@@ -29,7 +29,7 @@ import (
 const programManifest = `{"manifest_version":1,"id":"voice","name":"Voice","version":"1.0.0",
 	"engines":{"extension_protocol":1},"runtime":{"http":true,"command":"bin/voice"},
 	"permissions":{"hub":["kb.read","agents.read","agents.control","machines.read","assistant.ask"],
-		"network":["config:url:http","config:tts_url:http"]},
+		"network":["config:services[].url:http","config:tts_url:http"]},
 	"contributes":{"voice":[{"id":"voice","name":"Voice"}],"transcription":[{"id":"gpt-live","name":"GPT-Live"}]}}`
 
 // startProgram runs the program as the hub does (Program over the process protocol), initialized with form and the
@@ -84,7 +84,7 @@ func TestCallReconnectsAgainstStandIn(t *testing.T) {
 			delegate(u, c, fmt.Sprintf("dlg%d", id), content(f))
 		}
 	})
-	_, prog, api := startProgram(t, fmt.Sprintf(`{"url":%q,"dialect":"live","models":["m1"]}`, up.url()), hub.server(t).URL, "en")
+	_, prog, api := startProgram(t, serviceForm(up.url(), DialectLive), hub.server(t).URL, "en")
 
 	// The API answers as the built-in's: info, the form's models.
 	res, err := http.Get(api + "/info")
@@ -211,7 +211,7 @@ func TestCancellingInitializeEndsOpenCalls(t *testing.T) {
 	up := boundUpstream(t, false)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s, api, returned := startedServer(t, ctx, fmt.Sprintf(`{"url":%q,"models":["m1"]}`, up.url()), hub.server(t).URL)
+	s, api, returned := startedServer(t, ctx, serviceForm(up.url(), DialectLive), hub.server(t).URL)
 	var apps []*app
 	for range 2 {
 		a := dialAt(t, api.URL, boundStart("a1", nil))
@@ -278,7 +278,7 @@ func TestCancellingInitializeEndsTranscriptionJobs(t *testing.T) {
 	live := voicetest.NewLive(t, voicetest.Script{Sentences: trScript})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, api, returned := startedServer(t, ctx, fmt.Sprintf(`{"url":%q,"models":["m1"]}`, live.URL()), "http://127.0.0.1:1")
+	_, api, returned := startedServer(t, ctx, serviceForm(live.URL(), DialectLive), "http://127.0.0.1:1")
 	srv := &httptest.Server{URL: api.URL}
 	tc := startTr(t, srv, liveStart())
 	tc.next(extwire.TFReady)

@@ -342,7 +342,7 @@ func (n *Node) agentProcessIn(id string, pass *codexListPass) (pid int, start st
 		return r.PID, r.Start
 	}
 	n.mu.Lock()
-	a, ok := n.agents[id]
+	a, ok := n.panes.AgentOK(id)
 	var cached int
 	if ok && a.PaneID != "" {
 		cached = n.panePIDs[a.PaneID].pid
@@ -391,15 +391,15 @@ func (n *Node) paneForegroundProcesses(ctx context.Context, pane string) ([]herd
 }
 
 // paneFromMetadata looks up a pane belonging to session id across cached terminal layouts, pane bindings,
-// and persisted state when n.agents[id] has not mapped it yet.
+// and persisted state when n.panes.AgentOK(id) has not mapped it yet.
 func (n *Node) paneFromMetadata(id string) string {
 	if !validID(id) {
 		return ""
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, layout := range n.layouts {
-		for _, p := range layout.panes {
+	for _, layout := range n.hostBook.Layouts() {
+		for p := range layout.Panes() {
 			if p.PaneID != "" && (p.SessionID() == id || p.Tokens[personaTabToken] == id || n.panes.Session(p.PaneID) == id) {
 				return p.PaneID
 			}
@@ -412,8 +412,8 @@ func (n *Node) paneFromMetadata(id string) string {
 	}
 	if n.state != nil {
 		if st, ok := n.state.get(id); ok && st.Pane != "" {
-			for _, layout := range n.layouts {
-				for _, p := range layout.panes {
+			for _, layout := range n.hostBook.Layouts() {
+				for p := range layout.Panes() {
 					if p.PaneID == st.Pane {
 						return st.Pane
 					}

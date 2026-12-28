@@ -343,3 +343,162 @@ func TestUpdatePhotoMissingRecordingAndOutcomeID(t *testing.T) {
 		t.Fatalf("noop UpdatePhoto outcome = %+v, want Changed=false ID=%q", noop, photoUUID1)
 	}
 }
+
+type spyAssetStore struct {
+	*memKBStore
+	getCalls []kbdoc.AssetID
+	getErr   func(id kbdoc.AssetID) error
+}
+
+func (s *spyAssetStore) GetAsset(ctx context.Context, id kbdoc.DomainID, assetID kbdoc.AssetID, offset, max int64) (kbdoc.AssetChunk, error) {
+	s.getCalls = append(s.getCalls, assetID)
+	if s.getErr != nil {
+		if err := s.getErr(assetID); err != nil {
+			return kbdoc.AssetChunk{}, err
+		}
+	}
+	return s.memKBStore.GetAsset(ctx, id, assetID, offset, max)
+}
+
+func TestPhotoAndArtifactImageLegacyAssetFallback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("photo falls back to legacy photo-n asset when dw-photo is absent", func(t *testing.T) {
+		base := NewMemStore()
+		spy := &spyAssetStore{memKBStore: base}
+		svc := docwriter.New(spy)
+		seedMeeting(t, ctx, svc, testDomain)
+
+		legacyBytes := []byte("\xff\xd8legacy-photo-bytes\xff\xd9")
+		if _, err := base.PutAsset(ctx, did(testDomain), kbdoc.AssetPut{
+			ID: "photo-1", Kind: kbdoc.AssetImage, MIME: string(materialalgo.MIMEJPEG), Data: legacyBytes,
+		}); err != nil {
+			t.Fatalf("seed legacy photo asset: %v", err)
+		}
+		if _, err := base.PutAsset(ctx, did(testDomain), kbdoc.AssetPut{
+			ID: "photo-2", Kind: kbdoc.AssetImage, MIME: string(materialalgo.MIMEPNG), Data: []byte("legacy-no-id"),
+		}); err != nil {
+			t.Fatalf("seed legacy photo-2 asset: %v", err)
+		}
+		rawBook, err := json.Marshal(materialalgo.PhotoBook{
+			Next: 3, Rev: 1,
+			Photos: []materialalgo.StoredPhoto{
+				{N: 1, ID: materialalgo.PhotoID(photoUUID1), Mime: materialalgo.MIMEJPEG, Width: 2, Height: 2, Queued: true},
+				{N: 2, Mime: "", Width: 2, Height: 2, Queued: true},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := base.UpdateBook(ctx, did(testDomain), kbdoc.BookPatch{Book: kbdoc.BookPhotos, Revision: 0, Data: rawBook}); err != nil {
+			t.Fatalf("seed photos book: %v", err)
+		}
+
+		mime, data, err := svc.PhotoImage(ctx, testDomain, 1)
+		if err != nil {
+			t.Fatalf("PhotoImage(1) err = %v, want legacy bytes", err)
+		}
+		if mime != string(materialalgo.MIMEJPEG) || !bytes.Equal(data, legacyBytes) {
+			t.Fatalf("PhotoImage(1) = (%q, %q), want (%q, %q)", mime, data, materialalgo.MIMEJPEG, legacyBytes)
+		}
+		if len(spy.getCalls) != 2 || spy.getCalls[0] != kbdoc.AssetID("dw-photo-"+photoUUID1) || spy.getCalls[1] != kbdoc.AssetID("photo-1") {
+			t.Fatalf("PhotoImage(1) GetAsset calls = %v, want [dw-photo-%s photo-1]", spy.getCalls, photoUUID1)
+		}
+
+		// Legacy photo with empty ID and empty book MIME falls straight through to photo-2 and uses chunk MIME.
+		spy.getCalls = nil
+		mime2, data2, err := svc.PhotoImage(ctx, testDomain, 2)
+		if err != nil {
+			t.Fatalf("PhotoImage(2) err = %v", err)
+		}
+		if mime2 != string(materialalgo.MIMEPNG) || string(data2) != "legacy-no-id" {
+			t.Fatalf("PhotoImage(2) = (%q, %q), want (%q, %q)", mime2, data2, materialalgo.MIMEPNG, "legacy-no-id")
+		}
+		if len(spy.getCalls) != 1 || spy.getCalls[0] != kbdoc.AssetID("photo-2") {
+			t.Fatalf("PhotoImage(2) GetAsset calls = %v, want [photo-2]", spy.getCalls)
+		}
+	})
+
+	t.Run("artifact falls back to legacy artifact-n asset when dw-art is absent", func(t *testing.T) {
+		base := NewMemStore()
+		spy := &spyAssetStore{memKBStore: base}
+		svc := docwriter.New(spy)
+		seedMeeting(t, ctx, svc, testDomain)
+
+		legacyBytes := []byte("\x89PNG\r\n\x1a\nlegacy-artifact-bytes")
+		if _, err := base.PutAsset(ctx, did(testDomain), kbdoc.AssetPut{
+			ID: "artifact-1", Kind: kbdoc.AssetImage, MIME: string(materialalgo.MIMEPNG), Data: legacyBytes,
+		}); err != nil {
+			t.Fatalf("seed legacy artifact asset: %v", err)
+		}
+
+		art := materialalgo.Artifact{
+			N: 1, ID: "chat_img:om1:img1", Kind: materialalgo.ArtifactImage,
+			Source: materialalgo.ArtifactSourceChat, HasImage: true, Mime: materialalgo.MIMEPNG,
+		}
+		mime, data, err := svc.ArtifactImage(ctx, testDomain, art)
+		if err != nil {
+			t.Fatalf("ArtifactImage(1) err = %v", err)
+		}
+		if mime != string(materialalgo.MIMEPNG) || !bytes.Equal(data, legacyBytes) {
+			t.Fatalf("ArtifactImage(1) = (%q, %q), want (%q, %q)", mime, data, materialalgo.MIMEPNG, legacyBytes)
+		}
+		wantPrimary := kbdoc.AssetID("dw-art-" + artifactHashForTest("chat_img:om1:img1"))
+		if len(spy.getCalls) != 2 || spy.getCalls[0] != wantPrimary || spy.getCalls[1] != kbdoc.AssetID("artifact-1") {
+			t.Fatalf("ArtifactImage(1) GetAsset calls = %v, want [%s artifact-1]", spy.getCalls, wantPrimary)
+		}
+	})
+
+	t.Run("non-not-found errors propagate without falling back", func(t *testing.T) {
+		base := NewMemStore()
+		unavail := &kbdoc.Error{Code: kbdoc.CodeUnavailable, Message: "bridge down"}
+		spy := &spyAssetStore{
+			memKBStore: base,
+			getErr:     func(kbdoc.AssetID) error { return unavail },
+		}
+		svc := docwriter.New(spy)
+		seedMeeting(t, ctx, svc, testDomain)
+
+		if _, err := svc.AddPhoto(ctx, testDomain, photoInput(photoUUID1, "d1", []byte("x")), true); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.PhotoImage(ctx, testDomain, 1); !errors.Is(err, unavail) {
+			t.Fatalf("PhotoImage unavailable err = %v, want %v", err, unavail)
+		}
+		if len(spy.getCalls) != 1 {
+			t.Fatalf("PhotoImage unavailable calls = %v, want single attempt without fallback", spy.getCalls)
+		}
+
+		spy.getCalls = nil
+		art := materialalgo.Artifact{N: 1, ID: "art-1", HasImage: true, Mime: materialalgo.MIMEPNG}
+		if _, _, err := svc.ArtifactImage(ctx, testDomain, art); !errors.Is(err, unavail) {
+			t.Fatalf("ArtifactImage unavailable err = %v, want %v", err, unavail)
+		}
+		if len(spy.getCalls) != 1 {
+			t.Fatalf("ArtifactImage unavailable calls = %v, want single attempt without fallback", spy.getCalls)
+		}
+	})
+
+	t.Run("truly missing photo and artifact keep existing missing behavior", func(t *testing.T) {
+		base := NewMemStore()
+		svc := docwriter.New(base)
+		seedMeeting(t, ctx, svc, testDomain)
+
+		rawBook, _ := json.Marshal(materialalgo.PhotoBook{
+			Next: 2, Rev: 1,
+			Photos: []materialalgo.StoredPhoto{
+				{N: 1, ID: materialalgo.PhotoID(photoUUID1), Mime: materialalgo.MIMEJPEG, Width: 2, Height: 2},
+			},
+		})
+		if _, err := base.UpdateBook(ctx, did(testDomain), kbdoc.BookPatch{Book: kbdoc.BookPhotos, Revision: 0, Data: rawBook}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.PhotoImage(ctx, testDomain, 1); !errors.Is(err, docwriter.ErrPhotoNotFound) {
+			t.Fatalf("missing PhotoImage err = %v, want ErrPhotoNotFound", err)
+		}
+		art := materialalgo.Artifact{N: 1, ID: "missing-art", HasImage: true, Mime: materialalgo.MIMEPNG}
+		if mime, data, err := svc.ArtifactImage(ctx, testDomain, art); err != nil || mime != "" || len(data) != 0 {
+			t.Fatalf("missing ArtifactImage = (%q, %d, %v), want empty nil", mime, len(data), err)
+		}
+	})
+}

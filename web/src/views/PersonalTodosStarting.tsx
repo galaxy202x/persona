@@ -34,7 +34,6 @@ type Phase =
   | { k: "unsupported" };
 
 const offline = (e: unknown) => e instanceof ApiError && e.status === 503;
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export function PersonalTodosStarting({ targetManager, onToggleSidebar }: { targetManager?: string; onToggleSidebar?: () => void }) {
   const shown = useShownManager();
@@ -46,7 +45,26 @@ export function PersonalTodosStarting({ targetManager, onToggleSidebar }: { targ
   );
   const [phase, setPhase] = useState<Phase>({ k: "checking" });
   const run = useRef(0);
+  const activeRun = useRef<number | null>(null);
+  const pollTimer = useRef<{ id: ReturnType<typeof setTimeout>; resolve: () => void } | null>(null);
   const serverLoaded = useRef(false);
+
+  const cancelPollTimer = useCallback(() => {
+    const timer = pollTimer.current;
+    if (!timer) return;
+    pollTimer.current = null;
+    clearTimeout(timer.id);
+    timer.resolve();
+  }, []);
+
+  const waitPoll = useCallback((ms: number) => new Promise<void>((resolve) => {
+    cancelPollTimer();
+    const id = setTimeout(() => {
+      if (pollTimer.current?.id === id) pollTimer.current = null;
+      resolve();
+    }, ms);
+    pollTimer.current = { id, resolve };
+  }), [cancelPollTimer]);
 
   /** The assistant has loaded the module: the hello that names it is asked for, and the gate swaps the page in. */
   const loaded = useCallback(() => {
@@ -58,7 +76,7 @@ export function PersonalTodosStarting({ targetManager, onToggleSidebar }: { targ
   const waitForStart = useCallback(async (mine: number) => {
     setPhase({ k: "starting", restarting: true });
     while (run.current === mine) {
-      await wait(START_POLL_MS);
+      await waitPoll(START_POLL_MS);
       if (run.current !== mine) return;
       try {
         const view = await getAssistantModules(manager, { dedupe: false });
@@ -69,13 +87,13 @@ export function PersonalTodosStarting({ targetManager, onToggleSidebar }: { targ
           return loaded();
         }
       } catch (e) {
+        if (run.current !== mine) return;
         if (!offline(e) && !isAbort(e)) return setPhase({ k: "failed", why: errorText(e) });
       }
     }
-  }, [manager, loaded]);
+  }, [manager, loaded, waitPoll]);
 
-  const restart = useCallback(async () => {
-    const mine = ++run.current;
+  const restartWithinRun = useCallback(async (mine: number) => {
     if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) setModuleSwitchedOff(PERSONAL_TODOS_PAGE, false);
     setPhase({ k: "starting", restarting: true });
     try {
@@ -88,21 +106,38 @@ export function PersonalTodosStarting({ targetManager, onToggleSidebar }: { targ
     }
   }, [manager, waitForStart]);
 
-  const turnOn = useCallback(async () => {
+  const restart = useCallback(async () => {
+    if (activeRun.current !== null) return;
+    cancelPollTimer();
     const mine = ++run.current;
+    activeRun.current = mine;
+    try {
+      await restartWithinRun(mine);
+    } finally {
+      if (activeRun.current === mine) activeRun.current = null;
+    }
+  }, [cancelPollTimer, restartWithinRun]);
+
+  const turnOn = useCallback(async () => {
+    if (activeRun.current !== null) return;
+    cancelPollTimer();
+    const mine = ++run.current;
+    activeRun.current = mine;
     if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) setModuleSwitchedOff(PERSONAL_TODOS_PAGE, false);
     setPhase({ k: "starting", restarting: false });
     try {
       const view = await setAssistantModuleState(manager, PERSONAL_TODOS_PAGE, "enabled");
       if (run.current !== mine) return;
-      if (!view.loaded.includes(PERSONAL_TODOS_PAGE)) return await restart();
+      if (!view.loaded.includes(PERSONAL_TODOS_PAGE)) return await restartWithinRun(mine);
       serverLoaded.current = true;
       if (moduleSwitchedOff(PERSONAL_TODOS_PAGE)) return setPhase({ k: "hidden" });
       void loadRoster();
     } catch (e) {
       if (run.current === mine && !isAbort(e)) setPhase({ k: "failed", why: errorText(e) });
+    } finally {
+      if (activeRun.current === mine) activeRun.current = null;
     }
-  }, [manager, restart]);
+  }, [cancelPollTimer, manager, restartWithinRun]);
 
   const showHere = useCallback(() => {
     setModuleSwitchedOff(PERSONAL_TODOS_PAGE, false);
@@ -112,8 +147,11 @@ export function PersonalTodosStarting({ targetManager, onToggleSidebar }: { targ
     }
   }, [manager, loaded]);
 
-  const check = useCallback(async () => {
+  const check = useCallback(async (force = false) => {
+    if (!force && activeRun.current !== null) return;
+    cancelPollTimer();
     const mine = ++run.current;
+    activeRun.current = mine;
     serverLoaded.current = false;
     setPhase({ k: "checking" });
     try {
@@ -129,37 +167,47 @@ export function PersonalTodosStarting({ targetManager, onToggleSidebar }: { targ
     } catch (e) {
       if (run.current !== mine || isAbort(e)) return;
       // a restart under way (the assistant is offline meanwhile), the version without the switch, or another failure
-      if (offline(e)) return void waitForStart(mine);
+      if (offline(e)) return await waitForStart(mine);
       setPhase(isAssistantModulesUnsupported(e) ? { k: "unsupported" } : { k: "failed", why: errorText(e) });
+    } finally {
+      if (activeRun.current === mine) activeRun.current = null;
     }
-  }, [manager, loaded, waitForStart]);
+  }, [cancelPollTimer, manager, loaded, waitForStart]);
 
   useEffect(() => {
-    void check();
-    return () => void run.current++;
-  }, [check]);
+    void check(true);
+    return () => {
+      run.current++;
+      activeRun.current = null;
+      cancelPollTimer();
+    };
+  }, [cancelPollTimer, check]);
 
   useEffect(() => {
     if (phase.k !== "starting") return;
     const timeout = setTimeout(() => {
       run.current++;
+      activeRun.current = null;
+      cancelPollTimer();
       setPhase({ k: "failed", why: t("todos-split.start_timeout") });
     }, START_TIMEOUT_MS);
     return () => clearTimeout(timeout);
-  }, [phase.k]);
+  }, [cancelPollTimer, phase.k]);
 
   useEffect(() => {
     if (!serverLoaded.current) return;
     if (browserHidden) {
       if (phase.k !== "hidden") {
         run.current++;
+        activeRun.current = null;
+        cancelPollTimer();
         setPhase({ k: "hidden" });
       }
     } else if (phase.k === "hidden" && !hubServes(moduleFeature(PERSONAL_TODOS_PAGE), undefined, manager)) {
       setPhase({ k: "starting", restarting: false });
       loaded();
     }
-  }, [browserHidden, phase.k, manager, loaded]);
+  }, [browserHidden, cancelPollTimer, phase.k, manager, loaded]);
 
   return (
     <div className="flex h-full flex-col">

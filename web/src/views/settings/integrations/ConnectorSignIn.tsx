@@ -1,7 +1,7 @@
 import { OAuthStep } from "../OAuthStep";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../../i18n";
-import { errorText } from "../../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../../lib/api";
 import { canSendStep, connectorLogin, fieldInput, isPolledStep, stepView, type ConnectorPrompt, type HubConnector } from "../../../lib/connectors";
 import { safeLink } from "../../../lib/extension-auth";
 import type { ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
@@ -25,52 +25,128 @@ export function SignInSteps({ c, reload, footer, startLabel, startTone = "accent
   /** Start signing in once, as soon as this is drawn: the step that follows another the user just finished (#5818). */
   autoStart?: boolean;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = JSON.stringify([c.id, client.key, owner]);
+  const [renderedScope, setRenderedScope] = useState(scope);
   const [prompt, setPrompt] = useState<ConnectorPrompt | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+
   const live = useRef(true);
-  useEffect(() => {
+  const scopeEpochRef = useRef(0);
+  const flowEpochRef = useRef(0);
+  const stepSeqRef = useRef(0);
+  const activeScopeRef = useRef(scope);
+  const busyRef = useRef(false);
+  const currentPromptRef = useRef<ConnectorPrompt | null>(null);
+  const reloadRef = useRef(reload);
+  const startedScopeRef = useRef<string | null>(null);
+
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
+    setPrompt(null);
+    setValues({});
+    setBusy(false);
+  }
+
+  useLayoutEffect(() => {
+    reloadRef.current = reload;
+  }, [reload]);
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      flowEpochRef.current += 1;
+      stepSeqRef.current += 1;
+      busyRef.current = false;
+      currentPromptRef.current = null;
+      startedScopeRef.current = null;
+    }
+  }, [scope]);
+
+  useLayoutEffect(() => {
     live.current = true; // again after StrictMode's extra unmount in development
-    return () => void (live.current = false);
+    return () => {
+      live.current = false;
+      scopeEpochRef.current += 1;
+      flowEpochRef.current += 1;
+      stepSeqRef.current += 1;
+      busyRef.current = false;
+      currentPromptRef.current = null;
+    };
   }, []);
 
-  /** True when signing in is done. */
+  /** True when signing in is done (or this flow has been superseded/cancelled so polling should stop). */
   const send = useCallback(async (step: string, vals: Record<string, string>, quiet = false): Promise<boolean> => {
-    if (!quiet) setBusy(true);
+    if (!live.current || busyRef.current) return false;
+    const scopeEpoch = scopeEpochRef.current;
+    const flowEpoch = flowEpochRef.current;
+    const seq = ++stepSeqRef.current;
+    const targetOwner = owner;
+    const targetId = c.id;
+    const targetName = c.name;
+    const targetClient = client;
+    if (!quiet) {
+      busyRef.current = true;
+      setBusy(true);
+    }
+    const isCurrent = () =>
+      live.current &&
+      scopeEpochRef.current === scopeEpoch &&
+      flowEpochRef.current === flowEpoch &&
+      stepSeqRef.current === seq &&
+      credentialOwner() === targetOwner;
     try {
-      const p = await connectorLogin(c.id, step, vals, client);
-      if (!live.current) return false;
+      const p = await connectorLogin(targetId, step, vals, targetClient);
+      if (!isCurrent()) return true;
       if (p.done) {
+        currentPromptRef.current = null;
         setPrompt(null);
         setValues({});
-        toast(t("settings-hubconnector.signed_in", { name: p.account || c.name }), "ok");
-        await reload();
+        toast(t("settings-hubconnector.signed_in", { name: p.account || targetName }), "ok");
+        await reloadRef.current();
         return true;
       }
-      setPrompt((cur) => {
-        if (p.step !== cur?.step) setValues({}); // a new step: its fields start empty
-        return p;
-      });
-      if (!quiet) await reload(); // the status above follows (credentials saved: api_id shown)
+      if (p.step !== currentPromptRef.current?.step) setValues({}); // a new step: its fields start empty
+      currentPromptRef.current = p;
+      setPrompt(p);
+      if (!quiet) await reloadRef.current(); // the status above follows (credentials saved: api_id shown)
     } catch (e) {
-      if (live.current) toast(errorText(e), "error");
+      if (isCurrent()) toast(errorText(e), "error");
     } finally {
-      if (!quiet && live.current) setBusy(false);
+      if (!quiet && live.current && scopeEpochRef.current === scopeEpoch && flowEpochRef.current === flowEpoch && stepSeqRef.current === seq) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
     return false;
-  }, [c.id, c.name, client, reload]);
-  const started = useRef(false);
+  }, [c.id, c.name, client, owner]);
+
   useEffect(() => {
-    if (!autoStart || started.current) return;
-    started.current = true;
+    if (!autoStart || startedScopeRef.current === scope) return;
+    startedScopeRef.current = scope;
     void send("", {});
-  }, [autoStart, send]);
+  }, [autoStart, scope, send]);
 
   // A code on screen (GitHub's device flow) or a QR code to scan (WeChat): ask again every interval the hub gave
   // until the user has entered / scanned it.
   useStepPolling(isPolledStep(prompt) ? prompt : null, (step) => send(step, {}, true), prompt?.kind === "qr" ? 3 : 5);
 
-  const cancel = () => (setPrompt(null), setValues({}));
+  const cancel = () => {
+    flowEpochRef.current += 1;
+    stepSeqRef.current += 1;
+    busyRef.current = false;
+    currentPromptRef.current = null;
+    setBusy(false);
+    setPrompt(null);
+    setValues({});
+  };
+  const restart = () => {
+    if (!live.current || busyRef.current) return;
+    cancel();
+    void send("", {});
+  };
   const body = !prompt ? (
     <div className="px-4 py-3">
       <Button tone={startTone} busy={busy} onClick={() => void send("", {})}>{startLabel ?? t("settings-hubconnector.sign_in_to", { name: c.name })}</Button>
@@ -83,7 +159,7 @@ export function SignInSteps({ c, reload, footer, startLabel, startTone = "accent
       busy={busy}
       onChange={(name, v) => setValues((cur) => ({ ...cur, [name]: v }))}
       onSubmit={() => void send(prompt.step ?? "", values)}
-      onRestart={() => (cancel(), void send("", {}))}
+      onRestart={restart}
       onCancel={cancel}
     />
   );

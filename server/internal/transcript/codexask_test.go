@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -46,7 +47,12 @@ func TestCodexAsksAsync(t *testing.T) {
 	if q.Question != "Which color should the banner be?" || len(q.Options) != 3 || q.Options[1].Label != "Green" {
 		t.Errorf("question %+v", q)
 	}
-	// Its {"accepted":true} output and the turn's end leave it open; the reply closes it.
+	// Its {"accepted":true} output, the turn's end and why an action was refused leave it open; the reply closes it.
+	for _, said := range []string{codexTestSaid("r1", prompts.RefusalID+"t1:c1", prompts.RenderRefusedByPersona("Read only.")), codexTestSaid("r2", prompts.OwnerRefusalID+"t1:c2", prompts.RenderRefused("Not there."))} {
+		if a.Feed([]byte(said)); len(a.Open()) != 1 {
+			t.Fatalf("a refusal closed it: %+v", a.Open())
+		}
+	}
 	reply := CodexReplyMessage([]CodexReply{{QuestionItemID: QuestionItemID("call_a1", 0), Question: q.Question, Answer: "Green"}})
 	a.Feed([]byte(userLine(reply)))
 	if len(a.Open()) != 0 {

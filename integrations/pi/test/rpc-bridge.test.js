@@ -4,7 +4,7 @@ import { EventEmitter, once } from 'node:events'
 import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createConnection } from 'node:net'
+import { createConnection, createServer } from 'node:net'
 import {
   JsonlDecoder,
   PiRpcError,
@@ -365,6 +365,97 @@ test('a real crashed worker reaps descendants in its detached group', { skip: pr
       throw err
     }
   })
+})
+
+test('stop() settles cleanly without error when no child was spawned and blocks subsequent start()', async () => {
+  const failedErrors = []
+  const failedClient = createPiRpcClient({
+    spawnFn: async () => {
+      throw new Error('spawn failed')
+    },
+    log: { error: (...args) => failedErrors.push(args) },
+  })
+  await assert.rejects(failedClient.start(), /spawn failed/)
+  await failedClient.stop(25)
+  assert.equal(failedClient.exitHandled, true)
+  assert.deepEqual(failedErrors, [])
+
+  let spawnCalls = 0
+  const preStoppedErrors = []
+  const preStopped = createPiRpcClient({
+    spawnFn: async () => {
+      spawnCalls += 1
+      return new FakeChild()
+    },
+    log: { error: (...args) => preStoppedErrors.push(args) },
+  })
+  await preStopped.stop(25)
+  assert.equal(preStopped.exitHandled, true)
+  assert.deepEqual(preStoppedErrors, [])
+  await assert.rejects(preStopped.start(), (err) => err instanceof PiRpcError && err.code === 'closed')
+  assert.equal(spawnCalls, 0)
+})
+
+test('stop() racing with an in-flight async spawnFn waits for and stops the child without running get_state', async () => {
+  let resolveSpawn
+  const spawnReady = new Promise((resolve) => {
+    resolveSpawn = resolve
+  })
+  const errors = []
+  const client = createPiRpcClient({
+    spawnFn: () => spawnReady,
+    requestTimeoutMs: 1000,
+    log: { error: (...args) => errors.push(args) },
+  })
+
+  const startPromise = client.start()
+  let stopSettled = false
+  const stopPromise = client.stop(50).then(() => {
+    stopSettled = true
+  })
+
+  await Promise.resolve()
+  assert.equal(stopSettled, false)
+
+  const child = new FakeChild()
+  child.stdin.end = () => {
+    child.stdin.ended = true
+    queueMicrotask(() => child.emitExit(0, null))
+  }
+  resolveSpawn(child)
+
+  await stopPromise
+  await assert.rejects(startPromise, (err) => err instanceof PiRpcError && err.code === 'closed')
+  assert.equal(child.stdin.ended, true)
+  assert.deepEqual(child.stdin.chunks, [])
+  assert.equal(client.exitHandled, true)
+  assert.equal(client.alive, false)
+  assert.deepEqual(errors, [])
+})
+
+test('start() stops the spawned child when the initial get_state handshake fails', async () => {
+  const child = new FakeChild()
+  child.stdin.end = () => {
+    child.stdin.ended = true
+    queueMicrotask(() => child.emitExit(0, null))
+  }
+  const client = createPiRpcClient({
+    spawnFn: async () => child,
+    requestTimeoutMs: 1000,
+  })
+
+  const startPromise = client.start()
+  const req = await waitFor(() => (child.lastRequest()?.type === 'get_state' ? child.lastRequest() : null))
+  child.respond({
+    id: req.id,
+    success: false,
+    error: { message: 'init boom', code: 'init_failed' },
+  })
+
+  await assert.rejects(startPromise, (err) => err instanceof PiRpcError && err.code === 'init_failed')
+  assert.equal(child.stdin.ended, true)
+  assert.equal(client.exitHandled, true)
+  assert.equal(client.alive, false)
 })
 
 // ---------- worker pool ----------
@@ -1130,4 +1221,111 @@ test('sanitizeJsonSchema inlines local refs and strips schema keywords', () => {
 
   const circular = sanitizeJsonSchema({ $ref: '#/$defs/C', $defs: { C: { $ref: '#/$defs/C' } } })
   assert.equal(circular.type, 'object')
+})
+
+test('netRequest settles promptly when IPC server closes mid-request or returns a null-id protocol error', async (t) => {
+  // Case 1: IPC server closes cleanly while a timeoutMs: 0 bridge.call_tool request is in-flight.
+  {
+    const dir = tempDir(t)
+    const entered = Promise.withResolvers()
+    const server = createBridgeIpcServer({
+      socketDir: dir,
+      handlers: {
+        'bridge.call_tool': async (_params, ctx) => {
+          entered.resolve()
+          await new Promise((_r, reject) => {
+            ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true })
+          })
+        },
+      },
+    })
+    await server.start()
+    t.after(() => server.close().catch(() => {}))
+    const token = server.issueToken('sess-close')
+    const socketPath = join(dir, BRIDGE_SOCKET_NAME)
+    const mock = makeMockPi()
+    const bridge = personaBridge(mock.pi, {
+      env: {},
+      token,
+      tokenFile: '',
+      sockPath: socketPath,
+      sessionId: 'sess-close',
+    })
+    bridge.reconcile({ tools: [{ name: 'long_tool', input_schema: { type: 'object' } }] })
+
+    const callPromise = mock.tools.get('long_tool').execute('call-close', { q: 'wait' }, undefined)
+    await entered.promise
+    await server.close()
+
+    const outcome = await Promise.race([
+      callPromise.then(() => ({ status: 'resolved' }), (err) => ({ status: 'rejected', err })),
+      new Promise((resolve) => setTimeout(() => resolve({ status: 'hung' }), 500)),
+    ])
+    assert.equal(outcome.status, 'rejected', 'timeoutMs: 0 netRequest must reject when the IPC socket closes')
+  }
+
+  // Case 2: IPC server rejects an oversized request line (id: null line_too_large + destroy).
+  {
+    const dir = tempDir(t)
+    const server = createBridgeIpcServer({
+      socketDir: dir,
+      handlers: { 'bridge.call_tool': async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      maxLineBytes: 64,
+    })
+    await server.start()
+    t.after(() => server.close().catch(() => {}))
+    const token = server.issueToken('sess-big')
+    const socketPath = join(dir, BRIDGE_SOCKET_NAME)
+    const mock = makeMockPi()
+    const bridge = personaBridge(mock.pi, {
+      env: {},
+      token,
+      tokenFile: '',
+      sockPath: socketPath,
+      sessionId: 'sess-big',
+    })
+    bridge.reconcile({ tools: [{ name: 'big_tool', input_schema: { type: 'object' } }] })
+
+    const callPromise = mock.tools.get('big_tool').execute('call-big', { pad: 'x'.repeat(200) }, undefined)
+    const outcome = await Promise.race([
+      callPromise.then(() => ({ status: 'resolved' }), (err) => ({ status: 'rejected', err })),
+      new Promise((resolve) => setTimeout(() => resolve({ status: 'hung' }), 500)),
+    ])
+    assert.equal(outcome.status, 'rejected', 'oversized request must reject instead of hanging')
+  }
+
+  // Case 3: Server sends a connection-level { id: null, ok: false } error frame and ends cleanly.
+  {
+    const dir = tempDir(t)
+    const socketPath = join(dir, 'proto-err.sock')
+    const server = createServer((socket) => {
+      socket.once('data', () => {
+        socket.end(`${JSON.stringify({ id: null, ok: false, error: { code: 'line_too_large', message: 'frame too large' } })}\n`)
+      })
+    })
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(socketPath, resolve)
+    })
+    t.after(() => new Promise((resolve) => server.close(() => resolve())))
+
+    const mock = makeMockPi()
+    const bridge = personaBridge(mock.pi, {
+      env: {},
+      token: 'tok',
+      tokenFile: '',
+      sockPath: socketPath,
+      sessionId: 'sess-proto',
+    })
+    bridge.reconcile({ tools: [{ name: 'proto_tool', input_schema: { type: 'object' } }] })
+
+    const callPromise = mock.tools.get('proto_tool').execute('call-proto', {}, undefined)
+    const outcome = await Promise.race([
+      callPromise.then(() => ({ status: 'resolved' }), (err) => ({ status: 'rejected', err })),
+      new Promise((resolve) => setTimeout(() => resolve({ status: 'hung' }), 500)),
+    ])
+    assert.equal(outcome.status, 'rejected')
+    assert.equal(outcome.err.code, 'line_too_large')
+    assert.match(outcome.err.message, /frame too large/)
+  }
 })

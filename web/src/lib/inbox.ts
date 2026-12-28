@@ -9,16 +9,16 @@
 // What only the Inbox page and the cards acting on an item use (marking done, Done's history, refreshing, hand-offs,
 // suggestions, routed items) is in lib/inbox-more.ts, which loads with them rather than with every first screen.
 
-import { defaultManager, itemHeaders, otherManager, sameManager } from "./manager-choice";
+import { defaultManager, otherManager, sameManager } from "./manager-choice";
 import { scoped, useScope } from "./current-assistant";
 import { currentRoster, initialRosterRead, useRoster } from "./managers";
 import { t } from "../i18n";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { api, ApiError, credentialOwner, enc, errorText } from "./api";
+import { api, credentialOwner, enc, errorText } from "./api";
 import { ListReadRetry } from "./read-backoff";
 import type { AgentMutes } from "./agent-groups";
 import { agentName } from "./agent-kind";
-import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
+import { afterStartupSidebar, isMainFirstScreenPending } from "./first-screen-gate";
 import type { Route } from "./router";
 import { isResumed } from "./reconnect";
 import { sameValue } from "./stable-lines";
@@ -806,7 +806,9 @@ function start() {
     };
   });
   deferredRead = { promise, launch };
-  void afterFirstMessages().then(launch);
+  // A badge can yield to the other first-page listeners. Opening the Inbox
+  // explicitly still takes the deferred read immediately.
+  void afterStartupSidebar().then(launch);
 }
 
 /** The route announces demand before the lazy view mounts, even on a direct cold open. A search still asks
@@ -978,64 +980,10 @@ export function bulkMessage(action: BulkAction | boolean, r: BulkResult): string
   return fresh ? t("lib-inbox.bulk_fresh", { head, count: fresh }) : head;
 }
 
-type BulkOutcome = { result: BulkResult; failed: { items: InboxItem[]; error: unknown }[] };
-
-async function bulkOne(action: BulkAction, targets: InboxItem[], manager: string | undefined): Promise<BulkResult> {
-  const items = targets.map((it) => ({ id: it.id, version: it.version }));
-  const headers = itemHeaders(manager);
-  try {
-    return await api<BulkResult>("/inbox/bulk", { method: "POST", json: { action, items }, headers });
-  } catch (e) {
-    if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 405)) throw e;
-    return api<BulkResult>("/inbox/done", { method: "POST", json: { done: action !== "reopen", items }, headers });
-  }
-}
-
-async function bulkRequest(action: BulkAction, targets: InboxItem[]): Promise<BulkOutcome> {
-  const byManager = new Map<string, InboxItem[]>();
-  for (const it of targets) {
-    const m = otherManager(it.manager) ?? "";
-    const list = byManager.get(m);
-    if (list) list.push(it);
-    else byManager.set(m, [it]);
-  }
-  type Sent = { items: InboxItem[] } & ({ ok: true; answer: BulkResult } | { ok: false; error: unknown });
-  const sent = (await Promise.all([...byManager].map(async ([m, list]) => {
-    const out: Sent[] = [];
-    for (let i = 0; i < list.length; i += BULK_BATCH) {
-      const items = list.slice(i, i + BULK_BATCH);
-      try {
-        out.push({ items, ok: true, answer: await bulkOne(action, items, m || undefined) });
-      } catch (error) {
-        out.push({ items, ok: false, error });
-      }
-    }
-    return out;
-  }))).flat();
-  const answers: BulkResult[] = [];
-  const failed: BulkOutcome["failed"] = [];
-  sent.forEach((s) => {
-    if (!s.ok) return void failed.push({ items: s.items, error: s.error });
-    const own = new Map(s.items.map((it) => [it.id, it.manager]));
-    const r = s.answer;
-    answers.push({
-      changed: (r.changed ?? []).map((it) => (it.manager || !own.get(it.id) ? it : { ...it, manager: own.get(it.id) })),
-      unchanged: r.unchanged ?? [],
-      skipped: (r.skipped ?? []).map((x) => ({ ...x, manager: x.manager ?? own.get(x.id) })),
-    });
-  });
-  if (!answers.length) throw failed[0].error;
-  if (answers.length === 1) return { result: answers[0], failed };
-  const result = answers.reduce<BulkResult>((all, r) => ({
-    changed: [...all.changed, ...(r.changed ?? [])],
-    unchanged: [...all.unchanged, ...(r.unchanged ?? [])],
-    skipped: [...all.skipped, ...(r.skipped ?? [])],
-  }), { changed: [], unchanged: [], skipped: [] });
-  return { result, failed };
-}
+export type BulkOutcome = { result: BulkResult; failed: { items: InboxItem[]; error: unknown }[] };
 
 /** Clean up all (the view's open items), Mark all as seen / Clear all (a section), and their Undo. */
-export async function setAllDone(items: InboxItem[], action: BulkAction | boolean, undoable = true): Promise<void> {
+export async function setAllDone(items: InboxItem[], action: BulkAction | boolean, bulkRequest: (action: BulkAction, targets: InboxItem[]) => Promise<BulkOutcome>, undoable = true): Promise<void> {
   const a: BulkAction = action === true ? "done" : action === false ? "reopen" : action;
   const done = a !== "reopen";
   const seen = new Set<string>();
@@ -1063,7 +1011,7 @@ export async function setAllDone(items: InboxItem[], action: BulkAction | boolea
     if (left.size) undoMarks(new Map([...before].filter(([key]) => left.has(key))));
     if ((r.skipped ?? []).some((s) => s.reason === "changed")) void reloadInbox();
     const moved = r.changed ?? [];
-    const undo = undoable && done && moved.length ? { label: t("lib-inbox.undo"), run: () => void setAllDone(moved, "reopen", false) } : undefined;
+    const undo = undoable && done && moved.length ? { label: t("lib-inbox.undo"), run: () => void setAllDone(moved, "reopen", bulkRequest, false) } : undefined;
     if (failed.length) toast(t("lib-inbox.bulk_partly", { head: bulkMessage(a, r), count: lost.size, error: errorText(failed[0].error) }), "error", undo);
     else toast(bulkMessage(a, r), "ok", undo);
   } catch (e) {
@@ -1100,7 +1048,7 @@ export type BulkAction = "done" | "dismiss" | "reopen";
 
 /** What a bulk request did: the items it moved as the hub has them now, the ones already so, and the ones it left
  * (`changed`: new messages since the list; `missing`: gone from the hub). */
-export type BulkResult = { changed: InboxItem[]; unchanged: string[]; skipped: { id: string; reason: string; manager?: string }[] };
+export type BulkResult = { changed: InboxItem[]; unchanged: string[]; skipped: { id: string; reason: string; manager?: string }[]; failed?: string[] };
 
 /** The most items one bulk request carries: a hub from before #31188 refuses more (413 "too many items in one
  * request"), so a manager's share goes out in requests of at most this many, as Android's does. */

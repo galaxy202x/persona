@@ -70,15 +70,23 @@ type questionKey struct {
 	typ  dnsmessage.Type
 }
 
-func (q *querier) browse(ctx context.Context, wait time.Duration, done func([]Service) bool, send func([]dnsmessage.Question)) ([]Service, error) {
+func (q *querier) browse(ctx context.Context, wait time.Duration, done func([]Service) bool, send func(context.Context, []dnsmessage.Question, time.Time)) ([]Service, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	// First the instances (responders usually add SRV, TXT and addresses unasked); then up to two follow-up rounds
 	// for newly unlocked missing records (SRV/TXT first, then A/AAAA once SRV names the host). Total wait stays
 	// within 1.75 * wait (under find's 2 * browseWait budget).
-	send([]dnsmessage.Question{question(ServiceType, dnsmessage.TypePTR)})
-	if q.collect(ctx, wait, done) {
+	round := func(qs []dnsmessage.Question, budget time.Duration) bool {
+		// Reserve time for replies even if every interface stalls.
+		end := time.Now().Add(budget)
+		if d, ok := ctx.Deadline(); ok && d.Before(end) {
+			end = d
+		}
+		send(ctx, qs, end.Add(-time.Until(end)/3))
+		return q.collect(ctx, time.Until(end), done)
+	}
+	if round([]dnsmessage.Question{question(ServiceType, dnsmessage.TypePTR)}, wait) {
 		return q.c.services(), nil
 	}
 	asked := map[questionKey]bool{}
@@ -93,8 +101,7 @@ func (q *querier) browse(ctx context.Context, wait time.Duration, done func([]Se
 		if len(more) == 0 {
 			break
 		}
-		send(more)
-		if q.collect(ctx, followWait, done) {
+		if round(more, followWait) {
 			return q.c.services(), nil
 		}
 	}
@@ -167,20 +174,56 @@ func (q *querier) close() {
 	q.wg.Wait()
 }
 
-// send sends the questions on every interface, both families. Failures on one interface don't matter.
-func (q *querier) send(qs []dnsmessage.Question) {
+// Each family owns a socket. Keep interface selection and writes serial on that
+// socket, but let the other family send while a link is congested.
+func (q *querier) send(ctx context.Context, qs []dnsmessage.Question, end time.Time) {
 	msg, err := packQuery(qs)
 	if err != nil {
 		return
 	}
+	var wg sync.WaitGroup
+	if q.v4 != nil {
+		wg.Go(func() {
+			q.sendFamily(ctx, end, q.v4, func(_ *net.Interface) { _, _ = q.v4.WriteTo(msg, nil, mdnsV4) })
+		})
+	}
+	if q.v6 != nil {
+		wg.Go(func() {
+			q.sendFamily(ctx, end, q.v6, func(ifi *net.Interface) {
+				_, _ = q.v6.WriteTo(msg, nil, &net.UDPAddr{IP: mdnsV6, Port: 5353, Zone: ifi.Name})
+			})
+		})
+	}
+	wg.Wait()
+}
+
+type multicastWriter interface {
+	SetMulticastInterface(*net.Interface) error
+	SetWriteDeadline(time.Time) error
+}
+
+func (q *querier) sendFamily(ctx context.Context, end time.Time, conn multicastWriter, write func(*net.Interface)) {
 	for i := range q.ifs {
+		if ctx.Err() != nil || !time.Now().Before(end) {
+			return
+		}
 		ifi := &q.ifs[i]
-		if q.v4 != nil && q.v4.SetMulticastInterface(ifi) == nil {
-			_, _ = q.v4.WriteTo(msg, nil, mdnsV4)
+		if conn.SetMulticastInterface(ifi) != nil {
+			continue
 		}
-		if q.v6 != nil && q.v6.SetMulticastInterface(ifi) == nil {
-			_, _ = q.v6.WriteTo(msg, nil, &net.UDPAddr{IP: mdnsV6, Port: 5353, Zone: ifi.Name})
+		// Divide the remaining time among untried links. A deadline on reads
+		// would also stop the listener needed by the next lookup round.
+		now := time.Now()
+		share := min(200*time.Millisecond, end.Sub(now)/time.Duration(len(q.ifs)-i))
+		if share <= 0 || conn.SetWriteDeadline(now.Add(share)) != nil {
+			return
 		}
+		// Install after setting the deadline so a concurrent cancel wins.
+		stop := context.AfterFunc(ctx, func() { _ = conn.SetWriteDeadline(time.Unix(1, 0)) })
+		if ctx.Err() == nil {
+			write(ifi)
+		}
+		stop()
 	}
 }
 

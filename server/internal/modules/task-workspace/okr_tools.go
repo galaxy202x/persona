@@ -63,6 +63,14 @@ func okrTools(store *okrStore, prompts modapi.PromptPort) []modapi.MCPTool {
 			pinCycleRequest(&in, direction, tenure)
 			return toolWorkspaceResult(store.saveCycle(ctx, in))
 		}),
+		workspaceTool(prompts, "workspace_okr_key_result_update", func(ctx context.Context, call modapi.ToolCall, _ string, in okrwire.KeyResultUpdateRequest) (modapi.ToolResult, error) {
+			tenure, err := store.authorizeLeadCall(ctx, call, string(in.DirectionID), in.TenureID)
+			if err != nil {
+				return modapi.ToolResult{}, err
+			}
+			in.TenureID = tenure
+			return toolWorkspaceResult(store.updateKeyResult(ctx, in))
+		}),
 		workspaceTool(prompts, "workspace_okr_observation_record", func(ctx context.Context, call modapi.ToolCall, _ string, in okrwire.ObservationWriteRequest) (modapi.ToolResult, error) {
 			tenure, err := store.authorizeLeadCall(ctx, call, string(in.DirectionID), in.TenureID)
 			if err != nil {

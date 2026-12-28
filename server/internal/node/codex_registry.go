@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
@@ -75,6 +76,8 @@ type codexRegistry struct {
 	rejectLog          *codexdaemon.RejectLog // endpoint -> refused handshakes not yet logged (codex_windows_send.go)
 	daemonRestarts     map[string]time.Time   // canonical home -> last idle restart attempt, under mu
 	report             func(proto.CodexConfig)
+	// kept: answers of owners that Codex has not confirmed yet (codex_remote_asks_shim.go); a resident's outlast this Node.
+	kept *codexask.KeptAnswers
 	// handed: the hub handed this connection the inventory it keeps for the computer (node.configure's codex, every
 	// connection: devices.connected). Until then the registry is a new Node's, without the threads the user joined, the
 	// homes and the app-servers the hub kept, and the hub would store it over what it kept: reports wait for it
@@ -107,6 +110,7 @@ func newCodexRegistry() *codexRegistry {
 		remotes:         map[string]*codexRemote{},
 		retryBook:       codexdaemon.NewRetryBook(),
 		rejectLog:       codexdaemon.NewRejectLog(),
+		kept:            &codexask.KeptAnswers{},
 		scan:            scanCodexProcesses,
 		checked:         scanCodexProcessesChecked,
 		kick:            make(chan struct{}, 1),

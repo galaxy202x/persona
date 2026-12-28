@@ -3,7 +3,6 @@ package voice
 import (
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -61,24 +60,6 @@ func (e STTEndpoint) Key() string { return e.key }
 
 // Format is the speech API format ("openai" or "deepseek").
 func (e STTEndpoint) Format() string { return e.format }
-
-// HasSTT reports whether a valid STT endpoint is configured.
-func (c *Config) HasSTT() bool { return c != nil && c.STT().Configured() }
-
-// STT returns the resolved STT endpoint, or the zero STTEndpoint when STT is not configured.
-func (c *Config) STT() STTEndpoint {
-	if c == nil {
-		return STTEndpoint{}
-	}
-	if c.stt.Configured() {
-		return c.stt
-	}
-	if strings.TrimSpace(c.STTURL) == "" {
-		return STTEndpoint{}
-	}
-	ep, _ := resolveSTT(c.STTURL, c.STTModel, c.STTKey, c.STTFormat)
-	return ep
-}
 
 // parseHTTPURL validates raw as a strict http:// or https:// URL without userinfo, query, or fragment.
 func parseHTTPURL(raw string) (*url.URL, string, bool) {
@@ -195,33 +176,6 @@ func resolveSTT(rawURL, rawModel, key, rawFormat string) (STTEndpoint, []string)
 		key:    key,
 		format: format,
 	}, warnings
-}
-
-// validateSTT normalizes and validates the STT fields on c. Bad values record warnings and are cleared; a bad
-// stt_url disables pipeline STT with WarnSTTURL and never stops the extension.
-func (c *Config) validateSTT() {
-	c.STTURL = strings.TrimSpace(c.STTURL)
-	c.STTModel = strings.TrimSpace(c.STTModel)
-	c.STTKey = strings.TrimSpace(c.STTKey)
-
-	format, formatOK := normalizeSpeechFormat(c.STTFormat)
-	if !formatOK {
-		c.Warnings = append(c.Warnings, WarnSTTFormat)
-	}
-	c.STTFormat = format
-
-	ep, warnings := resolveSTT(c.STTURL, c.STTModel, c.STTKey, c.STTFormat)
-	c.Warnings = append(c.Warnings, warnings...)
-	if slices.Contains(warnings, WarnSTTModel) {
-		c.STTModel = ""
-	}
-	if !ep.Configured() {
-		c.STTURL = ""
-		c.STTKey = ""
-		c.stt = STTEndpoint{}
-		return
-	}
-	c.stt = ep
 }
 
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,7 +70,7 @@ func (h peer) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawM
 		return json.RawMessage(`{"devices":[{"id":"first","online":true},{"id":"second","online":true}]}`), nil
 	case assistantwire.DeviceAssistantPrepare:
 		return json.RawMessage(`{"cwd":"/home/me/.persona/assistant"}`), nil
-	case assistantwire.DeviceAssistantSend, proto.MethodStartStatus, assistantwire.DeviceSessionGet:
+	case assistantwire.DeviceAssistantSend, proto.MethodStartStatus, assistantwire.DeviceSessionGet, assistantwire.DeviceSessionSendOnce:
 		if h.respond != nil {
 			reply, err := h.respond(p)
 			return []byte(reply), err
@@ -79,7 +80,7 @@ func (h peer) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawM
 	return json.RawMessage(`{}`), nil
 }
 
-func manager(d *db.DB, h peer) *assistant.Service {
+func manager(d startops.Store, h peer) *assistant.Service {
 	// Only start receipts need persistence across these manager instances.
 	store := struct {
 		*platformtest.MemStore
@@ -266,14 +267,83 @@ func TestStartTargetRecoveryPostgres(t *testing.T) {
 	}
 }
 
+// A single relayed request can outlive the caller's wait. Only the status of
+// the bound operation may complete it, even if another machine is available.
+func TestStartLateNodeReceipt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := startops.NewMemStore(nil, 4)
+		started := time.Now()
+		var sends, probes atomic.Int32
+		h := peer{Node: grouptest.Inventory("first"), call: func(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+			if p.Method == assistantwire.DeviceSessionGet {
+				return json.RawMessage(`{"ok":false}`), nil
+			}
+			var in proto.StartStatusParams
+			if p.Device != "first" || json.Unmarshal(p.Params, &in) != nil || in.OpID != op {
+				t.Errorf("unexpected %s on %s for %q", p.Method, p.Device, in.OpID)
+			}
+			if p.Method == assistantwire.DeviceAssistantSend {
+				sends.Add(1)
+				<-ctx.Done()
+				if elapsed := time.Since(started); elapsed != 110*time.Second {
+					t.Errorf("dispatch budget changed to %v", elapsed)
+				}
+				return nil, ctx.Err()
+			}
+			probes.Add(1)
+			if time.Since(started) < 148*time.Second {
+				return json.RawMessage(`{"state":"pending"}`), nil
+			}
+			return json.RawMessage(`{"state":"started","session_id":"late-session"}`), nil
+		}}
+		s := manager(st, h)
+		ctx := assistantwire.HTTPRequest{WaitForStartReceipt: true}.WithContext(t.Context())
+		w := post(ctx, s, op, "phone", prompt)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"session_id":"late-session"`) {
+			t.Fatalf("late reply = %d %s", w.Code, w.Body)
+		}
+		row, err := st.AssistantStartOp(t.Context(), op)
+		if err != nil || row == nil || row.State != db.AssistantStartOpDone || row.TargetMachineID != "first" {
+			t.Fatalf("manager receipt before any retry = %+v, %v", row, err)
+		}
+		checked := probes.Load()
+		again := post(t.Context(), s, op, "phone", prompt)
+		if again.Code != w.Code || again.Body.String() != w.Body.String() || sends.Load() != 1 || checked < 2 || probes.Load() != checked {
+			t.Fatalf("replay = %d %s, sends=%d probes=%d/%d", again.Code, again.Body, sends.Load(), checked, probes.Load())
+		}
+	})
+}
+
+// A task's execution can be empty. Its ordinary retry may deliver input, so
+// even a hub that waits for receipts cannot run that retry automatically.
+func TestStartTaskDoesNotSendInputAfterDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := startops.NewMemStore(nil, 4)
+		var sends, probes, inputs atomic.Int32
+		h := peer{Node: grouptest.Inventory("first"), call: func(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+			switch p.Method {
+			case assistantwire.DeviceAssistantSend:
+				sends.Add(1)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			case proto.MethodStartStatus:
+				probes.Add(1)
+				return json.RawMessage(`{"state":"started","session_id":"empty-task"}`), nil
+			case assistantwire.DeviceSessionSendOnce:
+				inputs.Add(1)
+			}
+			return json.RawMessage(`{}`), nil
+		}}
+		ctx := assistantwire.HTTPRequest{WaitForStartReceipt: true}.WithContext(t.Context())
+		w := post(ctx, manager(st, h), op, "phone", `{"prompt":"first instruction","task":true}`)
+		<-time.After(time.Minute)
+		if w.Code != http.StatusBadGateway || sends.Load() != 1 || probes.Load() != 0 || inputs.Load() != 0 {
+			t.Fatalf("task = %d %s, sends=%d probes=%d inputs=%d", w.Code, w.Body, sends.Load(), probes.Load(), inputs.Load())
+		}
+	})
+}
+
 func TestStartEmptySessionIDDistinguishedFromCutConnection(t *testing.T) {
-	newSvc := func(st startops.Store, h peer) *assistant.Service {
-		store := struct {
-			*platformtest.MemStore
-			startops.Store
-		}{&platformtest.MemStore{}, st}
-		return assistant.New(assistant.Options{Hub: h, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
-	}
 
 	t.Run("answered empty session_id preserves unknown receipt without node_unreachable", func(t *testing.T) {
 		var sends, probes atomic.Int32
@@ -289,7 +359,7 @@ func TestStartEmptySessionIDDistinguishedFromCutConnection(t *testing.T) {
 			}
 			return json.RawMessage(`{}`), nil
 		}}
-		s := newSvc(st, h)
+		s := manager(st, h)
 
 		w := post(t.Context(), s, op, "phone", prompt)
 		var body struct {
@@ -319,7 +389,7 @@ func TestStartEmptySessionIDDistinguishedFromCutConnection(t *testing.T) {
 			}
 			return json.RawMessage(`{}`), nil
 		}}
-		s := newSvc(st, h)
+		s := manager(st, h)
 
 		w := post(t.Context(), s, op, "phone", prompt)
 		var body struct {

@@ -80,6 +80,41 @@ func recordStateTestDigest(title, summary string, evidence ...string) recordDige
 	}
 }
 
+func TestRecordStateChapterOrderFollowsSourceOrder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "record-digest-v1")
+	clk := &recordStateTestClock{ms: recordStateTestT0 + 10_000}
+	s := recordStateTestStore(t, dir, clk)
+	if err := s.Activate(); err != nil {
+		t.Fatal(err)
+	}
+	// Same start time: the journal orders clips by end time, while the line
+	// IDs here sort in the opposite order.
+	lines := []digestLine{
+		{ID: "b-end10", Text: "第一段合成内容。", At: recordStateTestT0, End: recordStateTestT0 + 10},
+		{ID: "a-end20", Text: "第二段合成内容。", At: recordStateTestT0, End: recordStateTestT0 + 20},
+	}
+	if _, err := s.FeedSnapshot("rec", lines); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(2 * time.Hour)
+	claim := recordStateTestClaim(t, s)
+	digest := recordDigest{
+		Title:   "合成标题",
+		Summary: digestFact{Text: "合成摘要内容。", Evidence: []string{"b-end10"}},
+		Chapters: []recordChapter{
+			{Title: "第一章", StartID: "b-end10", EndID: "b-end10", Summary: "合成章节摘要一。", Evidence: []string{"b-end10"}},
+			{Title: "第二章", StartID: "a-end20", EndID: "a-end20", Summary: "合成章节摘要二。", Evidence: []string{"a-end20"}},
+		},
+	}
+	if err := s.Complete(claim, digest); err != nil {
+		t.Fatalf("source-order chapters rejected: %v", err)
+	}
+	results := s.EligibleResults()
+	if len(results) != 1 || results[0].RecordKey != "rec" || len(results[0].Digest.Chapters) != 2 {
+		t.Fatalf("digest not eligible: %+v", results)
+	}
+}
+
 func recordStateTestReadState(t *testing.T, s *recordStateStore) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(s.path)

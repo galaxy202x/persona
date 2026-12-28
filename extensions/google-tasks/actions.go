@@ -6,7 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
+
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+}
 
 type createArgs struct {
 	Title      string `json:"title"`
@@ -247,6 +257,12 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 
 	var key string
 	var fn func() (string, error)
+	onCommitted := func() {
+		a.recordFor(cli, nil)
+		if hub != nil {
+			_ = hub.Invalidate(pageUI)
+		}
+	}
 
 	switch name {
 	case "gtasks_create":
@@ -266,7 +282,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		})
 		key = string(keyBytes)
 		fn = func() (string, error) {
-			item, cerr := cli.createTask(ctx, listID, body, in.Parent, "")
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			item, cerr := cli.createTask(writeCtx, listID, body, in.Parent, "")
 			if cerr != nil {
 				a.recordFor(cli, cerr)
 				return "", cerr
@@ -275,6 +293,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 				return "", errors.New("Google Tasks returned no task ID")
 			}
 			a.noteLocallyCreatedTask(item)
+			onCommitted()
 			return fmt.Sprintf("Created Google Task %s: %s", item.ID, sanitizeSingleLine(item.Title)), nil
 		}
 	case "gtasks_update":
@@ -307,11 +326,13 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		})
 		key = string(keyBytes)
 		fn = func() (string, error) {
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
 			var item task
 			patched := false
 			if len(patch) > 0 {
 				var perr error
-				item, perr = cli.patchTask(ctx, listID, in.TaskID, patch)
+				item, perr = cli.patchTask(writeCtx, listID, in.TaskID, patch)
 				if perr != nil {
 					a.recordFor(cli, perr)
 					return "", perr
@@ -319,7 +340,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 				patched = true
 			}
 			if hasMove {
-				moved, merr := cli.moveTask(ctx, listID, in.TaskID, parent, prev, dest)
+				moved, merr := cli.moveTask(writeCtx, listID, in.TaskID, parent, prev, dest)
 				if merr != nil {
 					a.recordFor(cli, merr)
 					if patched {
@@ -335,6 +356,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if item.ID != "" && item.Status != "completed" {
 				a.noteLocallyCreatedTask(item)
 			}
+			onCommitted()
 			return fmt.Sprintf("Updated Google Task %s: %s", item.ID, sanitizeSingleLine(item.Title)), nil
 		}
 	case "gtasks_complete":
@@ -364,21 +386,25 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		})
 		key = string(keyBytes)
 		fn = func() (string, error) {
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
 			patch := map[string]any{"status": "completed"}
 			if !done {
 				patch = map[string]any{"status": "needsAction", "completed": nil}
 			}
-			item, perr := cli.patchTask(ctx, listID, in.TaskID, patch)
+			item, perr := cli.patchTask(writeCtx, listID, in.TaskID, patch)
 			if perr != nil {
 				a.recordFor(cli, perr)
 				return "", perr
 			}
 			if done {
+				onCommitted()
 				return fmt.Sprintf("Completed Google Task %s: %s", item.ID, sanitizeSingleLine(item.Title)), nil
 			}
 			if item.ID != "" && item.Status != "completed" {
 				a.noteLocallyCreatedTask(item)
 			}
+			onCommitted()
 			return fmt.Sprintf("Reopened Google Task %s: %s", item.ID, sanitizeSingleLine(item.Title)), nil
 		}
 	case "gtasks_delete":
@@ -399,10 +425,13 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		keyBytes, _ := json.Marshal(map[string]any{"action": name, "list": listID, "id": in.TaskID})
 		key = string(keyBytes)
 		fn = func() (string, error) {
-			if derr := cli.deleteTask(ctx, listID, in.TaskID); derr != nil {
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if derr := cli.deleteTask(writeCtx, listID, in.TaskID); derr != nil {
 				a.recordFor(cli, derr)
 				return "", derr
 			}
+			onCommitted()
 			return fmt.Sprintf("Deleted Google Task %s from list %s", in.TaskID, listID), nil
 		}
 	default:
@@ -412,9 +441,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	// Preflight configuration check before reserving a pending receipt on disk, while still
 	// allowing offline idempotent replays of already-recorded receipts.
 	var (
-		text     string
-		executed bool
-		err      error
+		text string
+		err  error
 	)
 	if cli == nil || !cli.configured() {
 		var ok bool
@@ -426,15 +454,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return nil, errNotConfigured
 		}
 	} else {
-		text, executed, err = receipts.commitContext(ctx, requestID, key, fn)
+		text, _, err = receipts.commitContext(ctx, requestID, key, fn)
 		if err != nil {
 			return nil, err
-		}
-	}
-	if executed {
-		a.recordFor(cli, nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
 		}
 	}
 	return map[string]any{"text": text}, nil

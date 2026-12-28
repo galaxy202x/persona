@@ -286,9 +286,9 @@ exactly its directed invariant:
 
 `web/src/lib/ux-formal-trace.test.ts` imports the production functions from `web/src/lib/chat-scroll-fsm.ts`
 (`canPinEndInLayout`, `canAutoLoadEarlier`, `decideToEndStrategy`, `isScrollbarTrackPress`,
-`createScrollWriterState`, `writeScrollTop`) and `web/src/lib/approval-wait.ts`
+`createScrollWriterState`, `writeScrollTop`), `web/src/lib/approval-wait.ts`
 (`assignAwaitingSteps`, `candidatesFromToolSteps`, `commandFromToolInput`, `interactionAwaitsCall`,
-`resolveAwaitingCall`, `resultIsApprovalDenied`). The exact production boundary is:
+`resolveAwaitingCall`) and `web/src/lib/approval-denied.ts` (`resultIsApprovalDenied`). The exact production boundary is:
 
 - **ChatScrollU4:** 5 of the 14 modeled actions invoke exported functions from `web/src/lib/chat-scroll-fsm.ts`
   directly: `ContentArrives` and `LayoutPin` call `canPinEndInLayout` and `writeScrollTop`; `StartJumpToEnd`

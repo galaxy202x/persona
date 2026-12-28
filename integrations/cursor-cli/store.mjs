@@ -90,19 +90,22 @@ function textParts(record) {
 function isoTime(value) {
   const ms = typeof value === 'string' ? Date.parse(value)
     : typeof value === 'number' ? (value < 1e11 ? value * 1000 : value) : NaN
-  const time = new Date(ms)
-  return ms > 0 && Number.isFinite(time.getTime()) ? time.toISOString() : undefined
+  return ms > 0 ? validIsoMs(ms) : undefined
 }
 
-// stableIso resolves a record's real persistence time through the ordered candidates and always returns a valid ISO
-// string: the transcript file's mtime is the durable last resort (a persisted value, never the read clock), so an item
-// without any timestamp field still carries a stable ts instead of being dropped by downstream day windows.
+function validIsoMs(ms) {
+  if (!Number.isFinite(ms)) return
+  const time = new Date(ms)
+  if (Number.isFinite(time.getTime())) return time.toISOString()
+}
+
+// Fall back to the persisted mtime, never the read clock.
 function stableIso(candidates, fallbackMs) {
   for (const value of candidates) {
     const iso = isoTime(value)
     if (iso) return iso
   }
-  return isoTime(fallbackMs) ?? new Date(fallbackMs).toISOString()
+  return isoTime(fallbackMs) ?? validIsoMs(fallbackMs)
 }
 
 // Cursor adds a timestamp and a user_query envelope to interactive prompts.
@@ -179,33 +182,27 @@ async function snapshot(entry, previous, { includeTools = false } = {}) {
       if (record?.role !== 'user' && record?.role !== 'assistant') continue
       const contentParts = Array.isArray(record?.message?.content) ? record.message.content : []
       let partIndex = 0
+      function item(envelope) {
+        const ts = stableIso(
+          [record.timestamp, record.ts, envelope, record.created_at, record.createdAt, record.createdAtMs],
+          fileMs,
+        )
+        return { id: `${toSeq}#${partIndex++}`, seq: toSeq, role: record.role, ...(ts ? { ts } : {}) }
+      }
       for (const part of contentParts) {
         if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
           const prompt = record.role === 'user' ? cursorPrompt(part.text) : { text: part.text }
           if (record.role === 'user' && !prompt.text.trim()) continue
-          // Ordered fidelity chain: the record's own timestamp fields, the <timestamp> envelope Cursor wraps prompts
-          // with, other persisted time fields, then the file's stable mtime. Never the current read time.
-          const ts = stableIso(
-            [record.timestamp, record.ts, prompt.ts, record.created_at, record.createdAt, record.createdAtMs],
-            fileMs,
-          )
-          items.push({ id: `${toSeq}#${partIndex++}`, seq: toSeq, role: record.role, kind: 'text', text: prompt.text, ts })
+          items.push({ ...item(prompt.ts), kind: 'text', text: prompt.text })
         } else if (includeTools && record.role === 'assistant' && part?.type === 'tool_use' && typeof part.name === 'string') {
-          const ts = stableIso(
-            [record.timestamp, record.ts, record.created_at, record.createdAt, record.createdAtMs],
-            fileMs,
-          )
           const input = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
             ? clipInput(part.input) : undefined
           items.push({
-            id: `${toSeq}#${partIndex++}`,
-            seq: toSeq,
-            role: 'assistant',
+            ...item(),
             kind: 'tool_use',
             ...(typeof part.id === 'string' && part.id ? { tool_use_id: part.id } : {}),
             tool_name: appToolName(part.name),
             ...(input && { tool_input: input }),
-            ts,
           })
         }
       }
@@ -275,22 +272,23 @@ async function transcriptCwd(path) {
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     const text = buffer.subarray(0, bytesRead).toString('utf8')
     const seen = new Set()
-    for (const wsMatch of text.matchAll(/Workspace Path:\s*(\/[^\s\n"'<>\\]+)/g)) {
-      const cand = wsMatch[1]
-      if (seen.has(cand)) continue
-      seen.add(cand)
+    async function resolve(cand, allowFile = false) {
+      const k = allowFile + cand
+      if (seen.has(k)) return
+      seen.add(k)
       try {
         if ((await lstat(cand)).isDirectory()) return cand
+        if (allowFile) return dirname(cand)
       } catch {}
     }
-    for (const pathMatch of text.matchAll(/"(?:working_directory|path|file_path|target_file|target_directory)"\s*:\s*"(\/[^"]+)"/g)) {
-      const cand = pathMatch[1]
-      if (seen.has(cand)) continue
-      seen.add(cand)
-      try {
-        const st = await lstat(cand)
-        return st.isDirectory() ? cand : dirname(cand)
-      } catch {}
+    for (const [, hint] of text.matchAll(/Workspace Path:\s*(\/[^\r\n"'<>\\]+)/g)) {
+      const full = hint.trimEnd()
+      const cwd = await resolve(full) || await resolve(full.split(/\s/, 1)[0])
+      if (cwd) return cwd
+    }
+    for (const [, path] of text.matchAll(/"(?:working_directory|path|file_path|target_file|target_directory)"\s*:\s*"(\/[^"]+)"/g)) {
+      const cwd = await resolve(path, true)
+      if (cwd) return cwd
     }
   } finally {
     await file.close()
@@ -301,6 +299,8 @@ async function transcriptCwd(path) {
 export function cursorStore(root, { includeIde = false } = {}) {
   let catalog = new Map()
   let pending
+  let scanSeq = 0
+  let pendingSeq = 0
   const cache = new Map()
   const projectCwdCache = new Map()
 
@@ -335,25 +335,28 @@ export function cursorStore(root, { includeIde = false } = {}) {
       const stats = await regularFile(path)
       if (!stats || stats.size > maxTranscriptBytes) return
       const key = idPrefix + id
-      if (next.get(key)?.modified >= stats.mtimeMs) return
+      const { mtimeMs, ctimeMs } = stats
+      const updated_at = validIsoMs(mtimeMs)
+      const modified = updated_at ? mtimeMs : -Infinity
+      if (next.get(key)?.modified >= modified) return
       const cwd = meta ? meta.cwd : (await projectCwd(project) || await transcriptCwd(path) || homedir())
       const previous = catalog.get(key)
       const title = previous?.path === path && previous.fileRev === revision(stats)
         ? previous.title : await transcriptTitle(path)
       if (title === null) return
+      const started_at = validIsoMs(meta?.createdAtMs)
+      const revs = [mtimeMs, ctimeMs].map(ms => validIsoMs(ms) ? Math.round(ms * 1000) : NaN).filter(Number.isSafeInteger)
       const row = {
         session_id: key, agent: 'cursor', cwd, title, status: meta ? 'unknown' : 'idle',
-        updated_at: new Date(stats.mtimeMs).toISOString(),
-        rev: Math.round(Math.max(stats.mtimeMs, stats.ctimeMs) * 1000),
+        ...(updated_at && { updated_at }),
+        ...(started_at && { started_at }),
+        rev: revs.length ? Math.max(...revs) : 0,
       }
       if (!meta) {
         row.capabilities = { read: true, send: false }
         row.read_only_reason = 'cursor_ide_read_only'
       }
-      if (meta && Number.isFinite(meta.createdAtMs) && Number.isFinite(new Date(meta.createdAtMs).getTime())) {
-        row.started_at = new Date(meta.createdAtMs).toISOString()
-      }
-      next.set(key, { id, path, title, modified: stats.mtimeMs, fileRev: revision(stats), row })
+      next.set(key, { id, path, title, modified, fileRev: revision(stats), row })
     }
     for (const project of await directories(projects)) {
       const folder = join(projects, project, 'agent-transcripts')
@@ -375,15 +378,33 @@ export function cursorStore(root, { includeIde = false } = {}) {
   }
 
   function refresh() {
-    if (!pending) pending = scan().finally(() => { pending = undefined })
+    if (!pending) {
+      const seq = ++scanSeq
+      pendingSeq = seq
+      pending = scan().finally(() => {
+        if (pendingSeq === seq) pending = undefined
+      })
+    }
     return pending
   }
 
   async function read(id) {
     let entry = catalog.get(id)
     if (!entry) {
-      await refresh()
-      entry = catalog.get(id)
+      // A scan that was already running when read() began may have traversed the
+      // directory before this session appeared on disk. Wait for it, and if the
+      // session is still missing, wait for one fresh scan started after read().
+      const targetSeq = scanSeq + 1
+      while (!entry) {
+        if (pending && pendingSeq < targetSeq) {
+          await pending
+          entry = catalog.get(id)
+          continue
+        }
+        await refresh()
+        entry = catalog.get(id)
+        break
+      }
     }
     if (!entry) throw new RpcError('Cursor CLI session not found', 'not_found')
     const stats = await regularFile(entry.path)

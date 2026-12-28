@@ -59,6 +59,7 @@ const STUBS = new Map([
       BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
       getBundleInfoForSelfSync: () => ({ versionCode: 1000000 })
     };
+    export function getCachedVersionCode() { return 1000000; }
     export const preferences = {
       async getPreferences() {
         return { getSync: () => '', putSync() {}, async flush() {} };

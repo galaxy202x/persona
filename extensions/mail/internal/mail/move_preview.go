@@ -23,7 +23,7 @@ const (
 // the operation so a change to the server's SPECIAL-USE roles while the card is open cannot redirect the move.
 func (s *Moves) PrepareMove(ctx context.Context, args json.RawMessage) (string, PreparedMove, error) {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(args, &fields); err != nil {
+	if err := DecodeStrictJSON(args, &fields, false); err != nil {
 		return "", nil, InvalidMove
 	}
 	_, hasUID := fields["uid"]
@@ -43,7 +43,7 @@ func (s *Moves) prepareSingleMove(ctx context.Context, args json.RawMessage) (st
 		UID       uint32        `json:"uid"`
 		MoveRequest
 	}
-	if err := json.Unmarshal(args, &req); err != nil {
+	if err := DecodeStrictJSON(args, &req, true); err != nil {
 		return "", nil, InvalidMove
 	}
 	a, err := s.moveAccount(req.AccountID.String(), req.UID, req.MoveRequest)
@@ -82,7 +82,7 @@ func (s *Moves) prepareBatchMove(ctx context.Context, args json.RawMessage) (str
 		AccountID MailAccountID `json:"account_id"`
 		BatchMoveRequest
 	}
-	if err := json.Unmarshal(args, &req); err != nil {
+	if err := DecodeStrictJSON(args, &req, true); err != nil {
 		return "", nil, InvalidMove
 	}
 	a, uids, err := s.batchMoveAccount(req.AccountID.String(), req.BatchMoveRequest)

@@ -97,6 +97,7 @@ type fakeCDPTarget struct {
 	reason     string
 	mainFrame  string
 	fetchOn    bool
+	pageOn     bool
 }
 
 type fakeCDPCall struct {
@@ -499,7 +500,23 @@ func (f *fakeCDPServer) dispatch(ctx context.Context, fc *fakeCDPConn, sid, meth
 		f.mu.Unlock()
 		return map[string]any{}, nil
 
-	case "Page.enable", "Runtime.enable", "Runtime.addBinding", "Runtime.runIfWaitingForDebugger", "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText":
+	case "Page.enable":
+		f.mu.Lock()
+		if tgt := f.targetForSessionLocked(sid); tgt != nil {
+			tgt.pageOn = true
+		}
+		f.mu.Unlock()
+		return map[string]any{}, nil
+
+	case "Page.disable":
+		f.mu.Lock()
+		if tgt := f.targetForSessionLocked(sid); tgt != nil {
+			tgt.pageOn = false
+		}
+		f.mu.Unlock()
+		return map[string]any{}, nil
+
+	case "Runtime.enable", "Runtime.addBinding", "Runtime.runIfWaitingForDebugger", "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText":
 		return map[string]any{}, nil
 
 	case "Page.getFrameTree":
@@ -2267,5 +2284,65 @@ func TestLinuxCDPPreRegistrationDetachAndDropPrunedTargetCheck(t *testing.T) {
 	tabs.dropPruned(map[string]string{"p3": "tid-new"})
 	if sid := tabs.currentSession("p3", ""); sid != "" {
 		t.Fatalf("dropPruned with matching targetID did not evict session: got %q", sid)
+	}
+}
+
+func TestLinuxCDPSitePolicyAllowlistBlocksPageDisable(t *testing.T) {
+	withLinuxBrowser(t)
+	tmpHome := t.TempDir()
+	oldHome := egoHome
+	egoHome = func() string { return tmpHome }
+	t.Cleanup(func() { egoHome = oldHome })
+
+	fake := newFakeCDPServer(t)
+	t.Setenv(envBrowserCDPPort, strconv.Itoa(fake.port()))
+	ctx := context.Background()
+
+	const session = "sess-guard-page-disable"
+	fake.mu.Lock()
+	fake.onRunnerEval = func(rctx context.Context, fc *fakeCDPConn, runnerSID string, _ string) (json.RawMessage, error) {
+		for i, method := range []string{"Page.disable", "page.disable", " Page.disable "} {
+			r, err := fc.callHostBinding(rctx, runnerSID, int64(i+1), "cdp", "p1", method, map[string]any{})
+			if err != nil {
+				return nil, err
+			}
+			if r.ok {
+				return nil, fmt.Errorf("page.cdp(%q) unexpectedly succeeded under allowlist", method)
+			}
+			if !strings.Contains(string(r.payload), "browser_site_guard_required") {
+				return nil, fmt.Errorf("page.cdp(%q) error = %s, want browser_site_guard_required", method, r.payload)
+			}
+		}
+		// Benign Page.* queries remain allowed.
+		okRes, err := fc.callHostBinding(rctx, runnerSID, 10, "cdp", "p1", "Page.getLayoutMetrics", map[string]any{})
+		if err != nil || !okRes.ok {
+			return nil, fmt.Errorf("Page.getLayoutMetrics failed under allowlist: res=%+v err=%v", okRes, err)
+		}
+		return json.RawMessage(`{"value":"page_disable_blocked"}`), nil
+	}
+	fake.mu.Unlock()
+
+	res, err := Call(ctx, json.RawMessage(`{
+		"session":"`+session+`",
+		"script":"return 1",
+		"site_policy":"allowlist",
+		"allowed_sites":["https://allowed.example"]
+	}`))
+	if err != nil || res == nil || !strings.Contains(string(res.Output), "page_disable_blocked") {
+		t.Fatalf("allowlist Page.disable test = (%+v, %v)", res, err)
+	}
+	st := cdpSessions.get(session)
+	st.mu.Lock()
+	p1TID := st.pages["p1"]
+	st.mu.Unlock()
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, c := range fake.methodsSeen {
+		if strings.EqualFold(c.Method, "Page.disable") {
+			t.Fatalf("Page.disable reached Chromium for session %q", c.SessionID)
+		}
+	}
+	if tgt := fake.targets[p1TID]; tgt == nil || !tgt.pageOn {
+		t.Fatalf("guarded tab %q Page domain was disabled (tgt=%+v)", p1TID, tgt)
 	}
 }

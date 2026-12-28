@@ -3,6 +3,8 @@ package persona.feature.settings
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -26,6 +28,8 @@ import persona.core.contracts.api.PushGradingApi
 import persona.core.contracts.api.TodosV2AutoSeen
 import persona.core.contracts.api.UrgentCallRingStatus
 import persona.core.contracts.api.WorkspaceAttentionPrefsResponse
+import persona.core.hub.HubError
+import persona.core.hub.HubFailure
 
 class PushGradingStateTest {
     private val clock = Clock.fixed(Instant.parse("2026-12-04T04:00:00Z"), ZoneId.of("Asia/Shanghai"))
@@ -49,17 +53,34 @@ class PushGradingStateTest {
         var workspacePrefsResult: WorkspaceAttentionPrefsResponse? = null
         var workspacePrefsGate: CompletableDeferred<WorkspaceAttentionPrefsResponse?>? = null
         var workspaceSaveResult: WorkspaceAttentionPrefsResponse? = null
+        var workspaceSaveGate: CompletableDeferred<WorkspaceAttentionPrefsResponse?>? = null
         var lastWorkspaceManager: String? = "UNSET"
+        var switchReadFailure: Throwable? = null
+        var toggleGate: CompletableDeferred<Boolean>? = null
+        var toggleFailure: Throwable? = null
+        var attentionReadGate: CompletableDeferred<AttentionStatusResponse?>? = null
+        var attentionReadFailure: Throwable? = null
+        var attentionWriteGate: CompletableDeferred<AttentionStatusResponse>? = null
+        var attentionWriteFailure: Throwable? = null
+        var urgentWriteGate: CompletableDeferred<UrgentCallRingStatus>? = null
+        var urgentWriteFailure: Throwable? = null
+        var heldGate: CompletableDeferred<PushInterceptsResponse?>? = null
 
-        override suspend fun pushGradingEnabled(): Boolean? = switchReadGate?.await() ?: enabledResult
+        override suspend fun pushGradingEnabled(): Boolean? {
+            switchReadFailure?.let { throw it }
+            return switchReadGate?.await() ?: enabledResult
+        }
 
         override suspend fun setPushGradingEnabled(enabled: Boolean): Boolean {
+            toggleGate?.await()
+            toggleFailure?.let { throw it }
             if (failToggle) error("save failed")
             enabledResult = enabled
             return enabled
         }
 
         override suspend fun heldPushes(): PushInterceptsResponse? {
+            heldGate?.await()
             if (failIntercepts) error("network down")
             return interceptsResult
         }
@@ -68,12 +89,15 @@ class PushGradingStateTest {
 
         override suspend fun attentionMode(manager: String?): AttentionStatusResponse? {
             lastAttentionManager = manager
-            return attentionResult
+            attentionReadFailure?.let { throw it }
+            return attentionReadGate?.await() ?: attentionResult
         }
 
         override suspend fun setAttentionMode(request: AttentionUpdateRequest, manager: String?): AttentionStatusResponse {
             lastAttentionManager = manager
             lastAttentionRequest = request
+            attentionWriteGate?.await()
+            attentionWriteFailure?.let { throw it }
             val next = AttentionStatusResponse(
                 attention = AttentionState(
                     mode = request.mode,
@@ -94,6 +118,8 @@ class PushGradingStateTest {
             ringComputers: Boolean,
             manager: String?,
         ): UrgentCallRingStatus {
+            urgentWriteGate?.await()
+            urgentWriteFailure?.let { throw it }
             if (failUrgent) error("refused")
             val next = current.copy(ringComputers = ringComputers)
             urgentResult = next
@@ -107,7 +133,7 @@ class PushGradingStateTest {
 
         override suspend fun saveWorkspaceDigestWindow(minutes: Int, manager: String?): WorkspaceAttentionPrefsResponse? {
             lastWorkspaceManager = manager
-            return workspaceSaveResult
+            return workspaceSaveGate?.await() ?: workspaceSaveResult
         }
     }
 
@@ -425,5 +451,286 @@ class PushGradingStateTest {
         assertFalse(ui.prefs.foldChildren)
         assertEquals("23:00-07:00", ui.prefs.quietHours)
         assertEquals(60, ui.prefs.digestWindowMinutes)
+    }
+
+    private fun testConfig(): AssistantConfig = AssistantConfig(
+        manager = "mgr_2",
+        todosV2AutoSeen = TodosV2AutoSeen.OFF,
+        todosV2PendingReviewSlaHours = 24,
+        todosV2CanWaitSlaHours = 48,
+        todosV2FoldChildren = true,
+        todosV2QuietHours = "",
+        todosV2DigestWindowMinutes = 0,
+    )
+
+    @Test fun toggleSwitchCancellationReleasesBusy() = runTest {
+        val api = FakePushGradingApi()
+        val controller = PushGradingSettingsController(api, clock = clock)
+        controller.loadSwitch()
+        assertFalse(controller.state.value.switchBusy)
+
+        val gate = CompletableDeferred<Boolean>()
+        api.toggleGate = gate
+        val job = launch { controller.toggleSwitch(true) }
+        yield()
+        assertTrue(controller.state.value.switchBusy)
+
+        job.cancel()
+        job.join()
+
+        assertFalse(controller.state.value.switchBusy)
+        assertEquals(PushGradingSwitchState.Ready(true), controller.state.value.switchState)
+    }
+
+    @Test fun cancelledStaleToggleDoesNotClobberNewerInFlightRead() = runTest {
+        val api = FakePushGradingApi()
+        val controller = PushGradingSettingsController(api, clock = clock)
+        controller.loadSwitch()
+
+        val toggleGate = CompletableDeferred<Boolean>()
+        api.toggleGate = toggleGate
+        val toggleJob = launch { controller.toggleSwitch(true) }
+        yield()
+        assertTrue(controller.state.value.switchBusy)
+
+        val readGate = CompletableDeferred<Boolean?>()
+        api.switchReadGate = readGate
+        val readJob = launch { controller.loadSwitch() }
+        yield()
+        assertEquals(PushGradingSwitchState.Loading, controller.state.value.switchState)
+        assertFalse(controller.state.value.switchBusy)
+
+        toggleJob.cancel()
+        toggleJob.join()
+        // The older write is fenced by the newer read's sequence and must not rewrite its Loading state.
+        assertEquals(PushGradingSwitchState.Loading, controller.state.value.switchState)
+
+        readGate.complete(false)
+        readJob.join()
+        assertEquals(PushGradingSwitchState.Ready(false), controller.state.value.switchState)
+    }
+
+    @Test fun setAttentionModeCancellationReleasesBusy() = runTest {
+        val api = FakePushGradingApi()
+        val controller = PushGradingSettingsController(api, clock = clock)
+        controller.loadAttention("mgr_2")
+
+        val gate = CompletableDeferred<AttentionStatusResponse>()
+        api.attentionWriteGate = gate
+        val job = launch { controller.setAttentionMode(AttentionMode.IMMERSIVE, 60, "mgr_2") }
+        yield()
+        assertTrue(controller.state.value.attentionBusy)
+
+        job.cancel()
+        job.join()
+
+        assertFalse(controller.state.value.attentionBusy)
+        assertTrue(controller.state.value.attentionState is AttentionModeUiState.Ready)
+    }
+
+    @Test fun toggleUrgentCallRingCancellationReleasesBusy() = runTest {
+        val api = FakePushGradingApi()
+        val controller = PushGradingSettingsController(api, clock = clock)
+        controller.loadUrgentCallRing(null)
+
+        val gate = CompletableDeferred<UrgentCallRingStatus>()
+        api.urgentWriteGate = gate
+        val job = launch { controller.toggleUrgentCallRing(false, null) }
+        yield()
+        assertTrue(controller.state.value.urgentCallBusy)
+
+        job.cancel()
+        job.join()
+
+        assertFalse(controller.state.value.urgentCallBusy)
+    }
+
+    @Test fun heldPushesCancellationResetsLoading() = runTest {
+        val api = FakePushGradingApi()
+        val controller = PushGradingSettingsController(api, clock = clock)
+        val gate = CompletableDeferred<PushInterceptsResponse?>()
+        api.heldGate = gate
+
+        val job = launch { controller.loadHeldPushes() }
+        yield()
+        assertTrue(controller.state.value.heldPushes.loading)
+
+        job.cancel()
+        job.join()
+
+        assertFalse(controller.state.value.heldPushes.loading)
+    }
+
+    @Test fun staleHeldReadAfterCancelDoesNotClobberLoading() = runTest {
+        val api = FakePushGradingApi()
+        val controller = PushGradingSettingsController(api, clock = clock)
+        val gate = CompletableDeferred<PushInterceptsResponse?>()
+        api.heldGate = gate
+
+        val job = launch { controller.loadHeldPushes() }
+        yield()
+        assertTrue(controller.state.value.heldPushes.loading)
+
+        controller.cancelHeldPushes()
+        assertFalse(controller.state.value.heldPushes.loading)
+
+        gate.complete(PushInterceptsResponse(emptyList()))
+        job.join()
+
+        assertFalse(controller.state.value.heldPushes.loading)
+        assertFalse(controller.state.value.heldPushes.failed)
+    }
+
+    @Test fun todosV2LoadCancellationResetsLoading() = runTest {
+        val gate = CompletableDeferred<AssistantConfig>()
+        val assistantApi = object : LabsAssistantApi {
+            override suspend fun config(): AssistantConfig = gate.await()
+            override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig =
+                throw UnsupportedOperationException("unused")
+        }
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "mgr_2",
+            requestManager = "mgr_2",
+            assistantApi = assistantApi,
+            initialConfig = null,
+        )
+        assertTrue(controller.state.value.loading)
+
+        val job = launch { controller.load(null) }
+        yield()
+        assertTrue(controller.state.value.loading)
+
+        job.cancel()
+        job.join()
+
+        assertFalse(controller.state.value.loading)
+    }
+
+    @Test fun todosV2PatchCancellationReleasesSaving() = runTest {
+        val gate = CompletableDeferred<AssistantConfig>()
+        val assistantApi = object : LabsAssistantApi {
+            override suspend fun config(): AssistantConfig = testConfig()
+            override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig = gate.await()
+        }
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "mgr_2",
+            requestManager = "mgr_2",
+            assistantApi = assistantApi,
+            initialConfig = testConfig(),
+        )
+
+        val job = launch { controller.saveAutoSeen(TodosV2AutoSeen.SUBTASKS) }
+        yield()
+        assertTrue(controller.state.value.saving)
+
+        job.cancel()
+        job.join()
+
+        assertFalse(controller.state.value.saving)
+    }
+
+    @Test fun digestWindowSaveCancellationReleasesSaving() = runTest {
+        val gate = CompletableDeferred<WorkspaceAttentionPrefsResponse?>()
+        val pushApi = FakePushGradingApi().apply { workspaceSaveGate = gate }
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "mgr_2",
+            requestManager = "mgr_2",
+            assistantApi = null,
+            pushGradingApi = pushApi,
+            initialConfig = testConfig(),
+        )
+
+        val job = launch { controller.saveDigestWindow(60) }
+        yield()
+        assertTrue(controller.state.value.saving)
+
+        job.cancel()
+        job.join()
+
+        assertFalse(controller.state.value.saving)
+    }
+
+    @Test fun loadFailuresHideSyntheticHttpAndTransportButKeepHubWords() = runTest {
+        val api = FakePushGradingApi()
+        val controller = PushGradingSettingsController(api, clock = clock)
+
+        api.switchReadFailure = HubFailure(HubError.Server, message = "HTTP 500", status = 500)
+        controller.loadSwitch()
+        assertNull((controller.state.value.switchState as PushGradingSwitchState.Error).detail)
+
+        api.switchReadFailure = UnknownHostException("Unable to resolve host hub.example")
+        controller.loadSwitch()
+        assertNull((controller.state.value.switchState as PushGradingSwitchState.Error).detail)
+
+        val conflict = HubFailure(HubError.Server, message = "another session is active", status = 409)
+        api.switchReadFailure = conflict
+        controller.loadSwitch()
+        assertEquals(
+            "another session is active",
+            (controller.state.value.switchState as PushGradingSwitchState.Error).detail,
+        )
+
+        api.attentionReadFailure = SocketTimeoutException("timed out")
+        controller.loadAttention("mgr_2")
+        assertNull((controller.state.value.attentionState as AttentionModeUiState.Error).detail)
+    }
+
+    @Test fun prefsLoadFailureKeepsHubWordsAndMapsTransportToLocalizedText() = runTest {
+        var failure: Throwable? = HubFailure(HubError.Server, message = "load conflict", status = 409)
+        val assistantApi = object : LabsAssistantApi {
+            override suspend fun config(): AssistantConfig = failure?.let { throw it } ?: testConfig()
+            override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig =
+                throw UnsupportedOperationException("unused")
+        }
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "mgr_2",
+            requestManager = "mgr_2",
+            assistantApi = assistantApi,
+            initialConfig = null,
+        )
+
+        controller.load(null)
+        assertEquals(SettingsUiText.Raw("load conflict"), controller.state.value.loadError)
+        assertFalse(controller.state.value.loading)
+
+        failure = HubFailure(HubError.Server, message = "HTTP 500", status = 500)
+        controller.load(null)
+        assertTrue(controller.state.value.loadError is SettingsUiText.Res)
+        assertFalse(controller.state.value.loadError is SettingsUiText.Raw)
+
+        failure = UnknownHostException("Unable to resolve host hub.example")
+        controller.load(null)
+        assertTrue(controller.state.value.loadError is SettingsUiText.Res)
+        assertFalse(controller.state.value.loadError is SettingsUiText.Raw)
+    }
+
+    @Test fun prefsWriteFailureKeepsHubWordsAndHidesSyntheticHttp() = runTest {
+        var failure: Throwable? = null
+        val assistantApi = object : LabsAssistantApi {
+            override suspend fun config(): AssistantConfig = testConfig()
+            override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig =
+                failure?.let { throw it } ?: testConfig()
+        }
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "mgr_2",
+            requestManager = "mgr_2",
+            assistantApi = assistantApi,
+            initialConfig = testConfig(),
+        )
+
+        failure = HubFailure(HubError.Server, message = "conflict wording", status = 409)
+        controller.saveAutoSeen(TodosV2AutoSeen.SUBTASKS)
+        assertEquals(SettingsUiText.Raw("conflict wording"), controller.state.value.error)
+        assertFalse(controller.state.value.saving)
+
+        failure = HubFailure(HubError.Server, message = "HTTP 500", status = 500)
+        controller.saveAutoSeen(TodosV2AutoSeen.SUBTASKS)
+        assertTrue(controller.state.value.error is SettingsUiText.Res)
+        assertFalse(controller.state.value.error is SettingsUiText.Raw)
+
+        failure = SocketTimeoutException("timed out")
+        controller.saveAutoSeen(TodosV2AutoSeen.SUBTASKS)
+        assertTrue(controller.state.value.error is SettingsUiText.Res)
+        assertFalse(controller.state.value.error is SettingsUiText.Raw)
     }
 }

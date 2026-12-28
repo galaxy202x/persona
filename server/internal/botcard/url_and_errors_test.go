@@ -250,7 +250,18 @@ func TestSensitiveContentAuditCodesAndBoundaries(t *testing.T) {
 				fmt.Sprintf("feishu update card (%d): rejected", code),
 				fmt.Sprintf("feishu send: %d: rejected", code),
 				fmt.Sprintf("lark reply: %d: rejected", code),
+				fmt.Sprintf("upstream error: %d rejected", code),
+				fmt.Sprintf("audit failed (%d)", code),
+				fmt.Sprintf("content audit: %d", code),
+				fmt.Sprintf("audit check failed: %d", code),
+				fmt.Sprintf("audit check failed (%d)", code),
+				fmt.Sprintf("upstream error: (%d) rejected", code),
+				fmt.Sprintf("err: %d rejected", code),
+				fmt.Sprintf("upstream err %d", code),
+				fmt.Sprintf("upstream error=%d", code),
+				fmt.Sprintf(`{"error":%d,"msg":"rejected"}`, code),
 				fmt.Sprintf(`Post "https://feishu.example:11312/open-apis/im/v1/messages": upstream rejected code=%d`, code),
+				fmt.Sprintf(`Post "http://[::1]:%d/callback?code=%d": upstream error: %d rejected`, code, code, code),
 			} {
 				err := errors.New(msg)
 				if !SensitiveContentRejected(err) {
@@ -259,9 +270,31 @@ func TestSensitiveContentAuditCodesAndBoundaries(t *testing.T) {
 				if !Refused(err) {
 					t.Fatalf("Refused(%q) = false, want true", msg)
 				}
+				if Transient(err) {
+					t.Fatalf("Transient(%q) = true, want false", msg)
+				}
 			}
 		})
 	}
+
+	t.Run("explicit_wrapper_regressions", func(t *testing.T) {
+		for _, msg := range []string{
+			"upstream error: 11312 rejected",
+			"audit failed (11312)",
+			"content audit: 18054",
+		} {
+			err := errors.New(msg)
+			if !SensitiveContentRejected(err) {
+				t.Fatalf("SensitiveContentRejected(%q) = false, want true", msg)
+			}
+			if !Refused(err) {
+				t.Fatalf("Refused(%q) = false, want true", msg)
+			}
+			if Transient(err) {
+				t.Fatalf("Transient(%q) = true, want false", msg)
+			}
+		}
+	})
 
 	falsePositives := []struct {
 		name string
@@ -275,7 +308,13 @@ func TestSensitiveContentAuditCodesAndBoundaries(t *testing.T) {
 		{"hyphenated trailing id", errors.New("request req-230022-abc rejected")},
 		{"longer number", errors.New("trace 113129 failed")},
 		{"bare unrelated token", errors.New("item 11312 failed")},
+		{"error wrapper with opaque message id", errors.New("upstream error: om_11312_abc rejected")},
+		{"audit wrapper with hyphenated request id", errors.New("audit failed (req-11312)")},
+		{"error wrapper with unrelated intervening word", errors.New("error: item 11312 failed")},
+		{"single-label error host port", errors.New("connect to error:11312 failed")},
+		{"single-label audit host port", errors.New("connect to audit:11312 failed")},
 		{"structured non-audit code overrides msg digits", &APIError{Op: "send", Code: 503, Msg: "upstream port 11312 failed"}},
+		{"structured non-audit code overrides error wrapper", &APIError{Op: "send", Code: 503, Msg: "upstream error: 11312 rejected"}},
 		{"structured invalid param with id", &APIError{Op: "send", Code: 230001, Msg: "bad message om_11312_abc"}},
 	}
 	for _, tc := range falsePositives {
@@ -364,6 +403,46 @@ func TestSensitiveContentAuditCodesAndBoundaries(t *testing.T) {
 				name string
 				err  error
 			}{name: "url_query_code", err: errors.New(`Get "https://feishu.example/open-apis/im/v1/messages?code=11312": context deadline exceeded`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_url_port_and_query_code", err: errors.New(`Get "http://[::1]:11312/callback?code=11312": context deadline exceeded`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_doc_url_port_and_query_err", err: errors.New(`Get "https://[2001:db8::1]:11248/v1?err=18054": i/o timeout`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_uppercase_url_multi_query", err: errors.New(`Get "https://[2001:DB8::1]:11248/v1?code=230028&err=18054": EOF`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_zone_url_query_code", err: errors.New(`Get "http://[fe80::1%25en0]:11312/callback?code=11312": context deadline exceeded`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_mapped_ipv4_url_query", err: errors.New(`Get "http://[::ffff:192.0.2.1]:18054/v1?code=11248": connection reset by peer`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_url_without_port_query_code", err: errors.New(`Get "http://[::1]/callback?code=11312": context deadline exceeded`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_url_with_userinfo_query_code", err: errors.New(`Get "http://user:pass@[::1]:11312/callback?code=11312": context deadline exceeded`)},
+			struct {
+				name string
+				err  error
+			}{name: "ipv6_url_and_tcp_pair", err: errors.New(`Post "http://[::1]:11312/callback?code=11312": read tcp [::1]:54321->[::1]:11312: i/o timeout`)},
+			struct {
+				name string
+				err  error
+			}{name: "schemeless_ipv6_port_path_query", err: errors.New("connect to [::1]:11312/callback?code=11312 failed")},
+			struct {
+				name string
+				err  error
+			}{name: "schemeless_ipv4_port_path_query", err: errors.New("connect to 192.0.2.1:11312/callback?code=11312 failed")},
 		)
 
 		for _, tc := range cases {

@@ -4,12 +4,20 @@ import "github.com/nwverse/persona/server/internal/ai"
 
 // Keep the field names and allowed values aligned with the two digest types
 // and their prompts. Providers without strict output still use the prompts.
-func (*projectDigest) JSONOutputSchema() *ai.Schema {
+func (d *projectDigest) JSONOutputSchema() *ai.Schema {
+	// Strict providers require every declared property. Preserve the legacy
+	// schema for automatic summaries and request only metadata otherwise.
+	fields := `"summary":{"type":"string"},
+			"one_line":{"type":"string"},`
+	required := `"summary","one_line",`
+	if d.metadataOnly {
+		fields = `"my_role":{"type":"string"},`
+		required = `"my_role",`
+	}
 	return ai.NewSchema("kb_project_digest", []byte(`{
 		"type":"object","additionalProperties":false,
 		"properties":{
-			"summary":{"type":"string"},
-			"one_line":{"type":"string"},
+			`+fields+`
 			"goal":{"type":"string"},
 			"kind":{"type":"string","enum":["short","long"]},
 			"status":{"type":"string","enum":["active","paused","done"]},
@@ -18,7 +26,7 @@ func (*projectDigest) JSONOutputSchema() *ai.Schema {
 			"tags":{"type":"array","items":{"type":"string"}},
 			"keywords":{"type":"array","items":{"type":"string"}}
 		},
-		"required":["summary","one_line","goal","kind","status","importance","relevance","tags","keywords"]
+		"required":[`+required+`"goal","kind","status","importance","relevance","tags","keywords"]
 	}`))
 }
 

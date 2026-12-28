@@ -7,8 +7,8 @@ import (
 	"net"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/localext"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 )
 
 // Read the launch snapshot under the same lock as runner handover.
@@ -21,7 +21,7 @@ func (p *assistantProc) startupCatalog() string {
 // staleCatalog is asked where a conversation may take a new tool list: when a warm spare becomes one, before the first
 // message and on the first idle send after a compaction. Any other send keeps the process and the list it has.
 // opening is the record whose list the process advertises, nil when it has none. checked is false when the hub did not answer.
-func (n *Node) staleCatalog(ctx context.Context, p *assistantProc, opening *nodeassistant.OpeningRecord) (stale, checked bool) {
+func (n *Node) staleCatalog(ctx context.Context, p *assistantProc, opening *record.OpeningRecord) (stale, checked bool) {
 	return localext.Stale(ctx, n.discoverMCP, n.guestMCPSessionID(p.id), p.cwd, p.toolSet, p.guest, func() string {
 		return opening.ListDigest(p.startupCatalog())
 	})
@@ -102,7 +102,7 @@ func (n *Node) offerOpeningTools(ctx context.Context, c net.Conn, req sockReques
 }
 
 // withListedTools puts the list the conversation's process runs with into a record about to be persisted without one.
-func (n *Node) withListedTools(id string, opening *nodeassistant.OpeningRecord) *nodeassistant.OpeningRecord {
+func (n *Node) withListedTools(id string, opening *record.OpeningRecord) *record.OpeningRecord {
 	if p := n.localAssistantProc(id); p != nil {
 		return opening.WithToolList(p.toolLists.List(""), p.startupCatalog())
 	}

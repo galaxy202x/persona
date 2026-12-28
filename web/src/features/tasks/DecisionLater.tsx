@@ -1,10 +1,30 @@
-import { useRef, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { formatDate, t } from "../../i18n";
 import { api, credentialOwner, enc, errorText } from "../../lib/api";
 import { defaultManager, stampedHeaders, sameManager } from "../../lib/manager-choice";
 import { getState, hubHas, putTodo, refreshTodos, useStore } from "../../lib/store";
 import { laterRound, type TodoDecisionLater } from "../../lib/todos";
 import { Button, toast } from "../../ui/atoms";
+
+// Active decision-later writes keyed by (owner, route kind, manager, id, round) so rapid clicks,
+// separate mounted views, and detached toast Undo actions deduplicate per target without blocking
+// or leaking busy state across other tasks, rounds, or accounts.
+const activeWrites = new Map<string, number>();
+const writeListeners = new Set<() => void>();
+let writeSeq = 0;
+
+function notifyWrites() {
+  writeListeners.forEach((listener) => listener());
+}
+
+function subscribeWrites(listener: () => void) {
+  writeListeners.add(listener);
+  return () => { writeListeners.delete(listener); };
+}
+
+function writeScopeKey(owner: string, core: boolean, manager: string, id?: string, round?: string): string {
+  return id && round ? `${owner}\0${core ? "tasks" : "todos"}\0${manager}\0${id}\0${round}` : "";
+}
 
 function resumeTime(later: TodoDecisionLater) {
   return formatDate(later.later_until, { dateStyle: "medium", timeStyle: "short" });
@@ -24,8 +44,17 @@ export function useDecisionLater({
   const supported = useStore((s) => core ? core.canWrite : hubHas(s.features, "todo_decision_later"));
   const owner = credentialOwner();
   const manager = ownerManager || defaultManager();
-  const admission = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const scopeKey = writeScopeKey(owner, Boolean(core), manager, id, round);
+  const busy = useSyncExternalStore(
+    subscribeWrites,
+    () => Boolean(scopeKey && activeWrites.has(scopeKey)),
+    () => false,
+  );
+  const admission = {
+    get current() {
+      return !scopeKey || activeWrites.has(scopeKey);
+    },
+  };
   const current = () => credentialOwner() === owner;
 
   function saved(value: TodoDecisionLater | undefined, receipt?: TodoDecisionLater) {
@@ -40,8 +69,9 @@ export function useDecisionLater({
 
   async function write(receipt?: TodoDecisionLater) {
     if (!supported || admission.current || !id || !round || !current()) return;
-    admission.current = true;
-    setBusy(true);
+    const token = ++writeSeq;
+    activeWrites.set(scopeKey, token);
+    notifyWrites();
     if (!receipt) onPending?.(true);
     const path = `/${core ? "tasks" : "todos"}/${enc(id)}/decision-later`;
     try {
@@ -71,8 +101,10 @@ export function useDecisionLater({
       }
     } finally {
       if (current() && !receipt) onPending?.(false);
-      admission.current = false;
-      setBusy(false);
+      if (activeWrites.get(scopeKey) === token) {
+        activeWrites.delete(scopeKey);
+        notifyWrites();
+      }
     }
   }
 

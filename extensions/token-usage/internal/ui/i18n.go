@@ -77,6 +77,8 @@ type texts struct {
 
 	// Budgets
 	budgetsReadErr  string
+	budgetsWriteErr string
+	usageReadErr    string
 	noBudgetsTitle  string
 	noBudgetsDetail string
 	daily           string
@@ -186,7 +188,9 @@ var zhTexts = &texts{
 	csvEmptyIntro:     "最近 %d 天、按上面的筛选没有用量，下面只有表头。",
 	csvTruncated:      "内容太长，这里只显示了前 %d 行（共 %d 行）。把时间范围改短或加上筛选，可以分几次复制完。",
 
-	budgetsReadErr:  "预算读不出来：",
+	budgetsReadErr:  "暂时无法读取预算，请检查数据后重试。",
+	budgetsWriteErr: "暂时无法保存预算，请检查数据后重试。",
+	usageReadErr:    "暂时无法读取用量记录，请检查数据后重试。",
 	noBudgetsTitle:  "还没有设预算",
 	noBudgetsDetail: "在下面选一个模型（或全部模型）和每日或每周，填上 token 上限，再点“保存预算”。用到八成和用满时，会各提醒你一次。",
 	daily:           "每日",
@@ -294,7 +298,9 @@ var enTexts = &texts{
 	csvEmptyIntro:     "No usage in the last %d days with the filters above; only the header is shown below.",
 	csvTruncated:      "Output is too long; showing the first %d of %d rows. Narrow the date range or add filters to copy in batches.",
 
-	budgetsReadErr:  "Could not read budgets: ",
+	budgetsReadErr:  "Could not read budgets right now. Check the saved data and try again.",
+	budgetsWriteErr: "Could not update budgets right now. Check the saved data and try again.",
+	usageReadErr:    "Could not read usage history right now. Check the saved data and try again.",
 	noBudgetsTitle:  "No budgets set",
 	noBudgetsDetail: `Choose a model (or All models) and Daily or Weekly below, enter a token limit, and click "Save budget". You will be notified once at 80% and once at 100%.`,
 	daily:           "Daily",
@@ -445,11 +451,14 @@ func (t *texts) budgetSetError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, errLimitNotInt) {
+		return t.errLimitInt
+	}
 	if errors.Is(err, budget.ErrInvalidSpan) {
 		return t.errInvalidSpan
 	}
 	if errors.Is(err, budget.ErrInvalidLimit) {
 		return t.errInvalidLimit
 	}
-	return err.Error()
+	return t.budgetsWriteErr
 }

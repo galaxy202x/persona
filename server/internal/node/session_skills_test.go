@@ -20,12 +20,12 @@ import (
 func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 	fakeClaudeManagedSettings(t)
 	probedLaunchers(t, map[string]string{"claude": "claude"})
-	withSubmitGrace(t, 50*time.Millisecond)
 	n, o, _ := orcaSession(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	cwd, profile := t.TempDir(), t.TempDir()
 	a, _ := n.agent(sidA)
 	a.Cwd = cwd
-	n.agents[sidA] = a
+	seedLiveAgentLocked(n, sidA, a)
 	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile})
 	transcript := filepath.Join(profile, "projects", "-example", sidA+".jsonl")
 	writeFile(t, transcript, `{"type":"user","message":{"content":"Example"}}`+"\n")
@@ -38,7 +38,7 @@ func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 		t.Fatalf("ordinary catalog: %+v %v", catalog, err)
 	}
 	text := `<persona-context kind="skill" ref="` + catalog.Skills[0].ID + `">review</persona-context>` + "\nCheck this"
-	n.agents[sidB] = host.Agent{Agent: "claude", Cwd: cwd, PaneID: a.PaneID}
+	seedLiveAgentLocked(n, sidB, host.Agent{Agent: "claude", Cwd: cwd, PaneID: a.PaneID})
 	n.state.put(sidB, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile})
 	for _, change := range []string{"manager", "machine", "session", "cwd", "profile", "launcher", "switch", "offline"} {
 		otherOwner, otherID := owner, sidA
@@ -55,11 +55,11 @@ func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 		case "switch":
 			n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile, PendingSwitch: &proto.PendingSwitch{Launcher: "other"}})
 		case "offline":
-			delete(n.agents, sidA)
+			deleteLiveAgentLocked(n, sidA)
 		case "cwd":
 			changed := a
 			changed.Cwd = t.TempDir()
-			n.agents[sidA] = changed
+			seedLiveAgentLocked(n, sidA, changed)
 		case "profile":
 			otherProfile := t.TempDir()
 			otherTranscript := filepath.Join(otherProfile, "projects", "-example", sidA+".jsonl")
@@ -73,7 +73,7 @@ func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 				t.Fatalf("selection crossed %s", change)
 			}
 		}
-		n.agents[sidA] = a
+		seedLiveAgentLocked(n, sidA, a)
 		n.machineID = machine
 		n.paths[sidA] = transcript
 		n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile})

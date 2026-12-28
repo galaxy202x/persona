@@ -85,7 +85,7 @@ func TestVisualHTTPAndJourneyRoundTrip(t *testing.T) {
 	}
 	store := repositorystore.New(database)
 	service := assistant.New(assistant.Options{Hub: visualHub{}, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
-	if !slices.Contains(service.Routes(), assistantwire.RouteTodoVisual) || !slices.Contains(assistantwire.Routes, assistantwire.RouteTodoVisual) {
+	if !slices.Contains(service.Routes(), assistantwire.RouteTaskVisual) || !slices.Contains(assistantwire.Routes, assistantwire.RouteTaskVisual) {
 		t.Fatal("visual route is not registered")
 	}
 	request := func(method, path, role, body string) *httptest.ResponseRecorder {
@@ -104,14 +104,14 @@ func TestVisualHTTPAndJourneyRoundTrip(t *testing.T) {
 		method, path, role, body string
 		status                   int
 	}{
-		"extension write": {http.MethodPut, "/api/v1/todos/visual-target/visual", "extension", validBody, http.StatusForbidden},
-		"missing summary": {http.MethodPut, "/api/v1/todos/visual-target/visual", "", `{"view":{"sections":[]}}`, http.StatusBadRequest},
-		"invalid view":    {http.MethodPut, "/api/v1/todos/visual-target/visual", "", `{"view":{"sections":[{"items":[{"type":"not-real"}]}]},"summary":"x"}`, http.StatusBadRequest},
-		"raw html":        {http.MethodPut, "/api/v1/todos/visual-target/visual", "", `{"view":{"sections":[{"items":[{"type":"html","html":"<p>legacy</p>","height":200}]}]},"summary":"x"}`, http.StatusBadRequest},
-		"secret field":    {http.MethodPut, "/api/v1/todos/visual-target/visual", "", `{"view":{"sections":[{"items":[{"type":"field","name":"password","label":"Password","kind":"secret"}]}]},"summary":"x"}`, http.StatusBadRequest},
-		"future revision": {http.MethodPut, "/api/v1/todos/visual-target/visual", "", futureBody, http.StatusBadRequest},
-		"missing todo":    {http.MethodPut, "/api/v1/todos/missing-visual/visual", "", validBody, http.StatusNotFound},
-		"valid":           {http.MethodPut, "/api/v1/todos/visual-target/visual", "", validBody, http.StatusOK},
+		"extension write": {http.MethodPut, "/api/v1/tasks/visual-target/visual", "extension", validBody, http.StatusForbidden},
+		"missing summary": {http.MethodPut, "/api/v1/tasks/visual-target/visual", "", `{"view":{"sections":[]}}`, http.StatusBadRequest},
+		"invalid view":    {http.MethodPut, "/api/v1/tasks/visual-target/visual", "", `{"view":{"sections":[{"items":[{"type":"not-real"}]}]},"summary":"x"}`, http.StatusBadRequest},
+		"raw html":        {http.MethodPut, "/api/v1/tasks/visual-target/visual", "", `{"view":{"sections":[{"items":[{"type":"html","html":"<p>legacy</p>","height":200}]}]},"summary":"x"}`, http.StatusBadRequest},
+		"secret field":    {http.MethodPut, "/api/v1/tasks/visual-target/visual", "", `{"view":{"sections":[{"items":[{"type":"field","name":"password","label":"Password","kind":"secret"}]}]},"summary":"x"}`, http.StatusBadRequest},
+		"future revision": {http.MethodPut, "/api/v1/tasks/visual-target/visual", "", futureBody, http.StatusBadRequest},
+		"missing todo":    {http.MethodPut, "/api/v1/tasks/missing-visual/visual", "", validBody, http.StatusNotFound},
+		"valid":           {http.MethodPut, "/api/v1/tasks/visual-target/visual", "", validBody, http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if res := request(tc.method, tc.path, tc.role, tc.body); res.Code != tc.status {
@@ -131,10 +131,10 @@ func TestVisualHTTPAndJourneyRoundTrip(t *testing.T) {
 	}
 	// The new signal changes the full observation hash, so an unchanged canvas is
 	// stale until an automatic refresh certifies that observation snapshot.
-	if res := request(http.MethodPut, "/api/v1/todos/visual-target/visual", "", validBody); res.Code != http.StatusOK {
+	if res := request(http.MethodPut, "/api/v1/tasks/visual-target/visual", "", validBody); res.Code != http.StatusOK {
 		t.Fatalf("refresh after freshness signal = %d: %s", res.Code, res.Body.String())
 	}
-	res := request(http.MethodGet, "/api/v1/todos/visual-target/journey", "", "")
+	res := request(http.MethodGet, "/api/v1/tasks/visual-target/journey", "", "")
 	if res.Code != http.StatusOK {
 		t.Fatalf("journey = %d: %s", res.Code, res.Body)
 	}
@@ -159,7 +159,7 @@ func TestVisualHTTPAndJourneyRoundTrip(t *testing.T) {
 		{id: "visual-run-fresh", wantSource: &freshAt},
 	} {
 		for attempt := 0; attempt < 2; attempt++ {
-			res := request(http.MethodPut, "/api/v1/todos/"+tc.id+"/visual", "", validBody)
+			res := request(http.MethodPut, "/api/v1/tasks/"+tc.id+"/visual", "", validBody)
 			var out struct {
 				Visual *assistantwire.TodoAdaptiveVisual `json:"visual"`
 			}
@@ -179,28 +179,28 @@ func TestVisualHTTPAndJourneyRoundTrip(t *testing.T) {
 		}
 	}
 	nearLimitBody := fmt.Sprintf(`{"view":%s,"summary":"near limit"}`, nearLimitV14View(t))
-	if res := request(http.MethodPut, "/api/v1/todos/visual-target/visual", "", nearLimitBody); res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "todo_visual_invalid") {
+	if res := request(http.MethodPut, "/api/v1/tasks/visual-target/visual", "", nearLimitBody); res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "todo_visual_invalid") {
 		t.Fatalf("jsonb text expansion write = %d: %s", res.Code, res.Body)
 	}
 	staleBody := strings.Replace(validBody, `"summary":`, `"source_rev":"`+created.Add(-time.Minute).Format(time.RFC3339Nano)+`","summary":`, 1)
-	if res := request(http.MethodPut, "/api/v1/todos/visual-target/visual", "", staleBody); res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "todo_visual_stale") {
+	if res := request(http.MethodPut, "/api/v1/tasks/visual-target/visual", "", staleBody); res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "todo_visual_stale") {
 		t.Fatalf("late stale write = %d: %s", res.Code, res.Body)
 	}
 	current, _, _ := database.GetTodoVisual(ctx, "visual-target")
 	if current.Summary != "Verified the implementation" || !current.SourceRev.Equal(stored.SourceRev) {
 		t.Fatalf("late stale write replaced stored visual: %+v", current)
 	}
-	extension := request(http.MethodGet, "/api/v1/todos/visual-target/journey", "extension", "")
+	extension := request(http.MethodGet, "/api/v1/tasks/visual-target/journey", "extension", "")
 	var extensionJourney assistantwire.TodoJourney
 	if err := json.Unmarshal(extension.Body.Bytes(), &extensionJourney); err != nil || extensionJourney.AdaptiveVisual != nil ||
 		len(extensionJourney.FreshnessSignals) != 0 || strings.Contains(extension.Body.String(), "adaptive_visual") ||
 		strings.Contains(extension.Body.String(), "freshness_signals") {
 		t.Fatalf("extension visual leaked = %d: %s", extension.Code, extension.Body)
 	}
-	if res := request(http.MethodPatch, "/api/v1/todos/visual-target", "", `{"title":"Ship visual, now updated"}`); res.Code != http.StatusOK {
+	if res := request(http.MethodPatch, "/api/v1/tasks/visual-target", "", `{"title":"Ship visual, now updated"}`); res.Code != http.StatusOK {
 		t.Fatalf("todo edit = %d: %s", res.Code, res.Body)
 	}
-	res = request(http.MethodGet, "/api/v1/todos/visual-target/journey", "", "")
+	res = request(http.MethodGet, "/api/v1/tasks/visual-target/journey", "", "")
 	got.AdaptiveVisual = nil
 	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got.AdaptiveVisual == nil || !got.AdaptiveVisual.Stale {
 		t.Fatalf("stale journey = %d: %+v, %v", res.Code, got.AdaptiveVisual, err)
@@ -210,7 +210,7 @@ func TestVisualHTTPAndJourneyRoundTrip(t *testing.T) {
 	if err := database.UpsertTodoVisual(ctx, corrupt); err != nil {
 		t.Fatal(err)
 	}
-	res = request(http.MethodGet, "/api/v1/todos/visual-target/journey", "", "")
+	res = request(http.MethodGet, "/api/v1/tasks/visual-target/journey", "", "")
 	var facts assistantwire.TodoJourney
 	if err := json.Unmarshal(res.Body.Bytes(), &facts); err != nil || res.Code != http.StatusOK || facts.AdaptiveVisual != nil ||
 		facts.TodoID != "visual-target" || facts.Count == 0 || facts.Count != len(facts.Events) || len(facts.Graph.Nodes) == 0 || strings.Contains(res.Body.String(), "adaptive_visual") {
@@ -242,7 +242,7 @@ func nearLimitV14View(t *testing.T) string {
 func TestVisualStorelessWriteUnavailable(t *testing.T) {
 	service := assistant.New(assistant.Options{Hub: visualHub{}, Modules: []modapi.Module{}})
 	res := httptest.NewRecorder()
-	service.ServeHTTP(res, httptest.NewRequest(http.MethodPut, "/api/v1/todos/t/visual", strings.NewReader(`{"view":{"sections":[]},"summary":"x"}`)))
+	service.ServeHTTP(res, httptest.NewRequest(http.MethodPut, "/api/v1/tasks/t/visual", strings.NewReader(`{"view":{"sections":[]},"summary":"x"}`)))
 	if res.Code != http.StatusServiceUnavailable {
 		t.Fatalf("storeless write = %d: %s", res.Code, res.Body)
 	}

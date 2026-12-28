@@ -18,7 +18,7 @@ import (
 func historyImport(t *testing.T) (*kbCheckpointHarness, assistantwire.KBHistoryAssets, assistantwire.KBHistoryRead) {
 	t.Helper()
 	h := newKBCheckpointHarness(t)
-	h.s.ui = toolUI{}
+	h.s.BindHistory(activeHistory)
 	chat := connectorwire.HistoryChat{ID: "thread", Kind: "dm", Name: "Example"}
 	h.writeApprovedPlan([]connectorwire.HistoryChat{chat}, time.Now().UTC())
 	a, err := (knowledgeUIHost{h.s}).HistoryAssets(t.Context())
@@ -55,7 +55,7 @@ func TestHistoryAssetCommitRechecksApproval(t *testing.T) {
 			case "source":
 				h.f.hello.KB.History.Sources = nil
 			case "disabled":
-				h.s.ui = nil
+				h.s.BindHistory(nil)
 			case "readonly":
 				h.f.hello.KB.ReadOnly = true
 			case "replaced":
@@ -112,7 +112,7 @@ func TestHistoryAssetsSurviveModuleOff(t *testing.T) {
 	if err := a.PutHistoryState(id, other); !errors.Is(err, kb.ErrHistoryNotApproved) {
 		t.Fatalf("checkpoint owner changed: %v", err)
 	}
-	h.s.ui = nil
+	h.s.BindHistory(nil)
 	day := now.Format(time.DateOnly)
 	if _, err := os.Stat(filepath.Join(h.data, kb.KindChat, id, "messages", day+".md")); err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestHistoryAssetsApplyBackDaysAndMediaPolicy(t *testing.T) {
 	if err != nil || strings.Count(string(raw), "attachments/by-hash/") != 1 {
 		t.Fatalf("archive %q, %v", raw, err)
 	}
-	h.s.ui = nil
+	h.s.BindHistory(nil)
 	if err := host.EditHistory(ctx, r.Source, edit); !errors.Is(err, kb.ErrHistoryNotApproved) {
 		t.Fatalf("disabled edit: %v", err)
 	}

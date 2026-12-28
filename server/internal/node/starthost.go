@@ -120,7 +120,7 @@ func (n *Node) recordedTerminalHost(id string) string {
 	pane := st.Pane
 	if pane == "" {
 		n.mu.Lock()
-		pane = n.lastPanes[id]
+		pane = n.panes.LastPane(id)
 		n.mu.Unlock()
 	}
 	if pane != "" {

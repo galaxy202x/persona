@@ -1,6 +1,6 @@
 // Choose Agents first. Optional assignments keep their existing @ handles. Peers use local, non-identifying handles.
 // The hub adds the owner. A new group receives neither conversation history nor permission to start work.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { botRowKeys, omitListedBotHomes } from "../../lib/agent-bot";
 import { providerLabel, refreshAgentSessions, useAgentList, type AgentSession } from "../../lib/agents";
@@ -136,11 +136,46 @@ export function CollabGroupModal({ open, initialMemberKey, onClose, onCreated }:
   const [selected, setSelected] = useState<Selection[]>(() => initialMemberKey ? [{ key: initialMemberKey }] : []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const onCreatedRef = useRef(onCreated);
+
+  useLayoutEffect(() => {
+    openRef.current = open;
+    onCreatedRef.current = onCreated;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
 
   // What is typed also asks the hub for the Agents the page does not hold (#39431): its finds come after the matches
   // shown, and one picked stays a candidate when the search changes.
   const hub = useHubAgentSearch({ query: search, on: open });
   const [kept, setKept] = useState<SeatCandidate[]>([]);
+
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+    setName("");
+    setTopic("");
+    setSearch("");
+    setKept([]);
+    setSelected(open && initialMemberKey ? [{ key: initialMemberKey }] : []);
+    return () => {
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, [open, initialMemberKey]);
   const listed = useMemo(() => {
     const keys = new Set(candidates.map((c) => c.key));
     return [...candidates, ...kept.filter((c) => !keys.has(c.key))];
@@ -186,28 +221,37 @@ export function CollabGroupModal({ open, initialMemberKey, onClose, onCreated }:
   const stale = selected.length !== members.length;
   const canCreate = name.trim() !== "" && members.length > 0 && !stale && !busy;
 
+  const isCurrent = (epoch: number) => mountedRef.current && openRef.current && scopeEpochRef.current === epoch;
+
   const create = async () => {
-    if (!canCreate) return;
+    if (!canCreate || !openRef.current || busyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const d = await createCollabGroup({ name: name.trim(), topic: topic.trim() || undefined, members });
+      if (!isCurrent(epoch)) return;
       setName("");
       setTopic("");
       setSelected([]);
+      setKept([]);
       setSearch("");
-      onCreated(d.group.id);
+      onCreatedRef.current(d.group.id);
     } catch (e) {
-      setError(errorText(e));
+      if (isCurrent(epoch)) setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
   return (
     <Dialog
       open={open}
-      onClose={() => { if (!busy) onClose(); }}
+      onClose={() => { if (!busyRef.current && !busy) onClose(); }}
       title={t("messages.collab_new_group")}
       width={740}
       footer={(

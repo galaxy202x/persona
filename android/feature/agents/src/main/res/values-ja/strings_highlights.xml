@@ -1,0 +1,13 @@
+<resources>
+    <string name="agents_highlights">おすすめ</string>
+    <string name="agents_highlights_focused">注目のセッション</string>
+    <string name="agents_highlights_recent">最近見たセッション</string>
+    <string name="agents_highlights_pinned">ピン留め</string>
+    <string name="agents_highlights_progress">新しい進捗</string>
+    <string name="agents_highlights_message">最近メッセージを送信</string>
+    <string name="agents_highlights_viewed">%1$sに表示</string>
+    <string name="agents_highlights_failed">おすすめを読み込めませんでした。</string>
+    <string name="agents_highlights_stale">更新できなかったため、前回のおすすめを表示しています。</string>
+    <string name="agents_highlights_empty">おすすめはまだありません</string>
+    <string name="agents_highlights_hint">ピン留めしたセッションや進行中の作業、最近見たセッションがここに表示されます。すべてのセッションを見るにはグループ分けを変更してください。</string>
+</resources>

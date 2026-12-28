@@ -9,6 +9,16 @@
 -keep class persona.core.demo.** { *; }
 -keep class * extends java.lang.Throwable { *; }
 
+# WebView JavaScript bridges are invoked through reflection by android.webkit. Keep annotated methods and
+# the concrete bridge classes, including nested classes referenced by addJavascriptInterface.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class persona.spacepro.ui.SpaceProJsBridge { *; }
+-keep class persona.spacepro.ui.SpaceProJsBridge$* { *; }
+-keep class persona.spacepro.ui.ScreenPageBridge { *; }
+-keep class persona.spacepro.ui.ScreenPageBridge$* { *; }
+
 # The SSH tunnel (docs/android/pico-space-pro.md "Connecting through an SSH tunnel"), the same rules as :app: JSch makes
 # its key exchanges, ciphers, MACs, hashes, signatures and sign-in methods from class names in its config, and
 # SshAlgorithms names Tink's X25519 and Ed25519 there.

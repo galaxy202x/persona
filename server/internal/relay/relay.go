@@ -550,13 +550,17 @@ func (l *limiter) sweep(now time.Time) {
 	if now.Before(l.swept) {
 		l.swept = now
 	}
-	if !l.swept.IsZero() && now.Sub(l.swept) < l.refill {
+	staleBefore := now.Add(-l.refill)
+	due := l.swept.IsZero() || now.Sub(l.swept) >= l.refill
+	hasStale := l.order.next != &l.order && l.order.next.at.Before(staleBefore)
+	if !due && !hasStale {
 		return
 	}
-	l.swept = now
+	if due {
+		l.swept = now
+	}
 	before := len(l.buckets)
-	staleBefore := now.Add(-l.refill)
-	allIdle := l.order.prev.at.Before(staleBefore)
+	allIdle := l.order.prev != &l.order && l.order.prev.at.Before(staleBefore)
 	if allIdle {
 		clear(l.buckets)
 		l.keyCounts = nil
@@ -575,8 +579,10 @@ func (l *limiter) sweep(now time.Time) {
 	if before >= countIndexThreshold && len(l.buckets) < countIndexThreshold {
 		l.keyCounts = nil
 	}
-	for b := l.order.prev; b != &l.order && b.at.After(now); b = b.prev {
-		b.at = now
+	if due {
+		for b := l.order.prev; b != &l.order && b.at.After(now); b = b.prev {
+			b.at = now
+		}
 	}
 }
 

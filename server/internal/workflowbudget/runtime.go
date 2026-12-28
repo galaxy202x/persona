@@ -149,17 +149,17 @@ func (r *Runtime) RecordSessionUsage(ctx context.Context, machine wireids.Machin
 	cloned := maps.Clone(byModel)
 	r.host.StartAsyncWrite(func(wctx context.Context) {
 		m, sid := r.host.Canonical(string(machine)), string(session)
-		if r.host.IsExempt(wctx, m, sid) {
+		// A reconnect replays usage for unrelated sessions too. Only a workflow
+		// owner can be charged, so skip the host's inventory read for the rest.
+		todoID, todoOrig, a2aID, a2aOrig := r.resolveCallerRoot(wctx, m, sid)
+		if (todoID == "" && a2aID == "") || r.host.IsExempt(wctx, m, sid) {
 			return
 		}
 		var sc Scope
-		todoID, todoOrig, a2aID, a2aOrig := r.resolveCallerRoot(wctx, m, sid)
 		if todoID != "" {
 			sc = BuildTodoScope(wctx, todoID, todoOrig, r.lookup(), 0)
-		} else if a2aID != "" {
-			sc = A2AScope(a2aID, wireids.ConversationID(a2aOrig), "", 0)
 		} else {
-			return
+			sc = A2AScope(a2aID, wireids.ConversationID(a2aOrig), "", 0)
 		}
 		delta := SessionUsageDeltaByModel(cloned, r.host.ModelPrice)
 		if delta.TotalTokens() == 0 {

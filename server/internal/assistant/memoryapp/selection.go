@@ -78,8 +78,9 @@ func SelectEntries(entries []proto.AssistantEntry, f Assembly, info func(proto.A
 		if !entryCarried(e, u, f, rule) {
 			continue
 		}
-		if ext && f.memoryCheck {
-			// The tail is appended before sizing; an over-budget entry is skipped whole, never truncated.
+		if ext && f.memoryCheck && f.role != RoleStanding {
+			// Dynamic and dispatch lines carry provenance before sizing; standing requirements stay clean. An
+			// over-budget entry is skipped whole, never truncated.
 			e.Text += ProvenanceTail(e.Where, f.memoryPlace, f.memoryMain, f.memoryLang)
 		}
 		size := len(e.Text)

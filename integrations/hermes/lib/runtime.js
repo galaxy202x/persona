@@ -75,7 +75,7 @@ export function createHermesRuntime({
           s.acp = undefined
           tellWorker(s, 0)
           s.turn?.abort.abort()
-          if (!s.turn && !s.persisted && sessions.has(s.id)) {
+          if (!s.turn && !s.persisted && sessions.get(s.id) === s) {
             s.status = 'offline'
             rt.sessionsChanged()
           }
@@ -85,7 +85,7 @@ export function createHermesRuntime({
       },
     })
     workers.add(acp)
-    if (s) tellWorker(s, acp.child?.pid)
+    if (s && sessions.get(s.id) === s) tellWorker(s, acp.child?.pid)
     return acp
   }
 
@@ -236,10 +236,14 @@ export function createHermesRuntime({
     keepWorker(s)
     if (s.acp) discardWorker(s, s.acp)
     s.loading = (async () => {
-      if (stopped) throw new Error('Hermes runtime has stopped')
+      const ensureCurrent = () => {
+        if (stopped) throw new Error('Hermes runtime has stopped')
+        if (sessions.get(s.id) !== s) throw new RpcError('Hermes session not found', 'not_found')
+      }
+      ensureCurrent()
       const before = await rt.visitorRun(s.id)
       if (!s.persisted) await scan()
-      if (stopped) throw new Error('Hermes runtime has stopped')
+      ensureCurrent()
       if (!s.persisted) throw new RpcError('Hermes has no saved transcript for this session', 'not_found')
       const loadedUpdated = s.updated
       const acp = worker(s.cwd, s, before)
@@ -251,7 +255,9 @@ export function createHermesRuntime({
       if (Number.isFinite(fallbackMs)) s.replay.fallbackTs = fallbackMs
       try {
         await acp.initialize()
+        ensureCurrent()
         const result = await acp.call('session/load', { sessionId: s.raw, cwd: s.cwd, mcpServers: [] })
+        ensureCurrent()
         if (!result) throw new RpcError('Hermes could not load this session', 'not_found')
         flush(s.replay)
         s.model = result.models?.currentModelId ?? s.model
@@ -272,7 +278,7 @@ export function createHermesRuntime({
       }
     })().finally(() => {
       s.loading = undefined
-      scheduleIdle(s)
+      if (sessions.get(s.id) === s) scheduleIdle(s)
     })
     return s.loading
   }
@@ -416,14 +422,21 @@ export function createHermesRuntime({
       rt.sessionsChanged()
       return { session: row(s) }
     } catch (error) {
+      const wasPublished = sessions.get(s.id) === s && !s.starting
       keepWorker(s)
+      const currentAcp = s.acp
+      s.acp = undefined
       if (sessions.get(s.id) === s) {
         sessions.delete(s.id)
         tellWorker(s, 0)
       }
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (identitySaved) await saved.remove(s.raw).catch(() => log('Could not remove a rolled-back Hermes session identity'))
-      await acp.stop()
+      if (wasPublished && !stopped) rt.sessionsChanged()
+      await Promise.all([
+        acp.stop(),
+        currentAcp && currentAcp !== acp ? currentAcp.stop() : undefined,
+      ])
       throw error
     }
   }

@@ -239,8 +239,8 @@ func TestOKRObservationIdempotencyAndServerAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second observation: %v", err)
 	}
-	if written.NetChange == nil || *written.NetChange != -20 || written.VerifiedSelf != 0 || written.Unverified != -20 {
-		t.Fatalf("server reconciliation = net %v self %v unverified %v, want -20/0/-20", written.NetChange, written.VerifiedSelf, written.Unverified)
+	if written.NetChange == nil || *written.NetChange != -20 {
+		t.Fatalf("server reconciliation = net %v, want -20", written.NetChange)
 	}
 
 	replayed, err := store.recordObservation(ctx, second)
@@ -261,43 +261,14 @@ func TestOKRObservationIdempotencyAndServerAttribution(t *testing.T) {
 		t.Fatalf("same key/different payload error = %v, want conflict", err)
 	}
 
-	change := okrwire.Change{
-		ID:           "change-12",
-		State:        okr.StateVerifiedSelf,
-		DirectionID:  "dir",
-		Order:        12,
-		ParentOrder:  okrUint64(10),
-		Commit:       "head-12",
-		ParentCommit: "head-10",
-		SourceRefs:   []string{"https://example.invalid/pr/12"},
-	}
-	if err := store.recordEvidence(ctx, "dir", "tenure", "cycle", []okrwire.Evidence{{
-		ID: "change-12", Kind: okrwire.EvidenceChange, Change: &change,
-	}}); err != nil {
-		t.Fatalf("record evidence: %v", err)
-	}
-	board, err := store.board(ctx, okrwire.DirectionQuery{DirectionID: "dir", TenureID: "tenure"})
-	if err != nil || len(board.Metrics) != 1 || len(board.Metrics[0].Series) != 1 {
-		t.Fatalf("board = %+v, err %v", board, err)
-	}
-	result := board.Metrics[0].Series[0]
-	if result.VerifiedSelf != -20 || result.Unverified != 0 || result.AttributionStatus != okr.AttributionSelf {
-		t.Fatalf("after evidence = self %v unverified %v status %q, want -20/0/verified_self", result.VerifiedSelf, result.Unverified, result.AttributionStatus)
-	}
-
 	history, err := store.history(ctx, "dir", "tenure", "cycle", "", "", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Entries) != 1 || history.Entries[0].State != okr.StateVerifiedSelf {
-		t.Fatalf("history entries = %+v, want the attributed interval", history.Entries)
-	}
-	if len(history.Evidence) != 1 || history.Evidence[0].Change == nil {
-		t.Fatalf("history evidence = %+v", history.Evidence)
+	if len(history.Entries) != 1 || history.Entries[0].Delta != -20 {
+		t.Fatalf("history entries = %+v, want the measured interval", history.Entries)
 	}
 }
-
-func okrUint64(value uint64) *uint64 { return &value }
 
 func TestOKRPermissionsGateActivationAndCollection(t *testing.T) {
 	store := newOKRStore(newMemoryRecords())

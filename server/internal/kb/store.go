@@ -164,6 +164,7 @@ type Project struct {
 	Dirty              bool                          `json:"dirty,omitempty"` // has news its summary does not reflect yet
 	OneLine            string                        `json:"one_line,omitempty"`
 	Mode               string                        `json:"project_mode,omitempty"`
+	SummaryPolicy      string                        `json:"summary_policy,omitempty"`
 	SourceURLs         []string                      `json:"source_urls,omitempty"`
 	FieldCoverage      map[string]projectFieldRecord `json:"field_coverage,omitempty"`
 	OneLineNeedsReview bool                          `json:"one_line_needs_summary_review,omitempty"`
@@ -716,6 +717,9 @@ func (s *Store) ProjectStrict(slug string) (*Project, bool, error) {
 }
 
 func (s *Store) PutProject(p *Project) error {
+	if err := validateSummaryPolicy(p.SummaryPolicy); err != nil {
+		return err
+	}
 	p.Updated = time.Now().UTC()
 	return s.putEntity(KindProject, p.Slug, p, &p.Tagging, false)
 }

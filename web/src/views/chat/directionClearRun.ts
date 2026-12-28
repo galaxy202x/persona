@@ -27,7 +27,7 @@ function clearErrorText(e: unknown): string {
 export type DirectionClearRun = {
   key: string; mid: string; sid: string; epoch: number;
   current: MutableRefObject<{ key: string; enabled: boolean; onCleared: (receipt: DirectionClearReceipt) => void; onRefresh: () => void }>;
-  setBusy: Dispatch<SetStateAction<string | undefined>>;
+  setBusy: (targetKey: string, active: boolean) => void;
   setRefresh: Dispatch<SetStateAction<number>>;
   setError: Dispatch<SetStateAction<{ scope: string; text: string; id: number } | undefined>>;
   dismissError: () => void;
@@ -42,7 +42,7 @@ export async function runDirectionClear(run: DirectionClearRun): Promise<boolean
   const { request } = attempt;
   attempt.running = true;
   attempts.set(key, attempt);
-  setBusy(key);
+  setBusy(key, true);
   dismissError();
   const scope = mainActionScope();
   const here = () => scope.current() && scope.samePage() && current.current.key === key && current.current.enabled;
@@ -78,8 +78,10 @@ export async function runDirectionClear(run: DirectionClearRun): Promise<boolean
           throw new Error(t("assistant-assistantchat.direction_clear_check"));
         }
         attempts.delete(key);
-        dismissError();
-        onCleared({ epoch, history, clear_floor_seq, clear_floor_at: clear_floor_at! });
+        if (here()) {
+          dismissError();
+          onCleared({ epoch, history, clear_floor_seq, clear_floor_at: clear_floor_at! });
+        }
         refreshChat(false);
         notify(t("assistant-assistantchat.direction_clear_done"), "ok");
         return true;
@@ -122,7 +124,7 @@ export async function runDirectionClear(run: DirectionClearRun): Promise<boolean
     fail(t("assistant-assistantchat.clear_failed", { error: clearErrorText(e) }));
   } finally {
     attempt.running = false;
-    if (current.current.key === key) setBusy(undefined);
+    setBusy(key, false);
   }
   return false;
 }

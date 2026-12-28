@@ -10,8 +10,8 @@
     <string name="settings_labs_terminal_native_vt_subtitle">Off by default. Turn on to try a new way to draw live terminal output on this device. Changes apply when the terminal next redraws its whole screen or when you reopen it. Turn off anytime to return to the standard renderer.</string>
     <string name="settings_labs_timeline_highlights_title">Mark important replies on the chat timeline</string>
     <string name="settings_labs_timeline_highlights_subtitle">Off by default. Highlights turns needing your input, errors, stars, confirmations, and deliverables. Turn off anytime without affecting history.</string>
-    <string name="settings_labs_agents_highlights_title">Agents Highlights tab</string>
-    <string name="settings_labs_agents_highlights_subtitle">Off by default. Adds a Highlights tab to the Agents list ranked by what needs you, recent activity, pins, and active work. Turn off anytime to hide it.</string>
+    <string name="settings_labs_agents_highlights_title">Agents Highlights</string>
+    <string name="settings_labs_agents_highlights_subtitle">Adds Highlights to the Agents grouping menu for this assistant. Choose it to see sessions that need you, pinned and active work, and recently viewed sessions. Turn it off to return to your usual grouping.</string>
     <string name="settings_labs_unsupported">Update this assistant to change this setting.</string>
     <string name="settings_labs_saved">Saved. Changes apply to this assistant immediately.</string>
     <string name="settings_labs_conflict">This setting changed on another device. Showing the latest value from the hub.</string>

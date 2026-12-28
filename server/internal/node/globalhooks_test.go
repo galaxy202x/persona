@@ -186,7 +186,7 @@ func readBack(t *testing.T, path string) []byte {
 
 func TestInstallReplacesEntriesWhenTheBinaryMoves(t *testing.T) {
 	path := seedSettings(t, otherToolsSettings)
-	if _, err := installGlobalHooks(path, "/old/personad hook "+globalHookFlag); err != nil {
+	if _, err := installGlobalHooks(path, "/old/personad hook "+nodeclient.GlobalHookFlag); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := installGlobalHooks(path, testGlobalCmd); err != nil || !changed {
@@ -211,7 +211,7 @@ func TestUninstallRemovesOnlyOurs(t *testing.T) {
 	if a, b := jsonString(t, parseSettings(t, []byte(otherToolsSettings))), jsonString(t, after); a != b {
 		t.Errorf("not back to what it was:\n%s\n%s", a, b)
 	}
-	if strings.Contains(string(readBack(t, path)), globalHookFlag) {
+	if strings.Contains(string(readBack(t, path)), nodeclient.GlobalHookFlag) {
 		t.Error("an entry of ours is left")
 	}
 	// Nothing left to remove: no write, no backup.
@@ -289,7 +289,7 @@ func TestAHookOfTheUsersBesideOursStays(t *testing.T) {
 		t.Fatalf("uninstall = %v, %v", changed, err)
 	}
 	text := string(readBack(t, path))
-	if !strings.Contains(text, `"mine"`) || strings.Contains(text, globalHookFlag) {
+	if !strings.Contains(text, `"mine"`) || strings.Contains(text, nodeclient.GlobalHookFlag) {
 		t.Errorf("settings = %s", text)
 	}
 }
@@ -307,7 +307,7 @@ func TestASymlinkedSettingsFileStaysASymlink(t *testing.T) {
 	if st, _ := os.Lstat(link); st.Mode()&os.ModeSymlink == 0 {
 		t.Error("the symlink was replaced by a file")
 	}
-	if !strings.Contains(string(readBack(t, real)), globalHookFlag) {
+	if !strings.Contains(string(readBack(t, real)), nodeclient.GlobalHookFlag) {
 		t.Error("the real file was not written")
 	}
 }
@@ -379,7 +379,7 @@ func TestConfigureInstallsOnlyWhenAsked(t *testing.T) {
 		t.Errorf("a second configure wrote again: %v", settingsBackups(t, path))
 	}
 	configureNode(t, n, map[string]any{"claude_global_hooks": false})
-	if strings.Contains(string(readBack(t, path)), globalHookFlag) {
+	if strings.Contains(string(readBack(t, path)), nodeclient.GlobalHookFlag) {
 		t.Fatal("off did not remove")
 	}
 }

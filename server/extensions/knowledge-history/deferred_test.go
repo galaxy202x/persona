@@ -97,7 +97,7 @@ func TestHistoryDeferredRequeuedOnFillChange(t *testing.T) {
 func TestHistoryDeferredRequeueArgument(t *testing.T) {
 	ht, _ := deferredHistory(t)
 	before := ht.state("a").Cursor
-	tools := ht.driver
+	tools := ht.driver.control
 	out, err := tools.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`))
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +226,7 @@ func TestHistoryResumeRequeueWaitsForLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := ht.driver.Call(context.Background(), "kb_history_resume",
+	out, err := ht.driver.control.Call(context.Background(), "kb_history_resume",
 		[]byte(`{"source":"chat","requeue_deferred":true}`))
 	if err != nil {
 		lock.release()
@@ -256,7 +256,7 @@ func TestHistoryResumeRequeueWaitsForLock(t *testing.T) {
 func TestHistoryOrdinaryResumeKeepsPendingRequeue(t *testing.T) {
 	ht, _ := deferredHistory(t)
 	changeStatus(ht.data, testSource, func(st *sourceStatus) { st.RequeueDeferred = true })
-	if _, err := ht.driver.Call(context.Background(), "kb_history_resume",
+	if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume",
 		[]byte(`{"source":"chat"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestHistoryLocalSwitchesToRemoteWhenFillChanges(t *testing.T) {
 
 func requestLiveRequeue(t *testing.T, ht *historyTest) {
 	t.Helper()
-	if _, err := ht.driver.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
+	if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
 		t.Fatal(err)
 	}
 	if !ht.d.status(testSource).RequeueDeferred || ht.state("a").State != history.HistoryDeferred {

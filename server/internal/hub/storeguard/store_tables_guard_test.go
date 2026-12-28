@@ -195,9 +195,8 @@ func tablesTouchedSkipping(funcs map[string]dbFunc, m string, all []string, skip
 	var out []string
 	var walk func(key string)
 	walk = func(key string) {
-		// The side's own settings table, by how the database was opened; and the copy of the hub's keys kept for a hub
-		// build from before hub_settings on a database shared with the default manager (db.go keepForOlderHub).
-		if seen[key] || skip[key] || key == "DB.settingsTable" || key == "DB.keepForOlderHub" || key == "DB.sharedWithOlderHub" {
+		// settingsTable selects the side's own table based on how the database was opened.
+		if seen[key] || skip[key] || key == "DB.settingsTable" {
 			return
 		}
 		seen[key] = true
@@ -206,6 +205,12 @@ func tablesTouchedSkipping(funcs map[string]dbFunc, m string, all []string, skip
 			return
 		}
 		for _, s := range fn.strs {
+			// Only these two statements may touch a shared handover on rollback.
+			// Keep scanning the helper for any other access to manager tables.
+			if key == "discardSharedEventLog" && (s == `SELECT to_regclass('settings') IS NOT NULL` ||
+				s == `DELETE FROM settings WHERE key = 'hub.event_log'`) {
+				continue
+			}
 			for _, tb := range all {
 				if regexp.MustCompile(`\b`+tb+`\b`).MatchString(s) && !slices.Contains(out, tb) {
 					out = append(out, tb)

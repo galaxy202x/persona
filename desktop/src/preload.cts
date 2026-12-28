@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopBridge, DesktopDictationEvent, DesktopHtmlSandbox, DesktopHtmlSandboxEvent, DesktopHtmlSandboxOpenOptions, DesktopHtmlSandboxStatus, DesktopHtmlSandboxUpdateOptions, DesktopIslandState, DesktopLive, DesktopLiveAction, DesktopMeetingTranscriptionEvent, DesktopNotification, DesktopRing, DesktopRingAction, DesktopPresence, DesktopSurfaceStyle, DesktopThemeSource, DesktopWindowChrome } from "../../spec/desktop-bridge";
+import type { DesktopBridge, DesktopDictationEvent, DesktopHtmlSandbox, DesktopHtmlSandboxEvent, DesktopHtmlSandboxOpenOptions, DesktopHtmlSandboxStatus, DesktopHtmlSandboxUpdateOptions, DesktopIslandState, DesktopLive, DesktopLiveAction, DesktopMeetingTranscriptionEvent, DesktopNotification, DesktopRing, DesktopRingAction, DesktopPresence, DesktopSurfaceStyle, DesktopThemeSource, DesktopWindowChrome, DesktopHubRosterReport, DesktopHubRosterEntry, DesktopKnownHubEntry } from "../../spec/desktop-bridge";
 import type { DesktopTerminalLocal } from "../../spec/desktop-bridge";
 
 // Fixed, self-contained CommonJS capabilities; no arbitrary IPC, tokens, socket messages or Node access.
@@ -219,7 +219,21 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener("desktop:hub-badges-changed", listener);
   },
   version: 1,
-  switchHub(url: string) { return ipcRenderer.invoke("desktop:switch-hub", url); },
+  switchHub(url: string, options?: { readonly managerId?: string }) { return ipcRenderer.invoke("desktop:switch-hub", url, options); },
+  setHubRoster(report: DesktopHubRosterReport) { ipcRenderer.send("desktop:hub-roster", report); },
+  hubRosters(): readonly DesktopHubRosterEntry[] { return ipcRenderer.sendSync("desktop:hub-rosters") ?? []; },
+  onHubRostersChange(callback: (rosters: readonly DesktopHubRosterEntry[]) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, rosters: readonly DesktopHubRosterEntry[]) => callback(rosters);
+    ipcRenderer.on("desktop:hub-rosters-changed", listener);
+    return () => ipcRenderer.removeListener("desktop:hub-rosters-changed", listener);
+  },
+  onSelectManager(callback: (managerId: string) => void): () => void {
+    const listener = (_event: Electron.IpcRendererEvent, managerId: string) => { if (typeof managerId === "string") callback(managerId); };
+    ipcRenderer.on("desktop:select-manager", listener);
+    ipcRenderer.send("desktop:select-manager-ready");
+    return () => ipcRenderer.removeListener("desktop:select-manager", listener);
+  },
+  syncKnownHubs(entries: readonly DesktopKnownHubEntry[]) { ipcRenderer.send("desktop:known-hubs", entries); },
   dictationSupported() { return ipcRenderer.sendSync("desktop:dictation-supported") === true; },
   startDictation(options?: { readonly lang?: string }) { return ipcRenderer.invoke("desktop:dictation-start", options); },
   stopDictation() { ipcRenderer.send("desktop:dictation-stop"); },

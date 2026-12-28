@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
+
+const detachedWriteTimeout = 30 * time.Second
 
 type createArgs struct {
 	Content string `json:"content"`
@@ -64,10 +67,17 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 }
 
 func (a *app) doActionText(ctx context.Context, requestID, name string, raw json.RawMessage) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if err := validRequestID(requestID); err != nil {
 		return "", err
 	}
 	snap := a.snapshot()
+	baseCtx := context.WithoutCancel(ctx)
 	var keyArgs any
 	var preflight func() error
 	var fn func() (string, error)
@@ -82,10 +92,15 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 		}
 		keyArgs = in
 		fn = func() (string, error) {
-			item, err := snap.client.create(ctx, in.Content)
+			writeCtx, cancelWrite := context.WithTimeout(baseCtx, detachedWriteTimeout)
+			defer cancelWrite()
+			item, err := snap.client.create(writeCtx, in.Content)
 			a.recordFor(snap.gen, err)
 			if err != nil {
 				return "", err
+			}
+			if snap.hub != nil {
+				_ = snap.hub.Invalidate(pageUI)
 			}
 			noteName := sanitizeSingleLine(clipText(item.Name, 160))
 			if noteName == "" {
@@ -106,13 +121,20 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 		}
 		keyArgs = in
 		preflight = func() error {
-			return a.checkOwnerFor(ctx, snap, in.MemoID)
+			checkCtx, cancelCheck := context.WithTimeout(baseCtx, detachedWriteTimeout)
+			defer cancelCheck()
+			return a.checkOwnerFor(checkCtx, snap, in.MemoID)
 		}
 		fn = func() (string, error) {
-			_, err := snap.client.updateContent(ctx, in.MemoID, in.Content)
+			writeCtx, cancelWrite := context.WithTimeout(baseCtx, detachedWriteTimeout)
+			defer cancelWrite()
+			_, err := snap.client.updateContent(writeCtx, in.MemoID, in.Content)
 			a.recordFor(snap.gen, err)
 			if err != nil {
 				return "", err
+			}
+			if snap.hub != nil {
+				_ = snap.hub.Invalidate(pageUI)
 			}
 			return "Updated Memos note " + in.MemoID, nil
 		}
@@ -130,13 +152,20 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 		pinned := *in.Pinned
 		keyArgs = in
 		preflight = func() error {
-			return a.checkOwnerFor(ctx, snap, in.MemoID)
+			checkCtx, cancelCheck := context.WithTimeout(baseCtx, detachedWriteTimeout)
+			defer cancelCheck()
+			return a.checkOwnerFor(checkCtx, snap, in.MemoID)
 		}
 		fn = func() (string, error) {
-			_, err := snap.client.updatePinned(ctx, in.MemoID, pinned)
+			writeCtx, cancelWrite := context.WithTimeout(baseCtx, detachedWriteTimeout)
+			defer cancelWrite()
+			_, err := snap.client.updatePinned(writeCtx, in.MemoID, pinned)
 			a.recordFor(snap.gen, err)
 			if err != nil {
 				return "", err
+			}
+			if snap.hub != nil {
+				_ = snap.hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Set pinned=%v for Memos note %s", pinned, in.MemoID), nil
 		}
@@ -147,12 +176,9 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 	if err != nil {
 		return "", err
 	}
-	text, replayed, err := snap.receipts.commit(ctx, requestID, name+":"+string(keyData), preflight, fn)
+	text, _, err := snap.receipts.commit(ctx, requestID, name+":"+string(keyData), preflight, fn)
 	if err != nil {
 		return "", err
-	}
-	if !replayed && snap.hub != nil {
-		_ = snap.hub.Invalidate(pageUI)
 	}
 	return text, nil
 }

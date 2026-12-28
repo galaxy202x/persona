@@ -354,3 +354,321 @@ describe("meeting-rules helpers", () => {
     expect(ruleMatches([match("b1", "A", 1), OWNERS, withoutNext]).map((b) => b.id)).toEqual(["b1"]);
   });
 });
+
+describe("auto-join rules concurrency and cross-assistant fencing", () => {
+  const makeClient = (managerId: string, onCall: (method: string, path: string, json?: unknown) => Promise<unknown>) =>
+    ({
+      managerId,
+      key: `client:${managerId}`,
+      read: (path: string) => onCall("GET", path),
+      request: (path: string, mutation?: { method: string; json?: unknown }) => onCall(mutation?.method ?? "GET", path, mutation?.json),
+    }) as unknown as ScopedAssistantClient;
+
+  it("drops stale readRules, saveRules, and skipMatch settlements after switching assistants and prevents stale visibilitychange reads from reverting a save", async () => {
+    type Deferred = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+    const defer = (): [Promise<unknown>, Deferred] => {
+      let resolve!: (v: unknown) => void;
+      let reject!: (e: unknown) => void;
+      const p = new Promise((res, rej) => { resolve = res; reject = rej; });
+      return [p, { resolve, reject }];
+    };
+
+    const [saveAPromise, saveADef] = defer();
+    const [visReadPromise, visReadDef] = defer();
+    let clientBReads = 0;
+    let clientBPuts = 0;
+
+    const clientA = makeClient("assistant-a", async (method, path, body) => {
+      if (method === "GET" && path === "/meetings/rules") return { sets: [withRule(OFF, "organizer", { on: true })] };
+      if (method === "GET" && path === "/meetings/bookings") return { bookings: [match("a-book", "Alpha Standup", 2)] };
+      if (method === "GET" && path.startsWith("/meetings/upcoming")) return { providers: [{ provider: "feishu", calendar: "ready" }], events: [], until: at(24) };
+      if (method === "PUT" && path === "/meetings/rules") {
+        void body;
+        return saveAPromise;
+      }
+      return {};
+    });
+
+    const clientB = makeClient("assistant-b", async (method, path, body) => {
+      if (method === "GET" && path === "/meetings/rules") {
+        clientBReads++;
+        if (clientBReads === 1) return { sets: [OFF] };
+        return visReadPromise;
+      }
+      if (method === "GET" && path === "/meetings/bookings") return { bookings: [] };
+      if (method === "GET" && path.startsWith("/meetings/upcoming")) return { providers: [{ provider: "feishu", calendar: "ready" }], events: [], until: at(24) };
+      if (method === "PUT" && path === "/meetings/rules") {
+        clientBPuts++;
+        return body;
+      }
+      return {};
+    });
+
+    await act(async () => root.render(<MeetingRules client={clientA} joinOn />));
+    await flush();
+    expect(sw(t("settings-feishubot.rules_organizer"))?.getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).toContain("Alpha Standup");
+
+    // Start saving on Assistant A, then switch to Assistant B before Assistant A's PUT settles.
+    await act(async () => sw(t("settings-feishubot.rules_accepted"))!.click());
+    await act(async () => root.render(<MeetingRules client={clientB} joinOn />));
+    await flush();
+    expect(sw(t("settings-feishubot.rules_organizer"))?.getAttribute("aria-checked")).toBe("false");
+    expect(host.textContent).not.toContain("Alpha Standup");
+
+    // Assistant A's save fails late: must NOT overwrite Assistant B's rules or toast on Assistant B.
+    toasts.length = 0;
+    await act(async () => saveADef.reject(new ApiError(503, "assistant-a-boom", { error: "assistant-a-boom" })));
+    await flush();
+    expect(sw(t("settings-feishubot.rules_organizer"))?.getAttribute("aria-checked")).toBe("false");
+    expect(toasts).toEqual([]);
+
+    // Trigger a quiet visibilitychange read on Assistant B, then toggle organizer ON (saving) before that read settles.
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await flush();
+    expect(clientBReads).toBe(2);
+
+    // Double-click organizer switch synchronously: must issue only 1 PUT.
+    const orgSwitch = sw(t("settings-feishubot.rules_organizer"))!;
+    await act(async () => {
+      orgSwitch.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      orgSwitch.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(clientBPuts).toBe(1);
+    expect(sw(t("settings-feishubot.rules_organizer"))?.getAttribute("aria-checked")).toBe("true");
+
+    // Stale pre-save visibilitychange read resolves with OFF: must NOT revert Assistant B's saved organizer=true!
+    await act(async () => visReadDef.resolve({ sets: [OFF] }));
+    await flush();
+    expect(sw(t("settings-feishubot.rules_organizer"))?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("preserves cross-assistant, sequence, and duplicate-submit invariants across seeded interleavings", async () => {
+    const mulberry32 = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let value = state;
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const hits = {
+      assistantSwitchWhilePending: 0,
+      abaSwitch: 0,
+      staleReadDropped: 0,
+      staleSaveDropped: 0,
+      staleSkipDropped: 0,
+      duplicateSaveBlocked: 0,
+      duplicateSkipBlocked: 0,
+      staleVisibilityReadDroppedAfterSave: 0,
+    };
+
+    const assistantIds = ["asst-a", "asst-b", "asst-c"] as const;
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = mulberry32(seed * 2654435761);
+      toasts.length = 0;
+
+      type ReqKind = "rules" | "bookings" | "save" | "skip";
+      interface PendingReq {
+        id: number;
+        kind: ReqKind;
+        assistantId: string;
+        epoch: number;
+        seq: number;
+        bookingId?: string;
+        body?: MeetingRuleSet;
+        resolve: (v: unknown) => void;
+        reject: (e: unknown) => void;
+      }
+
+      const pending: PendingReq[] = [];
+      let nextId = 1;
+      let currentAsst: string = assistantIds[seed % assistantIds.length]!;
+      let prevAsst = "";
+      let currentEpoch = 1;
+      let readSeqInEpoch = 0;
+      let saveCountInEpoch = 0;
+      let skipCountInEpoch = 0;
+      let currentSaveInFlight: PendingReq | null = null;
+      const serverRules = new Map<string, MeetingRuleSet>(
+        assistantIds.map((id) => [id, withRule(OFF, "organizer", { on: id === "asst-a" })]),
+      );
+
+      const clients = new Map(
+        assistantIds.map((asstId) => [
+          asstId,
+          makeClient(asstId, (method, path, body) => {
+            if (method === "GET" && path.startsWith("/meetings/upcoming")) {
+              return Promise.resolve({ providers: [{ provider: "feishu", calendar: "ready" }], events: [], until: at(24) });
+            }
+            return new Promise((resolve, reject) => {
+              let kind: ReqKind = "rules";
+              let seq = 0;
+              let bookingId: string | undefined;
+              if (method === "GET" && path === "/meetings/rules") {
+                kind = "rules";
+                seq = asstId === currentAsst ? ++readSeqInEpoch : 99;
+              } else if (method === "GET" && path === "/meetings/bookings") {
+                kind = "bookings";
+                seq = asstId === currentAsst ? readSeqInEpoch : 99;
+              } else if (method === "PUT" && path === "/meetings/rules") {
+                kind = "save";
+                if (asstId === currentAsst) saveCountInEpoch++;
+              } else if (method === "POST" && path.includes("/skip")) {
+                kind = "skip";
+                bookingId = path.split("/")[3];
+                if (asstId === currentAsst) skipCountInEpoch++;
+              }
+              pending.push({
+                id: nextId++,
+                kind,
+                assistantId: asstId,
+                epoch: currentEpoch,
+                seq,
+                bookingId,
+                body: body as MeetingRuleSet | undefined,
+                resolve,
+                reject,
+              });
+            });
+          }),
+        ]),
+      );
+
+      const assertNoForeignMeeting = (label: string) => {
+        const text = host.textContent ?? "";
+        for (const other of assistantIds) {
+          if (other !== currentAsst) {
+            expect(text, `seed=${seed} ${label}: foreign meeting from ${other} shown on ${currentAsst}`).not.toContain(`Meeting-${other}`);
+          }
+        }
+      };
+
+      const settleReq = async (idx: number, fail: boolean) => {
+        const [req] = pending.splice(idx, 1);
+        if (!req) return;
+        const stale = req.epoch !== currentEpoch;
+        const toastsBefore = toasts.length;
+        if (stale && (req.kind === "rules" || req.kind === "bookings")) hits.staleReadDropped++;
+        if (stale && req.kind === "save") hits.staleSaveDropped++;
+        if (stale && req.kind === "skip") hits.staleSkipDropped++;
+        if (!stale && req.kind === "rules" && req.seq < readSeqInEpoch) hits.staleVisibilityReadDroppedAfterSave++;
+
+        await act(async () => {
+          if (fail) {
+            req.reject(new ApiError(503, `err-${req.assistantId}`, { error: `err-${req.assistantId}` }));
+          } else if (req.kind === "rules") {
+            req.resolve({ sets: [serverRules.get(req.assistantId)!] });
+          } else if (req.kind === "bookings") {
+            req.resolve({ bookings: [match(`bk-${req.assistantId}`, `Meeting-${req.assistantId}`, 2)] });
+          } else if (req.kind === "save") {
+            if (req.body) serverRules.set(req.assistantId, req.body);
+            req.resolve(req.body ?? serverRules.get(req.assistantId)!);
+          } else if (req.kind === "skip") {
+            req.resolve({ ...match(req.bookingId ?? "bk", `Meeting-${req.assistantId}`, 2), next: undefined });
+          }
+        });
+        await flush();
+
+        if (req === currentSaveInFlight) currentSaveInFlight = null;
+        if (stale && (req.kind === "save" || req.kind === "skip")) {
+          expect(toasts.length, `seed=${seed}: stale ${req.kind} emitted toast`).toBe(toastsBefore);
+        }
+        assertNoForeignMeeting(`settle-${req.kind}-${req.id}`);
+      };
+
+      const ensureLoaded = async () => {
+        for (const kind of ["rules", "bookings"] as const) {
+          const idx = pending.findIndex((r) => r.epoch === currentEpoch && r.kind === kind);
+          if (idx >= 0) await settleReq(idx, false);
+        }
+      };
+
+      await act(async () => root.render(<MeetingRules client={clients.get(currentAsst)!} joinOn />));
+      await flush();
+      await ensureLoaded();
+
+      for (let step = 0; step < 12; step++) {
+        const roll = rng();
+        if (roll < 0.25) {
+          // Trigger visibilitychange read + save race
+          await ensureLoaded();
+          if (!currentSaveInFlight) {
+            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+            await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+            await flush();
+            const swEl = sw(t("settings-feishubot.rules_accepted"));
+            if (swEl && !swEl.disabled) {
+              const before = saveCountInEpoch;
+              await act(async () => {
+                swEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+                swEl.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              });
+              await flush();
+              expect(saveCountInEpoch).toBe(before + 1);
+              hits.duplicateSaveBlocked++;
+              readSeqInEpoch++; // save supersedes prior visibilitychange read
+              currentSaveInFlight = [...pending].reverse().find((r) => r.epoch === currentEpoch && r.kind === "save") ?? null;
+            }
+          }
+        } else if (roll < 0.45) {
+          // Trigger Skip with duplicate click
+          await ensureLoaded();
+          const skipBtn = button(t("settings-feishubot.rules_skip"));
+          if (skipBtn && !skipBtn.disabled && !currentSaveInFlight) {
+            const alreadyPending = pending.some((r) => r.epoch === currentEpoch && r.kind === "skip");
+            const before = skipCountInEpoch;
+            await act(async () => {
+              skipBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              skipBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+            });
+            await flush();
+            expect(skipCountInEpoch).toBe(alreadyPending ? before : before + 1);
+            hits.duplicateSkipBlocked++;
+          }
+        } else if (roll < 0.72) {
+          // Switch assistant (bias toward ABA)
+          if (pending.some((r) => r.epoch === currentEpoch)) hits.assistantSwitchWhilePending++;
+          const others = assistantIds.filter((id) => id !== currentAsst);
+          const nextAsst = prevAsst && prevAsst !== currentAsst && rng() < 0.5 ? prevAsst : others[Math.floor(rng() * others.length)]!;
+          if (nextAsst === prevAsst) hits.abaSwitch++;
+          prevAsst = currentAsst;
+          currentAsst = nextAsst;
+          currentEpoch++;
+          readSeqInEpoch = 0;
+          saveCountInEpoch = 0;
+          skipCountInEpoch = 0;
+          currentSaveInFlight = null;
+          await act(async () => root.render(<MeetingRules client={clients.get(currentAsst)!} joinOn />));
+          await flush();
+          assertNoForeignMeeting(`switch-${currentAsst}`);
+        } else if (pending.length > 0) {
+          const staleIdx = pending.findIndex((r) => r.epoch !== currentEpoch);
+          const pickIdx = staleIdx >= 0 && rng() < 0.65 ? staleIdx : Math.floor(rng() * pending.length);
+          await settleReq(pickIdx, rng() < 0.3);
+        }
+      }
+
+      while (pending.length > 0) {
+        await settleReq(Math.floor(rng() * pending.length), rng() < 0.25);
+      }
+
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+
+    expect(hits.assistantSwitchWhilePending).toBeGreaterThanOrEqual(6);
+    expect(hits.abaSwitch).toBeGreaterThanOrEqual(3);
+    expect(hits.staleReadDropped).toBeGreaterThanOrEqual(5);
+    expect(hits.staleSaveDropped).toBeGreaterThanOrEqual(3);
+    expect(hits.duplicateSaveBlocked).toBeGreaterThanOrEqual(5);
+    expect(hits.duplicateSkipBlocked).toBeGreaterThanOrEqual(2);
+    expect(hits.staleVisibilityReadDroppedAfterSave).toBeGreaterThanOrEqual(3);
+  });
+});

@@ -168,4 +168,274 @@ describe("BrowserLogins", () => {
     expect(deletes).toEqual(["?site=a.example"]);
     expect(listed()).toEqual(["b.example"]);
   });
+
+  it("drops late clear responses from a previous machine", async () => {
+    let resolveMacDelete!: (resp: Response) => void;
+    const macSites: CookieSiteNow[] = [{ domain: "a.example", count: 3 }, { domain: "b.example", count: 1 }];
+    const mac2Sites: CookieSiteNow[] = [{ domain: "other.example", count: 2 }];
+
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://hub");
+      if (url.pathname === "/api/v1/machines/mac/browser/cookies") {
+        if (init?.method === "DELETE") {
+          return new Promise<Response>((resolve) => { resolveMacDelete = resolve; });
+        }
+        return Promise.resolve(json({ sites: macSites }));
+      }
+      if (url.pathname === "/api/v1/machines/mac2/browser/cookies") {
+        return Promise.resolve(json({ sites: mac2Sites }));
+      }
+      return Promise.resolve(json({ error: "not found" }, 404));
+    }));
+
+    render();
+    await flush();
+    expect(listed()).toEqual(["a.example", "b.example"]);
+
+    // Trigger clear on mac; keep DELETE in flight.
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="a.example 的更多操作"]')!.click());
+    await flush();
+    const item = [...document.body.querySelectorAll<HTMLElement>("[role=menuitem]")].find((e) => e.textContent?.includes("清除登录"));
+    act(() => item!.click());
+    await flush();
+    act(() => button("清除")!.click());
+    await flush();
+
+    // Switch to mac2 while mac's DELETE is still in flight.
+    act(() => root.render(<BrowserLogins mid="mac2" online />));
+    await flush();
+    expect(listed()).toEqual(["other.example"]);
+
+    // Late DELETE reply from mac must not overwrite mac2's list or toast on mac2.
+    act(() => resolveMacDelete(json({ sites: [{ domain: "b.example", count: 1 }], removed: 3 })));
+    await flush();
+    expect(listed()).toEqual(["other.example"]);
+    expect(toasts).toEqual([]);
+  });
+
+  it("aborts an in-flight GET when switching machines", async () => {
+    let macGetSignal: AbortSignal | null | undefined;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://hub");
+      if (url.pathname === "/api/v1/machines/mac/browser/cookies") {
+        macGetSignal = init?.signal;
+        return new Promise<Response>(() => {});
+      }
+      if (url.pathname === "/api/v1/machines/mac2/browser/cookies") {
+        return Promise.resolve(json({ sites: [{ domain: "other.example", count: 1 }] }));
+      }
+      return Promise.resolve(json({ error: "not found" }, 404));
+    }));
+
+    render();
+    await flush();
+    expect(macGetSignal).toBeInstanceOf(AbortSignal);
+    expect(macGetSignal?.aborted).toBe(false);
+
+    act(() => root.render(<BrowserLogins mid="mac2" online />));
+    await flush();
+    expect(macGetSignal?.aborted).toBe(true);
+    expect(listed()).toEqual(["other.example"]);
+  });
+
+  it("closes open clear confirmation dialogs and clears selections when switching machines", async () => {
+    const byMachine: Record<string, CookieSiteNow[]> = {
+      mac: ["a", "b", "c", "d", "e"].map((w) => ({ domain: `${w}.example`, count: 2 })),
+      mac2: ["x", "y", "z", "w", "v"].map((w) => ({ domain: `${w}.example`, count: 1 })),
+    };
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://hub");
+      const m = url.pathname.match(/^\/api\/v1\/machines\/([^/]+)\/browser\/cookies$/);
+      if (m && byMachine[m[1]!]) return Promise.resolve(json({ sites: byMachine[m[1]!] }));
+      return Promise.resolve(json({ error: "not found" }, 404));
+    }));
+
+    render();
+    await flush();
+    act(() => summary()!.click());
+    await flush();
+    const boxes = [...host.querySelectorAll<HTMLInputElement>("li input[type=checkbox]")];
+    act(() => boxes[0]!.click());
+    act(() => boxes[1]!.click());
+    await flush();
+    act(() => button("清除 2 个")!.click());
+    await flush();
+    expect(document.body.textContent).toContain("清除 2 个网站的登录状态？");
+
+    // Switch to mac2: confirmation dialog and expanded state/selection from mac must reset.
+    act(() => root.render(<BrowserLogins mid="mac2" online />));
+    await flush();
+    expect(document.body.textContent).not.toContain("清除 2 个网站的登录状态？");
+    expect(summary()?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("prevents duplicate DELETE calls when clear confirm is clicked twice before re-render", async () => {
+    let resolveDelete!: (resp: Response) => void;
+    let deleteCount = 0;
+    const macSites: CookieSiteNow[] = [{ domain: "a.example", count: 3 }, { domain: "b.example", count: 1 }];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://hub");
+      if (url.pathname === "/api/v1/machines/mac/browser/cookies") {
+        if (init?.method === "DELETE") {
+          deleteCount++;
+          return new Promise<Response>((resolve) => { resolveDelete = resolve; });
+        }
+        return Promise.resolve(json({ sites: macSites }));
+      }
+      return Promise.resolve(json({ error: "not found" }, 404));
+    }));
+
+    render();
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="a.example 的更多操作"]')!.click());
+    await flush();
+    const item = [...document.body.querySelectorAll<HTMLElement>("[role=menuitem]")].find((e) => e.textContent?.includes("清除登录"));
+    act(() => item!.click());
+    await flush();
+
+    const confirmBtn = button("清除")!;
+    act(() => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(deleteCount).toBe(1);
+
+    act(() => resolveDelete(json({ sites: [{ domain: "b.example", count: 1 }], removed: 3 })));
+    await flush();
+    expect(listed()).toEqual(["b.example"]);
+  });
+
+  it("keeps initial load alive when an import fails while sites are still loading", async () => {
+    const getRequests: { signal?: AbortSignal | null; resolve: (resp: Response) => void }[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://hub");
+      if (url.pathname !== "/api/v1/machines/mac/browser/cookies") return Promise.resolve(json({ error: "not found" }, 404));
+      if (init?.method === "POST") {
+        return Promise.resolve(json({ error: "import failed" }, 500));
+      }
+      return new Promise<Response>((resolve, reject) => {
+        const onAbort = () => reject(new DOMException("aborted", "AbortError"));
+        if (init?.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        init?.signal?.addEventListener("abort", onAbort, { once: true });
+        getRequests.push({ signal: init?.signal, resolve });
+      });
+    }));
+
+    render();
+    await flush();
+    expect(getRequests).toHaveLength(1);
+    expect(listed()).toEqual([]);
+
+    // Pick a cookie file while the initial GET is still in flight.
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const cookieJson = JSON.stringify([{ name: "sid", value: "v1", domain: "imported.example", path: "/" }]);
+    const file = new File([cookieJson], "cookies.json", { type: "application/json" });
+    Object.defineProperty(file, "text", { value: async () => cookieJson });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [file] });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    // Tick the site in the import dialog and submit; POST fails with 500.
+    const importCheckbox = document.body.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+    act(() => importCheckbox.click());
+    await flush();
+    const importBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.includes("导入 1"));
+    expect(importBtn).toBeTruthy();
+    act(() => importBtn!.click());
+    await flush();
+
+    expect(toasts.at(-1)?.tone).toBe("error");
+
+    // The active GET (either the still-running initial read or a restarted read) must be able to finish and populate sites.
+    const activeGet = [...getRequests].reverse().find((req) => !req.signal?.aborted);
+    expect(activeGet).toBeTruthy();
+    act(() => activeGet!.resolve(json({ sites: [{ domain: "existing.example", count: 2 }] })));
+    await flush();
+    expect(listed()).toEqual(["existing.example"]);
+  });
+
+  it("aborts a stale initial read when an import succeeds and keeps the authoritative post-import list", async () => {
+    let initialGetSignal: AbortSignal | null | undefined;
+    let resolveInitialGet!: (resp: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://hub");
+      if (url.pathname !== "/api/v1/machines/mac/browser/cookies") return Promise.resolve(json({ error: "not found" }, 404));
+      if (init?.method === "POST") {
+        return Promise.resolve(json({ sites: [{ domain: "imported.example", count: 1 }], imported: 1 }));
+      }
+      initialGetSignal = init?.signal;
+      return new Promise<Response>((resolve) => {
+        resolveInitialGet = resolve;
+      });
+    }));
+
+    render();
+    await flush();
+    expect(initialGetSignal?.aborted).toBe(false);
+
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const cookieJson = JSON.stringify([{ name: "sid", value: "v1", domain: "imported.example", path: "/" }]);
+    const file = new File([cookieJson], "cookies.json", { type: "application/json" });
+    Object.defineProperty(file, "text", { value: async () => cookieJson });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [file] });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    const importCheckbox = document.body.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+    act(() => importCheckbox.click());
+    await flush();
+    const importBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.includes("导入 1"));
+    act(() => importBtn!.click());
+    await flush();
+
+    expect(initialGetSignal?.aborted).toBe(true);
+    expect(listed()).toEqual(["imported.example"]);
+
+    // Even if the stale initial GET resolves afterwards, it must not clobber the post-import sites.
+    act(() => resolveInitialGet(json({ sites: [{ domain: "stale.example", count: 1 }] })));
+    await flush();
+    expect(listed()).toEqual(["imported.example"]);
+  });
+
+  it("clears a prior load error when a subsequent import succeeds", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://hub");
+      if (url.pathname !== "/api/v1/machines/mac/browser/cookies") return Promise.resolve(json({ error: "not found" }, 404));
+      if (init?.method === "POST") {
+        return Promise.resolve(json({ sites: [{ domain: "imported.example", count: 1 }], imported: 1 }));
+      }
+      return Promise.resolve(json({ error: "browser busy" }, 503));
+    }));
+
+    render();
+    await flush();
+    expect(host.textContent).toContain("browser busy");
+
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const cookieJson = JSON.stringify([{ name: "sid", value: "v1", domain: "imported.example", path: "/" }]);
+    const file = new File([cookieJson], "cookies.json", { type: "application/json" });
+    Object.defineProperty(file, "text", { value: async () => cookieJson });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [file] });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    const importCheckbox = document.body.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+    act(() => importCheckbox.click());
+    await flush();
+    const importBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.includes("导入 1"));
+    act(() => importBtn!.click());
+    await flush();
+
+    expect(host.textContent).not.toContain("browser busy");
+    expect(listed()).toEqual(["imported.example"]);
+  });
 });

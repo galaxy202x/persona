@@ -87,9 +87,26 @@ export default function RewindPicker({ mid, sid, session, speaker, start, liveIt
   const gone = Boolean(point) && counted && !list.items.some((it) => it.id === point!.id);
   const ready = anyPoint ? Boolean(confirm.preview) : Boolean(point) && counted && !gone;
   const sent = useRef(false); // a second press before the button turns busy
-  const close = () => { if (!running) onClose(); };
+  const mountedRef = useRef(true);
+  const runGenRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runGenRef.current++;
+      sent.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    runGenRef.current++;
+    sent.current = false;
+    setRunning(false);
+    setFailure("");
+  }, [mid, sid]);
+  const close = () => { if (!running && !sent.current) onClose(); };
   const run = () => {
     if (!point || sent.current || !ready) return;
+    const gen = ++runGenRef.current;
     sent.current = true;
     setRunning(true);
     setFailure("");
@@ -97,7 +114,20 @@ export default function RewindPicker({ mid, sid, session, speaker, start, liveIt
     void onRewind(anyPoint
       ? { kind: "point", itemId: confirm.preview?.target_item_id || point.id, text: confirm.preview?.moved ? "" : own, stop, history: confirm.history, boundary: confirm.preview?.boundary }
       : { kind: "own_message", itemId: point.id, text: own, history: list.history, items: list.items },
-    ).then(onClose, (e: unknown) => { sent.current = false; setFailure(e instanceof Error ? e.message : errorText(e)); setRunning(false); });
+    ).then(
+      () => {
+        if (!mountedRef.current || runGenRef.current !== gen) return;
+        sent.current = false;
+        setRunning(false);
+        onClose();
+      },
+      (e: unknown) => {
+        if (!mountedRef.current || runGenRef.current !== gen) return;
+        sent.current = false;
+        setFailure(e instanceof Error ? e.message : errorText(e));
+        setRunning(false);
+      },
+    );
   };
   const choose = (turn: RewindTurn) => { setFailure(""); setPoint({ id: turn.id, turn, mark }); };
   const checkAgain = () => { setFailure(""); if (anyPoint) setAttempt((n) => n + 1); else list.refresh(); };
@@ -112,7 +142,7 @@ export default function RewindPicker({ mid, sid, session, speaker, start, liveIt
   return (
     <Dialog open onClose={close} title={heading} width={520} footer={point ? (
       <>
-        <Button tone="quiet" disabled={running} testId="rewind-choose" onClick={() => { setPoint(null); setFailure(""); setListed(true); }}>{t("chat-rewind-list.back")}</Button>
+        <Button tone="quiet" disabled={running} testId="rewind-choose" onClick={() => { if (sent.current) return; setPoint(null); setFailure(""); setListed(true); }}>{t("chat-rewind-list.back")}</Button>
         {failed
           ? <Button tone="primary" onClick={checkAgain}>{t("chat-rewind-list.check_again")}</Button>
           : <Button tone="danger" busy={running} disabled={!ready} onClick={run} testId="rewind-confirm">{t(stop ? "chat-rewind-list.stop_and_rewind" : "chat-rewind-list.rewind")}</Button>}
@@ -175,8 +205,9 @@ interface TurnPages {
 /** The conversation read page by page for the list, apart from the transcript behind it, which may fold or window its turns. The
  *  newest page is read again whenever the chat moves on (`mark`). */
 function useTurnPages(mid: string, sid: string, enabled: boolean, mark: string): TurnPages {
-  const [state, setState] = useState<{ items: Item[]; before?: number; more: boolean; loading: boolean; error: string; history: string; mark: string }>(
-    { items: [], more: true, loading: false, error: "", history: "", mark: "" });
+  const target = `${mid}\0${sid}`;
+  const [state, setState] = useState<{ target: string; items: Item[]; before?: number; more: boolean; loading: boolean; error: string; history: string; mark: string }>(
+    { target, items: [], more: true, loading: false, error: "", history: "", mark: "" });
   const ctl = useRef<AbortController | null>(null);
   const now = useRef(state);
   now.current = state;
@@ -188,22 +219,27 @@ function useTurnPages(mid: string, sid: string, enabled: boolean, mark: string):
     const own = new AbortController();
     ctl.current = own;
     const asked = markNow.current;
-    setState((s) => ({ ...s, loading: true, error: "" }));
-    readRewindTurns(mid, sid, older ? cur.before : undefined, own.signal).then((page) => {
+    const sameTarget = cur.target === target;
+    setState((s) => (s.target === target
+      ? { ...s, loading: true, error: "" }
+      : { target, items: [], before: undefined, more: true, loading: true, error: "", history: "", mark: "" }));
+    readRewindTurns(mid, sid, older && sameTarget ? cur.before : undefined, own.signal).then((page) => {
       if (own.signal.aborted) return;
       ctl.current = null;
       const got = page.items ?? [];
       const first = got[0]?.seq;
       setState((s) => {
-        if (older) {
+        const same = s.target === target;
+        if (older && same) {
           const known = new Set(s.items.map((it) => it.id));
           // a page that moves the cursor nowhere ends the list rather than asking for itself again
           const moved = first !== undefined && (s.before === undefined || first < s.before);
           return { ...s, items: [...got.filter((it) => !known.has(it.id)), ...s.items], before: moved ? first : s.before, more: Boolean(page.has_more) && moved, loading: false };
         }
         // the older pages stay when the transcript is the same one and they still meet this page
-        const meets = s.items.length > 0 && first !== undefined && (page.history ?? "") === s.history && (s.items.at(-1)?.seq ?? -1) >= first;
+        const meets = same && s.items.length > 0 && first !== undefined && (page.history ?? "") === s.history && (s.items.at(-1)?.seq ?? -1) >= first;
         return {
+          target,
           items: meets ? [...s.items.filter((it) => it.seq < first), ...got] : got, before: meets ? s.before : first, more: meets ? s.more : Boolean(page.has_more) && first !== undefined,
           loading: false, error: "", history: page.history ?? "", mark: asked,
         };
@@ -211,18 +247,19 @@ function useTurnPages(mid: string, sid: string, enabled: boolean, mark: string):
     }, (e: unknown) => {
       if (own.signal.aborted) return;
       ctl.current = null;
-      setState((s) => ({ ...s, loading: false, error: errorText(e) }));
+      setState((s) => ({ ...s, target, loading: false, error: errorText(e) }));
     });
-  }, [mid, sid]);
+  }, [mid, sid, target]);
   const loadOlder = useCallback(() => {
-    if (!ctl.current && now.current.more) read(now.current.before !== undefined);
-  }, [read]);
+    if (!ctl.current && now.current.more) read(now.current.target === target && now.current.before !== undefined);
+  }, [read, target]);
   const refresh = useCallback(() => read(false), [read]);
   useEffect(() => {
     if (enabled) refresh();
     return () => { ctl.current?.abort(); ctl.current = null; };
   }, [enabled, refresh, mark]);
-  return { items: state.items, more: state.more, loading: state.loading, error: state.error, history: state.history, mark: state.mark, loadOlder, refresh };
+  const shown = state.target === target ? state : { items: [] as Item[], more: true, loading: false, error: "", history: "", mark: "" };
+  return { items: shown.items, more: shown.more, loading: shown.loading, error: shown.error, history: shown.history, mark: shown.mark, loadOlder, refresh };
 }
 
 function TurnList({ session, turns, list, onPick, onFork }: {

@@ -75,15 +75,30 @@ type limit struct {
 	usageCap  bool
 }
 
-// endpoint is a path as its rate limit is kept: numeric ids as ":id".
+// endpoint is a path as its rate limit is kept: numeric ids as ":id" and
+// username lookups under /2/users/by/username/ as ":username".
 func endpoint(path string) string {
 	parts := strings.Split(path, "/")
 	for i, p := range parts {
+		if i >= 4 && parts[i-3] == "users" && parts[i-2] == "by" && parts[i-1] == "username" && p != "" {
+			parts[i] = ":username"
+			continue
+		}
 		if p != "" && strings.Trim(p, "0123456789") == "" {
 			parts[i] = ":id"
 		}
 	}
 	return strings.Join(parts, "/")
+}
+
+// resetLimits clears cached per-endpoint rate-limit windows when signing out or switching credentials.
+func (c *client) resetLimits() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	clear(c.limits)
+	c.mu.Unlock()
 }
 
 // get reads path with query into out (the whole JSON answer). Before it asks, an endpoint whose window X said is used

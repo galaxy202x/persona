@@ -13,31 +13,32 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/taskcaps"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // DeviceRecord is one candidate device credential observed by the Hub for offline Health fallback filtering.
 // Fields stay unexported to satisfy library domain rules; construct via NewDeviceRecord.
 type DeviceRecord struct {
-	credentialID     string
-	role             string
-	revoked          bool
-	expired          bool
-	osName           string
-	pushIPad         bool
-	offersHealthTool bool
+	credentialID         string
+	role                 string
+	revoked              bool
+	expired              bool
+	osName               string
+	pushIPad             bool
+	offersIPhoneOnlyTool bool
 }
 
 // NewDeviceRecord constructs a DeviceRecord from Hub device metadata.
-func NewDeviceRecord(credentialID, role string, revoked, expired bool, osName string, pushIPad, offersHealthTool bool) DeviceRecord {
+func NewDeviceRecord(credentialID, role string, revoked, expired bool, osName string, pushIPad, offersIPhoneOnlyTool bool) DeviceRecord {
 	return DeviceRecord{
-		credentialID:     credentialID,
-		role:             role,
-		revoked:          revoked,
-		expired:          expired,
-		osName:           osName,
-		pushIPad:         pushIPad,
-		offersHealthTool: offersHealthTool,
+		credentialID:         credentialID,
+		role:                 role,
+		revoked:              revoked,
+		expired:              expired,
+		osName:               osName,
+		pushIPad:             pushIPad,
+		offersIPhoneOnlyTool: offersIPhoneOnlyTool,
 	}
 }
 
@@ -61,7 +62,7 @@ func ActiveIOSFallbackCreds(records []DeviceRecord) []string {
 		if taskcaps.IsIPadOSName(r.osName) || taskcaps.IsAndroidOSName(r.osName) {
 			continue
 		}
-		if !taskcaps.IsIOSPhoneOSName(r.osName) && !(strings.TrimSpace(r.osName) == "" && r.offersHealthTool) {
+		if !taskcaps.IsIOSPhoneOSName(r.osName) && !(strings.TrimSpace(r.osName) == "" && r.offersIPhoneOnlyTool) {
 			continue
 		}
 		seen[cred] = true
@@ -83,7 +84,7 @@ func CollectDeviceRecords(
 	regs []db.PhoneToolRegistration,
 	connectedClients []DeviceRecord,
 ) []DeviceRecord {
-	regHealth := make(map[string]bool, len(regs))
+	regIPhoneOnly := make(map[string]bool, len(regs))
 	regPushPad := make(map[string]bool)
 	for _, r := range regs {
 		if r.CredentialID == "" {
@@ -93,8 +94,8 @@ func CollectDeviceRecords(
 			regPushPad[r.CredentialID] = true
 		}
 		for _, t := range r.Tools {
-			if taskcaps.IsPhoneHealthTool(t.Name) {
-				regHealth[r.CredentialID] = true
+			if taskcaps.PhoneToolSkipsIPad(t.Name) {
+				regIPhoneOnly[r.CredentialID] = true
 				break
 			}
 		}
@@ -110,7 +111,7 @@ func CollectDeviceRecords(
 			prev.osName = c.osName
 		}
 		prev.pushIPad = prev.pushIPad || c.pushIPad
-		prev.offersHealthTool = prev.offersHealthTool || c.offersHealthTool
+		prev.offersIPhoneOnlyTool = prev.offersIPhoneOnlyTool || c.offersIPhoneOnlyTool
 		connByCred[c.credentialID] = prev
 	}
 
@@ -135,15 +136,15 @@ func CollectDeviceRecords(
 		for _, tok := range tokens {
 			revoked := tok.RevokedAt != nil || (isRevoked != nil && isRevoked(tok.ID))
 			expired := tok.ExpiresAt != nil && !tok.ExpiresAt.After(now)
-			offersHealth := regHealth[tok.ID] || connByCred[tok.ID].offersHealthTool
+			offersIPhoneOnly := regIPhoneOnly[tok.ID] || connByCred[tok.ID].offersIPhoneOnlyTool
 			out = append(out, DeviceRecord{
-				credentialID:     tok.ID,
-				role:             tok.Role,
-				revoked:          revoked,
-				expired:          expired,
-				osName:           resolveOS(tok.ID),
-				pushIPad:         isPad(tok.ID),
-				offersHealthTool: offersHealth,
+				credentialID:         tok.ID,
+				role:                 tok.Role,
+				revoked:              revoked,
+				expired:              expired,
+				osName:               resolveOS(tok.ID),
+				pushIPad:             isPad(tok.ID),
+				offersIPhoneOnlyTool: offersIPhoneOnly,
 			})
 		}
 		return out
@@ -154,7 +155,7 @@ func CollectDeviceRecords(
 	for cred := range connByCred {
 		creds[cred] = true
 	}
-	for cred := range regHealth {
+	for cred := range regIPhoneOnly {
 		creds[cred] = true
 	}
 	for cred := range clientOS {
@@ -166,12 +167,12 @@ func CollectDeviceRecords(
 	out := make([]DeviceRecord, 0, len(creds))
 	for cred := range creds {
 		out = append(out, DeviceRecord{
-			credentialID:     cred,
-			role:             "full",
-			revoked:          isRevoked != nil && isRevoked(cred),
-			osName:           resolveOS(cred),
-			pushIPad:         isPad(cred),
-			offersHealthTool: regHealth[cred] || connByCred[cred].offersHealthTool,
+			credentialID:         cred,
+			role:                 "full",
+			revoked:              isRevoked != nil && isRevoked(cred),
+			osName:               resolveOS(cred),
+			pushIPad:             isPad(cred),
+			offersIPhoneOnlyTool: regIPhoneOnly[cred] || connByCred[cred].offersIPhoneOnlyTool,
 		})
 	}
 	return out
@@ -192,7 +193,7 @@ func Response(result proto.ToolResult, meta *assistantwire.PhoneFallbackMeta) as
 	return assistantwire.PhoneCallResponse{Result: result, Fallback: meta}
 }
 
-// DisabledResponse builds the PhoneCallResponse when the Health module is disabled.
+// DisabledResponse builds the PhoneCallResponse when a tool family's module switch is off.
 func DisabledResponse(text string) assistantwire.PhoneCallResponse {
 	return Response(proto.TextResult(text, true), Meta(assistantwire.PhoneFallbackDisabled, "", nil, false))
 }
@@ -205,6 +206,15 @@ func NotOfferedResponse(text string) assistantwire.PhoneCallResponse {
 // NoIOSDeviceResponse builds the PhoneCallResponse when only an iPad is connected and no paired iPhone exists.
 func NoIOSDeviceResponse(text string) assistantwire.PhoneCallResponse {
 	return Response(proto.TextResult(text, true), Meta(assistantwire.PhoneFallbackNoIOSDevice, "", nil, false))
+}
+
+// IPadOnlyResponse builds the tool family's declared iPad-only hint. handled is false when the policy does not skip
+// iPad, names no hint template, or another phone exists.
+func IPadOnlyResponse(policy taskcaps.PhoneToolPolicy, tool, ipad string, onlyIPad bool) (assistantwire.PhoneCallResponse, bool) {
+	if !onlyIPad || !policy.SkipIPad() || policy.IPadOnlyHintTemplate() == "" {
+		return assistantwire.PhoneCallResponse{}, false
+	}
+	return NoIOSDeviceResponse(prompts.RenderPhoneToolNoIOSDevice(policy.IPadOnlyHintTemplate(), ipad, tool)), true
 }
 
 // PrimaryOfflineResponse builds the PhoneCallResponse when the configured primary device is unreachable.

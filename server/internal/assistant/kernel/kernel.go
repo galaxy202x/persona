@@ -72,12 +72,13 @@ const switchedOffReason = "switched off"
 
 // Kernel is an immutable index of the loaded modules and what they added.
 type Kernel struct {
-	manifests []modapi.Info
-	loaded    []LoadedModule
-	optIn     []string // ids of valid built-in modules handed to NewWithOptions with "default": "off"
-	hot       []string
-	skipped   map[string]string // id → why it is not loaded
-	settings  map[string]modapi.Setting
+	manifests    []modapi.Info
+	loaded       []LoadedModule
+	optIn        []string // ids of valid built-in modules handed to NewWithOptions with "default": "off"
+	hot          []string
+	skipped      map[string]string // id → why it is not loaded
+	settings     map[string]modapi.Setting
+	settingOrder []string // registered setting keys in module/registration order
 
 	routes     map[string]http.HandlerFunc
 	routeOrder []string
@@ -133,7 +134,7 @@ type Check func(routes iter.Seq2[string, http.HandlerFunc], tools []string) erro
 // Load admits the enabled modules in dependency order and checks their contributions against the host namespace.
 func (l *Loader) Load(off func(string) bool, check Check) *Kernel {
 	logf := l.logf
-	k := &Kernel{skipped: map[string]string{}, settings: map[string]modapi.Setting{}, routes: map[string]http.HandlerFunc{}, tools: map[string]*modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, slots: map[string]modapi.ScheduleConsumer{}, events: map[string]modapi.EventConsumer{}, ports: l.ports}
+	k := &Kernel{skipped: map[string]string{}, settings: map[string]modapi.Setting{}, settingOrder: []string{}, routes: map[string]http.HandlerFunc{}, tools: map[string]*modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, slots: map[string]modapi.ScheduleConsumer{}, events: map[string]modapi.EventConsumer{}, ports: l.ports}
 	skip := func(id, why string) {
 		k.skipped[id] = why
 		if why != switchedOffReason {
@@ -217,7 +218,7 @@ func (l *Loader) Load(off func(string) bool, check Check) *Kernel {
 		pending = slices.Delete(pending, next, next+1)
 		h := l.registrations[c.info.ID]
 		if h == nil {
-			h = &host{info: c.info, settings: map[string]modapi.Setting{}, routes: map[string]http.HandlerFunc{}, tools: map[string]*modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, slots: map[string]modapi.ScheduleConsumer{}, events: map[string]modapi.EventConsumer{}, ports: l.ports, logf: logf}
+			h = &host{info: c.info, settings: map[string]modapi.Setting{}, settingOrder: []string{}, routes: map[string]http.HandlerFunc{}, tools: map[string]*modapi.MCPTool{}, jobs: map[string]modapi.BackgroundJob{}, slots: map[string]modapi.ScheduleConsumer{}, events: map[string]modapi.EventConsumer{}, ports: l.ports, logf: logf}
 			if err := c.m.Register(h); err != nil {
 				skip(c.info.ID, "register: "+err.Error())
 				continue
@@ -283,9 +284,10 @@ func (k *Kernel) take(h *host, check Check) error {
 			return err
 		}
 	}
-	for key, s := range h.settings {
-		k.settings[key] = s
+	for _, key := range h.settingOrder {
+		k.settings[key] = h.settings[key]
 	}
+	k.settingOrder = append(k.settingOrder, h.settingOrder...)
 	for pattern, handler := range h.routes {
 		k.routes[pattern] = handler
 	}
@@ -389,6 +391,21 @@ func (k *Kernel) Setting(key string) (modapi.Setting, bool) {
 	return s, ok
 }
 
+// Settings are the loaded module settings in module/registration order. The core binds them in this fixed order so
+// the settings list is stable across builds; each returned value is a copy of the contract value.
+func (k *Kernel) Settings() []modapi.Setting {
+	if k == nil {
+		return nil
+	}
+	out := make([]modapi.Setting, 0, len(k.settingOrder))
+	for _, key := range k.settingOrder {
+		if s, ok := k.settings[key]; ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // HubRoutes are the loaded modules' route patterns in registration order.
 func (k *Kernel) HubRoutes() []string {
 	if k == nil {
@@ -480,8 +497,9 @@ func slotKey(moduleID, slot string) string { return moduleID + "\x00" + slot }
 
 // host is modapi.Host for one module while it registers: it takes only what the module's manifest declares.
 type host struct {
-	info     modapi.Info
-	settings map[string]modapi.Setting
+	info         modapi.Info
+	settings     map[string]modapi.Setting
+	settingOrder []string
 
 	routes     map[string]http.HandlerFunc
 	routeOrder []string
@@ -509,11 +527,16 @@ func (h *host) AddSetting(s modapi.Setting) error {
 		return fmt.Errorf("setting %q is not in the manifest's settings", s.Key)
 	case s.Value == nil || s.Check == nil || s.Describe == nil:
 		return fmt.Errorf("setting %q needs Value, Check and Describe", s.Key)
+	case s.Meta == nil && !slices.Contains(modapi.LegacyProfileSettingKeys(), s.Key):
+		return fmt.Errorf("setting %q needs its catalog, metadata and card description in Meta", s.Key)
+	case s.Meta != nil && !s.Meta.Complete():
+		return fmt.Errorf("setting %q Meta must set Title, CardTitle, About, Value, Default, Scope, Exposure and Risk", s.Key)
 	}
 	if _, ok := h.settings[s.Key]; ok {
 		return fmt.Errorf("setting %q added twice", s.Key)
 	}
 	h.settings[s.Key] = s
+	h.settingOrder = append(h.settingOrder, s.Key)
 	return nil
 }
 

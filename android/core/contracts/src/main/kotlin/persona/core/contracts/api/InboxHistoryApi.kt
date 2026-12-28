@@ -16,7 +16,7 @@ sealed interface InboxHistoryFetchResult<out T> {
  * Independent Hub API contract for the Inbox History tab:
  * - `GET /api/v1/assistant/notifications`
  * - `POST /api/v1/assistant/notifications/{id}/ack`
- * - `GET /api/v1/push/ln-mode` and `GET /api/v1/push/intercepts`
+ * - `GET /api/v1/push/grading` and `GET /api/v1/push/intercepts`
  *
  * Kept separate from [TasksApi] so Inbox History evolves independently of to-do routes.
  */
@@ -34,7 +34,7 @@ interface InboxHistoryApi {
         manager: String? = null,
     ): AssistantNotificationRecord?
 
-    /** `GET /api/v1/push/ln-mode`; null when the hub lacks the route (404 / 405). */
+    /** `GET /api/v1/push/grading`; null when the hub lacks the route (404 / 405). */
     suspend fun pushGradingEnabled(): Boolean?
 
     /** `GET /api/v1/push/intercepts`; null when the hub lacks the route (404 / 405). */

@@ -193,7 +193,15 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   else if (todo?.done_at && todo.supervision?.state === "cancelled") state = "cancelled";
   else if (reporting) state = "waiting";
   else if (!todo && card.plan_id && plans[card.plan_id]?.state === "dismissed") state = "cancelled";
+  // A task can hold a pipeline while its last lead still looks busy.
+  const pipeline = todo?.role_pipeline;
+  const pipelineState = pipeline?.effective_state ?? pipeline?.state;
+  const pipelineWaiting = pipelineState === "task_waiting" ||
+    (todo?.phase === "waiting" && (pipelineState === "running" || pipelineState === "rework" || pipelineState === "ready"));
   if (queued) state = "queued";
+  else if (pipelineWaiting && !todo?.done_at && (state === "working" || state === "not_started" || state === "waiting")) {
+    state = todo?.wait && todo.wait.kind !== "todo_handoff" ? "waiting" : "queued";
+  }
   const placementWait = !todo?.done_at ? taskPlacementWait(planned) : undefined;
   if (placementWait && state === "not_started") state = "waiting";
   const finished = state === "done" || state === "accepted";
@@ -226,7 +234,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   // parked by its supervisor (#3804): the row says so, until when and why, ahead of what its agent last did
   const parked = todo?.wait != null || active || finished || state === "cancelled" ? undefined : parkedLine(todo);
   // the status column is the Agent's own state, drawn with the Agents' marks; the to-do's own state is its chip (#6492)
-  const agentKey = reporting ? "waiting" : agentRowKey({ live: !!liveWork, status: state, lead: task?.lead, todo: !!todo, starting });
+  const agentKey = reporting ? "waiting" : agentRowKey({ live: !!liveWork && !pipelineWaiting, status: state, lead: task?.lead, todo: !!todo, starting });
   const rowIsFinished = !!inFinished || finished;
   // a Finished row nobody has opened since it finished (#10922): Just finished's mark and word in the unread green, as the
   // To-dos page and the Agents list name it, whatever it ended as (its chip says that); once seen, the finished row's own
@@ -366,7 +374,11 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   // The rail carries its own swap control, so it sits beside the row button rather than inside it.
   const pipelineRail = rolesOn && todo?.role_pipeline && (
     <div className="px-3 pb-2.5 pl-10">
-      <Suspense fallback={null}><RolePipelineMiniRail todo={todo} className="mt-0" /></Suspense>
+      <Suspense fallback={null}>
+        <RolePipelineMiniRail className="mt-0" todo={pipelineWaiting
+          ? { ...todo, role_pipeline: { ...todo.role_pipeline, effective_state: "task_waiting" } }
+          : todo} />
+      </Suspense>
     </div>
   );
   if (!waitInfo && !opens) return pipelineRail || storyLine ? (
@@ -532,8 +544,19 @@ export function openWaitingSession(session: Session): void {
   } else openAgent(session.machine_id, session.session_id);
 }
 
-export function NeedsYouBody({ item, nested = false, step = false, calmVerify = false, onOpenChat, tray = false }: { item: NeedsYouItem; nested?: boolean; /** A step whose title is not the expanded row's heading. */ step?: boolean; calmVerify?: boolean; onOpenChat?: () => void; /** Drawn by the Needs you tray: a decision offers Later and Don't handle only there (#24222). */ tray?: boolean }) {
+/** The pending cards of a row the hub lists while none of them is the owner's yet. One its supervisor holds is read-only;
+ *  a question the assistant is still looking at can be answered here (lib/supervisor-held.ts). None where the row has a decision, a delivery, a verification or a retry of its own to draw. */
+export function heldCards(item: NeedsYouItem): Interaction[] {
+  if (item.kind !== "task" || !item.held || item.asks.length || item.status === "failed" || item.status === "interrupted") return [];
+  const { todo } = item;
+  return ownerDeliveryApproval(todo) || isDecision(todo) || openAsk(todo) || reviewState(todo) === "user_check" ? [] : item.held;
+}
+
+export function NeedsYouBody({ item: row, nested = false, step = false, calmVerify = false, onOpenChat, tray = false }: { item: NeedsYouItem; nested?: boolean; /** A step whose title is not the expanded row's heading. */ step?: boolean; calmVerify?: boolean; onOpenChat?: () => void; /** Drawn by the Needs you tray: a decision offers Later and Don't handle only there (#24222). */ tray?: boolean }) {
   const rpgIcons = useRpgRoleIcons();
+  // held cards are drawn as the row's asks are: each card itself decides whether it can be answered
+  const held = heldCards(row);
+  const item = held.length && row.kind === "task" ? { ...row, asks: held } : row;
   const rowKey = nested ? undefined : item.key;
   if (item.kind === "plan") return <div><PlanCard plan={item.plan} /><OpenEntry title={t("assistant-tasks.needs_group_another")} onOpen={() => navigate(conversationPage(item.plan.conversation, undefined, item.plan.manager))} /></div>;
   if (item.kind === "message") return <MessageCard item={item.item} />;

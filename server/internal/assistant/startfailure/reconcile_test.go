@@ -350,3 +350,31 @@ func TestUnkeyedStartOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionReportsWritable(t *testing.T) {
+	// The accepted modes mirror node observedFor; only modes that say the session may write report writable.
+	for _, tc := range []struct {
+		name string
+		mode string
+		want bool
+	}{
+		{name: "empty", mode: "", want: false},
+		{name: "default", mode: proto.ModeDefault, want: false},
+		{name: "plan", mode: proto.ModePlan, want: false},
+		{name: "readonly", mode: "readonly", want: false},
+		{name: "read-only", mode: "read-only", want: false},
+		{name: "acceptEdits", mode: "acceptEdits", want: true},
+		{name: "auto", mode: "auto", want: true},
+		{name: "bypassPermissions", mode: proto.ModeBypass, want: true},
+		{name: "unknown", mode: "future-mode", want: true},
+	} {
+		if got := SessionReportsWritable(proto.Session{PermissionMode: tc.mode}); got != tc.want {
+			t.Errorf("%s: SessionReportsWritable(%q) = %v, want %v", tc.name, tc.mode, got, tc.want)
+		}
+	}
+	// A UI read-only reason (stopped/plugin message) does not change the write-permission verdict: a bypass row with
+	// such a reason still reports writable.
+	if !SessionReportsWritable(proto.Session{PermissionMode: proto.ModeBypass, ReadOnlyReason: "stopped"}) {
+		t.Fatal("bypass session with a ReadOnlyReason must still report writable")
+	}
+}

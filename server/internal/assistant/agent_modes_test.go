@@ -484,9 +484,7 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 		ft.s.todos.activeBySession = map[[2]string]string{{"mac", "s1abcdef01"}: todo.ID}
 		ft.s.todos.mu.Unlock()
 
-		ft.s.tasks.mu.Lock()
-		ft.s.tasks.plans["plan_ro"] = &TaskPlan{ID: "plan_ro", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{{TodoID: todo.ID, Readonly: true}}}
-		ft.s.tasks.mu.Unlock()
+		mustSaveTestPlan(t, ft.s, &TaskPlan{ID: "plan_ro", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{{TodoID: todo.ID, Readonly: true}}})
 
 		_, err := runAgentModes(t, ft, "conv1", map[string]any{
 			"machine": "mac", "session_id": "s1abcdef", "permission_mode": "acceptEdits",
@@ -510,7 +508,11 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 		if err != nil || !strings.Contains(res, "effort=high") {
 			t.Fatalf("readonly effort = %q, err = %v", res, err)
 		}
-		ft.s.tasks.plans["plan_ro"].Tasks[0].Resolved = &assistantwire.ResolvedLaunchWire{Capability: "readonly", Runtime: "claude", ReadonlyMode: "prompt"}
+		if err := ft.s.patchPlanTask(t.Context(), "plan_ro", 0, func(pt *PlanTask) {
+			pt.Resolved = &assistantwire.ResolvedLaunchWire{Capability: "readonly", Runtime: "claude", ReadonlyMode: "prompt"}
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if readonly, err := ft.s.isReadonlyTaskSession(context.Background(), "mac", "s1abcdef01"); err != nil || readonly {
 			t.Errorf("prompt-only Claude: readonly=%v err=%v, want false", readonly, err)
 		}

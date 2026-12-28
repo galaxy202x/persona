@@ -3,6 +3,7 @@ package signals
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -64,7 +65,13 @@ func TestGatherReadsSwitchedConversationAtListedRoot(t *testing.T) {
 	const scanDay = "2026-01-12"
 	root := "agents/root-host/root"
 	ordinary := "agents/worker-host/ordinary"
-	o := Options{Hub: &hubapi.HTTP{Base: srv.URL, Client: srv.Client()}}
+	o := Options{Hub: &hubapi.HTTP{
+		Base: srv.URL, Client: srv.Client(),
+		LookupRoots: func(context.Context, []string) (map[string]string, error) {
+			return map[string]string{"segment-1": "root", "segment-2": "unlisted-root"}, nil
+		},
+		ItemsBackoff: hubapi.OpenItemsBackoff(t.TempDir(), t.Logf),
+	}}
 	sd := &side{Read: map[string]Cursor{root: {Seq: 80, Day: "2026-01-11"}}}
 	for range 2 {
 		g, err := gather(context.Background(), o, scanDay, sd)
@@ -81,8 +88,8 @@ func TestGatherReadsSwitchedConversationAtListedRoot(t *testing.T) {
 		if want := (map[string]Cursor{root: {Seq: 82, Day: scanDay}, ordinary: {Seq: 1, Day: scanDay}}); !reflect.DeepEqual(sd.Read, want) {
 			t.Fatalf("read cursors = %+v, want %+v", sd.Read, want)
 		}
-		if len(sd.ReadRefusals) != 2 {
-			t.Fatalf("expected a refusal for each unmapped physical segment, got %+v", sd.ReadRefusals)
+		if len(sd.ReadRefusals) != 0 || !slices.Contains(g.Missing, "items agents/worker-host/segment-2: private_segment") {
+			t.Fatalf("expected shared backoff for the segment whose root is unlisted, missing=%v side=%v", g.Missing, sd.ReadRefusals)
 		}
 	}
 	mu.Lock()
@@ -92,13 +99,64 @@ func TestGatherReadsSwitchedConversationAtListedRoot(t *testing.T) {
 		"/api/v1/sessions/root-host/root/items?after_seq=0&fold_work=1",
 		"/api/v1/sessions/worker-host/ordinary/items?after_seq=0&fold_work=1",
 		"/api/v1/sessions/worker-host/ordinary/items?after_seq=0&fold_work=1",
-		"/api/v1/sessions/worker-host/segment-1/items",
 		"/api/v1/sessions/worker-host/segment-2/items",
 	}
 	slices.Sort(reads)
 	slices.Sort(want)
 	if !slices.Equal(reads, want) {
 		t.Fatalf("item requests = %v, want %v", reads, want)
+	}
+}
+
+func TestSignalsShareOwnershipBackoffAcrossCheckpointRetries(t *testing.T) {
+	const day = "2026-01-12"
+	const ref = "agents/machine/session"
+	var mu sync.Mutex
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/sessions":
+			if r.URL.Query().Get("include_inactive") == "1" {
+				fmt.Fprint(w, `{"history":{"complete":true}}`)
+				return
+			}
+			fmt.Fprint(w, `{"sessions":[{"machine_id":"machine","session_id":"session","updated_at":"2026-01-12T10:00:00Z"}]}`)
+		case "/api/v1/sessions/machine/session/items":
+			mu.Lock()
+			reads++
+			mu.Unlock()
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"code":"private_segment"}`)
+		default:
+			fmt.Fprint(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	open := func() *hubapi.HTTP {
+		return &hubapi.HTTP{Base: srv.URL, Client: srv.Client(), ItemsBackoff: hubapi.OpenItemsBackoff(dir, t.Logf)}
+	}
+	logs := 0
+	for range 2 {
+		// A resumed daily checkpoint can restart with a fresh signals side ledger.
+		o := Options{Hub: open(), Dir: t.TempDir(), Logf: func(f string, args ...any) {
+			if strings.HasSuffix(fmt.Sprintf(f, args...), ": private_segment") {
+				logs++
+			}
+		}}
+		res, err := Run(context.Background(), &store.State{}, day, o)
+		if err != nil || !slices.Contains(res.Missing, "items "+ref+": private_segment") {
+			t.Fatalf("signals after refusal = %+v, %v", res, err)
+		}
+	}
+	q := hubapi.ItemsQuery{From: 1, Through: 3}
+	if _, err := open().Items(context.Background(), "machine", "session", q); !errors.Is(err, hubapi.ErrItemsDeferred) {
+		t.Fatalf("unfolded read after signals refusal = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reads != 1 || logs != 1 {
+		t.Fatalf("items requests %d, refusal logs %d, want one of each", reads, logs)
 	}
 }
 

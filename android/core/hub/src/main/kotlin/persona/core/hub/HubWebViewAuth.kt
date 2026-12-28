@@ -205,8 +205,8 @@ class HubWebViewAuth internal constructor(
         /**
          * Builds a minimal same-origin HTML bootstrap document intercepted in-memory by `WebViewClient`.
          *
-         * Writes the WebView session into same-origin `localStorage` (both canonical `persona.*` and the legacy
-         * keys for rolling-upgrade compatibility with older hubs, matching `web/src/lib/compatibility.ts`),
+         * Writes the WebView session into same-origin `localStorage` (both `persona.*` and the
+         * legacy keys: docs/protocol/rolling-upgrade-compatibility.md "Web and Android local-state boundaries"),
          * then calls `window.location.replace(targetUrl)` so the token never appears in any URL or WebView history.
          */
         fun buildBootstrapHtml(

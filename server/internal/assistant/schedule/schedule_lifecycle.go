@@ -23,6 +23,7 @@ func historyResponse(runs []ScheduleRun) map[string]any {
 		runs[i].Of, runs[i].WatchExtendedUntil = time.Time{}, time.Time{}
 		runs[i].StreakDeferred = false
 		runs[i].StateClaim = runStateClaim{}
+		runs[i].QuestionChecks = checkBatch{}
 		if !runs[i].Phase.Unresolved() && !runs[i].DeliveryUnknown {
 			final = append(final, runs[i])
 		}
@@ -319,6 +320,12 @@ func (c *Component) ReconcileRun(ctx context.Context, machine, sid string) {
 		}
 		if !c.stillEnded(ctx, machine, sid, items) {
 			return
+		}
+		if text == "" && runOutput(items) {
+			var known bool
+			if text, known = c.questionCheckFailure(ctx, r); !known {
+				return
+			}
 		}
 		r.DeliveryUnknown = false // the exact injected prompt and its end prove delivery
 		switch {

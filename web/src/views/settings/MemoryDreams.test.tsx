@@ -84,8 +84,9 @@ let statusCode: number;
 let proposalsState: unknown;
 let proposalsCode: number;
 let expectedManager: string;
-let undoResponse: (() => Promise<Response>) | undefined;
-let proposalDecision: ((id: string, action: string) => Promise<Response>) | undefined;
+let expectedToken: string;
+let undoResponse: ((signal?: AbortSignal) => Promise<Response>) | undefined;
+let proposalDecision: ((id: string, action: string, signal?: AbortSignal) => Promise<Response>) | undefined;
 let writes: number;
 let memoryChanged: ReturnType<typeof vi.fn<() => void>>;
 
@@ -98,6 +99,7 @@ beforeEach(async () => {
   proposalsState = { proposals: [], regression_count: 0 } satisfies MemoryDreamProposalsResponse;
   proposalsCode = 200;
   expectedManager = "personal";
+  expectedToken = "synthetic-memory-user";
   undoResponse = undefined;
   proposalDecision = undefined;
   writes = 0;
@@ -107,18 +109,18 @@ beforeEach(async () => {
   root = createRoot(host);
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, request?: RequestInit) => {
     expect(new Headers(request?.headers).get("X-Persona-Manager")).toBe(expectedManager);
-    expect(new Headers(request?.headers).get("Authorization")).toBe("Bearer synthetic-memory-user");
+    expect(new Headers(request?.headers).get("Authorization")).toBe(`Bearer ${expectedToken}`);
     const url = String(input);
     if (url.endsWith(PATH)) return json(statusCode === 200 ? status : { code: "not_found" }, statusCode);
     if (url.endsWith(PROPOSALS_PATH)) return json(proposalsCode === 200 ? proposalsState : { code: "not_found" }, proposalsCode);
     if (url.endsWith(`${PATH}/${changeID}/undo`) && request?.method === "POST") {
       writes++;
-      if (undoResponse) return undoResponse();
+      if (undoResponse) return undoResponse(request.signal ?? undefined);
     }
     const propMatch = url.match(/\/proposals\/([^/]+)\/(approve|reject)$/);
     if (propMatch && request?.method === "POST") {
       writes++;
-      if (proposalDecision) return proposalDecision(propMatch[1], propMatch[2]);
+      if (proposalDecision) return proposalDecision(propMatch[1], propMatch[2], request.signal ?? undefined);
     }
     throw new Error(`Unexpected request: ${input}`);
   }));
@@ -525,4 +527,118 @@ it("renders style regression gate statuses, blocks non-ready approval while allo
   await render();
   expect(host.textContent).toContain("リプレイ確認済み");
   expect(host.textContent).toContain("リプレイ確認でブロック");
+});
+
+it("resets undoing state and activity when switching managers while an undo is in flight", async () => {
+  status = { current: { state: "waiting" }, last: updated, history: [updated] };
+  const activity: boolean[] = [];
+  let rejectPersonalUndo!: (reason?: unknown) => void;
+  undoResponse = (signal) => new Promise((_resolve, reject) => {
+    rejectPersonalUndo = reject;
+    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  });
+
+  await act(async () => root.render(
+    <MemoryDreams
+      manager="personal"
+      owner={credentialOwner()}
+      saving={false}
+      readOnly={false}
+      onActivityChange={(active) => activity.push(active)}
+      onMemoryChanged={memoryChanged}
+    />,
+  ));
+
+  await act(async () => button(host, "Last run").click());
+  const firstDialog = document.querySelector('[role="dialog"]')!;
+  await act(async () => button(firstDialog, "Undo change").click());
+  expect(firstDialog.textContent).toContain("Undoing…");
+  expect(activity.at(-1)).toBe(true);
+
+  // Switch managers before personal's undo settles.
+  expectedManager = "work";
+  undoResponse = async () => json({
+    current: { state: "waiting" },
+    last: { ...updated, change: { ...updated.change!, undo: "undone" } },
+    history: [{ ...updated, change: { ...updated.change!, undo: "undone" } }],
+  });
+  await act(async () => root.render(
+    <MemoryDreams
+      manager="work"
+      owner={credentialOwner()}
+      saving={false}
+      readOnly={false}
+      onActivityChange={(active) => activity.push(active)}
+      onMemoryChanged={memoryChanged}
+    />,
+  ));
+  await act(async () => { rejectPersonalUndo(new DOMException("Aborted", "AbortError")); await Promise.resolve(); });
+
+  // Activity must clear, and work's review dialog must not be stuck in Undoing… with a disabled Close button.
+  expect(activity.at(-1)).toBe(false);
+  await act(async () => button(host, "Last run").click());
+  const workDialog = document.querySelector('[role="dialog"]')!;
+  expect(workDialog.textContent).not.toContain("Undoing…");
+  expect(button(workDialog, "Close").disabled).toBe(false);
+  await act(async () => button(workDialog, "Undo change").click());
+  expect(writes).toBe(2);
+  expect(workDialog.textContent).toContain("Change undone.");
+});
+
+it("clears undoing and deciding busy state if the auth token rotates while a write is in flight", async () => {
+  status = { current: { state: "waiting" }, last: updated, history: [updated] };
+  proposalsState = { proposals: [entityProposal], regression_count: 0 };
+  const activity: boolean[] = [];
+  let resolveUndo!: (response: Response) => void;
+  undoResponse = () => new Promise((resolve) => { resolveUndo = resolve; });
+
+  await act(async () => root.render(
+    <MemoryDreams
+      manager="personal"
+      owner={credentialOwner()}
+      saving={false}
+      readOnly={false}
+      onActivityChange={(active) => activity.push(active)}
+      onMemoryChanged={memoryChanged}
+    />,
+  ));
+
+  await act(async () => button(host, "Last run").click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await act(async () => button(dialog, "Undo change").click());
+  expect(dialog.textContent).toContain("Undoing…");
+
+  // Rotate the bearer token while the undo request is in flight (same owner, same manager).
+  setToken("rotated-memory-user");
+  expectedToken = "rotated-memory-user";
+  await act(async () => resolveUndo(json(status)));
+
+  expect(dialog.textContent).not.toContain("Undoing…");
+  expect(button(dialog, "Close").disabled).toBe(false);
+  expect(memoryChanged).not.toHaveBeenCalled();
+
+  // Also verify proposal decision clears deciding state when the token rotates mid-request.
+  await act(async () => button(dialog, "Close").click());
+  await act(async () => root.render(
+    <MemoryDreams
+      manager="personal"
+      owner={credentialOwner()}
+      saving={false}
+      readOnly={false}
+      onActivityChange={(active) => activity.push(active)}
+      onMemoryChanged={memoryChanged}
+    />,
+  ));
+  let resolveProposal!: (response: Response) => void;
+  proposalDecision = () => new Promise((resolve) => { resolveProposal = resolve; });
+  const card = host.querySelector(`[data-testid="memory-dream-proposal-${proposalID}"]`)!;
+  await act(async () => button(card, "Approve").click());
+  expect(button(card, "Approve").disabled).toBe(true);
+
+  setToken("rotated-memory-user-2");
+  expectedToken = "rotated-memory-user-2";
+  await act(async () => resolveProposal(json({ proposal: { ...entityProposal, status: "approved" } })));
+
+  expect(button(card, "Approve").disabled).toBe(false);
+  expect(memoryChanged).not.toHaveBeenCalled();
 });

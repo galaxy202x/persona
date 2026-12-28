@@ -2,6 +2,7 @@ package workspace_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -384,4 +385,88 @@ func TestRapidParseSingleFilePatchSpaceAndHeaderInvariants(t *testing.T) {
 			rt.Fatalf("ParseSingleFilePatch accepted double trailing tab for %q", rel)
 		}
 	})
+}
+
+func TestVerifyContainedPathRejectsIntermediateSymlinks(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "init", "-q")
+
+	protectedDir := filepath.Join(repo, "protected")
+	if err := os.MkdirAll(protectedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(protectedDir, "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git", filepath.Join(repo, "gitlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", ".git"), filepath.Join(repo, "sub", "nested")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("protected", filepath.Join(repo, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	// External symlink to the repository root itself must remain allowed.
+	repoLink := filepath.Join(base, "repo-link")
+	if err := os.Symlink(repo, repoLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.VerifyContainedPath(repoLink, "protected/secret.txt"); err != nil {
+		t.Fatalf("legitimate file under symlinked repo root rejected: %v", err)
+	}
+
+	for _, rel := range []string{
+		"gitlink/config",
+		"sub/nested/config",
+		"alias/secret.txt",
+	} {
+		if err := workspace.VerifyContainedPath(repo, rel); err == nil {
+			t.Errorf("VerifyContainedPath accepted intermediate symlink path %q", rel)
+		}
+	}
+
+	// Apply must refuse to patch through an in-repo symlink directory before invoking git or bypassing guard.
+	guard := func(p string) error {
+		if strings.HasPrefix(p, "protected/") {
+			return errors.New("protected path")
+		}
+		return nil
+	}
+	cmdCalled := false
+	failFactory := func(ctx context.Context, dir string, args ...string) *exec.Cmd {
+		cmdCalled = true
+		return gitFactory(ctx, dir, args...)
+	}
+	for _, rel := range []string{"gitlink/config", "alias/secret.txt"} {
+		patch := "--- a/" + rel + "\n+++ b/" + rel + "\n@@ -1 +1 @@\n-original\n+tampered\n"
+		if _, _, err := workspace.Apply(t.Context(), failFactory, repo, patch, nil, false, true, guard); err == nil {
+			t.Errorf("Apply accepted patch through intermediate symlink %q", rel)
+		}
+	}
+	if cmdCalled {
+		t.Fatal("git apply was invoked despite intermediate symlink path")
+	}
+}
+
+func TestApplyPreservesCallerContextCancellation(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q")
+	target := filepath.Join(repo, "app.txt")
+	if err := os.WriteFile(target, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	patch := "--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-old\n+new\n"
+	_, _, err := workspace.Apply(ctx, gitFactory, repo, patch, nil, false, true, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Apply with canceled ctx returned %v, want context.Canceled", err)
+	}
 }

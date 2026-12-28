@@ -498,15 +498,12 @@ func TestRapidMissingObservationNeverFallsBackToBaseline(t *testing.T) {
 			})
 		}
 
-		res, err := okr.Reconcile(spec, series, obs, nil)
+		res, err := okr.Reconcile(spec, series, obs)
 		if err != nil {
 			rt.Fatalf("Reconcile: %v", err)
 		}
 		if res.Current != nil || res.NetChange != nil || res.CurrentObservationID != "" {
 			rt.Fatalf("mode %d produced current=%v net=%v id=%q, want all absent", mode, res.Current, res.NetChange, res.CurrentObservationID)
-		}
-		if !res.Conserves() {
-			rt.Fatalf("reconciliation failed conservation: %+v", res.Reconciliation)
 		}
 		if res.ProgressRatio != nil || res.ChangeRate != nil {
 			rt.Fatalf("ratios must be nil without current measurement: progress=%v rate=%v", res.ProgressRatio, res.ChangeRate)

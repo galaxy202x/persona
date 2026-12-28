@@ -56,7 +56,7 @@ func (h *styleHub) MinutesDaysNow() int                                         
 func (h *styleHub) RecordingAudioDaysNow() int                                           { return 0 }
 func (h *styleHub) RecordingHook(*kb.Engine)                                             {}
 func (h *styleHub) RecordingOn() bool                                                    { return false }
-func (h *styleHub) RecordingRoutes(func(http.ResponseWriter, *http.Request) *kb.Engine)  {}
+func (h *styleHub) RecordingModuleOn() bool                                              { return false }
 func (h *styleHub) RecordingTextDaysNow() int                                            { return 0 }
 func (h *styleHub) RecordingWait(time.Duration)                                          {}
 func (h *styleHub) TranscriptionReadyCached() bool                                       { return false }

@@ -35,6 +35,7 @@ var paneClosers = map[string]string{
 	"closeFinished":           "panes.close_finished: the user's Close finished terminals (stopped.go)",
 	"closeFinishedPane":       "a finished Agent's terminal after its grace period, rechecked under its recovery lock (finished_close.go, #10111)",
 	"closeStalledTab":         "the user's retry of a stalled Orca start: its kept tab, with no agent in it, whose one launch is used (#9534)",
+	"PaneDriver.Close":        "the pane driver's own close; whoever builds one with NewPaneCloseDriver counts as a closer here",
 	"closeWorktreeShells":     "the empty first shell of an Agent's worktree, no Agent in it, once that Agent's own tab is open there (personatab.go)",
 }
 var nCloseMethods = []string{"close", "closeAfterExit", "closeWithCause", "closeWithCauseChecked", "closeExited", "closeIdleTerminal", "closeExitedChecked"}
@@ -66,10 +67,14 @@ func TestOnlyUserActionsClosePanes(t *testing.T) {
 				continue
 			}
 			nodeMethod, keptClaimMethod := false, false
+			name := fn.Name.Name
 			if fn.Recv != nil {
 				if ptr, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
 					typ, _ := ptr.X.(*ast.Ident)
 					nodeMethod, keptClaimMethod = typ != nil && typ.Name == "Node", typ != nil && typ.Name == "keptClaim"
+					if typ != nil && typ.Name == "PaneDriver" {
+						name = "PaneDriver." + name
+					}
 				}
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -79,14 +84,19 @@ func TestOnlyUserActionsClosePanes(t *testing.T) {
 				}
 				sel, ok := c.Fun.(*ast.SelectorExpr)
 				if !ok {
+					// A plain call: the driver's constructor from inside its own package.
+					if id, _ := c.Fun.(*ast.Ident); id != nil && id.Name == "NewPaneCloseDriver" && !slices.Contains(found, name) {
+						found = append(found, name)
+					}
 					return true
 				}
 				recv, _ := sel.X.(*ast.Ident)
 				closes := recv != nil && recv.Name == "n" && slices.Contains(nCloseMethods, sel.Sel.Name) ||
 					(sel.Sel.Name == "PaneClose" || sel.Sel.Name == "PaneCloseIf") && nodeMethod || sel.Sel.Name == "CloseVerified" ||
+					sel.Sel.Name == "NewPaneCloseDriver" ||
 					sel.Sel.Name == "guardedClose" && (nodeMethod || keptClaimMethod) || sel.Sel.Name == "Close" && len(c.Args) == 4 // host.Organizer.Close(ctx, pane, workspace, tab)
-				if closes && !slices.Contains(found, fn.Name.Name) {
-					found = append(found, fn.Name.Name)
+				if closes && !slices.Contains(found, name) {
+					found = append(found, name)
 				}
 				return true
 			})

@@ -76,20 +76,24 @@ func (a *app) savedLemmas() []string {
 	return words
 }
 
+// lookupForView resolves a surface word for reading/popup views: candidate rules
+// suppress devwords/stopwords/short acronyms unless the word is already saved.
+func lookupForView(snap readingState, surface string) (string, gloss, bool) {
+	if lemma, g, ok := lexicon.lookup(surface, false); ok {
+		return lemma, g, true
+	}
+	if lem, rg, rok := lexicon.lookup(surface, true); rok {
+		if _, saved := snap.Words[lem]; saved {
+			return lem, rg, true
+		}
+	}
+	return "", gloss{}, false
+}
+
 func (a *app) lookupWord(_ context.Context, p lookupParams) (lookupResult, error) {
 	out := lookupResult{Word: strings.TrimSpace(p.Word), Senses: []sense{}}
 	snap := a.currentStore().snapshot()
-	lemma, g, ok := lexicon.lookup(out.Word, false)
-	if !ok {
-		// The candidate rules (developer words, function words, short acronyms) keep a word from being offered, not
-		// from being explained once it is saved: the state lists it and the apps underline it, so it answers, as the
-		// reading page's underline does.
-		if lem, rg, rok := lexicon.lookup(out.Word, true); rok {
-			if _, saved := snap.Words[lem]; saved {
-				lemma, g, ok = lem, rg, true
-			}
-		}
-	}
+	lemma, g, ok := lookupForView(snap, out.Word)
 	if !ok {
 		return out, nil
 	}

@@ -1189,20 +1189,17 @@ func (s *Service) briefOrigin(ctx context.Context, machine, conversation string)
 	if machine == "" || conversation == "" {
 		return rec
 	}
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
+	var res proto.TurnOriginPage
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": conversation, "turns": briefOriginTurns, "lazy_images": true}, &res); err != nil {
 		s.logf("brief: read %s on %s: %v", short(conversation), machine, err)
 		return rec
 	}
-	i, source, words := turnread.SelectBriefInput(res.Items, stripContext)
-	if i < 0 {
+	it, source, words, ok := turnread.SelectBriefInputWithOrigin(res, stripContext)
+	if !ok {
 		return rec
 	}
-	it := res.Items[i]
 	if words != "" {
 		rec.Request, rec.StartedBy = ownerRequest(words, it.TS, conversation, it.ID), briefByOwner
 		return rec

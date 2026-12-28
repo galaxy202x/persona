@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "schedule_edit_conflict",
+      "value": "其他设备修改了同一项。你的编辑已保留，请核对当前值后再决定是否覆盖。"
+    },
+    {
+      "name": "schedule_edit_replace",
+      "value": "保存我的修改"
+    },
+    {
+      "name": "schedule_edit_tags",
+      "value": "标签"
+    }
+  ]
+}

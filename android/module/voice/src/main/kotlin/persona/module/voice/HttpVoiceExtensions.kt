@@ -34,8 +34,7 @@ import okio.ByteString.Companion.toByteString
 /**
  * The hub's voice extensions (docs/extensions/extensions.md "Voice") on one route of one pairing: the extension list, an extension's voices and
  * models, the model configuration of `plugin.<id>` (docs/assistant/model-config.md; the purpose kept its name) and the extension's
- * socket. A hub before #1844 ([legacy]) has these routes only under `/api/v1/plugins`. Calls after the
- * pairing changed ([isCurrent] false) fail with a cancellation, like [HttpMachineMetricsApi].
+ * socket. Calls after the pairing changed ([isCurrent] false) fail with a cancellation, like [HttpMachineMetricsApi].
  */
 class HttpVoiceExtensions(
     baseUrl: String,
@@ -43,13 +42,11 @@ class HttpVoiceExtensions(
     client: OkHttpClient,
     private val isCurrent: () -> Boolean = { true },
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    /** The hub answers only under `/api/v1/plugins`, with the key `plugins` (its hello has no `extensions` feature). */
-    private val legacy: () -> Boolean = { false },
     /** The hub roster's default manager id; null or blank means `assistant` until the roster is read. */
     private val defaultManager: () -> String? = { AssistantManagerChoice.current.value.defaultId },
 ) : VoiceExtensions {
     private val base = baseUrl.toHttpUrl()
-    private val root get() = if (legacy()) "api/v1/plugins" else "api/v1/extensions"
+    private val root = "api/v1/extensions"
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
 
@@ -96,7 +93,7 @@ class HttpVoiceExtensions(
 
     override suspend fun voiceExtension(): HubExtension? {
         val json = read(base.newBuilder().addPathSegments(root).build(), missing = true) ?: return null
-        val list = (json as? JsonObject)?.let { it["extensions"] ?: it["plugins"] } as? JsonArray ?: return null
+        val list = (json as? JsonObject)?.get("extensions") as? JsonArray ?: return null
         return decode { JsonCodec.decodeFromJsonElement(ListSerializer(HubExtension.serializer()), list) }
             .firstOrNull { it.isRunningVoice }
     }

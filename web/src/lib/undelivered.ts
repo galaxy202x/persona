@@ -83,8 +83,3 @@ export function deliverySummary(list: readonly UndeliveredMessage[] | undefined)
   return out;
 }
 
-/** Whole seconds left until `deadline` (0 once past; undefined without one). */
-export function secondsLeft(deadline: string | undefined, now: number): number | undefined {
-  const at = deadline ? Date.parse(deadline) : NaN;
-  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
-}

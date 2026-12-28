@@ -54,9 +54,17 @@ func ProgramWithManifest(manifestBytes []byte) ext.Program {
 		Init:     gateway.init,
 		Drain:    gateway.drainRPC,
 		Namespaces: map[string]ext.Handler{
-			"kb": func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-				if method != "changed" {
+			"event": func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+				if method != "kb.changed" {
 					return nil, ext.UnknownMethod(method)
+				}
+				// Parse first: every knowledge-base kind (chat, doc, calendar, person, …) is delivered here now that
+				// the route is correct. Only recording changes can cancel audio; waking the coordinators
+				// here would scan every recording on each chat message. Their own timers
+				// and the direct completion wakes still cover that work.
+				var ev wire.KBChangedEvent
+				if json.Unmarshal(params, &ev) != nil || ev.Kind != "recordings" || ev.ID == "" {
+					return struct{}{}, nil
 				}
 				if app := gateway.app.Load(); app != nil {
 					release, err := app.gate.admit()
@@ -66,17 +74,13 @@ func ProgramWithManifest(manifestBytes []byte) ext.Program {
 						return struct{}{}, nil
 					}
 					defer release()
-					app.background.wakeUp()
-					app.final.kick()
-					app.maintenance.kick()
-					var ev wire.KBChangedEvent
-					if json.Unmarshal(params, &ev) == nil && ev.Kind == "recordings" && ev.ID != "" {
-						app.kickRoom(ev.ID)
-						checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostEventWait)
-						app.stopIfGone(checkCtx, ev.ID) // first: the other waits for the frame a phone is sending
-						app.checkPhoneStopped(checkCtx, ev.ID)
-						cancel()
-					}
+					// Privacy-critical and scoped to this one recording: re-read its state and stop its audio now.
+					// Nothing else is woken. What changes a meeting's room looks at it directly (kickRoom), and a look
+					// per event would cut short the room's batching and the waits between its retries.
+					checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostEventWait)
+					app.stopIfGone(checkCtx, ev.ID) // first: the other waits for the frame a phone is sending
+					app.checkPhoneStopped(checkCtx, ev.ID)
+					cancel()
 				}
 				return struct{}{}, nil
 			},

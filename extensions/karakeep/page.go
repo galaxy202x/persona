@@ -403,7 +403,7 @@ func detailView(r *ext.UIRequest, st pageState, item bookmark, highlights []high
 	section := wire.Section{Title: t.highlights}
 	highlightBudget := maxViewItems - used
 	for _, h := range highlights {
-		if h.BookmarkID != item.ID {
+		if h.BookmarkID != "" && h.BookmarkID != item.ID && h.BookmarkID != st.BookmarkID {
 			continue
 		}
 		section.Items = append(section.Items, textComponents(sanitizeMultilineText(h.Text))...)

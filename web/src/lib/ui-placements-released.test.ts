@@ -454,21 +454,25 @@ describe("Web secondary placement projectors (placements = undefined) vs ui-plac
     const capsuleIds = res.capsuleOrder.map((k) => `core/conversation.task-tray-${k}`);
     assertBooleanVisibility(gen, {
       "core/conversation.task-tray-bar": res.showBar,
+      "core/conversation.decision-reply-images": res.showDecisionReplyImages,
       ...Object.fromEntries(
         gen.entries
-          .filter((e) => e.id !== "core/conversation.task-tray-bar")
+          .filter((e) => e.id !== "core/conversation.task-tray-bar" && e.id !== "core/conversation.decision-reply-images")
           .map((e) => [e.id, capsuleIds.includes(e.id)]),
       ),
     });
     expect(capsuleIds).toEqual(
-      gen.entries.filter((e) => e.id !== "core/conversation.task-tray-bar" && e.visibility !== "hidden").map((e) => e.id),
+      gen.entries
+        .filter((e) => e.id !== "core/conversation.task-tray-bar" && e.id !== "core/conversation.decision-reply-images" && e.visibility !== "hidden")
+        .map((e) => e.id),
     );
     const lim = projectConversationTaskTray(limitProbe, formFactor);
     // Catalog retains count_rule="truncate" (guarded), while Web intentionally ignores limit on this no-More region (#42371).
     expect(gen.count_rule).toBe("truncate");
-    // The probe pins every capsule.
+    // The probe pins every capsule and the decision-reply image button.
+    expect(lim.showDecisionReplyImages).toBe(true);
     expect(lim.capsuleOrder.map((k) => `core/conversation.task-tray-${k}`)).toEqual(
-      gen.entries.map((e) => e.id).filter((id) => id !== "core/conversation.task-tray-bar"),
+      gen.entries.map((e) => e.id).filter((id) => id !== "core/conversation.task-tray-bar" && id !== "core/conversation.decision-reply-images"),
     );
   });
 

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -124,9 +125,10 @@ func (v Verdict) DenialMessage() string {
 
 // FailClosedResolution returns a strict fail-closed denial resolution when the breaker is open for an
 // interaction kind that supports deterministic refusal (permissions and plans). It never returns an
-// Allow=true or Approve=true resolution.
+// Allow=true or Approve=true resolution. A shared Codex's card stays for its owner, without another alert: its node passes on
+// nobody else's answer, and that Codex waits with its next request until this one is answered.
 func (v Verdict) FailClosedResolution(ix proto.Interaction) (proto.Resolution, bool) {
-	if !v.tripped {
+	if !v.tripped || cardpolicy.CodexObserverCard(ix) {
 		return proto.Resolution{}, false
 	}
 	switch ix.Kind {

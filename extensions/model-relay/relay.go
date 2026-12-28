@@ -140,8 +140,9 @@ type pooledTransport interface {
 }
 
 type transportKey struct {
-	origin  string
-	timeout time.Duration
+	origin     string
+	timeout    time.Duration
+	authDigest [32]byte
 }
 
 type transportEntry struct {

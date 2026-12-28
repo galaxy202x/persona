@@ -58,9 +58,13 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	if strings.TrimSpace(cfg.InstanceURL) == "" && strings.TrimSpace(in.Secrets["access_token"]) == "" {
 		a.mu.Lock()
+		old := a.client
 		a.client, a.hub, a.receipts = newClient("", ""), hub, newWriteStore("")
 		a.lastOK, a.lastErr = time.Time{}, nil
 		a.mu.Unlock()
+		if old != nil && old.http != nil {
+			old.http.CloseIdleConnections()
+		}
 		return nil, nil
 	}
 	base, err := instanceURL(cfg.InstanceURL)
@@ -72,9 +76,13 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		return nil, err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	old := a.client
 	a.client, a.hub, a.receipts = newClient(base, in.Secrets["access_token"]), hub, store
 	a.lastOK, a.lastErr = time.Time{}, nil
+	a.mu.Unlock()
+	if old != nil && old.http != nil {
+		old.http.CloseIdleConnections()
+	}
 	return nil, nil
 }
 
@@ -141,6 +149,22 @@ func (a *app) record(err error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err == nil {
+		a.lastOK, a.lastErr = time.Now(), nil
+	} else {
+		a.lastErr = err
+	}
+}
+
+func (a *app) recordFor(c *client, err error) {
+	if a == nil || c == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.client != c {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {

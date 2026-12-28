@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/cachewarm"
@@ -23,14 +24,35 @@ import (
 	"golang.org/x/net/http/httpproxy"
 )
 
+var (
+	bootstrapExchangeTimeout = 30 * time.Second
+	preparedAbortGrace       = 500 * time.Millisecond
+)
+
 // Prepared owns one detached launch. Close aborts an incomplete launch; after
 // Launch the caller owns the Client. The rendezvous carries no on-disk secrets.
 type Prepared struct {
-	conn      net.Conn
-	dec       *json.Decoder
-	cmd       *exec.Cmd
-	endpoints runnerproto.Endpoints
-	done      chan struct{}
+	conn       net.Conn
+	dec        *json.Decoder
+	cmd        *exec.Cmd
+	endpoints  runnerproto.Endpoints
+	done       chan struct{}
+	abortFn    func()
+	dialFn     func(context.Context, runnerproto.Metadata, uint64) (*Client, error)
+	abortGrace time.Duration
+	socket     string
+	conv       string
+	pid        int
+	procID     osproc.ProcIdentity
+
+	connCloseOnce sync.Once
+	connCloseErr  error
+	teardownOnce  sync.Once
+
+	mu        sync.Mutex
+	launching bool
+	launched  bool
+	closed    bool
 	meta      runnerproto.Metadata
 }
 
@@ -121,14 +143,35 @@ func Prepare(ctx context.Context, binary, dir, logs, conv string, resources runn
 		abort()
 		return nil, fmt.Errorf("runner bootstrap: %w", err)
 	}
-	stopConn := context.AfterFunc(ctx, func() { _ = c.Close() })
+	p := &Prepared{
+		conn:    c,
+		dec:     json.NewDecoder(io.LimitReader(c, maxFrame)),
+		cmd:     cmd,
+		done:    done,
+		abortFn: abort,
+		socket:  socket,
+		conv:    conv,
+		pid:     pid,
+		procID:  procID,
+	}
+	if err = prepareAcceptedConn(ctx, p, resources); err != nil {
+		_ = p.closeConn()
+		abort()
+		cleanupStaleRendezvous(socket, conv, pid, procID.Start)
+		return nil, err
+	}
+	return p, nil
+}
+
+func prepareAcceptedConn(ctx context.Context, p *Prepared, resources runnerproto.Resources) error {
+	stopConn := context.AfterFunc(ctx, func() { _ = p.closeConn() })
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		deadline = time.Now().Add(30 * time.Second)
+		deadline = time.Now().Add(bootstrapExchangeTimeout)
 	}
-	_ = c.SetDeadline(deadline)
-	p := &Prepared{conn: c, dec: json.NewDecoder(io.LimitReader(c, maxFrame)), cmd: cmd, done: done}
-	if err = json.NewEncoder(c).Encode(resources); err == nil {
+	_ = p.conn.SetDeadline(deadline)
+	err := json.NewEncoder(p.conn).Encode(resources)
+	if err == nil {
 		err = p.dec.Decode(&p.endpoints)
 	}
 	if !stopConn() && err == nil {
@@ -138,17 +181,113 @@ func Prepare(ctx context.Context, binary, dir, logs, conv string, resources runn
 		}
 	}
 	if err != nil {
-		p.Close()
-		abort()
-		return nil, errors.New("runner resources unavailable")
+		return errors.New("runner resources unavailable")
 	}
-	return p, nil
+	// Clear Prepare's deadline so a subsequent Launch uses launchCtx's own lifetime.
+	_ = p.conn.SetDeadline(time.Time{})
+	return nil
 }
-func (p *Prepared) Close() error { return p.conn.Close() }
+
+func (p *Prepared) closeConn() error {
+	if p == nil || p.conn == nil {
+		return nil
+	}
+	p.connCloseOnce.Do(func() {
+		p.connCloseErr = p.conn.Close()
+	})
+	return p.connCloseErr
+}
+
+func (p *Prepared) rendezvousIdentity(m runnerproto.Metadata) (socket, conv string, pid int, startTime string) {
+	if m.PID >= 2 && m.StartTime != "" && m.Socket != "" && m.Conv != "" {
+		return m.Socket, m.Conv, m.PID, m.StartTime
+	}
+	return cmp.Or(m.Socket, p.socket), cmp.Or(m.Conv, p.conv), cmp.Or(m.PID, p.pid), cmp.Or(m.StartTime, p.procID.Start)
+}
+
+func (p *Prepared) abortIncomplete() {
+	if p == nil {
+		return
+	}
+	p.teardownOnce.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		m := p.meta
+		p.mu.Unlock()
+		_ = p.closeConn()
+		if m.ChildPID > 1 && m.ChildStartTime != "" && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
+			_ = osproc.StopSession(m.ChildPID, true)
+		}
+		if p.done != nil {
+			grace := p.abortGrace
+			if grace <= 0 {
+				grace = preparedAbortGrace
+			}
+			timer := time.NewTimer(grace)
+			select {
+			case <-p.done:
+				timer.Stop()
+			case <-timer.C:
+				if p.abortFn != nil {
+					p.abortFn()
+				}
+			}
+		} else if p.abortFn != nil {
+			p.abortFn()
+		}
+		socket, conv, pid, startTime := p.rendezvousIdentity(m)
+		cleanupStaleRendezvous(socket, conv, pid, startTime)
+	})
+}
+
+func (p *Prepared) Close() error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	if p.launched {
+		p.mu.Unlock()
+		return p.closeConn()
+	}
+	p.closed = true
+	p.mu.Unlock()
+	err := p.closeConn()
+	p.abortIncomplete()
+	return err
+}
+
 func (p *Prepared) Launch(ctx context.Context, child runnerproto.Child) (*Client, runnerproto.Metadata, error) {
-	defer p.Close()
-	stop := context.AfterFunc(ctx, func() { _ = p.conn.Close() })
+	if p == nil {
+		return nil, runnerproto.Metadata{}, errors.New("runner child launch failed")
+	}
+	p.mu.Lock()
+	if p.launched || p.launching || p.closed {
+		p.mu.Unlock()
+		return nil, runnerproto.Metadata{}, errors.New("runner child launch failed")
+	}
+	p.launching = true
+	p.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if committed {
+			_ = p.closeConn()
+			return
+		}
+		p.abortIncomplete()
+	}()
+
+	if err := ctx.Err(); err != nil {
+		return nil, runnerproto.Metadata{}, errors.New("runner child launch failed")
+	}
+	stop := context.AfterFunc(ctx, func() { _ = p.closeConn() })
 	defer stop()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(bootstrapExchangeTimeout)
+	}
+	_ = p.conn.SetDeadline(deadline)
+
 	var m runnerproto.Metadata
 	err := json.NewEncoder(p.conn).Encode(child)
 	if err == nil {
@@ -160,18 +299,50 @@ func (p *Prepared) Launch(ctx context.Context, child runnerproto.Child) (*Client
 	if f := m.LaunchFailure; f != nil {
 		return nil, m, fmt.Errorf("runner child launch failed: %s", cmp.Or(f.Message, string(f.Code)))
 	}
+	p.mu.Lock()
 	p.meta = m
+	aborted := p.closed
+	p.mu.Unlock()
+	if aborted || ctx.Err() != nil {
+		return nil, m, errors.New("runner child launch failed")
+	}
 	// Commit startup before dialing the persistent control socket. If the caller
 	// disappears before this acknowledgement, Run tears down its new child.
-	if err = json.NewEncoder(p.conn).Encode(true); err != nil {
-		p.Wait()
+	err = json.NewEncoder(p.conn).Encode(true)
+	if !stop() && err == nil {
+		err = ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+	}
+	if err != nil {
 		return nil, m, errors.New("runner launch acknowledgement failed")
 	}
-	c, err := Dial(ctx, m, 0)
-	if err != nil {
-		p.Wait()
+	_ = p.closeConn()
+
+	dial := p.dialFn
+	if dial == nil {
+		dial = Dial
 	}
-	return c, m, err
+	c, err := dial(ctx, m, 0)
+	if err != nil {
+		return nil, m, err
+	}
+	p.mu.Lock()
+	if p.closed || ctx.Err() != nil {
+		p.mu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, m, ctxErr
+		}
+		return nil, m, errors.New("runner child launch failed")
+	}
+	p.launched = true
+	p.mu.Unlock()
+	committed = true
+	return c, m, nil
 }
 
 func runBootstrap(ctx context.Context, socket, dir, conv, version string) error {
@@ -180,7 +351,9 @@ func runBootstrap(ctx context.Context, socket, dir, conv, version string) error 
 		return errors.New("runner rendezvous unavailable")
 	}
 	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	stopConn := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stopConn()
+	_ = c.SetDeadline(time.Now().Add(bootstrapExchangeTimeout))
 	dec := json.NewDecoder(io.LimitReader(c, maxFrame))
 	var resources runnerproto.Resources
 	if err = dec.Decode(&resources); err != nil {
@@ -207,12 +380,19 @@ func runBootstrap(ctx context.Context, socket, dir, conv, version string) error 
 	if err = json.NewEncoder(c).Encode(endpoints); err != nil {
 		return err
 	}
+	// Clear Prepare's deadline while waiting for Launch; EOF on parent exit/Close or ctx
+	// cancellation still unblocks Decode immediately.
+	_ = c.SetDeadline(time.Time{})
 	var child runnerproto.Child
 	if err = dec.Decode(&child); err != nil {
 		return errors.New("invalid runner child")
 	}
+	_ = c.SetDeadline(time.Now().Add(bootstrapExchangeTimeout))
 	o := NewOptions(dir, conv, version, child.Argv)
 	o.environment, o.cwd, o.runtime = child.Env, child.Cwd, child.Runtime
+	if child.LocalTransfer {
+		o.detachLimit = time.Minute
+	}
 	if cache != nil { // a nil *cachewarm.Proxy must stay a nil capability
 		o.cache = cache
 		o.cachePolicy = resources.CachePolicy
@@ -304,31 +484,95 @@ func applyCache(p cacheCapability, data []byte) error {
 // Wait joins the launcher and removes only this launch's stale rendezvous after
 // its exact runner identity is gone. A crashed runner must not block resume.
 func (p *Prepared) Wait() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
 	m := p.meta
+	p.mu.Unlock()
 	// This is a newly launched process owned by this adapter, never an adopted
 	// runner. A lost control stream must not leave a second writer after resume.
 	if m.ChildPID > 1 && m.ChildStartTime != "" && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
 		_ = osproc.StopSession(m.ChildPID, true)
 	}
+	timer := time.NewTimer(10 * time.Second)
 	select {
 	case <-p.done:
-	case <-time.After(10 * time.Second):
+		timer.Stop()
+	case <-timer.C:
 		return
 	}
-	if m.PID < 2 || (osproc.ProcIdentity{Start: m.StartTime}).StillIs(m.PID) {
+	socket, conv, pid, startTime := p.rendezvousIdentity(m)
+	cleanupStaleRendezvous(socket, conv, pid, startTime)
+}
+
+type socketOwner struct {
+	PID       int    `json:"pid"`
+	StartTime string `json:"start_time"`
+}
+
+func writeSocketOwner(path string, pid int, startTime string) error {
+	raw, err := json.Marshal(socketOwner{PID: pid, StartTime: startTime})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, raw, 0600)
+}
+
+func readSocketOwner(path string) (socketOwner, error) {
+	var owner socketOwner
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return owner, err
+	}
+	if err := json.Unmarshal(raw, &owner); err != nil {
+		return socketOwner{}, err
+	}
+	if owner.PID < 2 || owner.StartTime == "" {
+		return socketOwner{}, errors.New("invalid runner socket owner")
+	}
+	return owner, nil
+}
+
+func cleanupStaleRendezvous(socket, conv string, pid int, startTime string) {
+	if socket == "" || conv == "" || pid < 2 || startTime == "" {
+		return
+	}
+	if (osproc.ProcIdentity{Start: startTime}).StillIs(pid) {
 		return
 	}
 	// Names share the socket's directory (conventional run/runners root or the deterministic short mirror).
-	root := filepath.Dir(m.Socket)
-	meta := filepath.Join(root, m.Conv+".json")
+	root := filepath.Dir(socket)
+	meta := filepath.Join(root, conv+".json")
+	ownerPath := socket + ".owner"
 	current, err := ReadMetadata(meta)
-	if err != nil || current.PID != m.PID || current.StartTime != m.StartTime {
+	if err == nil {
+		if current.PID != pid || current.StartTime != startTime {
+			return
+		}
+		if current.ChildPID > 1 && current.ChildStartTime != "" && (osproc.ProcIdentity{Start: current.ChildStartTime}).StillIs(current.ChildPID) {
+			_ = osproc.StopSession(current.ChildPID, true)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		// Pre-metadata failure: only clean up if the socket owner stamp verifies this exact runner bound socket.
+		owner, oerr := readSocketOwner(ownerPath)
+		if oerr != nil || owner.PID != pid || owner.StartTime != startTime {
+			return
+		}
+		// Recheck meta so a replacement runner that published metadata concurrently is never touched.
+		if _, statErr := os.Lstat(meta); !errors.Is(statErr, os.ErrNotExist) {
+			return
+		}
+	} else {
 		return
 	}
-	_ = os.Remove(m.Socket)
+	// Keep the socket reserved until all sidecar files are removed so a
+	// replacement runner cannot bind the name and lose its own files to this cleanup.
 	_ = os.Remove(meta)
-	_ = os.RemoveAll(filepath.Join(root, m.Conv+".events"))
-	_ = os.Remove(filepath.Join(root, m.Conv+".ended"))
-	_ = os.Remove(filepath.Join(root, m.Conv+".gate"))
-	_ = os.Remove(m.Socket + ".boot")
+	_ = os.Remove(ownerPath)
+	_ = os.RemoveAll(filepath.Join(root, conv+".events"))
+	_ = os.Remove(filepath.Join(root, conv+".ended"))
+	_ = os.Remove(filepath.Join(root, conv+".gate"))
+	_ = os.Remove(socket + ".boot")
+	_ = os.Remove(socket)
 }

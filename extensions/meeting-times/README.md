@@ -189,6 +189,149 @@ does not generate additional occurrences, send invitations or keep later
 edits in sync. The file excludes the schedules and participant labels.
 Review the event title before sharing the file.
 
+## Schedule separate interviews or check-ins
+
+Ask Assistant “I have one hour. One person can do either half and another
+can only do the first half. Can I meet both?” Use `meetingtimes_individual`
+for a series of separate conversations with one organizer. The first
+participant is the organizer. Number the guests from 2 in input order.
+
+```json
+{
+  "participants": [
+    {"zone": "UTC", "hours": [{"start": "09:00", "end": "10:00"}]},
+    {"zone": "UTC", "hours": [{"start": "09:00", "end": "10:00"}]},
+    {"zone": "UTC", "hours": [{"start": "09:00", "end": "09:30"}]}
+  ],
+  "from": "2028-02-28",
+  "days": 1,
+  "session_minutes": [30, 30],
+  "gap_minutes": 0
+}
+```
+
+For that Monday the planner gives 09:00 to participant 3 and 09:30 to
+participant 2. These meetings share the organizer only. Each session shows
+the UTC interval and both people's local date, time and offset.
+
+- Supply one to seven guests. Each can use the same split shifts, days
+  off and busy intervals as in a shared search. Enter one duration of
+  1–240 minutes per guest in order, or omit `session_minutes` for 30 each.
+- Start on one of 1–14 organizer dates, default 7. `step_minutes` can be
+  15, 30 or 60, default 30. The last session can end after midnight.
+  Repeated wall times have separate offsets. Only future or current starts
+  are eligible.
+- `gap_minutes` requires 0–120 elapsed minutes between any two sessions,
+  default 0. It does not reserve a break before or after existing events.
+  Block off additional preparation time in the supplied schedule.
+- Set `priority_participants` only when some guests should take precedence.
+  For example, `[2]` gives participant 2 priority even if that reduces
+  overall attendance. A priority guest still needs a shared opening.
+
+### Understand the proposed order
+
+The planner maximizes priority attendance, then total attendance. For tied
+counts it prefers groups with fewer shared openings in total, then more
+room around their meetings and an earlier finish. The room for a meeting
+is the smaller of the two people's margins in their supplied schedules,
+before adding these interviews. Input positions and start order break
+remaining ties. The solver considers each subset of guests on a bounded
+timeline, so an earlier flexible guest cannot consume a unique opening
+that is essential for a better overall schedule.
+
+Each guest's `shared_starts` counts possible starts with the organizer,
+including overlapping options. The two coverage summaries count how often
+each person's own constraints fit that session length. A missing guest
+can have no upcoming starts, no shared opening, or competition with other
+appointments. In the last case, `if_included` explains a feasible trade-off.
+It shows the example time, how many guests would fit and who would be
+added, moved or displaced. To change priorities, request a fresh plan.
+
+### Keep times you have already agreed to
+
+If participant 2 has already accepted 10:10, keep that start fixed and
+let Assistant find the other openings around it. This example keeps a
+20-minute appointment and leaves at least 10 minutes between meetings.
+
+```json
+{
+  "participants": [
+    {"zone": "UTC", "hours": [{"start": "09:00", "end": "12:00"}]},
+    {"zone": "UTC"},
+    {"zone": "Europe/Paris"}
+  ],
+  "from": "2028-02-28",
+  "days": 1,
+  "session_minutes": [20, 30],
+  "gap_minutes": 10,
+  "fixed_sessions": [
+    {"participant": 2, "start": "2028-02-28T10:10:00Z"}
+  ]
+}
+```
+
+Use a full timestamp with an explicit offset, to the minute. Place the
+start on an upcoming organizer date within the search range. Each guest
+can have one fixed time. The host is always participant 1. A fixed guest
+still uses the corresponding duration in `session_minutes`. The example
+above therefore requires both people to be available at 10:10 for that
+whole duration.
+
+- An agreed start can fall between grid points. Other appointments still
+  start on the grid. Each proposed session and each trade-off preserves
+  every fixed time and the minimum gap. This applies even when a different
+  guest has priority.
+- `shared_starts` counts the original grid openings for the pair.
+  `compatible_starts` counts openings left after fixing the agreed times.
+  A fixed guest has one accepted start even if it is off the grid.
+  `blocked_by_fixed_participants` lists fixed guests whose appointments
+  rule out at least one otherwise available grid time. A guest left with
+  no start because of those commitments has reason `fixed_sessions`.
+- If any agreement is impossible, `fixed_conflicts` explains the problems
+  and there are no sessions or export preview. Check dates, already-started
+  meetings, the relevant person's first unavailable minute and conflicting
+  appointments. A negative elapsed gap indicates overlap. Existing busy
+  periods still apply, including a busy period at a fixed time. Verify
+  whether that period is the meeting itself before changing the inputs.
+- Only successful plans with the same reviewed fixed sessions can be
+  exported. Adding or releasing an agreement requires a new preview.
+  Holding an otherwise unchanged meeting does not give its calendar
+  event a new identifier. A fixed session is still optional at export.
+
+### Save a subset of the appointments
+
+Use `meetingtimes_individual_calendar` with the original rules and
+participants, the returned `preview` and the desired `selected` entries.
+Give each chosen guest's number once, with an explicit event title.
+For the example above, the additional fields could look like this.
+
+```json
+{
+  "preview": "<preview from the schedule>",
+  "selected": [
+    {"participant": 3, "title": "First conversation"},
+    {"participant": 2, "title": "Follow-up conversation"}
+  ]
+}
+```
+
+The calendar contains only the chosen sessions in chronological order.
+It uses the supplied titles and UTC times without automatically adding
+labels, attendees, availability or alerts. The organizer can save a subset
+even if some guests have no appointment. Unselected trade-offs cannot be
+exported. A changed plan or expired session requires another preview.
+Exporting a file does not reserve time or contact anyone.
+
+### Reuse equivalent schedules
+
+Shared, recurring and individual calls use the same interpretation of
+omitted hours and weekdays. Describing the weekday defaults explicitly,
+reordering windows, weekdays or days off, or expressing the same busy
+interval with another UTC offset preserves a preview. An explicitly empty
+hours or weekday list remains invalid. Participant order, labels, real
+time constraints and the reviewed appointments still matter. If an older
+version's preview is rejected after upgrading, check the plan again.
+
 ## Bring busy times from a calendar
 
 Ask Assistant “Use this calendar export to check my busy times in Paris
@@ -230,6 +373,32 @@ meeting could run past the end of the supplied range.
   no participant. Shorten the date range or explicitly allow joining
   gaps. The tool never discards a conflicting period to make a list fit.
 
+### Check individual dates
+
+`dates` has one row per requested local date. The duration in
+`window_minutes` is based on the real instants assigned to that date.
+A day with a skipped midnight starts at its first real minute. If the
+clock repeats midnight, an all-day hold includes both occurrences. For
+example, a single all-day event in Havana covers 1,380 minutes on
+March 8, 2026 and 1,500 minutes on November 2, 2025.
+
+A local date with no real instants has `skipped` set and zero minutes.
+If the entire selection is skipped, `no_elapsed_window` is true and no
+participant is returned. An absent day cannot provide a free opening.
+
+For each date, `busy_minutes` counts occupied minutes once, including
+any outward rounding. `additional_minutes` counts only the gaps joined
+at the owner's request. Their sum is `reserved_minutes`. The same totals
+remain available when too many intervals prevent a participant export.
+The per-date `published_window_seconds` fields add up to the exact
+published coverage. The summary `published_window_minutes` rounds that
+total down once, preserving partial minutes across a date boundary.
+
+Date-only events use the dates on the calendar, including for exclusive
+ends and durations in days. A specifically timed event still needs a
+unique instant. If local 00:15 is repeated or skipped, supply an explicit
+UTC timestamp instead.
+
 ### What the converter accepts
 
 The reader supports [iCalendar events and free/busy data](https://www.rfc-editor.org/rfc/rfc5545.html).
@@ -257,7 +426,7 @@ attendees or locations.
 
 ## Integration
 
-This standalone package uses six read-only Assistant tools and starts on
+This standalone package uses eight read-only Assistant tools and starts on
 demand. It requires no settings, account, network access or storage. Weekly
 Review's own appointment flow remains independent. Install Meeting Times from
 the Persona extension marketplace when available.

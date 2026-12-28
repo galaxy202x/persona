@@ -119,7 +119,7 @@ func TestFinishedHerdrTerminalKeepsWhatCameAfterClose(t *testing.T) {
 		}, "w1:p2", sidA, "w1:p2"},
 		{"the session listed in another pane, not bound yet", func(t *testing.T, n *Node, _ string) string {
 			n.mu.Lock()
-			n.agents[sidA] = host.Agent{PaneID: "w1:p2", Agent: "claude"}
+			seedLiveAgentLocked(n, sidA, host.Agent{PaneID: "w1:p2", Agent: "claude"})
 			n.mu.Unlock()
 			return bindReadonlyReport(t, n, "w1:p1", sidA)
 		}, "w1:p1", sidA, "w1:p1"},

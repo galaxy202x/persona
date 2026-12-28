@@ -3,7 +3,7 @@
 // - Hierarchy tree & parent set/detach (GET/PUT/DELETE /hierarchy/{task_id})
 // - Split & Merge forms with validation, confirmation, and receipts (POST /tasks/{id}/split, /merge)
 // - On-demand causal trace view with cycle/branch/truncation safety (GET /tasks/{id}/trace)
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { type TaskDetailsResponse } from "../../features/tasks";
 import { formatDate, t } from "../../i18n";
 import { credentialOwner, errorText } from "../../lib/api";
@@ -178,24 +178,52 @@ export function TaskWorkspaceOrchestration({
   const [traceError, setTraceError] = useState<unknown>(null);
   const [traceReload, setTraceReload] = useState(0);
 
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const hierarchyBusyRef = useRef(false);
+  const splitBusyRef = useRef(false);
+  const mergeBusyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      hierarchyBusyRef.current = false;
+      splitBusyRef.current = false;
+      mergeBusyRef.current = false;
+    };
+  }, []);
+
+  const isCurrentScope = (epoch: number) =>
+    mountedRef.current && scopeEpochRef.current === epoch && credentialOwner() === owner;
+
   // Reset transient panel state when switching tasks or scopes (Hierarchy tab stays default active).
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    hierarchyBusyRef.current = false;
+    splitBusyRef.current = false;
+    mergeBusyRef.current = false;
     setActiveTool("hierarchy");
     setParentEditorOpen(false);
     setParentPick("");
     setParentCustom("");
+    setHierarchyBusy(false);
     setHierarchyError(null);
     setSplitChildren([makeChildDraft(1), makeChildDraft(2)]);
     setNextChildKey(3);
+    setSplitBusy(false);
     setSplitError(null);
     setSplitReceipt(null);
     setMergeSourcePick("");
     setMergeSourceCustom("");
     setForceActiveAgent(false);
     setMergeConfirming(false);
+    setMergeBusy(false);
     setMergeError(null);
     setMergeReceipt(null);
     setTrace(null);
+    setTraceLoading(false);
     setTraceError(null);
   }, [taskId, manager, owner]);
 
@@ -276,7 +304,7 @@ export function TaskWorkspaceOrchestration({
   const parentEditorShown = standalone === "hierarchy" || parentEditorOpen || Boolean(hierarchyError);
 
   const handleSaveParent = async () => {
-    if (!canWrite || hierarchyBusy) return;
+    if (!canWrite || hierarchyBusyRef.current) return;
     if (!effectiveParentInput) {
       setHierarchyError(t("task-workspace.hierarchy_parent_required"));
       return;
@@ -285,11 +313,13 @@ export function TaskWorkspaceOrchestration({
       setHierarchyError(t("task-workspace.hierarchy_self_loop_error"));
       return;
     }
+    const epoch = scopeEpochRef.current;
+    hierarchyBusyRef.current = true;
     setHierarchyBusy(true);
     setHierarchyError(null);
     try {
       const link = await setWorkspaceTaskParent(taskId, effectiveParentInput, { manager, owner });
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       onHierarchyChanged({
         task_id: link.task_id,
         part_of: link.part_of,
@@ -301,21 +331,26 @@ export function TaskWorkspaceOrchestration({
       toast(t("task-workspace.hierarchy_parent_saved"), "ok");
       onMutated();
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       setHierarchyError(errorText(err));
       setParentEditorOpen(true);
     } finally {
-      setHierarchyBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        hierarchyBusyRef.current = false;
+        setHierarchyBusy(false);
+      }
     }
   };
 
   const handleDetachParent = async () => {
-    if (!canWrite || hierarchyBusy || !currentParentId) return;
+    if (!canWrite || hierarchyBusyRef.current || !currentParentId) return;
+    const epoch = scopeEpochRef.current;
+    hierarchyBusyRef.current = true;
     setHierarchyBusy(true);
     setHierarchyError(null);
     try {
       const link = await detachWorkspaceTaskParent(taskId, { manager, owner });
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       onHierarchyChanged({
         task_id: link.task_id,
         part_of: "",
@@ -328,11 +363,14 @@ export function TaskWorkspaceOrchestration({
       toast(t("task-workspace.hierarchy_parent_detached"), "ok");
       onMutated();
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       setHierarchyError(errorText(err));
       setParentEditorOpen(true);
     } finally {
-      setHierarchyBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        hierarchyBusyRef.current = false;
+        setHierarchyBusy(false);
+      }
     }
   };
 
@@ -393,12 +431,14 @@ export function TaskWorkspaceOrchestration({
 
   const handleSubmitSplit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite || splitBusy) return;
+    if (!canWrite || splitBusyRef.current) return;
     const trimmed = splitChildren.map((c) => ({ ...c, title: c.title.trim() }));
     if (trimmed.length === 0 || trimmed.some((c) => !c.title)) {
       setSplitError(t("task-workspace.split_titles_required"));
       return;
     }
+    const epoch = scopeEpochRef.current;
+    splitBusyRef.current = true;
     setSplitBusy(true);
     setSplitError(null);
     try {
@@ -416,7 +456,7 @@ export function TaskWorkspaceOrchestration({
         },
         { manager, owner },
       );
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       setSplitReceipt(res);
       const nextChildIds = [...(hierarchy?.children ?? [])];
       for (const ch of res.children) {
@@ -449,10 +489,13 @@ export function TaskWorkspaceOrchestration({
       toast(t("task-workspace.split_succeeded", { count: res.children.length }), "ok");
       onMutated();
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       setSplitError(errorText(err));
     } finally {
-      setSplitBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        splitBusyRef.current = false;
+        setSplitBusy(false);
+      }
     }
   };
 
@@ -473,7 +516,9 @@ export function TaskWorkspaceOrchestration({
   };
 
   const handleConfirmMerge = async () => {
-    if (!canWrite || mergeBusy || !effectiveMergeSource || effectiveMergeSource === taskId) return;
+    if (!canWrite || mergeBusyRef.current || !effectiveMergeSource || effectiveMergeSource === taskId) return;
+    const epoch = scopeEpochRef.current;
+    mergeBusyRef.current = true;
     setMergeBusy(true);
     setMergeError(null);
     try {
@@ -485,7 +530,7 @@ export function TaskWorkspaceOrchestration({
         },
         { manager, owner },
       );
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       setMergeReceipt(res);
       setMergeConfirming(false);
       setMergeSourcePick("");
@@ -505,11 +550,14 @@ export function TaskWorkspaceOrchestration({
       toast(t("task-workspace.merge_succeeded"), "ok");
       onMutated();
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (!isCurrentScope(epoch)) return;
       setMergeConfirming(false);
       setMergeError(errorText(err));
     } finally {
-      setMergeBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        mergeBusyRef.current = false;
+        setMergeBusy(false);
+      }
     }
   };
 

@@ -467,11 +467,12 @@ func (s *Service) Send(ctx context.Context, id, clientID, text, origin string) (
 		return nil, fail(http.StatusBadRequest, "agents: clientId must be a UUID")
 	}
 	clientID = strings.ToLower(clientID)
+	sum := textSHA256(text)
 	prev, seen := s.out.get(ctx, clientID)
 	if seen && prev.SessionID != id {
 		return nil, fail(http.StatusConflict, "agents: clientId %s was used for another session", clientID)
 	}
-	if seen && prev.TextSHA256 != "" && prev.TextSHA256 != textSHA256(text) {
+	if seen && prev.TextSHA256 != "" && prev.TextSHA256 != sum {
 		return nil, fail(http.StatusConflict, "agents: clientId %s was used for a different payload", clientID)
 	}
 	if seen && (prev.Status == OutSent || prev.Status == OutDeleted) {
@@ -489,27 +490,19 @@ func (s *Service) Send(ctx context.Context, id, clientID, text, origin string) (
 			return nil, err
 		}
 	}
-	now := time.Now().UTC()
-	e := prev
-	if !seen {
-		e = OutboxEntry{ClientID: clientID, SessionID: id, Preview: preview(text), Length: TextLen(text), Origin: origin, CreatedAt: now}
+	e, dup, conflict, perr := s.out.beginSend(ctx, id, clientID, text, sum, origin, time.Now().UTC())
+	if conflict != nil {
+		return nil, conflict
 	}
-	if e.TextSHA256 == "" {
-		e.TextSHA256 = textSHA256(text)
+	if dup {
+		return &SendResult{Entry: e, Duplicate: true}, nil
 	}
-	e.Status, e.Error, e.UpdatedAt = OutSending, "", now
-	e.Attempts++
-	if err := s.out.put(ctx, e); err != nil {
-		s.logf("agents: outbox: %v", err)
+	if perr != nil {
+		s.logf("agents: outbox: %v", perr)
 	}
 	up, err := src.Send(ctx, key, clientID, text)
-	e.UpdatedAt = time.Now().UTC()
-	if err != nil {
-		e.Status, e.Error = OutFailed, err.Error()
-	} else {
-		e.Status = OutSent
-	}
-	if perr := s.out.put(ctx, e); perr != nil {
+	e, perr = s.out.finishSend(ctx, e, err, time.Now().UTC())
+	if perr != nil {
 		s.logf("agents: outbox: %v", perr)
 	}
 	if err != nil {
@@ -534,10 +527,7 @@ func (s *Service) DeleteMessage(ctx context.Context, id, clientID string) error 
 	if err := src.DeleteMessage(ctx, key, clientID); err != nil {
 		return err
 	}
-	if e, ok := s.out.get(ctx, strings.ToLower(clientID)); ok {
-		e.Status, e.UpdatedAt = OutDeleted, time.Now().UTC()
-		_ = s.out.put(ctx, e)
-	}
+	_ = s.out.markDeleted(ctx, id, strings.ToLower(clientID), time.Now().UTC())
 	s.Updated(src.Name(), []string{key})
 	return nil
 }

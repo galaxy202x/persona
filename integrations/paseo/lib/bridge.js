@@ -2795,7 +2795,7 @@ export function createPaseoBridge(deps = {}, options = {}) {
         trackAgentId(agentId)
         return attempt(false, false).then((again) => again.res)
       })
-      created.then((res) => !readonly && res?.agent && upsert(res.agent), () => {})
+      created.then((res) => !readonly && !params.backend_workspace_root && res?.agent && upsert(res.agent), () => {})
       // Paseo started a read-only start in another or unknown mode after all: archive it so it never runs writable.
       const notReadonly = async (agent) => {
         if (!readonly || (modeId && agent.currentModeId === modeId)) return false
@@ -2853,17 +2853,26 @@ export function createPaseoBridge(deps = {}, options = {}) {
       if (await notReadonly(res.agent)) {
         throw new RpcError(`Paseo 没有以只读（plan）模式启动（实际：${res.agent.currentModeId || 'unknown'}），已经归档。`, 'readonly_unsupported')
       }
+      const archiveCwdMismatch = async (agent) => {
+        await paseo.request('archive_agent_request', { agentId: agent.id }).catch((err) => {
+          log(`paseo: archiving cwd-mismatched agent ${agent.id}: ${err?.message ?? err}`)
+        })
+        remove(agent.id)
+      }
+      if (params.backend_workspace_root && !samePath(res.agent.cwd, cwd)) {
+        await archiveCwdMismatch(res.agent)
+        throw new RpcError('Paseo returned an agent outside the prepared task directory', 'backend_workspace_cwd_mismatch')
+      }
       upsert(res.agent)
       const row = rowOf(res.agent)
-      if (params.backend_workspace_root) {
-        if (!row || !samePath(res.agent.cwd, cwd) || !samePath(row.cwd, cwd)) {
-          throw new RpcError('Paseo returned an agent outside the prepared task directory', 'backend_workspace_cwd_mismatch')
-        }
-        if (prompt.trim()) {
-          await deliverMessage({ session_id: row.session_id, text: prompt, client_msg_id: `workspace-start:${sessionId}` }, startGiveUp)
-        }
-      } else if (readonly && prompt.trim()) {
-        await deliverReadonlyPrompt(res.agent, Math.max(startDeadline - Date.now(), 1000))
+      if (params.backend_workspace_root && (!row || !samePath(row.cwd, cwd))) {
+        await archiveCwdMismatch(res.agent)
+        throw new RpcError('Paseo returned an agent outside the prepared task directory', 'backend_workspace_cwd_mismatch')
+      }
+      if (readonly && prompt.trim()) {
+        await deliverReadonlyPrompt(res.agent, params.backend_workspace_root ? startGiveUp : Math.max(startDeadline - Date.now(), 1000))
+      } else if (params.backend_workspace_root && prompt.trim()) {
+        await deliverMessage({ session_id: row.session_id, text: prompt, client_msg_id: `workspace-start:${sessionId}` }, startGiveUp)
       }
       // The effort it runs at, while Paseo's record does not say it yet.
       if (row && !row.effort && config.thinkingOptionId && EFFORTS.includes(config.thinkingOptionId)) row.effort = config.thinkingOptionId

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -169,7 +170,7 @@ func (s *Service) claimRequestStart(ctx context.Context, task *PlanTask) bool {
 	claimed := *task.Queue
 	claimed.Claimed, claimed.Blockers = true, nil
 	claimed.Reason = i18n.T(s.lang(ctx), "assistant-tasks.request_unconfirmed")
-	if !s.replaceRequestQueue(ctx, *task, &claimed) {
+	if !s.replaceTaskQueue(ctx, *task, &claimed, queueOwnerStart) {
 		return false
 	}
 	task.Queue = &claimed
@@ -177,13 +178,7 @@ func (s *Service) claimRequestStart(ctx context.Context, task *PlanTask) bool {
 }
 
 func (s *Service) requeueRequestStart(ctx context.Context, task PlanTask, blockers []string) {
-	s.replaceRequestQueue(ctx, task, s.prerequisiteQueue(ctx, task, blockers))
-}
-
-// replaceRequestQueue compares the exact queue entry, not only the plan state. The launch claim is committed
-// before any remote mutations. An unanswered launch or a crash after the claim is never replayed automatically.
-func (s *Service) replaceRequestQueue(ctx context.Context, task PlanTask, next *TaskQueue) bool {
-	return s.replaceTaskQueue(ctx, task, next, queueOwnerStart)
+	s.replaceTaskQueue(ctx, task, s.prerequisiteQueue(ctx, task, blockers), queueOwnerStart)
 }
 
 type queueCASPolicy int
@@ -196,23 +191,41 @@ const (
 	queueReconnectWait
 )
 
+// Compare the exact queue entry before any remote mutation. A launch left
+// unanswered after a claim is never replayed automatically.
 func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *TaskQueue, policy queueCASPolicy) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
-	book := &s.tasks
-	book.planEdits.acquire(task.planID)
-	defer book.planEdits.release(task.planID)
-	index := task.planIndex
-	plan, err := s.loadPlan(ctx, task.planID)
-	if err != nil || plan.State != planStarted || index < 0 || index >= len(plan.Tasks) {
+	edit := &taskQueueEdit{s: s, task: task, next: next, policy: policy}
+	changed, err := s.tasks.planBook.ReplaceQueue(ctx, s.store(), task.planID, task.planIndex, edit)
+	if err != nil {
+		s.logf("task %s: compare task queue: %v", task.TodoID, err)
 		return false
 	}
+	return changed
+}
+
+type taskQueueEdit struct {
+	s      *Service
+	task   PlanTask
+	next   *TaskQueue
+	policy queueCASPolicy
+	plan   *TaskPlan
+}
+
+func (q *taskQueueEdit) PrepareQueue(ctx context.Context, row db.TaskPlanRow, index int) (records.QueueChange, bool) {
+	plan := planFromRow(row)
+	if index < 0 || index >= len(plan.Tasks) {
+		return records.QueueChange{}, false
+	}
+	q.plan = plan
+	task, next, policy, s := q.task, q.next, q.policy, q.s
 	current := &plan.Tasks[index]
 	expected, _ := json.Marshal(task.Queue)
 	actual, _ := json.Marshal(current.Queue)
 	if current.TodoID != task.TodoID || current.RequestGate != task.RequestGate || policy == queueOwnerStart && !current.OwnerStarted ||
 		policy == queueReconnectWait && !sameStartSettlement(*current, task) || string(expected) != string(actual) {
-		return false
+		return records.QueueChange{}, false
 	}
 	current.Queue = next
 	// Change the card's placement summary in the same compare-and-set as the queue.
@@ -223,61 +236,50 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 			current.Placement = task.Placement
 		}
 		current.Placement = queuedPlacement(*current, next)
+		var err error
 		decision, err = json.Marshal(current.Placement)
 		if err != nil {
-			return false
+			return records.QueueChange{}, false
 		}
 	}
-	var changed bool
-	st := s.store()
+
 	var gate *db.TodoDispatchGate
 	if policy == queueDispatch || next != nil && next.Claimed && (task.Queue == nil || !task.Queue.Claimed) {
 		dispatch := s.todoDispatchGate(ctx, task)
 		gate = &dispatch
 	}
-	if policy == queueQuotaStart && st != nil {
-		store, ok := st.(gatewayQueueStore)
-		if !ok || task.Queue.Gateway == nil {
-			return false
-		}
-		plan.UpdatedAt = time.Now().UTC()
-		replacement, _ := json.Marshal(next)
-		changed, err = store.ClaimUnstartedTaskQueue(ctx, plan.ID, index, task.TodoID,
-			task.Queue.Gateway.Since, expected, replacement, decision, plan.UpdatedAt, gate)
-	} else if store, ok := st.(interface {
-		CompareTaskQueue(context.Context, string, int, string, json.RawMessage, json.RawMessage, json.RawMessage, *db.TodoRun, time.Time, *db.TodoDispatchGate) (bool, error)
-	}); ok {
-		plan.UpdatedAt = time.Now().UTC()
-		replacement, _ := json.Marshal(next)
-		run := task.run
-		if policy == queueReconnectWait && current.run == nil {
-			run = nil
-		}
-		if attemptStore, ok := st.(interface {
-			CompareTaskQueueAttempt(context.Context, string, int, string, json.RawMessage, json.RawMessage, json.RawMessage, *db.TodoRun, string, time.Time, *db.TodoDispatchGate) (bool, error)
-		}); policy == queueReconnectWait && ok {
-			changed, err = attemptStore.CompareTaskQueueAttempt(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, run, task.startAttempt.KeyString(), plan.UpdatedAt, gate)
-		} else {
-			changed, err = store.CompareTaskQueue(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, run, plan.UpdatedAt, gate)
-		}
-	} else {
-		if policy == queueQuotaStart {
-			ready, err := s.gatewayTaskReadyAt(ctx, task, task.Queue.Gateway.Since)
-			if err != nil || !ready {
-				return false
-			}
-		}
-		changed, err = s.movePlan(ctx, plan, planStarted)
+	replacement, _ := json.Marshal(next)
+	run := task.run
+	if policy == queueReconnectWait && current.run == nil {
+		run = nil
 	}
-	if err != nil {
-		s.logf("task %s: compare task queue: %v", task.TodoID, err)
-		return false
+	out := records.CompareQueue(task.TodoID, expected, replacement, decision).ForRun(run, gate)
+	if policy == queueReconnectWait {
+		out = out.Reconnecting(task.startAttempt.KeyString())
 	}
-	if changed {
-		if next != nil {
-			s.savePlacement(ctx, current.Placement)
+	if policy == queueQuotaStart {
+		if task.Queue.Gateway == nil {
+			return records.QueueChange{}, false
 		}
-		s.publishTaskPlan(ctx, plan)
+		out = out.ClaimQuota(task.Queue.Gateway.Since)
 	}
-	return changed
+	return out, true
+}
+
+func (q *taskQueueEdit) QueueTasks(ctx context.Context) (json.RawMessage, bool) {
+	if q.policy == queueQuotaStart {
+		ready, err := q.s.gatewayTaskReadyAt(ctx, q.task, q.task.Queue.Gateway.Since)
+		if err != nil || !ready {
+			return nil, false
+		}
+	}
+	return marshalPlanTasks(q.plan.Tasks), true
+}
+
+func (q *taskQueueEdit) PublishQueue(ctx context.Context, at time.Time) {
+	q.plan.UpdatedAt = at
+	if q.next != nil {
+		q.s.savePlacement(ctx, q.plan.Tasks[q.task.planIndex].Placement)
+	}
+	q.s.publishTaskPlan(ctx, q.plan)
 }

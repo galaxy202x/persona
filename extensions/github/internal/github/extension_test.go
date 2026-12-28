@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/github/internal/connector"
 )
@@ -27,5 +28,35 @@ func TestCollectStampsRulesAndFallback(t *testing.T) {
 	}
 	if c.inbox.things["o/r#2"].Extra != nil {
 		t.Fatal("stamping changed what the connector keeps")
+	}
+}
+
+// Equal timestamps must have a stable order even though the inbox is a map.
+func TestCollectOrdersEqualTimestampsByThread(t *testing.T) {
+	c := New(Config{}, "", nil)
+	c.inbox.things = map[string]*connector.InboxThing{}
+	at := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	threads := []string{"o/r#10", "o/r#2", "o/r#1", "o/r#9"}
+	for _, thread := range threads {
+		c.inbox.things[thread] = &connector.InboxThing{Thread: thread, At: at}
+	}
+	want := []string{"o/r#1", "o/r#10", "o/r#2", "o/r#9"}
+	for range 200 {
+		things, err := c.Collect(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(things) != len(want) {
+			t.Fatalf("got %d things, want %d", len(things), len(want))
+		}
+		for i, thread := range want {
+			if things[i].Thread != thread {
+				got := make([]string, len(things))
+				for j := range things {
+					got[j] = things[j].Thread
+				}
+				t.Fatalf("order = %v, want %v", got, want)
+			}
+		}
 	}
 }

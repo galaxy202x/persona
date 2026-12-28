@@ -51,13 +51,12 @@ type restore struct {
 }
 
 // Port is the node's primitives. Git runs with an optional environment; GitDir resolves a worktree's git directory;
-// SessionCwd is the node's last known folder for a session; Lock serialises one repository; Backup writes a named
-// safety ref and returns its ref and commit.
+// SessionCwd is the node's last known folder for a session; Backup writes a named safety ref and returns its ref
+// and commit.
 type Port interface {
 	Git(ctx context.Context, dir string, env []string, args ...string) (string, error)
 	GitDir(cwd string) (string, error)
 	SessionCwd(session string) string
-	Lock(commonDir string) func()
 	Backup(ctx context.Context, cwd, session, ref string) (string, string, error)
 	// WorktreeBase is the managed directory holding the checkpoint fork worktrees for the repository's main
 	// worktree root (the stable common-root identity across main and linked source worktrees).
@@ -100,7 +99,7 @@ func List(ctx context.Context, p Port, session, cwd string) ([]map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	unlock := p.Lock(commonDir)
+	unlock := Lock(commonDir)
 	defer unlock()
 	refs, err := refsOf(ctx, p.Git, root, session)
 	if err != nil {
@@ -153,7 +152,7 @@ func PreviewTurn(ctx context.Context, p Port, session string, turn int64, cwd st
 	if err != nil {
 		return out, err
 	}
-	unlock := p.Lock(commonDir)
+	unlock := Lock(commonDir)
 	defer unlock()
 	target, hash, err := resolveTurnRef(ctx, p.Git, root, session, turn)
 	if err != nil {
@@ -214,7 +213,7 @@ func RestoreTurn(ctx context.Context, p Port, session string, turn int64, cwd st
 	if err != nil {
 		return nil, err
 	}
-	unlock := p.Lock(commonDir)
+	unlock := Lock(commonDir)
 	defer unlock()
 	target, hash, err := resolveTurnRef(ctx, p.Git, root, session, turn)
 	if err != nil {

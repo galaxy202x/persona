@@ -7,10 +7,10 @@
 // "Loading" or why it could not read them and "Retry". A hub with no such route (404) is older than the triage: it says so,
 // without a "Retry" that could not help (iOS / Android do the same).
 // "Remind when seen, unanswered" (#5096) is rule-based and spends no tokens: on unless the hub says false, and not tied to the main switch.
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
-import { api, ApiError, errorText } from "../../lib/api";
+import { api, ApiError, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import type { TriageSwitches } from "../../lib/types";
 import { Button, Loading, toast } from "../../ui/atoms";
 import { CompactRowHints, Group, Row, Switch } from "./SettingsParts";
@@ -34,29 +34,72 @@ export function replyReminderOn(sw: Pick<TriageSwitches, "reply_reminder">): boo
 }
 
 export function TriageSettings({ onModel }: { onModel?: () => void }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [reload, setReload] = useState(0);
+  const loadKey = JSON.stringify([owner, reload]);
+  const [renderedLoad, setRenderedLoad] = useState(loadKey);
   const [sw, setSw] = useState<TriageSwitches | null>(null);
   const [error, setError] = useState("");
   const [unsupported, setUnsupported] = useState(false);
-  const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const followUpId = useId();
   const reminderId = useId();
-  const mountedRef = useRef(true);
-  const busyRef = useRef(false);
 
-  useEffect(() => {
+  if (renderedLoad !== loadKey) {
+    setRenderedLoad(loadKey);
+    setSw(null);
+    setError("");
+    setUnsupported(false);
+    setBusy(false);
+  }
+  const activeSw = renderedLoad === loadKey ? sw : null;
+  const activeError = renderedLoad === loadKey ? error : "";
+  const activeUnsupported = renderedLoad === loadKey ? unsupported : false;
+  const activeBusy = renderedLoad === loadKey ? busy : false;
+
+  const mountedRef = useRef(false);
+  const viewEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const getCtrlRef = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      viewEpochRef.current++;
+      busyRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
     };
   }, []);
 
+  useLayoutEffect(() => {
+    viewEpochRef.current++;
+    busyRef.current = false;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    return () => {
+      viewEpochRef.current++;
+      busyRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, [loadKey, owner]);
+
   useEffect(() => {
-    let dead = false;
-    setError("");
-    api<TriageSwitches>("/agents/triage")
+    if (credentialOwner() !== owner) return;
+    const started = viewEpochRef.current;
+    const ac = new AbortController();
+    getCtrlRef.current = ac;
+    const current = () =>
+      !ac.signal.aborted &&
+      mountedRef.current &&
+      started === viewEpochRef.current &&
+      credentialOwner() === owner;
+
+    api<TriageSwitches>("/agents/triage", { signal: ac.signal })
       .then((r) => {
-        if (dead) return;
+        if (!current()) return;
         if (!isTriageSwitches(r)) {
           setError(errorText(new ApiError(502, "", {}, false)));
           return;
@@ -64,37 +107,52 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
         setSw({ ...OFF, ...r });
       })
       .catch((e) => {
-        if (dead) return;
+        if (!current()) return;
         if (e instanceof ApiError && e.status === 404) setUnsupported(true);
         else setError(errorText(e));
+      })
+      .finally(() => {
+        if (getCtrlRef.current === ac) getCtrlRef.current = null;
       });
     return () => {
-      dead = true;
+      ac.abort();
+      if (getCtrlRef.current === ac) getCtrlRef.current = null;
     };
-  }, [reload]);
+  }, [loadKey, owner]);
 
   const change = async (next: TriageSwitches) => {
-    if (busyRef.current) return;
+    if (busyRef.current || !activeSw || credentialOwner() !== owner) return;
+    const started = viewEpochRef.current;
+    const targetOwner = owner;
+    const before = activeSw;
+    const current = () =>
+      mountedRef.current &&
+      started === viewEpochRef.current &&
+      credentialOwner() === targetOwner;
+
     busyRef.current = true;
-    const before = sw;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
     setSw(next);
     setBusy(true);
     try {
       const reply = await api<TriageSwitches>("/agents/triage", { method: "PUT", json: next });
-      if (!mountedRef.current) return;
+      if (!current()) return;
       if (!isTriageSwitches(reply)) throw new ApiError(502, "", {}, false);
       setSw({ ...OFF, ...reply });
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!current()) return;
       setSw(before);
       toast(t("settings-triagesettings.save_failed", { error: errorText(e) }), "error");
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (started === viewEpochRef.current && credentialOwner() === targetOwner) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
-  const flip = (k: "enabled" | "reply_reminder" | (typeof FOLLOW_UP)[number]) => (on: boolean) => sw && change({ ...sw, [k]: on });
-  const reminderMinutes = sw?.reply_reminder_minutes || REPLY_REMINDER_MINUTES;
+  const flip = (k: "enabled" | "reply_reminder" | (typeof FOLLOW_UP)[number]) => (on: boolean) => activeSw && change({ ...activeSw, [k]: on });
+  const reminderMinutes = activeSw?.reply_reminder_minutes || REPLY_REMINDER_MINUTES;
 
   return (
     <Group
@@ -114,12 +172,12 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
         </>
       }
     >
-      {!sw ? (
-        unsupported ? (
+      {!activeSw ? (
+        activeUnsupported ? (
           <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("settings-triagesettings.unsupported")}</p>
-        ) : error ? (
+        ) : activeError ? (
           <div className="flex items-center gap-3 px-4 py-3">
-            <p role="alert" className="min-w-0 flex-1 text-[12.5px] text-red">{t("settings-triagesettings.load_failed", { error })}</p>
+            <p role="alert" className="min-w-0 flex-1 text-[12.5px] text-red">{t("settings-triagesettings.load_failed", { error: activeError })}</p>
             <Button tone="secondary" icon="retry" onClick={() => setReload((n) => n + 1)}>
               {t("settings-triagesettings.retry")}
             </Button>
@@ -133,22 +191,22 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
         <CompactRowHints.Provider value={false}>
           <div>
             <Row label={t("settings-triagesettings.title")} hint={t("settings-triagesettings.enabled_hint")} wrapLabel wrapHint>
-              <Switch on={sw.enabled} onChange={flip("enabled")} disabled={busy} label={t("settings-triagesettings.title")} />
+              <Switch on={activeSw.enabled} onChange={flip("enabled")} disabled={activeBusy} label={t("settings-triagesettings.title")} />
             </Row>
-            <TriageExample kind="enabled" active={sw.enabled} />
+            <TriageExample kind="enabled" active={activeSw.enabled} />
           </div>
           <div role="group" aria-labelledby={followUpId}>
             <h3 id={followUpId} className="bg-inset px-4 py-2 text-label font-medium text-ink-2">{t("settings-triage.when_enabled")}</h3>
             <div className="divide-y divide-line">
               {FOLLOW_UP.map((field) => {
                 const label = t(`settings-triagesettings.${field}`);
-                const on = sw[field] === true;
+                const on = activeSw[field] === true;
                 return (
                   <div key={field}>
                     <Row anchor={`triage-${field.replaceAll("_", "-")}`} label={label} hint={t(`settings-triagesettings.${field}_hint`)} wrapLabel wrapHint>
-                      <Switch on={on} onChange={flip(field)} disabled={busy || !sw.enabled} label={label} />
+                      <Switch on={on} onChange={flip(field)} disabled={activeBusy || !activeSw.enabled} label={label} />
                     </Row>
-                    <TriageExample kind={field} active={sw.enabled && on} />
+                    <TriageExample kind={field} active={activeSw.enabled && on} />
                   </div>
                 );
               })}
@@ -157,9 +215,9 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
           <div role="group" aria-labelledby={reminderId}>
             <h3 id={reminderId} className="bg-inset px-4 py-2 text-label font-medium text-ink-2">{t("settings-triage.independent")}</h3>
             <Row anchor="triage-reply-reminder" label={t("settings-triagesettings.reply_reminder")} hint={t("settings-triagesettings.reply_reminder_hint", { minutes: reminderMinutes })} wrapLabel wrapHint>
-              <Switch on={replyReminderOn(sw)} onChange={flip("reply_reminder")} disabled={busy} label={t("settings-triagesettings.reply_reminder")} />
+              <Switch on={replyReminderOn(activeSw)} onChange={flip("reply_reminder")} disabled={activeBusy} label={t("settings-triagesettings.reply_reminder")} />
             </Row>
-            <TriageExample kind="reply_reminder" active={replyReminderOn(sw)} minutes={reminderMinutes} />
+            <TriageExample kind="reply_reminder" active={replyReminderOn(activeSw)} minutes={reminderMinutes} />
           </div>
         </CompactRowHints.Provider>
       )}

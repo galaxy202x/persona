@@ -169,12 +169,12 @@ func (h *Hub) devicesMesh() *devicewire.Mesh {
 		}
 		return nil
 	}
-	out := &devicewire.Mesh{Member: h.isMember() || h.drQuarantined(), SettleUntil: settle, Hubs: map[string]devicewire.MeshHub{}}
+	out := &devicewire.Mesh{Member: h.peerComponent().IsMember() || h.drQuarantined(), SettleUntil: settle, Hubs: map[string]devicewire.MeshHub{}}
 	if h.cfg != nil {
 		out.PathSwitchMS = h.cfg.Mesh.pathSwitch().Milliseconds()
 	}
 	if out.Member {
-		out.CenterName = h.hubNameOf(h.centerID())
+		out.CenterName = h.hubNameOf(h.peerComponent().CenterID())
 	}
 	v := h.topologyView()
 	if v != nil {
@@ -186,7 +186,7 @@ func (h *Hub) devicesMesh() *devicewire.Mesh {
 		}
 	}
 	if !out.Member {
-		for _, r := range h.memberRecords() {
+		for _, r := range h.peerComponent().MemberRecords() {
 			mr := devicewire.MemberRecord{HubID: r.HubID}
 			for _, rm := range r.Machines {
 				cfg, _ := json.Marshal(rm.Cfg)
@@ -384,7 +384,7 @@ func (h *Hub) addMachineLive(mc MachineConfig) {
 	h.setLeaving(mc.ID, false) // added again after a reject (machine_trust.go)
 	h.logf("[%s] added (%s): the manager connects it", mc.ID, kindOf(mc))
 	h.devicesConfigChanged()
-	h.meshTouch()
+	h.peerComponent().MeshTouch()
 }
 
 // removeMachineLive takes a hub.json entry out of what the manager connects: it lets the computer go now. A hub that
@@ -410,7 +410,7 @@ func (h *Hub) removeMachineLive(id string) {
 	h.forgetMachineOwner(context.Background(), id) // added again, it starts at the carrier
 	h.forgetMachineEntry(id)
 	h.devicesConfigChanged()
-	h.meshTouch()
+	h.peerComponent().MeshTouch()
 }
 
 // addedLive is the entries added while the hub runs (pendingRestart).
@@ -465,10 +465,4 @@ func (h *Hub) linkPingTimes() (every, timeout time.Duration, set bool) {
 		}
 	}
 	return link.PingEvery, link.PingTimeout, false
-}
-
-// memberRecords are the records of the hubs whose computers the center reaches through them: the other hubs that
-// take this hub for their center, not seen for too long excluded.
-func (h *Hub) memberRecords() []*hubRecord {
-	return h.peerComponent().MemberRecords()
 }

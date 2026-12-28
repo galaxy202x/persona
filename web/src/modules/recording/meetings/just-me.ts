@@ -52,12 +52,13 @@ export interface JustMeDeps {
 }
 
 const browserDeps: JustMeDeps = {
-  post: (recording, body) => api(`/recordings/${recording}/just-me`, { method: "POST", json: body }),
+  post: (recording, body) => api(`/recordings/${encodeURIComponent(recording)}/just-me`, { method: "POST", json: body }),
   uuid,
 };
 
 let deps: JustMeDeps = browserDeps;
 let recordingId = "";
+let recordingGen = 0;
 let asks: JustMeAsk[] = [];
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
@@ -95,6 +96,41 @@ function refFromHub(p: PrivateAsk): JustMeRef | undefined {
   };
 }
 
+function mergeDirectFields(
+  existing: JustMeAsk | undefined,
+  incoming: { state: JustMeAsk["state"]; answer?: string; model?: string; error?: string },
+): Pick<JustMeAsk, "state" | "answer" | "model" | "error"> {
+  if (existing?.state === "answered") {
+    const answer = incoming.answer || existing.answer;
+    const model = incoming.model || existing.model;
+    return {
+      state: "answered",
+      ...(answer ? { answer } : {}),
+      ...(model ? { model } : {}),
+    };
+  }
+  if (existing?.state === "failed" && incoming.state === "sent") {
+    return {
+      state: "failed",
+      ...(existing.error ? { error: existing.error } : {}),
+    };
+  }
+  if (incoming.state === "answered") {
+    return {
+      state: "answered",
+      ...(incoming.answer ? { answer: incoming.answer } : {}),
+      ...(incoming.model ? { model: incoming.model } : {}),
+    };
+  }
+  if (incoming.state === "failed") {
+    return {
+      state: "failed",
+      ...(incoming.error ? { error: incoming.error } : {}),
+    };
+  }
+  return { state: "sent" };
+}
+
 function askFromHub(p: PrivateAsk, existing?: JustMeAsk): JustMeAsk {
   const ref = refFromHub(p) ?? existing?.ref;
   const mode: "direct" | "main_chat" =
@@ -116,15 +152,18 @@ function askFromHub(p: PrivateAsk, existing?: JustMeAsk): JustMeAsk {
       ...(ref ? { ref } : {}),
     };
   }
-  const state: JustMeAsk["state"] = p.state === "answered" ? "answered" : p.state === "failed" ? "failed" : "sent";
+  const incomingState: JustMeAsk["state"] = p.state === "answered" ? "answered" : p.state === "failed" ? "failed" : "sent";
+  const merged = mergeDirectFields(existing, {
+    state: incomingState,
+    answer: p.answer,
+    model: p.model,
+    error: p.error,
+  });
   return {
     id: p.id,
     text: p.question,
-    state,
     mode: "direct",
-    ...(p.answer ? { answer: p.answer } : {}),
-    ...(p.model ? { model: p.model } : {}),
-    ...(p.error ? { error: p.error } : {}),
+    ...merged,
     ...(ref ? { ref } : {}),
   };
 }
@@ -133,6 +172,7 @@ function askFromHub(p: PrivateAsk, existing?: JustMeAsk): JustMeAsk {
 export function syncDirectPrivateAsks(recording: string, hubAsks: readonly PrivateAsk[] | null | undefined): void {
   if (!recording || !Array.isArray(hubAsks)) return;
   if (recording !== recordingId) {
+    recordingGen++;
     asks = hubAsks.map((h) => askFromHub(h));
     recordingId = recording;
     notify();
@@ -190,22 +230,32 @@ function buildPayload(ask: JustMeAsk): Record<string, unknown> {
   return body;
 }
 
-async function send(recording: string, ask: JustMeAsk) {
+async function send(recording: string, ask: JustMeAsk, gen: number) {
   try {
     const r = await deps.post(recording, buildPayload(ask));
-    if (recording !== recordingId) return;
+    if (gen !== recordingGen || recording !== recordingId) return;
+    const live = asks.find((a) => a.id === ask.id);
+    if (!live) return;
     if (r.mode === "direct" || (r.private_ask && r.private_ask.mode !== "main_chat" && !r.conversation)) {
       const a = r.private_ask;
-      const state: JustMeAsk["state"] = a?.state === "answered" ? "answered" : a?.state === "failed" ? "failed" : "sent";
-      update(ask.id, {
-        state,
-        mode: "direct",
-        ...(a?.answer ? { answer: a.answer } : {}),
-        ...(a?.model ? { model: a.model } : {}),
-        ...(a?.error ? { error: a.error } : {}),
+      const incomingState: JustMeAsk["state"] = a?.state === "answered" ? "answered" : a?.state === "failed" ? "failed" : "sent";
+      const merged = mergeDirectFields(live, {
+        state: incomingState,
+        answer: a?.answer,
+        model: a?.model,
+        error: a?.error,
       });
+      asks = asks.map((item) => (item.id === ask.id ? {
+        id: item.id,
+        text: item.text,
+        mode: "direct",
+        ...merged,
+        ...(item.ref ? { ref: item.ref } : {}),
+      } : item));
+      notify();
       return;
     }
+    if (live.state === "answered") return;
     const mid = r.conversation?.machine_id ?? "";
     const sid = r.conversation?.session_id ?? "";
     update(ask.id, {
@@ -215,7 +265,9 @@ async function send(recording: string, ask: JustMeAsk) {
       clientMsgId: r.client_msg_id || `just-me-${ask.id}`,
     });
   } catch (e) {
-    if (recording !== recordingId) return;
+    if (gen !== recordingGen || recording !== recordingId) return;
+    const live = asks.find((a) => a.id === ask.id);
+    if (!live || live.state === "answered" || live.state === "sent") return;
     const code = e && typeof e === "object" && "code" in e && typeof (e as { code?: unknown }).code === "string"
       ? (e as { code: string }).code
       : undefined;
@@ -228,23 +280,26 @@ export function askJustMe(recording: string, text: string, ref?: JustMeRef): Pro
   const words = text.trim();
   if (!words) return Promise.resolve();
   if (recording !== recordingId) {
+    recordingGen++;
     asks = [];
     recordingId = recording;
   }
+  const gen = recordingGen;
   const ask: JustMeAsk = { id: deps.uuid(), text: words, state: "sending", ...(ref ? { ref } : {}) };
   asks = [...asks, ask];
   notify();
-  return send(recording, ask);
+  return send(recording, ask, gen);
 }
 
 /** Asks a failed question again under a new id: the hub replays a definite failure for the old one. */
 export function retryJustMe(id: string): Promise<void> {
   const old = asks.find((a) => a.id === id && a.state === "failed");
   if (!old) return Promise.resolve();
+  const gen = recordingGen;
   const ask: JustMeAsk = { id: deps.uuid(), text: old.text, state: "sending", ...(old.ref ? { ref: old.ref } : {}) };
   asks = asks.map((a) => (a.id === id ? ask : a));
   notify();
-  return send(recordingId, ask);
+  return send(recordingId, ask, gen);
 }
 
 /** The answer to the message `clientMsgId` in a chat's items: the assistant's texts after it, up to the next user text

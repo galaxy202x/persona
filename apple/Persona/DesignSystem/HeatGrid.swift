@@ -65,6 +65,7 @@ struct HeatGrid: View {
 
     /// The square nearest a point within the grid (a tap in a gap takes the square it is closest to).
     func cell(at p: CGPoint) -> Cell? {
+        guard !levels.isEmpty, rows > 0 else { return nil }
         let c = Int(((p.x + gap / 2) / (cell.width + gap)).rounded(.down))
         let r = Int(((p.y + gap / 2) / (cell.height + gap)).rounded(.down))
         let hit = Cell(column: min(max(c, 0), levels.count - 1), row: min(max(r, 0), rows - 1))

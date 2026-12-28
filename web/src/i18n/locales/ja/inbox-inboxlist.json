@@ -1,4 +1,7 @@
 {
+  "retry_failed": "失敗した項目を再試行",
+  "retry_result": "再試行待ち：{queued} · 変更なし：{unchanged} · スキップ：{skipped} · 失敗：{failed}",
+  "retry_error": "再試行できませんでした：{error}",
   "source_lark": "Lark",
   "search_placeholder": "タイトル、差出人、内容を検索",
   "search_label": "受信トレイを検索",

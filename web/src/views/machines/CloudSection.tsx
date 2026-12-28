@@ -77,7 +77,7 @@ export function CloudSection({ mid, machineName, heading, reveal = 0 }: { mid: s
   if (!binding && store.providers.length === 0) return null;
   return (
     <section ref={section} className="scroll-mt-4" data-testid="cloud-section" data-bound={binding ? "yes" : "no"}>
-      {binding ? <Bound key={binding.instance} mid={mid} machineName={machineName} binding={binding} heading={heading} /> : <Unbound mid={mid} machineName={machineName} heading={heading} />}
+      {binding ? <Bound key={`${mid}:${binding.instance}`} mid={mid} machineName={machineName} binding={binding} heading={heading} /> : <Unbound key={mid} mid={mid} machineName={machineName} heading={heading} />}
     </section>
   );
 }
@@ -104,22 +104,36 @@ function LinkDialog({ mid, machineName, onClose }: { mid: string; machineName: s
   const [failure, setFailure] = useState<CloudFailure | null>(null);
   const [busy, setBusy] = useState("");
   const [linkFailure, setLinkFailure] = useState<CloudFailure | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
   useEffect(() => {
+    mountedRef.current = true;
     const ctl = new AbortController();
-    fetchCloudHosts({ signal: ctl.signal }).then(setHosts, (e) => !isAbort(e) && setFailure(cloudFailure(e)));
-    return () => ctl.abort();
+    fetchCloudHosts({ signal: ctl.signal }).then(
+      (next) => { if (mountedRef.current && !ctl.signal.aborted) setHosts(next); },
+      (e) => { if (mountedRef.current && !ctl.signal.aborted && !isAbort(e)) setFailure(cloudFailure(e)); },
+    );
+    return () => {
+      mountedRef.current = false;
+      ctl.abort();
+    };
   }, []);
   const link = async (h: CloudHost) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(hostKey(h));
     setLinkFailure(null);
     try {
       const cm = await bindMachineCloud(mid, bindRequest(h));
       patchBinding(mid, cm.binding);
       void reloadCloud();
-      onClose();
+      if (mountedRef.current) onClose();
     } catch (e) {
+      if (!mountedRef.current) return;
       setLinkFailure(cloudFailure(e));
       setBusy("");
+    } finally {
+      busyRef.current = false;
     }
   };
   return (
@@ -160,22 +174,28 @@ function Bound({ mid, machineName, binding, heading }: { mid: string; machineNam
   const menu = useMenu();
   const generation = useRef(0);
   const live = useRef(true);
+  const readCtrlRef = useRef<AbortController | null>(null);
+  const busyRef = useRef(false);
   // when the section last had a reason to follow the host (a press, a change it saw): polling stops this long after
   const since = useRef(Date.now());
 
   const read = useCallback(async (refresh = false) => {
+    readCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    readCtrlRef.current = ctrl;
     const n = ++generation.current;
     if (refresh) setRefreshing(true);
     try {
-      const next = await fetchMachineCloud(mid, { refresh });
-      if (!live.current || n !== generation.current) return;
+      const next = await fetchMachineCloud(mid, { refresh, signal: ctrl.signal });
+      if (!live.current || ctrl.signal.aborted || n !== generation.current) return;
       setCm(next);
       setFailure(null);
       patchBinding(mid, next.bound ? next.binding : undefined);
     } catch (e) {
-      if (!live.current || n !== generation.current || isAbort(e)) return;
+      if (!live.current || ctrl.signal.aborted || n !== generation.current || isAbort(e)) return;
       setFailure(cloudFailure(e));
     } finally {
+      if (readCtrlRef.current === ctrl) readCtrlRef.current = null;
       if (live.current && n === generation.current) setRefreshing(false);
     }
   }, [mid]);
@@ -186,6 +206,8 @@ function Bound({ mid, machineName, binding, heading }: { mid: string; machineNam
     return () => {
       live.current = false;
       generation.current++;
+      readCtrlRef.current?.abort();
+      readCtrlRef.current = null;
     };
   }, [read]);
 
@@ -215,6 +237,8 @@ function Bound({ mid, machineName, binding, heading }: { mid: string; machineNam
   const problem = cm?.problem;
 
   const unlink = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy("unlink");
     try {
       await unbindMachineCloud(mid);
@@ -225,12 +249,15 @@ function Bound({ mid, machineName, binding, heading }: { mid: string; machineNam
       if (!live.current) return;
       setOutcome({ key: "unlink", tone: "error", text: "", failure: cloudFailure(e) });
       setBusy("");
+    } finally {
+      busyRef.current = false;
     }
   };
 
   const run = async (a: CloudHostAction, fromDialog: boolean) => {
-    if (!instance) return;
+    if (!instance || busyRef.current) return;
     const key = actionKey(a);
+    busyRef.current = true;
     setBusy(key);
     setOutcome(null);
     if (fromDialog) setAskFailure(null);
@@ -256,6 +283,7 @@ function Bound({ mid, machineName, binding, heading }: { mid: string; machineNam
       if (fromDialog) setAskFailure(f);
       else setOutcome({ key, tone: "error", text: "", failure: f });
     } finally {
+      busyRef.current = false;
       if (live.current) setBusy("");
     }
   };
@@ -422,35 +450,58 @@ function SnapshotsDialog({ mid, machineName, host, onClose, onTaken }: { mid: st
   const [busy, setBusy] = useState(false);
   const [createFailure, setCreateFailure] = useState<CloudFailure | null>(null);
   const [taken, setTaken] = useState("");
-  const load = useCallback((signal?: AbortSignal) => {
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const loadCtrlRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+  const load = useCallback(() => {
     if (!canList) return;
-    fetchCloudSnapshots(mid, signal).then(
+    loadCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    loadCtrlRef.current = ctrl;
+    const seq = ++loadSeqRef.current;
+    fetchCloudSnapshots(mid, ctrl.signal).then(
       (s) => {
+        if (!mountedRef.current || ctrl.signal.aborted || seq !== loadSeqRef.current) return;
         setList(s);
         setFailure(null);
       },
-      (e) => !isAbort(e) && setFailure(cloudFailure(e)),
-    );
+      (e) => {
+        if (!mountedRef.current || ctrl.signal.aborted || seq !== loadSeqRef.current || isAbort(e)) return;
+        setFailure(cloudFailure(e));
+      },
+    ).finally(() => {
+      if (loadCtrlRef.current === ctrl) loadCtrlRef.current = null;
+    });
   }, [mid, canList]);
   useEffect(() => {
-    const ctl = new AbortController();
-    load(ctl.signal);
-    return () => ctl.abort();
+    mountedRef.current = true;
+    load();
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current++;
+      loadCtrlRef.current?.abort();
+      loadCtrlRef.current = null;
+    };
   }, [load]);
   const take = async () => {
-    if (!create) return;
+    if (!create || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setCreateFailure(null);
     try {
       const out = await runCloudAction(mid, actionRequest(create, host.instance.id, { name }));
+      if (!mountedRef.current) return;
       setTaken(outcomeText(create, out));
       setName("");
       onTaken();
       load();
     } catch (e) {
+      if (!mountedRef.current) return;
       setCreateFailure(cloudFailure(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
   return (

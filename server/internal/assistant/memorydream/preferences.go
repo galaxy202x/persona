@@ -198,6 +198,12 @@ func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant s
 		body, err = p.host.Generate(ctx, string(input))
 	}
 	body = strings.TrimSpace(body)
+	// The prompt shows the current note with its frontmatter, so the model can echo that header back in the body.
+	// Strip a leading frontmatter block only when it repeats the existing note's own header; any other leading
+	// delimiter block, or a note with no header, is literal Markdown content and must be kept.
+	if !p.evidence && snapshot.Note != nil {
+		body = stripDreamFrontmatter(body, *snapshot.Note)
+	}
 	if err != nil || len(body) > 4000 || strings.ContainsRune(body, 0) {
 		finish(assistantwire.MemoryDreamStateFailed, assistantwire.MemoryDreamReasonModel)
 		return
@@ -368,6 +374,34 @@ func splitDreamFrontmatter(raw string) (open, header, closeDelim, body string) {
 		return first + "\n", rest[:start], line, rest[start+len(line):]
 	}
 	return "", "", "", raw
+}
+
+// stripDreamFrontmatter drops a leading YAML frontmatter block from the model-generated body only when it repeats the
+// existing note's own header. The note's frontmatter belongs to the file, so a header echoed back (the prompt shows the
+// current note with its metadata) would otherwise be kept inside the body and duplicate the header on every pass. A
+// note without frontmatter has no header to echo, and a leading delimiter block that differs from the note's header is
+// literal Markdown content, so both are kept.
+func stripDreamFrontmatter(body, noteRaw string) string {
+	open, header, closeDelim, rest := splitDreamFrontmatter(body)
+	if open == "" {
+		return body
+	}
+	noteOpen, noteHeader, noteClose, _ := splitDreamFrontmatter(noteRaw)
+	if noteOpen == "" || !sameDreamFrontmatter(open+header+closeDelim, noteOpen+noteHeader+noteClose) {
+		return body
+	}
+	return strings.TrimSpace(rest)
+}
+
+// sameDreamFrontmatter reports whether two frontmatter blocks match, treating LF and CRLF line endings, a leading
+// BOM, and an optional EOF newline after the closing delimiter as equivalent.
+func sameDreamFrontmatter(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.TrimPrefix(s, "\ufeff")
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+		return strings.TrimRight(s, "\r\n")
+	}
+	return norm(a) == norm(b)
 }
 
 func dreamArtifactScope(machine, cwd string) string {

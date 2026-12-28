@@ -46,6 +46,22 @@ func SweepRows(ctx context.Context, store any) ([]db.LogicalConversation, error)
 	return st.LogicalConversations(ctx)
 }
 
+// NeedsSweep reports whether c has actionable work for logicalSweep: an unfinished switch before activation
+// (preparing, prepared, or in_doubt), undelivered input, or a retired segment waiting to close. An activated
+// zero-turn switch awaiting its first message (phase "active") has nothing to do until input arrives, so skipping
+// it prevents idle active switches from consuming logicalSweep's per-pass concurrency budget.
+func NeedsSweep(c db.LogicalConversation, hasPendingInput bool) bool {
+	if hasPendingInput || (c.Switch != nil && c.Switch.Phase != "active") {
+		return true
+	}
+	for _, seg := range c.Segments {
+		if seg.ClosePending {
+			return true
+		}
+	}
+	return false
+}
+
 // PickRows loads the conversations a session-only model-pick update may affect. Stores with the targeted read use
 // the session index; test stores keep the full read.
 func PickRows(ctx context.Context, store any, session string) ([]db.LogicalConversation, error) {

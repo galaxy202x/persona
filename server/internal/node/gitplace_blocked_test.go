@@ -30,8 +30,8 @@ func TestBlockedGitHeadDoesNotHideWorkingSession(t *testing.T) {
 	cache := gitops.NewPlaceCache(gitops.ReadGitPlace)
 	defer gitops.SwapGitPlacesForTest(cache)()
 	const id = "0d000000-0000-4000-8000-000000002750"
-	n.agents[id] = host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking}
-	n.onAgentsList = map[string]bool{id: true}
+	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking})
+	setAgentsListMarkerLocked(n, id, true)
 	received := false
 	rows := make(chan []proto.Session, 1)
 	go func() { rows <- n.sessionList(context.Background(), false) }()

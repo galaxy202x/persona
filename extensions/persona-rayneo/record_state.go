@@ -508,6 +508,12 @@ func recordStateValidateDigest(d recordDigest, lines map[string]recordStateFinge
 			if a.At > b.At {
 				return 1
 			}
+			if a.End < b.End {
+				return -1
+			}
+			if a.End > b.End {
+				return 1
+			}
 			return strings.Compare(a.ID, b.ID)
 		})
 		idx := make(map[string]bool, len(ordered))

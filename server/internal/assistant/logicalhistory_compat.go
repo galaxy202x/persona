@@ -110,7 +110,7 @@ func (s *Service) durableHistory() *durablehistory.Component {
 		AfterHistorySync: func(ctx context.Context, st durablehistory.PageStore, machine string, c proto.Session) {
 			s.adoptSyncedSpaceConversation(ctx, st, machine, c)
 		},
-	}, durablehistory.WithPendingInteractions(s.pendingInteractionsForSession), durablehistory.WithOpenPlanIDs(s.openPlanIDsForSession)))
+	}, durablehistory.WithPendingInteractions(s.pendingInteractionsForSession), durablehistory.WithOpenPlanIDs(s.openPlanIDsForSession), durablehistory.WithReconnectGrace(s.logicalHistory().ReconnectGrace)))
 	return s.history.Load()
 }
 

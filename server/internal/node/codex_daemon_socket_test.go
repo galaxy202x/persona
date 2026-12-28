@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -182,7 +183,7 @@ func TestCodexDaemonHealingRefusesActiveTurns(t *testing.T) {
 				if kind == "closed hook" {
 					status = proto.StatusDone
 				}
-				n.codexHooks = map[string]codexHookState{id: {codexHookReport: codexHookReport{Home: activeHome, At: time.Now(), Event: codexHookSubagentStart}, status: status, subagent: kind == "subagent"}}
+				n.codexHooks = map[string]codexHookState{id: {Report: codexhooks.Report{Home: activeHome, At: time.Now(), Event: codexhooks.EventSubagentStart}, status: status, subagent: kind == "subagent"}}
 				if kind == "quiet live hook" {
 					hook := n.codexHooks[id]
 					hook.At, hook.ParentPID = time.Now().Add(-20*time.Minute), os.Getpid()

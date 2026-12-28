@@ -4,12 +4,13 @@
 /**
  * Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do:
  * agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs;
- * computer_offline, its computer is not connected; target_unresolved, its computer, folder, launcher or role steps
- * could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its
- * generic sentence.
+ * computer_offline, its computer is not connected; launch_failed, its computer is online but resolving or verifying
+ * the launch configuration failed (e.g. unhealthy launcher, missing model, or preflight drift); target_unresolved,
+ * its computer, folder, launcher or role steps could not be settled before the start. Closed: a client decodes a
+ * value a newer hub sends as unknown and shows its generic sentence.
  */
-export type PlanUnverifiedCause = "agent_unknown" | "computer_offline" | "target_unresolved";
-export const PLAN_UNVERIFIED_CAUSES: readonly PlanUnverifiedCause[] = ["agent_unknown", "computer_offline", "target_unresolved"];
+export type PlanUnverifiedCause = "agent_unknown" | "computer_offline" | "launch_failed" | "target_unresolved";
+export const PLAN_UNVERIFIED_CAUSES: readonly PlanUnverifiedCause[] = ["agent_unknown", "computer_offline", "launch_failed", "target_unresolved"];
 
 /** A PlanUnverifiedCause this app does not know, kept as it came. */
 export interface UnknownPlanUnverifiedCause {
@@ -43,6 +44,10 @@ export interface TaskPermissionPreview {
   reason?: string;
   /** Why a row whose reason is unverified could not be verified; omitted for any other reason. */
   unverified_cause?: PlanUnverifiedCause;
+  /**
+   * Short sanitized diagnostic when reason is unverified and unverified_cause is launch_failed; omitted otherwise.
+   */
+  unverified_detail?: string;
   /**
    * True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell wrapper
    * of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may then start

@@ -730,12 +730,12 @@ func (w *nodeWorker) nlmDownload(ctx context.Context, notebook, artifact, kind s
 	if base != "" {
 		base = filepath.Clean(base)
 		if err := os.MkdirAll(base, 0o700); err != nil {
-			return nlmSet{}, err
+			return nlmSet{}, errors.New("学习的数据目录没法用")
 		}
 	}
 	dir, err := os.MkdirTemp(base, "nlm-")
 	if err != nil {
-		return nlmSet{}, err
+		return nlmSet{}, errors.New("学习的数据目录没法用")
 	}
 	defer os.RemoveAll(dir)
 	file := filepath.Join(dir, kind+".json")

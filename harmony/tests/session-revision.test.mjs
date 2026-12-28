@@ -15,6 +15,8 @@ registerHooks({
         return { url: new URL('../core/SessionRevision.ts', context.parentURL).href, shortCircuit: true };
       if (specifier === '../core/RewindEdit')
         return { url: new URL('../core/RewindEdit.ts', context.parentURL).href, shortCircuit: true };
+      if (specifier === '../core/RewindPoints')
+        return { url: new URL('../core/RewindPoints.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };

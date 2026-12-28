@@ -183,13 +183,13 @@ func TestOrcaAgentWorktreeRemovedThroughOrca(t *testing.T) {
 	}
 	// an agent still in it
 	w.n.mu.Lock()
-	w.n.agents["live"] = host.Agent{Agent: "claude", Cwd: a.Path, AgentStatus: proto.StatusWorking}
+	seedLiveAgentLocked(w.n, "live", host.Agent{Agent: "claude", Cwd: a.Path, AgentStatus: proto.StatusWorking})
 	w.n.mu.Unlock()
 	if _, err := w.n.worktreeRemove(ctx, "", a.Path, false, false); refusalCode(err) != "worktree_in_use" || len(removed) != 0 {
 		t.Fatalf("in use: %v", err)
 	}
 	w.n.mu.Lock()
-	delete(w.n.agents, "live")
+	deleteLiveAgentLocked(w.n, "live")
 	w.n.mu.Unlock()
 
 	r, err := w.n.worktreeRemove(ctx, "", a.Path, false, false)

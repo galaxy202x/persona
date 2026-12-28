@@ -25,7 +25,7 @@ class HttpExtensionManagementCategoriesTest {
             val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
             block(server, HttpExtensionManagement({ path, method, body ->
                 http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
-            }, device = { device }, legacy = false))
+            }, device = { device }))
         }
     }
 
@@ -192,15 +192,15 @@ class HttpExtensionManagementCategoriesTest {
         assertTrue(requireNotNull(api.parseNotificationCategories("""{"categories":[]}""")).categories.isEmpty())
     }
 
-    @Test fun legacyPluginBaseAlsoCallsTheReservedRouteAndTreats404AsNull() = runBlocking {
+    @Test fun missingCategoriesRouteTreats404AsNull() = runBlocking {
         MockWebServer().use { server ->
             val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
             val api = HttpExtensionManagement({ path, method, body ->
                 http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
-            }, device = { device }, legacy = true)
+            }, device = { device })
             server.enqueue(MockResponse().setResponseCode(404))
             assertNull(api.notificationCategories())
-            assertEquals("/api/v1/plugins/-/notification-categories", server.takeRequest().path)
+            assertEquals("/api/v1/extensions/-/notification-categories", server.takeRequest().path)
         }
     }
 }

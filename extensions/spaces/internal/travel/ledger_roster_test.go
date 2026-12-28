@@ -223,7 +223,8 @@ func TestEmptyCustomColumnsDoNotHideUnrelatedText(t *testing.T) {
 
 func TestRosterHistoryPreservesEachTravelersExactPosition(t *testing.T) {
 	seen := map[string]bool{}
-	for seed := uint64(1); seed <= 6; seed++ {
+	for seed := uint64(1); seed <= 12; seed++ {
+		seedSeen := map[string]bool{}
 		gen := rand.New(rand.NewPCG(42638, seed))
 		f := makeTrip(t, "UTC")
 		applyCosts(t, f, setupGroup())
@@ -242,13 +243,16 @@ func TestRosterHistoryPreservesEachTravelersExactPosition(t *testing.T) {
 					expected[id] = append(expected[id], part.Amount)
 				}
 				seen["charge"] = true
+				seedSeen["charge"] = true
 			} else if step%3 == 1 {
 				applyCosts(t, f, appendMembers(fmt.Sprintf("Traveler %d", step)))
 				seen["join"] = true
+				seedSeen["join"] = true
 			} else {
 				n := 1 + gen.IntN(count)
 				applyCosts(t, f, renameMember(n, fmt.Sprintf("Corrected %d", step)))
 				seen["rename"] = true
+				seedSeen["rename"] = true
 			}
 			var restored kernel.Base
 			if err := json.Unmarshal([]byte(mustEncodeLedger(t, f.b)), &restored); err != nil {
@@ -285,6 +289,11 @@ func TestRosterHistoryPreservesEachTravelersExactPosition(t *testing.T) {
 						t.Fatal("unrelated plan on statement", row)
 					}
 				}
+			}
+		}
+		for _, event := range []string{"charge", "join", "rename"} {
+			if !seedSeen[event] {
+				t.Fatalf("seed %d did not exercise %s", seed, event)
 			}
 		}
 	}

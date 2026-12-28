@@ -184,13 +184,4 @@ func (n *Node) waitReady(ctx context.Context, pane string, probe *startProbe) (*
 	return claude.WaitReady(ctx, pane, rp, exit, timing, readyPort{n})
 }
 
-// shellInFront: the pane's host names its foreground programs and they are all shells (the agent in it has exited).
-func (n *Node) shellInFront(ctx context.Context, pane string) bool {
-	return claude.ReadyShellInFront(ctx, pane, readyPort{n})
-}
-
-func inputBoxVisible(screenText string) bool { return claude.InputBoxVisible(screenText) }
-
-func claudeStartupError(text string) string { return claude.StartupError(text) }
-
 func lastLines(s string, n int) string { return osproc.LastLines(s, n) }

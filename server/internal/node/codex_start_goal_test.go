@@ -347,8 +347,8 @@ func TestCodexStartGoalTextFallbackNotTypedIntoAReplacedPane(t *testing.T) {
 	<-typed // the native command is in; its rollout wait is running
 	// Before the fallback would type, the pane hosts another session (an engine switch, a replacement agent).
 	n.mu.Lock()
-	delete(n.agents, s.SessionID)
-	n.agents["another-session"] = host.Agent{PaneID: "w1:p2"}
+	deleteLiveAgentLocked(n, s.SessionID)
+	seedLiveAgentLocked(n, "another-session", host.Agent{PaneID: "w1:p2"})
 	n.mu.Unlock()
 	n.firstWait.Wait()
 	got := f.trace("agent.prompt")

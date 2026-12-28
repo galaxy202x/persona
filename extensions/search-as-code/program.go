@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // StepSpec is one executable operator in a Search-as-Code pipeline.
@@ -171,14 +172,27 @@ func CompileProgram(in CompileInput) (SearchProgram, error) {
 	if !isValidScope(scope) {
 		scope = "conversation"
 	}
+	if q := strings.TrimSpace(in.Query); q != "" && !looksLikePipelineCode(q) && utf8.RuneCountInString(q) > maxQueryRunes {
+		return SearchProgram{}, fmt.Errorf("搜索词最多 %d 个字", maxQueryRunes)
+	}
+	for _, f := range []struct{ name, value string }{
+		{"project", in.Project}, {"harness", in.Harness}, {"model", in.Model},
+		{"since", in.Since}, {"machine", in.Machine}, {"project_key", in.ProjectKey},
+	} {
+		if utf8.RuneCountInString(strings.TrimSpace(f.value)) > maxFilterRunes {
+			return SearchProgram{}, fmt.Errorf("%s 最多 %d 个字", f.name, maxFilterRunes)
+		}
+	}
 	code := strings.TrimSpace(in.Code)
 	recipeID := ""
 	title := ""
+	fromRecipe := false
 
 	if in.Recipe != nil && code == "" {
 		code = in.Recipe.Code
 		recipeID = in.Recipe.ID
 		title = in.Recipe.Name
+		fromRecipe = true
 		if in.Scope == "" && isValidScope(in.Recipe.Scope) {
 			scope = in.Recipe.Scope
 		}
@@ -188,6 +202,9 @@ func CompileProgram(in CompileInput) (SearchProgram, error) {
 	if code != "" || looksLikePipelineCode(in.Query) {
 		if code == "" {
 			code = strings.TrimSpace(in.Query)
+		}
+		if fromRecipe && len(code) > maxCodeLen {
+			return SearchProgram{}, fmt.Errorf("搜索步骤最多 %d 个字节", maxCodeLen)
 		}
 		steps, err := parsePipelineCode(code)
 		if err != nil {
@@ -221,6 +238,16 @@ func CompileProgram(in CompileInput) (SearchProgram, error) {
 
 	// Otherwise compile natural language query + inline tokens into a multi-step Search-as-Code pipeline.
 	return compileNaturalLanguage(in, scope)
+}
+
+// checkExternalSearchInput bounds pipeline code and pipeline-looking queries supplied by API, MCP and page inputs.
+// History reruns and natural-language queries use CompileProgram directly and are bounded by its query limits.
+func checkExternalSearchInput(code, query string) error {
+	code, query = strings.TrimSpace(code), strings.TrimSpace(query)
+	if len(code) > maxExternalCodeBytes || (looksLikePipelineCode(query) && len(query) > maxExternalCodeBytes) {
+		return fmt.Errorf("搜索步骤最多 %d 个字节", maxExternalCodeBytes)
+	}
+	return nil
 }
 
 func looksLikePipelineCode(q string) bool {
@@ -1567,17 +1594,18 @@ func matchesAllTerms(text string, terms []string) bool {
 }
 
 func parseSince(raw string, now time.Time) time.Time {
-	raw = strings.TrimSpace(strings.ToLower(raw))
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return time.Time{}
 	}
-	if strings.HasSuffix(raw, "d") {
-		if days, err := strconv.Atoi(strings.TrimSuffix(raw, "d")); err == nil && days > 0 {
+	low := strings.ToLower(raw)
+	if strings.HasSuffix(low, "d") {
+		if days, err := strconv.Atoi(strings.TrimSuffix(low, "d")); err == nil && days > 0 {
 			return now.Add(-time.Duration(days) * 24 * time.Hour)
 		}
 	}
-	if strings.HasSuffix(raw, "h") {
-		if hrs, err := strconv.Atoi(strings.TrimSuffix(raw, "h")); err == nil && hrs > 0 {
+	if strings.HasSuffix(low, "h") {
+		if hrs, err := strconv.Atoi(strings.TrimSuffix(low, "h")); err == nil && hrs > 0 {
 			return now.Add(-time.Duration(hrs) * time.Hour)
 		}
 	}

@@ -34,20 +34,27 @@ export function defaultPtyDir(env = process.env, home = homedir()) {
  */
 export async function openReadOnly(path) {
   if (!existsSync(path)) throw new Error(`opencode database not found: ${path}`)
+  let bunSqlite = null
+  try {
+    bunSqlite = await import('bun:sqlite')
+  } catch {}
   let db
   let query
-  try {
-    const { Database } = await import('bun:sqlite')
-    db = new Database(path, { readonly: true })
+  if (bunSqlite) {
+    db = new bunSqlite.Database(path, { readonly: true })
     query = (sql) => db.query(sql)
-  } catch (err) {
-    if (db) throw err
+  } else {
     const { DatabaseSync } = await import('node:sqlite')
     db = new DatabaseSync(path, { readOnly: true })
     query = (sql) => db.prepare(sql)
   }
-  db.exec('PRAGMA busy_timeout = 300')
-  db.exec('PRAGMA query_only = 1')
+  try {
+    db.exec('PRAGMA busy_timeout = 300')
+    db.exec('PRAGMA query_only = 1')
+  } catch (err) {
+    try { db.close() } catch {}
+    throw err
+  }
   return {
     all: (sql, ...params) => query(sql).all(...params),
     close: () => db.close(),

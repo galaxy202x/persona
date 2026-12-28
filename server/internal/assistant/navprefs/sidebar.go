@@ -21,12 +21,6 @@ func canOmitPage(key string) bool {
 	return key != "" && ValidStartPage(key)
 }
 
-// DefaultSidebarEnabled lists the built-in pages shown until the user hides them. Tasks and Personal To-dos stand in
-// To-dos' place while it is split.
-func DefaultSidebarEnabled() []string {
-	return []string{"home", "inbox", "todos", "tasks", "personal-todos", "kb", "machines", "routines", "settings"}
-}
-
 func checkSidebarEnabled(keys []string) error {
 	if len(keys) > PagesMost {
 		return fmt.Errorf("sidebar_enabled: at most %d pages", PagesMost)

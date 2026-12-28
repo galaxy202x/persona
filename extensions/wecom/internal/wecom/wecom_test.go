@@ -265,8 +265,10 @@ func TestTakenOverWaitsInsteadOfFighting(t *testing.T) {
 	if r.f.Subscribes() != n {
 		t.Fatal("it took the robot back at once")
 	}
-	if _, err := r.bot.Send(context.Background(), wire.ChannelSendParams{Ref: "k", Text: "x"}); !errors.Is(err, errCannotSend) {
-		t.Fatalf("send while taken over: %v", err)
+	_, err := r.bot.Send(context.Background(), wire.ChannelSendParams{Ref: "k", Text: "x"})
+	var sf sendFailed
+	if err == nil || errors.Is(err, errCannotSend) || !errors.As(err, &sf) {
+		t.Fatalf("send while taken over = %v, want retryable sendFailed", err)
 	}
 }
 

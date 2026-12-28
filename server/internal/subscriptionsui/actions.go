@@ -169,8 +169,11 @@ func (p *pages) dryRun(values map[string]string) (wire.ActionResult, error) {
 		return wire.ActionResult{View: &v}, nil
 	}
 	_, tool, err := p.tool()
-	if err != nil || tool == nil {
+	if err != nil {
 		return p.errorResult(err)
+	}
+	if tool == nil {
+		return p.errorResult(&subscriptions.Error{Status: http.StatusNotFound, Code: subscriptions.CodeToolChanged})
 	}
 	if values == nil {
 		values = map[string]string{}
@@ -195,8 +198,14 @@ func (p *pages) dryRun(values map[string]string) (wire.ActionResult, error) {
 // the form, with the dry run that refused it.
 func (p *pages) saveRecipe(values map[string]string) (wire.ActionResult, error) {
 	_, tool, err := p.tool()
-	if err != nil || tool == nil {
+	if err != nil {
 		return p.errorResult(err)
+	}
+	if tool == nil {
+		return p.errorResult(&subscriptions.Error{Status: http.StatusNotFound, Code: subscriptions.CodeToolChanged})
+	}
+	if values == nil {
+		values = map[string]string{}
 	}
 	if values["items_path"] == "" {
 		values["items_path"] = p.st.I

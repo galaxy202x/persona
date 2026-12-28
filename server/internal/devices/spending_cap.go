@@ -17,6 +17,9 @@ func isAgentRunMethod(method string) (source string, ok bool) {
 		return "agent_start", true
 	}
 	switch method {
+	case "session.a2a.wake",
+		"panes.agent":
+		return "agent_start", true
 	case "session.send",
 		proto.MethodSessionSendUnseen,
 		"session.send_once",
@@ -24,7 +27,9 @@ func isAgentRunMethod(method string) (source string, ok bool) {
 		"session.send.a2a_idle",
 		"assistant.send",
 		assistantwire.DeviceAssistantAnswerAgain,
+		assistantwire.DeviceAssistantResumeTurn,
 		"assistant.warm",
+		assistantwire.DeviceAssistantCompact,
 		proto.MethodStartContinue,
 		proto.MethodStartAnswer:
 		return "agent_turn", true

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 func TestManagerBotConflicts(t *testing.T) {
@@ -17,20 +18,20 @@ func TestManagerBotConflicts(t *testing.T) {
 	wechat := extwire.BotIdentity{Kind: "wechat", ID: "example-account"}
 	h := newTestHub(t)
 	h.keepExtReport("assistant", &extwire.Report{BotIdentities: []extwire.BotIdentity{feishu, feishu, wechat}})
-	roster := []managerInfo{{ID: "assistant", Online: true}}
+	roster := []federation.ManagerInfo{{ID: "assistant", Online: true}}
 	if got := h.managerBotConflicts(roster); len(got) != 0 {
 		t.Fatalf("one manager, even with repeated identities: %+v", got)
 	}
-	roster = append(roster, managerInfo{ID: "m-work"}) // offline: use its last report
+	roster = append(roster, federation.ManagerInfo{ID: "m-work"}) // offline: use its last report
 	h.keepExtReport("m-work", &extwire.Report{BotIdentities: []extwire.BotIdentity{feishu, wechat}})
-	want := []managerBotConflict{{Platform: "feishu", Managers: []string{"assistant", "m-work"}}, {Platform: "wechat", Managers: []string{"assistant", "m-work"}}}
+	want := []federation.ManagerBotConflict{{Platform: "feishu", Managers: []string{"assistant", "m-work"}}, {Platform: "wechat", Managers: []string{"assistant", "m-work"}}}
 	if got := h.managerBotConflicts(roster); !reflect.DeepEqual(got, want) {
 		t.Fatalf("shared identities: %+v, want %+v", got, want)
 	}
 	h.keepExtReport("m-removed", h.extReportOf("assistant"))
 	h.keepExtReport("m-installing", h.extReportOf("assistant"))
 	now := time.Now()
-	roster = append(roster, managerInfo{ID: "m-installing", Installing: &now}, managerInfo{ID: "m-old"})
+	roster = append(roster, federation.ManagerInfo{ID: "m-installing", Installing: &now}, federation.ManagerInfo{ID: "m-old"})
 	if got := h.managerBotConflicts(roster); !reflect.DeepEqual(got, want) {
 		t.Fatalf("removed, installing and old managers must not contribute: %+v", got)
 	}
@@ -97,7 +98,7 @@ func TestManagersAPIReportsBotConflicts(t *testing.T) {
 		return out
 	}
 	out := read()
-	var conflicts []managerBotConflict
+	var conflicts []federation.ManagerBotConflict
 	if err := json.Unmarshal(out["bot_conflicts"], &conflicts); err != nil || len(conflicts) != 1 || !reflect.DeepEqual(conflicts[0].Managers, []string{"assistant", "m-work"}) {
 		t.Fatalf("conflicts: %+v (%v)", out, err)
 	}

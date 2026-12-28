@@ -247,7 +247,8 @@ type Input struct {
 	ClaimsBase settle.ClaimsContext
 	// ClaimsAudit (optional) collects count- and ID-only counts of entries
 	// withheld from person cards by ClaimsSource.
-	ClaimsAudit *ClaimsFilterAudit
+	ClaimsAudit   *ClaimsFilterAudit
+	PrivacyLookup entry.PrivacyLookup
 }
 
 func (in Input) quoteOf(ev entry.Evidence) string {
@@ -1772,6 +1773,9 @@ func formatLineWithReported(text string, l Line) string {
 //   - Reported mentions retain explicit [转述 · 来自 <SpeakerName>] in Facts, Commitments, Inferred, and ReportedMentions.
 //   - PortraitSummary carries the "仅供参考" / "for reference only" marker.
 func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
+	return ExportPersonPortraitWithPrivacy(c, lang, nil)
+}
+func ExportPersonPortraitWithPrivacy(c *Card, lang string, lookup entry.PrivacyLookup) entry.PersonPortraitExport {
 	if c == nil {
 		return entry.PersonPortraitExport{}
 	}
@@ -1798,6 +1802,7 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 	}
 
 	evSet := map[string]bool{}
+	var factIDs, privateIDs []string
 	addEvID := func(id string) {
 		if id != "" && !evSet[id] {
 			evSet[id] = true
@@ -1813,11 +1818,21 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 	if c.Contact != nil {
 		noteDay(c.Contact.Last)
 	}
+	unbackedFact := strings.TrimSpace(c.Advice) != "" && strings.TrimSpace(c.AdviceID) == ""
+	addFactID := func(id string) {
+		if strings.TrimSpace(id) == "" {
+			unbackedFact = true
+		} else {
+			factIDs = append(factIDs, id)
+		}
+	}
 	if c.AdviceID != "" {
 		addEvID(c.AdviceID)
+		factIDs = append(factIDs, c.AdviceID)
 	}
 	if c.PortraitSummaryID != "" {
 		addEvID(c.PortraitSummaryID)
+		privateIDs = append(privateIDs, c.PortraitSummaryID)
 	}
 
 	addReportedMention := func(l Line) {
@@ -1837,6 +1852,9 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 		if !slices.Contains(exp.ReportedMentions, entryLine) {
 			exp.ReportedMentions = append(exp.ReportedMentions, entryLine)
 		}
+		if strings.TrimSpace(l.ID) != "" {
+			privateIDs = append(privateIDs, l.ID)
+		}
 	}
 
 	for _, l := range c.Parts[SecFacts] {
@@ -1846,6 +1864,7 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 		if l.Pending {
 			continue
 		}
+		addFactID(l.ID)
 		exp.Facts = append(exp.Facts, formatLineWithReported(l.Text, l))
 	}
 	for _, l := range c.Parts[SecCollab] {
@@ -1856,12 +1875,14 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 			continue
 		}
 		if l.Inferred {
+			privateIDs = append(privateIDs, l.ID)
 			txt := l.Text
 			if l.Dim != "" {
 				txt = l.Dim + "：" + txt
 			}
 			exp.Inferred = append(exp.Inferred, formatLineWithReported(txt+"（仅供参考）", l))
 		} else {
+			addFactID(l.ID)
 			exp.Facts = append(exp.Facts, formatLineWithReported(l.Text, l))
 		}
 	}
@@ -1872,6 +1893,7 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 		if l.Pending {
 			continue
 		}
+		privateIDs = append(privateIDs, l.ID)
 		txt := l.Text
 		if l.Dim != "" {
 			txt = l.Dim + "：" + txt
@@ -1885,6 +1907,7 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 		if l.Pending {
 			continue
 		}
+		privateIDs = append(privateIDs, l.ID)
 		if len(l.Quotes) > 0 {
 			for _, q := range l.Quotes {
 				line := "「" + strings.TrimSpace(q.Text) + "」"
@@ -1904,6 +1927,7 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 		if l.Commitment == nil || l.Commitment.Done != "" {
 			continue
 		}
+		addFactID(l.ID)
 		prefix := "对方答应用户："
 		if l.Direction == "user_owes" {
 			prefix = "用户答应对方："
@@ -1917,6 +1941,7 @@ func ExportPersonPortrait(c *Card, lang string) entry.PersonPortraitExport {
 
 	sort.Strings(exp.EvidenceIDs)
 	exp.UpdatedAt = latest
+	exp.FactPrivacyTier, exp.PrivatePrivacyTier = entry.ClassifyPersonExportTiers(factIDs, privateIDs, unbackedFact, lookup)
 	return exp
 }
 
@@ -1945,7 +1970,7 @@ func ExportPersonPortraitsWithIndex(idx *CardIndex, focusLimit int, lang string)
 		if card.PortraitTier == "" {
 			card.PortraitTier = entry.PortraitTierFocus
 		}
-		exp := ExportPersonPortrait(card, lang)
+		exp := ExportPersonPortraitWithPrivacy(card, lang, idx.in.PrivacyLookup)
 		if exp.PortraitTier == "" {
 			exp.PortraitTier = entry.PortraitTierFocus
 		}

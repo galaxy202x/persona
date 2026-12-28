@@ -13,10 +13,26 @@ export function MachineTerminalEntry({ target, machine, listing, canCreateSpace,
   target: MachineTerminalTarget; machine?: Machine; listing?: Listing; canCreateSpace: boolean; canOpenFolder: boolean; retry: () => void;
 }) {
   const { mid, cwd, workspaceId, host } = target;
+  const targetKey = JSON.stringify([mid, cwd ?? "", workspaceId ?? "", host ?? ""]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(false);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const epochRef = useRef(0);
+  const pendingRef = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      epochRef.current += 1;
+      pendingRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    epochRef.current += 1;
+    pendingRef.current = false;
+    setPending(false);
+    setError("");
+  }, [targetKey]);
   const hosts = listing?.data?.hosts ?? [];
   const boundHost = hosts.find(h => h.kind === host);
   // Runtime workspaces can live outside the terminal host. Their folder is the terminal destination.
@@ -39,16 +55,21 @@ export function MachineTerminalEntry({ target, machine, listing, canCreateSpace,
     : canOpenFolder && cwd && kind ? { kind, cwd }
     : canCreateSpace && kind ? { kind, cwd: cwd || "~", new_space: true } : undefined;
   const start = async () => {
-    if (!at || pending || !ready) return;
+    if (!at || pendingRef.current || !ready || !mounted.current) return;
+    const epoch = epochRef.current;
+    pendingRef.current = true;
     setPending(true);
     setError("");
     try {
       const result = await api<{ terminal: string }>(`/machines/${enc(mid)}/panes`, { method: "POST", json: at });
-      if (mounted.current) navigate({ name: "terminal", mid, id: result.terminal, view: "terminals" }, true, {});
+      if (mounted.current && epochRef.current === epoch) navigate({ name: "terminal", mid, id: result.terminal, view: "terminals" }, true, {});
     } catch (e) {
-      setError(t("terminal-terminalpage.new_failed", { error: errorText(e) }));
+      if (mounted.current && epochRef.current === epoch) setError(t("terminal-terminalpage.new_failed", { error: errorText(e) }));
     } finally {
-      setPending(false);
+      if (epochRef.current === epoch) {
+        pendingRef.current = false;
+        if (mounted.current) setPending(false);
+      }
     }
   };
   return <section className="mx-auto w-full max-w-xl space-y-3 p-4">

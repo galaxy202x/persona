@@ -194,7 +194,7 @@ func (s *Store) putEntityOverlayWithWhat(kind, id string, v any, t *Tagging, man
 		// Other project writers may have read their copy while a digest was running.
 		keys := []string{"field_coverage", "one_line_needs_summary_review", "one_line"}
 		if !manual {
-			keys = append(keys, "summary_origin", "project_mode", "source_urls")
+			keys = append(keys, "summary_origin", "project_mode", "summary_policy", "source_urls")
 			if string(current["project_mode"]) == `"reference-only"` {
 				keys = append(keys, "goal", "my_role", "note", "keywords", "status", "kind")
 			}
@@ -468,8 +468,9 @@ func (s *Store) putSummary(kind, id, text string, manual bool, writer ...string)
 	s.metaMu.Lock()
 	var t struct {
 		Tagging
-		Status string `json:"status"`
-		Mode   string `json:"project_mode"`
+		Status        string `json:"status"`
+		Mode          string `json:"project_mode"`
+		SummaryPolicy string `json:"summary_policy"`
 	}
 	exists, err := readJSON(s.entityPath(kind, id), &t)
 	if err != nil {
@@ -479,6 +480,12 @@ func (s *Store) putSummary(kind, id, text string, manual bool, writer ...string)
 	if kind == KindProject && t.Mode == referenceOnly {
 		unlock()
 		return fmt.Errorf("%w: cannot save summary", ErrReferenceOnly)
+	}
+	if !manual && kind == KindProject {
+		if err := validateSummaryPolicy(t.SummaryPolicy); err != nil || t.SummaryPolicy == summaryOff {
+			unlock()
+			return err
+		}
 	}
 	if !manual && (!exists || taggingFieldLocked(&t.Tagging, "summary") || (kind == KindPerson && t.Status == "ignored")) {
 		unlock()

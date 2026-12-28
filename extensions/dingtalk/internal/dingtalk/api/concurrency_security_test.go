@@ -480,7 +480,10 @@ func TestTokenStateMachineSeededProperty(t *testing.T) {
 		errorRecovered        int
 	)
 
-	seeds := [][2]uint64{{1, 101}, {2, 202}, {3, 303}, {4, 404}}
+	seeds := [][2]uint64{
+		{1, 101}, {2, 202}, {3, 303}, {4, 404}, {5, 505}, {6, 606}, {7, 707}, {8, 808},
+		{9, 909}, {10, 1010}, {11, 1111}, {12, 1212}, {13, 1313}, {14, 1414}, {15, 1515}, {16, 1616},
+	}
 	for _, seed := range seeds {
 		rng := rand.New(rand.NewPCG(seed[0], seed[1]))
 		clockMu.Lock()

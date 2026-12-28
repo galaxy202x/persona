@@ -102,6 +102,7 @@ registerHooks({
             TextDecoder: { create: () => ({ decodeToString: () => '' }) }
           };
           export const bundleManager = { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 }, getBundleInfoForSelfSync: () => ({ versionCode: 1000000 }) };
+          export function getCachedVersionCode() { return 1000000; }
           export const common = {};
           export const preferences = { async getPreferences() { return { getSync: () => '', putSync() {}, async flush() {} }; } };
           export const i18n = { getSystemLanguage: () => 'en-US', System: { getSystemLanguage: () => 'en-US', setAppPreferredLanguage() {} } };

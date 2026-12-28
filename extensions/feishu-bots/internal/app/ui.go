@@ -381,6 +381,9 @@ func (s *Service) actionUI(ctx context.Context, r *ext.UIRequest) (*wire.ActionR
 		if _, err := storeRef.UpsertBot(cfg); err != nil {
 			return &wire.ActionResult{Toast: "切换失败：" + err.Error(), View: s.buildView(st)}, nil
 		}
+		if !cfg.Enabled {
+			s.stopBotMeetings(cfg.ID)
+		}
 		s.syncAllRunners()
 		nextState := pageState{Tab: tabBot, BotID: cfg.ID, NewMode: st.NewMode, RuleID: st.RuleID}
 		actionLabel := "已启用"
@@ -501,6 +504,7 @@ func (s *Service) actionUI(ctx context.Context, r *ext.UIRequest) (*wire.ActionR
 		}
 		s.stopRegistrationPoller(botID)
 		s.stopCalAuthPoller(botID)
+		s.stopBotMeetings(botID)
 		deleted, err := storeRef.DeleteBot(botID)
 		if err != nil {
 			return &wire.ActionResult{Toast: "删除失败：" + err.Error(), View: s.buildView(st)}, nil
@@ -587,6 +591,23 @@ func (s *Service) actionUI(ctx context.Context, r *ext.UIRequest) (*wire.ActionR
 		}
 		sum := mgr.ScanAutoJoinWithSummary(ctx, storeRef.ListBots(), s.clientFor)
 		return &wire.ActionResult{Toast: formatScanMeetingsToast(sum), View: s.buildView(st)}, nil
+
+	case "leave_meeting":
+		if mgr == nil {
+			return &wire.ActionResult{Toast: "会议管理器尚未就绪", View: s.buildView(st)}, nil
+		}
+		botID := firstNonEmpty(strings.TrimSpace(r.Values["bot_id"]), st.BotID)
+		meetingID := strings.TrimSpace(r.Values["meeting_id"])
+		if botID == "" {
+			return &wire.ActionResult{Toast: "缺少机器人 ID，无法退出会议", View: s.buildView(st)}, nil
+		}
+		if meetingID == "" {
+			return &wire.ActionResult{Toast: "缺少会议 ID，无法精确退出会议", View: s.buildView(st)}, nil
+		}
+		if err := mgr.Leave(ctx, botID, meetingID); err != nil {
+			return &wire.ActionResult{Toast: "退出会议失败：" + err.Error(), View: s.buildView(st)}, nil
+		}
+		return &wire.ActionResult{Toast: fmt.Sprintf("已请求机器人 %s 退出会议 %s", botID, meetingID), View: s.buildView(st)}, nil
 	}
 
 	return &wire.ActionResult{View: s.buildView(st)}, nil
@@ -604,7 +625,8 @@ func (s *Service) handleSaveBot(ctx context.Context, r *ext.UIRequest, st pageSt
 	if botID == "" {
 		return &wire.ActionResult{Toast: "请填写 Bot ID", View: s.buildView(st)}, nil
 	}
-	cfg, exists := storeRef.GetBot(botID)
+	oldCfg, exists := storeRef.GetBot(botID)
+	cfg := oldCfg
 	if !exists {
 		cfg = storeRef.GetSettings().NewBotConfig(botID, true)
 	}
@@ -666,6 +688,11 @@ func (s *Service) handleSaveBot(ctx context.Context, r *ext.UIRequest, st pageSt
 	saved, err := storeRef.UpsertBot(cfg)
 	if err != nil {
 		return &wire.ActionResult{Toast: "保存失败：" + err.Error(), View: s.buildView(st)}, nil
+	}
+	if exists && (strings.TrimSpace(oldCfg.AppID) != strings.TrimSpace(saved.AppID) ||
+		strings.TrimSpace(oldCfg.AppSecret) != strings.TrimSpace(saved.AppSecret) ||
+		strings.TrimSpace(oldCfg.Domain) != strings.TrimSpace(saved.Domain)) {
+		s.stopBotMeetings(saved.ID)
 	}
 	s.syncAllRunners()
 	nextState := pageState{Tab: tabBot, BotID: saved.ID, NewMode: st.NewMode, RuleID: st.RuleID}
@@ -1157,6 +1184,7 @@ func (s *Service) renderSidePane(storeRef *store.Store, st pageState, bots []sto
 				}
 			}
 		}
+		_, _, mgr := s.snapshotDeps()
 		for _, b := range visibleBots {
 			reg, hasReg := regByBot[b.ID]
 			statusText, statusTone := s.botStatus(storeRef, b, reg, hasReg)
@@ -1165,6 +1193,11 @@ func (s *Service) renderSidePane(storeRef *store.Store, st pageState, bots []sto
 			sub := b.ID
 			if b.AppID != "" {
 				sub += " · " + clipText(b.AppID, 16)
+			}
+			if mgr != nil {
+				if n := len(mgr.ActiveMeetings(b.ID)); n > 0 {
+					sub += fmt.Sprintf(" · 参会中(%d)", n)
+				}
 			}
 			if b.Meeting.AutoJoin {
 				sub += " · 自动入会"
@@ -1561,6 +1594,11 @@ func (s *Service) renderBotMain(
 	if b.Meeting.AcceptInvites {
 		inviteSummary = "自动接受"
 	}
+	_, _, mgr := s.snapshotDeps()
+	var activeMeetingCount int
+	if mgr != nil {
+		activeMeetingCount = len(mgr.ActiveMeetings(b.ID))
+	}
 	summaryParts := []string{
 		"ID: " + b.ID,
 		"AppID: " + firstNonEmpty(b.AppID, "未绑定"),
@@ -1570,6 +1608,9 @@ func (s *Service) renderBotMain(
 		"放行: " + b.PermitMode,
 		"自动入会: " + autoJoinSummary,
 		"会议邀请: " + inviteSummary,
+	}
+	if activeMeetingCount > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("参会中: %d 场", activeMeetingCount))
 	}
 	toggleLabel := "启用机器人"
 	if b.Enabled {
@@ -2111,12 +2152,49 @@ func (s *Service) renderBotMeetingConfigSection(
 }
 
 func (s *Service) renderMeetingsSection(storeRef *store.Store, sectionKey, title, botID string, includeScanButton bool) wire.Section {
+	_, _, mgr := s.snapshotDeps()
+	var activeMeetings []store.MeetingRecord
+	activeByID := map[string]bool{}
+	if mgr != nil {
+		activeMeetings = mgr.ActiveMeetings(botID)
+		for _, am := range activeMeetings {
+			activeByID[am.ID] = true
+		}
+	}
+
 	meetings := storeRef.ListMeetings(botID)
+	// Show live active meetings first (so concurrent active sessions are always visible and
+	// individually leavable even if many historical records exist), followed by recent records.
+	ordered := make([]store.MeetingRecord, 0, len(activeMeetings)+min(len(meetings), 10))
+	seen := map[string]bool{}
+	for _, am := range activeMeetings {
+		if !seen[am.ID] {
+			seen[am.ID] = true
+			ordered = append(ordered, am)
+		}
+	}
+	historyLimit := max(10, len(activeMeetings)+10)
+	for _, m := range meetings {
+		if len(ordered) >= historyLimit {
+			break
+		}
+		if seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		ordered = append(ordered, m)
+	}
+
+	sectionTitle := title
+	if len(activeMeetings) > 0 {
+		sectionTitle = fmt.Sprintf("%s（进行中 %d 场）", title, len(activeMeetings))
+	}
+
 	var items []wire.Component
-	if len(meetings) == 0 {
-		emptyMsg := "暂无参会记录。可为任意机器人配置自动参会关键词（或直接邀请机器人入会），同场会议会自动互斥避免 121007 冲突。"
+	if len(ordered) == 0 {
+		emptyMsg := "暂无参会记录。可为任意机器人配置自动参会关键词（或直接邀请机器人入会），单个机器人支持并发参加多场不同会议，同场会议会自动互斥避免 121007 冲突。"
 		if botID != "" {
-			emptyMsg = "该机器人暂无参会记录。开启自动入会或接受会议邀请后，参会历史与字幕统计会展示在此处。"
+			emptyMsg = "该机器人暂无参会记录。开启自动入会或接受会议邀请后，参会历史与字幕统计会展示在此处（支持并发参加多场不同会议）。"
 		}
 		items = append(items, wire.Component{
 			Type:  wire.ComponentText,
@@ -2125,13 +2203,13 @@ func (s *Service) renderMeetingsSection(storeRef *store.Store, sectionKey, title
 			Text:  emptyMsg,
 		})
 	} else {
-		for i, m := range meetings {
-			if i >= 10 {
-				break
-			}
+		for _, m := range ordered {
 			var parts []string
 			if botID == "" {
 				parts = append(parts, "Bot: "+m.BotID)
+			}
+			if m.MeetingNo != "" {
+				parts = append(parts, "会议号: "+m.MeetingNo)
 			}
 			parts = append(parts, "状态: "+m.Status)
 			parts = append(parts, fmt.Sprintf("字幕行: %d", m.LinesCount))
@@ -2144,14 +2222,32 @@ func (s *Service) renderMeetingsSection(storeRef *store.Store, sectionKey, title
 				parts = append(parts, "异常: "+clipText(proactive.SanitizeOutbound(errText), 120))
 			}
 			badgeText, badgeTone := meetingBadge(m)
-			items = append(items, wire.Component{
+			row := wire.Component{
 				Type:     wire.ComponentRow,
 				Key:      sectionKey + "-mt-" + m.ID,
 				Icon:     wire.NavIconCalendar,
 				Title:    firstNonEmpty(m.Topic, m.MeetingNo, m.MeetingID),
 				Subtitle: strings.Join(parts, " · "),
 				Badge:    &wire.Badge{Text: badgeText, Tone: badgeTone},
-			})
+			}
+			if activeByID[m.ID] {
+				leaveTarget := firstNonEmpty(m.MeetingID, m.MeetingNo, m.ID)
+				row.Actions = []wire.RowAction{
+					{
+						Title: "退出会议",
+						Role:  "destructive",
+						Action: wire.Action{
+							ID:      "leave_meeting",
+							Confirm: fmt.Sprintf("确认让机器人 %s 退出会议「%s」吗？", m.BotID, firstNonEmpty(m.Topic, m.MeetingNo, leaveTarget)),
+							Values: map[string]string{
+								"bot_id":     m.BotID,
+								"meeting_id": leaveTarget,
+							},
+						},
+					},
+				}
+			}
+			items = append(items, row)
 		}
 	}
 	if includeScanButton {
@@ -2166,7 +2262,7 @@ func (s *Service) renderMeetingsSection(storeRef *store.Store, sectionKey, title
 	return wire.Section{
 		Key:   sectionKey,
 		Pane:  wire.PaneMain,
-		Title: title,
+		Title: sectionTitle,
 		Items: items,
 	}
 }

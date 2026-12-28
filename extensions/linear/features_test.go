@@ -650,4 +650,69 @@ func TestReceiptHistoryPrunesFinishedWrites(t *testing.T) {
 	}
 }
 
+func TestProjectFilterTeamOmitsIDComparatorForNonUUID(t *testing.T) {
+	extractOr := func(t *testing.T, filter map[string]any) []map[string]any {
+		t.Helper()
+		at, ok := filter["accessibleTeams"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing accessibleTeams in %#v", filter)
+		}
+		some, ok := at["some"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing accessibleTeams.some in %#v", filter)
+		}
+		rawOr, ok := some["or"].([]any)
+		if !ok {
+			t.Fatalf("missing accessibleTeams.some.or in %#v", filter)
+		}
+		out := make([]map[string]any, 0, len(rawOr))
+		for _, item := range rawOr {
+			m, ok := item.(map[string]any)
+			if !ok {
+				t.Fatalf("unexpected or branch %#v", item)
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+
+	for _, nonUUID := range []string{"ENG", "Engineering", "team-eng"} {
+		branches := extractOr(t, projectFilter{Team: nonUUID}.graphql())
+		if len(branches) != 2 {
+			t.Fatalf("team=%q: got %d or-branches (%#v), want 2 (key and name only)", nonUUID, len(branches), branches)
+		}
+		for _, br := range branches {
+			if _, hasID := br["id"]; hasID {
+				t.Fatalf("team=%q: non-UUID team filter must not emit id comparator: %#v", nonUUID, branches)
+			}
+		}
+	}
+
+	const validUUID = "11111111-2222-3333-4444-555555555555"
+	uuidBranches := extractOr(t, projectFilter{Team: validUUID}.graphql())
+	if len(uuidBranches) != 3 {
+		t.Fatalf("uuid team: got %d or-branches (%#v), want 3 (id, key, name)", len(uuidBranches), uuidBranches)
+	}
+	idClause, ok := uuidBranches[0]["id"].(map[string]any)
+	if !ok || idClause["eq"] != validUUID {
+		t.Fatalf("uuid team: expected leading id eq comparator, got %#v", uuidBranches)
+	}
+
+	// End-to-end check: linear_projects with team key "ENG" must not send an id comparator.
+	f := newFakeLinear(t)
+	a := f.app()
+	if _, err := a.callTool(t.Context(), "linear_projects", json.RawMessage(`{"team":"ENG"}`)); err != nil {
+		t.Fatalf("linear_projects(team=ENG): %v", err)
+	}
+	sentFilter, ok := f.last("query Projects").Variables["filter"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing filter variable in Projects query")
+	}
+	for _, br := range extractOr(t, sentFilter) {
+		if _, hasID := br["id"]; hasID {
+			t.Fatalf("linear_projects sent non-UUID team value in id comparator: %#v", sentFilter)
+		}
+	}
+}
+
 func errorsIs(err, target error) bool { return errors.Is(err, target) }

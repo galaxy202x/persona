@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -77,14 +78,14 @@ func (h *Hub) memberRefuses(w http.ResponseWriter) bool {
 // The GET /api/v1/admin/managers response record and handler live in hub/httpauth/admin_hub_routes.go; the roster
 // core below is what the hub still owns.
 
-func (h *Hub) adminManagerList(ctx context.Context, def string) ([]managerInfo, error) {
+func (h *Hub) adminManagerList(ctx context.Context, def string) ([]federation.ManagerInfo, error) {
 	if h.managerStore() != nil {
 		return h.managerList(ctx)
 	}
 	// Without a manager store, the hub knows the connected managers and the assistant it starts itself.
 	const builtinID = assistantwire.AssistantID
 	lang := h.contextLang(ctx)
-	var list []managerInfo
+	var list []federation.ManagerInfo
 	hasBuiltin := false
 	for _, p := range h.busRoster() {
 		if p.Role != bus.RoleManager {
@@ -92,13 +93,13 @@ func (h *Hub) adminManagerList(ctx context.Context, def string) ([]managerInfo, 
 		}
 		builtin := h.builtinManager(p.ID)
 		hasBuiltin = hasBuiltin || builtin
-		list = append(list, managerInfo{
+		list = append(list, federation.ManagerInfo{
 			ID: p.ID, Name: managerDisplayName(lang, builtin, p.Name, false), Online: true,
 			Default: p.ID == def, Builtin: builtin, Host: p.Host, Version: p.Version,
 		})
 	}
 	if !hasBuiltin && h.builtinManager(builtinID) {
-		list = append(list, managerInfo{
+		list = append(list, federation.ManagerInfo{
 			ID: builtinID, Name: managerDisplayName(lang, true, defaultBuiltinMgrName, false), Default: builtinID == def, Builtin: true,
 		})
 	}

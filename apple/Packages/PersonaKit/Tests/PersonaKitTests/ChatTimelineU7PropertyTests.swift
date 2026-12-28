@@ -76,6 +76,78 @@ struct ChatTimelineU7PropertyTests {
 
     // MARK: - Out-of-order WS/HTTP delivery and duplicate frames
 
+    @Test func seededLiveWeaveRespectsWindowsFencesAndAnchorState() throws {
+        var provisional = 0, confirmed = 0, clipped = 0, records = 0, holds = 0, fallbacks = 0
+        for seed in 1...20 {
+            var rng = SplitMix64(state: UInt64(seed))
+            let timeline = U7.LiveTimeline(conversation: "weave-\(seed)")
+            timeline.recordClearBoundary(clearFloorSeq: 10, clearFloorAtNs: 50)
+            var items: [U7.Item] = []
+            for turn in 1...Int64(3 + rng.int(3)) {
+                items.append(item("u\(turn)", .user, turn: turn, causalSeq: 10 + turn, ns: turn * 100))
+                items.append(item("a\(turn)", .assistant, turn: turn, causalSeq: 10 + turn, ns: turn * 100 + 60))
+            }
+            let entries = items.map { row in
+                U7.ProjectedEntry(id: row.id, role: row.role, turn: row.turn, causalSeq: row.causalSeq,
+                                  atNs: row.atNs, atMs: row.atMs,
+                                  anchors: [U7.Anchor(id: row.id, causalSeq: U7.itemCausalSeq(row))])
+            }
+            let anchors = [card("bound", causalSeq: 30, epoch: 3, after: "u1", ns: 900),
+                           card("missing", causalSeq: 31, epoch: 3, after: "unknown", ns: 110)]
+            var chronological = [card("receipt", causalSeq: 32, epoch: 3, ns: 130),
+                                 card("legacy", epoch: nil, ns: 130)]
+            for index in 0..<12 {
+                let stamped = rng.chance(2)
+                chronological.append(card("c\(index)", causalSeq: stamped ? Int64(33 + index) : nil,
+                                          epoch: stamped ? 3 : nil, ns: 60 + rng.int64(50) * 10))
+            }
+            let ordered = chronological.sorted { ($0.atNs!, $0.id) < ($1.atNs!, $1.id) }
+            var persisted = false
+            for step in 0..<8 {
+                let loaded = step >= 2
+                if step == 2 { _ = timeline.syncFeed(anchors, confirmedLoadedIDs: Set(anchors.map(\.id))) }
+                let stale = [card("old", causalSeq: 11, epoch: loaded ? 2 : 1, ns: 600),
+                             card("old-legacy", epoch: nil, ns: 50)]
+                let cards = rng.shuffle(chronological + anchors + stale)
+                var input = U7.LiveProjectInput(entries: entries, cards: cards, transcriptItems: items,
+                                                settled: step % 2 == 1, hasMore: step == 1,
+                                                liveCardIDs: loaded ? [] : Set(cards.map(\.id)))
+                if rng.chance(2) { input.earliest = items[rng.int(items.count)].timestamp }
+                if rng.chance(2) {
+                    input.processEnds = ["a1": items[1].timestamp]
+                    input.processRecords = ["receipt"]
+                }
+                let output = timeline.project(input)
+                #expect(timeline.hasConfirmedFeedClearFence == loaded)
+                if timeline.hasConfirmedFeedClearFence { confirmed += 1 } else { provisional += 1 }
+                let cutoff = input.earliest?.key.valueNs ?? 0
+                let expected = ordered.filter { Int128($0.atNs!) >= cutoff }
+                clipped += ordered.count - expected.count
+                let ids = Set((chronological + stale).map(\.id))
+                #expect(output.order.filter(ids.contains) == expected.map(\.id), "seed \(seed), step \(step)")
+                let positions = Dictionary(uniqueKeysWithValues: output.order.enumerated().map { ($1, $0) })
+                for row in items where row.role == .user {
+                    let position = try #require(positions[row.id])
+                    for visible in expected where visible.atNs! < row.atNs! {
+                        #expect(try #require(positions[visible.id]) < position)
+                    }
+                }
+                if !input.processRecords.isEmpty && cutoff <= 130 {
+                    #expect(try #require(positions["receipt"]) < #require(positions["a1"]))
+                    records += 1
+                }
+                persisted = persisted || (input.settled && !input.hasMore)
+                #expect(output.resolved == ["bound"] && positions["bound"] != nil)
+                #expect(output.held == (persisted ? [] : ["missing"]))
+                #expect(timeline.settledFallbackIDs == (persisted ? ["missing"] : []))
+                #expect((positions["missing"] != nil) == persisted)
+                holds += output.held.count
+                fallbacks += timeline.settledFallbackIDs.count
+            }
+        }
+        #expect(provisional > 0 && confirmed > 0 && clipped > 0 && records > 0 && holds > 0 && fallbacks > 0)
+    }
+
     @Test func randomizedOutOfOrderDeliveryAndDuplicatesConverge() {
         var heldObservations = 0
         var resolvedAnchorObservations = 0

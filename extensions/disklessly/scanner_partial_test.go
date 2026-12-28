@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -319,5 +320,92 @@ func TestEvaluateMountsHealthUsesWorstLocalMount(t *testing.T) {
 	msOffline := st.machineStatus(m)
 	if got := fullnessLevel(msOffline); got != HealthCritical {
 		t.Fatalf("offline fullnessLevel = %q, want %q", got, HealthCritical)
+	}
+}
+
+func TestProbeScriptFollowsSymlinkedTmpAndVarLogRootsWithoutFollowingInnerSymlinks(t *testing.T) {
+	helperStart := strings.Index(ProbeScript, "DU_TIMEOUT=")
+	helperEnd := strings.Index(ProbeScript, "GOCACHE_DIR=")
+	if helperStart < 0 || helperEnd <= helperStart {
+		t.Fatalf("could not locate timeout helper in ProbeScript")
+	}
+	tmpStart := strings.Index(ProbeScript, "if [ -d /var/log ]; then")
+	tmpEnd := strings.Index(ProbeScript, `echo "@@SECTION:DOCKER"`)
+	if tmpStart < 0 || tmpEnd <= tmpStart {
+		t.Fatalf("could not locate TMP_LOGS find blocks in ProbeScript")
+	}
+
+	root := t.TempDir()
+	realTmp := filepath.Join(root, "private-tmp")
+	symTmp := filepath.Join(root, "tmp")
+	realLog := filepath.Join(root, "private-var-log")
+	symLog := filepath.Join(root, "var-log")
+	externalDir := filepath.Join(root, "external-big")
+	for _, d := range []string{filepath.Join(realTmp, "go-build-sample"), realLog, externalDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(realTmp, "go-build-sample", "payload.bin"), make([]byte, 64*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(externalDir, "giant.bin"), make([]byte, 2*1024*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalDir, filepath.Join(realTmp, "npm-escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realLog, "system.log.1"), make([]byte, 32*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTmp, symTmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realLog, symLog); err != nil {
+		t.Fatal(err)
+	}
+
+	block := ProbeScript[tmpStart:tmpEnd]
+	repl := strings.NewReplacer(
+		"if [ -d /var/log ]", "if [ -d "+shellQuote(symLog)+" ]",
+		"find /var/log ", "find "+shellQuote(symLog)+" ",
+		"find -H /var/log ", "find -H "+shellQuote(symLog)+" ",
+		"if [ -d /tmp ]", "if [ -d "+shellQuote(symTmp)+" ]",
+		"find /tmp ", "find "+shellQuote(symTmp)+" ",
+		"find -H /tmp ", "find -H "+shellQuote(symTmp)+" ",
+	)
+	script := "export LC_ALL=C\n" + ProbeScript[helperStart:helperEnd] + repl.Replace(block)
+
+	out, err := DefaultRunner(context.Background(), &Machine{ID: "local", IsLocal: true}, script, 10*time.Second)
+	if err != nil {
+		t.Fatalf("real shell probe failed: %v\nout=%s", err, out)
+	}
+
+	var tmpKB, logKB uint64
+	var sawTmp, sawLog bool
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 5 {
+			continue
+		}
+		kb, perr := strconv.ParseUint(strings.TrimSpace(fields[4]), 10, 64)
+		if perr != nil {
+			continue
+		}
+		switch fields[0] {
+		case "tmp-stale":
+			sawTmp, tmpKB = true, kb
+		case "logs-rotated":
+			sawLog, logKB = true, kb
+		}
+	}
+	if !sawTmp || tmpKB < 64 {
+		t.Fatalf("expected tmp-stale >= 64 KiB through symlinked /tmp, got saw=%v kb=%d\nout=%s", sawTmp, tmpKB, out)
+	}
+	if tmpKB >= 1024 {
+		t.Fatalf("tmp-stale unexpectedly followed inner symlink (kb=%d >= 1024)\nout=%s", tmpKB, out)
+	}
+	if !sawLog || logKB < 32 {
+		t.Fatalf("expected logs-rotated >= 32 KiB through symlinked /var/log, got saw=%v kb=%d\nout=%s", sawLog, logKB, out)
 	}
 }

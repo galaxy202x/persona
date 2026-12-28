@@ -702,6 +702,9 @@ func (c *Client) PollMeetingActivities(ctx context.Context, meetingID, pageToken
 	if err := c.call(ctx, "bot_meeting_events", http.MethodGet, path, nil, &raw); err != nil {
 		return nil, pageToken, false, err
 	}
+	if len(raw) > maxActivityPayloadBytes {
+		return nil, pageToken, false, fmt.Errorf("feishu bot_meeting_events: payload exceeds %d bytes", maxActivityPayloadBytes)
+	}
 	var data struct {
 		Meeting struct {
 			Status json.RawMessage `json:"status"`

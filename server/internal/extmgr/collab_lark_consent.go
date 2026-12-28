@@ -255,6 +255,7 @@ func (h *Manager) collabLarkApprove(ctx context.Context, template collabwire.Gro
 		next.Bindings = next.Bindings[1:]
 	}
 	err = h.collabLarkSaveLocked(ctx, next)
+	saved := err == nil
 	l.mu.Unlock()
 	// A different roster may require a fresh private group. Stop displaced
 	// grants after withdrawing their destinations and before dispatching.
@@ -268,7 +269,25 @@ func (h *Manager) collabLarkApprove(ctx context.Context, template collabwire.Gro
 		_, err = eng.ConfirmRoundtableAgenda(ctx, group, run.ID, collabOwnerID, nil)
 	}
 	if err != nil {
-		_, _, _ = eng.EndRun(context.WithoutCancel(ctx), group, run.ID, collabOwnerID, "")
+		rollbackCtx, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancelRollback()
+		if saved {
+			// Withdraw the failed binding before ending the run so EndRun events
+			// cannot relay into the chat and the aborted run cannot linger in state.
+			l.mu.Lock()
+			rollback := l.state
+			before := len(rollback.Bindings)
+			rollback.Bindings = slices.DeleteFunc(slices.Clone(rollback.Bindings), func(cur collabLarkBinding) bool {
+				return cur.ID == b.ID && cur.RunID == b.RunID
+			})
+			if len(rollback.Bindings) != before {
+				if saveErr := h.collabLarkSaveLocked(rollbackCtx, rollback); saveErr != nil {
+					l.state, l.known = rollback, true
+				}
+			}
+			l.mu.Unlock()
+		}
+		_, _, _ = eng.EndRun(rollbackCtx, group, run.ID, collabOwnerID, "")
 		return err
 	}
 	_, set := h.botAPI()

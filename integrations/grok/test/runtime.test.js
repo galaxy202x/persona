@@ -459,8 +459,15 @@ test('missing setting acknowledgements cannot inherit the requested model and ef
   const f = await fixture(t)
   f.acp.config = () => ({ models: { availableModels: CATALOG } })
   await assert.rejects(f.start(), /did not apply the selected model/)
-  assert.equal(f.runtime.sessions.get(ID).model, '')
-  assert.equal(f.runtime.sessions.get(ID).effort, '')
+  assert.equal(f.runtime.sessions.has(ID), false)
+
+  const f2 = await fixture(t)
+  await f2.start()
+  f2.acp.config = () => ({ models: { availableModels: CATALOG } })
+  await assert.rejects(f2.node.peer.call('session.modes', { session_id: ID, model: 'other-model' }), /did not apply the selected model/)
+  assert.equal(f2.runtime.sessions.get(ID).model, 'fast-model')
+  await assert.rejects(f2.node.peer.call('session.modes', { session_id: ID, effort: 'low' }), /did not apply the selected reasoning effort/)
+  assert.equal(f2.runtime.sessions.get(ID).effort, 'xhigh')
 })
 
 test('manual check runs an isolated acknowledged model with no tools, and removes only its native record', async (t) => {
@@ -1892,4 +1899,159 @@ test('bounded seeded state-machine verification of concurrent close and session/
   assert.ok(coverage.genBump > 0)
   assert.ok(coverage.modesRaced >= 24)
   assert.ok(coverage.sendRaced >= 24)
+})
+
+test('interrupt during pre-prompt apply() does not dispatch session/prompt or echo a cancelled turn', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const s = f.runtime.sessions.get(ID)
+  const origCall = f.acp.call.bind(f.acp)
+  const configReached = Promise.withResolvers()
+  const releaseConfig = Promise.withResolvers()
+  f.acp.call = async (method, params, timeout) => {
+    if (method === 'session/set_config_option') {
+      configReached.resolve()
+      await releaseConfig.promise
+    }
+    return origCall(method, params, timeout)
+  }
+
+  await f.send('Cancelled during config', { effort: 'low', client_msg_id: 'pre-prompt-cancel' })
+  await configReached.promise
+
+  const interrupting = f.node.peer.call('session.interrupt', { session_id: ID })
+  await until('turn abort signal triggered', () => s.abort?.signal.aborted === true)
+  releaseConfig.resolve()
+
+  let timedOut = false
+  let res
+  try {
+    res = await Promise.race([
+      interrupting,
+      new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(null) }, 1000)),
+    ])
+  } finally {
+    for (const p of f.acp.prompts) p.resolve({ stopReason: 'cancelled' })
+    await interrupting.catch(() => {})
+  }
+
+  assert.equal(timedOut, false, 'session.interrupt must settle promptly instead of hanging on a post-cancel session/prompt')
+  assert.equal(res?.settled, true)
+  assert.equal(f.acp.prompts.length, 0, 'session/prompt must not be dispatched after interrupt aborted during apply()')
+  assert.equal(s.items.length, 0, 'cancelled pre-dispatch turn must not leave a phantom user echo')
+  assert.equal(s.seen.has('pre-prompt-cancel'), false, 'cancelled pre-dispatch client_msg_id must be cleared for retry')
+
+  f.acp.call = origCall
+  await f.runtime.driver.send({ session_id: ID, text: 'Retry after cancel', client_msg_id: 'pre-prompt-cancel' })
+  await until('retry dispatched', () => f.acp.prompts.length === 1)
+  await f.done('Recovered')
+})
+
+test('interrupt during pre-prompt rt.tools() aborts the tools RPC immediately and skips session/prompt', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const s = f.runtime.sessions.get(ID)
+  const toolsReached = Promise.withResolvers()
+  const releaseTools = Promise.withResolvers()
+  const origOnRequest = f.node.peer.onRequest
+  f.node.peer.onRequest = async (method, params, signal) => {
+    if (method === 'mcp.tools') {
+      toolsReached.resolve()
+      await releaseTools.promise
+    }
+    return origOnRequest(method, params, signal)
+  }
+  t.after(() => releaseTools.resolve())
+
+  await f.send('Cancelled during tools', { client_msg_id: 'pre-prompt-tools-cancel' })
+  await toolsReached.promise
+
+  const interrupting = f.node.peer.call('session.interrupt', { session_id: ID })
+  let timedOut = false
+  let res
+  try {
+    res = await Promise.race([
+      interrupting,
+      new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(null) }, 1000)),
+    ])
+  } finally {
+    releaseTools.resolve()
+    for (const p of f.acp.prompts) p.resolve({ stopReason: 'cancelled' })
+    await interrupting.catch(() => {})
+  }
+
+  assert.equal(timedOut, false, 'session.interrupt must abort in-flight rt.tools() instead of blocking until timeout')
+  assert.equal(res?.settled, true)
+  assert.equal(f.acp.prompts.length, 0, 'session/prompt must not be dispatched after interrupt aborted during rt.tools()')
+  assert.equal(s.items.length, 0, 'cancelled pre-dispatch turn must not leave a phantom user echo')
+  assert.equal(s.seen.has('pre-prompt-tools-cancel'), false, 'cancelled pre-dispatch client_msg_id must be cleared for retry')
+})
+
+test('session.start validates permission_mode before opening a native session', async (t) => {
+  const f = await fixture(t)
+  const priorCalls = f.acp.calls.length
+  await assert.rejects(
+    f.node.peer.call('session.start', { cwd: f.cwd, assistant: true, permission_mode: 'bogusMode' }),
+    (error) => error.code === 'invalid_params',
+  )
+  assert.equal(f.acp.calls.length, priorCalls, 'invalid permission_mode must reject before calling session/new')
+  assert.equal(f.runtime.sessions.size, 0)
+  assert.deepEqual(await f.runtime.driver.listSessions(), [])
+})
+
+test('session.start rolls back session state, MCP proxy route, and native session when setup fails', async (t) => {
+  // Case 1: apply() rejects (unsupported reasoning effort) after session/new + session/load.
+  {
+    const f = await fixture(t)
+    await assert.rejects(
+      f.node.peer.call('session.start', { cwd: f.cwd, assistant: true, effort: 'unsupported-effort' }),
+      /reasoning effort/,
+    )
+    assert.equal(f.runtime.sessions.has(ID), false, 'failed start must remove session from runtime state')
+    assert.deepEqual(await f.runtime.driver.listSessions(), [])
+    assert.ok(
+      f.acp.calls.some((c) => c.method === 'session/close' && c.params?.sessionId === RAW),
+      'failed start must close the newly opened native session',
+    )
+    const loadCall = f.acp.calls.find((c) => c.method === 'session/load')
+    const server = loadCall?.params?.mcpServers?.[0]
+    assert.ok(server?.url, 'session/load should have received an MCP server route')
+    const res = await fetch(server.url, {
+      method: 'POST',
+      headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    })
+    assert.equal(res.status, 404, 'failed start must release the MCP proxy route')
+  }
+
+  // Case 2: loaded() rejects during session/load after mcp.forSession() registered a route.
+  {
+    const f = await fixture(t)
+    const origCall = f.acp.call.bind(f.acp)
+    let capturedServer
+    f.acp.call = async (method, params, timeout) => {
+      if (method === 'session/load') {
+        capturedServer = params?.mcpServers?.[0]
+        throw new Error('simulated session/load failure')
+      }
+      return origCall(method, params, timeout)
+    }
+    await assert.rejects(
+      f.node.peer.call('session.start', { cwd: f.cwd, assistant: true }),
+      /simulated session\/load failure/,
+    )
+    assert.equal(f.runtime.sessions.has(ID), false, 'failed session/load must remove session from runtime state')
+    assert.deepEqual(await f.runtime.driver.listSessions(), [])
+    assert.ok(
+      f.acp.calls.some((c) => c.method === 'session/close' && c.params?.sessionId === RAW),
+      'failed session/load must close the newly opened native session',
+    )
+    assert.ok(capturedServer?.url)
+    const res = await fetch(capturedServer.url, {
+      method: 'POST',
+      headers: Object.fromEntries(capturedServer.headers.map((h) => [h.name, h.value])),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
+    })
+    assert.equal(res.status, 404, 'failed session/load must release the MCP proxy route')
+  }
 })

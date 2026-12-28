@@ -5,9 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { currentLanguage } from "../i18n";
 import { sessionPath, setToken } from "../lib/api";
 import { PAGE, startEarlyReads } from "../lib/early-reads";
+import { openFirstScreenGate, openFirstScreenGateForRoute } from "../lib/first-screen-gate";
 import { feedCacheScope, writeFeedCache } from "../lib/feed-cache";
 import { resetManagerChoice } from "../lib/manager-choice";
-import { initialRosterRead, loadRoster, resetRoster, rosterMain, type ManagerList } from "../lib/managers";
+import { initialRosterRead, loadRoster, resetRoster, rosterMain, setRoster, type ManagerList } from "../lib/managers";
 import { getState, refreshAssistant, reset } from "../lib/store";
 import { useTranscript, type TranscriptCache } from "./chat/useTranscript";
 import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
@@ -65,7 +66,7 @@ beforeEach(() => {
   const assistant = new Promise<Response>((resolve) => { answerAssistant = resolve; });
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
     if (input === "/api/v1/managers") return roster.then((data) => Response.json(data));
-    if (input === "/api/v1/assistant" || input === "/api/v1/assistant?startup=1") return assistant;
+    if (input === "/api/v1/assistant" || input === "/api/v1/assistant?startup=1&view=main-route") return assistant;
     return new Promise<Response>(() => {});
   }));
   host = document.createElement("div");
@@ -74,12 +75,54 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  openFirstScreenGate();
   act(() => root.unmount());
   host.remove();
   reset();
   resetRoster();
   resetManagerChoice();
   vi.unstubAllGlobals();
+});
+
+it("opens the main route before the profile and never stores the hint as a profile", async () => {
+  let finish!: (response: Response) => void;
+  const held = new Promise<Response>((resolve) => { finish = resolve; });
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+    startup_route: true, manager: "assistant", main: "early", main_machine_id: "server",
+  }));
+  openFirstScreenGateForRoute({ name: "persona" });
+  const fetchProfile = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((url, init) => url === "/api/v1/assistant" ? held : fetchProfile(url, init));
+  startEarlyReads();
+  const reading = refreshAssistant();
+  await act(async () => { root.render(<PersonaAssistant onToggleSidebar={() => {}} />); });
+  expect(chat()?.getAttribute("data-chat")).toBe("server/early");
+  expect(getState().assistant).toBeNull();
+  const first = chat();
+  act(() => setRoster({ default: "assistant", managers: [{ id: "assistant", name: "Persona", online: true }] }));
+  expect(chat()).toBe(first);
+  const fullReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/v1/assistant");
+  expect(fullReads()).toHaveLength(0);
+  await act(async () => openFirstScreenGate());
+  expect(fullReads()).toHaveLength(1);
+  await act(async () => {
+    finish(Response.json({ manager: "assistant", main: "newer", machine_id: "server", conversations: [] }));
+    await reading;
+  });
+  expect(getState().assistant?.main).toBe("newer");
+  expect(chat()?.getAttribute("data-chat")).toBe("server/newer");
+});
+
+it("does not carry a startup route across a change of default assistant", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+    startup_route: true, manager: "assistant", main: "early", main_machine_id: "server",
+  }));
+  startEarlyReads();
+  void refreshAssistant();
+  await act(async () => { root.render(<PersonaAssistant onToggleSidebar={() => {}} />); });
+  expect(chat()?.getAttribute("data-chat")).toBe("server/early");
+  act(() => setRoster({ default: "other", managers: [{ id: "other", name: "Other", online: true }] }));
+  expect(chat()).toBeNull();
 });
 
 it("mounts the hinted main as soon as the roster arrives on a cold start", async () => {
@@ -115,7 +158,7 @@ it("keeps the roster's first items read when the early assistant later confirms 
     await reading;
   });
   expect(getState().assistant?.main).toBe("hinted-chat");
-  expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/v1/assistant" || url === "/api/v1/assistant?startup=1")).toHaveLength(1);
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/v1/assistant" || url === "/api/v1/assistant?startup=1&view=main-route")).toHaveLength(1);
   expect(itemsReads()).toHaveLength(1);
 });
 

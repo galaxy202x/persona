@@ -97,7 +97,7 @@ export const cancelOperation = (id: string, manager?: string) => orGone(api<unkn
 
 /** Starts installing (or upgrading) a market's extension: download and checks in the background. */
 export const startFromMarket = (market: string, extension: string, manager?: string) =>
-  api<Accepted>(`${extRoot()}/-/catalog/preview`, { method: "POST", json: { market, extension, plugin: extension, async: true }, headers: stampedHeaders(manager) }).then((r) => track(r.operation, manager));
+  api<Accepted>(`${extRoot()}/-/catalog/preview`, { method: "POST", json: { market, extension, async: true }, headers: stampedHeaders(manager) }).then((r) => track(r.operation, manager));
 /** The user agreed to the preview: the same operation goes on. */
 export const agreeTo = (pv: MarketPreview, upgradeOf?: string, manager?: string) =>
   api<Accepted>(pv.rename_from || upgradeOf ? `${extRoot()}/${enc(pv.rename_from || upgradeOf!)}/-/upgrade` : `${extRoot()}/-/install`, {

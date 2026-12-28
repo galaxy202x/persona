@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 func TestLoadConfigMachineTrust(t *testing.T) {
@@ -121,7 +122,7 @@ func TestMemberHubWorkPathDoesNotBlockAssistantPlacement(t *testing.T) {
 		paths: []pathInfo{{Via: viaHub, HubID: "member", ID: "computer"}}}
 	h.machines, h.byID[m.cfg.ID] = []*Machine{m}, m
 	for _, trust := range []string{"", "work", "personal"} {
-		h.mesh.view.Store(newTopologyView("", map[string]*topologyViewHub{"member": {Rec: &hubRecord{Machines: []recMachine{{ID: "computer", Cfg: MachineConfig{Trust: trust}}}}}}))
+		h.mesh.view.Store(federation.NewTopologyView("", map[string]*federation.ViewHub{"member": {Rec: &federation.Record{Machines: []federation.RecMachine{{ID: "computer", Cfg: MachineConfig{Trust: trust}}}}}}))
 		if got := h.defaultAssistantMachine(); got != "remote" {
 			t.Fatalf("trust %q: assistant %q, want remote", trust, got)
 		}

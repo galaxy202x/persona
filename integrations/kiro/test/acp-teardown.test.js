@@ -108,3 +108,49 @@ test('KiroAcp exit handler unrefs drainTimer, skips it when already closed, and 
   worker2.child.emit('exit', 0, null)
   assert.equal(drainTimers.length, 0, 'exit after disconnect must not leak a drainTimer')
 })
+
+test('KiroAcp.stop falls back to child.kill when process-group signaling fails with EPERM', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'kiro-acp-eperm-'))
+  const script = join(dir, 'hold-acp.mjs')
+  await writeFile(script, `
+import { createInterface } from 'node:readline'
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
+const keepAlive = setInterval(() => {}, 60_000)
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const v = JSON.parse(line)
+  if (v.method === 'initialize') {
+    send({ id: v.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+  }
+})
+process.on('SIGTERM', () => { clearInterval(keepAlive); process.exit(0) })
+`)
+  const worker = new KiroAcp({ bin: script, args: [], cwd: dir, env: process.env })
+  t.after(async () => {
+    try { worker.child.kill('SIGKILL') } catch {}
+    worker.child.stdin?.destroy()
+    worker.child.stdout?.destroy()
+    worker.child.stderr?.destroy()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
+  await worker.initialize()
+  worker.processGroup = true
+  // Force terminate() directly onto the SIGTERM path without waiting 1s for stdin EOF.
+  worker.child.stdin.end = () => { throw new Error('stdin closed') }
+
+  const origKill = process.kill.bind(process)
+  let groupAttempts = 0
+  t.mock.method(process, 'kill', (pid, sig) => {
+    if (typeof pid === 'number' && pid < 0) {
+      groupAttempts++
+      throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+    }
+    return origKill(pid, sig)
+  })
+
+  const pending = worker.call('hang', {}, 5_000)
+  await worker.stop()
+  await assert.rejects(pending, /Kiro ACP disconnected/)
+  assert.ok(groupAttempts >= 1, 'expected process-group signal attempt')
+  assert.equal(worker.closed, true)
+  assert.ok(worker.child.exitCode !== null || worker.child.signalCode !== null)
+})

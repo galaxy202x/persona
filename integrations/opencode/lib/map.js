@@ -276,10 +276,10 @@ async function loadRunningShellEvidence(queryRows, candidates, { hasPartTable, c
       }
     }
   }
-  const needPid = candidates.filter((c) => !c.pid && !deliveredNotifs.has(`${c.sid}\0${c.notificationId}`) && !settledShells.has(`${c.sid}\0${c.shellId}`))
-  if (needPid.length === 0) return { deliveredNotifs, settledShells, pidByKey }
-  const needSids = [...new Set(needPid.map((c) => c.sid))]
-  const needShIds = [...new Set(needPid.map((c) => c.shellId).filter(Boolean))]
+  const needPartEvidence = candidates.filter((c) => !deliveredNotifs.has(`${c.sid}\0${c.notificationId}`) && !settledShells.has(`${c.sid}\0${c.shellId}`))
+  if (needPartEvidence.length === 0) return { deliveredNotifs, settledShells, pidByKey }
+  const needSids = [...new Set(needPartEvidence.map((c) => c.sid))]
+  const needShIds = [...new Set(needPartEvidence.map((c) => c.shellId).filter(Boolean))]
   const needShSet = new Set(needShIds)
   let hasParts = false
   if (typeof hasPartTable === 'function') {

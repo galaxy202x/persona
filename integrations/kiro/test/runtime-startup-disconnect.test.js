@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -8,7 +8,7 @@ import { createKiroRuntime } from '../lib/runtime.js'
 
 const removeRoot = (root) => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
-async function createMockKiroBin(t, stateDir, { exitOnSetModelAttempts = [1] } = {}) {
+async function createMockKiroBin(t, stateDir, { exitOnSetModelAttempts = [1], saveOnNew = false } = {}) {
   const scriptDir = await mkdtemp(join(tmpdir(), 'kiro-start-mock-'))
   t.after(() => removeRoot(scriptDir))
   const mockBin = join(scriptDir, 'mock-kiro.mjs')
@@ -20,6 +20,7 @@ import { createInterface } from 'node:readline'
 
 const state = ${JSON.stringify(stateDir)}
 const exitAttempts = new Set(${JSON.stringify(exitOnSetModelAttempts)})
+const saveOnNew = ${JSON.stringify(saveOnNew)}
 const sessionsFile = join(state, 'sessions.json')
 const attemptsFile = join(state, 'set-model-attempts.txt')
 const argsLogFile = join(state, 'acp-args.json')
@@ -67,6 +68,11 @@ if (process.argv.includes('--list-models')) {
     } else if (method === 'session/new') {
       activeSid = randomUUID()
       activeCwd = params.cwd
+      if (saveOnNew) {
+        const list = readJSON(sessionsFile, [])
+        list.push({ sessionId: activeSid, cwd: activeCwd, title: 'New session', updatedAt: new Date().toISOString() })
+        writeFileSync(sessionsFile, JSON.stringify(list))
+      }
       write({ id, result: { sessionId: activeSid, models: modelsInfo() } })
     } else if (method === 'session/load') {
       activeSid = params.sessionId
@@ -100,7 +106,7 @@ if (process.argv.includes('--list-models')) {
   return mockBin
 }
 
-async function setupRuntime(t, { exitOnSetModelAttempts, scanMs = 5000, idleMs = 5000 } = {}) {
+async function setupRuntime(t, { exitOnSetModelAttempts, saveOnNew, scanMs = 5000, idleMs = 5000 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'kiro-start-disc-'))
   const storage = join(root, 'state')
   const home = join(root, 'home')
@@ -108,7 +114,7 @@ async function setupRuntime(t, { exitOnSetModelAttempts, scanMs = 5000, idleMs =
   const stateDir = join(root, 'mock-state')
   await Promise.all([mkdir(storage), mkdir(home), mkdir(cwd), mkdir(stateDir)])
 
-  const mockBin = await createMockKiroBin(t, stateDir, { exitOnSetModelAttempts })
+  const mockBin = await createMockKiroBin(t, stateDir, { exitOnSetModelAttempts, saveOnNew })
   const node = await startFakeNode(t, {
     strict: true,
     hub: false,
@@ -136,7 +142,7 @@ async function setupRuntime(t, { exitOnSetModelAttempts, scanMs = 5000, idleMs =
   await runtime.start()
   await node.ready
   await until('hello completed', () => node.last('runtime.sessions'))
-  return { node, cwd, stateDir }
+  return { node, cwd, stateDir, storage }
 }
 
 test('session.start without prompt rejects when ACP exits during session/set_model instead of returning a bricked session', async (t) => {
@@ -213,4 +219,59 @@ test('loaded() rejects and preserves chosen effort when reload worker exits duri
   const argsLog = JSON.parse(await readFile(join(stateDir, 'acp-args.json'), 'utf8'))
   assert.equal(argsLog.length, 3, `expected 3 worker spawns, got ${argsLog.length}`)
   assert.ok(argsLog[2].includes('high'), `worker #3 lost --effort high: ${JSON.stringify(argsLog[2])}`)
+})
+
+test('failed session.start rolls back persisted identity and permission mode so scan does not resurrect requested session_id', async (t) => {
+  const { node, cwd, stateDir, storage } = await setupRuntime(t, {
+    exitOnSetModelAttempts: [1],
+    saveOnNew: true,
+    scanMs: 5000,
+  })
+  const requestedId = 'retry-after-disconnect'
+
+  await assert.rejects(
+    node.peer.call('session.start', {
+      cwd,
+      session_id: requestedId,
+      model: 'claude-sonnet-4.6',
+      permission_mode: 'bypassPermissions',
+      prompt: 'initial prompt',
+    }),
+    /disconnected during startup/,
+  )
+
+  const persisted = JSON.parse(await readFile(join(stateDir, 'sessions.json'), 'utf8'))
+  assert.equal(persisted.length, 1)
+  const failedNativeId = persisted[0].sessionId
+
+  const identityFiles = await readdir(join(storage, 'identities')).catch(() => [])
+  assert.equal(identityFiles.includes(`${failedNativeId}.json`), false, 'orphaned identity file must be removed on rollback')
+
+  const modesRaw = await readFile(join(storage, 'modes.json'), 'utf8').catch(() => '{}')
+  assert.equal(JSON.parse(modesRaw)[failedNativeId], undefined, 'rolled-back permission mode must be removed from modes.json')
+
+  // Trigger scan() through sessions.history: the aborted native session must not be bound to requestedId
+  // and must not inherit the rolled-back bypassPermissions mode.
+  const history = await node.peer.call('sessions.history', { since: new Date(0).toISOString() })
+  assert.equal(
+    history.rows.some((r) => r.session_id === requestedId),
+    false,
+    'scan() must not resurrect a rolled-back session under requested session_id',
+  )
+  const nativeRow = history.rows.find((r) => r.session_id === `kiro-${failedNativeId}`)
+  if (nativeRow) assert.equal(nativeRow.permission_mode, 'default')
+
+  // Retrying session.start with the same session_id must perform a fresh start with the requested model and prompt.
+  const retried = await node.peer.call('session.start', {
+    cwd,
+    session_id: requestedId,
+    model: 'claude-sonnet-4.6',
+    prompt: 'initial prompt',
+  })
+  assert.equal(retried.session.session_id, requestedId)
+  assert.equal(retried.session.model, 'claude-sonnet-4.6')
+  await until('retried initial prompt settled', async () => {
+    const { items } = await node.peer.call('session.items', { session_id: requestedId })
+    return items.some((item) => item.role === 'assistant' && item.text === 'ok')
+  })
 })

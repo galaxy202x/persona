@@ -1441,7 +1441,14 @@ func (r *Runner) SendTextAs(ctx context.Context, identity, chatID, text, idempot
 	if idempotencyKey != "" {
 		args = append(args, "--idempotency-key", idempotencyKey)
 	}
-	return r.RunAs(ctx, identity, args...)
+	out, err := r.RunAs(ctx, identity, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSendEnvelope(identity, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ReplyText replies to a known message as the bot identity. Structured Markdown
@@ -1474,7 +1481,35 @@ func (r *Runner) ReplyTextAs(ctx context.Context, identity, messageID, text, ide
 	if inThread {
 		args = append(args, "--reply-in-thread")
 	}
-	return r.RunAs(ctx, identity, args...)
+	out, err := r.RunAs(ctx, identity, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSendEnvelope(identity, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// checkSendEnvelope rejects exit-0 lark-cli send/reply responses whose JSON
+// envelope reports a failure or is malformed so callers never record failed
+// deliveries as sent.
+func (r *Runner) checkSendEnvelope(identity string, out []byte) error {
+	switch cli.CheckEnvelope(out) {
+	case cli.EnvelopeInvalid:
+		return cliError(KindOther, errors.New("invalid send response JSON"))
+	case cli.EnvelopeFailed:
+		classified := classifyFailure(cli.Captured(out, nil))
+		if classified == nil {
+			classified = cliError(KindOther, errors.New("message send failed"))
+		}
+		if identity == "user" && signedOut(KindOf(classified)) {
+			r.invalidateAuth()
+		}
+		return classified
+	default:
+		return nil
+	}
 }
 
 const (

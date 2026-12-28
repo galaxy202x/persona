@@ -50,23 +50,30 @@ export struct AgentEventLine {
   @Computed get longBody(): boolean { return !!this.event.detailOnly || this.event.body.length > 140 || this.event.body.includes('\n'); }
   @Computed get ink(): ResourceColor { return this.event.tone === 'danger' ? Colors.danger : this.event.tone === 'attention' ? Colors.needs : Colors.secondary; }
   @Builder source() {
-    Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-      Row({ space: 6 }) {
-        Text() { Span(this.event.label).fontColor(Colors.activity); Span('  ' + this.event.title).fontColor(Colors.ink) }
-          .fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontWeight(FontWeight.Normal).maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
-        if (this.event.body) SymbolGlyph(this.open ? Symbols.down : Symbols.expand).fontSize('10vp').fontColor([Colors.activity])
-      }.width('100%').justifyContent(FlexAlign.Start)
-    }.width('100%').constraintSize({ minHeight: Tokens.touch }).padding(0).backgroundColor(Color.Transparent)
-      .enabled(!!this.event.body).accessibilityText([this.event.label, this.event.title].filter(Boolean).join(' · '))
-      .accessibilityStateDescription(tr(this.open ? 'work_expanded' : 'work_collapsed'))
-      .onClick(() => this.hold(() => { this.open = !this.open; }))
-      .id('chat.source.' + this.identity)
-    if (this.open && this.event.body) {
-      Column() { MarkdownText({ transcript: true, text: this.event.body, onLink: this.onLink }) }
-        .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, bottom: 5 })
-        .border({ width: { left: 1 }, color: Colors.divider }).transition(conversationDisclosure())
+    Column({ space: Tokens.spaceXs }) {
+      Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+        Row({ space: Tokens.spaceSm }) {
+          Text() { Span(this.event.label).fontColor(Colors.activity); Span('  ' + this.event.title).fontColor(Colors.ink) }
+            .fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(Tokens.typeLineHeightVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontWeight(FontWeight.Normal).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          if (this.event.body) SymbolGlyph(this.open ? Symbols.down : Symbols.expand).fontSize('10vp').fontColor([Colors.activity])
+        }.width('100%').justifyContent(FlexAlign.Start)
+      }.width('100%').constraintSize({ minHeight: Tokens.touch }).padding(0).backgroundColor(Color.Transparent)
+        .enabled(!!this.event.body).accessibilityText([this.event.label, this.event.title].filter(Boolean).join(' · '))
+        .accessibilityStateDescription(tr(this.open ? 'work_expanded' : 'work_collapsed'))
+        .onClick(() => this.hold(() => { this.open = !this.open; }))
+        .id('chat.source.' + this.identity)
+      if (this.open && this.event.body) {
+        Column() { MarkdownText({ transcript: true, text: this.event.body, onLink: this.onLink }) }
+          .width('100%').alignItems(HorizontalAlign.Start).padding({ left: Tokens.spaceM, bottom: Tokens.spaceXs })
+          .border({ width: { left: 1 }, color: Colors.divider }).transition(conversationDisclosure())
+      }
     }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+    .backgroundColor(Colors.control)
+    .borderRadius(Tokens.radiusCard)
   }
   @Builder heading() {
     Row({ space: Tokens.gap }) {

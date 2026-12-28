@@ -17,7 +17,6 @@ import {
 } from '../entry/src/main/ets/core/TodoScopeFilter.ts';
 
 import {
-  buildLabsSeenPayload,
   isConfigurationConflict,
   managerHeader
 } from '../entry/src/main/ets/core/LabsSettings.ts';
@@ -552,7 +551,6 @@ test('Labs preserves manager scope and conflict detection for remaining controls
   assert.equal(isConfigurationConflict(409, ''), true);
   assert.equal(isConfigurationConflict(200, 'configuration_conflict'), true);
   assert.equal(isConfigurationConflict(500, 'internal_error'), false);
-  assert.deepEqual(buildLabsSeenPayload(['timeline_highlights']), { labs_seen: ['timeline_highlights'] });
 });
 
 test('Core Tasks has no Labs row, reset action, seen marker, or assistant write path', () => {
@@ -752,7 +750,64 @@ test('CoreTasksView.ets and TodoWorkspacePage.ets satisfy design-system, 4-Morph
 
 test('DemoRepository advertises GA Core Tasks and serves /api/v1/tasks with ETag/304 immediately', async () => {
   const demo = new DemoRepository();
-  assert.equal((await demo.call('/api/v1/assistant')).tasks_kernel, true);
+  const assistant = await demo.call('/api/v1/assistant');
+  // The GET projection is key/value paired by index: assert no retired key lingers and every paired value lands
+  // on its own key (a removed key without its value would shift every field after it).
+  assert.equal(Object.prototype.hasOwnProperty.call(assistant, 'tasks_kernel'), false);
+  assert.equal(assistant.intelligent_ui_v1, false);
+  assert.equal(typeof assistant.settings_revision, 'string');
+  assert.equal(Array.isArray(assistant.conversations), true);
+  assert.equal(Array.isArray(assistant.labs_seen), true);
+  // Key/value pairing is index-based in Wire.payload; every present key must carry the value its declaration
+  // assigns, so assert the fields that used to shift when `tasks_kernel` was removed.
+  assert.equal(assistant.timeline_highlights, false);
+  assert.equal(assistant.intelligent_ui_v1, false);
+  assert.equal(assistant.visual_answers_density, 'auto');
+  assert.equal(assistant.todos_v2_auto_seen, 'all_autonomous');
+  assert.match(assistant.settings_revision, /^demo-settings-\d+$/);
+  assert.equal(Array.isArray(assistant.conversations), true);
+
+  // Wire.payload pairs the two arrays by index; count top-level entries in the literal key and value arrays so a
+  // removed key with its value left behind (or vice versa) fails even if the shifted fields happen to look valid.
+  const source = readFileSync(
+    new URL('../entry/src/main/ets/models/DemoRepository.ets', import.meta.url), 'utf8');
+  const start = source.indexOf("return demoRecord(\n        [\n          'main'");
+  assert.notEqual(start, -1);
+  const slice = source.slice(start);
+  const readArray = (openPos) => {
+    let depth = 0, quoted = false;
+    for (let i = openPos; i < slice.length; i += 1) {
+      const ch = slice[i];
+      if (ch === "'" && slice[i - 1] !== '\\') quoted = !quoted;
+      if (quoted) continue;
+      if (ch === '[') depth += 1;
+      else if (ch === ']') {
+        depth -= 1;
+        if (depth === 0) return slice.slice(openPos + 1, i);
+      }
+    }
+    throw new Error('unbalanced projection array');
+  };
+  const firstBracket = slice.indexOf('[');
+  const keyBody = readArray(firstBracket);
+  const afterKeys = firstBracket + keyBody.length + 1;
+  const secondBracket = slice.indexOf('[', afterKeys);
+  const valueBody = readArray(secondBracket);
+  const countEntries = (body) => {
+    let depth = 0, entries = 0, quoted = false;
+    for (const ch of body) {
+      if (ch === "'") quoted = !quoted;
+      if (quoted) continue;
+      if (ch === '[' || ch === '(' || ch === '{') depth += 1;
+      else if (ch === ']' || ch === ')' || ch === '}') depth -= 1;
+      else if (ch === ',' && depth === 0) entries += 1;
+    }
+    return entries + (body.trim() ? 1 : 0);
+  };
+  const keyCount = countEntries(keyBody);
+  const valueCount = countEntries(valueBody);
+  assert.equal(keyCount, valueCount, 'GET /assistant projection key/value arrays must be equal length');
+  assert.deepEqual(Object.keys(assistant), keyBody.match(/'([a-z0-9_]+)'/g).map((k) => k.slice(1, -1)));
   const { managers } = await demo.call('/api/v1/managers');
   assert.deepEqual(resolveTasksCapability({ roster: managers, targetManager: 'demo' }),
     { canRead: true, canWrite: true });

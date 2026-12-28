@@ -532,7 +532,11 @@ func (s *State) meetsSchemeAV07(r *LedgerRule, st *store.State, asOfDay string, 
 }
 
 func (s *State) meetsSchemeAV07With(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx) (bool, *PromotionBasis, string) {
-	if blocked, reason := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
+	return s.meetsSchemeAV07CoreWith(r, st, asOfDay, preserveCoreProfile, batch, false)
+}
+
+func (s *State) meetsSchemeAV07CoreWith(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx, ignoreConflict bool) (bool, *PromotionBasis, string) {
+	if blocked, reason := s.isRuleBlockedBySafetyGatesCoreWith(r, st, preserveCoreProfile, batch, ignoreConflict); blocked {
 		return false, nil, reason
 	}
 	mc := ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)

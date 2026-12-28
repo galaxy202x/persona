@@ -621,3 +621,125 @@ test('a newer update offer arriving while an earlier update waits on busy() is d
   assert.equal(loader.running.hash, v3.hash)
   assert.deepEqual(host.starts, ['v1', 'v3'])
 })
+
+test('repeated start() while already running or switching is idempotent and never leaks a second instance', async (t) => {
+  const { n, host, loader } = await setup(t)
+  await loader.start()
+  await n.ready
+  assert.deepEqual(host.starts, ['v1'])
+
+  // Second sequential start() while already running must be a no-op and not spawn a leaked instance.
+  await loader.start()
+  assert.deepEqual(host.starts, ['v1'], 'repeated start() must not launch a duplicate instance')
+  assert.equal(host.instances.length, 1, 'repeated start() must not leak a second runtime instance')
+
+  // start() during an in-flight package switch must not race switching with a second begin().
+  const v2 = packageOf('v2')
+  let v2Entering = false
+  let releaseV2
+  const v2Gate = new Promise((resolve) => { releaseV2 = resolve })
+  host.beforeStart = (version) => {
+    if (version !== 'v2') return
+    v2Entering = true
+    return v2Gate
+  }
+  n.offerUpdates = false
+  n.offer = v2
+  const offering = loader.offer(v2)
+  await until('v2 entering start during switch', () => v2Entering, 5000)
+  const midSwitchStart = loader.start()
+  releaseV2()
+  await Promise.all([offering, midSwitchStart])
+
+  assert.equal(loader.running.hash, v2.hash)
+  assert.deepEqual(host.starts, ['v1', 'v2'], 'start() during switch must not launch an extra instance')
+})
+
+test('start() racing an in-flight stop() waits for teardown and concurrent stop() calls coalesce', async (t) => {
+  const { n, host, loader } = await setup(t)
+  let stopEntered = false
+  let releaseStop
+  const stopGate = new Promise((resolve) => { releaseStop = resolve })
+  host.beforeStop = async () => {
+    if (stopEntered) return
+    stopEntered = true
+    await stopGate
+  }
+  await loader.start()
+  await n.ready
+
+  const stop1 = loader.stop()
+  await until('beforeStop entered', () => stopEntered, 5000)
+  let stop2Done = false
+  const stop2 = loader.stop().then(() => { stop2Done = true })
+  const restarting = loader.start()
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(stop2Done, false, 'concurrent stop() must wait for in-flight instance teardown')
+  assert.equal(host.starts.length, 1, 'start() during in-flight stop() must wait for old teardown before spawning replacement')
+
+  // Release the in-flight stop(); restarting now launches a single fresh v1 and keeps it alive.
+  releaseStop()
+  await Promise.all([stop1, stop2, restarting])
+
+  assert.equal(stop2Done, true)
+  assert.ok(loader.running, 'restarted instance must stay running after prior stop() completes')
+  assert.deepEqual(host.starts, ['v1', 'v1'])
+  assert.deepEqual(host.stops, ['v1'], 'old stop() must not tear down the restarted instance')
+})
+
+test('seeded interleaving: arbitrary start()/stop() sequences never leak or kill a restarted instance', async (t) => {
+  const { n, host, loader } = await setup(t)
+
+  // Deterministic PRNG (mulberry32).
+  let seed = 0x517cc1b7
+  const nextRand = () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let z = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    z ^= z + Math.imul(z ^ (z >>> 7), 61 | z)
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296
+  }
+
+  let delayStop = false
+  host.beforeStop = async () => {
+    if (delayStop) await new Promise((r) => setTimeout(r, 10))
+  }
+
+  for (let round = 0; round < 12; round++) {
+    delayStop = nextRand() < 0.5
+    const mode = Math.floor(nextRand() * 4)
+    if (mode === 0) {
+      // Double sequential start()
+      await loader.start()
+      const startsBefore = host.starts.length
+      await loader.start()
+      assert.equal(host.starts.length, startsBefore, `round ${round}: sequential start() spawned duplicate`)
+      assert.ok(loader.running)
+    } else if (mode === 1) {
+      // stop() followed synchronously by start()
+      await loader.start()
+      const pStop = loader.stop()
+      const pStart = loader.start()
+      await Promise.all([pStop, pStart])
+      assert.ok(loader.running, `round ${round}: stop()+start() ended without running instance`)
+      assert.equal(host.starts.length - host.stops.length, 1, `round ${round}: live instance count must be 1`)
+    } else if (mode === 2) {
+      // stop() -> start() -> stop() must end cleanly stopped with zero leaked instances
+      await loader.start()
+      const s1 = loader.stop()
+      const st = loader.start()
+      const s2 = loader.stop()
+      await Promise.all([s1, st, s2])
+      assert.equal(loader.running, undefined, `round ${round}: stop()->start()->stop() must end stopped`)
+      assert.equal(host.starts.length, host.stops.length, `round ${round}: leaked unstopped instance`)
+    } else {
+      // Concurrent double stop()
+      await loader.start()
+      await Promise.all([loader.stop(), loader.stop()])
+      assert.equal(loader.running, undefined)
+      assert.equal(host.starts.length, host.stops.length, `round ${round}: concurrent stop leaked instance`)
+    }
+  }
+  await loader.stop()
+  assert.equal(host.starts.length, host.stops.length, 'final stop must leave zero leaked instances')
+  await until('all peers closed', () => n.peers.size === 0)
+})

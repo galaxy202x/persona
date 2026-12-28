@@ -3,9 +3,9 @@
 // to someone with an Agent that can take it. The hub puts the meeting's name, time and minutes (the transcript too when
 // asked) before the owner's line and sends it to the Agent picked; each try is kept in `detail.meta.handoffs`, the
 // last one shown on the page as a row: where it went (open its conversation), or why it didn't (try again).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { api, ApiError, enc, errorText } from "../../lib/api";
+import { api, ApiError, credentialOwner, enc, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { sessionTitle, stateOf } from "../../lib/format";
 import { matches } from "../../lib/launcher-models";
 import { machineWithHub } from "../../lib/mesh";
@@ -79,17 +79,14 @@ function callError(err: unknown): string {
 
 const agentName = (h: Pick<MeetingHandoff, "title">) => h.title?.trim() || t("recording-handoff.agent");
 
-/** Picks an Agent, an optional line and whether the transcript goes too, then hands the meeting over. Opened again from
- *  a failed hand-off's Try again: its Agent and transcript choice come back picked. */
-export function RecordingHandoffDialog({
-  id,
-  agents: availableAgents,
-  hasTranscript,
-  auth,
-  again,
-  onClose,
-  onDone,
-}: {
+function managerHeader(headers: Record<string, string>): string {
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === "x-persona-manager") return v;
+  }
+  return "";
+}
+
+type RecordingHandoffDialogProps = {
   id: string;
   agents: readonly Session[];
   /** The recording still has its transcript (not trimmed, not empty): the box is offered. */
@@ -101,7 +98,30 @@ export function RecordingHandoffDialog({
   /** The hub kept the try (sent, or failed and why): the page shows it at once (its row, the only word of it) and reads
    *  the detail again. */
   onDone: (h: MeetingHandoff) => void;
-}) {
+};
+
+/** Picks an Agent, an optional line and whether the transcript goes too, then hands the meeting over. Opened again from
+ *  a failed hand-off's Try again: its Agent and transcript choice come back picked. */
+export function RecordingHandoffDialog(props: RecordingHandoffDialogProps) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const explicitToken = typeof props.auth.token === "string" ? props.auth.token : undefined;
+  const authOwner = explicitToken !== undefined && typeof props.auth.tokenOwner === "string" ? props.auth.tokenOwner : owner;
+  const manager = managerHeader(props.auth.headers);
+  const scope = JSON.stringify([props.id, authOwner, manager]);
+  return <ScopedRecordingHandoffDialog key={scope} {...props} owner={owner} explicitToken={explicitToken} />;
+}
+
+function ScopedRecordingHandoffDialog({
+  id,
+  agents: availableAgents,
+  hasTranscript,
+  auth,
+  again,
+  onClose,
+  onDone,
+  owner,
+  explicitToken,
+}: RecordingHandoffDialogProps & { owner: string; explicitToken?: string }) {
   const machines = useStore((s) => s.machines);
   // Read once when it opens: an Agent coming or going while the owner writes doesn't move the list under them.
   const [agents] = useState(() => availableAgents);
@@ -114,8 +134,25 @@ export function RecordingHandoffDialog({
   const [error, setError] = useState("");
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  const activeIdRef = useRef(id);
-  activeIdRef.current = id;
+  const epochRef = useRef(0);
+  const activeTokenRef = useRef(explicitToken);
+  activeTokenRef.current = explicitToken;
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    const epoch = ++epochRef.current;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+    abortRef.current?.abort();
+    abortRef.current = null;
+    return () => {
+      if (epochRef.current === epoch) epochRef.current += 1;
+      busyRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [explicitToken]);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -133,18 +170,30 @@ export function RecordingHandoffDialog({
 
   const send = async () => {
     if (!chosen || busyRef.current) return;
+    if (explicitToken === undefined && credentialOwner() !== owner) return;
+    const epoch = epochRef.current;
+    const requestToken = explicitToken;
+    const requestOwner = owner;
+    const isCurrent = () =>
+      mountedRef.current &&
+      epochRef.current === epoch &&
+      activeTokenRef.current === requestToken &&
+      (requestToken !== undefined || credentialOwner() === requestOwner);
     busyRef.current = true;
     const { session, title } = chosen;
     const targetId = id;
     setBusy(true);
     setError("");
+    const ac = new AbortController();
+    abortRef.current = ac;
     try {
       const r = await api<{ handoff?: MeetingHandoff }>(`/recordings/${enc(targetId)}/handoff`, {
         method: "POST",
         json: { machine_id: session.machine_id, session_id: session.session_id, title, text: text.trim(), transcript },
         ...auth,
+        signal: ac.signal,
       });
-      if (!mountedRef.current || activeIdRef.current !== targetId) return;
+      if (!isCurrent()) return;
       const h = isHandoff(r.handoff) ? r.handoff : null;
       if (h) onDone(h);
       if (h?.state === "failed") {
@@ -157,10 +206,12 @@ export function RecordingHandoffDialog({
       // No toast: the page's row says where it went, with Open.
       onClose();
     } catch (e) {
-      if (!mountedRef.current || activeIdRef.current !== targetId) return;
+      if (!isCurrent() || isAbort(e)) return;
       setError(callError(e));
       busyRef.current = false;
       setBusy(false);
+    } finally {
+      if (abortRef.current === ac) abortRef.current = null;
     }
   };
 
@@ -259,15 +310,17 @@ export function RecordingHandoffRow({ handoff, onRetry }: { handoff: MeetingHand
 
 /** The page's hand-off state: the Agents on offer, the latest try (one just made shows before the detail is read
  *  again), and the dialog. */
-export function useRecordingHandoff(meta: Record<string, unknown> | null | undefined, canHand: boolean, id?: string) {
+export function useRecordingHandoff(meta: Record<string, unknown> | null | undefined, canHand: boolean, id?: string, scope?: string) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const { sessions } = useCompleteAgentSessions(canHand);
   const machines = useStore((s) => s.machines);
   const agents = useMemo(() => meetingAgents(sessions, machines), [sessions, machines]);
-  const [madeState, setMadeState] = useState<{ id?: string; handoff: MeetingHandoff } | null>(null);
-  const made = madeState && madeState.id === id ? madeState.handoff : null;
+  const madeKey = JSON.stringify([owner, scope ?? "", id ?? ""]);
+  const [madeState, setMadeState] = useState<{ key: string; handoff: MeetingHandoff } | null>(null);
+  const made = madeState && madeState.key === madeKey ? madeState.handoff : null;
   const setMade = useCallback((handoff: MeetingHandoff | null) => {
-    setMadeState(handoff ? { id, handoff } : null);
-  }, [id]);
+    setMadeState(handoff ? { key: madeKey, handoff } : null);
+  }, [madeKey]);
   const kept = lastHandoff(meta);
   // the newer of the one made here and the detail's
   const latest = made && (!kept || Date.parse(made.at) >= Date.parse(kept.at)) ? made : kept;

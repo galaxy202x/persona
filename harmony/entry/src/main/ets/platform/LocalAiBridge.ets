@@ -128,7 +128,12 @@ function errorSummary(error: Object | undefined | null): string {
   return 'local_ai_error';
 }
 
-function withTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+function withTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  label: string,
+  onLateResolve?: (value: T) => void
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -139,7 +144,10 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): Pro
 
     work.then(
       (value: T) => {
-        if (settled) return;
+        if (settled) {
+          if (onLateResolve) onLateResolve(value);
+          return;
+        }
         settled = true;
         clearTimeout(timer);
         resolve(value);
@@ -472,7 +480,16 @@ export class LocalAiBridge {
     const epoch = this.releaseEpoch;
     const task = (async (): Promise<boolean> => {
       try {
-        const ok = await withTimeout(this.callChatInit(), LOCAL_AI_TIMEOUT_MS, 'local_chat_init_timeout');
+        const ok = await withTimeout(
+          this.callChatInit(),
+          LOCAL_AI_TIMEOUT_MS,
+          'local_chat_init_timeout',
+          (lateOk: boolean) => {
+            if (lateOk && this.releaseEpoch === epoch) {
+              this.localChatInitialized = true;
+            }
+          }
+        );
         if (this.releaseEpoch !== epoch) return false;
         this.localChatInitialized = !!ok;
         return this.localChatInitialized;
@@ -667,7 +684,19 @@ export class LocalAiBridge {
     const epoch = this.releaseEpoch;
     const task = (async (): Promise<boolean> => {
       try {
-        const ok = await withTimeout(this.callVisionInit(), LOCAL_AI_TIMEOUT_MS, 'vision_init_timeout');
+        const ok = await withTimeout(
+          this.callVisionInit(),
+          LOCAL_AI_TIMEOUT_MS,
+          'vision_init_timeout',
+          (lateOk: boolean) => {
+            if (!lateOk || !this.isVisionSearchSupported()) return;
+            if (this.releaseEpoch !== epoch) {
+              Promise.resolve(this.callVisionRelease()).catch(() => {});
+            } else {
+              this.visionInitialized = true;
+            }
+          }
+        );
         if (this.releaseEpoch !== epoch) {
           if (ok && this.isVisionSearchSupported()) {
             try { await this.callVisionRelease(); } catch (_) {}
@@ -775,25 +804,33 @@ export class LocalAiBridge {
           }
         }
         if (!this.isHubCurrent(cleanHub, epoch)) return false;
+        const cleanupStaleVisionInsert = async (): Promise<void> => {
+          const live = this.manifestByHub.get(cleanHub) || [];
+          const reindexed = live.some(
+            (item: VisualIndexedImageEntry) => item.imagePath === imagePath && item.scope === scope
+          );
+          if (!reindexed && this.isVisionSearchSupported()) {
+            try {
+              await this.callVisionDelete(imagePath, scope);
+            } catch (_) {}
+          }
+        };
         try {
           await withTimeout(
             this.callVisionInsert(imagePath, scope),
             LOCAL_AI_TIMEOUT_MS,
-            'vision_insert_timeout'
+            'vision_insert_timeout',
+            () => {
+              if (!this.isHubCurrent(cleanHub, epoch)) {
+                void cleanupStaleVisionInsert();
+              }
+            }
           );
         } catch (err) {
           this.lastError = errorSummary(err as Object);
         }
         if (!this.isHubCurrent(cleanHub, epoch)) {
-          const live = this.manifestByHub.get(cleanHub) || [];
-          const reindexed = live.some(
-            (item: VisualIndexedImageEntry) => item.imagePath === imagePath && item.scope === scope
-          );
-          if (!reindexed) {
-            try {
-              await this.callVisionDelete(imagePath, scope);
-            } catch (_) {}
-          }
+          await cleanupStaleVisionInsert();
           return false;
         }
       }

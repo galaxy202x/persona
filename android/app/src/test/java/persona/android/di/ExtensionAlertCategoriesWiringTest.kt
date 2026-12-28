@@ -92,9 +92,8 @@ class ExtensionAlertCategoriesWiringTest {
             provider.contains("firstOrNull { it.id == key.connectionId }") && provider.contains("connectionOrNull"),
         )
         assertTrue(
-            "the per-group fetch must build HttpExtensionManagement on the group connection with the legacy-base rule",
+            "the per-group fetch must build HttpExtensionManagement on the group connection",
             provider.contains("HttpExtensionManagement(") &&
-                provider.contains("legacy = \"extensions\" !in connection.serverFeatures.value") &&
                 provider.contains(".notificationCategories()"),
         )
     }

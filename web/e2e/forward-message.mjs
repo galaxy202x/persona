@@ -281,12 +281,11 @@ async function sendNote(page, where, expect) {
   }
   if (!sent) fail(`${where}: nothing reached the hub`);
   if (sent.machine_id !== expect.mid || sent.session_id !== expect.sid) fail(`${where}: sent to ${sent.machine_id}/${sent.session_id}`);
-  // the tag's and the link's old names until the hub says it takes the new ones (lib/compatibility.ts messageForHub)
   const head = new RegExp(
-    `^<(persona|jarvis)-context kind="forward" title="Forwarded from Claude · [^"]+" url="(persona|jarvis)://session/macbook/${REVIEW}\\?at=[^"]+" msg="[^"]+" role="agent" author="Claude" chat="[^"]+" project="[^"]+" machine="MacBook" time="\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(Z|[+-]\\d\\d:\\d\\d)">\\n${REPLY}`,
+    `^<persona-context kind="forward" title="Forwarded from Claude · [^"]+" url="persona://session/macbook/${REVIEW}\\?at=[^"]+" msg="[^"]+" role="agent" author="Claude" chat="[^"]+" project="[^"]+" machine="MacBook" time="\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(Z|[+-]\\d\\d:\\d\\d)">\\n${REPLY}`,
   );
   if (!head.test(sent.text)) fail(`${where}: the block is not the shared format: ${sent.text.slice(0, 400)}`);
-  if (!/<\/(persona|jarvis)-context>\n\n/.test(sent.text) || !sent.text.endsWith(`-context>\n\n${expect.note}`)) fail(`${where}: the note does not follow the block: ${sent.text.slice(-200)}`);
+  if (!/<\/persona-context>\n\n/.test(sent.text) || !sent.text.endsWith(`-context>\n\n${expect.note}`)) fail(`${where}: the note does not follow the block: ${sent.text.slice(-200)}`);
   ok(`${where}: the hub got the forward block, then the note`);
   // the sent bubble, once the transcript has it (the fake hub writes it in a moment later)
   const bubble = page.locator("main [data-user-bubble]:not([data-send-state])").filter({ hasText: expect.note }).last();

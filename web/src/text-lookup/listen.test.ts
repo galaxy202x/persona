@@ -284,6 +284,89 @@ describe("the page listener", () => {
     await vi.waitFor(() => expect(calls).toEqual(["state", "state"]));
     stop();
   });
+
+  it("discards an in-flight state response that resolves after the text_lookup feature disappears", async () => {
+    vi.useFakeTimers();
+    let features = ["text_lookup"];
+    let resolveState!: (s: LookupState) => void;
+    const opened: string[] = [];
+    const hub = new Map<string, Set<() => void>>();
+    const stop = startTextLookup({
+      features: () => features,
+      api: {
+        state: () => new Promise<LookupState>((resolve) => { resolveState = resolve; }),
+        lookup: async () => ({ found: false, word: "", senses: [], saved: false }),
+        save: async () => ({}),
+        remove: async () => ({}),
+      },
+      open: (hit) => opened.push(hit.word),
+      delay: 0,
+      onHub: (type, fn) => {
+        const set = hub.get(type) ?? new Set();
+        set.add(fn as () => void);
+        hub.set(type, set);
+        return () => set.delete(fn as () => void);
+      },
+      onWindow: () => () => {},
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resolveState).toBeTypeOf("function");
+    // Hub reconnects without text_lookup while the initial api.state() is still pending.
+    features = [];
+    hub.get("hello")?.forEach((fn) => fn());
+    expect(lookupSnapshot()?.available).toBe(false);
+
+    resolveState(READY);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lookupSnapshot()?.available).toBe(false);
+    clickWord("hello");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(opened).toEqual([]);
+    stop();
+  });
+
+  it("cancels a pending click timer when pointer listeners are torn down", async () => {
+    vi.useFakeTimers();
+    let state: LookupState = READY;
+    const opened: string[] = [];
+    const hub = new Set<() => void>();
+    const stop = startTextLookup({
+      features: () => ["text_lookup"],
+      api: {
+        state: async () => state,
+        lookup: async () => ({ found: false, word: "", senses: [], saved: false }),
+        save: async () => ({}),
+        remove: async () => ({}),
+      },
+      open: (hit) => opened.push(hit.word),
+      delay: 60,
+      onHub: (type, fn) => {
+        if (type === TEXT_LOOKUP_CHANGED) hub.add(fn as () => void);
+        return () => {};
+      },
+      onWindow: () => () => {},
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lookupSnapshot()?.available).toBe(true);
+    clickWord("hello");
+
+    // Provider briefly drops and returns before the click delay elapses.
+    state = { available: false, underline_saved: false, words: [] };
+    hub.forEach((fn) => fn());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lookupSnapshot()?.available).toBe(false);
+
+    state = READY;
+    hub.forEach((fn) => fn());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lookupSnapshot()?.available).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(90);
+    expect(opened).toEqual([]);
+    stop();
+  });
 });
 
 describe("the saved-word underline from the listener", () => {

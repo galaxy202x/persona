@@ -38,11 +38,8 @@ const runtime = {
   },
   files: {
     OpenMode: { READ_ONLY: 0, NOFOLLOW: 1 },
-    lstatSync(path) { return { isSymbolicLink: () => path === runtime.link, isDirectory: () => !path.endsWith('.png'),
+    async lstat(path) { return { isSymbolicLink: () => path === runtime.link, isDirectory: () => !path.endsWith('.png'),
       isFile: () => path.endsWith('.png'), size: runtime.size }; },
-    openSync(uri, mode) { assert.equal(mode, 1); return { fd: uri }; },
-    statSync(fd) { return { isFile: () => true, size: runtime.size }; },
-    closeSync() { runtime.closed++; },
     async open(uri, mode) { assert.equal(mode, 1); return { fd: uri }; },
     async stat() { return { isFile: () => true, size: runtime.size }; },
     async close() { runtime.closed++; }
@@ -705,30 +702,30 @@ test('receiver catches synchronous SDK errors and closes every grant including t
   assert.equal((await ShareReceiver.readPayload(want)).hasContent, false);
 });
 
-test('mixed-case app authority and authority-free sandbox spellings denote a single file', () => {
+test('mixed-case app authority and authority-free sandbox spellings denote a single file', async () => {
   const bundle = 'org.Example.App';
   const qualified = local.replace(ctx.applicationInfo.name, bundle);
   const bare = local.replace(ctx.applicationInfo.name, '');
-  for (const uri of [qualified, bare]) assert.ok(access.validHandoffFiles([uri], bundle, [ctx.filesDir]));
-  assert.equal(access.validHandoffFiles([qualified, bare], bundle, [ctx.filesDir]), false);
+  for (const uri of [qualified, bare]) assert.ok(await access.validHandoffFiles([uri], bundle, [ctx.filesDir]));
+  assert.equal(await access.validHandoffFiles([qualified, bare], bundle, [ctx.filesDir]), false);
 });
 
-test('outgoing provider and sandbox descriptors share one budget before any SharedData is created', t => {
+test('outgoing provider and sandbox descriptors share one budget before any SharedData is created', async t => {
   native.nativeHarmonyShare.resolveWindowId({ getHostContext: () => ctx, getWindowName: () => 'main' });
   const created = t.mock.method(runtime.system, 'SharedData');
-  const closed = t.mock.method(runtime.files, 'closeSync');
+  const closed = t.mock.method(runtime.files, 'close');
   const build = uris => native.buildMultiRecordSharedData(share.buildMultiRecordShareBundle(false, 'Review', '', '',
     uris.map(uri => ({ uri, utd: 'general.file' })), ctx.applicationInfo.name));
   runtime.size = access.MAX_SHARE_FILE_BYTES + 1;
-  assert.equal(native.buildFileSharedData('image/png', photo, 'Review'), undefined);
+  assert.equal(await native.buildFileSharedData('image/png', photo, 'Review'), undefined);
   runtime.size = access.MAX_SHARE_FILE_BYTES;
-  assert.equal(build([photo, pdf, photo.replace('/1/', '/2/')]), undefined);
-  assert.equal(build([local, photo, pdf]), undefined);
+  assert.equal(await build([photo, pdf, photo.replace('/1/', '/2/')]), undefined);
+  assert.equal(await build([local, photo, pdf]), undefined);
   assert.equal(closed.mock.callCount(), 6);
   assert.equal(created.mock.callCount(), 0);
-  assert.equal(build([photo, local]).records.length, 2);
-  t.mock.method(runtime.files, 'statSync', () => { throw new Error('grant lost'); });
-  assert.equal(native.buildFileSharedData('image/png', photo, 'Review'), undefined);
+  assert.equal((await build([photo, local])).records.length, 2);
+  t.mock.method(runtime.files, 'stat', async () => { throw new Error('grant lost'); });
+  assert.equal(await native.buildFileSharedData('image/png', photo, 'Review'), undefined);
   assert.equal(closed.mock.callCount(), 8);
   assert.equal(created.mock.callCount(), 1);
   runtime.size = 128;
@@ -762,9 +759,9 @@ test('stale callbacks cannot invoke providers in the background or after resume;
 test('native file export validates the live sandbox, and absent or throwing capabilities fail closed', async () => {
   const controller = native.nativeHarmonyShare;
   controller.resolveWindowId({ getHostContext: () => ctx, getWindowName: () => 'main' });
-  assert.ok(native.buildFileSharedData('image/png', local, 'Review'));
+  assert.ok(await native.buildFileSharedData('image/png', local, 'Review'));
   runtime.link = ctx.filesDir + '/review';
-  assert.equal(native.buildFileSharedData('image/png', local, 'Review'), undefined);
+  assert.equal(await native.buildFileSharedData('image/png', local, 'Review'), undefined);
   runtime.link = '';
   globalThis.canIUse = cap => cap === 'SystemCapability.Collaboration.HarmonyShare';
   assert.equal(native.buildTextSharedData('Review', 'hello'), undefined);

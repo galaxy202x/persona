@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/federation"
+	"github.com/nwverse/persona/server/internal/hub/federation/voice"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/peercount"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
@@ -40,18 +41,14 @@ const (
 	// the member's local voice subprocess querying sessions/machines while the primary is online but its voice is
 	// unavailable). Stripped unconditionally from client requests and trusted only from a paired member of this group.
 	hdrPeerLocal = "X-Persona-Peer-Local"
-	// The primary's verdict on a forwarded request's credential (federation/peer_identity.go).
-	hdrPeerAuth     = federation.PeerAuthHeader
-	peerAuthRefused = federation.PeerAuthRefused
 )
 
-type meshTTLKey struct{}
 type incomingPeerKey struct{}
 
 // Only acceptPeerStream can put a connection on the peer listener.
 type incomingPeerConn struct {
 	net.Conn
-	link *peerLink
+	link *federation.Link
 }
 
 // forwardedLocalKey marks a peer-forwarded request that originated on a member hub's own loopback with its master token.
@@ -150,7 +147,7 @@ func (h *Hub) startPeerServer(ctx context.Context) {
 }
 
 // acceptPeerStream takes a stream the other hub opened: one connection to this hub's peer server.
-func (h *Hub) acceptPeerStream(l *peerLink, id string) error {
+func (h *Hub) acceptPeerStream(l *federation.Link, id string) error {
 	ms := &h.mesh
 	ms.mu.Lock()
 	ps := ms.server
@@ -184,7 +181,7 @@ func (p *peerCopyPool) Get() []byte  { return p.pool.Get().(*[32 << 10]byte)[:] 
 func (p *peerCopyPool) Put(b []byte) { p.pool.Put((*[32 << 10]byte)(b)) }
 
 // Proxy HTTP/1.1 over streams opened on this link.
-func (h *Hub) setupPeerHTTP(l *peerLink) {
+func (h *Hub) setupPeerHTTP(l *federation.Link) {
 	l.Transport = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return l.DialStream(ctx)
@@ -197,7 +194,7 @@ func (h *Hub) setupPeerHTTP(l *peerLink) {
 		BufferPool: &peerCopyBuffers,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", "peer", "peer"
-			compat.SetHeader(pr.Out.Header, hdrPeerTTL, strconv.Itoa(meshTTLOf(pr.In.Context())-1))
+			compat.SetHeader(pr.Out.Header, hdrPeerTTL, strconv.Itoa(federation.TTL(pr.In.Context())-1))
 			pr.Out.Header.Del("X-Forwarded-For")
 		},
 		Transport:      l.Transport,
@@ -233,32 +230,25 @@ func (h *Hub) meshLoopError(w http.ResponseWriter, r *http.Request) {
 	writeCode(w, http.StatusLoopDetected, "mesh_loop", i18n.T(h.requestLang(r), "hub-peer_http.loop"), nil)
 }
 
-func meshTTLOf(ctx context.Context) int {
-	if n, ok := ctx.Value(meshTTLKey{}).(int); ok {
-		return n
-	}
-	return meshTTL
-}
-
 // Only the authenticated peer listener accepts these forwarding headers.
 func (h *Hub) servePeerHTTP(w http.ResponseWriter, r *http.Request) {
-	for _, header := range [...]string{hdrPeerTTL, hdrPeerSource, hdrPeerNode, hdrPeerTunnel, hdrPeerClient, hdrPeerFrom, hdrPeerLocal, hdrPeerAuth} {
+	for _, header := range [...]string{hdrPeerTTL, hdrPeerSource, hdrPeerNode, hdrPeerTunnel, hdrPeerClient, hdrPeerFrom, hdrPeerLocal, federation.PeerAuthHeader} {
 		if compat.HeaderConflict(r.Header, header) {
 			writeErr(w, http.StatusBadRequest, errors.New("conflicting peer headers"))
 			return
 		}
 	}
-	incoming, _ := r.Context().Value(incomingPeerKey{}).(*peerLink)
-	if incoming != nil && !h.activePeer(incoming) {
-		writeErr(w, http.StatusForbidden, errLinkUnpaired)
+	incoming, _ := r.Context().Value(incomingPeerKey{}).(*federation.Link)
+	if incoming != nil && !h.peerComponent().ActivePeer(incoming) {
+		writeErr(w, http.StatusForbidden, federation.ErrLinkUnpaired)
 		return
 	}
 	ttl, err := strconv.Atoi(compat.Header(r.Header, hdrPeerTTL))
-	if err != nil || ttl <= 0 || ttl > meshTTL {
+	if err != nil || ttl <= 0 || ttl > federation.MeshTTL {
 		h.meshLoopError(w, r)
 		return
 	}
-	r = r.WithContext(context.WithValue(r.Context(), meshTTLKey{}, ttl))
+	r = r.WithContext(federation.WithTTL(r.Context(), ttl))
 	if target := compat.Header(r.Header, hdrPeerNode); target != "" {
 		// Reject a node stream that has returned to its opener, including requests from legacy members.
 		if compat.Header(r.Header, hdrPeerFrom) == h.hubID() {
@@ -294,9 +284,9 @@ func (h *Hub) servePeerHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("not a request another hub may pass on"))
 		return
 	}
-	if !h.isCenter() {
+	if !h.peerComponent().IsCenter() {
 		compat.DelHeader(r.Header, hdrPeerLocal)
-		compat.DelHeader(r.Header, hdrPeerAuth)
+		compat.DelHeader(r.Header, federation.PeerAuthHeader)
 		h.forwardToCenter(w, r) // on the way to the center
 		return
 	}
@@ -309,14 +299,14 @@ func (h *Hub) servePeerHTTP(w http.ResponseWriter, r *http.Request) {
 	compat.DelHeader(r.Header, hdrPeerSource)
 	compat.DelHeader(r.Header, hdrPeerTTL)
 	compat.DelHeader(r.Header, hdrPeerLocal)
-	compat.DelHeader(r.Header, hdrPeerAuth)
+	compat.DelHeader(r.Header, federation.PeerAuthHeader)
 	r.RemoteAddr = net.JoinHostPort(fs.ip.String(), "0")
 	if fs.tls {
 		r.TLS = &tls.ConnectionState{HandshakeComplete: true} // it reached the member over TLS
 	}
 	r = r.WithContext(context.WithValue(r.Context(), forwardedKey{}, fs))
 	if localHub != "" && fs.src == sourceLAN && incoming != nil && localHub == incoming.HubID && r.Header.Get("Authorization") == "" {
-		if rec := h.recordOf(localHub); rec != nil && rec.Center == h.hubID() {
+		if rec := h.peerComponent().RecordOf(localHub); rec != nil && rec.Center == h.hubID() {
 			r = r.WithContext(context.WithValue(r.Context(), forwardedLocalKey{}, true))
 		}
 	}
@@ -348,8 +338,8 @@ func (h *Hub) meshForwardTo(w http.ResponseWriter, r *http.Request, to string) b
 	if l == nil || l.Proxy == nil {
 		return false
 	}
-	from, _ := r.Context().Value(incomingPeerKey{}).(*peerLink)
-	if meshTTLOf(r.Context()) <= 1 || from != nil && from.HubID == l.HubID {
+	from, _ := r.Context().Value(incomingPeerKey{}).(*federation.Link)
+	if federation.TTL(r.Context()) <= 1 || from != nil && from.HubID == l.HubID {
 		h.meshLoopError(w, r)
 		return true
 	}
@@ -363,7 +353,7 @@ func (h *Hub) meshForwardTo(w http.ResponseWriter, r *http.Request, to string) b
 // Members serve health, administration, mesh links, and their own machine pairing endpoints.
 func (h *Hub) servedByMember(r *http.Request) bool {
 	switch r.URL.Path {
-	case "/api/v1/health", "/api/v1/ready", "/api/v1/health/deep", link.Path, link.StreamPath, peerPath, peerPairPath, "/api/v1/auth/pair-codes":
+	case "/api/v1/health", "/api/v1/ready", "/api/v1/health/deep", link.Path, link.StreamPath, federation.PeerPath, federation.PeerPairPath, "/api/v1/auth/pair-codes":
 		return true
 	case "/api/v1/auth/tokens":
 		// A persona-link trading this hub's code for its credential (a code made for one of its link machines).
@@ -380,7 +370,7 @@ func (h *Hub) servedByMember(r *http.Request) bool {
 // Pass the observed source to the primary and charge public authentication failures at ingress.
 func (h *Hub) memberForward(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !h.isMember() || h.servedByMember(r) {
+		if !h.peerComponent().IsMember() || h.servedByMember(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -420,7 +410,7 @@ func (h *Hub) memberForward(next http.Handler) http.Handler {
 		compat.DelHeader(forward.Header, hdrPeerClient)
 		compat.DelHeader(forward.Header, hdrPeerFrom)
 		compat.DelHeader(forward.Header, hdrPeerLocal)
-		compat.DelHeader(forward.Header, hdrPeerAuth)
+		compat.DelHeader(forward.Header, federation.PeerAuthHeader)
 		compat.SetHeader(forward.Header, hdrPeerSource, kind+" "+ip.Unmap().String()+" "+tlsWord)
 		var to toClient
 		if h.fromThisMachine(r) {
@@ -455,10 +445,10 @@ func (h *Hub) memberForward(next http.Handler) http.Handler {
 				return h.chargeRefusal(w, r, ext)
 			}
 		}
-		if extID, leaf, ok := isVoiceExtensionPath(r.URL.Path); ok {
-			h.serveMemberVoiceRoute(cw, r, forward, next, extID, leaf)
-		} else if key, ok := isExtensionListRequest(r); ok {
-			h.serveMemberExtensionList(cw, r, forward, key)
+		if extID, leaf, ok := extwire.VoiceExtensionPath(r.URL.Path); ok {
+			h.peerComponent().ServeMemberVoiceRoute(cw, r, forward, next, extID, leaf)
+		} else if key, ok := voice.ListRequest(r); ok {
+			h.peerComponent().ServeMemberExtensionList(cw, r, forward, key)
 		} else {
 			h.forwardToCenter(cw, forward)
 		}
@@ -580,10 +570,10 @@ func finishUpgrade(res *http.Response) error {
 	if !ok {
 		return nil // an intermediate hop: the hub that forwarded it for its client still reads the verdict
 	}
-	if raw := res.Header.Get(hdrPeerAuth); raw != "" && to.verdict != nil {
+	if raw := res.Header.Get(federation.PeerAuthHeader); raw != "" && to.verdict != nil {
 		to.verdict(raw)
 	}
-	res.Header.Del(hdrPeerAuth)
+	res.Header.Del(federation.PeerAuthHeader)
 	if to.protocol != "" && res.Header.Get("Sec-WebSocket-Protocol") == "" {
 		res.Header.Set("Sec-WebSocket-Protocol", to.protocol)
 	}
@@ -592,7 +582,7 @@ func finishUpgrade(res *http.Response) error {
 
 // forwardToCenter passes a request on toward the center, or answers 503 center_unreachable.
 func (h *Hub) forwardToCenter(w http.ResponseWriter, r *http.Request) {
-	c := h.centerID()
+	c := h.peerComponent().CenterID()
 	if h.meshForwardTo(w, r, c) {
 		return
 	}
@@ -726,14 +716,14 @@ func (c *codeWriter) WriteHeader(code int) {
 		return
 	}
 	if code < http.StatusOK && code != http.StatusSwitchingProtocols { // informational: the final answer follows
-		c.Header().Del(hdrPeerAuth)
+		c.Header().Del(federation.PeerAuthHeader)
 		c.ResponseWriter.WriteHeader(code)
 		return
 	}
 	refused := false
-	if raw := c.Header().Get(hdrPeerAuth); raw != "" {
-		c.Header().Del(hdrPeerAuth)
-		if raw == peerAuthRefused {
+	if raw := c.Header().Get(federation.PeerAuthHeader); raw != "" {
+		c.Header().Del(federation.PeerAuthHeader)
+		if raw == federation.PeerAuthRefused {
 			refused = true
 		} else if c.onPeerAuth != nil {
 			if id, ok := federation.DecodePeerAuth(raw); ok {
@@ -766,11 +756,6 @@ func (c *codeWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 // ResponseController follows Unwrap to flush the underlying stream.
 func (c *codeWriter) Flush() { _ = http.NewResponseController(c.ResponseWriter).Flush() }
 
-// dropProxiedApps cuts every request this hub is passing on (the center changed).
-func (h *Hub) dropProxiedApps() {
-	h.peerComponent().DropProxied()
-}
-
 // registerPeerAdmin mounts the signed-in administrator peers/mesh/routes endpoints through the federation package,
 // which owns registration, request validation and error mapping (docs/archive/operations/plan-hub-mesh.md 2.7).
 func (h *Hub) registerPeerAdmin(mux *http.ServeMux) {
@@ -780,17 +765,17 @@ func (h *Hub) registerPeerAdmin(mux *http.ServeMux) {
 // peerAdminDeps binds the federation admin routes to this Hub's pairing, mesh and HTTP-framing state.
 func (h *Hub) peerAdminDeps() federation.AdminDeps {
 	return federation.AdminDeps{
-		Peers:            func() []peerItem { return h.peerComponent().PeerItems() },
+		Peers:            func() []federation.PeerItem { return h.peerComponent().PeerItems() },
 		Discovered:       h.discoveredHubs,
-		Join:             h.joinPeer,
-		NewCode:          h.newPeerCode,
-		Unpair:           h.unpairPeer,
-		LinkTo:           h.peerLinkTo,
-		WaitMesh:         h.meshWait,
+		Join:             h.peerComponent().JoinPeer,
+		NewCode:          h.peerComponent().NewPeerCode,
+		Unpair:           h.peerComponent().UnpairPeer,
+		LinkTo:           h.peerComponent().PeerLinkTo,
+		WaitMesh:         h.peerComponent().Wait,
 		HubID:            h.hubID,
 		InGroup:          h.inGroup,
-		SetCenter:        h.setCenter,
-		CenterOffline:    errCenterOffline,
+		SetCenter:        h.peerComponent().SetCenter,
+		CenterOffline:    federation.ErrCenterOffline,
 		WriteMeshSummary: func(w http.ResponseWriter) { writeJSON(w, h.meshSummary()) },
 		Routes:           func() federation.MeshRoutes { return h.peerComponent().MeshRoutes() },
 		CLIAuthorized: func(r *http.Request) bool {
@@ -808,18 +793,18 @@ func (h *Hub) peerAdminDeps() federation.AdminDeps {
 
 // meshSummary is GET /api/v1/admin/mesh: this hub's role, the center, the term, and every hub of the group.
 func (h *Hub) meshSummary() map[string]any {
-	g, self, role := h.group(), h.hubID(), "center"
+	g, self, role := h.peerComponent().Group(), h.hubID(), "center"
 	if g.Center != self {
 		role = "member"
 	}
 	center := map[string]any{"hub_id": g.Center, "name": h.hubNameOf(g.Center), "online": g.Center == self || h.topologyView().Reachable(g.Center)}
-	hubs := []meshHubItem{}
+	hubs := []federation.MeshHubItem{}
 	for _, mh := range h.meshHubs() {
-		it := meshHubItem{HubID: mh.HubID, Name: mh.Name, Role: "member", Online: mh.Online, Self: mh.Self}
+		it := federation.MeshHubItem{HubID: mh.HubID, Name: mh.Name, Role: "member", Online: mh.Online, Self: mh.Self}
 		if mh.Center {
 			it.Role = "center"
 		}
-		_, it.Paired = h.pairedWith(mh.HubID)
+		_, it.Paired = h.peerComponent().PairedWith(mh.HubID)
 		hubs = append(hubs, it)
 	}
 	return map[string]any{"role": role, "center": center, "term": g.Term, "hubs": hubs}
@@ -827,7 +812,7 @@ func (h *Hub) meshSummary() map[string]any {
 
 // inGroup: hub is paired with this one, or can be reached (through another hub of the group).
 func (h *Hub) inGroup(hub string) bool {
-	_, ok := h.pairedWith(hub)
+	_, ok := h.peerComponent().PairedWith(hub)
 	return ok || h.topologyView().Reachable(hub)
 }
 
@@ -866,8 +851,6 @@ func (h *Hub) routeMachines() []federation.RouteMachine {
 // still needs TLS. Nothing on such a link is encrypted or pinned: the peer credential, the apps' requests a member
 // passes on (with their credentials) and node streams can be read and changed on the way. The credentials each hub
 // issued the other are all that is checked.
-
-var errPlainNotAllowed = federation.ErrPlainNotAllowed
 
 // plainRules is mesh.plaintext.allow parsed. Each entry is one of:
 //   - "*": every address;
@@ -1036,7 +1019,7 @@ func (h *Hub) plainPeerAllowed(ip netip.Addr) bool {
 
 // plainPeerRequest: a plaintext request for pairing or a link (and nothing else) from an allowed address.
 func (h *Hub) plainPeerRequest(r *http.Request) bool {
-	if r.TLS != nil || (r.URL.Path != peerPath && r.URL.Path != peerPairPath) {
+	if r.TLS != nil || (r.URL.Path != federation.PeerPath && r.URL.Path != federation.PeerPairPath) {
 		return false
 	}
 	if _, passed := forwardedOf(r); passed { // a member's link stream: never a pairing or a link of its own
@@ -1117,7 +1100,7 @@ func (h *Hub) plainPeerDial(ctx context.Context, d *net.Dialer, network, addr st
 		ips = []netip.Addr{ip}
 	} else {
 		if !h.plainPeersOn() {
-			return nil, errPlainNotAllowed
+			return nil, federation.ErrPlainNotAllowed
 		}
 		byName = h.plainPeerRules().matchName(host)
 		if ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host); err != nil {
@@ -1136,7 +1119,7 @@ func (h *Hub) plainPeerDial(ctx context.Context, d *net.Dialer, network, addr st
 		errs = append(errs, err)
 	}
 	if len(errs) == 0 {
-		return nil, errPlainNotAllowed
+		return nil, federation.ErrPlainNotAllowed
 	}
 	return nil, errors.Join(errs...)
 }

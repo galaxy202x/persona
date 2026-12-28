@@ -196,10 +196,13 @@ export function sessionRevisionFingerprint(
   full?: string,
   hydratedItemId: string = '',
   history: string = '',
+  selectedItem?: TranscriptItem,
 ): string {
   const entry = sessionRevisionEntry(itemId);
   if (entry === undefined) return '';
-  const selected = items.find((item: TranscriptItem) => item.id === itemId);
+  const selected = selectedItem !== undefined && selectedItem.id === itemId
+    ? selectedItem
+    : items.find((item: TranscriptItem) => item.id === itemId);
   if (selected === undefined) return '';
   const parts: string[] = ['item', fingerprintPart(selected, full, hydratedItemId)];
   if (history) parts.push('history', history);

@@ -21,7 +21,7 @@ const hooks = registerHooks({
       return { url: 'wave86:platform', shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
-      const ext = specifier.includes('/core/') ? '.ts' : '.ets';
+      const ext = (specifier.includes('/core/') || specifier === './BundleInfoCache') ? '.ts' : '.ets';
       return { url: new URL(specifier + ext, context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ts') && specifier.startsWith('.') && !specifier.endsWith('.ts')) {

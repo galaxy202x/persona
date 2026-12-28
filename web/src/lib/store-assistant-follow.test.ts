@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recentConversations } from "./conversation-origins";
 import { chooseManager } from "./manager-choice";
 import { applyCompleteSessions, connect, disconnect, getSession, getState, refreshAssistant, reset, upsertSession } from "./store";
-import { buildSessionTaskIndex, taskBadge } from "./tasks";
+import { buildSessionTaskIndex } from "./tasks";
+import { taskBadge } from "./task-badge";
 import { t } from "../i18n";
 import type { BackgroundTask, Item, Session } from "./types";
 

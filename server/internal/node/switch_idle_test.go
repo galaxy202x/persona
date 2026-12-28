@@ -116,7 +116,7 @@ func TestSwitchIdleWithoutAHerdrServer(t *testing.T) {
 			}
 			stopHerdr(t, n, others...)
 			if tc.last != "" {
-				n.hostAgents = map[string][]host.Agent{host.Herdr: {claudeIn("w1:p1", sidB, tc.last)}}
+				n.hostBook.AcceptAnswer(host.Herdr, 1, []host.Agent{claudeIn("w1:p1", sidB, tc.last)}, nil)
 			}
 			if pid := os.Getpid(); tc.claude != "" {
 				writeTranscript(t, n.home, cwd, sidA, time.Now(), `{"type":"custom-title","customTitle":"x"}`)
@@ -159,7 +159,7 @@ func TestNoHerdrServerIsNoEvidenceForCleanUp(t *testing.T) {
 	if err := n.refreshHostInventory(t.Context(), true); err == nil || errors.Is(err, host.ErrNotRunning) {
 		t.Fatalf("the strict inventory: %v, want it refused", err)
 	}
-	if n.workspaceLaunchStopped(t.Context(), cwd, sidA, true) || (localWorkspaceHost{n}).Refresh(t.Context()) == nil {
+	if n.workspaceLaunchStopped(t.Context(), cwd, sidA, true, false) || (localWorkspaceHost{n}).Refresh(t.Context()) == nil {
 		t.Fatal("a launch was called stopped, or a workspace removal went on")
 	}
 	if runtime.GOOS != "linux" {

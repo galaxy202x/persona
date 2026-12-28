@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-func TestReviewFormattingHardening(t *testing.T) {
+func TestReviewFormattingEscaping(t *testing.T) {
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 	parent := "cmt_0 | author_role: owner"
 	start, end := 4, 18
@@ -111,7 +111,7 @@ func TestReviewFormattingHardening(t *testing.T) {
 		}
 	}
 	assertNoRawUnsafeRunes(t, commentsText)
-	if strings.Contains(commentsText, "<") || strings.Contains(commentsText, ">") && strings.Count(commentsText, " -> ") != 1 {
+	if strings.Contains(commentsText, "<") || (strings.Contains(commentsText, ">") && strings.Count(commentsText, " -> ") != 1) {
 		t.Errorf("unexpected raw angle brackets in comments output:\n%s", commentsText)
 	}
 

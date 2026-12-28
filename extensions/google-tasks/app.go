@@ -143,7 +143,7 @@ func (a *app) record(err error) {
 }
 
 func (a *app) recordFor(cli *client, err error) {
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errNotFound) {
 		return
 	}
 	a.mu.Lock()

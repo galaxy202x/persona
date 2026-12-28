@@ -365,12 +365,21 @@ func TestDirectionTreeHighPriorityBypassesStreamingStormBackoff(t *testing.T) {
 
 	// Drive the session-only burst backoff all the way up to 15s.
 	g := directionTreeGateFor(key)
+	now := time.Now()
+	g.now = func() time.Time { return now }
 	for range 6 {
 		_ = g.NextDelay(time.Second, true)
 		g.MarkSyncDone()
 	}
 	if d := g.NextDelay(time.Second, true); d != 15*time.Second {
 		t.Fatalf("expected 15s backoff under streaming storm, got %v", d)
+	}
+
+	for range 100 {
+		PrepareDirectionTreeSoonLocked(key, time.Second, nil, true, false)
+	}
+	if d := g.NextDelay(time.Second, false); d != 15*time.Second {
+		t.Fatalf("routine notifications reset backoff to %v", d)
 	}
 
 	// Arm a real 15s timer (as if a session storm just scheduled a long-backoff rebuild).
@@ -390,7 +399,7 @@ func TestDirectionTreeHighPriorityBypassesStreamingStormBackoff(t *testing.T) {
 	// Simulate a high-priority business trigger (todo mutation / conversation delete / due-wake)
 	// arriving while the 15s session timer is already armed.
 	start := time.Now()
-	PrepareDirectionTreeSoonLocked(key, 150*time.Millisecond, &timer, armed)
+	PrepareDirectionTreeSoonLocked(key, 150*time.Millisecond, &timer, armed, true)
 	mu.Unlock()
 
 	select {
@@ -409,8 +418,7 @@ func TestDirectionTreeHighPriorityBypassesStreamingStormBackoff(t *testing.T) {
 	}
 	// Session trigger after MarkSyncDone starts fresh at 1s and then backs off again.
 	g.MarkSyncDone()
-	NoteSessionTreeTrigger(key)
-	PrepareDirectionTreeSoonLocked(key, time.Second, nil, false)
+	PrepareDirectionTreeSoonLocked(key, time.Second, nil, false, false)
 	if got := g.NextDelay(time.Second, false); got != time.Second {
 		t.Fatalf("first session trigger after priority sync = %v, want 1s", got)
 	}

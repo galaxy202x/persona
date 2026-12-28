@@ -95,28 +95,39 @@ func validRequestID(id string) error {
 	return nil
 }
 
-func openWriteStore(dir string) (*writeStore, error) {
+func resolveWriteStorePath(dir string) (string, error) {
 	if dir == "" {
-		return newWriteStore(""), nil
+		return "", nil
 	}
 	if info, err := os.Lstat(dir); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return nil, errors.New("Karakeep data directory must be a real directory")
+			return "", errors.New("Karakeep data directory must be a real directory")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return "", err
 	}
 	if info, err := os.Lstat(dir); err != nil {
-		return nil, err
+		return "", err
 	} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, errors.New("Karakeep data directory must be a real directory")
+		return "", errors.New("Karakeep data directory must be a real directory")
 	}
 	path, err := pluginkit.JoinUnder(dir, "write-receipts.json")
 	if err != nil {
-		return nil, errors.New("Karakeep write receipts path is invalid")
+		return "", errors.New("Karakeep write receipts path is invalid")
+	}
+	return path, nil
+}
+
+func openWriteStore(dir string) (*writeStore, error) {
+	path, err := resolveWriteStorePath(dir)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return newWriteStore(""), nil
 	}
 	s := newWriteStore(path)
 	lstatInfo, err := os.Lstat(s.path)

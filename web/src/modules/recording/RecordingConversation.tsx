@@ -458,16 +458,41 @@ export function MeetingPrivate({ meeting }: { meeting: MeetingState }) {
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<boolean | undefined>(undefined);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setShown(undefined);
+    setError("");
+  }, [meeting.setPrivate]);
   if (!meeting.meeting) return null;
   const value = shown ?? meeting.private;
   const change = async (next: boolean) => {
+    if (busyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(true); setError(""); setShown(next);
     try {
       await meeting.setPrivate(next);
     } catch (err) {
-      setError(errorText(err));
+      if (mountedRef.current && scopeEpochRef.current === epoch) setError(errorText(err));
     } finally {
-      setShown(undefined); setBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        setShown(undefined);
+        setBusy(false);
+      }
     }
   };
   return (
@@ -499,6 +524,24 @@ export function MeetingAttendance({ detail, rec, meeting }: { detail: KBDetail; 
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<"listener" | "participant" | undefined>(undefined);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setShown(undefined);
+    setError("");
+  }, [detail.id, meeting.setAttendance]);
   const running = meetingRunning(detail.meta, meeting.room);
   const listenOnly = !meeting.canSpeak && !!meeting.speakUnavailable;
   if (!meeting.on || !(meeting.canSpeak || listenOnly) || !running) return null;
@@ -512,14 +555,21 @@ export function MeetingAttendance({ detail, rec, meeting }: { detail: KBDetail; 
       ? t(stored === "participant" ? "recording.attendance_captions_answering" : "recording.attendance_unavailable_realtime_refused")
     : meeting.speakUnavailable === "voice_outdated" ? t("recording.attendance_unavailable_voice_outdated") : t("recording.attendance_unavailable");
   const change = async (next: boolean) => {
+    if (busyRef.current || listenOnly) return;
+    const epoch = scopeEpochRef.current;
     const target: "listener" | "participant" = next ? "participant" : "listener";
+    busyRef.current = true;
     setBusy(true); setError(""); setShown(target);
     try {
       await meeting.setAttendance(target);
     } catch (err) {
-      setError(errorText(err));
+      if (mountedRef.current && scopeEpochRef.current === epoch) setError(errorText(err));
     } finally {
-      setShown(undefined); setBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        setShown(undefined);
+        setBusy(false);
+      }
     }
   };
   return (
@@ -545,7 +595,7 @@ export function MeetingAttendance({ detail, rec, meeting }: { detail: KBDetail; 
 /** A conversation's items for the thread, read again whenever `tick` moves or its transcript grows. */
 function useThread(conv: MeetingConversation | undefined, tick: number, auth: Auth, current: () => boolean) {
   const [page, setPage] = useState<{ key: string; items: Item[]; more: boolean } | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ key: string; message: string }>({ key: "", message: "" });
   const [grew, setGrew] = useState(0);
   const mid = conv?.machine_id ?? "", sid = conv?.session_id ?? "";
   const key = mid && sid ? `${mid}/${sid}` : "";
@@ -562,14 +612,15 @@ function useThread(conv: MeetingConversation | undefined, tick: number, auth: Au
   }, [key, mid, sid]);
   useEffect(() => {
     if (!key) return;
+    const ac = new AbortController();
     let alive = true;
     // Session routes go to the conversation's own manager: no manager header of the page's.
-    api<ItemsPage>(`${sessionPath(mid, sid)}/items?${THREAD_PAGE}`, { token: auth.token, tokenOwner: auth.tokenOwner, dedupe: false })
-      .then((p) => { if (alive && current()) { setPage({ key, items: p.items ?? [], more: !!p.has_more }); setError(""); } })
-      .catch((err) => { if (alive && current()) setError(errorText(err)); });
-    return () => { alive = false; };
+    api<ItemsPage>(`${sessionPath(mid, sid)}/items?${THREAD_PAGE}`, { token: auth.token, tokenOwner: auth.tokenOwner, dedupe: false, signal: ac.signal })
+      .then((p) => { if (alive && !ac.signal.aborted && current()) { setPage({ key, items: p.items ?? [], more: !!p.has_more }); setError({ key, message: "" }); } })
+      .catch((err) => { if (alive && !ac.signal.aborted && current()) setError({ key, message: errorText(err) }); });
+    return () => { alive = false; ac.abort(); };
   }, [key, mid, sid, tick, grew, rowRev, auth.token, auth.tokenOwner, current]);
-  return { items: page?.key === key ? page.items : null, more: page?.key === key && page.more, error };
+  return { items: page?.key === key ? page.items : null, more: page?.key === key && page.more, error: error.key === key ? error.message : "" };
 }
 
 const ROOM_PROBLEMS = ["runtime_unsupported", "node_too_old", "machine_offline", "start_failed"];
@@ -888,14 +939,35 @@ function FollowupComposer({ id, auth, current, manager, onMade }: { id: string; 
   const [error, setError] = useState("");
   const op = useRef("");
   const sending = useRef(false);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      sending.current = false;
+      op.current = "";
+    };
+  }, []);
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    sending.current = false;
+    op.current = "";
+    setText("");
+    setBusy(false);
+    setError("");
+  }, [id, manager]);
   const send = async () => {
     const words = text.trim();
     if (!words || sending.current) return;
+    const epoch = scopeEpochRef.current;
     sending.current = true;
     if (!op.current) op.current = uuid();
     setBusy(true); setError("");
     try {
       const r = await api<{ followup?: unknown }>(`/recordings/${enc(id)}/followup`, { method: "POST", json: { id: op.current, text: words }, ...auth });
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       const made = meetingConversation(r.followup);
       if (!made) {
         // A 2xx without the follow-up (the hub's receipt: the first call is still running, or its answer is unknown):
@@ -909,11 +981,14 @@ function FollowupComposer({ id, auth, current, manager, onMade }: { id: string; 
       onMade(made);
       navigate(conversationPage(made.session_id, made.machine_id, manager));
     } catch (err) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) op.current = "";
       if (current()) setError(followupError(err));
     } finally {
-      sending.current = false;
-      setBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        sending.current = false;
+        setBusy(false);
+      }
     }
   };
   return (

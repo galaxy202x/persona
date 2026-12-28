@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -933,4 +934,112 @@ func TestCuaDisconnectDoesNotReplayWrites(t *testing.T) {
 			t.Fatalf("%s was replayed or returned an unexpected error: %v", tool, err)
 		}
 	}
+}
+
+// Concurrent cold-start calls against an older cua-driver binary without `mcp` support must all receive
+// errCuaMCPUnsupported (never errCuaMCPEnded) so write tools fall back cleanly to one-shot CLI without
+// spawning duplicate failing MCP children.
+func TestCuaMCPConcurrentUnsupportedFallsBackCleanly(t *testing.T) {
+	t.Run("ConcurrentPoolCallWriteFallback", func(t *testing.T) {
+		resetCuaTestState(t)
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$1" in
+status) echo "Cua Driver daemon is running"; exit 0 ;;
+mcp) echo "unknown subcommand mcp" >&2; exit 2 ;;
+call)
+  tool="$4"; input=$(cat)
+  printf '{"legacy": true, "tool": "%s", "input": %s}\n' "$tool" "$input" ;;
+esac
+`
+		bin := fakeexe.Write(t, filepath.Join(dir, "cua-driver"), script)
+
+		probeStarted := make(chan struct{})
+		releaseProbe := make(chan struct{})
+		var mcpStarts atomic.Int32
+		origStart := defaultCuaMCPPool.startCmd
+		defaultCuaMCPPool.startCmd = func(b string) *exec.Cmd {
+			if mcpStarts.Add(1) == 1 {
+				close(probeStarted)
+				<-releaseProbe
+			}
+			return origStart(b)
+		}
+		t.Cleanup(func() { defaultCuaMCPPool.startCmd = origStart })
+
+		ctx := context.Background()
+		type callRes struct {
+			res *proto.ComputerResult
+			err error
+		}
+		res1 := make(chan callRes, 1)
+		res2 := make(chan callRes, 1)
+
+		go func() {
+			r, err := CuaStarter(nil).Call(ctx, bin, "s1", "run_steps", map[string]any{}, false, nil)
+			res1 <- callRes{res: r, err: err}
+		}()
+
+		select {
+		case <-probeStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first caller never started MCP probe")
+		}
+
+		go func() {
+			r, err := CuaStarter(nil).Call(ctx, bin, "s2", "run_script", map[string]any{"script": "return 1"}, false, nil)
+			res2 <- callRes{res: r, err: err}
+		}()
+
+		// Wait until the second caller has acquired the same pool client and is queued behind ensureMu.
+		deadline := time.After(5 * time.Second)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			defaultCuaMCPPool.mu.Lock()
+			c := defaultCuaMCPPool.clients[bin]
+			defaultCuaMCPPool.mu.Unlock()
+			if c != nil {
+				c.mu.Lock()
+				n := c.inFlight
+				c.mu.Unlock()
+				if n >= 2 {
+					break
+				}
+			}
+			select {
+			case <-tick.C:
+			case <-deadline:
+				close(releaseProbe)
+				t.Fatal("second caller never acquired shared MCP client")
+			}
+		}
+
+		close(releaseProbe)
+		r1, r2 := <-res1, <-res2
+		if r1.err != nil || r1.res == nil || !strings.Contains(string(r1.res.Output), `"legacy": true`) {
+			t.Fatalf("caller 1 fallback failed: res=%+v err=%v", r1.res, r1.err)
+		}
+		if r2.err != nil || r2.res == nil || !strings.Contains(string(r2.res.Output), `"legacy": true`) {
+			t.Fatalf("caller 2 write fallback failed: res=%+v err=%v", r2.res, r2.err)
+		}
+		if got := mcpStarts.Load(); got != 1 {
+			t.Fatalf("spawned %d failing MCP probe processes, want 1", got)
+		}
+	})
+
+	t.Run("AcquireAfterUnsupportedCloseReturnsUnsupported", func(t *testing.T) {
+		resetCuaTestState(t)
+		client := newCuaMCPClient("legacy-bin", cuaBinSig{}, time.Minute, 5*time.Second, func(string) *exec.Cmd {
+			return exec.Command("/bin/sh", "-c", "exit 2")
+		})
+		ctx := context.Background()
+		if _, _, err := client.call(ctx, "run_steps", nil); !errors.Is(err, errCuaMCPUnsupported) {
+			t.Fatalf("first call err = %v, want errCuaMCPUnsupported", err)
+		}
+		client.close()
+		if _, _, err := client.call(ctx, "run_script", nil); !errors.Is(err, errCuaMCPUnsupported) {
+			t.Fatalf("second call after unsupported close = %v, want errCuaMCPUnsupported", err)
+		}
+	})
 }

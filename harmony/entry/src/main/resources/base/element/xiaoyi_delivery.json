@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "xiaoyi_delivery_waiting",
+      "value": "Queued for delivery. Open Persona to check the message."
+    },
+    {
+      "name": "xiaoyi_delivery_failed",
+      "value": "Delivery failed. Open Persona to review the message."
+    },
+    {
+      "name": "xiaoyi_delivery_pending",
+      "value": "Persona is processing the message. Check the conversation for delivery."
+    },
+    {
+      "name": "xiaoyi_delivery_unknown",
+      "value": "Delivery is unconfirmed. Check the conversation in Persona before sending again."
+    },
+    {
+      "name": "xiaoyi_delivery_answer_pending",
+      "value": "The reply is not final. Open Persona to follow the conversation."
+    },
+    {
+      "name": "xiaoyi_delivery_draft",
+      "value": "Open Persona to put this note in a draft. Nothing has been sent."
+    },
+    {
+      "name": "xiaoyi_draft_too_long",
+      "value": "This note is too long for a draft link. Shorten it or paste the full note in Persona. Nothing was sent."
+    }
+  ]
+}

@@ -117,6 +117,9 @@ func instanceURL(raw string) (string, error) {
 }
 
 func (a *app) record(gen uint64, err error) {
+	if err != nil && errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if gen != a.gen {
@@ -133,12 +136,15 @@ func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	state := "ok"
+	token := ""
 	if a.client == nil || a.client.token == "" || a.client.base == "" {
 		state = "not_configured"
+	} else {
+		token = a.client.token
 	}
 	out := map[string]any{"state": state, "account": "Graft 冲突雷达与合并证明"}
 	if a.lastErr != nil {
-		out["error"] = clipText(a.lastErr.Error(), 200)
+		out["error"] = clipText(redactSecrets(a.lastErr.Error(), token), 200)
 		switch {
 		case errors.Is(a.lastErr, errToken):
 			out["state"] = "not_signed_in"

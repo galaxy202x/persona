@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -231,7 +232,7 @@ func AdminPage(dir string, embedded fs.FS) http.Handler {
 		}
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		file := name
-		if st, err := fs.Stat(site, name); err != nil || st.IsDir() || strings.HasPrefix(path.Base(name), ".") {
+		if HasHiddenPathSegment(name) || !IsStaticFile(site, name) {
 			if strings.HasPrefix(name, "admin/assets/") {
 				http.NotFound(w, r)
 				return
@@ -263,6 +264,18 @@ func AdminPage(dir string, embedded fs.FS) http.Handler {
 	})
 }
 
+// HasHiddenPathSegment reports whether any slash-separated segment of a cleaned
+// static path starts with a leading dot (such as ".git" or ".hidden").
+func HasHiddenPathSegment(name string) bool {
+	return slices.ContainsFunc(strings.Split(name, "/"), func(seg string) bool { return strings.HasPrefix(seg, ".") })
+}
+
+// IsStaticFile reports whether name exists in site and is not a directory.
+func IsStaticFile(site fs.FS, name string) bool {
+	st, err := fs.Stat(site, name)
+	return err == nil && !st.IsDir()
+}
+
 // RemoveMachineEntry takes the machine entry out of hub.json; found is false when it was not there.
 func RemoveMachineEntry(dir, id string) (bool, error) {
 	found := false
@@ -287,22 +300,134 @@ func RemoveMachineEntry(dir, id string) (bool, error) {
 	return found, err
 }
 
-// ForwardedHTTPS reports whether a reverse proxy indicated the client spoke HTTPS to it.
+// ForwardedHTTPS reports whether the immediate reverse proxy indicated the client spoke HTTPS to it.
+// Only the rightmost proxy-appended entry is trusted so an HTTP client cannot spoof an earlier hop,
+// and malformed RFC 7239 Forwarded quoting or duplicate proto parameters fail closed.
 func ForwardedHTTPS(r *http.Request) bool {
-	if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
-		first, _, _ := strings.Cut(v, ",")
-		return strings.EqualFold(strings.TrimSpace(first), "https")
+	if proto, ok := lastHeaderListToken(r.Header.Values("X-Forwarded-Proto")); ok {
+		return strings.EqualFold(proto, "https")
 	}
-	for _, v := range r.Header.Values("Forwarded") {
-		element, _, _ := strings.Cut(v, ",")
-		for _, pair := range strings.Split(element, ";") {
-			k, val, ok := strings.Cut(strings.TrimSpace(pair), "=")
-			if ok && strings.EqualFold(strings.TrimSpace(k), "proto") {
-				return strings.EqualFold(strings.Trim(strings.TrimSpace(val), `"`), "https")
-			}
+	element, ok := lastForwardedElement(r.Header.Values("Forwarded"))
+	if !ok {
+		return false
+	}
+	pairs, ok := splitUnquoted(element, ';')
+	if !ok {
+		return false
+	}
+	seenProto := false
+	isHTTPS := false
+	for _, pair := range pairs {
+		k, rawVal, hasEq := strings.Cut(strings.TrimSpace(pair), "=")
+		if !hasEq || !strings.EqualFold(strings.TrimSpace(k), "proto") {
+			continue
+		}
+		if seenProto {
+			return false
+		}
+		val, valid := unquoteForwardedValue(rawVal)
+		if !valid {
+			return false
+		}
+		seenProto = true
+		isHTTPS = strings.EqualFold(val, "https")
+	}
+	return isHTTPS
+}
+
+func lastHeaderListToken(values []string) (string, bool) {
+	for i := len(values) - 1; i >= 0; i-- {
+		v := strings.TrimSpace(values[i])
+		if v == "" {
+			continue
+		}
+		if comma := strings.LastIndexByte(v, ','); comma >= 0 {
+			return strings.TrimSpace(v[comma+1:]), true
+		}
+		return v, true
+	}
+	return "", false
+}
+
+func lastForwardedElement(values []string) (string, bool) {
+	var last string
+	found := false
+	for _, raw := range values {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		parts, ok := splitUnquoted(v, ',')
+		if !ok {
+			return "", false
+		}
+		last = strings.TrimSpace(parts[len(parts)-1])
+		found = true
+	}
+	return last, found
+}
+
+func splitUnquoted(s string, sep byte) ([]string, bool) {
+	var parts []string
+	start := 0
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case escaped:
+			escaped = false
+		case inQuote && s[i] == '\\':
+			escaped = true
+		case s[i] == '"':
+			inQuote = !inQuote
+		case !inQuote && s[i] == sep:
+			parts = append(parts, s[start:i])
+			start = i + 1
 		}
 	}
-	return false
+	if inQuote || escaped {
+		return nil, false
+	}
+	return append(parts, s[start:]), true
+}
+
+func unquoteForwardedValue(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", false
+	}
+	if v[0] != '"' {
+		if strings.ContainsAny(v, `"\`) {
+			return "", false
+		}
+		return v, true
+	}
+	if len(v) < 2 || v[len(v)-1] != '"' {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(v) - 2)
+	escaped := false
+	for i := 1; i < len(v)-1; i++ {
+		c := v[i]
+		if escaped {
+			b.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			return "", false
+		}
+		b.WriteByte(c)
+	}
+	if escaped {
+		return "", false
+	}
+	return b.String(), true
 }
 
 // WebSignInBase validates the page URL for browser sign-in pairing links.

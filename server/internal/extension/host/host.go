@@ -736,13 +736,11 @@ func (p *Proc) call(ctx context.Context, generation uint64, method string, param
 	defer cancel()
 	err := s.peer.Call(cctx, method, params, out)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		p.strike(method + " timed out")
+		p.strike(s, method+" timed out")
 		return newCallTimeout(p.spec.Name, method, timeout)
 	}
 	if err == nil {
-		p.mu.Lock()
-		p.strikes.Reset()
-		p.mu.Unlock()
+		p.clearStrikes(s)
 	}
 	return err
 }
@@ -758,11 +756,12 @@ func (p *Proc) Notify(event string, params any) error {
 	return s.peer.Notify(event, params)
 }
 
-// strike counts a timeout or a missed ping; enough in a row restart the program.
-func (p *Proc) strike(why string) {
+// strike counts a timeout on session s; enough in a row restart the program. Strikes from a superseded session are
+// ignored so timeouts from a dying run cannot penalize or kill its replacement.
+func (p *Proc) strike(s *session, why string) {
 	p.mu.Lock()
 	kill := p.kill
-	if kill == nil || p.sess == nil {
+	if kill == nil || p.sess == nil || p.sess != s {
 		p.mu.Unlock()
 		return
 	}
@@ -775,6 +774,15 @@ func (p *Proc) strike(why string) {
 		p.note("%s, %d times in a row: restarting it", why, n)
 		kill()
 	}
+}
+
+// clearStrikes resets consecutive timeout strikes only if s is still the active session.
+func (p *Proc) clearStrikes(s *session) {
+	p.mu.Lock()
+	if p.sess == s {
+		p.strikes.Reset()
+	}
+	p.mu.Unlock()
 }
 
 // BeginHTTP is a request about to be relayed to the plugin's HTTP side: a plugin started by requests is started and

@@ -313,6 +313,26 @@
       "value": "Okay, I did not do it. What would you like instead?"
     },
     {
+      "name": "urgent_call_turn_sending",
+      "value": "Sending…"
+    },
+    {
+      "name": "urgent_call_turn_held",
+      "value": "Saved for later delivery."
+    },
+    {
+      "name": "urgent_call_turn_failed",
+      "value": "Could not send. Try again."
+    },
+    {
+      "name": "urgent_call_turn_settled",
+      "value": "This request is no longer pending."
+    },
+    {
+      "name": "urgent_call_turn_unknown",
+      "value": "Delivery is unconfirmed. Check the conversation before trying again."
+    },
+    {
       "name": "urgent_call_done_prompt",
       "value": "Done. Anything else?"
     },

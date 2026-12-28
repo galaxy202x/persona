@@ -89,7 +89,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			}
 		}
 		page, err := cl.search(ctx, in.Query, in.Cursor)
-		a.record(err)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}
@@ -114,11 +114,11 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		page, err := cl.page(ctx, in.ID)
 		if err != nil {
-			a.record(err)
+			a.recordFor(cl, err)
 			return "", err
 		}
 		lines, err := readBlocksWithClient(ctx, cl, in.ID, 0)
-		a.record(err)
+		a.recordFor(cl, err)
 		if err != nil {
 			return "", err
 		}

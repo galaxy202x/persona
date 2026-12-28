@@ -333,7 +333,14 @@ The values of each `kind` have not been checked against a real relay: the mappin
 
 The manager shows gateway accounts alongside each computer's samples using "Collection and merging" above.
 
-- Codex gateway entries stay separate from computer samples. The gateway-local account ID identifies a source entry and cannot identify the upstream Codex account across sources.
+- Codex gateway entries stay separate from computer samples in the manager's inventory. A gateway-local account ID identifies a source entry and cannot identify the upstream account across sources.
+- A generic feed can carry a public `account_label` alongside the account name. The label is for display only.
+  When one hub reads another hub's ordinary usage response, the display can show a forwarded local subscription once
+  (#45370). The source must report `local: true`, a sample time and the same opaque row ID as a unique keyed computer
+  account of the same provider. All active windows must agree on model, duration and reset, including a timed plan window.
+  The row keeps the computer's ID and launchers, lists both sources and uses the gateway title and freshest usable reading.
+  A tie keeps the computer's reading. Failed, ambiguous, partial or conflicting matches stay separate, as do two stale readings.
+  Older feeds can omit the label and forwarding metadata. Antigravity keeps its existing per-scope reconciliation.
 - For other providers, two different accounts in the same gateway stay separate even when their reset times match.
 - A merged account takes the newest sample's numbers and lists its sources: the computers that read it, by name (`machines`), and the gateway's name; the line under the popover title reads "MacBook · Relay"; with only one source, just that one. Never a word like "this computer": the clients run on phones and other computers, where it would point at the wrong device (#1907). Against an older hub that only sends `local`, every client says "Computer" (zh-Hans 电脑, ja コンピューター) instead.
 - When a gateway's **read fails, its last answer is kept and marked out of date**, so accounts do not disappear; dropped after 3 days. `problem` says why, from the source's error code, and the popover words it (the admin page's "Usage sources" gives the exact reason):

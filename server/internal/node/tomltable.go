@@ -5,11 +5,12 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
 )
 
 // Table-aware TOML for the few keys the app edits in a file it does not own (Grok's config.toml, grokconfig.go):
 // `table.key` is read and written line by line, so every other line, table, array of tables and comment stays as it
-// was. A key without a dot is a top-level key and goes through tomlSet, Codex's helper, unchanged.
+// was. A key without a dot is a top-level key and goes through codexmodel.TomlSet, Codex's helper, unchanged.
 
 var (
 	tomlHeader      = lazyre.New(`^\s*\[\s*([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*\]\s*(?:#.*)?$`)
@@ -152,7 +153,7 @@ func tomlValues(text string) map[string]any {
 		if l.key == "" || l.inner || l.table == "[[" {
 			continue
 		}
-		if v, ok := tomlScalar(l.value); ok {
+		if v, ok := codexmodel.TomlScalar(l.value); ok {
 			out[joinKey(l.table, l.key)] = v
 		}
 	}
@@ -160,16 +161,16 @@ func tomlValues(text string) map[string]any {
 }
 
 // tomlSetDotted sets (or, with nil / "", removes) `table.key`. An existing line is replaced in place; a new key goes
-// after the table's last line, and a missing table is added at the end of the file. A key with no dot is tomlSet's.
+// after the table's last line, and a missing table is added at the end of the file. A key with no dot is codexmodel.TomlSet's.
 // A table written inline (`ui = { … }`) is refused: adding [ui] next to it would make the file invalid.
 func tomlSetDotted(text, dotted string, value any) (string, error) {
 	cut := strings.LastIndex(dotted, ".")
 	if cut < 0 {
-		return tomlSet(text, dotted, value), nil
+		return codexmodel.TomlSet(text, dotted, value), nil
 	}
 	table, key := dotted[:cut], dotted[cut+1:]
 	remove := value == nil || value == ""
-	line := key + " = " + tomlValue(value)
+	line := key + " = " + codexmodel.TomlValue(value)
 	lines := strings.Split(text, "\n")
 	scan := tomlScan(lines)
 
@@ -201,7 +202,7 @@ func tomlSetDotted(text, dotted string, value any) (string, error) {
 				return strings.Join(append(lines[:i:i], lines[valEnd:]...), "\n"), nil
 			}
 			m := tomlDottedKV.FindStringSubmatch(lines[i])
-			out := append(append(append([]string{}, lines[:i]...), m[1]+m[2]+" = "+tomlValue(value)), lines[valEnd:]...)
+			out := append(append(append([]string{}, lines[:i]...), m[1]+m[2]+" = "+codexmodel.TomlValue(value)), lines[valEnd:]...)
 			return strings.Join(out, "\n"), nil
 		}
 		if full == table || strings.HasPrefix(table, full+".") {
@@ -226,7 +227,7 @@ func tomlSetDotted(text, dotted string, value any) (string, error) {
 			rel = strings.TrimPrefix(dotted, parent+".")
 		}
 		indent := tomlDottedKV.FindStringSubmatch(lines[dotted0])[1]
-		out := append(append(append([]string{}, lines[:at]...), indent+rel+" = "+tomlValue(value)), lines[at:]...)
+		out := append(append(append([]string{}, lines[:at]...), indent+rel+" = "+codexmodel.TomlValue(value)), lines[at:]...)
 		return strings.Join(out, "\n"), nil
 	}
 	if header >= 0 {

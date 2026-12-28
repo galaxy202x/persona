@@ -3,8 +3,9 @@
 // own file; the rest of tracks.ts (the track API's writes, SPACE.md, categories, extension trust and the pure helpers)
 // loads with the space pages and the sidebar's Spaces section.
 import { useSyncExternalStore } from "react";
-import { api, ApiError } from "./api";
+import { api, ApiError, credentialOwner, onCredentialChange } from "./api";
 import { afterFirstMessages, isFirstScreenGateOpen } from "./first-screen-gate";
+import { onDefaultManager, onManagerChoice, shownManager } from "./manager-choice";
 import { onHubEvent } from "./store";
 import type { Track } from "./tracks";
 
@@ -28,29 +29,68 @@ type TracksState = { tracks: Track[] | null; supported: boolean | null };
 let state: TracksState = { tracks: null, supported: null };
 const listeners = new Set<() => void>();
 let loading: Promise<void> | null = null;
+let generation = 0;
 let helloOff: (() => void) | null = null;
 let visOff: (() => void) | null = null;
+
+function currentScope(): string {
+  const owner = typeof credentialOwner === "function" ? credentialOwner() : "";
+  const manager = typeof shownManager === "function" ? shownManager() : "";
+  return `${owner}\u0000${manager}`;
+}
+
+let activeScope = currentScope();
 
 function set(next: TracksState) {
   state = next;
   listeners.forEach((l) => l());
 }
 
+function syncScope() {
+  const next = currentScope();
+  if (next === activeScope) return;
+  activeScope = next;
+  generation++;
+  loading = null;
+  if (state.tracks !== null || state.supported !== null) {
+    set({ tracks: null, supported: null });
+  }
+  if (listeners.size && isFirstScreenGateOpen()) void loadTracks();
+}
+
+if (typeof onCredentialChange === "function") onCredentialChange(syncScope);
+if (typeof onManagerChoice === "function") onManagerChoice(syncScope);
+if (typeof onDefaultManager === "function") onDefaultManager(syncScope);
+
 /** Reads the tracks again. A failed read keeps what was known; an assistant without tracks hides the section. */
 export function loadTracks(): Promise<void> {
-  loading ??= listTracks()
-    .then((tracks) => set({ tracks, supported: true }))
+  syncScope();
+  if (loading) return loading;
+  const gen = generation;
+  const scope = activeScope;
+  const req = listTracks()
+    .then((tracks) => {
+      if (gen !== generation || scope !== currentScope()) return;
+      set({ tracks, supported: true });
+    })
     .catch((e) => {
-      if (e instanceof TracksUnsupported || (e instanceof ApiError && (e.status === 404 || e.status === 405))) set({ tracks: null, supported: false });
+      if (gen !== generation || scope !== currentScope()) return;
+      if (e instanceof TracksUnsupported || (e instanceof ApiError && (e.status === 404 || e.status === 405))) {
+        set({ tracks: null, supported: false });
+      }
     })
     .finally(() => {
-      loading = null;
+      if (loading === req) loading = null;
     });
-  return loading;
+  loading = req;
+  return req;
 }
 
 /** A track the page just created or changed, shown at once (the hub's answer), before the next read. */
 export function noteTrack(track: Track) {
+  syncScope();
+  generation++;
+  loading = null;
   const list = state.tracks ?? [];
   const at = list.findIndex((x) => x.slug === track.slug);
   set({ tracks: at < 0 ? [...list, track] : list.map((x, i) => (i === at ? track : x)), supported: true });
@@ -110,6 +150,8 @@ export function resetTracksForTest() {
   helloOff = null;
   visOff?.();
   visOff = null;
+  generation++;
+  activeScope = currentScope();
   loading = null;
   listeners.clear();
   state = { tracks: null, supported: null };

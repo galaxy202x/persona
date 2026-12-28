@@ -136,20 +136,21 @@ func TestSceneRecallOverflowsStayReachable(t *testing.T) {
 
 func TestStandingPinRechecksScopeAndSpeaker(t *testing.T) {
 	no := false
-	original, _, _ := FromWire(wire.MemoryEntry{ID: "rule", Status: "active", Domain: "work", Text: "first", SpeakerVerified: &no})
+	original, _, _ := FromWire(wire.MemoryEntry{ID: "rule", Status: "active", Standing: true, Domain: "work", Text: "first", SpeakerVerified: &no})
 	var pins Pins
 	pins.Open("machine", "session", "").Remember([]Entry{original}, []proto.AssistantEntry{original.Assistant("")})
-	changed, _, _ := FromWire(wire.MemoryEntry{ID: "rule", Status: "active", Domain: "work", Text: "next"})
-	got := pins.Open("machine", "session", "").Select([]Entry{changed})
+	same, _, _ := FromWire(wire.MemoryEntry{ID: "rule", Status: "active", Standing: true, Domain: "work", Text: "first", SpeakerVerified: &no})
+	got := pins.Open("machine", "session", "").Select([]Entry{same})
 	if len(got) != 1 || got[0].record.Text != "first" || got[0].Guarded("en") == got[0].record.Text {
 		t.Fatal(got)
 	}
-	changed.record.Domain = "health"
-	if got := pins.Open("machine", "session", "").Select([]Entry{changed}); len(got) != 0 {
+	changed, _, _ := FromWire(wire.MemoryEntry{ID: "rule", Status: "active", Standing: true, Domain: "work", Text: "next"})
+	if got := pins.Open("machine", "session", "").Select([]Entry{changed}); len(got) != 1 || got[0].record.Text != "next" {
 		t.Fatal(got)
 	}
+	changed.record.Domain = "health"
 	pins.Reset("machine", "session")
-	if got := pins.Open("machine", "session", "").Select([]Entry{changed}); len(got) != 1 || got[0].record.Text != "next" {
+	if got := pins.Open("machine", "session", "").Select([]Entry{changed}); len(got) != 1 || got[0].record.Text != "next" || got[0].domain() != "health" {
 		t.Fatal(got)
 	}
 }

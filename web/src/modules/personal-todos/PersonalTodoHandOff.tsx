@@ -2,6 +2,7 @@
 // plus floating Hand-off toasts with 5-second Undo and View actions.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { t } from "../../i18n";
+import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import {
   agentChoices,
   conversationChoices,
@@ -53,8 +54,30 @@ export function PersonalTodoHandOffBar({
 }) {
   const internalFieldRef = useRef<HTMLTextAreaElement>(null);
   const field = fieldRef ?? internalFieldRef;
-  const [offers, setOffers] = useState<PersonalTodoHandoffOffers | null>(null);
-  const [target, setTarget] = useState<HandOffTarget>({ kind: "main" });
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const managerScope = `${owner}\0${manager}`;
+  const offerScope = `${owner}\0${manager}\0${item.id}`;
+  const [offersState, setOffersState] = useState<{ scope: string; value: PersonalTodoHandoffOffers | null }>({
+    scope: offerScope,
+    value: null,
+  });
+  const [targetState, setTargetState] = useState<{ scope: string; value: HandOffTarget }>({
+    scope: managerScope,
+    value: { kind: "main" },
+  });
+  const offers = offersState.scope === offerScope ? offersState.value : null;
+  const target: HandOffTarget = targetState.scope === managerScope ? targetState.value : { kind: "main" };
+
+  const mountedRef = useRef(true);
+  const activeManagerScopeRef = useRef(managerScope);
+  activeManagerScopeRef.current = managerScope;
+  const activeOfferScopeRef = useRef(offerScope);
+  activeOfferScopeRef.current = offerScope;
+  const moreAbortRef = useRef<AbortController | null>(null);
+  const prevManagerScopeRef = useRef(managerScope);
+  const prevOfferScopeRef = useRef(offerScope);
+  const managerVisitRef = useRef(0);
+
   const text = usePersonalTodoTypedAsk(item.id);
   const pending = useSyncExternalStore(
     personalTodoHandOffs.subscribe,
@@ -65,29 +88,59 @@ export function PersonalTodoHandOffBar({
   const menu = useMenu();
   const keys = useMemo(() => browserStartKeys(), []);
 
-  // Load hand-off offers for the currently opened item; reset target to Main chat when switching managers.
   useEffect(() => {
-    setTarget({ kind: "main" });
-  }, [manager]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      moreAbortRef.current?.abort();
+      moreAbortRef.current = null;
+    };
+  }, []);
 
+  // Reset target to Main chat when switching managers or accounts (and clear prior scope state to avoid ABA reuse).
   useEffect(() => {
+    if (prevManagerScopeRef.current !== managerScope) {
+      prevManagerScopeRef.current = managerScope;
+      managerVisitRef.current += 1;
+      setTargetState({ scope: managerScope, value: { kind: "main" } });
+    }
+  }, [managerScope]);
+
+  // Load hand-off offers for the currently opened item and active (owner, manager) scope.
+  useEffect(() => {
+    moreAbortRef.current?.abort();
+    moreAbortRef.current = null;
+    if (prevOfferScopeRef.current !== offerScope) {
+      prevOfferScopeRef.current = offerScope;
+      setOffersState({ scope: offerScope, value: null });
+    }
     if (item.schedule_only) {
-      setOffers(null);
+      setOffersState({ scope: offerScope, value: null });
       return;
     }
     const controller = new AbortController();
-    setOffers(null);
+    const reqOwner = owner;
+    const reqOfferScope = offerScope;
     void getPersonalTodoHandoffOffers(item.id, false, controller.signal, manager)
       .then((res) => {
-        if (!controller.signal.aborted) setOffers(res);
+        if (
+          !controller.signal.aborted &&
+          mountedRef.current &&
+          credentialOwner() === reqOwner &&
+          activeOfferScopeRef.current === reqOfferScope
+        ) {
+          setOffersState({ scope: reqOfferScope, value: res });
+        }
       })
       .catch(() => {
         // Fallback presets & local agents remain usable even if offers fail to load.
       });
     return () => {
       controller.abort();
+      moreAbortRef.current?.abort();
+      moreAbortRef.current = null;
     };
-  }, [item.id, item.schedule_only, manager]);
+  }, [item.id, item.schedule_only, manager, offerScope, owner]);
 
   // Grow the field with typed content up to a few lines.
   useLayoutEffect(() => {
@@ -116,19 +169,39 @@ export function PersonalTodoHandOffBar({
 
   const launchNewAgent = () => {
     const ask = text.trim() || presets[0]?.ask || "";
+    const reqOwner = credentialOwner();
+    const reqManagerScope = activeManagerScopeRef.current;
+    const reqManagerVisit = managerVisitRef.current;
+    const reqOfferScope = activeOfferScopeRef.current;
     handOffPersonalTodoToNewAgent(
       item,
       ask,
       (agentTarget) => {
+        if (
+          !mountedRef.current ||
+          credentialOwner() !== reqOwner ||
+          activeManagerScopeRef.current !== reqManagerScope ||
+          managerVisitRef.current !== reqManagerVisit
+        ) {
+          return;
+        }
         setPersonalTodoTypedAsk(item.id, "");
-        setTarget(agentTarget);
+        setTargetState({ scope: reqManagerScope, value: agentTarget });
       },
-      onItemUpdated,
+      (updated) => {
+        if (!mountedRef.current || credentialOwner() !== reqOwner || activeOfferScopeRef.current !== reqOfferScope) {
+          return;
+        }
+        onItemUpdated(updated);
+      },
       manager,
     );
   };
 
   const menuItems = (): MenuItem[] => {
+    const reqOwner = owner;
+    const reqManagerScope = managerScope;
+    const reqOfferScope = offerScope;
     const { first, more } = agentChoices(offers, ownPersonalTodoAgents());
     const conversations = conversationChoices(offers ?? undefined);
     const named = conversationChoicesInMenu(conversations, target);
@@ -144,7 +217,11 @@ export function PersonalTodoHandOffBar({
       icon,
       radio: true,
       checked: isSelected(to),
-      onSelect: () => setTarget(to),
+      onSelect: () => {
+        if (mountedRef.current && credentialOwner() === reqOwner && activeManagerScopeRef.current === reqManagerScope) {
+          setTargetState({ scope: reqManagerScope, value: to });
+        }
+      },
     });
     const agentRow = (a: AgentChoice) =>
       row(
@@ -160,12 +237,29 @@ export function PersonalTodoHandOffBar({
     };
 
     const loadMoreConversations = async (): Promise<MenuItem[]> => {
-      const full = await getPersonalTodoHandoffOffers(item.id, true, undefined, manager);
-      const all = conversationChoices(full);
-      const rest = all.filter((c) => !shownPaths.has(sessionTargetPath(c)));
-      return rest.length
-        ? rest.map(conversationRow)
-        : [{ key: "empty", label: t("personal-todos.handoff_no_more_conversations"), note: true, onSelect: () => {} }];
+      moreAbortRef.current?.abort();
+      const controller = new AbortController();
+      moreAbortRef.current = controller;
+      try {
+        const full = await getPersonalTodoHandoffOffers(item.id, true, controller.signal, manager);
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          credentialOwner() !== reqOwner ||
+          activeOfferScopeRef.current !== reqOfferScope
+        ) {
+          return [];
+        }
+        const all = conversationChoices(full);
+        const rest = all.filter((c) => !shownPaths.has(sessionTargetPath(c)));
+        return rest.length
+          ? rest.map(conversationRow)
+          : [{ key: "empty", label: t("personal-todos.handoff_no_more_conversations"), note: true, onSelect: () => {} }];
+      } catch {
+        return [];
+      } finally {
+        if (moreAbortRef.current === controller) moreAbortRef.current = null;
+      }
     };
 
     return [

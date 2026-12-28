@@ -302,12 +302,24 @@ func (in updateArgs) patch() (taskPatch, error) {
 	return patch, nil
 }
 
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+}
+
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	if !validReceiptID(requestID) {
 		return nil, errInvalidReceiptID
 	}
 	c := a.api()
 	store := a.store()
+	if store == nil {
+		return nil, errors.New("Todoist write store is not initialized")
+	}
 	var key string
 	var fn func() (string, error)
 	switch name {
@@ -322,7 +334,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		keyData, _ := json.Marshal(map[string]any{"action": name, "args": in.body()})
 		key = string(keyData)
 		fn = func() (string, error) {
-			item, err := c.create(ctx, in.request())
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			item, err := c.create(writeCtx, in.request())
 			a.recordFor(c, err)
 			if err != nil {
 				return "", err
@@ -330,6 +344,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if item.ID == "" {
 				return "", errors.New("Todoist returned no task ID")
 			}
+			a.invalidate()
 			return fmt.Sprintf("Created Todoist task %s: %s", item.ID, item.Content), nil
 		}
 	case "todoist_update":
@@ -344,11 +359,14 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		keyData, _ := json.Marshal(map[string]any{"action": name, "id": in.ID, "patch": patch})
 		key = string(keyData)
 		fn = func() (string, error) {
-			item, err := c.update(ctx, in.ID, patch.request())
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			item, err := c.update(writeCtx, in.ID, patch.request())
 			a.recordFor(c, err)
 			if err != nil {
 				return "", err
 			}
+			a.invalidate()
 			return fmt.Sprintf("Updated Todoist task %s: %s", item.ID, item.Content), nil
 		}
 	case "todoist_complete":
@@ -370,22 +388,41 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		keyData, _ := json.Marshal(map[string]any{"action": name, "id": in.ID})
 		key = string(keyData)
 		fn = func() (string, error) {
-			err := c.complete(ctx, in.ID)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			err := c.complete(writeCtx, in.ID)
 			a.recordFor(c, err)
 			if err != nil {
 				return "", err
 			}
+			a.invalidate()
 			return "Closed Todoist task " + in.ID, nil
 		}
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	text, executed, err := store.commitContext(ctx, requestID, key, fn)
-	if err != nil {
-		return nil, a.scrubFor(c, err)
-	}
-	if executed {
-		a.invalidate()
+
+	var (
+		text string
+		err  error
+	)
+	if c == nil || c.err != nil || c.token == "" {
+		var ok bool
+		text, ok, err = store.lookupRecorded(requestID, key)
+		if err != nil {
+			return nil, a.scrubFor(c, err)
+		}
+		if !ok {
+			if c != nil && c.err != nil {
+				return nil, a.scrubFor(c, c.err)
+			}
+			return nil, errNoToken
+		}
+	} else {
+		text, _, err = store.commitContext(ctx, requestID, key, fn)
+		if err != nil {
+			return nil, a.scrubFor(c, err)
+		}
 	}
 	return map[string]any{"text": text}, nil
 }

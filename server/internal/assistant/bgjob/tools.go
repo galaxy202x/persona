@@ -151,7 +151,7 @@ func (m Module) call(ctx context.Context, name string, args json.RawMessage) (st
 				if !c.Main {
 					return "", errDenied
 				}
-				report, err := m.historyCoverage(ctx, st)
+				report, err := m.sourceCoverage(ctx, st)
 				if err != nil {
 					return "", errUnavailable
 				}

@@ -480,22 +480,29 @@ export struct WebPublishPage {
           this.errorText = tr('web_publish_unsupported_bundle');
           return;
         }
-        const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+        const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
         let bytes: ArrayBuffer;
         try {
-          const size = fileIo.statSync(file.fd).size;
+          const size = (await fileIo.stat(file.fd)).size;
+          if (!current()) return;
           if (size <= 0 || size > 32 * 1024 * 1024) {
             this.errorText = tr(size <= 0 ? 'web_publish_unsupported_bundle' : 'web_publish_too_large');
             return;
           }
           bytes = new ArrayBuffer(size);
-          if (fileIo.readSync(file.fd, bytes) !== size) {
+          const read = await fileIo.read(file.fd, bytes);
+          if (!current()) return;
+          if (read !== size) {
             this.errorText = tr('web_publish_action_failed');
             return;
           }
         } finally {
-          fileIo.closeSync(file);
+          try { await fileIo.close(file); } catch (err) {
+            const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+            console.warn('cleanup:web_publish_close', typeof code === 'number' ? code : 0);
+          }
         }
+        if (!current()) return;
         res = await this.model.repo().uploadArtifactDraft(webPublishUploadPath(fields), bytes, contentType);
       }
       if (!current()) return;

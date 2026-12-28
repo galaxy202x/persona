@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -309,22 +310,22 @@ func TestArchiveMarkdown(t *testing.T) {
 	}
 }
 
-// The settings form's archive fields are taken over hub.json's; a folder that is neither in the home nor absolute
+// Archive settings are global fields of the package's own form; a folder that is neither in the home nor absolute
 // turns the archive off with a warning and leaves the rest of the configuration working.
 func TestArchiveConfig(t *testing.T) {
-	hubJSON := []byte(`{"providers":[{"id":"rt","url":"wss://x/v1/live","key":"k"}],"archive_machine":"m1","archive_dir":"/data/calls"}`)
-	c, err := Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_machine":" mac "}`)})
+	secrets := map[string]string{"key": "k"}
+	c, err := FromSettings(json.RawMessage(`{"services":[{"_id":"key","kind":"live","url":"wss://x/v1/live"}],"archive_machine":" mac ","archive_dir":"/data/calls"}`), secrets)
 	if err != nil || c.ArchiveMachine != "mac" || c.ArchiveDir != "/data/calls" {
 		t.Fatalf("%+v %v", c, err)
 	}
-	c, err = Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_dir":"calls"}`)})
+	c, err = FromSettings(json.RawMessage(`{"services":[{"_id":"key","kind":"live","url":"wss://x/v1/live"}],"archive_dir":"calls"}`), secrets)
 	if err != nil || c.ArchiveMachine != "" || !slices.Contains(c.Warnings, WarnArchiveDir) || len(c.Providers) != 1 {
 		t.Errorf("%+v %v", c, err)
 	}
 }
 
 func TestArchiveDirNormalizationAndTraversalRejection(t *testing.T) {
-	hubJSON := []byte(`{"providers":[{"id":"rt","url":"wss://x/v1/live","key":"k"}],"archive_machine":"m1"}`)
+	settings := `{"services":[{"_id":"key","kind":"live","url":"wss://x/v1/live"}],"archive_machine":"m1"`
 
 	for _, tc := range []struct{ raw, want string }{
 		{"~", "~"},
@@ -334,14 +335,14 @@ func TestArchiveDirNormalizationAndTraversalRejection(t *testing.T) {
 		{"/data/calls/", "/data/calls"},
 		{"~/notes//calls/./", "~/notes/calls"},
 	} {
-		c, err := Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_dir":"` + tc.raw + `"}`)})
+		c, err := FromSettings(json.RawMessage(settings+`,"archive_dir":"`+tc.raw+`"}`), map[string]string{"key": "k"})
 		if err != nil || c.ArchiveMachine != "m1" || c.ArchiveDir != tc.want || slices.Contains(c.Warnings, WarnArchiveDir) {
 			t.Errorf("Merge archive_dir %q: cfg=%+v err=%v, want dir=%q without WarnArchiveDir", tc.raw, c, err, tc.want)
 		}
 	}
 
 	for _, bad := range []string{"~/..", "~/calls/../outside", "/data/../etc", "~other/calls"} {
-		c, err := Merge(Sources{HubJSON: hubJSON, Form: []byte(`{"archive_dir":"` + bad + `"}`)})
+		c, err := FromSettings(json.RawMessage(settings+`,"archive_dir":"`+bad+`"}`), map[string]string{"key": "k"})
 		if err != nil || c.ArchiveMachine != "" || c.ArchiveDir != "" || !slices.Contains(c.Warnings, WarnArchiveDir) {
 			t.Errorf("Merge bad archive_dir %q: cfg=%+v err=%v, want archive disabled with WarnArchiveDir", bad, c, err)
 		}

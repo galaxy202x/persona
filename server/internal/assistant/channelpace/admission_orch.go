@@ -2,27 +2,73 @@ package channelpace
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 )
 
+// Original retry policy:
 // Delivery backoff bounds mirror the root admission run: a changed binding resets immediately, while any other
 // delivery failure backs off idle from 5s up to 30s.
+// With periodic recovery, a changed binding still resets immediately. Any other
+// delivery failure backs off idle from 5s up to the recovery interval.
 const (
 	deliveryMinBackoff = 5 * time.Second
-	deliveryMaxBackoff = 30 * time.Second
+	deliveryMaxBackoff = 15 * time.Second
 )
+
+// Recovery belongs to one service. Only queue heads register, before calling
+// the node, so a reconnect during a refused call survives until the wait.
+type Recovery struct {
+	heads    sync.Map  // *DeliveryLoop -> machine
+	nextScan time.Time // protected by the admission book lock
+}
+
+func (r *Recovery) NodeRecovered(machines ...string) {
+	if !slices.ContainsFunc(machines, func(m string) bool { return m != "" }) {
+		return
+	}
+	r.heads.Range(func(key, value any) bool {
+		if watched, _ := value.(string); watched != "" && slices.Contains(machines, watched) {
+			select {
+			case key.(*DeliveryLoop).wake <- struct{}{}:
+			default:
+			}
+		}
+		return true
+	})
+}
 
 // DeliveryLoop runs one admission's ordered delivery. It first waits on the predecessor reservation's completion
 // signal (the queue head has a nil prev), then repeatedly calls deliver until it succeeds or ctx ends. A changed
 // binding classification resets the backoff and retries immediately; any other failure is reported to logFailure and
 // waits out the idle backoff. The root owns the reservation cleanup and the concrete delivery/DB types; this loop
 // only owns the ordering and retry policy.
-type DeliveryLoop struct{}
+type DeliveryLoop struct {
+	recovery *Recovery
+	wake     chan struct{}
+}
 
 // NewDeliveryLoop builds the admission delivery loop.
-func NewDeliveryLoop() *DeliveryLoop { return &DeliveryLoop{} }
+func (r *Recovery) NewDeliveryLoop() *DeliveryLoop {
+	return &DeliveryLoop{recovery: r, wake: make(chan struct{}, 1)}
+}
+
+func (l *DeliveryLoop) Watch(machine string) {
+	if l != nil && machine != "" {
+		l.recovery.heads.Store(l, machine)
+	}
+}
+
+type deliveryLoopKey struct{}
+
+func watchContext(ctx context.Context, machine string) {
+	if loop, ok := ctx.Value(deliveryLoopKey{}).(*DeliveryLoop); ok {
+		loop.Watch(machine)
+	}
+}
 
 // Run drives deliver in the exact order of the former root channelAdmission.run body. changed classifies the deliver
 // error against the root sentinel (the deliver closure returns that root error, so the classification keeps the
@@ -36,6 +82,8 @@ func (l *DeliveryLoop) Run(ctx context.Context, prev <-chan struct{}, deliver fu
 		case <-prev:
 		}
 	}
+	defer l.recovery.heads.Delete(l)
+	ctx = context.WithValue(ctx, deliveryLoopKey{}, l)
 	backoff := relaypriority.NewIdleBackoff(deliveryMinBackoff, deliveryMaxBackoff)
 	for ctx.Err() == nil {
 		if err := deliver(ctx); err == nil {
@@ -46,10 +94,13 @@ func (l *DeliveryLoop) Run(ctx context.Context, prev <-chan struct{}, deliver fu
 		} else {
 			logFailure(err)
 		}
-		if !backoff.Wait(ctx, nil) {
+		ok, woken := backoff.WaitWake(ctx, l.wake)
+		if !ok {
 			return
 		}
-		backoff.Next(false)
+		if !woken {
+			backoff.Next(false)
+		}
 	}
 }
 

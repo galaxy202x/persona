@@ -152,7 +152,7 @@ func TestCompareFiltersCountOnlyMatchingDaysAndPreserveTerminal(t *testing.T) {
 		comparisonDay("2026-10-29", "a", store.Bucket{Model: "m", Input: 1000}),
 	}}
 	st.Days[0].Hourly, st.Days[1].Hourly = true, true
-	q := ChangeQuery{Days: 7, Dim: "launcher", Metric: "tokens", N: 3, Machine: &machine, Model: &model, Launcher: &terminal}
+	q := ChangeQuery{Days: 7, Dim: "launcher", Metric: "tokens", N: 3, ExactFilter: ExactFilter{Machine: &machine, Model: &model, Launcher: &terminal}}
 	r := compareFixture(t, st, q)
 	if r.Previous.RecordedDays != 1 || r.Previous.HourlyDays != 1 || r.Recent.RecordedDays != 1 || r.Recent.HourlyDays != 0 ||
 		r.Delta.TokenCount != -50 || r.TotalGroups != 1 || len(r.Decreases.Top) != 1 || r.Decreases.Top[0].Name != "" {

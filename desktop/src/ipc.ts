@@ -1,4 +1,4 @@
-import type { DesktopSwitchHubResult } from "../../spec/desktop-bridge.js";
+import type { DesktopSwitchHubResult, DesktopSwitchHubOptions, DesktopHubRosterEntry } from "../../spec/desktop-bridge.js";
 import { app, Notification } from "electron";
 import { DesktopDictation, dictationHelperPath } from "./dictation.js";
 import { DesktopMeetingTranscription, meetingTranscriptionHelperPath } from "./meeting-transcription.js";
@@ -71,7 +71,12 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
   readonly openLocalSettings: () => void;
   readonly badge?: (value: number) => void;
   readonly hubBadges?: () => Readonly<Record<string, number>>;
-  readonly switchHub?: (url: string) => Promise<DesktopSwitchHubResult>;
+  readonly setHubRoster?: (report: unknown) => void;
+  readonly hubRosters?: () => readonly DesktopHubRosterEntry[];
+  readonly onHubRostersChange?: (callback: (rosters: readonly DesktopHubRosterEntry[]) => void) => () => void;
+  readonly selectManagerReady?: () => void;
+  readonly syncKnownHubs?: (entries: unknown) => void;
+  readonly switchHub?: (url: string, options?: DesktopSwitchHubOptions) => Promise<DesktopSwitchHubResult>;
   /** This window's routes, which wait until its page listens (page-routes.ts, #10282). */
   readonly routes: PageRoutes;
   /** The island at the MacBook notch (#7669, island.ts): its status, turning it on or off (kept), the web's state. */
@@ -93,7 +98,13 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
 }): () => void {
   const ipc = window.webContents.ipc;
   let disposed = false;
-  const webContentsAlive = (): boolean => !window.isDestroyed() && !window.webContents.isDestroyed();
+  const webContentsAlive = (): boolean => {
+    try {
+      return !window.isDestroyed() && !window.webContents.isDestroyed();
+    } catch {
+      return false;
+    }
+  };
   const authorized = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => {
     if (disposed || !webContentsAlive() || event.sender !== window.webContents) return false;
     if (!event.senderFrame || event.senderFrame.detached || event.senderFrame !== event.sender.mainFrame) return false;
@@ -123,10 +134,24 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
     listeners.push([name, handler]);
     ipc.on(name, handler);
   };
-  ipc.handle("desktop:switch-hub", (event, url: unknown) => {
+  ipc.handle("desktop:switch-hub", (event, url: unknown, options: unknown) => {
     if (!authorized(event) || typeof url !== "string" || !deps.switchHub) return { ok: false, error: "unavailable" };
-    return deps.switchHub(url);
+    let managerId: string | undefined;
+    if (options !== undefined) {
+      if (!options || typeof options !== "object" || Array.isArray(options)) return { ok: false, error: "invalid manager" };
+      const raw = (options as Record<string, unknown>).managerId;
+      if (raw !== undefined) {
+        if (typeof raw !== "string") return { ok: false, error: "invalid manager" };
+        managerId = raw.trim();
+        if (!managerId || managerId.length > 128 || /[\u0000-\u001f\u007f]/.test(managerId)) return { ok: false, error: "invalid manager" };
+      }
+    }
+    return deps.switchHub(url, managerId ? { managerId } : undefined);
   });
+  listen("desktop:hub-roster", (event, report: unknown) => { if (authorized(event)) deps.setHubRoster?.(report); });
+  listen("desktop:hub-rosters", event => { event.returnValue = authorized(event) ? deps.hubRosters?.() ?? [] : []; });
+  listen("desktop:select-manager-ready", event => { if (authorized(event)) deps.selectManagerReady?.(); });
+  listen("desktop:known-hubs", (event, entries: unknown) => { if (authorized(event)) deps.syncKnownHubs?.(entries); });
   listen("desktop:dictation-supported", event => { event.returnValue = foregroundAuthorized(event) && dictation.supported(); });
   listen("desktop:hub-badges", event => { event.returnValue = authorized(event) ? deps.hubBadges?.() ?? {} : {}; });
   listen("desktop:dictation-stop", event => { if (foregroundAuthorized(event)) dictation.stop(); });
@@ -244,14 +269,20 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
     disposed = true;
     cleanupDictation();
     if (webContentsAlive()) {
-      window.webContents.removeListener("did-start-navigation", onNavigation);
-      window.webContents.removeListener("render-process-gone", cleanupDictation);
+      try { window.webContents.removeListener("did-start-navigation", onNavigation); } catch {}
+      try { window.webContents.removeListener("render-process-gone", cleanupDictation); } catch {}
     }
-    window.removeListener("closed", cleanupDictation);
-    (window as unknown as NodeJS.EventEmitter).removeListener("desktop-background", onBackground);
+    if (!window.isDestroyed()) {
+      try { window.removeListener("closed", cleanupDictation); } catch {}
+      try { (window as unknown as NodeJS.EventEmitter).removeListener("desktop-background", onBackground); } catch {}
+    }
     app.removeListener("before-quit", onQuit);
     deps.notifications.closeAll();
-    for (const [name, handler] of listeners) ipc.removeListener(name, handler);
-    for (const name of handlers) ipc.removeHandler(name);
+    for (const [name, handler] of listeners) {
+      try { ipc.removeListener(name, handler); } catch {}
+    }
+    for (const name of handlers) {
+      try { ipc.removeHandler(name); } catch {}
+    }
   };
 }

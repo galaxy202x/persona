@@ -102,7 +102,7 @@ func (s *Service) leaderProgressReport(ctx context.Context, lead string, p leade
 		if b.told.Progress == nil {
 			b.told.Progress = map[string]leaderProgress{}
 		}
-		s.directionTreeSoon()
+		s.refreshDirectionTree(false)
 		b.told.Progress[seat.Space+"/"+lead] = p
 		err := s.saveLeaderReportsLocked(ctx)
 		if err != nil {
@@ -142,7 +142,7 @@ func (s *Service) leaderProgressReport(ctx context.Context, lead string, p leade
 			return false, err
 		}
 		b.mu.Unlock()
-		s.directionTreeSoon()
+		s.refreshDirectionTree(false)
 	}
 	if !s.todoEventsOn() {
 		return false, nil

@@ -151,7 +151,7 @@ func TestEngineSwitchRefusesAndEvictsVanishedPane(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-			n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+			n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 			missing := herdrFail{Code: "pane_not_found", Message: "pane not found"}
 			if tc.reads == 1 {
 				f.reply("pane.read", missing)
@@ -286,7 +286,7 @@ func TestEngineSwitchBackResumesTheEarlierSession(t *testing.T) {
 	n.codices.mu.Unlock()
 	listSessions(t, n)
 	f.reset()
-	n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+	n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 	quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 	claudeComesUp(t, f, cwd, func(string) bool { return true })
 	if err := tellTo(t, n, sidB, "and now?"); err != nil {
@@ -332,7 +332,7 @@ func TestEngineSwitchFallsBackToAFreshSession(t *testing.T) {
 	n, f, _, cwd, _ := codexSwitchNode(t)
 	n.claudeStart, n.claudeReady = time.Second, time.Second
 	before, _ := n.state.get(sidA)
-	n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+	n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 	quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 	claudeComesUp(t, f, cwd, func(typed string) bool { return !strings.Contains(typed, "--resume") })
 	if err := tellTo(t, n, sidB, "and now?"); err != nil {
@@ -370,7 +370,7 @@ func TestEngineSwitchFailureRollsBack(t *testing.T) {
 	codexStartWait = time.Second
 	t.Cleanup(func() { codexStartWait = old })
 	n, f, home, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	f.reset()
 	quitsToShell(f, cwd)
 	codexComesUp(t, f, home, "w1:p1", false)
@@ -401,7 +401,7 @@ func TestEngineSwitchFailureRollsBack(t *testing.T) {
 // refused rather than its photos lost, the switch still waiting.
 func TestEngineSwitchWaitsWhileBusy(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusWorking, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	f.reset()
 	mustNoErr(t, tell(t, n, "hello", true))
 	if got := f.trace("pane.send_keys", "pane.send_input"); len(got) != 0 {
@@ -415,7 +415,7 @@ func TestEngineSwitchWaitsWhileBusy(t *testing.T) {
 	}
 
 	n, f, _, _, _ = switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	f.reset()
 	_, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "look", "apply_switch": true,
 		"images": []any{map[string]any{"mime": "image/png", "data": "aGk="}}})
@@ -638,7 +638,7 @@ func codexReadsAndRuns(f *fakeHerdr) func() []codexStartFile {
 func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 	withShortCodexWaits(t, time.Second, 20*time.Second)
 	n, f, home, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	f.reset()
 	quitsToShell(f, cwd)
 	files := codexReadsAndRuns(f)
@@ -698,7 +698,7 @@ func TestLateLookEndingLeavesTheNextStartItsPane(t *testing.T) {
 	withShortCodexWaits(t, 30*time.Second, 5*time.Second)
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
 	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	quitsToShell(f, cwd)
 	codexReadsAndRuns(f)
 	f.setScreen("w1:p1", codexStartError+" agent sandbox: codex-start not wrapped (off)\n")
@@ -748,7 +748,7 @@ func TestEngineSwitchStopsWhenTheFirstPromptIsUnconfirmed(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	n, f, _, cwd, _ := codexSwitchNode(t)
 	n.claudeStart, n.claudeReady = 2*time.Second, 2*time.Second
-	n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+	n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 	quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 	claudeComesUp(t, f, cwd, func(string) bool { return true })
 	f.handle("agent.prompt", func(map[string]any) any { return herdrFail{Code: "server_error", Message: "the connection went away"} })
@@ -785,7 +785,7 @@ func TestEngineSwitchHoldsTheEarlierSessionWhileItResumesIt(t *testing.T) {
 			n.claudeStart, n.claudeReady = 10*time.Second, 10*time.Second
 			f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
 			f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
-			n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+			n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 			quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 			// The switch's claude --resume comes up after the start has read its terminal; the user's Resume goes in before.
 			plain, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
@@ -865,7 +865,7 @@ func TestEngineSwitchHoldsTheEarlierSessionWhileItResumesIt(t *testing.T) {
 func TestEngineSwitchLeavesAnEarlierSessionBeingResumed(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	n, f, _, cwd, _ := codexSwitchNode(t)
-	n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+	n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 	quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 	claudeComesUp(t, f, cwd, func(string) bool { return true })
 	done, ok := n.switches().resuming(sidA) // a Resume of it, between its wait and its start
@@ -959,7 +959,7 @@ func TestEngineSwitchToAnUnrecordedCodexThread(t *testing.T) {
 		return true
 	})
 	listSessions(t, n)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	f.reset()
 	quitsToShell(f, cwd)
 	files := codexReadsAndRuns(f)
@@ -984,7 +984,7 @@ func TestEngineSwitchToAnUnrecordedCodexThread(t *testing.T) {
 func TestEngineSwitchKeepsTheHandoffForTheNextMessage(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	n, f, _, cwd, _ := codexSwitchNode(t)
-	n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+	n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 	quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 	plain, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
 	var mu sync.Mutex
@@ -1038,7 +1038,7 @@ func TestEngineSwitchHandoffGoesInOnceWithTheHeldFirstMessage(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	withFirstAfterDialog(t, 10*time.Second, 20*time.Millisecond)
 	n, f, home, cwd, _ := codexSwitchNode(t)
-	n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+	n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 	quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 	plain, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
 	var mu sync.Mutex
@@ -1159,7 +1159,7 @@ func TestEngineSwitchFallsBackWhenCodexStartFailedLate(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	withShortCodexWaits(t, time.Second, time.Second)
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	f.reset()
 	quitsToShell(f, cwd)
 	var mu sync.Mutex
@@ -1238,17 +1238,17 @@ func TestResumeTurnOfAnInvalidID(t *testing.T) {
 func TestTookUpAgain(t *testing.T) {
 	n, _, _, _, _ := switchNode(t, proto.StatusIdle, nil)
 	left := time.Now().Add(-time.Minute)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	if !n.tookUpAgain(sidA, left) {
 		t.Error("a session that runs, with a switch picked since, counts as not taken up")
 	}
 	n.mu.Lock()
-	delete(n.agents, sidA)
+	deleteLiveAgentLocked(n, sidA)
 	n.mu.Unlock()
 	if !n.tookUpAgain(sidA, left) {
 		t.Error("a switch picked since does not count")
 	}
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: left.Add(-time.Hour)})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: left.Add(-time.Hour)})
 	if n.tookUpAgain(sidA, left) {
 		t.Error("a switch picked before the session was left counts")
 	}
@@ -1262,7 +1262,7 @@ func TestEngineSwitchLooksAgainBeforeTheQuit(t *testing.T) {
 	n, f, _, cwd, _ := codexSwitchNode(t)
 	unlock := n.execution().Writes().Take(sidA) // a message to it going in
 	t.Cleanup(unlock)
-	n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+	n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 	// The last look before the quit reads the pane a second time: by then sidA runs in another pane.
 	var mu sync.Mutex
 	reads := 0
@@ -1352,7 +1352,7 @@ func TestEngineSwitchToClaudePreservesBypassAndClampsReadonly(t *testing.T) {
 			return true
 		})
 		f.reset()
-		n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+		n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 		quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 		claudeComesUp(t, f, cwd, func(string) bool { return true })
 		if err := tellTo(t, n, sidB, "continue with bypass"); err != nil {
@@ -1377,7 +1377,7 @@ func TestEngineSwitchToClaudePreservesBypassAndClampsReadonly(t *testing.T) {
 			return true
 		})
 		f.reset()
-		n.state.setPendingSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
+		n.state.queueSwitch(sidB, &proto.PendingSwitch{Launcher: "claude", Agent: "claude", At: time.Now()})
 		quitsOn(f, "w1:p1", sidB, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidB))
 		claudeComesUp(t, f, cwd, func(string) bool { return true })
 		if err := tellTo(t, n, sidB, "audit only"); err != nil {

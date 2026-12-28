@@ -2,6 +2,7 @@
 // The clipboard between the browser and the live screen (#34991): what the remote copies lands here, Ctrl/Cmd+V sends
 // this clipboard before V reaches the remote, and a refused write waits for the next gesture.
 import { describe, expect, it, vi } from "vitest";
+import { runMbtAsync, type AsyncMbtModel, type Prng } from "../../test/mbt-engine";
 import { clipboardSync, GESTURE_RETRY_MS, isPasteKey, PASTE_DELAY_MS, PASTE_WAIT_MS, pasteCatcher, type ClipboardRFB, type ClipboardState, type LocalClipboard } from "./clipboard";
 
 class FakeRFB extends EventTarget implements ClipboardRFB {
@@ -315,5 +316,411 @@ describe("pull on coming back", () => {
     await pendingPull;
     expect(read2).not.toHaveBeenCalled();
     expect(pulled.rfb.pasted).toEqual([]);
+  });
+
+  it("drops stale pull() completions superseded by a remote copy, Ctrl+V paste, or newer pull()", async () => {
+    // 1) Remote copy arrives while pull() is awaiting local.read()
+    const reads: Array<(v: string) => void> = [];
+    const s1 = setup({
+      readAllowed: async () => true,
+      read: () => new Promise<string>((r) => { reads.push(r); }),
+      write: async () => {},
+    });
+    const p1 = s1.sync.pull();
+    await flush();
+    expect(reads).toHaveLength(1);
+    s1.rfb.copy("remote-fresh");
+    await flush();
+    reads[0]!("stale-local");
+    await p1;
+    expect(s1.rfb.pasted).toEqual([]);
+
+    // 2) Overlapping pulls: pull #1 enters read(), then pull #2 finishes with "B" before pull #1 resolves with stale "A"
+    const reads2: Array<(v: string) => void> = [];
+    const s2 = setup({
+      readAllowed: async () => true,
+      read: () => new Promise<string>((r) => { reads2.push(r); }),
+    });
+    const pa = s2.sync.pull();
+    await flush();
+    expect(reads2).toHaveLength(1);
+    const pb = s2.sync.pull();
+    await flush();
+    expect(reads2).toHaveLength(2);
+    reads2[1]!("B");
+    await pb;
+    reads2[0]!("A");
+    await pa;
+    expect(s2.rfb.pasted).toEqual(["B"]);
+  });
+
+  it("fences overlapping Ctrl+V pastes so an older slow paste cannot clobber or double-press KeyV", async () => {
+    const catches: Array<(v: string | null) => void> = [];
+    const waitResolvers: Array<() => void> = [];
+    const rfb = new FakeRFB();
+    const sync = clipboardSync({
+      rfb,
+      local: { read: async () => "fallback" },
+      inControl: () => true,
+      catchPaste: () => new Promise<string | null>((r) => { catches.push(r); }),
+      wait: () => new Promise<void>((r) => { waitResolvers.push(r); }),
+    });
+
+    expect(sync.key(keydown({ ctrlKey: true }))).toBe("native");
+    expect(sync.key(keydown({ ctrlKey: true }))).toBe("native");
+    expect(catches).toHaveLength(2);
+
+    // Newer paste #2 resolves first with "B"
+    catches[1]!("B");
+    await flush();
+    expect(rfb.pasted).toEqual(["B"]);
+    expect(waitResolvers).toHaveLength(1);
+    waitResolvers[0]!();
+    await flush();
+    expect(rfb.log).toEqual(["paste:B", "key:76"]);
+
+    // Older paste #1 resolves late with stale "A": must NOT send "A" or inject a second KeyV
+    catches[0]!("A");
+    await flush();
+    expect(rfb.pasted).toEqual(["B"]);
+    expect(rfb.log).toEqual(["paste:B", "key:76"]);
+  });
+
+  it("cancels superseded or stopped pasteCatcher textareas without stealing focus or leaking DOM nodes", async () => {
+    vi.useFakeTimers();
+    try {
+      const refocus = vi.fn();
+      const catcher = pasteCatcher(document, refocus);
+      const rfb = new FakeRFB();
+      const sync = clipboardSync({
+        rfb,
+        local: {},
+        inControl: () => true,
+        catchPaste: catcher,
+        wait: async () => {},
+      });
+
+      // First Ctrl+V opens hidden textarea #1; second Ctrl+V supersedes it immediately
+      sync.key(keydown({ ctrlKey: true }));
+      const firstBox = document.activeElement as HTMLTextAreaElement;
+      expect(firstBox.tagName).toBe("TEXTAREA");
+
+      sync.key(keydown({ ctrlKey: true }));
+      const secondBox = document.activeElement as HTMLTextAreaElement;
+      expect(secondBox.tagName).toBe("TEXTAREA");
+      expect(secondBox).not.toBe(firstBox);
+      expect(firstBox.isConnected).toBe(false);
+      expect(document.querySelectorAll("textarea")).toHaveLength(1);
+      expect(refocus).not.toHaveBeenCalled();
+
+      // Stopping sync cancels textarea #2 without calling refocus on a torn-down screen
+      sync.stop();
+      expect(secondBox.isConnected).toBe(false);
+      expect(document.querySelectorAll("textarea")).toHaveLength(0);
+      vi.advanceTimersByTime(PASTE_WAIT_MS * 2);
+      expect(refocus).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves pull/paste ordering and fencing across bounded seeded interleavings", async () => {
+    interface PendingPull {
+      id: number;
+      epoch: number;
+      seq: number;
+      stage: "allowed" | "read";
+      resolveAllowed: (ok: boolean) => void;
+      resolveRead?: (text: string) => void;
+    }
+
+    interface PendingPaste {
+      id: number;
+      seq: number;
+      stage: "catch" | "wait";
+      keysym: number;
+      resolveCatch: (text: string | null) => void;
+      resolveWait?: () => void;
+    }
+
+    type Action =
+      | { kind: "pull" }
+      | { kind: "settle_pull_allowed"; pullId: number; allowed: boolean }
+      | { kind: "settle_pull_read"; pullId: number; text: string }
+      | { kind: "paste_key"; shift: boolean }
+      | { kind: "settle_paste_catch"; pasteId: number; text: string | null }
+      | { kind: "settle_paste_wait"; pasteId: number }
+      | { kind: "remote_copy"; text: string }
+      | { kind: "toggle_control" }
+      | { kind: "stop" };
+
+    interface ModelState {
+      stopped: boolean;
+      inControl: boolean;
+      syncEpoch: number;
+      pullSeq: number;
+      pasteSeq: number;
+      remoteHas: string | null;
+      pendingPulls: PendingPull[];
+      pendingPastes: PendingPaste[];
+      expectedLog: string[];
+    }
+
+    const cov = {
+      stalePullDroppedByRemote: 0,
+      stalePullDroppedByNewerPull: 0,
+      stalePullDroppedByPaste: 0,
+      freshPullSent: 0,
+      stalePasteDropped: 0,
+      freshPasteCompleted: 0,
+      stoppedDrop: 0,
+    };
+
+    const TEXTS = ["alpha", "beta", "gamma"] as const;
+
+    for (let seed = 1; seed <= 25; seed++) {
+      let rfb!: FakeRFB;
+      let sync!: ReturnType<typeof clipboardSync>;
+      let control = true;
+      let nextPullId = 1;
+      let nextPasteId = 1;
+      let pullAllowedQueue: Array<(ok: boolean) => void> = [];
+      let pullReadQueue: Array<(text: string) => void> = [];
+      let catchQueue: Array<(text: string | null) => void> = [];
+      let waitQueue: Array<() => void> = [];
+
+      const model: AsyncMbtModel<ModelState, Action, { log: string[] }> = {
+        name: "screen-share-clipboard-fencing",
+        async initial() {
+          rfb = new FakeRFB();
+          control = true;
+          nextPullId = 1;
+          nextPasteId = 1;
+          pullAllowedQueue = [];
+          pullReadQueue = [];
+          catchQueue = [];
+          waitQueue = [];
+          sync = clipboardSync({
+            rfb,
+            local: {
+              readAllowed: () => new Promise<boolean>((r) => { pullAllowedQueue.push(r); }),
+              read: () => new Promise<string>((r) => { pullReadQueue.push(r); }),
+              write: async () => {},
+            },
+            inControl: () => control,
+            catchPaste: () => new Promise<string | null>((r) => { catchQueue.push(r); }),
+            wait: () => new Promise<void>((r) => { waitQueue.push(r); }),
+          });
+          return {
+            stopped: false,
+            inControl: true,
+            syncEpoch: 0,
+            pullSeq: 0,
+            pasteSeq: 0,
+            remoteHas: null,
+            pendingPulls: [],
+            pendingPastes: [],
+            expectedLog: [],
+          };
+        },
+        actions(s: ModelState, rng: Prng): readonly Action[] {
+          const list: Action[] = [];
+          if (!s.stopped) {
+            list.push({ kind: "pull" });
+            list.push({ kind: "paste_key", shift: rng.bool(0.3) });
+            list.push({ kind: "remote_copy", text: rng.pick(TEXTS) });
+            list.push({ kind: "toggle_control" });
+            if (s.pendingPulls.length > 0 || s.pendingPastes.length > 0) {
+              list.push({ kind: "stop" });
+            }
+          }
+          for (const p of s.pendingPulls) {
+            if (p.stage === "allowed") {
+              list.push({ kind: "settle_pull_allowed", pullId: p.id, allowed: rng.bool(0.9) });
+              list.push({ kind: "settle_pull_allowed", pullId: p.id, allowed: true });
+            } else {
+              list.push({ kind: "settle_pull_read", pullId: p.id, text: rng.pick(TEXTS) });
+              list.push({ kind: "settle_pull_read", pullId: p.id, text: rng.pick(TEXTS) });
+            }
+          }
+          for (const k of s.pendingPastes) {
+            if (k.stage === "catch") {
+              list.push({ kind: "settle_paste_catch", pasteId: k.id, text: rng.pick(TEXTS) });
+            } else {
+              list.push({ kind: "settle_paste_wait", pasteId: k.id });
+            }
+          }
+          return list.length > 0 ? list : [{ kind: "remote_copy", text: "alpha" }];
+        },
+        async step(s: ModelState, action: Action) {
+          const next: ModelState = {
+            ...s,
+            pendingPulls: s.pendingPulls.map((p) => ({ ...p })),
+            pendingPastes: s.pendingPastes.map((k) => ({ ...k })),
+            expectedLog: [...s.expectedLog],
+          };
+
+          switch (action.kind) {
+            case "pull": {
+              const beforeLen = pullAllowedQueue.length;
+              void sync.pull();
+              if (!s.stopped && s.inControl) {
+                next.pullSeq += 1;
+                const resolver = pullAllowedQueue[beforeLen]!;
+                next.pendingPulls.push({
+                  id: nextPullId++,
+                  epoch: s.syncEpoch,
+                  seq: next.pullSeq,
+                  stage: "allowed",
+                  resolveAllowed: resolver,
+                });
+              }
+              break;
+            }
+            case "settle_pull_allowed": {
+              const idx = next.pendingPulls.findIndex((p) => p.id === action.pullId);
+              const p = next.pendingPulls[idx]!;
+              const readBefore = pullReadQueue.length;
+              p.resolveAllowed(action.allowed);
+              await flush();
+              const active = !s.stopped && s.inControl && action.allowed && p.seq === s.pullSeq && p.epoch === s.syncEpoch;
+              if (active) {
+                p.stage = "read";
+                p.resolveRead = pullReadQueue[readBefore]!;
+              } else {
+                next.pendingPulls.splice(idx, 1);
+                if (s.stopped) cov.stoppedDrop += 1;
+                else if (action.allowed && p.seq !== s.pullSeq) cov.stalePullDroppedByNewerPull += 1;
+                else if (action.allowed && p.epoch !== s.syncEpoch) cov.stalePullDroppedByRemote += 1;
+              }
+              break;
+            }
+            case "settle_pull_read": {
+              const idx = next.pendingPulls.findIndex((p) => p.id === action.pullId);
+              const p = next.pendingPulls[idx]!;
+              next.pendingPulls.splice(idx, 1);
+              p.resolveRead!(action.text);
+              await flush();
+              const active = !s.stopped && s.inControl && p.seq === s.pullSeq && p.epoch === s.syncEpoch;
+              if (active) {
+                if (action.text !== "" && action.text !== s.remoteHas) {
+                  next.syncEpoch += 1;
+                  next.remoteHas = action.text;
+                  next.expectedLog.push(`paste:${action.text}`);
+                  cov.freshPullSent += 1;
+                }
+              } else if (s.stopped) {
+                cov.stoppedDrop += 1;
+              } else if (p.seq !== s.pullSeq) {
+                cov.stalePullDroppedByNewerPull += 1;
+              } else if (p.epoch !== s.syncEpoch) {
+                cov.stalePullDroppedByRemote += 1;
+              }
+              break;
+            }
+            case "paste_key": {
+              const beforeCatch = catchQueue.length;
+              sync.key(keydown({ ctrlKey: true, shiftKey: action.shift, key: action.shift ? "V" : "v" }));
+              if (!s.stopped && s.inControl) {
+                if (s.pendingPulls.some((p) => p.epoch === s.syncEpoch)) {
+                  cov.stalePullDroppedByPaste += 1;
+                }
+                next.pasteSeq += 1;
+                next.syncEpoch += 1;
+                next.pendingPastes.push({
+                  id: nextPasteId++,
+                  seq: next.pasteSeq,
+                  stage: "catch",
+                  keysym: action.shift ? 0x56 : 0x76,
+                  resolveCatch: catchQueue[beforeCatch]!,
+                });
+              }
+              break;
+            }
+            case "settle_paste_catch": {
+              const idx = next.pendingPastes.findIndex((k) => k.id === action.pasteId);
+              const k = next.pendingPastes[idx]!;
+              const waitBefore = waitQueue.length;
+              k.resolveCatch(action.text);
+              await flush();
+              const active = !s.stopped && s.inControl && k.seq === s.pasteSeq;
+              if (!active) {
+                next.pendingPastes.splice(idx, 1);
+                if (s.stopped) cov.stoppedDrop += 1;
+                else cov.stalePasteDropped += 1;
+              } else if (action.text !== null && action.text !== "" && action.text !== s.remoteHas) {
+                next.syncEpoch += 1;
+                next.remoteHas = action.text;
+                next.expectedLog.push(`paste:${action.text}`);
+                k.stage = "wait";
+                k.resolveWait = waitQueue[waitBefore]!;
+              } else {
+                next.pendingPastes.splice(idx, 1);
+                next.expectedLog.push(`key:${k.keysym.toString(16)}`);
+                cov.freshPasteCompleted += 1;
+              }
+              break;
+            }
+            case "settle_paste_wait": {
+              const idx = next.pendingPastes.findIndex((k) => k.id === action.pasteId);
+              const k = next.pendingPastes[idx]!;
+              next.pendingPastes.splice(idx, 1);
+              k.resolveWait!();
+              await flush();
+              if (!s.stopped && s.inControl && k.seq === s.pasteSeq) {
+                next.expectedLog.push(`key:${k.keysym.toString(16)}`);
+                cov.freshPasteCompleted += 1;
+              } else if (s.stopped) {
+                cov.stoppedDrop += 1;
+              } else {
+                cov.stalePasteDropped += 1;
+              }
+              break;
+            }
+            case "remote_copy": {
+              rfb.copy(action.text);
+              await flush();
+              if (!s.stopped) {
+                next.syncEpoch += 1;
+                next.remoteHas = action.text;
+              }
+              break;
+            }
+            case "toggle_control": {
+              control = !s.inControl;
+              next.inControl = control;
+              break;
+            }
+            case "stop": {
+              sync.stop();
+              next.stopped = true;
+              next.syncEpoch += 1;
+              next.pullSeq += 1;
+              next.pasteSeq += 1;
+              break;
+            }
+          }
+
+          return { state: next, observed: { log: [...rfb.log] } };
+        },
+        invariants({ stateAfter, observed }) {
+          if (JSON.stringify(observed.log) !== JSON.stringify(stateAfter.expectedLog)) {
+            return [`log mismatch: got=${JSON.stringify(observed.log)} expected=${JSON.stringify(stateAfter.expectedLog)}`];
+          }
+          return [];
+        },
+      };
+
+      const res = await runMbtAsync(model, seed, { steps: 35 });
+      expect(res.ok, res.violation ? JSON.stringify(res.violation) : undefined).toBe(true);
+    }
+
+    expect(cov.stalePullDroppedByRemote).toBeGreaterThan(0);
+    expect(cov.stalePullDroppedByNewerPull).toBeGreaterThan(0);
+    expect(cov.stalePullDroppedByPaste).toBeGreaterThan(0);
+    expect(cov.freshPullSent).toBeGreaterThan(0);
+    expect(cov.stalePasteDropped).toBeGreaterThan(0);
+    expect(cov.freshPasteCompleted).toBeGreaterThan(0);
+    expect(cov.stoppedDrop).toBeGreaterThan(0);
   });
 });

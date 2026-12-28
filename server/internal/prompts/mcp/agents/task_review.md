@@ -1,4 +1,4 @@
-Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-review.md.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
+Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-review.md{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -65,7 +65,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
     },
     "quality_defect": {
       "type": "boolean",
-      "description": "unmet goal/worker fault"
+      "description": "goal/worker fault"
     },
     "checks": {
       "type": "array",
@@ -83,7 +83,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
     },
     "note": {
       "type": "string",
-      "description": "{{if eq .Lang "en"}}Rework in English, else note{{else if eq .Lang `ja`}}rework は日本語の指示、他はメモ{{else}}Rework in Chinese, else note{{end}}"
+      "description": "{{if eq .Lang "en"}}English rework, else note{{else if eq .Lang `ja`}}日本語 rework、他はメモ{{else}}Chinese rework, else note{{end}}"
     },
     "outcome": {
       "type": "string",
@@ -112,7 +112,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "someone_else: prefer wake_on; date: owner decision ID"
+      "description": "someone_else: wake_on; date: owner decision ID"
     },
     "until": {
       "type": "string"
@@ -162,7 +162,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
           }
         }
       },
-      "description": "best first. grants_execute=writes. can_wait=briefing"
+      "description": "best first;grants_execute=writes;can_wait=briefing"
     },
     "cost_of_waiting": {
       "type": "string",
@@ -197,14 +197,14 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
       "properties": {
         "reason": {
           "type": "string",
-          "description": "accepted: why override a blocking/failed auto-review"
+          "description": "why override a failed review"
         }
       }
     },
     "deferred_scope": {
       "type": "string",
       "maxLength": 600,
-      "description": "accepted only. user_check=owner Pass"
+      "description": "accepted only; user_check Pass"
     },
     "follow_up_todo_id": { "type": "string" },
     "follow_up_mode": {
@@ -299,7 +299,7 @@ Review tasks. Replies: evidence.wake_on. Rules: persona-work references/task-rev
           }
         }
       },
-      "description": "owner=card. wake_on reply=lark IDs. watch: read-only check, match_regex=Go RE2, match={{template "shared/watch_match" .}}. max_wait_s/stall_after_s:0=4h/90m,-1=off"
+      "description": "owner=card. wake_on reply=lark IDs. watch: read-only check; sole binding (no url/pr_event), match_regex=Go RE2, match={{template "shared/watch_match" .}}. max_wait_s>0<until,0=4h;stall_after_s 0=90m,-1=off"
     }
   }
 }

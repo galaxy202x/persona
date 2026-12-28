@@ -139,7 +139,7 @@ describe("InboxTaskLinks with controlled data and navigation", () => {
       defaultManager: "assistant",
       resolveHref,
       onRouteClick,
-      scope: { manager: "assistant", tasksKernel: true, tasksInbox: true, personalTodos: false },
+      scope: { manager: "assistant", coreTasks: true, tasksInbox: true, personalTodos: false },
     });
 
     const leaderLink = host.querySelector<HTMLAnchorElement>('a[data-task-leader-link="task-ctrl-leader"]')!;
@@ -169,7 +169,7 @@ describe("InboxTaskLinks with controlled data and navigation", () => {
       defaultManager: "assistant",
       resolveHref,
       onRouteClick,
-      scope: { manager: "assistant", tasksKernel: true, tasksInbox: true, personalTodos: false },
+      scope: { manager: "assistant", coreTasks: true, tasksInbox: true, personalTodos: false },
       onRefresh,
       onRebind,
     });
@@ -222,7 +222,7 @@ describe("InboxTaskLinks with controlled data and navigation", () => {
       defaultManager: "assistant",
       resolveHref,
       onRouteClick,
-      scope: { tasksKernel: true, tasksInbox: true, personalTodos: false },
+      scope: { coreTasks: true, tasksInbox: true, personalTodos: false },
     };
 
     // Confirm + dismiss in controlled InboxTaskLinks work without calling store singletons and carry item.manager="work".

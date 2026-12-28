@@ -24,6 +24,7 @@
     { "name": "overview_kb_building", "value": "インデックス作成中…" },
     { "name": "overview_kb_unavailable", "value": "サマリー利用不可" },
     { "name": "overview_calendar_clear", "value": "予定はありません" },
+    { "name": "overview_calendar_unavailable", "value": "予定を取得できません" },
     { "name": "overview_calendar_ongoing", "value": "進行中" },
     { "name": "overview_calendar_more", "value": "他 {count} 件" },
     { "name": "overview_needs_you_section", "value": "要対応" },

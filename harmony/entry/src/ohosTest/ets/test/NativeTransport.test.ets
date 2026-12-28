@@ -273,7 +273,7 @@ export default function nativeTransportTests(): void {
         }
         const header = Wire.text(response, 'client'), hello = Wire.object(response, 'hello');
         expect(header).assertEqual('harmony/' + Wire.text(hello, 'version'));
-        expect(Wire.text(response, 'legacy')).assertEqual(header); expect(Wire.text(response, 'source')).assertEqual('app');
+        expect(Wire.text(response, 'legacy')).assertEqual(''); expect(Wire.text(response, 'source')).assertEqual('app');
         expect(Wire.strings(hello, 'features').includes('elicitation')).assertTrue();
       } finally { transport.close(); }
     });

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -71,13 +72,13 @@ func compiledHubPolicy(source []byte, registry Registry) (json.RawMessage, error
 		return nil, errors.New("missing or unsupported compiled Hub preflight declaration")
 	}
 	// The release-owned integer minima come from proto and are projected over any declaration
-	// values, but the per-unit table is release-declared and must survive compilation so
-	// verifyCompiled can compare it byte for byte.
-	declaredFloors := rules.Client.BuildFloors
+	// values, while release-declared client policy flags and the per-unit floor table must survive
+	// compilation so verifyCompiled can compare them byte for byte.
 	rules.Client = clientRule{
 		MinAppBuild:       proto.MinAppBuild,
 		MinClientProtocol: proto.MinClientProtocol,
-		BuildFloors:       declaredFloors,
+		CheckClientFloor:  rules.Client.CheckClientFloor,
+		BuildFloors:       rules.Client.BuildFloors,
 	}
 	policy, err := rules.validate()
 	if err != nil {
@@ -239,13 +240,17 @@ func (p HubPolicy) ReadsClients() bool {
 // int64 floors, merged over any existing table. Keys are normalized through
 // BuildUnitKey so callers may pass "Android"/"Beta" and canonical forms.
 func (p HubPolicy) WithBuildFloors(floors map[string]int64) HubPolicy {
-	if p.rules.Client.BuildFloors == nil {
-		p.rules.Client.BuildFloors = make(map[string]int64, len(floors))
+	if len(p.rules.Client.BuildFloors) == 0 && len(floors) == 0 {
+		p.rules.Client.BuildFloors = nil
+		return p
 	}
+	merged := make(map[string]int64, len(p.rules.Client.BuildFloors)+len(floors))
+	maps.Copy(merged, p.rules.Client.BuildFloors)
 	for key, floor := range floors {
 		platform, channel, _ := strings.Cut(key, "/")
-		p.rules.Client.BuildFloors[BuildUnitKey(platform, channel)] = floor
+		merged[BuildUnitKey(platform, channel)] = floor
 	}
+	p.rules.Client.BuildFloors = merged
 	return p
 }
 

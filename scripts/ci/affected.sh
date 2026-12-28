@@ -6,7 +6,7 @@
 #   CI_AFFECTED_BASE=<ref> bash scripts/ci/affected.sh # against another ref's
 #
 # The Go packages the change reaches run against a disposable Postgres, as a server shard does, with the repo-wide
-# guard tests; their go vet for Linux and Windows and check-fast's plan for everything else in the same diff run
+# guard tests; vet for the current Go target and windows/amd64 and check-fast's plan for everything else in the same diff run
 # beside them. A change to what selects or runs the checks runs full.sh instead.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
@@ -79,7 +79,8 @@ done
 PERSONA_HEAVY_SLOTS=0 bash scripts/test/check-fast.sh --base "$base" --no-server-go > "$work/check-fast.log" 2>&1 &
 fast_pid=$!
 
-# go vet for Linux and Windows runs beside the tests (it is CPU while they mostly wait); its output follows theirs.
+# The step labeled Linux inherits Go's current GOOS and GOARCH. Only the Windows pass sets both explicitly.
+# Vet runs beside the tests and prints its output after theirs.
 # For a heavy run the plan also caps vet's own package parallelism, so its dependency compilers do not pile on top of
 # the shard's warm/listing compiles. A small closure keeps Go's default and is not serialized.
 vet_pid=

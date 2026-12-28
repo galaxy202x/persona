@@ -222,20 +222,20 @@ func TestAutoJoinExternalRulesDedupArbitrationAndConflicts(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 8. Busy bot is skipped in auto-select mode: c-review is busy in 258206453, so a second meeting
-	// matching both c-review and d-fallback automatically picks d-fallback.
+	// 8. Concurrent meetings on one bot: c-review is already attending 258206453, and a second
+	// distinct meeting matching c-review joins concurrently on c-review (deterministic first match).
 	resSecond := mgr.AutoJoinExternal(context.Background(), ExternalAutoJoinRequest{
 		MeetingNo: "987654321",
 		Topic:     "Weekly Design Review",
 		EventKey:  "ev-second-meeting",
 	}, bots, clientOf)
-	if !resSecond.Joined || resSecond.Status != "joined" || resSecond.BotID != "d-fallback" {
-		t.Fatalf("expected d-fallback to join second meeting while c-review is busy, got %+v", resSecond)
+	if !resSecond.Joined || resSecond.Status != "joined" || resSecond.BotID != "c-review" {
+		t.Fatalf("expected c-review to concurrently join second meeting, got %+v", resSecond)
 	}
 
-	// Leave both active meetings before testing 121007 conflict.
+	// Leave both active meetings explicitly by meeting_id before testing 121007 conflict.
 	_ = mgr.Leave(context.Background(), "c-review", resOK.MeetingID)
-	_ = mgr.Leave(context.Background(), "d-fallback", resSecond.MeetingID)
+	_ = mgr.Leave(context.Background(), "c-review", resSecond.MeetingID)
 	time.Sleep(50 * time.Millisecond)
 
 	// 9. Feishu 121007 (meeting already has another bot) must stop immediately without trying remaining bots,

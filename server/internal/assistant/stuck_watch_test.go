@@ -614,7 +614,7 @@ func r3Deadline(t *testing.T, mode string) (*Service, Todo, time.Time) {
 		fresh := roundAgentOn(t, s, todo.ID, longAgent)
 		f.setSessions("box", proto.Session{SessionID: fresh, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: t0})
 		s.taskWorking(t.Context(), "box", fresh, startRow{})
-		waitFor(t, "replacement start to settle", func() bool { return !s.taskStartOnWay(todo.ID) })
+		waitFor(t, "replacement start to settle", func() bool { return !s.tasks.starts.TaskStartOnWay(todo.ID) })
 	} else {
 		s.todos.mu.Lock()
 		for k := range s.todos.todos[todo.ID].Agents {

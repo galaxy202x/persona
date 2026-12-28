@@ -73,9 +73,11 @@ import kotlinx.coroutines.delay
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.AssistantSearchResult
 import persona.spacepro.state.AgentQuickFilter
 import persona.spacepro.R
 import persona.spacepro.hooks.PicoOsHooks
+import persona.spacepro.remote.DemoWebAssetServer
 import persona.spacepro.pairing.QrPairingScanActivity
 import persona.spacepro.state.HubWebDestination
 import persona.spacepro.state.PrimaryDestination
@@ -109,6 +111,19 @@ fun MainCockpitWindow(
         onDispose { controller.setMainCockpitSwarmVisible(false) }
     }
     val state by controller.state.collectAsState()
+    val context = LocalContext.current
+    val hasBundledWebDemo = remember(context) {
+        DemoWebAssetServer.hasBundledWebDemo(context.assets)
+    }
+    val useWebDemo = state.workspaceMode != WorkspaceMode.Demo || hasBundledWebDemo
+    if (state.preferMacDesktopWebShell && useWebDemo) {
+        DesktopWebPane(
+            controller = controller,
+            state = state,
+            modifier = modifier,
+        )
+        return
+    }
     CockpitContent(
         state = state,
         controller = controller,
@@ -604,6 +619,9 @@ private fun CockpitContent(
     val todosDeepCallbacks = remember(controller, hubGen) {
         TodosDeepCallbacks(
             onDismissFeedback = { controller.dismissTodosFeedback(expectedHubGen = hubGen) },
+            onLoadTodoDetail = { id, force ->
+                controller.loadTodoDetail(id, force, expectedHubGen = hubGen)
+            },
             onUpdateDetails = { id, title, notes ->
                 controller.updateTodoDetails(id, title, notes, expectedHubGen = hubGen)
             },
@@ -1719,9 +1737,10 @@ private fun CockpitContent(
             exit = SpatialMotion.fadeExit(reduceMotion, durationMillis = 120),
         ) {
             val switcherHubGen = state.machineTelemetry.hubGeneration
-            val searchChatsForHub = remember(controller, switcherHubGen) {
-                suspend { q: String -> controller.searchAssistantChats(q, expectedHubGen = switcherHubGen) }
-            }
+            val searchChatsForHub: suspend (String) -> List<AssistantSearchResult> =
+                remember(controller, switcherHubGen) {
+                    { q: String -> controller.searchAssistantChats(q, expectedHubGen = switcherHubGen) }
+                }
             SpatialQuickSwitcherOverlay(
                 state = state,
                 focusSearch = switcherOpenedByKeyboard,

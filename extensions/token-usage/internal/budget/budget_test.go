@@ -420,3 +420,45 @@ func TestSpikesDeterministicOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetStatusLocalReset(t *testing.T) {
+	st := stateWith("2026-12-28 00 alpha 200", "2027-01-03 23 alpha 600", "2027-01-04 00 alpha 100")
+	b := Budget{Span: Weekly, Limit: 800}
+	for _, tc := range []struct {
+		at, reset string
+		used      int64
+	}{
+		{"2027-01-03T15:59:59Z", "2027-01-04", 800},
+		{"2027-01-03T16:00:00Z", "2027-01-11", 100},
+	} {
+		now, err := time.Parse(time.RFC3339, tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := b.status(st, now, loc)
+		if s.ResetsOn != tc.reset || s.Used != tc.used || s.Balance == nil || s.Remaining != b.Limit-tc.used {
+			t.Errorf("%s: %+v", tc.at, s)
+		}
+	}
+}
+
+func TestBudgetStatusExactBalance(t *testing.T) {
+	st := stateWith("2026-11-13 10 alpha 9007199254740992")
+	now := nowAt("2026-11-13 12:00")
+	b := Budget{Span: Daily, Limit: 1<<53 + 1}
+	s := b.status(st, now, loc)
+	if s.Ratio != 1 || s.Balance == nil || s.Remaining != 1 || s.OverBy != 0 {
+		t.Fatalf("rounded ratio hid the last token: %+v", s)
+	}
+	bucket := &st.Days[0].Buckets[0]
+	bucket.CacheRead, bucket.CacheWrite, bucket.Output, bucket.Requests = 1, 2, 3, 10
+	if s := b.status(st, now, loc); s.Balance == nil || s.Remaining != 0 || s.OverBy != 5 {
+		t.Fatalf("unexpected overage: %+v", s)
+	}
+	for _, n := range []int64{-1, 1<<63 - 1} {
+		bucket.Input = n
+		if s := b.status(st, now, loc); s.Balance != nil {
+			t.Errorf("reported a balance for invalid input %d: %+v", n, s)
+		}
+	}
+}

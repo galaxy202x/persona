@@ -60,8 +60,15 @@ export function addItem(state, item) {
 
 export function flush(state) {
   if (!state.segment) return
-  const { role, kind, text, ts } = state.segment
+  const { role, kind, text: rawText, ts } = state.segment
   state.segment = null
+  let text = rawText
+  if (state.stripContext && role === 'user' && kind === 'text') {
+    // Kiro replays the whole assistant prompt across one or more user_message_chunk
+    // updates, so strip private context blocks only after the full message is reassembled.
+    text = stripAssistantContext(rawText)
+    if (typeof text !== 'string' || !text.trim()) return
+  }
   addItem(state, { role, kind, text, ...(ts ? { ts } : {}) })
 }
 
@@ -255,16 +262,7 @@ export function applyUpdate(state, update, replay, envelope) {
             image: { mime: update.content.mimeType || 'image/png', data: update.content.data || '' },
             ...(ts ? { ts } : {}) })
         } else {
-          // Kiro replays the whole assistant prompt, so the node's private context block
-          // arrives as part of the user message. It stays out of the chat; a user turn that
-          // held nothing else is dropped entirely. Ordinary Agent sessions keep their text.
-          if (state.stripContext) {
-            const text = stripAssistantContext(update.content?.text)
-            if (typeof text !== 'string' || !text.trim()) break
-            chunk(state, { ...update, content: { ...update.content, text } }, 'user', 'text', envelope)
-          } else {
-            chunk(state, update, 'user', 'text', envelope)
-          }
+          chunk(state, update, 'user', 'text', envelope)
         }
       }
       break

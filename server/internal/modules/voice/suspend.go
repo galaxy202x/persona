@@ -174,24 +174,24 @@ func (c *conversation) pause(now time.Time) {
 	if !s.onHold {
 		texts = nil
 	}
-	s.state, s.at, s.voice, s.ring, s.texts, s.spoke = linkPaused, now, barge{}, ring{}, texts, false
-	s.flush, s.failed = false, 0 // the session is up: a wake that brought it did not fail
+	s.state, s.at, s.voice, s.ring, s.texts, s.spoke, s.flush, s.failed = linkPaused, now, barge{}, ring{}, texts, false, false, 0
 	s.pauses++
 	c.gen++ // its delegations go with it: what comes back for them is said
-	c.ready = false
 	up, w := c.up, c.w
-	c.up = nil
+	c.ready, c.up, c.replied, c.replying, c.createOwed = false, nil, nil, false, false
+	for id, t := range c.pending {
+		if t != nil {
+			t.Stop()
+		}
+		delete(c.pending, id)
+	}
 	clear(c.unacked) // that session's: an ack or refusal of it never comes
-	c.replied = nil
-	c.replying, c.createOwed = false, false // as lost: the old reply's end never comes, and the next session has none under way
 	c.dropAudio, c.cutAt, c.barge = false, time.Time{}, barge{}
 	if c.pace.playEnd.After(now) {
 		c.pace.drop(now) // a hold mid-speech: the app drops what it had not played (a quiet pause is long past it)
 	}
 	if c.tts != nil {
-		c.ttsDropText = false
-		c.ttsCutReply = ""
-		c.ttsCutAt = time.Time{}
+		c.ttsDropText, c.ttsCutReply, c.ttsCutAt = false, "", time.Time{}
 		c.cancelTTSLocked(false)
 	}
 	c.closeAsst()

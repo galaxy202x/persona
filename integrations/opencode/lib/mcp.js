@@ -156,15 +156,24 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
         }))
         return
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-        jsonrpc: '2.0',
-        id: msg.id,
-        result,
-      }))
+      if (closed || routes.get(pathname) !== binding) {
+        if (!res.headersSent && !res.destroyed && !res.writableEnded) res.writeHead(404).end()
+        return
+      }
+      if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result,
+        }))
+      }
     } catch (err) {
       log(`persona: opencode mcp request failed: ${err?.message ?? err}`)
+      if (res.destroyed || res.writableEnded) return
       if (!res.headersSent) {
-        if (reqId !== undefined) {
+        if (closed || routes.get(pathname) !== binding) {
+          res.writeHead(404).end()
+        } else if (reqId !== undefined) {
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
             jsonrpc: '2.0',
             id: reqId,
@@ -196,6 +205,7 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
       }
       const onListening = () => {
         server.off('error', onError)
+        server.on('error', (err) => log(`persona: opencode mcp server error: ${err?.message ?? err}`))
         server.unref?.()
         if (closed) {
           try { server.closeAllConnections?.() } catch {}
@@ -234,12 +244,14 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
   return {
     async allocate(initial = {}) {
       const port = await ensureListening()
+      if (closed) throw new Error('MCP proxy closed')
       const pathname = `/mcp/${randomUUID()}`
       const binding = { ...initial, session: initial.session ?? null }
       routes.set(pathname, binding)
       return {
         ...makeEndpoint(port, pathname),
         bind(session) {
+          if (closed || routes.get(pathname) !== binding) return
           binding.session = session
           if (session?.id) binding.sessionId = session.id
           if (typeof session?.assistant === 'boolean') binding.assistant = session.assistant
@@ -252,6 +264,7 @@ export function createMcpProxy({ tools, call, log = () => {} }) {
 
     async forSession(session) {
       const port = await ensureListening()
+      if (closed) throw new Error('MCP proxy closed')
       const key = encodeURIComponent(String(session?.id || randomUUID()))
       const pathname = `/mcp/session/${key}`
       const binding = { session, sessionId: session?.id || '', assistant: Boolean(session?.assistant) }

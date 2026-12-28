@@ -6,6 +6,7 @@
 
 import { countdownMs, elapsedSinceMs } from './WidgetSnapshot.ts';
 import { TokenFormat } from './TokenFormat.ts';
+import type { SessionRouteOwner } from './SessionRouteOwner.ts';
 
 export const WIDGET_CARDS_VERSION: number = 1;
 export const WIDGET_MAX_TODOS: number = 6;
@@ -54,6 +55,7 @@ export interface WidgetTodoSource {
 }
 
 export interface WidgetAgentSource {
+  readonly owner?: SessionRouteOwner;
   machine: string;
   session: string;
   title: string;
@@ -84,6 +86,7 @@ export interface WidgetMeetingPreview {
 }
 
 export interface WidgetSwarmSource {
+  readonly owner?: SessionRouteOwner;
   readonly machine: string;
   readonly session: string;
   readonly swarmId: string;
@@ -143,6 +146,9 @@ export interface WidgetCardsSnapshot {
   topAgentState: string;
   topAgentMachine: string;
   topAgentSession: string;
+  // The one tappable Pulse footer shows the Swarm when present, otherwise the leading agent.
+  pulseProfile: string;
+  pulseManager: string;
   todayTokens: string;
   todayTokensRaw: number;
   onlineComputers: number;
@@ -316,6 +322,8 @@ function cloneSnapshotWithMeeting(
     topAgentState: snapshot.topAgentState,
     topAgentMachine: snapshot.topAgentMachine,
     topAgentSession: snapshot.topAgentSession,
+    pulseProfile: snapshot.pulseProfile,
+    pulseManager: snapshot.pulseManager,
     todayTokens: snapshot.todayTokens,
     todayTokensRaw: snapshot.todayTokensRaw,
     onlineComputers: snapshot.onlineComputers,
@@ -440,6 +448,8 @@ export function updateWidgetCardsBackgroundMeta(
     topAgentState: reconciled.topAgentState,
     topAgentMachine: reconciled.topAgentMachine,
     topAgentSession: reconciled.topAgentSession,
+    pulseProfile: reconciled.pulseProfile,
+    pulseManager: reconciled.pulseManager,
     todayTokens: reconciled.todayTokens,
     todayTokensRaw: reconciled.todayTokensRaw,
     onlineComputers: reconciled.onlineComputers,
@@ -618,6 +628,8 @@ export function defaultWidgetCardsSnapshot(): WidgetCardsSnapshot {
     topAgentState: '',
     topAgentMachine: '',
     topAgentSession: '',
+    pulseProfile: '',
+    pulseManager: '',
     todayTokens: '0',
     todayTokensRaw: 0,
     onlineComputers: 0,
@@ -826,6 +838,7 @@ export function buildWidgetCardsSnapshot(input: WidgetCardsBuildInput): WidgetCa
   const singleSwarmMachine = swarmActiveCount === 1 && primarySwarm ? sanitizeWidgetId(primarySwarm.machine) : '';
   const singleSwarmSession = swarmActiveCount === 1 && primarySwarm ? sanitizeWidgetId(primarySwarm.session) : '';
   const hasSingleSwarmRoute = singleSwarmMachine.length > 0 && singleSwarmSession.length > 0;
+  const pulseOwner = swarmActiveCount === 0 ? chosenAgent?.owner : hasSingleSwarmRoute ? primarySwarm?.owner : undefined;
 
   // 5. Next meeting projection (fail-closed privacy + conflicting duplicate canonical ID restriction)
   const srcMeetings = input.meetings || [];
@@ -941,6 +954,8 @@ export function buildWidgetCardsSnapshot(input: WidgetCardsBuildInput): WidgetCa
     topAgentState: topAgentState,
     topAgentMachine: chosenAgent ? sanitizeWidgetId(chosenAgent.machine) : '',
     topAgentSession: chosenAgent ? sanitizeWidgetId(chosenAgent.session) : '',
+    pulseProfile: pulseOwner ? sanitizeWidgetId(pulseOwner.profile) : profileId,
+    pulseManager: pulseOwner ? sanitizeWidgetId(pulseOwner.manager) : managerId,
     todayTokens: formattedTokens,
     todayTokensRaw: rawTokens,
     onlineComputers: onlineComputers,
@@ -1215,6 +1230,10 @@ export function parseWidgetCardsSnapshot(raw: string | undefined | null): Widget
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
 
+    // Older agent snapshots only included primary-Hub sessions. Older Swarms
+    // were aggregated across Hubs without attribution, so wait for a fresh projection.
+    const legacyLocalAgent = rec['pulseProfile'] === undefined && rec['pulseManager'] === undefined &&
+      clampNonNegativeInt(rec['swarmActiveCount'], 0) === 0;
     return {
       version: clampNonNegativeInt(rec['version'], WIDGET_CARDS_VERSION) || WIDGET_CARDS_VERSION,
       profileId: sanitizeWidgetId(rec['profileId']),
@@ -1230,6 +1249,8 @@ export function parseWidgetCardsSnapshot(raw: string | undefined | null): Widget
       topAgentState: sanitizeWidgetLabel(rec['topAgentState'], 24),
       topAgentMachine: sanitizeWidgetId(rec['topAgentMachine']),
       topAgentSession: sanitizeWidgetId(rec['topAgentSession']),
+      pulseProfile: sanitizeWidgetId(legacyLocalAgent ? rec['profileId'] : rec['pulseProfile']),
+      pulseManager: sanitizeWidgetId(legacyLocalAgent ? rec['managerId'] : rec['pulseManager']),
       todayTokens: todayTokensStr,
       todayTokensRaw: rawTokens,
       onlineComputers: clampNonNegativeInt(rec['onlineComputers'], 0),
@@ -1381,6 +1402,8 @@ export function applyOptimisticTodoToggle(
     topAgentState: snapshot.topAgentState,
     topAgentMachine: snapshot.topAgentMachine,
     topAgentSession: snapshot.topAgentSession,
+    pulseProfile: snapshot.pulseProfile,
+    pulseManager: snapshot.pulseManager,
     todayTokens: snapshot.todayTokens,
     todayTokensRaw: snapshot.todayTokensRaw,
     onlineComputers: snapshot.onlineComputers,
@@ -1405,7 +1428,8 @@ export function applyOptimisticTodoToggle(
     nextMeetingStartsAtMs: snapshot.nextMeetingStartsAtMs,
     nextMeetingEndsAtMs: snapshot.nextMeetingEndsAtMs,
     nextMeetingAutoJoin: snapshot.nextMeetingAutoJoin,
-    nextMeetingRedacted: snapshot.nextMeetingRedacted
+    nextMeetingRedacted: snapshot.nextMeetingRedacted,
+    upcomingMeetings: snapshot.upcomingMeetings ? snapshot.upcomingMeetings.slice() : []
   };
 
   return {
@@ -1469,18 +1493,22 @@ export function toCardFormBindingObject(
     result['unreadCount'] = fresh.unreadCount;
     result['topAgentTitle'] = fresh.topAgentTitle;
     result['topAgentState'] = fresh.topAgentState;
-    result['topAgentMachine'] = fresh.topAgentMachine;
-    result['topAgentSession'] = fresh.topAgentSession;
-    result['topAgentProfile'] = fresh.profileId;
-    result['topAgentManager'] = fresh.managerId;
+    const canRoute = !!fresh.pulseProfile && (!!fresh.pulseManager ||
+      (fresh.pulseProfile === fresh.profileId && !fresh.managerId));
+    const showAgent = canRoute && fresh.swarmActiveCount === 0;
+    result['topAgentMachine'] = showAgent ? fresh.topAgentMachine : '';
+    result['topAgentSession'] = showAgent ? fresh.topAgentSession : '';
+    result['topAgentProfile'] = canRoute ? fresh.pulseProfile : fresh.profileId;
+    result['topAgentManager'] = canRoute ? fresh.pulseManager : fresh.managerId;
     result['swarmActiveCount'] = fresh.swarmActiveCount;
     result['swarmWorkingCount'] = fresh.swarmWorkingCount;
     result['swarmWaitingCount'] = fresh.swarmWaitingCount;
     result['swarmTotalCount'] = fresh.swarmTotalCount;
     result['swarmProgress'] = fresh.swarmProgress;
     result['swarmTitle'] = fresh.swarmTitle;
-    result['swarmMachine'] = fresh.swarmMachine;
-    result['swarmSession'] = fresh.swarmSession;
+    const showSwarm = canRoute && fresh.swarmActiveCount === 1;
+    result['swarmMachine'] = showSwarm ? fresh.swarmMachine : '';
+    result['swarmSession'] = showSwarm ? fresh.swarmSession : '';
     return result;
   }
 

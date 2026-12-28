@@ -257,11 +257,13 @@ func (f *udpFlow) receive(p []byte, pn uint64, from *net.UDPAddr, conn *net.UDPC
 		reply, validated := f.helloLocked(body, from, conn)
 		t := f.t
 		f.mu.Unlock()
+		if validated && t == nil {
+			if !f.s.addFlow(f) {
+				return
+			}
+		}
 		if reply != nil {
 			f.sendTo(reply, from, conn)
-		}
-		if validated && t == nil {
-			f.s.addFlow(f)
 		}
 		return
 	}
@@ -386,29 +388,41 @@ func (s *Session) udpOpen(t *transport) {
 }
 
 // addFlow gives a flow whose phone proved its address a transport in the session. It carries video only, and only
-// once the phone moves the video onto it (use).
-func (s *Session) addFlow(f *udpFlow) {
+// once the phone moves the video onto it (use). It reports whether the flow has a live transport attached so receive
+// does not confirm validation before f.t is ready or after the session, parent route, or flow has ended.
+func (s *Session) addFlow(f *udpFlow) bool {
 	s.mu.Lock()
 	if s.ended || f.parent.dead {
 		s.mu.Unlock()
 		f.close()
-		return
+		return false
 	}
 	t := &transport{flow: f, parent: f.parent, conn: flowConn{f}, acks: map[byte]uint64{}}
 	s.ts[t] = true
 	s.mu.Unlock()
 	f.mu.Lock()
 	if f.closed || f.t != nil {
+		existing, closed := f.t, f.closed
 		f.mu.Unlock()
 		s.mu.Lock()
 		t.dead = true
 		delete(s.ts, t)
+		live := !closed && existing != nil && !existing.dead && !s.ended && !f.parent.dead
 		s.mu.Unlock()
-		return
+		return live
 	}
 	f.t = t
 	f.mu.Unlock()
+	s.mu.Lock()
+	dead := t.dead || s.ended || f.parent.dead
+	s.mu.Unlock()
+	if dead {
+		s.lose(t)
+		f.close()
+		return false
+	}
 	go s.udpLoop(t)
+	return true
 }
 
 // udpMessage acts on one message of a flow whose phone proved its address.

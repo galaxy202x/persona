@@ -78,6 +78,7 @@ import persona.spacepro.ui.HubWebPinState
 import persona.spacepro.ui.SpatialMarkdownBlock
 import persona.spacepro.ui.SpatialMarkdownParser
 import persona.spacepro.ui.WebViewBootstrapHandoff
+import persona.spacepro.ui.htmlScriptSafeJsonString
 import persona.spacepro.ui.resolveInitialPinnedHubTlsState
 import java.io.File
 import java.security.MessageDigest
@@ -694,6 +695,138 @@ class SpaceProWave28CoordinatorAndSecurityInvariantsTest {
         assertFalse(HubTlsPin.matchesSpki(spki, "not!!valid!!base64"))
         assertFalse(HubTlsPin.verifyPinnedHubTls("http://hub.example.test", validPin, timeoutMs = 100))
         assertFalse(HubTlsPin.verifyPinnedHubTls("not-a-uri://[broken", validPin, timeoutMs = 100))
+    }
+
+    @Test
+    fun webViewBootstrapHandoffPostConsumeRedirectIsTokenlessAndFailClosed() {
+        val hubUrl = "https://hub.example.test:8443"
+        val targetUrl = HubScreenPage.url(hubUrl, "mac-studio", "Mac Studio", reload = 2)
+        val secretToken = "devtok_post_consume_secret_value"
+        val session = HubWebViewAuth.WebViewAuthSession(
+            token = secretToken,
+            tokenId = "tok-post-consume-1",
+            isDedicatedWebToken = true,
+        )
+        val handoff = WebViewBootstrapHandoff.create(hubUrl, targetUrl, session)
+        assertNotNull(handoff)
+
+        val otherBootstrapUrl = HubScreenPage.bootstrapUrl(hubUrl, "otherNonce1234")
+        assertNotNull(otherBootstrapUrl)
+        assertNull(
+            "Post-consume redirect must not be available before the one-shot bootstrap is consumed",
+            handoff!!.buildPostConsumeRedirectHtml(
+                isForMainFrame = true,
+                method = "GET",
+                requestedUrl = handoff.bootstrapUrl,
+                allowedHubUrl = hubUrl,
+            ),
+        )
+
+        val threads = 8
+        val pool = Executors.newFixedThreadPool(threads)
+        val startLatch = CountDownLatch(1)
+        try {
+            val futures = (1..threads).map {
+                pool.submit(
+                    Callable {
+                        startLatch.await()
+                        handoff.consumeBootstrapHtml(
+                            isForMainFrame = true,
+                            method = "GET",
+                            requestedUrl = handoff.bootstrapUrl,
+                            allowedHubUrl = hubUrl,
+                        )
+                    },
+                )
+            }
+            startLatch.countDown()
+            val successes = futures.mapNotNull { it.get() }
+            assertEquals("Consume must remain exactly one-shot under concurrency", 1, successes.size)
+            assertTrue(successes.single().contains(secretToken))
+            assertNull(
+                handoff.consumeBootstrapHtml(
+                    isForMainFrame = true,
+                    method = "GET",
+                    requestedUrl = handoff.bootstrapUrl,
+                    allowedHubUrl = hubUrl,
+                ),
+            )
+        } finally {
+            pool.shutdownNow()
+        }
+
+        listOf(handoff.bootstrapUrl, otherBootstrapUrl!!).forEach { requestedUrl ->
+            val redirectHtml = handoff.buildPostConsumeRedirectHtml(
+                isForMainFrame = true,
+                method = "GET",
+                requestedUrl = requestedUrl,
+                allowedHubUrl = hubUrl,
+            )
+            assertNotNull(requestedUrl, redirectHtml)
+            assertTrue(
+                redirectHtml!!.startsWith(
+                    "<!doctype html><meta charset=\"utf-8\"><script>window.location.replace(",
+                ),
+            )
+            assertTrue(redirectHtml.contains(htmlScriptSafeJsonString(targetUrl)))
+            assertFalse(redirectHtml.contains(secretToken))
+            assertFalse(redirectHtml.contains("tok-post-consume-1"))
+            assertFalse(redirectHtml.contains("tokenId"))
+            assertFalse(redirectHtml.contains("token"))
+        }
+
+        assertNull(
+            handoff.buildPostConsumeRedirectHtml(
+                isForMainFrame = false,
+                method = "GET",
+                requestedUrl = handoff.bootstrapUrl,
+                allowedHubUrl = hubUrl,
+            ),
+        )
+        assertNull(
+            handoff.buildPostConsumeRedirectHtml(
+                isForMainFrame = true,
+                method = "POST",
+                requestedUrl = handoff.bootstrapUrl,
+                allowedHubUrl = hubUrl,
+            ),
+        )
+        assertNull(
+            handoff.buildPostConsumeRedirectHtml(
+                isForMainFrame = true,
+                method = "GET",
+                requestedUrl = "$hubUrl/__persona_webview_auth/other-nonce-9999?reload=2",
+                allowedHubUrl = "https://other.example.test:8443",
+            ),
+        )
+        assertNull(
+            handoff.buildPostConsumeRedirectHtml(
+                isForMainFrame = true,
+                method = "GET",
+                requestedUrl = "$hubUrl/overview",
+                allowedHubUrl = hubUrl,
+            ),
+        )
+    }
+
+    @Test
+    fun htmlScriptSafeJsonStringEscapesScriptBreakingCharacters() {
+        val malicious = "</script><script>alert(1)</script>&\u2028\u2029"
+
+        val encoded = htmlScriptSafeJsonString(malicious)
+
+        assertEquals(
+            "\"\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\\u0026\\u2028\\u2029\"",
+            encoded,
+        )
+        assertFalse(encoded.contains("<"))
+        assertFalse(encoded.contains(">"))
+        assertFalse(encoded.contains("&"))
+        assertTrue(encoded.contains("\\u003c"))
+        assertTrue(encoded.contains("\\u003e"))
+        assertTrue(encoded.contains("\\u0026"))
+        assertTrue(encoded.contains("\\u2028"))
+        assertTrue(encoded.contains("\\u2029"))
     }
 
     @Test

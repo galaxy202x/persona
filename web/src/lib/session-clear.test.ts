@@ -11,6 +11,7 @@ vi.mock("./router", async (importOriginal) => ({
 
 afterEach(() => {
   closePanel();
+  history.replaceState(null, "", "/");
   vi.clearAllMocks();
 });
 
@@ -85,6 +86,41 @@ describe("following the replacement after Clear Context", () => {
     navigateClearedSession("box", "old", "fresh", source);
 
     expect(getPanel()).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("navigates on a full-page clear when the browser is still showing the cleared session", () => {
+    history.replaceState(null, "", "/s/box/old?view=term");
+
+    navigateClearedSession("box", "old", "fresh");
+
+    expect(navigate).toHaveBeenCalledWith({ name: "session", mid: "box", sid: "fresh", view: "term" }, true);
+  });
+
+  it.each([
+    "/s/box/other",
+    "/persona",
+    "/settings",
+    "/messages/coding/box/other",
+    "/split",
+  ])("does not hijack navigation when the user left the cleared session for %s", (path) => {
+    history.replaceState(null, "", path);
+
+    navigateClearedSession("box", "old", "fresh");
+
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("does not hijack navigation when the user switched to a different tab slot on the same machine", () => {
+    history.replaceState(null, "", "/t/box/space-b/slot-2");
+
+    navigateClearedSession("box", "old", "fresh", undefined, {
+      name: "tab",
+      mid: "box",
+      space: "space-a",
+      slot: "slot-1",
+    });
+
     expect(navigate).not.toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"pgregory.net/rapid"
 	"sync"
 	"testing"
 	"time"
@@ -47,9 +48,9 @@ func TestHistoryLegacyApprovalAcrossModuleSwitch(t *testing.T) {
 	check := func(allowed bool) {
 		t.Helper()
 		for _, on := range []bool{true, false} {
-			h.s.ui = nil
+			h.s.BindHistory(nil)
 			if on {
-				h.s.ui = stubUI{}
+				h.s.BindHistory(activeHistory)
 			}
 			got, err := h.rpc(assistantwire.MethodKBProviderCheckpoint, `{}`)
 			if !allowed {
@@ -178,7 +179,7 @@ func TestHistoryStopgapPreservesConsentAndStop(t *testing.T) {
 	}
 	approved := p.ApprovedAt()
 	sel := kb.KeepEverything()
-	h.e.Selection = func() *kb.Selection { return &sel }
+	h.e.ConsentSelection = func() *kb.Selection { return &sel }
 	if _, _, err := h.e.ApproveHistory(p, time.Now()); !errors.Is(err, kb.ErrHistorySelectionUnavailable) {
 		t.Fatalf("approval under stopgap: %v", err)
 	}
@@ -192,4 +193,45 @@ func TestHistoryStopgapPreservesConsentAndStop(t *testing.T) {
 	if err != nil || !ok || again.ApprovedAt() == nil || !again.ApprovedAt().Equal(*approved) {
 		t.Fatalf("lost approval: %v", err)
 	}
+}
+
+// The checkpoint must never outlive the consent used to issue it, even
+// with a warm daily cache and a per-item exclusion.
+func TestHistoryCheckpointScope(t *testing.T) {
+	h := newKBCheckpointHarness(t)
+	chat := connectorwire.HistoryChat{ID: "thread", Kind: "group"}
+	rapid.Check(t, func(rt *rapid.T) {
+		change := func(label string) kb.Selection {
+			s := kb.Defaults()
+			days := rapid.IntRange(1, 60).Draw(rt, label+" days")
+			s.History = map[string]kb.HistorySelection{"example": {BackDays: &days}}
+			for _, key := range []string{kb.RuleMine, kb.RuleMentions} {
+				r := s.Messages.Rules[key]
+				n := rapid.IntRange(0, 50).Draw(rt, label+key)
+				r.Context = &n
+				if key == kb.RuleMentions {
+					ignore := rapid.Bool().Draw(rt, label+" bots")
+					r.IgnoreBotSenders = &ignore
+				}
+				s.Messages.Rules[key] = r
+			}
+			if rapid.Bool().Draw(rt, label+" exclude") {
+				s.SetItem(kb.SelectionItem{Source: "example", Kind: kb.ItemChat, ID: "thread"})
+			}
+			if _, err := h.s.PutKBSelection(t.Context(), s); err != nil {
+				rt.Fatal(err)
+			}
+			return s
+		}
+		facts := kb.HistoryChatFacts("example", chat)
+		before := change("approved")
+		approved := before.HistoryNeed(h.e.Retention(), "example", facts)
+		h.writeApprovedPlan([]connectorwire.HistoryChat{chat}, time.Now().UTC())
+		after := change("current")
+		need := after.HistoryNeed(h.e.Retention(), "example", facts)
+		_, err := h.rpc(assistantwire.MethodKBProviderCheckpoint, "{}")
+		if err == nil && (!need.Read || need.Wider(approved)) {
+			rt.Fatalf("checkpoint widened from %+v to %+v", approved, need)
+		}
+	})
 }

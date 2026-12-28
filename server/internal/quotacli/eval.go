@@ -356,8 +356,8 @@ func evaluateHealthRecord(rec launcherHealthWire, now time.Time) evaluatedHealth
 
 	limitModels := make([]string, 0, len(rec.LimitModels))
 	for _, m := range rec.LimitModels {
-		if m != "" {
-			limitModels = append(limitModels, m)
+		if trimmed := strings.TrimSpace(m); trimmed != "" {
+			limitModels = append(limitModels, trimmed)
 		}
 	}
 
@@ -368,24 +368,56 @@ func evaluateHealthRecord(rec launcherHealthWire, now time.Time) evaluatedHealth
 	if state != "ok" {
 		if kind == "usage_limit" {
 			var activeResets []time.Time
-			hasKnownReset := false
-			if rec.ResetsAt != nil && !rec.ResetsAt.IsZero() {
-				hasKnownReset = true
-				if rec.ResetsAt.After(now) {
-					activeResets = append(activeResets, *rec.ResetsAt)
-				}
+			hasResetsAt := rec.ResetsAt != nil && !rec.ResetsAt.IsZero()
+			if hasResetsAt && rec.ResetsAt.After(now) {
+				activeResets = append(activeResets, *rec.ResetsAt)
 			}
-			for _, ts := range rec.LimitResets {
-				if ts.IsZero() {
-					continue
-				}
-				hasKnownReset = true
-				if ts.After(now) {
-					activeResets = append(activeResets, ts)
+			hasNonZeroLimitReset := false
+			hasZeroLimitReset := false
+			var trimmedLimitResets map[string]time.Time
+			if len(rec.LimitResets) > 0 {
+				trimmedLimitResets = make(map[string]time.Time, len(rec.LimitResets))
+				for k, ts := range rec.LimitResets {
+					if ts.IsZero() {
+						hasZeroLimitReset = true
+						continue
+					}
+					hasNonZeroLimitReset = true
+					if ts.After(now) {
+						activeResets = append(activeResets, ts)
+					}
+					if tk := strings.TrimSpace(k); tk != "" {
+						if prev, ok := trimmedLimitResets[tk]; !ok || ts.After(prev) {
+							trimmedLimitResets[tk] = ts
+						}
+					}
 				}
 			}
 
-			if hasKnownReset && len(activeResets) == 0 {
+			// Match models.LauncherHealth.limitResets / familiesReset semantics:
+			// ResetsAt only covers every family when LimitResets is empty; once per-model
+			// LimitResets entries exist, every listed model must have a known non-zero reset
+			// before the cooldown can be treated as expired.
+			allResetsKnown := false
+			switch {
+			case hasZeroLimitReset:
+				allResetsKnown = false
+			case len(limitModels) == 0:
+				allResetsKnown = hasResetsAt || hasNonZeroLimitReset
+			case len(rec.LimitResets) == 0:
+				allResetsKnown = hasResetsAt
+			default:
+				allResetsKnown = true
+				for _, m := range limitModels {
+					ts, ok := trimmedLimitResets[m]
+					if !ok || ts.IsZero() {
+						allResetsKnown = false
+						break
+					}
+				}
+			}
+
+			if allResetsKnown && len(activeResets) == 0 {
 				healthy = true
 				cooldown = false
 				summary = "ok (limit expired)"
@@ -462,21 +494,92 @@ func indexHealthRecords(records []launcherHealthWire, now time.Time) (map[string
 	return byLauncher, byAgent
 }
 
+type machineLauncherKey struct {
+	machine  string
+	launcher string
+}
+
+type explicitLauncherClaims struct {
+	global    map[string]bool
+	byMachine map[machineLauncherKey]bool
+}
+
+func (c explicitLauncherClaims) isClaimed(rec evaluatedHealth) bool {
+	lowLauncher := strings.ToLower(rec.Launcher)
+	if c.global[lowLauncher] {
+		return true
+	}
+	if rec.Machine != "" && c.byMachine[machineLauncherKey{strings.ToLower(rec.Machine), lowLauncher}] {
+		return true
+	}
+	return false
+}
+
+// boundLauncherMachines maps each lowercase launcher name in machineLaunchers
+// to the set of lowercase machine IDs bound to that launcher.
+func boundLauncherMachines(machineLaunchers map[string][]string) map[string]map[string]bool {
+	if len(machineLaunchers) == 0 {
+		return nil
+	}
+	bound := map[string]map[string]bool{}
+	for machine, list := range machineLaunchers {
+		lowMachine := strings.ToLower(strings.TrimSpace(machine))
+		if lowMachine == "" {
+			continue
+		}
+		for _, raw := range list {
+			lowLauncher := strings.ToLower(strings.TrimSpace(raw))
+			if lowLauncher == "" {
+				continue
+			}
+			if bound[lowLauncher] == nil {
+				bound[lowLauncher] = map[string]bool{}
+			}
+			bound[lowLauncher][lowMachine] = true
+		}
+	}
+	return bound
+}
+
+// filterLauncherHealthByMachines scopes health records for lowLauncher to the
+// account's bound machines whenever machineLaunchers specifies machine bindings
+// for that launcher.
+func filterLauncherHealthByMachines(
+	machineLaunchers map[string][]string,
+	lowLauncher string,
+	recs []evaluatedHealth,
+) []evaluatedHealth {
+	if len(recs) == 0 || len(machineLaunchers) == 0 {
+		return recs
+	}
+	machines := boundLauncherMachines(machineLaunchers)[lowLauncher]
+	if len(machines) == 0 {
+		return recs
+	}
+	filtered := make([]evaluatedHealth, 0, len(recs))
+	for _, rec := range recs {
+		if rec.Machine == "" || machines[strings.ToLower(rec.Machine)] {
+			filtered = append(filtered, rec)
+		}
+	}
+	return filtered
+}
+
 func associateAccountHealth(
 	acct usageAccountWire,
 	byLauncher map[string][]evaluatedHealth,
 	byAgent map[string][]evaluatedHealth,
-	explicitLaunchersAll map[string]bool,
+	explicitClaims explicitLauncherClaims,
 ) ([]string, []evaluatedHealth) {
 	launchers := extractLaunchers(acct)
 	var matched []evaluatedHealth
-	type machineLauncherKey struct{ machine, launcher string }
 	seen := map[machineLauncherKey]bool{}
 
 	if len(launchers) > 0 {
 		for _, lName := range launchers {
-			for _, rec := range byLauncher[strings.ToLower(lName)] {
-				key := machineLauncherKey{rec.Machine, rec.Launcher}
+			lowL := strings.ToLower(lName)
+			for _, rec := range filterLauncherHealthByMachines(acct.MachineLaunchers, lowL, byLauncher[lowL]) {
+				key := machineLauncherKey{strings.ToLower(rec.Machine), strings.ToLower(rec.Launcher)}
 				if !seen[key] {
 					seen[key] = true
 					matched = append(matched, rec)
@@ -489,10 +592,10 @@ func associateAccountHealth(
 	prov := canonicalProvider(acct.Provider)
 	var inferred []string
 	for _, rec := range byAgent[prov] {
-		if explicitLaunchersAll[strings.ToLower(rec.Launcher)] {
+		if explicitClaims.isClaimed(rec) {
 			continue
 		}
-		key := machineLauncherKey{rec.Machine, rec.Launcher}
+		key := machineLauncherKey{strings.ToLower(rec.Machine), strings.ToLower(rec.Launcher)}
 		if !seen[key] {
 			seen[key] = true
 			matched = append(matched, rec)
@@ -658,13 +761,25 @@ func summarizeModelGroups(windows []normalizedWindow, lowThreshold float64) []mo
 func buildEnrichedAccounts(
 	snap snapshot,
 	opts commonOptions,
-) ([]enrichedAccount, map[string][]evaluatedHealth, map[string][]evaluatedHealth) {
+) ([]enrichedAccount, map[string][]evaluatedHealth) {
 	byLauncher, byAgent := indexHealthRecords(snap.healthRecords, snap.now)
 
-	explicitLaunchersAll := map[string]bool{}
+	explicitClaims := explicitLauncherClaims{
+		global:    map[string]bool{},
+		byMachine: map[machineLauncherKey]bool{},
+	}
 	for _, acct := range snap.usage.Accounts {
-		for _, lName := range extractLaunchers(acct) {
-			explicitLaunchersAll[strings.ToLower(lName)] = true
+		bound := boundLauncherMachines(acct.MachineLaunchers)
+		for lowL, machines := range bound {
+			for lowM := range machines {
+				explicitClaims.byMachine[machineLauncherKey{lowM, lowL}] = true
+			}
+		}
+		for _, raw := range acct.Launchers {
+			lowL := strings.ToLower(strings.TrimSpace(raw))
+			if lowL != "" && len(bound[lowL]) == 0 {
+				explicitClaims.global[lowL] = true
+			}
 		}
 	}
 
@@ -674,7 +789,7 @@ func buildEnrichedAccounts(
 	enriched := make([]enrichedAccount, 0, len(snap.usage.Accounts))
 	for _, acct := range snap.usage.Accounts {
 		prov := canonicalProvider(acct.Provider)
-		launchers, healthList := associateAccountHealth(acct, byLauncher, byAgent, explicitLaunchersAll)
+		launchers, healthList := associateAccountHealth(acct, byLauncher, byAgent, explicitClaims)
 
 		if provNeedle != "" && prov != provNeedle {
 			continue
@@ -742,7 +857,7 @@ func buildEnrichedAccounts(
 			Health:           healthList,
 		})
 	}
-	return enriched, byLauncher, byAgent
+	return enriched, byLauncher
 }
 
 func selectPrimaryGroup(
@@ -799,11 +914,23 @@ type resolvedTarget struct {
 	health []evaluatedHealth
 }
 
+// accountHealthForLauncher selects only the health records within acct's already-scoped
+// Health slice that belong to lowLauncher. When that specific launcher has no health
+// record, it returns nil (unknown) rather than attributing sibling launchers' health to it.
+func accountHealthForLauncher(acct enrichedAccount, lowLauncher string) []evaluatedHealth {
+	var matched []evaluatedHealth
+	for _, rec := range acct.Health {
+		if strings.ToLower(rec.Launcher) == lowLauncher {
+			matched = append(matched, rec)
+		}
+	}
+	return matched
+}
+
 func resolveTarget(
 	target string,
 	accounts []enrichedAccount,
 	byLauncher map[string][]evaluatedHealth,
-	byAgent map[string][]evaluatedHealth,
 ) []resolvedTarget {
 	low := strings.ToLower(strings.TrimSpace(target))
 	if low == "" {
@@ -822,13 +949,12 @@ func resolveTarget(
 	}
 	if len(matchedAccounts) > 0 {
 		out := make([]resolvedTarget, 0, len(matchedAccounts))
-		healthRecs := byLauncher[low]
 		for _, acct := range matchedAccounts {
-			recs := healthRecs
-			if len(recs) == 0 {
-				recs = acct.Health
-			}
-			out = append(out, resolvedTarget{name: target, acct: acct, health: recs})
+			out = append(out, resolvedTarget{
+				name:   target,
+				acct:   acct,
+				health: accountHealthForLauncher(*acct, low),
+			})
 		}
 		return out
 	}
@@ -837,9 +963,11 @@ func resolveTarget(
 	if healthRecs, ok := byLauncher[low]; ok && len(healthRecs) > 0 {
 		agentProv := healthRecs[0].Agent
 		var provAccounts []*enrichedAccount
-		for i := range accounts {
-			if accounts[i].Provider == agentProv {
-				provAccounts = append(provAccounts, &accounts[i])
+		if agentProv != "" {
+			for i := range accounts {
+				if accounts[i].Provider == agentProv {
+					provAccounts = append(provAccounts, &accounts[i])
+				}
 			}
 		}
 		if len(provAccounts) == 1 {
@@ -877,11 +1005,7 @@ func resolveTarget(
 					}
 					label = fmt.Sprintf("%s(%s)", target, seat)
 				}
-				recs := acct.Health
-				if len(recs) == 0 {
-					recs = byAgent[inferredProv]
-				}
-				out = append(out, resolvedTarget{name: label, acct: acct, health: recs})
+				out = append(out, resolvedTarget{name: label, acct: acct, health: acct.Health})
 			}
 			return out
 		}
@@ -894,7 +1018,6 @@ func evaluateCheckTargets(
 	snap snapshot,
 	accounts []enrichedAccount,
 	byLauncher map[string][]evaluatedHealth,
-	byAgent map[string][]evaluatedHealth,
 	targets []string,
 	modelGroup string,
 	lowThreshold float64,
@@ -902,7 +1025,7 @@ func evaluateCheckTargets(
 	var resolved []resolvedTarget
 	if len(targets) > 0 {
 		for _, t := range targets {
-			resolved = append(resolved, resolveTarget(t, accounts, byLauncher, byAgent)...)
+			resolved = append(resolved, resolveTarget(t, accounts, byLauncher)...)
 		}
 	} else {
 		covered := map[string]bool{}
@@ -924,11 +1047,11 @@ func evaluateCheckTargets(
 				for _, l := range acct.Launchers {
 					covered[strings.ToLower(l)] = true
 				}
-				recs := byLauncher[strings.ToLower(primary)]
-				if len(recs) == 0 {
-					recs = acct.Health
-				}
-				resolved = append(resolved, resolvedTarget{name: primary, acct: acct, health: recs})
+				resolved = append(resolved, resolvedTarget{
+					name:   primary,
+					acct:   acct,
+					health: accountHealthForLauncher(*acct, strings.ToLower(primary)),
+				})
 			} else {
 				resolved = append(resolved, resolvedTarget{name: acct.Name, acct: acct, health: acct.Health})
 			}

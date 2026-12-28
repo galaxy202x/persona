@@ -56,6 +56,10 @@ type cleanupPorts struct {
 // archives it with the busy/interrupt retry loop. It is the faithful move of
 // the node closeFailedCodexStart body.
 func CloseFailed(ctx context.Context, start AbandonedStart, p CleanupPorts) error {
+	return closeFailed(ctx, start, p, nil)
+}
+
+func closeFailed(ctx context.Context, start AbandonedStart, p CleanupPorts, used func() bool) error {
 	if err := CloseStart(ctx, start, p.PaneGone, p.CleanupFailedMessage); err != nil {
 		p.Logf("codex failed start pane %s: close failed: %v", start.Created.Pane.String(), err)
 		return err
@@ -64,14 +68,25 @@ func CloseFailed(ctx context.Context, start AbandonedStart, p CleanupPorts) erro
 	if start.Session == "" {
 		return nil
 	}
+	if used != nil && used() {
+		return ErrUsed
+	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	p.DeleteAgent(start.Session, start.Created.Pane.String())
-	p.StopState(start.Session)
+	if used == nil {
+		p.StopState(start.Session)
+	}
 	interrupted := false
-	for {
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 && used != nil && used() {
+			return ErrUsed
+		}
 		err := p.NativeArchive(cleanup, start.Session)
 		if err == nil {
+			if used != nil {
+				p.StopState(start.Session)
+			}
 			p.Logf("codex failed start pane %s: native archive done for %s", start.Created.Pane.String(), start.Session)
 			p.Unclaim(start.Session)
 			p.Notify()
@@ -104,22 +119,18 @@ const unusedArchiveWait = 3 * time.Second
 
 // CloseUnused is CloseFailed for a session whose first message never went in, for as long as nobody has used it: used is
 // asked before the pane is closed and before the thread is archived, and a turn that runs there is never stopped. Once
-// the pane is closed nothing runs, so an empty thread that Codex does not archive keeps nobody from starting again.
-func CloseUnused(ctx context.Context, start AbandonedStart, p CleanupPorts, used func() bool) error {
+// the pane is closed nothing runs, so an empty thread that Codex does not archive keeps nobody from starting again. forget is
+// called when the session is put away, so that the thread does not come back as a session while Codex still lists it.
+func CloseUnused(ctx context.Context, start AbandonedStart, p CleanupPorts, used func() bool, forget func()) error {
 	if used() {
 		return ErrUsed
 	}
 	var end time.Time
-	var kept error
 	archive := p.NativeArchive
 	p.Interrupt = func(context.Context, string) error { return nil }
 	p.NativeArchive = func(ctx context.Context, id string) error {
 		if end.IsZero() {
 			end = time.Now().Add(unusedArchiveWait)
-		}
-		if used() {
-			kept = ErrUsed
-			return nil
 		}
 		ctx, cancel := context.WithDeadline(ctx, end)
 		defer cancel()
@@ -130,10 +141,11 @@ func CloseUnused(ctx context.Context, start AbandonedStart, p CleanupPorts, used
 		}
 		return err
 	}
-	if err := CloseFailed(ctx, start, p); err != nil {
+	if err := closeFailed(ctx, start, p, used); err != nil {
 		return err
 	}
-	return kept
+	forget()
+	return nil
 }
 
 // CloseStart stops one abandoned start independently of other starts in the

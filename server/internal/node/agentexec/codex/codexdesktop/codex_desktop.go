@@ -1169,13 +1169,7 @@ func (n *Driver) CodexDesktopModes(ctx context.Context, id string, src Source, m
 		return err
 	}
 	if n.state != nil && (pending.desktopPendingModel != "" || pending.desktopPendingEffort != "") {
-		n.state.Update(id, func(cur *DesktopPending) bool {
-			if cur.desktopPendingModel != pending.desktopPendingModel || cur.desktopPendingEffort != pending.desktopPendingEffort {
-				return false
-			}
-			cur.desktopPendingModel, cur.desktopPendingEffort = "", ""
-			return true
-		})
+		n.state.ConfirmSettings(id, pending.desktopPendingModel, pending.desktopPendingEffort)
 	}
 	return nil
 }

@@ -16,6 +16,9 @@ const CompactCanceledMarker = "<local-command-stdout>Compaction canceled.</local
 // CompactFailure describes a /compact that ended without a boundary.
 func CompactFailure(lang i18n.Lang, canceled, isError bool, result string, details ...string) string {
 	result = strings.TrimSpace(result)
+	if isError && result == "compaction timed out" {
+		return i18n.T(lang, "node-assistant-compact.timeout")
+	}
 	if result == "" {
 		if isError {
 			if detail := strings.TrimSpace(strings.Join(details, " ")); detail != "" {

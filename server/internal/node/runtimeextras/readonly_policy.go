@@ -1,6 +1,7 @@
 package runtimeextras
 
 import (
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -740,7 +741,7 @@ func ApplyReadonlyStartState(dispatch *bool, runtimeID *string, sandbox *bool, l
 		if sandbox != nil {
 			oldSandbox = *sandbox
 		}
-		MergeReadonlyBinding(runtimeID, sandbox, incomingRuntimeID, incomingSandbox)
+		record.MergeReadonlyBinding(runtimeID, sandbox, incomingRuntimeID, incomingSandbox)
 		if (runtimeID != nil && *runtimeID != oldRuntime) || (sandbox != nil && *sandbox != oldSandbox) {
 			changed = true
 		}

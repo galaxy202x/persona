@@ -297,17 +297,17 @@ func TestMemoryRetainPurgeCapturesChatScopeBeforeDeleting(t *testing.T) {
 }
 
 func TestMemoryRetainBindsOptionalProviders(t *testing.T) {
-	c := &Component{}
+	c := &Component{controls: toolUI{}}
 	host := &struct {
 		HistoryProvider
 		MemoryRetainer
 	}{}
 	c.BindExtensions(host)
-	if !c.historyBound || c.historyHost != host || c.memoryRetainer != host {
+	if c.historyHost == nil || c.memoryRetainer != host {
 		t.Fatal("extension binding lost a provider")
 	}
 	c.BindExtensions(nil)
-	if !c.historyBound || c.historyHost != nil || c.memoryRetainer != nil {
+	if c.historyHost != nil || c.memoryRetainer != nil {
 		t.Fatal("extension removal left a provider bound")
 	}
 }

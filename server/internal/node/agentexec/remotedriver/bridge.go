@@ -86,6 +86,10 @@ type Bridge struct {
 	// the previous owner is then fenced, so its late descriptor event cannot
 	// overwrite the new descriptor and its leave cannot revoke the new slot.
 	descriptorOwners map[agentexec.AdapterKey]*Registration
+	// keyOwners tracks the current owner per AdapterKey across all dynamic
+	// capability tables (including keys whose Descriptors slot is builtin-owned)
+	// so monotonic serial ordering fences every table atomically.
+	keyOwners map[agentexec.AdapterKey]*Registration
 }
 
 // FeatureDriverSPI is the node hello feature that advertises support for the
@@ -111,6 +115,7 @@ func NewBridge(registry *agentexec.Registry) *Bridge {
 		registry:         registry,
 		active:           map[*rpc.Peer]*Registration{},
 		descriptorOwners: map[agentexec.AdapterKey]*Registration{},
+		keyOwners:        map[agentexec.AdapterKey]*Registration{},
 	}
 }
 
@@ -174,14 +179,7 @@ func (b *Bridge) AttachNode(h NodeHello) (*Registration, error) {
 	info := h.driver.Info()
 	hello := NewHello(info.RuntimeID(), info.Agent(), "", h.displayName, h.driver.Capabilities(), h.descriptor).WithExtID(h.extID)
 	hello.serial = h.serial
-	reg, err := b.attach(h.driver, hello)
-	if err != nil {
-		return nil, err
-	}
-	b.mu.Lock()
-	b.active[h.peer] = reg
-	b.mu.Unlock()
-	return reg, nil
+	return b.attach(h.driver, hello, h.peer)
 }
 
 // DetachPeer revokes the registration tracked for Peer, if any. The underlying
@@ -325,6 +323,16 @@ func (r *Registration) revokeDescriptor(b *Bridge) {
 	}
 }
 
+// revokeKeyOwner removes this registration from keyOwners when it is still the
+// current owner for r.key.
+func (r *Registration) revokeKeyOwner(b *Bridge) {
+	b.mu.Lock()
+	if b.keyOwners[r.key] == r {
+		delete(b.keyOwners, r.key)
+	}
+	b.mu.Unlock()
+}
+
 // tableSlot is one capability table's dynamic registration binding.
 type tableSlot struct {
 	name    string
@@ -336,14 +344,14 @@ type tableSlot struct {
 // Attach registers a Driver of its own for conn; AttachNode registers the one the
 // node's connection already holds.
 func (b *Bridge) Attach(conn Conn, hello Hello) (*Registration, error) {
-	return b.attach(New(conn, hello.caps), hello)
+	return b.attach(New(conn, hello.caps), hello, nil)
 }
 
 // attach registers driver and its descriptor into the registry according to
 // the advertised caps. Builtin-owned tables are skipped (built-in priority)
 // rather than overwritten; the returned Registration still revokes the tables
 // this call did own.
-func (b *Bridge) attach(driver *Driver, hello Hello) (*Registration, error) {
+func (b *Bridge) attach(driver *Driver, hello Hello, peer *rpc.Peer) (*Registration, error) {
 	if b == nil || b.registry == nil {
 		return nil, errors.New("remotedriver: bridge has no registry")
 	}
@@ -410,41 +418,32 @@ func (b *Bridge) attach(driver *Driver, hello Hello) (*Registration, error) {
 			func() (agentexec.Handle, error) { return b.registry.Restorers.RegisterDynamic(key, driver) },
 			func(h agentexec.Handle) { _ = b.registry.Restorers.Unregister(h) }},
 	}
+	// Hold b.mu across the serial fence check, every table's RegisterDynamic,
+	// ownership updates, and peer tracking so concurrent same-key reconnects
+	// commit all capability slots atomically in a single generation order and
+	// never split ownership across tables or race with DetachPeer.
+	b.mu.Lock()
+	if b.descriptorOwners == nil {
+		b.descriptorOwners = map[agentexec.AdapterKey]*Registration{}
+	}
+	if b.keyOwners == nil {
+		b.keyOwners = map[agentexec.AdapterKey]*Registration{}
+	}
+	if b.active == nil {
+		b.active = map[*rpc.Peer]*Registration{}
+	}
+	if hello.serial > 0 {
+		if owner := b.keyOwners[key]; owner != nil && owner.serial > hello.serial {
+			b.mu.Unlock()
+			return nil, ErrPeerSuperseded
+		}
+	}
+	var attachErr error
 	for _, slot := range slots {
 		if !slot.enabled {
 			continue
 		}
-		var handle agentexec.Handle
-		var err error
-		if slot.name == "descriptors" {
-			// Claim the key's single descriptor ownership atomically with the
-			// generation bump. Holding b.mu across both closes the handoff
-			// window: a stale peer's update cannot swap the slot between the
-			// newer RegisterDynamic and the owner change. A built-in key returns
-			// ErrBuiltinKey and is skipped without claiming ownership.
-			b.mu.Lock()
-			// Order same-key reconnects by the node's monotonic serial. The
-			// descriptor slot is the first one registered, so rejecting here
-			// leaves no partial slots: a lower-serial late Attach (an old conn
-			// that reached Attach after the new owner) must not preempt the
-			// higher-serial owner's registry slot or ownership. Serial 0 is the
-			// legacy/test shape and keeps last-attach-wins.
-			if hello.serial > 0 {
-				if owner := b.descriptorOwners[key]; owner != nil && owner.serial > hello.serial {
-					b.mu.Unlock()
-					return nil, ErrPeerSuperseded
-				}
-			}
-			handle, err = b.registry.Descriptors.RegisterDynamic(key, desc)
-			if err == nil {
-				b.descriptorOwners[key] = reg
-				reg.descriptorClaimed = true
-				reg.setDescriptorHandle(handle)
-			}
-			b.mu.Unlock()
-		} else {
-			handle, err = slot.insert()
-		}
+		handle, err := slot.insert()
 		if err != nil {
 			if errors.Is(err, agentexec.ErrBuiltinKey) {
 				// Built-in priority: leave the builtin slot and skip this table.
@@ -453,17 +452,31 @@ func (b *Bridge) attach(driver *Driver, hello Hello) (*Registration, error) {
 			}
 			// Validated keys make this unreachable; fail closed rather than
 			// returning a half-registered connection.
-			reg.Detach()
-			return nil, err
+			attachErr = err
+			break
 		}
 		if slot.name == "descriptors" {
 			// The descriptor slot is replaced in place by
 			// driver.descriptor.changed; Detach revokes the newest generation
 			// handle only while this registration still owns the key.
+			b.descriptorOwners[key] = reg
+			reg.descriptorClaimed = true
+			reg.setDescriptorHandle(handle)
 			reg.revokes = append(reg.revokes, func() { reg.revokeDescriptor(b) })
 			continue
 		}
 		reg.revokes = append(reg.revokes, func() { slot.revoke(handle) })
 	}
+	if attachErr != nil {
+		b.mu.Unlock()
+		reg.Detach()
+		return nil, attachErr
+	}
+	b.keyOwners[key] = reg
+	reg.revokes = append(reg.revokes, func() { reg.revokeKeyOwner(b) })
+	if peer != nil {
+		b.active[peer] = reg
+	}
+	b.mu.Unlock()
 	return reg, nil
 }

@@ -3,6 +3,7 @@ package taint
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,13 +115,35 @@ func deleteFoldKey(params map[string]any, key string) {
 	}
 }
 
+// contentTaintFromParams extracts and merges any active *proto.ContentTaint values across
+// case-insensitive variants of proto.ParamContentTaint so non-canonical keys cannot bypass taint guards.
+func contentTaintFromParams(params map[string]any) *proto.ContentTaint {
+	if params == nil {
+		return nil
+	}
+	var keys []string
+	for k := range params {
+		if strings.EqualFold(k, proto.ParamContentTaint) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	var merged *proto.ContentTaint
+	for _, k := range keys {
+		if ct := contentTaintFromParam(params[k]); ct.Active() {
+			merged = proto.MergeContentTaint(merged, ct)
+		}
+	}
+	return merged
+}
+
 // PutContentTaint merges ct into params[proto.ParamContentTaint] when active and strips any clear flag
 // (case-insensitively) so non-canonical case variants cannot coexist.
 func PutContentTaint(params map[string]any, ct *proto.ContentTaint) {
 	if params == nil || !ct.Active() {
 		return
 	}
-	existing := contentTaintFromParam(params[proto.ParamContentTaint])
+	existing := contentTaintFromParams(params)
 	merged := proto.MergeContentTaint(existing, ct)
 	if merged.Active() {
 		deleteFoldKey(params, proto.ParamContentTaint)
@@ -134,7 +157,7 @@ func ForwardContentTaintParam(dst, src map[string]any) {
 	if dst == nil || src == nil {
 		return
 	}
-	if ct := contentTaintFromParam(src[proto.ParamContentTaint]); ct.Active() {
+	if ct := contentTaintFromParams(src); ct.Active() {
 		PutContentTaint(dst, ct)
 	}
 }
@@ -145,7 +168,11 @@ func AttachOwnerClearParam(params map[string]any, text string) {
 	if params == nil {
 		return
 	}
-	if strings.TrimSpace(text) == "" || contentTaintFromParam(params[proto.ParamContentTaint]).Active() || DetectExternalDataTurn(text, nil, false) != "" {
+	if existing := contentTaintFromParams(params); existing.Active() {
+		PutContentTaint(params, existing)
+		return
+	}
+	if strings.TrimSpace(text) == "" || DetectExternalDataTurn(text, nil, false) != "" {
 		deleteFoldKey(params, proto.ParamClearContentTaint)
 		return
 	}
@@ -158,7 +185,7 @@ func (e *Tracker) RecordSessionTaintFromParams(machine, session string, params m
 	if e == nil || params == nil {
 		return
 	}
-	if ct := contentTaintFromParam(params[proto.ParamContentTaint]); ct.Active() {
+	if ct := contentTaintFromParams(params); ct.Active() {
 		e.SetSessionContentTaint(machine, session, ct, now)
 	}
 }
@@ -238,10 +265,12 @@ func (e *Tracker) clearSessionContentTaintLocked(machine, session string, now ti
 	if _, exists := e.clearedAt[key]; !exists && len(e.clearedAt) >= maxExternalDataMarks {
 		e.pruneClearedAtLocked(now)
 	}
-	e.clearedAt[key] = now
+	if prev, exists := e.clearedAt[key]; !exists || now.After(prev) {
+		e.clearedAt[key] = now
+	}
 	pivotRemoved := false
-	for k := range e.pivotBreakers {
-		if k.session == session && (machine == "" || k.machine == "" || k.machine == machine) {
+	for k, rec := range e.pivotBreakers {
+		if k.session == session && (machine == "" || k.machine == "" || k.machine == machine) && !rec.observedAt.After(now) {
 			delete(e.pivotBreakers, k)
 			pivotRemoved = true
 		}
@@ -386,6 +415,28 @@ func (e *Tracker) PropagateTaint(ctx context.Context, srcMachine, srcSession str
 	return out
 }
 
+func (e *Tracker) pivotClearedAtLocked(machine, session string) time.Time {
+	var best time.Time
+	for k, at := range e.pivotClearedAt {
+		if k.session == session && (machine == "" || k.machine == "" || k.machine == machine) && at.After(best) {
+			best = at
+		}
+	}
+	return best
+}
+
+func (e *Tracker) recordPivotClearedAtLocked(key externalDataKey, now time.Time) {
+	if e.pivotClearedAt == nil {
+		e.pivotClearedAt = map[externalDataKey]time.Time{}
+	}
+	if _, exists := e.pivotClearedAt[key]; !exists && len(e.pivotClearedAt) >= maxExternalDataMarks {
+		e.prunePivotClearedAtLocked(now)
+	}
+	if prev, exists := e.pivotClearedAt[key]; !exists || now.After(prev) {
+		e.pivotClearedAt[key] = now
+	}
+}
+
 // ObserveTaintPivot records a node-reported execpolicy taint pivot event (or session clear)
 // and republishes the lock-free "taint.execpolicy" breaker snapshot cache.
 func (e *Tracker) ObserveTaintPivot(machine string, ev proto.TaintPivotEvent) {
@@ -396,15 +447,34 @@ func (e *Tracker) ObserveTaintPivot(machine string, ev proto.TaintPivotEvent) {
 	now := e.at(ev.ObservedAt)
 	e.mu.Lock()
 	if ev.Cleared || ev.Mode == proto.TaintExecPolicyOff || ev.PivotClass == "" {
-		if e.pivotBreakers != nil {
-			delete(e.pivotBreakers, key)
+		e.recordPivotClearedAtLocked(key, now)
+		removed := false
+		for k, rec := range e.pivotBreakers {
+			if k.session == key.session && (key.machine == "" || k.machine == "" || k.machine == key.machine) && !rec.observedAt.After(now) {
+				delete(e.pivotBreakers, k)
+				removed = true
+			}
 		}
-		e.publishPivotBreakersLocked()
+		if removed {
+			e.publishPivotBreakersLocked()
+		}
+		e.mu.Unlock()
+		return
+	}
+	cleared := e.sessionClearedAtLocked(key.machine, key.session)
+	if pc := e.pivotClearedAtLocked(key.machine, key.session); pc.After(cleared) {
+		cleared = pc
+	}
+	if !cleared.IsZero() && !now.After(cleared) {
 		e.mu.Unlock()
 		return
 	}
 	if e.pivotBreakers == nil {
 		e.pivotBreakers = map[externalDataKey]taintPivotRecord{}
+	}
+	if prev, exists := e.pivotBreakers[key]; exists && prev.observedAt.After(now) {
+		e.mu.Unlock()
+		return
 	}
 	for k, rec := range e.pivotBreakers {
 		if now.Sub(rec.observedAt) > TaintPivotBreakerTTL {
@@ -507,6 +577,28 @@ func (e *Tracker) pruneClearedAtLocked(now time.Time) {
 			break
 		}
 		delete(e.clearedAt, oldestKey)
+	}
+}
+
+func (e *Tracker) prunePivotClearedAtLocked(now time.Time) {
+	for k, at := range e.pivotClearedAt {
+		if now.Sub(at) > TaintPivotBreakerTTL {
+			delete(e.pivotClearedAt, k)
+		}
+	}
+	for len(e.pivotClearedAt) >= maxExternalDataMarks {
+		var oldestKey externalDataKey
+		var oldestAt time.Time
+		hasOldest := false
+		for k, at := range e.pivotClearedAt {
+			if !hasOldest || at.Before(oldestAt) || (at.Equal(oldestAt) && k.before(oldestKey)) {
+				oldestKey, oldestAt, hasOldest = k, at, true
+			}
+		}
+		if !hasOldest {
+			break
+		}
+		delete(e.pivotClearedAt, oldestKey)
 	}
 }
 

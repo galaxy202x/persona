@@ -51,11 +51,6 @@ type runtimeRowSummary struct {
 	WorkflowProgress     *proto.Workflow `json:"workflow_progress,omitempty"`
 }
 
-// RuntimeRowSummary is the exported name adapters use to name the summary projection (for example a typed slice in
-// a wire fixture). The record stays the unexported runtimeRowSummary so the package's exported-record ratchet is
-// unchanged; the alias adds no field record.
-type RuntimeRowSummary = runtimeRowSummary
-
 // runtimeListFields joins two encoded objects. Embedding proto.Session in a wrapper directly would promote its
 // compatibility MarshalJSON and hide all sibling fields. Both objects here are produced by our own JSON encoders.
 func runtimeListFields(session json.RawMessage, fields any) json.RawMessage {

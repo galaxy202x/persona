@@ -5,6 +5,7 @@
 import { formatDate, formatLocale } from "../i18n";
 import { isCancelled, todoStatus, type SessionLookup, type Todo, type TodoRepoGateLook, type TodoStatus, type TodoTone } from "./todos";
 import { isOverdue } from "./todo-lines";
+import { activeWaitState } from "./task-wait-info";
 import { todoLook, waitOf } from "./todo-wait-reason";
 
 export type CalendarMode = "day" | "week" | "month" | "year";
@@ -48,6 +49,7 @@ export function todoEntry(todo: Todo, lookup?: SessionLookup, now = Date.now(), 
   const status = todoStatus(todo, lookup);
   const look = todoLook(todo, status, waitOf(todo, status, lookup), status, now, repoGateLook);
   const done = Boolean(todo.done_at);
+  const waitHeld = activeWaitState(todo, now).held;
   return {
     id: `todo:${todo.id}`,
     todoId: todo.id,
@@ -62,7 +64,7 @@ export function todoEntry(todo: Todo, lookup?: SessionLookup, now = Date.now(), 
     statusLabel: look.label,
     tone: look.tone,
     done,
-    overdue: isOverdue(todo, now),
+    overdue: isOverdue(todo, now) && !waitHeld,
     high: todo.priority === "high" && !done,
     reminding: !done && Boolean(todo.remind_at) && !todo.reminded_at,
   };

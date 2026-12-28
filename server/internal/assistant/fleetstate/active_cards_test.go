@@ -454,3 +454,22 @@ func TestActiveCardViewEndingAndRoute(t *testing.T) {
 		t.Fatalf("the view shares the live card's memory: %s %v", got, routed.Ix().SeenAt)
 	}
 }
+
+func TestPermissionReconciledOnlyWithACallIdentity(t *testing.T) {
+	permission := proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolUseID: "c", Resumable: true}
+	exactInput := permission
+	exactInput.ToolUseID, exactInput.ToolName, exactInput.ToolInput = "", "Bash", json.RawMessage(`{"command":"synthetic"}`)
+	if !fleetstate.TerminalReconciled(exactInput, false, false, false) {
+		t.Fatal("a Claude Code permission with exact input was not eligible for reconciliation")
+	}
+	codex, notResumable, noIdentity := permission, permission, permission
+	codex.Agent, notResumable.Resumable, noIdentity.ToolUseID = "codex", false, ""
+	for _, ix := range []proto.Interaction{codex, notResumable, noIdentity} {
+		if fleetstate.TerminalReconciled(ix, false, false, false) {
+			t.Fatalf("a permission without a safe Claude Code call identity was reconciled: %+v", ix)
+		}
+	}
+	if fleetstate.TerminalReconciled(permission, false, true, false) {
+		t.Fatal("a prepared approval's permission was reconciled")
+	}
+}

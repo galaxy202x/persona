@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -54,6 +55,20 @@ func rulePendingHardPromotion(r *ledger.LedgerRule) bool {
 	return ledger.MeetsHardViolationThreshold(r, time.Now().UTC().Format("2006-01-02"))
 }
 
+// Keep the review counts and rows on the same filtered snapshot. The
+// accounting and recall paths continue to use the complete ledger.
+func (a *app) reviewLedger() *ledger.State {
+	ls := a.ledgerSnapshot()
+	archive := a.c.ReviewArchive()
+	if ls == nil || archive == "" {
+		return ls
+	}
+	view := *ls
+	view.Rules = maps.Clone(ls.Rules)
+	maps.DeleteFunc(view.Rules, func(_ string, r *ledger.LedgerRule) bool { return archive.Rule(r) })
+	return &view
+}
+
 func (a *app) ledgerPage(t tr, st *store.State) *wire.View {
 	return a.ledgerPageCtx(context.Background(), t, st)
 }
@@ -61,7 +76,7 @@ func (a *app) ledgerPage(t tr, st *store.State) *wire.View {
 func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.View {
 	v := &wire.View{Title: t.s("规则与边界账本", "Rule & guardrail ledger")}
 	v.Sections = append(v.Sections, a.rulebooksLedgerEntrySection(ctx, t))
-	ls := a.ledgerSnapshot()
+	ls := a.reviewLedger()
 	if ls == nil {
 		ls = ledger.NewState()
 	}
@@ -146,6 +161,36 @@ func (a *app) ledgerPageCtx(ctx context.Context, t tr, st *store.State) *wire.Vi
 			"Rules do not expire just because they are not mentioned recently; open any rule to confirm, mark required, pause, edit/lock, or retire it."),
 		Items: ruleRows,
 	})
+
+	if undoableOps := ls.RecentUndoableRetirementOps(5); len(undoableOps) > 0 {
+		var undoItems []wire.Component
+		for _, op := range undoableOps {
+			label := op.TargetRuleID
+			if label == "" {
+				label = op.TargetClaimID
+			}
+			if len(op.Rules) > 0 && strings.TrimSpace(op.Rules[0].Before.Text) != "" {
+				label = short(op.Rules[0].Before.Text, 80)
+			} else if len(op.Claims) > 0 && strings.TrimSpace(op.Claims[0].Before.Text) != "" {
+				label = short(op.Claims[0].Before.Text, 80)
+			}
+			if strings.TrimSpace(label) == "" {
+				label = op.ID
+			}
+			sub := t.f("操作 %s · %s · 涉及 %d 条规则 / %d 条画像", "op %s · %s · %d rule(s) / %d claim(s)",
+				op.ID, op.At, len(op.Rules), len(op.Claims))
+			undoItems = append(undoItems,
+				row(label, short(sub, 240), &wire.Badge{Text: t.s("可撤销", "Undoable"), Tone: wire.ToneNeutral}, nil),
+				button(t.s("撤销本次退役", "Undo retirement"), "ledger:undo:"+op.ID, ""),
+			)
+		}
+		v.Sections = append(v.Sections, wire.Section{
+			Title: t.f("最近退役记录（%d）", "Recent retirements (%d)", len(undoableOps)),
+			Footer: t.s("按操作粒度精确撤销：仅还原该次操作命中的条目，后续独立修改或删除会被安全保留。",
+				"Operation-scoped undo restores only items touched by that operation while preserving subsequent independent edits or deletions."),
+			Items: undoItems,
+		})
+	}
 
 	// ExitTrace Top-20 non-standing important items & exclusion reasons.
 	topExcl := memsrc.TopExcludedTraces(traces, 20)
@@ -311,6 +356,15 @@ func (a *app) ledgerRulePage(t tr, st *store.State, id string) *wire.View {
 	if r.Status != ledger.StatusRetired {
 		acts = append(acts, button(t.s("标错 / 移出账本", "Mark wrong / Retire"), "ledger:retire:"+r.ID,
 			t.s("标错后立即撤出常驻并退役，确定？", "Retiring withdraws it from standing immediately. Sure?")))
+	} else {
+		if ls != nil {
+			if op, ok := ls.ActiveRetirementOpForRule(r.ID); ok {
+				acts = append(acts, button(t.s("撤销本次退役", "Undo this retirement"), "ledger:undo:"+op.ID, ""))
+			}
+		}
+		if r.MergedInto == "" {
+			acts = append(acts, button(t.s("重新确认生效", "Restore active"), "ledger:confirm:"+r.ID, ""))
+		}
 	}
 	v.Sections = append(v.Sections, wire.Section{Title: t.s("规则操作", "Rule actions"), Items: acts})
 

@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -171,4 +173,120 @@ func TestConcurrentInitAndReadsNoRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestInitClearsCredentialsAndResetsStatusOnRemoval(t *testing.T) {
+	f := newFakeLunchMoney(t)
+	a := f.app()
+
+	if _, err := a.callTool(t.Context(), "lunchmoney_categories", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("initial call failed: %v", err)
+	}
+	if st := a.status(); st["state"] != "ok" {
+		t.Fatalf("initial state = %v, want ok", st)
+	}
+	f.mu.Lock()
+	beforePaths := len(f.paths)
+	f.mu.Unlock()
+
+	if _, err := a.init(t.Context(), &ext.Init{InitializeParams: wire.InitializeParams{
+		Secrets: map[string]string{"api_token": "   "},
+	}}, nil); err != nil {
+		t.Fatalf("init with blank token failed: %v", err)
+	}
+
+	st := a.status()
+	if st["state"] != "not_configured" {
+		t.Fatalf("state after removing token = %v, want not_configured", st["state"])
+	}
+	if _, ok := st["last_sync"]; ok {
+		t.Fatalf("last_sync was not cleared after removing token: %v", st)
+	}
+	if _, err := a.callTool(t.Context(), "lunchmoney_categories", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("callTool succeeded after token removal")
+	}
+	f.mu.Lock()
+	afterPaths := len(f.paths)
+	f.mu.Unlock()
+	if afterPaths != beforePaths {
+		t.Fatalf("removed token still made upstream requests: before=%d after=%d", beforePaths, afterPaths)
+	}
+}
+
+func TestInitRotationClearsStaleErrorAndIgnoresStaleInFlightFailure(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseReq := func() { releaseOnce.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	defer releaseReq()
+
+	a := &app{client: newClient(testToken)}
+	a.client.http = srv.Client()
+	a.client.http.Transport = rewriteHostTransport{base: http.DefaultTransport, host: srv.Listener.Addr().String()}
+
+	// Start an in-flight call on the old client that will return 401 after rotation.
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.callTool(t.Context(), "lunchmoney_categories", json.RawMessage(`{}`))
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight request never reached server")
+	}
+
+	// Simulate an existing error recorded on the old client before rotating.
+	a.mu.Lock()
+	a.lastErr = errToken
+	a.mu.Unlock()
+
+	if _, err := a.init(t.Context(), &ext.Init{InitializeParams: wire.InitializeParams{
+		Secrets: map[string]string{"api_token": "rotated-synthetic-token"},
+	}}, nil); err != nil {
+		t.Fatalf("init rotation failed: %v", err)
+	}
+
+	if st := a.status(); st["state"] != "ok" || st["error"] != nil {
+		t.Fatalf("status after token rotation still carries stale error: %+v", st)
+	}
+
+	// Release the old client's 401 response; it must not corrupt the rotated client's status.
+	releaseReq()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errToken) {
+			t.Fatalf("old in-flight call err = %v, want errToken", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("old in-flight call did not finish")
+	}
+
+	if st := a.status(); st["state"] != "ok" || st["error"] != nil {
+		t.Fatalf("stale in-flight failure from previous client overwrote rotated status: %+v", st)
+	}
+}
+
+func TestCanceledRequestDoesNotCorruptStatus(t *testing.T) {
+	f := newFakeLunchMoney(t)
+	a := f.app()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := a.callTool(ctx, "lunchmoney_categories", json.RawMessage(`{}`))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled callTool err = %v, want context.Canceled", err)
+	}
+	if st := a.status(); st["state"] != "ok" || st["error"] != nil {
+		t.Fatalf("canceled request corrupted connector status: %+v", st)
+	}
 }

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -65,26 +64,6 @@ func TestAgyConversationAliases(t *testing.T) {
 		}
 		if !maps.EqualFunc(got, step.want, slices.Equal) {
 			t.Fatalf("%s: aliases %v, want %v", step.name, got, step.want)
-		}
-	}
-}
-
-// A change of aliases alone changes the list key (#14395): the manager gets a row's new aliases with no other change.
-// Pure pane-remembrance cap and alias-ordering white-box tests live in server/internal/node/agentexec/agy/panebind/aliases_test.go.
-func TestListKeyNamesAliases(t *testing.T) {
-	key := func(aliases ...string) string {
-		s := proto.Session{SessionID: agyTestRow, Agent: agyAgent}
-		s.SetStartedAt(time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)) // a hierarchy with or without aliases
-		s.SetAliases(aliases)
-		return listKey([]proto.Session{s})
-	}
-	conv := "agy-" + agyTestID
-	if key(conv) != key(conv) {
-		t.Fatal("the same aliases keyed differently")
-	}
-	for _, other := range [][]string{nil, {"agy-" + agyOtherTestID}, {conv, "agy-w1-p2"}} {
-		if key(other...) == key(conv) {
-			t.Fatalf("aliases %v keyed as %v", other, []string{conv})
 		}
 	}
 }

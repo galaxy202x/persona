@@ -97,7 +97,10 @@ const (
 // list, longer. It stops at maxViewRecords to keep the view within the SDK's component limit, and HasMore reports
 // whether another batch can be loaded.
 func (a *app) collectTransactions(ctx context.Context, start, end string, categoryID int64, offset int) (transactionPage, error) {
-	cl := a.currentClient()
+	return a.collectTransactionsWithClient(ctx, a.currentClient(), start, end, categoryID, offset)
+}
+
+func (a *app) collectTransactionsWithClient(ctx context.Context, cl *client, start, end string, categoryID int64, offset int) (transactionPage, error) {
 	var out transactionPage
 	seen := make(map[int64]struct{})
 	for pos := 0; pos <= offset && len(out.Transactions) < maxViewRecords; pos += 50 {
@@ -142,7 +145,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	}
 	if st.Mode == "categories" {
 		items, err := cl.categories(ctx)
-		a.record(err)
+		a.record(cl, err)
 		if err != nil {
 			return nil, err
 		}
@@ -167,7 +170,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	}
 	if st.Mode == "accounts" {
 		items, err := cl.accounts(ctx, st.Kind)
-		a.record(err)
+		a.record(cl, err)
 		if err != nil {
 			return nil, err
 		}
@@ -193,8 +196,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.Mode != "" {
 		return nil, errors.New("invalid finance view")
 	}
-	page, err := a.collectTransactions(ctx, st.StartDate, st.EndDate, st.CategoryID, st.Offset)
-	a.record(err)
+	page, err := a.collectTransactionsWithClient(ctx, cl, st.StartDate, st.EndDate, st.CategoryID, st.Offset)
+	a.record(cl, err)
 	if err != nil {
 		return nil, err
 	}

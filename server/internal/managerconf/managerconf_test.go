@@ -49,7 +49,8 @@ const oldHubJSON = `{
   "ui_page_sessions": {"principal": 4, "extension": 32, "runtime": 128},
   "usage": {"sources": [{"id": "relay", "key": "secret-key"}]},
   "sent_ledger_days": 30,
-  "sent_recall_hours": 48
+  "sent_recall_hours": 48,
+  "todos": {"soft_binding": false, "allow_multi_agent_reuse": false}
 }
 `
 
@@ -286,6 +287,33 @@ func TestSectionsLeaveIdentityOut(t *testing.T) {
 	}
 	if b, err := Sections(filepath.Join(t.TempDir(), File)); err != nil || string(b) != "{}" {
 		t.Fatalf("missing file: %s %v", b, err)
+	}
+}
+
+// Sections extracts the "todos" section (including nested decision_bridge) and omits identity and marker keys.
+func TestSectionsExtractsTodos(t *testing.T) {
+	file := filepath.Join(t.TempDir(), File)
+	raw := `{"id":"work","token":"bus","todos":{"soft_binding":true,"allow_multi_agent_reuse":true,"decision_bridge":{"enabled":true,"endpoint":"http://127.0.0.1:8790/api/cockpit/decision/approve","token_file":"~/.claude/leader/hub.token","timeout_ms":3000,"sync_approvals":true,"sync_todo_decisions":false}},"moved_from_hub_json":{"keys":["todos"]}}`
+	if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Sections(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", b, err)
+	}
+	if _, ok := got["id"]; ok {
+		t.Fatalf("identity leaked: %s", b)
+	}
+	if _, ok := got[MarkerKey]; ok {
+		t.Fatalf("marker leaked: %s", b)
+	}
+	want := `{"soft_binding":true,"allow_multi_agent_reuse":true,"decision_bridge":{"enabled":true,"endpoint":"http://127.0.0.1:8790/api/cockpit/decision/approve","token_file":"~/.claude/leader/hub.token","timeout_ms":3000,"sync_approvals":true,"sync_todo_decisions":false}}`
+	if compact(t, got["todos"]) != compact(t, json.RawMessage(want)) {
+		t.Fatalf("todos = %s, want %s", got["todos"], want)
 	}
 }
 

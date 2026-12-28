@@ -204,6 +204,8 @@ func Resolve(u Unit, o Owner) Result {
 			setFull(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
 		case conversational(u) && slices.Contains(userLabels, sp):
 			setFull(l.N, entry.WhoSelf, WhySelf, entry.AuthDirectSelfStatement, "")
+		case sp == voice.UnverifiedSpeaker:
+			setFull(l.N, "", WhyNone, "", "")
 		case conversational(u) && slices.Contains(notUserLabels, sp):
 			setFull(l.N, "", WhyNotPerson, entry.AuthAutomatedDispatch, "")
 		case sp == voice.Ghost || sp == voice.AI || voice.Automated(sp) || (u.Kind == "bot" && sp != norm.Me):

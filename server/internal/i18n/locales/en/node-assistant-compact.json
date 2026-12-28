@@ -1,3 +1,4 @@
 {
+  "timeout": "Compaction timed out.",
   "canceled": "Compaction was canceled. Try again in a moment."
 }

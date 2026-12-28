@@ -49,7 +49,10 @@ func (c *client) query(ctx context.Context, query string, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errUnavailable, err)
+		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			return context.Canceled
+		}
+		return fmt.Errorf("%w: %w", errUnavailable, err)
 	}
 	defer res.Body.Close()
 	defer func() {
@@ -57,6 +60,9 @@ func (c *client) query(ctx context.Context, query string, out any) error {
 	}()
 	data, err = io.ReadAll(io.LimitReader(res.Body, maxGraphQLBytes+1))
 	if err != nil {
+		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			return context.Canceled
+		}
 		return errUnavailable
 	}
 	if len(data) > maxGraphQLBytes {

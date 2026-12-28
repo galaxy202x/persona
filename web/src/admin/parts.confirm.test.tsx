@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
-import { ConfirmButton } from "./parts";
+import { ConfirmButton, useLoad } from "./parts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,5 +83,86 @@ describe("ConfirmButton focus", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(cancel()).toBeUndefined();
     expect(document.activeElement).toBe(trigger());
+  });
+});
+
+describe("ConfirmButton in-flight async guards", () => {
+  it("invokes onConfirm only once on synchronous double-click and while async onConfirm is pending", async () => {
+    let resolveConfirm!: () => void;
+    const asyncConfirm = vi.fn(() => new Promise<void>((res) => { resolveConfirm = res; }));
+    await act(async () => {
+      root.render(<ConfirmButton label="Remove source" confirm="Remove" onConfirm={asyncConfirm} />);
+    });
+
+    await ask();
+    const confirmBtn = byText("Remove")!;
+    await act(async () => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(asyncConfirm).toHaveBeenCalledTimes(1);
+
+    // Clicking again after re-render while still pending must remain blocked even when busy prop is omitted.
+    await act(async () => { byText("Remove")?.click(); });
+    expect(asyncConfirm).toHaveBeenCalledTimes(1);
+
+    resolveConfirm();
+    await act(async () => { await Promise.resolve(); });
+    expect(cancel()).toBeUndefined();
+  });
+
+  it("suspends the 6 s auto-close timeout and ignores Cancel/Escape while async onConfirm is in flight", async () => {
+    vi.useFakeTimers();
+    let resolveConfirm!: () => void;
+    const asyncConfirm = vi.fn(() => new Promise<void>((res) => { resolveConfirm = res; }));
+    await act(async () => {
+      root.render(<ConfirmButton label="Remove source" confirm="Remove" onConfirm={asyncConfirm} />);
+    });
+
+    await ask();
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    await click(byText("Remove"));
+    expect(asyncConfirm).toHaveBeenCalledTimes(1);
+
+    // Passing the original 6 s mark must NOT auto-close while the destructive request is in flight.
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(byText("Remove")).toBeDefined();
+    expect(trigger()).toBeNull();
+
+    // Cancel and Escape must also be ignored while in flight so the user cannot re-open and double-submit.
+    await act(async () => {
+      cancel()?.click();
+      byText("Remove")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(byText("Remove")).toBeDefined();
+
+    resolveConfirm();
+    await act(async () => { await Promise.resolve(); });
+    expect(cancel()).toBeUndefined();
+    expect(trigger()).not.toBeNull();
+  });
+});
+
+describe("useLoad unmount cleanup", () => {
+  it("does not invoke fn when a retained reload callback runs after unmount", async () => {
+    let calls = 0;
+    let savedReload: (() => void) | undefined;
+    function Probe() {
+      const state = useLoad(async () => {
+        calls++;
+        return "ok";
+      }, []);
+      savedReload = state.reload;
+      return <span>{state.data ?? ""}</span>;
+    }
+
+    await act(async () => { root.render(<Probe />); });
+    await act(async () => { await Promise.resolve(); });
+    expect(calls).toBe(1);
+
+    act(() => root.render(null));
+    await act(async () => { savedReload?.(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(calls).toBe(1);
   });
 });

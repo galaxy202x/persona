@@ -224,6 +224,7 @@ func offlinePeopleInputWithClaims(st *store.State, today string, claimsIn shared
 		ClaimsSource:    claimsIn.Source,
 		ClaimsBase:      claimsIn.Base,
 		ClaimsAudit:     audit,
+		PrivacyLookup:   st.PrivacyLookup(),
 	}
 }
 

@@ -121,7 +121,7 @@ func ResolveCollisions(
 }
 
 // Outcome is the resolved terminal state of a native Codex question: derived from node rollout facts
-// (EvaluateResult), from an answer the node confirmed (Settled), or from its session being over (SessionOver). The
+// (EvaluateResult), from an answer the node confirmed (Settled), its session ending (SessionOver), or expiry. The
 // zero Outcome has no status.
 type Outcome struct {
 	status      string
@@ -136,7 +136,7 @@ func Settled(status, by string, res *proto.Resolution) Outcome {
 	return Outcome{status: status, by: by, res: res}
 }
 
-// Status is the interaction's end status, "resolved" or "cancelled".
+// Status is the interaction's end status, "resolved", "cancelled" or "expired".
 func (o Outcome) Status() string { return o.status }
 
 // By is the end attribution recorded with the outcome.

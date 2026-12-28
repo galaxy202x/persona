@@ -141,11 +141,11 @@ export function HubPage({
 
 // ── Labs ───────────────────────────────────────────────────────────
 
-export function LabsPage() {
+export function LabsPage({ onNavigate }: { onNavigate?: (cat: V2CategoryId, opts?: { anchor?: string }) => void }) {
   return (
     <div data-settings-v2-page="labs">
       <Suspense fallback={<Loading />}>
-        <LabsSettings />
+        <LabsSettings onNavigate={onNavigate} />
       </Suspense>
     </div>
   );

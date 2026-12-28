@@ -209,7 +209,7 @@ const AGY_LAZY_TOOLS = agyMajor * 1e6 + agyMinor * 1e3 + agyPatch >= 1005026;
 const receipt = process.argv[2] === "--receipt" ? process.argv[3] : undefined;
 // Pin this launch's inode before discovery. A later resume can unlink and reuse the
 // name without receiving this proxy's late list replies or exit notification.
-let receiptFd, receiptPoll;
+let receiptFd, receiptPoll, receiptWatch;
 if (receipt) {
   // A missing receipt means the companion already gave up on this load. Fail before starting the server so agy
   // cannot cache a proxy that will never confirm discovery (#34063).
@@ -221,7 +221,11 @@ if (receipt) {
     if (!fstatSync(receiptFd).nlink) shutdown();
   };
   try {
-    watch(path, retireIfUnlinked).on("error", () => shutdown());
+    receiptWatch = watch(path, retireIfUnlinked).on("error", () => shutdown());
+    if (!fstatSync(receiptFd).nlink) {
+      try { receiptWatch.close(); } catch {}
+      process.exit(1);
+    }
   } catch (err) {
     if (!["EMFILE", "ENFILE", "ENOSPC"].includes(err.code)) throw err;
     if (!fstatSync(receiptFd).nlink) throw err;
@@ -253,11 +257,12 @@ function shutdown(signal = "SIGTERM", code = 0) {
   if (closing) return;
   closing = true;
   clearInterval(receiptPoll);
+  try { receiptWatch?.close(); } catch {}
   exitCode = code;
   process.stdin.pause();
-  child.stdin.end();
-  child.kill(signal);
-  killTimer = setTimeout(() => child.kill("SIGKILL"), 3e3);
+  try { child.stdin.end(); } catch {}
+  try { child.kill(signal); } catch {}
+  killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 3e3);
   killTimer.unref();
 }
 child.on("error", (err) => {
@@ -571,6 +576,10 @@ createInterface({ input: process.stdin, crlfDelay: 1 / 0 }).on("line", (line) =>
     if (!upstreamFolded && callName === DISPATCH) {
       const { name, arguments: input, query } = msg.params.arguments || {};
       if (!name) {
+        if (Object.hasOwn(msg, "id")) {
+          pendingCallNames.delete(msg.id);
+          pendingNotes.delete(msg.id);
+        }
         const text = dispatchCatalog(query);
         send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }] } });
         return;
@@ -589,6 +598,8 @@ createInterface({ input: process.stdin, crlfDelay: 1 / 0 }).on("line", (line) =>
             ![FOLD_CALL, FOLD_SEARCH, DISPATCH, WORK_SEARCH].includes(inner)) {
           if (extra.length) {
             if (Object.hasOwn(msg, "id")) {
+              pendingCallNames.delete(msg.id);
+              pendingNotes.delete(msg.id);
               const shown = extra.length > 8 ? JSON.stringify(extra.slice(0, 8)).slice(0, -1) + ", ...]" : JSON.stringify(extra);
               const hint = parameterHint(tool?.inputSchema);
               const message = `${callName}: unexpected top-level keys ${shown}; nest tool parameters inside "arguments", expected {"name": ${JSON.stringify(inner)}, "arguments": {...}}.` + (hint ? `\n${hint}` : "");

@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { t } from "../../i18n";
+import { machineWithHub } from "../../lib/mesh";
+import { useAssistantMachines } from "./AssistantMachine";
 import { cx, Loading, Pill, Switch } from "../../ui/atoms";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import {
@@ -76,6 +78,8 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
   const reuseDescription = useId();
   const advancedPanelId = useId();
   const ready = state?.kind === "ready" ? state : undefined;
+  const machines = useAssistantMachines(manager);
+  const machine = pending?.machine ?? ready?.machine;
   const enabled = ready && (pending?.enabled ?? ready.enabled);
   const autoStartAgent = ready && (pending?.auto_start_agent ?? ready.autoStartAgent);
   const supportsDelaySeconds = Boolean(ready?.supportsAutoStartSeconds);
@@ -475,6 +479,25 @@ export function InboxTwinSettings({ manager, bare = false, onEnabledChange }: {
         {enabled !== undefined && <Switch label={t("settings-inbox-twin.title")} describedBy={description} on={enabled} onChange={(next) => void applyPatch({ enabled: next })}
           disabled={busy || !ready?.writable} />}
       </Row>
+      {ready && machine !== undefined && (
+        <Row label={t("settings-inbox-twin.machine")} stackOnNarrow>
+          <select
+            aria-label={t("settings-inbox-twin.machine")}
+            className={cx(settingsFieldClass, "sm:max-w-56")}
+            value={machine}
+            disabled={busy || !ready.writable}
+            onChange={(event) => void applyPatch({ machine: event.target.value })}
+          >
+            <option value="">{t("settings-inbox-twin.machine_default")}</option>
+            {machine && !machines.some((computer) => computer.id === machine) && <option disabled value={machine}>{machine}</option>}
+            {machines.map((computer) => (
+              <option key={computer.id} value={computer.id}>
+                {machineWithHub(computer.id, machines)} · {t(computer.online ? "settings-assistantsettings.online" : "settings-assistantsettings.offline")}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
       {ready?.supportsAutoStart && (
         <Row
           anchor="inbox-twin-auto-start"

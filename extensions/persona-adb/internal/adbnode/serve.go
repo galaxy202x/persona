@@ -24,6 +24,9 @@ func decodeCallParams(raw json.RawMessage, dst *adbwire.Call) error {
 	if trimmed[0] != '{' {
 		return errors.New("call params must be a JSON object")
 	}
+	if err := adbwire.CheckStrictJSONObject(raw, adbwire.MaxRPCJSONBytes); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(dst); err != nil {
 		return err

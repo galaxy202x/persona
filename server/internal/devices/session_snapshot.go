@@ -68,9 +68,9 @@ func (m *Machine) installSessionsSnapshot(snapshot *sessionSnapshot, list []prot
 		m.appliedListSeq = snapshot.seq
 	}
 	m.sessionsUnforwarded = !forward
-	m.takeRows(list)
+	offsets := m.takeRows(list)
 	_, fences := m.reconcileRouteLeasesLocked(list)
-	m.sessions = list
+	m.sessions, m.sessionOffsets = list, offsets
 	m.sessionsListed = true
 	m.initialListDone = true
 	m.sessionsComplete = complete

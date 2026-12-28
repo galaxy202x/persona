@@ -175,7 +175,7 @@ func computerElicitPresentation(l i18n.Lang, raw json.RawMessage, original proto
 	}
 	_ = json.Unmarshal(raw, &params)
 	summary := ix.Summary
-	high := params.Meta.Risk == "high"
+	high := strings.EqualFold(strings.TrimSpace(params.Meta.Risk), "high")
 	if high {
 		summary = strings.TrimPrefix(summary, source("lcu_high_risk")+"\n")
 	}

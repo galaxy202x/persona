@@ -734,26 +734,46 @@ func (s *Component) removePendingEscalation(ctx context.Context, key string, mar
 
 // deferOrFallbackDue keeps a due escalation in rt.Pending with backoff after a transient read or dial error,
 // or removes it and sends a redacted P0 fallback push once maxEscalationAttempts is reached (R3).
+// If the owner already handled the alert or another path removed it from rt.Pending concurrently, it neither
+// resurrects the entry nor sends a fallback push.
 func (s *Component) deferOrFallbackDue(ctx context.Context, p pendingOncallEscalation, reason string, now time.Time) time.Time {
+	if s.host.Presence(ctx, now, p.Key).ItemHandled {
+		s.removePendingEscalation(ctx, p.Key, false, now)
+		s.host.Logf("assistant: urgent_call oncall skipped (severity=%s reason=%s)", p.Severity, SkipAlreadyHandled)
+		return time.Time{}
+	}
 	attempts := p.Attempts + 1
 	if attempts < maxEscalationAttempts {
 		retryAt := now.Add(escalationRetryBackoff).UTC()
-		_ = s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		kept := false
+		err := s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+			kept = false
 			idx := slices.IndexFunc(rt.Pending, func(cur pendingOncallEscalation) bool { return cur.Key == p.Key })
 			if idx < 0 {
-				p.Attempts = attempts
-				p.EscalateAt = retryAt
-				rt.Pending = append(rt.Pending, p)
-				return true
+				return false
 			}
 			rt.Pending[idx].Attempts = attempts
 			rt.Pending[idx].EscalateAt = retryAt
+			kept = true
 			return true
 		})
+		if err == nil && !kept {
+			return time.Time{}
+		}
 		s.host.Logf("assistant: urgent_call oncall escalation retry scheduled (severity=%s attempts=%d reason=%s)", p.Severity, attempts, reason)
 		return retryAt
 	}
-	s.removePendingEscalation(ctx, p.Key, false, now)
+	existed := false
+	err := s.mutateRuntime(ctx, func(rt *urgentRuntime) bool {
+		existed = false
+		before := len(rt.Pending)
+		rt.Pending = slices.DeleteFunc(rt.Pending, func(cur pendingOncallEscalation) bool { return cur.Key == p.Key })
+		existed = len(rt.Pending) != before
+		return existed
+	})
+	if err == nil && !existed {
+		return time.Time{}
+	}
 	s.host.NorthStarNoted()
 	s.host.WorkEvent(string(p.Machine), string(p.Conversation), SkippedEvent, map[string]any{
 		"reason": reason,

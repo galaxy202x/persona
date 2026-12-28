@@ -361,6 +361,102 @@ func TestRouteLeaseOwnerPinAndUnavailablePin(t *testing.T) {
 	tn.mu.Unlock()
 }
 
+func TestSetSessionRoutePinClearsStalePinUnavailableLease(t *testing.T) {
+	caps := []string{nodeproto.SessionRoutes, nodeproto.SessionRouteLeases}
+
+	t.Run("re-pinning single-route session to active route clears PinUnavailable and broadcasts", func(t *testing.T) {
+		d, m, host, _, _, _ := startRouteLeaseFixture(t, caps)
+		as1 := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "as-1"}
+		as2 := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "as-2"}
+
+		singleRow := proto.Session{
+			SessionID:        "s-single-repin",
+			Agent:            "codex",
+			SourceKind:       "codex_app_server",
+			SourceInstanceID: "as-1",
+			Status:           proto.StatusIdle,
+			Capabilities:     &proto.SessionCapabilities{Read: true, Send: true},
+		}
+		pushSessions(t, m, singleRow)
+
+		// Pin to offline/absent route as-2 -> PinUnavailable banner attached.
+		if err := d.SetSessionRoutePin(context.Background(), "box", "s-single-repin", &as2); err != nil {
+			t.Fatalf("SetSessionRoutePin(as-2): %v", err)
+		}
+		row, ok := d.Session("box", "s-single-repin")
+		if !ok {
+			t.Fatal("session missing after pin")
+		}
+		if l := row.RouteLease(); l == nil || !l.PinUnavailable || l.Pinned == nil || *l.Pinned != as2 {
+			t.Fatalf("expected PinUnavailable for as-2, got %+v", l)
+		}
+
+		beforeEvents := len(host.eventsOf("box", "sessions.changed"))
+
+		// Re-pin to the active single route as-1 -> stale PinUnavailable must clear and broadcast.
+		if err := d.SetSessionRoutePin(context.Background(), "box", "s-single-repin", &as1); err != nil {
+			t.Fatalf("SetSessionRoutePin(as-1): %v", err)
+		}
+		row, _ = d.Session("box", "s-single-repin")
+		if l := row.RouteLease(); l != nil {
+			t.Fatalf("stale route lease remained after re-pinning to active single route: %+v", l)
+		}
+		evs := host.eventsOf("box", "sessions.changed")
+		if len(evs) <= beforeEvents {
+			t.Fatalf("expected sessions.changed broadcast after clearing PinUnavailable (before=%d after=%d)", beforeEvents, len(evs))
+		}
+		var forwarded struct {
+			Sessions []proto.Session `json:"sessions"`
+		}
+		if err := json.Unmarshal(evs[len(evs)-1], &forwarded); err != nil {
+			t.Fatal(err)
+		}
+		if len(forwarded.Sessions) != 1 || forwarded.Sessions[0].RouteLease() != nil {
+			t.Fatalf("forwarded session still carries stale route lease: %+v", forwarded.Sessions)
+		}
+	})
+
+	t.Run("unpinning multi-route session with all routes unavailable clears PinUnavailable and broadcasts", func(t *testing.T) {
+		d, m, host, _, _, _ := startRouteLeaseFixture(t, caps)
+		r1 := proto.SessionRoute{Kind: proto.SessionRouteAppServer, ID: "as-1", Live: false, Loaded: false}
+		r2 := proto.SessionRoute{Kind: proto.SessionRouteAppServer, ID: "as-2", Live: false, Loaded: false}
+		pushSessions(t, m, makeMultiAppServerRow("s-all-offline", r1, r2))
+
+		pin := r1.Ref()
+		if err := d.SetSessionRoutePin(context.Background(), "box", "s-all-offline", &pin); err != nil {
+			t.Fatalf("SetSessionRoutePin(as-1): %v", err)
+		}
+		row, _ := d.Session("box", "s-all-offline")
+		if l := row.RouteLease(); l == nil || !l.PinUnavailable || l.Pinned == nil || *l.Pinned != pin {
+			t.Fatalf("expected PinUnavailable for as-1, got %+v", l)
+		}
+
+		beforeEvents := len(host.eventsOf("box", "sessions.changed"))
+
+		// Clear the pin while all routes remain unavailable -> stale PinUnavailable must clear and broadcast.
+		if err := d.SetSessionRoutePin(context.Background(), "box", "s-all-offline", nil); err != nil {
+			t.Fatalf("SetSessionRoutePin(nil): %v", err)
+		}
+		row, _ = d.Session("box", "s-all-offline")
+		if l := row.RouteLease(); l != nil {
+			t.Fatalf("stale route lease remained after unpinning all-offline multi-route session: %+v", l)
+		}
+		evs := host.eventsOf("box", "sessions.changed")
+		if len(evs) <= beforeEvents {
+			t.Fatalf("expected sessions.changed broadcast after unpinning all-offline session (before=%d after=%d)", beforeEvents, len(evs))
+		}
+		var forwarded struct {
+			Sessions []proto.Session `json:"sessions"`
+		}
+		if err := json.Unmarshal(evs[len(evs)-1], &forwarded); err != nil {
+			t.Fatal(err)
+		}
+		if len(forwarded.Sessions) != 1 || forwarded.Sessions[0].RouteLease() != nil {
+			t.Fatalf("forwarded all-offline session still carries stale route lease: %+v", forwarded.Sessions)
+		}
+	})
+}
+
 func TestRouteLeaseOlderNodeUntouchedAndDoctorAnnotated(t *testing.T) {
 	// Pre-handshake node (Protocol == 0) must not claim session_routes_v1 or session_route_leases_v1.
 	legacy := proto.NodeInfo{Hostname: "legacy", Version: "old"}
@@ -1139,5 +1235,247 @@ func TestRapidRouteLeasePinStateMachine(t *testing.T) {
 				pushSessions(t, m, buildRow())
 			}
 		}
+	})
+}
+
+type routeLeaseAnnotationStateMachine struct {
+	d            *Devices
+	m            *Machine
+	host         *fakeHost
+	now          time.Time
+	refs         []proto.SessionRouteRef
+	mode         string // "multi" or "single"
+	avail        [3]bool
+	singleInst   string
+	singleOnline bool
+	pinned       *proto.SessionRouteRef
+}
+
+func newRouteLeaseAnnotationStateMachine() *routeLeaseAnnotationStateMachine {
+	caps := []string{nodeproto.SessionRoutes, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing}
+	host := &fakeHost{}
+	d := New(Options{Hub: host, Store: newMemStore()})
+	m := newMachine(d, MachineConfig{ID: "box", Name: "Box", Kind: "local"})
+	sm := &routeLeaseAnnotationStateMachine{
+		d:    d,
+		m:    m,
+		host: host,
+		now:  time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC),
+		refs: []proto.SessionRouteRef{
+			{Kind: proto.SessionRouteAppServer, ID: "as-1"},
+			{Kind: proto.SessionRouteAppServer, ID: "as-2"},
+			{Kind: proto.SessionRouteRuntime, ID: "rt-1"},
+		},
+		mode:         "multi",
+		avail:        [3]bool{true, true, false},
+		singleInst:   "as-1",
+		singleOnline: true,
+	}
+	m.routeNow = func() time.Time { return sm.now }
+	m.routeHold = 10 * time.Second
+	m.info = proto.NodeInfo{
+		Protocol:     nodeproto.Version,
+		Capabilities: append(slices.Clone(nodeproto.Required), caps...),
+	}
+	d.addEntry(m)
+	sm.pushRow()
+	return sm
+}
+
+func (sm *routeLeaseAnnotationStateMachine) buildRow() proto.Session {
+	if sm.mode == "single" {
+		status := proto.StatusIdle
+		if !sm.singleOnline {
+			status = proto.StatusOffline
+		}
+		row := proto.Session{
+			SessionID:        "canon",
+			Agent:            "codex",
+			SourceKind:       "codex_app_server",
+			SourceInstanceID: sm.singleInst,
+			Status:           status,
+			Capabilities:     &proto.SessionCapabilities{Read: true, Send: sm.singleOnline},
+		}
+		row.SetAliases([]string{"alias"})
+		return row
+	}
+	routes := make([]proto.SessionRoute, 0, len(sm.refs))
+	for i, ref := range sm.refs {
+		routes = append(routes, proto.SessionRoute{
+			Kind:   ref.Kind,
+			ID:     ref.ID,
+			Live:   sm.avail[i],
+			Loaded: sm.avail[i],
+		})
+	}
+	row := makeMultiAppServerRow("canon", routes...)
+	row.SetAliases([]string{"alias"})
+	return row
+}
+
+func (sm *routeLeaseAnnotationStateMachine) pushRow() {
+	b, err := json.Marshal(map[string]any{"sessions": []proto.Session{sm.buildRow()}})
+	if err != nil {
+		panic(err)
+	}
+	sm.m.onEvent("sessions.changed", b)
+}
+
+func (sm *routeLeaseAnnotationStateMachine) isRefAvailable(ref proto.SessionRouteRef) bool {
+	for i, candidate := range sm.refs {
+		if candidate == ref {
+			return sm.avail[i]
+		}
+	}
+	return false
+}
+
+func (sm *routeLeaseAnnotationStateMachine) PushMultiRoute(rt *rapid.T) {
+	sm.mode = "multi"
+	for i := range sm.avail {
+		sm.avail[i] = rapid.Bool().Draw(rt, "avail")
+	}
+	sm.now = sm.now.Add(time.Duration(rapid.IntRange(0, 15).Draw(rt, "dt")) * time.Second)
+	sm.pushRow()
+}
+
+func (sm *routeLeaseAnnotationStateMachine) PushAllOfflineMultiRoute(rt *rapid.T) {
+	sm.mode = "multi"
+	sm.avail = [3]bool{false, false, false}
+	sm.now = sm.now.Add(time.Duration(rapid.IntRange(0, 15).Draw(rt, "dt")) * time.Second)
+	sm.pushRow()
+}
+
+func (sm *routeLeaseAnnotationStateMachine) PushSingleRoute(rt *rapid.T) {
+	sm.mode = "single"
+	sm.singleInst = rapid.SampledFrom([]string{"as-1", "as-2"}).Draw(rt, "single_inst")
+	sm.singleOnline = rapid.Bool().Draw(rt, "single_online")
+	sm.now = sm.now.Add(time.Duration(rapid.IntRange(0, 15).Draw(rt, "dt")) * time.Second)
+	sm.pushRow()
+}
+
+func (sm *routeLeaseAnnotationStateMachine) Pin(rt *rapid.T) {
+	target := sm.refs[rapid.IntRange(0, len(sm.refs)-1).Draw(rt, "pin_idx")]
+	id := rapid.SampledFrom([]string{"canon", "alias"}).Draw(rt, "pin_id")
+
+	beforeRow, _ := sm.d.Session("box", "canon")
+	beforeLease := beforeRow.RouteLease().Clone()
+	beforeEvents := len(sm.host.eventsOf("box", "sessions.changed"))
+
+	if err := sm.d.SetSessionRoutePin(context.Background(), "box", id, &target); err != nil {
+		rt.Fatalf("SetSessionRoutePin(%s, %+v): %v", id, target, err)
+	}
+	p := target
+	sm.pinned = &p
+
+	afterRow, _ := sm.d.Session("box", "canon")
+	if !proto.SameSessionRouteLease(beforeLease, afterRow.RouteLease()) {
+		if gotEvents := len(sm.host.eventsOf("box", "sessions.changed")); gotEvents <= beforeEvents {
+			rt.Fatalf("RouteLease changed from %+v to %+v without sessions.changed broadcast", beforeLease, afterRow.RouteLease())
+		}
+	}
+}
+
+func (sm *routeLeaseAnnotationStateMachine) Unpin(rt *rapid.T) {
+	id := rapid.SampledFrom([]string{"canon", "alias"}).Draw(rt, "unpin_id")
+
+	beforeRow, _ := sm.d.Session("box", "canon")
+	beforeLease := beforeRow.RouteLease().Clone()
+	beforeEvents := len(sm.host.eventsOf("box", "sessions.changed"))
+
+	if err := sm.d.SetSessionRoutePin(context.Background(), "box", id, nil); err != nil {
+		rt.Fatalf("SetSessionRoutePin(%s, nil): %v", id, err)
+	}
+	sm.pinned = nil
+
+	afterRow, _ := sm.d.Session("box", "canon")
+	if !proto.SameSessionRouteLease(beforeLease, afterRow.RouteLease()) {
+		if gotEvents := len(sm.host.eventsOf("box", "sessions.changed")); gotEvents <= beforeEvents {
+			rt.Fatalf("unpin changed RouteLease from %+v to %+v without sessions.changed broadcast", beforeLease, afterRow.RouteLease())
+		}
+	}
+}
+
+func (sm *routeLeaseAnnotationStateMachine) AdvanceClock(rt *rapid.T) {
+	sm.now = sm.now.Add(time.Duration(rapid.IntRange(1, 15).Draw(rt, "advance")) * time.Second)
+	sm.pushRow()
+}
+
+func (sm *routeLeaseAnnotationStateMachine) Check(rt *rapid.T) {
+	row, ok := sm.d.Session("box", "canon")
+	if !ok {
+		rt.Fatal("canon session missing")
+	}
+	lease, hasLease := sm.d.SessionRouteLease("box", "canon")
+	aliasLease, hasAlias := sm.d.SessionRouteLease("box", "alias")
+	if hasLease != hasAlias || !proto.SameSessionRouteLease(lease, aliasLease) {
+		rt.Fatalf("alias lease mismatch: canon=(%+v,%v) alias=(%+v,%v)", lease, hasLease, aliasLease, hasAlias)
+	}
+
+	gotRowLease := row.RouteLease()
+	switch {
+	case sm.mode == "single":
+		if hasLease {
+			rt.Fatalf("single-route session unexpectedly holds active lease: %+v", lease)
+		}
+		if sm.pinned != nil && !pinMatchesSingleRow(&row, *sm.pinned) {
+			if gotRowLease == nil || gotRowLease.Holder != (proto.SessionRouteRef{}) || gotRowLease.Epoch != "" ||
+				gotRowLease.Pinned == nil || *gotRowLease.Pinned != *sm.pinned || !gotRowLease.PinUnavailable {
+				rt.Fatalf("single-route mismatched pin %+v: got RouteLease=%+v", *sm.pinned, gotRowLease)
+			}
+		} else if gotRowLease != nil {
+			rt.Fatalf("single-route matched or unpinned session retained stale RouteLease: pin=%+v lease=%+v", sm.pinned, gotRowLease)
+		}
+	case !sm.avail[0] && !sm.avail[1] && !sm.avail[2]:
+		if hasLease {
+			rt.Fatalf("all-offline multi-route session unexpectedly holds active lease: %+v", lease)
+		}
+		if sm.pinned != nil {
+			if gotRowLease == nil || gotRowLease.Holder != (proto.SessionRouteRef{}) || gotRowLease.Epoch != "" ||
+				gotRowLease.Pinned == nil || *gotRowLease.Pinned != *sm.pinned || !gotRowLease.PinUnavailable {
+				rt.Fatalf("all-offline multi-route pinned %+v: got RouteLease=%+v", *sm.pinned, gotRowLease)
+			}
+		} else if gotRowLease != nil {
+			rt.Fatalf("all-offline unpinned multi-route session retained stale RouteLease: %+v", gotRowLease)
+		}
+	default:
+		if !hasLease || gotRowLease == nil || !proto.SameSessionRouteLease(gotRowLease, lease) {
+			rt.Fatalf("available multi-route lease mismatch: map=(%+v,%v) row=%+v", lease, hasLease, gotRowLease)
+		}
+		if lease.Epoch == "" || !sm.isRefAvailable(lease.Holder) {
+			rt.Fatalf("active lease has empty epoch or unavailable holder: %+v avail=%v", lease, sm.avail)
+		}
+		if sm.pinned != nil {
+			wantUnavail := !sm.isRefAvailable(*sm.pinned)
+			if lease.Pinned == nil || *lease.Pinned != *sm.pinned || lease.PinUnavailable != wantUnavail {
+				rt.Fatalf("pinned multi-route mismatch: pin=%+v wantUnavail=%v lease=%+v", *sm.pinned, wantUnavail, lease)
+			}
+		} else if lease.Pinned != nil || lease.PinUnavailable {
+			rt.Fatalf("unpinned multi-route retained pin metadata: %+v", lease)
+		}
+	}
+
+	evs := sm.host.eventsOf("box", "sessions.changed")
+	if len(evs) == 0 {
+		rt.Fatal("expected at least one sessions.changed broadcast")
+	}
+	var forwarded struct {
+		Sessions []proto.Session `json:"sessions"`
+	}
+	if err := json.Unmarshal(evs[len(evs)-1], &forwarded); err != nil {
+		rt.Fatalf("unmarshal latest sessions.changed: %v", err)
+	}
+	if len(forwarded.Sessions) != 1 {
+		rt.Fatalf("latest sessions.changed count = %d, want 1", len(forwarded.Sessions))
+	}
+	if !proto.SameSessionRouteLease(forwarded.Sessions[0].RouteLease(), gotRowLease) {
+		rt.Fatalf("latest broadcast RouteLease = %+v, want %+v", forwarded.Sessions[0].RouteLease(), gotRowLease)
+	}
+}
+
+func TestRapidRouteLeaseAnnotationStateMachine(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		sm := newRouteLeaseAnnotationStateMachine()
+		rt.Repeat(rapid.StateMachineActions(sm))
 	})
 }

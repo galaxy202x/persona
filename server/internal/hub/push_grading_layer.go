@@ -20,7 +20,7 @@ import (
 //   - When no extension layer belongs to a push's manager, grading uses only the owner's settings.
 //   - System alerts (pairing, computer joining) are never modified or held by base grading config or extension layers.
 //   - Active owner attention modes (fragment, immersive, quiet) are never weakened by extension layers.
-//   - Extension layer writes never read or write the owner's hub.ln_mode switch, cannot set enabled, and cannot
+//   - Extension layer writes never read or write the owner's switch, cannot set enabled, and cannot
 //     hold or silence P0.
 //   - Removing the layer or disabling / uninstalling / dropping push.grading prunes hub.push_grading_layer,
 //     invalidates the effective-config cache, and restores the owner's settings immediately.

@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testhome"
 )
 
 const (
@@ -97,6 +98,7 @@ func newHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	testhome.ClearPersonaHome(t) // else the node writes its hooks to the home of whoever runs the test
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))

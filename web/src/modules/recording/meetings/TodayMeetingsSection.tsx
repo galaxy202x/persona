@@ -1,9 +1,9 @@
 // Today's calendar meetings on the Meetings page (independent of Labs OnlineMeetings).
 // Reads synced KB events from GET /api/v1/kb/events (with /kb/recordings as fallback) and
 // displays bidirectional links between today's local-timezone events and recordings.
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../../i18n";
-import { api } from "../../../lib/api";
+import { api, credentialOwner, subscribeCredentialOwner } from "../../../lib/api";
 import { safeWebURL } from "../../../lib/format";
 import type { KBEntry, KBEventRecording, KBList } from "../../../lib/kb";
 import { navigate } from "../../../lib/router";
@@ -124,21 +124,46 @@ export function TodayMeetingsSection({
   refreshKey?: string | number;
   disabled?: boolean;
 }) {
-  const [events, setEvents] = useState<KBEntry[] | null>(null);
-  const [recordings, setRecordings] = useState<KBEntry[]>([]);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [data, setData] = useState<{ owner: string; events: KBEntry[] | null; recordings: KBEntry[] }>(() => ({
+    owner,
+    events: null,
+    recordings: [],
+  }));
+  const events = data.owner === owner ? data.events : null;
+  const recordings = data.owner === owner ? data.recordings : [];
   const now = useNow(60_000, true);
   const headingId = useId();
 
   useEffect(() => {
     let live = true;
+    let seq = 0;
+    let activeController: AbortController | null = null;
     const load = () => {
-      Promise.all([
-        api<KBList>("/kb/events").then((r) => r.items ?? [], () => []),
-        api<KBList>("/kb/recordings").then((r) => r.items ?? [], () => []),
-      ]).then(([ev, recs]) => {
-        if (!live) return;
-        setEvents(ev);
-        setRecordings(recs);
+      const requestSeq = ++seq;
+      const requestOwner = credentialOwner();
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      void Promise.allSettled([
+        api<KBList>("/kb/events", { signal: controller.signal }),
+        api<KBList>("/kb/recordings", { signal: controller.signal }),
+      ]).then(([evRes, recRes]) => {
+        if (!live || controller.signal.aborted || requestSeq !== seq || credentialOwner() !== requestOwner) return;
+        setData((prev) => {
+          const sameOwner = prev.owner === requestOwner;
+          const nextEvents = evRes.status === "fulfilled"
+            ? (evRes.value.items ?? [])
+            : sameOwner && prev.events !== null
+              ? prev.events
+              : [];
+          const nextRecordings = recRes.status === "fulfilled"
+            ? (recRes.value.items ?? [])
+            : sameOwner
+              ? prev.recordings
+              : [];
+          return { owner: requestOwner, events: nextEvents, recordings: nextRecordings };
+        });
       });
     };
     load();
@@ -148,9 +173,12 @@ export function TodayMeetingsSection({
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       live = false;
+      seq += 1;
+      activeController?.abort();
+      activeController = null;
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [refreshKey]);
+  }, [refreshKey, owner]);
 
   const today = useMemo(() => (events ? todayCalendarEvents(events, now) : []), [events, now]);
 

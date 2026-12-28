@@ -16,7 +16,7 @@ import { useGraphNarrowLab } from "../../lib/labs";
 import { blocks, initials, isHttps, numberProblem, percent, toneOf } from "../../lib/extension-ui-presentation";
 import type { UIAction, UIItem, UIMore, UISection, UITone, UIView } from "../../lib/extension-ui";
 import { evalBindableBoolean } from "../../lib/view-expr";
-import { presenceStyle, usePresence, type Present } from "../../ui/motion";
+import { presenceStyle, usePresence, type Present } from "../../ui/presence";
 import { Rolling } from "../../ui/Rolling";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { t } from "../../i18n";

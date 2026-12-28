@@ -10,10 +10,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -49,7 +47,7 @@ func (r kbRoomMaterialReader) MeetingRead(rawID string) (recordingwire.Meeting, 
 }
 
 type roomHostPorts struct {
-	material   func(*kb.Engine) RoomMaterialReader // nil without the recording extension enabled
+	material   func(*kb.Engine) RoomMaterialReader // answers nil while nothing supplies recording
 	lang       func(context.Context) i18n.Lang
 	actionTodo func(context.Context, string) string
 	// runtime resolves the current RecordingRuntime at call time. The Assistant builds these ports before it stores
@@ -60,28 +58,17 @@ type roomHostPorts struct {
 }
 
 // WithRoomHost attaches the Assistant-root capabilities used only by the candidate room's read tools. The recorded
-// material comes directly from Core KB read paths, absent when recording is switched off or built out.
-func (p *Ports) WithRoomHost(modules moduleswitch.Set, lang func(context.Context) i18n.Lang,
+// material comes directly from Core KB read paths, absent while nothing supplies recording.
+func (p *Ports) WithRoomHost(lang func(context.Context) i18n.Lang,
 	actionTodo func(context.Context, string) string, runtime func() *RecordingRuntime) *Ports {
-	var material func(*kb.Engine) RoomMaterialReader
-	if RecordingInBuild(modules) {
-		material = func(e *kb.Engine) RoomMaterialReader {
-			if e == nil {
-				return nil
-			}
-			return kbRoomMaterialReader{e: e}
+	material := func(e *kb.Engine) RoomMaterialReader {
+		if e == nil || !runtime().Enabled() {
+			return nil
 		}
+		return kbRoomMaterialReader{e: e}
 	}
 	p.room = &roomHostPorts{material: material, lang: lang, actionTodo: actionTodo, runtime: runtime}
 	return p
-}
-
-// RecordingInBuild reports whether the recording standard extension is compiled into this build and enabled by s.
-func RecordingInBuild(s moduleswitch.Set) bool {
-	if _, compiled := builtinext.LookupProgram("recording"); !compiled {
-		return false
-	}
-	return !builtinext.ProgramOff(s, "recording")
 }
 
 type roomToolDataRequest struct {

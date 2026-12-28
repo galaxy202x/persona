@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +70,7 @@ func RenderScopedKBGetTool(
 // policy, single-day chat reads, recording windows and the optional truncated-transcript hour index.
 // The assistant root supplies the access predicate, locale and recording action-line callbacks.
 func RenderKBGetTool(
+	ctx context.Context, workspaces WorkspaceProvider,
 	e *kb.Engine,
 	kind, id, section, day, from, to string,
 	recentCharsArg *int,
@@ -159,6 +161,11 @@ func RenderKBGetTool(
 		recapActions:   recapActions,
 		recordingsAt:   recordingsAt,
 		priority:       priority,
+	}
+	if !outward && kind == kb.KindProject && (section == "" || section == "all") && (offset <= 0 || limit > 0) {
+		if rows := projectContext(ctx, workspaces, d.ID); len(rows) > 0 {
+			return render.projectWithContext(rows, maxBytes), nil
+		}
 	}
 	out, info := render.run(maxBytes)
 	if plan == nil || !plan.indexAllowed() || (!plan.recentClipped && !info.transcriptCut()) {

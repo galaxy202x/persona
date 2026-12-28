@@ -273,3 +273,82 @@ test('shutdown attributes the stopping reason and keeps the bounded ring', async
   assert.equal(exit.reason, 'stopping')
   assert.equal(pool.attributionEvents.length, events.length)
 })
+
+test('stop() during an in-flight create() retires the created worker and rejects acquire/reserve with runtime_away', async () => {
+  let markEntered
+  let resolveCreate
+  const entered = new Promise((resolve) => { markEntered = resolve })
+  const created = new Promise((resolve) => { resolveCreate = resolve })
+  const stopped = []
+  const retired = []
+  const createdSeeds = []
+
+  const pool = createAssistantWorkers({
+    limit: 2,
+    idleMs: 10_000,
+    busy: () => false,
+    retiring: async (worker) => { retired.push(worker.generation) },
+    create: async (worker, seed) => {
+      createdSeeds.push(seed.id)
+      if (seed.id === 's1') {
+        markEntered()
+        return created
+      }
+      return { stop: async () => stopped.push(worker.generation) }
+    },
+  })
+
+  const session = { id: 's1' }
+  const firstAcquire = pool.acquire(session)
+  const queuedAcquire = pool.acquire({ id: 's2' })
+  await entered
+
+  const stopPromise = pool.stop()
+  resolveCreate({ stop: async () => stopped.push(1) })
+
+  await assert.rejects(firstAcquire, (err) => err?.code === 'runtime_away')
+  await assert.rejects(queuedAcquire, (err) => err?.code === 'runtime_away')
+  await stopPromise
+
+  assert.equal(session.worker, undefined, 'stopped acquire must not bind a worker to the session')
+  assert.deepEqual(createdSeeds, ['s1'], 'queued acquire must not spawn after stop()')
+  assert.deepEqual(stopped, [1], 'worker created mid-stop must be stopped')
+  assert.deepEqual(retired, [1], 'worker created mid-stop must run retiring hook')
+  assert.equal(pool.workers.size, 0)
+  assert.equal(pool.sessions.size, 0)
+})
+
+test('stop() during capacity eviction inside reserve() aborts before spawning a replacement worker', async () => {
+  let markEvicting
+  let releaseEvict
+  const evicting = new Promise((resolve) => { markEvicting = resolve })
+  const allowEvict = new Promise((resolve) => { releaseEvict = resolve })
+  let spawns = 0
+
+  const pool = createAssistantWorkers({
+    limit: 1,
+    idleMs: 10_000,
+    busy: () => false,
+    retiring: async () => {
+      markEvicting()
+      await allowEvict
+    },
+    create: async () => {
+      spawns++
+      return { stop: async () => {} }
+    },
+  })
+
+  const first = await pool.acquire({ id: 'old' })
+  pool.release(first)
+  const second = pool.reserve({ id: 'new' })
+  await evicting
+
+  const stopPromise = pool.stop()
+  releaseEvict()
+
+  await assert.rejects(second, (err) => err?.code === 'runtime_away')
+  await stopPromise
+  assert.equal(spawns, 1, 'stop() during capacity eviction must not spawn the replacement worker')
+  assert.equal(pool.workers.size, 0)
+})

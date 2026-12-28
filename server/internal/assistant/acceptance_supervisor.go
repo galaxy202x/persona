@@ -62,7 +62,7 @@ func (s *Service) verifyBySupervisor(ctx context.Context, id string) (bool, erro
 }
 
 // verifySupervisedAsks passes every "Please verify" or done conclusion still waiting whose task its supervisor accepted
-// (supervisorVerified). It finishes persisted owner Passes and restores missing personal verification asks.
+// (supervisorVerified). Owner Pass recovery requires a latest user check, which the task window keeps resident.
 func (s *Service) verifySupervisedAsks(ctx context.Context) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		s.logf("acceptance: supervisor verify: %v", err)
@@ -76,14 +76,14 @@ func (s *Service) verifySupervisedAsks(ctx context.Context) {
 	}
 	ids := make(map[string]struct{})
 	for id, a := range b.asks {
-		if !decideAsk(a) && !a.AskedAt.IsZero() {
+		if !decideAsk(a) && !a.AskedAt.IsZero() && a.AcceptedAt.IsZero() {
 			ids[id] = struct{}{}
 		}
 	}
 	b.mu.Unlock()
 	s.todos.mu.RLock()
 	for id, t := range s.todos.todos {
-		if t.DoneAt == nil && t.Supervision.state(*t) == reviewUserCheck {
+		if (t.DoneAt == nil && t.Supervision.state(*t) == reviewUserCheck) || userCheckAsked(*t) {
 			ids[id] = struct{}{}
 		}
 	}

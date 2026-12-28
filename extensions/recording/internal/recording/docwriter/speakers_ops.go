@@ -238,7 +238,10 @@ func (s *Service) ImportSpeakerTurns(ctx context.Context, id string, req Speaker
 		}
 
 		// Transcript of record and timing.
-		hub, _ := s.ReadHubTranscript(ctx, id)
+		hub, err := s.ReadHubTranscript(ctx, id)
+		if err != nil {
+			return kbdoc.Commit{}, nil, err
+		}
 		segs, err := s.readSegments(ctx, did)
 		if err != nil {
 			return kbdoc.Commit{}, nil, err

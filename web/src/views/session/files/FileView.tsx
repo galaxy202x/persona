@@ -6,7 +6,8 @@ import { api, ApiError, enc, errorText, fileDownloadURL, fileThumbURL, isAbort }
 import { downloadHubFile, isHubApiURL, useSignedURL } from "../../../lib/url-sign";
 import { moduleOn, useModuleStates } from "../../../core/module-host";
 import { ModuleFilePreview } from "../../../core/ModuleFilePreview";
-import { dirName, extOf, fileName, isMachineRef, joinPath, resolveRef, type FileContent } from "../../../lib/files";
+import { dirName, extOf, fileName, joinPath, type FileContent } from "../../../lib/files";
+import { isMachineRef, resolveRef } from "../../../lib/machine-refs";
 import { linkLine } from "../../../lib/file-links";
 import { markdownChunks, simplifyHTML } from "../../../lib/markdown-doc";
 import {

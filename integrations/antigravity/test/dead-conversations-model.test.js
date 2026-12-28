@@ -26,12 +26,13 @@ test('a conversation is never called dead while whoever wrote to it last lives, 
     let pids = 0, broken = false
     const wrong = []
     const agys = new Map(), all = new Map(), trace = []
-    const start = () => { agys.set(++pids, { pid: pids, at: Date.now() }); return pids }
-    const write = (c, by) => Object.assign(c, { steps: c.steps + 1, writtenAt: Date.now(), by })
+    // One in a terminal locks what it opens, and leaves the lock's file there.
+    const start = () => { agys.set(++pids, { pid: pids, at: Date.now(), terminal: r() < 0.5 }); return pids }
+    const write = (c, by) => Object.assign(c, { terminal: c.terminal || agys.get(by).terminal, steps: c.steps + 1, writtenAt: Date.now(), by })
     start()
     for (const id of ['a', 'b', 'c']) all.set(id, write({ id, waits: r() < 0.5, steps: 0, known: false }, 1))
     const lookSoon = createDeadConversations({
-      suspects: () => [...all.values()].filter((c) => !c.known).map(({ id, waits, steps, writtenAt }) => ({ id, waits, steps, writtenAt })),
+      suspects: () => [...all.values()].filter((c) => !c.known).map(({ id, waits, steps, writtenAt, terminal }) => ({ id, waits, steps, writtenAt, terminal })),
       dead: (s) => {
         if (agys.has(all.get(s.id)?.by)) wrong.push(`${s.id} was called dead at work`)
         all.delete(s.id)
@@ -39,9 +40,9 @@ test('a conversation is never called dead while whoever wrote to it last lives, 
       },
       processes: async () => {
         if (broken) return undefined
-        const oldest = [...agys.values()].sort((x, y) => x.at - y.at)[0]
+        const byAge = [...agys.values()].sort((x, y) => x.at - y.at), oldest = byAge[0], unplaced = byAge.find((agy) => !agy.terminal)
         await new Promise((ok) => setTimeout(ok, r() * 10_000)) // meanwhile things happen
-        return { oldest_agy: oldest ?? null, commands: null }
+        return { oldest_agy: oldest ?? null, oldest_unplaced: unplaced ?? null, commands: null }
       },
       lives: (pid) => agys.has(pid) || pid % 7 === 0, // a number may have been given to something else
       log: (line) => wrong.push(line),
@@ -64,7 +65,7 @@ test('a conversation is never called dead while whoever wrote to it last lives, 
     for (let i = 0; i < 300; i++) { t.mock.timers.tick(2500); await settle() }
     assert.deepEqual(wrong, [], `seed ${seed}\n${trace.join('\n')}`)
     for (const c of all.values()) {
-      const older = [...agys.values()].some((agy) => agy.at <= c.writtenAt + 5000)
+      const older = [...agys.values()].some((agy) => (c.terminal || !agy.terminal) && agy.at <= c.writtenAt + 5000)
       assert.ok(older, `seed ${seed}: ${c.id} is dead and nobody says so\n${trace.join('\n')}`)
       spared++
     }

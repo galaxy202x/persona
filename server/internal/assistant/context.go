@@ -92,7 +92,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		snapshot = s.directionClearSnapshotWith(ctx, p.MachineID, p.SessionID, dedup)
 	} else if !cleanRound { // a granted schedule's round reads nothing from outside (schedule_grant.go)
 		track, suppressMain, mainKnown := s.contextSpace(ctx, p, background)
-		ctx = memoryapp.WithTurn(ctx, track, p.Query)
+		ctx = memoryapp.WithTurnKnown(ctx, track, track != "" || mainKnown, p.Query)
 		if track != "" || suppressMain {
 			// a conversation in a track other than the main space: its own short context, not the snapshot (space_context.go)
 			text := ""
@@ -165,7 +165,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 	}
 	res := s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
 	res.Revision = revision
-	if len(injectedMemories) > 0 && assistantsettings.DefaultOn(s.settings(ctx).MemoryTurnDisplay) {
+	if len(injectedMemories) > 0 && assistantsettings.BoolOn(s.settings(ctx).MemoryTurnDisplay) {
 		res.MemoryInjections = injectedMemories
 	}
 	return res
@@ -331,11 +331,7 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	out.Now = time.Now().In(loc)
 	out.Language = answerLanguage(s.hello(ctx).Locale)
 	outward := isOutwardReader(ctx) || s.outwardReader(ctx, machine, self)
-	var inherited map[string]bool
-	if mainKnown && !outward && !main {
-		inherited = s.routineChecks(ctx).Select(ctx, machine, self, out.Asked)
-	}
-	cs.asked.SelectForRound(&out, machine, self, askSnapshotMax, outward, inherited)
+	cs.asked.Select(&out, machine, self, askSnapshotMax, outward || s.schedule().QuestionRound(ctx, machine, self))
 	recentConv := cmp.Or(self, scope)
 	if recentConv == "" && (main || mainKnown) {
 		recentConv = cfg.Main

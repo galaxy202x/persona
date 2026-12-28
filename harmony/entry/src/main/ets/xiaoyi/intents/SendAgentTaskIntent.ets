@@ -1,6 +1,8 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
 import { HeadlessHubService } from '../HeadlessHubService';
+import { xiaoYiIntentStatus } from '../../core/XiaoYiActions';
+import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
 import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
@@ -45,13 +47,13 @@ export default class SendAgentTaskIntent extends InsightIntentEntryExecutor<Pers
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
     return runPersonaIntent('SendAgentTask', 'persona://open?dest=agents', async (hub: HeadlessHubService) => {
       const sent = await hub.sendAgentTask(this.prompt, this.machineName, this.sessionName, this.newSession);
-      const label = tr('xiaoyi_task_sent_summary')
+      const label = sent.delivery !== 'submitted' ? XiaoYiRuntimeContext.deliveryText(sent.delivery) : tr('xiaoyi_task_sent_summary')
         .replace('{session}', sent.sessionTitle)
         .replace('{machine}', sent.machineName);
       return okIntentResult(
         'task:' + sent.sessionId,
         label === 'xiaoyi_task_sent_summary' ? 'Sent to ' + sent.sessionTitle + ' (' + sent.machineName + ').' : label,
-        'ok',
+        xiaoYiIntentStatus(sent.delivery),
         sent.deepLinkUri,
         sent.machineId,
         sent.sessionId

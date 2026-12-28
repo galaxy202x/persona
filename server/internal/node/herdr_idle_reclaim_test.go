@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -238,7 +239,7 @@ func TestRetireAfterExitReportsClosed(t *testing.T) {
 		n, f, cwd := keptAgent(t)
 		n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, Pane: "w1:p1"})
 		n.mu.Lock()
-		delete(n.layouts, host.Herdr) // the pane appeared after the last snapshot
+		n.hostBook.AcceptLayout(host.Herdr, 0, panes.NewLayout(nil, nil, nil, nil, time.Time{})) // the pane appeared after the last snapshot
 		n.mu.Unlock()
 		res, err := request(t, n, "session.retire", map[string]any{"session_id": sidA, "close_terminal": true, "after_exit": true})
 		if err != nil || res["closed"] != true {

@@ -5,6 +5,7 @@ import { decisionLaterKey } from "./assistant-entries";
 import {
   computeConversationSubtaskStatuses,
   createDirectionAgentWaitObserver,
+  isSuppressedOwnerRequest,
   mergeLeaderCountsWithSubtasks,
   stabilizeSubtaskStatuses,
 } from "./conversation-subtask-status";
@@ -314,10 +315,113 @@ describe("computeConversationSubtaskStatuses", () => {
       .toMatchObject({ needsYou: 1, items: [{ key: "task:todo_od_choice" }] });
   });
 
+  it("suppresses a decided top-level todo from a stale tree's anonymous needs_you remainder", () => {
+    const decided = makeTodo({ id: "decided", title: "Decided", origin: "notes", done_at: AT, phase: "done" });
+    const tree = normalizeTree({
+      directions: [{ id: "notes", name: "Notes", counts: { working: 1, needs_you: 1, stuck: 0, review: 0 }, running: true, tasks: [] }],
+    });
+    const status = computeConversationSubtaskStatuses({
+      todos: [decided], directionTree: tree, knownConversationIds: new Set(["notes"]), mainId: "main",
+    }).get("notes");
+    expect(status).toMatchObject({ phase: "running", needsYou: 0, running: 1 });
+  });
+
   it("keeps the anonymous part of a compact direction count when all returned rows are suppressed", () => {
     const compact = { ...parentTree, counts: { ...parentTree.counts, needs_you: 2 } };
     const statuses = computeConversationSubtaskStatuses({ todos: [parent, held], conversationNodes: [compact] });
     expect(statuses.get("original")).toMatchObject({ needsYou: 1, items: [] });
+  });
+
+  it("keeps the anonymous needs-you count when a listed suppressed row stays active through a routed live ask", () => {
+    const worker = { machine_id: "box", session_id: "named-worker" };
+    const named = makeTodo({
+      id: "named", title: "Named", origin: "original",
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+      ask: { outcome: "decide", verdict: "Choose", asked_at: AT },
+      decision_review: { review_at: AT, dismissal_id: "dismissed" },
+      supervision: { supervisor: "original", state: "needs_user", reviews: [{ at: AT, verdict: "needs_user" }] },
+      agents: [{ ...worker, linked_at: AT }],
+    });
+    const liveAsk: Interaction = {
+      ...worker, id: "live-ask", kind: "question", created_at: AT,
+      folded_under: "original", folded_under_machine_id: "hub",
+    };
+    const node = {
+      id: "original", name: "Original", counts: { working: 0, needs_you: 2, stuck: 0, review: 0 }, running: false,
+      tasks: [{ id: named.id, title: named.title, state: "needs_you" as const }],
+    };
+    const statuses = computeConversationSubtaskStatuses({
+      todos: [named], conversationNodes: [node], interactions: [liveAsk], knownConversationIds: homes,
+    });
+    expect(isSuppressedOwnerRequest(named)).toBe(true);
+    expect(statuses.get("original")).toMatchObject({ needsYou: 2 });
+  });
+
+  const cancelledFailedStart = (overrides: Partial<Todo> = {}): Todo => makeTodo({
+    id: "failed-cancelled", title: "Failed start", origin: "original",
+    done_at: AT, start_error: "The computer is offline",
+    view: { phase: "needs_you", section: "needs_you", reason: "failed_start", rank: 0 },
+    ...overrides,
+  });
+
+  it.each([
+    ["cancelled_at", { cancelled_at: AT }],
+    ["done_by cancelled", { done_by: "cancelled" }],
+    ["view canceled", { view: { phase: "done" as const, section: "done" as const, reason: "canceled" as const, rank: 0 } }],
+  ])("keeps a cancelled unsupervised failed start suppressed (%s)", (_name, extra) => {
+    expect(isSuppressedOwnerRequest(cancelledFailedStart(extra))).toBe(true);
+  });
+
+  it("keeps an open uncancelled unsupervised failed start actionable", () => {
+    expect(isSuppressedOwnerRequest(cancelledFailedStart())).toBe(false);
+  });
+
+  it.each([
+    ["cancelled_at", { cancelled_at: AT }],
+    ["done_by cancelled", { done_by: "cancelled" }],
+  ])("drops a cancelled unsupervised failed start from named and anonymous stale tree counts (%s)", (_name, extra) => {
+    const failed = cancelledFailedStart(extra);
+    const namedNode = {
+      id: "original", name: "Original", counts: { working: 0, needs_you: 1, stuck: 0, review: 0 }, running: false,
+      tasks: [{ id: failed.id, title: failed.title, state: "needs_you" as const }],
+    };
+    const anonymousNode = {
+      ...namedNode, counts: { working: 1, needs_you: 1, stuck: 0, review: 0 }, running: true, tasks: [],
+    };
+    const named = computeConversationSubtaskStatuses({
+      todos: [failed], directionTree: { directions: [namedNode] }, knownConversationIds: new Set(["original"]),
+      mainId: "main", now: Date.parse(AT) + 60_000,
+    }).get("original");
+    expect(named?.needsYou ?? 0).toBe(0);
+    const anonymous = computeConversationSubtaskStatuses({
+      todos: [failed], directionTree: { directions: [anonymousNode] }, knownConversationIds: new Set(["original"]),
+      mainId: "main", now: Date.parse(AT) + 60_000,
+    }).get("original");
+    expect(anonymous).toMatchObject({ phase: "running", needsYou: 0, running: 1 });
+  });
+
+  it.each(["cancelled", "done"] as const)("suppresses a Core v2 %s unsupervised failed start without a view or cancelled_at", (phase) => {
+    const failed = makeTodo({
+      id: `failed-${phase}`, title: "Failed start", origin: "original",
+      phase, start_error: "The computer is offline", failed_start_superseded: false,
+    });
+    expect(isSuppressedOwnerRequest(failed)).toBe(true);
+    const node = {
+      id: "original", name: "Original", counts: { working: 1, needs_you: 1, stuck: 0, review: 0 }, running: true, tasks: [],
+    };
+    const status = computeConversationSubtaskStatuses({
+      todos: [failed], directionTree: { directions: [node] }, knownConversationIds: new Set(["original"]),
+      mainId: "main", now: Date.parse(AT) + 60_000,
+    }).get("original");
+    expect(status).toMatchObject({ phase: "running", needsYou: 0, running: 1 });
+  });
+
+  it("keeps an open Core v2 unsupervised failed start actionable", () => {
+    const open = makeTodo({
+      id: "failed-open", title: "Failed start", origin: "original",
+      phase: "needs_you", start_error: "The computer is offline", failed_start_superseded: false,
+    });
+    expect(isSuppressedOwnerRequest(open)).toBe(false);
   });
 
   it.each([1, 2])("discounts a named tree request on an idle Core parent after handoff (tree count %i)", (count) => {

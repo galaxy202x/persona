@@ -126,7 +126,7 @@ class ChatGhostQueueRefreshTest {
         rule.onNodeWithContentDescription("排队中 4 条，已展开").assertExists()
         rule.onAllNodesWithContentDescription("还有 4 条别的对话在排队").assertCountEquals(0)
         rule.onAllNodesWithText("立即发送").assertCountEquals(0)
-        rule.onNodeWithContentDescription("第 1 条：来自「早报」：汇总 1。随下一轮消息送达").assertExists()
+        rule.onNodeWithContentDescription("第 1 条：来自「早报」：汇总 1。未自动唤醒，你下次发消息时带上").assertExists()
 
         // Hub consumes all 4 quiet relays and starts working; summary updates status without rev changing yet.
         rule.runOnIdle {
@@ -140,7 +140,7 @@ class ChatGhostQueueRefreshTest {
         rule.onNodeWithContentDescription("排队中 4 条，已展开").assertExists()
         rule.onAllNodesWithContentDescription("还有 4 条别的对话在排队").assertCountEquals(0)
         rule.onAllNodesWithText("立即发送").assertCountEquals(0)
-        rule.onNodeWithContentDescription("第 1 条：来自「早报」：汇总 1。随下一轮消息送达").assertExists()
+        rule.onNodeWithContentDescription("第 1 条：来自「早报」：汇总 1。未自动唤醒，你下次发消息时带上").assertExists()
 
         // Complete row returns empty queue -> ghost queue vanishes completely.
         secondReadGate.complete(Unit)

@@ -240,3 +240,20 @@ func TestRunKeyInAcceptsLegacyTail(t *testing.T) {
 		t.Fatalf("typed legacy marker handed out key %q", got)
 	}
 }
+
+func TestSavedStateLookupKeepsRunKeyAndCopiedTaskSeparate(t *testing.T) {
+	note := &TaskStateNote{Text: "cursor\n" + taskStateRunHead + "old" + taskStateRunTail}
+	task := Task{Repeat: RepeatInterval, StateNote: note, StateRunKey: "current"}
+	text := TaskStatePrompt(task)
+	prompt := proto.Item{Role: "user", Kind: proto.KindText, Source: &proto.MessageSource{Kind: proto.SourcePatrol}, Text: text}
+	if key := runKeyIn(prompt); key != "current" || StripScheduleHeader(text+"\nCheck updates") != "Check updates" {
+		t.Fatalf("saved state escaped into the run key or copied task: %q", text)
+	}
+	if !strings.Contains(text, `{"names":["schedule_state_set"]}`) || !strings.Contains(text, "persona_tool_call") {
+		t.Fatalf("no folded state route: %q", text)
+	}
+	task.StateRunKey = ""
+	if strings.Contains(TaskStatePrompt(task), "persona_tools_search") {
+		t.Fatal("offered a state write with no live run key")
+	}
+}

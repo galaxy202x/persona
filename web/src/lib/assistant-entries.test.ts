@@ -891,6 +891,21 @@ describe("what a supervisor holds in the Assistant's entries", () => {
     expect(keys(held.running)).toEqual(["task:asks"]);
     expect(keys(run([withAgent({ supervision })], [card(false)]).needsYou)).toEqual(["task:asks"]);
   });
+
+  it.each([
+    ["a To-dos view", { view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 } }],
+    ["a Core row", { phase: "needs_you", needs: { kind: "question", since: at } }],
+  ] as [string, Partial<Todo>][])("keeps the held card on a row the hub lists by %s, apart from its asks", (_, patch) => {
+    const held = card(true);
+    expect(run([withAgent({ supervision, ...patch })], [held]).needsYou).toMatchObject([{ key: "task:asks", asks: [], held: [held] }]);
+    const passed = run([withAgent({ supervision, ...patch })], [card(false)]).needsYou[0];
+    expect(passed).toMatchObject({ key: "task:asks", asks: [card(false)] });
+    expect(passed).not.toHaveProperty("held");
+    // one card of the owner's own is what the row asks; the held one stays with the supervisor
+    const both = run([withAgent({ supervision, ...patch })], [held, { ...card(false), id: "ix_2" }]).needsYou[0];
+    expect(both).toMatchObject({ asks: [{ id: "ix_2" }] });
+    expect(both).not.toHaveProperty("held");
+  });
 });
 
 describe("pending plans across Persona conversations", () => {

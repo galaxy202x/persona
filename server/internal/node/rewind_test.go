@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -111,7 +112,7 @@ func rewindNode(t *testing.T, sim *claudeSim, agent, status string) *Node {
 	t.Helper()
 	withFastRewind(t)
 	a := host.Agent{PaneID: "w1:p1", Agent: agent, AgentStatus: status}
-	return &Node{hosts: herdrHosts(sim.serve(t)), agents: map[string]host.Agent{"s1": a}, state: newState()}
+	return &Node{hosts: herdrHosts(sim.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": a}, nil), state: newState()}
 }
 
 func rewindCode(t *testing.T, err error) string {
@@ -620,7 +621,7 @@ func TestSessionListRewindKeepsVisibleFailureWhenHiddenTurnSucceeded(t *testing.
 	node := func() *Node {
 		sim := newClaudeSim(simPrompt{"A", noCode}, simPrompt{"B", noCode})
 		n := rewindNode(t, sim, "claude", proto.StatusDone)
-		n.agents = map[string]host.Agent{id: n.agents["s1"]}
+		seedLiveAgentsLocked(n, map[string]host.Agent{id: n.panes.Agent("s1")})
 		n.paths, n.metas, n.bgScans = map[string]string{id: p}, map[string]quickMeta{}, map[string]*bgScan{}
 		n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
 		return n
@@ -743,7 +744,7 @@ func TestAppRewindLeavesTheRewoundTurnOutOfTheSessionList(t *testing.T) {
 			}
 			sim := newClaudeSim(simPrompt{"一", noCode}, simPrompt{"按这个做", noCode})
 			n := rewindNode(t, sim, "claude", proto.StatusIdle)
-			n.agents = map[string]host.Agent{id: n.agents["s1"]}
+			seedLiveAgentsLocked(n, map[string]host.Agent{id: n.panes.Agent("s1")})
 			n.paths, n.metas, n.bgScans = map[string]string{id: p}, map[string]quickMeta{}, map[string]*bgScan{}
 			n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
 			row := func() proto.Session {
@@ -799,7 +800,7 @@ func TestRewindOverALocalCommand(t *testing.T) {
 		// Claude's own list: the three messages, not /rename.
 		sim := newClaudeSim(simPrompt{"first", noCode}, simPrompt{"second", noCode}, simPrompt{"third", noCode})
 		n := rewindNode(t, sim, "claude", proto.StatusIdle)
-		n.agents = map[string]host.Agent{id: n.agents["s1"]}
+		seedLiveAgentsLocked(n, map[string]host.Agent{id: n.panes.Agent("s1")})
 		n.paths, n.metas, n.bgScans = map[string]string{id: p}, map[string]quickMeta{}, map[string]*bgScan{}
 		n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
 		return n, sim
@@ -891,7 +892,7 @@ func TestRewindTerminalByTargetItemID(t *testing.T) {
 			simPrompt{"again", noCode},
 		)
 		n := rewindNode(t, sim, "claude", proto.StatusIdle)
-		n.agents = map[string]host.Agent{id: n.agents["s1"]}
+		seedLiveAgentsLocked(n, map[string]host.Agent{id: n.panes.Agent("s1")})
 		n.paths, n.metas, n.bgScans = map[string]string{id: p}, map[string]quickMeta{}, map[string]*bgScan{}
 		n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
 		return n, sim

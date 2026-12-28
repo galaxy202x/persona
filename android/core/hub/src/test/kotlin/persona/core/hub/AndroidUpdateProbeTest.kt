@@ -8,6 +8,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
+import persona.core.contracts.api.AppUpdateLookup
 
 class AndroidUpdateProbeTest {
     @Test fun failureRetainsSocketLocationWithoutMessagesOrSourceNames() {
@@ -84,6 +85,44 @@ class AndroidUpdateProbeTest {
                     println("OFFLINE: metadata body stall => Timeout, elapsedMs=${(System.nanoTime()-start)/1_000_000}; cause=${failure.cause!!::class.java.simpleName}")
                 }
             }
+        }
+    }
+
+    @Test fun metadata204MeansNoRelease() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(204))
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            HubPairingClient(null, null, listOf(server.url("/").toString()), "offline").use { client ->
+                assertEquals(AppUpdateLookup.NotPublished, client.lookupUpdate("local-test-token"))
+            }
+        }
+    }
+
+    @Test fun metadataRedirectIsNotFollowedAndTheTokenStaysOnThePairedOrigin() = runBlocking {
+        MockWebServer().use { hub ->
+            MockWebServer().use { foreign ->
+                hub.start(InetAddress.getLoopbackAddress(), 0)
+                foreign.start(InetAddress.getLoopbackAddress(), 0)
+                hub.enqueue(MockResponse().setResponseCode(302).setHeader("Location", foreign.url("/apk").toString()))
+                HubPairingClient(null, null, listOf(hub.url("/").toString()), "offline").use { client ->
+                    val failure = assertThrows(HubFailure::class.java) {
+                        runBlocking { client.lookupUpdate("must-not-leak") }
+                    }
+                    assertEquals(302, failure.status)
+                    assertEquals(1, hub.requestCount)
+                    assertEquals(0, foreign.requestCount)
+                    assertEquals("Bearer must-not-leak", hub.takeRequest().getHeader("Authorization"))
+                }
+            }
+        }
+    }
+
+    @Test fun metadataRejectsPublicPlaintextBeforeSendingTheToken() = runBlocking {
+        HubPairingClient("test-hub", null, listOf("http://192.0.2.1/"), "test").use { client ->
+            val failure = assertThrows(HubFailure::class.java) {
+                runBlocking { client.lookupUpdate("must-not-leak") }
+            }
+            assertEquals(HubError.TlsRequired, failure.kind)
         }
     }
 }

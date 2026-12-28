@@ -7,7 +7,7 @@ const state={granted:false,requests:0,published:[],wants:[],cancelled:0,wait:nul
 globalThis.__personaNotificationTest=state;
 registerHooks({
  resolve(specifier,context,next){
-  if(specifier.endsWith('/core/StorageOwnership')||specifier.endsWith('/core/NotificationSettings')||specifier.endsWith('/core/MeetingGuard'))return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+  if(specifier.endsWith('/core/StorageOwnership')||specifier.endsWith('/core/NotificationSettings')||specifier.endsWith('/core/MeetingGuard')||specifier==='./BundleInfoCache')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
   if(specifier==='@kit.NotificationKit')return {url:'notify-test:notifications',shortCircuit:true};
   if(specifier==='@kit.AbilityKit')return {url:'notify-test:ability',shortCircuit:true};
   if(specifier.endsWith('/design/Strings'))return {url:'notify-test:strings',shortCircuit:true};

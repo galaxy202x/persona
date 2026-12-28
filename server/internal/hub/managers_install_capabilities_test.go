@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,7 +48,7 @@ func TestManagerInstallRequiresOwnConfigBeforeSideEffects(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			m := managerScript{ID: "m-0a1b2c", Hub: "https://hub.example.com", Code: "mi_x"}
+			m := federation.ManagerScript{ID: "m-0a1b2c", Hub: "https://hub.example.com", Code: "mi_x"}
 			if tc.download != "" {
 				archive := "personad-" + runtime.GOOS + "-" + runtime.GOARCH + ".gz"
 				var gz bytes.Buffer

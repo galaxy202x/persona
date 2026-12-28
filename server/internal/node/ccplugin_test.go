@@ -227,13 +227,13 @@ func TestCCPluginDesktopEffortReadback(t *testing.T) {
 	check(sidA, "")
 	poll("max", now.Add(5*time.Millisecond))
 	n.mu.Lock()
-	n.agents[sidA] = host.Agent{Agent: "claude", PaneID: "w1:p2"}
+	seedLiveAgentLocked(n, sidA, host.Agent{Agent: "claude", PaneID: "w1:p2"})
 	n.mu.Unlock()
 	if _, effort := n.modesOf(sidA); effort != "" {
 		t.Fatalf("Desktop effort leaked into terminal pane details: %q", effort)
 	}
 	n.mu.Lock()
-	delete(n.agents, sidA)
+	deleteLiveAgentLocked(n, sidA)
 	n.mu.Unlock()
 	n.ccPlugins.Mu.Lock()
 	n.ccPlugins.Sessions[sidA].EffortSeen = now.Add(-ccPluginStale - time.Second)

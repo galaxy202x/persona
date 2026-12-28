@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 )
 
 func TestShownModelDecision(t *testing.T) {
@@ -79,7 +81,7 @@ type fakeModelCommandPort struct {
 	dialogRefs int
 }
 
-func (f *fakeModelCommandPort) InputReady(context.Context, string, string, *QueuedModel) (string, error) {
+func (f *fakeModelCommandPort) InputReady(context.Context, string, string, *recordwire.QueuedModel) (string, error) {
 	return f.before, f.inputReadyErr
 }
 func (f *fakeModelCommandPort) NoteModel(_ string, model, from string) {
@@ -180,7 +182,7 @@ func TestRunModelCommandCoreTransitions(t *testing.T) {
 		if err := os.WriteFile(rec, []byte("prior\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		q := &QueuedModel{Pane: "p1"}
+		q := &recordwire.QueuedModel{Pane: "p1"}
 		p := &fakeModelCommandPort{
 			before:  "idle prompt\n",
 			screens: []string{"Switch model?\nYes, switch to opus\nNo, go back\n"},
@@ -209,7 +211,7 @@ func TestRunModelCommandCoreTransitions(t *testing.T) {
 	})
 
 	t.Run("queued scrollback confirmation without typed command is rejected", func(t *testing.T) {
-		q := &QueuedModel{Pane: "p1"}
+		q := &recordwire.QueuedModel{Pane: "p1"}
 		before := "❯ /model opus\n  ⎿  Set model to Opus\n"
 		p := &fakeModelCommandPort{before: before, screens: []string{before}}
 		if err := RunModelCommand(context.Background(), p, "s1", "p1", "opus", "/model opus", "", "sonnet", 0, q); !errors.As(err, &ModelUnconfirmed{}) {

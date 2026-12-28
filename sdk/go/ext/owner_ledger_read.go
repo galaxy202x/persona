@@ -43,11 +43,12 @@ type OwnerLedgerSource struct {
 
 // ReadOwnerLedger pages Core Tasks with include=owner_rows, verifies the
 // honoring marker on every page, fetches the optional personal-todos items and
-// merges the two by ID. A pre-handler-absent /tasks route or a marker-less
+// merges the two by ID. A pre-handler-absent /tasks route (including an N-1
+// hub's extension-table 403 refusal without a required scope) or a marker-less
 // answer is the strict N-1 condition. With LegacyFallback set the helper reads
 // /todos and converts it; otherwise it returns Dual=false for the caller to
-// handle. A pre-handler-absent personal-todos route degrades to Tasks-only; any
-// other error is returned.
+// handle. An absent personal-todos route degrades to Tasks-only; any other
+// error (including a missing-scope 403) is returned.
 func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedgerOptions) (OwnerLedgerResult, error) {
 	if src.Tasks == nil {
 		return OwnerLedgerResult{}, errors.New("ext: owner ledger tasks source is required")
@@ -66,7 +67,7 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 	for {
 		page, err := src.Tasks(ctx, ListTasksOptions{OwnerRows: true, Filter: filter, Limit: limit, Cursor: cursor})
 		if err != nil {
-			if IsPreHandlerRouteAbsent(err) {
+			if IsExtensionRouteAbsent(err) {
 				return legacyOwnerLedger(ctx, src, opts)
 			}
 			return OwnerLedgerResult{}, err
@@ -89,7 +90,7 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 	}
 	personal, err := src.Personal(ctx)
 	if err != nil {
-		if !IsPreHandlerRouteAbsent(err) {
+		if !IsExtensionRouteAbsent(err) {
 			return OwnerLedgerResult{}, err
 		}
 		return OwnerLedgerResult{Rows: MergeOwnerLedger(tasks, nil), Dual: true}, nil

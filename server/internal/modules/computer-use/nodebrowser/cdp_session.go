@@ -1,6 +1,7 @@
 package nodebrowser
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -481,6 +482,26 @@ func (g *cdpSiteGuard) addPendingPopupLocked(pp pendingPopup) {
 	g.pendingPopups = append(g.pendingPopups, pp)
 }
 
+func resolvePopupURL(rawURL, baseURL string) string {
+	text := strings.TrimSpace(rawURL)
+	if text == "" || text == "about:blank" || strings.Contains(text, "\\") || baseURL == "" {
+		return text
+	}
+	bu, err := url.Parse(baseURL)
+	if err != nil {
+		return text
+	}
+	ru, err := url.Parse(text)
+	if err != nil {
+		return text
+	}
+	resolved := bu.ResolveReference(ru).String()
+	if strings.Contains(resolved, "\\") {
+		return text
+	}
+	return resolved
+}
+
 func (g *cdpSiteGuard) consumePendingPopupLocked(targetURL string) (pendingPopup, bool) {
 	g.prunePendingPopupsLocked(time.Now())
 	if len(g.pendingPopups) == 0 {
@@ -499,9 +520,13 @@ func (g *cdpSiteGuard) consumePendingPopupLocked(targetURL string) (pendingPopup
 			return e, true
 		}
 	}
-	if uOrig := originLabel(u); uOrig != "" {
+	if uOrig := originLabel(u); uOrig != "" && uOrig != "about:blank" {
 		for i, e := range g.pendingPopups {
-			if e.url != "" && e.url != "about:blank" && originLabel(e.url) == uOrig {
+			eOrig := e.origin
+			if eOrig == "" && e.url != "" && e.url != "about:blank" {
+				eOrig = originLabel(e.url)
+			}
+			if eOrig != "" && eOrig != "about:blank" && eOrig == uOrig {
 				g.pendingPopups = slices.Delete(g.pendingPopups, i, i+1)
 				return e, true
 			}
@@ -660,49 +685,49 @@ func (g *cdpSiteGuard) onEvent(ev cdpEvent) {
 		}()
 
 	case "Page.frameNavigated":
+		var p struct {
+			Frame struct {
+				ID       string `json:"id"`
+				ParentID string `json:"parentId"`
+				URL      string `json:"url"`
+			} `json:"frame"`
+		}
+		if json.Unmarshal(ev.Params, &p) != nil {
+			return
+		}
 		g.mu.Lock()
 		tab, tracked := g.tabs[ev.SessionID]
-		closed := g.closed
-		if !tracked || closed {
+		if !tracked || g.closed {
 			g.mu.Unlock()
 			return
 		}
-		mainFrameID := tab.mainFrameID
-		g.wg.Add(1)
-		g.mu.Unlock()
-
-		go func() {
-			defer g.wg.Done()
-			var p struct {
-				Frame struct {
-					ID       string `json:"id"`
-					ParentID string `json:"parentId"`
-					URL      string `json:"url"`
-				} `json:"frame"`
-			}
-			if json.Unmarshal(ev.Params, &p) != nil {
-				return
-			}
-			if p.Frame.ParentID != "" || (mainFrameID != "" && p.Frame.ID != "" && p.Frame.ID != mainFrameID) {
-				return
-			}
-			u := strings.TrimSpace(p.Frame.URL)
-			if u == "" || u == "about:blank" {
-				return
-			}
-			if ok, origin := cdpOriginAllowed(u, "", g.allowed); !ok {
-				g.recordDenied(origin)
+		if p.Frame.ParentID != "" || (tab.mainFrameID != "" && p.Frame.ID != "" && p.Frame.ID != tab.mainFrameID) {
+			g.mu.Unlock()
+			return
+		}
+		u := strings.TrimSpace(p.Frame.URL)
+		if u == "" || u == "about:blank" {
+			g.mu.Unlock()
+			return
+		}
+		if ok, origin := cdpOriginAllowed(u, "", g.allowed); ok {
+			// Update lastURL synchronously in CDP event order so a subsequent Page.windowOpen
+			// resolves relative and protocol-relative URLs against the current document URL.
+			tab.lastURL = u
+			g.mu.Unlock()
+			return
+		} else {
+			g.recordDeniedLocked(origin)
+			g.wg.Add(1)
+			g.mu.Unlock()
+			go func() {
+				defer g.wg.Done()
 				hctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = g.client.call(hctx, ev.SessionID, "Page.navigate", map[string]any{"url": "about:blank"}, nil)
-				return
-			}
-			g.mu.Lock()
-			if curTab := g.tabs[ev.SessionID]; curTab != nil {
-				curTab.lastURL = u
-			}
-			g.mu.Unlock()
-		}()
+			}()
+			return
+		}
 
 	case "Page.windowOpen":
 		var p struct {
@@ -734,17 +759,21 @@ func (g *cdpSiteGuard) onEvent(ev cdpEvent) {
 		}
 		if tab, tracked := g.tabs[ev.SessionID]; tracked {
 			if u != "" && u != "about:blank" {
-				if ok, origin := cdpOriginAllowed(u, tab.lastURL, g.allowed); !ok {
+				resolved := resolvePopupURL(u, tab.lastURL)
+				ok, origin, canonical := cdpResolveAndCheckOrigin(u, tab.lastURL, g.allowed)
+				storedURL := cmp.Or(canonical, resolved, u)
+				if !ok {
 					g.recordDeniedLocked(origin)
 					g.addPendingPopupLocked(pendingPopup{
-						url:    u,
+						url:    storedURL,
 						denied: true,
 						origin: origin,
 					})
 				} else {
 					g.addPendingPopupLocked(pendingPopup{
-						url:    u,
+						url:    storedURL,
 						denied: false,
+						origin: origin,
 					})
 				}
 			} else {

@@ -15,8 +15,7 @@ import (
 
 type taskConnection struct {
 	managerHTTPConnection
-	inbox         bool
-	decisionLater bool
+	inbox, decisionLater, replyImages bool
 	// search: the manager's Task list takes `q` (offersTaskSearch), read under the bus lock with the rest.
 	search             bool
 	conversationFilter bool
@@ -47,7 +46,8 @@ func (h *Hub) taskConnections(ids []string, writes bool) ([]taskConnection, int)
 		targets = append(targets, taskConnection{
 			managerHTTPConnection: managerHTTPConnection{conn: c, bodyStream: writes && slices.Contains(c.presence.Capabilities, assistantwire.CapabilityHTTPBodyStream)},
 			inbox:                 writes && c.presence.offersTaskInbox(), decisionLater: writes && c.presence.offersTaskDecisionLater(),
-			search: c.presence.offersTaskSearch(), conversationFilter: c.presence.offersTaskConversationFilter(),
+			replyImages: writes && slices.Contains(c.presence.Capabilities, assistantwire.CapabilityDecisionReplyImages),
+			search:      c.presence.offersTaskSearch(), conversationFilter: c.presence.offersTaskConversationFilter(),
 		})
 	}
 	if len(targets) == 0 {

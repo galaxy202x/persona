@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 func TestSelectBriefInput(t *testing.T) {
@@ -75,5 +76,52 @@ func TestSelectBriefInputOwnerContext(t *testing.T) {
 		if index != 0 || source != nil || words != want {
 			t.Errorf("input for %q = (%d, %+v, %q), want owner text %q", input, index, source, words, want)
 		}
+	}
+}
+
+// A refusal inside the turn is not what the work was asked for.
+func TestSelectBriefInputPassesARefusal(t *testing.T) {
+	items := []proto.Item{{Role: "user", Kind: proto.KindText, Text: "Find out why."}, {Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice}}
+	if i, source, words := turnread.SelectBriefInput(items, func(s string) string { return s }); i != 0 || source != nil || words != "Find out why." {
+		t.Fatalf("(%d, %+v, %q)", i, source, words)
+	}
+}
+
+func TestSelectBriefInputWithOriginFallbackOnCappedTurn(t *testing.T) {
+	owner := proto.Item{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Merge all completed PRs"}
+	tailOnly := []proto.Item{
+		{ID: "a1#0", Seq: 2001, Role: "assistant", Kind: proto.KindText, Text: "working"},
+		{ID: "t1#0", Seq: 2002, Role: "user", Kind: proto.KindToolResult, ToolUseID: "c1", Text: "ok"},
+	}
+
+	// Complete TurnOrigin recovers the owner request even when the 2,000-item tail holds no user message.
+	it, src, words, ok := turnread.SelectBriefInputWithOrigin(proto.TurnOriginPage{
+		Items: tailOnly,
+		TurnOrigin: &proto.TurnOrigin{
+			Complete:   true,
+			Opening:    &owner,
+			UserItems:  []proto.Item{owner},
+			BriefItems: []proto.Item{owner},
+		},
+	}, channelpace.ClipContext)
+	if !ok || src != nil || words != owner.Text || it.ID != owner.ID {
+		t.Fatalf("complete TurnOrigin: got (%+v, %+v, %q, %v), want owner", it, src, words, ok)
+	}
+
+	// Partial, fallback, incomplete, or absent TurnOrigin fails closed (ok=false).
+	for _, tc := range []struct {
+		name string
+		page proto.TurnOriginPage
+	}{
+		{"absent", proto.TurnOriginPage{Items: tailOnly}},
+		{"incomplete", proto.TurnOriginPage{Items: tailOnly, TurnOrigin: &proto.TurnOrigin{Complete: false, BriefItems: []proto.Item{owner}}}},
+		{"partial", proto.TurnOriginPage{Items: tailOnly, Partial: true, TurnOrigin: &proto.TurnOrigin{Complete: true, BriefItems: []proto.Item{owner}}}},
+		{"fallback", proto.TurnOriginPage{Items: tailOnly, Fallback: true, TurnOrigin: &proto.TurnOrigin{Complete: true, BriefItems: []proto.Item{owner}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, _, ok := turnread.SelectBriefInputWithOrigin(tc.page, channelpace.ClipContext); ok {
+				t.Fatalf("expected fail-closed ok=false for %s", tc.name)
+			}
+		})
 	}
 }

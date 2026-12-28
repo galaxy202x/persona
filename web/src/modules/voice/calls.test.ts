@@ -239,4 +239,37 @@ describe("the voice module's entry chunk", () => {
   it("calls.ts loads it when a call starts", () => {
     expect(read("./calls.ts")).toContain('import("./call-stack")');
   });
+
+  it("imports support.ts without window and still invalidates probe on credential change", async () => {
+    expect(typeof window).toBe("undefined");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/extensions") || url.includes("/plugins")) {
+        return new Response(JSON.stringify({ extensions: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { setPairedToken } = await import("../../lib/api");
+    const { getState, reset } = await import("../../lib/store");
+    const { refreshVoice, resetVoiceProbe } = await import("./support");
+    reset();
+    resetVoiceProbe();
+    Object.assign(getState(), { features: ["extensions"] });
+    setPairedToken("node-owner-a");
+    await refreshVoice();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Cached within PROBE_TTL for the same credential owner.
+    await refreshVoice();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Switching credentials in a window-less environment still invalidates the probe cache via onCredentialChange.
+    setPairedToken("node-owner-b");
+    await refreshVoice();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    resetVoiceProbe();
+    reset();
+  });
 });

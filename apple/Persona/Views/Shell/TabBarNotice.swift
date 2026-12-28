@@ -41,7 +41,7 @@ struct TabBarNotice: View {
     /// Whether the notice has something to say, for the composer's one advisory slot to arbitrate
     /// (`ComposerBannerCoordinator`): nothing picked, the bar in front, and this device not told yet.
     @MainActor static func waiting(shell: ShellState?) -> Bool {
-        guard shell?.tabBar == true, shell?.atRoot == true else { return false }
+        guard shell?.tabBar == true, shell?.phoneChats != true, shell?.atRoot == true else { return false }
         let d = UserDefaults.standard
         return !d.bool(forKey: seenKey) && (d.string(forKey: NavigationLayout.key) ?? "").isEmpty
     }

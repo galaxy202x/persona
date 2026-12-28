@@ -21,6 +21,7 @@ func (s *Service) Run(ctx context.Context) {
 	defer stopTelemetry()
 	runCtx := ctx
 	s.running.Store(&runCtx)
+	s.work.events.Start()
 	inboxReplayRestoredTaskEvents(s)
 	armRestoredCardReminders(s)
 	// Everything below is the assistant's own work, not a request: it borrows from the background pool, so a stuck
@@ -133,7 +134,10 @@ func shutdown(s *Service, budget time.Duration) {
 	s.directionsStop()
 	s.directionTreeStop()
 	s.stopIdleArchiveAuditRetry()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
 	s.drainInflight(budget)
+	s.work.events.Drain(ctx)
 }
 
 // runSuperviseLoop executes one catch-up sweep immediately on startup so a newly promoted slot does not wait a full
@@ -142,7 +146,7 @@ func (s *Service) runSuperviseLoop(ctx context.Context) {
 	s.turnOf(ctx, "")
 	if ctx.Err() == nil && !s.hello(ctx).Assistant.Standby {
 		now := time.Now()
-		s.pruneExpiredAgentSendWaits(now)
+		s.tasks.replyWaits.Prune(now)
 		s.sweepAgentSendReplyWaits(now)
 		s.rehomeLeaderlessWorkers(ctx)
 		s.handOverFormerMainTasks(ctx)

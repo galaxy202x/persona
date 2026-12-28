@@ -88,7 +88,7 @@ func TestExplicitCloseAfterExitRefusesUnsafeTarget(t *testing.T) {
 			case "bound session":
 				n.bindPane("w1:p1", sidB)
 			case "node agent":
-				n.agents[sidB] = host.Agent{PaneID: "w1:p1", Agent: "claude"}
+				seedLiveAgentLocked(n, sidB, host.Agent{PaneID: "w1:p1", Agent: "claude"})
 			case "moved directory":
 				p["cwd"] = filepath.Dir(cwd)
 			case "unknown directory":
@@ -140,7 +140,7 @@ func TestExplicitCloseAfterExitRechecksTarget(t *testing.T) {
 					n.bindPane("w1:p2", sidA)
 				case "session restarted":
 					n.mu.Lock()
-					n.agents[sidA] = host.Agent{PaneID: "w1:p2", Agent: "claude"}
+					seedLiveAgentLocked(n, sidA, host.Agent{PaneID: "w1:p2", Agent: "claude"})
 					n.mu.Unlock()
 				case "agent appeared":
 					p["agent"] = "claude"
@@ -226,7 +226,7 @@ func TestExplicitCloseAfterExitAlreadyGoneAndCloseFailure(t *testing.T) {
 	t.Run("legacy state without a terminal stays idempotent", func(t *testing.T) {
 		n, f, _ := closeAfterExitFixture(t)
 		n.state.put(sidA, sessionState{Launcher: "claude"})
-		n.layouts = nil
+		n.hostBook.RemoveHosts([]string{host.Herdr})
 		if _, err := request(t, n, "session.close", map[string]any{"session_id": sidA}); err != nil {
 			t.Fatal(err)
 		}

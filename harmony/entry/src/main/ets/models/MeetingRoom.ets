@@ -59,8 +59,19 @@ export class MeetingRoom {
   private wake:boolean=false;
   private textBytes:number=0;
   private localAsks:Set<string>=new Set<string>();
+  private speakingIO:MeetingRoomIO|undefined;
+  private speakingGeneration:number=0;
 
+  private endSpeaking(io?:MeetingRoomIO,gen?:number):void {
+    if (!this.speakingIO) return;
+    if (io !== undefined && (this.speakingIO!==io || this.speakingGeneration!==gen)) return;
+    const active=this.speakingIO;
+    this.speakingIO=undefined;
+    this.speakingGeneration=0;
+    active.audioSpeaking?.(false,'');
+  }
   detach():void {
+    this.endSpeaking();
     this.generation++; clearTimeout(this.timer); this.timer=-1; this.running=undefined; this.io=undefined; this.journal=undefined;
     this.state=''; this.problem=''; this.latest=''; this.shownAsks=[]; this.liveNext=0; this.active=false; this.sending=false;
     this.wake=false; this.retryMs=1000; this.textBytes=0; this.localAsks.clear();
@@ -168,6 +179,8 @@ export class MeetingRoom {
     await this.persist(io,n);
     if (!this.owns(io,n) || s.endedAt) return;
     ask.speechStart=io.audioClock ? io.audioClock() : Math.max(0,(Date.now()-Date.parse(s.startedAt))/1000);
+    this.speakingIO=io;
+    this.speakingGeneration=n;
     io.audioSpeaking?.(true,ask.answer);
     try {
       await io.speak(ask.id,ask.answer,Wire.text(result,'lang',s.language));
@@ -175,15 +188,19 @@ export class MeetingRoom {
     finally {
       if (this.owns(io,n)) {
         ask.speechEnd=Math.max(ask.speechStart,io.audioClock ? io.audioClock() : (Date.now()-Date.parse(s.startedAt))/1000);
-        io.audioSpeaking?.(false,'');
       }
+      this.endSpeaking(io,n);
     }
   }
   async sync():Promise<void> {
     const s=this.journal,io=this.io,n=this.generation;
     if (!s || !io || !this.owns(io,n)) return;
     this.wake=true;
-    if (this.running) { await this.running; return; }
+    while (this.running) {
+      await this.running;
+      if (!this.owns(io,n)) return;
+      if (!this.wake) return;
+    }
     clearTimeout(this.timer); this.timer=-1;
     const run=this.drain(s,io,n); this.running=run;
     try { await run; } finally { if (this.running===run) this.running=undefined; }
@@ -208,7 +225,7 @@ export class MeetingRoom {
           if (s.revision!==requestedRevision) { this.wake=true; continue; }
           if (Wire.text(ack,'id')!==s.id || Wire.text(ack,'status')==='expired' ||
             Wire.text(ack,'attendance')!==s.role || !Object.keys(Wire.object(ack,'room')).length) {
-            this.problem='phone_meeting_unavailable'; this.state='unavailable'; return;
+            this.wake=false; this.problem='phone_meeting_unavailable'; this.state='unavailable'; return;
           }
           this.modeAck(s,io,ack);this.state=Wire.text(Wire.object(ack,'room'),'state','starting'); s.opened=true;
           await this.persist(io,n);
@@ -248,7 +265,7 @@ export class MeetingRoom {
           const ack=await io.request(path,'PUT',this.upload(s,true));
           if (!this.owns(io,n)) return;
           if (Wire.text(ack,'id')!==s.id || !Object.keys(Wire.object(ack,'room')).length) {
-            this.state='unavailable'; this.problem='phone_meeting_unavailable'; return;
+            this.wake=false; this.state='unavailable'; this.problem='phone_meeting_unavailable'; return;
           }
           this.modeAck(s,io,ack);s.ended=true; this.state='ended'; await this.persist(io,n);
         }
@@ -257,7 +274,7 @@ export class MeetingRoom {
         if (!this.owns(io,n)) return;
         const remoteNext=Wire.number(live,'next',-1);
         if (remoteNext<0 || s.effectiveTranscription!=='hub' && remoteNext>s.lines.length) throw new Error('request_updated');
-        if (!s.ended && remoteNext!==s.next) { s.next=remoteNext; this.wake=s.effectiveTranscription!=='hub'; }
+        if (!s.ended && remoteNext!==s.next) { s.next=remoteNext; if (s.effectiveTranscription!=='hub') this.wake=true; }
         const remoteAsks=Wire.rows(live,'asks');
         for (const ask of s.asks) {
           const result=remoteAsks.find((v:Record<string,Object>) => Wire.text(v,'id')===ask.id);
@@ -271,6 +288,7 @@ export class MeetingRoom {
       if (!s.ended || s.asks.some((a:MeetingAsk) => a.state==='pending')) this.retry(5000,io,n);
     } catch (failure) {
       if (!this.owns(io,n)) return;
+      this.wake=false;
       const error=failure as Object as Record<string,Object>, code=Wire.text(error,'code'), status=Wire.number(error,'status');
       if (status===410 || status===403 || status===404 && code!=='recording_not_found' || code==='live_full') {
         this.state='unavailable'; this.problem=code==='live_full' ? 'phone_meeting_full' : 'phone_meeting_unavailable'; return;

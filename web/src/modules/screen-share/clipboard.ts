@@ -103,6 +103,9 @@ export function clipboardSync({
   let state = emptyClipboard;
   let stopped = false;
   let copyGen = 0;
+  let syncEpoch = 0;
+  let pullSeq = 0;
+  let pasteSeq = 0;
   let remoteHas: string | null = null; // what the remote clipboard holds as far as this page knows: copied there, or sent
   let pending: { text: string; at: number } | null = null; // a remote text the browser refused to write, for the next gesture
 
@@ -130,6 +133,7 @@ export function clipboardSync({
   };
   const send = (text: string) => {
     if (stopped || !inControl()) return;
+    syncEpoch++;
     rfb.clipboardPasteFrom(text);
     remoteHas = text;
     set({ sent: text });
@@ -141,6 +145,7 @@ export function clipboardSync({
     const text = (e as CustomEvent<{ text?: string }>).detail?.text;
     if (typeof text !== "string") return;
     const gen = ++copyGen;
+    syncEpoch++;
     remoteHas = text;
     pending = null;
     set({ remote: text, copied: false });
@@ -166,9 +171,18 @@ export function clipboardSync({
       });
     },
     async pull() {
-      if (stopped || !inControl() || !local.read || !local.readAllowed || !(await local.readAllowed())) return;
-      if (stopped || !inControl()) return;
+      if (stopped || !inControl() || !local.read || !local.readAllowed) return;
+      const seq = ++pullSeq;
+      const epoch = syncEpoch;
+      let allowed = false;
+      try {
+        allowed = await local.readAllowed();
+      } catch {
+        return;
+      }
+      if (!allowed || stopped || !inControl() || seq !== pullSeq || epoch !== syncEpoch) return;
       const text = await read();
+      if (stopped || !inControl() || seq !== pullSeq || epoch !== syncEpoch) return;
       if (text !== null && fresh(text)) send(text);
     },
     key(e) {
@@ -176,12 +190,14 @@ export function clipboardSync({
       // nothing to read: the key goes on as it is, and pastes the remote's own clipboard
       if (!catchPaste && !local.read) return false;
       const keysym = e.shiftKey ? XK_V : XK_v;
+      const seq = ++pasteSeq;
+      syncEpoch++;
       const caught = catchPaste?.(); // now, while the key is down: the browser pastes after this handler
       void (async () => {
         let text = caught ? await caught : null;
-        if (stopped || !inControl()) return;
+        if (stopped || !inControl() || seq !== pasteSeq) return;
         if (text === null) text = await read();
-        if (stopped || !inControl()) return;
+        if (stopped || !inControl() || seq !== pasteSeq) return;
         // nothing to send (refused, empty or not text): V alone pastes what the remote holds
         if (text !== null && fresh(text)) {
           send(text);
@@ -189,7 +205,7 @@ export function clipboardSync({
         }
         // The modifier went to the remote with its own key press: V there now, down and up (its release here is one
         // noVNC never saw go down, so it drops it).
-        if (!stopped && inControl()) rfb.sendKey(keysym, "KeyV");
+        if (!stopped && inControl() && seq === pasteSeq) rfb.sendKey(keysym, "KeyV");
       })();
       return caught ? "native" : "taken";
     },
@@ -197,6 +213,10 @@ export function clipboardSync({
       stopped = true;
       pending = null;
       copyGen++;
+      syncEpoch++;
+      pullSeq++;
+      pasteSeq++;
+      (catchPaste as PasteCatcherFn | undefined)?.cancel?.();
       rfb.removeEventListener("clipboard", onClipboard);
     },
   };
@@ -205,10 +225,17 @@ export function clipboardSync({
 /** How long the hidden box waits for the browser's paste before the Async Clipboard read is tried. */
 export const PASTE_WAIT_MS = 300;
 
+export type PasteCatcherFn = (() => Promise<string | null>) & {
+  /** Cancels any pending hidden paste box without calling `refocus`. */
+  cancel?: () => void;
+};
+
 /** The hidden box the browser's own paste lands in (`catchPaste`): focused at once, resolved with the pasted text (or
  *  null after PASTE_WAIT_MS), then removed and `refocus` called so the screen takes the keys again. */
-export function pasteCatcher(doc: Document, refocus: () => void): () => Promise<string | null> {
-  return () => {
+export function pasteCatcher(doc: Document, refocus: () => void): PasteCatcherFn {
+  let activeCancel: (() => void) | null = null;
+  const catchOne: PasteCatcherFn = () => {
+    activeCancel?.();
     const box = doc.createElement("textarea");
     box.setAttribute("aria-hidden", "true");
     box.tabIndex = -1;
@@ -217,20 +244,27 @@ export function pasteCatcher(doc: Document, refocus: () => void): () => Promise<
     box.focus({ preventScroll: true });
     return new Promise((resolve) => {
       let done = false;
-      const finish = (text: string | null) => {
+      const finish = (text: string | null, shouldRefocus: boolean) => {
         if (done) return;
         done = true;
+        if (activeCancel === cancel) activeCancel = null;
         clearTimeout(timer);
         box.remove();
-        refocus();
+        if (shouldRefocus) refocus();
         resolve(text);
       };
-      const timer = setTimeout(() => finish(null), PASTE_WAIT_MS);
+      const cancel = () => finish(null, false);
+      activeCancel = cancel;
+      const timer = setTimeout(() => finish(null, true), PASTE_WAIT_MS);
       box.addEventListener("paste", (e) => {
         const text = e.clipboardData?.getData("text/plain") ?? "";
         e.preventDefault();
-        finish(text === "" ? null : text);
+        finish(text === "" ? null : text, true);
       });
     });
   };
+  catchOne.cancel = () => {
+    activeCancel?.();
+  };
+  return catchOne;
 }

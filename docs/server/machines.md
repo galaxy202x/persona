@@ -481,24 +481,6 @@ machines, and one project's breakdown (`devices/usage_projects.go`, `devicewire/
   count by project, model, machine or agent. Machines come from the same rows by directory as the projects; agents
   from `db.UsageSpans` split by agent, as `GET /api/v1/usage/hours` reads its agents. Both are left out when empty; an
   older manager sends neither, and the web then has the last 7 days' machines and agents from the hours alone.
-- **The week before** (`node/usage_resplit.go`, `devices/usage_resplit.go`, `db.ResplitUsage`, table `usage_resplit`, migration
-  `manager/20261126162313_usage_resplit.sql`): once, a few minutes after connecting to a manager that keeps directories,
-  a node asks `usage.resplit.status`; unless done, it re-reads its transcripts from a week ago to where its live window
-  starts (the ten-minute rows the projects' week is summed from) by the ten minutes, with the live meter's rules and
-  each session's start directory, rate-limited like the backfill, and sends them with what their directories resolve to.
-  The manager splits each stored ten minutes, model, launcher and file-metered agent that has no directory in the
-  re-read shares, kind by kind (largest remainder), so every key's sums, and the calendar, stay exactly as they were.
-  Usage the transcripts no longer hold, a runtime's and an older node's stays not split; re-read usage with nothing
-  stored is left out. The manager records the last ten minutes sent and when it finished, so a cut re-split goes on
-  and one sent again changes nothing; a machine with nothing to split is done at once.
-  **The temporary folders' pass** (#16827, migration `manager/20261127045749_usage_resplit_temp.sql`, the `temp_`
-  columns of `usage_resplit`): a node that names temporary folders by their paths says `temp_dirs: true` in
-  `usage.resplit.status`; once the first pass is done the manager answers `pass: "temp"` while the week has rows under
-  `:temp`, and the node re-reads the week again and sends only the sessions that started in a temporary folder, with
-  what their folders resolve to. The manager splits each ten minutes' `:temp` rows, together with the rows already
-  stored for those folders in the same ten minutes (a node that named them by path for part of it), in the re-read
-  shares, sums unchanged; usage the transcripts no longer hold stays `:temp`. An older node is never asked (its re-read
-  still says `:temp`).
 - **Rolling upgrades**: the node splits by directory only after the manager answers `usage.features` with `dirs: true`;
   an older manager answers `unknown method`, and the node sends its buckets summed as before (there, several buckets of
   one minute, model, launcher and agent would replace each other). An older node sends no directories: its usage is
@@ -596,7 +578,7 @@ The history starts the day the manager began keeping it; the days before are onl
   backfill listed only the rollouts written in the last two weeks, so their older history is read again, and fills the hours that held none of it. A request names the
   agents it read; only their buckets are stored and only their records move on. An older node names none (the first record, as before); an older manager answers its one
   range, which the node then reads for every agent.
-- **Compressed rollouts (`.jsonl.zst`)** (#32513): live metering, backfill head probing, weekly backfill scans and directory re-split stream `.jsonl.zst` rollouts through the pooled bounded zstd decoder (`usagezst.NewReader`, shared with `codexRolloutReader`), never loading whole files into memory. Live metering skips unchanged compressed files by `(size, mtime)` and deduplicates replies across `.jsonl` ↔ `.jsonl.zst` transitions; weekly backfill streams each `.jsonl.zst` file once per run and stashes future-week token records under a bounded memory budget to avoid cross-week re-decompression, aborting without marking a week done if a stream hits the decompression safety cap. A node advertising `zst: true` in `usage.backfill.status` / `usage.backfill` advances `<agent>:zst` progress records (`codex:zst`, `traex:zst`) while also keeping the legacy `<agent>` records in sync, so existing databases that finished before zst decompression automatically repair missing hours without touching legacy `''` rows or existing same-hour `codex`/`traex` rows (mixed hours that already hold partial aggregated rows are preserved as-is rather than merged, because `machine_usage` has no per-session keys), and older nodes never mark the zst pass done prematurely.
+- **Compressed rollouts (`.jsonl.zst`)** (#32513): live metering, backfill head probing and weekly backfill scans stream `.jsonl.zst` rollouts through the pooled bounded zstd decoder (`usagezst.NewReader`, shared with `codexRolloutReader`), never loading whole files into memory. Live metering skips unchanged compressed files by `(size, mtime)` and deduplicates replies across `.jsonl` ↔ `.jsonl.zst` transitions; weekly backfill streams each `.jsonl.zst` file once per run and stashes future-week token records under a bounded memory budget to avoid cross-week re-decompression, aborting without marking a week done if a stream hits the decompression safety cap. A node advertising `zst: true` in `usage.backfill.status` / `usage.backfill` advances `<agent>:zst` progress records (`codex:zst`, `traex:zst`) while also keeping the legacy `<agent>` records in sync, so existing databases that finished before zst decompression automatically repair missing hours without touching legacy `''` rows or existing same-hour `codex`/`traex` rows (mixed hours that already hold partial aggregated rows are preserved as-is rather than merged, because `machine_usage` has no per-session keys), and older nodes never mark the zst pass done prematurely.
 
 ## Gaps
 

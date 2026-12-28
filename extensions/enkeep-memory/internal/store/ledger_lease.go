@@ -33,6 +33,7 @@ type OpenOptions struct {
 	// BuildGraphHotIndex optionally derives a lightweight immutable GraphHotIndex from
 	// State.Graph before releasing the raw graph in LazyLedgers mode.
 	BuildGraphHotIndex func(st *State) *GraphHotIndex
+	PrivacyExplicit    map[string]string
 }
 
 // LedgerDomain identifies an on-demand historical ledger sidecar group.
@@ -808,6 +809,7 @@ func (s *Store) FinishDetachedSaveLocked(p *SaveSnapshot) {
 		return
 	}
 	s.onLedgersSavedLocked(p)
+	_ = s.refreshPrivacyIndexLocked()
 }
 
 // bindSplitSidecarsLocked mirrors the live splitRuntime sidecar handles onto s.S under s.mu

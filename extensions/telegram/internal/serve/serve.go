@@ -545,8 +545,8 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 		if p.RequestID == "" {
 			return nil, errors.New("actions.do without a request_id")
 		}
-		return s.once.doCtx(ctx, p.RequestID, func() (CallResult, error) {
-			text, err := a.Do(ctx, p.Name, p.Args)
+		return s.once.doDetached(ctx, p.RequestID, func(writeCtx context.Context) (CallResult, error) {
+			text, err := a.Do(writeCtx, p.Name, p.Args)
 			return CallResult{Text: text}, err
 		})
 	}
@@ -625,6 +625,9 @@ func (s *server) watch(e connector.Events) {
 
 // doneMost is how many completed write results the program remembers by request id.
 const doneMost = 256
+
+// actionWriteTimeout bounds detached in-flight action execution after the initiating caller detaches.
+var actionWriteTimeout = 60 * time.Second
 
 // writes runs each write (actions.do) once by its request id: the same id again answers what the first run did,
 // waiting for it if it is still running. Running writes stay pinned; only completed results use the bounded LRU.
@@ -714,6 +717,104 @@ func (w *writes) doCtx(ctx context.Context, id string, run func() (CallResult, e
 	close(cur.done)
 	w.mu.Unlock()
 	return res, err
+}
+
+// doDetached runs an irreversible action write in a bounded detached goroutine so canceling
+// the initiating caller neither aborts coalesced live waiters nor poisons w.done[id] with
+// context.Canceled, while pre-canceled callers fail before starting a new write.
+func (w *writes) doDetached(ctx context.Context, id string, run func(context.Context) (CallResult, error)) (CallResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wait := func(cur *write) (CallResult, error) {
+		select {
+		case <-cur.done:
+			return cur.res, cur.err
+		default:
+		}
+		select {
+		case <-cur.done:
+			return cur.res, cur.err
+		case <-ctx.Done():
+			return CallResult{}, ctx.Err()
+		}
+	}
+
+	w.mu.Lock()
+	if prev, ok := w.running[id]; ok {
+		prev.waiters++
+		w.mu.Unlock()
+		return wait(prev)
+	}
+	if prev, ok := w.done[id]; ok {
+		for i, cached := range w.order {
+			if cached == id {
+				copy(w.order[i:], w.order[i+1:])
+				w.order[len(w.order)-1] = id
+				break
+			}
+		}
+		w.mu.Unlock()
+		return prev.res, prev.err
+	}
+	if err := ctx.Err(); err != nil {
+		w.mu.Unlock()
+		return CallResult{}, err
+	}
+	if w.running == nil {
+		w.running = map[string]*write{}
+	}
+	cur := &write{done: make(chan struct{})}
+	w.running[id] = cur
+	w.mu.Unlock()
+
+	go func() {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+		defer cancel()
+		var runRes CallResult
+		var runErr error
+		completed := false
+		defer func() {
+			if completed {
+				return
+			}
+			if r := recover(); r != nil {
+				runErr = errors.New("write aborted unexpectedly")
+			}
+			if runErr == nil {
+				runErr = errors.New("write aborted unexpectedly")
+			}
+			w.mu.Lock()
+			cur.res, cur.err = CallResult{}, runErr
+			if w.running[id] == cur {
+				delete(w.running, id)
+			}
+			close(cur.done)
+			w.mu.Unlock()
+		}()
+
+		runRes, runErr = run(writeCtx)
+		w.mu.Lock()
+		cur.res, cur.err = runRes, runErr
+		if w.running[id] == cur {
+			delete(w.running, id)
+		}
+		if w.done == nil {
+			w.done = map[string]*write{}
+		}
+		w.done[id] = cur
+		w.order = append(w.order, id)
+		if len(w.order) > doneMost {
+			delete(w.done, w.order[0])
+			w.order[0] = ""
+			w.order = w.order[1:]
+		}
+		completed = true
+		close(cur.done)
+		w.mu.Unlock()
+	}()
+
+	return wait(cur)
 }
 
 // ManifestOf is c's manifest on the wire.

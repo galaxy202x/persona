@@ -238,6 +238,23 @@ export interface DesktopSwitchHubResult {
   readonly cancelled?: boolean;
   readonly error?: string;
 }
+export type DesktopHubPhase = "online" | "connecting" | "offline";
+export interface DesktopHubAssistant {
+  readonly id: string; readonly name: string; readonly isDefault: boolean; readonly online: boolean;
+  readonly installing?: string; readonly statusLine: string; readonly host?: string;
+  readonly tone: "green" | "grey" | "accent"; readonly badge: number; readonly current?: boolean;
+}
+export interface DesktopHubRosterReport {
+  readonly hubName?: string; readonly phase: DesktopHubPhase; readonly hasRoster: boolean;
+  readonly defaultId?: string; readonly assistants: readonly DesktopHubAssistant[]; readonly totalBadge: number;
+}
+export interface DesktopHubRosterEntry extends DesktopHubRosterReport {
+  readonly url: string; readonly aliases: readonly string[]; readonly label: string;
+}
+export interface DesktopSwitchHubOptions { readonly managerId?: string; }
+export type DesktopKnownHubEntry =
+  | { readonly url: string; readonly name?: string; readonly label?: string; readonly added?: number }
+  | { readonly removed: string; readonly at: number };
 
 export interface DesktopBridge {
   /** Counts for retained Hubs, keyed by normalized Hub base address. Absent in older version-1 shells. */
@@ -245,7 +262,12 @@ export interface DesktopBridge {
   /** Retained Hub badge changes. Absent in older version-1 shells. */
   onHubBadgesChange?(callback: (badges: Readonly<Record<string, number>>) => void): () => void;
   /** Replace the hub window in its own persistent session. Absent in older version-1 shells. */
-  switchHub?(url: string): Promise<DesktopSwitchHubResult>;
+  switchHub?(url: string, options?: DesktopSwitchHubOptions): Promise<DesktopSwitchHubResult>;
+  setHubRoster?(report: DesktopHubRosterReport): void;
+  hubRosters?(): readonly DesktopHubRosterEntry[];
+  onHubRostersChange?(callback: (rosters: readonly DesktopHubRosterEntry[]) => void): () => void;
+  onSelectManager?(callback: (managerId: string) => void): () => void;
+  syncKnownHubs?(entries: readonly DesktopKnownHubEntry[]): void;
   dictationSupported?(): boolean;
   startDictation?(options?: { readonly lang?: string }): Promise<{ readonly ok: boolean; readonly error?: DesktopDictationErrorCode }>;
   stopDictation?(): void;

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -27,6 +28,30 @@ type OpenUndeliveredSend func(t *testing.T, ahead bool, refusal error) (SendAsPr
 // A connection that drops before the send's result is known is kept too, with the original attempt's start time: the
 // manager must look for it in the transcript before trying again, not resend blindly and not leave it only "unknown".
 func CheckSendWithUnknownOutcomeIsKeptForLandedCheck(t *testing.T, open OpenRefusal) {
+	for _, tc := range []struct {
+		name, data, want string
+	}{
+		{"legacy restart", "", nodeproto.CodeRestarting},
+		{"unsent restart", `{"delivered":"none"}`, nodeproto.CodeRestarting},
+		{"uncertain restart", `{"delivered":"unknown"}`, assistantwire.CodeDeliveryUnknown},
+		{"conflicting restart", `{"delivered":"yes"}`, assistantwire.CodeDeliveryUnknown},
+		{"null restart", `{"delivered":null}`, assistantwire.CodeDeliveryUnknown},
+		{"numeric restart", `{"delivered":1}`, assistantwire.CodeDeliveryUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			send, keeps := open(t, &rpc.Error{Code: nodeproto.CodeRestarting, Message: "restarting", Data: json.RawMessage(tc.data)})
+			for range 2 {
+				w := send(`{"text":"isolated message","client_msg_id":"restart-check"}`)
+				if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"delivered":"later"`) {
+					t.Fatalf("answer: %d %s", w.Code, w.Body)
+				}
+			}
+			got := keeps()
+			if len(got) != 1 || got[0].Code != tc.want || got[0].TriedAt.IsZero() != (tc.want == nodeproto.CodeRestarting) {
+				t.Fatalf("want one keep with code %s and original attempt time only for reconciliation, got %+v", tc.want, got)
+			}
+		})
+	}
 	send, keeps := open(t, &rpc.Error{Code: assistantwire.CodeDeliveryUnknown, Message: "connection lost", Data: json.RawMessage(`{"delivered":"unknown"}`)})
 	started := time.Now()
 	w := send(`{"text":"check whether this landed","client_msg_id":"keep-unknown"}`)

@@ -357,7 +357,7 @@ func daemonPane(t *testing.T) (*Node, *remoteFixture, *codexRemote, *fakeHub) {
 		t.Fatalf("registered as %q", id)
 	}
 	n.mu.Lock()
-	n.agents[remoteRaw] = host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: home, AgentStatus: proto.StatusIdle}
+	seedLiveAgentLocked(n, remoteRaw, host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: home, AgentStatus: proto.StatusIdle})
 	n.mu.Unlock()
 	return n, f, c, fh
 }

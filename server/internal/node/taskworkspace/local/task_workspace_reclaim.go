@@ -195,7 +195,7 @@ func (e *Executor) checkReclaimLeases(ctx context.Context, req taskworkspace.Rec
 	if code := e.reclaimOccupant(ctx, j.Plan.RootPath); code != "" {
 		return code
 	}
-	if ctx.Err() != nil || !e.launchStopped(ctx) {
+	if ctx.Err() != nil || !e.launchStopped(ctx, false) {
 		return "worktree_in_use"
 	}
 	return ""

@@ -138,6 +138,7 @@ registerHooks({
         shortCircuit: true,
         source: `
           export const hilog = { info() {}, error() {} };
+          export function getCachedVersionCode() { return 1000000; }
           export class HttpFailure extends Error {
             constructor(status = 0, code = 'request_failed', resultUnknown = false, resultPending = false, userMessage = '') {
               super(code || 'request_failed');
@@ -481,7 +482,7 @@ test('AssistantNotificationsStore: handles ack optimistic update, failure rollba
             }
             return { notifications: structuredClone(notifState.notifications) };
           }
-          if (path === '/api/v1/push/ln-mode') {
+          if (path === '/api/v1/push/grading') {
             return { enabled: notifState.ln };
           }
           if (path === '/api/v1/push/intercepts') {
@@ -531,7 +532,7 @@ test('AssistantNotificationsStore: handles ack optimistic update, failure rollba
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(store.unhandledEntries.length, 1);
 
-  // Notifications endpoint returns 501 while /ln-mode still enabled -> stays ready with intercepts only
+  // Notifications endpoint returns 501 while /grading still enabled -> stays ready with intercepts only
   mode = 501;
   notifState.ln = true;
   await store.load(fakeModel);
@@ -551,7 +552,7 @@ test('AssistantNotificationsStore: handles ack optimistic update, failure rollba
   store.dispose();
 });
 
-test('AssistantNotificationsStore: preserves concurrent/recent ack across stale GET, refreshes destinations without ln-mode, and loads on hello', async () => {
+test('AssistantNotificationsStore: preserves concurrent/recent ack across stale GET, refreshes destinations without push grading, and loads on hello', async () => {
   toastErrors.length = 0;
   const deferred = () => {
     let resolve, reject;
@@ -595,7 +596,7 @@ test('AssistantNotificationsStore: preserves concurrent/recent ack across stale 
               ]
             };
           }
-          if (path === '/api/v1/push/ln-mode') {
+          if (path === '/api/v1/push/grading') {
             return { enabled: false };
           }
           if (path.endsWith('/ack') && method === 'POST') {
@@ -707,7 +708,7 @@ test('AssistantNotificationsStore: preserves concurrent/recent ack across stale 
               ]
             };
           }
-          if (path === '/api/v1/push/ln-mode') return { enabled: false };
+          if (path === '/api/v1/push/grading') return { enabled: false };
           return {};
         }
       };

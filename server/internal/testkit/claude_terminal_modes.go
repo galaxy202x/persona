@@ -129,7 +129,7 @@ func CheckTerminalPermissionFailureReadsBackIntermediateMode(t *testing.T, fixtu
 	d.OnKeys(func(keys []string) {
 		d.SetScreens("────────────\n❯ \n────────────\n⏵⏵ accept edits on (shift+tab to cycle)\n", "")
 	})
-	d.Apply()
+	virtually(t, func() { _ = d.Apply() })
 	if m := d.Permission(); m != "acceptEdits" || !d.PermissionFailed() {
 		t.Fatalf("expected actual intermediate mode and a failure, got %q", m)
 	}

@@ -115,6 +115,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	a.mu.Lock()
 	old := a.client
 	a.client = newClient(base, token)
+	a.client.locale = in.Hub.Locale
 	a.username = cfg.Username
 	a.creator = "users/" + cfg.Username
 	a.hub = hub

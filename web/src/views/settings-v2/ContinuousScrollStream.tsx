@@ -35,12 +35,14 @@ const MOUNT_AHEAD_MARGIN = "480px 0px";
 
 export interface ContinuousScrollApi {
   jumpTo: (category: V2CategoryId, onMounted?: () => void) => void;
+  lockSpy: () => void;
 }
 
 export interface ContinuousScrollStreamProps {
   api: Ref<ContinuousScrollApi>;
   scrollerRef: RefObject<HTMLDivElement | null>;
   initialCategory: V2CategoryId;
+  initialAnchor?: string;
   modifiedOnly: boolean;
   modifiedSet: Set<V2CategoryId> | null;
   headerControls: ReactNode;
@@ -49,10 +51,18 @@ export interface ContinuousScrollStreamProps {
   renderCategory: (category: V2CategoryId) => ReactNode;
 }
 
+function findStreamAnchor(section: HTMLElement | undefined, anchor: string | undefined): HTMLElement | null {
+  if (!section || !anchor) return null;
+  return section.querySelector<HTMLElement>(
+    `[data-settings-group="${anchor}"], [data-settings-row="${anchor}"], [data-settings-chapter="${anchor}"], [id="${anchor}"]`,
+  );
+}
+
 export function ContinuousScrollStream({
   api,
   scrollerRef,
   initialCategory,
+  initialAnchor,
   modifiedOnly,
   modifiedSet,
   headerControls,
@@ -83,17 +93,21 @@ export function ContinuousScrollStream({
     setMounted((prev) => (prev.has(id) ? prev : new Set([...prev, id])));
   }, []);
 
+  const lockSpy = useCallback(() => {
+    lockUntilRef.current = Date.now() + CLICK_LOCK_MS;
+    clearTimeout(lockTimerRef.current);
+    lockTimerRef.current = setTimeout(() => {
+      lockUntilRef.current = 0;
+    }, CLICK_LOCK_MS);
+  }, []);
+
   const scrollToElement = useCallback(
     (id: V2CategoryId, smooth: boolean) => {
       const el = sectionsRef.current.get(id);
       if (!el) return;
       spiedRef.current = id;
       spyCallbackRef.current(id);
-      lockUntilRef.current = Date.now() + CLICK_LOCK_MS;
-      clearTimeout(lockTimerRef.current);
-      lockTimerRef.current = setTimeout(() => {
-        lockUntilRef.current = 0;
-      }, CLICK_LOCK_MS);
+      lockSpy();
       const scroller = scrollerRef.current;
       const behavior = smooth ? scrollBehavior() : "auto";
       if (scroller && typeof scroller.scrollTo === "function") {
@@ -106,7 +120,7 @@ export function ContinuousScrollStream({
         el.scrollIntoView?.({ block: "start", behavior });
       }
     },
-    [scrollerRef],
+    [lockSpy, scrollerRef],
   );
 
   useImperativeHandle(
@@ -128,8 +142,9 @@ export function ContinuousScrollStream({
           mountCategory(category);
         }
       },
+      lockSpy,
     }),
-    [modifiedOnly, mounted, mountCategory, onShowAll, scrollToElement, visibleOrder],
+    [lockSpy, modifiedOnly, mounted, mountCategory, onShowAll, scrollToElement, visibleOrder],
   );
 
   // Execute deferred jump once its target section is visible and mounted in the DOM.
@@ -141,10 +156,17 @@ export function ContinuousScrollStream({
     pending.onMounted?.();
   }, [mounted, orderKey, scrollToElement]);
 
-  // Initial scroll to non-first category on mount.
+  // Initial scroll to non-first category on mount. If an explicit anchor target is already mounted
+  // inside the section, sync spy/URL and lock scroll-spy without overriding anchor positioning.
   useLayoutEffect(() => {
     if (initialCategory !== visibleOrder[0] && sectionsRef.current.has(initialCategory)) {
-      scrollToElement(initialCategory, false);
+      if (findStreamAnchor(sectionsRef.current.get(initialCategory), initialAnchor)) {
+        spiedRef.current = initialCategory;
+        spyCallbackRef.current(initialCategory);
+        lockSpy();
+      } else {
+        scrollToElement(initialCategory, false);
+      }
     }
     // Only on initial mount of continuous scroll mode.
     // eslint-disable-next-line react-hooks/exhaustive-deps

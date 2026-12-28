@@ -29,6 +29,17 @@ func packageRelationshipNS(space string) bool {
 		space == "http://purl.oclc.org/ooxml/package/relationships"
 }
 
+// isXMLPreamble reports whether text outside the root element is allowed:
+// whitespace, or a UTF-8 byte order mark at the very start of the part followed
+// by whitespace. XML 1.0 permits a BOM at the beginning of an entity.
+func isXMLPreamble(text string, first bool) bool {
+	if strings.TrimSpace(text) == "" {
+		return true
+	}
+	return first && strings.HasPrefix(text, "\ufeff") &&
+		strings.TrimSpace(strings.TrimPrefix(text, "\ufeff")) == ""
+}
+
 // Pass an exact root predicate for each file family. The visitor sees the
 // element path including the current start or end tag, valid only for this call.
 func (g *checkGuard) walkPart(files map[string]*zip.File, name string, validRoot func(xml.Name) bool,
@@ -41,6 +52,7 @@ func (g *checkGuard) walkPart(files map[string]*zip.File, name string, validRoot
 	depth := 0
 	var path partPath
 	started := false
+	first := true
 	for {
 		token, err := g.nextToken(decoder, &depth)
 		if errors.Is(err, io.EOF) {
@@ -52,6 +64,8 @@ func (g *checkGuard) walkPart(files map[string]*zip.File, name string, validRoot
 		if err != nil {
 			return err
 		}
+		isFirst := first
+		first = false
 		switch t := token.(type) {
 		case xml.StartElement:
 			if len(path) == 0 {
@@ -72,7 +86,7 @@ func (g *checkGuard) walkPart(files map[string]*zip.File, name string, validRoot
 			}
 			path = append(path, t.Name)
 		case xml.CharData:
-			if len(path) == 0 && strings.TrimSpace(string(t)) != "" {
+			if len(path) == 0 && !isXMLPreamble(string(t), isFirst) {
 				return invalid
 			}
 		case xml.Directive:

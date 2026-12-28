@@ -6,7 +6,8 @@ import (
 )
 
 // cdpBlockedPrefixes are entire CDP domains unconditionally forbidden from browser_run scripts on Linux CDP:
-// global browser control, target escape, credential/storage extraction, and TLS/security weakening.
+// global browser control, target escape, credential/storage/filesystem/extension/stream/device access, and
+// TLS/security weakening.
 var cdpBlockedPrefixes = []string{
 	"browser.",
 	"target.",
@@ -15,21 +16,31 @@ var cdpBlockedPrefixes = []string{
 	"indexeddb.",
 	"cachestorage.",
 	"security.",
+	"io.",
+	"extensions.",
+	"filesystem.",
+	"webauthn.",
+	"fedcm.",
+	"deviceaccess.",
 }
 
 // cdpBlockedMethods are individual CDP commands unconditionally forbidden from browser_run scripts on Linux CDP:
-// cookie/credential exfiltration, download path escape, local file upload, and network interception/cache wipe.
+// cookie/credential exfiltration, out-of-band resource fetches bypassing Fetch/site policy, download path escape,
+// local file upload, and network interception/cache wipe.
 var cdpBlockedMethods = map[string]bool{
-	"network.getallcookies":          true,
-	"network.getcookies":             true,
-	"network.clearbrowsercookies":    true,
-	"network.clearbrowsercache":      true,
-	"network.setcookies":             true,
-	"network.setcookie":              true,
-	"network.deletecookies":          true,
-	"network.setrequestinterception": true,
-	"page.setdownloadbehavior":       true,
-	"dom.setfileinputfiles":          true,
+	"network.getallcookies":             true,
+	"network.getcookies":                true,
+	"network.clearbrowsercookies":       true,
+	"network.clearbrowsercache":         true,
+	"network.setcookies":                true,
+	"network.setcookie":                 true,
+	"network.deletecookies":             true,
+	"network.setrequestinterception":    true,
+	"network.loadnetworkresource":       true,
+	"page.setdownloadbehavior":          true,
+	"page.setinterceptfilechooserdialog": true,
+	"page.handlefilechooser":            true,
+	"dom.setfileinputfiles":             true,
 }
 
 // isCDPMethodBlocked reports whether method is forbidden from a browser_run script's page.cdp(...) call.
@@ -49,6 +60,9 @@ func isCDPMethodBlocked(method string, allowlist bool) (bool, string) {
 	if allowlist {
 		if strings.HasPrefix(norm, "fetch.") {
 			return true, "browser_site_guard_required: Fetch.* is reserved while permissions.browser.sites is declared"
+		}
+		if norm == "page.disable" {
+			return true, "browser_site_guard_required: Page.disable is reserved while permissions.browser.sites is declared"
 		}
 		if norm == "page.navigatetohistoryentry" {
 			return true, "browser_site_guard_required: historical navigation is not available while permissions.browser.sites is declared"

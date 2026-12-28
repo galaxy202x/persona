@@ -253,7 +253,11 @@ type ChannelAnchor struct {
 	ReplyTo      string         `json:"reply_to"`
 	ChatID       ChannelChatID  `json:"chat_id,omitempty"`
 	TopicID      ChannelTopicID `json:"topic_id,omitempty"`
-	Sequence     int64          `json:"sequence"`
+	// Private records whether the original request satisfied channel.PrivateReply
+	// (answers visible only to the owner). Legacy persisted anchors omit it and
+	// default to false (fail-closed).
+	Private  bool  `json:"private,omitempty"`
+	Sequence int64 `json:"sequence"`
 }
 
 type ChannelStartID string

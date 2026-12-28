@@ -124,7 +124,7 @@ func (s *Service) memoryExtensionUses(ctx context.Context, tagged bool) func(pro
 // memorySources are the assembler's sources together, oldest first: the memory extension's entries, then the ledger's. Each entry is seen by its own source's rules and spends its own source's budget (assembleEntries).
 func (s *Service) memorySources(ctx context.Context, ledger []proto.AssistantEntry, ext memoryExtensionBatch, f assembleFor) ([]proto.AssistantEntry, func(proto.AssistantEntry) infoUse) {
 	if cache, ok := s.memoryExtension.(*memoryExtensionCache); ok && ext.SourceGeneration != nil &&
-		*ext.SourceGeneration != cache.r.MemorySourcesGeneration() {
+		*ext.SourceGeneration != cache.r.MemorySourcesGeneration() && cache.cache().Healthy() {
 		ext = memoryExtensionBatch{}
 	}
 	return memoryapp.Sources(ledger, ext.Entries, f.Scene, f.MemoryLang, s.memoryEntryUses(ctx, ledger), s.memoryExtensionUses(ctx, ext.Tagged))

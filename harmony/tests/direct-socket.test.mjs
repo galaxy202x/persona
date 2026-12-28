@@ -15,6 +15,8 @@ registerHooks({
     if (Object.hasOwn(kits, specifier)) return { url: 'socket-kit:' + specifier, shortCircuit: true };
     if (context.parentURL?.endsWith('/HubTransport.ets') && specifier.startsWith('../core/'))
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/HubTransport.ets') && specifier === './BundleInfoCache')
+      return { url: new URL('./BundleInfoCache.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('/HubTransport.ets') && specifier === './NativeScreenVideo')
       return { url: new URL('./NativeScreenVideo.ets', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('/NativeScreenVideo.ets') && specifier === '../core/ScreenVideoNativeContract')

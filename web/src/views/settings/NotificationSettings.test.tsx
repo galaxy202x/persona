@@ -17,7 +17,7 @@ const lnMode: Pending[] = [];
 vi.mock("../../lib/api", async (original) => ({
   ...(await original<typeof import("../../lib/api")>()),
   api: (path: string, init?: { method?: string; json?: unknown }) =>
-    new Promise((resolve, reject) => (path === "/push/ln-mode" ? lnMode : path === "/assistant/urgent-call" ? urgentCall : pending).push({ method: init?.method ?? "GET", json: init?.json, resolve, reject })),
+    new Promise((resolve, reject) => (path === "/push/grading" ? lnMode : path === "/assistant/urgent-call" ? urgentCall : pending).push({ method: init?.method ?? "GET", json: init?.json, resolve, reject })),
   enc: encodeURIComponent,
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));

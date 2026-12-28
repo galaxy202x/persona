@@ -66,29 +66,46 @@ export function PutInTerminal({ chat, text, lang, notice }: CodeTerminalProps) {
   const [say, setSay] = useState<Say | null>(null);
   const [copyable, setCopyable] = useState("");
   const alive = useRef(true);
+  const busyRef = useRef(false);
+  const waitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // set again on mount: React's development double mount runs the cleanup once before the button is used
   useEffect(() => {
     alive.current = true;
-    return () => void (alive.current = false);
+    return () => {
+      alive.current = false;
+      clearTimeout(waitTimerRef.current);
+      waitTimerRef.current = undefined;
+    };
   }, []);
 
   // a press whose fresh read found the computer can no longer keeps the button until what it says is closed
   if (!offered && !busy && !say) return null;
   const name = (mid: string) => machineWithHub(mid, all);
 
+  const deliver = (mid: string, id: string, fresh: boolean, put: { text: string; lines: number }, at: string) => {
+    // the user went elsewhere meanwhile: the page is not taken from them; the shell waits for a tap
+    if (!alive.current || location.pathname + location.search !== at) {
+      toast(t("chat-putinterminal.ready", { computer: name(mid) }), "info", { label: t("chat-putinterminal.open"), run: () => hand(mid, id, name(mid), fresh, put) });
+      return;
+    }
+    hand(mid, id, name(mid), fresh, put);
+  };
+
   /** A new tab of My terminals on `mid` (in `cwd`), then the command goes there; a failure is said with Retry and Copy. */
-  const openTab = async (mid: string, cwd: string | undefined, put: { text: string; lines: number }) => {
-    const at = location.pathname + location.search;
+  const openTab = async (
+    mid: string,
+    cwd: string | undefined,
+    put: { text: string; lines: number },
+    at = location.pathname + location.search,
+    holdLock = false,
+  ) => {
+    if (!holdLock && busyRef.current) return;
+    if (!holdLock) busyRef.current = true;
     setSay(null);
     setBusy(true);
     try {
       const res = await api<{ terminal: string }>(`/machines/${enc(mid)}/panes`, { method: "POST", json: { home: true, reuse: false, ...(cwd && { cwd }) } });
-      // the user went elsewhere meanwhile: the page is not taken from them; the shell waits for a tap
-      if (!alive.current || location.pathname + location.search !== at) {
-        toast(t("chat-putinterminal.ready", { computer: name(mid) }), "info", { label: t("chat-putinterminal.open"), run: () => hand(mid, res.terminal, name(mid), true, put) });
-        return;
-      }
-      hand(mid, res.terminal, name(mid), true, put);
+      deliver(mid, res.terminal, true, put, at);
     } catch (e) {
       if (!alive.current) return;
       if (e instanceof ApiError && e.status === 409 && e.body.code === "node_outdated") setSay({ kind: "unable_outdated", computer: name(mid) });
@@ -100,35 +117,52 @@ export function PutInTerminal({ chat, text, lang, notice }: CodeTerminalProps) {
           retry: () => void openTab(mid, cwd, put),
         });
     } finally {
+      if (!holdLock) busyRef.current = false;
       if (alive.current) setBusy(false);
     }
   };
 
   const press = async () => {
-    if (busy) return;
+    if (busyRef.current) return;
     setSay(null);
     const put: Prepared = terminalText(text, lang);
     setCopyable("refused" in put ? text.replace(/\n$/, "") : put.text);
     if ("refused" in put) return setSay({ kind: put.refused });
+    const at = location.pathname + location.search;
     const ids = onlineKey ? onlineKey.split("\n") : [];
+    busyRef.current = true;
     setBusy(true);
-    await Promise.race([readListings(ids, FRESH_MS), new Promise((done) => setTimeout(done, PRESS_WAIT_MS))]);
-    if (!alive.current) return;
-    setBusy(false);
-    const listings = Object.fromEntries(ids.map((mid) => [mid, listingOf(mid)]));
-    const cwd = chat.assistant ? undefined : getSession(chat.mid, chat.sid)?.cwd || undefined;
-    const target = putTarget({ chat: { assistant: chat.assistant, mid: chat.mid, cwd }, computers, listings, recency: readRecency(), lines: put.lines });
-    switch (target.kind) {
-      case "shell":
-        return hand(target.mid, target.id, name(target.mid), false, put);
-      case "tab":
-        return void openTab(target.mid, target.cwd, put);
-      case "choose":
-        return setSay({ kind: "choose" });
-      case "copy": {
-        const why = target.why === "unable" && homeUnavailable(listings[target.mid]) === "outdated" ? "unable_outdated" : target.why;
-        return setSay({ kind: why, computer: name(target.mid) });
+    try {
+      await Promise.race([
+        readListings(ids, FRESH_MS),
+        new Promise<void>((done) => {
+          clearTimeout(waitTimerRef.current);
+          waitTimerRef.current = setTimeout(done, PRESS_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(waitTimerRef.current);
+      waitTimerRef.current = undefined;
+      if (!alive.current) return;
+      const listings = Object.fromEntries(ids.map((mid) => [mid, listingOf(mid)]));
+      const cwd = chat.assistant ? undefined : getSession(chat.mid, chat.sid)?.cwd || undefined;
+      const target = putTarget({ chat: { assistant: chat.assistant, mid: chat.mid, cwd }, computers, listings, recency: readRecency(), lines: put.lines });
+      switch (target.kind) {
+        case "shell":
+          return deliver(target.mid, target.id, false, put, at);
+        case "tab":
+          return await openTab(target.mid, target.cwd, put, at, true);
+        case "choose":
+          return setSay({ kind: "choose" });
+        case "copy": {
+          const why = target.why === "unable" && homeUnavailable(listings[target.mid]) === "outdated" ? "unable_outdated" : target.why;
+          return setSay({ kind: why, computer: name(target.mid) });
+        }
       }
+    } finally {
+      clearTimeout(waitTimerRef.current);
+      waitTimerRef.current = undefined;
+      busyRef.current = false;
+      if (alive.current) setBusy(false);
     }
   };
 

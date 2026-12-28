@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -203,7 +204,7 @@ func TestPeerForwardedServerErrorStaysOutOfTheLog(t *testing.T) {
 		}, nil
 	})
 	h.peerComponent().SetLink("neighbor", out)
-	h.mesh.view.Store(newTopologyView("member", map[string]*topologyViewHub{"primary": {Next: "neighbor", Reachable: true}}))
+	h.mesh.view.Store(federation.NewTopologyView("member", map[string]*federation.ViewHub{"primary": {Next: "neighbor", Reachable: true}}))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/example", nil)
 	req.Header.Set(hdrPeerTTL, "8")

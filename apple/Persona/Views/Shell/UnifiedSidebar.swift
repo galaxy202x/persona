@@ -224,8 +224,10 @@ struct UnifiedSidebarColumn<Agents: View>: View {
     /// (`SplitDetail.drawer`): an iPad's sidebar column can read compact by its own width.
     @Environment(\.splitDetail) private var split
     @Environment(\.splitShowList) private var showList
+    @Environment(\.duoExpandedSafeBottom) private var duoExpandedSafeBottom
     private var inDrawer: Bool { split?.drawer == true }
     private var isRegularColumn: Bool { duoRegularWindow && !inDrawer }
+    private var usesDuoExpandedBottom: Bool { isRegularColumn && duoExpandedSafeBottom != nil }
     let state: UnifiedSidebar
     /// The Agents list, given the Persona rows to hold above its own (none for the Agents tab's part).
     @ViewBuilder var list: (AssistantSidebar?) -> Agents
@@ -248,6 +250,7 @@ struct UnifiedSidebarColumn<Agents: View>: View {
                 // (#18438). At rest nothing is under the fog: the Pages heading's own room above its name. The foot's
                 // fog is the Agents list's own, under the notice it floats there.
                 list(persona(.rows))
+                    .frame(minHeight: .zero, maxHeight: .infinity)
                     .overlay(alignment: .top) { ListEdgeFog(edge: .top, color: UnifiedSidebar.columnColor) }
                 SidebarNeedsJump(state: state)
             case .persona:
@@ -255,17 +258,25 @@ struct UnifiedSidebarColumn<Agents: View>: View {
                     persona(.main).frame(minWidth: .zero, maxWidth: .infinity)
                 }
                 personaList
+                    .frame(minHeight: .zero, maxHeight: .infinity)
             case .agents:
                 list(nil)
+                    .frame(minHeight: .zero, maxHeight: .infinity)
                 SidebarNeedsJump(state: state)
             }
             SidebarUsageStrip { show(.machines) }
             persona(.footer)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .coordinateSpace(.named(UnifiedSidebar.columnSpace))
         // Typing in the page beside it brings the keyboard up under both: the column stays where it is, its foot
         // (New Chat, Search, Settings) not riding up with the keyboard (#4206, the owner). It holds no field of its own.
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        // On unfolded iPhone Duo landscape, also normalize against container bottom safe area so `shellFooter` applies
+        // the exact shared `DuoExpandedBottomLayout` clearance regardless of whether `NavigationSplitView`'s primary
+        // column passes 0 or full bottom safe area.
+        .ignoresSafeArea(usesDuoExpandedBottom ? [.container, .keyboard] : .keyboard, edges: .bottom)
         .modifier(AssistantSidebarPresenters(ui: state.ui, open: open))
         .background { UnifiedSidebar.columnColor.ignoresSafeArea() }
         // A container: on its own the identifier went onto every element in it, the rows' own lost.

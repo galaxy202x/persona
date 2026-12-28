@@ -752,9 +752,10 @@
   function resolveDisplayZone(snap) {
     const raw = typeof snap?.zone === "string" ? snap.zone.trim() : "";
     if (raw && raw.toLowerCase() !== "local" && raw.toLowerCase() !== "auto") {
+      const candidate = /^UTC([+-]\d{2}:\d{2})$/i.test(raw) ? raw.slice(3) : raw;
       try {
-        new Intl.DateTimeFormat("en-US", { timeZone: raw });
-        return raw;
+        new Intl.DateTimeFormat("en-US", { timeZone: candidate });
+        return candidate;
       } catch {
         // Fallback to browser timezone below.
       }

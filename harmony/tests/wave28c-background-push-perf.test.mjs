@@ -305,10 +305,10 @@ registerHooks({
           const s = globalThis.__wave28c;
           export const fileIo = {
             OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4, READ_ONLY: 8 },
-            statSync() { return { size: 0 }; },
-            mkdirSync() {},
-            listFileSync() { return []; },
-            openSync() { return { fd: 42 }; },
+            async stat() { return { size: 0 }; },
+            async mkdir() {},
+            async listFile() { return []; },
+            async open() { return { fd: 42 }; },
             writeSync(_fd, buf) { s.recWriteSyncCalls++; return buf.byteLength || buf.length || 0; },
             async write(_fd, buf) {
               if (s.recWriteGate) await s.recWriteGate;

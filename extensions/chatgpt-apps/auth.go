@@ -153,6 +153,9 @@ func (a *App) postAuth(ctx context.Context, path, contentType string, body []byt
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := a.authHTTP().Do(req)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -259,11 +262,20 @@ func (a *App) current() *tokens {
 	return &t
 }
 
+type refreshFlight struct {
+	done chan struct{}
+	tok  tokens
+	err  error
+}
+
 // access is a usable sign-in: refreshed first when the access token ends within two minutes.
 func (a *App) access(ctx context.Context) (tokens, error) {
 	a.waitLoaded(ctx)
-	a.refreshMu.Lock()
-	defer a.refreshMu.Unlock()
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return tokens{}, err
+		}
+	}
 	a.mu.Lock()
 	if a.tok == nil {
 		err := a.signedOutErrorLocked()
@@ -275,13 +287,16 @@ func (a *App) access(ctx context.Context) (tokens, error) {
 	if exp := t.expiry(); !exp.IsZero() && exp.After(a.now().Add(2*time.Minute)) {
 		return t, nil
 	}
-	return a.refreshLocked(ctx, t)
+	return a.refresh(ctx, t)
 }
 
 // refreshAfter401 refreshes after the backend refused used's access token, unless another call has already.
 func (a *App) refreshAfter401(ctx context.Context, used string) (tokens, error) {
-	a.refreshMu.Lock()
-	defer a.refreshMu.Unlock()
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return tokens{}, err
+		}
+	}
 	a.mu.Lock()
 	if a.tok == nil {
 		err := a.signedOutErrorLocked()
@@ -293,7 +308,78 @@ func (a *App) refreshAfter401(ctx context.Context, used string) (tokens, error) 
 	if t.AccessToken != used {
 		return t, nil
 	}
-	return a.refreshLocked(ctx, t)
+	return a.refresh(ctx, t)
+}
+
+// refresh coalesces concurrent refreshes and detaches the single-use refresh_token exchange from
+// individual caller cancellation so canceling a caller never discards a rotated refresh token.
+func (a *App) refresh(ctx context.Context, t tokens) (tokens, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return tokens{}, err
+		}
+	}
+	a.mu.Lock()
+	if a.tok == nil {
+		err := a.signedOutErrorLocked()
+		a.mu.Unlock()
+		return tokens{}, err
+	}
+	if a.tok.AccessToken != t.AccessToken {
+		cur := *a.tok
+		a.mu.Unlock()
+		return cur, nil
+	}
+	fl := a.refreshing
+	if fl == nil {
+		fl = &refreshFlight{done: make(chan struct{})}
+		a.refreshing = fl
+		go a.runRefresh(fl, t)
+	}
+	a.mu.Unlock()
+
+	if ctx == nil {
+		<-fl.done
+		return fl.tok, fl.err
+	}
+	select {
+	case <-fl.done:
+		return fl.tok, fl.err
+	case <-ctx.Done():
+		return tokens{}, ctx.Err()
+	}
+}
+
+func (a *App) runRefresh(fl *refreshFlight, t tokens) {
+	defer func() {
+		a.mu.Lock()
+		if a.refreshing == fl {
+			a.refreshing = nil
+		}
+		a.mu.Unlock()
+		close(fl.done)
+	}()
+
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+
+	a.mu.Lock()
+	if a.tok == nil {
+		fl.err = a.signedOutErrorLocked()
+		a.mu.Unlock()
+		return
+	}
+	if a.tok.AccessToken != t.AccessToken {
+		fl.tok = *a.tok
+		a.mu.Unlock()
+		return
+	}
+	cur := *a.tok
+	reqCtx, cancel := context.WithTimeout(a.rootContextLocked(), 30*time.Second)
+	a.mu.Unlock()
+	defer cancel()
+
+	fl.tok, fl.err = a.refreshLocked(reqCtx, cur)
 }
 
 func (a *App) refreshLocked(ctx context.Context, t tokens) (tokens, error) {

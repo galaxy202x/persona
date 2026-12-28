@@ -170,17 +170,19 @@ final class TabBarLayoutTests: XCTestCase {
         }
     }
 
-    /// The conversation's bar keeps New Chat alone on its right: Share conversation is the title menu's first item, and
+    /// The conversation's bar keeps Share conversation as the trailing More menu's first item, and
     /// it opens the sharing sheet the bar's own button did (#29040).
     @MainActor func testShareIsTheTitleMenusFirstItem() {
         launch(["-tab", "assistant", "-openAssistant", "server/b2e4d6f8-0000-4000-8000-000000000001"])
         let title = element("persona-avatar")
+        let more = element("assistant-top-more")
         XCTAssertTrue(title.waitForExistence(timeout: 20), "no title on the conversation's bar:\n\(app.debugDescription)")
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "no More menu on the conversation's bar:\n\(app.debugDescription)")
         XCTAssertTrue(element("assistant-new").waitForExistence(timeout: 5), "no New Chat on the bar:\n\(app.debugDescription)")
         XCTAssertFalse(element("assistant-top-share").exists, "the bar still has a Share button of its own")
         shot("conversation-bar")
 
-        title.tap()
+        more.tap()
         // A menu item's identifier does not always reach XCUI: its label too.
         let share = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "assistant-share", "分享对话")).firstMatch
         XCTAssertTrue(share.waitForExistence(timeout: 5), "no Share conversation in the title menu:\n\(app.debugDescription)")

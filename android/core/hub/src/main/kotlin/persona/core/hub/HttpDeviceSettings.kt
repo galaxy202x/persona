@@ -76,13 +76,13 @@ class HttpDeviceSettings(
     }
 
     override suspend fun lowDistraction(): Boolean? = try {
-        request("push", "ln-mode")["enabled"]?.jsonPrimitive?.booleanOrNull == true
+        request("push", "grading")["enabled"]?.jsonPrimitive?.booleanOrNull == true
     } catch (failure: HubFailure) {
         if (failure.status == 404 || failure.status == 405) null else throw failure // an older hub has no switch
     }
 
     override suspend fun saveLowDistraction(on: Boolean): Boolean =
-        request("push", "ln-mode", method = "PUT", body = buildJsonObject { put("enabled", on) })["enabled"]?.jsonPrimitive?.booleanOrNull == true
+        request("push", "grading", method = "PUT", body = buildJsonObject { put("enabled", on) })["enabled"]?.jsonPrimitive?.booleanOrNull == true
 
     override suspend fun savePreferences(preferences: DeviceNotificationPreferences): DeviceNotificationPreferences {
         require(preferenceDeviceId.isNotBlank())

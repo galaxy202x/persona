@@ -21,14 +21,40 @@ function pastedImages(e: ClipboardEvent): File[] {
 
 export function PhotoButton({ rec }: { rec: Recording }) {
   const input = useRef<HTMLInputElement>(null);
-  const [taking, setTaking] = useState(false);
-  const off = rec.phase === "starting";
+  const [takingState, setTakingState] = useState<{ id: string; epoch: number } | null>(null);
+  const off = rec.phase === "starting" || !rec.id;
   // the clock moves ten times a second: the paste reads it when it comes
   const seconds = useRef(rec.seconds);
   seconds.current = rec.seconds;
+  const offRef = useRef(off);
+  offRef.current = off;
   const id = rec.id;
+  const activeIdRef = useRef(id);
+  activeIdRef.current = id;
+  const mountedRef = useRef(true);
+  const takingRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  const prevIdRef = useRef(id);
+  if (prevIdRef.current !== id) {
+    prevIdRef.current = id;
+    scopeEpochRef.current += 1;
+    takingRef.current = false;
+  }
+  const currentEpoch = scopeEpochRef.current;
+  const taking = takingState !== null && takingState.id === id && takingState.epoch === currentEpoch;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      takingRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
+      if (offRef.current) return;
       const images = pastedImages(e);
       if (!images.length) return;
       e.preventDefault();
@@ -39,12 +65,24 @@ export function PhotoButton({ rec }: { rec: Recording }) {
   }, [id]);
   if (rec.screen) {
     const grab = async () => {
-      setTaking(true);
+      if (offRef.current || takingRef.current) return;
+      const targetId = activeIdRef.current;
+      const epoch = scopeEpochRef.current;
+      takingRef.current = true;
+      setTakingState({ id: targetId, epoch });
       try {
         const frame = await grabShared();
-        if (frame) await addPhoto(rec.id, rec.seconds, frame);
+        if (!frame) return;
+        if (!mountedRef.current || scopeEpochRef.current !== epoch || activeIdRef.current !== targetId || offRef.current) {
+          frame.close();
+          return;
+        }
+        await addPhoto(targetId, seconds.current, frame);
       } finally {
-        setTaking(false);
+        if (scopeEpochRef.current === epoch) {
+          takingRef.current = false;
+          if (mountedRef.current) setTakingState(null);
+        }
       }
     };
     return (
@@ -65,7 +103,9 @@ export function PhotoButton({ rec }: { rec: Recording }) {
         multiple
         hidden
         onChange={(e) => {
-          for (const f of Array.from(e.target.files ?? [])) void addPhoto(rec.id, rec.seconds, f);
+          if (!offRef.current) {
+            for (const f of Array.from(e.target.files ?? [])) void addPhoto(activeIdRef.current, seconds.current, f);
+          }
           e.target.value = "";
         }}
       />

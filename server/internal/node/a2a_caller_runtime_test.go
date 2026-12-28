@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -295,9 +296,9 @@ func TestA2AAgentCallerManagedCodexAndSpoofRejection(t *testing.T) {
 		"w4:p4": threadUnindex,
 		"w9:p9": "another-agent",
 	})
-	n.agents = map[string]host.Agent{
+	seedLiveAgentsLocked(n, map[string]host.Agent{
 		threadUnindex: {PaneID: "w4:p4", Agent: "codex"},
-	}
+	})
 	n.mu.Unlock()
 
 	parents := map[int]int{
@@ -677,11 +678,11 @@ func TestA2AAgentCallerEmptyEnvPanePIDFallbackAndBoundaries(t *testing.T) {
 		"w8:p8": asstID,
 		"w9:p9": "another-agent",
 	})
-	n.agents = map[string]host.Agent{
+	seedLiveAgentsLocked(n, map[string]host.Agent{
 		threadLegacy:    {PaneID: "w1:p1", Agent: "codex", ForegroundPID: 3100},
 		"another-agent": {PaneID: "w9:p9", Agent: "claude", ForegroundPID: 3900},
 		asstID:          {PaneID: "w8:p8", Agent: "codex", ForegroundPID: 3800},
-	}
+	})
 	n.codexPanePIDs = map[string]codexPanePID{
 		"w2:p2": {pid: 3200, start: "mark-3200", checked: time.Now()},
 	}
@@ -856,9 +857,9 @@ func TestHarmonyCodexCaller(t *testing.T) {
 	const thread = "01a22c63-1111-7111-8111-111111111111"
 	const other = "01a22c63-2222-7222-8222-222222222222"
 	const pane = "w1:p1"
-	n := &Node{hosts: herdrHosts(&herdr.Client{}), agents: map[string]host.Agent{
+	n := &Node{hosts: herdrHosts(&herdr.Client{}), panes: panes.PaneBookWithRows(map[string]host.Agent{
 		thread: {Agent: "codex", PaneID: pane},
-	}}
+	}, nil)}
 	n.codices = newCodexRegistry()
 	n.codices.threads[thread] = codexSource{thread: thread, home: t.TempDir()}
 	for _, tc := range []struct {
@@ -879,7 +880,7 @@ func TestHarmonyCodexCaller(t *testing.T) {
 		}
 	}
 	if id := n.harmonyCodexCaller(pane, thread, "", func(string) bool {
-		delete(n.agents, thread)
+		deleteLiveAgentLocked(n, thread)
 		return true
 	}); id != "" {
 		t.Fatal("accepted a stale pane")

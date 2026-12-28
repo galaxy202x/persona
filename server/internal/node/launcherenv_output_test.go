@@ -81,7 +81,7 @@ func TestLauncherEnvEffortAndLaunchArgv(t *testing.T) {
 		args []string
 		want bool
 	}{{nil, false}, {[]string{"--model", "deep"}, true}} {
-		argv := launchArgv("claude", c.args, nil, modelswitch.LaunchEffort("high", ids, modelswitch.SessionModel(c.args, nil, launchEnv)), "flat", nil, "")
+		argv := launchArgv("claude", c.args, nil, modelswitch.LaunchEffort("high", nil, ids, modelswitch.SessionModel(c.args, nil, launchEnv)), "flat", nil, "")
 		if got := slices.Contains(argv, "--effort"); got != c.want {
 			t.Errorf("argv %q: --effort %v, want %v", argv, got, c.want)
 		}

@@ -31,7 +31,13 @@ func TestInstallUsesHostADBAndRejectsUnsafePaths(t *testing.T) {
 	adb := writeMockADB(t, `printf '%s\n' "$*" >> "`+logPath+`"
 if [ "$1" = "-s" ]; then shift 2; fi
 case "$1" in
-  install) echo "Success"; exit 0 ;;
+  install)
+    for last; do :; done
+    case "$last" in
+      *.apk|*.apex) ;;
+      *) echo "adb: filename doesn't end .apk: $last" >&2; exit 1 ;;
+    esac
+    echo "Success"; exit 0 ;;
   shell) echo "unexpected shell invocation: $*" >&2; exit 1 ;;
 esac
 exit 1
@@ -62,7 +68,11 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLine := "-s emulator-5554 install -r " + filepath.Clean(apk)
+	wantInstallArg := filepath.Clean(apk)
+	if !strings.HasSuffix(wantInstallArg, ".apk") {
+		t.Fatalf("expected .apk install path, got %q", wantInstallArg)
+	}
+	wantLine := "-s emulator-5554 install -r " + wantInstallArg
 	if strings.TrimSpace(string(logged)) != wantLine {
 		t.Fatalf("logged argv = %q, want %q", strings.TrimSpace(string(logged)), wantLine)
 	}

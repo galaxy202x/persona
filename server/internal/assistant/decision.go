@@ -594,7 +594,8 @@ func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, ask
 	case err != nil:
 		return FeedItem{}, out, err
 	case b != nil: // a blocked round takes only its recorded answer, sent again (#25534)
-		result, _, err = s.replayDecisionAnswer(ctx, id, asked, decisionText(text))
+		storedImgs, _, _ := taskapp.DecisionReplyImagesFromContext(ctx)
+		result, _, err = s.replayDecisionAnswer(ctx, id, asked, taskapp.DecisionReplyChoice(text, len(storedImgs), decisionTextMax, s.botLang(ctx)), text)
 		if a, _ := s.storedDecisionAnswer(ctx, id, asked); err == nil && a != nil && a.Answer.FeedItemID != "" {
 			if it, _ := s.feedItem(ctx, a.Answer.FeedItemID); it != nil {
 				item = *it
@@ -623,6 +624,9 @@ func (s *Service) answerDecisionTextFromAppLocked(ctx context.Context, id, asked
 	if a, err := s.askRound(ctx, id, asked); err != nil {
 		return acceptResult{}, err
 	} else if a != nil && a.OutsideID != "" {
+		if imgs, _, _ := taskapp.DecisionReplyImagesFromContext(ctx); len(imgs) > 0 {
+			return acceptResult{}, errDecisionOption
+		}
 		return s.answerOutside(ctx, id, asked, outsideAnswer{Text: decisionText(text)}, false)
 	}
 	st := s.todoDB()
@@ -661,7 +665,11 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	if err != nil || a == nil {
 		return FeedItem{}, acceptResult{}, err
 	}
+	storedImgs, _, _ := taskapp.DecisionReplyImagesFromContext(ctx)
 	if a.OutsideID != "" {
+		if len(storedImgs) > 0 {
+			return FeedItem{}, acceptResult{}, errDecisionOption
+		}
 		result, err := s.answerOutside(ctx, id, asked, outsideAnswer{Text: decisionText(text)}, false)
 		return FeedItem{}, result, err
 	}
@@ -672,6 +680,9 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 		return FeedItem{}, acceptResult{}, errFindingDropOwnerRequired
 	}
 	if findingDropCard(a.Reason, a.Options) {
+		if len(storedImgs) > 0 {
+			return FeedItem{}, acceptResult{}, errDecisionOption
+		}
 		choice := decisionText(text)
 		leadsTo := ""
 		if option := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return option.Label == choice }); option >= 0 {
@@ -688,8 +699,9 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	at := decisionNow()
 	ref, proof := relayedDecisionRef(ctx), ownerChatDecisionProof(ctx)
 	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
-		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")), Choice: decisionText(text),
-		Reason: proof.Reason, Source: db.DecisionManual, SourceMachine: ref.MachineID, SourceSession: ref.SessionID,
+		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")),
+		Choice:   taskapp.DecisionReplyChoice(text, len(storedImgs), decisionTextMax, s.botLang(ctx)),
+		Reason:   proof.Reason, Source: db.DecisionManual, SourceMachine: ref.MachineID, SourceSession: ref.SessionID,
 		SourceMessage: proof.SourceMessage, CreatedAt: at}
 	if a.Check == "" {
 		result, _, err := s.takeRecordedDecisionAnswer(ctx, id, t, a, row, text, "")
@@ -705,6 +717,9 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	}
 	if _, err := s.insertDecision(ctx, st, row); err != nil {
 		return FeedItem{}, acceptResult{}, err
+	}
+	if err := s.accept.replyImages.Save(ctx, s.store(), id, taskapp.DecisionReplyAskKey(a.AskedAt), storedImgs); err != nil {
+		return FeedItem{}, acceptResult{}, errAcceptStore
 	}
 	completeDismissal()
 	s.decisionsChanged(ctx, id, at)

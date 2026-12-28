@@ -200,7 +200,7 @@ var (
 	planThenEvery = 3 * time.Second
 )
 
-// planThenSet bounds pressing the session over to its mode (tuiSetMode: a read and a key per step of the cycle).
+// planThenSet bounds pressing the session over to its mode (modelpool.DriveTuiMode, whose waits have to fit in it).
 const planThenSet = 20 * time.Second
 
 // terminalDecided marks an ask whose question the terminal's own dialog answered: its card is withdrawn as dismissed

@@ -43,20 +43,20 @@ registerHooks({
           };
           export const fileIo = {
             OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
-            statSync(p) {
+            async stat(p) {
               if (!s.dirs.has(p)) throw Object.assign(new Error('ENOENT'), { code: 13900002 });
               return {};
             },
-            mkdirSync(p) { s.dirs.add(p); },
-            listFileSync(p) {
+            async mkdir(p) { s.dirs.add(p); },
+            async listFile(p) {
               if (!s.dirs.has(p)) throw Object.assign(new Error('ENOENT'), { code: 13900002 });
               return [...s.files.keys()].filter((k) => k.startsWith(p + '/')).map((k) => k.slice(p.length + 1));
             },
-            openSync(p) {
+            async open(p) {
               s.files.set(p, new ArrayBuffer(0));
               return { fd: p };
             },
-            writeSync(fd, data) {
+            async write(fd, data) {
               if (s.writeMode === 'short') {
                 s.files.set(fd, data.slice(0, 1));
                 return 1;
@@ -67,13 +67,13 @@ registerHooks({
               s.files.set(fd, data);
               return data.byteLength;
             },
-            closeSync() {},
-            unlinkSync(p) {
+            async close() {},
+            async unlink(p) {
               if (s.unlinkHook) s.unlinkHook(p);
               if (!s.files.has(p)) throw Object.assign(new Error('ENOENT'), { code: 13900002 });
               s.files.delete(p);
             },
-            rmdirSync(p) {
+            async rmdir(p) {
               if (s.rmdirHook) s.rmdirHook(p);
               if (!s.dirs.has(p)) throw Object.assign(new Error('ENOENT'), { code: 13900002 });
               s.dirs.delete(p);
@@ -116,8 +116,8 @@ test('messagePreviewDirectory rejects "." and ".." hub traversal IDs', async () 
   const ctx = { cacheDir: '/cache' };
   const data = new Uint8Array([1, 2, 3, 4]).buffer;
 
-  assert.throws(() => clearImagePreviews(ctx, '..'), /preview_unavailable/);
-  assert.throws(() => clearImagePreviews(ctx, '.'), /preview_unavailable/);
+  await assert.rejects(() => clearImagePreviews(ctx, '..'), /preview_unavailable/);
+  await assert.rejects(() => clearImagePreviews(ctx, '.'), /preview_unavailable/);
   await assert.rejects(() => previewMessageImage(ctx, '..', data, 'image/png', () => true), /preview_unavailable/);
   await assert.rejects(() => previewDocument(ctx, '.', data, 'notes.pdf', 'application/pdf', () => true), /preview_unavailable/);
   assert.equal(np.files.size, 0);
@@ -141,7 +141,7 @@ test('previewMessageImage eviction loop ignores concurrent ENOENT instead of abo
   assert.equal(np.opened.length, 1, 'concurrent eviction ENOENT must not abort preview open');
 });
 
-test('clearImagePreviews ignores concurrent ENOENT during unlink/rmdir and deletes all remaining private files', () => {
+test('clearImagePreviews ignores concurrent ENOENT during unlink/rmdir and deletes all remaining private files', async () => {
   resetNp();
   const ctx = { cacheDir: '/cache' };
   const dir = '/cache/message-images/hub-1';
@@ -151,7 +151,7 @@ test('clearImagePreviews ignores concurrent ENOENT during unlink/rmdir and delet
   np.files.set(partFile, new ArrayBuffer(4));
   np.files.set(remainingFile, new ArrayBuffer(4));
 
-  // Simulate another writer deleting the .part file right before unlinkSync runs on it.
+  // Simulate another writer deleting the .part file right before unlink runs on it.
   np.unlinkHook = (p) => {
     if (p === partFile) np.files.delete(partFile);
   };
@@ -159,12 +159,12 @@ test('clearImagePreviews ignores concurrent ENOENT during unlink/rmdir and delet
     if (p === dir) np.dirs.delete(dir);
   };
 
-  clearImagePreviews(ctx, 'hub-1');
+  await clearImagePreviews(ctx, 'hub-1');
   assert.equal(np.files.has(remainingFile), false, 'remaining private preview file must still be deleted after ENOENT on an earlier entry');
   assert.equal(np.files.size, 0);
 });
 
-test('previewMessageImage and previewDocument unlink partial/corrupt files when writeSync fails or writes short', async () => {
+test('previewMessageImage and previewDocument unlink partial/corrupt files when write fails or writes short', async () => {
   resetNp();
   const ctx = { cacheDir: '/cache' };
   const data = new Uint8Array([1, 2, 3, 4]).buffer;
@@ -175,5 +175,5 @@ test('previewMessageImage and previewDocument unlink partial/corrupt files when 
 
   np.writeMode = 'throw';
   await assert.rejects(() => previewDocument(ctx, 'hub-1', data, 'report.pdf', 'application/pdf', () => true), /disk_full/);
-  assert.equal(np.files.size, 0, 'previewDocument must unlink partial file when writeSync throws');
+  assert.equal(np.files.size, 0, 'previewDocument must unlink partial file when write throws');
 });

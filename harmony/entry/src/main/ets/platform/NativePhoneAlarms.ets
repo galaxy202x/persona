@@ -96,7 +96,10 @@ async function loadPausedTimers(context?: common.UIAbilityContext): Promise<Map<
           }
         }
       }
-    } catch (_) { }
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('wave21:alarm_paused_read_failed', typeof code === 'number' ? code : 0);
+    }
   }
   return new Map<string, PausedTimerEntry>(memoryPausedTimers);
 }
@@ -110,7 +113,10 @@ async function savePausedTimers(context: common.UIAbilityContext | undefined, ma
     const list: PausedTimerEntry[] = Array.from(map.values());
     store.putSync(pausedStoreKey, JSON.stringify(list));
     await store.flush();
-  } catch (_) { }
+  } catch (err) {
+    const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+    console.warn('wave21:alarm_paused_persist_failed', typeof code === 'number' ? code : 0);
+  }
 }
 
 export function resetPausedTimersMemory(): void {

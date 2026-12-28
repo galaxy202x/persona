@@ -3557,7 +3557,8 @@
               "core/conversation.task-tray-review",
               "core/conversation.task-tray-finished",
               "core/conversation.task-tray-wrapup",
-              "core/conversation.task-tray-summary"
+              "core/conversation.task-tray-summary",
+              "core/conversation.decision-reply-images"
             ]
           },
           "recommended": {
@@ -3571,7 +3572,8 @@
               "core/conversation.task-tray-review",
               "core/conversation.task-tray-finished",
               "core/conversation.task-tray-wrapup",
-              "core/conversation.task-tray-summary"
+              "core/conversation.task-tray-summary",
+              "core/conversation.decision-reply-images"
             ]
           }
         },
@@ -3587,7 +3589,8 @@
               "core/conversation.task-tray-review",
               "core/conversation.task-tray-finished",
               "core/conversation.task-tray-wrapup",
-              "core/conversation.task-tray-summary"
+              "core/conversation.task-tray-summary",
+              "core/conversation.decision-reply-images"
             ]
           },
           "recommended": {
@@ -3601,7 +3604,8 @@
               "core/conversation.task-tray-review",
               "core/conversation.task-tray-finished",
               "core/conversation.task-tray-wrapup",
-              "core/conversation.task-tray-summary"
+              "core/conversation.task-tray-summary",
+              "core/conversation.decision-reply-images"
             ]
           }
         }
@@ -3777,6 +3781,27 @@
         },
         {
           "id": "core/conversation.task-tray-summary",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/conversation.decision-reply-images",
           "scopes": {
             "web:compact": {
               "released": {
@@ -5771,6 +5796,7 @@
             "count_rule": "none",
             "order": [
               "core/message.background-activity",
+              "core/message.turn-memory",
               "core/message.thinking-block",
               "core/message.work-steps",
               "core/message.answer-body",
@@ -5782,6 +5808,7 @@
             "count_rule": "none",
             "order": [
               "core/message.background-activity",
+              "core/message.turn-memory",
               "core/message.thinking-block",
               "core/message.work-steps",
               "core/message.answer-body",
@@ -5795,6 +5822,7 @@
             "count_rule": "none",
             "order": [
               "core/message.background-activity",
+              "core/message.turn-memory",
               "core/message.thinking-block",
               "core/message.work-steps",
               "core/message.answer-body",
@@ -5806,6 +5834,7 @@
             "count_rule": "none",
             "order": [
               "core/message.background-activity",
+              "core/message.turn-memory",
               "core/message.thinking-block",
               "core/message.work-steps",
               "core/message.answer-body",
@@ -5875,6 +5904,27 @@
                 "visibility": "hidden"
               }
             },
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/message.turn-memory",
+          "scopes": {
             "web:compact": {
               "released": {
                 "visibility": "hidden"
@@ -6303,7 +6353,8 @@
               "core/composer.reference-session",
               "core/composer.model",
               "module/voice/dictation",
-              "core/composer.expand"
+              "core/composer.expand",
+              "core/composer.pin-conversation-model"
             ]
           },
           "recommended": {
@@ -6320,7 +6371,8 @@
               "core/composer.reference-todo",
               "core/composer.reference-inbox",
               "core/composer.ask-on-side",
-              "core/composer.mention"
+              "core/composer.mention",
+              "core/composer.pin-conversation-model"
             ]
           }
         },
@@ -6339,7 +6391,8 @@
               "core/composer.reference-session",
               "core/composer.model",
               "module/voice/dictation",
-              "core/composer.expand"
+              "core/composer.expand",
+              "core/composer.pin-conversation-model"
             ]
           },
           "recommended": {
@@ -6356,7 +6409,8 @@
               "core/composer.reference-todo",
               "core/composer.reference-inbox",
               "core/composer.ask-on-side",
-              "core/composer.mention"
+              "core/composer.mention",
+              "core/composer.pin-conversation-model"
             ]
           }
         },
@@ -7549,6 +7603,32 @@
         {
           "id": "core/composer.pin-conversation-model",
           "scopes": {
+            "harmony:compact": {
+              "released": {
+                "visibility": "hidden",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "harmony:regular": {
+              "released": {
+                "visibility": "hidden",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
             "ios:compact": {
               "released": {
                 "visibility": "hidden",

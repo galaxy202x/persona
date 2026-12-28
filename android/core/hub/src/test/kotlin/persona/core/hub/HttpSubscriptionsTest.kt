@@ -26,7 +26,7 @@ class HttpSubscriptionsTest {
             val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
             block(server, HttpExtensionManagement({ path, method, body ->
                 http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
-            }, device = { device }, legacy = false))
+            }, device = { device }))
         }
     }
 

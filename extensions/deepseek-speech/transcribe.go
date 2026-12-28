@@ -533,12 +533,14 @@ func (j *transcriptionJob) worker() {
 
 		case workChunk:
 			hasRefs := len(item.refs) > 0
-			res, lat, err := j.transcribeWithRetries(item.pcm, item.from, hasRefs)
+			snap := j.pl.snapshot()
+			print := fingerprint(snap.key, snap.form)
+			res, lat, err := j.transcribeChunk(snap, item.pcm, item.from, hasRefs)
 			if err != nil {
 				if j.ctx.Err() != nil {
 					return
 				}
-				j.pl.board.set(serviceASR, err, 0, sourceUse)
+				j.pl.board.recordIfCurrent(print, serviceASR, err, 0, sourceUse)
 				consecFails++
 				code := transcriptionCode(err)
 				if !isTransient(err) || consecFails >= maxConsecFails {
@@ -575,7 +577,7 @@ func (j *transcriptionJob) worker() {
 			sessions++
 			totalSeconds += res.duration
 			if sessions == 1 {
-				j.pl.board.set(serviceASR, nil, lat, sourceUse)
+				j.pl.board.recordIfCurrent(print, serviceASR, nil, lat, sourceUse)
 			}
 			for _, seg := range res.sentences {
 				_ = j.send(wire.TranscriptionFrame{
@@ -612,11 +614,14 @@ func (j *transcriptionJob) worker() {
 }
 
 func (j *transcriptionJob) transcribeWithRetries(pcm []byte, chunkStart float64, hasRefs bool) (sttResult, time.Duration, error) {
+	return j.transcribeChunk(j.pl.snapshot(), pcm, chunkStart, hasRefs)
+}
+
+func (j *transcriptionJob) transcribeChunk(snap configSnapshot, pcm []byte, chunkStart float64, hasRefs bool) (sttResult, time.Duration, error) {
 	maxTries := 2
 	if !j.live() && !hasRefs {
 		maxTries = replayGapTries
 	}
-	snap := j.pl.snapshot()
 	var lastErr error
 	for attempt := 0; attempt < maxTries; attempt++ {
 		if attempt > 0 {

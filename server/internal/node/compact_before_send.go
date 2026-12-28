@@ -47,7 +47,6 @@ var (
 	compactTurnWait = 6 * time.Hour
 )
 
-const compactGoneTicks = compactliveness.GoneTicks
 const compactLiveProbeTimeout = 2 * time.Second
 
 // compactNote is what a send asking for compaction did, for session.send's answer: held behind the turn for a
@@ -177,7 +176,7 @@ func (n *Node) compactThenSend(ctx context.Context, id, text string, images []pr
 			n.logf("session %s: context %d of %d tokens: compacting before the message goes in", short(id), tokens, window)
 			if err := n.compactLocked(ctx, id); err != nil {
 				switch classifyCompactFailure(err) {
-				case compactFailureHoldTurn:
+				case compactliveness.ClassHoldTurn:
 					if !allowHold {
 						return err
 					}
@@ -188,7 +187,7 @@ func (n *Node) compactThenSend(ctx context.Context, id, text string, images []pr
 					noteCompact(ctx, true, false)
 					go n.sendAfterTurn(id, text, images, opts)
 					return nil
-				case compactFailureQuit:
+				case compactliveness.ClassQuit:
 					n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
 					// A definite exit on a step of Persona's, not the user's: the assistant may resume it again (#11441).
 					n.state.stopped(id, proto.StopCompactFailed)
@@ -258,7 +257,7 @@ func (n *Node) waitTurnEnd(ctx context.Context, id string) error {
 	for {
 		busy, live := n.compactBusy(id)
 		if !live { // inventory rebuild can drop the row for one refresh (#33691); this hold never records agent_quit
-			if goneTicks++; goneTicks >= compactGoneTicks {
+			if goneTicks++; goneTicks >= compactliveness.GoneTicks {
 				return fmt.Errorf("the agent stopped before its turn ended")
 			}
 		} else {
@@ -308,7 +307,7 @@ func (n *Node) compactLocked(ctx context.Context, id string) error {
 		// what the transcript and the agent's status say decides, as for any compaction.
 		n.logf("session %s: /compact typed, not confirmed on screen (%v): waiting for its record", short(id), err)
 	}
-	gone := compactliveness.NewTracker(compactGoneTicks)
+	gone := compactliveness.NewTracker(compactliveness.GoneTicks)
 	err := compactliveness.Wait(ctx, func() compactliveness.Progress {
 		busy, registered := n.compactBusy(id)
 		// A missing inventory entry is not an exit by itself: a wholesale inventory rebuild can drop a live Codex
@@ -352,17 +351,8 @@ func (e *compactConfirmedQuitError) Unwrap() error { return e.cause }
 // the send must wait for the turn to end rather than report a quit.
 var errCompactTurnActive = errors.New("the Agent is running a turn; the compaction waits for it to end")
 
-// compactFailureClass aliases the subpackage classification for the send layer.
-type compactFailureClass = compactliveness.Class
-
-const (
-	compactFailureOther    = compactliveness.ClassOther
-	compactFailureHoldTurn = compactliveness.ClassHoldTurn
-	compactFailureQuit     = compactliveness.ClassQuit
-)
-
 // classifyCompactFailure maps a compactLocked error to its send-layer handling.
-func classifyCompactFailure(err error) compactFailureClass {
+func classifyCompactFailure(err error) compactliveness.Class {
 	return compactliveness.Classify(errors.Is(err, errCompactTurnActive), isConfirmedQuit(err))
 }
 
@@ -449,7 +439,7 @@ func (n *Node) codexComposerReady(ctx context.Context, id string) error {
 	defer cancel()
 	tick := time.NewTicker(compactPoll)
 	defer tick.Stop()
-	gone := compactliveness.NewTracker(compactGoneTicks)
+	gone := compactliveness.NewTracker(compactliveness.GoneTicks)
 	for {
 		if _, live := n.agent(id); !live {
 			// Same transient inventory-miss rule as the compaction wait (#33691): cross-check the terminal and
@@ -465,7 +455,7 @@ func (n *Node) codexComposerReady(ctx context.Context, id string) error {
 			}
 			continue
 		}
-		gone = compactliveness.NewTracker(compactGoneTicks)
+		gone = compactliveness.NewTracker(compactliveness.GoneTicks)
 		if text, err := n.readPane(wait, a.PaneID, "visible", screen.DialogLines); err == nil {
 			switch skip, dialog := compactliveness.StartupScreen(text); {
 			case skip != nil:

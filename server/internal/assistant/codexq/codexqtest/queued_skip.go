@@ -28,6 +28,15 @@ type Node struct {
 	waiting int
 	results chan error
 	closed  chan struct{}
+	first   *proto.CodexInteractions
+}
+
+// ListsFirst has the node's listing reach the next manager that starts with it before that manager has restored
+// its stored cards (SkipFleet.Restore), as when the node reconnects faster than the manager reads its store.
+func (n *Node) ListsFirst(listing proto.CodexInteractions) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.first = &listing
 }
 
 // NewNode is a node that has received no answer.
@@ -84,6 +93,9 @@ type SkipStore interface {
 	FinishInteractionOccurrence(context.Context, proto.Interaction, string, *proto.Resolution) (bool, bool, error)
 }
 
+// SaveFunc saves a card in a store (InsertInteraction).
+type SaveFunc func(context.Context, proto.Interaction) error
+
 // SkipFleet is one manager of a queued-skip check: its fleet surface, the stored outcome of a card, and a switch
 // that makes the store refuse to finish a card (nil lifts it). The fixture's store ends cards through Finish.
 type SkipFleet struct {
@@ -92,6 +104,15 @@ type SkipFleet struct {
 	FailWrites func(error)
 	Finish     FinishFunc
 	Manager    Manager // the rest of the manager, for a session-over check (CheckSessionOver)
+	// Save is how the fixture's store saves a card: its InsertInteraction is Save(write), which runs what OnSave
+	// set right before and right after write. A check uses the two to place another event exactly there, without
+	// waiting on a clock.
+	Save   func(write SaveFunc) SaveFunc
+	OnSave func(before, after func(proto.Interaction))
+	// Restore runs the fixture's restore of the stored cards, after a listing its node sends first (Node.ListsFirst).
+	Restore func(node *Node, restore func())
+	// Stop ends the manager's run, as when its process exits (NewManager's run).
+	Stop func()
 }
 
 // NewSkipFleet is a manager's SkipFleet from its HTTP handler, its node event entry, its pending cards, the store
@@ -100,10 +121,47 @@ func NewSkipFleet(h http.Handler, event func(machine, name string, params any) b
 	cards func() []proto.Interaction, store SkipStore, manager Manager) SkipFleet {
 	var mu sync.Mutex
 	var failure error
+	var beforeSave, afterSave func(proto.Interaction)
+	list := func(payload proto.CodexInteractions) { event("mac", "codex.interactions", payload) }
+	running, stop := context.WithCancel(context.Background())
+	if manager.run != nil {
+		manager.run(running)
+	}
 	return SkipFleet{
+		Stop: stop,
+		Save: func(write SaveFunc) SaveFunc {
+			return func(ctx context.Context, ix proto.Interaction) error {
+				mu.Lock()
+				before, after := beforeSave, afterSave
+				mu.Unlock()
+				if before != nil {
+					before(ix)
+				}
+				err := write(ctx, ix)
+				if after != nil {
+					after(ix)
+				}
+				return err
+			}
+		},
+		OnSave: func(before, after func(proto.Interaction)) {
+			mu.Lock()
+			defer mu.Unlock()
+			beforeSave, afterSave = before, after
+		},
+		Restore: func(node *Node, restore func()) {
+			node.mu.Lock()
+			first := node.first
+			node.first = nil
+			node.mu.Unlock()
+			if first != nil {
+				list(*first)
+			}
+			restore()
+		},
 		Manager: manager,
 		Fleet: Fleet{HTTP: h, Pending: pending, Cards: cards,
-			List: func(payload proto.CodexInteractions) { event("mac", "codex.interactions", payload) }},
+			List: list},
 		Outcome: store.InteractionOutcome,
 		FailWrites: func(err error) {
 			mu.Lock()
@@ -347,6 +405,7 @@ func runSkipSequence(t *testing.T, start func(*Node) SkipFleet, steps []string, 
 		case stepRestart:
 			node = NewNode()
 			nodes = append(nodes, node)
+			fleet.Stop() // the manager before the restart is gone, with what it had scheduled
 			fleet = start(node)
 			m.restarted(reached)
 		case stepReceipt:

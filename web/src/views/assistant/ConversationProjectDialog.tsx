@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { loadConversationProject, type ConversationProject } from "../../lib/conversation-project";
 import { saveConversationProject } from "../../lib/conversation-project-choices";
@@ -54,23 +54,74 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
   const [notesError, setNotesError] = useState("");
   const [notesConflict, setNotesConflict] = useState<NotesConflict | null>(null);
   const notesTextRef = useRef("");
+  const notesBaseRef = useRef("");
+  const notesLoadFailedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+
+  useLayoutEffect(() => {
+    openRef.current = open;
+    onCloseRef.current = onClose;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy("");
+    setNotesBusy(false);
+    setError("");
+    setNotesError("");
+    setNotesConflict(null);
+    return () => {
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, [open, conversationId]);
+
+  const isCurrent = (epoch: number) => mountedRef.current && openRef.current && scopeEpochRef.current === epoch;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setView(undefined);
+      return;
+    }
+    const epoch = scopeEpochRef.current;
     setView(undefined);
     setError("");
     setQuery("");
     const abort = new AbortController();
-    loadConversationProject(conversationId, abort.signal).then(setView, (e) => !abort.signal.aborted && setError(errorText(e)));
+    loadConversationProject(conversationId, abort.signal).then(
+      (res) => {
+        if (!abort.signal.aborted && isCurrent(epoch)) setView(res);
+      },
+      (e) => {
+        if (!abort.signal.aborted && isCurrent(epoch)) setError(errorText(e));
+      },
+    );
     return () => abort.abort();
   }, [open, conversationId]);
 
   useEffect(() => {
     if (!open) return;
+    const epoch = scopeEpochRef.current;
     const cachedDraft = unsavedNotesDrafts.get(conversationId);
     setNotesLoading(true);
     setNotesLoadFailed(false);
+    notesLoadFailedRef.current = false;
     setNotesBase("");
+    notesBaseRef.current = "";
     setNotesText(cachedDraft ?? "");
     notesTextRef.current = cachedDraft ?? "";
     setNotesAt(null);
@@ -80,9 +131,10 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
     api<{ notes?: string; notes_at?: string | null }>(`/assistant/directions/${enc(conversationId)}`, { signal: abort.signal })
       .then(
         (res) => {
-          if (abort.signal.aborted) return;
+          if (abort.signal.aborted || !isCurrent(epoch)) return;
           const loaded = typeof res?.notes === "string" ? res.notes : "";
           const loadedAt = typeof res?.notes_at === "string" && res.notes_at ? res.notes_at : null;
+          notesBaseRef.current = loaded;
           setNotesBase(loaded);
           const draft = unsavedNotesDrafts.get(conversationId);
           if (draft !== undefined && draft !== loaded) {
@@ -94,13 +146,15 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
             notesTextRef.current = loaded;
           }
           setNotesAt(loadedAt);
+          notesLoadFailedRef.current = false;
           setNotesLoadFailed(false);
           setNotesLoading(false);
         },
         (e) => {
-          if (abort.signal.aborted) return;
+          if (abort.signal.aborted || !isCurrent(epoch)) return;
           // Legacy hubs without unified conversation notes answer 404/405 for ordinary conversations: degrade to empty notes.
           if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+            notesBaseRef.current = "";
             setNotesBase("");
             const draft = unsavedNotesDrafts.get(conversationId);
             if (draft !== undefined && draft !== "") {
@@ -112,9 +166,11 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
               notesTextRef.current = "";
             }
             setNotesAt(null);
+            notesLoadFailedRef.current = false;
             setNotesLoadFailed(false);
           } else {
             // Transient read failures (500/network) keep any cached local draft visible but block saving without a valid notes_at.
+            notesLoadFailedRef.current = true;
             setNotesLoadFailed(true);
             setNotesError(errorText(e));
           }
@@ -136,53 +192,70 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
   const notesOver = [...notesText].length > NOTES_MAX;
 
   const save = async (project: string) => {
-    if (anyBusy) return;
+    if (!openRef.current || busyRef.current || anyBusy) return;
     // With the trial on, activating the already-bound row opens its KB project instead of re-saving it.
     if (projectWorkspace && view?.project === project) {
       navigate({ name: "kb", kind: "projects", id: project });
       return;
     }
+    const epoch = scopeEpochRef.current;
+    const targetConvId = conversationId;
+    busyRef.current = true;
     setBusy(project || "-");
     setError("");
     try {
-      const next = await saveConversationProject(conversationId, project);
+      const next = await saveConversationProject(targetConvId, project);
+      if (!isCurrent(epoch)) return;
       setView(next);
       toast(project ? t("assistant-conversation-project.saved", { name: next.name || project }) : t("assistant-conversation-project.cleared"), "ok");
       // Keep the dialog open if the user has unsaved standing-notes edits so saving/removing a project never drops their draft.
-      if (!notesLoadFailed && notesTextRef.current === notesBase) {
-        onClose();
+      if (!notesLoadFailedRef.current && notesTextRef.current === notesBaseRef.current) {
+        onCloseRef.current();
       }
     } catch (e) {
+      if (!isCurrent(epoch)) return;
       setError(errorText(e));
     } finally {
-      setBusy("");
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   };
 
   const saveNotes = async (expectedAt: string | null = notesAt) => {
     const submitted = notesTextRef.current;
-    if (anyBusy || notesLoading || notesLoadFailed || (!notesConflict && submitted === notesBase) || [...submitted].length > NOTES_MAX) return;
+    if (!openRef.current || busyRef.current || anyBusy || notesLoading || notesLoadFailed || (!notesConflict && submitted === notesBase) || [...submitted].length > NOTES_MAX) return;
+    const epoch = scopeEpochRef.current;
+    const targetConvId = conversationId;
+    busyRef.current = true;
     setNotesBusy(true);
     setNotesError("");
     try {
-      const res = await api<NotesSnapshot>(`/assistant/directions/${enc(conversationId)}/notes`, {
+      const res = await api<NotesSnapshot>(`/assistant/directions/${enc(targetConvId)}/notes`, {
         method: "PUT",
         json: { notes: submitted, notes_at: expectedAt },
       });
+      if (!isCurrent(epoch)) {
+        if (unsavedNotesDrafts.get(targetConvId) === submitted) unsavedNotesDrafts.delete(targetConvId);
+        return;
+      }
       const kept = typeof res?.notes === "string" ? res.notes : "";
       const keptAt = typeof res?.notes_at === "string" && res.notes_at ? res.notes_at : null;
+      notesBaseRef.current = kept;
       setNotesBase(kept);
       setNotesAt(keptAt);
       setNotesConflict(null);
       if (notesTextRef.current === submitted) {
-        unsavedNotesDrafts.delete(conversationId);
+        unsavedNotesDrafts.delete(targetConvId);
         notesTextRef.current = kept;
         setNotesText(kept);
       } else {
-        unsavedNotesDrafts.set(conversationId, notesTextRef.current);
+        unsavedNotesDrafts.set(targetConvId, notesTextRef.current);
       }
       toast(t("assistant-conversation-project.notes_saved"), "ok");
     } catch (e) {
+      if (!isCurrent(epoch)) return;
       if (e instanceof ApiError && e.status === 409 && e.code === "notes_changed") {
         const curNotes = typeof e.body.notes === "string" ? e.body.notes : "";
         const curAt = typeof e.body.notes_at === "string" && e.body.notes_at ? e.body.notes_at : null;
@@ -191,7 +264,10 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
         setNotesError(errorText(e));
       }
     } finally {
-      setNotesBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setNotesBusy(false);
+      }
     }
   };
 
@@ -203,6 +279,7 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
     if (!notesConflict) return;
     unsavedNotesDrafts.delete(conversationId);
     notesTextRef.current = notesConflict.notes;
+    notesBaseRef.current = notesConflict.notes;
     setNotesText(notesConflict.notes);
     setNotesBase(notesConflict.notes);
     setNotesAt(notesConflict.notes_at);

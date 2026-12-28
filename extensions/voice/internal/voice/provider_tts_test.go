@@ -24,10 +24,10 @@ func TestTTSForProviderRules(t *testing.T) {
 	const globalTTS = "https://global-tts.example.com"
 
 	// 普通 realtime 服务商未设 ExternalTTS：照旧使用全局外接合成。
-	cfg, err := Merge(Sources{HubJSON: json.RawMessage(`{
-		"providers": [{"id":"rt","url":"wss://rt.example.com/v1/live","models":["m1"]}],
-		"tts_url": "https://global-tts.example.com", "tts_default_voice": "af_heart"
-	}`)})
+	cfg, err := testConfigFixture(t, `{
+		"providers": [{"id":"rt","url":"wss://rt.example.com/v1/live","models":["m1"],
+			"tts_url": "https://global-tts.example.com/v1/audio/speech", "tts_default_voice": "af_heart"}]
+	}`)
 	if err != nil {
 		t.Fatalf("Merge realtime: %v", err)
 	}
@@ -40,8 +40,8 @@ func TestTTSForProviderRules(t *testing.T) {
 	}
 
 	// Volcengine speaks for itself: a global TTS is not used.
-	volc, ok := VolcProvider("", "test-key-0123")
-	if !ok || volc.ExternalTTS == nil || *volc.ExternalTTS {
+	volc := VolcProvider("", "test-key-0123")
+	if volc.ExternalTTS == nil || *volc.ExternalTTS {
 		t.Fatalf("VolcProvider ExternalTTS = %v, want false", volc.ExternalTTS)
 	}
 	if ep, err := cfg.TTSFor(t.Context(), &volc); err != nil || ep.Configured() {
@@ -49,7 +49,7 @@ func TestTTSForProviderRules(t *testing.T) {
 	}
 
 	// 级联服务商自己的 DeepSeek TTS：优先于不同的全局 TTS，且不报缺 TTS。
-	cfg, err = Merge(Sources{HubJSON: json.RawMessage(`{
+	cfg, err = testConfigFixture(t, `{
 		"providers": [{
 			"id": "pipe", "url": "http://127.0.0.1:11434/v1", "dialect": "pipeline", "models": ["m1"],
 			"stt_url": "http://127.0.0.1:8000",
@@ -57,7 +57,7 @@ func TestTTSForProviderRules(t *testing.T) {
 			"tts_default_voice": "tide"
 		}],
 		"tts_url": "https://global-tts.example.com", "tts_default_voice": "af_heart"
-	}`)})
+	}`)
 	if err != nil {
 		t.Fatalf("Merge pipeline own TTS: %v", err)
 	}
@@ -70,32 +70,31 @@ func TestTTSForProviderRules(t *testing.T) {
 		ep.Format() != SpeechFormatDeepSeek || ep.DefaultVoice() != deepSeekTideVoice || ep.SampleRate() != 24000 {
 		t.Fatalf("pipeline TTSFor = %+v, %v, want its own deepseek endpoint", ep, err)
 	}
-	if g := cfg.TTS(); g.SpeechURL() != globalTTS+"/v1/audio/speech" || g.DefaultVoice() != "af_heart" {
-		t.Fatalf("global TTS changed: %+v", g)
-	}
-
-	// No own TTS and no global TTS with a pipeline provider: missing-TTS warning; with global TTS: none.
-	cfg, err = Merge(Sources{HubJSON: json.RawMessage(`{
-		"providers": [{"id":"pipe","url":"http://127.0.0.1:11434/v1","dialect":"pipeline","models":["m1"],"stt_url":"http://127.0.0.1:8000"}]
-	}`)})
+	// An incomplete pipeline entry alongside a usable live service warns; a selected tts entry attaches to it.
+	cfg, err = parseSettings(json.RawMessage(`{
+		"services":[
+			{"_id":"rt","kind":"live","url":"wss://rt.example.com/v1/live"},
+			{"_id":"pipe","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}
+		]}`), map[string]string{"rt": "k"})
 	if err != nil {
-		t.Fatalf("Merge pipeline without TTS: %v", err)
+		t.Fatal(err)
 	}
-	if !slices.Contains(cfg.Warnings, WarnPipelineNoTTS) {
-		t.Fatalf("pipeline without any TTS warnings = %v, want %s", cfg.Warnings, WarnPipelineNoTTS)
+	if !slices.Contains(cfg.Warnings, WarnPipelineNoTTS) || len(cfg.Providers) != 1 {
+		t.Fatalf("pipeline missing TTS: providers=%d warnings=%v", len(cfg.Providers), cfg.Warnings)
 	}
-	cfg, err = Merge(Sources{HubJSON: json.RawMessage(`{
-		"providers": [{"id":"pipe","url":"http://127.0.0.1:11434/v1","dialect":"pipeline","models":["m1"],"stt_url":"http://127.0.0.1:8000"}],
-		"tts_url": "https://global-tts.example.com"
-	}`)})
+	cfg, err = parseSettings(json.RawMessage(`{
+		"services":[{"_id":"pipe","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000"}],
+		"tts_services":[{"_id":"tts","url":"`+globalTTS+`","voice":"af_heart"}]
+	}`), nil)
 	if err != nil {
-		t.Fatalf("Merge pipeline with global TTS: %v", err)
+		t.Fatal(err)
 	}
 	if slices.Contains(cfg.Warnings, WarnPipelineNoTTS) {
-		t.Fatalf("pipeline with global TTS must not warn %s: %v", WarnPipelineNoTTS, cfg.Warnings)
+		t.Fatalf("pipeline with TTS entry warned %s: %v", WarnPipelineNoTTS, cfg.Warnings)
 	}
 	if ep, err := cfg.TTSFor(t.Context(), &cfg.Providers[0]); err != nil || ep.SpeechURL() != globalTTS+"/v1/audio/speech" {
-		t.Fatalf("pipeline fallback TTSFor = %+v, %v", ep, err)
+		t.Fatalf("pipeline TTSFor = %+v, %v", ep, err)
 	}
 }
 
@@ -122,9 +121,10 @@ func TestVolcCallIgnoresGlobalTTS(t *testing.T) {
 			}
 		}
 	})
-	p, _ := VolcProvider("", "test-key-0123")
+	p := VolcProvider("", "test-key-0123")
 	p.URL = up.url()
-	pl := testPlugin(t, Config{Providers: []Provider{p}, TTSURL: ttsSrv.URL, TTSDefaultVoice: "af_heart"}, agentHub(t).server(t))
+	p.TTSURL = ttsSrv.URL
+	pl := testPlugin(t, Config{Providers: []Provider{p}}, agentHub(t).server(t))
 	a := dialApp(t, pl, boundStart("a1", nil))
 	ready := a.until(ofType("ready"))
 	if v, ok := ready["streaming_tts"]; !ok || v != false {
@@ -155,9 +155,8 @@ func TestRealtimeProviderKeepsGlobalTTS(t *testing.T) {
 		}
 	})
 	pl := testPlugin(t, Config{
-		Providers:       []Provider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(false)}},
-		TTSURL:          "https://global-tts.example.com",
-		TTSDefaultVoice: "af_heart",
+		Providers: []Provider{{ID: "rt", URL: up.url(), Dialect: DialectRealtime, Models: []string{"m1"}, Tools: new(false),
+			TTSURL: "https://global-tts.example.com", TTSDefaultVoice: "af_heart"}},
 	}, hub.server(t))
 	a := dialApp(t, pl, map[string]any{"type": "start", "model": "rt/m1"})
 	ready := a.until(ofType("ready"))
@@ -235,14 +234,14 @@ func TestPipelineProviderOwnDeepSeekTTS(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err := Merge(Sources{HubJSON: json.RawMessage(fmt.Sprintf(`{
+	cfg, err := testConfigFixture(t, fmt.Sprintf(`{
 		"providers": [{
 			"id": "pipe", "url": %q, "dialect": "pipeline", "default_model": "qwen2.5:7b",
 			"stt_url": %q, "stt_model": "faster-whisper",
 			"tts_url": %q, "tts_format": "deepseek", "tts_default_voice": "tide"
 		}],
 		"tts_url": %q, "tts_default_voice": "af_heart"
-	}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", providerTTS.URL+"/v1/tools/tts", globalSrv.URL))})
+	}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", providerTTS.URL+"/v1/tools/tts", globalSrv.URL))
 	if err != nil {
 		t.Fatalf("Merge: %v", err)
 	}
@@ -293,14 +292,14 @@ func TestPipelineProviderOwnDeepSeekTTS(t *testing.T) {
 // request fields never override the pipeline's own; bad values warn and are ignored.
 func TestPipelineChatHeadersAndExtra(t *testing.T) {
 	// Config validation: reserved headers and non-object chat_extra warn and are ignored.
-	cfg, err := Merge(Sources{HubJSON: json.RawMessage(`{
+	cfg, err := testConfigFixture(t, `{
 		"providers": [{
 			"id": "pipe", "url": "http://127.0.0.1:11434/v1", "dialect": "pipeline", "models": ["m1"],
 			"stt_url": "http://127.0.0.1:8000",
 			"chat_headers": {"x-opencode-session":"sess-1","Authorization":"Bearer evil","Content-Type":"text/plain","Accept":"*/*"},
 			"chat_extra": {"reasoning_effort":"none","thinking":{"type":"disabled"}}
 		}]
-	}`)})
+	}`)
 	if err != nil {
 		t.Fatalf("Merge chat config: %v", err)
 	}
@@ -316,12 +315,12 @@ func TestPipelineChatHeadersAndExtra(t *testing.T) {
 		t.Fatalf("validated chat_extra = %s (%v)", p.ChatExtra, err)
 	}
 
-	badCfg, err := Merge(Sources{HubJSON: json.RawMessage(`{
+	badCfg, err := testConfigFixture(t, `{
 		"providers": [{
 			"id": "pipe", "url": "http://127.0.0.1:11434/v1", "dialect": "pipeline", "models": ["m1"],
 			"stt_url": "http://127.0.0.1:8000", "chat_extra": ["not", "an", "object"]
 		}]
-	}`)})
+	}`)
 	if err != nil {
 		t.Fatalf("Merge bad chat_extra: %v", err)
 	}
@@ -347,14 +346,14 @@ func TestPipelineChatHeadersAndExtra(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err = Merge(Sources{HubJSON: json.RawMessage(fmt.Sprintf(`{
+	cfg, err = testConfigFixture(t, fmt.Sprintf(`{
 		"providers": [{
 			"id": "pipe", "url": %q, "dialect": "pipeline", "models": ["m1"], "key": "sk-llm",
 			"stt_url": %q,
 			"chat_headers": {"x-opencode-session":"sess-1","Authorization":"Bearer evil","Content-Type":"text/plain","Accept":"*/*"},
 			"chat_extra": {"reasoning_effort":"none","thinking":{"type":"disabled"},"model":"evil","messages":[],"stream":false,"tools":[]}
 		}]
-	}`, chatSrv.URL+"/v1", chatSrv.URL+"/v1/audio/transcriptions"))})
+	}`, chatSrv.URL+"/v1", chatSrv.URL+"/v1/audio/transcriptions"))
 	if err != nil {
 		t.Fatalf("Merge request config: %v", err)
 	}
@@ -442,37 +441,36 @@ func mapKeys(m map[string]string) []string {
 	return out
 }
 
-// A form without stt_format/tts_format keeps hub.json's deepseek formats; an explicit form value wins (#34189 review).
-func TestReview34216FormSpeechFormatKeepsHubJSON(t *testing.T) {
-	hub := json.RawMessage(`{
-		"providers": [{"id":"pipe","url":"http://127.0.0.1:11434/v1","dialect":"pipeline","models":["m1"]}],
-		"stt_url": "https://stt.example.com/v1/tools/asr", "stt_format": "deepseek",
-		"tts_url": "https://tts.example.com/v1/tools/tts", "tts_format": "deepseek"
-	}`)
-	cfg, err := Merge(Sources{HubJSON: hub, Form: json.RawMessage(`{"owner":"form owner"}`)})
+// A pipeline entry inherits the global STT/TTS endpoints and formats; explicit settings are the only source.
+func TestPipelineEntryInheritsSpeechFormats(t *testing.T) {
+	cfg, err := parseSettings(json.RawMessage(`{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"https://stt.example.com/v1/tools/asr","format":"deepseek"}],
+		"tts_services":[{"_id":"tts","url":"https://tts.example.com/v1/tools/tts","format":"deepseek"}]
+	}`), nil)
 	if err != nil {
-		t.Fatalf("Merge form without formats: %v", err)
+		t.Fatal(err)
 	}
-	if cfg.STTFormat != SpeechFormatDeepSeek || cfg.TTSFormat != SpeechFormatDeepSeek ||
-		cfg.Providers[0].STTFormat != SpeechFormatDeepSeek {
-		t.Fatalf("form without formats: stt=%q tts=%q provider stt=%q, want deepseek from hub.json",
-			cfg.STTFormat, cfg.TTSFormat, cfg.Providers[0].STTFormat)
+	if cfg.Providers[0].STTFormat != SpeechFormatDeepSeek || cfg.Providers[0].TTSFormat != SpeechFormatDeepSeek {
+		t.Fatalf("deepseek formats: provider %+v", cfg.Providers[0])
 	}
 	if ep, err := cfg.TTSFor(t.Context(), &cfg.Providers[0]); err != nil || ep.Format() != SpeechFormatDeepSeek {
-		t.Fatalf("TTSFor = %+v, %v, want deepseek from hub.json", ep, err)
+		t.Fatalf("TTSFor = %+v, %v, want deepseek", ep, err)
 	}
 
-	cfg, err = Merge(Sources{HubJSON: hub, Form: json.RawMessage(`{"stt_format":"openai","tts_format":"openai"}`)})
+	cfg, err = parseSettings(json.RawMessage(`{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000/v1","format":"openai"}],
+		"tts_services":[{"_id":"tts","url":"https://tts.example.com","format":"openai"}]
+	}`), nil)
 	if err != nil {
-		t.Fatalf("Merge form with openai: %v", err)
+		t.Fatal(err)
 	}
-	if cfg.STTFormat != SpeechFormatOpenAI || cfg.TTSFormat != SpeechFormatOpenAI ||
-		cfg.Providers[0].STTFormat != SpeechFormatOpenAI {
-		t.Fatalf("form with openai: stt=%q tts=%q provider stt=%q, want the form's openai",
-			cfg.STTFormat, cfg.TTSFormat, cfg.Providers[0].STTFormat)
+	if cfg.Providers[0].STTFormat != SpeechFormatOpenAI || cfg.Providers[0].TTSFormat != SpeechFormatOpenAI {
+		t.Fatalf("openai formats: provider %+v", cfg.Providers[0])
 	}
 	if ep, err := cfg.TTSFor(t.Context(), &cfg.Providers[0]); err != nil || ep.Format() != SpeechFormatOpenAI {
-		t.Fatalf("TTSFor = %+v, %v, want the form's openai", ep, err)
+		t.Fatalf("TTSFor = %+v, %v, want openai", ep, err)
 	}
 }
 
@@ -502,10 +500,10 @@ func TestReview34216ProviderTTSUsesProviderCredential(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	cfg, err := Merge(Sources{HubJSON: json.RawMessage(fmt.Sprintf(`{
+	cfg, err := testConfigFixture(t, fmt.Sprintf(`{
 		"providers": [{"id":"pipe","url":"http://127.0.0.1:11434/v1","dialect":"pipeline","models":["m1"],
 			"key":"sk-provider-key","stt_url":"http://127.0.0.1:8000","tts_url":%q}]
-	}`, srv.URL))})
+	}`, srv.URL))
 	if err != nil {
 		t.Fatalf("Merge: %v", err)
 	}
@@ -543,13 +541,13 @@ func TestReview34216ChatHeadersNonStringTolerated(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err := Merge(Sources{HubJSON: json.RawMessage(fmt.Sprintf(`{
+	cfg, err := testConfigFixture(t, fmt.Sprintf(`{
 		"providers": [{
 			"id": "pipe", "url": %q, "dialect": "pipeline", "models": ["m1"], "key": "sk-llm",
 			"stt_url": %q,
 			"chat_headers": {"x-session": 123, "x-ok": "yes", "x-flag": true}
 		}]
-	}`, chatSrv.URL+"/v1", chatSrv.URL+"/v1/audio/transcriptions"))})
+	}`, chatSrv.URL+"/v1", chatSrv.URL+"/v1/audio/transcriptions"))
 	if err != nil {
 		t.Fatalf("Merge chat_headers with non-string values: %v", err)
 	}
@@ -588,13 +586,13 @@ func TestReview34256NullChatHeader(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err := Merge(Sources{HubJSON: json.RawMessage(fmt.Sprintf(`{
+	cfg, err := testConfigFixture(t, fmt.Sprintf(`{
 		"providers": [{
 			"id": "pipe", "url": %q, "dialect": "pipeline", "models": ["m1"], "key": "sk-llm",
 			"stt_url": %q,
 			"chat_headers": {"x-a":null,"x-b":"","x-c":"ok"}
 		}]
-	}`, chatSrv.URL+"/v1", chatSrv.URL+"/v1/audio/transcriptions"))})
+	}`, chatSrv.URL+"/v1", chatSrv.URL+"/v1/audio/transcriptions"))
 	if err != nil {
 		t.Fatalf("Merge chat_headers with null and empty values: %v", err)
 	}
@@ -621,27 +619,26 @@ func TestReview34256NullChatHeader(t *testing.T) {
 	}
 }
 
-// A pipeline provider with external_tts false speaks with its own audio, so missing external TTS is not warned
-// (#34189 review).
-func TestReview34216ExternalTTSFalseNoMissingTTSWarning(t *testing.T) {
-	cfg, err := Merge(Sources{HubJSON: json.RawMessage(`{
-		"providers": [{"id":"pipe","url":"http://127.0.0.1:11434/v1","dialect":"pipeline","models":["m1"],
-			"stt_url":"http://127.0.0.1:8000","external_tts":false}]
-	}`)})
-	if err != nil {
-		t.Fatalf("Merge external_tts false: %v", err)
+// A provider that speaks with its own audio (Volcengine, external_tts false) needs no external TTS; a pipeline
+// entry without a synthesis entry reports the missing stage.
+func TestExternalTTSRuleAtEntryLayer(t *testing.T) {
+	cfg, err := parseSettings(json.RawMessage(`{"services":[{"_id":"v","kind":"volc","url":"`+volcURL+`"}]}`),
+		map[string]string{"v": "k"})
+	if err != nil || len(cfg.Providers) != 1 {
+		t.Fatalf("volc entry: %+v err=%v", cfg, err)
 	}
 	if slices.Contains(cfg.Warnings, WarnPipelineNoTTS) {
-		t.Fatalf("external_tts false warned %s: %v", WarnPipelineNoTTS, cfg.Warnings)
+		t.Fatalf("volc warned %s: %v", WarnPipelineNoTTS, cfg.Warnings)
 	}
-	cfg, err = Merge(Sources{HubJSON: json.RawMessage(`{
-		"providers": [{"id":"pipe","url":"http://127.0.0.1:11434/v1","dialect":"pipeline","models":["m1"],
-			"stt_url":"http://127.0.0.1:8000","external_tts":true}]
-	}`)})
-	if err != nil {
-		t.Fatalf("Merge external_tts true: %v", err)
+	if ep, err := cfg.TTSFor(t.Context(), &cfg.Providers[0]); err != nil || ep.Configured() {
+		t.Fatalf("volc TTSFor = %+v %v, want none", ep, err)
 	}
-	if !slices.Contains(cfg.Warnings, WarnPipelineNoTTS) {
-		t.Fatalf("external_tts true warnings = %v, want %s", cfg.Warnings, WarnPipelineNoTTS)
+
+	pipe, err := parseSettings(json.RawMessage(`{
+		"services":[{"_id":"p","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000"}]
+	}`), nil)
+	if err != nil || pipe.Setup != SetupPipelineTTS {
+		t.Fatalf("pipeline without TTS: setup=%q err=%v", pipe.Setup, err)
 	}
 }

@@ -1,6 +1,6 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { Group, Row, RowFailed } from "../../views/settings/SettingsParts";
 import { deleteExternalBinding, isExternalSourcesUnsupported, listExternalBindings, type ExternalBinding, type TargetKind } from "./api";
@@ -24,9 +24,19 @@ export interface ExternalSourceConnectionsProps {
 }
 
 export function ExternalSourceConnections({ manager, kind, id, title, compactEmpty = false, hideWhenEmpty = false, emptyAs }: ExternalSourceConnectionsProps) {
-  const [edit, setEdit] = useState<ExternalBinding | "new">();
-  const [disconnect, setDisconnect] = useState<ExternalBinding>();
-  const { busy, error, write } = useExternalWrite();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const targetScope = `${owner}\0${manager}\0${kind}\0${id}`;
+  const [editState, setEditState] = useState<{ scope: string; value: ExternalBinding | "new" }>();
+  const [disconnectState, setDisconnectState] = useState<{ scope: string; value: ExternalBinding }>();
+  const edit = editState?.scope === targetScope ? editState.value : undefined;
+  const disconnect = disconnectState?.scope === targetScope ? disconnectState.value : undefined;
+  const setEdit = (value: ExternalBinding | "new" | undefined) =>
+    setEditState(value === undefined ? undefined : { scope: targetScope, value });
+  const { busy, error, write, clearError } = useExternalWrite(`${targetScope}\0${disconnect?.id ?? ""}`);
+  const setDisconnect = (value: ExternalBinding | undefined) => {
+    clearError();
+    setDisconnectState(value === undefined ? undefined : { scope: targetScope, value });
+  };
   const list = useExternalRead(useCallback((signal: AbortSignal) =>
     listExternalBindings(manager, { target_kind: kind, target_id: id }, signal), [manager, kind, id]));
   if (isExternalSourcesUnsupported(list.error)) return null;
@@ -83,10 +93,14 @@ export function ExternalSourceConnections({ manager, kind, id, title, compactEmp
           onClose={() => { if (!busy) setDisconnect(undefined); }}
           footer={<>
             <Button tone="quiet" className="min-h-11" disabled={busy} onClick={() => setDisconnect(undefined)}>{t("common.cancel")}</Button>
-            <Button tone="danger" className="min-h-11" busy={busy} onClick={() => void write(
-              () => deleteExternalBinding(manager, disconnect.id),
-              () => { setDisconnect(undefined); list.retry(); toast(t("external-sources.disconnected"), "ok"); },
-            )}>{t("external-sources.disconnect")}</Button>
+            <Button tone="danger" className="min-h-11" busy={busy} onClick={() => {
+              const targetManager = manager;
+              const bindingId = disconnect.id;
+              void write(
+                () => deleteExternalBinding(targetManager, bindingId),
+                () => { setDisconnect(undefined); list.retry(); toast(t("external-sources.disconnected"), "ok"); },
+              );
+            }}>{t("external-sources.disconnect")}</Button>
           </>}>
           <p className="mb-2 font-medium text-ink [overflow-wrap:anywhere]">{externalRefLabel(disconnect.external_ref)}</p>
           <p className="text-meta text-ink-2">{t("external-sources.disconnect_body")}</p>

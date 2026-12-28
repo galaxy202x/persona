@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -68,7 +69,7 @@ func pacingLifecycleWire(t *testing.T) (*pacingLifecycleHost, *rpc.Peer, <-chan 
 		streams:  make(chan func(host.Frame), 2),
 		released: make(chan termSize, 2),
 	}
-	n := &Node{hosts: host.NewRegistry(h), agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, state: newState()}
+	n := &Node{hosts: host.NewRegistry(h), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), state: newState()}
 	nodeReads, hubWrites := io.Pipe()
 	hubReads, nodeWrites := io.Pipe()
 	n.peer = rpc.New("node", nodeWrites)

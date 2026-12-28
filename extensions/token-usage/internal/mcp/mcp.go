@@ -41,22 +41,31 @@ func usageRangeProp() map[string]any {
 		[]string{"today", "7d", "30d", monthToDate, lastMonth})
 }
 
+func usageFilterProp() map[string]any {
+	schema := object(usageFilterFields())
+	schema["minProperties"] = 1
+	schema["description"] = "Include only records matching every exact name before grouping or ranking. Omit for all records."
+	return schema
+}
+
 // Tools returns the tools in the order the server lists them.
 func Tools() []Tool {
 	return []Tool{
 		{Name: "usage_summary", Read: true, About: "Summarize recorded token usage, trends and rankings. Use group_by=model for totals and model leaders in one snapshot. Only rolling ranges and today include a previous period.",
 			Schema: object(map[string]any{
 				"range":    usageRangeProp(),
+				"filter":   usageFilterProp(),
 				"group_by": enumProp("Return just this breakdown", []string{"model", "machine", "launcher", "day"}),
 			}, "range")},
 		{Name: "usage_top", Read: true, About: "Rank recorded token usage by model, machine or launcher. Use usage_summary for all ties.",
 			Schema: object(map[string]any{
-				"range": usageRangeProp(),
-				"dim":   enumProp("Rank by this dimension", []string{"model", "machine", "launcher"}),
-				"n":     map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum entries to return (default 8)"},
+				"range":  usageRangeProp(),
+				"filter": usageFilterProp(),
+				"dim":    enumProp("Rank by this dimension", []string{"model", "machine", "launcher"}),
+				"n":      map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum entries to return (default 8)"},
 			}, "range", "dim")},
 		changeTool(),
-		{Name: "budget_status", Read: true, About: "每个预算目前用了多少、占上限的比例。",
+		{Name: "budget_status", Read: true, About: "Report each local token budget, recorded usage, tokens remaining or over the limit, and its next reset date in the reporting time zone. These are user-defined budgets, not provider quotas.",
 			Schema: object(map[string]any{})},
 		{Name: "budget_set", About: "设置一个预算：某个模型或全部模型的每日或每周上限。已有同一范围和周期的预算会被替换。",
 			Schema: object(map[string]any{

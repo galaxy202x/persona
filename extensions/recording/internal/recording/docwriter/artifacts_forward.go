@@ -2,6 +2,7 @@ package docwriter
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/materialalgo"
 	"github.com/nwverse/persona/sdk/go/kbdoc"
@@ -45,6 +46,12 @@ func (s *Service) ArtifactForwarded(ctx context.Context, id string, n, version i
 	return err
 }
 
+// legacyArtifactAssetID is the Core-reserved logical asset id for pre-cutover
+// shared artifact images stored under attachments/a<n>.*.
+func legacyArtifactAssetID(n int) kbdoc.AssetID {
+	return kbdoc.AssetID("artifact-" + strconv.Itoa(n))
+}
+
 // ArtifactImage is the stored picture of artifact a, empty without one.
 func (s *Service) ArtifactImage(ctx context.Context, id string, a materialalgo.Artifact) (string, []byte, error) {
 	did, err := domainID(id)
@@ -54,9 +61,24 @@ func (s *Service) ArtifactImage(ctx context.Context, id string, a materialalgo.A
 	if !a.HasImage {
 		return "", nil, nil
 	}
-	chunk, err := s.store.GetAsset(ctx, did, artifactAssetID(a.ID), 0, maxPhotoAssetRead)
-	if isNotFound(err) {
+	var chunk kbdoc.AssetChunk
+	if a.ID != "" {
+		chunk, err = s.store.GetAsset(ctx, did, artifactAssetID(a.ID), 0, maxPhotoAssetRead)
+	}
+	if (a.ID == "" || isNotFound(err)) && a.N > 0 {
+		chunk, err = s.store.GetAsset(ctx, did, legacyArtifactAssetID(a.N), 0, maxPhotoAssetRead)
+	} else if a.ID == "" {
 		return "", nil, nil
 	}
-	return string(a.Mime), chunk.Data, err
+	if err != nil {
+		if isNotFound(err) {
+			return "", nil, nil
+		}
+		return "", nil, err
+	}
+	mime := string(a.Mime)
+	if mime == "" {
+		mime = chunk.Ref.MIME
+	}
+	return mime, chunk.Data, nil
 }

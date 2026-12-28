@@ -1080,3 +1080,164 @@ func TestRestoreFileRejectsLibpqInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestDRBackupExplicitDatabaseURLIsolatesDefaultHome(t *testing.T) {
+	sentinelHome := t.TempDir()
+	sentinelHubKey, err := secretkey.Fresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentinelMgrKey, err := secretkey.Fresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sentinelHome, "hub.json"), []byte(`{"listen":"127.0.0.1:9999","token":"sentinel-tok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := secretkey.WriteKeys(filepath.Join(sentinelHome, "secret.key"), sentinelHubKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sentinelHome, "tls"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sentinelHome, "tls", "hub.crt"), []byte("sentinel-cert"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sentinelHome, "tls", "hub.key"), []byte("sentinel-private-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgrDir := filepath.Join(sentinelHome, "managers", "assistant")
+	if err := os.MkdirAll(mgrDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgrDir, "manager.json"), []byte(`{"database_url":"postgres://127.0.0.1:5432/local_mgr"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := secretkey.WriteKeys(filepath.Join(mgrDir, "secret.key"), sentinelMgrKey); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PERSONA_HOME", sentinelHome)
+
+	origCheck := checkDRBackupClient
+	origDump := dumpDRDatabase
+	t.Cleanup(func() {
+		checkDRBackupClient = origCheck
+		dumpDRDatabase = origDump
+	})
+	checkDRBackupClient = func(backup.Target, string) error { return nil }
+	dumpDRDatabase = func(_ context.Context, target backup.Target, staging, dumpRel string) (drDatabaseEntry, error) {
+		if err := writeFile0600(filepath.Join(staging, filepath.FromSlash(dumpRel)), func(w io.Writer) error {
+			_, err := w.Write([]byte("PGDMP-stub-" + target.Part))
+			return err
+		}); err != nil {
+			return drDatabaseEntry{}, err
+		}
+		tables := map[string]int64{"hub_settings": 1, "hub_dr_quarantine": 1}
+		if target.Part == "manager" {
+			tables = map[string]int64{"manager_writer_leases": 1, "manager_dr_quarantine": 1}
+		}
+		return drDatabaseEntry{
+			Part:          target.Part,
+			Database:      target.Database,
+			ServerVersion: "16.0",
+			DumpPath:      dumpRel,
+			Watermark: db.DRWatermark{
+				Part:        target.Part,
+				SchemaCount: 1,
+				TableRows:   tables,
+			},
+		}, nil
+	}
+
+	workDir := t.TempDir()
+	drKeyPath := filepath.Join(workDir, "dr.key")
+	if _, err := generateKeyFile(drKeyPath, false); err != nil {
+		t.Fatal(err)
+	}
+
+	readManifest := func(t *testing.T, archivePath string) *drManifest {
+		t.Helper()
+		af, err := openArchive0600(archivePath)
+		if err != nil {
+			t.Fatalf("openArchive0600(%s): %v", archivePath, err)
+		}
+		defer af.Close()
+		tarPath := filepath.Join(t.TempDir(), "out.tar")
+		if err := writeFile0600(tarPath, func(w io.Writer) error {
+			_, err := decryptStream(w, af, keySpec{keyFile: drKeyPath})
+			return err
+		}); err != nil {
+			t.Fatalf("decryptStream(%s): %v", archivePath, err)
+		}
+		m, err := extractAndVerifyTar(tarPath, filepath.Join(t.TempDir(), "extracted"))
+		if err != nil {
+			t.Fatalf("extractAndVerifyTar(%s): %v", archivePath, err)
+		}
+		return m
+	}
+
+	assertNoRuntimeMembers := func(t *testing.T, label string, m *drManifest) {
+		t.Helper()
+		if m.HubKeyFingerprint != "" || m.ManagerKeyFingerprint != "" || len(m.TLSCerts) != 0 {
+			t.Fatalf("%s bundled default PERSONA_HOME key/TLS metadata: hub_fp=%q mgr_fp=%q tls=%v", label, m.HubKeyFingerprint, m.ManagerKeyFingerprint, m.TLSCerts)
+		}
+		for _, f := range m.Files {
+			if strings.HasPrefix(f.Path, "runtime/") {
+				t.Fatalf("%s bundled unexpected runtime member %q from default PERSONA_HOME", label, f.Path)
+			}
+		}
+	}
+
+	// 1. CLI hub-only backup with explicit --database-url and no --home must not bundle default PERSONA_HOME secrets.
+	var out, errOut bytes.Buffer
+	hubOnlyArchive := filepath.Join(workDir, "hub-only.psdr")
+	if err := Run(t.Context(), []string{
+		"backup", "--database-url", "postgres://127.0.0.1:5432/remote_hub",
+		"--output", hubOnlyArchive, "--key-file", drKeyPath,
+	}, &out, &errOut); err != nil {
+		t.Fatalf("hub-only dr backup failed: %v stderr=%s", err, errOut.String())
+	}
+	assertNoRuntimeMembers(t, "hub-only CLI backup", readManifest(t, hubOnlyArchive))
+
+	// 2. CLI dual-DB backup with explicit URLs and no --home must also not bundle default PERSONA_HOME secrets.
+	out.Reset()
+	errOut.Reset()
+	dualArchive := filepath.Join(workDir, "dual.psdr")
+	if err := Run(t.Context(), []string{
+		"backup", "--database-url", "postgres://127.0.0.1:5432/remote_hub",
+		"--manager-database-url", "postgres://127.0.0.1:5432/remote_mgr",
+		"--output", dualArchive, "--key-file", drKeyPath,
+	}, &out, &errOut); err != nil {
+		t.Fatalf("dual dr backup failed: %v stderr=%s", err, errOut.String())
+	}
+	assertNoRuntimeMembers(t, "dual CLI backup", readManifest(t, dualArchive))
+
+	// 3. Direct createBackup with default home and homeExplicit=false must also isolate default PERSONA_HOME.
+	directArchive := filepath.Join(workDir, "direct.psdr")
+	if _, err := createBackup(t.Context(), backupOpts{
+		targetOpts: targetOpts{
+			home:        sentinelHome,
+			databaseURL: "postgres://127.0.0.1:5432/remote_hub",
+		},
+		output: directArchive,
+		key:    keySpec{keyFile: drKeyPath},
+	}); err != nil {
+		t.Fatalf("direct createBackup failed: %v", err)
+	}
+	assertNoRuntimeMembers(t, "direct createBackup", readManifest(t, directArchive))
+
+	// 4. Explicit --home (even equal to PERSONA_HOME) alongside --database-url must still bundle runtime artifacts.
+	out.Reset()
+	errOut.Reset()
+	explicitHomeArchive := filepath.Join(workDir, "explicit-home.psdr")
+	if err := Run(t.Context(), []string{
+		"backup", "--home", sentinelHome, "--database-url", "postgres://127.0.0.1:5432/remote_hub",
+		"--output", explicitHomeArchive, "--key-file", drKeyPath,
+	}, &out, &errOut); err != nil {
+		t.Fatalf("explicit --home dr backup failed: %v stderr=%s", err, errOut.String())
+	}
+	mExplicit := readManifest(t, explicitHomeArchive)
+	if mExplicit.HubKeyFingerprint != secretkey.Fingerprint(sentinelHubKey) || mExplicit.TLSCerts["hub.crt"] == "" {
+		t.Fatalf("explicit --home backup did not bundle expected runtime artifacts: hub_fp=%q tls=%v", mExplicit.HubKeyFingerprint, mExplicit.TLSCerts)
+	}
+}

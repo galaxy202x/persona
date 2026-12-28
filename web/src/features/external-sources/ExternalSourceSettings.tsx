@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
+import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { Button } from "../../ui/atoms";
 import { Group, Row } from "../../views/settings/SettingsParts";
 import {
@@ -45,9 +46,13 @@ export function channelChoices(provider: string | undefined, accounts: ExternalS
 }
 
 export function ExternalSourceSettings({ manager, provider, channel, accounts, copy }: ExternalSourceSettingsProps) {
-  const scopeKey = JSON.stringify([manager, provider ?? "", channel ?? ""]);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([owner, manager, provider ?? "", channel ?? ""]);
   const [editingScope, setEditingScope] = useState<string | null>(null);
   const editing = editingScope === scopeKey;
+  useEffect(() => {
+    setEditingScope((cur) => (cur === scopeKey ? cur : null));
+  }, [scopeKey]);
 
   const summary = useExternalBindingSummary(manager, provider, channel);
   const { bindings } = useMemo(() => normalizeExternalBindingSummary(summary.data), [summary.data]);
@@ -61,10 +66,10 @@ export function ExternalSourceSettings({ manager, provider, channel, accounts, c
         <Group title={copy?.channelDefaultsTitle ?? t("external-sources.channel_defaults")} footer={copy?.channelHint ?? t("external-sources.channel_hint")}>
           {provider
             ? <Row label={providerLabel(provider)} wrapHint>
-                <Button tone="quiet" className="min-h-11" icon="pencil" onClick={() => setEditingScope(scopeKey)}>{t("external-sources.edit_defaults")}</Button>
+                <Button tone="quiet" className="min-h-11" icon="pencil" onClick={() => setEditingScope(credentialOwner() === owner ? scopeKey : null)}>{t("external-sources.edit_defaults")}</Button>
               </Row>
             : <div className="px-4 py-2">
-                <Button tone="quiet" className="min-h-11" icon="pencil" onClick={() => setEditingScope(scopeKey)}>{t("external-sources.edit_defaults")}</Button>
+                <Button tone="quiet" className="min-h-11" icon="pencil" onClick={() => setEditingScope(credentialOwner() === owner ? scopeKey : null)}>{t("external-sources.edit_defaults")}</Button>
               </div>}
         </Group>
       )}
@@ -79,6 +84,7 @@ export function ExternalSourceSettings({ manager, provider, channel, accounts, c
       />
       {editing && (
         <ChannelDefaultsDialog
+          key={scopeKey}
           manager={manager}
           provider={provider}
           channel={channel}

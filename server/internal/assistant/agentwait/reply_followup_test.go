@@ -32,7 +32,7 @@ func TestReplyWakeSetPolicyPreservesDeadlineAndUsesNewIntervalNext(t *testing.T)
 }
 
 func TestHandledBookEpochIsGlobalAndMonotonic(t *testing.T) {
-	var book HandledBook
+	var book handledBook
 	first := book.NextEpoch()
 	for i := 0; i < 5; i++ {
 		if next := book.NextEpoch(); next <= first {

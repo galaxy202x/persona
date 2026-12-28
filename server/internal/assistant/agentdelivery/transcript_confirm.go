@@ -2,6 +2,7 @@ package agentdelivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -16,6 +17,14 @@ func RelayWords(s string) string {
 	return strings.TrimSpace(compat.StripContextBlocks(s, "", true))
 }
 
+// RelayMatchWords matches approval results against the original answer without its wrapper.
+func RelayMatchWords(rendered, original string, approvalResult bool) string {
+	if approvalResult {
+		return RelayWords(original)
+	}
+	return RelayWords(rendered)
+}
+
 // RelayTranscriptPageParams starts at the latest turns and uses an exclusive sequence cursor for older items.
 func RelayTranscriptPageParams(sessionID string, beforeSeq int) map[string]any {
 	if beforeSeq == 0 {
@@ -23,6 +32,9 @@ func RelayTranscriptPageParams(sessionID string, beforeSeq int) map[string]any {
 	}
 	return map[string]any{"session_id": sessionID, "before_seq": beforeSeq, "limit": 200, "lazy_images": true}
 }
+
+// ErrRelayScanPending means a bounded pass made progress but needs another batch.
+var ErrRelayScanPending = errors.New("transcript verification truncated")
 
 // ConfirmRelayTranscript reads backward until it finds the relay or covers the attempt window.
 // It returns an error when a read fails or the scan cannot cover that window.
@@ -35,12 +47,30 @@ func ConfirmRelayTranscript(
 	maxPages int,
 	fetch func(ctx context.Context, page, beforeSeq int) (items []proto.Item, hasMore bool, err error),
 ) (bool, error) {
+	var start, end int
+	return ScanRelayTranscript(ctx, onceID, from, text, want, todoDeliveryID, triedAt, clockSlack,
+		approvalResult, fromConversation, maxPages, &start, &end, fetch)
+}
+
+// ScanRelayTranscript resumes a pass over append-only history. Read the tail
+// first on every batch so an item appended between checks cannot be skipped.
+func ScanRelayTranscript(
+	ctx context.Context,
+	onceID, from, text, want, todoDeliveryID string,
+	triedAt time.Time,
+	clockSlack time.Duration,
+	approvalResult, fromConversation bool,
+	maxPages int,
+	start, end *int,
+	fetch func(ctx context.Context, page, beforeSeq int) (items []proto.Item, hasMore bool, err error),
+) (bool, error) {
 	if maxPages <= 0 {
 		maxPages = 5
 	}
 	cutoff := triedAt.Add(-clockSlack)
-	var beforeSeq int
-	for page := range maxPages {
+	var beforeSeq, newest int
+	final := false
+	for page := 0; page < maxPages || final; page++ {
 		if page > 0 {
 			if err := ctx.Err(); err != nil {
 				return false, err
@@ -49,6 +79,9 @@ func ConfirmRelayTranscript(
 		items, hasMore, err := fetch(ctx, page, beforeSeq)
 		if err != nil {
 			return false, err
+		}
+		if page == 0 && len(items) > 0 {
+			newest = items[len(items)-1].Seq
 		}
 		sawOlder := false
 		for _, it := range items {
@@ -99,7 +132,19 @@ func ConfirmRelayTranscript(
 				return true, nil
 			}
 		}
-		if !hasMore || sawOlder {
+		// A late echo can arrive while older pages are in flight. Check the
+		// tail once more and never conclude absence across an unseen gap.
+		if final {
+			if len(items) == 0 || items[len(items)-1].Seq < newest || (hasMore && items[0].Seq > newest+1) {
+				return false, errors.New("transcript tail changed during verification")
+			}
+			return false, nil
+		}
+		if !hasMore || sawOlder || len(items) > 0 && items[0].Seq == 1 {
+			if page > 0 {
+				final, beforeSeq = true, 0
+				continue
+			}
 			return false, nil
 		}
 		if len(items) == 0 {
@@ -109,13 +154,15 @@ func ConfirmRelayTranscript(
 		if oldestSeq <= 0 {
 			return false, fmt.Errorf("transcript verification invalid cursor before %s (seq=%d)", triedAt.Format(time.RFC3339), oldestSeq)
 		}
-		if oldestSeq == 1 {
-			return false, nil
-		}
 		if beforeSeq > 0 && oldestSeq >= beforeSeq {
 			return false, fmt.Errorf("transcript verification cursor stalled before %s (seq=%d)", triedAt.Format(time.RFC3339), oldestSeq)
 		}
 		beforeSeq = oldestSeq
+		// Skip only a contiguous range already covered by this pass.
+		if *start > 1 && *start < oldestSeq && oldestSeq <= *end && *end <= newest {
+			beforeSeq = *start
+		}
 	}
-	return false, fmt.Errorf("transcript verification truncated before %s (has_more)", triedAt.Format(time.RFC3339))
+	*start, *end = beforeSeq, newest
+	return false, fmt.Errorf("%w before %s (has_more)", ErrRelayScanPending, triedAt.Format(time.RFC3339))
 }

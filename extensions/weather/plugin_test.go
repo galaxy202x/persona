@@ -186,7 +186,7 @@ func TestConnector(t *testing.T) {
 			t.Fatalf("tool %v", tool)
 		}
 	}
-	if !slices.Equal(names, []string{"weather_now", "weather_forecast", "weather_air", "weather_pollen", "weather_outings"}) {
+	if !slices.Equal(names, []string{"weather_now", "weather_forecast", "weather_air", "weather_pollen", "weather_outings", "weather_itinerary"}) {
 		t.Fatalf("tools %v", names)
 	}
 	res, err := call("tools.call", `{"contribution": "weather", "name": "weather_now", "args": {}}`)

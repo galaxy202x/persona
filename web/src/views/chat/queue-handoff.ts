@@ -363,21 +363,33 @@ export function partitionPendingForRender<T extends HandoffTrackable>(
 }
 
 /** The strip of an interactive Claude Code, whose session queue is empty: this page's sends, and what still waits from
- *  elsewhere or from before a reload (`waiting`, SessionCapabilities.queue_withdraw), in the order they go in. */
-export function withWaitingInputs<T extends QueueEntry & Pick<HandoffTrackable, "posting">>(
+ *  elsewhere or from before a reload (`waiting`, SessionCapabilities.queue_withdraw), in the order they go in. A waiting
+ *  entry the server names by client_msg_id is positive queue evidence: a matching local row becomes `queued` even when
+ *  the send reply carried no queue receipt. */
+export function withWaitingInputs<T extends QueueEntry & Pick<HandoffTrackable, "posting" | "queued">>(
   optimistic: T[],
   waiting: readonly { client_msg_id: string; text: string }[] | undefined,
   known: ReadonlySet<string>,
 ): (T | WaitingEntry)[] {
-  if (!waiting?.some((w) => !known.has(w.client_msg_id))) return optimistic;
+  if (!waiting?.length) return optimistic;
   const ids = new Set(waiting.map((w) => w.client_msg_id));
   const local = new Map(optimistic.map((p) => [p.id, p]));
+  let changed = false;
+  const waitingRows: (T | WaitingEntry)[] = [];
+  for (const { client_msg_id: id, text } of waiting) {
+    const own = local.get(id);
+    if (own) {
+      if (own.queued !== true) changed = true;
+      waitingRows.push(own.queued === true ? own : { ...own, queued: true });
+    } else if (!known.has(id)) {
+      changed = true;
+      waitingRows.push({ id, raw: text, queued: true, posting: false });
+    }
+  }
+  if (!changed) return optimistic;
   return [
     ...optimistic.filter((p) => !ids.has(p.id) && !p.posting),
-    ...waiting.flatMap(({ client_msg_id: id, text }): (T | WaitingEntry)[] => {
-      const own = local.get(id);
-      return own ? [own] : known.has(id) ? [] : [{ id, raw: text, queued: true, posting: false }];
-    }),
+    ...waitingRows,
     ...optimistic.filter((p) => !ids.has(p.id) && p.posting),
   ];
 }

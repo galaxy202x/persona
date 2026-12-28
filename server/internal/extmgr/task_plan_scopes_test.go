@@ -76,7 +76,7 @@ func TestTasksPlanNamedOnlyScopeEnforcement(t *testing.T) {
 		{"POST /api/v1/task-plans/{id}/start", "/api/v1/task-plans/plan_1/start"},
 		{"POST /api/v1/task-plans/{id}/dismiss", "/api/v1/task-plans/plan_1/dismiss"},
 		{"POST /api/v1/task-plans/{id}/workspace-preview", "/api/v1/task-plans/plan_1/workspace-preview"},
-		{"POST /api/v1/todos/{id}/backend-workspace/start", "/api/v1/todos/todo_1/backend-workspace/start"},
+		{"POST /api/v1/tasks/{id}/backend-workspace/start", "/api/v1/tasks/todo_1/backend-workspace/start"},
 		{"POST /api/v1/sessions", "/api/v1/sessions"},
 	}
 	for _, rt := range forbiddenForPlanner {

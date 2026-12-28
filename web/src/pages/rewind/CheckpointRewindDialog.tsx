@@ -1,6 +1,6 @@
 // Read-only checkpoint file diff preview + confirmation dialog for "Code and conversation (checkpoint)" rewind.
 // Loaded lazily off the first screen on demand so FIRST_SCREEN_BUDGET adds zero bytes.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import type { CheckpointPreview } from "../../lib/rewind";
@@ -40,6 +40,25 @@ export default function CheckpointRewindDialog({
   const [expanded, setExpanded] = useState(true);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState("");
+  const runningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const confirmGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      confirmGenRef.current++;
+      runningRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    confirmGenRef.current++;
+    runningRef.current = false;
+    setRunning(false);
+    setRunError("");
+  }, [open, mid, sid, turn]);
 
   useEffect(() => {
     if (!open || turn <= 0) return;
@@ -63,17 +82,24 @@ export default function CheckpointRewindDialog({
     : t("rewind.checkpoint_detail_empty", { turn });
 
   const close = () => {
-    if (!running) onClose();
+    if (!running && !runningRef.current) onClose();
   };
 
   const confirm = async () => {
-    if (running) return;
+    if (running || runningRef.current) return;
+    const gen = ++confirmGenRef.current;
+    runningRef.current = true;
     setRunning(true);
     setRunError("");
     try {
       await onConfirm();
+      if (!mountedRef.current || confirmGenRef.current !== gen) return;
+      runningRef.current = false;
+      setRunning(false);
       onClose();
     } catch (e: unknown) {
+      if (!mountedRef.current || confirmGenRef.current !== gen) return;
+      runningRef.current = false;
       setRunError(e instanceof Error ? e.message : errorText(e));
       setRunning(false);
     }

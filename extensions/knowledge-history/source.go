@@ -240,6 +240,16 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 		return fmt.Errorf("backup before the import: %w", err)
 	}
 	d.log(logLine{Event: "backup", Result: "ok", historyReason: NewReason("backup", "file", filepath.Base(path))})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e, err = d.assets(ctx)
+	if err != nil || e.ReadOnly() {
+		return nil
+	}
+	if _, stopped := readStop(e); stopped || !d.cfg(ctx).On() {
+		return nil
+	}
 	// A connector may have changed capabilities during backup. Keep the original snapshot if refresh fails or omits a source.
 	if latest, err := d.src.Archives(ctx); err == nil {
 		for _, info := range latest {
@@ -247,7 +257,24 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 		}
 	}
 	for _, i := range order {
-		src := approved[i]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		e, err = d.assets(ctx)
+		if err != nil || e.ReadOnly() {
+			return nil
+		}
+		if _, stopped := readStop(e); stopped {
+			return nil
+		}
+		latestCfg := d.cfg(ctx)
+		if !latestCfg.On() {
+			return nil
+		}
+		src, ok := latestCfg.Source(approved[i].Name)
+		if !ok {
+			continue
+		}
 		info := infos[src.Name]
 		if !info.History {
 			d.setStatus(src.Name, func(st *sourceStatus) {

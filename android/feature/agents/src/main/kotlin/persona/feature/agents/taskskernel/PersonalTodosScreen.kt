@@ -83,14 +83,15 @@ fun PersonalTodosScreen(
     onOpenSession: (SessionKey) -> Unit,
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    openCalendar: Boolean = false,
 ) {
     val listRead by controller.store.list.collectAsStateWithLifecycle()
     val calendarRead by controller.store.calendar.collectAsStateWithLifecycle()
     val busy by controller.busy.collectAsStateWithLifecycle()
-    var viewMode by rememberSaveable { mutableStateOf(PersonalTodosViewMode.List) }
+    var viewMode by rememberSaveable { mutableStateOf(if (openCalendar) PersonalTodosViewMode.Calendar else PersonalTodosViewMode.List) }
     var filter by rememberSaveable { mutableStateOf(PersonalTodoFilter.Active) }
     var query by rememberSaveable { mutableStateOf("") }
-    var calendarMode by rememberSaveable { mutableStateOf(CalendarMode.Week) }
+    var calendarMode by rememberSaveable { mutableStateOf(if (openCalendar) CalendarMode.Day else CalendarMode.Week) }
     var calendarAnchorText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var calendarShowDone by rememberSaveable { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }

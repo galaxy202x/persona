@@ -18,7 +18,7 @@ import (
 // RecordingProvider is the recording module's write side for this knowledge base; never nil (recordingwire.NoProvider
 // without the module).
 func (e *Engine) RecordingProvider() recordingwire.Provider {
-	if e.recordings == nil {
+	if !e.recordingSupplied() {
 		return recordingwire.NoProvider{}
 	}
 	return e.recordings
@@ -112,6 +112,13 @@ func urlDocToken(raw string) string {
 	return last
 }
 
+// recordingSupplied reports whether the recording module is there now. A provider hooked before the extension that
+// supplies recording was loaded says so itself.
+func (e *Engine) recordingSupplied() bool {
+	p, asks := e.recordings.(interface{ Supplied() bool })
+	return e.recordings != nil && (!asks || p.Supplied())
+}
+
 // HookRecording wires a writable engine before it is published. The writers need the store's previous
 // provider during construction so they can reuse its audio state when settings change.
 func (e *Engine) HookRecording(hook func(recordingwire.Core, recordingwire.WritersInCore, recordingwire.OtherDayRecaps) recordingwire.Hooks) {
@@ -162,7 +169,7 @@ const RetentionWithoutRecordingModule = true
 // retentionRuns says whether this retention round runs: always with the module, and without it as
 // RetentionWithoutRecordingModule decides.
 func (e *Engine) retentionRuns() bool {
-	return e.recordings != nil || RetentionWithoutRecordingModule
+	return e.recordingSupplied() || RetentionWithoutRecordingModule
 }
 
 // PausedModuleOff is Detail.Paused and Entry.Paused of a recording whose stored state is in flight while nothing can
@@ -175,7 +182,7 @@ const PausedModuleOff = "module_off"
 // and never stored: meta.json and meeting.json stay as they are, and the module takes the recording up from the
 // same stored fields when it is back. A read-only knowledge base says nothing: nothing settles there either way.
 func (e *Engine) recordingPaused(r *Recording) string {
-	if e.recordings != nil || r == nil || r.Trimmed() || e.Store == nil || e.Store.ReadOnly() {
+	if e.recordingSupplied() || r == nil || r.Trimmed() || e.Store == nil || e.Store.ReadOnly() {
 		return ""
 	}
 	if t := hubTranscription(r); t != nil && !t.Done() {

@@ -391,21 +391,14 @@ data class ExtensionNodeRuntime(
 )
 
 /**
- * What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
- * permissions, or to register agents through the computer's runtime socket.
+ * What the program on computers asks for there: hosts it reaches, files outside its data directory, or macOS's
+ * privacy permissions.
  */
 @Serializable
 data class ExtensionNodePermissions(
     val network: List<String>? = null,
     val files: Boolean? = null,
     @SerialName("macos_privacy") val macosPrivacy: Boolean? = null,
-    /**
-     * Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
-     * socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
-     * runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
-     * extension-namespaced runtime id and cannot claim a built-in family.
-     */
-    @SerialName("agent_runtimes") val agentRuntimes: Boolean? = null,
 )
 
 @Serializable

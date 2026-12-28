@@ -141,7 +141,7 @@ func (n *Node) stoppedOrcaShell(id, pane string, owner *orcaTerminalOwner) bool 
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for sid, a := range n.agents {
+	for sid, a := range n.panes.Agents() {
 		if sid == id || a.PaneID == pane {
 			return false
 		}
@@ -323,7 +323,7 @@ func (n *Node) closeOrcaTaskSpace(ctx context.Context, task, workspace string) (
 		return orca.TaskSpaceCloseResult{}, err
 	}
 	n.mu.Lock()
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		if a.PaneID != "" && members[a.PaneID] {
 			n.mu.Unlock()
 			return orca.TaskSpaceCloseResult{}, refusal(taskSpaceBusyCode, "an Agent in this Orca task is still running", nil)

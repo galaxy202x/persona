@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -53,10 +54,12 @@ func TestReadOnlyCommandsLeaveNothingRunning(t *testing.T) {
 		"codex path":          func(ctx context.Context) { n.codexStartCLI(ctx, []string{"codex"}, nil, nil, home) },
 		"launcher list":       func(ctx context.Context) { _, _ = scanLaunchers(ctx) },
 		"claude sign-in":      func(ctx context.Context) { _, _ = n.claudeAuthStatusRun(ctx, "claude", "claude", "", false) },
-		"codex sign-in":       func(ctx context.Context) { codexLoginStatusDetail(ctx, proto.OwnServiceState{}) },
-		"cursor sign-in":      func(ctx context.Context) { n.cursorNativeNotLoggedIn(ctx) },
-		"claude version":      func(ctx context.Context) { claudeProbe(ctx) },
-		"shell proxy":         func(ctx context.Context) { readShellProxy(ctx) },
+		"codex sign-in": func(ctx context.Context) {
+			_, _ = codex.LoginStatusDetail(ctx, proto.OwnServiceState{}, runtime.GOOS, runLoginShellScript)
+		},
+		"cursor sign-in": func(ctx context.Context) { n.cursorNativeNotLoggedIn(ctx) },
+		"claude version": func(ctx context.Context) { claudeProbe(ctx) },
+		"shell proxy":    func(ctx context.Context) { readShellProxy(ctx) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			_ = os.Remove(started)

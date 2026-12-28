@@ -97,6 +97,8 @@ type Source struct {
 	cursors    map[string]string // committed (State.Cursors)
 	pending    map[string]string // advanced by this pass, committed at End
 	rewritten  map[string]bool   // agent cursors reset by a transcript rewrite this pass (by cursorKey)
+	rewriteGen map[string]uint64 // ItemsCache rewrite generation per rewritten agent cursor (by cursorKey)
+	emptyAgent map[string]bool   // agent unit refs ("agents/<m>/<id>") read completely with 0 lines this pass
 	status     map[string]*entry.SourceStatus
 	counted    map[string]bool // "<code>|<ref>@<day>": a unit counted once per pass
 	sessions   map[string]hubapi.Session
@@ -124,6 +126,9 @@ type Source struct {
 	private    map[string]bool // recordings marked private
 	srcOf      map[string]string
 	days       map[string]wire.KBDayResult
+
+	agentAliases map[string]bool // physical refs superseded by a logical root
+	itemOrigins  map[string]hubapi.ItemsOrigin
 }
 
 type sessionDiag struct {
@@ -396,6 +401,61 @@ func (s *Source) RewrittenAgentRefs() []string {
 	return out
 }
 
+// UnitTruncated reports whether an agent unit ("agents/<machine>/<session>") was read with a truncated page this pass.
+func (s *Source) UnitTruncated(ref string) bool {
+	id, ok := strings.CutPrefix(ref, KindAgents+"/")
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.diag[id].truncated
+}
+
+// EmptyAgentRefs returns the agent unit refs ("agents/<machine>/<session>") read completely (not truncated)
+// with zero lines for this pass's day.
+func (s *Source) EmptyAgentRefs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.emptyAgent) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.emptyAgent))
+	for ref := range s.emptyAgent {
+		out = append(out, ref)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CommitRewrites notifies the shared ItemsCache that this pass durably committed its post-rewrite
+// positions. When refs is nil, every rewritten agent unit from this pass is committed; otherwise only
+// the refs present in refs (each "agents/<machine>/<session>") are committed.
+func (s *Source) CommitRewrites(refs map[string]bool) {
+	if s == nil || s.items == nil {
+		return
+	}
+	s.mu.Lock()
+	gens := maps.Clone(s.rewriteGen)
+	reader := s.reader
+	s.mu.Unlock()
+	for k, gen := range gens {
+		if gen == 0 {
+			continue
+		}
+		id, ok := strings.CutPrefix(k, entry.SrcAgent+"/")
+		if !ok {
+			continue
+		}
+		if refs != nil && !refs[KindAgents+"/"+id] {
+			continue
+		}
+		if machine, session, ok := strings.Cut(id, "/"); ok {
+			s.items.CommitRewrite(reader, machine, session, gen, "")
+		}
+	}
+}
+
 // LogItemReads logs how much was read of the agent sessions' items since the last call.
 func (s *Source) LogItemReads(day string) {
 	s.mu.Lock()
@@ -408,6 +468,8 @@ func (s *Source) LogItemReads(day string) {
 func (s *Source) reset() {
 	s.pending = map[string]string{}
 	s.rewritten = map[string]bool{}
+	s.rewriteGen = map[string]uint64{}
+	s.emptyAgent = map[string]bool{}
 	s.counted = map[string]bool{}
 	s.sessions = map[string]hubapi.Session{}
 	s.seen = map[string]store.SeenSession{}
@@ -415,6 +477,8 @@ func (s *Source) reset() {
 	s.first = map[string]string{}
 	s.diag = map[string]sessionDiag{}
 	s.fromHist = map[string]bool{}
+	s.agentAliases = map[string]bool{}
+	s.itemOrigins = map[string]hubapi.ItemsOrigin{}
 	s.hist = nil
 	s.folds = map[string]*ItemsView{}
 	s.cards = map[string][]hubapi.Interaction{}
@@ -530,6 +594,15 @@ func (s *Source) End(st *store.State, day string, units int) {
 			st.Cursors[k] = v
 		}
 	}
+	if s.items != nil && len(s.rewriteGen) > 0 {
+		for k, gen := range s.rewriteGen {
+			if id, ok := strings.CutPrefix(k, entry.SrcAgent+"/"); ok {
+				if machine, session, ok := strings.Cut(id, "/"); ok {
+					s.items.CommitRewrite(s.reader, machine, session, gen, st.Cursors[k])
+				}
+			}
+		}
+	}
 	if len(s.listed) > 0 && st.SeenSessions == nil {
 		st.SeenSessions = map[string]*store.SeenSession{}
 	}
@@ -626,6 +699,8 @@ func (s *Source) End(st *store.State, day string, units int) {
 	}
 	s.pending = map[string]string{}
 	s.rewritten = map[string]bool{}
+	s.rewriteGen = map[string]uint64{}
+	s.emptyAgent = map[string]bool{}
 }
 
 // baseRows are the sources card's rows that are always there (S8 has a row per connected source as it is read).
@@ -1107,6 +1182,9 @@ func (s *Source) Day(ctx context.Context, chat, day string) (wire.KBDayResult, e
 			s.recordSent(chat, day, r)
 		}
 		return r, err
+	}
+	if kind == KindAgents && s.agentAlias(ctx, id) {
+		return wire.KBDayResult{}, kbsrc.ErrNotFound
 	}
 	s.mu.Lock()
 	r, ok := s.days[chat+"@"+day]

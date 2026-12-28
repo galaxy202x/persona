@@ -96,7 +96,7 @@ func (c *Client) PollQR(ctx context.Context, code, verifyCode, base string, wait
 	start := c.clock()
 	out, err := c.call(ctx, http.MethodGet, "ilink/bot/get_qrcode_status?"+q.Encode(), nil, false, wait, b)
 	if err != nil {
-		if c.isLongPollTimeout(err, c.clock().Sub(start)) {
+		if c.isLongPollTimeout(ctx, err, c.clock().Sub(start)) {
 			return QRStatus{State: QRWaiting}, nil
 		}
 		return QRStatus{}, err

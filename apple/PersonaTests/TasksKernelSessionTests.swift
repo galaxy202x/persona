@@ -1033,6 +1033,7 @@ struct TasksKernelSessionTests {
         #expect(title(.needsYou, .tool) == String(localized: "Approve action [Tasks Kernel]"))
         #expect(title(.needsYou, .secret) == String(localized: "Password or key [Tasks Kernel]"))
         #expect(title(.needsYou, .form) == String(localized: "Fill in form [Tasks Kernel]"))
+        #expect(title(.needsYou, .terminal) == String(localized: "Answer in its terminal [Tasks Kernel]"))
         #expect(title(.needsYou, nil) == fallback)
         #expect(title(.needsYou, .unknown("future_kind")) == fallback)
         #expect(title(.working, .plan) == TasksKernelFormat.phaseTitle(.working))

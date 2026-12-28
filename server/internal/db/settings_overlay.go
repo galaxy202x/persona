@@ -40,9 +40,10 @@ func (d *DB) EnableProbationOverlay(allowedKeys ...string) {
 	}
 	allowed := make(map[string]struct{}, len(allowedKeys))
 	for _, k := range allowedKeys {
-		// TodoStagesKey must never be buffered. Selected reads and fenced
-		// writes with companion keys share the durable stage map.
-		if k != "" && k != ManagerWriterLeaseKey && k != TodoStagesKey && !isHubKey(k) {
+		// TodoStagesKey and HealthSettingProtected keys must never be buffered:
+		// selected reads, companion-key writes, and the Health write fence share
+		// the durable database state.
+		if k != "" && k != ManagerWriterLeaseKey && k != TodoStagesKey && !isHubKey(k) && !HealthSettingProtected(k) {
 			allowed[k] = struct{}{}
 		}
 	}
@@ -164,7 +165,7 @@ func (o *settingsOverlay) lookup(key string) (settingsOverlayEntry, bool) {
 }
 
 func (o *settingsOverlay) isWritable(key string) bool {
-	if !o.active.Load() {
+	if !o.active.Load() || HealthSettingProtected(key) {
 		return false
 	}
 	o.mu.RLock()
@@ -175,7 +176,7 @@ func (o *settingsOverlay) isWritable(key string) bool {
 }
 
 func (o *settingsOverlay) writableLocked(key string) bool {
-	if !o.active.Load() || o.sealing {
+	if !o.active.Load() || o.sealing || HealthSettingProtected(key) {
 		return false
 	}
 	_, ok := o.allowed[key]
@@ -235,7 +236,7 @@ func (o *settingsOverlay) tryPutMany(keys []string, raws [][]byte) bool {
 		return false
 	}
 	for _, k := range keys {
-		if _, ok := o.allowed[k]; !ok {
+		if !o.writableLocked(k) {
 			return false
 		}
 	}
@@ -509,7 +510,7 @@ func (d *DB) overlayCompareSettingsRevisions(ctx context.Context, expected map[s
 	}
 	for i, key := range keys {
 		if raws[i] != nil {
-			if _, ok := o.allowed[key]; !ok {
+			if !o.writableLocked(key) {
 				return nil, false, false, nil
 			}
 		}

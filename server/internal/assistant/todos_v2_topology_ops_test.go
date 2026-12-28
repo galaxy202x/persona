@@ -335,9 +335,9 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		}}
 		s.todos.mu.Unlock()
 
-		w := doTopologyHTTP(s, "", http.MethodPost, "/api/v1/todos/"+target.ID+"/merge", `{"source_id":"`+source.ID+`"}`)
-		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "active agent") {
-			t.Fatalf("expected 409 active agent refusal, got %d: %s", w.Code, w.Body.String())
+		_, err := s.mergeTodos(ctx, target.ID, todoMergeRequest{SourceID: source.ID})
+		if err == nil || !strings.Contains(err.Error(), "active agent") {
+			t.Fatalf("expected active agent refusal, got %v", err)
 		}
 		srcCheck, _ := s.todoNow(source.ID)
 		if srcCheck.DoneAt != nil {
@@ -345,9 +345,8 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		}
 
 		// With force_with_active_agent=true it succeeds.
-		w = doTopologyHTTP(s, "", http.MethodPost, "/api/v1/todos/"+target.ID+"/merge", `{"source_id":"`+source.ID+`","force_with_active_agent":true}`)
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200 with force_with_active_agent=true, got %d: %s", w.Code, w.Body.String())
+		if _, err := s.mergeTodos(ctx, target.ID, todoMergeRequest{SourceID: source.ID, ForceWithActiveAgent: true}); err != nil {
+			t.Fatalf("expected forced merge to succeed, got %v", err)
 		}
 		srcAfter, _ := s.todoNow(source.ID)
 		if srcAfter.DoneAt == nil || !srcAfter.Cancelled() {
@@ -361,9 +360,9 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		child, _ := s.createPlainTodo(ctx, "Child", "", db.TodoEdit{PartOf: &parent.ID}, nil)
 
 		// Merging parent (source) into child (target) would create a cycle.
-		w := doTopologyHTTP(s, "", http.MethodPost, "/api/v1/todos/"+child.ID+"/merge", `{"source_id":"`+parent.ID+`"}`)
-		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "descendant") {
-			t.Fatalf("expected 409 cycle refusal, got %d: %s", w.Code, w.Body.String())
+		_, err := s.mergeTodos(ctx, child.ID, todoMergeRequest{SourceID: parent.ID})
+		if err == nil || !strings.Contains(err.Error(), "descendant") {
+			t.Fatalf("expected cycle refusal mentioning descendant, got %v", err)
 		}
 	})
 }
@@ -371,18 +370,18 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 func TestTodosV2TopologyHTTPAndToolDispatch(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("readonly_role_gets_403_on_split_and_merge", func(t *testing.T) {
+	t.Run("legacy_split_and_merge_routes_are_gone", func(t *testing.T) {
 		s, _ := newTopologyTestEnv(t, true)
 		a, _ := s.createPlainTodo(ctx, "Todo A", "", db.TodoEdit{}, nil)
 		b, _ := s.createPlainTodo(ctx, "Todo B", "", db.TodoEdit{}, nil)
 
 		wSplit := doTopologyHTTP(s, "read", http.MethodPost, "/api/v1/todos/"+a.ID+"/split", `{"children":[{"title":"C1"}]}`)
-		if wSplit.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 on readonly split, got %d: %s", wSplit.Code, wSplit.Body.String())
+		if wSplit.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on retired split route, got %d: %s", wSplit.Code, wSplit.Body.String())
 		}
 		wMerge := doTopologyHTTP(s, "read", http.MethodPost, "/api/v1/todos/"+a.ID+"/merge", `{"source_id":"`+b.ID+`"}`)
-		if wMerge.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 on readonly merge, got %d: %s", wMerge.Code, wMerge.Body.String())
+		if wMerge.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on retired merge route, got %d: %s", wMerge.Code, wMerge.Body.String())
 		}
 	})
 

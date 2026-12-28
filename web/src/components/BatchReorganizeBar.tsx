@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import {
   buildReorganizeRequest,
@@ -59,6 +59,19 @@ export function BatchReorganizeBar({
   const [direction, setDirection] = useState<ReorganizeTarget>({ mode: "keep" });
   const [includeChildren, setIncludeChildren] = useState(false);
   const [transferSupervision, setTransferSupervision] = useState(false);
+  const [localSubmitting, setLocalSubmitting] = useState(false);
+  const mountedRef = useRef(true);
+  const applyingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      applyingRef.current = false;
+    };
+  }, []);
+
+  const isSubmitting = submitting || localSubmitting;
 
   const eligibleParents = useMemo(
     () => eligibleParentTargets(todos, selectedIds),
@@ -68,19 +81,34 @@ export function BatchReorganizeBar({
     () => new Set(eligibleParents.map((td) => td.id)),
     [eligibleParents],
   );
+  const directionIds = useMemo(
+    () => new Set(directions.map((d) => d.id)),
+    [directions],
+  );
   const activeDirectionIds = useMemo(
     () => new Set(directions.filter((d) => d.active).map((d) => d.id)),
     [directions],
   );
 
-  // If the currently chosen parent target becomes ineligible (selected or descendant of selected), reset to keep.
+  const partOfInvalid = partOf.mode === "set" && !eligibleParentIds.has(partOf.id);
+  const effectivePartOf: ReorganizeTarget = partOfInvalid ? { mode: "keep" } : partOf;
+  const directionInvalid = direction.mode === "set" && !directionIds.has(direction.id);
+  const effectiveDirection: ReorganizeTarget = directionInvalid ? { mode: "keep" } : direction;
+
+  // If the currently chosen parent or direction target becomes ineligible/removed, reset to keep.
   useEffect(() => {
-    if (partOf.mode === "set" && !eligibleParentIds.has(partOf.id)) {
+    if (partOfInvalid) {
       setPartOf({ mode: "keep" });
     }
-  }, [partOf, eligibleParentIds]);
+  }, [partOfInvalid]);
 
-  const transferAllowed = canTransferSupervision(direction, activeDirectionIds);
+  useEffect(() => {
+    if (directionInvalid) {
+      setDirection({ mode: "keep" });
+    }
+  }, [directionInvalid]);
+
+  const transferAllowed = canTransferSupervision(effectiveDirection, activeDirectionIds);
   useEffect(() => {
     if (!transferAllowed && transferSupervision) {
       setTransferSupervision(false);
@@ -91,26 +119,37 @@ export function BatchReorganizeBar({
     () =>
       buildReorganizeRequest({
         ids: [...selectedIds],
-        partOf,
-        direction,
+        partOf: effectivePartOf,
+        direction: effectiveDirection,
         includeChildren,
         transferSupervision,
         activeDirectionIds,
       }),
-    [selectedIds, partOf, direction, includeChildren, transferSupervision, activeDirectionIds],
+    [selectedIds, effectivePartOf, effectiveDirection, includeChildren, transferSupervision, activeDirectionIds],
   );
 
   const allVisibleSelected =
     visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
 
   const handleApply = async () => {
-    if (!request || submitting) return;
-    const ok = await onApply(request);
-    if (ok) {
-      setPartOf({ mode: "keep" });
-      setDirection({ mode: "keep" });
-      setIncludeChildren(false);
-      setTransferSupervision(false);
+    if (!request || isSubmitting || applyingRef.current) return;
+    applyingRef.current = true;
+    setLocalSubmitting(true);
+    try {
+      const ok = await onApply(request);
+      if (ok && mountedRef.current) {
+        setPartOf({ mode: "keep" });
+        setDirection({ mode: "keep" });
+        setIncludeChildren(false);
+        setTransferSupervision(false);
+      }
+    } catch {
+      // Caller owns error reporting; release local lock in finally so the user can retry.
+    } finally {
+      applyingRef.current = false;
+      if (mountedRef.current) {
+        setLocalSubmitting(false);
+      }
     }
   };
 
@@ -165,8 +204,8 @@ export function BatchReorganizeBar({
           <select
             data-testid="reorganize-part-of"
             aria-label={t("todos.reorganize_part_of_label")}
-            value={targetToValue(partOf)}
-            disabled={submitting}
+            value={targetToValue(effectivePartOf)}
+            disabled={isSubmitting}
             onChange={(e) => setPartOf(valueToTarget(e.target.value))}
             className="h-8 w-full min-w-0 rounded-control border border-line bg-surface px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           >
@@ -182,8 +221,8 @@ export function BatchReorganizeBar({
           <select
             data-testid="reorganize-direction"
             aria-label={t("todos.reorganize_direction_label")}
-            value={targetToValue(direction)}
-            disabled={submitting}
+            value={targetToValue(effectiveDirection)}
+            disabled={isSubmitting}
             onChange={(e) => setDirection(valueToTarget(e.target.value))}
             className="h-8 w-full min-w-0 rounded-control border border-line bg-surface px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           >
@@ -205,7 +244,7 @@ export function BatchReorganizeBar({
                 type="checkbox"
                 data-testid="reorganize-include-children"
                 checked={includeChildren}
-                disabled={submitting}
+                disabled={isSubmitting}
                 onChange={(e) => setIncludeChildren(e.target.checked)}
                 className="size-3.5 accent-accent"
               />
@@ -222,7 +261,7 @@ export function BatchReorganizeBar({
                 type="checkbox"
                 data-testid="reorganize-transfer-supervision"
                 checked={transferAllowed && transferSupervision}
-                disabled={submitting || !transferAllowed}
+                disabled={isSubmitting || !transferAllowed}
                 onChange={(e) => setTransferSupervision(e.target.checked)}
                 className="size-3.5 accent-accent"
               />
@@ -233,8 +272,8 @@ export function BatchReorganizeBar({
           <Button
             tone="accent"
             size="sm"
-            busy={submitting}
-            disabled={!request || submitting}
+            busy={isSubmitting}
+            disabled={!request || isSubmitting}
             onClick={() => void handleApply()}
             className="px-2.5 text-xs"
             testId="reorganize-apply"

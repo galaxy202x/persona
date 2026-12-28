@@ -56,7 +56,7 @@ export async function photoJpeg(image: ImageBitmap | Blob): Promise<Blob> {
 
 const browserDeps: PhotoDeps = {
   encode: photoJpeg,
-  post: (recording, body) => api(`/recordings/${recording}/photos`, { method: "POST", json: body }),
+  post: (recording, body) => api(`/recordings/${encodeURIComponent(recording)}/photos`, { method: "POST", json: body }),
   uuid,
   objectURL: (b) => URL.createObjectURL(b),
   revoke: (url) => URL.revokeObjectURL(url),

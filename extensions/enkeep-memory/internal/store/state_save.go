@@ -455,6 +455,7 @@ func (s *Store) finishSaveLocked(p *SaveSnapshot) error {
 	s.markFastSeenSyncedAfterSaveLocked(p.fastSeenGen, p.seq)
 	s.ensureClaimsWrittenMarkerLocked()
 	s.onLedgersSavedLocked(p)
+	_ = s.refreshPrivacyIndexLocked()
 	if p.hasDone {
 		if s.BeforeDoneFlushHook != nil {
 			if err := s.BeforeDoneFlushHook(); err != nil {
@@ -516,8 +517,11 @@ func (s *Store) detachedSaveSafeLocked() bool {
 // (SaveSnapshot.Write). When a detached save is not possible it saves in the lock, as Save does, and returns a nil
 // snapshot. Call it with the store's lock held.
 func (s *Store) PrepareDetachedSave() (*SaveSnapshot, error) {
-	if s == nil || s.S == nil || s.Dir == "" || s.fenced() {
+	if s == nil || s.S == nil || s.fenced() {
 		return nil, nil
+	}
+	if s.Dir == "" {
+		return nil, s.refreshPrivacyIndexLocked()
 	}
 	s.inFlightSaves.Add(1)
 	defer s.inFlightSaves.Add(-1)

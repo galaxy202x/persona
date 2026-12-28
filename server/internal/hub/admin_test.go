@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -772,10 +773,10 @@ func TestAdminDevicesPairIncludesViaForOnlineMember(t *testing.T) {
 		memberPublicURL = "https://member.example.test:18662"
 	)
 	h.public.id = centerID
-	setTestMeshView(h, map[string]*topologyViewHub{
+	setTestMeshView(h, map[string]*federation.ViewHub{
 		"member-1": {
 			Reachable: true,
-			Rec: &hubRecord{
+			Rec: &federation.Record{
 				HubID:     "member-1",
 				Center:    centerID,
 				Endpoints: []string{memberPublicURL},

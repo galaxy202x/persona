@@ -5,23 +5,26 @@ import Foundation
 
 /// Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do:
 /// agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs;
-/// computer_offline, its computer is not connected; target_unresolved, its computer, folder, launcher or role steps
-/// could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its
-/// generic sentence.
+/// computer_offline, its computer is not connected; launch_failed, its computer is online but resolving or verifying
+/// the launch configuration failed (e.g. unhealthy launcher, missing model, or preflight drift); target_unresolved,
+/// its computer, folder, launcher or role steps could not be settled before the start. Closed: a client decodes a
+/// value a newer hub sends as unknown and shows its generic sentence.
 /// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
 public nonisolated enum PlanUnverifiedCause: Codable, Hashable, Sendable {
     case agentUnknown
     case computerOffline
+    case launchFailed
     case targetUnresolved
     /// A value this app does not know, kept as it came.
     case unknown(String)
 
-    public static let all: [PlanUnverifiedCause] = [.agentUnknown, .computerOffline, .targetUnresolved]
+    public static let all: [PlanUnverifiedCause] = [.agentUnknown, .computerOffline, .launchFailed, .targetUnresolved]
 
     public init(rawValue: String) {
         switch rawValue {
         case "agent_unknown": self = .agentUnknown
         case "computer_offline": self = .computerOffline
+        case "launch_failed": self = .launchFailed
         case "target_unresolved": self = .targetUnresolved
         default: self = .unknown(rawValue)
         }
@@ -31,6 +34,7 @@ public nonisolated enum PlanUnverifiedCause: Codable, Hashable, Sendable {
         switch self {
         case .agentUnknown: "agent_unknown"
         case .computerOffline: "computer_offline"
+        case .launchFailed: "launch_failed"
         case .targetUnresolved: "target_unresolved"
         case .unknown(let raw): raw
         }
@@ -61,6 +65,8 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     public var reason: String?
     /// Why a row whose reason is unverified could not be verified; omitted for any other reason.
     public var unverifiedCause: PlanUnverifiedCause?
+    /// Short sanitized diagnostic when reason is unverified and unverified_cause is launch_failed; omitted otherwise.
+    public var unverifiedDetail: String?
     /// True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell
     /// wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may
     /// then start this task at its requested mode by confirming it explicitly (permission-start confirm_unverified).
@@ -87,12 +93,13 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     /// Resolved model identifier, when present.
     public var model: String?
 
-    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, unverifiedCause: PlanUnverifiedCause? = nil, ownerConfirmable: Bool? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
+    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, unverifiedCause: PlanUnverifiedCause? = nil, unverifiedDetail: String? = nil, ownerConfirmable: Bool? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
         self.requested = requested
         self.effective = effective
         self.source = source
         self.reason = reason
         self.unverifiedCause = unverifiedCause
+        self.unverifiedDetail = unverifiedDetail
         self.ownerConfirmable = ownerConfirmable
         self.revision = revision
         self.allowedModes = allowedModes
@@ -112,6 +119,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
         case source
         case reason
         case unverifiedCause = "unverified_cause"
+        case unverifiedDetail = "unverified_detail"
         case ownerConfirmable = "owner_confirmable"
         case revision
         case allowedModes = "allowed_modes"
@@ -132,6 +140,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
         self.source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
         self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
         self.unverifiedCause = try? c.decodeIfPresent(PlanUnverifiedCause.self, forKey: .unverifiedCause)
+        self.unverifiedDetail = try? c.decodeIfPresent(String.self, forKey: .unverifiedDetail)
         self.ownerConfirmable = try? c.decodeIfPresent(Bool.self, forKey: .ownerConfirmable)
         self.revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
         self.allowedModes = (try? c.decodeIfPresent([String].self, forKey: .allowedModes)) ?? []

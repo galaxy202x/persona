@@ -648,6 +648,9 @@ func (h *Hub) leaveTerminalLocked(c *client, key [2]string, asked string) termLe
 	last := len(r.subs) == 0
 	if last {
 		delete(t.relays, key)
+		if r.end != nil {
+			r.end()
+		}
 	}
 	drove := r.controller == c && (r.controllerID == asked || r.subs[c] == nil)
 	if drove {
@@ -826,6 +829,9 @@ func (h *Hub) terminalEnded(machineID, sessionID, why string, only *termRelay) {
 	r.stopTerminalOutputs()
 	delete(t.relays, key)
 	t.mu.Unlock()
+	if r.end != nil {
+		r.end()
+	}
 	if m := h.localMachine(machineID); m != nil && r.synced != nil {
 		go h.terminalUnwatch(m, key) // the node may still drive it (a watch that timed out here but started there)
 	}

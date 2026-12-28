@@ -152,8 +152,8 @@ func (c *codexConn) call(ctx context.Context, method string, params any, out any
 	}
 }
 
-func (c *codexConn) reply(id json.RawMessage, result any) {
-	_ = c.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+func (c *codexConn) reply(id json.RawMessage, result any) error {
+	return c.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 }
 
 func (c *codexConn) replyError(id json.RawMessage, code int, msg string) {

@@ -39,7 +39,9 @@ export struct TurnReviewSheet {
   @Local private loadingSingle: boolean = false;
   @Local private errorText: string = '';
   @Local private reviewFiles: GitReviewFile[] = [];
-  private loadSeq: number = 0;
+  private mounted: boolean = false;
+  private reviewSeq: number = 0;
+  private singleSeq: number = 0;
   @Local private patchViewport: number = 0;
 
   @Computed get currentPatch(): string {
@@ -54,12 +56,22 @@ export struct TurnReviewSheet {
   }
 
   aboutToAppear(): void {
+    this.mounted = true;
     this.selectInitialFile();
     void this.fetchReview();
   }
 
-  @Monitor('changes', 'initialTargetPath')
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.reviewSeq++;
+    this.singleSeq++;
+    this.loading = false;
+    this.loadingSingle = false;
+  }
+
+  @Monitor('changes', 'initialTargetPath', 'model', 'model.profile', 'model.connected', 'machineId', 'cwd', 'canReview')
   inputsChanged(): void {
+    if (!this.mounted) return;
     this.selectInitialFile();
     void this.fetchReview();
   }
@@ -69,6 +81,8 @@ export struct TurnReviewSheet {
       this.selectedPath = this.initialTargetPath;
     } else if (this.changes.files.length > 0 && !this.changes.files.some((f: TurnChangedFile) => f.path === this.selectedPath)) {
       this.selectedPath = this.changes.files[0].path;
+    } else if (this.changes.files.length === 0) {
+      this.selectedPath = '';
     }
   }
 
@@ -83,43 +97,83 @@ export struct TurnReviewSheet {
   }
 
   private async fetchReview(): Promise<void> {
-    if (!this.canReview || !this.machineId || !this.cwd) {
+    const ticket = ++this.reviewSeq;
+    this.singleSeq++;
+    this.loadingSingle = false;
+    if (!this.mounted || !this.canReview || !this.machineId || !this.cwd) {
       this.reviewFiles = [];
+      this.errorText = '';
+      this.loading = false;
+      return;
+    }
+    const owner = this.model;
+    if (!owner.connected && !owner.demo) {
+      this.reviewFiles = [];
+      this.errorText = tr('offline');
       this.loading = false;
       return;
     }
     const insidePaths = turnReviewInsideFiles(this.changes, this.cwd);
     if (insidePaths.length === 0) {
       this.reviewFiles = [];
+      this.errorText = '';
       this.loading = false;
       return;
     }
-    const ticket = ++this.loadSeq;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const machineId = this.machineId;
+    const cwd = this.cwd;
+    const fresh = (): boolean =>
+      this.mounted &&
+      ticket === this.reviewSeq &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.canReview &&
+      this.machineId === machineId &&
+      this.cwd === cwd;
     this.loading = true;
     this.errorText = '';
+    this.reviewFiles = [];
     try {
-      const raw = await this.model.repo().gitReview(this.machineId, this.cwd, insidePaths);
-      if (ticket !== this.loadSeq) return;
+      const raw = await owner.repo().gitReview(machineId, cwd, insidePaths, fresh);
+      if (!fresh()) return;
       const parsed = parseGitReviewResponse(raw as Object);
       this.reviewFiles = parsed.files.slice();
     } catch (err) {
-      if (ticket !== this.loadSeq) return;
+      if (!fresh()) return;
       this.errorText = err instanceof Error && err.message ? err.message : tr('turn_review_unavailable');
       this.reviewFiles = [];
     } finally {
-      if (ticket === this.loadSeq) this.loading = false;
+      if (ticket === this.reviewSeq) this.loading = false;
     }
   }
 
   private async fetchSingleFile(change: TurnChangedFile): Promise<void> {
-    if (!this.canReview || !this.machineId || !this.cwd) return;
+    if (!this.mounted || this.loadingSingle || !this.canReview || !this.machineId || !this.cwd) return;
+    const owner = this.model;
+    if (!owner.connected && !owner.demo) return;
     const rel = relativeWorkspacePath(this.cwd, change.path);
     if (!rel) return;
-    const ticket = ++this.loadSeq;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const machineId = this.machineId;
+    const cwd = this.cwd;
+    const baseReviewSeq = this.reviewSeq;
+    const ticket = ++this.singleSeq;
+    const fresh = (): boolean =>
+      this.mounted &&
+      ticket === this.singleSeq &&
+      baseReviewSeq === this.reviewSeq &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.canReview &&
+      this.machineId === machineId &&
+      this.cwd === cwd;
     this.loadingSingle = true;
     try {
-      const raw = await this.model.repo().gitReview(this.machineId, this.cwd, [rel]);
-      if (ticket !== this.loadSeq) return;
+      const raw = await owner.repo().gitReview(machineId, cwd, [rel], fresh);
+      if (!fresh()) return;
       const parsed = parseGitReviewResponse(raw as Object);
       const updated = parsed.files.find((rf: GitReviewFile) => rf.path === rel || rf.path === change.path);
       if (updated) {
@@ -129,7 +183,7 @@ export struct TurnReviewSheet {
       }
     } catch (_) {
     } finally {
-      if (ticket === this.loadSeq) this.loadingSingle = false;
+      if (ticket === this.singleSeq) this.loadingSingle = false;
     }
   }
 

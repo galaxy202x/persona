@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "household",
   "name": "家庭管家",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "icon": "assets/icon.png",
   "description": "管家里的库存、采购、家务和餐食：物品少了、快过期或用完时提醒，一键补货，家务到期提醒，按库存推荐今天吃什么。页面和总览卡片在 Persona 里直接用；助手可以查库存、记用量、补货、完成家务和排餐食；把小票、冰箱照片、订单截图或一段文字发给助手，它会整理成一份待确认的导入，你点头后才写进去，记错了可以撤销。页面上也能直接粘贴清单。每天按库存、过期日和家务给出今天的建议：先吃什么、能做什么菜、该买什么、哪些家务到期，每条都写明原因。",
   "publisher": "nwverse",
@@ -25,11 +25,68 @@
     "mcp_tools": [
       {
         "id": "household_status",
-        "description": "Review household supplies, shopping, due chores and meals. Use roster alone to plan responsibilities. Use stocktake alone for absolute physical counts including zero, never inferred deliveries. Use checkout alone with actual quantities received for open shopping records. Review any overage, remaining amounts, expired stock and unlinked purchases before confirmation.",
+        "description": "Review household supplies, shopping, due chores and meals. Use roster alone to plan responsibilities. Use stocktake alone for absolute physical counts including zero, never inferred deliveries. Use checkout alone with actual quantities received for open shopping records. Review any overage, remaining amounts, expired stock and unlinked purchases before confirmation. Use supply alone to check routine use, planned meals, expiry and shortages before a shopping trip, with optional reserves and pack sizes.",
         "access": "read",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
+            "supply": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "days": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 14,
+                  "description": "1 to 14 local dates including today."
+                },
+                "shop_on": {
+                  "type": "string",
+                  "description": "Planned shopping date in YYYY-MM-DD within those dates."
+                },
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "item_id": {
+                        "type": "string",
+                        "description": "Exact saved stock item ID."
+                      },
+                      "unit": {
+                        "type": "string",
+                        "description": "Exact saved unit. Omit only for a unitless item."
+                      },
+                      "pack_size": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1000000,
+                        "description": "Round new purchases up to this pack size in the saved unit. Omit for exact amounts."
+                      },
+                      "reserve": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1000000,
+                        "description": "Desired remaining quantity after the last day. Default zero."
+                      }
+                    },
+                    "required": [
+                      "item_id"
+                    ]
+                  },
+                  "description": "Distinct items. Give decimal amounts with at most three fractional digits."
+                }
+              },
+              "required": [
+                "days",
+                "shop_on",
+                "items"
+              ],
+              "description": "Pass supply alone to plan a shopping trip. Open purchases cannot cover earlier gaps."
+            },
             "checkout": {
               "type": "object",
               "additionalProperties": false,
@@ -491,12 +548,86 @@
       },
       {
         "id": "household_restock",
-        "description": "一键补货：为每个需要买的物品（已过期、已用完、低库存或用量预警）建一条待买采购；已有待买采购的不重复建。",
+        "description": "With empty arguments, add the usual refill for each item needing restock without an open purchase. For a reviewed shopping trip, pass supply alone with the original dates, amounts, revision and selected IDs. Adds only approved pending quantities and never changes stock.",
         "access": "write",
         "input_schema": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {}
+          "properties": {
+            "supply": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "days": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 14,
+                  "description": "1 to 14 local dates including today."
+                },
+                "shop_on": {
+                  "type": "string",
+                  "description": "Planned shopping date in YYYY-MM-DD within those dates."
+                },
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "item_id": {
+                        "type": "string",
+                        "description": "Exact saved stock item ID."
+                      },
+                      "unit": {
+                        "type": "string",
+                        "description": "Exact saved unit. Omit only for a unitless item."
+                      },
+                      "pack_size": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1000000,
+                        "description": "Round new purchases up to this pack size in the saved unit. Omit for exact amounts."
+                      },
+                      "reserve": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1000000,
+                        "description": "Desired remaining quantity after the last day. Default zero."
+                      }
+                    },
+                    "required": [
+                      "item_id"
+                    ]
+                  },
+                  "description": "Distinct items. Give decimal amounts with at most three fractional digits."
+                },
+                "revision": {
+                  "type": "string",
+                  "description": "Exact revision from the supply preview."
+                },
+                "selected_ids": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "description": "An item ID with can_add from the same preview."
+                  }
+                }
+              },
+              "required": [
+                "days",
+                "shop_on",
+                "items",
+                "revision",
+                "selected_ids"
+              ],
+              "description": "Pass supply alone with the reviewed dates, items and selected IDs. Only new pending records are added."
+            }
+          }
         }
       },
       {

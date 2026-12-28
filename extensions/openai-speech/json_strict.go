@@ -62,6 +62,10 @@ func checkStrictJSONObject(raw []byte, maxBytes int) error {
 		return errInvalidJSON
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	// UseNumber keeps valid JSON numbers outside float64 range (for example a
+	// future additive field's large literal) from failing the envelope check;
+	// the typed decoder still rejects out-of-range values for known fields.
+	dec.UseNumber()
 	var frames []jsonFrame
 	started := false
 	for {
@@ -177,7 +181,7 @@ func isBiDiControl(r rune) bool {
 // identifiers, URLs and secrets, where any such character is invalid.
 func hasUnsafeToken(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r) || isBiDiControl(r)
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || isBiDiControl(r)
 	})
 }
 

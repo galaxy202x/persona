@@ -68,8 +68,8 @@ func TestHistoryDisableDuringImportPostgres(t *testing.T) {
 		t.Fatal("extension manager did not start")
 	}
 	h := newKBCheckpointHarness(t)
-	h.s.ui = historyadapt.New(knowledgeUIHost{h.s})
-	h.s.BindHistory(manager)
+	h.s.controls, h.s.runner = historyadapt.New(knowledgeUIHost{h.s})
+	h.s.BindExtensions(manager)
 	h.f.logf = t.Logf
 	index := false
 	h.f.hello.KB.History.Sources[0].NeedsSearchIndex = &index

@@ -189,6 +189,11 @@ func clipLabelsField(raw string, limit int) string {
 // Load more answers the whole list, longer. It stops at maxViewRecords to keep the view within the SDK's component
 // limit, and HasMore (with NextPage) reports whether another batch can be loaded.
 func (a *app) collectBookmarks(ctx context.Context, view, query string, offset int) (bookmarkPage, error) {
+	c, _, _, _ := a.snapshot()
+	return collectBookmarksWithClient(ctx, c, view, query, offset)
+}
+
+func collectBookmarksWithClient(ctx context.Context, c *client, view, query string, offset int) (bookmarkPage, error) {
 	var out bookmarkPage
 	seenIDs := map[string]bool{}
 	seenOffsets := map[int]bool{}
@@ -200,7 +205,7 @@ func (a *app) collectBookmarks(ctx context.Context, view, query string, offset i
 		}
 		seenOffsets[pos] = true
 		pages++
-		batch, err := a.client.bookmarks(ctx, view, query, pos)
+		batch, err := c.bookmarks(ctx, view, query, pos)
 		if err != nil {
 			return bookmarkPage{}, err
 		}
@@ -238,7 +243,8 @@ func (a *app) collectBookmarks(ctx context.Context, view, query string, offset i
 
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
-	if a.client.base == "" || a.client.token == "" {
+	c, _, _, gen := a.snapshot()
+	if c == nil || c.base == "" || c.token == "" {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.missingConfig}}}}}, nil
 	}
 	if st.Mode == "save" || st.Mode == "review-save" {
@@ -248,19 +254,19 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return updateReviewView(r, st), nil
 	}
 	if st.Mode == "detail" {
-		item, err := a.client.bookmark(ctx, st.ID)
-		a.record(err)
+		item, err := c.bookmark(ctx, st.ID)
+		a.record(ctx, gen, err)
 		if err != nil {
 			return nil, err
 		}
 		var article string
 		if item.HasArticle {
-			article, err = a.client.article(ctx, item.ID)
+			article, err = c.article(ctx, item.ID)
 			if err != nil && !errors.Is(err, errNotFound) {
 				return nil, err
 			}
 		}
-		highlights, err := a.client.highlights(ctx, item.ID)
+		highlights, err := c.highlights(ctx, item.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -279,8 +285,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	var page bookmarkPage
 	if st.View != "search" || strings.TrimSpace(st.Query) != "" {
 		var err error
-		page, err = a.collectBookmarks(ctx, st.View, st.Query, st.Offset)
-		a.record(err)
+		page, err = collectBookmarksWithClient(ctx, c, st.View, st.Query, st.Offset)
+		a.record(ctx, gen, err)
 		if err != nil {
 			return nil, err
 		}

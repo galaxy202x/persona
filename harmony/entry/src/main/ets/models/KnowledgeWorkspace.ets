@@ -1,4 +1,6 @@
+import { EditorRevision, EditorWrites } from '../core/EditorRevision.ts';
 import type { ClientModel } from './ClientModel';
+import type { ClientViewLease } from './ClientBootstrap';
 import { ResourceRow, Wire } from './Wire';
 import type { HubRepository } from './HubRepository';
 import type {
@@ -23,6 +25,7 @@ import {
   parseKBTrashList
 } from '../core/KBCorrections';
 
+const METADATA_FIELDS: string[] = ['importance', 'relevance', 'tags', 'project_kind', 'status'];
 const KNOWLEDGE_KINDS: string[] = ['projects', 'topics', 'chats', 'people', 'docs', 'meetings', 'events', 'recordings'];
 
 class KnowledgeOwner {
@@ -101,6 +104,86 @@ function shortOperation(): string {
 
 function objectPayload(keys: string[], values: Object[]): Record<string, Object> { return Wire.payload(keys, values); }
 
+// Old editors saved the entire displayed form. A clean snapshot contributes no edits.
+// Once field revisions exist they are the complete mask, including when the mask is empty.
+function savedMetadata(data: Record<string, Object>, kind: string): Record<string, string> {
+  const versions: Record<string, string> = {};
+  const versioned = Wire.has(data, 'metadata_revisions');
+  if (!Wire.bool(data, 'metadata_dirty', versioned || Wire.has(data, 'importance'))) return versions;
+  const saved = Wire.object(data, 'metadata_revisions');
+  for (const field of METADATA_FIELDS) {
+    if (kind !== 'projects' && (field === 'project_kind' || field === 'status')) continue;
+    if (typeof data[field] !== 'string') continue;
+    // A dirty, unversioned record predates the mask. Keep the values the user can edit.
+    const stamp = versioned ? Wire.text(saved, field).trim() : 'legacy';
+    if (stamp) versions[field] = stamp;
+  }
+  return versions;
+}
+
+// Write only versioned fields. A later edit must never promote a clean value to a pending change.
+function editorRecord(data: Record<string, Object>, versions: Record<string, string>): string {
+  const fields = Object.keys(versions);
+  const prompt = Wire.text(data, 'agent_prompt'), launcher = Wire.text(data, 'agent_launcher');
+  if (!prompt && !launcher && fields.length === 0) return '';
+  const record = objectPayload(['agent_prompt', 'agent_launcher', 'metadata_dirty'], [prompt, launcher, fields.length > 0]);
+  if (fields.length > 0) record['metadata_revisions'] = versions;
+  for (const field of fields) record[field] = data[field];
+  return JSON.stringify(record);
+}
+
+function unsubmitted(dirty: Record<string, string>, acknowledged: Record<string, string>): Record<string, string> {
+  const pending: Record<string, string> = {};
+  for (const field of Object.keys(dirty)) {
+    if (dirty[field] !== acknowledged[field]) pending[field] = dirty[field];
+  }
+  return pending;
+}
+
+// Serialize submissions per owner and entry, separately from local edits. A slow PUT must
+// not block typing, but the next submit must see which revisions its predecessor consumed.
+class KnowledgeMetadataWrites {
+  private static readonly tails = new Map<string, Promise<void>>();
+
+  // A confirmed PUT may be followed by a failed local CAS. Keep only its revision stamps,
+  // scoped to this storage owner and epoch, so another save retries cleanup before sending.
+  private static readonly receipts = new WeakMap<Object, Map<string, Record<string, string>>>();
+
+  static async settle(owner: KnowledgeOwner, lease: ClientViewLease, key: string, kind: string,
+    accepted?: Record<string, string>): Promise<Record<string, string>> {
+    const storage = lease.storageOwner || owner.client;
+    const address = JSON.stringify([owner.scope, key, lease.epoch]);
+    let receipts = KnowledgeMetadataWrites.receipts.get(storage);
+    if (accepted && !receipts) {
+      receipts = new Map<string, Record<string, string>>();
+      KnowledgeMetadataWrites.receipts.set(storage, receipts);
+    }
+    if (!receipts) return {};
+    if (accepted) receipts.set(address, accepted);
+    const confirmed = receipts.get(address);
+    if (!confirmed) return {};
+    await EditorWrites.patch(owner.scope, key, lease.valid, lease.read, lease.compareAndWrite, (raw: string): string => {
+      const saved = Wire.parse(raw);
+      return editorRecord(saved, unsubmitted(savedMetadata(saved, kind), confirmed));
+    });
+    receipts.delete(address);
+    return confirmed;
+  }
+
+  static async run(scope: string, key: string, save: () => Promise<boolean>): Promise<boolean> {
+    const address = JSON.stringify([scope, key]);
+    const previous = KnowledgeMetadataWrites.tails.get(address) || Promise.resolve();
+    const result = previous.then(save);
+    const tail = result.then((): void => undefined, (): void => undefined);
+    KnowledgeMetadataWrites.tails.set(address, tail);
+    try {
+      return await result;
+    } finally {
+      if (KnowledgeMetadataWrites.tails.get(address) === tail) KnowledgeMetadataWrites.tails.delete(address);
+    }
+  }
+}
+
 /** Native Knowledge list, search, detail and the existing user-owned actions. */
 @ObservedV2
 export class KnowledgeWorkspace {
@@ -142,6 +225,7 @@ export class KnowledgeWorkspace {
 
   private client: ClientModel | undefined;
   private editorClient: ClientModel | undefined;
+  private editorScope: string = '';
   private owner: string = '';
   private viewScope: string = '';
   private revision: number = 0;
@@ -152,9 +236,12 @@ export class KnowledgeWorkspace {
   private searchTimer: number = -1;
   private draftWrite: Promise<void> = Promise.resolve();
   private momentTarget: string = '';
-  private editorDirty: boolean = false;
-  private editorRevision: number = 0;
-  private detailEditorBaseline: number = 0;
+  @Trace private editorDirty: boolean = false;
+  private metadataRevisions: Record<string, string> = {};
+  private persistedRevisions: Record<string, string> = {};
+  private readonly metadataEdits: EditorRevision = new EditorRevision();
+  private readonly promptEdits: EditorRevision = new EditorRevision();
+  private readonly launcherEdits: EditorRevision = new EditorRevision();
   private detailInitialized: boolean = false;
   private artifactsKnownRev: number = -1;
   private artifactsReadSerial: number = 0;
@@ -164,10 +251,11 @@ export class KnowledgeWorkspace {
     const revision = ++this.revision, readRevision = ++this.readRevision;
     if (this.searchTimer !== -1) clearTimeout(this.searchTimer);
     this.searchTimer = -1;
-    this.client = client; this.editorClient = undefined; this.owner = row?.manager || client.profile.manager;
+    this.client = client; this.editorClient = undefined; this.editorScope = ''; this.owner = row?.manager || client.profile.manager;
     this.viewScope = JSON.stringify([client.scope(), client.profile.manager, this.owner]);
-    this.loading = true; this.busy = false; this.error = ''; this.writeState = ''; this.editOpen = false; this.editorDirty = false; this.editorRevision++;
-    this.detailEditorBaseline = this.editorRevision;
+    this.loading = true; this.busy = false; this.error = ''; this.writeState = ''; this.editOpen = false; this.editorDirty = false;
+    this.metadataRevisions = {}; this.persistedRevisions = {};
+    this.metadataEdits.reset(); this.promptEdits.reset(); this.launcherEdits.reset();
     this.detailInitialized = false;
     this.detail = {}; this.artifactsRaw = {}; this.artifactsLoaded = false; this.artifactsKnownRev = -1; this.artifactsReadSerial++;
     this.inboxItems = []; this.supportsExpectedPinned=false; this.matches = []; this.agents = []; this.momentText = ''; this.momentTarget = ''; this.results = []; this.entries = [];
@@ -214,7 +302,7 @@ export class KnowledgeWorkspace {
   }
 
   hide(): void {
-    this.revision++; this.readRevision++; this.client = undefined; this.editorClient = undefined; this.listRows = []; this.detail = {};
+    this.revision++; this.readRevision++; this.client = undefined; this.editorClient = undefined; this.editorScope = ''; this.listRows = []; this.detail = {};
     this.artifactsRaw = {}; this.artifactsLoaded = false; this.artifactsKnownRev = -1; this.artifactsReadSerial++;
     this.inboxItems = []; this.supportsExpectedPinned=false; this.matches = []; this.agents = [];
     this.trashItems = []; this.trashLoading = false; this.trashError = ''; this.lastTrashedProject = undefined; this.trashSeq++;
@@ -272,39 +360,55 @@ export class KnowledgeWorkspace {
 
   beginEdit(): void {
     this.editOpen = true;
-    if (!this.editorDirty) {
-    const meta = Wire.object(this.detail, 'meta');
-    this.editImportance = Wire.text(meta, 'importance', 'P2');
-    this.editRelevance = String(Math.max(0, Math.min(100, Math.round(Wire.number(meta, 'relevance')))));
-    this.editTags = Wire.strings(meta, 'tags').join(' ');
-    if (this.selected.path === 'projects') {
-      this.editProjectKind = Wire.text(meta, 'kind', 'short'); this.editStatus = Wire.text(meta, 'status', 'active');
-    }
-    }
-    this.saveEditorLater();
+    if (this.editorDirty) return;
+    this.loadMetadata({}, Wire.object(this.detail, 'meta'));
   }
 
-  setEditImportance(value: string): void { if (['P0', 'P1', 'P2', 'P3'].includes(value)) { this.editImportance = value; this.editorDirty = true; this.saveEditorLater(); } }
-  setEditRelevance(value: string): void { this.editRelevance = value; this.editorDirty = true; this.saveEditorLater(); }
-  setEditTags(value: string): void { this.editTags = value; this.editorDirty = true; this.saveEditorLater(); }
-  setEditProjectKind(value: string): void { if (['short', 'long'].includes(value)) { this.editProjectKind = value; this.editorDirty = true; this.saveEditorLater(); } }
-  setEditStatus(value: string): void { if (['active', 'paused', 'done', 'ignored'].includes(value)) { this.editStatus = value; this.editorDirty = true; this.saveEditorLater(); } }
-  setAgentDraft(value: string): void { this.agentDraft = value; this.saveEditorLater(); }
-  setAgentLauncher(value: string): void { this.agentLauncher = value; this.saveEditorLater(); }
+  private metadataChanged(field: string): void {
+    this.metadataEdits.edit();
+    this.editorDirty = true;
+    const patch: Record<string, string> = {};
+    patch[field] = shortOperation();
+    this.metadataRevisions[field] = patch[field];
+    this.saveEditorLater('metadata', patch);
+  }
+
+  setEditImportance(value: string): void { if (['P0', 'P1', 'P2', 'P3'].includes(value)) { this.editImportance = value; this.metadataChanged('importance'); } }
+  setEditRelevance(value: string): void { this.editRelevance = value; this.metadataChanged('relevance'); }
+  setEditTags(value: string): void { this.editTags = value; this.metadataChanged('tags'); }
+  setEditProjectKind(value: string): void {
+    if (this.selected.path === 'projects' && ['short', 'long'].includes(value)) {
+      this.editProjectKind = value; this.metadataChanged('project_kind');
+    }
+  }
+  setEditStatus(value: string): void {
+    if (this.selected.path === 'projects' && ['active', 'paused', 'done', 'ignored'].includes(value)) {
+      this.editStatus = value; this.metadataChanged('status');
+    }
+  }
+  setAgentDraft(value: string): void { this.promptEdits.edit(); this.agentDraft = value; this.saveEditorLater('prompt'); }
+  setAgentLauncher(value: string): void { this.launcherEdits.edit(); this.agentLauncher = value; this.saveEditorLater('launcher'); }
 
   canSaveEdit(): boolean {
     const value = Number(this.editRelevance);
-    return Number.isInteger(value) && value >= 0 && value <= 100 && ['P0', 'P1', 'P2', 'P3'].includes(this.editImportance) &&
+    return this.editorDirty && Number.isInteger(value) && value >= 0 && value <= 100 && ['P0', 'P1', 'P2', 'P3'].includes(this.editImportance) &&
       !this.busy && !['pending', 'unknown'].includes(this.writeState);
   }
 
   async saveEdit(): Promise<boolean> {
     const row = this.selected, client = this.client;
     if (!row.id || !client || !this.canSaveEdit()) return false;
-    const relevance = Number(this.editRelevance), project = row.path === 'projects';
-    const body = objectPayload(['importance', 'relevance', 'tags'], [this.editImportance, relevance, cleanTags(this.editTags)]);
-    if (project) { body['status'] = this.editStatus; body['project_kind'] = this.editProjectKind; }
-    return this.updateEntry(body,true);
+    // kbwire.Update preserves omitted fields. Sending the entire form would
+    // lock fields the owner never edited, including another window's changes.
+    const fields = this.metadataRevisions;
+    const body: Record<string, Object> = {};
+    if (fields['importance']) body['importance'] = this.editImportance;
+    if (fields['relevance']) body['relevance'] = Number(this.editRelevance);
+    if (fields['tags']) body['tags'] = cleanTags(this.editTags);
+    if (row.path === 'projects' && fields['status']) body['status'] = this.editStatus;
+    if (row.path === 'projects' && fields['project_kind']) body['project_kind'] = this.editProjectKind;
+    if (Object.keys(body).length === 0) return false;
+    return this.updateEntry(body, true);
   }
 
   canEditFacts(): boolean {
@@ -484,25 +588,123 @@ export class KnowledgeWorkspace {
     } finally { if (this.revision === revision && this.client === client) this.busy = false; }
   }
 
+  private consumeMetadata(versions: Record<string, string>): void {
+    this.metadataRevisions = unsubmitted(this.metadataRevisions, versions);
+    this.persistedRevisions = unsubmitted(this.persistedRevisions, versions);
+    this.editorDirty = Object.keys(this.metadataRevisions).length > 0;
+  }
+
+  private async commitMetadata(owner: KnowledgeOwner, revision: number, row: ResourceRow, path: string,
+    body: Record<string, Object>, submitted: Record<string, string>): Promise<boolean> {
+    const key = this.draftKey(row);
+    const active = (): boolean => this.current(owner, revision) && this.selected.key() === row.key() &&
+      this.editorScope === owner.scope;
+    if (!active()) throw new Error('request_updated');
+    const lease = owner.client.captureView(key);
+    await this.draftWrite;
+    const recovered = await KnowledgeMetadataWrites.settle(owner, lease, key, row.path);
+    if (!active() || !lease.valid()) throw new Error('request_updated');
+    this.consumeMetadata(recovered);
+    const retry: Record<string, string> = {};
+    for (const field of Object.keys(submitted)) {
+      const version = submitted[field];
+      if (this.metadataRevisions[field] === version && this.persistedRevisions[field] !== version) retry[field] = version;
+    }
+    if (Object.keys(retry).length) {
+      this.saveEditorLater('metadata', retry, true);
+      await this.draftWrite;
+    }
+    await EditorWrites.wait(owner.scope, key);
+    const draft = Wire.parse(await lease.read());
+    if (!active() || !lease.valid()) throw new Error('request_updated');
+
+    const current = savedMetadata(draft, row.path), values = this.dirtyMetadata();
+    const payload: Record<string, Object> = {}, obsolete: Record<string, string> = {};
+    for (const field of Object.keys(submitted)) {
+      const version = submitted[field];
+      if (this.metadataRevisions[field] !== version) continue;
+      if (current[field] === version && values[field] === draft[field]) {
+        payload[field] = body[field];
+      } else if (this.persistedRevisions[field] === version) {
+        // A sibling consumed or replaced this revision. It has no claim on other fields.
+        obsolete[field] = version;
+      } else {
+        // A failed local write is not proof that another window consumed this edit.
+        throw new Error('storage_unavailable');
+      }
+    }
+    this.consumeMetadata(obsolete);
+    if (!Object.keys(payload).length) return Object.keys(submitted).some((field: string): boolean => recovered[field] === submitted[field]);
+    if (owner.client.operationBlocked(path)) throw new Error('pending_action');
+    const admit = (): boolean => active() && lease.valid();
+    // A successful kb.update returns the entry ID, optionally with per-field rejections.
+    // Keep the explicit legacy OK response, but never settle a missing or unrelated receipt.
+    const receipt = (reply: Record<string, Object>): boolean => {
+      if (Wire.has(reply, 'id') ? Wire.text(reply, 'id') !== row.id : reply['ok'] !== true) return false;
+      if (Wire.has(reply, 'ignored') && !Array.isArray(reply['ignored'])) return false;
+      return Wire.rows(reply, 'ignored').every((item: Record<string, Object>): boolean =>
+        Wire.has(payload, Wire.text(item, 'field')));
+    };
+    const result = await owner.repository.call(path, 'PUT', payload, shortOperation(), admit, false, receipt);
+    if (!lease.valid()) throw new Error('request_updated');
+    if (Wire.has(result, 'ok') && result['ok'] !== true) throw new Error('knowledge_request_failed');
+    if (!receipt(result)) throw new Error('result_unknown');
+    const ignored = new Set<string>();
+    for (const item of Wire.rows(result, 'ignored')) {
+      ignored.add(Wire.text(item, 'field'));
+    }
+    const acknowledged: Record<string, string> = {};
+    for (const field of Object.keys(payload)) {
+      if (!ignored.has(field)) acknowledged[field] = submitted[field];
+    }
+    // Commit the receipt to the captured entry before any detail reload, even if the socket
+    // reconnected while the PUT completed. Preserve a newer edit (including A -> B -> A)
+    // and a prompt or launcher typed while the PUT was in flight.
+    if (Object.keys(acknowledged).length) {
+      await KnowledgeMetadataWrites.settle(owner, lease, key, row.path, acknowledged);
+      if (active() || (this.revision === revision && this.client === owner.root &&
+        this.selected.key() === row.key() && this.editorScope === owner.scope &&
+        owner.client.scope() === owner.scope && lease.valid())) {
+        this.consumeMetadata(acknowledged);
+      }
+    }
+    if (!owner.client.owns(owner.generation, owner.scope)) throw new Error('request_updated');
+    return Object.keys(acknowledged).length === Object.keys(payload).length;
+  }
+
   private async updateEntry(body:Record<string,Object>, metadata:boolean):Promise<boolean> {
     const row=this.selected, client=this.client;
     if (!client || !row.id) return false;
-    const editorRevision=this.editorRevision, revision=this.revision, targetKey=row.key(), ownerName=row.manager || this.owner;
+    const editorRevision=this.metadataEdits.capture(), revision=this.revision, targetKey=row.key(), ownerName=row.manager || this.owner;
+    const submitted: Record<string, string> = {};
+    if (metadata) {
+      for (const field of Object.keys(body)) submitted[field] = this.metadataRevisions[field];
+    }
     const path = '/api/v1/kb/' + segment(row.path) + '/' + segment(row.id);
     this.busy = true; this.error = ''; this.writeState = 'sending';
     let owner: KnowledgeOwner | undefined;
     try {
       owner = await this.capture(client, ownerName, targetKey);
       if (!this.current(owner, revision) || this.selected.key() !== targetKey) return false;
-      if (owner.client.operationBlocked(path)) { this.writeState = 'pending'; this.error = 'pending_action'; return false; }
-      const admitted=owner;
-      await owner.repository.call(path, 'PUT', body, shortOperation(), () => this.current(admitted,revision) && this.selected.key()===targetKey);
+      // A previous metadata save can still own the journal entry. Check it inside the queue.
+      if (!metadata && owner.client.operationBlocked(path)) { this.writeState = 'pending'; this.error = 'pending_action'; return false; }
+      const admitted = owner;
+      let complete = true;
+      if (metadata) {
+        complete = await KnowledgeMetadataWrites.run(owner.scope, this.draftKey(row), (): Promise<boolean> =>
+          this.commitMetadata(admitted, revision, row, path, body, submitted));
+      } else {
+        await owner.repository.call(path, 'PUT', body, shortOperation(), () => this.current(admitted,revision) && this.selected.key()===targetKey);
+      }
       if (!this.current(owner, revision) || this.selected.key() !== targetKey) return false;
-      this.writeState = 'done';
+      this.writeState = complete ? 'done' : 'failed';
+      if (metadata && !this.editorDirty && this.metadataEdits.consume(editorRevision)) this.editOpen = false;
       // An acknowledged save stays acknowledged if reading its new value back fails.
       await this.reloadDetail(owner, revision, row);
-      if (metadata && this.current(owner, revision) && editorRevision === this.editorRevision) { this.editOpen = false; this.editorDirty = false; this.clearEditorLater(owner, row); }
-      return true;
+      if (!complete && this.current(owner, revision) && this.selected.key() === targetKey && !this.error) {
+        this.error = this.editorDirty ? 'knowledge_request_failed' : 'request_updated';
+      }
+      return complete;
     } catch (failure) {
       if (!owner || !this.current(owner, revision) || this.selected.key() !== targetKey) {
         if (!owner && this.revision === revision && this.client === client) { this.writeState = 'failed'; this.error = this.errorCode(failure as Error); }
@@ -514,8 +716,12 @@ export class KnowledgeWorkspace {
         if (this.current(owner,revision) && this.selected.key()===targetKey && !this.error) this.error='phone_facts_changed';
         return false;
       }
-      this.writeState = this.unknownWrite(failure as Error);
       this.error = this.errorCode(failure as Error);
+      this.writeState = this.unknownWrite(failure as Error);
+      if (metadata && this.writeState === 'failed') {
+        if (this.error === 'pending_action') this.writeState = 'pending';
+        if (this.error === 'result_unknown') this.writeState = 'unknown';
+      }
       return false;
     } finally { if (this.revision === revision && this.client === client) this.busy = false; }
   }
@@ -733,12 +939,37 @@ export class KnowledgeWorkspace {
   }
 
   private async initializeDetail(owner: KnowledgeOwner, revision: number, row: ResourceRow, readRevision: number): Promise<void> {
-    this.editorClient = owner.client;
-    const draft = Wire.parse(await owner.client.loadView(this.draftKey(row)));
-    if (!this.current(owner, revision) || !this.currentRead(revision, readRevision) || this.selected.key() !== row.key()) return;
+    // Restore the local editor before the network fetch. Each field may have
+    // received input while resolving the manager or reading the local record.
+    if (!this.editorClient) {
+      const key = this.draftKey(row);
+      await EditorWrites.wait(owner.scope, key);
+      if (!this.current(owner, revision) || !this.currentRead(revision, readRevision)) return;
+      const draft = Wire.parse(await owner.client.loadView(key));
+      if (!this.current(owner, revision) || !this.currentRead(revision, readRevision) || this.selected.key() !== row.key()) return;
+      this.editorClient = owner.client; this.editorScope = owner.scope;
+      const edits = this.metadataRevisions;
+      if (this.metadataEdits.edited()) this.saveEditorLater('metadata', edits);
+      const current = this.dirtyMetadata();
+      const saved = savedMetadata(draft, row.path);
+      for (const field of Object.keys(saved)) {
+        this.persistedRevisions[field] = saved[field];
+        if (!edits[field]) current[field] = draft[field];
+      }
+      for (const field of Object.keys(edits)) saved[field] = edits[field];
+      this.metadataRevisions = saved;
+      this.editorDirty = Object.keys(saved).length > 0;
+      this.loadMetadata(current, Wire.object(this.detail, 'meta'));
+      if (this.promptEdits.edited()) this.saveEditorLater('prompt');
+      else this.agentDraft = Wire.text(draft, 'agent_prompt');
+      if (this.launcherEdits.edited()) this.saveEditorLater('launcher');
+      else this.agentLauncher = Wire.text(draft, 'agent_launcher');
+    } else {
+      if (owner.scope !== this.editorScope) throw new Error('request_updated');
+      this.editorClient = owner.client;
+    }
     await this.loadDetail(owner, revision, row, readRevision);
     if (!this.current(owner, revision) || !this.currentRead(revision, readRevision) || this.selected.key() !== row.key()) return;
-    if (this.editorRevision === this.detailEditorBaseline) this.loadEditor(draft);
     this.targetMachines = owner.client.machines.filter((machine: ResourceRow) => this.canUseMachine(machine, owner.manager));
     if (row.path === 'projects') this.prepareAgentTargets(this.targetMachines);
     this.detailInitialized = true;
@@ -758,11 +989,7 @@ export class KnowledgeWorkspace {
     this.agents = Wire.rows(result, 'agents').map((data: Record<string, Object>) => {
       const agent = ResourceRow.from(data, 'session'); agent.manager = owner.manager; return agent;
     });
-    if (!this.editorDirty && !this.editOpen) {
-      this.editImportance = Wire.text(Wire.object(detail, 'meta'), 'importance', 'P2');
-      this.editRelevance = String(Wire.number(Wire.object(detail, 'meta'), 'relevance'));
-      this.editTags = Wire.strings(Wire.object(detail, 'meta'), 'tags').join(' ');
-    }
+    this.loadMetadata(this.dirtyMetadata(), Wire.object(detail, 'meta'));
     this.error = '';
     if (row.path === 'recordings') {
       await this.fetchRecordingArtifactsOnOwner(owner, revision, row, readRevision);
@@ -884,7 +1111,7 @@ export class KnowledgeWorkspace {
   }
 
   private current(owner: KnowledgeOwner, revision: number): boolean {
-    if (this.revision !== revision || this.client !== owner.root || !owner.root.connected || !owner.root.owns(owner.rootGeneration, owner.rootScope) ||
+    if (!this.currentRoot(owner.root, revision) || !owner.root.connected || !owner.root.owns(owner.rootGeneration, owner.rootScope) ||
       owner.root.profile.manager !== owner.rootManager || !owner.client.owns(owner.generation, owner.scope) ||
       owner.client.profile.manager !== owner.manager || !owner.client.connected) return false;
     try { return owner.client.repo() === owner.repository; } catch (_) { return false; }
@@ -916,38 +1143,49 @@ export class KnowledgeWorkspace {
 
   private draftKey(row: ResourceRow): string { return 'knowledge-draft:' + JSON.stringify([row.manager || this.owner, row.path, row.id]); }
 
-  private loadEditor(draft: Record<string, Object>): void {
-    this.editorDirty = Wire.bool(draft, 'metadata_dirty', Wire.has(draft, 'importance'));
-    const meta = Wire.object(this.detail, 'meta');
+  private loadMetadata(draft: Record<string, Object>, meta: Record<string, Object>): void {
     this.editImportance = Wire.text(draft, 'importance', Wire.text(meta, 'importance', 'P2'));
-    this.editRelevance = Wire.text(draft, 'relevance', String(Wire.number(meta, 'relevance')));
+    this.editRelevance = Wire.text(draft, 'relevance', String(Math.max(0, Math.min(100, Math.round(Wire.number(meta, 'relevance'))))));
     this.editTags = Wire.text(draft, 'tags', Wire.strings(meta, 'tags').join(' '));
     this.editProjectKind = Wire.text(draft, 'project_kind', Wire.text(meta, 'kind', 'short'));
     this.editStatus = Wire.text(draft, 'status', Wire.text(meta, 'status', 'active'));
-    this.agentDraft = Wire.text(draft, 'agent_prompt'); this.agentLauncher = Wire.text(draft, 'agent_launcher');
   }
 
-  private saveEditorLater(): void {
-    this.editorRevision++;
+  private dirtyMetadata(): Record<string, Object> {
+    const values = objectPayload(METADATA_FIELDS,
+      [this.editImportance, this.editRelevance, this.editTags, this.editProjectKind, this.editStatus]);
+    const patch: Record<string, Object> = {};
+    for (const field of Object.keys(this.metadataRevisions)) patch[field] = values[field];
+    return patch;
+  }
+
+  private saveEditorLater(part: 'metadata' | 'prompt' | 'launcher', revisions: Record<string, string> = {},
+    retry: boolean = false): void {
     const owner = this.editorClient, revision = this.revision, row = this.selected;
     if (!owner || !row.id) return;
-    const scope = owner.scope(), manager = owner.profile.manager, key = this.draftKey(row), epoch = owner.viewRevision(key);
-    const data = objectPayload(['importance', 'relevance', 'tags', 'project_kind', 'status', 'agent_prompt', 'agent_launcher', 'metadata_dirty'],
-      [this.editImportance, this.editRelevance, this.editTags, this.editProjectKind, this.editStatus, this.agentDraft, this.agentLauncher, this.editorDirty]);
-    this.draftWrite = this.draftWrite.catch(() => {}).then(async (): Promise<void> => {
-      if (owner.scope() !== scope || owner.profile.manager !== manager) return;
-      await owner.saveView(key, JSON.stringify(data), epoch);
-    }).catch((failure: Error) => {
-      if (this.revision === revision && this.editorClient === owner && this.selected.key() === row.key()) this.error = this.errorCode(failure);
+    if (!this.client || !this.currentRoot(this.client, revision) || owner.scope() !== this.editorScope ||
+      owner.profile.manager !== this.owner) { this.error = 'request_updated'; return; }
+    const key = this.draftKey(row), lease = owner.captureView(key);
+    const metadata = this.dirtyMetadata(), prompt = this.agentDraft, launcher = this.agentLauncher;
+    const active = (): boolean => this.revision === revision && this.editorClient === owner && this.selected.key() === row.key();
+    this.draftWrite = EditorWrites.patch(owner.scope(), key, lease.valid, lease.read, lease.compareAndWrite, (raw: string): string => {
+      const data = Wire.parse(raw), dirty = savedMetadata(data, row.path);
+      if (part === 'metadata') {
+        for (const field of Object.keys(revisions)) {
+          if (retry && (!active() || this.metadataRevisions[field] !== revisions[field] ||
+            dirty[field] !== this.persistedRevisions[field])) throw new Error('request_updated');
+          data[field] = metadata[field];
+          dirty[field] = revisions[field];
+        }
+      } else if (part === 'prompt') data['agent_prompt'] = prompt;
+      else data['agent_launcher'] = launcher;
+      return editorRecord(data, dirty);
+    }).then((): void => {
+      if (!active()) return;
+      for (const field of Object.keys(revisions)) this.persistedRevisions[field] = revisions[field];
+    }).catch((failure: Error): void => {
+      if (active()) this.error = this.errorCode(failure);
     });
-  }
-
-  private clearEditorLater(owner: KnowledgeOwner, row: ResourceRow): void {
-    const version = this.editorRevision, key = this.draftKey(row), epoch = owner.client.viewRevision(key);
-    this.draftWrite = this.draftWrite.catch(() => {}).then(async (): Promise<void> => {
-      if (version !== this.editorRevision || owner.client.scope() !== owner.scope) return;
-      await owner.client.saveView(key, '', epoch);
-    }).catch(() => { if (version === this.editorRevision) this.error = 'knowledge_storage_unavailable'; });
   }
 
   private entryRow(data: Record<string, Object>, manager: string, kind: string): ResourceRow {

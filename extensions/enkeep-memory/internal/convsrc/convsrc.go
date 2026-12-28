@@ -48,22 +48,52 @@ type Turn struct {
 	At         time.Time
 	User       bool // the user's; otherwise the assistant's
 	Text       string
-	Origin     string // optional platform #43490 message origin (human_direct | channel_human | alert | cron ...)
-	SenderKind string // optional platform #43490 sender kind (human | bot | agent | system)
+	Origin     string // optional platform message origin (human_direct | channel_human | alert | cron ...)
+	SenderKind string // optional platform sender kind (human | bot | agent | system)
 }
 
-func (s *Source) isDirectOwnerTurn(chat string, t Turn) bool {
+type turnAttribution int
+
+const (
+	turnNotOwner turnAttribution = iota
+	turnOwner
+	turnUnverified
+)
+
+// classifyTurn separates verified owner turns from definite non-owners and from human-role
+// turns whose sender is still unresolved. A channel human may be the owner speaking from a
+// channel, so it must not be persisted as another person or as automated dispatch.
+func (s *Source) classifyTurn(chat string, t Turn) turnAttribution {
 	o, sk := strings.ToLower(strings.TrimSpace(t.Origin)), strings.ToLower(strings.TrimSpace(t.SenderKind))
-	if o != "" {
-		return (o == "human_direct" || o == "channel_human") && (sk == "" || sk == "human")
-	}
-	if sk != "" {
-		return sk == "human"
+	if o != "" || sk != "" {
+		if o == "human_direct" && (sk == "" || sk == "human") {
+			return turnOwner
+		}
+		if sk == "bot" || sk == "agent" || sk == "system" {
+			return turnNotOwner
+		}
+		switch o {
+		case "", "channel_human", "conversation", "unknown":
+			if sk == "" || sk == "human" {
+				return turnUnverified
+			}
+		}
+		return turnNotOwner
 	}
 	s.mu.Lock()
 	c, ok := s.known[chat]
 	s.mu.Unlock()
-	return !ok || c.Origin == "" || UserOrigin(c.Origin)
+	if !ok || strings.TrimSpace(c.Origin) == "" {
+		return turnUnverified
+	}
+	if UserOrigin(c.Origin) {
+		return turnOwner
+	}
+	return turnNotOwner
+}
+
+func (s *Source) isDirectOwnerTurn(chat string, t Turn) bool {
+	return s.classifyTurn(chat, t) == turnOwner
 }
 
 // Session is one conversation.
@@ -132,7 +162,13 @@ func (s *Source) Get(ctx context.Context, kind, id string) (wire.KBDetail, error
 	if !ok {
 		c = Conversation{ID: strings.TrimPrefix(id, Prefix)}
 	}
-	meta, _ := json.Marshal(map[string]any{"id": id, "source": "persona", "kind": "assistant", "name": s.name(c), "mine": true})
+	m := map[string]any{"id": id, "source": "persona", "kind": "assistant", "name": s.name(c), "mine": true}
+	if ok {
+		if orig := strings.ToLower(strings.TrimSpace(c.Origin)); orig != "" {
+			m["tags"] = []string{"hub_origin:" + orig}
+		}
+	}
+	meta, _ := json.Marshal(m)
 	return wire.KBDetail{Kind: kind, ID: id, Meta: meta}, nil
 }
 
@@ -179,8 +215,14 @@ func (s *Source) Day(ctx context.Context, chat, day string) (wire.KBDayResult, e
 		who := "我"
 		if !t.User {
 			who = voice.AI
-		} else if !s.isDirectOwnerTurn(chat, t) {
-			who = "其他会话"
+		} else {
+			switch s.classifyTurn(chat, t) {
+			case turnOwner:
+			case turnUnverified:
+				who = voice.UnverifiedSpeaker
+			default:
+				who = "其他会话"
+			}
 		}
 		r.Messages = append(r.Messages, wire.KBDayMessage{N: len(r.Messages) + 1, Text: t.At.In(s.Loc).Format("15:04") + " " + who + ": " + t.Text})
 	}

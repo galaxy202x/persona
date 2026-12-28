@@ -119,13 +119,22 @@ The latter is not a home-layout toggle and is not a reason to remove Android's I
 
 ### Sidebar presentation (#6378)
 
-**Ordinary pins (#31269).** The drawer and wide sidebar place **Pinned** after **Directions**. `AssistantData.kt`
-resolves pins in manager order before applying Recent filters and limits. The sidebar skips duplicate filed rows;
-Forward lists eligible directions and pins separately. These are Assistant profile pins, not Agent session pins
-(`preferences.pins.sessions`). `RealAssistantRepository` refreshes them on `assistant_settings` for that manager.
+**Unified pins and sidebar tag groups (#31269, #44826, #45539, #45586, #45601).** **Pinned** and custom sidebar tag
+groups (`conversation_groups`) form one single-slot resident grouping model: the drawer and wide sidebar place
+**Pinned** (and **Directions** only on pre-orthogonal hubs) at the top, followed by custom sidebar tag groups and
+Recent. `AssistantData.kt` and `OrthogonalPinsProjection.kt` resolve pins in manager order before applying Recent
+filters and limits, and retain `effectiveGroups` and `groupedIds` even while a search query hides empty group sections
+so row menus and active-group delete protection stay consistent during search. Forward lists eligible directions and
+pins separately. These are Assistant profile pins, not Agent session pins (`preferences.pins.sessions`).
+`RealAssistantRepository` refreshes them on `assistant_settings` for that manager.
 
-With `conversation_pins_supported: true`, Pin and Unpin act immediately. Making or ending a direction and converting
-one to a pinned chat require confirmation. Without support, only the existing direction actions remain.
+With `conversation_pins_supported: true` and `conversation_groups_conditional: true`, **Pin** / **Unpin** and direct
+**Pinned ↔ custom group** moves (**New group…**, **Move to group**, **Remove from group**) act immediately with no
+unpin-first hold or direction-membership modal: pinning a grouped chat optimistically clears its sidebar group tags
+(keeping ordinary filter tags), and moving a pinned chat into a custom group via `SidebarConversationGroupController`
+verifies pin removal in the refreshed profile (performing one bounded authoritative re-read before converging on older
+hubs that do not atomically unpin). Active (unarchived) pinned and sidebar-grouped conversations are protected from
+deletion (archived chats remain exempt). Without support, pin/group writes stay disabled.
 
 **Settings › Appearance › Sidebar** shows the current device choice and applies **Separate** or **Merged** immediately.
 An explicit choice wins at every window width; with no choice saved, compact windows default to Separate and regular
@@ -153,6 +162,29 @@ keeps a beside column open. The selected row follows the visible root while dril
 Back closes the drawer or overlay first, pops drill-downs, returns from a Persona place root to the conversation,
 and returns from a directly opened Agent to the Agents list. Deep links, shortcuts, widgets and notifications use the
 existing route and session identities and their return paths. Assistant and Agents remain the two logical home destinations.
+
+### Morning Overview and Agents Highlights (#47544)
+
+Overview serves people checking their day. Computers uses the live machine roster for online status and fresh samples
+for CPU (weighted by cores) and memory (used bytes over capacity). Tokens uses the last of the server's seven daily
+buckets for today's total, including cache reads and writes. Knowledge uses the selected assistant's completed entry
+counts, with a separate counting state. It appears only when the knowledge page is available. Its document and project
+figures are subsets of the total. The calendar prioritizes a meeting in progress, then the next meeting or scheduled item.
+
+Today lists the selected main chat's cached Today meetings, dated open tasks, the optional personal calendar and enabled
+routines. A personal item present in both sources has one row. The schedule uses the server's occurrence times, omits
+the pending skip and labels the latest run with its reported phase. Personal To-dos opens in Day from the calendar tile.
+Without that module the tile opens Tasks, or Scheduled tasks when Tasks is unavailable. The sidebar keeps its usual
+list default. Pull to refresh retries independent reads. Failed reads retain the last good values within the same day
+and assistant. Switching assistants clears them. The existing arrangement and folds still govern Needs you, Unread,
+In progress and extensions.
+
+People using Agents can enable Highlights in Settings › Labs and select it from the grouping menu. That selection is
+local to this phone, pairing and assistant. It never overwrites the shared grouping. The visible page reads
+`GET /api/v1/agents/highlights` only while selected. It keeps the manager's group and row order, preferring live sessions
+to the previews for unloaded pages. A row already answering a request stays in Needs you once. Search opens matching
+groups, and the focused group initially previews ten sessions. Turning the feature off or a missing endpoint restores
+the ordinary grouping. A temporary read failure offers Retry.
 
 ### Assistant token calendar (#9507)
 
@@ -2065,7 +2097,7 @@ Regression coverage: `AppUpdateStateTest`, `AppUpdateNoticeShotsTest` (including
 - Storage (Settings › This device › Storage, `StorageScreen.kt`, aligned with iOS `StorageView`): measures `cacheDir` and the App's directories as **Pictures in conversations / Lark pictures and files / Web pages / Other caches / App data**, with per-category or clear-all actions. The active `items.db`, unsent attachments (`chat-uploads`, `chat-captures`) and files open elsewhere (update APK being installed, `persona-update-*.apk`; open PDFs, `files-pdf`; shared files, `shared` / `files-share`) count as App data and are not deleted. Files are removed through data-layer `CacheClearing`, holding the cache lock, skipping active readers (`readPinned`) and in-progress `.part` / `.tmp` downloads, so deletion does not race `BudgetFileCache` writes. Web cache is cleared only through `WebView.clearCache`, not direct file deletion.
 - Signed-in Macs and muting the phone (aligned with iOS `DesktopPresenceRow` / `DesktopPresenceSheet`): the hub's `desktops` event (`DesktopsEvent`) is stored separately per hub group (`GroupDesktops`; the event itself carries no group); Settings shows only the current group's, clears it when that group disconnects, and sends sign-out to the current group's hub (`GroupDesktopsTest`). When a desktop is online, the Settings home's **This device** group gains **Persona is signed in on a Mac** (iOS places it above the Agents list; Android's Agents page is unchanged here). Notifications gains **When a computer is online › Mute phone** (`NotifyPrefs.mute_while_desktop`, hidden if an old hub lacks the field). **Signed-in Macs** lists login time and sign-out per Mac (revoking that device's credentials).
 - Quiet hours (#1863, aligned with iOS `NotificationSettingsView`): Settings › Notifications has **Quiet hours** after **When an agent finishes** (a switch, then **From** / **Until** on a 24-hour time picker), only when the prefs answer has `quiet`. Each change sends `quiet` alone with this phone's time zone (`DeviceSettings.saveQuietHours`, optimistic, put back if the hub says no); hours set in another zone: the footer names that zone until they are changed here. Inside the window the hub sends no "agent finished" and marks cards and reply reminders `quiet: true`; the phone posts those without a sound (`NotifyEvent.quiet`, `setSilent`).
-- Push grading (#8157, aligned with iOS `NotificationSettingsView`): the last row of Settings › Notifications, after this phone's own rows, is the hub's push grading switch (`DeviceSettings.lowDistraction` / `saveLowDistraction`, `GET` / `PUT /api/v1/push/ln-mode`, the legacy wire route), with a caption that it holds for every device and says what still notifies and what waits for the briefing. It is read after the prefs; a hub without the route shows no row. A change shows at once and goes back with a message when the hub refuses it (`DeviceSettingsState.saveLowDistraction`). `docs/server/server.md` "Push grading (push urgency filtering, `hub/push_grading.go`)".
+- Push grading (#8157, aligned with iOS `NotificationSettingsView`): the last row of Settings › Notifications, after this phone's own rows, is the hub's push grading switch (`DeviceSettings.lowDistraction` / `saveLowDistraction`, `GET` / `PUT /api/v1/push/grading`; `/api/v1/push/ln-mode` remains a legacy alias), with a caption that it holds for every device and says what still notifies and what waits for the briefing. It is read after the prefs; a hub without the route shows no row. A change shows at once and goes back with a message when the hub refuses it (`DeviceSettingsState.saveLowDistraction`). `docs/server/server.md` "Push grading (push urgency filtering, `hub/push_grading.go`)".
 - Notification page details (aligned with iOS `NotificationSettingsView`): if the system disables notifications, the page starts with **Notifications are off** and **System notification settings**; **When you are needed** has a subtitle and explains that notifications allow direct allow / deny; the footer says "Change sound, lock-screen display and Do Not Disturb in system settings".
 - Claude Code settings › Blocked config directories (`ClaudeDirs.kt`, aligned with iOS `ClaudeDirsSection`): `GET /api/v1/machines/{id}/claude-dirs` lists the current computer's configuration directories, block / unblock (unblocking removes the rule that blocks it); rules matching no directory are listed separately and can be deleted; manual paths or wildcards use iOS's validation; `PUT …/claude-dirs/blocked` sends the complete rules.
 - Assistant settings › Task notifications › Notify only in the main chat (`main_tasks_quiet`, hidden if the old hub lacks it).

@@ -24,6 +24,8 @@ export interface ConversationDeleteTarget {
   readonly isBackgroundSupervisor?: boolean;
   readonly isDirectionLead?: boolean;
   readonly isPinned?: boolean;
+  readonly isGrouped?: boolean;
+  readonly archived?: boolean;
   readonly state?: string;
   readonly status?: string;
   readonly busy?: boolean;
@@ -124,6 +126,7 @@ export function canDeleteAssistantConversation(
   if (target.isBackgroundSupervisor === true) return false;
   if (target.isDirectionLead === true) return false;
   if (target.isPinned === true) return false;
+  if (target.isGrouped === true && target.archived !== true) return false;
   if (
     target.busy === true ||
     target.starting === true ||

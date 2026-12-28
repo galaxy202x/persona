@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -568,7 +569,9 @@ func verifyGate(ctx context.Context, call NodeCall, c claims, commits []commitOb
 		err := call(callCtx, session.MachineID, repositorywire.MethodDeliveryGateStatus, params, &result)
 		cancel()
 		if err != nil {
-			lastErr = err
+			if !isGateNotConfigured(err) {
+				lastErr = err
+			}
 			continue
 		}
 		check.Source = "node:" + session.MachineID
@@ -595,9 +598,14 @@ func verifyGate(ctx context.Context, call NodeCall, c claims, commits []commitOb
 		return check
 	}
 	check.Status = assistantwire.DeliveryUnverified
+	if lastErr == nil {
+		check.Reason = missingGateReason
+		check.Summary = "Gate status was not checked: " + missingGateMessage
+		return check
+	}
 	check.Reason = nodeFailureReason(lastErr, "gate_unavailable")
 	check.Summary = "Gate status was not checked: " + clipError(errorString(lastErr))
-	if check.Reason == "verifier_not_configured" {
+	if check.Reason == missingGateReason {
 		check.Reason = repository.PRFollowupReasonHostNotConnected
 	}
 	return check
@@ -678,6 +686,9 @@ func RenderSummary(report *assistantwire.DeliveryVerification, lang string) stri
 		}
 		if check.Kind == assistantwire.DeliveryCheckPR && check.URL != "" {
 			evidence.HasPR = true
+		}
+		if check.Kind == assistantwire.DeliveryCheckGate && check.Reason == missingGateReason {
+			check.Summary = i18n.T(i18n.Lang(lang).Or(i18n.Default), "assistant-tasks.delivery_verifier_missing")
 		}
 		evidence.Checks = append(evidence.Checks, prompts.DeliveryEvidenceCheck{
 			Kind: string(check.Kind), Status: string(check.Status), Reason: check.Reason,
@@ -944,8 +955,8 @@ func nodeFailureReason(err error, fallback string) string {
 	switch {
 	case strings.Contains(text, "unknown method"), strings.Contains(text, "method_not_found"), strings.Contains(text, "unknown json field"):
 		return "node_unsupported"
-	case strings.Contains(text, "not configured"), strings.Contains(text, "not_configured"), strings.Contains(text, "no delivery gate verifier"):
-		return "verifier_not_configured"
+	case strings.Contains(text, "no delivery gate verifier"):
+		return missingGateReason
 	case strings.Contains(text, "repository_mismatch"), strings.Contains(text, "different repository"):
 		return "repository_mismatch"
 	case strings.Contains(text, "deadline"), strings.Contains(text, "timeout"), strings.Contains(text, "timed out"):

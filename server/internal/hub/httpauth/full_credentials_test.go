@@ -86,7 +86,7 @@ func TestConversationPinsRequireFullCredentials(t *testing.T) {
 }
 
 func TestReconcileDecisionsRequireFullCredentials(t *testing.T) {
-	for _, pattern := range []string{assistantwire.RouteTodoReconcileConfirm, assistantwire.RouteTodoReconcileDismiss} {
+	for _, pattern := range []string{assistantwire.RouteTaskReconcileConfirm, assistantwire.RouteTaskReconcileDismiss} {
 		if !slices.Contains(hubRoutePatterns(t), pattern) {
 			t.Errorf("missing reconcile decision route %s", pattern)
 		}
@@ -114,11 +114,11 @@ func TestTakeoverRequiresFullCredentials(t *testing.T) {
 func TestBackendWorkspacesRequireFullCredentials(t *testing.T) {
 	patterns := hubRoutePatterns(t)
 	for _, pattern := range []string{
-		"GET /api/v1/todos/{id}/backend-workspace",
-		"GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}",
-		"POST /api/v1/todos/{id}/backend-workspace/prepare",
-		"POST /api/v1/todos/{id}/backend-workspace/cancel",
-		"POST /api/v1/todos/{id}/backend-workspace/cleanup",
+		"GET /api/v1/tasks/{id}/backend-workspace",
+		"GET /api/v1/tasks/{id}/backend-workspace/operations/{operation_id}",
+		"POST /api/v1/tasks/{id}/backend-workspace/prepare",
+		"POST /api/v1/tasks/{id}/backend-workspace/cancel",
+		"POST /api/v1/tasks/{id}/backend-workspace/cleanup",
 	} {
 		if !slices.Contains(patterns, pattern) {
 			t.Errorf("missing backend workspace route %s", pattern)

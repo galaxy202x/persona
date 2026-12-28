@@ -35,6 +35,7 @@ import persona.core.navigation.Navigator
 import persona.core.navigation.NewAgentRoute
 import persona.core.navigation.PersonalTodoDetailRoute
 import persona.core.navigation.PersonalTodosRoute
+import persona.core.navigation.PersonalCalendarRoute
 import persona.core.navigation.TodoDetailRoute
 import persona.core.navigation.TodosRoute
 import persona.core.navigation.NewTodoRoute
@@ -131,6 +132,9 @@ fun EntryProviderScope<NavKey>.agentsEntries(
             navigator = navigator,
             dependenciesOverride = dependenciesOverride,
         )
+    }
+    entry<PersonalCalendarRoute> {
+        TasksKernelPersonalListHost(navigator, dependenciesOverride, openCalendar = true)
     }
     entry<PersonalTodosRoute> {
         TasksKernelPersonalListHost(navigator = navigator, dependenciesOverride = dependenciesOverride)

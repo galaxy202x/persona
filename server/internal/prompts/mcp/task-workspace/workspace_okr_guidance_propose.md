@@ -1,4 +1,4 @@
-Create or update in place one evidence-backed initial target draft, calibration or next-cycle proposal. The same evidence fingerprint is never proposed twice, ignored proposals are not chased, and snoozed or muted directions suppress proactive suggestions. Calibration may not lower targets, relax budgets or reset baselines unless the user explicitly requested an adjustment.{{template "shared/mcp_language" .}}
+Create or update in place one evidence-backed initial target draft, calibration or next-cycle proposal. The same evidence fingerprint is never proposed twice, ignored proposals are not chased, and snoozed or muted directions suppress proactive suggestions. Calibration may not lower targets or reset baselines unless the user explicitly requested an adjustment.{{template "shared/mcp_language" .}}
 
 ```json
 {

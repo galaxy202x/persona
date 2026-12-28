@@ -65,6 +65,10 @@ internal data class ConversationGroups(
     val unarchivedChatCount: Int? = null,
     /** Ordered browser-style conversation groups (#25988); each chat joins at most the first matching group. */
     val sidebarGroups: List<ConversationGroupSection<Session>> = emptyList(),
+    /** Effective sidebar group definitions even while search hides [sidebarGroups] (#45539). */
+    val effectiveGroups: List<ConversationGroup> = sidebarGroups.map { it.group },
+    /** Active sidebar-grouped session ids before query filtering on [sidebarGroups], so delete protection stays consistent during search. */
+    val groupedIds: Set<String> = sidebarGroups.flatMapTo(HashSet()) { section -> section.items.map(Session::sessionId) },
     /** True only when the live hub and selected manager advertise atomic conditional group writes (`conversation_groups_conditional: true`). */
     val conversationGroupsEditable: Boolean = false,
     /** True where directions share the conversation lists (orthogonal pins, #32533), so a group can show them. */
@@ -76,7 +80,7 @@ internal data class ConversationGroups(
 
     val pinnedKeys: Set<SessionKey> get() = pinned.mapTo(HashSet()) { it.key }
 
-    val groupDefinitions: List<ConversationGroup> get() = sidebarGroups.map { it.group }
+    val groupDefinitions: List<ConversationGroup> get() = effectiveGroups
 
     fun conversationHome(session: Session) =
         conversationHomes?.conversation(session.sessionId)?.takeUnless { session.archived }
@@ -263,6 +267,14 @@ internal fun conversationGroups(
         tagFilters = filtered.conversationTagFilters,
         conditional = filtered.conversationGroupsConditional,
     )
+    val allGroupedIds = if (effectiveGroups.isNotEmpty()) {
+        val eligibleAll = eligibleRecentConversations(source)
+        partitionConversationsByGroup(eligibleAll, effectiveGroups, Session::tags)
+            .sections
+            .flatMapTo(HashSet()) { section -> section.items.map(Session::sessionId) }
+    } else {
+        emptySet()
+    }
     val (sidebarGroups, recent) = if (query.isBlank()) {
         val eligible = eligibleRecentConversations(filtered)
         if (effectiveGroups.isNotEmpty()) {
@@ -289,6 +301,8 @@ internal fun conversationGroups(
         conversationPinsSupported = filtered.conversationPinsSupported,
         unarchivedChatCount = filtered.sidebarUnarchivedChatCount,
         sidebarGroups = sidebarGroups,
+        effectiveGroups = effectiveGroups,
+        groupedIds = allGroupedIds,
         conversationGroupsEditable = filtered.conversationGroupsConditional,
     )
 }

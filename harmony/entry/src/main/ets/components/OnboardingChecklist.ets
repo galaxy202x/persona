@@ -464,8 +464,8 @@ export struct ChecklistSettingsRow {
           .alignItems(HorizontalAlign.Start)
 
           SymbolGlyph(Symbols.expand)
-            .fontSize('13vp')
-            .fontColor([Colors.tertiary])
+            .fontSize(String(PhoneStyle.scaledMetric(14, 17, this.env.fontScale)) + 'vp')
+            .fontColor([Colors.secondary])
             .accessibilityLevel('no')
         }
         .width('100%')

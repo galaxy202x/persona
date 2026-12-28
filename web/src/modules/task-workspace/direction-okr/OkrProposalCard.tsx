@@ -1,7 +1,7 @@
 // Proactive direction-lead OKR guidance & cycle rollover card (#39544).
 // Renders evidence-backed proposals (initial draft / calibration / next cycle) with four explicit
 // decision choices (Adopt / Adjust / Later 14d / Don't track) and end-of-cycle rollover actions.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { Button } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
@@ -63,9 +63,88 @@ export function OkrProposalCard({
   onDecide,
   onRollover,
 }: OkrProposalCardProps) {
-  const [adjusting, setAdjusting] = useState(false);
-  const [feedback, setFeedback] = useState("");
-  const [nextTitle, setNextTitle] = useState("");
+  const proposalId = proposal?.id ?? "";
+  const cycleId = cycle?.cycle.id ?? "";
+  const canInteract = canWrite && canDecide && !proposalExpired;
+
+  const [adjustState, setAdjustState] = useState<{ proposalId: string; open: boolean; feedback: string }>({
+    proposalId,
+    open: false,
+    feedback: "",
+  });
+  const [nextTitleState, setNextTitleState] = useState<{ cycleId: string; value: string }>({
+    cycleId,
+    value: "",
+  });
+  const [submittingEpoch, setSubmittingEpoch] = useState<number | null>(null);
+
+  const mountedRef = useRef(true);
+  const adjustEpochRef = useRef(1);
+  const submittingEpochRef = useRef<number | null>(null);
+
+  const adjusting = canInteract && adjustState.proposalId === proposalId && adjustState.open;
+  const feedback = adjustState.proposalId === proposalId ? adjustState.feedback : "";
+  const nextTitle = nextTitleState.cycleId === cycleId ? nextTitleState.value : "";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      adjustEpochRef.current += 1;
+      submittingEpochRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    adjustEpochRef.current += 1;
+    submittingEpochRef.current = null;
+    setSubmittingEpoch(null);
+    setAdjustState((prev) =>
+      prev.proposalId !== proposalId || !canInteract
+        ? { proposalId, open: false, feedback: "" }
+        : prev,
+    );
+  }, [proposalId, canInteract]);
+
+  useEffect(() => {
+    setNextTitleState((prev) => (prev.cycleId !== cycleId ? { cycleId, value: "" } : prev));
+  }, [cycleId]);
+
+  const closeAdjust = () => {
+    adjustEpochRef.current += 1;
+    submittingEpochRef.current = null;
+    setSubmittingEpoch(null);
+    setAdjustState({ proposalId, open: false, feedback: "" });
+  };
+
+  const submitAdjust = async () => {
+    const text = feedback.trim();
+    if (!text || !canInteract || busyAction !== null || submittingEpochRef.current !== null) return;
+    const epoch = adjustEpochRef.current;
+    const targetProposalId = proposalId;
+    submittingEpochRef.current = epoch;
+    setSubmittingEpoch(epoch);
+    try {
+      const result = await onDecide("adjust", text);
+      if (!mountedRef.current || adjustEpochRef.current !== epoch) return;
+      // undefined keeps compatibility with older/test handlers; only explicit false
+      // means the request failed and the draft must stay available for retry.
+      if (result !== false) {
+        setAdjustState((prev) =>
+          prev.proposalId === targetProposalId ? { proposalId: targetProposalId, open: false, feedback: "" } : prev,
+        );
+      }
+    } catch {
+      // Keep draft available for retry if the decision handler rejects.
+    } finally {
+      if (submittingEpochRef.current === epoch) {
+        submittingEpochRef.current = null;
+        if (mountedRef.current) {
+          setSubmittingEpoch((prev) => (prev === epoch ? null : prev));
+        }
+      }
+    }
+  };
 
   const showActiveProposal = Boolean(
     proposal &&
@@ -109,7 +188,7 @@ export function OkrProposalCard({
               type="text"
               className="tw-okr-inline-input"
               value={nextTitle}
-              onChange={(e) => setNextTitle(e.target.value)}
+              onChange={(e) => setNextTitleState({ cycleId, value: e.target.value })}
               placeholder={t("task-workspace.okr_rollover_next_title_placeholder")}
               aria-label={t("task-workspace.okr_rollover_next_title_placeholder")}
               data-testid="tw-okr-rollover-next-title"
@@ -155,7 +234,8 @@ export function OkrProposalCard({
   if (!proposal) return null;
 
   const metrics = (proposal.draft?.metrics ?? []).slice(0, 4);
-  const disabledActions = !canWrite || !canDecide || proposalExpired || busyAction !== null;
+  const localSubmitting = submittingEpoch !== null;
+  const disabledActions = !canInteract || busyAction !== null || localSubmitting;
 
   return (
     <div
@@ -213,13 +293,6 @@ export function OkrProposalCard({
                 <tr key={m.id}>
                   <td className="font-medium text-ink">
                     <span>{m.title}</span>
-                    {m.budget_limit !== undefined && (
-                      <span className="ml-1.5 text-submeta text-ink-3">
-                        {t("task-workspace.okr_proposal_budget_tag", {
-                          value: formatOkrValue(m.budget_limit, m.unit),
-                        })}
-                      </span>
-                    )}
                   </td>
                   <td className="text-right text-ink-2 tabular-nums">
                     {m.baseline !== undefined ? formatOkrValue(m.baseline, m.unit) : "—"}
@@ -251,7 +324,7 @@ export function OkrProposalCard({
             type="text"
             className="tw-okr-inline-input"
             value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
+            onChange={(e) => setAdjustState({ proposalId, open: true, feedback: e.target.value })}
             placeholder={t("task-workspace.okr_adjust_placeholder")}
             aria-label={t("task-workspace.okr_adjust_placeholder")}
             data-testid="tw-okr-adjust-input"
@@ -261,38 +334,23 @@ export function OkrProposalCard({
               tone="primary"
               size="sm"
               disabled={!feedback.trim() || disabledActions}
-              busy={busyAction === "adjust"}
+              busy={busyAction === "adjust" || localSubmitting}
               testId="tw-okr-adjust-submit"
-              onClick={async () => {
-                const text = feedback.trim();
-                if (!text) return;
-                const result = await onDecide("adjust", text);
-                // undefined keeps compatibility with older/test handlers; only explicit false
-                // means the request failed and the draft must stay available for retry.
-                if (result !== false) {
-                  setAdjusting(false);
-                  setFeedback("");
-                }
-              }}
+              onClick={() => void submitAdjust()}
             >
               {t("task-workspace.okr_adjust_submit")}
             </Button>
             <Button
               tone="quiet"
               size="sm"
-              onClick={() => {
-                setAdjusting(false);
-                setFeedback("");
-              }}
+              onClick={closeAdjust}
             >
               {t("task-workspace.cancel")}
             </Button>
           </div>
         </div>
       ) : (
-        canWrite &&
-        canDecide &&
-        !proposalExpired && (
+        canInteract && (
           <div className="tw-okr-proposal-actions" data-testid="tw-okr-proposal-actions">
             <Button
               tone="primary"
@@ -309,7 +367,7 @@ export function OkrProposalCard({
               size="sm"
               disabled={disabledActions}
               testId="tw-okr-decide-adjust"
-              onClick={() => setAdjusting(true)}
+              onClick={() => setAdjustState({ proposalId, open: true, feedback: "" })}
             >
               {t("task-workspace.okr_action_adjust")}
             </Button>

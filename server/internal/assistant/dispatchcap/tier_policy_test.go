@@ -2,6 +2,7 @@ package dispatchcap
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -66,7 +67,9 @@ func TestResolveGlobalTierPrecedenceAndFailClosed(t *testing.T) {
 		{"explicit_auto_overrides_legacy_bypass", "auto", "bypassPermissions", "guided", TierAuto},
 		{"explicit_full_overrides_legacy_guided", "bypassPermissions", "default", "guided", TierFullAccess},
 		{"legacy_autonomous_without_explicit", "", "default", "autonomous", TierFullAccess},
-		{"legacy_bypass_without_explicit", "", "bypassPermissions", "guided", TierFullAccess},
+		{"legacy_bypass_with_guided_does_not_claim_full_access", "", "bypassPermissions", "guided", TierDefault},
+		{"legacy_bypass_with_empty_orch_does_not_claim_full_access", "", "bypassPermissions", "", TierDefault},
+		{"legacy_bypass_with_autonomous_preserves_full_access", "", "bypassPermissions", "autonomous", TierFullAccess},
 		{"legacy_auto_without_explicit", "", "auto", "guided", TierAuto},
 		{"legacy_acceptEdits_preserves_acceptEdits", "", "acceptEdits", "guided", TierAcceptEdits},
 		{"legacy_plan_normalizes_to_default", "", "plan", "guided", TierDefault},
@@ -205,6 +208,46 @@ func TestPermissionTierPropertyInvariants(t *testing.T) {
 			if !ok || gotRank > wantRank {
 				t.Fatalf("rank widened: tier=%q (%d) -> mode=%q (%d)", tier, wantRank, res.Mode(), gotRank)
 			}
+		}
+
+		// Global tier resolution precedence and fail-closed invariants across legacy states.
+		statePool := []string{
+			"", " ", "default", "acceptEdits", "auto", "bypassPermissions",
+			"plan", "guided", "model_led", "autonomous", "AUTONOMOUS",
+			"bypass", "danger", "full", "unknown", "garbage",
+		}
+		explicitTier := rapid.OneOf(rapid.SampledFrom(statePool), rapid.String()).Draw(t, "explicitTier")
+		legacyDefaultMode := rapid.OneOf(rapid.SampledFrom(statePool), rapid.String()).Draw(t, "legacyDefaultMode")
+		legacyOrchPolicy := rapid.OneOf(rapid.SampledFrom(statePool), rapid.String()).Draw(t, "legacyOrchPolicy")
+
+		resolved := ResolveGlobalTier(explicitTier, legacyDefaultMode, legacyOrchPolicy)
+		if !slices.Contains(PermissionTiers, resolved) {
+			t.Fatalf("ResolveGlobalTier(%q, %q, %q) produced non-canonical tier %q",
+				explicitTier, legacyDefaultMode, legacyOrchPolicy, resolved)
+		}
+		parsedExplicit, explicitOK := ParsePermissionTier(explicitTier)
+		if explicitOK && resolved != parsedExplicit {
+			t.Fatalf("explicit tier did not take precedence: explicit=%q -> %q", explicitTier, resolved)
+		}
+		effOrch := EffectiveOrchestrationPolicy(explicitTier, legacyOrchPolicy)
+		if effOrch != "guided" && effOrch != "autonomous" {
+			t.Fatalf("EffectiveOrchestrationPolicy(%q, %q) = %q", explicitTier, legacyOrchPolicy, effOrch)
+		}
+		// Core reconciliation invariant: ResolveGlobalTier agrees with EffectiveOrchestrationPolicy on Full access.
+		// In particular, legacy default_permission_mode=bypassPermissions with non-autonomous orchestration and no
+		// explicit tier must NEVER claim TierFullAccess.
+		if (resolved == TierFullAccess) != (effOrch == "autonomous") {
+			t.Fatalf("tier/orchestration split: ResolveGlobalTier(%q, %q, %q)=%q but EffectiveOrchestrationPolicy=%q",
+				explicitTier, legacyDefaultMode, legacyOrchPolicy, resolved, effOrch)
+		}
+		if !explicitOK && !strings.EqualFold(strings.TrimSpace(legacyOrchPolicy), "autonomous") && resolved == TierFullAccess {
+			t.Fatalf("unexpected full-access escalation without explicit tier or autonomous policy: mode=%q orch=%q",
+				legacyDefaultMode, legacyOrchPolicy)
+		}
+		// Derived effects round-trip: persisting DeriveGlobalEffects(t) always resolves back to t.
+		eff := DeriveGlobalEffects(resolved)
+		if got := ResolveGlobalTier(eff.Tier(), eff.DefaultPermissionMode(), eff.OrchestrationPolicy()); got != resolved {
+			t.Fatalf("effects round-trip mismatch: tier=%q eff=%+v -> %q", resolved, eff, got)
 		}
 	})
 }

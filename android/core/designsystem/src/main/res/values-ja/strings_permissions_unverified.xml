@@ -5,6 +5,7 @@
     <string name="designsystem_perm_reason_unverified_agent_unknown_any">このタスクのランチャーがどの Agent を実行するか Persona では判別できないため、この権限を確認できません。</string>
     <string name="designsystem_perm_reason_unverified_agent_settings">この Agent の権限は Agent 自身の設定で決まるため、ここから Persona が許可することはできません。</string>
     <string name="designsystem_perm_reason_unverified_offline">%1$s は今つながっていません。</string>
+    <string name="designsystem_perm_reason_unverified_launch_failed">%1$sでこのタスクの起動設定を確認できませんでした。</string>
     <string name="designsystem_perm_reason_unverified_target">このタスクに必要なコンピュータ・フォルダ・ランチャーを、Persona が事前に決められませんでした。</string>
     <string name="designsystem_perm_reason_unverified_card_outdated">このカードは、タスクの現在の会話やフォルダと一致しなくなりました。</string>
     <string name="designsystem_perm_reason_unverified_refresh">実行権限を確認できません。更新してから再度お試しください。</string>
@@ -13,6 +14,8 @@
     <string name="designsystem_perm_reason_unverified_next_agent_settings">続けるには、Persona にこの読み取り専用タスクを閉じて新しいタスクを始めてもらってください。</string>
     <string name="designsystem_perm_reason_unverified_next_offline">つながってから開始するか、「編集」で別のコンピュータを選んでください。</string>
     <string name="designsystem_perm_reason_unverified_next_offline_decision">つながってから選んでください。別のコンピュータを使うには、Persona に新しいタスクを始めてもらってください。</string>
+    <string name="designsystem_perm_reason_unverified_next_launch_failed">「編集」でコンピューターやモデル、起動設定を見直すか、どう変えるかをPersonaに伝えてください。</string>
+    <string name="designsystem_perm_reason_unverified_next_launch_failed_decision">続けるには、このコンピューターの起動設定を確認するか、別のモデルやコンピューターで新しいタスクを始めるようPersonaに伝えてください。</string>
     <string name="designsystem_perm_reason_unverified_next_target">「編集」でコンピュータを選ぶか、どう変えるかを Persona に伝えてください。</string>
     <string name="designsystem_perm_reason_unverified_next_target_decision">続けるには、Persona にこの読み取り専用タスクを閉じて、コンピュータとフォルダを指定した新しいタスクを始めてもらってください。</string>
     <string name="designsystem_perm_reason_unverified_next_card_outdated">更新しても変わらない場合は、Persona に新しいカードを出してもらってください。</string>

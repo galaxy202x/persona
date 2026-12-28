@@ -11,12 +11,6 @@ import (
 // ---- the todos (the assistant's, docs/assistant/todos.md) ----
 
 const (
-	RouteTodoReconcileConfirm  = "POST /api/v1/todos/{id}/reconcile/confirm"
-	RouteTodoReconcileDismiss  = "POST /api/v1/todos/{id}/reconcile/dismiss"
-	RouteTodoConditionRead     = "GET /api/v1/todos/{id}/condition"
-	RouteTodoConditionWrite    = "PUT /api/v1/todos/{id}/condition"
-	RouteTodoConditionEvaluate = "POST /api/v1/todos/{id}/condition/evaluate"
-
 	TodoFieldsNotes       = "notes"
 	CodeInvalidTodoFields = "invalid_todo_fields"
 )
@@ -104,16 +98,9 @@ var todoRoutes = []string{
 	"DELETE /api/v1/todos/{id}/blockers/{blockerId}",       // cancel blocker under todos_v2 (todo_blockers_routes.go, #16198)
 	"GET /api/v1/todos/mergetrain",                         // read-only per-repo merge-train queue snapshot under todos_v2 (todo_mergetrain_wiring.go, #16432)
 	"GET /api/v1/todos/{id}/trace",                         // read-only causal audit trace under todos_v2 (todo_causal_trace.go, #16433)
-	"POST /api/v1/todos/{id}/split",                        // atomically split a todo into child todos under todos_v2 (todo_topology_ops.go, #16433)
-	"POST /api/v1/todos/{id}/merge",                        // atomically merge source todo into target todo under todos_v2 (todo_topology_ops.go, #16433)
 	"PUT /api/v1/todos/{id}/external-run",                  // link or update a generic external workflow run under todos_v2 (todo_external_run.go, #16160)
 	"DELETE /api/v1/todos/{id}/external-run",               // unlink the external run without deleting the to-do (todo_external_run.go, #16160)
 	"POST /api/v1/todos/{id}/send-result",                  // release the task's reporting wait
-	RouteTodoConditionRead,
-	RouteTodoConditionWrite,
-	RouteTodoConditionEvaluate,
-	RouteTodoReconcileConfirm, // owner confirms one evidence-bound close proposal
-	RouteTodoReconcileDismiss, // owner dismisses one evidence fingerprint idempotently
 }
 
 func init() { Routes = append(Routes, todoRoutes...) }

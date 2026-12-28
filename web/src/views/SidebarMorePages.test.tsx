@@ -104,8 +104,9 @@ describe("更多 in the sidebar", () => {
   it("holds the daily pages put away in a fold at the list's end, folded until opened, and opens to them", async () => {
     restoreLocalEnabledNavPages(ALL_BUILTINS);
     setPageShown("home", true);
-    // #45073 keeps the everyday pages in the list by default; put the ones this case checks under More explicitly.
-    for (const k of ["inbox", "todos", "routines", "kb", "machines", "settings"]) setPageShown(k, false);
+    setPageShown("inbox", false);
+    setPageShown("todos", false);
+    setPageShown("kb", false);
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const more = moreButton()!;
@@ -170,7 +171,8 @@ describe("更多 in the sidebar", () => {
   it("keeps More available for pages put away in an older arrangement", async () => {
     restoreLocalEnabledNavPages(ALL_BUILTINS);
     setPageShown("home", true);
-    for (const k of ["inbox", "kb", "settings"]) setPageShown(k, false);
+    setPageShown("inbox", false);
+    setPageShown("kb", false);
     localStorage.setItem("sidebar.pages", JSON.stringify({ ...getSidebarPrefs(), more: false }));
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
@@ -186,8 +188,7 @@ describe("更多 in the sidebar", () => {
     restoreLocalEnabledNavPages(ALL_BUILTINS);
     setPageShown("home", true);
     setPageShown("todos", true);
-    // inbox plus the pages used now and then (routines, kb, machines, settings) wait under More explicitly
-    for (const k of ["inbox", "routines", "kb", "machines", "settings"]) setPageShown(k, false);
+    setPageShown("inbox", false);
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const labels = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));
@@ -220,11 +221,8 @@ describe("设置 › 通用 › 侧栏", () => {
   const rowText = (key: string) => host.querySelector<HTMLLIElement>(`li[data-page="${key}"]`)?.textContent ?? "";
   const topPageLinks = () => [...host.querySelectorAll<HTMLAnchorElement>("[data-page-list] a")].filter((a) => !a.closest("[data-page-group]")).map((a) => a.textContent?.trim() ?? "");
 
-  it("keeps enabled built-in pages movable between Sidebar and More (not locked), and toggling stays 100% in sync", async () => {
+  it("matches the sidebar defaults: enabled built-in pages sit under More (not locked), and toggling stays 100% in sync", async () => {
     restoreLocalEnabledNavPages(ALL_BUILTINS);
-    // #45073 shows the everyday pages in the sidebar by default; move them to More explicitly to check the More state
-    // and the Sidebar/More toggling without depending on that new default.
-    for (const key of ["home", "inbox", "todos", "routines", "kb", "machines", "settings"]) setPageShown(key, false);
     act(() => root.render(<><Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} /><SidebarPagesGroup /></>));
     await flush();
     // enabled built-in pages start under More (not locked) in SidebarPagesGroup

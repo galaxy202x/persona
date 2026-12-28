@@ -1,10 +1,14 @@
 package kb
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"pgregory.net/rapid"
 )
 
@@ -337,6 +341,300 @@ func TestReconcileItemAliasesPreservesURLTokenAmbiguityAcrossRedirect(t *testing
 		}
 		if _, ok := st.Item(KindDoc, "legacy-only-c1"); ok {
 			t.Fatal("legacy-only-c1 should have merged into c1-live")
+		}
+	})
+}
+
+func TestReconcileItemAliasesInvalidatesAliasCacheWhenSurvivorUnchanged(t *testing.T) {
+	e := testEngine(t, nil)
+	st := e.Store
+	src := []kbwire.SourceRef{{Channel: "source-a", Entry: sourceEntry}}
+
+	// Survivor already carries every alias, source and metadata field of the hollow duplicate so
+	// convergeHollowPair removes the duplicate file with wrote=false.
+	if err := st.PutItem(&Item{
+		Kind:         KindDoc,
+		ID:           "doc-live",
+		CanonicalKey: "doc:key-cache",
+		Title:        "Survivor",
+		Source:       "source-a",
+		Content:      "full body",
+		Aliases:      []string{"doc-dup", "shared-alias"},
+		Sources:      src,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutItem(&Item{
+		Kind:         KindDoc,
+		ID:           "doc-dup",
+		CanonicalKey: "doc:key-cache",
+		Source:       "source-a",
+		Aliases:      []string{"shared-alias"},
+		Sources:      src,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime the 5-minute itemAliases snapshot while both canonical items claim the same names,
+	// marking "shared-alias" and "doc-dup" as ambiguous ("").
+	if _, ok := st.canonicalItemByName(KindDoc, "shared-alias"); ok {
+		t.Fatal("expected shared-alias to be ambiguous before reconciliation")
+	}
+
+	removed, err := e.ReconcileItemAliases()
+	if err != nil {
+		t.Fatalf("ReconcileItemAliases: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	if _, ok := st.Item(KindDoc, "doc-dup"); ok {
+		t.Fatal("doc-dup still exists after reconciliation")
+	}
+
+	// Removing the hollow duplicate must invalidate the alias cache immediately even when the
+	// survivor did not need to be rewritten.
+	got, ok := st.canonicalItemByName(KindDoc, "shared-alias")
+	if !ok || got.ID != "doc-live" {
+		t.Fatalf("canonicalItemByName(shared-alias) = (%v, %v), want doc-live", got, ok)
+	}
+	got, ok = st.canonicalItemByName(KindDoc, "doc-dup")
+	if !ok || got.ID != "doc-live" {
+		t.Fatalf("canonicalItemByName(doc-dup) = (%v, %v), want doc-live", got, ok)
+	}
+
+	// A follow-up hollow sighting for the alias must resolve to doc-live instead of creating a
+	// new hollow duplicate file on disk.
+	if _, err := e.IngestItems(context.Background(), "source-b", []kbwire.Item{{
+		Kind:  KindDoc,
+		ID:    "shared-alias",
+		Title: "Mentioned in chat",
+	}}); err != nil {
+		t.Fatalf("IngestItems: %v", err)
+	}
+	if _, recreated := st.Item(KindDoc, "shared-alias"); recreated {
+		t.Fatal("stale alias cache caused IngestItems to create a duplicate hollow stub for shared-alias")
+	}
+}
+
+func TestConvergeHollowPairInvalidatesAliasCacheAfterRemovalWhenSurvivorRewritten(t *testing.T) {
+	t.Run("rejects_mid_merge_ambiguous_publish_after_rewritten_survivor_removal", func(t *testing.T) {
+		e := testEngine(t, nil)
+		st := e.Store
+		kindIdx := itemAliasKindIndex(KindDoc)
+
+		// Survivor lacks hollow's alias and tag, so convergeHollowPair must rewrite the survivor
+		// (wrote=true) before removing the hollow file.
+		if err := st.PutItem(&Item{
+			Kind:         KindDoc,
+			ID:           "doc-live",
+			CanonicalKey: "doc:key-rewritten",
+			Title:        "Survivor",
+			Source:       "source-a",
+			Content:      "full body",
+			Aliases:      []string{"shared-alias"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutItem(&Item{
+			Kind:         KindDoc,
+			ID:           "doc-dup",
+			CanonicalKey: "doc:key-rewritten",
+			Source:       "source-a",
+			Aliases:      []string{"shared-alias", "dup-only-alias"},
+			Tagging:      Tagging{Tags: []string{"new-tag-forces-write"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		genBefore := st.itemAliases.generation[kindIdx].Load()
+		survivor, removed, err := e.convergeHollowPair(KindDoc, "doc-live", "doc-dup")
+		if err != nil {
+			t.Fatalf("convergeHollowPair: %v", err)
+		}
+		if !removed || survivor == nil || survivor.ID != "doc-live" {
+			t.Fatalf("convergeHollowPair = (%v, %v), want (doc-live, true)", survivor, removed)
+		}
+
+		// Simulate a concurrent canonicalAliasTargets rebuild that observed the post-write,
+		// pre-remove generation (genBefore+1), scanned both records on disk (seeing shared-alias
+		// as ambiguous ""), and attempted to publish after os.Remove completed.
+		midGen := genBefore + 1
+		st.itemAliases.publish(kindIdx, midGen, map[string]string{
+			"doc-live":       "doc-live",
+			"doc-dup":        "doc-dup",
+			"shared-alias":   "",
+			"dup-only-alias": "",
+		})
+
+		for _, alias := range []string{"shared-alias", "dup-only-alias", "doc-dup"} {
+			got, ok := st.canonicalItemByName(KindDoc, alias)
+			if !ok || got.ID != "doc-live" {
+				t.Fatalf("canonicalItemByName(%q) = (%v, %v), want doc-live (stale mid-merge snapshot survived)", alias, got, ok)
+			}
+		}
+
+		// A follow-up sighting for shared-alias must resolve to doc-live instead of recreating a stub.
+		if _, err := e.IngestItems(context.Background(), "source-b", []kbwire.Item{{
+			Kind:  KindDoc,
+			ID:    "shared-alias",
+			Title: "Mentioned in chat",
+		}}); err != nil {
+			t.Fatalf("IngestItems: %v", err)
+		}
+		if _, recreated := st.Item(KindDoc, "shared-alias"); recreated {
+			t.Fatal("stale mid-merge alias snapshot caused IngestItems to recreate hollow stub")
+		}
+	})
+
+	t.Run("concurrent_alias_readers_under_race", func(t *testing.T) {
+		e := testEngine(t, nil)
+		st := e.Store
+		var stop atomic.Bool
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for !stop.Load() {
+					_ = st.canonicalAliasTargets(KindDoc)
+				}
+			}()
+		}
+
+		for i := range 20 {
+			liveID := fmt.Sprintf("doc-live-%d", i)
+			dupID := fmt.Sprintf("doc-dup-%d", i)
+			shared := fmt.Sprintf("shared-%d", i)
+			dupOnly := fmt.Sprintf("dup-only-%d", i)
+			key := fmt.Sprintf("doc:race-key-%d", i)
+			if err := st.PutItem(&Item{
+				Kind:         KindDoc,
+				ID:           liveID,
+				CanonicalKey: key,
+				Title:        "Live",
+				Content:      "body",
+				Aliases:      []string{shared},
+			}); err != nil {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatal(err)
+			}
+			if err := st.PutItem(&Item{
+				Kind:         KindDoc,
+				ID:           dupID,
+				CanonicalKey: key,
+				Aliases:      []string{shared, dupOnly},
+				Tagging:      Tagging{Tags: []string{fmt.Sprintf("tag-%d", i)}},
+			}); err != nil {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatal(err)
+			}
+			if _, removed, err := e.convergeHollowPair(KindDoc, liveID, dupID); err != nil || !removed {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatalf("iter %d convergeHollowPair: removed=%v err=%v", i, removed, err)
+			}
+		}
+
+		stop.Store(true)
+		wg.Wait()
+
+		for i := range 20 {
+			liveID := fmt.Sprintf("doc-live-%d", i)
+			for _, name := range []string{fmt.Sprintf("shared-%d", i), fmt.Sprintf("dup-only-%d", i), fmt.Sprintf("doc-dup-%d", i)} {
+				got, ok := st.canonicalItemByName(KindDoc, name)
+				if !ok || got.ID != liveID {
+					t.Fatalf("post-race canonicalItemByName(%q) = (%v, %v), want %s", name, got, ok, liveID)
+				}
+			}
+		}
+	})
+}
+
+func TestConvergeHollowPairAliasCacheGenerationRapid(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		e := testEngine(t, nil)
+		st := e.Store
+		kind := rapid.SampledFrom([]string{KindDoc, KindMeeting, KindEvent}).Draw(rt, "kind")
+		forceWrite := rapid.Bool().Draw(rt, "forceWrite")
+		primeCache := rapid.Bool().Draw(rt, "primeCache")
+		kindIdx := itemAliasKindIndex(kind)
+
+		src := []kbwire.SourceRef{{Channel: "source-a", Entry: sourceEntry}}
+		survivorAliases := []string{"shared-alias", "item-dup"}
+		dupAliases := []string{"shared-alias"}
+		var dupTags []string
+		if forceWrite {
+			dupAliases = append(dupAliases, "dup-extra-alias")
+			dupTags = []string{"forces-survivor-write"}
+		}
+
+		if err := st.PutItem(&Item{
+			Kind:         kind,
+			ID:           "item-live",
+			CanonicalKey: kind + ":rapid-cache-key",
+			Title:        "Live",
+			Source:       "source-a",
+			Content:      "body",
+			Aliases:      survivorAliases,
+			Sources:      src,
+		}); err != nil {
+			rt.Fatal(err)
+		}
+		if err := st.PutItem(&Item{
+			Kind:         kind,
+			ID:           "item-dup",
+			CanonicalKey: kind + ":rapid-cache-key",
+			Source:       "source-a",
+			Aliases:      dupAliases,
+			Sources:      src,
+			Tagging:      Tagging{Tags: dupTags},
+		}); err != nil {
+			rt.Fatal(err)
+		}
+
+		if primeCache {
+			_ = st.canonicalAliasTargets(kind)
+		}
+
+		genBefore := st.itemAliases.generation[kindIdx].Load()
+		survivor, removed, err := e.convergeHollowPair(kind, "item-live", "item-dup")
+		if err != nil {
+			rt.Fatalf("convergeHollowPair: %v", err)
+		}
+		if !removed || survivor == nil || survivor.ID != "item-live" {
+			rt.Fatalf("convergeHollowPair = (%v, %v), want (item-live, true)", survivor, removed)
+		}
+
+		// Any concurrent scan that started before os.Remove (at genBefore if !wrote, or at
+		// genBefore+1 between writeJSON and os.Remove if wrote) must be rejected by publish.
+		genAfter := st.itemAliases.generation[kindIdx].Load()
+		wantMinGen := genBefore + 1
+		if forceWrite {
+			wantMinGen = genBefore + 2
+		}
+		if genAfter < wantMinGen {
+			rt.Fatalf("generation after merge = %d, want >= %d (before=%d forceWrite=%v)", genAfter, wantMinGen, genBefore, forceWrite)
+		}
+		for staleGen := genBefore; staleGen < genAfter; staleGen++ {
+			st.itemAliases.publish(kindIdx, staleGen, map[string]string{
+				"shared-alias":    "",
+				"item-dup":        "",
+				"dup-extra-alias": "",
+			})
+		}
+
+		checkAliases := []string{"shared-alias", "item-dup"}
+		if forceWrite {
+			checkAliases = append(checkAliases, "dup-extra-alias")
+		}
+		for _, alias := range checkAliases {
+			got, ok := st.canonicalItemByName(kind, alias)
+			if !ok || got.ID != "item-live" {
+				rt.Fatalf("canonicalItemByName(%q, %q) = (%v, %v), want item-live", kind, alias, got, ok)
+			}
 		}
 	})
 }

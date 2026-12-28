@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -25,7 +26,7 @@ func (n TerminalEdits) busy() error {
 	return n.port.Refuse("agent_busy", i18n.T(i18n.En, "model-queue.busy"), nil)
 }
 
-func (n TerminalEdits) activeOn(q *modelswitch.QueuedModel, id, pane string) bool {
+func (n TerminalEdits) activeOn(q *recordwire.QueuedModel, id, pane string) bool {
 	return q.Error == "" && time.Since(q.At) <= n.maxAge && q.Pane == pane && n.sameTerminalProcess(id, q.PID, q.ProcessStart)
 }
 
@@ -96,7 +97,7 @@ func (n TerminalEdits) QueueModel(ctx context.Context, id, model, effort string,
 	if err != nil {
 		return ModelResult{}, err
 	}
-	q := &modelswitch.QueuedModel{QueuedModel: proto.QueuedModel{Model: model, At: time.Now().UTC()}, Pane: a.PaneID}
+	q := &recordwire.QueuedModel{QueuedModel: proto.QueuedModel{Model: model, At: time.Now().UTC()}, Pane: a.PaneID}
 	q.PID, q.ProcessStart = n.port.LiveProcess(ctx, id)
 	// Field-wise replacement. Never inherit a failed request, or a pick made
 	// for another Claude that happened to run in the same pane.
@@ -158,7 +159,7 @@ func (n TerminalEdits) QueueModel(ctx context.Context, id, model, effort string,
 	return ModelResult{status: "queued"}, nil
 }
 
-func (n TerminalEdits) cancelQueuedModel(id string, pending *modelswitch.QueuedModel) ModelResult {
+func (n TerminalEdits) cancelQueuedModel(id string, pending *recordwire.QueuedModel) ModelResult {
 	if pending == nil {
 		return ModelResult{status: "applied"}
 	}
@@ -188,7 +189,7 @@ func (n TerminalEdits) RefreshAgent(ctx context.Context, id, pane string) (host.
 	return a, nil
 }
 
-func (n TerminalEdits) InputReady(ctx context.Context, id, pane string, q *modelswitch.QueuedModel) (string, error) {
+func (n TerminalEdits) InputReady(ctx context.Context, id, pane string, q *recordwire.QueuedModel) (string, error) {
 	if q.Pane != pane || q.PID > 0 && !n.port.ProcessAlive(q.PID, q.ProcessStart) {
 		return "", ErrQueuedModelGone
 	}
@@ -270,7 +271,7 @@ func (n TerminalEdits) ApplyQueuedModelLocked(ctx context.Context, id string) er
 	return err
 }
 
-func (n TerminalEdits) settleQueuedModel(id string, q *modelswitch.QueuedModel, changed bool, err error) {
+func (n TerminalEdits) settleQueuedModel(id string, q *recordwire.QueuedModel, changed bool, err error) {
 	if queuedModelWaits(err) {
 		retry := *q
 		retry.ModelApplied = q.ModelApplied || changed

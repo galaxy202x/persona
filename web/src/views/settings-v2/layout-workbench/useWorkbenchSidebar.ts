@@ -605,7 +605,7 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
 export function useTodosSplitReadOnly(): boolean {
   const roster = useSyncExternalStore(onRoster, currentRoster, currentRoster);
   const shown = useShownManager();
-  const hub = useStore((s) => s.features.includes("tasks_contracts_v1") || s.assistant?.tasks_kernel === true);
+  const hub = useStore((s) => s.features.includes("tasks_contracts_v1"));
   const entry = roster?.managers.find((m) => m.id === shown);
   return entry ? entry.tasks_contracts_v1 === true : hub;
 }

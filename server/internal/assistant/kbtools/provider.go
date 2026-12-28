@@ -19,6 +19,18 @@ func MergeProviderReads(reads []extmgr.MemorySourceRead) memoryapp.Merged {
 	return memoryapp.MergeSources(sources)
 }
 
+// FailedSourceReads counts provider contributions that failed in one merged read; logs keep only this count, never
+// contribution names or error text tied to a source.
+func FailedSourceReads(reads []extmgr.MemorySourceRead) int {
+	failed := 0
+	for _, r := range reads {
+		if r.Err != nil {
+			failed++
+		}
+	}
+	return failed
+}
+
 // SceneQueryAllowed screens outbound queries before either scene or unified recall.
 func SceneQueryAllowed(query, space string) bool {
 	return !strings.HasPrefix(space, "guest-") && (query == "" || memoryQueryAllowed(query))
@@ -68,6 +80,7 @@ func ReadScene(ctx context.Context, provider interface{ MemorySourcesGeneration(
 
 // Automatic reads require complete results. Only a screened personal main turn may include owner-only entries.
 func recallPrimaryFacts(ctx context.Context, reader memorySearchReader, p wire.MemoryEntriesParams, includeAssistantOnly bool) (memoryapp.Merged, bool) {
+	p.Query = memoryapp.TurnEntityQuery(p.Query)
 	if ctx.Err() != nil || !memoryQueryAllowed(p.Query) {
 		return memoryapp.Merged{}, false
 	}

@@ -56,6 +56,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	store, err := openWriteStore(in.Info().DataDir)
 	if err != nil {
+		a.resetClient()
 		return nil, err
 	}
 	var notifier hubNotifier
@@ -118,6 +119,9 @@ func instanceURL(raw string) (string, error) {
 // replaced a.client while a request was in flight; the stale snapshot must not
 // overwrite the current client's status.
 func (a *app) recordFor(cli *client, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.client != cli {
@@ -133,13 +137,17 @@ func (a *app) recordFor(cli *client, err error) {
 func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	token := ""
+	if a.client != nil {
+		token = a.client.token
+	}
 	state := "ok"
-	if a.client.token == "" {
+	if token == "" {
 		state = "not_configured"
 	}
 	out := map[string]any{"state": state, "account": "Miniflux 个人阅读队列"}
 	if a.lastErr != nil {
-		out["error"] = clipText(a.lastErr.Error(), 200)
+		out["error"] = clipText(redactSecrets(a.lastErr.Error(), token), 200)
 		switch {
 		case errors.Is(a.lastErr, errToken):
 			out["state"] = "not_signed_in"

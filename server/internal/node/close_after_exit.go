@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orca"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
@@ -72,12 +73,12 @@ func (n *Node) closeAfterExit(ctx context.Context, id string, st sessionState, b
 			}
 		}
 		if quit {
-			gone, err := n.quitAgentInPane(ctx, pane, beforeClose)
-			if err != nil {
+			driver := termhost.NewPaneDriver(hh, ref)
+			if err := driver.Quit(ctx, beforeClose); err != nil {
+				if herdr.IsPaneNotFound(err) {
+					return n.herdrPaneGone(ctx, id, pane)
+				}
 				return false, err
-			}
-			if gone {
-				return n.herdrPaneGone(ctx, id, pane)
 			}
 		}
 		if beforeClose != nil {

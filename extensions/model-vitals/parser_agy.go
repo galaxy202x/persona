@@ -59,10 +59,14 @@ func agyStatusOK(status any) bool {
 	}
 }
 
-func agyResponseKey(fileRef string, record map[string]any) string {
+func agyResponseKey(fileRef string, record map[string]any, rawTS any) string {
 	step, hasStep := record["step_index"]
-	created := record["created_at"]
-	if (!hasStep || step == nil) && (created == nil || asString(created) == "") {
+	tsVal := rawTS
+	if tsVal == nil {
+		tsVal = record["created_at"]
+	}
+	hasTS := tsVal != nil && (asString(tsVal) != "" || ParseTS(tsVal) > 0)
+	if (!hasStep || step == nil) && !hasTS {
 		return UID(fileRef, "agy", "anonymous")
 	}
 	stepVal := any("-")
@@ -73,7 +77,7 @@ func agyResponseKey(fileRef string, record map[string]any) string {
 			stepVal = step
 		}
 	}
-	return UID(fileRef, "agy", stepVal, created)
+	return UID(fileRef, "agy", stepVal, tsVal)
 }
 
 func agyBaseMetrics(output int64, hasOut bool, visible int64, toolCount int64) Counters {
@@ -100,12 +104,17 @@ func ParseAntigravity(record map[string]any, state map[string]any, emit EmitFunc
 		return
 	}
 	fileRef := agyFileRef(state)
-	now := ParseTS(record["created_at"])
+	rawTS := record["created_at"]
+	now := ParseTS(rawTS)
+	if now == 0 {
+		rawTS = record["updated_at"]
+		now = ParseTS(rawTS)
+	}
 
 	if pending := asMap(state["agy_pending"]); pending != nil {
 		start, _ := StrictInt(pending["at"])
 		outVal, hasOut := StrictInt(pending["out"])
-		if agyStatusOK(record["status"]) && !agyUserIdle(record) && hasOut && agyPositiveInterval(start, now) {
+		if agyStatusOK(record["status"]) && !agyUserIdle(record) && hasOut && validCounter(outVal) && agyPositiveInterval(start, now) {
 			c := agyCountersFromMap(asMap(pending["metrics"]))
 			c.EstimateN = 1
 			c.EstimateTokens = outVal
@@ -131,12 +140,16 @@ func ParseAntigravity(record map[string]any, state map[string]any, emit EmitFunc
 	}
 
 	rawOut, exists := record["output_tokens"]
-	if !exists {
+	if !exists || rawOut == nil {
 		if usage := asMap(record["usage"]); usage != nil {
 			rawOut = usage["output_tokens"]
 		}
 	}
 	output, hasOut := StrictInt(rawOut)
+	if hasOut && !validCounter(output) {
+		hasOut = false
+		output = 0
+	}
 
 	thinking, ok := record["thinking"].(string)
 	visible := boolToInt64(ok && strings.TrimSpace(thinking) != "")
@@ -146,8 +159,11 @@ func ParseAntigravity(record map[string]any, state map[string]any, emit EmitFunc
 		toolCount = int64(len(tools))
 	}
 
-	model, effort := agyEffortAndModel(claudeSafeModel(record["model"]))
-	key := agyResponseKey(fileRef, record)
+	rawModel := strings.TrimSpace(asString(record["model"]))
+	model, effort := agyEffortAndModel(rawModel)
+	model = SafeLabel(model, false)
+	effort = SafeLabel(effort, true)
+	key := agyResponseKey(fileRef, record, rawTS)
 	metrics := agyBaseMetrics(output, hasOut, visible, toolCount)
 
 	emit(key, now, model, effort, metrics)

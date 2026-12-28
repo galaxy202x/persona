@@ -13,6 +13,7 @@ import { closePanel, getPanel } from "./panel";
 import { apiTaskTwin } from "./task-twin";
 import { getState, putTodo, refreshTodos } from "./store";
 import type { TaskResultReport, Todo } from "./todos";
+import type { TodoAskAnswerImage } from "./todo-view-wire";
 import { deleteTodo } from "./todo-writes";
 
 function planTaskSelection(edits?: Partial<PlanTask>[], options?: PlanStartOptions) {
@@ -148,7 +149,10 @@ export async function retryTask(todo: Todo, on?: { launcher: string; model?: str
 export async function removeTask(todo: Todo, ask: (message: string) => boolean | Promise<boolean> = askRemoveTask): Promise<boolean> {
   const ran = (todo.agents ?? []).length > 0;
   if (!(await ask(t(ran ? "lib-feed.remove_confirm" : "lib-feed.remove_confirm_unstarted", { title: todo.title })))) return false;
-  await deleteTodo(todo.id);
+  if ((todo.close_guard ?? todo.view?.close_guard)?.code === "investigation_handoff_open") {
+    const { cancelFollowUp } = await import("./owner-cancel");
+    if (!await cancelFollowUp(todo, "DELETE")) return false;
+  } else await deleteTodo(todo.id);
   clearTaskRoutes(todo.id);
   const panel = getPanel();
   if (panel?.kind === "task" && panel.todo === todo.id) closePanel();
@@ -179,15 +183,23 @@ export function draftPlaceholder(text: string): string | undefined {
 }
 
 /** Returns the route's delivery marker, or undefined when the route was unavailable or retired. */
-export async function sendRoutedAnswer(conversation: string, text: string, decision: { todoId: string; askedAt: string; manager?: string; verification?: boolean } | undefined,
+export async function sendRoutedAnswer(conversation: string, text: string, decision: { todoId: string; askedAt: string; manager?: string; verification?: boolean; images?: TodoAskAnswerImage[]; signal?: AbortSignal } | undefined,
   route: string | { todoId: string; askedAt: string }, owner: string, token: string): Promise<string | undefined> {
   if (owner !== credentialOwner()) return undefined;
   const todoId = routeTodoId(route)!;
   const askedAt = typeof route === "object" ? route.askedAt : undefined;
   const res = await api<{ item: FeedItem; delivered?: string }>(`/assistant/conversations/${enc(conversation)}/route`, {
     method: "POST",
-    json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}), ...(decision?.verification ? { verification: true } : {}) },
+    json: {
+      todo_id: todoId,
+      text,
+      ...(askedAt ? { asked_at: askedAt } : {}),
+      ...(decision?.verification ? { verification: true } : {}),
+      ...(decision?.images?.length ? { images: decision.images } : {}),
+    },
     headers: stampedHeaders(decision?.manager),
+    signal: decision?.signal,
+    timeout: decision?.verification !== undefined ? 20_000 : undefined,
     token,
     tokenOwner: owner,
     isAuthContextCurrent: () => owner === credentialOwner(),

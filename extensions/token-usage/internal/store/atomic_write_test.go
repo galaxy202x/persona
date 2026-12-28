@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,9 @@ func TestWriteAtomicPersistsPrivateJSON(t *testing.T) {
 // directory returns an error, keeps the previous file byte-for-byte, and leaves
 // no temporary file behind.
 func TestWriteAtomicReadOnlyDirPreservesFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not enforced on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory permission bits")
 	}
@@ -73,6 +77,8 @@ func TestWriteAtomicReadOnlyDirPreservesFile(t *testing.T) {
 
 	if err := writeAtomic(path, []byte(`{"format":2}`)); err == nil {
 		t.Fatal("expected the write to fail in a read-only directory")
+	} else if strings.Contains(err.Error(), dir) {
+		t.Fatalf("write failure leaked host path: %v", err)
 	}
 
 	after, err := os.ReadFile(path)
@@ -127,13 +133,9 @@ func TestRememberAndRememberZoneAreAtomicAndDoNotFollowSymlink(t *testing.T) {
 	if err := os.WriteFile(zoneTarget, []byte("untouched-zone"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(locTarget, locPath); err != nil {
-		t.Fatal(err)
-	}
+	createTestSymlink(t, locTarget, locPath)
 	zonePath := filepath.Join(dataDir, zoneFile)
-	if err := os.Symlink(zoneTarget, zonePath); err != nil {
-		t.Fatal(err)
-	}
+	createTestSymlink(t, zoneTarget, zonePath)
 
 	Remember(dataDir)
 	RememberZone(dataDir, "Asia/Shanghai")

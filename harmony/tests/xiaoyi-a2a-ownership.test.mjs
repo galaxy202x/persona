@@ -511,7 +511,10 @@ test('a lock after posting an Assistant message completes without a retry or pri
     const f = fixture();
     f.respond = path => {
       if ((stage === 'post' && path.endsWith('/messages')) || (stage === 'final' && path.endsWith('/interactions'))) f.locked = true;
-      if (stage === 'final' && path.includes('after_seq')) return { items: [] };
+      if (stage === 'final' && path.includes('after_seq')) return {
+        to_seq: 1,
+        items: [{ seq: 1, role: 'user', kind: 'text', client_msg_id: f.writes()[0].opId, text: 'Hello' }]
+      };
       if (stage === 'final' && path.endsWith('/interactions')) return { interactions: [{ ...f.rows.interactions[0], session_id: 'main' }] };
     };
     const bridge = new HeadlessA2ABridge(f.hub);

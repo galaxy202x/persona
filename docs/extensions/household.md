@@ -9,6 +9,85 @@ time zone. The daily notification becomes eligible after that time.
 
 [Reminder preferences](../../extensions/household/persona-extension.json)
 
+## Plan a shopping trip
+
+Ask Assistant “I'm buying groceries on Wednesday. Will our rice and
+milk last until Friday? We buy rice in 0.4 kg packs and want half a
+kilo left over.” Use exact item IDs and units from `household_list`.
+For a five-day plan starting on Monday, February 28, 2028, use
+`household_status` with the following `supply` field alone. Replace
+the dates and IDs with the household's own.
+
+```json
+{
+  "supply": {
+    "days": 5,
+    "shop_on": "2028-03-01",
+    "items": [
+      {"item_id": "e1", "unit": "kg", "pack_size": 0.4, "reserve": 0.5},
+      {"item_id": "e2", "unit": "L", "pack_size": 1}
+    ]
+  }
+}
+```
+
+Supply planning covers 1–14 household dates including today, with a
+shopping date inside that range and up to eight distinct items. Enter
+amounts in decimal notation with up to three fractional places and a
+maximum of 1,000,000. Omit `unit` only if the saved item has none. Omit
+`pack_size` to buy the exact additional quantity. An explicit pack size
+must be positive. The final reserve defaults to zero. The ordinary
+low-stock alert threshold and refill amount do not set these choices.
+
+### Read shortages and pack sizes
+
+1. Start with today's estimated stock. Existing daily use through today
+   has already been deducted. Charge the next daily amount tomorrow and
+   add the measured ingredients of each planned meal on its date. If the
+   daily allowance already includes those meals, adjust the input records
+   before relying on this combined projection.
+2. Review `without_trip` for each date. Remaining original stock is
+   excluded on the date after its recorded expiry. `short_before_trip`
+   needs separate attention. A future order cannot fill a past gap.
+3. The `shopping_scenario` assumes known pending quantities and new
+   supplies arrive at the start of `shop_on`. It uses the original stock
+   first and assumes arrivals remain usable through the last date.
+   Review new expiry dates separately on receipt. Only open, explicitly
+   linked purchases with known quantities in the same unit can offset
+   an addition.
+4. Add the shortage from the shopping date onward to any unmet closing
+   reserve. Subtract open purchases once. Round only the remaining positive
+   amount up to a whole number of packs. `extra_from_rounding` shows that
+   difference. `projected_remaining` includes all assumed arrivals.
+
+For example, if 0.3 kg is missing after the trip and a 0.5 kg closing
+reserve is still needed, the target is 0.8 kg. An existing 0.25 kg
+shopping line leaves 0.55 kg to add. Two 0.4 kg packs supply 0.8 kg,
+including 0.25 kg extra, leaving 0.75 kg at the end.
+
+The result marks unknown stock, changed units and missing amounts.
+Incomplete ingredient information blocks the affected lines. An undated
+meal or a meal whose ingredients cannot be established can affect every
+item. Correct those meals before adding supplies. The usual limits of
+56 planned meals and 240 ingredient lines apply. More than 128 open lines
+for one item require a separate review.
+
+### Add selected purchases
+
+Ask the owner which `can_add` rows to include. Pass the original `supply`
+object to `household_restock` with its `revision` and `selected_ids` inside
+that object. Each ID must come from the preview and occur once. Review
+the amounts, whole packs, existing pending amounts and any earlier
+shortage. Choose fewer items if the approval would be too long.
+
+The action checks the plan again under the storage lock and appends one
+pending purchase per selected item. Existing purchases, stock, expiry
+dates and meals are preserved. The shopping day is a planning assumption.
+The action places no order and schedules no delivery. Use the separate
+[receipt workflow](#receive-a-shopping-order) when goods actually arrive.
+An empty `household_restock` request still applies the standard alerts to
+the entire household, so keep the supply selection on every request.
+
 ## Receive a shopping order
 
 Ask Assistant “I asked for three bags of rice and brought home two.
@@ -58,6 +137,20 @@ has one. The tool never converts units.
   An unlinked purchase only changes the shopping records.
 
 ### Confirm the reviewed batch
+
+The Assistant displays up to 500 characters of a detailed approval.
+The preview's `approval` object reports `characters`, `limit` and `fits`
+in the current language. If `fits` is false, the full delivery cannot
+be confirmed. `fitting_prefix_lines` is the largest number of lines
+from the beginning that would fit with their recalculated stock totals.
+Zero means even the first line needs a shorter description.
+
+For example, if three of eight lines fit, request a new preview for
+those three lines or another smaller group. Review its quantities and
+use its new revision. After a save, check remaining purchases again.
+Household never splits a delivery automatically or approves a shortened
+set of effects. Detailed meal, stock count and chore confirmations
+also require all rows and warnings to fit.
 
 Check every line and the stock totals. To accept the example, send
 `household_purchase` the same ordered list of purchase IDs, the original

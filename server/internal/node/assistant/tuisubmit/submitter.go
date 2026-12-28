@@ -27,6 +27,10 @@ type Submitter struct {
 	outcomes    func([]devicewire.ModelInputReport)
 	undelivered func(err error, count int)
 	waiting     *Waiting
+	expire      func(context.Context)
+
+	retiring      bool
+	preserveDraft bool
 }
 
 // NewSubmitter tracks messages in journal, for the process in pane. journal is nil in a process that could not open
@@ -88,6 +92,26 @@ func (s *Submitter) path() string {
 	return s.file
 }
 
+// KeepPending also covers inputs accepted by the producer between the
+// writer's last drain and the producer noticing the retirement.
+func (s *Submitter) KeepPending(inputs <-chan []byte) {
+	for len(inputs) > 0 {
+		s.keepUntyped(<-inputs)
+	}
+}
+
+func (s *Submitter) keepUntyped(line []byte) {
+	if s.retiring {
+		if _, tracked := ownedInput(line); !tracked || s.path() == "" {
+			if _, user := userContent(line); user && s.undelivered != nil {
+				s.undelivered(errCompactRetired, 1)
+			}
+			return
+		}
+	}
+	s.waiting.keep(s.path(), line)
+}
+
 // Loop types the messages one at a time, in order, the replays first. A message it cannot type fails its turn, and so
 // do the ones already waiting behind it: typed after it, they would be answered as if it had been said. One from before
 // a Stop fails alone. What waits when Claude Code ends stays accepted for the next process.
@@ -95,11 +119,9 @@ func (s *Submitter) Loop(ctx context.Context, replay [][]byte, inputs <-chan []b
 	var queued [][]byte
 	defer func() {
 		for _, line := range queued {
-			s.waiting.keep(s.path(), line)
+			s.keepUntyped(line)
 		}
-		for len(inputs) > 0 {
-			s.waiting.keep(s.path(), <-inputs)
-		}
+		s.KeepPending(inputs)
 	}()
 	n := 0
 	for i, line := range replay {
@@ -216,7 +238,7 @@ func (s *Submitter) submit(ctx context.Context, line []byte, index int, replay b
 	}
 	if ctx.Err() != nil { // not typed: it stays accepted
 		if !replay {
-			s.waiting.keep(s.path(), line)
+			s.keepUntyped(line)
 		}
 		return ctx.Err()
 	}
@@ -231,6 +253,14 @@ func (s *Submitter) submit(ctx context.Context, line []byte, index int, replay b
 	text, err := MessageText(content, s.dir, index)
 	if err != nil {
 		return err
+	}
+	if s.preserveDraft {
+		ctx = context.WithValue(ctx, preserveDraftKey{}, &s.preserveDraft)
+	}
+	if s.tr != nil && isCompactCommandText(text) {
+		if _, owned := ownedInput(line); !owned {
+			return s.compact(ctx, text, inputs, queued)
+		}
 	}
 	if s.journal == nil {
 		if s.skipStopped(line) {

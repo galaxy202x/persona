@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -132,6 +133,14 @@ func TestStandingWordsAnswered(t *testing.T) {
 		c.say("NO_REPLY")
 		if s := c.standing(); s.Text != "Which one first?" || s.Answered {
 			t.Fatalf("codex %v: after a run: %+v", codex, s)
+		}
+		if codex { // nor by why an action was refused
+			c.event(map[string]any{"type": "item_completed", "item": map[string]any{"type": "UserMessage", "id": fmt.Sprint(c.n),
+				"client_id": prompts.RefusalID + "1", "content": blocks("text", prompts.RenderRefusedByPersona("Read only."))}})
+			c.say("NO_REPLY")
+			if s := c.standing(); s.Text != "Which one first?" || s.Answered {
+				t.Fatalf("after a refusal: %+v", s)
+			}
 		}
 		c.ask("The first one.")
 		c.say("NO_REPLY")

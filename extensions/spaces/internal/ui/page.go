@@ -124,6 +124,14 @@ var actions = map[string]func(c *ctx, arg string) (*wire.ActionResult, error){
 	"viewdrop":  actViewDrop,
 }
 
+// readActions only move through pages and change the page state they send
+// back. They read one snapshot instead of taking the write lock and
+// serializing the whole base.
+var readActions = map[string]bool{
+	"tab": true, "view": true, "search": true, "more": true, "fold": true,
+	"space": true, "new": true, "cancel": true, "back": true,
+}
+
 // Page draws the nav page for the request.
 func (a *App) Page(_ context.Context, r *ext.UIRequest) (*wire.View, error) {
 	return a.render(newCtx(a, r))
@@ -167,27 +175,37 @@ func (a *App) Act(_ context.Context, r *ext.UIRequest) (*wire.ActionResult, erro
 		changed bool
 	)
 	st0 := c.st
-	err := a.st.Update(func(b *kernel.Base, _ time.Time) error {
-		c.b = b
-		c.resolve()
-		before, err := json.Marshal(b)
-		if err != nil {
-			return err
-		}
-		res, refused = fn(c, arg)
-		if refused != nil {
-			return errKeep
-		}
-		after, err := json.Marshal(b)
-		if err != nil {
-			return err
-		}
-		if bytes.Equal(before, after) {
-			return errKeep
-		}
-		changed = true
-		return nil
-	})
+	var err error
+	if readActions[key] {
+		err = a.st.View(func(b *kernel.Base) error {
+			c.b = b
+			c.resolve()
+			res, refused = fn(c, arg)
+			return nil
+		})
+	} else {
+		err = a.st.Update(func(b *kernel.Base, _ time.Time) error {
+			c.b = b
+			c.resolve()
+			before, err := json.Marshal(b)
+			if err != nil {
+				return err
+			}
+			res, refused = fn(c, arg)
+			if refused != nil {
+				return errKeep
+			}
+			after, err := json.Marshal(b)
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(before, after) {
+				return errKeep
+			}
+			changed = true
+			return nil
+		})
+	}
 	switch {
 	case refused != nil:
 		c.st = st0

@@ -176,8 +176,9 @@ func (s *Store) AcquireExternalInboxSweepLease(ctx context.Context, holder strin
 }
 
 // RenewExternalInboxSweepLease extends the active external inbox sweep lease between checkpoints.
+// An early checkpoint still verifies ownership without rewriting the row.
 func (s *Store) RenewExternalInboxSweepLease(ctx context.Context, lease *db.ManagerBackgroundLease, ttl time.Duration) error {
-	return s.database.RenewManagerBackgroundLease(ctx, lease, ttl)
+	return s.database.CheckManagerBackgroundLease(ctx, lease, ttl)
 }
 
 // ReleaseExternalInboxSweepLease releases the external inbox sweep lease held by this sweep.

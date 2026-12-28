@@ -175,18 +175,8 @@ func (c *Component) kbRecordingMediaRoutes(engine func(http.ResponseWriter, *htt
 	})
 	// Method-specific routes are more specific than these path-only fallbacks. With the module off, every method but
 	// the Core GETs is absent (404). With it on, its POST/DELETE answer and other methods keep ServeMux's old 405.
-	fallback := func(allow string) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if !c.host.RecordingOn() {
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("Allow", allow)
-			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		}
-	}
-	c.host.HandleFallback("/api/v1/recordings/{id}/photos", fallback("GET, HEAD, POST"))
-	c.host.HandleFallback("/api/v1/recordings/{id}/photos/{n}", fallback("DELETE, GET, HEAD"))
-	c.host.HandleFallback("/api/v1/recordings/{id}/artifacts", fallback("GET, HEAD"))
-	c.host.HandleFallback("/api/v1/recordings/{id}/artifacts/{n}", fallback("GET, HEAD"))
+	c.host.HandleFallback("/api/v1/recordings/{id}/photos", c.recordingFallback("GET, HEAD, POST"))
+	c.host.HandleFallback("/api/v1/recordings/{id}/photos/{n}", c.recordingFallback("DELETE, GET, HEAD"))
+	c.host.HandleFallback("/api/v1/recordings/{id}/artifacts", c.recordingFallback("GET, HEAD"))
+	c.host.HandleFallback("/api/v1/recordings/{id}/artifacts/{n}", c.recordingFallback("GET, HEAD"))
 }

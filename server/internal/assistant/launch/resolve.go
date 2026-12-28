@@ -3,6 +3,7 @@ package launch
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/agentref"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
@@ -213,7 +214,7 @@ func (r ResolvedLaunch) SameExplicitChoices(other ResolvedLaunch) bool {
 	if (isExplicitSource(r.sources.channel) || isExplicitSource(other.sources.channel)) && r.spec.channel != other.spec.channel {
 		return false
 	}
-	if (isExplicitSource(r.sources.model) || isExplicitSource(other.sources.model)) && r.spec.model != other.spec.model {
+	if (isExplicitSource(r.sources.model) || isExplicitSource(other.sources.model)) && !sameResolvedModel(r, other) {
 		return false
 	}
 	if (isExplicitSource(r.sources.effort) || isExplicitSource(other.sources.effort)) && r.spec.effort != other.spec.effort {
@@ -233,6 +234,104 @@ func (r ResolvedLaunch) known(op string) {
 	if r.machine == noMachine {
 		defect.Raise(op, "the zero ResolvedLaunch")
 	}
+}
+
+func sameResolvedModel(r, other ResolvedLaunch) bool {
+	if r.spec.model == other.spec.model {
+		return true
+	}
+	if optionRuntimeString(r.spec.runtime) != "claude" || optionRuntimeString(other.spec.runtime) != "claude" {
+		return false
+	}
+	rModel, rOK := optionModelString(r.spec.model)
+	oModel, oOK := optionModelString(other.spec.model)
+	if !rOK || !oOK {
+		return false
+	}
+	rWire, rWireOK := optionModelString(r.wireModel)
+	oWire, oWireOK := optionModelString(other.wireModel)
+	if !rWireOK {
+		rWire = rModel
+	}
+	if !oWireOK {
+		oWire = oModel
+	}
+	if toggle1M(rWire) != toggle1M(oWire) {
+		return false
+	}
+	rTier := claudeTierAliasOf(rModel)
+	oTier := claudeTierAliasOf(oModel)
+	if rTier != "" && oTier != "" {
+		return rTier == oTier
+	}
+	if rTier != "" {
+		return claudeModelMatchesTierName(oModel, rTier)
+	}
+	if oTier != "" {
+		return claudeModelMatchesTierName(rModel, oTier)
+	}
+	return false
+}
+
+func optionRuntimeString(o opt.Option[RuntimeName]) string {
+	var val string
+	o.Match(func(r RuntimeName) { val = r.runtimeName }, func() {})
+	return val
+}
+
+func optionModelString(o opt.Option[ModelID]) (string, bool) {
+	var val string
+	var ok bool
+	o.Match(func(m ModelID) { val, ok = m.modelID, true }, func() {})
+	return val, ok
+}
+
+func claudeTierAliasOf(raw string) string {
+	switch strings.ToLower(trimModelWindow(strings.TrimSpace(raw))) {
+	case "opus":
+		return "opus"
+	case "sonnet":
+		return "sonnet"
+	case "haiku":
+		return "haiku"
+	case "fable":
+		return "fable"
+	default:
+		return ""
+	}
+}
+
+func claudeModelMatchesTierName(model, tier string) bool {
+	base := strings.ToLower(trimModelWindow(strings.TrimSpace(model)))
+	if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	if base == "" {
+		return false
+	}
+	if base == tier {
+		return true
+	}
+	if !strings.HasPrefix(base, "claude") && !strings.HasPrefix(base, tier) {
+		return false
+	}
+	tokens := strings.FieldsFunc(base, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.' || r == ' '
+	})
+	matched := false
+	for _, tok := range tokens {
+		if tok == "opusplan" {
+			return false
+		}
+		if tok == tier || (strings.HasPrefix(tok, tier) && len(tok) > len(tier) && tok[len(tier)] >= '0' && tok[len(tier)] <= '9') {
+			matched = true
+			continue
+		}
+		if tok == "opus" || tok == "sonnet" || tok == "haiku" || tok == "fable" {
+			return false
+		}
+	}
+	return matched
 }
 
 // --- Internal resolution structs (all fields are domain types; zero primitive fields) ---

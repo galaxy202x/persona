@@ -4,16 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/extensions/lark/botcodec"
 	"github.com/nwverse/persona/server/internal/botcard"
 )
 
@@ -562,11 +570,27 @@ func TestConnPingTickSweepsAbandonedParts(t *testing.T) {
 		defer clockMu.Unlock()
 		return base
 	}
+	pingTick := make(chan time.Time)
+	pingWaits := make(chan time.Duration, 8)
+	conn.pingAfter = func(d time.Duration) <-chan time.Time {
+		pingWaits <- d
+		return pingTick
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go conn.Run(ctx)
 	ws := <-f.conns
+
+	// Wait for the initial connect ping to finish and block on the clamped interval.
+	select {
+	case d := <-pingWaits:
+		if d != minPingSec*time.Second {
+			t.Fatalf("initial ping wait = %s, want %s", d, minPingSec*time.Second)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial ping")
+	}
 
 	// One half of a split event; the other half is never sent.
 	f.send(ws, &Frame{SeqID: 1, Service: 9, Method: frameData, Payload: []byte("first"),
@@ -574,13 +598,19 @@ func TestConnPingTickSweepsAbandonedParts(t *testing.T) {
 	waitFor(t, func() bool { return partsLen(conn) == 1 }, "the first part to be stored")
 
 	// A ping tick that happens strictly AFTER the partial was stored spares it while the clock is
-	// still frozen (not the immediate connect ping, which may race ahead of the data frame).
+	// still frozen.
 	pings := func() int {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return f.pings
 	}
 	pingsAtStore := pings()
+	pingTick <- time.Now()
+	select {
+	case <-pingWaits:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for post-store ping tick")
+	}
 	waitFor(t, func() bool { return pings() > pingsAtStore && partsLen(conn) == 1 },
 		"a post-store ping to spare the fresh partial")
 
@@ -588,7 +618,329 @@ func TestConnPingTickSweepsAbandonedParts(t *testing.T) {
 	clockMu.Lock()
 	base = base.Add(partsLifetime + time.Second)
 	clockMu.Unlock()
+	pingTick <- time.Now()
+	select {
+	case <-pingWaits:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for expiry ping tick")
+	}
 	waitFor(t, func() bool { return partsLen(conn) == 0 }, "the ping tick to reap the expired partial")
+}
+
+func TestClampPingIntervalAndConfigure(t *testing.T) {
+	for _, tc := range []struct {
+		sec    int
+		want   time.Duration
+		wantOK bool
+	}{
+		{math.MinInt, 0, false},
+		{-60, 0, false},
+		{-1, 0, false},
+		{0, 0, false},
+		{1, 10 * time.Second, true},
+		{9, 10 * time.Second, true},
+		{10, 10 * time.Second, true},
+		{90, 90 * time.Second, true},
+		{600, 10 * time.Minute, true},
+		{601, 10 * time.Minute, true},
+		{86400, 10 * time.Minute, true},
+		{math.MaxInt32, 10 * time.Minute, true},
+		{math.MaxInt, 10 * time.Minute, true},
+	} {
+		got, ok := clampPingInterval(tc.sec)
+		if got != tc.want || ok != tc.wantOK {
+			t.Errorf("clampPingInterval(%d) = (%s, %v), want (%s, %v)", tc.sec, got, ok, tc.want, tc.wantOK)
+		}
+		if ok && 2*got+pongGrace <= 0 {
+			t.Errorf("clampPingInterval(%d) read deadline overflowed: %s", tc.sec, 2*got+pongGrace)
+		}
+	}
+
+	c, _ := newTestConn()
+	if got := c.pingEvery(); got != defaultPing {
+		t.Fatalf("initial ping = %s, want %s", got, defaultPing)
+	}
+	c.configure(nil)
+	c.configure(&clientConfig{PingInterval: 0})
+	c.configure(&clientConfig{PingInterval: -5})
+	c.configure(&clientConfig{PingInterval: math.MinInt})
+	if got := c.pingEvery(); got != defaultPing {
+		t.Fatalf("non-positive intervals changed ping to %s, want %s", got, defaultPing)
+	}
+	c.configure(&clientConfig{PingInterval: 45})
+	if got := c.pingEvery(); got != 45*time.Second {
+		t.Fatalf("valid interval = %s, want 45s", got)
+	}
+	c.configure(&clientConfig{PingInterval: 0})
+	c.configure(&clientConfig{PingInterval: -1})
+	if got := c.pingEvery(); got != 45*time.Second {
+		t.Fatalf("non-positive update overwrote active interval to %s, want 45s", got)
+	}
+	c.configure(&clientConfig{PingInterval: 1})
+	if got := c.pingEvery(); got != 10*time.Second {
+		t.Fatalf("too-small interval = %s, want 10s", got)
+	}
+	c.configure(&clientConfig{PingInterval: math.MaxInt})
+	if got := c.pingEvery(); got != 10*time.Minute {
+		t.Fatalf("math.MaxInt interval = %s, want 10m", got)
+	}
+}
+
+func TestSanitizeDialError(t *testing.T) {
+	t.Run("nil returns nil", func(t *testing.T) {
+		if got := sanitizeDialError(nil, nil); got != nil {
+			t.Fatalf("got %v, want nil", got)
+		}
+	})
+
+	t.Run("strips signed url.Error and preserves errors.Is and network cause", func(t *testing.T) {
+		netErr := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+		rawURL := "https://alice:pw@msg-frontier.feishu.cn/ws/v2?ticket=secret-tok&access_key=k123&service_id=9#frag"
+		orig := fmt.Errorf("failed to WebSocket dial: %w", &url.Error{Op: "Get", URL: rawURL, Err: netErr})
+
+		got := sanitizeDialError(orig, nil)
+		msg := got.Error()
+		for _, forbidden := range []string{"secret-tok", "k123", "ticket=", "access_key=", "service_id=", "alice", "pw", "#frag", "?"} {
+			if strings.Contains(msg, forbidden) {
+				t.Errorf("sanitized error %q leaked %q", msg, forbidden)
+			}
+		}
+		for _, want := range []string{"dial:", "https://msg-frontier.feishu.cn/ws/v2", "dial tcp"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("sanitized error %q missing %q", msg, want)
+			}
+		}
+		if !errors.Is(got, syscall.ECONNREFUSED) {
+			t.Fatal("lost errors.Is(ECONNREFUSED)")
+		}
+		var opErr *net.OpError
+		if !errors.As(got, &opErr) {
+			t.Fatal("lost errors.As(*net.OpError)")
+		}
+		var ue *url.Error
+		if !errors.As(got, &ue) {
+			t.Fatal("lost errors.As(*url.Error)")
+		}
+		if ue.URL != "https://msg-frontier.feishu.cn/ws/v2" {
+			t.Fatalf("unwrapped url.Error.URL = %q, want clean URL", ue.URL)
+		}
+	})
+
+	t.Run("preserves context.Canceled and DeadlineExceeded", func(t *testing.T) {
+		for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded} {
+			orig := fmt.Errorf("failed to WebSocket dial: %w", &url.Error{
+				Op:  "Get",
+				URL: "wss://msg-frontier.feishu.cn/ws?ticket=secret-tok&access_key=k123",
+				Err: sentinel,
+			})
+			got := sanitizeDialError(orig, nil)
+			if !errors.Is(got, sentinel) {
+				t.Fatalf("errors.Is(%v, %v) = false", got, sentinel)
+			}
+			if strings.Contains(got.Error(), "secret-tok") || strings.Contains(got.Error(), "k123") {
+				t.Fatalf("leaked secret: %q", got.Error())
+			}
+		}
+	})
+
+	t.Run("sanitizes IPv6, multiple URLs, malformed escapes and preserves HTTP status", func(t *testing.T) {
+		orig := errors.New(`redirect from "http://[::1]:8080/ws?ticket=secret-tok&access_key=k123#f" to wss://user:%ZZ@frontier.feishu.cn/v2?ticket=%ZZsecret&access_key=k123`)
+		resp := &http.Response{StatusCode: http.StatusBadGateway}
+		got := sanitizeDialError(orig, resp)
+		msg := got.Error()
+		for _, forbidden := range []string{"secret-tok", "k123", "ticket=", "access_key=", "%ZZ", "user", "#f", "?"} {
+			if strings.Contains(msg, forbidden) {
+				t.Errorf("sanitized error %q leaked %q", msg, forbidden)
+			}
+		}
+		for _, want := range []string{"HTTP 502", "http://[::1]:8080/ws", "wss://frontier.feishu.cn/v2"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("sanitized error %q missing %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("sanitizes Handshake-Status and Handshake-Msg headers", func(t *testing.T) {
+		resp := &http.Response{
+			StatusCode: http.StatusForbidden,
+			Header: http.Header{
+				"Handshake-Status": []string{"514\r\nInjected"},
+				"Handshake-Msg":    []string{"retry\x00 wss://u:p@frontier.feishu.cn/ws?ticket=secret-tok&access_key=k123 /path?ticket=secret-tok " + strings.Repeat("中", 60)},
+			},
+		}
+		got := sanitizeDialError(errors.New("expected status 101 but got 403"), resp)
+		msg := got.Error()
+		if !strings.HasPrefix(msg, "handshake: ") {
+			t.Fatalf("got %q, want handshake prefix", msg)
+		}
+		detail := strings.TrimPrefix(msg, "handshake: ")
+		if len(detail) > maxHandshakeHeaderBytes {
+			t.Fatalf("handshake detail length = %d, want <= %d: %q", len(detail), maxHandshakeHeaderBytes, detail)
+		}
+		if !utf8.ValidString(detail) {
+			t.Fatalf("handshake detail split UTF-8 rune: %q", detail)
+		}
+		for _, r := range msg {
+			if unicode.IsControl(r) {
+				t.Fatalf("handshake error contains control rune %U: %q", r, msg)
+			}
+		}
+		for _, forbidden := range []string{"secret-tok", "k123", "ticket=", "access_key=", "u:p", "?"} {
+			if strings.Contains(msg, forbidden) {
+				t.Errorf("handshake error %q leaked %q", msg, forbidden)
+			}
+		}
+		if !strings.Contains(msg, "514") || !strings.Contains(msg, "wss://frontier.feishu.cn/ws") {
+			t.Errorf("handshake error %q lost status or sanitized URL", msg)
+		}
+		canceled := sanitizeDialError(fmt.Errorf("failed to WebSocket dial: %w", context.Canceled), resp)
+		if !errors.Is(canceled, context.Canceled) {
+			t.Fatal("handshake error lost errors.Is(context.Canceled)")
+		}
+	})
+
+	t.Run("control-only Handshake-Status falls back to dial error and errors.Join stays clean", func(t *testing.T) {
+		dirtyLeaf := errors.New("upstream wss://u:p@frontier.feishu.cn/ws?ticket=secret-tok rejected")
+		joined := errors.Join(
+			&url.Error{Op: "Get", URL: "https://u:p@frontier.feishu.cn/ws?access_key=k123", Err: dirtyLeaf},
+			context.DeadlineExceeded,
+		)
+		resp := &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Handshake-Status": []string{"\r\n\t\x00"}},
+		}
+		got := sanitizeDialError(joined, resp)
+		msg := got.Error()
+		if !strings.HasPrefix(msg, "dial: HTTP 503:") {
+			t.Fatalf("got %q, want dial: HTTP 503: prefix", msg)
+		}
+		for _, forbidden := range []string{"secret-tok", "k123", "ticket=", "access_key=", "u:p", "?"} {
+			if strings.Contains(msg, forbidden) {
+				t.Errorf("sanitized joined error %q leaked %q", msg, forbidden)
+			}
+		}
+		if !errors.Is(got, context.DeadlineExceeded) {
+			t.Fatal("lost errors.Is(context.DeadlineExceeded)")
+		}
+		var ue *url.Error
+		if !errors.As(got, &ue) || ue.URL != "https://frontier.feishu.cn/ws" {
+			t.Fatalf("unwrapped url.Error = %+v", ue)
+		}
+	})
+}
+
+func TestConnDialFailureSanitizesStateAndLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		handshakeHeader bool
+		transportFail   bool
+		wantSubstrs     []string
+	}{
+		{
+			name:          "transport url.Error",
+			transportFail: true,
+			wantSubstrs:   []string{"dial:", "/ws/v2"},
+		},
+		{
+			name:        "non-101 HTTP rejection",
+			wantSubstrs: []string{"dial:", "502"},
+		},
+		{
+			name:            "handshake headers with query and newlines",
+			handshakeHeader: true,
+			wantSubstrs:     []string{"handshake:", "514", "wss://frontier.example.com/ws"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var srv *httptest.Server
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /callback/ws/endpoint", func(w http.ResponseWriter, r *http.Request) {
+				wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/v2?ticket=secret-tok&access_key=k123&service_id=9#frag"
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"URL": wsURL}})
+			})
+			mux.HandleFunc("GET /ws/v2", func(w http.ResponseWriter, r *http.Request) {
+				if tc.handshakeHeader {
+					w.Header().Set("Handshake-Status", "514")
+					w.Header().Set("Handshake-Msg", "busy wss://user:pw@frontier.example.com/ws?ticket=secret-tok&access_key=k123 /retry?ticket=secret-tok")
+				}
+				w.WriteHeader(http.StatusBadGateway)
+			})
+			srv = httptest.NewServer(mux)
+			defer srv.Close()
+
+			httpClient := srv.Client()
+			if tc.transportFail {
+				baseRT := httpClient.Transport
+				httpClient = &http.Client{
+					Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						if req.URL.Path == "/ws/v2" {
+							return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+						}
+						return baseRT.RoundTrip(req)
+					}),
+				}
+			}
+
+			var logsMu sync.Mutex
+			var logs []string
+			logged := make(chan struct{}, 1)
+			conn := NewConn(New("cli_x", "secret", srv.URL).WithHTTP(httpClient), nil, func(format string, args ...any) {
+				logsMu.Lock()
+				logs = append(logs, fmt.Sprintf(format, args...))
+				logsMu.Unlock()
+				select {
+				case logged <- struct{}{}:
+				default:
+				}
+			})
+
+			onceErr := conn.once(t.Context())
+			if onceErr == nil {
+				t.Fatal("expected dial failure")
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn.Run(ctx)
+			}()
+			select {
+			case <-logged:
+			case <-time.After(5 * time.Second):
+				cancel()
+				<-done
+				t.Fatal("timed out waiting for Run to log dial failure")
+			}
+			cancel()
+			<-done
+
+			stateErr := conn.State().Error
+			logsMu.Lock()
+			logText := strings.Join(logs, "\n")
+			logsMu.Unlock()
+
+			for label, text := range map[string]string{
+				"once error":  onceErr.Error(),
+				"state error": stateErr,
+				"log output":  logText,
+			} {
+				if text == "" {
+					t.Errorf("%s was empty", label)
+				}
+				for _, forbidden := range []string{"secret-tok", "k123", "ticket=", "access_key=", "service_id=", "user:pw", "#frag"} {
+					if strings.Contains(text, forbidden) {
+						t.Errorf("%s leaked %q: %q", label, forbidden, text)
+					}
+				}
+				for _, want := range tc.wantSubstrs {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s missing %q: %q", label, want, text)
+					}
+				}
+			}
+		})
+	}
 }
 
 func waitFor(t *testing.T, ok func() bool, what string) {
@@ -601,4 +953,560 @@ func waitFor(t *testing.T, ok func() bool, what string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+type fakeConnClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeConnClock(start time.Time) *fakeConnClock {
+	return &fakeConnClock{now: start}
+}
+
+func (c *fakeConnClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeConnClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func TestConnEndpointQuotaPauseSuppressesPolling(t *testing.T) {
+	clk := newFakeConnClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	var endpointCalls atomic.Int32
+	connected := make(chan struct{}, 1)
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /callback/ws/endpoint", func(w http.ResponseWriter, r *http.Request) {
+		n := endpointCalls.Add(1)
+		if n <= 2 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": botcodec.CodeMonthlyQuotaExceeded,
+				"msg":  "monthly quota exceeded",
+			})
+			return
+		}
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?service_id=9"
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"URL": wsURL},
+		})
+	})
+	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+		_, _, _ = ws.Read(r.Context())
+	})
+	srv = httptest.NewServer(mux)
+	defer srv.Close()
+
+	client := New("cli_quota", "secret", srv.URL).WithHTTP(srv.Client()).WithNow(clk.Now).WithLogf(t.Logf)
+	conn := NewConn(client, nil, t.Logf)
+	conn.now = clk.Now
+	conn.randInt64N = func(int64) int64 { return 0 }
+	waits := make(chan time.Duration, 8)
+	resume := make(chan time.Time)
+	conn.reconnectAfter = func(d time.Duration) <-chan time.Time {
+		waits <- d
+		return resume
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// First 99991403 opens the 1h quota pause window.
+	select {
+	case d := <-waits:
+		if d != time.Hour {
+			t.Fatalf("first quota wait = %s, want 1h", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first quota pause")
+	}
+	if got := endpointCalls.Load(); got != 1 {
+		t.Fatalf("endpoint calls after first refusal = %d, want 1", got)
+	}
+
+	// Premature wake while still inside the pause window must NOT make a wasted HTTP call.
+	clk.Advance(30 * time.Minute)
+	resume <- clk.Now()
+	select {
+	case d := <-waits:
+		if d != 30*time.Minute {
+			t.Fatalf("mid-window quota wait = %s, want 30m", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for mid-window quota wait")
+	}
+	if got := endpointCalls.Load(); got != 1 {
+		t.Fatalf("endpoint calls during active quota pause = %d, want 1", got)
+	}
+
+	// Advancing past 1h lets one probe through; a second 99991403 escalates to 2h.
+	clk.Advance(30 * time.Minute)
+	resume <- clk.Now()
+	select {
+	case d := <-waits:
+		if d != 2*time.Hour {
+			t.Fatalf("second quota wait = %s, want 2h", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for second quota pause")
+	}
+	if got := endpointCalls.Load(); got != 2 {
+		t.Fatalf("endpoint calls after second refusal = %d, want 2", got)
+	}
+
+	// Advancing past 2h allows the third probe to succeed, connect, and reset the quota ladder.
+	clk.Advance(2 * time.Hour)
+	resume <- clk.Now()
+	select {
+	case <-connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for recovery connection after quota pause")
+	}
+	if got := endpointCalls.Load(); got != 3 {
+		t.Fatalf("endpoint calls after recovery = %d, want 3", got)
+	}
+	// Verify quota ladder reset back to 1h on recovery.
+	client.recordQuotaRefusal()
+	if rem := client.quota().Remaining(); rem != time.Hour {
+		t.Fatalf("quota pause after recovery = %s, want 1h (ladder reset)", rem)
+	}
+}
+
+func TestConnPreExistingQuotaPauseCancelsCleanly(t *testing.T) {
+	clk := newFakeConnClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	var endpointCalls atomic.Int32
+	client := New("cli_pre", "secret", "https://feishu.example.com").WithNow(clk.Now).WithLogf(t.Logf).WithHTTP(&http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			endpointCalls.Add(1)
+			return nil, errors.New("unexpected network call")
+		}),
+	})
+	client.recordQuotaRefusal()
+
+	conn := NewConn(client, nil, t.Logf)
+	conn.now = clk.Now
+	waits := make(chan time.Duration, 1)
+	conn.reconnectAfter = func(d time.Duration) <-chan time.Time {
+		waits <- d
+		return make(chan time.Time)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn.Run(ctx)
+	}()
+
+	select {
+	case d := <-waits:
+		if d != time.Hour {
+			t.Fatalf("pre-paused wait = %s, want 1h", d)
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("timed out waiting for pre-paused quota wait")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not exit on ctx cancellation during quota wait")
+	}
+	if got := endpointCalls.Load(); got != 0 {
+		t.Fatalf("endpoint calls while pre-paused = %d, want 0", got)
+	}
+}
+
+func TestConnEndpointAuthRejectionCooldown(t *testing.T) {
+	for _, code := range []int{1000040345, 10003, 10014, 99991660, 99991665} {
+		t.Run(fmt.Sprintf("code_%d", code), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "msg": "auth rejected"})
+			}))
+			defer srv.Close()
+
+			conn := NewConn(New("cli_auth", "bad", srv.URL).WithHTTP(srv.Client()), nil, t.Logf)
+			conn.randInt64N = func(int64) int64 { return 0 }
+			waits := make(chan time.Duration, 4)
+			conn.reconnectAfter = func(d time.Duration) <-chan time.Time {
+				waits <- d
+				return make(chan time.Time)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn.Run(ctx)
+			}()
+
+			select {
+			case d := <-waits:
+				if d != botcodec.WSAuthRejectionCooldown {
+					t.Fatalf("auth rejection wait = %s, want %s", d, botcodec.WSAuthRejectionCooldown)
+				}
+			case <-time.After(5 * time.Second):
+				cancel()
+				<-done
+				t.Fatal("timed out waiting for auth rejection cooldown")
+			}
+			cancel()
+			<-done
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("endpoint calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestConnEndpoint429RetryAfterAndReset(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		body    string
+		want    time.Duration
+	}{
+		{
+			name:    "Retry-After delta seconds on non-JSON 429",
+			headers: map[string]string{"Retry-After": "45"},
+			body:    "<html>too many requests</html>",
+			want:    45 * time.Second,
+		},
+		{
+			name:    "X-Ogw-Ratelimit-Reset on JSON 429",
+			headers: map[string]string{"X-Ogw-Ratelimit-Reset": "35"},
+			body:    `{"code":99991400,"msg":"rate limited"}`,
+			want:    35 * time.Second,
+		},
+		{
+			name:    "longer Retry-After beats X-Ogw-Ratelimit-Reset",
+			headers: map[string]string{"Retry-After": "90", "X-Ogw-Ratelimit-Reset": "15"},
+			body:    `{}`,
+			want:    90 * time.Second,
+		},
+		{
+			name:    "huge Retry-After is capped without overflow",
+			headers: map[string]string{"Retry-After": "9999999999999999999999"},
+			body:    `{"code":99991400,"msg":"rate limited"}`,
+			want:    botcodec.WSMaxRetryAfterWait,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			conn := NewConn(New("cli_429", "secret", srv.URL).WithHTTP(srv.Client()), nil, t.Logf)
+			conn.randInt64N = func(int64) int64 { return 0 }
+			waits := make(chan time.Duration, 2)
+			conn.reconnectAfter = func(d time.Duration) <-chan time.Time {
+				waits <- d
+				return make(chan time.Time)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn.Run(ctx)
+			}()
+
+			select {
+			case d := <-waits:
+				if d != tc.want {
+					t.Fatalf("429 reconnect wait = %s, want %s", d, tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				cancel()
+				<-done
+				t.Fatal("timed out waiting for 429 reconnect delay")
+			}
+			cancel()
+			<-done
+		})
+	}
+}
+
+func TestConnServerReconnectPolicyAppliedOnReconnect(t *testing.T) {
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /callback/ws/endpoint", func(w http.ResponseWriter, r *http.Request) {
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?service_id=9"
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"URL": wsURL,
+				"ClientConfig": map[string]any{
+					"PingInterval":      30,
+					"ReconnectInterval": 25,
+					"ReconnectNonce":    12,
+				},
+			},
+		})
+	})
+	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		// Immediately close so Conn.Run enters the reconnect wait path.
+		_ = ws.Close(websocket.StatusGoingAway, "restart")
+	})
+	srv = httptest.NewServer(mux)
+	defer srv.Close()
+
+	conn := NewConn(New("cli_policy", "secret", srv.URL).WithHTTP(srv.Client()), nil, t.Logf)
+	var gotNonceWindow atomic.Int64
+	conn.randInt64N = func(n int64) int64 {
+		gotNonceWindow.Store(n)
+		return n / 2
+	}
+	waits := make(chan time.Duration, 2)
+	conn.reconnectAfter = func(d time.Duration) <-chan time.Time {
+		waits <- d
+		return make(chan time.Time)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn.Run(ctx)
+	}()
+
+	select {
+	case d := <-waits:
+		want := 25*time.Second + 6*time.Second
+		if d != want {
+			t.Fatalf("reconnect wait = %s, want %s (25s interval + 6s half-nonce)", d, want)
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("timed out waiting for reconnect wait")
+	}
+	cancel()
+	<-done
+
+	if got := time.Duration(gotNonceWindow.Load()); got != 12*time.Second {
+		t.Fatalf("nonce window passed to RNG = %s, want 12s", got)
+	}
+	// A pong carrying only PingInterval must preserve the configured reconnect policy.
+	conn.configure(&clientConfig{PingInterval: 60})
+	gotInterval, gotNonce := conn.reconnectPolicy()
+	if gotInterval != 25*time.Second || gotNonce != 12*time.Second {
+		t.Fatalf("reconnect policy after ping-only update = (%s, %s), want (25s, 12s)", gotInterval, gotNonce)
+	}
+}
+
+func TestConnEndpointTransportErrorSanitized(t *testing.T) {
+	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	dirtyURL := "https://alice:pw@open.example.com/callback/ws/endpoint?ticket=secret-tok&access_key=k123#frag"
+	client := New("cli_san", "secret", "https://open.example.com").WithHTTP(&http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, &url.Error{Op: "Post", URL: dirtyURL, Err: netErr}
+		}),
+	})
+
+	var logsMu sync.Mutex
+	var logs []string
+	waits := make(chan time.Duration, 2)
+	conn := NewConn(client, nil, func(format string, args ...any) {
+		logsMu.Lock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		logsMu.Unlock()
+	})
+	conn.randInt64N = func(int64) int64 { return 0 }
+	conn.reconnectAfter = func(d time.Duration) <-chan time.Time {
+		waits <- d
+		return make(chan time.Time)
+	}
+
+	_, _, _, err := conn.endpoint(t.Context())
+	if err == nil {
+		t.Fatal("expected transport error from endpoint()")
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("endpoint() error lost errors.Is(ECONNREFUSED): %v", err)
+	}
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) {
+		t.Fatalf("endpoint() error lost errors.As(*net.OpError): %v", err)
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) || ue.URL != "https://open.example.com/callback/ws/endpoint" {
+		t.Fatalf("endpoint() unwrapped url.Error = %+v", ue)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn.Run(ctx)
+	}()
+	select {
+	case <-waits:
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("timed out waiting for Run reconnect wait")
+	}
+	cancel()
+	<-done
+
+	logsMu.Lock()
+	logText := strings.Join(logs, "\n")
+	logsMu.Unlock()
+	for label, text := range map[string]string{
+		"endpoint error": err.Error(),
+		"state error":    conn.State().Error,
+		"log output":     logText,
+	} {
+		for _, forbidden := range []string{"secret-tok", "k123", "ticket=", "access_key=", "alice", "pw", "#frag", "?"} {
+			if strings.Contains(text, forbidden) {
+				t.Errorf("%s leaked %q: %q", label, forbidden, text)
+			}
+		}
+		if !strings.Contains(text, "https://open.example.com/callback/ws/endpoint") {
+			t.Errorf("%s lost sanitized URL: %q", label, text)
+		}
+	}
+}
+
+type rotatingEndpointSource struct {
+	mu    sync.Mutex
+	calls int
+	fn    func(call int) (string, time.Duration, error)
+}
+
+func (s *rotatingEndpointSource) TenantToken(context.Context) (string, time.Duration, error) {
+	return "tok", time.Hour, nil
+}
+
+func (s *rotatingEndpointSource) Endpoint(context.Context) (string, time.Duration, error) {
+	s.mu.Lock()
+	s.calls++
+	n := s.calls
+	s.mu.Unlock()
+	return s.fn(n)
+}
+
+func TestConnTokenSourceQuotaAndAuthCooldownRecovery(t *testing.T) {
+	clk := newFakeConnClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	connected := make(chan struct{}, 1)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+		_, _, _ = ws.Read(r.Context())
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?service_id=9"
+	src := &rotatingEndpointSource{
+		fn: func(call int) (string, time.Duration, error) {
+			switch call {
+			case 1:
+				return "", 0, &APIError{Op: "endpoint", Code: 1000040345, Msg: "rotated secret rejected"}
+			case 2:
+				return "", 0, &APIError{Op: "endpoint", Code: botcodec.CodeMonthlyQuotaExceeded, Msg: "quota"}
+			default:
+				return wsURL, 30 * time.Second, nil
+			}
+		},
+	}
+
+	client := NewWithTokens("cli_ts", src, srv.URL).WithHTTP(srv.Client()).WithNow(clk.Now).WithLogf(t.Logf)
+	conn := NewConn(client, nil, t.Logf)
+	conn.now = clk.Now
+	conn.randInt64N = func(int64) int64 { return 0 }
+	waits := make(chan time.Duration, 4)
+	resume := make(chan time.Time)
+	conn.reconnectAfter = func(d time.Duration) <-chan time.Time {
+		waits <- d
+		return resume
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// Call 1: auth rejection -> bounded 10m cooldown (not permanent stop, so rotation can recover).
+	select {
+	case d := <-waits:
+		if d != botcodec.WSAuthRejectionCooldown {
+			t.Fatalf("tokenSource auth wait = %s, want %s", d, botcodec.WSAuthRejectionCooldown)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for auth cooldown")
+	}
+
+	// Call 2: 99991403 -> opens 1h quota pause.
+	clk.Advance(botcodec.WSAuthRejectionCooldown)
+	resume <- clk.Now()
+	select {
+	case d := <-waits:
+		if d != time.Hour {
+			t.Fatalf("tokenSource quota wait = %s, want 1h", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for quota pause")
+	}
+
+	// Call 3: after quota pause clears, dynamic tokenSource recovers and connects.
+	clk.Advance(time.Hour)
+	resume <- clk.Now()
+	select {
+	case <-connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for tokenSource recovery connection")
+	}
 }

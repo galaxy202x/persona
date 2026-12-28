@@ -97,7 +97,7 @@ func TestSessionInfoCheckStopped(t *testing.T) {
 			check(true)
 			if ext == "" {
 				_, err := n.sessionInfo(t.Context(), remoteRaw)
-				if rpcNotFoundReason(err) != proto.NotFoundNoTranscript {
+				if rpcCode(err) != codeNotFound || notFoundReason(err) != proto.NotFoundNoTranscript {
 					t.Fatalf("ordinary session.info: %v", err)
 				}
 			}
@@ -123,9 +123,9 @@ func TestSessionInfoCheckStopped(t *testing.T) {
 			drop := n.startsBegun.begin(remoteRaw, n.startWait())
 			check(false)
 			drop()
-			n.agents[remoteRaw] = host.Agent{Agent: "codex", PaneID: "live", AgentStatus: proto.StatusIdle}
+			seedLiveAgentLocked(n, remoteRaw, host.Agent{Agent: "codex", PaneID: "live", AgentStatus: proto.StatusIdle})
 			check(false)
-			delete(n.agents, remoteRaw)
+			deleteLiveAgentLocked(n, remoteRaw)
 			n.panes.Bind(n.paneGrantsLocked(), "unmapped", remoteRaw)
 			check(false)
 			n.panes.Forget(n.paneGrantsLocked(), "unmapped")

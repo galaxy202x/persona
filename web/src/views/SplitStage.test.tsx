@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
 import { clearConversationDeletions } from "../lib/conversation-deleted";
+import { when, whenExact } from "../lib/format";
 import { clearSmartSessionFocusForTests, getSmartSessionFocusTime } from "../lib/smart-agent-sort";
 import { assignSplitPane, collectPanes, getSplitStageState, resetSplitStageForTests } from "../lib/split-stage";
 import { getState, markConversationDeleted } from "../lib/store";
@@ -102,6 +103,24 @@ describe("Split stage session picker", () => {
     press("Enter");
     expect(picker()).toBeNull();
     expect(host.querySelector('[data-chat="planning"]')?.getAttribute("data-assistant")).toBe("true");
+  });
+
+  it("draws the picker and empty pane times by the one time rule: a moment before today is its date, not 'Yesterday'", () => {
+    const at = "2026-11-20T09:00:00Z";
+    Object.assign(state, { sessions: { studio: [{ ...agent, updated_at: at }] }, assistant: { machine_id: "studio", conversations: [] } });
+    openPicker();
+    const check = (time: Element | null | undefined) => {
+      expect(time).not.toBeNull();
+      expect(time!.getAttribute("datetime")).toBe(at);
+      expect(time!.querySelector('[aria-hidden="true"]')?.textContent).toBe(when(at));
+      expect(time!.textContent).not.toMatch(/Yesterday|昨天|昨日/);
+      expect(time!.getAttribute("title")).toBe(whenExact(at));
+    };
+    check([...picker()!.querySelectorAll("button")].find((b) => b.textContent?.includes(agent.title))?.querySelector("time"));
+    press("Escape");
+    resetSplitStageForTests();
+    act(() => root.render(<SplitStage onToggleSidebar={vi.fn()} />));
+    check([...host.querySelectorAll("button")].find((b) => b.textContent?.includes(agent.title))?.querySelector("time"));
   });
 
   it("leaves arrows, Enter and Escape to the IME and keeps Escape and the Tab loop outside composition", () => {

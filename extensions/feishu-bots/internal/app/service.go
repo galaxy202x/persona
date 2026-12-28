@@ -417,27 +417,35 @@ func (s *Service) syncAllRunners() {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.store != st {
+		s.mu.Unlock()
 		return
 	}
+	mgr := s.meeting
+	var stoppedBotIDs []string
 	for id, r := range s.runners {
 		next, ok := want[id]
 		if !ok || r.appID != next.AppID || r.appSecret != next.AppSecret || r.domain != next.Domain {
 			r.cancel()
 			delete(s.runners, id)
+			stoppedBotIDs = append(stoppedBotIDs, id)
 		} else {
 			r.setConfig(next)
 		}
 	}
-	if s.ctx == nil {
-		return
-	}
-	for id, cfg := range want {
-		if _, exists := s.runners[id]; exists {
-			continue
+	if s.ctx != nil {
+		for id, cfg := range want {
+			if _, exists := s.runners[id]; exists {
+				continue
+			}
+			s.startRunnerLocked(cfg)
 		}
-		s.startRunnerLocked(cfg)
+	}
+	s.mu.Unlock()
+	for _, id := range stoppedBotIDs {
+		if mgr != nil {
+			mgr.StopBot(id)
+		}
 	}
 }
 
@@ -482,6 +490,13 @@ func (s *Service) startRunnerLocked(cfg store.BotConfig) {
 	}()
 }
 
+func (s *Service) stopBotMeetings(botID string) {
+	_, _, mgr := s.snapshotDeps()
+	if mgr != nil {
+		mgr.StopBot(botID)
+	}
+}
+
 func (s *Service) currentRunner(botID string) *botRunner {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,7 +504,10 @@ func (s *Service) currentRunner(botID string) *botRunner {
 }
 
 func (s *Service) clientFor(bot store.BotConfig) *feishu.Client {
-	if r := s.currentRunner(bot.ID); r != nil {
+	if r := s.currentRunner(bot.ID); r != nil &&
+		strings.TrimSpace(r.appID) == strings.TrimSpace(bot.AppID) &&
+		strings.TrimSpace(r.appSecret) == strings.TrimSpace(bot.AppSecret) &&
+		strings.TrimSpace(r.domain) == strings.TrimSpace(bot.Domain) {
 		return r.client
 	}
 	if bot.AppID == "" || bot.AppSecret == "" || store.IsSealed(bot.AppSecret) {
@@ -649,13 +667,15 @@ func (s *Service) onFeishuPayload(ctx context.Context, runner *botRunner, payloa
 			botOpenID := runner.info.OpenID
 			botAppName := runner.info.AppName
 			runner.chatMu.Unlock()
-			for _, ev := range evs {
-				if ev.MeetingID == "" {
-					continue
+			events := append([]feishu.MeetingActivityEvent(nil), evs...)
+			go func() {
+				for _, ev := range events {
+					if ev.MeetingID == "" {
+						continue
+					}
+					mgr.OnMeetingActivity(botID, botOpenID, botAppName, ev)
 				}
-				evCopy := ev
-				go mgr.OnMeetingActivity(botID, botOpenID, botAppName, evCopy)
-			}
+			}()
 		}
 		return nil, nil
 
@@ -982,10 +1002,7 @@ func (s *Service) runInteractiveTurn(cfg store.BotConfig, runner *botRunner, ev 
 		}
 	})
 	if err != nil {
-		errMsg := err.Error()
-		if ev.Message.ChatType != "p2p" {
-			errMsg = proactive.SanitizeOutbound(errMsg)
-		}
+		errMsg := proactive.SanitizeOutbound(err.Error())
 		errCard := feishu.BuildMarkdownCard(cfg.Name+" · 处理失败", "red", "执行失败："+clipText(errMsg, 800))
 		if progressMsgID != "" {
 			_ = runner.client.UpdateCard(ctx, progressMsgID, errCard)
@@ -1034,7 +1051,7 @@ func (s *Service) runProactiveTurn(cfg store.BotConfig, runner *botRunner, chat 
 
 	answer, err := s.executeConversationTurn(ctx, cfg, routeKey, prompt, msgID, nil)
 	if err != nil {
-		s.logf("feishu-bots [%s]: proactive (%s) failed: %v", cfg.ID, mr.Mode, err)
+		s.logf("feishu-bots [%s]: proactive (%s) failed: %s", cfg.ID, mr.Mode, proactive.SanitizeOutbound(err.Error()))
 		return
 	}
 	sanitized := proactive.SanitizeOutbound(answer)
@@ -1228,9 +1245,13 @@ func (s *Service) executeConversationTurn(ctx context.Context, cfg store.BotConf
 	if cfg.RouteMode != store.RouteNewEach && st != nil {
 		if existing, ok := st.GetSession(cfg.ID, routeKey); ok && existing.SessionID != "" {
 			ref := hub.SessionRef{MachineID: existing.MachineID, SessionID: existing.SessionID}
-			if err := hc.SendMessage(ctx, ref, prompt, clientMsgID); err == nil {
+			sendClientMsgID := clientMsgID
+			if sendClientMsgID == "" {
+				sendClientMsgID = "feishubots-" + cfg.ID + "-" + store.NewID("m")
+			}
+			if err := hc.SendMessage(ctx, ref, prompt, sendClientMsgID); err == nil {
 				_ = st.SaveSession(existing)
-				return hc.WaitForAnswer(ctx, ref, clientMsgID, 2*time.Second, onProgress)
+				return hc.WaitForAnswer(ctx, ref, sendClientMsgID, 2*time.Second, onProgress)
 			}
 			// Fall through to open a fresh isolated conversation if the old session expired.
 		}

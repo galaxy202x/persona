@@ -3,6 +3,7 @@
 // the call's conversation, how long it may last) and opens the review's call page, /reviews/<id>/call/<call id>, where
 // Persona walks the review. A call whose review the hub did not name is left to the shell's voice.
 import type { AnsweredCall } from "../../core/module-host";
+import { credentialOwner, onCredentialChange } from "../../lib/api";
 import { navigate } from "../../lib/router";
 import { reviewPath } from "./api";
 
@@ -19,7 +20,17 @@ export interface ReviewCall {
   answeredAt: number;
 }
 
-const calls = new Map<string, ReviewCall>();
+const calls = new Map<string, { owner: string; call: ReviewCall }>();
+
+onCredentialChange(() => {
+  calls.clear();
+});
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", () => {
+    credentialOwner();
+  });
+}
 
 /** The review's call page. */
 export const reviewCallPath = (review: string, call: string) => `${reviewPath(review)}/call/${encodeURIComponent(call)}`;
@@ -28,10 +39,14 @@ export const reviewCallPath = (review: string, call: string) => `${reviewPath(re
 export function takeReviewCall(call: AnsweredCall, now = Date.now()): boolean {
   const review = typeof call.info.review === "string" ? call.info.review.trim() : "";
   if (!review) return false;
+  const owner = credentialOwner();
   const max = Number(call.info.max_seconds);
   calls.set(call.id, {
-    id: call.id, review, machineId: call.machineId, conversationId: call.conversationId,
-    maxSeconds: Number.isFinite(max) && max > 0 ? max : MAX_SECONDS, answeredAt: now,
+    owner,
+    call: {
+      id: call.id, review, machineId: call.machineId, conversationId: call.conversationId,
+      maxSeconds: Number.isFinite(max) && max > 0 ? max : MAX_SECONDS, answeredAt: now,
+    },
   });
   navigate(reviewCallPath(review, call.id));
   return true;
@@ -39,7 +54,10 @@ export function takeReviewCall(call: AnsweredCall, now = Date.now()): boolean {
 
 /** The call taken on here (none after a reload: the page then shows the review as it is). */
 export function reviewCall(id: string): ReviewCall | undefined {
-  return calls.get(id);
+  const activeOwner = credentialOwner();
+  const entry = calls.get(id);
+  if (!entry || entry.owner !== activeOwner) return undefined;
+  return entry.call;
 }
 
 /** The call is over: its page shows the review again. */

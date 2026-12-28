@@ -3,6 +3,8 @@ package volcvideo
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +16,25 @@ import (
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+const (
+	maxRequestIDBytes = 64
+	maxReceipts       = 256
+)
+
+type genReceipt struct {
+	fingerprint string
+	taskID      string
+}
+
+type genFlight struct {
+	fingerprint    string
+	done           chan struct{}
+	taskID         string
+	res            any
+	err            error
+	leaderCanceled bool
+}
 
 // generateArgs are the arguments of ToolGenerate. Every one is optional except the prompt; the settings fill the
 // rest. Unknown fields are refused, not ignored.
@@ -67,7 +88,7 @@ func (p *Plugin) mcpTools(ctx context.Context, method string, raw json.RawMessag
 			return nil, coded("invalid_params", err.Error())
 		}
 		if params.Contribution == ToolGenerate {
-			return p.generate(ctx, json.RawMessage(params.Args))
+			return p.generate(ctx, string(params.RequestID), json.RawMessage(params.Args))
 		}
 		if params.Contribution == ToolCheck {
 			return nil, coded("unsupported", ToolCheck+" is a read tool: call it")
@@ -129,9 +150,84 @@ func (p *Plugin) paramsFrom(a generateArgs) (ark.Params, error) {
 	return params, params.Validate()
 }
 
-// generate is ToolGenerate's do: create the task, then wait a bounded while for it, and answer with the video or the
-// task the owner can ask about again.
-func (p *Plugin) generate(ctx context.Context, raw json.RawMessage) (any, error) {
+func paramsFingerprint(params ark.Params) string {
+	raw, _ := json.Marshal(struct {
+		Model         string `json:"model"`
+		Prompt        string `json:"prompt"`
+		Resolution    string `json:"resolution"`
+		Ratio         string `json:"ratio"`
+		Duration      int    `json:"duration"`
+		FPS           int    `json:"fps"`
+		GenerateAudio *bool  `json:"generate_audio,omitempty"`
+		Seed          *int64 `json:"seed,omitempty"`
+	}{
+		Model:         params.Model,
+		Prompt:        params.Prompt,
+		Resolution:    params.Resolution,
+		Ratio:         params.Ratio,
+		Duration:      params.Duration,
+		FPS:           params.FPS,
+		GenerateAudio: params.GenerateAudio,
+		Seed:          params.Seed,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *Plugin) seedReceiptsFromHistory() {
+	recs := p.hist.list()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inflight = map[string]*genFlight{}
+	p.receipts = map[string]genReceipt{}
+	p.receiptOrder = nil
+	// Seed oldest first so newest entries survive FIFO eviction.
+	for i := len(recs) - 1; i >= 0; i-- {
+		r := recs[i]
+		if r.RequestID == "" || r.ID == "" {
+			continue
+		}
+		p.recordReceiptLocked(r.RequestID, r.RequestFingerprint, r.ID)
+	}
+}
+
+func (p *Plugin) recordReceiptLocked(reqID, fp, taskID string) {
+	if p.receipts == nil {
+		p.receipts = map[string]genReceipt{}
+	}
+	if _, exists := p.receipts[reqID]; !exists {
+		p.receiptOrder = append(p.receiptOrder, reqID)
+		for len(p.receiptOrder) > maxReceipts {
+			oldest := p.receiptOrder[0]
+			p.receiptOrder = p.receiptOrder[1:]
+			delete(p.receipts, oldest)
+		}
+	}
+	p.receipts[reqID] = genReceipt{fingerprint: fp, taskID: taskID}
+}
+
+func (p *Plugin) replayTask(ctx context.Context, client *ark.Client, taskID string, params ark.Params) (any, error) {
+	task := &ark.Task{ID: taskID, Model: params.Model, State: ark.StateQueued}
+	if rec, ok := p.hist.find(taskID); ok {
+		task.Model = firstNonEmpty(rec.Model, params.Model)
+		task.State = rec.State
+		task.VideoURL = rec.VideoURL
+		task.ErrorMessage = rec.Error
+	}
+	if !task.State.Terminal() {
+		task = p.refresh(ctx, client, task)
+		p.keep(task, params)
+	}
+	return p.taskResult(task, params)
+}
+
+// generate is ToolGenerate's do: create the task at most once per request_id, then wait a bounded while for it,
+// and answer with the video or the task the owner can ask about again.
+func (p *Plugin) generate(ctx context.Context, requestID string, raw json.RawMessage) (any, error) {
+	reqID := strings.TrimSpace(requestID)
+	if reqID == "" || len(reqID) > maxRequestIDBytes {
+		return nil, coded("invalid_params", i18n.T(p.lang, "invalid_params", i18n.Args{"why": "request_id is required"}))
+	}
 	var args generateArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, coded("invalid_params", i18n.T(p.lang, "invalid_params", i18n.Args{"why": err.Error()}))
@@ -150,16 +246,82 @@ func (p *Plugin) generate(ctx context.Context, raw json.RawMessage) (any, error)
 	if err != nil {
 		return nil, coded("invalid_params", i18n.T(p.lang, "invalid_params", i18n.Args{"why": p.why(err)}))
 	}
+	fp := paramsFingerprint(params)
+
+	var fl *genFlight
+	for {
+		p.mu.Lock()
+		if rc, ok := p.receipts[reqID]; ok {
+			p.mu.Unlock()
+			if rc.fingerprint != "" && rc.fingerprint != fp {
+				return nil, coded("invalid_params", i18n.T(p.lang, "invalid_params", i18n.Args{"why": "request_id already used for different parameters"}))
+			}
+			return p.replayTask(ctx, client, rc.taskID, params)
+		}
+		if existing, ok := p.inflight[reqID]; ok {
+			if existing.fingerprint != fp {
+				p.mu.Unlock()
+				return nil, coded("invalid_params", i18n.T(p.lang, "invalid_params", i18n.Args{"why": "request_id already used for different parameters"}))
+			}
+			p.mu.Unlock()
+			select {
+			case <-existing.done:
+			case <-ctx.Done():
+				return nil, coded("timeout", i18n.T(p.lang, "timeout_error"))
+			}
+			if existing.taskID != "" {
+				if existing.leaderCanceled {
+					continue
+				}
+				return existing.res, existing.err
+			}
+			if existing.leaderCanceled && ctx.Err() == nil {
+				continue
+			}
+			return existing.res, existing.err
+		}
+		if p.inflight == nil {
+			p.inflight = map[string]*genFlight{}
+		}
+		fl = &genFlight{fingerprint: fp, done: make(chan struct{})}
+		p.inflight[reqID] = fl
+		p.mu.Unlock()
+		break
+	}
+
+	var (
+		res any
+		ret error
+	)
+	defer func() {
+		fl.res = res
+		fl.err = ret
+		fl.leaderCanceled = ctx.Err() != nil
+		p.mu.Lock()
+		if p.inflight[reqID] == fl {
+			delete(p.inflight, reqID)
+		}
+		p.mu.Unlock()
+		close(fl.done)
+	}()
+
 	createCtx, cancel := context.WithTimeout(ctx, createMost)
 	defer cancel()
 	task, err := client.CreateTask(createCtx, params)
 	if err != nil {
-		return nil, p.toolError(err)
+		ret = p.toolError(err)
+		return nil, ret
 	}
-	p.keep(task, params)
+	fl.taskID = task.ID
+	p.keepWithRequest(task, params, reqID, fp)
+	p.mu.Lock()
+	p.recordReceiptLocked(reqID, fp, task.ID)
+	p.mu.Unlock()
+
 	p.logf("task %s created: model %s, %d s, %s, %s", task.ID, params.Model, params.Duration, params.Resolution, params.Ratio)
 	if task.State.Terminal() || p.cfg.wait() == 0 {
-		return p.taskResult(task, params)
+		res, ret = p.taskResult(task, params)
+		return res, ret
 	}
 	wait := time.Duration(p.cfg.wait()) * time.Second
 	last := task
@@ -169,17 +331,20 @@ func (p *Plugin) generate(ctx context.Context, raw json.RawMessage) (any, error)
 	if err == nil {
 		p.keep(task, params)
 		p.logf("task %s succeeded", task.ID)
-		return p.taskResult(task, params)
+		res, ret = p.taskResult(task, params)
+		return res, ret
 	}
 	if failed, ok := ark.AsTaskFailed(err); ok {
 		p.keep(task, params)
 		p.logf("task %s failed (%s)", task.ID, failed.Code)
-		return nil, coded("task_failed", i18n.T(p.lang, "generate_failed", i18n.Args{"id": task.ID, "why": failureText(p.lang, failed)}))
+		ret = coded("task_failed", i18n.T(p.lang, "generate_failed", i18n.Args{"id": task.ID, "why": failureText(p.lang, failed)}))
+		return nil, ret
 	}
 	// Out of time, or the caller went away: answer with the task as last read and let the owner ask again. A really
 	// cancelled call is not an answer.
 	if ctx.Err() != nil {
-		return nil, coded("timeout", i18n.T(p.lang, "timeout_error"))
+		ret = coded("timeout", i18n.T(p.lang, "timeout_error"))
+		return nil, ret
 	}
 	if task == nil {
 		task = last // the poll's own context ran out inside a read: the task as it was is all we have
@@ -188,7 +353,8 @@ func (p *Plugin) generate(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	task = p.refresh(ctx, client, task)
 	p.keep(task, params)
-	return p.taskResult(task, params)
+	res, ret = p.taskResult(task, params)
+	return res, ret
 }
 
 // taskResult is a task as the model reads it: the video when it is ready, the task's state otherwise.
@@ -280,6 +446,11 @@ func (p *Plugin) describe(raw json.RawMessage) string {
 
 // keep stores a task read from the service.
 func (p *Plugin) keep(task *ark.Task, params ark.Params) {
+	p.keepWithRequest(task, params, "", "")
+}
+
+// keepWithRequest stores a task read from the service along with its idempotency receipt metadata when provided.
+func (p *Plugin) keepWithRequest(task *ark.Task, params ark.Params, reqID, fp string) {
 	if task == nil {
 		return
 	}
@@ -287,6 +458,10 @@ func (p *Plugin) keep(task *ark.Task, params ark.Params) {
 	if !p.hist.update(task.ID, func(r *Record) {
 		r.State = task.State
 		r.VideoURL = task.VideoURL
+		if reqID != "" && r.RequestID == "" {
+			r.RequestID = reqID
+			r.RequestFingerprint = fp
+		}
 		r.Error = failureText(p.lang, &ark.TaskFailedError{TaskID: task.ID, Code: task.ErrorCode, Message: task.ErrorMessage})
 		if task.State != ark.StateFailed {
 			r.Error = ""
@@ -296,6 +471,7 @@ func (p *Plugin) keep(task *ark.Task, params ark.Params) {
 			ID: task.ID, Model: firstNonEmpty(task.Model, params.Model), Prompt: clipText(params.Prompt, 500),
 			Resolution: params.Resolution, Ratio: params.Ratio, Duration: params.Duration, Seed: params.Seed,
 			GenerateAudio: params.GenerateAudio, State: task.State, VideoURL: task.VideoURL,
+			RequestID: reqID, RequestFingerprint: fp,
 			Error: func() string {
 				if task.State == ark.StateFailed {
 					return failureText(p.lang, &ark.TaskFailedError{TaskID: task.ID, Code: task.ErrorCode, Message: task.ErrorMessage})

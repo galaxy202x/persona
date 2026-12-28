@@ -15,5 +15,5 @@ func init() {
 		Manifest: kbhistory.Manifest, Locales: kbhistory.Locales, Run: kbhistory.Run, EnabledByDefault: true,
 		AutoHandoff: true,
 	})
-	knowledgeuihost.Provide(knowledgeuihost.ModuleID, historyadapt.New, kbhistory.Tools()...)
+	knowledgeuihost.Provide(knowledgeuihost.ModuleID, historyadapt.New)
 }

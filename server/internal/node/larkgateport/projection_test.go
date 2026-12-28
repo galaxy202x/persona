@@ -1,9 +1,11 @@
 package larkgateport
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/shellcmd"
+	"pgregory.net/rapid"
 )
 
 func TestFileProjection(t *testing.T) {
@@ -90,4 +92,114 @@ func TestStaticReadRequestClusteredFlags(t *testing.T) {
 			t.Errorf("StaticReadRequest(%q) = true, want false", args)
 		}
 	}
+}
+
+func TestFileReadSubstitutionEnforcesSafePath(t *testing.T) {
+	allowed := []string{
+		"cat ids.txt",
+		"cat a.txt b.txt",
+		"cat 'ids.txt'",
+		"< ids.txt",
+		"<ids.txt",
+		"< 'ids.txt'",
+		`head -c 9999 ids.txt`,
+	}
+	for _, cmd := range allowed {
+		if !FileReadSubstitution(cmd, SafeReadOnlyPath) {
+			t.Errorf("FileReadSubstitution(%q, SafeReadOnlyPath) = false, want true", cmd)
+		}
+	}
+
+	refused := []string{
+		// cat with sensitive paths (raw, quoted, escaped, or mixed with a safe file)
+		"cat .env",
+		"cat ~/.ssh/id_rsa",
+		"cat ~/.aws/credentials",
+		"cat ~/.persona/hub.json",
+		"cat ~/.lark-cli/config.json",
+		"cat /proc/self/environ",
+		"cat ../secret.txt",
+		"cat ids.txt ~/.ssh/id_rsa",
+		`cat "/tmp/.e""nv"`,
+		`cat '/tmp/.env'`,
+		`cat /tmp/\.env`,
+		// input redirection with sensitive paths (raw, quoted, escaped)
+		"< .env",
+		"<.env",
+		"< ~/.ssh/id_rsa",
+		"< ~/.aws/credentials",
+		"< ~/.persona/hub.json",
+		"< ~/.lark-cli/config.json",
+		"< /proc/self/environ",
+		"< ../secret.txt",
+		`< '.ssh/id_rsa'`,
+		`< "/tmp/.e""nv"`,
+		`< /tmp/\.env`,
+		// dynamic or invalid forms
+		"< $SECRET_FILE",
+		"< a.txt > b.txt",
+		"<ids.txt 2>&1",
+		"0< ids.txt",
+		"cat -v ids.txt",
+		"cat -- ids.txt",
+		"head -n 1 .env",
+	}
+	for _, cmd := range refused {
+		if FileReadSubstitution(cmd, SafeReadOnlyPath) {
+			t.Errorf("FileReadSubstitution(%q, SafeReadOnlyPath) = true, want false", cmd)
+		}
+	}
+
+	// Nil predicate must fail closed rather than panic or allow reads.
+	for _, cmd := range []string{"cat ids.txt", "< ids.txt", "head -n 1 ids.txt"} {
+		if FileReadSubstitution(cmd, nil) {
+			t.Errorf("FileReadSubstitution(%q, nil) = true, want false", cmd)
+		}
+	}
+}
+
+func TestFileReadSubstitutionRejectsUnsafePathProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		unsafe := rapid.SampledFrom([]string{
+			".env",
+			".env.local",
+			"~/.ssh/id_rsa",
+			"~/.ssh/id_ed25519",
+			"~/.aws/credentials",
+			"~/.persona/hub.json",
+			"~/.lark-cli/config.json",
+			"~/.config/lark-cli/token",
+			"/proc/self/environ",
+			"/etc/shadow",
+			"../notes.txt",
+			"app_secret.txt",
+			"tls.pem",
+			"private.key",
+		}).Draw(t, "unsafe")
+		quoteStyle := rapid.IntRange(0, 2).Draw(t, "quoteStyle")
+		rendered := unsafe
+		switch quoteStyle {
+		case 1:
+			rendered = "'" + unsafe + "'"
+		case 2:
+			rendered = `"` + unsafe + `"`
+		}
+		form := rapid.SampledFrom([]string{"redir", "redir_nospace", "cat_single", "cat_second", "head"}).Draw(t, "form")
+		var cmd string
+		switch form {
+		case "redir":
+			cmd = "< " + rendered
+		case "redir_nospace":
+			cmd = "<" + rendered
+		case "cat_single":
+			cmd = "cat " + rendered
+		case "cat_second":
+			cmd = "cat ids.txt " + rendered
+		case "head":
+			cmd = fmt.Sprintf("head -n 10 %s", rendered)
+		}
+		if FileReadSubstitution(cmd, SafeReadOnlyPath) {
+			t.Fatalf("FileReadSubstitution accepted unsafe path command %q", cmd)
+		}
+	})
 }

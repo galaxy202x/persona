@@ -112,6 +112,7 @@ func (n *Node) readLive(ctx context.Context, pane string) (*proto.SessionLive, b
 	if err != nil {
 		return nil, false
 	}
+	n.terminalEdits().SeeMode(pane, text)
 	l, ok := claude.ParseStatus(text)
 	if !ok {
 		return nil, true

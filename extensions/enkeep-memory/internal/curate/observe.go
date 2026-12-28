@@ -513,16 +513,27 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 	st := c.state()
 	sessionCls := UnitSessionClass(u, st)
 	hint := st.QuoteHint(u.Ref)
-	if !sessionCls.Valid() && hint.SessionClass.Valid() {
+	if !sessionCls.Valid() && hint.SessionClass.Valid() && (src != entry.SrcAssistant || hint.SessionClass != entry.SessionDirectHuman) {
 		sessionCls = hint.SessionClass
 	}
 	hintAutomated := hint.ByPersona ||
 		hint.SessionClass == entry.SessionScheduled ||
 		hint.SessionClass == entry.SessionDispatchedTask ||
+		hint.SessionClass == entry.SessionMetaDev ||
+		strings.TrimSpace(hint.StickyBy) == entry.ReasonRevokedUnverifiedLegacy ||
+		entry.HasWeakTaskTodoPath(hint.Cwd) ||
 		strings.EqualFold(strings.TrimSpace(hint.FirstMsgOrigin), "notice") ||
 		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), relay.RelayPersonaStrong) ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), "persona_weak") ||
 		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), relay.Persona)
 	workspace := unitWorkspace(u, st)
+	var uLineByN map[int]norm.Line
+	if w == nil && u != nil && len(u.Lines) > 0 {
+		uLineByN = make(map[int]norm.Line, len(u.Lines))
+		for _, l := range u.Lines {
+			uLineByN[l.N] = l
+		}
+	}
 	out := make([]entry.Evidence, 0, len(ev))
 	for _, e := range ev {
 		x := entry.Evidence{
@@ -538,15 +549,58 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 			Workspace:    workspace,
 			Space:        u.Meta.Space,
 		}
+		if isRecordingUnit(u) {
+			x.Ch = entry.ChannelASR
+		}
 		if reported != nil {
 			x.Reported = reported(e)
 		}
 		lineBody := ""
+		lineSpeaker := ""
 		if w != nil {
-			lineBody = w.All[e.N].Body
+			if l, ok := w.All[e.N]; ok {
+				lineBody = l.Body
+				lineSpeaker = l.Speaker
+			}
+		} else if uLineByN != nil {
+			if l, ok := uLineByN[e.N]; ok {
+				lineBody = l.Body
+				lineSpeaker = l.Speaker
+			}
 		}
 		relayed := strings.HasPrefix(lineBody, relay.RelayedMark)
+		trimmedSpk := strings.TrimSpace(e.Speaker)
+		trimmedLineSpk := strings.TrimSpace(lineSpeaker)
+		unverifiedSpeaker := trimmedSpk == voice.UnverifiedSpeaker || trimmedLineSpk == voice.UnverifiedSpeaker
+		nonOwnerSpeaker := !unverifiedSpeaker && (entry.IsNonOwnerOrUnverifiedSpeaker(trimmedSpk) ||
+			voice.Automated(trimmedSpk) ||
+			(trimmedLineSpk != "" && (entry.IsNonOwnerOrUnverifiedSpeaker(trimmedLineSpk) || voice.Automated(trimmedLineSpk))))
+		if nonOwnerSpeaker {
+			x.Who = ""
+			if x.Role == "" || x.Role == voice.RoleUser {
+				x.Role = voice.RoleOther
+			}
+			if x.SessionClass == entry.SessionDirectHuman {
+				x.SessionClass = ""
+			}
+		}
+		if unverifiedSpeaker {
+			// The sender may be the owner or another channel human. Keep the row searchable but
+			// leave both positive ownership and definitive non-owner markers unset.
+			x.Who = ""
+			x.Role = ""
+			if x.SessionClass == entry.SessionDirectHuman {
+				x.SessionClass = ""
+			}
+		}
+		whoAuthDisallowed := u != nil && u.WhoAuthority != nil &&
+			(u.WhoAuthority[e.N] == entry.AuthReportedByOther ||
+				u.WhoAuthority[e.N] == entry.AuthAIInferred ||
+				u.WhoAuthority[e.N] == entry.AuthAutomatedDispatch)
 		switch {
+		case nonOwnerSpeaker:
+			x.Authority = entry.AuthAutomatedDispatch
+		case unverifiedSpeaker:
 		case origin == entry.SelfReport:
 			x.Authority = entry.AuthDirectSelfStatement
 		case entry.IsAssistantNote(origin):
@@ -556,8 +610,6 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 		case x.Reported:
 			x.Authority = entry.AuthReportedByOther
 			x.ReportedBy = reportedSpeakerName(k, e)
-		case e.Speaker == srcs.SpeakerPersona || e.Speaker == srcs.SpeakerTest:
-			x.Authority = entry.AuthAutomatedDispatch
 		case e.who == entry.WhoSelf && (e.Role == voice.RoleUser || e.Role == ""):
 			// A recording unit (source S11) is speech-to-text. Even a first-person line
 			// carrying an explicit correction mark or a correction cue ("not A, but B",
@@ -572,7 +624,14 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 			// S11 source / standard "recordings/" Ref, the KB entity kind, and the
 			// adapter meta kind aliases — so a recording unit with a non-standard Ref
 			// that unitCode() maps to another source code cannot bypass this check.
-			if !isRecordingUnit(u) && sessionCls != entry.SessionMetaDev && (isCorrection || fastCue.MatchString(e.Quote)) {
+			directRoleOK := e.Role == voice.RoleUser || (e.Role == "" && (trimmedSpk == "" || trimmedSpk == norm.Me))
+			directSourceOK := src != entry.SrcTools && src != entry.SrcLedger && src != entry.SrcMemory
+			directSessionOK := sessionCls != entry.SessionMetaDev &&
+				!(src == entry.SrcAgent && sessionCls != entry.SessionDirectHuman)
+			if !isRecordingUnit(u) && strings.TrimSpace(u.SelfOff) == "" && !whoAuthDisallowed &&
+				directRoleOK && directSourceOK && directSessionOK &&
+				!isNonDirectCorrectionText(lineBody, e.Quote) &&
+				(isCorrection || hasVerifiableCorrectionCue(e.Quote, lineBody)) {
 				x.Authority = entry.AuthDirectSelfCorrection
 			} else {
 				x.Authority = entry.AuthDirectSelfStatement
@@ -580,7 +639,7 @@ func (c *Curator) entryEvidenceWith(u *Unit, k *known, w *verify.Window, isCorre
 		case e.Role == voice.RoleAssistant || e.Role == voice.RoleAgentDraft || e.Role == voice.RoleBot:
 			x.Authority = entry.AuthAIInferred
 		}
-		if u != nil && x.Authority == "" && u.WhoAuthority != nil {
+		if u != nil && x.Authority == "" && !unverifiedSpeaker && u.WhoAuthority != nil {
 			if ua := u.WhoAuthority[e.N]; ua.Valid() {
 				x.Authority = ua
 				if ua == entry.AuthReportedByOther {
@@ -1012,7 +1071,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 			return bad(rej)
 		}
 		groundOn := kept // the lines the observation must stand on
-		directCorrection := hasDirectUserCorrection(w, kept, o)
+		directCorrection := hasDirectUserCorrectionForUnit(c.state(), u, w, kept, o)
 		if isAgentOrTools && (sessionCls == entry.SessionCodingAgent || sessionCls == "") && f == entry.Judgement {
 			// Coding-agent or unverified S3/S4 may only write judgement when the user directly typed a non-relayed correction.
 			if !directCorrection {
@@ -1028,7 +1087,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 		}
 		if f == entry.Workflow {
 			if sessionCls == entry.SessionCodingAgent || (isAgentOrTools && sessionCls == "") {
-				if !codingAgentWorkflowAllowed(w, kept, o) {
+				if !codingAgentWorkflowAllowedForUnit(c.state(), u, w, kept, o) {
 					return bad(obsFacetNotAllowed)
 				}
 				e.Flags = appendFlag(e.Flags, entry.FlagWorkflowDirectDemo)
@@ -1036,7 +1095,7 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 			// A discussion may cite the proposal from another person or the
 			// assistant as stimulus, but the user's own modification or ruling
 			// must remain substantive primary evidence.
-			if len(ev) > len(kept) && !hasSubstantiveWorkflowRuling(w, kept, o) {
+			if len(ev) > len(kept) && !hasSubstantiveWorkflowRulingForUnit(c.state(), u, w, kept, o) {
 				return bad(obsNotSelf)
 			}
 			// Grounding reads the user's own lines only in a coding-agent session: the assistant's
@@ -1140,8 +1199,25 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 	if rej := impactCheck(f, e.Part, o.Impact, e.Text); rej != "" {
 		return bad(rej)
 	}
-	isCorrection := strings.EqualFold(o.Type, "correction")
-	e.Evidence = c.entryEvidenceWith(u, k, w, isCorrection, kept, reportedOf)
+	// Fail-closed correction verification: never trust the model's Type=="correction"
+	// tag without verifiable direct user correction evidence from per-message owner
+	// provenance. Untrusted sessions (dispatched/meta_dev/scheduled), S6 notes, and
+	// plain statements degrade to ordinary statements/rules so they cannot earn
+	// AuthDirectSelfCorrection, enter Band 0, record RelViolation, or auto-supersede.
+	if strings.EqualFold(e.Type, "correction") {
+		keepCorrection := !entry.IsAssistantNote(origin) &&
+			!sessionCls.IsUntrusted() &&
+			!unitHintAutomated(c.state(), u) &&
+			hasDirectUserCorrectionForUnit(c.state(), u, w, kept, o)
+		if !keepCorrection {
+			if f == entry.Interaction {
+				e.Type = entry.LedgerKindRule
+			} else {
+				e.Type = ""
+			}
+		}
+	}
+	e.Evidence = c.entryEvidenceWith(u, k, w, false, kept, reportedOf)
 	if rb := strings.TrimSpace(o.ReportedBy); rb != "" {
 		for i := range e.Evidence {
 			if e.Evidence[i].Reported && e.Evidence[i].ReportedBy == "" {
@@ -1214,19 +1290,199 @@ func (c *Curator) checkObservation(w *verify.Window, u *Unit, k *known, tier str
 	return observation{e: e, domainInferred: domainInferred}
 }
 
-func hasDirectUserCorrection(w *verify.Window, kept []obsEvidence, o schema.Observation) bool {
+func isNonDirectCorrectionText(lineBody, quote string) bool {
+	for _, raw := range []string{lineBody, quote} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, relay.RelayedMark) {
+			return true
+		}
+		clean := strings.TrimPrefix(s, relay.RelayedMark)
+		if own, pasted := relay.SplitPaste(clean); pasted > 0 && strings.TrimSpace(own) == "" {
+			return true
+		}
+		if relay.Classify(clean) != relay.None ||
+			IsSupervisorForwardPrompt(clean) ||
+			IsCronOrScheduledPrompt(clean) ||
+			voice.GhostWritten(clean) ||
+			voice.Pasted(clean) ||
+			voice.Relayed(clean) ||
+			entry.IsRelayedOrNonDirectQuote(clean) {
+			return true
+		}
+	}
+	if strings.TrimSpace(quote) != "" && voice.Agreement(quote) {
+		return true
+	}
+	return false
+}
+
+func isDirectSelfUserLine(w *verify.Window, x obsEvidence) (string, bool) {
+	if x.who != entry.WhoSelf || x.Role != voice.RoleUser {
+		return "", false
+	}
+	if entry.IsNonOwnerOrUnverifiedSpeaker(x.Speaker) || voice.Automated(x.Speaker) {
+		return "", false
+	}
+	lineBody := ""
+	if w != nil {
+		if line, ok := w.All[x.N]; ok {
+			if entry.IsNonOwnerOrUnverifiedSpeaker(line.Speaker) || voice.Automated(line.Speaker) {
+				return "", false
+			}
+			if line.Speaker != "" && line.Speaker != norm.Me && voice.Role(line, w.Kind) != voice.RoleUser {
+				return "", false
+			}
+			lineBody = line.Body
+		}
+	}
+	if isNonDirectCorrectionText(lineBody, x.Quote) {
+		return "", false
+	}
+	if voice.Agreement(x.Quote) {
+		return "", false
+	}
+	return lineBody, true
+}
+
+func matchesDirectCorrectionCueText(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || voice.Agreement(s) || isNonDirectCorrectionText(s, "") {
+		return false
+	}
+	return fastCue.MatchString(s) ||
+		fastExpandedCue.MatchString(s) ||
+		fastDecisionCue.MatchString(s) ||
+		entry.HasDirectCorrectionCue(s)
+}
+
+func splitCueSentences(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var out []string
+	var cur strings.Builder
+	rs := []rune(s)
+	flush := func() {
+		if seg := strings.TrimSpace(cur.String()); seg != "" {
+			out = append(out, seg)
+		}
+		cur.Reset()
+	}
+	for i, r := range rs {
+		cur.WriteRune(r)
+		switch r {
+		case '\n', '。', '！', '？', '!', '?':
+			flush()
+		case '.':
+			if i+1 == len(rs) || unicode.IsSpace(rs[i+1]) {
+				flush()
+			}
+		}
+	}
+	flush()
+	return out
+}
+
+func isShortExasperatedPrompt(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || utf8.RuneCountInString(s) > 80 {
+		return false
+	}
+	return fastCue.MatchString(s) && (strings.HasSuffix(s, "?") || strings.HasSuffix(s, "？") || strings.HasSuffix(s, "!") || strings.HasSuffix(s, "！"))
+}
+
+func hasVerifiableCorrectionCue(quote, lineBody string) bool {
+	if matchesDirectCorrectionCueText(quote) {
+		return true
+	}
+	lb := strings.TrimSpace(lineBody)
+	if lb == "" {
+		return false
+	}
+	ownLine, _ := relay.SplitPaste(lb)
+	ownLine = strings.TrimSpace(ownLine)
+	if ownLine == "" || isNonDirectCorrectionText(ownLine, "") {
+		return false
+	}
+	q := strings.TrimSpace(quote)
+	if q == "" {
+		return matchesDirectCorrectionCueText(ownLine)
+	}
+	sents := splitCueSentences(ownLine)
+	if len(sents) <= 1 {
+		return matchesDirectCorrectionCueText(ownLine)
+	}
+	qNorm := norm.Q(q)
+	for i, seg := range sents {
+		if norm.Contains(seg, q) || (qNorm != "" && strings.Contains(norm.Q(seg), qNorm)) {
+			if matchesDirectCorrectionCueText(seg) {
+				return true
+			}
+			// Short exasperated prompt immediately preceding the quoted directive
+			// (e.g., "Wet labels again? Always dry the jam jars fully before labelling them.").
+			if i > 0 && isShortExasperatedPrompt(sents[i-1]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func unitHintAutomated(st *store.State, u *Unit) bool {
+	if st == nil || u == nil {
+		return false
+	}
+	hint := st.QuoteHint(u.Ref)
+	return hint.ByPersona ||
+		hint.SessionClass == entry.SessionScheduled ||
+		hint.SessionClass == entry.SessionDispatchedTask ||
+		hint.SessionClass == entry.SessionMetaDev ||
+		strings.TrimSpace(hint.StickyBy) == entry.ReasonRevokedUnverifiedLegacy ||
+		entry.HasWeakTaskTodoPath(hint.Cwd) ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgOrigin), "notice") ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), relay.RelayPersonaStrong) ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), "persona_weak") ||
+		strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), relay.Persona)
+}
+
+func hasDirectUserCorrection(w *verify.Window, kept []obsEvidence, _ schema.Observation) bool {
 	for _, x := range kept {
-		if x.who != entry.WhoSelf || x.Role != voice.RoleUser {
+		lineBody, ok := isDirectSelfUserLine(w, x)
+		if !ok {
 			continue
 		}
-		if w != nil && strings.HasPrefix(w.All[x.N].Body, relay.RelayedMark) {
-			continue
-		}
-		if strings.EqualFold(o.Type, "correction") || fastCue.MatchString(x.Quote) {
+		if hasVerifiableCorrectionCue(x.Quote, lineBody) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasDirectUserCorrectionForUnit(st *store.State, u *Unit, w *verify.Window, kept []obsEvidence, o schema.Observation) bool {
+	if u != nil {
+		if isRecordingUnit(u) || entry.IsAssistantNote(unitOrigin(u.Ref)) || strings.TrimSpace(u.SelfOff) != "" {
+			return false
+		}
+		if UnitSessionClass(u, st) == entry.SessionScheduled {
+			return false
+		}
+		if len(u.WhoAuthority) > 0 {
+			filtered := make([]obsEvidence, 0, len(kept))
+			for _, x := range kept {
+				switch u.WhoAuthority[x.N] {
+				case entry.AuthReportedByOther, entry.AuthAIInferred, entry.AuthAutomatedDispatch:
+					continue
+				}
+				filtered = append(filtered, x)
+			}
+			kept = filtered
+		}
+	}
+	return hasDirectUserCorrection(w, kept, o)
 }
 
 // isMetaDevSoftwareSpec reports whether an observation from a meta_dev session describes an agent/plugin/prompt
@@ -1696,7 +1952,7 @@ func (c *Curator) relationEntry(u *Unit, k *known, w *verify.Window, s, p, o, sN
 	return &entry.Entry{Facet: entry.World, Grain: entry.Class, Type: p, Text: relationText(c.language(), sName, p, oName),
 		Subject: ref(s), Predicate: p, Target: ref(o), SingleSource: true, Domain: entry.Work,
 		Impact:   entry.Impact{Moment: "kb_lookup", Action: meaning, Object: sName},
-		Evidence: c.entryEvidence(u, att, nil), Origin: unitOrigin(u.Ref), OriginVersion: schema.DailyPrompt + "@" + schema.Ruleset,
+		Evidence: c.entryEvidenceWith(u, k, w, false, att, nil), Origin: unitOrigin(u.Ref), OriginVersion: schema.DailyPrompt + "@" + schema.Ruleset,
 		Scopes: []entry.Scope{{Kind: entry.ScopeGlobal}}}
 }
 

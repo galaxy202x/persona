@@ -14,41 +14,13 @@ import (
 // white-box writeguard tests on the original root names; finishUnpack stays
 // here because it owns the *uploads / *upload state and retirement closure.
 
-func errUnsafeEntry(name string) error { return workspace.ErrUnsafeEntry(name) }
-
-func zipEntryPath(name string) (string, bool) { return workspace.ZipEntryPath(name) }
-
-func zipEntryPathForOS(name string, windows bool) (string, bool) {
-	return workspace.ZipEntryPathForOS(name, windows)
-}
-
-func unpackStaging(zipPath, dir string) (staging string, files, skipped int, err error) {
-	return workspace.UnpackStaging(zipPath, dir)
-}
-
-func validateUnpacked(staging, target string, merging bool, check func(string) error) error {
-	return workspace.ValidateUnpacked(staging, target, merging, check)
-}
-
-func placeUnpacked(staging, dir, name, conflict string, check func(string) error) (string, error) {
-	return workspace.PlaceUnpacked(staging, dir, name, conflict, check)
-}
-
-func verifyMergeParents(target, parent string) error {
-	return workspace.VerifyMergeParents(target, parent)
-}
-
-func mergeUnpacked(staging, target string, check func(string) error) error {
-	return workspace.MergeUnpacked(staging, target, check)
-}
-
 // finishUnpack unpacks a folder's zip (an upload begun with unpack) under the upload's name in its folder, by its
 // conflict policy. Like publish it is the commit point: an abort that came first wins, one that comes later changes
 // nothing.
 func (u *uploads) finishUnpack(id string, up *upload) (proto.UploadedFile, error) {
 	part := up.f.Name()
 	dir := filepath.Dir(part)
-	staging, files, skipped, err := unpackStaging(part, dir)
+	staging, files, skipped, err := workspace.UnpackStaging(part, dir)
 	if err != nil {
 		return proto.UploadedFile{}, err
 	}
@@ -58,7 +30,7 @@ func (u *uploads) finishUnpack(id string, up *upload) (proto.UploadedFile, error
 	if up.retired {
 		return proto.UploadedFile{}, errUploadRetired
 	}
-	placed, err := placeUnpacked(staging, dir, up.name, up.conflict, up.check)
+	placed, err := workspace.PlaceUnpacked(staging, dir, up.name, up.conflict, up.check)
 	if err != nil {
 		return proto.UploadedFile{}, err
 	}

@@ -1,6 +1,6 @@
 // Real-code JSONL trace emitter for the Wave 3 D4 UX state machines (issue #40625).
 //
-// Drives the production functions exported by chat-scroll-fsm.ts and approval-wait.ts with
+// Drives the production functions exported by chat-scroll-fsm.ts, approval-wait.ts and approval-denied.ts with
 // deterministic scenarios and a seeded Mulberry32 PRNG (no Math.random, no stubs, no production
 // edits). For ChatScrollU4, 5 of the 14 actions invoke exported functions from chat-scroll-fsm.ts
 // directly (ContentArrives and LayoutPin via canPinEndInLayout/writeScrollTop, StartJumpToEnd via
@@ -27,10 +27,10 @@ import {
   commandFromToolInput,
   interactionAwaitsCall,
   resolveAwaitingCall,
-  resultIsApprovalDenied,
   type AwaitingStepCandidate,
   type ToolStepLike,
 } from "./approval-wait";
+import { resultIsApprovalDenied } from "./approval-denied";
 import prefixesRaw from "./approval-denial-prefixes.json?raw";
 import type { Interaction, Item } from "./types";
 

@@ -253,3 +253,69 @@ func writeError(w http.ResponseWriter, err error) {
 		apierr.Write(w, http.StatusInternalServerError, err)
 	}
 }
+
+// RouteConversation handles an authorized task message. Only verification
+// feedback has a bounded response wait. Decisions keep their pending receipt
+// and may carry validated reply images.
+func RouteConversation(w http.ResponseWriter, r *http.Request, start func(func()),
+	verify func(context.Context, string, string, string, string) (wire.FeedItem, error),
+	decide func(context.Context, string, string, string, string) (wire.FeedItem, wire.TodoAskAnswered, error),
+	send func(context.Context, string, string, string) (wire.FeedItem, error),
+	writeTypedNothing func(http.ResponseWriter, int, string, error), writeFailure func(error, bool),
+) {
+	var in struct {
+		TodoID       string                    `json:"todo_id"`
+		Text         string                    `json:"text"`
+		AskedAt      string                    `json:"asked_at"`
+		Verification bool                      `json:"verification"`
+		Images       []wire.TodoAskAnswerImage `json:"images"`
+	}
+	ctx, ok := DecodeConversationRoute(r.Context(), w, r, &in, &in.TodoID, &in.Text, &in.AskedAt, &in.Verification, &in.Images)
+	if !ok {
+		return
+	}
+	var it wire.FeedItem
+	var answered wire.TodoAskAnswered // a decision's answer recorded, not yet with its Agent: pending (#25289)
+	var err error
+	if in.Verification {
+		conversation := r.PathValue("id")
+		it, err = awaitVerificationFeedback(ctx, start, func(waitCtx context.Context) (wire.FeedItem, error) {
+			return verify(waitCtx, conversation, in.TodoID, in.AskedAt, in.Text)
+		})
+	} else if in.AskedAt != "" {
+		it, answered, err = decide(ctx, r.PathValue("id"), in.TodoID, in.AskedAt, in.Text)
+	} else {
+		it, err = send(ctx, r.PathValue("id"), in.TodoID, in.Text)
+	}
+	if err != nil { // 409 with delivered: send_in_doubt for words that may be with the Agent (todo_write_outcome.go)
+		writeFailure(err, in.AskedAt != "")
+		return
+	} else if answered.Delivered == "pending" {
+		apierr.WriteJSON(w, map[string]any{"item": it, "delivered": "pending", "delivery_ref": answered.DeliveryRef})
+		return
+	}
+	apierr.WriteJSON(w, map[string]any{"item": it})
+}
+
+// awaitVerificationFeedback bounds the HTTP wait, including Agent startup.
+// A node may already have the words. Let its existing delivery deadline and
+// round guard govern completion, and report uncertainty to the caller.
+func awaitVerificationFeedback(ctx context.Context, start func(func()), route func(context.Context) (wire.FeedItem, error)) (wire.FeedItem, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	type result struct {
+		item wire.FeedItem
+		err  error
+	}
+	done := make(chan result, 1)
+	start(func() {
+		item, err := route(ctx)
+		done <- result{item, err}
+	})
+	select {
+	case r := <-done:
+		return r.item, r.err
+	case <-ctx.Done():
+		return wire.FeedItem{}, ctx.Err()
+	}
+}

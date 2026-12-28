@@ -7,7 +7,7 @@ import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { t } from "../i18n";
 import { TAG_GROUP_LABEL, tagGroupBarStyle as barStyle, tagGroupCapsuleStyle as capsuleStyle, tagGroupRowsStyle as rowsStyle } from "./SidebarLazyAtoms";
 import type { ConversationTagGroup } from "../lib/conversation-groups";
-import { moveGroupTo, tagGroupFoldedCounts } from "../lib/conversation-group-actions";
+import { groupDropTarget, moveGroupTo, tagGroupFoldedCounts } from "../lib/conversation-group-actions";
 import type { LeaderCounts } from "../lib/direction-names";
 import { hasFoldedCounts } from "../lib/folded-counts";
 import { groupWriteCurrent, type GroupWriteContext } from "../lib/conversation-groups-scope";
@@ -72,11 +72,12 @@ export function SidebarTagGroups({ groups, isGroupFolded, onToggleGroup, counts,
         const hung = indent.anchor === "dot" && reserveSlot;
         const dragging = drop?.from === group.tag;
         const line = drop && drop.over === group.tag && drop.from !== group.tag ? (drop.after ? "after" : "before") : undefined;
+        const dropKey = groupDropTarget(group.tag);
         return (
           <div
             key={group.tag}
             data-tag-group={group.tag}
-            data-arrange-group={group.tag}
+            data-arrange-group={dropKey}
             className={cx("relative", dragging && "opacity-50")}
             onDragOver={canReorder ? (e) => {
               const cur = dropRef.current;
@@ -107,7 +108,7 @@ export function SidebarTagGroups({ groups, isGroupFolded, onToggleGroup, counts,
                 <button
                   type="button"
                   aria-expanded={!folded}
-                  data-arrange-group-head={group.tag}
+                  data-arrange-group-head={dropKey}
                   draggable={canReorder || undefined}
                   onDragStart={canReorder ? (e) => {
                     const action = capture();

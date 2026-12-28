@@ -75,6 +75,54 @@ func TestDevicePickerPersistsOneHash(t *testing.T) {
 	}
 }
 
+func TestLoadSelectionConfinesBindingFile(t *testing.T) {
+	valid := deviceKey("test-device")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, preference), []byte(valid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var good importer
+	if err := good.loadSelection(dir); err != nil || good.selection() != valid {
+		t.Fatalf("valid binding rejected: %v", err)
+	}
+
+	t.Run("symlink", func(t *testing.T) {
+		outside := t.TempDir()
+		target := filepath.Join(outside, "binding")
+		if err := os.WriteFile(target, []byte(valid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		linked := t.TempDir()
+		if err := os.Symlink(target, filepath.Join(linked, preference)); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		var s importer
+		if err := s.loadSelection(linked); err == nil || s.selection() != "" {
+			t.Fatal("followed symlinked binding")
+		}
+	})
+	t.Run("non-regular", func(t *testing.T) {
+		directory := t.TempDir()
+		if err := os.Mkdir(filepath.Join(directory, preference), 0700); err != nil {
+			t.Fatal(err)
+		}
+		var s2 importer
+		if err := s2.loadSelection(directory); err == nil {
+			t.Fatal("accepted non-regular binding")
+		}
+	})
+	t.Run("oversized", func(t *testing.T) {
+		oversized := t.TempDir()
+		if err := os.WriteFile(filepath.Join(oversized, preference), []byte(valid+strings.Repeat("0", 1<<20)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var s3 importer
+		if err := s3.loadSelection(oversized); err == nil {
+			t.Fatal("accepted oversized binding")
+		}
+	})
+}
+
 func TestDevicePickerFailsClosed(t *testing.T) {
 	s, h := fixture(t)
 	h.devices[1].Name = "Synthetic wearable"

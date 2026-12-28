@@ -90,20 +90,29 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
+	c, hub, receipts := a.snapshot()
+	if c == nil || c.base == "" || c.token == "" {
+		return nil, errors.New("OpenProject API token is not configured")
+	}
+	if receipts == nil {
+		return nil, errors.New("OpenProject write receipt store is unavailable")
+	}
 	keyData, _ := json.Marshal(in)
-	text, err := a.receipts.commit(ctx, requestID, name+":"+string(keyData), func() (string, error) {
-		item, err := a.client.createWorkPackage(ctx, in.ProjectHref, in.TypeHref, in.Subject, in.Description, in.StartDate, in.DueDate)
+	executed := false
+	text, err := receipts.commit(ctx, requestID, name+":"+string(keyData), func() (string, error) {
+		item, err := c.createWorkPackage(ctx, in.ProjectHref, in.TypeHref, in.Subject, in.Description, in.StartDate, in.DueDate)
+		a.record(c, err)
 		if err != nil {
 			return "", err
 		}
+		executed = true
 		return fmt.Sprintf("Created OpenProject work package #%d: %s", item.ID, sanitizeInline(item.Subject)), nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	a.record(nil)
-	if a.hub != nil {
-		_ = a.hub.Invalidate(pageUI)
+	if executed && hub != nil {
+		_ = hub.Invalidate(pageUI)
 	}
 	return map[string]any{"text": text}, nil
 }

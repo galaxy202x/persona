@@ -140,6 +140,9 @@ type UsageAccount struct {
 	// Ref is the account's identity at its gateway ("<source id>:<account id>"), when the source has one. Hub-internal:
 	// it is never sent out. Two samples with refs from one source but different accounts are never merged.
 	Ref string `json:"-"`
+	// Forwarded preserves the original public metadata of a generic usage feed for
+	// display only. It never identifies an account for scheduling.
+	Forwarded *ForwardedUsage `json:"-"`
 	// BalanceCredential is a non-secret digest of the resolved credential a prepaid balance was read with (#11825),
 	// empty when the key could not be opened or resolved. The usage manager keeps it to tell a replaced or rotated key
 	// from the one the last amount was read with, so another account's amount is never shown as this credential's last
@@ -165,6 +168,17 @@ type UsageAccount struct {
 	// Origin distinguishes unidentified sources. On a machine it uses the machine ID and source digest or legacy
 	// answer position. On a gateway it uses the reference or a gateway-scoped position. It stays in the usage manager.
 	Origin string `json:"-"`
+}
+
+// UsageRowID is an opaque display row identifier, distinct from an upstream account key.
+type UsageRowID string
+
+// ForwardedUsage holds a generic feed's public label and, for a forwarded
+// local snapshot, the original row ID and freshness deadline.
+type ForwardedUsage struct {
+	ID           UsageRowID
+	AccountLabel string
+	StaleAt      *time.Time
 }
 
 // UsageAccountUseState is how an account is used now: UsageAccountActive (an agent works on it), UsageAccountCooling

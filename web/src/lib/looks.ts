@@ -83,17 +83,6 @@ export const useActiveAgentsView = () => useLook("agents_view") === "active";
 export const useShortSettings = () => useLook("settings_view") === "short";
 export const useAgentsSidebar = () => useLook("sidebar_view") === "agents";
 
-/** Settings v2 category ids kept visible in Short Settings (#16898). General holds Templates so users can always
- *  restore Default from the list. */
-export const SHORT_SETTINGS_IDS: ReadonlySet<string> = new Set([
-  "general",
-  "assistant",
-  "models",
-  "agents",
-  "integrations",
-  "hub",
-]);
-
 /** Whether a sidebar page group stays visible in the Agents-only sidebar (#16898, #40459): only extension-owned
  *  page groups stay; the top-level Pages section (`""`) and user-created custom groups (`"u:…"`) are hidden. */
 export function isExtensionPageGroupId(id: string): boolean {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -74,6 +75,7 @@ var readTools = []tool{
 	examAnswerDefinition(),
 	sheetPreviewDefinition(),
 	deckReviewDefinition(),
+	historyDefinition(),
 }
 
 var actionTools = []tool{
@@ -196,6 +198,8 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		return "", err
 	}
 	switch name {
+	case historyTool:
+		return a.reviewHistory(ctx, raw)
 	case deckReviewTool:
 		return a.deckReview(ctx, raw)
 	case sheetPreviewTool:
@@ -680,15 +684,21 @@ func (a *app) rememberAction(key, text string) {
 	a.doneOrder = append(a.doneOrder, key)
 }
 
-// canonicalJSON re-encodes JSON with sorted keys and no spacing; what does not parse is kept as it is (decode will
-// refuse it anyway).
+// canonicalJSON re-encodes JSON with sorted, encoding/json-folded keys and no spacing; what does not parse is kept as
+// it is (decode will refuse it anyway). Folding keys keeps an equivalent retry replaying when the retry spells a
+// struct field with another ASCII or Unicode simple case fold.
 func canonicalJSON(raw json.RawMessage) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return "{}"
 	}
-	var v any
-	if json.Unmarshal(trimmed, &v) != nil {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	v, err := canonicalValue(dec, 0)
+	if err != nil {
+		return string(trimmed)
+	}
+	if _, err := dec.Token(); err != io.EOF {
 		return string(trimmed)
 	}
 	out, err := json.Marshal(v)
@@ -696,6 +706,89 @@ func canonicalJSON(raw json.RawMessage) string {
 		return string(trimmed)
 	}
 	return string(out)
+}
+
+func canonicalValue(dec *json.Decoder, depth int) (any, error) {
+	if depth > 64 {
+		return nil, errors.New("JSON nesting too deep")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := map[string]any{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, errors.New("invalid JSON object key")
+			}
+			folded := foldJSONKey(key)
+			if _, exists := obj[folded]; exists {
+				return nil, errors.New("duplicate JSON key after folding")
+			}
+			value, err := canonicalValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			obj[folded] = value
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim('}') {
+			return nil, errors.New("invalid JSON object")
+		}
+		return obj, nil
+	case '[':
+		arr := []any{}
+		for dec.More() {
+			value, err := canonicalValue(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, value)
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim(']') {
+			return nil, errors.New("invalid JSON array")
+		}
+		return arr, nil
+	}
+	return nil, errors.New("invalid JSON delimiter")
+}
+
+// foldJSONKey maps a key to one spelling shared by every key encoding/json would match to the same struct field:
+// ASCII upper case and the smallest rune of each Unicode simple case fold cycle.
+func foldJSONKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			if 'a' <= r && r <= 'z' {
+				r -= 'a' - 'A'
+			}
+			b.WriteByte(byte(r))
+			continue
+		}
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				r = next
+				break
+			}
+			r = next
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (a *app) runAction(ctx context.Context, name string, raw json.RawMessage) (string, error) {

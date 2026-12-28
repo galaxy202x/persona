@@ -314,7 +314,7 @@ func TestCodexStaleTurnPipeReconcilesMissedCompletion(t *testing.T) {
 	server.results["thread/read"] = map[string]any{
 		"thread": map[string]any{
 			"id": p.id, "status": map[string]any{"type": "idle"},
-			"turns": []map[string]any{{"id": "turn-1", "status": "completed"}},
+			"turns": []any{},
 		},
 	}
 	server.results["thread/backgroundTerminals/list"] = map[string]any{"data": []any{}}
@@ -363,7 +363,7 @@ func TestCodexStaleTurnPipeActiveRepliesKeepTheProcessWithoutResettingQuiet(t *t
 	server.results["thread/read"] = map[string]any{
 		"thread": map[string]any{
 			"id": p.id, "status": map[string]any{"type": "active"},
-			"turns": []map[string]any{{"id": "turn-wedged", "status": "inProgress"}},
+			"turns": []any{},
 		},
 	}
 	server.mu.Unlock()

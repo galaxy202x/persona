@@ -1,9 +1,9 @@
 // Master-detail Pools Studio workspace inside the opt-in execution-pools module:
 // Left rail offers "Where pools are used" at the top plus the saved pools list with quiet usage counts;
 // Right pane switches between the collapsible PoolSlotsBoard and the pool editor (ExecutionPoolsCard).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { api, errorText } from "../../lib/api";
+import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import type { ModelConfigurationBody, ModelPurpose } from "../../lib/model-config";
 import { cx, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -15,6 +15,9 @@ import { PoolSlotsBoard, poolSlotsSummary, PoolUsageBadge, PoolUsedByLine, SlotR
 
 type PoolFilter = "all" | ExecutionPoolKind;
 
+const EMPTY_POOLS: ExecutionPoolView[] = [];
+const EMPTY_PURPOSES: ModelPurpose[] = [];
+
 const selectCls =
   "h-8 w-full min-w-0 cursor-pointer rounded-control bg-field px-2.5 text-submeta text-ink shadow-inset-field outline-none focus:shadow-none focus:inset-ring-1 focus:inset-ring-accent disabled:cursor-default disabled:opacity-60 sm:w-[200px]";
 
@@ -23,38 +26,86 @@ export interface PoolsStudioViewProps {
   onConnections?: () => void;
 }
 
+interface StudioDataState {
+  owner: string;
+  pools: ExecutionPoolView[];
+  purposes: ModelPurpose[];
+  selectedId: string | null;
+}
+
 export function PoolsStudioView({ onMissing, onConnections }: PoolsStudioViewProps) {
   ensureCorePoolSlots();
 
-  const [pools, setPools] = useState<ExecutionPoolView[]>([]);
-  const [purposes, setPurposes] = useState<ModelPurpose[]>([]);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [dataState, setDataState] = useState<StudioDataState>({
+    owner,
+    pools: EMPTY_POOLS,
+    purposes: EMPTY_PURPOSES,
+    selectedId: null,
+  });
   const [filter, setFilter] = useState<PoolFilter>("all");
   const [showUsage, setShowUsage] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [slotBusy, setSlotBusy] = useState<string | null>(null);
+  const [slotBusyState, setSlotBusyState] = useState<{ owner: string; slotId: string | null }>({
+    owner,
+    slotId: null,
+  });
   const mountedRef = useRef(true);
+  const epochRef = useRef(0);
   const loadSeqRef = useRef(0);
-  const slotBusyRef = useRef<string | null>(null);
+  const slotBusyEpochRef = useRef<number | null>(null);
+
+  const pools = dataState.owner === owner ? dataState.pools : EMPTY_POOLS;
+  const purposes = dataState.owner === owner ? dataState.purposes : EMPTY_PURPOSES;
+  const selectedId = dataState.owner === owner ? dataState.selectedId : null;
+  const slotBusy = slotBusyState.owner === owner ? slotBusyState.slotId : null;
+  const setSelectedId = (next: string | null) =>
+    setDataState((prev) =>
+      prev.owner === owner
+        ? { ...prev, selectedId: next }
+        : { owner, pools: EMPTY_POOLS, purposes: EMPTY_PURPOSES, selectedId: next },
+    );
+
+  useLayoutEffect(() => {
+    epochRef.current += 1;
+    loadSeqRef.current += 1;
+    slotBusyEpochRef.current = null;
+    setDataState({ owner, pools: EMPTY_POOLS, purposes: EMPTY_PURPOSES, selectedId: null });
+    setSlotBusyState({ owner, slotId: null });
+  }, [owner]);
 
   const loadData = useCallback(async (fresh = false) => {
+    const requestOwner = owner;
+    const epoch = epochRef.current;
     const seq = ++loadSeqRef.current;
     const opts = fresh ? { dedupe: false } : undefined;
     const [poolRes, cfgRes] = await Promise.all([
       executionPools(opts).catch(() => null),
       api<ModelConfigurationBody>("/model-config", opts).catch(() => null),
     ]);
-    if (!mountedRef.current || seq !== loadSeqRef.current) return;
-    if (poolRes) {
-      const nextPools = poolRes.pools ?? [];
-      setPools(nextPools);
-      setSelectedId((prev) =>
-        prev && nextPools.some((p) => p.id === prev) ? prev : nextPools[0]?.id ?? null,
-      );
+    if (
+      !mountedRef.current ||
+      epochRef.current !== epoch ||
+      seq !== loadSeqRef.current ||
+      credentialOwner() !== requestOwner
+    ) {
+      return;
     }
-    if (cfgRes) {
-      setPurposes(cfgRes.purposes ?? []);
-    }
-  }, []);
+    setDataState((prev) => {
+      const sameOwner = prev.owner === requestOwner;
+      const nextPools = poolRes ? (poolRes.pools ?? EMPTY_POOLS) : (sameOwner ? prev.pools : EMPTY_POOLS);
+      const nextPurposes = cfgRes ? (cfgRes.purposes ?? EMPTY_PURPOSES) : (sameOwner ? prev.purposes : EMPTY_PURPOSES);
+      const prevSelected = sameOwner ? prev.selectedId : null;
+      const nextSelected = poolRes
+        ? (prevSelected && nextPools.some((p) => p.id === prevSelected) ? prevSelected : nextPools[0]?.id ?? null)
+        : prevSelected;
+      return {
+        owner: requestOwner,
+        pools: nextPools,
+        purposes: nextPurposes,
+        selectedId: nextSelected,
+      };
+    });
+  }, [owner]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -63,7 +114,9 @@ export function PoolsStudioView({ onMissing, onConnections }: PoolsStudioViewPro
     window.addEventListener("persona:execution-pools-changed", onChanged);
     return () => {
       mountedRef.current = false;
-      loadSeqRef.current++;
+      epochRef.current += 1;
+      loadSeqRef.current += 1;
+      slotBusyEpochRef.current = null;
       window.removeEventListener("persona:execution-pools-changed", onChanged);
     };
   }, [loadData]);
@@ -83,21 +136,27 @@ export function PoolsStudioView({ onMissing, onConnections }: PoolsStudioViewPro
   );
 
   const handleSlotChange = async (slot: PoolBindingSlot, value: string) => {
-    if (!slot.write || slotBusyRef.current !== null) return;
+    const requestOwner = owner;
+    const epoch = epochRef.current;
+    if (!slot.write || slotBusyEpochRef.current === epoch || credentialOwner() !== requestOwner) return;
     const poolId = value.startsWith("pool:") ? value.slice("pool:".length) : "";
     if (!poolId && !slot.inheritKey) return;
-    slotBusyRef.current = slot.id;
-    setSlotBusy(slot.id);
+    const isCurrent = () =>
+      mountedRef.current && epochRef.current === epoch && credentialOwner() === requestOwner;
+    slotBusyEpochRef.current = epoch;
+    setSlotBusyState({ owner: requestOwner, slotId: slot.id });
     try {
       await slot.write(poolId, { purposes });
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       toast(t("execution-pools.pool_slot_saved", { slot: t(slot.labelKey) }), "ok");
       await loadData(true);
     } catch (e) {
-      if (mountedRef.current) toast(errorText(e), "error");
+      if (isCurrent()) toast(errorText(e), "error");
     } finally {
-      slotBusyRef.current = null;
-      if (mountedRef.current) setSlotBusy(null);
+      if (slotBusyEpochRef.current === epoch) {
+        slotBusyEpochRef.current = null;
+        if (isCurrent()) setSlotBusyState({ owner: requestOwner, slotId: null });
+      }
     }
   };
 

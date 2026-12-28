@@ -6,9 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
+
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(base, actionWriteTimeout)
+}
 
 type approveArgs struct {
 	Owner  string `json:"owner"`
@@ -121,10 +132,16 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		}
 		keyPayload = in
 		fn = func() (string, error) {
-			err := cli.approve(ctx, in.Owner, in.Repo, in.Number)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			err := cli.approve(writeCtx, in.Owner, in.Repo, in.Number)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cli, err)
 				return "", err
+			}
+			a.recordFor(cli, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Approved PR #%d", in.Number), nil
 		}
@@ -141,9 +158,15 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		}
 		keyPayload = in
 		fn = func() (string, error) {
-			if _, err := cli.comment(ctx, in.Owner, in.Repo, in.Number, in.Body); err != nil {
-				a.record(err)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if _, err := cli.comment(writeCtx, in.Owner, in.Repo, in.Number, in.Body); err != nil {
+				a.recordFor(cli, err)
 				return "", err
+			}
+			a.recordFor(cli, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Commented on PR #%d", in.Number), nil
 		}
@@ -154,15 +177,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err != nil {
 		return actionResult{}, err
 	}
-	text, replayed, err := store.commitWithPreflight(ctx, requestID, name+":"+string(keyData), cli.validateConfig, fn)
+	text, _, err := store.commitWithPreflight(ctx, requestID, name+":"+string(keyData), cli.validateConfig, fn)
 	if err != nil {
 		return actionResult{}, err
-	}
-	if !replayed {
-		a.record(nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
-		}
 	}
 	return actionResult{Text: text}, nil
 }

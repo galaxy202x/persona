@@ -159,7 +159,6 @@ import {
   isDeliveredUnknown,
   isEligibleInboxSenderDetail,
   isEligibleSenderSource,
-  outboundSenderErrorKey,
   OutboundSendersCache,
   parseOutboundMentions,
   pickAvailableSenderKey,
@@ -188,6 +187,84 @@ import {
   primaryConfirmedLinkedTask,
   resolveInboxFollowTarget
 } from '../core/TasksKernel';
+import type { InboxHttpErrorInput, InboxSourceOption } from '../core/InboxMessageHelpers';
+import {
+  addressLabel,
+  buildHandoffMachineInput,
+  buildHandoffSessionInput,
+  buildInboxDraftStorageKey,
+  buildInboxMessagePagePath,
+  buildInboxReplyDraftPayload,
+  buildMessageMediaPath,
+  buildReferenceDetailPayload,
+  buildTasksKernelRosterEntry,
+  collectInboxLabelChoicesFromData,
+  computeInboxReadFlushPlan,
+  decodeInboxMailFields,
+  decodeInboxMessageFields,
+  extractAttachmentMime,
+  genericConversationFromData,
+  htmlToText,
+  INBOX_MAX_IMAGE_UPLOAD_BYTES,
+  INBOX_MAX_MAIL_ATTACHMENT_BYTES,
+  INBOX_NOISE_REVIEW_WINDOW_MS,
+  INBOX_SOURCE_LABEL_PREFIX,
+  INBOX_SOURCE_LABELS_FEATURE,
+  INBOX_TIERS,
+  inboxDisplaySourceLabel,
+  inboxJsonNull,
+  inboxLineKeyFromData,
+  inboxQuestionPreview,
+  inboxRowMatchesFilters,
+  inboxRowSourceLabel,
+  inboxSourceGroupFromData,
+  inboxSourceGroupOrder,
+  inboxSourceLabelFilter,
+  inboxTier,
+  inboxTierLabel,
+  inboxTimeGroupFromData,
+  inboxTimeOrder,
+  isDataDone,
+  isDataWaiting,
+  isFoldedNoiseInReviewWindow,
+  isMeaningfulInboxTimestamp,
+  isTodoReferenceKind,
+  isValidAttachmentDraft,
+  itemSourceFromData,
+  managerQuery,
+  messagingSource,
+  numberArray,
+  parseAddressField,
+  parseFilterAccountAddresses,
+  parseInboxSourceOptions,
+  resolveInboxAccountName,
+  resolveInboxErrorCode,
+  resolveInboxMailRecipient,
+  resolveInboxReplyAccountLabel,
+  resolveInboxReplyRecipient,
+  resolveInboxSourceName,
+  resolveInboxTaskLinkErrorMessage,
+  targetRevisionFromData,
+  validEmail,
+  wireMentionsPayload
+} from '../core/InboxMessageHelpers';
+
+export type { InboxSourceOption };
+export {
+  addressLabel,
+  htmlToText,
+  INBOX_NOISE_REVIEW_WINDOW_MS,
+  INBOX_SOURCE_LABEL_PREFIX,
+  INBOX_SOURCE_LABELS_FEATURE,
+  inboxDisplaySourceLabel,
+  inboxRowSourceLabel,
+  inboxSourceLabelFilter,
+  inboxTier,
+  inboxTierLabel,
+  isFoldedNoiseInReviewWindow,
+  isMeaningfulInboxTimestamp,
+  parseInboxSourceOptions
+};
 
 interface ActiveSenderTarget {
   readonly kind: 'inbox' | 'messaging';
@@ -196,24 +273,30 @@ interface ActiveSenderTarget {
   readonly prefix: string;
 }
 
-function wireMentionsPayload(mentions: readonly OutboundMention[]): Record<string, Object>[] {
-  const out: Record<string, Object>[] = [];
-  for (let i = 0; i < mentions.length; i++) {
-    const entry: Record<string, Object> = {};
-    entry['ref'] = mentions[i].ref;
-    entry['name'] = mentions[i].name;
-    out.push(entry);
+function toHttpErrorInput(error: Error): InboxHttpErrorInput {
+  if (error instanceof HttpFailure) {
+    return {
+      isHttpFailure: true,
+      status: error.status,
+      code: error.code,
+      rawBody: error.rawBody,
+      message: error.message,
+      userMessage: error.userMessage,
+      resultPending: error.resultPending,
+      resultUnknown: error.resultUnknown
+    };
   }
-  return out;
+  return {
+    isHttpFailure: false,
+    status: 0,
+    code: '',
+    rawBody: '',
+    message: error.message || '',
+    userMessage: '',
+    resultPending: false,
+    resultUnknown: false
+  };
 }
-
-function inboxJsonNull(): Object { return Wire.parse('{"value":null}')['value']; }
-
-const MAX_MESSAGE_PAGE: number = 50;
-const MAX_UPLOAD_BYTES: number = 32 * 1024 * 1024;
-const MAX_MAIL_ATTACHMENT_BYTES: number = 25 * 1024 * 1024;
-const MAX_IMAGE_PIXELS: number = 40000000;
-const MAX_IMAGE_EDGE: number = 8192;
 
 interface OwnerSnapshot {
   client: ClientModel;
@@ -236,20 +319,14 @@ export class InboxMessage {
   privateMessage: boolean = false;
   raw: string = '{}';
   constructor(data: Record<string, Object> = {}) {
-    this.id = Wire.text(data, 'id');
-    const position = data['position'];
-    this.position = typeof position === 'string' ? position as string : typeof position === 'number' ? String(position) : '';
-    const sender = Wire.object(data, 'sender');
-    this.sender = Wire.text(sender, 'name', Wire.text(data, 'sender_name'));
-    this.mine = Wire.bool(data, 'mine', Wire.bool(data, 'is_mine'));
-    this.text = Wire.text(data, 'text');
-    this.state = Wire.text(data, 'state');
-    this.privateMessage = Wire.bool(data, 'private');
-    if (this.privateMessage && Wire.text(data, 'private_text')) this.text = Wire.text(data, 'private_text');
-    if (!this.text) this.text = Wire.rows(data, 'parts').map((part: Record<string, Object>) => {
-      const kind = Wire.text(part, 'kind');
-      return Wire.text(part, 'text', kind === 'emoji' ? Wire.text(part, 'key') : '');
-    }).join('');
+    const decoded = decodeInboxMessageFields(data);
+    this.id = decoded.id;
+    this.position = decoded.position;
+    this.sender = decoded.sender;
+    this.mine = decoded.mine;
+    this.text = decoded.text;
+    this.state = decoded.state;
+    this.privateMessage = decoded.privateMessage;
     this.raw = JSON.stringify(data);
   }
   data(): Record<string, Object> { return Wire.parse(this.raw); }
@@ -269,11 +346,12 @@ export class InboxMailMessage {
   attachments: Record<string, Object>[] = [];
   raw: string = '{}';
   constructor(data: Record<string, Object> = {}) {
-    this.accountId = Wire.text(data, 'account_id'); this.mailbox = Wire.text(data, 'mailbox', 'INBOX');
-    this.uid = Wire.number(data, 'uid'); this.messageId = Wire.text(data, 'message_id'); this.subject = Wire.text(data, 'subject');
-    this.from = addressLabel(Wire.object(data, 'from')); this.to = Wire.rows(data, 'to').map((item: Record<string, Object>) => addressLabel(item)).join(', ');
-    this.date = Wire.text(data, 'date'); this.text = Wire.text(data, 'text'); this.html = Wire.text(data, 'html');
-    this.attachments = Wire.rows(data, 'attachments'); this.raw = JSON.stringify(data);
+    const decoded = decodeInboxMailFields(data);
+    this.accountId = decoded.accountId; this.mailbox = decoded.mailbox;
+    this.uid = decoded.uid; this.messageId = decoded.messageId; this.subject = decoded.subject;
+    this.from = decoded.from; this.to = decoded.to;
+    this.date = decoded.date; this.text = decoded.text; this.html = decoded.html;
+    this.attachments = decoded.attachments; this.raw = JSON.stringify(data);
   }
   data(): Record<string, Object> { return Wire.parse(this.raw); }
   bodyText(): string { return this.text || htmlToText(this.html); }
@@ -309,177 +387,23 @@ export class InboxMailComposeSnapshot {
   }
 }
 
-export function addressLabel(address: Record<string, Object>): string {
-  const name = Wire.text(address, 'name'), email = Wire.text(address, 'email');
-  return name && name !== email ? name + ' <' + email + '>' : email || name;
-}
-
-export function htmlToText(html: string): string {
-  if (!html) return '';
-  return html.replace(/<\s*br\s*\/?\s*>/gi, '\n').replace(/<\s*\/p\s*>/gi, '\n\n')
-    .replace(/<\s*\/div\s*>/gi, '\n').replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'").replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function numberArray(record: Record<string, Object>, key: string): number[] {
-  const value = record[key];
-  if (!Array.isArray(value)) return [];
-  return (value as Object[]).map((item: Object) => typeof item === 'number' ? item as number : typeof item === 'string' && /^\d+$/.test(item as string) ? Number(item as string) : 0)
-    .filter((item: number) => Number.isSafeInteger(item) && item > 0);
-}
-
-function query(values: Record<string, string>): string {
-  const out: string[] = [];
-  Object.keys(values).forEach((key: string) => { if (values[key] !== '') out.push(encodeURIComponent(key) + '=' + encodeURIComponent(values[key])); });
-  return out.length ? '?' + out.join('&') : '';
-}
-
-function managerQuery(managerId: string, values: Record<string, Object> = Wire.payload([], [])): string {
-  const all: Record<string, string> = {};
-  if (managerId) all['manager'] = managerId;
-  Object.keys(values).forEach((key: string) => { const value = Wire.text(values, key); if (value) all[key] = value; });
-  return query(all);
-}
-
-function safeMessagingMedia(value: string): string {
-  if (!value || value.length > 2000 || /[\\\r\n#\u0000-\u001f]/.test(value) || value.startsWith('/') || /^https?:/i.test(value)) return '';
-  const queryAt = value.indexOf('?'), pathname = queryAt >= 0 ? value.slice(0, queryAt) : value;
-  const tail = queryAt >= 0 ? value.slice(queryAt) : '';
-  if (tail.length > 1000 || tail.includes('#') || /[\r\n\u0000-\u001f]/.test(tail)) return '';
-  if (/(?:^|[?&])(account|manager)=/i.test(tail)) return '';
-  const parts = pathname.split('/');
-  if (parts[0] === 'media' && parts.length >= 2) { /* a source media resource */ }
-  else if (parts[0] === 'messages' && parts.length >= 4 && parts[2] === 'media') { /* a message media resource */ }
-  else return '';
-  for (const part of parts) {
-    if (!part) return '';
-    let decoded = '';
-    try { decoded = decodeURIComponent(part); } catch (_) { return ''; }
-    if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return '';
-  }
-  return parts.map((part: string) => encodeURIComponent(decodeURIComponent(part))).join('/') + tail;
-}
-
-function isDataDone(data: Record<string, Object>): boolean {
-  if (Wire.text(data, 'done_at')) return true;
-  return Wire.text(data, 'now').trim().startsWith('done_');
-}
-function isDataWaiting(data: Record<string, Object>): boolean {
-  if (isDataDone(data)) return false;
-  const rawNow = Wire.text(data, 'now').trim();
-  if (rawNow) return rawNow === 'waiting';
-  const suggestion = Wire.object(data, 'suggestion');
-  if (Object.keys(suggestion).length > 0) return false;
-  const handling = Wire.object(data, 'handling');
-  return Wire.text(handling, 'state').trim() === 'waiting';
-}
 function done(row: ResourceRow): boolean { return isDataDone(row.readData()); }
-function mailTarget(row: ResourceRow): Record<string, Object> { return Wire.object(Wire.parse(row.raw), 'reply_target'); }
-function isTodoReference(row: ResourceRow): boolean { return row.kind === 'todo_source' || row.kind === 'todo_thread'; }
-function messagingSource(channel: string): string {
-  const value = channel.trim().toLowerCase();
-  return value === 'feishu' ? 'lark' : value;
-}
+function isTodoReference(row: ResourceRow): boolean { return isTodoReferenceKind(row.kind); }
 function targetRevision(row: ResourceRow, detail: Record<string, Object>): string {
-  const mail = Wire.object(detail, 'mail'), target = Wire.object(detail, 'reply_target');
-  const conversation = Wire.object(detail, 'conversation'), lark = Wire.object(detail, 'lark');
-  const connector = Wire.object(detail, 'connector');
-  return JSON.stringify([row.manager, Wire.text(detail, 'source', Wire.text(row.data(), 'source')), Wire.text(detail, 'account', Wire.text(row.data(), 'account')),
-    Wire.text(mail, 'account_id'), Wire.text(mail, 'mailbox'), Wire.identifier(target, 'uid'), Wire.text(target, 'version'),
-    Wire.text(conversation, 'source'), Wire.text(conversation, 'id'), Wire.identifier(lark, 'feed_id'), Wire.text(lark, 'thread_kind'),
-    Wire.identifier(lark, 'reply_to'), Wire.text(connector, 'reply_to'), Wire.bool(connector, 'can_reply'), Wire.text(row.data(), 'version'),
-    row.kind, row.session, Wire.text(row.data(), 'channel'), Wire.text(row.data(), 'chat_id'), Wire.text(row.data(), 'message_id'),
-    Wire.text(row.data(), 'anchor'), Wire.text(row.data(), 'thread_id'), Wire.text(row.data(), 'root_message_id')]);
+  return targetRevisionFromData({ manager: row.manager, kind: row.kind, session: row.session, data: row.data() }, detail);
 }
-
 function genericConversation(detail: Record<string, Object>, row: ResourceRow): Record<string, Object> {
-  const conversation = Wire.object(detail, 'conversation');
-  return Object.keys(conversation).length ? conversation : Wire.object(row.data(), 'conversation');
+  return genericConversationFromData(detail, row.data());
 }
-
 function itemSource(row: ResourceRow, detail: Record<string, Object> = row.readData()): string {
-  const source = Wire.text(detail, 'source', Wire.text(row.readData(), 'source'));
-  if (source) return source==='feishu' ? 'lark' : source;
-  if (Object.keys(Wire.object(detail, 'mail')).length) return 'mail';
-  if (Object.keys(Wire.object(detail, 'lark')).length) return 'lark';
-  return Object.keys(Wire.object(detail, 'connector')).length ? 'connector' : '';
-}
-
-/** Account and source folder as shown on both the inbox row and its detail header. */
-export const INBOX_SOURCE_LABEL_PREFIX: string = 'label:';
-export const INBOX_SOURCE_LABELS_FEATURE: string = 'inbox_source_labels';
-export const INBOX_NOISE_REVIEW_WINDOW_MS: number = 24 * 60 * 60 * 1000;
-const INBOX_MEANINGFUL_SINCE_MS: number = Date.UTC(2020, 0, 1);
-
-export interface InboxSourceOption {
-  readonly source: string;
-  readonly source_label: string;
-  readonly name: string;
-}
-
-export function isMeaningfulInboxTimestamp(value: string | number | undefined | null, nowMs: number = Date.now()): boolean {
-  const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value.trim()) : Number.NaN;
-  return Number.isFinite(ms) && ms >= INBOX_MEANINGFUL_SINCE_MS && ms <= nowMs + 86_400_000;
-}
-
-/** #25965 / #26002: Folded noise keeps a 24-hour owner review window before auto-filing. */
-export function isFoldedNoiseInReviewWindow(updatedAt: string | number | undefined | null, nowMs: number = Date.now()): boolean {
-  const ms = typeof updatedAt === 'number' ? updatedAt : typeof updatedAt === 'string' ? Date.parse(updatedAt.trim()) : Number.NaN;
-  if (!isMeaningfulInboxTimestamp(ms, nowMs)) return false;
-  return nowMs - ms <= INBOX_NOISE_REVIEW_WINDOW_MS;
-}
-
-export function inboxSourceLabelFilter(source: string): string {
-  return source.startsWith(INBOX_SOURCE_LABEL_PREFIX) ? source.slice(INBOX_SOURCE_LABEL_PREFIX.length) : '';
-}
-
-export function inboxDisplaySourceLabel(data: Record<string, Object>): string {
-  const label = Wire.text(data, 'source_label');
-  if (!label) return '';
-  return Wire.text(data, 'source_label_name') || label;
-}
-
-export function parseInboxSourceOptions(raw: Object | undefined | null): InboxSourceOption[] {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-  const rec = raw as Record<string, Object>;
-  const list = Wire.rows(rec, 'source_options');
-  const out: InboxSourceOption[] = [];
-  for (const item of list) {
-    const slug = Wire.text(item, 'source_label');
-    if (!slug) continue;
-    out.push({
-      source: Wire.text(item, 'source'),
-      source_label: slug,
-      name: Wire.text(item, 'name') || slug
-    });
-  }
-  return out;
+  return itemSourceFromData(row.readData(), detail);
 }
 
 export function collectInboxLabelChoices(
   rows: readonly ResourceRow[],
   options: readonly InboxSourceOption[]
 ): Map<string, string> {
-  const labels = new Map<string, string>();
-  for (const row of rows) {
-    const data = row.readData();
-    const slug = Wire.text(data, 'source_label');
-    if (slug) labels.set(slug, Wire.text(data, 'source_label_name') || slug);
-  }
-  for (const option of options) {
-    if (option.source_label) {
-      labels.set(option.source_label, option.name || option.source_label);
-    }
-  }
-  return labels;
-}
-
-export function inboxRowSourceLabel(data: Record<string, Object>, source: string): string {
-  const account = Wire.text(data, 'account_name', Wire.text(data, 'account'));
-  const mailbox = Wire.text(Wire.object(data, 'mail'), 'mailbox');
-  const label = source + ' · ' + account;
-  return mailbox && mailbox.toLowerCase() !== 'inbox' ? label + ' · ' + mailbox : label;
+  return collectInboxLabelChoicesFromData(rows.map((row: ResourceRow) => row.readData()), options);
 }
 
 function updateResourceList(rows: ResourceRow[], updated: ResourceRow): ResourceRow[] {
@@ -497,76 +421,19 @@ function handoffConversation(session: Record<string, Object>, managerId: string)
   return row;
 }
 
-const INBOX_OPEN_TIERS:string[] = ['action','working','fyi','noise'];
-const INBOX_TIERS: string[] = INBOX_OPEN_TIERS.concat(['done']);
-
-export function inboxTier(data:Record<string,Object>):string {
-  if (Wire.text(data,'done_at')) return 'done';
-  const status = Wire.text(data,'status'), tier = Wire.text(data,'tier');
-  if (INBOX_OPEN_TIERS.includes(status)) return status;
-  return ['action','fyi','noise'].includes(tier) ? tier : 'action';
+export function inboxLineKey(row: ResourceRow): string {
+  if (row.kind !== 'session') return row.key();
+  return inboxLineKeyFromData(row.kind, row.key(), row.readData());
 }
 
-export function inboxTierLabel(key:string):string {
-  if (key === 'action') return 'needs_you';
-  if (key === 'working') return 'flow_inbox_progress';
-  if (key === 'fyi') return 'flow_inbox_fyi';
-  if (key === 'done') return 'phone_inbox_done';
-  return key === 'noise' ? 'flow_inbox_collapsed' : key;
+function inboxSourceGroup(row: ResourceRow): string {
+  if (row.kind === 'session') return 'agents';
+  return inboxSourceGroupFromData(row.kind, row.readData());
 }
 
-export function inboxLineKey(row:ResourceRow):string {
-  return row.kind === 'session' ? JSON.stringify([row.key(),Wire.text(row.readData(),'inbox_interaction')]) : row.key();
-}
-
-function inboxQuestionPreview(request:Record<string,Object>):string {
-  const summary=Wire.text(request,'summary').trim(), tool=Wire.text(request,'tool_name');
-  switch (Wire.text(request,'kind')) {
-    case 'question': return Wire.text(Wire.rows(request,'questions')[0] || {},'question') || summary;
-    case 'plan': return Wire.text(request,'plan').split('\n').map((line:string) => line.trim().replace(/^[#* ]+|[#* ]+$/g,''))
-      .find((line:string) => !!line) || summary;
-    case 'permission': {
-      if (summary || tool==='secret_run' || tool==='secret_handoff') return summary;
-      const input=Wire.object(request,'tool_input');
-      for (const key of ['command','file_path','notebook_path','description','path','url','query','prompt']) {
-        const target=Wire.text(input,key).trim(); if (target) return target;
-      }
-      return tool;
-    }
-    case 'screen': return Wire.text(Wire.object(request,'dialog'),'question') || summary;
-    case 'elicitation': return Wire.text(Wire.object(request,'elicitation'),'message') || summary;
-    default: return summary;
-  }
-}
-
-function inboxSourceGroup(row:ResourceRow):string {
-  if (row.kind==='session') return 'agents';
-  const data=row.readData(), source=itemSource(row,data), account=Wire.text(data,'account');
-  if (Object.keys(Wire.object(data,'connector')).length) return 'c:'+account;
-  return source==='mail' ? 'mail:'+account : source || 'inbox';
-}
-
-// Calendar days keep local midnight boundaries across daylight-saving changes.
 function inboxTimeGroup(row: ResourceRow, now: Date): string {
   if (row.kind === 'session') return 'agents';
-  const data = row.readData();
-  const date = new Date(Wire.text(data, 'updated_at') || Wire.text(data, 'at') || Wire.text(data, 'created_at'));
-  const ms = date.getTime();
-  if (!Number.isFinite(ms) || ms < INBOX_MEANINGFUL_SINCE_MS) return 'time:month';
-  const localDay = (value: Date): number => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) / 86400000;
-  const days = localDay(now) - localDay(date);
-  if (days <= 0) return 'time:today';
-  if (days === 1) return 'time:yesterday';
-  if (days < 7) return 'time:d:' + date.getFullYear() + '-' + String(date.getMonth()+1).padStart(2,'0') + '-' + String(date.getDate()).padStart(2,'0');
-  return days < 30 ? 'time:week' : 'time:month';
-}
-
-function inboxTimeOrder(key: string): number {
-  if (key === 'agents') return 0;
-  if (key === 'time:today') return 1;
-  if (key === 'time:yesterday') return 2;
-  if (key.startsWith('time:d:')) return 3;
-  return key === 'time:week' ? 4 : 5;
+  return inboxTimeGroupFromData(row.kind, row.readData(), now);
 }
 
 export class InboxListSection {
@@ -620,6 +487,7 @@ export class InboxWorkspace {
   @Trace detailLoading: boolean = false;
   @Trace feedLoading: boolean = false;
   @Trace error: string = '';
+  @Trace errorSource: 'main' | 'done' | '' = '';
   @Trace writeState: string = '';
   private writeOutbound: boolean = false;
   @Trace replyDraft: string = '';
@@ -792,37 +660,27 @@ export class InboxWorkspace {
     this.historyBefore = '';
     this.historyBeforeID = '';
     this.doneItems = [];
+    if (this.errorSource === 'done') {
+      this.error = '';
+      this.errorSource = '';
+    }
   }
 
   private matchesRowFilters(row: ResourceRow, query: string, mentionLabel: string, nowMs: number): boolean {
     const data = row.readData();
-    const source = itemSource(row, data);
-    const account = Wire.text(data, 'account');
-    if (!this.kindMatches(data, mentionLabel)) return false;
-    if (this.folderFilter && !matchesInboxFolderFilter(itemFolderPath(data), this.folderFilter)) return false;
-    const selectedLabel = inboxSourceLabelFilter(this.sourceFilter);
-    if (selectedLabel) {
-      if (Wire.text(data, 'source_label') !== selectedLabel) return false;
-    } else if (this.sourceFilter !== 'all' && source !== this.sourceFilter &&
-      !(this.sourceFilter === 'connector' && Object.keys(Wire.object(data, 'connector')).length > 0)) {
-      return false;
-    }
-    if (this.accountFilter !== 'all' && account !== this.accountFilter) return false;
-    if (query && ![row.title, row.detail, Wire.text(data, 'sender'), Wire.text(data, 'where'), Wire.text(data, 'preview'), Wire.text(data, 'account_name')].join(' ').toLocaleLowerCase().includes(query)) {
-      return false;
-    }
-    const tier = inboxTier(data);
-    const rawNoiseAt = Wire.text(data, 'updated_at') || Wire.text(data, 'at') || Wire.text(data, 'created_at');
-    if (
-      tier === 'noise' &&
-      !query &&
-      Object.keys(Wire.object(data, 'suggestion')).length === 0 &&
-      isMeaningfulInboxTimestamp(rawNoiseAt, nowMs) &&
-      !isFoldedNoiseInReviewWindow(rawNoiseAt, nowMs)
-    ) {
-      return false;
-    }
-    return true;
+    return inboxRowMatchesFilters({
+      rowTitle: row.title,
+      rowDetail: row.detail,
+      rowData: data,
+      kindFilter: this.kindFilter,
+      folderFilter: this.folderFilter,
+      matchesFolder: this.folderFilter ? matchesInboxFolderFilter(itemFolderPath(data), this.folderFilter) : true,
+      sourceFilter: this.sourceFilter,
+      accountFilter: this.accountFilter,
+      query,
+      mentionLabel,
+      nowMs
+    });
   }
 
   clearableTargetsForTier(tier: string, mentionLabel: string = '', now: Date = new Date()): InboxItemTarget[] {
@@ -843,16 +701,6 @@ export class InboxWorkspace {
     if (!previous && next) { this.beforeSearch = this.statusFilter; this.statusFilter = 'all'; }
     if (previous && !next) { this.statusFilter = this.beforeSearch || 'action'; this.beforeSearch = ''; }
     this.search = value;
-  }
-
-  private kindMatches(data:Record<string,Object>,mentionLabel:string):boolean {
-    if (!this.kindFilter) return true;
-    const kind=Wire.text(data,'kind');
-    if (this.kindFilter==='agent') return false;
-    if (kind===this.kindFilter) return true;
-    if (this.kindFilter==='group') return kind==='bot';
-    return this.kindFilter==='mention' && (kind==='doc' || kind==='moment' &&
-      (Wire.bool(data,'mentioned') || !!mentionLabel && Wire.text(data,'kind_label')===mentionLabel));
   }
 
   listView(mentionLabel:string='', requestLabel:(row:ResourceRow)=>string=() => '', byTime:boolean=false, now:Date=new Date()):InboxListView {
@@ -892,7 +740,7 @@ export class InboxWorkspace {
             }
             if (groups.size > 1) section.groups = Array.from(groups.values()).sort((a:InboxListSection,b:InboxListSection) =>
               byTime ? inboxTimeOrder(a.key) - inboxTimeOrder(b.key) || b.key.localeCompare(a.key) :
-                this.sourceGroupOrder(a.key) - this.sourceGroupOrder(b.key));
+                inboxSourceGroupOrder(a.key) - inboxSourceGroupOrder(b.key));
           }
           result.sections.push(section);
         }
@@ -900,12 +748,6 @@ export class InboxWorkspace {
     }
     result.choices.push(new InboxQuickFilter('all',0));
     return result;
-  }
-  private sourceGroupOrder(key:string):number {
-    if (key==='agents') return 0;
-    if (key==='lark' || key==='feishu') return 1;
-    if (key.startsWith('mail:')) return 2;
-    return 3;
   }
   get filteredItems():ResourceRow[] {
     // Legacy callers may explicitly request every open row in the Hub's list order.
@@ -924,7 +766,11 @@ export class InboxWorkspace {
   async loadOlderDone():Promise<void> {
     if (this.historyBusy || this.historyEnded || this.referenceMode) return;
     let owner:OwnerSnapshot;
-    try { owner = this.capture(undefined); } catch (_) { return; }
+    try { owner = this.capture(undefined); } catch (error) {
+      this.error = error instanceof Error ? error.message : 'offline';
+      this.errorSource = 'done';
+      return;
+    }
     const rev = this.historyRevision;
     const admit = ():boolean => this.owns(owner,false) && this.historyRevision === rev;
     const query = Wire.payload(['sources','limit'],['all','100']);
@@ -933,6 +779,8 @@ export class InboxWorkspace {
     else if (this.sourceFilter !== 'all' && this.sourceFilter !== 'connector') query['source'] = this.sourceFilter;
     if (this.historyBefore && this.historyBeforeID) { query['before']=this.historyBefore; query['before_id']=this.historyBeforeID; }
     this.historyBusy = true;
+    this.error = '';
+    this.errorSource = '';
     try {
       const result = await owner.repo.call('/api/v1/inbox/done' + managerQuery(owner.managerId,query));
       if (!admit()) return;
@@ -947,7 +795,10 @@ export class InboxWorkspace {
     } catch (error) {
       if (admit()) {
         if (error instanceof HttpFailure && [404,501].includes(error.status)) this.historyEnded=true;
-        else this.error=this.errorCode(error as Error);
+        else {
+          this.error = this.errorCode(error as Error);
+          this.errorSource = 'done';
+        }
       }
     } finally { if (admit()) this.historyBusy=false; }
   }
@@ -1053,29 +904,23 @@ export class InboxWorkspace {
     try {
       const result=await owner.repo.call('/api/v1/mail/accounts'+managerQuery(owner.managerId));
       if (!current()) return;
-      const names:Record<string,string>={};
-      for (const value of Wire.rows(result,'accounts')) {
-        const key=Wire.text(value,'id'), address=Wire.text(value,'email');
-        if (key) names[key]=address || Wire.text(value,'name') || key;
-      }
-      this.filterAddresses=names;
+      this.filterAddresses=parseFilterAccountAddresses(result);
     } catch (_) { if (current()) { this.filterAddresses={}; this.lastMetaRefreshAt = 0; } }
   }
   canComposeMail():boolean { return this.mailAllowed() && this.active && !!this.client?.connected && Object.keys(this.filterAddresses).length>0 && this.canWrite(); }
   sourceName(value: string): string {
     const label = inboxSourceLabelFilter(value);
-    if (label) return this.labelDisplayName(label);
-    if (value === 'all') return 'all';
-    if (value === 'mail') return 'mail';
-    if (value === 'lark') return 'inbox_source_lark';
-    if (value === 'connector') return 'inbox_source_generic';
-    const source = this.sourceDefinitions.find((item: Record<string, Object>) => Wire.text(item, 'id') === value);
-    return Wire.text(source || {}, 'name', value);
+    return resolveInboxSourceName(value, this.sourceDefinitions, label ? this.labelDisplayName(label) : '');
   }
   accountName(value: string): string {
     if (value === 'all') return 'all';
-    const row = this.items.find((item: ResourceRow) => Wire.text(item.readData(), 'account') === value);
-    return row ? Wire.text(row.readData(), 'account_name', value) : value;
+    for (let i = 0; i < this.items.length; i++) {
+      const data = this.items[i].readData();
+      if (Wire.text(data, 'account') === value) {
+        return resolveInboxAccountName(value, [data]);
+      }
+    }
+    return value;
   }
   isHandled(row: ResourceRow = this.selected): boolean {
     if (row.key() === this.selectedKey && Object.keys(this.detail).length > 0) {
@@ -1387,27 +1232,25 @@ export class InboxWorkspace {
   }
   canReact(message: InboxMessage): boolean { return this.currentIsGeneric ? this.capability('reactions') && Wire.bool(message.data(), 'can_react', true) : this.isLark() && Wire.bool(message.data(), 'can_react', true); }
   mailRecipient(): string {
-    const mail = Wire.object(this.detail, 'mail'), target = Wire.object(this.detail, 'reply_target');
-    const targetUid = Wire.number(target, 'uid');
+    const targetUid = Wire.number(Wire.object(this.detail, 'reply_target'), 'uid');
     const message = this.mailMessages.find((item: InboxMailMessage) => item.uid === targetUid);
-    const from = message ? Wire.object(message.data(), 'from') : Wire.object(mail, 'from');
-    const value = addressLabel(from);
-    return value || Wire.text(this.detail, 'sender', this.selected.title);
+    return resolveInboxMailRecipient(this.detail, message ? Wire.object(message.data(), 'from') : undefined, this.selected.title);
   }
   replyAccountLabel(): string {
-    const data = this.selected.data(), mail = Wire.object(this.detail, 'mail'), conversation = genericConversation(this.detail, this.selected);
-    if (this.currentIsGeneric && this.currentAccountName) return this.currentAccountName;
-    return Wire.text(this.detail, 'account_name', Wire.text(data, 'account_name', Wire.text(mail, 'account_id', Wire.text(conversation, 'account', Wire.text(data, 'account')))));
+    return resolveInboxReplyAccountLabel(this.currentIsGeneric, this.currentAccountName, this.detail, this.selected.data());
   }
   replyRecipient(): string {
     if (this.isThreadReference()) return this.referenceThreadTitle || this.referenceThreadId;
-    const source = itemSource(this.selected, this.detail), lark = Wire.object(this.detail, 'lark'), connector = Wire.object(this.detail, 'connector');
-    if (source === 'mail') return this.mailRecipient();
-    if (Object.keys(connector).length) return Wire.text(connector, 'reply_to', Wire.text(connector, 'label', this.selected.title));
-    const conversation = genericConversation(this.detail, this.selected);
-    const destination = Wire.text(conversation, 'name', this.selected.title);
-    const replyTo = Wire.identifier(lark, 'reply_to');
-    return replyTo ? destination + ' · ' + replyTo : destination;
+    if (itemSource(this.selected, this.detail) === 'mail') return this.mailRecipient();
+    return resolveInboxReplyRecipient({
+      isThreadReference: false,
+      referenceThreadTitle: this.referenceThreadTitle,
+      referenceThreadId: this.referenceThreadId,
+      rowTitle: this.selected.title,
+      rowData: this.selected.readData(),
+      detail: this.detail,
+      mailRecipient: ''
+    });
   }
   setPendingReplyChanges(changes: InboxDocChange[]): void {
     this.pendingReplyChanges = changes.slice();
@@ -1460,14 +1303,14 @@ export class InboxWorkspace {
     this.sendersCache.clear(); this.sendersCacheScope = ''; this.clearAllUncertainClientIds();
     this.pendingRow = row ? this.cloneRow(row) : undefined;
     this.selected = new ResourceRow(); this.selectedKey = ''; this.detail = {}; this.items = [];
-    this.error = ''; this.writeState = ''; this.sourceFilter = 'all'; this.sourceLabelOptions = []; this.accountFilter = 'all'; this.kindFilter=''; this.folderFilter = ''; this.foldersEnabled = false; this.folderRules = ''; this.folders = []; this.foldersSupported = false; this.foldersBusy = false; this.foldersError = ''; this.filterAddresses={}; this.statusFilter = 'action'; this.search = ''; this.beforeSearch = '';
+    this.error = ''; this.errorSource = ''; this.writeState = ''; this.sourceFilter = 'all'; this.sourceLabelOptions = []; this.accountFilter = 'all'; this.kindFilter=''; this.folderFilter = ''; this.foldersEnabled = false; this.folderRules = ''; this.folders = []; this.foldersSupported = false; this.foldersBusy = false; this.foldersError = ''; this.filterAddresses={}; this.statusFilter = 'action'; this.search = ''; this.beforeSearch = '';
     this.historyRevision++; this.historyBusy=false; this.historyEnded=false; this.historyBefore=''; this.historyBeforeID=''; this.doneItems=[]; this.waitingAgents=[]; this.haveDoneDays=false;
     this.triageStatus = null; this.listAsOf = ''; this.selecting = false; this.selectedIds = []; this.actionBusy = false;
     this.lastBulkUndoIds = []; this.lastMergeUndoId = ''; this.lastTodoUndoItems = [];
     this.taskLinkInFlight.clear();
     this.taskLinkBusyRevision++;
     this.clearDetailState();
-    try { this.boundRepo = client.repo(); } catch (_) { this.error = client.demo ? 'demo_unavailable' : 'offline'; return; }
+    try { this.boundRepo = client.repo(); } catch (_) { this.error = client.demo ? 'demo_unavailable' : 'offline'; this.errorSource = 'main'; return; }
     if (row) await this.openRow(row); else await this.refresh();
   }
 
@@ -1506,7 +1349,7 @@ export class InboxWorkspace {
 
   onDisconnected(): void {
     this.interruptWrite();
-    this.revision++; this.lastMetaRefreshAt = 0; this.lastMessagingRefreshAt = 0; this.lastWaitingAgentsAt = 0; this.lastMetaOwnerKey = ''; this.boundRepo = undefined; this.error = 'offline'; this.loading = false; this.detailLoading = false; this.feedLoading = false; this.draftLoading = true; this.attachmentBusy = false; this.handoffBusy = false;
+    this.revision++; this.lastMetaRefreshAt = 0; this.lastMessagingRefreshAt = 0; this.lastWaitingAgentsAt = 0; this.lastMetaOwnerKey = ''; this.boundRepo = undefined; this.error = 'offline'; this.errorSource = 'main'; this.loading = false; this.detailLoading = false; this.feedLoading = false; this.draftLoading = true; this.attachmentBusy = false; this.handoffBusy = false;
     this.connectorThreadSeq++; this.connectorThreadSendSeq++; this.connectorThreadActiveKey = '';
     this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false; this.connectorThreadSending = false;
     this.taskLinkActionBusy = false; this.taskLinkActionTaskId = ''; this.taskLinkActionKind = ''; this.taskLinkInFlight.clear(); this.taskLinkBusyRevision++;
@@ -1706,11 +1549,11 @@ export class InboxWorkspace {
   async refresh(forceMeta: boolean = true): Promise<void> {
     if (this.referenceMode) { await this.refreshConversation(); return; }
     let owner: OwnerSnapshot;
-    try { owner = this.capture(undefined); } catch (error) { this.error = error instanceof Error ? error.message : 'offline'; return; }
+    try { owner = this.capture(undefined); } catch (error) { this.error = error instanceof Error ? error.message : 'offline'; this.errorSource = 'main'; return; }
     if (!this.owns(owner, false)) return;
     const request = ++this.listRequest;
     const current = (): boolean => request === this.listRequest && this.owns(owner, false);
-    this.loading = true; this.error = '';
+    this.loading = true; this.error = ''; this.errorSource = '';
     try {
       // An explicit refresh supersedes a still-running list read. Detach its dedupe
       // entry so the new request is issued independently; the old promise remains
@@ -1773,7 +1616,7 @@ export class InboxWorkspace {
           }
         }
       }
-    } catch (error) { if (current()) this.error = this.errorCode(error as Error); }
+    } catch (error) { if (current()) { this.error = this.errorCode(error as Error); this.errorSource = 'main'; } }
     finally { if (current()) this.loading = false; }
   }
 
@@ -1819,14 +1662,15 @@ export class InboxWorkspace {
   }
 
   private draftStorageKey(owner: OwnerSnapshot, row: ResourceRow): string {
-    const data = row.data(), source = itemSource(row), account = Wire.text(data, 'account') || (row.key() === this.selectedKey ? this.currentAccount : '');
-    if (isTodoReference(row)) {
-      return 'inbox:reply:todo-reference:' + JSON.stringify([owner.groupId, row.manager, row.kind,
-        messagingSource(Wire.text(data, 'channel')), account, Wire.text(data, 'chat_id', row.id),
-        Wire.text(data, 'message_id', row.kind === 'todo_source' ? row.session : ''),
-        Wire.text(data, 'anchor'), Wire.text(data, 'thread_id', row.kind === 'todo_thread' ? row.session : '')]);
-    }
-    return 'inbox:reply:' + JSON.stringify([owner.groupId, row.manager, source, account, row.id]);
+    return buildInboxDraftStorageKey({
+      groupId: owner.groupId,
+      manager: row.manager,
+      kind: row.kind,
+      id: row.id,
+      session: row.session,
+      data: row.data(),
+      currentAccount: row.key() === this.selectedKey ? this.currentAccount : ''
+    });
   }
 
   private async restoreDraft(owner: OwnerSnapshot, row: ResourceRow): Promise<void> {
@@ -1895,16 +1739,14 @@ export class InboxWorkspace {
   }
 
   private referenceDetail(row: ResourceRow): Record<string, Object> {
-    const data = row.data(), source = messagingSource(Wire.text(data, 'channel'));
-    const conversationId = Wire.text(data, 'chat_id', row.id), account = Wire.text(data, 'account');
-    const conversation = Wire.payload(['source', 'id', 'account', 'name', 'start_position'],
-      [source, conversationId, account, conversationId, '']);
-    const detail = Wire.payload(['id', 'kind', 'source', 'account', 'account_name', 'title', 'manager', 'conversation', 'channel',
-      'chat_id', 'message_id', 'anchor', 'thread_id', 'root_message_id'],
-    [conversationId, 'message', source, account, Wire.text(data, 'account_name'), row.title, row.manager, conversation,
-      Wire.text(data, 'channel'), conversationId, Wire.text(data, 'message_id', row.kind === 'todo_source' ? row.session : ''),
-      Wire.text(data, 'anchor'), Wire.text(data, 'thread_id', row.kind === 'todo_thread' ? row.session : ''), Wire.text(data, 'root_message_id')]);
-    return detail;
+    return buildReferenceDetailPayload({
+      id: row.id,
+      title: row.title,
+      manager: row.manager,
+      kind: row.kind,
+      session: row.session,
+      data: row.data()
+    });
   }
 
   private async loadReference(owner: OwnerSnapshot, row: ResourceRow): Promise<void> {
@@ -1987,8 +1829,7 @@ export class InboxWorkspace {
     const mentions = this.replyMentions.slice();
     this.draftWrite = this.draftWrite.catch(() => {}).then(async () => {
       if (!this.ownsScope(owner)) return;
-      const payload = Wire.payload(['text', 'target_revision', 'reply_to', 'thread', 'thread_root'], [text, target, replyTo, thread, threadRoot]);
-      if (mentions.length > 0) payload['mentions'] = wireMentionsPayload(mentions);
+      const payload = buildInboxReplyDraftPayload({ text, targetRevision: target, replyTo, thread, threadRoot, mentions });
       await owner.client.saveView(key, JSON.stringify(payload));
       if (this.owns(owner)) this.detailTargetRevision = target;
     }).catch(() => { if (this.owns(owner)) this.error = 'draft_save_failed'; });
@@ -1997,8 +1838,14 @@ export class InboxWorkspace {
   private async persistDraft(owner: OwnerSnapshot, row: ResourceRow, text: string): Promise<void> {
     if (!this.owns(owner)) return;
     const key = this.draftStorageKey(owner, row), target = targetRevision(row, this.detail), threadRoot = this.referenceMode ? this.threadRoot : '';
-    const payload = Wire.payload(['text', 'target_revision', 'reply_to', 'thread', 'thread_root'], [text, target, this.threadReplyTo, this.threadReply, threadRoot]);
-    if (text && this.replyMentions.length > 0) payload['mentions'] = wireMentionsPayload(this.replyMentions);
+    const payload = buildInboxReplyDraftPayload({
+      text,
+      targetRevision: target,
+      replyTo: this.threadReplyTo,
+      thread: this.threadReply,
+      threadRoot,
+      mentions: text ? this.replyMentions : []
+    });
     await owner.client.saveView(key, JSON.stringify(payload));
     if (!this.owns(owner)) return;
     this.detailTargetRevision = target;
@@ -2081,38 +1928,25 @@ export class InboxWorkspace {
     const id = Wire.text(attachment, 'id'), name = Wire.text(attachment, 'filename', 'attachment'), declaredMime = Wire.text(attachment, 'mime');
     const mime = declaredMime || 'application/octet-stream';
     const size = Wire.number(attachment, 'size');
-    if (!id || !Number.isSafeInteger(size) || size < 0 || size > MAX_MAIL_ATTACHMENT_BYTES || !message.accountId || !Number.isSafeInteger(message.uid) || message.uid <= 0) throw new Error('attachment_limit');
+    if (!id || !Number.isSafeInteger(size) || size < 0 || size > INBOX_MAX_MAIL_ATTACHMENT_BYTES || !message.accountId || !Number.isSafeInteger(message.uid) || message.uid <= 0) throw new Error('attachment_limit');
     const path = '/api/v1/mail/messages/' + segment(message.accountId) + '/' + String(message.uid) + '/attachments/' + segment(id) + managerQuery(owner.managerId, Wire.payload(['mailbox'], [message.mailbox]));
     const response = await owner.repo.transport.requestBytes(path, 'GET');
-    if (!this.owns(owner) || response.data.byteLength > MAX_MAIL_ATTACHMENT_BYTES || size > 0 && response.data.byteLength !== size) throw new Error('attachment_changed');
-    const actualMime = response.contentType.split(';')[0].trim().toLowerCase();
+    if (!this.owns(owner) || response.data.byteLength > INBOX_MAX_MAIL_ATTACHMENT_BYTES || size > 0 && response.data.byteLength !== size) throw new Error('attachment_changed');
+    const actualMime = extractAttachmentMime(response.contentType);
     if (declaredMime && actualMime && declaredMime.toLowerCase() !== actualMime) throw new Error('attachment_mime_changed');
     return { data: response.data, name: name, mime: actualMime || mime };
   }
 
   async downloadMessageMedia(media: string, name: string = 'attachment', expectedMime: string = ''): Promise<InboxAttachmentContent> {
     const owner = this.capture();
-    let path = '';
-    if (this.currentIsGeneric) {
-      const relative = safeMessagingMedia(media);
-      if (!relative || /(?:^|[?&])account=/i.test(relative)) throw new Error('media_unsupported');
-      const queryAt = relative.indexOf('?'), pathname = queryAt >= 0 ? relative.slice(0, queryAt) : relative;
-      const tail = queryAt >= 0 ? relative.slice(queryAt) : '';
-      const accountQuery = managerQuery(owner.managerId, Wire.payload(['account'], [this.currentAccount]));
-      const combined = tail ? tail + (accountQuery ? '&' + accountQuery.slice(1) : '') : accountQuery;
-      path = '/api/v1/messaging/' + segment(this.currentSource) + '/' + pathname + combined;
-    } else {
-      const key = media.replace(/^media\//, '');
-      if (!key || key.length > 2000 || /[\/\\\r\n#\u0000-\u001f]/.test(key) || key.split('/').some((part: string) => part === '.' || part === '..'))
-        throw new Error('media_unsupported');
-      path = '/api/v1/lark/media/' + segment(key) + managerQuery(owner.managerId, Wire.payload(['ol_account'], [this.currentAccount]));
-    }
+    const path = buildMessageMediaPath(this.currentIsGeneric, this.currentSource, this.currentAccount, owner.managerId, media);
+    if (!path) throw new Error('media_unsupported');
     const response = await owner.repo.transport.requestBytes(path, 'GET');
     if (!this.owns(owner)) throw new Error('scope_changed');
-    if (!response.data.byteLength || response.data.byteLength > MAX_MAIL_ATTACHMENT_BYTES) throw new Error('attachment_limit');
-    const actualMime = response.contentType.split(';')[0].trim().toLowerCase();
+    if (!response.data.byteLength || response.data.byteLength > INBOX_MAX_MAIL_ATTACHMENT_BYTES) throw new Error('attachment_limit');
+    const actualMime = extractAttachmentMime(response.contentType);
     if (!actualMime || expectedMime && expectedMime.toLowerCase() !== actualMime) throw new Error('attachment_mime_changed');
-    if (actualMime.startsWith('image/') && response.data.byteLength > 7.5 * 1024 * 1024) throw new Error('attachment_limit');
+    if (actualMime.startsWith('image/') && response.data.byteLength > INBOX_MAX_IMAGE_UPLOAD_BYTES) throw new Error('attachment_limit');
     return { data: response.data, name: name, mime: actualMime };
   }
 
@@ -2176,8 +2010,10 @@ export class InboxWorkspace {
   private async loadGenericMessages(owner: OwnerSnapshot, conversationId: string, account: string, start: string, topic: boolean): Promise<void> {
     if (!this.owns(owner)) return;
     this.feedLoading = true;
-    const path = '/api/v1/messaging/' + segment(this.currentSource) + '/conversations/' + segment(conversationId) + '/messages' + managerQuery(owner.managerId,
-      Wire.payload(['limit', 'around', 'topic', 'account'], [String(MAX_MESSAGE_PAGE), start, topic ? '1' : '', account]));
+    const path = buildInboxMessagePagePath({
+      isGeneric: true, source: this.currentSource, conversation: conversationId, account,
+      managerId: owner.managerId, root: '', before: '', start, topic
+    });
     try {
       const result = await owner.repo.call(path);
       if (!this.owns(owner)) return;
@@ -2190,8 +2026,10 @@ export class InboxWorkspace {
   private async loadLegacyLarkMessages(owner: OwnerSnapshot, feedId: string, account: string, start: string, topic: boolean): Promise<void> {
     if (!this.owns(owner)) return;
     this.feedLoading = true;
-    const path = '/api/v1/lark/conversations/' + segment(feedId) + '/messages' + managerQuery(owner.managerId,
-      Wire.payload(['limit', 'around', 'topic', 'ol_account'], [String(MAX_MESSAGE_PAGE), start, topic ? '1' : '', account]));
+    const path = buildInboxMessagePagePath({
+      isGeneric: false, source: 'lark', conversation: feedId, account,
+      managerId: owner.managerId, root: '', before: '', start, topic
+    });
     try {
       const result = await owner.repo.call(path);
       if (!this.owns(owner)) return;
@@ -2222,11 +2060,10 @@ export class InboxWorkspace {
     if (!before || !conversationId) return;
     this.feedLoading = true;
     try {
-      let path = '';
-      if (this.currentIsGeneric) path = '/api/v1/messaging/' + segment(source) + '/conversations/' + segment(conversationId) + '/messages' + managerQuery(owner.managerId,
-        Wire.payload(['limit', 'before', 'topic', 'account'], [String(MAX_MESSAGE_PAGE), before, this.isTopicList ? '1' : '', account]));
-      else path = '/api/v1/lark/conversations/' + segment(conversationId) + '/messages' + managerQuery(owner.managerId,
-        Wire.payload(['limit', 'before', 'topic', 'ol_account'], [String(MAX_MESSAGE_PAGE), before, this.isTopicList ? '1' : '', account]));
+      const path = buildInboxMessagePagePath({
+        isGeneric: this.currentIsGeneric, source, conversation: conversationId, account,
+        managerId: owner.managerId, root: '', before, start: '', topic: this.isTopicList
+      });
       const result = await owner.repo.call(path);
       if (!this.owns(owner)) return;
       if (!this.messageAccountMatches(result, !this.currentIsGeneric)) return;
@@ -2248,9 +2085,10 @@ export class InboxWorkspace {
     this.threadReplyTo = this.currentIsGeneric && !Wire.bool(message.data(), 'can_reply', true) ? '' : root;
     this.threadReply = !!this.threadReplyTo; this.feedLoading = true;
     try {
-      const path = this.currentIsGeneric ? '/api/v1/messaging/' + segment(source) + '/messages/' + segment(message.id) + '/thread' + managerQuery(owner.managerId,
-        Wire.payload(['limit', 'account'], [String(MAX_MESSAGE_PAGE), account]))
-        : '/api/v1/lark/messages/' + segment(message.id) + '/thread' + managerQuery(owner.managerId, Wire.payload(['limit', 'ol_account'], [String(MAX_MESSAGE_PAGE), account]));
+      const path = buildInboxMessagePagePath({
+        isGeneric: this.currentIsGeneric, source, conversation: this.currentConversation, account,
+        managerId: owner.managerId, root: message.id, before: '', start: '', topic: false
+      });
       const result = await owner.repo.call(path);
       if (!this.owns(owner)) return;
       if (!this.messageAccountMatches(result, !this.currentIsGeneric)) return;
@@ -2312,13 +2150,9 @@ export class InboxWorkspace {
     const owner = this.visibleReadOwner;
     if (!owner || !this.owns(owner) || owner.rowKey !== this.selected.key()) return;
     const source = this.currentSource, conversation = this.currentConversation, account = this.currentAccount, generic = this.currentIsGeneric;
-    const ids = this.visibleReadIds.slice(0, 100), sentPositions: Record<string, string> = {};
-    let position = '', positionId = '';
-    ids.forEach((id: string) => {
-      const value = this.visibleReadPositions[id] || '';
-      sentPositions[id] = value;
-      if (value && (!position || comparePosition(value, position) > 0)) { position = value; positionId = id; }
-    });
+    const plan = computeInboxReadFlushPlan(this.visibleReadIds, this.visibleReadPositions, 100);
+    const ids = plan.ids, sentPositions = plan.sentPositions;
+    const position = plan.position, positionId = plan.positionId;
     if (!position) return;
     const path = generic ? '/api/v1/messaging/' + segment(source) + '/conversations/' + segment(conversation) + '/read' + managerQuery(owner.managerId, Wire.payload(['account'], [account]))
       : '/api/v1/lark/conversations/' + segment(conversation) + '/read' + managerQuery(owner.managerId, Wire.payload(['ol_account'], [account]));
@@ -2679,50 +2513,15 @@ export class InboxWorkspace {
     const rawMachines: ResourceRow[] = Array.isArray(client.machines) ? client.machines : [];
     const machineMap = new Map<string, InboxHandoffMachineInput>();
     for (const m of rawMachines) {
-      const mData = m.readData();
-      const mid = (m.id || Wire.text(mData, 'id')).trim();
-      if (!mid) continue;
-      machineMap.set(mid, {
-        id: mid,
-        title: (m.title || Wire.text(mData, 'title') || mid).trim(),
-        manager: m.manager || Wire.text(mData, 'manager'),
-        online: Wire.bool(mData, 'online', m.state !== 'offline'),
-        pending: Wire.bool(mData, 'pending', false)
-      });
+      const entry = buildHandoffMachineInput(m.id, m.title, m.manager, m.state, m.readData());
+      if (entry) machineMap.set(entry.id, entry);
     }
     const rawSessions: ResourceRow[] = Array.isArray(client.sessions) ? client.sessions : [];
     const candidateAgents: InboxHandoffDestination[] = [];
     for (const s of rawSessions) {
-      const sData = s.readData();
-      const caps = Wire.object(sData, 'capabilities');
-      const hasRead = Wire.has(caps, 'read') ? Wire.bool(caps, 'read', true) : undefined;
-      const hasSend = Wire.has(caps, 'send') ? Wire.bool(caps, 'send', true) : undefined;
-      const hasTerminal = Wire.has(caps, 'terminal') ? Wire.bool(caps, 'terminal', false) : undefined;
-      const sessionInput: InboxHandoffSessionInput = {
-        machine_id: (s.machine || Wire.text(sData, 'machine_id')).trim(),
-        session_id: (s.session || s.id || Wire.text(sData, 'session_id')).trim(),
-        manager: s.manager || Wire.text(sData, 'manager'),
-        title: (s.title || Wire.text(sData, 'title')).trim(),
-        cwd: Wire.text(sData, 'cwd'),
-        updated_at: Wire.text(sData, 'updated_at'),
-        activity_at: Wire.text(sData, 'activity_at'),
-        assistant: Wire.bool(sData, 'assistant', false),
-        is_agent_introduced: Wire.bool(sData, 'is_agent_introduced', false),
-        origin: Wire.text(sData, 'origin'),
-        deleted: Wire.bool(sData, 'deleted', false),
-        archived: Wire.bool(sData, 'archived', false),
-        hidden_by_directory: Wire.bool(sData, 'hidden_by_directory', false),
-        folded_under: Wire.text(sData, 'folded_under'),
-        status: s.state || Wire.text(sData, 'status'),
-        state: s.state || Wire.text(sData, 'state'),
-        stopped: s.state === 'stopped' || Wire.text(sData, 'status') === 'stopped',
-        turn_error_kind: Wire.text(sData, 'turn_error_kind'),
-        read_only_reason: Wire.text(sData, 'read_only_reason'),
-        capabilities_read: hasRead,
-        capabilities_send: hasSend,
-        capabilities_terminal: hasTerminal,
-        capabilities_stop_cause: Wire.text(caps, 'stop_cause')
-      };
+      const sessionInput: InboxHandoffSessionInput = buildHandoffSessionInput(
+        s.machine, s.session, s.id, s.manager, s.title, s.state, s.readData()
+      );
       const dest = evaluateAgentHandoffDestination(
         sessionInput,
         machineMap.get(sessionInput.machine_id),
@@ -3361,8 +3160,7 @@ export class InboxWorkspace {
 
   setAttachment(value: InboxAttachmentDraft): void {
     if (!this.canWrite()) return;
-    if (!value.data.byteLength || value.data.byteLength > MAX_UPLOAD_BYTES || !value.name || !value.mime) { this.error = 'attachment_limit'; return; }
-    if (value.kind === 'image' && (value.data.byteLength > 7.5 * 1024 * 1024 || !/^image\/(jpeg|png|webp|gif)$/.test(value.mime))) { this.error = 'attachment_limit'; return; }
+    if (!isValidAttachmentDraft(value.data.byteLength, value.name, value.mime, value.kind)) { this.error = 'attachment_limit'; return; }
     this.attachment = value; this.error = '';
   }
   removeAttachment(): void { if (this.canWrite()) this.attachment = undefined; }
@@ -3426,17 +3224,7 @@ export class InboxWorkspace {
   }
 
   private errorCode(error: Error): string {
-    if (error instanceof HttpFailure) {
-      if (error.resultPending) return 'pending';
-      if (error.resultUnknown || isDeliveredUnknown(error.rawBody, false)) return 'result_unknown';
-      const senderKey = outboundSenderErrorKey(error.status, error.code, error.rawBody, error.message);
-      if (senderKey) return senderKey;
-      if (error.code === 'mail_reply_target_changed') return 'mail_reply_target_changed';
-      if (error.code === 'account_changed') return 'account_changed';
-      if (error.status === 404 || error.status === 405) return 'unsupported';
-      if (error.status === 401 || error.status === 403) return 'permission_denied';
-    }
-    return error.message || 'failed';
+    return resolveInboxErrorCode(toHttpErrorInput(error));
   }
 
   connectorThreadId(): string {
@@ -4443,20 +4231,7 @@ export class InboxWorkspace {
   private rosterEntriesOf(client: ClientModel): TasksKernelManagerEntry[] {
     const rawManagers = client.managers;
     if (!Array.isArray(rawManagers)) return [];
-    const out: TasksKernelManagerEntry[] = [];
-    for (let i = 0; i < rawManagers.length; i++) {
-      const m = rawManagers[i];
-      const data = m.data();
-      const entry: TasksKernelManagerEntry = {
-        id: m.id,
-        online: Wire.has(data, 'online') ? Wire.bool(data, 'online', false) : m.state === 'online',
-        tasks_contracts_v1: Wire.has(data, 'tasks_contracts_v1') ? Wire.bool(data, 'tasks_contracts_v1') : undefined,
-        tasks_write_routes_v1: Wire.has(data, 'tasks_write_routes_v1') ? Wire.bool(data, 'tasks_write_routes_v1') : undefined,
-        tasks_inbox_v1: Wire.has(data, 'tasks_inbox_v1') ? Wire.bool(data, 'tasks_inbox_v1') : undefined
-      };
-      out.push(entry);
-    }
-    return out;
+    return rawManagers.map((m: ResourceRow): TasksKernelManagerEntry => buildTasksKernelRosterEntry(m.id, m.state, m.data()));
   }
 
   private viewerRoleOf(client: ClientModel | undefined = this.client): string {
@@ -4531,64 +4306,7 @@ export class InboxWorkspace {
   }
 
   private taskLinkErrorMessage(error: Error): string {
-    if (error instanceof HttpFailure) {
-      if (error.resultPending) return 'pending';
-      if (error.resultUnknown || isDeliveredUnknown(error.rawBody, false)) return 'result_unknown';
-
-      const isMachineCode = (value: string): boolean => /^[a-z][a-z0-9]*([_-][a-z0-9]+)*$/.test(value);
-      let bodyCode = '';
-      const raw = (error.rawBody || '').trim();
-      if (raw) {
-        let parsed: Record<string, Object> = {};
-        if (raw.startsWith('{')) {
-          try { parsed = Wire.parse(raw); } catch (_) { parsed = {}; }
-        }
-        const parsedKeys = Object.keys(parsed);
-        if (parsedKeys.length > 0) {
-          const bodyUserMsg = Wire.text(parsed, 'user_message').trim();
-          if (bodyUserMsg) return bodyUserMsg;
-          const bodyMsg = Wire.text(parsed, 'message').trim();
-          if (bodyMsg) return bodyMsg;
-          const bodyErr = Wire.text(parsed, 'error').trim();
-          if (bodyErr) {
-            if (!isMachineCode(bodyErr)) return bodyErr;
-            bodyCode = bodyErr;
-          }
-        } else if (!raw.startsWith('<') && !raw.startsWith('{') && raw.length <= 240) {
-          return raw;
-        }
-      }
-
-      const userMsg = (error.userMessage || '').trim();
-      if (userMsg && !isMachineCode(userMsg)) return userMsg;
-
-      const code = (bodyCode || error.code || userMsg).trim().toLowerCase();
-      if (code === 'task_not_found' || code === 'inbox_item_not_found' || code === 'link_not_found' || code === 'not_found') {
-        return 'inbox_linked_task_error_not_found';
-      }
-      if (code === 'tasks_inbox_unavailable' || code === 'tasks_contracts_unavailable' || code === 'assistant_offline') {
-        return 'inbox_linked_task_error_unavailable';
-      }
-      if (code === 'permission_denied' || code === 'forbidden' || code === 'read_only' || code === 'unauthorized') {
-        return 'permission_denied';
-      }
-      if (code === 'conflict' || code === 'stale' || code === 'already_confirmed' || code === 'already_linked') {
-        return 'inbox_linked_task_error_conflict';
-      }
-      if (code === 'invalid_argument' || code === 'invalid_request' || code === 'bad_request' || code === 'invalid_path') {
-        return 'inbox_linked_task_error_invalid';
-      }
-
-      if (error.status === 401 || error.status === 403) return 'permission_denied';
-      if (error.status === 404) return 'inbox_linked_task_error_not_found';
-      if (error.status === 405 || error.status === 501) return 'unsupported';
-      if (error.status === 409) return 'inbox_linked_task_error_conflict';
-      if (error.status === 400 || error.status === 422) return 'inbox_linked_task_error_invalid';
-      if (error.status === 503) return 'inbox_linked_task_error_unavailable';
-      return 'failed';
-    }
-    const msg = (error.message || '').trim();
-    return msg || 'failed';
+    return resolveInboxTaskLinkErrorMessage(toHttpErrorInput(error));
   }
 
   private reportTaskLinkAuthFailure(owner: OwnerSnapshot, error: Error): void {
@@ -4808,35 +4526,4 @@ export class InboxWorkspace {
       this.syncSelectedTaskLinkBusy();
     }
   }
-}
-
-function comparePosition(left: string, right: string): number {
-  const a = left.replace(/^0+(?=\d)/, ''), b = right.replace(/^0+(?=\d)/, '');
-  if (a.length !== b.length) return a.length > b.length ? 1 : -1;
-  return a === b ? 0 : a > b ? 1 : -1;
-}
-
-function parseAddressField(value: string): Record<string, Object>[] {
-  const parts: string[] = []; let start = 0, quoted = false, angle = false;
-  for (let index = 0; index < value.length; index++) {
-    const char = value[index];
-    if (quoted && char === '\\') { index++; continue; }
-    if (char === '"' && !angle) { quoted = !quoted; continue; }
-    if (quoted) continue;
-    if (char === '<') angle = true; else if (char === '>') angle = false;
-    else if (!angle && (char === ',' || char === ';' || char === '，' || char === '；')) { parts.push(value.slice(start, index)); start = index + 1; }
-  }
-  parts.push(value.slice(start));
-  return parts.map((part: string) => part.trim()).filter((part: string) => !!part).map((part: string) => {
-    const left = part.lastIndexOf('<'), right = part.lastIndexOf('>');
-    if (left >= 0 && right > left) return Wire.payload(['name', 'email'], [part.slice(0, left).trim().replace(/^"|"$/g, ''), part.slice(left + 1, right).trim()]);
-    return Wire.payload(['name', 'email'], ['', part.trim()]);
-  });
-}
-
-function validEmail(value: string): boolean {
-  const email = value.trim(), at = email.indexOf('@');
-  if (at <= 0 || at !== email.lastIndexOf('@') || /\s/.test(email)) return false;
-  const domain = email.slice(at + 1);
-  return domain.includes('.') && !domain.startsWith('.') && !domain.endsWith('.');
 }

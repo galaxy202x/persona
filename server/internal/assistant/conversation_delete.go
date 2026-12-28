@@ -332,7 +332,11 @@ func (s *Service) deleteConversationWithOptions(ctx context.Context, machine, id
 	cfg := s.settings(ctx)
 	seat, _ := s.activeSupervisor(ctx, id)
 	isLead := seat.IsDirection() || s.isLeader(ctx, id)
-	if key := convpins.DeleteProtectionKeyFor(cfg.Main == id || s.isBackground(ctx, id), isLead, convpins.HasPin(cfg.PinnedConversations, id), endDirection); key != "" {
+	isGrouped, err := s.tags.GroupedForDelete(ctx, s, cfg.ConversationGroups, cfg.ConversationTagFilters, id, s.archive().Has(id))
+	if err != nil {
+		return false, err
+	}
+	if key := convpins.DeleteProtectionKeyForWithGroup(cfg.Main == id || s.isBackground(ctx, id), isLead, convpins.HasPin(cfg.PinnedConversations, id), isGrouped, endDirection); key != "" {
 		return false, &rpc.Error{Code: "conversation_protected", Message: i18n.T(s.lang(ctx), key)}
 	}
 	var d direction
@@ -478,12 +482,18 @@ func (s *Service) finishDeletedConversation(ctx context.Context, machine, id str
 	return nil
 }
 
-// A pin racing with deletion must either protect this chat or see its tombstone.
+// A pin or sidebar group racing with deletion must either protect this chat or see its tombstone.
 func (s *Service) commitConversationDeletion(ctx context.Context, row deletedConversation) error {
 	s.prefs.change.Lock()
 	defer s.prefs.change.Unlock()
 	machine, id := row.Machine, row.ID
-	if key := convpins.DeleteProtectionKey(false, s.isLeader(ctx, id), convpins.HasPin(s.settings(ctx).PinnedConversations, id)); key != "" {
+	cfg := s.settings(ctx)
+	isLead := s.isLeader(ctx, id)
+	isGrouped, err := s.tags.GroupedForDelete(ctx, s, cfg.ConversationGroups, cfg.ConversationTagFilters, id, s.archive().Has(id))
+	if err != nil {
+		return err
+	}
+	if key := convpins.DeleteProtectionKeyWithGroup(false, isLead, convpins.HasPin(cfg.PinnedConversations, id), isGrouped); key != "" {
 		return &rpc.Error{Code: "conversation_protected", Message: i18n.T(s.lang(ctx), key)}
 	}
 	st := s.store()

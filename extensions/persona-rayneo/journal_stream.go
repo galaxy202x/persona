@@ -11,6 +11,7 @@ import (
 
 // A native date selector can reach any retained day without stepping through empty dates.
 func calendar(d, today time.Time) *wire.Filter {
+	d, today = calendarDate(d), calendarDate(today)
 	f := &wire.Filter{Name: "date", Title: "日期", Value: d.Format(time.DateOnly), Action: wire.Action{ID: "date"}}
 	for i := 0; i < timelineKeep; i++ {
 		day := today.AddDate(0, 0, -i)
@@ -164,6 +165,7 @@ func transcriptStream(v *wire.View, source []line, z *time.Location, st *readerS
 }
 
 func weekTabs(d, today time.Time) *wire.Tabs {
+	d, today = calendarDate(d), calendarDate(today)
 	monday := d.AddDate(0, 0, -(int(d.Weekday())+6)%7)
 	oldest := today.AddDate(0, 0, 1-timelineKeep)
 	t := &wire.Tabs{Name: "week", Action: wire.Action{ID: "week"}, Value: d.Format(time.DateOnly)}

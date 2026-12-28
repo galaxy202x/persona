@@ -386,6 +386,9 @@ func serviceText(domain, service string) string {
 // actionDoneMost is how many completed successful action results are remembered by request id.
 const actionDoneMost = 256
 
+// actionWriteTimeout bounds detached in-flight action execution after the initiating caller detaches.
+var actionWriteTimeout = 45 * time.Second
+
 type actionRun struct {
 	done chan struct{}
 	fp   string
@@ -443,6 +446,20 @@ func (a *app) doWithPrep(ctx context.Context, requestID, fp string, prepare func
 		return nil, "", false, false
 	}
 
+	waitRun := func(cur *actionRun) (string, error) {
+		select {
+		case <-cur.done:
+			return cur.text, cur.err
+		default:
+		}
+		select {
+		case <-cur.done:
+			return cur.text, cur.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+
 	var text string
 	var err error
 	a.doneMu.Lock()
@@ -455,14 +472,12 @@ func (a *app) doWithPrep(ctx context.Context, requestID, fp string, prepare func
 		if prev == nil {
 			text = cached
 		} else {
-			select {
-			case <-prev.done:
-				text, err = prev.text, prev.err
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+			text, err = waitRun(prev)
 		}
 	} else {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var w write
 		w, err = prepare()
 		if err != nil {
@@ -479,14 +494,13 @@ func (a *app) doWithPrep(ctx context.Context, requestID, fp string, prepare func
 			if prev == nil {
 				text = cached
 			} else {
-				select {
-				case <-prev.done:
-					text, err = prev.text, prev.err
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
+				text, err = waitRun(prev)
 			}
 		} else {
+			if err := ctx.Err(); err != nil {
+				a.doneMu.Unlock()
+				return nil, err
+			}
 			if checkPin != nil {
 				if err := checkPin(w); err != nil {
 					a.doneMu.Unlock()
@@ -500,25 +514,38 @@ func (a *app) doWithPrep(ctx context.Context, requestID, fp string, prepare func
 			a.running[requestID] = cur
 			a.doneMu.Unlock()
 
-			text, err = w.run(ctx, a)
+			go func() {
+				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+				defer cancel()
+				var runText string
+				var runErr error
+				defer func() {
+					if r := recover(); r != nil {
+						runText = ""
+						runErr = fmt.Errorf("action %s panicked: %v", requestID, r)
+					}
+					a.doneMu.Lock()
+					cur.text, cur.err = runText, runErr
+					delete(a.running, requestID)
+					if runErr == nil {
+						if a.done == nil {
+							a.done = map[string]actionDone{}
+						}
+						a.done[requestID] = actionDone{fp: fp, text: runText}
+						a.doneOrder = append(a.doneOrder, requestID)
+						if len(a.doneOrder) > actionDoneMost {
+							delete(a.done, a.doneOrder[0])
+							a.doneOrder[0] = ""
+							a.doneOrder = a.doneOrder[1:]
+						}
+					}
+					close(cur.done)
+					a.doneMu.Unlock()
+				}()
+				runText, runErr = w.run(writeCtx, a)
+			}()
 
-			a.doneMu.Lock()
-			cur.text, cur.err = text, err
-			delete(a.running, requestID)
-			if err == nil {
-				if a.done == nil {
-					a.done = map[string]actionDone{}
-				}
-				a.done[requestID] = actionDone{fp: fp, text: text}
-				a.doneOrder = append(a.doneOrder, requestID)
-				if len(a.doneOrder) > actionDoneMost {
-					delete(a.done, a.doneOrder[0])
-					a.doneOrder[0] = ""
-					a.doneOrder = a.doneOrder[1:]
-				}
-			}
-			close(cur.done)
-			a.doneMu.Unlock()
+			text, err = waitRun(cur)
 		}
 	}
 	if err != nil {
@@ -562,7 +589,14 @@ func (a *app) runNow(ctx context.Context, t *uiTexts, c call) (string, error) {
 	if err := h.Call(ctx, c.Domain, c.Service, data); err != nil {
 		return "", err
 	}
-	time.Sleep(settle)
+	if settle > 0 {
+		timer := time.NewTimer(settle)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+		}
+	}
 	var lines []string
 	for _, e := range c.Entities {
 		if s, err := h.State(ctx, e); err == nil {

@@ -108,11 +108,17 @@ func startPagedKBHub(t *testing.T, srv *pagedKBServer) *ext.Hub {
 					srv.recentCalls.Add(1)
 					var p wire.KBRecentParams
 					_ = json.Unmarshal(f.Params, &p)
+					srv.mu.Lock()
+					pages := srv.pages
+					hangPage := srv.hangPage
+					pageDelay := srv.pageDelay
+					recentEntries := slices.Clone(srv.recentEntries)
+					srv.mu.Unlock()
 					if p.ByObserved {
 						out.Result, _ = json.Marshal(wire.KBRecentResult{})
-					} else if srv.pages > 1 {
+					} else if pages > 1 {
 						page := p.Offset + 1
-						if srv.hangPage == page {
+						if hangPage == page {
 							select {
 							case <-srv.release:
 								return
@@ -120,21 +126,21 @@ func startPagedKBHub(t *testing.T, srv *pagedKBServer) *ext.Hub {
 								return
 							}
 						}
-						if srv.pageDelay > 0 {
-							time.Sleep(srv.pageDelay)
+						if pageDelay > 0 {
+							time.Sleep(pageDelay)
 						}
 						var next *int
-						if page < srv.pages {
+						if page < pages {
 							n := page
 							next = &n
 						}
 						var items []wire.KBEntry
 						if page == 1 {
-							items = srv.recentEntries
+							items = recentEntries
 						}
 						out.Result, _ = json.Marshal(wire.KBRecentResult{Items: items, NextOffset: next})
 					} else {
-						out.Result, _ = json.Marshal(wire.KBRecentResult{Items: srv.recentEntries})
+						out.Result, _ = json.Marshal(wire.KBRecentResult{Items: recentEntries})
 					}
 				case "kb.list":
 					var p wire.KBListParams
@@ -142,10 +148,18 @@ func startPagedKBHub(t *testing.T, srv *pagedKBServer) *ext.Hub {
 					switch p.Kind {
 					case "people":
 						srv.listPeopleCnt.Add(1)
-						if srv.onPeopleList != nil {
-							srv.onPeopleList()
+						srv.mu.Lock()
+						onPeopleList := srv.onPeopleList
+						peopleHang := srv.peopleHang
+						pages := srv.pages
+						hangPage := srv.hangPage
+						pageDelay := srv.pageDelay
+						peopleEntries := slices.Clone(srv.peopleEntries)
+						srv.mu.Unlock()
+						if onPeopleList != nil {
+							onPeopleList()
 						}
-						if srv.peopleHang {
+						if peopleHang {
 							select {
 							case <-srv.release:
 								return
@@ -153,9 +167,9 @@ func startPagedKBHub(t *testing.T, srv *pagedKBServer) *ext.Hub {
 								return
 							}
 						}
-						if srv.pages > 1 {
+						if pages > 1 {
 							page := p.Offset + 1
-							if srv.hangPage == page {
+							if hangPage == page {
 								select {
 								case <-srv.release:
 									return
@@ -163,21 +177,21 @@ func startPagedKBHub(t *testing.T, srv *pagedKBServer) *ext.Hub {
 									return
 								}
 							}
-							if srv.pageDelay > 0 {
-								time.Sleep(srv.pageDelay)
+							if pageDelay > 0 {
+								time.Sleep(pageDelay)
 							}
 							var next *int
-							if page < srv.pages {
+							if page < pages {
 								n := page
 								next = &n
 							}
 							var items []wire.KBEntry
 							if page == 1 {
-								items = srv.peopleEntries
+								items = peopleEntries
 							}
 							out.Result, _ = json.Marshal(wire.KBListResult{Items: items, NextOffset: next})
 						} else {
-							out.Result, _ = json.Marshal(wire.KBListResult{Items: srv.peopleEntries})
+							out.Result, _ = json.Marshal(wire.KBListResult{Items: peopleEntries})
 						}
 					case "projects":
 						if srv.failProjects.Load() {
@@ -413,8 +427,10 @@ func TestStage1PerPageTimeoutAllowsTenSlowPagesAndFailsHungPage(t *testing.T) {
 		}
 
 		// 3 consecutive hung Day() units trigger the consecutive-timeout abort in units().
+		srv.mu.Lock()
 		srv.pages = 1
 		srv.hangPage = 0
+		srv.mu.Unlock()
 		unitsCtx := withStage1ReadBudget(context.Background(), day, c.Stage1ReadTimeout)
 		_, _, _, uerr := c.unitsWithStatsAndRecordingResolutionsAllowingPastEnd(unitsCtx, day, nil)
 		if !errors.Is(uerr, ErrDailyStage1ReadTimeout) {

@@ -5,9 +5,10 @@ import Observation
 /// web's `LiveReplies.tsx`): whether the Claude Code sessions Persona starts on a computer send their replies while Claude
 /// writes them, so the app and the web show an agent's words before its transcript has them. It costs that computer's
 /// terminal something (a reply shows a batch of lines at a time instead of word by word), so it is a switch per
-/// computer, on by default, kept by the hub (`GET` / `PUT /api/v1/machines/{mid}/claude-live-replies` `{"on"}`), which
-/// tells the node at once. A change reaches the sessions started after it. An older hub has no such route (404): no
-/// switch.
+/// computer, on by default, kept by the hub (`GET` / `PUT /api/v1/machines/{mid}/live-replies` `{"on"}`), which tells
+/// the node at once. A change reaches the sessions started after it. A hub before v0.18.0 serves only the old
+/// claude-live-replies route and the client falls back to it once; a hub with neither route has no such switch (a
+/// pre-handler 404/405, not a business 404 such as an unknown computer).
 @Observable final class LiveRepliesModel {
     struct Deps {
         /// The hub that answers for a computer (its group's); nil when not connected to it.
@@ -44,10 +45,10 @@ import Observation
             return
         }
         do {
-            on = try await api.claudeLiveReplies(machine: ref.id)
+            on = try await api.liveReplies(machine: ref.id)
             loadError = nil
             unsupported = false
-        } catch let e as APIError where e.status == 404 {
+        } catch let e as APIError where TaskRouteFallback.isPreHandlerRouteMissing(e) {
             unsupported = true
         } catch {
             // A cancelled read (the page went away) says nothing; one that fails with the switch already shown keeps it.
@@ -70,7 +71,7 @@ import Observation
         for target in targets {
             do {
                 guard let api = deps.api(target) else { throw APIError(status: 0, message: ClaudeDirsLogic.noHub) }
-                let kept = try await api.setClaudeLiveReplies(machine: target.id, on: next)
+                let kept = try await api.setLiveReplies(machine: target.id, on: next)
                 if target == ref { on = kept }
             } catch {
                 if error.isCancellation { continue }

@@ -1,7 +1,9 @@
 // Settings › Meetings: real-time auto-explanations (off by default, with optional default context/filter guidance)
 // and in-meeting private questions (enabled by default, independent direct model by default with main-chat fallback).
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
+import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
+import { useChosenManager } from "../../lib/manager-choice";
 import { Button } from "../../ui/atoms";
 import { Row, settingsFieldClass, settingsInputClass, Switch } from "./SettingsParts";
 
@@ -46,30 +48,95 @@ export function MeetingCompanionRows({
   disabled: boolean;
   onSave: (patch: MeetingCompanionPatch) => Promise<boolean>;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const chosen = useChosenManager();
+  const scopeKey = JSON.stringify([owner, chosen]);
   const savedContext = liveExplainerContext ?? "";
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [draft, setDraft] = useState(savedContext);
   const [savingContext, setSavingContext] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
+    setDraft(savedContext);
+    setSavingContext(false);
+    setSavedNotice(false);
+  }
+  const activeDraft = renderedScope === scopeKey ? draft : savedContext;
+  const activeSavingContext = renderedScope === scopeKey ? savingContext : false;
+  const activeSavedNotice = renderedScope === scopeKey ? savedNotice : false;
+
+  const mountedRef = useRef(false);
+  const prevScopeRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const savingRef = useRef(false);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearNoticeTimer = () => {
+    if (noticeTimerRef.current !== null) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+  };
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearNoticeTimer();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      scopeEpochRef.current++;
+      savingRef.current = false;
+      clearNoticeTimer();
+    }
+  }, [scopeKey]);
 
   useEffect(() => {
     setDraft(savedContext);
   }, [savedContext]);
 
-  const trimmedDraft = draft.trim();
+  const trimmedDraft = activeDraft.trim();
   const trimmedSaved = savedContext.trim();
   const dirty = trimmedDraft !== trimmedSaved;
   const effectiveMode: PrivateAskMode = privateAskMode === "main_chat" ? "main_chat" : "direct";
   const askOn = privateAskEnabled !== false;
 
   const commitContext = async () => {
-    if (disabled || savingContext || !dirty) return;
+    const saveOwner = credentialOwner();
+    if (disabled || activeSavingContext || savingRef.current || !dirty || saveOwner !== owner) return;
+    const saveEpoch = scopeEpochRef.current;
+    savingRef.current = true;
+    clearNoticeTimer();
     setSavingContext(true);
     setSavedNotice(false);
-    const ok = await onSave({ meeting_live_explainer_context: trimmedDraft });
-    setSavingContext(false);
-    if (ok) {
-      setSavedNotice(true);
-      setTimeout(() => setSavedNotice(false), 2000);
+    let ok = false;
+    try {
+      ok = await onSave({ meeting_live_explainer_context: trimmedDraft });
+    } catch {
+      ok = false;
+    } finally {
+      if (scopeEpochRef.current === saveEpoch && credentialOwner() === saveOwner) {
+        savingRef.current = false;
+      }
+      if (mountedRef.current && scopeEpochRef.current === saveEpoch && credentialOwner() === saveOwner) {
+        setSavingContext(false);
+        if (ok) {
+          setSavedNotice(true);
+          clearNoticeTimer();
+          noticeTimerRef.current = setTimeout(() => {
+            noticeTimerRef.current = null;
+            if (mountedRef.current && scopeEpochRef.current === saveEpoch && credentialOwner() === saveOwner) {
+              setSavedNotice(false);
+            }
+          }, 2000);
+        }
+      }
     }
   };
 
@@ -102,14 +169,17 @@ export function MeetingCompanionRows({
             <textarea
               rows={2}
               maxLength={MEETING_EXPLAINER_CONTEXT_MAX}
-              value={draft}
-              disabled={disabled || savingContext}
+              value={activeDraft}
+              disabled={disabled || activeSavingContext}
               aria-label={t("settings-assistantsettings.meeting_live_explainer_context")}
               placeholder={t("settings-assistantsettings.meeting_live_explainer_context_placeholder")}
               data-testid="meeting-live-explainer-context-input"
               onChange={(e) => {
                 setDraft(e.target.value);
-                if (savedNotice) setSavedNotice(false);
+                if (activeSavedNotice) {
+                  clearNoticeTimer();
+                  setSavedNotice(false);
+                }
               }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -121,10 +191,10 @@ export function MeetingCompanionRows({
             />
             <div className="flex items-center justify-between gap-2">
               <span className="text-label text-ink-3 tabular-nums">
-                {draft.length}/{MEETING_EXPLAINER_CONTEXT_MAX}
+                {activeDraft.length}/{MEETING_EXPLAINER_CONTEXT_MAX}
               </span>
               <div className="flex items-center gap-2">
-                {savedNotice && (
+                {activeSavedNotice && (
                   <span className="text-label text-green" data-testid="meeting-live-explainer-context-saved">
                     {t("settings-assistantsettings.meeting_live_explainer_context_saved")}
                   </span>
@@ -133,8 +203,8 @@ export function MeetingCompanionRows({
                   size="sm"
                   tone="secondary"
                   testId="meeting-live-explainer-context-save"
-                  disabled={disabled || !dirty}
-                  busy={savingContext}
+                  disabled={disabled || !dirty || activeSavingContext}
+                  busy={activeSavingContext}
                   onClick={() => void commitContext()}
                 >
                   {t("settings-assistantsettings.meeting_live_explainer_context_save")}

@@ -64,6 +64,7 @@ export struct NotificationSettingsPanel {
   private readSeq: number = 0;
   private lnWriteSeq: number = 0;
   private extWriteSeq: number = 0;
+  private extMutationSeq: number = 0;
   private queue: NotifyPrefsMutationQueue | undefined = undefined;
 
   aboutToAppear(): void {
@@ -73,30 +74,38 @@ export struct NotificationSettingsPanel {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.resetForScopeChange();
+  }
+
+  private resetForScopeChange(): void {
     this.readSeq++;
     this.lnWriteSeq++;
     this.extWriteSeq++;
-    this.extSavingKeys = [];
+    this.loading = false;
+    this.loadError = '';
     this.queue?.reset();
     this.queue = undefined;
+    this.prefs = undefined;
+    this.lnModeLoaded = false;
+    this.lnModeSupported = false;
+    this.lnModeEnabled = false;
+    this.lnModeBusy = false;
+    this.extSavingKeys = [];
+    this.extCategories = [];
   }
 
   @Monitor('active', 'model', 'model.connected', 'model.profile', 'model.demo', 'model.features')
   onScopeChanged(): void {
     if (!this.mounted) return;
+    this.resetForScopeChange();
     if (this.active) {
-      this.queue?.reset();
-      this.prefs = undefined;
-      this.extWriteSeq++;
-      this.extSavingKeys = [];
-      this.extCategories = [];
       void this.loadAll();
     }
   }
 
   @Monitor('model.pushGradingEnabled')
   onPushGradingBroadcast(): void {
-    if (typeof this.model.pushGradingEnabled === 'boolean' && this.lnModeSupported) {
+    if (this.mounted && !this.lnModeBusy && typeof this.model.pushGradingEnabled === 'boolean' && this.lnModeSupported) {
       this.lnModeEnabled = this.model.pushGradingEnabled;
     }
   }
@@ -145,16 +154,24 @@ export struct NotificationSettingsPanel {
     const current = (): boolean => this.mounted && seq === this.readSeq && owner === this.model && owner.owns(generation, scope);
 
     if (!owner.profile.id || (!owner.connected && !owner.demo)) {
+      this.lnWriteSeq++;
+      this.extWriteSeq++;
       this.loading = false;
       this.loadError = '';
+      this.queue?.reset();
+      this.queue = undefined;
       this.prefs = undefined;
       this.lnModeLoaded = false;
       this.lnModeSupported = false;
+      this.lnModeEnabled = false;
+      this.lnModeBusy = false;
       this.extCategories = [];
       this.extSavingKeys = [];
       return;
     }
 
+    const lnWriteStart = this.lnWriteSeq;
+    const extMutationStart = this.extMutationSeq;
     this.loading = true;
     this.loadError = '';
     const loadExtCategories = !owner.demo && owner.features.includes(EXTENSION_NOTIFY_CATEGORIES_FEATURE);
@@ -177,23 +194,27 @@ export struct NotificationSettingsPanel {
       const lnRes = settled[1];
       const extRes = settled[2];
 
-      if (loadExtCategories && extRes.status === 'fulfilled') {
-        this.extCategories = parseExtensionNotificationCategories(extRes.value);
-      } else {
-        this.extCategories = [];
+      if (this.extSavingKeys.length === 0 && extMutationStart === this.extMutationSeq) {
+        if (loadExtCategories && extRes.status === 'fulfilled') {
+          this.extCategories = parseExtensionNotificationCategories(extRes.value);
+        } else {
+          this.extCategories = [];
+        }
       }
 
-      if (lnRes.status === 'fulfilled') {
-        this.lnModeSupported = true;
-        this.lnModeEnabled = parseLnModeResponse(lnRes.value);
-        this.lnModeLoaded = true;
-      } else {
-        const err = lnRes.reason as Object;
-        if (err instanceof HttpFailure && (err.status === 404 || err.status === 405 || err.status === 501)) {
-          this.lnModeSupported = false;
-          this.lnModeEnabled = false;
+      if (!this.lnModeBusy && lnWriteStart === this.lnWriteSeq) {
+        if (lnRes.status === 'fulfilled') {
+          this.lnModeSupported = true;
+          this.lnModeEnabled = parseLnModeResponse(lnRes.value);
+          this.lnModeLoaded = true;
+        } else {
+          const err = lnRes.reason as Object;
+          if (err instanceof HttpFailure && (err.status === 404 || err.status === 405 || err.status === 501)) {
+            this.lnModeSupported = false;
+            this.lnModeEnabled = false;
+          }
+          this.lnModeLoaded = true;
         }
-        this.lnModeLoaded = true;
       }
 
       if (prefsRes.status === 'fulfilled') {
@@ -209,14 +230,14 @@ export struct NotificationSettingsPanel {
         this.loadError = this.formatFailure(err as Object, 'notif_prefs_load_failed');
       }
     } finally {
-      if (current()) {
+      if (seq === this.readSeq) {
         this.loading = false;
       }
     }
   }
 
   private async saveLnMode(nextEnabled: boolean): Promise<void> {
-    if (!this.lnModeSupported || this.lnModeBusy || nextEnabled === this.lnModeEnabled) return;
+    if (!this.mounted || !this.lnModeSupported || this.lnModeBusy || nextEnabled === this.lnModeEnabled) return;
     const owner = this.model;
     if (!owner.connected && !owner.demo) {
       toastCenter.error(tr('offline'));
@@ -244,12 +265,14 @@ export struct NotificationSettingsPanel {
       Haptics.success();
       assistantNotificationsStore.handlePushGradingChanged(owner, confirmed);
     } catch (err) {
+      if (this.mounted && seq === this.lnWriteSeq && owner === this.model && owner.scope() === scope) {
+        this.lnModeEnabled = previous;
+      }
       if (!admit()) return;
-      this.lnModeEnabled = previous;
       Haptics.error();
       toastCenter.error(this.formatFailure(err as Object, 'notif_prefs_save_failed'));
     } finally {
-      if (this.mounted && seq === this.lnWriteSeq) {
+      if (seq === this.lnWriteSeq) {
         this.lnModeBusy = false;
       }
     }
@@ -265,7 +288,7 @@ export struct NotificationSettingsPanel {
   }
 
   private async toggleExtensionCategory(category: ExtensionNotificationCategory, nextEnabled: boolean): Promise<void> {
-    if (!category.canDisable || this.isExtReadOnlySession() || this.isExtCategorySaving(category) || nextEnabled === category.enabled) {
+    if (!this.mounted || !category.canDisable || this.isExtReadOnlySession() || this.isExtCategorySaving(category) || nextEnabled === category.enabled) {
       return;
     }
     const owner = this.model;
@@ -276,6 +299,7 @@ export struct NotificationSettingsPanel {
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
     const writeEpoch = this.extWriteSeq;
+    this.extMutationSeq++;
     const key = extensionCategoryKey(category.extension, category.id);
     const admit = (): boolean => this.mounted && writeEpoch === this.extWriteSeq && owner === this.model && owner.owns(generation, scope);
 
@@ -297,13 +321,15 @@ export struct NotificationSettingsPanel {
       if (!admit()) return;
       Haptics.success();
     } catch (err) {
+      if (this.mounted && writeEpoch === this.extWriteSeq && owner === this.model && owner.scope() === scope) {
+        this.extCategories = applyOptimisticExtensionCategoryEnabled(this.extCategories, category.extension, category.id, !nextEnabled);
+      }
       if (!admit()) return;
-      this.extCategories = applyOptimisticExtensionCategoryEnabled(this.extCategories, category.extension, category.id, !nextEnabled);
       Haptics.error();
       const message = this.formatFailure(err as Object, 'failed');
       toastCenter.error(tr('extension_alerts_failed').replace('{error}', message));
     } finally {
-      if (this.mounted && writeEpoch === this.extWriteSeq) {
+      if (writeEpoch === this.extWriteSeq) {
         this.extSavingKeys = this.extSavingKeys.filter((item: string) => item !== key);
       }
     }
@@ -345,6 +371,11 @@ export struct NotificationSettingsPanel {
   }
 
   private pickQuietClock(which: 'start' | 'end'): void {
+    if (!this.mounted) return;
+    const owner = this.model;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const queue = this.queue;
     const current = this.quietConfig();
     const sourceClock = which === 'start' ? current.start : current.end;
     const mins = clockToMinutes(sourceClock);
@@ -354,6 +385,7 @@ export struct NotificationSettingsPanel {
       selected: seed,
       useMilitaryTime: true,
       onAccept: (result: TimePickerResult): void => {
+        if (!this.mounted || owner !== this.model || !owner.owns(generation, scope) || this.queue !== queue) return;
         const h = result.hour ?? Math.floor(mins / 60);
         const m = result.minute ?? (mins % 60);
         const picked = minutesToClock(h * 60 + m);

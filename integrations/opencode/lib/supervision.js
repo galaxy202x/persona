@@ -261,6 +261,15 @@ export function createSupervisionStore({ home, bin, env, directory, run = runFil
       await saveNatives(next)
     })
   }
+  function removeNative(id) {
+    if (!validNative(id)) return Promise.reject(refusal())
+    return serializeNatives(async () => {
+      if (!natives.has(id)) return
+      const next = new Map(natives)
+      next.delete(id)
+      await saveNatives(next)
+    })
+  }
   async function verify(record, route) {
     if (!record || await readFile(record.file, 'utf8') !== record.text) throw refusal()
     const workerEnv = policyEnvironment(env, record.file, route)
@@ -288,6 +297,7 @@ export function createSupervisionStore({ home, bin, env, directory, run = runFil
     chainOf,
     absorbed,
     setNative,
+    removeNative,
     async check(record) {
       if (record && await readFile(record.file, 'utf8') !== record.text) throw refusal()
     },

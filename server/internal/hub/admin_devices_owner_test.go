@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 type adminOwnerMemStore struct {
@@ -172,13 +173,13 @@ func TestAdminDevicesListIncludesSharingOwnerAndPreservesAuth(t *testing.T) {
 	}
 
 	// Member hub must still refuse with 409 member_hub.
-	setTestMeshView(h, map[string]*topologyViewHub{
+	setTestMeshView(h, map[string]*federation.ViewHub{
 		"center-1": {
 			Reachable: true,
-			Rec:       &hubRecord{HubID: "center-1", Name: "Primary", Center: "center-1"},
+			Rec:       &federation.Record{HubID: "center-1", Name: "Primary", Center: "center-1"},
 		},
 	})
-	h.peerComponent().SetRunningGroup(true, meshGroup{Center: "center-1", Term: 1})
+	h.peerComponent().SetRunningGroup(true, federation.Group{Center: "center-1", Term: 1})
 	code, out, _ := c.do(http.MethodGet, "/api/v1/admin/devices", "")
 	if code != http.StatusConflict || out["code"] != "member_hub" {
 		t.Fatalf("member hub GET /api/v1/admin/devices: got %d %v, want 409 member_hub", code, out)

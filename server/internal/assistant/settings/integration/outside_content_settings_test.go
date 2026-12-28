@@ -130,7 +130,7 @@ func TestATurnWithOutsideContentTakesNoPermissionTierDown(t *testing.T) {
 		{"full access", assistant.Settings{PermissionTier: "bypassPermissions", DefaultPermissionMode: "bypassPermissions", OrchestrationPolicy: settings.OrchestrationAutonomous,
 			AutoApproveReversibleSettings: &yes, ParkWatchAutoApprove: &yes}, true},
 		{"no tier stored, the old mode is the lowest", assistant.Settings{DefaultPermissionMode: "default", OrchestrationPolicy: settings.OrchestrationAutonomous}, true},
-		{"no tier stored, the old mode is full access", assistant.Settings{DefaultPermissionMode: "bypassPermissions", OrchestrationPolicy: settings.OrchestrationAutonomous}, false},
+		{"no tier stored, the old mode is full access (downgrades tier once autonomous ends)", assistant.Settings{DefaultPermissionMode: "bypassPermissions", OrchestrationPolicy: settings.OrchestrationAutonomous}, true},
 	} {
 		ctx, svc, hub := turnWith(t, c.v, true)
 		kept := func() string {

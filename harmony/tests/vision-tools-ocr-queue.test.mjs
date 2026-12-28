@@ -15,7 +15,7 @@ globalThis.__vt = vt;
 globalThis.canIUse = () => true;
 
 const moduleMap = new Map([
-  ['@kit.CoreFileKit', 'export const fileIo = { OpenMode: { READ_ONLY: 0 }, openSync() { return { fd: 1 }; }, closeSync() {} };'],
+  ['@kit.CoreFileKit', 'export const fileIo = { OpenMode: { READ_ONLY: 0 }, async open() { return { fd: 1 }; }, async close() {} };'],
   ['@kit.ImageKit', 'export const image = { PixelMapFormat: { RGBA_8888: 3 }, createImageSource() { return { async getImageInfo() { return { size: { width: 100, height: 100 } }; }, async createPixelMap() { return { async release() {} }; }, async release() {} }; } };'],
   ['@kit.MediaLibraryKit', `
     const s = globalThis.__vt;

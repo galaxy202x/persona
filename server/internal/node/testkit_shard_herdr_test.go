@@ -955,9 +955,9 @@ func isEnter(c herdrCall) bool {
 func setAgentStatus(n *Node, id, status string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	a := n.agents[id]
+	a := n.panes.Agent(id)
 	a.AgentStatus = status
-	n.agents[id] = a
+	seedLiveAgentLocked(n, id, a)
 }
 
 // quitsToShell makes the agent leave pane w1:p1 for its shell in dir after two Ctrl+C.

@@ -426,3 +426,77 @@ func TestRecordingStateSaysTheSpeakersWereDeleted(t *testing.T) {
 		}
 	}
 }
+
+type failAuxReadStore struct {
+	*memKBStore
+	failFile string
+	failErr  error
+}
+
+func (s *failAuxReadStore) AuxRead(ctx context.Context, id, file string) (bool, []byte, string, error) {
+	if s.failErr != nil && file == s.failFile {
+		return false, nil, "", s.failErr
+	}
+	return s.memKBStore.AuxRead(ctx, id, file)
+}
+
+func TestImportSpeakerTurnsFailsOnHubTranscriptReadError(t *testing.T) {
+	ctx := context.Background()
+	base := NewMemStore()
+	unavail := &kbdoc.Error{Code: kbdoc.CodeUnavailable, Message: "hub_segments read unavailable"}
+	wrapped := &failAuxReadStore{memKBStore: base}
+	svc := newTestService(t, wrapped)
+
+	// Seed a hub-transcribed meeting whose transcript lives solely in hub_segments.json.
+	u := meetingUpload()
+	u.Segments = nil
+	if _, err := svc.PutRecording(ctx, docwriter.PutRecordingRequest{
+		ID: docwriter.RecordID(hubSpeakerID), Upload: u, Duration: 120, Complete: true,
+	}); err != nil {
+		t.Fatalf("seed upload: %v", err)
+	}
+	meetingRaw, _ := json.MarshalIndent(map[string]any{
+		"transcription": map[string]any{"mode": "hub", "state": "final"},
+	}, "", "  ")
+	if _, err := base.Commit(ctx, kbdoc.Commit{
+		DomainID: did(hubSpeakerID), BaseRevision: 1,
+		Docs: []kbdoc.DocPart{{Kind: kbdoc.DocMeeting, Content: append(meetingRaw, '\n'), Revision: 0}},
+	}); err != nil {
+		t.Fatalf("seed meeting: %v", err)
+	}
+	lines := standardSpeakerLines()
+	hub := map[string]any{"rev": 1, "pass": "final", "timing": "exact", "segments": []map[string]any{}}
+	for _, l := range lines {
+		hub["segments"] = append(hub["segments"].([]map[string]any), map[string]any{
+			"start": l.Start, "end": l.End, "text": l.Text, "source": "hub",
+		})
+	}
+	hubRaw, _ := json.MarshalIndent(hub, "", "  ")
+	if _, _, err := base.AuxWrite(ctx, hubSpeakerID, "hub_segments.json", append(hubRaw, '\n'), "", true); err != nil {
+		t.Fatalf("seed hub segments: %v", err)
+	}
+
+	wrapped.failFile, wrapped.failErr = "hub_segments.json", unavail
+	req := standardImport("run-transient-hub-err")
+	changed, err := svc.ImportSpeakerTurns(ctx, hubSpeakerID, req)
+	if !errors.Is(err, unavail) || changed {
+		t.Fatalf("ImportSpeakerTurns during hub_segments failure = (changed=%v, err=%v), want (false, %v)", changed, err, unavail)
+	}
+	// Nothing should have been committed while hub_segments.json was unreadable.
+	wrapped.failErr = nil
+	if d, derr := svc.SpeakerDetail(ctx, hubSpeakerID); derr != nil || d != nil {
+		t.Fatalf("SpeakerDetail after failed import = (%+v, %v), want (nil, nil)", d, derr)
+	}
+	// Retrying the same run once the read recovers succeeds with accurate stats and quality.
+	changed, err = svc.ImportSpeakerTurns(ctx, hubSpeakerID, req)
+	if err != nil || !changed {
+		t.Fatalf("retry ImportSpeakerTurns = (changed=%v, err=%v), want (true, nil)", changed, err)
+	}
+	d, err := svc.SpeakerDetail(ctx, hubSpeakerID)
+	if err != nil || d == nil {
+		t.Fatalf("SpeakerDetail after recovery = (%+v, %v)", d, err)
+	}
+	if d.State != "ready" || d.Quality != "ok" || len(d.People) != 2 || d.People[0].Lines != 2 || d.People[1].Lines != 1 {
+		t.Fatalf("recovered SpeakerDetail = %+v, want ready/ok with 2 and 1 lines", d)
+	}
+}

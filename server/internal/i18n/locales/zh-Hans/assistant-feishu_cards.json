@@ -298,6 +298,7 @@
   "sensitive_card_title": "内容含敏感信息",
   "sensitive_card_tag": "敏感",
   "sensitive_card_notice": "内容含敏感信息，请到 Persona/App 查看",
+  "sensitive_redacted_note": "已自动脱敏部分敏感信息以便在飞书发送，完整原文请到 Persona 查看。",
   "sender_section_title": "发送身份",
   "sender_default_tag": "默认",
   "sender_unavailable_tag": "不可用",

@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/node/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
-	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
@@ -96,8 +96,8 @@ func (localWorkspaceHost) DesktopLauncher(launcher string) bool {
 }
 
 func (localWorkspaceHost) StartFailed(err error) bool { return startFailedForSure(err) }
-func (h localWorkspaceHost) LaunchStopped(ctx context.Context, root, id string, confirmed bool) bool {
-	return h.n.workspaceLaunchStopped(ctx, root, id, confirmed)
+func (h localWorkspaceHost) LaunchStopped(ctx context.Context, root, id string, confirmed, releasingTask bool) bool {
+	return h.n.workspaceLaunchStopped(ctx, root, id, confirmed, releasingTask)
 }
 
 func (h localWorkspaceHost) GitCall(ctx context.Context, verb string, params json.RawMessage) (any, error) {
@@ -162,11 +162,11 @@ type launchInventory struct {
 	root string
 }
 
-func (n *Node) workspaceLaunchStopped(ctx context.Context, root, id string, confirmedStarted bool) bool {
+func (n *Node) workspaceLaunchStopped(ctx context.Context, root, id string, confirmedStarted, releasingTask bool) bool {
 	e := launchInventory{n, root}
 	h, _, known := n.runtimes.belongs(id)
 	if !known && !runtimeSessionID(id) {
-		return e.terminalLaunchStopped(ctx, id, confirmedStarted)
+		return e.terminalLaunchStopped(ctx, id, confirmedStarted, releasingTask)
 	}
 	if err := n.refreshHostInventory(ctx, true); err != nil && !errors.Is(err, errNoHost) {
 		return false
@@ -284,7 +284,7 @@ func (e launchInventory) unregisteredRuntimeLaunchStopped(ctx context.Context, i
 	return !n.runtimeSessionLocallyHeld(id)
 }
 
-func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, confirmedStarted bool) bool {
+func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, confirmedStarted, releasingTask bool) bool {
 	n := e.n
 	if err := n.refreshHostInventory(ctx, true); err != nil {
 		return false
@@ -293,11 +293,12 @@ func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, c
 	if st, ok := n.state.get(id); ok && st.StopCause != proto.StopUnknown {
 		stoppedAt = st.StopCauseAt
 	}
-	if n.restarting(id) || n.startingSessionAfter(id, stoppedAt) {
+	held, recent := n.startingSessionAfter(id, stoppedAt)
+	if n.restarting(id) || held {
 		return false
 	}
 	if n.stopCause(id) != proto.StopUnknown {
-		return true
+		return !recent
 	}
 	for _, s := range n.sessionList(ctx, false) {
 		if s.SessionID != id {
@@ -306,20 +307,27 @@ func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, c
 		if s.Starting || !e.launchMatchesWorkspace(s.Cwd) {
 			return false
 		}
+		// A short stage can finish inside the initial start window. Require the
+		// recorded session, stopped history and a fresh check for another writer.
+		if recent {
+			return releasingTask && confirmedStarted && s.SourceKind == "codex_history" && s.Status == proto.StatusOffline &&
+				s.ReadOnlyReason == stoppedReason && n.execution().ObserveIdle(ctx, id, func(ctx context.Context) bool {
+				src, ok := n.codexSource(id)
+				if !ok || n.resumePending(id) || !n.codexThreadUnheld(ctx, id, src) {
+					return false
+				}
+				held, _ := n.startingSessionAfter(id, stoppedAt)
+				return !held && !n.restarting(id) && n.recordsLoaded() &&
+					!n.uncertainResumes.settling(id, time.Now()) && !n.resumePending(id) && n.codexResumable(ctx, id)
+			})
+		}
 		if s.Status == proto.StatusInterrupted {
 			return true
 		}
-		if s.Status == proto.StatusOffline {
-			if s.ReadOnlyReason == stoppedReason || s.Archived || s.StartError != "" {
-				return true
-			}
-			if s.SourceKind == "codex_app_server" && !n.codexLoaded(id) && !n.startingSession(id) && !n.restarting(id) {
-				return true
-			}
-		}
-		return false
+		return s.Status == proto.StatusOffline && (s.ReadOnlyReason == stoppedReason || s.Archived || s.StartError != "" ||
+			s.SourceKind == "codex_app_server" && !n.codexLoaded(id) && !n.startingSession(id) && !n.restarting(id))
 	}
-	if !confirmedStarted || !n.recordsLoaded() || n.startingSession(id) ||
+	if recent || !confirmedStarted || !n.recordsLoaded() || n.startingSession(id) ||
 		n.runtimes.transcriptOf(id) != "" || n.desktopSession(id) {
 		return false
 	}
@@ -337,7 +345,11 @@ func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, c
 	if _, ok := n.codexSource(id); ok {
 		return false
 	}
-	switch rpcNotFoundReason(n.readErr(id, err)) {
+	var missing noTranscript
+	if !errors.As(err, &missing) {
+		return false
+	}
+	switch n.readReason(id, missing.id) {
 	case proto.NotFoundUnknownSession:
 		return true
 	case proto.NotFoundNoTranscript:
@@ -350,26 +362,12 @@ func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, c
 	return false
 }
 
-func rpcNotFoundReason(err error) string {
-	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != codeNotFound || len(re.Data) == 0 {
-		return ""
-	}
-	var data struct {
-		Reason string `json:"reason"`
-	}
-	if json.Unmarshal(re.Data, &data) != nil {
-		return ""
-	}
-	return data.Reason
-}
-
 func (n *Node) workspaceTerminalIn(root string) bool {
 	root = realPath(root)
 	var paths []string
 	n.mu.Lock()
-	for _, layout := range n.layouts {
-		for _, pane := range layout.panes {
+	for _, layout := range n.hostBook.Layouts() {
+		for pane := range layout.Panes() {
 			if pane.PaneID != "" {
 				paths = append(paths, pane.Cwd, pane.ForegroundCwd)
 			}

@@ -8,9 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
+
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+}
 
 type createArgs struct {
 	Name            string `json:"name"`
@@ -130,6 +140,15 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 		return "", err
 	}
 	cl, hub, receipts := a.snapshot()
+	if receipts == nil {
+		return "", errors.New("Shortcut write store is not initialized")
+	}
+	onCommitted := func() {
+		a.recordFor(cl, nil)
+		if hub != nil {
+			_ = hub.Invalidate(pageUI)
+		}
+	}
 	var preflight func() error
 	var fn func() (string, error)
 	var keyArgs any
@@ -147,7 +166,7 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 		preflight = func() error {
 			me, err := cl.member(ctx)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cl, err)
 				return err
 			}
 			if !validOwnerID(me.ID) {
@@ -155,7 +174,7 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 			}
 			workflows, err := cl.workflows(ctx)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cl, err)
 				return err
 			}
 			if !validState(workflows, 0, in.WorkflowStateID) {
@@ -165,11 +184,14 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 			return nil
 		}
 		fn = func() (string, error) {
-			item, err := cl.createStory(ctx, in.Name, in.Description, in.StoryType, in.Deadline, in.WorkflowStateID, ownerID)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			item, err := cl.createStory(writeCtx, in.Name, in.Description, in.StoryType, in.Deadline, in.WorkflowStateID, ownerID)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cl, err)
 				return "", err
 			}
+			onCommitted()
 			return fmt.Sprintf("Created Shortcut story #%d: %s", item.ID, clipText(item.Name, maxNameChars)), nil
 		}
 	case "shortcut_update_story_state":
@@ -184,7 +206,7 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 		preflight = func() error {
 			item, err := cl.story(ctx, in.StoryID)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cl, err)
 				return err
 			}
 			if item.WorkflowID <= 0 {
@@ -192,7 +214,7 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 			}
 			workflows, err := cl.workflows(ctx)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cl, err)
 				return err
 			}
 			if !validState(workflows, item.WorkflowID, in.WorkflowStateID) {
@@ -201,10 +223,13 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 			return nil
 		}
 		fn = func() (string, error) {
-			if _, err := cl.updateStoryState(ctx, in.StoryID, in.WorkflowStateID); err != nil {
-				a.record(err)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if _, err := cl.updateStoryState(writeCtx, in.StoryID, in.WorkflowStateID); err != nil {
+				a.recordFor(cl, err)
 				return "", err
 			}
+			onCommitted()
 			return fmt.Sprintf("Moved Shortcut story #%d to state %d", in.StoryID, in.WorkflowStateID), nil
 		}
 	default:
@@ -214,15 +239,9 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 	if err != nil {
 		return "", err
 	}
-	text, replayed, err := receipts.commitWithKeys(ctx, requestID, key, legacyKey, preflight, fn)
+	text, _, err := receipts.commitWithKeys(ctx, requestID, key, legacyKey, preflight, fn)
 	if err != nil {
 		return "", err
-	}
-	if !replayed {
-		a.record(nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
-		}
 	}
 	return text, nil
 }

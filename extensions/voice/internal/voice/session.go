@@ -402,11 +402,10 @@ func (c *conversation) begin() error {
 		return err
 	}
 	p, model, err := c.pl.cat.resolve(c.ctx, start.Model)
-	gone := errors.Is(err, errNoProvider)
-	if gone {
-		// The app's model is of an upstream no longer configured (its address cleared, hub.json changed): the default
-		// one, rather than no conversation.
-		p, model, err = c.pl.cat.resolve(c.ctx, "")
+	if errors.Is(err, errNoProvider) && strings.TrimSpace(start.Model) != "" {
+		// The chosen upstream is no longer configured. Never fall back to the default provider: that may be another
+		// service and would send the caller's audio there without authorization. End the call before connecting.
+		return &codedError{code: codeModelUnavailable, msg: "选的模型 " + start.Model + " 对应的语音服务已经不可用，请重新选择服务"}
 	}
 	if err != nil {
 		return err
@@ -447,7 +446,7 @@ func (c *conversation) begin() error {
 		c.tts = ttsBridgeInst
 		c.ttsOutRate = ttsOutRate
 		c.voice = resolvedVoice
-	} else if voicePattern.MatchString(start.Voice) && !gone { // a voice of the other upstream's may not exist here
+	} else if voicePattern.MatchString(start.Voice) {
 		c.voice = start.Voice
 	}
 	c.avatarBeginLocked() // in parallel with the upstream's connect (avatar_stage.go)
@@ -455,10 +454,6 @@ func (c *conversation) begin() error {
 	c.logStart(&start, p)
 	if err := c.connect(false); err != nil {
 		return err
-	}
-	if gone {
-		c.logf("model %q is gone: %s instead", start.Model, c.modelID)
-		c.failCode(codeModelUnavailable, "选的模型 "+start.Model+" 已经不在了，这次用默认模型 "+c.modelID, false)
 	}
 	return nil
 }
@@ -573,9 +568,6 @@ func (c *conversation) bind(ctx context.Context) func() (online bool, err error)
 			}
 			c.mu.Lock()
 			c.target, c.snap = p.target, p.snap
-			if c.meeting != nil && len(p.artifacts) > 0 && len(c.meeting.artifacts) == 0 {
-				c.meeting.artifacts = p.artifacts
-			}
 			if c.outboundCall != nil && c.outboundCall.packet == nil && p.packet != nil {
 				c.outboundCall.packet = p.packet
 			}

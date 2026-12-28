@@ -15,10 +15,11 @@ import kotlinx.serialization.encoding.Encoder
 /**
  * Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do:
  * agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs;
- * computer_offline, its computer is not connected; target_unresolved, its computer, folder, launcher or role steps
- * could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its
- * generic sentence. A value this app does not know decodes to Unknown with the raw value, and encodes back as it
- * came.
+ * computer_offline, its computer is not connected; launch_failed, its computer is online but resolving or verifying
+ * the launch configuration failed (e.g. unhealthy launcher, missing model, or preflight drift); target_unresolved,
+ * its computer, folder, launcher or role steps could not be settled before the start. Closed: a client decodes a
+ * value a newer hub sends as unknown and shows its generic sentence. A value this app does not know decodes to
+ * Unknown with the raw value, and encodes back as it came.
  */
 @Serializable(with = PlanUnverifiedCauseSerializer::class)
 sealed interface PlanUnverifiedCause {
@@ -26,17 +27,19 @@ sealed interface PlanUnverifiedCause {
 
     data object AgentUnknown : PlanUnverifiedCause { override val raw: String = "agent_unknown" }
     data object ComputerOffline : PlanUnverifiedCause { override val raw: String = "computer_offline" }
+    data object LaunchFailed : PlanUnverifiedCause { override val raw: String = "launch_failed" }
     data object TargetUnresolved : PlanUnverifiedCause { override val raw: String = "target_unresolved" }
 
     /** A value this app does not know, kept as it came. */
     data class Unknown(override val raw: String) : PlanUnverifiedCause
 
     companion object {
-        val ALL: List<PlanUnverifiedCause> = listOf(PlanUnverifiedCause.AgentUnknown, PlanUnverifiedCause.ComputerOffline, PlanUnverifiedCause.TargetUnresolved)
+        val ALL: List<PlanUnverifiedCause> = listOf(PlanUnverifiedCause.AgentUnknown, PlanUnverifiedCause.ComputerOffline, PlanUnverifiedCause.LaunchFailed, PlanUnverifiedCause.TargetUnresolved)
 
         fun of(raw: String): PlanUnverifiedCause = when (raw) {
             "agent_unknown" -> PlanUnverifiedCause.AgentUnknown
             "computer_offline" -> PlanUnverifiedCause.ComputerOffline
+            "launch_failed" -> PlanUnverifiedCause.LaunchFailed
             "target_unresolved" -> PlanUnverifiedCause.TargetUnresolved
             else -> PlanUnverifiedCause.Unknown(raw)
         }
@@ -84,6 +87,10 @@ data class TaskPermissionPreview(
      * Why a row whose reason is unverified could not be verified; omitted for any other reason.
      */
     @SerialName("unverified_cause") val unverifiedCause: PlanUnverifiedCause? = null,
+    /**
+     * Short sanitized diagnostic when reason is unverified and unverified_cause is launch_failed; omitted otherwise.
+     */
+    @SerialName("unverified_detail") val unverifiedDetail: String? = null,
     /**
      * True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell
      * wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may

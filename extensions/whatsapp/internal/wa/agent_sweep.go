@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 const (
@@ -1175,18 +1177,146 @@ func (a *agentRunner) captureWaitBaseline(ctx context.Context, run *AgentRun) {
 	}
 }
 
-// openTodoSessions returns the set of conversation session IDs that currently own at least one open task to-do
-// (matched by origin or supervision.supervisor, matching server/internal/assistant/todos.go).
-func (a *agentRunner) openTodoSessions(ctx context.Context) map[string]bool {
-	if a.hub == nil {
-		return nil
+// hubTaskRow is one flat row of GET /api/v1/tasks. The list projection leaves supervision
+// review state out; that is read on demand for a task this sweep can relate to.
+type hubTaskRow struct {
+	ID          string     `json:"id"`
+	Origin      string     `json:"origin"`
+	Supervisor  string     `json:"supervisor"`
+	DoneAt      *time.Time `json:"done_at"`
+	CancelledAt *time.Time `json:"cancelled_at"`
+}
+
+type hubTaskPage struct {
+	Tasks      []hubTaskRow `json:"tasks"`
+	NextCursor string       `json:"next_cursor"`
+}
+
+type hubTaskDetail struct {
+	Task struct {
+		Supervision *struct {
+			State string `json:"state"`
+		} `json:"supervision"`
+	} `json:"task"`
+}
+
+// taskListLimit is the hub's maximum page size.
+const taskListLimit = "200"
+
+// openTodoSessions returns the session IDs that currently own an open task relevant to the
+// sessions this sweep runs for, and whether every relevant task detail was read. The Core Tasks
+// domain is read with include=owner_rows so standalone concerns and ask rows stay visible exactly
+// as the mixed /todos ledger showed them; a peer that does not honor the marker, or whose task
+// route never reached a handler, gets one strict legacy /todos read. A detail failure leaves
+// complete=false: the caller falls back to session state and must not cache that session as
+// having no open task. A task that disappears between the list and its detail (404) is ended.
+func (a *agentRunner) openTodoSessions(ctx context.Context, involved map[string]bool) (open map[string]bool, complete bool) {
+	if a.hub == nil || len(involved) == 0 {
+		return map[string]bool{}, true
 	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	q := url.Values{
+		"filter":  {"active"},
+		"limit":   {taskListLimit},
+		"include": {ext.TaskIncludeOwnerRows},
+	}
+	var page hubTaskPage
+	_, header, err := a.hub.callWithHeaders(cctx, http.MethodGet, "/api/v1/tasks", nil, q, &page)
+	if err != nil {
+		var he *hubError
+		if errors.As(err, &he) && ext.ExtensionRouteAbsent(he.status, he.code, he.text, he.body) {
+			return a.legacyOpenTodoSessions(ctx), true
+		}
+		if !errors.As(err, &he) || (he.status != http.StatusNotFound && he.status != http.StatusForbidden) {
+			a.logf("whatsapp agent: read open tasks (falling back to session state): %s", safeHubMessage(err))
+		}
+		return nil, false
+	}
+	if header.Get(ext.TaskOwnerRowsHeader) != "1" {
+		// The peer ignored include=owner_rows and answered the default-pure set: the mixed ledger
+		// is the only complete answer, so read it once.
+		return a.legacyOpenTodoSessions(ctx), true
+	}
+
+	tasks := make([]hubTaskRow, 0, len(page.Tasks))
+	for {
+		tasks = append(tasks, page.Tasks...)
+		if page.NextCursor == "" {
+			break
+		}
+		q.Set("cursor", page.NextCursor)
+		var next hubTaskPage
+		_, nextHeader, err := a.hub.callWithHeaders(cctx, http.MethodGet, "/api/v1/tasks", nil, q, &next)
+		if err != nil {
+			// The route answered the first page; a later page failure is a transport/business
+			// error, never a reason to replay the legacy ledger.
+			var he *hubError
+			if !errors.As(err, &he) || (he.status != http.StatusNotFound && he.status != http.StatusForbidden) {
+				a.logf("whatsapp agent: page open tasks (falling back to session state): %s", safeHubMessage(err))
+			}
+			return nil, false
+		}
+		if nextHeader.Get(ext.TaskOwnerRowsHeader) != "1" {
+			return a.legacyOpenTodoSessions(ctx), true
+		}
+		page = next
+	}
+
+	open = map[string]bool{}
+	complete = true
+	for _, t := range tasks {
+		if t.DoneAt != nil || t.CancelledAt != nil {
+			continue
+		}
+		origin := strings.TrimSpace(t.Origin)
+		supervisor := strings.TrimSpace(t.Supervisor)
+		originIn := origin != "" && involved[origin]
+		supervisorIn := supervisor != "" && involved[supervisor]
+		if !originIn && !supervisorIn {
+			continue
+		}
+		// A supervised task whose review has ended holds neither session, as on the legacy ledger.
+		// The list projection omits that state.
+		if supervisor != "" {
+			state := ""
+			var detail hubTaskDetail
+			if _, err := a.hub.callWithStatus(cctx, http.MethodGet, "/api/v1/tasks/"+url.PathEscape(t.ID), nil, &detail); err != nil {
+				var he *hubError
+				if errors.As(err, &he) && he.status == http.StatusNotFound {
+					continue // gone between list and detail: ended, so neither session waits on it
+				}
+				complete = false
+				supervisorIn = false // state unverified: fall back to session state
+				a.logf("whatsapp agent: read task supervision (falling back to session state): %s", safeHubMessage(err))
+			} else if detail.Task.Supervision != nil {
+				state = strings.TrimSpace(detail.Task.Supervision.State)
+			}
+			switch state {
+			case "accepted", "cancelled", "timed_out":
+				continue
+			}
+		}
+		if originIn {
+			open[origin] = true
+		}
+		if supervisorIn {
+			open[supervisor] = true
+		}
+	}
+	return open, complete
+}
+
+// legacyOpenTodoSessions reads the mixed /api/v1/todos ledger once for a peer without the strict
+// task contract. It keeps the original behavior, including its supervision-state filter.
+func (a *agentRunner) legacyOpenTodoSessions(ctx context.Context) map[string]bool {
 	var list struct {
 		Todos []hubTodo `json:"todos"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	err := a.hub.call(cctx, http.MethodGet, "/api/v1/todos", url.Values{"closed_limit": {"1"}}, &list)
-	cancel()
 	if err != nil {
 		var he *hubError
 		if !errors.As(err, &he) || (he.status != http.StatusNotFound && he.status != http.StatusForbidden) {
@@ -1476,6 +1606,15 @@ func (a *agentRunner) sweep(ctx context.Context, now time.Time) {
 		}
 	}
 
+	// Only non-main runs consult the open-task gate; their session IDs bound the
+	// per-task detail reads so the sweep does not hydrate every task.
+	involvedSessions := map[string]bool{}
+	for _, r := range running {
+		if r.SessionID != "" && !r.MainSession {
+			involvedSessions[r.SessionID] = true
+		}
+	}
+
 	todosFetched := false
 	hasOpenTodos := func(r *AgentRun, sess hubSession) bool {
 		if r.SessionID == "" {
@@ -1497,14 +1636,21 @@ func (a *agentRunner) sweep(ctx context.Context, now time.Time) {
 		cached := a.todoCache[r.SessionID]
 		a.mu.Unlock()
 		if refresh {
-			fetched := a.openTodoSessions(ctx)
+			fetched, complete := a.openTodoSessions(ctx, involvedSessions)
 			a.mu.Lock()
 			if a.isAccountGenLocked(gen) {
-				a.todoCache = fetched
+				if complete {
+					a.todoCache = fetched
+				}
+				// Throttle the next read even when incomplete, but keep the previous
+				// authoritative cache: a failed detail read is not "no open task".
 				a.todoReadAt = now
 			}
 			a.mu.Unlock()
 			todosFetched = true
+			if fetched == nil {
+				return false
+			}
 			return fetched[r.SessionID]
 		}
 		return cached

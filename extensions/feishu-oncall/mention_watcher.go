@@ -683,8 +683,17 @@ db_path = sys.argv[2]
 uri = "file:" + quote(db_path, safe="/") + "?mode=ro"
 conn = sqlite3.connect(uri, uri=True, timeout=2.0)
 # Bound each SQLite row before Python materializes any text or blob.
-conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 256 * 1024)
+# Connection.setlimit exists on Python 3.11+; bounded() below also caps
+# selected values for older interpreters.
+if hasattr(conn, "setlimit"):
+    conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 256 * 1024)
 cur = conn.cursor()
+
+def bounded(expr):
+    return "CASE WHEN typeof(" + expr + ")= 'blob' THEN X'00' ELSE substr(" + expr + ",1,65537) END"
+
+def bounded_cols(cols):
+    return ", ".join(bounded(c) for c in cols)
 
 def checked(rows):
     for row in rows:
@@ -699,21 +708,22 @@ if op == "max_id":
 elif op == "after":
     after_id = int(sys.argv[3])
     limit = min(100, max(1, int(sys.argv[4])))
-    sql = """
-    SELECT m.id, COALESCE(m.msg_id,''), COALESCE(m.chat_id,''),
-           COALESCE(NULLIF(m.chat_name,''), c.name, ''),
-           COALESCE(m.chat_type, c.chat_type, 0),
-           COALESCE(m.sender_id,''), COALESCE(m.sender_name,''),
-           COALESCE(m.msg_type, 0), COALESCE(m.msg_type_name,''),
-           COALESCE(m.content,''), COALESCE(m.content_data,''),
-           COALESCE(m.create_time, 0),
-           COALESCE(m.root_id,''), COALESCE(m.parent_id,''), COALESCE(m.anchor,'')
-    FROM messages m
-    LEFT JOIN chats c ON c.chat_id = m.chat_id
-    WHERE m.id > ? AND m.recalled_at IS NULL
-    ORDER BY m.id ASC
-    LIMIT ?
-    """
+    cols = [
+        "COALESCE(m.id,0)", "COALESCE(m.msg_id,'')", "COALESCE(m.chat_id,'')",
+        "COALESCE(NULLIF(m.chat_name,''), c.name, '')",
+        "COALESCE(m.chat_type, c.chat_type, 0)",
+        "COALESCE(m.sender_id,'')", "COALESCE(m.sender_name,'')",
+        "COALESCE(m.msg_type, 0)", "COALESCE(m.msg_type_name,'')",
+        "COALESCE(m.content,'')", "COALESCE(m.content_data,'')",
+        "COALESCE(m.create_time, 0)",
+        "COALESCE(m.root_id,'')", "COALESCE(m.parent_id,'')", "COALESCE(m.anchor,'')",
+    ]
+    sql = (
+        "SELECT " + bounded_cols(cols) + " FROM messages m "
+        "LEFT JOIN chats c ON c.chat_id = m.chat_id "
+        "WHERE m.id > ? AND m.recalled_at IS NULL "
+        "ORDER BY m.id ASC LIMIT ?"
+    )
     rows = checked(cur.execute(sql, (after_id, limit)))
     out = []
     for r in rows:
@@ -732,8 +742,9 @@ elif op == "subsequent":
     after_id = int(sys.argv[4])
     owner_id = sys.argv[5]
     bot_names = [x.lower() for x in json.loads(sys.argv[6]) if x]
+    cols = ["COALESCE(sender_id,'')", "COALESCE(sender_name,'')", "COALESCE(msg_type,0)"]
     rows = checked(cur.execute(
-        "SELECT COALESCE(sender_id,''), COALESCE(sender_name,''), COALESCE(msg_type,0) "
+        "SELECT " + bounded_cols(cols) + " "
         "FROM messages WHERE chat_id = ? AND id > ? AND recalled_at IS NULL ORDER BY id ASC LIMIT 50",
         (chat_id, after_id),
     ))
@@ -758,11 +769,13 @@ elif op == "subsequent":
 conn.close()
 `
 
+const maxArchiveOutputBytes = 16 << 20
+
 type archiveOutput struct{ buf bytes.Buffer }
 
 func (out *archiveOutput) Write(p []byte) (int, error) {
-	if out.buf.Len()+len(p) > 4<<20 {
-		return 0, errors.New("archive output exceeds 4 MiB")
+	if out.buf.Len()+len(p) > maxArchiveOutputBytes {
+		return 0, errors.New("archive output exceeds 16 MiB")
 	}
 	return out.buf.Write(p)
 }
@@ -776,7 +789,7 @@ func (r *sqlitePyReader) runQuery(ctx context.Context, args ...string) ([]byte, 
 	var stdout archiveOutput
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
-		return nil, errors.New("cannot read archive safely; check Python 3.11+, file permissions and size limits")
+		return nil, errors.New("cannot read archive safely; check Python 3, file permissions and size limits")
 	}
 	return bytes.TrimSpace(stdout.buf.Bytes()), nil
 }
@@ -1149,12 +1162,12 @@ func (b *cliFeishuBridge) DownloadMessageImage(ctx context.Context, messageID, f
 	)
 	cmd.Dir = destDir
 	cmd.Env = buildLarkSubprocessEnv()
-	var stdout bytes.Buffer
+	stdout := boundedOutput{max: maxLarkResponseBytes}
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
 		return "", errLarkFailed
 	}
-	savedPath := resolveSavedImagePath(destDir, fileKey, stdout.String())
+	savedPath := resolveSavedImagePath(destDir, fileKey, stdout.buf.String())
 	if savedPath == "" {
 		return "", errors.New("download failed. Check attachment permissions")
 	}
@@ -1195,7 +1208,7 @@ func resolveSavedImagePath(destDir, fileKey, stdout string) string {
 		if !strings.HasPrefix(abs, absDir+string(filepath.Separator)) && abs != absDir {
 			return ""
 		}
-		if st, err := os.Stat(abs); err == nil && !st.IsDir() {
+		if st, err := os.Lstat(abs); err == nil && st.Mode().IsRegular() {
 			return abs
 		}
 		return ""
@@ -1405,12 +1418,25 @@ func downloadFeishuImages(ctx context.Context, bridge feishuBridge, rootDir, sub
 	if strings.TrimSpace(rootDir) == "" {
 		rootDir = defaultAttachmentsRoot()
 	}
+	if !noAttachmentSymlinksWithin(rootDir, rootDir) {
+		return nil, []string{"unsafe_attachment_root"}
+	}
 	_ = pruneOldAttachments(rootDir, attachmentRetention, time.Now())
 	destDir := filepath.Join(rootDir, sanitizeAttachmentSegment(subdirKey))
+	if !noAttachmentSymlinksWithin(rootDir, destDir) {
+		return nil, []string{"unsafe_attachment_path"}
+	}
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return nil, []string{fmt.Sprintf("mkdir:%v", err)}
 	}
-	absDir, err := filepath.Abs(destDir)
+	batchDir, err := os.MkdirTemp(destDir, "batch-")
+	if err != nil {
+		return nil, []string{fmt.Sprintf("mkdirtemp:%v", err)}
+	}
+	if !noAttachmentSymlinksWithin(rootDir, batchDir) {
+		return nil, []string{"unsafe_attachment_path"}
+	}
+	absDir, err := filepath.Abs(batchDir)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("abs:%v", err)}
 	}
@@ -1434,12 +1460,16 @@ func downloadFeishuImages(ctx context.Context, bridge feishuBridge, rootDir, sub
 			continue
 		}
 		absPath, absErr := filepath.Abs(p)
-		if absErr != nil || (!strings.HasPrefix(absPath, absDir+string(filepath.Separator)) && absPath != absDir) {
+		if absErr != nil || (!strings.HasPrefix(absPath, absDir+string(filepath.Separator)) && absPath != absDir) || !noAttachmentSymlinksWithin(rootDir, absPath) {
 			errs = append(errs, fmt.Sprintf("%s:invalid_path", key))
 			continue
 		}
-		st, statErr := os.Stat(absPath)
-		if statErr != nil || st.IsDir() || st.Size() <= 0 {
+		st, statErr := os.Lstat(absPath)
+		if statErr != nil || !st.Mode().IsRegular() {
+			errs = append(errs, fmt.Sprintf("%s:invalid_path", key))
+			continue
+		}
+		if st.Size() <= 0 {
 			_ = os.Remove(absPath)
 			errs = append(errs, fmt.Sprintf("%s:empty_or_missing", key))
 			continue

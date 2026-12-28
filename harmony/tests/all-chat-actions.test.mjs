@@ -105,3 +105,19 @@ test('pin route errors map cleanly without corrupting local pin state',async()=>
   assert.equal(s.model.notice,'result_unknown');
   assert.equal(s.model.isPinnedConversation(s.target()),false);
 });
+test('pinning a grouped resident chat atomically strips its sidebar group tag and moves it to Pinned',async()=>{
+  const s=await setup(()=>({ok:true}),['direction_sessions'],{
+    leaders:['lead','inbox-item'],
+    pinned_conversations:[{conversation_id:'lead',machine_id:'studio'}],
+    conversation_groups:[{tag:'Work',color:'blue'}]
+  });
+  s.rows[2]=conversation('inbox-item','studio',{tags:['Work','keep']});
+  s.client.conversations=s.rows;
+  const groupedTarget=new ChatActionTarget(s.client,s.rows[2]);
+  assert.equal(s.model.isPinnedConversation(groupedTarget),false);
+  assert.equal(s.model.canPinConversation(groupedTarget),true);
+  assert.equal(await s.model.pinConversation(groupedTarget),true);
+  assert.equal(s.model.isPinnedConversation(groupedTarget),true);
+  assert.deepEqual(s.client.conversations[2].readData().tags,['keep']);
+});
+

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,9 +37,8 @@ var (
 	errServer            = errors.New("Anytype returned an unexpected response")
 	errOversizedResponse = errors.New("Anytype returned an oversized response")
 
-	bearerSecretRe   = regexp.MustCompile(`(?i)\bBearer\s+\S+`)
-	basicSecretRe    = regexp.MustCompile(`(?i)\bBasic\s+\S+`)
-	urlCredentialsRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@"']+(@)`)
+	bearerSecretRe = regexp.MustCompile(`(?i)\bBearer\s+\S+`)
+	basicSecretRe  = regexp.MustCompile(`(?i)\bBasic\s+\S+`)
 )
 
 type searchRequest struct {
@@ -76,13 +76,73 @@ func validAPIKey(token string) bool {
 	return true
 }
 
+func redactURLUserinfo(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		idx := strings.Index(text[i:], "://")
+		if idx < 0 {
+			out.WriteString(text[i:])
+			break
+		}
+		authStart := i + idx + 3
+		out.WriteString(text[i:authStart])
+		rest := text[authStart:]
+		end := 0
+		for end < len(rest) {
+			b := rest[end]
+			if b == '/' || b == '?' || b == '#' || b == ' ' || b == '\t' || b == '\r' || b == '\n' ||
+				b == '"' || b == '\'' || b == ')' || b == ']' || b == '>' || b == ',' || b == ';' {
+				break
+			}
+			if b == ':' && strings.HasPrefix(rest[end:], "://") {
+				for end > 0 {
+					p := rest[end-1]
+					if (p >= 'a' && p <= 'z') || (p >= 'A' && p <= 'Z') || (p >= '0' && p <= '9') || p == '+' || p == '-' || p == '.' {
+						end--
+					} else {
+						break
+					}
+				}
+				break
+			}
+			end++
+		}
+		authority := rest[:end]
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			out.WriteString("[REDACTED]@")
+			out.WriteString(authority[at+1:])
+			i = authStart + end
+		} else {
+			i = authStart
+		}
+	}
+	return out.String()
+}
+
 func redactSecrets(text, token string) string {
 	if token != "" {
 		text = strings.ReplaceAll(text, token, "[REDACTED]")
+		if escaped := url.QueryEscape(token); escaped != token {
+			text = strings.ReplaceAll(text, escaped, "[REDACTED]")
+		}
+	}
+	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		raw := strings.TrimSpace(os.Getenv(envKey))
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u != nil && u.User != nil {
+			if pass, ok := u.User.Password(); ok && pass != "" {
+				text = strings.ReplaceAll(text, pass, "[REDACTED]")
+				if escaped := url.QueryEscape(pass); escaped != pass {
+					text = strings.ReplaceAll(text, escaped, "[REDACTED]")
+				}
+			}
+		}
 	}
 	text = bearerSecretRe.ReplaceAllString(text, "Bearer [REDACTED]")
 	text = basicSecretRe.ReplaceAllString(text, "Basic [REDACTED]")
-	text = urlCredentialsRe.ReplaceAllString(text, "${1}[REDACTED]${2}")
+	text = redactURLUserinfo(text)
 	return sanitizeSingleLine(text)
 }
 
@@ -130,6 +190,9 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	httpClient := ext.CloneNoRedirectClient(c.http)
 	res, err := httpClient.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return sanitizeTransportError(ctx, err, c.token)
 	}
 	defer res.Body.Close()

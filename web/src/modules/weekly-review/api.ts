@@ -1,6 +1,6 @@
 // The weekly review's hub routes (docs/assistant/weekly-review.md "API"); their bodies are the generated wire types.
-import { useCallback, useEffect, useState } from "react";
-import { api, credentialOwner, errorText, isAbort } from "../../lib/api";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api, credentialOwner, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { integrationHref } from "../../lib/settings-href";
 import type { WeeklyReview, WeeklyReviewList, WeeklyReviewMeetingPick, WeeklyReviewSettings } from "../../lib/weekly-review-wire";
@@ -35,42 +35,73 @@ export const PREPARING_POLL_MS = 2000;
 
 /** One review, read again while the hub is still preparing it (the hub sends no event when it is ready). */
 export function useReview(id: string, pollPreparing = true, manager?: string): { review: WeeklyReview | null; error: string | null; reload: () => void; replace: (r: WeeklyReview) => void } {
-  const [loaded, setLoaded] = useState<{ id: string; review: WeeklyReview | null }>({ id, review: null });
-  const [failed, setFailed] = useState<{ id: string; error: string | null }>({ id, error: null });
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = `${owner}\0${id}\0${manager ?? ""}`;
+  const [loaded, setLoaded] = useState<{ scope: string; review: WeeklyReview | null }>({ scope, review: null });
+  const [failed, setFailed] = useState<{ scope: string; error: string | null }>({ scope, error: null });
   const [round, setRound] = useState(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const readSeqRef = useRef(0);
+
   useEffect(() => {
     let active = true;
     const ac = new AbortController();
-    const owner = credentialOwner();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const current = () => active && !ac.signal.aborted && credentialOwner() === owner;
+    const requestOwner = owner;
+    const seq = ++readSeqRef.current;
+    activeAbortRef.current = ac;
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    }
+    setLoaded((prev) => (prev.scope === scope ? prev : { scope, review: null }));
+    setFailed((prev) => (prev.scope === scope ? prev : { scope, error: null }));
+    const current = () =>
+      active && !ac.signal.aborted && readSeqRef.current === seq && credentialOwner() === requestOwner;
     const read = () => {
+      if (!current()) return;
       getReview(id, ac.signal, manager).then((r) => {
         if (!current()) return;
-        setLoaded({ id, review: r });
-        setFailed({ id, error: null });
-        if (pollPreparing && r.state === "preparing") timer = setTimeout(read, PREPARING_POLL_MS);
+        setLoaded({ scope, review: r });
+        setFailed({ scope, error: null });
+        if (pollPreparing && r.state === "preparing") {
+          timerRef.current = setTimeout(read, PREPARING_POLL_MS);
+        }
       }, (e: unknown) => {
-        if (current() && !isAbort(e)) setFailed({ id, error: errorText(e) });
+        if (current() && !isAbort(e)) setFailed({ scope, error: errorText(e) });
       });
     };
     read();
     return () => {
       active = false;
+      if (readSeqRef.current === seq) readSeqRef.current += 1;
       ac.abort();
-      if (timer !== undefined) clearTimeout(timer);
+      if (activeAbortRef.current === ac) activeAbortRef.current = null;
+      if (timerRef.current !== undefined) {
+        clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
     };
-  }, [id, pollPreparing, manager, round]);
+  }, [id, pollPreparing, manager, owner, scope, round]);
   const reload = useCallback(() => {
-    setFailed({ id, error: null });
+    setFailed({ scope, error: null });
     setRound((n) => n + 1);
-  }, [id]);
+  }, [scope]);
   const replace = useCallback((r: WeeklyReview) => {
-    setLoaded({ id, review: r });
-  }, [id]);
+    if (credentialOwner() !== owner) return;
+    readSeqRef.current += 1;
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    }
+    setLoaded({ scope, review: r });
+    setFailed({ scope, error: null });
+  }, [owner, scope]);
   return {
-    review: loaded.id === id ? loaded.review : null,
-    error: failed.id === id ? failed.error : null,
+    review: loaded.scope === scope ? loaded.review : null,
+    error: failed.scope === scope ? failed.error : null,
     reload,
     replace,
   };

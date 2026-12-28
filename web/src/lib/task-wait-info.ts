@@ -24,6 +24,16 @@ export interface TaskWait {
   handoff?: Parked["handoff"];
 }
 
+/** Whether a current wait is still in its window. An event-driven wait without a check-in time is active too; a sent
+ *  request that has reached its reminder age stays actionable, so the old deadline still gets its overdue treatment. */
+export function activeWaitState(todo: Todo, now = Date.now()): { held: boolean; until?: number } {
+  const wait = taskWait(todo, now);
+  if (!wait) return { held: false };
+  const until = wait.until ?? wait.wakeAt;
+  if (until !== undefined) return { held: until > now, until: until > now ? until : undefined };
+  return { held: !wait.canRemind };
+}
+
 function reminderDue(kind: TaskWait["kind"], contact: TodoWaitContact | undefined, now: number): boolean {
   const sent = timeMs(contact?.sent_at);
   return (kind === "person_reply" || kind === "merge_review") && !!contact?.request && !!waitSource(contact.url) &&

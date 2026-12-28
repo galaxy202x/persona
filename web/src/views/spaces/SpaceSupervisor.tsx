@@ -1,8 +1,9 @@
 // Audience: people choosing which conversation looks after the work in a space.
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { refreshDirectionTree } from "../../lib/direction-tree";
+import { onDefaultManager, onManagerChoice, shownManager } from "../../lib/manager-choice";
 import { href, onLinkClick } from "../../lib/router";
 import { refreshSpaceTrack, setSpaceSupervisor, type Track } from "../../lib/tracks";
 import type { Session } from "../../lib/types";
@@ -11,39 +12,91 @@ import { ListError } from "../../ui/ListError";
 import { conversationTitle } from "../assistant/conversations";
 import { SectionTitle } from "../assistant/parts";
 
+const spaceAuthScope = () => JSON.stringify([credentialOwner(), shownManager()]);
+const subscribeSpaceAuthScope = (listener: () => void) => {
+  const stops = [subscribeCredentialOwner(listener), onManagerChoice(listener), onDefaultManager(listener)];
+  return () => stops.forEach((stop) => stop());
+};
+
 export function SpaceSupervisor({ track, conversations, loadError, onReload }: {
   track: Track; conversations: Session[] | null; loadError: string; onReload: () => Promise<void>;
 }) {
   const field = useId();
+  const authScope = useSyncExternalStore(subscribeSpaceAuthScope, spaceAuthScope, spaceAuthScope);
+  const viewScope = JSON.stringify([track.slug, authScope]);
+  const [renderedScope, setRenderedScope] = useState(viewScope);
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ stage: "write" | "refresh"; id: string; original: string } | null>(null);
+
   const locked = useRef(false);
   const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const scopeEpochRef = useRef(0);
+  const authScopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(viewScope);
+  const activeAuthScopeRef = useRef(authScope);
+
+  if (renderedScope !== viewScope) {
+    setRenderedScope(viewScope);
+    setSelected("");
+    setBusy(false);
+    setFailure(null);
+  }
+
+  useLayoutEffect(() => {
+    if (activeAuthScopeRef.current !== authScope) {
+      activeAuthScopeRef.current = authScope;
+      authScopeEpochRef.current += 1;
+    }
+    if (activeScopeRef.current !== viewScope) {
+      activeScopeRef.current = viewScope;
+      scopeEpochRef.current += 1;
+      locked.current = false;
+    }
+  }, [authScope, viewScope]);
+
+  useLayoutEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      scopeEpochRef.current += 1;
+      locked.current = false;
+    };
+  }, []);
+
   const supervisor = track.supervisor;
   const current = conversations?.find((s) => s.session_id === supervisor?.conversation_id);
   const candidates = (conversations ?? []).filter((s) => !s.archived && s.session_id !== supervisor?.conversation_id);
   const route = supervisor ? { name: "track" as const, slug: track.slug, sid: supervisor.conversation_id } : undefined;
 
   const change = async (id: string, refreshOnly = false) => {
-    if (locked.current) return;
+    if (!alive.current || locked.current) return;
+    const targetSlug = track.slug;
+    const targetAuthScope = spaceAuthScope();
+    const scopeEpoch = scopeEpochRef.current;
+    const authEpoch = authScopeEpochRef.current;
     locked.current = true;
     setBusy(true);
     setFailure(null);
+    const sameAuthScope = () => spaceAuthScope() === targetAuthScope && (!alive.current || authScopeEpochRef.current === authEpoch);
+    const sameView = () => alive.current && scopeEpochRef.current === scopeEpoch && spaceAuthScope() === targetAuthScope;
     let written = refreshOnly;
     try {
-      if (!refreshOnly) await setSpaceSupervisor(track.slug, id);
+      if (!refreshOnly) await setSpaceSupervisor(targetSlug, id);
       written = true;
-      await refreshSpaceTrack(track.slug);
+      if (!sameAuthScope()) return;
+      await refreshSpaceTrack(targetSlug);
+      if (!sameAuthScope()) return;
       // This cache owns global progress; it must not mix spaces into sidebar directions.
       if (!await refreshDirectionTree({ force: true })) throw new Error(t("spaces.supervisor_refresh_failed"));
-      if (alive.current) setSelected("");
+      if (sameView()) setSelected("");
     } catch (e) {
-      if (alive.current) setFailure({ stage: written ? "refresh" : "write", id, original: errorText(e) });
+      if (sameView()) setFailure({ stage: written ? "refresh" : "write", id, original: errorText(e) });
     } finally {
-      locked.current = false;
-      if (alive.current) setBusy(false);
+      if (alive.current && scopeEpochRef.current === scopeEpoch) {
+        locked.current = false;
+        setBusy(false);
+      }
     }
   };
 

@@ -127,6 +127,7 @@ fun RemoteScreenWindow(
         controller.state.map { it.toRemoteScreenWindowSlice(boundMachineId, bundleFocusEpoch) }.distinctUntilChanged()
     }
     val slice by sliceFlow.collectAsState(initial = initialSlice)
+    val resolvedMachineId = slice.target?.machineId
     val palette = LocalSpatialPalette.current
     val hostContext = LocalContext.current
     // Bind this window to its originating hub generation (from the launch bundle, or the first
@@ -164,7 +165,11 @@ fun RemoteScreenWindow(
     val activeAttachGen = boundHubGen?.takeIf {
         it == slice.hubGeneration && slice.workspaceMode != WorkspaceMode.Unpaired && !focusExcluded
     }
-    val stableMachineId = boundMachineId ?: if (hubMismatched || focusExcluded) null else slice.target?.machineId
+    val stableMachineId = if (hubMismatched || focusExcluded) {
+        boundMachineId
+    } else {
+        resolvedMachineId ?: boundMachineId
+    }
     var attachedWindowId by remember(stableMachineId, activeAttachGen, boundFocusEpoch, bundleLayoutVersion, bundleLaunchToken, focusExcluded) {
         mutableStateOf<Long?>(null)
     }
@@ -923,24 +928,24 @@ fun RemoteScreenWindow(
                             checkingTextRes = R.string.spacepro_connecting_badge,
                             onPinStateChanged = { nextPin -> pinState = nextPin },
                             modifier = Modifier.fillMaxSize(),
-                        ) { expectedPin ->
+                        ) { webViewHubUrl, effectivePin ->
                             // Keep the active authenticated stream identity independent of display-name renames so
                             // authoritative machine renames update the native title without rebuilding the live WebView.
-                            val streamUrl = remember(hubUrl, effectiveTarget.machineId, activeRouteEpoch, reloadNonce) {
+                            val streamUrl = remember(webViewHubUrl, effectiveTarget.machineId, activeRouteEpoch, reloadNonce) {
                                 HubScreenPage.url(
-                                    hubBaseUrl = hubUrl,
+                                    hubBaseUrl = webViewHubUrl,
                                     machineId = effectiveTarget.machineId,
                                     machineName = effectiveTarget.machineName,
                                     reload = reloadNonce,
                                 )
                             }
-                            var handoff by remember(hubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
+                            var handoff by remember(webViewHubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
                                 mutableStateOf<WebViewBootstrapHandoff?>(null)
                             }
-                            var handoffFailed by remember(hubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
+                            var handoffFailed by remember(webViewHubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
                                 mutableStateOf(false)
                             }
-                            LaunchedEffect(hubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
+                            LaunchedEffect(hubUrl, webViewHubUrl, bearer, streamUrl, activeRouteEpoch, reloadNonce) {
                                 handoff = null
                                 handoffFailed = false
                                 val session = withContext(Dispatchers.IO) {
@@ -950,7 +955,7 @@ fun RemoteScreenWindow(
                                         forceRefresh = reloadNonce > 0,
                                     )
                                 }
-                                val created = session?.let { WebViewBootstrapHandoff.create(hubUrl, streamUrl, it) }
+                                val created = session?.let { WebViewBootstrapHandoff.create(webViewHubUrl, streamUrl, it) }
                                 if (created == null) {
                                     handoffFailed = true
                                 } else {
@@ -986,11 +991,11 @@ fun RemoteScreenWindow(
                                     )
                                 }
                                 else -> HubRemoteScreenWebView(
-                                    allowedHubUrl = hubUrl,
+                                    allowedHubUrl = webViewHubUrl,
                                     bootstrap = activeHandoff,
                                     viewOnly = effectiveTarget.viewOnly,
                                     phaseTakesKeys = effectiveTarget.phase.takesKeys,
-                                    hubFingerprint = expectedPin,
+                                    hubFingerprint = effectivePin,
                                     routeEpoch = activeRouteEpoch,
                                     reloadNonce = reloadNonce,
                                     page = page,
@@ -1346,7 +1351,10 @@ private fun HubRemoteScreenWebView(
                             onPageFinishedCallback = { v, url ->
                                 if (page.isCurrentWebView(v, capturedToken) &&
                                     url != null &&
-                                    url.startsWith("https://", ignoreCase = true) &&
+                                    (
+                                        url.startsWith("https://", ignoreCase = true) ||
+                                            HubScreenPage.isSameHubOrigin(url, allowedHubUrl)
+                                        ) &&
                                     !url.contains(HubScreenPage.BOOTSTRAP_PATH_PREFIX)
                                 ) {
                                     currentOnHttpsVerified()

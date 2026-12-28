@@ -53,7 +53,7 @@ func (h *Hub) admitWebBundleOwner(r *http.Request) (devicewire.Caller, error) {
 	p, authenticated := r.Context().Value(principalKey{}).(principal)
 	tok, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	issuer := h.hubID()
-	if !authenticated || p.Role != roleFull || !bearer || tok == "" || issuer == "" || h.isMember() {
+	if !authenticated || p.Role != roleFull || !bearer || tok == "" || issuer == "" || h.peerComponent().IsMember() {
 		return devicewire.Caller{}, db.ErrOwnerAdmission
 	}
 	var hash string
@@ -177,7 +177,7 @@ func webBundleBusError(err error) error {
 func (h *Hub) busWebBundleOwner(ctx context.Context, c *busConn, p extwire.WebBundleOwnerCommand) (extwire.WebBundleOwnerReply, error) {
 	manager := c.managerID()
 	v, ok := h.ext.webBundleOwnerProofs.Load(p.Proof)
-	if h.isMember() || !ok || v.(webBundleOwnerAdmission).ref.Manager != manager || !h.ext.webBundleOwnerProofs.CompareAndDelete(p.Proof, v) {
+	if h.peerComponent().IsMember() || !ok || v.(webBundleOwnerAdmission).ref.Manager != manager || !h.ext.webBundleOwnerProofs.CompareAndDelete(p.Proof, v) {
 		return extwire.WebBundleOwnerReply{}, webBundleBusError(db.ErrOwnerAdmission)
 	}
 	a := v.(webBundleOwnerAdmission)
@@ -202,7 +202,7 @@ func (h *Hub) busWebBundleOwner(ctx context.Context, c *busConn, p extwire.WebBu
 }
 
 func (h *Hub) busWebBundleUse(ctx context.Context, c *busConn, p extwire.WebBundleUse) (buswire.None, error) {
-	if h.isMember() || c.managerID() != p.Identity.Manager {
+	if h.peerComponent().IsMember() || c.managerID() != p.Identity.Manager {
 		return buswire.None{}, webBundleBusError(db.ErrOwnerAdmission)
 	}
 	s, err := h.webBundleLedger()

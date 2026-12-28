@@ -1,6 +1,6 @@
 {
   "name": "arXiv Research",
-  "description": "Search arXiv research papers in Persona: browse recent submissions or search by topic, read titles, authors, abstracts, and categories, and open original paper pages. Uses the official public Atom API without downloading attachments or executing paper content.",
+  "description": "Search recent submissions or find arXiv papers by topic. Read abstracts, check exact versions, open original paper pages and export selected BibTeX or CSL-JSON references. Uses the official public Atom API without downloading attachments or executing paper content.",
   "ui": {
     "papers": "arXiv Research"
   }

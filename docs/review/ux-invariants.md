@@ -56,6 +56,30 @@ fixed or stopped for maintainers, never waived. The super rules in `docs/SUPER_R
 - **U1 [P0] What you see is what you approve.** The permission preview revision must equal the
   permission revision actually applied. A stale, missing, unknown or mismatched revision refuses
   fail-closed and never approves silently; a single decision is recorded once and is never replayed.
+  `U1-V1` Full-Content Visibility: every outward card (`outward_write=true`, non-empty `editable_text`,
+  non-empty `message_preview`, or outward channels `message_send`, `larkx_send`, `larkx_send_dm`,
+  `larkx_edit`, `mail_send`, `collab_send`, `mcp_outward` and `larkcli`) must allow viewing the full
+  outgoing body (including edited text, target, mentions, attachments and quoted reply) in-card or
+  within one explicit expand before an irreversible Approve, Send or Confirm. `U1-V2` No Unseen Direct
+  Send: no entry surface (`notification`, `lockscreen`, `watch`, `siri`, `tray`, `inbox_draft`,
+  `inbox_suggestion`, `feed_message`, `agents_list`, `glass_needs_you`, `overview`, `spacepro`,
+  `xiaoyi_inline` or `feishu_card`) may offer one-tap Allow, Send or Confirm while the body is
+  truncated, folded or absent; direct-send surfaces require full-body visibility or an explicit
+  full-body confirmation dialog. `U1-V3` Single Preview Source of Truth: the server canonical
+  additive `message_preview` (`proto.ApprovalMessagePreview`) is the single source of truth for the
+  outgoing body; `summary` is title and context only and is never treated as the body; a missing
+  `message_preview` without `editable_text` on an outward card requires server
+  `requires_review=true`. `U1-V4` Edit and Revision Consistency: the displayed edited text equals the
+  submitted `edited_text` equals the applied body, `draft_sha256` and `approved_text_sha256` bind the
+  displayed text, and a stale, missing or unknown revision fails closed. `U1-V5` Explicit Truncation Gate: any
+  body truncation carries `truncated=true`, a `truncation_reason` of `transport_cap`, `preview_cap`,
+  `summary_cap` or `card_cap`, and `original_runes`; a truncated state blocks no-card send
+  (`outbound_user_confirm=off`), autonomous approval, quick Allow and direct Send. `U1-V6` Target,
+  Sender and Attachments Visibility: the target, sender identity (`sender_options` and
+  `default_sender`), mentions, attachment names and quoted reply preview must be visible with the
+  body, and `sender_options` forbids a silent default quick-allow. `U1-V7` Backward Compatibility:
+  every server extension is strictly additive (`omitempty`), legacy clients ignore unknown fields
+  while the existing `requires_review=true` enforces the fail-closed review floor.
 - **U2 [P0] Native approval cards and terminal screen cards are mutually exclusive.** The same
   request is shown on exactly one surface. A settled card (approved, denied, expired or superseded)
   never resurrects on the other surface or after reconnect.
@@ -178,4 +202,9 @@ production Server and client adoption and production trace emitters follow in Wa
 the Wave U8 PR 1 evidence is the shared contract fixture corpus `spec/fixtures/needs-you/u8/` with
 `scripts/test/test_needs_you_u8_fixtures.py` and the bounded L1 model
 `spec/formal/ux/needs-you/NeedsYouU8.tla` with its configs and reachability probes; production
-Server and client fixes follow in later U8 waves.
+Server and client fixes follow in later U8 waves. For the U1 outbound preview clauses `U1-V1`-`U1-V7`
+the Wave U1 PR 1 evidence is the shared cross-client contract fixture corpus
+`spec/fixtures/outbound-preview/u1/` with `scripts/test/test_outbound_preview_u1_fixtures.py` and the
+bounded L1 model `spec/formal/outboundpreview/OutboundPreviewU1.tla` with its configs, probes and
+fixture-model reference traces; the unified server preview and client adoption follow in later U1
+waves.

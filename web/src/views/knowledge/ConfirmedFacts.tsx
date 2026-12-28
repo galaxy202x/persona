@@ -1,6 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { api, enc, errorText } from "../../lib/api";
+import { api, enc } from "../../lib/api";
+import { plainErrorText } from "./plain-error";
 import { composing } from "../../lib/send-history";
 import type { KBUpdate } from "../../lib/kb";
 import { Button } from "../../ui/atoms";
@@ -46,7 +47,7 @@ export interface ConfirmedFactsDeps {
   subscribeScopeKey?: (listener: () => void) => () => void;
   /** Persist pinned confirmed facts (defaults to `PUT /kb/{kind}/{id}`). */
   savePinned?: (kind: string, id: string, pinned: string, auth: ConfirmedFactsAuth, signal: AbortSignal) => Promise<unknown> | void;
-  /** Format thrown save/refresh errors (defaults to `api.errorText`). */
+  /** Format thrown save/refresh errors (defaults to `plainErrorText`). */
   formatError?: (error: unknown) => string;
   /** Error observer invoked when save or readback fails in the active scope. */
   onError?: (message: string) => void;
@@ -68,11 +69,11 @@ export type ConfirmedFactsProps = {
 const noopSubscribe = () => () => {};
 
 function safeFormatError(fmt: ((error: unknown) => string) | undefined, error: unknown): string {
-  if (!fmt) return errorText(error);
+  if (!fmt) return plainErrorText(error);
   try {
     return fmt(error);
   } catch {
-    return errorText(error);
+    return plainErrorText(error);
   }
 }
 

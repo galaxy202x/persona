@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // TestUrgentCallOwnerQuote: owner_asked counts only the owner's own words in the conversation: not the assistant's, not
@@ -25,6 +26,7 @@ func TestUrgentCallOwnerQuote(t *testing.T) {
 		{"forwarded", proto.Item{Role: "user", Kind: proto.KindText, Text: quote, TS: now, Source: &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "x"}}, quote, false},
 		{"someone in a group", proto.Item{Role: "user", Kind: proto.KindText, Text: quote, TS: now, From: "Ann"}, quote, false},
 		{"older than a week", proto.Item{Role: "user", Kind: proto.KindText, Text: quote, TS: now.Add(-8 * 24 * time.Hour)}, quote, false},
+		{"why Persona refused", proto.Item{Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice, TS: now}, "没有执行", false},
 		{"not said", proto.Item{Role: "user", Kind: proto.KindText, Text: "今晚上线", TS: now}, quote, false},
 	} {
 		if got := ownerWrote([]proto.Item{c.item}, c.quote, now); got != c.want {

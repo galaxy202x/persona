@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"pgregory.net/rapid"
 )
 
 // The owner-conversation and trusted-schedule roles: admitted only in autonomous mode, after every taint check, and
@@ -107,4 +108,53 @@ func TestAutonomousWireEnumsStayBackwardCompatible(t *testing.T) {
 		assistantwire.AutonomousActionTodoManage != "todo_manage" {
 		t.Fatal("unexpected wire enum validity")
 	}
+}
+
+func TestOwnerChannelTaskPlanEligibleMatrixAndProperty(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		by, origin  string
+		visitor     bool
+		dm, tree    string
+		sameMachine bool
+		spaceBlock  bool
+		want        bool
+	}{
+		{"owner_lark_agent", "start", "lark_agent", false, "", "", true, false, true},
+		{"owner_channel", "start", "channel", false, "", "", true, false, true},
+		{"backfill_lark_agent_denied", "backfill", "lark_agent", false, "", "", true, false, false},
+		{"empty_by_denied", "", "channel", false, "", "", true, false, false},
+		{"visitor_flag_denied", "start", "lark_agent", true, "", "", true, false, false},
+		{"dm_visitor_denied", "start", "channel", false, "dm-root", "", true, false, false},
+		{"visitor_tree_denied", "start", "channel", false, "", "visitor-root", true, false, false},
+		{"unsure_visitor_tree_denied", "start", "lark_agent", false, "", "unsure", true, false, false},
+		{"other_machine_denied", "start", "lark_agent", false, "", "", false, false, false},
+		{"privacy_space_denied", "start", "lark_agent", false, "", "", true, true, false},
+		{"extension_origin_denied", "start", "extension", false, "", "", true, false, false},
+		{"inbox_origin_denied", "start", "inbox", false, "", "", true, false, false},
+		{"meeting_origin_denied", "start", "meeting", false, "", "", true, false, false},
+		{"aside_origin_denied", "start", "aside", false, "", "", true, false, false},
+		{"task_origin_denied", "start", "task", false, "", "", true, false, false},
+		{"user_origin_not_channel_helper", "start", "user", false, "", "", true, false, false},
+	} {
+		if got := OwnerChannelTaskPlanEligible(tc.by, tc.origin, tc.visitor, tc.dm, tc.tree, tc.sameMachine, tc.spaceBlock); got != tc.want {
+			t.Errorf("%s: OwnerChannelTaskPlanEligible = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		by := rapid.SampledFrom([]string{"", "start", "backfill", "other"}).Draw(rt, "by")
+		origin := rapid.SampledFrom([]string{"", "lark_agent", "channel", "user", "extension", "inbox", "meeting", "aside", "task", "spawned"}).Draw(rt, "origin")
+		visitor := rapid.Bool().Draw(rt, "visitor")
+		dm := rapid.SampledFrom([]string{"", "dm-1"}).Draw(rt, "dm")
+		tree := rapid.SampledFrom([]string{"", "v-1", "unsure"}).Draw(rt, "tree")
+		sameMachine := rapid.Bool().Draw(rt, "sameMachine")
+		spaceBlocked := rapid.Bool().Draw(rt, "spaceBlocked")
+		got := OwnerChannelTaskPlanEligible(by, origin, visitor, dm, tree, sameMachine, spaceBlocked)
+		want := by == "start" && (origin == "lark_agent" || origin == "channel") &&
+			!visitor && dm == "" && tree == "" && sameMachine && !spaceBlocked
+		if got != want {
+			rt.Fatalf("got %v, want %v", got, want)
+		}
+	})
 }

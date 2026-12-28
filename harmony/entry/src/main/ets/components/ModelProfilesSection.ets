@@ -149,11 +149,26 @@ export struct ModelProfilesSection {
   @Local private detailSheetOpen: boolean = false;
   @Local private createSheetOpen: boolean = false;
 
+  private mounted: boolean = false;
   private loadSerial: number = 0;
+  private busySerial: number = 0;
   private activeOwnerKey: string = '';
 
   aboutToAppear(): void {
+    this.mounted = true;
+    this.loading = false;
+    this.busyAction = '';
+    this.loadSerial++;
+    this.busySerial++;
     this.syncAndLoad(true);
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.loadSerial++;
+    this.busySerial++;
+    this.loading = false;
+    this.busyAction = '';
   }
 
   @Monitor('model.connected', 'model.demo', 'model.profile', 'refreshRevision')
@@ -169,6 +184,10 @@ export struct ModelProfilesSection {
     const key = this.ownerKey();
     if (key !== this.activeOwnerKey) {
       this.activeOwnerKey = key;
+      this.loadSerial++;
+      this.busySerial++;
+      this.loading = false;
+      this.busyAction = '';
       this.catalog = undefined;
       this.unsupported = false;
       this.loadError = '';
@@ -177,26 +196,43 @@ export struct ModelProfilesSection {
       this.detailSheetOpen = false;
       this.createSheetOpen = false;
       this.selectedProfileId = '';
-      this.loadCatalog().catch(() => undefined);
+      if (this.mounted) {
+        this.loadCatalog().catch(() => undefined);
+      }
       return;
     }
-    if (force || this.catalog === undefined) {
+    if (!this.model.connected && !this.model.demo) {
+      this.loadSerial++;
+      this.busySerial++;
+      this.loading = false;
+      this.busyAction = '';
+      return;
+    }
+    if (this.mounted && (force || this.catalog === undefined)) {
       this.loadCatalog().catch(() => undefined);
     }
   }
 
   private async loadCatalog(): Promise<ModelProfilesCatalog | undefined> {
+    if (!this.mounted) return undefined;
     const owner = this.model;
-    if (!owner.connected && !owner.demo) return undefined;
+    if (!owner.connected && !owner.demo) {
+      this.loadSerial++;
+      this.loading = false;
+      return undefined;
+    }
     const key = this.ownerKey();
     const scope = owner.scope();
     const generation = owner.connectionGeneration();
     const serial = ++this.loadSerial;
+    const stillValid = (): boolean =>
+      this.mounted && serial === this.loadSerial && key === this.ownerKey() &&
+      owner === this.model && owner.owns(generation, scope);
     if (this.catalog === undefined) this.loading = true;
     this.loadError = '';
     try {
-      const raw = await owner.repo().call('/api/v1/model-profiles');
-      if (serial !== this.loadSerial || key !== this.ownerKey() || !owner.owns(generation, scope)) return undefined;
+      const raw = await owner.repo().call('/api/v1/model-profiles', 'GET', undefined, undefined, stillValid);
+      if (!stillValid()) return undefined;
       const parsed = parseModelProfilesCatalog(raw);
       this.catalog = parsed;
       this.unsupported = false;
@@ -205,7 +241,7 @@ export struct ModelProfilesSection {
       this.syncKey++;
       return parsed;
     } catch (err) {
-      if (serial !== this.loadSerial || key !== this.ownerKey() || !owner.owns(generation, scope)) return undefined;
+      if (!stillValid()) return undefined;
       if (isStatus(err as Object, 404)) {
         this.catalog = undefined;
         this.unsupported = true;
@@ -235,41 +271,91 @@ export struct ModelProfilesSection {
     this.conflict = false;
   }
 
+  private supersedePendingLoads(): void {
+    this.loadSerial++;
+    this.loading = false;
+  }
+
+  private async runApplyLocked(
+    owner: ClientModel,
+    id: string,
+    stillValid: () => boolean
+  ): Promise<boolean> {
+    try {
+      const raw = await owner.repo().call(profilePath(id) + '/apply', 'POST', {}, undefined, stillValid);
+      if (!stillValid()) return false;
+      this.catalog = parseModelProfilesCatalog(raw);
+      this.syncKey++;
+      Haptics.success();
+      toastCenter.success(tr('mp_applied_toast'));
+      this.onCatalogChanged();
+      return true;
+    } catch (err) {
+      if (stillValid()) {
+        this.actionError = errorText(err as Object);
+        Haptics.error();
+      }
+      return false;
+    }
+  }
+
+  private async runSaveLocked(
+    owner: ClientModel,
+    id: string,
+    input: Record<string, Object>,
+    stillValid: () => boolean
+  ): Promise<boolean> {
+    try {
+      const raw = await owner.repo().call(profilePath(id), 'PUT', input, undefined, stillValid);
+      if (!stillValid()) return false;
+      this.catalog = parseModelProfilesCatalog(raw);
+      this.syncKey++;
+      this.onCatalogChanged();
+      return true;
+    } catch (err) {
+      if (stillValid()) {
+        if (isStatus(err as Object, 409)) {
+          this.conflict = true;
+          this.actionError = tr('mp_conflict');
+        } else {
+          this.actionError = errorText(err as Object);
+        }
+        Haptics.error();
+      }
+      return false;
+    }
+  }
+
   private async applyProfile(id: string): Promise<boolean> {
-    if (this.busyAction) return false;
+    if (!this.mounted || this.busyAction || (!this.model.connected && !this.model.demo)) return false;
     const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
+    const token = ++this.busySerial;
+    const stillValid = (): boolean =>
+      this.mounted && token === this.busySerial && owner === this.model && owner.owns(generation, scope);
+    this.supersedePendingLoads();
     this.busyAction = 'apply';
     this.actionError = '';
     this.conflict = false;
     try {
-      const raw = await owner.repo().call(profilePath(id) + '/apply', 'POST', {});
-      if (!owner.owns(generation, scope)) return false;
-      this.catalog = parseModelProfilesCatalog(raw);
-      this.syncKey++;
-      Haptics.success();
-      toastCenter.success(tr('mp_applied_toast'));
-      this.onCatalogChanged();
-      return true;
-    } catch (err) {
-      if (owner.owns(generation, scope)) {
-        this.actionError = errorText(err as Object);
-        Haptics.error();
-      }
-      return false;
+      return await this.runApplyLocked(owner, id, stillValid);
     } finally {
-      this.busyAction = '';
+      if (token === this.busySerial) this.busyAction = '';
     }
   }
 
   private async rollbackProfile(): Promise<boolean> {
-    if (this.busyAction) return false;
+    if (!this.mounted || this.busyAction || (!this.model.connected && !this.model.demo)) return false;
     const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
+    const token = ++this.busySerial;
+    const stillValid = (): boolean =>
+      this.mounted && token === this.busySerial && owner === this.model && owner.owns(generation, scope);
+    this.supersedePendingLoads();
     this.busyAction = 'rollback';
     this.actionError = '';
     this.conflict = false;
     try {
-      const raw = await owner.repo().call('/api/v1/model-profiles/rollback', 'POST', {});
-      if (!owner.owns(generation, scope)) return false;
+      const raw = await owner.repo().call('/api/v1/model-profiles/rollback', 'POST', {}, undefined, stillValid);
+      if (!stillValid()) return false;
       this.catalog = parseModelProfilesCatalog(raw);
       this.syncKey++;
       Haptics.success();
@@ -277,25 +363,29 @@ export struct ModelProfilesSection {
       this.onCatalogChanged();
       return true;
     } catch (err) {
-      if (owner.owns(generation, scope)) {
+      if (stillValid()) {
         this.actionError = errorText(err as Object);
         Haptics.error();
       }
       return false;
     } finally {
-      this.busyAction = '';
+      if (token === this.busySerial) this.busyAction = '';
     }
   }
 
   private async deactivateProfile(): Promise<boolean> {
-    if (this.busyAction) return false;
+    if (!this.mounted || this.busyAction || (!this.model.connected && !this.model.demo)) return false;
     const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
+    const token = ++this.busySerial;
+    const stillValid = (): boolean =>
+      this.mounted && token === this.busySerial && owner === this.model && owner.owns(generation, scope);
+    this.supersedePendingLoads();
     this.busyAction = 'deactivate';
     this.actionError = '';
     this.conflict = false;
     try {
-      const raw = await owner.repo().call('/api/v1/model-profiles/deactivate', 'POST', {});
-      if (!owner.owns(generation, scope)) return false;
+      const raw = await owner.repo().call('/api/v1/model-profiles/deactivate', 'POST', {}, undefined, stillValid);
+      if (!stillValid()) return false;
       this.catalog = parseModelProfilesCatalog(raw);
       this.syncKey++;
       Haptics.success();
@@ -303,50 +393,39 @@ export struct ModelProfilesSection {
       this.onCatalogChanged();
       return true;
     } catch (err) {
-      if (owner.owns(generation, scope)) {
+      if (stillValid()) {
         this.actionError = errorText(err as Object);
         Haptics.error();
       }
       return false;
     } finally {
-      this.busyAction = '';
+      if (token === this.busySerial) this.busyAction = '';
     }
   }
 
   private async saveProfile(id: string, input: Record<string, Object>, actionName: string = 'save'): Promise<boolean> {
-    if (this.busyAction) return false;
+    if (!this.mounted || this.busyAction || (!this.model.connected && !this.model.demo)) return false;
     const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
+    const token = ++this.busySerial;
+    const stillValid = (): boolean =>
+      this.mounted && token === this.busySerial && owner === this.model && owner.owns(generation, scope);
+    this.supersedePendingLoads();
     this.busyAction = actionName;
     this.actionError = '';
     this.conflict = false;
     try {
-      const raw = await owner.repo().call(profilePath(id), 'PUT', input);
-      if (!owner.owns(generation, scope)) return false;
-      this.catalog = parseModelProfilesCatalog(raw);
-      this.syncKey++;
-      this.onCatalogChanged();
-      return true;
-    } catch (err) {
-      if (owner.owns(generation, scope)) {
-        if (isStatus(err as Object, 409)) {
-          this.conflict = true;
-          this.actionError = tr('mp_conflict');
-        } else {
-          this.actionError = errorText(err as Object);
-        }
-        Haptics.error();
-      }
-      return false;
+      return await this.runSaveLocked(owner, id, input, stillValid);
     } finally {
-      this.busyAction = '';
+      if (token === this.busySerial) this.busyAction = '';
     }
   }
 
   private async captureProfile(profile: ModelProfile, revision?: number): Promise<boolean> {
+    const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
     const rev = revision !== undefined ? revision : (this.catalog?.revision ?? 0);
     const input = buildCaptureInput(rev, profileDisplayName(profile), profile.description);
     const ok = await this.saveProfile(profile.id, input, 'capture');
-    if (ok) {
+    if (ok && this.mounted && owner === this.model && owner.owns(generation, scope)) {
       Haptics.success();
       toastCenter.success(tr('mp_captured_toast'));
     }
@@ -354,25 +433,51 @@ export struct ModelProfilesSection {
   }
 
   private async captureActiveAndApply(active: ModelProfile, target: ModelProfile): Promise<boolean> {
-    if (this.busyAction) return false;
+    if (!this.mounted || this.busyAction || (!this.model.connected && !this.model.demo)) return false;
+    const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
+    const token = ++this.busySerial;
+    const stillValid = (): boolean =>
+      this.mounted && token === this.busySerial && owner === this.model && owner.owns(generation, scope);
     const rev = this.catalog?.revision ?? 0;
     const capInput = buildCaptureInput(rev, profileDisplayName(active), active.description);
-    const captured = await this.saveProfile(active.id, capInput, 'captureAndApply');
-    if (!captured) return false;
-    return this.applyProfile(target.id);
+    this.supersedePendingLoads();
+    this.busyAction = 'captureAndApply';
+    this.actionError = '';
+    this.conflict = false;
+    try {
+      const captured = await this.runSaveLocked(owner, active.id, capInput, stillValid);
+      if (!captured || !stillValid()) return false;
+      return await this.runApplyLocked(owner, target.id, stillValid);
+    } finally {
+      if (token === this.busySerial) this.busyAction = '';
+    }
   }
 
   private async saveAndApply(id: string, input: Record<string, Object>): Promise<boolean> {
-    const saved = await this.saveProfile(id, input, 'saveAndApply');
-    if (!saved) return false;
-    return this.applyProfile(id);
+    if (!this.mounted || this.busyAction || (!this.model.connected && !this.model.demo)) return false;
+    const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
+    const token = ++this.busySerial;
+    const stillValid = (): boolean =>
+      this.mounted && token === this.busySerial && owner === this.model && owner.owns(generation, scope);
+    this.supersedePendingLoads();
+    this.busyAction = 'saveAndApply';
+    this.actionError = '';
+    this.conflict = false;
+    try {
+      const saved = await this.runSaveLocked(owner, id, input, stillValid);
+      if (!saved || !stillValid()) return false;
+      return await this.runApplyLocked(owner, id, stillValid);
+    } finally {
+      if (token === this.busySerial) this.busyAction = '';
+    }
   }
 
   private async createProfile(id: string, name: string, description: string): Promise<boolean> {
+    const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
     const rev = this.catalog?.revision ?? 0;
     const input = buildCaptureInput(rev, name, description);
     const ok = await this.saveProfile(id, input, 'create');
-    if (ok) {
+    if (ok && this.mounted && owner === this.model && owner.owns(generation, scope)) {
       Haptics.success();
       toastCenter.success(tr('mp_created_toast'));
     }
@@ -380,16 +485,20 @@ export struct ModelProfilesSection {
   }
 
   private async deleteProfile(id: string): Promise<boolean> {
-    if (this.busyAction) return false;
+    if (!this.mounted || this.busyAction || (!this.model.connected && !this.model.demo)) return false;
     const owner = this.model, scope = owner.scope(), generation = owner.connectionGeneration();
+    const token = ++this.busySerial;
+    const stillValid = (): boolean =>
+      this.mounted && token === this.busySerial && owner === this.model && owner.owns(generation, scope);
     const rev = this.catalog?.revision;
     const path = rev !== undefined ? profilePath(id) + '?revision=' + String(rev) : profilePath(id);
+    this.supersedePendingLoads();
     this.busyAction = 'delete';
     this.actionError = '';
     this.conflict = false;
     try {
-      const raw = await owner.repo().call(path, 'DELETE', {});
-      if (!owner.owns(generation, scope)) return false;
+      const raw = await owner.repo().call(path, 'DELETE', {}, undefined, stillValid);
+      if (!stillValid()) return false;
       this.catalog = parseModelProfilesCatalog(raw);
       this.syncKey++;
       Haptics.success();
@@ -397,7 +506,7 @@ export struct ModelProfilesSection {
       this.onCatalogChanged();
       return true;
     } catch (err) {
-      if (owner.owns(generation, scope)) {
+      if (stillValid()) {
         if (isStatus(err as Object, 409)) {
           this.conflict = true;
           this.actionError = tr('mp_conflict');
@@ -408,7 +517,7 @@ export struct ModelProfilesSection {
       }
       return false;
     } finally {
-      this.busyAction = '';
+      if (token === this.busySerial) this.busyAction = '';
     }
   }
 

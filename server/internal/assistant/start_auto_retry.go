@@ -264,7 +264,7 @@ type planTaskSettlementStore interface {
 	LinkTodoAgentForPlanTask(context.Context, string, string, string, string, string, string, string, string, string, bool, time.Time, string, int, string, ...*db.TodoRun) ([]string, error)
 }
 
-// withTodoWritePlanLock locks todos.writing before planEdits to match authorizeTaskTerminal and DB lock order.
+// Take the to-do write before settling the plan, matching authorizeTaskTerminal and the database.
 func (s *Service) withTodoWritePlanLock(planID string, lock func() error, fn func()) error {
 	if lock != nil {
 		if err := lock(); err != nil {
@@ -274,11 +274,7 @@ func (s *Service) withTodoWritePlanLock(planID string, lock func() error, fn fun
 		s.todos.writing.Lock()
 	}
 	defer s.todos.writing.Unlock()
-	if planID != "" {
-		s.tasks.planEdits.acquire(planID)
-		defer s.tasks.planEdits.release(planID)
-	}
-	fn()
+	s.tasks.planBook.SettleStart(planID, fn)
 	return nil
 }
 
@@ -345,7 +341,7 @@ func (s *Service) clearRecordedStartAttempt(ctx context.Context, t *PlanTask) er
 	}
 	key := t.startAttempt.Key
 	if t.planID != "" {
-		changed, err := s.patchPlanTaskOptsChecked(ctx, t.planID, t.planIndex, nil, func(pt *PlanTask) error {
+		changed, err := s.editPlanTask(ctx, t.planID, t.planIndex, nil, func(pt *PlanTask) error {
 			if pt.TodoID != t.TodoID || pt.startAttempt == nil || pt.startAttempt.Key != key {
 				return startfailure.ErrAttemptSuperseded
 			}

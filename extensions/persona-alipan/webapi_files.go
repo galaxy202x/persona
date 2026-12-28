@@ -123,36 +123,72 @@ func (c *webClient) listDir(ctx context.Context, driveID, parentID string, limit
 	return out, marker, true, nil
 }
 
-// resolvePath walks /a/b to a file id, returning id + drive id.
+// resolvePath walks /a/b to a folder id, returning id + drive id.
 func (c *webClient) resolvePath(ctx context.Context, driveID, path string) (fileID, parentID, resolvedDrive string, err error) {
+	id, drive, err := c.resolvePathMatch(ctx, driveID, path, false)
+	if err != nil {
+		return "", "", "", err
+	}
+	return id, id, drive, nil
+}
+
+// resolveShareTarget walks /a/b to a folder or file id for sharing.
+func (c *webClient) resolveShareTarget(ctx context.Context, driveID, path string) (fileID, resolvedDrive string, err error) {
+	return c.resolvePathMatch(ctx, driveID, path, true)
+}
+
+func (c *webClient) resolvePathMatch(ctx context.Context, driveID, path string, allowFinalFile bool) (fileID, resolvedDrive string, err error) {
 	if driveID == "" {
 		rec, rerr := c.token(ctx)
 		if rerr != nil {
-			return "", "", "", rerr
+			return "", "", rerr
 		}
 		driveID = rec.workDrive()
 	}
 	resolvedDrive = driveID
 	parts := splitRemotePath(path)
 	parent := "root"
-	for _, name := range parts {
-		items, _, _, lerr := c.listDir(ctx, driveID, parent, 200)
+	for i, name := range parts {
+		items, _, truncated, lerr := c.listDir(ctx, driveID, parent, 200)
 		if lerr != nil {
-			return "", "", "", lerr
+			return "", "", lerr
 		}
+		last := i == len(parts)-1
 		next := ""
+		bestScore := -1
 		for _, f := range items {
-			if f.Type == "folder" && strings.EqualFold(f.Name, name) {
+			if !strings.EqualFold(f.Name, name) {
+				continue
+			}
+			if f.Type != "folder" && !(allowFinalFile && last && f.Type == "file") {
+				continue
+			}
+			// Prefer an exact-case match, then a folder over a file when the
+			// server allows duplicate names in one directory.
+			score := 0
+			if f.Name == name {
+				score += 2
+			}
+			if f.Type == "folder" {
+				score++
+			}
+			if score > bestScore {
+				bestScore = score
 				next = f.FileID
-				break
 			}
 		}
 		if next == "" {
-			return "", "", "", fmt.Errorf("remote directory not found: %s", path)
+			if truncated {
+				return "", "", fmt.Errorf("remote directory listing truncated before resolving %s", path)
+			}
+			if allowFinalFile && last {
+				return "", "", fmt.Errorf("remote path not found: %s", path)
+			}
+			return "", "", fmt.Errorf("remote directory not found: %s", path)
 		}
 		parent = next
 	}
-	return parent, parent, resolvedDrive, nil
+	return parent, resolvedDrive, nil
 }
 
 type mkdirResp struct {
@@ -208,7 +244,7 @@ func (c *webClient) mkdirPath(ctx context.Context, driveID, path string) (string
 	}
 	parent := "root"
 	for _, name := range parts {
-		items, _, _, err := c.listDir(ctx, driveID, parent, 200)
+		items, _, truncated, err := c.listDir(ctx, driveID, parent, 200)
 		if err != nil {
 			return "", err
 		}
@@ -222,6 +258,9 @@ func (c *webClient) mkdirPath(ctx context.Context, driveID, path string) (string
 		if found != "" {
 			parent = found
 			continue
+		}
+		if truncated {
+			return "", fmt.Errorf("remote directory listing truncated before creating %s", path)
 		}
 		created, err := c.mkdir(ctx, driveID, parent, name)
 		if err != nil {

@@ -7,7 +7,7 @@
 //   one-click "Follow up" button that feeds the concept + timestamp straight into PrivateAsk.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
-import { api, enc } from "../../../lib/api";
+import { api, credentialOwner, enc } from "../../../lib/api";
 import type { LiveExplanation, MeetingExplainerState, PrivateAsk, RecordingLive } from "../../../lib/kb";
 import { onHubEvent } from "../../../lib/store";
 import { documentPage, visiblePoll } from "../../../lib/visible-poll";
@@ -63,16 +63,38 @@ export function useMeetingCompanionLive(
   const readingRef = useRef(false);
   const queuedRef = useRef(false);
   const aliveRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const readEpochRef = useRef(0);
+  const explainerWriteGenRef = useRef(0);
+  const readAbortRef = useRef<AbortController | null>(null);
+  const updatingRef = useRef(false);
+  const readRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      scopeEpochRef.current += 1;
+      readEpochRef.current += 1;
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+      readingRef.current = false;
+      queuedRef.current = false;
+      updatingRef.current = false;
     };
   }, []);
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    readEpochRef.current += 1;
+    readAbortRef.current?.abort();
+    readAbortRef.current = null;
+    readingRef.current = false;
+    queuedRef.current = false;
+    updatingRef.current = false;
+    explainerWriteGenRef.current = 0;
     revsRef.current = {};
+    setUpdating(false);
     setLoaded(false);
     setExplanations([]);
     setPrivateAsks([]);
@@ -93,29 +115,48 @@ export function useMeetingCompanionLive(
     }
   }, [loaded, initial?.explainerSupported]);
 
-  const applyLive = useCallback((id: string, live: RecordingLive | null | undefined) => {
+  const applyLive = useCallback((id: string, live: RecordingLive | null | undefined, writeGenAtStart: number) => {
     if (!live || !aliveRef.current) return;
+    const knownExplainerRev = revsRef.current.explainer;
+    const incomingExplainerRev = typeof live.revs?.explainer === "number" ? live.revs.explainer : undefined;
+    const explainerStale =
+      (writeGenAtStart !== explainerWriteGenRef.current &&
+        (incomingExplainerRev === undefined || incomingExplainerRev <= (knownExplainerRev ?? -1))) ||
+      (incomingExplainerRev !== undefined && knownExplainerRev !== undefined && incomingExplainerRev < knownExplainerRev);
+
+    const knownExpListRev = revsRef.current.explanations;
+    const incomingExpListRev = typeof live.revs?.explanations === "number" ? live.revs.explanations : undefined;
+    const explanationsStale =
+      incomingExpListRev !== undefined && knownExpListRev !== undefined && incomingExpListRev < knownExpListRev;
+
+    const knownAsksRev = revsRef.current.private_asks;
+    const incomingAsksRev = typeof live.revs?.private_asks === "number" ? live.revs.private_asks : undefined;
+    const asksStale =
+      incomingAsksRev !== undefined && knownAsksRev !== undefined && incomingAsksRev < knownAsksRev;
+
     if (live.revs) {
       for (const part of ["explainer", "explanations", "private_asks"] as const) {
         const rev = live.revs[part];
         if (typeof rev === "number") revsRef.current[part] = Math.max(revsRef.current[part] ?? 0, rev);
       }
     }
-    if (live.explainer && typeof live.explainer.enabled === "boolean") {
-      setExplainerSupported(true);
-      setExplainer({
-        enabled: live.explainer.enabled === true,
-        context: live.explainer.context ?? "",
-        context_set: live.explainer.context_set,
-        updated_at: live.explainer.updated_at,
-      });
-    } else {
-      setExplainerSupported(false);
+    if (!explainerStale) {
+      if (live.explainer && typeof live.explainer.enabled === "boolean") {
+        setExplainerSupported(true);
+        setExplainer({
+          enabled: live.explainer.enabled === true,
+          context: live.explainer.context ?? "",
+          context_set: live.explainer.context_set,
+          updated_at: live.explainer.updated_at,
+        });
+      } else {
+        setExplainerSupported(false);
+      }
     }
-    if (Array.isArray(live.explanations)) {
+    if (!explanationsStale && Array.isArray(live.explanations)) {
       setExplanations(live.explanations);
     }
-    if (Array.isArray(live.private_asks)) {
+    if (!asksStale && Array.isArray(live.private_asks)) {
       setPrivateAsks(live.private_asks);
       syncDirectPrivateAsks(id, live.private_asks);
     }
@@ -136,26 +177,59 @@ export function useMeetingCompanionLive(
     }
     readingRef.current = true;
     const targetId = recordingId;
+    const scopeEpoch = scopeEpochRef.current;
+    const readEpoch = readEpochRef.current;
+    const writeGenAtStart = explainerWriteGenRef.current;
+    const owner = credentialOwner();
+    const ac = new AbortController();
+    readAbortRef.current = ac;
     api<RecordingLive>(`/recordings/${enc(targetId)}/live`, {
       query: { parts: COMPANION_PARTS },
       dedupe: false,
+      signal: ac.signal,
     })
       .then((live) => {
-        if (aliveRef.current) applyLive(targetId, live);
+        if (
+          !aliveRef.current ||
+          ac.signal.aborted ||
+          scopeEpochRef.current !== scopeEpoch ||
+          readEpochRef.current !== readEpoch ||
+          credentialOwner() !== owner
+        ) {
+          return;
+        }
+        applyLive(targetId, live, writeGenAtStart);
       })
       .catch(() => {
         // Older hubs or transient errors stay quiet; the next event or poll retries.
       })
       .finally(() => {
-        readingRef.current = false;
-        if (queuedRef.current && aliveRef.current) {
+        if (readAbortRef.current === ac) {
+          readAbortRef.current = null;
+          readingRef.current = false;
+        }
+        if (
+          queuedRef.current &&
+          aliveRef.current &&
+          !ac.signal.aborted &&
+          scopeEpochRef.current === scopeEpoch &&
+          readEpochRef.current === readEpoch &&
+          credentialOwner() === owner
+        ) {
           queuedRef.current = false;
-          read();
+          readRef.current();
         }
       });
   }, [recordingId, active, applyLive]);
 
+  readRef.current = read;
+
   useEffect(() => {
+    readEpochRef.current += 1;
+    readAbortRef.current?.abort();
+    readAbortRef.current = null;
+    readingRef.current = false;
+    queuedRef.current = false;
     if (!recordingId || !active) return;
     read();
     const stopPoll = visiblePoll(read, LIVE_POLL_MS, documentPage);
@@ -173,6 +247,11 @@ export function useMeetingCompanionLive(
       if (newer) read();
     });
     return () => {
+      readEpochRef.current += 1;
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+      readingRef.current = false;
+      queuedRef.current = false;
       stopPoll();
       offEvent();
     };
@@ -180,14 +259,19 @@ export function useMeetingCompanionLive(
 
   const updateExplainer = useCallback(
     async (patch: { enabled?: boolean; context?: string }): Promise<boolean> => {
-      if (!recordingId) return false;
+      if (!recordingId || updatingRef.current) return false;
+      const targetId = recordingId;
+      const scopeEpoch = scopeEpochRef.current;
+      const owner = credentialOwner();
+      updatingRef.current = true;
       setUpdating(true);
       try {
         const res = await api<{ explainer?: MeetingExplainerState; rev?: number }>(
-          `/recordings/${enc(recordingId)}/explainer`,
+          `/recordings/${enc(targetId)}/explainer`,
           { method: "PUT", json: patch },
         );
-        if (!aliveRef.current) return false;
+        if (!aliveRef.current || scopeEpochRef.current !== scopeEpoch || credentialOwner() !== owner) return false;
+        explainerWriteGenRef.current += 1;
         if (typeof res.rev === "number") {
           revsRef.current.explainer = Math.max(revsRef.current.explainer ?? 0, res.rev);
         }
@@ -207,10 +291,15 @@ export function useMeetingCompanionLive(
         }
         return true;
       } catch {
-        toast(t("recording.meet_explainer_update_failed"), "error");
+        if (aliveRef.current && scopeEpochRef.current === scopeEpoch && credentialOwner() === owner) {
+          toast(t("recording.meet_explainer_update_failed"), "error");
+        }
         return false;
       } finally {
-        if (aliveRef.current) setUpdating(false);
+        if (scopeEpochRef.current === scopeEpoch) {
+          updatingRef.current = false;
+          if (aliveRef.current) setUpdating(false);
+        }
       }
     },
     [recordingId],
@@ -244,17 +333,54 @@ export function LiveExplainer({
   const { explainerSupported, explainer, explanations, updating, updateExplainer } = companion;
   const [editingContext, setEditingContext] = useState(false);
   const [draft, setDraft] = useState(explainer.context ?? "");
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const editEpochRef = useRef(0);
 
   useEffect(() => {
-    setDraft(explainer.context ?? "");
-  }, [explainer.context]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      editEpochRef.current += 1;
+      savingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!editingContext) setDraft(explainer.context ?? "");
+  }, [explainer.context, editingContext]);
+
+  useEffect(() => {
+    if (!explainerSupported && editingContext) {
+      editEpochRef.current += 1;
+      setEditingContext(false);
+    }
+  }, [explainerSupported, editingContext]);
 
   if (!explainerSupported && explanations.length === 0) return null;
 
+  const toggleEditContext = () => {
+    editEpochRef.current += 1;
+    setEditingContext((v) => {
+      const next = !v;
+      if (next) setDraft(explainer.context ?? "");
+      return next;
+    });
+  };
+
   const saveContext = async () => {
+    if (savingRef.current) return;
+    const epoch = editEpochRef.current;
     const trimmed = draft.trim();
-    const ok = await updateExplainer({ context: trimmed });
-    if (ok) setEditingContext(false);
+    savingRef.current = true;
+    try {
+      const ok = await updateExplainer({ context: trimmed });
+      if (ok && mountedRef.current && editEpochRef.current === epoch) {
+        setEditingContext(false);
+      }
+    } finally {
+      savingRef.current = false;
+    }
   };
 
   return (
@@ -278,7 +404,7 @@ export function LiveExplainer({
               type="button"
               data-testid="meeting-explainer-context-btn"
               disabled={disabled || updating}
-              onClick={() => setEditingContext((v) => !v)}
+              onClick={toggleEditContext}
               className="inline-flex items-center gap-1 rounded-control px-2 py-1 text-label text-ink-2 hover:bg-hover disabled:opacity-40"
             >
               <Icon name="pencil" size={12} />

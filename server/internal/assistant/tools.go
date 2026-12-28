@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
@@ -119,9 +120,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 		tools = append(tools, toolsNamed([]string{"memory_remember"})...)
 	}
 	tools = append(tools, toolsNamed(actionbatchhost.Tools())...)
-	// The history importer's tools are listed while its module is in the build and switched on. The importer's own
-	// readiness is not a listing gate: a module that is on but not started yet still owns these names, and a call
-	// before it starts answers its own module-state refusal.
+	// The owner controls reserve their names independently of the running importer.
 	tools = append(tools, toolsNamed(knowledgeuihost.Tools(s.moduleSwitch))...)
 	// A bare Service has no settings store and is used by registry tests. With no
 	// store the opt-in is false; do not call the nil store function just to hide it.
@@ -261,7 +260,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	if name == "memory_remember" && !s.knowledge.MemoryRetainConfigured() {
 		return "", errors.New("memory writer unavailable")
 	}
-	if name == "kb_update" || name == "memory_remember" || name == "kb_relations" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
+	historyControl := slices.Contains(knowledgeuihost.Tools(s.moduleSwitch), name)
+	if name == "kb_update" || name == "memory_remember" || name == "kb_relations" || historyControl && name != "kb_history_status" {
 		if err := s.borrow().KBWrite(ctx, self); err != nil { // a turn that holds a private space's borrow (#29609)
 			return "", err
 		}
@@ -270,12 +270,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 	}
 	// The NoKBWrite guard above still refuses the three writes first.
-	if slices.Contains(knowledgeuihost.Tools(s.moduleSwitch), name) {
+	if historyControl {
 		return s.knowledge.HistoryTool(ctx, name, args)
 	}
 	if requestrole.MarksNotOwner(name) { // what a conversation not the owner's asks of these is not the owner's either
 		notOwner, known := s.notOwnerSession(ctx, machine, self)
-		if !known && name != "kb_update" { // unknown: what it opens or schedules could not be noted; kb_update is not the owner's
+		if !known && name != "kb_update" && name != "kb_get" { // KB reads and updates can enforce non-owner limits themselves.
 			return "", i18n.Err("assistant-aside.source_unverified")
 		}
 		ctx = requestrole.WithNotOwner(ctx, notOwner || !known)
@@ -1038,9 +1038,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if err != nil {
 				return receipt, err
 			}
-			out, observed := agentwait.Wait(ctx, s, receipt, inputID, wait, agentWaitPoll, agentwait.FixedTarget(am.ID, c.SessionID), questionSummary)
+			out, observed := agentwait.Wait(ctx, s, receipt, inputID, wait, agentwait.PollInterval, agentwait.FixedTarget(am.ID, c.SessionID), questionSummary)
 			if handoff == nil && self != "" && agentwait.ShouldTrackReplyWake(exitText(a.Text), len(atts), observed) {
-				s.trackAgentSendReplyWaitWithPolicy(sendCtx, self, am.ID, c, sentAt, replyWake, inputID)
+				s.trackAgentSendReplyWait(sendCtx, self, am.ID, c, sentAt, replyWake, inputID)
 				if note := agentwait.ReceiptNote(replyWake, replyWakeOmitted); note != "" {
 					out += "\n" + note
 				}
@@ -1126,8 +1126,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 					handed.said()+task.sent(ctx, s, a.Text))
 			}
 			if sent.Compacted {
-				return finish(lctx, fmt.Sprintf("Sent to %s on %s after compacting its nearly full context with its own /compact.",
-					agentLabel(c), am.Name)+handed.said()+task.sent(ctx, s, a.Text))
+				s.compactionCycles.RecordCompaction(am.ID, c.SessionID, time.Now())
+				reply := fmt.Sprintf("Sent to %s on %s after compacting its nearly full context with its own /compact.",
+					agentLabel(c), am.Name) + handed.said() + task.sent(ctx, s, a.Text)
+				return finish(lctx, agentdelivery.AppendCheckpointHandoffAdvice(reply, &s.compactionCycles, am.ID, c.SessionID))
 			}
 			if sent.Queued {
 				return finish(lctx, fmt.Sprintf("Queued for %s on %s: it is in the middle of a turn and reads the message once what it is doing now ends.",
@@ -1736,7 +1738,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			note += " Note: " + said + "." // the engine ran another of the same kind, its default model, a lower effort (#8140)
 		}
 		finish := func(receipt string) string {
-			return s.waitAgentReply(ctx, receipt, inputID, wait, agentwait.FixedTarget(am.ID, res.Session.SessionID))
+			text, _ := agentwait.Wait(ctx, s, receipt, inputID, wait, agentwait.PollInterval, agentwait.FixedTarget(am.ID, res.Session.SessionID), questionSummary)
+			return text
 		}
 		s.inboxAgentStarted(ctx, self, am.ID, res.Session.SessionID, a.Prompt, task.ID) // an inbox event's conversation: its chain
 		closedDuringStart, linkErr := s.linkStartedAgentTask(ctx, task, am, a.Cwd, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.Snapshot), startRun)

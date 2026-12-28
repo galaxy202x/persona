@@ -321,6 +321,16 @@ func CheckedPipeline(line string, filter func([]string) bool, check func(string)
 // CheckedPipelineWithOptions extends CheckedPipeline with an optional validator for `< file`
 // input redirections and optional allowance for non-leading `*` path globs (e.g. `src/*.go`).
 func CheckedPipelineWithOptions(line string, filter func([]string) bool, check func(string) bool, inputCheck func(string) bool, allowInnerGlob bool) ([][]string, bool) {
+	return checkedPipelineWithOptions(line, filter, check, inputCheck, allowInnerGlob, false)
+}
+
+// CheckedPipelineForDispatch matches CheckedPipelineWithOptions while also permitting clean absolute command paths
+// (validated by external read-only classifiers) without opening relative-path execution.
+func CheckedPipelineForDispatch(line string, filter func([]string) bool, check func(string) bool, inputCheck func(string) bool, allowInnerGlob bool) ([][]string, bool) {
+	return checkedPipelineWithOptions(line, filter, check, inputCheck, allowInnerGlob, true)
+}
+
+func checkedPipelineWithOptions(line string, filter func([]string) bool, check func(string) bool, inputCheck func(string) bool, allowInnerGlob, allowAbsCmd bool) ([][]string, bool) {
 	if len(line) > maxCommandBytes || strings.ContainsAny(line, "\x00\r") || strings.Contains(line, "\\\n") {
 		return nil, false
 	}
@@ -333,9 +343,14 @@ func CheckedPipelineWithOptions(line string, filter func([]string) bool, check f
 			return fixedLoop(file.Stmts[0], check)
 		}
 	}
-	return splitStatements(file.Stmts, filter, inputCheck, allowInnerGlob)
+	return splitStatementsWithOptions(file.Stmts, filter, inputCheck, allowInnerGlob, allowAbsCmd)
 }
+
 func splitStatements(stmts []*syntax.Stmt, filter func([]string) bool, inputCheck func(string) bool, allowInnerGlob bool) ([][]string, bool) {
+	return splitStatementsWithOptions(stmts, filter, inputCheck, allowInnerGlob, false)
+}
+
+func splitStatementsWithOptions(stmts []*syntax.Stmt, filter func([]string) bool, inputCheck func(string) bool, allowInnerGlob, allowAbsCmd bool) ([][]string, bool) {
 	var out [][]string
 	var visit func(*syntax.Stmt) bool
 	visit = func(st *syntax.Stmt) bool {
@@ -417,7 +432,11 @@ func splitStatements(stmts []*syntax.Stmt, filter func([]string) bool, inputChec
 				}
 				words = append(words, v)
 			}
-			if len(words) == 0 || !BareName(words[0]) {
+			validCmd := len(words) > 0 && BareName(words[0])
+			if allowAbsCmd && len(words) > 0 {
+				validCmd = DispatchCommandWord(words[0])
+			}
+			if !validCmd {
 				return false
 			}
 			out = append(out, words)

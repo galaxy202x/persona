@@ -226,31 +226,6 @@ func TestScheduledTaskRunsFoldUnderTheNewest(t *testing.T) {
 	}
 }
 
-// The link goes on the wire as the row's own key, and a change of it changes the list's key (a new list is sent).
-func TestParentAgentIDOnTheWireAndInTheListKey(t *testing.T) {
-	s := proto.Session{MachineID: "m", SessionID: "side", Title: "btw: why"}
-	before := listKey([]proto.Session{s})
-	s.SetParentAgentID("main")
-	b, err := s.MarshalJSON()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var back proto.Session
-	if err := back.UnmarshalJSON(b); err != nil {
-		t.Fatal(err)
-	}
-	if back.ParentAgentID() != "main" {
-		t.Fatalf("parent_agent_id after a round trip = %q in %s", back.ParentAgentID(), b)
-	}
-	if listKey([]proto.Session{s}) == before {
-		t.Fatal("the list key did not change with parent_agent_id")
-	}
-	s.SetParentAgentID("")
-	if s.Hierarchy != nil {
-		t.Fatal("a hierarchy with nothing in it is kept")
-	}
-}
-
 // A session can have several entries in the index: one under each account's directory, and older ones left behind
 // that still name the transcript it ran before it went on in another. The most recently active entry describes the
 // session, whichever file is read last (#15262): a side session is drawn under its parent's current transcript, and the

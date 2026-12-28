@@ -243,7 +243,7 @@ func TestKeptStartTabWithAnAgentStays(t *testing.T) {
 	}
 	n.mu.Lock()
 	until := n.keptStarts["w1:p2"].until
-	n.agents["later"] = host.Agent{Agent: "claude", PaneID: "w1:p2"}
+	seedLiveAgentLocked(n, "later", host.Agent{Agent: "claude", PaneID: "w1:p2"})
 	n.mu.Unlock()
 	n.expireKeptStart("w1:p2", until)
 	if got := f.trace("tab.close"); len(got) != 0 {

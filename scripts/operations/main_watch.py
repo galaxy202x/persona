@@ -485,15 +485,22 @@ class MainWatch:
         comments = detailed.get("comments", [])
         active = {}
         for item in sorted(comments, key=lambda comment: comment.get("createdAt", "")):
-            body = item.get("body", "")
+            body = item.get("body") or ""
+            created = item.get("createdAt", "")
             author = item.get("author", {}).get("login") if isinstance(item.get("author"), dict) else None
-            if body.startswith(("Claim:", "Take over:")) and machine_prefix not in body:
-                created = item.get("createdAt", "")
+            if body.startswith("Take over:"):
+                # A takeover before our claim supersedes every prior active claim (matching issue_claimed).
+                # A takeover after our claim must not erase an earlier live claim that beat us.
+                if created <= mine:
+                    active.clear()
+                    if machine_prefix not in body:
+                        active[author] = {"claimed": created, "renewed": created}
+            elif body.startswith("Claim:") and machine_prefix not in body:
                 active[author] = {"claimed": created, "renewed": created}
             elif body.startswith("Abandon:") and author in active:
                 active.pop(author, None)
-            elif body.startswith("Progress:") and author in active:
-                active[author]["renewed"] = item.get("createdAt", "")
+            elif body.startswith("Progress:") and author in active and created <= mine:
+                active[author]["renewed"] = created
 
         def active_before_mine(entry):
             if entry["claimed"] > mine:
@@ -543,8 +550,9 @@ class MainWatch:
                         "--limit", "100", "--json", "number,title,body,url,headRefOid"], timeout=120)
 
     def existing_pr(self, number):
+        pattern = re.compile(r"(?i)\b(?:Fixes|Closes)\s+#%d\b" % number)
         return next((pr for pr in self.open_prs()
-                     if "Fixes #%d" % number in pr.get("body", "") or "Closes #%d" % number in pr.get("body", "")), None)
+                     if pattern.search(pr.get("body") or "")), None)
 
     def prepare_issue(self, head, checks):
         _, digest = normalized_failed_checks(checks)

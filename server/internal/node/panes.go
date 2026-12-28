@@ -65,8 +65,8 @@ func (n *Node) shellPane(ctx context.Context, pane string) (string, error) {
 func (n *Node) hasPane(pane string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, l := range n.layouts {
-		for _, p := range l.panes {
+	for _, l := range n.hostBook.Layouts() {
+		for p := range l.Panes() {
 			if p.PaneID == pane {
 				return true
 			}
@@ -103,7 +103,8 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 	n.mu.Lock()
 	stale := false
 	for _, h := range hs {
-		if l, ok := n.layouts[h.Kind()]; !ok || time.Since(l.at) > paneListMaxAge {
+		l, ok := n.hostBook.LayoutOf(h.Kind())
+		if !ok || time.Since(l.At()) > paneListMaxAge {
 			stale = true
 		}
 	}
@@ -132,14 +133,14 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 	defer n.mu.Unlock()
 	sessionOf := n.paneSessionsLocked()
 	for _, h := range hs {
-		l, ok := n.layouts[h.Kind()]
+		l, ok := n.hostBook.LayoutOf(h.Kind())
 		if !ok {
 			continue
 		}
 		ph := caps[h.Kind()]
 		ph.Kind, ph.Workspaces, ph.Tabs, ph.Panes = proto.PaneHostKind(h.Kind()), []proto.PaneSpace{}, []proto.PaneTab{}, []proto.PaneItem{}
 		home := homeSpaceIn(h, l) // the home space (panes_home.go), on the host that keeps it
-		for _, s := range l.spaces {
+		for s := range l.SpaceValues() {
 			space := proto.PaneSpace{ID: proto.PaneWorkspaceID(s.ID), Label: s.Label, Number: s.Number, Cwd: s.Cwd, Branch: s.Branch}
 			if s.ID == home {
 				space.Role = proto.PaneSpaceRoleHome
@@ -150,14 +151,14 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 			a, b := ph.Workspaces[i], ph.Workspaces[j]
 			return a.Number < b.Number || a.Number == b.Number && a.ID < b.ID
 		})
-		for _, t := range l.slots {
+		for t := range l.SlotValues() {
 			ph.Tabs = append(ph.Tabs, proto.PaneTab{ID: proto.PaneTabID(t.ID), WorkspaceID: proto.PaneWorkspaceID(t.SpaceID), Label: t.Label, Number: t.Number})
 		}
 		sort.Slice(ph.Tabs, func(i, j int) bool {
 			a, b := ph.Tabs[i], ph.Tabs[j]
 			return a.Number < b.Number || a.Number == b.Number && a.ID < b.ID
 		})
-		for _, p := range l.panes {
+		for p := range l.Panes() {
 			if p.PaneID == "" {
 				continue
 			}
@@ -178,7 +179,7 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 // claim a pane, the same one every time). n.mu is held.
 func (n *Node) paneSessionsLocked() map[string]string {
 	sessionOf := map[string]string{}
-	for id, a := range n.agents {
+	for id, a := range n.panes.Agents() {
 		if a.PaneID == "" {
 			continue
 		}
@@ -224,7 +225,7 @@ func (n *Node) runsHere(h host.Host) bool {
 func (n *Node) hasLayout() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return len(n.layouts) > 0
+	return n.hostBook.HasLayout()
 }
 
 // newShell opens a plain shell: a new tab in workspace ws of the host kind (herdr tab create --no-focus, so the
@@ -414,8 +415,9 @@ func (n *Node) firstLaunchSpace(kind string) string {
 			continue
 		}
 		n.mu.Lock()
-		ids := make([]string, 0, len(n.layouts[h.Kind()].spaces))
-		for id, s := range n.layouts[h.Kind()].spaces {
+		l, _ := n.hostBook.LayoutOf(h.Kind())
+		ids := make([]string, 0, l.SpaceCount())
+		for id, s := range l.Spaces() {
 			if !homeSpaceCandidate(h, s) {
 				ids = append(ids, id)
 			}
@@ -433,8 +435,11 @@ func (n *Node) firstLaunchSpace(kind string) string {
 func (n *Node) spaceOf(kind, ws string) (host.Space, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	s, ok := n.layouts[kind].spaces[ws]
-	return s, ok
+	l, ok := n.hostBook.LayoutOf(kind)
+	if !ok {
+		return host.Space{}, false
+	}
+	return l.Space(ws)
 }
 
 // paneForegroundWait bounds how long panes.list waits for the programs in front of its plain panes.

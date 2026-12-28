@@ -171,7 +171,7 @@ describe("市场的接口", () => {
       'PUT /api/v1/extensions/-/markets/m1/token {"token":""}',
       "GET /api/v1/extensions/-/catalog?q=%E6%97%A5%E5%8E%86&market=m1&refresh=1",
       "GET /api/v1/extensions/-/catalog",
-      'POST /api/v1/extensions/-/catalog/preview {"market":"m1","extension":"x","plugin":"x"}',
+      'POST /api/v1/extensions/-/catalog/preview {"market":"m1","extension":"x"}',
       'POST /api/v1/extensions/-/install {"preview_id":"pv1","permissions_digest":"d1"}',
       'POST /api/v1/extensions/x/-/upgrade {"preview_id":"pv1","permissions_digest":"d1"}',
       "DELETE /api/v1/extensions/x/-/?keep_data=1",
@@ -180,20 +180,20 @@ describe("市场的接口", () => {
     ]);
     expect(catalogQuery()).toBe("");
   });
-  it("calls a hub from before #1844 on its old routes, and reads its old keys", async () => {
+  it("uses the new routes and keys even when only the old plugin feature bits are advertised", async () => {
     hub.features = ["plugins", "plugin_manager"];
     const calls: string[] = [];
     vi.stubGlobal("localStorage", { getItem: () => "t", setItem: () => {}, removeItem: () => {} });
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       calls.push(`${init.method ?? "GET"} ${url}`);
-      if (url.endsWith("/markets")) return new Response(JSON.stringify({ markets: [{ id: "m1", plugins: 3 }] }));
-      return new Response(JSON.stringify({ markets: [{ id: "m1", plugins: 3 }], plugins: [item()] }));
+      if (url.endsWith("/markets")) return new Response(JSON.stringify({ markets: [{ id: "m1", extensions: 3 }] }));
+      return new Response(JSON.stringify({ markets: [{ id: "m1", extensions: 3 }], extensions: [item()] }));
     });
     expect((await listMarkets()).map((m) => m.extensions)).toEqual([3]);
     const c = await getCatalog();
     expect(c.extensions).toHaveLength(1);
     expect(c.markets[0].extensions).toBe(3);
-    expect(calls).toEqual(["GET /api/v1/plugins/-/markets", "GET /api/v1/plugins/-/catalog"]);
+    expect(calls).toEqual(["GET /api/v1/extensions/-/markets", "GET /api/v1/extensions/-/catalog"]);
   });
 });
 

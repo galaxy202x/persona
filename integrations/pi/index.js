@@ -31,9 +31,19 @@ function host() {
   const slot = (globalThis.__personaPi ??= {})
   if (slot.host && slot.hash === SELF.hash) {
     if (slot.host.retired) slot.host.revive() // a switch that brought this same version back
+    if (typeof slot.askUser !== 'boolean') slot.askUser = piHostOptions(readPiConfig()).askUser
+    globalThis.__personaPiAskUser = slot.askUser
     return slot.host
   }
-  slot.host?.stop() // an older version's: its sessions are reloading onto this one
+  if (slot.host) { // an older version's: its sessions are reloading onto this one
+    const previous = slot.host
+    slot.host = undefined
+    slot.hash = undefined
+    slot.askUser = undefined
+    try {
+      previous.stop?.()
+    } catch {}
+  }
   if (globalThis.__personaPiHost) { // the host of a version from before self-update
     try {
       globalThis.__personaPiHost.stop()
@@ -43,8 +53,7 @@ function host() {
   const c = readPiConfig()
   const { askUser, ...hostOptions } = piHostOptions(c)
   const web = piWebOf()
-  slot.hash = SELF.hash
-  slot.host = createPiHost({
+  const created = createPiHost({
     SessionManager,
     web,
     // A pi in a herdr pane: the node shows it as herdr's session (pi-web's server may run in a pane too: not it); a
@@ -57,8 +66,11 @@ function host() {
     instance: `pi-${process.pid}`,
     update: SELF.store && c.autoUpdate !== false ? { name: SELF.name, hash: SELF.hash, store: SELF.store } : undefined,
   })
+  slot.host = created
+  slot.hash = SELF.hash
+  slot.askUser = askUser
   globalThis.__personaPiAskUser = askUser
-  return slot.host
+  return created
 }
 
 export default async function persona(pi) {

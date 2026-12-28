@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 
 	"github.com/nwverse/persona/sdk/go/mailwire"
+	"github.com/nwverse/persona/server/extensions/mail/internal/wire"
 )
 
 // The host also reads these values in builds without the Mail extension.
@@ -28,7 +29,7 @@ type (
 	MailMessage       = mailwire.MailMessage
 	ListOptions       = mailwire.ListOptions
 	ListResult        = mailwire.ListResult
-	SetFlagsRequest   = mailwire.SetFlagsRequest
+	SetFlagsRequest   = wire.SetFlagsRequest
 	MoveRequest       = mailwire.MoveRequest
 	MoveResult        = mailwire.MoveResult
 	BatchMoveStatus   = mailwire.BatchMoveStatus

@@ -35,6 +35,7 @@
 | `office notes-template talk.md` | 按实际页码输出空白的 JSON 讲稿模板 |
 | `office pptx talk.md --speaker-notes talk.notes.json` | 生成新演示文稿并加入选定页面的备注 |
 | `office notes deck.pptx` | 定位演讲者备注，默认不显示原文 |
+| `office word-diff old.docx new.docx` | 对比两份 Word 文件的正文和表格段落 |
 | `office compare old.xlsx new.xlsx` | 对比工作表中保存的数据、公式和可见性 |
 
 不写 `-o` 时输出放在输入文件旁边。写完打印 JSON：`file`（绝对路径）、`bytes` 和 `check`。它从不覆盖输入，`-o` 只能是同类文件，写失败时原来的文件保持不变。退出码：0 成功，1 失败（stderr 一行原因），2 用法错误。Markdown、JSON、CSV 能写什么见 `SKILL.md`。
@@ -147,6 +148,51 @@ Markdown 或已使用的图片发生变化，旧模板就会失效。请重新�
 
 隐藏页及其标题仍保存在文件里，原始报告也会列出标题。检查不会修改演示文稿，也无法推断
 自定义放映会播放哪些页面。普通页面和旧版工具会省略这个标记。
+
+## 对比两版 Word 文档
+
+即使没有启用修订，或已经接受了修订，也可以直接比较两份文件。旧版在前，新版在后。
+命令只在本地读取文件，不修改、渲染或发送文档。
+
+```sh
+office word-diff earlier.docx revised.docx
+office word-diff earlier.docx revised.docx --section tables --limit 5
+office word-diff earlier.docx revised.docx --section replaced --excerpts
+```
+
+- `before` 和 `after` 分别统计两份文件。`totals` 统计保留、新增、删除、可能移动和替换的段落，
+  以及待核对的范围。`different` 针对全文，`matches` 统计当前筛选命中的改动。
+  `--section` 可选 `all`（默认）、`body`、`tables`、`added`、`removed`、`moved`、`replaced` 或 `unresolved`。
+- 段落从 1 开始编号，包含空段。表格、行、实际单元格和格内段落也从 1 开始编号。
+  嵌套表格按文档顺序独立编号，合并单元格不会展开成多列。
+- 默认不显示原文和文件名。`--excerpts` 每侧最多显示 120 个 Unicode 码点，替换时优先展示第一处差异附近的内容。
+  `excerpt_start` 和 `changed.start` 从 1 开始。`changed.length` 是公共前缀和后缀之间的长度，0 表示插入位置。
+  `clipped` 表示省略了部分上下文。
+- 默认每页 20 项，可通过 `--limit` 指定 1 到 100 项。将上一页的 `next_offset` 作为 `--offset`，
+  同时传入上一页的 `--revision`。文件、顺序、筛选或摘录开关变化后需要从第一页重新开始。
+
+比较时会拼接被格式拆开的文字，保留空格、制表符和显式换行。范围包括正文和表格的非空段落、
+插入和移入的文字、保存的域结果。跳过域指令、删除和移出容器、直接标为隐藏的文字、
+页眉和批注等其他部件、绘图及数学公式。不判断样式隐藏、自动编号、排版、表格结构，也不会接受修订。
+保存的域结果可能已过期。需要检查各文件中保留的修订和域时，请分别使用 `review`。
+正文含文本框、备用内容或嵌入文档引用时停止比较。
+
+[标为删除的行](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.deleted?view=openxml-3.0.1)
+和[标为删除的单元格](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.celldeletion?view=openxml-3.0.1)
+中仍可能有普通文字。比较时会跳过其中的段落和嵌套表格。`excluded_deleted_rows` 和
+`excluded_deleted_cells` 统计当前的删除标记。`excluded_deleted_table_paragraphs` 统计由此跳过的段落，
+也计入 `empty_or_excluded_paragraphs`。仅删除段落标记不会排除段落文字。历史属性快照不影响当前行。
+
+报告中的位置和结构数量取自原文档。匹配时按排除删除项之后的表格、行和单元格顺序计算。
+例如接受前一格的删除后，同一段文字即使在新版中向前移动一列也能匹配。
+删除标记出现过晚或互相矛盾时停止比较。同一表格保留列的原文可在插入行后继续匹配。仅出现一次的段落跨过保留文字时可推断为移动。
+前后各有一个段落且位置在同一正文区域或同一表格位置时可推断为替换。
+小范围使用有计算上限的公共子序列匹配，大范围按顺序寻找两版都只出现一次的段落。
+仍无法可靠配对时显示 `alignment_limited`。请通过 `--section unresolved` 查看两侧范围并人工核对，
+包括其中可能同时出现的正文和表格。工具不会为这些范围猜测一一对应关系。
+
+每份文件遵循已有的压缩包和 XML 限制，另限正文 20,000 段、收集文字 8 MiB、每段 256 KiB。
+文件无效或超过限制时，命令失败且不会输出部分对比结果。
 
 ## 对比两份 Excel 文件
 

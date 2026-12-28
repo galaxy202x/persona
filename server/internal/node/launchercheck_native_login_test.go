@@ -19,16 +19,10 @@ import (
 
 func TestNativeLoginPrecheckClaudeSkipsModelRequestWhenSignedOut(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "claude-model-called")
-	fakeClaudeHome(t, `
-if [ "$1" = "--version" ]; then echo "2.1.50 (Claude Code)"; exit 0; fi
-for arg in "$@"; do [ "$arg" = "auth" ] && { printf '{"loggedIn":false,"authMethod":"none"}\n'; exit 1; }; done
-touch "`+marker+`"
-printf '{"type":"result","subtype":"success","is_error":false,"result":"ok"}\n'
-`)
+	fakeClaudeHome(t, "\nif [ \"$1\" = \"--version\" ]; then echo \"2.1.50 (Claude Code)\"; exit 0; fi\nfor arg in \"$@\"; do [ \"$arg\" = \"auth\" ] && { printf '{\"loggedIn\":false,\"authMethod\":\"none\"}\\n'; exit 1; }; done\ntouch \""+marker+"\"\nprintf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\\n'\n")
 	home := os.Getenv("HOME")
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
-	res := n.launcherCheck(context.Background(), "claude")
-	if res.OK || !res.NotLoggedIn || res.Agent != "claude" {
+	if res := n.launcherCheck(context.Background(), "claude"); res.OK || !res.NotLoggedIn || res.Agent != "claude" {
 		t.Fatalf("expected NotLoggedIn=true for signed-out native claude, got %+v", res)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -65,10 +59,9 @@ func TestNativeLoginPrecheckCodex(t *testing.T) {
 }
 
 func TestNativeLoginPrecheckAgyTokenFileAndKeychain(t *testing.T) {
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Setenv("GOOGLE_API_KEY", "")
-	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
-	t.Setenv(agy.FileSignInEnv, "")
+	for _, k := range []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTIGRAVITY_CLI_CONFIG_DIR", agy.FileSignInEnv} {
+		t.Setenv(k, "")
+	}
 	_ = os.Unsetenv(agy.FileSignInEnv)
 	marker := filepath.Join(t.TempDir(), "agy-model-called")
 	home := fakeModelRunCLIHome(t, "agy", "agy", "touch \""+marker+"\"\necho OK\n")
@@ -77,52 +70,64 @@ func TestNativeLoginPrecheckAgyTokenFileAndKeychain(t *testing.T) {
 	t.Cleanup(func() {
 		agyRuntimeGOOS, agy.RuntimeGOOS, agy.KeychainProgram, agy.KeychainStampFn = prevNodeOS, prevAgyOS, prevProg, prevKC
 	})
+	check := func(label string, wantOut, wantProbe bool) {
+		t.Helper()
+		res := n.launcherCheck(context.Background(), "agy")
+		if res.OK == wantOut || res.NotLoggedIn != wantOut || (!wantOut && res.Agent != agyAgent) {
+			t.Fatalf("%s: got %+v, want NotLoggedIn=%v", label, res, wantOut)
+		}
+		if _, err := os.Stat(marker); (wantOut && !os.IsNotExist(err)) || (wantProbe && err != nil) {
+			t.Fatalf("%s: marker stat=%v (wantOut=%v wantProbe=%v)", label, err, wantOut, wantProbe)
+		}
+		_ = os.Remove(marker)
+	}
 	// 1. Linux and Windows without a token file fail open to the real probe (#19638).
 	for _, goos := range []string{"linux", "windows"} {
 		agyRuntimeGOOS = goos
-		if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn || res.Agent != agyAgent {
-			t.Fatalf("%s missing token file: got %+v, want OK", goos, res)
+		check(goos+" missing token file", false, true)
+	}
+	// 2. macOS wrapper/shim & shell overrides fail open (#45626); verified native Mach-O short-circuits.
+	setNativeRow := func(fallback bool) {
+		launcherCache.Lock()
+		launcherCache.list = []proto.Launcher{{Name: agyAgent, Source: "zshrc", Agent: agyAgent, RuntimeFallback: fallback}}
+		launcherCache.Unlock()
+	}
+	setNativeRow(true)
+	agyRuntimeGOOS, agy.KeychainStampFn = "darwin", func() string { return "keychain:none" }
+	check("darwin shim script + keychain:none", false, true)
+	basePath, agyBin, machoDir := os.Getenv("PATH"), filepath.Join(home, "bin", "agy"), t.TempDir()
+	if runtime.GOOS != "windows" {
+		symDir, machoLinkDir, machoBin := t.TempDir(), t.TempDir(), filepath.Join(machoDir, "agy")
+		mustNoErr(t, os.Symlink(agyBin, filepath.Join(symDir, "agy")))
+		mustNoErr(t, os.WriteFile(machoBin, []byte{0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0}, 0o755))
+		mustNoErr(t, os.Symlink(machoBin, filepath.Join(machoLinkDir, "agy")))
+		t.Setenv("PATH", symDir+":"+basePath)
+		check("darwin symlink to shim + keychain:none", false, true)
+		for _, dir := range []string{machoDir, machoLinkDir} {
+			t.Setenv("PATH", dir+":"+basePath)
+			check("darwin native Mach-O + keychain:none", true, false)
 		}
-		if _, err := os.Stat(marker); err != nil {
-			t.Fatalf("%s missing token file: real probe did not run: %v", goos, err)
+		setNativeRow(false) // shell function/alias shadowing agy must fail open even with native Mach-O on PATH
+		shadowed := n.agyNativeNotLoggedIn(context.Background())
+		setNativeRow(true)
+		agy.KeychainStampFn = func() string { return "keychain:20261130000000Z:20261130010000Z" }
+		if shadowed || n.agyNativeNotLoggedIn(context.Background()) {
+			t.Fatalf("darwin shell override (%v) or valid keychain on native Mach-O must fail open", shadowed)
 		}
-		_ = os.Remove(marker)
+		t.Setenv("PATH", basePath)
 	}
-
-	// 2. macOS missing token file + keychain:none -> NotLoggedIn with zero CLI invocation.
-	agyRuntimeGOOS = "darwin"
-	agy.KeychainStampFn = func() string { return "keychain:none" }
-	if res := n.launcherCheck(context.Background(), "agy"); res.OK || !res.NotLoggedIn {
-		t.Fatalf("darwin missing file + keychain:none: got %+v, want NotLoggedIn=true", res)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("agy precheck still invoked agy CLI")
-	}
-
-	// 3. macOS missing token file + valid keychain item -> proceeds to probe.
 	agy.KeychainStampFn = func() string { return "keychain:20261130000000Z:20261130010000Z" }
-	if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
-		t.Fatalf("darwin with keychain login: got %+v, want OK", res)
-	}
-	_ = os.Remove(marker)
-
+	check("darwin with keychain login", false, false)
 	// 4. Real agy.KeychainStamp end-to-end with agy 1.6.4 antigravity-unified keychain item and unified-session marker.
 	if runtime.GOOS != "windows" {
 		kcDir := t.TempDir()
-		script := "#!/bin/sh\nf=\"" + kcDir + "/$5\"; [ -f \"$f\" ] || exit 44\n" +
-			"[ \"$6\" = -w ] && { sed -n 2p \"$f\"; exit 0; }\n" +
-			"printf '    \"cdat\"<timedate>=0x00  \"20261224010000Z\\\\000\"\\n    \"mdat\"<timedate>=0x00  \"%s\\\\000\"\\n' \"$(sed -n 1p \"$f\")\"\n"
-		sec := fakeexe.Write(t, filepath.Join(kcDir, "security"), script)
-		agy.RuntimeGOOS, agy.KeychainProgram, agy.KeychainStampFn = "darwin", sec, agy.KeychainStamp
+		script := "#!/bin/sh\nf=\"" + kcDir + "/$5\"; [ -f \"$f\" ] || exit 44\n[ \"$6\" = -w ] && { sed -n 2p \"$f\"; exit 0; }\nprintf '    \"cdat\"<timedate>=0x00  \"20261224010000Z\\\\000\"\\n    \"mdat\"<timedate>=0x00  \"%s\\\\000\"\\n' \"$(sed -n 1p \"$f\")\"\n"
+		agy.RuntimeGOOS, agy.KeychainProgram, agy.KeychainStampFn = "darwin", fakeexe.Write(t, filepath.Join(kcDir, "security"), script), agy.KeychainStamp
 		tok := agy.KeyringPrefix + base64.StdEncoding.EncodeToString([]byte(`{"token":{"access_token":"at-1","refresh_token":"rt-unified"},"id_token_email":"unified@example.com"}`))
 		uFile := filepath.Join(kcDir, agy.KeychainUnifiedAccount)
-		_ = os.MkdirAll(filepath.Join(home, ".gemini"), 0o700)
-		_ = os.WriteFile(filepath.Join(home, ".gemini", agy.KeychainUnifiedSessionFile), nil, 0o600)
-		_ = os.WriteFile(uFile, []byte("20261224010000Z\n"+tok+"\n"), 0o600)
-		if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
-			t.Fatalf("darwin unified keychain: got %+v, want OK", res)
-		}
-		_ = os.Remove(marker)
+		writeFile(t, filepath.Join(home, ".gemini", agy.KeychainUnifiedSessionFile), "")
+		writeFile(t, uFile, "20261224010000Z\n"+tok+"\n")
+		check("darwin unified keychain", false, false)
 		if got, want := n.runtimeQuotaScope(agyRuntimeID, agyAgent), proto.RuntimeAccountQuotaScope(agyRuntimeID, agyAgent, "account:0874dfa7001863c8:c9ea13ed7e57649b"); got != want {
 			t.Fatalf("unified runtimeQuotaScope = %q, want %q", got, want)
 		}
@@ -130,26 +135,20 @@ func TestNativeLoginPrecheckAgyTokenFileAndKeychain(t *testing.T) {
 			t.Fatalf("unified agyProfilesView = (%+v, %v)", view, err)
 		}
 		_ = os.Remove(uFile)
-		if res := n.launcherCheck(context.Background(), "agy"); res.OK || !res.NotLoggedIn {
-			t.Fatalf("darwin both keychain accounts missing: got %+v, want NotLoggedIn=true", res)
-		}
+		t.Setenv("PATH", machoDir+":"+basePath)
+		check("darwin both keychain accounts missing", true, false)
+		t.Setenv("PATH", basePath)
 	}
-
 	// 5. Linux legacy token file and macOS unified token file pair both proceed to probe.
 	agyCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
-	_ = os.MkdirAll(agyCfgDir, 0o700)
-	_ = os.WriteFile(filepath.Join(agyCfgDir, "antigravity-oauth-token"), []byte("oauth-token-value"), 0o600)
+	writeFile(t, filepath.Join(agyCfgDir, "antigravity-oauth-token"), "oauth-token-value")
 	agyRuntimeGOOS = "linux"
-	if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
-		t.Fatalf("linux with token file: got %+v, want OK", res)
-	}
+	check("linux with token file", false, false)
 	_ = os.Remove(filepath.Join(agyCfgDir, "antigravity-oauth-token"))
-	_ = os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedTokenFile), []byte("unified-oauth-token"), 0o600)
-	_ = os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedSessionFile), nil, 0o600)
+	writeFile(t, filepath.Join(agyCfgDir, agy.UnifiedTokenFile), "unified-oauth-token")
+	writeFile(t, filepath.Join(agyCfgDir, agy.UnifiedSessionFile), "")
 	agyRuntimeGOOS, agy.KeychainStampFn = "darwin", func() string { return "keychain:none" }
-	if res := n.launcherCheck(context.Background(), "agy"); !res.OK || res.NotLoggedIn {
-		t.Fatalf("darwin with unified token file + keychain:none: got %+v, want OK", res)
-	}
+	check("darwin with unified token file + keychain:none", false, false)
 }
 
 func TestManagedLauncherNeverHitsNativeLoginPrecheck(t *testing.T) {
@@ -158,5 +157,27 @@ func TestManagedLauncherNeverHitsNativeLoginPrecheck(t *testing.T) {
 	n.setManaged([]proto.ManagedLauncher{{Name: "claude", BaseURL: "https://gw.example", APIKey: "k"}})
 	if _, done := n.nativeLoginPrecheck(context.Background(), "claude", launcherCheckOpts{}); done {
 		t.Fatal("managed launcher overriding name 'claude' must never short-circuit native login precheck")
+	}
+}
+
+// A model provider with its own credentials (no requires_openai_auth) makes
+// `codex login status` non-authoritative: the precheck must fail open without
+// spawning codex at all, rather than running it and discarding the answer.
+func TestNativeLoginPrecheckCustomProviderNeverRunsCodex(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "codex-ran")
+	home := fakeModelRunCLIHome(t, "codex", "codex", "touch \""+marker+"\"\necho OK\n")
+	config := filepath.Join(home, ".codex", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("model_provider = \"custom\"\n\n[model_providers.custom]\nname = \"Custom\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
+	if pre, done := n.nativeLoginPrecheck(context.Background(), "codex", launcherCheckOpts{}); done {
+		t.Fatalf("custom provider must fail open: %+v", pre)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("codex login status ran even though the provider owns credentials: %v", err)
 	}
 }

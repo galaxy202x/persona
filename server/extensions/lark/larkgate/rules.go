@@ -34,7 +34,7 @@ var larkActions = []actionRule{
 	// i18n-ignore: node-side gate card wording matched by original text
 	{routePattern(`^CLI /mail/\+.*(?:send|reply|forward)`), "发邮件", BoundaryOutbound},
 	// i18n-ignore: node-side gate card wording matched by original text
-	{routePattern(`^CLI /im/(?:messages/(?:create|reply|patch|update|send)|threads/forward)(?:/|$)`), "发消息", BoundaryOutbound},
+	{routePattern(`^CLI /im/(?:(?:messages|batch_messages)/(?:create|reply|patch|update|send)|messages/[^/]+/(?:reply|send)|threads/forward)(?:/|$)`), "发消息", BoundaryOutbound},
 	// lark-cli commands: "CLI /<domain>/<command>"
 	// i18n-ignore: node-side gate card wording matched by original text
 	{routePattern(`^CLI /im/\+messages-send`), "发消息", BoundaryOutbound},
@@ -45,9 +45,9 @@ var larkActions = []actionRule{
 	// i18n-ignore: node-side gate card wording matched by original text
 	{routePattern(`^CLI /im/reactions/(?:create|add)(?:/|$)`), "表情回复", BoundaryOutbound},
 	// i18n-ignore: node-side gate card wording matched by original text
-	{routePattern(`^CLI /im/(messages/(forward|merge_forward)|threads/forward)`), "转发消息", BoundaryOutbound},
+	{routePattern(`^CLI /im/(?:messages/(?:[^/]+/)?(?:forward|merge_forward)|threads/(?:[^/]+/)?forward)(?:/|$)`), "转发消息", BoundaryOutbound},
 	// i18n-ignore: node-side gate card wording matched by original text
-	{routePattern(`^CLI /im/messages/urgent`), "加急", BoundaryOutbound},
+	{routePattern(`^CLI /im/(?:messages/(?:[^/]+/)?urgent|\+[^/]*urgent)`), "加急", BoundaryOutbound},
 	// i18n-ignore: node-side gate card wording matched by original text
 	{routePattern(`^CLI /im/`), "改群 / 会话", BoundaryOrdinary},
 	// i18n-ignore: node-side gate card wording matched by original text

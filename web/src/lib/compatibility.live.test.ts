@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { compatibleSession, setCompatibilityFeatures } from "./compatibility";
+import { setCompatibilityFeatures } from "./compatibility";
 import { parseUserText } from "./turns";
 import { isPersonaTool } from "./tool-chips";
 import { linkRoute } from "./links";
@@ -24,11 +24,6 @@ describe.skipIf(!hub || !token)("real isolated hub compatibility probe", () => {
     setCompatibilityFeatures(health.features ?? []);
     const list = await api<{ sessions: Record<string, unknown>[] }>("/sessions", { token });
     expect(Array.isArray(list.sessions)).toBe(true);
-    for (const row of list.sessions) {
-      if (typeof row.started_by_jarvis === "boolean" && row.started_by_persona === undefined) {
-        expect(compatibleSession(row).started_by_persona).toBe(row.started_by_jarvis);
-      }
-    }
     // Baseline transcripts retain their wire spelling; render rather than rewriting the underlying message.
     const message = '<jarvis-context kind="workspace" title="Project" url="jarvis://session/test-machine/test-session" machine="test-machine" cwd="/workspace">Notes</jarvis-context>\nProbe\n<jarvis-file kind="video" path="/workspace/demo.mp4" name="Demo" size="12"/>';
     expect(parseUserText(message).text).toBe("Probe");

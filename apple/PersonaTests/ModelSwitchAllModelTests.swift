@@ -810,4 +810,761 @@ struct ModelSwitchAllModelTests {
         #expect(draft.model == pin.model)
         #expect(draft.effort == pin.effort)
     }
+
+    // MARK: Cancellation, plain errors and stale answers
+
+    @Test func aCancelledOrFailedSourceLoadWritesPlainErrorsOnlyWhenNotCancelled() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        #expect(model.sources?.count == 4)
+
+        hub.on("GET", "/api/v1/model-config/switch-sources") { _ in throw CancellationError() }
+        await model.loadSources(force: true)
+        #expect(model.sources?.count == 4)
+        #expect(model.error == nil)
+        #expect(model.loadingSources == false)
+
+        hub.on("GET", "/api/v1/model-config/switch-sources") { _ in throw URLError(.badServerResponse) }
+        await model.loadSources(force: true)
+        let text = try #require(model.error)
+        #expect(text == String(localized: "Can't reach the hub"))
+        #expect(!text.contains("NSURLErrorDomain") && !text.contains("error -"))
+    }
+
+    @Test func setAcrossCancellationRestoresValueAndPlainFailureIsSaid() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/assistant") { _ in
+            Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":false}"#.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/segments", json: #"{"enabled":false}"#)
+        hub.on("PUT", "/api/v1/assistant") { _ in throw CancellationError() }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadAcross()
+        #expect(model.across == .init(on: false, segments: false))
+        #expect(await model.setAcross(true) == false)
+        #expect(model.across == .init(on: false, segments: false))
+        #expect(model.acrossError == nil)
+        #expect(model.acrossBusy == false)
+
+        hub.on("PUT", "/api/v1/assistant") { _ in throw URLError(.badServerResponse) }
+        #expect(await model.setAcross(true) == false)
+        let text = try #require(model.acrossError)
+        #expect(text == String(localized: "Can't reach the hub"))
+        #expect(!text.contains("NSURLErrorDomain") && !text.contains("error -"))
+        #expect(model.across == .init(on: false, segments: false))
+    }
+
+    @Test func aStaleSetAcrossAnswerDoesNotWriteAfterAManagerChange() async {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        hub.on("GET", "/api/v1/assistant") { _ in
+            Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":false}"#.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/segments", json: #"{"enabled":false}"#)
+        hub.onAsync("PUT", "/api/v1/assistant") { _ in
+            await gate.pause()
+            return Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":true}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadAcross()
+        let pending = Task { await model.setAcross(true) }
+        await gate.waitUntilEntered()
+        model.owner = .manager("another")
+        await gate.release()
+        #expect(await pending.value == false)
+        #expect(model.across == nil)
+        #expect(model.acrossError == nil)
+        #expect(model.acrossBusy == false)
+    }
+
+    @Test func pinActionsAreSilentOnCancellationAndUsePlainErrors() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.on("PUT", "/api/v1/model-config/direction-pins/lead-open") { _ in throw CancellationError() }
+        hub.on("DELETE", "/api/v1/model-config/direction-pins/lead-active") { _ in throw CancellationError() }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let openLead = try #require(model.directionLeadRows.first { $0.id == "lead-open" }?.lead)
+        let activeLead = try #require(model.directionLeadRows.first { $0.id == "lead-active" }?.lead)
+        model.startPinEdit(for: openLead)
+        model.pinDraft?.provider = "launcher.codex"
+
+        #expect(await model.savePin() == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(model.pinDraft != nil)
+        #expect(model.pinNotice == nil)
+
+        #expect(await model.clearPin(for: activeLead) == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(model.pinNotice == nil)
+
+        hub.on("PUT", "/api/v1/model-config/direction-pins/lead-open") { _ in throw URLError(.badServerResponse) }
+        #expect(await model.savePin() == nil)
+        let saveText = try #require(model.pinError)
+        #expect(saveText == String(localized: "Can't reach the hub"))
+        #expect(!saveText.contains("NSURLErrorDomain") && !saveText.contains("error -"))
+        #expect(model.pinBusyID == nil)
+
+        hub.on("DELETE", "/api/v1/model-config/direction-pins/lead-active") { _ in throw URLError(.badServerResponse) }
+        #expect(await model.clearPin(for: activeLead) == nil)
+        let clearText = try #require(model.pinError)
+        #expect(clearText == String(localized: "Can't reach the hub"))
+        #expect(!clearText.contains("NSURLErrorDomain") && !clearText.contains("error -"))
+        #expect(model.pinBusyID == nil)
+    }
+
+    @Test func aStaleSavePinAnswerDoesNotWriteAfterAManagerChange() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.onAsync("PUT", "/api/v1/model-config/direction-pins/lead-open") { _ in
+            await gate.pause()
+            return Data(#"{"direction_id":"lead-open","provider":"launcher.codex","model":"gpt-5.5-codex"}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let openLead = try #require(model.directionLeadRows.first { $0.id == "lead-open" }?.lead)
+        model.startPinEdit(for: openLead)
+        model.pinDraft?.provider = "launcher.codex"
+        let pending = Task { await model.savePin() }
+        await gate.waitUntilEntered()
+        let loadsBefore = hub.sent("GET", "/api/v1/model-config/direction-pins").count
+        model.owner = .manager("another")
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.pinNotice == nil)
+        #expect(model.pinDraft == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(hub.sent("GET", "/api/v1/model-config/direction-pins").count == loadsBefore)
+    }
+
+    @Test func aStaleClearPinAnswerDoesNotWriteAfterAManagerChange() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.onAsync("DELETE", "/api/v1/model-config/direction-pins/lead-active") { _ in
+            await gate.pause()
+            return Data(#"{"removed":true}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let activeLead = try #require(model.directionLeadRows.first { $0.id == "lead-active" }?.lead)
+        let pending = Task { await model.clearPin(for: activeLead) }
+        await gate.waitUntilEntered()
+        let loadsBefore = hub.sent("GET", "/api/v1/model-config/direction-pins").count
+        model.owner = .manager("another")
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.pinNotice == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(hub.sent("GET", "/api/v1/model-config/direction-pins").count == loadsBefore)
+    }
+
+    @Test func submitCancellationAndTransportFailureArePlainAndSilent() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("POST", "/api/v1/model-config/switch-all") { _ in throw CancellationError() }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }, revision: { "rev-1" }))
+        await model.loadSources()
+        model.pickSource("launcher.codex")
+        #expect(await model.runPreview() == false)
+        #expect(model.error == nil)
+        #expect(model.busy == nil)
+
+        hub.on("POST", "/api/v1/model-config/switch-all") { _ in throw URLError(.badServerResponse) }
+        #expect(await model.runPreview() == false)
+        let text = try #require(model.error)
+        #expect(text == String(localized: "Can't reach the hub"))
+        #expect(!text.contains("NSURLErrorDomain") && !text.contains("error -"))
+        #expect(model.busy == nil)
+    }
+
+    @Test func undoCancellationAndTransportFailureArePlainAndSilent() async throws {
+        let hub = FakeHub()
+        var restoreStatus = 0
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.on("POST", "/api/v1/model-config/switch-all") { req in
+            let decoded = try JSONDecoder().decode(ModelSwitchAllRequest.self, from: req.body ?? Data())
+            let receipt = decoded.dryRun ? "" : #","undo_receipt":"rcpt-123""#
+            return Data("""
+            {
+              "dry_run": \(decoded.dryRun),
+              "applied": \(!decoded.dryRun),
+              "revision": "rev-2",
+              "target": {"provider": "launcher.codex", "provider_name": "Codex", "model": "gpt-5.5-codex"},
+              "changes": [
+                {
+                  "kind": "default",
+                  "id": "assistant",
+                  "name": "Conversation defaults",
+                  "before": {"provider": "launcher.claude", "model": "claude-opus-5-5"},
+                  "after": {"provider": "launcher.codex", "model": "gpt-5.5-codex"}
+                }
+              ],
+              "skipped": [],
+              "conversations": []
+              \(receipt)
+            }
+            """.utf8)
+        }
+        hub.on("POST", "/api/v1/model-config/overrides/restore") { _ in
+            if restoreStatus == 1 { throw CancellationError() }
+            if restoreStatus == 2 { throw URLError(.badServerResponse) }
+            return Data(#"{"revision":"rev-3","restored":[],"counts":{"total":0,"by_root":{},"plugins":0}}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }, revision: { "rev-1" }))
+        await model.loadSources()
+        model.pickSource("launcher.codex")
+        #expect(await model.runPreview() == true)
+        #expect(await model.runApply() == true)
+        #expect(model.applied?.undoReceipt?.rawValue == "rcpt-123")
+
+        restoreStatus = 1
+        #expect(await model.runUndo() == false)
+        #expect(model.undoError == nil)
+        #expect(model.busy == nil)
+        #expect(model.applied != nil)
+
+        restoreStatus = 2
+        #expect(await model.runUndo() == false)
+        let text = try #require(model.undoError)
+        #expect(text == String(localized: "Can't reach the hub"))
+        #expect(!text.contains("NSURLErrorDomain") && !text.contains("error -"))
+        #expect(model.busy == nil)
+    }
+
+    @Test func closingDuringAcrossSaveRestoresTheToggleAndClearsItsBusyOnAnswer() async {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var savedAcross = false
+        hub.on("GET", "/api/v1/assistant") { _ in
+            Data("""
+            {"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":\(savedAcross)}
+            """.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/segments", json: #"{"enabled":false}"#)
+        hub.onAsync("PUT", "/api/v1/assistant") { _ in
+            await gate.pause()
+            savedAcross = true
+            return Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":true}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadAcross()
+        #expect(model.across == .init(on: false, segments: false))
+        let pending = Task { await model.setAcross(true) }
+        await gate.waitUntilEntered()
+        #expect(model.across == .init(on: true, segments: false))
+        #expect(model.acrossBusy == true)
+        model.close()
+        #expect(model.across == .init(on: false, segments: false))
+        #expect(model.acrossBusy == true)
+        #expect(model.acrossError == nil)
+        #expect(await model.setAcross(true) == false)
+        #expect(hub.sent("PUT", "/api/v1/assistant").count == 1)
+        await gate.release()
+        #expect(await pending.value == true)
+        #expect(model.acrossBusy == false)
+        #expect(model.across == .init(on: true, segments: false))
+        #expect(model.acrossError == nil)
+    }
+
+    @Test func closingDuringPinSaveClearsItsDraftAndKeepsBusyUntilTheAnswer() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var savedPin = false
+        let savedPinsJSON = """
+        {
+          "pins": [
+            {"direction_id": "lead-active", "provider": "launcher.claude", "model": "claude-opus-5-5", "effort": "high"},
+            {"direction_id": "lead-retired", "provider": "launcher.codex", "model": "gpt-5.5-codex"},
+            {"direction_id": "lead-open", "provider": "launcher.codex", "model": "gpt-5.5-codex"}
+          ],
+          "leads": [
+            {"direction_id": "lead-active", "title": "Release readiness", "pinned": true},
+            {"direction_id": "lead-open", "title": "Onboarding", "pinned": false}
+          ]
+        }
+        """
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins") { _ in
+            Data((savedPin ? savedPinsJSON : Self.pinsJSON).utf8)
+        }
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.onAsync("PUT", "/api/v1/model-config/direction-pins/lead-open") { _ in
+            await gate.pause()
+            savedPin = true
+            return Data(#"{"direction_id":"lead-open","provider":"launcher.codex","model":"gpt-5.5-codex"}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let openLead = try #require(model.directionLeadRows.first { $0.id == "lead-open" }?.lead)
+        model.startPinEdit(for: openLead)
+        model.pinDraft?.provider = "launcher.codex"
+        let pending = Task { await model.savePin() }
+        await gate.waitUntilEntered()
+        let loadsBefore = hub.sent("GET", "/api/v1/model-config/direction-pins").count
+        model.close()
+        #expect(model.pinDraft == nil)
+        #expect(model.pinNotice == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinBusyID == "lead-open")
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(model.pinNotice == nil)
+        #expect(model.pinDraft == nil)
+        #expect(model.pinError == nil)
+        #expect(hub.sent("GET", "/api/v1/model-config/direction-pins").count == loadsBefore + 1)
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+    }
+
+    @Test func closingDuringPinClearKeepsBusyUntilTheAnswer() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var clearedPin = false
+        let clearedPinsJSON = """
+        {
+          "pins": [
+            {"direction_id": "lead-retired", "provider": "launcher.codex", "model": "gpt-5.5-codex"}
+          ],
+          "leads": [
+            {"direction_id": "lead-active", "title": "Release readiness", "pinned": true},
+            {"direction_id": "lead-open", "title": "Onboarding", "pinned": false}
+          ]
+        }
+        """
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins") { _ in
+            Data((clearedPin ? clearedPinsJSON : Self.pinsJSON).utf8)
+        }
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.onAsync("DELETE", "/api/v1/model-config/direction-pins/lead-active") { _ in
+            await gate.pause()
+            clearedPin = true
+            return Data(#"{"removed":true}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let activeLead = try #require(model.directionLeadRows.first { $0.id == "lead-active" }?.lead)
+        let pending = Task { await model.clearPin(for: activeLead) }
+        await gate.waitUntilEntered()
+        model.close()
+        #expect(model.pinNotice == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinBusyID == "lead-active")
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(model.pinNotice == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinnedDirectionsCount == 0)
+        #expect(model.pinnedConversationsCount == 2)
+        #expect(model.directionLeadRows.first { $0.id == "lead-active" }?.pin == nil)
+    }
+
+    @Test func aCommittedAcrossSaveAppliesEvenWhenTheTaskIsCancelled() async {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        hub.on("GET", "/api/v1/assistant") { _ in
+            Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":false}"#.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/segments", json: #"{"enabled":false}"#)
+        hub.onAsync("PUT", "/api/v1/assistant") { _ in
+            await gate.pause()
+            return Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":true}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadAcross()
+        let pending = Task { await model.setAcross(true) }
+        await gate.waitUntilEntered()
+        pending.cancel()
+        await gate.release()
+        #expect(await pending.value == true)
+        #expect(model.across == .init(on: true, segments: false))
+        #expect(model.acrossBusy == false)
+        #expect(model.acrossError == nil)
+    }
+
+    @Test func committedPinWritesApplyEvenWhenTheTaskIsCancelled() async throws {
+        let hub = FakeHub()
+        let saveGate = ModelSwitchAllRequestGate()
+        let clearGate = ModelSwitchAllRequestGate()
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.onAsync("PUT", "/api/v1/model-config/direction-pins/lead-open") { _ in
+            await saveGate.pause()
+            return Data(#"{"direction_id":"lead-open","provider":"launcher.codex","model":"gpt-5.5-codex"}"#.utf8)
+        }
+        hub.onAsync("DELETE", "/api/v1/model-config/direction-pins/lead-active") { _ in
+            await clearGate.pause()
+            return Data(#"{"removed":true}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let openLead = try #require(model.directionLeadRows.first { $0.id == "lead-open" }?.lead)
+        let activeLead = try #require(model.directionLeadRows.first { $0.id == "lead-active" }?.lead)
+        model.startPinEdit(for: openLead)
+        model.pinDraft?.provider = "launcher.codex"
+        let save = Task { await model.savePin() }
+        await saveGate.waitUntilEntered()
+        save.cancel()
+        await saveGate.release()
+        let savedNotice = try #require(await save.value)
+        #expect(savedNotice.contains("Onboarding"))
+        #expect(model.pinDraft == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.pinnedConversationsCount == 1)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+
+        let clear = Task { await model.clearPin(for: activeLead) }
+        await clearGate.waitUntilEntered()
+        clear.cancel()
+        await clearGate.release()
+        let clearedNotice = try #require(await clear.value)
+        #expect(clearedNotice.contains("Release readiness"))
+        #expect(model.pinBusyID == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinnedDirectionsCount == 1)
+        #expect(model.pinnedConversationsCount == 2)
+        #expect(model.directionLeadRows.first { $0.id == "lead-active" }?.pin == nil)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+    }
+
+    @Test func pinCountsAndAcrossKeepOldValuesOnFailureAndDropStaleAnswers() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.on("GET", "/api/v1/assistant") { _ in
+            Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":false}"#.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/segments", json: #"{"enabled":false}"#)
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadPinCounts()
+        #expect(model.pinnedDirectionsCount == 1)
+        #expect(model.pinnedConversationsCount == 1)
+        await model.loadAcross()
+        #expect(model.across == .init(on: false, segments: false))
+
+        hub.on("GET", "/api/v1/model-config/direction-pins") { _ in throw URLError(.badServerResponse) }
+        hub.on("GET", "/api/v1/model-config/conversation-picks") { _ in throw URLError(.badServerResponse) }
+        hub.on("GET", "/api/v1/assistant") { _ in throw URLError(.badServerResponse) }
+        await model.loadPinCounts()
+        await model.loadAcross()
+        #expect(model.pinnedDirectionsCount == 1)
+        #expect(model.pinnedConversationsCount == 1)
+        #expect(model.across == .init(on: false, segments: false))
+
+        let acrossGate = ModelSwitchAllRequestGate()
+        hub.onAsync("GET", "/api/v1/assistant") { _ in
+            await acrossGate.pause()
+            return Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":true}"#.utf8)
+        }
+        let staleAcross = Task { await model.loadAcross() }
+        await acrossGate.waitUntilEntered()
+        model.owner = .manager("another")
+        await acrossGate.release()
+        await staleAcross.value
+        #expect(model.across == nil)
+        #expect(model.pins == nil)
+        #expect(model.picks == nil)
+        #expect(model.pinnedDirectionsCount == 0)
+        #expect(model.pinnedConversationsCount == 0)
+        #expect(model.directionLeadRows.isEmpty)
+
+        let pinGate = ModelSwitchAllRequestGate()
+        hub.onAsync("GET", "/api/v1/model-config/direction-pins") { _ in
+            await pinGate.pause()
+            return Data(Self.pinsJSON.utf8)
+        }
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        let stalePins = Task { await model.loadPinCounts() }
+        await pinGate.waitUntilEntered()
+        model.owner = .manager("another2")
+        await pinGate.release()
+        await stalePins.value
+        #expect(model.pins == nil)
+        #expect(model.picks == nil)
+        #expect(model.pinnedDirectionsCount == 0)
+        #expect(model.pinnedConversationsCount == 0)
+        #expect(model.directionLeadRows.isEmpty)
+    }
+
+    @Test func aStalePinCountReadDoesNotOverwriteASavedPin() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var calls = 0
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.onAsync("GET", "/api/v1/model-config/direction-pins") { _ in
+            calls += 1
+            if calls == 2 {
+                await gate.pause()
+                return Data(Self.pinsJSON.utf8)
+            }
+            if calls >= 3 {
+                return Data("""
+                {
+                  "pins": [
+                    {"direction_id": "lead-active", "provider": "launcher.claude", "model": "claude-opus-5-5", "effort": "high"},
+                    {"direction_id": "lead-open", "provider": "launcher.codex", "model": "gpt-5.5-codex"}
+                  ],
+                  "leads": [
+                    {"direction_id": "lead-active", "title": "Release readiness", "pinned": true},
+                    {"direction_id": "lead-open", "title": "Onboarding", "pinned": false}
+                  ]
+                }
+                """.utf8)
+            }
+            return Data(Self.pinsJSON.utf8)
+        }
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.on("PUT", "/api/v1/model-config/direction-pins/lead-open", json: #"{"direction_id":"lead-open","provider":"launcher.codex","model":"gpt-5.5-codex"}"#)
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let openLead = try #require(model.directionLeadRows.first { $0.id == "lead-open" }?.lead)
+        let stale = Task { await model.loadPinCounts() }
+        await gate.waitUntilEntered()
+        model.startPinEdit(for: openLead)
+        model.pinDraft?.provider = "launcher.codex"
+        #expect(await model.savePin() != nil)
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+        await gate.release()
+        await stale.value
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.pinnedConversationsCount == 1)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+    }
+
+    @Test func aReopenedAcrossReadBeforeCommitStillEndsSaved() async {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var savedAcross = false
+        hub.on("GET", "/api/v1/assistant") { _ in
+            Data("""
+            {"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":\(savedAcross)}
+            """.utf8)
+        }
+        hub.on("GET", "/api/v1/assistant/segments", json: #"{"enabled":false}"#)
+        hub.onAsync("PUT", "/api/v1/assistant") { _ in
+            await gate.pause()
+            savedAcross = true
+            return Data(#"{"manager":"default","machine_id":"server","launcher":"claude","cwd":"/tmp","conversations":[],"follow_defaults_across_agents":true}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadAcross()
+        #expect(model.across == .init(on: false, segments: false))
+        let pending = Task { await model.setAcross(true) }
+        await gate.waitUntilEntered()
+        model.close()
+        await model.loadAcross()
+        #expect(model.across == .init(on: false, segments: false))
+        #expect(model.acrossBusy == true)
+        await gate.release()
+        #expect(await pending.value == true)
+        #expect(model.across == .init(on: true, segments: false))
+        #expect(model.acrossBusy == false)
+        #expect(model.acrossError == nil)
+    }
+
+    @Test func aReopenedPinReadBeforeCommitStillEndsSaved() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var savedPin = false
+        let savedPinsJSON = """
+        {
+          "pins": [
+            {"direction_id": "lead-active", "provider": "launcher.claude", "model": "claude-opus-5-5", "effort": "high"},
+            {"direction_id": "lead-retired", "provider": "launcher.codex", "model": "gpt-5.5-codex"},
+            {"direction_id": "lead-open", "provider": "launcher.codex", "model": "gpt-5.5-codex"}
+          ],
+          "leads": [
+            {"direction_id": "lead-active", "title": "Release readiness", "pinned": true},
+            {"direction_id": "lead-open", "title": "Onboarding", "pinned": false}
+          ]
+        }
+        """
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins") { _ in
+            Data((savedPin ? savedPinsJSON : Self.pinsJSON).utf8)
+        }
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.onAsync("PUT", "/api/v1/model-config/direction-pins/lead-open") { _ in
+            await gate.pause()
+            savedPin = true
+            return Data(#"{"direction_id":"lead-open","provider":"launcher.codex","model":"gpt-5.5-codex"}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let openLead = try #require(model.directionLeadRows.first { $0.id == "lead-open" }?.lead)
+        model.startPinEdit(for: openLead)
+        model.pinDraft?.provider = "launcher.codex"
+        let pending = Task { await model.savePin() }
+        await gate.waitUntilEntered()
+        model.close()
+        await model.loadPinCounts()
+        #expect(model.pinnedDirectionsCount == 1)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin == nil)
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.pinnedConversationsCount == 1)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+        #expect(model.pinDraft == nil)
+        #expect(model.pinNotice == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinBusyID == nil)
+    }
+
+    @Test func pinRoutesReadIndependentlyAndKeepTheOtherRouteOnFailure() async throws {
+        let hub = FakeHub()
+        let newPinsJSON = """
+        {
+          "pins": [
+            {"direction_id": "lead-active", "provider": "launcher.claude", "model": "claude-opus-5-5", "effort": "high"},
+            {"direction_id": "lead-retired", "provider": "launcher.codex", "model": "gpt-5.5-codex"},
+            {"direction_id": "lead-open", "provider": "launcher.codex", "model": "gpt-5.5-codex"}
+          ],
+          "leads": [
+            {"direction_id": "lead-active", "title": "Release readiness", "pinned": true},
+            {"direction_id": "lead-open", "title": "Onboarding", "pinned": false}
+          ]
+        }
+        """
+        let emptyPicksJSON = #"{"conversations":[],"routines":[]}"#
+        var pinsMode = 0
+        var picksMode = 0
+        hub.on("GET", "/api/v1/model-config/direction-pins") { _ in
+            if pinsMode == 1 { return Data(newPinsJSON.utf8) }
+            if pinsMode == 2 { throw APIError(status: 500, message: "pins failed") }
+            return Data(Self.pinsJSON.utf8)
+        }
+        hub.on("GET", "/api/v1/model-config/conversation-picks") { _ in
+            if picksMode == 1 { throw APIError(status: 500, message: "picks failed") }
+            if picksMode == 2 { return Data(emptyPicksJSON.utf8) }
+            return Data(Self.picksJSON.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadPinCounts()
+        #expect(model.pinnedDirectionsCount == 1)
+        #expect(model.pinnedConversationsCount == 1)
+        #expect(model.directionLeadRows.count == 2)
+
+        pinsMode = 1
+        picksMode = 1
+        await model.loadPinCounts()
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.pinnedConversationsCount == 1)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+
+        pinsMode = 2
+        picksMode = 2
+        await model.loadPinCounts()
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.pinnedConversationsCount == 0)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+    }
+
+    @Test func changingManagersClearsPinStateAndKeepsItClearedOnFailedRead() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        #expect(model.pinnedDirectionsCount == 1)
+        #expect(model.pinnedConversationsCount == 1)
+        #expect(model.directionLeadRows.count == 2)
+
+        model.owner = .manager("another")
+        #expect(model.pins == nil)
+        #expect(model.picks == nil)
+        #expect(model.pinnedDirectionsCount == 0)
+        #expect(model.pinnedConversationsCount == 0)
+        #expect(model.directionLeadRows.isEmpty)
+
+        hub.on("GET", "/api/v1/model-config/direction-pins") { _ in throw APIError(status: 500, message: "pins failed") }
+        hub.on("GET", "/api/v1/model-config/conversation-picks") { _ in throw APIError(status: 500, message: "picks failed") }
+        await model.loadPinCounts()
+        #expect(model.pins == nil)
+        #expect(model.picks == nil)
+        #expect(model.pinnedDirectionsCount == 0)
+        #expect(model.pinnedConversationsCount == 0)
+        #expect(model.directionLeadRows.isEmpty)
+    }
+
+    @Test func closingDuringPostSaveReloadDoesNotShowTheOldSuccessNotice() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var savedPin = false
+        var pinReads = 0
+        let savedPinsJSON = """
+        {
+          "pins": [
+            {"direction_id": "lead-active", "provider": "launcher.claude", "model": "claude-opus-5-5", "effort": "high"},
+            {"direction_id": "lead-retired", "provider": "launcher.codex", "model": "gpt-5.5-codex"},
+            {"direction_id": "lead-open", "provider": "launcher.codex", "model": "gpt-5.5-codex"}
+          ],
+          "leads": [
+            {"direction_id": "lead-active", "title": "Release readiness", "pinned": true},
+            {"direction_id": "lead-open", "title": "Onboarding", "pinned": false}
+          ]
+        }
+        """
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.onAsync("GET", "/api/v1/model-config/direction-pins") { _ in
+            pinReads += 1
+            if pinReads == 2 { await gate.pause() }
+            return Data((savedPin ? savedPinsJSON : Self.pinsJSON).utf8)
+        }
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.on("PUT", "/api/v1/model-config/direction-pins/lead-open") { _ in
+            savedPin = true
+            return Data(#"{"direction_id":"lead-open","provider":"launcher.codex","model":"gpt-5.5-codex"}"#.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+        await model.loadSources()
+        await model.loadPinCounts()
+        let openLead = try #require(model.directionLeadRows.first { $0.id == "lead-open" }?.lead)
+        model.startPinEdit(for: openLead)
+        model.pinDraft?.provider = "launcher.codex"
+        let pending = Task { await model.savePin() }
+        await gate.waitUntilEntered()
+        model.close()
+        #expect(model.pinNotice == nil)
+        await gate.release()
+        #expect(await pending.value == nil)
+        #expect(model.pinNotice == nil)
+        #expect(model.pinDraft == nil)
+        #expect(model.pinBusyID == nil)
+        #expect(model.pinError == nil)
+        #expect(model.pinnedDirectionsCount == 2)
+        #expect(model.directionLeadRows.first { $0.id == "lead-open" }?.pin != nil)
+    }
 }

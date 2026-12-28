@@ -90,17 +90,39 @@ export struct RemoteDocumentPage {
   @Local private targetReviewId: string = '';
   private revision: number = 0;
   private visible: boolean = false;
+  private loadedTargetKey: string = '';
+  private loadedModel: ClientModel | undefined = undefined;
   private releaseReviewStore: (() => void) | undefined = undefined;
+
+  private targetKey(): string {
+    const scope = typeof this.model.scope === 'function' ? this.model.scope() : (this.model.profile?.id || '');
+    return this.row.key() + '|' + scope + '|' + String(this.model.demo);
+  }
+
+  private resetForTargetChange(): void {
+    this.revision++;
+    this.document = undefined;
+    this.error = '';
+    this.archiveDownloadError = '';
+    this.opening = false;
+    this.archiveDownloading = false;
+    this.shareSheetOpen = false;
+    this.reviewCenterOpen = false;
+    this.targetReviewId = '';
+  }
 
   aboutToAppear(): void {
     this.visible = true;
+    this.loadedModel = this.model;
+    this.loadedTargetKey = this.targetKey();
     this.releaseReviewStore = this.reviewStore.attach(this.model);
-    void this.load();
+    if (this.active) void this.load();
+    else this.loading = false;
   }
   aboutToDisappear(): void {
     this.visible = false;
-    this.revision++;
-    this.document = undefined;
+    this.resetForTargetChange();
+    this.loading = false;
     if (this.releaseReviewStore) {
       this.releaseReviewStore();
       this.releaseReviewStore = undefined;
@@ -108,6 +130,16 @@ export struct RemoteDocumentPage {
   }
   @Monitor('model', 'model.connected', 'model.profile', 'active', 'row') changed(): void {
     this.reviewStore.configure(this.model);
+    const nextKey = this.targetKey();
+    const targetChanged = nextKey !== this.loadedTargetKey || this.model !== this.loadedModel;
+    if (targetChanged) {
+      this.loadedTargetKey = nextKey;
+      this.loadedModel = this.model;
+      this.resetForTargetChange();
+      if (this.active && this.visible) void this.load();
+      else this.loading = false;
+      return;
+    }
     if (this.active && this.visible && (!this.document || this.isArchiveTarget())) void this.load();
   }
 
@@ -169,7 +201,10 @@ export struct RemoteDocumentPage {
   }
 
   private async load(): Promise<void> {
-    const revision = ++this.revision, key = this.row.key(), generation = this.model.connectionGeneration(), scope = this.model.scope();
+    const owner = this.model, row = this.row;
+    const revision = ++this.revision, key = row.key(), generation = owner.connectionGeneration(), scope = owner.scope();
+    this.loadedModel = owner;
+    this.loadedTargetKey = this.targetKey();
     this.error = '';
     this.archiveDownloadError = '';
     if (this.isArchiveTarget()) {
@@ -178,32 +213,35 @@ export struct RemoteDocumentPage {
       return;
     }
     this.loading = true;
-    const valid = (): boolean => this.visible && this.active && revision === this.revision && this.row.key() === key && this.model.owns(generation, scope);
+    const valid = (): boolean => this.visible && this.active && revision === this.revision && this.model === owner && this.row.key() === key && owner.owns(generation, scope);
     try {
-      const document = await loadRemoteDocument(this.model, this.row, valid);
+      const document = await loadRemoteDocument(owner, row, valid);
       if (valid()) this.document = document;
     } catch (error) {
       if (valid()) this.error = error instanceof Error && error.message === 'request_updated' ? 'request_updated' : 'preview_unavailable';
     } finally {
-      if (valid()) this.loading = false;
+      if (revision === this.revision) this.loading = false;
     }
   }
 
   private async fetchSiblingResource(path: string): Promise<Uint8Array | undefined> {
-    if (!this.row.machine || this.row.manager !== this.model.profile.manager) return undefined;
-    const generation = this.model.connectionGeneration(), scope = this.model.scope(), repo = this.model.repo();
+    const owner = this.model, row = this.row;
+    if (!row.machine || row.manager !== owner.profile.manager) return undefined;
+    const revision = this.revision, key = row.key(), generation = owner.connectionGeneration(), scope = owner.scope(), repo = owner.repo();
+    const valid = (): boolean =>
+      this.visible && this.active && revision === this.revision && this.model === owner && this.row.key() === key && owner.owns(generation, scope) && owner.repo() === repo;
     try {
-      if (this.model.demo) {
-        const result = await repo.call('/api/v1/machines/' + segment(this.row.machine) + '/file?path=' + segment(path));
-        if (!this.visible || !this.active || !this.model.owns(generation, scope) || this.model.repo() !== repo) return undefined;
+      if (owner.demo) {
+        const result = await repo.call('/api/v1/machines/' + segment(row.machine) + '/file?path=' + segment(path));
+        if (!valid()) return undefined;
         if (typeof result['data'] === 'string' && (result['data'] as string).length > 0) {
           return decodeBase64ForResource(result['data'] as string);
         }
         const text = Wire.text(result, 'text');
         return text ? encodeUtf8ForResource(text) : undefined;
       }
-      const response = await repo.transport.requestBytes('/api/v1/machines/' + segment(this.row.machine) + '/file/download?path=' + segment(path));
-      if (!this.visible || !this.active || !this.model.owns(generation, scope) || this.model.repo() !== repo) return undefined;
+      const response = await repo.transport.requestBytes('/api/v1/machines/' + segment(row.machine) + '/file/download?path=' + segment(path));
+      if (!valid()) return undefined;
       return new Uint8Array(response.data);
     } catch (_) {
       return undefined;
@@ -213,39 +251,42 @@ export struct RemoteDocumentPage {
   private async preview(): Promise<void> {
     const document = this.document, host = this.getUIContext().getHostContext();
     if (!document || !host || this.opening) return;
-    const revision = this.revision, generation = this.model.connectionGeneration(), scope = this.model.scope();
+    const owner = this.model, key = this.row.key();
+    const revision = this.revision, generation = owner.connectionGeneration(), scope = owner.scope();
+    const valid = (): boolean =>
+      this.visible && this.active && revision === this.revision && this.model === owner && this.row.key() === key && owner.owns(generation, scope);
     this.opening = true;
     try {
-      await previewDocument(host as common.UIAbilityContext, this.model.profile.hubId || this.model.profile.id, document.data, document.name, document.mime,
-        (): boolean => this.visible && this.active && revision === this.revision && this.model.owns(generation, scope));
+      await previewDocument(host as common.UIAbilityContext, owner.profile.hubId || owner.profile.id, document.data, document.name, document.mime, valid);
     } catch (_) {
-      if (this.visible && revision === this.revision) this.error = 'preview_unavailable';
+      if (this.visible && revision === this.revision && this.model === owner && this.row.key() === key) this.error = 'preview_unavailable';
     } finally {
       if (revision === this.revision) this.opening = false;
     }
   }
 
   private async downloadWholeArchive(): Promise<void> {
-    if (!this.row.machine || !this.row.path || this.archiveDownloading) return;
+    const owner = this.model, row = this.row;
+    if (!row.machine || !row.path || this.archiveDownloading) return;
     const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!host) return;
-    const revision = this.revision, key = this.row.key(), generation = this.model.connectionGeneration(), scope = this.model.scope(), repo = this.model.repo();
-    const targetName = archiveBaseName(this.row.path || this.row.title) || 'archive';
-    const valid = (): boolean => this.visible && this.active && revision === this.revision && this.row.key() === key && this.model.owns(generation, scope);
+    const revision = this.revision, key = row.key(), generation = owner.connectionGeneration(), scope = owner.scope(), repo = owner.repo();
+    const targetName = archiveBaseName(row.path || row.title) || 'archive';
+    const valid = (): boolean => this.visible && this.active && revision === this.revision && this.model === owner && this.row.key() === key && owner.owns(generation, scope);
     this.archiveDownloading = true;
     this.archiveDownloadError = '';
     try {
       let bytes: ArrayBuffer;
-      if (this.model.demo) {
-        const doc = await loadRemoteDocument(this.model, this.row, valid);
+      if (owner.demo) {
+        const doc = await loadRemoteDocument(owner, row, valid);
         bytes = doc.data;
       } else {
-        if (!this.model.features.includes('file_download')) throw new Error('preview_unavailable');
+        if (!owner.features.includes('file_download')) throw new Error('preview_unavailable');
         const response = await repo.transport.requestBytes(
-          '/api/v1/machines/' + segment(this.row.machine) + '/file/download?path=' + segment(this.row.path),
+          '/api/v1/machines/' + segment(row.machine) + '/file/download?path=' + segment(row.path),
           'GET'
         );
-        if (!valid() || this.model.repo() !== repo) throw new Error('request_updated');
+        if (!valid() || owner.repo() !== repo) throw new Error('request_updated');
         bytes = response.data;
       }
       const options = new picker.DocumentSaveOptions();
@@ -254,15 +295,19 @@ export struct RemoteDocumentPage {
       const uris = await viewPicker.save(options);
       if (!uris || uris.length === 0) return;
       if (!valid()) throw new Error('request_updated');
-      const output = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE);
+      const output = await fileIo.open(uris[0], fileIo.OpenMode.READ_WRITE);
       try {
-        const written = fileIo.writeSync(output.fd, bytes);
+        if (!valid()) throw new Error('request_updated');
+        const written = await fileIo.write(output.fd, bytes);
         if (written !== bytes.byteLength) throw new Error('file_write_failed');
       } finally {
-        fileIo.closeSync(output.fd);
+        try { await fileIo.close(output.fd); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:remote_doc_close', typeof code === 'number' ? code : 0);
+        }
       }
     } catch (error) {
-      if (this.visible && revision === this.revision) {
+      if (this.visible && revision === this.revision && this.model === owner && this.row.key() === key) {
         this.archiveDownloadError = error instanceof Error && error.message === 'request_updated' ? 'request_updated' : 'preview_unavailable';
       }
     } finally {

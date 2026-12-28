@@ -47,9 +47,9 @@ import {
   type MessageFooterEntryID,
 } from "./chat/message-footer-placements";
 import {
-  DEFAULT_PROCESS_BLOCK_ORDER,
   MESSAGE_BACKGROUND_ACTIVITY,
   MESSAGE_PROCESS_BLOCKS_REGION,
+  RELEASED_PROCESS_BLOCK_ORDER,
   messageProcessBlocksPlacementBinding,
   type MessageProcessBlockID,
 } from "./chat/message-process-blocks-placements";
@@ -193,7 +193,7 @@ export function releasedMessageProcessBlocksSpec(): ReleasedRegionSpec<MessagePr
   return {
     regionId: MESSAGE_PROCESS_BLOCKS_REGION,
     countRule: "none",
-    entries: DEFAULT_PROCESS_BLOCK_ORDER.map((id) => ({
+    entries: RELEASED_PROCESS_BLOCK_ORDER.map((id) => ({
       id,
       visibility: messageProcessBlocksPlacementBinding.entries[id].defaultVisibility,
     })),

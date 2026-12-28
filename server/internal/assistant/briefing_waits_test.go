@@ -110,13 +110,8 @@ func TestBriefDirectionsListStoppedWork(t *testing.T) {
 
 	capacity := task("No execution capacity")
 	queuedAt, nextAt := now.Add(-40*time.Minute), now.Add(5*time.Minute)
-	e.s.tasks.mu.Lock()
-	if e.s.tasks.plans == nil {
-		e.s.tasks.plans = map[string]*TaskPlan{}
-	}
-	e.s.tasks.plans["plan-capacity"] = &TaskPlan{ID: "plan-capacity", State: planStarted, Tasks: []PlanTask{{TodoID: capacity,
-		Queue: &TaskQueue{Reason: "direction cap", QueuedAt: queuedAt, NextAt: nextAt, Attempt: 1}}}}
-	e.s.tasks.mu.Unlock()
+	mustSaveTestPlan(t, e.s, &TaskPlan{ID: "plan-capacity", State: planStarted, Tasks: []PlanTask{{TodoID: capacity,
+		Queue: &TaskQueue{Reason: "direction cap", QueuedAt: queuedAt, NextAt: nextAt, Attempt: 1}}}})
 
 	orphaned := task("Agent closed on a quota error")
 	link(orphaned, "s-orphan", proto.Session{Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: now.Add(-time.Hour), TurnError: "quota"})

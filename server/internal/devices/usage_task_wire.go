@@ -154,11 +154,12 @@ func (d *Devices) buildTaskDetail(ctx context.Context, todoID string, q usageTas
 	}
 	agg := proj.aggs[todoID]
 	factsBundle := proj.factsBundle
+	fd, hasFD := proj.firstDispatches[todoID]
 	if agg == nil {
 		// A known todo with no attributed usage still renders its facts (empty
 		// tokens) so the detail route stays a stable drill-down. Load its
-		// supervision review row on demand since the list projection only
-		// fetched supervision rows for attributed candidates.
+		// supervision review row and first active dispatch on demand since the
+		// list projection only fetched them for attributed candidates.
 		agg = &taskUsageAgg{models: map[modelKey]*modelAgg{}}
 		if st, ok := d.opts.Store.(usageTaskStore); ok && todoID != "" {
 			if _, loaded := factsBundle.supervision[todoID]; !loaded {
@@ -173,6 +174,11 @@ func (d *Devices) buildTaskDetail(ctx context.Context, todoID string, q usageTas
 					factsBundle.supervision = supCopy
 				}
 			}
+			if !hasFD {
+				if m := d.loadFirstDispatches(ctx, st, []string{todoID}); len(m) > 0 {
+					fd, hasFD = m[todoID]
+				}
+			}
 		}
 	}
 	for _, res := range proj.results {
@@ -181,15 +187,24 @@ func (d *Devices) buildTaskDetail(ctx context.Context, todoID string, q usageTas
 		}
 		out.Requests = append(out.Requests, bucketToRequest(res))
 	}
-	fd, hasFD := proj.firstDispatches[todoID]
 	f := buildTaskFacts(todoID, *agg, factsBundle, from, to, fd, hasFD)
 	f.FamilyTokens = proj.family[todoID]
 	out.Task = d.taskWireFromFacts(f, agg, factsBundle)
+	foundWire := false
 	for _, tw := range proj.taskWires {
 		if string(tw.TodoID) == todoID {
 			out.Task.ChildTodoIDs = tw.ChildTodoIDs
+			foundWire = true
 			break
 		}
+	}
+	if !foundWire && todoID != "" {
+		for id, row := range factsBundle.todos {
+			if row.PartOf == todoID {
+				out.Task.ChildTodoIDs = append(out.Task.ChildTodoIDs, wireids.TodoID(id))
+			}
+		}
+		sort.Slice(out.Task.ChildTodoIDs, func(i, j int) bool { return out.Task.ChildTodoIDs[i] < out.Task.ChildTodoIDs[j] })
 	}
 	out.Attempts = d.attemptsFromBindings(todoID, proj.bindings, proj.results)
 	out.Events = eventsForTask(todoID, factsBundle)

@@ -34,14 +34,11 @@ func volcFrames(t *testing.T, name string) []map[string]any {
 	return out
 }
 
-// The upstream a Volcengine Speech key gives: Volcengine's endpoint, its one model, 16 kHz in, the key; none without a
-// key; and the settings merge it after the others, so the voice extension needs nothing else to call.
+// The Volc preset: its endpoint, one model, 16 kHz in and the entry key; a keyless entry is not usable and the
+// settings parser refuses it (see TestSettingsVolcEntry).
 func TestVolcProviderFromTheKey(t *testing.T) {
-	if _, ok := VolcProvider("", "  "); ok {
-		t.Fatal("an upstream without a key")
-	}
-	p, ok := VolcProvider("", "test-key-0123")
-	if !ok || p.ID != VolcProviderID || p.URL != volcURL || p.Dialect != DialectVolc || p.Key != "test-key-0123" ||
+	p := VolcProvider("", "test-key-0123")
+	if p.ID != VolcProviderID || p.URL != volcURL || p.Dialect != DialectVolc || p.Key != "test-key-0123" ||
 		p.defaultModel() != volcModel || p.inputRate() != 16000 || p.Name != "Volcengine" {
 		t.Fatalf("%+v", p)
 	}
@@ -295,7 +292,7 @@ func TestVolcCallEndToEnd(t *testing.T) {
 			}
 		}
 	})
-	p, _ := VolcProvider("", "test-key-0123")
+	p := VolcProvider("", "test-key-0123")
 	p.URL = up.url()
 	pl := testPlugin(t, Config{Providers: []Provider{p}}, agentHub(t).server(t))
 	a := dialApp(t, pl, boundStart("a1", nil))

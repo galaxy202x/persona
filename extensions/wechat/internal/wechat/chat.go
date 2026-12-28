@@ -228,6 +228,13 @@ func (b *Bot) sendGeneration() uint64 {
 	return b.sendGen
 }
 
+// sendStillBound reports whether c and creds are still the bound client and credentials.
+func (b *Bot) sendStillBound(c *ilink.Client, creds *ilink.Credentials) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.client == c && b.st.Creds != nil && creds != nil && *b.st.Creds == *creds
+}
+
 // sendIn is the hub's channel.send that came in during sending generation gen (Bot.sendGen): text to the owner, in the
 // chat of their latest message, then its pictures. Before the owner has written to the bot there is no context token,
 // and nothing can be sent: errCannotSend. A send that starts after the binding changed (it waited for an earlier send of
@@ -270,7 +277,7 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if gen != b.sendGen || b.client != c || b.st.Creds != creds {
+		if gen != b.sendGen || b.client != c || b.st.Creds == nil || *b.st.Creds != *creds {
 			return false
 		}
 		latest := b.st.Context
@@ -281,15 +288,27 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 		return true
 	}
 	sendText := func(id, text string) (string, error) {
+		if !b.sendStillBound(c, creds) {
+			return "", errSendBindingChanged
+		}
 		serverID, err := c.SendTextWithID(ctx, peer, contextToken, id, text)
 		if refreshContext(err) {
+			if !b.sendStillBound(c, creds) {
+				return "", errSendBindingChanged
+			}
 			return c.SendTextWithID(ctx, peer, contextToken, id, text)
 		}
 		return serverID, err
 	}
 	sendImage := func(id string, upload ilink.Uploaded) (string, error) {
+		if !b.sendStillBound(c, creds) {
+			return "", errSendBindingChanged
+		}
 		serverID, err := c.SendImage(ctx, peer, contextToken, id, upload)
 		if refreshContext(err) {
+			if !b.sendStillBound(c, creds) {
+				return "", errSendBindingChanged
+			}
 			return c.SendImage(ctx, peer, contextToken, id, upload)
 		}
 		return serverID, err
@@ -317,6 +336,9 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 			log.Printf("wechat: send reply_to=%q ref=%q stopped: the WeChat it came in for is no longer bound", p.ReplyTo, p.Ref)
 			return wire.ChannelSendResult{}, errRebound
 		}
+		if !b.sendStillBound(c, creds) {
+			return failed(nil)
+		}
 		if err := b.sendPiece(ctx, sendText, gen, true, peer, p.ReplyTo, p.Ref, partOf(i, len(parts)), id, part); err != nil {
 			return failed(err)
 		}
@@ -331,11 +353,15 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 			log.Printf("wechat: send reply_to=%q ref=%q stopped: the WeChat it came in for is no longer bound", p.ReplyTo, p.Ref)
 			return wire.ChannelSendResult{}, errRebound
 		}
+		if !b.sendStillBound(c, creds) {
+			return failed(nil)
+		}
 		up := pr.uploaded(id)
-		switch b.sendImage(ctx, c, sendImage, gen, peer, p.ReplyTo, p.Ref, id, i, len(p.Images), img, &up) {
+		result, cause := b.sendImage(ctx, c, sendImage, func() bool { return b.sendStillBound(c, creds) }, gen, peer, p.ReplyTo, p.Ref, id, i, len(p.Images), img, &up)
+		switch result {
 		case imageFailed:
 			pr.upload, pr.uploadOf = up, id
-			return failed(nil)
+			return failed(cause)
 		case imageSkipped:
 			pr.skipped[id] = true
 		}
@@ -345,6 +371,9 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 		if b.sendGeneration() != gen {
 			log.Printf("wechat: send reply_to=%q ref=%q stopped: the WeChat it came in for is no longer bound", p.ReplyTo, p.Ref)
 			return wire.ChannelSendResult{}, errRebound
+		}
+		if !b.sendStillBound(c, creds) {
+			return failed(nil)
 		}
 		note := t(b.lang(), "chat.images_not_sent", "count", strconv.Itoa(n))
 		if err := b.sendPiece(ctx, sendText, gen, true, peer, p.ReplyTo, p.Ref, "note", ids.note(n), note); err != nil {
@@ -606,8 +635,9 @@ const (
 // trying a failure that may pass again (retry). *upload is the picture once the CDN took it (zero before): a try after
 // that only sends it, and Send keeps it for the hub's next send of the ref. Its final result is logged like a text
 // piece's, with image=i/n in place of part=i/n (never the picture, its upload URL or keys); a picture WeChat confirmed
-// goes into the quote index.
-func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, send func(string, ilink.Uploaded) (string, error), gen uint64, peer, replyTo, ref, id string, i, n int, img wire.ChannelBlob, upload *ilink.Uploaded) imageResult {
+// goes into the quote index. A rejected conversation context stops the send with that cause (the hub's next send of the
+// ref may go on after the owner writes again), while a picture refusal that does not pass skips only that picture.
+func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, send func(string, ilink.Uploaded) (string, error), bound func() bool, gen uint64, peer, replyTo, ref, id string, i, n int, img wire.ChannelBlob, upload *ilink.Uploaded) (imageResult, error) {
 	started := time.Now()
 	head := fmt.Sprintf("wechat: send reply_to=%q ref=%q image=%d/%d", replyTo, ref, i+1, n)
 	data, err := base64.StdEncoding.DecodeString(img.Data)
@@ -620,10 +650,13 @@ func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, send func(string, 
 			reason = "too_large"
 		}
 		log.Printf("%s result=skipped reason=%s duration=%s", head, reason, time.Since(started))
-		return imageSkipped
+		return imageSkipped, nil
 	}
 	var serverID string
 	err = retry(ctx, func() (err error) {
+		if !bound() {
+			return errSendBindingChanged
+		}
 		if upload.Query == "" {
 			if *upload, err = c.UploadImage(ctx, peer, data); err != nil {
 				return err
@@ -637,13 +670,16 @@ func (b *Bot) sendImage(ctx context.Context, c *ilink.Client, send func(string, 
 	case err == nil:
 		log.Printf("%s result=success duration=%s", head, took)
 		b.rememberOutbound(gen, true, peer, serverID, "", []quoteMedia{{Kind: string(ilink.MediaImage)}})
-		return imageSent
+		return imageSent, nil
+	case errors.Is(err, ilink.ErrSendContextRejected), errors.Is(err, errSendBindingChanged):
+		log.Printf("%s result=failure duration=%s error_type=%s error=%v", head, took, ilink.ErrorType(err), err)
+		return imageFailed, err
 	case !ilink.Retryable(err):
 		log.Printf("%s result=skipped reason=refused duration=%s error_type=%s error=%v", head, took, ilink.ErrorType(err), err)
-		return imageSkipped
+		return imageSkipped, nil
 	}
 	log.Printf("%s result=failure duration=%s error_type=%s error=%v", head, took, ilink.ErrorType(err), err)
-	return imageFailed
+	return imageFailed, err
 }
 
 // sendFailed: WeChat did not take the message (logged by the hub, which sends it again with the same ref).
@@ -912,7 +948,7 @@ func (b *Bot) Typing(ctx context.Context, on bool) error {
 		return nil
 	}
 	b.mu.Lock()
-	still := b.typingGen == gen && b.client == c && b.st.Creds != nil && b.st.Creds.Token == creds.Token
+	still := b.typingGen == gen && b.client == c && b.st.Creds != nil && *b.st.Creds == *creds
 	b.mu.Unlock()
 	if !still {
 		return nil
@@ -921,7 +957,7 @@ func (b *Bot) Typing(ctx context.Context, on bool) error {
 		return nil
 	}
 	b.mu.Lock()
-	sameBinding := b.client == c && b.st.Creds != nil && b.st.Creds.Token == creds.Token
+	sameBinding := b.client == c && b.st.Creds != nil && *b.st.Creds == *creds
 	if sameBinding && b.typingGen == gen {
 		b.typing = &typing{ticket: ticket, at: now, shown: now}
 		b.mu.Unlock()

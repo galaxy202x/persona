@@ -1,5 +1,45 @@
 schema_version: 1
 items:
+  - id: inbox-twin-computer-and-retry
+    title: Choose a computer for the AI twin and retry failed Inbox items
+    priority: P2
+    kind: feature
+    client_changes:
+      - Offer a computer and its connection status in AI twin settings, with a choice to follow the assistant default.
+      - Show Retry failed only for failed items in view or in the selection. Keep requests scoped to their manager.
+    impact: People using multiple computers can keep Inbox processing available and recover failed items together.
+    rollout: An unset computer follows the assistant default. Older clients can still retry individual items.
+    clients:
+      server:
+        status: shipped
+        note: PR 1a adds live settings, owner confirmation, physical failover and visibility-checked bulk retry.
+      web:
+        status: shipped
+        note: PR 1a adds the computer selector and contextual retry actions.
+      ios:
+        status: shipped
+        note: Native AI twin settings include a computer picker. Selection mode retries failed items by manager and asks first from ten items.
+      android:
+        status: gap
+        note: A follow-up slice will add native settings and bulk retry.
+      harmony:
+        status: gap
+        note: A follow-up slice will add native settings and bulk retry.
+    exit_bar: Each client can select or reset the computer and retry only eligible failed items.
+    evidence:
+      issues: [45607]
+      paths:
+        - server/internal/extmgr/inbox_twin_settings.go
+        - server/internal/assistant/inbox_bulk.go
+        - web/src/views/settings/InboxTwinSettings.tsx
+        - web/src/views/inbox/InboxList.tsx
+        - apple/Persona/Views/Settings/InboxTwinSettingsModel.swift
+        - apple/Persona/Views/Settings/InboxTwinSettingsView.swift
+        - apple/Persona/App/InboxBulk.swift
+        - apple/Persona/App/InboxStore.swift
+        - apple/Persona/Views/Inbox/InboxProjection.swift
+        - apple/Persona/Views/Inbox/InboxView.swift
+        - apple/Shared/InboxModels.swift
   - id: workspace-project-groups
     title: Preserve native project groups when choosing an Agent workspace
     priority: P2
@@ -2856,40 +2896,40 @@ items:
         - harmony/tests/wave83-chat-queue-steer-markdown-e2e.test.mjs
         - harmony/tests/direction-mentions.test.mjs
   - id: assistant-conversation-pins
-    title: Pin Assistant chats independently of direction supervision
+    title: Unified conversation pinning and resident direction membership
     priority: P2
     kind: feature
     client_changes:
-      - Resolve pins in manager order before Recent limits. Show each chat once, retaining the direction role on pinned and unpinned leads.
-      - Apply Pin and Unpin immediately. Confirm direction changes separately. Older clients can still convert a direction with `end-and-pin`.
-    impact: People can keep a chat handy across devices without changing who supervises their tasks.
-    rollout: "Require `conversation_pins_supported: true` for writes. Require `conversation_pins_orthogonal: true` for lead pins and the combined list. Keep separate sections on older profiles. Client updates are tracked in #32533."
+      - "Resolve pins in manager order before Recent limits and show each chat once in a unified **Pinned** section (keeping separate sections only on pre-orthogonal hubs)."
+      - "Expose instant **Pin** / **Unpin** (`POST`/`PUT`/`DELETE /api/v1/assistant/conversations/{id}/pin`) with no confirmation dialog: pinning atomically syncs `pinned_conversations` and `assistant.leaders` (shared cap 100), and unpinning drops both without handing open tasks back to Main (live side supervision continues)."
+      - "Retire 3-state `Direction…` sheets/dialogs, `Move to direction…` menus on conversations and Agents, inline direction badges, and the All Chats `Directions` filter chip; show sidebar task-tree disclosure chevrons only when open work exists and omit taskless pinned chats from task-board groupings by default."
+    impact: "Every Assistant conversation works equally; pinning is the single explicit resident switch without extra direction modals, badges, or destructive unpin handbacks."
+    rollout: "Require `conversation_pins_supported: true` for writes and `conversation_pins_orthogonal: true` for the unified section. Keep legacy direction endpoints (`/directions/{id}/make`, `/end`, `/end-and-pin`) and read-only `direction_sessions` paths on the server for rolling-upgrade compatibility. Completed across all platforms under #44826."
     clients:
       server:
         status: shipped
-        note: "Supports independent direction pins, migrates existing leads once and keeps legacy conversion atomic (#31313, #32533)."
+        note: "Atomically syncs `pinned_conversations` and `assistant.leaders` on `POST`/`PUT`/`DELETE /api/v1/assistant/conversations/{id}/pin` under a unified cap of 100, preserves live side supervision on unpin (`convpins.TaskKeepsConversation`), and retains legacy endpoints for rolling upgrades (#31313, #32533, #44914)."
       web:
         status: shipped
-        note: "Sidebar, All Chats and Forward use manager pins instead of browser-local pins (#31358)."
+        note: "Unified instant Pin / Unpin across Sidebar, ChatView header, AllChatsPopover, and History; retired `MoveToDirectionDialog`, `DirectionAssignmentDialog` UI, direction-filing/leader menus, inline direction badges, All Chats `Directions` filter, and taskless Kanban columns (#31358, #44914)."
       ios:
         status: shipped
-        note: "iOS and iPadOS separate the sidebar and Forward sections and keep pinned chats ordinary in the Home widget (#31365)."
+        note: "Unified instant Pin / Unpin on iPhone and iPad; deleted `DirectionMembershipSheet` / `DirectionRowIndicator` / `MoveToMenu`, removed All Chats `Directions Only` filter and role-confirmation dialogs, and gated disclosure chevrons and task-board columns on open tasks (#31365, #44883)."
       android:
         status: shipped
-        note: "The drawer and Forward use Assistant pins independently of Agent session pins and refresh on `assistant_settings` (#31372)."
+        note: "Unified instant Pin / Unpin; deleted `DirectionMembershipSheet`, `DirectionActionConfirmDialog`, and `MoveToDirectionSheet`, removed inline badges and All Chats `Directions` filter, gated disclosure on tasks, and preserved Core UI Governance visibility bindings (#31372, #44895, #44921)."
       harmony:
         status: shipped
-        note: "HarmonyOS separates directions and pins in the drawer and Spaces, and restores cached pins without write access (#31350)."
-    desktop_note: "Standalone macOS shipped separate Directions and Pinned sections in the Loom sidebar (#31365). Electron follows Web (#31358)."
-    exit_bar: Pins sync within one manager without changing supervision. Existing leaders stay directions on upgrade, and a failed conversion never falls back to ending a direction.
+        note: "Unified instant Pin / Unpin in a single `Pinned` section; deleted `DirectionMembershipSheet`, retired direction-filing menus/badges/filter chip, and filtered taskless pinned chats from task-board groupings (#31350, #44850)."
+    desktop_note: "Electron follows Web (#31358, #44914). The former Loom-based standalone macOS client was removed in #45641."
+    exit_bar: "All clients expose unified instant Pin / Unpin without manual direction-filing UI, unpinning preserves live side supervision, and legacy hubs/clients continue to interoperate during rolling upgrades."
     evidence:
-      issues: [31269, 31313, 31358, 31365, 31372, 31350, 32533]
+      issues: [31269, 32533, 44826, 44914, 44883, 44895, 44921, 44850]
       paths:
         - server/internal/assistant/convpins/integration/service_test.go
         - server/internal/assistant/convpins/integration/postgres_test.go
         - web/src/views/SidebarConversationPins.test.tsx
         - apple/PersonaTests/ConversationPinsTests.swift
-        - apple/Mac/Tests/PersonaMacLoomTests/ConversationSidebarTests.swift
         - android/core/data/src/test/kotlin/persona/core/data/AssistantConversationPinsTest.kt
         - harmony/tests/conversation-pins.test.mjs
   - id: new-conversation-call
@@ -3008,7 +3048,6 @@ items:
         - harmony/entry/src/main/ets/core/MeetingsBooking.ts
         - harmony/entry/src/main/ets/models/MeetingsBookingModel.ets
         - harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets
-        - harmony/entry/src/main/ets/components/MeetingsBookingSection.ets
         - harmony/entry/src/ohosTest/ets/test/MeetingsAutoJoinBotE2E.test.ets
   - id: meetings-auto-join-rules
     title: Owner rules that make the assistant join meetings automatically
@@ -3297,3 +3336,72 @@ items:
         - harmony/entry/src/main/ets/components/SessionComposerModeChip.ets
         - harmony/entry/src/main/ets/components/AssistantModelSheet.ets
         - harmony/tests/wave108-queue.mjs
+  - id: decision-reply-images
+    title: Support image attachments in Needs-you decision custom replies
+    priority: P2
+    kind: feature
+    client_changes:
+      - Check `hello.features` for `decision_reply_images` before offering image attachments in a Needs-you decision custom reply composer.
+      - Send validated, scaled `images` (`[{mime, data, name?}]`) on `POST /api/v1/todos/{id}/asks/{ask}/answer` (or `/tasks/{id}/asks/{ask}/answer` / `POST /api/v1/assistant/conversations/{id}/route`), supporting image-only or text+image replies.
+      - Show thumbnail preview, preparing state, and removal before send, and retain draft + images on recoverable failures.
+    impact: People answering a Needs-you decision card in their own words can attach screenshots or reference images directly without leaving the card.
+    rollout: "Gated on `decision_reply_images` advertised by the Hub when all connected managers support it. Older managers reject image-bearing replies fail-closed with `501 decision_reply_images_unsupported` (`delivered: \"none\"`); image-less replies stay unchanged."
+    clients:
+      server:
+        status: shipped
+        note: "Accepts `images` on `TodoAskAnswer` and conversation route decision answers, validates against Hub image limits, persists in `decision_images` under the `reply:` namespace, enforces replay digest matching, and forwards images to live/resumed/successor Agents and supervisor handoffs (#45841)."
+      web:
+        status: shipped
+        note: "Supports clipboard paste, drag-and-drop, opt-in file picker (`core/conversation.decision-reply-images`, default hidden), thumbnail preview/removal, and image-only or text+image sends in `DecisionReply.tsx` (#45841)."
+      ios:
+        status: gap
+        note: "Decision custom reply UI still accepts text only; generated `TodoAskAnswer.images` wire field is available."
+      android:
+        status: gap
+        note: "Decision custom reply UI still accepts text only; generated `TodoAskAnswer.images` wire field is available."
+      harmony:
+        status: gap
+        note: "Decision custom reply UI still accepts text only; generated `TodoAskAnswer.images` wire field is available."
+    exit_bar: Every client supporting Needs-you custom replies allows attaching scaled images when `decision_reply_images` is advertised.
+    evidence:
+      issues: [45841]
+      paths:
+        - schema/wire/todo-view.schema.json
+        - server/internal/assistant/task/taskapp/decision_reply_images.go
+        - server/internal/hub/httpauth/side_images.go
+        - web/src/views/assistant/DecisionReply.tsx
+        - web/src/views/assistant/DecisionReply.images.test.tsx
+  - id: partial-plan-dismissal
+    title: Dismiss remaining tasks on a partially started plan
+    priority: P2
+    kind: sync-fix
+    client_changes:
+      - Keep a started plan actionable while a task has `permission_deferred`, even with an existing to-do ID.
+      - Accept the settled plan as started and preserve the tasks already running.
+    impact: Owners can clear a blocked plan without stopping work or closing a to-do.
+    rollout: Uses the existing dismissal route. Older servers may return the unchanged partial plan, which stays pending.
+    clients:
+      server:
+        status: shipped
+        note: Versioned dismissal and withdrawal skip deferred tasks, and the feed carries the settled plan.
+      web:
+        status: shipped
+        note: The dismissal button shows the number of deferred tasks.
+      ios:
+        status: shipped
+        note: The existing plan footer and store already support dismissal on pending plans.
+      android:
+        status: shipped
+        note: Both card styles use the deferred flag for pending rows and leave skipped tasks out of the started count.
+      harmony:
+        status: shipped
+        note: The card and tray share the deferred flag and accept a settled started response.
+    exit_bar: Dismissal removes the plan from pending work and preserves every started assignment.
+    evidence:
+      issues: [6739, 35807]
+      paths:
+        - server/internal/assistant/task/taskapp/integration/partial_plan_test.go
+        - web/src/views/assistant/PlanPermissionPreview.test.tsx
+        - apple/Persona/Views/Assistant/Tasks/TaskViews.swift
+        - android/core/contracts/src/main/kotlin/persona/core/contracts/Tasks.kt
+        - harmony/tests/assistant-feed.test.mjs

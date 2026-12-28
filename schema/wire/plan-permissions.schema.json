@@ -13,10 +13,10 @@
   "x-guard": ["rust"],
   "$defs": {
     "PlanUnverifiedCause": {
-      "description": "Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do: agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs; computer_offline, its computer is not connected; target_unresolved, its computer, folder, launcher or role steps could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its generic sentence.",
+      "description": "Why a row of the preview whose reason is unverified could not be verified, so its card can say what to do: agent_unknown, its computer, launcher and workspace resolved but nothing proves which agent the launcher runs; computer_offline, its computer is not connected; launch_failed, its computer is online but resolving or verifying the launch configuration failed (e.g. unhealthy launcher, missing model, or preflight drift); target_unresolved, its computer, folder, launcher or role steps could not be settled before the start. Closed: a client decodes a value a newer hub sends as unknown and shows its generic sentence.",
       "type": "string",
       "x-enum": "closed",
-      "enum": ["agent_unknown", "computer_offline", "target_unresolved"]
+      "enum": ["agent_unknown", "computer_offline", "launch_failed", "target_unresolved"]
     },
     "TaskPermissionPreview": {
       "description": "The server's proposed start permissions for one task in a plan, before any task, worktree, or session is created. A non-empty reason means this item cannot launch as requested.",
@@ -53,6 +53,10 @@
         "unverified_cause": {
           "$ref": "#/$defs/PlanUnverifiedCause",
           "description": "Why a row whose reason is unverified could not be verified; omitted for any other reason."
+        },
+        "unverified_detail": {
+          "type": "string",
+          "description": "Short sanitized diagnostic when reason is unverified and unverified_cause is launch_failed; omitted otherwise."
         },
         "owner_confirmable": {
           "type": "boolean",

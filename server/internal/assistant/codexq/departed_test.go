@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -122,37 +123,94 @@ func TestWeighAsksTheLedgerAndTheNodeAboutNativeQuestions(t *testing.T) {
 	}
 }
 
-// A card that ended since it was added is neither saved, which would reopen its stored end, nor shown; the others
-// are saved first and then published by what they are.
-func TestPublishAddedLeavesOutACardThatEndedSinceItWasAdded(t *testing.T) {
-	at := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
-	card := func(id string) proto.Interaction {
-		ix := sampleNativeIx(at)
-		ix.ID = id
-		return ix
-	}
-	open, ended, quiet, replaced, terminal := card("open"), card("ended"), card("quiet"), card("replaced"), card("terminal")
-	terminal.TerminalOnly = true
-	pending := func(id string) (proto.Interaction, bool) {
-		switch id {
-		case "ended":
-			return proto.Interaction{}, false
-		case "replaced": // a later question took the id
-			ix := card(id)
-			ix.CreatedAt = at.Add(time.Minute)
-			return ix, true
+// The first saves of a listing's new cards are written in the listing's turn at the stored rows, so a pass that
+// ends cards with their session waits through them; a card that ended before is not saved. The pass that waited
+// is done before anything is shown, and a card it ended is neither shown nor announced.
+func TestPublishAddedSavesInItsTurnAndLetsAWaitingPassEndFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+		card := func(id string) proto.Interaction {
+			ix := sampleNativeIx(at)
+			ix.ID = id
+			return ix
 		}
-		return card(id), true
-	}
-	var got []string
-	step := func(name string) func(proto.Interaction) {
-		return func(ix proto.Interaction) { got = append(got, name+" "+ix.ID) }
-	}
-	PublishAdded([]proto.Interaction{open, ended, quiet, replaced, terminal}, map[string]bool{"quiet": true}, pending,
-		step("record"), step("tell"), step("show"), step("ask"), step("announce"))
-	want := "record open,announce open,record quiet,show quiet,ask quiet,record terminal,tell terminal"
-	if s := strings.Join(got, ","); s != want {
-		t.Errorf("published %q, want %q", s, want)
+		open, over, quiet, settled, replaced, terminal := card("open"), card("over"), card("quiet"), card("settled"), card("replaced"), card("terminal")
+		terminal.TerminalOnly = true
+		approval := card("approval")
+		approval.ToolName, approval.NativeQuestionIndices = "request_user_input", nil
+		added := []proto.Interaction{open, over, quiet, settled, replaced, terminal, approval}
+		ended := map[string]bool{"settled": true} // ended before its save
+		pending := func(id string) (proto.Interaction, bool) {
+			switch {
+			case ended[id]:
+				return proto.Interaction{}, false
+			case id == "replaced": // a later question took the id
+				ix := card(id)
+				ix.CreatedAt = at.Add(time.Minute)
+				return ix, true
+			}
+			return card(id), true
+		}
+		held := make(chan struct{}, 1)
+		turn := func() func() {
+			held <- struct{}{}
+			return func() { <-held }
+		}
+		var got []string
+		step := func(name string) func(proto.Interaction) {
+			return func(ix proto.Interaction) { got = append(got, name+" "+ix.ID) }
+		}
+		record := func(ix proto.Interaction) {
+			got = append(got, "record "+ix.ID)
+			if ix.ID != "open" {
+				return
+			}
+			go func() { // a pass finds the session of "over" over while the first card is being saved
+				defer turn()()
+				got = append(got, "pass")
+				ended["over"] = true
+			}()
+			synctest.Wait()
+			if ended["over"] {
+				t.Error("a pass ended a card while the listing's saves were being written")
+			}
+		}
+		PublishAdded(added, map[string]bool{"quiet": true}, turn, pending, record, step("tell"), step("show"), step("ask"), step("announce"))
+		want := "record open,record over,record quiet,record terminal,record approval,pass," +
+			"announce open,show quiet,ask quiet,tell terminal,announce approval"
+		if s := strings.Join(got, ","); s != want {
+			t.Errorf("published\n %q, want\n %q", s, want)
+		}
+		got = nil
+		idle := func() func() { t.Error("a listing that added nothing took the turn"); return func() {} }
+		PublishAdded(nil, nil, idle, pending, record, step("tell"), step("show"), step("ask"), step("announce"))
+		if len(got) != 0 {
+			t.Errorf("a listing that added nothing did %v", got)
+		}
+	})
+}
+
+// A card the store already has under the same occurrence was held by the manager before, so a listing that brings
+// it has no time of its own for it; any other card is first heard of now.
+func TestFirstHeardIsNowUnlessTheStoreHasTheOccurrence(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	ix := sampleNativeIx(now.Add(-time.Hour))
+	same := func(a, b proto.Interaction) bool { return a.ID == b.ID && a.CreatedAt.Equal(b.CreatedAt) }
+	earlier := ix
+	earlier.CreatedAt = ix.CreatedAt.Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		stored *db.InteractionRecord
+		want   time.Time
+	}{
+		{"nothing stored", nil, now},
+		{"the same occurrence, pending", &db.InteractionRecord{Interaction: ix, Status: "pending"}, time.Time{}},
+		{"the same occurrence, ended", &db.InteractionRecord{Interaction: ix, Status: "cancelled"}, time.Time{}},
+		{"an earlier question under the id", &db.InteractionRecord{Interaction: earlier, Status: "resolved"}, now},
+	} {
+		if got := FirstHeard(now, tc.stored, ix, same); !got.Equal(tc.want) {
+			t.Errorf("%s: FirstHeard = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

@@ -63,7 +63,7 @@ export function waitingAgents(list: ManagerList, sessions: readonly Session[], i
 
 /** The switcher's Persona-conversation part stays on today's local rule until it consumes `persona_cards` (step 12).
  *  Only cards whose home is a known Persona conversation join: Agents and sessionless cards are already in the view. */
-function personaConversationCards(list: ManagerList, sessions: readonly Session[], interactions: readonly Interaction[], mutes: AgentMutes): Record<string, number> {
+export function personaConversationCards(list: ManagerList, sessions: readonly Session[], interactions: readonly Interaction[], mutes: AgentMutes): Record<string, number> {
   const conversations = sessions.filter((s) => s.assistant);
   const keys = new Set(conversations.map((s) => JSON.stringify([ownerIn(list, s.manager), `${s.machine_id}/${s.session_id}`])));
   const cards = interactions.filter((ix) => ix.session_id && keys.has(JSON.stringify([ownerIn(list, ix.manager), `${requestHomeMachine(ix)}/${requestHome(ix)}`])));

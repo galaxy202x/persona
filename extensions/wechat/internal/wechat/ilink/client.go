@@ -437,7 +437,10 @@ func (c *Client) clock() time.Time {
 	return time.Now()
 }
 
-func (c *Client) isLongPollTimeout(err error, elapsed time.Duration) bool {
+func (c *Client) isLongPollTimeout(ctx context.Context, err error, elapsed time.Duration) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
 	var e *Error
 	if !errors.As(err, &e) {
 		return false
@@ -460,7 +463,7 @@ func (c *Client) GetUpdates(ctx context.Context, cursor string) (Poll, error) {
 	out, err := c.call(ctx, http.MethodPost, "ilink/bot/getupdates",
 		map[string]any{"get_updates_buf": cursor, "base_info": c.baseInfo()}, true, longPollTimeout, nil)
 	if err != nil {
-		if c.isLongPollTimeout(err, c.clock().Sub(start)) {
+		if c.isLongPollTimeout(ctx, err, c.clock().Sub(start)) {
 			return Poll{Cursor: cursor}, nil
 		}
 		return Poll{}, err

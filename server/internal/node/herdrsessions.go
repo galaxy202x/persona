@@ -37,7 +37,7 @@ func (n *Node) setBlockedHerdrSessions(names []string) {
 		if n.herdrBlockedIDs == nil {
 			n.herdrBlockedIDs = map[string]string{}
 		}
-		for sid, a := range n.agents {
+		for sid, a := range n.panes.Agents() {
 			if sess := n.paneHerdrSession(a.PaneID); newlyBlocked[sess] {
 				n.herdrBlockedIDs[sid] = sess
 			}
@@ -89,7 +89,7 @@ func (n *Node) endBlockedHerdrStreams(blocked map[string]bool) {
 		sess := ""
 		if pane, ok := strings.CutPrefix(id, "pane:"); ok {
 			sess = n.paneHerdrSession(pane)
-		} else if a, ok := n.agents[id]; ok {
+		} else if a, ok := n.panes.AgentOK(id); ok {
 			sess = n.paneHerdrSession(a.PaneID)
 		} else if mapped := n.herdrBlockedIDs[id]; mapped != "" {
 			sess = mapped

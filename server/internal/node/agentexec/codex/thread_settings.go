@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -233,4 +234,19 @@ func Record(model, effort *string, nextModel, nextEffort string, setEffort bool)
 		changed = true
 	}
 	return changed
+}
+
+// LatestTurn reads the id and the status of a paginated thread's latest turn from its own endpoint; both are empty when
+// it has none.
+func LatestTurn(ctx context.Context, call ModelCall, thread string) (id, status string, err error) {
+	var page struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err = call(ctx, "thread/turns/list", codexask.LatestTurns(thread, 1, false), &page); err != nil || len(page.Data) == 0 {
+		return "", "", err
+	}
+	return page.Data[0].ID, page.Data[0].Status, nil
 }

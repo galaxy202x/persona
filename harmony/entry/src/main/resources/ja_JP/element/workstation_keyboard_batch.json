@@ -9,7 +9,7 @@
     { "name": "batch_action_merge", "value": "統合" },
     { "name": "batch_action_reopen", "value": "再開" },
     { "name": "batch_action_reschedule", "value": "日程変更" },
-    { "name": "batch_confirm_archive_agents_message", "value": "選択したセッションを閉じてアクティブ一覧から移動します。" },
+    { "name": "batch_confirm_archive_agents_message", "value": "選択したセッションをアーカイブします。後で復元できます。" },
     { "name": "batch_confirm_archive_agents_title", "value": "{count} 件のエージェントをアーカイブしますか？" },
     { "name": "batch_confirm_archive_chats_message", "value": "アーカイブした会話は後からアーカイブ一覧で復元できます。" },
     { "name": "batch_confirm_archive_chats_title", "value": "{count} 件のチャットをアーカイブしますか？" },

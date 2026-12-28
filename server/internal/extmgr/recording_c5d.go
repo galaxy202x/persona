@@ -9,15 +9,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/extmgr/moduleslot"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -132,48 +136,51 @@ func (h *Manager) admitRecordingRequest(w http.ResponseWriter, r *http.Request, 
 	return r.WithContext(context.WithValue(r.Context(), recordingProxyRunContext{}, run)), release, true
 }
 
-func recordingHandoffShape(m *extension.Manifest) bool {
-	if m == nil || m.ID != recordingExtensionID || m.Runtime == nil || !m.Runtime.HTTP || !m.Runtime.SpeaksRPC() || m.Runtime.IsDeno() || m.Node != nil {
-		return false
-	}
-	allowed := extension.Permissions{Hub: []string{extension.ScopeKBRead, extension.ScopeModels}}
-	if !allowed.Covers(m.Permissions) || m.Permissions.HubAPI || len(m.Permissions.Network) != 0 ||
-		len(m.Secrets) != 0 || len(m.HostIntegrations) != 0 || len(m.Tools) != 0 || m.Auth != nil {
-		return false
-	}
-	declared := map[string]bool{}
-	for _, api := range m.APIs() {
-		if api.Prefix != recordingExtensionPrefix {
-			continue
-		}
-		for _, route := range api.Routes {
-			method, path, ok := strings.Cut(route, " ")
-			if ok {
-				declared[method+" /api/v1/recordings/"+strings.TrimPrefix(path, "/")] = true
-			}
-		}
-	}
-	for _, route := range assistantwire.MigratableRecordingRoutes {
-		if !declared[route] {
-			return false
-		}
-	}
-	return len(declared) == len(assistantwire.MigratableRecordingRoutes)
+// recordingSlot is what a package needs to supply recording.
+var recordingSlot = moduleslot.Contract{ID: recordingExtensionID, Prefix: "recordings", Routes: assistantwire.MigratableRecordingRoutes,
+	Hub: []string{extension.ScopeKBRead, extension.ScopeModels}}
+
+// tellRecordingPackaged tells the shared runtime whether the slot holds the complete official package, switched on with
+// what the module needs of it. marketSpec answers from the saved markets, so a start without a network knows it too.
+func (h *Manager) tellRecordingPackaged(reg *extension.Registry) {
+	p := reg.SnapshotExact(recordingExtensionID)
+	h.recordingRuntime().SetPackaged(p != nil && recordingSlot.Complete(p.Full) && slices.ContainsFunc(modapi.ExtensionModules(), func(m modapi.ExtensionModule) bool {
+		return approvedModuleProvider(m, p.Record, h.marketSpec) && h.moduleProviderOn(m, p)
+	}))
 }
 
-func claimsRecording(m *extension.Manifest) bool {
-	if m == nil {
-		return false
+// heldInstallRefusal is the registry's HeldInstall: only recording's package may go in while its module is off.
+func (h *Manager) heldInstallRefusal(ctx context.Context, m *extension.Manifest, official bool) error {
+	var saved db.ModuleSwitch
+	if h.store == nil || h.opts.EnableModule == nil {
+		return extension.ErrIdentity
 	}
-	if m.ID == recordingExtensionID {
-		return true
+	if _, err := h.store.Setting(ctx, db.ModulesSettingKey, &saved); err != nil {
+		return err
 	}
-	for _, api := range m.APIs() {
-		if api.Prefix == recordingExtensionPrefix {
-			return true
+	return moduleslot.InstallRefusal(moduleslot.InstallFacts{Compiled: h.recordingRuntime().Compiled(),
+		SwitchedOff: slices.Contains(saved.Disabled, m.ID), Official: official && recordingSlot.Complete(m)}, i18n.Err("extension-identity.recording_off"))
+}
+
+// openHeldModules turns on the modules whose packages the owner confirmed while they were off. It runs before the
+// install commits: a module left on without a package is harmless, a package its module holds back is not.
+func (h *Manager) openHeldModules(ctx context.Context, previewID string, refs []bundleRef) error {
+	reg := h.extensions.reg
+	for _, ref := range append([]bundleRef{{PreviewID: previewID}}, refs...) {
+		pv := reg.PreviewOf(ref.PreviewID)
+		if pv == nil || !reg.ModuleHeld(pv.Manifest.ID) {
+			continue
 		}
+		// A held id has a preview only from the official market; the owner may have switched the module off since.
+		if err := h.heldInstallRefusal(ctx, pv.Manifest, true); err != nil {
+			return err
+		}
+		if err := h.opts.EnableModule(ctx, pv.Manifest.ID); err != nil {
+			return err
+		}
+		reg.HoldModule(pv.Manifest.ID, false)
 	}
-	return false
+	return nil
 }
 
 func (h *Manager) trustedRecordingProvenance(p *extension.Extension) bool {
@@ -184,7 +191,8 @@ func (h *Manager) trustedRecordingProvenance(p *extension.Extension) bool {
 	case extension.SourceBuiltin:
 		return true
 	case extension.SourceInstalled:
-		return p.Record.VerifiedBuiltinPredecessor() && h.signedOfficialPackage(p.Record)
+		// Whether it took a built-in over does not matter: installed on a build without one, it did not.
+		return h.signedOfficialPackage(p.Record)
 	default:
 		return false
 	}
@@ -196,10 +204,8 @@ func (h *Manager) verifyRecordingCandidateRoutes(p *extension.Extension) bool {
 		!p.Record.Enabled || !p.Record.Granted.Covers(p.Manifest.Permissions) {
 		return false
 	}
-	return recordingHandoffShape(p.Manifest)
+	return recordingSlot.Complete(p.Manifest)
 }
-
-const recordingExtensionPrefix = "recordings"
 
 // activateRecordingRun performs the narrow host-side checks that are available before first resume and then uses the
 // run-bound activation reason. Durable projection recovery and richer bridge probes are deliberately required before

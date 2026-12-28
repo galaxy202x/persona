@@ -36,7 +36,7 @@ type Progress struct {
 	Kind       string // daily | weekly
 	Period     string
 	Stage      string // 分拣 | 摘要 | S01_items_age..S12_synth_post_weekly
-	Done       int    // units/batches of the stage done (the current one included)
+	Done       int    // completed units or batches of the stage
 	Total      int
 	Unit       string // the unit or group being processed
 	Refused    int    // batches the model declined so far

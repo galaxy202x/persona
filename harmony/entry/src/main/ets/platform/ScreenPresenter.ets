@@ -9,8 +9,11 @@ class ScreenBuffer {
 
   release(): void {
     if (this.busy) return;
-    this.map?.release();
+    const pm = this.map;
     this.map = undefined;
+    if (pm) {
+      try { void pm.release()?.catch((): void => {}); } catch (_) {}
+    }
   }
 }
 
@@ -39,30 +42,67 @@ class ScreenResolution {
 /** Update the back buffer completely before displaying it. Each buffer keeps its own missed rectangles. */
 export class ScreenPresenter {
   private resolutions: ScreenResolution[] = [];
+  private stale: ScreenResolution[] = [];
   private shown: ScreenResolution | undefined = undefined;
   private source: RFBFramebuffer | undefined = undefined;
   private revision: number = -1;
+  private epoch: number = 0;
+
+  private retireResolutions(list: ScreenResolution[]): void {
+    for (const res of list) {
+      for (const slot of res.buffers) {
+        slot.retired = true;
+        slot.release();
+      }
+    }
+  }
+
+  private releaseStale(): void {
+    if (!this.stale.length) return;
+    const list = this.stale;
+    this.stale = [];
+    this.retireResolutions(list);
+  }
 
   clear(): void {
-    for (const res of this.resolutions) for (const slot of res.buffers) { slot.retired = true; slot.release(); }
+    this.epoch++;
+    this.retireResolutions(this.resolutions);
     this.resolutions = [];
+    this.releaseStale();
     this.shown = undefined;
     this.source = undefined;
+    this.revision = -1;
   }
 
   async update(source: RFBFramebuffer, sampleStep: number = 1): Promise<image.PixelMap | undefined> {
-    let staleResolutions: ScreenResolution[] = [];
+    if (source.storedWidth <= 0 || source.storedHeight <= 0) {
+      this.clear();
+      return undefined;
+    }
     if (source !== this.source || this.revision !== source.revision) {
-      staleResolutions = this.resolutions;
+      this.epoch++;
+      this.releaseStale();
+      const previousShown = this.shown;
+      const previous = this.resolutions;
       this.resolutions = [];
       this.shown = undefined;
       this.source = source;
       this.revision = source.revision;
+      for (const res of previous) {
+        let keepForSwap = false;
+        for (let i = 0; i < res.buffers.length; i++) {
+          const buf = res.buffers[i];
+          if (res === previousShown && i === res.front && buf.map && !buf.busy) {
+            keepForSwap = true;
+          } else {
+            buf.retired = true;
+            buf.release();
+          }
+        }
+        if (keepForSwap) this.stale.push(res);
+      }
     }
-    const releaseStale = (): void => {
-      for (const res of staleResolutions) for (const slot of res.buffers) { slot.retired = true; slot.release(); }
-      staleResolutions = [];
-    };
+    const epoch = this.epoch;
     const step = sampleStep === 2 ? 2 : 1;
     let res = this.resolutions.find((r: ScreenResolution) => r.step === step);
     if (!res) { res = new ScreenResolution(step); this.resolutions.push(res); }
@@ -70,7 +110,7 @@ export class ScreenPresenter {
     const slot = res.buffers[index];
     if (slot.busy) return undefined;
     const changed = source.damage.take();
-    if (!changed.length && res === this.shown) { releaseStale(); return undefined; }
+    if (!changed.length && res === this.shown) { this.releaseStale(); return undefined; }
     for (const rect of changed) for (const cached of this.resolutions) cached.changed(rect);
     const regions = slot.pending.take();
     slot.busy = true;
@@ -85,26 +125,34 @@ export class ScreenPresenter {
         // Freeze only the affected pixels before yielding to the next RFB update.
         const patches = regions.map((r: RFBRegion): ScreenPatch => new ScreenPatch(source, r, step));
         for (const patch of patches) {
-          if (slot.retired) return undefined;
+          if (slot.retired || epoch !== this.epoch) return undefined;
           const r = patch.region;
           await slot.map.writePixels({ pixels: patch.pixels, offset: 0, stride: r.width * 4,
             region: { x: r.x, y: r.y, size: { width: r.width, height: r.height } } });
         }
       }
-      if (slot.retired) { releaseStale(); return undefined; }
+      if (slot.retired || epoch !== this.epoch) return undefined;
       res.front = index;
       this.shown = res;
-      releaseStale();
+      this.releaseStale();
       return slot.map;
     } catch (error) {
-      releaseStale();
-      slot.map?.release();
+      if (epoch === this.epoch) this.releaseStale();
+      const failedMap = slot.map;
       slot.map = undefined;
-      if (!slot.retired) source.damage.add(new RFBRegion(0, 0, source.storedWidth, source.storedHeight));
+      if (failedMap) {
+        try { void failedMap.release()?.catch((): void => {}); } catch (_) {}
+      }
+      if (!slot.retired && epoch === this.epoch) {
+        source.damage.add(new RFBRegion(0, 0, source.storedWidth, source.storedHeight));
+      }
       throw error as Error;
     } finally {
       slot.busy = false;
-      if (slot.retired) slot.release();
+      if (slot.retired || epoch !== this.epoch) {
+        slot.retired = true;
+        slot.release();
+      }
     }
   }
 }

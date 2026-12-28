@@ -332,6 +332,10 @@ def appended(code, function, package):
                     method = re.fullmatch(r"h\.(\w+)\(\)", element)
                     found |= returned(package, method.group(1)) if method else {resolve(element, package)}
             elif qualified:
+                # The generic ManagerFeatures rule derives its catalog from the assistantwire declaration table,
+                # which manager_feature_declarations() reads directly; its runtime body is not a static name list.
+                if qualified.group(1) == "assistantwire" and qualified.group(2) == "ManagerFeatures":
+                    continue
                 found |= returned_subpackage(package, qualified.group(1), qualified.group(2))
             elif argument not in ranged:
                 found.add(resolve(argument, package))
@@ -456,13 +460,27 @@ def documented_features():
     return documented
 
 
+def manager_feature_declarations():
+    """The Feature names in assistantwire's manager-feature declaration table. The Hub derives these at run time,
+    so the static flag catalog the protocol docs describe is read from the table rather than the derivation body."""
+    path = ROOT / INTERNAL / "assistantwire" / "manager_features.go"
+    if not path.exists():
+        return set()
+    code = path.read_text()
+    found = set()
+    for match in re.finditer(r"\bFeature\s*:\s*([A-Za-z_]\w*)", code):
+        found.add(resolve(match.group(1), "assistantwire"))
+    return found
+
+
 def features():
     """proto.Features (its literal, and the flags the domains' files append to it) and every feature the hub's
     features() appends to them (those the managers report at run time aside)."""
     proto = {p.name: p.read_text() for p in (ROOT / INTERNAL / "proto").glob("*.go") if not p.name.endswith("_test.go")}
     written = slice_elements(proto["proto.go"], "Features") + feature_appends(proto)
     found = {resolve(element, "proto") for element in written}
-    return found | appended(read(f"{INTERNAL}/hub/extensions_link.go"), "func (h *Hub) features() []string {", "hub")
+    return (found | appended(read(f"{INTERNAL}/hub/extensions_link.go"), "func (h *Hub) features() []string {", "hub")
+            | manager_feature_declarations())
 
 
 def points():

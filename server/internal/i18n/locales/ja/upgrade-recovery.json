@@ -13,7 +13,7 @@
   "manager_compatibility_next_step": "記録されているデータベース世代に対応する Manager を起動するか、互換性のあるデータベースを復元してから起動してください。",
   "stop_standalone_writers": "この Manager とその監視プロセスを停止してください。変更前にインストールジャーナル、現在のプログラム、このマニフェストを保存してください。",
   "retire_standalone_attempt": "復元を確認したら、attempt.json、旧形式の recovery.json（存在する場合）、および Manager の .manager-update-active.json（存在する場合）を稼働時の場所から移動し、復旧の記録と一緒に保管してください。復元した Manager を起動し、データが利用できることを確認してください。",
-  "check_journal": "制御された更新に対処する必要があります。{path} にあるローカルの記録を確認してください。",
+  "check_journal": "前回の更新が完了していません。{path}にあるローカルの記録を確認してください。",
   "check_config": "Persona サーバーの設定を読み込めませんでした。",
   "check_database_address": "Hub の設定にデータベースのアドレスがありません。",
   "check_declaration": "更新候補のデータベース互換性の宣言を確認できませんでした。",

@@ -71,7 +71,7 @@ beforeEach(() => {
   hub.fetched = list;
   hub.tasks = [];
   hub.runs = [];
-  hub.state = { assistant: { machine_id: "server", main: "main", background_supervisor: "bg", conversations: list }, sessions: { server: list }, conn: "connecting" };
+  hub.state = { assistant: { machine_id: "server", main: "main", background_supervisor: "bg", conversation_pins_supported: true, conversations: list }, sessions: { server: list }, conn: "connecting" };
   host = document.createElement("div");
   document.body.append(host);
 });

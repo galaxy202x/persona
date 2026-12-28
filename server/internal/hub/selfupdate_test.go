@@ -246,7 +246,7 @@ func TestUpdateConfirmRemovesStagedDownload(t *testing.T) {
 			}
 			pending := update.Pending{FromVersion: "v1-202611021500", FromBuild: 202611021500, ToVersion: "v2-202611021700",
 				ToBuild: 202611021700, Target: target, Prev: target + ".prev", Online: []string{"box"}, Started: time.Now(),
-				Nodes: filepath.Join(staged, "nodes")}
+				Nodes: filepath.Join(staged, "nodes"), InstallComplete: true}
 			if err := update.Save(update.PendingPath(h.upd.Dir), pending); err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func TestUpdateStartPrunesOldDownloads(t *testing.T) {
 	}
 }
 
-// The new version confirms once the machines are back; when one does not come back it goes back to the old binary,
+// The new version confirms once the machines are back; when the only one stays away it goes back to the old binary,
 // which records it, and that build is not installed automatically again.
 func TestUpdateConfirmOrRollBack(t *testing.T) {
 	p := newPublisher(t, "v2-202611021700", 202611021700)
@@ -374,25 +374,6 @@ func TestUpdateConfirmOrRollBack(t *testing.T) {
 	}
 	if !old.upd.View().Latest.Bad {
 		t.Fatal("the app is not told this build went back")
-	}
-}
-
-// A confirm that finds the marker claimed by the watchdog (update.Watch reached its deadline first) leaves the update
-// to it: nothing is recorded as updated and nobody is told, so the rollback the old version records stands alone.
-func TestUpdateConfirmLeavesAClaimedUpdateToTheWatchdog(t *testing.T) {
-	p := newPublisher(t, "v2-202611021700", 202611021700)
-	h, _, target, _ := updatingHub(t, p, "release")
-	h.build = update.Make("v2-202611021700", "release", "202611021700", p.srv.URL+"/dl")
-	told := 0
-	h.upd.Notify = func(string, string) { told++ }
-	h.upd.EdgeConfirmed = func() { told++ }
-	pending := update.Pending{FromBuild: 202611021500, ToBuild: 202611021700, Target: target, Prev: target + ".prev", Online: []string{"box"}, Auto: true}
-	update.Save(update.PendingPath(h.upd.Dir), pending)
-	bootUpdater(t, h.upd)
-	os.Rename(update.PendingPath(h.upd.Dir), update.PendingPath(h.upd.Dir)+".watch") // the watchdog's claim
-	h.upd.Confirm(context.Background(), pending)
-	if h.upd.View().Confirmed || len(h.upd.Settings.History) != 0 || told != 0 {
-		t.Fatalf("confirmed an update the watchdog is undoing: history %+v, told %d", h.upd.Settings.History, told)
 	}
 }
 
@@ -893,43 +874,4 @@ func TestUpdateNowConfirmsAcceptedWaitingAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "explicitly confirmed restart", func() bool { return len(execs()) == 1 })
-}
-
-func TestFinishConfirmationPrunesStaleDeployedCommits(t *testing.T) {
-	oldSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	curSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-
-	h := newTestHub(t)
-	h.build.Commit = curSHA
-	h.build.Version = "v1.0.0-202612090400"
-	h.build.Number = 202612090400
-
-	binDir := filepath.Join(h.cfg.dir, "bin")
-	if err := os.MkdirAll(binDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stalePath := filepath.Join(binDir, update.DeployedCommitsName)
-	staleBody := update.DeployedCommitsHeader + "\n# repo: example/persona\n" + oldSHA + " fix: prior direct deploy (#10)\n"
-	if err := os.WriteFile(stalePath, []byte(staleBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	matchPath := filepath.Join(h.cfg.dir, update.DeployedCommitsName)
-	matchBody := update.DeployedCommitsHeader + "\n# repo: example/persona\n" + curSHA + " fix: current release (#11)\n"
-	if err := os.WriteFile(matchPath, []byte(matchBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	h.upd.FinishConfirmation(context.Background(), update.Pending{
-		FromVersion: "v1.0.0-202612090300",
-		ToVersion:   h.build.Version,
-		ToBuild:     h.build.Number,
-		Started:     time.Now().Add(-time.Second),
-	})
-
-	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
-		t.Fatalf("expected stale deployed-commits.txt to be removed, err=%v", err)
-	}
-	if _, err := os.Stat(matchPath); err != nil {
-		t.Fatalf("expected matching deployed-commits.txt to remain, err=%v", err)
-	}
 }

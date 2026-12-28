@@ -237,6 +237,39 @@ func TestManagedLauncherRefreshFailedPullKeepsTheSession(t *testing.T) {
 	}
 }
 
+// TestManagedLauncherRefreshRechecksProviderBeforeRestart removes the provider
+// in the last screen read, after the earlier switch and launcher checks, so the
+// final identity/fingerprint re-check is the only gate that can stop the quit.
+func TestManagedLauncherRefreshRechecksProviderBeforeRestart(t *testing.T) {
+	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
+	original := proto.ManagedLauncher{Name: "work", Model: "glm-5", APIKey: "old-fixture"}
+	showManagedClaude(t, n, f, cwd, proto.StatusIdle, original, "")
+	var refreshPrepared bool
+	f.after(func(c herdrCall) {
+		// refreshHosts snapshots the session before the refresh flow's own
+		// screen read; the send path's pre-check read happens before it.
+		if c.Method == "session.snapshot" {
+			refreshPrepared = true
+		}
+		if c.Method == "pane.read" && refreshPrepared && str(c.Params["pane_id"]) == "w1:p1" {
+			n.setManaged(nil)
+		}
+	})
+	err := tell(t, n, "继续", false)
+	if code, data := refusalOf(t, err); code != notDelivered || data["delivered"] != deliveredNone {
+		t.Fatalf("send = %v, want a non-delivered refusal", err)
+	}
+	if !strings.Contains(err.Error(), "changed again") {
+		t.Fatalf("the final provider re-check did not refuse: %v", err)
+	}
+	if got := f.trace("pane.send_keys", "pane.send_input"); len(got) != 0 {
+		t.Fatalf("the refresh quit or typed into the pane after the provider vanished: %v", got)
+	}
+	if starts := typedStarts(f, "w1:p1"); len(starts) != 0 {
+		t.Fatalf("the provider vanished after preparation but the session restarted: %v", starts)
+	}
+}
+
 func TestManagedLauncherRefreshSkipsAProviderRemovedWhileQuitting(t *testing.T) {
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
 	original := proto.ManagedLauncher{Name: "work", Model: "glm-5", APIKey: "old-fixture"}

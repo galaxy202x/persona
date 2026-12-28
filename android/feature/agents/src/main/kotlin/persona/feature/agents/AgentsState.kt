@@ -93,6 +93,14 @@ class AgentsPreferences @Inject constructor(
         }
         return AgentRowStyle.fromPreference(p[rowStyleKey])
     }
+    // Highlights has no display-settings wire value. Preserve the shared grouping underneath it.
+    internal fun highlightsSelected(scope: String): Flow<Boolean> =
+        store.data.map { it[booleanPreferencesKey("agents-highlights:$scope")] == true }.distinctUntilChanged()
+
+    internal suspend fun selectHighlights(scope: String, selected: Boolean) {
+        store.edit { it[booleanPreferencesKey("agents-highlights:$scope")] = selected }
+    }
+
     val snapshots: Flow<AgentsPreferencesSnapshot> get() = snapshots("")
     fun snapshots(scope: String): Flow<AgentsPreferencesSnapshot> = combine(store.data, hub.preferences, displayHubs.paired()) { p, remote, hubs ->
         val selectedScope = selectedHub(hubs)?.scope

@@ -21,6 +21,7 @@ export interface ViewerState {
 }
 
 type RequestKind = "initial" | "revalidate" | "start" | "latest" | "around" | "older" | "newer";
+type ScheduledRequest = { kind: RequestKind; query: PublicReadQuery; targetMessageId: string | null };
 
 export type PublicReader = (
   token: string,
@@ -43,7 +44,7 @@ export class Viewer {
   private controller?: AbortController;
   private flight: RequestKind | null = null;
   private pending = false;
-  private queued: { kind: RequestKind; query: PublicReadQuery; targetMessageId: string | null } | null = null;
+  private queued: ScheduledRequest | null = null;
   private hidden = false;
   private stopped = false;
   private failures = 0;
@@ -199,11 +200,23 @@ export class Viewer {
     return true;
   }
 
-  private schedule(ms: number) {
+  private defaultScheduledRequest(): ScheduledRequest {
+    if (this.pendingAroundId) {
+      return {
+        kind: "around",
+        query: { mode: "around", messageId: this.pendingAroundId, limit: this.pageLimit },
+        targetMessageId: this.pendingAroundId,
+      };
+    }
+    return { kind: "revalidate", query: { mode: "initial", limit: this.pageLimit }, targetMessageId: null };
+  }
+
+  private schedule(ms: number, next?: ScheduledRequest) {
     clearTimeout(this.poll);
     if (this.stopped || this.hidden) return;
+    const target = next ?? this.defaultScheduledRequest();
     this.poll = setTimeout(() => {
-      void this.run("revalidate", { mode: "initial", limit: this.pageLimit }, null);
+      void this.run(target.kind, target.query, target.targetMessageId);
     }, Math.min(ms, 2_147_483_647));
   }
 
@@ -214,7 +227,7 @@ export class Viewer {
       return;
     }
     if (Date.now() < this.notBefore) {
-      this.schedule(this.notBefore - Date.now());
+      this.schedule(this.notBefore - Date.now(), { kind, query, targetMessageId });
       return;
     }
 
@@ -226,6 +239,7 @@ export class Viewer {
       if (query.mode === "cursor" && query.cursor !== base.next_cursor) return;
     }
 
+    clearTimeout(this.poll);
     this.flight = kind;
     this.pending = false;
     const generation = this.generation;

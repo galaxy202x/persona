@@ -242,7 +242,7 @@ describe("inline assistant read", () => {
     new Function(inline!.textContent!)();
     const firstPreload = append.mock.calls.findIndex(([node]) => (node as HTMLLinkElement).rel === "modulepreload");
     expect(firstPreload).toBeGreaterThanOrEqual(0);
-    expect(fetcher).toHaveBeenCalledExactlyOnceWith("/example/api/v1/assistant?startup=1", expect.anything());
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith("/example/api/v1/assistant?startup=1&view=main-route", expect.anything());
     expect(fetcher.mock.invocationCallOrder[0]).toBeLessThan(append.mock.invocationCallOrder[firstPreload]);
     await expect(window.__personaEarlyReads?.assistant.answer).resolves.toMatchObject({ text: "plain text", etag: '"preloaded"' });
     expect(readBody).toHaveBeenCalledOnce();

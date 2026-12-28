@@ -472,6 +472,23 @@ describe("Clear and send after the computer's box refused a send (input_draft, #
     expect(posts()).toHaveLength(2);
   });
 
+  // A folded paste is one line, and the node still cannot clear it: no `clearable`, and no reason made up for it.
+  it("sends the user to the computer, without calling the draft multi-line, when it cannot be cleared from here", async () => {
+    const paste = "[Pasted text #1 +12 lines]";
+    answering(() => new Response(JSON.stringify({ error: "There is a draft in the terminal.", code: "input_draft", delivered: "none", draft: paste }), { status: 409, headers: { "Content-Type": "application/json" } }));
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    typeInto("hello");
+    act(() => sendButton().click());
+    await flush();
+
+    const dialog = openDialog();
+    expect(dialog?.querySelector("pre")?.textContent).toBe(paste);
+    expect(dialog?.querySelector("p")?.textContent).toBe(t("chat-chatview.draft_on_computer"));
+    expect(clearAndSend()).toBeUndefined();
+    expect(bubbleClearAndSend()).toBeUndefined();
+  });
+
   it("keeps what was typed in the box while the dialog was open", async () => {
     answering(refused, ok);
     await sendRefused("hello");

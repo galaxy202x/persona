@@ -506,7 +506,7 @@ func TestPushGradingLayerCombinesSafelyWithOwnerControls(t *testing.T) {
 		// Claim layer on assistant with 20h dedup, P1=push, P2=hold without writing hub.ln_mode (default on).
 		putVersionedLayer(t, h, extA, `{"version":1,"actions":{"P1":"push","P2":"hold"},"dedup_window":"20h"}`)
 		var storedSwitch bool
-		if found, err := h.push.store.Setting(context.Background(), gradingSwitchSettingKey, &storedSwitch); err != nil || found {
+		if found, err := h.push.store.Setting(context.Background(), gradingSwitchMirrorKey, &storedSwitch); err != nil || found {
 			t.Fatalf("extension layer mutated hub.ln_mode: found=%v err=%v", found, err)
 		}
 
@@ -1062,7 +1062,7 @@ func TestHelloQuietPushAndCardsReflectExtensionLayer(t *testing.T) {
 	// Extension writes a layer with custom cards.* without writing hub.ln_mode.
 	putVersionedLayer(t, h, extA, `{"version":1,"actions":{"P1":"push"},"notify_user":{"main":"P0"},"cards":{"supervisor_hold":false,"escalate_reasons":["irreversible"],"hold_conclusions":false,"hold_acceptance":true,"decision_level":"P1","report_level":"P2"}}`)
 	var storedSwitch bool
-	if found, err := h.push.store.Setting(ctx, gradingSwitchSettingKey, &storedSwitch); err != nil || found {
+	if found, err := h.push.store.Setting(ctx, gradingSwitchMirrorKey, &storedSwitch); err != nil || found {
 		t.Fatalf("extension layer mutated owner hub.ln_mode: found=%v err=%v", found, err)
 	}
 

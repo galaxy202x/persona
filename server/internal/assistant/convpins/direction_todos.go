@@ -95,6 +95,30 @@ func HandBackDirectionTasks[T any](
 	return moved
 }
 
+// RecordPromotedDirection updates the direction map entry for a newly promoted resident conversation,
+// returning the previously ended timestamp and updated view fields.
+func RecordPromotedDirection[D any](
+	m map[string]*D,
+	id, machine, project, title, by string,
+	now time.Time,
+	makeNew func() *D,
+	isOutside func(*D) bool,
+	fields func(*D) (machineID *string, endedAt, lastEndedAt **time.Time, at *time.Time, byField *string, convOnly *bool, proj, name, nameBy *string),
+	clipTitle func(string) string,
+) (prev time.Time, outProject, outBy string, outAt time.Time) {
+	if m[id] == nil {
+		m[id] = makeNew()
+	}
+	d := m[id]
+	machineID, endedAt, lastEndedAt, at, byField, convOnly, proj, name, nameBy := fields(d)
+	prev = PromoteDirectionRecord(isOutside(d), machineID, endedAt, lastEndedAt, at, byField, convOnly, machine, by, now)
+	*proj = cmp.Or(project, *proj)
+	if t := clipTitle(title); t != "" && *name == "" {
+		*name, *nameBy = t, by
+	}
+	return prev, *proj, *byField, *at
+}
+
 // ClearEndedDirectionLabels clears explicit direction_id labels left on open unsupervised to-dos after a direction ends.
 func ClearEndedDirectionLabels(ctx context.Context, id, shortID string, ops DirectionTodoOps) {
 	if ops.ensureLoaded(ctx) != nil {

@@ -48,7 +48,7 @@ func (c *Curator) afterDailyCheckpointed(ctx context.Context, m model.Model, day
 	}
 	sio := storeIOOf(ctx)
 	so := signals.Options{Hub: c.Hub, Model: m, Tier: tier(c.Config().DailyTier),
-		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: sideDir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.Workers,
+		Lang: c.language(), Loc: c.Loc, Now: c.now, Dir: sideDir, Observe: c.Observe, Run: run.ID, Logf: c.logf, Workers: c.workers(),
 		Unlocked: sio.do, Agents: c.Config().AgentFilter()}
 	if src := c.agentSource(); src != nil {
 		so.Items = src.SessionItems()
@@ -207,10 +207,7 @@ func (c *Curator) compileExits(ctx context.Context, m model.Model, run *store.Ru
 			}
 		}
 	}
-	workers := min(c.Workers, 3)
-	if workers < 1 {
-		workers = 1
-	}
+	workers := min(c.workers(), 3)
 	rep, err := export.Compile(ctx, c.St.S, export.Options{Dir: c.St.Dir, Model: m, Tier: tier(c.Config().DailyTier), Lang: c.language(),
 		Loc: c.Loc, Now: c.now, Hub: c.Hub, Run: run.ID, Event: func(ev entry.Event) { c.event(ev) },
 		MutateEntry: c.St.MutateEntry, Logf: c.logf, Projects: projects, ClaimsSource: claimsSrc, Unlocked: storeIOOf(ctx).do,

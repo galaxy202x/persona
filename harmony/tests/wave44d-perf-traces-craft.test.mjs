@@ -115,7 +115,7 @@ test('the diagnostics clipboard action rechecks its opening chat, owner, generat
   const src = readEts('components/ChatExportSheet.ets');
   const fields = src.slice(src.indexOf('  private traceCurrent:'), src.indexOf('  private harmonyShareId:'));
   const lifecycle = src.slice(src.indexOf('  aboutToAppear()'), src.indexOf('  private async captureCardPngUri()'));
-  const actions = src.slice(src.indexOf('  private copyDiagnostics()'), src.indexOf('  private prepareExportDir('));
+  const actions = src.slice(src.indexOf('  private copyDiagnostics()'), src.indexOf('  private async prepareExportDir('));
   const implementation = stripTypeScriptTypes('class Sheet {\n' + fields + lifecycle + actions + '\n}', { mode: 'transform' });
   const writes = [];
   const pasteboard = {

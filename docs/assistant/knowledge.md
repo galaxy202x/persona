@@ -1719,6 +1719,15 @@ recording gap intervals with `kb_get`.
   unknown cutoff. A previously saved `one_line` keeps its own cutoff and shows `summary_edited` until refreshed.
   The existing pipeline can refresh an unlocked one-line field. A locked line retains its text, cutoff and maintainer.
 
+To maintain the summary yourself, set `summary_policy` to `"off"` through the owner's project HTTP PUT or
+`kb_update` with `kind="projects"`. Background refreshes still extract structured fields, but leave `summary.md`,
+`one_line` and their evidence records untouched. While `summary_policy` is `"off"`, `freshness` reports
+`needs_review: false` (`review_reason: "summary_off"`) without collecting uncovered evidence or cutoffs; switching
+back to `"auto"` restores coverage tracking. Project matching, links, milestones, worker memory and
+`retire_memory` keep working. You can still edit the summary directly. The project detail and `kb_get` show
+the override. Send `"auto"` or `""` to restore the default for future refreshes. Omitting the field leaves
+the setting unchanged. Existing field locks still apply.
+
 When the authoritative knowledge lives elsewhere, set `project_mode: "reference-only"` through the owner's HTTP PUT
 or `kb_update`. Add external HTTP(S) pointers with `source_urls`, alongside a name, aliases or routing fields.
 `source_urls` replaces the list, an empty list clears it, and omitting it preserves it. The list accepts up to 30
@@ -1764,7 +1773,7 @@ Every write path (`kb.update`, HTTP `PUT`, the assistant's `kb_update`) takes on
 | recordings | `projects` / `remove_projects` |
 
 The user's paths (HTTP `PUT`, `kb_update`) also take `lock_lists` and the kind's `allow_*` lists ("Removed links" above).
-For projects the owner can also send `project_mode` and `source_urls` ("Project freshness and reference-only sources").
+For projects the owner can also send `project_mode`, `summary_policy` and `source_urls` ("Project freshness and reference-only sources").
 These settings are unavailable to extensions. `one_line` has no public write field. Unknown keys are rejected.
 
 A person's `summary` and `log` used to be dropped without a word (and `summary` was even locked, for nothing): summary.md is written from what is known of the person. What an extension knows of them goes in its `profile`.
@@ -2100,6 +2109,23 @@ Without a readable `.lexicon.json`, direct name, slug and alias lookup still wor
 Project rewrite prompts name the owner in the third person and can return an optional `my_role` sentence. A non-locked, non-empty generated role is saved on refresh. Compression only fills an empty role when the chat contains owner-authored speech; it never replaces an existing role. Project-input memory lines identify user-written and agent-reported records, and injected project memory states that a residual first-person pronoun in a legacy summary refers to the owner.
 
 ## Search
+
+For Assistant tool callers, `kb_search` defaults to a JSON coverage line followed by text.
+Set `format=structured` for one JSON object with the same coverage fields and a `hits` array
+(empty on no matches). Each hit gives `path`, `snippet`, `layer` (original or derived),
+`kind` and `id` when available for `kb_get`, and inclusive one-based `start_line` and `end_line`.
+Lines refer to the searched file as visible to the caller, including blank lines. A nearby match
+joins contributing lines with ` | `. Check `fallback`, `hybrid`, `skipped_extra_dirs` and the stop
+fields before treating results as exact or exhaustive. Semantic results remain separate.
+
+Both tools combine exact `tag`, connector `source`, project `status` (active, paused, done or ignored)
+and RFC3339 `since` (inclusive) and `until` (exclusive) before limiting rows. The window uses the
+list entry's updated time, such as a chat's last activity or an event's start. For example,
+`since=2026-01-02T00:00:00+08:00` includes an entry at `2026-01-01T16:00:00Z`. Missing times
+cannot match a window. Empty strings omit these filters. Scoped guests cannot filter by hidden
+connector identity. For docs, meetings and events, `body_state` accepts a list of alternatives,
+including the empty string for unspecified state. Entry filters restrict search to listed entries
+with matching metadata, excluding extra notes and semantic recall.
 
 Reworked after feedback on 2026-10-31: "I find results but can't locate them after opening; going back errors too" (`kb/find.go`):
 

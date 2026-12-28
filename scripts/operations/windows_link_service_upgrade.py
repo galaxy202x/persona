@@ -35,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -89,6 +90,12 @@ FORBIDDEN_WSL_FLAGS = frozenset({
     "--unregister",
 })
 
+FORBIDDEN_SHELL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("restart-computer/stop-computer", re.compile(r"\b(?:restart-computer|stop-computer)\b")),
+    ("shutdown /r|/s", re.compile(r"\bshutdown(?:\.exe)?['\"]?[^;&|\r\n]*?\s+[/-][rs](?:\s|$|[;&|\"'])")),
+    ("wsl lifecycle", re.compile(r"\bwsl(?:\.exe)?['\"]?[^;&|\r\n]*?\s+(?:--shutdown|-t|--terminate|--unregister)(?:[=\s]|$|[;&|\"'])")),
+)
+
 
 class UpgradeError(RuntimeError):
     """Structured upgrade failure with no credential data."""
@@ -140,27 +147,32 @@ def validate_command(argv: Sequence[str]) -> None:
     """Reject any command that could reboot Windows or shut down/terminate WSL."""
     if not argv:
         raise SafetyRedlineError("Refusing to run an empty command")
-    exe = os.path.basename(argv[0]).lower()
+    exe = re.split(r"[/\\]", argv[0].strip().strip("\"'"))[-1].lower()
+    if not exe:
+        raise SafetyRedlineError("Refusing to run an empty command")
     if exe in FORBIDDEN_EXECUTABLES:
         raise SafetyRedlineError(f"Forbidden command blocked by safety guard: {argv[0]}")
     lower_args = [arg.lower() for arg in argv[1:]]
     if exe in {"wsl", "wsl.exe"}:
         for arg in lower_args:
-            if arg in FORBIDDEN_WSL_FLAGS:
+            if arg in FORBIDDEN_WSL_FLAGS or arg.split("=", 1)[0] in FORBIDDEN_WSL_FLAGS:
                 raise SafetyRedlineError(f"Forbidden WSL lifecycle command blocked: {' '.join(argv)}")
     if exe in {"powershell", "powershell.exe", "pwsh", "pwsh.exe", "cmd", "cmd.exe"}:
         joined = " ".join(lower_args)
-        for banned in ("restart-computer", "stop-computer", "shutdown /r", "shutdown /s", "wsl --shutdown", "wsl -t", "wsl --terminate"):
-            if banned in joined:
-                raise SafetyRedlineError(f"Forbidden shell command blocked by safety guard: {banned}")
+        for label, pattern in FORBIDDEN_SHELL_PATTERNS:
+            if pattern.search(joined):
+                raise SafetyRedlineError(f"Forbidden shell command blocked by safety guard: {label}")
 
 
 def is_c_drive_path(path: Path) -> bool:
     """Return True if path resolves to Windows C: drive."""
-    text = str(path)
-    if len(text) >= 2 and text[1] == ":":
-        return text[0].lower() == "c"
-    normalized = text.replace("\\", "/").lower()
+    normalized = str(path).replace("\\", "/").lower()
+    for prefix in ("//?/", "//./"):
+        if normalized.startswith(prefix):
+            normalized = normalized[len(prefix):]
+            break
+    if len(normalized) >= 2 and normalized[1] == ":":
+        return normalized[0] == "c"
     return normalized.startswith("/mnt/c/") or normalized == "/mnt/c"
 
 
@@ -465,11 +477,16 @@ def wait_for_health_and_reconnect(
 
     limit_flags = controller.query_job_limit_flags(target_exe)
     if require_breakaway:
-        if not has_breakaway_flags(limit_flags):
-            rendered = "unknown" if limit_flags is None else f"0x{limit_flags:08x}"
-            raise UpgradeError(
-                f"Supervisor Job LimitFlags={rendered} lacks required KILL_ON_JOB_CLOSE|BREAKAWAY_OK (0x{REQUIRED_JOB_LIMIT_FLAGS:08x})"
-            )
+        while not has_breakaway_flags(limit_flags):
+            if controller.now() >= start_deadline:
+                rendered = "unknown" if limit_flags is None else f"0x{limit_flags:08x}"
+                raise UpgradeError(
+                    f"Supervisor Job LimitFlags={rendered} lacks required KILL_ON_JOB_CLOSE|BREAKAWAY_OK (0x{REQUIRED_JOB_LIMIT_FLAGS:08x})"
+                )
+            controller.sleep(poll_interval_s)
+            if not controller.is_service_running(task_name, target_exe):
+                raise UpgradeError("Service exited before Job breakaway verification completed")
+            limit_flags = controller.query_job_limit_flags(target_exe)
 
     reconnect_deadline = controller.now() + reconnect_timeout_s
     prior = [s for s in (pre_status, *prior_statuses) if s is not None]
@@ -954,6 +971,7 @@ def rollback_from_journal(
         if restored_sha != old_sha256:
             raise UpgradeError(f"Restored SHA-256 {restored_sha[:12]} does not match backup {old_sha256[:12]}")
         report.final_sha256 = restored_sha
+        post_stop_status = controller.read_status(status_path)
         started_at = controller.wall_now()
         controller.start_task(task_name)
         _, reconnected = wait_for_health_and_reconnect(
@@ -961,12 +979,13 @@ def rollback_from_journal(
             task_name,
             target_exe,
             status_path,
-            pre_status,
+            post_stop_status,
             started_at,
             start_timeout_s,
             reconnect_timeout_s,
             require_breakaway=False,
             poll_interval_s=poll_interval_s,
+            prior_statuses=(pre_status,),
         )
         report.rollback_verified = reconnected
         report.node_reconnected = reconnected

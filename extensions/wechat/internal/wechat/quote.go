@@ -63,6 +63,8 @@ type quoteStore struct {
 	entries map[string]quoteEntry
 	bytes   int
 	epoch   uint64
+	// createTemp makes the replacement file beside the old one; tests replace it to inject write failures.
+	createTemp func(dir, pattern string) (*os.File, error)
 }
 
 func openQuoteStore(dir string, now func() time.Time) *quoteStore {
@@ -78,11 +80,11 @@ func openQuoteStoreWithPolicy(dir string, now func() time.Time, policy quotePoli
 		return s
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		log.Printf("wechat: preparing the quote cache: %v", err)
+		log.Printf("wechat: preparing the quote cache: %s", fileErrorText(err))
 		return s
 	}
 	if err := os.Chmod(dir, 0700); err != nil {
-		log.Printf("wechat: protecting the quote cache directory: %v", err)
+		log.Printf("wechat: protecting the quote cache directory: %s", fileErrorText(err))
 	}
 	s.path = filepath.Join(dir, quoteFileName)
 	data, err := readQuoteFile(s.path)
@@ -90,7 +92,7 @@ func openQuoteStoreWithPolicy(dir string, now func() time.Time, policy quotePoli
 		return s
 	}
 	if err != nil {
-		log.Printf("wechat: reading the quote cache, starting empty: %v", err)
+		log.Printf("wechat: reading the quote cache, starting empty: %s", fileErrorText(err))
 		return s
 	}
 	var disk quoteDisk
@@ -112,6 +114,19 @@ func openQuoteStoreWithPolicy(dir string, now func() time.Time, policy quotePoli
 		s.saveLocked()
 	}
 	return s
+}
+
+// fileErrorText names a filesystem failure by operation and cause without the host path it happened at.
+func fileErrorText(err error) string {
+	var link *os.LinkError
+	if errors.As(err, &link) {
+		return link.Op + ": " + link.Err.Error()
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Op + ": " + pathErr.Err.Error()
+	}
+	return err.Error()
 }
 
 func readQuoteFile(path string) ([]byte, error) {
@@ -349,14 +364,18 @@ func (s *quoteStore) saveLocked() {
 		log.Printf("wechat: encoding the quote cache: %v", err)
 		return
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".quote-*")
+	createTemp := s.createTemp
+	if createTemp == nil {
+		createTemp = os.CreateTemp
+	}
+	f, err := createTemp(filepath.Dir(s.path), ".quote-*")
 	if err != nil {
-		log.Printf("wechat: creating the quote cache: %v", err)
+		log.Printf("wechat: creating the quote cache: %s", fileErrorText(err))
 		return
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if err := f.Chmod(0600); err == nil {
+	if err = f.Chmod(0600); err == nil {
 		_, err = f.Write(data)
 	}
 	if err == nil {
@@ -369,7 +388,7 @@ func (s *quoteStore) saveLocked() {
 		err = os.Rename(name, s.path)
 	}
 	if err != nil {
-		log.Printf("wechat: saving the quote cache: %v", err)
+		log.Printf("wechat: saving the quote cache: %s", fileErrorText(err))
 		return
 	}
 	if d, err := os.Open(filepath.Dir(s.path)); err == nil {

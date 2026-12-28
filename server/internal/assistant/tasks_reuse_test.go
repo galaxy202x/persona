@@ -61,9 +61,8 @@ func TestTaskPlanTodoIDRunsOnTheTopicsTodo(t *testing.T) {
 	}
 	// Once the agent is linked the todo is no longer held for the plan (the agent on it is what keeps another plan off).
 	waitFor(t, "the todo to be let go", func() bool {
-		e.s.tasks.mu.Lock()
-		defer e.s.tasks.mu.Unlock()
-		return len(e.s.tasks.reusing) == 0
+		held, busy := e.s.tasks.starts.TakeoverStatus(todo.ID)
+		return !held && !busy
 	})
 }
 
@@ -217,17 +216,16 @@ func TestTodoTakenByAStartedPlanIsNotTakenTwice(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	e := newThreadEnv(t, nil)
 	todo := e.openedTodo()
-	if _, err := e.s.takeTodoForTask(context.Background(), "new-plan", "m1", &PlanTask{ReuseTodo: todo.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.s.takeTodoForTask(context.Background(), "new-plan", "m1", &PlanTask{ReuseTodo: todo.ID}); err == nil || !strings.Contains(err.Error(), "another plan is starting an agent on it") {
+	_, hold, err := e.s.takeTodoForTask(context.Background(), "new-plan", "m1", &PlanTask{ReuseTodo: todo.ID})
+	mustDo(t, err)
+	if _, _, err := e.s.takeTodoForTask(context.Background(), "new-plan", "m1", &PlanTask{ReuseTodo: todo.ID}); err == nil || !strings.Contains(err.Error(), "another plan is starting an agent on it") {
 		t.Fatalf("a second take: %v", err)
 	}
 	if _, err := e.s.toolTaskPlan(context.Background(), "m1", reuseArgs(true, todo.ID)); err == nil || !strings.Contains(err.Error(), "another plan is starting") {
 		t.Fatalf("a plan made in the gap: %v", err)
 	}
-	e.s.releaseTakenTodo(todo.ID)
-	if _, err := e.s.takeTodoForTask(context.Background(), "new-plan", "m1", &PlanTask{ReuseTodo: todo.ID}); err != nil {
+	e.s.tasks.starts.Finish(hold, proto.Session{}, false)
+	if _, _, err := e.s.takeTodoForTask(context.Background(), "new-plan", "m1", &PlanTask{ReuseTodo: todo.ID}); err != nil {
 		t.Fatalf("after it was let go: %v", err)
 	}
 }

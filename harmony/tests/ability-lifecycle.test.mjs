@@ -16,6 +16,7 @@ registerHooks({
    if(specifier==='../core/ShareExtensionFlow')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../core/MeetingGuard')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../core/FleetLiveState')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+   if(specifier==='../core/SessionRouteOwner')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../core/PushNotificationPolicy')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../core/NativeTemplates')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../models/Wire')return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
@@ -26,6 +27,7 @@ registerHooks({
  load(url,context,next){
   if(url.startsWith('ability-test:'))return {format:'module',shortCircuit:true,source:`const s=globalThis.__personaAbilityTest;
    export const phoneTextSize={attach(){},refresh(scale){s.fontScale=scale;},detach(){}};
+   export const NavigationContext={flushPendingSaves(){s.navigationFlushes=(s.navigationFlushes||0)+1;}};
    export const nativeTemplateStore={load(){},openPendingLink(v){s.templateLinks=(s.templateLinks||[]).concat([v]);}};
    export const parseDebugMockHubLaunch=params=>params.mockHubUrl ? {appearance:params.mode,language:params.locale} : undefined;
    export const phonePasswordLogin={receive(uri){if(!s.expectPasswordReturn || uri!==s.expectPasswordReturn)return false;s.receivedPasswordReturn=uri;return true;}};
@@ -43,7 +45,7 @@ registerHooks({
    export const IntentSuggestionsService={async clearAll(){s.suggestionsCleared=(s.suggestionsCleared||0)+1;},scheduleStatusShare(ctx,p,w){s.scheduledSuggestions=s.scheduledSuggestions||[];s.scheduledSuggestions.push({ctx,p,w});},resetSchedule(){s.suggestionsScheduleReset=(s.suggestionsScheduleReset||0)+1;}};
    export const clearHomeShortcutsOnForget=async()=>{};export const readCachedRecentChatShortcutsSync=()=>[];export const syncHomeShortcutsFromModel=()=>{s.shortcutSyncs++;};export const nativeHomeShortcuts={async loadRecentChats(){return [];},
      verifiedQuickRecordLaunch(_ctx,uri,params){return !uri && params.testVerified === true;}};
-   export const cancelWorkSchedulerOnForget=async()=>{};export const nativeWorkScheduler={schedulePeriodicRefresh(){return true;},cancelPeriodicRefresh(){return true;},async peekReconcileNeededOnResume(){return undefined;},async clearReconcileNeededOnResume(){},async consumeReconcileNeededOnResume(){return undefined;}};
+   export const cancelWorkSchedulerOnForget=async()=>{};export const nativeWorkScheduler={schedulePeriodicRefresh(){return true;},cancelPeriodicRefresh(){return true;},async peekReconcileNeededOnResume(){return s.peekReconcileFlag?await s.peekReconcileFlag():undefined;},async clearReconcileNeededOnResume(_ctx,expected,current){s.clearReconcileCalls=(s.clearReconcileCalls||[]);s.clearReconcileCalls.push({expected,current,liveAtCall:typeof current==='function'?current():undefined});if(s.clearReconcileImpl)await s.clearReconcileImpl(_ctx,expected,current);},async consumeReconcileNeededOnResume(){return undefined;}};
    export const nativeHandPreference={async attach(){},detach(){},onBackground(){s.handStops++;},onForeground(){s.handStarts++;}};
    export const nativeReadAloud={async shutdown(){s.readAloudShutdowns=(s.readAloudShutdowns||0)+1;}};
    export const nativeHarmonyShare={suspend(){s.harmonyShareSuspended=(s.harmonyShareSuspended||0)+1;},resume(){s.harmonyShareResumed=(s.harmonyShareResumed||0)+1;},unregisterAll(){s.harmonyShareUnregistered=(s.harmonyShareUnregistered||0)+1;}};
@@ -94,12 +96,12 @@ registerHooks({
    export const nativePushKit={async initialize(){return false;},shutdown(){}};
    export const deviceLook={async initialize(){},async bind(owner){if(owner===undefined)s.lookUnbinds++;}};
    export const nativeEnvironment={get foreground(){return s.foreground;},set foreground(value){s.foreground=value;},update(){},bindWindow(){},unbindWindow(){}};
-   export const nativeDesktopStatusBar={async initialize(){return false;},setActionHandler(){},async syncFromModel(){},async refreshForLocaleOrLock(){},async forgetProfile(){},async shutdown(){s.desktopStatusBarShutdowns=(s.desktopStatusBarShutdowns||0)+1;}};
-   export const nativeFloatWindow={bindAbilityContext(){},bindWindowStage(){},unbindWindowStage(){},setRestoreActionHandler(){},updatePulseSummary(){},syncFromModel(){s.floatSyncs++;},async focusMainWindow(){},async closeAllSubWindows(){},async forgetProfile(){},async shutdown(){s.floatWindowShutdowns=(s.floatWindowShutdowns||0)+1;}};
+   export const nativeDesktopStatusBar={async initialize(){return false;},setActionHandler(cb){s.desktopActionHandler=cb;},async syncFromModel(){},async refreshForLocaleOrLock(){},async forgetProfile(){},async shutdown(){s.desktopStatusBarShutdowns=(s.desktopStatusBarShutdowns||0)+1;}};
+   export const nativeFloatWindow={bindAbilityContext(){},bindWindowStage(){},unbindWindowStage(){},setRestoreActionHandler(){},updatePulseSummary(summary){s.pulseSummaries=(s.pulseSummaries||[]);s.pulseSummaries.push(summary);},syncFromModel(){s.floatSyncs++;},async focusMainWindow(){},async closeAllSubWindows(){},async forgetProfile(){},async shutdown(){s.floatWindowShutdowns=(s.floatWindowShutdowns||0)+1;}};
    export const AgentViewCore={fallback:null};export function nativeAgentViews(input){return input;}export function clearAgentListSortCaches(){}
    export const ClientModel={registerForgetHook(fn){s.forgetHooks=s.forgetHooks||[];s.forgetHooks.push(fn);s.forgetHook=async(id,ctx)=>{for(const h of s.forgetHooks)await h(id,ctx);};},registerStatusHook(fn){s.statusHooks=s.statusHooks||[];s.statusHooks.push(fn);s.statusHook=(p,w,ctx)=>{for(const h of s.statusHooks)h(p,w,ctx);};},registerMemoryTrimHook(fn){s.memoryTrimHooks=s.memoryTrimHooks||[];s.memoryTrimHooks.push(fn);},registerModelSyncHook(fn){s.modelSyncHooks=s.modelSyncHooks||[];s.modelSyncHooks.push(fn);s.notifyModelSyncHooks=()=>{for(const h of s.modelSyncHooks)h(client,{});};}};
-   export const client={section:12,workspaceStatus(){return s.workspaceStatus || 'offline';},connectDebugMockHub:(_context,spec)=>({appearance:spec.appearance,language:spec.language||'default',announceLanguage(){s.mockAnnouncements++;}}),closeDebugMockHub(){s.mockClosed=true;},
-    get ready(){return s.ready;},set ready(value){s.ready=value;},get connected(){return !!s.connected;},set connected(value){s.connected=value;},appearance:0,get language(){return s.language;},announceLanguage(){s.localeAnnouncements++;},error:'',demo:false,get profile(){return s.profile||{id:'',manager:''};},get profiles(){return s.profiles||[];},initialize:()=>{s.initializations++;return s.init;},activateForeground(){s.activated++;},async foregrounded(){s.foregrounded++;},async background(keep){s.background++;s.keepTransport=keep;},suspendBackgroundTransport(){},async shutdown(){s.background++;},async openNotification(target){s.notifications.push(target);},openXiaoYiRoute(route){s.xiaoYiRoutes.push(route);},receiveShareHandoff(env){s.shareHandoffs=(s.shareHandoffs||[]);s.shareHandoffs.push(env);return true;},async reconcileWrites(){},queueContinuation(){},setPushRouteRegistered(){},handleNetworkResilienceEvent(){},trimMemory(level){s.trimmedMemory=(s.trimmedMemory||[]);s.trimmedMemory.push(level);}};
+   export const client={section:12,workspaceStatus(){return s.workspaceStatus || 'offline';},scope(){return s.scope||'';},connectionGeneration(){return s.generation||0;},get directoryReady(){return !!s.directoryReady;},get directorySessions(){return s.directorySessions||[];},get sessions(){return s.sessions||[];},connectDebugMockHub:(_context,spec)=>({appearance:spec.appearance,language:spec.language||'default',announceLanguage(){s.mockAnnouncements++;}}),closeDebugMockHub(){s.mockClosed=true;},
+    get ready(){return s.ready;},set ready(value){s.ready=value;},get connected(){return !!s.connected;},set connected(value){s.connected=value;},appearance:0,get language(){return s.language;},announceLanguage(){s.localeAnnouncements++;},error:'',demo:false,get profile(){return s.profile||{id:'',manager:''};},get profiles(){return s.profiles||[];},initialize:()=>{s.initializations++;return s.init;},activateForeground(){s.activated++;},async foregrounded(){s.foregrounded++;},async background(keep){s.background++;s.keepTransport=keep;},suspendBackgroundTransport(){},async shutdown(){s.background++;},async openNotification(target){s.notifications.push(target);},openXiaoYiRoute(route){s.xiaoYiRoutes.push(route);},receiveShareHandoff(env){s.shareHandoffs=(s.shareHandoffs||[]);s.shareHandoffs.push(env);return true;},async reconcileWrites(){if(s.reconcileWrites)return await s.reconcileWrites();},reportError(err){s.reportedErrors=(s.reportedErrors||[]).concat([err]);},queueContinuation(){},setPushRouteRegistered(){},handleNetworkResilienceEvent(){},trimMemory(level){s.trimmedMemory=(s.trimmedMemory||[]);s.trimmedMemory.push(level);}};
   `};
   if(url.endsWith('.ets')||url.endsWith('.ts'))return {format:'module',shortCircuit:true,source:stripTypeScriptTypes(readFileSync(new URL(url),'utf8').replace(/@ObservedV2\s*/g,'').replace(/@Trace\s+/g,''))};
   return next(url,context);
@@ -110,7 +112,7 @@ const turn=()=>new Promise(resolve=>setTimeout(resolve,0));
 function reset(){Object.assign(state,{
  foreground:true,telemetry:[],initializations:0,shortcutSyncs:0,floatSyncs:0,mockAnnouncements:0,keepTransport:undefined,requestingPermission:false,
  deviceBackgrounds:[],deviceForegrounds:0,clipboardStops:0,clipboardStarts:0,scanStops:0,handStops:0,handStarts:0,
- ready:true,connected:false,profile:{id:'',manager:''},profiles:[],stopCalls:[],toastErrors:[],stopFailure:null,foregrounded:0,background:0,activated:0,recordingStops:0,dictationStops:0,lookUnbinds:0,localeAnnouncements:0,language:'default',notifications:[],xiaoYiRoutes:[],scheduledSuggestions:[],suggestionsScheduleReset:0,harmonyShareSuspended:0,harmonyShareResumed:0,harmonyShareUnregistered:0,forgetHooks:[],statusHooks:[],modelSyncHooks:[],query:Promise.resolve(),init:Promise.resolve()});}
+ ready:true,connected:false,profile:{id:'',manager:''},profiles:[],generation:0,scope:'',directoryReady:false,directorySessions:[],sessions:[],pulseSummaries:[],desktopActionHandler:null,peekReconcileFlag:null,clearReconcileImpl:null,clearReconcileCalls:[],reconcileWrites:null,reportedErrors:[],stopCalls:[],toastErrors:[],stopFailure:null,foregrounded:0,background:0,activated:0,recordingStops:0,dictationStops:0,lookUnbinds:0,localeAnnouncements:0,language:'default',notifications:[],xiaoYiRoutes:[],scheduledSuggestions:[],suggestionsScheduleReset:0,harmonyShareSuspended:0,harmonyShareResumed:0,harmonyShareUnregistered:0,forgetHooks:[],statusHooks:[],modelSyncHooks:[],query:Promise.resolve(),init:Promise.resolve()});}
 test('fresh mock Wants replace the window without stale callbacks or paired startup taking it back', async () => {
  for (const coldMock of [false, true]) {
   reset(); state.mockClosed = false;
@@ -535,4 +537,110 @@ test('MEETING_GUARD_END queues across cold start until connected, forwards manag
  assert.equal(state.notifications.length, 0, 'MEETING_GUARD body tap must not trigger session lookup');
  assert.equal(state.xiaoYiRoutes.length, 1);
  assert.equal(JSON.parse(state.xiaoYiRoutes[0]).dest, 'recording');
+});
+
+test('syncFloatWindowPulse and desktop status bar bind secondary-Hub needs_you rows to topPendingProfile without borrowing primary manager', async () => {
+ reset();
+ state.ready = true;
+ state.connected = true;
+ state.profile = { id: 'first', manager: 'main' };
+ state.directoryReady = true;
+ const makeRow = (group, manager) => ({
+  id: 'same',
+  kind: 'session',
+  title: 'Secondary urgent',
+  group,
+  manager,
+  machine: 'device',
+  session: 'same',
+  state: 'needs_you',
+  data: () => ({ needs_you: true, status: 'needs_you' }),
+  readData: () => ({ needs_you: true, status: 'needs_you' })
+ });
+
+ state.directorySessions = [makeRow('second', 'other')];
+ const ability = new EntryAbility();
+ ability.onCreate({}, {});
+ await turn();
+ const withManager = state.pulseSummaries.at(-1);
+ assert.equal(withManager.hubId, 'first');
+ assert.equal(withManager.topPendingProfile, 'second');
+ assert.equal(withManager.topPendingManager, 'other');
+ assert.equal(withManager.topPendingMachine, 'device');
+ assert.equal(withManager.topPendingSession, 'same');
+
+ state.directorySessions = [makeRow('second', '')];
+ state.notifyModelSyncHooks();
+ const withoutManager = state.pulseSummaries.at(-1);
+ assert.equal(withoutManager.hubId, 'first');
+ assert.equal(withoutManager.topPendingProfile, 'second');
+ assert.equal(withoutManager.topPendingManager, '', 'must never borrow primary Hub manager for foreign row');
+ assert.equal(withoutManager.topPendingMachine, '');
+ assert.equal(withoutManager.topPendingSession, '');
+
+ state.notifications = [];
+ state.xiaoYiRoutes = [];
+ state.desktopActionHandler('jump_needs_you');
+ assert.equal(state.notifications.length, 0, 'foreign row without manager must not open with primary manager');
+ assert.equal(state.xiaoYiRoutes.length, 1);
+ assert.equal(JSON.parse(state.xiaoYiRoutes[0]).dest, 'agents');
+ ability.onDestroy();
+});
+
+test('reconcileBackgroundWorkOnResume passes CAS expected flag + live predicate and aborts clear on mid-reconcile Hub switch or newer flag', async () => {
+ reset();
+ state.ready = true;
+ state.connected = true;
+ state.profile = { id: 'hub-a', manager: 'main' };
+ state.generation = 1;
+ const firstFlag = { pendingCount: 2, flaggedAt: 1000, reason: 'work_scheduler' };
+ let persistedFlag = { ...firstFlag };
+ const entered = Promise.withResolvers();
+ const release = Promise.withResolvers();
+ state.peekReconcileFlag = async () => ({ ...persistedFlag });
+ state.reconcileWrites = async () => {
+  entered.resolve();
+  await release.promise;
+ };
+ state.clearReconcileImpl = async (_ctx, expected, current) => {
+  const matches = persistedFlag &&
+   persistedFlag.flaggedAt === expected?.flaggedAt &&
+   persistedFlag.pendingCount === expected?.pendingCount &&
+   persistedFlag.reason === expected?.reason;
+  if (current() && matches) persistedFlag = null;
+ };
+
+ // Case 1: mid-reconcile Hub switch prevents clearReconcileNeededOnResume entirely.
+ const ability = new EntryAbility();
+ ability.onCreate({}, {});
+ await entered.promise;
+ state.profile = { id: 'hub-b', manager: 'other' };
+ state.generation = 2;
+ release.resolve();
+ await turn();
+ assert.equal(state.clearReconcileCalls.length, 0, 'mid-reconcile Hub switch must not clear resume flag');
+ assert.deepEqual(persistedFlag, firstFlag);
+
+ // Case 2: concurrent newer background flag written during reconcileWrites() is preserved by CAS expected flag,
+ // and the live predicate invalidates if Hub switches or disconnects afterwards.
+ state.clearReconcileCalls = [];
+ const entered2 = Promise.withResolvers();
+ const release2 = Promise.withResolvers();
+ const newerFlag = { pendingCount: 3, flaggedAt: 2000, reason: 'work_scheduler' };
+ state.reconcileWrites = async () => {
+  entered2.resolve();
+  persistedFlag = { ...newerFlag };
+  await release2.promise;
+ };
+ state.notifyModelSyncHooks();
+ await entered2.promise;
+ release2.resolve();
+ await turn();
+ assert.equal(state.clearReconcileCalls.length, 1);
+ assert.deepEqual(state.clearReconcileCalls[0].expected, firstFlag);
+ assert.equal(state.clearReconcileCalls[0].liveAtCall, true);
+ assert.deepEqual(persistedFlag, newerFlag, 'newer background flag must survive CAS clear of older flag');
+ state.connected = false;
+ assert.equal(state.clearReconcileCalls[0].current(), false, 'live predicate must turn false after disconnect/switch');
+ ability.onDestroy();
 });

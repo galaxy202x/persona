@@ -169,4 +169,29 @@ describe("probeHub", () => {
     expect(fetches).toHaveLength(0);
     stop();
   });
+
+  it("aborts an in-flight probe and clears its timeout timer when stopped", async () => {
+    let resolveFetch!: (res: { ok: boolean; json: () => Promise<unknown> }) => void;
+    answer = () => new Promise((resolve) => { resolveFetch = resolve; });
+    const got: number[] = [];
+    const stop = probeHub((ms) => got.push(ms), "http://hub");
+
+    expect(fetches).toHaveLength(1);
+    const signal = fetches[0].init.signal;
+    expect(signal).toBeDefined();
+    expect(signal?.aborted).toBe(false);
+
+    // Timing entry arrives before stop, while the fetch body is still pending.
+    emit({ name: "http://hub/api/v1/health?probe=1", requestStart: 100, responseStart: 145 });
+
+    stop();
+
+    expect(signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // A late resolution after stop must not emit a reading.
+    resolveFetch({ ok: true, json: async () => ({ ok: true }) });
+    await settle();
+    expect(got).toEqual([]);
+  });
 });

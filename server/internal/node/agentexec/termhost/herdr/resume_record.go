@@ -12,18 +12,10 @@
 
 package herdr
 
-import "github.com/nwverse/persona/server/internal/modelhttp"
-
-// mcpPolicy is one launch's exposure of third-party MCP configuration. A nil
-// policy means the historical behavior (inherit), not persona-only.
-type mcpPolicy struct {
-	Mode       string   `json:"mode,omitempty"`
-	Servers    []string `json:"servers,omitempty"`
-	ConfigFile *string  `json:"config_file,omitempty"`
-}
-
-// MCPPolicy is the node's agentMCPPolicy shape (alias).
-type MCPPolicy = mcpPolicy
+import (
+	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
+)
 
 // launchRecord is what an agent in a pane was started with, to start it again
 // the same way.
@@ -38,7 +30,7 @@ type launchRecord struct {
 	ConfigDir                        string // a pinned Claude profile for a fork or takeover
 	// Cwd and MCPPolicy select and describe this launch's third-party MCP exposure.
 	Cwd       string
-	MCPPolicy *MCPPolicy
+	MCPPolicy *recordwire.MCPPolicy
 	// Managed says a refresh must run through personad launch even if a later
 	// catalog omits it. Exported so the node's launch map (aliased type) can set it.
 	Managed bool
@@ -62,17 +54,3 @@ type launchRecord struct {
 
 // Launch is the node's agentLaunch/claudeLaunch shape (alias).
 type Launch = launchRecord
-
-// CloneMCPPolicy returns a deep copy of p, or nil for nil.
-func CloneMCPPolicy(p *MCPPolicy) *MCPPolicy {
-	if p == nil {
-		return nil
-	}
-	out := *p
-	out.Servers = append([]string(nil), p.Servers...)
-	if p.ConfigFile != nil {
-		value := *p.ConfigFile
-		out.ConfigFile = &value
-	}
-	return &out
-}

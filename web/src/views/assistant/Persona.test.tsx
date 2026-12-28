@@ -365,4 +365,16 @@ describe("the look the hub keeps", () => {
     expect(node.querySelectorAll("svg")).toHaveLength(2);
     expect(node.querySelector("img")).toBeNull();
   });
+
+  it("renders neutral Mochi when persona is null without fallback, and preserves explicit fallback", async () => {
+    const p = await load();
+    const withoutFallback = await render(<p.PersonaAvatar size={28} persona={null} />);
+    expect(withoutFallback.querySelector("svg")).not.toBeNull();
+    act(() => root!.unmount());
+    host?.remove();
+
+    const withFallback = await render(<p.PersonaAvatar size={28} persona={null} fallback={<span data-testid="custom-fallback">FB</span>} />);
+    expect(withFallback.querySelector('[data-testid="custom-fallback"]')?.textContent).toBe("FB");
+    expect(withFallback.querySelector("svg")).toBeNull();
+  });
 });

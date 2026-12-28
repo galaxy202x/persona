@@ -84,6 +84,11 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 }
 
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
+	c, hub, receipts := a.snapshot()
+	if receipts == nil {
+		return nil, errors.New("monday write receipt store is unavailable")
+	}
+	var preflight func() error
 	var fn func() (string, error)
 	var keyArgs any
 	switch name {
@@ -95,12 +100,18 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
-		if _, err := a.client.board(ctx, in.BoardID); err != nil {
-			return nil, err
-		}
 		keyArgs = in
+		preflight = func() error {
+			if c == nil || c.token == "" {
+				return errors.New("monday personal API token is not configured")
+			}
+			_, err := c.board(ctx, in.BoardID)
+			a.record(c, err)
+			return err
+		}
 		fn = func() (string, error) {
-			item, err := a.client.createItem(ctx, in.BoardID, in.Name)
+			item, err := c.createItem(ctx, in.BoardID, in.Name)
+			a.record(c, err)
 			if err != nil {
 				return "", err
 			}
@@ -114,16 +125,25 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
-		board, err := a.client.board(ctx, in.BoardID)
-		if err != nil {
-			return nil, err
-		}
-		if !statusLabelExists(board, in.ColumnID, in.Label) {
-			return nil, errors.New("label must already exist on the selected status column; no label was created")
-		}
 		keyArgs = in
+		preflight = func() error {
+			if c == nil || c.token == "" {
+				return errors.New("monday personal API token is not configured")
+			}
+			board, err := c.board(ctx, in.BoardID)
+			a.record(c, err)
+			if err != nil {
+				return err
+			}
+			if !statusLabelExists(board, in.ColumnID, in.Label) {
+				return errors.New("label must already exist on the selected status column; no label was created")
+			}
+			return nil
+		}
 		fn = func() (string, error) {
-			if _, err := a.client.updateStatusColumn(ctx, in.BoardID, in.ItemID, in.ColumnID, in.Label); err != nil {
+			_, err := c.updateStatusColumn(ctx, in.BoardID, in.ItemID, in.ColumnID, in.Label)
+			a.record(c, err)
+			if err != nil {
 				return "", err
 			}
 			return fmt.Sprintf("Updated monday item #%d to %s", in.ItemID, in.Label), nil
@@ -132,13 +152,12 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
 	keyData, _ := json.Marshal(keyArgs)
-	text, _, err := a.receipts.commitContext(ctx, requestID, name+":"+string(keyData), fn)
+	text, executed, err := receipts.commitWithPreflight(ctx, requestID, name+":"+string(keyData), preflight, fn)
 	if err != nil {
 		return nil, err
 	}
-	a.record(nil)
-	if a.hub != nil {
-		_ = a.hub.Invalidate(pageUI)
+	if executed && hub != nil {
+		_ = hub.Invalidate(pageUI)
 	}
 	return map[string]any{"text": text}, nil
 }

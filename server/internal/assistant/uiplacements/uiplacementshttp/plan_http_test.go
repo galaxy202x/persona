@@ -1451,10 +1451,17 @@ func TestRapidPlanRealCatalogOrderGroupsAllThreeRegions(t *testing.T) {
 						})
 					}
 				}
-				// Ensure at least two grouped entries and one ungrouped entry are adopted so order planning is exercised.
+				// Ensure at least two grouped entries (supported by this host) and one ungrouped entry are adopted so order planning is exercised.
 				for _, g := range groups {
-					for i := 0; i < min(2, len(g)); i++ {
-						id := g[i]
+					added := 0
+					for _, id := range g {
+						if added >= 2 {
+							break
+						}
+						if !slices.Contains(allIDs, id) {
+							continue
+						}
+						added++
 						if !slices.ContainsFunc(globalConfirm, func(c assistantwire.UIPlacementConfirmation) bool { return c.Target.ID == id }) &&
 							!slices.ContainsFunc(exactConfirm, func(c assistantwire.UIPlacementConfirmation) bool { return c.Target.ID == id }) {
 							exactConfirm = append(exactConfirm, assistantwire.UIPlacementConfirmation{
@@ -1624,6 +1631,123 @@ func TestRapidPlanRealCatalogOrderGroupsAllThreeRegions(t *testing.T) {
 					rt.Fatalf("post-apply resolved active order=%v != plan target.order=%v", afterActive, orderChange.Target.Order)
 				}
 			})
+		})
+	}
+}
+
+// TestPlanKeepsShippedControlsVisibleWhenAdoptingRecommendation verifies the server plan never turns
+// released controls that are still visible into "new hidden" adoption changes for the real catalog.
+// Governance markers (pre_adoption/fixed) are the primary set; the unmarked multi-mount message.more
+// entries are covered as well (decision in #45619). After applying every offered change the controls
+// must still be resolvable with their released visibility.
+func TestPlanKeepsShippedControlsVisibleWhenAdoptingRecommendation(t *testing.T) {
+	catalog := uiplacementscatalog.DefaultReleasedSource()
+	emptyBaseline := func() []assistantwire.UIPlacementBucket { return nil }
+	viewQuery := "&view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1 + "&composer_slots=1"
+	patchQuery := "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1 + "&composer_slots=1"
+
+	type control struct {
+		region assistantwire.UIPlacementRegionID
+		id     assistantwire.UIPlacementID
+	}
+	targets := map[assistantwire.UIPlacementScope][]control{
+		"web:compact": {
+			{"core/tasks.detail-toolbar", "core/tasks.split"},
+			{"core/conversation.header-actions", "core/conversation.team"},
+			{"core/message.more", "core/message.send-to-parent"},
+			{"core/message.more", "core/message.promote-side-question"},
+			{"core/message.more", "core/message.read-side-threads"},
+			{"core/message.more", "core/message.publish-review"},
+		},
+		"web:regular": {
+			{"core/tasks.detail-toolbar", "core/tasks.split"},
+			{"core/conversation.header-actions", "core/conversation.team"},
+			{"core/message.more", "core/message.send-to-parent"},
+			{"core/message.more", "core/message.promote-side-question"},
+			{"core/message.more", "core/message.read-side-threads"},
+			{"core/message.more", "core/message.publish-review"},
+		},
+		"android:compact": {{"core/agents.row-menu", "core/agents.row-share"}},
+		"android:regular": {{"core/agents.row-menu", "core/agents.row-share"}},
+		"ios:compact":     {{"core/composer.actions", "core/composer.camera"}},
+		"ios:regular":     {{"core/composer.actions", "core/composer.camera"}},
+		"harmony:compact": {{"core/composer.actions", "core/composer.mention"}},
+		"harmony:regular": {{"core/composer.actions", "core/composer.mention"}},
+	}
+
+	for scope, controls := range targets {
+		host := assistantwire.UIPlacementHost(strings.Split(string(scope), ":")[0])
+		t.Run(string(scope), func(t *testing.T) {
+			store := &platformtest.MemStore{}
+			mux := http.NewServeMux()
+			Routes(muxBinder(mux), "carrier", func() Store { return store }, func(context.Context, assistantwire.UIPlacementInvalidation) {},
+				emptyBaseline, WithReleasedCatalog(catalog))
+
+			plan := response[assistantwire.UIPlacementPlan](t,
+				uiPlacementRequest(mux, http.MethodGet,
+					assistantwire.UIPlacementsPlanPath+"?scope="+string(scope)+"&source=recommendation"+viewQuery,
+					"home-hub", "full", nil), http.StatusOK)
+
+			for _, ch := range plan.Changes {
+				for _, c := range controls {
+					if ch.ID == c.id {
+						t.Fatalf("shipped control %s emitted change %s in %s: %+v", c.id, ch.Key, scope, ch)
+					}
+				}
+			}
+
+			selected := make([]string, 0, len(plan.Changes)+len(plan.TimelineChanges))
+			for _, ch := range plan.Changes {
+				selected = append(selected, ch.Key)
+			}
+			for _, tc := range plan.TimelineChanges {
+				selected = append(selected, tc.Key)
+			}
+			body, err := json.Marshal(assistantwire.UIPlacementPatch{
+				Owner:      plan.Owner,
+				Revision:   plan.Revision,
+				Operations: []assistantwire.UIPlacementOp{{Op: assistantwire.UIPlacementOpApplyPlan, Revision: plan.Revision, PlanDigest: plan.PlanDigest, Scope: plan.Scope, Source: &plan.Source, Selected: selected}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response[assistantwire.UIPlacementReceipt](t,
+				uiPlacementRequest(mux, http.MethodPatch, assistantwire.UIPlacementsPath+patchQuery, "home-hub", "full", body), http.StatusOK)
+
+			state := response[assistantwire.UIPlacementState](t,
+				uiPlacementRequest(mux, http.MethodGet,
+					assistantwire.UIPlacementsPath+patchQuery+"&resolved="+string(host), "home-hub", "full", nil), http.StatusOK)
+
+			// Canonical bucket per region: unmounted first, desktop mount as fallback, matching planning.
+			canonical := make(map[assistantwire.UIPlacementRegionID]assistantwire.UIPlacementResolvedBucket)
+			for _, b := range state.Resolved {
+				if b.Scope != scope {
+					continue
+				}
+				prev, exists := canonical[b.RegionID]
+				if !exists || (prev.Mount != "" && b.Mount == "desktop") {
+					canonical[b.RegionID] = b
+				}
+			}
+			for _, c := range controls {
+				bucket, ok := canonical[c.region]
+				if !ok {
+					t.Fatalf("resolved bucket missing for %s in %s", c.region, scope)
+				}
+				var entry *assistantwire.UIPlacementResolvedEntry
+				for i := range bucket.Entries {
+					if bucket.Entries[i].ID == c.id {
+						entry = &bucket.Entries[i]
+						break
+					}
+				}
+				if entry == nil {
+					t.Fatalf("shipped control %s missing after full adoption in %s", c.id, scope)
+				}
+				if entry.Visibility == "" || entry.Visibility == assistantwire.UIPlacementVisibilityHidden {
+					t.Fatalf("shipped control %s hidden after full adoption in %s: %+v", c.id, scope, entry)
+				}
+			}
 		})
 	}
 }

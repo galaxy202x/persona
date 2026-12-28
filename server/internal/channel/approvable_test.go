@@ -77,7 +77,7 @@ func TestAskTextOfACardTheCoreRefuses(t *testing.T) {
 // What the core takes from a channel today reads exactly as it did, money and other high-risk decisions included.
 // Whether those should stay answerable by text is the owner's to decide, not this rule's.
 func TestAskTextOfACardTheCoreTakesIsUnchanged(t *testing.T) {
-	const permission = "Wants your approval for “example_tool”:\nDo the example\n\nReply “allow” to let it do this once, or “deny” to stop it."
+	const permission = "Wants your approval for “example_tool”:\nDo the example\n\nReply “allow” to let it do this once, or “deny” to stop it. After “deny”, a colon and a reason say why, e.g. “deny: use the other file”."
 	no := false
 	class := func(c proto.DecisionClass) proto.Interaction {
 		return permissionCard(func(ix *proto.Interaction) { ix.DecisionClass = c })

@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 
@@ -43,6 +44,7 @@ type app struct {
 	counts    *counters
 	hubBase   string
 	relay     *relay
+	initGen   uint64
 	stopClose func() bool
 }
 
@@ -68,23 +70,47 @@ func (a *app) hubURL() string {
 
 // init decodes settings and the hub-sealed secret and builds the validated
 // snapshot the HTTP handler reads without taking the write lock per request.
+// Failed re-initialization fails closed by clearing the active snapshot and
+// retiring any pooled upstream transport.
 func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
+	if in == nil {
+		a.applySnapshot(ctx, invalidSnapshot("configuration is invalid"), "", false)
+		return nil, errors.New("initialize params missing")
+	}
 	var cfg Config
 	if err := in.Config(&cfg); err != nil {
+		a.applySnapshot(ctx, invalidSnapshot("configuration is invalid"), in.Hub.URL, true)
 		return nil, err
 	}
 	apiKey := in.Secrets["upstream_api_key"]
 	snap := buildSnapshot(cfg, apiKey)
+	a.applySnapshot(ctx, snap, in.Hub.URL, true)
+	return nil, nil
+}
 
+func invalidSnapshot(reason string) *snapshot {
+	return &snapshot{
+		cfg:    (Config{}).normalized(),
+		reason: reason,
+	}
+}
+
+func (a *app) applySnapshot(ctx context.Context, snap *snapshot, hubBase string, setHub bool) {
 	a.mu.Lock()
+	a.initGen++
+	gen := a.initGen
 	a.snap = snap
-	a.hubBase = in.Hub.URL
+	if setHub {
+		a.hubBase = hubBase
+	}
 	if a.stopClose != nil {
 		a.stopClose()
 		a.stopClose = nil
 	}
 	if ctx != nil && ctx.Done() != nil {
-		a.stopClose = context.AfterFunc(ctx, a.relay.CloseIdleConnections)
+		a.stopClose = context.AfterFunc(ctx, func() {
+			a.closeIdleForGen(gen)
+		})
 	}
 	toClose := a.relay.detachStaleTransport(snap)
 	a.mu.Unlock()
@@ -92,7 +118,20 @@ func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]an
 	if toClose != nil {
 		toClose.CloseIdleConnections()
 	}
-	return nil, nil
+}
+
+func (a *app) closeIdleForGen(gen uint64) {
+	a.mu.Lock()
+	if a.initGen != gen {
+		a.mu.Unlock()
+		return
+	}
+	toClose := a.relay.detachStaleTransport(nil)
+	a.mu.Unlock()
+
+	if toClose != nil {
+		toClose.CloseIdleConnections()
+	}
 }
 
 // httpHandler returns the relay bound to this app's snapshot source.

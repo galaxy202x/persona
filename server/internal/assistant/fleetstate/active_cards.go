@@ -417,8 +417,18 @@ func BuildPendingCardsSnapshot(
 			out[i] = decorate(out[i])
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	sort.Slice(out, func(i, j int) bool { return interactionLess(out[i], out[j]) })
 	return out, told, receivedAt
+}
+
+// interactionLess gives card lists a total order: oldest first, and equal
+// timestamps tie-broken by id. Active card views are read from a map, so without
+// the id tie-break equal-time cards would keep a different order on each read.
+func interactionLess(a, b proto.Interaction) bool {
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.ID < b.ID
 }
 
 // UnclaimedDisplayCards extracts display projections of unclaimed cards; when
@@ -431,7 +441,7 @@ func UnclaimedDisplayCards(views []ActiveCardView, sortByCreated bool) []proto.I
 		}
 	}
 	if sortByCreated {
-		sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+		sort.Slice(out, func(i, j int) bool { return interactionLess(out[i], out[j]) })
 	}
 	return out
 }

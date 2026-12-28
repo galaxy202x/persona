@@ -33,6 +33,32 @@ func (u *Client) TenantToken(ctx context.Context) (token string, expiresIn int64
 	return out.Token, out.Expire, nil
 }
 
+// BotInfo returns the app bot's open id, which the long connection matches real mentions against.
+func (u *Client) BotInfo(ctx context.Context) (BotInfo, error) {
+	token, _, err := u.TenantToken(ctx)
+	if err != nil {
+		return BotInfo{}, err
+	}
+	var out struct {
+		Code int     `json:"code"`
+		Msg  string  `json:"msg"`
+		Bot  BotInfo `json:"bot"`
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.app.Open+"/open-apis/bot/v3/info", nil)
+	if err != nil {
+		return BotInfo{}, &Error{Kind: wire.ErrKindOther, Op: "bot_info", Msg: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	status, h, err := u.do(req, "bot_info", &out)
+	if err != nil {
+		return BotInfo{}, err
+	}
+	if status/100 != 2 || out.Code != 0 || out.Bot.OpenID == "" {
+		return BotInfo{}, u.statusError("bot_info", status, h, out.Code)
+	}
+	return out.Bot, nil
+}
+
 // Endpoint is where the app's event long connection is opened.
 func (u *Client) Endpoint(ctx context.Context) (Endpoint, error) {
 	var out struct {

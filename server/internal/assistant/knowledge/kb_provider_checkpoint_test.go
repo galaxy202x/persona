@@ -110,9 +110,9 @@ func (h *kbCheckpointHarness) rpc(method string, params string) (any, error) {
 	return out, err
 }
 
-// K2: kb.import_checkpoint is answered by the core consent slice with the knowledge-history module absent (UI nil,
+// K2: kb.import_checkpoint is answered by the core consent slice with the knowledge-history module absent (no live provider,
 // as persona_core_only / persona_without_knowledge_history and a switched-off module have it), for an import the host
-// still holds on disk. The markers call still requires the built-in module seam and reuses the core checkpoint.
+// still holds on disk. The markers call still requires an active installation and reuses the core checkpoint.
 func TestKBProviderCheckpointCoreOwnedWithoutModule(t *testing.T) {
 	h := newKBCheckpointHarness(t)
 	day := h.archiveSentDay()
@@ -167,14 +167,14 @@ func TestKBProviderCheckpointCoreOwnedWithoutModule(t *testing.T) {
 	h.f.hello.KB = &assistantwire.KBSettings{ImportProvider: &h.b, History: history}
 	h.f.mu.Unlock()
 
-	// Markers: without the module seam they are denied.
+	// Markers: without an active installation they are denied.
 	params := fmt.Sprintf(`{"day":%q,"approval":%q,"after":0}`, day, cp.Approval)
 	if _, err := h.rpc(assistantwire.MethodKBProviderSentMarkers, params); err == nil {
 		t.Fatal("sent markers without the module")
 	}
-	// The module seam is present (a non-nil fake; no methods are called), the approval matches and the day has the
+	// The installation is active, the approval matches and the day has the
 	// line the host marked.
-	h.s.ui = stubUI{}
+	h.s.BindHistory(activeHistory)
 	out, err = h.rpc(assistantwire.MethodKBProviderSentMarkers, params)
 	if err != nil {
 		t.Fatalf("sent markers: %v", err)
@@ -223,8 +223,8 @@ func TestHistoryCheckpointProjectionGates(t *testing.T) {
 func TestKBProviderSourceRemovedDuringCheckpoint(t *testing.T) {
 	h := newKBCheckpointHarness(t)
 	h.writeApprovedPlan([]connectorwire.HistoryChat{{ID: "thread", Kind: "dm"}}, time.Now().UTC())
-	selection := h.e.Selection
-	h.e.Selection = func() *kb.Selection {
+	selection := h.e.ConsentSelection
+	h.e.ConsentSelection = func() *kb.Selection {
 		h.f.mu.Lock()
 		h.f.hello.KB = &assistantwire.KBSettings{ImportProvider: &h.b, History: &assistantwire.KBHistory{Enabled: true}}
 		h.f.mu.Unlock()
@@ -236,7 +236,7 @@ func TestKBProviderSourceRemovedDuringCheckpoint(t *testing.T) {
 
 func TestKBProviderMarkerPages(t *testing.T) {
 	h := newKBCheckpointHarness(t)
-	h.s.ui = stubUI{}
+	h.s.BindHistory(activeHistory)
 	day := h.archiveSentDay()
 	list := []connectorwire.HistoryChat{{ID: "thread", Kind: "dm"}}
 	at := time.Now().UTC()
@@ -306,7 +306,7 @@ func TestKBProviderRechecksMarkerAccessAfterLedger(t *testing.T) {
 	for _, change := range []string{"source removed", "read only", "shorter retention", "STOP", "new approval", "importer removed"} {
 		t.Run(change, func(t *testing.T) {
 			h := newKBCheckpointHarness(t)
-			h.s.ui = stubUI{}
+			h.s.BindHistory(activeHistory)
 			day := h.archiveSentDay()
 			at := time.Now().UTC()
 			list := []connectorwire.HistoryChat{{ID: "thread", Kind: "dm"}}
@@ -321,7 +321,7 @@ func TestKBProviderRechecksMarkerAccessAfterLedger(t *testing.T) {
 				result, err := ledger(p)
 				switch change {
 				case "importer removed":
-					h.s.ui = nil
+					h.s.BindHistory(nil)
 				case "source removed", "read only", "shorter retention":
 					h.f.mu.Lock()
 					set := *h.f.hello.KB
@@ -351,4 +351,19 @@ func TestKBProviderRechecksMarkerAccessAfterLedger(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A successful daily read must not grant history access during an outage.
+func TestHistoryRefusesCachedSelection(t *testing.T) {
+	h := newKBCheckpointHarness(t)
+	h.writeApprovedPlan([]connectorwire.HistoryChat{{ID: "thread", Kind: "dm"}}, time.Now().UTC())
+	if _, err := h.s.Selection(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.s.host.Store().(*kbStore).setDown(true)
+	if _, err := h.s.Selection(t.Context()); err != nil {
+		t.Fatal("daily ingestion lost its cache")
+	}
+	out, err := h.rpc(assistantwire.MethodKBProviderCheckpoint, "{}")
+	requireKBProviderRPCError(t, out, err, "permission_denied", "knowledge import selection unavailable")
 }

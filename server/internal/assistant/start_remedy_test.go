@@ -89,7 +89,7 @@ func TestRemedyToolsAnswerAndRetryInTheSameTab(t *testing.T) {
 		t.Fatalf("retry %q, %v", res, err)
 	}
 	waitFor(t, "the start in the kept tab", func() bool {
-		return !s.taskStartOnWay(todo.ID) && len(todoNow(s, todo.ID).Agents) == 1
+		return !s.tasks.starts.TaskStartOnWay(todo.ID) && len(todoNow(s, todo.ID).Agents) == 1
 	})
 	f.mu.Lock()
 	last := f.starts[len(f.starts)-1]
@@ -152,7 +152,7 @@ func TestRemedyTurnEndLeavesARetryRunning(t *testing.T) {
 	s, f := newQuietService(t)
 	todo, _ := remedyingTask(t, s, f, keptRefusal(proto.CodeShellWaiting))
 	waitFor(t, "the supervision message", func() bool { return len(f.notices()) == 1 })
-	s.claimTaskStart(todo.ID)
+	s.tasks.starts.Claim(todo.ID)
 	s.remedyTurnEnded(context.Background(), "conv1")
 	if got := todoNow(s, todo.ID); got.DoneAt != nil {
 		t.Fatalf("given up under a retry: %+v", got)
@@ -234,7 +234,7 @@ func TestARetryThatFailsWithoutATabFailsForGood(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the failure", func() bool {
-		return !s.taskStartOnWay(todo.ID) && todoNow(s, todo.ID).DoneAt != nil
+		return !s.tasks.starts.TaskStartOnWay(todo.ID) && todoNow(s, todo.ID).DoneAt != nil
 	})
 	if r := remedyState(t, s, p.ID); r == nil || r.State != remedyFailed || r.Attempt != 1 {
 		t.Errorf("start %+v", r)
@@ -266,7 +266,7 @@ func TestARetryThatFailsTheSameWayIsTold(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitFor(t, "the retry to end", func() bool {
-				busy := s.taskStartOnWay(todo.ID)
+				busy := s.tasks.starts.TaskStartOnWay(todo.ID)
 				r := remedyState(t, s, p.ID)
 				return !busy && len(f.started()) >= 2 && r != nil && r.State == c.state && r.Attempt == 1
 			})

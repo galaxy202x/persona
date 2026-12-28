@@ -62,7 +62,7 @@ type RedirectReason string
 
 const (
 	// RedirectInvalidChain means the request or its redirect chain is malformed:
-	// no predecessor, a nil request/URL, or a nil first/last predecessor.
+	// no predecessor, a nil request/URL, or a nil predecessor/URL.
 	RedirectInvalidChain RedirectReason = "invalid_chain"
 	// RedirectTooMany means the chain reached MaxRedirects.
 	RedirectTooMany RedirectReason = "too_many"
@@ -127,9 +127,9 @@ type RedirectPolicy struct {
 // NewRedirectCheck returns an http.Client.CheckRedirect function that enforces a
 // strict, fail-closed read-only redirect policy. It never follows write methods,
 // non-http(s) targets, URLs carrying userinfo, or an https-to-http downgrade on
-// any hop. Cross-origin redirects are compared against both the first and the
-// immediately preceding hop so an A -> B -> A chain cannot sneak credentials
-// back to the first origin. Cross-origin follow-ups strip Authorization, Cookie,
+// any hop. Cross-origin redirects are compared against every predecessor in the
+// chain so an A -> B -> A1 -> A2 bounce cannot sneak credentials back to the
+// first origin. Cross-origin follow-ups strip Authorization, Cookie,
 // Proxy-Authorization and Referer headers.
 func NewRedirectCheck(policy RedirectPolicy) func(*http.Request, []*http.Request) error {
 	maxRedirects := policy.MaxRedirects
@@ -137,11 +137,13 @@ func NewRedirectCheck(policy RedirectPolicy) func(*http.Request, []*http.Request
 		maxRedirects = 10
 	}
 	return func(req *http.Request, via []*http.Request) error {
-		last := len(via) - 1
-		if req == nil || req.URL == nil || len(via) == 0 ||
-			via[0] == nil || via[0].URL == nil ||
-			last < 0 || via[last] == nil || via[last].URL == nil {
+		if req == nil || req.URL == nil || len(via) == 0 {
 			return policy.reject(RedirectInvalidChain)
+		}
+		for _, previous := range via {
+			if previous == nil || previous.URL == nil {
+				return policy.reject(RedirectInvalidChain)
+			}
 		}
 		if len(via) >= maxRedirects {
 			if policy.ErrorOnTooMany != nil {
@@ -162,18 +164,18 @@ func NewRedirectCheck(policy RedirectPolicy) func(*http.Request, []*http.Request
 		}
 
 		// Check every predecessor so http -> https -> http is rejected as well as
-		// a first-hop HTTPS downgrade.
+		// a first-hop HTTPS downgrade, and so any chain that ever left the initial
+		// origin (such as A -> B -> A1 -> A2) keeps stripping credentials on every
+		// subsequent hop.
+		crossOrigin := false
 		for _, previous := range via {
-			if previous != nil && previous.URL != nil &&
-				canonicalScheme(previous.URL.Scheme) == "https" && targetScheme != "https" {
+			if canonicalScheme(previous.URL.Scheme) == "https" && targetScheme != "https" {
 				return policy.reject(RedirectDowngrade)
 			}
+			if !SameOrigin(req.URL, previous.URL) {
+				crossOrigin = true
+			}
 		}
-
-		// Compare with both the first hop and the last predecessor: a chain that
-		// leaves the first origin and returns to it must still drop credentials on
-		// the return leg.
-		crossOrigin := !SameOrigin(req.URL, via[0].URL) || !SameOrigin(req.URL, via[last].URL)
 		if crossOrigin {
 			if !policy.AllowCrossOrigin {
 				return policy.reject(RedirectCrossOrigin)

@@ -125,10 +125,12 @@ function ExtensionList({
   // How each runs, over the last day (docs/extensions/extensions.md "Runtime status"); a hub from before #1857 has none (null).
   const [running, setRunning] = useState<Record<string, ExtensionOverview> | null>(null);
   const live = useRef(true);
+  const runningSeq = useRef(0);
   const loadRunning = useCallback(() => {
+    const seq = ++runningSeq.current;
     void getMetricsOverview("24h", assistantId).then(
-      (o) => live.current && setRunning(Object.fromEntries(o.extensions.map((x) => [x.id, x]))),
-      () => live.current && setRunning(null),
+      (o) => live.current && seq === runningSeq.current && setRunning(Object.fromEntries(o.extensions.map((x) => [x.id, x]))),
+      () => live.current && seq === runningSeq.current && setRunning(null),
     );
   }, [assistantId]);
   useEffect(() => {
@@ -136,6 +138,7 @@ function ExtensionList({
     loadRunning();
     return () => {
       live.current = false;
+      runningSeq.current++;
     };
   }, [loadRunning]);
   useVisiblePoll(loadRunning, 60_000, Boolean(data));
@@ -228,16 +231,30 @@ function ExtensionRow({
   const linked = linkedExtension() === p.id;
   const [open, setOpen] = useState(() => linked || (devDialog() === "details" && canRollBack(p)));
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      busyRef.current = false;
+    };
+  }, []);
   const st = extensionStatus(p);
   const toggle = async (on: boolean) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
-      onChanged(await setExtensionEnabled(p.id, on, assistantId));
+      const updated = await setExtensionEnabled(p.id, on, assistantId);
+      if (!mounted.current) return;
+      onChanged(updated);
       toast(on ? t("admin-pages-extensions.enabled", { name: p.name }) : t("admin-pages-extensions.disabled", { name: p.name }), "ok");
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mounted.current) toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
     }
   };
   const contributes = Object.entries(p.contributes ?? {});
@@ -402,47 +419,81 @@ function InstallDialog({ open, upgrade, uploadMost, onClose, onDone }: { open: b
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
   const assistantId = useAdminExtensionAssistant();
+  const upgradeId = upgrade?.id;
 
   useEffect(() => {
-    if (!open) return;
-    setWay(devDialog() === "upload" ? "upload" : "path");
-    setValue("");
-    setFile(null);
-    setPreview(null);
-    setError("");
-    // Dev only (screenshots): ?dialog=preview shows a preview straight away.
-    if (devDialog() === "preview" || devDialog() === "upgrade") void previewExtension("dir:/opt/persona-extensions/example-notes", upgrade?.id, assistantId).then(setPreview, () => {});
-  }, [assistantId, open, upgrade?.id]);
+    const gen = ++epoch.current;
+    busyRef.current = false;
+    setBusy(false);
+    if (open) {
+      setWay(devDialog() === "upload" ? "upload" : "path");
+      setValue("");
+      setFile(null);
+      setPreview(null);
+      setError("");
+      // Dev only (screenshots): ?dialog=preview shows a preview straight away.
+      if (devDialog() === "preview" || devDialog() === "upgrade") {
+        void previewExtension("dir:/opt/persona-extensions/example-notes", upgradeId, assistantId).then(
+          (pv) => {
+            if (gen === epoch.current) setPreview(pv);
+          },
+          () => {},
+        );
+      }
+    }
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
+  }, [assistantId, open, upgradeId]);
 
   const typed = way === "upload" ? "" : sourceProblem(sourceOf(way, value));
   const fileProblem = way === "upload" && file ? uploadProblem(file, uploadMost) : "";
   const ready = way === "upload" ? Boolean(file) && !fileProblem : Boolean(value.trim()) && !typed;
 
   const look = async () => {
+    if (busyRef.current) return;
+    const gen = ++epoch.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
-      setPreview(way === "upload" && file ? await uploadExtension(file, upgrade?.id, assistantId) : await previewExtension(sourceOf(way, value), upgrade?.id, assistantId));
+      const next = way === "upload" && file
+        ? await uploadExtension(file, upgradeId, assistantId)
+        : await previewExtension(sourceOf(way, value), upgradeId, assistantId);
+      if (gen !== epoch.current) return;
+      setPreview(next);
     } catch (e) {
-      setError(errorText(e));
+      if (gen === epoch.current) setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const agree = async () => {
-    if (!preview) return;
+    if (!preview || busyRef.current) return;
+    const gen = ++epoch.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const p = upgrade ? await upgradeExtension(upgrade.id, preview, assistantId) : await installExtension(preview, assistantId);
+      if (gen !== epoch.current) return;
       toast(upgrade ? t("admin-pages-extensionmarket.upgraded", { name: p.name, version: p.version ?? "" }) : t("admin-pages-extensionmarket.installed", { name: p.name }), "ok");
       onDone();
       onClose();
     } catch (e) {
-      setError(errorText(e));
+      if (gen === epoch.current) setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -457,7 +508,7 @@ function InstallDialog({ open, upgrade, uploadMost, onClose, onDone }: { open: b
       footer={
         preview ? (
           <>
-            <Button tone="quiet" onClick={() => (setPreview(null), setError(""))}>
+            <Button tone="quiet" onClick={() => { epoch.current++; busyRef.current = false; setBusy(false); setPreview(null); setError(""); }}>
               {t("admin-pages-extensions.another")}
             </Button>
             <Button tone="primary" busy={busy} disabled={previewBlocked(preview, now)} onClick={() => void agree()}>
@@ -485,7 +536,7 @@ function InstallDialog({ open, upgrade, uploadMost, onClose, onDone }: { open: b
               {tRich("admin-pages-extensions.upgrade_intro", { version: <span className="font-mono text-ink">{upgrade.version}</span> })}
             </p>
           )}
-          <Segmented value={way} options={WAYS} onChange={(w) => (setWay(w), setError(""))} label={t("admin-pages-extensions.where_from")} />
+          <Segmented value={way} options={WAYS} onChange={(w) => { epoch.current++; busyRef.current = false; setBusy(false); setWay(w); setError(""); }} label={t("admin-pages-extensions.where_from")} />
           {way === "upload" ? (
             <div>
               <span className="mb-1 block text-label font-medium text-ink-2">{t("admin-pages-extensions.package")}</span>
@@ -516,21 +567,40 @@ function RollBackDialog({ extension, onClose, onDone }: { extension: AdminExtens
   const assistantId = useAdminExtensionAssistant();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => setError(""), [extension]);
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
+  const extId = extension?.id;
+  useEffect(() => {
+    epoch.current++;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
+  }, [extId, assistantId]);
   // The destination comes from the server affordance (the previous package version or the yielded
   // built-in), with the previous_version proxy for older hubs (#21926).
   const target = extension ? rollbackTargetVersion(extension) : "";
   const go = async () => {
-    if (!extension) return;
+    if (!extension || busyRef.current) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
+    setError("");
     try {
       const p = await rollbackExtension(extension.id, assistantId);
+      if (gen !== epoch.current) return;
       toast(t("admin-pages-extensions.rolled_back", { name: p.name, version: p.version ?? "" }), "ok");
       onDone(p);
     } catch (e) {
-      setError(errorText(e));
+      if (gen === epoch.current) setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   return (
@@ -563,21 +633,42 @@ function UninstallDialog({ extension, onClose, onDone }: { extension: AdminExten
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [warnings, setWarnings] = useState<string[] | null>(null);
-  useEffect(() => (setKeep(true), setError(""), setWarnings(null)), [extension]);
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
+  const extId = extension?.id;
+  useEffect(() => {
+    epoch.current++;
+    busyRef.current = false;
+    setBusy(false);
+    setKeep(true);
+    setError("");
+    setWarnings(null);
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
+  }, [extId, assistantId]);
   const go = async () => {
-    if (!extension || busy || warnings) return;
+    if (!extension || busy || busyRef.current || warnings) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
+    setError("");
     try {
       const result = await uninstallExtension(extension.id, keep, assistantId);
+      if (gen !== epoch.current) return;
       if (result.warnings?.length) setWarnings(result.warnings);
       else {
         toast(t("admin-pages-extensions.uninstalled", { name: extension.name }), "ok");
         onDone();
       }
     } catch (e) {
-      setError(errorText(e));
+      if (gen === epoch.current) setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   return (

@@ -88,10 +88,16 @@ type fillStep struct {
 
 // steps checks run_steps' args (session label added) against the rules above and puts placeholders where values go:
 // an error for the model, never a value, when a step breaks one.
-func (f *computerFill) steps(args map[string]any, nonce string, now time.Time) ([]fillStep, error) {
+func (f *computerFill) steps(args map[string]any, session, nonce string, now time.Time) ([]fillStep, error) {
 	for _, k := range slices.Sorted(maps.Keys(args)) {
 		if !slices.Contains(fillBatchKeys, k) {
 			return nil, fmt.Errorf("a call that fills a secret runs steps in the one app approved: %q is not allowed (name targets by role and name)", k)
+		}
+	}
+	if rawSession, ok := args["session"]; ok {
+		got, isStr := rawSession.(string)
+		if !isStr || got == "" || (session != "" && got != session) {
+			return nil, errors.New(`"session" must match the conversation's session in a call that fills a secret`)
 		}
 	}
 	if app, _ := args["app"].(string); app == "" || app != string(f.sec.App) {
@@ -123,6 +129,12 @@ func (f *computerFill) steps(args map[string]any, nonce string, now time.Time) (
 		for _, k := range slices.Sorted(maps.Keys(a)) {
 			if !slices.Contains(allowed, k) {
 				return nil, fmt.Errorf("step %d (%s): %q is not allowed in a call that fills a secret (name the target by role and name, in the approved app)", i+1, tool, k)
+			}
+		}
+		if tool == "press_key" {
+			key, ok := a["key"].(string)
+			if !ok || !validFillPressKey(key) {
+				return nil, fmt.Errorf("step %d (press_key): only a single unmodified key is allowed in a call that fills a secret", i+1)
 			}
 		}
 		ref, has := a["secret"]
@@ -376,9 +388,67 @@ type fillElement struct {
 	Description string `json:"value_description"`
 }
 
+var fillModifierKeys = map[string]bool{
+	"cmd": true, "command": true, "lcmd": true, "rcmd": true, "left_command": true, "right_command": true,
+	"ctrl": true, "control": true, "lctrl": true, "rctrl": true, "left_control": true, "right_control": true,
+	"alt": true, "opt": true, "option": true, "lalt": true, "ralt": true, "left_alt": true, "right_alt": true, "left_option": true, "right_option": true,
+	"meta": true, "super": true, "win": true, "windows": true, "lmeta": true, "rmeta": true,
+	"shift": true, "lshift": true, "rshift": true, "left_shift": true, "right_shift": true,
+	"fn": true,
+}
+
+// validFillPressKey reports whether key names a single unmodified key (no modifier chords, symbols, or bare modifiers).
+func validFillPressKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, r := range key {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '⌘' || r == '⌃' || r == '⌥' || r == '⇧' {
+			return false
+		}
+	}
+	if utf8.RuneCountInString(key) == 1 {
+		return true
+	}
+	if strings.ContainsAny(key, "+,") {
+		return false
+	}
+	lower := strings.ToLower(key)
+	if fillModifierKeys[lower] {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(lower, func(r rune) bool { return r == '-' || r == '_' }) {
+		if fillModifierKeys[part] {
+			return false
+		}
+	}
+	return true
+}
+
+// isSecureFieldDescription reports whether an accessibility value_description positively identifies a secure field,
+// rejecting substring false positives such as "insecure", "unsecure", "non-secure", or "not secure".
+func isSecureFieldDescription(desc string) bool {
+	tokens := strings.FieldsFunc(strings.ToLower(desc), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+	for i, tok := range tokens {
+		if tok != "secure" {
+			continue
+		}
+		if i > 0 && (tokens[i-1] == "not" || tokens[i-1] == "non" || tokens[i-1] == "no" || tokens[i-1] == "without" || tokens[i-1] == "never") {
+			continue
+		}
+		if i > 1 && (tokens[i-2] == "not" || tokens[i-2] == "no") && (tokens[i-1] == "a" || tokens[i-1] == "an" || tokens[i-1] == "very") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // hides: the element is a field that does not let v be read back and says it holds secure text (a password field).
 func (e fillElement) hides(v []byte) bool {
-	return strings.Contains(strings.ToLower(e.Description), "secure") && !strings.Contains(e.Value, string(v))
+	return isSecureFieldDescription(e.Description) && !strings.Contains(e.Value, string(v))
 }
 
 // run carries out a call's steps (fills, as steps placed them): the steps between passwords in one run_steps each, and

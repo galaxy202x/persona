@@ -21,16 +21,21 @@ import { createOpencodeHost } from './lib/opencode.js'
 import { registerA2A } from './lib/a2a.js'
 
 function configDir(env = process.env) {
-  return join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opencode')
+  const xdg = typeof env.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : ''
+  return join(xdg || join(homedir(), '.config'), 'opencode')
 }
 
 function config() {
   try {
-    return JSON.parse(readFileSync(join(configDir(), 'persona.json'), 'utf8'))
+    const parsed = JSON.parse(readFileSync(join(configDir(), 'persona.json'), 'utf8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
   } catch {
     return {}
   }
 }
+
+const trimmedString = (value) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
+const positiveNumber = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined)
 
 const moduleMarker = Symbol('persona-opencode-host')
 
@@ -43,23 +48,22 @@ function host() {
       slot.host.stop?.()
     } catch {}
     slot.host = undefined
+    slot.marker = undefined
   }
   const c = config()
-  const configuredModel = typeof c.model === 'string' && c.model.trim()
-    ? c.model.trim()
-    : readConfiguredModel({ configDir: configDir() })
+  const configuredModel = trimmedString(c.model) || readConfiguredModel({ configDir: configDir() })
   slot.host = createOpencodeHost({
     openDb: () => openReadOnly(defaultDbPath()),
     ptyDir: defaultPtyDir(),
     startedAt: typeof process.uptime === 'function' ? Math.round(Date.now() - process.uptime() * 1000) : Date.now(),
     log: (m) => { if (envValue('PERSONA_OPENCODE_DEBUG')) console.error(m) },
   }, {
-    socketPath: typeof c.socket === 'string' && c.socket ? c.socket : undefined,
+    socketPath: trimmedString(c.socket),
     answerFirst: ['auto', 'phone', 'local'].includes(c.answerFirst) ? c.answerFirst : 'auto',
-    listDays: Number.isFinite(c.listDays) ? c.listDays : undefined,
-    maxSessions: Number.isFinite(c.maxSessions) ? c.maxSessions : undefined,
-    launcher: typeof c.launcher === 'string' ? c.launcher : undefined,
-    displayName: typeof c.displayName === 'string' ? c.displayName : undefined,
+    listDays: positiveNumber(c.listDays),
+    maxSessions: positiveNumber(c.maxSessions),
+    launcher: trimmedString(c.launcher),
+    displayName: trimmedString(c.displayName),
     assistant: typeof c.assistant === 'boolean' ? c.assistant : true,
     model: configuredModel || undefined,
     instance: `opencode-${process.pid}`,

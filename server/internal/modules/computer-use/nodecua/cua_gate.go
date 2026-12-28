@@ -127,8 +127,10 @@ func cuaLooksLikeCall(cmd string) bool {
 }
 
 // cuaShellCommandArg returns the command string passed via -c (including short-flag clusters such as -cu,
-// separate flags after -c, and `--` before the command string) to sh / bash / zsh.
-func cuaShellCommandArg(args []string) (string, bool) {
+// -co, -oc, -cO, and -Oc, value-taking shell options such as -o/+o, -O/+O, --rcfile, and --init-file,
+// separate flags after -c, and `--` before the command string) to sh / bash / zsh / dash / ksh / ash / mksh.
+func cuaShellCommandArg(shell string, args []string) (string, bool) {
+	attachedO := shell == "zsh" || shell == "ksh" || shell == "mksh"
 	sawC := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -138,17 +140,31 @@ func cuaShellCommandArg(args []string) (string, bool) {
 			}
 			return "", false
 		}
-		if a == "-o" || a == "+o" {
+		if a == "--rcfile" || a == "--init-file" {
 			i++
 			continue
 		}
-		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
-			if strings.ContainsRune(a[1:], 'c') {
-				sawC = true
-			}
+		if strings.HasPrefix(a, "--") {
 			continue
 		}
-		if strings.HasPrefix(a, "--") || strings.HasPrefix(a, "+") {
+		if len(a) > 1 && (a[0] == '-' || a[0] == '+') {
+			consume := 0
+			for j := 1; j < len(a); j++ {
+				if a[0] == '-' && a[j] == 'c' {
+					sawC = true
+					continue
+				}
+				if attachedO && a[j] == 'o' {
+					if j+1 == len(a) {
+						consume++
+					}
+					break
+				}
+				if !attachedO && (a[j] == 'o' || a[j] == 'O') {
+					consume++
+				}
+			}
+			i += consume
 			continue
 		}
 		if sawC {
@@ -157,6 +173,30 @@ func cuaShellCommandArg(args []string) (string, bool) {
 		return "", false
 	}
 	return "", false
+}
+
+// envShortOption parses one short-flag cluster passed to env (such as -i, -u, -iu, -S, -iS, or -uS).
+// Value-taking options (-u, -C, -P, -U) consume either the remainder of the cluster or the next argument;
+// -S yields its split-string payload to be recursively inspected.
+func envShortOption(w string, rest []string) (splitStr string, hasSplit bool, nextRest []string) {
+	for j := 1; j < len(w); j++ {
+		switch w[j] {
+		case 'u', 'C', 'P', 'U':
+			if j+1 == len(w) && len(rest) > 0 {
+				return "", false, rest[1:]
+			}
+			return "", false, rest
+		case 'S':
+			if j+1 < len(w) {
+				return w[j+1:], true, rest
+			}
+			if len(rest) > 0 {
+				return rest[0], true, rest[1:]
+			}
+			return "", false, rest
+		}
+	}
+	return "", false, rest
 }
 
 // cuaCalls is the `cua-driver call`s a Bash command runs: cua-driver as the program of a simple command (after
@@ -203,41 +243,50 @@ func cuaCallsDepth(cmd string, depth int) (calls []cuaCall, ok bool) {
 			for len(words) > 0 && shellcmd.IsAssignment(words[0]) {
 				words = words[1:]
 			}
-			if len(words) == 0 || !shellcmd.WrapperPrograms[filepath.Base(words[0])] {
+			if len(words) == 0 {
 				break
 			}
 			name := filepath.Base(words[0])
-			words = words[1:]
-			if name == "command" && len(words) > 0 && (words[0] == "-v" || words[0] == "-V") {
-				commandLookup = true
+			if !shellcmd.WrapperPrograms[name] && name != "builtin" {
+				break
 			}
+			words = words[1:]
 			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
 				w := words[0]
 				words = words[1:]
 				if w == "--" {
 					break
 				}
-				if name == "env" && (w == "--split-string" || w == "-S") {
-					if len(words) == 0 {
-						break
-					}
-					if !recurse(words[0]) {
-						return nil, false
-					}
-					words = words[1:]
-					continue
+				if name == "command" && !strings.HasPrefix(w, "--") && strings.ContainsAny(w[1:], "vV") {
+					commandLookup = true
 				}
-				if name == "env" && strings.HasPrefix(w, "--split-string=") {
-					if !recurse(strings.TrimPrefix(w, "--split-string=")) {
-						return nil, false
+				if name == "env" {
+					if w == "--split-string" {
+						if len(words) == 0 {
+							break
+						}
+						if !recurse(words[0]) {
+							return nil, false
+						}
+						words = words[1:]
+						continue
 					}
-					continue
-				}
-				if name == "env" && strings.HasPrefix(w, "-S") && len(w) > 2 {
-					if !recurse(w[2:]) {
-						return nil, false
+					if strings.HasPrefix(w, "--split-string=") {
+						if !recurse(strings.TrimPrefix(w, "--split-string=")) {
+							return nil, false
+						}
+						continue
 					}
-					continue
+					if !strings.HasPrefix(w, "--") && len(w) > 1 {
+						splitStr, hasSplit, nextWords := envShortOption(w, words)
+						words = nextWords
+						if hasSplit {
+							if !recurse(splitStr) {
+								return nil, false
+							}
+						}
+						continue
+					}
 				}
 				if strings.Contains(w, "=") {
 					continue // --option=value
@@ -253,10 +302,21 @@ func cuaCallsDepth(cmd string, depth int) (calls []cuaCall, ok bool) {
 		if len(words) == 0 || commandLookup {
 			continue
 		}
-		switch filepath.Base(words[0]) {
-		case "sh", "bash", "zsh":
-			if script, found := cuaShellCommandArg(words[1:]); found {
+		switch shell := filepath.Base(words[0]); shell {
+		case "sh", "bash", "zsh", "dash", "ksh", "ash", "mksh":
+			if script, found := cuaShellCommandArg(shell, words[1:]); found {
 				if !recurse(script) {
+					return nil, false
+				}
+			}
+			continue
+		case "eval":
+			evalArgs := words[1:]
+			if len(evalArgs) > 0 && evalArgs[0] == "--" {
+				evalArgs = evalArgs[1:]
+			}
+			if len(evalArgs) > 0 {
+				if !recurse(strings.Join(evalArgs, " ")) {
 					return nil, false
 				}
 			}

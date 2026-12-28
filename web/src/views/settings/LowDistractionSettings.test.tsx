@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Settings › Notifications › Low-distraction mode (#8157): the row shows the hub's switch as GET /push/ln-mode answers,
+// Settings › Notifications › Low-distraction mode (#8157): the row shows the hub's switch as GET /push/grading answers,
 // a tap PUTs it and shows what the hub answered, a failed write goes back and says so, and a hub without the route
 // says to update it. A new credential reads the switch again from nothing, and answers to the old one's reads and
 // writes change nothing; the settings search lands on the group in every state.
@@ -43,7 +43,7 @@ const last = () => calls[calls.length - 1];
 
 async function mount(answer: unknown) {
   act(() => root.render(<LowDistractionSettings />));
-  expect(calls[0]).toMatchObject({ path: "/push/ln-mode", method: "GET" });
+  expect(calls[0]).toMatchObject({ path: "/push/grading", method: "GET" });
   await act(async () => calls[0].resolve(answer));
 }
 
@@ -62,7 +62,7 @@ describe("LowDistractionSettings", () => {
     expect(host.textContent).toContain(t("settings-notifications.low_distraction_footer"));
 
     act(() => toggle()!.click());
-    expect(last()).toMatchObject({ path: "/push/ln-mode", method: "PUT", json: { enabled: true } });
+    expect(last()).toMatchObject({ path: "/push/grading", method: "PUT", json: { enabled: true } });
     expect(toggle()?.disabled).toBe(true); // one write at a time
     await act(async () => last().resolve({ enabled: true }));
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");
@@ -99,10 +99,10 @@ describe("LowDistractionSettings", () => {
     await act(async () => last().resolve({ intercepts: [{ at: new Date().toISOString(), level: "P1", reason: "ln_p1_held", title: "Secret Hub A push" }] }));
     expect(document.body.textContent).toContain("Secret Hub A push");
 
-    // Switch to credential B: closes dialog, clears A's cached records, and only reads /push/ln-mode.
+    // Switch to credential B: closes dialog, clears A's cached records, and only reads /push/grading.
     const countBeforeSwitch = calls.length;
     act(() => setToken("token-b"));
-    expect(calls.slice(countBeforeSwitch).map((c) => c.path)).toEqual(["/push/ln-mode"]);
+    expect(calls.slice(countBeforeSwitch).map((c) => c.path)).toEqual(["/push/grading"]);
     await act(async () => last().resolve({ enabled: true }));
 
     // Reopen under B: A's record must never flash while loading or stay behind when B fails.
@@ -171,7 +171,7 @@ describe("LowDistractionSettings", () => {
     await mount({ enabled: true });
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");
     act(() => setToken("token-b"));
-    expect(last()).toMatchObject({ path: "/push/ln-mode", method: "GET" });
+    expect(last()).toMatchObject({ path: "/push/grading", method: "GET" });
     expect(calls).toHaveLength(2);
     expect(toggle()).toBeNull(); // the new hub has not answered: no value, not the old one
     await act(async () => last().reject(Object.assign(new Error("offline"), { status: 0 })));

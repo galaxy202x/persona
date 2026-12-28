@@ -543,7 +543,7 @@
     const seq = ++captureSeq;
     const prevRelease = releaseActiveCapture;
     releaseActiveCapture = null;
-    const shotPromise = !hasCropRect ? (prevRelease?.(), Promise.resolve(null)) : (() => {
+    const shotPromise = !hasCropRect ? (prevRelease?.(), null) : (() => {
       const currentHost = host;
       const restoreDrafts = globalThis.PersonaDrafts.hideForCapture();
       const restoreHost = hideHostForCapture(currentHost);
@@ -617,6 +617,7 @@
     box.querySelector(".destination").append(destination.section);
     box.querySelector(".meta").textContent = meta;
     let resolvedShot = null;
+    let shotSettled = !shotPromise;
     const ta = box.querySelector("textarea");
     const err = box.querySelector(".err");
     const placeNear = () => {
@@ -635,15 +636,15 @@
     shadow.appendChild(box);
     placeNear();
     const focusComposer = () => {
-      if (!box.isConnected) return;
+      if (!box.isConnected || composerSending) return;
       const vis = host?.style?.getPropertyValue?.("visibility") ?? host?.style?.visibility;
       if (vis === "hidden") return;
       if (shadow?.activeElement && box.contains(shadow.activeElement)) return;
       ta.focus();
     };
-    // Attach the crop whenever capture finishes; send awaits it if still pending.
-    if (shotPromise) {
-      shotPromise.then((s) => {
+    // Attach the crop whenever capture finishes; send and draft await it if still pending.
+    const shotDone = shotPromise
+      ? shotPromise.then((s) => {
         resolvedShot = s;
         if (s && box.isConnected && !box.querySelector("img")) {
           const img = document.createElement("img");
@@ -653,8 +654,12 @@
           box.insertBefore(img, box.querySelector(".meta"));
           placeNear();
         }
-      }).catch(() => {}).finally(focusComposer);
-    } else {
+      }).catch(() => {}).finally(() => {
+        shotSettled = true;
+        focusComposer();
+      })
+      : null;
+    if (!shotDone) {
       focusComposer();
     }
 
@@ -678,11 +683,42 @@
       ta.disabled = false;
       error(i18n("annotationSendFailed", "Couldn't send annotation"));
     };
+    const commitDraft = (note) => {
+      const failed = drafts.add({ kind, target, targets: list, comment: note }, anchor, image);
+      if (failed) {
+        composerSending = false;
+        setBarSending(false);
+        if (cancelBtn) cancelBtn.disabled = false;
+        destination.setDisabled(false);
+        sendBtn.disabled = addBtn.disabled = ta.disabled = false;
+        error(failed);
+      } else {
+        stopAnnotation();
+      }
+    };
     addBtn.textContent = i18n("draftAdd", "Add to drafts");
     addBtn.addEventListener("click", (event) => {
       if (!event.isTrusted || composerSending || sender.locked() || sendBtn.disabled) return;
       if (location.href !== capturedUrl) {
         failPageChanged();
+        return;
+      }
+      if (!shotSettled) {
+        const note = ta.value;
+        composerSending = true;
+        setBarSending(true);
+        if (cancelBtn) cancelBtn.disabled = true;
+        destination.setDisabled(true);
+        sendBtn.disabled = addBtn.disabled = ta.disabled = true;
+        err.hidden = true;
+        void shotDone.finally(() => {
+          if (seq !== composerSeq || !box.isConnected) return;
+          if (location.href !== capturedUrl) {
+            failPageChanged();
+            return;
+          }
+          commitDraft(note);
+        });
         return;
       }
       const failed = drafts.add({ kind, target, targets: list, comment: ta.value }, anchor, image);
@@ -703,8 +739,8 @@
       err.hidden = true;
       const note = ta.value;
       const picked = drafts.destination();
-      if (!sender.locked()) {
-        try { await shotPromise; } catch { /* retain the note without an image */ }
+      if (!sender.locked() && shotDone) {
+        try { await shotDone; } catch { /* retain the note without an image */ }
       }
       if (seq !== composerSeq || !box.isConnected) return;
       if (location.href !== capturedUrl) {

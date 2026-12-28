@@ -378,6 +378,65 @@ describe("the working chat's outgoing queue", () => {
     expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(1);
   });
 
+  it.each([
+    ["claude", working],
+    ["agy", { ...working, agent: "agy", capabilities: { send: true, queue_edit: false, queue_send_now: true } }],
+  ] as const)("never offers Send now for a settled %s follow-up with an unknown queue receipt, until the queue projects it", async (_agent, target) => {
+    await open(target as Session);
+    const text = "Run the linter";
+    const sent = sendFromBox({ text, images: [] });
+    await flush();
+    const [row] = rows();
+    expect(row).toBeDefined();
+    expect(row.textContent).toContain(text);
+    expect(row.querySelector("[data-send-now]")).toBeNull();
+    await finish(0, sent, json({ ok: true }));
+    expect(rows()).toEqual([row]);
+    expect(host.querySelector("[data-queue-header]")?.textContent).toContain(t("chat-segmentview.processing"));
+    expect(row.querySelector("[data-send-now]")).toBeNull();
+    await pushQueue([text]);
+    expect(rows()).toHaveLength(1);
+    const send = host.querySelector<HTMLButtonElement>("[data-send-now]");
+    expect(send).not.toBeNull();
+    expect(send!.textContent).toContain(t("chat-queuepanel.send_now"));
+    act(() => { send!.click(); send!.click(); });
+    await flush();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/queue/send-now"))).toHaveLength(1);
+    expect(bodies).toHaveLength(1);
+    await pushQueue([]);
+    expect(rows()).toHaveLength(0);
+    expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(1);
+  });
+
+  it("offers Send now when the server's waiting list names the local send by client id", async () => {
+    await open({
+      ...working, assistant: true, agent: "claude",
+      capabilities: { send: true, queue_edit: false, queue_send_now: true, queue_withdraw: [] },
+    }, true);
+    const text = "Check the waiting list";
+    const sent = sendFromBox({ text, images: [] });
+    await flush();
+    const [row] = rows();
+    expect(row.querySelector("[data-send-now]")).toBeNull();
+    await finish(0, sent, json({ ok: true }));
+    expect(rows()).toEqual([row]);
+    expect(row.querySelector("[data-send-now]")).toBeNull();
+    const id = bodies[0].client_msg_id;
+    captured.session = {
+      ...captured.session!,
+      capabilities: { send: true, queue_edit: false, queue_send_now: true, queue_withdraw: [{ client_msg_id: id, text }] },
+    };
+    act(() => applyCompleteSessions([captured.session!])); await flush();
+    expect(rows()).toHaveLength(1);
+    const send = host.querySelector<HTMLButtonElement>("[data-send-now]");
+    expect(send).not.toBeNull();
+    expect(send!.textContent).toContain(t("chat-queuepanel.send_now"));
+    act(() => { send!.click(); send!.click(); });
+    await flush();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/queue/send-now"))).toHaveLength(1);
+    expect(bodies).toHaveLength(1);
+  });
+
   it.each(["push", "HTTP"] as const)("keeps one row when the %s arrives first", async (first) => {
     await open();
     const text = "Check the screenshot";

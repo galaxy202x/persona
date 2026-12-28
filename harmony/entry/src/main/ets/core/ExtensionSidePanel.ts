@@ -55,7 +55,7 @@ export function parseSidePanelPlaces(uiRows: readonly Object[], owner: string): 
     const row = asRecord(uiRows[i]);
     if (!row) continue;
     if (textVal(row, 'placement') !== 'side_panel') continue;
-    const extensionId = textVal(row, 'extension') || textVal(row, 'plugin');
+    const extensionId = textVal(row, 'extension');
     const uiId = textVal(row, 'id');
     if (!extensionId || !uiId) continue;
     const key = JSON.stringify([owner, extensionId, uiId]);

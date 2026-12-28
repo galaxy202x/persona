@@ -42,6 +42,14 @@ func (b *IdleBackoff) Reset() time.Duration {
 // Wait blocks for the current delay or until wake or ctx cancellation fires.
 // A wake signal resets the delay to min and returns true; ctx cancellation returns false.
 func (b *IdleBackoff) Wait(ctx context.Context, wake <-chan struct{}) bool {
+	ok, _ := b.WaitWake(ctx, wake)
+	return ok
+}
+
+// WaitWake blocks for the current delay or until wake or ctx cancellation fires.
+// It returns (ok, woken): ok is false on ctx cancellation; woken is true when wake
+// fired and reset the delay to min.
+func (b *IdleBackoff) WaitWake(ctx context.Context, wake <-chan struct{}) (ok, woken bool) {
 	d := b.cur
 	if d <= 0 {
 		d = b.min
@@ -50,11 +58,11 @@ func (b *IdleBackoff) Wait(ctx context.Context, wake <-chan struct{}) bool {
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return false
+		return false, false
 	case <-timer.C:
-		return true
+		return true, false
 	case <-wake:
 		b.Reset()
-		return true
+		return true, true
 	}
 }

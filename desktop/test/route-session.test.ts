@@ -5,6 +5,7 @@ import test from "node:test";
 import type { BrowserWindowConstructorOptions } from "electron";
 import { hubPartition } from "../src/sessions.js";
 import { parseHubAddress } from "../src/urls.js";
+import { seeded } from "./seeded.js";
 
 interface RequestDetails { method: string; url: string }
 interface ResponseDetails {
@@ -181,4 +182,146 @@ test("abort before session confirmation or during pin setup prevents a page load
   await pinSetup;
   assert.equal(fixture.windows[0]?.loadedURL, undefined);
   fixture.assertCleaned();
+});
+
+test("onHeadersReceived still invokes callback and fails closed when mainFrame throws after destruction", async t => {
+  const fixture = await routeSessionFixture(t);
+  const abort = new AbortController();
+  const loaded = fixture.loaded();
+  const result = fixture.confirmRouteSession(target, abort.signal, async () => {});
+  await loaded;
+  const window = fixture.windows[0]!;
+  Object.defineProperty(window.webContents, "mainFrame", {
+    configurable: true,
+    get() { throw new Error("Object has been destroyed"); },
+  });
+  const cancel = fixture.blocksResponse({
+    webContentsId: window.webContents.id,
+    frame: {},
+    initiatorOrigin: target.url.origin,
+    resourceType: "webSocket",
+    url: websocketURL,
+    statusCode: 101,
+  });
+  assert.equal(cancel, false);
+  abort.abort();
+  assert.equal(await result, false);
+  fixture.assertCleaned();
+});
+
+test("synchronous applyPin throw settles false, cleans up abort listener and clears probe", async t => {
+  const fixture = await routeSessionFixture(t);
+  const abort = new AbortController();
+  let removed = 0;
+  const origRemove = abort.signal.removeEventListener.bind(abort.signal);
+  abort.signal.removeEventListener = ((...args: Parameters<typeof abort.signal.removeEventListener>) => {
+    if (args[0] === "abort") removed++;
+    return origRemove(...args);
+  }) as typeof abort.signal.removeEventListener;
+
+  const ok = await fixture.confirmRouteSession(target, abort.signal, () => {
+    throw new Error("pin setup sync boom");
+  });
+  assert.equal(ok, false);
+  assert.equal(removed, 1, "abort listener must be removed when applyPin throws synchronously");
+  fixture.assertCleaned();
+});
+
+test("render-process-gone, webContents destroyed, and main-frame did-fail-load abort early while subframe failures do not", async t => {
+  for (const trigger of ["render-process-gone", "destroyed", "did-fail-load"] as const) {
+    const fixture = await routeSessionFixture(t);
+    const abort = new AbortController();
+    const loaded = fixture.loaded();
+    const result = fixture.confirmRouteSession(target, abort.signal, async () => {});
+    await loaded;
+    const window = fixture.windows[0]!;
+
+    // Subframe load failure (e.g. blocked third-party iframe) must not abort confirmation.
+    window.webContents.emit("did-fail-load", {}, -20, "ERR_BLOCKED_BY_CLIENT", "https://other.example/", false);
+    assert.equal(window.destroyed, false);
+
+    if (trigger === "did-fail-load") {
+      window.webContents.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", target.url.href, true);
+    } else {
+      window.webContents.emit(trigger);
+    }
+    assert.equal(await result, false, `${trigger} must settle confirmation immediately`);
+    fixture.assertCleaned();
+  }
+});
+
+test("webRequest handlers are still cleared even if probe.destroy throws", async t => {
+  const fixture = await routeSessionFixture(t);
+  const abort = new AbortController();
+  const loaded = fixture.loaded();
+  const result = fixture.confirmRouteSession(target, abort.signal, async () => {});
+  await loaded;
+  const window = fixture.windows[0]!;
+  window.destroy = () => {
+    window.destroyed = true;
+    throw new Error("destroy boom");
+  };
+  abort.abort();
+  await assert.rejects(result, /destroy boom/);
+  fixture.assertCleaned();
+});
+
+test("seeded lifecycle interleavings settle cleanly without stalling webRequest callbacks or leaking handlers", async t => {
+  const fixture = await routeSessionFixture(t);
+  for (let seed = 1; seed <= 80; seed++) {
+    const next = seeded(seed);
+    const abort = new AbortController();
+    let resolvePin!: () => void;
+    let rejectPin!: (error: Error) => void;
+    const pinMode = next(3);
+    const pinPromise = new Promise<void>((res, rej) => { resolvePin = res; rejectPin = rej; });
+    const result = fixture.confirmRouteSession(target, abort.signal, () => {
+      if (pinMode === 0) throw new Error("sync pin error");
+      return pinPromise;
+    });
+    const window = fixture.windows.at(-1)!;
+    const mainFrame = window.webContents.mainFrame;
+    const upgrade = {
+      webContentsId: window.webContents.id,
+      frame: mainFrame,
+      initiatorOrigin: target.url.origin,
+      resourceType: "webSocket",
+      url: websocketURL,
+      statusCode: 101,
+    };
+
+    const actions = [
+      () => { if (pinMode === 1) resolvePin(); else if (pinMode === 2) rejectPin(new Error("async pin error")); },
+      () => abort.abort(),
+      () => window.webContents.emit("render-process-gone"),
+      () => {
+        Object.defineProperty(window.webContents, "mainFrame", {
+          configurable: true,
+          get() { throw new Error("Object has been destroyed"); },
+        });
+        window.webContents.emit("destroyed");
+      },
+      () => window.webContents.emit("did-fail-load", {}, -20, "blocked", "https://other.example/", false),
+      () => window.webContents.emit("did-fail-load", {}, -105, "failed", target.url.href, true),
+      () => {
+        try { fixture.blocksResponse(upgrade); } catch (err) {
+          if (!(err instanceof assert.AssertionError)) throw err;
+        }
+      },
+    ];
+    for (let step = 0; step < 5; step++) {
+      actions[next(actions.length)]!();
+      await Promise.resolve();
+    }
+    if (pinMode === 1) resolvePin();
+    else if (pinMode === 2) rejectPin(new Error("async pin error"));
+    abort.abort();
+
+    const verified = await result;
+    assert.equal(typeof verified, "boolean", `seed ${seed}`);
+    fixture.assertCleaned();
+    assert.equal(window.webContents.listenerCount("render-process-gone"), 0, `seed ${seed}`);
+    assert.equal(window.webContents.listenerCount("destroyed"), 0, `seed ${seed}`);
+    assert.equal(window.webContents.listenerCount("did-fail-load"), 0, `seed ${seed}`);
+  }
 });

@@ -1621,7 +1621,9 @@ if os.environ.get("MOCK_TREE"):
                 TREE_MUTED.append("%s/%s" % (mid, sid))
 # "Show botmux sessions too" per machine (PUT /api/v1/machines/{mid}/botmux); unset is on, as on a real hub.
 BOTMUX_ON: dict = {}
-# Settings › Claude Code › Live replies per machine (PUT /api/v1/machines/{mid}/claude-live-replies, #1309); unset is on.
+# Settings › Claude Code › Live replies per machine (PUT /api/v1/machines/{mid}/live-replies, #1309/#26900); unset is on.
+# The old claude-live-replies route stays for hubs before v0.18.0; clients fall back to it once when the new route
+# is absent, which the client tests simulate with a router 404/405.
 LIVE_REPLIES_ON: dict = {}
 
 # MOCK_BOTMUX=1: a botmux session (docs/integrations/engines.md "botmux") that needs you, with botmux's reason and its Feishu topic
@@ -27263,7 +27265,7 @@ MOCK_HELP = [
     "MOCK_MODELS_SECONDS=<秒>  新建 Agent 里列一个启动器的模型要多久（默认 0.8，CLI 起来回答的时间）",
     "MOCK_REPLY_CUT=1|error  The review chat's last turn stopped right after its first words (interrupted; =error: a model API error): its reply says it did not complete (#5314)",
     "MOCK_URGENT_CALL=1  Urgent calls on, and the call call_mock (GET /api/v1/assistant/calls/call_mock) about a pending ask_user card in Persona's main conversation, for the call page (-showUrgentCallSample YES; docs/assistant/urgent-call.md)",
-    "MOCK_LN=1  Low-distraction mode on (#7782); GET /mock/ln?on=0|1 or the apps' PUT /api/v1/push/ln-mode (#8157) switches it until /mock/reset. Either way /api/v1/push/intercepts has two P1 pushes and one P2 push held today, the first linking the /orders investigation to-do (todo_id), and one of yesterday that clients leave out",
+    "MOCK_LN=1  Low-distraction mode on (#7782); GET /mock/ln?on=0|1 or the apps' PUT /api/v1/push/grading (the legacy /api/v1/push/ln-mode stays accepted) (#8157) switches it until /mock/reset. Either way /api/v1/push/intercepts has two P1 pushes and one P2 push held today, the first linking the /orders investigation to-do (todo_id), and one of yesterday that clients leave out",
 ]
 
 _features_without_voice = features
@@ -27783,7 +27785,7 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"calls": [c for c in URGENT_CALLS if c["conversation_id"] == q.get("conversation", [""])[0]]})
         if p.startswith("/api/v1/assistant/calls/"):
             return self.send_json(URGENT_CALL)
-        if p == "/api/v1/push/ln-mode":
+        if p in ("/api/v1/push/ln-mode", "/api/v1/push/grading"):
             return self.send_json({"enabled": LN["on"]})
         if p == "/api/v1/push/intercepts":  # kept whether the mode is on or off, as the hub keeps them
             return self.send_json({"intercepts": [
@@ -28024,6 +28026,10 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"text": FAKE_SCREEN["clipboard"]})  # the Mac's clipboard through its node (#1343)
         if p.startswith("/api/v1/machines/") and p.endswith("/botmux"):  # "Show botmux sessions too" (#2575): on by default
             return self.send_json({"on": BOTMUX_ON.get(p.split("/")[4], True)})
+        if p.startswith("/api/v1/machines/") and p.endswith("/live-replies"):  # live replies (#26900): Claude on plus engines
+            mid = p.split("/")[4]
+            on = LIVE_REPLIES_ON.get(mid, True)
+            return self.send_json({"on": on, "engines": {"claude": on, "agy": on}})
         if p.startswith("/api/v1/machines/") and p.endswith("/claude-live-replies"):  # live replies (#1309): on by default
             return self.send_json({"on": LIVE_REPLIES_ON.get(p.split("/")[4], True)})
         if p.startswith("/api/v1/machines/") and p.endswith("/computer"):  # the plugin cua (MOCK_COMPUTER)
@@ -29742,6 +29748,12 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(body.get("on"), bool): return self.send_json({"error": "需要 on"}, 400)
             BOTMUX_ON[p.split("/")[4]] = body["on"]
             return self.send_json({"on": body["on"]})
+        if self.command == "PUT" and p.startswith("/api/v1/machines/") and p.endswith("/live-replies"):
+            body = json.loads(self.last_body or b"{}")
+            if not isinstance(body.get("on"), bool): return self.send_json({"error": "on is required"}, 400)
+            mid = p.split("/")[4]
+            LIVE_REPLIES_ON[mid] = body["on"]
+            return self.send_json({"on": body["on"], "engines": {"claude": body["on"], "agy": body["on"]}})
         if self.command == "PUT" and p.startswith("/api/v1/machines/") and p.endswith("/claude-live-replies"):
             body = json.loads(self.last_body or b"{}")
             if not isinstance(body.get("on"), bool): return self.send_json({"error": "on is required"}, 400)
@@ -30851,7 +30863,7 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"devices": 1, "call": URGENT_CALL})
         if p.startswith("/api/v1/assistant/calls/") and p.endswith("/state") and self.command == "POST":
             return self.send_json(dict(URGENT_CALL, state=json.loads(self.last_body or b"{}").get("state", "")))
-        if p == "/api/v1/push/ln-mode" and self.command == "PUT":  # Settings › Notifications › Low-distraction mode (#8157)
+        if p in ("/api/v1/push/ln-mode", "/api/v1/push/grading") and self.command == "PUT":  # Settings › Notifications › Low-distraction mode (#8157)
             LN["on"] = json.loads(self.last_body or b"{}").get("enabled") is True
             return self.send_json({"enabled": LN["on"]})
         if p.startswith("/api/v1/devices/") and p.endswith("/prefs"):  # Settings › Notifications

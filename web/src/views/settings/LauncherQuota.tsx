@@ -1,9 +1,9 @@
 // "Quota" in a launcher's detail (docs/integrations/launchers.md "Quota", iOS LauncherQuotaSection): what its key may still spend at its
 // gateway, titled with the gateway's name the hub sends — a budget on the key, each account / provider with its
 // windows, the key's own use. Read once when the dialog opens (the hub keeps an answer a minute); ↻ reads again.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { api, enc, errorText, pastHub } from "../../lib/api";
+import { api, credentialOwner, enc, errorText, pastHub, subscribeCredentialOwner } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { gatewayName, poolTrouble, quotaAmount, quotaFooter, quotaPercent, quotaReset, quotaTone, quotaUnlimited, quotaUsage, type LauncherQuota as Quota, type LauncherQuotaAnswer, type QuotaPool, type QuotaWindow } from "../../lib/quota";
 import { useStore } from "../../lib/store";
@@ -12,50 +12,128 @@ import { Icon } from "../../ui/icons";
 
 export function LauncherQuota({ name }: { name: string }) {
   const machines = useStore((s) => s.machines);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([name, owner]);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [answer, setAnswer] = useState<LauncherQuotaAnswer | null>(null);
   const [failed, setFailed] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
 
-  useEffect(() => {
-    let dead = false;
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
+    setAnswer(null);
+    setFailed("");
     setLoading(true);
-    // the hub asks the gateway for up to 45 s (assistant/models/models_quota.go)
-    api<LauncherQuotaAnswer>(`/launchers/${enc(name)}/quota${tick ? "?refresh=1" : ""}`, { timeout: pastHub(45_000) })
-      .then((a) => !dead && (setAnswer(a), setFailed("")))
-      .catch((e) => !dead && setFailed(errorText(e)))
-      .finally(() => !dead && setLoading(false));
-    return () => {
-      dead = true;
-    };
-  }, [name, tick]);
+    setTick(0);
+  }
+  const activeAnswer = renderedScope === scopeKey ? answer : null;
+  const activeFailed = renderedScope === scopeKey ? failed : "";
+  const activeLoading = renderedScope === scopeKey ? loading : true;
+  const activeTick = renderedScope === scopeKey ? tick : 0;
 
-  const q = answer?.quota;
-  const footer = answer && q ? quotaFooter(answer, (id) => machines.find((m) => m.id === id)?.name ?? id, (at) => ago(at)) : "";
+  const mountedRef = useRef(false);
+  const reqSeqRef = useRef(0);
+  const loadingRef = useRef(false);
+  const getCtrlRef = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current++;
+      loadingRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    reqSeqRef.current++;
+    loadingRef.current = false;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    return () => {
+      reqSeqRef.current++;
+      loadingRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (credentialOwner() !== owner) return;
+    const seq = ++reqSeqRef.current;
+    getCtrlRef.current?.abort();
+    const ac = new AbortController();
+    getCtrlRef.current = ac;
+    loadingRef.current = true;
+    setLoading(true);
+    const current = () =>
+      !ac.signal.aborted &&
+      mountedRef.current &&
+      seq === reqSeqRef.current &&
+      credentialOwner() === owner;
+
+    // the hub asks the gateway for up to 45 s (assistant/models/models_quota.go)
+    api<LauncherQuotaAnswer>(`/launchers/${enc(name)}/quota${activeTick ? "?refresh=1" : ""}`, {
+      timeout: pastHub(45_000),
+      signal: ac.signal,
+    })
+      .then((a) => {
+        if (!current()) return;
+        setAnswer(a);
+        setFailed("");
+      })
+      .catch((e) => {
+        if (!current()) return;
+        setFailed(errorText(e));
+      })
+      .finally(() => {
+        if (getCtrlRef.current === ac) getCtrlRef.current = null;
+        if (seq === reqSeqRef.current && credentialOwner() === owner) {
+          loadingRef.current = false;
+          if (mountedRef.current) setLoading(false);
+        }
+      });
+    return () => {
+      ac.abort();
+      if (getCtrlRef.current === ac) getCtrlRef.current = null;
+    };
+  }, [name, owner, activeTick, scopeKey]);
+
+  const refresh = () => {
+    if (loadingRef.current || credentialOwner() !== owner) return;
+    loadingRef.current = true;
+    setTick((n) => n + 1);
+  };
+
+  const q = activeAnswer?.quota;
+  const footer = activeAnswer && q ? quotaFooter(activeAnswer, (id) => machines.find((m) => m.id === id)?.name ?? id, (at) => ago(at)) : "";
 
   return (
     <div data-testid="launcher-quota">
       <div className="mb-1 flex min-h-6 items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink-3">{q ? t("settings-launcherquota.title_gateway", { gateway: gatewayName(q) }) : t("settings-launcherquota.title")}</span>
-        {answer?.unsupported !== true && (
+        {activeAnswer?.unsupported !== true && (
           <span className="-my-1 flex size-6 items-center justify-center">
-            {loading && answer ? <Spinner /> : <IconButton icon="retry" label={t("settings-launcherquota.refresh")} size={24} iconSize={13} disabled={loading} onClick={() => setTick((n) => n + 1)} />}
+            {activeLoading && activeAnswer ? <Spinner /> : <IconButton icon="retry" label={t("settings-launcherquota.refresh")} size={24} iconSize={13} disabled={activeLoading} onClick={refresh} />}
           </span>
         )}
       </div>
       <div className="divide-y divide-line rounded-control bg-inset px-3 shadow-hairline">
-        {failed ? (
+        {activeFailed ? (
           <p className="flex items-center gap-1.5 py-2 text-[12px] text-red">
             <Icon name="x" size={12} stroke={2.4} className="shrink-0" />
-            {failed}
+            {activeFailed}
           </p>
-        ) : !answer ? (
+        ) : !activeAnswer ? (
           <p className="flex items-center gap-2 py-2 text-[12px] text-ink-3">
             <Spinner />
             {t("settings-launcherquota.loading")}
           </p>
         ) : !q ? (
-          <p className="py-2 text-[12px] text-ink-3">{answer.error || t("settings-launcherquota.unavailable")}</p>
+          <p className="py-2 text-[12px] text-ink-3">{activeAnswer.error || t("settings-launcherquota.unavailable")}</p>
         ) : (
           <QuotaReport q={q} />
         )}

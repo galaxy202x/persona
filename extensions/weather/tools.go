@@ -42,9 +42,13 @@ var tools = []Tool{
 			"city":  cityParam,
 			"hours": map[string]any{"type": "integer", "minimum": 1, "maximum": 24, "description": "未来几小时，默认 12"}}}},
 	outingDefinition(),
+	itineraryDefinition(),
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	if name == itineraryName {
+		return a.toolItinerary(ctx, raw, time.Now)
+	}
 	if name == "weather_outings" {
 		return a.toolOutings(ctx, raw, time.Now)
 	}

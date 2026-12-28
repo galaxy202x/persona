@@ -62,7 +62,7 @@ func (c ToolCompat) post(ctx context.Context, suffix string, body any) ([]byte, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	answer := httptest.NewRecorder()
-	if err := dispatchCompat(c.transport, answer, req, suffix); err != nil && answer.Code == 0 {
+	if err := dispatchCompat(c.transport, answer, req, suffix); err != nil {
 		return nil, 0, err
 	}
 	if answer.Code >= 400 {

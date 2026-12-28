@@ -403,12 +403,8 @@ func TestDelegateSuggestionStoresNothing(t *testing.T) {
 func TestOwnerStartedIsTheHubsToSet(t *testing.T) {
 	ctx := context.Background()
 	plan := func(s *Service) *TaskPlan {
-		s.tasks.mu.Lock()
-		defer s.tasks.mu.Unlock()
-		for _, p := range s.tasks.plans {
-			cp := *p
-			cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-			return &cp
+		for _, p := range s.queueCandidatePlans(t.Context()) {
+			return p
 		}
 		return nil
 	}

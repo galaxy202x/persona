@@ -49,7 +49,7 @@ func Relay(ctx context.Context, r io.Reader, w io.Writer) (ok bool, err error) {
 		if ctx.Err() != nil {
 			return true, ctx.Err()
 		}
-		if residentRunLocked(path) {
+		if errors.Is(probeResidentRunLock(path), link.ErrLocked) {
 			return true, fmt.Errorf("resident node holds %s.run but cannot be reached: %w", path, err)
 		}
 		return false, nil
@@ -83,28 +83,27 @@ func Relay(ctx context.Context, r io.Reader, w io.Writer) (ok bool, err error) {
 	}
 }
 
-// residentRestartWait: how long a relay waits for a resident node that is restarting (its socket is there, nobody
-// answers: it is exec'ing a new binary, cmd/personad runResident) before serving the connection itself. Serving it
-// here would put the assistant's conversations under this process, which ends with the hub's connection.
+// Allow a restarting resident to take back the connection. Serving it here
+// ties the assistant's conversations to the lifetime of this relay.
 var residentRestartWait = 8 * time.Second
 
 var residentReplyWait = 15 * time.Second
 
-// residentRunLocked checks contention; fallback still takes the lock at bind
-// time. Opening a missing lock would create one even for a relay-only caller.
-func residentRunLocked(path string) bool {
+// A nil result proves the existing run lock was free. Never create a missing
+// lock just to probe it. Standalone startup still takes the lock at bind time.
+func probeResidentRunLock(path string) error {
 	if _, err := os.Stat(path + ".run"); err != nil {
-		return false
+		return err
 	}
 	release, err := link.LockFile(path+".run", false)
 	if err == nil {
 		release()
 	}
-	return errors.Is(err, link.ErrLocked)
+	return err
 }
 
-// dialResident retries while the socket refuses or its run lock is held. An
-// installation without a resident can serve standalone immediately.
+// A refused socket can outlive its owner. Keep waiting for a held lock or a
+// legacy restart where the lock cannot be probed, including the rebind gap.
 func dialResident(ctx context.Context, path string, wait time.Duration) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
@@ -116,7 +115,8 @@ func dialResident(ctx context.Context, path string, wait time.Duration) (net.Con
 			return c, nil
 		}
 		restarting = restarting || connectionRefused(err)
-		if ctx.Err() != nil || !(restarting || residentRunLocked(path)) {
+		lockErr := probeResidentRunLock(path)
+		if ctx.Err() != nil || lockErr == nil || (!restarting && !errors.Is(lockErr, link.ErrLocked)) {
 			return nil, err
 		}
 		select {
@@ -332,7 +332,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 			// book outlive this Connection generation. Every Node of the process
 			// binds the same tables before serving plugin/hook requests.
 			n.ccPlugins.bindPermLedger(kernel.Approvals())
-			n.activeAsksShared = kernel.ActiveAsks()
+			n.activeAsksShared, n.codices.kept = kernel.ActiveAsks(), kernel.KeptAnswers()
 			n.keeperState = keeper                  // conversations go on from one connection to the next (assistant_keep.go)
 			n.assistantState.recovery = recoveryReg // the same cross-generation table the keeper uses
 			n.spool = sp                            // what standby took goes to this connection first (spool.go)

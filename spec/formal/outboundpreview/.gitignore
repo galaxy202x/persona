@@ -1,0 +1,5 @@
+# Local TLC and mutant build artifacts; keep the canonical model and configs tracked.
+build/
+states/
+*_TTrace_*.tla
+*_TTrace_*.bin

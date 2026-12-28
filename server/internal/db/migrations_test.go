@@ -2,9 +2,9 @@ package db
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
+	neturl "net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -779,105 +779,161 @@ func TestNullRowAfterTheSplitIsItsFileOnly(t *testing.T) {
 	}
 }
 
-// A switch back to a hub build from before hub_settings and forward again: what that build wrote in settings
-// meanwhile is taken up (only where it is newer), and its event log hand-over is moved, not left for a later switch
-// back to resume.
-func TestHubFollowsAnOlderBuild(t *testing.T) {
-	ctx := context.Background()
-	url := freshDatabase(t)
-	unifiedMigrate(t, url, 419)
-	conn, err := pgx.Connect(ctx, url)
+// The ordinary migration sets in the two release tags. A few migrations dated
+// before each cutoff landed after that release.
+func hubSettingsReleases(t *testing.T) map[string]fs.FS {
+	t.Helper()
+	releases := make(map[string]fs.FS)
+	for _, release := range []struct {
+		tag     string
+		last    int64
+		missing []int64
+	}{
+		{"v0.10.1", 20261205190203, []int64{20261204091445, 20261204101500, 20261204190000, 20261205141500, 20261205160000}},
+		{"v0.27.0", 20261223090000, []int64{20261221120000, 20261222120000, 20261223061928, 20261223072719}},
+	} {
+		releases[release.tag] = buildOf(t, func(v int64) bool {
+			return v <= release.last && !slices.Contains(release.missing, v)
+		}, nil)
+	}
+	return releases
+}
+
+func TestHubSettingsUpgrade(t *testing.T) {
+	for tag, files := range hubSettingsReleases(t) {
+		t.Run(tag, func(t *testing.T) {
+			ctx, url := t.Context(), freshDatabase(t)
+			old, err := Attach(ctx, url, AllSets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer old.Close()
+			if err := old.migrateFrom(ctx, files); err != nil {
+				t.Fatal(err)
+			}
+			// Both releases wrote the same value and timestamp to both tables.
+			if _, err := old.pool.Exec(ctx, `INSERT INTO hub_settings (key, value, updated_at) VALUES
+				('look', '"saved"', '2000-01-01'), ('codex_inventory/desk', '{"n":3}', '2000-01-01'),
+				('hub.event_log', '{"stream":"incoming"}', '2000-01-01');
+				INSERT INTO settings (key, value, updated_at) SELECT key, value, updated_at FROM hub_settings;
+				INSERT INTO hub_settings (key, value, updated_at) VALUES ('hub.settings_mirrored_since', 'true', '1999-01-01')`); err != nil {
+				t.Fatal(err)
+			}
+			hub, err := Open(ctx, url, HubSet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hub.Close()
+			var look string
+			if ok, err := hub.Setting(ctx, "look", &look); err != nil || !ok || look != "saved" {
+				t.Fatalf("look after upgrade: %q %v %v", look, ok, err)
+			}
+			var inventory map[string]int
+			if ok, err := hub.Setting(ctx, "codex_inventory/desk", &inventory); err != nil || !ok || inventory["n"] != 3 {
+				t.Fatalf("inventory after upgrade: %v %v %v", inventory, ok, err)
+			}
+			var log struct{ Stream string }
+			if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || !ok || log.Stream != "incoming" {
+				t.Fatalf("handover after upgrade: %+v %v %v", log, ok, err)
+			}
+			if err := hub.PutSetting(ctx, "look", "changed"); err != nil {
+				t.Fatal(err)
+			}
+			if err := hub.PutSetting(ctx, "hub.event_log", map[string]string{"stream": "outgoing"}); err != nil {
+				t.Fatal(err)
+			}
+			// v0.27.0 imports missing rows or strictly newer shared values on rollback.
+			var newer bool
+			if err := hub.pool.QueryRow(ctx, `SELECT h.value = '"changed"' AND h.updated_at > s.updated_at
+				AND s.value = '"saved"' AND s.updated_at = '2000-01-01'
+				FROM hub_settings h JOIN settings s USING (key) WHERE key = 'look'`).Scan(&newer); err != nil || !newer {
+				t.Fatalf("expected only the hub's look to change: %v %v", newer, err)
+			}
+			var shared bool
+			if err := hub.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM settings WHERE key = 'hub.event_log')`).Scan(&shared); err != nil || shared {
+				t.Fatalf("handover left in settings on rollback: %v %v", shared, err)
+			}
+			if ok, err := hub.Setting(ctx, "hub.event_log", &log); err != nil || !ok || log.Stream != "outgoing" {
+				t.Fatalf("outgoing handover: %+v %v %v", log, ok, err)
+			}
+		})
+	}
+}
+
+// Even a newer shared row cannot change the hub's settings. A leftover handover
+// must disappear on take even when the hub has no corresponding log to return.
+func TestHubIgnoresSharedSettings(t *testing.T) {
+	ctx, url := t.Context(), migratedDatabase(t, AllSets)
+	seed, err := Attach(ctx, url, AllSets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `INSERT INTO settings (key, value) VALUES ('mutes', '{"spaces":["a"]}'), ('look', '"one"')`); err != nil {
+	defer seed.Close()
+	if _, err := seed.pool.Exec(ctx, `INSERT INTO hub_settings (key, value, updated_at) VALUES ('look', '"own"', '2000-01-01');
+		INSERT INTO settings (key, value) VALUES ('look', '"shared"'), ('hub.event_log', '{"stream":"stale"}')`); err != nil {
 		t.Fatal(err)
 	}
 	hub, err := Open(ctx, url, HubSet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := hub.PutSetting(ctx, "look", "two"); err != nil { // this build's own change, after the copy
+	defer hub.Close()
+	var look string
+	if ok, err := hub.Setting(ctx, "look", &look); err != nil || !ok || look != "own" {
+		t.Errorf("look on open: %q %v %v", look, ok, err)
+	}
+	var log any
+	if ok, err := seed.Setting(ctx, "hub.event_log", &log); err != nil || !ok {
+		t.Fatalf("opening the hub changed the shared log: %v %v", ok, err)
+	}
+	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || ok {
+		t.Errorf("took a stale handover: %v %v %v", log, ok, err)
+	}
+	if left, err := seed.Setting(ctx, "hub.event_log", &log); err != nil || left {
+		t.Fatalf("shared event log left for rollback: %v %v", left, err)
+	}
+}
+
+// A hub in its own schema discards the handover its search_path resolves to, and
+// leaves the row of another hub's settings table in public alone.
+func TestHubDiscardsHandoverInItsSchema(t *testing.T) {
+	ctx, url := t.Context(), migratedDatabase(t, AllSets)
+	public, err := Attach(ctx, url, AllSets)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// It is kept for an older build too, with the same time: a switch back starts from it, and it is not taken again.
-	var same bool
-	if err := conn.QueryRow(ctx, `SELECT s.value = h.value AND s.updated_at = h.updated_at FROM settings s JOIN hub_settings h
-		USING (key) WHERE key = 'look'`).Scan(&same); err != nil || !same {
-		t.Fatalf("look kept for an older build: %v %v", same, err)
-	}
-	if err := hub.PutSetting(ctx, "hub.devices_warm", map[string]int{}); err != nil { // not a key an older build knows
+	defer public.Close()
+	if _, err := public.pool.Exec(ctx, `CREATE SCHEMA other;
+		CREATE TABLE other.settings (LIKE public.settings INCLUDING ALL);
+		CREATE TABLE other.hub_settings (LIKE public.hub_settings INCLUDING ALL);
+		INSERT INTO public.settings (key, value) VALUES ('hub.event_log', '{"stream":"public"}');
+		INSERT INTO other.settings (key, value) VALUES ('hub.event_log', '{"stream":"stale"}')`); err != nil {
 		t.Fatal(err)
 	}
-	var n int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM settings WHERE key = 'hub.devices_warm'`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("a new key in settings: %d %v", n, err)
+	u, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
 	}
-	hub.Close()
-	// The older build serves for a while: it writes the hub's keys to settings.
-	for _, q := range []string{
-		`UPDATE settings SET value = '{"spaces":["a","b"]}', updated_at = now() + interval '1 second' WHERE key = 'mutes'`,
-		`INSERT INTO settings (key, value, updated_at) VALUES ('sessions.deleted', '{"m/s":"x"}', now() + interval '1 second')`,
-		`INSERT INTO settings (key, value, updated_at) VALUES ('codex_inventory/lap', '{"n":1}', now() + interval '1 second')`,
-		`INSERT INTO settings (key, value, updated_at) VALUES ('hub.event_log', '{"stream":"old"}', now() + interval '1 second')`,
-		`INSERT INTO settings (key, value, updated_at) VALUES ('assistant.tasks', '[]', now() + interval '1 second')`,
-	} {
-		if _, err := conn.Exec(ctx, q); err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
-	}
-	hub, err = Open(ctx, url, HubSet)
+	q := u.Query()
+	q.Set("search_path", "other")
+	u.RawQuery = q.Encode()
+	hub, err := Attach(ctx, u.String(), HubSet)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer hub.Close()
-	var mutes struct {
-		Spaces []string `json:"spaces"`
+	var log any
+	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || ok {
+		t.Fatalf("took a stale handover: %v %v %v", log, ok, err)
 	}
-	if ok, err := hub.Setting(ctx, "mutes", &mutes); err != nil || !ok || len(mutes.Spaces) != 2 {
-		t.Fatalf("mutes the older build changed: %+v %v %v", mutes, ok, err)
-	}
-	var look string
-	if ok, err := hub.Setting(ctx, "look", &look); err != nil || !ok || look != "two" {
-		t.Fatalf("this build's newer value was replaced: %q %v %v", look, ok, err)
-	}
-	for _, k := range []string{"sessions.deleted", "codex_inventory/lap"} {
-		var v any
-		if ok, err := hub.Setting(ctx, k, &v); err != nil || !ok {
-			t.Fatalf("%s the older build wrote: %v %v", k, ok, err)
-		}
-	}
-	var v any
-	if ok, err := hub.Setting(ctx, "assistant.tasks", &v); err != nil || ok {
-		t.Fatalf("a manager's key taken: %v %v", ok, err)
-	}
-	var log struct {
-		Stream string `json:"stream"`
-	}
-	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || !ok || log.Stream != "old" {
-		t.Fatalf("the older build's event log: %+v %v %v", log, ok, err)
-	}
-	var left int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM settings WHERE key = 'hub.event_log'`).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("the event log is still in settings (%d, %v): a switch back would resume it", left, err)
-	}
-	// This build's own hand-over is there for an older build too, and taking it takes both.
-	if err := hub.PutSetting(ctx, "hub.event_log", map[string]string{"stream": "new"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM settings WHERE key = 'hub.event_log' AND value->>'stream' = 'new'`).Scan(&left); err != nil || left != 1 {
-		t.Fatalf("this build's hand-over not kept for an older one: %d %v", left, err)
-	}
-	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || !ok || log.Stream != "new" {
-		t.Fatalf("take: %+v %v %v", log, ok, err)
-	}
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM settings WHERE key = 'hub.event_log'`).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("taken, still in settings: %d %v", left, err)
+	var own, others int
+	if err := public.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM other.settings WHERE key = 'hub.event_log'),
+		(SELECT count(*) FROM public.settings WHERE key = 'hub.event_log')`).Scan(&own, &others); err != nil || own != 0 || others != 1 {
+		t.Fatalf("handovers left: own %d, public %d, %v", own, others, err)
 	}
 }
 
-// followOlderHub takes up the keys 0421 copied: the two lists are one.
+// Manager-side key checks must cover the same keys and families as migration 0421.
 func TestHubKeysAreThoseCopied(t *testing.T) {
 	b, err := fs.ReadFile(migrations, "migrations/hub/0421_hub_settings.sql")
 	if err != nil {
@@ -895,247 +951,9 @@ func TestHubKeysAreThoseCopied(t *testing.T) {
 	sort.Strings(copied)
 	sort.Strings(want)
 	if !slices.Equal(copied, want) {
-		t.Fatalf("0421 copies %v, followOlderHub takes %v", copied, want)
+		t.Fatalf("0421 copies %v, manager checks cover %v", copied, want)
 	}
 	if !strings.Contains(string(b), `codex\_inventory/%`) || !slices.Equal(hubKeyPrefixes, []string{"codex_inventory/"}) {
 		t.Fatal("the key families differ")
-	}
-}
-
-// A fresh install: the hub opens the database before its default manager makes the settings table. Once it is there,
-// the hub's keys (those written before it too) are kept there for a build from before hub_settings.
-func TestHubKeysKeptForAnOlderBuildOnAFreshInstall(t *testing.T) {
-	ctx := context.Background()
-	url := freshDatabase(t)
-	hub, err := Open(ctx, url, HubSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hub.Close()
-	if err := hub.PutSetting(ctx, "hub_id", "h-1"); err != nil { // no settings table yet
-		t.Fatal(err)
-	}
-	manager, err := Open(ctx, url, ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer manager.Close()
-	if err := hub.PutSetting(ctx, "mutes", map[string][]string{"spaces": {"m/a"}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"hub_id", "mutes"} {
-		var n int
-		if err := manager.pool.QueryRow(ctx, `SELECT count(*) FROM settings s JOIN hub_settings h USING (key)
-			WHERE key = $1 AND s.value = h.value`, k).Scan(&n); err != nil || n != 1 {
-			t.Fatalf("%s not kept for an older build: %d %v", k, n, err)
-		}
-	}
-}
-
-// The sync with an older build's settings locks the shared table before it touches hub_settings, as a write of a hub
-// key starts there: a hub-key write while another process (a CLI, a starting hub) syncs makes the sync wait, holding
-// nothing the write needs next, whether the write's row was there already or is new.
-func TestHubKeySyncLocksTheSharedTableFirst(t *testing.T) {
-	for _, tc := range []struct{ name, shared, own string }{
-		{"a row that is there", `UPDATE settings SET value = '{"spaces":["b"]}', updated_at = now() WHERE key = 'mutes'`,
-			`UPDATE hub_settings SET value = '{"spaces":["b"]}', updated_at = now() WHERE key = 'mutes'`},
-		{"a new row", `INSERT INTO settings (key, value) VALUES ('codex_inventory/new', '{}')`,
-			`INSERT INTO hub_settings (key, value) VALUES ('codex_inventory/new', '{}')`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			url := freshDatabase(t)
-			unifiedMigrate(t, url, 419)
-			conn, err := pgx.Connect(ctx, url)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close(ctx)
-			if _, err := conn.Exec(ctx, `INSERT INTO settings (key, value) VALUES ('mutes', '{"spaces":["a"]}')`); err != nil {
-				t.Fatal(err)
-			}
-			hub, err := Open(ctx, url, HubSet)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer hub.Close()
-			// A write of a hub key on its way (PutSetting): the shared table first, then hub_settings.
-			put, err := conn.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer put.Rollback(ctx)
-			if _, err := put.Exec(ctx, tc.shared); err != nil {
-				t.Fatal(err)
-			}
-			synced := make(chan error, 1)
-			go func() { synced <- hub.syncOlderHub(ctx) }()
-			var pid int
-			for deadline := time.Now().Add(10 * time.Second); ; {
-				err := hub.pool.QueryRow(ctx, `SELECT pid FROM pg_stat_activity WHERE datname = current_database()
-					AND wait_event_type = 'Lock'`).Scan(&pid)
-				if err == nil {
-					break
-				}
-				if !errors.Is(err, pgx.ErrNoRows) {
-					t.Fatal(err)
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the sync does not wait for the write")
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			var held int
-			if err := hub.pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE pid = $1 AND relation = 'hub_settings'::regclass`,
-				pid).Scan(&held); err != nil || held != 0 {
-				t.Fatalf("the waiting sync holds %d locks on hub_settings (%v)", held, err)
-			}
-			if _, err := put.Exec(ctx, `SET LOCAL lock_timeout = '3s'`); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := put.Exec(ctx, tc.own); err != nil {
-				t.Fatalf("the write waits for the sync on hub_settings: %v", err)
-			}
-			if err := put.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-synced; err != nil {
-				t.Fatalf("sync: %v", err)
-			}
-		})
-	}
-}
-
-// This build's event log hand-over, kept in settings for an older build, was taken by one that then served and
-// stopped without handing over: the copy left in hub_settings is stale and not resumed. One the older build handed
-// over is; one waiting for this build stays in both tables until taken, however often the database is opened first.
-func TestHubDropsAHandOverAnOlderBuildTook(t *testing.T) {
-	ctx := context.Background()
-	url := freshDatabase(t)
-	unifiedMigrate(t, url, 419)
-	conn, err := pgx.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	open := func() *DB {
-		t.Helper()
-		hub, err := Open(ctx, url, HubSet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return hub
-	}
-	var log struct {
-		Stream string `json:"stream"`
-	}
-	hub := open()
-	if err := hub.PutSetting(ctx, "hub.event_log", map[string]string{"stream": "new"}); err != nil { // it stops
-		t.Fatal(err)
-	}
-	hub.Close()
-	if _, err := conn.Exec(ctx, `DELETE FROM settings WHERE key = 'hub.event_log'`); err != nil { // the older build takes it
-		t.Fatal(err)
-	}
-	hub = open()
-	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || ok {
-		t.Fatalf("a hand-over an older build took is resumed: %+v %v %v", log, ok, err)
-	}
-	// This build stops again; the older build takes it and hands its own over.
-	if err := hub.PutSetting(ctx, "hub.event_log", map[string]string{"stream": "new"}); err != nil {
-		t.Fatal(err)
-	}
-	hub.Close()
-	if _, err := conn.Exec(ctx, `UPDATE settings SET value = '{"stream":"old"}', updated_at = now() + interval '1 second'
-		WHERE key = 'hub.event_log'`); err != nil {
-		t.Fatal(err)
-	}
-	hub = open()
-	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || !ok || log.Stream != "old" {
-		t.Fatalf("the older build's hand-over: %+v %v %v", log, ok, err)
-	}
-	// This build stops; the database is opened (a CLI, a start that failed) before the next start takes it.
-	if err := hub.PutSetting(ctx, "hub.event_log", map[string]string{"stream": "new"}); err != nil {
-		t.Fatal(err)
-	}
-	hub.Close()
-	open().Close()
-	open().Close()
-	hub = open()
-	defer hub.Close()
-	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || !ok || log.Stream != "new" {
-		t.Fatalf("this build's hand-over after the database was opened in between: %+v %v %v", log, ok, err)
-	}
-	var n int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM settings WHERE key = 'hub.event_log'`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("taken, still in settings: %d %v", n, err)
-	}
-}
-
-// A fresh install: the hub hands its event log over before its default manager made the settings table, and the table
-// appears while the hub is down. That hand-over was never there for an older build to take: it is resumed.
-func TestHubKeepsAHandOverFromBeforeTheSharedTable(t *testing.T) {
-	ctx := context.Background()
-	url := freshDatabase(t)
-	hub, err := Open(ctx, url, HubSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := hub.PutSetting(ctx, "hub.event_log", map[string]string{"stream": "first"}); err != nil {
-		t.Fatal(err)
-	}
-	hub.Close()
-	manager, err := Open(ctx, url, ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manager.Close()
-	hub, err = Open(ctx, url, HubSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hub.Close()
-	var log struct {
-		Stream string `json:"stream"`
-	}
-	if ok, err := hub.TakeSetting(ctx, "hub.event_log", &log); err != nil || !ok || log.Stream != "first" {
-		t.Fatalf("the hand-over from before the shared table: %+v %v %v", log, ok, err)
-	}
-}
-
-// The shared settings table dropped while the hub runs: its keys go on in hub_settings alone, a take first as well as a
-// write.
-func TestHubKeysAfterTheSharedTableIsDropped(t *testing.T) {
-	ctx := context.Background()
-	url := freshDatabase(t)
-	unifiedMigrate(t, url, 419)
-	hub, err := Open(ctx, url, HubSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hub.Close()
-	if err := hub.PutSetting(ctx, "look", "one"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := hub.pool.Exec(ctx, `DROP TABLE settings`); err != nil {
-		t.Fatal(err)
-	}
-	var look string
-	if ok, err := hub.TakeSetting(ctx, "look", &look); err != nil || !ok || look != "one" {
-		t.Fatalf("take: %q %v %v", look, ok, err)
-	}
-	if err := hub.PutSetting(ctx, "look", "two"); err != nil {
-		t.Fatalf("put: %v", err)
-	}
-	if ok, err := hub.Setting(ctx, "look", &look); err != nil || !ok || look != "two" {
-		t.Fatalf("read: %q %v %v", look, ok, err)
-	}
-	// A database handle that still takes the table for there: the write.
-	hub.olderHub.Store(true)
-	if err := hub.PutSetting(ctx, "look", "three"); err != nil {
-		t.Fatalf("put on a stale flag: %v", err)
-	}
-	if ok, err := hub.Setting(ctx, "look", &look); err != nil || !ok || look != "three" {
-		t.Fatalf("read: %q %v %v", look, ok, err)
 	}
 }

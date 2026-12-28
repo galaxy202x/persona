@@ -34,6 +34,8 @@ type Request struct {
 	MaxTokens int             //
 	Schema    json.RawMessage // the JSON schema of the answer
 	Timeout   int             // seconds for the whole call; 0: by tier (callTimeout)
+	// RequireValidOutput requires a visible, complete answer and a successful schema check before accepting it.
+	RequireValidOutput bool
 	// Models, when set, is the call's own chain of candidates in place of the route's (the primary models and the
 	// size's fallback): the periodic overview asks for named models only (internal/overview). A hub without
 	// "models" still runs the call on the purpose's model, as for every routed call, unless StrictModels is true.
@@ -60,10 +62,11 @@ type Request struct {
 
 // Response is a call's answer and what it cost.
 type Response struct {
-	Text      string
-	Model     string
-	InTokens  int
-	OutTokens int
+	Text       string
+	Model      string
+	StopReason string
+	InTokens   int
+	OutTokens  int
 	// CacheReadTokens and CacheWriteTokens are the cache portions already included in InTokens. They are kept
 	// separate so usage reports can show cache hits and writes without changing InTokens' established meaning.
 	CacheReadTokens  int
@@ -71,6 +74,22 @@ type Response struct {
 	// Nonconforming is the hub's account of how Text fails the request's schema, when it returned the reply anyway
 	// (invalid_output): the caller's own checks of each item decide what is kept.
 	Nonconforming string
+}
+
+// OutputError checks response metadata before a caller parses or saves the answer.
+func (r Response) OutputError() error {
+	var problem string
+	switch {
+	case r.StopReason == "max_tokens" || r.StopReason == "length":
+		problem = "reply reached the output token limit"
+	case strings.TrimSpace(r.Text) == "":
+		problem = "reply had no visible text"
+	case r.Nonconforming != "":
+		problem = "reply did not match json_schema"
+	default:
+		return nil
+	}
+	return &UnreadableOutputError{Message: problem, Models: []string{r.Model}}
 }
 
 // Model answers requests.
@@ -281,6 +300,9 @@ func (h Hub) legacy(ctx context.Context, r Request) (Response, error) {
 			if e.Code == wire.ModelErrorCodeModelFailed && refused(e.Message) {
 				return Response{}, &RefusalError{Message: e.Message, Models: []string{"purpose"}}
 			}
+			if r.RequireValidOutput && reason(e.Code, e.Message) == ReasonEmpty {
+				return Response{}, &UnreadableOutputError{Message: "reply had no visible text", Models: []string{"purpose"}}
+			}
 			if typed := ClassifyUpstreamError(e.Code, e.Message, e.Data, []string{"purpose"}); typed != nil {
 				return Response{}, typed
 			}
@@ -288,8 +310,10 @@ func (h Hub) legacy(ctx context.Context, r Request) (Response, error) {
 			// The reply did not match the schema after the hub's second try (a model that leaves a field out, say).
 			// The curator checks every item of an answer on its own: take the reply when it is still a valid JSON
 			// object and let those checks keep what holds; empty, truncated, or non-JSON replies are unreadable.
-			if r, ok := fromInvalidOutput(e.Data); ok {
-				return r, nil
+			if !r.RequireValidOutput {
+				if resp, ok := fromInvalidOutput(e.Data); ok {
+					return resp, nil
+				}
 			}
 			return Response{}, &UnreadableOutputError{Message: e.Message, Models: []string{"purpose"}}
 		}
@@ -300,6 +324,19 @@ func (h Hub) legacy(ctx context.Context, r Request) (Response, error) {
 	if out.StopReason == "refusal" { // a hub that passes the upstream's stop reason through
 		return Response{}, &RefusalError{Message: "stop_reason refusal", Models: []string{cmpOr(out.Model, "purpose")}}
 	}
+	return checkedResponse(r, out)
+}
+
+func checkedResponse(r Request, out wire.ModelCompleteResult) (Response, error) {
+	if r.RequireValidOutput {
+		visible := Response{Text: out.Text, Model: out.Model, StopReason: out.StopReason}
+		if err := visible.OutputError(); err != nil {
+			return Response{}, err
+		}
+		if len(r.Schema) > 0 && (!json.Valid(out.JSON) || strings.TrimSpace(string(out.JSON)) == "null") {
+			return Response{}, &UnreadableOutputError{Message: "missing schema-checked JSON", Models: []string{out.Model}}
+		}
+	}
 	return response(r, out), nil
 }
 
@@ -309,7 +346,8 @@ func response(r Request, out wire.ModelCompleteResult) Response {
 		text = string(out.JSON)
 	}
 	u := out.Usage
-	return Response{Text: text, Model: out.Model, InTokens: u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+	return Response{Text: text, Model: out.Model, StopReason: out.StopReason,
+		InTokens:  u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
 		OutTokens: u.OutputTokens, CacheReadTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens}
 }
 
@@ -355,14 +393,18 @@ func RecordUsage(u Usage, day, step string, resp Response) {
 
 // Metered wraps a model and records its usage.
 type Metered struct {
-	Model Model
-	Usage Usage
-	Day   string
-	Calls int
-	mu    sync.Mutex
+	Model    Model
+	Usage    Usage
+	Day      string
+	Calls    int
+	attempts int
+	mu       sync.Mutex
 }
 
 func (m *Metered) Complete(ctx context.Context, r Request) (Response, error) {
+	m.mu.Lock()
+	m.attempts++
+	m.mu.Unlock()
 	resp, err := m.Model.Complete(ctx, r)
 	if err != nil {
 		return resp, err
@@ -372,6 +414,16 @@ func (m *Metered) Complete(ctx context.Context, r Request) (Response, error) {
 	RecordUsage(m.Usage, m.Day, r.Step, resp)
 	m.mu.Unlock()
 	return resp, nil
+}
+
+// AttemptsCount includes calls whose responses were rejected or failed.
+func (m *Metered) AttemptsCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.attempts
 }
 
 // CallsCount returns the number of completed model calls recorded by m, safe for concurrent callers.

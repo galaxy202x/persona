@@ -63,6 +63,49 @@ import Testing
     #expect(q2 == ["tenure_id": "ten+1", "presentation": "view", "page": "2", "observation_id": "obs-1"])
 }
 
+@Test func directionOKRBoardIgnoresUnknownKeyResultsAndEmptyMetrics() throws {
+    // PR 甲 adds optional key_results to the cycle snapshot and allows cycles with no metrics.
+    // Older clients decode both without knowing the new field; unknown keys are ignored and an
+    // absent/empty metrics array defaults to empty.
+    let rawJSON = #"""
+    {
+      "direction_id": "dir-1",
+      "tenure_id": "ten-1",
+      "controls": { "ui_visible": true },
+      "controls_revision": 1,
+      "metrics": [],
+      "cycle": {
+        "cycle": {
+          "id": "cycle-1",
+          "direction_id": "dir-1",
+          "tenure_id": "ten-1",
+          "title": "Objective",
+          "phase": "tracking",
+          "period_start": "2026-12-20T00:00:00Z",
+          "period_end": "2027-01-05T00:00:00Z",
+          "status": "active",
+          "revision": 1
+        },
+        "key_results": [
+          {
+            "id": "kr-1",
+            "title": "Result",
+            "status": "partial",
+            "acceptance": "Accepted by a second agent",
+            "reason": "Measured on the isolated hub"
+          }
+        ],
+        "metrics": [],
+        "revision": 1,
+        "updated_at": "2026-12-28T10:00:00Z"
+      }
+    }
+    """#
+    let board = try JSONDecoder().decode(DirectionOKRBoard.self, from: Data(rawJSON.utf8))
+    #expect(board.cycle?.cycle.id == "cycle-1")
+    #expect(board.metrics.isEmpty)
+}
+
 @Test func directionOKRBoardNormalizesGoZeroTimestampAndDecodesStringifiedPresentationView() throws {
     let rawJSON = #"""
     {

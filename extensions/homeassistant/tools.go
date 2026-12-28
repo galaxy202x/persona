@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // The tools and actions beyond the first ones (connector.go): automations, the logbook, statistics and energy,
@@ -131,6 +132,7 @@ var newActions = []tool{
 
 func init() {
 	tools = append(tools, newTools...)
+	tools = append(tools, rangeDefinition())
 	actions = append(actions, newActions...)
 }
 
@@ -143,6 +145,8 @@ func (a *app) callNewTool(ctx context.Context, name string, raw json.RawMessage)
 		return map[string]any{"text": s}, true, nil
 	}
 	switch name {
+	case rangeTool:
+		return text(a.sensorRange(ctx, raw, time.Now()))
 	case id + "_automations":
 		var args struct {
 			Kind  string `json:"kind"`

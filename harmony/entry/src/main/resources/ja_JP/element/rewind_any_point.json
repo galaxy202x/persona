@@ -1,0 +1,224 @@
+{
+  "string": [
+    {
+      "name": "rewind_point_not_stopped",
+      "value": "実行中のターンが時間内に停止しなかったため、巻き戻していません。もう一度お試しください。"
+    },
+    {
+      "name": "rewind_point_confirm_title",
+      "value": "この前まで巻き戻しますか？"
+    },
+    {
+      "name": "rewind_point_list_title",
+      "value": "このチャットを巻き戻す"
+    },
+    {
+      "name": "rewind_point_list_hint",
+      "value": "戻る位置の前のターンを選んでください。"
+    },
+    {
+      "name": "rewind_point_checking",
+      "value": "削除される内容を確認しています…"
+    },
+    {
+      "name": "rewind_point_changed_rechecked",
+      "value": "開いている間にチャットが変わったため、確認し直しました。"
+    },
+    {
+      "name": "rewind_point_mismatch_hint",
+      "value": "その間にチャットが変わりました。もう一度確認してから巻き戻してください。"
+    },
+    {
+      "name": "rewind_point_lead_message",
+      "value": "このメッセージの前まで戻ります。"
+    },
+    {
+      "name": "rewind_point_lead_reply",
+      "value": "この返信の前まで戻ります。"
+    },
+    {
+      "name": "rewind_point_lead_moved",
+      "value": "ちょうどこの位置では区切れないため、もう少し前、次の位置の前まで戻ります。"
+    },
+    {
+      "name": "rewind_point_whole_turn",
+      "value": "このやり取り全体を巻き戻す（{source}）"
+    },
+    {
+      "name": "rewind_point_choose_another",
+      "value": "別のターンを選ぶ"
+    },
+    {
+      "name": "rewind_point_check_again",
+      "value": "もう一度確認"
+    },
+    {
+      "name": "rewind_point_action",
+      "value": "巻き戻す"
+    },
+    {
+      "name": "rewind_point_stop_and_rewind",
+      "value": "停止して巻き戻す"
+    },
+    {
+      "name": "rewind_point_stuck_turn",
+      "value": "このターンの前まで巻き戻す"
+    },
+    {
+      "name": "rewind_point_picture_or_file",
+      "value": "画像またはファイル"
+    },
+    {
+      "name": "rewind_point_source_you",
+      "value": "あなた"
+    },
+    {
+      "name": "rewind_point_source_supervision",
+      "value": "タスクの監督"
+    },
+    {
+      "name": "rewind_point_source_conversation",
+      "value": "別の会話"
+    },
+    {
+      "name": "rewind_point_source_scheduled",
+      "value": "スケジュール"
+    },
+    {
+      "name": "rewind_point_source_background",
+      "value": "バックグラウンド作業"
+    },
+    {
+      "name": "rewind_point_source_other",
+      "value": "自動メッセージ"
+    },
+    {
+      "name": "rewind_point_removes_mid_0",
+      "value": "このターンの残りを削除します。"
+    },
+    {
+      "name": "rewind_point_removes_mid_1",
+      "value": "このターンの残りと、その後の 1 ターンを削除します。"
+    },
+    {
+      "name": "rewind_point_removes_mid_many",
+      "value": "このターンの残りと、その後の {count} ターンを削除します。"
+    },
+    {
+      "name": "rewind_point_removes_1",
+      "value": "このターンを含む 1 ターンを削除します。"
+    },
+    {
+      "name": "rewind_point_removes_many",
+      "value": "このターンを含む {count} ターンを削除します。"
+    },
+    {
+      "name": "rewind_point_first_message",
+      "value": "何も残らず、チャットは最初からになります。"
+    },
+    {
+      "name": "rewind_point_includes_supervision_1",
+      "value": "タスクの監督メッセージ 1 件を含みます。"
+    },
+    {
+      "name": "rewind_point_includes_supervision_many",
+      "value": "タスクの監督メッセージ {count} 件を含みます。"
+    },
+    {
+      "name": "rewind_point_includes_relayed_1",
+      "value": "別の会話からのメッセージ 1 件を含みます。"
+    },
+    {
+      "name": "rewind_point_includes_relayed_many",
+      "value": "別の会話からのメッセージ {count} 件を含みます。"
+    },
+    {
+      "name": "rewind_point_told_again",
+      "value": "以前と同じ内容が再送されることはありません。対応が必要なタスクは改めて短く通知され、別の会話にはメッセージが巻き戻されたことが表示されます。"
+    },
+    {
+      "name": "rewind_point_not_sent_again",
+      "value": "配信済みのメッセージは再送されません。"
+    },
+    {
+      "name": "rewind_point_not_undone",
+      "value": "すでに行われたことは元に戻りません。送信済みのメッセージ、タスクの決定、ファイルの変更は残ります。"
+    },
+    {
+      "name": "rewind_point_working_stops",
+      "value": "{name}は作業中です。先に停止します。"
+    },
+    {
+      "name": "rewind_point_waiting_1",
+      "value": "待機中のメッセージ 1 件は保持され、巻き戻し後に送信されます。"
+    },
+    {
+      "name": "rewind_point_waiting_many",
+      "value": "待機中のメッセージ {count} 件は保持され、巻き戻し後に送信されます。"
+    },
+    {
+      "name": "rewind_point_blocked_before_compact",
+      "value": "要約より前のため巻き戻せません"
+    },
+    {
+      "name": "rewind_point_blocked_before_compact_no_branch",
+      "value": "要約より前のため巻き戻せません。新しいチャットを始めてください。"
+    },
+    {
+      "name": "rewind_point_blocked_retired_segment",
+      "value": "モデルまたはコンピュータを変更する前のため巻き戻せません。新しいチャットを始めてください。"
+    },
+    {
+      "name": "rewind_point_blocked_not_yours",
+      "value": "このチャットでは自分のメッセージのみ巻き戻せます。これより前のメッセージを選んでください。"
+    },
+    {
+      "name": "rewind_point_blocked_switching",
+      "value": "現在は巻き戻せません：切り替え中"
+    },
+    {
+      "name": "rewind_point_blocked_offline",
+      "value": "現在は巻き戻せません：停止中"
+    },
+    {
+      "name": "rewind_point_blocked_needs_you",
+      "value": "現在は巻き戻せません：確認待ち"
+    },
+    {
+      "name": "rewind_point_blocked_working",
+      "value": "現在は巻き戻せません：作業中"
+    },
+    {
+      "name": "rewind_point_blocked_queued",
+      "value": "現在は巻き戻せません：待機中のメッセージ"
+    },
+    {
+      "name": "rewind_point_blocked_unsupported",
+      "value": "このチャットは巻き戻せません"
+    },
+    {
+      "name": "rewind_point_branch_from_here",
+      "value": "ここから新しいチャットに分岐"
+    },
+    {
+      "name": "rewind_point_load_earlier",
+      "value": "以前のターンを読み込む"
+    },
+    {
+      "name": "rewind_point_load_earlier_failed",
+      "value": "以前のターンを読み込めませんでした：{error}"
+    },
+    {
+      "name": "rewind_point_loading_turns",
+      "value": "読み込み中…"
+    },
+    {
+      "name": "rewind_point_empty",
+      "value": "まだ戻れるところがありません。"
+    },
+    {
+      "name": "rewind_point_stop_badge",
+      "value": "先に停止"
+    }
+  ]
+}

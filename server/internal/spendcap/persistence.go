@@ -18,17 +18,17 @@ import (
 
 const (
 	DefaultSafetyDailyCapUSD = 100.0
-	defaultPersistInterval   = 2 * time.Second
+	defaultPersistInterval   = 5 * time.Second
+	leaseRetryFloor          = 2 * time.Second
 )
 
 type WindowStore interface {
 	LoadSpendCapWindow(ctx context.Context, window string, periodStart time.Time) (assistantwire.SpendingCapWindowUsage, time.Time, bool, error)
-	UpsertSpendCapWindow(ctx context.Context, usage assistantwire.SpendingCapWindowUsage) error
+	UpsertSpendCapWindows(ctx context.Context, windows []assistantwire.SpendingCapWindowUsage, epoch int64) error
 }
 
 type leasedWindowStore interface {
 	SpendCapWriter() (epoch, takeBackFrom int64, expires time.Time, renewed <-chan struct{})
-	UpsertSpendCapWindowAtEpoch(context.Context, assistantwire.SpendingCapWindowUsage, int64) error
 }
 
 // Keep the failed writer identity, never a snapshot of counters that a reset or new usage could invalidate.
@@ -128,6 +128,7 @@ func (l *Limiter) SetSafetyDailyCap(mode assistantwire.BudgetMode, maxCostUSD fl
 	l.setSafetyDailyCapLocked(mode, maxCostUSD)
 	l.evalSafetyDailyLocked(now)
 	l.publishBreakerLocked()
+	l.scheduleTrailingPersistLocked(now, false)
 }
 
 func (l *Limiter) setSafetyDailyCapLocked(mode assistantwire.BudgetMode, maxCostUSD float64) {
@@ -337,7 +338,6 @@ func (l *Limiter) ShutdownWithTimeout(timeout time.Duration) error {
 
 type pendingWindowSnap struct {
 	idx         int
-	snap        assistantwire.SpendingCapWindowUsage
 	dirtyGen    uint64
 	periodStart time.Time
 }
@@ -413,7 +413,7 @@ func (l *Limiter) waitForLeaseLocked(renewed <-chan struct{}) {
 		return
 	}
 	r := &l.leaseRetry
-	r.delay = min(8*time.Second, max(defaultPersistInterval, 2*r.delay))
+	r.delay = min(8*time.Second, max(leaseRetryFloor, 2*r.delay))
 	gen := l.persistTimerGen
 	timer := time.NewTimer(r.delay)
 	stop := make(chan struct{})
@@ -454,38 +454,30 @@ func (l *Limiter) writeWindowsLocked(ctx context.Context, storeGen uint64, epoch
 			}
 			continue
 		}
-		var toWrite []pendingWindowSnap
+		pending := make([]pendingWindowSnap, 0, 2)
+		windows := make([]assistantwire.SpendingCapWindowUsage, 0, 2)
 		for i, w := range [2]*windowState{&l.daily, &l.monthly} {
 			if w.isDirty() {
-				toWrite = append(toWrite, pendingWindowSnap{idx: i, snap: w.snapshot(), dirtyGen: w.dirtyGen, periodStart: w.periodStart})
+				windows = append(windows, w.snapshot())
+				pending = append(pending, pendingWindowSnap{idx: i, dirtyGen: w.dirtyGen, periodStart: w.periodStart})
 			}
 		}
 		l.mu.Unlock()
-		if len(toWrite) == 0 {
+		if len(windows) == 0 {
 			return nil
 		}
-		for _, item := range toWrite {
-			var err error
-			if epoch != 0 {
-				err = st.(leasedWindowStore).UpsertSpendCapWindowAtEpoch(ctx, item.snap, epoch)
-			} else {
-				err = st.UpsertSpendCapWindow(ctx, item.snap)
-			}
-			if err != nil {
-				return err
-			}
-			l.mu.Lock()
-			if l.storeGen == storeGen {
-				ws := [2]*windowState{&l.daily, &l.monthly}
+		if err := st.UpsertSpendCapWindows(ctx, windows, epoch); err != nil {
+			return err
+		}
+		l.mu.Lock()
+		if l.storeGen == storeGen {
+			ws := [2]*windowState{&l.daily, &l.monthly}
+			for _, item := range pending {
 				w := ws[item.idx]
 				if w.periodStart.Equal(item.periodStart) && w.persistedGen < item.dirtyGen {
 					w.persistedGen = item.dirtyGen
 				}
 			}
-			l.mu.Unlock()
-		}
-		l.mu.Lock()
-		if l.storeGen == storeGen {
 			l.lastPersistAt = l.now()
 			if l.hasDirtyLocked() && !l.persistClosed {
 				l.scheduleTrailingPersistLocked(l.lastPersistAt, false)
@@ -505,7 +497,23 @@ func (l *Limiter) persistIntervalLocked() time.Duration {
 	if l.persistIntervalSet {
 		return l.persistInterval
 	}
+	if l.policy.Enabled {
+		if nearLimit(l.daily, l.policy.Daily) || nearLimit(l.monthly, l.policy.Monthly) {
+			return time.Second
+		}
+	} else if l.safetyMode != assistantwire.BudgetModeOff && l.safetyDailyUSD > 0 && l.daily.estimatedCostUSD >= 0.9*l.safetyDailyUSD {
+		return time.Second
+	}
 	return defaultPersistInterval
+}
+
+func nearLimit(w windowState, cfg assistantwire.SpendingCapWindowConfig) bool {
+	// Subtraction rounds the threshold up and avoids multiplying large counts.
+	near := func(n int64, limit *int64) bool {
+		return limit != nil && *limit > 0 && n >= *limit-*limit/10
+	}
+	return near(w.calls, cfg.MaxCalls) || near(w.totalTokens, cfg.MaxTokens) ||
+		cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && w.estimatedCostUSD >= *cfg.MaxCostUSD*0.9
 }
 
 func (l *Limiter) stopPersistTimerLocked() {
@@ -521,10 +529,18 @@ func (l *Limiter) stopPersistTimerLocked() {
 }
 
 func (l *Limiter) scheduleTrailingPersistLocked(now time.Time, retryAfterErr bool) {
-	if l.windowStore == nil || l.persistClosed || !l.hasDirtyLocked() || l.persistTimer != nil {
+	if l.windowStore == nil || l.persistClosed || !l.hasDirtyLocked() || l.leaseWaitingLocked() {
 		return
 	}
 	interval := l.persistIntervalLocked()
+	if l.persistTimer != nil {
+		// A threshold crossing must shorten a previously scheduled normal flush.
+		if interval >= l.timerInterval {
+			return
+		}
+		l.stopPersistTimerLocked()
+	}
+	l.timerInterval = interval
 	delay := interval
 	if retryAfterErr {
 		if delay <= 0 {

@@ -129,7 +129,7 @@ test('live Hub queues a follow-up, steers only owner messages and streams a Dire
       if (data.type === type && matches(data)) return data;
     }
   }
-  const hello = await frame('hello');
+  await frame('hello');
   assert.equal(socket.protocol, 'persona');
   socket.send(JSON.stringify({ type: 'subscribe', machine_id, session_id }));
   const here = data => data.machine_id === machine_id && data.session_id === session_id;
@@ -183,7 +183,7 @@ test('live Hub queues a follow-up, steers only owner messages and streams a Dire
   assert.equal(choice.title, query);
   const context = buildDirectionMentionContext(choice.direction, { quoteDirection: 'Direction: {title}', quoteLast: '{text}' });
   const question = 'How is the launch going?';
-  const post = { client_msg_id: 'direction-question', text: withSourceContext(question, JSON.stringify(context), hello.features) };
+  const post = { client_msg_id: 'direction-question', text: withSourceContext(question, JSON.stringify(context)) };
   assert.deepEqual(await call(session + '/messages', post), { ok: true });
   assert.deepEqual((await call('/mock/sent')).sent, [followUp, post]);
   const routes = (await call('/mock/sent_to')).sent;

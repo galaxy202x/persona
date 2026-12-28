@@ -187,6 +187,44 @@ export function utf8ByteLength(text: string): number {
   return total;
 }
 
+// A file.read page is measured in UTF-8 bytes. Validate the next span before publishing any
+// new file metadata. In particular, an old prefix must never inherit a later page's write guard.
+export class TextFilePage {
+  readonly path: string;
+  readonly revision: string;
+  readonly mtime: string;
+  readonly digest: string;
+  readonly size: number;
+  readonly next: number;
+  readonly readOnly: boolean;
+
+  constructor(raw: Record<string, Object>, text: string, path: string, offset: number, previous?: TextFilePage) {
+    this.path = asStr(raw, 'path', path);
+    this.revision = asStr(raw, 'revision');
+    this.mtime = asStr(raw, 'mtime');
+    this.digest = asStr(raw, 'sha256');
+    const end = offset + utf8ByteLength(text);
+    this.size = raw['size'] === undefined && !previous ? end : asNum(raw, 'size', -1);
+    this.next = raw['next'] === undefined ? 0 : asNum(raw, 'next', -1);
+    const start = raw['offset'] === undefined && !previous ? 0 : asNum(raw, 'offset', -1);
+    const more = this.next > 0;
+    const clipped = !previous && !more && raw['truncated'] === true;
+    // Some virtual files report zero bytes until EOF. A page must still advance exactly
+    // by the number of bytes received. A legacy unversioned sequence is preview-only.
+    if (!Number.isSafeInteger(this.size) || this.size < 0 || !Number.isSafeInteger(end) ||
+      start !== offset || this.next < 0 || (!clipped && raw['truncated'] !== undefined && raw['truncated'] !== more) ||
+      (more ? end <= start || this.next !== end || (this.size !== 0 && end >= this.size) : !clipped && end !== this.size)) {
+      throw new Error('file_changed');
+    }
+    if (previous && (previous.next !== offset || previous.path !== this.path ||
+      previous.revision !== this.revision || previous.mtime !== this.mtime || previous.digest !== this.digest ||
+      (previous.size !== this.size && (previous.size !== 0 || more)))) {
+      throw new Error('file_changed');
+    }
+    this.readOnly = clipped || (!!previous && !this.revision);
+  }
+}
+
 function encodeUtf8Bytes(text: string): Uint8Array {
   const bytes: number[] = [];
   for (let i = 0; i < text.length; i++) {

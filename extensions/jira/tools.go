@@ -343,7 +343,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", errors.New("invalid page token or query")
 		}
 		page, err := cli.search(ctx, in.PageToken)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return "", err
 		}
@@ -370,7 +370,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		item, err := cli.issue(ctx, in.Key)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return "", err
 		}
@@ -386,7 +386,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", errors.New("invalid project ID")
 		}
 		projects, err := cli.projects(ctx)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return "", err
 		}
@@ -401,7 +401,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 				loadedTypes = true
 				types, err := cli.issueTypes(ctx, in.ProjectID)
 				if err != nil {
-					a.record(err)
+					a.recordFor(cli, err)
 					return "", err
 				}
 				for _, typ := range types {

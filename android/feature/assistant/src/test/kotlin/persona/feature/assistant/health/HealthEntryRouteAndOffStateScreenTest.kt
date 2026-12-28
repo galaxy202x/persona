@@ -3,6 +3,7 @@ package persona.feature.assistant.health
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,7 +116,7 @@ class HealthEntryRouteAndOffStateScreenTest {
         override suspend fun send(session: SessionKey, text: String, clientMessageId: String, clearDraft: String?) = Unit
     }
 
-    private class FakeHistoryApi : HealthReadOnlyHistoryApi {
+    private class FakeHistoryApi(private val failExport: Boolean = false) : HealthReadOnlyHistoryApi {
         val readQueries = mutableListOf<Pair<HealthHistoryDataset, HealthHistoryQuery>>()
         val exportQueries = mutableListOf<Pair<HealthHistoryDataset, HealthHistoryQuery>>()
 
@@ -167,6 +168,9 @@ class HealthEntryRouteAndOffStateScreenTest {
             destination: OutputStream,
         ): HealthHistoryExportResult {
             exportQueries += dataset to query
+            if (failExport) {
+                throw HubFailure(HubError.Server, "HTTP 500 export failed", status = 500)
+            }
             val line = """{"dataset":"${dataset.slug}","seq":1}""" + "\n"
             val bytes = line.toByteArray(StandardCharsets.UTF_8)
             destination.write(bytes)
@@ -630,5 +634,131 @@ class HealthEntryRouteAndOffStateScreenTest {
         rule.onNodeWithText("Ask about your health").assertExists()
         rule.onAllNodesWithTag("health-extension-home-card").assertCountEquals(0)
         rule.onAllNodesWithTag("health-readonly-banner").assertCountEquals(0)
+    }
+
+    /**
+     * ActivityResultRegistry that keeps the CreateDocument result pending across a simulated
+     * Activity recreation. The real registry restores a pending result into its private
+     * `pendingResults` Bundle and redelivers it when the launcher registers (during composition,
+     * before the post-restore LaunchedEffect binds scope). This fake seeds the same Bundle.
+     */
+    private class PendingResultRegistry : androidx.activity.result.ActivityResultRegistry() {
+        var requestCode: Int? = null
+
+        override fun <I, O> onLaunch(
+            requestCode: Int,
+            contract: androidx.activity.result.contract.ActivityResultContract<I, O>,
+            input: I,
+            options: androidx.core.app.ActivityOptionsCompat?,
+        ) {
+            this.requestCode = requestCode
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun launcherKey(): String {
+            val field = androidx.activity.result.ActivityResultRegistry::class.java
+                .getDeclaredField("keyToRc").apply { isAccessible = true }
+            return (field.get(this) as Map<String, Int>).keys.single()
+        }
+
+        fun seedPendingResult(key: String, uri: android.net.Uri) {
+            val field = androidx.activity.result.ActivityResultRegistry::class.java
+                .getDeclaredField("pendingResults").apply { isAccessible = true }
+            val bundle = field.get(this) as android.os.Bundle
+            bundle.putParcelable(
+                key,
+                androidx.activity.result.ActivityResult(
+                    android.app.Activity.RESULT_OK,
+                    android.content.Intent().setData(uri),
+                ),
+            )
+        }
+    }
+
+    private data class RestoredExportFixture(
+        val api: FakeHistoryApi,
+        val outFile: java.io.File,
+    )
+
+    /**
+     * Exercises the real ordering on recreation: the saved dataset is restored, the launcher
+     * registers and receives the pending SAF result before the post-restore LaunchedEffect binds
+     * the scope. Returns after the result has been delivered; the export runs afterwards.
+     */
+    private fun deliverPendingExportAfterRestoration(failExport: Boolean): RestoredExportFixture {
+        val api = FakeHistoryApi(failExport = failExport)
+        val outFile = java.io.File.createTempFile("health-history-export-restore-", ".ndjson").apply { deleteOnExit() }
+        val registry = PendingResultRegistry()
+        val owner = object : androidx.activity.result.ActivityResultRegistryOwner {
+            override val activityResultRegistry = registry
+        }
+        var saveableState = androidx.compose.runtime.saveable.SaveableStateRegistry(null) { true }
+        val composeView = androidx.compose.ui.platform.ComposeView(rule.activity).apply {
+            rule.activity.setContentView(this)
+        }
+        val content: @Composable () -> Unit = {
+            PersonaTheme(reduceMotion = true) {
+                CompositionLocalProvider(
+                    androidx.activity.compose.LocalActivityResultRegistryOwner provides owner,
+                    androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides saveableState,
+                ) {
+                    val bindings = rememberHealthReadOnlyHistoryBindings(
+                        api = api,
+                        hubScope = "hub-restore",
+                        defaultManager = "assistant",
+                    )
+                    androidx.compose.foundation.lazy.LazyColumn {
+                        if (bindings != null) healthReadOnlyHistoryItems(bindings)
+                    }
+                }
+            }
+        }
+        composeView.setContent(content)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("Morning glass").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Pick Strength so the saved export dataset differs from the controller default Intake.
+        rule.onNodeWithText("Strength").performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("Bench Press").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Open the SAF picker; leave the result pending while the Activity is recreated.
+        rule.onNodeWithTag("health-records-export").performClick()
+        rule.waitForIdle()
+        val launcherKey = registry.launcherKey()
+        val savedState = saveableState.performSave()
+
+        // Dispose the composition (launcher unregisters), seed the pending result, restore the
+        // saveable state, then recompose. The new launcher receives the result during registration,
+        // before the post-restore LaunchedEffect binds scope.
+        composeView.setContent { }
+        rule.waitForIdle()
+        registry.seedPendingResult(launcherKey, android.net.Uri.fromFile(outFile))
+        saveableState = androidx.compose.runtime.saveable.SaveableStateRegistry(savedState) { true }
+        composeView.setContent(content)
+        rule.waitForIdle()
+        return RestoredExportFixture(api, outFile)
+    }
+
+    private fun exportStatusText(): String =
+        rule.onAllNodesWithTag("health-records-export-status").fetchSemanticsNodes().joinToString("") { node ->
+            node.config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString("") { text -> text.text }
+        }
+
+    @Test fun pendingExportResultRedeliveredBeforeScopeBindExportsChosenDatasetAndShowsSaved() {
+        val (api, outFile) = deliverPendingExportAfterRestoration(failExport = false)
+        rule.waitUntil(5_000) { api.exportQueries.isNotEmpty() }
+        assertEquals(HealthHistoryDataset.Strength, api.exportQueries.single().first)
+        rule.waitUntil(5_000) { exportStatusText().contains("Saved") }
+        assertTrue(outFile.readText(Charsets.UTF_8).contains("\"dataset\":\"strength\""))
+    }
+
+    @Test fun pendingExportFailureRedeliveredBeforeScopeBindShowsErrorInsteadOfSilentDrop() {
+        val (api, _) = deliverPendingExportAfterRestoration(failExport = true)
+        rule.waitUntil(5_000) { api.exportQueries.isNotEmpty() }
+        rule.waitUntil(5_000) { exportStatusText().contains("Couldn't export records") }
+        assertEquals(HealthHistoryDataset.Strength, api.exportQueries.single().first)
     }
 }

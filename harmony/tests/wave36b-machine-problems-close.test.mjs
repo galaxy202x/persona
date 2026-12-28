@@ -104,6 +104,7 @@ const { HttpFailure } = await import('../entry/src/main/ets/platform/HubTranspor
 const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
 const { SessionArchive } = await import('../entry/src/main/ets/models/SessionArchive.ets');
 const { AgentWorkspace } = await import('../entry/src/main/ets/models/AgentWorkspace.ets');
+const { WorktreeActions } = await import('../entry/src/main/ets/models/WorktreeActions.ets');
 const { DemoRepository } = await import('../entry/src/main/ets/models/DemoRepository.ets');
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const { AgentViewCore } = await import('../entry/src/main/ets/models/AgentViews.ets');
@@ -463,6 +464,7 @@ test('5. HubRepository preserves 409 flat fields and sends terminal_token; Agent
   let listCalls = 0;
   const fakeClient = {
     profile: { id: 'h1', manager: 'm1', name: 'Hub' },
+    viewerRole: 'full',
     managers: [],
     features: [],
     connected: true,
@@ -617,5 +619,114 @@ test('8. MachineLimitSheet and problem/close UI wiring satisfy 4-Morph, a11y, ze
   assert.match(agentListSrc, /agents\.close\.occupied\.note/);
   assert.match(agentListSrc, /private async executeQuickClose[\s\S]*trError\(refusalMsg\)/);
   assert.match(agentListSrc, /private async submitWorktreeCleanup[\s\S]*trError\(plainMsg\)/);
-  assert.match(agentListSrc, /private async runAgentBatchArchive[\s\S]*presentOccupiedCloseOffer\(firstOfferRow, firstOffer\)[\s\S]*toastCenter\.error\(firstError\)/);
+  const batch = agentListSrc.slice(agentListSrc.indexOf('private confirmAgentBatchArchive('), agentListSrc.indexOf('private confirmAgentBatchInterrupt('));
+  assert.doesNotMatch(batch, /presentOccupiedCloseOffer|terminalCloseOfferFor|\.workspace\.(canClose|close)\(/);
+  assert.match(batch, /\.workspace\.prepareArchiveBatch\([\s\S]*await batch\.run\(\)/);
+  assert.match(batch, /toastCenter\.success\(message, tr\('undo'\)[\s\S]*undoAgentBatchArchive\(undo\)/);
+  assert.match(batch, /toastCenter\.error\(trError\(receipt\.error\)\)/);
+});
+
+test('9. Real HubRepository journaled removeAgentWorktree revalidates checkout inside post-journal prepare hook and rejects negative receipts', async () => {
+  const events = [];
+  let checkoutChanged = false;
+  let removeReply = { removed: true, branch_deleted: true };
+
+  const transport = {
+    async request(path, method) {
+      events.push('transport:' + method + ':' + path);
+      return JSON.stringify(removeReply);
+    },
+    close() {}
+  };
+  const repo = new HubRepository(
+    { hubId: 'h1', managerId: 'm1', baseUrl: 'https://hub.example/' },
+    undefined,
+    () => {},
+    'm1',
+    transport
+  );
+  const finished = [];
+  repo.mutations = {
+    async begin(path, method) {
+      events.push('journal:begin:' + method + ':' + path);
+      // Simulate checkout mutating asynchronously while journal admission runs.
+      checkoutChanged = true;
+      return { id: 'op-1', state: 'pending' };
+    },
+    async finish(record, state) {
+      record.state = state;
+      finished.push(state);
+      events.push('journal:finish:' + state);
+    }
+  };
+  const owner = {
+    connected: true,
+    connectionGeneration: () => 1,
+    scope: () => 'h1:m1',
+    pairingRevision: () => 1,
+    owns: (g, s) => g === 1 && s === 'h1:m1',
+    repo: () => repo
+  };
+
+  // Case 1: checkout mutates during async mutations.begin -> prepare catches it before transport and marks journal failed.
+  await assert.rejects(
+    WorktreeActions.removeAgentWorktree(owner, 'mac-1', '/sample/tree', 'herdr', true, true, 0, 0, () => true, async () => {
+      events.push('prepare:recheck');
+      return !checkoutChanged;
+    }),
+    /request_updated/
+  );
+  assert.deepEqual(events, [
+    'journal:begin:POST:/api/v1/machines/mac-1/worktree/remove',
+    'prepare:recheck',
+    'journal:finish:failed'
+  ], 'post-journal prepare must run after mutations.begin and abort before transport');
+
+  // Case 2: transient offline error inside prepare preserves Error("offline") while still marking journal failed.
+  events.length = 0;
+  await assert.rejects(
+    WorktreeActions.removeAgentWorktree(owner, 'mac-1', '/sample/tree', 'herdr', true, false, 0, 0, () => true, async () => {
+      events.push('prepare:offline');
+      throw new Error('offline');
+    }),
+    /offline/
+  );
+  assert.deepEqual(events, [
+    'journal:begin:POST:/api/v1/machines/mac-1/worktree/remove',
+    'prepare:offline',
+    'journal:finish:failed'
+  ]);
+
+  // Case 3: negative removal receipt ({ removed: false }) fails closed through real HubRepository.acknowledged.
+  events.length = 0;
+  removeReply = { removed: false, branch_deleted: false };
+  await assert.rejects(
+    WorktreeActions.removeAgentWorktree(owner, 'mac-1', '/sample/tree', 'herdr', true, false, 0, 0, () => true, async () => {
+      events.push('prepare:ok');
+      return true;
+    }),
+    /result_unknown/
+  );
+  assert.deepEqual(events, [
+    'journal:begin:POST:/api/v1/machines/mac-1/worktree/remove',
+    'prepare:ok',
+    'transport:POST:/api/v1/machines/mac-1/worktree/remove',
+    'journal:finish:unknown'
+  ]);
+
+  // Case 4: positive receipt ({ removed: true }) marks journal done and parses result.
+  events.length = 0;
+  removeReply = { removed: true, branch_deleted: true };
+  const removed = await WorktreeActions.removeAgentWorktree(owner, 'mac-1', '/sample/tree', 'herdr', true, false, 0, 0, () => true, async () => {
+    events.push('prepare:ok');
+    return true;
+  });
+  assert.equal(removed.removed, true);
+  assert.equal(removed.branch_deleted, true);
+  assert.deepEqual(events, [
+    'journal:begin:POST:/api/v1/machines/mac-1/worktree/remove',
+    'prepare:ok',
+    'transport:POST:/api/v1/machines/mac-1/worktree/remove',
+    'journal:finish:done'
+  ]);
 });

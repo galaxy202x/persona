@@ -11,6 +11,7 @@ registerHooks({
       if (specifier === './HubRepository') return { url: 'persona-session:repository', shortCircuit: true };
       if (specifier === '../platform/HubTransport') return { url: 'persona-session:transport', shortCircuit: true };
       if (specifier === '../core/FilePermissions') return { url: new URL('../core/FilePermissions.ts', context.parentURL).href, shortCircuit: true };
+      if (specifier === '../core/OperationSlot') return { url: new URL('../core/OperationSlot.ts', context.parentURL).href, shortCircuit: true };
       if (specifier === '../core/TerminalFit') return { url: new URL('../core/TerminalFit.ts', context.parentURL).href, shortCircuit: true };
       if (specifier === '../core/RemoteFileEdit') return { url: new URL('../core/RemoteFileEdit.ts', context.parentURL).href, shortCircuit: true };
       if (specifier === '../core/FileArchive') return { url: new URL('../core/FileArchive.ts', context.parentURL).href, shortCircuit: true };
@@ -390,6 +391,395 @@ test('dev preview opens the authorized native stream without putting the Hub tok
   assert.equal(state.previewStream.path, '/api/v1/machines/m1/preview/connect?port=5173&path=%2Fguide&w=390&h=844&dpr=1&mobile=1');
   assert.equal(state.previewStream.path.includes('token'), false);
   workspace.hide();
+});
+
+// Drain the asynchronous repository callbacks without advancing mocked poll timers.
+const flushSessionCallbacks = () => new Promise(resolve => setImmediate(resolve));
+
+async function previewFixture(t) {
+  const context = fixture(t);
+  context.state.handle = call => call.path.includes('/preview/servers?') ? {
+    servers: [{name: 'web', port: 5173, command: ['npm', 'run', 'dev'], cwd: '/repo', listening: false}]
+  } : undefined;
+  context.workspace.selectTab(4);
+  await flushSessionCallbacks();
+  assert.equal(context.workspace.previewServers[0].port, 5173);
+  return context;
+}
+
+test('B44 late port admission cannot redirect input intended for the new preview to the old server', async t => {
+  const { workspace, state } = await previewFixture(t);
+  const portA = Promise.withResolvers();
+  state.handle = call => call.path.endsWith('/ports/5173/open') ? portA.promise : undefined;
+  const old = workspace.openPreview(5173, '/old', 'first');
+  assert.ok(state.calls.some(call => call.path.endsWith('/ports/5173/open')));
+  assert.equal(await workspace.openPreview(8080, '/next', 'second'), true);
+  const next = state.previewStream;
+  portA.resolve({ok: true});
+  await old;
+  const action = {t: 'nav', url: '/next/guide'};
+  assert.equal(workspace.sendPreviewAction(action, workspace.currentRevision(), workspace.currentTarget()), true);
+  assert.deepEqual(next.sent.map(packet => JSON.parse(packet)), [action]);
+  assert.equal(state.previewStream, next);
+  assert.equal(workspace.previewPort, 8080);
+});
+
+test('B44 rejecting an old preview stream handshake cannot close the newer live stream', async t => {
+  const { workspace, state, repository } = await previewFixture(t);
+  const connecting = Promise.withResolvers(), handshake = Promise.withResolvers();
+  const open = repository.transport.stream;
+  repository.transport.stream = path => {
+    const stream = open(path);
+    if (path.includes('port=5173&')) stream.connect = () => { connecting.resolve(); return handshake.promise; };
+    return stream;
+  };
+  const old = workspace.openPreview(5173, '/old', 'first');
+  await connecting.promise;
+  assert.equal(await workspace.openPreview(8080, '/next', 'second'), true);
+  const next = state.previewStream;
+  handshake.reject(new Error('closed'));
+  await old;
+  assert.deepEqual([next.closed, workspace.previewState, workspace.previewError], [false, 'live', '']);
+  assert.equal(workspace.sendPreviewAction({t: 'back'}, workspace.currentRevision(), workspace.currentTarget()), true);
+});
+
+test('B44 cancelling a preview while its port is opening prevents a delayed stream resurrection', async t => {
+  const { workspace, state } = await previewFixture(t);
+  const pending = Promise.withResolvers();
+  state.handle = call => call.path.endsWith('/ports/5173/open') ? pending.promise : undefined;
+  const opening = workspace.openPreview(5173, '/', 'web');
+  workspace.closePreview();
+  pending.resolve({ok: true});
+  await opening;
+  assert.equal(workspace.previewState, 'idle');
+  assert.equal(state.previewStream, undefined);
+});
+
+test('B44 overdue failed server poll leaves starting at the 90 second deadline and stops retries', async t => {
+  const { workspace, state } = await previewFixture(t);
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 1000});
+  let polls = 0;
+  state.handle = call => {
+    if (call.path.includes('/preview/servers?')) { polls++; throw new Error('offline'); }
+  };
+  assert.equal(await workspace.startPreview('web'), true);
+  for (let tick = 0; tick < 60; tick++) {
+    t.mock.timers.tick(1500);
+    await flushSessionCallbacks();
+  }
+  assert.ok(polls > 0);
+  assert.deepEqual([workspace.previewState, workspace.previewError, workspace.previewStartingName], ['failed', 'preview_start_slow', '']);
+  const stopped = polls;
+  t.mock.timers.tick(3000);
+  await flushSessionCallbacks();
+  assert.equal(polls, stopped);
+});
+
+test('B44 a rejected earlier start cannot replace a newer direct preview with an error', async t => {
+  const { workspace, state } = await previewFixture(t);
+  const pending = Promise.withResolvers();
+  state.handle = call => call.path.endsWith('/preview/start') ? pending.promise : undefined;
+  const old = workspace.startPreview('web');
+  assert.equal(await workspace.openPreview(8080, '/next', 'second'), true);
+  pending.reject(new Error('offline'));
+  await old;
+  assert.deepEqual([workspace.previewState, workspace.previewError, workspace.previewStartingName], ['live', '', '']);
+});
+
+test('B44 the view cannot display a superseded port error after opening another preview', async t => {
+  const {workspace, state} = await previewFixture(t);
+  const source = readFileSync(new URL('../entry/src/main/ets/components/SessionTools.ets', import.meta.url), 'utf8');
+  const handler = source.slice(source.indexOf('  private openReadyPreview('), source.indexOf('  private previewAction('));
+  const page = new (Function('return ' + stripTypeScriptTypes('class Preview {\n' + handler + '\n}'))())();
+  Object.assign(page, {workspace, transferError: '', errorText: error => error.message});
+  const portA = Promise.withResolvers();
+  state.handle = call => call.path.endsWith('/ports/5173/open') ? portA.promise : undefined;
+  page.openReadyPreview({port: 5173, name: 'first', url: 'http://localhost:5173/original'});
+  page.openReadyPreview({port: 8080, name: 'next', url: 'http://localhost:8080/next'});
+  await flushSessionCallbacks();
+  assert.equal(workspace.previewState, 'live');
+  portA.reject(new Error('offline'));
+  await flushSessionCallbacks();
+  assert.equal(page.transferError, '');
+  assert.equal(page.previewPathDraft, '/next');
+  assert.equal(workspace.previewState, 'live');
+});
+
+test('B44 an outstanding server poll cannot outlive the deadline or revive an expired preview', async t => {
+  const {workspace, state} = await previewFixture(t);
+  const poll = Promise.withResolvers();
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 1000});
+  state.handle = call => call.path.includes('/preview/servers?') ? poll.promise : undefined;
+  assert.equal(await workspace.startPreview('web'), true);
+  t.mock.timers.tick(1500);
+  await flushSessionCallbacks();
+  t.mock.timers.tick(88500);
+  const expired = [workspace.previewState, workspace.previewError];
+  poll.resolve({servers: [{name: 'web', port: 5173, listening: true}]});
+  await flushSessionCallbacks();
+  assert.deepEqual(expired, ['failed', 'preview_start_slow']);
+  assert.equal(state.previewStream, undefined);
+  assert.equal(workspace.previewState, 'failed');
+});
+
+test('B44 a late preview server list cannot undo the latest refresh', async t => {
+  const {workspace, state} = await previewFixture(t);
+  const earlier = Promise.withResolvers();
+  state.handle = call => call.path.includes('/preview/servers?') ? earlier.promise : undefined;
+  const stale = workspace.loadPreviewServers();
+  state.handle = call => call.path.includes('/preview/servers?') ? {servers: [{name: 'next', port: 8080}]} : undefined;
+  await workspace.loadPreviewServers();
+  earlier.resolve({servers: [{name: 'old', port: 5173}]});
+  await stale;
+  assert.deepEqual(workspace.previewServers.map(server => server.name), ['next']);
+});
+
+test('B44 a start confirmation for an older server list cannot authorize a changed command under the same name', async t => {
+  const {workspace, state, client} = await previewFixture(t);
+  const source = readFileSync(new URL('../entry/src/main/ets/components/SessionTools.ets', import.meta.url), 'utf8');
+  const handlers = source.slice(source.indexOf('  private previewCommandWord('), source.indexOf('  private openReadyPreview('));
+  const page = new (Function('tr', 'return ' + stripTypeScriptTypes('class Preview {\n' + handlers + '\n}'))(key => key))();
+  let dialog;
+  Object.assign(page, {workspace, model: client, transferError: '',
+    getUIContext: () => ({showAlertDialog: options => { dialog = options; }})});
+  page.confirmStartPreview(workspace.previewServers[0]);
+  assert.match(dialog.message, /npm run dev/);
+  state.handle = call => call.path.includes('/preview/servers?') ?
+    {servers: [{name: 'web', port: 5173, command: ['npm', 'run', 'preview']}]} : undefined;
+  await workspace.loadPreviewServers();
+  dialog.secondaryButton.action();
+  await flushSessionCallbacks();
+  assert.equal(state.calls.filter(call => call.path.endsWith('/preview/start')).length, 0);
+  assert.equal(page.transferError, 'request_updated');
+});
+
+test('a current preview launch can poll, become live and stay live through the old deadline', async t => {
+  const {workspace, state} = await previewFixture(t);
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 1000});
+  assert.equal(await workspace.startPreview('web'), true);
+  state.handle = undefined;
+  t.mock.timers.tick(1500);
+  await flushSessionCallbacks();
+  assert.equal(workspace.previewState, 'live');
+  t.mock.timers.tick(90000);
+  await flushSessionCallbacks();
+  assert.equal(state.previewStream.closed, false);
+  assert.equal(workspace.previewState, 'live');
+});
+
+const zipReply = {path: '/repo/example.zip', name: 'example.zip', size: 123, files: 1};
+
+test('B48 session returning from another tab after a ZIP completes must allow another archive', async t => {
+  const zip = Promise.withResolvers();
+  const {workspace, state} = fixture(t, {
+    features: ['file_zip'], handle: call => call.path.endsWith('/files/zip') ? zip.promise : undefined
+  });
+  assert.equal(workspace.canZipFiles(), true);
+  const creating = workspace.zipFiles(['/repo/notes.txt']);
+  assert.ok(state.calls.some(call => call.path.endsWith('/files/zip')));
+  workspace.selectTab(1);
+  zip.resolve(zipReply);
+  await creating;
+  workspace.selectTab(0);
+  assert.equal(workspace.canZipFiles(), true);
+  assert.equal(workspace.fileOperationBusy, false);
+});
+
+test('B48 session a failed ZIP during disconnection cannot disable archiving after reconnect', async t => {
+  const zip = Promise.withResolvers();
+  const {workspace, client} = fixture(t, {
+    features: ['file_zip'], handle: call => call.path.endsWith('/files/zip') ? zip.promise : undefined
+  });
+  const creating = workspace.zipFiles(['/repo/notes.txt']);
+  assert.equal(workspace.fileOperationBusy, true);
+  client.connected = false;
+  workspace.onDisconnected();
+  zip.reject(new HttpFailure(400, 'failed'));
+  await creating;
+  client.connected = true;
+  workspace.onConnected();
+  assert.equal(workspace.canZipFiles(), true);
+  assert.equal(workspace.fileOperationBusy, false);
+});
+
+test('B48 session a late archive status poll cannot regress a completed ZIP to running', async t => {
+  const zip = Promise.withResolvers(), status = Promise.withResolvers();
+  const {workspace, state} = fixture(t, {
+    features: ['file_zip'], handle: call => call.path.endsWith('/files/zip') ? zip.promise :
+      call.path.includes('/files/operations/') ? status.promise : undefined
+  });
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const creating = workspace.zipFiles(['/repo/notes.txt']);
+  const id = workspace.fileOperation.id;
+  t.mock.timers.tick(650);
+  await flushSessionCallbacks();
+  assert.ok(state.calls.some(call => call.path.endsWith('/files/operations/' + id)));
+  zip.resolve(zipReply);
+  await creating;
+  assert.equal(workspace.fileOperation.state, 'done');
+  status.resolve({id, kind: 'zip', state: 'running', files_done: 0, files_total: 1});
+  await flushSessionCallbacks();
+  assert.equal(workspace.fileOperation.state, 'done');
+});
+
+test('B48 session a superseded ZIP cannot finish a newer archive or cancel its progress timer', async t => {
+  const old = Promise.withResolvers(), next = Promise.withResolvers();
+  let started = 0;
+  const {workspace, state} = fixture(t, {
+    features: ['file_zip'], handle: call => call.path.endsWith('/files/zip') ? (++started === 1 ? old.promise : next.promise) : undefined
+  });
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const first = workspace.zipFiles(['/repo/a.txt']);
+  workspace.selectTab(1);
+  workspace.selectTab(0);
+  const second = workspace.zipFiles(['/repo/b.txt']);
+  const currentId = workspace.fileOperation.id;
+  old.resolve(zipReply);
+  await first;
+  assert.equal(started, 2);
+  assert.equal(workspace.fileOperationBusy, true);
+  assert.equal(workspace.fileOperation.id, currentId);
+  assert.equal(workspace.fileOperation.state, 'running');
+  t.mock.timers.tick(650);
+  await flushSessionCallbacks();
+  assert.deepEqual(state.calls.filter(call => call.path.includes('/files/operations/')).map(call => call.path),
+    ['/api/v1/machines/m1/files/operations/' + currentId]);
+  next.resolve(zipReply);
+  await second;
+  assert.equal(workspace.fileOperationBusy, false);
+});
+
+test('B48 session an unresolved ZIP receipt blocks another write until the journal clears it', async t => {
+  const {workspace, state} = fixture(t, {
+    features: ['file_zip'], handle: call => {
+      if (call.path.endsWith('/files/zip')) throw new HttpFailure(0, 'result_unknown', true);
+    }
+  });
+  await workspace.zipFiles(['/repo/notes.txt']);
+  assert.equal(workspace.fileOperationBusy, false);
+  assert.equal(workspace.canZipFiles(), false);
+  await workspace.zipFiles(['/repo/notes.txt']);
+  assert.equal(state.calls.filter(call => call.path.endsWith('/files/zip')).length, 1);
+  state.blocked = [];
+  assert.equal(workspace.canZipFiles(), true);
+});
+
+test('B48 session returning from an old archive picker after switching tabs cannot write bytes or clear a new selection', async t => {
+  const {workspace, repository} = fixture(t, {
+    features: ['file_zip'], handle: call => call.path.endsWith('/files/zip') ? zipReply : undefined
+  });
+  repository.transport.requestBytes = async () => ({data: new ArrayBuffer(123), contentType: 'application/zip'});
+  const pending = Promise.withResolvers(), picking = Promise.withResolvers(), writes = [];
+  const picker = {DocumentSaveOptions: class {}, DocumentViewPicker: class {
+    save() { picking.resolve(); return pending.promise; }
+  }};
+  const fileIo = {OpenMode: {READ_WRITE: 1}, openSync: () => ({fd: 1}), closeSync() {},
+    writeSync: (_fd, data) => { writes.push(data.byteLength); return data.byteLength; }};
+  const source = readFileSync(new URL('../entry/src/main/ets/components/SessionTools.ets', import.meta.url), 'utf8');
+  const handler = source.slice(source.indexOf('  private async saveDownloadZip('), source.indexOf('  private confirmFileEdit('));
+  const Page = Function('picker', 'fileIo', 'Haptics', 'defaultZipFileName',
+    'return ' + stripTypeScriptTypes('class View {\n' + handler + '\n}'))(picker, fileIo, {success() {}}, () => 'example.zip');
+  const page = Object.assign(new Page(), {workspace, pickerBusy: false, transferError: '', uiContext() {}, errorText: e => e.message});
+  const saving = page.saveDownloadZip(['/repo/notes.txt']);
+  await picking.promise;
+  workspace.selectTab(1);
+  workspace.selectTab(0);
+  page.selectedFilePaths = ['/repo/new.txt'];
+  pending.resolve(['memory://test-output']);
+  await saving;
+  assert.deepEqual(writes, []);
+  assert.deepEqual(page.selectedFilePaths, ['/repo/new.txt']);
+  assert.equal(page.transferError, '');
+});
+
+test('B48 session a document chosen for one session never uploads into a rebound workspace', async t => {
+  const {workspace, state, client} = fixture(t);
+  const pending = Promise.withResolvers(), reads = [];
+  const picker = {DocumentSelectOptions: class {}, DocumentViewPicker: class { select() { return pending.promise; } }};
+  const source = readFileSync(new URL('../entry/src/main/ets/components/SessionTools.ets', import.meta.url), 'utf8');
+  const handler = source.slice(source.indexOf('  private async pickUpload('), source.indexOf('  private readPickedFile('));
+  const Page = Function('picker', 'return ' + stripTypeScriptTypes('class View {\n' + handler + '\n}'))(picker);
+  const page = Object.assign(new Page(), {workspace, transferError: '', uiContext() {}, errorText: e => e.message,
+    readPickedFile: uri => { reads.push(uri); return {name: 'notes.txt', data: new ArrayBuffer(1)}; }});
+  assert.equal(workspace.canUploadFiles(), true);
+  const uploading = page.pickUpload();
+  state.handle = call => call.path.includes('/fs?') ? {path: '/other', entries: []} : undefined;
+  client.selected = session('s2', {cwd: '/other'});
+  workspace.bind(client);
+  workspace.show();
+  await flushSessionCallbacks();
+  assert.equal(workspace.currentPath, '/other');
+  pending.resolve(['memory://notes.txt']);
+  await uploading;
+  assert.deepEqual(state.uploads.map(call => call.path), []);
+  assert.deepEqual(reads, []);
+  await page.pickUpload();
+  assert.equal(state.uploads.length, 1);
+  assert.match(state.uploads[0].path, /dir=%2Fother/);
+  assert.deepEqual(reads, ['memory://notes.txt']);
+});
+
+test('B48 session a stale individual file save cannot replace feedback from the current tab', async t => {
+  const {workspace, repository} = fixture(t);
+  workspace.selectedFile = '/repo/notes.txt';
+  repository.transport.requestBytes = async () => ({data: new ArrayBuffer(1), contentType: 'text/plain'});
+  const pending = Promise.withResolvers(), picking = Promise.withResolvers();
+  const picker = {DocumentSaveOptions: class {}, DocumentViewPicker: class {
+    save() { picking.resolve(); return pending.promise; }
+  }};
+  const source = readFileSync(new URL('../entry/src/main/ets/components/SessionTools.ets', import.meta.url), 'utf8');
+  const handler = source.slice(source.indexOf('  private async saveDownload('), source.indexOf('  private sizeText('));
+  const Page = Function('picker', 'return ' + stripTypeScriptTypes('class View {\n' + handler + '\n}'))(picker);
+  const page = Object.assign(new Page(), {workspace, transferError: '', uiContext() {}, fileOpen: true, errorText: e => e.message});
+  const saving = page.saveDownload();
+  await picking.promise;
+  workspace.selectTab(1);
+  page.transferError = 'newer';
+  pending.resolve(['memory://new-file']);
+  await saving;
+  assert.equal(page.transferError, 'newer');
+});
+
+function fittedPollFixture(t) {
+  const original = Promise.withResolvers(), refreshed = Promise.withResolvers();
+  let reads = 0;
+  const {workspace} = fixture(t, {
+    features: ['terminal_stream', 'terminal_control', 'terminal_fit'],
+    handle: call => call.path.includes('/screen?') ? (++reads === 1 ? original.promise : refreshed.promise) : undefined
+  });
+  const fit = () => {
+    workspace.setTerminalControl(true);
+    workspace.onEvent({type: 'terminal_control', machine_id: 'm1', session_id: 's1', state: 'fitted'});
+  };
+  workspace.selectTab(2);
+  workspace.setTerminalRenderVisible(true);
+  fit();
+  assert.equal(reads, 1);
+  return {workspace, original, refreshed, fit, reads: () => reads};
+}
+
+test('B48 session a screen reply during released control cannot strand the next fitted poll', async t => {
+  const {workspace, original, refreshed, fit, reads} = fittedPollFixture(t);
+  workspace.setTerminalControl(false);
+  original.resolve({text: 'stale'});
+  await flushSessionCallbacks();
+  fit();
+  refreshed.resolve({text: 'fresh'});
+  await flushSessionCallbacks();
+  assert.equal(reads(), 2);
+  assert.equal(workspace.terminalText, 'fresh');
+});
+
+test('B48 session a fitted control round trip fences delayed screen text from the earlier grant', async t => {
+  const {workspace, original, refreshed, fit, reads} = fittedPollFixture(t);
+  workspace.setTerminalControl(false);
+  fit();
+  refreshed.resolve({text: 'fresh'});
+  await flushSessionCallbacks();
+  original.resolve({text: 'stale'});
+  await flushSessionCallbacks();
+  assert.equal(workspace.terminalText, 'fresh');
+  assert.equal(reads(), 2);
 });
 
 test('file transfer follows late capabilities of the captured connection and immediately revokes them',async(t)=>{
@@ -925,4 +1315,371 @@ test('patchLines resets hunk numbering across diff --cc / diff --combined bounda
       ['meta', '', '', '+++ b/third.ts']
     ]
   );
+});
+
+test('saveMachineFileContent revalidates selectedFile and fileReadEpoch after PUT (save A -> open B race)', async (t) => {
+  let resolvePutA;
+  const files = {
+    '/repo/a.txt': { name: 'a.txt', text: 'content A v1', size: 12, mime: 'text/plain', revision: 'rev-a1', mtime: '2026-12-28T10:00:00Z', sha256: 'sha-a1' },
+    '/repo/b.txt': { name: 'b.txt', text: 'content B v1', size: 12, mime: 'text/plain', revision: 'rev-b1', mtime: '2026-12-28T10:01:00Z', sha256: 'sha-b1' },
+  };
+  const { workspace } = fixture(t, {
+    features: ['file_write', 'file_edit'],
+    handle: (call) => {
+      if (call.method === 'GET' && call.path.includes('/file?')) {
+        const match = /path=([^&]+)/.exec(call.path);
+        const p = decodeURIComponent(match[1]);
+        return files[p];
+      }
+      if (call.method === 'PUT' && call.path.endsWith('/files/content')) {
+        return new Promise((resolve) => {
+          resolvePutA = resolve;
+        });
+      }
+      return undefined;
+    },
+  });
+
+  // 1. Open file A and start saving A.
+  await workspace.openFile('/repo/a.txt', 'a.txt');
+  assert.equal(workspace.selectedFile, '/repo/a.txt');
+  assert.equal(workspace.selectedFileText, 'content A v1');
+  const saveAPromise = workspace.saveMachineFileContent('  /repo/a.txt  ', 'content A v2', '2026-12-28T10:00:00Z', 'sha-a1', 'rev-a1');
+  await waitForTurn();
+
+  // 2. While A's PUT is in flight, user opens file B.
+  await workspace.openFile('/repo/b.txt', 'b.txt');
+  assert.equal(workspace.selectedFile, '/repo/b.txt');
+  assert.equal(workspace.selectedFileText, 'content B v1');
+  assert.equal(workspace.selectedFileRevision, 'rev-b1');
+
+  // 3. A's PUT now resolves: selection changed to B, so A settles as request_updated and MUST NOT overwrite B!
+  resolvePutA({ path: '/repo/a.txt', canonical_path: '/repo/a.txt', revision: 'rev-a2', mtime: '2026-12-28T10:02:00Z', sha256: 'sha-a2', size: 12 });
+  const outcomeA = await saveAPromise;
+  assert.equal(outcomeA.ok, false);
+  assert.equal(outcomeA.error, 'request_updated');
+  assert.equal(workspace.selectedFile, '/repo/b.txt');
+  assert.equal(workspace.selectedFileText, 'content B v1', 'saving A must not overwrite B text');
+  assert.equal(workspace.selectedFileRevision, 'rev-b1', 'saving A must not overwrite B revision');
+  assert.equal(workspace.selectedFileMtime, '2026-12-28T10:01:00Z', 'saving A must not overwrite B mtime');
+  assert.equal(workspace.selectedFileSha256, 'sha-b1', 'saving A must not overwrite B sha256');
+
+  // 4a. Same-file reopen race: start saving B, reopen B (newer selectionRevision + fileReadEpoch), then resolve older PUT -> newer read wins!
+  const saveBPromise = workspace.saveMachineFileContent('/repo/b.txt', 'stale B edit', '2026-12-28T10:01:00Z', 'sha-b1', 'rev-b1');
+  await waitForTurn();
+  files['/repo/b.txt'] = { name: 'b.txt', text: 'fresh reloaded B v3', size: 19, mime: 'text/plain', revision: 'rev-b3', mtime: '2026-12-28T10:03:00Z', sha256: 'sha-b3' };
+  await workspace.openFile('/repo/b.txt', 'b.txt');
+  assert.equal(workspace.selectedFileText, 'fresh reloaded B v3');
+
+  resolvePutA({ path: '/repo/b.txt', canonical_path: '/repo/b.txt', revision: 'rev-b2-stale', mtime: '2026-12-28T10:02:30Z', sha256: 'sha-b2-stale', size: 12 });
+  const outcomeB = await saveBPromise;
+  assert.equal(outcomeB.ok, false);
+  assert.equal(outcomeB.error, 'request_updated');
+  assert.equal(workspace.selectedFileText, 'fresh reloaded B v3', 'stale PUT for B must not clobber newer read generation');
+  assert.equal(workspace.selectedFileRevision, 'rev-b3');
+  assert.equal(workspace.selectedFileSha256, 'sha-b3');
+
+  // 4b. In-place reload race (same selectionRevision, newer fileReadEpoch): older PUT must still not overwrite the newer reload!
+  const saveReloadRace = workspace.saveMachineFileContent('/repo/b.txt', 'stale reload edit', '2026-12-28T10:03:00Z', 'sha-b3', 'rev-b3');
+  await waitForTurn();
+  files['/repo/b.txt'] = { name: 'b.txt', text: 'in-place reload B v4', size: 20, mime: 'text/plain', revision: 'rev-b4', mtime: '2026-12-28T10:03:30Z', sha256: 'sha-b4' };
+  assert.equal(await workspace.reloadSelectedFile(), true);
+  assert.equal(workspace.selectedFileText, 'in-place reload B v4');
+  resolvePutA({ path: '/repo/b.txt', canonical_path: '/repo/b.txt', revision: 'rev-b3-stale', mtime: '2026-12-28T10:03:15Z', sha256: 'sha-b3-stale', size: 17 });
+  const outcomeReloadRace = await saveReloadRace;
+  assert.equal(outcomeReloadRace.ok, true);
+  assert.equal(workspace.selectedFileText, 'in-place reload B v4', 'post-PUT fileReadEpoch check must preserve in-place reload');
+  assert.equal(workspace.selectedFileRevision, 'rev-b4');
+  assert.equal(workspace.selectedFileSha256, 'sha-b4');
+
+  // 5. Normal uncontested save with whitespace-padded path still updates active selected file cleanly.
+  const saveCleanP = workspace.saveMachineFileContent('  /repo/b.txt  ', 'clean B v5', '2026-12-28T10:03:30Z', 'sha-b4', 'rev-b4');
+  await waitForTurn();
+  resolvePutA({ path: '/repo/b.txt', canonical_path: '/repo/b.txt', revision: 'rev-b5', mtime: '2026-12-28T10:04:00Z', sha256: 'sha-b5', size: 10 });
+  const cleanRes = await saveCleanP;
+  assert.equal(cleanRes.ok, true);
+  assert.equal(workspace.selectedFileText, 'clean B v5');
+  assert.equal(workspace.selectedFileRevision, 'rev-b5');
+  assert.equal(workspace.selectedFileSha256, 'sha-b5');
+});
+
+// File offsets are byte cursors within one revision, not positions in an evolving path.
+const pagePath = '/repo/settings.txt';
+const prefixPage = { path: pagePath, name: 'settings.txt', revision: 'v1', size: 8,
+  offset: 0, next: 4, truncated: true, text: 'OLD\n', mime: 'text/plain' };
+const tailPage = { ...prefixPage, offset: 4, next: 0, truncated: false, text: 'end\n' };
+async function textReader(t, pages) {
+  const offsets = [], writes = [];
+  const { workspace } = fixture(t, { features: ['file_stream', 'file_edit', 'file_write'], handle(call) {
+    if (call.path.includes('/file?')) {
+      offsets.push(new URL(call.path, 'https://local.invalid').searchParams.get('offset'));
+      const result = pages.shift();
+      if (result instanceof Error) throw result;
+      return result;
+    }
+    if (call.path.endsWith('/files/write')) {
+      writes.push(call.body);
+      return { path: pagePath, revision: 'saved', size: Buffer.byteLength(call.body.text) };
+    }
+  } });
+  await workspace.openFile(pagePath, 'settings.txt');
+  const more = async () => {
+    workspace.loadMoreText();
+    for (let i = 0; i < 10 && workspace.fileReadBusy; i++) await new Promise(setImmediate);
+    assert.equal(workspace.fileReadBusy, false);
+  };
+  return { w: workspace, offsets, writes, more };
+}
+
+for (const [label, start, tail] of [
+  ['the Go 2 MiB line boundary followed by a smaller replacement',
+    { size: (2 << 20) + 32 }, { revision: 'v2', text: 'config=active\n', size: 18 }],
+  ['equal-size replacement', {}, { revision: 'v2', sha256: 'foreign' }],
+  ['version missing on the final page', {}, { revision: undefined }],
+  ['new revision on a previously unversioned stream', { revision: undefined }, {}],
+  ['a path change with an equal revision', {}, { path: '/repo/other.txt' }],
+  ['non-adjacent byte offsets', {}, { offset: 3 }],
+  ['missing server offset on continuation', {}, { offset: undefined }],
+  ['a changed size without a new revision', {}, { size: 7, text: 'end' }],
+  ['a changed modification time', { mtime: 'yesterday' }, { mtime: 'today' }],
+  ['a changed whole-file digest', { sha256: 'original' }, { sha256: 'replacement' }],
+  ['a binary replacement', {}, { text: undefined, data: 'dGVzdA==' }],
+  ['a short tail without a cursor', {}, { text: 'x' }],
+  ['a regressing cursor', {}, { truncated: true, next: 4, text: 'a' }],
+  ['a UTF-16 cursor for a UTF-8 character', {}, { truncated: true, next: 5, text: '中' }]
+]) test('R45 never compose mixed text pages after ' + label, async t => {
+  const initial = { ...prefixPage, ...start };
+  const { w, offsets, writes, more } = await textReader(t, [initial, { ...tailPage, ...tail }]);
+  assert.equal(w.selectedFileText, 'OLD\n');
+  assert.equal(w.fileEditEligibility().editable, false);
+  await more();
+  if (w.fileEditEligibility().editable) {
+    await w.writeQuickFile(pagePath, w.selectedFileText + 'extra\n', false, w.selectedFileRevision);
+  }
+  assert.deepEqual(writes, [], 'mixed text must not be writable under the replacement revision');
+  assert.equal(w.selectedFileText, initial.text);
+  assert.equal(w.selectedFileRevision, initial.revision ?? '');
+  assert.equal(w.selectedFileSize, initial.size);
+  assert.equal(w.fileEditEligibility().editable, false);
+  assert.equal(w.fileError, 'file_changed');
+  assert.equal(w.fileHasMore, false);
+  await more();
+  assert.deepEqual(offsets, ['0', '4']);
+});
+
+test('R45 a failed continuation remains partial until a full reload replaces its content', async t => {
+  const full = { ...prefixPage, text: 'NEW\nend\n', truncated: false, next: 0, revision: 'v2' };
+  const { w, more, offsets } = await textReader(t, [prefixPage, { ...tailPage, revision: 'v2' }, full]);
+  await more();
+  assert.equal(w.fileEditEligibility().editable, false);
+  assert.equal(await w.reloadSelectedFile(), true);
+  assert.equal(w.fileError, '');
+  assert.equal(w.selectedFileText, full.text);
+  assert.equal(w.selectedFileRevision, 'v2');
+  assert.equal(w.fileEditEligibility().editable, true);
+  assert.deepEqual(offsets, ['0', '4', '0']);
+});
+
+test('R45 an unversioned multi-page preview stays readable but is never writable', async t => {
+  const { w, more } = await textReader(t, [prefixPage, tailPage].map(page => ({ ...page, revision: undefined })));
+  await more();
+  assert.equal(w.selectedFileText, 'OLD\nend\n');
+  assert.equal(w.fileHasMore, false);
+  assert.equal(w.fileError, '');
+  assert.equal(w.fileEditEligibility().editable, false);
+});
+
+test('R45 an unversioned full reload must not inherit the last open revision', async t => {
+  const plain = { ...tailPage, offset: 0, size: 4 };
+  const { w } = await textReader(t, [plain, { ...plain, text: 'new\n', revision: undefined }]);
+  assert.equal(await w.reloadSelectedFile(), true);
+  assert.equal(w.selectedFileText, 'new\n');
+  assert.equal(w.selectedFileRevision, '');
+  assert.equal(w.fileEditEligibility().editable, true);
+});
+
+test('R45 validated CRLF and multi-byte text pages remain editable without missing a byte', async t => {
+  const parts = ['\uFEFF中\r\n', '😀', '!\n'];
+  let cursor = 0;
+  const pages = parts.map((text, i) => {
+    const offset = cursor;
+    cursor += Buffer.byteLength(text);
+    return { ...prefixPage, text, size: Buffer.byteLength(parts.join('')), offset,
+      next: i < 2 ? cursor : 0, truncated: i < 2 };
+  });
+  const { w, more, offsets } = await textReader(t, pages);
+  await more();
+  assert.equal(w.fileEditEligibility().editable, false);
+  await more();
+  assert.deepEqual(offsets, ['0', '8', '12']);
+  assert.equal(w.selectedFileText, parts.join(''));
+  assert.equal(w.fileEditEligibility().editable, true);
+  assert.equal(w.fileError, '');
+});
+
+for (const again of [true,false]) test('R45 a late ' + (again ? 'reload' : 'continuation') + ' cannot update a new instance of the same file', async t => {
+  const late = Promise.withResolvers();
+  const plain = { ...tailPage, offset: 0, size: 4 };
+  const { w } = await textReader(t, [again ? plain : prefixPage, late.promise, { ...plain, text: 'NEW\n', revision: 'v2' }]);
+  const reload = again ? w.reloadSelectedFile() : w.loadMoreText();
+  w.closeFile();
+  await w.openFile(pagePath, 'settings.txt');
+  late.resolve(again ? plain : tailPage);
+  if (again) assert.equal(await reload, false);
+  await new Promise(setImmediate);
+  assert.equal(w.selectedFileText, 'NEW\n');
+  assert.equal(w.selectedFileRevision, 'v2');
+  assert.equal(w.fileEditEligibility().editable, true);
+});
+
+test('R45 malformed initial page size cannot grant write admission', async t => {
+  const { w } = await textReader(t, [{ ...tailPage, offset: 0, text: 'x' }]);
+  assert.equal(w.fileEditEligibility().editable, false);
+  assert.equal(w.fileError, 'file_changed');
+});
+
+test('R45 file.read omits text on an empty text file, but a directory is not an edit buffer', async t => {
+  const empty = { ...tailPage, offset: 0, size: 0, text: undefined, is_dir: false };
+  const { w } = await textReader(t, [empty, { ...empty, is_dir: true }]);
+  assert.equal(w.selectedFileIsText, true);
+  assert.equal(w.selectedFileText, '');
+  assert.equal(w.fileEditEligibility().editable, true);
+  await w.openFile(pagePath, 'settings.txt');
+  assert.equal(w.fileEditEligibility().editable, false);
+});
+
+test('R45 a transient page error offers a retry at the exact unconsumed byte offset', async t => {
+  const { w, more, offsets } = await textReader(t, [prefixPage, new Error('offline'), tailPage]);
+  await more();
+  assert.equal(w.fileHasMore, true);
+  assert.equal(w.selectedFileText, 'OLD\n');
+  assert.equal(w.fileEditEligibility().editable, false);
+  await more();
+  assert.equal(w.selectedFileText, 'OLD\nend\n');
+  assert.equal(w.fileError, '');
+  assert.deepEqual(offsets, ['0', '4', '4']);
+});
+
+test('R45 a legacy clipped preview without a continuation stays visible but read-only', async t => {
+  const { w } = await textReader(t, [{ ...prefixPage, next: undefined }]);
+  assert.equal(w.selectedFileText, prefixPage.text);
+  assert.equal(w.fileHasMore, false);
+  assert.equal(w.fileEditEligibility().editable, false);
+});
+
+test('R45 the last page of a virtual file can report a previously unknown length', async t => {
+  const { w, more } = await textReader(t, [{ ...prefixPage, size: 0 }, tailPage]);
+  await more();
+  assert.equal(w.selectedFileText, 'OLD\nend\n');
+  assert.equal(w.selectedFileSize, 8);
+  assert.equal(w.fileError, '');
+});
+
+test('R48 writeQuickFile and saveMachineFileContent recheck write permissions at journal dispatch', async t => {
+  for (const kind of ['quick', 'cas']) {
+    const { state, client, workspace } = fixture(t, {
+      features: ['file_edit', 'file_write'],
+      handle(call) {
+        if (call.path.includes('/file?')) {
+          return { name: 'a.txt', path: '/repo/a.txt', text: 'v1', revision: 'r1', mtime: 'm1', sha256: 's1', size: 2, mime: 'text/plain', editable: true };
+        }
+        return undefined;
+      }
+    });
+    await waitForTurn();
+    await workspace.openFile('/repo/a.txt', 'a.txt');
+    state.calls.length = 0;
+
+    // Session becomes read_only while mutation waits in the journal before dispatch.
+    state.beforeDispatch = async () => { client.selected = session('s1', { read_only: true }); };
+    if (kind === 'quick') {
+      const res = await workspace.writeQuickFile('/repo/a.txt', 'v2', false, 'r1', 's1', false);
+      assert.equal(res.ok, false);
+      assert.equal(state.calls.filter(c => c.path.endsWith('/files/write')).length, 0);
+    } else {
+      const res = await workspace.saveMachineFileContent('/repo/a.txt', 'v2', 'm1', 's1', 'r1');
+      assert.equal(res.ok, false);
+      assert.equal(state.calls.filter(c => c.path.endsWith('/files/content')).length, 0);
+    }
+    workspace.hide();
+  }
+});
+
+test('R48 writeQuickFile and saveMachineFileContent recheck file_write feature revocation at dispatch', async t => {
+  for (const kind of ['quick', 'cas']) {
+    const { state, client, workspace } = fixture(t, {
+      features: ['file_edit', 'file_write'],
+      handle(call) {
+        if (call.path.includes('/file?')) {
+          return { name: 'a.txt', path: '/repo/a.txt', text: 'v1', revision: 'r1', mtime: 'm1', sha256: 's1', size: 2, mime: 'text/plain', editable: true };
+        }
+        return undefined;
+      }
+    });
+    await waitForTurn();
+    await workspace.openFile('/repo/a.txt', 'a.txt');
+    state.calls.length = 0;
+
+    state.beforeDispatch = async () => { client.features = []; };
+    if (kind === 'quick') {
+      const res = await workspace.writeQuickFile('/repo/a.txt', 'v2', false, 'r1', 's1', false);
+      assert.equal(res.ok, false);
+      assert.equal(state.calls.filter(c => c.path.endsWith('/files/write')).length, 0);
+    } else {
+      const res = await workspace.saveMachineFileContent('/repo/a.txt', 'v2', 'm1', 's1', 'r1');
+      assert.equal(res.ok, false);
+      assert.equal(state.calls.filter(c => c.path.endsWith('/files/content')).length, 0);
+    }
+    workspace.hide();
+  }
+});
+
+test('R48 same-generation socket replacement revokes text-mode control and fences queued text-mode keys', async t => {
+  const { state, repository, workspace } = fixture(t, { features: ['terminal_control'] });
+  try {
+    workspace.selectTab(2);
+    await waitForTurn();
+    assert.equal(workspace.terminalTextMode, true);
+    workspace.setTerminalControl(true);
+    assert.equal(workspace.terminalControlRequested, true);
+    assert.equal(workspace.terminalControlState, 'active');
+
+    // Queue a text-mode /keys request and replace transport at the same generation while it waits in the journal.
+    const gate = Promise.withResolvers();
+    state.beforeDispatch = async () => gate.promise;
+    const queued = workspace.submitTerminalInput('before-socket-swap');
+    await waitForTurn();
+    repository.transport = { sent: [], send(v) { this.sent.push(v); } };
+    assert.equal(workspace.canControlTerminal(), false);
+    workspace.onConnected();
+    assert.equal(workspace.terminalControlRequested, false);
+    assert.equal(workspace.terminalControlState, 'off');
+    gate.resolve();
+    assert.equal(await queued, false);
+    assert.equal(state.calls.filter(c => c.path.endsWith('/keys')).length, 0);
+  } finally { workspace.hide(); }
+});
+
+test('R48 queued fitted-terminal fallback keys are rejected at dispatch after control revocation or ABA', async t => {
+  const { state, workspace } = fixture(t, { features: ['terminal_stream', 'terminal_control', 'terminal_fit'] });
+  try {
+    workspace.selectTab(2);
+    workspace.setTerminalControl(true);
+    workspace.onEvent({ type: 'terminal_control', machine_id: 'm1', session_id: 's1', state: 'fitted' });
+    await waitForTurn();
+    assert.equal(workspace.canUseFallbackKeys(), true);
+
+    // Control revoked (and even re-granted via ABA) before dispatch must reject the queued fallback key.
+    state.beforeDispatch = () => {
+      workspace.setTerminalControl(false);
+      workspace.setTerminalControl(true);
+      workspace.onEvent({ type: 'terminal_control', machine_id: 'm1', session_id: 's1', state: 'fitted' });
+    };
+    assert.equal(await workspace.sendTerminalFallbackKeys(['enter'], 'stale-fitted-cmd'), false);
+    assert.equal(state.calls.filter(c => c.path.endsWith('/keys')).length, 0);
+
+    // Control stays active -> fallback key dispatches cleanly.
+    assert.equal(await workspace.sendTerminalFallbackKeys(['enter'], 'live-fitted-cmd'), true);
+    assert.equal(state.calls.filter(c => c.path.endsWith('/keys')).length, 1);
+  } finally { workspace.hide(); }
 });

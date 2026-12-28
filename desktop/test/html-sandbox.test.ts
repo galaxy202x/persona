@@ -1089,3 +1089,92 @@ test("closing a single Hub view removes all detached sandbox child views from th
   assert.equal(host.contentView.childViews.length, 0, "no ghost sandbox overlays may remain on host.contentView");
   assert.equal(createdViews.every(v => v.webContents.isDestroyed()), true);
 });
+
+test("dispose tolerates destroyed BrowserWindow webContents getter, onBridgeMessage rejects null/detached/destroyed frames, and failed addChildView cleans up", async t => {
+  const { ipcMain, session, HtmlSandboxController } = await loadSandboxWithStubs(t);
+  const detachedSession = session.fromPartition(HTML_SANDBOX_PARTITION);
+  const hubSession = createFakeSession(true);
+  const emitted: DesktopHtmlSandboxEvent[] = [];
+
+  const win = createFakeMainWindow("https://hub.example/", hubSession);
+  const realWebContents = win.webContents;
+  Object.defineProperty(win, "webContents", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (win.destroyed) throw new TypeError("Object has been destroyed");
+      return realWebContents;
+    },
+  });
+
+  const createdViews: FakeDetachedView[] = [];
+  let failAddChild = false;
+  const origAddChild = win.contentView.addChildView.bind(win.contentView);
+  win.contentView.addChildView = (view: FakeDetachedView) => {
+    if (failAddChild) throw new TypeError("Object has been destroyed");
+    origAddChild(view);
+  };
+
+  const controller = new HtmlSandboxController(win as unknown as BrowserWindow, {
+    getDetachedSession: () => detachedSession as unknown as Session,
+    createView: prefs => {
+      const view = createFakeDetachedView(prefs, detachedSession);
+      createdViews.push(view);
+      return view as unknown as WebContentsView;
+    },
+    onEvent: event => emitted.push(event),
+    ipc: ipcMain as unknown as typeof import("electron").ipcMain,
+  });
+  assert.equal(controller.install().verified, true);
+
+  // 1. If addChildView throws during openDetached, the controller must close and untrack the orphan view.
+  failAddChild = true;
+  const failedOpen = await controller.openDetached({
+    id: "orphan-card",
+    displayMode: "side_panel",
+    html: "<p>fail</p>",
+    nonce: "n-fail",
+    bounds: { x: 0, y: 0, width: 200, height: 200 },
+  });
+  assert.equal(failedOpen.ok, false);
+  assert.equal(createdViews.length, 1);
+  assert.equal(createdViews[0]!.webContents.destroyed, true, "failed addChildView must close the orphan detached WebContents");
+  assert.deepEqual(await controller.updateDetached({ id: "orphan-card", visible: false }), { ok: false, error: "not_found" });
+
+  // 2. Open a live detached view, then verify onBridgeMessage rejects null/detached senderFrame and destroyed sender.
+  failAddChild = false;
+  assert.deepEqual(await controller.openDetached({
+    id: "live-card",
+    displayMode: "side_panel",
+    html: "<p>ok</p>",
+    nonce: "n-live",
+    bounds: { x: 0, y: 0, width: 200, height: 200 },
+  }), { ok: true });
+  const liveView = createdViews[1]!;
+
+  // Simulate both senderFrame and mainFrame being null during frame teardown.
+  const origMainFrame = liveView.webContents.mainFrame;
+  (liveView.webContents as unknown as { mainFrame: unknown }).mainFrame = null;
+  ipcMain.emit("html-sandbox:bridge", { sender: liveView.webContents, senderFrame: null }, { kind: "reply", text: "null-frame" });
+
+  // Simulate detached mainFrame.
+  const detachedFrame = { ...origMainFrame, detached: true };
+  (liveView.webContents as unknown as { mainFrame: unknown }).mainFrame = detachedFrame;
+  ipcMain.emit("html-sandbox:bridge", { sender: liveView.webContents, senderFrame: detachedFrame }, { kind: "reply", text: "detached-frame" });
+
+  // Simulate destroyed sender whose mainFrame getter throws.
+  liveView.webContents.destroyed = true;
+  Object.defineProperty(liveView.webContents, "mainFrame", {
+    configurable: true,
+    get() { throw new TypeError("Object has been destroyed"); },
+  });
+  assert.doesNotThrow(() => {
+    ipcMain.emit("html-sandbox:bridge", { sender: liveView.webContents, senderFrame: origMainFrame }, { kind: "reply", text: "destroyed-sender" });
+  });
+  assert.deepEqual(emitted, [], "null, detached, and destroyed frames must never emit bridge events");
+
+  // 3. Disposing after BrowserWindow is destroyed (where window.webContents throws) must succeed cleanly.
+  win.destroyed = true;
+  assert.doesNotThrow(() => controller.dispose());
+  assert.equal(controller.status().verified, false);
+});

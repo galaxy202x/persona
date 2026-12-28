@@ -19,7 +19,7 @@ vi.hoisted(() => {
   })) as typeof window.matchMedia;
 });
 
-import { initI18n } from "../../../i18n";
+import { initI18n, t } from "../../../i18n";
 import { setPairedToken } from "../../../lib/api";
 import { UI_PLACEMENTS_FEATURE } from "../../../lib/early-contract";
 import { chooseManager, setRosterDefault } from "../../../lib/manager-choice";
@@ -43,6 +43,7 @@ import {
   buildTimelinePreviewProjection,
   resolveTimelineWorkbenchState,
 } from "./background-scene-model";
+import { serverTimelinePlanChangeMeta } from "./adoption-format";
 
 const INSIDE_DEFAULTS = new Set<UIPlacementTimelineClassID>([
   "supervision",
@@ -78,8 +79,10 @@ function makeTimelineSnapshot(opts?: {
   adopted?: boolean;
   overrides?: UIPlacementTimelineBucket[];
   protectedUndo?: PublicPlacements["protected_undo"];
+  catalogIds?: readonly UIPlacementTimelineClassID[];
 }): PublicPlacements {
-  const catalog = UIPLACEMENT_TIMELINE_CLASS_IDS.map((class_id) => ({
+  const catalogIds = opts?.catalogIds ?? UIPLACEMENT_TIMELINE_CLASS_IDS;
+  const catalog = catalogIds.map((class_id) => ({
     class_id,
     hosts: ["web"],
     default_position: INSIDE_DEFAULTS.has(class_id) ? ("inside" as const) : ("outside" as const),
@@ -202,6 +205,69 @@ describe("Background & Timeline independent workbench scene (#37328 Slice 3)", (
     // Two consecutive supervision rows merge under same_class, while distinct classes stay separate groups.
     expect(projected.groups.some((g) => g.classId === "supervision" && g.entries.length === 2)).toBe(true);
     expect(projected.groups.every((g) => g.disclosure === "expanded" && g.style === "card")).toBe(true);
+  });
+
+  it("lists only the server catalog classes and drops retired samples from the preview", () => {
+    // New server catalog: mode_change and compaction_recap are retired; the other 16 classes remain.
+    const retired = new Set<UIPlacementTimelineClassID>(["mode_change", "compaction_recap"]);
+    const catalogIds = UIPLACEMENT_TIMELINE_CLASS_IDS.filter((id) => !retired.has(id));
+    const snap = makeTimelineSnapshot({ catalogIds });
+    const state = resolveTimelineWorkbenchState(snap, uIPlacementScope("web:regular"));
+    expect(state.classes).toHaveLength(16);
+    expect(state.classes.map((item) => item.classId)).not.toContain("mode_change");
+    expect(state.classes.map((item) => item.classId)).not.toContain("compaction_recap");
+
+    const projected = buildTimelinePreviewProjection(state);
+    const previewEntries = [
+      ...projected.groups.flatMap((group) => group.entries),
+      ...projected.outside,
+    ];
+    const previewClasses = previewEntries
+      .map((entry) => entry.input.data?.classId)
+      .filter((id): id is UIPlacementTimelineClassID => Boolean(id));
+    expect(previewClasses).not.toContain("mode_change");
+    expect(previewClasses).not.toContain("compaction_recap");
+    // The retained device handoff marker still demonstrates the divider archetype.
+    expect(previewClasses).toContain("device_handoff");
+  });
+
+  it("labels a recommendation change for a retired class with its localized name, not the class id", () => {
+    // Saved inside choices still produce baseline recommendation changes; the plan row must keep a human name.
+    const change = {
+      key: "timeline:mode_change:position",
+      class_id: "mode_change" as const,
+      write_scope: uIPlacementScope("global"),
+      current: "inside" as const,
+      target: "outside" as const,
+      state: "update" as const,
+    };
+    expect(serverTimelinePlanChangeMeta(change).title).toBe(t("settings-ui-layout.tl_class_mode_change"));
+    expect(serverTimelinePlanChangeMeta(change).title).not.toBe("mode_change");
+
+    const recapChange = {
+      ...change,
+      key: "timeline:compaction_recap:position",
+      class_id: "compaction_recap" as const,
+    };
+    expect(serverTimelinePlanChangeMeta(recapChange).title).toBe(
+      t("settings-ui-layout.tl_class_compaction_recap"),
+    );
+  });
+
+  it("keeps the localized names for retired classes when an older hub still lists them", () => {
+    // The web follows the catalog without client-side filtering, so an old server's 18-class catalog keeps rendering;
+    // names/descriptions stay available even though dedicated preview samples were removed.
+    const snap = makeTimelineSnapshot();
+    const state = resolveTimelineWorkbenchState(snap, uIPlacementScope("web:regular"));
+    expect(state.classes).toHaveLength(UIPLACEMENT_TIMELINE_CLASS_IDS.length);
+    const mode = state.classes.find((item) => item.classId === "mode_change");
+    const compaction = state.classes.find((item) => item.classId === "compaction_recap");
+    expect(mode?.meta?.titleKey).toBe("settings-ui-layout.tl_class_mode_change");
+    expect(compaction?.meta?.titleKey).toBe("settings-ui-layout.tl_class_compaction_recap");
+    expect(t(mode!.meta!.titleKey)).toBe("Mode changes");
+    expect(t(compaction!.meta!.titleKey)).toBe("Context compaction recaps");
+    expect(mode?.meta?.sampleTitleKey).toBeUndefined();
+    expect(compaction?.meta?.sampleTitleKey).toBeUndefined();
   });
 
   it("supports class toggles, scene strategy switches, baseline adoption, protected undo, scope switching, and isolated assistant behavior writes", async () => {
@@ -500,7 +566,7 @@ describe("Background & Timeline independent workbench scene (#37328 Slice 3)", (
     expect(host.querySelector('[data-testid="uil-timeline-preview-protected-row"][data-lock-reason="pending"] .uil-tl-chat-approval-actions')).not.toBeNull();
     expect(host.querySelector('[data-testid="uil-timeline-preview-protected-row"][data-lock-reason="failure_or_alert"].uil-tl-chat-alert')).not.toBeNull();
     expect(host.querySelector('[data-testid="uil-timeline-preview-outside-row"][data-preview-class="today_briefing"]')?.getAttribute("data-outside-archetype")).toBe("card");
-    expect(host.querySelector('[data-testid="uil-timeline-preview-outside-row"][data-preview-class="compaction_recap"]')?.getAttribute("data-outside-archetype")).toBe("divider");
+    expect(host.querySelector('[data-testid="uil-timeline-preview-outside-row"][data-preview-class="device_handoff"]')?.getAttribute("data-outside-archetype")).toBe("divider");
 
     // 3. Expandable protected rules disclosure starts collapsed and opens on click.
     const protectedToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-timeline-protected-toggle"]')!;

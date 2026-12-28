@@ -1,6 +1,7 @@
 package transcripttext
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -16,8 +17,18 @@ import (
 // A task notice is tied to its task when the assistant's report names one open task by that title. A reply's language
 // (text_lang) comes from the node with the item and passes through unchanged.
 func Project(items []proto.Item, lang i18n.Lang, taskByTitle func(string) string) []proto.Item {
+	if slices.ContainsFunc(items, transcript.IsRefusedNotice) {
+		items = slices.Clone(items) // the machine's own page stays as it was read
+	}
 	for i := range items {
 		it := &items[i]
+		if transcript.IsRefusedNotice(*it) {
+			// A notice would go into the work between two messages. This line is drawn where a message would be, as all of Persona's are.
+			in := &proto.Injected{Kind: proto.InjectedSystem, State: "refused", Line: it.Text}
+			in.Line = Line(lang, in)
+			it.Role, it.Kind, it.Text, it.Queued, it.Injected = "user", proto.KindText, in.Line, true, in
+			continue
+		}
 		explicitSupervisionSource := it.Source != nil && it.Source.Kind == proto.SourceSupervision
 		it.Source = prompts.ItemSource(*it)
 		if it.Source != nil && it.Source.Kind == proto.SourceScheduledTask {
@@ -105,7 +116,7 @@ func Line(l i18n.Lang, in *proto.Injected) string {
 			return i18n.T(l, "injected.inbox_update", args)
 		case "ask_answered":
 			return i18n.T(l, "injected.ask_answered", args)
-		case "ask_expired", "ask_closed", "ask_todo_answered", "ask_todo_defaulted", "ask_todo_dropped", "answer_again", "restart_continued":
+		case "ask_expired", "ask_closed", "ask_todo_answered", "ask_todo_defaulted", "ask_todo_dropped", "answer_again", "restart_continued", "refused":
 			return i18n.T(l, "injected."+in.State)
 		}
 		if in.State == "lost_tasks" {

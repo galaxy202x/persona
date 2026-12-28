@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/routeowner"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -23,6 +24,9 @@ func (h *Hub) taskWriteRelay(pattern string) http.HandlerFunc {
 		}
 		if (inbox && !targets[0].inbox) || (decisionLater && !targets[0].decisionLater) {
 			writeErrCode(w, http.StatusConflict, assistantwire.CodeTaskContractsUnavailable, i18n.Err("assistant-task_reads.contracts_unavailable"))
+			return
+		}
+		if kind == todoAnswerOp && !httpauth.GuardDecisionReplyImages(w, r, targets[0].replyImages) {
 			return
 		}
 		r = withTaskConnection(r, targets[0])

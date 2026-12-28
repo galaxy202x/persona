@@ -39,6 +39,7 @@ export struct PhoneTodoDetailForm {
   @Event onLink: (address: string) => void = (_address: string) => {};
   @Local private autoReviewExpanded: boolean = false;
   @Local private autoReviewExpandedKey: string = '';
+  private presentedPlan: string[] | undefined = undefined;
 
   @Computed get communicationOwner(): ClientModel | undefined {
     if (!this.workspace.selected.id || this.workspace.targetGone) return undefined;
@@ -131,6 +132,7 @@ export struct PhoneTodoDetailForm {
   private moment(field:string):number { return field==='due' ? this.editor.plan.due : this.editor.plan.reminder; }
   private timed(field:string):boolean { return field==='remind' || !this.editor.plan.allDay; }
   private toggle(field: string, value: boolean): void {
+    if (this.presentPlanReview()) return;
     Haptics.selection();
     const plan=this.editor.plan.copy();
     if (field==='due') plan.hasDue=value;
@@ -147,16 +149,16 @@ export struct PhoneTodoDetailForm {
     return new Date(value).toLocaleTimeString(this.locale || undefined,{hour:'numeric',minute:'2-digit'});
   }
   private pick(field: string, time: boolean): void {
-    if (!this.canChange(field)) return;
+    if (!this.canChange(field) || this.presentPlanReview()) return;
     Haptics.tap();
-    const selected=this.workspace.selected;
+    const selected=this.workspace.selected, key=this.workspace.inlineEditKey();
     const current=new Date(field==='due' ? this.editor.plan.due : this.editor.plan.reminder);
     const apply=(choice:Date):void => {
-      if (!this.canChange(field) || this.workspace.selected.id!==selected.id || this.workspace.selected.manager!==selected.manager) return;
+      if (!this.canChange(field) || this.workspace.inlineEditKey()!==key) return;
       const p=this.editor.plan.copy(), value=new Date(field==='due' ? p.due : p.reminder);
       if (time) value.setHours(choice.getHours(),choice.getMinutes(),0,0); else value.setFullYear(choice.getFullYear(),choice.getMonth(),choice.getDate());
       if (field==='due') p.due=value.getTime(); else p.reminder=Math.max(value.getTime(),Math.min(current.getTime(),Date.now()));
-      this.editor.change(this.workspace,p,field);
+      this.editor.change(this.workspace,p,field,selected);
     };
     if (time) this.getUIContext().showTimePickerDialog({selected:current,onAccept:(v:TimePickerResult):void => {
       const date=new Date(current); date.setHours(v.hour ?? current.getHours(),v.minute ?? current.getMinutes()); apply(date);
@@ -178,6 +180,7 @@ export struct PhoneTodoDetailForm {
     return id ? row?.title || id : tr('todo_detail_none');
   }
   private choose(field: string, value: string): void {
+    if (this.presentPlanReview()) return;
     Haptics.selection();
     const plan=this.editor.plan.copy(); if (field==='project') plan.project=value; else plan.priority=value;
     this.editor.change(this.workspace,plan,field);
@@ -208,13 +211,10 @@ export struct PhoneTodoDetailForm {
     if (!this.workspace.detailEditable() || this.workspace.saving || child.startError) return;
     const nextDone = !child.isDone();
     if (nextDone) Haptics.success(); else Haptics.tap();
-    const ok = await this.workspace.setDone(child, nextDone, true);
-    if (!ok) return;
+    const undo = await this.workspace.toggleDoneWithUndo(child, nextDone);
+    if (!undo) return;
     const msg = tr(nextDone ? 'todo_toggled_done_toast' : 'todo_toggled_open_toast').replace('{title}', child.title);
-    toastCenter.success(msg, tr('ks_undo'), () => {
-      const latest = this.workspace.items.find((item: TodoWorkspaceItem) => item.id === child.id && item.manager === child.manager) || child;
-      void this.workspace.setDone(latest, !nextDone, true);
-    });
+    toastCenter.success(msg, tr('ks_undo'), () => { void undo(); });
   }
 
   @Builder subtasksSection() {
@@ -751,6 +751,52 @@ export struct PhoneTodoDetailForm {
     .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(nativeEnvironment.dark), radius: PhoneStyle.cardRadius })
     .shadow(PhoneStyle.cardElevation(nativeEnvironment.dark))
     .id('todo.detail.auto_review')
+  }
+
+  private planReviewText(): string {
+    const row=this.workspace.selected, none=tr('todo_detail_none');
+    const lines: string[]=[];
+    for (const field of this.editor.reviewFields) {
+      if (field==='priority') lines.push(tr('todo_detail_priority')+' · '+tr('todo_detail_'+(row.priority || 'normal')));
+      if (field==='project') lines.push(tr('todo_detail_project')+' · '+(row.project || none));
+      if (field==='due') lines.push(tr('todo_detail_due')+' · '+(row.dueDate || (row.dueAt ? new Date(row.dueAt).toLocaleString(this.locale || undefined) : none)));
+      if (field==='remind') {
+        const at=Wire.text(row.data(),'remind_at');
+        lines.push(tr('todo_detail_remind')+' · '+(at ? new Date(at).toLocaleString(this.locale || undefined) : none));
+      }
+    }
+    return lines.join('\n');
+  }
+
+  @Monitor('editor.reviewFields','workspace.editorOpen')
+  planReviewChanged(): void {
+    this.presentPlanReview();
+  }
+
+  private presentPlanReview(): boolean {
+    const editor=this.editor, workspace=this.workspace, fields=editor.reviewFields;
+    if (!fields.length) return false;
+    if (workspace.editorOpen || this.presentedPlan===fields || !workspace.detailEditable()) return true;
+    const owner=workspace.captureBatchOwner(), key=workspace.inlineEditKey();
+    if (!owner) return true;
+    this.presentedPlan=fields;
+    let closed=false;
+    const close=(keep?:boolean):void => {
+      if (closed || this.presentedPlan!==fields) return;
+      closed=true;
+      this.presentedPlan=undefined;
+      // Dismissal keeps the local choice. The next plan interaction can reopen
+      // the same review, but a stale dialog must never accept a later conflict.
+      if (keep===undefined || this.workspace!==workspace || this.editor!==editor || editor.reviewFields!==fields ||
+        workspace.inlineEditKey()!==key || !workspace.ownsBatchOwner(owner)) return;
+      editor.resolvePlan(workspace,keep);
+    };
+    this.getUIContext().showAlertDialog({
+      title:tr('request_updated'), message:this.planReviewText(), cancel:() => close(),
+      primaryButton:{value:tr('settings_conflict_reload'), action:() => close(false)},
+      secondaryButton:{value:tr('settings_conflict_overwrite'), action:() => close(true)}
+    });
+    return true;
   }
 
   build() {

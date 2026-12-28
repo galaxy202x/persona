@@ -203,7 +203,7 @@ func TestRolePipelineRoutesGatedAndDurableAcrossRestart(t *testing.T) {
 		{`{"receipt":{"stage_index":1,"kind":"done","head":"` + head + `"}}`, assistantwire.RolePipelineRunning},
 		{`{"receipt":{"stage_index":2,"kind":"done","head":"` + head + `","verdict":"pass"}}`, assistantwire.RolePipelinePendingReview},
 	} {
-		rec := pipelinePost(t, restarted, "/api/v1/todos/"+todo.ID+"/pipeline/receipt", strings.NewReplacer("STAGE", "").Replace(step.body))
+		rec := pipelinePost(t, restarted, "/api/v1/tasks/"+todo.ID+"/pipeline/receipt", strings.NewReplacer("STAGE", "").Replace(step.body))
 		require(t, !(rec.Code != http.StatusOK), "receipt %s: %d %s", step.body, rec.Code, rec.Body.String())
 		var got assistantwire.RolePipelineResponse
 		_ = json.Unmarshal(rec.Body.Bytes(), &got)
@@ -1847,7 +1847,6 @@ func TestRapidAutonomousPlanStagePermission(t *testing.T) {
 		origin := pick("origin", "full", "limited")
 		todo := Todo{ID: "mine", Origin: origin, PlanID: pick("plan_id", "own", "own", "own", "", "gone"), Agents: []TodoAgent{{MachineID: "box", SessionID: "writer"}},
 			Supervision: &Supervision{Supervisor: pick("supervisor", "", origin, origin, "lead")}}
-		s.tasks.plans = map[string]*TaskPlan{}
 		// Tasks of started plans that name the to-do, one of them foreign; tasks of its own plan in force, by the name they
 		// carry ("": reserved for it, or a legacy plan's only one); nothing: that plan is gone, has no say or is unclear.
 		named, foreign, own, nothing := []PlanTask{}, false, map[string][]PlanTask{}, todo.PlanID != ""
@@ -1863,7 +1862,10 @@ func TestRapidAutonomousPlanStagePermission(t *testing.T) {
 					own[task.TodoID] = append(own[task.TodoID], task)
 				}
 			}
-			if s.tasks.plans[id] = p; id == todo.PlanID && inForce {
+			if err := s.savePlan(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			if id == todo.PlanID && inForce {
 				if nothing = len(p.Tasks) == 1 && p.Tasks[0].TodoID == "" && p.Tasks[0].ReservedTodoID == "else"; !nothing && len(p.Tasks) == 1 && p.Tasks[0].TodoID == "" {
 					own[""] = p.Tasks
 				}
@@ -1878,7 +1880,7 @@ func TestRapidAutonomousPlanStagePermission(t *testing.T) {
 		mode := append(by, PlanTask{})[0].Permission // "" when no task is the to-do's
 		want := !nothing && len(by) < 2 && (mode == proto.ModeBypass || mode == "" && origin == "full")
 		if got, _ := s.autonomousPlanStagePermission(ctx, todo); (got == proto.ModeBypass) != want {
-			t.Fatalf("granted %q, want bypass %v: %+v, plans %+v and %+v", got, want, todo, s.tasks.plans["own"], s.tasks.plans["other"])
+			t.Fatalf("granted %q, want bypass %v: %+v, plans %+v", got, want, todo, s.queueCandidatePlans(ctx))
 		}
 	})
 }

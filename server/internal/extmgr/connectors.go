@@ -109,9 +109,13 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	}
 	h.requestLarkCLIRecovery(ctx)
 	// Same-source /agent duplicate guard: refuse before PrepareCall so no phone
-	// approval card is opened and nothing is sent twice (#35082).
-	if res, blocked := h.sourceChatSendRefusal(ctx, by, name, args); blocked {
+	// approval card is opened and nothing is sent twice (#35082). A textless
+	// image/file send is let through with the source topic backfilled, since the
+	// final answer cannot carry local media.
+	if res, blocked, guardedName, guardedArgs := h.sourceChatSendRefusal(ctx, by, name, args); blocked {
 		return res
+	} else {
+		name, args = guardedName, guardedArgs
 	}
 	if by.machine == "" || by.session == "" {
 		ctx = connector.WithoutOwnerCaller(ctx)

@@ -94,7 +94,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 				screens = append(screens, old)
 			}
 		}
-		m[ix.ID], pd.nativeHeard = pd, time.Now()
+		m[ix.ID], pd.nativeHeard = pd, codexq.FirstHeard(time.Now(), recs[ix.ID], ix, sameDurableApprovalOccurrence)
 		added = append(added, pd.displayInteraction())
 	}
 	quiet, announced, ended := codexq.TrackAnnounced(time.Now(), codexAnnouncedFor, codexAskedAgain, s.fleet.codexAnnounced, s.fleet.codexEnded, s.fleet.codexAnswered, diff, added, recs, sameDurableApprovalOccurrence)
@@ -118,18 +118,21 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		}
 		s.finished(old)
 	}
-	codexq.PublishAdded(added, quiet, s.pendingIx, s.record, func(ix proto.Interaction) { s.tellApps(ix) }, s.show, func(ix proto.Interaction) { go s.larkModule().AskBack(ix) }, s.announce)
+	codexq.PublishAdded(added, quiet, s.fleet.codexTurn.Take, s.pendingIx, s.record, func(ix proto.Interaction) { s.tellApps(ix) }, s.show, func(ix proto.Interaction) { go s.larkModule().AskBack(ix) }, s.announce)
 }
 
 // endDepartedCodexQuestions ends machine's native Codex questions whose session is over (codexq.Departed), every machine's for "". One whose answer is at the node stays for that attempt's result, and is asked about again after it.
 func (s *Service) endDepartedCodexQuestions(machine string) {
+	release := s.fleet.codexTurn.Take() // no first save of a card is being written; the evidence is read after it
 	over := codexq.Weigh(machine, s.fleet.activeCardViews(), s.agentArchives.snapshot.ArchivedAt, func(ix proto.Interaction) bool {
 		row, listed := s.logicalHistory().NodeSessionNoDB(ix.MachineID, ix.SessionID)
 		return listed && screencard.Ended(row)
 	})
-	for _, p := range s.fleet.takeMatchingCards(func(p *pending) bool {
+	taken := s.fleet.takeMatchingCards(func(p *pending) bool {
 		return over.Ends(&p.ix, p.nativeUnlisted, p.nativeHeard) && s.endNativeLocked(p, codexq.SessionOver())
-	}) {
+	})
+	release()
+	for _, p := range taken {
 		s.finished(p)
 	}
 }

@@ -43,15 +43,11 @@ type TurnMemoryStore interface {
 // ClassifyInjectionSource maps a delivered memory entry onto a closed UI source label.
 func ClassifyInjectionSource(e Entry) proto.MemoryInjectionSource {
 	src := strings.ToLower(strings.TrimSpace(e.source))
-	if strings.Contains(src, "hindsight") {
-		return proto.MemoryInjectionSourceHindsight
-	}
-	ref := strings.TrimSpace(e.SourceRef())
-	if strings.HasPrefix(ref, "projects/") || strings.HasPrefix(ref, "project/") {
+	if e.workerShared {
 		return proto.MemoryInjectionSourceProjectShared
 	}
-	if src != "" && src != "archive" && src != "local" && src != "kb" {
-		return proto.MemoryInjectionSourceHindsight
+	if src != "" && src != "archive" && src != "local" && src != "kb" && src != "local_kb" {
+		return proto.MemoryInjectionSourceExtension
 	}
 	return proto.MemoryInjectionSourceLocalKB
 }

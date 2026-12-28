@@ -1493,7 +1493,7 @@ func (la *LiveActivities) IntakeSent(rev uint64) {
 
 // WakeWidgets wakes the apps whose widgets show other counts than st's, at the widget pace.
 func (la *LiveActivities) WakeWidgets(st assistantwire.FleetState) {
-	if la == nil || la.isMember() || la.cfg.WidgetDevices == nil || la.cfg.WakeWidgets == nil {
+	if la == nil || la.isMember() || la.isDRQuarantined() || la.cfg.WidgetDevices == nil || la.cfg.WakeWidgets == nil {
 		return
 	}
 	now, c := la.nowTime(), la.WidgetCounts(st)

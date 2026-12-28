@@ -16,7 +16,7 @@ import (
 
 // Live non-terminal external runtime sessions (for example opencode-* or hermes-*) answer no_terminal to
 // session.stop; continues must fall back to session.close (matching supervise_leader.go) while staying fail-closed
-// on any close or non-no_terminal refusal and never relaxing #16119's stopErrSaysSessionGone guards.
+// on any close or non-no_terminal refusal and never relaxing #16119's taskapp.StopErrSaysSessionGone guards.
 func TestStopContinuedTaskAgentsNoTerminalCloseFallback(t *testing.T) {
 	newFixture := func(t *testing.T, sid, agent string, listed []proto.Session, nodeFn func(method string, params json.RawMessage) (any, error)) (*threadEnv, Todo) {
 		t.Helper()

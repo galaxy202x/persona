@@ -1,4 +1,6 @@
 {
+  "machine": "AI twin computer",
+  "machine_default": "Follow assistant default",
   "chapter": "Inbox handling",
   "title": "AI twin",
   "description": "On: This assistant drafts replies to new Inbox messages. Turning it off returns unfinished draft work to Needs you for you to handle. Changes take effect immediately.",

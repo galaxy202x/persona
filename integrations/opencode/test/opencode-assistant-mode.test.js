@@ -1,5 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createOpencodeHost } from '../lib/opencode.js'
@@ -156,4 +159,61 @@ test('assistant session.send does not mutate cached mode when validation or swit
   })
   await until('plan write rejected', () => ctx.calls.some((c) => c[0] === 'permission.reply' && c[1].requestID === 'perm_plan_write'))
   assert.equal(ctx.calls.find((c) => c[0] === 'permission.reply' && c[1].requestID === 'perm_plan_write')[1].decision, 'reject')
+})
+
+test('assistant session.start in plugin host preserves context and memory_dir on turn 1 and prompt-less start', async (t) => {
+  const n = await startFakeNode(t, { tools: [] })
+  const d = fakeDb()
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'oc-plugin-start-mem-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const cwd = join(root, '.persona', 'assistant')
+  const memDir = join(cwd, 'memory')
+  mkdirSync(memDir, { recursive: true })
+
+  const host = createOpencodeHost(
+    { openDb: d.openDb, pid: 4303 },
+    { socketPath: n.path, retryMs: 20, pushDelayMs: 5, answerFirst: 'local' },
+  )
+  t.after(() => host.stop())
+
+  const ctx = fakeCtx(cwd)
+  let seq = 0
+  ctx.session.create = async () => {
+    const id = `ses_start_mem_${++seq}`
+    d.session(id, { directory: cwd })
+    return { id, title: '' }
+  }
+  host.register(ctx)
+  await n.ready
+
+  // 1. Start with prompt, context, and memory_dir.
+  const s1 = await n.peer.call('session.start', {
+    cwd,
+    assistant: true,
+    prompt: 'first turn',
+    context: 'now=2026',
+    memory_dir: memDir,
+  })
+  const sid1 = s1.session.session_id
+  const promptCall = ctx.calls.find((c) => c[0] === 'session.prompt' && c[1].sessionID === sid1)
+  assert.equal(promptCall?.[1]?.text, '<persona-context>\nnow=2026\n</persona-context>\n\nfirst turn')
+  assert.equal(host.assistants.get(sid1)?.memoryDir, memDir)
+
+  ctx.emit('permission.asked', {
+    id: 'perm_start_mem_1',
+    sessionID: sid1,
+    action: 'write',
+    resources: [join(memDir, 'note.md')],
+  })
+  await until('turn 1 memory write auto-allowed', () => ctx.calls.some((c) => c[0] === 'permission.reply' && c[1].requestID === 'perm_start_mem_1'))
+  assert.equal(ctx.calls.find((c) => c[0] === 'permission.reply' && c[1].requestID === 'perm_start_mem_1')[1].decision, 'once')
+  assert.equal(n.asked.length, 0)
+
+  // 2. Prompt-less start with memory_dir persists memoryDir immediately.
+  const s2 = await n.peer.call('session.start', {
+    cwd,
+    assistant: true,
+    memory_dir: memDir,
+  })
+  assert.equal(host.assistants.get(s2.session.session_id)?.memoryDir, memDir)
 })

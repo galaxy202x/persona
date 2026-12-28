@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 
 	"github.com/coder/websocket"
 
@@ -208,8 +207,11 @@ func (c *client) readOnlySocketFrame(data []byte) []byte {
 	if json.Unmarshal(frame["type"], &typ) != nil || typ == "" {
 		return nil
 	}
-	if httpauth.ReadOnlySocketEvent(typ) {
-		return data
+	if allowed, scoped := httpauth.ReadOnlySocketEventAccess(typ, c.scopes); allowed || scoped {
+		if allowed {
+			return data
+		}
+		return nil
 	}
 	switch typ {
 	case "sessions_list":
@@ -225,11 +227,6 @@ func (c *client) readOnlySocketFrame(data []byte) []byte {
 			return nil
 		}
 		return out
-	case "health_intake", "health_items", "health_strength":
-		if !slices.Contains(c.scopes, readOnlyScopeHealth) {
-			return nil
-		}
-		return data
 	case "interaction":
 		var ix proto.Interaction
 		if json.Unmarshal(frame["interaction"], &ix) != nil {

@@ -2,7 +2,8 @@
 // groups them (docs/assistant/knowledge.md "Pages"), and search results merged by entry.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, ApiError, enc, errorText, isAbort } from "../../lib/api";
+import { api, ApiError, enc, isAbort } from "../../lib/api";
+import { plainErrorText } from "./plain-error";
 import { ago } from "../../lib/format";
 import {
   groupEntries,
@@ -91,7 +92,7 @@ export function ListPane({
         remember(v.items);
         setList(v);
       })
-      .catch((e) => !isAbort(e) && setError(errorText(e)));
+      .catch((e) => !isAbort(e) && setError(plainErrorText(e)));
     return () => ac.abort();
   }, [key, kind, tag, reloadKey, retry]);
 
@@ -125,7 +126,7 @@ export function ListPane({
           remember(results.map((x) => x.entry));
           setFound({ q, results });
         })
-        .catch((e) => !isAbort(e) && !cached && setSearchError(errorText(e)))
+        .catch((e) => !isAbort(e) && !cached && setSearchError(plainErrorText(e)))
         .finally(() => !ac.signal.aborted && setSearching(false));
     }, 300); // typing
     return () => {
@@ -233,7 +234,7 @@ export function ListPane({
     try {
       trash = await api<{ id: string }>(`/kb/projects/${enc(e.id)}`, { method: "DELETE" });
     } catch (err) {
-      toast(t("knowledge-kblist.delete_failed", { error: errorText(err) }), "error");
+      toast(t("knowledge-kblist.delete_failed", { error: plainErrorText(err) }), "error");
       return;
     } finally {
       setDeleting(false);
@@ -250,7 +251,7 @@ export function ListPane({
     try {
       await api(`/kb-trash/${enc(trashId)}/restore`, { method: "POST" });
     } catch (err) {
-      toast(err instanceof ApiError && err.status === 409 ? t("knowledge-kblist.restore_conflict", { name: e.name }) : t("knowledge-kblist.restore_failed", { error: errorText(err) }), "error");
+      toast(err instanceof ApiError && err.status === 409 ? t("knowledge-kblist.restore_conflict", { name: e.name }) : t("knowledge-kblist.restore_failed", { error: plainErrorText(err) }), "error");
       return;
     }
     searches.clear();

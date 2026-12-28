@@ -2,6 +2,10 @@ import Foundation
 import PersonaModuleAPI
 import PersonaWire
 import Testing
+#if os(iOS)
+import SwiftUI
+import UIKit
+#endif
 @testable import Persona
 
 /// Health as a place of its own (#24916, docs/apple/ios.md「Tab Bar layout」): its card opens it inside More, which
@@ -336,6 +340,146 @@ struct HealthPlaceRoutingTests {
         #expect(probe.matches(scopeB) == true)
     }
 
+    @Test func sharedSlotsBypassLiftsOnlyAfterCatalogReloadForNewDefaultManager() async throws {
+        let hub = FakeHub()
+        let homePlace = try JSON.decoder.decode(
+            ExtensionUIPlace.self,
+            from: Data(#"{"id":"home","title":"Health","placement":"nav_page","extension":"health"}"#.utf8)
+        )
+        var sharedPages: [ExtensionUIPlace] = [homePlace]
+        var sharedRevision = 0
+        var fetchCount = 0
+        let probe = HealthExtensionHomeProbe(deps: .init(
+            api: { hub.client },
+            slotsScope: { ExtensionSlots.Scope(hub: hub.url.absoluteString, group: "home", manager: nil) },
+            slotsPages: { sharedPages },
+            slotsRevision: { sharedRevision },
+            // The new default Manager advertises no health/home; the shared catalog is still the old default's.
+            fetchDefaultNavPages: { _ in
+                fetchCount += 1
+                return []
+            }
+        ))
+
+        let scopeA = HealthExtensionHomeProbe.ScopeKey(
+            hubURL: hub.url.absoluteString, hubGroup: "home", hubHellos: 1,
+            isDemo: false, connected: true, slotsSupported: true, defaultManagerID: "mgr-a"
+        )
+        await probe.probe(scope: scopeA)
+        #expect(probe.ready == true && probe.hasExtensionHome == true)
+        #expect(fetchCount == 0, "the loaded shared catalog is reused for the same default Manager")
+
+        let scopeB = HealthExtensionHomeProbe.ScopeKey(
+            hubURL: hub.url.absoluteString, hubGroup: "home", hubHellos: 1,
+            isDemo: false, connected: true, slotsSupported: true, defaultManagerID: "mgr-b"
+        )
+        await probe.probe(scope: scopeB)
+        #expect(fetchCount == 1, "a default Manager switch bypasses the stale shared catalog")
+        #expect(probe.hasExtensionHome == false)
+
+        // A pages change before the shared catalog reloads for mgr-b must not lift the bypass.
+        sharedPages = [homePlace]
+        probe.syncFromSharedSlots(scope: scopeB)
+        #expect(probe.bypassSharedSlots == true,
+                "the old default's shared catalog stays bypassed until a reload applies for the new default")
+        #expect(probe.hasExtensionHome == false)
+
+        // The shared catalog reloads and applies (revision advances even if the page list is unchanged).
+        sharedRevision = 1
+        sharedPages = []
+        probe.syncFromSharedSlots(scope: scopeB)
+        #expect(probe.bypassSharedSlots == false, "the bypass lifts once the new default's catalog is applied")
+        #expect(probe.hasExtensionHome == false, "the reloaded catalog matches the direct fetch")
+    }
+
+    @Test func sharedSlotsSyncBeforeNewDefaultProbeDoesNotClaimTheNewScope() async throws {
+        let hub = FakeHub()
+        let homePlace = try JSON.decoder.decode(
+            ExtensionUIPlace.self,
+            from: Data(#"{"id":"home","title":"Health","placement":"nav_page","extension":"health"}"#.utf8)
+        )
+        // Shared slots are scoped to the default Manager (manager == nil), which is why their Scope key cannot tell
+        // mgr-a from mgr-b: they still show the previous default's catalog right after a roster switch.
+        var sharedPages: [ExtensionUIPlace] = [homePlace]
+        var fetchCount = 0
+        let probe = HealthExtensionHomeProbe(deps: .init(
+            api: { hub.client },
+            slotsScope: { ExtensionSlots.Scope(hub: hub.url.absoluteString, group: "home", manager: nil) },
+            slotsPages: { sharedPages },
+            fetchDefaultNavPages: { _ in
+                fetchCount += 1
+                // The new default Manager (mgr-b) does not advertise health/home.
+                return []
+            }
+        ))
+
+        let scopeA = HealthExtensionHomeProbe.ScopeKey(
+            hubURL: hub.url.absoluteString, hubGroup: "home", hubHellos: 1,
+            isDemo: false, connected: true, slotsSupported: true, defaultManagerID: "mgr-a"
+        )
+        await probe.probe(scope: scopeA)
+        #expect(probe.matches(scopeA) == true)
+        #expect(probe.hasExtensionHome == true)
+        #expect(fetchCount == 0, "A reused the loaded shared catalog")
+
+        // The roster push switches the default to mgr-b, but RootView's probe for B has not started yet.
+        let scopeB = HealthExtensionHomeProbe.ScopeKey(
+            hubURL: hub.url.absoluteString, hubGroup: "home", hubHellos: 1,
+            isDemo: false, connected: true, slotsSupported: true, defaultManagerID: "mgr-b"
+        )
+        // A badge/catalog update arriving in this window must not write the old Manager's pages onto scope B.
+        probe.syncFromSharedSlots(scope: scopeB)
+        #expect(probe.probedScope?.normalizedDefaultManagerID == "mgr-a",
+                "the probe scope must not move to B before B is probed")
+        #expect(probe.matches(scopeB) == false, "the probe must not report ready for B from stale shared pages")
+        #expect(probe.hasExtensionHome == true, "A's result is not overwritten by the stale catalog")
+
+        // The real B probe runs and adopts B's own catalog.
+        await probe.probe(scope: scopeB)
+        #expect(fetchCount == 1, "B fetches its own default-Manager catalog instead of reusing stale shared pages")
+        #expect(probe.hasExtensionHome == false)
+        #expect(probe.matches(scopeB) == true)
+    }
+
+    @Test func concurrentRootAndHealthProbesShareFetchWhenOneTaskIsCancelled() async throws {
+        let hub = FakeHub()
+        let homePlace = try JSON.decoder.decode(
+            ExtensionUIPlace.self,
+            from: Data(#"{"id":"home","title":"Health","placement":"nav_page","extension":"health"}"#.utf8)
+        )
+        var fetchCount = 0
+        let probe = HealthExtensionHomeProbe(deps: .init(
+            api: { hub.client },
+            slotsScope: { nil },
+            slotsPages: { [] },
+            fetchDefaultNavPages: { _ in
+                fetchCount += 1
+                try? await Task.sleep(for: .milliseconds(80))
+                return [homePlace]
+            }
+        ))
+        let scope = HealthExtensionHomeProbe.ScopeKey(
+            hubURL: hub.url.absoluteString, hubGroup: "home", hubHellos: 1,
+            isDemo: false, connected: true, slotsSupported: true, defaultManagerID: "mgr-default"
+        )
+
+        // RootView's long-lived task and the Health page's task probe the same scope concurrently.
+        let rootTask = Task { await probe.probe(scope: scope) }
+        try await Task.sleep(for: .milliseconds(20))
+        let healthTask = Task { await probe.probe(scope: scope) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        // The Health page disappears and cancels its probe; the root probe must still finish and become ready.
+        healthTask.cancel()
+        await healthTask.value
+        await rootTask.value
+
+        #expect(fetchCount == 1, "concurrent callers share one catalog fetch")
+        #expect(probe.ready == true, "cancelling one caller must not leave the shared probe stuck not-ready")
+        #expect(probe.hasExtensionHome == true)
+        #expect(probe.matches(scope) == true)
+    }
+
     @Test func showsHealthDestinationRemainsVisibleUnderSecondaryManagerViaDefaultProbe() async throws {
         let hub = FakeHub()
         let homePlace = try JSON.decoder.decode(
@@ -422,4 +566,76 @@ struct HealthPlaceRoutingTests {
         #expect(registry.views(at: .healthSettings).isEmpty)
         #endif
     }
+
+    #if os(iOS)
+    /// The extension-page list is observed only by `ExtensionSlotsSyncDriver`, so a badge push reaches the Health
+    /// probe through that child and the driver's catalog reload still runs. The driver is mounted through the same
+    /// `.background { }` modifier RootView uses (not as the hosting root) and conditions are polled rather than
+    /// relying on fixed sleeps (#41753).
+    @Test @MainActor func extensionSlotsSyncDriverReloadsAndSyncsProbe() async throws {
+        let hub = FakeHub()
+        let catalog = #"""
+        {"ui":[{"extension":"health","id":"home","title":"Health","placement":"nav_page","icon":"heart"}]}
+        """#
+        hub.on("GET", "/api/v1/plugins/-/ui") { _ in Data(catalog.utf8) }
+        hub.on("GET", "/api/v1/extensions/-/ui") { _ in Data(catalog.utf8) }
+
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "slot-driver-" + UUID().uuidString))
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
+        model.connectOnly(ServerConfig(url: hub.url, token: "synthetic"))
+        model.handle(.hello(HubHello(features: ["modules", "extension_ui_slots"])), group: "")
+        let rosterJSON = #"{"default":"mgr-default","managers":[{"id":"mgr-default","name":"Main"}]}"#
+        model.managerRosters[""] = ManagerRoster(try JSON.decoder.decode(APIClient.ManagerList.self, from: Data(rosterJSON.utf8)))
+
+        let slots = ExtensionSlots(app: model)
+        // Every sync reads the shared pages; record the badge the probe actually saw so a badge push that never
+        // reaches the driver (removed onChange) fails the assertion instead of silently passing on scope match.
+        var observedBadgeTexts: [String?] = []
+        let probe = HealthExtensionHomeProbe(deps: .init(
+            api: { hub.client },
+            slotsScope: { slots.scope },
+            slotsPages: {
+                let badge = slots.pages.first?.badge?.text
+                observedBadgeTexts.append(badge)
+                return slots.pages
+            },
+            slotsRevision: { slots.appliedRevision },
+            fetchDefaultNavPages: { _ in [] }
+        ))
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let host = Text("Host")
+            .frame(width: 390, height: 844)
+            .background { ExtensionSlotsSyncDriver(slots: slots, probe: probe) }
+            .environment(model)
+        let controller = UIHostingController(rootView: host)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.view.layoutIfNeeded()
+
+        try await waitUntil { probe.ready && probe.hasExtensionHome }
+
+        // The badge mutation itself is on the observed list.
+        slots.received(plugin: "health", id: "home",
+                       badge: ExtensionBadge(text: "2", tone: "danger"), group: "", manager: nil)
+        #expect(slots.pages.first?.badge?.text == "2")
+
+        // The driver's onChange must deliver the new badge into the probe sync: poll until a sync reads it.
+        try await waitUntil { observedBadgeTexts.contains("2") }
+        #expect(probe.matches(HealthExtensionHomeProbe.scope(for: model)) == true)
+    }
+
+    @MainActor
+    private func waitUntil(timeout: Duration = .seconds(10),
+                           _ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw DriverWaitTimeout() }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+    #endif
 }
+
+private struct DriverWaitTimeout: Error {}

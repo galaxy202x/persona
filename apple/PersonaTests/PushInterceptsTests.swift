@@ -103,7 +103,7 @@ struct PushInterceptsTests {
 
     @Test func offModeDoesNotRequestIntercepts() async {
         let hub = FakeHub()
-        hub.on("GET", "/api/v1/push/ln-mode", json: #"{"enabled":false}"#)
+        hub.on("GET", "/api/v1/push/grading", json: #"{"enabled":false}"#)
         let model = PushInterceptsModel(api: hub.client)
         await model.refresh()
         #expect(!model.enabled)
@@ -112,7 +112,7 @@ struct PushInterceptsTests {
 
     @Test func enabledModeReadsRowsAndInterceptsFailureKeepsRetry() async {
         let hub = FakeHub()
-        hub.on("GET", "/api/v1/push/ln-mode", json: #"{"enabled":true}"#)
+        hub.on("GET", "/api/v1/push/grading", json: #"{"enabled":true}"#)
         hub.on("GET", "/api/v1/push/intercepts", json: #"{"intercepts":[]}"#)
         let model = PushInterceptsModel(api: hub.client)
         await model.refresh()
@@ -120,7 +120,7 @@ struct PushInterceptsTests {
         #expect(hub.sent("GET", "/api/v1/push/intercepts").count == 1)
 
         let failing = FakeHub()
-        failing.on("GET", "/api/v1/push/ln-mode", json: #"{"enabled":true}"#)
+        failing.on("GET", "/api/v1/push/grading", json: #"{"enabled":true}"#)
         let failedModel = PushInterceptsModel(api: failing.client)
         await failedModel.refresh()
         #expect(failedModel.enabled && failedModel.failed)
@@ -129,10 +129,10 @@ struct PushInterceptsTests {
     // Settings › Notifications › Low-Distraction Mode (#8157): the switch sends the choice and shows what the hub answered.
     @Test func settingsSwitchPutsTheChoiceAndReadsTheHubsAnswer() async throws {
         let hub = FakeHub()
-        hub.on("PUT", "/api/v1/push/ln-mode", json: #"{"enabled":true}"#)
+        hub.on("PUT", "/api/v1/push/grading", json: #"{"enabled":true}"#)
         let saved = try await hub.client.setPushLnMode(true)
         #expect(saved.enabled)
-        let body = try JSONSerialization.jsonObject(with: try #require(hub.sent("PUT", "/api/v1/push/ln-mode").last?.body)) as? [String: Any]
+        let body = try JSONSerialization.jsonObject(with: try #require(hub.sent("PUT", "/api/v1/push/grading").last?.body)) as? [String: Any]
         #expect(body?["enabled"] as? Bool == true)
     }
 

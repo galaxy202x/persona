@@ -6,12 +6,15 @@
 package convtags
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -45,6 +48,10 @@ var (
 	// ErrGroupExists and ErrNoGroup report a rename's taken destination or missing source, respectively.
 	ErrGroupExists = i18n.Err("assistant-conversation_tags.group_exists")
 	ErrNoGroup     = i18n.Err("assistant-conversation_tags.no_group")
+	// ErrResidentLimit reports that adding a conversation to a sidebar group would exceed the active resident limit.
+	ErrResidentLimit = errors.New("resident conversation limit reached")
+	// ErrResidentUnavailable reports a transient storage or state lookup failure while syncing resident seats.
+	ErrResidentUnavailable = i18n.Err("http-status.unavailable")
 )
 
 // NormalizeTags applies every write's rules to a conversation's tags: surrounding whitespace is trimmed, empty entries
@@ -157,6 +164,36 @@ func GroupOf(tags []string, groups []assistantwire.ConversationGroup) string {
 	return ""
 }
 
+// StripGroupsForPin removes every sidebar group tag in groups from id in the guarded book under write,
+// staging the updated book into write when modified and returning it for post-commit cache install.
+func StripGroupsForPin(ctx context.Context, write settings.ProfileEdit, id string, groups []assistantwire.ConversationGroup) (Records, bool, error) {
+	if !settings.Conditional(write.Store()) || len(groups) == 0 {
+		return nil, false, nil
+	}
+	var book Records
+	if err := write.ReadGuarded(ctx, BookKey, &book); err != nil {
+		return nil, false, err
+	}
+	if !book.StripGroups(id, groups, byUser) {
+		return nil, false, nil
+	}
+	write.Stage(BookKey, book)
+	return book, true, nil
+}
+
+// StripGroups removes every sidebar group tag in groups from tags while preserving ordinary filter tags in order.
+// It reports whether any tag was removed.
+func StripGroups(tags []string, groups []assistantwire.ConversationGroup) ([]string, bool) {
+	if len(tags) == 0 || len(groups) == 0 {
+		return tags, false
+	}
+	out := slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return indexOf(groups, t) >= 0 })
+	if len(out) == len(tags) {
+		return tags, false
+	}
+	return out, true
+}
+
 // Moved is a chat's tags after moving it into group ("" takes it out of every group): every other group tag it carries
 // goes, its other tags stay in their order, and group is added at the end unless it is there already. The result passes
 // NormalizeTags.
@@ -213,6 +250,59 @@ func nextColor(groups []assistantwire.ConversationGroup) string {
 		}
 	}
 	return colors[(len(groups)%len(colors)+1)%len(colors)]
+}
+
+// RunTagSetTool parses and applies the conversation_tags_set MCP tool payload, delegating project updates
+// and cross-space confirmation to the caller's callbacks.
+func RunTagSetTool[P any](
+	ctx context.Context,
+	e Editor[P],
+	args json.RawMessage,
+	self string,
+	resolve func(id string) (machine, sid, name string, err error),
+	setProject func(machine, sid, name string, project json.RawMessage) (string, error),
+	confirmTags func(sid, name, summary string, proposal json.RawMessage) error,
+	by string,
+) (out string, err error) {
+	var a struct {
+		ID      string          `json:"id"`
+		Tags    []string        `json:"tags"`
+		Project json.RawMessage `json:"project"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.Tags == nil && a.Project == nil {
+		return "", fmt.Errorf("arguments: give tags, project or both (%v)", err)
+	}
+	machine, sid, name, err := resolve(strings.TrimSpace(a.ID))
+	if err != nil {
+		return "", err
+	}
+	if a.Project != nil {
+		line, err := setProject(machine, sid, name, a.Project)
+		if err != nil || a.Tags == nil {
+			return line, err
+		}
+		defer func() { out += " " + line }()
+	}
+	var kept []string
+	oneGroup := ""
+	changed, err := e.ReplaceTags(ctx, machine, sid, a.Tags, by, func(next []string, groups []assistantwire.ConversationGroup) error {
+		kept = next
+		proposal, err := json.Marshal(struct {
+			ID   string   `json:"id"`
+			Tags []string `json:"tags"`
+		}{sid, next})
+		if err != nil {
+			return err
+		}
+		if list, err := NormalizeTags(a.Tags); err == nil && len(list) > len(next) {
+			oneGroup = " A conversation is in one group at a time, so it keeps only the group it moves to: " + GroupOf(next, groups) + "."
+		}
+		return confirmTags(sid, name, strings.Join(next, ", "), proposal)
+	})
+	if err != nil {
+		return "", err
+	}
+	return SetReply(name, sid, kept, changed, sid == self, oneGroup), nil
 }
 
 // SetReply is the conversation_tags_set tool's answer to the model: what the write left on the chat named name (id),

@@ -118,21 +118,31 @@ func (c *client) streamRun(parentCtx context.Context, id, runID string, lim stre
 	r := bufio.NewReaderSize(counted, 32<<10)
 	var event string
 	var data strings.Builder
+	eventTruncated := false
 	dispatch := func() {
 		if event == "" && data.Len() == 0 {
+			eventTruncated = false
 			return
 		}
 		out.Events++
+		if event == "result" && eventTruncated {
+			out.Cut = "bytes"
+			event = ""
+			data.Reset()
+			eventTruncated = false
+			return
+		}
 		out.applyWithRedact(event, data.String(), c.redact)
 		event = ""
 		data.Reset()
+		eventTruncated = false
 	}
-	for !out.Done {
+	for !out.Done && out.Cut == "" {
 		if out.Events >= lim.Events {
 			out.Cut = "events"
 			break
 		}
-		line, err := readLine(r)
+		line, truncated, err := readLine(r)
 		if err != nil {
 			if perr := parentCtx.Err(); perr != nil {
 				return out, perr
@@ -148,8 +158,10 @@ func (c *client) streamRun(parentCtx context.Context, id, runID string, lim stre
 			case streamCtx.Err() != nil:
 				out.Cut = "time"
 			default:
-				dispatch()
-				if !out.Done {
+				if errors.Is(err, io.EOF) {
+					dispatch()
+				}
+				if !out.Done && out.Cut == "" {
 					out.Cut = "eof"
 				}
 			}
@@ -160,8 +172,14 @@ func (c *client) streamRun(parentCtx context.Context, id, runID string, lim stre
 			dispatch()
 		case strings.HasPrefix(line, ":"):
 		case strings.HasPrefix(line, "event:"):
+			if truncated {
+				eventTruncated = true
+			}
 			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
+			if truncated {
+				eventTruncated = true
+			}
 			if data.Len() > 0 {
 				data.WriteByte('\n')
 			}
@@ -174,18 +192,25 @@ func (c *client) streamRun(parentCtx context.Context, id, runID string, lim stre
 var errStreamSilent = errors.New("the run stream did not answer in time")
 
 // readLine reads one line without its end; a line longer than maxStreamLine is cut and the rest skipped.
-func readLine(r *bufio.Reader) (string, error) {
+func readLine(r *bufio.Reader) (string, bool, error) {
 	var b strings.Builder
+	truncated := false
 	for {
 		chunk, isPrefix, err := r.ReadLine()
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if b.Len() < maxStreamLine {
-			b.Write(chunk[:min(len(chunk), maxStreamLine-b.Len())])
+			take := min(len(chunk), maxStreamLine-b.Len())
+			b.Write(chunk[:take])
+			if take < len(chunk) {
+				truncated = true
+			}
+		} else if len(chunk) > 0 {
+			truncated = true
 		}
 		if !isPrefix {
-			return b.String(), nil
+			return b.String(), truncated, nil
 		}
 	}
 }
@@ -278,8 +303,8 @@ func (s *streamRead) applyWithRedact(event, data string, redact func(string) str
 				s.Status = v.Status
 			}
 			s.Result, s.Git = v.Text, v.Git
+			s.Done = true
 		}
-		s.Done = true
 	case "error":
 		var v struct{ Code, Message string }
 		if json.Unmarshal([]byte(data), &v) == nil {

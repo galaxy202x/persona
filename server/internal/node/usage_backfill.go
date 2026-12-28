@@ -57,7 +57,7 @@ func (n *Node) backfillUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 		if end.After(before) {
 			end = before
 		}
-		buckets, err := n.usageScanHorizon(ctx, files, queries, start, end, before, lim, 3600)
+		buckets, err := n.usageScanHorizon(ctx, files, queries, start, end, before, lim)
 		if err != nil {
 			if ctx.Err() == nil && n.logger != nil {
 				n.logger.Printf("usage backfill: %v (%d hours stored)", err, hours)
@@ -123,7 +123,7 @@ func (n *Node) backfillFilesFor(ctx context.Context, since time.Time, lim *usage
 	return out
 }
 
-func (n *Node) usageScanHorizon(ctx context.Context, files []usageledger.BackfillFile, queries []usageledger.Query, start, end, horizon time.Time, lim *usageledger.Limiter, step int64) ([]proto.UsageBucket, error) {
+func (n *Node) usageScanHorizon(ctx context.Context, files []usageledger.BackfillFile, queries []usageledger.Query, start, end, horizon time.Time, lim *usageledger.Limiter) ([]proto.UsageBucket, error) {
 	m := usageledger.NewMeter()
 	m.LauncherOf = func(session string) string {
 		st, _ := n.state.get(session)
@@ -139,5 +139,5 @@ func (n *Node) usageScanHorizon(ctx context.Context, files []usageledger.Backfil
 			return n.usageSessionDir(session, bf.Cwd, dirs.Temps)
 		}
 	}
-	return usageledger.ScanHorizon(ctx, m, files, queries, opencodeNodeEnv{n: n}, start, end, horizon, lim, step)
+	return usageledger.ScanHorizon(ctx, m, files, queries, opencodeNodeEnv{n: n}, start, end, horizon, lim)
 }

@@ -37,6 +37,30 @@ test("badge snapshots normalize Hub keys and omit zero or removed entries", () =
   assert.deepEqual(shell.badgeSnapshot(), {});
 });
 
+test("rosters clamp untrusted fields, preserve alias badges and use roster totals once", () => {
+  const shell = new MultiHubShellAggregator();
+  shell.setHubLabel("https://one.example/", "One");
+  shell.setHubAliases("https://one.example/", ["https://one.example/", "https://one.example/alt///"]);
+  shell.setBadge("https://one.example/", 9);
+  shell.setRoster("https://one.example/", {
+    hubName: " Remote Hub\u0000",
+    phase: "online",
+    hasRoster: true,
+    totalBadge: 7_000_000,
+    assistants: [{ id: "a\u0001", name: "A", isDefault: true, online: true, statusLine: "ok", tone: "green", badge: 3 }],
+  });
+  assert.equal(shell.totalBadge(), 9);
+  shell.setHubLabel("https://two.example/", "Two");
+  shell.setBadge("https://one.example/", 2);
+  assert.equal(shell.totalBadge(), 1_000_000);
+  assert.deepEqual(shell.badgeSnapshot(), { "https://one.example": 1_000_000, "https://one.example/alt": 1_000_000 });
+  const roster = shell.rosterSnapshot()[0]!;
+  assert.equal(roster.hubName, "Remote Hub");
+  assert.equal(roster.assistants[0]?.id, "a");
+  shell.clearRoster("https://one.example/");
+  assert.equal(shell.totalBadge(), 2);
+});
+
 test("island ranks by urgency and foreground and maps collisions around existing query parameters", () => {
   const shell = new MultiHubShellAggregator(({ needsYou, working, unread }) => `${needsYou} need you, ${working} working, ${unread} unread`);
   const row = (title: string, route: string, state = "needs_you") => ({ title, route, state });
@@ -70,13 +94,13 @@ test("seeded shell transitions preserve counts, live owners, display identity an
   for (let seed = 1; seed <= 200; seed++) {
     const next = seeded(seed);
     const shell = new MultiHubShellAggregator();
-    const hubs = new Map<string, { badge: number; count: number; call: number; recording: number; ring: number }>();
+    const hubs = new Map<string, { badge: number; rosterBadge?: number; alias?: string; count: number; call: number; recording: number; ring: number }>();
     let foreground: string | undefined;
     for (let step = 1; step <= 40; step++) {
       const key = String(next(3));
       const model = hubs.get(key);
       const value = next(2) ? step : 0;
-      switch (next(8)) {
+      switch (next(11)) {
         case 0:
           shell.setHubLabel(key, key);
           if (!model) hubs.set(key, { badge: 0, count: 0, call: 0, recording: 0, ring: 0 });
@@ -112,13 +136,33 @@ test("seeded shell transitions preserve counts, live owners, display identity an
           shell.setRings(key, value ? [ring] : []);
           if (model) model.ring = value ? model.ring || value : 0;
           break;
+        case 8:
+          shell.setRoster(key, { phase: "online", hasRoster: true, assistants: [], totalBadge: value });
+          if (model) model.rosterBadge = value;
+          break;
+        case 9:
+          shell.clearRoster(key);
+          if (model) delete model.rosterBadge;
+          break;
+        case 10: {
+          const alias = `https://hub-${key}.example/alternate-${step}`;
+          shell.setHubAliases(key, [key, `${alias}/`, alias, alias]);
+          if (model) model.alias = alias;
+          break;
+        }
       }
       const msg = `seed ${seed}, step ${step}`;
       const entries = [...hubs];
       const current = foreground === undefined ? undefined : hubs.get(foreground);
       const cap = (sum: number) => Math.min(1_000_000, sum);
-      assert.equal(shell.totalBadge(), cap(entries.reduce((sum, [, h]) => sum + h.badge, 0)), msg);
-      assert.deepEqual(shell.badgeSnapshot(), Object.fromEntries(entries.filter(([, h]) => h.badge > 0).map(([k, h]) => [k.replace(/\/+$/, ""), h.badge])), msg);
+      assert.equal(shell.totalBadge(), entries.length > 1 ? cap(entries.reduce((sum, [, h]) => sum + (h.rosterBadge ?? h.badge), 0)) : (entries[0]?.[1].badge ?? 0), msg);
+      const expectedBadges = entries.flatMap(([key, h]) => {
+        const badge = h.rosterBadge ?? h.badge;
+        return badge === 0 ? [] : h.alias ? [[key, badge], [h.alias, badge]] : [[key, badge]];
+      });
+      assert.deepEqual(shell.badgeSnapshot(), Object.fromEntries(expectedBadges), msg);
+      assert.deepEqual(shell.rosterSnapshot().map(h => [h.url, h.aliases, h.totalBadge]), entries.map(([key, h]) =>
+        [key, h.alias ? [key, h.alias] : [key], h.rosterBadge ?? 0]), msg);
       const island = shell.islandSnapshot();
       const total = entries.reduce((sum, [, h]) => sum + h.count, 0);
       assert.deepEqual([island.needsYou, island.working, island.unread], [total, total, total], msg);

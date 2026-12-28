@@ -1139,3 +1139,67 @@ func TestSourceSyncDailyGraceUsesNextScheduledRead(t *testing.T) {
 		t.Fatalf("manual failed read before the daily slot started the window early or lost it: %+v, due %s", health, due)
 	}
 }
+
+type ctxCatalogConn struct {
+	*fakeConn
+	catalogErr func(context.Context) error
+}
+
+func (c *ctxCatalogConn) Catalog(ctx context.Context) ([]connector.CatalogSource, error) {
+	if c.catalogErr != nil {
+		if err := c.catalogErr(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.fakeConn.Catalog(ctx)
+}
+
+func TestCatalogCancellationDoesNotPoisonCache(t *testing.T) {
+	e := newEnv(t)
+	conn := &ctxCatalogConn{fakeConn: e.conn}
+	e.conns.mu.Lock()
+	e.conns.infos["example"].Conn = conn
+	e.conns.mu.Unlock()
+
+	sub := e.turnOn(e.create(itemsRecipe()))
+
+	// Warm healthy cache via an ordinary Catalog read.
+	if cat, err := e.svc.Catalog(e.ctx, "example"); err != nil || cat.Error != nil || len(cat.Sources) != 1 {
+		t.Fatalf("initial catalog: %+v %v", cat, err)
+	}
+
+	// Simulate an HTTP/UI request canceled while connector.ReadCatalog is in flight.
+	canceledCtx, cancel := context.WithCancel(e.ctx)
+	cancel()
+	_, _ = e.svc.Catalog(canceledCtx, "example")
+
+	// The previously warm healthy catalog must not be overwritten with context.Canceled.
+	lines, err := e.svc.Summary(e.ctx)
+	if err != nil || len(lines) != 1 || lines[0].Subscribable == nil || !*lines[0].Subscribable {
+		t.Fatalf("summary after canceled Catalog read: %+v %v", lines, err)
+	}
+	cats, err := e.svc.Catalogs(e.ctx)
+	if err != nil || len(cats) != 1 || cats[0].Error != nil || len(cats[0].Sources) != 1 {
+		t.Fatalf("cached catalogs after canceled Catalog read: %+v %v", cats, err)
+	}
+
+	// Scheduled runner must succeed instead of hitting a poisoned 10-minute cache entry.
+	e.svc.RunDue(e.ctx)
+	got := e.get(sub.ID)
+	if got.State != StateOK || got.FailCount != 0 || got.Error != nil {
+		t.Fatalf("scheduled run poisoned by canceled Catalog read: state=%s fails=%d err=%+v", got.State, got.FailCount, got.Error)
+	}
+
+	// Cold cache case: after restart (empty cache), a canceled Catalog read must not cache an error either.
+	e.svc = e.service()
+	_, _ = e.svc.Catalog(canceledCtx, "example")
+	e.clock.advance(time.Hour)
+	e.svc.RunDue(e.ctx)
+	got = e.get(sub.ID)
+	if got.State != StateOK || got.FailCount != 0 || got.Error != nil {
+		t.Fatalf("cold scheduled run poisoned by canceled Catalog read: state=%s fails=%d err=%+v", got.State, got.FailCount, got.Error)
+	}
+}

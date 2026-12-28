@@ -840,8 +840,8 @@ func TestHerdrSendFallsBackToTyping(t *testing.T) {
 // session.send to a claude: the box is checked first (a draft refuses the send, nothing typed); after the prompt a
 // box still showing it after the grace period gets one Enter.
 func TestHerdrSendChecksThePaneAndPressesEnterForAStuckPrompt(t *testing.T) {
-	withSubmitGrace(t, 200*time.Millisecond)
 	n, f, _ := herdrNode(t)
+	n.claudeTiming.Grace = 200 * time.Millisecond
 	seedAgents(t, n, f,
 		claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/s", ""),
 		claudeAgent(sidB, proto.StatusIdle, "w1:p2", "w1:t2", "w1", "/tmp/s", ""))

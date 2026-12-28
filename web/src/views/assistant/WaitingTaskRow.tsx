@@ -8,9 +8,12 @@ import { openTask } from "../../lib/handoff";
 import { latestTaskConclusion, projectedWaitingReason } from "../../lib/needs-you-summary";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { putTodo, refreshTodos } from "../../lib/store";
-import { heldDelivery, interruption, type Todo, type TodoStatus } from "../../lib/todos";
+import { coreAgentAsks, heldDelivery, interruption, type Todo, type TodoStatus } from "../../lib/todos";
 import { updateTodo, updateTodoReply } from "../../lib/todo-writes";
 import { sayStillRunning } from "../../lib/still-running";
+import { taskNeedsText } from "../../features/tasks/status";
+import { stateName } from "../../lib/state-labels";
+import { parseCoreTaskNeedsKind } from "../../lib/task-core-wire";
 import { cx, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { progressOf, useTaskNow } from "./Tasks";
@@ -18,6 +21,16 @@ import { latestReview } from "../../lib/supervision";
 import { TaskSourceLabel } from "./TaskSourceLabel";
 import { OpenEntry, retryTaskNow, ROW_ACTIONS, useRetrying, waitsLabel } from "./TaskRows";
 import { TaskWaitInfo } from "./TaskWaitInfo";
+
+/** What the task's Agent asks for when no card of it has loaded: the kind the hub names in the view or the Core row. With
+ *  a supervisor the request may be the supervisor's to answer, so it says only that one waits. */
+function agentAskText(todo: Todo): string {
+  if (todo.view ? todo.view.reason !== "agent_asks" : todo.phase !== "needs_you" || !coreAgentAsks(todo)) return "";
+  if (todo.supervision?.supervisor) return t("chat-supervision.signal_needs_you");
+  const kind = todo.view ? todo.view.asks?.[0]?.kind : todo.needs?.kind;
+  const known = kind && parseCoreTaskNeedsKind(kind);
+  return (typeof known === "string" && known && taskNeedsText({ phase: "needs_you", needs: { kind: known } })) || stateName("needs_you");
+}
 
 /** A task in Needs you that only waits (#8237): cut off by the model service, with why and Continue (its receipt card's
  *  until then); waiting for review, with what it handed in; finished work held for the owner's OK, with what holds it
@@ -50,11 +63,12 @@ export default function WaitingTaskRow({ rowKey, todo, status, countsOpenAttr, h
   // reason covers stopped-unfinished and an external run waiting on the owner; without it the ledger conclusion
   // still says what happened (#26204).
   const summary = !cutOff && (todo.view?.section === "needs_you" || todo.view?.section === "can_wait" || stopped);
+  const agentAsk = agentAskText(todo);
   const line = cutOff ? cut?.reason
     : approval ? hold.gate
       : todo.supervision?.state === "pending_review" ? (summaryFeed && plainMarkdown(summaryFeed)) || progressOf(task?.lead)?.text
-        : summary ? projectedReason || conclusion || progressOf(task?.lead)?.text
-          : undefined;
+        : summary ? projectedReason || agentAsk || conclusion || progressOf(task?.lead)?.text
+          : agentAsk || undefined;
   const conclusionLine = summary && conclusion && conclusion !== line ? conclusion : "";
   const reviewNote = summary && review?.note?.trim() && review.note.trim() !== conclusion ? review.note.trim() : "";
   const stoppedHint = summary && !line && !conclusionLine && !reviewNote ? t("assistant-tasks.stopped_unfinished_hint") : "";

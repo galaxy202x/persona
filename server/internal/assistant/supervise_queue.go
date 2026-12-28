@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -107,7 +108,7 @@ func relayMsgQueueMeta(m relayMsg) supervisequeue.QueueItemMeta {
 	return supervisequeue.DescribeQueueItem(m.QueuedAt, m.At, m.Depth, m.Urgent, m.DecisionAt)
 }
 func eligibleBacklogSupervision(to string, m relayMsg, doubted map[string]time.Time) ([]superviseSignal, bool) {
-	if m.Tool != superviseTool || m.Withdrawn || !m.TriedAt.IsZero() || !m.DoubtedAt.IsZero() || m.Looks != 0 || !m.LookAfter.IsZero() || m.DeliveryQueued || m.TodoDeliveryID != "" || !m.Due.IsZero() || !doubted[relayMsgID(to, m)].IsZero() {
+	if m.Tool != superviseTool || m.Withdrawn || m.DecisionImageRefs != "" || !m.TriedAt.IsZero() || !m.DoubtedAt.IsZero() || m.Looks != 0 || !m.LookAfter.IsZero() || m.DeliveryQueued || m.TodoDeliveryID != "" || !m.Due.IsZero() || !doubted[relayMsgID(to, m)].IsZero() {
 		return nil, false
 	}
 	signals, structured := decodeDigestSignals(m.Signals)
@@ -498,6 +499,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 	next := msg
 	next.OnceID = relayMsgID(to, msg)
 	next.Signals = encodeDigestSignals(groups[to])
+	next.DecisionImageRefs = taskapp.EncodeSignalImageRefs(groups[to], func(g superviseSignal) (string, string) { return g.Todo, g.DecisionImageAskKey })
 	if len(groups[to]) > 0 {
 		next.Text = s.renderQueuedDigest(ctx, to, entries[to], prompts.IsSuperviseRound(msg.Text))
 		next.Urgent = anyDecision(groups[to])
@@ -559,6 +561,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		m.clearAttemptState()
 		m.Text = s.renderQueuedDigest(ctx, target, filteredEntries)
 		m.Signals, m.Urgent = encodeDigestSignals(filtered), anyDecision(filtered)
+		m.DecisionImageRefs = taskapp.EncodeSignalImageRefs(filtered, func(g superviseSignal) (string, string) { return g.Todo, g.DecisionImageAskKey })
 		moved[target], movedSignals[target] = m, filtered
 	}
 	rev := &digestRevision{s: s, to: to, msg: msg, absorbed: absorbed, anywhere: anywhere, untouched: len(unresolved) > 0, moved: moved, signals: movedSignals, deferred: deferred}

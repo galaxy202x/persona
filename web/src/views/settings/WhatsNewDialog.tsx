@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { ApiError } from "../../lib/api";
+import { ApiError, credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { getReadSetting, setManualRead } from "../../lib/read-setting";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
@@ -15,24 +15,48 @@ import type { ChangelogOpening } from "./open-whats-new";
 
 const pollDelays = [1_000, 2_000, 3_000, 4_000];
 
-function useChangelog(open: boolean, { initial, since, lang }: ChangelogOpening) {
+function useChangelog(open: boolean, { initial, since, lang }: ChangelogOpening, owner: string) {
+  const scopeKey = JSON.stringify([
+    open,
+    since ?? "",
+    lang,
+    initial?.head_sha ?? "",
+    initial?.since_sha ?? "",
+    initial?.locale ?? "",
+    initial?.summary_status ?? "",
+    initial?.summary_pending ?? false,
+    owner,
+  ]);
+  const [renderedScope, setRenderedScope] = useState<{ key: string; initial: Changelog | undefined }>({
+    key: scopeKey,
+    initial,
+  });
   const [data, setData] = useState<Changelog | null | undefined>(initial);
   const [polling, setPolling] = useState(initial?.summary_pending === true);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
+  if (renderedScope.key !== scopeKey || renderedScope.initial !== initial) {
+    setRenderedScope({ key: scopeKey, initial });
+    setData(initial);
+    setPolling(initial?.summary_pending === true);
+    setFailed(false);
+  }
+
   useEffect(() => {
     if (!open) return;
+    const targetOwner = owner;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const isCurrent = () => !signal.aborted && credentialOwner() === targetOwner;
     const poll = (current: Changelog, index: number) => {
-      if (signal.aborted) return;
+      if (!isCurrent()) return;
       setPolling(current.summary_pending && index < pollDelays.length);
       if (!current.summary_pending || index >= pollDelays.length) return;
       timer = setTimeout(() => {
         void loadChangelog(since, lang, signal, true).then((next) => {
-          if (signal.aborted) return;
+          if (!isCurrent()) return;
           if (next.head_sha !== current.head_sha || next.since_sha !== current.since_sha || next.locale !== current.locale) {
             setPolling(false);
             return;
@@ -44,11 +68,11 @@ function useChangelog(open: boolean, { initial, since, lang }: ChangelogOpening)
     };
     if (initial) poll(initial, 0);
     else void loadChangelog(since, lang, signal).then((result) => {
-      if (signal.aborted) return;
+      if (!isCurrent()) return;
       setData(result);
       poll(result, 0);
     }, (error: unknown) => {
-      if (signal.aborted) return;
+      if (!isCurrent()) return;
       if (error instanceof ApiError && error.status === 404) setData(null);
       else setFailed(true);
     });
@@ -56,13 +80,18 @@ function useChangelog(open: boolean, { initial, since, lang }: ChangelogOpening)
       controller.abort();
       clearTimeout(timer);
     };
-  }, [open, initial, since, lang, attempt]);
+  }, [open, initial, since, lang, owner, attempt]);
 
   const retry = () => {
     setFailed(false);
     setAttempt((n) => n + 1);
   };
-  return { data, polling, failed, retry };
+  return {
+    data: renderedScope.key === scopeKey && renderedScope.initial === initial ? data : initial,
+    polling: renderedScope.key === scopeKey && renderedScope.initial === initial ? polling : initial?.summary_pending === true,
+    failed: renderedScope.key === scopeKey && renderedScope.initial === initial ? failed : false,
+    retry,
+  };
 }
 
 const changeGroups = [
@@ -132,28 +161,67 @@ function AllChanges({ changes, preview = false }: { changes: Change[]; preview?:
   );
 }
 
-function Highlights({ items, close }: { items: Highlight[]; close: () => void }) {
+function Highlights({ items, close, owner, scopeKey }: { items: Highlight[]; close: () => void; owner: string; scopeKey: string }) {
   const preference = useAutoPopupPreference();
   const featureDecisions = useStore((s) => s.assistant?.features);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [undoable, setUndoable] = useState<Partial<Record<ToggleKey, boolean>>>({});
   const [working, setWorking] = useState<{ key: ToggleKey; enabling: boolean }>();
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scopeKey);
   const pending = useRef(false);
 
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
+    setUndoable({});
+    setWorking(undefined);
+  }
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      pending.current = false;
+    }
+  }, [scopeKey]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      pending.current = false;
+    };
+  }, []);
+
   const toggle = async (key: ToggleKey, enable: boolean) => {
-    if (pending.current) return;
+    if (!mountedRef.current || pending.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
     pending.current = true;
     setWorking({ key, enabling: enable });
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     try {
       if (key === MANUAL_READ_SETTING) {
         await setManualRead(enable);
+        if (!isCurrent()) return;
         if (getReadSetting().manual !== enable) throw new Error("Hub did not confirm the read preference");
-      } else if (!await saveAutoPopupPreference(enable)) return;
+      } else if (!await saveAutoPopupPreference(enable)) {
+        return;
+      }
+      if (!isCurrent()) return;
       setUndoable((current) => ({ ...current, [key]: enable }));
     } catch {
-      toast(t("whats-new.save_failed"), "error");
+      if (isCurrent()) toast(t("whats-new.save_failed"), "error");
     } finally {
-      pending.current = false;
-      setWorking(undefined);
+      if (scopeEpochRef.current === epoch) {
+        pending.current = false;
+        if (mountedRef.current) setWorking(undefined);
+      }
     }
   };
 
@@ -198,21 +266,75 @@ export default function WhatsNewDialog({ open, request, onDismiss }: {
   request: ChangelogOpening;
   onDismiss: (data?: Changelog) => void;
 }) {
-  const { data, polling, failed, retry } = useChangelog(open, request);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const dialogScope = JSON.stringify([open, request.since ?? "", request.lang, owner]);
+  const [renderedScope, setRenderedScope] = useState(dialogScope);
+  const [disabling, setDisabling] = useState(false);
+
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(dialogScope);
+  const disablingRef = useRef(false);
+
+  if (renderedScope !== dialogScope) {
+    setRenderedScope(dialogScope);
+    setDisabling(false);
+  }
+
+  useLayoutEffect(() => {
+    openRef.current = open;
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== dialogScope) {
+      activeScopeRef.current = dialogScope;
+      scopeEpochRef.current += 1;
+      disablingRef.current = false;
+    }
+  }, [dialogScope]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      disablingRef.current = false;
+    };
+  }, []);
+
+  const { data, polling, failed, retry } = useChangelog(open, request, owner);
   const preference = useAutoPopupPreference();
   const close = () => onDismiss(data ?? undefined);
   const disableAutoPopup = async () => {
+    if (!mountedRef.current || !openRef.current || disablingRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    disablingRef.current = true;
+    setDisabling(true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      openRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     try {
-      if (await saveAutoPopupPreference(false)) toast(t("whats-new.auto_disabled"), "ok");
+      const ok = await saveAutoPopupPreference(false);
+      if (ok && isCurrent()) toast(t("whats-new.auto_disabled"), "ok");
     } catch {
-      toast(t("whats-new.save_failed"), "error");
+      if (isCurrent()) toast(t("whats-new.save_failed"), "error");
+    } finally {
+      if (scopeEpochRef.current === epoch) {
+        disablingRef.current = false;
+        if (mountedRef.current) setDisabling(false);
+      }
     }
   };
-  const showOptOut = (preference.enabled ?? data?.auto_popup_enabled) === true || preference.saving;
+  const showOptOut = (preference.enabled ?? data?.auto_popup_enabled) === true || preference.saving || disabling;
   const highlights = data?.summary_status === "cached" ? data.highlights : [];
+  const highlightsScope = JSON.stringify([dialogScope, data?.head_sha ?? "", data?.since_sha ?? ""]);
   return (
     <Dialog open={open} onClose={close} title={t("whats-new.title")} width={520} footer={<>
-      {showOptOut && <Button tone="quiet" className="mr-auto pointer-coarse:min-h-11" busy={preference.saving}
+      {showOptOut && <Button tone="quiet" className="mr-auto pointer-coarse:min-h-11" busy={preference.saving || disabling} disabled={preference.saving || disabling}
         onClick={() => { void disableAutoPopup(); }}>{t("whats-new.disable_auto")}</Button>}
       <Button tone="primary" className="pointer-coarse:min-h-11" onClick={close}>{t("settings-hubsettings.got_it")}</Button>
     </>}>
@@ -225,7 +347,7 @@ export default function WhatsNewDialog({ open, request, onDismiss }: {
       {data && (highlights.length > 0 || data.changes.length > 0) && (
         <div className="space-y-3">
           {polling && <p role="status" className="text-meta text-ink-2">{t("whats-new.summary_pending")}</p>}
-          {highlights.length > 0 && <Highlights items={highlights} close={close} />}
+          {highlights.length > 0 && <Highlights items={highlights} close={close} owner={owner} scopeKey={highlightsScope} />}
           {data.changes.length > 0 && <AllChanges changes={data.changes} preview={!highlights.length} />}
           {data.truncated && <p className="text-label text-ink-2">{t("whats-new.recent_only")}</p>}
         </div>

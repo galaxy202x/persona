@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -17,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
+import java.time.ZonedDateTime
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,43 +28,49 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
-import persona.core.designsystem.LocalIsSidebarRoot
-import persona.core.designsystem.LocalManagerGroup
-import persona.core.navigation.OverviewRoute
-import persona.core.navigation.SidebarScheduleRoute
 import persona.android.navigation.needsYouRoute
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.Todo
 import persona.core.contracts.api.AskAnswer
-import persona.core.contracts.api.TaskAnswerDelivery
-import persona.core.contracts.api.hubCodedFailure
-import persona.core.designsystem.operationFeedback
-import persona.core.navigation.TerminalRoute
 import persona.core.contracts.api.CurrentAssistant
 import persona.core.contracts.api.ExtensionUiPlace
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.OverviewNavigationApi
-import persona.feature.agents.AgentsPreferencesSnapshot
+import persona.core.contracts.api.TaskAnswerDelivery
+import persona.core.contracts.api.hubCodedFailure
+import persona.core.designsystem.LocalIsSidebarRoot
+import persona.core.designsystem.LocalManagerGroup
+import persona.core.designsystem.operationFeedback
 import persona.core.domain.tasks.OverviewInboxSource
 import persona.core.domain.tasks.blockedDecisionRound
 import persona.core.domain.tasks.buildOverviewSnapshot
-import persona.core.hub.HttpNavigationApi
-import persona.core.hub.OkHttpHubConnection
 import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.domain.tasks.recordedDeliveryRefusalReason
+import persona.core.hub.HttpNavigationApi
+import persona.core.hub.OkHttpHubConnection
+import persona.core.moduleapi.LocalModulePlaces
+import persona.core.moduleapi.serves
 import persona.core.navigation.AgentsRoute
 import persona.core.navigation.AppTab
 import persona.core.navigation.ChatRoute
 import persona.core.navigation.ConversationKind
 import persona.core.navigation.InboxItemRoute
 import persona.core.navigation.InboxRoute
+import persona.core.navigation.KnowledgeRoute
+import persona.core.navigation.MachinesRoute
 import persona.core.navigation.ModelPurposeRoute
 import persona.core.navigation.Navigator
+import persona.core.navigation.OverviewRoute
+import persona.core.navigation.PersonalCalendarRoute
+import persona.core.navigation.PersonalTodoDetailRoute
 import persona.core.navigation.ResolvedRoute
-import persona.core.navigation.TodoDetailRoute
+import persona.core.navigation.SidebarScheduleRoute
+import persona.core.navigation.TerminalRoute
 import persona.core.navigation.TodosRoute
+import persona.core.navigation.UsageCalendarRoute
+import persona.feature.agents.AgentsPreferencesSnapshot
 import persona.feature.assistant.AssistantAppHost
 import persona.feature.assistant.LocalAssistantHost
 import persona.feature.assistant.NeedsYouLine
@@ -72,6 +80,7 @@ import persona.feature.assistant.overview.OverviewDecisionAnswerResult
 import persona.feature.assistant.overview.OverviewNavigationRepository
 import persona.feature.assistant.overview.OverviewScreen
 import persona.feature.assistant.overview.SharedPrefsOverviewNavigationCache
+import persona.feature.assistant.overview.rememberOverviewMorning
 import persona.feature.assistant.proactive.AssistantProactiveScreen
 import persona.feature.inbox.agentWorking
 import persona.feature.settings.ExtensionSlots
@@ -262,7 +271,46 @@ private fun ShellOverviewPage(
     val invalidations = extensionSlots?.invalidations ?: emptyFlow()
     val managerGroup = LocalManagerGroup.current
 
+    val features by session.features.collectAsStateWithLifecycle()
+    val routing = remember(currentAssistant, features, session) { shellTasksRouting(currentAssistant, features, session) }
+    val management = remember(session, currentAssistant.choice) { session.assistantManagement?.forManager(currentAssistant.id) }
+    val showKnowledge = session.knowledge != null && LocalModulePlaces.current.serves(KnowledgeRoute::class)
+    val feeds by (session.tasks?.feeds ?: remember { MutableStateFlow(emptyMap()) }).collectAsStateWithLifecycle()
+    val main = assistantSnapshot.mainSession?.takeIf { assistantSnapshot.managerId == currentAssistant.id }
+    var now by remember { mutableStateOf(ZonedDateTime.now()) }
+    LaunchedEffect(lifecycle, visible) {
+        if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                now = ZonedDateTime.now()
+                delay(30_000)
+            }
+        }
+    }
+    val morning = management?.let { scoped ->
+        rememberOverviewMorning(
+            scope = session.identity,
+            manager = routing.managerId,
+            visible = visible,
+            machines = remember(machines, currentAssistant) {
+                machines.filter { currentAssistant.ownsOn(it.id, it.manager) }
+            },
+            metrics = session.metrics,
+            management = scoped,
+            showKnowledge = showKnowledge,
+            personalApi = session.personalTodosApi.takeIf { routing.personalTodosAvailable },
+            todos = scopedTodos,
+            feed = main?.let { feeds[it.sessionId] }.orEmpty(),
+            now = now,
+            onRefresh = {
+                session.sessions.requestSessionChanges()
+                session.tasks?.refreshTodos()
+            },
+        )
+    }
+
     val actions = remember(
+        routing,
+        scopedTodos,
         context,
         navigator,
         session,
@@ -274,7 +322,22 @@ private fun ShellOverviewPage(
     ) {
         OverviewActions(
             onOpenMainChat = onShowAssistantHome,
-            onOpenTodo = { todoId -> navigator.navigate(TodoDetailRoute(todoId)) },
+            onOpenComputers = { onSidebarDestination(MachinesRoute) },
+            onOpenTokens = { navigator.navigate(UsageCalendarRoute) },
+            onOpenKnowledge = { onSidebarDestination(KnowledgeRoute) },
+            onOpenCalendar = {
+                when {
+                    routing.personalTodosAvailable -> navigator.navigate(PersonalCalendarRoute)
+                    routing.coreTasksActive -> onSidebarDestination(routing.primaryListRoute)
+                    else -> onSidebarDestination(SidebarScheduleRoute)
+                }
+            },
+            onOpenSchedule = { onSidebarDestination(SidebarScheduleRoute) },
+            onOpenPersonalTodo = { id -> navigator.navigate(PersonalTodoDetailRoute(routing.managerId.raw, id)) },
+            onOpenAssistantChat = { key -> navigator.navigate(ChatRoute(key.machineId, key.sessionId, ConversationKind.Assistant)) },
+            onOpenTodo = { todoId ->
+                navigator.navigate(routing.detailRouteForTodo(todoId, scopedTodos.find { it.id == todoId }))
+            },
             onViewFinished = { item ->
                 val routing = shellTasksRouting(currentAssistant, session.features.value, session)
                 if (routing.canWriteCore && currentAssistant.roster?.ownerOf(item.todo.manager) == routing.managerId.raw) {
@@ -363,6 +426,8 @@ private fun ShellOverviewPage(
         actions = actions,
         extensionInvalidations = invalidations,
         scopeKey = session.identity,
+        morning = morning,
+        now = now,
         onBack = onBack,
     )
 }

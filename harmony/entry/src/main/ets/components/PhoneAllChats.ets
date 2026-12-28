@@ -20,6 +20,7 @@ import { orthogonalAllAssistantChatGroups } from '../models/OrthogonalSidebarCha
 import { ClientModel } from '../models/ClientModel';
 import { CONVERSATION_ORDER_UNSUPPORTED } from '../core/ConversationOrder';
 import { toastCenter } from '../models/ToastCenter';
+import { ArrayDataSource } from '../models/ArrayDataSource';
 import { BoundRow, reconcileBoundRows } from '../models/RowBinding';
 import { ResourceRow, Wire } from '../models/Wire';
 import {
@@ -71,6 +72,7 @@ export struct PhoneAllChats {
   private scope: string = '';
   private generation: number = -1;
   private list: Scroller = new Scroller();
+  private rowsDataSource: ArrayDataSource<BoundRow<ResourceRow>> = new ArrayDataSource<BoundRow<ResourceRow>>();
 
   aboutToAppear(): void {
     this.synchronize();
@@ -101,6 +103,19 @@ export struct PhoneAllChats {
     this.rows = reconcileBoundRows(this.rows, selected?.rows || [], (r: ResourceRow) => r.key(),
       previous, this.model, previousScope, this.scope);
     this.batchSelection = reconcileBatchSelection(this.batchSelection, this.visibleChatIds());
+    this.syncRowsDataSource(false);
+  }
+  private rowRenderKey(binding: BoundRow<ResourceRow>): string {
+    return binding.key + ':' + (this.batchSelection.active ? 's' : 'n') + ':' + (this.reordering ? 'r' : 'v') + ':' +
+      (isBatchItemSelected(this.batchSelection, binding.key) ? '1' : '0') + ':' +
+      (this.focusedChatKey() === binding.key ? 'f' : '0') + ':' + String(this.orderSnapRev);
+  }
+  private syncRowsDataSource(forceNotify: boolean): void {
+    this.rowsDataSource.replaceAll(this.rows, (binding: BoundRow<ResourceRow>) => this.rowRenderKey(binding), forceNotify);
+  }
+  @Monitor('batchSelection', 'reordering', 'focusedRowIndex', 'orderSnapRev')
+  private onRowRenderStateChanged(): void {
+    this.syncRowsDataSource(false);
   }
   private visibleChatIds(): string[] {
     return this.rows.map((binding: BoundRow<ResourceRow>) => binding.key);
@@ -714,9 +729,9 @@ export struct PhoneAllChats {
             .padding({left:Tokens.page,right:Tokens.page}).id('phone_search.options_error')
         }
         ListItem() { this.filters() }
-        ForEach(this.rows,(binding:BoundRow<ResourceRow>) => {
+        LazyForEach(this.rowsDataSource,(binding:BoundRow<ResourceRow>) => {
           this.listItem(binding,new ChatActionTarget(this.model,binding.value))
-        },(binding:BoundRow<ResourceRow>) => binding.key + ':' + (this.batchSelection.active ? 's' : 'n') + ':' + (this.reordering ? 'r' : 'v') + ':' + (isBatchItemSelected(this.batchSelection, binding.key) ? '1' : '0') + ':' + (this.focusedChatKey() === binding.key ? 'f' : '0') + ':' + String(this.orderSnapRev))
+        },(binding:BoundRow<ResourceRow>) => this.rowRenderKey(binding))
           .onMove(this.batchSelection.active ? undefined : (from: number, to: number): void => {
             this.handleDragMove(from, to).catch(() => {});
           })

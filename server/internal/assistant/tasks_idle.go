@@ -208,3 +208,106 @@ func (s *Service) closeIdleAgents(ctx context.Context, refused taskCloseRefused,
 		}
 	}
 }
+
+// sessionMemoryReclaimEligible reports whether running session c on machineID may be retired immediately under memory
+// pressure: eligible completed, released, or parked idle agents are reclaimable while sessions with active turns,
+// pending interactions, user checks, active non-parked open tasks, pins, or background work are strictly preserved.
+func (s *Service) sessionMemoryReclaimEligible(ctx context.Context, machineID string, c proto.Session, now time.Time) bool {
+	if !idleclose.Trackable(c) || (c.PaneID == "" && !idleclose.RuntimeCanAutoRetire(c)) {
+		return false
+	}
+	if c.Status != proto.StatusIdle && c.Status != proto.StatusDone {
+		return false
+	}
+	if idleclose.Busy(c) || c.BackgroundWorking || c.BackgroundWaiting || s.assistantsConversation(ctx, machineID, c) {
+		return false
+	}
+	cfg := s.settings(ctx)
+	if idleclose.SessionOrAliasPinned(machineID, c, s.pinsNow().Sessions, cfg.PinnedConversations, s.sameMachine) {
+		return false
+	}
+	if idleclose.AnySessionID(c, func(sid string) bool {
+		return len(s.fleet.sessionCardViews(sid)) > 0 || s.sessionActivityReason(ctx, machineID, sid, now) != ""
+	}) {
+		return false
+	}
+	ids := idleclose.SessionIDs(c)
+	parkedTodoIDs, eligible := s.todos.memoryReclaimTasks(machineID, ids, s.sameMachine)
+	if !eligible {
+		return false
+	}
+	for _, id := range parkedTodoIDs {
+		if rolePipelineHoldsSession(s.rolePipelines.Cached(id), machineID, ids, s.sameMachine) {
+			return false
+		}
+	}
+	return idleclose.RetirableAfter(c, c.UpdatedAt, now, 0)
+}
+
+// memoryReclaimTasks checks all session bindings in one snapshot and returns parked tasks for pipeline checks.
+func (b *todoBook) memoryReclaimTasks(machineID string, ids []string, sameMachine func(string, string) bool) ([]string, bool) {
+	var parkedTodoIDs []string
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	activeIDs := map[string]bool{}
+	for k, activeID := range b.activeBySession {
+		if activeID != "" && sameMachine(k[0], machineID) && slices.Contains(ids, k[1]) {
+			if b.todos[activeID] == nil {
+				return nil, false
+			}
+			activeIDs[activeID] = true
+		}
+	}
+	for id, t := range b.todos {
+		if t == nil || t.DoneAt != nil || t.Cancelled() {
+			continue
+		}
+		linked := activeIDs[id] || slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
+			return a.active() && sameMachine(a.MachineID, machineID) && slices.Contains(ids, a.SessionID)
+		})
+		if !linked {
+			continue
+		}
+		if rolePipelineSummaryHoldsSession(t.RolePipeline, machineID, ids, sameMachine) {
+			return nil, false
+		}
+		// Preserve user_check and any non-parked open task; allow parked idle agents to reclaim under RAM pressure.
+		if t.Supervision == nil || t.Supervision.state(*t) != reviewParked || t.Supervision.parking() == nil {
+			return nil, false
+		}
+		parkedTodoIDs = append(parkedTodoIDs, id)
+	}
+	return parkedTodoIDs, true
+}
+
+// reclaimIdleAgentsOnMemoryPressure performs an immediate active reclaim pass over eligible completed and parked idle
+// agents on machineID (bypassing passive idle timers) when memory admission denies a start. Returns how many sessions closed.
+func (s *Service) reclaimIdleAgentsOnMemoryPressure(ctx context.Context, machineID string) int {
+	if machineID == "" || !s.todosLoaded() {
+		return 0
+	}
+	d, ok := s.device(ctx, machineID)
+	if !ok || !d.Reachable {
+		return 0
+	}
+	list, err := s.listedSessions(ctx, d.ID)
+	if err != nil {
+		list, err = s.sessions(ctx, d.ID)
+		if err != nil {
+			return 0
+		}
+	}
+	now := s.taskActivityNow()
+	refused := taskCloseRefused{}
+	reclaimed := 0
+	for _, c := range list {
+		if !s.sessionMemoryReclaimEligible(ctx, d.ID, c, now) {
+			continue
+		}
+		if s.retireAgent(ctx, refused, "idle", d.ID, c, now) {
+			reclaimed++
+			s.logf("memory admission active reclaim: stopped idle agent machine=%s session=%s", d.ID, c.SessionID)
+		}
+	}
+	return reclaimed
+}

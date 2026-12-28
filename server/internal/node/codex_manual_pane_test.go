@@ -165,7 +165,7 @@ func TestManualCodexPanesKeepTheirIdentityAcrossRefreshAndRestart(t *testing.T) 
 	n.peer = rpc.New("node", io.Discard)
 	n.state.beginLoad()
 	n.setAgents(agents)
-	if len(n.agents) != 0 || len(n.state.Sessions) != 0 {
+	if n.panes.AgentCount() != 0 || len(n.state.Sessions) != 0 {
 		t.Fatal("observed a new binding before the manager returned this computer's saved bindings")
 	}
 	n.state.endLoad()

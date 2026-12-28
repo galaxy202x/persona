@@ -31,6 +31,9 @@ func read() (all []process, commands bool, err error) {
 	return all, false, nil
 }
 
+// holdsPresence: which files a process has open takes lsof here, which is slow, so an agy says nothing of itself.
+func holdsPresence(int) bool { return false }
+
 // parseLine reads "  412 Sat Dec 12 04:10:01 2026     /usr/local/bin/agy".
 func parseLine(line string) (process, error) {
 	id, rest, _ := strings.Cut(strings.TrimSpace(line), " ")

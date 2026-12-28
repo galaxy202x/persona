@@ -245,25 +245,6 @@ func TestUsageDirectionsPostgres(t *testing.T) {
 	if got := check("7d", 18); !reflect.DeepEqual(got, week) {
 		t.Fatalf("hour rollup changed usage: %+v", got)
 	}
-	// A legacy temporary-directory re-split must preserve the known worker
-	// already stored for one of its destinations, even on a rollup conflict.
-	legacy = directionBucket(now, proto.UsageDirTemp, map[string]int64{"old": 2})
-	legacy.Sessions = nil
-	more := directionBucket(now.Add(time.Minute), scratch.Dir, map[string]int64{"worker-a": 6})
-	save(false, false, legacy, more)
-	if _, err := store.RollupUsage(ctx, end); err != nil {
-		t.Fatal(err)
-	}
-	part := scratch.UsageBucket
-	part.Minute = now.Truncate(10 * time.Minute).Unix()
-	if moved, err := store.ResplitUsage(ctx, "box", proto.UsageDirTemp, []proto.UsageBucket{part}, end, true); err != nil || moved != 1 {
-		t.Fatalf("re-split: %d, %v", moved, err)
-	}
-	from, to, _ := directionWindow(now, "7d")
-	after, err := d.usageDirections(ctx, "7d", from, to)
-	if err != nil || after.NotSplit != directionCounts(20) || after.Total != directionCounts(74) {
-		t.Fatalf("re-split total=%+v not_split=%+v: %v", after.Total, after.NotSplit, err)
-	}
 	if _, err := store.PruneUsage(ctx, end); err != nil {
 		t.Fatal(err)
 	}

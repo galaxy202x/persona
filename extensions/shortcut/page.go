@@ -214,7 +214,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
 	cl, _, _ := a.snapshot()
-	if cl.token == "" {
+	if cl == nil || cl.token == "" {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.missingConfig}}}}}, nil
 	}
 	switch st.Mode {
@@ -228,11 +228,11 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.Mode == "" {
 		me, err := cl.member(ctx)
 		if err != nil {
-			a.record(err)
+			a.recordFor(cl, err)
 			return nil, err
 		}
 		page, err := cl.stories(ctx, me.MentionName, st.Next)
-		a.record(err)
+		a.recordFor(cl, err)
 		if err != nil {
 			return nil, err
 		}
@@ -273,12 +273,12 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return nil, errors.New("story ID is required")
 	}
 	item, err := cl.story(ctx, st.StoryID)
-	a.record(err)
+	a.recordFor(cl, err)
 	if err != nil {
 		return nil, err
 	}
 	workflows, err := cl.workflows(ctx)
-	a.record(err)
+	a.recordFor(cl, err)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +321,7 @@ func (a *app) createView(ctx context.Context, r *ext.UIRequest, st pageState) (*
 	}
 	cl, _, _ := a.snapshot()
 	workflows, err := cl.workflows(ctx)
-	a.record(err)
+	a.recordFor(cl, err)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extmgr/xcall"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"pgregory.net/rapid"
 )
 
 const (
@@ -866,4 +867,185 @@ func waitError(t *testing.T, ch <-chan error, label string) error {
 		t.Fatalf("timed out waiting for %s", label)
 		return nil
 	}
+}
+
+func TestRouterLifecycleGuardSynchronization(t *testing.T) {
+	okDispatcher := xcall.DispatcherFunc(func(context.Context, wireids.ExtensionID, xcall.DispatchParams) (xcall.DispatchResult, error) {
+		return xcall.DispatchResult{Result: xcall.Payload(`{"ok":true,"seen_caller":"ext-a","depth":1}`)}, nil
+	})
+	svc := echoService("ext-b", "1.0.0", "1.0.0", 2000, extwire.XCallSideEffectNone, "ext-a")
+
+	t.Run("concurrent DisableTarget and RegisterTarget never leave registered target fenced", func(t *testing.T) {
+		r := newEnabledRouter(t)
+		callerGen, err := r.RegisterCaller(xcall.CallerDeclaration{
+			Extension: "ext-a",
+			Version:   "1.0.0",
+			Runtime:   extwire.XCallRuntimeHub,
+			Depends:   []xcall.Dependency{{Target: "ext-b", VersionRange: ">=1.0.0 <2.0.0"}},
+		})
+		if err != nil {
+			t.Fatalf("RegisterCaller() error = %v", err)
+		}
+		caller := xcall.NewCallerContext("ext-a", extwire.XCallRuntimeHub, callerGen, "run-1")
+
+		minDispatcher := xcall.DispatcherFunc(func(context.Context, wireids.ExtensionID, xcall.DispatchParams) (xcall.DispatchResult, error) {
+			return xcall.DispatchResult{Result: xcall.Payload(`{}`)}, nil
+		})
+		minReq := xcall.InvokeParams{
+			Target:  "ext-b",
+			Service: "records",
+			Method:  "get",
+			Params:  xcall.Payload(`{}`),
+		}
+		minSvc := xcall.ServiceDeclaration{
+			Extension:        "ext-b",
+			ExtensionVersion: "1.0.0",
+			Service:          "records",
+			ServiceVersion:   "1.0.0",
+			Methods: []xcall.MethodDeclaration{{
+				Name:           "get",
+				RequestSchema:  xcall.SchemaDocument(`{"type":"object"}`),
+				ResponseSchema: xcall.SchemaDocument(`{"type":"object"}`),
+				AllowedCallers: []wireids.ExtensionID{"ext-a"},
+				TimeoutMS:      2000,
+				SideEffect:     extwire.XCallSideEffectNone,
+			}},
+		}
+		const rounds = 400
+		for i := 0; i < rounds; i++ {
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for w := 0; w < 4; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, _ = r.RegisterTarget(minSvc, minDispatcher)
+				}()
+			}
+			for w := 0; w < 2; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					for k := 0; k < 8; k++ {
+						r.DisableTarget("ext-b")
+					}
+				}()
+			}
+			close(start)
+			wg.Wait()
+
+			_, invErr := r.Invoke(t.Context(), caller, minReq)
+			if invErr != nil && !errors.Is(invErr, xcall.ErrTargetUnavailable) {
+				t.Fatalf("round %d Invoke() after settled concurrent RegisterTarget/DisableTarget = %v, want nil or ErrTargetUnavailable", i, invErr)
+			}
+		}
+	})
+
+	t.Run("concurrent SetEnabled toggles never leave router enabled with guard disabled", func(t *testing.T) {
+		r := xcall.NewRouter()
+		t.Cleanup(func() { r.SetEnabled(false) })
+
+		const rounds = 250
+		for i := 0; i < rounds; i++ {
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for w := 0; w < 4; w++ {
+				enabled := w%2 == 0
+				wg.Add(1)
+				go func(v bool) {
+					defer wg.Done()
+					<-start
+					r.SetEnabled(v)
+				}(enabled)
+			}
+			close(start)
+			wg.Wait()
+
+			if r.Enabled() {
+				if _, err := r.RegisterTarget(svc, okDispatcher); err != nil {
+					t.Fatalf("round %d router.Enabled()==true but RegisterTarget failed: %v", i, err)
+				}
+			}
+		}
+	})
+}
+
+func TestRapidRouterLifecycleGuardConsistency(t *testing.T) {
+	okDispatcher := xcall.DispatcherFunc(func(context.Context, wireids.ExtensionID, xcall.DispatchParams) (xcall.DispatchResult, error) {
+		return xcall.DispatchResult{Result: xcall.Payload(`{"ok":true,"seen_caller":"ext-a","depth":1}`)}, nil
+	})
+	svc := echoService("ext-b", "1.0.0", "1.0.0", 2000, extwire.XCallSideEffectNone, "ext-a")
+	callerDecl := xcall.CallerDeclaration{
+		Extension: "ext-a",
+		Version:   "1.0.0",
+		Runtime:   extwire.XCallRuntimeHub,
+		Depends:   []xcall.Dependency{{Target: "ext-b", VersionRange: ">=1.0.0 <2.0.0"}},
+	}
+	req := xcall.InvokeParams{
+		Target:  "ext-b",
+		Service: "records",
+		Method:  "get",
+		Params:  xcall.Payload(`{"item_id":"rapid"}`),
+	}
+	ctx := context.Background()
+
+	rapid.Check(t, func(rt *rapid.T) {
+		r := xcall.NewRouter()
+		defer r.SetEnabled(false)
+
+		rounds := rapid.IntRange(4, 14).Draw(rt, "rounds")
+		for round := 0; round < rounds; round++ {
+			burst := rapid.IntRange(2, 5).Draw(rt, fmt.Sprintf("burst_%d", round))
+			ops := make([]int, burst)
+			for j := 0; j < burst; j++ {
+				ops[j] = rapid.IntRange(0, 3).Draw(rt, fmt.Sprintf("op_%d_%d", round, j))
+			}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for _, op := range ops {
+				wg.Add(1)
+				go func(op int) {
+					defer wg.Done()
+					<-start
+					switch op {
+					case 0:
+						r.SetEnabled(true)
+					case 1:
+						r.SetEnabled(false)
+					case 2:
+						_, _ = r.RegisterTarget(svc, okDispatcher)
+					case 3:
+						r.DisableTarget("ext-b")
+					}
+				}(op)
+			}
+			close(start)
+			wg.Wait()
+
+			if !r.Enabled() {
+				if _, err := r.RegisterTarget(svc, okDispatcher); !errors.Is(err, xcall.ErrDisabled) {
+					rt.Fatalf("round %d disabled router RegisterTarget() = %v, want ErrDisabled", round, err)
+				}
+				continue
+			}
+
+			callerGen, err := r.RegisterCaller(callerDecl)
+			if err != nil {
+				rt.Fatalf("round %d enabled router RegisterCaller() error = %v", round, err)
+			}
+			caller := xcall.NewCallerContext("ext-a", extwire.XCallRuntimeHub, callerGen, "run-rapid")
+			if _, invErr := r.Invoke(ctx, caller, req); invErr != nil && !errors.Is(invErr, xcall.ErrTargetUnavailable) {
+				rt.Fatalf("round %d Invoke() after settled burst = %v, want nil or ErrTargetUnavailable", round, invErr)
+			}
+			if _, err := r.RegisterTarget(svc, okDispatcher); err != nil {
+				rt.Fatalf("round %d enabled router RegisterTarget() error = %v", round, err)
+			}
+			if _, err := r.Invoke(ctx, caller, req); err != nil {
+				rt.Fatalf("round %d Invoke() immediately after RegisterTarget() error = %v", round, err)
+			}
+		}
+	})
 }

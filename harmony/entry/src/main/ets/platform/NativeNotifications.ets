@@ -1,5 +1,6 @@
 import { notificationManager } from '@kit.NotificationKit';
-import { bundleManager, common, wantAgent } from '@kit.AbilityKit';
+import { common, wantAgent } from '@kit.AbilityKit';
+import { getCachedBundleName } from './BundleInfoCache';
 import type { ClientModel } from '../models/ClientModel';
 import { ResourceRow, Wire } from '../models/Wire';
 import { tr } from '../design/Strings';
@@ -110,7 +111,8 @@ export class NativeNotifications {
     const generation = model.connectionGeneration(), scope = model.scope(), profile = model.profile.id, manager = model.profile.manager;
     const id = this.sequence = this.sequence % 2147483646 + 1, epoch = this.epoch, hubEpoch = this.hubEpochs.get(profile) || 0;
     try {
-      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      const bundleName = getCachedBundleName();
+      if (!bundleName) throw new Error('bundle_info_unavailable');
       const guardRecordingId = isMeetingGuardNotification(data) ? extractMeetingGuardRecordingId(data) : '';
       const rawLink = Wire.text(data, 'link');
       const isMeetingGuardBody = !!guardRecordingId || rawLink === '/meetings';
@@ -121,7 +123,7 @@ export class NativeNotifications {
             [profile, manager, MEETING_GUARD_CATEGORY, rawLink || '/meetings', guardRecordingId]
           )
         : await this.sessionTarget(model, catalog, row, machine, session, profile, manager);
-      const agent = await wantAgent.getWantAgent({ wants: [{ bundleName: info.name, abilityName: 'EntryAbility', action: NOTIFICATION_ACTION, parameters: target }],
+      const agent = await wantAgent.getWantAgent({ wants: [{ bundleName: bundleName, abilityName: 'EntryAbility', action: NOTIFICATION_ACTION, parameters: target }],
         actionType: wantAgent.OperationType.START_ABILITY, requestCode: id, actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG] });
       let actionButtons: Array<notificationManager.NotificationActionButton> | undefined = undefined;
       if (guardRecordingId) {
@@ -131,7 +133,7 @@ export class NativeNotifications {
         );
         const endCode = this.sequence = this.sequence % 2147483646 + 1;
         const endAgent = await wantAgent.getWantAgent({
-          wants: [{ bundleName: info.name, abilityName: 'EntryAbility', action: NOTIFICATION_ACTION, parameters: endParams }],
+          wants: [{ bundleName: bundleName, abilityName: 'EntryAbility', action: NOTIFICATION_ACTION, parameters: endParams }],
           actionType: wantAgent.OperationType.START_ABILITY,
           requestCode: endCode,
           actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]

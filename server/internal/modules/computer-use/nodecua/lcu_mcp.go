@@ -166,9 +166,72 @@ func (s *lcuSession) call(ctx context.Context, name string, args map[string]any,
 		}
 		return lcuToolResult(msg.Result)
 	case <-ctx.Done():
+		s.clearInflight()
+		cancelParams, _ := json.Marshal(map[string]any{"requestId": id, "reason": "cancelled"})
+		if err := s.write(gen, mcpMessage{JSONRPC: "2.0", Method: "notifications/cancelled", Params: cancelParams}); err != nil {
+			s.retireGen(gen, errLCUEnded)
+		} else {
+			s.drainOrRetire(gen, ch, wait)
+		}
 		return nil, errors.New("操控电脑的确认超时或已取消")
 	case <-wait:
 		return nil, errLCUEnded
+	}
+}
+
+// lcuCancelDrain bounds how long a canceled tools/call waits for lcu to finish the request after
+// notifications/cancelled before retiring the process generation so late elicitations cannot
+// bleed into a subsequent conversation's call.
+var lcuCancelDrain = 2 * time.Second
+
+func (s *lcuSession) clearInflight() {
+	s.mu.Lock()
+	s.inflight, s.inCtx = "", nil
+	s.mu.Unlock()
+}
+
+func (s *lcuSession) drainOrRetire(gen uint64, ch <-chan mcpMessage, wait <-chan struct{}) {
+	if lcuCancelDrain <= 0 {
+		s.retireGen(gen, errLCUEnded)
+		return
+	}
+	timer := time.NewTimer(lcuCancelDrain)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		return
+	case <-wait:
+		return
+	case <-timer.C:
+		s.retireGen(gen, errLCUEnded)
+	}
+}
+
+// retireGen marks process generation gen failed and closes its stdin/process so no later call
+// can reuse a process that still has an abandoned request running. Lock order matches write:
+// wmu before mu.
+func (s *lcuSession) retireGen(gen uint64, reason error) {
+	s.wmu.Lock()
+	s.mu.Lock()
+	var stdin io.WriteCloser
+	var proc *os.Process
+	if s.procGen == gen {
+		if s.failed == nil {
+			s.failed = reason
+		}
+		stdin = s.stdin
+		s.stdin = nil
+		if s.cmd != nil {
+			proc = s.cmd.Process
+		}
+	}
+	s.mu.Unlock()
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	s.wmu.Unlock()
+	if proc != nil {
+		_ = proc.Kill()
 	}
 }
 
@@ -396,7 +459,7 @@ func (s *lcuSession) onElicit(gen uint64, params json.RawMessage) (map[string]an
 		return map[string]any{"action": "cancel"}, true
 	}
 	out, err := ask(ctx, conv, params)
-	if err != nil || out == nil {
+	if err != nil || out == nil || ctx.Err() != nil {
 		return map[string]any{"action": "cancel"}, true
 	}
 	return normalizeElicit(out), true

@@ -258,6 +258,9 @@ func (s *Service) decideParkDelay(ctx context.Context, t Todo, a *acceptAsk, lab
 	g := superviseSignal{Todo: t.ID, Kind: sigCheck, Report: checkDecidedReport,
 		Key: checkDecidedReport + "@" + a.AskedAt.UTC().Format(time.RFC3339Nano), Detail: choice,
 		Decision: s.signalDecision(ctx, a), Told: told}
+	if imgs, _, _ := taskapp.DecisionReplyImagesFromContext(ctx); len(imgs) > 0 {
+		g.DecisionImageAskKey = taskapp.DecisionReplyAskKey(a.AskedAt)
+	}
 	if ag := scheduleAgent(t); ag.SessionID != "" {
 		g.Machine, g.Session = ag.MachineID, ag.SessionID
 	}

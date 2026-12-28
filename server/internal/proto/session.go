@@ -770,7 +770,8 @@ const (
 	// CodeModesNoComposer: Claude Code's input box / footer is not visible in the terminal (for example scrolled away
 	// or covered by a menu), so Persona pressed nothing.
 	CodeModesNoComposer = "modes_no_composer"
-	// CodeModesTUIFailed: cycling shift+tab in the terminal did not reach the requested permission mode.
+	// CodeModesTUIFailed: cycling shift+tab in the terminal did not reach the requested permission mode, or the effect of
+	// a key did not show in time (delivered "unknown": the terminal may be in another mode than it shows).
 	CodeModesTUIFailed = "modes_tui_failed"
 	// A Codex on the terminal route, whose model and effort the node types as `/model <model> --reasoning=<level>`
 	// (node/codex_terminal_modes.go, #12572). CodeModesCodexVersion: a Codex older than 0.169 started the session, and

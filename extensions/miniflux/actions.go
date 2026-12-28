@@ -49,6 +49,12 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		return nil, err
 	}
 	cli, hub, receipts := a.snapshot()
+	if cli == nil || cli.base == "" || cli.token == "" {
+		return nil, errors.New("Miniflux API key is not configured")
+	}
+	if receipts == nil {
+		return nil, errors.New("Miniflux write receipt store is unavailable")
+	}
 	// notify runs exactly once, inside the first successful remote write. It is
 	// bound to that write rather than to the leader's wait, so a canceled leader
 	// whose detached write finishes still records sync and invalidates the UI.

@@ -40,7 +40,6 @@ class HttpExtensionUploadsTest {
     )
 
     private fun <T> withHub(
-        legacy: Boolean = false,
         block: suspend CoroutineScope.(MockWebServer, HttpExtensionManagement) -> T,
     ): T = runBlocking {
         MockWebServer().use { server ->
@@ -52,7 +51,6 @@ class HttpExtensionUploadsTest {
                     http.newCall(Request.Builder().url(url).method(method, body).build()).awaitResponse()
                 },
                 device = { device },
-                legacy = legacy,
             )
             block(server, api)
         }
@@ -134,7 +132,7 @@ class HttpExtensionUploadsTest {
         assertEquals("Imported 3 files", result.toast)
     }
 
-    @Test fun omitsUploadsFieldWhenEmptyAndUsesCanonicalPathEvenOnLegacyFlag() = withHub(legacy = true) { server, api ->
+    @Test fun omitsUploadsFieldWhenEmptyAndUsesTheCanonicalPath() = withHub { server, api ->
         server.enqueue(MockResponse().setBody("""{"id":"up_1","chunk_bytes":131072}"""))
         server.enqueue(MockResponse().setBody("""{"received":4}"""))
         val ids = api.uploadUiFiles(

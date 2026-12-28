@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -193,13 +194,15 @@ type DesktopNewPort interface {
 	ImportTimeout() time.Duration
 	FirstSendTimeout() time.Duration
 
-	// Session state.
+	// Session state. The flow only names the startup facts it observed and the
+	// import confirmation it needs; it never receives a record update function.
 	StateLoaded(ctx context.Context) error
 	StateGet(id string) (DesktopNewState, bool)
-	StatePut(id string, state DesktopNewState)
-	// UpdatePlanState applies the pure plan transition inside the node's
-	// state update and reports whether anything changed.
-	UpdatePlanState(id, askedThen string) bool
+	// RecordDesktopStart records the observed launcher, directory, time and
+	// import-plan facts of a newly created chat.
+	RecordDesktopStart(id string, state DesktopNewState)
+	// ConfirmDesktopImportPlan confirms a resume import with the resolved plan then.
+	ConfirmDesktopImportPlan(id, askedThen string)
 	ResolvePlanThen(mode, then string) string
 
 	// Paths, ids and transcript.
@@ -234,11 +237,10 @@ type DesktopNewPort interface {
 	LiveClaudes() []DesktopLiveClaude
 	PermissionsCapable(id string, pid int) bool
 
-	// Error construction stays in the node adapter (rpc/refusal payloads).
+	// Error construction stays in sessionexec (rpc/refusal payloads).
 	Refusal(code, message string) error
 	ReadonlyUnsupported() error
 	PeerCommandRefusal() error
-	CreatedError(s *proto.Session, cause error, firstMessageAttempted bool) error
 
 	// Logging.
 	Logf(format string, args ...any)
@@ -260,7 +262,8 @@ func (f *DesktopNewFlow) setClock(c DesktopClock) { f.clock = c }
 
 // PlanTransition is the pure resume plan-state transition. The asked-then is
 // already resolved through the node's permission table. It returns the new
-// plan flag, the merged PlanThen and whether the persisted row changed.
+// plan flag, the merged PlanThen and whether the persisted row changed. The
+// node record operation applies it under the record lock.
 func DesktopNewPlanTransition(currentPlan bool, currentThen, askedThen string) (plan bool, then string, changed bool) {
 	then = cmpOr(askedThen, currentThen)
 	changed = !currentPlan || currentThen != then
@@ -490,12 +493,12 @@ func (f *DesktopNewFlow) NewSession(ctx context.Context, p DesktopNewRequest) (*
 		return nil, fmt.Errorf("Claude Code 没能写出新会话：%v", seedErr)
 	}
 	plan := p.PermissionMode() == proto.ModePlan
-	f.port.StatePut(id, NewDesktopNewState(DesktopLauncherName, dir, s.UpdatedAt, plan, f.port.ResolvePlanThen(p.PermissionMode(), p.PlanThen())))
+	f.port.RecordDesktopStart(id, NewDesktopNewState(DesktopLauncherName, dir, s.UpdatedAt, plan, f.port.ResolvePlanThen(p.PermissionMode(), p.PlanThen())))
 	if err := f.port.RecordLaunchSession(ctx, id); err != nil {
 		return nil, err
 	}
 	if path == "" {
-		return s, f.port.CreatedError(s, fmt.Errorf("Claude Code 没有写出会话 %s", id), false)
+		return s, sessionexec.DesktopCreatedError(s, fmt.Errorf("Claude Code 没有写出会话 %s", id), false)
 	}
 	if !plan {
 		if err := f.port.StampMode(path, StartMode(p.PermissionMode())); err != nil {
@@ -513,15 +516,15 @@ func (f *DesktopNewFlow) NewSession(ctx context.Context, p DesktopNewRequest) (*
 	}
 	if seedErr != nil {
 		// Keep the requested settings even when recovery sends directly to the retained session.
-		return s, f.port.CreatedError(s, seedErr, false)
+		return s, sessionexec.DesktopCreatedError(s, seedErr, false)
 	}
 	if err := f.EnsureImport(ctx, id); err != nil {
-		return s, f.port.CreatedError(s, err, false)
+		return s, sessionexec.DesktopCreatedError(s, err, false)
 	}
 	f.port.Logf("new desktop session %s in %s: imported by the app", id, dir)
 	if strings.TrimSpace(p.Prompt()) != "" {
 		if err := f.firstMessage(ctx, id, p.Prompt()); err != nil {
-			return s, f.port.CreatedError(s, err, true)
+			return s, sessionexec.DesktopCreatedError(s, err, true)
 		}
 	}
 	f.port.NotifySessions()
@@ -605,7 +608,7 @@ func (f *DesktopNewFlow) ResumeSession(ctx context.Context, p DesktopNewRequest)
 	if known && state.Launcher() == DesktopLauncherName && about.Local == "" {
 		// A failed seed can leave its transcript before newDesktopSession stamps the requested import mode.
 		if p.PermissionMode() == proto.ModePlan {
-			f.port.UpdatePlanState(p.Resume(), f.port.ResolvePlanThen(p.PermissionMode(), p.PlanThen()))
+			f.port.ConfirmDesktopImportPlan(p.Resume(), f.port.ResolvePlanThen(p.PermissionMode(), p.PlanThen()))
 		} else if path := f.port.TranscriptPath(p.Resume()); !state.ImportPlan() && path != "" {
 			if err := f.port.StampMode(path, StartMode(p.PermissionMode())); err != nil {
 				f.port.Logf("resume desktop session %s: permission mode not written: %v", p.Resume(), err)
@@ -622,11 +625,11 @@ func (f *DesktopNewFlow) ResumeSession(ctx context.Context, p DesktopNewRequest)
 		f.port.QueueSettings(p.Resume(), model, p.Effort())
 	}
 	if err := f.EnsureImport(ctx, p.Resume()); err != nil {
-		return s, f.port.CreatedError(s, err, false)
+		return s, sessionexec.DesktopCreatedError(s, err, false)
 	}
 	if strings.TrimSpace(p.Prompt()) != "" {
 		if err := f.firstMessage(ctx, p.Resume(), p.Prompt()); err != nil {
-			return s, f.port.CreatedError(s, err, true)
+			return s, sessionexec.DesktopCreatedError(s, err, true)
 		}
 	}
 	return s, nil

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 )
 
 // agentImages are the programs an agent process runs as on Windows: Claude Code's native binary, Codex's, or either's
@@ -111,8 +113,8 @@ func scanClaudeProcessesOSChecked() (map[int]procEnv, bool) {
 		}
 		pe := procEnv{
 			ConfigDir: p.env["CLAUDE_CONFIG_DIR"], BaseURL: p.env["ANTHROPIC_BASE_URL"], Model: p.env["ANTHROPIC_MODEL"],
-			FastUnavailable: claudeEnvFlag(p.env["CLAUDE_CODE_DISABLE_FAST_MODE"]) || claudeEnvFlag(p.env["CLAUDE_CODE_USE_BEDROCK"]) || claudeEnvFlag(p.env["CLAUDE_CODE_USE_FOUNDRY"]),
-			Vertex:          claudeEnvFlag(p.env["CLAUDE_CODE_USE_VERTEX"]),
+			FastUnavailable: mcpcatalog.EnvFlag(p.env["CLAUDE_CODE_DISABLE_FAST_MODE"]) || mcpcatalog.EnvFlag(p.env["CLAUDE_CODE_USE_BEDROCK"]) || mcpcatalog.EnvFlag(p.env["CLAUDE_CODE_USE_FOUNDRY"]),
+			Vertex:          mcpcatalog.EnvFlag(p.env["CLAUDE_CODE_USE_VERTEX"]),
 		}
 		if pe != (procEnv{}) {
 			out[p.pid] = pe

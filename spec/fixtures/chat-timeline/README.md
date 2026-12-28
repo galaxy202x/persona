@@ -12,7 +12,8 @@ contract on the four clients).
 | --- | --- |
 | `schema.json` | JSON Schema (draft 2020-12 subset used by `scripts/test/test_extension_schema.py`) for `cases.json`. |
 | `cases.json` | `{"version": 1, "cases": [...]}` with the 13 original required scenarios plus 7 branch-rewind defer/reconcile/truncation scenarios (20 total). |
-| `scripts/test/test_chat_timeline_fixtures.py` | Pure Python standard-library validator: schema check plus a reference replay of every event sequence and every expected field, including deferred-buffer promotion, scope-change reconciliation, fail-closed truncated retraction, non-resurrection, the bounded anchor window and tamper probes. |
+| `replay_manifest.json` | `{"version": 1, "lanes": {...}, "server_formal_trace": {...}}`: per-client replay status for the four client lanes plus the server formal trace emitter. Covered lanes cite an existing test path whose text references `chat-timeline/cases.json` and replays all 20 cases; pending lanes cite a reason and a tracking reference. `server_formal_trace` names the existing server trace test (whose text references `ChatTimelineU7.tla`) and the existing model; it is not a replay of the 20 client cases. Coverage only goes up against the base commit. |
+| `scripts/test/test_chat_timeline_fixtures.py` | Pure Python standard-library validator: schema check plus a reference replay of every event sequence and every expected field, including deferred-buffer promotion, scope-change reconciliation, fail-closed truncated retraction, non-resurrection, the bounded anchor window, the replay-manifest ratchet and tamper probes. |
 
 ## Case shape
 
@@ -250,6 +251,29 @@ is an inclusive effective-causal-sequence boundary.
 | `branch_rewind_truncated_retraction_turns_fail_closed` | U7-CONVERGENCE | With `anchor_window_limit` 2, a branch rewind removes three turn identities (`u3`, `u4`, `u5`) so the bounded removed-turn/removed-item/retired-card sets overflow and record truncation. All three retired turn-only cards leave active state immediately. While earlier history is pending, an unknown turn-only card and a stale replay of the evicted `c-removed-0` fail closed to `defer` while the genuinely surviving `c-alive` also waits; loading the older page proving `turn-alive` survives promotes `c-alive`, and unknown/stale cards retire once history is no longer pending and stay retired on a later stale replay; final `u0, u1, u2, c-alive`. |
 | `branch_rewind_chained_stale_surviving_proof_fails_closed` | U7-CONVERGENCE | With `anchor_window_limit` 3, rewrite 1 retracts only `u-tail` and leaves turn `turn-t` surviving; chained rewrite 2 retracts `turn-t` plus three queued node-log items so accumulated removals overflow and evict `turn-t` from both bounded removed sets. `survivingTurnIds` is rebuilt fresh from the post-rewrite snapshot only (never carrying `turn-t` forward). The delayed pre-rewrite turn-only card `c-stale-turn` for `turn-t` defers while history is pending, retires once complete, and stays retired on a stale feed page replay; `c-unknown` also defers then retires. The genuinely surviving post-rewrite-2 `c-survivor` keeps immediately and `c-older` promotes when the older page proves `turn-older-alive` through reconciliation; final `u-old, u-s, c-older, c-survivor`. |
 
+## Replay manifest
+
+`replay_manifest.json` records which client lanes replay all 20 shared cases through their production
+path and, separately, the server's formal trace emitter. `lanes` has one entry for each of the four
+client lanes `web`, `apple`, `android` and `harmony`:
+
+- `covered`: carries `test`, a repository-relative path that must exist, and the test's source text must
+  reference `chat-timeline/cases.json`; the lane's test replays every required case with no skips.
+- `pending`: carries `reason` and `tracking`; the lane has no production replay yet and is tracked as a
+  gap.
+
+`server_formal_trace` carries `test` and `model`: `test` is the existing repository-relative path
+`server/internal/assistant/feedwindow/formal_trace_test.go`, whose source text must reference
+`ChatTimelineU7.tla`, and `model` is the existing repository-relative path
+`spec/formal/ux/chat-timeline/ChatTimelineU7.tla`. The server test emits a trace of the formal model; it
+does not read `cases.json` and is not a replay of the 20 shared client cases.
+
+The validator requires the exact top-level keys, every client lane to be present, covered test paths to
+exist and reference `chat-timeline/cases.json`, both `server_formal_trace` paths to exist as
+repository-relative files with the test referencing `ChatTimelineU7.tla`, and pending entries to name a
+reason and tracking reference. Coverage is a one-way ratchet: against the base commit (`CI_BASE_SHA`,
+else the merge base with `origin/main`), a client lane that was `covered` cannot become `pending`.
+
 ## Verification
 
 ```sh
@@ -276,4 +300,8 @@ ordering, accepted optimistic send pruning on clear floor and branch rewind, bra
 non-resume catch-up, and reused replacement card ids for settled, resolved and below-clear-floor states.
 Both this validator and the Web contract replay (`web/src/lib/chat-timeline-u7.contract.test.ts`)
 include tamper probes that reject altered expectations, a reversed/omitted promoted card, an altered
-held/window/deferred checkpoint, an oversized anchor window and a cross-coordinate verdict.
+held/window/deferred checkpoint, an oversized anchor window and a cross-coordinate verdict. The validator
+also checks `replay_manifest.json`: the four client lanes, covered test paths whose text references
+`chat-timeline/cases.json`, pending reasons and tracking references, the `server_formal_trace` test and
+model with the test text referencing `ChatTimelineU7.tla`, and the coverage-only-up ratchet against the
+base commit.

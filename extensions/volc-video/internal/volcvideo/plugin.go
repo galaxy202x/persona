@@ -121,9 +121,12 @@ type Plugin struct {
 	key    string
 	http   *http.Client
 
-	hist  history
-	mu    sync.Mutex
-	check *checkState
+	hist         history
+	mu           sync.Mutex
+	check        *checkState
+	inflight     map[string]*genFlight
+	receipts     map[string]genReceipt
+	receiptOrder []string
 }
 
 // New is a run with nothing set yet: initialize sets the settings.
@@ -131,7 +134,13 @@ func New(logger *log.Logger) *Plugin {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", 0)
 	}
-	return &Plugin{logger: logger, lang: i18n.Default, http: ext.NewSafeHTTPClient(20 * time.Second)}
+	return &Plugin{
+		logger:   logger,
+		lang:     i18n.Default,
+		http:     ext.NewSafeHTTPClient(20 * time.Second),
+		inflight: map[string]*genFlight{},
+		receipts: map[string]genReceipt{},
+	}
 }
 
 func (p *Plugin) logf(format string, args ...any) { p.logger.Printf(format, args...) }
@@ -195,6 +204,7 @@ func (p *Plugin) start(init *ext.Init, dataDir string) {
 	p.base = base
 	p.key = strings.TrimSpace(init.Secrets[SecretKey])
 	p.hist.load(dataDir)
+	p.seedReceiptsFromHistory()
 	if fromEnv := strings.TrimSpace(os.Getenv(EnvService)); fromEnv != "" {
 		p.logf("the service is %s", fromEnv)
 	}

@@ -148,7 +148,7 @@ func requireFiles(t *testing.T, dir string, p update.Pending, program string, pe
 	}
 }
 
-// A confirmation retires the marker while the Edge's timer fires. Exactly one of them gets the update: either the
+// A confirmation claims the marker while the Edge's timer fires. Exactly one of them gets the update: either the
 // candidate stays and nothing says it went back, or the previous program is back and the confirmation found no marker.
 func TestEdgeRestoreAndConfirmationHaveOneWinner(t *testing.T) {
 	t.Parallel()
@@ -158,17 +158,23 @@ func TestEdgeRestoreAndConfirmationHaveOneWinner(t *testing.T) {
 		var confirmErr, restoreErr error
 		var ok bool
 		var wg sync.WaitGroup
-		wg.Go(func() { confirmErr = os.Remove(update.PendingPath(dir)) }) // coordinator.go Confirm
+		wg.Go(func() { confirmErr = update.ClaimConfirmation(dir) })
 		wg.Go(func() { _, ok, restoreErr = RestoreEdgeUpdate(dir, 2, nil, nil) })
 		wg.Wait()
-		if restoreErr != nil || ok == (confirmErr == nil) {
+		if restoreErr != nil || ok == (confirmErr == nil) || ok && !errors.Is(confirmErr, os.ErrNotExist) {
 			t.Fatalf("restored %t (%v), confirmation %v", ok, restoreErr, confirmErr)
 		}
 		if ok {
 			restored++
+			if update.AdoptionUnresolved(dir) {
+				t.Fatal("the Edge restored an update with a finishing record")
+			}
 			requireFiles(t, dir, p, "previous", false, false, true)
 		} else {
 			confirmed++
+			if !update.OwnsAdoption(dir, p) {
+				t.Fatal("confirmation lost its finishing record")
+			}
 			requireFiles(t, dir, p, "candidate", false, false, false)
 		}
 		if t.Failed() {

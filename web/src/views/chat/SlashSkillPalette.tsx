@@ -1,6 +1,7 @@
 // Skill-aware second stage of the / palette, loaded only after a keyword is typed after /.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { hasSlashSkillQuery, rankSlashSkills } from "../../lib/composer-commands";
+import { hasSlashSkillQuery } from "../../lib/composer-commands";
+import { rankSlashSkills } from "../../lib/slash-skill-rank";
 import { imeKey, type ImeState } from "../../lib/ime";
 import type { ComposerCommand as Command } from "../../lib/extension-prompts";
 import type { MentionSkill } from "../../lib/skill-mentions";

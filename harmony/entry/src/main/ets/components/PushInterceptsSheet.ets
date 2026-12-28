@@ -69,6 +69,9 @@ export struct PushInterceptsSheet {
     this.mounted = false;
     this.revision++;
     this.toggleSeq++;
+    this.loading = false;
+    this.refreshing = false;
+    this.togglingMode = false;
     this.clearTimer();
   }
 
@@ -79,7 +82,11 @@ export struct PushInterceptsSheet {
     this.togglingMode = false;
     if (scope !== this.lastScope) {
       this.lastScope = scope;
+      this.supported = true;
       this.lnModeLoaded = false;
+      this.lnModeEnabled = false;
+      this.loading = false;
+      this.refreshing = false;
       this.groups = { p1: [], p2: [], total: 0 };
       this.failed = false;
       this.failureMessage = '';
@@ -116,13 +123,18 @@ export struct PushInterceptsSheet {
     }
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
-    const current = (): boolean => this.mounted && rev === this.revision && owner === this.model && owner.owns(generation, scope);
+    const current = (): boolean =>
+      this.mounted &&
+      rev === this.revision &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      (owner.connected || owner.demo);
     this.loading = true;
     this.failed = false;
     this.failureMessage = '';
     let modeRead = false;
     try {
-      const modeRes = await owner.repo().call(pushLnModePath());
+      const modeRes = await owner.repo().call(pushLnModePath(), 'GET', {}, '', current);
       if (!current()) return;
       this.supported = true;
       const enabled = parseLnModeResponse(modeRes);
@@ -133,7 +145,7 @@ export struct PushInterceptsSheet {
         this.groups = { p1: [], p2: [], total: 0 };
         return;
       }
-      const interceptsRes = await owner.repo().call(pushInterceptsPath());
+      const interceptsRes = await owner.repo().call(pushInterceptsPath(), 'GET', {}, '', current);
       if (!current()) return;
       const parsed = parsePushInterceptsResponse(interceptsRes);
       this.groups = groupPushIntercepts(parsed, Date.now());
@@ -152,7 +164,7 @@ export struct PushInterceptsSheet {
       this.failed = true;
       this.failureMessage = trError((err as Error).message || 'failed');
     } finally {
-      if (current()) {
+      if (rev === this.revision) {
         this.loading = false;
         this.refreshing = false;
       }
@@ -169,7 +181,16 @@ export struct PushInterceptsSheet {
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
     const seq = ++this.toggleSeq;
-    const admit = (): boolean => this.mounted && seq === this.toggleSeq && owner === this.model && owner.owns(generation, scope);
+    // Invalidate any overlapping auto-refresh GET so a pre-toggle snapshot cannot revert this write.
+    this.revision++;
+    this.loading = false;
+    this.refreshing = false;
+    const admit = (): boolean =>
+      this.mounted &&
+      seq === this.toggleSeq &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      (owner.connected || owner.demo);
     const previous = this.lnModeEnabled;
     this.togglingMode = true;
     this.lnModeEnabled = nextEnabled;
@@ -188,6 +209,9 @@ export struct PushInterceptsSheet {
       if (confirmed) {
         void this.refreshAll();
       } else {
+        this.revision++;
+        this.loading = false;
+        this.refreshing = false;
         this.groups = { p1: [], p2: [], total: 0 };
       }
     } catch (err) {
@@ -196,7 +220,7 @@ export struct PushInterceptsSheet {
       Haptics.error();
       toastCenter.error(trError((err as Error).message || 'failed'));
     } finally {
-      if (this.mounted && seq === this.toggleSeq) {
+      if (seq === this.toggleSeq) {
         this.togglingMode = false;
       }
     }

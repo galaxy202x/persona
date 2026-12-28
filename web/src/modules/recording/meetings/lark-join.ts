@@ -108,6 +108,11 @@ let state: LarkState = { pick: EMPTY_PICK, join: restore(), off: false };
 const listeners = new Set<() => void>();
 /** Moves on with every join asked or left: an answer that comes after is not this join's. */
 let gen = 0;
+/** Moves on with every upcoming-meetings read and every grant state change: an older read's answer is dropped. */
+let upcomingGen = 0;
+/** Moves on with every calendar grant request or reset: deduplicates concurrent grants and fences resets. */
+let grantGen = 0;
+let grantInFlight = false;
 
 export const larkState = () => state;
 export function subscribeLark(l: () => void): () => void {
@@ -223,7 +228,8 @@ export async function pollLark(): Promise<void> {
   const cur = state.join;
   if (!cur || cur.phase !== "waiting" || !cur.recordingId || cur.cancelling) return;
   const mine = gen;
-  const stale = () => mine !== gen || state.join?.recordingId !== cur.recordingId || state.join?.cancelling === true;
+  const stale = () =>
+    mine !== gen || state.join?.phase !== "waiting" || state.join.recordingId !== cur.recordingId || state.join.cancelling === true;
   try {
     const answer = await api<LarkMeetingJoin>(`/meetings/lark/join/${encodeURIComponent(cur.recordingId)}`);
     if (!stale()) take(answer, Date.now());
@@ -288,8 +294,10 @@ const usable = (e: unknown): e is LarkUpcomingMeeting => {
  *  forbidden); the option goes. Throws on anything else, lark_calendar_failed included (the page says it couldn't load
  *  them, and typing a number still works). */
 export async function readUpcoming(): Promise<Upcoming | null> {
+  const mine = ++upcomingGen;
   try {
     const r = await api<LarkUpcomingMeetings>("/meetings/lark/upcoming");
+    if (mine !== upcomingGen) return null;
     const access = parseLarkCalendarAccess(String(r?.calendar ?? ""));
     const calendar: LarkCalendarAccess = typeof access === "string" ? access : "unavailable";
     const events = calendar === "ready" && Array.isArray(r.events) ? r.events.filter(usable) : [];
@@ -303,6 +311,7 @@ export async function readUpcoming(): Promise<Upcoming | null> {
     // a pending grant without a page this app can open reads as none open: Allow asks for one
     return { calendar, events, grantPending: grantLink !== null, grantLink };
   } catch (e) {
+    if (mine !== upcomingGen) return null;
     if (hides(refusal(e))) {
       set({ off: true });
       return null;
@@ -315,14 +324,20 @@ export async function readUpcoming(): Promise<Upcoming | null> {
  *  app read the owner's calendar. While one is open the meetings' read gives its page (grantLink), and this is not
  *  sent: near its end it would start another and stop the one the owner may be on. The page shows it as a link the
  *  owner taps: a tab opened after the answer comes is one Safari blocks. "unavailable": the hub doesn't offer it (lark_calendar_grant_unavailable), so the number is typed; null: the
- *  hub can't join meetings after all. Throws otherwise. */
+ *  hub can't join meetings after all, or a grant request is already in flight. Throws otherwise. */
 export async function askCalendarGrant(): Promise<string | ManualGrant | "unavailable" | null> {
+  if (grantInFlight) return null;
+  grantInFlight = true;
+  const mine = ++grantGen;
   try {
     const r = await api<LarkCalendarGrant>("/meetings/lark/calendar-grant", { method: "POST", json: { redirect_uri: calendarGrantRedirect() } });
+    if (mine !== grantGen) return null;
     const link = safeWebURL(r?.link, true);
     if (!link) throw new Error("no link");
+    upcomingGen++;
     return link;
   } catch (e) {
+    if (mine !== grantGen) return null;
     const code = refusal(e);
     if (hides(code)) {
       set({ off: true });
@@ -330,14 +345,22 @@ export async function askCalendarGrant(): Promise<string | ManualGrant | "unavai
     }
     const manual = parseManualGrant(e);
     if (manual) return manual;
-    if (code === "lark_calendar_grant_unavailable") return "unavailable";
+    if (code === "lark_calendar_grant_unavailable") {
+      upcomingGen++;
+      return "unavailable";
+    }
     throw e;
+  } finally {
+    if (mine === grantGen) grantInFlight = false;
   }
 }
 
 /** For tests: a fresh page. */
 export function resetLarkForTest() {
   gen++;
+  upcomingGen++;
+  grantGen++;
+  grantInFlight = false;
   state = { pick: EMPTY_PICK, join: restore(), off: false };
   listeners.forEach((l) => l());
 }

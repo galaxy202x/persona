@@ -37,14 +37,39 @@ func (r writeReceipt) matches(key, legacyKey string) bool {
 	return legacyKey != "" && r.Key == legacyKey
 }
 
+type inFlightWrite struct {
+	key       string
+	legacyKey string
+	done      chan struct{}
+	text      string
+	err       error
+	waiterErr error
+}
+
+func (f *inFlightWrite) matches(key, legacyKey string) bool {
+	if f.key == key {
+		return true
+	}
+	if legacyKey != "" && f.key == legacyKey {
+		return true
+	}
+	return f.legacyKey != "" && (f.legacyKey == key || (legacyKey != "" && f.legacyKey == legacyKey))
+}
+
 type writeStore struct {
-	mu      sync.Mutex
-	path    string
-	entries map[string]writeReceipt
+	mu       sync.Mutex
+	path     string
+	entries  map[string]writeReceipt
+	inFlight map[string]*inFlightWrite
+	onWait   func()
 }
 
 func newWriteStore(path string) *writeStore {
-	return &writeStore{path: path, entries: map[string]writeReceipt{}}
+	return &writeStore{
+		path:     path,
+		entries:  map[string]writeReceipt{},
+		inFlight: map[string]*inFlightWrite{},
+	}
 }
 
 func validRequestID(id string) error {
@@ -111,74 +136,209 @@ func openWriteStore(dir string) (*writeStore, error) {
 	return s, nil
 }
 
-func (s *writeStore) checkEntryLocked(id, key, legacyKey string) (string, bool, error) {
-	if old, ok := s.entries[id]; ok {
-		if !old.matches(key, legacyKey) {
-			return "", false, errors.New("request_id was already used for different Shortcut parameters")
-		}
-		if old.Status == "done" {
-			return old.Text, true, nil
-		}
-		return "", false, errors.New("the previous Shortcut change has an unknown outcome; inspect it before retrying")
-	}
-	if len(s.entries) >= maxReceiptEntries {
-		return "", false, errors.New("Shortcut write receipt history is full; preserve it before more changes")
-	}
-	return "", false, nil
+type reserveOutcome struct {
+	text    string
+	done    bool
+	pending writeReceipt
+	flight  *inFlightWrite
+	owned   bool
 }
 
-func (s *writeStore) lookup(id, key, legacyKey string) (string, bool, error) {
+func (s *writeStore) checkEntryLocked(id, key, legacyKey string) (string, bool, *inFlightWrite, error) {
+	if flight, ok := s.inFlight[id]; ok {
+		if !flight.matches(key, legacyKey) {
+			return "", false, nil, errors.New("request_id was already used for different Shortcut parameters")
+		}
+		return "", false, flight, nil
+	}
+	if old, ok := s.entries[id]; ok {
+		if !old.matches(key, legacyKey) {
+			return "", false, nil, errors.New("request_id was already used for different Shortcut parameters")
+		}
+		if old.Status == "done" {
+			return old.Text, true, nil, nil
+		}
+		return "", false, nil, errors.New("the previous Shortcut change has an unknown outcome; inspect it before retrying")
+	}
+	if len(s.entries) >= maxReceiptEntries {
+		return "", false, nil, errors.New("Shortcut write receipt history is full; preserve it before more changes")
+	}
+	return "", false, nil, nil
+}
+
+func (s *writeStore) lookup(id, key, legacyKey string) (string, bool, *inFlightWrite, error) {
 	if err := validRequestID(id); err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	if strings.TrimSpace(key) == "" {
-		return "", false, errors.New("write receipt key must be nonempty")
+		return "", false, nil, errors.New("write receipt key must be nonempty")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.checkEntryLocked(id, key, legacyKey)
 }
 
-func (s *writeStore) reserve(id, key, legacyKey string) (string, bool, writeReceipt, error) {
+func (s *writeStore) reserve(id, key, legacyKey string) (reserveOutcome, error) {
 	if err := validRequestID(id); err != nil {
-		return "", false, writeReceipt{}, err
+		return reserveOutcome{}, err
 	}
 	if strings.TrimSpace(key) == "" {
-		return "", false, writeReceipt{}, errors.New("write receipt key must be nonempty")
+		return reserveOutcome{}, errors.New("write receipt key must be nonempty")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if text, done, err := s.checkEntryLocked(id, key, legacyKey); err != nil || done {
-		return text, done, writeReceipt{}, err
+	if s.entries == nil {
+		s.entries = map[string]writeReceipt{}
+	}
+	if s.inFlight == nil {
+		s.inFlight = map[string]*inFlightWrite{}
+	}
+	if text, done, flight, err := s.checkEntryLocked(id, key, legacyKey); err != nil || done || flight != nil {
+		return reserveOutcome{text: text, done: done, flight: flight}, err
 	}
 	pending := writeReceipt{Key: key, Status: "pending", StartedAt: time.Now().UTC()}
 	s.entries[id] = pending
 	if err := s.write(); err != nil {
 		delete(s.entries, id)
-		return "", false, writeReceipt{}, err
+		return reserveOutcome{}, err
 	}
-	return "", false, pending, nil
+	flight := &inFlightWrite{
+		key:       key,
+		legacyKey: legacyKey,
+		done:      make(chan struct{}),
+	}
+	s.inFlight[id] = flight
+	return reserveOutcome{pending: pending, flight: flight, owned: true}, nil
 }
 
-func (s *writeStore) complete(id string, pending writeReceipt, text string) (string, error) {
+func (s *writeStore) finishInFlightLocked(id string, flight *inFlightWrite, text string, err, waiterErr error) {
+	if flight == nil || s.inFlight[id] != flight {
+		return
+	}
+	flight.text = text
+	flight.err = err
+	if waiterErr != nil {
+		flight.waiterErr = waiterErr
+	} else {
+		flight.waiterErr = err
+	}
+	delete(s.inFlight, id)
+	close(flight.done)
+}
+
+func (s *writeStore) finishInFlight(id string, flight *inFlightWrite, text string, err, waiterErr error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finishInFlightLocked(id, flight, text, err, waiterErr)
+}
+
+func (s *writeStore) waitInFlight(ctx context.Context, flight *inFlightWrite) (string, bool, error) {
+	select {
+	case <-flight.done:
+		if flight.waiterErr != nil {
+			return "", false, flight.waiterErr
+		}
+		return flight.text, true, nil
+	default:
+	}
+	s.mu.Lock()
+	onWait := s.onWait
+	s.mu.Unlock()
+	if onWait != nil {
+		onWait()
+	}
+	if ctx == nil {
+		<-flight.done
+		if flight.waiterErr != nil {
+			return "", false, flight.waiterErr
+		}
+		return flight.text, true, nil
+	}
+	select {
+	case <-flight.done:
+		if flight.waiterErr != nil {
+			return "", false, flight.waiterErr
+		}
+		return flight.text, true, nil
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *writeStore) waitLeader(ctx context.Context, flight *inFlightWrite) (string, bool, error) {
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			return "", false, flight.err
+		}
+		return flight.text, false, nil
+	default:
+	}
+	if ctx == nil {
+		<-flight.done
+		if flight.err != nil {
+			return "", false, flight.err
+		}
+		return flight.text, false, nil
+	}
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			return "", false, flight.err
+		}
+		return flight.text, false, nil
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *writeStore) complete(id string, pending writeReceipt, flight *inFlightWrite, text string) (string, error) {
 	text = clipText(text, maxReceiptTextRunes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.entries[id]
 	if !ok || cur.Status != "pending" || cur.Key != pending.Key {
-		return "", errors.New("the Shortcut change may have completed; inspect it before retrying")
+		err := errors.New("the Shortcut change may have completed; inspect it before retrying")
+		s.finishInFlightLocked(id, flight, "", err, err)
+		return "", err
 	}
 	s.entries[id] = writeReceipt{Key: pending.Key, Status: "done", StartedAt: time.Now().UTC(), Text: text}
 	if err := s.write(); err != nil {
 		s.entries[id] = pending
-		return "", fmt.Errorf("the Shortcut change may have completed; inspect it before retrying: %w", err)
+		outErr := fmt.Errorf("the Shortcut change may have completed; inspect it before retrying: %w", err)
+		s.finishInFlightLocked(id, flight, "", outErr, outErr)
+		return "", outErr
 	}
+	s.finishInFlightLocked(id, flight, text, nil, nil)
 	return text, nil
 }
 
+func (s *writeStore) runInFlight(id string, pending writeReceipt, flight *inFlightWrite, fn func() (string, error)) {
+	finished := false
+	defer func() {
+		if r := recover(); r != nil || !finished {
+			leaderErr := errors.New("Shortcut change outcome is unknown; inspect it before retrying")
+			waiterErr := errors.New("the previous Shortcut change has an unknown outcome; inspect it before retrying")
+			s.finishInFlight(id, flight, "", leaderErr, waiterErr)
+		}
+	}()
+	text, err := fn()
+	if err != nil {
+		leaderErr := fmt.Errorf("Shortcut change outcome is unknown; inspect it before retrying: %w", err)
+		waiterErr := fmt.Errorf("the previous Shortcut change has an unknown outcome; inspect it before retrying: %w", err)
+		s.finishInFlight(id, flight, "", leaderErr, waiterErr)
+		finished = true
+		return
+	}
+	_, _ = s.complete(id, pending, flight, text)
+	finished = true
+}
+
 func (s *writeStore) commitWithKeys(ctx context.Context, id, key, legacyKey string, preflight func() error, fn func() (string, error)) (string, bool, error) {
-	if text, done, err := s.lookup(id, key, legacyKey); err != nil || done {
+	if text, done, flight, err := s.lookup(id, key, legacyKey); err != nil || done {
 		return text, done, err
+	} else if flight != nil {
+		return s.waitInFlight(ctx, flight)
 	}
 	if preflight != nil {
 		if err := preflight(); err != nil {
@@ -190,16 +350,15 @@ func (s *writeStore) commitWithKeys(ctx context.Context, id, key, legacyKey stri
 			return "", false, err
 		}
 	}
-	text, done, pending, err := s.reserve(id, key, legacyKey)
-	if err != nil || done {
-		return text, done, err
+	res, err := s.reserve(id, key, legacyKey)
+	if err != nil || res.done {
+		return res.text, res.done, err
 	}
-	text, err = fn()
-	if err != nil {
-		return "", false, fmt.Errorf("Shortcut change outcome is unknown; inspect it before retrying: %w", err)
+	if !res.owned {
+		return s.waitInFlight(ctx, res.flight)
 	}
-	saved, err := s.complete(id, pending, text)
-	return saved, false, err
+	go s.runInFlight(id, res.pending, res.flight, fn)
+	return s.waitLeader(ctx, res.flight)
 }
 
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {

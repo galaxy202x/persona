@@ -58,6 +58,20 @@ type writeStore struct {
 
 var errUnsafeReceiptPath = errors.New("Readwise Library write receipt path is unsafe")
 
+// preWriteErr wraps an error that occurred strictly before any remote write
+// was attempted, allowing commitContext to clean up the pending receipt safely.
+type preWriteErr struct{ err error }
+
+func (e preWriteErr) Error() string { return e.err.Error() }
+func (e preWriteErr) Unwrap() error { return e.err }
+
+func asPreWriteErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return preWriteErr{err: err}
+}
+
 func newWriteStore(path string) *writeStore {
 	return &writeStore{
 		path:     path,
@@ -216,6 +230,10 @@ func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func(
 		s.mu.Unlock()
 		return "", false, errors.New("Readwise Library write receipt history is full; preserve it before more changes")
 	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return "", false, err
+	}
 
 	pending := writeReceipt{Key: key, Status: "pending", StartedAt: time.Now().UTC()}
 	s.entries[id] = pending
@@ -229,8 +247,17 @@ func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func(
 	s.inflight[id] = flight
 	s.mu.Unlock()
 
-	text, err := s.runInflight(id, pending, flight, fn)
-	return text, true, err
+	go s.runInflight(id, pending, flight, fn)
+
+	select {
+	case <-flight.done:
+		if flight.panicked {
+			return "", true, flight.err
+		}
+		return flight.text, true, flight.err
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
 }
 
 type writeResult struct {
@@ -268,7 +295,17 @@ func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflig
 		return "", res.err
 	}
 	if res.err != nil {
-		outErr := fmt.Errorf("Readwise Library change outcome is unknown; inspect it before retrying: %w", res.err)
+		var outErr error
+		var pre preWriteErr
+		if errors.As(res.err, &pre) {
+			delete(s.entries, id)
+			if werr := s.write(); werr != nil {
+				s.entries[id] = pending
+			}
+			outErr = pre.err
+		} else {
+			outErr = fmt.Errorf("Readwise Library change outcome is unknown; inspect it before retrying: %w", res.err)
+		}
 		flight.err = outErr
 		delete(s.inflight, id)
 		close(flight.done)

@@ -269,3 +269,24 @@ func TestAppendSessionMatchesEncoder(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionOffsetsFollowSnapshot(t *testing.T) {
+	list := []Session{{SessionID: "a"}, {SessionID: "b", Title: "first"}, {SessionID: "b", Title: "second"}}
+	var warm SessionOffsets
+	if row, ok := warm.Lookup(list, "b"); !ok || row.Title != "first" {
+		t.Fatal("warm lookup did not select the first matching row")
+	}
+	list = []Session{{SessionID: "b"}}
+	next := make(SessionOffsets, len(list))
+	next.Record("b", 0)
+	list[0].Rev = 7
+	if _, ok := next.Lookup(list, "a"); ok {
+		t.Fatal("removed ID survived replacement")
+	}
+	if row, ok := next.Lookup(list, "b"); !ok || row.Rev != 7 {
+		t.Fatal("lookup lost a revision update")
+	}
+	if n := testing.AllocsPerRun(100, func() { next.Lookup(list, "b") }); n != 0 {
+		t.Fatalf("indexed lookup allocated %v times", n)
+	}
+}

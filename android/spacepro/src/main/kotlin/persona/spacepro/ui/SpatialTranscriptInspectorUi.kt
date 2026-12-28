@@ -489,6 +489,9 @@ internal fun SpatialTranscriptInspectorBody(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         when (row) {
+                            is TranscriptRow.SupervisionRow -> SpatialSupervisionNotice(
+                                SpatialTranscriptActionsModel.redactForClipboard(row.line),
+                            )
                             is TranscriptRow.MessageRow -> {
                                 val author = if (row.isUser) {
                                     userLabel

@@ -187,6 +187,22 @@ func TestCoreTaskWritesRouteByManager(t *testing.T) {
 	if got := taskHTTP(t, mux, http.MethodPost, core, h.cfg.Token, team, createOp, title, http.StatusOK); got != created {
 		t.Fatalf("opt-out changed the accepted receipt: %s", got)
 	}
+	// Reply-image capability downgrade still replays completed op-id receipts and fails closed on new image writes.
+	const answerPath, op1, op2 = path + "/asks/todo:decision@2026-12-28T08:00:00Z/answer", "d0000000-0000-4000-8000-000000045841", "d0000000-0000-4000-8000-000000045842"
+	const imgBody = `{"text":"see mock","images":[{"mime":"image/png","data":"AAAA"}]}`
+	connect(team, teamToken, "reply-img", true, &teamCalls, assistantwire.CapabilityDecisionReplyImages)
+	nBefore := teamCalls.Load()
+	first := taskHTTP(t, mux, http.MethodPost, answerPath, h.cfg.Token, team, op1, imgBody, http.StatusOK)
+	connect(team, teamToken, "legacy-img", true, &teamCalls)
+	if got := taskHTTP(t, mux, http.MethodPost, answerPath, h.cfg.Token, team, op1, imgBody, http.StatusOK); got != first || teamCalls.Load() != nBefore+1 {
+		t.Fatalf("op replay after reply-image downgrade: %s vs %s, calls %d", got, first, teamCalls.Load())
+	}
+	if out := taskHTTP(t, mux, http.MethodPost, answerPath, h.cfg.Token, team, op2, imgBody, http.StatusNotImplemented); !strings.Contains(out, `"decision_reply_images_unsupported"`) || !strings.Contains(out, `"delivered":"none"`) {
+		t.Fatalf("expected 501 delivered=none on legacy manager: %s", out)
+	}
+	if out := taskHTTP(t, mux, http.MethodPost, answerPath, h.cfg.Token, team, "", `{"text":"ok","images":"bad"}`, http.StatusBadRequest); !strings.Contains(out, `"delivered":"none"`) || teamCalls.Load() != nBefore+1 {
+		t.Fatalf("expected 400 delivered=none on non-array images: %s", out)
+	}
 }
 func TestCoreTaskWriteReceiptsAndLegacyClientsOverPostgres(t *testing.T) {
 	base := os.Getenv(dbtest.Env)

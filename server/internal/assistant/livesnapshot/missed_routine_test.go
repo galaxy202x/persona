@@ -350,3 +350,49 @@ func TestRapidMissedRoutineManualRunsNeverHideDueSlot(t *testing.T) {
 		}
 	})
 }
+
+func TestMissedRoutineSkipNextAdvancesOnlySkippedOccurrence(t *testing.T) {
+	t.Run("subsequent unskipped occurrence past grace alerts", func(t *testing.T) {
+		task := missedTestTask()
+		task.Repeat = schedule.RepeatCron
+		task.Cron = "0 * * * *"
+		task.SkipNextAt = time.Date(2030, 1, 10, 9, 0, 0, 0, time.UTC)
+		lastOK := schedule.ScheduleRun{
+			ID:     "run_0805",
+			RefID:  task.ID,
+			At:     time.Date(2030, 1, 10, 8, 5, 0, 0, time.UTC),
+			Status: schedule.RunOK,
+			Phase:  "succeeded",
+		}
+
+		// At 09:50, 09:00 was skipped and 10:00 is still in the future: no alert.
+		assertMissedCount(t, task, []schedule.ScheduleRun{lastOK}, time.Date(2030, 1, 10, 9, 50, 0, 0, time.UTC), nil, 0)
+
+		// At 11:00, 10:00 was NOT skipped and is past grace: must alert at 10:00 even if SkipNextAt was not yet consumed.
+		got := assertMissedCount(t, task, []schedule.ScheduleRun{lastOK}, time.Date(2030, 1, 10, 11, 0, 0, 0, time.UTC), nil, 1)
+		wantAt := time.Date(2030, 1, 10, 10, 0, 0, 0, time.UTC)
+		if got[0].Reason != "not_triggered" || !got[0].At.Equal(wantAt) {
+			t.Fatalf("alert = %+v, want not_triggered at %v", got[0], wantAt)
+		}
+	})
+
+	t.Run("unacknowledged recorded miss stays visible across skipped next slot", func(t *testing.T) {
+		task := missedTestTask()
+		task.Repeat = schedule.RepeatCron
+		task.Cron = "0 * * * *"
+		task.SkipNextAt = time.Date(2030, 1, 10, 9, 0, 0, 0, time.UTC)
+		recordedMiss := schedule.ScheduleRun{
+			ID:     "run_missed_0800",
+			RefID:  task.ID,
+			Due:    time.Date(2030, 1, 10, 8, 0, 0, 0, time.UTC),
+			At:     time.Date(2030, 1, 10, 8, 40, 0, 0, time.UTC),
+			Status: schedule.RunSkipped,
+		}
+
+		// At 09:50, 09:00 is skipped and 10:00 is not due yet, but the unacknowledged 08:00 outage must stay surfaced.
+		got := assertMissedCount(t, task, []schedule.ScheduleRun{recordedMiss}, time.Date(2030, 1, 10, 9, 50, 0, 0, time.UTC), nil, 1)
+		if !got[0].At.Equal(recordedMiss.Due) {
+			t.Fatalf("alert = %+v, want recorded miss at %v", got[0], recordedMiss.Due)
+		}
+	})
+}

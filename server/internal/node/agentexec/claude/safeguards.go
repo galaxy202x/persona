@@ -8,5 +8,6 @@ import "strings"
 func assistantSafeguardsRefusal(result string) bool {
 	t := strings.ToLower(result)
 	return strings.Contains(t, "safeguards flagged") ||
-		strings.Contains(t, "can't help with this") && strings.Contains(t, "start a new session to continue")
+		strings.Contains(t, "can't help with this") && strings.Contains(t, "start a new session to continue") ||
+		strings.Contains(t, "prohibited content guidelines")
 }

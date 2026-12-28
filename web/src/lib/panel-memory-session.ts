@@ -6,7 +6,7 @@ import { BASE } from "./base";
 import { clearPanelHistory, closePanel, directoryPanelKey, getPanel, openPanel, subscribePanel, type Panel } from "./panel";
 
 /** The panels that belong to the session the page shows (the ones App closes when the page moves on). */
-export type SessionPanel = Extract<Panel, { kind: "files" | "git" | "review" | "changes" | "file" | "preview" | "background" | "message" }>;
+export type SessionPanel = Extract<Panel, { kind: "files" | "git" | "review" | "changes" | "file" | "preview" | "background" | "message" | "sides" }>;
 
 /** Where a Files panel is: the folder it shows and the file open in it (FilesPanel tells, `notePlace`). */
 export interface Place {
@@ -134,16 +134,25 @@ export function keepSession(key: string, change: (e: Omit<KeptSession, "at">) =>
   return writePanelStore({ ...m, s });
 }
 
+/** Unsent side-question drafts remembered for this browser tab only (draft tabs never survive a reload). */
+const ephemeralSides = new Map<string, Extract<Panel, { kind: "sides" }>>();
+
+const isDraftSide = (p: Panel | null | undefined): p is Extract<Panel, { kind: "sides" }> =>
+  p?.kind === "sides" && !!p.side?.startsWith("draft:");
+
 /** Forgets everything kept (signing out: the folders and files are of computers this browser no longer reaches). */
 export function forgetPanels() {
+  ephemeralSides.clear();
   writePanelStore({ s: {}, f: {} });
 }
+
+const SESSION_KINDS = new Set<Panel["kind"]>(["files", "git", "review", "changes", "preview", "background", "message", "overview", "sides"]);
 
 /** Whether `p` is a panel of the session `pane` that the page closes on leaving it (App's rule). */
 export function belongsTo(p: Panel | null, pane: { mid: string; sid: string } | null | undefined): p is SessionPanel {
   if (!p || !pane) return false;
   if (p.kind === "file") return true;
-  return (p.kind === "files" || p.kind === "git" || p.kind === "review" || p.kind === "changes" || p.kind === "preview" || p.kind === "background" || p.kind === "message" || p.kind === "overview") && p.mid === pane.mid && p.sid === pane.sid;
+  return SESSION_KINDS.has(p.kind) && "mid" in p && "sid" in p && p.mid === pane.mid && p.sid === pane.sid;
 }
 
 const OWNERLESS = new Set<Panel["kind"]>(["link", "usage", "inbox-chat", "screen", "card-details", "extension-conversation", "extension"]);
@@ -161,21 +170,35 @@ export function keptPanel(panel: Panel, place?: Place): Panel {
     const { highlight: _, ...rest } = panel;
     return { ...rest, path: place ? place.path : panel.path, file: place ? place.file : panel.file, kept: true };
   }
+  if (panel.kind === "sides") {
+    const { at: _, ...rest } = panel;
+    return { ...rest, kept: true };
+  }
   return panel.kind === "background" ? { kind: "background", mid: panel.mid, sid: panel.sid } : panel;
 }
 
-const KINDS = new Set<Panel["kind"]>(["files", "git", "review", "changes", "file", "link", "preview", "background", "task", "agent"]);
+const KINDS = new Set<Panel["kind"]>(["files", "git", "review", "changes", "file", "link", "preview", "background", "task", "agent", "sides"]);
 
 /** The panel session `key` comes back with, if any and none is open. */
 export function panelBack(key: string, open: Panel | null): Panel | null {
+  if (open) return null;
+  const draft = ephemeralSides.get(key);
+  if (draft) return draft;
   const p = readPanelStore().s[key]?.panel;
-  if (!p || open || typeof p !== "object" || !KINDS.has(p.kind)) return null;
+  if (!p || typeof p !== "object" || !KINDS.has(p.kind)) return null;
+  if (p.kind === "sides" && (p.side === "empty" || isDraftSide(p))) return null;
   if (agentOpenMode() === "page" && (p.kind === "task" || p.kind === "agent")) return null;
   return p;
 }
 
 /** Keeps `panel` as session `key`'s (null: forgets it). */
 export function keepPanel(key: string, panel: Panel | null) {
+  ephemeralSides.delete(key);
+  if (isDraftSide(panel)) {
+    ephemeralSides.set(key, panel);
+    if (ephemeralSides.size > KEPT) ephemeralSides.delete(ephemeralSides.keys().next().value!);
+    panel = null;
+  }
   keepSession(key, (e) => ({ ...e, panel: panel ?? undefined }));
 }
 
@@ -223,7 +246,9 @@ function kept(p: Panel): Panel {
 /** What a conversation keeps of the open panel: its own, or the link opened in it. */
 function toKeep(p: Panel | null, pane: { mid: string; sid: string } | null): Panel | null {
   const own = p?.kind === "link" ? p : ownPanel(p, pane);
-  return own && KINDS.has(own.kind) ? kept(own) : null;
+  if (!own || !KINDS.has(own.kind)) return null;
+  if (own.kind === "sides" && own.side === "empty") return null;
+  return kept(own);
 }
 
 function keepHere() {
@@ -269,7 +294,7 @@ export function useSessionPanels(at: string, pane: { mid: string; sid: string } 
           viewed = null; // the next conversation may open the same file, and has picked none in it yet (#41361)
         }
       }
-      if (p && p.kind !== "inbox-chat" && p.kind !== "card-details" && p.kind !== "extension-conversation" && (own || (p.kind !== "link" && p.kind !== "usage" && p.kind !== "task" && p.kind !== "agent" && p.kind !== "screen" && p.kind !== "extension" && !(p.kind === "file" && pane && p.mid === pane.mid && p.sid === pane.sid)))) closePanel();
+      if (p && !OWNERLESS.has(p.kind) && (own || (p.kind !== "task" && p.kind !== "agent" && !(p.kind === "file" && pane && p.mid === pane.mid && p.sid === pane.sid)))) closePanel();
       if (key) {
         const back = panelBack(key, carried?.key ? null : getPanel());
         if (back) {

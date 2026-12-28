@@ -1,6 +1,6 @@
 // ⌘K's "Open terminal on <computer>" (views/palette/TerminalPlaces.ts); tests run in zh-Hans.
 import { describe, expect, it, vi } from "vitest";
-import { placeHits, type MachinePanes } from "../../lib/palette";
+import { placeHits, type MachinePanes } from "../../lib/palette-search";
 import type { Machine } from "../../lib/types";
 import { terminalCommands, terminalPlaces } from "./TerminalPlaces";
 

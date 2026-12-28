@@ -499,3 +499,53 @@ test('HTMLFileResources respects quoted attribute boundaries, preserves styleshe
   assert.ok(res.html.includes('@media (prefers-color-scheme: dark) {\nbody { background: #111; }\n}'), res.html);
   assert.ok(res.html.includes('@media print {\n.only-print { display: block; }\n}'), res.html);
 });
+
+test('HTMLFileResources scans opening tags past quoted > in asset inlining and isolated CSP/viewport wrapping', async () => {
+  const enc = new TextEncoder();
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const files = new Map([
+    ['/site/wide.css', enc.encode('.wide { display: grid; }')],
+    ['/site/bg.png', pngBytes],
+    ['/site/chart.png', pngBytes]
+  ]);
+
+  const html = [
+    '<link rel="stylesheet" media="(width > 600px)" href="wide.css">',
+    '<style media="(width > 600px)">.bg { background: url("bg.png"); }</style>',
+    '<img alt="a > b" src="chart.png">'
+  ].join('\n');
+
+  const res = await inlineHTMLFileResources(html, '/site', async (path) => files.get(path));
+  assert.equal(res.loaded, 3, res.html);
+  assert.equal(res.missing, 0, res.html);
+  assert.ok(
+    res.html.includes('<style media="(width &gt; 600px)">\n.wide { display: grid; }\n</style>'),
+    'stylesheet <link> with media query containing > must inline'
+  );
+  assert.ok(
+    res.html.includes('<style media="(width > 600px)">.bg { background: url("data:image/png;base64,iVBORw=="); }</style>'),
+    '<style> with media attribute containing > must inline nested url()'
+  );
+  assert.ok(
+    res.html.includes('<img alt="a > b" src="data:image/png;base64,iVBORw==">'),
+    '<img> with alt containing > must inline src'
+  );
+
+  // wrapIsolatedHTMLFile must inject CSP after true closing > of <html>/<head>, never inside a quoted attribute
+  const quotedDoc =
+    '<html data-note="a > b"><head title="c > d"><meta data-note="e > f" name="viewport" content="width=device-width"></head><body>ok</body></html>';
+  const wrappedQuoted = wrapIsolatedHTMLFile(quotedDoc, false, false, false);
+  const headOpen = '<head title="c > d">';
+  const headEnd = wrappedQuoted.indexOf(headOpen) + headOpen.length;
+  assert.ok(wrappedQuoted.startsWith('<html data-note="a > b">' + headOpen), wrappedQuoted);
+  assert.equal(wrappedQuoted.indexOf('<meta charset="utf-8">'), headEnd, 'CSP/meta must be injected right after <head ...>');
+  assert.equal(wrappedQuoted.match(/name="viewport"/gi)?.length, 1, 'existing viewport meta after quoted > must not be duplicated');
+
+  // Existing meta description mentioning name="viewport" inside content must not suppress viewport injection
+  const descDoc = '<html><head><meta name="description" content="example name=\'viewport\'"></head><body>ok</body></html>';
+  const wrappedDesc = wrapIsolatedHTMLFile(descDoc, false, false, false);
+  assert.ok(
+    wrappedDesc.includes('<meta name="viewport" content="width=device-width,initial-scale=1">'),
+    'quoted viewport text in another meta attribute must not suppress viewport meta injection'
+  );
+});

@@ -485,11 +485,11 @@ describe("SidebarDerived pinned directions and expansion", () => {
     // Pinned continuation stays under Mine -> Pinned rather than spawning a Continuations tab.
     expect(chatsPanel.querySelector('[data-chat-sub-tab="continuations"]')).toBeNull();
 
-    // Disclosure button on the pinned direction expands inline to show tasks and launched agents without opening popover.
+    // Disclosure button on the pinned direction expands inline to show flattened sub-Agents directly without opening popover.
     const dir = chatsPanel.querySelector<HTMLElement>('[data-direction="lead-1"]')!;
     const expandBtn = dir.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(dir.querySelector('a[href^="/todos?id="]')).toBeNull();
+    expect(dir.querySelector("[data-conversation-agent]")).toBeNull();
 
     act(() => {
       expandBtn.click();
@@ -497,17 +497,11 @@ describe("SidebarDerived pinned directions and expansion", () => {
     await settle();
 
     expect(expandBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(dir.querySelector('a[href^="/todos?id=todo-1"]')?.getAttribute("href")).toBe("/todos?id=todo-1&standalone=1");
+    expect(dir.querySelector('a[href^="/todos?id="]')).toBeNull();
+    expect(dir.querySelector("[data-direction-view-all]")).toBeNull();
     expect(document.body.querySelector('[aria-haspopup="dialog"][aria-expanded="true"]')).toBeNull();
-
-    const taskExpandBtn = dir.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.task_agents", { name: "Rebalance ETFs" })}"]`)!;
-    act(() => {
-      taskExpandBtn.click();
-    });
-    await settle();
-
-    expect(dir.querySelector('a[href="/s/mac/agent-1"]')?.textContent).toContain("Portfolio worker");
-    expect(dir.querySelector('a[href="/s/mac/agent-2"]')?.textContent).toContain("Sub analyst");
+    expect(dir.querySelector('[data-conversation-agent][href="/s/mac/agent-1"]')?.textContent).toContain("Portfolio worker");
+    expect(dir.querySelector('[data-conversation-agent][href="/s/mac/agent-2"]')?.textContent).toContain("Sub analyst");
 
     // Clicking the pinned conversation row link itself still toggles DerivedChatsPopover on desktop.
     const convLink = dir.querySelector<HTMLAnchorElement>('a[href="/persona/lead-1"]')!;

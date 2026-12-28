@@ -89,7 +89,8 @@ func (p CommandGatePolicy) IsZero() bool {
 		!p.UnattendedFullAccess &&
 		len(p.TrustedCLIs) == 0 &&
 		len(p.Rules) == 0 &&
-		len(p.ReadOnlyCLIPrefixes) == 0
+		len(p.ReadOnlyCLIPrefixes) == 0 &&
+		len(p.ReadOnlyCLIRules) == 0
 }
 
 // Equal reports whether p and other represent the same effective CommandGatePolicy.
@@ -102,6 +103,7 @@ func (p CommandGatePolicy) Equal(other CommandGatePolicy) bool {
 		p.UnattendedFullAccess != other.UnattendedFullAccess ||
 		!slices.Equal(p.TrustedCLIs, other.TrustedCLIs) ||
 		!slices.EqualFunc(p.ReadOnlyCLIPrefixes, other.ReadOnlyCLIPrefixes, slices.Equal[[]string]) ||
+		!slices.EqualFunc(p.ReadOnlyCLIRules, other.ReadOnlyCLIRules, ReadOnlyCLIRule.Equal) ||
 		len(p.Rules) != len(other.Rules) {
 		return false
 	}
@@ -121,6 +123,13 @@ func (p CommandGatePolicy) Clone() CommandGatePolicy {
 		out.ReadOnlyCLIPrefixes = make([][]string, len(p.ReadOnlyCLIPrefixes))
 		for i, prefix := range p.ReadOnlyCLIPrefixes {
 			out.ReadOnlyCLIPrefixes[i] = slices.Clone(prefix)
+		}
+	}
+	out.ReadOnlyCLIRules = nil
+	if len(p.ReadOnlyCLIRules) != 0 {
+		out.ReadOnlyCLIRules = make([]ReadOnlyCLIRule, len(p.ReadOnlyCLIRules))
+		for i, r := range p.ReadOnlyCLIRules {
+			out.ReadOnlyCLIRules[i] = r.Clone()
 		}
 	}
 	if len(p.TrustedCLIs) > 0 {
@@ -210,6 +219,14 @@ func (p CommandGatePolicy) Validate() error {
 			return fmt.Errorf("readonly_cli_prefixes[%d]: %w", i, err)
 		}
 	}
+	if len(p.ReadOnlyCLIRules) > MaxCommandGateReadOnlyCLIPrefixes {
+		return fmt.Errorf("readonly_cli_rules count %d exceeds maximum %d", len(p.ReadOnlyCLIRules), MaxCommandGateReadOnlyCLIPrefixes)
+	}
+	for i, r := range p.ReadOnlyCLIRules {
+		if err := validateReadOnlyCLIRule(r); err != nil {
+			return fmt.Errorf("readonly_cli_rules[%d]: %w", i, err)
+		}
+	}
 	if len(p.Rules) > MaxCommandGateRules {
 		return fmt.Errorf("rules count %d exceeds maximum %d", len(p.Rules), MaxCommandGateRules)
 	}
@@ -240,6 +257,34 @@ func validateReadOnlyCLIPrefix(prefix []string) error {
 	for i, arg := range prefix[1:] {
 		if arg == "" || hasSpaceRune(arg) || hasControlRune(arg) || strings.ContainsAny(arg, "*?[]{}()$`|;&<>\"'\\!#~") {
 			return fmt.Errorf("word %d must be a nonempty literal without whitespace or shell metacharacters", i+2)
+		}
+	}
+	return nil
+}
+
+// Equal reports whether r and other represent the same ReadOnlyCLIRule.
+func (r ReadOnlyCLIRule) Equal(other ReadOnlyCLIRule) bool {
+	return slices.Equal(r.Prefix, other.Prefix) && slices.Equal(r.RequiredFlags, other.RequiredFlags)
+}
+
+// Clone returns a deep copy of r.
+func (r ReadOnlyCLIRule) Clone() ReadOnlyCLIRule {
+	return ReadOnlyCLIRule{
+		Prefix:        slices.Clone(r.Prefix),
+		RequiredFlags: slices.Clone(r.RequiredFlags),
+	}
+}
+
+func validateReadOnlyCLIRule(r ReadOnlyCLIRule) error {
+	if err := validateReadOnlyCLIPrefix(r.Prefix); err != nil {
+		return err
+	}
+	if len(r.RequiredFlags) > MaxCommandGateReadOnlyCLIPrefixWords {
+		return fmt.Errorf("required_flags count %d exceeds maximum %d", len(r.RequiredFlags), MaxCommandGateReadOnlyCLIPrefixWords)
+	}
+	for i, flag := range r.RequiredFlags {
+		if !strings.HasPrefix(flag, "-") || hasSpaceRune(flag) || hasControlRune(flag) || strings.ContainsAny(flag, "*?[]{}()$`|;&<>\"'\\!#~") {
+			return fmt.Errorf("required_flags[%d] must be a literal CLI flag", i)
 		}
 	}
 	return nil

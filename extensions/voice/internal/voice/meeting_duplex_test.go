@@ -975,7 +975,7 @@ func TestContinuousMeetingLiveContextUpdateIsSilent(t *testing.T) {
 				u.send(c, map[string]any{"type": "session.created", "session": map[string]any{"id": "vs"}})
 			}
 		})
-		p, _ := VolcProvider("", "test-key-0123")
+		p := VolcProvider("", "test-key-0123")
 		p.URL = up.url()
 		pl := testPlugin(t, Config{Owner: "Alex", Providers: []Provider{p}}, hub.server(t))
 		logs := captureLog(t, pl)

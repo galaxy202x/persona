@@ -85,7 +85,7 @@ func (a *app) getPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	open := ""
 	if mode == modeVocabulary {
-		if lem, _, ok := lexicon.lookup(r.URL.Query().Get("word"), false); ok {
+		if lem, _, ok := lookupForView(snap, r.URL.Query().Get("word")); ok {
 			open = lem
 		}
 	}

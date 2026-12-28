@@ -199,7 +199,7 @@ func (n *Node) typeFirstAfterDialog(pane, id, prompt string) string {
 func (n *Node) boxFreeAfterDialog(ctx context.Context, pane string) (ready, gone bool) {
 	a, err := n.paneAgent(ctx, pane)
 	if errors.Is(err, host.ErrNoAgent) || err == nil && a.Agent != "" && a.Agent != "claude" {
-		return false, n.shellInFront(ctx, pane)
+		return false, claude.ReadyShellInFront(ctx, pane, readyPort{n})
 	}
 	if err != nil || a.AgentStatus == proto.StatusBlocked || a.AgentStatus == proto.StatusWorking {
 		return false, false
@@ -287,13 +287,13 @@ const (
 )
 
 // firstPromptTaken waits for the transcript to show a message from since on, for firstPromptWait after it was typed.
-// While the owned draft remains (including image/long-paste placeholders), retry only Enter, with submitGrace
+// While the owned draft remains (including image/long-paste placeholders), retry only Enter, with claudeTiming.Grace
 // between attempts: image decoding can swallow an early Enter. Never press keys on a dialog or another draft.
 // entered records any attempted Enter, even a failed RPC: its delivery is ambiguous, so the caller must not re-paste.
 // At the deadline, working also counts as taken: typing it again would run it twice.
 func (n *Node) firstPromptTaken(ctx context.Context, pane, id, prompt string, typedAt time.Time, watch *promptWatch, draft *firstDraft) (taken, entered bool) {
 	deadline := typedAt.Add(firstPromptWait)
-	nextEnter := typedAt.Add(submitGrace)
+	nextEnter := typedAt.Add(n.claudeTiming.Grace)
 	for {
 		select {
 		case <-ctx.Done():
@@ -315,7 +315,7 @@ func (n *Node) firstPromptTaken(ctx context.Context, pane, id, prompt string, ty
 				entered = true
 				n.logf("start %s: first prompt still in the input box, pressing enter", id)
 				_ = n.sendKeys(ctx, pane, "enter")
-				nextEnter = time.Now().Add(submitGrace)
+				nextEnter = time.Now().Add(n.claudeTiming.Grace)
 			}
 		}
 	}

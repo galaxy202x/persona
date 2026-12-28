@@ -7,11 +7,13 @@ import { stopClientTimers } from './support/test-resources.mjs';
 import { buildQuickCommandGroups } from '../entry/src/main/ets/core/QuickCommandPalette.ts';
 import {
   CONVERSATION_PINS_MAX,
+  applyGroupMoveToSidebarConfig,
   applyPinChangeToSidebarConfig,
   conversationPinPath,
   conversationPinsOrthogonal,
   conversationPinsSupported,
   effectiveConversationPins,
+  isConversationGrouped,
   isConversationPinned,
   isDirectionLeader,
   mapConversationPinErrorCode,
@@ -20,7 +22,9 @@ import {
   readConversationPins,
   removeConversationFromSidebarConfig,
   restoreConversationToSidebarConfig,
-  serializeConversationPins
+  rollbackConversationInSidebarConfig,
+  serializeConversationPins,
+  stripConversationGroupTags
 } from '../entry/src/main/ets/core/ConversationPins.ts';
 
 registerHooks({
@@ -134,6 +138,7 @@ registerHooks({
             TextDecoder: { create: () => ({ decodeToString: () => '' }) }
           };
           export const bundleManager = { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 }, getBundleInfoForSelfSync: () => ({ versionCode: 1000000 }) };
+          export function getCachedVersionCode() { return 1000000; }
           export const common = {};
           export const preferences = { async getPreferences() { return { getSync: () => '', putSync() {}, async flush() {} }; } };
           export const i18n = { getSystemLanguage: () => 'en-US', System: { getSystemLanguage: () => 'en-US', setAppPreferredLanguage() {} } };
@@ -593,8 +598,9 @@ test('unified pin model merges leaders into pins, strips capability from snapsho
 
   assert.match(readEts('components/SidebarConversationGroups.ets'), /orthogonalSidebarChats/);
   assert.match(readEts('components/SidebarConversationGroups.ets'), /isDirectionRow/);
-  assert.match(readEts('components/RemovalActions.ets'), /matchesConversationPin\(effectiveConversationPins\(cfg\)/);
+  assert.match(readEts('components/RemovalActions.ets'), /matchesConversationPin\(effectiveConversationPins\(cfg/);
   assert.match(readEts('components/RemovalActions.ets'), /isPinned,/);
+  assert.match(readEts('components/RemovalActions.ets'), /isGrouped,/);
 });
 
 test('restoreConversationToSidebarConfig restores only one conversation and preserves concurrent removals and order', () => {
@@ -635,3 +641,39 @@ test('restoreConversationToSidebarConfig restores only one conversation and pres
   // A conversation that is already present in the current config is left untouched.
   assert.deepEqual(restoreConversationToSidebarConfig(current, initial, 'c'), current);
 });
+
+test('single-slot pin and group config transitions keep grouped resident leaders out of Pinned and roll back cleanly', () => {
+  const initial = {
+    main: 'main-chat',
+    background_supervisor: 'bg-sup',
+    leaders: ['pin-1', 'grp-1'],
+    conversation_pins_supported: true,
+    conversation_pins_orthogonal: true,
+    pinned_conversations: [{ conversation_id: 'pin-1', machine_id: 'mac' }],
+    conversation_groups: [{ tag: 'Work', color: 'blue' }, { tag: 'Travel', color: 'green' }]
+  };
+  const grouped = new Set(['grp-1']);
+  assert.deepEqual(pinnedConversationIds(initial, grouped), ['pin-1']);
+  assert.equal(isConversationGrouped(initial, ['Work', 'note']), true);
+  assert.equal(isConversationGrouped(initial, ['note']), false);
+  assert.equal(isConversationPinned(initial, 'grp-1', ['Work']), false);
+  assert.equal(isConversationPinned(initial, 'pin-1', ['note']), true);
+  assert.deepEqual(stripConversationGroupTags(initial, ['Work', 'note', 'Travel']), ['note']);
+
+  // Pinned -> custom group drops pin while keeping resident leader status.
+  const movedToGroup = applyGroupMoveToSidebarConfig(initial, 'pin-1', true, grouped);
+  assert.deepEqual(pinnedConversationIds(movedToGroup, new Set(['grp-1', 'pin-1'])), []);
+  assert.deepEqual(movedToGroup.leaders, ['pin-1', 'grp-1']);
+
+  // Rollback restores only pin-1 without touching concurrent changes to other pins.
+  const withConcurrent = applyPinChangeToSidebarConfig(movedToGroup, 'other-1', 'mac', true);
+  const rolledBack = rollbackConversationInSidebarConfig(withConcurrent, initial, 'pin-1');
+  assert.deepEqual(pinnedConversationIds(rolledBack, grouped), ['other-1', 'pin-1']);
+  assert.ok(rolledBack.leaders.includes('pin-1') && rolledBack.leaders.includes('other-1'));
+
+  // Leaving all custom groups removes resident leader status when not explicitly pinned.
+  const ungrouped = applyGroupMoveToSidebarConfig(initial, 'grp-1', false, grouped);
+  assert.deepEqual(ungrouped.leaders, ['pin-1']);
+  assert.deepEqual(pinnedConversationIds(ungrouped), ['pin-1']);
+});
+

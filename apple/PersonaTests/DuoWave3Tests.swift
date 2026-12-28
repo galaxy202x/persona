@@ -218,7 +218,7 @@ struct DuoWave3Tests {
         #expect(dir.tasks[2].isWaiting == true)
         #expect(dir.tasks[2].waitKind == "external")
 
-        // Regular-width presentation matches Web SidebarTree (`待验收` / `进行中` / `等外部进展`).
+        // Regular-width presentation matches Web SidebarTree (「待验收」 / 「进行中」 / 「等外部进展」).
         #expect(DirectionTreeRegularPresentation.stateDisplay(for: dir.tasks[0]).text == "待验收")
         #expect(DirectionTreeRegularPresentation.stateDisplay(for: dir.tasks[1]).text == "进行中")
         #expect(DirectionTreeRegularPresentation.stateDisplay(for: dir.tasks[2]).text == "等外部进展")

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ui_governance import discovery, loom, native_host_guard as guard, parity, slots
+from ui_governance import discovery, native_host_guard as guard, parity, slots
 
 
 CATALOG = slots.local()
@@ -20,7 +20,6 @@ TASKS = 'android/feature/agents/src/main/kotlin/persona/feature/agents/taskskern
 ETS = 'harmony/entry/src/main/ets/'
 INDEX = ETS + 'pages/Index.ets'
 SHORTCUTS = ETS + 'components/ConversationHeaderShortcuts.ets'
-LOOM = 'apple/Mac/Sources/PersonaMacLoom/Screens/'
 
 
 def read(path):
@@ -106,66 +105,6 @@ class NativeHosts(unittest.TestCase):
         after = 'actions(placement: placement, memoScope: scope, pinned: true)'
         self.assertEqual(guard.compare({CHAT: before}, {CHAT: after}), [])
         self.blocked(CHAT, 'show(placement.pinned)', 'show(all)', 'pinned')
-
-    def test_all_production_loom_screens(self):
-        screens = sorted((ROOT / LOOM).glob('*.loom'))
-        self.assertIn(ROOT / LOOM / 'settings.loom', screens)
-        for screen in screens:
-            path = screen.relative_to(ROOT).as_posix()
-            with self.subTest(path=path):
-                if path.endswith('.test.loom'):
-                    self.assertFalse(discovery.production(path))
-                    continue
-                self.assertTrue(discovery.production(path))
-                original = read(path)
-                edit = '// Button("unreachable") {}\n' + original.replace('spacing: 8', 'spacing: 12')
-                edit += '\ncomponent Caption() { HStack { Text("Menu { Toggle() }") } }'
-                self.assertEqual(guard.compare({path: original}, {path: edit}), [])
-                self.blocked(path, original, original + '\nButton(l10n("Tools.Export")) { emit("export") }', 'export')
-
-    def test_loom_bindings_nested_menus_and_atomic_operations(self):
-        path = LOOM + 'settings.loom'
-        for control in ('Menu(title: label) { Text(label) }', 'Toggle(isOn: $sync)', 'Switch(value: active)',
-                        'SwitchRow(title: title, on: settings.sync, name: "sync")', 'Row(title: title).onTap { emit("open") }',
-                        'NavItem(route: "tools", title: title, symbol: icon)'):
-            self.blocked(path, '', control, control.split('(')[0] if not control.startswith('Row') else 'onTap')
-        menu = 'Menu(label) { MenuItem(title) { emit("share") } }'
-        self.blocked(path, menu, menu.replace('share', 'export'), 'export')
-        self.blocked(path, read(path), read(path).replace('name: "launchAtLogin"', 'name: "sync"'), 'sync')
-        button = 'Button(l10n("Common.Open")) { app.openWeb("/settings") }.color(.accent)'
-        self.blocked(path, button, button.replace('/settings', '/tools'), '/tools')
-        reformatted = 'HStack { Button("New title") { app.openWeb("/settings") }.padding(8) }'
-        atomic = 'Button("Send") { emit("send") } Button(title) { app.copy(value) }'
-        self.assertEqual(guard.compare({path: button}, {path: reformatted + atomic}), [])
-
-    def test_registered_loom_shell_uses_shell_only_atomic_rule(self):
-        # sidebar.loom is a registered core Loom shell host (catalog.native_paths). A new retry
-        # button/tap must be reported under the narrow rule instead of the broad callback-name
-        # exemption; only close/dismiss stay name-atomic there.
-        sidebar = LOOM + 'sidebar.loom'
-        retry_button = 'Button("Retry") { emit("retry") }'
-        failures = guard.compare({}, {sidebar: retry_button})
-        self.assertTrue(any('retry' in f and sidebar in f for f in failures), failures)
-
-        retry_tap = 'Row(title: title).onTap { emit("retry") }'
-        failures = guard.compare({}, {sidebar: retry_tap})
-        self.assertTrue(any('retry' in f for f in failures), failures)
-
-        for dismiss in ('Button("Close") { emit("close") }', 'Button("Dismiss") { emit("dismiss") }'):
-            self.assertEqual(guard.compare({}, {sidebar: dismiss}), [], dismiss)
-
-        # An unregistered Loom screen keeps the historical broad verb exemption (retry omitted).
-        unregistered = LOOM + 'UnregisteredProbe.loom'
-        self.assertNotIn(unregistered, CATALOG.native_paths)
-        self.assertEqual(guard.compare({}, {unregistered: retry_button}), [])
-        self.assertEqual(guard.compare({}, {LOOM + 'settings.loom': retry_button}), [])
-
-        # The predicate is injectable and defaults to the broad matcher for backward compatibility.
-        source = guard.Source(retry_button, 'loom')
-        self.assertEqual(list(loom.actions(source)), [])
-        self.assertEqual(list(loom.actions(source, is_atomic=discovery.shell_atomic)), [('Button', 'retry')])
-        close_source = guard.Source('Button("Close") { emit("close") }', 'loom')
-        self.assertEqual(list(loom.actions(close_source, is_atomic=discovery.shell_atomic)), [])
 
     def test_all_native_slot_declarations_are_live(self):
         for path, scopes in CATALOG.builders.items():
@@ -325,20 +264,6 @@ class NativeHosts(unittest.TestCase):
             self.assertIn(name, condition)
         self.assertEqual(condition.count('!'), 2)
 
-    def test_loom_conversation_symbol_tracks_selection_and_extra_mounts(self):
-        path = LOOM + 'sidebar.loom'
-        source = read(path)
-        for old, new in (
-            ('displaySymbol(row, "pin")', 'row.isDirection == true ? "compass" : "pin"'),
-            ('WorkIcon(symbol: symbol,', 'WorkIcon(symbol: row.isDirection ? "compass" : symbol,'),
-            ('row.external == true || directionMarkVisible', 'true'),
-            ('WorkIcon(symbol: symbol,', 'Image("star")\nWorkIcon(symbol: symbol,'),
-        ):
-            self.assertIn(old, source)
-            self.blocked(path, source, source.replace(old, new), 'conversation-row')
-        edited = source.replace('"pin"', '"other"').replace('spacing: 6', 'spacing: 9')
-        self.assertEqual(guard.compare({path: source}, {path: edited}), [])
-
     def test_outer_chat_and_assistant_top_bars_and_page_content(self):
         for path in (SCREEN, 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'):
             button = 'IconButton(onClick = onExtra) {} '
@@ -348,15 +273,11 @@ class NativeHosts(unittest.TestCase):
             self.assertNotEqual(before, after)
             self.blocked(path, before, after, "onExtra")
 
-    def test_apple_action_collections_and_mac_menu(self):
+    def test_apple_action_collections(self):
         path = guard.VIEWS + 'Chat/MessageMenu.swift'
         self.mutate(path, 'var all: [Action] = []', '\n all.append(Action(placement: .extra, title: title, symbol: icon) {})', '.extra')
         self.mutate(path, 'var all: [Action] = []', '\n all.append(Action(title: title, symbol: icon) {})', 'action')
         self.mutate(CHAT, 'all.append(.terminal)', '\n all.append(.extra)', 'extra')
-        self.mutate('apple/Mac/Sources/PersonaMac/StatusMenu.swift', 'menu.addItem(row)',
-                    '\n menu.addItem(withTitle: title, action: #selector(open), keyEquivalent: "")', 'addItem')
-        self.mutate('apple/Mac/Sources/PersonaMacKit/Shortcuts.swift', 'let all: [Shortcut] = [',
-                    '\n Shortcut("j", [.command], .action(.jump), title: "Jump"),', 'jump')
         before = read(path)
         after = before.replace('placement: .quote, title: String(localized: "Quote")', 'placement: .quote, title: name')
         self.assertNotEqual(before, after)
@@ -366,32 +287,8 @@ class NativeHosts(unittest.TestCase):
         self.mutate(CHAT, 'ToolbarItemGroup(placement: .topBarTrailing) {', ' Button(action: extra) { Text(name) }', 'Button')
         self.mutate(CHAT, 'var moreMenuItems: some View {', ' Button("Extra") { open() }', 'Button')
         self.mutate('apple/Persona/Views/Chats/AgentActionMenu.swift', 'add(.pin, .session)', '\n add(.example)', 'example')
-        self.mutate('apple/Persona/Views/Assistant/AssistantTopBar.swift', 'var drawerRow: some View {',
+        self.mutate('apple/Persona/Views/Assistant/AssistantTopBar.swift', 'private var shellRow: some View {',
                     ' ShellCircleButton(symbol: icon, label: title, id: "new", action: run)', 'new')
-
-    def test_status_menu_binds_each_item_to_its_selector_and_receiver(self):
-        path = 'apple/Mac/Sources/PersonaMac/StatusMenu.swift'
-        source = read(path)
-        for old, new in [
-            ('target: NSApp', 'target: controller.application'),
-            ('target ?? self', 'target ?? controller'),
-            ('controller.perform(.newChat)', 'controller.perform(.openFiles)'),
-            ('#selector(openSession(_:))', 'Selector("exportSession:")'),
-        ]:
-            self.assertIn(old, source)
-            self.blocked(path, source, source.replace(old, new, 1), path)
-        for first, second in [('showCompatibilityGuide', 'checkCompatibilityAgain'), ('newChat', 'openSettings')]:
-            a, b = '#selector(' + first + ')', '#selector(' + second + ')'
-            swapped = source.replace(a, 'TEMP').replace(b, a, 1).replace('TEMP', b)
-            self.blocked(path, source, swapped, second)
-        before = 'func update() { let row = NSMenuItem(title: title, action: Selector("open:"), keyEquivalent: "")\n' \
-                 'row.target = controller.window\nrow.action = actions.open\nmenu.addItem(row) }'
-        for old, new in [('open:', 'share:'), ('controller.window', 'controller.tools'), ('actions.open', 'actions.share')]:
-            self.blocked(path, before, before.replace(old, new), new)
-        dynamic = 'func update() { let command = NSSelectorFromString("open:")\nadd(title, command) }'
-        self.blocked(path, dynamic, dynamic.replace('open:', 'share:'), 'share:')
-        after = source.replace('Action.NewChat', 'Action.StartChat').replace('key: "q"', 'key: "Q"')
-        self.assertEqual(guard.compare({path: source}, {path: after}), [])
 
     def test_toolbar_wrappers_menu_and_placement_are_distinct(self):
         self.blocked(CHAT, '', 'ToolbarItem(placement: .primaryAction) { Shortcut() }', 'ToolbarItem')
@@ -635,7 +532,6 @@ class NativeHosts(unittest.TestCase):
             (TASKS + 'CoreTaskDetailScreen.kt', '.filter(placement::pinned)', ''),
             (guard.VIEWS + 'Chat/MessageMenu.swift', 'if shows(.quote)', 'if true'),
             (guard.VIEWS + 'Chat/MessageMenu.swift', 'compactMap { byID[$0] }', 'compactMap { byID[$0] } + all'),
-            ('apple/Mac/Sources/PersonaMac/StatusMenu.swift', '#selector(showCompatibilityGuide)', '#selector(showWindow)'),
             (SHORTCUTS, "visibility !== 'hidden'", 'true'),
         ]:
             with self.subTest(path=path, old=old):
@@ -700,11 +596,103 @@ class NativeHosts(unittest.TestCase):
         independent = 'fun menu() { val rows = placement.menu(items) } fun labels() { return rows + extra }'
         self.assertEqual(guard.compare({path: independent}, {path: independent.replace('extra', 'suffix')}), [])
 
+    def test_starter_call_choice_is_not_a_placement(self):
+        path = guard.VIEWS + 'Assistant/StarterCall.swift'
+        source = read(path)
+        self.assertIn('effort: choice.effort', source)
+        after = source.replace('effort: choice.effort', 'effort: nil', 1)
+        self.assertEqual(guard.compare({path: source}, {path: after}), [])
+
+    def test_choice_is_scoped_to_placement_editors(self):
+        source = '''
+final class Editor {
+    func editSecondaryPlacement(region key: String, id: String, choice: String) async {
+        switch choice {
+        case "retry": uiPlacements.retry()
+        default: break
+        }
+    }
+    func editSidebarPageVisibility(id: String, choice: String) async {
+        let enable = choice == "pinned"
+    }
+    func editTerminalPlacement(_ choice: String) async {
+        switch choice { default: uiPlacements.edit(.setVisibility(UIPlacementVisibility(rawValue: choice))) }
+    }
+    func rows() { state.inactiveChoices.map { choice in choice.id } }
+}
+'''
+        after = source.replace('choice in choice.id', 'item in item.id')
+        self.assertEqual(guard.compare({CHAT: source}, {CHAT: after}), [])
+        for old, new in [('switch choice', 'switch mode'), ('choice == "pinned"', 'false'),
+                         ('switch choice { default:', 'switch mode { default:'), ('rawValue: choice', 'rawValue: mode')]:
+            with self.subTest(old=old):
+                self.blocked(CHAT, source, source.replace(old, new, 1), 'lost visibility or ordering source choice')
+
+    def test_choice_property_does_not_inherit_the_placement_editor_scope(self):
+        for path, value in [(CHAT, 'failedStart.choice'), (CHAT, 'failedStart.choice.visibility'),
+                            (SCREEN, 'failedStart::choice'), (SCREEN, 'failedStart.choice(model)')]:
+            with self.subTest(value=value):
+                keyword = 'func' if path == CHAT else 'fun'
+                before = f'{keyword} editPlacement() {{ use({value}) }}'
+                after = before.replace('choice', 'selection')
+                self.assertEqual(guard.compare({path: before}, {path: after}), [])
+
+    def test_unrelated_choice_members_and_predicates(self):
+        for path, before in [
+            (CHAT, 'func editPlacement() { log(choice.effort, choice.model, choice.id, choice.kind, choice.scope) }'),
+            (CHAT, 'func pick() { let result = choice(configured); display(result) }'),
+            (CHAT, 'func pick() { switch choice { default: use(choice) } }'),
+            (CHAT, 'state.inactiveChoices.map { choice in choice.id }'),
+            (CHAT, 'choices.filter { choice in choice.model == model }.sorted { choice, other in choice.id < other.id }'),
+            (SCREEN, 'fun pick() { val picked = choice?.model; choice?.tap() }'),
+            (SCREEN, 'items.filter { choice -> choice.model == model }.sortedBy { choice -> choice.id }'),
+            (SCREEN, 'events.filter { choice.owns(it.manager) }'),
+            (guard.COMPOSER, 'items.filter((choice) => choice.kind === kind).forEach(choice => choice.tap())'),
+        ]:
+            with self.subTest(before=before):
+                self.assertEqual(guard.compare({path: before}, {path: before.replace('choice', 'item')}), [])
+
+    def test_choice_placement_sources_and_predicates(self):
+        for member in ('placementID', 'visibility', 'pinned', 'hidden', 'order', 'shows', 'inMore'):
+            with self.subTest(member=member):
+                self.blocked(guard.COMPOSER, 'use(choice.' + member + ')', 'use(choice.key)', 'choice')
+        for path, expr in [
+            (CHAT, 'UIPlacementVisibility(rawValue: choice)'),
+            (CHAT, 'uiPlacements.edit(choice)'),
+            (CHAT, 'layout.choice(.search)'),
+            (CHAT, 'use(sidebarLayout.choice)'),
+            (SCREEN, 'use(placement::choice)'),
+            (SCREEN, 'header.choice(HeaderAction.Terminal) == UIPlacementVisibility.More'),
+            (CHAT, 'SecondaryLayout<TaskBoardPlacement>(model.hub).choice(.openDetail)'),
+            (SCREEN, 'placement.choice(ComposerTool.Model)'),
+            (SCREEN, 'choice(it) == UIPlacementVisibility.Pinned'),
+            (SCREEN, 'messages.choice(MessageFooterAction.React)'),
+            (guard.CONVERSATION, 'choice.placed(this.composerPlacements)'),
+        ]:
+            with self.subTest(expr=expr):
+                self.blocked(path, expr, expr.replace('choice', 'other'), 'choice')
+        for expr in ('items.filter { choice in choice.inMore }', 'items.filter { layout.choice($0) == .more }',
+                     'items.sorted { choice, next in choice.order < next.order }'):
+            with self.subTest(expr=expr):
+                self.blocked(CHAT, expr, expr.replace(' }', ' && enabled }'), 'filter' if 'filter' in expr else 'sorted')
+
+    def test_choice_in_native_placement_helpers(self):
+        for path, before, old in [
+            (CHAT, 'func menu() { func choice(_ id: ID) -> UIPlacementVisibility? { nil }; use(choice(id)) }',
+             'choice(id)'),
+            (SCREEN, 'fun editVisibility(choice: String) { when (choice) { else -> retry() } }', 'when (choice)'),
+            (guard.COMPOSER, 'positionLabel(choice: UIPlacementChoice): string { switch (choice) {} }', 'switch (choice)'),
+        ]:
+            with self.subTest(before=before):
+                self.blocked(path, before, before.replace(old, old.replace('choice', 'mode')), 'choice')
+
     def test_composer_choices_and_visible_tools(self):
         path = ETS + 'components/ConversationComposerTools.ets'
         source = read(path)
         choice = "new ComposerChoice(session, 'knowledge', tr('knowledge'), Symbols.document)"
         self.assertIn(choice, source)
+        self.blocked(path, source, source.replace('choice.placementID', 'choice.key'), 'choice.placementID')
+        self.blocked(path, source, source.replace('!choice.placed(layout)', 'false'), 'choice.placed filter')
         self.assertEqual(guard.compare({path: source}, {path: source.replace(choice, choice.replace(
             "tr('knowledge'), Symbols.document", "tr('new_title'), Symbols.apps"))}), [])
         self.blocked(path, source, source.replace(choice, choice + ", new ComposerChoice(session, 'extra', title)"),
@@ -949,11 +937,10 @@ class BadgeExt extends AgentBrandBadge {}
                 self.assertEqual(self._positional_entries(source), [])
 
     def test_retiring_prompt_cache_chrome_placement_keeps_live_apple_projections_guarded(self):
-        # #41029: removing ConversationChromePlacement / showsPromptCacheNotice and its Mac editor
-        # branches must pass, while removing any surviving live placement projection still fails.
+        # #41029: removing ConversationChromePlacement / showsPromptCacheNotice must pass, while
+        # removing any surviving live placement projection still fails.
         api_path = 'apple/Packages/PersonaModuleAPI/Sources/PersonaModuleAPI/ConversationActionPlacements.swift'
         hosts_path = 'apple/Packages/PersonaModuleAPI/Sources/PersonaModuleAPI/ShellHosts.swift'
-        mac_path = 'apple/Mac/Sources/PersonaMac/AppController.swift'
 
         old_api = '''
 public enum AgyAccountsPlacement: String {
@@ -985,47 +972,6 @@ public struct AppleShellPlacements {
 '''
         self.assertEqual(guard.compare({hosts_path: old_hosts}, {hosts_path: new_hosts}), [])
         self.blocked(hosts_path, new_hosts, 'public struct AppleShellPlacements {}', 'shows')
-
-        old_mac = '''
-final class AppController {
-    func secondaryEditorValue() -> Value {
-        chromeGroup["actions"] = .list(ConversationChromePlacement.allCases.map { item in
-            row["visibility"] = .string(item.shows(in: shellPlacements.chrome) ? "pinned" : "hidden")
-            return .record(row)
-        })
-        return .list(groups.map { region in SidebarConversationPlacement.directionBadge.shows(in: shellPlacements.sidebar) })
-    }
-    func editSecondaryPlacement(region key: String, id: String, choice: String) async {
-        if key == ConversationChromePlacement.region.id.rawValue {
-            switch choice {
-            case "retry": uiPlacements.retry()
-            default: let visibility = UIPlacementVisibility(rawValue: choice)
-            }
-            return
-        }
-        switch choice {
-        case "retry": uiPlacements.retry()
-        default: break
-        }
-    }
-}
-'''
-        new_mac = '''
-final class AppController {
-    func secondaryEditorValue() -> Value {
-        return .list(groups.map { region in SidebarConversationPlacement.directionBadge.shows(in: shellPlacements.sidebar) })
-    }
-    func editSecondaryPlacement(region key: String, id: String, choice: String) async {
-        switch choice {
-        case "retry": uiPlacements.retry()
-        default: break
-        }
-    }
-}
-'''
-        self.assertEqual(guard.compare({mac_path: old_mac}, {mac_path: new_mac}), [])
-        self.blocked(mac_path, new_mac, new_mac.replace('switch choice', 'switch mode'), 'choice')
-        self.blocked(mac_path, new_mac, new_mac.replace('.shows(in: shellPlacements.sidebar)', '.enabled'), 'shows')
 
 
 if __name__ == '__main__':

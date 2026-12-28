@@ -24,14 +24,20 @@ type itemsHub struct {
 	history   string
 	noHistory bool
 	asked     []string // "<machine> <after_seq>"
+	onItems   func(session string) error
 }
 
 func (h *itemsHub) Sessions(context.Context, time.Time) ([]hubapi.Session, error) {
 	return h.sessions, nil
 }
 
-func (h *itemsHub) ItemsPaged(_ context.Context, machine, _ string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
+func (h *itemsHub) ItemsPaged(_ context.Context, machine, session string, q hubapi.ItemsQuery) (hubapi.ItemsPage, error) {
 	h.asked = append(h.asked, fmt.Sprintf("%s %d", machine, q.After))
+	if h.onItems != nil {
+		if err := h.onItems(session); err != nil {
+			return hubapi.ItemsPage{}, err
+		}
+	}
 	hist := h.history
 	if hist == "" && !h.noHistory {
 		hist = "v1"
@@ -528,6 +534,132 @@ func TestRunFastResetAppendsLiveDeltaWhenPendingSurvivesNonDrainingSave(t *testi
 		}
 		if c.St.LiveDelta().HasPending() || hookCalls != 0 {
 			t.Fatalf("expected empty live-delta and 0 hook calls, got pending=%v hooks=%d", c.St.LiveDelta().HasPending(), hookCalls)
+		}
+	})
+}
+
+// RunFast recovers shortened rewrites even on a cold cache when a session was seen only by FastSeen
+// (empty State.Cursors), does not false-positive on normal ended sessions whose line count exceeds max seq,
+// and retries a cancelled fast rewrite without losing Rewritten before FastSeen commits.
+func TestRunFastColdCacheFastSeenOnlyShortenedAndCancelRetry(t *testing.T) {
+	day := time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)
+	const correction = "不是说过了吗，以后精装本别再和平装本混放。"
+	const seenKey = "agents/m1/s1@2026-11-09"
+
+	t.Run("cold_cache_fast_seen_only_shortened_and_ended_no_false_positive", func(t *testing.T) {
+		now := day.Add(time.Hour)
+		h := &itemsHub{sessions: []hubapi.Session{daySession("m1", day)}, items: []hubapi.Item{
+			{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+			{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+			{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 4, At: day.Add(3 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，已经分开放了。"},
+			{Seq: 5, At: day.Add(4 * time.Minute), Kind: hubapi.KindUser, Text: "确认一下编号。"},
+		}, noHistory: true}
+		c, _ := withItemsHub(t, h)
+		c.Model = &stub.Model{}
+		c.Now = func() time.Time { return now }
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("first look: n=%d err=%v", n, err)
+		}
+		if ov, _ := c.St.FastSeenOverlay(); ov[seenKey] != 5 {
+			t.Fatalf("initial FastSeen = %d, want 5", ov[seenKey])
+		}
+		if cur := c.St.S.Cursors["S3/m1/s1"]; cur != "" {
+			t.Fatalf("expected empty State.Cursors for fast-only session, got %q", cur)
+		}
+
+		// Simulate cold ItemsCache (restart/eviction) and shorten transcript to 2 items (< FastSeen 5).
+		now = now.Add(10 * time.Minute)
+		h.items = []hubapi.Item{
+			{Seq: 1, At: day.Add(65 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 2, At: day.Add(66 * time.Minute), Kind: hubapi.KindAgent, Text: "明白，立刻按要求分放。"},
+		}
+		h.sessions[0].Updated = day.Add(66 * time.Minute)
+		coldSrc := srcs.With(c.Src.(*srcs.Source).Source, h, time.UTC)
+		c.Src, c.Collect = coldSrc, coldSrc
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("cold shortened look: n=%d err=%v, want n=1", n, err)
+		}
+		if ov, _ := c.St.FastSeenOverlay(); ov[seenKey] != 2 || !c.St.FastSeenResets()[seenKey] {
+			t.Fatalf("cold shortened FastSeen = %d reset=%v, want 2/true", ov[seenKey], c.St.FastSeenResets()[seenKey])
+		}
+
+		// Normal ended session with 1 item (Seq=1) + Ended line -> 2 rendered lines (> max seq 1) must NOT false-positive.
+		now = now.Add(10 * time.Minute)
+		h.items = []hubapi.Item{
+			{Seq: 1, At: day.Add(75 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+		}
+		h.sessions[0].Ended = "done"
+		h.sessions[0].Updated = day.Add(76 * time.Minute)
+		coldSrc2 := srcs.With(coldSrc.Source, h, time.UTC)
+		c.Src, c.Collect = coldSrc2, coldSrc2
+		if n, err := c.RunFast(context.Background()); err != nil || n != 0 {
+			t.Fatalf("normal 1-item ended session false-positived as rewritten: n=%d err=%v", n, err)
+		}
+	})
+
+	t.Run("cancelled_fast_rewrite_retries_with_rewritten_until_committed", func(t *testing.T) {
+		now := day.Add(time.Hour)
+		s1 := daySession("m1", day)
+		s2 := hubapi.Session{Machine: "m1", ID: "s2", Title: "second", Started: day.Add(time.Minute), Updated: day.Add(time.Hour)}
+		h := &itemsHub{sessions: []hubapi.Session{s1}, items: []hubapi.Item{
+			{Seq: 1, At: day, Kind: hubapi.KindUser, Text: "把这批旧书按出版年份先排好放到二号书架上。"},
+			{Seq: 2, At: day.Add(time.Minute), Kind: hubapi.KindAgent, Text: "请问要先排精装本还是全部一起排？"},
+			{Seq: 3, At: day.Add(2 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 4, At: day.Add(3 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，已经分开放了。"},
+			{Seq: 5, At: day.Add(4 * time.Minute), Kind: hubapi.KindUser, Text: "确认一下编号。"},
+		}, history: "v1"}
+		c, _ := withItemsHub(t, h)
+		c.Model = &stub.Model{}
+		c.Now = func() time.Time { return now }
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("first look: n=%d err=%v", n, err)
+		}
+		c.St.Lock()
+		if c.St.S.Cursors == nil {
+			c.St.S.Cursors = map[string]string{}
+		}
+		c.St.S.Cursors["S3/m1/s1"] = "100|2026-11-08"
+		c.St.Unlock()
+
+		// Rewrite s1 with 5 items (same line count as FastSeen=5, so only Rewritten=true can reset scanLast=0),
+		// and cancel RunFast while reading s2 before FastSeen commits.
+		now = now.Add(10 * time.Minute)
+		h.history = "v2"
+		h.sessions = []hubapi.Session{
+			{Machine: "m1", ID: "s1", Title: "garden plan", Started: day, Updated: day.Add(66 * time.Minute)},
+			s2,
+		}
+		h.items = []hubapi.Item{
+			{Seq: 1, At: day.Add(61 * time.Minute), Kind: hubapi.KindUser, Text: correction},
+			{Seq: 2, At: day.Add(62 * time.Minute), Kind: hubapi.KindAgent, Text: "明白，立刻按要求分放。"},
+			{Seq: 3, At: day.Add(63 * time.Minute), Kind: hubapi.KindUser, Text: "顺便核对目录。"},
+			{Seq: 4, At: day.Add(64 * time.Minute), Kind: hubapi.KindAgent, Text: "好的，目录已核对。"},
+			{Seq: 5, At: day.Add(65 * time.Minute), Kind: hubapi.KindUser, Text: "确认完成。"},
+		}
+		ctx1, cancel := context.WithCancel(context.Background())
+		h.onItems = func(session string) error {
+			if session == "s2" {
+				cancel()
+				return context.Canceled
+			}
+			return nil
+		}
+		if _, err := c.RunFast(ctx1); err == nil {
+			t.Fatalf("expected cancelled RunFast to return error")
+		}
+
+		// Retry with a live context: s1 must still see Rewritten=true and scan the rewritten line 1 correction.
+		h.onItems = nil
+		h.sessions = h.sessions[:1]
+		if n, err := c.RunFast(context.Background()); err != nil || n != 1 {
+			t.Fatalf("retried RunFast after cancellation: n=%d err=%v, want n=1", n, err)
+		}
+
+		// Once committed, a follow-up RunFast with the same old daily cursor must NOT re-trigger Rewritten.
+		now = now.Add(10 * time.Minute)
+		if n, err := c.RunFast(context.Background()); err != nil || n != 0 {
+			t.Fatalf("post-commit RunFast re-triggered rewrite: n=%d err=%v, want n=0", n, err)
 		}
 	})
 }

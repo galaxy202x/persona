@@ -280,6 +280,9 @@ func TestPushGradingMirrorFailureRollsBack(t *testing.T) {
 	if err := putGradingTestBase(d, true, nil); err == nil {
 		t.Fatal("base write unexpectedly crossed the failing mirror")
 	}
+	if err := d.SetPushGradingSwitch(ctx, gradingTestBaseKey, gradingTestMirrorKey, true); err == nil {
+		t.Fatal("switch write unexpectedly crossed the failing mirror")
+	}
 	if ok, err := putGradingTestLayer(d, "extension:one", nil); err != nil || !ok {
 		t.Fatalf("layer renewal touched the failing legacy mirror: ok=%v err=%v", ok, err)
 	}
@@ -488,7 +491,7 @@ func TestPushGradingLayerClearAndPrune(t *testing.T) {
 func TestPushGradingSetSwitchAtomicity(t *testing.T) {
 	d, ctx := openPushGradingHubStore(t)
 
-	// Without a base row, SetPushGradingSwitch writes only hub.ln_mode (does not fabricate hub.push_grading).
+	// A first toggle creates a minimal versioned base and the rollback mirror.
 	if err := d.SetPushGradingSwitch(ctx, gradingTestBaseKey, gradingTestMirrorKey, true); err != nil {
 		t.Fatal(err)
 	}
@@ -496,8 +499,9 @@ func TestPushGradingSetSwitchAtomicity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, hasBase := vals[gradingTestBaseKey]; hasBase {
-		t.Fatalf("SetPushGradingSwitch created base row unexpectedly: %s", vals[gradingTestBaseKey])
+	var first map[string]any
+	if err := json.Unmarshal(vals[gradingTestBaseKey], &first); err != nil || len(first) != 2 || first["version"] != float64(1) || first["enabled"] != true {
+		t.Fatalf("first switch write = %s, err=%v", vals[gradingTestBaseKey], err)
 	}
 	if string(vals[gradingTestMirrorKey]) != "true" {
 		t.Fatalf("mirror = %s, want true", vals[gradingTestMirrorKey])
@@ -529,5 +533,147 @@ func TestPushGradingSetSwitchAtomicity(t *testing.T) {
 	}
 	if string(vals[gradingTestMirrorKey]) != "false" {
 		t.Fatalf("mirror = %s, want false", vals[gradingTestMirrorKey])
+	}
+}
+
+// Both releases updated an existing base, but a first switch write could leave
+// only a boolean in hub.ln_mode. Run their Hub migration sets before seeding it.
+func TestPushGradingSwitchUpgrade(t *testing.T) {
+	const base, mirror = "hub.push_grading", "hub.ln_mode"
+	for tag, files := range hubSettingsReleases(t) {
+		for _, tc := range []struct {
+			name, config string
+			legacy, want any // nil is implicit on
+		}{
+			{"unset", "", nil, nil},
+			{"on", "", true, true},
+			{"off", "", false, false},
+			{"omitted", `{"version":1,"dedup_window":"8h"}`, false, false},
+			{"null", `{"version":1,"enabled":null,"dedup_window":"8h"}`, true, true},
+			{"default", `{"version":1,"enabled":null,"dedup_window":"8h"}`, nil, nil},
+			{"explicit wins", `{"version":1,"enabled":false,"dedup_window":"8h"}`, true, false},
+			{"base only", `{"version":1,"enabled":true,"dedup_window":"8h"}`, nil, true},
+		} {
+			t.Run(tag+"/"+tc.name, func(t *testing.T) {
+				ctx, url := t.Context(), freshDatabase(t)
+				old, err := Attach(ctx, url, HubSet)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer old.Close()
+				if err := old.migrateFrom(ctx, files); err != nil {
+					t.Fatal(err)
+				}
+				if tc.legacy != nil {
+					if err := old.PutSetting(ctx, mirror, tc.legacy); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.config != "" {
+					if err := old.PutSetting(ctx, base, json.RawMessage(tc.config)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				d, err := Open(ctx, url, HubSet)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				var config map[string]any
+				if found, err := d.Setting(ctx, base, &config); err != nil || !found || config["version"] != float64(1) || config["enabled"] != tc.want {
+					t.Fatalf("base after upgrade = %v, err=%v, want enabled %v", config, err, tc.want)
+				}
+				if tc.config != "" && config["dedup_window"] != "8h" {
+					t.Fatalf("lost custom window: %v", config)
+				}
+
+				// Both release readers use a missing row as implicit on.
+				checkRollback := func(want any) {
+					t.Helper()
+					var on bool
+					found, err := d.Setting(ctx, mirror, &on)
+					if err != nil || found != (want != nil) || (found && on != want) {
+						t.Fatalf("rollback switch = %v, found=%v err=%v, want %v", on, found, err, want)
+					}
+				}
+				checkRollback(tc.want)
+				if tc.name == "unset" {
+					// Both tags only UPDATE an existing base on a first toggle after rollback.
+					tag, err := old.pool.Exec(ctx, `UPDATE hub_settings SET value=jsonb_set(value,'{enabled}','false')
+						WHERE key='hub.push_grading' AND value='{"version":1}'`)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("old writer could not record its first toggle: %v, %v", tag, err)
+					}
+				}
+				for _, on := range []bool{false, true} {
+					if err := d.SetPushGradingSwitch(ctx, base, mirror, on); err != nil {
+						t.Fatal(err)
+					}
+					checkRollback(on)
+				}
+			})
+		}
+	}
+}
+
+func TestPushGradingSwitchMigrationLockAndReplay(t *testing.T) {
+	d, ctx := openPushGradingHubStore(t)
+	sql, err := migrations.ReadFile("migrations/hub/20261228113543_push_grading_switch.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `CREATE SCHEMA grading;
+		CREATE TABLE grading.hub_settings (LIKE hub_settings INCLUDING ALL);
+		SET LOCAL search_path = grading;
+		INSERT INTO hub_settings (key,value) VALUES ('hub.ln_mode','false')`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			t.Fatal(err)
+		}
+		var on bool
+		if err := tx.QueryRow(ctx, `SELECT value->'enabled' FROM hub_settings WHERE key='hub.push_grading'`).Scan(&on); err != nil || on {
+			t.Fatalf("scoped switch after migration = %v, err=%v", on, err)
+		}
+	}
+	var acquired bool
+	if err := d.pool.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('push_grading:hub_settings', 0))`).Scan(&acquired); err != nil || acquired {
+		t.Fatalf("second writer acquired the grading lock: %v, err=%v", acquired, err)
+	}
+}
+
+func TestPushGradingSwitchSurvivesRuleWrites(t *testing.T) {
+	d, ctx := openPushGradingHubStore(t)
+	errs := make(chan error, 2)
+	go func() { errs <- d.SetPushGradingSwitch(ctx, gradingTestBaseKey, gradingTestMirrorKey, false) }()
+	go func() { errs <- putGradingTestBase(d, nil, map[string]any{"P1": "push"}) }()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(action string) {
+		t.Helper()
+		var cfg struct {
+			Enabled *bool
+			Actions map[string]string
+		}
+		if ok, err := d.Setting(ctx, gradingTestBaseKey, &cfg); err != nil || !ok || cfg.Enabled == nil || *cfg.Enabled || cfg.Actions["P1"] != action {
+			t.Fatalf("base = %+v, err=%v, want disabled with P1=%s", cfg, err, action)
+		}
+		assertGradingTestMirror(t, d, false)
+	}
+	check("push")
+	for _, raw := range []string{`{"version":1,"actions":{"P1":"hold"}}`, `{"version":1,"enabled":null,"actions":{"P1":"hold"}}`} {
+		if err := d.PutPushGradingBase(ctx, gradingTestBaseKey, gradingTestLayerKey, gradingTestMirrorKey, json.RawMessage(raw)); err != nil {
+			t.Fatal(err)
+		}
+		check("hold")
 	}
 }

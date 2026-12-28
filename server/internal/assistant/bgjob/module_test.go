@@ -44,13 +44,15 @@ func (f *fixture) JobLink(context.Context, string, string) string { return "link
 func (f *fixture) Logf(string, ...any)                            {}
 func (f *fixture) JobSnapshots(context.Context) []w.JobSnapshot   { f.reads++; return f.snapshots }
 func (f *fixture) JobWakes() <-chan string                        { return nil }
+func (f *fixture) JobIdentity() (string, string)                  { return "builtin", "kb_history" }
+func (f *fixture) JobTitle(source string) string                  { return "History source " + source }
 func (f *fixture) SupervisedJobsWritable(context.Context) error {
 	if f.lost {
 		return errors.New("lost")
 	}
 	return nil
 }
-func (f *fixture) DueSupervisedJobs(context.Context, time.Time, string) ([]w.Job, error) {
+func (f *fixture) DueSupervisedJobs(context.Context, time.Time, string, string, string) ([]w.Job, error) {
 	return []w.Job{f.j}, nil
 }
 func (f *fixture) SupervisorJobs(_ context.Context, owner w.SupervisorID) ([]w.Job, error) {
@@ -135,17 +137,17 @@ func TestSupervisedJobsTools(t *testing.T) {
 	call("update", `,"shadow":true`)
 	now := time.Now()
 	f.snapshots = []w.JobSnapshot{{JobKey: "logs", State: w.StateWaitingConfirmation, ReasonCode: "plan_changed", Cursor: "a"}}
-	m.round(ctx, "logs", now, false)
+	m.round(ctx, &wakeScope{kind: "builtin", target: "kb_history", key: "logs"}, now, false)
 	if f.j.IncidentSeq != 1 || len(f.wakes) > 0 {
 		t.Fatal("shadow did not just observe")
 	}
 	call("update", `,"shadow":false`)
-	m.round(ctx, "logs", now, false)
+	m.round(ctx, &wakeScope{kind: "builtin", target: "kb_history", key: "logs"}, now, false)
 	if len(f.wakes) != 1 || f.wakes[0].Reminder != 0 {
 		t.Fatal(f.wakes)
 	}
 	call("ack", `,"incident_seq":1`)
-	m.round(ctx, "", now.Add(time.Hour), false)
+	m.round(ctx, nil, now.Add(time.Hour), false)
 	if len(f.wakes) != 1 {
 		t.Fatal("acknowledged episode notified")
 	}
@@ -170,7 +172,7 @@ func TestSupervisedJobsTools(t *testing.T) {
 func TestSupervisedJobsIncidentDelivery(t *testing.T) {
 	m, f := registered(t)
 	now := time.Now()
-	tick := func(mins int) { m.round(t.Context(), "", now.Add(time.Duration(mins)*time.Minute), false) }
+	tick := func(mins int) { m.round(t.Context(), nil, now.Add(time.Duration(mins)*time.Minute), false) }
 	f.private = true
 	f.snapshots = []w.JobSnapshot{{JobKey: "logs", State: w.StatePaused, ReasonCode: "stop_file", Cursor: "a", Summary: "private detail", ActionHint: "token=example"}}
 	tick(0)
@@ -226,7 +228,7 @@ func TestSupervisedJobsIncidentDelivery(t *testing.T) {
 func TestSupervisedJobsAvailability(t *testing.T) {
 	m, f := registered(t)
 	now := time.Now()
-	tick := func(grace bool) { m.round(t.Context(), "", now, grace); now = now.Add(time.Minute) }
+	tick := func(grace bool) { m.round(t.Context(), nil, now, grace); now = now.Add(time.Minute) }
 	f.lost = true
 	tick(false)
 	f.lost = false
@@ -286,7 +288,7 @@ func TestSupervisedJobsSnoozeAndReadback(t *testing.T) {
 	now := time.Now().Add(-time.Minute)
 	ctx := t.Context()
 	f.snapshots = []w.JobSnapshot{{State: w.StateFailed, JobKey: "logs", ReasonCode: "read_failed"}}
-	m.round(ctx, "", now, false)
+	m.round(ctx, nil, now, false)
 	ack := func(until time.Time, seq int) error {
 		b, err := json.Marshal(map[string]any{"job_id": f.j.ID, "until": until, "incident_seq": seq})
 		if err != nil {
@@ -301,14 +303,14 @@ func TestSupervisedJobsSnoozeAndReadback(t *testing.T) {
 	if err := ack(now.Add(time.Hour), 1); err != nil {
 		t.Fatal(err)
 	}
-	m.round(ctx, "", now.Add(45*time.Minute), false)
+	m.round(ctx, nil, now.Add(45*time.Minute), false)
 	if len(f.wakes) != 1 {
 		t.Fatal("snooze ignored")
 	}
 	f.snapshots[0].State = w.StateRunning
 	// A stale batch still reports failure. A forced read before escalation sees recovery.
 	stale := []w.JobSnapshot{{JobKey: "logs", State: w.StateFailed, ReasonCode: "read_failed"}}
-	if err := m.poll(ctx, f, f.j, stale, now.Add(time.Hour), false, nil); err != nil {
+	if err := m.poll(ctx, f, f.j, f, stale, now.Add(time.Hour), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.wakes) != 1 || f.j.IncidentOpenedAt != nil || f.j.AckUntil != nil {
@@ -322,15 +324,15 @@ func TestSupervisedJobsRestAndOverdue(t *testing.T) {
 	now := time.Now()
 	resume := now.Add(3 * time.Hour)
 	f.snapshots = []w.JobSnapshot{{State: w.StateResting, JobKey: "logs", ResumeAt: &resume}}
-	m.round(ctx, "", now, false)
+	m.round(ctx, nil, now, false)
 	if len(f.wakes) != 0 || !f.j.NextPollAt.Equal(now.Add(5*time.Minute)) {
 		t.Fatal(f.j)
 	}
-	m.round(ctx, "", resume.Add(15*time.Minute), false)
+	m.round(ctx, nil, resume.Add(15*time.Minute), false)
 	if len(f.wakes) != 0 {
 		t.Fatal("early reminder")
 	}
-	m.round(ctx, "", resume.Add(15*time.Minute+time.Millisecond), false)
+	m.round(ctx, nil, resume.Add(15*time.Minute+time.Millisecond), false)
 	if len(f.wakes) != 1 || f.wakes[0].AlertState != "resting_overdue" {
 		t.Fatal(f.wakes)
 	}
@@ -359,7 +361,7 @@ func TestSupervisedJobsRestRespectsSlowPolling(t *testing.T) {
 	for _, delay := range []time.Duration{time.Hour, 2 * time.Minute} {
 		resume := now.Add(delay)
 		f.snapshots = []w.JobSnapshot{{State: w.StateResting, JobKey: "logs", ResumeAt: &resume}}
-		m.round(t.Context(), "", now, false)
+		m.round(t.Context(), nil, now, false)
 		if want := now.Add(min(15*time.Minute, delay)); !f.j.NextPollAt.Equal(want) {
 			t.Fatalf("next poll %v, want %v", f.j.NextPollAt, want)
 		}
@@ -388,7 +390,7 @@ func TestSupervisedJobsExtensionRegistration(t *testing.T) {
 	keys := map[string]bool{f.j.DedupKey: true}
 	var b Binding
 	b.Bind(f)
-	m := WithExtensions(f, f, &b)
+	m := WithExtensions(f, &b, f)
 	f.snapshots = []w.JobSnapshot{{State: w.StateRunning, Summary: "Bearer abcdefghijklmnopqrstuvwxyz", ActionHint: strings.Repeat("a", 300)}}
 	for _, kind := range []string{"extension_rpc", "extension_read_tool"} {
 		f.j = w.Job{}
@@ -418,12 +420,12 @@ func TestSupervisedJobsExtensionRegistration(t *testing.T) {
 				t.Fatal(f.j)
 			}
 		}
-		m.round(ctx, "", time.Now(), false)
+		m.round(ctx, nil, time.Now(), false)
 		if f.j.ObservedState != w.StateRunning || len(f.j.ActionHint) != 256 || f.j.Summary != "[redacted]" || len(f.wakes) != 0 {
 			t.Fatal(f.j)
 		}
 		f.snapshots[0].State = w.StateUnavailable
-		m.round(ctx, "", time.Now(), false)
+		m.round(ctx, nil, time.Now(), false)
 		if f.j.ConsecutiveProbeErr != 0 || f.j.ObservedState != w.StateUnavailable {
 			t.Fatal(f.j)
 		}
@@ -435,7 +437,7 @@ func TestReadToolRegistrationPolicy(t *testing.T) {
 	f := &fixture{snapshots: []w.JobSnapshot{{State: w.StateRunning}}}
 	var b Binding
 	b.Bind(f)
-	m := WithExtensions(f, f, &b)
+	m := WithExtensions(f, &b, f)
 	args := json.RawMessage(`{"title":"Sync","probe_kind":"extension_read_tool","probe_target":"demo","probe_spec":{"job_key":"one","tool":"sync_status","probe_args":{}}}`)
 	for _, caller := range []w.Caller{
 		{Session: "ordinary", Trusted: true, MainSpace: true},

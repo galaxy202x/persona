@@ -6,7 +6,7 @@
 // - Shows ALL private Q&As of the session (no 3-item truncation), hidden entirely when disabled in Settings.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../../i18n";
-import { api, sessionPath } from "../../../lib/api";
+import { api, credentialOwner, sessionPath, subscribeCredentialOwner } from "../../../lib/api";
 import { navigate, routePath } from "../../../lib/router";
 import { listenSession, useStore } from "../../../lib/store";
 import type { ItemsPage } from "../../../lib/types";
@@ -28,6 +28,22 @@ import type { Recording } from "./recorder";
 
 /** The main chat's newest turns read for an answer (used only in main_chat mode). */
 const TURNS = "turns=20&fold_work=1&lazy_images=1";
+const askOwners = new Map<string, string>();
+let askOwnerRecording = "";
+
+function noteAskOwners(owner: string): void {
+  const recording = justMeRecording();
+  if (recording !== askOwnerRecording) {
+    askOwners.clear();
+    askOwnerRecording = recording;
+  }
+  for (const ask of justMeAsks()) {
+    if (!askOwners.has(ask.id)) askOwners.set(ask.id, owner);
+  }
+}
+
+subscribeJustMe(() => noteAskOwners(credentialOwner()));
+noteAskOwners(credentialOwner());
 
 /** Just me goes with the meeting conversation (`meeting_conversation`, phase 1): a hub without it has no `…/just-me`. */
 export function useJustMeOn(): boolean {
@@ -50,11 +66,31 @@ export function LiveAsk({
   onAfterSend?: () => void;
 }) {
   const asks = useSyncExternalStore(subscribeJustMe, justMeAsks, justMeAsks);
-  const [text, setText] = useState("");
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const recScope = `${owner}\0${rec.id}`;
+  const [textState, setTextState] = useState<{ scope: string; value: string }>({ scope: recScope, value: "" });
+  const text = textState.scope === recScope ? textState.value : "";
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const recScopeRef = useRef(recScope);
+  recScopeRef.current = recScope;
+  const onAfterSendRef = useRef(onAfterSend);
+  onAfterSendRef.current = onAfterSend;
 
-  const mine = justMeRecording() === rec.id ? asks : [];
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setTextState((prev) => (prev.scope === recScope ? prev : { scope: recScope, value: "" }));
+  }, [recScope]);
+
+  noteAskOwners(owner);
+  const mine = justMeRecording() === rec.id ? asks.filter((ask) => askOwners.get(ask.id) === owner) : [];
 
   useEffect(() => {
     if (followUp && enabled) {
@@ -127,12 +163,19 @@ export function LiveAsk({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if (rec.phase === "starting") return;
           const q = text.trim();
           if (!q) return;
           const ref = followUp ?? undefined;
-          setText("");
+          const sendScope = recScope;
+          const sendOwner = credentialOwner();
+          setTextState({ scope: recScope, value: "" });
           onClearFollowUp?.();
-          void askJustMe(rec.id, q, ref).then(() => onAfterSend?.());
+          void askJustMe(rec.id, q, ref).then(() => {
+            if (mountedRef.current && recScopeRef.current === sendScope && credentialOwner() === sendOwner) {
+              onAfterSendRef.current?.();
+            }
+          });
         }}
         className="flex items-center gap-2 rounded-control border border-line bg-surface pl-3 pr-1 focus-within:border-accent"
       >
@@ -140,7 +183,7 @@ export function LiveAsk({
         <input
           ref={inputRef}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setTextState({ scope: recScope, value: e.target.value })}
           placeholder={t("recording.meet_ask_placeholder")}
           aria-label={t("recording.meet_ask_placeholder")}
           data-testid="meeting-ask-input"
@@ -165,34 +208,58 @@ export function LiveAsk({
 
 /** The answer to a question that went out to main chat, read from the main chat whenever its transcript grows. */
 function useAnswer(ask: JustMeAsk): { text: string | null } | null {
-  const [answer, setAnswer] = useState<{ text: string | null } | null>(null);
-  const [tick, setTick] = useState(0);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const isDirect = ask.mode === "direct";
   const mid = isDirect ? "" : (ask.conversation?.machine_id ?? "");
   const sid = isDirect ? "" : (ask.conversation?.session_id ?? "");
   const cmid = isDirect ? "" : (ask.clientMsgId ?? "");
+  const scope = !isDirect && ask.state !== "failed" && mid && sid && cmid ? `${owner}\0${mid}\0${sid}\0${cmid}` : "";
+  const [answerState, setAnswerState] = useState<{ scope: string; value: { text: string | null } | null }>({
+    scope,
+    value: null,
+  });
+  const [tick, setTick] = useState(0);
+  const answer = scope && answerState.scope === scope ? answerState.value : null;
+
   useEffect(() => {
-    if (!mid || !sid) return;
+    setAnswerState({ scope, value: null });
+  }, [scope]);
+
+  useEffect(() => {
+    if (!scope || !mid || !sid) return;
     return listenSession(mid, sid, { rev: () => setTick((n) => n + 1) });
-  }, [mid, sid]);
-  const waiting = !answer?.text;
+  }, [scope, mid, sid]);
+
+  const waiting = Boolean(scope) && !answer?.text;
   useEffect(() => {
-    if (!mid || !sid || !waiting) return;
+    if (!waiting) return;
     let n = 0;
     const id = setInterval(() => (++n > 40 ? clearInterval(id) : setTick((x) => x + 1)), 3000);
     return () => clearInterval(id);
-  }, [mid, sid, waiting]);
+  }, [scope, waiting]);
+
   useEffect(() => {
-    if (!mid || !sid || !cmid) return;
+    if (!scope || !mid || !sid || !cmid) return;
     let alive = true;
-    api<ItemsPage>(`${sessionPath(mid, sid)}/items?${TURNS}`, { dedupe: false }).then(
-      (p) => alive && setAnswer((was) => keptAnswer(was, justMeAnswer(p.items ?? [], cmid))),
+    const requestOwner = credentialOwner();
+    const controller = new AbortController();
+    api<ItemsPage>(`${sessionPath(mid, sid)}/items?${TURNS}`, { dedupe: false, signal: controller.signal }).then(
+      (p) => {
+        if (!alive || controller.signal.aborted || credentialOwner() !== requestOwner) return;
+        const read = justMeAnswer(p.items ?? [], cmid);
+        setAnswerState((prev) => ({
+          scope,
+          value: keptAnswer(prev.scope === scope ? prev.value : null, read),
+        }));
+      },
       () => {},
     );
     return () => {
       alive = false;
+      controller.abort();
     };
-  }, [mid, sid, cmid, tick]);
+  }, [scope, mid, sid, cmid, tick]);
+
   return answer;
 }
 

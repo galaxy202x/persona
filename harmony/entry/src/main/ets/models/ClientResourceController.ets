@@ -4,6 +4,7 @@ import { util } from '@kit.ArkTS';
 import { HttpFailure } from '../platform/HubTransport';
 import { type HubRepository, segment } from './HubRepository';
 import { Wire, ResourceRow } from './Wire';
+import { taskAckRow } from './TaskRouteCompat';
 import type { ClientModel } from './ClientModel';
 
 export interface ClientResourceHost {
@@ -104,6 +105,53 @@ export class ClientResourceController {
     try { return JSON.stringify([generation, scope, change]); } catch (_) { throw new Error('request_updated'); }
   }
 
+  private commitPhoneTodos(rows: ResourceRow[]): void {
+    const reconciledTodos = ResourceRow.reconcile(this.model.todos, rows);
+    if (reconciledTodos !== this.model.todos) this.model.todos = reconciledTodos;
+    this.syncSelectedFromResourceRows('todo', reconciledTodos);
+    if (this.activeResourceListKind === 'todo') {
+      this.commitResourceRows(reconciledTodos, 'todo', false);
+    } else {
+      this.reconcileCommittedResourceRows('todo', reconciledTodos);
+    }
+    this.model.pendingSignalsRev++;
+    this.host.refreshMainBackgroundProjection();
+  }
+
+  // Apply only the completion fields from a write receipt. A narrow TaskWritten
+  // must not replace a richer directory row, or move an older revision forward.
+  private commitTodoCompletion(id: string, manager: string, requested: boolean, result: Record<string, Object>): void {
+    const ack = taskAckRow(result);
+    if (ack && (Wire.text(ack, 'id') !== id || Wire.text(ack, 'manager', manager) !== manager)) {
+      throw new Error('request_updated');
+    }
+    const rows = this.model.todos;
+    const index = rows.findIndex((row: ResourceRow): boolean => row.id === id &&
+      (!row.group || row.group === this.model.profile.id) && (!row.manager || row.manager === manager));
+    if (index < 0) return;
+    const row = rows[index];
+    const data = row.data();
+    const revision = ack ? Wire.number(ack, 'state_revision') : 0;
+    if (revision > 0 && revision < Wire.number(data, 'state_revision')) return;
+    // TaskWritten omits a cleared clock. Older, receipt-only replies confirm
+    // the submitted boolean without supplying a timestamp.
+    const doneAt = ack ? Wire.text(ack, 'done_at') : '';
+    const done = ack ? !!doneAt || Wire.bool(ack, 'done') : requested;
+    data['done'] = done;
+    data['done_at'] = doneAt;
+    if (revision > 0) data['state_revision'] = revision;
+    if (ack) data['reopened_at'] = Wire.text(ack, 'reopened_at');
+    const completed = (state: string): boolean => ['done', 'completed'].includes(state.toLowerCase());
+    for (const key of ['state', 'status', 'phase']) {
+      if (done || completed(Wire.text(data, key))) data[key] = done ? 'done' : '';
+    }
+    const updated = row.copy(row.group, done ? 'done' : completed(row.state) ? '' : row.state);
+    updated.raw = JSON.stringify(data);
+    const next = rows.slice();
+    next[index] = updated;
+    this.commitPhoneTodos(next);
+  }
+
   async refreshPhoneList(kind: string, repo: HubRepository, generation: number, scope: string, force: boolean): Promise<void> {
     if (!this.owns(generation, scope, repo)) return;
     if (this.phoneRepository !== repo) {
@@ -123,16 +171,7 @@ export class ClientResourceController {
     const pending = read.then((rows: ResourceRow[]): void => {
       if (!this.owns(generation, scope, repo) || state.change !== change) return;
       if (kind === 'todo') {
-        const reconciledTodos = ResourceRow.reconcile(this.model.todos, rows);
-        if (reconciledTodos !== this.model.todos) this.model.todos = reconciledTodos;
-        this.syncSelectedFromResourceRows('todo', reconciledTodos);
-        if (this.activeResourceListKind === 'todo') {
-          this.commitResourceRows(reconciledTodos, 'todo', false);
-        } else {
-          this.reconcileCommittedResourceRows('todo', reconciledTodos);
-        }
-        this.model.pendingSignalsRev++;
-        this.host.refreshMainBackgroundProjection();
+        this.commitPhoneTodos(rows);
       } else {
         const reconciledInbox = ResourceRow.reconcile(this.model.inbox, rows);
         if (reconciledInbox !== this.model.inbox) this.model.inbox = reconciledInbox;
@@ -221,26 +260,45 @@ export class ClientResourceController {
     }
   }
 
-  async applyWidgetTodoToggle(todoId: string, done: boolean, manager: string = ''): Promise<WidgetTodoToggleResult> {
-    const owner = this.repository;
+  async applyWidgetTodoToggle(todoId: string, done: boolean, manager: string = '',
+    claim?: (proposed: string, replacing: string) => Promise<string>,
+    admit?: () => boolean): Promise<WidgetTodoToggleResult> {
     const cleanId = (todoId || '').trim();
     if (!cleanId) return 'drop';
     if (!this.model.connected && !this.model.demo) return 'retry';
     const generation = this.model.connectionGeneration(), scope = this.model.scope(), repo = this.model.repo();
     // Wave 1 (#34278): Core /tasks writes must name the task's owning manager; the Widget WAL
     // entry carries it. The repo also sends the active profile manager header.
+    const demo = this.model.demo;
     const cleanManager = (manager || '').trim() || this.model.profile.manager || '';
+    const current = (): boolean => this.model.ready && this.model.connected && this.model.demo === demo &&
+      cleanManager === (this.model.profile.manager || '') && this.owns(generation, scope, repo) &&
+      (!admit || admit());
     const path = '/api/v1/tasks/' + segment(cleanId) + (cleanManager ? '?manager=' + segment(cleanManager) : '');
-    if (this.model.operationBlocked(path)) return 'retry';
+    if (!current() || this.model.operationBlocked(path)) return 'retry';
+    let result: Record<string, Object>;
     try {
-      await repo.call(path, 'PATCH', Wire.payload(['done'], [done]), '', (): boolean => this.owns(generation, scope, owner));
-      if (this.owns(generation, scope, owner)) {
-        this.todoRead.change++;
-        this.refreshPhoneList('todo', repo, generation, scope, false).catch((): void => {});
+      let operation = '';
+      if (claim) {
+        const journal = repo.mutations;
+        if (journal) await journal.load();
+        if (!current()) return 'retry';
+        const proposed = util.generateRandomUUID();
+        operation = await claim(proposed, '');
+        if (!operation || !current()) return 'retry';
+        const receipt = journal?.record(operation);
+        if (receipt?.state === 'done') return 'applied';
+        if (receipt) {
+          // Only a definite failure permits a fresh attempt. In particular, a
+          // lost reply cannot turn a pending write into a second widget action.
+          if (receipt.state !== 'failed') return 'retry';
+          operation = await claim(proposed, operation);
+          if (operation !== proposed || !current()) return 'retry';
+        }
       }
-      return 'applied';
+      result = await repo.call(path, 'PATCH', Wire.payload(['done'], [done]), operation, current);
     } catch (error) {
-      if (!this.owns(generation, scope, owner)) return 'retry';
+      if (!current()) return 'retry';
       if (
         error instanceof HttpFailure &&
         (error.status === 400 || error.status === 403 || error.status === 404 || error.status === 410 || error.status === 422)
@@ -249,6 +307,22 @@ export class ClientResourceController {
       }
       return 'retry';
     }
+    // The PATCH is final. Projection and subsequent list failures cannot re-arm the WAL.
+    if (current()) {
+      this.todoRead.change++;
+      try {
+        this.commitTodoCompletion(cleanId, cleanManager, done, result);
+      } catch (error) {
+        this.host.failure(error as Error);
+      }
+      // The WAL coordinator coalesces the queued actions into one directory refresh.
+      if (!claim) {
+        this.refreshPhoneList('todo', repo, generation, scope, false).catch((error: Error): void => {
+          if (current()) this.host.failure(error);
+        });
+      }
+    }
+    return 'applied';
   }
   private commitResourceRows(
     rows: ResourceRow[],

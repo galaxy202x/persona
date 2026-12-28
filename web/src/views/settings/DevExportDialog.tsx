@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { addFiles } from "../../lib/composer-files";
@@ -48,26 +48,50 @@ export function DevExportDialog({ since, size, onClose }: { since: string | null
   const [busy, setBusy] = useState<"send" | "download" | "">("");
   const [file, setFile] = useState<File | null>(null);
   const [query, setQuery] = useState("");
+  const mountedRef = useRef(true);
+  const opSeqRef = useRef(0);
+  const busyRef = useRef<"send" | "download" | "">("");
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opSeqRef.current += 1;
+      busyRef.current = "";
+    };
+  }, []);
+
   const when = since ? formatDate(since, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–";
   const device = useMemo(() => thisDevice(webBuild(), getState().version), []);
   const system = [device.browser, device.os && `${device.os}${device.os_version ? ` ${device.os_version}` : ""}`].filter(Boolean).join(" · ");
 
   const make = async (way: "send" | "download"): Promise<File | null> => {
+    if (!mountedRef.current || busyRef.current !== "") return null;
+    const seq = ++opSeqRef.current;
+    busyRef.current = way;
     setBusy(way);
     try {
       const r = devRecorder() ?? startDevMode();
       await r.flush();
-      return await buildPackage(r.store, picked, since, device);
+      if (!mountedRef.current || opSeqRef.current !== seq) return null;
+      const pkg = await buildPackage(r.store, picked, since, device);
+      if (!mountedRef.current || opSeqRef.current !== seq) return null;
+      return pkg;
     } catch (e) {
-      toast(t("settings-devmode.failed", { error: errorText(e) }), "error");
+      if (mountedRef.current && opSeqRef.current === seq) {
+        toast(t("settings-devmode.failed", { error: errorText(e) }), "error");
+      }
       return null;
     } finally {
-      setBusy("");
+      if (opSeqRef.current === seq) {
+        busyRef.current = "";
+        if (mountedRef.current) setBusy("");
+      }
     }
   };
   const download = async () => {
     const f = await make("download");
-    if (!f) return;
+    if (!f || !mountedRef.current) return;
     const url = URL.createObjectURL(f);
     const a = document.createElement("a");
     a.href = url;
@@ -77,7 +101,7 @@ export function DevExportDialog({ since, size, onClose }: { since: string | null
   };
   const send = async () => {
     const f = await make("send");
-    if (f) setFile(f);
+    if (f && mountedRef.current) setFile(f);
   };
 
   if (file) return <SendTo file={file} since={when} query={query} setQuery={setQuery} onClose={onClose} onBack={() => setFile(null)} />;
@@ -112,6 +136,7 @@ export function DevExportDialog({ since, size, onClose }: { since: string | null
                 type="button"
                 role="checkbox"
                 aria-checked={on}
+                disabled={Boolean(busy)}
                 data-dev-category={c}
                 className="flex items-start gap-2.5 rounded-control px-1 py-2 text-left enabled:hover:bg-hover"
                 onClick={() => setPicked((p) => {

@@ -19,6 +19,7 @@
 
 | Item | Priority | Kind | Server | Web | iOS | Android | Harmony |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| [inbox-twin-computer-and-retry](#inbox-twin-computer-and-retry) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [workspace-project-groups](#workspace-project-groups) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
 | [orca-bot-rows](#orca-bot-rows) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `gap` |
 | [reply-visualizations](#reply-visualizations) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
@@ -95,8 +96,30 @@
 | [main-background-to-notifications](#main-background-to-notifications) | `P1` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `experiment` |
 | [plan-owner-confirm-unverified](#plan-owner-confirm-unverified) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
+| [decision-reply-images](#decision-reply-images) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
+| [partial-plan-dismissal](#partial-plan-dismissal) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 
 ## Item profiles
+
+### inbox-twin-computer-and-retry
+
+**Title:** Choose a computer for the AI twin and retry failed Inbox items · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Offer a computer and its connection status in AI twin settings, with a choice to follow the assistant default.
+   - Show Retry failed only for failed items in view or in the selection. Keep requests scoped to their manager.
+2. **Impact**: People using multiple computers can keep Inbox processing available and recover failed items together.
+3. **Rollout**: An unset computer follows the assistant default. Older clients can still retry individual items.
+4. **Client status**:
+   - **Server** (`shipped`): PR 1a adds live settings, owner confirmation, physical failover and visibility-checked bulk retry.
+   - **Web** (`shipped`): PR 1a adds the computer selector and contextual retry actions.
+   - **iOS** (`shipped`): Native AI twin settings include a computer picker. Selection mode retries failed items by manager and asks first from ten items.
+   - **Android** (`gap`): A follow-up slice will add native settings and bulk retry.
+   - **Harmony** (`gap`): A follow-up slice will add native settings and bulk retry.
+5. **Exit bar**: Each client can select or reset the computer and retry only eligible failed items.
+6. **Evidence**:
+   - Issues: [#45607](https://github.com/nwverse/persona/issues/45607)
+   - Paths: `server/internal/extmgr/inbox_twin_settings.go`, `server/internal/assistant/inbox_bulk.go`, `web/src/views/settings/InboxTwinSettings.tsx`, `web/src/views/inbox/InboxList.tsx`, `apple/Persona/Views/Settings/InboxTwinSettingsModel.swift`, `apple/Persona/Views/Settings/InboxTwinSettingsView.swift`, `apple/Persona/App/InboxBulk.swift`, `apple/Persona/App/InboxStore.swift`, `apple/Persona/Views/Inbox/InboxProjection.swift`, `apple/Persona/Views/Inbox/InboxView.swift`, `apple/Shared/InboxModels.swift`
 
 ### workspace-project-groups
 
@@ -1455,11 +1478,11 @@
    - **iOS** (`shipped`): Unified instant Pin / Unpin on iPhone and iPad; deleted `DirectionMembershipSheet` / `DirectionRowIndicator` / `MoveToMenu`, removed All Chats `Directions Only` filter and role-confirmation dialogs, and gated disclosure chevrons and task-board columns on open tasks (#31365, #44883).
    - **Android** (`shipped`): Unified instant Pin / Unpin; deleted `DirectionMembershipSheet`, `DirectionActionConfirmDialog`, and `MoveToDirectionSheet`, removed inline badges and All Chats `Directions` filter, gated disclosure on tasks, and preserved Core UI Governance visibility bindings (#31372, #44895, #44921).
    - **Harmony** (`shipped`): Unified instant Pin / Unpin in a single `Pinned` section; deleted `DirectionMembershipSheet`, retired direction-filing menus/badges/filter chip, and filtered taskless pinned chats from task-board groupings (#31350, #44850).
-   - **Desktop**: Standalone macOS retired inline direction badges and aligned Loom sidebar disclosure and Pin / Unpin (#31365, #44883). Electron follows Web (#31358, #44914).
+   - **Desktop**: Electron follows Web (#31358, #44914). The former Loom-based standalone macOS client was removed in #45641.
 5. **Exit bar**: All clients expose unified instant Pin / Unpin without manual direction-filing UI, unpinning preserves live side supervision, and legacy hubs/clients continue to interoperate during rolling upgrades.
 6. **Evidence**:
-   - Issues & PRs: [#31269](https://github.com/nwverse/persona/issues/31269), [#32533](https://github.com/nwverse/persona/issues/32533), [#44826](https://github.com/nwverse/persona/issues/44826), [#44914](https://github.com/nwverse/persona/pull/44914), [#44883](https://github.com/nwverse/persona/pull/44883), [#44895](https://github.com/nwverse/persona/pull/44895), [#44921](https://github.com/nwverse/persona/pull/44921), [#44850](https://github.com/nwverse/persona/pull/44850)
-   - Paths: `server/internal/assistant/convpins/integration/service_test.go`, `server/internal/assistant/convpins/integration/postgres_test.go`, `web/src/views/SidebarConversationPins.test.tsx`, `apple/PersonaTests/ConversationPinsTests.swift`, `apple/Mac/Tests/PersonaMacLoomTests/ConversationSidebarTests.swift`, `android/core/data/src/test/kotlin/persona/core/data/AssistantConversationPinsTest.kt`, `harmony/tests/conversation-pins.test.mjs`
+   - Issues: [#31269](https://github.com/nwverse/persona/issues/31269), [#32533](https://github.com/nwverse/persona/issues/32533), [#44826](https://github.com/nwverse/persona/issues/44826), [#44914](https://github.com/nwverse/persona/issues/44914), [#44883](https://github.com/nwverse/persona/issues/44883), [#44895](https://github.com/nwverse/persona/issues/44895), [#44921](https://github.com/nwverse/persona/issues/44921), [#44850](https://github.com/nwverse/persona/issues/44850)
+   - Paths: `server/internal/assistant/convpins/integration/service_test.go`, `server/internal/assistant/convpins/integration/postgres_test.go`, `web/src/views/SidebarConversationPins.test.tsx`, `apple/PersonaTests/ConversationPinsTests.swift`, `android/core/data/src/test/kotlin/persona/core/data/AssistantConversationPinsTest.kt`, `harmony/tests/conversation-pins.test.mjs`
 
 ### new-conversation-call
 
@@ -1520,7 +1543,7 @@
 5. **Exit bar**: Every client offers upcoming meetings, joining now, booking one meeting or a series, and the bookings list against the generic API.
 6. **Evidence**:
    - Issues: [#33037](https://github.com/nwverse/persona/issues/33037), [#33038](https://github.com/nwverse/persona/issues/33038), [#33039](https://github.com/nwverse/persona/issues/33039), [#35367](https://github.com/nwverse/persona/issues/35367), [#37919](https://github.com/nwverse/persona/issues/37919)
-   - Paths: `schema/wire/meetings.schema.json`, `server/internal/meetings/bookings.go`, `server/internal/meetingwire/provider.go`, `server/internal/modules/lark/meetingbot/meeting_provider.go`, `harmony/entry/src/main/ets/models/MeetingsWire.ets`, `harmony/entry/src/main/ets/core/MeetingsBooking.ts`, `harmony/entry/src/main/ets/models/MeetingsBookingModel.ets`, `harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets`, `harmony/entry/src/main/ets/components/MeetingsBookingSection.ets`, `harmony/entry/src/ohosTest/ets/test/MeetingsAutoJoinBotE2E.test.ets`
+   - Paths: `schema/wire/meetings.schema.json`, `server/internal/meetings/bookings.go`, `server/internal/meetingwire/provider.go`, `server/internal/modules/lark/meetingbot/meeting_provider.go`, `harmony/entry/src/main/ets/models/MeetingsWire.ets`, `harmony/entry/src/main/ets/core/MeetingsBooking.ts`, `harmony/entry/src/main/ets/models/MeetingsBookingModel.ets`, `harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets`, `harmony/entry/src/ohosTest/ets/test/MeetingsAutoJoinBotE2E.test.ets`
 
 ### meetings-auto-join-rules
 
@@ -1663,3 +1686,44 @@
 6. **Evidence**:
    - Issues: [#38181](https://github.com/nwverse/persona/issues/38181), [#38215](https://github.com/nwverse/persona/issues/38215), [#38280](https://github.com/nwverse/persona/issues/38280), [#38346](https://github.com/nwverse/persona/issues/38346), [#38360](https://github.com/nwverse/persona/issues/38360), [#38384](https://github.com/nwverse/persona/issues/38384)
    - Paths: `integrations/antigravity/src/pending-model.ts`, `server/internal/node/runtimes_events.go`, `web/src/lib/session-panel.ts`, `web/src/lib/session-models.ts`, `apple/Persona/Views/Chat/SessionModes.swift`, `apple/Persona/App/AppModel+QueuedModel.swift`, `harmony/entry/src/main/ets/core/QueuedModelChange.ts`, `harmony/entry/src/main/ets/models/SessionComposerModes.ets`, `harmony/entry/src/main/ets/components/SessionComposerModeChip.ets`, `harmony/entry/src/main/ets/components/AssistantModelSheet.ets`, `harmony/tests/wave108-queue.mjs`
+
+### decision-reply-images
+
+**Title:** Support image attachments in Needs-you decision custom replies · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Check `hello.features` for `decision_reply_images` before offering image attachments in a Needs-you decision custom reply composer.
+   - Send validated, scaled `images` (`[{mime, data, name?}]`) on `POST /api/v1/todos/{id}/asks/{ask}/answer` (or `/tasks/{id}/asks/{ask}/answer` / `POST /api/v1/assistant/conversations/{id}/route`), supporting image-only or text+image replies.
+   - Show thumbnail preview, preparing state, and removal before send, and retain draft + images on recoverable failures.
+2. **Impact**: People answering a Needs-you decision card in their own words can attach screenshots or reference images directly without leaving the card.
+3. **Rollout**: Gated on `decision_reply_images` advertised by the Hub when all connected managers support it. Older managers reject image-bearing replies fail-closed with `501 decision_reply_images_unsupported` (`delivered: "none"`); image-less replies stay unchanged.
+4. **Client status**:
+   - **Server** (`shipped`): Accepts `images` on `TodoAskAnswer` and conversation route decision answers, validates against Hub image limits, persists in `decision_images` under the `reply:` namespace, enforces replay digest matching, and forwards images to live/resumed/successor Agents and supervisor handoffs (#45841).
+   - **Web** (`shipped`): Supports clipboard paste, drag-and-drop, opt-in file picker (`core/conversation.decision-reply-images`, default hidden), thumbnail preview/removal, and image-only or text+image sends in `DecisionReply.tsx` (#45841).
+   - **iOS** (`gap`): Decision custom reply UI still accepts text only; generated `TodoAskAnswer.images` wire field is available.
+   - **Android** (`gap`): Decision custom reply UI still accepts text only; generated `TodoAskAnswer.images` wire field is available.
+   - **Harmony** (`gap`): Decision custom reply UI still accepts text only; generated `TodoAskAnswer.images` wire field is available.
+5. **Exit bar**: Every client supporting Needs-you custom replies allows attaching scaled images when `decision_reply_images` is advertised.
+6. **Evidence**:
+   - Issues: [#45841](https://github.com/nwverse/persona/issues/45841)
+   - Paths: `schema/wire/todo-view.schema.json`, `server/internal/assistant/task/taskapp/decision_reply_images.go`, `server/internal/hub/httpauth/side_images.go`, `web/src/views/assistant/DecisionReply.tsx`, `web/src/views/assistant/DecisionReply.images.test.tsx`
+
+### partial-plan-dismissal
+
+**Title:** Dismiss remaining tasks on a partially started plan · **Priority:** `P2` · **Kind:** `sync-fix`
+
+1. **Client changes** (`sync-fix`):
+   - Keep a started plan actionable while a task has `permission_deferred`, even with an existing to-do ID.
+   - Accept the settled plan as started and preserve the tasks already running.
+2. **Impact**: Owners can clear a blocked plan without stopping work or closing a to-do.
+3. **Rollout**: Uses the existing dismissal route. Older servers may return the unchanged partial plan, which stays pending.
+4. **Client status**:
+   - **Server** (`shipped`): Versioned dismissal and withdrawal skip deferred tasks, and the feed carries the settled plan.
+   - **Web** (`shipped`): The dismissal button shows the number of deferred tasks.
+   - **iOS** (`shipped`): The existing plan footer and store already support dismissal on pending plans.
+   - **Android** (`shipped`): Both card styles use the deferred flag for pending rows and leave skipped tasks out of the started count.
+   - **Harmony** (`shipped`): The card and tray share the deferred flag and accept a settled started response.
+5. **Exit bar**: Dismissal removes the plan from pending work and preserves every started assignment.
+6. **Evidence**:
+   - Issues: [#6739](https://github.com/nwverse/persona/issues/6739), [#35807](https://github.com/nwverse/persona/issues/35807)
+   - Paths: `server/internal/assistant/task/taskapp/integration/partial_plan_test.go`, `web/src/views/assistant/PlanPermissionPreview.test.tsx`, `apple/Persona/Views/Assistant/Tasks/TaskViews.swift`, `android/core/contracts/src/main/kotlin/persona/core/contracts/Tasks.kt`, `harmony/tests/assistant-feed.test.mjs`

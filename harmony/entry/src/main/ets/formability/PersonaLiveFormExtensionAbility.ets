@@ -59,8 +59,16 @@ export default class PersonaLiveFormExtensionAbility extends LiveFormExtensionAb
       const legacy = parseWidgetSnapshot(
         widgetSharedStore.readSyncMirror(ctx, WIDGET_STORE_SNAPSHOT_KEY, WIDGET_STORE_NAME)
       );
-      workingCount = cards.workingCount || legacy.workingCount;
-      pendingCount = cards.needsYouCount || legacy.needsYouCount;
+      if (cards.updatedAt > 0) {
+        workingCount = cards.workingCount;
+        pendingCount = cards.needsYouCount;
+      } else if (legacy.updatedAt > 0) {
+        workingCount = legacy.workingCount;
+        pendingCount = legacy.needsYouCount;
+      } else {
+        workingCount = cards.workingCount || legacy.workingCount;
+        pendingCount = cards.needsYouCount || legacy.needsYouCount;
+      }
     } catch (_) {
       // Keep zero counts when shared widget store is unavailable.
     }

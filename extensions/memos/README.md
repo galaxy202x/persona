@@ -23,6 +23,69 @@ Before a write, the extension stores its normalized operation and request ID in 
 
 A timeout or lost response leaves the outcome **unknown**. Inspect Memos before retrying; a failed response is not proof that the note was or was not created or changed.
 
+## Review personal checklists
+
+Ask Assistant “Which items are still open in my pinned checklists?
+Is anything unfinished under a checked parent?” The read-only
+`memos_checklists` tool starts with counts. It never ticks a box,
+updates a memo, creates a copy, opens a link or downloads an attachment.
+
+Use `{}` for a summary. For a more specific request, try
+
+```json
+{
+  "pinned_only": true,
+  "query": "Trip",
+  "section": "ready",
+  "include_text": true
+}
+```
+
+The optional literal search selects **notes** containing that text.
+The review counts all recognized tasks in each selected note. Use
+`memo_id` by itself instead of `query`, `pinned_only` and `pages` for
+one particular note. Pass the ID without the `memos/` prefix.
+Section, excerpt and result page options still apply.
+
+### Read the results
+
+- `summary` gives counts without memo IDs or text. `notes` groups counts
+  by memo ID. `all`, `open` and `checked` give task rows in source order.
+- `ready` shows open leaves. It does not claim they have no external
+  dependencies. An unchecked parent is `waiting` while any descendant
+  remains unchecked.
+- `review` highlights checked parents with unfinished descendants and
+  unchecked parents whose descendants are all checked. A checked
+  ancestor never hides an open task. These flags can overlap the normal
+  open and checked totals.
+- Line numbers start at one in each note. `parent_line` points to the
+  nearest ancestor with a checkbox, skipping ordinary bullets. Subtask
+  counts cover all descendants. Text is off by default. Explicit
+  `include_text` uses up to 160 characters of the task's first paragraph.
+  Link labels can appear. The tool does not add link destinations,
+  images, tags from note metadata or unrelated paragraphs.
+
+The reader recognizes [Markdown task list items](https://github.github.com/gfm/#task-list-items-extension-)
+with a separated checkbox in an ordered or unordered list. Code blocks
+and quoted lists are excluded. A bracket in ordinary prose is not a task.
+
+### Scope and continuation
+
+The [Memos list API](https://www.usememos.com/docs/api/latest/memoservice/ListMemos)
+is queried for the configured creator's normal notes marked as containing
+a task list. The server's recognition and Markdown parsing can differ.
+An explicit memo read does not rely on that filter. The default is two
+source pages of up to 25 notes, with pinned notes first. Choose `pages`
+from 1 to 4. `more_notes` means the counts exclude later notes. Narrow
+the search, increase the page count or request one specific note.
+
+Each result page has up to twelve rows. Use `next_offset` as `offset`
+with the same settings and `revision`. A second read checks the input
+before returning a report. A change, inaccessible note or incomplete
+page requires starting again. The scan supports 500 tasks, 24 levels
+below a root task, 1 MiB of Markdown in total and 64 KiB per note.
+The existing HTTP response bounds still apply.
+
 ## Verify
 
 ```sh

@@ -76,6 +76,31 @@
       }
     },
     {
+      "name": "row whose launch resolution failed on an online computer",
+      "expected": {
+        "review": {
+          "permissions": [
+            {
+              "requested": "bypassPermissions",
+              "effective": "",
+              "source": "device",
+              "reason": "unverified",
+              "unverified_cause": "launch_failed",
+              "unverified_detail": "Launch settings drifted from preflight choices.",
+              "revision": "rev-launch-failed-1",
+              "allowed_modes": [],
+              "machine": "m-linux",
+              "workspace": "/code/service",
+              "launcher": "",
+              "agent": ""
+            }
+          ],
+          "ready_count": 0,
+          "blocked_count": 1
+        }
+      }
+    },
+    {
       "name": "partial resume with empty slot for started task",
       "expected": {
         "review": {

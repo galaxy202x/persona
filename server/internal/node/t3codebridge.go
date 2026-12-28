@@ -116,7 +116,7 @@ func (rh *RuntimeHost) runT3CodeBridge(ctx context.Context, st t3code.ServerStat
 	defer cancel()
 	hostEnd, bridgeEnd := net.Pipe()
 	go func() {
-		rh.serveConn(ctx, hostEnd, "", "")
+		rh.serveConn(ctx, hostEnd, "")
 		cancel()
 	}()
 	b := t3code.NewBridge(t3code.NewMCP(st.MCPEndpoint(), token), bridgeEnd, rh.logger.Printf,

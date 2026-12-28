@@ -6,6 +6,7 @@ import test from 'node:test';
 let reportIncomingImpl = async () => 0;
 let createAvSessionImpl = null;
 let createPixelMapImpl = null;
+let uiEventListener = null;
 const voipStateChanges = [];
 const createdSessions = [];
 const createdPixelMaps = [];
@@ -45,6 +46,7 @@ globalThis.__voipTestHooks = {
     reportIncomingImpl = async () => 0;
     createAvSessionImpl = async () => makeMockSession(createdSessions.length + 1);
     createPixelMapImpl = async () => makeMockPixelMap(createdPixelMaps.length + 1);
+    uiEventListener = null;
     voipStateChanges.length = 0;
     createdSessions.length = 0;
     createdPixelMaps.length = 0;
@@ -60,8 +62,9 @@ globalThis.__voipTestHooks = {
   reportIncomingCall: (attr) => reportIncomingImpl(attr),
   reportCallStateChange: async (callId, state) => { voipStateChanges.push({ callId, state }); },
   reportCallAudioEventChange: async () => {},
-  on() {},
-  off() {},
+  on(_ev, cb) { uiEventListener = cb; },
+  off(_ev, cb) { if (uiEventListener === cb) uiEventListener = null; },
+  emitUiEvent(info) { if (uiEventListener) uiEventListener(info); },
   createAVSession: (...args) => createAvSessionImpl(...args),
   createPixelMap: (...args) => createPixelMapImpl(...args)
 };
@@ -264,5 +267,88 @@ test('a late AVSession creation cannot clear a pending replacement', async () =>
 
   assert.deepEqual(await Promise.all([current, concurrent]), [true, true]);
   assert.equal(calls, 2);
+  await bridge.cleanup();
+});
+
+test('reportIncomingCall disconnects prior VoIP call and keeps replacement call tearable when CallServiceKit rejects replacement', async () => {
+  const hooks = globalThis.__voipTestHooks;
+  hooks.reset();
+  const bridge = new NativeVoipCallBridge();
+
+  const events = [];
+  hooks.setReportIncoming(async (attr) => {
+    events.push({ kind: 'incoming', callId: attr.callId });
+    return attr.callId === 'call-A' ? 0 : 1; // call-B rejected as busy
+  });
+
+  const first = await bridge.reportIncomingCall({}, 'call-A', 'Caller A');
+  assert.equal(first.systemCallUiShown, true);
+  assert.equal(first.avSessionActive, true);
+  assert.equal(bridge.activeSessionCallId(), 'call-A');
+
+  const second = await bridge.reportIncomingCall({}, 'call-B', 'Caller B');
+  assert.equal(second.systemCallUiShown, false);
+  assert.equal(second.avSessionActive, true);
+  assert.equal(bridge.activeSessionCallId(), 'call-B');
+  assert.ok(
+    hooks.voipStateChanges.some((c) => c.callId === 'call-A' && c.state === 5),
+    'prior CallServiceKit call-A must be reported DISCONNECTED before ringing replacement call-B'
+  );
+
+  // Hanging up call-B must tear down call-B AVSession instead of rejecting call-B against stale call-A.
+  await bridge.reportCallStateChange('call-B', 'disconnected');
+  assert.equal(bridge.activeSessionCallId(), '', 'call-B must clear active call on disconnect');
+  assert.equal(
+    hooks.createdSessions[0].destroyed,
+    true,
+    'call-B AVSession must be destroyed on disconnect even when CallServiceKit rejected call-B'
+  );
+  await bridge.cleanup();
+});
+
+test('reportCallStateChange and reportAudioEvent follow currentCallId when an in-app session supersedes a prior VoIP call', async () => {
+  const hooks = globalThis.__voipTestHooks;
+  hooks.reset();
+  const bridge = new NativeVoipCallBridge();
+
+  await bridge.reportIncomingCall({}, 'call-A', 'Caller A');
+  await bridge.activateVoiceCallSession({}, 'Persona', 'active', false, 'voice-B');
+  assert.equal(bridge.activeSessionCallId(), 'voice-B');
+
+  await bridge.reportAudioEvent('voice-B', true);
+  assert.equal(bridge.isMuted(), true, 'reportAudioEvent for active currentCallId must update mute state');
+
+  await bridge.reportCallStateChange('voice-B', 'disconnected');
+  assert.equal(hooks.createdSessions[0].destroyed, true, 'disconnecting currentCallId must destroy AVSession');
+  assert.equal(bridge.isMuted(), false);
+  await bridge.cleanup();
+  assert.ok(
+    hooks.voipStateChanges.some((c) => c.callId === 'call-A' && c.state === 5),
+    'cleanup must still disconnect any remaining CallServiceKit call'
+  );
+});
+
+test('stale VoIP UI mute event for superseded call does not mutate active call mute state', async () => {
+  const hooks = globalThis.__voipTestHooks;
+  hooks.reset();
+  const bridge = new NativeVoipCallBridge();
+  bridge.setCallbacks({
+    onAnswer() {},
+    onReject() {},
+    onHangUp() {},
+    onMuteChanged() {},
+    onSpeakerChanged() {}
+  });
+
+  await bridge.reportIncomingCall({}, 'call-A', 'Caller A');
+  await bridge.reportIncomingCall({}, 'call-B', 'Caller B');
+  assert.equal(bridge.activeSessionCallId(), 'call-B');
+  assert.equal(bridge.isMuted(), false);
+
+  hooks.emitUiEvent({ callId: 'call-A', voipCallUiEvent: 5 }); // VOIP_CALL_EVENT_MUTED for stale call-A
+  assert.equal(bridge.isMuted(), false, 'stale call-A mute UI event must not mute active call-B');
+
+  hooks.emitUiEvent({ callId: 'call-B', voipCallUiEvent: 5 }); // VOIP_CALL_EVENT_MUTED for active call-B
+  assert.equal(bridge.isMuted(), true, 'active call-B mute UI event must update mute state');
   await bridge.cleanup();
 });

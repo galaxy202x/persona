@@ -93,7 +93,8 @@ type pending struct {
 	// graceEnded: its grace period ran out (orphanLocked) and it is being ended: a hook back now hands over.
 	graceEnded bool
 	// expired: it ended because its time ran out, unanswered (await); finished() reads it.
-	expired bool
+	expired    bool
+	inTerminal bool // dismissed as answered in the terminal: finished() reads the screen again. Guarded by fleet.mu
 	// endedBy is who gave the answer claimed on it, for the history (interactions.ended_by, recordEndBy): a device,
 	// the assistant, a kept "Always"… "" while none is claimed, or when the way it came does not say.
 	endedBy string
@@ -351,7 +352,7 @@ func (f *fleetBook) completeSnapshot(p *pending) (proto.Interaction, fleetstate.
 		snap = fleetstate.NewInteractionSnapshot(ix, fleetstate.NewInteractionFinish(
 			p.expired, p.claimed, p.local != nil,
 			p.answeredBy, p.answeredReason, p.answeredWith, p.answerDelivery.Code(),
-		))
+		).EndedInTerminal(p.inTerminal))
 	})
 	return ix, snap
 }
@@ -473,10 +474,27 @@ func (s *Service) tell(ix proto.Interaction) {
 	}
 	if s.quietSession(ix.MachineID, ix.SessionID) {
 		// A quiet task's question is no push, bot card or channel message: the main conversation is told (#1731).
-		go s.InteractionRaised(context.Background(), InteractionRaised{Interaction: ix})
+		go func() {
+			s.InteractionRaised(context.Background(), InteractionRaised{Interaction: ix})
+			s.pushQuietPlan(ix)
+		}()
 		return
 	}
 	s.tellUser(ix, true)
+}
+
+// pushQuietPlan is the one push of a quiet task's card, a plan that only the owner can answer (cardpolicy.PlanRings), and says whether ix is
+// one. It names the main conversation: the apps show no push about a quiet task's Agent, and a reply to one would take the plan back.
+func (s *Service) pushQuietPlan(ix proto.Interaction) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	title, body, ok := cardpolicy.QuietPlan(s.lang(ctx), ix)
+	_, hushed := s.cardBurstTracker().ShouldSuppressNotification(ix.ID)
+	if _, waits := s.pendingUnroutedIx(ix.ID); ok && waits && !hushed && !s.muted(ix.MachineID, ix.SessionID) {
+		machine, main := s.mainChat(ctx)
+		s.push(withCard(ctx, cardAgentCardsToOwner), Notification{CardID: ix.ID, ForCard: true, DeviceID: machine, SessionID: main, Subtitle: s.machineName(ix.MachineID), Title: title, Body: body})
+	}
+	return ok
 }
 
 // tellApps makes card ix the user's on the apps (pending.told), named with its task; the card as told.
@@ -800,8 +818,8 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 			return r, nil
 		}
 	}
-	if screencard.NativePermission(ix) && func() bool { parent, _ := s.nativeCodexRoute(ctx, ix); return parent == "" }() {
-		return s.waitInteraction(ctx, ix) // The observer cannot apply an autonomous or remembered answer.
+	if cardpolicy.CodexObserverCard(ix) {
+		return s.waitInteraction(ctx, ix) // The observer cannot apply an autonomous or remembered answer, a child's neither.
 	}
 	if r, ok := s.tryAutonomousAgentCard(ctx, ix, confirms); ok {
 		return r, nil
@@ -1717,6 +1735,10 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 			earlyErr = errCardHandedToOwner
 			return
 		}
+		if cur != nil && r.AnsweredBy == proto.AnsweredByAssistant && !r.Dismiss && cur.ix.Kind != proto.IxPermission && cardpolicy.CodexObserverCard(cur.ix) {
+			earlyErr = cardpolicy.ErrOnlyTheirAnswer
+			return
+		}
 		if cur != nil && cur.prepared != nil {
 			preparedCard = cur
 			preparedIx = fleetstate.CloneInteraction(cur.ix)
@@ -1835,14 +1857,10 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 			s.fleet.removeCardByIDLocked(id, cur) // claimed: a second answer to the same card is not pending any more
 			if cur.ix.Kind == proto.IxScreen && !r.Dismiss {
 				// Marked before the keys go: the node's next list may come while they are on the way (#4391).
-				if s.fleet.screenAnswered == nil {
-					s.fleet.screenAnswered = map[string]answeredScreen{}
-				}
-				s.fleet.screenAnswered[id] = answeredScreen{machine: cur.ix.MachineID, session: cur.ix.SessionID, screen: cur.screen,
-					createdAt: cur.ix.CreatedAt}
+				s.fleet.screen.MarkAnswered(id, cur.ix.MachineID, cur.ix.SessionID, cur.screen, cur.ix.CreatedAt)
 			} else if cur.ix.Kind == proto.IxScreen {
 				// Handed back to the computer: no key goes, the dialog stays, and the next list must not ask it again.
-				s.handBackScreenLocked(cur.ix, cur.screen)
+				s.fleet.screen.HandBack(cur.ix.ID, cur.ix.MachineID, cur.ix.SessionID, cur.screen, time.Now())
 			}
 		} else {
 			cur.claimed = true
@@ -2010,13 +2028,6 @@ func declaredValues(ix proto.Interaction, values map[string]string) map[string]s
 // hasSecretField: ix asks for something the history redacts (a password).
 func hasSecretField(ix proto.Interaction) bool { return cardpolicy.HasSecretField(ix) }
 
-// takePending atomically removes only the exact occurrence the caller finished.
-// A stale waiter, orphan timer or prepared finalizer must not delete a same-ID
-// replacement that has already been admitted.
-func (s *Service) takePending(expected *pending) *pending {
-	return s.fleet.takePending(expected)
-}
-
 func (s *Service) finishLogicalInteractionRoute(id string) {
 	if id == "" {
 		return
@@ -2028,8 +2039,12 @@ func (s *Service) finishLogicalInteractionRoute(id string) {
 	}
 }
 
+// Remove only the caller's occurrence, never a same-ID replacement.
 func (s *Service) finishPending(expected *pending) {
-	p := s.takePending(expected)
+	s.finishTaken(s.fleet.takePending(expected))
+}
+
+func (s *Service) finishTaken(p *pending) {
 	if p == nil {
 		return
 	}
@@ -2040,22 +2055,10 @@ func (s *Service) finishPending(expected *pending) {
 // finishInteraction is for lifecycle callers that genuinely have only an ID.
 // Occurrence-holding waiters and finalizers use finishPending instead.
 func (s *Service) finishInteraction(id string) {
-	if routes, ok := s.store().(logicalhistory.LogicalInteractionStore); ok {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = routes.FinishConversationInteraction(ctx, id)
-		cancel()
-	}
+	s.finishLogicalInteractionRoute(id)
 	if p := s.fleet.takePendingByID(id); p != nil {
 		s.finished(p)
 	}
-}
-
-// finishExpiredPending retains the logical-route finalization of finishInteraction
-// while removing only the occurrence collected by the expiry pass. The database
-// call stays outside fleet.mu; a same-ID replacement admitted meanwhile is not
-// removed or announced as ended by the older card's expiry.
-func (s *Service) finishExpiredPending(expected *pending) {
-	s.finishPending(expected)
 }
 
 // finished tells everyone an interaction, already out of the pending set, is over.
@@ -2087,12 +2090,9 @@ func (s *Service) finished(p *pending) {
 	s.publishSessions(ix.MachineID)
 	s.cardStateChanged(ix)
 	if resyncScreen {
-		s.fleet.mu.Lock() // the owner had it: so has its terminal dialog's card (#38697)
-		if c, ok := s.askUp.escalated[ix.ID]; ok && time.Since(c.at) <= escalatedKeep {
-			if s.askUp.fingerprints == nil { // an escalation recorded in the app only (card_wake.go) made none yet
-				s.askUp.fingerprints = map[string]time.Time{}
-			}
-			s.askUp.fingerprints[hookOwnerKey(ix.MachineID, ix.SessionID)] = time.Now()
+		s.fleet.mu.Lock() // the owner had an expired card: so has its terminal dialog's card (#38697). After a terminal answer that dialog can be a new one
+		if c, ok := s.askUp.escalated[ix.ID]; ok && completion.Expired() && time.Since(c.at) <= escalatedKeep {
+			cardburst.MarkFingerprint(&s.askUp.fingerprints, hookOwnerKey(ix.MachineID, ix.SessionID), time.Now())
 		}
 		s.fleet.mu.Unlock()
 		s.syncScreenAfterHookExpiry(ix.MachineID, ix.SessionID)
@@ -2262,14 +2262,22 @@ func (s *Service) expireLocalInteractions(now time.Time) {
 			}
 		}
 	})
-	for at := range s.fleet.screenProbes.Due(terminals, now) {
+	for at := range s.fleet.screen.Due(terminals, now) {
 		s.syncScreenAfterHookExpiry(at[0], at[1]) // the row can stay as it is while its dialog goes (screencard.Look)
 	}
 	for _, p := range withdrawn {
 		s.finishScreen(p)
 	}
 	for _, p := range expired {
-		s.finishExpiredPending(p)
+		if !p.codex || !p.ix.IsNativeCodexQuestion() {
+			s.finishPending(p)
+			continue
+		}
+		// Serialize expiry with the first save and retry a refused end on the next tick.
+		release := s.fleet.codexTurn.Take()
+		taken := s.fleet.takeCardIf(p, func(cur *pending) bool { return s.endNativeLocked(cur, codexq.Expired()) })
+		release()
+		s.finishTaken(taken)
 	}
 }
 
@@ -2619,10 +2627,7 @@ func (s *Service) cancelMachineInteractions(machineID string) {
 			if p.ix.MachineID == machineID && !p.ix.Resumable {
 				ids = append(ids, id)
 				if p.ix.Kind == proto.IxScreen { // its dialog may still be there when the node is back (screencard.Back)
-					if s.fleet.screenDetached == nil {
-						s.fleet.screenDetached = map[string]screencard.Gone{}
-					}
-					s.fleet.screenDetached[id] = screencard.NewGone(machineID, p.ix.SessionID, now, nil, p.announced, p.told)
+					s.fleet.screen.NoteDetached(id, machineID, p.ix.SessionID, now, p.announced, p.told)
 				}
 			}
 		}

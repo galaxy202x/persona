@@ -552,6 +552,7 @@ func (b *failureNoticeBook) applyFailureLocked(key string, o FailureNoticeOutcom
 		pending.Fingerprint, pending.PrevCount, pending.Total = fp, prevCount, seq.Total
 		pending.Raw = raw
 		pending.Run = o.Run
+		pending.Space = o.Space
 		pending.OriginMachineID = o.OriginMachineID
 		pending.OriginSessionID = o.OriginSessionID
 		return true
@@ -578,7 +579,7 @@ func (b *failureNoticeBook) applySuccessLocked(key string, o FailureNoticeOutcom
 	seq.Pending = removeFailureNoticePending(seq.Pending, failureNoticeFailure)
 	if seq.Alerted {
 		seq.Pending = append(seq.Pending, failureNoticePending{
-			ID: "fnt_" + randomHex(8), Kind: failureNoticeRecovery, Count: total, Run: o.Run,
+			ID: "fnt_" + randomHex(8), Kind: failureNoticeRecovery, Count: total, Run: o.Run, Space: o.Space,
 			OriginMachineID: o.OriginMachineID, OriginSessionID: o.OriginSessionID, NextAt: now, CreatedAt: now,
 		})
 	}

@@ -56,6 +56,8 @@ function needsWords(kind: CoreTaskNeedsKind): string {
       return t("task-glance.needs_secret");
     case "form":
       return t("task-glance.needs_form");
+    case "terminal":
+      return t("task-glance.needs_terminal");
   }
 }
 

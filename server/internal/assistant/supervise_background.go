@@ -275,13 +275,10 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 	// The refcount hold blocks new-drain selection and held-relay prune; lazy init covers a failed relay read. The drain owns the head.
 	r.mu.Lock()
 	relayReady := s.relayLocked(ctx)
-	if r.replacing == nil {
-		r.replacing = map[string]int{}
-	}
 	var deferOcc goneCardOccurrence
 	var cardIDs []string
 	if relayReady {
-		r.replacing[old]++
+		r.replacingRefs().AddLocked(old)
 		for _, m := range r.st.Queue[old] {
 			if m.Card != "" {
 				cardIDs = append(cardIDs, m.Card)
@@ -311,11 +308,7 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 			}
 		}) {
 			r.mu.Lock()
-			if r.replacing[old] > 1 {
-				r.replacing[old]--
-			} else {
-				delete(r.replacing, old)
-			}
+			r.replacingRefs().ReleaseLocked(old)
 			r.mu.Unlock()
 			if len(lost) > 0 {
 				_ = s.forgetSupervision(ctx, lost, web)
@@ -386,12 +379,7 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 					}
 					if msg.Handover != "" {
 						handovers = append(handovers, msg.Handover)
-					}
-					if to != "" {
-						msg.OnceID = ""
-						msg.TriedAt, msg.Looks, msg.LookAfter = time.Time{}, 0, time.Time{}
-						moved++
-					} else if msg.Handover == "" {
+					} else if to == "" {
 						retained = append(retained, msg)
 					}
 				}
@@ -430,6 +418,11 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 							keptOld = append(keptOld, msg)
 							continue
 						}
+						if !msg.RetryStopped && !msg.Withdrawn { // Only live sends start a new attempt at the new destination.
+							msg.OnceID = ""
+							msg.clearAttemptState()
+						}
+						moved++
 						r.st.Queue[d.to] = append(r.st.Queue[d.to], msg)
 						if d.to != to {
 							extraDrain[d.to] = d.machine
@@ -476,10 +469,10 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 				s.saveRelayBestEffortLocked()
 			}
 			// Work moved => delete the whole key (retirement+migration); source stays => drop only this ref, keeping a retirement count.
-			if keepOld && r.replacing[old] > 1 {
-				r.replacing[old]--
+			if keepOld {
+				r.replacingRefs().ReleaseLocked(old)
 			} else {
-				delete(r.replacing, old)
+				r.replacingRefs().ClearLocked(old)
 			}
 			r.mu.Unlock()
 			h.Mu.Unlock()

@@ -395,25 +395,17 @@ func TestTaskWorkspaceSerialQueueRestartDurabilityAndIdempotency(t *testing.T) {
 		// Simulate hub restart: deserialize persisted plans & todos into a brand-new Service with fresh in-memory state.
 		restarted := newStorelessService(t, f)
 		restarted.briefsOptional = true
-		s.tasks.mu.Lock()
-		restarted.tasks.mu.Lock()
-		for id, plan := range s.tasks.plans {
+		for _, plan := range s.queueCandidatePlans(t.Context()) {
 			raw, err := json.Marshal(plan)
 			if err != nil {
-				restarted.tasks.mu.Unlock()
-				s.tasks.mu.Unlock()
 				t.Fatal(err)
 			}
 			var cloned TaskPlan
 			if err := json.Unmarshal(raw, &cloned); err != nil {
-				restarted.tasks.mu.Unlock()
-				s.tasks.mu.Unlock()
 				t.Fatal(err)
 			}
-			restarted.tasks.plans[id] = &cloned
+			mustSaveTestPlan(t, restarted, &cloned)
 		}
-		restarted.tasks.mu.Unlock()
-		s.tasks.mu.Unlock()
 		s.todos.mu.RLock()
 		restarted.todos.mu.Lock()
 		if restarted.todos.todos == nil {

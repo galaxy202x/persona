@@ -31,7 +31,8 @@
     "hub": [
       "notify",
       "assistant.events",
-      "agents.read"
+      "agents.read",
+      "inbox.read"
     ]
   },
   "contributes": {

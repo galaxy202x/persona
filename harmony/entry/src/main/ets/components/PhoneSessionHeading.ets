@@ -2,7 +2,7 @@ import { sessionModelFacts } from '../core/ModelDisplay';
 import { i18n } from '@kit.LocalizationKit';
 import { Colors } from '../design/Colors';
 import { IconActions } from '../design/IconActions';
-import { PhoneIconButton } from '../design/PhoneStyle';
+import { PhoneIconButton, PhoneStyle } from '../design/PhoneStyle';
 import { PhoneOutlineIcon } from '../design/PhoneOutlineIcon';
 import { tr, trError } from '../design/Strings';
 import { Symbols } from '../design/Symbols';
@@ -36,6 +36,7 @@ export struct PhoneSessionHeading {
   @Require @Param space: SessionSpace;
   @Require @Param heading: string;
   @Param slim:boolean=false;
+  @Param capsule:boolean=true;
   @Event expand:() => void=() => {};
   @Event onSheetChange:(shown:boolean) => void=() => {};
   @Monitor('info.shown') sheetChanged():void { this.onSheetChange(this.info.shown); }
@@ -353,7 +354,13 @@ export struct PhoneSessionHeading {
           .constraintSize({ maxWidth: this.available > 0 ? Math.max(40, this.available - 44) : '100%' })
           .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1).id('chat.title.subtitle')
       }.justifyContent(FlexAlign.Center).constraintSize({maxWidth:'100%'}).padding({ left: Tokens.spaceS, right: Tokens.spaceS })
-    }.width('100%').alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center).constraintSize({minHeight:44})
+    }.width('100%').alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center).constraintSize({minHeight:PhoneStyle.bar})
+      .padding(this.capsule ? { left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceXs } : 0)
+      .backgroundColor(this.capsule ? (Colors.styleID === 'beautiful' ? Colors.beautifulSurface : PhoneStyle.usesBlurMaterial() ? Colors.elevatedGlass : Colors.surface) : Color.Transparent)
+      .backgroundBlurStyle(this.capsule && PhoneStyle.usesBlurMaterial() ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE)
+      .borderRadius(this.capsule ? Tokens.radiusCapsule : 0)
+      .border(this.capsule ? { width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.floatingBorder(this.env.dark), radius: Tokens.radiusCapsule } : { width: 0 })
+      .shadow(this.capsule ? PhoneStyle.floatingElevation(this.env.dark) : { radius: 0, color: Color.Transparent })
       .onAreaChange((_:Area,area:Area) => { this.available = Number(area.width); })
       .onClick(() => { Haptics.tap(); this.info.open(this.model).catch(() => undefined); }).accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
       .accessibilityText(tr('phone_session_info_action').replace('{title}',this.heading)).id('chat.title')

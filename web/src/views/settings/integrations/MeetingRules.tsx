@@ -87,31 +87,74 @@ function RulesEditor({ client, busy }: { client: ScopedAssistantClient; busy?: b
   const [read, setRead] = useState<RulesRead | { state: "loading" }>({ state: "loading" });
   const [saving, setSaving] = useState(false);
   const [all, setAll] = useState(false);
-  const alive = useRef(true);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const matchesSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const skippingRef = useRef(new Set<string>());
   const timer = useRef<number | undefined>(undefined);
 
+  const isScopeCurrent = useCallback(
+    (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch,
+    [],
+  );
+
   const load = useCallback(async (quiet: boolean) => {
+    const epoch = scopeEpochRef.current;
+    const seq = ++loadSeqRef.current;
     if (!quiet) setRead({ state: "loading" });
     const r = await readRules(client, quiet);
-    if (!alive.current) return;
+    if (!isScopeCurrent(epoch) || loadSeqRef.current !== seq) return;
     setRead((cur) => (quiet && r.state !== "ready" ? cur : r));
-  }, [client]);
+  }, [client, isScopeCurrent]);
+
   const rereadMatches = useCallback(async () => {
+    const epoch = scopeEpochRef.current;
+    const seq = ++matchesSeqRef.current;
     try {
       const matches = await readMatches(client);
-      if (alive.current) setRead((cur) => (cur.state === "ready" ? { ...cur, matches } : cur));
+      if (isScopeCurrent(epoch) && matchesSeqRef.current === seq) {
+        setRead((cur) => (cur.state === "ready" ? { ...cur, matches } : cur));
+      }
     } catch {
       // the list keeps what it shows; the next visit reads it again
     }
-  }, [client]);
+  }, [client, isScopeCurrent]);
 
   useEffect(() => {
-    alive.current = true;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      loadSeqRef.current += 1;
+      matchesSeqRef.current += 1;
+      savingRef.current = false;
+      skippingRef.current.clear();
+      window.clearTimeout(timer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    loadSeqRef.current += 1;
+    matchesSeqRef.current += 1;
+    savingRef.current = false;
+    skippingRef.current.clear();
+    window.clearTimeout(timer.current);
+    setSaving(false);
+    setAll(false);
     void load(false);
-    const shown = () => document.visibilityState === "visible" && void load(true);
+    const shown = () => {
+      if (document.visibilityState === "visible" && !savingRef.current) void load(true);
+    };
     document.addEventListener("visibilitychange", shown);
     return () => {
-      alive.current = false;
+      scopeEpochRef.current += 1;
+      loadSeqRef.current += 1;
+      matchesSeqRef.current += 1;
+      savingRef.current = false;
+      skippingRef.current.clear();
       window.clearTimeout(timer.current);
       document.removeEventListener("visibilitychange", shown);
     };
@@ -130,38 +173,55 @@ function RulesEditor({ client, busy }: { client: ScopedAssistantClient; busy?: b
 
   const set = read.set;
   const save: Save = async (next) => {
+    if (savingRef.current) return false;
+    const epoch = scopeEpochRef.current;
     const before = read;
+    loadSeqRef.current += 1;
+    savingRef.current = true;
     setRead({ ...read, set: next }); // shown at once; put back if the hub refuses
     setSaving(true);
     try {
       const kept = await saveRules(client, next);
-      if (!alive.current) return;
+      if (!isScopeCurrent(epoch)) return false;
       setRead((cur) => (cur.state === "ready" ? { ...cur, set: kept } : cur));
       void rereadMatches();
       if (anyRuleOn(kept) && before.calendar === "unknown") {
         // the first rule turned on here: whether the calendar can be read is asked now, so Coming up says so at once
         void readCalendar(client).then((calendar) => {
-          if (alive.current) setRead((cur) => (cur.state === "ready" ? { ...cur, calendar } : cur));
+          if (isScopeCurrent(epoch)) setRead((cur) => (cur.state === "ready" ? { ...cur, calendar } : cur));
         });
       }
       window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => void rereadMatches(), REREAD_MS);
+      timer.current = window.setTimeout(() => {
+        if (isScopeCurrent(epoch)) void rereadMatches();
+      }, REREAD_MS);
       return true;
     } catch (e) {
-      if (alive.current) setRead(before);
+      if (!isScopeCurrent(epoch)) return false;
+      setRead(before);
       toast(t("settings-feishubot.rules_save_failed", { error: errorText(e) }), "error");
       return false;
     } finally {
-      if (alive.current) setSaving(false);
+      if (scopeEpochRef.current === epoch) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   };
   const skip = async (b: MeetingBooking) => {
+    if (savingRef.current || skippingRef.current.has(b.id)) return;
+    const epoch = scopeEpochRef.current;
+    skippingRef.current.add(b.id);
+    matchesSeqRef.current += 1;
     setRead((cur) => (cur.state === "ready" ? { ...cur, matches: cur.matches.filter((m) => m.id !== b.id) } : cur));
     try {
       await skipMatch(client, b.id);
     } catch (e) {
+      if (!isScopeCurrent(epoch)) return;
       toast(t("settings-feishubot.rules_skip_failed", { error: errorText(e) }), "error");
       void rereadMatches();
+    } finally {
+      if (scopeEpochRef.current === epoch) skippingRef.current.delete(b.id);
     }
   };
   const off = busy || saving;
@@ -176,10 +236,11 @@ function RulesEditor({ client, busy }: { client: ScopedAssistantClient; busy?: b
   return (
     <>
       <Line label={t("settings-feishubot.rules_heading")} hint={t("settings-feishubot.rules_intro")} />
-      {RULES.map((r) => placed.shown && <RuleLine key={r.kind} kind={r.kind} set={set} disabled={off} save={save} />)}
+      {RULES.map((r) => placed.shown && <RuleLine key={`${client.key}:${r.kind}`} kind={r.kind} set={set} disabled={off} save={save} />)}
       <div data-rules-exclusions="" className="divide-y divide-line">
         <Line muted label={t("settings-feishubot.rules_never")} hint={t("settings-feishubot.rules_declined")} />
         <KeywordsRow
+          key={`${client.key}:exclude`}
           label={t("settings-feishubot.rules_exclude")}
           hint={t("settings-feishubot.rules_exclude_hint")}
           words={set.exclude_keywords ?? []}

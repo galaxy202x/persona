@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,25 +26,26 @@ func (a *app) callTool(_ context.Context, name string, raw json.RawMessage) (str
 	var args struct {
 		Path string `json:"path"`
 	}
-	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &args); err != nil {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &args); err != nil {
 			return "", fmt.Errorf("参数不对：%w", err)
 		}
 	}
 	switch name {
 	case "feishu_sidebar_link":
+		hubURL, defPath, _ := a.snapshot()
 		path := strings.TrimSpace(args.Path)
 		if path == "" {
-			path = a.defaultPath()
+			path = defPath
 		}
-		return a.linkText(path)
+		return linkTextFor(hubURL, path)
 	}
 	return "", fmt.Errorf("没有工具 %s", name)
 }
 
-// linkText is the tool's answer: the link on its own line, then what it does and what it needs.
-func (a *app) linkText(path string) (string, error) {
-	link, target, err := a.buildLink(path)
+// linkTextFor is the tool's answer: the link on its own line, then what it does and what it needs.
+func linkTextFor(hubURL, path string) (string, error) {
+	link, target, err := buildLinkFor(hubURL, path)
 	if err != nil {
 		return "", err
 	}

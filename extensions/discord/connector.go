@@ -346,7 +346,7 @@ func (c *conn) start(rootCtx context.Context, hub *ext.Hub, gen int, gate <-chan
 		}
 		c.loadErr = c.tx.secretUnreadable
 		c.mu.Unlock()
-		c.logf("discord: reading the sign-in: %v", err)
+		c.logf("discord: reading the sign-in: %s", redactAmbientSecrets(err.Error()))
 		timer := time.NewTimer(wait)
 		select {
 		case <-rootCtx.Done():
@@ -559,6 +559,9 @@ func (c *conn) inviteURL(s *session) string {
 // loginStep is the sign-in: one step, the bot token. It never waits on the rest of the setup: with Message Content
 // off or the bot in no server yet, it signs in and the status says what to do, until a check finds it done.
 func (c *conn) loginStep(ctx context.Context, p wire.ConnectorLoginParams) (wire.ConnectorPrompt, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	c.mu.Lock()
 	tx, proxyErr, netCfg := c.tx, c.proxyErr, c.net
 	c.mu.Unlock()
@@ -657,20 +660,30 @@ func validToken(s string) bool {
 
 // logout ends the session and forgets the token.
 func (c *conn) logout(ctx context.Context, _ wire.ConnectorParams) (wire.Empty, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return wire.Empty{}, err
+	}
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return wire.Empty{}, err
+	}
 	c.mu.Lock()
+	hub := c.hub
+	if hub == nil {
+		c.mu.Unlock()
+		return wire.Empty{}, errors.New("connector is not initialized")
+	}
 	c.gen++
 	c.stopStartLocked()
 	c.loaded = true
 	c.stopLocked()
 	c.trouble, c.loadErr = nil, ""
 	c.lastSync = time.Time{}
-	hub := c.hub
 	c.mu.Unlock()
-	if hub == nil {
-		return wire.Empty{}, errors.New("connector is not initialized")
-	}
 	if err := hub.DeleteSecret(ctx, connectorID); err != nil {
 		return wire.Empty{}, fmt.Errorf("forgetting the sign-in in the hub: %w", err)
 	}

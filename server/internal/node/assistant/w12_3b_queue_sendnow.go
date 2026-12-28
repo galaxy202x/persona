@@ -19,20 +19,20 @@ import (
 // accessor copies under the same lock the original code held.
 type CodexSendNowDeps interface {
 	ThreadSnapshot() (thread, turnID, endedTurn string)
-	SetTurn(id string)
-	SetProcBusy()
+	// TurnStarted records the turn Codex started and marks the conversation busy.
+	TurnStarted(id string)
 	CachedWant(thread string) ([]string, bool)
 	RememberTexts(thread string, texts []string)
 	RememberQueue(ctx context.Context, thread string)
-	NotifySessions()
 	// SendNowDoubt returns the submission whose steer succeeded but whose
 	// queue removal is unconfirmed. A retry only verifies/removes it.
 	SendNowDoubt(thread string) (submissionID, clientMsgID string, ok bool)
-	MarkSendNowDoubt(thread, submissionID, clientMsgID string)
-	ClearSendNowDoubt(thread string)
+	// SetSendNowDoubt records that submission; an empty submissionID clears it.
+	SetSendNowDoubt(thread, submissionID, clientMsgID string)
 }
 
-// CodexSendNow runs the Send-now flow for one assistant conversation.
+// CodexSendNow runs the Send-now flow for one assistant conversation. A nil
+// error means the queue or turn changed and the caller announces it.
 func CodexSendNow(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDeps) error {
 	thread, turnID, endedTurn := d.ThreadSnapshot()
 	if thread == "" {
@@ -97,23 +97,22 @@ func CodexSendNow(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDe
 			return err
 		}
 		if err := deleteCodexSubmission(ctx, call, thread, entry.ID()); err != nil {
-			d.MarkSendNowDoubt(thread, entry.ID(), entry.ClientUserMessageID())
+			d.SetSendNowDoubt(thread, entry.ID(), entry.ClientUserMessageID())
 			return inDoubtRefusal("the Codex message was sent into the running turn but could not be removed from its queue: " + err.Error())
 		}
 		// The delete receipt alone is not enough: verify the submission is actually gone, as the
 		// shared driver does, so a stale entry cannot be delivered again at turn end.
 		after, lerr := ListCodexQueue(ctx, call, thread)
 		if lerr != nil {
-			d.MarkSendNowDoubt(thread, entry.ID(), entry.ClientUserMessageID())
+			d.SetSendNowDoubt(thread, entry.ID(), entry.ClientUserMessageID())
 			return inDoubtRefusal("the Codex message was steered in but Persona could not verify its queue removal: " + lerr.Error())
 		}
 		if codexQueueHasID(after, entry.ID()) {
-			d.MarkSendNowDoubt(thread, entry.ID(), entry.ClientUserMessageID())
+			d.SetSendNowDoubt(thread, entry.ID(), entry.ClientUserMessageID())
 			return inDoubtRefusal("the Codex message was steered in but the queue still lists it")
 		}
-		d.ClearSendNowDoubt(thread)
+		d.SetSendNowDoubt(thread, "", "")
 		rememberCodexQueueTexts(d, thread, after)
-		d.NotifySessions()
 		return nil
 	}
 
@@ -143,10 +142,8 @@ func CodexSendNow(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDe
 		}
 		return err
 	}
-	d.SetTurn(started.Turn.ID)
-	d.SetProcBusy()
+	d.TurnStarted(started.Turn.ID)
 	d.RememberQueue(ctx, thread)
-	d.NotifySessions()
 	return nil
 }
 
@@ -164,9 +161,8 @@ func reconcileSendNowDoubt(
 	if !codexQueueHasID(entries, doubtID) {
 		// Codex drained the entry (turn end) or the earlier delete landed;
 		// the acknowledged steer is the delivery record.
-		d.ClearSendNowDoubt(thread)
+		d.SetSendNowDoubt(thread, "", "")
 		rememberCodexQueueTexts(d, thread, entries)
-		d.NotifySessions()
 		return nil
 	}
 
@@ -175,27 +171,25 @@ func reconcileSendNowDoubt(
 		// row. Re-list before giving up: an absent entry means it is done.
 		after, lerr := ListCodexQueue(ctx, call, thread)
 		if lerr == nil && !codexQueueHasID(after, doubtID) {
-			d.ClearSendNowDoubt(thread)
+			d.SetSendNowDoubt(thread, "", "")
 			rememberCodexQueueTexts(d, thread, after)
-			d.NotifySessions()
 			return nil
 		}
-		d.MarkSendNowDoubt(thread, doubtID, doubtCID)
+		d.SetSendNowDoubt(thread, doubtID, doubtCID)
 		return inDoubtRefusal("the Codex message was steered in but its queue removal is still unconfirmed: " + err.Error())
 	}
 
 	after, lerr := ListCodexQueue(ctx, call, thread)
 	if lerr != nil {
-		d.MarkSendNowDoubt(thread, doubtID, doubtCID)
+		d.SetSendNowDoubt(thread, doubtID, doubtCID)
 		return inDoubtRefusal("the Codex message was steered in but Persona could not verify its queue removal: " + lerr.Error())
 	}
 	if codexQueueHasID(after, doubtID) {
-		d.MarkSendNowDoubt(thread, doubtID, doubtCID)
+		d.SetSendNowDoubt(thread, doubtID, doubtCID)
 		return inDoubtRefusal("the Codex message was steered in but the queue still lists it")
 	}
-	d.ClearSendNowDoubt(thread)
+	d.SetSendNowDoubt(thread, "", "")
 	rememberCodexQueueTexts(d, thread, after)
-	d.NotifySessions()
 	return nil
 }
 

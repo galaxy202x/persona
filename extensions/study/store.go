@@ -45,7 +45,11 @@ const (
 	maxStateBytes = 256 << 20
 )
 
-var errStateTooLarge = errors.New("复习记录超出大小上限")
+var (
+	errStateTooLarge   = errors.New("复习记录超出大小上限")
+	errStateUnreadable = errors.New("复习记录文件没法读")
+	errStateUnwritable = errors.New("复习记录写不进去")
+)
 
 // Source says where a card or draft came from.
 type Source struct {
@@ -161,19 +165,19 @@ func loadStateWithLimit(path string, limit int) (state, error) {
 		return emptyState(), nil
 	}
 	if err != nil {
-		return state{}, err
+		return state{}, errStateUnreadable
 	}
 	if !fi.Mode().IsRegular() {
 		return state{}, errors.New("复习记录文件损坏，没法读")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return state{}, err
+		return state{}, errStateUnreadable
 	}
 	defer f.Close()
 	fi2, err := f.Stat()
 	if err != nil {
-		return state{}, err
+		return state{}, errStateUnreadable
 	}
 	if !os.SameFile(fi, fi2) || !fi2.Mode().IsRegular() {
 		return state{}, errors.New("复习记录文件损坏，没法读")
@@ -183,7 +187,7 @@ func loadStateWithLimit(path string, limit int) (state, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
-		return state{}, err
+		return state{}, errStateUnreadable
 	}
 	if len(data) > limit {
 		return state{}, errStateTooLarge
@@ -278,9 +282,12 @@ func saveStateWithLimit(path string, s state, limit int) error {
 		return errStateTooLarge
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return errStateUnwritable
 	}
-	return pluginkit.WriteFileAtomic(path, data, 0o600)
+	if err := pluginkit.WriteFileAtomic(path, data, 0o600); err != nil {
+		return errStateUnwritable
+	}
+	return nil
 }
 
 // cardID is stable for the same source and question, so importing a note twice does not duplicate its cards.

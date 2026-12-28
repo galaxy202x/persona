@@ -244,11 +244,13 @@ struct ConversationNotesProjectTests {
             try Self.session("bg", title: "Supervisor"),
             try Self.session("pin-ordinary", title: "Trip Plan"),
             try Self.session("pin-and-dir", title: "Roadmap Chat"),
+            try Self.session("grouped-chat", title: "Weekend Travel"),
             try Self.session("dir-only", title: "Infra Ops"),
             try Self.session("archived-pin", title: "Archived", archived: true),
         ]
         let leaders: [APIClient.LeaderInfo] = [
             .init(id: "pin-and-dir", name: "Roadmap", ended: false, external: false, notes: "Keep weekly"),
+            .init(id: "grouped-chat", name: "Travel Notes", ended: false, external: false, notes: "Prefer rail"),
             .init(id: "dir-only", name: "Infra", ended: false, external: false, notes: "SLO 99.9%"),
             .init(id: "outside-1", name: "External", ended: false, external: true),
             .init(id: "ended-dir", name: "Ended", ended: true, external: false),
@@ -256,7 +258,8 @@ struct ConversationNotesProjectTests {
 
         let entries = ConversationNotesLogic.settingsEntries(
             pinnedIDs: ["pin-ordinary", "pin-and-dir", "archived-pin", "main"],
-            leaderIDs: ["pin-and-dir", "dir-only", "outside-1"],
+            groupedIDs: ["grouped-chat", "pin-ordinary"],
+            leaderIDs: ["pin-and-dir", "grouped-chat", "dir-only", "outside-1"],
             leaders: leaders,
             conversations: chats,
             directionNames: ["pin-and-dir": "Roadmap"],
@@ -264,10 +267,11 @@ struct ConversationNotesProjectTests {
             backgroundSupervisor: "bg"
         )
 
-        #expect(entries.map(\.id) == ["pin-ordinary", "pin-and-dir", "dir-only"])
+        #expect(entries.map(\.id) == ["pin-ordinary", "pin-and-dir", "grouped-chat", "dir-only"])
         #expect(entries[0].title == "Trip Plan" && entries[0].isPinned && !entries[0].isDirection)
         #expect(entries[1].title == "Roadmap" && entries[1].isPinned && entries[1].isDirection && entries[1].notes == "Keep weekly")
-        #expect(entries[2].title == "Infra" && !entries[2].isPinned && entries[2].isDirection && entries[2].notes == "SLO 99.9%")
+        #expect(entries[2].title == "Travel Notes" && !entries[2].isPinned && entries[2].isGrouped && entries[2].isDirection && entries[2].notes == "Prefer rail")
+        #expect(entries[3].title == "Infra" && !entries[3].isPinned && !entries[3].isGrouped && entries[3].isDirection && entries[3].notes == "SLO 99.9%")
     }
 
     @Test func ownerContextResolvesPerManagerMainAndBackgroundSupervisor() throws {

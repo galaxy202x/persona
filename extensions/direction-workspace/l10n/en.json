@@ -1,0 +1,23 @@
+{
+  "name": "Direction workspace",
+  "description": "Keep a brief, decisions and selected files for each direction. Review suggestions and choose what to share.",
+  "tags": [
+    "Planning",
+    "Decisions",
+    "Handoffs"
+  ],
+  "ui": {
+    "workspace": "Direction workspace"
+  },
+  "mcp_tools": {
+    "directionworkspace_handoff_brief": {
+      "description": "Read only the handoff selected for the supplied worker scope and grant."
+    },
+    "directionworkspace_project_projection": {
+      "description": "Read the approved project brief for the supplied project, binding revision and grant."
+    },
+    "directionworkspace_submit_candidate": {
+      "description": "Submit a private suggestion for review with a worker grant. Decisions require a reason. Artifacts require a source and date (YYYY-MM-DD)."
+    }
+  }
+}

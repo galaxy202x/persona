@@ -549,3 +549,276 @@ describe("CollabThread annotations", () => {
     expect([...late.querySelectorAll("button")].some((b) => /Annotate|批注|注記/.test(b.textContent ?? ""))).toBe(false);
   });
 });
+
+describe("CollabThread conversation-switch and duplicate-submit fencing", () => {
+  const makeGroup = (id: string, msgText: string): CollabGroupDetail => {
+    const d = groupDetail();
+    d.group = { ...d.group, id, name: `Room ${id}`, topic: `Topic ${id}` };
+    d.members = d.members.map((m) => ({ ...m, group_id: id }));
+    d.active_run = { ...d.active_run!, id: `run_${id}`, group_id: id, active_turn: { ...d.active_run!.active_turn!, run_id: `run_${id}` } };
+    d.messages = [
+      { ...d.messages[0]!, id: `msg_${id}`, group_id: id, run_id: `run_${id}`, text: msgText },
+    ];
+    return d;
+  };
+
+  it("resets draft/clientId on conversation switch and prevents stale send/control completions from overwriting the new group", async () => {
+    let resolveSendA!: () => void;
+    let resolvePauseA!: (r: Response) => void;
+    let sendCount = 0;
+    let pauseCount = 0;
+
+    const grpA = makeGroup("grp_a", "Alpha-secret-message");
+    const grpB = makeGroup("grp_b", "Beta-room-message");
+
+    const send = vi.fn(() => {
+      sendCount++;
+      return new Promise<{ message_id: string }>((resolve) => {
+        resolveSendA = () => resolve({ message_id: "m-sent" });
+      });
+    });
+
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ method, url, body: init?.body ? String(init.body) : undefined });
+      if (method === "GET" && url.includes("/collab/groups/grp_a")) return Promise.resolve(json(grpA));
+      if (method === "GET" && url.includes("/collab/groups/grp_b")) return Promise.resolve(json(grpB));
+      if (method === "POST" && url.includes("/collab/groups/grp_a/runs/run_grp_a/pause")) {
+        pauseCount++;
+        return new Promise<Response>((resolve) => { resolvePauseA = resolve; });
+      }
+      return Promise.resolve(json({}));
+    }));
+
+    const provider = collabProvider(send);
+    await act(async () => root.render(<CollabThread provider={provider} conversationId="grp_a" />));
+    await flush();
+    expect(host.textContent).toContain("Alpha-secret-message");
+
+    // Type draft on grp_a and press Enter twice synchronously -> only 1 send call.
+    const textarea = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Draft for A");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(sendCount).toBe(1);
+
+    // Also double-click Pause on grp_a synchronously -> only 1 pause POST.
+    const pauseBtn = [...host.querySelectorAll("button")].find((b) => /Pause|暂停|一時停止/.test(b.textContent ?? ""))!;
+    await act(async () => {
+      pauseBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      pauseBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(pauseCount).toBe(1);
+
+    // Switch to grp_b while grp_a's send and pause are still pending!
+    await act(async () => root.render(<CollabThread provider={provider} conversationId="grp_b" />));
+    await flush();
+    expect(host.textContent).toContain("Beta-room-message");
+    expect(host.textContent).not.toContain("Alpha-secret-message");
+    expect(host.querySelector("textarea")!.value).toBe("");
+
+    // Late settlements from grp_a must NOT invoke grp_a's stale load() and overwrite grp_b!
+    await act(async () => resolveSendA());
+    await act(async () => resolvePauseA(json({ run: { ...grpA.active_run, status: "paused" } })));
+    await flush();
+
+    expect(host.textContent).toContain("Beta-room-message");
+    expect(host.textContent).not.toContain("Alpha-secret-message");
+  });
+
+  it("preserves cross-group isolation and duplicate-submit guards across seeded interleavings", async () => {
+    const mulberry32 = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let value = state;
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const hits = {
+      groupSwitchWhilePending: 0,
+      abaSwitch: 0,
+      staleSendDropped: 0,
+      staleControlDropped: 0,
+      staleLoadDropped: 0,
+      duplicateSendBlocked: 0,
+      duplicateControlBlocked: 0,
+    };
+
+    const groupIds = ["grp_a", "grp_b", "grp_c"] as const;
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = mulberry32(seed * 7919);
+
+      type OpKind = "load" | "send" | "control";
+      interface PendingOp {
+        kind: OpKind;
+        groupId: string;
+        epoch: number;
+        ver: number;
+        resolve: (v: unknown) => void;
+        reject: (e: unknown) => void;
+      }
+
+      const pending: PendingOp[] = [];
+      let currentGroup: string = groupIds[seed % groupIds.length]!;
+      let prevGroup = "";
+      let epoch = 1;
+      let loadVerInEpoch = 0;
+      let highestAppliedLoadVer = 0;
+      let sendCountInEpoch = 0;
+      let controlCountInEpoch = 0;
+
+      const send = vi.fn((convId: string) => {
+        if (convId === currentGroup) sendCountInEpoch++;
+        return new Promise((resolve, reject) => {
+          pending.push({ kind: "send", groupId: convId, epoch, ver: 0, resolve, reject });
+        });
+      });
+
+      vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        const m = url.match(/\/collab\/groups\/([^/]+)/);
+        const gid = m?.[1] ?? "";
+        if (method === "GET") {
+          const ver = gid === currentGroup ? ++loadVerInEpoch : 99;
+          return new Promise<Response>((resolve, reject) => {
+            pending.push({ kind: "load", groupId: gid, epoch, ver, resolve: resolve as (v: unknown) => void, reject });
+          });
+        }
+        if (gid === currentGroup) controlCountInEpoch++;
+        return new Promise<Response>((resolve, reject) => {
+          pending.push({ kind: "control", groupId: gid, epoch, ver: 0, resolve: resolve as (v: unknown) => void, reject });
+        });
+      }));
+
+      const provider = collabProvider(send);
+
+      const assertClean = (label: string) => {
+        const txt = host.textContent ?? "";
+        for (const other of groupIds) {
+          if (other !== currentGroup) {
+            expect(txt, `seed=${seed} ${label}: foreign message from ${other} shown on ${currentGroup}`).not.toContain(`BODY_${other}_`);
+          }
+        }
+        const match = txt.match(new RegExp(`BODY_${currentGroup}_v(\\d+)`));
+        if (match) {
+          expect(Number(match[1]), `seed=${seed} ${label}: group load regressed`).toBeGreaterThanOrEqual(highestAppliedLoadVer);
+        }
+      };
+
+      const settle = async (idx: number, fail: boolean) => {
+        const [op] = pending.splice(idx, 1);
+        if (!op) return;
+        const stale = op.epoch !== epoch;
+        if (stale && op.kind === "load") hits.staleLoadDropped++;
+        if (stale && op.kind === "send") hits.staleSendDropped++;
+        if (stale && op.kind === "control") hits.staleControlDropped++;
+
+        await act(async () => {
+          if (fail) {
+            op.reject(new Error(`err-${op.groupId}`));
+          } else if (op.kind === "load") {
+            op.resolve(json(makeGroup(op.groupId, `BODY_${op.groupId}_v${op.ver}`)));
+          } else if (op.kind === "send") {
+            op.resolve({ message_id: `sent-${op.groupId}` });
+          } else {
+            op.resolve(json({ run: { ...makeGroup(op.groupId, "").active_run, status: "paused" } }));
+          }
+        });
+        await flush(6);
+
+        if (!stale && !fail && op.kind === "load" && op.ver === loadVerInEpoch) {
+          highestAppliedLoadVer = Math.max(highestAppliedLoadVer, op.ver);
+        }
+        assertClean(`after-${op.kind}`);
+      };
+
+      const ensureLoaded = async () => {
+        const idx = pending.findIndex((p) => p.epoch === epoch && p.kind === "load");
+        if (idx >= 0) await settle(idx, false);
+      };
+
+      await act(async () => root.render(<CollabThread provider={provider} conversationId={currentGroup} />));
+      await flush(4);
+      await ensureLoaded();
+
+      for (let step = 0; step < 10; step++) {
+        const roll = rng();
+        if (roll < 0.28) {
+          await ensureLoaded();
+          const area = host.querySelector("textarea");
+          if (area && !pending.some((p) => p.epoch === epoch && p.kind === "send")) {
+            act(() => {
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, `msg-${currentGroup}-${step}`);
+              area.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+            const before = sendCountInEpoch;
+            await act(async () => {
+              area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+              area.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+            });
+            expect(sendCountInEpoch).toBe(before + 1);
+            hits.duplicateSendBlocked++;
+          }
+        } else if (roll < 0.52) {
+          await ensureLoaded();
+          const pauseBtn = [...host.querySelectorAll("button")].find((b) => /Pause|暂停|一時停止/.test(b.textContent ?? ""));
+          if (pauseBtn && !pending.some((p) => p.epoch === epoch && p.kind === "control")) {
+            const before = controlCountInEpoch;
+            await act(async () => {
+              pauseBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              pauseBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+            });
+            expect(controlCountInEpoch).toBe(before + 1);
+            hits.duplicateControlBlocked++;
+          }
+        } else if (roll < 0.78) {
+          if (pending.some((p) => p.epoch === epoch)) hits.groupSwitchWhilePending++;
+          const others = groupIds.filter((g) => g !== currentGroup);
+          const next = prevGroup && prevGroup !== currentGroup && rng() < 0.5 ? prevGroup : others[Math.floor(rng() * others.length)]!;
+          if (next === prevGroup) hits.abaSwitch++;
+          prevGroup = currentGroup;
+          currentGroup = next;
+          epoch++;
+          loadVerInEpoch = 0;
+          highestAppliedLoadVer = 0;
+          sendCountInEpoch = 0;
+          controlCountInEpoch = 0;
+          await act(async () => root.render(<CollabThread provider={provider} conversationId={currentGroup} />));
+          await flush(4);
+          expect(host.querySelector("textarea")?.value ?? "").toBe("");
+          assertClean(`switch-${currentGroup}`);
+        } else if (pending.length > 0) {
+          const staleIdx = pending.findIndex((p) => p.epoch !== epoch);
+          const idx = staleIdx >= 0 && rng() < 0.65 ? staleIdx : Math.floor(rng() * pending.length);
+          await settle(idx, rng() < 0.25);
+        }
+      }
+
+      while (pending.length > 0) {
+        await settle(Math.floor(rng() * pending.length), rng() < 0.25);
+      }
+
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+
+    expect(hits.groupSwitchWhilePending).toBeGreaterThanOrEqual(5);
+    expect(hits.abaSwitch).toBeGreaterThanOrEqual(3);
+    expect(hits.staleSendDropped).toBeGreaterThanOrEqual(3);
+    expect(hits.staleControlDropped).toBeGreaterThanOrEqual(2);
+    expect(hits.duplicateSendBlocked).toBeGreaterThanOrEqual(5);
+    expect(hits.duplicateControlBlocked).toBeGreaterThanOrEqual(4);
+  });
+});

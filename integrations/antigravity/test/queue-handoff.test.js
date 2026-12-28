@@ -8154,3 +8154,15 @@ for (const kind of KINDS) for (const [trouble, { fails, background, cut = true }
     { heard, first: heard === 'ok' ? 1 : 0, second: kind === 'put back before' ? 2 : 1, queued: undefined })
 })
 
+
+test('a relay withdrawn before dispatch returns a definitive refusal after restart', async t => {
+  const { fx, call, queue } = await heldQueue(t)
+  await queue('Earlier input', 'first')
+  const send = () => call('session.send', { assistant: true, text: 'Review the draft', once_id: 'relay-review' })
+  assert.equal((await send()).queued, true)
+  await fx.restart()
+  await call('session.queue.edit', { keep: [0] })
+  await fx.restart()
+  await assert.rejects(send(), { code: 'input_dismissed', data: { delivered: 'none' } })
+  assert.deepEqual(fx.row().queued, ['Earlier input'])
+})

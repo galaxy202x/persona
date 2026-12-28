@@ -22,6 +22,9 @@ import (
 
 const mcpProtocol = "2025-06-18"
 
+// errSearchSourcesChanged fences a search whose sources were edited while the vector stage ran outside the store lock.
+var errSearchSourcesChanged = errors.New("搜索期间来源设置已变化，这次结果没有保存，请重新搜索")
+
 type mcpServer struct {
 	store *store
 	vecMu sync.Mutex
@@ -251,6 +254,10 @@ func (m *mcpServer) callContext(ctx context.Context, name string, args map[strin
 		return out, err
 
 	case "sac_execute":
+		code, query := strArg("code"), strArg("query")
+		if err := checkExternalSearchInput(code, query); err != nil {
+			return nil, err
+		}
 		return m.searchContext(ctx, func(st *State) (SearchProgram, error) {
 			var rec *Recipe
 			if rid := strArg("recipe"); rid != "" {
@@ -260,8 +267,8 @@ func (m *mcpServer) callContext(ctx context.Context, name string, args map[strin
 				}
 			}
 			return CompileProgram(CompileInput{
-				Query:   strArg("query"),
-				Code:    strArg("code"),
+				Query:   query,
+				Code:    code,
 				Mode:    strArg("mode"),
 				Recipe:  rec,
 				Scope:   cmp.Or(strArg("scope"), st.DefaultScope),
@@ -274,13 +281,17 @@ func (m *mcpServer) callContext(ctx context.Context, name string, args map[strin
 		})
 
 	case "sac_session_search":
+		query := strArg("query")
+		if err := checkExternalSearchInput("", query); err != nil {
+			return nil, err
+		}
 		return m.searchContext(ctx, func(st *State) (SearchProgram, error) {
 			var excl *bool
 			if b, ok := args["exclude_tools"].(bool); ok {
 				excl = &b
 			}
 			return CompileProgram(CompileInput{
-				Query:        strArg("query"),
+				Query:        query,
 				Scope:        cmp.Or(strArg("scope"), st.DefaultScope),
 				Project:      strArg("project"),
 				Harness:      strArg("harness"),
@@ -365,6 +376,11 @@ func (m *mcpServer) searchContext(ctx context.Context, compile func(st *State) (
 	err := m.store.update(func(st *State, now time.Time) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if pre != nil && !st.sameSources(pre) {
+			// The configured sources changed while the query was prepared from the earlier state: fence this
+			// in-flight search so its result cannot be committed against different sources.
+			return errSearchSourcesChanged
 		}
 		p, err := compile(st)
 		if err != nil {

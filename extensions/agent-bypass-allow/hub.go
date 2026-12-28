@@ -27,6 +27,7 @@ type hubApp struct {
 	mu       sync.Mutex
 	machines []string
 	call     nodeCaller
+	hub      *ext.Hub
 }
 
 func (a *hubApp) program(id, version string) ext.Program {
@@ -44,12 +45,8 @@ func (a *hubApp) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.machines = c.Machines
-	if a.call == nil {
-		a.call = func(ctx context.Context, machine string, out any) error {
-			return hub.Call(ctx, "nodes.call", map[string]any{"machine": machine, "method": "bypass.status", "params": map[string]any{}}, out)
-		}
-	}
+	a.machines = append([]string(nil), c.Machines...)
+	a.hub = hub
 	return nil, nil
 }
 
@@ -60,8 +57,19 @@ func (a *hubApp) render(ctx context.Context, r *ext.UIRequest) (*wire.View, erro
 		loc = l
 	}
 	a.mu.Lock()
-	machines, call := append([]string(nil), a.machines...), a.call
+	machines, call, hub := append([]string(nil), a.machines...), a.call, a.hub
 	a.mu.Unlock()
+	if call == nil {
+		if hub != nil {
+			call = func(ctx context.Context, machine string, out any) error {
+				return hub.Call(ctx, "nodes.call", map[string]any{"machine": machine, "method": "bypass.status", "params": map[string]any{}}, out)
+			}
+		} else {
+			call = func(context.Context, string, any) error {
+				return errors.New("not connected")
+			}
+		}
+	}
 
 	v := &wire.View{Title: t.title, RefreshAfter: 60}
 	if len(machines) == 0 {

@@ -66,7 +66,7 @@ export function lineRows(tree: InboxTree, manager?: string, local: LineLocal = {
     // ancestors are nearest first: this row's pair ends at the ancestor just below it, or at this item for the nearest one.
     const lower = i === 0 ? tree.node : ancestors[i - 1];
     const lowerItem = i === 0 ? tree.item : ancestors[i - 1].item;
-    const work = a.kind === "todo" && local.scope?.tasksKernel
+    const work = a.kind === "todo" && local.scope?.coreTasks
       ? inboxWorkReference(a.id, lowerItem ?? (i === 0 ? local.item : undefined), todoFor(a.id))
       : undefined;
     return {

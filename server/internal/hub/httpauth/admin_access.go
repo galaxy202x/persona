@@ -113,12 +113,23 @@ func PrefixesContain(list []netip.Prefix, ip netip.Addr) bool {
 	return false
 }
 
-func ForwardedIP(s string) netip.Addr {
-	s = strings.Trim(strings.TrimSpace(s), `"`)
+func parseForwardedAddr(s string) netip.Addr {
+	if s == "" {
+		return netip.Addr{}
+	}
 	if ap, err := netip.ParseAddrPort(s); err == nil {
 		return ap.Addr().Unmap().WithZone("")
 	}
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	if strings.HasPrefix(s, "[") || strings.HasSuffix(s, "]") {
+		if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+			return netip.Addr{}
+		}
+		ip, err := netip.ParseAddr(s[1 : len(s)-1])
+		if err != nil || !ip.Is6() {
+			return netip.Addr{}
+		}
+		return ip.Unmap().WithZone("")
+	}
 	ip, err := netip.ParseAddr(s)
 	if err != nil {
 		return netip.Addr{}
@@ -126,10 +137,87 @@ func ForwardedIP(s string) netip.Addr {
 	return ip.Unmap().WithZone("")
 }
 
+func ForwardedIP(s string) netip.Addr {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return netip.Addr{}
+	}
+	if strings.HasPrefix(s, `"`) || strings.HasSuffix(s, `"`) {
+		unquoted, ok := unquoteForwardedParam(s)
+		if !ok {
+			return netip.Addr{}
+		}
+		s = unquoted
+	}
+	return parseForwardedAddr(s)
+}
+
+func splitForwardedStrict(s string, sep byte) ([]string, bool) {
+	var parts []string
+	start := 0
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case escaped:
+			escaped = false
+		case inQuote && s[i] == '\\':
+			escaped = true
+		case s[i] == '"':
+			inQuote = !inQuote
+		case !inQuote && s[i] == sep:
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	if inQuote || escaped {
+		return nil, false
+	}
+	return append(parts, s[start:]), true
+}
+
+func unquoteForwardedParam(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if s[0] != '"' {
+		if strings.ContainsAny(s, `"\`) {
+			return "", false
+		}
+		return s, true
+	}
+	if len(s) < 2 {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(s) - 2)
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		if escaped {
+			b.WriteByte(s[i])
+			escaped = false
+			continue
+		}
+		if s[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if s[i] == '"' {
+			if i != len(s)-1 {
+				return "", false
+			}
+			return b.String(), true
+		}
+		b.WriteByte(s[i])
+	}
+	return "", false
+}
+
 // RequestAddrs returns the connection address followed by every forwarding-header address.
 func RequestAddrs(r *http.Request, remote netip.Addr) (addrs []netip.Addr, ok bool) {
 	addrs = append(addrs, remote)
-	add := func(s string) bool {
+	addRaw := func(s string) bool {
 		ip := ForwardedIP(s)
 		if !ip.IsValid() {
 			return false
@@ -142,29 +230,79 @@ func RequestAddrs(r *http.Request, remote netip.Addr) (addrs []netip.Addr, ok bo
 			if strings.TrimSpace(part) == "" {
 				continue
 			}
-			if !add(part) {
+			if !addRaw(part) {
 				return addrs, false
 			}
 		}
 	}
 	for _, v := range r.Header.Values("X-Real-Ip") {
-		if strings.TrimSpace(v) != "" && !add(v) {
+		if strings.TrimSpace(v) != "" && !addRaw(v) {
 			return addrs, false
 		}
 	}
+	hasNonForwardedAddr := len(addrs) > 1
+	forwardedElementMissingFor := false
 	for _, v := range r.Header.Values("Forwarded") {
-		for _, element := range strings.Split(v, ",") {
-			for _, pair := range strings.Split(element, ";") {
-				k, val, found := strings.Cut(strings.TrimSpace(pair), "=")
-				if found && strings.EqualFold(strings.TrimSpace(k), "for") && !add(val) {
+		elements, ok := splitForwardedStrict(v, ',')
+		if !ok {
+			return addrs, false
+		}
+		for _, element := range elements {
+			if strings.TrimSpace(element) == "" {
+				continue
+			}
+			pairs, ok := splitForwardedStrict(element, ';')
+			if !ok {
+				return addrs, false
+			}
+			elemHasFor := false
+			for _, pair := range pairs {
+				pair = strings.TrimSpace(pair)
+				if pair == "" {
+					continue
+				}
+				k, val, found := strings.Cut(pair, "=")
+				k = strings.TrimSpace(k)
+				if !found {
+					if strings.EqualFold(k, "for") {
+						return addrs, false
+					}
+					continue
+				}
+				unquoted, ok := unquoteForwardedParam(val)
+				if !ok {
 					return addrs, false
 				}
+				if strings.EqualFold(k, "for") {
+					ip := parseForwardedAddr(unquoted)
+					if !ip.IsValid() {
+						return addrs, false
+					}
+					addrs = append(addrs, ip)
+					elemHasFor = true
+				}
+			}
+			if !elemHasFor {
+				forwardedElementMissingFor = true
 			}
 		}
 	}
+	if forwardedElementMissingFor && !hasNonForwardedAddr {
+		return addrs, false
+	}
 	if len(addrs) == 1 {
-		for _, k := range []string{"Via", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Server", "Forwarded"} {
-			if r.Header.Get(k) != "" {
+		for _, k := range []string{
+			"Via",
+			"X-Forwarded-For",
+			"X-Real-Ip",
+			"X-Forwarded-Host",
+			"X-Forwarded-Proto",
+			"X-Forwarded-Port",
+			"X-Forwarded-Server",
+			"X-Forwarded-Prefix",
+			"Forwarded",
+		} {
+			if len(r.Header.Values(k)) > 0 {
 				return addrs, false
 			}
 		}

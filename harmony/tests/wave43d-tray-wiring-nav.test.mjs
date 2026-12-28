@@ -490,6 +490,7 @@ test('Wave43D Area 3: Blocked claude_bg archive/delete (#26069), optimistic arch
   const m1 = ResourceRow.from({ id: 'm1', manager: 'work', name: 'M1', online: true, trust: 'personal' }, 'machine');
   const wsClient = {
     connected: true,
+    viewerRole: 'full',
     demo: false,
     profile: { id: 'hub-1', manager: 'work' },
     machines: [m1],

@@ -65,5 +65,10 @@ class UIPlacementEventsTest {
         assertNull((ServerEvent.decode("""{"type":"hello"}""") as Hello).uiPlacementsOwner)
         // A malformed optional placement identity must leave the ordinary hello usable.
         assertNull((ServerEvent.decode("""{"type":"hello","ui_placements_owner":"bad"}""") as Hello).uiPlacementsOwner)
+
+        val changed = ServerEvent.decode("""{"type":"features_changed","features":["ui_placements_v1"],"ui_placements_owner":$owner}""")
+        assertEquals(FeaturesChangedEvent(hello.features, hello.uiPlacementsOwner), changed)
+        assertEquals(changed, ServerEvent.decode(JsonCodec.encodeToString(ServerEventSerializer, changed!!)))
+        assertEquals(FeaturesChangedEvent(emptyList(), null), ServerEvent.decode("""{"type":"features_changed","features":[]}"""))
     }
 }

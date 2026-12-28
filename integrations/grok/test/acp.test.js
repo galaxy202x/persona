@@ -307,5 +307,80 @@ test('synchronous stdin.write failure in raw() retires the child and fails other
   assert.ok(child.exitCode !== null || child.signalCode !== null)
 })
 
+test('synchronous initialize write failure does not permanently poison GrokAcp.starting', async (t) => {
+  const logs = []
+  const acp = new GrokAcp({ bin: process.execPath, args: ['-e', SCRIPT], log: (m) => logs.push(m), killGraceMs: 100 })
+  t.after(() => acp.stop())
+
+  // Simulate synchronous stdin.write failure during the initial initialize handshake.
+  const origRaw = acp.raw.bind(acp)
+  let failFirstInit = true
+  acp.raw = (method, params, timeout) => {
+    if (method === 'initialize' && failFirstInit) {
+      failFirstInit = false
+      acp.child.stdin.write = () => { throw new Error('EPIPE on initialize') }
+    }
+    return origRaw(method, params, timeout)
+  }
+
+  await assert.rejects(acp.ready(), /EPIPE on initialize/)
+  assert.equal(acp.child, null, 'failed child must be cleared')
+  assert.equal(acp.starting, null, 'starting must not remain permanently stuck on a rejected initialize promise')
+
+  // Subsequent call must cleanly spawn and initialize a successor process.
+  assert.deepEqual(await acp.call('echo', { recovered: true }), { recovered: true })
+  assert.equal(acp.generation, 2)
+})
+
+test('seeded interleaving: initialize failures (sync write error, unwritable stdin, missing hooks, early exit) always recover cleanly', async (t) => {
+  const acp = new GrokAcp({ bin: process.execPath, args: ['-e', SCRIPT], killGraceMs: 100 })
+  t.after(() => acp.stop())
+
+  // Deterministic PRNG (mulberry32).
+  let seed = 0x2c1b3c6d
+  const nextRand = () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let z = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    z ^= z + Math.imul(z ^ (z >>> 7), 61 | z)
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296
+  }
+
+  const origRaw = acp.raw.bind(acp)
+  let nextMode = 'ok'
+  acp.raw = (method, params, timeout) => {
+    if (method === 'initialize') {
+      const mode = nextMode
+      nextMode = 'ok'
+      if (mode === 'sync_write_throw') {
+        acp.child.stdin.write = () => { throw new Error('sync init write throw') }
+      } else if (mode === 'unwritable_stdin') {
+        acp.child.stdin.destroy()
+      } else if (mode === 'early_exit') {
+        acp.child.kill('SIGKILL')
+      }
+    }
+    return origRaw(method, params, timeout)
+  }
+
+  const modes = ['sync_write_throw', 'unwritable_stdin', 'early_exit', 'ok']
+  for (let round = 0; round < 12; round++) {
+    const mode = modes[Math.floor(nextRand() * modes.length)]
+    nextMode = mode
+    if (mode === 'ok') {
+      assert.deepEqual(await acp.call('echo', { round }), { round })
+      // Force exit so next round tests a fresh startup path.
+      await assert.rejects(acp.call('exit', {}), /Grok exited/)
+    } else {
+      await assert.rejects(acp.ready())
+      assert.equal(acp.starting, null, `round ${round} (${mode}): starting poisoned`)
+      assert.equal(acp.child, null, `round ${round} (${mode}): child leaked`)
+      // Immediate recovery must succeed after any startup failure mode.
+      nextMode = 'ok'
+      assert.deepEqual(await acp.call('echo', { recoveredRound: round }), { recoveredRound: round })
+      await assert.rejects(acp.call('exit', {}), /Grok exited/)
+    }
+  }
+})
+
 
 

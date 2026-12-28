@@ -203,13 +203,30 @@ func isShownFormOf(name, base string) bool {
 	return false
 }
 
+// liveTarget follows p's merge chain to the live project it stands for, guarding against cycles.
+func (l *ProjectLookup) liveTarget(p *Project) *Project {
+	seen := map[string]bool{}
+	for p != nil && !p.Live() && p.MergedInto != "" && !seen[p.Slug] {
+		seen[p.Slug] = true
+		next, ok := l.Project(p.MergedInto)
+		if !ok {
+			return nil
+		}
+		p = next
+	}
+	if p == nil || !p.Live() {
+		return nil
+	}
+	return p
+}
+
 func (l *ProjectLookup) find(name string) *Project {
 	n := normName(name)
 	if n == "" {
 		return nil
 	}
 	slug := Slug(name)
-	var byName, byAlias, merged *Project
+	var byName, byAlias, mergedByName, mergedByAlias *Project
 	for _, lp := range l.projects {
 		p := lp.p
 		exact := lp.name == n || p.Slug == slug
@@ -218,7 +235,14 @@ func (l *ProjectLookup) find(name string) *Project {
 		}
 		switch {
 		case !p.Live():
-			merged = preferProject(merged, p)
+			if l.liveTarget(p) == nil {
+				continue
+			}
+			if exact {
+				mergedByName = preferProject(mergedByName, p)
+			} else {
+				mergedByAlias = preferProject(mergedByAlias, p)
+			}
 		case exact:
 			byName = preferProject(byName, p)
 		default:
@@ -231,10 +255,11 @@ func (l *ProjectLookup) find(name string) *Project {
 	if byAlias != nil {
 		return byAlias
 	}
-	if merged != nil && merged.MergedInto != "" {
-		if p, ok := l.Project(merged.MergedInto); ok && p.Live() {
-			return p
-		}
+	if mergedByName != nil {
+		return l.liveTarget(mergedByName)
+	}
+	if mergedByAlias != nil {
+		return l.liveTarget(mergedByAlias)
 	}
 	return nil
 }

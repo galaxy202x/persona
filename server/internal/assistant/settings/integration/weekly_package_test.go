@@ -41,7 +41,6 @@ func TestWeeklyPackageWithoutBuiltin(t *testing.T) {
 	ctx := t.Context()
 	store := moduleSettingsStore(t)
 	put := func(key, raw string) { integration.Check(t, store.PutSetting(ctx, key, json.RawMessage(raw))) }
-	put("extension_sandbox", `{"seeded":true,"on":{"weekly-review":false}}`)
 	put("assistant", `{"weekly_review":{"time":"11:12","enabled":true}}`)
 	put("weekly_review.index", `{"reviews":[{"id":"2025-W40"}]}`)
 	put("weekly_review.review.2025-W40", `{"id":"2025-W40","state":"ready","title":"Previously saved","meeting":{"state":"offered"}}`)

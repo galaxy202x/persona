@@ -418,7 +418,7 @@ func (d *DB) SpendCapWriter() (epoch, takeBackFrom int64, expires time.Time, ren
 }
 
 func (d *DB) UpsertSpendCapWindow(ctx context.Context, u assistantwire.SpendingCapWindowUsage) error {
-	return d.upsertSpendCapWindow(ctx, u, 0)
+	return d.UpsertSpendCapWindows(ctx, []assistantwire.SpendingCapWindowUsage{u}, 0)
 }
 
 // UpsertSpendCapWindowAtEpoch pins both windows to the original writer even if the
@@ -427,14 +427,16 @@ func (d *DB) UpsertSpendCapWindowAtEpoch(ctx context.Context, u assistantwire.Sp
 	if epoch <= 0 {
 		return ErrWriterLeaseLost
 	}
-	return d.upsertSpendCapWindow(ctx, u, epoch)
+	return d.UpsertSpendCapWindows(ctx, []assistantwire.SpendingCapWindowUsage{u}, epoch)
 }
 
-func (d *DB) upsertSpendCapWindow(ctx context.Context, u assistantwire.SpendingCapWindowUsage, epoch int64) error {
-	var notifiedAt time.Time
-	if u.OwnerNotifiedAt != nil {
-		notifiedAt = u.OwnerNotifiedAt.UTC()
+// UpsertSpendCapWindows commits all dirty periods under one writer fence. An
+// epoch of zero uses the current binding for stores without a pinned writer.
+func (d *DB) UpsertSpendCapWindows(ctx context.Context, windows []assistantwire.SpendingCapWindowUsage, epoch int64) error {
+	if len(windows) == 0 {
+		return nil
 	}
+	ctx = Background(ctx)
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
 		lease := d.writerLease.Load()
 		if epoch != 0 && (lease == nil || lease.Epoch != epoch) {
@@ -443,8 +445,17 @@ func (d *DB) upsertSpendCapWindow(ctx context.Context, u assistantwire.SpendingC
 		if err := d.checkWriterLeaseTx(ctx, tx, lease); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO spendcap_windows (window_kind,period_start,resets_at,calls,model_calls,agent_runs,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,cost_microusd,breached,breach_metric,owner_notified,owner_notified_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,clock_timestamp()) ON CONFLICT (window_kind,period_start) DO UPDATE SET resets_at=EXCLUDED.resets_at,calls=EXCLUDED.calls,model_calls=EXCLUDED.model_calls,agent_runs=EXCLUDED.agent_runs,input_tokens=EXCLUDED.input_tokens,output_tokens=EXCLUDED.output_tokens,cache_read_tokens=EXCLUDED.cache_read_tokens,cache_write_tokens=EXCLUDED.cache_write_tokens,total_tokens=EXCLUDED.total_tokens,cost_microusd=EXCLUDED.cost_microusd,breached=EXCLUDED.breached,breach_metric=EXCLUDED.breach_metric,owner_notified=EXCLUDED.owner_notified,owner_notified_at=EXCLUDED.owner_notified_at,updated_at=clock_timestamp()`,
-			u.Window, u.PeriodStart.UTC(), u.ResetsAt.UTC(), max(u.Calls, 0), max(u.ModelCalls, 0), max(u.AgentRuns, 0), max(u.InputTokens, 0), max(u.OutputTokens, 0), max(u.CacheReadTokens, 0), max(u.CacheWriteTokens, 0), max(u.TotalTokens, 0), usdMicro(u.EstimatedCostUSD), u.Breached, u.BreachMetric, u.OwnerNotified, nullUTC(notifiedAt))
-		return err
+		for _, u := range windows {
+			var notifiedAt time.Time
+			if u.OwnerNotifiedAt != nil {
+				notifiedAt = u.OwnerNotifiedAt.UTC()
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO spendcap_windows (window_kind,period_start,resets_at,calls,model_calls,agent_runs,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,cost_microusd,breached,breach_metric,owner_notified,owner_notified_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,clock_timestamp()) ON CONFLICT (window_kind,period_start) DO UPDATE SET resets_at=EXCLUDED.resets_at,calls=EXCLUDED.calls,model_calls=EXCLUDED.model_calls,agent_runs=EXCLUDED.agent_runs,input_tokens=EXCLUDED.input_tokens,output_tokens=EXCLUDED.output_tokens,cache_read_tokens=EXCLUDED.cache_read_tokens,cache_write_tokens=EXCLUDED.cache_write_tokens,total_tokens=EXCLUDED.total_tokens,cost_microusd=EXCLUDED.cost_microusd,breached=EXCLUDED.breached,breach_metric=EXCLUDED.breach_metric,owner_notified=EXCLUDED.owner_notified,owner_notified_at=EXCLUDED.owner_notified_at,updated_at=clock_timestamp()`,
+				u.Window, u.PeriodStart.UTC(), u.ResetsAt.UTC(), max(u.Calls, 0), max(u.ModelCalls, 0), max(u.AgentRuns, 0), max(u.InputTokens, 0), max(u.OutputTokens, 0), max(u.CacheReadTokens, 0), max(u.CacheWriteTokens, 0), max(u.TotalTokens, 0), usdMicro(u.EstimatedCostUSD), u.Breached, u.BreachMetric, u.OwnerNotified, nullUTC(notifiedAt))
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

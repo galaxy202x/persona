@@ -959,7 +959,8 @@ class AssistOverlayControllerTest {
             contextCard = sampleContext,
             photosOnlyPrompt = "Please look at this screenshot.",
         )
-        val legacy = ProtocolCompatibility.messageForHub(canonical)
+        val legacy = canonical.replace("persona-context", "jarvis-context")
+            .replace("persona-file", "jarvis-file")
         assertNotEquals(canonical, legacy)
         assertFalse(legacy.contains("<persona-context"))
         assertTrue(ProtocolCompatibility.hasContextTag(legacy))
@@ -972,14 +973,15 @@ class AssistOverlayControllerTest {
         assertFalse(ProtocolCompatibility.hasContextTag(strippedLegacy.text))
 
         val screenOnlyCanonical = "${sampleContext.xml()}\n\n<attached_images>\n/tmp/assist-2.jpg\n</attached_images>"
-        val screenOnlyLegacy = ProtocolCompatibility.messageForHub(screenOnlyCanonical)
+        val screenOnlyLegacy = screenOnlyCanonical.replace("persona-context", "jarvis-context")
         assertEquals(StrippedWireMessage(text = "", hasAttachedImage = true), stripOverlayWireTags(screenOnlyCanonical))
         assertEquals(StrippedWireMessage(text = "", hasAttachedImage = true), stripOverlayWireTags(screenOnlyLegacy))
 
         val canonicalWithFile = "${sampleContext.xml()}\n\nCheck attached notes\n\n" +
             "<persona-file kind=\"file\" path=\"/tmp/notes.txt\" name=\"notes.txt\" size=\"42\"/>\n\n" +
             "<attached_images>\n/tmp/assist-3.jpg\n</attached_images>"
-        val legacyWithFile = ProtocolCompatibility.messageForHub(canonicalWithFile)
+        val legacyWithFile = canonicalWithFile.replace("persona-context", "jarvis-context")
+            .replace("persona-file", "jarvis-file")
         assertFalse(legacyWithFile.contains("<persona-file"))
         assertTrue(ProtocolCompatibility.hasFileTag(legacyWithFile))
         assertEquals(
@@ -1011,14 +1013,12 @@ class AssistOverlayControllerTest {
         runCurrent()
 
         val sentClientId = controller.state.value.turns.single().id.removePrefix("pending:")
-        val legacyEchoText = ProtocolCompatibility.messageForHub(
-            formatAssistWireMessage(
-                prompt = "Explain this chart",
-                remoteImagePath = "/tmp/assist-1.jpg",
-                contextCard = sampleContext,
-                photosOnlyPrompt = "Please look at this screenshot.",
-            ),
-        )
+        val legacyEchoText = formatAssistWireMessage(
+            prompt = "Explain this chart",
+            remoteImagePath = "/tmp/assist-1.jpg",
+            contextCard = sampleContext,
+            photosOnlyPrompt = "Please look at this screenshot.",
+        ).replace("persona-context", "jarvis-context").replace("persona-file", "jarvis-file")
         assertFalse(legacyEchoText.contains("<persona-context"))
         assertTrue(ProtocolCompatibility.hasContextTag(legacyEchoText))
 

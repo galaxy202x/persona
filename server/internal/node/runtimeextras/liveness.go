@@ -357,3 +357,12 @@ func (r *RuntimeProbeRunner) logTransition(tr liveness.Transition) {
 		)
 	}
 }
+
+// ProbeIdle requires a live affirmative reply even when all visible work
+// belongs to another client.
+func ProbeIdle(ctx context.Context, peer *rpc.Peer) bool {
+	var reply struct {
+		Idle bool `json:"idle"`
+	}
+	return ctx.Err() == nil && peer != nil && peer.Call(ctx, "runtime.check_idle", struct{}{}, &reply) == nil && reply.Idle
+}

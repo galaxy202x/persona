@@ -41,8 +41,8 @@ When no candidate answers, the route applies one ordered classification rule:
 3. If any candidate in the call was held by the hub (`model_paused`) with no refusal anywhere in the chain, the route
    returns `*PausedError` (`ErrPaused` and `ErrUnavailable`) so `Hub.Complete` waits out the hold and retries the whole
    chain.
-4. A single-candidate `invalid_output` reply containing a valid JSON object (with no refusal anywhere in the chain) is
-   handed to the step for per-item checks.
+4. A single-candidate `invalid_output` reply containing a valid JSON object (with no refusal anywhere in the chain) can
+   be handed to steps that accept partial answers for per-item checks.
 5. Explicit candidate chains where every candidate was `not_offered` fail explicitly with `ErrUnavailable`, and chains
    where every candidate was `format`/`not_offered` fail with `*UnreadableOutputError`; neither silently falls back to
    the hub's legacy purpose model. The legacy purpose-model path is only used when `model_route` is `"purpose"`, when
@@ -98,6 +98,18 @@ When no candidate answers (`model_candidates_failed`, or one candidate's own err
 error: a refusal (skipped without splitting or retrying), an unreadable output (the batch may be split into smaller
 ones), a pause (the day waits for the model), `ErrUnavailable` when no configured model is offered, or the underlying
 error. Explicit candidate chains never silently fall back to the hub's legacy purpose model.
+
+## Extraction progress and retries
+
+Daily, fast and history extraction require visible text, a complete response and a successful schema check from the hub.
+A schema-valid result can contain empty extraction arrays. A response that reaches the output token limit is incomplete
+even if its JSON can be decoded.
+
+Daily and fast extraction halve an unreadable batch up to three times, stopping at four or fewer lines. An unreadable leaf
+keeps the daily checkpoint or fast cursor open. Valid daily parts are saved for reuse while the day is pending.
+History extraction can make one retry at low reasoning effort when the configured effort is higher and the hub supports
+the hint. A failed history unit stays in the queue. Daily status reports attempts, visited units, newly saved raw parts
+and unreadable parts awaiting retry. History status reports scanned units, attempts, archives and pending invalid replies.
 
 ## Long and short
 

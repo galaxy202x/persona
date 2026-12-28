@@ -35,10 +35,29 @@ func SeenSessionKeyFromRef(ref string) string {
 	return strings.TrimSpace(id)
 }
 
-// QuoteHint resolves read-only session-level provenance metadata for ref from
-// s.SeenSessions (or the lightweight immutable quote-hint projection when SeenSessions
-// is unloaded in serve mode). Returns a zero SessionQuoteHint when s is nil, ref does
-// not refer to an agent session, or the session is absent.
+func mergeStrongerQuoteHint(prev, next entry.SessionQuoteHint) entry.SessionQuoteHint {
+	if isZeroSessionQuoteHint(prev) {
+		return next
+	}
+	if isZeroSessionQuoteHint(next) {
+		return prev
+	}
+	out := prev
+	out.ByPersona = prev.ByPersona || next.ByPersona
+	out.FirstMsgOrigin = entry.StrongerFirstMsgOrigin(prev.FirstMsgOrigin, next.FirstMsgOrigin)
+	out.FirstMsgRelay = entry.StrongerFirstMsgRelay(prev.FirstMsgRelay, next.FirstMsgRelay)
+	if out.Cwd == "" {
+		out.Cwd = next.Cwd
+	}
+	if pr, nr := entry.SessionClassStrength(prev.SessionClass), entry.SessionClassStrength(next.SessionClass); nr > pr || (nr == pr && out.StickyBy == "" && next.StickyBy != "") {
+		out.SessionClass, out.StickyBy = next.SessionClass, next.StickyBy
+	}
+	return out
+}
+
+// QuoteHint resolves session provenance for ref by merging BOTH SeenSessions and
+// quoteHints for the same key (taking the stronger mark across both maps), so writing
+// a new SeenSessions record under LazyLedgers never shadows historical quoteHints.
 func (s *State) QuoteHint(ref string) entry.SessionQuoteHint {
 	if s == nil {
 		return entry.SessionQuoteHint{}
@@ -47,17 +66,14 @@ func (s *State) QuoteHint(ref string) entry.SessionQuoteHint {
 	if key == "" {
 		return entry.SessionQuoteHint{}
 	}
-	if len(s.SeenSessions) > 0 {
-		ss := s.SeenSessions[key]
-		if ss == nil {
-			return entry.SessionQuoteHint{}
-		}
-		return sessionQuoteHintOf(ss)
-	}
+	var out entry.SessionQuoteHint
 	if len(s.quoteHints) > 0 {
-		return s.quoteHints[key]
+		out = mergeStrongerQuoteHint(out, s.quoteHints[key])
 	}
-	return entry.SessionQuoteHint{}
+	if len(s.SeenSessions) > 0 {
+		out = mergeStrongerQuoteHint(out, sessionQuoteHintOf(s.SeenSessions[key]))
+	}
+	return out
 }
 
 func sessionQuoteHintOf(ss *SeenSession) entry.SessionQuoteHint {

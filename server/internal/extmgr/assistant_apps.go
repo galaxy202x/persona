@@ -70,14 +70,22 @@ func (h *Manager) assistantAppCall(ctx context.Context, p assistantwire.AppCall)
 		if err := json.Unmarshal(p.Params, &audit); err != nil {
 			return nil, err
 		}
-		h.larkxDMAudit(audit)
+		host, err := h.guestHostForRequest(string(audit.Request))
+		if err != nil {
+			return nil, err
+		}
+		guestdm.Audit(host, audit)
 		return map[string]any{}, nil
 	case assistantwire.AppPlugins + " " + guestworkspace.Method:
 		var req assistantwire.LarkxWorkspaceRequest
 		if err := json.Unmarshal(p.Params, &req); err != nil {
 			return nil, err
 		}
-		return h.guestDM.WorkspaceCall(ctx, larkxDMManagerHost{h: h}, req)
+		host, err := h.guestHostForRequest(string(req.RequestID))
+		if err != nil {
+			return nil, guestdm.ErrWorkspaceUnavailable
+		}
+		return h.guestDM.WorkspaceCall(ctx, host, req)
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsMCPServers:
 		return h.extensions.assistantMCPServers(), nil
 	case assistantwire.AppPlugins + " " + assistantwire.PluginsSkillsNeed:
@@ -156,8 +164,4 @@ func (h *Manager) githubLogin(ctx context.Context) (login string, known bool) {
 		return strings.TrimSpace(st.Account), true
 	}
 	return "", st.State != ""
-}
-
-func (h *Manager) larkxDMAudit(a assistantwire.LarkxDMGuestAudit) {
-	guestdm.Audit(larkxDMManagerHost{h: h}, a)
 }

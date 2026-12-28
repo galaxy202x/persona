@@ -510,6 +510,8 @@ type Entry struct {
 	// gen tracks the Copy-on-Write generation of this in-memory Entry pointer (never serialized).
 	// Any mutation when Store.publishedGen > 0 and e.gen <= publishedGen clones the Entry first.
 	gen uint64
+	// privacyHints caches full-text privacy scan bits captured before serve-mode slimming (never serialized).
+	privacyHints uint8
 }
 
 // Shown is the text the user sees: their own version when they wrote one.

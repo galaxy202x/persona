@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/household/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/household/internal/remind"
 	"github.com/nwverse/persona-extensions/extensions/household/internal/rules"
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 	"github.com/nwverse/persona-extensions/extensions/household/internal/ui"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/kernel"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/store"
@@ -116,7 +117,21 @@ func runMCP(args []string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return mcp.ServeImports(context.Background(), in, out, store.Open(dir), imports.Open(dir), datadir.Zone(dir))
+	return mcp.ServeImports(context.Background(), in, out, redactedStorage{Storage: store.Open(dir), dir: dir}, imports.Open(dir), datadir.Zone(dir))
+}
+
+// redactedStorage removes host paths from storage errors while preserving their error chain.
+type redactedStorage struct {
+	kernel.Storage
+	dir string
+}
+
+func (r redactedStorage) View(f func(*kernel.Base) error) error {
+	return safefile.Sanitize(r.Storage.View(f), r.dir)
+}
+
+func (r redactedStorage) Update(f func(*kernel.Base, time.Time) error) error {
+	return safefile.Sanitize(r.Storage.Update(f), r.dir)
 }
 
 // extension holds the app and mcp_tools handler that Init creates. Requests are handled concurrently, so the pointers
@@ -194,7 +209,7 @@ func (x *extension) start(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[
 	}
 	dir := in.Info().DataDir
 	datadir.Remember(dir)
-	st := store.Open(dir)
+	st := redactedStorage{Storage: store.Open(dir), dir: dir}
 	imp := imports.Open(dir)
 	var unreadable *imports.UnreadableError
 	if err := st.Update(func(b *kernel.Base, now time.Time) error {
@@ -229,7 +244,7 @@ func (x *extension) start(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[
 		default:
 		}
 	}
-	x.app.Store(ui.New(st, func() *time.Location { return loc }, changed).UseImports(imp))
+	x.app.Store(ui.New(st, func() *time.Location { return loc }, changed).UseImports(imp).WithDataDir(dir))
 	x.tools.Store(mcp.NewExtHandler(dir, st, imp, loc, changed).WithLocale(in.Hub.Locale))
 	go run(ctx, watched{Storage: st, imp: imp}, hub, rem, loc, kick, firstRoundAfter, checkEvery, remindEvery)
 	return nil, nil

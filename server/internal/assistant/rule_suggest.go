@@ -532,17 +532,7 @@ func (s *Service) rulePlansForDecisions(ctx context.Context, decisions []db.Todo
 	if len(ids) == 0 {
 		return seen
 	}
-	st := s.store()
-	if st == nil {
-		for _, id := range ids {
-			if p, err := s.loadPlan(ctx, id); err == nil {
-				seen[id] = p
-			}
-		}
-		s.markMissingRulePlans(ids, seen)
-		return seen
-	}
-	rows, err := st.TaskPlansByID(ctx, ids)
+	rows, err := s.tasks.planBook.ByID(ctx, s.store(), ids)
 	if err != nil {
 		s.logf("rule suggestions: read %d plans: %v", len(ids), err)
 		return seen

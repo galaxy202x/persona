@@ -152,6 +152,7 @@ type DailyCheckpointMeta struct {
 	// from an unfinished day and remains eligible for the normal age cleanup.
 	Finished        bool                                 `json:"finished,omitempty"`
 	Counts          map[string]int                       `json:"counts,omitempty"`
+	Digest          *DailyDigestProgress                 `json:"digest,omitempty"`
 	RecordingByKind map[string]*store.RecordingKindStats `json:"recording_by_kind,omitempty"`
 	ActiveDayMarked bool                                 `json:"active_day_marked,omitempty"`
 	// Running is true while a process is inside the pass; a graceful stop or the end of the pass clears it. PID is
@@ -171,6 +172,25 @@ type DailyCheckpointMeta struct {
 	// SideBaseline is the hash of the signals side ledger before the day's first Stage 4a ("absent": there was
 	// none); every attempt's staged copy starts from it (stageSignalsSide).
 	SideBaseline string `json:"side_baseline,omitempty"`
+}
+
+// DailyDigestProgress counts work in the last Stage 2 attempt. Saved parts are validated raw
+// answers on disk. The checkpoint's Done field counts completed units.
+type DailyDigestProgress struct {
+	ModelAttempts int `json:"model_attempts"`
+	VisitedUnits  int `json:"visited_units"`
+	SavedParts    int `json:"saved_parts"`
+	PendingParts  int `json:"pending_parts"`
+}
+
+func (cp *dailyCheckpoint) setDigestProgress(progress DailyDigestProgress) {
+	if cp == nil {
+		return
+	}
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.meta.Digest = &progress
+	cp.metaDirty = true
 }
 
 // HasCompleted reports whether stage is recorded as completed.
@@ -1522,6 +1542,7 @@ type DailyCheckpointStatus struct {
 	Done             int                                  `json:"done"`
 	Total            int                                  `json:"total"`
 	Pending          bool                                 `json:"pending"`
+	Digest           *DailyDigestProgress                 `json:"digest,omitempty"`
 	GracefulStop     bool                                 `json:"graceful_stop"`
 	Committing       bool                                 `json:"committing"`
 	Stale            bool                                 `json:"stale,omitempty"`
@@ -1584,7 +1605,7 @@ func ReadDailyProbe(dataDir string) DailyProbe {
 			continue
 		}
 		st := DailyCheckpointStatus{Day: day, Stage: m.Stage, CompletedStages: slices.Clone(m.CompletedStages), Done: m.Done, Total: m.Total,
-			Pending: !m.HasCompleted(DailyStageS6), GracefulStop: m.GracefulStop, Committing: m.Committing,
+			Pending: !m.HasCompleted(DailyStageS6), Digest: m.Digest, GracefulStop: m.GracefulStop, Committing: m.Committing,
 			LastCheckpointAt: m.UpdatedAt, CheckpointBytes: dirBytes(dir), StateFileBytes: p.StateFileBytes,
 			Resumes: m.Resumes, Replayed: m.Replayed, ReplayedUnits: m.ReplayedUnits, StopReason: m.StopReason, LastError: m.LastError,
 			RecordingByKind: store.CloneRecordingByKind(m.RecordingByKind)}

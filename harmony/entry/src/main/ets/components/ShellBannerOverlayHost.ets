@@ -102,11 +102,28 @@ export async function sendClipboardOffer(clipboardOffer: NativeClipboardOfferWat
 }
 
 export async function insertClipboardOffer(clipboardOffer: NativeClipboardOfferWatcher, detail: () => ClientModel): Promise<void> {
-  const text = await clipboardOffer.insertOfferIntoChat();
-  if (text) {
-    detail().insertDraftText(text);
-    toastCenter.success(tr('clipboard_offer_inserted_toast'));
+  const owner = detail(), binding = owner.composerPlacementTarget();
+  const scope = owner.scope(), generation = owner.connectionGeneration(), pairing = owner.pairingRevision();
+  const before = owner.draft, revision = owner.draftRevision, context = owner.sourceContext;
+  const visible = owner.isForegroundChat();
+  const ready = (): boolean => !owner.draftLoading && owner.owns(generation, scope) && owner.pairingRevision() === pairing &&
+    (!visible || owner.isForegroundChat()) && owner.canCompose() && !owner.decisionBlocksMessage();
+  if (!ready()) { toastCenter.error(tr('request_updated')); return; }
+  const offer = clipboardOffer.activeOffer, count = offer?.changeCount ?? -1;
+  const text = await clipboardOffer.insertOfferIntoChat(offer);
+  if (!text.trim() || (offer && !clipboardOffer.isCurrentOffer(offer, count))) return;
+  // The model can survive an A-B-A selection, or be replaced by another view
+  // of the same chat. Neither inherits consent for the previous draft.
+  if (detail() !== owner || binding !== owner.composerPlacementTarget() || !ready() ||
+    owner.draftRevision !== revision || owner.draft !== before || owner.sourceContext !== context) {
+    toastCenter.error(tr('request_updated'));
+    return;
   }
+  owner.insertDraftText(text);
+  if (owner.draft !== before) {
+    if (offer) clipboardOffer.dismissVersion(offer, count);
+    toastCenter.success(tr('clipboard_offer_inserted_toast'));
+  } else if (owner.error === 'chat_attachment_text_too_large') toastCenter.error(tr(owner.error));
 }
 
 export function confirmStopWorkspaceRecording(ui: UIContext, owner: ClientModel,

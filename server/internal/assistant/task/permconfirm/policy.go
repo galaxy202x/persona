@@ -488,12 +488,24 @@ func EvaluateResolvedPermission(
 }
 
 // RefuseUnstartable is task_plan's refusal, when the plan is submitted, of a task whose resolved target can never be
-// confirmed in the mode it would run: its preview's reason is unsupported, which the owner's Start card could only
-// show as a pending item that nobody can start or clear. accepted (acceptedModes) is what the target does take, named
-// with the capability that asks for each so the calling model can correct the task; nothing is downgraded for it.
-// capability is the one the task named, placed that the card chose its computer, outcome what became of the plan
-// (OutcomeNotSaved and the others). An unverified target is not refused: the owner may still confirm it on the card.
+// confirmed in the mode it would run: its preview's reason is unsupported, or launch resolution failed on an explicit
+// online computer (unverified with cause launch_failed), which the owner's Start card could only show as a pending item
+// that nobody can start or clear. accepted (acceptedModes) is what the target does take, named with the capability that
+// asks for each so the calling model can correct the task; nothing is downgraded for it. capability is the one the task
+// named, placed that the card chose its computer, outcome what became of the plan (OutcomeNotSaved and the others).
+// Other unverified targets (unproven wrapper, offline computer, unresolved auto-placement/pool) are not refused: the
+// owner may still confirm or wait for them on the card.
 func RefuseUnstartable(p assistantwire.TaskPermissionPreview, accepted []string, capability string, placed bool, outcome string) error {
+	if p.Reason == "unverified" && p.UnverifiedCause == assistantwire.PlanUnverifiedCauseLaunchFailed && !placed {
+		target := cmp.Or(p.Machine, "the selected machine")
+		if p.Launcher != "" {
+			target = fmt.Sprintf("%s on %s", p.Launcher, target)
+		}
+		if detail := strings.TrimRight(strings.TrimSpace(p.UnverifiedDetail), "."); detail != "" {
+			return unstartable{fmt.Errorf("%s could not resolve its launch configuration (%s), %s; fix the machine, runtime, launcher or model and resubmit", target, detail, outcome)}
+		}
+		return unstartable{fmt.Errorf("%s could not resolve its launch configuration, %s; fix the machine, runtime, launcher or model and resubmit", target, outcome)}
+	}
 	if p.Reason != "unsupported" {
 		return nil
 	}
@@ -740,9 +752,9 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 		if ownerConfirms(pa, pb) {
 			pa.Source = pb.Source // the owner's confirmation marks the row it confirms, nothing else differs
 		}
-		// owner_confirmable and unverified_cause are the server's own notes on the row, derived from the rest of it: a
-		// client from before a note drops it when it sends the preview back, and ownerConfirms reads the fresh row only.
-		pa.OwnerConfirmable, pb.OwnerConfirmable, pa.UnverifiedCause, pb.UnverifiedCause = false, false, "", ""
+		// owner_confirmable, unverified_cause and unverified_detail are the server's own notes on the row, derived from
+		// the rest of it: a client from before a note drops it when it sends the preview back, and ownerConfirms reads the fresh row only.
+		pa.OwnerConfirmable, pb.OwnerConfirmable, pa.UnverifiedCause, pb.UnverifiedCause, pa.UnverifiedDetail, pb.UnverifiedDetail = false, false, "", "", "", ""
 		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
 			pa.AllowedModes, pb.AllowedModes = nil, nil
 		}

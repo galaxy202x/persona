@@ -11,6 +11,7 @@
     "This content was flagged for possible biological risk.",
     "Invalid prompt: we've limited access to this content for safety reasons.",
     "Sample Model can't respond to your last message with this content. Safeguards sometimes flag harmless images.",
+    "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry.",
     "{\"stop_reason\":\"refusal\"}",
     "{\"stop_reason\": \"refusal\"}"
   ],
@@ -19,6 +20,7 @@
     "API Error: 503 Service Unavailable",
     "API Error: 429 too many requests",
     "API Error: 404 model_not_found",
+    "API Error: 400 Invalid parameter: temperature",
     "Done.",
     "can't help with this"
   ]

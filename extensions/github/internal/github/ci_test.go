@@ -406,3 +406,15 @@ func keys(m map[string]connector.InboxThing) []string {
 	}
 	return out
 }
+
+// An explicit empty ignore_branches list disables the built-in train/* default
+// (the hub replays an owner's cleared list as []); a nil list keeps defaults.
+func TestInboxOptionsEmptyIgnoreBranchesDisablesDefault(t *testing.T) {
+	c := New(Config{Auth: AuthConfig{FromMachine: "mac"}}, "Mac", nil)
+	if err := c.SetOptions(json.RawMessage(`{"ignore_branches":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if c.options().ignoredBranch("train/foo") {
+		t.Fatal("an explicit empty list must disable the default branch filter")
+	}
+}

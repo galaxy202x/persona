@@ -36,7 +36,48 @@ export struct ResourcePage {
   @Local tag: string = '';
   @Local importance: string = '';
   @Local source: number = 0;
-  aboutToAppear(): void { this.syncRows(); }
+  @Local private saving: boolean = false;
+  @Local private deleting: boolean = false;
+  @Local private replying: boolean = false;
+  private mounted: boolean = false;
+  private scopeEpoch: number = 0;
+  private saveSeq: number = 0;
+  private deleteSeq: number = 0;
+  private replySeq: number = 0;
+  private deleteDialogOpen: boolean = false;
+  private replyDialogOpen: boolean = false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.syncRows();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.scopeEpoch++;
+    this.saveSeq++;
+    this.deleteSeq++;
+    this.replySeq++;
+    this.editing = false;
+    this.saving = false;
+    this.deleting = false;
+    this.replying = false;
+    this.deleteDialogOpen = false;
+    this.replyDialogOpen = false;
+  }
+
+  @Monitor('model', 'model.profile', 'model.selected', 'kind')
+  contextChanged(): void {
+    this.scopeEpoch++;
+    this.editing = false;
+    this.saving = false;
+    this.deleting = false;
+    this.replying = false;
+    this.deleteDialogOpen = false;
+    this.replyDialogOpen = false;
+    this.reply = '';
+  }
+
   @Monitor('model.resourceRows', 'model.profile', 'search', 'source', 'kind') rowsChanged(): void { this.syncRows(); }
   private syncRows(): void {
     const scope = JSON.stringify([this.model.scope(), this.model.profile.id, this.model.profile.manager, this.kind]);
@@ -59,34 +100,162 @@ export struct ResourcePage {
     return workspaceHorizontalPadding(this.paneWidth);
   }
   private edit(row?: ResourceRow): void {
+    if (!this.mounted || this.saving) return;
     Haptics.tap();
     this.editingNew = !row; this.title = row?.title || ''; this.content = row?.detail || '';
     this.tag = row ? Wire.strings(row.data(), 'tags').join(', ') : '';
     this.importance = row ? Wire.text(row.data(), 'importance') : ''; this.editing = true;
   }
   private async save(): Promise<void> {
-    const row = this.editingNew ? new ResourceRow('', this.title, this.kind) : this.model.selected;
-    row.manager = this.editingNew ? this.model.profile.manager : row.manager;
-    const result = row.kind === 'knowledge' ? await this.model.saveKnowledge(row, this.tag, this.importance) : await this.model.saveResource(row, this.title, this.content);
-    if (result) { Haptics.success(); this.editing = false; }
+    if (!this.mounted || this.saving || !this.editing) return;
+    const ownerModel = this.model;
+    const scope = ownerModel.scope();
+    const generation = ownerModel.connectionGeneration();
+    const epoch = this.scopeEpoch;
+    const editingNew = this.editingNew;
+    const kind = this.kind;
+    const title = this.title;
+    const content = this.content;
+    const tag = this.tag;
+    const importance = this.importance;
+    if (kind !== 'knowledge' && !title.trim()) return;
+    const row = editingNew ? new ResourceRow('', title, kind) : ownerModel.selected;
+    const selectedKey = ownerModel.selected.key();
+    row.manager = editingNew ? ownerModel.profile.manager : row.manager;
+    const seq = ++this.saveSeq;
+    this.saving = true;
+    try {
+      const result = row.kind === 'knowledge'
+        ? await ownerModel.saveKnowledge(row, tag, importance)
+        : await ownerModel.saveResource(row, title, content);
+      if (
+        result &&
+        this.mounted &&
+        seq === this.saveSeq &&
+        epoch === this.scopeEpoch &&
+        this.model === ownerModel &&
+        ownerModel.owns(generation, scope) &&
+        (editingNew || ownerModel.selected.key() === selectedKey)
+      ) {
+        Haptics.success();
+        this.editing = false;
+      }
+    } catch (_) {
+    } finally {
+      if (seq === this.saveSeq) this.saving = false;
+    }
   }
   private confirmReply(): void {
-    const row = this.model.selected, text = this.reply.trim(), scope = this.model.scope(); if (!text) return;
+    if (!this.mounted || this.replying || this.replyDialogOpen) return;
+    const ownerModel = this.model, row = ownerModel.selected, rowKey = row.key();
+    const text = this.reply.trim(), scope = ownerModel.scope(), generation = ownerModel.connectionGeneration();
+    const epoch = this.scopeEpoch;
+    if (!text) return;
     Haptics.tap();
     const data = row.data(), from = Wire.object(Wire.object(data, 'mail'), 'from');
     const recipient = Wire.text(from, 'email', Wire.text(data, 'sender', row.title));
-    this.getUIContext().showAlertDialog({ title: tr('confirm_send'), message: this.model.profile.name + ' · ' + Wire.text(data, 'account_name') + '\n' + recipient + '\n' + text,
-      primaryButton: { value: tr('cancel'), action: () => {} }, secondaryButton: { value: tr('send'), action: () => {
-        if (this.model.scope() !== scope || this.model.selected.key() !== row.key()) return;
-        this.model.replyTo(row, text).then((sent: boolean) => { if (sent && this.reply.trim() === text) { Haptics.success(); this.reply = ''; } });
-      } } });
+    this.replyDialogOpen = true;
+    const release = (): void => { if (epoch === this.scopeEpoch) this.replyDialogOpen = false; };
+    try {
+      this.getUIContext().showAlertDialog({
+        title: tr('confirm_send'),
+        message: ownerModel.profile.name + ' · ' + Wire.text(data, 'account_name') + '\n' + recipient + '\n' + text,
+        cancel: release,
+        primaryButton: { value: tr('cancel'), action: release },
+        secondaryButton: {
+          value: tr('send'),
+          action: () => {
+            release();
+            if (
+              !this.mounted ||
+              this.replying ||
+              epoch !== this.scopeEpoch ||
+              this.model !== ownerModel ||
+              !ownerModel.owns(generation, scope) ||
+              ownerModel.selected.key() !== rowKey
+            ) return;
+            void this.sendReply(ownerModel, row, rowKey, text, scope, generation, epoch);
+          }
+        }
+      });
+    } catch (_) {
+      release();
+    }
+  }
+  private async sendReply(
+    ownerModel: ClientModel,
+    row: ResourceRow,
+    rowKey: string,
+    text: string,
+    scope: string,
+    generation: number,
+    epoch: number
+  ): Promise<void> {
+    const seq = ++this.replySeq;
+    this.replying = true;
+    try {
+      const sent = await ownerModel.replyTo(row, text);
+      if (
+        sent &&
+        this.mounted &&
+        seq === this.replySeq &&
+        epoch === this.scopeEpoch &&
+        this.model === ownerModel &&
+        ownerModel.owns(generation, scope) &&
+        ownerModel.selected.key() === rowKey &&
+        this.reply.trim() === text
+      ) {
+        Haptics.success();
+        this.reply = '';
+      }
+    } catch (_) {
+    } finally {
+      if (seq === this.replySeq) this.replying = false;
+    }
   }
   private confirmDelete(): void {
+    if (!this.mounted || this.deleting || this.deleteDialogOpen) return;
+    const ownerModel = this.model, row = ownerModel.selected, rowKey = row.key();
+    const scope = ownerModel.scope(), generation = ownerModel.connectionGeneration(), epoch = this.scopeEpoch;
+    if (!rowKey) return;
     Haptics.attention();
-    const row = this.model.selected;
-    this.getUIContext().showAlertDialog({ title: tr('delete'), message: row.title,
-      primaryButton: { value: tr('cancel'), action: () => {} },
-      secondaryButton: { value: tr('delete'), action: () => this.model.deleteResource(row) } });
+    this.deleteDialogOpen = true;
+    const release = (): void => { if (epoch === this.scopeEpoch) this.deleteDialogOpen = false; };
+    try {
+      this.getUIContext().showAlertDialog({
+        title: tr('delete'),
+        message: row.title,
+        cancel: release,
+        primaryButton: { value: tr('cancel'), action: release },
+        secondaryButton: {
+          value: tr('delete'),
+          action: () => {
+            release();
+            if (
+              !this.mounted ||
+              this.deleting ||
+              epoch !== this.scopeEpoch ||
+              this.model !== ownerModel ||
+              !ownerModel.owns(generation, scope) ||
+              ownerModel.selected.key() !== rowKey
+            ) return;
+            void this.runDelete(ownerModel, row);
+          }
+        }
+      });
+    } catch (_) {
+      release();
+    }
+  }
+  private async runDelete(ownerModel: ClientModel, row: ResourceRow): Promise<void> {
+    const seq = ++this.deleteSeq;
+    this.deleting = true;
+    try {
+      await ownerModel.deleteResource(row);
+    } catch (_) {
+    } finally {
+      if (seq === this.deleteSeq) this.deleting = false;
+    }
   }
   @Builder editor() {
     Column({ space: Tokens.page }) {
@@ -126,7 +295,7 @@ export struct ResourcePage {
         .lineHeight(Tokens.typeLineHeightVp('secondary', this.environment.fontScale, this.isCompact()))
         .fontColor($r('app.color.persona_danger'))
         .width('100%')
-      Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('save')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('save', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('save')).bindTips(tr('save')).enabled(this.kind === 'knowledge' || this.title.trim().length > 0).onClick(() => this.save()).id('resource.save')
+      Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('save')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('save', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('save')).bindTips(tr('save')).enabled(!this.saving && (this.kind === 'knowledge' || this.title.trim().length > 0)).onClick(() => { void this.save(); }).id('resource.save')
     }.padding(Tokens.page).width('100%')
   }
   @Builder listContent() {
@@ -232,8 +401,8 @@ export struct ResourcePage {
             .placeholderFont({ size: Tokens.cappedFontVp('bodyUi', this.environment.fontScale, this.isCompact()) })
             .constraintSize({ minHeight: Tokens.inputExpanded })
             .onChange((value: string) => this.reply = value)
-            .id('inbox.reply')
-          Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('send')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('send', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('send')).bindTips(tr('send')).enabled(this.reply.trim().length > 0).onClick(() => this.confirmReply()).alignSelf(ItemAlign.End).id('inbox.send')
+            .id('resources.inbox.reply')
+          Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('send')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('send', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('send')).bindTips(tr('send')).enabled(!this.replying && this.reply.trim().length > 0).onClick(() => this.confirmReply()).alignSelf(ItemAlign.End).id('inbox.send')
         }.width('100%').padding({ left: this.resourceSidePadding(), right: this.resourceSidePadding(), top: Tokens.gap, bottom: Tokens.inset })
       }
     }.width('100%').height('100%').backgroundColor(Colors.grouped)

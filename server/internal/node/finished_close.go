@@ -213,19 +213,19 @@ func (n *Node) finishedOrcaScreen(ctx context.Context, h *orcaHost, id, pane str
 // hostAnsweredSinceLocked reports whether pane's host produced a fresh snapshot at or after since. n.mu held.
 func (n *Node) hostAnsweredSinceLocked(pane string, since time.Time) bool {
 	kind := host.ParsePane(pane).Kind
-	l, ok := n.layouts[kind]
-	return ok && !l.at.Before(since)
+	l, ok := n.hostBook.LayoutOf(kind)
+	return ok && !l.At().Before(since)
 }
 
 // inFreshLayout: pane is in the snapshot its host gave at or after since; true when that host has not answered since
 // (nothing is known about it then). n.mu held.
 func (n *Node) inFreshLayout(pane string, since time.Time) bool {
 	kind := host.ParsePane(pane).Kind
-	l, ok := n.layouts[kind]
-	if !ok || l.at.Before(since) {
+	l, ok := n.hostBook.LayoutOf(kind)
+	if !ok || l.At().Before(since) {
 		return true
 	}
-	for _, p := range l.panes {
+	for p := range l.Panes() {
 		if p.PaneID == pane {
 			return true
 		}
@@ -242,7 +242,7 @@ func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	inUse := map[string]bool{}
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		inUse[a.PaneID] = true
 	}
 	var out []finishedPane
@@ -252,14 +252,14 @@ func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string
 		default:
 			continue // other engines keep their terminals as before
 		}
-		l, ok := n.layouts[h.Kind()]
-		if !ok || l.at.Before(since) {
+		l, ok := n.hostBook.LayoutOf(h.Kind())
+		if !ok || l.At().Before(since) {
 			continue // this host did not answer this round
 		}
 		_, marks := h.(host.MetadataReporter)
 		agentDone := map[string]finishedPane{} // pane -> a finished Agent terminal
 		var roots []host.Agent
-		for _, p := range l.panes {
+		for p := range l.Panes() {
 			if p.PaneID == "" {
 				continue
 			}
@@ -269,7 +269,7 @@ func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string
 				roots = append(roots, p)
 			}
 		}
-		for _, p := range l.panes {
+		for p := range l.Panes() {
 			if c, ok := agentDone[p.PaneID]; ok && (only == "" || p.PaneID == only) {
 				out = append(out, c)
 			}
@@ -279,7 +279,7 @@ func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string
 				continue
 			}
 			alone := true
-			for _, p := range l.panes {
+			for p := range l.Panes() {
 				if p.PaneID == "" || p.PaneID == r.PaneID || p.WorkspaceID != r.WorkspaceID {
 					continue
 				}
@@ -309,7 +309,7 @@ func (n *Node) finishedAgentPaneLocked(h host.Host, p host.Agent, inUse map[stri
 		return finishedPane{}, false // not one Persona opened for an Agent
 	}
 	if bound := n.panes.Session(p.PaneID); bound != "" {
-		if a, running := n.agents[bound]; running && (a.PaneID == "" || a.PaneID == p.PaneID) {
+		if a, running := n.panes.AgentOK(bound); running && (a.PaneID == "" || a.PaneID == p.PaneID) {
 			return finishedPane{}, false
 		}
 		if id == "" || id == "agent" {
@@ -320,7 +320,7 @@ func (n *Node) finishedAgentPaneLocked(h host.Host, p host.Agent, inUse map[stri
 	}
 	otherLive := false
 	if validID(id) {
-		if a, running := n.agents[id]; running && a.PaneID != "" && a.PaneID != p.PaneID {
+		if a, running := n.panes.AgentOK(id); running && a.PaneID != "" && a.PaneID != p.PaneID {
 			otherLive = true // the session moved to another pane; watching or starting it there does not hold this old shell
 		}
 	}
@@ -491,7 +491,7 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		n.mu.Lock()
 		saved, persist, _ := n.state.updateRecordLocked(c.id, nil, func(v *sessionState) bool {
 			owner := n.panes.Session(p.PaneID)
-			if _, live := n.agents[c.id]; live || ctx.Err() != nil || !n.hostCurrent(c.h) || (owner != "" && owner != c.id) ||
+			if _, live := n.panes.AgentOK(c.id); live || ctx.Err() != nil || !n.hostCurrent(c.h) || (owner != "" && owner != c.id) ||
 				v.paneRun != st.paneRun || v.Pane != st.Pane || v.OrcaTerminal != nil || v.Incarnation != st.Incarnation || v.CreationID != st.CreationID ||
 				!v.StartedAt.Equal(st.StartedAt) || v.RanAt != st.RanAt || v.StopCause != st.StopCause || v.StopCauseAt != st.StopCauseAt {
 				return false

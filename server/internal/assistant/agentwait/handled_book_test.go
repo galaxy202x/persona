@@ -10,7 +10,7 @@ func TestHandledBookMarkRetractedAndHandoverRestoreKeepNewerTimestamp(t *testing
 	ttl := 30 * time.Minute
 
 	// Old snapshot recorded retraction at t0.
-	var oldBook HandledBook
+	var oldBook handledBook
 	oldBook.MarkRetracted("sup-1", "wake-1", t0)
 	snap, err := oldBook.HandoverSnapshot(t0.Add(5*time.Minute), ttl, 64)
 	if err != nil {
@@ -18,7 +18,7 @@ func TestHandledBookMarkRetractedAndHandoverRestoreKeepNewerTimestamp(t *testing
 	}
 
 	// Live book recorded a newer retraction for the same key at t0+25m.
-	var live HandledBook
+	var live handledBook
 	live.MarkRetracted("sup-1", "wake-1", t0.Add(25*time.Minute))
 
 	// Direct out-of-order MarkRetracted with an older timestamp must not regress the timestamp.
@@ -33,7 +33,7 @@ func TestHandledBookMarkRetractedAndHandoverRestoreKeepNewerTimestamp(t *testing
 }
 
 func TestHandledBookRetargetTodoPreservesSelfAndZeroTimestamp(t *testing.T) {
-	var b HandledBook
+	var b handledBook
 	b.RecordTodoHandled("sup-1", "todo-1", time.Time{})
 	if !b.IsTodoHandled("sup-1", "todo-1", time.Time{}) {
 		t.Fatal("expected zero-timestamp todo handled entry to be recorded")

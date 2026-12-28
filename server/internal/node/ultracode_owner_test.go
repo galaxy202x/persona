@@ -1108,8 +1108,8 @@ func TestUltracodeRetryDecidesAgainOnceItHasTheInput(t *testing.T) {
 
 // Messages sent while a start runs in the background go in after its first prompt, in the order they were sent.
 func TestSendsDuringAnAsyncStartGoInInOrder(t *testing.T) {
-	withSubmitGrace(t, 50*time.Millisecond)
 	n, f, home := herdrNode(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	f.after(func(c herdrCall) {
@@ -1160,5 +1160,38 @@ func TestSendsDuringAnAsyncStartGoInInOrder(t *testing.T) {
 	}
 	if !slices.Equal(texts, []string{"first task", "second task", "third task", "fourth task"}) {
 		t.Fatalf("order: %q", texts)
+	}
+}
+
+// When ultracode leaves the command in the box and holds the first prompt, the start echo
+// record handed to the start-echo defer must still carry empty text, not the held message.
+func TestUltracodeHoldLeavesStartEchoEmpty(t *testing.T) {
+	n, f, home := herdrNode(t)
+	var logs bytes.Buffer
+	n.logger = log.New(&logs, "", 0)
+	cwd := mkdir(t, filepath.Join(home, "project"))
+	plain, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
+	typedTxt, typedANSI := screenFixture(t, "claude-2.1.312-typed-162.txt"), screenFixture(t, "claude-2.1.312-typed-162.ansi")
+	startPane(t, f, plain, ansi)
+	f.handle("agent.prompt", func(p map[string]any) any {
+		if str(p["text"]) != ultracodeCommand(true) {
+			return map[string]any{}
+		}
+		f.setScreens("w1:p2", typedTxt, typedANSI)
+		return herdrFail{Code: "timeout", Message: "no answer from the terminal"}
+	})
+	if _, err := request(t, n, "session.start", map[string]any{
+		"cwd": cwd, "workspace_id": "w1", "prompt": "fix the build", "ultracode": true,
+		"client_msg_id": "ultra-echo-held",
+	}); err != nil {
+		t.Fatalf("the start failed: %v", err)
+	}
+	n.firstWait.Wait()
+	rec, ok := n.echoes.record(startedID(f), "ultra-echo-held")
+	if !ok {
+		t.Fatal("start echo record missing after the ultracode hold")
+	}
+	if rec.Text != "" {
+		t.Fatalf("start echo text = %q, want empty after ultracode held the prompt", rec.Text)
 	}
 }

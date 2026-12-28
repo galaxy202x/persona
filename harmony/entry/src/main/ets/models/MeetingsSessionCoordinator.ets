@@ -6,6 +6,7 @@ import {
   isMeetingsJoinSupported,
   MEETINGS_POLL_INTERVAL_MS,
   normalizeSafeExternalGrantUrl,
+  parseStrictRfc3339Ms,
   type MeetingProviderView
 } from '../core/MeetingsBooking';
 import type { ClientModel } from './ClientModel';
@@ -89,10 +90,15 @@ export class MeetingsSessionCoordinator {
     return isMeetingsJoinSupported(model.features) && this.bookings.isAvailable(model) && !this.bookings.hiddenByError;
   }
 
+  private isActiveJoinPastDeadline(): boolean {
+    const deadline = parseStrictRfc3339Ms(this.bookings.activeJoin?.giveUpAt || '');
+    return Number.isFinite(deadline) && deadline <= Date.now();
+  }
+
   private shouldPollWaitingJoin(model: ClientModel, ctx: MeetingsLifecycleContext): boolean {
     if (!this.shouldRunForegroundPoll(model, ctx)) return false;
     const join = this.bookings.activeJoin;
-    return join !== null && join.state === 'waiting' && join.joinId !== '';
+    return join !== null && join.state === 'waiting' && join.joinId !== '' && !this.isActiveJoinPastDeadline();
   }
 
   private prunePendingGrantProviders(): void {
@@ -204,7 +210,7 @@ export class MeetingsSessionCoordinator {
       }
       const pollToken = ++this.waitingPollToken;
       this.waitingPollInFlight = true;
-      void this.bookings.pollActiveJoin(model).finally(() => {
+      void this.bookings.pollActiveJoin(model, false).finally(() => {
         if (this.waitingPollToken !== pollToken) return;
         this.waitingPollInFlight = false;
         const nextCtx = getCtx();
@@ -314,8 +320,8 @@ export class MeetingsSessionCoordinator {
       }
     });
     void this.rules.refresh(model, this.rules.reconcileRequired);
-    if (this.bookings.activeJoin?.state === 'waiting') {
-      void this.bookings.pollActiveJoin(model);
+    if (this.bookings.activeJoin?.state === 'waiting' && !this.isActiveJoinPastDeadline()) {
+      void this.bookings.pollActiveJoin(model, false);
     }
     this.syncWaitingJoinPoll(model, ctxGetter);
   }

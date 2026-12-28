@@ -420,6 +420,26 @@ func (e todoStateEdit) completed() bool {
 	}
 }
 
+// cancelledFailedStart reports whether a legacy failed-start row was cancelled by its supervision review ledger
+// (done_at and start_error set, done_by empty, supervision state "cancelled", and the latest review verdict
+// "cancelled" at or after done_at; docs/assistant/todo-status-sop.md #24264).
+func (r TodoStateRow) cancelledFailedStart() (bool, error) {
+	if r.Legacy.DoneAt == nil || r.Legacy.StartError == "" || r.Legacy.DoneBy != "" || r.SupervisionState != "cancelled" {
+		return false, nil
+	}
+	if len(r.SupervisionReview) == 0 || string(r.SupervisionReview) == "null" {
+		return false, nil
+	}
+	var review struct {
+		Verdict string    `json:"verdict"`
+		At      time.Time `json:"at"`
+	}
+	if err := json.Unmarshal(r.SupervisionReview, &review); err != nil {
+		return false, err
+	}
+	return review.Verdict == "cancelled" && !review.At.IsZero() && !review.At.Before(*r.Legacy.DoneAt), nil
+}
+
 // TodoRun identifies the to-do round and execution attempt a caller observed before starting work.
 type TodoRun = assistantwire.TodoRun
 
@@ -506,27 +526,43 @@ func (d *DB) queueTodoRun(ctx context.Context, id string, restart bool, expected
 
 // linkTodoRunTx records dispatch in the same transaction as its Agent membership. handedOver takes the to-do out of
 // Someday with that write, whichever state it is in: its computer's list may have linked the Agent, and so set it to
-// running, before the hand-over did (#39661).
-func (d *DB) linkTodoRunTx(ctx context.Context, tx pgx.Tx, id, startError string, linkedAt time.Time, expected *TodoRun, creation, handedOver bool) error {
+// running, before the hand-over did (#39661). When recoverStartFailed advances start_failed -> running, it returns the
+// exact committed TodoRun so callers can bind follow-up evidence to that run epoch.
+func (d *DB) linkTodoRunTx(ctx context.Context, tx pgx.Tx, id, startError string, linkedAt time.Time, expected *TodoRun, creation, handedOver, recoverStartFailed bool) (*TodoRun, error) {
 	edit, err := readTodoStateEdit(ctx, tx, id, d.todoState)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := edit.checkRun(expected); err != nil {
-		return err
+		return nil, err
 	}
 	// Legacy creation IDs name the original direct launch and carry no epoch.
 	if creation && expected == nil && (edit.row.Legacy.ReopenedAt != nil || edit.record.RunEpoch > 1) {
-		return ErrTodoRunChanged
+		return nil, ErrTodoRunChanged
 	}
 	if !edit.completed() && startError == "" {
 		var change TodoStateRecord
+		var recovered bool
+		legacy := edit.row.Legacy
+		legacy.UpdatedAt = linkedAt
 		switch edit.record.ExecutionState {
 		case "idle", "queued":
 			change.ExecutionState = "running"
+		case "start_failed":
+			if recoverStartFailed {
+				cancelled, err := edit.row.cancelledFailedStart()
+				if err != nil {
+					return nil, err
+				}
+				if !cancelled {
+					recovered = true
+					change.ExecutionState = "running"
+					cleared := TodoRow{SomedayUntil: legacy.SomedayUntil, SeenAt: legacy.SeenAt, ReopenedAt: legacy.ReopenedAt, AutoSeenUndone: legacy.AutoSeenUndone}
+					cleared.ClearStartFailure(linkedAt)
+					legacy = legacyTodo(&cleared)
+				}
+			}
 		}
-		legacy := edit.row.Legacy
-		legacy.UpdatedAt = linkedAt
 		putOff := handedOver && legacy.SomedayUntil != nil
 		if putOff {
 			legacy.SomedayUntil = nil
@@ -535,11 +571,17 @@ func (d *DB) linkTodoRunTx(ctx context.Context, tx pgx.Tx, id, startError string
 			}
 		}
 		if change.ExecutionState != "" || putOff {
-			return edit.write(ctx, tx, change, edit.record.AskID, TodoStateProjection{Todo: legacy})
+			if err := edit.write(ctx, tx, change, edit.record.AskID, TodoStateProjection{Todo: legacy}); err != nil {
+				return nil, err
+			}
+			if recovered {
+				return &TodoRun{ReopenEpoch: edit.record.ReopenEpoch, RunEpoch: edit.record.RunEpoch}, nil
+			}
+			return nil, nil
 		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE `+todosTable+` SET updated_at = $2 WHERE id = $1`, id, linkedAt)
-	return err
+	return nil, err
 }
 
 // StartTodoWork records a linked Agent resuming an open, idle todo. A queued launch advances when its Agent links.

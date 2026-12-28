@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -110,6 +112,9 @@ func (s *site) fetch(ctx context.Context, path string) ([]byte, error) {
 	req.Header.Set("Accept", "application/json")
 	res, err := s.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return nil, requestError(err)
 	}
 	defer res.Body.Close()
@@ -133,6 +138,55 @@ func (s *site) fetch(ctx context.Context, path string) ([]byte, error) {
 	return body, nil
 }
 
+var authHeaderSecretRe = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s"'` + "`" + `,;)\]]+`)
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+func scrubTransportText(text string) string {
+	if strings.Contains(text, "://") && strings.Contains(text, "@") {
+		var out strings.Builder
+		out.Grow(len(text))
+		for i := 0; i < len(text); {
+			idx := strings.Index(text[i:], "://")
+			if idx < 0 {
+				out.WriteString(text[i:])
+				break
+			}
+			authStart := i + idx + 3
+			out.WriteString(text[i:authStart])
+			rest := text[authStart:]
+			// Stop only at RFC 3986 authority delimiters (/, ?, #), whitespace,
+			// backslashes, double quotes, and angle brackets so valid userinfo
+			// punctuation such as ', (, ), [, ] before '@' is still redacted.
+			end := strings.IndexAny(rest, "/?#\\ \t\r\n\v\f\"<>")
+			if end < 0 {
+				end = len(rest)
+			}
+			// Preserve an immediately following "scheme://" when two URLs are
+			// separated only by punctuation (e.g. a comma) without whitespace.
+			if end > 0 && end < len(rest) && rest[end-1] == ':' && strings.HasPrefix(rest[end:], "//") {
+				end--
+			}
+			authority := rest[:end]
+			if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+				out.WriteString("[redacted]@")
+				out.WriteString(authority[at+1:])
+				i = authStart + end
+			} else {
+				i = authStart
+			}
+		}
+		text = out.String()
+	}
+	return authHeaderSecretRe.ReplaceAllString(text, "${1} [redacted]")
+}
+
 // requestError says a failed request in words: too slow, the caller gone, or no way there.
 func requestError(err error) error {
 	var neterr net.Error
@@ -142,7 +196,7 @@ func requestError(err error) error {
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &neterr) && neterr.Timeout():
 		return errSlow
 	}
-	return fmt.Errorf("cannot reach Hacker News: %w", err)
+	return &redactedError{msg: "cannot reach Hacker News: " + scrubTransportText(err.Error()), err: err}
 }
 
 func (s *site) lookup(path string) (cached, bool) {

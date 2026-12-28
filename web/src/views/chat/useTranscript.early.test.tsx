@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { currentLanguage } from "../../i18n";
 import { credentialOwner, sessionPath, setToken } from "../../lib/api";
 import { PAGE, prefetchSessionItems, startEarlyReads, takeEarlyAssistant, takeEarlyItems } from "../../lib/early-reads";
-import { clearMemoryPages, feedCacheScope, readMemoryPage, writeFeedCache } from "../../lib/feed-cache";
+import { clearMemoryPages, feedCacheRunner, feedCacheScope, type FeedCache, readMemoryPage, writeFeedCache } from "../../lib/feed-cache";
 import type { listenSession } from "../../lib/store";
 import type { Item, ItemsPage } from "../../lib/types";
 import { ITEMS_AUTO_RETRY_DELAYS_MS, resetStalePullsForTests, useTranscript, type Transcript, type TranscriptTimelineRead } from "./useTranscript";
@@ -91,6 +91,59 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+function holdSavedPage() {
+  vi.stubGlobal("indexedDB", {});
+  let finish!: (page: FeedCache | null) => void;
+  const pending = new Promise<FeedCache | null>((resolve) => { finish = resolve; });
+  const run = vi.spyOn(feedCacheRunner, "run").mockImplementation((op) => op === 5 ? pending : undefined);
+  return { run, finish };
+}
+
+it.each(["v1", "different"])("paints a ready transcript before IndexedDB and joins only matching older history (%s)", async (history) => {
+  const { run, finish } = holdSavedPage();
+  fetcher.mockResolvedValueOnce(Response.json({ ...earlyPage, items: [item("newest", 2)], to_seq: 2, has_more: true }));
+  prefetchSessionItems("m", "main");
+  await render();
+  expect(run.mock.calls.filter(([op]) => op === 5)).toHaveLength(1);
+  expect(shown.items.map((row) => row.id)).toEqual(["newest"]);
+  expect(shown.loading).toBe(false);
+  await act(async () => finish({
+    machineID: "m", sessionID: "main", history, whole: true, hasMore: false,
+    items: [item("older", 1), item("old-copy", 2)], coveredSeq: 2,
+  }));
+  expect(shown.items.map((row) => row.id)).toEqual(history === "v1" ? ["older", "newest"] : ["newest"]);
+  expect(requestedItems()).toEqual([pageURL]);
+});
+
+it.each([true, false])("only fast-tracks an offline page if there is no database (empty %s)", async (empty) => {
+  const { finish } = holdSavedPage();
+  vi.stubGlobal("indexedDB", { databases: async () => empty ? [] : [{ name: "persona-feed-cache" }] });
+  fetcher.mockResolvedValueOnce(Response.json({ ...earlyPage, partial: true, fallback: true }));
+  prefetchSessionItems("m", "main");
+  await render();
+  expect(shown.items.map((row) => row.id)).toEqual(empty ? ["early"] : []);
+  await act(async () => finish(null));
+  expect(shown.items.map((row) => row.id)).toEqual(["early"]);
+  expect(shown.notLive).toBe(true);
+  expect(requestedItems()).toEqual([pageURL]);
+});
+
+it("still shows IndexedDB first when the prefetched transcript is slow", async () => {
+  const { finish } = holdSavedPage();
+  const pending = deferredResponse();
+  fetcher.mockReturnValueOnce(pending.promise);
+  prefetchSessionItems("m", "main");
+  await render();
+  await act(async () => finish({
+    machineID: "m", sessionID: "main", history: "v1", whole: true, hasMore: false,
+    items: [item("cached", 1)], coveredSeq: 1,
+  }));
+  expect(shown.items.map((row) => row.id)).toEqual(["cached"]);
+  await act(async () => pending.resolve(Response.json({ ...earlyPage, items: [item("cached", 1), item("next", 2)], to_seq: 2 })));
+  expect(shown.items.map((row) => row.id)).toEqual(["cached", "next"]);
+  expect(requestedItems()).toEqual([pageURL]);
 });
 
 it("uses the early page once, notifies the first-screen callbacks, and subscribes from its cursor", async () => {

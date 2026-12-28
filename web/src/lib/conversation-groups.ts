@@ -74,11 +74,16 @@ export function tagGroupFoldKey(tag: string): string {
   return `tag-group:${encodeURIComponent(tag)}`;
 }
 
+/** Collision-free `data-arrange-group*` token for the sidebar's top Pinned quick group (outside trimmed tag space). */
+export const PINNED_DROP_TARGET = " pinned";
+
 // Display only. Neither an in-flight write nor its cleanup patches the assistant body used by ETag/304 and offline caches.
 export interface GroupPreview {
   profile?: AssistantInfo;
   groups?: ConversationGroup[];
   tags: ReadonlyMap<string, string[]>;
+  /** Conversation IDs optimistically moving out of Pinned into a sidebar tag group while the write is in flight. */
+  unpinnedIds?: ReadonlySet<string>;
 }
 export interface GroupTagChange { id: string; tags: string[] }
 const empty: GroupPreview = { tags: new Map() };
@@ -145,8 +150,18 @@ export function clearGroupPreview() {
 }
 
 /** Only one group write is displayed per profile. Its cleanup must never clear a replacement operation's preview. */
-export function previewGroupWrite(profile: AssistantInfo, groups: ConversationGroup[] | undefined, rows: readonly GroupTagChange[]) {
-  const own: GroupPreview = { profile, groups, tags: new Map(rows.map(({ id, tags }) => [id, tags])) };
+export function previewGroupWrite(
+  profile: AssistantInfo,
+  groups: ConversationGroup[] | undefined,
+  rows: readonly GroupTagChange[],
+  unpinnedIds?: readonly string[],
+) {
+  const own: GroupPreview = {
+    profile,
+    groups,
+    tags: new Map(rows.map(({ id, tags }) => [id, tags])),
+    ...(unpinnedIds && unpinnedIds.length > 0 ? { unpinnedIds: new Set(unpinnedIds) } : {}),
+  };
   publish(own);
   return () => { if (preview === own) publish(empty); };
 }

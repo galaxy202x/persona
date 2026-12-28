@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -338,7 +339,7 @@ func (n *Node) modesOf(id string) (mode, effort string) {
 		}
 	}
 	n.mu.Lock()
-	a := n.agents[id]
+	a := n.panes.Agent(id)
 	n.mu.Unlock()
 	if a.Agent == "claude" && a.PaneID != "" {
 		confirmed, at := n.switches().EffortSnapshot(id, a.PaneID)
@@ -360,7 +361,7 @@ func (n *Node) setModes(ctx context.Context, id, mode, effort string) error {
 func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending, changed *bool, appliedKind *string) error {
 	return n.updateModesWithInput(ctx, id, mode, effort, pending, changed, appliedKind, nil)
 }
-func (n *Node) updateModesWithInput(ctx context.Context, id, mode, effort string, pending, changed *bool, appliedKind *string, queued *queuedModel) error {
+func (n *Node) updateModesWithInput(ctx context.Context, id, mode, effort string, pending, changed *bool, appliedKind *string, queued *recordwire.QueuedModel) error {
 	var q any
 	if queued != nil {
 		q = queued
@@ -649,7 +650,7 @@ func (d updateDeps) InputTurn(ctx context.Context, id string) (func(), error) {
 func (d updateDeps) TakeModesInput(id string) func() { return d.n.switches().modesInput.Take(id) }
 func (d updateDeps) DriveModes(id string) func()     { return d.n.driveModes(id) }
 func (d updateDeps) TuiSetMode(ctx context.Context, id, pane, mode string) (bool, error) {
-	return d.n.tuiSetMode(ctx, id, pane, mode)
+	return d.n.terminalEdits().DriveMode(ctx, modesPaneDriver{d.n}, id, pane, mode)
 }
 func (d updateDeps) ModesOf(id string) (string, string) { return d.n.modesOf(id) }
 func (d updateDeps) PreservePlanThen(id, prevMode, newMode string) {
@@ -657,7 +658,7 @@ func (d updateDeps) PreservePlanThen(id, prevMode, newMode string) {
 }
 func (d updateDeps) FollowResumeMode(id, mode string) { d.n.followClaudeResumeMode(id, mode, true) }
 func (d updateDeps) QueuedModelInputReady(ctx context.Context, id, pane string, queued any) error {
-	_, err := d.n.terminalEdits().InputReady(ctx, id, pane, queued.(*queuedModel))
+	_, err := d.n.terminalEdits().InputReady(ctx, id, pane, queued.(*recordwire.QueuedModel))
 	return err
 }
 func (d updateDeps) OutsideStatus(id string) (string, bool) {
@@ -919,9 +920,6 @@ func (n *Node) noPaneForModes(id string) error {
 	return refusal(proto.CodeModesNotRunning, i18n.T(i18n.Default, "rpc-errors.modes_not_running"), nil)
 }
 func tuiMode(screen string) string { return modelpool.TuiMode(screen) }
-func (n *Node) tuiSetMode(ctx context.Context, id, pane, mode string) (bool, error) {
-	return modelpool.DriveTuiMode(ctx, modesPaneDriver{n}, id, pane, mode)
-}
 
 type boxState struct {
 	text           string // the box's text as shown ("" for none)
@@ -946,7 +944,7 @@ func (n *Node) claudeBox(ctx context.Context, pane string, probe bool) (boxState
 	if modelpool.TuiPromptEmpty(plain) {
 		return boxState{text: text}, nil
 	}
-	if !probe {
+	if !probe || !n.plainScreen(pane) { // a herdr box is probed for a message only (checkPaneReady)
 		return boxState{text: text, draft: true, plain: true}, nil
 	}
 	b, _ := n.probedBox(ctx, pane, text)

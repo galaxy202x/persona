@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => {
     outboxKey: vi.fn((mid: string, sid: string) => `${mid}/${sid}`),
     useMessageFeedback: vi.fn((): SendFeedback | undefined => "sending"),
     useStore: vi.fn(() => false),
+    subscribe: vi.fn((_listener: () => void) => () => {}),
+    getState: vi.fn((): { conn: string; machines: unknown[] } => ({ conn: "online", machines: [] })),
     restoreQueued: vi.fn(async () => {}),
     toast: vi.fn(),
   };
@@ -44,8 +46,8 @@ vi.mock("../../lib/message-send", () => ({
 vi.mock("../../lib/store", () => ({
   useStore: mocks.useStore,
   // the default panel's photos ask whether the hub and the computer are reachable (ChatPicture.tsx)
-  subscribe: () => () => {},
-  getState: () => ({ conn: "online", machines: [] }),
+  subscribe: mocks.subscribe,
+  getState: mocks.getState,
 }));
 vi.mock("./queue-restore", () => ({
   restoreQueued: mocks.restoreQueued,
@@ -112,6 +114,8 @@ beforeEach(() => {
   mocks.inSendOrder.mockImplementation((_key: string, fn: () => Promise<unknown>) => fn());
   mocks.useMessageFeedback.mockReturnValue("sending");
   mocks.useStore.mockReturnValue(false);
+  mocks.subscribe.mockImplementation(() => () => {});
+  mocks.getState.mockReturnValue({ conn: "online", machines: [] });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -573,6 +577,56 @@ describe("QueueStrip and QueuePanel with controlled props", () => {
     expect(onEditQueue).not.toHaveBeenCalled();
     expect(within(0, "[data-queue-delete]").hasAttribute("disabled")).toBe(false);
     expectNoDefaultSingletons();
+  });
+
+  it("reads the live connection when offline turns uncontrolled and unsubscribes on unmount", async () => {
+    const listeners = new Set<() => void>();
+    const unsubscribe = vi.fn();
+    mocks.subscribe.mockImplementation((listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        unsubscribe();
+      };
+    });
+    mocks.getState.mockReturnValue({ conn: "offline", machines: [] });
+    const session = makeSession("host-a", "s-offline", []);
+    const entry = { id: "local-offline", raw: "Queued row", posting: false, queued: true };
+    const props = (offline?: boolean): QueuePanelProps => ({
+      session, draftKey: "draft-offline", canEdit: true, optimistic: [entry], offline,
+    });
+
+    await renderPanel(props(false));
+    expect(host.querySelector("[data-send-now]")).not.toBeNull();
+    expect(mocks.subscribe).not.toHaveBeenCalled();
+    expect(mocks.getState).not.toHaveBeenCalled();
+
+    // The same mounted instance switches to the default store: the first render reads the live store snapshot.
+    await renderPanel(props(undefined));
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(1);
+
+    // The store turns online: the subscribed panel follows.
+    mocks.getState.mockReturnValue({ conn: "online", machines: [] });
+    await act(async () => { for (const listener of [...listeners]) listener(); });
+    expect(host.querySelector("[data-send-now]")).not.toBeNull();
+
+    // Back to a controlled state on the same instance: the subscription is dropped and the controlled value wins.
+    mocks.getState.mockReturnValue({ conn: "offline", machines: [] });
+    await renderPanel(props(false));
+    expect(host.querySelector("[data-send-now]")).not.toBeNull();
+    expect(listeners.size).toBe(0);
+    await renderPanel(props(true));
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+
+    // Uncontrolled again, then unmount: the store listener is removed.
+    await renderPanel(props(undefined));
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    expect(listeners.size).toBe(1);
+    act(() => root.unmount());
+    expect(listeners.size).toBe(0);
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
   });
 });
 

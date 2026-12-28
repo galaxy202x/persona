@@ -25,7 +25,7 @@ import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { ClientModel } from '../models/ClientModel';
 import { SessionWorkspace, WorkspaceEntry } from '../models/SessionWorkspace';
-import { Wire } from '../models/Wire';
+import { ResourceRow, Wire } from '../models/Wire';
 import { toastCenter } from '../models/ToastCenter';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
@@ -39,6 +39,7 @@ export struct FileInfoSheet {
   @Require @Param model: ClientModel;
   @Require @Param workspace: SessionWorkspace;
   @Require @Param entry: WorkspaceEntry;
+  @Param row: ResourceRow | undefined = undefined;
   @Event onGoToRealLocation: (path: string, isDirectory: boolean) => void = (_path: string, _isDir: boolean) => {};
   @Event onClose: () => void = () => {};
 
@@ -50,30 +51,87 @@ export struct FileInfoSheet {
   @Local private draftMode: number = 0;
   @Local private hasMode: boolean = false;
   @Local private savingMode: boolean = false;
-  @Local private mounted: boolean = true;
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private paneWidth: number = 0;
+  private mounted: boolean = false;
+  private contextSeq: number = 0;
+  private loadSeq: number = 0;
+  private saveSeq: number = 0;
+  private boundContextKey: string = '';
 
   @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.boundContextKey = this.contextKey();
     void this.loadInfo();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.contextSeq++;
+    this.loadSeq++;
+    this.saveSeq++;
     this.loading = false;
     this.savingMode = false;
   }
 
+  private contextKey(): string {
+    const rowKey = this.row ? this.row.key() : '';
+    return JSON.stringify([this.model.scope(), this.workspace.currentMachineId(), rowKey, this.entry.path]);
+  }
+
+  private resetContextState(): void {
+    this.contextSeq++;
+    this.loadSeq++;
+    this.saveSeq++;
+    this.info = undefined;
+    this.error = '';
+    this.editingPermissions = false;
+    this.originalMode = 0;
+    this.draftMode = 0;
+    this.hasMode = false;
+    this.loading = false;
+    this.savingMode = false;
+  }
+
+  @Monitor('model', 'model.connected', 'model.profile', 'model.selected', 'workspace', 'workspace.cwd', 'entry', 'row')
+  onContextChanged(): void {
+    const nextKey = this.contextKey();
+    if (nextKey !== this.boundContextKey) {
+      this.boundContextKey = nextKey;
+      this.resetContextState();
+    }
+    if (!this.mounted) {
+      return;
+    }
+    void this.loadInfo();
+  }
+
   private async loadInfo(): Promise<void> {
+    if (!this.mounted) return;
+    const owner = this.model;
+    const ws = this.workspace;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const machineId = ws.currentMachineId();
     const targetPath = this.entry.path;
+    const ctxSeq = this.contextSeq;
+    const seq = ++this.loadSeq;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      seq === this.loadSeq &&
+      ctxSeq === this.contextSeq &&
+      owner === this.model &&
+      ws === this.workspace &&
+      owner.owns(generation, scope) &&
+      ws.currentMachineId() === machineId &&
+      this.entry.path === targetPath;
     this.loading = true;
     this.error = '';
     try {
-      const data = await this.workspace.statFileInfo(targetPath);
-      if (!this.mounted || this.entry.path !== targetPath) return;
+      const data = await ws.statFileInfo(targetPath);
+      if (!isCurrent()) return;
       this.info = data;
       if (data && data.mode !== undefined) {
         this.hasMode = true;
@@ -83,11 +141,11 @@ export struct FileInfoSheet {
         this.hasMode = false;
       }
     } catch (err) {
-      if (!this.mounted || this.entry.path !== targetPath) return;
+      if (!isCurrent()) return;
       const msg = err instanceof Error ? err.message : 'failed';
       this.error = trError(msg);
     } finally {
-      if (this.mounted && this.entry.path === targetPath) {
+      if (seq === this.loadSeq) {
         this.loading = false;
       }
     }
@@ -112,10 +170,12 @@ export struct FileInfoSheet {
 
   private canEditPermissions(): boolean {
     if (!this.model.connected) return false;
-    const selectedData = this.model.selected.data();
-    if (Wire.bool(selectedData, 'read_only', Wire.bool(selectedData, 'readonly')) || Wire.text(selectedData, 'read_only_reason')) {
+    const ownerRow = this.workspace.boundRow();
+    const selectedData = ownerRow ? ownerRow.data() : undefined;
+    if (!selectedData || Wire.bool(selectedData, 'read_only', Wire.bool(selectedData, 'readonly')) || Wire.text(selectedData, 'read_only_reason')) {
       return false;
     }
+    if (!this.workspace.canChmodFiles()) return false;
     if (this.isWindows()) return false;
     if (this.info?.symlink || this.entry.symlink) return false;
     const features = this.model.features;
@@ -157,28 +217,75 @@ export struct FileInfoSheet {
   }
 
   private confirmPermissionSave(): void {
-    if (!this.hasMode || this.originalMode === this.draftMode || this.savingMode) return;
+    if (!this.mounted || !this.editingPermissions || !this.hasMode || this.originalMode === this.draftMode || this.savingMode || !this.canEditPermissions()) return;
+    const owner = this.model;
+    const ws = this.workspace;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const machineId = ws.currentMachineId();
+    const targetPath = this.entry.path;
+    const expectedOriginal = this.originalMode;
+    const targetMode = this.draftMode & 0o777;
+    const ctxSeq = this.contextSeq;
+    const svSeq = this.saveSeq;
     const labels = this.permissionLabels();
-    const diffWords = modeChangeSummaryWords(this.originalMode, this.draftMode, labels);
-    const codeTransition = `${symbolicPermissions(this.originalMode)} (${octalPermissions(this.originalMode)}) → ${symbolicPermissions(this.draftMode)} (${octalPermissions(this.draftMode)})`;
+    const diffWords = modeChangeSummaryWords(expectedOriginal, targetMode, labels);
+    const codeTransition = `${symbolicPermissions(expectedOriginal)} (${octalPermissions(expectedOriginal)}) → ${symbolicPermissions(targetMode)} (${octalPermissions(targetMode)})`;
     this.getUIContext().showAlertDialog({
       title: tr('file_perm_confirm_title').replace('{name}', this.entry.name),
       message: `${diffWords}\n${codeTransition}`,
       primaryButton: { value: tr('cancel'), action: () => {} },
       secondaryButton: {
         value: tr('file_perm_confirm_action'),
-        action: () => { void this.savePermissions(); }
+        action: () => {
+          if (
+            !this.mounted ||
+            this.savingMode ||
+            !this.editingPermissions ||
+            ctxSeq !== this.contextSeq ||
+            svSeq !== this.saveSeq ||
+            owner !== this.model ||
+            ws !== this.workspace ||
+            !owner.owns(generation, scope) ||
+            ws.currentMachineId() !== machineId ||
+            this.entry.path !== targetPath ||
+            this.originalMode !== expectedOriginal ||
+            (this.draftMode & 0o777) !== targetMode ||
+            !this.canEditPermissions()
+          ) {
+            return;
+          }
+          void this.savePermissions(targetPath, targetMode, owner, ws, generation, scope, machineId, ctxSeq);
+        }
       }
     });
   }
 
-  private async savePermissions(): Promise<void> {
-    if (this.savingMode) return;
-    const targetPath = this.entry.path;
+  private async savePermissions(
+    targetPath: string,
+    targetMode: number,
+    owner: ClientModel,
+    ws: SessionWorkspace,
+    generation: number,
+    scope: string,
+    machineId: string,
+    ctxSeq: number
+  ): Promise<void> {
+    if (!this.mounted || this.savingMode || !this.canEditPermissions()) return;
+    const seq = ++this.saveSeq;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      seq === this.saveSeq &&
+      ctxSeq === this.contextSeq &&
+      owner === this.model &&
+      ws === this.workspace &&
+      owner.owns(generation, scope) &&
+      ws.currentMachineId() === machineId &&
+      this.entry.path === targetPath;
     this.savingMode = true;
     try {
-      const updated = await this.workspace.chmodFile(targetPath, this.draftMode);
-      if (!this.mounted || this.entry.path !== targetPath) return;
+      const updated = await ws.chmodFile(targetPath, targetMode);
+      if (!isCurrent()) return;
       this.originalMode = updated & 0o777;
       this.draftMode = updated & 0o777;
       this.editingPermissions = false;
@@ -186,11 +293,11 @@ export struct FileInfoSheet {
       toastCenter.success(tr('file_perm_changed_toast'));
       await this.loadInfo();
     } catch (err) {
-      if (!this.mounted || this.entry.path !== targetPath) return;
+      if (!isCurrent()) return;
       Haptics.error();
       toastCenter.error(trError(err instanceof Error ? err.message : 'failed'));
     } finally {
-      if (this.mounted && this.entry.path === targetPath) {
+      if (seq === this.saveSeq) {
         this.savingMode = false;
       }
     }
@@ -243,6 +350,7 @@ export struct FileInfoSheet {
     .accessibilityText(label)
     .accessibilitySelected(active)
     .onClick(() => {
+      if (this.savingMode) return;
       Haptics.selection();
       this.draftMode = togglePermissionMatrixBit(this.draftMode, row, col, !active);
     })

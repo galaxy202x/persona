@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/hub/federation"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 
 	"github.com/coder/websocket"
 
@@ -36,7 +37,7 @@ const nodeUpgrade = compat.NodeUpgrade
 const nodeOpenWait = time.Minute
 
 // openThroughHub opens a stream to the node of machine mid in hub's hub.json, through that hub.
-func (h *Hub) openThroughHub(ctx context.Context, hub, mid string) (*nodePipe, error) {
+func (h *Hub) openThroughHub(ctx context.Context, hub, mid string) (*federation.NodePipe, error) {
 	l := h.peerComponent().NextLink(hub)
 	if l == nil || l.Transport == nil {
 		return nil, i18n.Err("hub-peer_node.unreachable", i18n.Args{"name": h.hubNameOf(hub)})
@@ -49,7 +50,7 @@ func (h *Hub) openThroughHub(ctx context.Context, hub, mid string) (*nodePipe, e
 	req.Header.Set("Upgrade", nodeUpgrade)
 	compat.SetHeader(req.Header, hdrPeerNode, hub+"/"+mid)
 	compat.SetHeader(req.Header, hdrPeerFrom, h.hubID())
-	compat.SetHeader(req.Header, hdrPeerTTL, itoa(meshTTL))
+	compat.SetHeader(req.Header, hdrPeerTTL, strconv.Itoa(federation.MeshTTL))
 	client := &http.Client{Transport: l.Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -74,7 +75,7 @@ func (h *Hub) openThroughHub(ctx context.Context, hub, mid string) (*nodePipe, e
 		return nil, errors.New("the stream through the member is not writable")
 	}
 	var once sync.Once
-	return &nodePipe{R: rwc, W: rwc, Close: func() { once.Do(func() { _ = rwc.Close() }) }}, nil
+	return &federation.NodePipe{R: rwc, W: rwc, Close: func() { once.Do(func() { _ = rwc.Close() }) }}, nil
 }
 
 // serveNodeOpen is a member opening a stream to one of its computers for its center: the manager opens it the way
@@ -84,7 +85,7 @@ func (h *Hub) serveNodeOpen(w http.ResponseWriter, r *http.Request, from, mid st
 		writeErr(w, http.StatusBadRequest, errors.New("a node stream is an upgrade"))
 		return
 	}
-	if !h.isMember() || from == "" || from != h.centerID() {
+	if !h.peerComponent().IsMember() || from == "" || from != h.peerComponent().CenterID() {
 		writeErr(w, http.StatusForbidden, i18n.Err("hub-peer_node.center_only"))
 		return
 	}
@@ -126,7 +127,7 @@ func (h *Hub) serveNodeOpen(w http.ResponseWriter, r *http.Request, from, mid st
 	octx, ocancel := context.WithCancel(context.Background())
 	defer ocancel()
 	nc := websocket.NetConn(octx, taken.conn, websocket.MessageBinary)
-	pipe := &nodePipe{R: nc, W: nc, Close: func() { _ = nc.Close() }}
+	pipe := &federation.NodePipe{R: nc, W: nc, Close: func() { _ = nc.Close() }}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		pipe.Close()
@@ -148,10 +149,7 @@ func (h *Hub) serveNodeOpen(w http.ResponseWriter, r *http.Request, from, mid st
 	h.logf("[%s] stream to the node for the center closed", mid)
 }
 
-// nodePipe is the byte stream shape shared with the federation tunnel core.
-type nodePipe = federation.NodePipe
-
 // joinNode copies between the center's stream and the node until either ends.
-func joinNode(conn net.Conn, buf *bufio.ReadWriter, pipe *nodePipe) {
+func joinNode(conn net.Conn, buf *bufio.ReadWriter, pipe *federation.NodePipe) {
 	federation.JoinNode(conn, buf, pipe)
 }

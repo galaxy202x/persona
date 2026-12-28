@@ -1,4 +1,5 @@
 import Foundation
+import PersonaKit
 import PersonaModuleAPI
 import PersonaWire
 import Testing
@@ -715,6 +716,16 @@ struct Phase4ABackgroundFoldTests {
         #expect(!ChatView.autoOlderFillAllowed(used: ChatView.autoOlderPageLimit, hasMore: true, loading: false))
         #expect(!ChatView.autoOlderFillAllowed(used: 0, hasMore: true, loading: true))
         #expect(!ChatView.autoOlderFillAllowed(used: 0, hasMore: false, loading: false))
+
+        let fold = backgroundFold(1, through: 8, rounds: 3, categories: [FoldCategoryCount(kind: "supervision", count: 3)])
+        let group = ChatLine.backgroundGroup(
+            id: fold.id,
+            members: [.serverFold(fold)],
+            live: false,
+            summary: BackgroundFoldSummary.make(members: [.serverFold(fold)], live: false)
+        )
+        #expect(ChatView.olderPageTurns(for: [.day(.now), group]) == ChatOlderPagingBudget.foldedBackgroundTurns)
+        #expect(ChatView.olderPageTurns(for: [.day(.now), .row(.user(item(1, role: "user", text: "Hello")))]) == ChatOlderPagingBudget.defaultTurns)
     }
 
     // MARK: 4. Regression fixes for unified background fold state and targets

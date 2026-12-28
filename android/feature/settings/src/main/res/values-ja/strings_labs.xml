@@ -10,8 +10,8 @@
     <string name="settings_labs_terminal_native_vt_subtitle">デフォルトでオフです。オンにすると、このデバイスで実行中のターミナルの出力を新しい方式で描画します。次にターミナルの画面全体が更新されたとき、または開き直したときに反映されます。いつでもオフにして従来の描画方式に戻せます。</string>
     <string name="settings_labs_timeline_highlights_title">会話のタイムラインに重要な返信を表示</string>
     <string name="settings_labs_timeline_highlights_subtitle">デフォルトでオフです。要対応、エラー、お気に入り、確認済み、成果物のあるやり取りを強調表示します。いつでもオフにでき、履歴には影響しません。</string>
-    <string name="settings_labs_agents_highlights_title">Agents おすすめタブ</string>
-    <string name="settings_labs_agents_highlights_subtitle">デフォルトでオフです。エージェント一覧の先頭に「おすすめ」タブを追加し、要対応・最近の活動・ピン留め・進行中の作業で並べ替えます。いつでもオフにして隠せます。</string>
+    <string name="settings_labs_agents_highlights_title">Agents のおすすめ</string>
+    <string name="settings_labs_agents_highlights_subtitle">オンにすると、Agents のグループ分けメニューで「おすすめ」を選べます。現在のアシスタントで対応が必要なセッション、ピン留めした作業、進行中の作業、最近見たセッションが表示されます。オフにすると元のグループ分けに戻ります。</string>
     <string name="settings_labs_unsupported">この設定を変更するには、アシスタントを更新してください。</string>
     <string name="settings_labs_saved">保存しました。変更はこのアシスタントにすぐ反映されます。</string>
     <string name="settings_labs_conflict">この設定は別のデバイスで変更されました。Hub の最新状態を表示しています。</string>

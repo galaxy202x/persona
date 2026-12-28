@@ -428,6 +428,7 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 	strictQueried := 0
 	allStrict := p.Strict
 	var committedToSeq *int
+	var latestTurnOrigin *proto.TurnOrigin
 	coveragePartial := false
 	payloadIncomplete := false
 	for index, seg := range segs {
@@ -600,6 +601,14 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 				}
 				end = max(end, segEnd)
 			}
+			if index == 0 && inner == 0 && !forward && p.Turns > 0 && (p.Before == nil || *p.Before <= 0) &&
+				source.TurnOrigin != nil && source.TurnOrigin.Complete && !source.Partial && !source.Fallback {
+				projectedOrigin, oerr := projectTurnOrigin(seg, source.TurnOrigin, c, agyHandoff, floor)
+				if oerr != nil {
+					return page, oerr
+				}
+				latestTurnOrigin = projectedOrigin
+			}
 			page.Partial = page.Partial || source.Partial
 			page.Fallback = page.Fallback || source.Fallback
 			coveragePartial = coveragePartial || source.Fallback || (source.Partial && (!segMeta.observed || segMeta.coveragePartial))
@@ -694,6 +703,9 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 	logicalCoverageGap := !logread.Covers(coverage, from, to)
 	page.Partial = page.Partial || logicalCoverageGap
 	coveragePartial = coveragePartial || logicalCoverageGap
+	if latestTurnOrigin != nil && !page.Partial && !page.Fallback {
+		page.TurnOrigin = latestTurnOrigin
+	}
 	if forward {
 		page.MoreAfter = moreSource || to < end
 	} else {

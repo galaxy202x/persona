@@ -515,9 +515,8 @@ func testReusedWritableTaskKeepsApproval(t *testing.T, report bool) {
 				oldPlan := readonlyFeedPlan(t, s, "reuse-chat")
 				waitFor(t, "readonly task dispatch", func() bool {
 					cur, _ := s.todoNow(todo.ID)
-					s.tasks.mu.Lock()
-					defer s.tasks.mu.Unlock()
-					return len(cur.Agents) == 1 && !s.tasks.reusing[todo.ID]
+					held, busy := s.tasks.starts.TakeoverStatus(todo.ID)
+					return len(cur.Agents) == 1 && !held && !busy
 				})
 				cur, _ := s.todoNow(todo.ID)
 				oldAgent := cur.Agents[0]
@@ -1031,4 +1030,52 @@ func TestReadonlyTaskPlanCursorByRuntimeWithDefaultClaudeChannel(t *testing.T) {
 			t.Fatalf("read-only cursor start = %v, want launcher=cursor permission_mode=plan", f.starts)
 		}
 	})
+}
+
+// Manual retry must not adopt a self-reported writable session of an enforced read-only start
+// (node observedFor modes): default is reclaimable, and prompt-only read-only tasks launch in the
+// launcher's usual mode, so their bypassPermissions session is adopted.
+func TestManualRetryReadOnlyAdoptionMode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		prompt  bool
+		refused bool
+	}{
+		{name: "enforced bypass refused", mode: proto.ModeBypass, refused: true},
+		{name: "enforced default adopted", mode: proto.ModeDefault},
+		{name: "prompt-only bypass adopted", mode: proto.ModeBypass, prompt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := failedStartReviewService(t, false)
+			const id = "todo_ro_retry"
+			task := PlanTask{TodoID: id, Readonly: true, Permission: proto.ModePlan, Capability: "readonly"}
+			if tc.prompt {
+				setSettings(t, s, func(v *Settings) { v.ReadonlyMode = readonlyPrompt })
+				task.Permission, task.Resolved = proto.ModeDefault, &assistantwire.ResolvedLaunchWire{
+					Runtime: "claude", Capability: "readonly", ReadonlyMode: readonlyPrompt}
+			}
+			putFailedStart(t, s, task)
+			now := time.Now().UTC()
+			sess := proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/shared-repo",
+				Status: proto.StatusWorking, State: proto.StateWorking, PermissionMode: tc.mode, UpdatedAt: now}
+			sess.SetCreationID(id)
+			f.setSessions("box", sess)
+
+			before := startCount(f)
+			_, err := s.retryTask(t.Context(), id)
+			cur, _ := s.todoNow(id)
+			if tc.refused {
+				var msg *i18n.Message
+				if !errors.As(err, &msg) || msg.Key != "assistant-tasks.start_outcome_unknown" ||
+					len(cur.Agents) != 0 || startCount(f)-before != 0 {
+					t.Fatalf("want start_outcome_unknown, no agent and no start: err=%v agents=%+v", err, cur.Agents)
+				}
+				return
+			}
+			if err != nil || len(cur.Agents) != 1 || cur.Agents[0].SessionID != "s1" || startCount(f)-before != 0 {
+				t.Fatalf("want s1 adopted with no start: err=%v agents=%+v", err, cur.Agents)
+			}
+		})
+	}
 }

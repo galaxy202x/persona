@@ -436,7 +436,7 @@ func (n *Node) dispatchReadonlyClassifier(ctx context.Context, sid string, fallb
 		if !valid {
 			return false, false
 		}
-		return secgate.MatchDispatchReadonlyPrefix(cfg.Policy.ReadOnlyCLIPrefixes, cmd, args)
+		return secgate.MatchDispatchReadonlyPolicy(cfg.Policy, cmd, args)
 	}
 }
 

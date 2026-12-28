@@ -1,0 +1,224 @@
+{
+  "string": [
+    {
+      "name": "rewind_point_not_stopped",
+      "value": "The running turn did not stop in time, so nothing was rewound. Try again."
+    },
+    {
+      "name": "rewind_point_confirm_title",
+      "value": "Rewind to before this?"
+    },
+    {
+      "name": "rewind_point_list_title",
+      "value": "Rewind this chat"
+    },
+    {
+      "name": "rewind_point_list_hint",
+      "value": "Pick a turn to go back to before it."
+    },
+    {
+      "name": "rewind_point_checking",
+      "value": "Checking what this removes…"
+    },
+    {
+      "name": "rewind_point_changed_rechecked",
+      "value": "The chat changed while this was open, so it was checked again."
+    },
+    {
+      "name": "rewind_point_mismatch_hint",
+      "value": "The chat changed in the meantime. Check again before rewinding."
+    },
+    {
+      "name": "rewind_point_lead_message",
+      "value": "The chat goes back to before this message."
+    },
+    {
+      "name": "rewind_point_lead_reply",
+      "value": "The chat goes back to before this reply."
+    },
+    {
+      "name": "rewind_point_lead_moved",
+      "value": "This exact point can't be cut, so the chat goes back a little further, to before this."
+    },
+    {
+      "name": "rewind_point_whole_turn",
+      "value": "Rewind the whole turn ({source})"
+    },
+    {
+      "name": "rewind_point_choose_another",
+      "value": "Choose another turn"
+    },
+    {
+      "name": "rewind_point_check_again",
+      "value": "Check again"
+    },
+    {
+      "name": "rewind_point_action",
+      "value": "Rewind"
+    },
+    {
+      "name": "rewind_point_stop_and_rewind",
+      "value": "Stop and rewind"
+    },
+    {
+      "name": "rewind_point_stuck_turn",
+      "value": "Rewind to before this turn"
+    },
+    {
+      "name": "rewind_point_picture_or_file",
+      "value": "Picture or file"
+    },
+    {
+      "name": "rewind_point_source_you",
+      "value": "You"
+    },
+    {
+      "name": "rewind_point_source_supervision",
+      "value": "Task supervision"
+    },
+    {
+      "name": "rewind_point_source_conversation",
+      "value": "Another conversation"
+    },
+    {
+      "name": "rewind_point_source_scheduled",
+      "value": "Scheduled"
+    },
+    {
+      "name": "rewind_point_source_background",
+      "value": "Background work"
+    },
+    {
+      "name": "rewind_point_source_other",
+      "value": "Automatic message"
+    },
+    {
+      "name": "rewind_point_removes_mid_0",
+      "value": "Removes the rest of this turn."
+    },
+    {
+      "name": "rewind_point_removes_mid_1",
+      "value": "Removes the rest of this turn and 1 later turn."
+    },
+    {
+      "name": "rewind_point_removes_mid_many",
+      "value": "Removes the rest of this turn and {count} later turns."
+    },
+    {
+      "name": "rewind_point_removes_1",
+      "value": "Removes 1 turn, this one included."
+    },
+    {
+      "name": "rewind_point_removes_many",
+      "value": "Removes {count} turns, this one included."
+    },
+    {
+      "name": "rewind_point_first_message",
+      "value": "Nothing is left: the chat starts over."
+    },
+    {
+      "name": "rewind_point_includes_supervision_1",
+      "value": "That includes 1 task supervision message."
+    },
+    {
+      "name": "rewind_point_includes_supervision_many",
+      "value": "That includes {count} task supervision messages."
+    },
+    {
+      "name": "rewind_point_includes_relayed_1",
+      "value": "That includes 1 message from another conversation."
+    },
+    {
+      "name": "rewind_point_includes_relayed_many",
+      "value": "That includes {count} messages from another conversation."
+    },
+    {
+      "name": "rewind_point_told_again",
+      "value": "Nothing is sent again as it was. Tasks that still need attention are brought up once more, in short, and other chats see that their message was rewound."
+    },
+    {
+      "name": "rewind_point_not_sent_again",
+      "value": "Messages already delivered are not sent again."
+    },
+    {
+      "name": "rewind_point_not_undone",
+      "value": "What was already done is not undone: messages sent, task decisions and file changes stay."
+    },
+    {
+      "name": "rewind_point_working_stops",
+      "value": "{name} is working. It stops first."
+    },
+    {
+      "name": "rewind_point_waiting_1",
+      "value": "1 waiting message stays queued and is sent after."
+    },
+    {
+      "name": "rewind_point_waiting_many",
+      "value": "{count} waiting messages stay queued and are sent after."
+    },
+    {
+      "name": "rewind_point_blocked_before_compact",
+      "value": "Before a summary: can't rewind"
+    },
+    {
+      "name": "rewind_point_blocked_before_compact_no_branch",
+      "value": "Before a summary: can't rewind. Start a new chat instead."
+    },
+    {
+      "name": "rewind_point_blocked_retired_segment",
+      "value": "From before this chat changed model or computer: can't rewind. Start a new chat instead."
+    },
+    {
+      "name": "rewind_point_blocked_not_yours",
+      "value": "Only your own messages can be rewound in this chat. Pick one before this."
+    },
+    {
+      "name": "rewind_point_blocked_switching",
+      "value": "Can't rewind right now: switching"
+    },
+    {
+      "name": "rewind_point_blocked_offline",
+      "value": "Can't rewind right now: not running"
+    },
+    {
+      "name": "rewind_point_blocked_needs_you",
+      "value": "Can't rewind right now: needs you"
+    },
+    {
+      "name": "rewind_point_blocked_working",
+      "value": "Can't rewind right now: working"
+    },
+    {
+      "name": "rewind_point_blocked_queued",
+      "value": "Can't rewind right now: queued messages"
+    },
+    {
+      "name": "rewind_point_blocked_unsupported",
+      "value": "This chat can't be rewound"
+    },
+    {
+      "name": "rewind_point_branch_from_here",
+      "value": "Branch to new chat from here"
+    },
+    {
+      "name": "rewind_point_load_earlier",
+      "value": "Load earlier turns"
+    },
+    {
+      "name": "rewind_point_load_earlier_failed",
+      "value": "Couldn't load earlier turns: {error}"
+    },
+    {
+      "name": "rewind_point_loading_turns",
+      "value": "Loading turns…"
+    },
+    {
+      "name": "rewind_point_empty",
+      "value": "There is nothing to go back to yet."
+    },
+    {
+      "name": "rewind_point_stop_badge",
+      "value": "Stops first"
+    }
+  ]
+}

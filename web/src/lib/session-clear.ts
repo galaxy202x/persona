@@ -47,6 +47,19 @@ function currentRoute(): Route | undefined {
   return parse(stripBase(location.pathname), location.search, location.hash);
 }
 
+function matchesClearedSessionRoute(mid: string, oldSid: string, current?: Route, sourceRoute?: Route): boolean {
+  if (!current) return false;
+  if (current.name === "tab" && current.mid === mid && (!current.sid || current.sid === oldSid)) {
+    if (sourceRoute?.name === "tab" && (sourceRoute.space !== current.space || sourceRoute.slot !== current.slot)) {
+      return false;
+    }
+    return true;
+  }
+  if (current.name === "session" && current.mid === mid && current.sid === oldSid) return true;
+  if (current.name === "messages" && current.path?.[0] === "coding" && current.path[1] === mid && current.path[2] === oldSid) return true;
+  return false;
+}
+
 /** Navigates to the replacement session ID returned by `POST /api/v1/sessions/{mid}/{sid}/clear`, preserving
  *  the current route, tab, or side-panel context. */
 export function navigateClearedSession(
@@ -54,9 +67,12 @@ export function navigateClearedSession(
   oldSid: string,
   nextSid: string,
   sourcePanel?: Panel | null,
+  sourceRoute?: Route,
 ): void {
   if (sourcePanel === undefined) {
-    navigate(clearedSessionRoute(mid, oldSid, nextSid, currentRoute()), true);
+    const current = currentRoute();
+    if (!matchesClearedSessionRoute(mid, oldSid, current, sourceRoute)) return;
+    navigate(clearedSessionRoute(mid, oldSid, nextSid, current), true);
     return;
   }
   // The user may have closed the panel or selected a different chat while the node was restarting.
@@ -90,6 +106,7 @@ export async function clearTerminalSession(
   const key = `${mid}/${sid}`;
   if (inFlight.has(key)) return true;
   inFlight.add(key);
+  const sourceRoute = opts.panel === undefined ? currentRoute() : undefined;
   try {
     if (opts.confirm) {
       const confirmed = await askConfirm(
@@ -116,7 +133,7 @@ export async function clearTerminalSession(
     }
     const nextSid = typeof res?.session_id === "string" && res.session_id ? res.session_id : sid;
     if (nextSid !== sid) {
-      navigateClearedSession(mid, sid, nextSid, opts.panel);
+      navigateClearedSession(mid, sid, nextSid, opts.panel, sourceRoute);
     } else {
       opts.onInPlaceReset?.();
     }

@@ -1,5 +1,5 @@
 // Complete metadata for one active chat. List projection/cursors never become chat detail state.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, errorText, sessionPath } from "./api";
 import { noteArchived } from "./agent-archive-state";
 import { applyCompleteSessions, getSession, getState, markConversationDeleted, onHubEvent, subscribe, useStore } from "./store";
@@ -181,6 +181,7 @@ export class SessionDetailLoader {
     this.gone = false;
     this.failures = 0;
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
   /** No row this time: the chat may be back in a moment (a runtime reconnecting), so ask again a few times. */
   private missed() {
@@ -217,6 +218,7 @@ export class SessionDetailLoader {
    *  (#6685). A hint without them (an older hub, a change too big to list), a gap, or a read still out reads: at once
    *  after a quiet DETAIL_HINT_MS, else once when it ends, not once per hint while the chat's agent works (#36064). */
   hint(msg?: ListHint) {
+    if (this.stopped) return;
     if (!this.inFlight && this.at !== "" && msg?.since === this.at && typeof msg.revision === "string" && Array.isArray(msg.changed)
       && !msg.changed.some((id) => Array.isArray(id) && id[0] === this.mid && id[1] === this.sid)) {
       this.at = msg.revision;
@@ -225,6 +227,7 @@ export class SessionDetailLoader {
     if (this.paced) return;
     const read = () => {
       this.paced = undefined;
+      if (this.stopped) return;
       this.hintedAt = Date.now();
       void this.load();
     };
@@ -236,7 +239,7 @@ export class SessionDetailLoader {
   /** The person's Retry: read now, and give a chat that is still missing its few quiet retries again. */
   /** The page is looked at again: a hint's read waiting out the away wait goes at the shown pace. */
   back() {
-    if (!this.paced) return;
+    if (this.stopped || !this.paced) return;
     clearTimeout(this.paced);
     this.paced = undefined;
     this.hint();
@@ -244,6 +247,7 @@ export class SessionDetailLoader {
   retry() {
     if (this.stopped) return Promise.resolve();
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     this.misses = 0;
     this.liveSyncAttempts = 0;
     return this.load();
@@ -256,6 +260,7 @@ export class SessionDetailLoader {
     if (this.stopped) return;
     this.generation++;
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     clearTimeout(this.paced);
     this.paced = undefined;
     this.failures = 0;
@@ -271,6 +276,9 @@ export class SessionDetailLoader {
     this.stopped = true;
     this.generation++;
     clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    clearTimeout(this.paced);
+    this.paced = undefined;
     this.queued = false;
     this.controller?.abort();
   }
@@ -280,11 +288,20 @@ export function useRuntimeSession(mid: string, sid: string, enabled = true) {
   const session = useStore(() => getSession(mid, sid));
   const lookup = useStore((state) => state.features.includes(SESSIONS_LOOKUP_FEATURE));
   const online = useStore((state) => state.conn === "online");
-  const [detail, setDetail] = useState<DetailState>({ loading: false, error: "", missing: false, legacy: !lookup });
+  const targetKey = `${mid}\0${sid}`;
+  const [detailEntry, setDetailEntry] = useState<{ key: string; state: DetailState }>(() => ({
+    key: targetKey,
+    state: { loading: false, error: "", missing: false, legacy: !lookup },
+  }));
+  const detail = useMemo<DetailState>(
+    () => (detailEntry.key === targetKey ? detailEntry.state : { loading: false, error: "", missing: false, legacy: !lookup }),
+    [detailEntry, targetKey, lookup],
+  );
   const [retry, setRetry] = useState<() => void>(() => () => {});
   useEffect(() => {
     if (!online || !enabled) return;
-    const loader = new SessionDetailLoader(mid, sid, () => getState().features.includes(SESSIONS_LOOKUP_FEATURE), () => getSession(mid, sid), (row) => applyCompleteSessions([row]), setDetail);
+    const emitDetail = (next: DetailState) => setDetailEntry({ key: targetKey, state: next });
+    const loader = new SessionDetailLoader(mid, sid, () => getState().features.includes(SESSIONS_LOOKUP_FEATURE), () => getSession(mid, sid), (row) => applyCompleteSessions([row]), emitDetail);
     let live = true;
     const read = () => { if (live && document.visibilityState !== "hidden") void loader.load(); };
     setRetry(() => () => { if (live) void loader.retry(); });

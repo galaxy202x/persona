@@ -130,6 +130,7 @@ func (n Records) Seed(store *PolicyStore) {
 	store.current.generation = uint64(writeRecordSequence.Add(1))
 	store.current.cfg.WriteBoundary = policy
 	store.current.seed = writeSeedState{active: true, manager: seed.ManagerID, unreadable: !ok, policy: policy}
+	clear(store.flights)
 	n.logf("write boundary: no policy fetched yet; going by the one last recorded on this computer")
 }
 
@@ -148,6 +149,7 @@ func (n Records) Confirm(store *PolicyStore, managerID string) {
 	if store.current.at.IsZero() && store.current.cfg.WriteBoundary.Equal(s.policy) {
 		store.current.cfg.WriteBoundary = proto.AssistantWriteBoundary{}
 	}
+	clear(store.flights)
 	n.logf("write boundary: the recorded policy is another manager's; not going by it")
 }
 

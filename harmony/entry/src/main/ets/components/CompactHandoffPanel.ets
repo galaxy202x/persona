@@ -45,9 +45,45 @@ export struct HandoffActions {
   @Local private failure: string = '';
   private operation: string = '';
   private mounted: boolean = false;
+  private lastScopeKey: string = '';
+  private engineLoadSeq: number = 0;
+  private submitSeq: number = 0;
 
-  aboutToAppear(): void { this.mounted = true; }
-  aboutToDisappear(): void { this.mounted = false; }
+  private scopeKey(): string {
+    return JSON.stringify([this.model.scope(), this.todo, this.machine]);
+  }
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.lastScopeKey = this.scopeKey();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.engineLoadSeq++;
+    this.submitSeq++;
+    this.engineLoading = false;
+    this.asking = false;
+  }
+
+  @Monitor('todo', 'machine', 'model', 'model.profile', 'model.connected')
+  onScopeChanged(): void {
+    const nextKey = this.scopeKey();
+    if (nextKey !== this.lastScopeKey) {
+      this.lastScopeKey = nextKey;
+      this.engineLoadSeq++;
+      this.submitSeq++;
+      this.action = undefined;
+      this.engines = [];
+      this.picked = undefined;
+      this.asking = false;
+      this.engineLoading = false;
+      this.preview = '';
+      this.receipt = undefined;
+      this.failure = '';
+      this.operation = '';
+    }
+  }
 
   private choices(): HandoffChoice[] {
     if (this.action !== 'role') return this.engines;
@@ -77,21 +113,23 @@ export struct HandoffActions {
       await this.model.loadCollaborationRoles();
       return;
     }
+    const seq = ++this.engineLoadSeq;
+    const current = (): boolean => valid() && seq === this.engineLoadSeq;
     this.engineLoading = true;
     this.engines = [];
     try {
       const data = await this.model.repo().call('/api/v1/machines/' + encodeURIComponent(this.machine) + '/launchers?purpose=agent.new',
-        'GET', {}, '', valid);
-      if (!valid()) return;
+        'GET', {}, '', current);
+      if (!current()) return;
       this.engines = Wire.rows(data, 'launchers').filter((row: Record<string, Object>) =>
         !!Wire.text(row, 'name') && !Object.keys(Wire.object(row, 'block')).length)
         .map((row: Record<string, Object>): HandoffChoice => ({
           id: Wire.text(row, 'name'), label: Wire.text(row, 'display_name') || Wire.text(row, 'name'),
         }));
     } catch (error) {
-      if (valid()) this.failure = failureText(error as Object);
+      if (current()) this.failure = failureText(error as Object);
     } finally {
-      if (valid()) this.engineLoading = false;
+      if (this.mounted && seq === this.engineLoadSeq) this.engineLoading = false;
     }
   }
 
@@ -106,6 +144,9 @@ export struct HandoffActions {
   private async submit(): Promise<void> {
     const valid = this.admit(), action = this.action, picked = this.picked;
     if (!valid() || !action || !picked || this.asking) return;
+    this.submitSeq = (this.submitSeq || 0) + 1;
+    const seq = this.submitSeq;
+    const current = (): boolean => valid() && seq === this.submitSeq;
     const preview = !this.preview;
     this.operation = this.operation || util.generateRandomUUID().toLowerCase();
     const body = handoffActionBody(action, picked.id, this.machine, this.operation, preview);
@@ -118,8 +159,8 @@ export struct HandoffActions {
         // todoHandoffPath already returns the plural /tasks/{id}/handoffs twin (and the legacy
         // singular /todos/{id}/handoff is handled by the repository fallback); appending 's' here
         // produced /handoffss and broke pending/unknown receipt refresh (#34278 W1b).
-        const records = await this.model.repo().call(path, 'GET', {}, '', valid);
-        if (valid()) {
+        const records = await this.model.repo().call(path, 'GET', {}, '', current);
+        if (current()) {
           const updated = findTodoHandoff(records as Object as JsonObject, receiptId);
           if (updated) this.receipt = updated;
           else this.failure = tr('collab_handoff_unavailable');
@@ -127,8 +168,8 @@ export struct HandoffActions {
         return;
       }
       const response = await this.model.repo().call(path, 'POST', body as Object as Record<string, Object>, '',
-        valid, false, undefined, false, undefined, undefined, 110000);
-      if (!valid()) return;
+        current, false, undefined, false, undefined, undefined, 110000);
+      if (!current()) return;
       const receipt = decodeTodoHandoff(response['handoff'] as Object as JsonObject);
       if (preview) {
         if (receipt?.summary) this.preview = receipt.summary;
@@ -139,7 +180,7 @@ export struct HandoffActions {
         this.failure = tr('collab_handoff_unknown');
       }
     } catch (error) {
-      if (!valid()) return;
+      if (!current()) return;
       if (error instanceof HttpFailure && !preview) {
         const response = Wire.parse(error.rawBody);
         this.receipt = decodeTodoHandoff(response['handoff'] as Object as JsonObject);
@@ -147,7 +188,7 @@ export struct HandoffActions {
       }
       this.failure = failureText(error as Object);
     } finally {
-      if (this.mounted) this.asking = false;
+      if (this.mounted && seq === this.submitSeq) this.asking = false;
     }
   }
 
@@ -258,16 +299,47 @@ struct HandoffRange {
   @Local private loading: boolean = false;
   @Local private failure: string = '';
   private mounted: boolean = false;
+  private loadSeq: number = 0;
+  private lastKey: string = '';
 
-  aboutToAppear(): void { this.mounted = true; this.next = this.range.fromSeq; }
-  aboutToDisappear(): void { this.mounted = false; }
+  private rangeKey(): string {
+    return JSON.stringify([this.model.scope(), this.range.machine, this.range.session, this.range.history, this.range.fromSeq, this.range.toSeq]);
+  }
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.lastKey = this.rangeKey();
+    this.next = this.range.fromSeq;
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.loadSeq++;
+    this.loading = false;
+  }
+
+  @Monitor('range', 'model', 'model.profile')
+  onRangeChanged(): void {
+    const nextKey = this.rangeKey();
+    if (nextKey !== this.lastKey) {
+      this.lastKey = nextKey;
+      this.loadSeq++;
+      this.open = false;
+      this.rows = [];
+      this.next = this.range.fromSeq;
+      this.loading = false;
+      this.failure = '';
+    }
+  }
 
   private async load(): Promise<void> {
     const model = this.model, range = this.range, from = this.next, target = model.target();
     const generation = model.connectionGeneration(), scope = model.scope();
-    const valid = (): boolean => this.mounted && this.current() && model === this.model && target === model.target() &&
+    const baseValid = (): boolean => this.mounted && this.current() && model === this.model && target === model.target() &&
       model.owns(generation, scope) && range === this.range && model.chatCollaborationRolesEnabled();
-    if (!valid() || from === undefined || this.loading) return;
+    if (!baseValid() || from === undefined || this.loading) return;
+    const seq = ++this.loadSeq;
+    const valid = (): boolean => baseValid() && seq === this.loadSeq;
     this.loading = true;
     this.failure = '';
     try {
@@ -283,7 +355,7 @@ struct HandoffRange {
     } catch (error) {
       if (valid()) this.failure = failureText(error as Object);
     } finally {
-      if (this.mounted) this.loading = false;
+      if (this.mounted && seq === this.loadSeq) this.loading = false;
     }
   }
 
@@ -328,16 +400,51 @@ export struct CompactHandoffPanel {
   @Local private failure: string = '';
   @Local private rangesOpen: boolean = false;
   private mounted: boolean = false;
+  private loadSeq: number = 0;
+  private lastKey: string = '';
 
-  aboutToAppear(): void { this.mounted = true; void this.load(); }
-  aboutToDisappear(): void { this.mounted = false; }
+  private switchKey(): string {
+    return JSON.stringify([this.model.scope(), this.engineSwitch.todoId, this.engineSwitch.handoffId]);
+  }
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.lastKey = this.switchKey();
+    void this.load();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.loadSeq++;
+    this.loading = false;
+  }
+
+  @Monitor('engineSwitch', 'model', 'model.profile', 'model.connected')
+  onScopeChanged(): void {
+    const nextKey = this.switchKey();
+    if (nextKey !== this.lastKey) {
+      this.lastKey = nextKey;
+      this.loadSeq++;
+      this.handoff = undefined;
+      this.loading = false;
+      this.failure = '';
+      this.rangesOpen = false;
+      void this.load();
+      return;
+    }
+    if (this.mounted && this.model.connected && !this.handoff && !this.loading && this.engineSwitch.todoId && this.engineSwitch.handoffId) {
+      void this.load();
+    }
+  }
 
   private async load(): Promise<void> {
     const model = this.model, sw = this.engineSwitch, target = model.target();
     const generation = model.connectionGeneration(), scope = model.scope();
-    const valid = (): boolean => this.mounted && this.current() && model === this.model && target === model.target() &&
+    const baseValid = (): boolean => this.mounted && this.current() && model === this.model && target === model.target() &&
       model.owns(generation, scope) && sw === this.engineSwitch && model.chatCollaborationRolesEnabled();
-    if (!sw.todoId || !sw.handoffId || !valid() || this.loading) return;
+    if (!sw.todoId || !sw.handoffId || !baseValid() || this.loading) return;
+    const seq = ++this.loadSeq;
+    const valid = (): boolean => baseValid() && seq === this.loadSeq;
     this.failure = '';
     this.loading = true;
     try {
@@ -348,7 +455,7 @@ export struct CompactHandoffPanel {
     } catch (error) {
       if (valid()) this.failure = failureText(error as Object);
     } finally {
-      if (this.mounted) this.loading = false;
+      if (this.mounted && seq === this.loadSeq) this.loading = false;
     }
   }
 

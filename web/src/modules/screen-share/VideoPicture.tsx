@@ -95,8 +95,10 @@ export function VideoChannel({
       tiers: tiers ? { key: mid, bias: now.quality, budget: now.tierBudget } : null,
       makeDecoder,
     });
+    let active = true;
     setLink(link);
-    const tell = () =>
+    const tell = () => {
+      if (!active) return;
       stateCb.current({
         showing: link.showing,
         fallback: link.fallback,
@@ -108,13 +110,17 @@ export function VideoChannel({
         tier: link.tier,
         tierAt: link.tierAt,
       });
+    };
     link.onChange = tell;
     link.onReading = tell;
     const hidden = () => link.hold("background", document.visibilityState === "hidden");
     document.addEventListener("visibilitychange", hidden);
     hidden();
     return () => {
+      active = false;
       document.removeEventListener("visibilitychange", hidden);
+      link.onChange = () => {};
+      link.onReading = () => {};
       link.close();
       setLink(null);
     };
@@ -161,13 +167,15 @@ export function VideoChannel({
       latest = p;
       if (!frame) frame = requestAnimationFrame(draw);
     };
-    link.onShowing = (on) => {
+    const applyShowing = (on: boolean) => {
       holdUpdates(rfb, on);
       const v = vnc();
       if (v) v.style.opacity = on ? "0" : "";
       if (canvas.current) canvas.current.style.display = on ? "" : "none";
       if (on) place();
     };
+    link.onShowing = applyShowing;
+    applyShowing(link.showing);
     const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
     watch?.observe(screen);
     if (canvas.current?.parentElement) watch?.observe(canvas.current.parentElement);
@@ -180,6 +188,7 @@ export function VideoChannel({
       holdUpdates(rfb, false);
       const v = vnc();
       if (v) v.style.opacity = "";
+      if (canvas.current) canvas.current.style.display = "none";
     };
   }, [link, rfb, screen]);
 
@@ -237,7 +246,9 @@ export function MobileDataCard({ onChoose, onClose }: { onChoose: (m: MobileData
   useLayoutEffect(() => {
     const el = row.current;
     if (!el) return;
+    let alive = true;
     const measure = () => {
+      if (!alive) return;
       const was = el.style.flexDirection;
       el.style.flexDirection = "row"; // measured side by side, never drawn so
       const cut = [...el.querySelectorAll("span")].some((s) => s.scrollWidth > s.clientWidth);
@@ -248,7 +259,10 @@ export function MobileDataCard({ onChoose, onClose }: { onChoose: (m: MobileData
     void document.fonts?.ready.then(measure);
     const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     watch?.observe(el);
-    return () => watch?.disconnect();
+    return () => {
+      alive = false;
+      watch?.disconnect();
+    };
   }, []);
   return (
     <section

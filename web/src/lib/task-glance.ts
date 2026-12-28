@@ -14,7 +14,7 @@ import { checklist } from "./supervision-more";
 import { waitSummary } from "./state-label-more";
 import { stateName } from "./state-labels";
 import type { CoreTaskNeedsKind, TaskPlannedRun } from "./task-core-wire";
-import { taskWait } from "./task-wait-info";
+import { activeWaitState, taskWait } from "./task-wait-info";
 import { isCancelled, isClosedForHistory, todoDueBy, todoDueDay, type Todo, type TodoAgent, type TodoStatus } from "./todos";
 import type { Machine, Session } from "./types";
 
@@ -75,7 +75,7 @@ export interface TaskGlance {
   who?: GlanceWho;
   /** Criteria met of all; absent without criteria. */
   checks?: { met: number; total: number };
-  due?: { text: string; over: boolean };
+  due?: { text: string; over: boolean; held?: boolean; recheck?: string; originalText?: string };
 }
 
 /** What the card reads besides the task itself. */
@@ -142,7 +142,7 @@ export function glanceProgress(sup: Supervision | undefined, lead: Session | und
 /** Whether an ask has words of its own. One this build does not know, or that the card says as another state, reads as
  *  the owner being needed. A plain table, so the wire's own lists stay out of the first screen. */
 const WORDED: Readonly<Record<CoreTaskNeedsKind, boolean>> = {
-  question: true, plan: true, tool: true, secret: true, form: true, decision: true, signin: true, steps_proposed: true, duplicate: true, verify: false, retry: false,
+  question: true, plan: true, tool: true, secret: true, form: true, terminal: true, decision: true, signin: true, steps_proposed: true, duplicate: true, verify: false, retry: false,
 };
 
 const needsWords = (ask: GlanceAsk) => ask && WORDED[ask]
@@ -332,9 +332,23 @@ export function glanceWho(agents: readonly TodoAgent[], lead: Session | undefine
   };
 }
 
-/** The deadline, as far as it is: "3 hours left", "Due today", "Overdue by 2 hours"; none on a closed task. */
-function dueOf(by: number | undefined, dayOnly: boolean, now: number): TaskGlance["due"] {
+/** The deadline, as far as it is: "3 hours left", "Due today", "Overdue by 2 hours"; none on a closed task.
+ *  A scheduled wait inside its window keeps the original deadline as neutral information, never as an overdue alarm. */
+function dueOf(by: number | undefined, dayOnly: boolean, now: number, held: { active: boolean; until?: number } = { active: false }): TaskGlance["due"] {
   if (by === undefined) return undefined;
+  if (by < now && held.active) {
+    const original = formatDate(by, { month: "short", day: "numeric", ...(!dayOnly ? { hour: "2-digit", minute: "2-digit" } : {}) });
+    const recheck = held.until
+      ? t("task-glance.due_recheck", { time: formatDate(held.until, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) })
+      : undefined;
+    return {
+      over: false,
+      held: true,
+      text: t("task-glance.due_original", { when: original }),
+      ...(recheck ? { recheck } : {}),
+      originalText: t("task-glance.due_over", { age: glanceSpan(now - by) }),
+    };
+  }
   if (by < now) return { over: true, text: t("task-glance.due_over", { age: glanceSpan(now - by) }) };
   if (!dayOnly && by - now < DAY) return { over: false, text: t("task-glance.due_left", { age: glanceSpan(by - now) }) };
   if (new Date(by).toDateString() === new Date(now).toDateString()) return { over: false, text: t("task-glance.due_today") };
@@ -342,13 +356,15 @@ function dueOf(by: number | undefined, dayOnly: boolean, now: number): TaskGlanc
 }
 
 /** The card of a state and the facts beside it. */
-export function taskGlance(state: GlanceState, facts: { progress: GlanceProgress; who?: GlanceWho; met: number; total: number; dueBy?: number; dayOnly?: boolean }, now: number): TaskGlance {
+export function taskGlance(state: GlanceState, facts: { progress: GlanceProgress; who?: GlanceWho; met: number; total: number; dueBy?: number; dayOnly?: boolean; waitHeld?: boolean; heldUntil?: number }, now: number): TaskGlance {
   return {
     state: state.kind,
     status: glanceStatus(state, facts.progress, now),
     who: facts.who,
     checks: facts.total ? { met: facts.met, total: facts.total } : undefined,
-    due: CLOSED.has(state.kind) ? undefined : dueOf(facts.dueBy, facts.dayOnly === true, now),
+    due: CLOSED.has(state.kind)
+      ? undefined
+      : dueOf(facts.dueBy, facts.dayOnly === true, now, { active: facts.waitHeld === true, until: facts.heldUntil }),
   };
 }
 
@@ -415,8 +431,9 @@ export function todoGlanceState(todo: Todo, facts: TodoGlanceFacts): GlanceState
 /** The card of a side panel's row; `state` when the row says it another way (features/tasks/glance.ts rowGlance). */
 export function todoGlance(todo: Todo, facts: TodoGlanceFacts, state: GlanceState = todoGlanceState(todo, facts)): TaskGlance {
   const list = checklist(todo.supervision).filter((c) => c.mark !== "unchecked");
+  const held = activeWaitState(todo, facts.now);
   return taskGlance(state, {
     progress: glanceProgress(todo.supervision, facts.lead), who: glanceWho(todo.agents ?? [], facts.lead, facts.planned, state, facts, todo.planned_run),
-    met: list.filter((c) => c.mark === "met").length, total: list.length, dueBy: todoDueBy(todo), dayOnly: !todo.due_at && todoDueDay(todo) !== undefined,
+    met: list.filter((c) => c.mark === "met").length, total: list.length, dueBy: todoDueBy(todo), dayOnly: !todo.due_at && todoDueDay(todo) !== undefined, waitHeld: held.held, heldUntil: held.until,
   }, facts.now);
 }

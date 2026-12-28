@@ -2,6 +2,8 @@ package classic
 
 import (
 	"context"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -84,5 +86,17 @@ func TestHerdrSessionsBlockedInHostDiscoveryAndLookup(t *testing.T) {
 	}
 	if got := paneIDs(snap); !slices.Equal(got, []string{"@agent:w1:p1", "@build:w1:p1", "w1:p1"}) {
 		t.Fatalf("after unblock panes = %v", got)
+	}
+}
+
+// The named sessions are asked about only from the default server at its usual socket, and not on Windows.
+func TestNamedSessionsOnlyBesideTheDefaultServer(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	for _, c := range []*herdr.Client{{Socket: filepath.Join(cfg, "herdr", "herdr.sock")}, {Socket: "/tmp/elsewhere.sock"},
+		{Socket: filepath.Join(cfg, "herdr", "sessions", "persona-1a2b3c4d", "herdr.sock"), Session: "persona-1a2b3c4d"}} {
+		if want := filepath.Dir(c.Socket) == filepath.Join(cfg, "herdr") && runtime.GOOS != "windows"; (NewSessions(c, nil) != nil) != want {
+			t.Errorf("%+v drives named sessions: %v, want %v", c, !want, want)
+		}
 	}
 }

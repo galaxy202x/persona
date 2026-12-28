@@ -383,6 +383,11 @@ type cachedSnap struct {
 	authoritative bool
 }
 
+type fallbackEntry struct {
+	rev    int64
+	active *proto.StopLossDirective // nil represents a cleared/expired directive
+}
+
 // ControllerOption configures a Controller.
 type ControllerOption func(*Controller)
 
@@ -397,14 +402,19 @@ func WithClock(fn func() time.Time) ControllerOption {
 
 // Controller manages persistent stop-loss directives and serves lock-free evaluation and breakerreg snapshots.
 type Controller struct {
-	mu             sync.Mutex
-	store          Store
-	clock          func() time.Time
-	cache          atomic.Pointer[cachedSnap]
-	hydrated       atomic.Bool
-	hydrateRetryAt atomic.Int64
-	mem            map[proto.StopLossDirectiveID]proto.StopLossDirective
-	memRev         int64
+	mu                   sync.Mutex
+	store                Store
+	clock                func() time.Time
+	cache                atomic.Pointer[cachedSnap]
+	hydrated             atomic.Bool
+	hydrateRetryAt       atomic.Int64
+	hasAuth              bool
+	authRev              int64
+	fallbackSeq          int64
+	healBroadcastPending bool
+	fallbackRev          map[proto.StopLossDirectiveID]fallbackEntry
+	mem                  map[proto.StopLossDirectiveID]proto.StopLossDirective
+	memRev               int64
 }
 
 // NewController creates a Controller backed by store (or in-memory only when store is nil).
@@ -448,15 +458,16 @@ func (c *Controller) isCacheAuthoritative() bool {
 	return cur != nil && cur.authoritative
 }
 
-func (c *Controller) storeSnapshotLocked(snap proto.StopLossSnapshot, authoritative bool) proto.StopLossSnapshot {
+func (c *Controller) storeAuthoritativeLocked(snap proto.StopLossSnapshot) proto.StopLossSnapshot {
 	now := c.now()
 	cur := c.cache.Load()
 	if cur != nil && cur.synced && (snap.Revision < cur.snap.Revision ||
-		(snap.Revision == cur.snap.Revision && (cur.authoritative || !authoritative))) {
+		(snap.Revision == cur.snap.Revision && cur.authoritative)) {
 		return proto.StopLossSnapshot{
-			Revision:   cur.snap.Revision,
-			Directives: activeDirectivesAt(cur.snap.Directives, now),
-			SyncedAt:   cur.snap.SyncedAt,
+			Revision:    cur.snap.Revision,
+			FallbackSeq: cur.snap.FallbackSeq,
+			Directives:  activeDirectivesAt(cur.snap.Directives, now),
+			SyncedAt:    cur.snap.SyncedAt,
 		}
 	}
 	norm := proto.StopLossSnapshot{
@@ -464,8 +475,156 @@ func (c *Controller) storeSnapshotLocked(snap proto.StopLossSnapshot, authoritat
 		Directives: activeDirectivesAt(snap.Directives, now),
 		SyncedAt:   cmp.Or(snap.SyncedAt, now),
 	}
-	c.cache.Store(&cachedSnap{snap: norm, synced: true, authoritative: authoritative})
+	c.hasAuth = true
+	c.authRev = norm.Revision
+	clear(c.fallbackRev)
+	c.cache.Store(&cachedSnap{snap: norm, synced: true, authoritative: true})
 	return norm
+}
+
+// rebaseFallbackOntoAuthoritativeLocked advances the authoritative base of a higher-revision
+// non-authoritative fallback cache when a mutation's own store snapshot read succeeds at a
+// revision newer than c.authRev (though still older than cur.snap.Revision). It merges snap's
+// authoritative directives with any strictly newer per-ID fallback entries, advancing c.authRev
+// so superseded mutations cannot be replayed and bumping FallbackSeq so downstream fences accept
+// the corrected snapshot.
+func (c *Controller) rebaseFallbackOntoAuthoritativeLocked(snap proto.StopLossSnapshot) proto.StopLossSnapshot {
+	now := c.now()
+	cur := c.cache.Load()
+	if cur == nil || !cur.synced {
+		return proto.StopLossSnapshot{}
+	}
+	snapshotNow := func() proto.StopLossSnapshot {
+		return proto.StopLossSnapshot{
+			Revision:    cur.snap.Revision,
+			FallbackSeq: cur.snap.FallbackSeq,
+			Directives:  activeDirectivesAt(cur.snap.Directives, now),
+			SyncedAt:    cur.snap.SyncedAt,
+		}
+	}
+	if cur.authoritative || snap.Revision >= cur.snap.Revision {
+		return snapshotNow()
+	}
+	if c.hasAuth && snap.Revision <= c.authRev {
+		return snapshotNow()
+	}
+	merged := map[proto.StopLossDirectiveID]proto.StopLossDirective{}
+	for _, d := range activeDirectivesAt(snap.Directives, now) {
+		merged[d.ID] = d
+	}
+	for id, entry := range c.fallbackRev {
+		if entry.rev <= snap.Revision {
+			delete(c.fallbackRev, id)
+			continue
+		}
+		if entry.active != nil {
+			merged[id] = *entry.active
+		} else {
+			delete(merged, id)
+		}
+	}
+	next := make([]proto.StopLossDirective, 0, len(merged))
+	for _, d := range merged {
+		next = append(next, d)
+	}
+	c.hasAuth = true
+	c.authRev = snap.Revision
+	c.fallbackSeq++
+	c.healBroadcastPending = true
+	norm := proto.StopLossSnapshot{
+		Revision:    cur.snap.Revision,
+		FallbackSeq: c.fallbackSeq,
+		Directives:  activeDirectivesAt(next, now),
+		SyncedAt:    now,
+	}
+	c.cache.Store(&cachedSnap{snap: norm, synced: true, authoritative: false})
+	return norm
+}
+
+// applyFallbackMutationLocked merges one committed Activate (active != nil) or Clear
+// (active == nil) into the cached snapshot when no authoritative snapshot at or above rev
+// is installed. Tracking c.authRev and per-ID fallback revisions allows concurrent
+// fallback writes on distinct IDs to merge out of revision order while preventing stale
+// same-ID mutations from resurrecting cleared directives or clobbering newer reactivations.
+func (c *Controller) applyFallbackMutationLocked(rev int64, id proto.StopLossDirectiveID, active *proto.StopLossDirective) proto.StopLossSnapshot {
+	now := c.now()
+	cur := c.cache.Load()
+	var curSnap proto.StopLossSnapshot
+	if cur != nil && cur.synced {
+		curSnap = cur.snap
+	}
+	snapshotNow := func() proto.StopLossSnapshot {
+		return proto.StopLossSnapshot{
+			Revision:    curSnap.Revision,
+			FallbackSeq: curSnap.FallbackSeq,
+			Directives:  activeDirectivesAt(curSnap.Directives, now),
+			SyncedAt:    curSnap.SyncedAt,
+		}
+	}
+	if c.hasAuth {
+		if rev < c.authRev {
+			return snapshotNow()
+		}
+		if rev == c.authRev {
+			// An authoritative snapshot at rev already reflects every commit at rev, except when
+			// Clear observes a directive that already expired on the store clock while still cached.
+			if active != nil || !slices.ContainsFunc(curSnap.Directives, func(d proto.StopLossDirective) bool { return d.ID == id }) {
+				return snapshotNow()
+			}
+		}
+	}
+	if prev, ok := c.fallbackRev[id]; ok {
+		prevCleared := prev.active == nil
+		if prev.rev > rev || (prev.rev == rev && (prevCleared || active != nil)) {
+			return snapshotNow()
+		}
+	}
+	next := slices.DeleteFunc(slices.Clone(curSnap.Directives), func(d proto.StopLossDirective) bool { return d.ID == id })
+	var activeCopy *proto.StopLossDirective
+	if active != nil {
+		d := *active
+		activeCopy = &d
+		next = append(next, d)
+	}
+	if c.fallbackRev == nil {
+		c.fallbackRev = map[proto.StopLossDirectiveID]fallbackEntry{}
+	}
+	c.fallbackRev[id] = fallbackEntry{rev: rev, active: activeCopy}
+	c.fallbackSeq++
+	c.healBroadcastPending = true
+	norm := proto.StopLossSnapshot{
+		Revision:    max(curSnap.Revision, rev),
+		FallbackSeq: c.fallbackSeq,
+		Directives:  activeDirectivesAt(next, now),
+		SyncedAt:    now,
+	}
+	c.cache.Store(&cachedSnap{snap: norm, synced: true, authoritative: false})
+	return norm
+}
+
+// ConsumeHealBroadcast returns the current authoritative snapshot once after the controller has
+// recovered from one or more partial fallback snapshots (via Hydrate, List, Expire, Activate, or Clear),
+// so periodic sweeps broadcast the authoritative heal even if another read healed the cache first.
+func (c *Controller) ConsumeHealBroadcast() (proto.StopLossSnapshot, bool) {
+	if c == nil {
+		return proto.StopLossSnapshot{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.healBroadcastPending || !c.isCacheAuthoritative() {
+		return proto.StopLossSnapshot{}, false
+	}
+	cur := c.cache.Load()
+	if cur == nil || !cur.synced {
+		return proto.StopLossSnapshot{}, false
+	}
+	c.healBroadcastPending = false
+	return proto.StopLossSnapshot{
+		Revision:    cur.snap.Revision,
+		FallbackSeq: cur.snap.FallbackSeq,
+		Directives:  activeDirectivesAt(cur.snap.Directives, c.now()),
+		SyncedAt:    cur.snap.SyncedAt,
+	}, true
 }
 
 // Hydrate loads the latest authoritative snapshot from the durable store.
@@ -482,9 +641,11 @@ func (c *Controller) Hydrate(ctx context.Context) (proto.StopLossSnapshot, error
 		return proto.StopLossSnapshot{}, err
 	}
 	c.mu.Lock()
-	out := c.storeSnapshotLocked(snap, true)
+	out := c.storeAuthoritativeLocked(snap)
 	if c.isCacheAuthoritative() {
 		c.hydrated.Store(true)
+	} else {
+		out = c.rebaseFallbackOntoAuthoritativeLocked(snap)
 	}
 	c.mu.Unlock()
 	out.Directives = activeDirectivesAt(out.Directives, c.now())
@@ -567,19 +728,22 @@ func (c *Controller) Activate(ctx context.Context, in proto.StopLossDirective, t
 			return proto.StopLossDirective{}, proto.StopLossSnapshot{}, err
 		}
 		snap, serr := c.store.ActiveStopLossSnapshot(ctx)
-		if serr != nil {
-			// Fall back to monotonic in-memory update so local enforcement is never stale on read error.
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			cur := c.Snapshot()
-			next := append(slices.DeleteFunc(slices.Clone(cur.Directives), func(d proto.StopLossDirective) bool { return d.ID == created.ID }), created)
-			out := c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: max(cur.Revision, created.Revision), Directives: next, SyncedAt: c.now()}, false)
-			return created, out, nil
-		}
 		c.mu.Lock()
-		out := c.storeSnapshotLocked(snap, true)
-		if c.isCacheAuthoritative() {
-			c.hydrated.Store(true)
+		var out proto.StopLossSnapshot
+		if serr == nil {
+			out = c.storeAuthoritativeLocked(snap)
+			if c.isCacheAuthoritative() {
+				c.hydrated.Store(true)
+			} else {
+				out = c.rebaseFallbackOntoAuthoritativeLocked(snap)
+			}
+			// If snap lagged behind created.Revision, merge created on top of the cache.
+			if !c.hasAuth || created.Revision > c.authRev {
+				out = c.applyFallbackMutationLocked(created.Revision, created.ID, &created)
+			}
+		} else {
+			// Fall back to monotonic per-ID in-memory merge so local enforcement is never stale on read error.
+			out = c.applyFallbackMutationLocked(created.Revision, created.ID, &created)
 		}
 		c.mu.Unlock()
 		return created, out, nil
@@ -623,18 +787,20 @@ func (c *Controller) Clear(ctx context.Context, id proto.StopLossDirectiveID, cl
 			return cleared, c.Snapshot(), found, err
 		}
 		snap, serr := c.store.ActiveStopLossSnapshot(ctx)
-		if serr != nil {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			cur := c.Snapshot()
-			next := slices.DeleteFunc(slices.Clone(cur.Directives), func(d proto.StopLossDirective) bool { return d.ID == cleanID })
-			out := c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: max(cur.Revision, cleared.Revision), Directives: next, SyncedAt: c.now()}, false)
-			return cleared, out, true, nil
-		}
 		c.mu.Lock()
-		out := c.storeSnapshotLocked(snap, true)
-		if c.isCacheAuthoritative() {
-			c.hydrated.Store(true)
+		var out proto.StopLossSnapshot
+		if serr == nil {
+			out = c.storeAuthoritativeLocked(snap)
+			if c.isCacheAuthoritative() {
+				c.hydrated.Store(true)
+			} else {
+				out = c.rebaseFallbackOntoAuthoritativeLocked(snap)
+			}
+			if !c.hasAuth || cleared.Revision > c.authRev || (cleared.Revision == c.authRev && cleared.State == proto.StopLossStateExpired) {
+				out = c.applyFallbackMutationLocked(cleared.Revision, cleanID, nil)
+			}
+		} else {
+			out = c.applyFallbackMutationLocked(cleared.Revision, cleanID, nil)
 		}
 		c.mu.Unlock()
 		return cleared, out, true, nil
@@ -678,10 +844,13 @@ func (c *Controller) List(ctx context.Context, includeAll bool, limit int) ([]pr
 			return nil, 0, err
 		}
 		if !includeAll && len(items) < limit {
+			listSnap := proto.StopLossSnapshot{Revision: rev, Directives: items, SyncedAt: c.now()}
 			c.mu.Lock()
-			c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: rev, Directives: items, SyncedAt: c.now()}, true)
+			c.storeAuthoritativeLocked(listSnap)
 			if c.isCacheAuthoritative() {
 				c.hydrated.Store(true)
+			} else {
+				c.rebaseFallbackOntoAuthoritativeLocked(listSnap)
 			}
 			c.mu.Unlock()
 		}
@@ -714,7 +883,7 @@ func (c *Controller) memSnapshotLocked(now time.Time) proto.StopLossSnapshot {
 	for _, d := range c.mem {
 		all = append(all, d)
 	}
-	return c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: c.memRev, Directives: all, SyncedAt: now}, true)
+	return c.storeAuthoritativeLocked(proto.StopLossSnapshot{Revision: c.memRev, Directives: all, SyncedAt: now})
 }
 
 // Snapshot returns a lock-free point-in-time snapshot of active non-expired directives.
@@ -728,9 +897,10 @@ func (c *Controller) Snapshot() proto.StopLossSnapshot {
 	}
 	now := c.now()
 	return proto.StopLossSnapshot{
-		Revision:   cur.snap.Revision,
-		Directives: activeDirectivesAt(cur.snap.Directives, now),
-		SyncedAt:   cur.snap.SyncedAt,
+		Revision:    cur.snap.Revision,
+		FallbackSeq: cur.snap.FallbackSeq,
+		Directives:  activeDirectivesAt(cur.snap.Directives, now),
+		SyncedAt:    cur.snap.SyncedAt,
 	}
 }
 

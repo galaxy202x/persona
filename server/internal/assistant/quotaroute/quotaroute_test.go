@@ -882,3 +882,55 @@ func TestDerivedBucketWithCreditsAvailableStaysHotInsteadOfBlocked(t *testing.T)
 		t.Fatalf("unschedulable credit-backed bucket = %q, want blocked", s.State())
 	}
 }
+
+func TestUnschedulableBucketOmitsRecoversAt(t *testing.T) {
+	soon := now.Add(15 * time.Minute)
+	later := now.Add(48 * time.Hour)
+
+	unschedProtected := AccountBucket{
+		id:          "disabled",
+		schedulable: false,
+		windows:     []Window{{windowMinutes: fiveH, usedPercent: 95, resetsAt: &soon}},
+	}
+	if s := ScoreBucket(unschedProtected, query("m")); s.state != StateBlocked || s.recoversAt != nil {
+		t.Fatalf("unschedulable protected bucket: state=%q recoversAt=%v, want blocked with nil recoversAt", s.state, s.recoversAt)
+	}
+
+	unschedCooled := AccountBucket{
+		id:            "disabled-cooled",
+		schedulable:   false,
+		cooldownUntil: &soon,
+		windows:       []Window{{windowMinutes: week, usedPercent: 10, resetsAt: &later}},
+	}
+	if s := ScoreBucket(unschedCooled, query("m")); s.state != StateBlocked || s.recoversAt != nil {
+		t.Fatalf("unschedulable cooled bucket: state=%q recoversAt=%v, want blocked with nil recoversAt", s.state, s.recoversAt)
+	}
+
+	excludedProtected := AccountBucket{
+		id:           "excluded",
+		schedulable:  true,
+		hasGuardrail: true,
+		guardrail:    AccountGuardrail{schedulable: true, excluded: true},
+		windows:      []Window{{windowMinutes: fiveH, usedPercent: 95, resetsAt: &soon}},
+	}
+	if s := ScoreBucket(excludedProtected, query("m")); s.state != StateBlocked || s.recoversAt != nil {
+		t.Fatalf("guardrail-excluded protected bucket: state=%q recoversAt=%v, want blocked with nil recoversAt", s.state, s.recoversAt)
+	}
+
+	// An unschedulable bucket with a sooner reset must not override a schedulable sibling's recovery time.
+	pool := Pool{
+		id:          "mixed",
+		provider:    "x",
+		poolKind:    KindMetered,
+		routePolicy: PolicyBestBucket,
+		healthy:     true,
+		accountBuckets: []AccountBucket{
+			unschedProtected,
+			bucket("schedulable", Window{windowMinutes: week, usedPercent: 95, resetsAt: &later}),
+		},
+	}
+	ps := ScorePool(pool, query("m"))
+	if ps.State() != StateBlocked || ps.RecoversAt() == nil || !ps.RecoversAt().Equal(later) {
+		t.Fatalf("pool with unschedulable + schedulable blocked buckets: state=%q recoversAt=%v, want %v", ps.State(), ps.RecoversAt(), later)
+	}
+}

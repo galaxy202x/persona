@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject, typ
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { blockedDecisionSkip, decisionSource } from "../../lib/decision-details";
-import { decisionCards, rememberDecisionShown, type DecisionCard } from "../../lib/decision-pager";
+import { decisionCards, type DecisionCard } from "../../lib/decision-pager";
+import { rememberDecisionShown } from "../../lib/decision-pager-cards";
 import { permissionContext } from "../../lib/permission-context";
 import type { Interaction, Item } from "../../lib/types";
 import { cx } from "../../ui/atoms";

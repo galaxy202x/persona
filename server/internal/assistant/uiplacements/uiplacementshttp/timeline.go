@@ -23,17 +23,41 @@ func SettingKey(owner assistantwire.UIPlacementOwnerRef) string {
 // timelineCatalogHosts lists every host that supports public timeline placement settings.
 var timelineCatalogHosts = []string{"web", "ios", "macos", "android", "harmony"}
 
+// timelineRetiredCatalogClasses are classes the settings catalog no longer offers because neither can actually enter
+// the timeline grouping path (mode changes are a separate transcript source; compaction recaps are standalone markers).
+// The wire vocabulary and the baseline sheet still carry them so saved values, old clients and plan/apply behavior
+// keep working; only the selectable catalog list retires them.
+var timelineRetiredCatalogClasses = map[assistantwire.UIPlacementTimelineClassID]struct{}{
+	assistantwire.UIPlacementTimelineClassIDModeChange:      {},
+	assistantwire.UIPlacementTimelineClassIDCompactionRecap: {},
+}
+
+// timelineCatalogClassIDs returns the contract class order offered by the settings catalog.
+func timelineCatalogClassIDs() []assistantwire.UIPlacementTimelineClassID {
+	ids := make([]assistantwire.UIPlacementTimelineClassID, 0, len(assistantwire.UIPlacementTimelineClassIDs)-len(timelineRetiredCatalogClasses))
+	for _, class := range assistantwire.UIPlacementTimelineClassIDs {
+		if _, retired := timelineRetiredCatalogClasses[class]; retired {
+			continue
+		}
+		ids = append(ids, class)
+	}
+	return ids
+}
+
 // timelineRecommendation adds the negotiated timeline catalog and baseline to a copy of the selected legacy
 // recommendation. The digest is then recomputed over the complete payload; old requests never receive this copy.
 func timelineRecommendation(base assistantwire.UIPlacementRecommendation) assistantwire.UIPlacementRecommendation {
 	rec := base
 	entries := make([]assistantwire.UIPlacementTimelineEntry, 0, len(assistantwire.UIPlacementTimelineClassIDs))
-	catalog := make([]assistantwire.UIPlacementTimelineCatalogEntry, 0, len(assistantwire.UIPlacementTimelineClassIDs))
 	for _, class := range assistantwire.UIPlacementTimelineClassIDs {
 		position := defaultTimelinePosition(class)
 		entries = append(entries, assistantwire.UIPlacementTimelineEntry{ClassID: class, Position: position})
+	}
+	catalogClasses := timelineCatalogClassIDs()
+	catalog := make([]assistantwire.UIPlacementTimelineCatalogEntry, 0, len(catalogClasses))
+	for _, class := range catalogClasses {
 		catalog = append(catalog, assistantwire.UIPlacementTimelineCatalogEntry{
-			ClassID: class, Hosts: slices.Clone(timelineCatalogHosts), DefaultPosition: position,
+			ClassID: class, Hosts: slices.Clone(timelineCatalogHosts), DefaultPosition: defaultTimelinePosition(class),
 		})
 	}
 	rec.Timeline = &assistantwire.UIPlacementTimelineRecommendation{

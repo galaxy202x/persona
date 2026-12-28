@@ -263,13 +263,6 @@ export struct SessionSpaceTabs {
             : formatCount(tr, 'header_space_one', 'header_space_count', this.space.tabs.length))
           .onClick(()=>{this.pickerOwner=this.stamp();this.pickerShown=true;}).id('session.siblings.all')
           .bindSheet($$this.pickerShown,this.picker(),{height:SheetSize.MEDIUM,detents:[SheetSize.MEDIUM,SheetSize.LARGE],dragBar:true,showClose:false})
-      } else {
-        Blank().layoutWeight(1)
-        if (this.space.key) Button({type:ButtonType.Circle}) {
-          SymbolGlyph(Symbols.folder).fontSize('15vp').fontColor([Colors.secondary])
-        }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText(tr('phone_session_workspace').replace('{space}',this.space.title))
-          .onClick(()=>this.onOpenSpace(this.space.key)).id('session.space.open')
       }
       if (this.permission.visible) SessionHeaderPermissionChip({model:this.model,permission:this.permission,onMenuChange:(open:boolean) => { this.permissionOpen=open; }}).flexShrink(0)
     }.width('100%').padding({left:16,right:16}).margin({top:-this.overhang(),bottom:8-this.overhang()})

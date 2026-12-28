@@ -9,7 +9,7 @@
 // it and starts picking there with that message picked (lib/message-pick.ts, views/shell/chat/Picking.tsx: they come with this
 // dialog, so the chat draws them at once); opened for the picked ones, it shows them as
 // one card, and each goes as a block of its own, in the chat's order, each cut at its share (forward-block.ts forwardLimit).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { useComposition } from "../../lib/ime";
 import { useCanPickMessages } from "../shell/chat/message-action-model";
@@ -192,6 +192,23 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
   const ime = useComposition();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    setBusy("");
+    setError("");
+    setQuery("");
+  }, [open, batch]);
   const drafts = useMemo(() => batch.drafts ?? batch.from?.picks.map((p) => forwardDraftOf(batch.from!.chat, p)) ?? [], [batch]);
   const draft = drafts[0];
   // what the page holds as it opens (iOS reads the list once): rows don't move under the pointer while it is open
@@ -226,17 +243,24 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
   const machineOf = rowMachine(held.machines);
 
   const pick = async (target: Target) => {
-    if (busy) return;
+    if (!open || busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(targetId(target));
     setError("");
     let done: Awaited<ReturnType<typeof complete>>;
     try {
       done = await complete(drafts);
     } catch (e) {
+      if (!mountedRef.current || epochRef.current !== epoch) return;
+      busyRef.current = false;
       setBusy("");
       setError(t("chat-forwardto.failed", { error: errorText(e) }));
       return;
     }
+    if (!mountedRef.current || epochRef.current !== epoch) return;
+    busyRef.current = false;
+    setBusy("");
     onClose();
     deliver(target, done.refs, done.images, done.lost);
     batch.sent?.();

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -64,10 +65,16 @@ func main() {
 func program(client *http.Client) ext.Program {
 	var about struct{ Version string }
 	_ = json.Unmarshal(manifest, &about)
-	e := &engine{}
+	e := &engine{mu: &sync.RWMutex{}}
 	return ext.Program{
 		ID: extensionID, Version: about.Version, Manifest: manifest,
 		Init: func(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
+			if in == nil {
+				return nil, invalid("Missing Hindsight initialization parameters.")
+			}
+			if ctx == nil {
+				ctx = context.Background()
+			}
 			var cfg config
 			if err := in.Config(&cfg); err != nil {
 				return nil, invalid("Invalid Hindsight configuration.")
@@ -80,18 +87,34 @@ func program(client *http.Client) ext.Program {
 			if !in.On("memory_sources", contributionID) || !grantedEndpoint(cfg.Endpoint, in.Granted.Network) {
 				cfg.Enabled, cfg.AllowWrites = false, false
 			}
+			var (
+				nextDir     string
+				nextClient  *hindsightClient
+				nextChanged func(string)
+			)
+			if cfg.Enabled {
+				if !filepath.IsAbs(in.Info().DataDir) {
+					return nil, invalid("Hindsight requires the host's extension data directory.")
+				}
+				nextDir = in.Info().DataDir
+				nextClient = newClient(ctx, cfg, key, client)
+				var generation atomic.Uint64
+				nextChanged = func(reason string) {
+					if hub == nil {
+						return
+					}
+					_ = hub.Notify("memory.changed", map[string]any{"contribution": contributionID, "data_generation": generation.Add(1), "reason": reason})
+				}
+			}
+			e.mu.Lock()
+			prevClient := e.client
 			e.cfg = cfg
-			if !cfg.Enabled {
-				return nil, nil
-			}
-			if !filepath.IsAbs(in.Info().DataDir) {
-				return nil, invalid("Hindsight requires the host's extension data directory.")
-			}
-			e.dir = in.Info().DataDir
-			e.client = newClient(ctx, cfg, key, client)
-			var generation atomic.Uint64
-			e.changed = func(reason string) {
-				_ = hub.Notify("memory.changed", map[string]any{"contribution": contributionID, "data_generation": generation.Add(1), "reason": reason})
+			e.dir = nextDir
+			e.client = nextClient
+			e.changed = nextChanged
+			e.mu.Unlock()
+			if prevClient != nil && prevClient.http != nil && prevClient != nextClient {
+				prevClient.http.CloseIdleConnections()
 			}
 			return nil, nil
 		},
@@ -127,9 +150,13 @@ func settingsCheck(ctx context.Context, method string, raw json.RawMessage) (any
 	if !cfg.Enabled {
 		return wire.SettingsCheckResult{Ok: true}, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	c := newClient(ctx, cfg, key, ext.SettingsCheckClient(p))
+	defer c.http.CloseIdleConnections()
 	// The bank list is authenticated, unlike the public health probe. The
 	// check does not create a bank or retain/query any memory.
 	var probe struct {

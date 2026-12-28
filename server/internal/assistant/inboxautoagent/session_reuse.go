@@ -261,7 +261,10 @@ func SelectReusableChatSession[K comparable, I any](
 		if openSessions[sid] {
 			continue
 		}
-		if targetMachine != "" && machineID != "" {
+		if targetMachine != "" {
+			if machineID == "" {
+				continue
+			}
 			if sameMachine != nil {
 				if !sameMachine(machineID, targetMachine) {
 					continue

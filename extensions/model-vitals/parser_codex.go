@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -53,7 +55,7 @@ func scalarString(v any) string {
 	switch x := v.(type) {
 	case string:
 		return x
-	case float64, int, int64:
+	case json.Number, float64, int, int64:
 		if i, ok := StrictInt(x); ok {
 			return intToStr(i)
 		}
@@ -64,25 +66,7 @@ func scalarString(v any) string {
 }
 
 func intToStr(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [24]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
+	return strconv.FormatInt(n, 10)
 }
 
 func codexTurnID(sid string, rawTurn any) string {
@@ -266,7 +250,7 @@ func codexHandleTokenCount(state map[string]any, sid string, at int64, payload m
 		return
 	}
 	outVal, hasOut := StrictInt(last["output_tokens"])
-	if !hasOut {
+	if !hasOut || !validCounter(outVal) {
 		return
 	}
 	total := asMap(info["total_token_usage"])
@@ -322,11 +306,13 @@ func codexHandleTokenCount(state map[string]any, sid string, at int64, payload m
 	c.Out = outVal
 
 	if reason, hasReason := StrictInt(last["reasoning_output_tokens"]); hasReason {
-		c.ReasonN = 1
-		c.Active = boolToInt64(reason > 0)
-		c.Reason = reason
-		c.Long4 = boolToInt64(reason >= 4000)
-		c.Long8 = boolToInt64(reason >= 8000)
+		if validCounter(reason) {
+			c.ReasonN = 1
+			c.Active = boolToInt64(reason > 0)
+			c.Reason = reason
+			c.Long4 = boolToInt64(reason >= 4000)
+			c.Long8 = boolToInt64(reason >= 8000)
+		}
 	} else {
 		tv, _ := StrictInt(state["think_visible"])
 		c.VisibleN = 1
@@ -368,9 +354,14 @@ func codexHandleTokenCount(state map[string]any, sid string, at int64, payload m
 }
 
 func codexHandleTaskComplete(state map[string]any, sid string, at int64, payload map[string]any, emit EmitFunc) {
-	turn := codexTurnID(sid, payload["turn_id"])
+	turn := asString(state["turn"])
+	if rawTurn := payload["turn_id"]; rawTurn != nil && scalarString(rawTurn) != "" {
+		turn = codexTurnID(sid, rawTurn)
+	} else if turn == "" {
+		turn = codexTurnID(sid, nil)
+	}
 	ttft, ok := StrictInt(payload["time_to_first_token_ms"])
-	if !ok || ttft <= 0 {
+	if !ok || ttft <= 0 || !validCounter(ttft) {
 		return
 	}
 	if at <= 0 {
@@ -423,11 +414,11 @@ func ParseCodex(rec map[string]any, state map[string]any, emit EmitFunc) {
 
 	if recordType == "turn_context" {
 		codexSetTurn(state, sid, payload["turn_id"])
-		if m := codexBoundedStr(payload["model"]); m != "" {
-			state["model"] = m
+		if m := strings.TrimSpace(codexBoundedStr(payload["model"])); m != "" {
+			state["model"] = SafeLabel(m, false)
 		}
-		if e := codexBoundedStr(payload["effort"]); e != "" {
-			state["effort"] = e
+		if e := strings.TrimSpace(codexBoundedStr(payload["effort"])); e != "" {
+			state["effort"] = SafeLabel(e, true)
 		}
 		return
 	}
@@ -450,8 +441,8 @@ func ParseCodex(rec map[string]any, state map[string]any, emit EmitFunc) {
 		}
 		if pType == "configuration_update" {
 			if reasoning := asMap(payload["reasoning"]); reasoning != nil {
-				if e := codexBoundedStr(reasoning["effort"]); e != "" {
-					state["effort"] = e
+				if e := strings.TrimSpace(codexBoundedStr(reasoning["effort"])); e != "" {
+					state["effort"] = SafeLabel(e, true)
 				}
 			}
 		}
@@ -474,17 +465,17 @@ func ParseCodex(rec map[string]any, state map[string]any, emit EmitFunc) {
 		codexSetTurn(state, sid, rawTurn)
 	case "configuration_update":
 		if reasoning := asMap(payload["reasoning"]); reasoning != nil {
-			if e := codexBoundedStr(reasoning["effort"]); e != "" {
-				state["effort"] = e
+			if e := strings.TrimSpace(codexBoundedStr(reasoning["effort"])); e != "" {
+				state["effort"] = SafeLabel(e, true)
 			}
 		}
 	case "thread_settings_applied":
 		if settings := asMap(payload["thread_settings"]); settings != nil {
-			if m := codexBoundedStr(settings["model"]); m != "" {
-				state["model"] = m
+			if m := strings.TrimSpace(codexBoundedStr(settings["model"])); m != "" {
+				state["model"] = SafeLabel(m, false)
 			}
-			if e := codexBoundedStr(settings["reasoning_effort"]); e != "" {
-				state["effort"] = e
+			if e := strings.TrimSpace(codexBoundedStr(settings["reasoning_effort"])); e != "" {
+				state["effort"] = SafeLabel(e, true)
 			}
 		}
 	case "item_completed":

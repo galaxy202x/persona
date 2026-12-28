@@ -1969,8 +1969,6 @@ class CoreUIGovernanceTests(CommandCase):
             swift + "AssistantSidebar.swift": ("if directionMarkVisible {", "if isDirection {"),
             swift + "AutoConversationsView.swift":
                 ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
-            "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom":
-                ('displaySymbol(row, "pin")', 'row.isDirection == true ? "compass" : "pin"'),
             "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt":
                 ("if (showDirectionMark) {", "if (leader) {"),
             "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": ("this.showDirectionBadges && ", ""),
@@ -2291,17 +2289,18 @@ class CoreUIGovernanceTests(CommandCase):
                 self.assertTrue(any(line.startswith(path + ':') and '1 new ' + kind in line
                                     for line in error.splitlines()), error)
 
-    def test_loom_screen_discovery_in_git_delta(self):
-        path = "apple/Mac/Sources/PersonaMacLoom/Screens/new.loom"
-        self.write(path.replace(".loom", ".test.loom"), 'Button("Fixture") { emit("mock") }')
-        self.commit("Add a Loom fixture")
-        self.assertEqual(self.ui()[0], 0)
-        self.write(path, 'slot actions { Button(title) { emit("export") } }')
-        self.commit("Introduce a Loom screen")
+    def test_retired_loom_guard_path_can_be_deleted_in_followup(self):
+        path = "scripts/ci/ui_governance/loom.py"
+        self.on_main(lambda: (
+            self.seed_parity(),
+            self.seed_header(),
+            self.write(path, (ROOT / path).read_text(encoding="utf-8")),
+        ))
+        self.git("merge", "-q", "main")
+        (self.repo / path).unlink()
+        self.commit("Delete retired Loom guard helper")
         code, _, error = self.ui()
-        self.assertEqual(code, 1, error)
-        self.assertIn(path, error)
-        self.assertIn("export", error)
+        self.assertEqual(code, 0, error)
 
     def check_single_native_action(self, path, anchor):
         source = (ROOT / path).read_text(encoding="utf-8")
@@ -3014,7 +3013,7 @@ class CoreUIGovernanceTests(CommandCase):
         self.assertEqual(run_check()[0], 0)
         self.write(catalog, set_recommended(catalog_source, "core/navigation.theme", "hidden"))
         self.write(registry.PROJECTIONS, (self.repo / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
-            "core/navigation.theme=pinned", "core/navigation.theme=hidden"))
+            "core/navigation.theme=more", "core/navigation.theme=hidden"))
         self.commit("Remove an optional shortcut by default")
         self.assertEqual(run_check()[0], 0)
         self.write(catalog, set_recommended(catalog_source, "core/navigation.fullscreen", "more"))

@@ -83,11 +83,15 @@ func (s *State) RollbackV06() RollbackV06Stats {
 			stats.HardEscalationsReverted++
 			reverted = true
 		}
+		hadAutoRetiredBasis := r.Status == StatusRetired && r.PromotionBasis != nil && IsAutoPromotionMethod(r.PromotionBasis.Method) && !explicitlyConfirmed(r)
 		if reverted {
 			stats.RevertedRuleIDs = append(stats.RevertedRuleIDs, r.ID)
 		}
 		if stripV06RuleFields(r) {
 			stats.RulesStripped++
+		}
+		if reverted || hadAutoRetiredBasis {
+			r.Revision++
 		}
 	}
 	return stats
@@ -96,13 +100,14 @@ func (s *State) RollbackV06() RollbackV06Stats {
 // stripV06RuleFields clears every v0.6-only omitempty field of r and reports whether any was set.
 func stripV06RuleFields(r *LedgerRule) bool {
 	changed := len(r.HydratedDays) > 0 || len(r.HydratedWeeks) > 0 || len(r.HydratedSceneTypes) > 0 ||
-		r.PromotionBasis != nil || r.PermissionPolarity != "" || r.SupersedesRuleID != "" || r.ReviewBy != ""
+		r.PromotionBasis != nil || r.PermissionPolarity != "" || r.SupersedesRuleID != "" || len(r.SupersedesRuleIDs) > 0 || r.ReviewBy != ""
 	r.HydratedDays = nil
 	r.HydratedWeeks = nil
 	r.HydratedSceneTypes = nil
 	r.PromotionBasis = nil
 	r.PermissionPolarity = ""
 	r.SupersedesRuleID = ""
+	r.SupersedesRuleIDs = nil
 	r.ReviewBy = ""
 	return changed
 }
@@ -117,7 +122,7 @@ func (s *State) HasV06Fields() bool {
 			continue
 		}
 		if len(r.HydratedDays) > 0 || len(r.HydratedWeeks) > 0 || len(r.HydratedSceneTypes) > 0 ||
-			r.PromotionBasis != nil || r.PermissionPolarity != "" || r.SupersedesRuleID != "" || r.ReviewBy != "" {
+			r.PromotionBasis != nil || r.PermissionPolarity != "" || r.SupersedesRuleID != "" || len(r.SupersedesRuleIDs) > 0 || r.ReviewBy != "" {
 			return true
 		}
 	}

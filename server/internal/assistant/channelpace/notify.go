@@ -43,7 +43,7 @@ type NotifyPort interface {
 	// MirrorRedact reports whether the session's track policy redacts channel mirrors.
 	MirrorRedact(ctx context.Context, sess proto.Session) bool
 	// TransientRetryTurn reports a transient retry turn that must not be mirrored.
-	TransientRetryTurn(ctx context.Context, sess proto.Session) bool
+	TransientRetryTurn(ctx context.Context, machine string, sess proto.Session) bool
 	// LastTurn reads the conversation's last asked/answer pair and its turn identity.
 	LastTurn(ctx context.Context, machine, session string) (asked, answer, turn string, ok bool)
 	// BotLang is the owner's current language.
@@ -125,7 +125,7 @@ func MirrorChecked(ctx context.Context, p NotifyPort, machine, session string, q
 	if !ok || sess.WokeByTask && !main || p.MirrorRedact(ctx, sess) {
 		return // the runs of a space that redacts stay off the channels (track_registry.go)
 	}
-	if p.TransientRetryTurn(ctx, sess) {
+	if p.TransientRetryTurn(ctx, machine, sess) {
 		return
 	}
 	asked, answer, turn, ok := p.LastTurn(ctx, machine, session)

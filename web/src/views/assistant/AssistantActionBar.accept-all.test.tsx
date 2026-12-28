@@ -70,7 +70,7 @@ beforeEach(async () => {
       const results = (body.items ?? []).map((item) => ({ todo_id: item.todo_id, result: "accepted" }));
       return new Response(JSON.stringify({ results, accepted: results.length, handled: 0, skipped: 0, failed: 0 }), { headers: { "Content-Type": "application/json" } });
     }
-    const body = path.includes("/push/ln-mode") ? { enabled: false }
+    const body = path.includes("/push/grading") ? { enabled: false }
       : path.includes("/feed") ? { items: [], plans: { [plan.id]: plan }, task_cards: [] }
       : path.includes("/todos") ? { todos }
       : path.includes("/sessions") ? { sessions: [] }

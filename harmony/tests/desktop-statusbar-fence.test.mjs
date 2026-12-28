@@ -254,3 +254,86 @@ test('partial failure in performRegister cleans up addToStatusBar and onIconClic
   );
   await bar.shutdown();
 });
+
+test('forgetProfile during in-flight registerPromise does not block next Hub registration', async () => {
+  let create1Started;
+  let releaseCreate1;
+  const create1InFlight = new Promise((r) => { create1Started = r; });
+  const create1Gate = new Promise((r) => { releaseCreate1 = r; });
+
+  let createCalls = 0;
+  let releasedIcons = 0;
+  const adapter = makeAdapter({
+    createIconPair: async () => {
+      createCalls++;
+      if (createCalls === 1) {
+        create1Started();
+        await create1Gate;
+        return { white: { id: 1 }, black: { id: 1 } };
+      }
+      return { white: { id: 2 }, black: { id: 2 } };
+    },
+    releaseIconPair: (icons) => {
+      if (icons) releasedIcons++;
+    }
+  });
+
+  const bar = new NativeDesktopStatusBar();
+  bar.setAdapterForTest(adapter);
+  const ctx = {};
+
+  // Hub A starts initializing and pauses inside createIconPair().
+  const initA = bar.syncFromModel(makeModel('hub-a', 1), ctx);
+  await create1InFlight;
+
+  // User forgets Hub A before createIconPair() completes.
+  await bar.forgetProfile('hub-a', 'hub-a');
+
+  // User switches to Hub B while Hub A's createIconPair() is still pending.
+  const syncB = bar.syncFromModel(makeModel('hub-b', 2), ctx);
+  releaseCreate1();
+  await Promise.all([initA, syncB]);
+
+  assert.equal(bar.registered, true, 'Hub B must register status bar instead of joining stale pre-forget registerPromise');
+  assert.equal(bar.projection.hubId, 'hub-b');
+  assert.equal(bar.projection.needsYou, 2);
+  assert.equal(releasedIcons, 1, 'aborted Hub A icon pair must be released when late createIconPair resolves');
+  await bar.shutdown();
+});
+
+test('forgetProfile during in-flight isCapabilitySupported does not leave next Hub uninitialized', async () => {
+  let cap1Started;
+  let releaseCap1;
+  const cap1InFlight = new Promise((r) => { cap1Started = r; });
+  const cap1Gate = new Promise((r) => { releaseCap1 = r; });
+
+  let capCalls = 0;
+  const adapter = makeAdapter({
+    isCapabilitySupported: async () => {
+      capCalls++;
+      if (capCalls === 1) {
+        cap1Started();
+        await cap1Gate;
+      }
+      return true;
+    }
+  });
+
+  const bar = new NativeDesktopStatusBar();
+  bar.setAdapterForTest(adapter);
+  const ctx = {};
+
+  const syncA = bar.syncFromModel(makeModel('hub-a', 1), ctx);
+  await cap1InFlight;
+
+  await bar.forgetProfile('hub-a', 'hub-a');
+
+  const syncB = bar.syncFromModel(makeModel('hub-b', 1), ctx);
+  releaseCap1();
+  await Promise.all([syncA, syncB]);
+
+  assert.equal(bar.supported, true, 'Hub B must initialize support instead of joining stale pre-forget initializing promise');
+  assert.equal(bar.registered, true, 'Hub B must register status bar after forgetProfile during capability check');
+  assert.equal(bar.projection.hubId, 'hub-b');
+  await bar.shutdown();
+});

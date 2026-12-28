@@ -15,6 +15,7 @@ import {
   validXiaoYiText
 } from './XiaoYiActions';
 import type { A2AReplayStore, QuestionClaim } from './XiaoYiA2AReplay';
+import type { XiaoYiDelivery } from './XiaoYiDelivery';
 import {
   a2aOperationId, conversationKey, hasQuestionCapacity, legacyConversationKey, MAX_ACCEPTED_TASKS, MAX_PENDING_REPLIES,
   releaseQuestion, REPLAY_WINDOW_MS, REPLY_WINDOW_MS, reserveA2AMutation, reserveQuestion
@@ -75,6 +76,8 @@ export interface A2ATaskSink {
 export interface A2AAskResult {
   answer: string;
   pending: boolean;
+  delivery?: XiaoYiDelivery;
+  notice?: string;
   machineId: string;
   sessionId: string;
   deepLinkUri: string;
@@ -100,6 +103,8 @@ export interface A2AKnowledgeHit {
 }
 
 export interface A2ASendTaskResult {
+  delivery?: XiaoYiDelivery;
+  notice?: string;
   machineId: string;
   machineName: string;
   sessionId: string;
@@ -120,6 +125,7 @@ export interface A2AManageMeetingResult {
 }
 
 export interface A2AVoiceCaptureResult {
+  notice?: string;
   target: 'todo' | 'draft';
   id: string;
   text: string;
@@ -907,6 +913,10 @@ export class XiaoYiA2AEngine {
       }
       const invalidWater = intent.kind === 'log_water' && !!intent.arg && intent.amountMl === undefined;
       const invalidCapture = intent.kind === 'voice_capture' && !validXiaoYiText(intent.arg, intent.captureTarget === 'draft' ? 2000 : 240);
+      if (invalidCapture && intent.captureTarget === 'draft' && intent.arg.length > 2000) {
+        sink.updateStatus(req.taskId, A2ATaskState.REJECTED, this.bridge.formatError(new Error('xiaoyi_draft_too_long')));
+        return;
+      }
       if (invalidWater || invalidCapture || ((intent.kind === 'add_todo' || intent.kind === 'send_agent') && !intent.arg)) {
         const error = invalidCapture ? 'xy2_capture_empty' : 'xiaoyi_nothing_to_send';
         const message = invalidWater ? undefined : this.bridge.formatError(new Error(error));
@@ -1066,7 +1076,7 @@ export class XiaoYiA2AEngine {
           if (await this.withholdPrivateResult(req, sink, handle, cap.target === 'todo') || handle.cancelled) return;
           const isRedacted = cap.redacted === true || (cap.target === 'todo' && !cap.text);
           const text = cap.target === 'draft'
-            ? localizedDraftSaved(req.locale)
+            ? cap.notice || localizedDraftSaved(req.locale)
             : (isRedacted ? localizedTodoSavedGeneric(req.locale) : localizedTodoReceipt(cap.text, req.locale));
           const extras: Record<string, Object> = {};
           extras['target'] = cap.target;
@@ -1089,6 +1099,7 @@ export class XiaoYiA2AEngine {
           if (
             cErr.message === 'xiaoyi_unlock_required' ||
             cErr.message === 'xiaoyi_needs_screen' ||
+            cErr.message === 'xiaoyi_draft_too_long' ||
             cErr.message === 'xy2_capture_empty' ||
             cErr.message === 'xiaoyi_recording_module_off'
           ) {
@@ -1098,7 +1109,8 @@ export class XiaoYiA2AEngine {
               artifactId: req.taskId + ':capture_blocked',
               name: 'persona_voice_capture_blocked',
               parts: [{ text: msg, mediaType: 'text/plain' }],
-              metadata: buildCardMetadata('receipt', buildXiaoYiRouteUri(createXiaoYiRoute(fallbackDest))),
+              metadata: buildCardMetadata('receipt', cErr.message === 'xiaoyi_draft_too_long' ? '' :
+                buildXiaoYiRouteUri(createXiaoYiRoute(fallbackDest))),
               append: false,
               lastChunk: true
             });
@@ -1269,16 +1281,20 @@ export class XiaoYiA2AEngine {
         const sent = await this.bridge.sendAgentTask(intent.arg, intent.machineName || '', intent.sessionName || '',
           (): boolean => handle.cancelled, reply?.scope, operation);
         if (await this.withholdPrivateResult(req, sink, handle, true) || handle.cancelled) return;
-        const text = localizedAgentReceipt(sent.sessionTitle, sent.machineName, req.locale);
+        const delivery = sent.delivery || 'submitted';
+        const text = delivery === 'submitted' ? localizedAgentReceipt(sent.sessionTitle, sent.machineName, req.locale)
+          : sent.notice || this.bridge.formatError(new Error('xiaoyi_needs_screen'));
+        const extras: Record<string, Object> = {};
+        extras['delivery'] = delivery;
         sink.addArtifact(req.taskId, {
           artifactId: req.taskId + ':agent',
           name: 'persona_agent_receipt',
           parts: [{ text: text, mediaType: 'text/plain' }],
-          metadata: buildCardMetadata('receipt', sent.deepLinkUri),
+          metadata: buildCardMetadata('receipt', sent.deepLinkUri, extras),
           append: false,
           lastChunk: true
         });
-        sink.updateStatus(req.taskId, A2ATaskState.COMPLETED, text);
+        sink.updateStatus(req.taskId, delivery === 'submitted' ? A2ATaskState.COMPLETED : A2ATaskState.INPUT_REQUIRED, text);
         return;
       }
 
@@ -1347,6 +1363,18 @@ export class XiaoYiA2AEngine {
             chunkCount++;
             if (isLast) emittedFinalChunk = true;
           }
+        } else if (emittedText) {
+          // Explicit retraction: replace previously streamed text with an empty artifact and reset chunk state.
+          emittedText = '';
+          chunkCount = 0;
+          sink.addArtifact(req.taskId, {
+            artifactId: artifactId,
+            name: 'persona_answer',
+            parts: [{ text: '', mediaType: 'text/plain' }],
+            append: false,
+            lastChunk: done
+          });
+          if (done) emittedFinalChunk = true;
         } else if (done && chunkCount > 0 && !emittedFinalChunk) {
           sink.addArtifact(req.taskId, {
             artifactId: artifactId,
@@ -1412,6 +1440,23 @@ export class XiaoYiA2AEngine {
         await operation.reserveTarget(askResult.machineId, askResult.sessionId);
       }
       if (await this.withholdPrivateResult(req, sink, handle, true) || handle.cancelled) return;
+      if (askResult.pending || (askResult.delivery && askResult.delivery !== 'submitted')) {
+        const notice = askResult.notice || localizedStillThinking(req.locale);
+        const extras: Record<string, Object> = {};
+        extras['delivery'] = askResult.delivery || 'pending';
+        extras['pending'] = true;
+        const keepStreamed = chunkCount > 0 && !!askResult.answer;
+        sink.addArtifact(req.taskId, {
+          artifactId: artifactId, name: 'persona_answer',
+          parts: [{ text: (keepStreamed ? '\n\n' : '') + notice, mediaType: 'text/plain' }],
+          metadata: buildCardMetadata('receipt', askResult.deepLinkUri, extras),
+          append: keepStreamed, lastChunk: true
+        });
+        // A committed send with no answer is a failed read, never an answerable question.
+        const unreadable = askResult.delivery === 'submitted' && !askResult.answer && !keepStreamed;
+        sink.updateStatus(req.taskId, unreadable ? A2ATaskState.FAILED : A2ATaskState.INPUT_REQUIRED, notice);
+        return;
+      }
       if (canReply && handle.claim && this.pendingReplies.size < MAX_PENDING_REPLIES) {
         if (chunkCount > 0 && !emittedFinalChunk) {
           sink.addArtifact(req.taskId, {

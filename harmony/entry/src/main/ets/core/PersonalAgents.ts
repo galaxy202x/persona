@@ -499,7 +499,7 @@ export function findPersonalAgentAccountsUIPage(
   for (const rawItem of items) {
     const rec = asObj(rawItem);
     if (!rec) continue;
-    const owner = textVal(rec, 'extension', 'plugin');
+    const owner = textVal(rec, 'extension');
     const id = textVal(rec, 'id');
     const placement = textVal(rec, 'placement');
     const isPage = !placement || placement === 'plugin_page' || placement === 'extension_page';

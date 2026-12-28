@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "lanes": {
+    "web": {
+      "status": "covered",
+      "test": "web/src/lib/chat-timeline-u7.contract.test.ts"
+    },
+    "apple": {
+      "status": "covered",
+      "test": "apple/Packages/PersonaKit/Tests/PersonaKitTests/ChatTimelineU7ContractTests.swift"
+    },
+    "android": {
+      "status": "pending",
+      "reason": "Android has no U7 convergence state machine or shared-fixture replay yet; Wave 2 adds persona-core chat_timeline and an Android adapter.",
+      "tracking": "#40625"
+    },
+    "harmony": {
+      "status": "pending",
+      "reason": "HarmonyOS has no U7 convergence state machine or shared-fixture replay yet; Wave 2 adds persona-core chat_timeline and a HarmonyOS adapter.",
+      "tracking": "#40625"
+    }
+  },
+  "server_formal_trace": {
+    "test": "server/internal/assistant/feedwindow/formal_trace_test.go",
+    "model": "spec/formal/ux/chat-timeline/ChatTimelineU7.tla"
+  }
+}

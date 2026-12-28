@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -186,6 +187,7 @@ func (a *CodexAsks) Feed(line []byte) {
 type askItem struct {
 	Type              string          `json:"type"`
 	ID                string          `json:"id"`
+	ClientID          string          `json:"client_id"` // UserMessage: the id its sender gave it
 	Delivery          string          `json:"delivery"`
 	Questions         json.RawMessage `json:"questions"`
 	TimestampRecorded bool            `json:"timestamp_recorded"` // the desktop history projection has a time from the item
@@ -206,7 +208,9 @@ func (a *CodexAsks) item(it *askItem, at time.Time) {
 		for _, c := range it.Content {
 			text.WriteString(c.Text)
 		}
-		a.reply(text.String())
+		if !prompts.SaidByPersona(text.String(), it.ClientID, false) && !strings.HasPrefix(it.ClientID, prompts.OwnerRefusalID) { // why an action was refused leaves a question open
+			a.reply(text.String())
+		}
 	}
 }
 

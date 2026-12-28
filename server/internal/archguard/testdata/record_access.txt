@@ -3,21 +3,19 @@
 # records add a query to session_state.go that returns copies; to change one add an operation there.
 #
 # persistMu alone orders a change with something else that must not move between it and what the hub is sent: a Codex
-# thread or a pane changing hands, a segment's retirement, the assistant's tasks, a visitor's id, the hub's copy merged
+# thread or a pane changing hands, a segment's retirement, a visitor's id, the hub's copy merged
 # with what it never confirmed. loadState installs the callbacks. saveStopCause only decodes the hub's answer into a store
 # of its own. sideLinks, visitors and stageCodexWaitPromotion are stateFile's own methods, kept with what they serve.
 
 (*Node).attachCodexWait: persistMu
 (*Node).captureCompactEvidence: loading
 (*Node).claimVisitor: persistMu
-(*Node).clearKeptStopTaskInventories: persistMu
 (*Node).closeFinishedPane: persistMu
 (*Node).fetchState: persistMu
 (*Node).loadState: mu onDelete persist
 (*Node).markAssistantSegmentRetired: persistMu
 (*Node).noteVisitorProcesses: visitorNotes
 (*Node).saveStopCause: Sessions
-(*assistantProc).commitTasks: persistMu
 (*stateFile).sideLinks: Sessions mu
 (*stateFile).stageCodexWaitPromotion: Sessions mu persist
 (*stateFile).visitors: Sessions mu

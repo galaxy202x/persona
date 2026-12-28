@@ -2,9 +2,9 @@
 // replaces the centered EditPersonalTodoDialog with low-friction in-place editing, auto-save on blur/click,
 // quick due-date capsules, inline Enter-to-add checklist, recorded hand-off history, linked Core Task cards,
 // and an Inbox-style Hand-off bar anchored at the bottom.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { href, onLinkClick } from "../../lib/router";
 import { Button, IconButton, Pill, Spinner, cx, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -93,6 +93,7 @@ export function PersonalTodoDrawer({
   onDelete: (item: PersonalTodo) => void;
   deleting: boolean;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const flushRef = useRef<() => void>(() => {});
   const handleClose = useCallback(() => {
     flushRef.current();
@@ -119,7 +120,7 @@ export function PersonalTodoDrawer({
         className="personal-todo-drawer"
       >
         <PersonalTodoDrawerContent
-          key={item.id}
+          key={`${owner}\0${manager}\0${item.id}`}
           item={item}
           now={now}
           manager={manager}
@@ -191,7 +192,8 @@ function PersonalTodoDrawerContent({
   const inFlightRef = useRef(0);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const writeSeqRef = useRef(0);
-  const pendingRefreshCalendarRef = useRef(false);
+  const confirmedRefreshCalendarRef = useRef(false);
+  const mountOwnerRef = useRef(credentialOwner());
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
   const latestItemRef = useRef(item);
@@ -287,6 +289,7 @@ function PersonalTodoDrawerContent({
 
   const markError = useCallback((err: unknown) => {
     inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+    if (credentialOwner() !== mountOwnerRef.current) return;
     const msg = errorText(err);
     if (mountedRef.current) {
       setSaveState("error");
@@ -301,10 +304,10 @@ function PersonalTodoDrawerContent({
       optimistic?: (cur: PersonalTodo) => PersonalTodo,
       opts?: { refreshCalendar?: boolean },
     ) => {
+      const startOwner = mountOwnerRef.current;
       const targetId = latestItemRef.current.id;
       const before = latestItemRef.current;
       const seq = ++writeSeqRef.current;
-      if (opts?.refreshCalendar) pendingRefreshCalendarRef.current = true;
       if (optimistic) {
         const next = optimistic(before);
         latestItemRef.current = next;
@@ -313,21 +316,26 @@ function PersonalTodoDrawerContent({
       if (mountedRef.current) markSaving();
       else inFlightRef.current += 1;
       writeQueueRef.current = writeQueueRef.current.then(async () => {
+        if (credentialOwner() !== startOwner) return;
         try {
           const saved = await editPersonalTodo(targetId, patch, manager);
+          if (credentialOwner() !== startOwner) return;
           confirmedItemRef.current = saved;
+          if (opts?.refreshCalendar) confirmedRefreshCalendarRef.current = true;
           if (seq === writeSeqRef.current) {
             latestItemRef.current = saved;
-            const refreshCalendar = pendingRefreshCalendarRef.current;
-            pendingRefreshCalendarRef.current = false;
-            onItemChange(saved, refreshCalendar ? { refreshCalendar: true } : opts);
+            const refreshCalendar = confirmedRefreshCalendarRef.current;
+            confirmedRefreshCalendarRef.current = false;
+            onItemChange(saved, { refreshCalendar });
           }
           markSaved();
         } catch (err) {
+          if (credentialOwner() !== startOwner) return;
           if (seq === writeSeqRef.current) {
-            pendingRefreshCalendarRef.current = false;
+            const refreshCalendar = confirmedRefreshCalendarRef.current;
+            confirmedRefreshCalendarRef.current = false;
             latestItemRef.current = confirmedItemRef.current;
-            onItemChange(confirmedItemRef.current, { refreshCalendar: false });
+            onItemChange(confirmedItemRef.current, { refreshCalendar });
           }
           markError(err);
         }
@@ -382,20 +390,25 @@ function PersonalTodoDrawerContent({
   };
 
   const handleToggleSomeday = () => {
+    const startOwner = mountOwnerRef.current;
     const targetId = latestItemRef.current.id;
     const currentlySomeday = isItemSomeday(latestItemRef.current, now);
+    const optimisticSomedayUntil = currentlySomeday ? null : new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString();
+    latestItemRef.current = { ...latestItemRef.current, someday_until: optimisticSomedayUntil };
     const seq = ++writeSeqRef.current;
-    pendingRefreshCalendarRef.current = true;
     markSaving();
     writeQueueRef.current = writeQueueRef.current.then(async () => {
+      if (credentialOwner() !== startOwner) return;
       try {
         const saved = currentlySomeday
           ? await clearPersonalTodoSomeday(targetId, manager)
           : await markPersonalTodoSomeday(targetId, undefined, manager);
+        if (credentialOwner() !== startOwner) return;
         confirmedItemRef.current = saved;
+        confirmedRefreshCalendarRef.current = true;
         if (seq === writeSeqRef.current) {
           latestItemRef.current = saved;
-          pendingRefreshCalendarRef.current = false;
+          confirmedRefreshCalendarRef.current = false;
           onItemChange(saved, { refreshCalendar: true });
         }
         markSaved();
@@ -403,7 +416,13 @@ function PersonalTodoDrawerContent({
           toast(currentlySomeday ? t("personal-todos.someday_cleared_toast") : t("personal-todos.someday_toast"));
         }
       } catch (err) {
-        if (seq === writeSeqRef.current) pendingRefreshCalendarRef.current = false;
+        if (credentialOwner() !== startOwner) return;
+        if (seq === writeSeqRef.current) {
+          const refreshCalendar = confirmedRefreshCalendarRef.current;
+          confirmedRefreshCalendarRef.current = false;
+          latestItemRef.current = confirmedItemRef.current;
+          onItemChange(confirmedItemRef.current, { refreshCalendar });
+        }
         markError(err);
       }
     });

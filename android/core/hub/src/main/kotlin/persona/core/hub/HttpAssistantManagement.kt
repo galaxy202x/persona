@@ -48,7 +48,7 @@ class HttpAssistantManagement private constructor(
     /** Asking a node to start a CLI and list its models allows up to 70 s on the hub (`models_launchers_routes.go`). */
     private val modelsHttp = http.newBuilder().readTimeout(MODELS_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
 
-    override fun forManager(manager: String?): AssistantManagement =
+    override fun forManager(manager: String?): HttpAssistantManagement =
         HttpAssistantManagement(base.toString(), token, http, isCurrent, manager.orEmpty())
 
     private fun checkScope() { if (!isCurrent()) throw CancellationException("Pairing changed") }
@@ -809,6 +809,16 @@ class HttpAssistantManagement private constructor(
         if ((failure.status == 409 || (failure.status ?: 0) >= 500) && !code.isNullOrBlank()) throw AssistantRefused(code, failure.message)
         throw failure
     }
+
+    override suspend fun agentHighlights() = try {
+        request("GET", listOf("api", "v1", "agents", "highlights")).highlightSections()
+    } catch (error: HubFailure) {
+        if (error.status == 404 || error.status == 405) throw UnsupportedOperationException(error)
+        throw error
+    }
+
+    override suspend fun knowledgeOverview() =
+        request("GET", listOf("api", "v1", "kb", "stats")).knowledgeOverview()
 
     override suspend fun usageDays(days: Int): UsageDays {
         require(days in 1..371) { "days is 1 to 371" }

@@ -62,13 +62,31 @@ export class PhoneTodoPlan {
 }
 
 export function todoDetailPatchAccepted(request: Record<string,Object>, row: Record<string,Object>): boolean {
-  return Object.keys(request).every((key: string): boolean => {
+  const fields=Object.keys(request).filter((key:string) => key!=='expected_version');
+  return fields.length>0 && fields.every((key: string): boolean => {
     const want=Wire.text(request,key), actual=Wire.text(row,key);
     if (key==='due_at' && !want) return !actual && !Wire.text(row,'due_date');
     if (key==='due_date') return want===actual && !Wire.text(row,'due_at');
     if (key==='due_at' || key==='remind_at') return want ? Date.parse(want)===Date.parse(actual) : !actual;
-    return want===actual || key==='priority' && !want && actual==='normal';
+    return want===actual || key==='priority' && (!want || want==='normal') && (!actual || actual==='normal');
   });
+}
+
+// Compare only the fields the user changed. A due date and a timed deadline
+// represent the same choice, even when the two devices used different keys.
+export function todoInlineChanges(base: TodoWorkspaceItem, latest: TodoWorkspaceItem,
+  intent: Record<string, Object>): Record<string, Object> | undefined {
+  const before=base.data(), live=latest.data(), patch: Record<string, Object>={};
+  before['title']=base.title;
+  live['title']=latest.title;
+  for (const key of Object.keys(intent)) {
+    const edit=Wire.payload([key],[intent[key]]);
+    if (todoDetailPatchAccepted(edit,live) || todoDetailPatchAccepted(edit,before)) continue;
+    const previous=(key==='due_date' || key==='due_at') ? (base.dueDate ? 'due_date' : 'due_at') : key;
+    if (!todoDetailPatchAccepted(Wire.payload([previous],[before[previous]]),live)) return undefined;
+    patch[key]=intent[key];
+  }
+  return patch;
 }
 
 @ObservedV2
@@ -76,61 +94,118 @@ export class PhoneTodoDetailEditor {
   @Trace title: string = '';
   @Trace plan: PhoneTodoPlan = new PhoneTodoPlan();
   @Trace unavailable: string[] = [];
+  @Trace reviewFields: string[] = [];
   @Trace askVerdict: string = '';
   @Trace askSummary: string = '';
   @Trace askRecommend: string = '';
   private key: string = '';
   private revision: number = 0;
-  private titleBaseline: string = '';
+  private titleOrigin: TodoWorkspaceItem | undefined;
+  private planOrigin: TodoWorkspaceItem | undefined;
   private titleTouched: boolean = false;
   private titleFocused: boolean = false;
+  private titleInFlight: boolean = false;
   private pending: string[] = [];
   private running: Promise<void> | undefined;
   private timer: number = -1;
 
   reset(): void {
     this.revision++; clearTimeout(this.timer); this.timer=-1; this.running=undefined; this.pending=[];
-    this.key=''; this.title=''; this.titleBaseline=''; this.titleTouched=false; this.titleFocused=false;
+    this.key=''; this.title=''; this.titleOrigin=undefined; this.titleTouched=false; this.titleFocused=false;
+    this.titleInFlight=false;
+    this.planOrigin=undefined; this.reviewFields=[];
     this.unavailable=[]; this.plan=new PhoneTodoPlan();
     this.askVerdict=''; this.askSummary=''; this.askRecommend='';
   }
 
+  private editKey(workspace: TodoWorkspace): string {
+    if (typeof workspace.inlineEditKey === 'function') return workspace.inlineEditKey();
+    const row = workspace.selected;
+    return JSON.stringify([row.manager, row.id]);
+  }
+
+  private editOrigin(workspace: TodoWorkspace): TodoWorkspaceItem {
+    if (typeof workspace.inlineEditOrigin === 'function') return workspace.inlineEditOrigin();
+    return workspace.selected;
+  }
+
+  private advancePlanOrigin(workspace: TodoWorkspace, origin: TodoWorkspaceItem, active: readonly string[]): TodoWorkspaceItem {
+    if (typeof workspace.advanceInlinePlanOrigin === 'function') return workspace.advanceInlinePlanOrigin(origin, active);
+    return this.editOrigin(workspace);
+  }
+
+  private matchesSelected(workspace: TodoWorkspace, expectedKey: string = this.key): boolean {
+    return !!expectedKey && this.editKey(workspace) === expectedKey;
+  }
+
   sync(workspace: TodoWorkspace): void {
-    const row=workspace.selected, key=JSON.stringify([row.manager,row.id]);
+    const row=workspace.selected, key=this.editKey(workspace);
     if (this.key!==key) { this.reset(); this.key=key; }
     this.askVerdict = row.askVerdict();
     this.askSummary = row.askSummary();
     this.askRecommend = row.askRecommend();
-    if (!this.titleFocused && !this.titleTouched && !this.pending.includes('title') && !this.running) {
-      this.title=row.title; this.titleBaseline=row.title;
+    const updateTitle=!this.titleFocused && !this.titleTouched && !this.pending.includes('title') && !this.running;
+    const updatePlan=!this.pending.length && !this.running && !this.reviewFields.length;
+    if (!updateTitle && !updatePlan) return;
+    const origin=this.editOrigin(workspace);
+    if (updateTitle) {
+      this.title=row.title; this.titleOrigin=origin;
     }
-    if (!this.pending.length && !this.running) this.plan=PhoneTodoPlan.from(row);
+    if (updatePlan) {
+      this.plan=PhoneTodoPlan.from(row); this.planOrigin=origin;
+    }
   }
 
   focus(workspace: TodoWorkspace): void {
-    this.sync(workspace); this.titleFocused=true; this.titleBaseline=workspace.selected.title;
+    this.sync(workspace); this.titleFocused=true;
   }
 
   type(value: string): void { this.title=value; this.titleTouched=true; }
 
   commitTitle(workspace: TodoWorkspace): void {
+    if (!this.matchesSelected(workspace)) { this.sync(workspace); return; }
     this.titleFocused=false;
     if (!this.titleTouched) { this.sync(workspace); return; }
     this.titleTouched=false;
     const value=this.title.trim(), current=workspace.selected.title;
-    if (!value || value===current || value===this.titleBaseline) { this.title=current; this.titleBaseline=current; return; }
+    if (!value) {
+      if (!this.titleInFlight) { this.title=current; this.titleOrigin=this.editOrigin(workspace); }
+      return;
+    }
+    // Keep a revert back to A queued while a prior title edit B is still in flight;
+    // otherwise B wins when it settles and the revert is dropped.
+    if (!this.titleInFlight && (value===current || value===this.titleOrigin?.title)) {
+      this.pending=this.pending.filter((field: string) => field!=='title');
+      this.title=current; this.titleOrigin=this.editOrigin(workspace);
+      return;
+    }
     this.title=value; this.queue(workspace,'title',0);
   }
 
-  change(workspace: TodoWorkspace, value: PhoneTodoPlan, field: string): void {
-    if (!workspace.detailEditable() || this.unavailable.includes(field)) return;
+  change(workspace: TodoWorkspace, value: PhoneTodoPlan, field: string, origin?: TodoWorkspaceItem): void {
+    if (!this.matchesSelected(workspace)) { this.sync(workspace); return; }
+    if (!workspace.detailEditable() || this.unavailable.includes(field) || this.reviewFields.length) return;
+    if (origin && !this.pending.length && !this.running) this.planOrigin=origin;
     this.plan=value;
     this.queue(workspace,field,field==='project' ? 0 : 400);
   }
 
+  resolvePlan(workspace: TodoWorkspace, keep: boolean): void {
+    if (!this.reviewFields.length || !this.matchesSelected(workspace) || this.running || !workspace.detailEditable()) return;
+    const fields=this.reviewFields;
+    this.reviewFields=[];
+    if (!keep) { this.sync(workspace); workspace.error=''; return; }
+    // Only an explicit choice may retry, still conditioned on the reviewed fields.
+    for (const field of fields) this.queue(workspace,field,0);
+  }
+
   private queue(workspace: TodoWorkspace, field: string, delay: number): void {
     if (!this.pending.includes(field)) this.pending=this.pending.concat([field]);
-    clearTimeout(this.timer); this.timer=setTimeout(() => { this.flush(workspace).catch(() => {}); },delay);
+    const revision=this.revision;
+    clearTimeout(this.timer); this.timer=setTimeout(() => {
+      if (revision!==this.revision) return;
+      this.flush(workspace).catch(() => {});
+    },delay);
   }
 
   async finish(workspace: TodoWorkspace): Promise<void> {
@@ -139,31 +214,90 @@ export class PhoneTodoDetailEditor {
   }
 
   async flush(workspace: TodoWorkspace): Promise<void> {
+    const revision=this.revision;
+    if (this.running) {
+      while (this.running && revision===this.revision) {
+        await this.running;
+      }
+      if (revision===this.revision && this.pending.length) await this.flush(workspace);
+      return;
+    }
     clearTimeout(this.timer); this.timer=-1;
-    if (this.running) { await this.running; if (this.pending.length) await this.flush(workspace); return; }
     if (!this.pending.length) return;
-    const fields=this.pending, revision=this.revision, title=this.title.trim(), next=this.plan.copy();
+    const targetKey=this.key;
+    if (!this.matchesSelected(workspace, targetKey)) {
+      this.sync(workspace);
+      return;
+    }
+    const fields=this.pending, title=this.title.trim(), next=this.plan.copy();
     this.pending=[];
-    const run=this.saveFields(workspace,fields,next,title,revision); this.running=run;
+    const run=this.saveFields(workspace,fields,next,title,revision,targetKey); this.running=run;
     try { await run; } finally {
       if (this.running===run) {
         this.running=undefined;
-        if (this.pending.length) await this.flush(workspace); else this.sync(workspace);
+        if (revision===this.revision) {
+          if (!this.matchesSelected(workspace, targetKey)) this.sync(workspace);
+          else if (this.pending.length) await this.flush(workspace);
+          else this.sync(workspace);
+        }
       }
     }
   }
 
-  private async saveFields(workspace: TodoWorkspace, fields: string[], plan: PhoneTodoPlan, title: string, revision: number): Promise<void> {
+  private async saveFields(workspace: TodoWorkspace, fields: string[], plan: PhoneTodoPlan, title: string, revision: number, targetKey: string): Promise<void> {
     // Independent PATCHes keep a renamed KB project from preventing a title or due-date save.
     for (const part of [['title'],['due','remind','priority'],['project']]) {
-      if (revision!==this.revision || !workspace.detailEditable()) return;
+      if (revision!==this.revision || !this.matchesSelected(workspace, targetKey) || !workspace.detailEditable()) return;
       const active=part.filter((name: string) => fields.includes(name));
       if (!active.length) continue;
-      const selected=workspace.selected;
-      const body=active[0]==='title' ? Wire.payload(['title'],[title]) : plan.changeFrom(PhoneTodoPlan.from(selected),active);
+      const isTitle=active[0]==='title';
+      const selected=isTitle ? this.titleOrigin : this.planOrigin;
+      if (!selected) return;
+      if (isTitle && (!title || title === selected.title)) continue;
+      const body: Record<string, Object> = isTitle
+        ? Wire.payload(['title'], [title])
+        : plan.changeFrom(PhoneTodoPlan.from(selected), active);
       if (!Object.keys(body).length) continue;
-      const ok=await workspace.updateInlineDetail(selected,body);
-      if (revision!==this.revision) return;
+      if (isTitle) this.titleInFlight=true;
+      const submittedKeys: string[] = [];
+      const shouldRetainTitle = isTitle
+        ? (): boolean => revision === this.revision && this.title.trim() === title
+        : undefined;
+      let ok=false;
+      try {
+        ok=await workspace.updateInlineDetail(selected, body, submittedKeys, shouldRetainTitle);
+      } finally {
+        if (isTitle && revision===this.revision) this.titleInFlight=false;
+      }
+      if (revision!==this.revision || !this.matchesSelected(workspace, targetKey)) return;
+      if (ok && isTitle) this.titleOrigin=this.editOrigin(workspace);
+      if (ok && !isTitle) {
+        if (typeof workspace.advanceInlinePlanOrigin !== 'function') {
+          this.planOrigin=this.editOrigin(workspace);
+        } else if (submittedKeys.length) {
+          // Advance only fields actually submitted in the wire PATCH (post-todoInlineChanges),
+          // so fields omitted or pruned as already matching remote never rebase planOrigin.
+          const submitted: string[] = [];
+          if (submittedKeys.includes('due_at') || submittedKeys.includes('due_date')) submitted.push('due');
+          if (submittedKeys.includes('remind_at')) submitted.push('remind');
+          if (submittedKeys.includes('priority')) submitted.push('priority');
+          if (submittedKeys.includes('project')) submitted.push('project');
+          if (submitted.length) this.planOrigin=this.advancePlanOrigin(workspace, selected, submitted);
+        }
+      }
+      if (!ok && !isTitle && ['request_updated','failed','offline'].includes(workspace.error)) {
+        // A newer pick can arrive during GET. Never drain it as an implicit
+        // overwrite using the very baseline that caused the rejection.
+        const held=active.concat(this.pending.filter((field:string) => field!=='title'));
+        this.pending=this.pending.filter((field:string) => field==='title');
+        const changed=this.plan.changeFrom(PhoneTodoPlan.from(selected),held);
+        this.reviewFields=['due','remind','priority','project'].filter((field:string) => {
+          if (field==='due') return Wire.has(changed,'due_at') || Wire.has(changed,'due_date');
+          return Wire.has(changed,field==='remind' ? 'remind_at' : field);
+        });
+        this.planOrigin=this.editOrigin(workspace);
+        return;
+      }
       if (!ok && workspace.error==='todo_detail_unsupported') this.unavailable=this.unavailable.concat(active);
       if (!ok && (workspace.writeState==='pending' || workspace.writeState==='unknown' || workspace.error==='permission_denied')) return;
     }

@@ -68,6 +68,10 @@ function makeHealthFixture(options = {}) {
       return '{}';
     },
     saveView: async () => {},
+    captureView: key => ({
+      valid: () => true, read: () => client.loadView(key),
+      compareAndWrite: (expected, next) => client.saveView(key, next)
+    }),
     viewRevision: () => 1,
     operationBlocked: () => false
   };

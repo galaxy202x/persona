@@ -497,3 +497,145 @@ func TestAskOwnerJoinWhileTheLastOtherMeetingEnds(t *testing.T) {
 		t.Fatal("the meeting that joined was never told the grant came in")
 	}
 }
+
+type openSecretHookHost struct {
+	*fakeHost
+	onOpen func()
+	once   atomic.Bool
+}
+
+func (h *openSecretHookHost) OpenSecret(sealed string) (string, error) {
+	if h.onOpen != nil && h.once.CompareAndSwap(false, true) {
+		h.onOpen()
+	}
+	return h.fakeHost.OpenSecret(sealed)
+}
+
+// A restarted joinOwnerAsk that read a persisted pending authorization before a newer AskOwner replaced it must join
+// the newer live authorization instead of clobbering s.ownerAsk back to the stale persisted one.
+func TestJoinOwnerAskDoesNotClobberNewerAsk(t *testing.T) {
+	w, auth := newTwoCodeWorld(t)
+	w.svc.ownerPoll = time.Hour
+	before, stop := context.WithCancel(t.Context())
+	oldLink, err := w.svc.AskOwner(before, "ou_owner", [][]string{{MeetingScope}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	waitFor(t, "the first hub's polling to stop", func() bool {
+		w.svc.ownerMu.Lock()
+		defer w.svc.ownerMu.Unlock()
+		return w.svc.ownerAsk == nil
+	})
+
+	calTold := make(chan struct{}, 1)
+	meetTold := make(chan struct{}, 1)
+	var newLink string
+	var askErr error
+	hook := &openSecretHookHost{fakeHost: w.host}
+	again := NewService(hook)
+	again.userAuth, again.now, again.ownerPoll = auth, w.now, 5*time.Millisecond
+	w.ua.openedScopes = calendarAskSets[1]
+	hook.onOpen = func() {
+		w.advance(time.Second)
+		newLink, askErr = again.AskOwner(t.Context(), "ou_owner", calendarAskSets, func() { calTold <- struct{}{} })
+	}
+
+	gotLink, ok := again.joinOwnerAsk(t.Context(), "ou_owner", [][]string{{MeetingScope}}, func() { meetTold <- struct{}{} }, 0)
+	if askErr != nil {
+		t.Fatalf("concurrent AskOwner failed: %v", askErr)
+	}
+	if !ok || gotLink != newLink || newLink == oldLink {
+		t.Fatalf("joinOwnerAsk = %q (%v), want newer ask %q (old %q)", gotLink, ok, newLink, oldLink)
+	}
+	if calLink, ok := again.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); !ok || calLink != newLink {
+		t.Fatalf("OwnerAskLink(calendar) = %q (%v), want %q (live ownerAsk was clobbered)", calLink, ok, newLink)
+	}
+	if n := auth.pollsOf("device_1"); n != 0 {
+		t.Fatalf("stale device_1 was polled %d times", n)
+	}
+	auth.complete("device_2")
+	for name, ch := range map[string]chan struct{}{"calendar": calTold, "meeting": meetTold} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s waiter was never notified when the newer authorization completed", name)
+		}
+	}
+}
+
+// AwaitOwner must serialize with AskOwner via ownerBegin so restart recovery cannot race past an in-flight AskOwner
+// replacement and resurrect the stale persisted authorization.
+func TestAwaitOwnerSerializesWithAskOwner(t *testing.T) {
+	w, auth := newTwoCodeWorld(t)
+	w.svc.ownerPoll = time.Hour
+	before, stop := context.WithCancel(t.Context())
+	if _, err := w.svc.AskOwner(before, "ou_owner", [][]string{{MeetingScope}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	waitFor(t, "the first hub's polling to stop", func() bool {
+		w.svc.ownerMu.Lock()
+		defer w.svc.ownerMu.Unlock()
+		return w.svc.ownerAsk == nil
+	})
+
+	reading, release := make(chan struct{}), make(chan struct{})
+	heldAuth := &heldScopeListAuth{twoCodeAuth: auth, reading: reading, release: release}
+	w.ua.openedScopes = calendarAskSets[1]
+	again := NewService(w.host)
+	again.userAuth, again.now, again.ownerPoll = heldAuth, w.now, 5*time.Millisecond
+
+	calTold := make(chan struct{}, 1)
+	meetTold := make(chan struct{}, 1)
+	type askResult struct {
+		link string
+		err  error
+	}
+	askDone := make(chan askResult, 1)
+	go func() {
+		link, err := again.AskOwner(t.Context(), "ou_owner", calendarAskSets, func() { calTold <- struct{}{} })
+		askDone <- askResult{link: link, err: err}
+	}()
+	select {
+	case <-reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AskOwner never reached scope selection")
+	}
+
+	awaitDone := make(chan bool, 1)
+	go func() {
+		awaitDone <- again.AwaitOwner(t.Context(), "ou_owner", func() { meetTold <- struct{}{} })
+	}()
+
+	select {
+	case <-awaitDone:
+		close(release)
+		<-askDone
+		t.Fatal("AwaitOwner completed while AskOwner still held ownerBegin")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(release)
+	res := <-askDone
+	if res.err != nil {
+		t.Fatalf("AskOwner failed: %v", res.err)
+	}
+	if ok := <-awaitDone; !ok {
+		t.Fatal("AwaitOwner returned false after AskOwner established the replacement authorization")
+	}
+	if calLink, ok := again.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); !ok || calLink != res.link {
+		t.Fatalf("OwnerAskLink(calendar) = %q (%v), want %q", calLink, ok, res.link)
+	}
+	if n := auth.pollsOf("device_1"); n != 0 {
+		t.Fatalf("stale device_1 was polled %d times", n)
+	}
+	auth.complete("device_2")
+	for name, ch := range map[string]chan struct{}{"calendar": calTold, "meeting": meetTold} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s waiter was never notified when the replacement authorization completed", name)
+		}
+	}
+}

@@ -86,7 +86,7 @@ func checkMonthWindow(t *testing.T, name, utc, start, end string, days int) {
 			reads++
 			return now
 		}}
-		r, err := s.readUsage(name)
+		r, err := s.readUsage(name, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

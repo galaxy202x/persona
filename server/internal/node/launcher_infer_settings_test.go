@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -50,7 +51,7 @@ func TestClaudeSettingsFlagAndPS(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run("argv/"+tc.name, func(t *testing.T) {
-			if got := claudeSettingsFlag(tc.argv); got != tc.want {
+			if got := mcpcatalog.SettingsFlag(tc.argv); got != tc.want {
 				t.Fatalf("claudeSettingsFlag(%v) = %q, want %q", tc.argv, got, tc.want)
 			}
 		})
@@ -89,7 +90,7 @@ func TestClaudeSettingsFlagAndPS(t *testing.T) {
 	}
 	for _, tc := range psCases {
 		t.Run("ps/"+tc.name, func(t *testing.T) {
-			if got := psSettingsFlag(tc.line); got != tc.want {
+			if got := mcpcatalog.PSSettingsFlag(tc.line); got != tc.want {
 				t.Fatalf("psSettingsFlag(%q) = %q, want %q", tc.line, got, tc.want)
 			}
 		})
@@ -163,7 +164,7 @@ func TestInferLauncherFromWrapperSettings(t *testing.T) {
 	t.Run("unique --settings space form resolves wrapper launcher without env hints", func(t *testing.T) {
 		sid := "11111111-1111-4111-8111-111111111111"
 		argv := []string{"claude", "--setting-sources", "project,local", "--settings", customProfile}
-		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: claudeSettingsFlag(argv)})
+		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: mcpcatalog.SettingsFlag(argv)})
 		if got := n.inferLauncher(sid); got != "claude-custom" {
 			t.Fatalf("inferLauncher = %q, want claude-custom", got)
 		}
@@ -175,7 +176,7 @@ func TestInferLauncherFromWrapperSettings(t *testing.T) {
 	t.Run("unique --settings= form resolves wrapper launcher", func(t *testing.T) {
 		sid := "22222222-2222-4222-8222-222222222222"
 		argv := []string{"claude", "--settings=" + customProfile}
-		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: claudeSettingsFlag(argv)})
+		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: mcpcatalog.SettingsFlag(argv)})
 		if got := n.inferLauncher(sid); got != "claude-custom" {
 			t.Fatalf("inferLauncher = %q, want claude-custom", got)
 		}
@@ -184,7 +185,7 @@ func TestInferLauncherFromWrapperSettings(t *testing.T) {
 	t.Run("relative --settings path resolved against session cwd matches", func(t *testing.T) {
 		sid := "33333333-3333-4333-8333-333333333333"
 		argv := []string{"claude", "--settings", "profiles/custom.json"}
-		n := newTestNode(4242, sid, filepath.Join(home, ".claude"), procEnv{Cmd: true, Settings: claudeSettingsFlag(argv)})
+		n := newTestNode(4242, sid, filepath.Join(home, ".claude"), procEnv{Cmd: true, Settings: mcpcatalog.SettingsFlag(argv)})
 		if got := n.inferLauncher(sid); got != "claude-custom" {
 			t.Fatalf("inferLauncher = %q, want claude-custom", got)
 		}
@@ -193,7 +194,7 @@ func TestInferLauncherFromWrapperSettings(t *testing.T) {
 	t.Run("symlinked --settings path matches canonical pathSettings", func(t *testing.T) {
 		sid := "44444444-4444-4444-8444-444444444444"
 		argv := []string{"claude", "--settings", symlinkProfile}
-		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: claudeSettingsFlag(argv)})
+		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: mcpcatalog.SettingsFlag(argv)})
 		if got := n.inferLauncher(sid); got != "claude-custom" {
 			t.Fatalf("inferLauncher = %q, want claude-custom", got)
 		}
@@ -202,7 +203,7 @@ func TestInferLauncherFromWrapperSettings(t *testing.T) {
 	t.Run("shared --settings profile across two launchers stays ambiguous and unknown", func(t *testing.T) {
 		sid := "55555555-5555-4555-8555-555555555555"
 		argv := []string{"claude", "--settings", sharedProfile}
-		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: claudeSettingsFlag(argv)})
+		n := newTestNode(4242, sid, home, procEnv{Cmd: true, Settings: mcpcatalog.SettingsFlag(argv)})
 		if got := n.inferLauncher(sid); got != "" {
 			t.Fatalf("inferLauncher = %q, want empty for ambiguous shared profile", got)
 		}

@@ -460,4 +460,22 @@ describe("a safeguards refusal", () => {
     expect(refusals.filter((s) => !safeguardsError(s))).toEqual([]);
     expect(others.filter((s) => safeguardsError(s))).toEqual([]);
   });
+
+  it("classifies Gemini prohibited content guidelines 400 as safeguards rather than a generic bad request", () => {
+    const raw = "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry.";
+    for (const info of [parseAPIError(raw), parseRetryAPIError(raw.slice("API Error: ".length))]) {
+      expect(info).not.toBeNull();
+      expect(info!.status).toBe(400);
+      expect(info!.code).toBe("safeguards");
+      expect(info!.transient).toBe(false);
+      expect(retryable(info!)).toBe(false);
+      expect(info!.reason).toBe(t("lib-api-errors.safeguards"));
+      expect(info!.requestId).toBeUndefined();
+    }
+
+    const generic400 = parseAPIError("API Error: 400 Invalid parameter: temperature")!;
+    expect(generic400.status).toBe(400);
+    expect(generic400.code).toBeUndefined();
+    expect(generic400.reason).toBe(t("lib-api-errors.bad_request"));
+  });
 });

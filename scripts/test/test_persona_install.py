@@ -413,6 +413,17 @@ printf 'catalog placeholders preserved in all languages\n'
                 self.assertIn(expected, result.stderr)
                 self.assertFalse((home / '.persona').exists())
 
+    def test_value_taking_options_without_values_exit_cleanly_before_installing(self):
+        for option in ('--admin-access', '--admin-cidrs', '--pair', '--machine', '--addr'):
+            for args in ((option,), (option, ''), (option + '=',)):
+                with self.subTest(args=args), tempfile.TemporaryDirectory() as directory:
+                    home = Path(directory)
+                    result = self.run_install(home, args=args)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(option, result.stderr)
+                    self.assertNotIn('shift', result.stderr.lower())
+                    self.assertFalse((home / '.persona').exists())
+
     def test_node_connection_help_keeps_its_line_breaks(self):
         # node_connect_help is a format string with \n in it: printed through install_format, not straight from the
         # catalog, so the terminal shows separate lines, not a literal \n (#5623). The terminal is the test's own

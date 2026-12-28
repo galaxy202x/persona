@@ -13,6 +13,7 @@ db.operation.name enum delete|insert|other|select|update|with
 db.response.returned_rows int
 http.response.status_code int
 http.route route
+outcome enum ok|partial|failed|discarded
 persona.bus.direction enum in|out
 persona.bus.kind enum event|method|reply
 persona.bus.name token
@@ -130,6 +131,10 @@ persona.web.t.processing int
 persona.web.t.rendered int
 persona.web.t.response int
 persona.web.t.route_paint int
+reason enum cold|event|generation_changed|fallback_ttl|day_rollover|retry|unknown|other
+receiver enum main|leader|other
+result enum accepted|duplicate|stale|invalid
+scene enum owner_main|owner_leader|owner_private_space|work_space|dev_agent_handoff|outward|lockscreen_push|third_party_ext|unknown|other
 
 [metrics]
 persona.extension.calls counter {call} persona.extension.id persona.extension.method persona.extension.outcome
@@ -139,6 +144,11 @@ persona.hub.bus.frames counter {frame} persona.bus.direction persona.bus.kind pe
 persona.hub.bus.size counter By persona.bus.direction persona.bus.kind persona.bus.name
 persona.hub.request.time counter ms http.route http.response.status_code persona.client.platform persona.traffic.event persona.traffic.action
 persona.hub.requests counter {request} http.route http.response.status_code persona.client.platform persona.traffic.event persona.traffic.action
+persona.memory.cache.refresh counter {refresh} reason outcome
+persona.memory.changed counter {notification} result
+persona.memory.entries.pulls counter {refresh} reason outcome
+persona.memory.standing.bytes histogram By receiver scene
+persona.memory.standing.over_limit counter {section} receiver scene
 persona.message.execution histogram ms
 persona.message.feedback histogram ms
 persona.relay.pulls counter {pull} persona.relay.outcome

@@ -186,7 +186,7 @@ func (a *agentRunner) openAssistantConversationWithOp(ctx context.Context, promp
 	if machine != "" {
 		in["machine_id"] = machine
 	}
-	if _, err := a.hub.callWithHeaders(ctx, http.MethodPost, "/api/v1/assistant/conversations", hubOpHeaders(opID), in, &res); err != nil {
+	if _, _, err := a.hub.callWithHeaders(ctx, http.MethodPost, "/api/v1/assistant/conversations", hubOpHeaders(opID), in, &res); err != nil {
 		return agentStarted{}, err
 	}
 	if res.Session.SessionID == "" {

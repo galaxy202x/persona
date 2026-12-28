@@ -321,6 +321,19 @@ nonisolated enum ModelSwitchAllLogic {
     @ObservationIgnored private var sourcesGeneration: UInt64 = 0
     /// Bumped only when the Manager changes: an Undo receipt belongs to the Manager that wrote the switch.
     @ObservationIgnored private var ownerGeneration: UInt64 = 0
+    /// Bumped when the page closes or its Manager changes: late UI callbacks must not write drafts, notices or errors.
+    @ObservationIgnored private var pageGeneration: UInt64 = 0
+    /// Bumped by a newer read, a write start or commit, a dismissed page or a Manager change: a late read must not write back.
+    @ObservationIgnored private var acrossGeneration: UInt64 = 0
+    /// Bumped by a newer pin read, a pin write start or commit, a dismissed page or a Manager change: a late read must not write back.
+    @ObservationIgnored private var pinGeneration: UInt64 = 0
+    /// The in-flight cross-agent save and its pre-save value, so dismissing the page can roll back the optimistic toggle.
+    @ObservationIgnored private var acrossRollback: FollowAcrossAgents?
+    @ObservationIgnored private var activeAcrossWrite: UInt64?
+    @ObservationIgnored private var acrossWriteToken: UInt64 = 0
+    /// The in-flight pin write, kept until its answer arrives so two writes never overlap across a dismissed page.
+    @ObservationIgnored private var activePinWrite: UInt64?
+    @ObservationIgnored private var pinWriteToken: UInt64 = 0
 
     /// Trivial init (P3: `@State` initial values must do zero work).
     init(deps: Deps? = nil) {
@@ -413,12 +426,16 @@ nonisolated enum ModelSwitchAllLogic {
 
     func loadPinCounts() async {
         guard let api = client() else { return }
-        async let pinsReq: ModelDirectionPins? = try? api.modelDirectionPins()
-        async let picksReq: ModelConversationPicks? = try? api.modelConversationPicks()
+        let ownerScope = ownerGeneration
+        pinGeneration &+= 1
+        let generation = pinGeneration
+        async let pinsReq: ModelDirectionPins? = try? await api.modelDirectionPins()
+        async let picksReq: ModelConversationPicks? = try? await api.modelConversationPicks()
         let (loadedPins, loadedPicks) = await (pinsReq, picksReq)
-        pins = loadedPins
-        picks = loadedPicks
-        rebuildPinState()
+        guard ownerGeneration == ownerScope, pinGeneration == generation, !Task.isCancelled else { return }
+        if let loadedPins { pins = loadedPins }
+        if let loadedPicks { picks = loadedPicks }
+        if loadedPins != nil || loadedPicks != nil { rebuildPinState() }
     }
 
     func loadAll() async {
@@ -442,7 +459,7 @@ nonisolated enum ModelSwitchAllLogic {
         defer { if sourcesGeneration == generation { loadingSources = false } }
         do {
             let reply = try await api.modelSwitchSources()
-            guard sourcesGeneration == generation else { return }
+            guard sourcesGeneration == generation, !Task.isCancelled else { return }
             unavailable = false
             sources = reply.sources
             balancedSupported = reply.balanced == true
@@ -457,7 +474,7 @@ nonisolated enum ModelSwitchAllLogic {
             rebuildSourceGroups()
             rebuildPinState()
         } catch let apiError as APIError where apiError.status == 404 {
-            guard sourcesGeneration == generation else { return }
+            guard sourcesGeneration == generation, !Task.isCancelled else { return }
             unavailable = true
             sources = nil
             balancedSupported = false
@@ -467,19 +484,27 @@ nonisolated enum ModelSwitchAllLogic {
             pinSources = []
             error = nil
         } catch {
-            if sourcesGeneration == generation { self.error = error.localizedDescription }
+            guard sourcesGeneration == generation, !error.isCancellation, !Task.isCancelled else { return }
+            self.error = error.settingsFailureText
         }
     }
 
     func loadAcross() async {
         guard let api = client() else { return }
-        async let assistantReq: APIClient.AssistantState? = try? api.assistant()
-        async let segmentsReq: Bool = api.assistantSegmentsEnabled()
-        let (state, segments) = await (assistantReq, segmentsReq)
-        if let flag = state?.followDefaultsAcrossAgents {
-            across = FollowAcrossAgents(on: flag, segments: segments)
-        } else {
-            across = nil
+        let ownerScope = ownerGeneration
+        let generation = acrossGeneration
+        do {
+            async let assistantReq = api.assistant()
+            async let segmentsReq = api.assistantSegmentsEnabled()
+            let (state, segments) = try await (assistantReq, segmentsReq)
+            guard ownerGeneration == ownerScope, acrossGeneration == generation, !Task.isCancelled else { return }
+            if let flag = state.followDefaultsAcrossAgents {
+                across = FollowAcrossAgents(on: flag, segments: segments)
+            } else {
+                across = nil
+            }
+        } catch {
+            // Keep the previous value; a cancelled or failed read writes nothing.
         }
     }
 
@@ -502,6 +527,9 @@ nonisolated enum ModelSwitchAllLogic {
         requestGeneration &+= 1
         sourcesGeneration &+= 1
         ownerGeneration &+= 1
+        pageGeneration &+= 1
+        acrossGeneration &+= 1
+        pinGeneration &+= 1
         sources = nil
         groupedSources = []
         pinSources = []
@@ -522,12 +550,21 @@ nonisolated enum ModelSwitchAllLogic {
         clearRoutines = false
         followDefaults = false
         across = nil
+        acrossBusy = false
+        acrossError = nil
+        acrossRollback = nil
+        activeAcrossWrite = nil
         pins = nil
         picks = nil
+        rebuildPinState()
         applied = nil
         undone = false
         undoError = nil
         pinDraft = nil
+        pinBusyID = nil
+        pinNotice = nil
+        pinError = nil
+        activePinWrite = nil
         invalidatePreview()
     }
 
@@ -536,8 +573,18 @@ nonisolated enum ModelSwitchAllLogic {
     /// staying on the loading state (#33872 review). An Apply still in flight keeps its result (see `submit`).
     func close() {
         legacyBackgroundConfirmed = false
+        pageGeneration &+= 1
         sourcesGeneration &+= 1
         loadingSources = false
+        acrossGeneration &+= 1
+        if let acrossRollback { across = acrossRollback }
+        acrossRollback = nil
+        acrossError = nil
+        pinGeneration &+= 1
+        pinDraft = nil
+        pinNotice = nil
+        pinError = nil
+        // A save still in flight keeps its busy flag until it answers; its write token clears it even after this close.
         invalidatePreview()
     }
 
@@ -633,15 +680,28 @@ nonisolated enum ModelSwitchAllLogic {
     // MARK: Cross-agent setting (saved immediately via PUT /api/v1/assistant)
 
     func setAcross(_ on: Bool) async -> Bool {
-        guard let before = across, !acrossBusy, before.on != on, let api = client() else { return false }
+        guard let before = across, !acrossBusy, activeAcrossWrite == nil, before.on != on, let api = client() else { return false }
+        let ownerScope = ownerGeneration
+        let pageScope = pageGeneration
+        acrossGeneration &+= 1
+        acrossWriteToken &+= 1
+        let writeToken = acrossWriteToken
+        activeAcrossWrite = writeToken
+        acrossRollback = before
         acrossBusy = true
         acrossError = nil
         across = FollowAcrossAgents(on: on, segments: before.segments)
-        defer { acrossBusy = false }
+        defer {
+            if activeAcrossWrite == writeToken {
+                activeAcrossWrite = nil
+                acrossBusy = false
+            }
+        }
         do {
             var body = APIClient.AssistantConfigBody()
             body.followDefaultsAcrossAgents = on
             let saved = try await api.setAssistant(body)
+            guard ownerGeneration == ownerScope else { return false }
             let expectedManager = api.managerID
             if let expectedManager, !expectedManager.isEmpty, let returnedManager = saved.manager, !returnedManager.isEmpty,
                returnedManager != expectedManager {
@@ -650,13 +710,22 @@ nonisolated enum ModelSwitchAllLogic {
             guard saved.followDefaultsAcrossAgents == on else {
                 throw APIError(status: 400, message: String(localized: "Couldn't save cross-agent setting [Switch All]"))
             }
-            let segments = await api.assistantSegmentsEnabled()
+            let readSegments = await api.assistantSegmentsEnabled()
+            let segments = Task.isCancelled ? before.segments : readSegments
+            guard ownerGeneration == ownerScope else { return false }
+            acrossGeneration &+= 1
+            acrossRollback = nil
             across = FollowAcrossAgents(on: on, segments: segments)
-            invalidatePreview()
+            if pageGeneration == pageScope { invalidatePreview() }
             return true
         } catch {
+            guard ownerGeneration == ownerScope else { return false }
+            acrossGeneration &+= 1
             across = before
-            acrossError = error.localizedDescription
+            acrossRollback = nil
+            if pageGeneration == pageScope, !error.isCancellation, !Task.isCancelled {
+                acrossError = error.settingsFailureText
+            }
             return false
         }
     }
@@ -682,10 +751,21 @@ nonisolated enum ModelSwitchAllLogic {
     }
 
     func savePin() async -> String? {
-        guard let draft = pinDraft, pinBusyID == nil, !draft.provider.isEmpty, let api = client() else { return nil }
+        guard let draft = pinDraft, pinBusyID == nil, activePinWrite == nil, !draft.provider.isEmpty, let api = client() else { return nil }
+        let ownerScope = ownerGeneration
+        let pageScope = pageGeneration
+        pinGeneration &+= 1
+        pinWriteToken &+= 1
+        let writeToken = pinWriteToken
+        activePinWrite = writeToken
         pinBusyID = draft.directionID
         pinError = nil
-        defer { pinBusyID = nil }
+        defer {
+            if activePinWrite == writeToken {
+                activePinWrite = nil
+                pinBusyID = nil
+            }
+        }
         do {
             let req = ModelDirectionPinRequest(
                 provider: draft.provider,
@@ -693,38 +773,83 @@ nonisolated enum ModelSwitchAllLogic {
                 effort: draft.effort.isEmpty ? nil : draft.effort
             )
             let saved = try await api.putModelDirectionPin(draft.directionID, body: req)
+            guard ownerGeneration == ownerScope else { return nil }
+            pinGeneration &+= 1
+            applySavedPin(saved)
             let target = ModelSwitchAllLogic.pinText(saved, sources: sources ?? [])
             let notice = String(localized: "Pinned “\(draft.name)” to \(target) [Switch All]")
-            pinDraft = nil
-            pinNotice = notice
-            invalidatePreview()
-            await loadPinCounts()
+            if pageGeneration == pageScope {
+                pinDraft = nil
+                pinNotice = notice
+                invalidatePreview()
+            }
+            if !Task.isCancelled { await loadPinCounts() }
+            guard pageGeneration == pageScope else { return nil }
             return notice
         } catch {
-            pinError = error.localizedDescription
+            guard ownerGeneration == ownerScope, pageGeneration == pageScope,
+                  !error.isCancellation, !Task.isCancelled else { return nil }
+            pinError = error.settingsFailureText
             return nil
         }
     }
 
     func clearPin(for lead: ModelDirectionLead) async -> String? {
-        guard pinBusyID == nil, let api = client() else { return nil }
+        guard pinBusyID == nil, activePinWrite == nil, let api = client() else { return nil }
         let id = lead.directionId.rawValue
+        let ownerScope = ownerGeneration
+        let pageScope = pageGeneration
+        pinGeneration &+= 1
+        pinWriteToken &+= 1
+        let writeToken = pinWriteToken
+        activePinWrite = writeToken
         pinBusyID = id
         pinError = nil
-        defer { pinBusyID = nil }
+        defer {
+            if activePinWrite == writeToken {
+                activePinWrite = nil
+                pinBusyID = nil
+            }
+        }
         do {
             try await api.deleteModelDirectionPin(id)
-            if pinDraft?.directionID == id { pinDraft = nil }
+            guard ownerGeneration == ownerScope else { return nil }
+            pinGeneration &+= 1
+            applyClearedPin(id: id)
             let name = ModelSwitchAllLogic.directionLeadTitle(lead)
             let notice = String(localized: "“\(name)” now follows the global defaults [Switch All]")
-            pinNotice = notice
-            invalidatePreview()
-            await loadPinCounts()
+            if pageGeneration == pageScope {
+                if pinDraft?.directionID == id { pinDraft = nil }
+                pinNotice = notice
+                invalidatePreview()
+            }
+            if !Task.isCancelled { await loadPinCounts() }
+            guard pageGeneration == pageScope else { return nil }
             return notice
         } catch {
-            pinError = error.localizedDescription
+            guard ownerGeneration == ownerScope, pageGeneration == pageScope,
+                  !error.isCancellation, !Task.isCancelled else { return nil }
+            pinError = error.settingsFailureText
             return nil
         }
+    }
+
+    private func applySavedPin(_ saved: ModelDirectionPin) {
+        var current = pins ?? ModelDirectionPins(pins: [], leads: nil)
+        current.pins.removeAll { $0.directionId == saved.directionId }
+        current.pins.append(saved)
+        pins = current
+        rebuildPinState()
+    }
+
+    private func applyClearedPin(id: String) {
+        guard var current = pins else {
+            rebuildPinState()
+            return
+        }
+        current.pins.removeAll { $0.directionId.rawValue == id }
+        pins = current
+        rebuildPinState()
     }
 
     // MARK: Request builder, Preview, Apply, Undo
@@ -810,8 +935,8 @@ nonisolated enum ModelSwitchAllLogic {
             await reloadCatalog()
             return false
         } catch {
-            guard requestGeneration == generation else { return false }
-            self.error = error.localizedDescription
+            guard requestGeneration == generation, !error.isCancellation, !Task.isCancelled else { return false }
+            self.error = error.settingsFailureText
             return false
         }
     }
@@ -838,7 +963,8 @@ nonisolated enum ModelSwitchAllLogic {
             await reloadCatalog()
             return false
         } catch {
-            undoError = error.localizedDescription
+            guard !error.isCancellation, !Task.isCancelled else { return false }
+            undoError = error.settingsFailureText
             return false
         }
     }

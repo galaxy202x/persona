@@ -356,7 +356,7 @@ func TestOKRManifestMatchesRegisteredCollectionsRoutesAndTools(t *testing.T) {
 		}
 	}
 	wantTools := []string{
-		"workspace_okr_get", "workspace_okr_cycle_save", "workspace_okr_observation_record", "workspace_okr_artifact_ingest", "workspace_okr_controls_set",
+		"workspace_okr_get", "workspace_okr_cycle_save", "workspace_okr_key_result_update", "workspace_okr_observation_record", "workspace_okr_artifact_ingest", "workspace_okr_controls_set",
 		"workspace_okr_guidance_propose", "workspace_okr_proposal_decide", "workspace_okr_cycle_rollover",
 		"workspace_okr_presentation_capabilities", "workspace_okr_presentation_publish", "workspace_okr_presentation_update", "workspace_okr_presentation_clear",
 	}

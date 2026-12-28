@@ -282,11 +282,14 @@ func (s *State) AddLineageTombstone(ts entry.LineageTombstone) bool {
 			(strings.TrimSpace(cur.LedgerRef) != "" || strings.TrimSpace(c.LedgerRef) != "") {
 			continue
 		}
-		// Rule-page retirements are ID-specific. Do not fold two different explicit targets into one
-		// tombstone, and never let a later lineage rejection overwrite the ledger_retire marker.
-		if (curRetire || cRetire) &&
-			strings.TrimSpace(cur.LedgerRef) != "" && strings.TrimSpace(c.LedgerRef) != "" &&
+		// Never coalesce tombstones belonging to distinct explicit rules or distinct operations so
+		// restoring or undoing one rule/operation never wipes or corrupts another rule's tombstone.
+		if strings.TrimSpace(cur.LedgerRef) != "" && strings.TrimSpace(c.LedgerRef) != "" &&
 			strings.TrimSpace(cur.LedgerRef) != strings.TrimSpace(c.LedgerRef) {
+			continue
+		}
+		if (strings.TrimSpace(cur.OperationID) != "" || strings.TrimSpace(c.OperationID) != "") &&
+			strings.TrimSpace(cur.OperationID) != strings.TrimSpace(c.OperationID) {
 			continue
 		}
 		if cur.LedgerRef == "" && c.LedgerRef != "" {
@@ -318,25 +321,71 @@ func (s *State) AddLineageTombstone(ts entry.LineageTombstone) bool {
 	return true
 }
 
-// RemoveLineageTombstone removes tombstones matching ledgerRef or evidenceIDs (used on explicit user restore).
+// RemoveLineageTombstone removes tombstones targeting ledgerRef (or untargeted tombstones matching
+// evidenceIDs) without deleting tombstones explicitly owned by another rule sharing evidence.
 func (s *State) RemoveLineageTombstone(ledgerRef string, evidenceIDs []string) int {
 	if s == nil || len(s.RejectedLineages) == 0 {
 		return 0
 	}
+	ref := strings.TrimSpace(ledgerRef)
 	normIDs := normalizeBaseIDSlice(evidenceIDs)
 	removed := 0
-	out := s.RejectedLineages[:0]
+	out := make([]entry.LineageTombstone, 0, len(s.RejectedLineages))
+	var preserved []entry.LineageTombstone
 	for _, ts := range s.RejectedLineages {
-		if ts.MatchesLineage(ledgerRef, normIDs) {
-			removed++
+		tsRef := strings.TrimSpace(ts.LedgerRef)
+		if tsRef != "" {
+			if ref != "" && tsRef == ref {
+				removed++
+				continue
+			}
+			// Tombstone explicitly targets a different rule: keep it intact, stripping only
+			// shared evidence IDs belonging to the restored rule so it no longer blocks the restored rule.
+			if len(normIDs) > 0 && len(ts.EvidenceIDs) > 0 {
+				narrowed := subtractIDs(ts.EvidenceIDs, normIDs)
+				if !slices.Equal(narrowed, ts.EvidenceIDs) {
+					ts.EvidenceIDs = narrowed
+					removed++
+				}
+			}
+			out = append(out, ts)
 			continue
 		}
-		out = append(out, ts)
+		if !ts.MatchesLineage(ref, normIDs) {
+			out = append(out, ts)
+			continue
+		}
+		removed++
+		// Untargeted legacy tombstone matched by evidence IDs: keep remaining non-overlapping
+		// evidence if any (dropping an exhausted TextFingerprint-only ghost), and preserve
+		// rule-scoped protection for any other still-retired rule without re-injecting normIDs.
+		remainingEv := subtractIDs(ts.EvidenceIDs, normIDs)
+		if len(remainingEv) > 0 {
+			kept := ts
+			kept.EvidenceIDs = remainingEv
+			if !kept.Empty() {
+				out = append(out, kept)
+			}
+		}
+		for _, other := range s.otherRetiredRulesSharingEvidence(ref, normIDs) {
+			preserved = append(preserved, entry.LineageTombstone{
+				LedgerRef:       other.ID,
+				EvidenceIDs:     subtractIDs(s.ExclusiveEvidenceIDsForRule(other.ID, other.BaseEvidenceIDs()), normIDs),
+				TextFingerprint: norm.Q(other.Text),
+				MarkedBy:        ts.MarkedBy,
+				MarkedAt:        ts.MarkedAt,
+				Reason:          ts.Reason,
+				OperationID:     ts.OperationID,
+			})
+		}
 	}
 	if len(out) == 0 {
 		s.RejectedLineages = nil
 	} else {
 		s.RejectedLineages = out
+	}
+	for _, p := range preserved {
+		s.AddLineageTombstone(p)
 	}
 	return removed
 }
@@ -381,18 +430,51 @@ func IsAutoHardRule(r *LedgerRule) bool {
 // IsRuleTombstoned applies the consumer-side rule tombstone policy. Confirmed-hard rules are blocked only by
 // an explicit rule-page retirement targeting their own ID; all other rules retain the shared lineage match.
 func (s *State) IsRuleTombstoned(r *LedgerRule) bool {
-	if r == nil || s == nil {
+	if r == nil || s == nil || len(s.RejectedLineages) == 0 {
+		return false
+	}
+	return ruleMatchesTombstones(r, s.RejectedLineages)
+}
+
+// IsRuleTombstonedWithExtra evaluates rule tombstoning across both s.RejectedLineages
+// and any extra cross-store tombstones (e.g. portrait.json shared rejected lineages).
+func (s *State) IsRuleTombstonedWithExtra(r *LedgerRule, extra []entry.LineageTombstone) bool {
+	if r == nil {
+		return false
+	}
+	if s != nil && len(s.RejectedLineages) > 0 && ruleMatchesTombstones(r, s.RejectedLineages) {
+		return true
+	}
+	if len(extra) > 0 && ruleMatchesTombstones(r, extra) {
+		return true
+	}
+	return false
+}
+
+func ruleMatchesTombstones(r *LedgerRule, tombstones []entry.LineageTombstone) bool {
+	if r == nil || len(tombstones) == 0 {
 		return false
 	}
 	if IsConfirmedHardRule(r) {
-		for _, ts := range s.RejectedLineages {
+		for _, ts := range tombstones {
 			if entry.TombstoneBlocksConfirmedHard(ts, r.ID) {
 				return true
 			}
 		}
 		return false
 	}
-	return s.IsLineageTombstoned(r.ID, r.BaseEvidenceIDs(), r.Text)
+	baseIDs := r.BaseEvidenceIDs()
+	fp := norm.Q(r.Text)
+	fpCompact := norm.Q(r.CompactText)
+	for _, ts := range tombstones {
+		if ts.MatchesLineage(r.ID, baseIDs) {
+			return true
+		}
+		if tfp := norm.Q(ts.TextFingerprint); tfp != "" && (tfp == fp || (fpCompact != "" && tfp == fpCompact)) {
+			return true
+		}
+	}
+	return false
 }
 
 // logHardPolicyEvent writes a strictly text-free audit event for hard-rule protection paths.
@@ -445,17 +527,25 @@ func (s *State) RetireByLineage(ledgerRef string, evidenceIDs []string, text, ma
 	s.AddLineageTombstone(ts)
 	var retired []string
 	for _, r := range s.Rules {
-		if r == nil || r.Status == StatusRetired {
+		if r == nil {
 			continue
 		}
 		if ts.MatchesLineage(r.ID, r.BaseEvidenceIDs()) ||
 			(ts.TextFingerprint != "" && norm.Q(r.Text) == ts.TextFingerprint) {
 			if IsConfirmedHardRule(r) && !entry.TombstoneBlocksConfirmedHard(ts, r.ID) {
-				logHardPolicyEvent(r, "tombstone_isolated", "requires_rule_page_retirement")
+				if r.Status != StatusRetired {
+					logHardPolicyEvent(r, "tombstone_isolated", "requires_rule_page_retirement")
+				}
+				r.PendingPortraitRestore = nil
 				continue
 			}
+			wasRetired := r.Status == StatusRetired
 			r.Status = StatusRetired
-			retired = append(retired, r.ID)
+			r.PendingPortraitRestore = nil
+			r.Revision++
+			if !wasRetired {
+				retired = append(retired, r.ID)
+			}
 		}
 	}
 	sort.Strings(retired)
@@ -475,9 +565,11 @@ func (s *State) RetireRuleWithTombstone(id, markedBy, at, reason string) bool {
 		return false
 	}
 	r.Status = StatusRetired
+	r.PendingPortraitRestore = nil
+	r.Revision++
 	s.AddLineageTombstone(entry.LineageTombstone{
 		LedgerRef:       r.ID,
-		EvidenceIDs:     r.BaseEvidenceIDs(),
+		EvidenceIDs:     s.ExclusiveEvidenceIDsForRule(r.ID, r.BaseEvidenceIDs()),
 		TextFingerprint: norm.Q(r.Text),
 		MarkedBy:        strings.TrimSpace(markedBy),
 		MarkedAt:        strings.TrimSpace(at),
@@ -806,6 +898,7 @@ type exportBatchCtx struct {
 	st                  *store.State
 	backingIdx          *backingEntryIndex
 	superseded          map[string]bool
+	extraTombstones     []entry.LineageTombstone
 	asOf                string
 	pol                 Policy
 	preserveCoreProfile bool
@@ -813,6 +906,7 @@ type exportBatchCtx struct {
 	idxOnly             bool
 
 	backingByRule    map[*LedgerRule][]*entry.Entry
+	tombstonedByRule map[*LedgerRule]bool
 	entryClass       map[*entry.Entry]entry.MemoryClass
 	classFalse       map[*LedgerRule]entry.MemoryClass
 	classTrue        map[*LedgerRule]entry.MemoryClass
@@ -829,24 +923,24 @@ type exportBatchCtx struct {
 }
 
 func newExportBatchCtx(s *State, st *store.State, asOf string, pol Policy, preserveCoreProfile bool) *exportBatchCtx {
+	return newExportBatchCtxWithTombstones(s, st, asOf, pol, preserveCoreProfile, nil)
+}
+
+func newExportBatchCtxWithTombstones(s *State, st *store.State, asOf string, pol Policy, preserveCoreProfile bool, extraTombstones []entry.LineageTombstone) *exportBatchCtx {
 	b := &exportBatchCtx{
 		s:                   s,
 		st:                  st,
 		backingIdx:          buildBackingEntryIndex(st),
+		extraTombstones:     extraTombstones,
 		asOf:                dayPrefix(asOf),
 		pol:                 pol.Normalized(),
 		preserveCoreProfile: preserveCoreProfile,
 		recallTier1:         RecallTier1Enabled(),
 	}
 	if s != nil && len(s.Rules) > 0 {
-		sup := make(map[string]bool)
-		for _, other := range s.Rules {
-			if other == nil || other.MergedInto != "" || !other.Status.Live() {
-				continue
-			}
-			if other.SupersedesRuleID != "" && other.SupersedesRuleID != other.ID {
-				sup[other.SupersedesRuleID] = true
-			}
+		sup := s.supersededRuleSetWith(st, extraTombstones, b)
+		if sup == nil {
+			sup = make(map[string]bool)
 		}
 		b.superseded = sup
 	}
@@ -854,7 +948,7 @@ func newExportBatchCtx(s *State, st *store.State, asOf string, pol Policy, prese
 }
 
 func newIndexOnlyBatchCtx(s *State, st *store.State, asOf string, pol Policy) *exportBatchCtx {
-	return &exportBatchCtx{
+	b := &exportBatchCtx{
 		s:           s,
 		st:          st,
 		backingIdx:  buildBackingEntryIndex(st),
@@ -863,6 +957,40 @@ func newIndexOnlyBatchCtx(s *State, st *store.State, asOf string, pol Policy) *e
 		recallTier1: RecallTier1Enabled(),
 		idxOnly:     true,
 	}
+	if s != nil && len(s.Rules) > 0 {
+		sup := s.SupersededRuleSet()
+		if sup == nil {
+			sup = make(map[string]bool)
+		}
+		b.superseded = sup
+	}
+	return b
+}
+
+func isRuleTombstonedWith(s *State, r *LedgerRule, batch *exportBatchCtx) bool {
+	if r == nil || s == nil {
+		return false
+	}
+	var extra []entry.LineageTombstone
+	if batch != nil && batch.s == s {
+		extra = batch.extraTombstones
+	}
+	if len(s.RejectedLineages) == 0 && len(extra) == 0 {
+		return false
+	}
+	if batch != nil && !batch.idxOnly && batch.s == s {
+		if batch.tombstonedByRule != nil {
+			if cached, ok := batch.tombstonedByRule[r]; ok {
+				return cached
+			}
+		} else {
+			batch.tombstonedByRule = make(map[*LedgerRule]bool, len(s.Rules))
+		}
+		res := s.IsRuleTombstonedWithExtra(r, extra)
+		batch.tombstonedByRule[r] = res
+		return res
+	}
+	return s.IsRuleTombstonedWithExtra(r, extra)
 }
 
 func (b *exportBatchCtx) backingEntries(r *LedgerRule, st *store.State) []*entry.Entry {
@@ -1656,7 +1784,11 @@ func (s *State) isRuleBlockedBySafetyGates(r *LedgerRule, st *store.State, prese
 }
 
 func (s *State) isRuleBlockedBySafetyGatesWith(r *LedgerRule, st *store.State, preserveCoreProfile bool, batch *exportBatchCtx) (bool, string) {
-	canCache := batch != nil && !batch.idxOnly && batch.s == s && batch.st == st && r != nil
+	return s.isRuleBlockedBySafetyGatesCoreWith(r, st, preserveCoreProfile, batch, false)
+}
+
+func (s *State) isRuleBlockedBySafetyGatesCoreWith(r *LedgerRule, st *store.State, preserveCoreProfile bool, batch *exportBatchCtx, ignoreConflict bool) (bool, string) {
+	canCache := !ignoreConflict && batch != nil && !batch.idxOnly && batch.s == s && batch.st == st && r != nil
 	if canCache {
 		if preserveCoreProfile {
 			if cached, ok := batch.safetyTrue[r]; ok {
@@ -1688,8 +1820,11 @@ func (s *State) isRuleBlockedBySafetyGatesWith(r *LedgerRule, st *store.State, p
 	if r.Origin == OriginSeedHypothesis {
 		return storeResult(true, "seed_hypothesis")
 	}
-	if s != nil && s.IsRuleTombstoned(r) {
+	if s != nil && isRuleTombstonedWith(s, r, batch) {
 		return storeResult(true, "lineage_tombstone")
+	}
+	if !ignoreConflict && s != nil && isSupersededByLiveRuleWith(s, st, r.ID, batch) {
+		return storeResult(true, entry.ExitReasonSupersededByAuthority)
 	}
 	if reason := recallTextSafetyBlockWith(r, st, batch); reason != "" {
 		return storeResult(true, reason)
@@ -1729,11 +1864,15 @@ func (s *State) meetsSchemeA(r *LedgerRule, st *store.State, asOfDay string, pre
 }
 
 func (s *State) meetsSchemeAWith(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx) (bool, *PromotionBasis, string) {
+	return s.meetsSchemeACoreWith(r, st, asOfDay, preserveCoreProfile, batch, false)
+}
+
+func (s *State) meetsSchemeACoreWith(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx, ignoreConflict bool) (bool, *PromotionBasis, string) {
 	if UsesV07Provenance(r) {
 		// v0.7: rules handed over by the overview or re-bound from an abstract entry count same-source leaf evidence.
-		return s.meetsSchemeAV07With(r, st, asOfDay, preserveCoreProfile, batch)
+		return s.meetsSchemeAV07CoreWith(r, st, asOfDay, preserveCoreProfile, batch, ignoreConflict)
 	}
-	if blocked, reason := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
+	if blocked, reason := s.isRuleBlockedBySafetyGatesCoreWith(r, st, preserveCoreProfile, batch, ignoreConflict); blocked {
 		return false, nil, reason
 	}
 	mc := ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)
@@ -1825,45 +1964,59 @@ func (s *State) standingQualifiedWithReasonWith(r *LedgerRule, st *store.State, 
 		}
 		return qualified, reason
 	}
-	if r == nil || r.MergedInto != "" || !r.Status.StandingEligible() {
-		return storeResult(false, "inactive")
+	// Evaluate ordinary standing eligibility (safety gates, auto-hard quote
+	// requirement, Scheme A corroboration, and shadow mode) BEFORE checking
+	// conflict supersession so superseded_by_authority never masks an underlying
+	// standing disqualification if a winner is later removed by a tombstone.
+	if baseOK, baseReason := s.standingQualifiedOrdinaryWith(r, st, asOfDay, pol, preserveCoreProfile, batch); !baseOK {
+		return storeResult(false, baseReason)
 	}
-	if s != nil && s.IsRuleTombstoned(r) {
-		return storeResult(false, entry.ExitReasonLedgerTombstoned)
+	if s != nil && isSupersededByLiveRuleWith(s, st, r.ID, batch) {
+		return storeResult(false, entry.ExitReasonSupersededByAuthority)
+	}
+	return storeResult(true, "")
+}
+
+func (s *State) standingQualifiedOrdinaryWith(r *LedgerRule, st *store.State, asOfDay string, pol Policy, preserveCoreProfile bool, batch *exportBatchCtx) (bool, string) {
+	if r == nil || r.MergedInto != "" || !r.Status.StandingEligible() {
+		return false, "inactive"
+	}
+	if s != nil && isRuleTombstonedWith(s, r, batch) {
+		return false, entry.ExitReasonLedgerTombstoned
 	}
 	if IsConfirmedHardRule(r) {
-		return storeResult(true, "")
+		return true, ""
 	}
 	if IsAutoHardRule(r) {
-		if blocked, _ := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
-			return storeResult(false, entry.ExitReasonAutoHardSafetyBlocked)
+		if blocked, _ := s.isRuleBlockedBySafetyGatesCoreWith(r, st, preserveCoreProfile, batch, true); blocked {
+			return false, entry.ExitReasonAutoHardSafetyBlocked
 		}
 		if UsesV07Provenance(r) {
 			if st != nil {
 				if collectRuleProvenanceV07With(r, st, batch).Quotes < 1 {
-					return storeResult(false, entry.ExitReasonAutoHardNoUserQuote)
+					return false, entry.ExitReasonAutoHardNoUserQuote
 				}
 			} else if r.PromotionBasis == nil || len(r.PromotionBasis.QuoteIDs) < 1 {
-				return storeResult(false, entry.ExitReasonAutoHardNoUserQuote)
+				return false, entry.ExitReasonAutoHardNoUserQuote
 			}
 		} else if collectRuleProvenanceWith(r, st, batch).NonS6UserQuotes < 1 {
-			return storeResult(false, entry.ExitReasonAutoHardNoUserQuote)
+			return false, entry.ExitReasonAutoHardNoUserQuote
 		}
-		return storeResult(true, "")
+		return true, ""
 	}
 	if IsUserOrSeedConfirmed(r) {
-		return storeResult(true, "")
+		return true, ""
 	}
 	// Shadow mode blocks newly auto-promoted rules from standing; legacy evidence_auto rules
 	// failing MeetsSchemeA are also excluded below.
-	ok, _, reason := s.meetsSchemeAWith(r, st, asOfDay, preserveCoreProfile, batch)
+	ok, _, reason := s.meetsSchemeACoreWith(r, st, asOfDay, preserveCoreProfile, batch, true)
 	if !ok {
-		return storeResult(false, reason)
+		return false, reason
 	}
 	if pol.IsShadow() && r.PromotionBasis != nil && r.PromotionBasis.Method == PromotionMethod1107Strict {
-		return storeResult(false, entry.ExitReasonPendingUserConfirm)
+		return false, entry.ExitReasonPendingUserConfirm
 	}
-	return storeResult(true, "")
+	return true, ""
 }
 
 // RecallEligible reports whether r may enter the on-demand recall pool. With the
@@ -1891,6 +2044,9 @@ func (s *State) legacyRecallEligible(r *LedgerRule, st *store.State) bool {
 		return false
 	}
 	if s != nil && s.IsRuleTombstoned(r) {
+		return false
+	}
+	if s != nil && IsSupersededByLiveRule(s, r.ID) {
 		return false
 	}
 	if entry.IsAdhocIncidentShellText(r.Text) || entry.IsAssistantReportingScriptText(r.Text) {
@@ -1969,8 +2125,11 @@ func (s *State) classifyVisibilityWithBatch(r *LedgerRule, st *store.State, asOf
 	if r.Origin == OriginSeedHypothesis {
 		return withhold("seed_hypothesis")
 	}
-	if s != nil && s.IsRuleTombstoned(r) {
+	if s != nil && isRuleTombstonedWith(s, r, batch) {
 		return withhold("lineage_tombstone")
+	}
+	if s != nil && isSupersededByLiveRuleWith(s, st, r.ID, batch) {
+		return withhold(entry.ExitReasonSupersededByAuthority)
 	}
 	confirmedHard := r.Status == StatusHard && IsConfirmedHardRule(r)
 	confirmed := IsUserOrSeedConfirmed(r)
@@ -2205,6 +2364,9 @@ func (s *State) hotSlotCandidateCoreWith(r *LedgerRule, st *store.State, asOfDay
 }
 
 func (s *State) hotSlotCandidateCoreWithBatch(r *LedgerRule, st *store.State, asOfDay string, preserveCoreProfile bool, batch *exportBatchCtx) bool {
+	if s != nil && isSupersededByLiveRuleWith(s, st, r.ID, batch) {
+		return false
+	}
 	if blocked, _ := s.isRuleBlockedBySafetyGatesWith(r, st, preserveCoreProfile, batch); blocked {
 		return false
 	}
@@ -2297,7 +2459,7 @@ func rankScoreWith(s *State, r *LedgerRule, st *store.State, asOfDay string, bat
 	if prov.FromS6 {
 		score *= 0.85
 	}
-	if isSupersededByLiveRuleWith(s, r.ID, batch) {
+	if isSupersededByLiveRuleWith(s, st, r.ID, batch) {
 		score *= 0.50
 	}
 	if ruleMemoryClassV06With(r, st, false, batch) == entry.ClassWorkflowPolicy && asOfDay != "" && prov.LatestActivityDay != "" {
@@ -2308,27 +2470,129 @@ func rankScoreWith(s *State, r *LedgerRule, st *store.State, asOfDay string, bat
 	return score
 }
 
-// IsSupersededByLiveRule reports whether another live unmerged rule in s names ruleID in SupersedesRuleID.
-func IsSupersededByLiveRule(s *State, ruleID string) bool {
-	return isSupersededByLiveRuleWith(s, ruleID, nil)
+func ruleCanExertSupersession(r *LedgerRule) bool {
+	return ruleCanExertSupersessionWith(r, nil, nil)
 }
 
-func isSupersededByLiveRuleWith(s *State, ruleID string, batch *exportBatchCtx) bool {
+func ruleCanExertSupersessionWith(r *LedgerRule, st *store.State, batch *exportBatchCtx) bool {
+	if r == nil || r.MergedInto != "" || !r.Status.Live() {
+		return false
+	}
+	if r.Origin == OriginSeedHypothesis {
+		return false
+	}
+	txt := r.EffectiveText()
+	if txt == "" || entry.IsAdhocIncidentShellText(txt) || entry.IsAssistantReportingScriptText(txt) {
+		return false
+	}
+	if !IsUserOrSeedConfirmed(r) {
+		if st != nil && recallTextSafetyBlockWith(r, st, batch) != "" {
+			return false
+		}
+		if effectivePermissionPolarityWith(r, st, batch) == PermissionGrantOrRelax {
+			return false
+		}
+	}
+	return true
+}
+
+// SupersededRuleSet returns the authoritative set of rule IDs superseded by any
+// live, unmerged, non-tombstoned, non-withheld root rule in s across both legacy
+// SupersedesRuleID and multi-target SupersedesRuleIDs.
+func (s *State) SupersededRuleSet() map[string]bool {
+	return s.SupersededRuleSetWithTombstones(nil)
+}
+
+// SupersededRuleSetWithTombstones computes the authoritative superseded rule set
+// while honoring both s.RejectedLineages and any additional cross-store tombstones.
+func (s *State) SupersededRuleSetWithTombstones(extra []entry.LineageTombstone) map[string]bool {
+	return s.supersededRuleSetWith(nil, extra, nil)
+}
+
+func (s *State) supersededRuleSetWith(st *store.State, extra []entry.LineageTombstone, batch *exportBatchCtx) map[string]bool {
+	if s == nil || len(s.Rules) == 0 {
+		return nil
+	}
+	hasAnyPointer := false
+	for _, r := range s.Rules {
+		if r != nil && r.MergedInto == "" && r.Status.Live() && (r.SupersedesRuleID != "" || len(r.SupersedesRuleIDs) > 0) {
+			hasAnyPointer = true
+			break
+		}
+	}
+	if !hasAnyPointer {
+		return nil
+	}
+	nodes := make([]entry.SupersededGraphNode, 0, len(s.Rules))
+	for _, r := range s.Rules {
+		if r == nil || r.MergedInto != "" {
+			continue
+		}
+		var targets []string
+		eligible := false
+		if r.Status.Live() && (r.SupersedesRuleID != "" || len(r.SupersedesRuleIDs) > 0) {
+			if ruleCanExertSupersessionWith(r, st, batch) && !s.IsRuleTombstonedWithExtra(r, extra) {
+				targets = r.AllSupersededRuleIDs()
+				eligible = len(targets) > 0
+			}
+		}
+		nodes = append(nodes, entry.SupersededGraphNode{
+			ID:            r.ID,
+			Status:        string(r.Status),
+			Eligible:      eligible,
+			SupersedesIDs: targets,
+		})
+	}
+	return entry.ResolveSupersededRuleSet(nodes)
+}
+
+// IsRuleActiveEffective is the single authoritative effective-state judgment
+// shared by ledger active projection and recall consumers: r must be live,
+// unmerged, standing-eligible, not tombstoned, and not superseded by another
+// live root rule.
+func (s *State) IsRuleActiveEffective(r *LedgerRule) bool {
+	if s == nil || r == nil || !r.Active() {
+		return false
+	}
+	if s.IsRuleTombstoned(r) || IsSupersededByLiveRule(s, r.ID) {
+		return false
+	}
+	return true
+}
+
+// IsSupersededByLiveRule reports whether another live unmerged non-tombstoned
+// non-withheld root rule in s names ruleID in SupersedesRuleID or SupersedesRuleIDs.
+func IsSupersededByLiveRule(s *State, ruleID string) bool {
+	return isSupersededByLiveRuleWith(s, nil, ruleID, nil)
+}
+
+func isSupersededByLiveRuleWith(s *State, st *store.State, ruleID string, batch *exportBatchCtx) bool {
 	if s == nil || ruleID == "" {
 		return false
 	}
 	if batch != nil && batch.superseded != nil && batch.s == s {
 		return batch.superseded[ruleID]
 	}
+	// Fast zero-alloc precheck: skip tombstone/graph evaluation completely unless
+	// at least one live unmerged rule explicitly names ruleID.
+	referenced := false
 	for _, other := range s.Rules {
 		if other == nil || other.ID == ruleID || other.MergedInto != "" || !other.Status.Live() {
 			continue
 		}
-		if other.SupersedesRuleID == ruleID {
-			return true
+		if other.SupersedesRuleID == ruleID || slices.Contains(other.SupersedesRuleIDs, ruleID) {
+			referenced = true
+			break
 		}
 	}
-	return false
+	if !referenced {
+		return false
+	}
+	var extra []entry.LineageTombstone
+	if batch != nil && batch.s == s {
+		extra = batch.extraTombstones
+	}
+	return s.supersededRuleSetWith(st, extra, batch)[ruleID]
 }
 
 // MeetsHardViolationThreshold reports whether r satisfies the empirical violation threshold for Tier 3 [硬]
@@ -2693,61 +2957,632 @@ func SelectHardRules(rules []*LedgerRule, limit int) (selected, overflowBand2 []
 	return selected, overflowBand2
 }
 
-// ResolveConflicts detects live opposing-polarity rule pairs in the same scope and kind and applies the
-// conflict rule: the newer, higher-confidence rule wins (recording SupersedesRuleID) and the
-// loser's RankScore is demoted by 0.5x. It NEVER auto-rewrites r.Poles or r.Text; reconciliation is
-// surfaced exclusively via PropRuleReconcile proposals.
+// ResolveConflicts detects live opposing-polarity rules sharing a topic and
+// routes them deterministically between automatic supersession and manual
+// confirmation:
+//   - Only when rules share the exact same applicability (same kind, canonical
+//     scope, origin space, compatible situation/scenario tags, and no two-pole
+//     branches) AND a unique strictly newest winner carries verifiable direct
+//     user correction evidence (or explicit user authorship/confirmation), that
+//     winner automatically supersedes ALL matched conflicting older rules in
+//     its component, persisting the full SupersedesRuleIDs set alongside the
+//     backwards-compatible SupersedesRuleID pointer.
+//   - Cross-scope/cross-applicability overlaps, weak/unverified/relayed/bot/
+//     history evidence, confirmed-hard or permission-relaxation guardrails, and
+//     ambiguous competing challengers are NEVER auto-superseded: they stay live
+//     and surface PropRuleReconcile proposals for manual confirmation.
+//   - It NEVER auto-rewrites r.Poles, r.Text, r.Status, or r.Polarity.
 func (s *State) ResolveConflicts(st *store.State, asOfDay string) []RuleProposal {
 	if s == nil || len(s.Rules) < 2 {
 		return nil
 	}
 	live := s.Sorted(func(r *LedgerRule) bool {
-		return r.MergedInto == "" && r.Status.Live() && strings.TrimSpace(r.Text) != ""
+		return r.MergedInto == "" && r.Status.Live() && !s.IsRuleTombstoned(r) && strings.TrimSpace(r.Text) != ""
 	})
 	if len(live) < 2 {
 		return nil
 	}
 	batch := newIndexOnlyBatchCtx(s, st, asOfDay, DefaultPolicy())
-	var props []RuleProposal
+
+	type ruleFeature struct {
+		r            *LedgerRule
+		pol          string
+		permPol      string
+		scope        string
+		originSpace  string
+		excKey       string
+		sitRaw       string
+		sitKey       string
+		sitNeg       bool
+		sitSet       norm.BigramSet
+		tags         []string
+		textSet      norm.BigramSet
+		hasCompact   bool
+		compactSet   norm.BigramSet
+		subjects     []string
+		canSupersede bool
+	}
+
+	feats := make([]ruleFeature, len(live))
+	featByID := make(map[string]*ruleFeature, len(live))
+	byID := make(map[string]*LedgerRule, len(live))
+	for i, r := range live {
+		byID[r.ID] = r
+		sitRaw := strings.TrimSpace(r.Situation)
+		var sitSet norm.BigramSet
+		if sitRaw != "" {
+			sitSet = norm.NewBigramSet(sitRaw)
+		}
+		var compactSet norm.BigramSet
+		hasCompact := strings.TrimSpace(r.CompactText) != ""
+		if hasCompact {
+			compactSet = norm.NewBigramSet(r.CompactText)
+		}
+		var subjs []string
+		for _, sb := range r.Subjects {
+			if sb = strings.ToLower(strings.TrimSpace(sb)); sb != "" {
+				subjs = append(subjs, sb)
+			}
+		}
+		feats[i] = ruleFeature{
+			r:            r,
+			pol:          NormalizePolarity(r.Polarity),
+			permPol:      effectivePermissionPolarityWith(r, st, batch),
+			scope:        canonicalConflictScope(r.Scope),
+			originSpace:  strings.ToLower(strings.TrimSpace(r.OriginSpace)),
+			excKey:       norm.Q(r.Exception),
+			sitRaw:       sitRaw,
+			sitKey:       norm.Q(sitRaw),
+			sitNeg:       situationHasNegation(sitRaw),
+			sitSet:       sitSet,
+			tags:         entry.NormalizeScenarioTags(r.ScenarioTags),
+			textSet:      norm.NewBigramSet(r.Text),
+			hasCompact:   hasCompact,
+			compactSet:   compactSet,
+			subjects:     subjs,
+			canSupersede: ruleCanExertSupersessionWith(r, st, batch),
+		}
+		featByID[r.ID] = &feats[i]
+	}
+
+	type conflictEdge struct {
+		a, b *LedgerRule
+	}
+	sameAdj := make(map[string][]*LedgerRule)
+	sameEdges := make(map[string]conflictEdge)
+	var crossPairs []conflictEdge
 	seenPair := map[string]bool{}
-	for i := 0; i < len(live); i++ {
-		for j := i + 1; j < len(live); j++ {
-			a, b := live[i], live[j]
-			if a.Kind != b.Kind || normalizeScope(a.Scope) != normalizeScope(b.Scope) {
+
+	for i := 0; i < len(feats); i++ {
+		fa := &feats[i]
+		for j := i + 1; j < len(feats); j++ {
+			fb := &feats[j]
+			if fa.r.Kind != fb.r.Kind {
 				continue
 			}
-			if !rulesHaveOpposingPolarity(a, b) {
+			opposing := (fa.pol == PolarityAct && fb.pol == PolarityCheck) ||
+				(fa.pol == PolarityCheck && fb.pol == PolarityAct) ||
+				(fa.permPol == PermissionGrantOrRelax && fb.permPol == PermissionRestrictOrVerify) ||
+				(fa.permPol == PermissionRestrictOrVerify && fb.permPol == PermissionGrantOrRelax)
+			if !opposing {
 				continue
 			}
-			if !rulesShareConflictTopic(a, b) {
+			sameTopic := norm.JaccardSetsAtLeast(fa.textSet, fb.textSet, 0.30) ||
+				(fa.hasCompact && fb.hasCompact && norm.JaccardSetsAtLeast(fa.compactSet, fb.compactSet, 0.30))
+			if !sameTopic && len(fa.subjects) > 0 && len(fb.subjects) > 0 {
+				for _, sa := range fa.subjects {
+					if slices.Contains(fb.subjects, sa) {
+						sameTopic = true
+						break
+					}
+				}
+			}
+			if !sameTopic {
 				continue
 			}
-			pairKey := a.ID + "|" + b.ID
-			if a.ID > b.ID {
-				pairKey = b.ID + "|" + a.ID
+
+			first, second := fa, fb
+			if first.r.ID > second.r.ID {
+				first, second = second, first
 			}
+			pairKey := first.r.ID + "|" + second.r.ID
 			if seenPair[pairKey] {
 				continue
 			}
 			seenPair[pairKey] = true
 
-			winner, loser := chooseConflictWinnerWith(s, a, b, st, asOfDay, batch)
-			if winner == nil || loser == nil {
+			sameApp := first.scope == second.scope &&
+				first.originSpace == second.originSpace &&
+				len(first.r.Poles) == 0 && len(second.r.Poles) == 0 &&
+				first.excKey == second.excKey &&
+				slices.Equal(first.tags, second.tags)
+			if sameApp && (first.sitRaw != "" || second.sitRaw != "") {
+				if first.sitRaw == "" || second.sitRaw == "" || first.sitNeg != second.sitNeg {
+					sameApp = false
+				} else if first.sitKey != second.sitKey && !norm.JaccardSetsAtLeast(first.sitSet, second.sitSet, 0.70) {
+					sameApp = false
+				}
+			}
+
+			if !sameApp {
+				if first.scope == second.scope || first.scope == "global" || second.scope == "global" {
+					crossPairs = append(crossPairs, conflictEdge{a: first.r, b: second.r})
+				}
 				continue
 			}
-			winner.SupersedesRuleID = loser.ID
-			props = append(props, RuleProposal{
-				Kind:     PropRuleReconcile,
-				RuleID:   winner.ID,
-				OtherIDs: []string{loser.ID},
-				Title:    "检测到同场景冲突规则，已按新且高置信度优先：" + clipRunes(winner.EffectiveText(), 42),
-				Detail: fmt.Sprintf("规则 %s 胜出并覆盖 %s（败者排序降权 0.5x，未自动改写原文或 Poles）；如需合并为双端条件规则请确认。",
-					winner.ID, loser.ID),
-				Day: dayPrefix(asOfDay),
-			})
+			sameEdges[pairKey] = conflictEdge{a: first.r, b: second.r}
+			sameAdj[first.r.ID] = append(sameAdj[first.r.ID], second.r)
+			sameAdj[second.r.ID] = append(sameAdj[second.r.ID], first.r)
 		}
 	}
+
+	type corrMeta struct {
+		hasCorr        bool
+		hasExplicitCue bool
+		corrDay        string
+		effDay         string
+		userExplicit   bool
+	}
+	metaCache := make(map[string]corrMeta, len(sameAdj))
+	getMeta := func(r *LedgerRule) corrMeta {
+		if m, ok := metaCache[r.ID]; ok {
+			return m
+		}
+		hasCorr, hasExplicitCue, corrDay, userExplicit := ruleDirectCorrectionEvidence(r, st, batch)
+		effDay := maxDay(dayPrefix(r.LastEvidenceAt), corrDay)
+		effDay = maxDay(effDay, dayPrefix(r.LastViolationAt))
+		effDay = maxDay(effDay, dayPrefix(r.ConfirmedAt))
+		effDay = maxDay(effDay, dayPrefix(r.FirstSeen))
+		m := corrMeta{hasCorr: hasCorr, hasExplicitCue: hasExplicitCue, corrDay: corrDay, effDay: effDay, userExplicit: userExplicit}
+		metaCache[r.ID] = m
+		return m
+	}
+
+	pruneTargets := func(r *LedgerRule, remove func(string) bool) {
+		existing := r.AllSupersededRuleIDs()
+		if len(existing) == 0 {
+			return
+		}
+		kept := make([]string, 0, len(existing))
+		for _, tid := range existing {
+			if remove(tid) {
+				continue
+			}
+			kept = append(kept, tid)
+		}
+		if r.SetSupersededRuleIDs(kept) {
+			r.Revision++
+		}
+	}
+
+	day := dayPrefix(asOfDay)
+	var props []RuleProposal
+
+	// Deterministic connected-component traversal over same-applicability conflicts.
+	nodeIDs := make([]string, 0, len(sameAdj))
+	for id := range sameAdj {
+		nodeIDs = append(nodeIDs, id)
+	}
+	sort.Strings(nodeIDs)
+
+	visited := make(map[string]bool, len(nodeIDs))
+	for _, startID := range nodeIDs {
+		if visited[startID] {
+			continue
+		}
+		var comp []*LedgerRule
+		queue := []string{startID}
+		visited[startID] = true
+		for len(queue) > 0 {
+			curID := queue[0]
+			queue = queue[1:]
+			comp = append(comp, byID[curID])
+			for _, nb := range sameAdj[curID] {
+				if !visited[nb.ID] {
+					visited[nb.ID] = true
+					queue = append(queue, nb.ID)
+				}
+			}
+		}
+		sort.Slice(comp, func(i, j int) bool { return comp[i].ID < comp[j].ID })
+		compSet := make(map[string]bool, len(comp))
+		for _, r := range comp {
+			compSet[r.ID] = true
+		}
+
+		// Iteratively peel settled (winner, losers) out of the component so non-star
+		// conflict chains (A - B - C - D) resolve or report every conflict edge.
+		remaining := make(map[string]bool, len(comp))
+		for _, r := range comp {
+			remaining[r.ID] = true
+		}
+		resolvedEdges := make(map[string]bool)
+		markEdge := func(idA, idB string) {
+			if idA > idB {
+				idA, idB = idB, idA
+			}
+			resolvedEdges[idA+"|"+idB] = true
+		}
+
+		for iter := 0; iter < len(comp); iter++ {
+			// Active nodes still participating in at least one unresolved edge in remaining.
+			var activeNodes []*LedgerRule
+			for _, r := range comp {
+				if !remaining[r.ID] {
+					continue
+				}
+				hasEdge := false
+				for _, nb := range sameAdj[r.ID] {
+					if remaining[nb.ID] {
+						a, b := r.ID, nb.ID
+						if a > b {
+							a, b = b, a
+						}
+						if !resolvedEdges[a+"|"+b] {
+							hasEdge = true
+							break
+						}
+					}
+				}
+				if hasEdge {
+					activeNodes = append(activeNodes, r)
+				}
+			}
+			if len(activeNodes) < 2 {
+				break
+			}
+
+			// Collect unique verifiable direct user correction candidates at the max corrDay.
+			maxCorrDay := ""
+			var topCorr []*LedgerRule
+			for _, r := range activeNodes {
+				if !featByID[r.ID].canSupersede {
+					continue
+				}
+				m := getMeta(r)
+				if !m.hasCorr || m.corrDay == "" {
+					continue
+				}
+				if len(topCorr) == 0 || m.corrDay > maxCorrDay {
+					maxCorrDay = m.corrDay
+					topCorr = []*LedgerRule{r}
+				} else if m.corrDay == maxCorrDay {
+					topCorr = append(topCorr, r)
+				}
+			}
+
+			deferRemaining := func(reason string) {
+				activeSet := make(map[string]bool, len(activeNodes))
+				for _, r := range activeNodes {
+					activeSet[r.ID] = true
+				}
+				// Clear stale intra-active supersession pointers whenever a conflict defers.
+				for _, r := range activeNodes {
+					pruneTargets(r, func(tid string) bool {
+						return activeSet[tid]
+					})
+				}
+				for i := 0; i < len(activeNodes); i++ {
+					for j := i + 1; j < len(activeNodes); j++ {
+						a, b := activeNodes[i], activeNodes[j]
+						pk := a.ID + "|" + b.ID
+						if _, ok := sameEdges[pk]; !ok || resolvedEdges[pk] {
+							continue
+						}
+						markEdge(a.ID, b.ID)
+						props = append(props, RuleProposal{
+							Kind:     PropRuleReconcile,
+							RuleID:   a.ID,
+							OtherIDs: []string{b.ID},
+							Title:    "检测到冲突规则待确认：" + clipRunes(a.EffectiveText(), 42),
+							Detail:   fmt.Sprintf("规则 %s 与 %s 存在冲突（%s），未自动覆盖，请人工确认保留或合并为条件规则。", a.ID, b.ID, reason),
+							Day:      day,
+						})
+					}
+				}
+			}
+
+			if len(topCorr) == 0 {
+				deferRemaining("缺乏可核验的本人直接纠错证据")
+				break
+			}
+			if len(topCorr) > 1 {
+				deferRemaining("存在多条同日候选取舍不清")
+				break
+			}
+
+			winner := topCorr[0]
+			winMeta := getMeta(winner)
+			winPerm := featByID[winner.ID].permPol
+
+			// Unresolved conflicting neighbors of winner still in remaining.
+			var neighbors []*LedgerRule
+			for _, nb := range sameAdj[winner.ID] {
+				if !remaining[nb.ID] {
+					continue
+				}
+				a, b := winner.ID, nb.ID
+				if a > b {
+					a, b = b, a
+				}
+				if resolvedEdges[a+"|"+b] {
+					continue
+				}
+				neighbors = append(neighbors, nb)
+			}
+			sort.Slice(neighbors, func(i, j int) bool { return neighbors[i].ID < neighbors[j].ID })
+
+			// Temporal dominance: every conflicting neighbor's latest evidence must strictly
+			// precede the winner's verified correction day (never inflated by weak sightings).
+			contestedByNewerOrSameDay := false
+			for _, nb := range neighbors {
+				nbMeta := getMeta(nb)
+				if winMeta.corrDay == "" || nbMeta.effDay >= winMeta.corrDay {
+					contestedByNewerOrSameDay = true
+					break
+				}
+			}
+			if contestedByNewerOrSameDay {
+				// Clear stale supersession pointers between winner and its contested neighbors.
+				nbSet := make(map[string]bool, len(neighbors))
+				for _, nb := range neighbors {
+					nbSet[nb.ID] = true
+				}
+				pruneTargets(winner, func(tid string) bool { return nbSet[tid] })
+				for _, nb := range neighbors {
+					pruneTargets(nb, func(tid string) bool { return tid == winner.ID })
+					markEdge(winner.ID, nb.ID)
+					a, b := winner, nb
+					if a.ID > b.ID {
+						a, b = b, a
+					}
+					props = append(props, RuleProposal{
+						Kind:     PropRuleReconcile,
+						RuleID:   a.ID,
+						OtherIDs: []string{b.ID},
+						Title:    "检测到冲突规则待确认：" + clipRunes(a.EffectiveText(), 42),
+						Detail:   fmt.Sprintf("规则 %s 与 %s 存在冲突（存在同日或更新的对立规则，语义存在歧义），未自动覆盖，请人工确认保留或合并为条件规则。", a.ID, b.ID),
+						Day:      day,
+					})
+				}
+				continue
+			}
+
+			var losers []*LedgerRule
+			var deferredNeighbors []*LedgerRule
+			for _, nb := range neighbors {
+				// An unpromoted StatusProposed rule must not black out an active/hard standing rule.
+				if winner.Status == StatusProposed && nb.Status.StandingEligible() {
+					deferredNeighbors = append(deferredNeighbors, nb)
+					continue
+				}
+				// Protect confirmed-hard rules and restrictive rules unless winner carries BOTH
+				// explicit user confirmation AND verifiable direct correction wording.
+				if IsConfirmedHardRule(nb) && !(winMeta.userExplicit && winMeta.hasExplicitCue) {
+					deferredNeighbors = append(deferredNeighbors, nb)
+					continue
+				}
+				if winPerm == PermissionGrantOrRelax && featByID[nb.ID].permPol == PermissionRestrictOrVerify && !(winMeta.userExplicit && winMeta.hasExplicitCue) {
+					deferredNeighbors = append(deferredNeighbors, nb)
+					continue
+				}
+				losers = append(losers, nb)
+			}
+
+			if len(deferredNeighbors) > 0 {
+				defSet := make(map[string]bool, len(deferredNeighbors))
+				for _, nb := range deferredNeighbors {
+					defSet[nb.ID] = true
+					pruneTargets(nb, func(tid string) bool { return tid == winner.ID })
+					markEdge(winner.ID, nb.ID)
+					props = append(props, RuleProposal{
+						Kind:     PropRuleReconcile,
+						RuleID:   winner.ID,
+						OtherIDs: []string{nb.ID},
+						Title:    "检测到受保护冲突规则待确认：" + clipRunes(winner.EffectiveText(), 42),
+						Detail:   fmt.Sprintf("规则 %s 与受保护或已生效规则 %s 冲突，未自动覆盖，请人工确认。", winner.ID, nb.ID),
+						Day:      day,
+					})
+				}
+				pruneTargets(winner, func(tid string) bool { return defSet[tid] })
+			}
+
+			if len(losers) > 0 {
+				loserIDs := make([]string, 0, len(losers))
+				loserSet := make(map[string]bool, len(losers))
+				for _, l := range losers {
+					loserIDs = append(loserIDs, l.ID)
+					loserSet[l.ID] = true
+					delete(remaining, l.ID)
+					markEdge(winner.ID, l.ID)
+					// Clear any stale supersession pointers on defeated losers targeting live rules in
+					// this component (prevents cycles and intermediate suppression).
+					pruneTargets(l, func(tid string) bool {
+						return tid == winner.ID || compSet[tid]
+					})
+				}
+				// Preserve valid non-component historical targets already on winner while adding all
+				// newly matched losers in this component (never self, never cycles).
+				mergedTargets := make([]string, 0, len(winner.AllSupersededRuleIDs())+len(loserIDs))
+				for _, tid := range winner.AllSupersededRuleIDs() {
+					if tid == winner.ID {
+						continue
+					}
+					if compSet[tid] && !loserSet[tid] && remaining[tid] {
+						continue
+					}
+					mergedTargets = append(mergedTargets, tid)
+				}
+				mergedTargets = append(mergedTargets, loserIDs...)
+				if winner.SetSupersededRuleIDs(mergedTargets) {
+					winner.Revision++
+				}
+				sort.Strings(loserIDs)
+				props = append(props, RuleProposal{
+					Kind:     PropRuleReconcile,
+					RuleID:   winner.ID,
+					OtherIDs: loserIDs,
+					Title:    "检测到同范围冲突规则，已按本人直接纠错自动替代：" + clipRunes(winner.EffectiveText(), 42),
+					Detail: fmt.Sprintf("规则 %s 凭可核验本人纠错胜出并覆盖 %s（共 %d 条，未自动改写原文或 Poles）；如需合并为双端条件规则请确认。",
+						winner.ID, strings.Join(loserIDs, "、"), len(loserIDs)),
+					Day: day,
+				})
+			}
+			// Remove winner from remaining only if it has no more unresolved edges.
+			delete(remaining, winner.ID)
+		}
+	}
+
+	// Overlapping cross-scope or cross-applicability conflicts: always defer to confirmation
+	// and prune any stale supersession pointer between rules whose applicability diverged.
+	sort.Slice(crossPairs, func(i, j int) bool {
+		if crossPairs[i].a.ID != crossPairs[j].a.ID {
+			return crossPairs[i].a.ID < crossPairs[j].a.ID
+		}
+		return crossPairs[i].b.ID < crossPairs[j].b.ID
+	})
+	for _, cp := range crossPairs {
+		pruneTargets(cp.a, func(tid string) bool { return tid == cp.b.ID })
+		pruneTargets(cp.b, func(tid string) bool { return tid == cp.a.ID })
+		props = append(props, RuleProposal{
+			Kind:     PropRuleReconcile,
+			RuleID:   cp.a.ID,
+			OtherIDs: []string{cp.b.ID},
+			Title:    "检测到跨范围或不同适用条件冲突规则待确认：" + clipRunes(cp.a.EffectiveText(), 42),
+			Detail: fmt.Sprintf("规则 %s（范围 %s）与 %s（范围 %s）适用条件不一致，未自动替代，请人工确认。",
+				cp.a.ID, normalizeScope(cp.a.Scope), cp.b.ID, normalizeScope(cp.b.Scope)),
+			Day: day,
+		})
+	}
 	return props
+}
+
+func maxDay(a, b string) string {
+	if a >= b {
+		return a
+	}
+	return b
+}
+
+func canonicalConflictScope(scope string) string {
+	return strings.ToLower(normalizeScope(scope))
+}
+
+func situationHasNegation(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return false
+	}
+	for _, tok := range []string{"非", "不", "无", "未", "除了", "除外"} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	for _, word := range strings.FieldsFunc(low, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '\'')
+	}) {
+		switch word {
+		case "not", "no", "non", "without", "except", "unless", "never", "don't", "doesn't", "isn't", "aren't":
+			return true
+		}
+	}
+	return false
+}
+
+func rulesHaveSameApplicability(a, b *LedgerRule) bool {
+	if a == nil || b == nil || a.Kind != b.Kind {
+		return false
+	}
+	if canonicalConflictScope(a.Scope) != canonicalConflictScope(b.Scope) {
+		return false
+	}
+	if strings.ToLower(strings.TrimSpace(a.OriginSpace)) != strings.ToLower(strings.TrimSpace(b.OriginSpace)) {
+		return false
+	}
+	if len(a.Poles) > 0 || len(b.Poles) > 0 {
+		return false
+	}
+	if norm.Q(a.Exception) != norm.Q(b.Exception) {
+		return false
+	}
+	tagsA := entry.NormalizeScenarioTags(a.ScenarioTags)
+	tagsB := entry.NormalizeScenarioTags(b.ScenarioTags)
+	if !slices.Equal(tagsA, tagsB) {
+		return false
+	}
+	sitA := strings.TrimSpace(a.Situation)
+	sitB := strings.TrimSpace(b.Situation)
+	if sitA != "" || sitB != "" {
+		if sitA == "" || sitB == "" || situationHasNegation(sitA) != situationHasNegation(sitB) {
+			return false
+		}
+		if norm.Q(sitA) != norm.Q(sitB) && norm.Jaccard(sitA, sitB) < 0.70 {
+			return false
+		}
+	}
+	return true
+}
+
+func rulesHaveOverlappingCrossScope(a, b *LedgerRule) bool {
+	if a == nil || b == nil || a.Kind != b.Kind {
+		return false
+	}
+	sa, sb := canonicalConflictScope(a.Scope), canonicalConflictScope(b.Scope)
+	return sa == sb || sa == "global" || sb == "global"
+}
+
+func ruleDirectCorrectionEvidence(r *LedgerRule, st *store.State, batch *exportBatchCtx) (hasCorr bool, hasExplicitCue bool, corrDay string, userExplicit bool) {
+	if r == nil {
+		return false, false, "", false
+	}
+	// User-explicit confirmation (never typo UserEdited alone) authorizes overriding
+	// protected rules ONLY when paired with verifiable direct user correction wording.
+	userExplicit = r.Origin == OriginUserAuthored || r.ConfirmedBy == "user" || r.HardReason == HardUserConfirmed
+	textHasCue := entry.HasDirectCorrectionCue(r.Text) || entry.HasDirectCorrectionCue(r.CompactText)
+	if r.Origin == OriginUserAuthored {
+		// Direct user-authored rules carry authoritative timestamp strictly from
+		// ConfirmedAt/FirstSeen (never inflated by subsequent weak reinforcements).
+		hasCorr = true
+		corrDay = maxDay(dayPrefix(r.ConfirmedAt), dayPrefix(r.FirstSeen))
+		if textHasCue {
+			hasExplicitCue = true
+		}
+	} else if userExplicit && textHasCue {
+		hasCorr = true
+		hasExplicitCue = true
+		corrDay = maxDay(dayPrefix(r.ConfirmedAt), dayPrefix(r.FirstSeen))
+	}
+	if st != nil {
+		backing := batch.backingEntries(r, st)
+		for _, e := range backing {
+			if e == nil || !e.Live() || entry.IsAssistantNote(e.Origin) {
+				continue
+			}
+			for _, ev := range st.EntryEvidence(e) {
+				hint := st.QuoteHint(ev.Ref)
+				quote := st.QuoteOf(ev)
+				if entry.IsDirectUserCorrectionEvidenceResolved(ev, hint, quote, true) {
+					hasCorr = true
+					hasExplicitCue = true
+					corrDay = maxDay(corrDay, dayPrefix(ev.Day))
+				}
+			}
+		}
+	}
+	// When evaluated with a store, only sightings stamped VerifiedDirect at write time
+	// may back corrDay after backing L0 eviction; when evaluated standalone (st == nil),
+	// verifiable direct-correction quotes on ViolationEvents remain supported.
+	for _, ve := range r.ViolationEvents {
+		if st != nil && !ve.VerifiedDirect {
+			continue
+		}
+		if entry.HasDirectCorrectionCue(ve.Quote) {
+			hasCorr = true
+			hasExplicitCue = true
+			corrDay = maxDay(corrDay, dayPrefix(ve.Day))
+		}
+	}
+	return hasCorr, hasExplicitCue, corrDay, userExplicit
 }
 
 func rulesHaveOpposingPolarity(a, b *LedgerRule) bool {

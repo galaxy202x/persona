@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,10 +30,6 @@ var (
 	errUnavailable   = errors.New("Mattermost could not be reached; try again later")
 	errNotFound      = errors.New("Mattermost could not find that channel or user")
 	errRateLimited   = errors.New("Mattermost rate limit reached; try again later")
-
-	bearerSecretRe   = regexp.MustCompile(`(?i)\bBearer\s+\S+`)
-	basicSecretRe    = regexp.MustCompile(`(?i)\bBasic\s+\S+`)
-	urlCredentialsRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@"']+(@)`)
 )
 
 type client struct {
@@ -60,30 +56,241 @@ func (c *client) configured() bool {
 	return c != nil && c.base != "" && c.token != "" && !c.tokenInvalid
 }
 
-func redactSecrets(text, token string) string {
-	if text == "" {
-		return ""
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func asciiWordAt(s string, i int, word string) bool {
+	if i < 0 || i+len(word) > len(s) {
+		return false
 	}
-	if token != "" {
-		text = strings.ReplaceAll(text, token, "[REDACTED]")
-	}
-	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
-		raw := strings.TrimSpace(os.Getenv(envKey))
-		if raw == "" {
-			continue
+	for j := range len(word) {
+		a, b := s[i+j], word[j]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
 		}
-		if u, err := url.Parse(raw); err == nil && u != nil && u.User != nil {
-			if pass, ok := u.User.Password(); ok && pass != "" {
-				text = strings.ReplaceAll(text, pass, "[REDACTED]")
-				if escaped := url.QueryEscape(pass); escaped != pass {
-					text = strings.ReplaceAll(text, escaped, "[REDACTED]")
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
+func isAuthorityStop(b byte) bool {
+	switch b {
+	case '/', '?', '#', '\\', ' ', '\t', '\r', '\n', '"', '\'', ')', ']', '>':
+		return true
+	}
+	return false
+}
+
+// redactURLUserInfo strips the userinfo span up to the final '@' in each URL
+// authority so passwords containing '@' never leak suffixes.
+func redactURLUserInfo(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		rel := strings.Index(text[i:], "://")
+		if rel < 0 {
+			b.WriteString(text[i:])
+			break
+		}
+		authStart := i + rel + 3
+		end := authStart
+		for end < len(text) && !isAuthorityStop(text[end]) {
+			end++
+		}
+		authority := text[authStart:end]
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			b.WriteString(text[i:authStart])
+			b.WriteString("[REDACTED]@")
+			b.WriteString(authority[at+1:])
+		} else {
+			b.WriteString(text[i:end])
+		}
+		i = end
+	}
+	return b.String()
+}
+
+func isHeaderStop(b byte) bool {
+	switch b {
+	case '\r', '\n', '"', '\'', ')', ']', '}', ',', ';':
+		return true
+	}
+	return false
+}
+
+func isSchemeStop(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', '"', '\'', ')', ']', '}', ',', ';':
+		return true
+	}
+	return false
+}
+
+func redactHeaderValue(text, keyword string, header bool) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		prevWord := i > 0 && isASCIIWordByte(text[i-1])
+		if !prevWord && asciiWordAt(text, i, keyword) {
+			j := i + len(keyword)
+			k := j
+			for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+				k++
+			}
+			sawColon := false
+			if k < len(text) && text[k] == ':' {
+				sawColon = true
+				k++
+				for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+					k++
+				}
+			}
+			if k > j && (!header || sawColon) && k < len(text) {
+				var end int
+				if header {
+					end = k
+					atValueStart := true
+					for end < len(text) {
+						c := text[end]
+						if atValueStart && (c == '"' || c == '\'') {
+							quote := c
+							end++
+							for end < len(text) && text[end] != quote && text[end] != '\r' && text[end] != '\n' {
+								end++
+							}
+							if end < len(text) && text[end] == quote {
+								end++
+							}
+							atValueStart = false
+							continue
+						}
+						if isHeaderStop(c) {
+							break
+						}
+						atValueStart = c == ' ' || c == '\t' || c == '='
+						end++
+					}
+				} else if text[k] == '"' || text[k] == '\'' {
+					quote := text[k]
+					end = k + 1
+					for end < len(text) && text[end] != quote && text[end] != '\r' && text[end] != '\n' {
+						end++
+					}
+					if end < len(text) && text[end] == quote {
+						end++
+					}
+				} else {
+					end = k
+					for end < len(text) && !isSchemeStop(text[end]) {
+						end++
+					}
+				}
+				if end > k {
+					b.WriteString(text[i:k])
+					b.WriteString("[REDACTED]")
+					i = end
+					continue
+				}
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+func addSecretVariants(dst map[string]struct{}, s string) {
+	if s == "" {
+		return
+	}
+	dst[s] = struct{}{}
+	if q := url.QueryEscape(s); q != "" {
+		dst[q] = struct{}{}
+	}
+	if p := url.PathEscape(s); p != "" {
+		dst[p] = struct{}{}
+	}
+}
+
+func collectProxyURLSecrets(dst map[string]struct{}, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.User == nil {
+		return
+	}
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		rest := raw[idx+3:]
+		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+			rest = rest[:end]
+		}
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			if rawAuthUI := rest[:at]; rawAuthUI != "" {
+				dst[rawAuthUI] = struct{}{}
+				if uPart, pPart, ok := strings.Cut(rawAuthUI, ":"); ok {
+					if uPart != "" {
+						dst[uPart] = struct{}{}
+					}
+					if pPart != "" {
+						dst[pPart] = struct{}{}
+					}
 				}
 			}
 		}
 	}
-	text = bearerSecretRe.ReplaceAllString(text, "Bearer [REDACTED]")
-	text = basicSecretRe.ReplaceAllString(text, "Basic [REDACTED]")
-	text = urlCredentialsRe.ReplaceAllString(text, "${1}[REDACTED]${2}")
+	if rawUI := u.User.String(); rawUI != "" {
+		dst[rawUI] = struct{}{}
+		if uPart, pPart, ok := strings.Cut(rawUI, ":"); ok {
+			if uPart != "" {
+				dst[uPart] = struct{}{}
+			}
+			if pPart != "" {
+				dst[pPart] = struct{}{}
+			}
+		}
+	}
+	addSecretVariants(dst, u.User.Username())
+	if pass, ok := u.User.Password(); ok {
+		addSecretVariants(dst, pass)
+	}
+}
+
+func redactSecrets(text, token string) string {
+	if text == "" {
+		return ""
+	}
+	text = redactURLUserInfo(text)
+	secretSet := map[string]struct{}{}
+	addSecretVariants(secretSet, token)
+	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		collectProxyURLSecrets(secretSet, os.Getenv(envKey))
+	}
+	if len(secretSet) > 0 {
+		secrets := make([]string, 0, len(secretSet))
+		for s := range secretSet {
+			secrets = append(secrets, s)
+		}
+		sort.Slice(secrets, func(i, j int) bool {
+			if len(secrets[i]) != len(secrets[j]) {
+				return len(secrets[i]) > len(secrets[j])
+			}
+			return secrets[i] < secrets[j]
+		})
+		for _, s := range secrets {
+			text = strings.ReplaceAll(text, s, "[REDACTED]")
+		}
+	}
+	for _, kw := range []string{"proxy-authorization", "authorization", "x-api-key", "api-key"} {
+		text = redactHeaderValue(text, kw, true)
+	}
+	for _, kw := range []string{"bearer", "basic"} {
+		text = redactHeaderValue(text, kw, false)
+	}
 	return sanitizeSingleLine(text)
 }
 
@@ -125,9 +332,14 @@ func (c *client) get(ctx context.Context, path string, query url.Values, out any
 	httpClient := c.http
 	if httpClient == nil {
 		httpClient = ext.NewSafeHTTPClient(20 * time.Second)
+	} else {
+		httpClient = ext.CloneNoRedirectClient(httpClient)
 	}
 	res, err := httpClient.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return classifyTransportError(ctx, err)
 	}
 	defer res.Body.Close()

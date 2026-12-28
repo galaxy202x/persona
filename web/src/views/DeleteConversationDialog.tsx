@@ -5,6 +5,7 @@ import { errorText } from "../lib/api";
 import { isConversationPinned } from "../lib/assistant-conversation-pins";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { conversationDeleteAllowed, CONVERSATION_DELETE_FEATURE, CONVERSATION_DELETE_PREVIEW_FEATURE } from "../lib/conversation-delete";
+import { conversationGroups } from "../lib/conversation-groups";
 import { getSession, getState, useStore } from "../lib/store";
 import { sessionTitle } from "../lib/format";
 import type { Session } from "../lib/types";
@@ -46,6 +47,10 @@ export interface DeleteConversationDialogViewProps {
 
 function defaultCanDelete(current: Session, target: Session): boolean {
   const state = getState();
+  const listed = state.assistant?.conversations.find((c) => c.session_id === target.session_id);
+  const tags = listed?.tags ?? current.tags;
+  const groups = conversationGroups(state.assistant);
+  const grouped = !current.archived && Boolean(tags?.length && groups.some((g) => tags.includes(g.tag)));
   return conversationDeleteAllowed(current, {
     supported: !!state.assistant && state.features.includes(CONVERSATION_DELETE_FEATURE),
     main: state.assistant?.main === target.session_id,
@@ -53,6 +58,7 @@ function defaultCanDelete(current: Session, target: Session): boolean {
     pending: state.interactions.some((ix) => ix.machine_id === target.machine_id && ix.session_id === target.session_id),
     pinned: isConversationPinned(state.assistant, target.session_id),
     leader: Boolean(state.assistant?.leaders?.includes(target.session_id)),
+    grouped,
   });
 }
 

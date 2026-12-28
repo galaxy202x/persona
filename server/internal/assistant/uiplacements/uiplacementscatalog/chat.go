@@ -268,6 +268,7 @@ func chatRegionDecls() []regionDecl {
 				webEntry("core/conversation.task-tray-finished", pinned).webBoth(hidden),
 				webEntry("core/conversation.task-tray-wrapup", pinned).webBoth(hidden),
 				webEntry("core/conversation.task-tray-summary", pinned).webBoth(hidden),
+				webEntry("core/conversation.decision-reply-images", hidden),
 			},
 		},
 		{
@@ -387,6 +388,7 @@ func chatRegionDecls() []regionDecl {
 			id: MessageProcessBlocks, domain: "chat", countRule: CountRuleNone,
 			orderGroups: [][]assistantwire.UIPlacementID{
 				{
+					"core/message.turn-memory",
 					"core/message.thinking-block",
 					"core/message.work-steps",
 					"core/message.answer-body",
@@ -396,6 +398,7 @@ func chatRegionDecls() []regionDecl {
 			},
 			entries: []entryDecl{
 				hostedEntry(MessageBackgroundActivity, hidden, "web", "ios", "macos", "android", "harmony"),
+				webEntry("core/message.turn-memory", hidden),
 				hostedEntry("core/message.thinking-block", pinned, "web", "ios"),
 				hostedEntry("core/message.work-steps", pinned, "web", "ios"),
 				hostedEntry("core/message.answer-body", pinned, "web", "ios", "macos").withVisibilityLocked(),
@@ -433,6 +436,7 @@ func chatRegionDecls() []regionDecl {
 					"core/composer.reference-inbox", "core/composer.ask-on-side", "core/composer.mention",
 					"core/composer.reference-file", "core/composer.reference-session",
 					"core/composer.model", "module/voice/dictation", "core/composer.expand",
+					"core/composer.pin-conversation-model",
 				},
 				"harmony:regular": {
 					"core/composer.open-attachments", "core/composer.attach-local",
@@ -440,6 +444,7 @@ func chatRegionDecls() []regionDecl {
 					"core/composer.reference-inbox", "core/composer.ask-on-side", "core/composer.mention",
 					"core/composer.reference-file", "core/composer.reference-session",
 					"core/composer.model", "module/voice/dictation", "core/composer.expand",
+					"core/composer.pin-conversation-model",
 				},
 				"ios:compact": {
 					"core/composer.open-attachments", "core/composer.model", "module/voice/dictation",
@@ -483,7 +488,8 @@ func chatRegionDecls() []regionDecl {
 				hostedEntry("module/glasses/photo", hidden, "ios").hostPreAdoption("ios", more),
 				hostedEntry("core/composer.extension-prompts", hidden, "ios").hostPreAdoption("ios", more),
 				hostedEntry("module/voice/call", hidden, "ios").hostPreAdoption("ios", pinned),
-				hostedEntry("core/composer.pin-conversation-model", hidden, "ios").hostPreAdoption("ios", pinned),
+				hostedEntry("core/composer.pin-conversation-model", hidden, "ios", "harmony").
+					hostPreAdoption("ios", pinned).hostPreAdoption("harmony", pinned),
 			},
 		},
 		{

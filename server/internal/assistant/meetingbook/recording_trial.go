@@ -27,7 +27,7 @@ type TrialResult = extwire.RecordingTrialResult
 // silently resumes after Stop or a CAS failure.
 func (r *RecordingRuntime) SwitchWriter(ctx context.Context, target WriterMode, store WriterSettingStore) (TrialResult, error) {
 	var out TrialResult
-	if r == nil || !r.enabled || r.selectErr != nil {
+	if !r.Enabled() || r.selectErr != nil {
 		return out, ErrRecordingWriterUnavailable
 	}
 	if target != WriterLegacy && target != WriterCandidate {

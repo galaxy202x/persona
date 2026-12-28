@@ -19,18 +19,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HttpExtensionManagementTest {
-    // Most of these talk to a hub from before #1844 (/api/v1/plugins and the old keys), the one the routes were first
-    // written for; aNewHubAnswersUnderExtensions is the same calls on a newer hub.
-    private fun <T> withHub(legacy: Boolean = true, block: suspend (MockWebServer, HttpExtensionManagement) -> T): T = runBlocking {
+    // All calls use the current /api/v1/extensions routes and keys.
+    private fun <T> withHub(block: suspend (MockWebServer, HttpExtensionManagement) -> T): T = runBlocking {
         MockWebServer().use { server ->
             val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
             block(server, HttpExtensionManagement({ path, method, body ->
                 http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
-            }, device = { device }, legacy = legacy))
+            }, device = { device }))
         }
     }
 
-    @Test fun aNewHubAnswersUnderExtensions() = withHub(legacy = false) { server, api ->
+    @Test fun aNewHubAnswersUnderExtensions() = withHub() { server, api ->
         server.enqueue(MockResponse().setBody("""{"extensions":[{"id":"example-usage","name":"Example Usage","kind":"ui","status":"running"}],
             "can_install":true,"markets":true}"""))
         val listing = api.listing()
@@ -78,7 +77,7 @@ class HttpExtensionManagementTest {
         }
     }
 
-    @Test fun catalogLogosAndPopularityRemainOptionalAndKeepTheHubOrder() = withHub(legacy = false) { server, api ->
+    @Test fun catalogLogosAndPopularityRemainOptionalAndKeepTheHubOrder() = withHub() { server, api ->
         val timestamp = "2026-11-11T08:00:00Z"
         val fields = """"icon_url":"https://extensions.example.com/logo.png","downloads":4294967296,"downloads_updated_at":"$timestamp""""
         server.enqueue(MockResponse().setBody("""{"extensions":[{"id":"popular","name":"Zeta",$fields},{"id":"zero","downloads":0},{"id":"old"}]}"""))
@@ -122,7 +121,7 @@ class HttpExtensionManagementTest {
         assertNull(old.extensions.single().downloads)
     }
 
-    @Test fun downloadCountsDecodeAsIntegersWithoutTruncation() = withHub(legacy = false) { server, api ->
+    @Test fun downloadCountsDecodeAsIntegersWithoutTruncation() = withHub() { server, api ->
         server.enqueue(MockResponse().setBody("""{"extensions":[{"id":"maximum","downloads":9223372036854775807}]}"""))
         assertEquals(Long.MAX_VALUE, api.catalog().extensions.single().downloads)
         server.takeRequest()
@@ -138,19 +137,19 @@ class HttpExtensionManagementTest {
         api.setSecretReference("example-notes", "api_key", "op://Dev/Notes/new")
         server.takeRequest().let {
             assertEquals("PUT", it.method)
-            assertEquals("/api/v1/plugins/example-notes/-/secrets/api_key?entry_lists=1&object_lists=1", it.path)
+            assertEquals("/api/v1/extensions/example-notes/-/secrets/api_key?entry_lists=1&object_lists=1", it.path)
             assertEquals("""{"reference":"op://Dev/Notes/new"}""", it.body.readUtf8())
         }
         server.enqueue(MockResponse().setBody(detail))
         api.removeHandoffRule("example-vault", "0123456789abcdef")
         server.takeRequest().let {
             assertEquals("DELETE", it.method)
-            assertEquals("/api/v1/plugins/example-vault/-/handoff-rules/0123456789abcdef?entry_lists=1&object_lists=1", it.path)
+            assertEquals("/api/v1/extensions/example-vault/-/handoff-rules/0123456789abcdef?entry_lists=1&object_lists=1", it.path)
         }
         assertTrue(runCatching { api.removeHandoffRule("example-vault", "../bad") }.exceptionOrNull() is IllegalArgumentException)
     }
 
-    @Test fun modernRoutesSaveAReferenceAndRemoveAHandoffRule() = withHub(legacy = false) { server, api ->
+    @Test fun modernRoutesSaveAReferenceAndRemoveAHandoffRule() = withHub() { server, api ->
         server.enqueue(MockResponse().setBody(detail))
         api.setSecretReference("example-notes", "api_key", "op://Dev/Notes/new")
         server.takeRequest().let {
@@ -166,7 +165,7 @@ class HttpExtensionManagementTest {
         }
     }
 
-    @Test fun entryListOptInAndPreservingImmediateWrites() = withHub(legacy = false) { server, api ->
+    @Test fun entryListOptInAndPreservingImmediateWrites() = withHub() { server, api ->
         repeat(4) { server.enqueue(MockResponse().setBody(detail)) }
         api.setConfig("example-notes", buildJsonObject { put("x", 1) })
         server.takeRequest().let {
@@ -220,13 +219,13 @@ class HttpExtensionManagementTest {
         "unknown_key":1}"""
 
     @Test fun listsTheExtensionsWithTheNewFieldsAndToleratesAnOlderHub() = withHub { server, api ->
-        server.enqueue(MockResponse().setBody("""{"plugins":[
+        server.enqueue(MockResponse().setBody("""{"extensions":[
             {"id":"voice","name":"语音","kind":"voice","status":"running"},
             {"id":"example-notes","name":"Example Notes","kind":"connectors","status":"needs_setup","source":"installed",
              "enabled":true,"needs_setup":["密钥「API Key」"],"contributes":{"connectors":["examplenotes"]},"warnings":["w"]}],
             "can_install":true}"""))
         val list = api.extensions()
-        assertEquals("/api/v1/plugins", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions", (server.takeRequest().path).zhAny())
         assertEquals(listOf("voice", "example-notes"), (list.map { it.id }).zhAny())
         assertNull(list[0].source)
         assertEquals("installed", (list[1].source).zhAny())
@@ -238,7 +237,7 @@ class HttpExtensionManagementTest {
     @Test fun decodesTheDetailFromOneObject() = withHub { server, api ->
         server.enqueue(MockResponse().setBody(detail))
         val d = api.extension("example-notes")
-        assertEquals("/api/v1/plugins/example-notes/-/?entry_lists=1&object_lists=1", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/example-notes/-/?entry_lists=1&object_lists=1", (server.takeRequest().path).zhAny())
         assertEquals("Example Notes", (d.extension.name).zhAny())
         assertEquals("1.1.0", (d.previousVersion).zhAny())
         assertFalse(d.readOnly)
@@ -264,21 +263,21 @@ class HttpExtensionManagementTest {
         repeat(4) { server.enqueue(MockResponse().setBody(detail)) }
         api.setEnabled("example-notes", false)
         server.takeRequest().let {
-            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/plugins/example-notes/-/enabled?entry_lists=1&object_lists=1", (it.path).zhAny())
+            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/extensions/example-notes/-/enabled?entry_lists=1&object_lists=1", (it.path).zhAny())
             assertEquals("""{"enabled":false}""", (it.body.readUtf8()).zhAny())
         }
         api.setConfig("example-notes", buildJsonObject { put("base_url", "https://x.example.com") })
         server.takeRequest().let {
-            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/plugins/example-notes/-/config?entry_lists=1&object_lists=1", (it.path).zhAny())
+            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/extensions/example-notes/-/config?entry_lists=1&object_lists=1", (it.path).zhAny())
             assertEquals("""{"config":{"base_url":"https://x.example.com"}}""", (it.body.readUtf8()).zhAny())
         }
         api.setSecret("example-notes", "api_key", "s3cret")
         server.takeRequest().let {
-            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/plugins/example-notes/-/secrets/api_key?entry_lists=1&object_lists=1", (it.path).zhAny())
+            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/extensions/example-notes/-/secrets/api_key?entry_lists=1&object_lists=1", (it.path).zhAny())
             assertEquals("""{"value":"s3cret"}""", (it.body.readUtf8()).zhAny())
         }
         api.clearSecret("example-notes", "api_key")
-        server.takeRequest().let { assertEquals("DELETE", (it.method).zhAny()); assertEquals("/api/v1/plugins/example-notes/-/secrets/api_key?entry_lists=1&object_lists=1", (it.path).zhAny()) }
+        server.takeRequest().let { assertEquals("DELETE", (it.method).zhAny()); assertEquals("/api/v1/extensions/example-notes/-/secrets/api_key?entry_lists=1&object_lists=1", (it.path).zhAny()) }
     }
 
     @Test fun aRefusedFieldComesBackAsItsPathAndReason() = withHub { server, api ->
@@ -306,7 +305,7 @@ class HttpExtensionManagementTest {
                 val response = http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
                 if (!response.isSuccessful) throw response.use { HubFailure.from(it) }
                 response
-            }, legacy = true)
+            })
             server.enqueue(MockResponse().setResponseCode(400).setBody(
                 """{"error":"base_url: 要是一个网址","code":"invalid_config","field":"base_url","message":"要是一个网址"}"""))
             val refused = runCatching { api.setConfig("example-notes", JsonObject(emptyMap())) }.exceptionOrNull() as ExtensionConfigRejected
@@ -330,10 +329,10 @@ class HttpExtensionManagementTest {
     }
 
     @Test fun theListSaysWhetherTheHubHasMarkets() = withHub { server, api ->
-        server.enqueue(MockResponse().setBody("""{"plugins":[],"can_install":true,"markets":true}"""))
+        server.enqueue(MockResponse().setBody("""{"extensions":[],"can_install":true,"markets":true}"""))
         val listing = api.listing()
         assertTrue(listing.markets && listing.canInstall)
-        server.enqueue(MockResponse().setBody("""{"plugins":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"extensions":[]}"""))
         assertFalse(api.listing().markets)
     }
 
@@ -352,7 +351,7 @@ class HttpExtensionManagementTest {
     @Test fun asksWhereExtensionsDrawAndDrawsWithTheContext() = withHub { server, api ->
         server.enqueue(MockResponse().setBody("""{"ui":[{"plugin":"example-gateway","id":"panel","title":"Example 网关","placement":"launcher_section"}]}"""))
         val places = api.uiPlaces("launcher_section", "work key", "workstation")
-        assertEquals("/api/v1/plugins/-/ui?placement=launcher_section&launcher=work%20key&machine=workstation", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/-/ui?placement=launcher_section&launcher=work%20key&machine=workstation", (server.takeRequest().path).zhAny())
         assertEquals("panel", (places.single().id).zhAny())
 
         server.enqueue(MockResponse().setBody("""{"view":{"title":"T","state":"s1","sections":[{"title":"概况","items":[
@@ -366,7 +365,7 @@ class HttpExtensionManagementTest {
         val view = api.renderUi("example-gateway", "panel", ExtensionUiContext("work", "workstation"), state = null)
         server.takeRequest().let {
             assertEquals("POST", (it.method).zhAny())
-            assertEquals("/api/v1/plugins/example-gateway/-/ui/panel", (it.path).zhAny())
+            assertEquals("/api/v1/extensions/example-gateway/-/ui/panel", (it.path).zhAny())
             assertEquals("""{"context":{"launcher":"work","machine":"workstation",$deviceJson}}""", (it.body.readUtf8()).zhAny())
         }
         val items = view.sections.single().items
@@ -378,7 +377,7 @@ class HttpExtensionManagementTest {
         assertEquals("newer_kind", (items.last().type).zhAny())
     }
 
-    @Test fun onlyALiveOwnedPageAdvertisesOnRenderAndAction() = withHub(legacy = false) { server, api ->
+    @Test fun onlyALiveOwnedPageAdvertisesOnRenderAndAction() = withHub() { server, api ->
         val origin = ExtensionConversationOrigin("owner", "manager", "example", "home")
         var current = true
         var enabled = true
@@ -439,7 +438,7 @@ class HttpExtensionManagementTest {
             {"plugin":"example-gateway","id":"today","title":"今天的用量","placement":"overview_card","size":"compact","opens":"usage"},
             {"plugin":"example-gateway","id":"gpu","title":"网关调用","placement":"machine_section","later":{"x":1}}]}"""))
         val places = api.uiPlaces("")
-        assertEquals("/api/v1/plugins/-/ui", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/-/ui", (server.takeRequest().path).zhAny())
         assertEquals(listOf("nav_page", "overview_card", "machine_section"), (places.map { it.placement }).zhAny())
         assertEquals("Example 网关面板", (places[0].extensionName).zhAny())
         assertEquals("chart", (places[0].icon).zhAny())
@@ -471,14 +470,14 @@ class HttpExtensionManagementTest {
         server.enqueue(MockResponse().setBody("""{"ui":[{"plugin":"larkext","plugin_name":"飞书","id":"event","title":"事件",
             "placement":"inbox_item","size":"full","connector":"lark"}]}"""))
         val places = api.uiPlaces("inbox_item")
-        assertEquals("/api/v1/plugins/-/ui?placement=inbox_item", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/-/ui?placement=inbox_item", (server.takeRequest().path).zhAny())
         assertEquals("lark", (places.single().connector).zhAny())
         assertEquals("event", (places.single().id).zhAny())
 
         server.enqueue(MockResponse().setBody("""{"view":{"title":"周四的评审","sections":[{"items":[{"type":"text","text":"x"}]}],"state":"s"}}"""))
         val view = api.renderUi("larkext", "event", ExtensionUiContext(item = "lark:F1:1051"))
         server.takeRequest().let {
-            assertEquals("/api/v1/plugins/larkext/-/ui/event", (it.path).zhAny())
+            assertEquals("/api/v1/extensions/larkext/-/ui/event", (it.path).zhAny())
             assertEquals("""{"context":{"item":"lark:F1:1051",$deviceJson}}""", (it.body.readUtf8()).zhAny())
         }
         assertEquals("周四的评审", (view.title).zhAny())
@@ -566,17 +565,17 @@ class HttpExtensionManagementTest {
     }
 
     @Test fun marketsAndTheirTokens() = withHub { server, api ->
-        val market = """{"id":"3f2a9c1d0b","spec":"github:example/team","name":"团队","has_token":true,"plugins":2,"warnings":["w"],"added_at":"2026-11-02T08:00:00Z"}"""
+        val market = """{"id":"3f2a9c1d0b","spec":"github:example/team","name":"团队","has_token":true,"extensions":2,"warnings":["w"],"added_at":"2026-11-02T08:00:00Z"}"""
         server.enqueue(MockResponse().setBody("""{"markets":[$market]}"""))
         val list = api.markets()
-        assertEquals("/api/v1/plugins/-/markets", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/-/markets", (server.takeRequest().path).zhAny())
         assertTrue(list.single().hasToken)
         assertEquals(listOf("w"), (list.single().warnings).zhAny())
 
         server.enqueue(MockResponse().setBody(market))
         api.addMarket("github:example/team", "tok")
         server.takeRequest().let {
-            assertEquals("POST", (it.method).zhAny()); assertEquals("/api/v1/plugins/-/markets", (it.path).zhAny())
+            assertEquals("POST", (it.method).zhAny()); assertEquals("/api/v1/extensions/-/markets", (it.path).zhAny())
             assertEquals("""{"spec":"github:example/team","token":"tok"}""", (it.body.readUtf8()).zhAny())
         }
         server.enqueue(MockResponse().setBody(market))
@@ -584,16 +583,16 @@ class HttpExtensionManagementTest {
         assertEquals("""{"spec":"https://example.com/p/"}""", (server.takeRequest().body.readUtf8()).zhAny())
         server.enqueue(MockResponse().setBody(market))
         api.refreshMarket("3f2a9c1d0b")
-        server.takeRequest().let { assertEquals("POST", (it.method).zhAny()); assertEquals("/api/v1/plugins/-/markets/3f2a9c1d0b/refresh", (it.path).zhAny()) }
+        server.takeRequest().let { assertEquals("POST", (it.method).zhAny()); assertEquals("/api/v1/extensions/-/markets/3f2a9c1d0b/refresh", (it.path).zhAny()) }
         server.enqueue(MockResponse().setBody(market))
         api.setMarketToken("3f2a9c1d0b", "")
         server.takeRequest().let {
-            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/plugins/-/markets/3f2a9c1d0b/token", (it.path).zhAny())
+            assertEquals("PUT", (it.method).zhAny()); assertEquals("/api/v1/extensions/-/markets/3f2a9c1d0b/token", (it.path).zhAny())
             assertEquals("""{"token":""}""", (it.body.readUtf8()).zhAny())
         }
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
         api.removeMarket("3f2a9c1d0b")
-        server.takeRequest().let { assertEquals("DELETE", (it.method).zhAny()); assertEquals("/api/v1/plugins/-/markets/3f2a9c1d0b", (it.path).zhAny()) }
+        server.takeRequest().let { assertEquals("DELETE", (it.method).zhAny()); assertEquals("/api/v1/extensions/-/markets/3f2a9c1d0b", (it.path).zhAny()) }
 
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"读不到：私有的，要填 token","code":"market_failed"}"""))
         assertEquals("读不到：私有的，要填 token", ((runCatching { api.addMarket("github:example/private") }.exceptionOrNull() as HubFailure).message).zhAny())
@@ -601,25 +600,25 @@ class HttpExtensionManagementTest {
     }
 
     @Test fun theCatalogAndInstallingFromIt() = withHub { server, api ->
-        server.enqueue(MockResponse().setBody("""{"markets":[],"platform":"linux-amd64","plugins":[
+        server.enqueue(MockResponse().setBody("""{"markets":[],"platform":"linux-amd64","extensions":[
             {"market":"m1","market_name":"Example","id":"example-gateway","name":"网关","version":"1.1.0","tags":["额度"],
              "contributes":{"ui":["home"]},"permissions":[{"key":"runs_code","title":"运行程序"}],"installed":"1.0.0",
              "installed_source":"installed","from_this_market":true,"upgradable":true},
             {"market":"m1","id":"w","name":"W","version":"0.2.0","tags":[],"contributes":{},"permissions":[],"problem":"没有包"}]}"""))
         val catalog = api.catalog("网关 面板", "m1", refresh = true)
-        assertEquals("/api/v1/plugins/-/catalog?q=%E7%BD%91%E5%85%B3%20%E9%9D%A2%E6%9D%BF&market=m1&refresh=1", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/-/catalog?q=%E7%BD%91%E5%85%B3%20%E9%9D%A2%E6%9D%BF&market=m1&refresh=1", (server.takeRequest().path).zhAny())
         assertEquals("linux-amd64", (catalog.platform).zhAny())
         assertTrue(catalog.extensions[0].upgradable && catalog.extensions[0].fromThisMarket)
         assertEquals("没有包", (catalog.extensions[1].problem).zhAny())
-        server.enqueue(MockResponse().setBody("""{"markets":[],"plugins":[]}"""))
+        server.enqueue(MockResponse().setBody("""{"markets":[],"extensions":[]}"""))
         api.catalog()
-        assertEquals("/api/v1/plugins/-/catalog", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/-/catalog", (server.takeRequest().path).zhAny())
 
         server.enqueue(MockResponse().setBody("""{"preview_id":"pv1","manifest":{"id":"example-gateway","name":"网关","version":"1.1.0","contributes":{}},
             "permissions":[{"key":"runs_code","title":"运行程序"}],"permissions_digest":"d1","expires_at":"2026-11-04T07:10:00Z",
             "upgrade":true,"from":"1.0.0","more_permissions":true,"added_permissions":[{"key":"hub_api","title":"完整使用 hub"}],"market":"m1"}"""))
         val preview = api.previewFromMarket("m1", "example-gateway")
-        assertEquals("""{"market":"m1","plugin":"example-gateway"}""", (server.takeRequest().body.readUtf8()).zhAny())
+        assertEquals("""{"market":"m1","extension":"example-gateway"}""", (server.takeRequest().body.readUtf8()).zhAny())
         assertTrue(preview.upgrade && preview.morePermissions)
         assertEquals("hub_api", (preview.addedPermissions!!.single().key).zhAny())
         assertEquals("1.1.0", (preview.manifest!!.version).zhAny())
@@ -627,28 +626,28 @@ class HttpExtensionManagementTest {
         server.enqueue(MockResponse().setBody(detail))
         api.upgrade("example-gateway", preview)
         server.takeRequest().let {
-            assertEquals("/api/v1/plugins/example-gateway/-/upgrade", (it.path).zhAny())
+            assertEquals("/api/v1/extensions/example-gateway/-/upgrade", (it.path).zhAny())
             assertEquals("""{"preview_id":"pv1","permissions_digest":"d1"}""", (it.body.readUtf8()).zhAny())
         }
         server.enqueue(MockResponse().setBody(detail))
         api.install(ExtensionPreview("pv2", permissionsDigest = "d2"))
         server.takeRequest().let {
-            assertEquals("/api/v1/plugins/-/install", (it.path).zhAny())
+            assertEquals("/api/v1/extensions/-/install", (it.path).zhAny())
             assertEquals("""{"preview_id":"pv2","permissions_digest":"d2"}""", (it.body.readUtf8()).zhAny())
         }
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
         api.uninstall("example-gateway", keepData = true)
-        server.takeRequest().let { assertEquals("DELETE", (it.method).zhAny()); assertEquals("/api/v1/plugins/example-gateway/-/?keep_data=1", (it.path).zhAny()) }
+        server.takeRequest().let { assertEquals("DELETE", (it.method).zhAny()); assertEquals("/api/v1/extensions/example-gateway/-/?keep_data=1", (it.path).zhAny()) }
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
         api.uninstall("example-gateway", keepData = false)
-        assertEquals("/api/v1/plugins/example-gateway/-/?keep_data=0", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/example-gateway/-/?keep_data=0", (server.takeRequest().path).zhAny())
         // Like the web: an uninstall keeps the data unless told otherwise.
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
         api.uninstall("example-gateway")
-        assertEquals("/api/v1/plugins/example-gateway/-/?keep_data=1", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/extensions/example-gateway/-/?keep_data=1", (server.takeRequest().path).zhAny())
     }
 
-    @Test fun autoUpgradesAndAnExtensionsUpgradeLines() = withHub(legacy = false) { server, api ->
+    @Test fun autoUpgradesAndAnExtensionsUpgradeLines() = withHub() { server, api ->
         server.enqueue(MockResponse().setBody("""{"extensions":[{"id":"example-ui","name":"Example UI","status":"running","auto_upgrade":true,
             "upgrade":{"id":"example-ui","market":"m1","from":"1.0.0","to":"1.2.0","state":"needs_permission",
             "added_permissions":[{"key":"net","title":"访问更多网络","detail":"api.example.com"}]},
@@ -683,7 +682,7 @@ class HttpExtensionManagementTest {
         assertNull(api.autoUpgrades())
     }
 
-    @Test fun readsAMachineListAndWhoseProgramItPicks() = withHub(legacy = false) { server, api ->
+    @Test fun readsAMachineListAndWhoseProgramItPicks() = withHub() { server, api ->
         server.enqueue(MockResponse().setBody("""{"id":"cua","name":"操控电脑","status":"running","nodes":[{"machine_id":"m-a","state":"running","version":"0.3.0"}],
             "node_machines":"machines","form":{"fields":[{"name":"machines","type":"array","title":"在哪些 Mac 上用",
             "items":{"type":"string","format":"machine","os":["darwin"]},"confirm":"扩展开着时这台 Mac 不会自动锁屏。"}]},"config":{"machines":["m-a"]}}"""))
@@ -704,7 +703,7 @@ class HttpExtensionManagementTest {
             val api = HttpExtensionManagement({ path, method, body, timeout ->
                 timeouts += path to timeout
                 http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
-            }, device = { device }, legacy = false)
+            }, device = { device })
 
             server.enqueue(MockResponse().setBody("""{"extensions":[],"can_install":false,"markets":false}"""))
             api.listing()
@@ -735,7 +734,7 @@ class HttpExtensionManagementTest {
         }
     }
 
-    @Test fun extensionClientPlatformsAndUnsupportedClientErrorRoundTripOverHttp() = withHub(legacy = false) { server, api ->
+    @Test fun extensionClientPlatformsAndUnsupportedClientErrorRoundTripOverHttp() = withHub() { server, api ->
         server.enqueue(
             MockResponse().setBody(
                 """{"markets":[],"extensions":[

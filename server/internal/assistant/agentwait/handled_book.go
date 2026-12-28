@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// HandledBook tracks handled/retracted agent_send wake timestamps and epoch under the caller's mutex.
-type HandledBook struct {
+// handledBook tracks handled/retracted agent_send wake timestamps and epoch under the caller's mutex.
+type handledBook struct {
 	epoch               uint64
 	handledAt           map[[3]string]time.Time
 	todoHandledAt       map[[2]string]time.Time
@@ -19,20 +19,20 @@ type HandledBook struct {
 	pendingRetractTodos map[string]time.Time
 }
 
-func (b *HandledBook) NextEpoch() uint64 {
+func (b *handledBook) NextEpoch() uint64 {
 	b.epoch++
 	return b.epoch
 }
 
 // ObserveEpoch raises the sequence to include an epoch recovered from another manager or snapshot.
-func (b *HandledBook) ObserveEpoch(epoch uint64) {
+func (b *handledBook) ObserveEpoch(epoch uint64) {
 	if epoch > b.epoch {
 		b.epoch = epoch
 	}
 }
 
 // ObserveWakeKey includes every numeric epoch in a wake key, including a narrowed suffix.
-func (b *HandledBook) ObserveWakeKey(key string) {
+func (b *handledBook) ObserveWakeKey(key string) {
 	parts := strings.FieldsFunc(key, func(r rune) bool { return r == '@' || r == '~' })
 	if len(parts) < 2 {
 		return
@@ -45,13 +45,13 @@ func (b *HandledBook) ObserveWakeKey(key string) {
 }
 
 // ObserveWakeKeys includes every epoch in a restored signal-ID to wake-key map.
-func (b *HandledBook) ObserveWakeKeys(keys map[string]string) {
+func (b *handledBook) ObserveWakeKeys(keys map[string]string) {
 	for _, key := range keys {
 		b.ObserveWakeKey(key)
 	}
 }
 
-func (b *HandledBook) MarkRetracted(id, key string, at time.Time) {
+func (b *handledBook) MarkRetracted(id, key string, at time.Time) {
 	if key == "" {
 		return
 	}
@@ -67,7 +67,7 @@ func (b *HandledBook) MarkRetracted(id, key string, at time.Time) {
 	}
 }
 
-func (b *HandledBook) IsRetracted(id, key string) bool {
+func (b *handledBook) IsRetracted(id, key string) bool {
 	if key == "" || len(b.retracted) == 0 {
 		return false
 	}
@@ -75,7 +75,7 @@ func (b *HandledBook) IsRetracted(id, key string) bool {
 	return ok
 }
 
-func (b *HandledBook) RecordHandled(supervisor, machine, session string, at time.Time) {
+func (b *handledBook) RecordHandled(supervisor, machine, session string, at time.Time) {
 	if supervisor == "" || machine == "" || session == "" {
 		return
 	}
@@ -88,7 +88,7 @@ func (b *HandledBook) RecordHandled(supervisor, machine, session string, at time
 	}
 }
 
-func (b *HandledBook) RecordTodoHandled(supervisor, todo string, at time.Time) {
+func (b *handledBook) RecordTodoHandled(supervisor, todo string, at time.Time) {
 	if todo == "" {
 		return
 	}
@@ -101,7 +101,7 @@ func (b *HandledBook) RecordTodoHandled(supervisor, todo string, at time.Time) {
 	}
 }
 
-func (b *HandledBook) IsTodoHandled(supervisor, todo string, signalAt time.Time) bool {
+func (b *handledBook) IsTodoHandled(supervisor, todo string, signalAt time.Time) bool {
 	if todo == "" || len(b.todoHandledAt) == 0 {
 		return false
 	}
@@ -116,7 +116,7 @@ func (b *HandledBook) IsTodoHandled(supervisor, todo string, signalAt time.Time)
 	return false
 }
 
-func (b *HandledBook) TargetHandled(supervisor, machine, session string, signalAt, sentAt, settledAt time.Time) bool {
+func (b *handledBook) TargetHandled(supervisor, machine, session string, signalAt, sentAt, settledAt time.Time) bool {
 	if supervisor == "" || len(b.handledAt) == 0 {
 		return false
 	}
@@ -133,7 +133,7 @@ func (b *HandledBook) TargetHandled(supervisor, machine, session string, signalA
 	return !at.Before(settledAt)
 }
 
-func (b *HandledBook) AllRefsHandled(supervisor string, signalAt time.Time, refs [][2]string) bool {
+func (b *handledBook) AllRefsHandled(supervisor string, signalAt time.Time, refs [][2]string) bool {
 	if supervisor == "" || len(refs) == 0 || len(b.handledAt) == 0 {
 		return false
 	}
@@ -146,7 +146,7 @@ func (b *HandledBook) AllRefsHandled(supervisor string, signalAt time.Time, refs
 	return true
 }
 
-func (b *HandledBook) MarkPendingRetractTodo(todo string, at time.Time) {
+func (b *handledBook) MarkPendingRetractTodo(todo string, at time.Time) {
 	if todo == "" {
 		return
 	}
@@ -158,7 +158,7 @@ func (b *HandledBook) MarkPendingRetractTodo(todo string, at time.Time) {
 	}
 }
 
-func (b *HandledBook) TakePendingRetractTodos() map[string]time.Time {
+func (b *handledBook) TakePendingRetractTodos() map[string]time.Time {
 	if len(b.pendingRetractTodos) == 0 {
 		return nil
 	}
@@ -167,7 +167,7 @@ func (b *HandledBook) TakePendingRetractTodos() map[string]time.Time {
 	return pending
 }
 
-func (b *HandledBook) RetargetTodo(oldSup, newSup, todo string) {
+func (b *handledBook) RetargetTodo(oldSup, newSup, todo string) {
 	oldKey, newKey := [2]string{oldSup, todo}, [2]string{newSup, todo}
 	if oldKey == newKey {
 		return
@@ -183,7 +183,7 @@ func (b *HandledBook) RetargetTodo(oldSup, newSup, todo string) {
 	}
 }
 
-func (b *HandledBook) Prune(now time.Time, ttl time.Duration) {
+func (b *handledBook) Prune(now time.Time, ttl time.Duration) {
 	pruneOlder(b.handledAt, now, ttl)
 	pruneOlder(b.todoHandledAt, now, ttl)
 	pruneOlder(b.retracted, now, ttl)
@@ -234,7 +234,7 @@ func capTimeMap(m map[string]time.Time, limit int) map[string]time.Time {
 }
 
 // HandoverSnapshot encodes b's live entries (pruned by ttl, capped at limit) as JSON bytes.
-func (b *HandledBook) HandoverSnapshot(now time.Time, ttl time.Duration, limit int) ([]byte, error) {
+func (b *handledBook) HandoverSnapshot(now time.Time, ttl time.Duration, limit int) ([]byte, error) {
 	b.Prune(now, ttl)
 	w := handledBookWire{Epoch: b.epoch}
 	if len(b.handledAt) > 0 {
@@ -265,7 +265,7 @@ func (b *HandledBook) HandoverSnapshot(now time.Time, ttl time.Duration, limit i
 }
 
 // HandoverRestore merges JSON bytes produced by HandoverSnapshot into b and prunes expired entries.
-func (b *HandledBook) HandoverRestore(raw []byte, now time.Time, ttl time.Duration) error {
+func (b *handledBook) HandoverRestore(raw []byte, now time.Time, ttl time.Duration) error {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}

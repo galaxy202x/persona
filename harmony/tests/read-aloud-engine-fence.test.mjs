@@ -13,9 +13,11 @@ let textReaderReleaseImpl = async () => {};
 let createEngineImpl = null;
 
 const events = {
+  trInits: 0,
   trStarts: 0,
   trStops: 0,
   trReleases: 0,
+  trListenerRegistrations: 0,
   trListeners: new Map(),
   engines: []
 };
@@ -51,9 +53,11 @@ globalThis.__raTestHooks = {
     textReaderStopImpl = async () => {};
     textReaderReleaseImpl = async () => {};
     createEngineImpl = async () => makeMockEngine(events.engines.length + 1);
+    events.trInits = 0;
     events.trStarts = 0;
     events.trStops = 0;
     events.trReleases = 0;
+    events.trListenerRegistrations = 0;
     events.trListeners.clear();
     events.engines.length = 0;
   },
@@ -68,7 +72,10 @@ globalThis.__raTestHooks = {
   setCreateEngine(fn) { createEngineImpl = fn; },
   makeMockEngine,
   events,
-  init: (...args) => textReaderInitImpl(...args),
+  init: async (...args) => {
+    events.trInits++;
+    return await textReaderInitImpl(...args);
+  },
   start: async (...args) => {
     events.trStarts++;
     return await textReaderStartImpl(...args);
@@ -82,7 +89,10 @@ globalThis.__raTestHooks = {
     events.trReleases++;
     return await textReaderReleaseImpl(...args);
   },
-  on(ev, cb) { events.trListeners.set(ev, cb); },
+  on(ev, cb) {
+    events.trListenerRegistrations++;
+    events.trListeners.set(ev, cb);
+  },
   off(ev) { events.trListeners.delete(ev); },
   createEngine: (...args) => createEngineImpl(...args)
 };
@@ -273,5 +283,97 @@ test('stop during stopInternal(false) prevents stale speak from overwriting acti
 
   assert.equal(ok, false);
   assert.equal(ctrl.activeArticleId, '', 'superseded speak resuming after stopInternal must not clobber activeArticleId');
+  await ctrl.shutdown();
+});
+
+test('delayed TextReader stop/stateChange/release events do not wipe active CoreSpeech playback', async () => {
+  const hooks = globalThis.__raTestHooks;
+  hooks.reset();
+  const ctrl = new NativeReadAloudController();
+
+  // First speak uses TextReader and registers its listeners.
+  assert.equal(await ctrl.speak({}, 'First reply via TextReader', 'T1', 'art-tr'), true);
+  assert.equal(ctrl.active, true);
+  assert.equal(ctrl.activeArticleId, 'art-tr');
+
+  // Second speak falls back to CoreSpeech (TextReader.start fails).
+  hooks.setTextReaderStart(async () => {
+    throw new Error('text_reader_busy');
+  });
+  assert.equal(await ctrl.speak({}, 'Second reply via CoreSpeech', 'T2', 'art-cs', 'en-US'), true);
+  assert.equal(ctrl.active, true);
+  assert.equal(ctrl.activeArticleId, 'art-cs');
+
+  // Delayed TextReader events from the previous playback arrive while CoreSpeech is speaking.
+  hooks.events.trListeners.get('stop')?.();
+  assert.equal(ctrl.active, true, 'stale TextReader stop must not clear active CoreSpeech playback');
+  assert.equal(ctrl.activeArticleId, 'art-cs', 'stale TextReader stop must not clear CoreSpeech activeArticleId');
+
+  hooks.events.trListeners.get('stateChange')?.({ id: 'art-tr', state: 2 });
+  assert.equal(ctrl.active, true, 'stale TextReader stateChange must not clear active CoreSpeech playback');
+  assert.equal(ctrl.activeArticleId, 'art-cs');
+
+  hooks.events.trListeners.get('release')?.();
+  assert.equal(ctrl.active, true, 'TextReader release must not clear active CoreSpeech playback');
+  assert.equal(ctrl.activeArticleId, 'art-cs');
+
+  await ctrl.shutdown();
+});
+
+test('stale TextReader stateChange for superseded article id does not clear current TextReader article', async () => {
+  const hooks = globalThis.__raTestHooks;
+  hooks.reset();
+  const ctrl = new NativeReadAloudController();
+
+  assert.equal(await ctrl.speak({}, 'First reply', 'T1', 'art-1'), true);
+  assert.equal(await ctrl.speak({}, 'Second reply', 'T2', 'art-2'), true);
+  assert.equal(ctrl.active, true);
+  assert.equal(ctrl.activeArticleId, 'art-2');
+
+  // Delayed stopped state for art-1 arrives after art-2 started.
+  hooks.events.trListeners.get('stateChange')?.({ id: 'art-1', state: 2 });
+  assert.equal(ctrl.active, true, 'stale stateChange for art-1 must not stop art-2 UI state');
+  assert.equal(ctrl.activeArticleId, 'art-2');
+
+  // Stopped state for current art-2 clears active state as expected.
+  hooks.events.trListeners.get('stateChange')?.({ id: 'art-2', state: 2 });
+  assert.equal(ctrl.active, false);
+  assert.equal(ctrl.activeArticleId, '');
+
+  await ctrl.shutdown();
+});
+
+test('concurrent speak calls during cold TextReader.init coalesce init and avoid duplicate listeners', async () => {
+  const hooks = globalThis.__raTestHooks;
+  hooks.reset();
+  const ctrl = new NativeReadAloudController();
+
+  const initStarted = Promise.withResolvers();
+  const releaseInit = Promise.withResolvers();
+  const startedArticles = [];
+
+  hooks.setTextReaderInit(async () => {
+    initStarted.resolve();
+    await releaseInit.promise;
+  });
+  hooks.setTextReaderStart(async (infos) => {
+    startedArticles.push(infos[0]?.id);
+  });
+
+  const p1 = ctrl.speak({}, 'First reply', 'T1', 'art-1');
+  await initStarted.promise;
+  const p2 = ctrl.speak({}, 'Second reply', 'T2', 'art-2');
+  await Promise.resolve();
+
+  releaseInit.resolve();
+  const [ok1, ok2] = await Promise.all([p1, p2]);
+
+  assert.equal(ok1, false);
+  assert.equal(ok2, true);
+  assert.equal(hooks.events.trInits, 1, 'concurrent speak calls must coalesce TextReader.init');
+  assert.equal(hooks.events.trListenerRegistrations, 3, 'TextReader listeners must be registered only once');
+  assert.deepEqual(startedArticles, ['art-2'], 'only the latest article must call TextReader.start');
+  assert.equal(ctrl.activeArticleId, 'art-2');
+
   await ctrl.shutdown();
 });

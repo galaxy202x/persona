@@ -35,11 +35,29 @@ type artifactsRuntimeState struct {
 	pending artifactapp.Pending
 }
 
+type artifactMaintenanceStore interface {
+	artifactapp.ViewStore
+	SweepArtifactGarbage(ctx context.Context, now, graceBefore time.Time) ([]string, error)
+}
+
+var _ artifactMaintenanceStore = (*db.DB)(nil)
+
 func (h *Hub) artifactStore() (*db.DB, bool) {
 	if s, ok := h.store.(*db.DB); ok && s != nil {
 		return s, true
 	}
 	return nil, false
+}
+
+func (h *Hub) artifactMaintenanceStore() (artifactMaintenanceStore, bool) {
+	if s, ok := h.artifactStore(); ok {
+		return s, true
+	}
+	if _, isDB := h.store.(*db.DB); isDB {
+		return nil, false
+	}
+	s, ok := h.store.(artifactMaintenanceStore)
+	return s, ok && s != nil
 }
 
 func (h *Hub) artifactDataDir() string {
@@ -178,26 +196,38 @@ func (h *Hub) artifactsMaintenanceLoop(ctx context.Context) {
 			h.flushArtifactViews(fctx)
 			cancel()
 		case now := <-gcTicker.C:
-			s, ok := h.artifactStore()
-			if !ok {
-				continue
-			}
-			gctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			deleted, err := s.SweepArtifactGarbage(gctx, now.UTC(), now.UTC().Add(-time.Hour))
-			cancel()
-			if err == nil {
-				for _, sha := range deleted {
-					h.artifacts.blobs.Remove(h.artifactDataDir(), sha)
-				}
-			}
-			h.artifacts.uploads.Prune(now)
+			h.sweepArtifactGarbage(ctx, now)
+		}
+	}
+}
+
+func (h *Hub) sweepArtifactGarbage(ctx context.Context, now time.Time) {
+	h.artifacts.uploads.Prune(now)
+	if h.drQuarantined() || !h.quiesce.begin() {
+		return
+	}
+	defer h.quiesce.end()
+	s, ok := h.artifactMaintenanceStore()
+	if !ok {
+		return
+	}
+	gctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	deleted, err := s.SweepArtifactGarbage(gctx, now.UTC(), now.UTC().Add(-time.Hour))
+	cancel()
+	if err == nil {
+		for _, sha := range deleted {
+			h.artifacts.blobs.Remove(h.artifactDataDir(), sha)
 		}
 	}
 }
 
 func (h *Hub) flushArtifactViews(ctx context.Context) {
+	if h.drQuarantined() || !h.quiesce.begin() {
+		return
+	}
+	defer h.quiesce.end()
 	var store artifactapp.ViewStore
-	if s, ok := h.artifactStore(); ok {
+	if s, ok := h.artifactMaintenanceStore(); ok {
 		store = s
 	}
 	h.artifacts.views.Flush(ctx, store)

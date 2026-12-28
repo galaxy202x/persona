@@ -193,7 +193,9 @@ func (h *Manager) installOp(ctx context.Context, op *extOp, upgrade, previewID, 
 	pv := reg.PreviewOf(previewID)
 	if pv != nil && pv.RenameFrom != "" {
 		if upgrade != "" && upgrade != pv.Manifest.ID && reg.CanonicalID(upgrade) != pv.RenameFrom {
-			return nil, i18n.Err("extension-identity.invalid")
+			err := i18n.Err("extension-identity.invalid")
+			h.opFail(op, err)
+			return nil, err
 		}
 		upgrade = pv.RenameFrom
 	}

@@ -161,6 +161,98 @@ describe("press and hold to move a conversation", () => {
       pointer("pointerup", 400, 400);
       expect(getActivePlacementDrag()).toBeNull();
     });
+
+    it("stops native dragstart from reaching an ancestor drag handle while hold-arrange owns the press", () => {
+      const handle = document.createElement("div");
+      handle.dataset.directionDragHandle = "a";
+      const anchor = row("a");
+      anchor.replaceWith(handle);
+      handle.append(anchor);
+      const handleDragStart = vi.fn();
+      handle.addEventListener("dragstart", handleDragStart);
+      pressed("a");
+      const ev = new Event("dragstart", { bubbles: true, cancelable: true });
+      handle.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(handleDragStart).not.toHaveBeenCalled();
+      pointer("pointerup", 10, 10);
+    });
+
+    it("reorders pinned rows inside the same group on pointer drag and still drops across groups or cancels cleanly", () => {
+      const onPinReorder = vi.fn();
+      list.innerHTML = `
+        <div data-pinned-conversations="" data-arrange-group=" pinned">
+          <div data-arrange-group-head=" pinned">Pinned</div>
+          <div data-direction-drag-item="a"><div data-direction-drag-handle="a"><a href="#a" data-group-row="a">A</a></div></div>
+          <div data-direction-drag-item="b"><div data-direction-drag-handle="b"><a href="#b" data-group-row="b">B</a></div></div>
+          <div data-direction-drag-item="c"><div data-direction-drag-handle="c"><a href="#c" data-group-row="c">C</a></div></div>
+        </div>
+        <div data-arrange-group="g:trip"><button data-arrange-group-head="g:trip">trip</button></div>
+      `;
+      const item = (id: string) => list.querySelector<HTMLElement>(`[data-direction-drag-item="${id}"]`)!;
+      const link = (id: string) => list.querySelector<HTMLElement>(`[data-group-row="${id}"]`)!;
+      vi.spyOn(item("a"), "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 200, height: 32 }));
+      vi.spyOn(item("b"), "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 32, width: 200, height: 32 }));
+      vi.spyOn(item("c"), "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 64, width: 200, height: 32 }));
+
+      // Drag a to lower half of c -> reorder ["b", "c", "a"]
+      armHold(
+        list,
+        link("a"),
+        new PointerEvent("pointerdown", { pointerId: 1, clientX: 10, clientY: 16 }),
+        () => ROWS,
+        drop,
+        undefined,
+        onPinReorder,
+      );
+      point('[data-group-row="c"]');
+      pointer("pointermove", 10, 90);
+      expect(link("a").dataset.arrangeLifted).toBe("");
+      expect(item("c").dataset.arrangeOver).toBe("after");
+      pointer("pointerup", 10, 90);
+      expect(onPinReorder).toHaveBeenCalledWith(["b", "c", "a"]);
+      expect(drop).not.toHaveBeenCalled();
+      expect(link("a").dataset.arrangeLifted).toBeUndefined();
+      expect(item("c").dataset.arrangeOver).toBeUndefined();
+
+      // Drag a over c then press Escape -> cancels cleanly without reorder
+      onPinReorder.mockClear();
+      armHold(
+        list,
+        link("a"),
+        new PointerEvent("pointerdown", { pointerId: 1, clientX: 10, clientY: 16 }),
+        () => ROWS,
+        drop,
+        undefined,
+        onPinReorder,
+      );
+      point('[data-group-row="c"]');
+      pointer("pointermove", 10, 90);
+      expect(link("a").dataset.arrangeLifted).toBe("");
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(link("a").dataset.arrangeLifted).toBeUndefined();
+      expect(item("c").dataset.arrangeOver).toBeUndefined();
+      pointer("pointerup", 10, 90);
+      expect(onPinReorder).not.toHaveBeenCalled();
+
+      // Drag a onto custom group head -> drops into group instead of reordering
+      armHold(
+        list,
+        link("a"),
+        new PointerEvent("pointerdown", { pointerId: 1, clientX: 10, clientY: 16 }),
+        () => ROWS,
+        drop,
+        undefined,
+        onPinReorder,
+      );
+      point('[data-arrange-group-head="g:trip"]');
+      pointer("pointermove", 10, 120);
+      expect(list.querySelector<HTMLElement>('[data-arrange-group-head="g:trip"]')!.dataset.arrangeOver).toBe("into");
+      pointer("pointerup", 10, 120);
+      expect(drop).toHaveBeenCalledWith("g:trip");
+      expect(onPinReorder).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+    });
   });
 
   it("Escape puts it back and saves nothing, and the release still opens nothing", () => {

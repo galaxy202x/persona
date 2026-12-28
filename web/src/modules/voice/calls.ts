@@ -9,6 +9,7 @@
 // conversation, its audio, uplink and resampling: call-stack.ts) is a chunk of its own, imported when the page's first
 // call starts, together with the page's parts for it (`ui`); until then the call's types are all this module takes from it.
 import { useSyncExternalStore } from "react";
+import { credentialOwner, onCredentialChange } from "../../lib/api";
 import { reportBoundary } from "../../lib/error-hook";
 import { sameManager } from "../../lib/manager-choice";
 import type { OutboundCallContextPacket } from "../../lib/voice-request";
@@ -31,6 +32,8 @@ interface Current {
   call: VoiceConversation;
   /** The page showing it; null while no page does (the page left the conversation): the live strip shows it then. */
   owner: string | null;
+  /** The credential owner that started this call; a sign-out or account switch ends and discards it. */
+  authOwner: string;
   /** Who it talks to, as the page that started it named them (the live strip's words). */
   label: string;
   /** When it started (ms), for the live strip's clock. */
@@ -114,6 +117,7 @@ function loadStack(ui?: () => Promise<unknown>): Promise<CallStack> {
 /** The page's first start while the call's code loads: what was tapped, and the audio contexts the click made. */
 interface Pending {
   start: Start;
+  authOwner: string;
   contexts?: VoiceContexts;
   done: Promise<VoiceConversation | null>;
 }
@@ -126,10 +130,23 @@ function dropPending() {
   pending = null;
 }
 
-function startNow(s: CallStack, o: Start, contexts?: VoiceContexts): VoiceConversation {
+/** Retires any pending start and ends any active/detached/ended call when credentials change or sign out. */
+function retireForCredentialChange() {
+  dropPending();
+  if (!current) return;
+  const old = current.call;
+  setCurrent(null);
+  old.end({ kind: "left" });
+}
+
+onCredentialChange(() => {
+  retireForCredentialChange();
+});
+
+function startNow(s: CallStack, o: Start, authOwner: string, contexts?: VoiceContexts): VoiceConversation {
   if (current) {
     const c = current.call;
-    if (c.mid === o.mid && c.sid === o.sid && c.extensionID === o.extensionID && sameManager(c.manager, o.manager) && current.owner === o.owner) {
+    if (current.authOwner === authOwner && c.mid === o.mid && c.sid === o.sid && c.extensionID === o.extensionID && sameManager(c.manager, o.manager) && current.owner === o.owner) {
       // audio made for this start goes unused: the call has its own
       const unused = contexts ?? o.contexts;
       if (unused) closeContexts(unused);
@@ -140,7 +157,7 @@ function startNow(s: CallStack, o: Start, contexts?: VoiceContexts): VoiceConver
     setCurrent(null);
   }
   const call = new s.VoiceConversation({ mid: o.mid, sid: o.sid, extensionID: o.extensionID, manager: o.manager, recent: o.recent, callID: o.callID, contextPacket: o.contextPacket, deps: o.deps ?? s.browserDeps(o.mid, o.sid, o.extensionID, contexts ?? o.contexts, o.manager) });
-  setCurrent({ call, owner: o.owner, label: o.label, since: Date.now(), over: false });
+  setCurrent({ call, owner: o.owner, authOwner, label: o.label, since: Date.now(), over: false });
   void call.begin();
   return call;
 }
@@ -152,23 +169,24 @@ export const voiceCalls = {
    *  code is in; a second tap meanwhile is the same start. Settles with the call, or null when none started (the page
    *  left, another start took its place, or the code would not load: reported, and the next tap tries again). */
   start(o: Start): Promise<VoiceConversation | null> {
-    if (stack) return Promise.resolve(startNow(stack, o));
-    if (pending && samePage(pending.start, o) && pending.start.extensionID === o.extensionID && sameManager(pending.start.manager, o.manager)) {
+    const authOwner = credentialOwner();
+    if (stack) return Promise.resolve(startNow(stack, o, authOwner));
+    if (pending && pending.authOwner === authOwner && samePage(pending.start, o) && pending.start.extensionID === o.extensionID && sameManager(pending.start.manager, o.manager)) {
       // the same start, already on its way with audio of its own: what this one was handed is not needed
       if (o.contexts) closeContexts(o.contexts);
       return pending.done;
     }
     dropPending();
-    const mine: Pending = { start: o, contexts: o.deps ? undefined : o.contexts ?? openContexts(DEFAULT_OUTPUT_RATE), done: Promise.resolve(null) };
+    const mine: Pending = { start: o, authOwner, contexts: o.deps ? undefined : o.contexts ?? openContexts(DEFAULT_OUTPUT_RATE), done: Promise.resolve(null) };
     pending = mine;
     mine.done = loadStack(o.ui).then(
       (s) => {
-        if (pending !== mine) return null;
+        if (credentialOwner() !== mine.authOwner || pending !== mine) return null;
         pending = null;
-        return startNow(s, o, mine.contexts);
+        return startNow(s, o, mine.authOwner, mine.contexts);
       },
       (e: unknown) => {
-        if (pending !== mine) return null;
+        if (credentialOwner() !== mine.authOwner || pending !== mine) return null;
         dropPending();
         // the chunk would not load (offline, or the hub was redeployed under the page): a warning, as a lazy overlay's
         reportBoundary(e, "voice_call", true);
@@ -193,7 +211,8 @@ export const voiceCalls = {
 
   /** Continue / Retry on the ended call of this page (inside the click: it makes the audio again). */
   resume(o: VoiceOwner) {
-    if (current && bound(current, o) && current.call.over) void current.call.restart();
+    const authOwner = credentialOwner();
+    if (current && current.authOwner === authOwner && bound(current, o) && current.call.over) void current.call.restart();
   },
 
   /** The page left the conversation (another one, another page): its live call goes on, detached, and the live strip
@@ -209,7 +228,8 @@ export const voiceCalls = {
   /** A page showing `o`'s conversation opened: it takes a detached call to that conversation back (its bar, its
    *  captions), and the live strip goes. */
   adopt(o: VoiceOwner) {
-    if (!current || current.owner !== null || current.call.mid !== o.mid || current.call.sid !== o.sid) return;
+    const authOwner = credentialOwner();
+    if (!current || current.authOwner !== authOwner || current.owner !== null || current.call.mid !== o.mid || current.call.sid !== o.sid) return;
     current = { ...current, owner: o.owner };
     emit();
   },
@@ -263,6 +283,10 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     dropPending();
     current?.call.end({ kind: "left" });
+  });
+  // another tab signing out or switching credentials must retire any active or pending call immediately
+  window.addEventListener("storage", () => {
+    credentialOwner();
   });
 }
 

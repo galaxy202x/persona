@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"pgregory.net/rapid"
 )
 
 // storeAsJSONB is a round trip through the hub's jsonb column, which keeps no key order.
-func storeAsJSONB(t interface{ Fatalf(string, ...any) }, rec *OpeningRecord, drop ...string) *OpeningRecord {
+func storeAsJSONB(t interface{ Fatalf(string, ...any) }, rec *record.OpeningRecord, drop ...string) *record.OpeningRecord {
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -28,7 +29,7 @@ func storeAsJSONB(t interface{ Fatalf(string, ...any) }, rec *OpeningRecord, dro
 	if raw, err = json.Marshal(fields); err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	var out OpeningRecord
+	var out record.OpeningRecord
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
@@ -42,7 +43,7 @@ func TestOpeningListsRapidInvariants(t *testing.T) {
 		// Keys out of alphabetical order: a list kept as an object would come back changed.
 		catalog := func(version int) string { return fmt.Sprintf(`{"z":%d,"a":"<tool & 工具>"}`, version) }
 		version := 1
-		_, stored := CaptureOpening(false, NewOpeningInputs("fixed", "", "", "", ""))
+		_, stored := record.CaptureOpening(false, record.NewOpeningInputs("fixed", "", "", "", ""))
 		stored = stored.WithSkillList("skills 1")
 		process := &ListedTools{}
 		first, pinned := process.Offer("", nil, stored, false, catalog(version))
@@ -75,11 +76,11 @@ func TestOpeningListsRapidInvariants(t *testing.T) {
 					t.Fatalf("restart advertises %q, want %q", got, first)
 				}
 			case "older node":
-				stored = MergeOpening(stored, storeAsJSONB(t, stored, "tool_list", "tool_digest", "skill_list"))
+				stored = record.MergeOpening(stored, storeAsJSONB(t, stored, "tool_list", "tool_digest", "skill_list"))
 			case "compact":
-				stored = MarkOpeningCompacted(stored, false)
+				stored = record.MarkOpeningCompacted(stored, false)
 			case "send":
-				_, next, _ := ResolveOpening(stored, false, NewOpeningInputs("fixed", "", "", "", ""))
+				_, next, _ := record.ResolveOpening(stored, false, record.NewOpeningInputs("fixed", "", "", "", ""))
 				if next.Refreshes(stored) != stored.NeedsRefresh() {
 					t.Fatalf("a send refreshes without a compaction, or not after one")
 				}
@@ -91,7 +92,7 @@ func TestOpeningListsRapidInvariants(t *testing.T) {
 					}
 					skills, digest = fmt.Sprintf("skills %d", version), fmt.Sprintf("d%d", version)
 				}
-				stored = PersistOpening(stored, next.WithToolList(process.List(""), fmt.Sprintf("d%d", version)), false)
+				stored = record.PersistOpening(stored, next.WithToolList(process.List(""), fmt.Sprintf("d%d", version)), false)
 			}
 			// A process started after the catalog moved on has another digest than the list it advertises.
 			if !stored.NeedsRefresh() && stored.ListDigest("launched later") != digest {
@@ -111,17 +112,17 @@ func TestListsWithoutARecordFollowTheCatalog(t *testing.T) {
 			t.Fatalf("offered %q: %q, pinned %t", offered, list, pinned)
 		}
 	}
-	_, record := CaptureOpening(false, OpeningInputs{})
-	if list, _ := process.Offer("", record, nil, false, ""); list != "" {
+	_, rec := record.CaptureOpening(false, record.OpeningInputs{})
+	if list, _ := process.Offer("", rec, nil, false, ""); list != "" {
 		t.Fatalf("a record without a list answers %q", list)
 	}
-	if got := record.WithToolList(process.List(""), "").ToolList(); got != "two" {
+	if got := rec.WithToolList(process.List(""), "").ToolList(); got != "two" {
 		t.Fatalf("recorded %q, want the list last advertised", got)
 	}
-	if list, pinned := process.Offer("", record, record, true, "before any message"); list != "before any message" || pinned {
+	if list, pinned := process.Offer("", rec, rec, true, "before any message"); list != "before any message" || pinned {
 		t.Fatalf("a list no model saw is kept: %q, %t", list, pinned)
 	}
-	if isolated := PersistOpening(record, record.WithToolList("owner's", ""), true); isolated != nil {
+	if isolated := record.PersistOpening(rec, rec.WithToolList("owner's", ""), true); isolated != nil {
 		t.Fatalf("a guest or visitor keeps a record: %+v", isolated)
 	}
 }
@@ -158,9 +159,9 @@ func TestRuntimeSkillListIsFrozenAndHidesTheSharedOnes(t *testing.T) {
 			t.Skipf("symlinks: %v", err)
 		}
 	}
-	_, record := CaptureOpening(false, NewOpeningInputs("fixed", "", "", "", ""))
-	record = WithRuntimeSkills(record, cwd, t.Logf)
-	first := record.SkillList()
+	_, rec := record.CaptureOpening(false, record.NewOpeningInputs("fixed", "", "", "", ""))
+	rec = WithRuntimeSkills(rec, cwd, t.Logf)
+	first := rec.SkillList()
 	for _, want := range []string{"- alpha (" + filepath.Join(root, "alpha", "SKILL.md") + "): First", "- beta (" + filepath.Join(root, "beta", "SKILL.md") + "): Second", "- guide (" + filepath.Join(root, "guide", "SKILL.md") + "): Linked"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("list lacks %q:\n%s", want, first)
@@ -175,20 +176,20 @@ func TestRuntimeSkillListIsFrozenAndHidesTheSharedOnes(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, "beta")); err != nil {
 		t.Fatal(err)
 	}
-	if got := WithRuntimeSkills(storeAsJSONB(t, record), cwd, t.Logf).SkillList(); got != first {
+	if got := WithRuntimeSkills(storeAsJSONB(t, rec), cwd, t.Logf).SkillList(); got != first {
 		t.Fatalf("the list changed under an open conversation:\n%s", got)
 	}
-	hidden := RuntimeOpening(true, record, cwd).HideSkills
+	hidden := RuntimeOpening(true, rec, cwd).HideSkills
 	for _, name := range []string{"alpha", "gamma", "manual"} {
 		if !slices.Contains(hidden, filepath.Join(root, name)) {
 			t.Fatalf("%s is not hidden: %v", name, hidden)
 		}
 	}
-	_, plain := CaptureOpening(false, OpeningInputs{})
+	_, plain := record.CaptureOpening(false, record.OpeningInputs{})
 	if got := RuntimeOpening(true, plain, cwd); got == nil || got.HideSkills != nil {
 		t.Fatalf("a record without a skill list hides skills: %+v", got)
 	}
-	if RuntimeOpening(true, nil, cwd) != nil || RuntimeOpening(false, record, cwd) != nil {
+	if RuntimeOpening(true, nil, cwd) != nil || RuntimeOpening(false, rec, cwd) != nil {
 		t.Fatal("a runtime is told of a record that is not there, or that it does not take")
 	}
 }

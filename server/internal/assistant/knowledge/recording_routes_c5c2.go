@@ -2,8 +2,9 @@ package knowledge
 
 // Resident Manager endpoints of the phone's recording sync (Wave C5c2 PR-A). The old writer's handlers are kept only
 // for the live ?now=1 projection; the stored collection, deletion and the day-audio setting belong to the Manager.
-// They are registered only while the recording feature is on, preserving the module-off 404 for the phone's sync
-// entries; the historical /api/v1/kb/recordings routes are independent and always available.
+// They are registered only when the module is on, and answer 404 while nothing supplies recording. That is asked per
+// request: the assistant registers its routes before the extension that may supply it is loaded, and the owner can switch
+// it off and on. The historical /api/v1/kb/recordings routes are independent and always available.
 
 import (
 	"context"
@@ -159,16 +160,25 @@ type recordingUploadGate struct {
 }
 
 func (c *Component) recordingResidentRoutes(engine func(http.ResponseWriter, *http.Request) *kb.Engine) {
-	if !c.host.RecordingOn() {
+	if !c.host.RecordingModuleOn() {
 		return
 	}
-	c.route(residentListPattern, func(w http.ResponseWriter, r *http.Request) {
+	route := func(pattern string, fn http.HandlerFunc) {
+		c.route(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !c.host.RecordingOn() {
+				http.NotFound(w, r)
+				return
+			}
+			fn(w, r)
+		})
+	}
+	route(residentListPattern, func(w http.ResponseWriter, r *http.Request) {
 		c.recordingList(w, r, engine)
 	})
-	c.route(residentListSlashPattern, func(w http.ResponseWriter, r *http.Request) {
+	route(residentListSlashPattern, func(w http.ResponseWriter, r *http.Request) {
 		c.recordingList(w, r, engine)
 	})
-	c.route(residentDeletePattern, func(w http.ResponseWriter, r *http.Request) {
+	route(residentDeletePattern, func(w http.ResponseWriter, r *http.Request) {
 		id, ok := recordingwire.RecordingID(r.PathValue("id"))
 		if ok {
 			if space := c.residentSpace; space != nil && space.DeleteSpaceRecording(w, r, id) {
@@ -181,9 +191,25 @@ func (c *Component) recordingResidentRoutes(engine func(http.ResponseWriter, *ht
 		}
 		c.deleteRecording(w, r, e, r.PathValue("id"))
 	})
-	c.route(residentDayAudioPattern, func(w http.ResponseWriter, r *http.Request) {
+	route(residentDayAudioPattern, func(w http.ResponseWriter, r *http.Request) {
 		c.putDayAudioUpload(w, r, engine)
 	})
+	c.host.HandleFallback("/api/v1/recordings", c.recordingFallback("GET, HEAD"))
+	c.host.HandleFallback("/api/v1/recordings/{$}", c.recordingFallback("GET, HEAD"))
+	c.host.HandleFallback("/api/v1/recordings/{id}", c.recordingFallback("DELETE"))
+}
+
+// recordingFallback answers the methods a recording path has no route for: absent (404) while nothing supplies
+// recording, ServeMux's 405 otherwise.
+func (c *Component) recordingFallback(allow string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !c.host.RecordingOn() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Allow", allow)
+		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+	}
 }
 
 // deleteRecording is the same KB deletion the historical /kb/recordings/{id} route performs: bad ids are 400,

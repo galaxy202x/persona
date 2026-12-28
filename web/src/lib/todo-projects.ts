@@ -4,7 +4,7 @@
 // base is the current assistant's (its routes name the pick): another assistant made current reads its own, and until
 // then the list is empty rather than the last one's.
 import { useEffect, useSyncExternalStore } from "react";
-import { api } from "./api";
+import { api, credentialOwner, onCredentialChange, subscribeCredentialOwner } from "./api";
 import { chosenManager, useChosenManager } from "./manager-choice";
 
 export interface TodoProject {
@@ -22,15 +22,29 @@ interface KBEntry {
 }
 
 const NONE: TodoProject[] = [];
-// whose they are: the picked assistant, "" the default
+// whose they are: the active credential owner and picked assistant ("" for the default)
 let projects: { of: string; list: TodoProject[] } = { of: "", list: NONE };
 let loading: { of: string; done: Promise<void> } | undefined;
+let seq = 0;
 const listeners = new Set<() => void>();
 const pick = () => chosenManager() ?? "";
+const currentOwner = () => (typeof credentialOwner === "function" ? credentialOwner() : "");
+const scope = () => `${currentOwner()}\u0000${pick()}`;
+const subscribeOwner = (l: () => void) => (typeof subscribeCredentialOwner === "function" ? subscribeCredentialOwner(l) : () => {});
 
 function set(of: string, list: TodoProject[]) {
   projects = { of, list };
   for (const l of listeners) l();
+}
+
+if (typeof onCredentialChange === "function") {
+  onCredentialChange(() => {
+    seq++;
+    loading = undefined;
+    if (projects.list !== NONE || projects.of !== "") {
+      set("", NONE);
+    }
+  });
 }
 
 function subscribe(l: () => void): () => void {
@@ -38,14 +52,18 @@ function subscribe(l: () => void): () => void {
   return () => listeners.delete(l);
 }
 
-const current = () => (projects.of === pick() ? projects.list : NONE);
+const current = () => (projects.of === scope() ? projects.list : NONE);
 
 /** Reads the list again (after a project was made, the first time, or for another assistant made current). */
 export function loadTodoProjects(signal?: AbortSignal): Promise<void> {
-  const of = pick();
+  const of = scope();
   if (!signal && loading?.of === of) return loading.done;
+  const mine = ++seq;
   const done = api<{ items?: KBEntry[] }>("/kb/projects", signal ? { signal } : {})
-    .then((r) => set(of, todoProjectsOf(r.items ?? [])))
+    .then((r) => {
+      if (signal?.aborted || mine !== seq || of !== scope()) return;
+      set(of, todoProjectsOf(r.items ?? []));
+    })
     .catch(() => undefined)
     .finally(() => {
       if (loading?.done === done) loading = undefined;
@@ -63,13 +81,14 @@ export function todoProjectsOf(items: KBEntry[]): TodoProject[] {
 
 /** The projects, read again whenever a page that uses them opens. */
 export function useTodoProjects(): TodoProject[] {
+  const owner = useSyncExternalStore(subscribeOwner, currentOwner, currentOwner);
   const picked = useChosenManager();
   const list = useSyncExternalStore(subscribe, current, current);
   useEffect(() => {
     const abort = new AbortController();
     void loadTodoProjects(abort.signal); // each page that shows them reads them fresh: a project made meanwhile shows up
     return () => abort.abort();
-  }, [picked]);
+  }, [picked, owner]);
   return list;
 }
 

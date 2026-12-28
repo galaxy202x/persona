@@ -562,3 +562,19 @@ func conversationTopicsEmptyFailedBoard(snapshot *db.AssistantConversationTopicS
 	}
 	return true
 }
+
+// ValidProfileFilter rejects unsupported or unauthorized topic filters before any profile response.
+func ValidProfileFilter(w http.ResponseWriter, filter string, extension bool) bool {
+	if filter == "" {
+		return true
+	}
+	if extension {
+		apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-model_pick.err_role"))
+		return false
+	}
+	if filter != FilterNeedsAction {
+		WriteError(w, errors.New("invalid conversation topics filter"))
+		return false
+	}
+	return true
+}

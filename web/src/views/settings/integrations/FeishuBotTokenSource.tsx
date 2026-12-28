@@ -6,9 +6,9 @@
 // While an extension supplies the tokens the App ID is locked; "Use another app" clears the app (after saying the pairing ends) so
 // another one can be entered. The hints say what the hub found: lark-cli's managed profile still holding the App Secret, and a
 // token_source in the server's configuration file that is not valid.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../../i18n";
-import { errorText } from "../../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../../lib/api";
 import {
   clearAppUpdate, switchTokenSource, testTokenSource, tokenSourceSwitch, updateBot,
   type BotCredentials, type FeishuBotStatus, type LarkCLIStatus, type TokenSource, type TokenSourceView,
@@ -59,9 +59,46 @@ export function TokenProviderRows({ view, form, client, disabled, run, reloadAll
   run: (what: string, call: () => Promise<FeishuBotStatus>, done?: string, replace?: boolean) => Promise<boolean>;
   reloadAll: () => Promise<void>;
 }) {
+  const credOwner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = JSON.stringify([client.key, credOwner]);
+  const [renderedScope, setRenderedScope] = useState(scope);
   const [picked, setPicked] = useState(view.provider || view.providers[0]?.id || "");
   const [testing, setTesting] = useState(false);
   const [failure, setFailure] = useState("");
+
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scope);
+  const testingRef = useRef(false);
+  const reloadAllRef = useRef(reloadAll);
+
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
+    setPicked(view.provider || view.providers[0]?.id || "");
+    setTesting(false);
+    setFailure("");
+  }
+
+  useLayoutEffect(() => {
+    reloadAllRef.current = reloadAll;
+  }, [reloadAll]);
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      testingRef.current = false;
+    }
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      testingRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     // Follow the hub's provider when it changes, and drop a pick that is no longer installed.
     setPicked((cur) => view.provider || (view.providers.some((p) => p.id === cur) ? cur : view.providers[0]?.id || ""));
@@ -75,28 +112,51 @@ export function TokenProviderRows({ view, form, client, disabled, run, reloadAll
   const name = options.find((p) => p.id === picked)?.name ?? picked;
 
   const test = async () => {
+    if (!mountedRef.current || testingRef.current || disabled || !picked || !form.appID.trim()) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = credOwner;
+    const targetClient = client;
+    const targetPicked = picked;
+    const targetForm = form;
+    const targetAgain = again;
+    testingRef.current = true;
     setTesting(true);
     setFailure("");
     let words = "";
-    const ok = await run(
-      t("settings-feishubot.token_test_failed"),
-      async () => {
-        try {
-          // "Test again" only tests (the saved app and provider); switching sends the form's app.
-          return await (again ? testTokenSource(client) : switchTokenSource(tokenSourceSwitch(picked, form), client));
-        } catch (e) {
-          words = errorText(e);
-          throw e;
-        }
-      },
-      again ? t("settings-feishubot.token_test_ok") : t("settings-feishubot.token_switched", { provider: name }),
-      true,
-    );
-    if (!ok) {
-      setFailure(words || t("settings-feishubot.token_test_failed"));
-      void reloadAll().catch(() => {}); // the hub records the failed test in its status
+    let invoked = false;
+    const isSameScope = () => scopeEpochRef.current === epoch && credentialOwner() === targetOwner;
+    const isLiveCurrent = () => mountedRef.current && isSameScope();
+    try {
+      const ok = await run(
+        t("settings-feishubot.token_test_failed"),
+        async () => {
+          invoked = true;
+          try {
+            // "Test again" only tests (the saved app and provider); switching sends the form's app.
+            return await (targetAgain
+              ? testTokenSource(targetClient)
+              : switchTokenSource(tokenSourceSwitch(targetPicked, targetForm), targetClient));
+          } catch (e) {
+            words = errorText(e);
+            throw e;
+          }
+        },
+        targetAgain ? t("settings-feishubot.token_test_ok") : t("settings-feishubot.token_switched", { provider: name }),
+        true,
+      );
+      if (!ok) {
+        if (isLiveCurrent()) setFailure(words || t("settings-feishubot.token_test_failed"));
+        if (invoked && isSameScope()) void reloadAllRef.current().catch(() => {}); // the hub records the failed test in its status
+      }
+    } catch (e) {
+      if (isLiveCurrent()) setFailure(words || errorText(e) || t("settings-feishubot.token_test_failed"));
+      if (invoked && isSameScope()) void reloadAllRef.current().catch(() => {});
+    } finally {
+      if (scopeEpochRef.current === epoch) {
+        testingRef.current = false;
+        if (mountedRef.current) setTesting(false);
+      }
     }
-    setTesting(false);
   };
 
   const otherApp = !again && paired && Boolean(savedAppID) && form.appID.trim() !== "" && form.appID.trim() !== savedAppID;
@@ -158,13 +218,64 @@ export function UseAnotherApp({ appID, owner, client, disabled, run }: {
   disabled?: boolean;
   run: (what: string, call: () => Promise<FeishuBotStatus>, done?: string, replace?: boolean) => Promise<boolean>;
 }) {
+  const credOwner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = JSON.stringify([client.key, appID, credOwner]);
+  const [renderedScope, setRenderedScope] = useState(scope);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const clear = async () => {
-    setBusy(true);
-    const ok = await run(t("settings-feishubot.token_clear_failed"), () => updateBot(clearAppUpdate(), client), t("settings-feishubot.token_cleared"), true);
+
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scope);
+  const busyRef = useRef(false);
+
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
+    setConfirming(false);
     setBusy(false);
-    if (ok) setConfirming(false);
+  }
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    }
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
+
+  const clear = async () => {
+    if (!mountedRef.current || busyRef.current || disabled) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = credOwner;
+    const targetClient = client;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const ok = await run(
+        t("settings-feishubot.token_clear_failed"),
+        () => updateBot(clearAppUpdate(), targetClient),
+        t("settings-feishubot.token_cleared"),
+        true,
+      );
+      if (ok && mountedRef.current && scopeEpochRef.current === epoch && credentialOwner() === targetOwner) {
+        setConfirming(false);
+      }
+    } catch {
+      // Errors are surfaced by `run`; ensure busy clears in finally.
+    } finally {
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   };
   return (
     <>
@@ -177,11 +288,11 @@ export function UseAnotherApp({ appID, owner, client, disabled, run }: {
         <Dialog
           open
           title={t("settings-feishubot.token_clear_title")}
-          onClose={() => !busy && setConfirming(false)}
+          onClose={() => { if (!busyRef.current) setConfirming(false); }}
           footer={
             <>
               <Button tone="quiet" disabled={busy} onClick={() => setConfirming(false)}>{t("common.cancel")}</Button>
-              <Button tone="danger" busy={busy} onClick={() => void clear()}>{t("settings-feishubot.token_clear_confirm")}</Button>
+              <Button tone="danger" busy={busy} disabled={busy} onClick={() => void clear()}>{t("settings-feishubot.token_clear_confirm")}</Button>
             </>
           }
         >

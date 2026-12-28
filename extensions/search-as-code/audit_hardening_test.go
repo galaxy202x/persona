@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -658,10 +657,10 @@ func TestRestoreRefreshRunsOutsideStoreLockAndInvalidatesRenderCache(t *testing.
 		t.Fatal(err)
 	}
 	defer lf.Close()
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatalf("cross-process store flock was held during post-restore ExecuteProgram: %v", err)
+	if locked, err := tryLockFileExclusive(lf); err != nil || !locked {
+		t.Fatalf("cross-process store lock was held during post-restore ExecuteProgram: locked=%v err=%v", locked, err)
 	}
-	_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+	_ = unlockFile(lf)
 
 	// Background render cache must have been invalidated upon restore completion.
 	a.scanMu.Lock()

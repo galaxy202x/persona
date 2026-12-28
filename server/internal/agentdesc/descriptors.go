@@ -89,6 +89,8 @@ var Claude = DriverDescriptor{
 		HealthProbe:        true,
 		TerminalPane:       true,
 		ResumeSession:      true,
+		OwnService:         true,
+		LauncherRepair:     true,
 	},
 	Dispatch: DispatchCapabilities{
 		NativeInbox:  true,
@@ -142,6 +144,7 @@ var Codex = DriverDescriptor{
 		HealthProbe:        true,
 		TerminalPane:       true,
 		ResumeSession:      true,
+		OwnService:         true,
 	},
 	Dispatch: DispatchCapabilities{
 		NativeInbox:  true,

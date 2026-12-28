@@ -27,7 +27,7 @@ func newParkedHub(t *testing.T) *parkedHub {
 	h := &parkedHub{lnStarted: make(chan struct{}), release: make(chan struct{})}
 	h.srv = fakeServer(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/push/ln-mode":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/push/grading":
 			h.lnOnce.Do(func() { close(h.lnStarted) })
 			<-h.release
 			io.WriteString(w, `{"enabled":false}`)

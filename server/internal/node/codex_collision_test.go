@@ -15,7 +15,7 @@ func TestCodexLegacyCollisionDoesNotTargetClaudeOrServer(t *testing.T) {
 	home := n.codexHome()
 	f, _ := connectRemoteFixture(t, n, home, "one", remoteRaw)
 	n.mu.Lock()
-	n.agents[remoteRaw] = host.Agent{Agent: "claude"}
+	seedLiveAgentLocked(n, remoteRaw, host.Agent{Agent: "claude"})
 	n.mu.Unlock()
 	if !n.codexBlocked(remoteRaw) {
 		t.Fatal("cross-product UUID collision not detected")

@@ -10,8 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/compat"
 )
 
 func TestTLSCertHistory(t *testing.T) {
@@ -20,7 +18,9 @@ func TestTLSCertHistory(t *testing.T) {
 		now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 		for iteration := range 5 {
 			dir := t.TempDir()
-			legacy := []string{compat.LegacyHubDNS("unit")}
+			// The legacy pre-rename hub DNS name is pinned in the test: the history property must keep serving
+			// certificates issued under it while the canonical name stays unit.persona.invalid.
+			legacy := []string{"unit.jarvis.invalid"}
 			pins := make([]string, 3)
 			var creators sync.WaitGroup
 			for i := range pins {

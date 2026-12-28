@@ -66,3 +66,27 @@ func selectedTodos(ctx context.Context) todoSelection {
 }
 
 func SelectedTodoIDs(ctx context.Context) []string { return selectedTodos(ctx).ids }
+
+type terminalHeadersKey struct{}
+
+// WithTerminalHeaders opts a workspace inventory into the compact state projection.
+// Other header reads still use the ordinary versioned state reader.
+func WithTerminalHeaders(ctx context.Context) context.Context {
+	return context.WithValue(ctx, terminalHeadersKey{}, true)
+}
+
+// TodoTerminalHeader is present only for legacy rows (both axes empty) and
+// complete, idle terminal states. Partial axes need the full restore path.
+type TodoTerminalHeader struct {
+	Lifecycle, CloseReason, ExecutionState string
+}
+
+// Use the same per-axis legacy fence as scanTodoState. A metadata edit can
+// advance state_revision without ever writing either state axis.
+const terminalHeaderColumns = `,
+	CASE WHEN t.state_legacy_basis->0 = basis.value->0 THEN COALESCE(t.lifecycle, '') ELSE '' END,
+	COALESCE(t.close_reason, ''),
+	CASE WHEN t.state_legacy_basis->1 = basis.value->1 THEN COALESCE(t.execution_state, '') ELSE '' END`
+
+const terminalHeaderJoin = ` t LEFT JOIN (SELECT todo_id, state, round, reviews, waits FROM todo_supervision) s
+	ON s.todo_id = t.id ` + todoStateLastReview + " " + todoStateBasisJoin

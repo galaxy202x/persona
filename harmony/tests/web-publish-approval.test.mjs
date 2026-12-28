@@ -23,7 +23,7 @@ function mount() {
   const calls = [], errors = [];
   const scope = {...publishing, Wire, tr: key => key, util: {generateRandomUUID: () => 'example'},
     picker: {DocumentSelectOptions: class {}, DocumentViewPicker: class { async select() { return ['sample.html']; } }},
-    fileIo: {OpenMode: {}, openSync: () => ({fd: 1}), statSync: () => ({size: 1}), readSync: () => 1, closeSync() {}},
+    fileIo: {OpenMode: {}, open: async () => ({fd: 1}), stat: async () => ({size: 1}), read: async () => 1, async close() {}},
     nativeEnvironment: {leaveTextInput() {}}, Haptics: {error() {}, success() {}, selection() {}},
     toastCenter: {error: text => errors.push(text), success() {}}};
   const Page = new Function(...Object.keys(scope), 'return ' + compile('class Page {' + methods + '}'))(...Object.values(scope));

@@ -65,8 +65,12 @@ export class HealthIntakeModel {
   @Trace data: IntakeDay | undefined;
   @Trace loading: boolean = false;
   @Trace busy: boolean = false;
-  @Trace error: string = '';
-  @Trace refreshError: string = '';
+  @Trace readError: string = '';
+  @Trace private actionError: string = '';
+  // A read has exactly one failure. The current day's data decides where to
+  // display it. A pending write/undo is independent and needs a fresh baseline.
+  get error(): string { return this.data ? this.actionError : this.readError; }
+  get refreshError(): string { return this.data ? this.readError : ''; }
   @Trace notice: string = '';
   @Trace actionId: string = '';
   private client: ClientModel | undefined;
@@ -99,7 +103,7 @@ export class HealthIntakeModel {
   }
   close(): void {
     this.stopEvents?.();this.stopEvents=undefined;this.epoch++;this.readId++;this.client=undefined;this.target='';this.ownerKey='';
-    this.supported=false;this.available=false;this.data=undefined;this.busy=false;this.loading=false;this.error='';this.refreshError='';this.notice='';this.actionId='';
+    this.supported=false;this.available=false;this.data=undefined;this.busy=false;this.loading=false;this.actionError='';this.readError='';this.notice='';this.actionId='';
     this.offered=undefined;this.cup=undefined;this.daySeen='';this.queued=0;this.needsRead=false;this.chain=Promise.resolve();
   }
   private current(): boolean { return !!this.client?.connected && this.supported && this.stillCurrent(); }
@@ -112,25 +116,23 @@ export class HealthIntakeModel {
     try {
       const raw=await client.repo().call(intakeRoute+healthQuery);
       if (!this.current() || read!==this.readId || epoch!==this.epoch) return;
-      const snapshot=intakeDay(raw);this.data=snapshot;this.daySeen=calendarDay(snapshot.zone);this.refreshError='';
-      if (!this.offered || !this.error) this.error='';
+      const snapshot=intakeDay(raw);this.data=snapshot;this.daySeen=calendarDay(snapshot.zone);this.readError='';
+      if (!this.offered) this.actionError='';
     } catch (failure) {
       if (!this.current() || read!==this.readId || epoch!==this.epoch) return;
       const reason=this.errorKey(failure as Error,'health_intake_load_failed');
+      this.readError=reason;
       if (reason==='permission_denied') {
-        this.data=undefined;this.error=reason;this.refreshError='';this.offered=undefined;this.actionId='';this.notice='';
-      } else if (this.data || this.offered) {
-        // An acknowledged write can still be undone if the separate read fails. Retrying that read is always a GET.
-        this.refreshError=reason;
-      } else {
-        this.error=reason;
+        this.data=undefined;this.actionError='';this.offered=undefined;this.actionId='';this.notice='';
       }
     } finally { if (epoch===this.epoch && read===this.readId) this.loading=false; }
   }
   refreshDay(): void {
     if (!this.data || !this.daySeen) return;
     const observed=calendarDay(this.data.zone);
-    if (observed && observed!==this.daySeen) { this.data=undefined;this.daySeen='';this.refresh(); }
+    if (observed && observed!==this.daySeen) {
+      this.readError='';this.data=undefined;this.daySeen='';this.refresh();
+    }
   }
   record(kind: string, amount?: number): Promise<void> {
     if (!this.currentClient() || this.busy || !['water','protein'].includes(kind) || (amount===undefined ? kind!=='water' : intakeAmount(kind,String(amount))===undefined)) return Promise.resolve();
@@ -161,7 +163,7 @@ export class HealthIntakeModel {
     const current=():boolean => epoch===this.epoch && client===this.client && this.current();
     try {
       if (!await this.authorize() || !current()) throw new Error('request_updated');
-      this.readId++;this.error='';this.refreshError='';this.notice='';this.actionId='';this.offered=undefined;
+      this.readId++;this.actionError='';this.readError='';this.notice='';this.actionId='';this.offered=undefined;
       const add=intent.amount ?? this.cup;
       if (!intent.undo && add!==undefined) this.data=baseline.totals(baseline.water.today+(intent.kind==='water'?add:0),baseline.protein.today+(intent.kind==='protein'?add:0),baseline.zone);
       // Retrying the same POST reuses both id and timestamp. DELETE is idempotent even after the first reply was lost.
@@ -179,9 +181,12 @@ export class HealthIntakeModel {
       }
     } catch (failure) {
       if (!current()) return;
-      this.data=baseline;this.error=this.errorKey(failure as Error,intent.undo?'health_intake_undo_failed':'health_intake_record_failed');
-      if (this.error==='permission_denied' || this.error==='request_updated') {this.data=undefined;this.actionId='';this.offered=undefined;}
-      else this.offer(intent);
+      const reason=this.errorKey(failure as Error,intent.undo?'health_intake_undo_failed':'health_intake_record_failed');
+      if (reason==='permission_denied' || reason==='request_updated') {
+        this.data=undefined;this.readError=reason;this.actionError='';this.notice='';this.actionId='';this.offered=undefined;
+      } else {
+        this.data=baseline;this.actionError=reason;this.offer(intent);
+      }
     }
   }
   private offer(intent: IntakeIntent): void {

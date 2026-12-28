@@ -23,6 +23,8 @@ const (
 	backfillPast  = 50
 	backfillSmall = 256 << 10
 	BackfillHead  = 64 << 10
+	// backfillStep is the bucket step a historical scan aggregates to: one hour.
+	backfillStep = int64(time.Hour / time.Second)
 )
 
 // BackfillDelay is overridable in tests.
@@ -85,7 +87,7 @@ func Week(buckets []proto.UsageBucket, ranges map[string]Range, start, end time.
 	return keep, agents
 }
 
-// Request is one typed usage.backfill / usage.resplit RPC payload.
+// Request is one typed usage.backfill RPC payload.
 type requestType struct {
 	Buckets []proto.UsageBucket `json:"buckets"`
 	Through int64               `json:"through"`
@@ -93,17 +95,11 @@ type requestType struct {
 	Agents  []string            `json:"agents,omitempty"`
 	Dirs    []proto.UsageDir    `json:"dirs,omitempty"`
 	Zst     bool                `json:"zst,omitempty"`
-	Pass    string              `json:"pass,omitempty"`
 }
 
 // Requests builds the week's chunked requests.
 func Requests(buckets []proto.UsageBucket, end time.Time, done bool) []Request {
-	return requestsSized(buckets, end, done, backfillChunk)
-}
-
-// requestsSized builds requests with an explicit chunk size.
-func requestsSized(buckets []proto.UsageBucket, end time.Time, done bool, size int) []Request {
-	chunks := Chunks(buckets, size)
+	chunks := Chunks(buckets, backfillChunk)
 	out := make([]Request, len(chunks))
 	for i, chunk := range chunks {
 		last := i == len(chunks)-1
@@ -308,6 +304,58 @@ func sortBuckets(out []proto.UsageBucket) {
 	slices.SortFunc(out, func(a, b proto.UsageBucket) int {
 		return cmp.Or(cmp.Compare(a.Minute, b.Minute), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Launcher, b.Launcher))
 	})
+}
+
+// ScanHorizon runs one meter over files and database queries for a window,
+// returning sorted whole buckets. The meter is configured with the directory
+// ports by the caller.
+func ScanHorizon(
+	ctx context.Context,
+	m *Meter,
+	files []BackfillFile,
+	queries []Query,
+	qenv QueryEnv,
+	start, end, horizon time.Time,
+	lim *Limiter,
+) ([]proto.UsageBucket, error) {
+	m.Step, m.Until, m.Seen = backfillStep, end, map[uint64]struct{}{}
+	for i := range files {
+		if !files[i].overlaps(start, end) {
+			continue
+		}
+		var err error
+		if Host.Zst.IsZst(files[i].Path.Path) {
+			_, err = m.scanZstSlice(ctx, &files[i], start, end, horizon, lim)
+		} else {
+			_, err = m.scanSlice(ctx, files[i].Path, start, end, lim)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, q := range queries {
+		recs, err := q.Between(ctx, qenv, start, end)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recs {
+			m.Add(&File{Dir: m.DirOfRecord(q, r.Session)}, r, start)
+		}
+	}
+	out := make([]proto.UsageBucket, 0, len(m.Buckets))
+	for _, b := range m.Buckets {
+		out = append(out, b.UsageBucket)
+	}
+	sortBuckets(out)
+	return out, nil
+}
+
+// DirOfRecord names a database row session's start directory.
+func (m *Meter) DirOfRecord(q Query, session string) string {
+	if m.RecordDir == nil {
+		return ""
+	}
+	return m.RecordDir(q, session)
 }
 
 // BackfillDirs resolves the distinct directories a request names, once per run.

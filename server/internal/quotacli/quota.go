@@ -216,14 +216,14 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, deps runD
 
 	switch subcmd {
 	case "status":
-		accounts, _, _ := buildEnrichedAccounts(snap, opts)
+		accounts, _ := buildEnrichedAccounts(snap, opts)
 		if opts.asJSON {
 			return writeStatusJSON(stdout, snap, accounts)
 		}
 		_, err = io.WriteString(stdout, renderStatusText(snap, accounts, "Persona Quota Status")+"\n")
 		return err
 	case "details":
-		accounts, _, _ := buildEnrichedAccounts(snap, opts)
+		accounts, _ := buildEnrichedAccounts(snap, opts)
 		if opts.asJSON {
 			return writeDetailsJSON(stdout, snap, accounts, opts.showEmail)
 		}
@@ -234,8 +234,8 @@ func runWithDeps(ctx context.Context, args []string, stdout io.Writer, deps runD
 		checkOpts.provider = ""
 		checkOpts.launcher = ""
 		checkOpts.modelGroup = ""
-		accounts, byLauncher, byAgent := buildEnrichedAccounts(snap, checkOpts)
-		results := evaluateCheckTargets(snap, accounts, byLauncher, byAgent, targets, opts.modelGroup, opts.lowThreshold)
+		accounts, byLauncher := buildEnrichedAccounts(snap, checkOpts)
+		results := evaluateCheckTargets(snap, accounts, byLauncher, targets, opts.modelGroup, opts.lowThreshold)
 		anyUsable := false
 		for _, r := range results {
 			if r.Usable {

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/domainkit/instant"
+	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/kb/historyconsent"
 	"github.com/nwverse/persona/server/internal/kb/historyconsent/historyconsentadapt"
@@ -107,3 +108,25 @@ type decidedCapture struct{ plan *historyconsent.Plan }
 
 func (c decidedCapture) VisitDecidedPlan(p historyconsent.Plan) { *c.plan = p }
 func (c decidedCapture) VisitEvent(historyconsent.Event)        {}
+
+func TestWideningPreservesFirstReadAndApproval(t *testing.T) {
+	source := mustOK(t, historyconsent.ParseSourceID("source"))
+	id := mustOK(t, historyconsent.ParseChatID("chat"))
+	other := mustOK(t, historyconsent.ParseChatID("unapproved"))
+	chat := mustOK(t, historyconsent.NewPlanChatBuilder(id).Build())
+	missing := mustOK(t, historyconsent.NewPlanChatBuilder(other).Build())
+	short, long := testRead(t, true, true, 1), testRead(t, true, true, 30)
+	at := instant.At(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	plan := mustOK(t, historyconsent.RestorePlan(source, historyconsent.NewPlanTimes(at, opt.Some(at)),
+		[]historyconsent.PlanChat{chat, missing}, historyconsent.NewPlanConsent([]historyconsent.Approval{
+			historyconsent.NewApproval(id, short), historyconsent.NewApproval(id, long),
+		}, opt.None[historyconsent.Read]())))
+	var unlisted historyconsent.Read
+	reads := historyconsent.NewCurrentReads([]historyconsent.ChatRead{
+		historyconsent.NewChatRead(other, short), historyconsent.NewChatRead(id, long),
+		historyconsent.NewChatRead(id, short),
+	}, unlisted)
+	if got := historyconsentadapt.WideningView(plan, reads); !got.Changed || got.Count != 2 {
+		t.Fatalf("expected one wider read and one missing approval, got %+v", got)
+	}
+}

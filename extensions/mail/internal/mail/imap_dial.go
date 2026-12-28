@@ -38,7 +38,7 @@ func DialIMAP(ctx context.Context, a *MailAccount, dial func(context.Context, st
 	case "tls":
 		tc := tls.Client(raw, opts.TLSConfig)
 		if err = tc.HandshakeContext(dialCtx); err == nil {
-			c = imapclient.New(tc, opts)
+			c = imapclient.New(&fastCloseTLSConn{Conn: tc, raw: raw}, opts)
 		}
 	case "starttls":
 		c, err = imapclient.NewStartTLS(raw, opts)
@@ -78,6 +78,19 @@ func DialIMAP(ctx context.Context, a *MailAccount, dial func(context.Context, st
 		return nil, dialCtx.Err()
 	}
 	return c, nil
+}
+
+// fastCloseTLSConn closes the underlying transport immediately on Close so
+// aborting a stalled or oversized TLS IMAP stream never blocks up to 5s in
+// tls.Conn.closeNotify() or returns a closeNotify error that causes go-imap's
+// Client.Close() to skip waiting for <-c.Closed().
+type fastCloseTLSConn struct {
+	*tls.Conn
+	raw net.Conn
+}
+
+func (c *fastCloseTLSConn) Close() error {
+	return c.raw.Close()
 }
 
 // sendClientID announces the client to the server (RFC 2971), best effort.

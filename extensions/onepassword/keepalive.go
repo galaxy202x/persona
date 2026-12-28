@@ -54,6 +54,15 @@ func (n *nodeApp) connectionState() string {
 	return n.connState
 }
 
+func (n *nodeApp) clearAbsentConnState() string {
+	n.stateMu.Lock()
+	defer n.stateMu.Unlock()
+	if n.connState == "" || n.connState == authStateAbsent {
+		n.connState = authStateCold
+	}
+	return n.connState
+}
+
 func (n *nodeApp) clock() time.Time {
 	if n.now != nil {
 		return n.now()

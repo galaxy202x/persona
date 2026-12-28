@@ -28,8 +28,7 @@ func reconnectingNotSent(err error) error {
 }
 
 func restartingError(err error) bool {
-	var coded *rpc.Error
-	return errors.As(err, &coded) && coded.Code == nodeproto.CodeRestarting
+	return apierr.IsRestartingRefusal(err)
 }
 
 func staleManagerEpochError(err error) bool {

@@ -52,7 +52,7 @@ func (a *app) renderStatus(_ context.Context, _ *ext.UIRequest) (*wire.View, err
 	timeout := defaultTimeoutSecs
 	host := ""
 	if snap != nil {
-		cfg = snap.cfg
+		cfg = snap.cfg.normalized()
 		authMode = cfg.AuthMode
 		openAI = cfg.EnableOpenAIRoutes
 		timeout = cfg.UpstreamTimeoutSeconds

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { projectDesks } from "./ProjectWorkspace";
+import { hasProjectDesks, projectDesks } from "./ProjectWorkspace";
 import { briefLines, materialGroups } from "./project-materials";
 import { projectWorkspaceSource } from "../../lib/labs-project-workspace";
 import { CONFIGURATION_VERSION } from "../../lib/configuration/contract";
@@ -65,6 +65,15 @@ describe("Project workspace pilot", () => {
       changes: { project_workspace: true },
     })).rejects.toMatchObject({ code: "configuration_conflict" });
     expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+  it("reports active workspace desks only after loading completes with a valid root and at least one desk", () => {
+    expect(hasProjectDesks({ desks: [desk], mid: "mac", cwd: "/assistant", loading: false })).toBe(true);
+    expect(hasProjectDesks({ desks: [desk], mid: "mac", cwd: "/assistant", loading: "" })).toBe(true);
+    expect(hasProjectDesks({ desks: [desk], mid: "mac", cwd: "/assistant", loading: true })).toBe(false);
+    expect(hasProjectDesks({ desks: [], mid: "mac", cwd: "/assistant", loading: false })).toBe(false);
+    expect(hasProjectDesks({ desks: undefined, mid: "mac", cwd: "/assistant", loading: false })).toBe(false);
+    expect(hasProjectDesks({ desks: [desk], mid: undefined, cwd: "/assistant", loading: false })).toBe(false);
+    expect(hasProjectDesks({ desks: [desk], mid: "mac", cwd: undefined, loading: false })).toBe(false);
   });
 });
 

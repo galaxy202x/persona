@@ -347,11 +347,11 @@ func (c *Config) artifactProtectedHosts() []string {
 // that has no local artifacts.public_origin configured, rejecting any origin conflicting with
 // this hub's own protected App/Admin/Share/Preview hosts.
 func (h *Hub) centerArtifactsMeta() (primary string, aliases []string, allowIndexing bool) {
-	if !h.isMember() || h.cfg == nil || h.cfg.Security.PrivateNetworkOnly {
+	if !h.peerComponent().IsMember() || h.cfg == nil || h.cfg.Security.PrivateNetworkOnly {
 		return "", nil, false
 	}
-	centerID := h.centerID()
-	rec := h.recordOf(centerID)
+	centerID := h.peerComponent().CenterID()
+	rec := h.peerComponent().RecordOf(centerID)
 	if rec == nil || rec.HubID != centerID || rec.Center != centerID || strings.TrimSpace(rec.ArtifactsOrigin) == "" {
 		return "", nil, false
 	}
@@ -451,7 +451,7 @@ func (h *Hub) localArtifactAppOrigins() []string {
 // plus authenticated group members' App origins that do not conflict with publishing origins).
 func (h *Hub) artifactAppOrigins() []string {
 	out := h.localArtifactAppOrigins()
-	if !h.isCenter() {
+	if !h.peerComponent().IsCenter() {
 		return out
 	}
 	var pubHosts []string

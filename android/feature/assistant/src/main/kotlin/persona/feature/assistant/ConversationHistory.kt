@@ -330,6 +330,7 @@ internal class ConversationHistory(private val management: AssistantManagement?,
         onConfirmed: (SessionKey) -> Unit = {},
         pinnedIds: Set<String> = emptySet(),
         leaderIds: Set<String> = emptySet(),
+        groupedIds: Set<String> = emptySet(),
     ): ConversationDeleteOutcome {
         val target = deleting ?: return ConversationDeleteOutcome.Ignored
         if (deleteBusy) return ConversationDeleteOutcome.Ignored
@@ -348,6 +349,7 @@ internal class ConversationHistory(private val management: AssistantManagement?,
                 builtIn = builtIn,
                 pinned = current.sessionId in pinnedIds,
                 leader = current.sessionId in leaderIds,
+                grouped = current.sessionId in groupedIds,
             )
         ) {
             deleteError = unavailableMessage
@@ -408,6 +410,7 @@ internal fun ConversationHistoryDialogs(
     builtInSupervisor: String? = null,
     pinnedIds: Set<String> = emptySet(),
     leaderIds: Set<String> = emptySet(),
+    groupedIds: Set<String> = emptySet(),
     deleteSupported: Boolean = false,
     onDeleted: (SessionKey) -> Unit = {},
     showDeleteDialog: Boolean = true,
@@ -470,6 +473,7 @@ internal fun ConversationHistoryDialogs(
                 builtIn = builtInSupervisor,
                 pinned = session.sessionId in pinnedIds,
                 leader = session.sessionId in leaderIds,
+                grouped = session.sessionId in groupedIds,
             )
         },
         onDelete = if (deleteSupported) ({ history.requestDelete(it) }) else null,
@@ -482,6 +486,7 @@ internal fun ConversationHistoryDialogs(
         builtInSupervisor = builtInSupervisor,
         pinnedIds = pinnedIds,
         leaderIds = leaderIds,
+        groupedIds = groupedIds,
         deleteSupported = deleteSupported,
         onDeleted = onDeleted,
         notice = notice,
@@ -504,6 +509,7 @@ internal fun ConversationDeleteDialogHost(
     notice: (String) -> Unit,
     pinnedIds: Set<String> = emptySet(),
     leaderIds: Set<String> = emptySet(),
+    groupedIds: Set<String> = emptySet(),
 ) {
     val resources = androidx.compose.ui.platform.LocalResources.current
     val haptics = rememberHaptics()
@@ -541,6 +547,7 @@ internal fun ConversationDeleteDialogHost(
                         },
                         pinnedIds = pinnedIds,
                         leaderIds = leaderIds,
+                        groupedIds = groupedIds,
                     )
                     if (outcome is ConversationDeleteOutcome.Failed || outcome is ConversationDeleteOutcome.Ignored) Unit
                 }

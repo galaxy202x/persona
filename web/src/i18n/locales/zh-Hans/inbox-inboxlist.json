@@ -1,4 +1,7 @@
 {
+  "retry_failed": "重试失败项",
+  "retry_result": "已排队重试：{queued} · 未变更：{unchanged} · 已跳过：{skipped} · 失败：{failed}",
+  "retry_error": "无法重试：{error}",
   "source_lark": "飞书",
   "search_placeholder": "搜索标题、发件人、内容",
   "search_label": "搜索收件箱",

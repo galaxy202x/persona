@@ -4,13 +4,18 @@ import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, ApiError, enc, errorText } from "./api";
 import { statusOf } from "./inbox-suggestion";
-import { itemHeaders, stampedHeaders } from "./manager-choice";
+import { itemHeaders, otherManager, stampedHeaders } from "./manager-choice";
 import {
+  BULK_BATCH,
   bulkMessage,
+  setAllDone as applyDone,
+  type BulkOutcome,
   droppedChanges,
   inboxLookupKey,
   itemKey,
-  setAllDone,
+  reloadInbox,
+  type BulkAction,
+  type BulkResult,
   unsentReplies,
   type DocChange,
   type DocRow,
@@ -32,7 +37,87 @@ import {
   muteCovers,
   replaceItem,
 } from "./inbox-more";
-export { bulkMessage, setAllDone };
+
+export { bulkMessage };
+
+async function bulkOne(action: BulkAction, targets: InboxItem[], manager: string | undefined): Promise<BulkResult> {
+  const items = targets.map((it) => ({ id: it.id, version: it.version }));
+  const headers = itemHeaders(manager);
+  try {
+    return await api<BulkResult>("/inbox/bulk", { method: "POST", json: { action, items }, headers });
+  } catch (e) {
+    if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 405)) throw e;
+    return api<BulkResult>("/inbox/done", { method: "POST", json: { done: action !== "reopen", items }, headers });
+  }
+}
+
+async function bulkBatches(targets: InboxItem[], send: (items: InboxItem[], manager?: string) => Promise<BulkResult>) {
+  const byManager = new Map<string, InboxItem[]>();
+  for (const it of targets) {
+    const m = otherManager(it.manager) ?? "";
+    const list = byManager.get(m);
+    if (list) list.push(it);
+    else byManager.set(m, [it]);
+  }
+  type Sent = { items: InboxItem[] } & ({ ok: true; answer: BulkResult } | { ok: false; error: unknown });
+  return (await Promise.all([...byManager].map(async ([m, list]) => {
+    const out: Sent[] = [];
+    for (let i = 0; i < list.length; i += BULK_BATCH) {
+      const items = list.slice(i, i + BULK_BATCH);
+      try {
+        out.push({ items, ok: true, answer: await send(items, m || undefined) });
+      } catch (error) {
+        out.push({ items, ok: false, error });
+      }
+    }
+    return out;
+  }))).flat();
+}
+
+async function bulkRequest(action: BulkAction, targets: InboxItem[]): Promise<BulkOutcome> {
+  const sent = await bulkBatches(targets, (items, manager) => bulkOne(action, items, manager));
+  const result: BulkResult = { changed: [], unchanged: [], skipped: [] };
+  const failed: BulkOutcome["failed"] = [];
+  sent.forEach((s) => {
+    if (!s.ok) return void failed.push({ items: s.items, error: s.error });
+    const own = new Map(s.items.map((it) => [it.id, it.manager]));
+    const r = s.answer;
+    for (const it of r.changed ?? []) result.changed.push(it.manager || !own.get(it.id) ? it : { ...it, manager: own.get(it.id) });
+    result.unchanged.push(...(r.unchanged ?? []));
+    for (const skip of r.skipped ?? []) result.skipped.push({ ...skip, manager: skip.manager ?? own.get(skip.id) });
+  });
+  if (failed.length === sent.length) throw failed[0].error;
+  return { result, failed };
+}
+
+export function setAllDone(items: InboxItem[], action: BulkAction | boolean, undoable = true): Promise<void> {
+  return applyDone(items, action, bulkRequest, undoable);
+}
+
+export async function retryFailedItems(targets: InboxItem[]): Promise<void> {
+  if (!targets.length) return;
+  const batches = await bulkBatches(targets, (items, manager) => api<BulkResult>("/inbox/bulk", {
+    method: "POST", headers: itemHeaders(manager), json: { action: "retry", ids: items.map((item) => item.id) },
+  }));
+  const totals = { queued: 0, unchanged: 0, skipped: 0, failed: 0 };
+  for (const batch of batches) {
+    if (!batch.ok) {
+      totals.failed += batch.items.length;
+      continue;
+    }
+    totals.queued += batch.answer.changed?.length ?? 0;
+    totals.unchanged += batch.answer.unchanged?.length ?? 0;
+    totals.skipped += batch.answer.skipped?.length ?? 0;
+    totals.failed += batch.answer.failed?.length ?? 0;
+  }
+  const first = batches[0];
+  if (!first.ok && !batches.some((batch) => batch.ok)) {
+    toast(t("inbox-inboxlist.retry_error", { error: errorText(first.error) }), "error");
+    return;
+  }
+  toast(t("inbox-inboxlist.retry_result", totals), totals.failed ? "error" : "ok");
+  await reloadInbox();
+}
 
 /** "Move to folder…": files the item under `folder` by hand ("" in no folder), or hands it back to the model (null).
  *  Shown at once; a failure puts it back. Resolves to whether the hub took it. */

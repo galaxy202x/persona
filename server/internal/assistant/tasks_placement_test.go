@@ -109,7 +109,7 @@ func TestFixedTaskHealthChangesBetweenPreviewDispatchAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "retry failure", func() bool {
-		busy := s.taskStartOnWay(todoID)
+		busy := s.tasks.starts.TaskStartOnWay(todoID)
 		return !busy && todoNow(s, todoID).StartError != ""
 	})
 	if starts := taskStartMachines(f); len(starts) != 0 {

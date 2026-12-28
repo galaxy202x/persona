@@ -52,6 +52,7 @@ internal fun workReplyPreviews(rows: List<TranscriptRow>): Map<String, String> =
     var needsReply = true
     for (row in rows.asReversed()) {
         when (row) {
+            is TranscriptRow.SupervisionRow -> needsReply = true
             is TranscriptRow.MessageRow -> when {
                 row.isUser -> needsReply = true
                 row.itemRole == "assistant" && row.text.isNotBlank() -> needsReply = false

@@ -5,6 +5,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { InboxTwinSettings } from "./InboxTwinSettings";
 
+vi.mock("../../lib/store", async (original) => ({
+  ...await original<typeof import("../../lib/store")>(),
+  useStore: (select: (state: { machines: unknown[] }) => unknown) => select({ machines: [
+    { manager: "example-manager", id: "desk", name: "Desktop", online: true },
+    { manager: "example-manager", id: "travel", name: "Laptop", online: false },
+    { manager: "other", id: "other", name: "Other", online: true },
+  ] }),
+}));
+
 let root: Root;
 let host: HTMLDivElement;
 let fetcher: ReturnType<typeof vi.fn>;
@@ -29,12 +38,44 @@ afterEach(async () => {
 
 const render = () => act(async () => root.render(<InboxTwinSettings manager="example-manager" />));
 
+it("offers only this assistant's computers and saves or clears a machine without changing other fields", async () => {
+  const view = (machine: string) => Response.json({ enabled: true, writable: true, machine });
+  fetcher.mockResolvedValueOnce(view("")).mockResolvedValueOnce(view("travel"))
+    .mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(view(""));
+  await render();
+  const picker = host.querySelector<HTMLSelectElement>('select[aria-label="AI twin computer"]')!;
+  expect([...picker.options].map((option) => option.text)).toEqual(["Follow assistant default", "Desktop · Online", "Laptop · Offline"]);
+  const choose = (value: string) => act(async () => {
+    picker.value = value;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await choose("travel");
+  expect(picker.value).toBe("travel");
+  await choose("desk");
+  expect(picker.value).toBe("travel");
+  await choose("");
+  expect(picker.value).toBe("");
+  expect(fetcher.mock.calls.slice(1).map(([, init]) => {
+    expect(new Headers(init.headers).get("X-Persona-Manager")).toBe("example-manager");
+    return JSON.parse(init.body);
+  })).toEqual([{ machine: "travel" }, { machine: "desk" }, { machine: "" }]);
+});
+
+it("keeps an unavailable computer visible on a read-only hub", async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ enabled: false, machine: "missing", writable: false }));
+  await render();
+  const picker = host.querySelector("select")!;
+  expect(picker.value).toBe("missing");
+  expect(picker.disabled).toBe(true);
+});
+
 it("shows the Hub's state and responds immediately while the scoped write is pending", async () => {
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });
   fetcher.mockResolvedValueOnce(state(false)).mockReturnValueOnce(pending).mockResolvedValueOnce(state(false));
   await render();
   expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+  expect(host.querySelector('select[aria-label="AI twin computer"]')).toBeNull();
   expect(host.textContent).toContain("returns unfinished draft work to Needs you");
 
   await act(async () => toggle()!.click());

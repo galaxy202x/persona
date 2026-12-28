@@ -106,7 +106,7 @@ type agyCompanionAttribution struct {
 	freshHook bool // a hook report within agyReportGrace names it for a pane no row attributes now
 }
 
-// agyCompanionStopAttribution returns the single stoppable n.agents row id when exactly one placed pane
+// agyCompanionStopAttribution returns the single stoppable live-row id when exactly one placed pane
 // attributes conversation; see agyCompanionAttributedPanes for the scan.
 func (n *Node) agyCompanionStopAttribution(conversation string) (rowID string, got agyCompanionAttribution) {
 	id, attribution := agy.CompanionStopAttribution(n.agyCompanionStopDeps(), conversation)
@@ -114,7 +114,7 @@ func (n *Node) agyCompanionStopAttribution(conversation string) (rowID string, g
 }
 
 // agyCompanionAttributedPanes is the raw per-pane scan: it maps every pane attributing conversation to
-// its n.agents row id ("" when only a raw snapshot names the pane). Unlike
+// its live-row id ("" when only a raw snapshot names the pane). Unlike
 // agyConversation/rawAgyConversationLocked it does not suppress a report because a second pane gives the
 // same conversation: that duplication is exactly the alias-omission case the stop decision stays hard on.
 // A raw id can also be a built-in subagent of conversation (#13336), so the sender parent chain is
@@ -135,7 +135,7 @@ func (n *Node) agyCompanionStopDeps() agy.CompanionStopDeps {
 		Unlock:      n.mu.Unlock,
 		Rows: func(conv string) []agy.CompanionAgentRow {
 			rows := make([]agy.CompanionAgentRow, 0)
-			for id, a := range n.agents {
+			for id, a := range n.panes.Agents() {
 				if a.PaneID == "" {
 					continue
 				}
@@ -154,7 +154,7 @@ func (n *Node) agyCompanionStopDeps() agy.CompanionStopDeps {
 					Cleared:       n.agyIsClearedLocked(a.PaneID, conv),
 				})
 			}
-			for _, agents := range n.hostAgents {
+			for _, agents := range n.hostBook.AllAgents() {
 				for _, a := range agents {
 					if a.PaneID == "" {
 						continue

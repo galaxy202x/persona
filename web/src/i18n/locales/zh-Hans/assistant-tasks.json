@@ -15,6 +15,8 @@
   "plan_permission_agent_unknown_next": "可以跟 Persona 说换成 Claude Code 或 Codex 这类认得出的启动器，或者点「{edit}」换一台电脑。",
   "plan_permission_offline": "{name} 现在没连上。",
   "plan_permission_offline_next": "等它连上后再开，或者点「{edit}」换一台电脑。",
+  "plan_permission_launch_failed": "无法在 {name} 上完成这项任务的启动前检查。",
+  "plan_permission_launch_failed_next": "点「{edit}」调整电脑、模型或启动设置，或者跟 Persona 说要怎么改。",
   "plan_permission_target": "Persona 没法提前定下这项任务要用的电脑、文件夹或启动器。",
   "plan_permission_target_next": "点「{edit}」选好电脑，或者跟 Persona 说要怎么调整。",
   "plan_permission_confirm_hint": "Persona 无法确认这台电脑上实际会运行哪个 Agent。你确认后，会按所选权限启动。",

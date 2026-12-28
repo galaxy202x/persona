@@ -41,6 +41,8 @@ export interface SkillsGroupProps {
   onToggleSkillPin?: (skillName: string, nextPinned: boolean) => Promise<void>;
   /** Name of a skill whose pin mutation is currently in flight. */
   pinBusySkill?: string | null;
+  /** Skill names whose pin mutations are currently in flight (independent rows may overlap). */
+  pinBusySkills?: ReadonlySet<string>;
   /** Optional pinned skill summary budget/status projection from cli-capabilities. */
   pinnedSummaries?: PinnedSkillSummaries | null;
   /** Optional handler to open the on-demand full-content inspection drawer for a shared skill. */
@@ -58,6 +60,7 @@ export function SkillsGroup({
   pinnedSkillNames,
   onToggleSkillPin,
   pinBusySkill,
+  pinBusySkills,
   pinnedSummaries,
   onInspectSkill,
   scrollable,
@@ -76,6 +79,7 @@ export function SkillsGroup({
       pinnedSkillNames={pinnedSkillNames}
       onToggleSkillPin={onToggleSkillPin}
       pinBusySkill={pinBusySkill}
+      pinBusySkills={pinBusySkills}
       pinnedSummaries={pinnedSummaries}
       onInspectSkill={onInspectSkill}
       scrollable={scrollable}
@@ -121,6 +125,7 @@ function SkillsForManager({
   pinnedSkillNames,
   onToggleSkillPin,
   pinBusySkill,
+  pinBusySkills,
   pinnedSummaries,
   onInspectSkill,
   scrollable,
@@ -134,6 +139,7 @@ function SkillsForManager({
   pinnedSkillNames?: ReadonlySet<string>;
   onToggleSkillPin?: (skillName: string, nextPinned: boolean) => Promise<void>;
   pinBusySkill?: string | null;
+  pinBusySkills?: ReadonlySet<string>;
   pinnedSummaries?: PinnedSkillSummaries | null;
   onInspectSkill?: (skillName: string, machineId?: string) => void;
   scrollable?: boolean;
@@ -282,7 +288,7 @@ function SkillsForManager({
               const usage = skillUsageByName?.get(s.name);
               const isPinned = pinnedSkillNames?.has(s.name) ?? false;
               const summaryItem = pinnedSummaries?.items.find((it) => it.name === s.name);
-              const pinBusy = pinBusySkill === s.name;
+              const pinBusy = pinBusySkill === s.name || Boolean(pinBusySkills?.has(s.name));
               return (
                 <Row
                   key={s.name}

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -20,6 +20,7 @@ type TerminalPicks struct {
 	permissions map[string]terminalPermission
 	efforts     map[string]effortChange
 	confirmed   map[string]terminalEffort
+	left        map[string]leftMode // by pane
 }
 
 // TerminalPort supplies the process, input and storage effects for one node
@@ -96,16 +97,16 @@ type terminalEffortDriver interface {
 	StrayPicker(context.Context, string) (bool, error)
 	PaneDialogRefusal(context.Context, string) error
 	DriveEffort(context.Context, string, string, string) error
-	PersistEffort(id, effort string)
+	ConfirmModelEffort(id, effort string)
 }
 
 type terminalQueue interface {
-	QueuedModel(string) *modelswitch.QueuedModel
-	PutQueuedModel(string, *modelswitch.QueuedModel)
+	QueuedModel(string) *recordwire.QueuedModel
+	PutQueuedModel(string, *recordwire.QueuedModel)
 	StartRetry(id string, at time.Time, status string)
 	ClearRetry(string)
-	Backoff(string, *modelswitch.QueuedModel)
-	ApplyModel(context.Context, string, string, string, *modelswitch.QueuedModel) (bool, string, error)
+	Backoff(string, *recordwire.QueuedModel)
+	ApplyModel(context.Context, string, string, string, *recordwire.QueuedModel) (bool, string, error)
 }
 
 // TerminalEdits coordinates the session's three interdependent choices.
@@ -154,6 +155,28 @@ func (s *TerminalPicks) setPermission(id string, pick terminalPermission) {
 		s.permissions = make(map[string]terminalPermission)
 	}
 	s.permissions[id] = pick
+}
+
+// leftMode is a session whose last change of mode failed after a key, and the mode its terminal showed then.
+type leftMode struct{ id, shown string }
+
+func (s *TerminalPicks) leftMode(pane string) leftMode {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.left[pane]
+}
+
+func (s *TerminalPicks) setLeftMode(pane string, left leftMode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if left.id == "" {
+		delete(s.left, pane)
+		return
+	}
+	if s.left == nil {
+		s.left = make(map[string]leftMode)
+	}
+	s.left[pane] = left
 }
 
 // effortChange keeps a busy Claude Code's requested effort separate from its confirmed effort.

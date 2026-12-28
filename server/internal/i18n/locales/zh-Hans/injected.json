@@ -22,6 +22,7 @@
   "extension_event": "扩展事件：{title}",
   "extension_event_generic": "扩展事件",
   "answer_again_failed": "助手没有给出答复。你可以再发一次消息。",
+  "refused": "Persona 拦下了一个操作，没有执行",
   "restart_continued": "重启后已自动接着回答",
   "restart_interrupted": "这一轮被重启打断，可重试。",
   "approval_approved": "已批准工具重试",

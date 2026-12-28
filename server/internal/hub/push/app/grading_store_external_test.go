@@ -52,42 +52,36 @@ func (s *gradingMem) Settings(_ context.Context, keys []string) (map[string]json
 	return out, nil
 }
 func (s *gradingMem) PutPushGradingBase(_ context.Context, baseKey, _, mirrorKey string, value any) error {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	var base struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if err := json.Unmarshal(raw, &base); err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.vals[baseKey] = raw
-	if base.Enabled != nil {
-		v, _ := json.Marshal(*base.Enabled)
-		s.vals[mirrorKey] = v
+	base := value.(pushburst.GradingConfig)
+	if base.Enabled.Set && !base.Enabled.Null {
+		s.vals[mirrorKey], _ = json.Marshal(base.Enabled.Value)
+	} else if raw, ok := s.vals[baseKey]; ok {
+		var old pushburst.GradingConfig
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return err
+		}
+		if old.Enabled.Set && !old.Enabled.Null {
+			base.Enabled = old.Enabled
+		}
 	}
-	return nil
+	var err error
+	s.vals[baseKey], err = json.Marshal(base)
+	return err
 }
 func (s *gradingMem) SetPushGradingSwitch(_ context.Context, baseKey, mirrorKey string, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	obj := map[string]any{"version": 1}
 	if raw, ok := s.vals[baseKey]; ok {
-		var obj map[string]any
 		if err := json.Unmarshal(raw, &obj); err != nil {
 			return err
 		}
-		obj["enabled"] = enabled
-		updated, err := json.Marshal(obj)
-		if err != nil {
-			return err
-		}
-		s.vals[baseKey] = updated
 	}
-	raw, _ := json.Marshal(enabled)
-	s.vals[mirrorKey] = raw
+	obj["enabled"] = enabled
+	s.vals[baseKey], _ = json.Marshal(obj)
+	s.vals[mirrorKey], _ = json.Marshal(enabled)
 	return nil
 }
 func (s *gradingMem) PutPushGradingLayer(_ context.Context, _, key, _, manager, source string, value any, out any) (bool, error) {
@@ -251,7 +245,7 @@ func TestPushGradingLayerStorePreservesLegacySwitch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			raw, _ := json.Marshal(tc.initial)
-			store := newGradingMemWith(app.SwitchSettingKey, raw)
+			store := newGradingMemWith(app.SwitchMirrorKey, raw)
 			layer := rules.Layer{
 				Source: "extension:one", Manager: "manager-a", UpdatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 				Config: mustGradingConfig(t, `{"version":1,"actions":{"P2":"push"}}`, true),
@@ -259,28 +253,28 @@ func TestPushGradingLayerStorePreservesLegacySwitch(t *testing.T) {
 			if _, err := app.WriteLayer(ctx, store, layer); err != nil {
 				t.Fatal(err)
 			}
-			if got := string(store.raw(app.SwitchSettingKey)); got != string(raw) {
+			if got := string(store.raw(app.SwitchMirrorKey)); got != string(raw) {
 				t.Fatalf("claim changed legacy switch: got=%s want=%s", got, raw)
 			}
 			stored, err := app.WriteLayer(ctx, store, layer)
 			if err != nil || stored.Revision != 2 {
 				t.Fatalf("renewal: stored=%+v err=%v", stored, err)
 			}
-			if got := string(store.raw(app.SwitchSettingKey)); got != string(raw) {
+			if got := string(store.raw(app.SwitchMirrorKey)); got != string(raw) {
 				t.Fatalf("renewal changed legacy switch: got=%s want=%s", got, raw)
 			}
 			deleted, err := app.DeleteLayer(ctx, store, "manager-a", "extension:one", 2)
 			if err != nil || !deleted {
 				t.Fatalf("delete: deleted=%v err=%v", deleted, err)
 			}
-			if got := string(store.raw(app.SwitchSettingKey)); got != string(raw) {
+			if got := string(store.raw(app.SwitchMirrorKey)); got != string(raw) {
 				t.Fatalf("delete changed legacy switch: got=%s want=%s", got, raw)
 			}
 			base := mustGradingConfig(t, `{"version":1,"enabled":null}`, false)
 			if err := app.WriteBase(ctx, store, base); err != nil {
 				t.Fatal(err)
 			}
-			if got := string(store.raw(app.SwitchSettingKey)); got != string(raw) {
+			if got := string(store.raw(app.SwitchMirrorKey)); got != string(raw) {
 				t.Fatalf("null base enabled changed legacy switch: got=%s want=%s", got, raw)
 			}
 		})
@@ -290,7 +284,7 @@ func TestPushGradingLayerStorePreservesLegacySwitch(t *testing.T) {
 func TestPushGradingLayerStoreClearAndPrune(t *testing.T) {
 	ctx := context.Background()
 	rawSwitch, _ := json.Marshal(true)
-	store := newGradingMemWith(app.SwitchSettingKey, rawSwitch)
+	store := newGradingMemWith(app.SwitchMirrorKey, rawSwitch)
 	layer := rules.Layer{
 		Source: "extension:one", Manager: "manager-a", UpdatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		Config: mustGradingConfig(t, `{"version":1,"actions":{"P1":"hold"}}`, true),
@@ -318,7 +312,7 @@ func TestPushGradingLayerStoreClearAndPrune(t *testing.T) {
 	if snap, err := app.ReadSnapshot(ctx, store); err != nil || snap.Layer != nil {
 		t.Fatalf("layer survived prune: %+v err=%v", snap, err)
 	}
-	if got := string(store.raw(app.SwitchSettingKey)); got != string(rawSwitch) {
+	if got := string(store.raw(app.SwitchMirrorKey)); got != string(rawSwitch) {
 		t.Fatalf("prune mutated legacy switch: got=%s want=%s", got, rawSwitch)
 	}
 	// Re-claim and verify unfiltered clear deletes it without touching hub.ln_mode.
@@ -328,7 +322,7 @@ func TestPushGradingLayerStoreClearAndPrune(t *testing.T) {
 	if deleted, err := app.ClearLayer(ctx, store, "", ""); err != nil || !deleted {
 		t.Fatalf("clear all: deleted=%v err=%v", deleted, err)
 	}
-	if got := string(store.raw(app.SwitchSettingKey)); got != string(rawSwitch) {
+	if got := string(store.raw(app.SwitchMirrorKey)); got != string(rawSwitch) {
 		t.Fatalf("clear mutated legacy switch: got=%s want=%s", got, rawSwitch)
 	}
 }

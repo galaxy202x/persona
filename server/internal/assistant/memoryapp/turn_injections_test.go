@@ -54,13 +54,13 @@ func TestClassifyAndSanitizeTurnMemoryInjections(t *testing.T) {
 	if !ok {
 		t.Fatal("FromWire project failed")
 	}
-	proj = proj.AtSource("archive", true, true)
+	proj = proj.AtSource("archive", true, true).WithVerifiedWorkerShare()
 
-	hs, ok, _ := FromWire(wire.MemoryEntry{ID: "hs-1", Text: "Prefers concise release notes machine_id=box-42 session_id=s-99", SourceRef: "projects/alpha/summary.md", Layer: "fact", Status: "active"})
+	ext, ok, _ := FromWire(wire.MemoryEntry{ID: "hs-1", Text: "Prefers concise release notes machine_id=box-42 session_id=s-99", SourceRef: "projects/alpha/summary.md", Layer: "fact", Status: "active"})
 	if !ok {
-		t.Fatal("FromWire hindsight failed")
+		t.Fatal("FromWire extension memory failed")
 	}
-	hs = hs.AtSource("hindsight-memory", true, true)
+	ext = ext.AtSource("hindsight-memory", true, true)
 
 	secret, ok, _ := FromWire(wire.MemoryEntry{ID: "sec-1", Text: "Authorization: Bearer supersecretvalue123456", SourceRef: "chats/c1/summary.md", Layer: "fact", Status: "active"})
 	if !ok {
@@ -68,7 +68,7 @@ func TestClassifyAndSanitizeTurnMemoryInjections(t *testing.T) {
 	}
 	secret = secret.AtSource("archive", true, true)
 
-	section, sent, injected := MainFactsWithInjections([]Entry{local, proj, hs}, "en", memrecall.NewTurnDedup(), strings.ToLower)
+	section, sent, injected := MainFactsWithInjections([]Entry{local, proj, ext}, "en", memrecall.NewTurnDedup(), strings.ToLower)
 	if section == "" || len(sent) != 3 {
 		t.Fatalf("MainFactsWithInjections section=%q sent=%d", section, len(sent))
 	}
@@ -81,8 +81,8 @@ func TestClassifyAndSanitizeTurnMemoryInjections(t *testing.T) {
 	if injected[1].Source != proto.MemoryInjectionSourceProjectShared || injected[1].Summary != "Deploy window is Tuesday 10:00" {
 		t.Fatalf("injected[1] = %+v", injected[1])
 	}
-	if injected[2].Source != proto.MemoryInjectionSourceHindsight {
-		t.Fatalf("injected[2].Source = %q, want hindsight", injected[2].Source)
+	if injected[2].Source != proto.MemoryInjectionSourceExtension {
+		t.Fatalf("injected[2].Source = %q, want extension", injected[2].Source)
 	}
 	if strings.Contains(injected[2].Summary, "machine_id") || strings.Contains(injected[2].Summary, "session_id") {
 		t.Fatalf("internal IDs leaked into summary: %q", injected[2].Summary)
@@ -96,13 +96,40 @@ func TestClassifyAndSanitizeTurnMemoryInjections(t *testing.T) {
 	}
 }
 
+func TestClassifyInjectionSourceNeutralExtensionLabel(t *testing.T) {
+	fromWire := func(source, ref string) Entry {
+		e, ok, _ := FromWire(wire.MemoryEntry{ID: "mem-" + source, Text: "fact text", SourceRef: ref, Layer: "fact", Status: "active"})
+		if !ok {
+			t.Fatalf("FromWire %s failed", source)
+		}
+		return e.AtSource(source, true, true)
+	}
+	// Two independent memory plugins share the same neutral value.
+	for _, source := range []string{"hindsight-memory", "enkeep-memory", "memos"} {
+		if got := ClassifyInjectionSource(fromWire(source, "external:notes/1.md")); got != proto.MemoryInjectionSourceExtension {
+			t.Fatalf("%s source = %q, want extension", source, got)
+		}
+	}
+	for _, ref := range []string{"projects/alpha/memory.jsonl", "project/alpha/summary.md", "projects/alpha/chats/log.md", "shared:unverified"} {
+		if got := ClassifyInjectionSource(fromWire("archive", ref)); got != proto.MemoryInjectionSourceLocalKB {
+			t.Fatalf("unverified %q source = %q, want local_kb", ref, got)
+		}
+	}
+	for _, source := range []string{"archive", "local", "kb", "local_kb", ""} {
+		if got := ClassifyInjectionSource(fromWire(source, "chats/c1/summary.md")); got != proto.MemoryInjectionSourceLocalKB {
+			t.Fatalf("local source %q = %q, want local_kb", source, got)
+		}
+	}
+}
+
 func TestOverlayTurnMemoryInjectionsToggleAndMatching(t *testing.T) {
 	ctx := context.Background()
 	st := &fakeTurnMemoryStore{}
 	now := time.Now().UTC().Truncate(time.Second)
 
 	mem1 := []proto.TurnMemoryInjection{{Summary: "Release checklist", Source: proto.MemoryInjectionSourceProjectShared}}
-	mem2 := []proto.TurnMemoryInjection{{Summary: "Prefers dark mode", Source: proto.MemoryInjectionSourceHindsight}}
+	// Records written before the neutral source label keep the old hindsight value.
+	mem2 := []proto.TurnMemoryInjection{{Summary: "Prefers dark mode", Source: proto.MemoryInjectionSource("hindsight")}}
 
 	RecordTurnMemoryInjection(ctx, st, "conv-root", "m1", "s1", "client-1", "check release status", mem1, nil)
 	if err := st.UpsertTurnMemoryInjection(ctx, proto.TurnMemoryRecord{

@@ -789,10 +789,7 @@ func (c *Curator) consolidateStreamingExec(ctx context.Context, m model.Model, d
 	j := &consJudge{c: c, m: m, day: day, run: run, lockStore: lockStore, checkPause: checkPause}
 	jctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	workers := c.weeklyWorkers()
-	if !lockStore {
-		workers = max(1, c.Workers)
-	}
+	workers := c.workers()
 	multipleFacets := len(jobs) >= 2
 	parallel(jctx, workers, len(jobs), func(i int) {
 		ids := jobs[i].ids

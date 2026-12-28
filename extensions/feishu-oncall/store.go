@@ -1054,6 +1054,10 @@ func init() {
 		logs, _ := args[2].(string)
 		return strings.ToLower(strings.Join([]string{text, strings.Join(safeStringSlice(business), " "), strings.Join(safeStringSlice(logs), " ")}, " ")), nil
 	})
+	sqlite.MustRegisterDeterministicScalarFunction("oncall_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		text, _ := args[0].(string)
+		return strings.ToLower(text), nil
+	})
 }
 
 type caseFilter struct {

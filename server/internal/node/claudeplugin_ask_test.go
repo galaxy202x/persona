@@ -131,7 +131,7 @@ func TestNodeLeavesPluginAskWhenUnsure(t *testing.T) {
 		},
 		"on Claude's agents list": func(_ *testing.T, n *Node, _ *fakeHC, _ *fakeAskKeeper, _ string) (string, string) {
 			n.mu.Lock()
-			n.onAgentsList = map[string]bool{sidA: true}
+			setAgentsListMarkerLocked(n, sidA, true)
 			n.mu.Unlock()
 			return sidA, theAsk()
 		},
@@ -153,9 +153,9 @@ func TestNodeLeavesPluginAskWhenUnsure(t *testing.T) {
 		},
 		"a terminal the node does not read": func(_ *testing.T, n *Node, _ *fakeHC, _ *fakeAskKeeper, _ string) (string, string) {
 			n.mu.Lock()
-			a := n.agents[sidA]
+			a := n.panes.Agent(sidA)
 			a.PaneID = "tmux:%3"
-			n.agents[sidA] = a
+			seedLiveAgentLocked(n, sidA, a)
 			n.mu.Unlock()
 			return sidA, theAsk()
 		},
@@ -223,7 +223,7 @@ func TestAnswersPluginAskFor(t *testing.T) {
 		t.Fatal("the serving node's session")
 	}
 	n.mu.Lock()
-	n.onAgentsList = map[string]bool{sidA: true}
+	setAgentsListMarkerLocked(n, sidA, true)
 	n.mu.Unlock()
 	if answersPluginAsk(4242) {
 		t.Fatal("a session on Claude's agents list, which the node does not answer in")

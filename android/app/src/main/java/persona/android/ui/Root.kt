@@ -227,6 +227,17 @@ private fun PersonaRootContent(
                         val displayedAssistant by displayed.assistant.assistant.collectAsStateWithLifecycle()
                         CompositionLocalProvider(
                             LocalConnectionDetails provides connectionDetails,
+                            persona.feature.agents.LocalAgentHighlights provides remember(
+                                displayed, displayedAssistant.managerId, displayedAssistant.agentsHighlightsEnabled,
+                            ) {
+                                displayed.assistantManagement?.takeIf { displayedAssistant.agentsHighlightsEnabled }?.let { api ->
+                                    val manager = displayedAssistant.managerId
+                                    val scoped = api.forManager(manager)
+                                    persona.feature.agents.AgentHighlightsSource(
+                                        "${displayed.identity}:$manager", manager, scoped::agentHighlights,
+                                    )
+                                }
+                            },
                             persona.core.designsystem.LocalPersonaDesign provides if (demo) persona.core.designsystem.PersonaDesign.Default else persona.core.designsystem.LocalPersonaDesign.current,
                             persona.core.designsystem.LocalPersonaPack provides if (demo) null else persona.core.designsystem.LocalPersonaPack.current,
                             persona.core.designsystem.LocalPersonaName provides if (demo) "Persona" else persona.core.designsystem.LocalPersonaName.current,

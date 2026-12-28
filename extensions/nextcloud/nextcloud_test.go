@@ -98,7 +98,9 @@ func TestManifestAndURL(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "nextcloud" || len(m.Secrets) != 2 || len(m.Contributes.Connectors[0].ConfirmAlways) != 1 || !slices.Equal(m.Permissions.Network, []string{"config:instance_url"}) {
+	if m.ID != "nextcloud" || len(m.Secrets) != 2 || len(m.Contributes.Connectors[0].ConfirmAlways) != 1 ||
+		string(m.Contributes.Connectors[0].ConfirmAlways[0]) != "nextcloud_create_note" ||
+		len(actionTools) != 1 || actionTools[0].Name != "nextcloud_create_note" || !slices.Equal(m.Permissions.Network, []string{"config:instance_url"}) {
 		t.Fatalf("%+v", m)
 	}
 	for _, raw := range []string{"https://cloud.example.com", "http://127.0.0.1:8080/"} {

@@ -213,7 +213,6 @@ class HttpMachinePersonaSessionFilterTest {
                         hubClient.client.newCall(Request.Builder().url(baseUrl.hubUrl(path)).method(method, body).build()).execute()
                     },
                     available = flowOf(true),
-                    legacy = false,
                 )
                 try {
                     for (lang in listOf(AppLanguage.En, AppLanguage.ZhHans, AppLanguage.Ja)) {

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // The Feishu AppLink opens a tab in the desktop client's left navigation (Feishu 7.5+).
@@ -33,6 +35,75 @@ func hasControlChar(s string) bool {
 	return false
 }
 
+func sanitizeBadBase(raw string) string {
+	raw = strings.ToValidUTF8(raw, "\uFFFD")
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, redactURLToken(cur.String()))
+			cur.Reset()
+		}
+	}
+	for _, r := range raw {
+		if r <= 0x20 || r == 0x7f {
+			flush()
+			continue
+		}
+		cur.WriteRune(r)
+	}
+	flush()
+	return clip(strings.Join(tokens, " "), 80)
+}
+
+func redactURLToken(tok string) string {
+	suffix := ""
+	if idx := strings.IndexAny(tok, "?#"); idx >= 0 {
+		suffix = string(tok[idx]) + "[REDACTED]"
+		tok = tok[:idx]
+	}
+	authStart := 0
+	if schemeIdx := strings.Index(tok, "://"); schemeIdx >= 0 {
+		authStart = schemeIdx + 3
+	}
+	authEnd := len(tok)
+	if slashIdx := strings.IndexAny(tok[authStart:], "/\\"); slashIdx >= 0 {
+		authEnd = authStart + slashIdx
+	}
+	if at := strings.LastIndexByte(tok[authStart:authEnd], '@'); at >= 0 {
+		tok = tok[:authStart] + "[REDACTED]" + tok[authStart+at:]
+	}
+	return tok + suffix
+}
+
+func validOptionalHostPort(u *url.URL) bool {
+	if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	port := u.Port()
+	if port == "" {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func validBasePath(u *url.URL) bool {
+	if u.Path == "" {
+		return true
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		if seg == ".." {
+			return false
+		}
+		unesc, err := url.PathUnescape(seg)
+		if err != nil || unesc == ".." || strings.ContainsAny(unesc, "/\\") || hasControlChar(unesc) {
+			return false
+		}
+	}
+	return true
+}
+
 // normalizeBase is the hub address without its trailing slash, or why it cannot be one. A path already in the
 // address (a hub behind a prefix) is kept; only a trailing slash is dropped so the path below joins cleanly.
 func normalizeBase(raw string) (string, error) {
@@ -40,24 +111,29 @@ func normalizeBase(raw string) (string, error) {
 	if raw == "" {
 		return "", errNoHubURL
 	}
-	if hasControlChar(raw) {
-		return "", &badBaseURLError{raw: clip(raw, 80)}
+	if hasControlChar(raw) || strings.ContainsAny(raw, " \t\\") || !utf8.ValidString(raw) {
+		return "", &badBaseURLError{raw: sanitizeBadBase(raw)}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil ||
 		u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, "?#") {
-		return "", &badBaseURLError{raw: clip(raw, 80)}
+		return "", &badBaseURLError{raw: sanitizeBadBase(raw)}
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", &badBaseURLError{raw: clip(raw, 80)}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", &badBaseURLError{raw: sanitizeBadBase(raw)}
 	}
-	return strings.TrimRight(raw, "/"), nil
+	if !validOptionalHostPort(u) || !validBasePath(u) {
+		return "", &badBaseURLError{raw: sanitizeBadBase(raw)}
+	}
+	u.Scheme = scheme
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 // validPath says whether p is a same-site relative path: it starts with one /, is not a full or scheme-relative URL,
 // and has no .. segment. Query and hash are kept as they are (a .. there is not a path step).
 func validPath(p string) bool {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.Contains(p, "://") ||
+	if !utf8.ValidString(p) || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.Contains(p, "://") ||
 		strings.Contains(p, "\\") || hasControlChar(p) {
 		return false
 	}
@@ -68,7 +144,7 @@ func validPath(p string) bool {
 			return false
 		}
 		unesc, err := url.PathUnescape(seg)
-		if err != nil || unesc == ".." || strings.ContainsAny(unesc, "/\\") {
+		if err != nil || unesc == ".." || strings.ContainsAny(unesc, "/\\") || hasControlChar(unesc) {
 			return false
 		}
 	}
@@ -78,7 +154,7 @@ func validPath(p string) bool {
 // buildLink is the Feishu applink for path (a same-site relative path) on the hub's address; target is the page it
 // opens.
 func (a *app) buildLink(path string) (link, target string, err error) {
-	hubURL, _ := a.snapshot()
+	hubURL, _, _ := a.snapshot()
 	return buildLinkFor(hubURL, path)
 }
 

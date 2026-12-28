@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,4 +285,187 @@ func TestPermissionTierSyncsOrchestrationToolAndCursorOnLegacyAndBatchWrites(t *
 	if !conflictRes.IsError {
 		t.Fatalf("expected conflicting batch with permission_tier + orchestration_policy to fail, got %q", toolText(conflictRes))
 	}
+}
+
+// Regression: upgraded profiles that only persisted legacy default_permission_mode="bypassPermissions"
+// with empty permission_tier and empty/guided orchestration_policy must not misreport active Full access
+// or silently short-circuit persona_settings set assistant.permission_tier="bypassPermissions" as unchanged,
+// and setting assistant.orchestration_policy="autonomous" must also populate permission_tier and derived fields.
+func TestLegacyBypassModeUpgradeReconciliation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	approveTool := func(t *testing.T, s *assistant.Service, hub *permissionSettingsHub, args string, wantClass proto.DecisionClass) proto.ToolResult {
+		t.Helper()
+		done := make(chan proto.ToolResult, 1)
+		go func() {
+			done <- s.Tool(ctx, assistant.ToolCall{
+				Name:      "persona_settings",
+				MachineID: "server",
+				SessionID: "main-1",
+				Arguments: json.RawMessage(args),
+			})
+		}()
+		select {
+		case card := <-hub.cards:
+			if wantClass != "" && card.DecisionClass != wantClass {
+				t.Fatalf("card.DecisionClass = %q, want %q", card.DecisionClass, wantClass)
+			}
+			yes := true
+			raw, _ := json.Marshal(proto.Resolution{Allow: &yes})
+			if _, err := s.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+				t.Fatalf("approve card: %v", err)
+			}
+		case res := <-done:
+			t.Fatalf("expected owner confirmation card for %s, got immediate result err=%v %q", args, res.IsError, toolText(res))
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for card on %s", args)
+		}
+		res := <-done
+		if res.IsError {
+			t.Fatalf("tool %s failed: %s", args, toolText(res))
+		}
+		return res
+	}
+
+	t.Run("set_permission_tier_bypassPermissions_persists_and_enables_autonomous", func(t *testing.T) {
+		st := &platformtest.MemStore{}
+		if err := st.PutSetting(ctx, settings.ProfileKey, assistant.Settings{
+			DefaultPermissionMode: proto.ModeBypass,
+			// PermissionTier == "" and OrchestrationPolicy == "" (pre-unification legacy state)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hub := newPermissionSettingsHub()
+		s := newPermissionManager(t, hub, st, "assistant")
+
+		// Must not falsely claim Full access while orchestration_policy is still guided.
+		w := assistantHTTPRequest(t, s, http.MethodGet, "/api/v1/assistant", "assistant", "full", "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/assistant = %d %s", w.Code, w.Body.String())
+		}
+		var before struct {
+			PermissionTier                string `json:"permission_tier"`
+			PermissionTierExplicit        bool   `json:"permission_tier_explicit"`
+			OrchestrationPolicy           string `json:"orchestration_policy"`
+			AutoApproveReversibleSettings bool   `json:"auto_approve_reversible_settings"`
+			ParkWatchAutoApprove          bool   `json:"park_watch_auto_approve"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &before); err != nil {
+			t.Fatal(err)
+		}
+		if before.PermissionTier != proto.ModeDefault || before.PermissionTierExplicit || before.OrchestrationPolicy != settings.OrchestrationGuided {
+			t.Fatalf("legacy pre-reconcile view = %+v, want default/explicit=false/guided", before)
+		}
+
+		// Setting permission_tier=bypassPermissions must raise an owner confirmation card (DecisionInPerson)
+		// and persist all derived fields rather than returning "unchanged".
+		approveTool(t, s, hub, `{"action":"set","key":"assistant.permission_tier","value":"bypassPermissions"}`, proto.DecisionInPerson)
+
+		var saved assistant.Settings
+		if found, err := st.Setting(ctx, settings.ProfileKey, &saved); err != nil || !found {
+			t.Fatalf("read stored settings: found=%v err=%v", found, err)
+		}
+		if saved.PermissionTier != proto.ModeBypass || saved.DefaultPermissionMode != proto.ModeBypass ||
+			saved.OrchestrationPolicy != settings.OrchestrationAutonomous ||
+			saved.AutoApproveReversibleSettings == nil || !*saved.AutoApproveReversibleSettings ||
+			saved.ParkWatchAutoApprove == nil || !*saved.ParkWatchAutoApprove {
+			t.Fatalf("stored settings after permission_tier=bypassPermissions = %+v", saved)
+		}
+	})
+
+	t.Run("set_orchestration_policy_autonomous_with_empty_tier_populates_tier_and_effects", func(t *testing.T) {
+		st := &platformtest.MemStore{}
+		if err := st.PutSetting(ctx, settings.ProfileKey, assistant.Settings{
+			DefaultPermissionMode: proto.ModeBypass,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hub := newPermissionSettingsHub()
+		s := newPermissionManager(t, hub, st, "assistant")
+
+		approveTool(t, s, hub, `{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`, proto.DecisionInPerson)
+
+		var saved assistant.Settings
+		if found, err := st.Setting(ctx, settings.ProfileKey, &saved); err != nil || !found {
+			t.Fatalf("read stored settings: found=%v err=%v", found, err)
+		}
+		if saved.PermissionTier != proto.ModeBypass || saved.DefaultPermissionMode != proto.ModeBypass ||
+			saved.OrchestrationPolicy != settings.OrchestrationAutonomous ||
+			saved.AutoApproveReversibleSettings == nil || !*saved.AutoApproveReversibleSettings ||
+			saved.ParkWatchAutoApprove == nil || !*saved.ParkWatchAutoApprove {
+			t.Fatalf("stored settings after orchestration_policy=autonomous = %+v", saved)
+		}
+	})
+
+	t.Run("legacy_autonomous_without_explicit_tier_re_saving_bypassPermissions_persists_not_unchanged", func(t *testing.T) {
+		st := &platformtest.MemStore{}
+		if err := st.PutSetting(ctx, settings.ProfileKey, assistant.Settings{
+			OrchestrationPolicy: settings.OrchestrationAutonomous,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hub := newPermissionSettingsHub()
+		s := newPermissionManager(t, hub, st, "assistant")
+
+		// Even though resolved tier is already bypassPermissions (from legacy orchestration_policy=autonomous),
+		// permission_tier is not explicitly persisted and derived flags are missing, so setting bypassPermissions
+		// must NOT short-circuit as unchanged and must persist all derived fields after owner confirmation.
+		approveTool(t, s, hub, `{"action":"set","key":"assistant.permission_tier","value":"bypassPermissions"}`, proto.DecisionInPerson)
+
+		var saved assistant.Settings
+		if found, err := st.Setting(ctx, settings.ProfileKey, &saved); err != nil || !found {
+			t.Fatalf("read stored settings: found=%v err=%v", found, err)
+		}
+		if saved.PermissionTier != proto.ModeBypass || saved.DefaultPermissionMode != proto.ModeBypass ||
+			saved.OrchestrationPolicy != settings.OrchestrationAutonomous ||
+			saved.AutoApproveReversibleSettings == nil || !*saved.AutoApproveReversibleSettings ||
+			saved.ParkWatchAutoApprove == nil || !*saved.ParkWatchAutoApprove {
+			t.Fatalf("stored settings after re-saving bypassPermissions = %+v", saved)
+		}
+	})
+
+	t.Run("explicit_tier_with_drifted_raw_default_mode_and_orchestration_policy_persists_not_unchanged", func(t *testing.T) {
+		yes := true
+		st := &platformtest.MemStore{}
+		// Simulate persisted drift where explicit PermissionTier is bypassPermissions and boolean flags match,
+		// while raw stored DefaultPermissionMode ("default") and OrchestrationPolicy ("guided") drifted.
+		// Service.settings(ctx) projects DefaultPermissionMode and OrchestrationPolicy from PermissionTier,
+		// so setPermissionTier must check unprojected stored settings rather than falsely reporting unchanged.
+		if err := st.PutSetting(ctx, settings.ProfileKey, assistant.Settings{
+			PermissionTier:                proto.ModeBypass,
+			DefaultPermissionMode:         proto.ModeDefault,
+			OrchestrationPolicy:           settings.OrchestrationGuided,
+			AutoApproveReversibleSettings: &yes,
+			ParkWatchAutoApprove:          &yes,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hub := newPermissionSettingsHub()
+		s := newPermissionManager(t, hub, st, "assistant")
+
+		approveTool(t, s, hub, `{"action":"set","key":"assistant.permission_tier","value":"bypassPermissions"}`, proto.DecisionInPerson)
+
+		var saved assistant.Settings
+		if found, err := st.Setting(ctx, settings.ProfileKey, &saved); err != nil || !found {
+			t.Fatalf("read stored settings: found=%v err=%v", found, err)
+		}
+		if saved.PermissionTier != proto.ModeBypass || saved.DefaultPermissionMode != proto.ModeBypass ||
+			saved.OrchestrationPolicy != settings.OrchestrationAutonomous ||
+			saved.AutoApproveReversibleSettings == nil || !*saved.AutoApproveReversibleSettings ||
+			saved.ParkWatchAutoApprove == nil || !*saved.ParkWatchAutoApprove {
+			t.Fatalf("stored settings after reconciling drifted raw tier fields = %+v", saved)
+		}
+
+		// Once persisted fields are in sync, re-saving the same tier is a true unchanged no-op without a card.
+		res := s.Tool(ctx, assistant.ToolCall{
+			Name:      "persona_settings",
+			MachineID: "server",
+			SessionID: "main-1",
+			Arguments: json.RawMessage(`{"action":"set","key":"assistant.permission_tier","value":"bypassPermissions"}`),
+		})
+		if res.IsError || !strings.Contains(toolText(res), "unchanged") {
+			t.Fatalf("expected unchanged after sync, got isError=%v %q", res.IsError, toolText(res))
+		}
+	})
 }

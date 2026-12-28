@@ -23,8 +23,8 @@ registerHooks({
     return next(specifier, context);
   },
   load(url, context, next) {
-    if (url.endsWith('.ts')) {
-      const source = readFileSync(new URL(url), 'utf8');
+    if (url.endsWith('.ts') || url.endsWith('.ets')) {
+      const source = readFileSync(new URL(url), 'utf8').replace(/@ObservedV2\s*|@Trace\s+/g, '');
       const stripped = stripTypeScriptTypes(source, { mode: 'transform' });
       return { format: 'module', source: stripped, shortCircuit: true };
     }
@@ -226,6 +226,18 @@ test('RemovalRules enforces hub protection, link switch guard, conversation guar
   assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
     conversationId: 'c3-pin', kind: 'conversation', machineId: 'mac-1', isPinned: false, state: 'idle'
   }), true);
+  assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
+    conversationId: 'c3-group', kind: 'conversation', machineId: 'mac-1', isGrouped: true, state: 'idle'
+  }), false);
+  assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
+    conversationId: 'c3-group', kind: 'conversation', machineId: 'mac-1', isGrouped: false, state: 'idle'
+  }), true);
+  assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
+    conversationId: 'c3-group-archived', kind: 'conversation', machineId: 'mac-1', isGrouped: true, archived: true, state: 'idle'
+  }), true);
+  assert.equal(removalRules.canDeleteAssistantConversation(['assistant_conversation_delete'], {
+    conversationId: 'c3-group-archived-pinned', kind: 'conversation', machineId: 'mac-1', isGrouped: true, isPinned: true, archived: true, state: 'idle'
+  }), false);
   assert.deepEqual(removalRules.mapRemovalError({ status: 400, code: 'conversation_protected' }, 'conversation'), {
     code: 'conversation_protected',
     messageKey: 'conversation_delete_protected',
@@ -584,7 +596,7 @@ test('WebPublish rejects query/fragment, userinfo, out-of-range port, non-loopba
 // 6. UI, Wiring, Line Budget, Design Tokens & 4-Locale Parity Guards
 // ============================================================================
 
-test('Wave 40D UI integration guards, Index.ets < 7450 line budget, zero hex/JSON.stringify ForEach, and 4-locale parity', () => {
+test('Wave 40D UI integration guards, Index.ets < 7450 line budget, zero hex/JSON.stringify ForEach, and 4-locale parity', async () => {
   const indexSrc = readEts('pages/Index.ets');
   const indexLines = indexSrc.split('\n').length;
   assert.ok(indexLines < 7450, `Index.ets expected < 7450 lines, got ${indexLines}`);
@@ -615,6 +627,51 @@ test('Wave 40D UI integration guards, Index.ets < 7450 line budget, zero hex/JSO
   assert.doesNotMatch(deviceSrc, /voiceCallsOffer/);
   assert.doesNotMatch(deviceSrc, /speech_setup_button/);
   assert.doesNotMatch(indexSrc + '\n' + indexHelpers, /openSpeechSetup|voiceCallsOffer/);
+
+  // Execute RemovalActions.canDeleteConversationRecord directly to verify archived rows with group tags are deletable.
+  const removalSrc = readEts('components/RemovalActions.ets');
+  const wireMod = await import(new URL('models/Wire.ets', etsRoot).href);
+  const pinsMod = await import(new URL('core/ConversationPins.ts', etsRoot).href);
+  const fnMatch = removalSrc.match(/^export function canDeleteConversationRecord\([\s\S]*?^\}/m);
+  assert.ok(fnMatch, 'canDeleteConversationRecord must exist in RemovalActions.ets');
+  const canDeleteConversationRecord = new Function(
+    'Wire',
+    'canDeleteAssistantConversation',
+    'isDeletedConversation',
+    'effectiveConversationPins',
+    'isConversationGrouped',
+    'matchesConversationPin',
+    'return ' + stripTypeScriptTypes(fnMatch[0].replace(/^export /, ''))
+  )(
+    wireMod.Wire,
+    removalRules.canDeleteAssistantConversation,
+    removalRules.isDeletedConversation,
+    pinsMod.effectiveConversationPins,
+    pinsMod.isConversationGrouped,
+    pinsMod.matchesConversationPin
+  );
+  const owner = {
+    demo: false,
+    features: ['assistant_conversation_delete'],
+    mainId: 'main-chat',
+    mainMachineId: 'mac-1',
+    sidebarConfig: JSON.stringify({
+      main: 'main-chat',
+      main_machine_id: 'mac-1',
+      background_supervisor: 'bg-sup',
+      leaders: [],
+      pinned_conversations: [],
+      conversation_groups: [{ tag: 'Work', color: 'blue' }]
+    })
+  };
+  const activeGrouped = wireMod.ResourceRow.from({
+    session_id: 'c-grouped-open', machine_id: 'mac-1', title: 'Open grouped', state: 'idle', tags: ['Work'], archived: false
+  }, 'conversation');
+  const archivedGrouped = wireMod.ResourceRow.from({
+    session_id: 'c-grouped-archived', machine_id: 'mac-1', title: 'Archived grouped', state: 'idle', tags: ['Work'], archived: true
+  }, 'conversation');
+  assert.equal(canDeleteConversationRecord(owner, activeGrouped), false, 'active grouped chat stays delete-protected');
+  assert.equal(canDeleteConversationRecord(owner, archivedGrouped), true, 'archived chat with stored group tag can be deleted');
 
   // Zero hex literals and zero JSON.stringify inside ForEach keys in all Wave 40D new/modified UI files
   const guardedFiles = [

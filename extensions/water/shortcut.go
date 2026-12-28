@@ -38,6 +38,9 @@ func logDrink(s *state, now time.Time, ml int) {
 }
 
 func (a *app) shortcut(_ context.Context, r *ext.ShortcutRequest) (*wire.ShortcutResult, error) {
+	if r == nil {
+		return nil, fmt.Errorf("missing shortcut request")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()

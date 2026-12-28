@@ -467,9 +467,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	// The extensions, connectors and bots (internal/extmgr): the data directory here, its own sections in manager.json
 	// (as moveConfig read and checked them) and its own secret.key.
 	ext := peers.NewExtensions(extmgr.Options{Modules: moduleswitch.Off(modulesOff...), Dir: home, ConfigFile: o.ConfigFile, Config: o.ExtConfig, SecretKey: o.SecretKey,
-		// Composition root wires the concrete visitor-DM component behind the
-		// neutral extmgr/guestdm port; the manager root never imports larkxdm.
-		GuestDM:              &larkxdm.Service{},
+		// The larkx component assembles its own channel policy behind the neutral guestdm port.
+		GuestDM:              larkxdm.NewService(),
 		ScopedReview:         svc.sessionReviews.scoped,
 		BuiltinBootstraps:    settings.BuiltinBootstraps(reviews.WeeklyBootstrap(svc.location(ctx))),
 		BuiltinModuleAliases: settings.BuiltinModuleAliases(),

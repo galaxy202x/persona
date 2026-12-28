@@ -12,6 +12,7 @@
   "guide.long_connection": "API 設定で接続方式に長期接続を選び、ロボットの BotID と Secret を取得します。",
   "login.bot_id_label": "BotID",
   "login.bot_id_placeholder": "スマートロボットの BotID",
+  "login.canceled": "サインアウトしたため、この接続はキャンセルされました。もう一度バインドしてください。",
   "login.creds_hint": "WeCom の管理コンソールで API モードのスマートロボットを作成し、接続方式に長期接続を選んで、BotID と Secret をコピーしてください。1 つのロボットの長期接続を保てるのは同時に 1 つのプログラムだけです。",
   "login.creds_missing": "BotID と Secret の両方を入力してください",
   "login.creds_refused": "WeCom がこの認証情報を受け付けませんでした：{error}",

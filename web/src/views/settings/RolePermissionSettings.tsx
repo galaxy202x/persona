@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { agentApprovalModeTitle, ROLE_PERMISSIONS_ANCHOR } from "../../lib/agent-permission-copy";
 import { ApiError, errorText, getToken } from "../../lib/api";
@@ -33,20 +33,81 @@ export function RolePermissionSettings({ manager, owner, providers, isCurrent, d
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
-  const token = useRef(getToken()).current;
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const readSeqRef = useRef(0);
+  const readAbortRef = useRef<AbortController | null>(null);
+  const busyRef = useRef(false);
+  const tokenRef = useRef(getToken());
+  const isCurrentRef = useRef(isCurrent);
+
+  useLayoutEffect(() => {
+    isCurrentRef.current = isCurrent;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      readSeqRef.current += 1;
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    readSeqRef.current += 1;
+    readAbortRef.current?.abort();
+    readAbortRef.current = null;
+    busyRef.current = false;
+    tokenRef.current = getToken();
+    setCatalog(null);
+    setError("");
+    setSelected(undefined);
+    setDraft("");
+    setBusy(false);
+    return () => {
+      scopeEpochRef.current += 1;
+      readSeqRef.current += 1;
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+      busyRef.current = false;
+    };
+  }, [manager, owner]);
+
+  const scopeActive = (epoch: number) =>
+    mountedRef.current && scopeEpochRef.current === epoch && isCurrentRef.current();
 
   useEffect(() => {
+    const epoch = scopeEpochRef.current;
+    const seq = ++readSeqRef.current;
+    readAbortRef.current?.abort();
     const stop = new AbortController();
-    const current = () => isCurrent() && !stop.signal.aborted;
-    void modelRoles(manager, { signal: stop.signal, token, tokenOwner: owner, isAuthContextCurrent: current, dedupe: false })
+    readAbortRef.current = stop;
+    const activeRead = () => scopeActive(epoch) && readSeqRef.current === seq && !stop.signal.aborted;
+    void modelRoles(manager, {
+      signal: stop.signal,
+      token: tokenRef.current,
+      tokenOwner: owner,
+      isAuthContextCurrent: activeRead,
+      dedupe: false,
+    })
       .then((data) => {
-        if (!current()) return;
+        if (!activeRead()) return;
         setCatalog(data);
         setError("");
       })
-      .catch((reason: unknown) => { if (current()) setError(errorText(reason)); });
-    return () => stop.abort();
-  }, [manager, owner, retry, token]);
+      .catch((reason: unknown) => {
+        if (activeRead()) setError(errorText(reason));
+      });
+    return () => {
+      stop.abort();
+      if (readAbortRef.current === stop) readAbortRef.current = null;
+    };
+  }, [manager, owner, retry]);
 
   const entries = Object.entries(catalog?.roles ?? {}).filter(([id, role]) =>
     modelRoleKind(id, role) === "worker" && !role.inherited,
@@ -60,7 +121,14 @@ export function RolePermissionSettings({ manager, owner, providers, isCurrent, d
   if (!entries.length && !error) return null;
 
   const save = async (entry = target, mode = draft) => {
-    if (!entry || !catalog || busy || !isCurrent()) return;
+    if (!entry || !catalog || busyRef.current || busy || !isCurrentRef.current()) return;
+    const epoch = scopeEpochRef.current;
+    const activeSave = () => scopeActive(epoch);
+    busyRef.current = true;
+    // Supersede any in-flight catalog read so an older GET cannot regress the saved permissions.
+    readSeqRef.current += 1;
+    readAbortRef.current?.abort();
+    readAbortRef.current = null;
     setBusy(true);
     setError("");
     const [id, role] = entry;
@@ -72,13 +140,13 @@ export function RolePermissionSettings({ manager, owner, providers, isCurrent, d
         revision: catalog.revision,
         permission_mode,
         candidates: saved.candidates?.map((candidate, index) => index === 0 ? { ...candidate, permission_mode } : candidate),
-      }, manager, { token, tokenOwner: owner, isAuthContextCurrent: isCurrent });
-      if (!isCurrent()) return;
+      }, manager, { token: tokenRef.current, tokenOwner: owner, isAuthContextCurrent: activeSave });
+      if (!activeSave()) return;
       setCatalog(next);
       setSelected(undefined);
       toast(t("settings-collaborationroles.saved"), "ok");
     } catch (reason) {
-      if (!isCurrent()) return;
+      if (!activeSave()) return;
       setSelected(undefined);
       if (reason instanceof ApiError && reason.status === 409) {
         setRetry((count) => count + 1);
@@ -87,7 +155,10 @@ export function RolePermissionSettings({ manager, owner, providers, isCurrent, d
         setError(errorText(reason));
       }
     } finally {
-      if (isCurrent()) setBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -105,7 +176,7 @@ export function RolePermissionSettings({ manager, owner, providers, isCurrent, d
         return (
           <div key={id} data-role-permission={id}>
             <Row label={role.display_name || id} hint={id === catalog?.effective_default_role ? t("settings-collaborationroles.default_badge") : undefined}
-              onClick={role.readonly ? undefined : () => { setDraft(current); setSelected(id); }} wrapValue>
+              onClick={role.readonly ? undefined : () => { if (busyRef.current || busy) return; setDraft(current); setSelected(id); }} wrapValue>
               {exception && <Pill size="sm" tone={stricter ? "orange" : "outline"} data-role-permission-exception="">{t("settings-agent-permissions.role_exception")}</Pill>}
               <span>{mode}</span>
             </Row>
@@ -120,14 +191,14 @@ export function RolePermissionSettings({ manager, owner, providers, isCurrent, d
       })}
       {error && <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
         <p role="alert" className="text-label text-red">{error}</p>
-        <Button size="sm" tone="quiet" onClick={() => setRetry((count) => count + 1)}>{t("settings-modelconfiguration.retry")}</Button>
+        <Button size="sm" tone="quiet" disabled={busy} onClick={() => { if (!busyRef.current) setRetry((count) => count + 1); }}>{t("settings-modelconfiguration.retry")}</Button>
       </div>}
       {target && <Dialog open title={t("settings-agent-permissions.role_editor_title", { role: target[1].display_name || target[0] })}
-        onClose={() => { if (!busy) setSelected(undefined); }} width={440}
+        onClose={() => { if (!busyRef.current && !busy) setSelected(undefined); }} width={440}
         footer={<>
           <Button tone="quiet" disabled={busy} onClick={() => setSelected(undefined)}>{t("common.cancel")}</Button>
           <span className="flex-1" />
-          <Button tone="primary" busy={busy} disabled={draft === existingMode} onClick={() => void save()}>{t("common.save")}</Button>
+          <Button tone="primary" busy={busy} disabled={busy || draft === existingMode} onClick={() => void save()}>{t("common.save")}</Button>
         </>}>
         <label className="block">
           <span className="mb-1 block text-label text-ink">{t("settings-agent-permissions.title")}</span>

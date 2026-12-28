@@ -113,6 +113,7 @@ struct ComposerRoundButton: View {
     /// Shrinks while pressed (Telegram's send) when Reduce Motion is off.
     var pressScales = false
     var prominent = false
+    var phoneSend = false
     /// The quieter grey circle with the ink's symbol (the dictation bar's cancel and stop), under the ink one.
     var muted = false
     /// Working on it: a spinner in the symbol's place.
@@ -128,6 +129,7 @@ struct ComposerRoundButton: View {
     }
 
     private var fill: Color {
+        if phoneSend && ThemeColor.current == .style && StyleSpec.current.usesGlass { return Palette.systemBlue }
         if prominent { return Theme.accent }
         if muted { return AppStyle.current.usesBeautifulUI ? theme.colors.inset : Theme.Shell.roundMuted }
         return AppStyle.current.usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink
@@ -143,7 +145,8 @@ struct ComposerRoundButton: View {
                 }
             }
                 .foregroundStyle(symbolInk)
-                .scaledFrame(width: Theme.Size.wellL, height: Theme.Size.wellL)
+                .scaledFrame(width: phoneSend ? Theme.Size.wellM : Theme.Size.wellL,
+                             height: phoneSend ? Theme.Size.wellM : Theme.Size.wellL)
                 .background(fill, in: .circle)
                 .tapTargetFrame()
                 .contentShape(.circle)

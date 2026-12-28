@@ -13,10 +13,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/todo/queuedplans"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The admission queue. A start the admission gate refuses because the machine is briefly full (a stale 30-second
@@ -236,35 +238,6 @@ func (s *Service) admissionQueueLoop(ctx context.Context) {
 	}
 }
 
-func (s *Service) setAdmissionDispatching(todoID string, active bool) {
-	if todoID == "" {
-		return
-	}
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	if active {
-		if s.tasks.admissionDispatching == nil {
-			s.tasks.admissionDispatching = map[string]int{}
-		}
-		s.tasks.admissionDispatching[todoID]++
-		return
-	}
-	if n := s.tasks.admissionDispatching[todoID]; n <= 1 {
-		delete(s.tasks.admissionDispatching, todoID)
-	} else {
-		s.tasks.admissionDispatching[todoID] = n - 1
-	}
-}
-
-func (s *Service) isAdmissionDispatching(todoID string) bool {
-	if todoID == "" {
-		return false
-	}
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	return s.tasks.admissionDispatching[todoID] > 0
-}
-
 // admissionQueueClaimRecoverable reports whether a persisted Claimed=true queue entry belongs to an ordinary
 // admission-queue retry (written by retryQueuedStart) rather than a specialized or no-replay queue whose claim
 // must stay untouched across restarts.
@@ -301,7 +274,7 @@ func (s *Service) recoverAdmissionQueueClaimsIn(ctx context.Context, plans []*Ta
 			if pt.TodoID == "" || pt.Error != "" || !admissionQueueClaimRecoverable(pt, q) {
 				continue
 			}
-			if s.isAdmissionDispatching(pt.TodoID) || s.taskStartOnWay(pt.TodoID) {
+			if s.tasks.starts.AdmissionBusy(pt.TodoID) {
 				continue
 			}
 			pt.planID, pt.planIndex = p.ID, i
@@ -477,6 +450,7 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 			return false
 		}
 		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg).withLauncher(cfg, s.models().StartLauncher(ctx, launcher))
+		lim.Workload = placementrank.TaskWorkload(pt.PlacementConstraints)
 		return s.machineViolation(ctx, pt.Machine, lim) == nil
 	case "assistant-tasks.admission_direction_full":
 		if gateOff || direction == "" {
@@ -495,15 +469,17 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 		"assistant-tasks.admission_stale",
 		"assistant-tasks.admission_no_metrics",
 		"assistant-tasks.admission_no_cores",
-		"assistant-tasks.admission_memory_ambiguous":
+		"assistant-tasks.admission_memory_ambiguous",
+		admissionline.ResourceLockBusyKey:
 		if gateOff {
 			return true
 		}
 		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg)
+		lim.Workload = placementrank.TaskWorkload(pt.PlacementConstraints)
 		if pt.PlacementConstraints != nil {
-			lim.Workload = pt.PlacementConstraints.Workload
+			lim.ResourceLock = pt.PlacementConstraints.ResourceLock
 		}
-		return s.machineViolation(ctx, pt.Machine, lim) == nil
+		return s.machineViolation(ctx, pt.Machine, lim) == nil && s.resourceLockViolation(ctx, pt.Machine, lim.ResourceLock) == nil
 	}
 	return false
 }
@@ -530,9 +506,9 @@ func (s *Service) retryQueuedStart(ctx context.Context, p *TaskPlan, i int, pt P
 	prev := *pt.Queue
 	next := prev
 	next.Claimed = true
-	s.setAdmissionDispatching(pt.TodoID, true)
+	pt.startClaim = s.tasks.starts.TrackAdmission(pt.TodoID)
 	if !s.replaceTaskQueue(ctx, pt, &next, queueDispatch) {
-		s.setAdmissionDispatching(pt.TodoID, false)
+		s.tasks.starts.Finish(pt.startClaim, proto.Session{}, false)
 		return
 	}
 	attempted := &atomic.Bool{}
@@ -541,7 +517,6 @@ func (s *Service) retryQueuedStart(ctx context.Context, p *TaskPlan, i int, pt P
 	s.logf("task %s: admission queue: retrying start on %s", pt.TodoID, pt.Machine)
 	// The same kind of start the gate refused: a first start that now fails past the gate is told as one (#8092).
 	s.startPlanTaskAsync(p.ID, p.Conversation, i, pt, next.Retry, func() {
-		defer s.setAdmissionDispatching(pt.TodoID, false)
 		s.releaseOrphanedQueueClaim(pt, prev, attempted.Load())
 	})
 }
@@ -655,13 +630,6 @@ func (s *Service) failQueuedStart(ctx context.Context, p *TaskPlan, i int, pt Pl
 	s.logf("task %s: admission queue: gave up after %d attempt(s) (queue=%s): %s", pt.TodoID, q.Attempt, cmp.Or(q.Key, "admission"), q.Reason)
 }
 
-// taskQueueStore lists recently updated or durably queued plans whose task blobs may hold admission queue records.
-type taskQueueStore interface {
-	TaskPlansQueued(ctx context.Context, since time.Time) ([]db.TaskPlanRow, error)
-}
-
-var _ taskQueueStore = (*db.DB)(nil)
-
 // queueCandidatePlans returns recently updated or durably queued started plans, from the database or the in-memory
 // store, without returning unrelated historical plans. Queue writes refresh updated_at; created_at may be older.
 func (s *Service) queueCandidatePlans(ctx context.Context) []*TaskPlan {
@@ -673,31 +641,7 @@ func (s *Service) queueCandidatePlans(ctx context.Context) []*TaskPlan {
 }
 
 func (s *Service) readQueueCandidatePlans(ctx context.Context) ([]*TaskPlan, error) {
-	st := s.store()
-	if st == nil {
-		s.tasks.mu.Lock()
-		out := make([]*TaskPlan, 0, len(s.tasks.plans))
-		for _, p := range s.tasks.plans {
-			cp := *p
-			cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-			out = append(out, &cp)
-		}
-		s.tasks.mu.Unlock()
-		return out, nil
-	}
-	ev, ok := st.(taskQueueStore)
-	if !ok {
-		return nil, nil
-	}
-	rows, err := ev.TaskPlansQueued(ctx, time.Now().Add(-admissionQueueLookback))
-	if err != nil {
-		return nil, err
-	}
-	plans := make([]*TaskPlan, 0, len(rows))
-	for _, row := range rows {
-		plans = append(plans, planFromRow(row))
-	}
-	return plans, nil
+	return plansFromRows(s.tasks.planBook.Queued(ctx, s.store(), time.Now().Add(-admissionQueueLookback)))
 }
 
 // queuedTodoTasks uses the execution binding, including reused to-dos whose PlanID is empty

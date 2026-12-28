@@ -481,7 +481,7 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 		return fail("pack is not there")
 	}
 	if !assumeRepoLock {
-		repoUnlock := n.checkpointRepoLock(commonDir)
+		repoUnlock := checkpointrewind.Lock(commonDir)
 		defer repoUnlock()
 	}
 	gcLock, err := acquireCheckpointGCLock(commonDir)
@@ -523,7 +523,7 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 	}
 	ref := explicitRef
 	if ref == "" {
-		ref = checkpointRefName(session, turn)
+		ref = checkpointrewind.RefName(session, turn)
 	}
 	keep, err := checkpointrewind.CreateRef(ctx, gitWithEnv, root, ref, commit, checkpointRefTimeout)
 	published = published && !keep
@@ -534,7 +534,7 @@ func (n *Node) captureCheckpointRefLocked(ctx context.Context, cwd, session stri
 		// The prune has its own deadline, not what the capture left of its own.
 		pctx, pcancel := context.WithTimeout(context.WithoutCancel(ctx), checkpointRefTimeout)
 		defer pcancel()
-		if err := n.pruneCheckpointRefs(pctx, root, session, cfg.keep); err != nil {
+		if err := checkpointrewind.Prune(pctx, gitWithEnv, gitWithEnvInput, root, session, cfg.keep); err != nil {
 			n.logf("checkpoint %s: prune: %v", checkpointSessionLabel(session), err)
 		}
 	}
@@ -657,8 +657,6 @@ func acquireCheckpointGCLock(gitDir string) (func(), error) {
 	return nil, fmt.Errorf("could not acquire the git gc lock")
 }
 
-func (n *Node) checkpointRepoLock(repo string) func() { return checkpointrewind.Lock(repo) }
-
 func checkpointRefs(ctx context.Context, root, session string) ([]checkpointRef, error) {
 	refs, err := checkpointrewind.Refs(ctx, gitWithEnv, root, session)
 	out := make([]checkpointRef, len(refs))
@@ -666,14 +664,6 @@ func checkpointRefs(ctx context.Context, root, session string) ([]checkpointRef,
 		out[i] = checkpointRef{Ref: r.Ref, Hash: r.Hash, Turn: r.Turn}
 	}
 	return out, err
-}
-
-func (n *Node) pruneCheckpointRefs(ctx context.Context, root, session string, keep int) error {
-	return checkpointrewind.Prune(ctx, gitWithEnv, gitWithEnvInput, root, session, keep)
-}
-
-func checkpointRefName(session string, turn int64) string {
-	return checkpointrewind.RefName(session, turn)
 }
 
 func gitWithEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
@@ -709,7 +699,6 @@ func (p rewindPort) SessionCwd(session string) string {
 	}
 	return ""
 }
-func (p rewindPort) Lock(commonDir string) func() { return p.n.checkpointRepoLock(commonDir) }
 func (p rewindPort) Backup(ctx context.Context, cwd, session, ref string) (string, string, error) {
 	backup, err := p.n.captureCheckpointRefLocked(ctx, cwd, session, 0, ref, true)
 	return backup.Ref, backup.Hash, err

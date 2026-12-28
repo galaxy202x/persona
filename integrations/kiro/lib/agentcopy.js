@@ -64,13 +64,14 @@ function notChar(c) {
 }
 
 // A deny pattern matching exactly the commands that do not start with `prefix` (letters case-insensitive).
+// Use [\s\S] instead of . so multi-line commands still match without relying on engine dotAll flags.
 export function notPrefixPattern(prefix) {
   const alts = []
   for (let i = 0; i < prefix.length; i++) {
     const head = [...prefix.slice(0, i)].map((c) => /[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : escapeRe(c)).join('')
-    alts.push(`${head}${notChar(prefix[i])}.*`)
+    alts.push(`${head}${notChar(prefix[i])}[\\s\\S]*`)
   }
-  alts.push(`.{0,${prefix.length - 1}}`)
+  alts.push(`[\\s\\S]{0,${prefix.length - 1}}`)
   return `(?:${alts.join('|')})`
 }
 

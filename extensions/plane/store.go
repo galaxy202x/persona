@@ -61,6 +61,7 @@ type inFlightWrite struct {
 	text     string
 	err      error
 	panicked bool
+	panicVal any
 }
 
 type writeStore struct {
@@ -226,7 +227,7 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key, legacyKey string, f
 		if flight.digest != digest {
 			return "", false, errReceiptMismatch
 		}
-		return waitInFlight(ctx, flight, onWait)
+		return waitInFlight(ctx, flight, onWait, false)
 	}
 	if old, ok := s.entries[id]; ok {
 		s.mu.Unlock()
@@ -257,12 +258,20 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key, legacyKey string, f
 	s.inflight[id] = flight
 	s.mu.Unlock()
 
+	go s.runInFlight(id, pending, flight, fn)
+
+	return waitInFlight(ctx, flight, nil, true)
+}
+
+func (s *writeStore) runInFlight(id string, pending writeReceipt, flight *inFlightWrite, fn func() (string, error)) {
 	completed := false
 	defer func() {
-		if !completed {
+		if r := recover(); r != nil || !completed {
 			s.mu.Lock()
+			s.entries[id] = pending
 			if s.inflight[id] == flight {
 				flight.panicked = true
+				flight.panicVal = r
 				flight.err = errUnknownOutcome
 				delete(s.inflight, id)
 				close(flight.done)
@@ -294,7 +303,7 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key, legacyKey string, f
 			close(flight.done)
 		}
 		completed = true
-		return "", false, outErr
+		return
 	}
 
 	storedText := clipReceiptText(sanitizeInline(resText))
@@ -309,7 +318,7 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key, legacyKey string, f
 			close(flight.done)
 		}
 		completed = true
-		return "", false, outErr
+		return
 	}
 	if s.inflight[id] == flight {
 		flight.text = storedText
@@ -317,16 +326,21 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key, legacyKey string, f
 		close(flight.done)
 	}
 	completed = true
-	return storedText, false, nil
 }
 
-func waitInFlight(ctx context.Context, flight *inFlightWrite, onWait func()) (string, bool, error) {
+func waitInFlight(ctx context.Context, flight *inFlightWrite, onWait func(), isLeader bool) (string, bool, error) {
 	select {
 	case <-flight.done:
-		if flight.panicked || flight.err != nil {
+		if flight.panicked {
+			if isLeader && flight.panicVal != nil {
+				panic(flight.panicVal)
+			}
 			return "", false, flight.err
 		}
-		return flight.text, true, nil
+		if flight.err != nil {
+			return "", false, flight.err
+		}
+		return flight.text, !isLeader, nil
 	default:
 	}
 	if onWait != nil {
@@ -334,10 +348,16 @@ func waitInFlight(ctx context.Context, flight *inFlightWrite, onWait func()) (st
 	}
 	select {
 	case <-flight.done:
-		if flight.panicked || flight.err != nil {
+		if flight.panicked {
+			if isLeader && flight.panicVal != nil {
+				panic(flight.panicVal)
+			}
 			return "", false, flight.err
 		}
-		return flight.text, true, nil
+		if flight.err != nil {
+			return "", false, flight.err
+		}
+		return flight.text, !isLeader, nil
 	case <-ctx.Done():
 		return "", false, ctx.Err()
 	}

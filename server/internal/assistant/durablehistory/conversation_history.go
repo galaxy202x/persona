@@ -280,6 +280,8 @@ type Page struct {
 	Fallback bool `json:"fallback,omitempty"`
 	// TimelineEntries is present only for a negotiated timeline read and is computed before any display folding.
 	TimelineEntries []timelinewire.TimelineEntryMeta `json:"timeline_entries,omitempty"`
+	// TurnOrigin is the authoritative latest-turn user-input summary emitted by newer nodes on latest turns>0 reads.
+	TurnOrigin *proto.TurnOrigin `json:"turn_origin,omitempty"`
 }
 
 func (p Page) endSeq() int {
@@ -395,11 +397,17 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 		}
 		return nil, false, nil
 	}
+	// During grace the fleet can be online before its first inventory. Decide
+	// before probing an apparently archived AGY session: that probe is itself
+	// a live session.items RPC and waits for the very connection we lack.
+	reconnecting := h != nil && method == assistantwire.DeviceSessionItems && !frozenCovered && !histguard.HasFrozenSegment(ctx) &&
+		p.Turns > 0 && p.LazyImages && newestHistoryRead(p) &&
+		s.reconnectGrace != nil && s.reconnectGrace(machine)
 	var c proto.Session
 	var listed bool
 	if h != nil {
 		c, listed = s.host.ListedSession(ctx, machine, p.SessionID)
-		if !listed && s.archivedAgyChanged(ctx, st, h) {
+		if !listed && !reconnecting && s.archivedAgyChanged(ctx, st, h) {
 			return nil, false, nil
 		}
 	}
@@ -460,7 +468,7 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 	fresh := true
 	offline := false
 	if h != nil {
-		offline = s.MachineOffline(ctx, machine)
+		offline = reconnecting || s.MachineOffline(ctx, machine)
 		if listed {
 			fresh = c.Rev > 0 && h.Revision == c.Rev && !s.dirty(searchKey{machine, p.SessionID})
 		}
@@ -475,7 +483,7 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 			copied.TailSeq = &end
 			pageHistory = &copied
 		}
-		if pageHistory.TailSeq != nil {
+		if pageHistory.TailSeq != nil || reconnecting {
 			if page, coveragePartial, payloadIncomplete, ok := s.historyPage(ctx, st, pageHistory, p, fresh || offline, offline && !frozenCovered); ok {
 				if offline && !frozenCovered {
 					page = partialHistoryPage(page)
@@ -582,6 +590,9 @@ func FinalizePage(page Page, p Params) Page {
 		opts := backgroundFoldOptions(page.Items, p).WithPageTailTruncated(tailTruncated)
 		page.TimelineEntries = transcript.TimelineEntries(page.Items, opts)
 	}
+	if p.LazyImages && page.TurnOrigin != nil {
+		page.TurnOrigin = withoutTurnOriginImageData(page.TurnOrigin)
+	}
 	page.Items = finalizeItems(page.Items, p, tailTruncated)
 	return page
 }
@@ -679,6 +690,7 @@ func (c *Component) SharedRead(ctx context.Context, machine string, params map[s
 		return read, err
 	}, func(shared Page) Page {
 		shared.Items = slices.Clone(shared.Items) // folded and stripped per request afterwards
+		shared.TurnOrigin = shared.TurnOrigin.Clone()
 		return shared
 	})
 }
@@ -761,6 +773,7 @@ func (c *Component) MarkChanged(machine, sid string) {
 func partialHistoryPage(page Page) Page {
 	page.Partial = true
 	page.Fallback = true
+	page.TurnOrigin = nil
 	return page
 }
 
@@ -917,6 +930,9 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 	coveragePartial = unknownTail || !logread.Covers(h.Coverage, 0, *h.TailSeq)
 	answer := Page{Items: items, History: h.History, ToSeq: &pageTo,
 		Partial: coveragePartial}
+	if p.Turns > 0 && newest && (p.Before == nil || *p.Before <= 0) && !coveragePartial {
+		answer.TurnOrigin = c.durableTurnOrigin(ctx, st, h, items, from, requestedFrom, len(rows), limit)
+	}
 	if newest {
 		answer.HasMore = &hasMore
 	} else {
@@ -1635,6 +1651,9 @@ func (s *Component) Sweep(ctx context.Context, st PageStore) {
 		machines = s.host.DeviceList(ctx)
 	}
 	for _, machine := range machines {
+		if ctx.Err() != nil || s.history.pressure.Holding(s.historyNow()) {
+			return
+		}
 		if !machine.Online && !machine.Reachable {
 			continue
 		}
@@ -1644,13 +1663,16 @@ func (s *Component) Sweep(ctx context.Context, st PageStore) {
 		}
 		aliases := strings.Join(s.host.PhysicalAliases(machine.ID), "\x00")
 		for _, c := range list {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || s.history.pressure.Holding(s.historyNow()) {
 				return
 			}
 			if !c.Assistant || c.PaneID != "" || c.IsDeleted() || shadowed(machine.ID, c.SessionID) {
 				continue
 			}
 			s.sweepConversation(ctx, st, machine.ID, aliases, c)
+		}
+		if ctx.Err() != nil || s.history.pressure.Holding(s.historyNow()) {
+			return
 		}
 		s.sweepQuiet(ctx, st, machine.ID, aliases, list, &quiet)
 	}

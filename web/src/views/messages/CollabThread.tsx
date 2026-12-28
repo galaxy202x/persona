@@ -171,12 +171,33 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
   const endRef = useRef<HTMLDivElement>(null);
   const lastRead = useRef(0);
   const generation = useRef(0);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const sendingRef = useRef(false);
+  const busyRef = useRef(false);
+
+  const isScopeCurrent = useCallback(
+    (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch,
+    [],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      generation.current += 1;
+      sendingRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const epoch = scopeEpochRef.current;
     const request = ++generation.current;
     try {
       const d = await collabGroup(conversationId);
-      if (request !== generation.current) return;
+      if (!isScopeCurrent(epoch) || request !== generation.current) return;
       setDetail(d);
       setError("");
       const last = d.messages?.at(-1);
@@ -185,15 +206,31 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
         void provider.markRead(conversationId, { position: String(last.position) }, account).catch(() => {});
       }
     } catch (e) {
-      if (request === generation.current) setError(errorText(e));
+      if (isScopeCurrent(epoch) && request === generation.current) setError(errorText(e));
     }
-  }, [conversationId, provider, account, readOnly]);
+  }, [conversationId, provider, account, readOnly, isScopeCurrent]);
 
   useEffect(() => {
-    setDetail(null);
+    scopeEpochRef.current += 1;
+    generation.current += 1;
+    sendingRef.current = false;
+    busyRef.current = false;
+    pendingSend.current = null;
     lastRead.current = 0;
+    setDetail(null);
+    setError("");
+    setDraft("");
+    setSending(false);
+    setBusy("");
+    setLateOpen(false);
+    setRoundtable(null);
     void load();
-    return () => { generation.current++; };
+    return () => {
+      scopeEpochRef.current += 1;
+      generation.current += 1;
+      sendingRef.current = false;
+      busyRef.current = false;
+    };
   }, [load]);
 
   useEffect(() => onHubEvent("hello", (ev) => {
@@ -224,35 +261,52 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || sending || readOnly || !provider.send) return;
+    if (!text || sendingRef.current || readOnly || !provider.send) return;
+    const epoch = scopeEpochRef.current;
+    const targetConversationId = conversationId;
+    const targetAccount = account;
+    const sentDraft = draft;
     // If the receipt was lost, retry the same request with its original id and mentions.
     const outgoing = pendingSend.current?.text === text ? pendingSend.current
       : { client_id: newClientId(), text, mentions: mentionsIn(text, members) };
     pendingSend.current = outgoing;
+    sendingRef.current = true;
     setSending(true);
     try {
-      await provider.send(conversationId, outgoing, account);
+      await provider.send(targetConversationId, outgoing, targetAccount);
+      if (!isScopeCurrent(epoch)) return;
       pendingSend.current = null;
-      setDraft((current) => current === draft ? "" : current);
+      setDraft((current) => current === sentDraft ? "" : current);
       await load();
     } catch (e) {
+      if (!isScopeCurrent(epoch)) return;
       toast(errorText(e));
     } finally {
-      setSending(false);
+      if (scopeEpochRef.current === epoch) {
+        sendingRef.current = false;
+        if (mountedRef.current) setSending(false);
+      }
     }
   };
 
   const control = async (name: string, fn: () => Promise<unknown>) => {
-    if (readOnly || busy) return;
+    if (readOnly || busyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(name);
     try {
       await fn();
+      if (!isScopeCurrent(epoch)) return;
       if (name === "roundtable") setRoundtable(null);
       await load();
     } catch (e) {
+      if (!isScopeCurrent(epoch)) return;
       toast(errorText(e));
     } finally {
-      setBusy("");
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   };
 
@@ -562,13 +616,50 @@ function CollabRow({ message: m, member, members, groupId, onChanged, canWrite, 
   const agentChat: Route | undefined = target && relayedTo === target ? { name: "messages", path: ["agent", target] } : undefined;
   const [note, setNote] = useState<{ kind: CollabAnnotation["kind"]; text: string } | null>(null);
   const [working, setWorking] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const workingRef = useRef(false);
+  const relayingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      workingRef.current = false;
+      relayingRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    epochRef.current += 1;
+    workingRef.current = false;
+    relayingRef.current = false;
+    setWorking("");
+    setRelaying(false);
+    setNote(null);
+    setRelay(null);
+    setRelayedTo(undefined);
+  }, [groupId, m.id]);
   const byAgent = canWrite && Boolean(member && member.kind !== "human" && member.role !== "observer") && m.kind !== "relay_draft" && !m.returned_after_takeover;
   const act = (name: string, fn: () => Promise<unknown>, after?: () => void) => {
+    if (workingRef.current) return;
+    const epoch = epochRef.current;
+    workingRef.current = true;
     setWorking(name);
     fn()
-      .then(() => { after?.(); return onChanged(); })
-      .catch((err) => toast(errorText(err)))
-      .finally(() => setWorking(""));
+      .then(() => {
+        if (!mountedRef.current || epochRef.current !== epoch) return;
+        after?.();
+        return onChanged();
+      })
+      .catch((err) => {
+        if (mountedRef.current && epochRef.current === epoch) toast(errorText(err));
+      })
+      .finally(() => {
+        if (epochRef.current === epoch) {
+          workingRef.current = false;
+          if (mountedRef.current) setWorking("");
+        }
+      });
   };
   if (m.kind === "system") {
     return <div className="py-1 text-center text-submeta text-ink-3">{m.text}</div>;
@@ -667,12 +758,26 @@ function CollabRow({ message: m, member, members, groupId, onChanged, canWrite, 
             className="flex w-full min-w-0 flex-col gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (relaying || !relay.trim()) return;
+              if (relayingRef.current || !relay.trim()) return;
+              const epoch = epochRef.current;
+              relayingRef.current = true;
               setRelaying(true);
               relayCollabDraft(groupId, m.id, relay.trim())
-                .then(() => { setRelayedTo(target); setRelay(null); return onChanged(); })
-                .catch((err) => toast(errorText(err)))
-                .finally(() => setRelaying(false));
+                .then(() => {
+                  if (!mountedRef.current || epochRef.current !== epoch) return;
+                  setRelayedTo(target);
+                  setRelay(null);
+                  return onChanged();
+                })
+                .catch((err) => {
+                  if (mountedRef.current && epochRef.current === epoch) toast(errorText(err));
+                })
+                .finally(() => {
+                  if (epochRef.current === epoch) {
+                    relayingRef.current = false;
+                    if (mountedRef.current) setRelaying(false);
+                  }
+                });
             }}
           >
             <p className="break-all text-submeta text-ink-2">{t("messages.collab_relay_target", { target: relayName })}</p>

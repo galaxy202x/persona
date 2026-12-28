@@ -816,13 +816,13 @@ func (a *agentRunner) startSessionRouteWithOriginState(ctx context.Context, mach
 			Effort    string `json:"effort"`
 		} `json:"session"`
 	}
-	_, err := a.hub.callWithHeaders(ctx, http.MethodPost, "/api/v1/sessions", hubOpHeaders(useOpID), in, &res)
+	_, _, err := a.hub.callWithHeaders(ctx, http.MethodPost, "/api/v1/sessions", hubOpHeaders(useOpID), in, &res)
 	if err != nil && !originState.stripOrigin && sessionStartRejectedOriginFields(err) {
 		originState.stripOrigin = true
 		originState.compatOpID = newHubOpID()
 		delete(in, "origin")
 		delete(in, "origin_ref")
-		_, err = a.hub.callWithHeaders(ctx, http.MethodPost, "/api/v1/sessions", hubOpHeaders(originState.compatOpID), in, &res)
+		_, _, err = a.hub.callWithHeaders(ctx, http.MethodPost, "/api/v1/sessions", hubOpHeaders(originState.compatOpID), in, &res)
 	}
 	if err != nil {
 		return agentStarted{}, err

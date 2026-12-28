@@ -339,4 +339,54 @@ describe("Close tab", () => {
     await act(async () => answer());
     expect(labels()).toEqual(["1shell", "2build"]);
   });
+
+  it("closes an open tab menu and cancels a pending touch long-press when switching computers", async () => {
+    await draw();
+    await rightClick(tab("w9:t1"));
+    expect(menuRows().length).toBeGreaterThan(0);
+    // Computer b reuses the same per-computer terminal ids as computer a.
+    env.mid = "b";
+    await draw();
+    expect(menuRows()).toEqual([]);
+
+    env.fine = false;
+    vi.useFakeTimers();
+    await draw();
+    await act(async () => pointer("pointerdown", tab("w9:t3")));
+    env.mid = "a";
+    await draw();
+    await act(async () => vi.advanceTimersByTime(500));
+    expect(menuRows()).toEqual([]);
+  });
+
+  it("prevents duplicate close prompts for the same tab and cancels stale confirms after switching computers", async () => {
+    let resolveConfirm!: (ok: boolean) => void;
+    fake.confirm.mockImplementation(() => new Promise<boolean>((r) => { resolveConfirm = r; }));
+    await draw();
+    await rightClick(tab("w9:t2"));
+    await choose(t("lib-node-actions.close_tab"));
+    expect(fake.confirm).toHaveBeenCalledTimes(1);
+
+    // Reopening the menu while the confirmation dialog is still pending must not start a second close prompt.
+    await rightClick(tab("w9:t2"));
+    await choose(t("lib-node-actions.close_tab"));
+    expect(fake.confirm).toHaveBeenCalledTimes(1);
+
+    // Switching computers before confirming aborts the stale close instead of mutating machine a.
+    env.mid = "b";
+    await draw();
+    await act(async () => resolveConfirm(true));
+    expect(env.deps.post).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending rename prompt if the page switches computers before submitting", async () => {
+    await draw();
+    await rightClick(tab("w9:t1"));
+    await choose(t("terminal-shellpage.rename_tab"));
+    expect(getAsk()?.kind).toBe("text");
+    env.mid = "b";
+    await draw();
+    await answerName("stale-rename");
+    expect(env.deps.renameTab).not.toHaveBeenCalled();
+  });
 });

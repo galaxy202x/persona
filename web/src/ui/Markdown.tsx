@@ -5,8 +5,9 @@ import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkMath from "remark-math";
 import type { Pluggable, PluggableList } from "unified";
 import { linkRoute, type LinkRoute } from "../lib/links";
-import { clickLink, linkHref, prefetchLink } from "../lib/link-more";
-import { isMachineRef, isWindowsDrivePath, resolveRef, windowsFilePath } from "../lib/files";
+import { activatePendingLink, auxClickLink, clickLink, linkHref, parseConversationScheme, prefetchLink, resolveConversationMatch } from "../lib/link-more";
+import { useResolvedLink } from "../lib/use-link";
+import { isMachineRef, isWindowsDrivePath, resolveRef, windowsFilePath } from "../lib/machine-refs";
 import { linkLine } from "../lib/file-links";
 import { sameManager, useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
@@ -74,6 +75,7 @@ const VirtualReplyMarkdown = lazy(() => import("./VirtualReplyMarkdown"));
 // everything else as react-markdown decides (javascript:, file:, data: and other apps' schemes are dropped).
 export function markdownUrl(url: string): string {
   if (isWindowsDrivePath(url)) return url;
+  if (parseConversationScheme(url)) return url;
   const kind = linkRoute(url).kind;
   return kind === "session" || kind === "app" ? url : defaultUrlTransform(url);
 }
@@ -144,7 +146,8 @@ function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly
     );
   }
   const activeAssistantSid = sourceCtx.assistant ? sourceCtx.sid : undefined;
-  const route = href ? linkRoute(href) : undefined;
+  const convRef = href ? parseConversationScheme(href) : null;
+  const route = href ? (convRef ? { kind: "conversation", ...convRef } as const : linkRoute(href)) : undefined;
   // a conversation, an Agent, or one message of either (?at=): never a file on the chat's computer
   const sessionLink = !detected ? sessionTarget(route) : undefined;
   const path = mid && href && !sessionLink && (!draft || route?.kind === "none") ? resolveRef(cwd ?? "", href) : "";
@@ -225,37 +228,62 @@ function cachedConversation({ sessions, assistant, sessionSummaries }: State, { 
 // Without a title in the cache it says what it opens, never the id: a Persona chat, or a session on that computer
 // (#36373). A link to one message of either says so after the name.
 function CachedSessionLink({ route, ...link }: InlineLinkProps & { route: SessionTarget }) {
-  const name = useStore((s) => {
+  const convRef = link.href ? parseConversationScheme(link.href) : null;
+  const view = useStore((s) => {
+    if (convRef) {
+      const match = resolveConversationMatch(convRef, link.manager, s);
+      if (match.target.kind === "conversation") {
+        const row = match.row ?? cachedConversation(s, match.target, match.target.manager ?? link.manager);
+        const title = row && conversationTitle(row);
+        const name = title && title !== t("assistant-conversations.untitled") && title !== row.session_id ? title : t("ui-markdown.link_conversation");
+        return { kind: match.target.kind, name };
+      }
+      const { mid } = match.target;
+      const name = match.row && !match.row.deleted ? sessionTitle(match.row) : t("ui-markdown.link_session", { machine: s.machines.find((m) => m.id === mid)?.name || mid });
+      return { kind: match.target.kind, name };
+    }
     if (route.kind === "conversation") {
       const row = cachedConversation(s, route, route.manager ?? link.manager);
       const title = row && conversationTitle(row);
-      return title && title !== t("assistant-conversations.untitled") && title !== row.session_id ? title : t("ui-markdown.link_conversation");
+      const name = title && title !== t("assistant-conversations.untitled") && title !== row.session_id ? title : t("ui-markdown.link_conversation");
+      return { kind: route.kind, name };
     }
     const { mid, sid } = route;
     const detail = sessionsOn(s.sessions, mid).find((row) => row.session_id === sid);
     const listed = s.sessionSummaries.find((row) => row.machine_id === mid && row.session_id === sid);
     // The paged list can update while an already opened chat still holds an older complete row.
     const row = detail && (detail.rev ?? 0) >= (listed?.rev ?? 0) ? detail : listed;
-    if (row && !row.deleted) return sessionTitle(row);
-    return t("ui-markdown.link_session", { machine: s.machines.find((m) => m.id === mid)?.name || mid });
+    const name = row && !row.deleted ? sessionTitle(row) : t("ui-markdown.link_session", { machine: s.machines.find((m) => m.id === mid)?.name || mid });
+    return { kind: route.kind, name };
   });
-  const glyph = route.kind === "agent" ? "agent" : "chat";
-  return <InlineLink {...link} glyph={glyph} hover={route.sid}>{route.at ? t("ui-markdown.link_message", { name }) : name}</InlineLink>;
+  const glyph = view.kind === "agent" ? "agent" : "chat";
+  return <InlineLink {...link} glyph={glyph} hover={route.sid}>{route.at ? t("ui-markdown.link_message", { name: view.name }) : view.name}</InlineLink>;
 }
 
 function InlineLink({ href, hover, glyph, manager, children, draft }: InlineLinkProps) {
+  const resolved = useResolvedLink(href, manager);
+  const resolvedHref = resolved?.href;
+  const pending = Boolean(resolved?.pending);
+  const kind = resolved?.kind;
+  const effectiveGlyph = draft ? glyph : kind ? (kind === "agent" ? "agent" : "chat") : glyph;
   const title = textOf(children).trim();
+  const label = title && title !== href ? title : undefined;
   return (
     <a
-      href={href ? linkHref(href) : undefined}
+      href={resolvedHref}
+      role={pending ? "link" : undefined}
+      tabIndex={pending ? 0 : undefined}
       title={hover}
-      className={glyph ? "entity-link" : undefined}
+      className={effectiveGlyph ? "entity-link" : undefined}
       target="_blank"
       rel="noreferrer noopener"
-      onClick={(e) => clickLink(e, href, title && title !== href ? title : undefined, manager)}
+      onClick={(e) => clickLink(e, href, label, manager)}
+      onAuxClick={pending ? (e) => auxClickLink(e, href, label, manager) : undefined}
+      onKeyDown={pending ? (e) => activatePendingLink(e, href, label, manager) : undefined}
       onPointerEnter={draft ? undefined : () => prefetchLink(href, manager)}
+      onFocus={draft || !pending ? undefined : () => prefetchLink(href, manager)}
     >
-      {glyph ? prefixGlyph(children, <Icon name={glyph} className="path-link-glyph" />) : children}
+      {effectiveGlyph ? prefixGlyph(children, <Icon name={effectiveGlyph} className="path-link-glyph" />) : children}
     </a>
   );
 }
@@ -835,8 +863,8 @@ function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"tabl
         data-table-copy
         className={
           canShare
-            ? "pointer-events-none absolute top-0 right-0 flex h-9 items-center justify-end gap-1 rounded-tr-card bg-linear-to-r from-transparent to-inset to-30% pl-3 pr-1.5 opacity-0 transition-opacity duration-150 dark:to-hover [@media(hover:none)]:opacity-100"
-            : "pointer-events-none absolute top-0 right-0 flex h-9 w-9 items-center justify-end rounded-tr-card bg-linear-to-r from-transparent to-inset to-40% pr-1.5 opacity-0 transition-opacity duration-150 dark:to-hover [@media(hover:none)]:opacity-100"
+            ? "pointer-events-none absolute top-0 right-0 flex h-9 items-center justify-end gap-1 rounded-tr-card bg-linear-to-r from-transparent to-inset to-30% pl-3 pr-1.5 opacity-0 transition-opacity duration-150 select-none dark:to-hover [@media(hover:none)]:opacity-100"
+            : "pointer-events-none absolute top-0 right-0 flex h-9 w-9 items-center justify-end rounded-tr-card bg-linear-to-r from-transparent to-inset to-40% pr-1.5 opacity-0 transition-opacity duration-150 select-none dark:to-hover [@media(hover:none)]:opacity-100"
         }
       >
         {canShare && (

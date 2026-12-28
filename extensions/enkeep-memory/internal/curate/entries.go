@@ -191,20 +191,68 @@ func blockedUntrustedAgentAuthority(s *store.State, e *entry.Entry) bool {
 	if allBlockedAgentSessions(s, e) {
 		return true
 	}
-	if !s.EntryIsUntrustedAgentOnly(e) {
+	if e.Origin == entry.Seed && strings.EqualFold(strings.TrimSpace(e.TrustLevel), entry.SeedTrustUserConfirmed) {
+		return false
+	}
+	if e.Facet == entry.Workflow && slices.Contains(e.Flags, entry.FlagWorkflowDirectDemo) {
+		return false
+	}
+
+	// Determine whether any evidence row has non-coding-agent direct backing
+	// (without letting a stale AuthDirectSelfCorrection tag on coding_agent or
+	// legacy S3/S4 short-circuit Persona/Workflow/People/Judgement).
+	hasDirectNonCodingBacking := false
+	for _, ev := range s.EntryEvidence(e) {
+		hint := s.QuoteHint(ev.Ref)
+		p := entry.ResolveEvidenceSessionProvenance(ev, hint)
+		if p.Unverified || p.Managed {
+			continue
+		}
+		if ev.Authority == entry.AuthUserConfirmedSeed {
+			hasDirectNonCodingBacking = true
+			break
+		}
+		isCodingOrLegacyAgent := p.Class == entry.SessionCodingAgent ||
+			(p.Class == "" && (ev.Source == entry.SrcAgent || ev.Source == entry.SrcTools))
+		if isCodingOrLegacyAgent || p.Class.IsUntrusted() {
+			continue
+		}
+		if !entry.IsUntrustedAgentEvidenceWithHint(ev, hint) {
+			hasDirectNonCodingBacking = true
+			break
+		}
+	}
+	if hasDirectNonCodingBacking {
 		return false
 	}
 	if e.Facet == entry.Persona || e.Facet == entry.Workflow || e.Facet == entry.People {
 		return true
 	}
-	// Judgement from coding_agent / legacy S3/S4 requires explicit direct WhoSelf correction evidence.
+	// Judgement from coding_agent / legacy S3/S4 requires verifiable direct WhoSelf
+	// correction evidence (never trusting bare AuthDirectSelfCorrection or empty quotes).
 	for _, ev := range s.EntryEvidence(e) {
 		hint := s.QuoteHint(ev.Ref)
-		if entry.IsExcludedOwnerQuote(ev, hint, entry.ProfileDefault) || ev.SessionClass == entry.SessionMetaDev || hint.SessionClass == entry.SessionMetaDev {
+		p := entry.ResolveEvidenceSessionProvenance(ev, hint)
+		if p.Unverified || p.Managed || p.Class == entry.SessionMetaDev || p.Class == entry.SessionDispatchedTask || p.Class == entry.SessionScheduled {
 			continue
 		}
-		if ev.Who == entry.WhoSelf && (ev.Role == "" || ev.Role == voice.RoleUser) {
-			if ev.Authority == entry.AuthDirectSelfCorrection || strings.EqualFold(e.Type, "correction") || fastCue.MatchString(s.QuoteOf(ev)) {
+		if entry.HasWeakTaskTodoPath(hint.Cwd) || strings.EqualFold(strings.TrimSpace(hint.FirstMsgRelay), "persona_weak") {
+			continue
+		}
+		if ev.Reported || entry.IsNonOwnerOrUnverifiedSpeaker(ev.Speaker) || voice.Automated(ev.Speaker) ||
+			strings.EqualFold(strings.TrimSpace(ev.Era), entry.EraHistory) || ev.Ch == entry.ChannelASR {
+			continue
+		}
+		refLower := strings.ToLower(strings.TrimSpace(ev.Ref))
+		if strings.TrimSpace(ev.Source) == entry.SrcRecording || strings.HasPrefix(refLower, "recordings/") {
+			continue
+		}
+		if ev.Who == entry.WhoSelf && ev.Role == voice.RoleUser {
+			quote := strings.TrimSpace(s.QuoteOf(ev))
+			if quote == "" || isNonDirectCorrectionText("", quote) {
+				continue
+			}
+			if hasVerifiableCorrectionCue(quote, "") {
 				return false
 			}
 		}

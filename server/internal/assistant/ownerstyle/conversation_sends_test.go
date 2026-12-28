@@ -78,7 +78,7 @@ func (h *convSendsHub) MinutesDaysNow() int                                     
 func (h *convSendsHub) RecordingAudioDaysNow() int                                           { return 0 }
 func (h *convSendsHub) RecordingHook(*kb.Engine)                                             {}
 func (h *convSendsHub) RecordingOn() bool                                                    { return false }
-func (h *convSendsHub) RecordingRoutes(func(http.ResponseWriter, *http.Request) *kb.Engine)  {}
+func (h *convSendsHub) RecordingModuleOn() bool                                              { return false }
 func (h *convSendsHub) RecordingTextDaysNow() int                                            { return 0 }
 func (h *convSendsHub) RecordingWait(time.Duration)                                          {}
 func (h *convSendsHub) TranscriptionReadyCached() bool                                       { return false }

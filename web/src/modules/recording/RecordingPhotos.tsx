@@ -53,15 +53,39 @@ export function useRecordingImages(
   current: () => boolean,
 ): PhotoImages {
   const [got, setGot] = useState<{ of: string; urls: Record<number, string | false> }>({ of: recording, urls: {} });
-  const book = useRef<{ of: string; urls: Map<number, string>; started: Set<number>; failed: Set<number>; queue: number[]; running: number; ac: AbortController } | null>(null);
+  const book = useRef<{
+    of: string;
+    urls: Map<number, string>;
+    started: Set<number>;
+    failed: Set<number>;
+    attempts: Map<number, number>;
+    inFlight: Map<number, AbortController>;
+    queue: number[];
+    running: number;
+    ac: AbortController;
+  } | null>(null);
   const request = useRef(auth);
   request.current = auth;
+  const currentRef = useRef(current);
+  currentRef.current = current;
 
-  const fresh = useCallback((of: string) => ({ of, urls: new Map<number, string>(), started: new Set<number>(), failed: new Set<number>(), queue: [] as number[], running: 0, ac: new AbortController() }), []);
+  const fresh = useCallback((of: string) => ({
+    of,
+    urls: new Map<number, string>(),
+    started: new Set<number>(),
+    failed: new Set<number>(),
+    attempts: new Map<number, number>(),
+    inFlight: new Map<number, AbortController>(),
+    queue: [] as number[],
+    running: 0,
+    ac: new AbortController(),
+  }), []);
   const drop = useCallback(() => {
     const b = book.current;
     if (!b) return;
     b.ac.abort();
+    b.inFlight.forEach((c) => c.abort());
+    b.inFlight.clear();
     b.urls.forEach((url) => URL.revokeObjectURL(url));
     book.current = null;
   }, []);
@@ -71,26 +95,33 @@ export function useRecordingImages(
   const pump = useCallback((b: NonNullable<typeof book.current>) => {
     while (b.running < PARALLEL && b.queue.length) {
       const n = b.queue.shift()!;
+      if (!b.started.has(n)) continue;
+      const attempt = (b.attempts.get(n) ?? 0) + 1;
+      b.attempts.set(n, attempt);
+      b.inFlight.get(n)?.abort();
+      const itemAc = new AbortController();
+      b.inFlight.set(n, itemAc);
       b.running++;
-      apiBlob(`/recordings/${enc(b.of)}/${segment}/${n}`, { ...request.current, signal: b.ac.signal })
+      apiBlob(`/recordings/${enc(b.of)}/${segment}/${n}`, { ...request.current, signal: itemAc.signal })
         .then((blob) => {
           // An item a list read no longer has left `started` there: its late answer takes nothing (nor a second answer).
-          if (book.current !== b || !b.started.has(n) || b.urls.has(n) || !current()) return;
+          if (book.current !== b || b.ac.signal.aborted || itemAc.signal.aborted || b.attempts.get(n) !== attempt || !b.started.has(n) || b.urls.has(n) || !currentRef.current()) return;
           const url = URL.createObjectURL(blob);
           b.urls.set(n, url);
           setGot((prev) => ({ of: b.of, urls: { ...(prev.of === b.of ? prev.urls : {}), [n]: url } }));
         })
         .catch(() => {
-          if (book.current !== b || b.ac.signal.aborted || !b.started.has(n) || !current()) return;
+          if (book.current !== b || b.ac.signal.aborted || itemAc.signal.aborted || b.attempts.get(n) !== attempt || !b.started.has(n) || b.urls.has(n) || !currentRef.current()) return;
           b.failed.add(n);
           setGot((prev) => ({ of: b.of, urls: { ...(prev.of === b.of ? prev.urls : {}), [n]: false } }));
         })
         .finally(() => {
+          if (b.inFlight.get(n) === itemAc) b.inFlight.delete(n);
           b.running--;
           if (book.current === b) pump(b);
         });
     }
-  }, [current, segment]);
+  }, [segment]);
 
   const want = useCallback((n: number) => {
     if (book.current?.of !== recording) {
@@ -117,10 +148,22 @@ export function useRecordingImages(
       b.urls.delete(n);
       gone.push(n);
     });
-    const retry = [...b.failed].filter((n) => listed.has(n));
+    const retry: number[] = [];
+    b.failed.forEach((n) => {
+      if (listed.has(n)) retry.push(n);
+      else gone.push(n);
+    });
     b.failed.clear();
-    for (const n of b.started) if (!listed.has(n)) b.started.delete(n);
-    b.queue = [...b.queue.filter((n) => listed.has(n)), ...retry];
+    for (const n of b.started) {
+      if (!listed.has(n)) {
+        b.started.delete(n);
+        b.attempts.set(n, (b.attempts.get(n) ?? 0) + 1);
+        b.inFlight.get(n)?.abort();
+        b.inFlight.delete(n);
+      }
+    }
+    const kept = b.queue.filter((n) => listed.has(n));
+    b.queue = [...kept, ...retry.filter((n) => !kept.includes(n))];
     pump(b);
     if (gone.length || retry.length) {
       setGot((prev) => {

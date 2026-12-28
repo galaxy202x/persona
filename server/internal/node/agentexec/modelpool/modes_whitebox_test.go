@@ -184,7 +184,7 @@ func TestPickDefaultEffort(t *testing.T) {
 func TestDriveTuiModeRefusalsAreCodedNot502(t *testing.T) {
 	t.Run("dialog open", func(t *testing.T) {
 		d := &fakePaneDriver{screens: []string{loadScreenFixture(t, "claude-2.1.312-trust-162.txt")}}
-		_, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
+		_, _, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
 		status, code := httpStatusForRPC(err)
 		if status != http.StatusConflict || code != screen.DialogOpen {
 			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, screen.DialogOpen)
@@ -193,7 +193,7 @@ func TestDriveTuiModeRefusalsAreCodedNot502(t *testing.T) {
 
 	t.Run("missing composer", func(t *testing.T) {
 		d := &fakePaneDriver{screens: []string{"user@host:~/repo$ \n"}}
-		_, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
+		_, _, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
 		status, code := httpStatusForRPC(err)
 		if status != http.StatusConflict || code != proto.CodeModesNoComposer {
 			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesNoComposer)
@@ -202,7 +202,7 @@ func TestDriveTuiModeRefusalsAreCodedNot502(t *testing.T) {
 
 	t.Run("pane gone during read", func(t *testing.T) {
 		d := &fakePaneDriver{readErr: errors.New("pane_not_found"), paneGone: true}
-		_, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
+		_, _, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
 		status, code := httpStatusForRPC(err)
 		if status != http.StatusConflict || code != proto.CodeModesNotRunning {
 			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesNotRunning)
@@ -224,7 +224,7 @@ func TestDriveTuiModeRefusalsAreCodedNot502(t *testing.T) {
 				d.screens = []string{cycle[step]}
 			}
 		}
-		_, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", proto.ModeBypass)
+		_, _, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", proto.ModeBypass)
 		status, code := httpStatusForRPC(err)
 		if status != http.StatusConflict || code != proto.CodeModesBypassUnavailable {
 			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesBypassUnavailable)
@@ -233,7 +233,7 @@ func TestDriveTuiModeRefusalsAreCodedNot502(t *testing.T) {
 
 	t.Run("non-bypass cycle exhausted", func(t *testing.T) {
 		d := &fakePaneDriver{screens: []string{"────────────\n❯ \n────────────\n? for shortcuts\n"}}
-		_, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
+		_, _, err := DriveTuiMode(context.Background(), d, "sid-a", "w1:p1", "plan")
 		status, code := httpStatusForRPC(err)
 		if status != http.StatusConflict || code != proto.CodeModesTUIFailed {
 			t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesTUIFailed)

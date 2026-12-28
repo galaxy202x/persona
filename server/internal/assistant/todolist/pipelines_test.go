@@ -52,6 +52,22 @@ func TestPipelineVerificationKeyExcludesRealDecisions(t *testing.T) {
 	}
 }
 
+// Only the ledger's user_check is the owner's look at accepted work; the task's own end is not one any more.
+func TestPipelineFactsUserCheck(t *testing.T) {
+	now := time.Now().UTC()
+	row := projection.Facts{ID: "t1", Ask: &projection.Ask{AskedAt: now, Outcome: "done"}}
+	for _, state := range []assistantwire.ReconcileReviewState{"", assistantwire.ReconcileReviewRework, assistantwire.ReconcileReviewNeedsUser, assistantwire.ReconcileReviewParked, assistantwire.ReconcileReviewUserCheck} {
+		f := PipelineFacts(&row, state, false, rolepipeline.TaskFacts{UserCheck: true})
+		if want := state == assistantwire.ReconcileReviewUserCheck; f.UserCheck != want || want && (f.DecisionOpen || f.Waiting) {
+			t.Errorf("%q: %+v", state, f)
+		}
+	}
+	row.Ask.Outcome = "decide"
+	if f := PipelineFacts(&row, assistantwire.ReconcileReviewUserCheck, false, rolepipeline.TaskFacts{}); !f.UserCheck || !f.DecisionOpen {
+		t.Errorf("a decision asked during the check: %+v", f)
+	}
+}
+
 func TestPipelineFactsUseProjectedDecisionAndCurrentStart(t *testing.T) {
 	now := time.Now().UTC()
 	row := projection.Facts{DoneAt: &now, StartError: "start failed", Ask: &projection.Ask{Outcome: "decide"}}

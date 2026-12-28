@@ -342,8 +342,8 @@ func TestLauncherSwitchWaitsWhileBusy(t *testing.T) {
 			}
 			// The fake transcript never takes the prompt, so each send would wait out the whole 2 s grace before it
 			// looks at the input box; the subject here is which launcher the message goes on.
-			withSubmitGrace(t, 10*time.Millisecond)
-			n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
+			n.claudeTiming.Grace = 10 * time.Millisecond
+			n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
 			f.reset()
 			if err := tell(t, n, "hello", tc.user); err != nil {
 				t.Fatalf("send: %v", err)
@@ -369,7 +369,7 @@ func TestLauncherSwitchThatNoLongerApplies(t *testing.T) {
 		{Launcher: "claude", At: time.Now()},
 	} {
 		n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-		n.state.setPendingSwitch(sidA, &ps)
+		n.state.queueSwitch(sidA, &ps)
 		if err := tell(t, n, "hello", true); err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +389,7 @@ func TestLauncherSwitchThatNoLongerApplies(t *testing.T) {
 // with nothing typed, as a refusal of the switch the client keeps the words for.
 func TestLauncherSwitchRefusedWhenTheMessageComes(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "gone", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "gone", At: time.Now()})
 	err := tell(t, n, "hello", true)
 	if code, data := refusalOf(t, err); code != proto.CodeSwitchLauncherMissing || data["delivered"] != deliveredNone {
 		t.Fatalf("refused with %q (%v)", code, err)
@@ -406,7 +406,7 @@ func TestLauncherSwitchRefusedWhenTheMessageComes(t *testing.T) {
 // any draft does, with nothing pressed, and the switch waits.
 func TestLauncherSwitchLooksAgainBeforeTheQuit(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
 	f.reset()
 	empty, typed := screenFixture(t, "claude-2.1.312-empty-162.ansi"), screenFixture(t, "claude-2.1.312-typed-162.ansi")
 	var mu sync.Mutex
@@ -553,7 +553,7 @@ func TestLauncherSwitchFailureOfAnUnrecordedSessionKeepsItsLauncher(t *testing.T
 // its folder.
 func TestLauncherSwitchResumesInTheConversationsFolder(t *testing.T) {
 	n, f, home, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
 	f.reset()
 	quitsToShell(f, mkdir(t, filepath.Join(home, "elsewhere")))
 	comesUpWhen(f, "w1:p1", func(string) bool { return true })
@@ -574,7 +574,7 @@ func TestLauncherSwitchKeepsThePlanMode(t *testing.T) {
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
 	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, StartedAt: time.Now().UTC(), PlanThen: proto.ModeBypass})
 	n.noteModes(sidA, "plan", "")
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
 	f.reset()
 	quitsToShell(f, cwd)
 	comesUpWhen(f, "w1:p1", func(string) bool { return true })
@@ -594,7 +594,7 @@ func TestLauncherSwitchKeepsThePlanMode(t *testing.T) {
 // connection) does not leave the agent quit and not started again.
 func TestLauncherSwitchOutlivesItsCaller(t *testing.T) {
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
 	f.reset()
 	quitsToShell(f, cwd)
 	comesUpWhen(f, "w1:p1", func(string) bool { return true })
@@ -619,7 +619,7 @@ func TestLauncherSwitchOutlivesItsCaller(t *testing.T) {
 func TestLauncherSwitchWhenTheAgentDoesNotQuit(t *testing.T) {
 	withStop(t, 1, 100*time.Millisecond)
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
 	err := tell(t, n, "hello", true)
 	if code, _ := refusalOf(t, err); code != proto.CodeSwitchNotStopped {
 		t.Fatalf("refused with %q (%v)", code, err)
@@ -636,7 +636,7 @@ func TestLauncherSwitchWhenTheAgentDoesNotQuit(t *testing.T) {
 // (model_switch.go): an id that is no model is refused there, as always.
 func TestLauncherSwitchOwnLauncherWithAModelGoesOn(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
 	err := pick(t, n, map[string]any{"launcher": "claude", "model": "-rf"})
 	if err == nil || !strings.Contains(err.Error(), "invalid model") {
 		t.Fatalf("own launcher with a model: %v", err)
@@ -654,7 +654,7 @@ func TestLauncherSwitchOwnLauncherWithAModelGoesOn(t *testing.T) {
 func TestResumeKeepsAPendingSwitch(t *testing.T) {
 	n, _, _ := keptAgent(t)
 	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
 	_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})
 	st, _ := n.state.get(sidA)
 	if st.Launcher != "claude" || st.PendingSwitch == nil || st.PendingSwitch.Launcher != "work" {
@@ -711,7 +711,7 @@ func TestResumeWaitsForASwitch(t *testing.T) {
 // with no switch waiting.
 func TestASwitchOutlivingItsConnectionIsWrittenByTheNextNode(t *testing.T) {
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", Model: "opus", At: time.Now()})
 	loaded, _ := n.state.get(sidA) // what the hub has
 
 	next, _ := testNode(t)
@@ -806,11 +806,11 @@ func TestStopRefusedAtOnceDuringASwitch(t *testing.T) {
 // A switch picked over a day ago is not shown as waiting: the next message drops it.
 func TestAnOldSwitchIsNotShownAsWaiting(t *testing.T) {
 	n, _, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now().Add(-25 * time.Hour)})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now().Add(-25 * time.Hour)})
 	if ps := rowOf(t, n, sidA).PendingSwitchValue(); ps != nil {
 		t.Errorf("row shows %+v", ps)
 	}
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
 	if ps := rowOf(t, n, sidA).PendingSwitchValue(); ps == nil {
 		t.Error("a fresh switch is not shown")
 	}

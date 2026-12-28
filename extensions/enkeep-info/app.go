@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,10 +45,14 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 			return nil, errors.New("instance_url is required when info_token is set")
 		}
 		a.mu.Lock()
+		prev := a.client
 		a.client = newClient("", "")
 		a.configured = false
 		a.lastKind = kindNotConfigured
 		a.mu.Unlock()
+		if prev != nil && prev.http != nil {
+			prev.http.CloseIdleConnections()
+		}
 		return nil, nil
 	}
 	base, err := instanceURL(baseRaw)
@@ -55,6 +60,7 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 		return nil, err
 	}
 	a.mu.Lock()
+	prev := a.client
 	a.client = newClient(base, token)
 	a.configured = token != ""
 	if token == "" {
@@ -63,31 +69,49 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 		a.lastKind = ""
 	}
 	a.mu.Unlock()
+	if prev != nil && prev.http != nil {
+		prev.http.CloseIdleConnections()
+	}
 	return nil, nil
 }
 
 func (a *app) record(err error) {
+	a.recordFor(nil, err)
+}
+
+func (a *app) recordFor(expected *client, err error) {
+	if errors.Is(err, errCanceled) || errors.Is(err, context.Canceled) {
+		return
+	}
 	kind := ""
 	if err != nil {
 		kind = errorKind(err)
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if expected != nil && a.client != expected {
+		return
+	}
 	a.lastKind = kind
-	a.mu.Unlock()
 }
 
 func (a *app) status(ctx context.Context) map[string]any {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	a.mu.RLock()
 	configured := a.configured
 	c := a.client
 	a.mu.RUnlock()
 
 	if !configured || c == nil || c.token == "" {
-		a.record(errNotConfigured)
+		a.recordFor(c, errNotConfigured)
 		return statusBody(false, false, kindNotConfigured)
 	}
-	err := c.ping(ctx)
-	a.record(err)
+	pingCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err := c.ping(pingCtx)
+	a.recordFor(c, err)
 	if err != nil {
 		kind := errorKind(err)
 		return statusBody(true, false, kind)
@@ -127,13 +151,16 @@ func statusPresentation(kind string) (string, string) {
 }
 
 func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var in struct {
 		Contribution string          `json:"contribution"`
 		Name         string          `json:"name"`
 		Args         json.RawMessage `json:"args"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &in); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "invalid connector parameters"}
 		}
 	}

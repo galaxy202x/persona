@@ -102,8 +102,10 @@ func parseOutingSeries(data []byte) (outingSeries, error) {
 // Drop only that cached response. Do not evict a newer successful fetch
 // or retain any of the provider's error body in connection status.
 func (a *app) rejectOutingRead(path string, rd reading) {
-	c := a.client
-	key := c.forecast + path
+	a.client.rejectRead(a.client.forecast+path, rd)
+}
+
+func (c *client) rejectRead(key string, rd reading) {
 	c.mu.Lock()
 	if cached, ok := c.cache[key]; ok && cached.at.Equal(rd.at) && bytes.Equal(cached.body, rd.body) {
 		delete(c.cache, key)

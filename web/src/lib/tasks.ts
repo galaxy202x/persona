@@ -173,7 +173,7 @@ export function took(s: number): string {
 
 export type Tone = "green" | "red" | "neutral" | "orange";
 
-function taskState(status: string | undefined) {
+export function taskState(status: string | undefined) {
   switch (status) {
     case "completed": return "lib-tasks.state_done";
     case "failed": return "lib-tasks.state_failed";
@@ -197,16 +197,6 @@ export function taskPill(n: TaskNote, startedAt?: string, at?: string): { text: 
   if (state) return { text: withRan(t(state)), tone: n.status === "completed" ? "green" : n.status === "failed" ? "red" : "neutral" };
   if (n.exit_code !== undefined && n.exit_code !== 0) return { text: withRan(t("lib-tasks.exit_code", { code: n.exit_code })), tone: "red" };
   return null;
-}
-
-/** The badge on the call that started background work: "Background · running" / "Background · done" / "Background · 3 events". */
-export function taskBadge(notes: TaskNote[]): { text: string; failed: boolean } {
-  const events = notes.filter((n) => n.status === "event").length;
-  const last = notes.findLast((n) => n.status !== "event");
-  const key = taskState(last?.status);
-  if (!last || !key) return { text: events > 0 ? t("lib-tasks.badge_events", { count: events }) : t("lib-tasks.badge_running"), failed: false };
-  const state = t(key);
-  return { text: events > 0 ? t("lib-tasks.badge_state_events", { state, count: events }) : t("lib-tasks.badge_state", { state }), failed: taskFailed(last) };
 }
 
 /** A wake notice in one line: the hub's text when it read the notification (`task`), else worked out from an older

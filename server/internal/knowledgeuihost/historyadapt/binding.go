@@ -14,19 +14,19 @@ import (
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 )
 
-type binding struct{ *kbhistory.Driver }
+type controls struct{ *kbhistory.Controls }
+type runner struct{ *kbhistory.Driver }
 
-// New binds one shared driver to the manager's existing archive, connector
-// calls and catalogs. No host handle crosses the extension socket.
-func New(h knowledgeuihost.Host) knowledgeuihost.Layer {
-	return binding{kbhistory.NewDriver(source{
-		Host:     h,
-		pressure: &pressureTracker{},
-	}, rand.Text())}
+// New shares the listing call lock with the running import. Only the runner
+// has page, search and media access.
+func New(h knowledgeuihost.Host) (knowledgeuihost.Controls, knowledgeuihost.Runner) {
+	src := source{Host: h, pressure: &pressureTracker{}}
+	c := kbhistory.NewControls(src, rand.Text())
+	return controls{c}, runner{kbhistory.NewDriver(src, c)}
 }
 
 // ChatsProblem says why Chats failed.
-func (binding) ChatsProblem(err error, lang i18n.Lang) (string, string) {
+func (controls) ChatsProblem(err error, lang i18n.Lang) (string, string) {
 	var h *kbhistory.Halt
 	switch {
 	case errors.Is(err, kbhistory.ErrUnavailable):
@@ -135,7 +135,7 @@ func (s source) Media(ctx context.Context, id, ref string) (connectorwire.Media,
 }
 
 // JobSnapshots translates the standalone driver's projection at the module boundary.
-func (b binding) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
+func (b runner) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
 	raw := b.Driver.JobSnapshots(ctx)
 	if raw == nil {
 		return nil

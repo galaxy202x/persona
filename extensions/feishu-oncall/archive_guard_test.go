@@ -300,7 +300,7 @@ INSERT INTO messages (id,msg_id,chat_id,content) VALUES (1,'om_example','oc_exam
 	probe := filepath.Join(t.TempDir(), "probe")
 	if err := os.WriteFile(probe, []byte(`#!/bin/sh
 [ "$1" = "-I" ] && [ -z "$EXAMPLE_PRIVATE_SETTING" ] || exit 1
-if [ "$4" = "large" ]; then head -c 4194305 /dev/zero; else echo '{}'; fi
+if [ "$4" = "large" ]; then head -c 16777217 /dev/zero; else echo '{}'; fi
 `), 0700); err != nil {
 		t.Fatal(err)
 	}

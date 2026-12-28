@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/shellread"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 var (
@@ -16,7 +17,7 @@ var (
 
 // FileProjection recognizes one input file, separately from a stdin-only filter.
 func FileProjection(words []string, prior []shellcmd.Segment, safePath func(string) bool) bool {
-	if len(words) < 3 {
+	if len(words) < 3 || safePath == nil {
 		return false
 	}
 	switch words[0] {
@@ -99,14 +100,17 @@ func literalLoopOutput(path string, prior []shellcmd.Segment, safePath func(stri
 
 // FileReadSubstitution accepts plain file reads in CLI arguments (#9101).
 func FileReadSubstitution(cmd string, safePath func(string) bool) bool {
+	if safePath == nil {
+		return false
+	}
 	segs, ok := shellcmd.Split(cmd)
 	if !ok || len(segs) != 1 || segs[0].Subst {
 		return false
 	}
 	s := segs[0]
 	if len(s.Words) == 0 {
-		file, ok := strings.CutPrefix(s.Redirect, "<")
-		return ok && file != "" && !strings.ContainsAny(file, "<>&| ")
+		file, ok := decodeInputRedirectPath(cmd)
+		return ok && !strings.ContainsAny(file, "$`") && safePath(file)
 	}
 	if s.Redirect == "" && s.Words[0] == "head" {
 		return FileProjection(s.Words, nil, safePath)
@@ -115,9 +119,31 @@ func FileReadSubstitution(cmd string, safePath func(string) bool) bool {
 		return false
 	}
 	for _, w := range s.Words[1:] {
-		if strings.HasPrefix(w, "-") || strings.ContainsAny(w, "$`") {
+		if strings.HasPrefix(w, "-") || strings.ContainsAny(w, "$`") || !safePath(w) {
 			return false
 		}
 	}
 	return true
+}
+
+// decodeInputRedirectPath extracts and decodes the literal pathname from a standalone `< path`
+// redirection so quoted or escaped forms cannot hide unsafe path segments.
+func decodeInputRedirectPath(cmd string) (string, bool) {
+	tree, err := syntax.NewParser().Parse(strings.NewReader(cmd), "")
+	if err != nil || len(tree.Stmts) != 1 {
+		return "", false
+	}
+	st := tree.Stmts[0]
+	if st.Background || st.Coprocess || st.Negated || st.Cmd != nil || len(st.Redirs) != 1 {
+		return "", false
+	}
+	redir := st.Redirs[0]
+	if redir.Op != syntax.RdrIn || redir.N != nil || redir.Word == nil {
+		return "", false
+	}
+	file, dynamic, _ := shellcmd.DecodeWord(redir.Word, nil)
+	if dynamic || file == "" {
+		return "", false
+	}
+	return file, true
 }

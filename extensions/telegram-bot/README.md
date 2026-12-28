@@ -8,11 +8,13 @@ A personal Telegram Bot API channel for Persona. Create your own bot with `@BotF
 - **Rich round-trip**: Text, quoted replies, photos (`<= 5 MiB`), files (`<= 10 MiB`), typing indicators, proactive pushes, and chunked plain-text replies (`4,000` characters).
 - **Independent Go binary**: Uses the official Go extension SDK and standard library only (`api.telegram.org`), with credentials stored encrypted in the hub's connector secrets.
 
-## Enabling buttons
+## Buttons
 
-**Not enabled yet.** Questions, approvals and plans are answered by typing (`asks: text`). The code that puts buttons under them, takes taps, asks for a second tap where a choice needs confirming, and replaces the buttons with the result is here, but the bot neither asks Telegram for taps nor draws buttons until the channel declares `asks: buttons`.
+Questions, approvals and plans are answered with inline buttons (`asks: buttons`). The buttons are drawn under the question, a choice needing confirmation asks for a second tap, and the buttons are replaced with the result once the question ends. The bot subscribes to `callback_query` updates and reports each tap with `channel.press`.
 
-A later version enables it in both `persona-extension.json` and `Channel()`, once an official Persona build has `channel.press`, and names the first such build in `engines.persona`: an older server sends no questions to a channel that declares `buttons`. The buttons have not been tried with a real bot yet.
+**What buttons cannot approve.** Telegram is a chat app, so the hub only offers buttons for cards it allows a channel to approve. For a payment, an irreversible decision, an action that needs the owner in person, a secret or form, an extension page, or an owner-only batch, the hub sends the question as text and says it must be handled in the Persona app; a typed `allow` cannot settle that card in this button channel.
+
+Persona servers older than 202612280452 (Persona 0.28.0) send no questions to a channel declaring `buttons`. The button path has been exercised only against the bot's test fake, not a real Telegram bot.
 
 ## Development
 

@@ -36,6 +36,7 @@ import persona.core.contracts.Item
 import persona.core.contracts.ItemsResponse
 import persona.core.contracts.Machine
 import persona.core.contracts.MetricSample
+import persona.core.contracts.Resolution
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
@@ -863,11 +864,16 @@ internal class SpatialConnectionCoordinator(
                 demo.close()
                 return@launch
             }
+            val demoConnection = SpaceProDemoHubConnection(demo, childScope)
 
             val assistantInfo = runCatching { demo.assistant() }.getOrNull()
             val mainId = (assistantInfo?.get("main") as? JsonPrimitive)?.contentOrNull
-            val machines = runCatching { demo.machines() }.getOrDefault(emptyList())
-            val rawSessions = runCatching { demo.sessions() }.getOrDefault(emptyList())
+            val machines = SpaceProWebDemoSeed.mergedMachines(
+                runCatching { demo.machines() }.getOrDefault(emptyList()),
+            )
+            val rawSessions = SpaceProWebDemoSeed.mergedSessions(
+                runCatching { demo.sessions() }.getOrDefault(emptyList()),
+            )
             val demoNow = Instant.now()
             val demoWorkGroupName = localizedContext.getString(R.string.spacepro_assistant_threads_demo_group_work)
             val demoReadingGroupName = localizedContext.getString(R.string.spacepro_assistant_threads_demo_group_reading)
@@ -946,6 +952,9 @@ internal class SpatialConnectionCoordinator(
                 ?: machines.firstOrNull()?.id
                 ?: "demo-mac"
             val demoSyntheticSeedItems = LinkedHashMap<SessionKey, MutableList<Item>>()
+            SpaceProWebDemoSeed.itemsBySession.forEach { (key, seeded) ->
+                demoSyntheticSeedItems.putIfAbsent(key, seeded.toMutableList())
+            }
             val sessions = if (nonMainAssistantIdx == 0) {
                 val syntheticSecondary = Session(
                     machineId = demoAssistantMachineId,
@@ -1076,7 +1085,9 @@ internal class SpatialConnectionCoordinator(
                     watch3Status = localizedContext.getString(R.string.spacepro_routines_watch_status_completed),
                 ),
             )
-            val interactions = runCatching { demo.interactions() }.getOrDefault(emptyList())
+            val interactions = SpaceProWebDemoSeed.mergedInteractions(
+                runCatching { demo.interactions() }.getOrDefault(emptyList()),
+            )
             val rawDemoInbox = runCatching { SpatialParityCodecs.parseInboxItems(demo.inbox()) }.getOrDefault(emptyList())
             val demoInbox = enrichDemoInboxItems(rawDemoInbox, localizedContext, demoNow)
             val demoZone = ZoneId.systemDefault()
@@ -1291,6 +1302,9 @@ internal class SpatialConnectionCoordinator(
                         selectedLanguageTag = current.selectedLanguageTag,
                         spatialAppearance = current.spatialAppearance,
                         spatialTypographyScale = current.spatialTypographyScale,
+                        preferMacDesktopWebShell = current.preferMacDesktopWebShell,
+                        webShellRoute = current.webShellRoute,
+                        webShellRouteEpoch = current.webShellRouteEpoch,
                         sidebarCollapsed = savedDemoWorkspace?.sidebarCollapsed ?: current.sidebarCollapsed,
                         overviewWindowOpen = current.overviewWindowOpen,
                         overviewExcludedByFocus = runtime.overviewExcludedByFocus,
@@ -1381,7 +1395,7 @@ internal class SpatialConnectionCoordinator(
                 }
                 swarmBoardCoordinator.seedDemoSummariesLocked()
                 sessionStreamCoordinator.attachHubCollectorsLocked(
-                    connection = demo,
+                    connection = demoConnection,
                     hubGen = demoGen,
                     activeScope = childScope,
                     chatTransport = demoTransport,
@@ -1420,6 +1434,7 @@ internal class SpatialConnectionCoordinator(
                     selectedLanguageTag = it.selectedLanguageTag,
                     spatialAppearance = it.spatialAppearance,
                     spatialTypographyScale = it.spatialTypographyScale,
+                    preferMacDesktopWebShell = it.preferMacDesktopWebShell,
                     sidebarCollapsed = it.sidebarCollapsed,
                     overviewWindowOpen = it.overviewWindowOpen,
                     overviewExcludedByFocus = runtime.overviewExcludedByFocus,
@@ -2018,6 +2033,7 @@ internal class SpatialConnectionCoordinator(
                     selectedLanguageTag = it.selectedLanguageTag,
                     spatialAppearance = it.spatialAppearance,
                     spatialTypographyScale = it.spatialTypographyScale,
+                    preferMacDesktopWebShell = it.preferMacDesktopWebShell,
                     sidebarCollapsed = it.sidebarCollapsed,
                     overviewWindowOpen = it.overviewWindowOpen,
                     overviewExcludedByFocus = runtime.overviewExcludedByFocus,
@@ -2267,6 +2283,9 @@ internal class SpatialConnectionCoordinator(
                 selectedLanguageTag = current.selectedLanguageTag,
                 spatialAppearance = current.spatialAppearance,
                 spatialTypographyScale = current.spatialTypographyScale,
+                preferMacDesktopWebShell = current.preferMacDesktopWebShell,
+                webShellRoute = current.webShellRoute,
+                webShellRouteEpoch = current.webShellRouteEpoch,
                 drafts = preparedRecovery?.drafts ?: emptyMap(),
                 composerGenerations = preparedRecovery?.composerGenerations ?: emptyMap(),
                 pendingPhotos = preparedRecovery?.pendingPhotos ?: emptyMap(),
@@ -3633,7 +3652,7 @@ internal class SpaceProDemoTransport(
     private val olderOverlays = HashMap<SessionKey, DemoOlderOverlay>()
 
     override suspend fun sessions(): List<Session> {
-        val base = delegate.sessions()
+        val base = SpaceProWebDemoSeed.mergedSessions(delegate.sessions())
         return synchronized(hubStorageLock) {
             if (demoSessionOverrides.isEmpty()) return@synchronized base
             val byKey = LinkedHashMap<SessionKey, Session>(base.size + demoSessionOverrides.size)
@@ -3642,6 +3661,20 @@ internal class SpaceProDemoTransport(
                 if (row.archived || row.deleted) byKey.remove(key) else byKey[key] = row
             }
             byKey.values.toList()
+        }
+    }
+
+    override suspend fun resolve(id: String, resolution: Resolution) {
+        if (SpaceProWebDemoSeed.interactions.none { it.id == id }) {
+            delegate.resolve(id, resolution)
+            return
+        }
+        state.update { current ->
+            current.copy(
+                pendingInteractions = current.pendingInteractions.filterNot { interaction ->
+                    interaction.id == id
+                },
+            )
         }
     }
 

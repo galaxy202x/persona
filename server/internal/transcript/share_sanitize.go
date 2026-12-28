@@ -418,23 +418,95 @@ func isSensitiveURLKey(rawKey string) bool {
 	return false
 }
 
-func collectSensitiveParamSegment(v nfkcView, absStart int, seg string, splitSemi bool, edits *[]textEdit) {
+const maxNestedURLDepth = 4
+
+type spanMapper func(start, end int) (int, int)
+
+func appendRedactedSpan(orig string, mapSpan spanMapper, start, end int, edits *[]textEdit) {
+	if start >= end {
+		return
+	}
+	os, oe := mapSpan(start, end)
+	if os < oe && orig[os:oe] != "[REDACTED]" {
+		*edits = append(*edits, textEdit{start: os, end: oe, repl: "[REDACTED]"})
+	}
+}
+
+func unhexByte(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// decodePercentMap decodes valid %XX escapes in raw and returns a mapper from
+// byte spans in the decoded string back to covering byte spans in raw.
+func decodePercentMap(raw string) (string, spanMapper, bool) {
+	if strings.IndexByte(raw, '%') < 0 {
+		return "", nil, false
+	}
+	out := make([]byte, 0, len(raw))
+	starts := make([]int, 0, len(raw))
+	ends := make([]int, 0, len(raw))
+	changed := false
+	for i := 0; i < len(raw); {
+		if raw[i] == '%' && i+2 < len(raw) {
+			if hi, ok1 := unhexByte(raw[i+1]); ok1 {
+				if lo, ok2 := unhexByte(raw[i+2]); ok2 {
+					out = append(out, (hi<<4)|lo)
+					starts = append(starts, i)
+					ends = append(ends, i+3)
+					i += 3
+					changed = true
+					continue
+				}
+			}
+		}
+		out = append(out, raw[i])
+		starts = append(starts, i)
+		ends = append(ends, i+1)
+		i++
+	}
+	if !changed {
+		return "", nil, false
+	}
+	mapper := func(s, e int) (int, int) {
+		if s < 0 {
+			s = 0
+		}
+		if e > len(starts) {
+			e = len(starts)
+		}
+		if s >= e {
+			return 0, 0
+		}
+		return starts[s], ends[e-1]
+	}
+	return string(out), mapper, true
+}
+
+func collectSensitiveParamSegmentMapped(orig, text string, absStart int, seg string, splitSemi bool, mapSpan spanMapper, useNFKC bool, depth int, edits *[]textEdit) {
 	eq := strings.IndexByte(seg, '=')
 	if eq > 0 {
 		rawKey := seg[:eq]
 		if isSensitiveURLKey(rawKey) {
-			valStart := absStart + eq + 1
-			valEnd := absStart + len(seg)
-			if valStart < valEnd {
-				os, oe := v.mapSpan(valStart, valEnd)
-				if v.orig[os:oe] != "[REDACTED]" {
-					*edits = append(*edits, textEdit{start: os, end: oe, repl: "[REDACTED]"})
-				}
-			}
+			appendRedactedSpan(orig, mapSpan, absStart+eq+1, absStart+len(seg), edits)
 			return
 		}
 	}
 	if splitSemi && strings.IndexByte(seg, ';') >= 0 {
+		if depth < maxNestedURLDepth {
+			// Inspect the unsplit segment for embedded scheme URLs first so ';' inside
+			// nested userinfo or paths does not split a nested URL before redaction.
+			if m := shareURLScheme.FindStringSubmatchIndex(seg); m != nil {
+				collectURLBodyEdits(orig, text, absStart+m[3], absStart+len(seg), mapSpan, useNFKC, depth+1, edits)
+			}
+		}
 		offset := 0
 		for offset <= len(seg) {
 			nextSemi := strings.IndexByte(seg[offset:], ';')
@@ -442,17 +514,32 @@ func collectSensitiveParamSegment(v nfkcView, absStart int, seg string, splitSem
 			if nextSemi >= 0 {
 				subEnd = offset + nextSemi
 			}
-			collectSensitiveParamSegment(v, absStart+offset, seg[offset:subEnd], false, edits)
+			collectSensitiveParamSegmentMapped(orig, text, absStart+offset, seg[offset:subEnd], false, mapSpan, useNFKC, depth, edits)
 			if nextSemi < 0 {
 				break
 			}
 			offset = subEnd + 1
 		}
+		return
 	}
+	if depth >= maxNestedURLDepth || len(seg) == 0 {
+		return
+	}
+	if eq > 0 {
+		// Handle SPA hash-route fragments or raw embedded URLs before '?' (for example
+		// #/callback?sig=... or #https://user:pass@host/p?sig=...) by inspecting the whole segment.
+		if strings.IndexByte(seg[:eq], '?') >= 0 {
+			collectNestedURLEdits(orig, text, absStart, absStart+len(seg), mapSpan, useNFKC, depth+1, true, false, edits)
+			return
+		}
+		collectNestedURLEdits(orig, text, absStart+eq+1, absStart+len(seg), mapSpan, useNFKC, depth+1, true, false, edits)
+		return
+	}
+	collectNestedURLEdits(orig, text, absStart, absStart+len(seg), mapSpan, useNFKC, depth+1, true, false, edits)
 }
 
-func collectSensitiveParamEdits(v nfkcView, partStart, partEnd int, edits *[]textEdit) {
-	part := v.norm[partStart:partEnd]
+func collectSensitiveParamEditsMapped(orig, text string, partStart, partEnd int, mapSpan spanMapper, useNFKC bool, depth int, edits *[]textEdit) {
+	part := text[partStart:partEnd]
 	offset := 0
 	for offset <= len(part) {
 		nextAmp := strings.IndexByte(part[offset:], '&')
@@ -460,7 +547,7 @@ func collectSensitiveParamEdits(v nfkcView, partStart, partEnd int, edits *[]tex
 		if nextAmp >= 0 {
 			segEnd = offset + nextAmp
 		}
-		collectSensitiveParamSegment(v, partStart+offset, part[offset:segEnd], true, edits)
+		collectSensitiveParamSegmentMapped(orig, text, partStart+offset, part[offset:segEnd], true, mapSpan, useNFKC, depth, edits)
 		if nextAmp < 0 {
 			break
 		}
@@ -468,48 +555,128 @@ func collectSensitiveParamEdits(v nfkcView, partStart, partEnd int, edits *[]tex
 	}
 }
 
+func collectNestedURLEdits(orig, text string, start, end int, mapSpan spanMapper, useNFKC bool, depth int, isParamValue, wasDecoded bool, edits *[]textEdit) {
+	if start >= end {
+		return
+	}
+	sub := text[start:end]
+	fullUnencodedURL := false
+	hasPercentInAuthority := false
+	if m := shareURLScheme.FindStringSubmatchIndex(sub); m != nil {
+		schemeEnd := start + m[3]
+		if m[2] == 0 {
+			fullUnencodedURL = true
+			rest := text[schemeEnd:end]
+			if cut := strings.IndexAny(rest, "/?#"); cut >= 0 {
+				rest = rest[:cut]
+			}
+			hasPercentInAuthority = strings.IndexByte(rest, '%') >= 0
+		}
+		collectURLBodyEdits(orig, text, schemeEnd, end, mapSpan, useNFKC, depth, edits)
+	} else if isParamValue && strings.HasPrefix(sub, "//") && len(sub) > 2 {
+		fullUnencodedURL = true
+		rest := sub[2:]
+		if cut := strings.IndexAny(rest, "/?#"); cut >= 0 {
+			rest = rest[:cut]
+		}
+		hasPercentInAuthority = strings.IndexByte(rest, '%') >= 0
+		collectURLBodyEdits(orig, text, start+2, end, mapSpan, useNFKC, depth, edits)
+	} else if isParamValue || wasDecoded {
+		fragIdx := strings.IndexByte(sub, '#')
+		beforeFrag := sub
+		fragStart := end
+		if fragIdx >= 0 {
+			beforeFrag = sub[:fragIdx]
+			fragStart = start + fragIdx
+		}
+		queryIdx := strings.IndexByte(beforeFrag, '?')
+		queryStart := fragStart
+		if queryIdx >= 0 {
+			queryStart = start + queryIdx
+		}
+		if queryIdx >= 0 && queryStart+1 < fragStart {
+			collectSensitiveParamEditsMapped(orig, text, queryStart+1, fragStart, mapSpan, useNFKC, depth, edits)
+		}
+		if fragIdx >= 0 && fragStart+1 < end {
+			collectSensitiveParamEditsMapped(orig, text, fragStart+1, end, mapSpan, useNFKC, depth, edits)
+		}
+		if wasDecoded && isParamValue && queryIdx < 0 && fragIdx < 0 && strings.IndexByte(sub, '=') >= 0 {
+			collectSensitiveParamEditsMapped(orig, text, start, end, mapSpan, useNFKC, depth, edits)
+		}
+	}
+
+	if depth >= maxNestedURLDepth || (fullUnencodedURL && !hasPercentInAuthority) {
+		return
+	}
+	decoded, pctMap, ok := decodePercentMap(sub)
+	if !ok {
+		return
+	}
+	childMap := func(s, e int) (int, int) {
+		rs, re := pctMap(s, e)
+		return mapSpan(start+rs, start+re)
+	}
+	target := decoded
+	if useNFKC && utf8.ValidString(decoded) && !norm.NFKC.IsNormalString(decoded) {
+		if dv, ok := buildNFKCView(decoded, true, ShareMessageLimit); ok {
+			prevMap := childMap
+			target = dv.norm
+			childMap = func(s, e int) (int, int) {
+				os, oe := dv.mapSpan(s, e)
+				return prevMap(os, oe)
+			}
+		}
+	}
+	collectNestedURLEdits(orig, target, 0, len(target), childMap, useNFKC, depth+1, isParamValue, true, edits)
+}
+
+func collectURLBodyEdits(orig, text string, schemeEnd, end int, mapSpan spanMapper, useNFKC bool, depth int, edits *[]textEdit) {
+	rest := text[schemeEnd:end]
+	fragIdx := strings.IndexByte(rest, '#')
+	beforeFrag := rest
+	fragStart := end
+	if fragIdx >= 0 {
+		beforeFrag = rest[:fragIdx]
+		fragStart = schemeEnd + fragIdx
+	}
+	queryIdx := strings.IndexByte(beforeFrag, '?')
+	beforeQuery := beforeFrag
+	queryStart := fragStart
+	if queryIdx >= 0 {
+		beforeQuery = beforeFrag[:queryIdx]
+		queryStart = schemeEnd + queryIdx
+	}
+	authEndRel := strings.IndexByte(beforeQuery, '/')
+	authority := beforeQuery
+	if authEndRel >= 0 {
+		authority = beforeQuery[:authEndRel]
+	}
+	if atIdx := strings.LastIndexByte(authority, '@'); atIdx > 0 {
+		appendRedactedSpan(orig, mapSpan, schemeEnd, schemeEnd+atIdx, edits)
+	}
+	if authEndRel >= 0 && schemeEnd+authEndRel+1 < queryStart && depth < maxNestedURLDepth {
+		collectNestedURLEdits(orig, text, schemeEnd+authEndRel+1, queryStart, mapSpan, useNFKC, depth+1, false, false, edits)
+	}
+	if queryIdx >= 0 && queryStart+1 < fragStart {
+		collectSensitiveParamEditsMapped(orig, text, queryStart+1, fragStart, mapSpan, useNFKC, depth, edits)
+	}
+	if fragIdx >= 0 && fragStart+1 < end {
+		collectSensitiveParamEditsMapped(orig, text, fragStart+1, end, mapSpan, useNFKC, depth, edits)
+	}
+}
+
 // collectURLEdits redacts only userinfo and sensitive query/fragment parameter
-// values in place, leaving URLs without secrets untouched and keeping every
-// other byte (parameter order and encoding) intact.
-func collectURLEdits(v nfkcView) []textEdit {
+// values in place (including nested and percent-encoded URLs inside paths,
+// query values, and fragments), leaving URLs without secrets untouched and
+// keeping every other byte (parameter order and encoding) intact.
+func collectURLEdits(v nfkcView, useNFKC bool) []textEdit {
 	spans := findURLSpans(v)
 	if len(spans) == 0 {
 		return nil
 	}
 	var edits []textEdit
 	for _, u := range spans {
-		rest := v.norm[u.schemeEnd:u.end]
-		fragIdx := strings.IndexByte(rest, '#')
-		beforeFrag := rest
-		fragStart := u.end
-		if fragIdx >= 0 {
-			beforeFrag = rest[:fragIdx]
-			fragStart = u.schemeEnd + fragIdx
-		}
-		queryIdx := strings.IndexByte(beforeFrag, '?')
-		beforeQuery := beforeFrag
-		queryStart := fragStart
-		if queryIdx >= 0 {
-			beforeQuery = beforeFrag[:queryIdx]
-			queryStart = u.schemeEnd + queryIdx
-		}
-		authEndRel := strings.IndexByte(beforeQuery, '/')
-		authority := beforeQuery
-		if authEndRel >= 0 {
-			authority = beforeQuery[:authEndRel]
-		}
-		if atIdx := strings.LastIndexByte(authority, '@'); atIdx > 0 {
-			os, oe := v.mapSpan(u.schemeEnd, u.schemeEnd+atIdx)
-			if v.orig[os:oe] != "[REDACTED]" {
-				edits = append(edits, textEdit{start: os, end: oe, repl: "[REDACTED]"})
-			}
-		}
-		if queryIdx >= 0 && queryStart+1 < fragStart {
-			collectSensitiveParamEdits(v, queryStart+1, fragStart, &edits)
-		}
-		if fragIdx >= 0 && fragStart+1 < u.end {
-			collectSensitiveParamEdits(v, fragStart+1, u.end, &edits)
-		}
+		collectURLBodyEdits(v.orig, v.norm, u.schemeEnd, u.end, v.mapSpan, useNFKC, 0, &edits)
 	}
 	return edits
 }
@@ -851,7 +1018,7 @@ func redactCredentials(s string, useNFKC bool) string {
 
 func redactCredentialsView(v nfkcView, useNFKC bool) string {
 	v = applyPass(v, useNFKC, collectPrivateKeyEdits(v))
-	v = applyPass(v, useNFKC, collectURLEdits(v))
+	v = applyPass(v, useNFKC, collectURLEdits(v, useNFKC))
 	v = applyPass(v, useNFKC, collectBearerEdits(v))
 	v = applyPass(v, useNFKC, collectBasicUserEdits(v))
 	v = applyPass(v, useNFKC, collectAssignmentEdits(v))

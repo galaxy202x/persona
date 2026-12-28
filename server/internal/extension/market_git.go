@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -54,6 +55,62 @@ func parseGit(s string) (MarketSpec, bool, error) {
 
 // checkout is where the market's clone is.
 func (m *Market) checkout() string { return filepath.Join(m.Dir, MarketID(m.Spec)) }
+
+type gitCheckoutLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+var gitCheckouts = struct {
+	mu    sync.Mutex
+	byDir map[string]*gitCheckoutLock
+}{byDir: map[string]*gitCheckoutLock{}}
+
+// lockCheckout serializes git clone/fetch/reset, file reads, and removal on one checkout directory.
+// Concurrent catalog refreshes, icon downloads, and previews build separate *Market values pointing at
+// the same checkout path, so synchronization is keyed by the cleaned checkout directory.
+func (m *Market) lockCheckout(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := filepath.Clean(m.checkout())
+	gitCheckouts.mu.Lock()
+	entry := gitCheckouts.byDir[key]
+	if entry == nil {
+		entry = &gitCheckoutLock{sem: make(chan struct{}, 1)}
+		gitCheckouts.byDir[key] = entry
+	}
+	entry.refs++
+	gitCheckouts.mu.Unlock()
+
+	releaseRef := func() {
+		gitCheckouts.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && gitCheckouts.byDir[key] == entry {
+			delete(gitCheckouts.byDir, key)
+		}
+		gitCheckouts.mu.Unlock()
+	}
+
+	select {
+	case entry.sem <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-entry.sem
+			releaseRef()
+			return nil, err
+		}
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				<-entry.sem
+				releaseRef()
+			})
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
+}
 
 func (m *Market) git(ctx context.Context, dir string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, gitFor)
@@ -163,6 +220,11 @@ func (m *Market) syncGit(ctx context.Context) error {
 	if m.Dir == "" {
 		return errors.New("这个 Persona 服务器没有地方放 git 市场")
 	}
+	unlock, err := m.lockCheckout(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	dir := m.checkout()
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		if err := os.MkdirAll(m.Dir, 0o700); err != nil {
@@ -195,6 +257,11 @@ func (m *Market) gitFile(rel string, w io.Writer, limit int64) error {
 	if clean == "" || clean != rel || strings.HasPrefix(clean, ".git/") {
 		return errors.New("包的相对路径不能跳出市场")
 	}
+	unlock, err := m.lockCheckout(context.Background())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	root, err := filepath.EvalSymlinks(m.checkout())
 	if err != nil {
 		return err
@@ -221,6 +288,10 @@ func (m *Market) gitFile(rel string, w io.Writer, limit int64) error {
 // RemoveCheckout deletes a git market's clone (the market was removed).
 func (m *Market) RemoveCheckout() {
 	if m.Spec.Kind == "git" && m.Dir != "" {
+		unlock, err := m.lockCheckout(context.Background())
+		if err == nil {
+			defer unlock()
+		}
 		_ = os.RemoveAll(m.checkout())
 	}
 }

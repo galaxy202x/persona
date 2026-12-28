@@ -993,11 +993,16 @@ func dispatchCDPHostOp(ctx context.Context, client *cdpClient, tabs *cdpCallTabs
 		if blocked, reason := isCDPMethodBlocked(method, tabs.guard.enabled); blocked {
 			return nil, errors.New(reason)
 		}
+		trimmedMethod := strings.TrimSpace(method)
 		params := map[string]any{}
 		if len(req.Args) > 1 && len(req.Args[1]) > 0 {
 			_ = json.Unmarshal(req.Args[1], &params)
 		}
-		if strings.EqualFold(strings.TrimSpace(method), "Page.navigate") {
+		if params == nil {
+			params = map[string]any{}
+		}
+		switch {
+		case strings.EqualFold(trimmedMethod, "Page.navigate"):
 			targetURL, _ := params["url"].(string)
 			curURL, _ := cdpReadPageMeta(ctx, client, tabSID)
 			canonical, err := tabs.guard.checkNavigate(targetURL, curURL)
@@ -1005,9 +1010,14 @@ func dispatchCDPHostOp(ctx context.Context, client *cdpClient, tabs *cdpCallTabs
 				return nil, err
 			}
 			params["url"] = canonical
+		case strings.EqualFold(trimmedMethod, "Page.reload"):
+			curURL, _ := cdpReadPageMeta(ctx, client, tabSID)
+			if _, err := tabs.guard.checkNavigate(curURL, ""); err != nil {
+				return nil, err
+			}
 		}
 		var raw json.RawMessage
-		if err := client.call(ctx, tabSID, strings.TrimSpace(method), params, &raw); err != nil {
+		if err := client.call(ctx, tabSID, trimmedMethod, params, &raw); err != nil {
 			return nil, err
 		}
 		if len(raw) == 0 {

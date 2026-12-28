@@ -251,10 +251,11 @@ func (s *writeStore) commitCtx(ctx context.Context, id, key string, fn func() (s
 			s.mu.Unlock()
 			return "", errReceiptMismatch
 		}
-		if s.onWait != nil {
-			s.onWait()
-		}
+		hook := s.onWait
 		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		return waitForFlight(ctx, flight)
 	}
 	if old, ok := s.entries[id]; ok {

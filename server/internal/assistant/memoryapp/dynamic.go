@@ -25,6 +25,7 @@ func (s Scene) Request(auto bool) wire.MemoryEntriesParams {
 	if auto {
 		p.Layers = []string{"domain_principle", "stance"}
 	}
+	p.Query = TurnEntityQuery(p.Query)
 	return p
 }
 
@@ -129,7 +130,7 @@ func (s Scene) Dynamic(entries []Entry, lang string, limit int, dedup *memrecall
 
 // ApplyTurnProvenance marks non-owner supervision, scheduled, or automated turn
 // envelopes on ownership and strips leading context blocks from query so
-// unified memory.recall runs only on substantive owner-authored turns.
+// unified memory.recall and entity recall run only on substantive owner-authored turns.
 func ApplyTurnProvenance(own memrecall.SpaceOwnership, query string) (memrecall.SpaceOwnership, string) {
 	if src := prompts.DeliveredSource(query); src != nil {
 		switch src.Kind {
@@ -143,16 +144,86 @@ func ApplyTurnProvenance(own memrecall.SpaceOwnership, query string) (memrecall.
 		return own, ""
 	}
 	userAuthored := prompts.UserAuthoredContext(query)
-	if !userAuthored && (prompts.AutomatedDeliverySource(query) != nil || prompts.ParseInjected(query) != nil || prompts.IsSideConversation(query)) {
-		return own.WithAutomated(true), ""
+	if !userAuthored {
+		if own, ok := nonOwnerTurnOwnership(own, query); ok {
+			return own, ""
+		}
 	}
 	if blocks, end := compat.FindLeadingContextBlocks(query); len(blocks) > 0 {
 		query = strings.TrimSpace(query[end:])
-		if !userAuthored && (prompts.AutomatedDeliverySource(query) != nil || prompts.ParseInjected(query) != nil || prompts.IsSideConversation(query)) {
-			return own.WithAutomated(true), ""
+		if !userAuthored {
+			if own, ok := nonOwnerTurnOwnership(own, query); ok {
+				return own, ""
+			}
 		}
 	}
-	return own, query
+	if !userAuthored && hasUnclosedLeadingContext(query) {
+		return own.WithAutomated(true), ""
+	}
+	return own, strings.TrimSpace(query)
+}
+
+// TurnEntityQuery returns the stripped owner-authored text for entity and topic
+// matching, removing leading Feishu/channel bot and supervision system headers.
+func TurnEntityQuery(query string) string {
+	_, stripped := ApplyTurnProvenance(memrecall.SpaceOwnership{}, query)
+	return stripped
+}
+
+func nonOwnerTurnOwnership(own memrecall.SpaceOwnership, query string) (memrecall.SpaceOwnership, bool) {
+	if in := prompts.ParseInjected(query); in != nil {
+		if in.State == "supervise" {
+			return own.WithSupervision(true), true
+		}
+		return own.WithAutomated(true), true
+	}
+	if isSupervisionSystemText(query) {
+		return own.WithSupervision(true), true
+	}
+	if prompts.AutomatedDeliverySource(query) != nil || prompts.IsSideConversation(query) {
+		return own.WithAutomated(true), true
+	}
+	return own, false
+}
+
+func isSupervisionSystemText(query string) bool {
+	head := strings.TrimSpace(query)
+	if head == "" {
+		return false
+	}
+	if prompts.IsWorkerSupervise(head) {
+		return true
+	}
+	switch {
+	case strings.HasPrefix(head, "<!-- persona-supervision-policy:"):
+		return true
+	case strings.HasPrefix(head, "<persona-supervision"):
+		return true
+	case strings.HasPrefix(head, "This is Persona's progress run, not the owner's message."):
+		return true
+	case strings.HasPrefix(head, "（这是 Persona 发的，不是用户发的。）"): // i18n-ignore: exact hub-rendered supervision notice
+		return true
+	case (strings.HasPrefix(head, "Card (") || strings.HasPrefix(head, "Non-owner card (")) &&
+		strings.Contains(head, ") routed to you for a decision."):
+		return true
+	default:
+		return false
+	}
+}
+
+func hasUnclosedLeadingContext(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	for _, name := range compat.ContextNames() {
+		prefix := "<" + name
+		if !strings.HasPrefix(trimmed, prefix) || len(trimmed) == len(prefix) {
+			continue
+		}
+		next := trimmed[len(prefix)]
+		if next == '>' || next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+			return true
+		}
+	}
+	return false
 }
 
 // DynamicWithRecall renders compact unified memory.recall lines and, unless

@@ -236,6 +236,67 @@ describe("HerdrWatch", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("preserves unrelated stopped machines when a sibling tab polls or starts only a subset", async () => {
+    const channels = new Set<FakeBC>();
+    class FakeBC {
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      closed = false;
+      constructor(readonly name: string) {
+        channels.add(this);
+      }
+      postMessage(data: unknown) {
+        for (const ch of channels) {
+          if (ch !== this && !ch.closed && ch.name === this.name) {
+            ch.onmessage?.({ data });
+          }
+        }
+      }
+      close() {
+        this.closed = true;
+        channels.delete(this);
+      }
+    }
+
+    const storage = new Map<string, string>();
+    vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => void storage.set(k, v),
+      removeItem: (k: string) => void storage.delete(k),
+    });
+    vi.stubGlobal("BroadcastChannel", FakeBC);
+    try {
+      const f = fakeHub({ a: state(false), b: state(false) }, () => state(true));
+      const tabA = new HerdrWatch(f.hub, { shared: true, storageKey: "test.herdr.scope" });
+      const tabB = new HerdrWatch(f.hub, { shared: true, storageKey: "test.herdr.scope" });
+      const offA = tabA.subscribe(() => {});
+      const offB = tabB.subscribe(() => {});
+
+      await tabA.refresh([m("a"), m("b")]);
+      expect([...tabA.snapshot().stopped].sort()).toEqual(["a", "b"]);
+
+      // Tab B only tracks "a" and polls it as stopped: Tab A must keep "b" stopped.
+      storage.clear();
+      await tabB.refresh([m("a")]);
+      expect([...tabA.snapshot().stopped].sort()).toEqual(["a", "b"]);
+
+      // Tab B restarts "a": Tab A clears "a" while still keeping "b" stopped.
+      await tabB.start("a");
+      expect([...tabA.snapshot().stopped]).toEqual(["b"]);
+
+      // Tab B later polls only "a" (now running): Tab A must still keep "b" stopped.
+      f.rows.a = state(true);
+      storage.clear();
+      await tabB.refresh([m("a")]);
+      expect([...tabA.snapshot().stopped]).toEqual(["b"]);
+
+      offA();
+      offB();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("herdrFailureText", () => {

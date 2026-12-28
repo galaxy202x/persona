@@ -19,6 +19,7 @@ func TestGoldenRecoverableErrorClasses(t *testing.T) {
 		{"safeguards", "API Error: 400 safeguards flagged this message", true, false},
 		{"safeguards wrapping 500", "API Error: 500 The model's safeguards flagged this message", true, false},
 		{"frontier refusal", "API Error: Opus 5.5 can't help with this. Start a new session to continue.", true, false},
+		{"gemini prohibited content guidelines", "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry.", true, false},
 		{"429", "API Error: 429 Too Many Requests", true, true},
 		{"subscription 429", "API Error: 429 account_quota_exhausted: Account usage limit reached", true, false},
 		{"usage limit text", "API Error: 429 usage_limit_reached", true, false},
@@ -74,6 +75,7 @@ func TestGoldenRecoverableKinds(t *testing.T) {
 func TestGoldenReason(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{"API Error: Opus 5.5's safeguards flagged this message (https://www.anthropic.com/legal/aup).", proto.ModelRecoveryReasonSafeguards},
+		{"API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry.", proto.ModelRecoveryReasonSafeguards},
 		{"API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 15:48 UTC (in 32m)", proto.ModelRecoveryReasonQuota},
 		{`API Error: 429 {"error":{"code":"quota_exhausted","message":"..."}}`, proto.ModelRecoveryReasonQuota},
 		{"API Error: Request rejected (429) · Too many requests", proto.ModelRecoveryReasonRateLimit},

@@ -34,7 +34,6 @@
   "bad_orchestration_policy": "タスク編成スタイルは guided または autonomous を指定してください。",
   "bad_permission_tier": "権限レベルは default、acceptEdits、auto、または bypassPermissions を指定してください。",
   "full_access_confirmation_required": "フルアクセス（bypassPermissions）を有効にするには、所有者の明示的な確認（confirm_autonomous: true）が必要です。",
-  "model_led_bundle_retired": "バランス（model_led）は廃止され、その推奨セットも廃止されました。その機能はフルオートに統合されています。必要な場合は設定確認カードで本人が承認するか、App または Web の設定でフルオートをオンにしてください。",
   "autonomous_confirmation_required": "全自動モードを有効にするには、所有者の明示的な確認（confirm_autonomous: true）が必要です。",
   "bad_max_rework_rounds": "max_rework_rounds は 1〜{max} の整数で指定してください。",
   "bad_autopull_idle_directions": "autopull_idle_directions は true または false を指定してください。",

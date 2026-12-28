@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -145,5 +146,66 @@ func TestTaskStartLauncherIsTheLauncherResolveLaunchStarts(t *testing.T) {
 	putRoleLaunchProfile(t, h, map[string]ModelTier{"dev": {Launcher: "codex", Model: "m1"}})
 	if got, err := c.TaskStartLauncher(ctx, LaunchResolveReq{Draft: assistantwire.LaunchDraftInput{Workdir: "/code/app"}}, "box"); err != nil || got != "claude" {
 		t.Fatalf("no balanced pool: TaskStartLauncher = %q, %v; want the agent.new launcher claude", got, err)
+	}
+}
+
+// PlacementLauncherTarget weighs the launcher the task's own selection gives, so a failing agent.new launcher that a
+// pinned or pooled task never starts does not cost it the computer (#45309).
+func TestPlacementLauncherTargetFollowsTheTasksOwnSelection(t *testing.T) {
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "pinned", Agent: "codex", Source: "zshrc"}, proto.Launcher{Name: "spaced", Agent: "claude", Source: "zshrc"})
+	h.settings.collaborationRoles = false
+	ctx := t.Context()
+	if err := c.SaveModelRecord(ctx, "agent.new", 0, assistantwire.ModelBinding{Provider: "launcher.claude"}); err != nil {
+		t.Fatal(err)
+	}
+	pool := ModelTier{Launcher: "codex", Model: "m1", Balanced: true, CandidatePolicy: CandidatePolicyPace,
+		Candidates: []TierCandidate{{Launcher: "codex", Model: "m1"}, {Launcher: "codex", Model: "m2"}}}
+	ph := pinLeadHost{roleLaunchTestHost: h, leads: map[string]bool{"lead-1": true}}
+	c.host, c.directions, c.policy = ph, ph, ph
+	if err := h.MemStore().PutSetting(ctx, DirectionPinsKey, map[string]assistantwire.ModelDirectionPin{"lead-1": {Provider: "launcher.pinned"}}); err != nil {
+		t.Fatal(err)
+	}
+	spaced := &assistantwire.LaunchDefaultsInput{Launcher: "spaced"}
+	for _, tc := range []struct {
+		name     string
+		draft    assistantwire.LaunchDraftInput
+		dir      string
+		space    *assistantwire.LaunchDefaultsInput
+		pooled   bool
+		failing  string
+		resolved string
+		want     string
+	}{
+		{"pin, agent.new failing", assistantwire.LaunchDraftInput{}, "lead-1", nil, false, "claude", "pinned", "pinned"},
+		{"space default, agent.new failing", assistantwire.LaunchDraftInput{}, "", spaced, false, "claude", "spaced", "spaced"},
+		{"balanced pool, agent.new failing", assistantwire.LaunchDraftInput{}, "", nil, true, "claude", "codex", "codex"},
+		{"switched off a failing pin", assistantwire.LaunchDraftInput{}, "lead-1", nil, false, "pinned", "claude", "pinned"},
+		{"switched off a failing agent.new", assistantwire.LaunchDraftInput{}, "", nil, false, "claude", "codex", "claude"},
+		{"switched off a healthy agent.new", assistantwire.LaunchDraftInput{}, "", nil, false, "", "codex", "codex"},
+		{"own launcher", assistantwire.LaunchDraftInput{Launcher: "codex"}, "lead-1", nil, false, "pinned", "codex", "codex"},
+		{"own runtime", assistantwire.LaunchDraftInput{Runtime: "codex"}, "lead-1", nil, false, "pinned", "codex", "codex"},
+		{"terminal host keeps the default", assistantwire.LaunchDraftInput{Host: proto.EngineHerdr}, "", nil, false, "claude", "codex", "claude"},
+		{"terminal host keeps the pin", assistantwire.LaunchDraftInput{Host: proto.EngineOrca}, "lead-1", nil, false, "pinned", "codex", "pinned"},
+		{"runtime host runs its own", assistantwire.LaunchDraftInput{Host: proto.EnginePaseo}, "", nil, false, "claude", "codex", "codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tier := ModelTier{Launcher: "codex", Model: "m1"}
+			if tc.pooled {
+				tier = pool
+			}
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"dev": tier})
+			c.health.Loaded = true // nothing to load over the records set here
+			c.health.Recs = map[string]*LauncherHealth{}
+			if tc.failing != "" {
+				c.health.Recs[HealthKey("box", tc.failing)] = &LauncherHealth{Machine: "box", Launcher: tc.failing, State: HealthFailing,
+					Kind: ErrKindUsageLimit, Error: "usage limit reached", CheckedAt: time.Now()}
+			}
+			draft := tc.draft
+			draft.Workdir = "/code/app"
+			req := LaunchResolveReq{Draft: draft, DraftFn: launchadapt.DraftFromTaskPlan, DirectionID: tc.dir, SpaceDefaults: tc.space, TaskDispatch: true}
+			if got, _, missing := c.PlacementLauncherTarget(ctx, req, "box", tc.resolved, "", true); got != tc.want || missing {
+				t.Fatalf("target = %q, missing %v; want %q", got, missing, tc.want)
+			}
+		})
 	}
 }

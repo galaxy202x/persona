@@ -88,6 +88,7 @@ export struct DetachedWindowContent {
     if (this.mode !== 'float_pulse') {
       const res = this.floatWindow.syncHub.reconcileDetachedTarget(this.scope, this.hubId, this.machineId, this.sessionId, false);
       if (res.action === 'close') {
+        this.ownerModel = undefined; this.boundRow = undefined;
         this.closeSelfIfStillLive();
         return;
       }
@@ -113,11 +114,15 @@ export struct DetachedWindowContent {
     const kind: DetachedWindowKind = isDetachedWindowKind(this.mode) ? this.mode : 'code';
     const owner = this.floatWindow.resolveOwner(this.scope, this.hubId);
     const row = owner ? this.floatWindow.resolveDetachedRow(kind, this.scope, this.machineId, this.sessionId) : undefined;
+    if (!owner || !row || (kind !== 'screen' && (row.kind !== 'session' || row.machine !== this.machineId ||
+      (row.session || row.id) !== this.sessionId || (!!row.group && row.group !== this.hubId) ||
+      (!!row.manager && row.manager !== this.manager)))) {
+      this.ownerModel = undefined; this.boundRow = undefined;
+      this.closeSelfIfStillLive();
+      return;
+    }
     this.ownerModel = owner;
     this.boundRow = row;
-    if (!owner || !row) {
-      this.closeSelfIfStillLive();
-    }
   }
 
   private detachedKindLabel(): string {
@@ -140,7 +145,7 @@ export struct DetachedWindowContent {
         ? Wire.payload(
             ['profile', 'manager', 'machine', 'session'],
             [
-              this.floatWindow.pulseHubId,
+              this.floatWindow.pulseTopProfile || this.floatWindow.pulseHubId,
               this.floatWindow.pulseTopManager,
               this.floatWindow.pulseTopMachine,
               this.floatWindow.pulseTopSession
@@ -385,6 +390,7 @@ export struct DetachedWindowContent {
           Column() {
             SessionTools({
               model: this.ownerModel, placementFormFactor: 'regular',
+              detachedRow: this.boundRow, detachedScope: this.scope,
               initialTab: this.tab,
               compactHeader: true,
               onOpenLink: (address: string): void => {

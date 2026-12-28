@@ -2,7 +2,7 @@
 
 [English](README.md) · [扩展开发](../../docs/development.md) · [安装](../../docs/installation.md)
 
-在 App 里和 Persona 实时语音对话（可选实时数字人），并在 hub 上做会议转写，语音来自**你自己的 GPT-Live 兼容实时服务**或 OpenAI 兼容的 STT + Chat LLM + TTS 流水线。这是 hub 原内置 `voice` 扩展（`personad voice`，hub 的 `server/internal/modules/voice`）的官方扩展包：ID、贡献点、密钥和设置都与内置相同，程序用官方 Go SDK 构建。1.3.1 版使独立扩展包与 `port.json` 的 `source` 处记录为 1.2.28 的内置语音模块保持功能等价。
+在 App 里和 Persona 实时语音对话（可选实时数字人），并在 hub 上做会议转写，语音来自**你自己的 GPT-Live 兼容实时服务**或 OpenAI 兼容的 STT + Chat LLM + TTS 流水线。这是 hub 原内置 `voice` 扩展（`personad voice`，hub 的 `server/internal/modules/voice`）的官方扩展包：ID、贡献点、密钥和设置都与内置相同，程序用官方 Go SDK 构建。1.5.0 版使独立扩展包与 `port.json` 的 `source` 处记录为 1.2.28 的内置语音模块保持功能等价。
 
 需要 hub 构建号 `202612191956` 或更新（`engines.persona`）：这样的 hub 会向具名扩展令牌开放事件 socket（`GET /api/v1/ws`）和通话报告路由，认识 `style.read`（自 `202612101205` 起）和 `todos.read`，并给本包相应的具名 hub 权限。
 
@@ -15,13 +15,13 @@
 
 ## 设置
 
-1. 准备一个 GPT-Live 兼容的实时服务地址（`wss://<主机>/v1/live`；`codex` 和 OpenAI `realtime` 协议也可以）、一个 `pipeline` 地址（`http(s)://<主机>/v1`，带 OpenAI 兼容的 STT、Chat Completions 和流式 TTS），或通过 `pipeline` 协议使用 DeepSeek 语音接口（`stt_format`/`tts_format` 选 `deepseek`）。
-2. 安装扩展，填「服务地址」，把 Key 粘到「API Key」。Key 是必填密钥：没存之前 hub 显示「需要设置」，不启动扩展。本地免密/内网端点和 `pipeline` 可以不带 Key。
-3. `pipeline` 通话还要填 `stt_url`（可选 `stt_model`、`stt_format`、`stt_key`）和流式 TTS 地址（`tts_url`，OpenAI 兼容的 `…/v1/audio/speech`；可选 `tts_model`、`tts_format`、`tts_default_voice`、`tts_sample_rate`、`tts_send_language`、`tts_key`）。
+1. 准备一个 GPT-Live 兼容的实时服务地址（`wss://<主机>/v1/live`；`codex` 和 OpenAI `realtime` 协议也可以）、一个配额网关基础地址（「模型网关」类型会转换为 `/v1/live`，走 Codex 协议）、火山实时对话（「火山实时对话」类型）、一个 `pipeline` 地址（`http(s)://<主机>/v1`，带 OpenAI 兼容的 STT、Chat Completions 和流式 TTS），或通过 `pipeline` 协议使用 DeepSeek 语音接口（`stt_format`/`tts_format` 选 `deepseek`）。
+2. 安装扩展后，在「通话服务」里为每个服务添加一行：选类型、填地址并保存，再把 Key 粘到该条目的密钥栏。本地免密/内网端点和 `pipeline` 可以不填 Key。修改条目的地址会清空该条已保存的 Key，密钥不会跟着新主机走。没有服务时扩展仍会启动，`/info` 会说明缺什么。
+3. `pipeline` 通话还要在「识别服务」（`stt_services`：OpenAI 兼容 `…/v1/audio/transcriptions` 或 DeepSeek `/v1/tools/asr`，含模型/格式与独立 Key）和「合成服务」（`tts_services`：OpenAI 兼容 `…/v1/audio/speech` 或 DeepSeek `/v1/tools/tts`，含音色/采样率与独立 Key）各添加一条。有多条时在流水线服务的 `stt`/`tts` 字段里按名称指定；各只有一条时自动使用。对话服务的 Key 不会发给识别或合成服务。
 4. 可选：实时数字人（docs/assistant/voice.md「Avatar」）：数字人服务的启动地址（`avatar_url`，LiveKit 数字人参与者服务；`avatar_dialect` 为 `generic`）、它的可选 Key（`avatar_key`）、LiveKit 服务器（`avatar_room_url`，`ws://` 或 `wss://`）及其 API Key 和 Secret（`avatar_room_api_key`、`avatar_room_api_secret`），还可以填 `avatar_id`、`avatar_video`（默认 `720@25`，也可以 `448x768@25`）、`avatar_listen` 和 `avatar_listen_models`。`avatar_url`、`avatar_room_url` 和两个 LiveKit 密钥都设好时数字人才开；倾听反应还需要打开 `avatar_listen` 且模型在列表里。扩展通过 WebRTC 进房间，所以要用数字人就不能在沙箱里运行；云端数字人服务也必须能连到这个 LiveKit 服务器。
 5. 可选：通话存档 `archive_machine`（电脑 ID）和 `archive_dir`（`~/…` 或绝对路径，默认 `~/PersonaCalls`），保留内置的 Markdown 通话存档设置（写入仍需见「差异」中的宿主接缝）。
 
-每个 Key 只发给它自己的地址：`key` 发给 `url`，`stt_key` 发给 `stt_url`，`tts_key` 发给 `tts_url`，`avatar_key` 发给 `avatar_url`。LiveKit 的 API Key 和 Secret 从不离开本机：只在本机给每通电话的房间签发进入凭证。
+每个 Key 只发给它自己的地址：每个 `services` 条目的 Key 发给该条的 `url`，每个 `stt_services` 条目的 Key 发给它自己的 `url`，每个 `tts_services` 条目的 Key 发给它自己的 `url`，`avatar_key` 发给 `avatar_url`。LiveKit 的 API Key 和 Secret 从不离开本机：只在本机给每通电话的房间签发进入凭证。
 
 ## 权限
 
@@ -37,9 +37,9 @@
 | `style.read` | 通话用的语气卡和助手的名字（`GET /api/v1/style/resolve`，只读） |
 | `todos.read` | 绑定通话快照里的未完成待办（`GET /api/v1/tasks`、`/api/v1/modules/personal-todos/items`，兜底 `/api/v1/todos`） |
 
-出网：清单里只列你在 `url`、`stt_url`、`tts_url`、`avatar_url` 和 `avatar_room_url` 里写的地址（`config:<字段>:http`：自己网络里的服务可以用 `ws://` 和 `http://`）。这些条目只在扩展于沙箱里运行时才强制执行，那时 hub 的出网代理是它唯一的出口；关了沙箱（数字人就需要关）时没有东西把它限制在这些地址里。数字人的音视频通过 WebRTC 走 LiveKit 服务器，沙箱的出网代理不转发。
+出网：清单里只列你在每个 `services[].url`、`stt_url`、`tts_url`、`avatar_url` 和 `avatar_room_url` 里写的地址（`config:<字段>:http`：自己网络里的服务可以用 `ws://` 和 `http://`）。这些条目只在扩展于沙箱里运行时才强制执行，那时 hub 的出网代理是它唯一的出口；关了沙箱（数字人就需要关）时没有东西把它限制在这些地址里。数字人的音视频通过 WebRTC 走 LiveKit 服务器，沙箱的出网代理不转发。
 
-1.3.0 比 1.1.7 多要一个 hub 权限（`todos.read`）、一个出网设置（`stt_url`）和一个可选密钥（`stt_key`），所以从 1.1.7 升级要主人重新同意。更早的版本：1.1.7 要的权限和 1.1.1 一样；1.1.1 比 1.0.1 多要了 `style.read` 和两个数字人地址；从 1.1.1 起还有三个可选数字人密钥（`avatar_key`、`avatar_room_api_key`、`avatar_room_api_secret`）。
+1.5.0 把识别和合成改成各自的 `stt_services`、`tts_services` 列表，每条目一个与地址绑定的 Key，升级会请主人重新同意新的出网声明；旧的 `stt_url`/`tts_url` 槽位由 hub 的设置迁移自动并入第一条。1.4.0 已把通话服务改成可重复的 `services` 列表，旧的单一地址/Key 槽位同样自动迁移。1.3.0 比 1.1.7 多要一个 hub 权限（`todos.read`）、一个出网设置（`stt_url`）和一个可选密钥（`stt_key`），所以从 1.1.7 升级要主人重新同意。更早的版本：1.1.7 要的权限和 1.1.1 一样；1.1.1 比 1.0.1 多要了 `style.read` 和两个数字人地址；从 1.1.1 起还有三个可选数字人密钥（`avatar_key`、`avatar_room_api_key`、`avatar_room_api_secret`）。
 
 ## 与内置的差异及宿主接缝
 
@@ -49,7 +49,7 @@
 2. 通话发给主对话的话，不再算作你本人的输入来参与「漏回复找回」（hub 对扩展令牌的语义）。实时用户口述的委派会带上来自已验配对设备的 `X-Persona-Voice-Origin-Device`。
 3. 别处来的一轮，只有内置的飞书机器人会说出名字，其余都说「别的渠道」（hub 的渠道列表不对扩展开放）。
 4. **通话存档（宿主接缝）。** 内置的存档引擎已移植：通话中把完成的句子留在内存，挂断时按内置的格式（头信息、时间、角色）写成一份 Markdown，通过 `POST /api/v1/machines/{mid}/files/mkdir` 和 `…/files/write` 写入，并保留内置的重试/退避、待写上限和退出前冲刷；表单里的 `archive_machine`、`archive_dir` 保留并按原规则规范化。当前 hub 对扩展令牌关闭了 `/api/v1/machines/{mid}/files*` 整族路由（`voice_routes_scope_test.go` 的 closed family），所以真实 hub 会回 `403 permission_denied`，日志记「未写入」并丢弃（与内置的 4xx 处理一致）。**接缝**：宿主需要给语音扩展一个窄的存档写入能力（例如只允许在 `archive_dir` 下 create-only 的专用路由/权限，仍走节点写保护；或只对存档权限开放内置的 `/files/mkdir` + `/files/write`），并在本版发布后撤掉内置到扩展包的 `voiceArchiveSet` 保护；这里不改 Core。
-5. **上游来源（宿主接缝）。** 设置表单是唯一用户配置来源；`key_file`、`key_command`、`ssh` 和 `fake` 协议仍只属于内置。当宿主把 `PERSONA_VOICE_HUB_CONFIG`、`PERSONA_VOICE_GATEWAY_CONFIG`、`PERSONA_VOICE_VOLC_CONFIG`、`PERSONA_VOICE_DEEPSEEK_CONFIG` 作为进程环境传入时，本包用与内置相同的 `Merge` 消费，能同样构造配额网关、火山引擎、hub.json 或自动 DeepSeek 上游。**接缝**：hub 的 `voiceSpec` 目前只给内置/替身追加这些环境变量；把它们也交给官方扩展包（`version >= 1.3.0`）即可启用自动上游，无需改包。DeepSeek 的流水线上游现在可以直接在表单配置（`dialect: pipeline`、DeepSeek 的 STT/TTS 地址、`stt_format`/`tts_format: deepseek`）。
+5. **上游来源。** 本包自己管理服务列表：GPT-Live、Codex、OpenAI Realtime、模型网关预设和火山实时对话都直接在 `services` 中配置，每条目使用各自与地址绑定的 Key。不再读取宿主注入的 `PERSONA_VOICE_HUB_CONFIG`、`PERSONA_VOICE_GATEWAY_CONFIG`、`PERSONA_VOICE_VOLC_CONFIG` 环境，也不支持 `key_file`、`key_command`、`ssh` 和 `fake` 协议。火山旧控制台的 App ID 会被实时对话拒绝。DeepSeek 有专门的 `deepseek` 服务预设（固定对话地址/模型、关闭 thinking），其 STT/TTS 端点在两个端点列表中配置。四类宿主注入环境（`PERSONA_VOICE_HUB_CONFIG`、`…_GATEWAY_CONFIG`、`…_VOLC_CONFIG`、`…_DEEPSEEK_CONFIG`）均不再读取。
 6. 会议通话按会话行判断房间（`origin` 为 `meeting`、`origin_ref` 为录音）；会议已结束的房间（`409 meeting_ended`）按「不是会议房间」结束通话。
 7. **会议里共享的资料只来自会议机器人。** 连续会议通话只从会议机器人在通话上发来的 `meeting_context` 知道会议里共享的文档、链接和图片。`GET /api/v1/recordings/{id}/artifacts` 对扩展令牌仍关闭，本包的 `meetingArtifacts` 返回空。**接缝**：如果不需要机器人也能做到，需要给语音扩展开放受限的录音共享资料只读路由/权限。
 8. **主动外呼与日程提醒（宿主接缝）。** `mode: "call"` 和上下文包逻辑已移植，但 `GET /api/v1/assistant/calls/{id}` 仍只允许完整凭证，所以经本包的主动外呼会以 `call_unverified` 结束；`GET /api/v1/assistant/followups` 同样关闭，`schedule_list` 工具会报告读取失败而不是列出已安排的提醒。两者不影响普通通话，补齐需要窄的只读路由/权限。
@@ -59,7 +59,7 @@
 
 ## 移植保真
 
-程序就是内置的代码。`tools/portcheck/check.sh` 对照 `port.json` 里记录的 persona 版本检查：134 个文件与 hub 的完全相同（只改 import 路径）；hub 私有包的最小副本（`internal/{channel,transcript,compat,nodeproto,prompts,i18n,lazyre,assistantwire,wireids}`）中 51 个文件的 477 个声明与 hub 逐字节相同；`internal/hubapi` 是 hub 的 `proto` 类型裁到只剩读到的字段（检查它恰好如此，并解码 hub 自己编码的夹具）；514 个模板和词条逐字节复制；其余每个文件都在表里写明改了什么、为什么（另有 11 个仅内置文件被弃用：假协议、ssh/key_command、模块壳和官方包记录）。`persona-extension.json` 的版本必须不低于该版本 `official_package.json` 的记录（1.3.1 >= 1.2.28）：独立发布可以为包内修正抬高版本，但绝不能低于移植来源的记录。`tools/portcheck/extract.sh` 重新生成副本；`tools/portcheck/hub-fixtures.sh` 重新生成 `testdata/hub`（hub 自己编码出的这些类型），由 `TestHubTypesDecodeHubFixtures` 解码检查。
+程序就是内置的代码。`tools/portcheck/check.sh` 对照 `port.json` 里记录的 persona 版本检查：134 个文件与 hub 的完全相同（只改 import 路径）；hub 私有包的最小副本（`internal/{channel,transcript,compat,nodeproto,prompts,i18n,lazyre,assistantwire,wireids}`）中 51 个文件的 477 个声明与 hub 逐字节相同；`internal/hubapi` 是 hub 的 `proto` 类型裁到只剩读到的字段（检查它恰好如此，并解码 hub 自己编码的夹具）；514 个模板和词条逐字节复制；其余每个文件都在表里写明改了什么、为什么（另有 11 个仅内置文件被弃用：假协议、ssh/key_command、模块壳和官方包记录）。`persona-extension.json` 的版本必须不低于该版本 `official_package.json` 的记录（1.5.0 >= 1.2.28）：独立发布可以为包内修正抬高版本，但绝不能低于移植来源的记录。`tools/portcheck/extract.sh` 重新生成副本；`tools/portcheck/hub-fixtures.sh` 重新生成 `testdata/hub`（hub 自己编码出的这些类型），由 `TestHubTypesDecodeHubFixtures` 解码检查。
 
 ## 开发
 

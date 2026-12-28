@@ -61,23 +61,23 @@ const moduleMap = new Map([
   ['@kit.CoreFileKit', `
     const s = globalThis.__sfi;
     export const fileIo = {
-      OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
-      accessSync(p) { return s.dirs.has(p); },
-      mkdirSync(p) { s.dirs.add(p); },
-      listFileSync(p) {
+      OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4, NOFOLLOW: 8 },
+      async access(p) { return s.dirs.has(p); },
+      async mkdir(p) { s.dirs.add(p); },
+      async listFile(p) {
         return [...s.files.keys()].filter((k) => k.startsWith(p + '/')).map((k) => k.slice(p.length + 1));
       },
-      lstatSync() { return { isSymbolicLink: () => false }; },
-      statSync(p) {
+      async lstat() { return { isSymbolicLink: () => false }; },
+      async stat(p) {
         if (s.statHook) return s.statHook(p);
         const entry = s.files.get(p);
         if (!entry) throw Object.assign(new Error('ENOENT'), { code: 13900002 });
         return { mtime: entry.mtime };
       },
-      openSync(p) { return { fd: p }; },
-      writeSync(fd, data) { s.files.set(fd, { data, mtime: Math.floor(Date.now() / 1000) }); return data.byteLength; },
-      closeSync() {},
-      unlinkSync(p) { s.files.delete(p); }
+      async open(p) { return { fd: p }; },
+      async write(fd, data) { s.files.set(fd, { data, mtime: Math.floor(Date.now() / 1000) }); return data.byteLength; },
+      async close() {},
+      async unlink(p) { s.files.delete(p); }
     };
     export const fileUri = { getUriFromPath(p) { return 'file://' + p; } };
   `],
@@ -185,7 +185,7 @@ function makeReady(withImage = false) {
   };
 }
 
-test('concurrently removed stale export file during statSync does not crash export', async () => {
+test('concurrently removed stale export file during stat does not crash export', async () => {
   resetSfi();
   const dir = '/cache/chat-export';
   sfi.dirs.add(dir);

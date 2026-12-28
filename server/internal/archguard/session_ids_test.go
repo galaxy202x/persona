@@ -255,7 +255,7 @@ func nonTestGoFilesIn(dir string) ([]string, error) {
 // made anywhere else fails until it is listed; one listed that makes none any more fails too.
 var nodeIDMints = map[string]string{
 	// A session's id.
-	"Node.startOnce": "a terminal agent's session started under the node's id when none is given: session.start and session.start.work " +
+	"claudeStart.Start": "a terminal agent's session started under the node's id when none is given: session.start and session.start.work " +
 		"(the hub asks agents.start_params; the manager's own: KeepStart), panes.agent (the hub: carry), a side chat's start (session.fork: " +
 		"carry); start.continue starts again under the id its failed start listed",
 	"Node.startAsyncIn":   "a background start's session when none is given: session.start with async (agents.start_params; KeepStart)",

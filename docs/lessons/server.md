@@ -1,5 +1,35 @@
 # Lessons: hub / node and networking
 
+## An ordered queue of whole snapshots needs a limit of its own (2026-12-28)
+
+`sessions.changed` was projected on the device worker, whose queue is held to 16 MiB per machine. Moving the projection
+to the assistant's ordered queue kept that worker free and moved the backlog to a queue without a limit: every waiting
+event held a copy of the machine's whole list (about 1.5 KB a session before its text), and two lists that differ in
+one session's status could not share a place. The same change handed every waiting list to `SessionsChanged`, which had
+taken only the newest one per machine since #27746, so the worker also got slower as the backlog grew. A manager whose
+worker was busy all the time grew by about 9 GB an hour in a soak.
+
+- Work moved off a bounded queue needs a limit where it lands. Say what gives way when it is full, and what that loses.
+- A rule that two events may not be merged is not a limit: with many Agents at work hardly any two lists are alike.
+- What reads only the latest state takes the newest value per key (`internal/assistant/coalesce`), however its caller is
+  scheduled.
+- A soak in which the consumer keeps up shows nothing. Slow the consumer down or raise the rate until it is never idle,
+  then compare heap profiles (`-sample_index=inuse_space`) taken minutes apart.
+
+## Pool headroom belongs to a PostgreSQL server (#45388)
+
+Different database names can share one connection limit. Idle clients still occupy slots and a separate
+backup process cannot borrow them. For preflight, compare the Hub budget with observed outside connections
+and separately with a known child Manager budget. Adding both would count open Manager sessions twice.
+Use the startup parser for all pool roles, including control and send, so overrides affect both paths.
+
+## Forwarded usage needs separate display and inventory identities (#45370)
+
+The generic reader can receive a second hub's public usage rows. Scoping each ID to the gateway protects the
+scheduler's inventory but loses the link to a subscription also read locally. Keep the original public ID for
+display reconciliation and test the actual JSON round trip. A reset time or a human-readable label can be shared
+by unrelated seats. Neither establishes identity.
+
 ## A marker that two kinds of install share cannot decide a changed default (2026-12-27, #39560)
 
 Recording and Health went from on to off by default, and an upgrade kept them on where the settings proved an older
@@ -248,6 +278,20 @@ A successful reopen misses writes made by the previous release. Exercise its upd
 the expanded schema, then query conflicts before reading the edited booking. A foreign key with `ON DELETE SET NULL`
 erases the evidence that an appointment had a reminder. Persist that evidence separately and test that a stale
 occurrence creates neither a call nor a receipt, even when the earlier writer's clock runs behind.
+
+## A first request can time out while its operation is still running (#45349)
+
+An agent process or thread may exist before its first input is accepted. Keep the operation's original claim
+while checking the bound node for a late answer. Writing the caller's timeout as the final receipt too early
+prevents the late result from landing. Test with just one POST and inspect both receipts before any retry,
+since a repeat can reconcile the start and hide the lost confirmation.
+
+## Keep a handover turn with the worker that can still dispatch (#45413)
+
+Let the worker release the turn on dispatch or on exit before dispatch. The caller can time out
+before the write, and the reply can come much later. Test both gaps with a queued successor.
+During recovery either manager can win a conditional receipt write. A successful database call
+can have changed zero rows, so both relays must read back the same terminal result.
 
 ## A receipt in front of a retry-safe send must not keep what typed nothing (2026-12-14)
 
@@ -607,6 +651,10 @@ while retrying the latter. A task-leader Agent reference is not a conversation i
 of the conversation above that leader for scheduler-triggered worker decisions, without taking over the worker.
 
 ## Journal recovery before changing live update files (#6921)
+
+Tests that call `Confirm` directly must stage the completed marker that `SwitchTxn.replace` or `Boot.countStart`
+writes (#42316). Without `InstallComplete`, the rename succeeds but the reader cannot recognize or retire the
+ordinary update. Check the record before package publication and its removal after history is saved.
 
 A fence saying an update started cannot restore a Web directory renamed before `pending.json`
 was saved. Save all program preimages first, then sync a complete recovery journal before
@@ -1616,7 +1664,7 @@ Pitfalls, odd behavior, and the trade-offs made at the time (formerly "Lessons" 
 
 A project bucket can hold several leaders or workers. Partition it at the same point as the deduplicated request,
 including later increments of that request. Keep the original bucket authoritative and check all five counters
-before accepting a partition. Directory re-splits cannot recover ownership and must leave attributed rows intact.
+before accepting a partition. Directory partitioning cannot recover ownership and must leave attributed rows intact.
 Deleting the whole file window before replay also loses credited counts. Compare keys in the write transaction
 and discard only missing rows. Test that a filing change leaves each owner's counts intact, even when the sum agrees.
 

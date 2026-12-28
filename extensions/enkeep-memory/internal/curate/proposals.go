@@ -90,8 +90,13 @@ func (c *Curator) propose(kind, title, detail, target string, ch Change, items [
 	spec := ProposalKinds[kind]
 	raw, _ := json.Marshal(ch)
 	key := hash(kind, target, string(raw))[:16]
-	for _, p := range c.St.S.Proposals {
+	day := store.EvidenceDay(ev)
+	for i, p := range c.St.S.Proposals {
 		if p.Key == key {
+			if p.Status == "pending" && day > max(p.LastEvidenceAt, store.EvidenceDay(p.Evidence)) {
+				p = c.St.MutateProposals()[i]
+				p.LastEvidenceAt = day
+			}
 			if (p.Status == "accepted" || p.Status == "auto") && c.outgoingChanged(target, ch.Profile) {
 				break // a privacy-release migration needs a new proposal, not the old accepted hash
 			}
@@ -101,7 +106,7 @@ func (c *Curator) propose(kind, title, detail, target string, ch Change, items [
 	c.St.MutateProposals()
 	c.St.S.NextProp++
 	p := &store.Proposal{ID: fmt.Sprintf("K-%04d", c.St.S.NextProp), Kind: kind, Risk: spec.Risk, Title: title, Detail: detail,
-		Target: target, Change: raw, Items: items, Evidence: ev, Key: key, Status: "pending", Created: c.today(),
+		Target: target, Change: raw, Items: items, Evidence: ev, LastEvidenceAt: day, Key: key, Status: "pending", Created: c.today(),
 		Shadow: c.Config().Shadow(c.St.S.Installed, c.now())}
 	if needs != "" {
 		p.Status, p.Needs = "blocked", needs
@@ -163,22 +168,17 @@ func nodeName(g *store.Graph, id string) string {
 // arrives and never silently expires while no replacement card exists.
 func (c *Curator) expire() int {
 	cut := addDays(c.today(), -c.Config().ProposalExpiryDays)
-	needMutate := false
-	for _, p := range c.St.S.Proposals {
-		if p.Kind != "person_card" && (p.Status == "pending" || p.Status == "later") && p.Shown != "" && p.Shown <= cut {
-			needMutate = true
-			break
-		}
+	archive := c.ReviewArchive()
+	due := func(p *store.Proposal) bool {
+		return p.Kind != "person_card" && (p.Status == "pending" || p.Status == "later") &&
+			p.Shown != "" && p.Shown <= cut && !archive.Proposal(p)
 	}
-	if !needMutate {
+	if !slices.ContainsFunc(c.St.S.Proposals, due) {
 		return 0
 	}
 	n := 0
 	for _, p := range c.St.MutateProposals() {
-		if p.Kind == "person_card" {
-			continue
-		}
-		if (p.Status == "pending" || p.Status == "later") && p.Shown != "" && p.Shown <= cut {
+		if due(p) {
 			p.Status, p.Decided = "expired", c.today()
 			n++
 		}
@@ -352,6 +352,9 @@ func (c *Curator) decideLocked(ctx context.Context, id, action, value string) (s
 	// any mutation, including a rejection, deferral or shadow verdict.
 	if p.Status != "pending" && p.Status != "later" {
 		return "", fmt.Errorf("%s 已经是「%s」，无法再次决定，请刷新列表", id, p.Status)
+	}
+	if c.ReviewArchive().Proposal(p) {
+		return "", errors.New("This suggestion was archived. Restore it in the extension settings before deciding.")
 	}
 	if err := c.checkDecisionWAL(p, action); err != nil {
 		return "", err
@@ -1195,7 +1198,7 @@ func (c *Curator) autoApplyWithLock(ctx context.Context, run string, checkpoint,
 		}
 		cfg := c.Config()
 		p := c.St.S.Proposal(pid)
-		if p == nil || p.Status != "pending" || p.Shadow || p.Risk == "high" || !slices.Contains(cfg.AutoApplyKinds, p.Kind) {
+		if p == nil || p.Status != "pending" || c.ReviewArchive().Proposal(p) || p.Shadow || p.Risk == "high" || !slices.Contains(cfg.AutoApplyKinds, p.Kind) {
 			if lockStore {
 				c.St.Unlock()
 			}
@@ -2755,8 +2758,9 @@ func (c *Curator) HighLeveragePending(limit int) []*store.Proposal {
 		limit = HighLeverageWeeklyCap
 	}
 	var out []*store.Proposal
+	archive := c.ReviewArchive()
 	for _, p := range c.St.S.Proposals {
-		if p != nil && (p.Status == "pending" || p.Status == "later") && IsHighLeverageKind(p.Kind) {
+		if p != nil && (p.Status == "pending" || p.Status == "later") && IsHighLeverageKind(p.Kind) && !archive.Proposal(p) {
 			out = append(out, p)
 		}
 	}

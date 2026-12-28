@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 // fastTiming shortens the session's delays for a test.
@@ -1455,6 +1457,95 @@ func TestMountDDIServicesNotRefreshedRestartsWithoutBackoff(t *testing.T) {
 		})
 		if got := dialCount.Load(); got != 2 {
 			t.Fatalf("dial count = %d, want 2", got)
+		}
+	})
+}
+
+func TestCallReturnsNotPairedWhenForgottenWhileAwaiting(t *testing.T) {
+	m, _ := testManager(t, Record{Address: "192.0.2.5:49152"})
+	dialStarted := make(chan struct{}, 1)
+	m.dial = func(ctx context.Context, rec Record, path string, ep Endpoint) (Link, json.RawMessage, error) {
+		select {
+		case dialStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		defer cancel()
+		_, err := m.Call(ctx, testUDID, "tap", json.RawMessage(`{"x":1}`))
+		errCh <- err
+	}()
+
+	select {
+	case <-dialStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dial never started")
+	}
+
+	// Forget the phone while Call is waiting in await(): the supervisor sees ErrNotPaired,
+	// sets StateIdle + CodeNotPaired, and exits. await() must observe CodeNotPaired rather
+	// than restarting the supervisor via ensureRunning() and wiping lastErr until timeout.
+	if err := m.Forget(testUDID); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if Code(err) != CodeNotPaired || Sent(err) != "no" {
+			t.Fatalf("Call after Forget during await = %v (code=%q, sent=%q), want code=%q sent=no", err, Code(err), Sent(err), CodeNotPaired)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Call did not return after Forget")
+	}
+}
+
+func TestCallReturnsNotPairedAfterStaleLinkForgottenByCLI(t *testing.T) {
+	m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+	if _, err := call(t, m, "device_info", time.Second); err != nil {
+		t.Fatalf("initial call: %v", err)
+	}
+	// Simulate another process (CLI) forgetting the phone while a link is already live,
+	// then a Call racing past Manager.Call's pre-check into s.call() where !s.current(c)
+	// restarts the link and re-enters await().
+	s := m.session(testUDID)
+	if err := (Store{Dir: m.store.Dir}).Forget(testUDID); err != nil {
+		t.Fatalf("CLI Forget: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	_, err := s.call(ctx, "tap", json.RawMessage(`{"x":1}`))
+	if Code(err) != CodeNotPaired || Sent(err) != "no" {
+		t.Fatalf("s.call after external Forget = %v (code=%q, sent=%q, dials=%d), want code=%q sent=no",
+			err, Code(err), Sent(err), p.dialCount(), CodeNotPaired)
+	}
+}
+
+func TestRapidAwaitTerminalErrorNotWiped(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+		forgetOnAttempt := rapid.IntRange(1, 3).Draw(rt, "forgetOnAttempt")
+		var attempts atomic.Int32
+		m.dial = func(ctx context.Context, rec Record, path string, ep Endpoint) (Link, json.RawMessage, error) {
+			if int(attempts.Add(1)) == forgetOnAttempt {
+				_ = m.store.Forget(testUDID)
+				return nil, nil, &Error{Code: "tunnel_failed", Message: "transient"}
+			}
+			return p.dial(ctx, rec, path, ep)
+		}
+		if forgetOnAttempt > 1 {
+			p.dialErr = &Error{Code: "tunnel_failed", Message: "transient"}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		defer cancel()
+		_, err := m.Call(ctx, testUDID, "tap", json.RawMessage(`{"x":1}`))
+		if Code(err) != CodeNotPaired || Sent(err) != "no" {
+			rt.Fatalf("forgetOnAttempt=%d: got %v (code=%q, sent=%q), want code=%q sent=no",
+				forgetOnAttempt, err, Code(err), Sent(err), CodeNotPaired)
 		}
 	})
 }

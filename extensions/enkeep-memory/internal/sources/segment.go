@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 )
 
 // Segment reads one stretch of a session unfolded, from seq through seq: its tool calls and results, thoughts and
@@ -17,7 +18,15 @@ func (s *Source) Segment(ctx context.Context, ref string, from, through int) ([]
 	if !ok || through < from {
 		return nil, nil
 	}
-	items, n, err := Segment(ctx, s.Hub, machine, session, from, through)
+	id := machine + "/" + session
+	if s.agentAlias(ctx, id) {
+		// The range belongs to the old address's sequence space.
+		return nil, kbsrc.ErrNotFound
+	}
+	s.mu.Lock()
+	origin := s.itemOrigins[id]
+	s.mu.Unlock()
+	items, n, err := segment(ctx, s.Hub, machine, session, origin, from, through)
 	if err != nil {
 		s.note(entry.SrcTools, "segments", err)
 		return nil, err
@@ -32,9 +41,9 @@ func (s *Source) Segment(ctx context.Context, ref string, from, through int) ([]
 	return items, nil
 }
 
-// Segment reads [from, through] of a session unfolded through any hub, and says how many bytes that was.
-func Segment(ctx context.Context, h hubapi.Hub, machine, session string, from, through int) ([]hubapi.Item, int, error) {
-	items, err := h.Items(ctx, machine, session, hubapi.ItemsQuery{From: from, Through: through})
+// segment reads [from, through] unfolded and counts the bytes read.
+func segment(ctx context.Context, h hubapi.Hub, machine, session string, origin hubapi.ItemsOrigin, from, through int) ([]hubapi.Item, int, error) {
+	items, err := h.Items(hubapi.WithItemsOrigin(ctx, origin), machine, session, hubapi.ItemsQuery{From: from, Through: through})
 	if err != nil {
 		return nil, 0, err
 	}

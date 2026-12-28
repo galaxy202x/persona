@@ -81,11 +81,11 @@ func Evaluate(
 	}
 
 	if norm.NoFileWrites {
-		if d := checkNoFileWrites(toolName, toolInput, explicitPaths, effectiveCwd, external, stateDirs...); d.Denied() {
+		if d := checkNoFileWrites(toolName, mcpServer, toolInput, explicitPaths, effectiveCwd, external, stateDirs...); d.Denied() {
 			return d
 		}
 	} else if len(norm.WritableRoots) > 0 {
-		if d := checkWritableRoots(norm.WritableRoots, home, sessionCwd, effectiveCwd, toolName, toolInput, explicitPaths, external, stateDirs...); d.Denied() {
+		if d := checkWritableRoots(norm.WritableRoots, home, sessionCwd, effectiveCwd, toolName, mcpServer, toolInput, explicitPaths, external, stateDirs...); d.Denied() {
 			return d
 		}
 	}
@@ -159,14 +159,25 @@ func normalizedToolCandidates(toolName, mcpServer string) []string {
 	if id := strings.ToLower(strings.TrimSpace(compat.MCPToolIdentity(toolName))); id != "" && !slices.Contains(out, id) {
 		out = append(out, id)
 	}
+	srv := strings.ToLower(strings.TrimSpace(mcpServer))
 	if strings.HasPrefix(raw, "mcp__") {
 		if rest := strings.TrimPrefix(raw, "mcp__"); rest != "" {
+			if srv != "" {
+				if after, ok := strings.CutPrefix(rest, srv+"__"); ok && after != "" && !slices.Contains(out, after) {
+					out = append(out, after)
+				}
+			}
 			if _, after, ok := strings.Cut(rest, "__"); ok && after != "" && !slices.Contains(out, after) {
 				out = append(out, after)
 			}
+			if idx := strings.LastIndex(rest, "__"); idx > 0 {
+				if tail := rest[idx+2:]; tail != "" && !slices.Contains(out, tail) {
+					out = append(out, tail)
+				}
+			}
 		}
 	}
-	if srv := strings.ToLower(strings.TrimSpace(mcpServer)); srv != "" {
+	if srv != "" {
 		joined := "mcp__" + srv + "__" + raw
 		if !slices.Contains(out, joined) {
 			out = append(out, joined)
@@ -193,6 +204,24 @@ func isShellTool(name string) bool {
 
 func isPowerShellTool(name string) bool {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "-", "_") == "powershell"
+}
+
+func matchesFileWriteTool(toolName, mcpServer string) bool {
+	return slices.ContainsFunc(normalizedToolCandidates(toolName, mcpServer), isFileWriteTool)
+}
+
+func matchesShellTool(toolName, mcpServer string) bool {
+	return slices.ContainsFunc(normalizedToolCandidates(toolName, mcpServer), isShellTool)
+}
+
+func matchesPowerShellTool(toolName, mcpServer string) bool {
+	return slices.ContainsFunc(normalizedToolCandidates(toolName, mcpServer), isPowerShellTool)
+}
+
+func isApplyPatchTool(toolName, mcpServer string) bool {
+	return slices.ContainsFunc(normalizedToolCandidates(toolName, mcpServer), func(name string) bool {
+		return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "-", "_") == "apply_patch"
+	})
 }
 
 func extractShellCommand(raw json.RawMessage) (string, bool) {
@@ -226,20 +255,20 @@ func marshalBashCommand(cmd string) json.RawMessage {
 }
 
 func checkNoFileWrites(
-	toolName string,
+	toolName, mcpServer string,
 	toolInput json.RawMessage,
 	explicitPaths []string,
 	cwd string,
 	external readonlycmd.ExternalClassifier,
 	stateDirs ...string,
 ) Decision {
-	if len(explicitPaths) > 0 || isFileWriteTool(toolName) {
+	if len(explicitPaths) > 0 || matchesFileWriteTool(toolName, mcpServer) {
 		return deny("no_file_writes", toolName, fmt.Sprintf("file write tool %q is forbidden", toolName))
 	}
-	if !isShellTool(toolName) {
+	if !matchesShellTool(toolName, mcpServer) {
 		return Decision{}
 	}
-	if isPowerShellTool(toolName) {
+	if matchesPowerShellTool(toolName, mcpServer) {
 		return deny("no_file_writes", toolName, "PowerShell cannot be proven non-writing under no_file_writes")
 	}
 	cmd, ok := extractShellCommand(toolInput)
@@ -287,7 +316,7 @@ func resolveConfiguredRoots(roots []string, home, sessionCwd string) ([]string, 
 
 func checkWritableRoots(
 	roots []string,
-	home, sessionCwd, execCwd, toolName string,
+	home, sessionCwd, execCwd, toolName, mcpServer string,
 	toolInput json.RawMessage,
 	explicitPaths []string,
 	external readonlycmd.ExternalClassifier,
@@ -307,8 +336,8 @@ func checkWritableRoots(
 		return Decision{}
 	}
 
-	if isFileWriteTool(toolName) {
-		paths, ok := extractFileToolPaths(toolName, toolInput)
+	if matchesFileWriteTool(toolName, mcpServer) {
+		paths, ok := extractFileToolPaths(toolName, mcpServer, toolInput)
 		if !ok || len(paths) == 0 {
 			return deny("writable_roots", toolName, "could not verify write target paths; refusing fail-closed")
 		}
@@ -319,10 +348,10 @@ func checkWritableRoots(
 		return Decision{}
 	}
 
-	if !isShellTool(toolName) {
+	if !matchesShellTool(toolName, mcpServer) {
 		return Decision{}
 	}
-	if isPowerShellTool(toolName) {
+	if matchesPowerShellTool(toolName, mcpServer) {
 		return deny("writable_roots", toolName, "PowerShell writes cannot be verified against writable_roots")
 	}
 	cmd, ok := extractShellCommand(toolInput)
@@ -338,12 +367,12 @@ func checkWritableRoots(
 	return Decision{}
 }
 
-func extractFileToolPaths(toolName string, raw json.RawMessage) ([]string, bool) {
+func extractFileToolPaths(toolName, mcpServer string, raw json.RawMessage) ([]string, bool) {
 	var input map[string]json.RawMessage
 	if json.Unmarshal(raw, &input) != nil {
 		return nil, false
 	}
-	if strings.ReplaceAll(strings.ToLower(strings.TrimSpace(toolName)), "-", "_") == "apply_patch" {
+	if isApplyPatchTool(toolName, mcpServer) {
 		for _, field := range []string{"patch", "input", "diff"} {
 			if rawPatch, ok := input[field]; ok {
 				var patchText string
@@ -422,10 +451,10 @@ func checkNoGitPushMerge(toolName, mcpServer string, toolInput json.RawMessage) 
 			return deny("no_git_push_merge", cand, fmt.Sprintf("tool %q performs git push or merge", cand))
 		}
 	}
-	if !isShellTool(toolName) {
+	if !matchesShellTool(toolName, mcpServer) {
 		return Decision{}
 	}
-	if isPowerShellTool(toolName) {
+	if matchesPowerShellTool(toolName, mcpServer) {
 		return deny("no_git_push_merge", toolName, "PowerShell cannot be verified for no_git_push_merge")
 	}
 	cmd, ok := extractShellCommand(toolInput)
@@ -453,10 +482,10 @@ func checkNoOutwardSend(toolName, mcpServer string, toolInput json.RawMessage, c
 			return deny("no_outward_send", cand, fmt.Sprintf("tool %q sends outward messages or external writes", cand))
 		}
 	}
-	if !isShellTool(toolName) {
+	if !matchesShellTool(toolName, mcpServer) {
 		return Decision{}
 	}
-	if isPowerShellTool(toolName) {
+	if matchesPowerShellTool(toolName, mcpServer) {
 		return deny("no_outward_send", toolName, "PowerShell cannot be verified for no_outward_send")
 	}
 	cmd, ok := extractShellCommand(toolInput)

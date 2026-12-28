@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/machineops/local/archive/archivetest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"pgregory.net/rapid"
 )
 
 // Deterministic bzip2 fixtures so tests run portably without requiring a bzip2 CLI binary.
@@ -1030,4 +1033,290 @@ func TestArchiveZipOffsetReads(t *testing.T) {
 			assertArchiveRPCCode(t, err, proto.CodeArchiveInvalidEntry)
 		})
 	}
+}
+
+func buildOverflowSevenZipBytes(names []string, declaredSizes []uint64, payload []byte) []byte {
+	write7zUint64 := func(b *bytes.Buffer, v uint64) {
+		if v < 0x80 {
+			b.WriteByte(byte(v))
+			return
+		}
+		if v < 0x4000 {
+			b.WriteByte(byte(0x80 | (v >> 8)))
+			b.WriteByte(byte(v & 0xff))
+			return
+		}
+		if v < 0x200000 {
+			b.WriteByte(byte(0xc0 | (v >> 16)))
+			b.WriteByte(byte(v & 0xff))
+			b.WriteByte(byte((v >> 8) & 0xff))
+			return
+		}
+		b.WriteByte(0xff)
+		_ = binary.Write(b, binary.LittleEndian, v)
+	}
+	write7zProp := func(b *bytes.Buffer, id byte, prop []byte) {
+		b.WriteByte(id)
+		write7zUint64(b, uint64(len(prop)))
+		b.Write(prop)
+	}
+
+	var hdr bytes.Buffer
+	hdr.WriteByte(0x01) // idHeader
+	hdr.WriteByte(0x04) // idMainStreamsInfo
+	hdr.WriteByte(0x06) // idPackInfo
+	write7zUint64(&hdr, 0)
+	write7zUint64(&hdr, 1)
+	hdr.WriteByte(0x09) // idSize
+	write7zUint64(&hdr, uint64(len(payload)))
+	hdr.WriteByte(0x00) // idEnd
+
+	hdr.WriteByte(0x07) // idUnpackInfo
+	hdr.WriteByte(0x0b) // idFolder
+	write7zUint64(&hdr, 1)
+	hdr.WriteByte(0x00) // external = 0
+	write7zUint64(&hdr, 1)
+	hdr.WriteByte(0x01) // 1-byte coder ID, simple, no attributes
+	hdr.WriteByte(0x00) // Copy coder
+	hdr.WriteByte(0x0c) // idCodersUnpackSize
+	write7zUint64(&hdr, uint64(len(payload)))
+	hdr.WriteByte(0x00) // idEnd
+
+	hdr.WriteByte(0x08) // idSubStreamsInfo
+	hdr.WriteByte(0x0d) // idNumUnpackStream
+	write7zUint64(&hdr, uint64(len(declaredSizes)))
+	hdr.WriteByte(0x09) // idSize
+	for _, sz := range declaredSizes[:len(declaredSizes)-1] {
+		write7zUint64(&hdr, sz)
+	}
+	hdr.WriteByte(0x00) // idEnd SubStreamsInfo
+	hdr.WriteByte(0x00) // idEnd MainStreamsInfo
+
+	hdr.WriteByte(0x05) // idFilesInfo
+	write7zUint64(&hdr, uint64(len(names)))
+	var nameBuf bytes.Buffer
+	nameBuf.WriteByte(0x00) // external = 0
+	for _, name := range names {
+		for _, u := range utf16.Encode([]rune(name)) {
+			_ = binary.Write(&nameBuf, binary.LittleEndian, u)
+		}
+		_ = binary.Write(&nameBuf, binary.LittleEndian, uint16(0))
+	}
+	write7zProp(&hdr, 0x11, nameBuf.Bytes()) // idName
+
+	var attrs bytes.Buffer
+	attrs.WriteByte(0x01) // all defined
+	attrs.WriteByte(0x00) // external = 0
+	for range names {
+		_ = binary.Write(&attrs, binary.LittleEndian, uint32(0x20))
+	}
+	write7zProp(&hdr, 0x15, attrs.Bytes()) // idWinAttrib
+	hdr.WriteByte(0x00)                    // idEnd FilesInfo
+	hdr.WriteByte(0x00)                    // idEnd Header
+
+	var startHdr bytes.Buffer
+	_ = binary.Write(&startHdr, binary.LittleEndian, uint64(len(payload)))
+	_ = binary.Write(&startHdr, binary.LittleEndian, uint64(hdr.Len()))
+	_ = binary.Write(&startHdr, binary.LittleEndian, crc32.ChecksumIEEE(hdr.Bytes()))
+
+	var out bytes.Buffer
+	out.Write([]byte{0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04})
+	_ = binary.Write(&out, binary.LittleEndian, crc32.ChecksumIEEE(startHdr.Bytes()))
+	out.Write(startHdr.Bytes())
+	out.Write(payload)
+	out.Write(hdr.Bytes())
+	return out.Bytes()
+}
+
+func buildOverflowSolidRAR5Bytes() []byte {
+	var out bytes.Buffer
+	out.Write([]byte{'R', 'a', 'r', '!', 0x1a, 0x07, 0x01, 0x00})
+
+	writeVint := func(b *bytes.Buffer, v uint64) {
+		for {
+			c := byte(v & 0x7f)
+			v >>= 7
+			if v != 0 {
+				c |= 0x80
+			}
+			b.WriteByte(c)
+			if v == 0 {
+				break
+			}
+		}
+	}
+	writeBlock := func(htype, hflags uint64, body, data []byte) {
+		var hdr bytes.Buffer
+		writeVint(&hdr, htype)
+		if len(data) > 0 {
+			hflags |= 0x02
+		}
+		writeVint(&hdr, hflags)
+		if len(data) > 0 {
+			writeVint(&hdr, uint64(len(data)))
+		}
+		hdr.Write(body)
+
+		var sizeAndHdr bytes.Buffer
+		writeVint(&sizeAndHdr, uint64(hdr.Len()))
+		sizeAndHdr.Write(hdr.Bytes())
+
+		sum := crc32.ChecksumIEEE(sizeAndHdr.Bytes())
+		_ = binary.Write(&out, binary.LittleEndian, sum)
+		out.Write(sizeAndHdr.Bytes())
+		out.Write(data)
+	}
+
+	var mainBody bytes.Buffer
+	writeVint(&mainBody, 0x04) // solid archive flag
+	writeBlock(1, 0, mainBody.Bytes(), nil)
+
+	type rarEntry struct {
+		name         string
+		unpackedSize uint64
+		data         []byte
+	}
+	entries := []rarEntry{
+		{name: "p1.bin", unpackedSize: 10, data: bytes.Repeat([]byte{'a'}, 10)},
+		{name: "huge.bin", unpackedSize: math.MaxInt64, data: nil},
+		{name: "target.txt", unpackedSize: 5, data: []byte("hello")},
+	}
+	for _, e := range entries {
+		var body bytes.Buffer
+		writeVint(&body, 0) // fileFlags: regular file, known size, no CRC
+		writeVint(&body, e.unpackedSize)
+		writeVint(&body, 0o100644)
+		writeVint(&body, 0x40) // compInfo: Store + solid bit
+		writeVint(&body, 1)    // hostOS: Unix
+		writeVint(&body, uint64(len(e.name)))
+		body.WriteString(e.name)
+		writeBlock(2, 0, body.Bytes(), e.data)
+	}
+
+	var endBody bytes.Buffer
+	writeVint(&endBody, 0)
+	writeBlock(5, 0, endBody.Bytes(), nil)
+	return out.Bytes()
+}
+
+func TestArchiveSolidScanBudgetOverflowRejected(t *testing.T) {
+	home := t.TempDir()
+	ctx := context.Background()
+
+	t.Run("sevenzip_uint64_wraparound", func(t *testing.T) {
+		p := filepath.Join(home, "overflow.7z")
+		// Three entries in solid stream 0: (1<<63)+1 + (1<<63)-1 wraps uint64 to 0,
+		// so naive streamPrefix[0] += zf.UncompressedSize wraps to 5 <= maxTotalReadBytes.
+		raw := buildOverflowSevenZipBytes(
+			[]string{"decoy1.bin", "decoy2.bin", "target.txt"},
+			[]uint64{(1 << 63) + 1, (1 << 63) - 1, 5},
+			[]byte("hello"),
+		)
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		stream, err := OpenEntryStream(ctx, f, p, testArchiveRevision(st), st, "7z", "target.txt")
+		if stream != nil {
+			stream.Close()
+		} else {
+			_ = f.Close()
+		}
+		assertArchiveRPCCode(t, err, proto.CodeArchiveTooLarge)
+	})
+
+	t.Run("rar5_int64_wraparound", func(t *testing.T) {
+		p := filepath.Join(home, "overflow.rar")
+		if err := os.WriteFile(p, buildOverflowSolidRAR5Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		stream, err := OpenEntryStream(ctx, f, p, testArchiveRevision(st), st, "rar", "target.txt")
+		if stream != nil {
+			stream.Close()
+		} else {
+			_ = f.Close()
+		}
+		assertArchiveRPCCode(t, err, proto.CodeArchiveTooLarge)
+	})
+}
+
+func TestRapidSolidScanBudgetNeverOverflows(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		limit := rapid.Int64Range(0, 1<<30).Draw(rt, "limit")
+		n := rapid.IntRange(1, 16).Draw(rt, "n")
+
+		// Check uint64 budget accumulation against exact big.Int sum.
+		var usedU uint64
+		exceededU := false
+		exactU := new(big.Int)
+		limitBig := big.NewInt(limit)
+		for i := range n {
+			var delta uint64
+			switch rapid.IntRange(0, 3).Draw(rt, fmt.Sprintf("ukind_%d", i)) {
+			case 0:
+				delta = rapid.Uint64Range(0, 1<<20).Draw(rt, fmt.Sprintf("usmall_%d", i))
+			case 1:
+				delta = uint64(limit) + rapid.Uint64Range(0, 1024).Draw(rt, fmt.Sprintf("ulim_%d", i))
+			case 2:
+				delta = math.MaxUint64 - rapid.Uint64Range(0, 1024).Draw(rt, fmt.Sprintf("umax_%d", i))
+			default:
+				delta = (1 << 63) + rapid.Uint64Range(0, 1024).Draw(rt, fmt.Sprintf("uhalf_%d", i))
+			}
+			var over bool
+			usedU, over = addScanBudgetUint64(usedU, delta, uint64(limit))
+			if over {
+				exceededU = true
+			}
+			exactU.Add(exactU, new(big.Int).SetUint64(delta))
+			wantOver := exactU.Cmp(limitBig) > 0
+			if exceededU != wantOver {
+				rt.Fatalf("uint64 budget mismatch at step %d: exceeded=%t want=%t exact=%s limit=%d", i, exceededU, wantOver, exactU, limit)
+			}
+		}
+
+		// Check int64 budget accumulation against exact big.Int sum.
+		var usedI int64
+		exceededI := false
+		exactI := new(big.Int)
+		for i := range n {
+			var delta int64
+			switch rapid.IntRange(0, 3).Draw(rt, fmt.Sprintf("ikind_%d", i)) {
+			case 0:
+				delta = rapid.Int64Range(0, 1<<20).Draw(rt, fmt.Sprintf("ismall_%d", i))
+			case 1:
+				delta = limit + rapid.Int64Range(0, 1024).Draw(rt, fmt.Sprintf("ilim_%d", i))
+			case 2:
+				delta = math.MaxInt64 - rapid.Int64Range(0, 1024).Draw(rt, fmt.Sprintf("imax_%d", i))
+			default:
+				delta = (1 << 62) + rapid.Int64Range(0, 1024).Draw(rt, fmt.Sprintf("ihalf_%d", i))
+			}
+			var over bool
+			usedI, over = addScanBudgetInt64(usedI, delta, limit)
+			if over {
+				exceededI = true
+			}
+			exactI.Add(exactI, big.NewInt(delta))
+			wantOver := exactI.Cmp(limitBig) > 0
+			if exceededI != wantOver {
+				rt.Fatalf("int64 budget mismatch at step %d: exceeded=%t want=%t exact=%s limit=%d", i, exceededI, wantOver, exactI, limit)
+			}
+		}
+	})
 }

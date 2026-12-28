@@ -46,6 +46,8 @@ type inflightWrite struct {
 	done      chan struct{}
 	text      string
 	err       error
+	panicked  bool
+	panicVal  any
 }
 
 func (w *inflightWrite) matches(key, legacyKey string) bool {
@@ -181,12 +183,83 @@ func waitInflight(ctx context.Context, call *inflightWrite) (string, bool, error
 	}
 }
 
-func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {
-	if strings.TrimSpace(key) == "" {
-		return "", errors.New("write receipt key must be nonempty")
+func waitLeader(ctx context.Context, call *inflightWrite) (string, bool, error) {
+	select {
+	case <-call.done:
+		if call.panicked {
+			panic(call.panicVal)
+		}
+		return call.text, false, call.err
+	default:
 	}
-	text, _, err := s.commitWithKeys(context.Background(), id, hashReceiptKey(key), key, nil, fn)
-	return text, err
+	if ctx == nil {
+		<-call.done
+		if call.panicked {
+			panic(call.panicVal)
+		}
+		return call.text, false, call.err
+	}
+	select {
+	case <-call.done:
+		if call.panicked {
+			panic(call.panicVal)
+		}
+		return call.text, false, call.err
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *writeStore) runInflight(id string, call *inflightWrite, pending writeReceipt, fn func() (string, error)) {
+	settled := false
+	defer func() {
+		if r := recover(); r != nil {
+			s.mu.Lock()
+			if s.inflight[id] == call {
+				delete(s.inflight, id)
+			}
+			call.panicked = true
+			call.panicVal = r
+			call.err = errors.New("GitLab change outcome is unknown; inspect it before retrying")
+			close(call.done)
+			s.mu.Unlock()
+			settled = true
+		} else if !settled {
+			s.mu.Lock()
+			if s.inflight[id] == call {
+				delete(s.inflight, id)
+			}
+			call.err = errors.New("GitLab change outcome is unknown; inspect it before retrying")
+			close(call.done)
+			s.mu.Unlock()
+		}
+	}()
+
+	text, fnErr := fn()
+
+	s.mu.Lock()
+	var outText string
+	var outErr error
+	if fnErr != nil {
+		outErr = fmt.Errorf("GitLab change outcome is unknown; inspect it before retrying: %w", fnErr)
+	} else {
+		storedText := clipReceiptText(text)
+		s.entries[id] = writeReceipt{Key: pending.Key, Status: "done", StartedAt: time.Now().UTC(), Text: storedText}
+		if err := s.writeLocked(); err != nil {
+			s.entries[id] = pending
+			outErr = fmt.Errorf("the GitLab change may have completed; inspect it before retrying: %w", err)
+		} else {
+			outText = storedText
+		}
+	}
+	call.text = outText
+	call.err = outErr
+	if s.inflight[id] == call {
+		delete(s.inflight, id)
+	}
+	settled = true
+	close(call.done)
+	s.mu.Unlock()
 }
 
 // commitWithKeys executes fn at most once per request_id. Distinct request_ids execute outside the mutex so
@@ -267,42 +340,16 @@ func (s *writeStore) commitWithKeys(ctx context.Context, id, key, legacyKey stri
 	s.inflight[id] = call
 	s.mu.Unlock()
 
-	settled := false
-	defer func() {
-		if !settled {
-			s.mu.Lock()
-			delete(s.inflight, id)
-			call.err = errors.New("GitLab change outcome is unknown; inspect it before retrying")
-			close(call.done)
-			s.mu.Unlock()
-		}
-	}()
+	go s.runInflight(id, call, pending, fn)
+	return waitLeader(ctx, call)
+}
 
-	text, fnErr := fn()
-
-	s.mu.Lock()
-	var outText string
-	var outErr error
-	if fnErr != nil {
-		outErr = fmt.Errorf("GitLab change outcome is unknown; inspect it before retrying: %w", fnErr)
-	} else {
-		storedText := clipReceiptText(text)
-		s.entries[id] = writeReceipt{Key: pending.Key, Status: "done", StartedAt: time.Now().UTC(), Text: storedText}
-		if err := s.writeLocked(); err != nil {
-			s.entries[id] = pending
-			outErr = fmt.Errorf("the GitLab change may have completed; inspect it before retrying: %w", err)
-		} else {
-			outText = storedText
-		}
+func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {
+	if strings.TrimSpace(key) == "" {
+		return "", errors.New("write receipt key must be nonempty")
 	}
-	call.text = outText
-	call.err = outErr
-	delete(s.inflight, id)
-	settled = true
-	close(call.done)
-	s.mu.Unlock()
-
-	return outText, false, outErr
+	text, _, err := s.commitWithKeys(context.Background(), id, hashReceiptKey(key), key, nil, fn)
+	return text, err
 }
 
 func (s *writeStore) writeLocked() error {

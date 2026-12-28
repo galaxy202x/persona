@@ -19,11 +19,16 @@ func TestCriterionEvidenceRefreshReachesOwningManager(t *testing.T) {
 			_ = c.ws.CloseNow()
 		}
 	})
-	personal := connectFakeManager(t, h, srv, assistantwire.AssistantID)
-	owner := connectFakeManager(t, h, srv, "m-1a2b3c")
+	personal := connectFakeManager(t, h, srv, assistantwire.AssistantID, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes)
+	owner := connectFakeManager(t, h, srv, "m-1a2b3c", assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes)
+	for _, f := range []*fakeManager{personal, owner} {
+		if err := f.bus.call(assistantwire.MethodSnapshot, assistantwire.Snapshot{Epoch: "test", Seq: 1, TasksKernel: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.noteTodoOwner("evidence-retry", owner.id)
-	const path = "/api/v1/todos/evidence-retry/evidence/refresh"
-	code, out := ownershipGet(t, h, srv, http.MethodPost, path, nil)
+	const path = "/api/v1/tasks/evidence-retry/evidence/refresh"
+	code, out := ownershipGet(t, h, srv, http.MethodPost, path, map[string]string{ManagerHeader: owner.id})
 	if code != http.StatusOK || out["who"] != owner.id {
 		t.Fatalf("refresh did not reach owning manager: status=%d body=%v", code, out)
 	}

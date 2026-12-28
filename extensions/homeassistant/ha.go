@@ -243,6 +243,9 @@ func (h *ha) sendTypedLimit(ctx context.Context, method, path string, body any, 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := h.http.Do(req)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		} else {

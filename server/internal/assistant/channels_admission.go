@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"maps"
+	"time"
 )
 
 type channelAdmissionStore interface {
@@ -27,8 +28,9 @@ type channelAdmissionStore interface {
 var errChannelAdmissionChanged = errors.New("the channel admission changed")
 
 type channelAdmissionPayload struct {
-	Message channel.Message
-	Action  string
+	AcceptedAt time.Time `json:"accepted_at,omitzero"`
+	Message    channel.Message
+	Action     string
 }
 type channelAdmission struct {
 	store       channelAdmissionStore
@@ -111,7 +113,7 @@ func (h *admissionHost) ResolveBinding(ctx context.Context, id string, m channel
 }
 func (h *admissionHost) Insert(ctx context.Context, id string, m channel.Message, action string, nextSeen []string, b channelpace.Binding) (int64, channelpace.Reservation, error) {
 	c := &h.s.chans
-	payload, err := json.Marshal(channelAdmissionPayload{Message: m, Action: action})
+	payload, err := json.Marshal(channelAdmissionPayload{Message: m, Action: action, AcceptedAt: time.Now().UTC()})
 	if err != nil {
 		return 0, channelpace.Reservation{}, err
 	}
@@ -153,21 +155,20 @@ func (h *admissionHost) Commit(seq int64) {
 		c.prefs = h.prefs
 	}
 	c.st = h.state
+	if c.admissions == nil {
+		c.admissions = make(map[int64]struct{})
+	}
 	c.admissions[seq] = struct{}{}
 }
 func (h *admissionHost) AdmissionsLoaded() bool { return h.s.chans.admissionsLoaded }
 func (h *admissionHost) PendingRows(ctx context.Context) ([]channelpace.PendingRow, error) {
-	c := &h.s.chans
 	rows, err := h.st.PendingChannelAdmissions(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if c.admissions == nil {
-		c.admissions = make(map[int64]struct{})
-	}
 	out := make([]channelpace.PendingRow, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, channelpace.NewPendingRow(row.Seq, row.Channel, row.Topic, c.bindings.Generation(row.Channel)))
+		out = append(out, channelpace.NewPendingRow(row.Seq, row.Channel, row.Topic, 0))
 	}
 	return out, nil
 }
@@ -177,7 +178,10 @@ func (h *admissionHost) AdmissionActive(seq int64) bool {
 }
 func (h *admissionHost) LaunchPending(row channelpace.PendingRow) {
 	c := &h.s.chans
-	key := channelpace.NewBindingKey(row.Channel(), channelTopicID(row.Topic()), row.ChannelGeneration())
+	if c.admissions == nil {
+		c.admissions = make(map[int64]struct{})
+	}
+	key := channelpace.NewBindingKey(row.Channel(), channelTopicID(row.Topic()), c.bindings.Generation(row.Channel()))
 	a := channelAdmission{store: h.st, seq: row.Seq(), reservation: c.bindings.Reserve(key)}
 	c.admissions[row.Seq()] = struct{}{}
 	go a.run(h.s)
@@ -188,7 +192,7 @@ func (s *Service) recoverChannelAdmissions(ctx context.Context) {
 	if !ok {
 		return
 	}
-	channelpace.Recover(ctx, &admissionHost{channelPorts: channelPorts{s: s}, st: st})
+	s.chans.recovery.Recover(ctx, &admissionHost{channelPorts: channelPorts{s: s}, st: st})
 }
 func (a channelAdmission) run(s *Service) {
 	ctx := s.runCtx()
@@ -200,8 +204,8 @@ func (a channelAdmission) run(s *Service) {
 		c.mu.Unlock()
 	}()
 	delivery := channelDelivery{store: a.store, sequence: a.seq, key: a.reservation.Key()}
-	loop := channelpace.NewDeliveryLoop()
-	loop.Run(ctx, a.reservation.Prev(),
+	delivery.loop = c.recovery.NewDeliveryLoop()
+	delivery.loop.Run(ctx, a.reservation.Prev(),
 		func(ctx context.Context) error { return s.deliverChannelAdmission(ctx, &delivery) },
 		func(err error) bool { return errors.Is(err, errChannelAdmissionChanged) },
 		func(err error) { s.logf("channels: deliver admission %d: %v", a.seq, err) },

@@ -205,10 +205,10 @@ object WorkspaceAttentionPrefsResponseSerializer :
  * (default manager); non-blank sends `X-Persona-Manager: <manager>`.
  */
 interface PushGradingApi {
-    /** `GET /api/v1/push/ln-mode`; null when hub lacks the route (404 / 405). */
+    /** `GET /api/v1/push/grading`; null when hub lacks the route (404 / 405). */
     suspend fun pushGradingEnabled(): Boolean?
 
-    /** `PUT /api/v1/push/ln-mode {"enabled": enabled}`; returns confirmed hub state. */
+    /** `PUT /api/v1/push/grading {"enabled": enabled}`; returns confirmed hub state. */
     suspend fun setPushGradingEnabled(enabled: Boolean): Boolean
 
     /** `GET /api/v1/push/intercepts`; null when hub lacks the route (404 / 405). */

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -280,7 +281,8 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 		addAtts(atts, msg.MessageID)
 	}
 	var images []proto.Image
-	var tooLarge []string // files too large to pass on
+	var tooLarge []string   // files too large to pass on
+	var restricted []string // attachments blocked by Feishu file/group restrictions
 	callMedia := func(method string, params map[string]any, fallbackID string, out any) error {
 		err := s.appCall(ctx, method, params, out)
 		if err != nil && fallbackID != "" && fallbackID != params["message_id"] &&
@@ -306,6 +308,13 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 					s.logf("bots: the quoted message's image: %v", err)
 					continue
 				}
+				if isTooLarge, isRestricted := classifyAttachmentRefusal(err); isTooLarge {
+					tooLarge = append(tooLarge, attachmentLabel(md))
+					continue
+				} else if isRestricted {
+					restricted = append(restricted, attachmentLabel(md))
+					continue
+				}
 				var coded *rpc.Error
 				if errors.As(err, &coded) && coded.Code == assistantwire.CodeFeishuSave {
 					return fmt.Errorf("%s%w", i18n.T(s.botLang(ctx), "assistant-feishu.save_file", i18n.Args{"machine": rt.MachineName}), err)
@@ -313,7 +322,11 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 				return fmt.Errorf("%s%w", i18n.T(s.botLang(ctx), "assistant-feishu.download_image"), err)
 			}
 			if res.TooLarge || (res.Name != "" && res.Path == "") {
-				tooLarge = append(tooLarge, res.Name)
+				name := res.Name
+				if name == "" {
+					name = attachmentLabel(md)
+				}
+				tooLarge = append(tooLarge, name)
 				continue
 			}
 			if res.Path != "" {
@@ -337,10 +350,17 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 				s.logf("bots: the quoted message's file: %v", err)
 				continue
 			}
+			if isTooLarge, isRestricted := classifyAttachmentRefusal(err); isTooLarge {
+				tooLarge = append(tooLarge, attachmentLabel(md))
+				continue
+			} else if isRestricted {
+				restricted = append(restricted, attachmentLabel(md))
+				continue
+			}
 			return fmt.Errorf("%s%w", i18n.T(s.botLang(ctx), "assistant-feishu.save_file", i18n.Args{"machine": rt.MachineName}), err)
 		}
 		if saved.TooLarge || saved.Path == "" {
-			tooLarge = append(tooLarge, md.Name) // left out: the rest of the message goes, and a line says so
+			tooLarge = append(tooLarge, attachmentLabel(md)) // left out: the rest of the message goes, and a line says so
 			continue
 		}
 		in.Files = append(in.Files, saved.Path)
@@ -351,15 +371,35 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 	}
 	text := prompts.RenderBotMessage(in)
 	if strings.TrimSpace(in.Text) == "" && in.Quote == nil && in.Forward == "" && len(images) == 0 && len(in.Files) == 0 {
-		if len(tooLarge) > 0 {
-			return botcard.WrapUserError("file_too_large", i18n.T(s.botLang(ctx), "assistant-feishu.file_too_large_only", i18n.Args{"files": strings.Join(tooLarge, listSep(s.botLang(ctx)))}))
+		if len(tooLarge) > 0 || len(restricted) > 0 {
+			l := s.botLang(ctx)
+			sep := listSep(l)
+			switch {
+			case len(tooLarge) > 0 && len(restricted) > 0:
+				return botcard.WrapUserError("file_too_large",
+					i18n.T(l, "assistant-feishu.file_too_large_only", i18n.Args{"files": strings.Join(tooLarge, sep)})+"\n"+
+						i18n.T(l, "assistant-feishu.file_restricted_only", i18n.Args{"files": strings.Join(restricted, sep)}))
+			case len(tooLarge) > 0:
+				return botcard.WrapUserError("file_too_large", i18n.T(l, "assistant-feishu.file_too_large_only", i18n.Args{"files": strings.Join(tooLarge, sep)}))
+			default:
+				return botcard.WrapUserError("attachment_restricted", i18n.T(l, "assistant-feishu.file_restricted_only", i18n.Args{"files": strings.Join(restricted, sep)}))
+			}
 		}
 		return botcard.WrapUserError("cannot_read", i18n.T(s.botLang(ctx), "assistant-feishu.cannot_read"))
 	}
-	if len(tooLarge) > 0 {
+	if len(tooLarge) > 0 || len(restricted) > 0 {
 		defer func() {
 			if started {
-				s.botNoteTo(context.WithoutCancel(ctx), to, msg.MessageID, i18n.T(s.botLang(ctx), "assistant-feishu.file_too_large", i18n.Args{"files": strings.Join(tooLarge, listSep(s.botLang(ctx)))}))
+				l := s.botLang(ctx)
+				sep := listSep(l)
+				var notes []string
+				if len(tooLarge) > 0 {
+					notes = append(notes, i18n.T(l, "assistant-feishu.file_too_large", i18n.Args{"files": strings.Join(tooLarge, sep)}))
+				}
+				if len(restricted) > 0 {
+					notes = append(notes, i18n.T(l, "assistant-feishu.file_restricted", i18n.Args{"files": strings.Join(restricted, sep)}))
+				}
+				s.botNoteTo(context.WithoutCancel(ctx), to, msg.MessageID, strings.Join(notes, "\n"))
 			}
 		}()
 	}
@@ -391,6 +431,33 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 
 // botProbe picks what of a message to look for in the transcript: its first line, else something only it has.
 func botProbe(text string, in prompts.BotMessage) string { return botcard.MessageProbe(text, in) }
+
+// classifyAttachmentRefusal identifies Feishu resource-download refusals that should skip only the
+// affected attachment while preserving the rest of the message:
+//   - tooLarge:   ErrTooLarge, Feishu code 234037 (server size limit), or HTTP 413
+//   - restricted: Feishu code 234009 (external group permission) or 234038 (restricted file)
+func classifyAttachmentRefusal(err error) (tooLarge, restricted bool) {
+	if err == nil {
+		return false, false
+	}
+	if errors.Is(err, botcard.ErrTooLarge) {
+		return true, false
+	}
+	switch botcard.ErrorCode(err) {
+	case 234037, http.StatusRequestEntityTooLarge:
+		return true, false
+	case 234009, 234038:
+		return false, true
+	}
+	return false, false
+}
+
+func attachmentLabel(md botcard.Media) string {
+	if md.Name != "" {
+		return md.Name
+	}
+	return md.Key
+}
 
 func (s core) botForwardItems(ctx context.Context, id string, card bool) ([]formats.ForwardItem, error) {
 	var raw json.RawMessage

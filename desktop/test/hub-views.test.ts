@@ -7,6 +7,7 @@ import test from "node:test";
 import { seeded } from "./seeded.js";
 import type { BaseWindow } from "electron";
 import { ActiveRouteController, HubViewManager, SessionHandlerOwners, setHubViewLive, type HubSessionHandlers } from "../src/hub-views.js";
+import { applyKnownHubEntries } from "../src/hub-switch.js";
 import { HubRouteController, HubRoutePreferences, buildSavedHubRoute, type CandidateInspector } from "../src/hub-route.js";
 import { parseHubAddress } from "../src/urls.js";
 import { MultiHubShellAggregator } from "../src/multi-hub.js";
@@ -74,6 +75,21 @@ test("three retained Hub views, LRU uses foreground visits and never disposes th
   assert.equal(a.disposed, false);
   assert.equal(d.visible, true);
   assert.equal(manager.views.length, 3);
+});
+
+test("retainBackground inserts before the foreground without changing focus or evicting", async () => {
+  const manager = new HubViewManager<ReturnType<typeof lease>>(3);
+  const a = await add(manager, "a");
+  const b = await add(manager, "b");
+  const background = lease("c");
+  assert.equal(manager.retainBackground(background), true);
+  assert.equal(manager.active, b);
+  assert.equal(background.visible, false);
+  assert.deepEqual(manager.views.map((view) => view.key), ["a", "c", "b"]);
+  const rejected = lease("d");
+  assert.equal(manager.retainBackground(rejected), false);
+  assert.equal(rejected.disposed, false);
+  assert.deepEqual(manager.views.map((view) => view.key), ["a", "c", "b"]);
 });
 
 test("live background pages are protected; if no idle slot remains the candidate is refused", async () => {
@@ -597,7 +613,7 @@ test("seeded retained-view operations preserve LRU, protection, and one foregrou
       const key = String(next(5));
       const existing = model.get(key);
       const msg = `seed ${seed}, step ${step}`;
-      switch (next(7)) {
+      switch (next(8)) {
         case 0:
         case 1:
         case 2: {
@@ -653,6 +669,19 @@ test("seeded retained-view operations preserve LRU, protection, and one foregrou
             active = undefined;
           }
           break;
+        case 7: {
+          const background = lease(key);
+          background.alive = next(4) !== 0;
+          const accepted = !existing && model.size < manager.limit && background.alive;
+          assert.equal(manager.retainBackground(background), accepted, msg);
+          assert.equal(background.disposed, false, msg);
+          if (accepted) {
+            if (active) model.delete(active.key);
+            model.set(key, background);
+            if (active) model.set(active.key, active);
+          }
+          break;
+        }
       }
       assert.equal(manager.active, active, msg);
       assert.deepEqual(manager.views, [...model.values()], msg);
@@ -875,4 +904,222 @@ test("a throwing dispose in commit(), prepare(), or dispose() never leaks siblin
   assert.equal(c.disposed, true, "remaining view must still be disposed after earlier view throws");
   assert.equal(manager.views.length, 0);
   assert.equal(manager.active, undefined);
+});
+
+test("applyKnownHubEntries seeds recentHubs on upgrade, respects removals and replacedInSetup, and ipc.ts keeps listeners out of handlers", async () => {
+  const labels = new Map<string, string>();
+  const disposed: string[] = [];
+  const seededRecent = applyKnownHubEntries({
+    entries: [
+      { url: "https://hub-a.example", label: "Hub A" },
+      { url: "https://hub-b.example", label: "Hub B" },
+      { url: "https://hub-c.example", name: "Hub C" },
+      { url: "https://hub-d.example", label: "Hub D" },
+      { removed: "https://hub-c.example", at: 100 },
+    ],
+    recentHubs: [],
+    hubLabels: labels,
+    limit: 3,
+    replacedInSetup: false,
+    activeKey: "https://hub-a.example/",
+    resolvePrimary: () => undefined,
+    isRetained: address => address === "https://hub-a.example/",
+    onRemoved: address => disposed.push(address),
+  });
+  assert.deepEqual(seededRecent, ["https://hub-a.example", "https://hub-b.example", "https://hub-d.example"]);
+  assert.equal(labels.get("https://hub-b.example"), "Hub B");
+  assert.equal(labels.has("https://hub-c.example"), false);
+  assert.deepEqual(disposed, ["https://hub-c.example/"]);
+
+  // After replacing the Hub in Local Settings, syncKnownHubs must not re-seed old hubs into recentHubs.
+  const afterSetupReplace = applyKnownHubEntries({
+    entries: [
+      { url: "https://hub-new.example", label: "New Hub" },
+      { url: "https://hub-old.example", label: "Old Hub" },
+    ],
+    recentHubs: ["https://hub-new.example"],
+    hubLabels: new Map(),
+    limit: 3,
+    replacedInSetup: true,
+    activeKey: "https://hub-new.example/",
+    resolvePrimary: () => undefined,
+    isRetained: address => address === "https://hub-new.example/",
+    onRemoved: () => {},
+  });
+  assert.deepEqual(afterSetupReplace, ["https://hub-new.example"]);
+
+  const main = await readFile(join(import.meta.dirname, "..", "..", "src", "main.ts"), "utf8");
+  const syncFn = main.slice(main.indexOf("function syncKnownHubs"), main.indexOf("function deliverManagerSelection"));
+  assert.match(syncFn, /applyKnownHubEntries\(/);
+  assert.match(syncFn, /if \(!replacedInSetup && !process\.env\.PERSONA_HUB_URL && hubViews\.active && hubViews\.views\.length < hubViews\.limit && recentHubs\.some/);
+  assert.match(syncFn, /void prewarmRecentHubs\(\);/);
+  assert.match(main, /if \(replacing\) replacedInSetup = true;/);
+  assert.match(main, /replacedInSetup = false;\s+rememberHub\(pending\.view\.key\);/);
+
+  const ipc = await readFile(join(import.meta.dirname, "..", "..", "src", "ipc.ts"), "utf8");
+  const handlersLine = ipc.match(/const handlers = \[[^\]]+\];/)?.[0] ?? "";
+  for (const listenerChannel of ["desktop:hub-roster", "desktop:select-manager-ready", "desktop:known-hubs"]) {
+    assert.ok(!handlersLine.includes(listenerChannel), `${listenerChannel} is registered with listen() and must not be in handlers`);
+  }
+});
+
+test("HubViewManager.commit tolerates throwing setForeground(false) on a retiring foreground view and SessionHandlerOwners.release isolates handler errors", async () => {
+  const manager = new HubViewManager<ReturnType<typeof lease>>(2);
+  const brokenFg = await add(manager, "a");
+  const replacement = lease("b");
+  brokenFg.alive = false;
+  brokenFg.setForeground = () => { throw new TypeError("Object has been destroyed"); };
+
+  assert.doesNotThrow(() => manager.commit(replacement));
+  assert.equal(manager.active, replacement);
+  assert.equal(replacement.visible, true);
+  assert.equal(brokenFg.disposed, true, "broken foreground view must still be disposed");
+  assert.deepEqual(manager.views, [replacement]);
+
+  const cleared: string[] = [];
+  const fakeSession = {
+    webRequest: {
+      onErrorOccurred: () => {
+        cleared.push("error");
+        throw new Error("session tearing down");
+      },
+    },
+    setPermissionRequestHandler: () => { cleared.push("perm-req"); },
+    setPermissionCheckHandler: () => {
+      cleared.push("perm-check");
+      throw new Error("session tearing down");
+    },
+    setDisplayMediaRequestHandler: () => { cleared.push("display-media"); },
+  };
+  const owners = new SessionHandlerOwners();
+  const token = owners.claim(fakeSession);
+  assert.equal(owners.release(fakeSession, token), true);
+  assert.deepEqual(cleared, ["error", "perm-req", "perm-check", "display-media"]);
+});
+
+test("overlapping ActiveRouteController.withReroute calls on the same owner stay fenced until all finish (unit + 200-seed interleaving)", async () => {
+  const primary = parseHubAddress("https://primary.example/");
+  const alt = parseHubAddress("https://alt.example/");
+  const route = buildSavedHubRoute({ primary, alt: [alt] })!;
+  const makeCtrl = (href: string) => ({
+    active: { url: { href } },
+    starts: 0,
+    stops: 0,
+    start() { this.starts++; },
+    stop() { this.stops++; },
+  });
+
+  // 1. Deterministic overlapping reroutes on the same controller.
+  const coordinator = new ActiveRouteController<typeof route, { id: string }, ReturnType<typeof makeCtrl>>();
+  const win1 = { id: "win-1" };
+  const ctrl = makeCtrl(primary.url.href);
+  coordinator.sync({ enabled: true, route, window: win1, activeHref: primary.url.href, create: () => ctrl });
+
+  let finishFirst!: () => void;
+  let finishSecond!: () => void;
+  const gate1 = new Promise<void>(resolve => { finishFirst = resolve; });
+  const gate2 = new Promise<void>(resolve => { finishSecond = resolve; });
+
+  const first = coordinator.withReroute(() => gate1, () => false);
+  const second = coordinator.withReroute(() => gate2, () => true);
+  assert.equal(coordinator.isRerouting, true);
+
+  // First reroute settles with keepAlive() === false while second is still active.
+  finishFirst();
+  await first;
+  assert.equal(coordinator.isRerouting, true, "second overlapping reroute must keep isRerouting true");
+  assert.equal(coordinator.current, ctrl, "first reroute must not stop controller while second reroute is active");
+  assert.equal(ctrl.stops, 0);
+
+  // Closing the old window while the second reroute is still running must not stop the controller.
+  coordinator.windowClosed(win1);
+  assert.equal(coordinator.current, ctrl);
+  assert.equal(ctrl.stops, 0);
+
+  finishSecond();
+  await second;
+  assert.equal(coordinator.isRerouting, false);
+  assert.equal(coordinator.current, ctrl);
+  assert.equal(ctrl.stops, 0);
+  coordinator.stop();
+
+  // 2. Bounded 200-seed state-machine interleaving permitting overlapping withReroute on the same owner.
+  for (let seed = 1; seed <= 200; seed++) {
+    const next = seeded(seed + 10_000);
+    const routes = [{}, {}], windows = [{}, {}, {}];
+    const seededCoord = new ActiveRouteController<object, object, ReturnType<typeof makeCtrl>>();
+    const created: ReturnType<typeof makeCtrl>[] = [];
+    const pending: Array<{ owner: ReturnType<typeof makeCtrl>; keep: boolean; finish: () => void; done: Promise<void> }> = [];
+    let current: ReturnType<typeof makeCtrl> | undefined;
+    let currentRoute: object | undefined, currentWindow: object | undefined;
+    const clear = () => { current = currentRoute = currentWindow = undefined; };
+    for (let step = 0; step < 40; step++) {
+      const r = routes[next(routes.length)]!, w = windows[next(windows.length)]!;
+      const href = String(next(2));
+      const rerouting = Boolean(current && pending.some(p => p.owner === current));
+      const msg = `overlap seed ${seed}, step ${step}`;
+      switch (next(6)) {
+        case 0:
+        case 1: {
+          const reuse = current && currentRoute === r && (rerouting || (currentWindow === w && current.active.url.href === href));
+          const result = seededCoord.sync({
+            enabled: true,
+            route: r,
+            window: w,
+            activeHref: href,
+            create: () => {
+              assert.ok(!reuse, msg);
+              const fresh = makeCtrl(href);
+              created.push(fresh);
+              return fresh;
+            },
+          });
+          assert.equal(result, reuse ? current : created.at(-1), msg);
+          current = result;
+          currentRoute = r;
+          currentWindow = w;
+          break;
+        }
+        case 2:
+          seededCoord.windowClosed(w);
+          if (currentWindow === w) {
+            if (rerouting) currentWindow = undefined;
+            else clear();
+          }
+          break;
+        case 3:
+          seededCoord.stop();
+          clear();
+          break;
+        case 4:
+          if (current) {
+            const keep = next(2) === 0;
+            let finish!: () => void;
+            const gate = new Promise<void>(resolve => { finish = resolve; });
+            pending.push({ owner: current, keep, finish, done: seededCoord.withReroute(() => gate, () => keep) });
+          }
+          break;
+        case 5: {
+          const [p] = pending.splice(next(Math.max(1, pending.length)), 1);
+          if (p) {
+            p.finish();
+            await p.done;
+            const stillRerouting = Boolean(current && pending.some(item => item.owner === current));
+            if (p.owner === current && !stillRerouting && !p.keep) clear();
+          }
+          break;
+        }
+      }
+      assert.equal(seededCoord.current, current, msg);
+      assert.equal(seededCoord.currentRoute, currentRoute, msg);
+      assert.equal(seededCoord.currentWindow, currentWindow, msg);
+      assert.equal(seededCoord.isRerouting, Boolean(current && pending.some(p => p.owner === current)), msg);
+      for (const c of created) {
+        assert.equal(c.starts, 1, msg);
+        assert.equal(c.stops, c === current ? 0 : 1, msg);
+      }
+    }
+    seededCoord.stop();
+    for (const p of pending) { p.finish(); await p.done; }
+  }
 });

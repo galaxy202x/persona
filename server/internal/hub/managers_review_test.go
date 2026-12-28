@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -32,8 +33,8 @@ import (
 func TestManagersOnlyTheLatestCodeInstalls(t *testing.T) {
 	h, srv, _ := managersHub(t)
 	var made struct {
-		Manager managerInfo `json:"manager"`
-		Code    string      `json:"code"`
+		Manager federation.ManagerInfo `json:"manager"`
+		Code    string                 `json:"code"`
 	}
 	managersDo(t, h, srv, "POST", "/api/v1/managers", map[string]any{"name": "工作"}, &made)
 	id := made.Manager.ID
@@ -74,8 +75,8 @@ func TestManagerJoinRefusesPublicPlaintext(t *testing.T) {
 	newCode := func(path string) string {
 		t.Helper()
 		var made struct {
-			Manager managerInfo `json:"manager"`
-			Code    string      `json:"code"`
+			Manager federation.ManagerInfo `json:"manager"`
+			Code    string                 `json:"code"`
 		}
 		w := securityRequest(mux, "POST", path, h.cfg.Token, `{"name":"工作"}`, "127.0.0.1:1", false)
 		if w.Code != 201 && w.Code != 200 {
@@ -86,7 +87,7 @@ func TestManagerJoinRefusesPublicPlaintext(t *testing.T) {
 	}
 	installing := func(id string) *time.Time {
 		t.Helper()
-		var list struct{ Managers []managerInfo }
+		var list struct{ Managers []federation.ManagerInfo }
 		_ = json.Unmarshal(securityRequest(mux, "GET", "/api/v1/managers", h.cfg.Token, "", "127.0.0.1:1", false).Body.Bytes(), &list)
 		for _, m := range list.Managers {
 			if m.ID == id {
@@ -303,8 +304,8 @@ func TestManagerAddressWithTheDefaultPublicURL(t *testing.T) {
 func TestManagersCallOffWinsOverAJoin(t *testing.T) {
 	h, srv, _ := managersHub(t)
 	var made struct {
-		Manager managerInfo `json:"manager"`
-		Code    string      `json:"code"`
+		Manager federation.ManagerInfo `json:"manager"`
+		Code    string                 `json:"code"`
 	}
 	managersDo(t, h, srv, "POST", "/api/v1/managers", map[string]any{"name": "临时"}, &made)
 	// The join lands between DELETE's look at the roster (installing) and its delete.
@@ -463,7 +464,7 @@ func TestRosterKeptAMoment(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		var out struct{ Managers []managerInfo }
+		var out struct{ Managers []federation.ManagerInfo }
 		_ = json.NewDecoder(resp.Body).Decode(&out)
 		var ids []string
 		for _, m := range out.Managers {
@@ -525,13 +526,13 @@ func TestManagerInstallScriptCarriesChecksums(t *testing.T) {
 		"linux-amd64": {Name: "personad-linux-amd64.gz", SHA256: sum}, "bad": {Name: "x';rm -rf /;'", SHA256: sum}}}}
 	h.upd.Mu.Unlock()
 	version, sums := h.releaseSums()
-	script := managerInstallScript(managerScript{ID: "m-0a1b2c", Name: "工作", Hub: "https://[fd00::20]:18662", Code: "mi_x",
+	script := managerInstallScript(federation.ManagerScript{ID: "m-0a1b2c", Name: "工作", Hub: "https://[fd00::20]:18662", Code: "mi_x",
 		DL: "https://dl.example/dl", Version: version, Sums: sums, HubVersion: "1.2.2"})
 	if !strings.Contains(script, "SUMS='"+sum+"  personad-linux-amd64.gz\n'") || strings.Contains(script, "x';") ||
 		!strings.Contains(script, "installing the published 1.2.3") {
 		t.Fatalf("script:\n%s", script)
 	}
-	plain := managerInstallScript(managerScript{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Code: "mi_x", DL: "https://dl.example/dl"})
+	plain := managerInstallScript(federation.ManagerScript{ID: "m-0a1b2c", Hub: "http://[fd00::20]:18660", Code: "mi_x", DL: "https://dl.example/dl"})
 	if !strings.Contains(plain, "SUMS=''") || !strings.Contains(plain, `fetch "$DL/SHA256SUMS"`) {
 		t.Fatalf("without checksums:\n%s", plain)
 	}
@@ -652,16 +653,16 @@ func revokeDuringJoin(t *testing.T, h *Hub, store *db.DB, id, code string) {
 func TestManagerRevokeWaitsForAJoinInFlight(t *testing.T) {
 	h, srv, store := managersHub(t)
 	var made struct {
-		Manager managerInfo `json:"manager"`
-		Code    string      `json:"code"`
+		Manager federation.ManagerInfo `json:"manager"`
+		Code    string                 `json:"code"`
 	}
 	managersDo(t, h, srv, "POST", "/api/v1/managers", map[string]any{"name": "工作"}, &made)
 	revokeDuringJoin(t, h, store, made.Manager.ID, made.Code)
 
 	// Installed, then a code to move it: the move's join is in flight when it is revoked.
 	var other struct {
-		Manager managerInfo `json:"manager"`
-		Code    string      `json:"code"`
+		Manager federation.ManagerInfo `json:"manager"`
+		Code    string                 `json:"code"`
 	}
 	managersDo(t, h, srv, "POST", "/api/v1/managers", map[string]any{"name": "家"}, &other)
 	var joined struct{ ID, Token string }

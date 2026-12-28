@@ -43,3 +43,18 @@ func Visitor(ctx context.Context) string {
 	v, _ := ctx.Value(visitorKey{}).(string)
 	return v
 }
+
+type trustedStartContextKey struct{}
+
+// WithTrustedStartContext marks a first-turn personal-memory context read that may trust verified
+// non-outward in-flight starts before originSet persists. Tool calls never carry this mark and
+// remain fail-closed while any start is in flight.
+func WithTrustedStartContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, trustedStartContextKey{}, true)
+}
+
+// TrustedStartContext reports whether ctx is marked by WithTrustedStartContext.
+func TrustedStartContext(ctx context.Context) bool {
+	v, _ := ctx.Value(trustedStartContextKey{}).(bool)
+	return v
+}

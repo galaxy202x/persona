@@ -70,7 +70,8 @@ func ProjectDecisions(batch ActionBatch, project func(proto.Interaction, proto.R
 	if batch.CodeScriptHash == "" {
 		for _, item := range batch.Items {
 			if item.State != ActionPending {
-				if err := project(proposal(item.ID, item.Tool), answer(item.State == ActionGranted || item.State == ActionConsumed)); err != nil {
+				approved := item.State == ActionGranted || item.State == ActionConsumed || item.State == ActionStopped
+				if err := project(proposal(item.ID, item.Tool), answer(approved)); err != nil {
 					return err
 				}
 			}

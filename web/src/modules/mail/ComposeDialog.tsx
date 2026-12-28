@@ -2,8 +2,8 @@
 // with Re:, the thread ids and the start of the mail quoted (replyDraft). Sent by the hub (POST /mail/send).
 // "Cancel" drops the mail; closing it any other way (Esc, a click outside, the page under it going away) keeps it for the
 // next "New email" in this page.
-import { useEffect, useRef, useState } from "react";
-import { errorText } from "../../lib/api";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { credentialOwner, errorText, onCredentialChange, subscribeCredentialOwner } from "../../lib/api";
 import type { MailAccount } from "../../lib/inbox";
 import { badAddresses, newDraft, parseAddresses, sendMail, type ComposeDraft } from "./mail";
 import { defaultManager, useItemManager } from "../../lib/manager-choice";
@@ -14,6 +14,10 @@ import { composing } from "../../lib/send-history";
 const kept = new Map<string, ComposeDraft>();
 // A later opening owns this key's edits and Cancel, even if an older send has not answered yet.
 const pendingRestores = new Map<string, object>();
+onCredentialChange(() => {
+  kept.clear();
+  pendingRestores.clear();
+});
 
 /** The mail left open under `key` ("new", or a reply's), else `fresh`. */
 function keptDraft(key: string, fresh: ComposeDraft): ComposeDraft {
@@ -29,14 +33,27 @@ export function NewMail(props: Pick<ComposeDialogProps, "accounts" | "onClose">)
 }
 
 export function ComposeDialog(props: ComposeDialogProps) {
-  // Both retained drafts and live form state belong to the owner, including an explicitly stamped default manager.
-  // Keep the item context unchanged for sends; resolve the default only for draft identity.
+  // Both retained drafts and live form state belong to the credential and manager owner, including an explicitly
+  // stamped default manager. Keep the item context unchanged for sends; resolve the default only for draft identity.
+  // A cross-tab or in-tab credential switch retires an open dialog rather than remounting it with the prior owner's
+  // parent-supplied `initial` recipients, quoted body, reply headers, or account id.
+  const { onClose } = props;
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [openedOwner] = useState(owner);
+  const retired = owner !== openedOwner;
+  const retiredClosedRef = useRef(false);
+  useEffect(() => {
+    if (!retired || retiredClosedRef.current) return;
+    retiredClosedRef.current = true;
+    onClose();
+  }, [retired, onClose]);
   const manager = useItemManager();
-  const key = JSON.stringify([manager || defaultManager(), props.draftKey]);
-  return <OwnedComposeDialog key={key} {...props} draftKey={key} manager={manager} />;
+  if (retired) return null;
+  const key = JSON.stringify([owner, manager || defaultManager(), props.draftKey]);
+  return <OwnedComposeDialog key={key} {...props} draftKey={key} owner={owner} manager={manager} />;
 }
 
-function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: ComposeDialogProps & { manager?: string }) {
+function OwnedComposeDialog({ draftKey, initial, accounts, onClose, owner, manager }: ComposeDialogProps & { owner: string; manager?: string }) {
   const [d, setD] = useState(() => keptDraft(draftKey, initial));
   const [sending, setSending] = useState(false);
   const sendLock = useRef(false);
@@ -56,11 +73,11 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
     at.mounted = true;
     return () => {
       at.mounted = false;
-      if (at.done) return;
+      if (at.done || credentialOwner() !== owner) return;
       if (at.dirty) kept.set(draftKey, at.d);
       else kept.delete(draftKey);
     };
-  }, [draftKey]);
+  }, [draftKey, owner]);
 
   // A reply starts in its body, above the quote; a new mail at its recipients.
   useEffect(() => {
@@ -77,7 +94,7 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
   };
   const keepOrDrop = () => {
     now.current.done = true;
-    if (!sendLock.current) {
+    if (!sendLock.current && credentialOwner() === owner) {
       if (dirty) kept.set(draftKey, d);
       else kept.delete(draftKey);
     }
@@ -90,7 +107,7 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
     onClose();
   };
   const send = async () => {
-    if (sendLock.current) return;
+    if (sendLock.current || credentialOwner() !== owner) return;
     if (!d.accountID.trim()) return setError(t("inbox-composedialog.no_account"));
     const bad = recipients.flatMap(badAddresses);
     if (!hasRecipients) return setError(t("inbox-composedialog.need_recipient"));
@@ -106,9 +123,11 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
     kept.delete(draftKey);
     try {
       await sendMail(d, manager);
+      if (credentialOwner() !== owner) return;
       toast(t("inbox-composedialog.sent"), "ok");
       if (at.mounted) onClose();
     } catch (e) {
+      if (credentialOwner() !== owner) return;
       sendLock.current = false;
       // still open: the mail stays in it to retry; gone: kept for the next "Reply"
       if (at.mounted) {
@@ -119,7 +138,7 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
       }
     } finally {
       if (pendingRestores.get(draftKey) === attempt) pendingRestores.delete(draftKey);
-      if (at.mounted) setSending(false);
+      if (at.mounted && credentialOwner() === owner) setSending(false);
     }
   };
 

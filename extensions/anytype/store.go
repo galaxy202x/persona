@@ -43,6 +43,8 @@ type inFlightWrite struct {
 	done      chan struct{}
 	text      string
 	err       error
+	panicked  bool
+	panicVal  any
 }
 
 func (f *inFlightWrite) matches(key, legacyKey string) bool {
@@ -308,21 +310,78 @@ func (s *writeStore) complete(id string, pending writeReceipt, flight *inFlightW
 		return "", err
 	}
 	s.entries[id] = writeReceipt{Key: pending.Key, Status: "done", StartedAt: pending.StartedAt, Text: text}
-	committed := false
+	finalized := false
 	defer func() {
-		if !committed {
+		if !finalized {
 			s.entries[id] = pending
 		}
 	}()
 	if err := s.write(); err != nil {
 		s.entries[id] = pending
+		finalized = true
 		outErr := fmt.Errorf("the Anytype change may have completed; inspect it before retrying: %w", err)
 		s.finishInFlightLocked(id, flight, "", outErr)
 		return "", outErr
 	}
-	committed = true
+	finalized = true
 	s.finishInFlightLocked(id, flight, text, nil)
 	return text, nil
+}
+
+func (s *writeStore) runInFlight(id string, pending writeReceipt, flight *inFlightWrite, fn func() (string, error)) {
+	finished := false
+	defer func() {
+		if r := recover(); r != nil {
+			s.mu.Lock()
+			flight.panicked = true
+			flight.panicVal = r
+			s.finishInFlightLocked(id, flight, "", errors.New("Anytype change outcome is unknown; inspect it before retrying"))
+			s.mu.Unlock()
+			return
+		}
+		if !finished {
+			s.mu.Lock()
+			flight.panicked = true
+			s.finishInFlightLocked(id, flight, "", errors.New("Anytype change outcome is unknown; inspect it before retrying"))
+			s.mu.Unlock()
+		}
+	}()
+	text, err := fn()
+	if err != nil {
+		outErr := fmt.Errorf("Anytype change outcome is unknown; inspect it before retrying: %w", err)
+		s.finishInFlight(id, flight, "", outErr)
+		finished = true
+		return
+	}
+	_, _ = s.complete(id, pending, flight, text)
+	finished = true
+}
+
+func (s *writeStore) waitLeader(ctx context.Context, flight *inFlightWrite) (string, bool, error) {
+	result := func() (string, bool, error) {
+		if flight.panicked {
+			if flight.panicVal != nil {
+				panic(flight.panicVal)
+			}
+			return "", false, flight.err
+		}
+		return flight.text, false, flight.err
+	}
+	select {
+	case <-flight.done:
+		return result()
+	default:
+	}
+	if ctx == nil {
+		<-flight.done
+		return result()
+	}
+	select {
+	case <-flight.done:
+		return result()
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
 }
 
 func (s *writeStore) commitWithKeys(ctx context.Context, id, key, legacyKey string, preflight func() error, fn func() (string, error)) (string, bool, error) {
@@ -351,22 +410,8 @@ func (s *writeStore) commitWithKeys(ctx context.Context, id, key, legacyKey stri
 	if !res.owned {
 		return s.waitInFlight(ctx, res.flight)
 	}
-	finished := false
-	defer func() {
-		if !finished {
-			s.finishInFlight(id, res.flight, "", errors.New("Anytype change outcome is unknown; inspect it before retrying"))
-		}
-	}()
-	text, err := fn()
-	if err != nil {
-		outErr := fmt.Errorf("Anytype change outcome is unknown; inspect it before retrying: %w", err)
-		s.finishInFlight(id, res.flight, "", outErr)
-		finished = true
-		return "", false, outErr
-	}
-	saved, err := s.complete(id, res.pending, res.flight, text)
-	finished = true
-	return saved, false, err
+	go s.runInFlight(id, res.pending, res.flight, fn)
+	return s.waitLeader(ctx, res.flight)
 }
 
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {

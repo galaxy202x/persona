@@ -450,7 +450,7 @@ func (h *Hub) machineGone(mid string) {
 	h.connectionEnded(m, "removed")
 	h.broadcastMachines()
 	h.featuresChanged() // an offline owner withheld its features from all while it had this machine (archiveManagers)
-	h.meshTouch()
+	h.peerComponent().MeshTouch()
 }
 
 // settleOwnList, after a report of manager o that keeps its own list (its report says it holds it in its

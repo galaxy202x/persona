@@ -62,6 +62,13 @@ func (p HistoryPlan) Chats() iter.Seq[connectorwire.HistoryChat] {
 }
 
 func (e *Engine) HistorySelection() (*Selection, Retention) {
+	if e.ConsentSelection != nil {
+		sel := e.ConsentSelection()
+		if sel == nil {
+			sel = &Selection{stopgap: true}
+		}
+		return sel, e.Retention()
+	}
 	s := e.selection()
 	if s == nil {
 		d := Defaults()

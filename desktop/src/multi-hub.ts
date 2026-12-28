@@ -1,10 +1,12 @@
-import type { DesktopLive, DesktopRing } from "../../spec/desktop-bridge.js";
+import type { DesktopLive, DesktopRing, DesktopHubRosterEntry, DesktopHubRosterReport, DesktopHubAssistant } from "../../spec/desktop-bridge.js";
 import { EMPTY_ISLAND, ISLAND_ROWS, islandState, type IslandLiveAction, type IslandState } from "./island-model.js";
 import { busy, parseLive } from "./live.js";
 import type { HubAddress } from "./urls.js";
 
 const MAX_COUNT = 1_000_000;
 const urgency = { needs_you: 0, working: 1, unread: 2 };
+const cleanText = (value: unknown, max = 256): string => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max) : "";
+const count = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) ? Math.max(0, Math.min(MAX_COUNT, value)) : 0;
 
 export function formatHubPrefix(label: string | undefined, text: string, maxLen: number): string {
   if (!label?.trim()) return text;
@@ -18,10 +20,11 @@ export function deriveHubLabel(
   knownLabels: ReadonlyMap<string, string>,
   allOwners: readonly HubAddress[] = [],
   primaryKey?: string,
+  hubName?: string,
 ): string {
   const { href, host, pathname } = owner.url;
   const primaryLabel = primaryKey && knownLabels.get(primaryKey.replace(/\/$/, ""))?.trim();
-  return primaryLabel || knownLabels.get(href.replace(/\/$/, ""))?.trim() ||
+  return primaryLabel || knownLabels.get(href.replace(/\/$/, ""))?.trim() || hubName?.trim() ||
     (allOwners.some(other => other.url.host === host && other.url.pathname !== pathname)
       ? host + pathname.replace(/\/$/, "") : host);
 }
@@ -35,6 +38,8 @@ interface HubState {
   callSeq: number;
   recordingSeq: number;
   rings: Map<string, { ring: DesktopRing; seq: number }>;
+  aliases: string[];
+  roster?: DesktopHubRosterReport;
 }
 
 type IslandCounts = Pick<IslandState, "needsYou" | "working" | "unread">;
@@ -56,8 +61,33 @@ export class MultiHubShellAggregator {
   setHubLabel(key: string, label: string): void {
     const state = this.hubs.get(key);
     if (state) state.label = label;
-    else this.hubs.set(key, { id: ++this.seq, label, badge: 0, island: EMPTY_ISLAND, live: parseLive(undefined), callSeq: 0, recordingSeq: 0, rings: new Map() });
+    else this.hubs.set(key, { id: ++this.seq, label, badge: 0, island: EMPTY_ISLAND, live: parseLive(undefined), callSeq: 0, recordingSeq: 0, rings: new Map(), aliases: [key.replace(/\/+$/, "")] });
   }
+
+  setHubAliases(key: string, aliases: readonly string[]): void {
+    const hub = this.hubs.get(key); if (!hub) return;
+    hub.aliases = [...new Set([key, ...aliases].map(value => cleanText(value, 2048).replace(/\/+$/, "")).filter(Boolean))];
+  }
+
+  setRoster(key: string, raw: unknown): void {
+    const hub = this.hubs.get(key); if (!hub || !raw || typeof raw !== "object") return;
+    const value = raw as Partial<DesktopHubRosterReport>;
+    const phase = value.phase === "online" || value.phase === "connecting" || value.phase === "offline" ? value.phase : "offline";
+    const assistants: DesktopHubAssistant[] = Array.isArray(value.assistants) ? value.assistants.slice(0, 64).flatMap(item => {
+      if (!item || typeof item !== "object") return [];
+      const a = item as Partial<DesktopHubAssistant>;
+      const tone = a.tone === "green" || a.tone === "grey" || a.tone === "accent" ? a.tone : "grey";
+      const id = cleanText(a.id, 128); if (!id) return [];
+      return [{ id, name: cleanText(a.name, 256), isDefault: a.isDefault === true, online: a.online === true,
+        ...(cleanText(a.installing, 256) ? { installing: cleanText(a.installing, 256) } : {}), statusLine: cleanText(a.statusLine, 512),
+        ...(cleanText(a.host, 256) ? { host: cleanText(a.host, 256) } : {}), tone, badge: count(a.badge), ...(a.current === true ? { current: true } : {}) }];
+    }) : [];
+    const hubName = cleanText(value.hubName, 256);
+    hub.roster = { ...(hubName ? { hubName } : {}), phase, hasRoster: value.hasRoster === true,
+      ...(cleanText(value.defaultId, 128) ? { defaultId: cleanText(value.defaultId, 128) } : {}), assistants, totalBadge: count(value.totalBadge) };
+  }
+  clearRoster(key: string): void { const hub = this.hubs.get(key); if (hub) delete hub.roster; }
+  rosterSnapshot(): readonly DesktopHubRosterEntry[] { return [...this.hubs].map(([url, hub]) => ({ url, aliases: hub.aliases, label: hub.label, ...(hub.roster ?? { phase: "offline" as const, hasRoster: false, assistants: [], totalBadge: 0 }) })); }
 
   labelFor(key: string): string | undefined { return this.hubs.get(key)?.label; }
 
@@ -80,13 +110,15 @@ export class MultiHubShellAggregator {
   resetBadge(key: string): void { this.setBadge(key, 0); }
 
   totalBadge(): number {
-    return Math.min(MAX_COUNT, [...this.hubs.values()].reduce((sum, hub) => sum + hub.badge, 0));
+    if (!this.multiHub) return this.hubs.values().next().value?.badge ?? 0;
+    return Math.min(MAX_COUNT, [...this.hubs.values()].reduce((sum, hub) => sum + (hub.roster?.totalBadge ?? hub.badge), 0));
   }
 
   badgeSnapshot(): Readonly<Record<string, number>> {
     const badges: Record<string, number> = {};
-    for (const [key, hub] of this.hubs) {
-      if (hub.badge > 0) badges[key.replace(/\/+$/, "")] = Math.min(MAX_COUNT, Math.max(1, hub.badge));
+    for (const hub of this.hubs.values()) {
+      const badge = hub.roster?.totalBadge ?? hub.badge;
+      if (badge > 0) for (const alias of hub.aliases) badges[alias] = Math.min(MAX_COUNT, Math.max(1, badge));
     }
     return badges;
   }

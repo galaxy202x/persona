@@ -344,7 +344,7 @@ func TestSlotSwitchLateFinishGraceAndExpiry(t *testing.T) {
 			if id == opLate {
 				finishedOnce.Do(func() {
 					raw, _ := json.Marshal(storedResult{Status: http.StatusOK, Body: []byte(`{"session":{"session_id":"s-slot1"}}`)})
-					_ = sharedDB.FinishAssistantStartOp(context.Background(), opLate, db.AssistantStartOpDone, raw)
+					_, _ = sharedDB.FinishAssistantStartOp(context.Background(), opLate, db.AssistantStartOpDone, raw)
 				})
 			}
 		},
@@ -553,7 +553,7 @@ const panicChildEnv = "STARTOPS_PANIC_CHILD"
 // printingStore says each receipt write on stdout before making it, so a parent sees what a dying child wrote.
 type printingStore struct{ *MemStore }
 
-func (p printingStore) FinishAssistantStartOp(ctx context.Context, opID proto.StartOpID, state db.AssistantStartOpState, result []byte) error {
+func (p printingStore) FinishAssistantStartOp(ctx context.Context, opID proto.StartOpID, state db.AssistantStartOpState, result []byte) (bool, error) {
 	fmt.Fprintf(os.Stdout, "receipt %s %s\n", opID, state)
 	return p.MemStore.FinishAssistantStartOp(ctx, opID, state, result)
 }

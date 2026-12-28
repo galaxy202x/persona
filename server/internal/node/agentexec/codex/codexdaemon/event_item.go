@@ -7,10 +7,11 @@ import "encoding/json"
 type RemoteEventItem = remoteEventItem
 
 type remoteEventItem struct {
-	Type    string `json:"type"`
-	ID      string `json:"id"`
-	Text    string `json:"text"`
-	Changes []struct {
+	Type     string `json:"type"`
+	ID       string `json:"id"`
+	ClientID string `json:"clientId"` // userMessage: the id its sender gave it
+	Text     string `json:"text"`
+	Changes  []struct {
 		Path string `json:"path"`
 	} `json:"changes"`
 }

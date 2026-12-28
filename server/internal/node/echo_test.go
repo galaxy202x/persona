@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/echomatch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -394,7 +395,7 @@ func pageItems(t *testing.T, n *Node, id string) []proto.Item {
 // was still waiting for when it stopped is found.
 func TestEchoTiesAnImageOnlyClaudeStart(t *testing.T) {
 	n, fake, home := herdrNode(t)
-	withSubmitGrace(t, 60*time.Millisecond)
+	n.claudeTiming.Grace = 60 * time.Millisecond
 	withFirstPromptWaits(t, 500*time.Millisecond, 3*time.Second)
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	startPane(t, fake, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
@@ -432,7 +433,7 @@ func TestEchoAcrossSendPagesAndRestart(t *testing.T) {
 	path := writeTranscript(t, home, cwd, sidA, t0, assistantLine("a0", t0.Add(-time.Minute), "上一轮的回答"))
 	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, ""))
 	f.setScreens("w1:p1", screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
-	withSubmitGrace(t, 10*time.Millisecond)
+	n.claudeTiming.Grace = 10 * time.Millisecond
 	appendLine := func(line string) {
 		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
@@ -468,7 +469,7 @@ func TestEchoAcrossSendPagesAndRestart(t *testing.T) {
 	}
 	waitFor(t, "the hub to hear of it", func() bool { return len(hub.got()) >= 2 })
 	got := hub.got()
-	if got[0].Line != "" || got[0].AfterSeq != 1 || got[0].Text != "把发送流程梳理一遍" || got[1].Line != echoLineKey(mine) {
+	if got[0].Line != "" || got[0].AfterSeq != 1 || got[0].Text != "把发送流程梳理一遍" || got[1].Line != echomatch.LineKey(mine) {
 		t.Fatalf("hub heard %+v", got)
 	}
 
@@ -597,7 +598,7 @@ func TestEchoTagsThePushOfALineWrittenWhileTyping(t *testing.T) {
 	path := writeTranscript(t, home, cwd, sidA, t0, assistantLine("a0", t0.Add(-time.Minute), "上一轮的回答"))
 	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, ""))
 	f.setScreens("w1:p1", screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
-	withSubmitGrace(t, 10*time.Millisecond)
+	n.claudeTiming.Grace = 10 * time.Millisecond
 	hub := withHub(t, n)
 	if err := n.watch(sidA, 0); err != nil {
 		t.Fatal(err)
@@ -803,7 +804,7 @@ func TestHeldEchoGuardedSendReplacesOnlyUnseenAttempt(t *testing.T) {
 			path := writeTranscript(t, home, cwd, sidA, now, assistantLine("older", now, "previous answer"))
 			seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, ""))
 			f.setScreens("w1:p1", screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
-			withSubmitGrace(t, 10*time.Millisecond)
+			n.claudeTiming.Grace = 10 * time.Millisecond
 			f.reply("agent.prompt", herdrFail{Code: "server_error", Message: "host reply lost"})
 			p := map[string]any{"session_id": sidA, "text": "hello", "client_msg_id": "m1"}
 			for range 2 {
@@ -829,9 +830,9 @@ func TestHeldEchoGuardedSendReplacesOnlyUnseenAttempt(t *testing.T) {
 					return !canRetry
 				})
 				n.mu.Lock()
-				a := n.agents[sidA]
+				a := n.panes.Agent(sidA)
 				a.AgentStatus = proto.StatusWorking
-				n.agents[sidA] = a
+				seedLiveAgentLocked(n, sidA, a)
 				n.mu.Unlock()
 				unlock()
 				if err := <-done; rpcCode(err) != proto.CodeEchoUnconfirmed {

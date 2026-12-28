@@ -1,30 +1,52 @@
 {
   "name": "リアルタイム音声",
-  "description": "アプリで Persona とリアルタイム音声で会話できます。音声は GPT-Live 互換のリアルタイムサービスから届きます。サービスのアドレスとキーを入力して拡張機能をオンにすると、manager.json に書いた上流もそのまま使えます。",
+  "description": "アプリで自分のリアルタイム音声サービスを使って Persona と会話できます。通話サービスに（GPT-Live、Codex、OpenAI Realtime、モデルゲートウェイ、Volcengine リアルタイム対話、OpenAI 互換パイプライン）を追加し、アドレスとそのアドレス専用のキーを入力してください。他の拡張のキーは読みません。",
   "configuration": {
-    "url": {
-      "title": "サービスアドレス",
-      "description": "セッションまたはチャット API のアドレス。リアルタイムプロトコルは wss://<ホスト>/v1/live（信頼できる LAN のみ ws://）、パイプラインは http(s)://<ホスト>/v1"
-    },
-    "name": {
-      "title": "名前",
-      "description": "複数のサービスを設定しているとき、モデル名の後ろに表示されます。"
-    },
-    "dialect": {
-      "title": "プロトコル",
-      "choices": {
-        "live": "GPT-Live",
-        "codex": "Codex（gpt-live-1-codex）",
-        "realtime": "OpenAI Realtime（gpt-realtime）",
-        "pipeline": "OpenAI 互換パイプライン（STT + チャット LLM + TTS）"
+    "services": {
+      "title": "通話サービス",
+      "description": "1つ以上の音声サービス。各エントリのキーはそのエントリのアドレスにだけ送信され、アドレスを変更すると保存済みキーは消去されます。サービスがなくても拡張は起動しますが、通話時に設定を求められます。",
+      "properties": {
+        "name": {
+          "title": "名前",
+          "description": "複数のサービスがあるとき、モデル名の後に表示されます。"
+        },
+        "kind": {
+          "title": "サービス種類",
+          "choices": {
+            "live": "GPT-Live",
+            "codex": "Codex（gpt-live-1-codex）",
+            "realtime": "OpenAI Realtime（gpt-realtime）",
+            "gateway": "モデルゲートウェイ（/v1/live、Codex プロトコル）",
+            "volc": "Volcengine リアルタイム対話（Seeduplex）",
+            "pipeline": "OpenAI 互換パイプライン（STT + チャットモデル + TTS）",
+            "deepseek": "DeepSeek（固定音声エンドポイント）"
+          },
+          "description": "プロトコルまたはサービス種別を選びます。"
+        },
+        "url": {
+          "title": "サービスアドレス",
+          "description": "リアルタイム系は wss://<host>/v1/live（信頼できる LAN では ws:// 可）。ゲートウェイ種別はゲートウェイのベースアドレス（/v1/live に変換）。パイプラインは http(s)://<host>/v1。Volcengine は https://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue を入力します。"
+        },
+        "models": {
+          "title": "モデル",
+          "description": "カンマ区切りのモデル一覧。空欄ならサービス自身の一覧またはプロトコル既定値を使います。"
+        },
+        "default_model": {
+          "title": "既定モデル"
+        },
+        "app_id": {
+          "title": "旧コンソールの App ID（Volcengine のみ）",
+          "description": "旧 Volcengine コンソールの App ID + Access Token を使う場合のみ入力します。リアルタイム対話はこの資格情報を使えないため、入力するとそのエントリは拒否されます。新コンソールの API キーを使ってください。"
+        },
+        "stt": {
+          "title": "認識サービス",
+          "description": "パイプライン通話が使う STT エンドポイント（エントリ名または ID）。空欄の場合、STT 項目が 1 行だけ記入されているときに限り自動選択されます。選択した行が利用できなくても、別の行には切り替わりません。"
+        },
+        "tts": {
+          "title": "合成サービス",
+          "description": "通話が使う TTS エンドポイント（エントリ名または ID）。空欄の場合、TTS 項目が 1 行だけ記入されているときに限り自動選択されます。選択した行が利用できなくても、別の行には切り替わりません。"
+        }
       }
-    },
-    "models": {
-      "title": "モデル",
-      "description": "空欄にするとサービス自体のモデル一覧を読み取ります。"
-    },
-    "default_model": {
-      "title": "既定モデル"
     },
     "input_rate": {
       "title": "マイクのサンプリングレート",
@@ -44,33 +66,64 @@
       "title": "保存ディレクトリ",
       "description": "そのコンピューター上のディレクトリで、~/ 始まりまたは絶対パス。空欄は ~/PersonaCalls です。"
     },
-    "stt_url": {
-      "title": "STT エンドポイント",
-      "description": "パイプラインプロトコルで使う OpenAI 互換の音声認識アドレス（http:// または https://、ベース URL または完全な …/v1/audio/transcriptions）"
+    "stt_services": {
+      "title": "音声認識サービス",
+      "description": "通話が使う音声認識サービス。各エントリのキーはそのアドレスにだけ送信され、アドレス変更で消去されます。",
+      "properties": {
+        "name": {
+          "title": "名前"
+        },
+        "url": {
+          "title": "認識アドレス",
+          "description": "OpenAI 互換の …/v1/audio/transcriptions、または DeepSeek の /v1/tools/asr。"
+        },
+        "model": {
+          "title": "モデル",
+          "description": "モデル名。未指定は whisper-1（DeepSeek 形式では固定）。"
+        },
+        "format": {
+          "title": "インターフェース形式",
+          "choices": {
+            "openai": "OpenAI 互換",
+            "deepseek": "DeepSeek"
+          }
+        }
+      }
     },
-    "stt_model": {
-      "title": "STT モデル",
-      "description": "STT エンドポイントに送るモデル名。空の場合は \"whisper-1\" を送信します"
-    },
-    "stt_format": {
-      "title": "音声認識の形式",
-      "description": "音声認識エンドポイントの形式。DeepSeek を使う場合は deepseek を選びます"
-    },
-    "tts_url": {
-      "title": "TTS エンドポイント",
-      "description": "省略可能な OpenAI 互換ストリーミング TTS アドレス（http:// または https://、ベース URL または完全な …/v1/audio/speech）。空の場合はリアルタイムサービスの声をそのまま使います"
-    },
-    "tts_model": {
-      "title": "TTS モデル",
-      "description": "TTS エンドポイントに送るモデル名。空の場合は \"default\" を送信します"
-    },
-    "tts_format": {
-      "title": "音声合成の形式",
-      "description": "音声合成エンドポイントの形式。DeepSeek を使う場合は deepseek を選びます"
-    },
-    "tts_default_voice": {
-      "title": "TTS の既定の声",
-      "description": "アプリで声が未選択、または TTS エンドポイントの一覧にない場合に使われる既定の声 ID"
+    "tts_services": {
+      "title": "音声合成サービス",
+      "description": "通話が使うストリーミング音声合成サービス。各エントリのキーはそのアドレスにだけ送信され、アドレス変更で消去されます。",
+      "properties": {
+        "name": {
+          "title": "名前"
+        },
+        "url": {
+          "title": "合成アドレス",
+          "description": "OpenAI 互換の …/v1/audio/speech、または DeepSeek の /v1/tools/tts。"
+        },
+        "model": {
+          "title": "モデル",
+          "description": "モデル名。未指定は whisper-1（DeepSeek 形式では固定）。"
+        },
+        "format": {
+          "title": "インターフェース形式",
+          "choices": {
+            "openai": "OpenAI 互換",
+            "deepseek": "DeepSeek"
+          }
+        },
+        "voice": {
+          "title": "既定の音色"
+        },
+        "sample_rate": {
+          "title": "サンプルレート",
+          "description": "テキスト数値 8000–48000。レスポンスにレートヘッダがないときに使用。"
+        },
+        "send_language": {
+          "title": "言語ヒントを送信",
+          "description": "true/false。既定 true。"
+        }
+      }
     },
     "tts_sample_rate": {
       "title": "TTS サンプルレート",
@@ -110,12 +163,16 @@
     "avatar_listen_models": {
       "title": "聞き手の反応に使うモデル",
       "description": "黙って聞くことが確かめられたモデル。モデル名か サービス/モデル名 で書きます。このどれかを使う通話でだけ聞き手の反応が始まります。"
+    },
+    "models": {
+      "title": "モデル（旧版移行用）",
+      "description": "1.3.x から移行された唯一のサービス専用です。このリストはトップレベルに残り、プログラムがそのエントリに取り込みます。新しいサービスは各エントリのモデルに入力してください。1.3.x ユーザーがいなくなったら削除できます。"
     }
   },
   "secrets": {
     "key": {
-      "title": "API Key",
-      "description": "Authorization: Bearer として上記のサービスアドレスに送信されます。キー不要のローカル接続やパイプラインプロトコルでは省略できます。"
+      "title": "サービス API キー",
+      "description": "そのキーを持つサービスエントリのアドレスにだけ送信されます。キーなしのローカルサービスとパイプラインでは省略可。Volcengine リアルタイム対話には新コンソールの API キーが必要で、旧コンソールの App ID/Access Token は拒否されます。"
     },
     "stt_key": {
       "title": "STT API キー",

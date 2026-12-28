@@ -441,6 +441,31 @@ class TasksKernelScreensTest {
     }
 
     @Test
+    fun overviewOpensTodayInCalendarMode() {
+        val today = java.time.LocalDate.now()
+        val calendar = sampleCalendar()
+        val api = FakePersonalTodosApi(samplePersonalTodos(), calendar.copy(entries = calendar.entries.map {
+            it.copy(day = today.toString(), dueAt = it.dueAt?.let { at -> today.toString() + at.substring(10) })
+        }))
+        val controller = PersonalTodosController(managerId, api)
+        var night by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(darkTheme = night, reduceMotion = true) {
+                PersonalTodosScreen(controller, true, {}, {}, {}, {}, {}, openCalendar = true)
+            }
+        }
+        for (dark in listOf(false, true)) {
+            rule.runOnIdle { night = dark }
+            rule.onNodeWithTag("personal-calendar-mode").assertIsDisplayed()
+            val dir = File("build/highlights").apply { mkdirs() }
+            File(dir, "calendar-$dark.png").outputStream().use {
+                rule.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
+        assertEquals(PersonalTodoCalendarQuery(today, today.plusDays(1)), api.calendarQueries.first())
+    }
+
+    @Test
     fun personalTodosSupportsDueBucketsCalendarChecklistDelegateAndHandoff() {
         val api = FakePersonalTodosApi(samplePersonalTodos(), sampleCalendar())
         val controller = PersonalTodosController(managerId, api, canDelegateToCore = true)

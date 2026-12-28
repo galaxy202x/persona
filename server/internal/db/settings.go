@@ -20,10 +20,8 @@ import (
 // A database opened for the hub alone reads and writes the hub's; one opened for a manager (or for both, in tests)
 // the manager's. Neither side reads the other's keys: what one needs of the other comes over the bus.
 
-// hubKeys are the hub's settings keys from before hub_settings (migrations/hub/0421_hub_settings.sql copies them
-// once), and hubKeyPrefixes the families of them. On a database shared with the default manager they are kept in
-// settings too, for a hub build from before: every write of one goes through PutSetting / TakeSetting (CompareSetting
-// does not keep them there; the hub uses it for none).
+// Managers use the keys and prefixes from 0421_hub_settings.sql to keep hub
+// settings out of manager-only writes and overlays.
 var (
 	hubKeys = []string{"hub_id", "user_locale", "look", "hub_update", "hub.event_log", "hub.assistant_profile",
 		"hub.extensions_report", "managers.default", "managers.machines", "sessions.deleted", "persona_tiers", "pins",
@@ -40,125 +38,6 @@ func isHubKey(key string) bool {
 		if strings.HasPrefix(key, p) {
 			return true
 		}
-	}
-	return false
-}
-
-// keepForOlderHub writes (raw nil: deletes) a hub key in the shared settings table as well, in tx with the write to
-// hub_settings (one now(): the same updated_at), so a hub build from before hub_settings that is switched back to
-// starts from the values in effect, and followOlderHub then takes only what that build changed after.
-func (d *DB) keepForOlderHub(ctx context.Context, tx pgx.Tx, key string, raw []byte) error {
-	if raw == nil {
-		_, err := tx.Exec(ctx, `DELETE FROM settings WHERE key = $1`, key)
-		return err
-	}
-	var err error
-	raw, err = sanitizeSettingJSONB(key, raw)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
-		ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()`, key, raw)
-	return err
-}
-
-// followOlderHub takes up what a hub build from before hub_settings wrote in the settings table it shares with the
-// default manager, at every start of the hub: a switch back to such a build (blue-green, docs/operations/hub-restart.md) and
-// forward again keeps the changes made meanwhile. A key it wrote later than this build is taken, its event log
-// hand-over too; taking a hand-over removes it from both tables (a hand-over is read once: left there, a later switch
-// back would resume a stale stream).
-func (d *DB) followOlderHub(ctx context.Context) error {
-	_, err := d.sharedWithOlderHub(ctx)
-	return err
-}
-
-// sharedWithOlderHub: the hub's database has the default manager's settings table, where a hub build from before
-// hub_settings reads and writes the hub's keys. It is looked for until it is there (on a fresh install the hub
-// opens the database before its default manager makes that table); the first time it is, that build's later writes
-// are taken up and the values in effect are written there too (syncOlderHub).
-func (d *DB) sharedWithOlderHub(ctx context.Context) (bool, error) {
-	if d.sets != HubSet {
-		return false, nil
-	}
-	if d.olderHub.Load() {
-		return true, nil
-	}
-	var shared bool
-	if err := d.pool.QueryRow(ctx, `SELECT to_regclass('settings') IS NOT NULL`).Scan(&shared); err != nil || !shared {
-		return false, err
-	}
-	d.olderMu.Lock()
-	defer d.olderMu.Unlock()
-	if d.olderHub.Load() {
-		return true, nil
-	}
-	if err := d.syncOlderHub(ctx); err != nil {
-		if d.olderHubGone(err) {
-			return false, nil // dropped since it was looked for
-		}
-		return false, err
-	}
-	d.olderHub.Store(true)
-	return true, nil
-}
-
-// syncOlderHub, in one transaction: takes up what an older build wrote to settings later than this one did (its
-// event log hand-over too), drops this build's own hand-over that an older build took meanwhile (a hand-over is read
-// once: resumed again, it would replay a stream that went on without it), and writes the hub's other values in effect
-// to settings, so an older build switched back to starts from them. The shared table is locked first, as every write of
-// a hub key starts there (keepForOlderHub, then hub_settings): one lock order, rows that are not there yet included.
-func (d *DB) syncOlderHub(ctx context.Context) error {
-	defer d.hubSettings.invalidate()
-	var like []string
-	for _, p := range hubKeyPrefixes {
-		like = append(like, strings.ReplaceAll(p, "_", `\_`)+"%")
-	}
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-			return fmt.Errorf("hub settings: lock the shared table: %w", err)
-		}
-		// Since when this database's hub keys are kept in settings too: only a hand-over written from then on was there
-		// for an older build to take.
-		if _, err := tx.Exec(ctx, `INSERT INTO hub_settings (key, value, updated_at) VALUES ($1, 'true', now())
-			ON CONFLICT (key) DO NOTHING`, mirroredSinceKey); err != nil {
-			return fmt.Errorf("hub settings: %s: %w", mirroredSinceKey, err)
-		}
-		// Written to both tables when this build stopped (keepForOlderHub), gone from settings: an older build served in
-		// between and took it. Taking it removes both (TakeSetting); until then both copies stay.
-		if _, err := tx.Exec(ctx, `DELETE FROM hub_settings h WHERE h.key = 'hub.event_log'
-			AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'hub.event_log')
-			AND h.updated_at >= (SELECT updated_at FROM hub_settings WHERE key = $1)`, mirroredSinceKey); err != nil {
-			return fmt.Errorf("hub settings: the event log an older build took: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO hub_settings AS h (key, value, updated_at)
-			SELECT key, value, updated_at FROM settings WHERE key = ANY($1) OR key LIKE ANY($2)
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-			WHERE h.updated_at < EXCLUDED.updated_at`, hubKeys, like); err != nil {
-			return fmt.Errorf("hub settings: what an older build wrote: %w", err)
-		}
-		// Not the event log: a hand-over only in hub_settings was never there for an older build (written before
-		// settings was), and stays this build's to take (loadEventLog).
-		if _, err := tx.Exec(ctx, `INSERT INTO settings AS s (key, value, updated_at)
-			SELECT key, value, updated_at FROM hub_settings WHERE (key = ANY($1) OR key LIKE ANY($2)) AND key <> 'hub.event_log'
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at
-			WHERE s.updated_at < EXCLUDED.updated_at`, hubKeys, like); err != nil {
-			return fmt.Errorf("hub settings: kept for an older build: %w", err)
-		}
-		return nil
-	})
-}
-
-// mirroredSinceKey is the hub's setting whose updated_at is when it began keeping its keys in the shared settings
-// table too (syncOlderHub's first run on the database).
-const mirroredSinceKey = "hub.settings_mirrored_since"
-
-// olderHubGone: err is the shared settings table missing (dropped since it was found): the hub's keys are no longer
-// kept there, and the write is tried again on hub_settings alone.
-func (d *DB) olderHubGone(err error) bool {
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "42P01" && d.sets == HubSet {
-		d.olderHub.Store(false)
-		return true
 	}
 	return false
 }
@@ -281,24 +160,8 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 		if HealthSettingProtected(key) && d.healthAuthority.required.Load() {
 			return ErrWriterLeaseLost
 		}
-		return put(d.pool)
 	}
-	if shared, err := d.sharedWithOlderHub(ctx); err != nil || !shared {
-		if err != nil {
-			return err
-		}
-		return put(d.pool)
-	}
-	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		if err := d.keepForOlderHub(ctx, tx, key, raw); err != nil { // the shared table first: one lock order
-			return err
-		}
-		return put(tx)
-	})
-	if d.olderHubGone(err) {
-		return put(d.pool)
-	}
-	return err
+	return put(d.pool)
 }
 
 // PutDispatchWriterSetting writes a manager setting only when the context carries the
@@ -409,7 +272,7 @@ func (d *DB) updateSettingTx(ctx context.Context, tx pgx.Tx, key string, edit fu
 
 // PutSettings writes several settings in one transaction: all of them or none (a model profile's switch writes the
 // categories it sets, the launchers and what it replaced together, docs/assistant/model-profiles.md). Only keys of this
-// database's own: a hub key, kept for an older hub too, goes through PutSetting.
+// database's own: use PutSetting for a hub key.
 func (d *DB) PutSettings(ctx context.Context, values map[string]any) error {
 	if d.sets != HubSet && d.probationOverlay.active.Load() && !slices.ContainsFunc(slices.Collect(maps.Keys(values)), HealthSettingProtected) {
 		keys, raws, err := encodeSettings(values)
@@ -481,61 +344,64 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// TakeSetting is Setting that also removes the key, in one statement: a value meant to be read once (the event log a
+// v0.27.0 can import a leftover handover on rollback. Discard it in the
+// same transaction that consumes or invalidates the hub's own log. The table is
+// resolved through search_path, as v0.27.0 does.
+func discardSharedEventLog(ctx context.Context, tx pgx.Tx) error {
+	var shared bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('settings') IS NOT NULL`).Scan(&shared); err != nil || !shared {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM settings WHERE key = 'hub.event_log'`)
+	return err
+}
+
+// TakeSetting is Setting that also removes the key, in one transaction: a value meant to be read once (the event log a
 // stopping hub hands to the next one, docs/operations/hub-restart.md) is never read twice.
 func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error) {
 	if d.sets == HubSet {
 		defer d.hubSettings.invalidate(key)
 	}
-	if d.sets != HubSet && !isHubKey(key) {
+	managerKey := d.sets != HubSet && !isHubKey(key)
+	if managerKey {
 		if key == ManagerWriterLeaseKey {
 			return false, ErrWriterLeaseLost
 		}
-		if found, handled, err := d.overlayTakeSetting(ctx, key, out); handled && !HealthSettingProtected(key) {
-			return found, err
+		if !HealthSettingProtected(key) {
+			if found, handled, err := d.overlayTakeSetting(ctx, key, out); handled {
+				return found, err
+			}
 		}
 	}
 	var raw []byte
-	shared := false
-	if isHubKey(key) {
-		var err error
-		if shared, err = d.sharedWithOlderHub(ctx); err != nil {
-			return false, err
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if managerKey {
+			if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
+				return err
+			}
+			if l := d.writerLease.Load(); l != nil {
+				if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	take := func(shared bool) error {
-		return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-			if !isHubKey(key) && d.sets != HubSet {
-				if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
-					return err
-				}
-				if l := d.writerLease.Load(); l != nil {
-					if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
-						return err
-					}
-				}
+		if d.sets == HubSet && key == "hub.event_log" {
+			if err := discardSharedEventLog(ctx, tx); err != nil {
+				return err
 			}
-			if shared { // taken: not there for an older build either (the shared table first: one lock order)
-				if err := d.keepForOlderHub(ctx, tx, key, nil); err != nil {
-					return err
-				}
+		}
+		if settingmap.Split(d.settingsTable(), key) {
+			if _, err := tx.Exec(ctx, `SELECT FROM settings WHERE key=$1 FOR UPDATE`, key); err != nil {
+				return err
 			}
-			if settingmap.Split(d.settingsTable(), key) {
-				if _, err := tx.Exec(ctx, `SELECT FROM settings WHERE key=$1 FOR UPDATE`, key); err != nil {
-					return err
-				}
-			}
-			return tx.QueryRow(ctx, `DELETE FROM `+d.settingsTable()+` WHERE key = $1 RETURNING `+settingmap.Value(d.settingsTable(), key), key).Scan(&raw)
-		})
-	}
-	err := take(shared)
-	if shared && d.olderHubGone(err) {
-		err = take(false)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+		}
+		err := tx.QueryRow(ctx, `DELETE FROM `+d.settingsTable()+` WHERE key = $1 RETURNING `+settingmap.Value(d.settingsTable(), key), key).Scan(&raw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // Commit the cleanup even if only the shared copy was left.
+		}
+		return err
+	})
+	if err != nil || raw == nil {
 		return false, err
 	}
 	return true, json.Unmarshal(raw, out)

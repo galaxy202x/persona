@@ -12,6 +12,10 @@ import (
 // AssistantID is the bus identity the assistant connects as (a manager's token, hub/bustokens.go).
 const AssistantID = "assistant"
 
+// ConversationStartTimeout is the original budget for preparing and dispatching
+// a conversation. A hub that waits for a late receipt bounds the caller separately.
+const ConversationStartTimeout = 110 * time.Second
+
 // Capabilities a manager names in manager.hello's capabilities (stable names: never renamed or reused).
 const (
 	// CapabilitySessionHandoff prepares a side conversation from its source on the owning manager.
@@ -149,8 +153,10 @@ const (
 	// rows). The hub lists the todo_view feature only while every manager whose to-dos it merges names it; until then
 	// clients keep their own rules, and draw a row without `view` as before.
 	CapabilityTodoView = "todo_view"
-	// CapabilityTaskContracts names support for the Core Task wire contract. The manager reports its current
-	// experiment setting separately in Snapshot.TasksKernel.
+	// CapabilityTaskKernelReady seeds Snapshot.TasksKernel on a new connection.
+	// Managers with a conditional kernel must still wait for their first snapshot.
+	CapabilityTaskKernelReady = "tasks_kernel_ready_v1"
+	// CapabilityTaskContracts names support for the Core Task wire contract.
 	CapabilityTaskContracts = "tasks_contracts_v1"
 	// CapabilityTodoRevision: the manager answers GET /api/v1/todos/revision with a cheap validator for the full list's
 	// to-do writes and stable view classes (#13804). The hub lists todo_revision only while every manager whose to-dos it
@@ -194,6 +200,11 @@ const (
 	// manager names it, and fails closed with 501 if a request carries images for an older manager so they are never
 	// silently dropped.
 	CapabilityAssistantAsideImages = "assistant_aside_images"
+	// CapabilityDecisionReplyImages: the manager accepts image attachments (alone or with text) on Needs-you decision
+	// custom replies (POST /api/v1/todos/{id}/asks/{ask}/answer, /tasks/{id}/asks/{ask}/answer and
+	// /assistant/conversations/{id}/route, #45841). The hub lists decision_reply_images only while every connected
+	// manager names it, and fails closed with 501 if a request carries images for an older manager.
+	CapabilityDecisionReplyImages = "decision_reply_images"
 )
 
 // BusLanesHello is the hub's matching opt-in, returned only to a manager that offered lanes.
@@ -455,11 +466,14 @@ type HTTPRequest struct {
 	// (WithHumanStart). Set by the hub on that route only, never from the request; an older hub never sends it.
 	Human bool `json:"human,omitempty"`
 	// ReplyInput marks a legacy authenticated app start for missing-reply recovery, as in SendParams.
-	ReplyInput bool                `json:"reply_input,omitempty"`
-	Method     string              `json:"method"`
-	Path       string              `json:"path"`
-	Query      string              `json:"query,omitempty"`
-	Header     map[string][]string `json:"header,omitempty"`
+	ReplyInput bool `json:"reply_input,omitempty"`
+	// WaitForStartReceipt tells the manager the hub owns the caller's deadline
+	// and can still record a late answer on this same relay. Older hubs omit it.
+	WaitForStartReceipt bool                `json:"wait_for_start_receipt,omitempty"`
+	Method              string              `json:"method"`
+	Path                string              `json:"path"`
+	Query               string              `json:"query,omitempty"`
+	Header              map[string][]string `json:"header,omitempty"`
 	// AcceptBodyGzip is set by the hub for buffered replies it can pass through to a gzip-capable app.
 	AcceptBodyGzip bool `json:"accept_body_gzip,omitempty"`
 	// BodyStream is set on MethodHTTPStreamed only, in place of Body: where the body comes from.
@@ -471,6 +485,9 @@ type HTTPRequest struct {
 // WithContext applies the trusted hub-authenticated fields of p onto ctx.
 func (p HTTPRequest) WithContext(ctx context.Context) context.Context {
 	ctx = WithHTTPRelayPrincipal(ctx, HTTPRelayPrincipal{Scopes: p.RouteScopes, ScopesKnown: p.RouteScopesKnown})
+	if p.WaitForStartReceipt {
+		ctx = WithStartReceiptWait(ctx)
+	}
 	if p.Caller != nil {
 		ctx = devicewire.WithCaller(ctx, *p.Caller)
 	}
@@ -520,10 +537,9 @@ type HTTPResponse struct {
 }
 
 const (
-	StarredImportPath            = "/api/v1/assistant/starred/import"
-	StarredImportPreviewPath     = StarredImportPath + "/preview"
-	StarredImportBodyMax         = 8 << 20
-	RouteBackendWorkspacePrepare = "POST /api/v1/todos/{id}/backend-workspace/prepare"
+	StarredImportPath        = "/api/v1/assistant/starred/import"
+	StarredImportPreviewPath = StarredImportPath + "/preview"
+	StarredImportBodyMax     = 8 << 20
 )
 
 // Routes are the routes the assistant answers (net/http patterns): the hub relays the apps' requests on them as
@@ -627,7 +643,6 @@ var Routes = []string{
 	"POST /api/v1/task-plans/{id}/start",
 	"POST /api/v1/task-plans/{id}/workspace-preview",
 	"POST /api/v1/task-plans/{id}/dismiss",
-	"DELETE /api/v1/todos/{id}/terminal-cleanup",
 	"GET /api/v1/task-trust",
 	"DELETE /api/v1/task-trust",
 	// The todos (the assistant's todos.go, docs/assistant/todos.md).
@@ -637,12 +652,6 @@ var Routes = []string{
 	"GET /api/v1/todos/{id}/images/{image}",   // one attached picture's exact bytes (todo_images.go, #11084)
 	"GET /api/v1/todos/{id}/reports/{report}", // one card report's exact Markdown/text bytes (todo_reports_http.go, #32747)
 	"GET /api/v1/todos/{id}/repositories",
-	"GET /api/v1/todos/{id}/backend-workspace",
-	"GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}",
-	"POST /api/v1/todos/{id}/backend-workspace/prepare", // RouteBackendWorkspacePrepare; the central list takes no new name
-	"POST /api/v1/todos/{id}/backend-workspace/start",
-	"POST /api/v1/todos/{id}/backend-workspace/cancel",
-	"POST /api/v1/todos/{id}/backend-workspace/cleanup",
 	"GET /api/v1/todos/{id}/workspace-rules",
 	"PUT /api/v1/todos/{id}/workspace-rules",
 	"POST /api/v1/todos/{id}/workspace-naming/preview",
@@ -683,7 +692,6 @@ var Routes = []string{
 	"POST /api/v1/todos/{id}/done-check",
 	"POST /api/v1/todos/{id}/retry",
 	"POST /api/v1/todos/{id}/start/answer", // the startup question a task's start stopped on, answered (start_answer.go, #10365)
-	"POST /api/v1/todos/retitle",
 	"POST /api/v1/todos/import/reminders",
 	// Its settings and its main conversation (profile.go, start.go).
 	"GET /api/v1/assistant",

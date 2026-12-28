@@ -3,8 +3,8 @@
 // to Claude Code's Blocked config folders (ClaudeDirs.tsx, further down this page): same per-computer rules and pattern
 // syntax, and each rule has an action and can be switched off. A new rule blocks unless Hide is chosen (#10053). Each
 // change is one PUT of the computer's whole list.
-import { useEffect, useRef, useState } from "react";
-import { api, enc, errorText } from "../../lib/api";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api, credentialOwner, enc, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { useScopedMachines } from "../../lib/current-assistant";
 import { machineWithHub } from "../../lib/mesh";
 import { composing } from "../../lib/send-history";
@@ -41,49 +41,137 @@ export function hiddenPatternError(input: string, rules: HiddenAgentDirRule[]): 
 
 export function HiddenAgentDirs() {
   const machines = useScopedMachines();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [renderedOwner, setRenderedOwner] = useState(owner);
   const [mid, setMid] = useState("");
-  const machine = machines.some((m) => m.id === mid) ? mid : machines[0]?.id ?? "";
+  if (renderedOwner !== owner) {
+    setRenderedOwner(owner);
+    setMid("");
+  }
+  const activeMid = renderedOwner === owner ? mid : "";
+  const machine = machines.some((m) => m.id === activeMid) ? activeMid : machines[0]?.id ?? "";
+
+  const [reload, setReload] = useState(0);
+  const scopeKey = JSON.stringify([machine, owner]);
+  const loadKey = JSON.stringify([machine, owner, reload]);
+
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
+  const [renderedLoad, setRenderedLoad] = useState(loadKey);
   const [state, setState] = useState<HiddenAgentDirsState | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const saving = useRef(false);
   const [input, setInput] = useState("");
   const [action, setAction] = useState<AgentDirAction>("block");
-  const [reload, setReload] = useState(0);
-  const endpoint = `/machines/${enc(machine)}/agent-dirs/hidden`;
-  // Each load (another computer, Retry) starts a new view: a save still out from the last one no longer belongs to it,
-  // so its answer or rollback is dropped and it does not keep this view locked.
-  const view = useRef(0);
-  useEffect(() => {
+
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
     setInput("");
-  }, [machine]);
-  useEffect(() => {
-    view.current++;
-    saving.current = false;
-    setBusy(false);
+    setAction("block");
+  }
+  if (renderedLoad !== loadKey) {
+    setRenderedLoad(loadKey);
     setState(null);
     setError("");
-    if (!machine) return;
-    let dead = false;
-    api<HiddenAgentDirsState>(endpoint)
-      .then((v) => { if (!dead) setState(normalizeState(v)); })
-      .catch((e) => { if (!dead) setError(errorText(e)); });
+    setBusy(false);
+  }
+
+  const activeState = renderedLoad === loadKey ? state : null;
+  const activeError = renderedLoad === loadKey ? error : "";
+  const activeBusy = renderedLoad === loadKey ? busy : false;
+  const activeInput = renderedScope === scopeKey ? input : "";
+  const activeAction = renderedScope === scopeKey ? action : "block";
+
+  const endpoint = `/machines/${enc(machine)}/agent-dirs/hidden`;
+  // Each load (another computer, owner switch, Retry) starts a new view: a save still out from the last one no longer
+  // belongs to it, so its answer or rollback is dropped and it does not keep this view locked.
+  const mountedRef = useRef(false);
+  const saving = useRef(false);
+  const view = useRef(0);
+  const loadKeyRef = useRef(loadKey);
+  const ownerRef = useRef(owner);
+  const getCtrlRef = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
     return () => {
-      dead = true;
+      mountedRef.current = false;
       view.current++;
       saving.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
     };
-  }, [endpoint, machine, reload]);
+  }, []);
+
+  useLayoutEffect(() => {
+    view.current++;
+    saving.current = false;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    loadKeyRef.current = loadKey;
+    ownerRef.current = owner;
+    return () => {
+      view.current++;
+      saving.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, [loadKey, owner]);
+
+  useEffect(() => {
+    if (!machine) return;
+    if (credentialOwner() !== owner) return;
+    const started = view.current;
+    const ac = new AbortController();
+    getCtrlRef.current = ac;
+    const current = () =>
+      !ac.signal.aborted &&
+      mountedRef.current &&
+      started === view.current &&
+      credentialOwner() === owner;
+
+    api<HiddenAgentDirsState>(endpoint, { signal: ac.signal })
+      .then((v) => {
+        if (!current()) return;
+        setState(normalizeState(v));
+      })
+      .catch((e) => {
+        if (!current()) return;
+        setError(errorText(e));
+      })
+      .finally(() => {
+        if (getCtrlRef.current === ac) getCtrlRef.current = null;
+      });
+    return () => {
+      ac.abort();
+      if (getCtrlRef.current === ac) getCtrlRef.current = null;
+    };
+  }, [endpoint, loadKey, machine, owner]);
+
   // Every save sends the whole list: a second one sent before the first lands would be built from the old list.
   const save = async (rules: HiddenAgentDirRule[]) => {
-    if (!state || saving.current) return false;
-    const previous = state;
+    const targetState = activeState;
+    if (
+      !targetState ||
+      saving.current ||
+      !mountedRef.current ||
+      loadKeyRef.current !== loadKey ||
+      ownerRef.current !== owner ||
+      credentialOwner() !== owner
+    ) {
+      return false;
+    }
+    const previous = targetState;
     const started = view.current;
-    const current = () => started === view.current;
+    const targetOwner = owner;
+    const current = () =>
+      mountedRef.current &&
+      started === view.current &&
+      credentialOwner() === targetOwner;
+
     saving.current = true;
     setBusy(true);
     setError("");
-    setState({ ...state, rules });
+    setState({ ...targetState, rules });
     try {
       const v = await api<HiddenAgentDirsState>(endpoint, { method: "PUT", json: { rules } });
       if (!current()) return false;
@@ -94,36 +182,46 @@ export function HiddenAgentDirs() {
       setState(previous);
       setError(errorText(e));
       return false;
-    } finally { if (current()) { saving.current = false; setBusy(false); } }
+    } finally {
+      if (current()) {
+        saving.current = false;
+        setBusy(false);
+      }
+    }
   };
-  const typed = state ? hiddenPatternError(input, state.rules) : "";
+
+  const typed = activeState ? hiddenPatternError(activeInput, activeState.rules) : "";
   const add = async () => {
-    const submitted = input;
+    const submitted = activeInput;
     const pattern = cleanPattern(submitted);
-    if (!state || !pattern || typed || saving.current) return;
-    if (await save([...state.rules, { pattern, enabled: true, action }])) {
-      setInput((cur) => (cur === submitted ? "" : cur));
+    if (!activeState || !pattern || typed || saving.current) return;
+    const started = view.current;
+    const targetOwner = owner;
+    if (await save([...activeState.rules, { pattern, enabled: true, action: activeAction }])) {
+      if (mountedRef.current && started === view.current && credentialOwner() === targetOwner) {
+        setInput((cur) => (cur === submitted ? "" : cur));
+      }
     }
   };
   if (!machines.length) return null;
   return <Group title={t("hidden-agent-dirs.title")} anchor="agent-folders" footer={t("hidden-agent-dirs.footer")} collapsible>
     <Row label={t("hidden-agent-dirs.machine")}>
-      <select aria-label={t("hidden-agent-dirs.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={busy} className={settingsInputClass}>
+      <select aria-label={t("hidden-agent-dirs.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={activeBusy} className={settingsInputClass}>
         {machines.map((m) => <option key={m.id} value={m.id}>{machineWithHub(m.id, machines)}</option>)}
       </select>
     </Row>
-    {error && <RowFailed text={t("hidden-agent-dirs.failed", { error })} retry={t("hidden-agent-dirs.retry")} onRetry={() => setReload((n) => n + 1)} />}
-    {!state ? (!error && <Row label={<Loading />} />) : <>
-      {state.rules.map((rule, i) => <Row key={rule.pattern} label={rule.pattern} mono hint={t(!rule.enabled ? "hidden-agent-dirs.disabled" : ruleAction(rule) === "block" ? "hidden-agent-dirs.enabled_block" : "hidden-agent-dirs.enabled")}>
-        <ActionPicker label={`${t("hidden-agent-dirs.action")}: ${rule.pattern}`} value={ruleAction(rule)} disabled={busy} onChange={(a) => void save(state.rules.map((r, n) => n === i ? { ...r, action: a } : r))} />
-        <Switch label={rule.pattern} on={rule.enabled} disabled={busy} onChange={(enabled) => void save(state.rules.map((r, n) => n === i ? { ...r, enabled } : r))} />
-        <Button tone="quiet" disabled={busy} onClick={() => void save(state.rules.filter((_, n) => n !== i))}>{t("hidden-agent-dirs.remove")}</Button>
+    {activeError && <RowFailed text={t("hidden-agent-dirs.failed", { error: activeError })} retry={t("hidden-agent-dirs.retry")} onRetry={() => setReload((n) => n + 1)} />}
+    {!activeState ? (!activeError && <Row label={<Loading />} />) : <>
+      {activeState.rules.map((rule, i) => <Row key={rule.pattern} label={rule.pattern} mono hint={t(!rule.enabled ? "hidden-agent-dirs.disabled" : ruleAction(rule) === "block" ? "hidden-agent-dirs.enabled_block" : "hidden-agent-dirs.enabled")}>
+        <ActionPicker label={`${t("hidden-agent-dirs.action")}: ${rule.pattern}`} value={ruleAction(rule)} disabled={activeBusy} onChange={(a) => void save(activeState.rules.map((r, n) => n === i ? { ...r, action: a } : r))} />
+        <Switch label={rule.pattern} on={rule.enabled} disabled={activeBusy} onChange={(enabled) => void save(activeState.rules.map((r, n) => n === i ? { ...r, enabled } : r))} />
+        <Button tone="quiet" disabled={activeBusy} onClick={() => void save(activeState.rules.filter((_, n) => n !== i))}>{t("hidden-agent-dirs.remove")}</Button>
       </Row>)}
-      {state.rules.length === 0 && <SettingsHint>{t("hidden-agent-dirs.empty")}</SettingsHint>}
-      <Row label={t("hidden-agent-dirs.pattern")} hint={input && typed ? typed : undefined} stackOnNarrow>
-        <ActionPicker label={t("hidden-agent-dirs.action")} value={action} disabled={busy} onChange={setAction} />
-        <input className={settingsInputClass} aria-label={t("hidden-agent-dirs.pattern")} placeholder={t("hidden-agent-dirs.placeholder")} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !composing(e.nativeEvent)) void add(); }} spellCheck={false} autoComplete="off" />
-        <Button tone="secondary" disabled={busy || !input.trim() || !!typed} busy={busy} onClick={() => void add()}>{t("hidden-agent-dirs.add")}</Button>
+      {activeState.rules.length === 0 && <SettingsHint>{t("hidden-agent-dirs.empty")}</SettingsHint>}
+      <Row label={t("hidden-agent-dirs.pattern")} hint={activeInput && typed ? typed : undefined} stackOnNarrow>
+        <ActionPicker label={t("hidden-agent-dirs.action")} value={activeAction} disabled={activeBusy} onChange={setAction} />
+        <input className={settingsInputClass} aria-label={t("hidden-agent-dirs.pattern")} placeholder={t("hidden-agent-dirs.placeholder")} value={activeInput} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !composing(e.nativeEvent)) void add(); }} spellCheck={false} autoComplete="off" />
+        <Button tone="secondary" disabled={activeBusy || !activeInput.trim() || !!typed} busy={activeBusy} onClick={() => void add()}>{t("hidden-agent-dirs.add")}</Button>
       </Row>
     </>}
   </Group>;

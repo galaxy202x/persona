@@ -286,6 +286,9 @@ func evalWordPart(part syntax.WordPart, env map[string]varValue) (string, bool) 
 }
 
 func unwrapCall(args []resolvedArg, calls *[]shellCall, depth int) bool {
+	if depth > maxShellWrapDepth {
+		return false
+	}
 	if len(args) == 0 || !args[0].static {
 		return true
 	}
@@ -310,18 +313,16 @@ func unwrapCall(args []resolvedArg, calls *[]shellCall, depth int) bool {
 		return true
 
 	case "sh", "bash", "zsh", "dash", "ksh", "ash":
+		sawC := false
 		for i := 1; i < len(args); i++ {
 			if !args[i].static {
 				return false
 			}
 			flag := args[i].val
-			if flag == "--" {
-				break
-			}
-			if !strings.HasPrefix(flag, "-") {
-				break
-			}
-			if flag == "-c" || (len(flag) > 2 && flag[0] == '-' && flag[1] != '-' && strings.ContainsRune(flag[1:], 'c')) {
+			if flag == "--" || flag == "-" {
+				if !sawC {
+					return true
+				}
 				if i+1 >= len(args) || !args[i+1].static {
 					return false
 				}
@@ -332,39 +333,113 @@ func unwrapCall(args []resolvedArg, calls *[]shellCall, depth int) bool {
 				*calls = append(*calls, sub...)
 				return true
 			}
+			if len(flag) > 1 && (flag[0] == '-' || flag[0] == '+') {
+				valArgs, flagC, ok := classifyShellOption(flag)
+				if !ok {
+					return false
+				}
+				if flagC {
+					sawC = true
+				}
+				for k := 0; k < valArgs; k++ {
+					if i+1 >= len(args) {
+						return !sawC
+					}
+					if !args[i+1].static {
+						return false
+					}
+					i++
+				}
+				continue
+			}
+			if !sawC {
+				return true
+			}
+			sub, ok := parseShellCalls(flag, depth+1)
+			if !ok {
+				return false
+			}
+			*calls = append(*calls, sub...)
+			return true
 		}
-		return true
+		return !sawC
 
 	case "env":
+		endOpts := false
 		for i := 1; i < len(args); i++ {
 			if !args[i].static {
 				return false
 			}
 			v := args[i].val
-			if v == "-S" || v == "--split-string" {
-				if i+1 >= len(args) || !args[i+1].static {
-					return false
+			if !endOpts {
+				if v == "--" {
+					endOpts = true
+					continue
 				}
-				sub, ok := parseShellCalls(args[i+1].val, depth+1)
-				if !ok {
-					return false
+				if v == "-" {
+					continue
 				}
-				*calls = append(*calls, sub...)
-				return true
-			}
-			if rest, ok := strings.CutPrefix(v, "--split-string="); ok {
-				sub, ok := parseShellCalls(rest, depth+1)
-				if !ok {
-					return false
+				if v == "-S" || v == "--split-string" {
+					if i+1 >= len(args) || !args[i+1].static {
+						return false
+					}
+					return unwrapEnvSplit(args[i+1].val, args[i+2:], calls, depth+1)
 				}
-				*calls = append(*calls, sub...)
-				return true
-			}
-			if strings.HasPrefix(v, "-") {
-				if v == "-u" || v == "-C" || v == "--unset" || v == "--chdir" {
-					i++
+				if rest, ok := strings.CutPrefix(v, "--split-string="); ok {
+					return unwrapEnvSplit(rest, args[i+1:], calls, depth+1)
 				}
-				continue
+				if strings.HasPrefix(v, "--") {
+					switch {
+					case v == "--ignore-environment", v == "--null", v == "--debug", v == "--list-signal-handling",
+						v == "--help", v == "--version",
+						strings.HasPrefix(v, "--unset="), strings.HasPrefix(v, "--chdir="),
+						strings.HasPrefix(v, "--argv0="),
+						v == "--block-signal", strings.HasPrefix(v, "--block-signal="),
+						v == "--default-signal", strings.HasPrefix(v, "--default-signal="),
+						v == "--ignore-signal", strings.HasPrefix(v, "--ignore-signal="):
+						continue
+					case v == "--unset", v == "--chdir", v == "--argv0":
+						if i+1 >= len(args) || !args[i+1].static {
+							return false
+						}
+						i++
+						continue
+					default:
+						return false
+					}
+				}
+				if strings.HasPrefix(v, "-") && len(v) > 1 {
+					for j := 1; j < len(v); j++ {
+						switch v[j] {
+						case 'S':
+							split := v[j+1:]
+							var trailing []resolvedArg
+							if split == "" {
+								if i+1 >= len(args) || !args[i+1].static {
+									return false
+								}
+								split = args[i+1].val
+								trailing = args[i+2:]
+							} else {
+								trailing = args[i+1:]
+							}
+							return unwrapEnvSplit(split, trailing, calls, depth+1)
+						case 'u', 'C', 'P', 'a':
+							if j+1 == len(v) {
+								if i+1 >= len(args) || !args[i+1].static {
+									return false
+								}
+								i++
+							}
+							j = len(v)
+						case 'i', '0', 'v':
+							// Known no-argument short options.
+						default:
+							return false
+						}
+					}
+					continue
+				}
 			}
 			if strings.Contains(v, "=") && !strings.HasPrefix(v, "=") {
 				continue
@@ -413,6 +488,188 @@ func unwrapCall(args []resolvedArg, calls *[]shellCall, depth int) bool {
 	return true
 }
 
+// classifyShellOption classifies a POSIX/bash/zsh shell option token (starting with
+// '-' or '+', len > 1). Long options (both '--name' and legacy single-dash '-name')
+// are checked before short-flag clustering so forms like '-posix' or '-rcfile' cannot
+// be misread as '-o'/'-c' clusters. Unrecognized options fail closed (ok=false).
+func classifyShellOption(flag string) (valArgs int, sawC bool, ok bool) {
+	if flag[0] == '-' {
+		switch flag {
+		case "--rcfile", "-rcfile", "--init-file", "-init-file":
+			return 1, false, true
+		case "--debug", "-debug",
+			"--debugger", "-debugger",
+			"--dump-po-strings", "-dump-po-strings",
+			"--dump-strings", "-dump-strings",
+			"--help", "-help",
+			"--login", "-login",
+			"--noediting", "-noediting",
+			"--noprofile", "-noprofile",
+			"--norc", "-norc",
+			"--posix", "-posix",
+			"--pretty-print", "-pretty-print",
+			"--protected", "-protected",
+			"--restricted", "-restricted",
+			"--rpm-requires", "-rpm-requires",
+			"--verbose", "-verbose",
+			"--version", "-version",
+			"--wordexp", "-wordexp":
+			return 0, false, true
+		}
+		if strings.HasPrefix(flag, "--rcfile=") || strings.HasPrefix(flag, "--init-file=") {
+			return 0, false, true
+		}
+		if strings.HasPrefix(flag, "--") {
+			return 0, false, false
+		}
+	}
+	for _, r := range flag[1:] {
+		switch r {
+		case 'c':
+			if flag[0] != '-' {
+				return 0, false, false
+			}
+			sawC = true
+		case 'o', 'O':
+			valArgs++
+		case 'a', 'b', 'e', 'f', 'h', 'i', 'k', 'l', 'm', 'n', 'p', 'r', 's', 't', 'u', 'v', 'x',
+			'B', 'C', 'D', 'E', 'H', 'P', 'T', 'V':
+			// Known no-argument POSIX/bash/zsh short option.
+		default:
+			return 0, false, false
+		}
+	}
+	return valArgs, sawC, true
+}
+
+// unwrapEnvSplit evaluates `env -S/--split-string` by tokenizing split, prepending the
+// resulting tokens before trailing argv, and re-running env unwrapping on the combined
+// argument vector. Any dynamic trailing argument or ambiguous/expanding split syntax
+// fails closed.
+func unwrapEnvSplit(split string, trailing []resolvedArg, calls *[]shellCall, depth int) bool {
+	if depth > maxShellWrapDepth {
+		return false
+	}
+	for _, a := range trailing {
+		if !a.static {
+			return false
+		}
+	}
+	splitArgs, ok := parseEnvSplitString(split)
+	if !ok {
+		return false
+	}
+	combined := make([]resolvedArg, 0, 1+len(splitArgs)+len(trailing))
+	combined = append(combined, resolvedArg{val: "env", static: true})
+	combined = append(combined, splitArgs...)
+	combined = append(combined, trailing...)
+	return unwrapCall(combined, calls, depth+1)
+}
+
+// parseEnvSplitString tokenizes an `env -S` string into static arguments. It fails
+// closed on variable expansion ($), unclosed quotes, or escape forms whose semantics
+// vary across GNU and BSD env implementations (such as \_, \c, or backslashes inside
+// single quotes).
+func parseEnvSplitString(s string) ([]resolvedArg, bool) {
+	var out []resolvedArg
+	var cur strings.Builder
+	inToken := false
+	flush := func() {
+		if inToken {
+			out = append(out, resolvedArg{val: cur.String(), static: true})
+			cur.Reset()
+			inToken = false
+		}
+	}
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch c {
+		case ' ', '\t', '\n', '\r', '\v', '\f':
+			flush()
+			i++
+		case '#':
+			if !inToken {
+				return out, true
+			}
+			cur.WriteByte(c)
+			i++
+		case '$':
+			return nil, false
+		case '\'':
+			inToken = true
+			i++
+			closed := false
+			for i < len(s) {
+				if s[i] == '\\' {
+					// GNU and BSD env -S disagree on backslash escapes inside single quotes.
+					return nil, false
+				}
+				if s[i] == '\'' {
+					i++
+					closed = true
+					break
+				}
+				cur.WriteByte(s[i])
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+		case '"':
+			inToken = true
+			i++
+			closed := false
+			for i < len(s) {
+				if s[i] == '$' {
+					return nil, false
+				}
+				if s[i] == '\\' {
+					if i+1 >= len(s) {
+						return nil, false
+					}
+					next := s[i+1]
+					if next != '"' && next != '\\' {
+						return nil, false
+					}
+					cur.WriteByte(next)
+					i += 2
+					continue
+				}
+				if s[i] == '"' {
+					i++
+					closed = true
+					break
+				}
+				cur.WriteByte(s[i])
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+		case '\\':
+			if i+1 >= len(s) {
+				return nil, false
+			}
+			next := s[i+1]
+			switch next {
+			case '\\', '"', '\'', ' ':
+				inToken = true
+				cur.WriteByte(next)
+				i += 2
+			default:
+				// Fail closed on env -S directives like \_, \c, \$, \#, \t.
+				return nil, false
+			}
+		default:
+			inToken = true
+			cur.WriteByte(c)
+			i++
+		}
+	}
+	flush()
+	return out, true
+}
+
 func wrapperFlagTakesValue(base, flag string) bool {
 	if strings.Contains(flag, "=") {
 		return false
@@ -439,6 +696,13 @@ func wrapperFlagTakesValue(base, flag string) bool {
 func execBaseName(cmd string) string {
 	b := strings.ToLower(filepath.Base(strings.TrimSpace(cmd)))
 	return strings.TrimSuffix(b, ".exe")
+}
+
+// gitConfigEnvSetsAlias reports whether a --config-env value names a git alias.
+// Its single value has the form <name>=<envvar>.
+func gitConfigEnvSetsAlias(value string) bool {
+	name, _, found := strings.Cut(value, "=")
+	return found && strings.HasPrefix(strings.ToLower(name), "alias.")
 }
 
 // checkShellGitPushMerge returns (subject, true) if cmd executes or might execute
@@ -478,8 +742,23 @@ func checkGitCallPushMerge(args []resolvedArg) (string, bool) {
 		v := args[i].val
 		switch {
 		case v == "-C" || v == "--git-dir" || v == "--work-tree" || v == "--namespace" ||
-			v == "--super-prefix" || v == "--config-env" || v == "--exec-path" || v == "--attr-source":
+			v == "--super-prefix" || v == "--exec-path" || v == "--attr-source":
 			i++
+			continue
+		case v == "--config-env":
+			// --config-env takes one value of the form <name>=<envvar>.
+			if i+1 >= len(args) || !args[i+1].static {
+				return "git --config-env <dynamic>", true
+			}
+			if gitConfigEnvSetsAlias(args[i+1].val) {
+				return "git -c alias", true
+			}
+			i++
+			continue
+		case strings.HasPrefix(v, "--config-env="):
+			if gitConfigEnvSetsAlias(strings.TrimPrefix(v, "--config-env=")) {
+				return "git -c alias", true
+			}
 			continue
 		case v == "-c":
 			if i+1 >= len(args) || !args[i+1].static {
@@ -717,8 +996,23 @@ func checkGitCallOutward(args []resolvedArg) (string, bool) {
 		v := args[i].val
 		switch {
 		case v == "-C" || v == "--git-dir" || v == "--work-tree" || v == "--namespace" ||
-			v == "--super-prefix" || v == "--config-env" || v == "--exec-path" || v == "--attr-source":
+			v == "--super-prefix" || v == "--exec-path" || v == "--attr-source":
 			i++
+			continue
+		case v == "--config-env":
+			// --config-env takes one value of the form <name>=<envvar>.
+			if i+1 >= len(args) || !args[i+1].static {
+				return "git --config-env <dynamic>", true
+			}
+			if gitConfigEnvSetsAlias(args[i+1].val) {
+				return "git -c alias", true
+			}
+			i++
+			continue
+		case strings.HasPrefix(v, "--config-env="):
+			if gitConfigEnvSetsAlias(strings.TrimPrefix(v, "--config-env=")) {
+				return "git -c alias", true
+			}
 			continue
 		case v == "-c":
 			if i+1 >= len(args) || !args[i+1].static {
@@ -945,6 +1239,11 @@ func verifyStmtWritableRoots(stmt *syntax.Stmt, curCwd *string, wb writeboundary
 		}
 		return verifyStmtWritableRoots(x.Y, curCwd, wb)
 	case *syntax.CallExpr:
+		// A prefix assignment's value can contain a command substitution that
+		// writes before the traced command runs; inspect it before trusting args.
+		if assignmentHasSubstitution(x.Assigns) {
+			return "dynamic assignment", false
+		}
 		if len(x.Args) == 0 {
 			return "", true
 		}
@@ -974,6 +1273,29 @@ func isWriteRedir(op syntax.RedirOperator) bool {
 
 func staticLiteralWord(w *syntax.Word) (string, bool) {
 	return evalWord(w, nil)
+}
+
+// assignmentHasSubstitution reports whether a prefix assignment runs a nested
+// command or process substitution, whose side effects this proof cannot trace.
+func assignmentHasSubstitution(assigns []*syntax.Assign) bool {
+	for _, assign := range assigns {
+		if assign == nil {
+			continue
+		}
+		found := false
+		syntax.Walk(assign, func(n syntax.Node) bool {
+			switch n.(type) {
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+				found = true
+				return false
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 func verifySimpleCommandWritableRoots(args []string, curCwd *string, wb writeboundary.Boundary) (string, bool) {

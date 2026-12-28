@@ -2,8 +2,8 @@
 // Fetches zero bytes on initial mount; loads only when a fold is expanded, refreshes page 1 on
 // filter/query/refresh changes, appends cursor pages deduplicated by task ID, and smoothly flags
 // 404 for older hubs without `/modules/task-workspace/history`.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { credentialOwner } from "../../lib/api";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import {
   DEFAULT_HISTORY_LIMIT,
   fetchWorkspaceHistory,
@@ -79,10 +79,12 @@ export function useWorkspaceHistoryFeed({
   refreshKey,
   pageSize = DEFAULT_HISTORY_LIMIT,
 }: UseWorkspaceHistoryOptions): WorkspaceHistoryFeed {
+  const liveOwner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const ownerCurrent = liveOwner === owner;
   const normalizedDirection = direction?.trim() || "";
   const normalizedQ = q.trim();
   const repositoriesKey = repositories.join("\u0000");
-  const scopeKey = `${owner}\u0000${manager?.trim() || ""}`;
+  const scopeKey = `${owner}\u0000${liveOwner}\u0000${manager?.trim() || ""}`;
   const filterKey = `${scopeKey}\u0000${status}\u0000${normalizedDirection}\u0000${repositoriesKey}\u0000${normalizedQ}`;
 
   const [state, setState] = useState<FeedState>(INITIAL_STATE);
@@ -90,12 +92,15 @@ export function useWorkspaceHistoryFeed({
 
   const activeFilterRef = useRef(filterKey);
   activeFilterRef.current = filterKey;
+  const page1AbortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
 
   // Reset state whenever auth owner or target manager changes.
   useEffect(() => {
+    page1AbortRef.current?.abort();
+    page1AbortRef.current = null;
     loadMoreAbortRef.current?.abort();
     loadMoreAbortRef.current = null;
     setState(INITIAL_STATE);
@@ -104,6 +109,8 @@ export function useWorkspaceHistoryFeed({
   // Abort any in-flight pagination call on unmount or when disabled, clearing stale spinner flags.
   useEffect(() => {
     if (!enabled) {
+      page1AbortRef.current?.abort();
+      page1AbortRef.current = null;
       loadMoreAbortRef.current?.abort();
       loadMoreAbortRef.current = null;
       setState((prev) =>
@@ -111,6 +118,8 @@ export function useWorkspaceHistoryFeed({
       );
     }
     return () => {
+      page1AbortRef.current?.abort();
+      page1AbortRef.current = null;
       loadMoreAbortRef.current?.abort();
       loadMoreAbortRef.current = null;
     };
@@ -118,12 +127,13 @@ export function useWorkspaceHistoryFeed({
 
   // Load page 1 whenever enabled and scope/filter/query/refresh/retry changes.
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !ownerCurrent || credentialOwner() !== owner) return;
 
     loadMoreAbortRef.current?.abort();
     loadMoreAbortRef.current = null;
 
     const ac = new AbortController();
+    page1AbortRef.current = ac;
     const repoList = repositoriesKey ? repositoriesKey.split("\u0000") : undefined;
 
     setState((prev) => {
@@ -157,6 +167,7 @@ export function useWorkspaceHistoryFeed({
       signal: ac.signal,
     })
       .then((page) => {
+        if (page1AbortRef.current === ac) page1AbortRef.current = null;
         if (ac.signal.aborted || credentialOwner() !== owner || activeFilterRef.current !== filterKey) return;
         setState({
           scopeKey,
@@ -172,6 +183,7 @@ export function useWorkspaceHistoryFeed({
         });
       })
       .catch((err) => {
+        if (page1AbortRef.current === ac) page1AbortRef.current = null;
         if (ac.signal.aborted || isAbortLikeError(err) || credentialOwner() !== owner || activeFilterRef.current !== filterKey) {
           return;
         }
@@ -201,13 +213,20 @@ export function useWorkspaceHistoryFeed({
         }));
       });
 
-    return () => ac.abort();
-  }, [enabled, scopeKey, filterKey, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, refreshKey, retryTick, pageSize]);
+    return () => {
+      ac.abort();
+      if (page1AbortRef.current === ac) page1AbortRef.current = null;
+    };
+  }, [enabled, ownerCurrent, scopeKey, filterKey, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, refreshKey, retryTick, pageSize]);
 
   const loadMore = useCallback(() => {
     const cur = stateRef.current;
     if (
       !enabled ||
+      !ownerCurrent ||
+      credentialOwner() !== owner ||
+      page1AbortRef.current !== null ||
+      loadMoreAbortRef.current !== null ||
       cur.filterKey !== filterKey ||
       cur.loading ||
       cur.loadingMore ||
@@ -221,7 +240,6 @@ export function useWorkspaceHistoryFeed({
     const expectedFilter = activeFilterRef.current;
     const repoList = repositoriesKey ? repositoriesKey.split("\u0000") : undefined;
 
-    loadMoreAbortRef.current?.abort();
     const ac = new AbortController();
     loadMoreAbortRef.current = ac;
 
@@ -243,8 +261,8 @@ export function useWorkspaceHistoryFeed({
       signal: ac.signal,
     })
       .then((page) => {
+        if (loadMoreAbortRef.current === ac) loadMoreAbortRef.current = null;
         if (ac.signal.aborted || credentialOwner() !== owner || activeFilterRef.current !== expectedFilter) return;
-        loadMoreAbortRef.current = null;
         setState((prev) =>
           prev.filterKey === expectedFilter
             ? {
@@ -260,10 +278,10 @@ export function useWorkspaceHistoryFeed({
         );
       })
       .catch((err) => {
+        if (loadMoreAbortRef.current === ac) loadMoreAbortRef.current = null;
         if (ac.signal.aborted || isAbortLikeError(err) || credentialOwner() !== owner || activeFilterRef.current !== expectedFilter) {
           return;
         }
-        loadMoreAbortRef.current = null;
         setState((prev) =>
           prev.filterKey === expectedFilter
             ? {
@@ -275,7 +293,7 @@ export function useWorkspaceHistoryFeed({
             : prev,
         );
       });
-  }, [enabled, filterKey, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, pageSize]);
+  }, [enabled, ownerCurrent, filterKey, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, pageSize]);
 
   const retry = useCallback(() => {
     const cur = stateRef.current;

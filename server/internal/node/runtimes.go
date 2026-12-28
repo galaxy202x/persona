@@ -74,7 +74,6 @@ type runtimeHello struct {
 	// Instance identifies the process behind the connection (the SDK makes one per runtime); a reconnect says the same
 	// while another process with the same runtime id is refused (runtime_conflict). Empty from older runtimes.
 	Instance         string `json:"instance,omitempty"`
-	RelayTicket      string `json:"relay_ticket,omitempty"` // W7-2b run ticket from node/runtimerelay; empty for direct built-in/daemon connections.
 	CompanionSource  string `json:"companion_source,omitempty"`
 	CompanionHash    string `json:"companion_hash,omitempty"`
 	CompanionVersion string `json:"companion_version,omitempty"`
@@ -259,8 +258,6 @@ type runtimeConn struct {
 	pools []runtimereg.PoolReport
 	// daemon is its id in daemons.json when the node dialed it (daemons.go), "" for a socket runtime.
 	daemon string
-	// relayExt is the trusted extension id when this conn entered via a per-plugin runtimerelay upstream; "" for direct/daemon/bridge conns. It is node-set from the relay's grant, never from hello.
-	relayExt string
 	// builtinAgy is true only when registerRuntime verified this conn matches the built-in Antigravity companion it spawned (agybridge.go).
 	builtinAgy bool
 	// localAgy is true only when registerRuntime verified this external agy companion is, for model.run, the node's own

@@ -413,11 +413,11 @@ class MigrationTests(CommandCase):
         self.assertIn("header action slot not found", self.ui()[2])
 
     def test_path_specific_guards_must_survive_removal_of_the_move_record(self):
-        old = "apple/Mac/Sources/PersonaMac/StatusMenu.swift"
-        new = "apple/Mac/Sources/PersonaMac/Shell/StatusMenu.swift"
-        self.seed(old, data=catalog(old, client="macos"))
+        old = "apple/Persona/Views/Chats/AgentActionMenu.swift"
+        new = "apple/Persona/Views/Chats/Shell/AgentActionMenu.swift"
+        self.seed(old, data=catalog(old, client="ios"))
         self.write(new, SOURCE)
-        self.write(slots.PATH, catalog(new, [{"from": old, "to": new}], client="macos"))
+        self.write(slots.PATH, catalog(new, [{"from": old, "to": new}], client="ios"))
         self.commit("Move a host selected by path")
         self.assertIn("path-specific host guard", self.ui()[2])
 

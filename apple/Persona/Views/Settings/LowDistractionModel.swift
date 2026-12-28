@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Settings › Notifications › Low-Distraction Mode (#8157): the hub's push grading switch, read and written through
-/// `GET` / `PUT /api/v1/push/ln-mode` (docs/server/server.md "Push grading"). The hub turns it on unless the owner saved
+/// `GET` / `PUT /api/v1/push/grading` (docs/server/server.md "Push grading"). The hub turns it on unless the owner saved
 /// off (#22449), so the page never makes a value up: nothing is shown until the hub answers, and a hub with no answer (a
 /// failed read, an older hub without the route, an answer without the switch) shows no switch rather than an off one.
 /// A change shows at once; the hub's answer then stands, and a refusal puts the switch back.

@@ -685,3 +685,576 @@ func TestCompareTaskQueueAttemptReconnectClaimRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkTodoAgentForPlanTaskClearsStartFailedButKeepsClosedDone(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	base := time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC)
+
+	t.Run("start_failed_recovers_to_running_on_live_plan_link", func(t *testing.T) {
+		const todoID = "todo_link_recover_failed"
+		const planID = "plan_link_recover_failed"
+		if err := d.CreateTodo(ctx, TodoRow{ID: todoID, Title: "Slow launch", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		run, err := d.QueueTodoRun(ctx, todoID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+			ID: planID, Conversation: "conv1",
+			Tasks:     testPlanTasksJSON(t, todoID, run, "", nil),
+			State:     "started",
+			CreatedAt: base, UpdatedAt: base,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.FailTodo(ctx, todoID, "Another task session is already starting in this workspace.", base.Add(30*time.Second), &run); err != nil {
+			t.Fatalf("FailTodo: %v", err)
+		}
+		failedState, err := d.ReadTodoState(ctx, todoID)
+		if err != nil || failedState.State.ExecutionState != "start_failed" || failedState.Legacy.DoneAt == nil || failedState.Legacy.StartError == "" {
+			t.Fatalf("precondition failed: state=%+v err=%v", failedState, err)
+		}
+
+		// Original launch succeeds and attaches its live session (allowDone=false, startError="").
+		beforeRun := run
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-orig", "Slow launch", "/ws/a", "codex", "", "manual", "", false, base.Add(2*time.Minute), planID, 0, "", &run); err != nil {
+			t.Fatalf("LinkTodoAgentForPlanTask on start_failed todo = %v, want nil", err)
+		}
+		if run.ReopenEpoch != beforeRun.ReopenEpoch || run.RunEpoch != beforeRun.RunEpoch+1 {
+			t.Fatalf("recovered run = %+v, want reopen=%d run=%d", run, beforeRun.ReopenEpoch, beforeRun.RunEpoch+1)
+		}
+		if dbRun, err := d.ReadTodoRun(ctx, todoID); err != nil || dbRun != run {
+			t.Fatalf("ReadTodoRun after recovery = (%+v, %v), want %+v", dbRun, err, run)
+		}
+		row, err := d.GetTodo(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.DoneAt != nil || row.StartError != "" || row.DoneBy != "" || row.DoneReason != "" {
+			t.Fatalf("stale start_failed fields survived live link: DoneAt=%v StartError=%q DoneBy=%q DoneReason=%q",
+				row.DoneAt, row.StartError, row.DoneBy, row.DoneReason)
+		}
+		st, err := d.ReadTodoState(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.State.Lifecycle != "open" || st.State.ExecutionState != "running" {
+			t.Fatalf("state after live link = %+v, want lifecycle=open execution_state=running", st.State)
+		}
+	})
+
+	t.Run("user_completed_todo_still_returns_ErrTodoCompleted_and_stays_done", func(t *testing.T) {
+		const todoID = "todo_link_closed_by_user"
+		const planID = "plan_link_closed_by_user"
+		if err := d.CreateTodo(ctx, TodoRow{ID: todoID, Title: "User finished", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		run, err := d.QueueTodoRun(ctx, todoID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+			ID: planID, Conversation: "conv1",
+			Tasks:     testPlanTasksJSON(t, todoID, run, "", nil),
+			State:     "started",
+			CreatedAt: base, UpdatedAt: base,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		done := true
+		if _, err := d.UpdateTodo(ctx, todoID, nil, nil, &done, base.Add(10*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-late", "User finished", "/ws/b", "codex", "", "manual", "", false, base.Add(20*time.Second), planID, 0, "", &run); !errors.Is(err, ErrTodoCompleted) {
+			t.Fatalf("LinkTodoAgentForPlanTask(allowDone=false) on closed todo = %v, want ErrTodoCompleted", err)
+		}
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-late", "User finished", "/ws/b", "codex", "", "manual", "", true, base.Add(20*time.Second), planID, 0, "", &run); err != nil {
+			t.Fatalf("LinkTodoAgentForPlanTask(allowDone=true) on closed todo = %v", err)
+		}
+		row, err := d.GetTodo(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.DoneAt == nil || row.StartError != "" {
+			t.Fatalf("closed todo altered by allowDone link: DoneAt=%v StartError=%q", row.DoneAt, row.StartError)
+		}
+		st, err := d.ReadTodoState(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.State.Lifecycle != "closed" {
+			t.Fatalf("closed todo lifecycle = %q, want closed", st.State.Lifecycle)
+		}
+	})
+
+	t.Run("unrelated_link_does_not_clear_start_failed_but_exact_creation_id_does", func(t *testing.T) {
+		const todoID = "todo_link_creation_guard"
+		if err := d.CreateTodo(ctx, TodoRow{ID: todoID, Title: "Creation guard", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		run, err := d.QueueTodoRun(ctx, todoID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.FailTodo(ctx, todoID, "launcher crashed", base.Add(15*time.Second), &run); err != nil {
+			t.Fatal(err)
+		}
+		// Unrelated manual or workspace auto-link must NOT clear a genuine start_failed.
+		if _, err := d.LinkTodoAgent(ctx, todoID, "box", "sess-unrelated", "Unrelated", "/ws/u", "codex", "", base.Add(20*time.Second)); !errors.Is(err, ErrTodoCompleted) {
+			t.Fatalf("manual LinkTodoAgent on start_failed = %v, want ErrTodoCompleted", err)
+		}
+		if _, _, err := d.AutoLinkUnlinkedTodoAgent(ctx, todoID, "box", "sess-ws", "Workspace", "/ws/u", "codex", "", "space", "box/u", base.Add(21*time.Second), nil); !errors.Is(err, ErrTodoCompleted) {
+			t.Fatalf("AutoLinkUnlinkedTodoAgent on start_failed = %v, want ErrTodoCompleted", err)
+		}
+		if st, err := d.ReadTodoState(ctx, todoID); err != nil || st.State.ExecutionState != "start_failed" {
+			t.Fatalf("unrelated links altered start_failed state: %+v %v", st, err)
+		}
+
+		// Delayed exact creation-id link (source="assistant_start") recovers start_failed -> running,
+		// leaves the caller's shared CreationRun pointer untouched (no data race), and atomically
+		// settles matching started task_plans rows so a late RPC return or queue sweep stays aligned.
+		const planID = "plan_link_creation_guard"
+		const siblingID = "todo_link_creation_sibling"
+		if err := d.CreateTodo(ctx, TodoRow{ID: siblingID, Title: "Sibling", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		siblingRun, err := d.QueueTodoRun(ctx, siblingID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		planTasks, err := json.Marshal([]map[string]any{
+			{
+				"todo_id":       siblingID,
+				"todo_run":      map[string]int64{"reopen_epoch": siblingRun.ReopenEpoch, "run_epoch": siblingRun.RunEpoch},
+				"start_attempt": map[string]string{"idempotency_key": "k-sib"},
+			},
+			{
+				"todo_id":             todoID,
+				"todo_run":            map[string]int64{"reopen_epoch": run.ReopenEpoch, "run_epoch": run.RunEpoch},
+				"start_attempt":       map[string]string{"idempotency_key": "k-create"},
+				"start_op_id":         "k-create",
+				"dispatch_action_key": "act-1",
+				"error":               "launcher crashed",
+				"error_code":          "launcher_failed",
+				"queue":               map[string]any{"key": "machine_reconnect", "claimed": true},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+			ID: planID, Conversation: "conv1", Tasks: planTasks, State: "started", CreatedAt: base, UpdatedAt: base,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		beforeRun := run
+		inserted, _, err := d.AutoLinkUnlinkedTodoAgentOfDoneTask(ctx, todoID, "box", "sess-created", "Creation guard", "/ws/c", "codex", "", "assistant_start", todoID, base.Add(30*time.Second), &run)
+		if err != nil || !inserted {
+			t.Fatalf("AutoLinkUnlinkedTodoAgentOfDoneTask = (%v, %v), want (true, nil)", inserted, err)
+		}
+		if run != beforeRun {
+			t.Fatalf("AutoLinkUnlinkedTodoAgentOfDoneTask mutated caller run pointer: got %+v, want unchanged %+v", run, beforeRun)
+		}
+		wantRun := TodoRun{ReopenEpoch: beforeRun.ReopenEpoch, RunEpoch: beforeRun.RunEpoch + 1}
+		if dbRun, err := d.ReadTodoRun(ctx, todoID); err != nil || dbRun != wantRun {
+			t.Fatalf("delayed creation-id DB run = (%+v, %v), want %+v", dbRun, err, wantRun)
+		}
+		row, err := d.GetTodo(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.DoneAt != nil || row.StartError != "" {
+			t.Fatalf("delayed creation-id link kept stale start_failed: DoneAt=%v StartError=%q", row.DoneAt, row.StartError)
+		}
+		st, err := d.ReadTodoState(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.State.Lifecycle != "open" || st.State.ExecutionState != "running" {
+			t.Fatalf("state after delayed creation-id link = %+v, want open/running", st.State)
+		}
+		planRow, err := d.TaskPlan(ctx, planID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hasQueue bool
+		if err := d.QueryRow(ctx, `SELECT COALESCE(has_queue, false) FROM task_plans WHERE id = $1`, planID).Scan(&hasQueue); err != nil {
+			t.Fatal(err)
+		}
+		var stored []struct {
+			TodoID       string          `json:"todo_id"`
+			StartOpID    string          `json:"start_op_id"`
+			ActionKey    string          `json:"dispatch_action_key"`
+			Error        string          `json:"error"`
+			ErrorCode    string          `json:"error_code"`
+			Run          *TodoRun        `json:"todo_run"`
+			StartAttempt json.RawMessage `json:"start_attempt"`
+			Queue        json.RawMessage `json:"queue"`
+		}
+		if err := json.Unmarshal(planRow.Tasks, &stored); err != nil {
+			t.Fatalf("unmarshal plan tasks: %v", err)
+		}
+		if len(stored) != 2 {
+			t.Fatalf("stored tasks len = %d, want 2", len(stored))
+		}
+		if stored[0].Run == nil || *stored[0].Run != siblingRun || len(stored[0].StartAttempt) == 0 {
+			t.Fatalf("sibling task modified by delayed auto-link plan settlement: %+v", stored[0])
+		}
+		if stored[1].Run == nil || *stored[1].Run != wantRun {
+			t.Fatalf("delayed auto-link did not rebind plan todo_run: got %+v, want %+v", stored[1].Run, wantRun)
+		}
+		if hasQueue || len(stored[1].Queue) != 0 || len(stored[1].StartAttempt) != 0 || stored[1].StartOpID != "" || stored[1].ActionKey != "" || stored[1].Error != "" || stored[1].ErrorCode != "" {
+			t.Fatalf("delayed auto-link left stale plan settlement fields: hasQueue=%v task=%+v", hasQueue, stored[1])
+		}
+		// A late original session.start RPC returning after delayed auto-link already settled the plan
+		// sees ErrStartAttemptSuperseded and exits cleanly without failing the task.
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-created", "Creation guard", "/ws/c", "codex", "", "manual", "", false, base.Add(35*time.Second), planID, 1, "k-create", &beforeRun); !errors.Is(err, ErrStartAttemptSuperseded) {
+			t.Fatalf("late LinkTodoAgentForPlanTask after delayed auto-link = %v, want ErrStartAttemptSuperseded", err)
+		}
+	})
+
+	t.Run("cancelled_todo_is_not_revived_by_delayed_creation_id_link", func(t *testing.T) {
+		const todoID = "todo_link_cancelled_guard"
+		if err := d.CreateTodo(ctx, TodoRow{ID: todoID, Title: "Cancelled launch", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		run, err := d.QueueTodoRun(ctx, todoID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.CancelTodo(ctx, todoID, "", nil, base.Add(10*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		inserted, _, err := d.AutoLinkUnlinkedTodoAgentOfDoneTask(ctx, todoID, "box", "sess-cancel", "Cancelled launch", "/ws/x", "codex", "", "assistant_start", todoID, base.Add(20*time.Second), &run)
+		if err != nil || !inserted {
+			t.Fatalf("AutoLinkUnlinkedTodoAgentOfDoneTask on cancelled = (%v, %v), want (true, nil)", inserted, err)
+		}
+		row, err := d.GetTodo(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.DoneAt == nil || row.DoneBy != DoneByCancelled {
+			t.Fatalf("cancelled todo was revived: DoneAt=%v DoneBy=%q", row.DoneAt, row.DoneBy)
+		}
+		if st, err := d.ReadTodoState(ctx, todoID); err != nil || st.State.Lifecycle != "cancelled" {
+			t.Fatalf("cancelled lifecycle altered: %+v %v", st, err)
+		}
+	})
+
+	t.Run("start_failed_recovery_rebinds_plan_todo_run_atomically_for_settlement", func(t *testing.T) {
+		const siblingID = "todo_link_rebind_sibling"
+		const todoID = "todo_link_rebind_target"
+		const planID = "plan_link_rebind_target"
+		for _, id := range []string{siblingID, todoID} {
+			if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: id, Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		siblingRun, err := d.QueueTodoRun(ctx, siblingID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := d.QueueTodoRun(ctx, todoID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queueJSON := json.RawMessage(`{"key":"machine_reconnect","queued_at":"2026-12-27T18:00:00Z","next_at":"2026-12-27T18:30:00Z","claimed":true}`)
+		tasksRaw, err := json.Marshal([]map[string]any{
+			{
+				"todo_id": siblingID,
+				"todo_run": map[string]int64{
+					"reopen_epoch": siblingRun.ReopenEpoch,
+					"run_epoch":    siblingRun.RunEpoch,
+				},
+				"start_attempt": map[string]string{"idempotency_key": "k-sib"},
+			},
+			{
+				"todo_id": todoID,
+				"todo_run": map[string]int64{
+					"reopen_epoch": run.ReopenEpoch,
+					"run_epoch":    run.RunEpoch,
+				},
+				"start_attempt": map[string]string{"idempotency_key": "k1"},
+				"queue":         queueJSON,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+			ID: planID, Conversation: "conv1", Tasks: tasksRaw, State: "started", CreatedAt: base, UpdatedAt: base,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.FailTodoForPlanTask(ctx, todoID, "Another task session is already starting in this workspace.", base.Add(30*time.Second), planID, 1, "k1", &run); err != nil {
+			t.Fatalf("FailTodoForPlanTask precondition: %v", err)
+		}
+
+		// A superseded attempt key must roll back atomically without mutating todo, plan, or caller run.
+		staleRun := run
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-stale", "Target", "/ws/a", "codex", "", "manual", "", false, base.Add(40*time.Second), planID, 1, "k0", &staleRun); !errors.Is(err, ErrStartAttemptSuperseded) {
+			t.Fatalf("stale key recovery link = %v, want ErrStartAttemptSuperseded", err)
+		}
+		if staleRun != run {
+			t.Fatalf("caller run mutated on rollback: got %+v, want %+v", staleRun, run)
+		}
+
+		// Matching late original link recovers start_failed -> running and atomically rebinds tasks[1].todo_run.
+		beforeRun := run
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-orig", "Target", "/ws/a", "codex", "", "manual", "", false, base.Add(2*time.Minute), planID, 1, "k1", &run); err != nil {
+			t.Fatalf("LinkTodoAgentForPlanTask recovery = %v, want nil", err)
+		}
+		wantRun := TodoRun{ReopenEpoch: beforeRun.ReopenEpoch, RunEpoch: beforeRun.RunEpoch + 1}
+		if run != wantRun {
+			t.Fatalf("caller run after recovery = %+v, want %+v", run, wantRun)
+		}
+
+		planRow, err := d.TaskPlan(ctx, planID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored []struct {
+			TodoID       string   `json:"todo_id"`
+			Run          *TodoRun `json:"todo_run"`
+			StartAttempt *struct {
+				Key string `json:"idempotency_key"`
+			} `json:"start_attempt"`
+			Queue json.RawMessage `json:"queue"`
+		}
+		if err := json.Unmarshal(planRow.Tasks, &stored); err != nil {
+			t.Fatalf("unmarshal tasks: %v", err)
+		}
+		if len(stored) != 2 {
+			t.Fatalf("stored tasks len = %d, want 2", len(stored))
+		}
+		if stored[0].Run == nil || *stored[0].Run != siblingRun || stored[0].StartAttempt == nil || stored[0].StartAttempt.Key != "k-sib" {
+			t.Fatalf("sibling task modified by rebind: %+v", stored[0])
+		}
+		if stored[1].Run == nil || *stored[1].Run != wantRun {
+			t.Fatalf("persisted plan todo_run = %+v, want %+v", stored[1].Run, wantRun)
+		}
+		if stored[1].StartAttempt == nil || stored[1].StartAttempt.Key != "k1" || len(stored[1].Queue) == 0 {
+			t.Fatalf("rebind unexpectedly dropped attempt/queue before settlement: %+v", stored[1])
+		}
+
+		// Queue CAS with stale epoch must fail; queue CAS with recovered epoch must succeed.
+		okOld, err := d.CompareTaskQueueAttempt(ctx, planID, 1, todoID, queueJSON, json.RawMessage(`null`), nil, &beforeRun, "k1", base.Add(3*time.Minute), nil)
+		if err != nil || okOld {
+			t.Fatalf("CompareTaskQueueAttempt with stale run = (%v, %v), want (false, nil)", okOld, err)
+		}
+		okNew, err := d.CompareTaskQueueAttempt(ctx, planID, 1, todoID, queueJSON, json.RawMessage(`null`), nil, &run, "k1", base.Add(3*time.Minute), nil)
+		if err != nil || !okNew {
+			t.Fatalf("CompareTaskQueueAttempt with recovered run = (%v, %v), want (true, nil)", okNew, err)
+		}
+
+		// Subsequent failure settlement (e.g. post-link deferred activation failure) must reject stale run and accept recovered run.
+		if _, err := d.FailTodoForPlanTask(ctx, todoID, "stale failure", base.Add(4*time.Minute), planID, 1, "k1", &beforeRun); !errors.Is(err, ErrTodoRunChanged) {
+			t.Fatalf("FailTodoForPlanTask with stale run = %v, want ErrTodoRunChanged", err)
+		}
+		if _, err := d.FailTodoForPlanTask(ctx, todoID, "post-link activation failed", base.Add(4*time.Minute), planID, 1, "k1", &run); err != nil {
+			t.Fatalf("FailTodoForPlanTask with recovered run = %v, want nil", err)
+		}
+	})
+
+	t.Run("nil_run_legacy_plan_recovery_does_not_inject_todo_run", func(t *testing.T) {
+		const todoID = "todo_link_nil_run_legacy"
+		const planID = "plan_link_nil_run_legacy"
+		if err := d.CreateTodo(ctx, TodoRow{ID: todoID, Title: "Legacy nil run", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.QueueTodoRun(ctx, todoID, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		tasksRaw := json.RawMessage(`[{"todo_id":"` + todoID + `"}]`)
+		if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+			ID: planID, Conversation: "conv1", Tasks: tasksRaw, State: "started", CreatedAt: base, UpdatedAt: base,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.FailTodo(ctx, todoID, "failed before link", base.Add(10*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-legacy", "Legacy", "/ws/l", "codex", "", "manual", "", false, base.Add(20*time.Second), planID, 0, ""); err != nil {
+			t.Fatalf("LinkTodoAgentForPlanTask(nil run) = %v, want nil", err)
+		}
+		planRow, err := d.TaskPlan(ctx, planID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored []struct {
+			Run *TodoRun `json:"todo_run"`
+		}
+		if err := json.Unmarshal(planRow.Tasks, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if len(stored) != 1 || stored[0].Run != nil {
+			t.Fatalf("nil-run legacy plan unexpectedly gained todo_run: %+v", stored)
+		}
+	})
+
+	t.Run("review_cancelled_failed_start_stays_closed_on_plan_link_and_delayed_autolink", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			mode string
+		}{
+			{name: "plan_link", mode: "plan_link"},
+			{name: "delayed_autolink", mode: "delayed_autolink"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				todoID := "todo_review_cancel_" + tc.name
+				planID := "plan_review_cancel_" + tc.name
+				if err := d.CreateTodo(ctx, TodoRow{ID: todoID, Title: "Review cancelled failed start", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+					t.Fatal(err)
+				}
+				run, err := d.QueueTodoRun(ctx, todoID, false, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				queueJSON := json.RawMessage(`{"key":"machine_reconnect","queued_at":"2026-12-19T01:00:00Z","next_at":"2026-12-19T01:30:00Z","claimed":true}`)
+				tasksRaw, err := json.Marshal([]map[string]any{{
+					"todo_id": todoID,
+					"todo_run": map[string]int64{
+						"reopen_epoch": run.ReopenEpoch,
+						"run_epoch":    run.RunEpoch,
+					},
+					"start_attempt": map[string]string{"idempotency_key": "k-cancel"},
+					"queue":         queueJSON,
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+					ID: planID, Conversation: "conv1", Tasks: tasksRaw, State: "started", CreatedAt: base, UpdatedAt: base,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				failAt := base.Add(30 * time.Second)
+				if _, err := d.FailTodoForPlanTask(ctx, todoID, "launcher refused", failAt, planID, 0, "k-cancel", &run); err != nil {
+					t.Fatalf("FailTodoForPlanTask: %v", err)
+				}
+
+				// Seed legacy supervision review cancellation at or after the failed start while keeping
+				// done_by empty and done_at/start_error set (docs/assistant/todo-status-sop.md #24264).
+				cancelAt := failAt.Add(15 * time.Second)
+				reviewsJSON, err := json.Marshal([]map[string]any{{
+					"at":      cancelAt,
+					"verdict": "cancelled",
+					"note":    "superseded by supervisor",
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := d.pool.Exec(ctx, `INSERT INTO todo_supervision (todo_id, supervisor, state, round, reviews, updated_at)
+					VALUES ($1, 'conv1', 'cancelled', 1, $2::jsonb, $3)`, todoID, reviewsJSON, cancelAt); err != nil {
+					t.Fatalf("seed legacy cancelled supervision ledger: %v", err)
+				}
+
+				beforeRun := run
+				linkAt := cancelAt.Add(30 * time.Second)
+				sessionID := "sess-late-" + tc.name
+				if tc.mode == "plan_link" {
+					if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", sessionID, "Late", "/ws/c", "codex", "", "assistant_start", todoID, false, linkAt, planID, 0, "k-cancel", &run); !errors.Is(err, ErrTodoCompleted) {
+						t.Fatalf("LinkTodoAgentForPlanTask(allowDone=false) on review-cancelled failed start = %v, want ErrTodoCompleted", err)
+					}
+					if run != beforeRun {
+						t.Fatalf("caller run mutated on rejected plan link: got %+v, want %+v", run, beforeRun)
+					}
+					// Follow-up allowDone=true attaches the late session for retirement without reopening or clearing start_error.
+					if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", sessionID, "Late", "/ws/c", "codex", "", "assistant_start", todoID, true, linkAt, planID, 0, "k-cancel", &run); err != nil {
+						t.Fatalf("LinkTodoAgentForPlanTask(allowDone=true) = %v, want nil", err)
+					}
+				} else {
+					inserted, _, err := d.AutoLinkUnlinkedTodoAgentOfDoneTask(ctx, todoID, "box", sessionID, "Late", "/ws/c", "codex", "", "assistant_start", todoID, linkAt, &run)
+					if err != nil || !inserted {
+						t.Fatalf("AutoLinkUnlinkedTodoAgentOfDoneTask = (%v, %v), want (true, nil)", inserted, err)
+					}
+				}
+
+				row, err := d.GetTodo(ctx, todoID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.DoneAt == nil || row.StartError != "launcher refused" || row.DoneBy != "" {
+					t.Fatalf("review-cancelled failed start was reopened or altered: DoneAt=%v DoneBy=%q StartError=%q", row.DoneAt, row.DoneBy, row.StartError)
+				}
+				gotRun, err := d.ReadTodoRun(ctx, todoID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotRun != beforeRun {
+					t.Fatalf("run_epoch advanced on review-cancelled failed start: got %+v, want %+v", gotRun, beforeRun)
+				}
+				planRow, err := d.TaskPlan(ctx, planID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stored []struct {
+					Run   *TodoRun        `json:"todo_run"`
+					Queue json.RawMessage `json:"queue"`
+				}
+				if err := json.Unmarshal(planRow.Tasks, &stored); err != nil || len(stored) != 1 {
+					t.Fatalf("unmarshal plan tasks: %v (%s)", err, string(planRow.Tasks))
+				}
+				if stored[0].Run == nil || *stored[0].Run != beforeRun || len(stored[0].Queue) == 0 {
+					t.Fatalf("plan task was rebound/settled on review-cancelled failed start: %+v", stored[0])
+				}
+			})
+		}
+	})
+
+	t.Run("older_cancelled_review_before_failed_start_still_recovers", func(t *testing.T) {
+		const todoID = "todo_old_cancel_then_fail"
+		const planID = "plan_old_cancel_then_fail"
+		if err := d.CreateTodo(ctx, TodoRow{ID: todoID, Title: "Older cancel then new fail", Origin: "conv1", CreatedAt: base, UpdatedAt: base}); err != nil {
+			t.Fatal(err)
+		}
+		run, err := d.QueueTodoRun(ctx, todoID, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tasksRaw, err := json.Marshal([]map[string]any{{
+			"todo_id": todoID,
+			"todo_run": map[string]int64{
+				"reopen_epoch": run.ReopenEpoch,
+				"run_epoch":    run.RunEpoch,
+			},
+			"start_attempt": map[string]string{"idempotency_key": "k-newer"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.CreateTaskPlan(ctx, TaskPlanRow{
+			ID: planID, Conversation: "conv1", Tasks: tasksRaw, State: "started", CreatedAt: base, UpdatedAt: base,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		oldCancelAt := base.Add(10 * time.Second)
+		failAt := base.Add(60 * time.Second)
+		if _, err := d.FailTodoForPlanTask(ctx, todoID, "transient refusal", failAt, planID, 0, "k-newer", &run); err != nil {
+			t.Fatal(err)
+		}
+		reviewsJSON, err := json.Marshal([]map[string]any{{
+			"at":      oldCancelAt,
+			"verdict": "cancelled",
+			"note":    "old round",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.pool.Exec(ctx, `INSERT INTO todo_supervision (todo_id, supervisor, state, round, reviews, updated_at)
+			VALUES ($1, 'conv1', 'cancelled', 1, $2::jsonb, $3)`, todoID, reviewsJSON, oldCancelAt); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.LinkTodoAgentForPlanTask(ctx, todoID, "box", "sess-recovered", "Recovered", "/ws/r", "codex", "", "assistant_start", todoID, false, failAt.Add(30*time.Second), planID, 0, "k-newer", &run); err != nil {
+			t.Fatalf("LinkTodoAgentForPlanTask with older cancel review = %v, want nil", err)
+		}
+		row, err := d.GetTodo(ctx, todoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.DoneAt != nil || row.StartError != "" {
+			t.Fatalf("expected recovery when cancelled review predates DoneAt: DoneAt=%v StartError=%q", row.DoneAt, row.StartError)
+		}
+	})
+}

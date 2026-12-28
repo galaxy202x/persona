@@ -36,6 +36,7 @@ type InteractionSnapshot struct {
 	expired        bool
 	claimed        bool
 	hasLocal       bool
+	inTerminal     bool
 	answeredBy     string
 	answeredReason string
 	answers        map[string]string
@@ -52,6 +53,7 @@ type InteractionFinish struct {
 	expired        bool
 	claimed        bool
 	hasLocal       bool
+	inTerminal     bool
 	answeredBy     string
 	answeredReason string
 	answers        map[string]string
@@ -74,6 +76,13 @@ func NewInteractionFinish(expired, claimed, hasLocal bool, answeredBy, answeredR
 	}
 }
 
+// EndedInTerminal is f with whether the card was dismissed because its dialog was taken as answered in the terminal.
+// No person answered the card, so this is apart from answeredBy.
+func (f InteractionFinish) EndedInTerminal(ended bool) InteractionFinish {
+	f.inTerminal = ended
+	return f
+}
+
 // NewInteractionSnapshot freezes one interaction's identity and the completion
 // facts read from its pending entry. The Answers map is defensively copied so
 // the snapshot is isolated from later mutations of the source.
@@ -89,6 +98,7 @@ func NewInteractionSnapshot(ix proto.Interaction, finish InteractionFinish) Inte
 		expired:        finish.expired,
 		claimed:        finish.claimed,
 		hasLocal:       finish.hasLocal,
+		inTerminal:     finish.inTerminal,
 		answeredBy:     finish.answeredBy,
 		answeredReason: finish.answeredReason,
 		deliveryCode:   finish.deliveryCode,
@@ -112,7 +122,7 @@ func (s InteractionSnapshot) CreatedAt() time.Time { return s.createdAt }
 // InteractionCompletion is the pure result of completing one frozen
 // occurrence. It carries every decision the lock-free finish path needs: the
 // resolved wire event, the optional dismiss resolution for an expired ask_user
-// question or a terminal's card that is put away, and whether the screen must be resynced after hook expiry. The root
+// question or a terminal's card that is put away, and whether the terminal's screen must be read again. The root
 // still performs task-plan escalation and all notifications/IO as side effects
 // outside the fleet lock.
 type InteractionCompletion struct {
@@ -136,7 +146,8 @@ func (c InteractionCompletion) Resolved() assistantwire.FleetResolved { return c
 // (for example to the in-chat reason) before broadcasting.
 func (c InteractionCompletion) Dismiss() *proto.Resolution { return c.dismiss }
 
-// ResyncScreen reports whether hook expiry needs the screen resynced.
+// ResyncScreen reports whether the terminal's screen must be read again: the card is gone while a dialog may still be
+// open there, and the session's row need not change to say so.
 func (c InteractionCompletion) ResyncScreen() bool { return c.resyncScreen }
 
 // Claimed reports whether an answer was claimed for the hook waiter.
@@ -188,6 +199,10 @@ func (s InteractionSnapshot) Complete() InteractionCompletion {
 	// still hands the session back needs the screen resynced after expiry.
 	resyncScreen := s.expired && !s.hasLocal && !s.noHandBack &&
 		(s.kind == proto.IxPermission || s.kind == proto.IxQuestion && s.toolName == "AskUserQuestion")
+	// "Answered in the terminal" is read off the transcript or reported by the node, never seen on the screen. The
+	// dialog can still be there, or the next one can have taken its place.
+	resyncScreen = resyncScreen || s.inTerminal && !s.claimed && s.answeredBy == "" && !s.hasLocal && !s.noHandBack &&
+		(s.kind == proto.IxPermission || s.kind == proto.IxPlan || s.kind == proto.IxQuestion && s.toolName == "AskUserQuestion")
 
 	return InteractionCompletion{
 		resolved:     done,

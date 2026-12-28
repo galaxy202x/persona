@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devices/devicestest"
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
@@ -29,82 +32,29 @@ func (m *Machine) connect(ctx context.Context) error {
 	return err
 }
 
-// silentNode answers node.info and then nothing: a connection whose other end went away without a word (a
-// machine asleep or off the network: tailcat's userspace TCP has no keepalive).
-func silentNode(context.Context) (net.Conn, error) {
-	hubSide, nodeSide := net.Pipe()
-	p := rpc.New("n", nodeSide)
-	p.OnRequest = func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
-		if method == "node.info" {
-			return map[string]any{}, nil
-		}
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	go func() { _ = p.Serve(context.Background(), nodeSide); nodeSide.Close() }()
-	return hubSide, nil
-}
-
-// tailcatNode is a node reached over tailcat: in this process, answering every call with pid -1 (the ssh one is a
-// subprocess with a real pid), so a test can tell which way a call went.
-func tailcatNode(dials *atomic.Int32) func(context.Context) (net.Conn, error) {
-	return func(context.Context) (net.Conn, error) {
-		dials.Add(1)
-		hubSide, nodeSide := net.Pipe()
-		p := rpc.New("n", nodeSide)
-		p.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
-			return map[string]any{"pid": -1}, nil
-		}
-		go func() { _ = p.Serve(context.Background(), nodeSide); nodeSide.Close() }()
-		return hubSide, nil
-	}
-}
-
-// sshDown is ssh failing the way it does to a machine behind NAT.
-func sshDown(ctx context.Context) *exec.Cmd {
-	return exec.CommandContext(ctx, "sh", "-c", "echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255")
-}
-
-func sshUp(ctx context.Context) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFakeNode$")
-	cmd.Env = append(os.Environ(), "PERSONA_FAKE_NODE=1")
-	return cmd
-}
-
 // waitVia waits until a call reaches the node the given way, and returns the machine's snapshot then.
 func waitVia(t *testing.T, m *Machine, via string) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	waitMachine(t, m, 20*time.Second, func(s proto.Machine) bool {
+		if !s.Online || s.Transport != via {
+			return false
+		}
 		var out struct {
 			PID int `json:"pid"`
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		err := m.call(ctx, "ping", map[string]any{}, &out)
-		cancel()
-		got := ""
-		switch {
-		case err != nil:
-		case out.PID == -1:
-			got = "tailcat"
-		case out.PID > 0:
-			got = "ssh"
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if err := m.call(ctx, "ping", map[string]any{}, &out); err != nil {
+			return false
 		}
-		if got == via {
-			if s := m.snapshot(); !s.Online || s.Transport != via {
-				t.Fatalf("calls go over %s but the machine says online=%v transport=%q", via, s.Online, s.Transport)
-			}
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	s := m.snapshot()
-	t.Fatalf("never reached over %s (online=%v transport=%q error=%q)", via, s.Online, s.Transport, s.Error)
+		return via == "tailcat" && out.PID == -1 || via == "ssh" && out.PID > 0
+	})
 }
 
 // tailcatMachine is a machine reachable both ways, with its timings shortened.
 func tailcatMachine(h *Devices, retry, probe, check time.Duration) *Machine {
 	m := newMachine(h, MachineConfig{ID: "box", Name: "Box", Kind: "ssh", SSHHost: "box", TailcatAddr: "tc-test"})
+	h.opts.OnConnected = func(string) { h.changed() }
 	m.timings = tailcatTimings{directRetry: retry, directProbeEvery: probe, checkEvery: check}
 	return m
 }
@@ -115,8 +65,8 @@ func TestFallsBackToTailcatWhenSSHFails(t *testing.T) {
 	h := newTestDevices(t)
 	m := tailcatMachine(h, time.Hour, time.Hour, time.Hour)
 	var sshTries, dials atomic.Int32
-	m.nodeCmd = func(ctx context.Context) *exec.Cmd { sshTries.Add(1); return sshDown(ctx) }
-	m.dialTailcat = tailcatNode(&dials)
+	m.nodeCmd = func(ctx context.Context) *exec.Cmd { sshTries.Add(1); return devicestest.SSHDown(ctx) }
+	m.dialTailcat = devicestest.TailcatNode(&dials)
 	m.probeDirect = func(context.Context) error { return errors.New("still down") }
 	runMachine(t, m)
 	waitVia(t, m, "tailcat")
@@ -144,12 +94,12 @@ func TestGoesBackToSSHWhenItWorksAgain(t *testing.T) {
 	var fixed atomic.Bool
 	m.nodeCmd = func(ctx context.Context) *exec.Cmd {
 		if fixed.Load() {
-			return sshUp(ctx)
+			return devicestest.SSHUp(ctx)
 		}
-		return sshDown(ctx)
+		return devicestest.SSHDown(ctx)
 	}
 	var dials atomic.Int32
-	m.dialTailcat = tailcatNode(&dials)
+	m.dialTailcat = devicestest.TailcatNode(&dials)
 	m.probeDirect = func(context.Context) error {
 		if fixed.Load() {
 			return nil
@@ -170,9 +120,9 @@ func TestStaysOnTailcatWhileAnInteractionWaits(t *testing.T) {
 	h := newTestDevices(t)
 	m := tailcatMachine(h, time.Hour, 100*time.Millisecond, time.Hour)
 	var probes atomic.Int32
-	m.nodeCmd = func(ctx context.Context) *exec.Cmd { return sshDown(ctx) }
+	m.nodeCmd = func(ctx context.Context) *exec.Cmd { return devicestest.SSHDown(ctx) }
 	var dials atomic.Int32
-	m.dialTailcat = tailcatNode(&dials)
+	m.dialTailcat = devicestest.TailcatNode(&dials)
 	m.probeDirect = func(context.Context) error { probes.Add(1); return nil }
 	m.pending = 1 // a question it asked waits on the phone (interaction.create, through the hub)
 	runMachine(t, m)
@@ -208,7 +158,7 @@ func TestTransports(t *testing.T) {
 func TestBothWaysFailing(t *testing.T) {
 	h := newTestDevices(t)
 	m := tailcatMachine(h, time.Hour, time.Hour, time.Hour)
-	m.nodeCmd = sshDown
+	m.nodeCmd = devicestest.SSHDown
 	m.dialTailcat = func(context.Context) (net.Conn, error) { return nil, errors.New("no answer") }
 	err := m.connect(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "ssh：ssh: connect to host box") || !strings.Contains(err.Error(), "tailcat：no answer") {
@@ -241,7 +191,7 @@ func TestDeadTailcatConnectionIsNoticed(t *testing.T) {
 	m := tailcatMachine(h, time.Hour, time.Hour, 100*time.Millisecond)
 	m.cfg.Kind = "tailcat"
 	var dials atomic.Int32
-	m.dialTailcat = func(ctx context.Context) (net.Conn, error) { dials.Add(1); return silentNode(ctx) }
+	m.dialTailcat = func(ctx context.Context) (net.Conn, error) { dials.Add(1); return devicestest.SilentNode(ctx) }
 	runMachine(t, m)
 	deadline := time.Now().Add(15 * time.Second)
 	for dials.Load() < 2 {
@@ -259,8 +209,8 @@ func TestGoingBackToSSHBacksOffWhenItFailsAgain(t *testing.T) {
 	h := newTestDevices(t)
 	m := tailcatMachine(h, time.Hour, 150*time.Millisecond, time.Hour)
 	var sshTries, dials atomic.Int32
-	m.nodeCmd = func(ctx context.Context) *exec.Cmd { sshTries.Add(1); return sshDown(ctx) }
-	m.dialTailcat = tailcatNode(&dials)
+	m.nodeCmd = func(ctx context.Context) *exec.Cmd { sshTries.Add(1); return devicestest.SSHDown(ctx) }
+	m.dialTailcat = devicestest.TailcatNode(&dials)
 	m.probeDirect = func(context.Context) error { return nil } // `ssh host true` works
 	runMachine(t, m)
 	deadline := time.Now().Add(20 * time.Second)
@@ -378,5 +328,126 @@ func TestBusyConnectionIsKept(t *testing.T) {
 	}
 	if !m.snapshot().Online {
 		t.Fatal("offline while the node was sending")
+	}
+}
+
+// Model one cached registration per server lifetime. A stale dial gets no
+// reply until its deadline, even if the replacement is already serving.
+func TestTailcatRegistrationAfterLoss(t *testing.T) {
+	for _, loss := range []string{"restart", "missed heartbeats", "resumable silence", "unannounced disconnect"} {
+		t.Run(loss, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newTestDevices(t)
+				m := newMachine(d, MachineConfig{ID: "probe", Kind: "tailcat", TailcatAddr: "tc-test"})
+				m.timings.checkEvery = 21 * time.Second // longer than the ping deadline
+				// A resumable peer's stale-frame monitor fires before the second ping.
+				n := &residentNode{noResume: loss == "missed heartbeats"}
+				d.jitterFn = func(time.Duration) time.Duration { return 0 }
+				connected, resumed := make(chan struct{}, 2), make(chan struct{}, 2)
+				d.opts.OnConnected = func(string) { connected <- struct{}{} }
+				d.opts.OnResumed = func(string) { resumed <- struct{}{} }
+				cache := &devicestest.Registration{}
+				m.resetTailcat = cache.Reset
+				m.dialTailcat = func(ctx context.Context) (net.Conn, error) { return cache.Dial(ctx, n.dial) }
+				d.addEntry(m)
+				t.Cleanup(func() {
+					n.mu.Lock()
+					peer := n.peer
+					n.mu.Unlock()
+					if peer != nil {
+						peer.Close(net.ErrClosed)
+					}
+				})
+				runMachine(t, m)
+				<-connected
+				synctest.Wait()
+				start := time.Now()
+				ready, limit := resumed, 5*time.Second
+				switch loss {
+				case "restart":
+					ready, limit = connected, 5*time.Second
+					watch := newNodeDeployWatch("", "")
+					defer m.setDeployWatch(watch)()
+					n.mu.Lock()
+					peer := n.peer
+					n.mu.Unlock()
+					if err := peer.Notify(nodeproto.EventRestarting, nil); err != nil {
+						t.Fatal(err)
+					}
+					<-watch.handover
+					peer.Close(net.ErrClosed)
+					n.cut()
+				case "missed heartbeats":
+					ready, limit = connected, 2*m.timings.checkEvery+21*time.Second
+					n.mu.Lock()
+					old := n.conn
+					n.mu.Unlock()
+					defer old.Close() // a fresh peer does not retire the old node's silent reader
+					n.die()
+					cache.Delay.Enable()
+				case "resumable silence":
+					limit = 2 * m.timings.checkEvery
+					n.die()
+				case "unannounced disconnect":
+					n.cut()
+				}
+				select {
+				case <-ready:
+				case <-time.After(limit):
+					t.Fatal("no recovery on first dial")
+				}
+				if err := m.call(t.Context(), "ping", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				attempts, fresh := n.counts()
+				if n.noResume && cache.Delay.Count() < 2 {
+					t.Fatal("expected two delayed probe writes")
+				}
+				if attempts != 2 || cache.Resets() != 1 || (fresh == 2) != (ready == connected) || time.Since(start) >= limit {
+					t.Fatalf("recovery took %s, transports=%d fresh=%d resets=%d", time.Since(start), attempts, fresh, cache.Resets())
+				}
+			})
+		})
+	}
+}
+
+func TestTailcatDialBudgets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDevices(t)
+		m := newMachine(d, MachineConfig{ID: "probe", Kind: "tailcat", TailcatAddr: "tc-test"})
+		m.dialTailcat = func(ctx context.Context) (net.Conn, error) { <-ctx.Done(); return nil, ctx.Err() }
+		resets := 0
+		m.resetTailcat = func() { resets++ }
+		start := time.Now()
+		_, err := m.openPipe(t.Context(), cfgPath(m), "tailcat")
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 15*time.Second || resets != 1 {
+			t.Fatalf("initial dial %s, resets=%d: %v", time.Since(start), resets, err)
+		}
+		start = time.Now()
+		err = m.tryResume(&nodeConn{ctx: t.Context()}, cfgPath(m), "tailcat", nil)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 10*time.Second || resets != 2 {
+			t.Fatalf("resume dial %s, resets=%d: %v", time.Since(start), resets, err)
+		}
+	})
+}
+
+func TestTailcatSwitchRetainsOnlySharedTunnel(t *testing.T) {
+	d := newTestDevices(t)
+	m := newMachine(d, MachineConfig{ID: "old", Kind: "tailcat", TailcatAddr: "tc-shared"})
+	other := newMachine(d, MachineConfig{ID: "new", Kind: "tailcat", TailcatAddr: "tc-shared"})
+	next := &nodeConn{path: cfgPath(other), via: "tailcat"}
+	resets := 0
+	m.resetTailcat = func() { resets++ }
+	m.retireTailcat(next)
+	if resets != 0 {
+		t.Fatal("closed the prepared route's shared client")
+	}
+	next.via = "ssh"
+	m.retireTailcat(next)
+	next.via, other.cfg.TailcatAddr = "tailcat", "tc-other"
+	m.retireTailcat(next)
+	m.retireTailcat(nil)
+	if resets != 3 {
+		t.Fatalf("retired %d clients, want 3", resets)
 	}
 }

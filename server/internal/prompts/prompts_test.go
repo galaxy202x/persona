@@ -82,10 +82,11 @@ func TestFilesEndWithANewline(t *testing.T) {
 	}
 }
 
-// Every template is used: rendered from Go here, or included by another template.
+// Every template is used: rendered from Go or included by another template. Tool-family declarations outside this
+// package may name a template, so the usage scan covers all of internal.
 func TestEveryTemplateIsUsed(t *testing.T) {
 	var src strings.Builder
-	_ = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && (strings.HasSuffix(path, ".md") || strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go")) {
 			raw, _ := os.ReadFile(path)
 			src.Write(raw)

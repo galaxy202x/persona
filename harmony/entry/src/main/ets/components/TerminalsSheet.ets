@@ -75,6 +75,9 @@ export struct TerminalsSheet {
   private pollTimer: number = -1;
   private mounted: boolean = true;
   private loadSeq: number = 0;
+  private loadInFlight: boolean = false;
+  private busySeq: number = 0;
+  private renameSeq: number = 0;
 
   @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
   @Computed get canCreateTerminal(): boolean {
@@ -94,8 +97,52 @@ export struct TerminalsSheet {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.loadSeq++;
+    this.busySeq++;
+    this.loadInFlight = false;
+    this.loading = false;
+    this.busy = false;
+    this.closeRenameTab();
     if (this.pollTimer !== -1) clearTimeout(this.pollTimer);
     this.pollTimer = -1;
+  }
+
+  private closeRenameTab(): void {
+    this.renameSeq++;
+    this.renameTabOpen = false;
+    this.renameTarget = undefined;
+    this.renameTabDraft = '';
+    this.renameErrorText = '';
+  }
+
+  @Monitor('machineId', 'model', 'model.profile', 'model.connected')
+  onScopeChanged(): void {
+    if (!this.mounted) return;
+    this.loadSeq++;
+    this.busySeq++;
+    this.loadInFlight = false;
+    this.busy = false;
+    this.loading = false;
+    this.hosts = [];
+    this.rows = [];
+    this.spaces = [];
+    this.homeWorkspaceIds = [];
+    this.hasHomeSpace = false;
+    this.homeShellCount = 0;
+    this.errorText = '';
+    this.closeRenameTab();
+    if (this.model.connected && this.machineId) {
+      void this.loadPanes(true);
+    }
+  }
+
+  private scopeGuard(): () => boolean {
+    const owner = this.model;
+    const machineId = this.machineId;
+    const gen = owner.connectionGeneration();
+    const scope = owner.scope();
+    return (): boolean =>
+      this.mounted && owner === this.model && this.machineId === machineId && (owner.connected || owner.demo) && owner.owns(gen, scope);
   }
 
   private schedulePoll(): void {
@@ -103,7 +150,7 @@ export struct TerminalsSheet {
     if (this.pollTimer !== -1) clearTimeout(this.pollTimer);
     this.pollTimer = setTimeout(() => {
       if (!this.mounted) return;
-      if (this.model.connected && this.model.isAppInForeground()) {
+      if (this.model.connected && this.model.isAppInForeground() && !this.loadInFlight) {
         void this.loadPanes(false);
       }
       this.schedulePoll();
@@ -125,13 +172,17 @@ export struct TerminalsSheet {
   }
 
   private async loadPanes(showSpinner: boolean): Promise<void> {
-    if (!this.model.connected || !this.machineId) return;
+    if (!this.mounted || !this.model.connected || !this.machineId) return;
     const seq = ++this.loadSeq;
-    const gen = this.model.connectionGeneration(), scope = this.model.scope();
+    const owner = this.model;
+    const machineId = this.machineId;
+    const guard = this.scopeGuard();
+    const admit = (): boolean => guard() && seq === this.loadSeq;
+    this.loadInFlight = true;
     if (showSpinner) this.loading = true;
     try {
-      const raw = await this.model.repo().call(machinePanesPath(this.machineId));
-      if (!this.mounted || seq !== this.loadSeq || !this.model.owns(gen, scope)) return;
+      const raw = await owner.repo().call(machinePanesPath(machineId), 'GET', {}, '', admit);
+      if (!guard() || seq !== this.loadSeq) return;
       const parsed = parsePanesResponse(raw);
       const homeSpace = parseHomeTerminalSpace(raw);
       const nextHomeIds: string[] = [];
@@ -148,17 +199,20 @@ export struct TerminalsSheet {
       this.homeShellCount = homeSpace.shells.length;
       this.hosts = parsed.hosts;
       this.rows = listTerminalRows(parsed);
-      this.spaces = listTerminalSpaces(parsed, this.model.features.includes(PANE_NEW_SPACE_FEATURE) || this.model.demo);
+      this.spaces = listTerminalSpaces(parsed, owner.features.includes(PANE_NEW_SPACE_FEATURE) || owner.demo);
       this.errorText = '';
     } catch (err) {
-      if (this.mounted && seq === this.loadSeq) {
+      if (guard() && seq === this.loadSeq) {
         const mapped = mapHomeTerminalHttpFailure(err as Object);
         this.errorText = mapped === 'home_terminal_node_outdated'
           ? tr(mapped)
           : trError(err instanceof Error ? err.message : 'failed');
       }
     } finally {
-      if (this.mounted && seq === this.loadSeq) this.loading = false;
+      if (seq === this.loadSeq) {
+        this.loadInFlight = false;
+        if (this.mounted) this.loading = false;
+      }
     }
   }
 
@@ -193,55 +247,76 @@ export struct TerminalsSheet {
   }
 
   private async createNewTerminal(space?: PaneSpace): Promise<void> {
-    if (this.busy || !this.model.connected || !this.machineId || !this.canCreateTerminal) return;
+    if (!this.mounted || this.busy || !this.model.connected || !this.machineId || !this.canCreateTerminal) return;
+    const owner = this.model;
+    const machineId = this.machineId;
+    const guard = this.scopeGuard();
+    const busyToken = ++this.busySeq;
     this.busy = true;
     this.errorText = '';
     try {
       const targetSpace: PaneSpace = space || this.spaces[0] || { id: '', label: '~', number: 1, cwd: '~', branch: '', kind: '' };
       const body = buildNewTerminalBody(targetSpace);
-      await this.model.repo().call(machinePanesPath(this.machineId), 'POST', body);
+      await owner.repo().call(machinePanesPath(machineId), 'POST', body);
+      if (!guard() || busyToken !== this.busySeq) return;
       Haptics.success();
       await this.loadPanes(false);
     } catch (err) {
-      this.errorText = trError(err instanceof Error ? err.message : 'failed');
+      if (guard() && busyToken === this.busySeq) this.errorText = trError(err instanceof Error ? err.message : 'failed');
     } finally {
-      this.busy = false;
+      if (this.mounted && busyToken === this.busySeq) this.busy = false;
     }
   }
 
   private confirmClosePane(row: TerminalDirectoryRow): void {
+    if (!this.mounted || this.busy || !this.model.connected || !this.machineId) return;
+    const guard = this.scopeGuard();
+    const busyToken = this.busySeq;
     this.getUIContext().showAlertDialog({
       title: tr('terminals_close_confirm_title').replace('{title}', this.rowDisplayTitle(row)),
       message: tr('terminals_close_confirm_message'),
       primaryButton: { value: tr('cancel'), action: () => {} },
       secondaryButton: {
         value: tr('terminals_close'),
-        action: () => { void this.executeClosePane(row.pane.pane); }
+        action: () => {
+          if (!guard() || busyToken !== this.busySeq) return;
+          void this.executeClosePane(row.pane.pane);
+        }
       }
     });
   }
 
   private async executeClosePane(paneId: string): Promise<void> {
-    if (this.busy || !paneId) return;
+    if (!this.mounted || this.busy || !this.model.connected || !paneId || !this.machineId) return;
+    const owner = this.model;
+    const machineId = this.machineId;
+    const guard = this.scopeGuard();
+    const busyToken = ++this.busySeq;
     this.busy = true;
     this.errorText = '';
     try {
-      await this.model.repo().call(machinePaneClosePath(this.machineId), 'POST', buildClosePaneBody(paneId));
+      await owner.repo().call(machinePaneClosePath(machineId), 'POST', buildClosePaneBody(paneId));
+      if (!guard() || busyToken !== this.busySeq) return;
       Haptics.success();
       await this.loadPanes(false);
     } catch (err) {
-      this.errorText = trError(err instanceof Error ? err.message : 'failed');
+      if (guard() && busyToken === this.busySeq) this.errorText = trError(err instanceof Error ? err.message : 'failed');
     } finally {
-      this.busy = false;
+      if (this.mounted && busyToken === this.busySeq) this.busy = false;
     }
   }
 
   private async previewCloseFinished(): Promise<void> {
-    if (this.busy || !this.model.connected) return;
+    if (!this.mounted || this.busy || !this.model.connected || !this.machineId) return;
+    const owner = this.model;
+    const machineId = this.machineId;
+    const guard = this.scopeGuard();
+    const busyToken = ++this.busySeq;
     this.busy = true;
     this.errorText = '';
     try {
-      const raw = await this.model.repo().call(machinePaneCloseFinishedPath(this.machineId), 'POST', buildCloseFinishedPreviewBody());
+      const raw = await owner.repo().call(machinePaneCloseFinishedPath(machineId), 'POST', buildCloseFinishedPreviewBody());
+      if (!guard() || busyToken !== this.busySeq) return;
       const preview = parseCloseFinishedResponse(raw);
       if (!preview.closed.length) {
         toastCenter.info(tr('terminals_close_finished_none'));
@@ -250,43 +325,52 @@ export struct TerminalsSheet {
       const paneList = preview.closed.map((c) => c.pane).filter((p: string) => !!p);
       const count = paneList.length;
       const msg = formatCountWith(tr, 'terminals_close_finished_title_one', 'terminals_close_finished_title',
-        count, ['name'], [this.machineTitle || this.machineId]);
+        count, ['name'], [this.machineTitle || machineId]);
       this.getUIContext().showAlertDialog({
         title: tr('terminals_close_finished'),
         message: msg + '\n' + paneList.join(', '),
         primaryButton: { value: tr('cancel'), action: () => {} },
         secondaryButton: {
           value: tr('terminals_close'),
-          action: () => { void this.executeCloseFinished(paneList); }
+          action: () => {
+            if (!guard() || busyToken !== this.busySeq) return;
+            void this.executeCloseFinished(paneList);
+          }
         }
       });
     } catch (err) {
-      this.errorText = trError(err instanceof Error ? err.message : 'failed');
+      if (guard() && busyToken === this.busySeq) this.errorText = trError(err instanceof Error ? err.message : 'failed');
     } finally {
-      this.busy = false;
+      if (this.mounted && busyToken === this.busySeq) this.busy = false;
     }
   }
 
   private async executeCloseFinished(panes: string[]): Promise<void> {
-    if (this.busy || !panes.length) return;
+    if (!this.mounted || this.busy || !this.model.connected || !panes.length || !this.machineId) return;
+    const owner = this.model;
+    const machineId = this.machineId;
+    const guard = this.scopeGuard();
+    const busyToken = ++this.busySeq;
     this.busy = true;
     this.errorText = '';
     try {
-      const raw = await this.model.repo().call(machinePaneCloseFinishedPath(this.machineId), 'POST', buildCloseFinishedConfirmBody(panes));
+      const raw = await owner.repo().call(machinePaneCloseFinishedPath(machineId), 'POST', buildCloseFinishedConfirmBody(panes));
+      if (!guard() || busyToken !== this.busySeq) return;
       const parsed = parseCloseFinishedResponse(raw);
       Haptics.success();
       toastCenter.success(formatCount(tr, 'terminals_closed_count_one', 'terminals_closed_count', parsed.closed.length));
       await this.loadPanes(false);
     } catch (err) {
-      this.errorText = trError(err instanceof Error ? err.message : 'failed');
+      if (guard() && busyToken === this.busySeq) this.errorText = trError(err instanceof Error ? err.message : 'failed');
     } finally {
-      this.busy = false;
+      if (this.mounted && busyToken === this.busySeq) this.busy = false;
     }
   }
 
   private openRenameTab(row: TerminalDirectoryRow): void {
     const tabId = row.pane.tab_id;
-    if (!tabId) return;
+    if (!this.mounted || !this.model.connected || !this.machineId || !tabId) return;
+    this.renameSeq++;
     this.renameTarget = {
       machineId: this.machineId,
       host: row.host,
@@ -300,20 +384,29 @@ export struct TerminalsSheet {
 
   private async submitRenameTab(): Promise<void> {
     const target = this.renameTarget;
-    if (!target || !canSaveTabName(this.renameTabDraft, target.currentName) || this.busy) return;
+    if (!this.mounted || !this.model.connected || !target || target.machineId !== this.machineId || !canSaveTabName(this.renameTabDraft, target.currentName) || this.busy) return;
+    const owner = this.model;
+    const machineId = this.machineId;
+    const guard = this.scopeGuard();
+    const busyToken = ++this.busySeq;
+    const renameToken = this.renameSeq;
     const clean = cleanTabName(this.renameTabDraft);
     this.busy = true;
     this.renameErrorText = '';
     try {
-      await this.model.repo().call(machineTabRenamePath(this.machineId), 'POST', buildTabRenameBody(target, clean));
-      this.renameTabOpen = false;
-      this.renameErrorText = '';
+      await owner.repo().call(machineTabRenamePath(machineId), 'POST', buildTabRenameBody(target, clean));
+      if (!guard() || busyToken !== this.busySeq) return;
+      if (renameToken === this.renameSeq && this.renameTarget === target) {
+        this.closeRenameTab();
+      }
       Haptics.success();
       await this.loadPanes(false);
     } catch (err) {
-      this.renameErrorText = trError(err instanceof Error ? err.message : 'failed');
+      if (guard() && busyToken === this.busySeq && renameToken === this.renameSeq && this.renameTarget === target) {
+        this.renameErrorText = trError(err instanceof Error ? err.message : 'failed');
+      }
     } finally {
-      this.busy = false;
+      if (this.mounted && busyToken === this.busySeq) this.busy = false;
     }
   }
 
@@ -325,7 +418,7 @@ export struct TerminalsSheet {
         trailingLabel: tr('save'),
         trailingIdentity: 'terminals.rename.save',
         showDivider: true,
-        onClose: () => { this.renameErrorText = ''; this.renameTabOpen = false; },
+        onClose: () => { this.closeRenameTab(); },
         onTrailing: () => { void this.submitRenameTab(); }
       })
       TextInput({ text: this.renameTabDraft, placeholder: tr('name') })
@@ -511,7 +604,10 @@ export struct TerminalsSheet {
         .bindSheet($$this.renameTabOpen, this.renameTabBuilder(), {
           height: SheetSize.MEDIUM,
           showClose: false,
-          backgroundColor: Colors.sheetBackground
+          backgroundColor: Colors.sheetBackground,
+          onDisappear: () => {
+            if (!this.renameTabOpen) this.closeRenameTab();
+          }
         })
     }
     .width('100%')

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"pgregory.net/rapid"
 )
 
 func TestMasterHash(t *testing.T) {
@@ -94,6 +95,11 @@ func TestStripCSPFrameAncestors(t *testing.T) {
 		{"only directive", "frame-ancestors 'none'", ""},
 		{"preserves others", "default-src 'none'; script-src 'nonce-x'", "default-src 'none'; script-src 'nonce-x'"},
 		{"trims whitespace and empties", "  default-src 'self' ; ; frame-ancestors 'self' ", "default-src 'self'"},
+		{"comma policy strips trailing frame-ancestors", "default-src 'self', frame-ancestors 'none'", "default-src 'self'"},
+		{"comma policy preserves sibling after frame-ancestors", "frame-ancestors 'none', default-src 'self'", "default-src 'self'"},
+		{"comma policies strip frame-ancestors in each policy", "script-src 'self'; img-src https:, frame-ancestors 'self'; object-src 'none'", "script-src 'self'; img-src https:, object-src 'none'"},
+		{"comma policies all frame-ancestors become empty", "frame-ancestors 'none', FRAME-ANCESTORS 'self'", ""},
+		{"empty comma segments dropped", " , default-src 'self' , , frame-ancestors 'none' , ", "default-src 'self'"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,11 +110,66 @@ func TestStripCSPFrameAncestors(t *testing.T) {
 	}
 }
 
+func TestStripCSPFrameAncestorsMultiPolicyRapid(t *testing.T) {
+	otherDirectives := []string{
+		"default-src 'self'",
+		"script-src 'none'",
+		"img-src https: data:",
+		"object-src 'none'",
+		"style-src 'self'",
+		"upgrade-insecure-requests",
+	}
+	frameDirectives := []string{
+		"frame-ancestors 'none'",
+		"frame-ancestors 'self'",
+		"FRAME-ANCESTORS https://other.example.test",
+		"Frame-Ancestors",
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		numPolicies := rapid.IntRange(1, 4).Draw(rt, "numPolicies")
+		var rawPolicies []string
+		var wantPolicies []string
+
+		for range numPolicies {
+			numDirs := rapid.IntRange(0, 4).Draw(rt, "numDirs")
+			var rawDirs []string
+			var wantDirs []string
+			for range numDirs {
+				if rapid.Bool().Draw(rt, "isFrameAncestors") {
+					rawDirs = append(rawDirs, rapid.SampledFrom(frameDirectives).Draw(rt, "frameDir"))
+				} else {
+					d := rapid.SampledFrom(otherDirectives).Draw(rt, "otherDir")
+					rawDirs = append(rawDirs, d)
+					wantDirs = append(wantDirs, d)
+				}
+			}
+			rawPolicies = append(rawPolicies, strings.Join(rawDirs, "; "))
+			if len(wantDirs) > 0 {
+				wantPolicies = append(wantPolicies, strings.Join(wantDirs, "; "))
+			}
+		}
+
+		input := strings.Join(rawPolicies, ", ")
+		want := strings.Join(wantPolicies, ", ")
+		got := StripCSPFrameAncestors(input)
+		if got != want {
+			rt.Fatalf("StripCSPFrameAncestors(%q) = %q, want %q", input, got, want)
+		}
+		if strings.Contains(strings.ToLower(got), "frame-ancestors") {
+			rt.Fatalf("frame-ancestors survived in %q (from %q)", got, input)
+		}
+		if StripCSPFrameAncestors(got) != got {
+			rt.Fatalf("StripCSPFrameAncestors not idempotent on %q", got)
+		}
+	})
+}
+
 func TestApplyResponseHeaders(t *testing.T) {
 	hdr := http.Header{}
 	hdr.Set("X-Frame-Options", "SAMEORIGIN")
 	hdr.Add("Content-Security-Policy", "default-src 'self'; frame-ancestors 'self'")
-	hdr.Add("Content-Security-Policy", "img-src https:")
+	hdr.Add("Content-Security-Policy", "img-src https:, frame-ancestors 'none'")
 	hdr.Add("Set-Cookie", CookieName+"=attacker; Path=/")
 	hdr.Add("Set-Cookie", "dev_flag=ok; Path=/")
 
@@ -125,7 +186,7 @@ func TestApplyResponseHeaders(t *testing.T) {
 	if !strings.Contains(joined, "default-src 'self'") {
 		t.Fatalf("other CSP directive lost: %v", csps)
 	}
-	if strings.Contains(joined, "frame-ancestors 'self'") {
+	if strings.Contains(joined, "frame-ancestors 'self'") || strings.Contains(joined, "frame-ancestors 'none'") {
 		t.Fatalf("upstream frame-ancestors not stripped: %v", csps)
 	}
 	if !strings.Contains(joined, "frame-ancestors https://hub.example.test") {

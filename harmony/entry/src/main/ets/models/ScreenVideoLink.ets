@@ -174,8 +174,23 @@ export class ScreenVideoLink {
       this.stopStream();
       return;
     }
-    if (this.pendingHello && this.decoder && !this.decoderOpen && !this.decoderOpening) {
-      void this.ensureSurfaceOpened(this.generation, this.pendingHello);
+    if (this.pendingHello && this.transport) {
+      if (this.decoderOpen || this.decoderOpening) {
+        this.closeDecoder();
+        this.decoder = this.decoderFactory();
+        if (!this.decoder || !this.decoder.isSupported()) {
+          this.handleFailure(this.generation, 'unavailable', '', false);
+          return;
+        }
+        this.needsFormatPrefix = this.latestFormat !== undefined;
+        this.pendingFrameQueue = [];
+        void this.ensureSurfaceOpened(this.generation, this.pendingHello);
+        this.requestKeyframe();
+        return;
+      }
+      if (this.decoder && !this.decoderOpen && !this.decoderOpening) {
+        void this.ensureSurfaceOpened(this.generation, this.pendingHello);
+      }
     }
     this.reconsider();
   }
@@ -476,11 +491,17 @@ export class ScreenVideoLink {
   }
 
   private async ensureSurfaceOpened(gen: number, hello: ScreenVideoHelloMessage): Promise<void> {
-    if (gen !== this.generation || !this.decoder || !this.surfaceId || this.decoderOpen || this.decoderOpening) return;
+    const decoder = this.decoder;
+    if (gen !== this.generation || !decoder || !this.surfaceId || this.decoderOpen || this.decoderOpening) return;
     this.decoderOpening = true;
     try {
-      const ok = await Promise.resolve(this.decoder.openSurface(hello.codec, hello.width, hello.height, this.surfaceId));
-      if (gen !== this.generation) return;
+      const ok = await Promise.resolve(decoder.openSurface(hello.codec, hello.width, hello.height, this.surfaceId));
+      if (gen !== this.generation || this.decoder !== decoder) {
+        if (ok) {
+          try { decoder.close(); } catch (_) {}
+        }
+        return;
+      }
       this.decoderOpening = false;
       if (!ok) {
         this.handleFailure(gen, 'lost', 'decoder', true);
@@ -490,11 +511,11 @@ export class ScreenVideoLink {
       const queued = this.pendingFrameQueue.slice();
       this.pendingFrameQueue = [];
       for (let i = 0; i < queued.length; i++) {
-        if (gen !== this.generation || !this.decoderOpen) break;
+        if (gen !== this.generation || this.decoder !== decoder || !this.decoderOpen) break;
         this.decodeFrame(gen, queued[i]);
       }
     } catch (_) {
-      if (gen === this.generation) {
+      if (gen === this.generation && this.decoder === decoder) {
         this.decoderOpening = false;
         this.handleFailure(gen, 'lost', 'decoder', true);
       }

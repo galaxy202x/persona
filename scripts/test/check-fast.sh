@@ -103,7 +103,7 @@
 # samples, route scopes and size budgets (#12842).
 # It also runs go vet, in a job of its own (job_go_vet, #12894): go vet -ldflags= ./... over the whole server module,
 # then GOOS=windows GOARCH=amd64 go vet -ldflags= on each changed package group, or on ./... for a change outside every
-# group (go.mod, sdk/go), as CI's server lane vets for Linux and Windows. A group
+# group (go.mod, sdk/go), as the server lane vets for the current Go target and windows/amd64. A group
 # with no package that builds for Windows (scripts/fleetsoak, cmd/password-wasm) is left out of the Windows step, as
 # CI's ./... passes over it, and the PASS line names it. Being its own job, a vet that runs past its timeout on a cold
 # build cache is that job's TIMEOUT and cannot hide a FAIL of the guard job's contract tests. A changed .go file under server/ or sdk/go/ runs scripts/ci/gofmt.py on the changed .go

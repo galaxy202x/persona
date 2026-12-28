@@ -19,6 +19,9 @@ func TestChannelOutcomeOnlyExplicitRefusalCanRelease(t *testing.T) {
 		want string
 	}{
 		{"ack", nil, db.SendStateDelivered},
+		{"offline", &rpc.Error{Code: "machine_offline"}, ""},
+		{"busy", &rpc.Error{Code: "busy"}, ""},
+		{"busy_in_flight", &rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":"yes"}`)}, db.SendStateUnknown},
 		{"not_sent", rpc.NotSent(context.DeadlineExceeded), ""},
 		{"not_written", rpc.ErrNotWritten, ""},
 		{"refused", &rpc.Error{Code: "not_delivered", Data: json.RawMessage(`{"delivered":"none"}`)}, ""},

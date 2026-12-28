@@ -19,6 +19,7 @@ export struct PersonaSheetHeader {
   @Param subtitle: string = '';
   @Param closeIdentity: string = '';
   @Param closeLabel: string = '';
+  @Param closeEnabled: boolean = true;
   @Param leadingMark: NavigationMark = 'navigationClose';
   @Param trailingLabel: string = '';
   @Param trailingIdentity: string = '';
@@ -36,6 +37,8 @@ export struct PersonaSheetHeader {
           label: this.closeLabel || tr('close'),
           identity: this.closeIdentity,
           controlDiameter: Tokens.controlBar,
+          tint: this.closeEnabled ? Colors.ink : Colors.tertiary,
+          active: this.closeEnabled,
           action: () => this.onClose()
         })
 

@@ -41,6 +41,9 @@ type taskFacts struct {
 	// VerificationKey identifies only a verification prompt, never an owner
 	// decision. The matching committed rework may answer its own prompt.
 	VerificationKey string
+	// UserCheck says the supervisor accepted the work and the open task waits for the owner's own look (user_check). The
+	// stored pipeline stays as it is, since the owner's feedback may still send it back to work.
+	UserCheck bool
 	// Reworking says the task's supervision ledger is in its rework state.
 	Reworking bool
 	// SessionActive says a session bound to the pipeline's current stage is actively working now.
@@ -199,8 +202,9 @@ func sessionActive(c proto.Session) bool {
 // EffectiveState fuses the stored pipeline state with task facts and an observed bound-session state. A completed
 // pipeline stays completed; a task's acceptance, cancellation, closure or takeover of an active pipeline reads as
 // closed; an external wait (including a parked task) reads as task_waiting without closing the pipeline, so the stages
-// and receipts remain recoverable when the wait ends; a failed start or abnormal bound-session stop keeps its own
-// honest state. Closing never marks an unreceived stage done.
+// and receipts remain recoverable when the wait ends, and so does the owner's check of work the supervisor accepted
+// (checkSupersedes); a failed start or abnormal bound-session stop keeps its own honest state. Closing never marks an
+// unreceived stage done.
 func EffectiveState(p *assistantwire.RolePipeline, facts TaskFacts, observed assistantwire.RolePipelineEffectiveState) assistantwire.RolePipelineEffectiveState {
 	if p == nil {
 		return ""
@@ -230,6 +234,8 @@ func EffectiveState(p *assistantwire.RolePipeline, facts TaskFacts, observed ass
 		// A real open owner decision takes precedence over any stored state, supervisor handoff or live session
 		// observation: the owner must act before the pipeline can continue.
 		return assistantwire.RolePipelineEffectiveStateNeedsUser
+	case checkSupersedes(p, facts):
+		return assistantwire.RolePipelineEffectiveStateTaskWaiting
 	case p.HandedOffToSupervisor:
 		if !handedOffActive(p) {
 			return assistantwire.RolePipelineEffectiveStateBlocked
@@ -267,6 +273,18 @@ func EffectiveState(p *assistantwire.RolePipeline, facts TaskFacts, observed ass
 		}
 		return state
 	}
+}
+
+// checkSupersedes reports that nobody waits for the current stage any more, because the supervisor accepted the work and
+// the task is with the owner: a stage that stopped without its receipt, one reminded of it for the last time, and one no
+// Agent could take. A stage an Agent still works on, or is being given, goes on as it was; so does one the owner holds,
+// and a real block, which is more than a receipt that never came.
+func checkSupersedes(p *assistantwire.RolePipeline, facts TaskFacts) bool {
+	if !facts.UserCheck || facts.OwnerHeld || facts.SessionActive || p.PersonalTurn != nil && p.PersonalTurn.ID != "" {
+		return false
+	}
+	n := currentNudge(p)
+	return ObservesLive(p) || p.State == assistantwire.RolePipelineNeedsUser && n != nil && n.Escalated || mayHandOver(p)
 }
 
 // BaseEffectiveState is EffectiveState with no task facts or live session observation, used by SummaryOf; the manager

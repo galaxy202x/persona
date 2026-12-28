@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/artifactrules"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
@@ -981,7 +982,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	center.public.mu.Lock()
 	center.public.id = "center-hub"
 	center.public.mu.Unlock()
-	center.peerComponent().SetRunningGroup(true, meshGroup{Center: "center-hub", Term: 1})
+	center.peerComponent().SetRunningGroup(true, federation.Group{Center: "center-hub", Term: 1})
 
 	// Publish one site on center Hub.
 	humanTok := artifactTestDevice(t, store, db.DeviceToken{Name: "web", Kind: "web", Role: roleFull})
@@ -1036,9 +1037,9 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 		store:  newMeshStore(),
 	})
 	member.public.id = "member-hub"
-	member.peerComponent().SetRunningGroup(true, meshGroup{Center: "center-hub", Term: 1})
+	member.peerComponent().SetRunningGroup(true, federation.Group{Center: "center-hub", Term: 1})
 	setAdmin(member, AdminConfig{Access: accessAny})
-	link := &peerLink{H: member, HubID: "center-hub", Ctx: ctx}
+	link := &federation.Link{H: member.peerComponent(), HubID: "center-hub", Ctx: ctx}
 	member.setupPeerHTTP(link)
 	link.Proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
 		rw := httptest.NewRecorder()
@@ -1046,7 +1047,7 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 		return rw.Result(), nil
 	})
 	member.peerComponent().SetLink("center-hub", link)
-	member.mesh.view.Store(newTopologyView("member-hub", map[string]*topologyViewHub{"center-hub": {Next: "center-hub", Reachable: true}}))
+	member.mesh.view.Store(federation.NewTopologyView("member-hub", map[string]*federation.ViewHub{"center-hub": {Next: "center-hub", Reachable: true}}))
 	memberHandler := member.routes()
 
 	// Member hub serves published site via mesh forward to center Hub.

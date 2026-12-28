@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reportline"
 	"github.com/nwverse/persona/server/internal/assistant/reportline/reportlinetest"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // reportingTask is a supervised task of conversation conv1 whose agent is box/s1abcdef.
@@ -216,11 +215,4 @@ func TestAHungSettingReadHoldsAReportNoLonger(t *testing.T) {
 	if p := progressOf(t, s, todo.ID); p.Line != "Copying tables" || len(asked) != 1 || !strings.Contains(asked[0].System, "Write in English, at most 60 characters") {
 		t.Fatalf("progress %+v, asked %+v", p, asked)
 	}
-}
-
-func TestGoldenReportLine(t *testing.T) {
-	golden(t, "agent_report_line.system", prompts.RenderAgentReportLine(prompts.AgentReportLine{Max: 30}))
-	golden(t, "agent_report_line.system_en", prompts.RenderAgentReportLine(prompts.AgentReportLine{Language: "English", Max: 60}))
-	golden(t, "agent_report_line.user", prompts.RenderAgentReportLineInput(prompts.AgentReportLineInput{Task: "Migrate the database",
-		Kind: "progress", Text: "Ran the **migration** script on staging:\n\n- 41 tables moved\n- `orders` needs a backfill"}))
 }

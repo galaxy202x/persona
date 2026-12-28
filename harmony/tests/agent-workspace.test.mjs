@@ -27,7 +27,7 @@ registerHooks({
       return { url: new URL('./Wire.ets', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.includes('/entry/src/main/ets/')) {
       const resolved = new URL(specifier, context.parentURL);
-      if (['/SessionRelations','/Wire','/AgentActivityGroups','/AgentRepositoryPlace','/MachineDashboard','/InteractionDecision','/AgentViews','/AgentViewWire','/VoiceLintWire'].some(name=>resolved.pathname.endsWith(name))) resolved.pathname += '.ets';
+      if (['/SessionArchive','/SessionRelations','/Wire','/AgentActivityGroups','/AgentRepositoryPlace','/MachineDashboard','/InteractionDecision','/AgentViews','/AgentViewWire','/VoiceLintWire'].some(name=>resolved.pathname.endsWith(name))) resolved.pathname += '.ets';
       else if (!/\.[a-z]+$/i.test(resolved.pathname)) resolved.pathname += '.ts';
       return { url: resolved.href, shortCircuit: true };
     }
@@ -44,6 +44,7 @@ registerHooks({
   }
 });
 
+const { computeBatchEligibility, exitBatchSelection } = await import('../entry/src/main/ets/core/BatchSelection.ts');
 const { SessionArchive } = await import('../entry/src/main/ets/models/SessionArchive.ets');
 const { AgentViewCore } = await import('../entry/src/main/ets/models/AgentViews.ets');
 const { hostAgentViews } = await import('./agent-view-core.mjs');
@@ -92,7 +93,7 @@ function clientFixture(options = {}) {
     }
   };
   const client = {
-    connected: true, demo: false, sessionsReady: true, archives: new SessionArchive(), profile: { manager: state.manager }, features: [],
+    connected: true, viewerRole: 'full', demo: false, sessionsReady: true, archives: new SessionArchive(), profile: { manager: state.manager }, features: [],
     hideAgentIntroducedUnread: false,
     broadHideAgentIntroducedUnread: false,
     hasAnyQuietUnreadActive() { return this.hideAgentIntroducedUnread; },
@@ -101,6 +102,7 @@ function clientFixture(options = {}) {
     repo() { return repo; },
     scope() { return state.scope; },
     connectionGeneration() { return state.generation; },
+    pairingRevision() { return state.pairing || 0; },
     owns(generation, scope) { return generation === state.generation && scope === state.scope; },
     target(row) { return JSON.stringify([this.scope(), row.kind, row.machine, row.id]); },
     machineName(id) { return this.machines.find((row) => row.id === id)?.title || id; },
@@ -865,10 +867,24 @@ test('an archive-only foreign owner is included and its open confirmation cannot
 
 const nativePageSource=readFileSync(new URL('../entry/src/main/ets/components/AgentListPage.ets',import.meta.url),'utf8');
 function nativePageMethod(name){const start=nativePageSource.search(new RegExp('^  private (?:async )?'+name+'\\(','m'));assert.ok(start>=0);const body=nativePageSource.indexOf('{',start);let depth=1,quote='',escape=false,at=body+1;for(;at<nativePageSource.length&&depth;at++){const c=nativePageSource[at];if(quote){if(escape)escape=false;else if(c==='\\')escape=true;else if(c===quote)quote='';}else if(c==='"'||c==="'"||c==='`')quote=c;else if(c==='{')depth++;else if(c==='}')depth--;}return nativePageSource.slice(start,at);}
-const AgentNativeActions=new Function('tr','Wire','return '+stripTypeScriptTypes('class AgentNativeActions{'+['openRename','saveRename','confirmClose','confirmDelete'].map(nativePageMethod).join('\n')+'}'))(key=>key,(await import('../entry/src/main/ets/models/Wire.ets')).Wire);
+const worktreeDomain = await import('../entry/src/main/ets/core/AgentWorktree.ts');
+const treeSource = readFileSync(new URL('../entry/src/main/ets/models/WorktreeActions.ets', import.meta.url), 'utf8');
+const treeIO = treeSource.slice(treeSource.indexOf('  static async queryAgentWorktreeStatus('), treeSource.lastIndexOf('}'));
+const treeBoundary = {...worktreeDomain, Wire, util: {generateRandomUUID: () => 'test-operation'}, HttpFailure: class extends Error {}};
+const WorktreeActions = new Function(...Object.keys(treeBoundary),
+  'return ' + stripTypeScriptTypes('class WorktreeActions {' + treeIO + '}'))(...Object.values(treeBoundary));
+const pageBoundary = {...worktreeDomain, Wire, WorktreeActions, tr: key => key, trError: key => key,
+  formatCount: (_tr, one, many, count) => (count === 1 ? one : many) + ':' + count,
+  formatCountWith: (_tr, one, many, count, _keys, vals) => (count === 1 ? one : many) + ':' + count + ':' + vals.join(','),
+  Haptics:{success() {}}, toastCenter:{success(){},error(){}}};
+const endMethods = nativePageSource.slice(nativePageSource.indexOf('  private confirmClose('),
+  nativePageSource.indexOf('  @Builder worktreeCleanupSheetBuilder('));
+const AgentNativeActions = new Function(...Object.keys(pageBoundary),
+  'return ' + stripTypeScriptTypes('class AgentNativeActions { wtCleanupStep = 0; wtCleanupOpen = false; wtCleanupBusy = false; wtCleanupRemove = false; wtCleanupDeleteBranch = false; wtCleanupConfirmedLoss = false; wtCleanupSessionEnded = false; wtCleanupForce = undefined; ' +
+    ['openRename','saveRename'].map(nativePageMethod).join('\n') + endMethods + '}'))(...Object.values(pageBoundary));
 test('native rename, close and delete retain the owner generation captured when the editor or confirmation opened',async()=>{
  for(const action of ['rename','close','delete']){
-  const a=clientFixture(),b=clientFixture();a.client.profile.id='hub-a';b.client.profile.id='hub-b';b.state.scope='hub-b:work';const row=agent('foreign',{state:'offline',status:'offline'});row.group='hub-b';a.client.directoryReady=true;a.client.directorySessions=[row];a.client.directoryOwners=()=>[a.client,b.client];a.client.directoryOwnerFor=()=>b.client;
+  const a=clientFixture(),b=clientFixture();a.client.profile.id='hub-a';b.client.profile.id='hub-b';b.state.scope='hub-b:work';const row=agent('foreign',{state:'offline',status:'offline',cwd:'',worktree:''});row.group='hub-b';a.client.directoryReady=true;a.client.directorySessions=[row];a.client.directoryOwners=()=>[a.client,b.client];a.client.directoryOwnerFor=()=>b.client;
   const workspace=createAgentWorkspace();await workspace.open(a.client);b.state.calls=[];const page=new AgentNativeActions();page.workspace=workspace;page.model=a.client;page.active=true;let dialog;page.getUIContext=()=>({showAlertDialog:value=>dialog=value});
   if(action==='rename'){page.openRename(row);page.renameTitle='Changed';b.state.generation++;await page.saveRename();assert.equal(page.editorOpen,false);}
   else{page[action==='close'?'confirmClose':'confirmDelete'](row);b.state.generation++;dialog.secondaryButton.action();await new Promise(resolve=>setImmediate(resolve));}
@@ -1801,4 +1817,1335 @@ test('Running terminal mode filters pane_source/desktop origins and keeps machin
   workspace.setRunningTerminalOnly(false);
   assert.equal(workspace.groupingMode, 'space');
   assert.equal(workspace.visibleRows().length, sessions.length);
+});
+
+// Exercise the live page's handlers with the real workspace, replacing only ArkUI's
+// dialog, tap feedback and toast presenter. No menu action is synthesized by the test.
+function batchArchivePage(workspace, client, rows) {
+  const source = readFileSync(new URL('../entry/src/main/ets/components/AgentListPage.ets', import.meta.url), 'utf8');
+  const methods = source.slice(source.indexOf('  private selectedAgentRows('), source.indexOf('  private async runAgentBatchMarkSeen(')) +
+    source.slice(source.indexOf('  private confirmAgentBatchArchive('), source.indexOf('  private confirmAgentBatchInterrupt('));
+  const messages = [], errors = [];
+  const boundary = {
+    Haptics: {success() {}, error() {}}, Symbols: {check:'check', stop:'stop'}, $r: key => key,
+    tr: key => key, trError: key => key, formatCount: (tr, single, plural, count) => count,
+    computeBatchEligibility, exitBatchSelection,
+    toastCenter: {success: (count, label, undo) => messages.push({count, label, undo}), error: err => errors.push(err)}
+  };
+  const Page = new Function(...Object.keys(boundary), stripTypeScriptTypes('class Page {' + methods + '}') + '; return Page;')(...Object.values(boundary));
+  const page = new Page();
+  Object.assign(page, {workspace, model: client, active: true, mounted: true, batchBusy: false, messages, errors,
+    batchSelection: {active: true, selectedIds: rows.map(r => r.key())}, visibleAgentRows: () => rows,
+    getUIContext: () => ({showAlertDialog: dialog => { page.dialog = dialog; }})});
+  const run = page.runAgentBatchArchive.bind(page);
+  page.runAgentBatchArchive = (...args) => (page.completion = run(...args));
+  return page;
+}
+
+test('B34 Agents a stale preferences read cannot undo a pin while mutes were loading', async t => {
+  const {workspace, client, state} = await opened(), row = client.sessions[0];
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  state.request = async call => {
+    if (call.path === '/api/v1/mutes' && call.method === 'GET') {
+      entered.resolve();
+      await resume.promise;
+      return {...state.prefs.mutes, sessions: ['m1/s1']};
+    }
+  };
+  const reading = workspace.refresh(client);
+  await waitForRequest(entered.promise, reading);
+  assert.equal(await workspace.togglePin(row), true);
+  assert.equal(workspace.isPinned(row), true);
+  resume.resolve();
+  await reading;
+  assert.equal(state.prefs.pins.sessions.includes('m1/s1'), true);
+  assert.equal(workspace.isPinned(row), true, 'the acknowledged pin must not disappear on the next render');
+  assert.equal(workspace.isMuted(row), true, 'the independent mutes read is still current');
+});
+
+test('B34 Agents a late mute read cannot erase a newer mute write', async t => {
+  const {workspace, client, state} = await opened(), row = client.sessions[0];
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  let pending = true;
+  state.request = async call => {
+    if (pending && call.path === '/api/v1/mutes' && call.method === 'GET') {
+      pending = false;
+      const old = clone(state.prefs.mutes);
+      entered.resolve();
+      await resume.promise;
+      return old;
+    }
+  };
+  const reading = workspace.refresh(client);
+  await waitForRequest(entered.promise, reading);
+  assert.equal(await workspace.toggleMute(row), true);
+  assert.equal(workspace.isMuted(row), true);
+  resume.resolve();
+  await reading;
+  assert.equal(state.prefs.mutes.sessions.includes('m1/s1'), true);
+  assert.equal(workspace.isMuted(row), true, 'a stale read must not reverse the confirmed mute');
+});
+
+test('B35 Agents batch archive requires the archive feature and idle work even if close is available', async () => {
+  const busy = agent('busy'), idle = agent('idle', {state: 'idle', status: 'idle', capabilities: {close: true}});
+  const archiveOnly = agent('kept', {state: 'idle', status: 'idle', capabilities: {close: false}});
+  const {workspace, client} = await opened({sessions: [busy, idle, archiveOnly]});
+  client.viewerRole = 'full';
+  const enabled = row => batchArchivePage(workspace, client, [row]).agentBatchActions().find(a => a.id === 'archive')?.enabled;
+  const unavailable = enabled(idle);
+  client.features = ['agent_session_archives'];
+  assert.deepEqual([unavailable, enabled(busy), enabled(archiveOnly)], [undefined, false, true],
+    'archive eligibility may not be inferred from whether a terminal can close');
+});
+
+test('B35 Agents a confirmed batch archives, leaves active work running, and offers one Undo for every accepted row', async () => {
+  const rows = ['first', 'second'].map(id => agent(id, {state: 'idle', status: 'idle'}));
+  const {workspace, client, state} = await opened({sessions: [...rows, agent('busy')]});
+  client.features = ['agent_session_archives'];
+  client.viewerRole = 'full';
+  const published = [];
+  client.setConversationArchived = (...args) => published.push(args);
+  const page = batchArchivePage(workspace, client, client.sessions);
+  page.confirmAgentBatchArchive();
+  assert.ok(page.dialog);
+  page.dialog.secondaryButton.action();
+  await page.completion;
+  const writes = () => state.calls.filter(c => c.method === 'POST').map(c => c.path).sort();
+  const archive = rows.map(row => '/api/v1/sessions/m1/' + row.id + '/archive');
+  assert.deepEqual(writes(), archive, 'batch archive must never close an Agent or target a working session');
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.messages[0].count, 2);
+  assert.equal(page.messages[0].label, 'undo');
+  assert.deepEqual(published, rows.map(row => ['m1', row.id, true]));
+  client.sessions = [];
+  workspace.update(client);
+  await page.messages[0].undo();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(published.slice(2), rows.map(row => ['m1', row.id, false]));
+  assert.deepEqual(writes(), archive.concat(archive.map(path => path.replace('/archive', '/unarchive'))).sort());
+});
+
+test('B48 Agents losing a pin read on disconnect releases its lock before retrying on the same Hub', async t => {
+  const {workspace, client, state} = await opened(), row = client.sessions[0];
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  state.request = async call => {
+    if (call.path === '/api/v1/pins' && call.method === 'GET') { entered.resolve(); await resume.promise; }
+  };
+  const first = workspace.togglePin(row);
+  await waitForRequest(entered.promise, first);
+  client.connected = false;
+  workspace.update(client);
+  resume.resolve();
+  assert.equal(await first, false);
+  client.connected = true;
+  state.generation++;
+  await workspace.refresh(client);
+  assert.equal(await workspace.togglePin(row), true, 'a reconnect must not leave all Agent actions locked');
+  assert.equal(workspace.busy, false);
+  assert.equal(state.calls.filter(c => c.method === 'PUT').length, 1);
+});
+
+test('B48 Agents a replacement connection can act without waiting for the old pin read to settle', async t => {
+  const {workspace, client, state} = await opened(), row = client.sessions[0];
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  let firstRead = true;
+  state.request = async call => {
+    if (firstRead && call.path === '/api/v1/pins' && call.method === 'GET') {
+      firstRead = false; entered.resolve(); await resume.promise;
+    }
+  };
+  const stale = workspace.togglePin(row);
+  await waitForRequest(entered.promise, stale);
+  state.generation++;
+  workspace.update(client);
+  const accepted = await workspace.togglePin(row);
+  resume.resolve();
+  assert.equal(await stale, false);
+  assert.equal(accepted, true, 'the old generation must release its busy reservation immediately');
+  assert.equal(workspace.isPinned(row), true);
+  assert.equal(state.calls.filter(c => c.method === 'PUT').length, 1);
+});
+
+test('B35 Agents an old confirmation cannot write on a replacement connection or a newly active session', async () => {
+  const idle = agent('idle', {state: 'idle', status: 'idle'});
+  const {workspace, client, state} = await opened({sessions: [idle]});
+  client.features = ['agent_session_archives'];
+  client.viewerRole = 'full';
+  for (const change of ['generation', 'role', 'running']) {
+    client.viewerRole = 'full';
+    const page = batchArchivePage(workspace, client, [idle]);
+    page.confirmAgentBatchArchive();
+    assert.ok(page.dialog);
+    if (change === 'generation') state.generation++;
+    if (change === 'role') client.viewerRole = 'answer';
+    if (change === 'running') client.sessions = [agent('idle')];
+    workspace.update(client);
+    page.dialog.secondaryButton.action();
+    await page.completion;
+    assert.deepEqual(state.calls.filter(call => call.method === 'POST'), [], 'stale archive confirmation after ' + change);
+    assert.equal(page.messages.length, 0);
+  }
+});
+
+test('B35 Agents archive Undo is tied to positive receipts and the original Hub generation', async () => {
+  const rows = ['ack', 'refused', 'uncertain'].map(id => agent(id, {state: 'idle', status: 'idle'}));
+  const {workspace, client, state} = await opened({sessions: rows});
+  client.features = ['agent_session_archives'];
+  client.viewerRole = 'full';
+  const published = [];
+  client.setConversationArchived = (...args) => published.push(args);
+  state.request = async call => {
+    if (call.path.includes('/uncertain/')) return {};
+    if (call.path.includes('/refused/')) return {ok: false};
+    return {ok: true, native: {outcome: 'archived'}};
+  };
+  const submit = async () => {
+    const page = batchArchivePage(workspace, client, rows);
+    page.confirmAgentBatchArchive();
+    page.dialog.secondaryButton.action();
+    await page.completion;
+    assert.equal(page.messages.length, 1);
+    assert.equal(typeof page.messages[0].undo, 'function');
+    return page.messages[0].undo;
+  };
+  const undo = await submit();
+  assert.deepEqual(published, [['m1', 'ack', true]]);
+  await undo();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(published.at(-1), ['m1', 'ack', false]);
+  const staleUndo = await submit();
+  state.generation++;
+  workspace.update(client);
+  await staleUndo();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(state.calls.filter(c => c.path.endsWith('/unarchive')).map(c => c.path), ['/api/v1/sessions/m1/ack/unarchive']);
+});
+
+test('B48 Agents a failed mute after connection loss cannot wedge the workspace without a monitor tick', async () => {
+  const {workspace, client, state} = await opened(), row = client.sessions[0];
+  state.request = async call => {
+    if (call.method === 'PUT') {
+      client.connected = false;
+      throw Error('offline');
+    }
+  };
+  assert.equal(await workspace.toggleMute(row), false);
+  assert.equal(workspace.busy, false, 'finishing a task releases its ticket even when the result is stale');
+  assert.equal(workspace.error, '');
+  client.connected = true;
+  state.generation++;
+  state.request = undefined;
+  assert.equal(await workspace.toggleMute(row), true);
+});
+
+test('B35 Agents a merged archive follows the owning manager even after its row disappears', async () => {
+  const a = clientFixture(), b = clientFixture();
+  a.client.profile.id = 'hub-a';
+  b.client.profile.id = 'hub-b';
+  b.state.scope = 'hub-b:work';
+  const first = agent('same', {state: 'idle', status: 'idle'});
+  const second = agent('same', {state: 'idle', status: 'idle'});
+  first.group = 'hub-a';
+  second.group = 'hub-b';
+  a.client.sessions = [first];
+  b.client.sessions = [second];
+  a.client.viewerRole = b.client.viewerRole = 'full';
+  b.client.features = ['agent_session_archives'];
+  a.client.directoryReady = true;
+  a.client.directorySessions = [first, second];
+  a.client.directoryOwners = () => [a.client, b.client];
+  a.client.directoryOwnerFor = row => row.group === 'hub-b' ? b.client : a.client;
+  const published = [];
+  b.client.setConversationArchived = (...args) => published.push(args);
+  const workspace = createAgentWorkspace();
+  await workspace.open(a.client);
+  const page = batchArchivePage(workspace, a.client, [first, second]);
+  page.confirmAgentBatchArchive();
+  page.dialog.secondaryButton.action();
+  await page.completion;
+  const paths = owner => owner.state.calls.filter(c => c.method === 'POST').map(c => c.path);
+  assert.deepEqual(paths(a), []);
+  assert.deepEqual(paths(b), ['/api/v1/sessions/m1/same/archive']);
+  assert.deepEqual(published, [['m1', 'same', true]]);
+  a.client.directorySessions = [first];
+  workspace.update(a.client);
+  await page.messages[0].undo();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(paths(a), []);
+  assert.deepEqual(paths(b), ['/api/v1/sessions/m1/same/archive', '/api/v1/sessions/m1/same/unarchive']);
+});
+
+test('B34 Agents overlapping preference reads keep the newest response in both channels', async t => {
+  const {workspace, client, state} = await opened(), row = client.sessions[0];
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  let older = true;
+  state.request = async call => {
+    if (call.path.endsWith('/pins') && older) {
+      older = false;
+      const old = clone(state.prefs.pins);
+      entered.resolve();
+      await resume.promise;
+      return old;
+    }
+  };
+  const reading = workspace.refresh(client);
+  await waitForRequest(entered.promise, reading);
+  state.prefs.pins.sessions.push('m1/s1');
+  state.prefs.mutes.sessions.push('m1/s1');
+  await workspace.refresh(client);
+  resume.resolve();
+  await reading;
+  assert.equal(workspace.isPinned(row), true);
+  assert.equal(workspace.isMuted(row), true);
+});
+
+test('B35 Agents archive journal checks live work at dispatch and rejects incomplete receipts', async () => {
+  const idle = agent('idle', {state: 'idle', status: 'idle'});
+  const {workspace, client, repo} = await opened({sessions: [idle]});
+  client.features = ['agent_session_archives'];
+  client.viewerRole = 'full';
+  const dispatches = [], acceptedReceipts = [];
+  let changed = true;
+  repo.call = async (path, method, body, id, admit, completedAsAck, acknowledged) => {
+    // A roster push arrived during journal admission. ArkUI has not refreshed the list yet.
+    if (changed) client.sessions = [agent('idle')];
+    if (admit && !admit()) throw Error('request_updated');
+    dispatches.push([path, method]);
+    for (const reply of [{}, {ok: false}, {ok: 'true'}, {ok: true}]) {
+      acceptedReceipts.push(acknowledged ? acknowledged(reply) : true);
+    }
+    return {};
+  };
+  const act = async () => {
+    const page = batchArchivePage(workspace, client, [idle]);
+    page.confirmAgentBatchArchive();
+    page.dialog.secondaryButton.action();
+    await page.completion;
+    return page;
+  };
+  const stale = await act();
+  assert.deepEqual(dispatches, [], 'new work must cancel a pending archive before dispatch');
+  assert.equal(stale.messages.length, 0);
+  changed = false;
+  client.sessions = [idle];
+  const uncertain = await act();
+  assert.deepEqual(dispatches, [['/api/v1/sessions/m1/idle/archive', 'POST']]);
+  assert.deepEqual(acceptedReceipts, [false, false, false, true], 'only ok=true can complete the mutation journal');
+  assert.equal(uncertain.messages.length, 0, 'no success or Undo for an incomplete acknowledgement');
+  assert.equal(uncertain.errors.length, 1);
+});
+
+test('B48 Agents the retired generation cannot release a newer active mute', async t => {
+  const {workspace, client, state} = await opened(), row = client.sessions[0];
+  const pin = Promise.withResolvers(), mute = Promise.withResolvers();
+  const oldRead = Promise.withResolvers(), newRead = Promise.withResolvers();
+  t.after(() => { oldRead.resolve(); newRead.resolve(); });
+  state.request = async call => {
+    if (call.method !== 'GET') return;
+    if (call.path.endsWith('/pins')) { pin.resolve(); await oldRead.promise; }
+    if (call.path.endsWith('/mutes')) { mute.resolve(); await newRead.promise; }
+  };
+  const retired = workspace.togglePin(row);
+  await waitForRequest(pin.promise, retired);
+  state.generation++;
+  workspace.update(client);
+  const current = workspace.toggleMute(row);
+  const started = await Promise.race([mute.promise.then(() => true), current.then(() => false)]);
+  assert.equal(started, true, 'the stale pin must not block the current mute');
+  oldRead.resolve();
+  assert.equal(await retired, false);
+  assert.equal(workspace.busy, true, 'old finally cannot clear the live task');
+  newRead.resolve();
+  assert.equal(await current, true);
+  assert.equal(workspace.busy, false);
+});
+
+// Exercise the actual confirmation handlers, workspace, and WorktreeActions retry loop.
+// Only the native dialog, haptics, toast and transport are replaced.
+async function endFixture(action = 'close', extra = {}) {
+  const original = {state:'idle', status:'idle', worktree:'/sample/tree', cwd:'/sample/tree', title:'Before', ...extra};
+  const row = agent('same', original);
+  const {client, workspace, state, repo} = await opened({sessions:[row]});
+  const page = new AgentNativeActions();
+  const tree = {worktree:true, ours:true, path:'/sample/tree', root:'/sample', branch:'persona/one', main_branch:'main',
+    checkouts:'/sample', dirty:0, unmerged:0};
+  const effects = [], dialogs = [];
+  const fixture = {page, workspace, state, client, tree, effects, dialogs, row, before:undefined, after:undefined};
+  Object.assign(page, {active:true, model:client, workspace,
+    getUIContext: () => ({showAlertDialog: dialog => dialogs.push(dialog)})});
+  for (const method of ['beginSessionEndWithWorktreeCheck','forceRemoveWorktree','executeQuickClose']) {
+    const invoke = page[method].bind(page);
+    page[method] = (...args) => (fixture.completion = invoke(...args));
+  }
+  fixture.show = async () => {
+    page[action === 'close' ? 'confirmClose' : 'confirmDelete'](row);
+    await fixture.completion;
+  };
+  fixture.change = (fields, deferList = false) => {
+    client.sessions = [agent('same', {...original, ...fields})];
+    if (!deferList) workspace.update(client);
+  };
+  fixture.reconnect = () => { state.generation++; workspace.update(client); };
+  fixture.choose = (remove, branch = false, confirmed = false) => {
+    Object.assign(page, {wtCleanupRemove:remove, wtCleanupDeleteBranch:branch, wtCleanupConfirmedLoss:confirmed});
+  };
+  repo.call = async (path, method='GET', body={}, operation, admit, completedAsAck, acknowledged, emptyRequest, messageRequestBytes, extraHeaders, customTimeout, prepare) => {
+    const kind = path.endsWith('/status') ? 'status' : path.endsWith('/remove') ? 'remove'
+      : path.endsWith('/close') ? 'close' : method === 'DELETE' ? 'delete' : 'read';
+    if (fixture.journalBegin && method !== 'GET' && kind !== 'status') {
+      await fixture.journalBegin(kind, body);
+    }
+    if (prepare) {
+      let prepared = false;
+      try { prepared = await prepare('journal-' + kind); } catch (_) { prepared = false; }
+      if (!prepared) throw Error('request_updated');
+    }
+    if (fixture.before) await fixture.before(kind, body);
+    if (admit && !admit()) throw Error('request_updated');
+    if (kind === 'status') return clone(tree);
+    if (kind === 'read') return {};
+    effects.push({kind,path,body:clone(body),generation:state.generation});
+    if (fixture.after) await fixture.after(kind, body);
+    const reply = fixture.reply ? fixture.reply(kind)
+      : (kind === 'remove' ? {removed:true,branch_deleted:body.delete_branch === true} : {ok:true});
+    if (acknowledged && !acknowledged(reply)) throw Error('result_unknown');
+    return reply;
+  };
+  return fixture;
+}
+
+async function openedEnd(action = 'close') {
+  const f = await endFixture(action);
+  await f.show();
+  assert.equal(f.page.wtCleanupOpen, true);
+  return f;
+}
+
+for (const action of ['close', 'delete']) {
+  test('R02 worktree old ' + action + ' sheet cannot target a replacement after reconnect', async () => {
+    const f = await openedEnd(action);
+    const opening = f.workspace.actionTicket(f.row);
+    f.reconnect();
+    assert.equal(opening(), false);
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects, [], 'stale sheet must not acquire a fresh ticket for the new generation');
+  });
+
+  test('R02 worktree current ' + action + ' can remove its acknowledged checkout after its session disappears', async () => {
+    const f = await openedEnd(action);
+    f.choose(true, true);
+    f.client.refresh = async () => { f.client.sessions = []; f.workspace.update(f.client); };
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(c => c.kind), [action,'remove']);
+    assert.deepEqual(f.effects[1].body, {path:'/sample/tree', delete_branch:true});
+    assert.equal(f.page.wtCleanupOpen, false);
+  });
+}
+
+for (const [name, fields] of [
+  ['renamed row',{title:'After'}], ['changed path',{worktree:'/sample/other'}],
+  ['new row revision',{updated_at:'2026-11-11T12:00:00Z'}], ['revoked capability',{capabilities:{close:false}}]
+]) {
+  test('R02 worktree a ' + name + ' invalidates an open sheet even while scrolling defers list updates', async () => {
+    const f = await openedEnd();
+    f.change(fields, true);
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects, []);
+  });
+}
+
+test('R02 worktree a row replaced while checking status cannot open a stale confirmation', async () => {
+  const f = await endFixture();
+  f.before = async kind => { if (kind === 'status') f.change({worktree:'/sample/new',title:'After'}); };
+  await f.show();
+  assert.equal(f.page.wtCleanupOpen, false);
+  assert.equal(f.dialogs.length, 0);
+});
+
+test('R02 worktree the newest status lookup owns the confirmation', async t => {
+  const f = await endFixture();
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  f.before = async kind => {
+    if (kind === 'status') { f.before = undefined; entered.resolve(); await resume.promise; }
+  };
+  const first = f.show();
+  await waitForRequest(entered.promise,first);
+  f.page.confirmDelete(f.row);
+  await f.completion;
+  assert.equal(f.page.wtCleanupAction,'delete');
+  resume.resolve(); await first;
+  assert.equal(f.page.wtCleanupAction,'delete','old close cannot replace the delete sheet');
+});
+
+test('R02 worktree revalidates write access and identity at journal dispatch', async () => {
+  for (const lose of ['role','version','hidden']) {
+    const f = await openedEnd();
+    f.before = async kind => {
+      if (kind !== 'close') return;
+      if (lose === 'role') f.client.viewerRole = 'answer_only';
+      if (lose === 'version') f.change({title:'Replaced'}, true);
+      if (lose === 'hidden') f.page.active = false;
+    };
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects, [], lose);
+  }
+});
+
+test('R02 worktree losing the manager at removal journal admission prevents any checkout write', async () => {
+  const f = await openedEnd();
+  f.choose(true);
+  f.before = async kind => { if (kind === 'remove') f.client.viewerRole = 'answer_only'; };
+  await f.page.submitWorktreeCleanup();
+  assert.deepEqual(f.effects.map(c => c.kind), ['close']);
+});
+
+test('R02 worktree a changed owner or row between in-use retries prevents another removal', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f = await openedEnd();
+  f.choose(true);
+  const tried = Promise.withResolvers();
+  f.after = async kind => {
+    if (kind === 'remove') {
+      f.after = undefined;
+      tried.resolve();
+      throw Error('worktree_in_use');
+    }
+  };
+  const run = f.page.submitWorktreeCleanup();
+  await waitForRequest(tried.promise,run);
+  await new Promise(resolve => setImmediate(resolve));
+  f.change({worktree:'/sample/replaced'},true);
+  t.mock.timers.tick(1001);
+  await run;
+  assert.deepEqual(f.effects.map(c => c.kind), ['close','remove']);
+});
+
+test('R02 worktree a changed preview or a stale loss selection may not end a session', async () => {
+  for (const field of ['path','branch','dirty','ours']) {
+    const f = await openedEnd();
+    f.choose(true,true,true);
+    f.tree[field] = {path:'/other', branch:'persona/new', dirty:9, ours:false}[field];
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects, [], field);
+  }
+  const f = await endFixture(); f.tree.dirty = 1; await f.show(); f.choose(true,true,false);
+  await f.page.submitWorktreeCleanup();
+  assert.deepEqual(f.effects, [], 'the handler must also enforce loss acknowledgement');
+});
+
+test('R02 worktree selection cannot be widened while a close request is pending', async () => {
+  const f = await openedEnd();
+  f.choose(true);
+  f.after = async kind => { if (kind === 'close') f.choose(true,true,true); };
+  await f.page.submitWorktreeCleanup();
+  assert.deepEqual(f.effects.map(c=>c.kind),['close']);
+});
+
+test('R02 worktree a replacement on acknowledged close cannot inherit the pending removal', async () => {
+  const f = await openedEnd();
+  f.choose(true);
+  f.client.refresh = async () => f.change({title:'Replacement',worktree:'/sample/new'});
+  await f.page.submitWorktreeCleanup();
+  assert.deepEqual(f.effects.map(c=>c.kind),['close']);
+});
+
+async function promptedForce() {
+  const f = await openedEnd();
+  f.choose(true);
+  f.after = async kind => {
+    if (kind === 'remove') {
+      f.after = undefined;
+      f.tree.dirty = 1;
+      throw Error('worktree_dirty');
+    }
+  };
+  await f.page.submitWorktreeCleanup();
+  assert.equal(f.dialogs.length,1);
+  f.approveForce = async () => {
+    f.dialogs[0].secondaryButton.action();
+    await f.completion;
+  };
+  return f;
+}
+
+for (const retire of ['reconnect','dismiss','renamed','branch','permission','loss','selection']) {
+  test('R02 worktree force confirmation expires on ' + retire, async () => {
+    const f = await promptedForce();
+    if (retire === 'reconnect') f.reconnect();
+    if (retire === 'dismiss') f.page.wtCleanupOpen = false;
+    if (retire === 'renamed') f.change({title:'Replacement'});
+    if (retire === 'branch') f.tree.branch='persona/new';
+    if (retire === 'permission') f.client.viewerRole='answer_only';
+    if (retire === 'loss') f.tree.dirty=5;
+    if (retire === 'selection') f.choose(true,true);
+    await f.approveForce();
+    assert.deepEqual(f.effects.map(c=>c.kind),['close','remove'],retire);
+  });
+}
+
+test('R02 worktree live force confirmation is one-shot and retains the original options', async () => {
+  const f = await promptedForce();
+  await f.approveForce(); await f.approveForce();
+  assert.deepEqual(f.effects.map(c => c.kind),['close','remove','remove']);
+  assert.deepEqual(f.effects[2].body,{path:'/sample/tree',force:true});
+});
+
+test('R02 worktree an occupied offer requires its own confirmation stage', async () => {
+  const f = await openedEnd();
+  f.after = async kind => {
+    if (kind === 'close') {
+      f.after = undefined;
+      throw Object.assign(Error('agent_busy'), {status:409,code:'agent_busy',reason:'terminal_changed',userMessage:'Terminal changed',
+        occupant:'agent',occupant_session_id:'changed',close_token:'fixture-offer'});
+    }
+  };
+  await f.page.submitWorktreeCleanup();
+  assert.ok(f.page.wtCleanupOccupiedOffer);
+  await f.page.submitWorktreeCleanup();
+  assert.equal(f.effects.length,1,'repeated original tap must not confirm the changed occupant');
+  await f.page.submitWorktreeCleanup(f.page.wtCleanupOccupiedOffer);
+  assert.equal(f.effects.length,2);
+  assert.equal(f.effects[1].body.terminal_token,'fixture-offer');
+});
+
+for (const action of ['close','delete']) {
+  for (const kind of ['missing trust','offline session','no checkout','foreign Hub']) {
+    test('R02 worktree ordinary ' + action + ' preserves ' + kind + ' eligibility', async () => {
+      const offline = kind === 'offline session';
+      const f = await endFixture(action, {
+        state:offline ? 'offline' : 'idle', status:offline ? 'offline' : 'idle',
+        worktree:'', cwd:kind === 'no checkout' ? '/sample' : ''
+      });
+      f.tree.ours = false; f.tree.worktree = false; f.tree.path = '';
+      if (kind === 'missing trust' || offline) {
+        f.client.machines = [ResourceRow.from({id:'m1',manager:'work',online:!offline},'machine')];
+      }
+      if (kind === 'foreign Hub') {
+        const root = clientFixture();
+        root.client.profile.id = 'root';
+        root.client.connected = false;
+        root.state.scope = 'root:work';
+        f.client.profile.id = 'foreign';
+        f.row.group = 'foreign';
+        root.client.directorySessions = [f.row];
+        root.client.directoryReady = true;
+        root.client.directoryOwners = () => [root.client,f.client];
+        root.client.directoryOwnerFor = row => row.group === 'foreign' ? f.client : root.client;
+        f.page.model = root.client;
+        await f.workspace.open(root.client);
+      }
+      f.workspace.update(f.page.model);
+      assert.equal(action === 'close' ? f.workspace.canClose(f.row) : f.workspace.canDelete(f.row),true);
+      await f.show();
+      assert.equal(f.dialogs.length,1);
+      assert.equal(f.page.wtCleanupOpen,false);
+      f.dialogs[0].secondaryButton.action();
+      await f.completion;
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(f.effects.map(x=>x.kind),[action]);
+    });
+  }
+}
+
+for (const leg of ['before close','after close']) {
+  test('R02 worktree a transient checkout verification failure ' + leg + ' can be retried without replaying the session action', async () => {
+    const f = await openedEnd();
+    f.choose(true);
+    f.before = async kind => {
+      if (kind === 'status' && (leg === 'before close' || f.effects.length > 0)) {
+        f.before = undefined;
+        throw Error('offline');
+      }
+    };
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(x=>x.kind),leg === 'before close' ? [] : ['close']);
+    assert.equal(f.page.wtCleanupOpen,true);
+    assert.equal(f.page.wtCleanupBusy,false);
+    assert.ok(f.page.wtCleanupError);
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(x=>x.kind),['close','remove']);
+  });
+}
+
+test('R02 worktree a superseded occupied confirmation cannot consume the next changed occupant', async () => {
+  const f = await openedEnd();
+  let changes = 0;
+  f.after = async kind => {
+    if (kind === 'close' && changes < 2) {
+      changes++;
+      throw Object.assign(Error('agent_busy'), {status:409,code:'agent_busy',reason:'terminal_changed',
+        userMessage:'Occupant changed', occupant:'agent', occupant_session_id:'changed-'+changes, close_token:'fixture-'+changes});
+    }
+  };
+  await f.page.submitWorktreeCleanup();
+  const first = f.page.wtCleanupOccupiedOffer;
+  assert.equal(first.closeToken,'fixture-1');
+  await f.page.submitWorktreeCleanup(first);
+  const second = f.page.wtCleanupOccupiedOffer;
+  assert.equal(second.closeToken,'fixture-2');
+  await f.page.submitWorktreeCleanup(first);
+  assert.equal(f.effects.length,2,'old button must not close the new occupant');
+  await f.page.submitWorktreeCleanup(second);
+  assert.deepEqual(f.effects.map(c=>c.body.terminal_token),[undefined,'fixture-1','fixture-2']);
+  assert.equal(f.page.wtCleanupOpen,false);
+});
+
+test('R02 worktree revocation dismisses the old sheet before another tap', async () => {
+  for (const reason of ['generation','disconnect','pairing','trust','forget']) {
+    const f = await openedEnd();
+    if (reason === 'generation') f.state.generation++;
+    if (reason === 'disconnect') f.client.connected=false;
+    if (reason === 'pairing') f.state.pairing=5;
+    if (reason === 'trust') f.client.machines=[machine('m1','unconfirmed')];
+    if (reason === 'forget') f.client.forgottenEpoch=1;
+    f.workspace.update(f.client);
+    assert.equal(f.page.wtCleanupOpen,false,reason);
+    assert.equal(f.effects.length,0);
+  }
+});
+
+test('R02 worktree in-use retries must recheck the checkout even if the session row did not change', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f = await openedEnd();
+  f.choose(true);
+  const tried = Promise.withResolvers();
+  f.after = async kind => {
+    if (kind === 'remove') {
+      f.after = undefined;
+      tried.resolve();
+      throw Error('worktree_in_use');
+    }
+  };
+  const run = f.page.submitWorktreeCleanup();
+  await waitForRequest(tried.promise,run);
+  await new Promise(resolve=>setImmediate(resolve));
+  f.tree.branch = 'persona/replacement';
+  t.mock.timers.tick(1001);
+  await run;
+  assert.deepEqual(f.effects.map(c=>c.kind),['close','remove']);
+});
+
+test('R02 worktree read-only and answer-only owners cannot offer destructive session actions', async () => {
+  for (const role of ['read_only','answer_only']) {
+    const f = await endFixture();
+    f.client.viewerRole=role;
+    assert.equal(f.workspace.canClose(f.row),false);
+    assert.equal(f.workspace.canDelete(f.row),false);
+    await f.show();
+    assert.equal(f.page.wtCleanupOpen,false);
+    assert.equal(f.dialogs.length,0);
+  }
+});
+
+for (const action of ['close','delete']) {
+  test('R02 worktree ' + action + ' must be acknowledged before removal', async () => {
+    for (const bad of [{},{ok:false},{session:{session_id:'different',state:'done'}}]) {
+      const f = await openedEnd(action);
+      f.choose(true);
+      f.reply = kind => kind === action ? bad : {removed:true};
+      await f.page.submitWorktreeCleanup();
+      assert.deepEqual(f.effects.map(c=>c.kind),[action],JSON.stringify(bad));
+    }
+  });
+
+  test('R02 worktree ' + action + ' also supports the existing session and deleted receipts', async () => {
+    const f = await openedEnd(action);
+    f.choose(true);
+    f.reply = kind => kind === 'close' ? {session:{machine_id:'m1',session_id:'same',status:'done',state:'done'}}
+      : kind === 'delete' ? {deleted:true} : {removed:true};
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(c=>c.kind),[action,'remove']);
+  });
+}
+
+// Invoke the callbacks captured by the mounted sheet, including taps delivered
+// after ArkUI has rebound the same page to a later presentation.
+function renderedCleanupButtons(page) {
+  const start = nativePageSource.indexOf('Button(tr(\'cancel\'))', nativePageSource.indexOf('@Builder worktreeCleanupSheetBuilder'));
+  const end = nativePageSource.indexOf('private needsTimeStrings()', start);
+  assert.ok(start > 0 && end > start);
+  const clicks = [...nativePageSource.slice(start, end).matchAll(/\.onClick\(([\s\S]*?)\)\s*(?=if |\.id\()/g)];
+  assert.equal(clicks.length, 3);
+  const capture = expression => new Function('step', 'return (' + expression + ');').call(page, page.wtCleanupStep);
+  return { cancel: capture(clicks[0][1]), occupied: capture(clicks[1][1]), submit: capture(clicks[2][1]) };
+}
+
+test('R04 a late cancel from a previous sheet cannot dismiss its replacement', async () => {
+  const f = await openedEnd();
+  const old = renderedCleanupButtons(f.page);
+  f.page.cancelSessionEnd();
+  await f.show();
+  const current = f.page.wtCleanupIntent;
+  assert.ok(current && f.page.wtCleanupOpen);
+  old.cancel();
+  assert.ok(f.page.wtCleanupIntent === current, 'cancel must not clear the later intent');
+  assert.equal(f.page.wtCleanupOpen, true);
+  renderedCleanupButtons(f.page).cancel();
+  assert.equal(f.page.wtCleanupOpen, false);
+  assert.deepEqual(f.effects, []);
+});
+
+test('R04 tapping cancel while the journal is pending cannot retire a live receipt', async () => {
+  const f = await openedEnd();
+  const controls = renderedCleanupButtons(f.page);
+  const owner = f.page.wtCleanupIntent;
+  f.page.wtCleanupBusy = true;
+  controls.cancel();
+  assert.ok(f.page.wtCleanupIntent === owner, 'busy intent must survive');
+  assert.equal(f.page.wtCleanupOpen, true);
+  assert.deepEqual(f.effects, []);
+});
+
+test('R04 a rendered submit remains bound to the original sheet', async () => {
+  const f = await openedEnd();
+  const old = renderedCleanupButtons(f.page);
+  f.page.cancelSessionEnd();
+  await f.show();
+  old.submit();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.effects, []);
+  renderedCleanupButtons(f.page).submit();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.effects.map(item => item.kind), ['close']);
+});
+
+function renderedCleanupSwitches(page) {
+  const start = nativePageSource.indexOf('@Builder worktreeCleanupSheetBuilder');
+  const end = nativePageSource.indexOf('private needsTimeStrings()', start);
+  const pattern = /\.onChange\((\(v: boolean\) => \{[\s\S]*?\})\)\s*\.id\('agents\.worktree_cleanup\.(\w+)'\)/g;
+  const controls = {};
+  for (const [, expression, id] of nativePageSource.slice(start, end).matchAll(pattern)) {
+    controls[id] = new Function('step', 'return (' + stripTypeScriptTypes(expression) + ')').call(page, page.wtCleanupStep);
+  }
+  return controls;
+}
+
+for (const [control, field] of [['remove', 'Remove'], ['delete_branch', 'DeleteBranch'], ['confirm_loss', 'ConfirmedLoss']]) {
+  test('R04 a late ' + control + ' toggle cannot widen a replacement choice', async () => {
+    const f = await openedEnd();
+    f.choose(control !== 'remove', control === 'confirm_loss');
+    const old = renderedCleanupSwitches(f.page)[control];
+    f.page.cancelSessionEnd();
+    await f.show();
+    f.choose(control !== 'remove', control === 'confirm_loss');
+    const property = 'wtCleanup' + field;
+    assert.equal(f.page[property], false);
+    old(true);
+    assert.equal(f.page[property], false);
+    renderedCleanupSwitches(f.page)[control](true);
+    assert.equal(f.page[property], true);
+    assert.deepEqual(f.effects, []);
+  });
+}
+
+test('R02 worktree rev-only and source_instance_id updates invalidate an open confirmation sheet', async () => {
+  for (const [label, fields] of [['wire rev', {rev: 2}], ['source_instance_id', {source_instance_id: 'runtime-b'}]]) {
+    const f = await endFixture('close', {rev: 1, source_instance_id: 'runtime-a'});
+    await f.show();
+    assert.equal(f.page.wtCleanupOpen, true);
+    f.change(fields, true);
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects, [], label + ' must fail closed before close');
+  }
+});
+
+test('R02 worktree retained post-close row (done/offline/closed with pane removed) still completes checkout removal', async () => {
+  for (const ended of [
+    {status: 'done', state: 'offline', pane_id: '', updated_at: '2026-11-11T10:05:00Z', rev: 9, capabilities: {close: false}},
+    {status: 'closed', state: 'idle', pane_id: '', updated_at: '2026-11-11T10:06:00Z', rev: 10, capabilities: {close: false}},
+    {status: 'offline', state: 'offline', pane_id: '', updated_at: '2026-11-11T10:07:00Z', rev: 11, capabilities: {close: false}}
+  ]) {
+    const f = await endFixture('close', {rev: 1, host: 'herdr', source_instance_id: 'inst-1'});
+    await f.show();
+    f.choose(true, true);
+    f.client.refresh = async () => f.change(ended);
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(c => c.kind), ['close', 'remove'], JSON.stringify(ended));
+    assert.deepEqual(f.effects[1].body, {path: '/sample/tree', delete_branch: true, kind: 'herdr'});
+    assert.equal(f.page.wtCleanupOpen, false);
+  }
+});
+
+test('R02 worktree post-close unexpected row mutation (active state, new pane, host, source_instance_id, checkout, title) aborts removal', async () => {
+  for (const [label, mutated] of [
+    ['active state', {status: 'working', state: 'working', pane_id: ''}],
+    ['new pane', {status: 'done', state: 'offline', pane_id: 'herdr:pane-new'}],
+    ['changed host', {status: 'done', state: 'offline', pane_id: '', host: 'orca'}],
+    ['changed source_instance_id', {status: 'done', state: 'offline', pane_id: '', source_instance_id: 'inst-2'}],
+    ['changed checkout', {status: 'done', state: 'offline', pane_id: '', worktree: '/sample/other'}],
+    ['changed branch', {status: 'done', state: 'offline', pane_id: '', branch: 'other'}],
+    ['changed repo_root', {status: 'done', state: 'offline', pane_id: '', repo_root: '/other'}],
+    ['changed title', {status: 'done', state: 'offline', pane_id: '', title: 'Replaced'}]
+  ]) {
+    const f = await endFixture('close', {rev: 1, host: 'herdr', source_instance_id: 'inst-1'});
+    await f.show();
+    f.choose(true);
+    f.client.refresh = async () => f.change(mutated);
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(c => c.kind), ['close'], label + ' must abort worktree removal');
+  }
+  const del = await endFixture('delete', {rev: 1});
+  await del.show();
+  del.choose(true);
+  del.client.refresh = async () => del.change({status: 'done', state: 'offline', pane_id: '', rev: 2});
+  await del.page.submitWorktreeCleanup();
+  assert.deepEqual(del.effects.map(c => c.kind), ['delete'], 'surviving row with changed rev after delete must abort removal');
+});
+
+test('B35 Agents re-pairing retires pending batch archive and Undo even while connected and on the same generation', async () => {
+  const idle = agent('idle', {state: 'idle', status: 'idle'});
+  const {workspace, client, state} = await opened({sessions: [idle]});
+  client.features = ['agent_session_archives'];
+  client.viewerRole = 'full';
+  client.setConversationArchived = () => {};
+
+  const staleConfirm = batchArchivePage(workspace, client, [idle]);
+  staleConfirm.confirmAgentBatchArchive();
+  assert.ok(staleConfirm.dialog);
+  state.pairing = 1;
+  staleConfirm.dialog.secondaryButton.action();
+  await staleConfirm.completion;
+  assert.deepEqual(state.calls.filter(c => c.method === 'POST'), [], 're-pairing before archive submit must block write');
+  assert.equal(staleConfirm.messages.length, 0);
+
+  const livePage = batchArchivePage(workspace, client, [idle]);
+  livePage.confirmAgentBatchArchive();
+  livePage.dialog.secondaryButton.action();
+  await livePage.completion;
+  assert.equal(livePage.messages.length, 1);
+  state.pairing = 2;
+  await livePage.messages[0].undo();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(state.calls.filter(c => c.path.endsWith('/unarchive')), [], 're-pairing before Undo must block unarchive');
+});
+
+test('B35 Agents multi-Hub batch archive preserves accepted receipts, refresh, and Undo for Hub A when Hub B disconnects mid-batch', async t => {
+  const a = clientFixture(), b = clientFixture();
+  a.client.profile.id = 'hub-a';
+  b.client.profile.id = 'hub-b';
+  b.state.scope = 'hub-b:work';
+  const a1 = agent('a1', {state: 'idle', status: 'idle'});
+  const b1 = agent('b1', {state: 'idle', status: 'idle'});
+  const a2 = agent('a2', {state: 'idle', status: 'idle'});
+  a1.group = a2.group = 'hub-a';
+  b1.group = 'hub-b';
+  a.client.sessions = [a1, a2];
+  b.client.sessions = [b1];
+  a.client.viewerRole = b.client.viewerRole = 'full';
+  a.client.features = b.client.features = ['agent_session_archives'];
+  a.client.directoryReady = true;
+  a.client.directorySessions = [a1, b1, a2];
+  a.client.directoryOwners = () => [a.client, b.client];
+  a.client.directoryOwnerFor = row => row.group === 'hub-b' ? b.client : a.client;
+  let aRefreshes = 0, bRefreshes = 0;
+  a.client.refresh = async () => { aRefreshes++; };
+  b.client.refresh = async () => { bRefreshes++; };
+  a.client.setConversationArchived = () => {};
+  b.client.setConversationArchived = () => {};
+
+  const enteredB = Promise.withResolvers(), hangB = Promise.withResolvers();
+  t.after(() => hangB.resolve());
+  b.state.request = async call => {
+    if (call.path.endsWith('/b1/archive')) {
+      enteredB.resolve();
+      await hangB.promise;
+      return {ok: true};
+    }
+  };
+
+  const workspace = createAgentWorkspace();
+  await workspace.open(a.client);
+  const page = batchArchivePage(workspace, a.client, [a1, b1, a2]);
+  page.confirmAgentBatchArchive();
+  assert.ok(page.dialog);
+  page.dialog.secondaryButton.action();
+  await waitForRequest(enteredB.promise, page.completion);
+  assert.equal(page.batchBusy, true, 'batchBusy must stay true while batch archive is running');
+
+  // Hub B disconnects mid-batch while its archive call is hanging.
+  b.client.connected = false;
+  workspace.update(a.client);
+  await page.completion;
+  assert.equal(page.batchBusy, false, 'batchBusy must clear in finally');
+  assert.equal(workspace.busy, false, 'workspace.busy must release cleanly');
+  assert.equal(aRefreshes, 1, 'unaffected Hub A must refresh');
+  assert.equal(bRefreshes, 0, 'disconnected Hub B must not refresh');
+  assert.equal(page.messages.length, 1, 'Hub A accepted rows must still present Undo toast');
+  assert.equal(typeof page.messages[0].undo, 'function');
+  assert.match(String(page.messages[0].count), /^2 · /);
+
+  const postPaths = owner => owner.state.calls.filter(c => c.method === 'POST').map(c => c.path);
+  assert.deepEqual(postPaths(a), ['/api/v1/sessions/m1/a1/archive', '/api/v1/sessions/m1/a2/archive']);
+
+  // Undo restores Hub A's accepted rows and sends nothing to dead Hub B.
+  await page.messages[0].undo();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(postPaths(a), [
+    '/api/v1/sessions/m1/a1/archive', '/api/v1/sessions/m1/a2/archive',
+    '/api/v1/sessions/m1/a1/unarchive', '/api/v1/sessions/m1/a2/unarchive'
+  ]);
+  assert.deepEqual(postPaths(b), ['/api/v1/sessions/m1/b1/archive']);
+});
+
+test('B35 Agents live Hub roster overrides stale projectRows during archive admission', async () => {
+  const idle = agent('proj-1', {state: 'idle', status: 'idle'});
+  const {workspace, client, state} = await opened({sessions: [idle]});
+  client.features = ['agent_session_archives'];
+  client.viewerRole = 'full';
+  // Simulate cached projectRows still showing idle after live client.sessions switched to working.
+  workspace.projectRows = [idle];
+  const page = batchArchivePage(workspace, client, [idle]);
+  page.confirmAgentBatchArchive();
+  assert.ok(page.dialog);
+  client.sessions = [agent('proj-1', {state: 'working', status: 'working'})];
+  page.dialog.secondaryButton.action();
+  await page.completion;
+  assert.deepEqual(state.calls.filter(c => c.method === 'POST'), [], 'cached projectRows must not hide live active work');
+  assert.equal(page.messages.length, 0);
+});
+
+test('R02 worktree force confirmation displays complete fresh dirty and unmerged loss preview', async () => {
+  const f = await endFixture();
+  f.tree.main_branch = 'release';
+  await f.show();
+  assert.equal(f.page.wtCleanupOpen, true);
+  f.choose(true, true);
+  f.after = async kind => {
+    if (kind === 'remove') {
+      f.after = undefined;
+      f.tree.dirty = 3;
+      f.tree.unmerged = 2;
+      throw Error('worktree_dirty');
+    }
+  };
+  await f.page.submitWorktreeCleanup();
+  assert.equal(f.dialogs.length, 1);
+  assert.ok(f.page.wtCleanupForce, 'wtCleanupForce must be active while force dialog is open');
+  const msg = f.dialogs[0].message;
+  assert.match(msg, /worktree_dirty_warning:3/, 'force dialog must include fresh dirty file count');
+  assert.match(msg, /worktree_unmerged_warning:2:release/, 'force dialog must include fresh unmerged commit count and branch');
+  assert.match(nativePageSource, /@Local private wtCleanupForce: AgentWorktreeStatus \| undefined = undefined;/);
+  assert.match(nativePageSource, /\.enabled\(!this\.wtCleanupBusy && !this\.wtCleanupForce/);
+});
+
+test('R02 worktree negative removal receipts fail closed via real acknowledgement predicate', async () => {
+  for (const bad of [{removed: false, branch_deleted: false}, {}, {removed: 'true'}]) {
+    const f = await openedEnd();
+    f.choose(true, true);
+    f.reply = kind => kind === 'remove' ? bad : {ok: true};
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(c => c.kind), ['close', 'remove'], JSON.stringify(bad));
+    assert.equal(f.page.wtCleanupOpen, true, 'negative removal receipt must not silently close sheet');
+    assert.equal(f.page.wtCleanupError, 'result_unknown', 'negative removal receipt must surface result_unknown');
+  }
+});
+
+test('R02 worktree checkout mutation during async journal admission aborts removal via post-journal prepare hook', async () => {
+  const f = await openedEnd();
+  f.choose(true, true);
+  f.client.repo().mutations = {active: true};
+  f.journalBegin = async kind => {
+    if (kind === 'remove') f.tree.branch = 'persona/hijacked';
+  };
+  await f.page.submitWorktreeCleanup();
+  assert.deepEqual(f.effects.map(c => c.kind), ['close'], 'checkout change during journal admission must block /remove');
+  assert.equal(f.page.wtCleanupOpen, false, 'stale intent must retire cleanly');
+});
+
+test('R02 worktree occupied-only quick close followed by plain refusal still cleans up intent on sheet dismissal', async () => {
+  const f = await endFixture('close', {worktree: '', cwd: ''});
+  f.tree.ours = false; f.tree.worktree = false; f.tree.path = '';
+  let calls = 0;
+  f.after = async kind => {
+    if (kind === 'close') {
+      calls++;
+      if (calls === 1) {
+        throw Object.assign(Error('agent_busy'), {status: 409, code: 'agent_busy', reason: 'terminal_changed',
+          userMessage: 'Occupied terminal', occupant: 'shell', close_token: 'tok-1'});
+      }
+      throw Object.assign(Error('agent_busy'), {status: 409, code: 'agent_busy', reason: 'terminal_changed',
+        userMessage: 'Plain refusal without token'});
+    }
+  };
+  await f.show();
+  assert.equal(f.dialogs.length, 1);
+  f.dialogs[0].secondaryButton.action();
+  await f.completion;
+  assert.equal(f.page.wtCleanupOpen, true);
+  assert.equal(f.page.wtCleanupStatus, undefined);
+  assert.ok(f.page.wtCleanupOccupiedOffer);
+
+  await f.page.submitWorktreeCleanup(f.page.wtCleanupOccupiedOffer);
+  assert.equal(f.page.wtCleanupOccupiedOffer, undefined);
+  assert.equal(f.page.wtCleanupStatus, undefined);
+  assert.ok(f.page.wtCleanupError);
+  assert.ok(f.page.wtCleanupIntent);
+
+  // Simulate bindSheet onDisappear after user dismisses the plain-refusal sheet.
+  const onDisappearMatch = nativePageSource.match(/bindSheet\(\$\$this\.wtCleanupOpen[\s\S]*?onDisappear:\s*\(\)\s*=>\s*\{([\s\S]*?)\}/);
+  assert.ok(onDisappearMatch, 'wtCleanupOpen bindSheet onDisappear handler must exist');
+  const onDisappear = new Function(onDisappearMatch[1]).bind(f.page);
+  f.page.wtCleanupOpen = false;
+  onDisappear();
+  assert.equal(f.page.wtCleanupIntent, undefined, 'dismissing plain-refusal sheet must release wtCleanupIntent');
+  assert.equal(f.page.wtCleanupError, '');
+});
+
+test('R02 worktree starting: true mutation alone invalidates pre-close and post-close cleanup guards', async () => {
+  // Pre-close: toggling starting: true alone invalidates the open sheet.
+  const pre = await endFixture('close', {rev: 1, starting: false});
+  await pre.show();
+  assert.equal(pre.page.wtCleanupOpen, true);
+  pre.change({starting: true}, true);
+  await pre.page.submitWorktreeCleanup();
+  assert.deepEqual(pre.effects, [], 'starting: true mutation alone must fail closed before close');
+
+  // Post-close: surviving row that flips starting: true alone aborts worktree removal.
+  const post = await endFixture('close', {rev: 1, starting: false});
+  await post.show();
+  post.choose(true, true);
+  post.client.refresh = async () => post.change({starting: true});
+  await post.page.submitWorktreeCleanup();
+  assert.deepEqual(post.effects.map(c => c.kind), ['close'], 'post-close starting: true mutation alone must abort removal');
+});
+
+test('R02 worktree missing directory row after close still validates root and foreign owner.sessions against live replacements', async () => {
+  for (const [label, fields] of [
+    ['root replacement rev bump', {rev: 2}],
+    ['root replacement source_instance_id', {source_instance_id: 'inst-2'}],
+    ['root replacement starting: true', {starting: true}]
+  ]) {
+    const f = await endFixture('close', {rev: 1, host: 'herdr', source_instance_id: 'inst-1', starting: false});
+    f.client.profile.id = 'hub-a';
+    f.row.group = 'hub-a';
+    f.client.directoryReady = true;
+    f.client.directorySessions = [f.row];
+    f.client.sessions = [f.row.copy('', f.row.state)];
+    f.client.directoryOwners = () => [f.client];
+    f.client.directoryOwnerFor = () => f.client;
+    await f.workspace.open(f.client);
+    await f.show();
+    assert.equal(f.page.wtCleanupOpen, true);
+    f.choose(true, true);
+    f.client.refresh = async () => {
+      // Directory drops the closed row while root.sessions already holds a live replacement.
+      f.client.directorySessions = [];
+      f.client.sessions = [agent('same', {
+        state: 'idle', status: 'idle', worktree: '/sample/tree', cwd: '/sample/tree', title: 'Before',
+        rev: 1, host: 'herdr', source_instance_id: 'inst-1', starting: false, ...fields
+      })];
+      f.workspace.update(f.client);
+    };
+    await f.page.submitWorktreeCleanup();
+    assert.deepEqual(f.effects.map(c => c.kind), ['close'], label + ' must block worktree removal when directory row is missing');
+  }
+
+  // Foreign Hub: missing directory row after close with live replacement in foreign owner.sessions also blocks removal.
+  const root = clientFixture();
+  root.client.profile.id = 'hub-root';
+  const foreign = await endFixture('close', {rev: 1, host: 'herdr', source_instance_id: 'inst-1', starting: false});
+  foreign.client.profile.id = 'hub-foreign';
+  foreign.state.scope = 'hub-foreign:work';
+  foreign.row.group = 'hub-foreign';
+  root.client.directoryReady = true;
+  root.client.directorySessions = [foreign.row];
+  foreign.client.sessions = [foreign.row.copy('', foreign.row.state)];
+  root.client.directoryOwners = () => [root.client, foreign.client];
+  root.client.directoryOwnerFor = row => row.group === 'hub-foreign' ? foreign.client : root.client;
+  foreign.page.model = root.client;
+  await foreign.workspace.open(root.client);
+  await foreign.show();
+  foreign.choose(true, true);
+  foreign.client.refresh = async () => {
+    root.client.directorySessions = [];
+    foreign.client.sessions = [agent('same', {
+      state: 'idle', status: 'idle', worktree: '/sample/tree', cwd: '/sample/tree', title: 'Before',
+      rev: 2, host: 'herdr', source_instance_id: 'inst-1', starting: true
+    })];
+    foreign.workspace.update(root.client);
+  };
+  await foreign.page.submitWorktreeCleanup();
+  assert.deepEqual(foreign.effects.map(c => c.kind), ['close'], 'foreign replacement in owner.sessions must block removal');
+
+  // Control: root-owned missing directory row with expected post-close row in root.sessions STILL completes removal.
+  const ok = await endFixture('close', {rev: 1, host: 'herdr', source_instance_id: 'inst-1', starting: false});
+  ok.client.profile.id = 'hub-a';
+  ok.row.group = 'hub-a';
+  ok.client.directoryReady = true;
+  ok.client.directorySessions = [ok.row];
+  ok.client.sessions = [ok.row.copy('', ok.row.state)];
+  ok.client.directoryOwners = () => [ok.client];
+  ok.client.directoryOwnerFor = () => ok.client;
+  await ok.workspace.open(ok.client);
+  await ok.show();
+  ok.choose(true, true);
+  ok.client.refresh = async () => {
+    ok.client.directorySessions = [];
+    ok.client.sessions = [agent('same', {
+      state: 'offline', status: 'done', pane_id: '', worktree: '/sample/tree', cwd: '/sample/tree', title: 'Before',
+      rev: 2, host: 'herdr', source_instance_id: 'inst-1', starting: false
+    })];
+    ok.workspace.update(ok.client);
+  };
+  await ok.page.submitWorktreeCleanup();
+  assert.deepEqual(ok.effects.map(c => c.kind), ['close', 'remove'], 'expected post-close row in root.sessions must allow removal');
+});
+
+test('R02/B35/B48 seeded concurrency model: interleaved archive, undo, close/cleanup, pin/mute, reconnect, re-pair, and row mutations preserve invariants', async () => {
+  const totals = { archive: 0, unarchive: 0, close: 0, remove: 0, pins: 0 };
+  for (let seed = 1; seed <= 32; seed++) {
+    let prng = (seed * 0x45d9f3b) >>> 0;
+    const nextInt = (bound) => {
+      prng = (Math.imul(prng, 1664525) + 1013904223) >>> 0;
+      return prng % bound;
+    };
+    let rev = 1;
+    const baseRow = (extra = {}) => agent('s1', {
+      state: 'idle', status: 'idle', rev, worktree: '/sample/tree', cwd: '/sample/tree',
+      host: 'herdr', source_instance_id: 'inst-1', starting: false, ...extra
+    });
+    const {workspace, client, state, repo} = await opened({sessions: [baseRow()]});
+    state.pairing = 1;
+    client.features = ['agent_session_archives'];
+    client.viewerRole = 'full';
+    client.setConversationArchived = () => {};
+
+    const tree = {worktree: true, ours: true, path: '/sample/tree', root: '/sample', branch: 'persona/one',
+      main_branch: 'main', checkouts: '/sample', dirty: 0, unmerged: 0};
+    const page = new AgentNativeActions();
+    const dialogs = [];
+    Object.assign(page, {active: true, model: client, workspace,
+      getUIContext: () => ({showAlertDialog: d => dialogs.push(d)})});
+
+    const dispatched = [];
+    const pendingResolvers = [];
+    const intentCapture = new WeakMap();
+    let archiveCapture = null;
+    let undoCapture = null;
+    let pinCapture = null;
+    let draining = false;
+
+    client.refresh = async () => {
+      // Simulate realistic post-close retained row (done/offline with pane removed) when closing.
+      if (page.wtCleanupIntent && page.wtCleanupBusy) {
+        client.sessions = [baseRow({ state: 'offline', status: 'done', pane_id: '', rev: ++rev })];
+        workspace.update(client);
+      }
+    };
+
+    repo.call = async (path, method = 'GET', body = {}, op = '', admit, completedAsAck, acknowledged, _e, _m, _h, _t, prepare) => {
+      const kind = path.endsWith('/status') ? 'status' : path.endsWith('/remove') ? 'remove'
+        : path.endsWith('/archive') ? 'archive' : path.endsWith('/unarchive') ? 'unarchive'
+        : path.endsWith('/close') ? 'close' : path.endsWith('/pins') ? 'pins' : 'other';
+      if (!draining && nextInt(4) === 0) {
+        const gate = Promise.withResolvers();
+        pendingResolvers.push(gate.resolve);
+        await gate.promise;
+      }
+      if (prepare && !(await prepare('op'))) throw Error('request_updated');
+      if (admit && !admit()) throw Error('request_updated');
+      if (kind === 'status') return clone(tree);
+      if (kind === 'pins' && method === 'GET') return clone(state.prefs.pins);
+      if (method !== 'GET') {
+        const captured = kind === 'archive' ? archiveCapture
+          : kind === 'unarchive' ? undoCapture
+          : (kind === 'close' || kind === 'remove') ? intentCapture.get(page.wtCleanupIntent)
+          : kind === 'pins' ? pinCapture
+          : null;
+        dispatched.push({
+          kind, path, generation: state.generation, pairing: state.pairing,
+          capturedGen: captured?.gen, capturedPairing: captured?.pairing,
+          role: client.viewerRole, connected: client.connected,
+          rowState: client.sessions[0]?.state || ''
+        });
+        if (Object.hasOwn(totals, kind)) totals[kind]++;
+      }
+      const reply = kind === 'remove' ? {removed: true, branch_deleted: false} : {ok: true};
+      if (acknowledged && !acknowledged(reply)) throw Error('result_unknown');
+      return reply;
+    };
+
+    const inflight = [];
+    let lastUndo = null;
+    for (let step = 0; step < 24; step++) {
+      // Ensure a clean idle row exists once no close/cleanup flow owns the ended row.
+      if (!page.wtCleanupIntent && !page.wtCleanupBusy && (!client.sessions.length || client.sessions[0].state === 'offline')) {
+        client.viewerRole = 'full';
+        client.sessions = [baseRow({ rev: ++rev })];
+        workspace.update(client);
+      }
+      const action = page.wtCleanupOpen && !page.wtCleanupBusy && nextInt(2) === 0 ? 3 : nextInt(9);
+      if (action === 0) {
+        const snap = { gen: state.generation, pairing: state.pairing };
+        const batch = workspace.prepareArchiveBatch(client.sessions);
+        if (batch.count) {
+          if (!workspace.busy) archiveCapture = snap;
+          inflight.push(batch.run().then(r => { if (r.undo) lastUndo = { undo: r.undo, snap }; }));
+        }
+      } else if (action === 1 && lastUndo) {
+        const u = lastUndo;
+        lastUndo = null;
+        if (!workspace.busy) undoCapture = u.snap;
+        inflight.push(u.undo.run().catch(() => {}));
+      } else if (action === 2 && !page.wtCleanupOpen && !page.wtCleanupBusy && !workspace.busy) {
+        const snap = { gen: state.generation, pairing: state.pairing };
+        const opening = page.beginSessionEndWithWorktreeCheck(client.sessions[0], 'close').catch(() => {});
+        if (page.wtCleanupIntent && !intentCapture.has(page.wtCleanupIntent)) {
+          intentCapture.set(page.wtCleanupIntent, snap);
+        }
+        inflight.push(opening);
+        await new Promise(resolve => setImmediate(resolve));
+      } else if (action === 3 && page.wtCleanupOpen && !page.wtCleanupBusy) {
+        page.wtCleanupRemove = nextInt(3) !== 0;
+        inflight.push(page.submitWorktreeCleanup(page.wtCleanupOccupiedOffer, page.wtCleanupStep).catch(() => {}));
+        await new Promise(resolve => setImmediate(resolve));
+      } else if (action === 4 && !workspace.busy) {
+        pinCapture = { gen: state.generation, pairing: state.pairing };
+        inflight.push(workspace.togglePin(client.sessions[0]).catch(() => {}));
+      } else if (action === 5) {
+        state.generation++;
+        workspace.update(client);
+      } else if (action === 6) {
+        state.pairing++;
+        workspace.update(client);
+      } else if (action === 7) {
+        client.viewerRole = nextInt(3) === 0 ? 'answer_only' : 'full';
+        const active = nextInt(3) === 0;
+        client.sessions = [baseRow({
+          state: active ? 'working' : 'idle',
+          status: active ? 'working' : 'idle',
+          rev: ++rev
+        })];
+        workspace.update(client);
+      } else {
+        while (pendingResolvers.length) pendingResolvers.shift()();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    }
+    draining = true;
+    while (pendingResolvers.length) pendingResolvers.shift()();
+    await Promise.allSettled(inflight);
+    assert.equal(workspace.busy, false, `seed=${seed} workspace.busy must never wedge`);
+    for (const w of dispatched) {
+      assert.equal(w.connected, true, `seed=${seed} never dispatch while disconnected (${w.kind})`);
+      assert.equal(w.generation, w.capturedGen, `seed=${seed} ${w.kind} must match captured generation`);
+      assert.equal(w.pairing, w.capturedPairing, `seed=${seed} ${w.kind} must match captured pairingRevision`);
+      if (['archive', 'unarchive', 'close', 'remove'].includes(w.kind)) {
+        assert.equal(w.role, 'full', `seed=${seed} destructive ${w.kind} requires full viewerRole`);
+      }
+      if (w.kind === 'archive') {
+        assert.ok(['idle', 'offline'].includes(w.rowState), `seed=${seed} archive must never target active/working session (got ${w.rowState})`);
+      }
+    }
+  }
+  assert.ok(totals.archive >= 5, `expected >= 5 dispatched archives, got ${totals.archive}`);
+  assert.ok(totals.unarchive >= 3, `expected >= 3 dispatched unarchives, got ${totals.unarchive}`);
+  assert.ok(totals.close >= 5, `expected >= 5 dispatched closes, got ${totals.close}`);
+  assert.ok(totals.remove >= 3, `expected >= 3 dispatched removes, got ${totals.remove}`);
 });

@@ -102,7 +102,7 @@ func TestHistoryDeferChatsPreservesCursorAndSelection(t *testing.T) {
 			}
 
 			// requeue_deferred while still listed releases gap-room, NOT tc.chatID.
-			if _, err := ht.driver.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
+			if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
 				t.Fatal(err)
 			}
 			if st := ht.state(tc.chatID); st.State != history.HistoryDeferred || st.DeferredReason != historyConfigDeferredReason {
@@ -134,7 +134,7 @@ func TestHistoryDeferChatsPreservesCursorAndSelection(t *testing.T) {
 			// Remove from defer_chats and requeue: tc.chatID resumes from exact preservedCursor and finishes cleanly.
 			ht.cfg.Sources[0].DeferChats = nil
 			queriesBefore := len(src.queries)
-			if _, err := ht.driver.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
+			if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
 				t.Fatal(err)
 			}
 			ht.run()
@@ -279,7 +279,7 @@ func TestHistoryZeroYieldDeferredCircuitBreaker(t *testing.T) {
 		}
 		return history.HistoryPage{Messages: historyConv("deep", 2, recentStart(2, time.Minute), time.Minute)}, nil, true
 	}
-	if _, err := ht.driver.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
+	if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
 		t.Fatal(err)
 	}
 	ht.run()

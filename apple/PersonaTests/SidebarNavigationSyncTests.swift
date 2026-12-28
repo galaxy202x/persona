@@ -532,6 +532,1170 @@ import Testing
         #expect(!visible.contains(personal))
     }
 
+    private static func healthPlace() throws -> ExtensionUIPlace {
+        try JSON.decoder.decode(
+            ExtensionUIPlace.self,
+            from: Data(#"{"id":"home","title":"Health","placement":"nav_page","extension":"health"}"#.utf8)
+        )
+    }
+
+    @Test func healthExtensionInstalledUsesInstalledExtensionVisibilityDefaults() throws {
+        let healthHome = try Self.healthPlace()
+        let installed = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        let health = try #require(installed.first { $0.id == SidebarNavigationCatalog.health })
+        #expect(health.isExtension)
+        #expect(health.defaultVisible)
+        #expect(installed.filter {
+            $0.id == SidebarNavigationCatalog.health || $0.id == SidebarNavigationCatalog.healthExtensionHome
+        }.count == 1)
+
+        let webEnabled = Set([
+            "home", "inbox", "todos", "tasks", "personal-todos", "kb", "machines", "routines", "settings",
+        ].map { NavigationPageID(rawValue: $0) })
+        #expect(SidebarNavigationCatalog.visiblePages(installed, using: NavigationArrangement()).contains {
+            $0.id == SidebarNavigationCatalog.health
+        })
+        // Web toggles Health into the sidebar by writing pages.shown only; sidebar_enabled does not contain health.
+        let webShown = NavigationArrangement(shown: [SidebarNavigationCatalog.healthExtensionHome])
+        #expect(SidebarNavigationCatalog.visiblePages(
+            installed, using: webShown, sidebarEnabled: webEnabled
+        ).contains { $0.id == SidebarNavigationCatalog.health })
+
+        let defaultEditor = SidebarNavigationCatalog.EditorPages(
+            installed, arrangement: NavigationArrangement(), omitted: [], enabled: webEnabled
+        )
+        #expect(defaultEditor.pages.contains { $0.id == SidebarNavigationCatalog.health })
+        #expect(!defaultEditor.hidden.contains { $0.id == SidebarNavigationCatalog.health })
+
+        let omittedP = SidebarNavigationCatalog.EditorPages(
+            installed, arrangement: NavigationArrangement(),
+            omitted: [SidebarNavigationCatalog.healthExtensionHome], enabled: webEnabled
+        )
+        #expect(omittedP.hidden.contains { $0.id == SidebarNavigationCatalog.health })
+
+        let omittedHealth = SidebarNavigationCatalog.EditorPages(
+            installed, arrangement: NavigationArrangement(),
+            omitted: [SidebarNavigationCatalog.health], enabled: webEnabled
+        )
+        #expect(omittedHealth.hidden.contains { $0.id == SidebarNavigationCatalog.health })
+
+        let explicitlyShown = SidebarNavigationCatalog.EditorPages(
+            installed, arrangement: webShown,
+            omitted: [SidebarNavigationCatalog.health], enabled: webEnabled
+        )
+        #expect(explicitlyShown.pages.contains { $0.id == SidebarNavigationCatalog.health })
+    }
+
+    @Test func healthWithoutExtensionStaysHiddenUntilEnabled() throws {
+        let legacy = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: []
+        )
+        let health = try #require(legacy.first { $0.id == SidebarNavigationCatalog.health })
+        #expect(!health.isExtension)
+        #expect(!health.defaultVisible)
+        #expect(!SidebarNavigationCatalog.visiblePages(legacy, using: NavigationArrangement()).contains {
+            $0.id == SidebarNavigationCatalog.health
+        })
+        #expect(SidebarNavigationCatalog.visiblePages(
+            legacy, using: NavigationArrangement(), sidebarEnabled: [SidebarNavigationCatalog.health]
+        ).contains { $0.id == SidebarNavigationCatalog.health })
+        let editor = SidebarNavigationCatalog.EditorPages(
+            legacy, arrangement: NavigationArrangement(), omitted: [], enabled: []
+        )
+        #expect(editor.hidden.contains { $0.id == SidebarNavigationCatalog.health })
+        #expect(!editor.pages.contains { $0.id == SidebarNavigationCatalog.health })
+    }
+
+    @Test func healthExtensionRespectsWebHiddenAndOmittedPlacements() throws {
+        let healthHome = try Self.healthPlace()
+        let installed = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+
+        let hiddenP = NavigationArrangement(hidden: [healthHomeID])
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            installed, using: hiddenP, sidebarEnabled: [health]
+        ).contains { $0.id == health })
+
+        let omittedP: Set<NavigationPageID> = [healthHomeID]
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            installed, using: NavigationArrangement(shown: [health]),
+            sidebarOmitted: omittedP, sidebarEnabled: [health]
+        ).contains { $0.id == health })
+
+        let omittedHealth: Set<NavigationPageID> = [health]
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            installed, using: NavigationArrangement(),
+            sidebarOmitted: omittedHealth, sidebarEnabled: [health]
+        ).contains { $0.id == health })
+        #expect(SidebarNavigationCatalog.visiblePages(
+            installed, using: NavigationArrangement(shown: [healthHomeID]),
+            sidebarOmitted: omittedHealth
+        ).contains { $0.id == health })
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            installed, using: NavigationArrangement(shown: [health], hidden: [healthHomeID])
+        ).contains { $0.id == health })
+    }
+
+    @Test func uninstallingHealthExtensionReturnsToLegacyDefaultHidden() throws {
+        let healthHome = try Self.healthPlace()
+        let installed = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        #expect(SidebarNavigationCatalog.visiblePages(installed, using: NavigationArrangement()).contains {
+            $0.id == SidebarNavigationCatalog.health
+        })
+        let legacy = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: []
+        )
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            legacy, using: NavigationArrangement(shown: [SidebarNavigationCatalog.healthExtensionHome])
+        ).contains { $0.id == SidebarNavigationCatalog.health })
+    }
+
+    @Test func healthExtensionDefaultVisibleAcrossControllerWebShownAndMore() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let state = HealthHubState(
+            shown: [],
+            enabled: ["home", "inbox", "todos", "tasks", "personal-todos", "kb", "machines", "routines", "settings"]
+        )
+        let hub = FakeHub()
+        state.install(on: hub)
+        let controller = SidebarNavigationController()
+        controller.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+        #expect(!controller.snapshot.sidebarEnabled.contains(health))
+
+        let catalog = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: true, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        func visibleHealth() -> Bool {
+            SidebarNavigationCatalog.visiblePages(
+                catalog,
+                using: controller.confirmedArrangement,
+                sidebarOmitted: controller.snapshot.sidebarOmitted,
+                sidebarEnabled: controller.effectiveSidebarEnabled(features: features)
+            ).contains { $0.id == health }
+        }
+        // Installed Health extension is visible even when pages.shown is empty and sidebar_enabled lacks health.
+        #expect(visibleHealth())
+
+        // Web writes only pages.shown: ["p:health/home"] when toggling Health into the sidebar.
+        state.shown = [healthHomeID.rawValue]
+        await controller.refresh()?.value
+        #expect(visibleHealth())
+
+        let card = MorePage.Card(
+            id: health.rawValue, title: "Health", symbol: Theme.Icon.health,
+            color: Theme.Hue.pink, target: .route(.health)
+        )
+        let more = MorePage.visibleCards(
+            main: [card], away: [],
+            omitting: controller.snapshot.sidebarOmitted,
+            enabling: controller.effectiveSidebarEnabled(features: features),
+            healthExtensionBacked: true,
+            arrangement: controller.confirmedArrangement
+        )
+        #expect(more.main.map(\.id) == [health.rawValue])
+    }
+
+    @Test func healthExtensionHidePersistsAsOmissionAndRestoresOnReenable() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let state = HealthHubState(shown: [healthHomeID.rawValue], enabled: ["inbox"])
+        let hub = FakeHub()
+        state.install(on: hub)
+        let controller = SidebarNavigationController()
+        controller.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        let catalog = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        func visibleHealth(_ target: SidebarNavigationController) -> Bool {
+            SidebarNavigationCatalog.visiblePages(
+                catalog,
+                using: target.confirmedArrangement,
+                sidebarOmitted: target.snapshot.sidebarOmitted,
+                sidebarEnabled: target.effectiveSidebarEnabled(features: features)
+            ).contains { $0.id == health }
+        }
+        #expect(visibleHealth(controller))
+
+        await controller.setPageVisible(
+            health, visible: false, features: features, extensionPages: [healthHome]
+        )?.value
+        var patches = hub.sent("PATCH", Self.path)
+        #expect(patches.count == 1)
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[0].body))
+            == ["op": "omit_page", "page": healthHomeID.rawValue])
+        #expect(controller.snapshot.sidebarOmitted == [healthHomeID])
+        #expect(!visibleHealth(controller))
+
+        // A fresh controller bound to the same hub state stays hidden after restart.
+        let restarted = SidebarNavigationController()
+        restarted.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: true)
+        await restarted.refresh()?.value
+        #expect(restarted.snapshot.sidebarOmitted == [healthHomeID])
+        #expect(!visibleHealth(restarted))
+
+        await restarted.setPageVisible(
+            health, visible: true, features: features, extensionPages: [healthHome]
+        )?.value
+        patches = hub.sent("PATCH", Self.path)
+        #expect(patches.count == 2)
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[1].body))
+            == ["op": "restore_page", "page": healthHomeID.rawValue])
+        #expect(restarted.snapshot.sidebarOmitted.isEmpty)
+        #expect(visibleHealth(restarted))
+    }
+
+    @Test func healthExtensionHideClearsLegacyEnabledAndStaysHiddenAfterRestart() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let state = HealthHubState(enabled: [health.rawValue, "inbox"])
+        let hub = FakeHub()
+        state.install(on: hub)
+        let controller = SidebarNavigationController()
+        controller.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        let catalog = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        func visibleHealth(_ target: SidebarNavigationController) -> Bool {
+            SidebarNavigationCatalog.visiblePages(
+                catalog,
+                using: target.confirmedArrangement,
+                sidebarOmitted: target.snapshot.sidebarOmitted,
+                sidebarEnabled: target.effectiveSidebarEnabled(features: features)
+            ).contains { $0.id == health }
+        }
+        #expect(visibleHealth(controller))
+
+        await controller.setPageVisible(
+            health, visible: false, features: features, extensionPages: [healthHome]
+        )?.value
+        let patches = hub.sent("PATCH", Self.path)
+        #expect(patches.count == 2)
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[0].body))
+            == ["op": "omit_page", "page": healthHomeID.rawValue])
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[1].body))
+            == ["op": "disable_page", "page": health.rawValue])
+        #expect(controller.snapshot.sidebarOmitted == [healthHomeID])
+        #expect(!controller.snapshot.sidebarEnabled.contains(health))
+        #expect(!visibleHealth(controller))
+
+        let restarted = SidebarNavigationController()
+        restarted.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: true)
+        await restarted.refresh()?.value
+        #expect(restarted.snapshot.sidebarOmitted == [healthHomeID])
+        #expect(!restarted.snapshot.sidebarEnabled.contains(health))
+        #expect(!visibleHealth(restarted))
+    }
+
+    @Test func healthExtensionRestoreClearsLegacyAndExtensionOmissions() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let state = HealthHubState(
+            omitted: [health.rawValue, healthHomeID.rawValue],
+            enabled: ["inbox"]
+        )
+        let hub = FakeHub()
+        state.install(on: hub)
+        let controller = SidebarNavigationController()
+        controller.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        let catalog = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        func visibleHealth(_ target: SidebarNavigationController) -> Bool {
+            SidebarNavigationCatalog.visiblePages(
+                catalog,
+                using: target.confirmedArrangement,
+                sidebarOmitted: target.snapshot.sidebarOmitted,
+                sidebarEnabled: target.effectiveSidebarEnabled(features: features)
+            ).contains { $0.id == health }
+        }
+        #expect(!visibleHealth(controller))
+
+        await controller.setPageVisible(
+            health, visible: true, features: features, extensionPages: [healthHome]
+        )?.value
+        let patches = hub.sent("PATCH", Self.path)
+        #expect(patches.count == 2)
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[0].body))
+            == ["op": "restore_page", "page": healthHomeID.rawValue])
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[1].body))
+            == ["op": "restore_page", "page": health.rawValue])
+        #expect(controller.snapshot.sidebarOmitted.isEmpty)
+        #expect(visibleHealth(controller))
+    }
+
+    @Test func healthExtensionResetReturnsInstalledDefaultVisibleAndLegacyDefaultHidden() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let state = HealthHubState(
+            shown: [],
+            omitted: [healthHomeID.rawValue],
+            enabled: [health.rawValue, "inbox"]
+        )
+        let hub = FakeHub()
+        state.install(on: hub)
+        let controller = SidebarNavigationController()
+        controller.bind(group: "", linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        let installed = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        let legacy = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: []
+        )
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            installed, using: controller.confirmedArrangement,
+            sidebarOmitted: controller.snapshot.sidebarOmitted,
+            sidebarEnabled: controller.effectiveSidebarEnabled(features: features)
+        ).contains { $0.id == health })
+
+        await controller.resetSidebarVisibility(features: features)?.value
+        let put = try #require(hub.sent("PUT", Self.path).last)
+        let putBody = try #require(put.body)
+        let body = try #require(JSONSerialization.jsonObject(with: putBody) as? [String: Any])
+        #expect(Set(body.keys) == ["sidebar_enabled", "sidebar_omitted"])
+        #expect(body["sidebar_enabled"] as? [String] == [])
+        #expect(body["sidebar_omitted"] as? [String] == [])
+        #expect(controller.snapshot.sidebarEnabled.isEmpty)
+        #expect(controller.snapshot.sidebarOmitted.isEmpty)
+        #expect(SidebarNavigationCatalog.visiblePages(
+            installed, using: controller.confirmedArrangement,
+            sidebarOmitted: controller.snapshot.sidebarOmitted,
+            sidebarEnabled: controller.snapshot.sidebarEnabled
+        ).contains { $0.id == health })
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            legacy, using: controller.confirmedArrangement,
+            sidebarOmitted: controller.snapshot.sidebarOmitted,
+            sidebarEnabled: controller.snapshot.sidebarEnabled
+        ).contains { $0.id == health })
+    }
+
+    @Test func healthExtensionCatalogUsesExtensionKeyAndResolvesPinsBothWays() throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let installed = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        let item = try #require(installed.first { $0.id == health })
+        #expect(SidebarNavigationCatalog.arrangementKey(for: item) == healthHomeID)
+        #expect(SidebarNavigationCatalog.visibility(of: item, in: NavigationArrangement(hidden: [healthHomeID])) == .hidden)
+        #expect(SidebarNavigationCatalog.visibility(of: item, in: NavigationArrangement(shown: [healthHomeID])) == .shown)
+        #expect(SidebarNavigationCatalog.resolve(health, in: installed)?.id == health)
+        #expect(SidebarNavigationCatalog.resolve(healthHomeID, in: installed)?.id == health)
+
+        let extensionOnly = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: false, extensionPages: [healthHome]
+        )
+        #expect(extensionOnly.contains { $0.id == healthHomeID })
+        #expect(SidebarNavigationCatalog.resolve(health, in: extensionOnly)?.id == healthHomeID)
+
+        let omittedPEditor = SidebarNavigationCatalog.EditorPages(
+            installed, arrangement: NavigationArrangement(), omitted: [healthHomeID], enabled: []
+        )
+        #expect(omittedPEditor.hidden.filter { $0.id == health }.count == 1)
+        #expect(omittedPEditor.pages.filter { $0.id == health }.isEmpty)
+
+        let card = MorePage.Card(
+            id: health.rawValue, title: "Health", symbol: Theme.Icon.health,
+            color: Theme.Hue.pink, target: .route(.health)
+        )
+        #expect(MorePage.visibleCards(
+            main: [card], away: [], omitting: [healthHomeID], healthExtensionBacked: true
+        ).main.isEmpty)
+        #expect(MorePage.visibleCards(
+            main: [card], away: [], omitting: [health], healthExtensionBacked: true
+        ).main.isEmpty)
+        #expect(MorePage.visibleCards(
+            main: [card], away: [], omitting: [health], healthExtensionBacked: true,
+            arrangement: NavigationArrangement(shown: [healthHomeID])
+        ).main.map(\.id) == [health.rawValue])
+    }
+
+    @Test func healthExtensionLegacyOmissionWinsOverLegacyPlacement() throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let installed = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        let omittedHealth: Set<NavigationPageID> = [health]
+
+        // Only explicit p:health/home shown/hidden overrides legacy health omission, matching Web.
+        let legacyShown = NavigationArrangement(shown: [health])
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            installed, using: legacyShown, sidebarOmitted: omittedHealth
+        ).contains { $0.id == health })
+        #expect(!SidebarNavigationCatalog.showsEntry(
+            "health", omitting: omittedHealth, healthExtensionBacked: true, arrangement: legacyShown
+        ))
+
+        let legacyHidden = NavigationArrangement(hidden: [health])
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            installed, using: legacyHidden, sidebarOmitted: omittedHealth
+        ).contains { $0.id == health })
+
+        let card = MorePage.Card(
+            id: health.rawValue, title: "Health", symbol: Theme.Icon.health,
+            color: Theme.Hue.pink, target: .route(.health)
+        )
+        let cards = MorePage.visibleCards(
+            main: [card], away: [card], omitting: omittedHealth,
+            healthExtensionBacked: true, arrangement: legacyHidden
+        )
+        #expect(cards.main.isEmpty)
+        #expect(cards.away.isEmpty, "Omitted Health never stays in More's Put Away list")
+        #expect(SidebarNavigationCatalog.EditorPages(
+            installed, arrangement: legacyShown, omitted: omittedHealth, enabled: []
+        ).hidden.contains { $0.id == health })
+    }
+
+    @Test func healthExtensionHideClearsV1LocalEnabledAfterUninstallAndRestart() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let v1: Set<String> = [NavigationSidebarVisibility.v1Feature]
+        let group = "health-local-\(UUID().uuidString)"
+        let localKey = SidebarNavigationController.localEnabledCacheKey(group: group)
+        let syncedKey = SidebarNavigationController.syncedCacheKey(group: group)
+        defer {
+            StateCache.remove(localKey)
+            StateCache.remove(syncedKey)
+        }
+        let state = HealthHubState()
+        let hub = FakeHub()
+        state.install(on: hub)
+        let controller = SidebarNavigationController()
+        controller.bind(group: group, linkID: nil, api: hub.client, hasFullAccess: true)
+        controller.noteHubFeatures(v1, authoritative: true)
+        await controller.refresh()?.value
+
+        // v1 hub: enabling Health stores a device-local opt-in.
+        _ = controller.setPageVisible(health, visible: true, features: v1)
+        await CacheWrites.drain()
+        #expect(controller.localEnabledPages.contains(health))
+        #expect(StateCache.load(localKey, as: [String].self)?.contains(health.rawValue) == true)
+
+        // Install the official Health extension and hide it.
+        await controller.setPageVisible(
+            health, visible: false, features: v1, extensionPages: [healthHome]
+        )?.value
+        await CacheWrites.drain()
+        #expect(!controller.localEnabledPages.contains(health))
+        #expect(StateCache.load(localKey, as: [String].self)?.contains(health.rawValue) != true)
+        #expect(controller.snapshot.sidebarOmitted == [SidebarNavigationCatalog.healthExtensionHome])
+
+        // Uninstall the extension and restart: legacy Health must stay hidden.
+        let restarted = SidebarNavigationController()
+        restarted.bind(group: group, linkID: nil, api: hub.client, hasFullAccess: true)
+        restarted.noteHubFeatures(v1, authoritative: true)
+        await restarted.refresh()?.value
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(!restarted.localEnabledPages.contains(health))
+        #expect(!restarted.effectiveSidebarEnabled(features: v1).contains(health))
+
+        let legacy = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: []
+        )
+        #expect(!SidebarNavigationCatalog.visiblePages(
+            legacy,
+            using: restarted.confirmedArrangement,
+            sidebarOmitted: restarted.snapshot.sidebarOmitted,
+            sidebarEnabled: restarted.effectiveSidebarEnabled(features: v1)
+        ).contains { $0.id == health })
+    }
+
+    @Test func healthExtensionHideMidFlightHubSwitchNeverWritesFollowUpToOldHub() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let oldGroup = "health-gate-hide-old-\(UUID().uuidString)"
+        let newGroup = "health-gate-hide-new-\(UUID().uuidString)"
+        defer {
+            for group in [oldGroup, newGroup] {
+                StateCache.remove(SidebarNavigationController.syncedCacheKey(group: group))
+                StateCache.remove(SidebarNavigationController.localEnabledCacheKey(group: group))
+            }
+        }
+        let oldState = HealthHubState(enabled: [health.rawValue])
+        let hub = FakeHub(url: "https://old.invalid")
+        oldState.install(on: hub)
+        let gate = AsyncGate()
+        var patchCount = 0
+        hub.onAsync("PATCH", Self.path) { req in
+            patchCount += 1
+            if patchCount == 1 { return await gate.wait() }
+            return try oldState.patch(req)
+        }
+        let controller = SidebarNavigationController()
+        controller.bind(group: oldGroup, linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        let task = controller.setPageVisible(
+            health, visible: false, features: features, extensionPages: [healthHome]
+        )
+        await gate.arrived()
+
+        let next = FakeHub(url: "https://new.invalid")
+        next.on("GET", Self.path, json: #"{"pages":{"order":["inbox"],"shown":[],"hidden":[]},"sidebar_omitted":[],"sidebar_enabled":[]}"#)
+        controller.bind(group: newGroup, linkID: nil, api: next.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        gate.resume(Data(#"{"sidebar_omitted":["p:health/home"]}"#.utf8))
+        await task?.value
+        #expect(hub.sent("PATCH", Self.path).count == 1, "Old hub must not receive the follow-up disable_page")
+        #expect(next.sent("PATCH", Self.path).isEmpty)
+        #expect(controller.snapshot.sidebarOmitted.isEmpty)
+        #expect(controller.updatingEntry == nil)
+    }
+
+    @Test func healthExtensionRestoreMidFlightHubSwitchNeverWritesFollowUpToOldHub() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let oldGroup = "health-gate-show-old-\(UUID().uuidString)"
+        let newGroup = "health-gate-show-new-\(UUID().uuidString)"
+        defer {
+            for group in [oldGroup, newGroup] {
+                StateCache.remove(SidebarNavigationController.syncedCacheKey(group: group))
+                StateCache.remove(SidebarNavigationController.localEnabledCacheKey(group: group))
+            }
+        }
+        let oldState = HealthHubState(omitted: [health.rawValue, healthHomeID.rawValue])
+        let hub = FakeHub(url: "https://old.invalid")
+        oldState.install(on: hub)
+        let gate = AsyncGate()
+        var patchCount = 0
+        hub.onAsync("PATCH", Self.path) { req in
+            patchCount += 1
+            if patchCount == 1 { return await gate.wait() }
+            return try oldState.patch(req)
+        }
+        let controller = SidebarNavigationController()
+        controller.bind(group: oldGroup, linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        let task = controller.setPageVisible(
+            health, visible: true, features: features, extensionPages: [healthHome]
+        )
+        await gate.arrived()
+
+        let next = FakeHub(url: "https://new.invalid")
+        next.on("GET", Self.path, json: #"{"pages":{"order":["inbox"],"shown":[],"hidden":[]},"sidebar_omitted":[],"sidebar_enabled":[]}"#)
+        controller.bind(group: newGroup, linkID: nil, api: next.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        gate.resume(Data(#"{"sidebar_omitted":["health"]}"#.utf8))
+        await task?.value
+        #expect(hub.sent("PATCH", Self.path).count == 1, "Old hub must not receive the follow-up restore_page")
+        #expect(next.sent("PATCH", Self.path).isEmpty)
+        #expect(controller.snapshot.sidebarOmitted.isEmpty)
+        #expect(controller.updatingEntry == nil)
+    }
+
+    @Test func healthExtensionHideSecondStepFailureKeepsFirstEffectAndSurfacesFailure() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let group = "health-hide-fail2-\(UUID().uuidString)"
+        defer {
+            StateCache.remove(SidebarNavigationController.syncedCacheKey(group: group))
+            StateCache.remove(SidebarNavigationController.localEnabledCacheKey(group: group))
+        }
+        let state = HealthHubState(enabled: [health.rawValue])
+        let hub = FakeHub()
+        state.install(on: hub)
+        hub.on("PATCH", Self.path) { req in
+            let fields = try JSONDecoder().decode([String: String].self, from: try #require(req.body))
+            if fields["op"] == "disable_page" {
+                throw APIError(status: 503, message: "Unavailable")
+            }
+            return try state.patch(req)
+        }
+        let controller = SidebarNavigationController()
+        controller.bind(group: group, linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        await controller.setPageVisible(
+            health, visible: false, features: features, extensionPages: [healthHome]
+        )?.value
+        let patches = hub.sent("PATCH", Self.path)
+        #expect(patches.count == 2)
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[0].body))
+            == ["op": "omit_page", "page": healthHomeID.rawValue])
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[1].body))
+            == ["op": "disable_page", "page": health.rawValue])
+        #expect(controller.sidebarFailure == .httpStatus(503))
+        #expect(controller.updatingEntry == nil)
+        #expect(controller.snapshot.sidebarOmitted == [healthHomeID])
+        #expect(controller.snapshot.sidebarEnabled.contains(health))
+        #expect(!controller.localEnabledPages.contains(health))
+    }
+
+    @Test func healthExtensionRestoreSecondStepFailureKeepsFirstEffectAndSurfacesFailure() async throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHomeID = SidebarNavigationCatalog.healthExtensionHome
+        let features: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let group = "health-show-fail2-\(UUID().uuidString)"
+        defer {
+            StateCache.remove(SidebarNavigationController.syncedCacheKey(group: group))
+            StateCache.remove(SidebarNavigationController.localEnabledCacheKey(group: group))
+        }
+        let state = HealthHubState(omitted: [health.rawValue, healthHomeID.rawValue])
+        let hub = FakeHub()
+        state.install(on: hub)
+        hub.on("PATCH", Self.path) { req in
+            let fields = try JSONDecoder().decode([String: String].self, from: try #require(req.body))
+            if fields["op"] == "restore_page", fields["page"] == health.rawValue {
+                throw APIError(status: 503, message: "Unavailable")
+            }
+            return try state.patch(req)
+        }
+        let controller = SidebarNavigationController()
+        controller.bind(group: group, linkID: nil, api: hub.client, hasFullAccess: true)
+        await controller.refresh()?.value
+
+        let catalog = SidebarNavigationCatalog.availablePages(
+            hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+            hasPersonalTodos: false, hasHealth: true, extensionPages: [healthHome]
+        )
+        func visibleHealth() -> Bool {
+            SidebarNavigationCatalog.visiblePages(
+                catalog,
+                using: controller.confirmedArrangement,
+                sidebarOmitted: controller.snapshot.sidebarOmitted,
+                sidebarEnabled: controller.effectiveSidebarEnabled(features: features)
+            ).contains { $0.id == health }
+        }
+        #expect(!visibleHealth())
+
+        await controller.setPageVisible(
+            health, visible: true, features: features, extensionPages: [healthHome]
+        )?.value
+        let patches = hub.sent("PATCH", Self.path)
+        #expect(patches.count == 2)
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[0].body))
+            == ["op": "restore_page", "page": healthHomeID.rawValue])
+        #expect(try JSONDecoder().decode([String: String].self, from: try #require(patches[1].body))
+            == ["op": "restore_page", "page": health.rawValue])
+        #expect(controller.sidebarFailure == .httpStatus(503))
+        #expect(controller.updatingEntry == nil)
+        #expect(controller.snapshot.sidebarOmitted == [health])
+        #expect(!visibleHealth())
+    }
+
+    /// Independent translation of Web `projectLegacyHealthOmitted` and extension visibility defaults.
+    /// This is the oracle for the correct production rule only; precedence mutants are exercised by injecting a
+    /// mutated `HealthExtensionPlacementRule` into the real catalog/More paths, never by varying this helper.
+    private static func expectedHealthPlacement(
+        installed: Bool,
+        omitted: Set<NavigationPageID>,
+        shown: Set<NavigationPageID>,
+        hidden: Set<NavigationPageID>,
+        enabled: Set<NavigationPageID>
+    ) -> (visible: Bool, more: String) {
+        let health = SidebarNavigationCatalog.health
+        let home = SidebarNavigationCatalog.healthExtensionHome
+        if installed {
+            let explicit = shown.contains(home) || hidden.contains(home)
+            let included: Bool
+            if omitted.contains(home) {
+                included = false
+            } else if omitted.contains(health) {
+                included = explicit
+            } else {
+                included = true
+            }
+            let visibilityHidden = hidden.contains(home)
+                || (!shown.contains(home) && hidden.contains(health))
+            let more = !included ? "none" : (visibilityHidden ? "away" : "main")
+            return (included && !visibilityHidden, more)
+        }
+        let included = !omitted.contains(health) && enabled.contains(health)
+        let visibilityHidden = hidden.contains(health)
+        let more = !included ? "none" : (visibilityHidden ? "away" : "main")
+        return (included && !visibilityHidden, more)
+    }
+
+    @Test func healthExtensionPlacementMatchesWebSpecAcrossSeededMatrix() throws {
+        let healthHome = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let home = SidebarNavigationCatalog.healthExtensionHome
+        var legacyShownIgnoredCount = 0
+        var explicitExtensionOverrideCount = 0
+        var mutantPrecedenceCaught = 0
+        var mutantVisibleCaught = 0
+        var mutantMoreCaught = 0
+        // Third mutant: inherit the production explicit-placement rule, then wrongly treat legacy `health`
+        // shown/hidden as an explicit override. It is injected into the real catalog and More paths below.
+        let legacyPlacementMutant = HealthExtensionPlacementRule { arrangement in
+            let legacyExplicit = { (ids: [NavigationPageID]) in
+                ids.contains { id in
+                    id == health || NavigationSidebarVisibility.canonicalPageID(id) == health
+                }
+            }
+            return HealthExtensionPlacementRule.production.hasExplicitPlacement(arrangement)
+                || legacyExplicit(arrangement.shown)
+                || legacyExplicit(arrangement.hidden)
+        }
+        for seed in [UInt64(1), 7, 42, 2026, 0xC0FFEE] {
+            var rng = SplitMix64(seed: seed)
+            for _ in 0..<160 {
+                let installed = rng.bool()
+                let omittedMask = rng.int(16)
+                var omitted: Set<NavigationPageID> = []
+                if omittedMask & 1 != 0 { omitted.insert(health) }
+                if omittedMask & 2 != 0 { omitted.insert(home) }
+                let shownMask = rng.int(16)
+                var shown: Set<NavigationPageID> = []
+                if shownMask & 1 != 0 { shown.insert(health) }
+                if shownMask & 2 != 0 { shown.insert(home) }
+                let hiddenMask = rng.int(16)
+                var hidden: Set<NavigationPageID> = []
+                if hiddenMask & 1 != 0 { hidden.insert(health) }
+                if hiddenMask & 2 != 0 { hidden.insert(home) }
+                var enabled: Set<NavigationPageID> = []
+                if rng.bool() { enabled.insert(health) }
+
+                let catalog = SidebarNavigationCatalog.availablePages(
+                    hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+                    hasPersonalTodos: false, hasHealth: true,
+                    extensionPages: installed ? [healthHome] : []
+                )
+                let arrangement = NavigationArrangement(
+                    order: [home, health], shown: Array(shown), hidden: Array(hidden)
+                )
+                let spec = Self.expectedHealthPlacement(
+                    installed: installed, omitted: omitted, shown: shown, hidden: hidden, enabled: enabled
+                )
+                let visible = SidebarNavigationCatalog.visiblePages(
+                    catalog, using: arrangement, sidebarOmitted: omitted, sidebarEnabled: enabled
+                ).contains { $0.id == health }
+                #expect(visible == spec.visible,
+                        "seed \(seed) installed \(installed) omitted \(omitted) shown \(shown) hidden \(hidden)")
+
+                let card = MorePage.Card(
+                    id: health.rawValue, title: "Health", symbol: Theme.Icon.health,
+                    color: Theme.Hue.pink, target: .route(.health)
+                )
+                let page = try #require(catalog.first { $0.id == health })
+                let putAway = SidebarNavigationCatalog.visibility(of: page, in: arrangement) == .hidden
+                let cards = MorePage.visibleCards(
+                    main: putAway ? [] : [card], away: putAway ? [card] : [],
+                    omitting: omitted, enabling: enabled,
+                    healthExtensionBacked: installed, arrangement: arrangement
+                )
+                let actualGroup: String
+                if cards.main.contains(where: { $0.id == health.rawValue }) {
+                    actualGroup = "main"
+                } else if cards.away.contains(where: { $0.id == health.rawValue }) {
+                    actualGroup = "away"
+                } else {
+                    actualGroup = "none"
+                }
+                #expect(actualGroup == spec.more,
+                        "seed \(seed) installed \(installed) omitted \(omitted) shown \(shown) hidden \(hidden)")
+
+                if installed, omitted.contains(health), shown.contains(health),
+                   !shown.contains(home), !hidden.contains(home), !omitted.contains(home), !spec.visible {
+                    legacyShownIgnoredCount += 1
+                }
+                if installed, omitted.contains(health), shown.contains(home), spec.visible {
+                    explicitExtensionOverrideCount += 1
+                }
+                // Run the mutant through the real production decision paths with the injected rule.
+                let mutantVisible = SidebarNavigationCatalog.visiblePages(
+                    catalog, using: arrangement, sidebarOmitted: omitted, sidebarEnabled: enabled,
+                    placementRule: legacyPlacementMutant
+                ).contains { $0.id == health }
+                let mutantCards = MorePage.visibleCards(
+                    main: putAway ? [] : [card], away: putAway ? [card] : [],
+                    omitting: omitted, enabling: enabled,
+                    healthExtensionBacked: installed, arrangement: arrangement,
+                    placementRule: legacyPlacementMutant
+                )
+                let mutantGroup: String
+                if mutantCards.main.contains(where: { $0.id == health.rawValue }) {
+                    mutantGroup = "main"
+                } else if mutantCards.away.contains(where: { $0.id == health.rawValue }) {
+                    mutantGroup = "away"
+                } else {
+                    mutantGroup = "none"
+                }
+                let mutantCaughtVisible = mutantVisible != spec.visible
+                let mutantCaughtMore = mutantGroup != spec.more
+                if mutantCaughtVisible { mutantVisibleCaught += 1 }
+                if mutantCaughtMore { mutantMoreCaught += 1 }
+                if mutantCaughtVisible || mutantCaughtMore { mutantPrecedenceCaught += 1 }
+            }
+        }
+        #expect(legacyShownIgnoredCount > 0,
+                "Anti-vacuity: legacy health shown must not override legacy health omission")
+        #expect(explicitExtensionOverrideCount > 0,
+                "Anti-vacuity: explicit p:health/home shown must override legacy health omission")
+        #expect(mutantPrecedenceCaught > 0,
+                "Oracle must catch a mutant that treats legacy health placement as explicit")
+        #expect(mutantVisibleCaught > 0,
+                "Anti-vacuity: the real sidebar visiblePages path must expose the precedence mutant")
+        #expect(mutantMoreCaught > 0,
+                "Anti-vacuity: the real More visibleCards path must expose the precedence mutant")
+    }
+
+    @Test func healthExtensionTwoStepPolicyMatchesFenceSpecAndCatchesMutants() {
+        let health = SidebarNavigationCatalog.health
+        let home = SidebarNavigationCatalog.healthExtensionHome
+        typealias Step = HealthExtensionVisibilityPolicy.Step
+        struct Policy {
+            let first: (Bool) -> Step
+            let followUp: (Bool, Set<NavigationPageID>, Set<NavigationPageID>, Bool) -> Step?
+            let fence: (UInt64, UInt64) -> Bool
+        }
+        let real = Policy(
+            first: HealthExtensionVisibilityPolicy.firstStep,
+            followUp: HealthExtensionVisibilityPolicy.followUpStep,
+            fence: HealthExtensionVisibilityPolicy.allowsFollowUp
+        )
+        let unfenced = Policy(
+            first: HealthExtensionVisibilityPolicy.firstStep,
+            followUp: HealthExtensionVisibilityPolicy.followUpStep,
+            fence: { _, _ in true }
+        )
+        let noLegacyRestore = Policy(
+            first: HealthExtensionVisibilityPolicy.firstStep,
+            followUp: { visible, _, enabled, canV2 in
+                if visible { return nil }
+                return enabled.contains(health) && canV2 ? .disableLegacyHealth : nil
+            },
+            fence: HealthExtensionVisibilityPolicy.allowsFollowUp
+        )
+        func spec(
+            visible: Bool, omitted: Set<NavigationPageID>, enabled: Set<NavigationPageID>,
+            canV2: Bool, captured: UInt64, current: UInt64
+        ) -> [Step] {
+            var steps: [Step] = [visible ? .restoreHealthHome : .omitHealthHome]
+            guard captured == current else { return steps }
+            if visible {
+                if omitted.contains(health) { steps.append(.restoreLegacyHealth) }
+            } else if enabled.contains(health) && canV2 {
+                steps.append(.disableLegacyHealth)
+            }
+            return steps
+        }
+        func run(
+            _ policy: Policy, visible: Bool, omitted: Set<NavigationPageID>,
+            enabled: Set<NavigationPageID>, canV2: Bool, captured: UInt64, current: UInt64
+        ) -> [Step] {
+            var steps = [policy.first(visible)]
+            if let next = policy.followUp(visible, omitted, enabled, canV2),
+               policy.fence(captured, current) {
+                steps.append(next)
+            }
+            return steps
+        }
+        var unfencedCaught = 0
+        var noLegacyRestoreCaught = 0
+        var twoStepCases = 0
+        for seed in [UInt64(1), 7, 42, 2026, 0xC0FFEE] {
+            var rng = SplitMix64(seed: seed)
+            for _ in 0..<120 {
+                let visible = rng.bool()
+                var omitted: Set<NavigationPageID> = []
+                if rng.bool() { omitted.insert(home) }
+                if rng.bool() { omitted.insert(health) }
+                var enabled: Set<NavigationPageID> = []
+                if rng.bool() { enabled.insert(health) }
+                let canV2 = rng.bool()
+                let captured: UInt64 = 3
+                let current: UInt64 = rng.bool() ? 3 : 4
+                let expected = spec(
+                    visible: visible, omitted: omitted, enabled: enabled,
+                    canV2: canV2, captured: captured, current: current
+                )
+                #expect(run(real, visible: visible, omitted: omitted, enabled: enabled,
+                            canV2: canV2, captured: captured, current: current) == expected)
+                if expected.count == 2 { twoStepCases += 1 }
+                if run(unfenced, visible: visible, omitted: omitted, enabled: enabled,
+                       canV2: canV2, captured: captured, current: current) != expected {
+                    unfencedCaught += 1
+                }
+                if run(noLegacyRestore, visible: visible, omitted: omitted, enabled: enabled,
+                       canV2: canV2, captured: captured, current: current) != expected {
+                    noLegacyRestoreCaught += 1
+                }
+            }
+        }
+        #expect(twoStepCases > 0)
+        #expect(unfencedCaught > 0, "Oracle must catch a mutant that drops the generation fence")
+        #expect(noLegacyRestoreCaught > 0, "Oracle must catch a mutant that skips legacy health restore")
+    }
+
+    @Test func healthExtensionTwoStepWritesMatchModelOracleAcrossSeeds() async throws {
+        let healthPlace = try Self.healthPlace()
+        let health = SidebarNavigationCatalog.health
+        let healthHome = SidebarNavigationCatalog.healthExtensionHome
+        let v1: Set<String> = [NavigationSidebarVisibility.v1Feature]
+        let v2: Set<String> = [NavigationSidebarVisibility.v1Feature, NavigationSidebarVisibility.v2Feature]
+        let healthRaw = health.rawValue
+        let homeRaw = healthHome.rawValue
+        let seeds: [UInt64] = [1, 7, 42, 2026, 0xC0FFEE]
+
+        var firstStepFailures = 0
+        var secondStepFailures = 0
+        var twoStepSuccesses = 0
+        var hideClearedLocal = 0
+        var hubSwitches = 0
+        var restarts = 0
+        var installs = 0
+        var uninstalls = 0
+        var uninstallRestartHiddenChecks = 0
+
+        for seed in seeds {
+            var rng = SplitMix64(seed: seed)
+            let suffix = "\(seed)-\(UUID().uuidString)"
+            let groupV2 = "health-model-v2-\(suffix)"
+            let groupV1 = "health-model-v1-\(suffix)"
+            defer {
+                for group in [groupV2, groupV1] {
+                    StateCache.remove(SidebarNavigationController.syncedCacheKey(group: group))
+                    StateCache.remove(SidebarNavigationController.localEnabledCacheKey(group: group))
+                }
+            }
+            let hubV2 = ModelHub(
+                url: "https://model-v2.invalid", group: groupV2, features: v2,
+                omitted: [healthRaw], enabled: [healthRaw]
+            )
+            let hubV1 = ModelHub(url: "https://model-v1.invalid", group: groupV1, features: v1)
+            let hubs = [hubV2, hubV1]
+            var oracleHubs = [
+                OracleHub(supportsV2: true, omitted: [healthRaw], enabled: [healthRaw]),
+                OracleHub(supportsV2: false),
+            ]
+            var oracleLocal: [Set<String>] = [[], []]
+            var currentHub = 1
+            var installed = false
+            var controller = SidebarNavigationController()
+
+            func bind(_ controller: SidebarNavigationController, hubIndex: Int) async {
+                let hub = hubs[hubIndex]
+                controller.bind(group: hub.group, linkID: nil, api: hub.hub.client, hasFullAccess: true)
+                controller.noteHubFeatures(hub.features, authoritative: true)
+                await controller.refresh()?.value
+                if !oracleHubs[hubIndex].supportsV2 {
+                    await Self.settleLocalCache(
+                        controller, expected: oracleLocal[hubIndex], features: hub.features
+                    )
+                }
+            }
+            func checkConvergence(_ controller: SidebarNavigationController, installed: Bool, hubIndex: Int) {
+                let oracle = oracleHubs[hubIndex]
+                let model = hubs[hubIndex]
+                #expect(model.omitted == oracle.omitted)
+                #expect(model.enabled == oracle.enabled)
+                #expect(model.writes == oracle.writes)
+                #expect(model.attemptCount == oracle.attempts)
+                #expect(controller.snapshot.sidebarOmitted
+                    == Set(oracle.omitted.map { NavigationPageID(rawValue: $0) }))
+                #expect(controller.snapshot.sidebarEnabled
+                    == Set(oracle.enabled.map { NavigationPageID(rawValue: $0) }))
+                #expect(controller.updatingEntry == nil)
+                let catalog = SidebarNavigationCatalog.availablePages(
+                    hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+                    hasPersonalTodos: false, hasHealth: true,
+                    extensionPages: installed ? [healthPlace] : []
+                )
+                let expectedVisible: Bool
+                if installed {
+                    expectedVisible = !oracle.omitted.contains(homeRaw)
+                        && !oracle.omitted.contains(healthRaw)
+                } else {
+                    let enabled = oracle.supportsV2 ? oracle.enabled : oracleLocal[hubIndex]
+                    expectedVisible = !oracle.omitted.contains(healthRaw) && enabled.contains(healthRaw)
+                }
+                let actualVisible = SidebarNavigationCatalog.visiblePages(
+                    catalog, using: controller.confirmedArrangement,
+                    sidebarOmitted: controller.snapshot.sidebarOmitted,
+                    sidebarEnabled: controller.effectiveSidebarEnabled(features: hubs[hubIndex].features)
+                ).contains { $0.id == health }
+                #expect(actualVisible == expectedVisible,
+                        "seed \(seed) installed \(installed) hub \(hubIndex)")
+            }
+
+            await bind(controller, hubIndex: currentHub)
+
+            // Prologue: v1 local opt-in -> install -> hide (optionally first write fails) -> uninstall -> restart.
+            let seedOutcome = Self.oracleToggleLegacy(
+                visible: true, hub: &oracleHubs[currentHub], localEnabled: &oracleLocal[currentHub]
+            )
+            #expect(!seedOutcome.failed)
+            _ = controller.setPageVisible(health, visible: true, features: hubs[currentHub].features)
+            #expect(controller.sidebarFailure == nil)
+            #expect(controller.effectiveSidebarEnabled(features: v1).contains(health))
+
+            installed = true
+            installs += 1
+            if rng.bool() {
+                hubs[currentHub].failAtAttempt = hubs[currentHub].attemptCount + 1
+                oracleHubs[currentHub].failAtAttempt = oracleHubs[currentHub].attempts + 1
+            }
+            var outcome = Self.oracleToggleInstalled(
+                visible: false, hub: &oracleHubs[currentHub], localEnabled: &oracleLocal[currentHub]
+            )
+            await controller.setPageVisible(
+                health, visible: false, features: hubs[currentHub].features,
+                extensionPages: [healthPlace]
+            )?.value
+            hubs[currentHub].failAtAttempt = nil
+            oracleHubs[currentHub].failAtAttempt = nil
+            #expect(controller.sidebarFailure == (outcome.failed ? .httpStatus(503) : nil))
+            if outcome.firstFailed { firstStepFailures += 1 }
+            if outcome.clearedLocal { hideClearedLocal += 1 }
+            if outcome.failed {
+                outcome = Self.oracleToggleInstalled(
+                    visible: false, hub: &oracleHubs[currentHub], localEnabled: &oracleLocal[currentHub]
+                )
+                await controller.setPageVisible(
+                    health, visible: false, features: hubs[currentHub].features,
+                    extensionPages: [healthPlace]
+                )?.value
+                #expect(controller.sidebarFailure == nil)
+                if outcome.clearedLocal { hideClearedLocal += 1 }
+            }
+            checkConvergence(controller, installed: installed, hubIndex: currentHub)
+
+            installed = false
+            uninstalls += 1
+            await CacheWrites.drain()
+            restarts += 1
+            controller = SidebarNavigationController()
+            await bind(controller, hubIndex: currentHub)
+            checkConvergence(controller, installed: installed, hubIndex: currentHub)
+            let visibleAfterUninstall = SidebarNavigationCatalog.visiblePages(
+                SidebarNavigationCatalog.availablePages(
+                    hasMessages: false, hasStarred: false, hasTodos: false, todosSplit: false,
+                    hasPersonalTodos: false, hasHealth: true, extensionPages: []
+                ),
+                using: controller.confirmedArrangement,
+                sidebarOmitted: controller.snapshot.sidebarOmitted,
+                sidebarEnabled: controller.effectiveSidebarEnabled(features: hubs[currentHub].features)
+            ).contains { $0.id == health }
+            #expect(!visibleAfterUninstall, "Uninstalling after hide must not resurrect legacy Health")
+            uninstallRestartHiddenChecks += 1
+
+            for _ in 0..<36 {
+                let roll = rng.int(100)
+                if roll < 16 {
+                    installed = true
+                    installs += 1
+                } else if roll < 28 {
+                    installed = false
+                    uninstalls += 1
+                } else if roll < 40 {
+                    hubSwitches += 1
+                    currentHub = 1 - currentHub
+                    await CacheWrites.drain()
+                    await bind(controller, hubIndex: currentHub)
+                } else if roll < 54 {
+                    restarts += 1
+                    await CacheWrites.drain()
+                    controller = SidebarNavigationController()
+                    await bind(controller, hubIndex: currentHub)
+                } else if installed {
+                    let visible = rng.bool()
+                    let failMode = rng.int(4)
+                    let offset = failMode == 1 ? 1 : (failMode == 2 ? 2 : 0)
+                    if offset > 0 {
+                        hubs[currentHub].failAtAttempt = hubs[currentHub].attemptCount + offset
+                        oracleHubs[currentHub].failAtAttempt = oracleHubs[currentHub].attempts + offset
+                    }
+                    let outcome = Self.oracleToggleInstalled(
+                        visible: visible, hub: &oracleHubs[currentHub],
+                        localEnabled: &oracleLocal[currentHub]
+                    )
+                    await controller.setPageVisible(
+                        health, visible: visible, features: hubs[currentHub].features,
+                        extensionPages: [healthPlace]
+                    )?.value
+                    hubs[currentHub].failAtAttempt = nil
+                    oracleHubs[currentHub].failAtAttempt = nil
+                    #expect(controller.sidebarFailure == (outcome.failed ? .httpStatus(503) : nil),
+                            "seed \(seed) visible \(visible) failMode \(failMode)")
+                    if outcome.firstFailed { firstStepFailures += 1 }
+                    if outcome.secondFailed { secondStepFailures += 1 }
+                    if outcome.stepsAttempted == 2 && !outcome.failed { twoStepSuccesses += 1 }
+                    if outcome.clearedLocal { hideClearedLocal += 1 }
+                } else if currentHub == 1 {
+                    let visible = rng.bool()
+                    let outcome = Self.oracleToggleLegacy(
+                        visible: visible, hub: &oracleHubs[currentHub],
+                        localEnabled: &oracleLocal[currentHub]
+                    )
+                    await controller.setPageVisible(
+                        health, visible: visible, features: hubs[currentHub].features
+                    )?.value
+                    #expect(controller.sidebarFailure == (outcome.failed ? .httpStatus(503) : nil))
+                } else {
+                    hubSwitches += 1
+                    currentHub = 1 - currentHub
+                    await CacheWrites.drain()
+                    await bind(controller, hubIndex: currentHub)
+                }
+                checkConvergence(controller, installed: installed, hubIndex: currentHub)
+            }
+        }
+
+        #expect(firstStepFailures > 0, "Anti-vacuity: first write failure branch must be exercised")
+        #expect(secondStepFailures > 0, "Anti-vacuity: second write failure branch must be exercised")
+        #expect(twoStepSuccesses > 0, "Anti-vacuity: two-step success branch must be exercised")
+        #expect(hideClearedLocal > 0, "Anti-vacuity: hiding must clear local health opt-in")
+        #expect(hubSwitches > 0, "Anti-vacuity: hub switches must be exercised")
+        #expect(restarts > 0, "Anti-vacuity: restarts must be exercised")
+        #expect(installs > 0)
+        #expect(uninstalls > 0)
+        #expect(uninstallRestartHiddenChecks > 0)
+    }
+
     @Test func replaysSharedSidebarDefaultHiddenFixtureThroughIOSCatalog() throws {
         struct Fixture: Decodable {
             struct CatalogEntry: Decodable { let k: String }
@@ -582,6 +1746,281 @@ import Testing
             let projected = NavigationSidebarVisibility.projectCatalog(items.map(\.id), record: tc.input.record)
             #expect(projected.shown.map(\.rawValue) == tc.expected.shown, "\(tc.name) shown")
             #expect(projected.more.map(\.rawValue) == tc.expected.more, "\(tc.name) more")
+        }
+    }
+
+    private struct SplitMix64 {
+        private var state: UInt64
+
+        init(seed: UInt64) { state = seed }
+
+        mutating func next() -> UInt64 {
+            state &+= 0x9E3779B97F4A7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+
+        mutating func int(_ upperBound: Int) -> Int {
+            Int(next() % UInt64(upperBound))
+        }
+
+        mutating func bool() -> Bool { next() & 1 == 0 }
+    }
+
+    @MainActor private final class ModelHub {
+        let hub: FakeHub
+        let group: String
+        let features: Set<String>
+        var omitted: Set<String>
+        var enabled: Set<String>
+        var writes: [String] = []
+        var attemptCount = 0
+        var failAtAttempt: Int?
+
+        init(
+            url: String, group: String, features: Set<String>,
+            omitted: Set<String> = [], enabled: Set<String> = []
+        ) {
+            hub = FakeHub(url: url)
+            self.group = group
+            self.features = features
+            self.omitted = omitted
+            self.enabled = enabled
+            installRoutes()
+        }
+
+        private func installRoutes() {
+            hub.on("GET", "/api/v1/navigation") { _ in
+                let object: [String: Any] = [
+                    "start": "home",
+                    "pages": [
+                        "order": ["home", "inbox", "health", "p:health/home"],
+                        "shown": [],
+                        "hidden": [],
+                    ],
+                    "sidebar_omitted": self.omitted.sorted(),
+                    "sidebar_enabled": self.enabled.sorted(),
+                ]
+                return try! JSONSerialization.data(withJSONObject: object)
+            }
+            hub.on("PATCH", "/api/v1/navigation") { req in
+                let fields = try JSONDecoder().decode([String: String].self, from: try #require(req.body))
+                guard let op = fields["op"], let page = fields["page"] else {
+                    throw APIError(status: 400, message: "Missing PATCH fields")
+                }
+                self.writes.append("\(op) \(page)")
+                self.attemptCount += 1
+                if self.failAtAttempt == self.attemptCount {
+                    throw APIError(status: 503, message: "Unavailable")
+                }
+                switch op {
+                case "omit_page":
+                    self.omitted.insert(page)
+                    return try JSONSerialization.data(
+                        withJSONObject: ["sidebar_omitted": self.omitted.sorted()]
+                    )
+                case "restore_page":
+                    self.omitted.remove(page)
+                    return try JSONSerialization.data(
+                        withJSONObject: ["sidebar_omitted": self.omitted.sorted()]
+                    )
+                case "enable_page":
+                    self.enabled.insert(page)
+                    return try JSONSerialization.data(
+                        withJSONObject: ["sidebar_enabled": self.enabled.sorted()]
+                    )
+                case "disable_page":
+                    self.enabled.remove(page)
+                    return try JSONSerialization.data(
+                        withJSONObject: ["sidebar_enabled": self.enabled.sorted()]
+                    )
+                default:
+                    throw APIError(status: 400, message: "Unknown PATCH operation")
+                }
+            }
+        }
+    }
+
+    private struct OracleHub {
+        let supportsV2: Bool
+        var omitted: Set<String> = []
+        var enabled: Set<String> = []
+        var writes: [String] = []
+        var attempts = 0
+        var failAtAttempt: Int?
+    }
+
+    private struct OracleOutcome {
+        let failed: Bool
+        let firstFailed: Bool
+        let secondFailed: Bool
+        let stepsAttempted: Int
+        let clearedLocal: Bool
+    }
+
+    private static func oracleApply(_ op: String, _ page: String, to hub: inout OracleHub) -> Bool {
+        hub.attempts += 1
+        hub.writes.append("\(op) \(page)")
+        if hub.failAtAttempt == hub.attempts { return false }
+        switch op {
+        case "omit_page": hub.omitted.insert(page)
+        case "restore_page": hub.omitted.remove(page)
+        case "enable_page": hub.enabled.insert(page)
+        case "disable_page": hub.enabled.remove(page)
+        default: break
+        }
+        return true
+    }
+
+    private static func oracleToggleInstalled(
+        visible: Bool, hub: inout OracleHub, localEnabled: inout Set<String>
+    ) -> OracleOutcome {
+        let health = SidebarNavigationCatalog.health.rawValue
+        let home = SidebarNavigationCatalog.healthExtensionHome.rawValue
+        let firstSucceeded = oracleApply(visible ? "restore_page" : "omit_page", home, to: &hub)
+        if !firstSucceeded {
+            return OracleOutcome(
+                failed: true, firstFailed: true, secondFailed: false,
+                stepsAttempted: 1, clearedLocal: false
+            )
+        }
+        var clearedLocal = false
+        if !visible {
+            clearedLocal = localEnabled.remove(health) != nil
+        }
+        let followUp: (String, String)?
+        if visible {
+            followUp = hub.omitted.contains(health) ? ("restore_page", health) : nil
+        } else {
+            followUp = hub.enabled.contains(health) && hub.supportsV2 ? ("disable_page", health) : nil
+        }
+        if let (op, page) = followUp {
+            let secondSucceeded = oracleApply(op, page, to: &hub)
+            return OracleOutcome(
+                failed: !secondSucceeded, firstFailed: false, secondFailed: !secondSucceeded,
+                stepsAttempted: 2, clearedLocal: clearedLocal
+            )
+        }
+        return OracleOutcome(
+            failed: false, firstFailed: false, secondFailed: false,
+            stepsAttempted: 1, clearedLocal: clearedLocal
+        )
+    }
+
+    private static func oracleToggleLegacy(
+        visible: Bool, hub: inout OracleHub, localEnabled: inout Set<String>
+    ) -> OracleOutcome {
+        let health = SidebarNavigationCatalog.health.rawValue
+        if visible {
+            localEnabled.insert(health)
+            if hub.omitted.contains(health) {
+                let ok = oracleApply("restore_page", health, to: &hub)
+                return OracleOutcome(
+                    failed: !ok, firstFailed: !ok, secondFailed: false,
+                    stepsAttempted: 1, clearedLocal: false
+                )
+            }
+            return OracleOutcome(
+                failed: false, firstFailed: false, secondFailed: false,
+                stepsAttempted: 0, clearedLocal: false
+            )
+        }
+        localEnabled.remove(health)
+        return OracleOutcome(
+            failed: false, firstFailed: false, secondFailed: false,
+            stepsAttempted: 0, clearedLocal: false
+        )
+    }
+
+    private static func settleLocalCache(
+        _ controller: SidebarNavigationController,
+        expected: Set<String>,
+        features: Set<String>
+    ) async {
+        let expectedIDs = Set(expected.map { NavigationPageID(rawValue: $0) })
+        for _ in 0..<40 {
+            if controller.effectiveSidebarEnabled(features: features) == expectedIDs { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(controller.effectiveSidebarEnabled(features: features) == expectedIDs)
+    }
+
+    @MainActor private final class HealthHubState {
+        var shown: [String]
+        var hidden: [String]
+        var omitted: Set<String>
+        var enabled: Set<String>
+
+        init(
+            shown: [String] = [],
+            hidden: [String] = [],
+            omitted: Set<String> = [],
+            enabled: Set<String> = []
+        ) {
+            self.shown = shown
+            self.hidden = hidden
+            self.omitted = omitted
+            self.enabled = enabled
+        }
+
+        func install(on hub: FakeHub) {
+            hub.on("GET", "/api/v1/navigation") { _ in self.snapshotData() }
+            hub.on("PATCH", "/api/v1/navigation") { req in try self.patch(req) }
+            hub.on("PUT", "/api/v1/navigation") { req in try self.put(req) }
+        }
+
+        private func snapshotData() -> Data {
+            let object: [String: Any] = [
+                "start": "home",
+                "pages": [
+                    "order": ["home", "inbox", "health", "p:health/home"],
+                    "shown": shown,
+                    "hidden": hidden,
+                ],
+                "sidebar_omitted": omitted.sorted(),
+                "sidebar_enabled": enabled.sorted(),
+            ]
+            return try! JSONSerialization.data(withJSONObject: object)
+        }
+
+        func patch(_ req: LocalRequest) throws -> Data {
+            let fields = try JSONDecoder().decode([String: String].self, from: try #require(req.body))
+            guard let op = fields["op"], let page = fields["page"] else {
+                throw APIError(status: 400, message: "Missing PATCH fields")
+            }
+            switch op {
+            case "omit_page":
+                omitted.insert(page)
+                return try! JSONSerialization.data(withJSONObject: ["sidebar_omitted": omitted.sorted()])
+            case "restore_page":
+                omitted.remove(page)
+                return try! JSONSerialization.data(withJSONObject: ["sidebar_omitted": omitted.sorted()])
+            case "enable_page":
+                enabled.insert(page)
+                return try! JSONSerialization.data(withJSONObject: ["sidebar_enabled": enabled.sorted()])
+            case "disable_page":
+                enabled.remove(page)
+                return try! JSONSerialization.data(withJSONObject: ["sidebar_enabled": enabled.sorted()])
+            default:
+                throw APIError(status: 400, message: "Unknown PATCH operation")
+            }
+        }
+
+        func put(_ req: LocalRequest) throws -> Data {
+            let requestBody = try #require(req.body)
+            let object = try #require(
+                JSONSerialization.jsonObject(with: requestBody) as? [String: Any]
+            )
+            if let next = object["sidebar_enabled"] as? [String] { enabled = Set(next) }
+            if let next = object["sidebar_omitted"] as? [String] { omitted = Set(next) }
+            let data: [String: Any] = [
+                "sidebar_enabled": enabled.sorted(),
+                "sidebar_omitted": omitted.sorted(),
+            ]
+            return try! JSONSerialization.data(withJSONObject: data)
         }
     }
 

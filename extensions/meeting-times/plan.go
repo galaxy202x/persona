@@ -194,6 +194,11 @@ func calculate(ctx context.Context, tool string, raw []byte, now time.Time) (rep
 	if err != nil {
 		return report{}, err
 	}
+	normalized, schedules, err := resolveSchedules(q.People)
+	if err != nil {
+		return report{}, err
+	}
+	q.People = normalized
 	p := planner{req: q, now: now}
 	p.result.Organizer, p.result.Minutes = q.People[0].Zone, q.Minutes
 	var from, until time.Time
@@ -212,11 +217,7 @@ func calculate(ctx context.Context, tool string, raw []byte, now time.Time) (rep
 		at, _ := parseInstant(q.Start)
 		p.first = at.Add(-marginLimit * time.Minute)
 	}
-	for i, person := range q.People {
-		schedule, err := compile(person)
-		if err != nil {
-			return report{}, err
-		}
+	for i, schedule := range schedules {
 		grid, err := indexSchedule(ctx, schedule, p.first, size)
 		if err != nil {
 			return report{}, err

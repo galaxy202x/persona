@@ -290,14 +290,22 @@ func SessionClassMeta(in SessionClassInput) (cls entry.SessionClass, needsAgentL
 	}
 	src := SystemCodeStrict(in.Ref, in.Kind)
 	if src == entry.SrcAssistant {
-		switch in.S1Lines {
-		case S1LinesAllCron:
+		if in.S1Lines == S1LinesAllCron {
 			return entry.SessionScheduled, false
-		case S1LinesNotAllCron:
-			return entry.SessionDirectHuman, false
-		default:
-			return "", false
 		}
+		if HasTag(in.Tags, "by_persona") || in.SeenByPersona {
+			return entry.SessionDispatchedTask, false
+		}
+		if in.SeenClass.Valid() && in.SeenClass != entry.SessionDirectHuman {
+			return in.SeenClass, false
+		}
+		orig := strings.ToLower(strings.TrimSpace(TagValue(in.Tags, "hub_origin:")))
+		if orig == "user" && in.S1Lines == S1LinesNotAllCron {
+			// Conversation origin supports only this unit's own evidence. It is not written
+			// back as a session-level mark that could reclassify older evidence.
+			return entry.SessionDirectHuman, false
+		}
+		return "", false
 	}
 	if src == entry.SrcTools || in.Kind == "segments" {
 		return entry.SessionCodingAgent, false

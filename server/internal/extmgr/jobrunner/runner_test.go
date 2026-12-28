@@ -11,6 +11,7 @@ import (
 	"time"
 
 	contract "github.com/nwverse/persona/server/internal/extension/hostmodule"
+	hmguard "github.com/nwverse/persona/server/internal/extmgr/hostmodule"
 	"github.com/nwverse/persona/server/internal/extmgr/jobrunner"
 	"github.com/nwverse/persona/server/internal/extmgr/storage"
 )
@@ -761,4 +762,147 @@ func TestExplicitBoundedRetryPreservesIdentityAndWaitsUntilNotBefore(t *testing.
 	if !ok || view.State != "completed" || view.Attempts != 2 {
 		t.Fatalf("after second attempt = (%+v, %v), want completed attempts=2", view, ok)
 	}
+}
+
+func TestLifecycleGuardSynchronization(t *testing.T) {
+	t.Run("concurrent EnableExtension never leaves runner generation behind guard", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+		clock := newFakeClock(t0)
+		store := jobrunner.NewStateStore()
+		proc := newIdleHubOnCall()
+		ext := contract.ModuleExtensionID("race-enable-ext")
+
+		runner := jobrunner.NewRunner(store, proc, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("mgr-race-en"))
+		runner.SetEnabled(true)
+		mustDeclareQueue(t, runner, ext, "queue/work", true, 30)
+
+		const rounds = 100
+		const workers = 6
+		for i := 0; i < rounds; i++ {
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			errCh := make(chan error, workers)
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					if _, err := runner.EnableExtension(ext); err != nil {
+						errCh <- err
+					}
+				}()
+			}
+			close(start)
+			wg.Wait()
+			close(errCh)
+			for err := range errCh {
+				t.Fatalf("round %d EnableExtension() error = %v", i, err)
+			}
+
+			now := clock.Advance(time.Second)
+			if _, err := store.Enqueue(t.Context(), ext, "queue/work", fmt.Sprintf("en-%d", i), []byte("ok"), now.UnixMilli(), now); err != nil {
+				t.Fatalf("round %d Enqueue() error = %v", i, err)
+			}
+			n, err := runner.RunOnce(t.Context())
+			if err != nil || n != 1 {
+				t.Fatalf("round %d RunOnce() after concurrent EnableExtension = (%d, %v), want (1, nil) (runner generation desynced from guard)", i, n, err)
+			}
+		}
+	})
+
+	t.Run("concurrent SetEnabled toggles never leave runner enabled with guard disabled", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+		clock := newFakeClock(t0)
+		store := jobrunner.NewStateStore()
+		proc := newIdleHubOnCall()
+		ext := contract.ModuleExtensionID("race-toggle-ext")
+
+		runner := jobrunner.NewRunner(store, proc, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("mgr-race-toggle"))
+
+		const rounds = 250
+		for i := 0; i < rounds; i++ {
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for w := 0; w < 4; w++ {
+				enabled := w%2 == 0
+				wg.Add(1)
+				go func(v bool) {
+					defer wg.Done()
+					<-start
+					runner.SetEnabled(v)
+				}(enabled)
+			}
+			close(start)
+			wg.Wait()
+
+			if runner.Enabled() {
+				if _, err := runner.EnableExtension(ext); errors.Is(err, hmguard.ErrDisabled) {
+					t.Fatalf("round %d runner.Enabled()==true but EnableExtension failed with guard ErrDisabled", i)
+				} else if err != nil {
+					t.Fatalf("round %d EnableExtension() unexpected error = %v", i, err)
+				}
+			}
+		}
+	})
+
+	t.Run("concurrent EnableExtension and DisableExtension never desync guard from runner", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+		clock := newFakeClock(t0)
+		store := jobrunner.NewStateStore()
+		proc := newIdleHubOnCall()
+		ext := contract.ModuleExtensionID("race-dis-ext")
+
+		runner := jobrunner.NewRunner(store, proc, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("mgr-race-dis"))
+		runner.SetEnabled(true)
+		mustDeclareQueue(t, runner, ext, "queue/work", true, 30)
+
+		hasPending := false
+		jobSeq := 0
+		const rounds = 120
+		for i := 0; i < rounds; i++ {
+			if !hasPending {
+				now := clock.Advance(time.Second)
+				jobSeq++
+				if _, err := store.Enqueue(t.Context(), ext, "queue/work", fmt.Sprintf("dis-%d", jobSeq), []byte("ok"), now.UnixMilli(), now); err != nil {
+					t.Fatalf("round %d Enqueue() error = %v", i, err)
+				}
+				hasPending = true
+			}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for w := 0; w < 3; w++ {
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					<-start
+					_, _ = runner.EnableExtension(ext)
+				}()
+				go func() {
+					defer wg.Done()
+					<-start
+					runner.DisableExtension(ext)
+				}()
+			}
+			close(start)
+			wg.Wait()
+
+			_, hasWake, err := runner.NextWake(t.Context())
+			if err != nil {
+				t.Fatalf("round %d NextWake() error = %v", i, err)
+			}
+			n, err := runner.RunOnce(t.Context())
+			if err != nil {
+				t.Fatalf("round %d RunOnce() error = %v", i, err)
+			}
+			if hasWake {
+				if n != 1 {
+					t.Fatalf("round %d runner retained active generation (NextWake=true) but RunOnce dispatched %d jobs (guard disabled or stale)", i, n)
+				}
+				hasPending = false
+			} else if n != 0 {
+				t.Fatalf("round %d runner has no active generation (NextWake=false) but RunOnce dispatched %d jobs", i, n)
+			}
+		}
+	})
 }

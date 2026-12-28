@@ -578,7 +578,7 @@ describe("Default launcher fleet health in AgentsPage and AgentSettings", () => 
       if (path.endsWith("/model-config")) return json({ purposes: [makeMainPurpose(), coding], providers });
       if (path.endsWith("/launchers/health")) return json({ records });
       if (path.includes("-settings")) return json({ settings: [{ key: "model", title: "Model", detail: "", type: "string", value: "m1" }] });
-      if (path.endsWith("/claude-live-replies")) return json({ on: true });
+      if (path.endsWith("/live-replies")) return json({ on: true });
       if (path.endsWith("/claude-dirs") || path.endsWith("/agent-dirs/hidden")) return json({ dirs: [], rules: [], blocked: [], live: true, home: "/home/u" });
       if (path.endsWith("/herdr/sessions")) return json({ sessions: [], blocked: [], live: true });
       if (path.endsWith("/workspace-board")) return json({ enabled: false, can_write: true });

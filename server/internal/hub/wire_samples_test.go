@@ -268,7 +268,7 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 			"/sessions/1/model_pick/effort": "high", "/sessions/1/pending_switch": nil},
 		"server/internal/proto/session.go: PendingSwitch, ModelPick", "docs/protocol/protocol.md: Switching a running Agent to another provider")
 	add("sessions", "sessions_summary_model_pick", "摘要行保留 model_pick，省略启动器和等待中的切换。", "sessions",
-		httpJSON(map[string]any{"sessions": []sessionlist.RuntimeRowSummary{sessionlist.RuntimeSummary(switching), sessionlist.RuntimeSummary(picked)}}),
+		httpJSON(map[string]any{"sessions": []any{sessionlist.RuntimeSummary(switching), sessionlist.RuntimeSummary(picked)}}),
 		map[string]any{"/sessions/0/waiting": false, "/sessions/0/launcher": nil, "/sessions/0/pending_switch": nil, "/sessions/0/model": "example-model",
 			"/sessions/1/model_pick/launcher": "work", "/sessions/1/model_pick/effort": "high", "/sessions/1/launcher": nil},
 		"server/internal/sessionlist/runtime_summary.go: RuntimeSummary", "docs/protocol/protocol.md: Summary rows")

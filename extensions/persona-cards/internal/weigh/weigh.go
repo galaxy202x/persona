@@ -207,11 +207,20 @@ func Score(g Group, index int, p Policy) Scored {
 }
 
 func decay(day string, p Policy) float64 {
-	t, err := time.Parse(time.DateOnly, day)
-	if err != nil || p.HalfLifeDays <= 0 {
+	if p.HalfLifeDays <= 0 {
 		return 1
 	}
-	age := p.Now.Sub(t).Hours() / 24
+	t, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		return 1
+	}
+	// Dates are calendar days in the owner's time zone, and Policy.Now is expected in that zone: count whole
+	// calendar days so midnight and DST transitions never shift the age by fractions of a day.
+	today, err := time.Parse(time.DateOnly, p.Now.Format(time.DateOnly))
+	if err != nil {
+		return 1
+	}
+	age := today.Sub(t).Hours() / 24
 	if age < 0 {
 		age = 0
 	}

@@ -88,8 +88,9 @@ func hasJSONArrayItems(raw json.RawMessage) bool {
 // an item still running.
 func ProjectCodexAppItem(kind string, raw []byte, recordedTime bool) json.RawMessage {
 	var v struct {
-		ID      string `json:"id"`
-		Content []struct {
+		ID       string `json:"id"`
+		ClientID string `json:"clientId"`
+		Content  []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 			Path string `json:"path"`
@@ -155,6 +156,9 @@ func ProjectCodexAppItem(kind string, raw []byte, recordedTime bool) json.RawMes
 			}
 		}
 		item["type"], item["content"] = "UserMessage", content
+		if v.ClientID != "" {
+			item["client_id"] = v.ClientID
+		}
 	case "agentMessage":
 		item["type"], item["content"], item["phase"] = "AgentMessage", []map[string]string{{"type": "text", "text": v.Text}}, v.Phase
 		if v.Delivery == "async" && hasJSONArrayItems(v.Questions) {

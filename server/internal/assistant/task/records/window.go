@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -177,15 +179,44 @@ func (w *Window[T]) Missing(ctx context.Context, selected map[string]bool) (map[
 		if err != nil || len(ids) == 0 {
 			return out, err
 		}
-		rows, err := s.load(ctx, ids, true)
-		if err != nil {
-			return nil, err
+		// Only a full header scan can have another independent page. Keep
+		// selection ordered and share neither row maps nor a mutable cursor.
+		last := ids
+		var next []string
+		if HeaderOnly(ctx) && len(ids) == batch {
+			next, err = s.store.TodoHistoryPage(ctx, ids[len(ids)-1], resident, batch)
+			if err != nil {
+				return nil, err
+			}
+			last = next
 		}
-		maps.Copy(out, rows)
-		if len(ids) < batch {
+		if len(next) == 0 {
+			rows, err := s.load(ctx, ids, true)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(out, rows)
+		} else {
+			g, readCtx := errgroup.WithContext(ctx)
+			var pages [2]map[string]*T
+			for i, page := range [][]string{ids, next} {
+				g.Go(func() error {
+					rows, err := s.load(readCtx, page, true)
+					pages[i] = rows
+					return err
+				})
+			}
+			if err := g.Wait(); err != nil {
+				return nil, err
+			}
+			for _, rows := range pages {
+				maps.Copy(out, rows)
+			}
+		}
+		if len(last) < batch {
 			return out, nil
 		}
-		after = ids[len(ids)-1]
+		after = last[len(last)-1]
 	}
 }
 

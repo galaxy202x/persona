@@ -37,6 +37,8 @@ type Detail struct {
 	ProjectMode string            `json:"project_mode,omitempty"`
 	Freshness   *ProjectFreshness `json:"freshness,omitempty"`
 	Sources     []ProjectSource   `json:"sources,omitempty"`
+	// SummaryPolicy is omitted when project summaries update automatically.
+	SummaryPolicy string `json:"summary_policy,omitempty"`
 	// Links are the linked projects, chats and people, named and ranked.
 	Links []Entry `json:"links,omitempty"`
 	// Removed: the links the user removed by hand (meta's excluded), named as Links are; automatic organizing leaves
@@ -244,6 +246,7 @@ type Entry struct {
 	Category            string            `json:"category,omitempty"`
 	Sensitive           bool              `json:"sensitive,omitempty"`
 	Extra               string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
+	ProjectStatus       string            `json:"-"`               // Internal tool filtering only.
 	ProjectMode         string            `json:"project_mode,omitempty"`
 	Freshness           *ProjectFreshness `json:"freshness,omitempty"`
 	Sources             []ProjectSource   `json:"sources,omitempty"`
@@ -336,4 +339,21 @@ func TaggingFieldLocked(t *Tagging, field string) bool {
 		return true
 	}
 	return t.Locked && (field == "importance" || field == "relevance" || field == "tags")
+}
+
+// ToolSearchEvidence carries only the ranked, visible lines and any fallback notices.
+type ToolSearchEvidence struct {
+	Hits             []SearchCitation
+	Fallback, Hybrid bool
+	SkippedExtraDirs int
+}
+
+type SearchCitation struct {
+	Path    string     `json:"path"`
+	Kind    string     `json:"kind,omitempty"`
+	ID      EntryRefID `json:"id,omitempty"`
+	Start   int        `json:"start_line"`
+	End     int        `json:"end_line"`
+	Snippet string     `json:"snippet"`
+	Layer   string     `json:"layer"`
 }

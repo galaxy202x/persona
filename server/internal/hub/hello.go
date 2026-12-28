@@ -68,7 +68,7 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) healthWithSource(w http.ResponseWriter, r *http.Request, sourceOf func(*http.Request) source) {
 	port, fp, fpNext := h.tlsPins()
 	healthstatus.Write(w, r, sourceOf(r) == sourcePublic, healthstatus.NewMetadata(
-		h.hubID(), h.hubName(), h.centerID(), port, fp, fpNext, h.version, h.healthMon.features.Soon(h.defaultOwnerOrErr, h.features), h.build, h.upd == nil || h.upd.IsConfirmed(),
+		h.hubID(), h.hubName(), h.peerComponent().CenterID(), port, fp, fpNext, h.version, h.healthMon.features.Soon(h.defaultOwnerOrErr, h.features), h.build, h.upd == nil || h.upd.IsConfirmed(),
 	), h.authorizeHealthStatus, func(r *http.Request, proof, tok, manager string) bool {
 		return h.extensionProof(r, proof, tok, manager) == proofOK
 	}, h.managerCaller(assistantwire.AssistantID))
@@ -113,7 +113,7 @@ func (h *Hub) hello() wsHello {
 		FPNext:            fpNext,
 		// The hubs of this hub's mesh group, itself included (docs/archive/operations/plan-hub-mesh.md 2.6): only after authentication.
 		Mesh: wsHelloMesh{Hubs: h.meshHubs()},
-		// Push grading switch (hub.ln_mode / push_grading): synced on hello and on switch toggles.
+		// Push grading switch synced on hello and on switch toggles.
 		PushGrading: h.push.pushGradingOn(),
 		// the user's language (feature locale, locale.go)
 		Locale: string(h.userLang()),

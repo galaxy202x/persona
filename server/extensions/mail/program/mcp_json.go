@@ -1,10 +1,13 @@
 package program
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	portable "github.com/nwverse/persona/server/extensions/mail"
 )
 
 // The read tools' answers as JSON, for source subscriptions (connector.ReadJSON through the mail connector,
@@ -55,6 +58,12 @@ func (s *Service) CallJSON(ctx context.Context, name string, args json.RawMessag
 	var data any
 	switch name {
 	case ToolAccounts:
+		if len(bytes.TrimSpace(args)) > 0 {
+			var req struct{}
+			if err := portable.DecodeStrictJSON(args, &req, true); err != nil {
+				return nil, true, fmt.Errorf("invalid arguments: %w", err)
+			}
+		}
 		accounts, err := s.ListAccounts()
 		if err != nil {
 			return nil, true, err

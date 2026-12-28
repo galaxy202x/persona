@@ -172,18 +172,21 @@ func redactURLUserinfo(text string) string {
 		authStart := i + idx + 3
 		out.WriteString(text[i:authStart])
 		rest := text[authStart:]
-		end := strings.IndexAny(rest, "/?# \t\r\n\"'<>()")
+		end := strings.IndexAny(rest, "/?#\\ \t\r\n\v\f\"<>")
 		if end < 0 {
 			end = len(rest)
+		}
+		if end > 0 && end < len(rest) && rest[end-1] == ':' && strings.HasPrefix(rest[end:], "//") {
+			end--
 		}
 		authority := rest[:end]
 		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
 			out.WriteString("[redacted]@")
 			out.WriteString(authority[at+1:])
+			i = authStart + end
 		} else {
-			out.WriteString(authority)
+			i = authStart
 		}
-		i = authStart + end
 	}
 	return out.String()
 }
@@ -249,6 +252,9 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		if cerr := ctx.Err(); cerr != nil {
 			return fmt.Errorf("%w: %w", errUnavailable, cerr)
 		}

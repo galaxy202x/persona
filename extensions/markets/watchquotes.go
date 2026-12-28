@@ -25,30 +25,55 @@ type okxViewRead struct {
 	quotes   map[string]Quote
 	err      error
 	redraw   bool
+	hub      *pluginkit.Hub
+}
+
+// symbolsCovered reports whether every symbol in want is present in have.
+// Both slices must be sorted.
+func symbolsCovered(have, want []string) bool {
+	i, j := 0, 0
+	for i < len(have) && j < len(want) {
+		switch {
+		case have[i] == want[j]:
+			i++
+			j++
+		case have[i] < want[j]:
+			i++
+		default:
+			return false
+		}
+	}
+	return j == len(want)
 }
 
 // A page or card can stop waiting while a single shared OKX quote read fills the cache.
 func (p *plugin) startOKXViewRead(ctx context.Context, hub *pluginkit.Hub, o *okx, ids []string, fresh time.Duration) *okxViewRead {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.viewRead != nil {
+	if o.viewRead != nil && symbolsCovered(o.viewRead.symbols, ids) {
+		if hub != nil && o.viewRead.hub == nil {
+			o.viewRead.hub = hub
+		}
 		return o.viewRead
 	}
-	read := &okxViewRead{done: make(chan struct{}), symbols: ids, waitTill: time.Now().Add(okxViewWait)}
+	syms := slices.Clone(ids)
+	read := &okxViewRead{done: make(chan struct{}), symbols: syms, waitTill: time.Now().Add(okxViewWait), hub: hub}
 	o.viewRead = read
 	go func() {
 		// A bulk read can fetch both the spot and swap lists.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*okxRequestTimeout+time.Second)
 		defer cancel()
-		read.quotes, read.err = o.Quotes(ctx, ids, fresh)
+		read.quotes, read.err = o.Quotes(ctx, syms, fresh)
 		p.note(o, read.err)
 		o.mu.Lock()
-		redraw := read.redraw
-		o.viewRead = nil
+		redraw, notifyHub := read.redraw, read.hub
+		if o.viewRead == read {
+			o.viewRead = nil
+		}
 		close(read.done)
 		o.mu.Unlock()
-		if redraw && read.err == nil && hub != nil {
-			if err := hub.Notify("ui.invalidate", struct{}{}); err != nil {
+		if redraw && read.err == nil && notifyHub != nil {
+			if err := notifyHub.Notify("ui.invalidate", struct{}{}); err != nil {
 				p.logf("markets: ui.invalidate: %v", err)
 			}
 		}
@@ -103,12 +128,25 @@ func (p *plugin) viewQuotes(ctx context.Context, hub *pluginkit.Hub, refs []Ref,
 		crypto.mu.Lock()
 		select {
 		case <-read.done:
-			if slices.Equal(read.symbols, bySource["okx"]) {
+			if symbolsCovered(read.symbols, bySource["okx"]) {
 				delete(errs, "okx")
-				record("okx", read.quotes, read.err)
+				if read.err != nil {
+					record("okx", nil, read.err)
+				} else {
+					filtered := make(map[string]Quote, len(bySource["okx"]))
+					for _, sym := range bySource["okx"] {
+						if q, ok := read.quotes[sym]; ok {
+							filtered[sym] = q
+						}
+					}
+					record("okx", filtered, nil)
+				}
 			}
 		default:
 			read.redraw = read.redraw || ctx.Err() == nil
+			if hub != nil && read.hub == nil {
+				read.hub = hub
+			}
 		}
 		crypto.mu.Unlock()
 	}

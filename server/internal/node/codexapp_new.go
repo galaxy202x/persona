@@ -220,12 +220,13 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 	}
 	s := &proto.Session{SessionID: n.codexPublicID(home, thread), Cwd: dir, Title: title, Agent: "codex",
 		Launcher: codexAppLauncher, Status: proto.StatusIdle, StartedByPersona: true, UpdatedAt: time.Now().UTC()}
-	initial := sessionState{Launcher: codexAppLauncher, Cwd: dir, StartedAt: s.UpdatedAt}
+	pendingModel, pendingEffort := "", ""
+	var seedRetryValue *bool
 	if !winQueue || err != nil {
-		initial.DesktopPendingModel, initial.DesktopPendingEffort = model, effort
-		initial.DesktopSeedRetry = seedRetry
+		pendingModel, pendingEffort = model, effort
+		seedRetryValue = seedRetry
 	}
-	n.state.put(s.SessionID, initial)
+	n.state.recordCodexAppStart(s.SessionID, dir, s.UpdatedAt, pendingModel, pendingEffort, seedRetryValue)
 	if backend != nil {
 		if receiptErr := backend.RecordLaunchSession(s.SessionID); receiptErr != nil {
 			return nil, receiptErr
@@ -311,7 +312,7 @@ func (n *Node) finishCreatedCodexAppSettings(ctx context.Context, id string, src
 				return err
 			}
 			// An acknowledged update must never be repeated for a delayed readback.
-			n.recordCodexSeed(id, model, effort, false)
+			n.state.noteDesktopSeed(id, model, effort, false)
 			if err := verifyCodexSeedSettings(ctx, src.home, src.thread, model, effort); err != nil {
 				return err
 			}
@@ -319,22 +320,8 @@ func (n *Node) finishCreatedCodexAppSettings(ctx context.Context, id string, src
 	} else if err := n.setCodexDesktopSettings(ctx, id, src, model, effort); err != nil {
 		return err
 	}
-	n.recordCodexSeed(id, model, effort, true)
+	n.state.noteDesktopSeed(id, model, effort, true)
 	return nil
-}
-
-func (n *Node) recordCodexSeed(id, model, effort string, confirmed bool) {
-	n.state.update(id, func(cur *sessionState) bool {
-		if cur.DesktopPendingModel != model || cur.DesktopPendingEffort != effort {
-			return false
-		}
-		cur.DesktopSeedRetry = new(false)
-		if confirmed {
-			cur.DesktopSeedRetry = nil
-			cur.DesktopPendingModel, cur.DesktopPendingEffort = "", ""
-		}
-		return true
-	})
 }
 
 // codexAppStartDir is where a new chat of the App runs: dir as for the desktop app's (desktopStartDir: there, or a new
@@ -346,10 +333,6 @@ func (n *Node) codexAppStartDir(dir, first string) (string, error) {
 	}
 	return codexstart.NewChatHomeDir(n.home, first)
 }
-
-// codexAppSlug is a folder name from a line of text, as the App names one: its ASCII words, lower case, joined by "-",
-// whole words up to 40 characters; "chat" when it has none.
-func codexAppSlug(title string) string { return codexstart.Slug(title) }
 
 // startCodexAppChat runs `codex app-server` (stdio, JSON lines) in dir for home, starts a thread there and names it
 // title, which writes it, then ends the app-server. It never starts a turn.

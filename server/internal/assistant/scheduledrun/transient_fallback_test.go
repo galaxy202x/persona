@@ -130,6 +130,13 @@ func TestIsLauncherFallbackErrorText(t *testing.T) {
 			wantTransientText: "",
 		},
 		{
+			name:              "gemini prohibited content guidelines excluded",
+			text:              "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry.",
+			wantFallback:      false,
+			wantDenied:        true,
+			wantTransientText: "",
+		},
+		{
 			name:              "plain 400 excluded",
 			text:              "API Error: 400 invalid_request_error: bad field",
 			wantFallback:      false,

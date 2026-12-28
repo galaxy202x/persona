@@ -157,32 +157,88 @@ class HttpMachineManagementTest {
         assertEquals(HubError.Protocol, (runCatching { machines.botmux("desk") }.exceptionOrNull() as HubFailure).kind)
     }
 
-    /** #9178: Settings › Claude Code › Live Replies reads/writes `/claude-live-replies` and hides on 404. */
-    @Test fun claudeLiveRepliesReadsSavesAndHidesOnOlderHub() = withHub { server, machines ->
-        server.enqueue(MockResponse().setBody("""{"on":true}"""))
+    /** #1309: Settings › Claude Code › Live Replies uses `/live-replies`; the old route is a one-shot fallback. */
+    @Test fun claudeLiveRepliesUsesGeneralRouteAndFallsBackOnce() = withHub { server, machines ->
+        server.enqueue(MockResponse().setBody("""{"on":true,"engines":{"claude":true,"agy":true}}"""))
         assertEquals(true, machines.claudeLiveReplies("desk/name"))
         server.takeRequest().let {
             assertEquals("GET", it.method)
-            assertEquals("/api/v1/machines/desk%2Fname/claude-live-replies", it.path)
+            assertEquals("/api/v1/machines/desk%2Fname/live-replies", it.path)
         }
         server.enqueue(MockResponse().setBody("""{"on":false}"""))
         assertEquals(false, machines.setClaudeLiveReplies("desk", false))
         server.takeRequest().let {
             assertEquals("PUT", it.method)
+            assertEquals("/api/v1/machines/desk/live-replies", it.path)
+            assertEquals("""{"on":false}""", it.body.readUtf8())
+        }
+        // The response may carry engines; only on is read.
+        server.enqueue(MockResponse().setBody("""{"on":false,"engines":{"claude":false,"agy":true}}"""))
+        assertEquals(false, machines.claudeLiveReplies("desk"))
+        server.takeRequest().let { assertEquals("/api/v1/machines/desk/live-replies", it.path) }
+    }
+
+    @Test fun claudeLiveRepliesFallsBackToLegacyRouteOnRouterMiss() = withHub { server, machines ->
+        // Plain ServeMux 404 (no JSON code): the router never ran a handler.
+        server.enqueue(MockResponse().setResponseCode(404).setBody("404 page not found"))
+        server.enqueue(MockResponse().setBody("""{"on":true}"""))
+        assertEquals(true, machines.claudeLiveReplies("desk"))
+        assertEquals("/api/v1/machines/desk/live-replies", server.takeRequest().path)
+        assertEquals("/api/v1/machines/desk/claude-live-replies", server.takeRequest().path)
+
+        // JSON router 404 with the standard text and generic code.
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"Not Found","code":"not_found"}"""))
+        server.enqueue(MockResponse().setBody("""{"on":false}"""))
+        assertEquals(false, machines.claudeLiveReplies("desk"))
+        assertEquals("/api/v1/machines/desk/live-replies", server.takeRequest().path)
+        assertEquals("/api/v1/machines/desk/claude-live-replies", server.takeRequest().path)
+
+        // A 405 from the router is the same route absence.
+        server.enqueue(MockResponse().setResponseCode(405).setBody("Method Not Allowed"))
+        server.enqueue(MockResponse().setBody("""{"on":true}"""))
+        assertEquals(true, machines.claudeLiveReplies("desk"))
+        assertEquals("/api/v1/machines/desk/live-replies", server.takeRequest().path)
+        assertEquals("/api/v1/machines/desk/claude-live-replies", server.takeRequest().path)
+
+        // PUT falls back once too, sending only on.
+        server.enqueue(MockResponse().setResponseCode(404).setBody("404 page not found"))
+        server.enqueue(MockResponse().setBody("""{"on":false}"""))
+        assertEquals(false, machines.setClaudeLiveReplies("desk", false))
+        server.takeRequest().let { assertEquals("/api/v1/machines/desk/live-replies", it.path) }
+        server.takeRequest().let {
             assertEquals("/api/v1/machines/desk/claude-live-replies", it.path)
             assertEquals("""{"on":false}""", it.body.readUtf8())
         }
-        // Older hub without the route: null (hidden).
-        server.enqueue(MockResponse().setResponseCode(404).setBody("404 page not found"))
-        assertNull(machines.claudeLiveReplies("desk"))
-        // Other failures stay errors for Retry.
+    }
+
+    @Test fun claudeLiveRepliesDoesNotFallBackOnBusinessFailure() = withHub { server, machines ->
+        // A handler 404 (unknown computer) carries a domain sentence: no legacy attempt.
+        server.enqueue(MockResponse().setResponseCode(404)
+            .setBody("""{"error":"This computer does not exist.","code":"not_found"}"""))
+        val missing = runCatching { machines.claudeLiveReplies("desk") }.exceptionOrNull() as HubFailure
+        assertEquals(404, missing.status)
+        assertEquals("not_found", missing.code)
+        assertEquals(1, server.requestCount)
+
+        // Other failures stay errors for Retry, also without a legacy call.
         server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"machine is offline"}"""))
         assertEquals(503, (runCatching { machines.claudeLiveReplies("desk") }.exceptionOrNull() as HubFailure).status)
+        assertEquals(2, server.requestCount)
         server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"database is down"}"""))
         assertEquals(500, (runCatching { machines.setClaudeLiveReplies("desk", true) }.exceptionOrNull() as HubFailure).status)
-        // Missing "on" is a protocol failure.
+        assertEquals(3, server.requestCount)
+
+        // Missing "on" is a protocol failure after the successful route answers.
         server.enqueue(MockResponse().setBody("""{}"""))
         assertEquals(HubError.Protocol, (runCatching { machines.claudeLiveReplies("desk") }.exceptionOrNull() as HubFailure).kind)
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun claudeLiveRepliesHidesWhenBothRoutesAreAbsent() = withHub { server, machines ->
+        server.enqueue(MockResponse().setResponseCode(404).setBody("404 page not found"))
+        server.enqueue(MockResponse().setResponseCode(404).setBody("404 page not found"))
+        assertNull(machines.claudeLiveReplies("desk"))
+        assertEquals(2, server.requestCount)
     }
 
     @Test fun linkSwitchPostsOnceAndDecodesTheAcceptedState() = withHub { server, machines ->

@@ -1,13 +1,11 @@
 package persona.core.contracts
 
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.api.AssistantConfig
@@ -33,7 +31,6 @@ import persona.core.contracts.api.CoreTaskTimeline
 import persona.core.contracts.api.CoreTaskWrite
 import persona.core.contracts.api.CoreTasksAccess
 import persona.core.contracts.api.CoreTasksApi
-import persona.core.contracts.api.FieldUpdate
 import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.api.TaskAddress
 import persona.core.contracts.api.TaskRevision
@@ -48,26 +45,18 @@ import persona.core.contracts.generated.TodoAskAnswer
 import persona.core.contracts.generated.TodoBlockerID
 
 class TasksKernelContractsTest {
-    @Test fun olderAssistantIsOffAndProfilePatchDistinguishesOptOutFromReset() {
-        val old = JsonCodec.decodeFromString<AssistantConfig>("{}")
-        assertNull(old.tasksKernel)
-        assertFalse(old.tasksKernelEnabled)
-        assertTrue(JsonCodec.decodeFromString<AssistantConfig>("""{"tasks_kernel":true}""").tasksKernelEnabled)
-        assertFalse(JsonCodec.decodeFromString<AssistantConfig>("""{"tasks_kernel":false}""").tasksKernelEnabled)
+    @Test fun assistantProfileNoLongerCarriesTheRetiredKernelSwitch() {
+        val profile = JsonCodec.decodeFromString<AssistantConfig>(
+            """{"tasks_kernel":true,"timeline_highlights":true}""",
+        )
+        // The retired key is ignored by the strict/lenient model; only remaining settings decode.
+        assertTrue(profile.timelineHighlights == true)
 
-        val off = JsonCodec.encodeToJsonElement(
-            AssistantConfigUpdate(tasksKernel = FieldUpdate.Set(false), expectedTasksKernel = true),
+        val update = JsonCodec.encodeToJsonElement(
+            AssistantConfigUpdate(timelineHighlights = false),
         ).jsonObject
-        assertEquals(JsonPrimitive(false), off["tasks_kernel"])
-        assertEquals(JsonPrimitive(true), off["expected_tasks_kernel"])
-
-        val reset = JsonCodec.encodeToJsonElement(
-            AssistantConfigUpdate(tasksKernel = FieldUpdate.Clear, expectedTasksKernel = false),
-        ).jsonObject
-        assertEquals(JsonNull, reset["tasks_kernel"])
-        assertEquals(JsonPrimitive(false), reset["expected_tasks_kernel"])
-        assertEquals(FieldUpdate.Clear, JsonCodec.decodeFromString<AssistantConfigUpdate>(reset.toString()).tasksKernel)
-        assertFalse("tasks_kernel" in JsonCodec.encodeToJsonElement(AssistantConfigUpdate(timelineHighlights = false)).jsonObject)
+        assertFalse("tasks_kernel" in update)
+        assertFalse("expected_tasks_kernel" in update)
     }
 
     @Test fun onlyTheSelectedOnlineManagerAdvertisesAccess() {
@@ -80,15 +69,12 @@ class TasksKernelContractsTest {
                 {"id":"offline","online":false}
             ]}""",
         )
-        fun access(id: String, enabled: Boolean? = true) =
-            AssistantSnapshot(managerId = id, tasksKernel = enabled).coreTasksAccess(roster)
+        fun access(id: String) = AssistantSnapshot(managerId = id).coreTasksAccess(roster)
 
         assertEquals(CoreTasksAccess.ReadWrite, access("assistant"))
         assertEquals(CoreTasksAccess.ReadOnly, access("work"))
         assertEquals(CoreTasksAccess.Unavailable, access("old"))
         assertEquals(CoreTasksAccess.Offline, access("offline"))
-        assertEquals(CoreTasksAccess.Unavailable, access("assistant", false))
-        assertEquals(CoreTasksAccess.Unavailable, access("assistant", null))
         assertTrue(roster.managers[0].canSearchCoreTasks)
         assertTrue(roster.managers[0].hasPersonalTodos)
         assertFalse(roster.managers[1].canSearchCoreTasks)

@@ -2,7 +2,8 @@
 import { formatDate, t } from "../../i18n";
 import { directionStateName, directionTitle, leaderDirections, useDirectionTree, type Direction, type DirectionAgent, type DirectionCounts, type DirectionTree, type SpaceSupervisor } from "../../lib/direction-tree";
 import { href, onLinkClick, type Route } from "../../lib/router";
-import { clickLink, linkHref } from "../../lib/link-more";
+import { activatePendingLink, auxClickLink, clickLink, prefetchLink } from "../../lib/link-more";
+import { useResolvedLink } from "../../lib/use-link";
 import { Rule } from "./MorningParts";
 import { stateName } from "../../lib/state-labels";
 
@@ -53,9 +54,31 @@ function ProgressRow({ row, space }: { row: Direction; space?: SpaceSupervisor }
       })}</ul>}
       {progress && <dl className="mt-2 text-label text-ink-2">{(["reached", "doing", "needs_you"] as const).map((key) => progress[key] ? <div key={key}><dt className="inline font-medium">{key === "needs_you" ? stateName("needs_you") : t(`supervisor-progress.${key}`)}: </dt><dd className="inline whitespace-pre-wrap">{progress[key]}</dd></div> : null)}
         <div className="mt-1 text-submeta text-ink-3"><dt className="inline">{t("supervisor-progress.updated")}: </dt><dd className="inline"><time dateTime={progress.at}>{formatDate(progress.at, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time></dd></div>
-        {progress.links?.map((url, index) => linkHref(url) ? <div key={url}><a className="text-accent-ink hover:underline" href={linkHref(url)} onClick={(e) => clickLink(e, url)}>{t("supervisor-progress.link", { count: index + 1 })}</a></div> : null)}
+        {progress.links?.map((url, index) => <ProgressLink key={url} url={url} index={index} />)}
       </dl>}
     </article>
+  );
+}
+
+function ProgressLink({ url, index }: { url: string; index: number }) {
+  const resolved = useResolvedLink(url);
+  if (!resolved) return null;
+  return (
+    <div>
+      <a
+        className="text-accent-ink hover:underline"
+        href={resolved.href}
+        role={resolved.pending ? "link" : undefined}
+        tabIndex={resolved.pending ? 0 : undefined}
+        onClick={(e) => clickLink(e, url)}
+        onAuxClick={resolved.pending ? (e) => auxClickLink(e, url) : undefined}
+        onKeyDown={resolved.pending ? (e) => activatePendingLink(e, url) : undefined}
+        onPointerEnter={resolved.pending ? () => prefetchLink(url) : undefined}
+        onFocus={resolved.pending ? () => prefetchLink(url) : undefined}
+      >
+        {t("supervisor-progress.link", { count: index + 1 })}
+      </a>
+    </div>
   );
 }
 

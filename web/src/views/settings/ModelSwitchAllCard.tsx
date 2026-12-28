@@ -119,10 +119,22 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   const [across, setAcross] = useState<FollowAcrossAgents | null>(null);
   const [acrossBusy, setAcrossBusy] = useState(false);
   const legacyBackgroundConfirmed = options.legacyBackgroundConfirmed;
+  const mountedRef = useRef(true);
   const requestGeneration = useRef(0);
   // Bumped only when the page's Manager changes: an Undo receipt belongs to the Manager that wrote the switch.
   const managerGeneration = useRef(0);
+  const undoGeneration = useRef(0);
+  const panelBusyRef = useRef<"" | "preview" | "apply">("");
+  const undoBusyRef = useRef(false);
+  const acrossBusyRef = useRef(false);
+  const pinBusyRef = useRef(false);
+  const isManagerCurrent = (scope: number) => mountedRef.current && managerGeneration.current === scope;
   const invalidateRequests = useCallback(() => { requestGeneration.current += 1; }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -141,23 +153,38 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   }, [open, manager]);
 
   async function saveAcross(on: boolean) {
-    if (!across || acrossBusy) return;
+    if (!across || acrossBusy || acrossBusyRef.current) return;
+    const managerScope = managerGeneration.current;
     const before = across;
+    acrossBusyRef.current = true;
     setAcrossBusy(true); setAcross({ ...across, on });
     try {
-      setAcross(await setFollowAcrossAgents(on, manager));
+      const saved = await setFollowAcrossAgents(on, manager);
+      if (!isManagerCurrent(managerScope)) return;
+      setAcross(saved);
       // The hub's preview depends on it: conversations on another kind of agent follow or keep their agent.
       setPreview(null);
       setPreviewReplacesBalanced(false);
     } catch (e) {
+      if (!isManagerCurrent(managerScope)) return;
       setAcross(before);
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally { setAcrossBusy(false); }
+    } finally {
+      if (isManagerCurrent(managerScope)) {
+        acrossBusyRef.current = false;
+        setAcrossBusy(false);
+      }
+    }
   }
 
   useLayoutEffect(() => {
     // Switching Assistant Managers invalidates cached sources, advertised capabilities, options, and results.
     managerGeneration.current += 1;
+    undoGeneration.current += 1;
+    panelBusyRef.current = "";
+    undoBusyRef.current = false;
+    acrossBusyRef.current = false;
+    pinBusyRef.current = false;
     invalidateRequests();
     setSources(null);
     setBalancedSupported(false);
@@ -174,7 +201,12 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
     setBusy("");
     setError("");
     setUndoError("");
+    setPins(null);
+    setPicks(null);
     setPinDraft(null);
+    setPinBusy("");
+    setAcross(null);
+    setAcrossBusy(false);
   }, [manager, invalidateRequests]);
 
   useEffect(() => {
@@ -206,12 +238,13 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   // panel disagree with what the hub is writing.
   const choiceLocked = busy === "apply";
   const choose = (next: () => void) => {
-    if (choiceLocked) return;
+    if (choiceLocked || panelBusyRef.current === "apply") return;
+    panelBusyRef.current = "";
     invalidateRequests();
     next();
     setPreview(null);
     setPreviewReplacesBalanced(false);
-    setBusy("");
+    setBusy((cur) => (cur === "undo" ? cur : ""));
     setError("");
   };
   const isBalanced = balancedSupported && mode === "balanced";
@@ -263,7 +296,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
 
   // A 409 means the models changed since the catalog was read: reload it for the new revision, then preview again.
   const fail = async (e: unknown, generation: number) => {
-    if (requestGeneration.current !== generation) return;
+    if (!mountedRef.current || requestGeneration.current !== generation) return;
     if (e instanceof ApiError && e.status === 409) {
       setPreview(null);
       setPreviewReplacesBalanced(false);
@@ -275,24 +308,29 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   };
 
   async function runPreview() {
-    if (!canPreview) return;
+    if (!canPreview || panelBusyRef.current !== "" || undoBusyRef.current) return;
     const generation = ++requestGeneration.current;
+    panelBusyRef.current = "preview";
     setBusy("preview"); setError(""); setApplied(null);
     const req = request(true, revision);
     try {
       const result = await switchAllModels(req, manager);
-      if (requestGeneration.current !== generation) return;
+      if (!mountedRef.current || requestGeneration.current !== generation) return;
       setPreview(result);
       setPreviewReplacesBalanced(!isBalanced && req.tiers_mode === "all");
     } catch (e) {
-      if (requestGeneration.current === generation) await fail(e, generation);
+      if (mountedRef.current && requestGeneration.current === generation) await fail(e, generation);
     } finally {
-      if (requestGeneration.current === generation) setBusy("");
+      if (mountedRef.current && requestGeneration.current === generation) {
+        panelBusyRef.current = "";
+        setBusy("");
+      }
     }
   }
 
   useLayoutEffect(() => {
     if (open) return;
+    panelBusyRef.current = "";
     invalidateRequests();
     setSources(null);
     setBalancedSupported(false);
@@ -305,40 +343,50 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
     setOptions(NO_OPTIONS);
     setPreview(null);
     setPreviewReplacesBalanced(false);
-    setBusy("");
+    setBusy((cur) => (cur === "undo" ? cur : ""));
     setError("");
   }, [open, invalidateRequests]);
 
   async function runApply() {
-    if (!canApply || !preview || (needsLegacyBackgroundConfirmation && !legacyBackgroundConfirmed)) return;
+    if (!canApply || !preview || panelBusyRef.current !== "" || undoBusyRef.current || (needsLegacyBackgroundConfirmation && !legacyBackgroundConfirmed)) return;
     const generation = ++requestGeneration.current;
     const managerScope = managerGeneration.current;
+    panelBusyRef.current = "apply";
     setBusy("apply"); setError(""); setUndoError("");
     try {
       const result = await switchAllModels(request(false, revision), manager);
       // The hub has written the switch: keep its Undo receipt and reload the catalog even when the panel was closed
       // (or closed and reopened) meanwhile. Only a change of Manager drops it, as its receipt belongs to the old one.
-      if (managerGeneration.current !== managerScope) return;
+      if (!isManagerCurrent(managerScope)) return;
       setApplied(result);
       void onChanged();
       if (requestGeneration.current !== generation) return;
+      panelBusyRef.current = "";
       setPreview(null); setPreviewReplacesBalanced(false); setBusy(""); setOpen(false);
     } catch (e) {
-      if (requestGeneration.current === generation) await fail(e, generation);
+      if (mountedRef.current && requestGeneration.current === generation) await fail(e, generation);
     } finally {
-      if (requestGeneration.current === generation) setBusy("");
+      if (mountedRef.current && requestGeneration.current === generation) {
+        panelBusyRef.current = "";
+        setBusy("");
+      }
     }
   }
 
   async function runUndo() {
-    if (!applied?.undo_receipt) return;
+    if (!applied?.undo_receipt || undoBusyRef.current || panelBusyRef.current !== "") return;
+    const managerScope = managerGeneration.current;
+    const undoToken = ++undoGeneration.current;
+    undoBusyRef.current = true;
     setBusy("undo"); setUndoError("");
     try {
       await restoreModelOverrides(applied.undo_receipt, manager);
+      if (!isManagerCurrent(managerScope)) return;
       setApplied(null);
       toast(t("settings-modelconfiguration.switch_all_undone"), "ok");
       void onChanged();
     } catch (e) {
+      if (!isManagerCurrent(managerScope)) return;
       // Said on the banner, where Undo is: 410 (the receipt expired) takes Undo away; 409 (changed since) reloads.
       let msg = errorText(e);
       if (e instanceof ApiError && e.status === 410) {
@@ -351,7 +399,12 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
       }
       setUndoError(msg);
       toast(msg, "error");
-    } finally { setBusy(""); }
+    } finally {
+      if (isManagerCurrent(managerScope) && undoGeneration.current === undoToken) {
+        undoBusyRef.current = false;
+        setBusy((cur) => (cur === "undo" ? "" : cur));
+      }
+    }
   }
 
   const sourceName = (provider: string) => sources?.find((s) => s.provider === provider)?.name || provider.replace(/^launcher\./, "");
@@ -361,25 +414,45 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   const pinSources = (sources ?? []).filter((s) => s.provider.startsWith("launcher.") && s.health !== "down");
 
   async function savePin(draft: PinDraft) {
+    if (pinBusyRef.current) return;
+    const managerScope = managerGeneration.current;
+    pinBusyRef.current = true;
     setPinBusy(draft.direction);
     try {
       const pin = await putDirectionPin(draft.direction, { provider: draft.provider, model: draft.model || undefined, effort: draft.effort || undefined }, manager);
+      if (!isManagerCurrent(managerScope)) return;
       toast(t("settings-modelconfiguration.switch_all_direction_pin_saved", { name: draft.name, target: pinText(pin) }), "ok");
       setPinDraft(null); setPreview(null); setPreviewReplacesBalanced(false); setPinsRead((n) => n + 1);
     } catch (e) {
+      if (!isManagerCurrent(managerScope)) return;
       toast(errorText(e), "error");
-    } finally { setPinBusy(""); }
+    } finally {
+      if (isManagerCurrent(managerScope)) {
+        pinBusyRef.current = false;
+        setPinBusy("");
+      }
+    }
   }
 
   async function clearPin(lead: ModelDirectionLead) {
+    if (pinBusyRef.current) return;
+    const managerScope = managerGeneration.current;
+    pinBusyRef.current = true;
     setPinBusy(lead.direction_id);
     try {
       await deleteDirectionPin(lead.direction_id, manager);
+      if (!isManagerCurrent(managerScope)) return;
       toast(t("settings-modelconfiguration.switch_all_direction_pin_cleared", { name: directionLeadTitle(lead) }), "ok");
       setPinDraft((d) => (d?.direction === lead.direction_id ? null : d)); setPreview(null); setPreviewReplacesBalanced(false); setPinsRead((n) => n + 1);
     } catch (e) {
+      if (!isManagerCurrent(managerScope)) return;
       toast(errorText(e), "error");
-    } finally { setPinBusy(""); }
+    } finally {
+      if (isManagerCurrent(managerScope)) {
+        pinBusyRef.current = false;
+        setPinBusy("");
+      }
+    }
   }
 
   if (!open) {

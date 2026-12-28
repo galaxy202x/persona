@@ -1714,9 +1714,11 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
       await vi.dynamicImportSettled();
       await Promise.resolve();
     });
-    expect(host.querySelector(`[data-ui-placement="${NAV_CONVERSATION_DIRECTION_DETAILS}"]`)).not.toBeNull();
+    // The bottom "Direction details" link is retired from sidebar disclosure (moved to chat header overflow menu).
+    expect(host.querySelector(`[data-ui-placement="${NAV_CONVERSATION_DIRECTION_DETAILS}"]`)).toBeNull();
+    expect(host.querySelector("[data-direction-view-all]")).toBeNull();
 
-    // Hiding direction-details removes only the footer link while keeping the bound to-do subtree.
+    // Hiding row todo tag removes it while keeping the direction disclosure subtree intact.
     placementsState.value = makeSnapshot(
       [
         {

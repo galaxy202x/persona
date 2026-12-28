@@ -21,6 +21,7 @@ type ExportOptions struct {
 	ClaimsCtx                settle.ClaimsContext
 	ClaimsSource             *exitline.ClaimsSource
 	Audit                    *exitline.AuditStats
+	ExtraTombstones          []entry.LineageTombstone
 }
 
 // FormattedRule pairs one formatted exitline.LineResult with its winning
@@ -95,7 +96,7 @@ func (s *State) FormatResidentLines(st *store.State, asOfDay string, pol Policy,
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	batch := newExportBatchCtx(s, st, asOf, pol, opts.PreserveCoreProfileClass)
+	batch := newExportBatchCtxWithTombstones(s, st, asOf, pol, opts.PreserveCoreProfileClass, opts.ExtraTombstones)
 	return formatFilteredUnified(s, st, asOf, opts, func(r *LedgerRule) bool {
 		return s.keepResidentExportRuleWith(r, st, asOf, pol, opts.PreserveCoreProfileClass, batch)
 	}, func(r *LedgerRule) bool {
@@ -125,7 +126,7 @@ func (s *State) FormatAllLines(st *store.State, asOfDay string, pol Policy, opts
 // backing CoveredIDs) without pre-formatting conditions or citation tails so
 // the final exit layer formats every line exactly once.
 func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol Policy, opts ExportOptions) []entry.ResidentLedgerItem {
-	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass {
+	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass && len(opts.ExtraTombstones) == 0 {
 		return s.ExportResidentWithPolicy(st, asOfDay, pol)
 	}
 	if s == nil || len(s.Rules) == 0 {
@@ -136,7 +137,7 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	batch := newExportBatchCtx(s, st, asOf, pol, opts.PreserveCoreProfileClass)
+	batch := newExportBatchCtxWithTombstones(s, st, asOf, pol, opts.PreserveCoreProfileClass, opts.ExtraTombstones)
 	keep := func(r *LedgerRule) bool {
 		return s.keepResidentExportRuleWith(r, st, asOf, pol, opts.PreserveCoreProfileClass, batch)
 	}
@@ -148,11 +149,11 @@ func (s *State) ExportResidentWithOptions(st *store.State, asOfDay string, pol P
 
 // ExportAllWithOptions projects all unmerged non-retired ledger rules into the
 // upstream carrier slice []entry.ResidentLedgerItem consumed by memsrc.
-// When opts.UnifiedLine and opts.PreserveCoreProfileClass are both false it
-// delegates to ExportAllWithPolicy unchanged. When opts.UnifiedLine is true it
-// emits raw unformatted fields so the final exit layer formats every line once.
+// When opts.UnifiedLine, opts.PreserveCoreProfileClass, and opts.ExtraTombstones
+// are unset it delegates to ExportAllWithPolicy unchanged. When opts.UnifiedLine
+// is true it emits raw unformatted fields so the final exit layer formats every line once.
 func (s *State) ExportAllWithOptions(st *store.State, asOfDay string, pol Policy, opts ExportOptions) []entry.ResidentLedgerItem {
-	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass {
+	if !opts.UnifiedLine && !opts.PreserveCoreProfileClass && len(opts.ExtraTombstones) == 0 {
 		return s.ExportAllWithPolicy(st, asOfDay, pol)
 	}
 	if s == nil || len(s.Rules) == 0 {
@@ -163,7 +164,7 @@ func (s *State) ExportAllWithOptions(st *store.State, asOfDay string, pol Policy
 	if asOf == "" {
 		asOf = latestStateDay(s)
 	}
-	batch := newExportBatchCtx(s, st, asOf, pol, opts.PreserveCoreProfileClass)
+	batch := newExportBatchCtxWithTombstones(s, st, asOf, pol, opts.PreserveCoreProfileClass, opts.ExtraTombstones)
 	keep := func(r *LedgerRule) bool {
 		return r.MergedInto == "" && r.Status != StatusRetired && strings.TrimSpace(r.EffectiveText()) != ""
 	}

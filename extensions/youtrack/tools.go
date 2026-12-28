@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 type tool struct {
@@ -139,17 +140,21 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 	}
 }
 
-// resolvedText is the time an issue was resolved as YouTrack answers it, in milliseconds, or "none" for null.
-func resolvedText(resolved *int64) string {
-	if resolved == nil {
-		return "none"
+func issueTime(ms int64) string {
+	at := time.UnixMilli(ms).UTC()
+	if ms <= 0 || at.Year() > 9999 {
+		return "unknown"
 	}
-	return fmt.Sprint(*resolved)
+	return at.Format(time.RFC3339Nano)
 }
 
 func formatIssue(item issue, comments []comment, detail bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "- Issue %s: %s\n  Database ID: %s | project: %s (%s) | updated: %d | resolved: %v\n", item.IDReadable, clipText(item.Summary, 500), item.ID, item.Project.Name, item.Project.ShortName, item.Updated, resolvedText(item.Resolved))
+	resolved := "none"
+	if item.Resolved != nil {
+		resolved = issueTime(*item.Resolved)
+	}
+	fmt.Fprintf(&b, "- Issue %s: %s\n  Database ID: %s | project: %s (%s) | updated: %s | resolved: %s\n", item.IDReadable, clipText(item.Summary, 500), item.ID, item.Project.Name, item.Project.ShortName, issueTime(item.Updated), resolved)
 	if detail {
 		if item.Description != "" {
 			b.WriteString("\nDescription:\n" + clipText(item.Description, 30000) + "\n")

@@ -78,6 +78,7 @@ type app struct {
 	catalogURL string
 
 	mu       sync.Mutex
+	gen      uint64
 	base     *url.URL // nil until a usable address is set
 	token    string
 	cfgErr   error
@@ -94,8 +95,9 @@ type app struct {
 	syncMu  sync.Mutex // one sync at a time
 	writeMu sync.Mutex // one write at a time
 
-	doneMu sync.Mutex
-	done   map[string]writeReceipt
+	doneMu  sync.Mutex
+	done    map[string]writeReceipt
+	doneSeq uint64
 
 	catalog catalogNames
 }
@@ -138,6 +140,12 @@ func program(a *app) ext.Program {
 }
 
 func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
+	if a == nil || in == nil {
+		return nil, errors.New("missing openGym initialization parameters")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cfg := config{ExerciseNames: true}
 	if err := in.Config(&cfg); err != nil {
 		return nil, err
@@ -154,6 +162,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.zone = func() *time.Location { return loc }
 	if hub != nil {
 		a.hub = hub
+	} else {
+		a.hub = nil
 	}
 	if a.cancel != nil {
 		a.cancel()
@@ -199,10 +209,12 @@ func (a *app) configure(cfg config, token string) {
 	if m == 0 {
 		m = defaultRefresh
 	}
+	a.gen++
 	a.every = time.Duration(min(max(m, refreshFloor), refreshCeil)) * time.Minute
-	a.snap, a.lastErr, a.checked = nil, nil, time.Time{}
+	a.snap, a.lastErr, a.checked, a.failedAt = nil, nil, time.Time{}, time.Time{}
 	a.doneMu.Lock()
 	a.done = map[string]writeReceipt{}
+	a.doneSeq = 0
 	a.doneMu.Unlock()
 }
 

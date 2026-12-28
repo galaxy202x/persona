@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 type observationResult struct {
@@ -412,4 +413,17 @@ func TestA2AObserveToolResultImageAndMultipartInputs(t *testing.T) {
 			t.Fatal("coalesced image with Source when opening has none must end episode")
 		}
 	})
+}
+
+// Why an action was refused ends no turn of the receiving session.
+func TestA2ABoundaryPassesARefusal(t *testing.T) {
+	said := proto.Item{ID: "r", Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice}
+	other := proto.Item{ID: "o", Role: "user", Kind: proto.KindText, Text: "Something else."}
+	for i, items := range [][]proto.Item{{said}, {other}} {
+		for _, episode := range []bool{false, true} {
+			if got := a2aBoundary(items, 0, episode); got != (i == 1) {
+				t.Errorf("%d, episode %v: a boundary %v", i, episode, got)
+			}
+		}
+	}
 }

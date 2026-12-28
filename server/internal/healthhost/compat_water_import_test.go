@@ -7,9 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"pgregory.net/rapid"
 )
 
 type fakeWaterExtensions struct {
@@ -154,4 +156,145 @@ func TestCompatIntakeWaterStatusFailureStopsBeforePlugin(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || transport.calls != 0 {
 		t.Fatalf("code=%d calls=%d, want 503 without a plugin request", w.Code, transport.calls)
 	}
+}
+
+type explicitWriteRecorder struct {
+	*httptest.ResponseRecorder
+	wroteHeader bool
+}
+
+func (r *explicitWriteRecorder) WriteHeader(code int) {
+	r.wroteHeader = true
+	r.ResponseRecorder.WriteHeader(code)
+}
+
+func (r *explicitWriteRecorder) Write(p []byte) (int, error) {
+	r.wroteHeader = true
+	return r.ResponseRecorder.Write(p)
+}
+
+func TestClaimedWaterImportInvalidAfterStateWrites400(t *testing.T) {
+	before := &assistantwire.WaterExtension{
+		StorageKey: "water-key", Version: "1.0.0", Enabled: true,
+		Config: json.RawMessage(`{"goal_ml":2000}`), State: json.RawMessage(`{"records":[]}`),
+	}
+	after := *before
+	after.Enabled = false
+	after.State = json.RawMessage(`{"records":[`)
+	water := &fakeWaterExtensions{before: before, after: &after, disableOK: true}
+	transport := &recordingWaterImportTransport{}
+
+	r := compatRequest("full", http.MethodPost, "/api/v1/assistant/health/intake/import", nil, false, false)
+	rec := &explicitWriteRecorder{ResponseRecorder: httptest.NewRecorder()}
+	handled := CompatWithWater(rec, r, func() Projection { return Projection{Authority: AuthorityClaimed} }, transport, water)
+	if !handled {
+		t.Fatal("import was not handled")
+	}
+	if !rec.wroteHeader {
+		t.Fatal("handler returned without writing any HTTP response (silent 200 OK)")
+	}
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "water_import_failed") {
+		t.Fatalf("invalid post-disable state = %d %s, want 400 water_import_failed", rec.Code, rec.Body.String())
+	}
+	if transport.calls != 1 {
+		t.Fatalf("plugin calls = %d, want 1 (validate-only before disable)", transport.calls)
+	}
+}
+
+func TestClaimedWaterImportEmptyOrWhitespaceJSONNormalizes(t *testing.T) {
+	cases := []struct {
+		name         string
+		beforeConfig json.RawMessage
+		beforeState  json.RawMessage
+		afterState   json.RawMessage
+	}{
+		{name: "empty slices", beforeConfig: json.RawMessage{}, beforeState: json.RawMessage{}, afterState: json.RawMessage{}},
+		{name: "whitespace only", beforeConfig: json.RawMessage(" \t\n"), beforeState: json.RawMessage("   \n"), afterState: json.RawMessage("\r\n ")},
+		{name: "valid before empty after", beforeConfig: json.RawMessage(`{}`), beforeState: json.RawMessage(`{"records":[]}`), afterState: json.RawMessage(" ")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := &assistantwire.WaterExtension{
+				StorageKey: "water-key", Version: "1.0.0", Enabled: true,
+				Config: tc.beforeConfig, State: tc.beforeState,
+			}
+			after := *before
+			after.Enabled = false
+			after.State = tc.afterState
+			water := &fakeWaterExtensions{before: before, after: &after, disableOK: true}
+			transport := &recordingWaterImportTransport{}
+
+			r := compatRequest("full", http.MethodPost, "/api/v1/assistant/health/intake/import", nil, false, false)
+			rec := &explicitWriteRecorder{ResponseRecorder: httptest.NewRecorder()}
+			handled := CompatWithWater(rec, r, func() Projection { return Projection{Authority: AuthorityClaimed} }, transport, water)
+			if !handled || !rec.wroteHeader || rec.Code != http.StatusOK {
+				t.Fatalf("handled=%v wroteHeader=%v code=%d body=%s", handled, rec.wroteHeader, rec.Code, rec.Body.String())
+			}
+			if transport.calls != 2 {
+				t.Fatalf("plugin calls = %d, want 2", transport.calls)
+			}
+		})
+	}
+}
+
+func TestClaimedWaterImportRawJSONInvariantRapid(t *testing.T) {
+	drawRaw := func(rt *rapid.T, label string) (json.RawMessage, bool) {
+		kind := rapid.IntRange(0, 5).Draw(rt, label)
+		switch kind {
+		case 0:
+			return nil, true
+		case 1:
+			return json.RawMessage{}, true
+		case 2:
+			return json.RawMessage(" \t\n "), true
+		case 3:
+			return json.RawMessage(`{}`), true
+		case 4:
+			return json.RawMessage(`{"records":[1,2]}`), true
+		default:
+			return json.RawMessage(`{"broken":`), false
+		}
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		beforeCfg, beforeCfgOK := drawRaw(rt, "before_config")
+		beforeState, beforeStateOK := drawRaw(rt, "before_state")
+		afterState, afterStateOK := drawRaw(rt, "after_state")
+		enabled := rapid.Bool().Draw(rt, "enabled")
+
+		before := &assistantwire.WaterExtension{
+			StorageKey: "water-key", Version: "1.0.0", Enabled: enabled,
+			Config: beforeCfg, State: beforeState,
+		}
+		after := *before
+		after.Enabled = false
+		after.State = afterState
+
+		water := &fakeWaterExtensions{before: before, after: &after, disableOK: true}
+		transport := &recordingWaterImportTransport{}
+
+		r := compatRequest("full", http.MethodPost, "/api/v1/assistant/health/intake/import", nil, false, false)
+		rec := &explicitWriteRecorder{ResponseRecorder: httptest.NewRecorder()}
+		handled := CompatWithWater(rec, r, func() Projection { return Projection{Authority: AuthorityClaimed} }, transport, water)
+		if !handled {
+			rt.Fatal("import route not handled")
+		}
+		if !rec.wroteHeader {
+			rt.Fatalf("silent unwritten response (default 200) for beforeCfgOK=%v beforeStateOK=%v afterStateOK=%v",
+				beforeCfgOK, beforeStateOK, afterStateOK)
+		}
+		switch {
+		case !beforeCfgOK || !beforeStateOK:
+			if rec.Code != http.StatusBadRequest || water.disables != 0 || transport.calls != 0 {
+				rt.Fatalf("invalid before: code=%d disables=%d calls=%d", rec.Code, water.disables, transport.calls)
+			}
+		case !afterStateOK:
+			if rec.Code != http.StatusBadRequest || transport.calls != 1 {
+				rt.Fatalf("invalid after: code=%d calls=%d", rec.Code, transport.calls)
+			}
+		default:
+			if rec.Code != http.StatusOK || transport.calls != 2 {
+				rt.Fatalf("valid payload failed: code=%d body=%s calls=%d", rec.Code, rec.Body.String(), transport.calls)
+			}
+		}
+	})
 }

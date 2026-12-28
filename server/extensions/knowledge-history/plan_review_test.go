@@ -22,7 +22,7 @@ func TestReviewUnavailableLeavesPlanUntouched(t *testing.T) {
 	unavailable := func() { ht.selection(func(s *testSelection) { s.Unavailable = true }) }
 	ht.src.onEnter = unavailable
 	ht.src.chats = append(ht.src.chats, history.HistoryChat{ID: "next", Kind: "group"})
-	if got := ht.driver.historyPlanText(t.Context(), testLanguage{}, ht.e, ht.cfg.Sources[0]); got != "selection_unavailable" {
+	if got := ht.driver.control.historyPlanText(t.Context(), testLanguage{}, ht.e, ht.cfg.Sources[0]); got != "selection_unavailable" {
 		t.Fatalf("tool response: %s", got)
 	}
 	ht.d.source = testSource
@@ -102,7 +102,7 @@ func TestBlockSurvivesStatusFailureAndResets(t *testing.T) {
 		t.Fatalf("run did not reset notices: %v", ht.notices)
 	}
 	block("plan_unreadable")
-	if _, err := ht.driver.Call(t.Context(), "kb_history_resume", []byte(`{"source":"chat"}`)); err != nil {
+	if _, err := ht.driver.control.Call(t.Context(), "kb_history_resume", []byte(`{"source":"chat"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if st := ht.d.status(testSource); st.State != "idle" {

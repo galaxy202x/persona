@@ -146,21 +146,38 @@ export class MachineSubscriptionUsage {
   private lastFetch=0;
   private loadRevision=0;
   private preferenceOwner:ClientModel|undefined;
+  private preferenceEpoch=0;
   private preferenceRevision=0;
   private saving:Promise<void>=Promise.resolve();
 
   private readFilter(client:ClientModel):void {
     if (this.preferenceOwner===client) return;
-    this.preferenceOwner=client;this.filterReady=false;const revision=++this.preferenceRevision;
+    this.preferenceOwner=client;this.filterReady=false;const epoch=++this.preferenceEpoch;const revision=++this.preferenceRevision;
     client.loadView(HIDDEN_PROVIDERS).then((saved:string)=>{
-      if (this.preferenceOwner===client && this.preferenceRevision===revision) {this.persisted=Wire.strings(Wire.parse(saved),'hidden');this.hidden=this.persisted;}
-    }).catch(()=>{}).finally(()=>{if (this.preferenceOwner===client) this.filterReady=true;});
+      if (this.preferenceOwner===client && this.preferenceEpoch===epoch && this.preferenceRevision===revision) {
+        this.persisted=Wire.strings(Wire.parse(saved),'hidden');
+        this.hidden=this.persisted;
+        this.filterReady=true;
+      }
+    }).catch(()=>{
+      if (this.preferenceOwner===client && this.preferenceEpoch===epoch && this.preferenceRevision===revision) {
+        this.preferenceOwner=undefined;
+      }
+    });
   }
   setShown(client:ClientModel,provider:string,shown:boolean):void {
     this.readFilter(client);if(!this.filterReady)return;const prior=this.hidden;const next=shown ? prior.filter((k:string)=>k!==provider) : Array.from(new Set(prior.concat([provider]))).sort();
-    const revision=++this.preferenceRevision;this.hidden=next;
-    const write=this.saving.then(()=>client.saveView(HIDDEN_PROVIDERS,JSON.stringify({'hidden':next})));
-    this.saving=write.then(()=>{if(this.preferenceOwner===client)this.persisted=next;}).catch(()=>{if(this.preferenceOwner===client && this.preferenceRevision===revision)this.hidden=this.persisted;});
+    const epoch=this.preferenceEpoch;const revision=++this.preferenceRevision;this.hidden=next;
+    const write=this.saving.then(async():Promise<boolean>=>{
+      if (this.preferenceOwner!==client || this.preferenceEpoch!==epoch) return false;
+      await client.saveView(HIDDEN_PROVIDERS,JSON.stringify({'hidden':next}));
+      return true;
+    });
+    this.saving=write.then((wrote:boolean)=>{
+      if (wrote && this.preferenceOwner===client && this.preferenceEpoch===epoch) this.persisted=next;
+    }).catch(()=>{
+      if (this.preferenceOwner===client && this.preferenceEpoch===epoch && this.preferenceRevision===revision) this.hidden=this.persisted;
+    });
   }
   retainOwners(client:ClientModel):void {
     const active=client.directoryOwners();
@@ -171,7 +188,7 @@ export class MachineSubscriptionUsage {
   async refresh(client:ClientModel,force:boolean):Promise<void> {
     if (!client.isAppInForeground()) return;
     this.readFilter(client);
-    const owners=client.directoryOwners(),base=client.scope(),source=JSON.stringify(owners.map((owner:ClientModel)=>[owner.profile.id,owner.scope(),owner.connected]));
+    const owners=client.directoryOwners(),base=client.scope(),source=JSON.stringify(owners.map((owner:ClientModel)=>[owner.profile.id,owner.scope(),owner.connected,owner.connectionGeneration()]));
     const now=Date.now();
     if (!force && this.source===source && now-this.lastFetch<MINUTE) return;
     this.source=source;this.lastFetch=now;const run=++this.loadRevision;const epoch=client.connectionGeneration();
@@ -181,29 +198,38 @@ export class MachineSubscriptionUsage {
       if (saved && saved.owner===owner && saved.scope===owner.scope()) next.set(owner.profile.id,saved);
     });
     if (next.size!==this.hubs.size) { this.hubs=new Map(next);this.accounts=Array.from(next.values()).flatMap((a:HubUsageSnapshot)=>a.accounts); }
-    let failed = false, answered = false;
+    let failed = false, answered = false, staleOwner = false;
     await Promise.all(owners.map(async(owner:ClientModel)=>{
       if (!owner.connected) return;
       const generation=owner.connectionGeneration(),scope=owner.scope(),hub=owner.profile.id;
       try {
         const response=await owner.repo().call('/api/v1/usage/windows');
-        if (!owner.owns(generation,scope)) return;
+        if (!owner.owns(generation,scope)) { staleOwner = true; return; }
         if (!Wire.has(response,'accounts') || response['accounts']===null || Array.isArray(response['accounts'])) {
           next.set(hub,new HubUsageSnapshot(owner,Wire.rows(response,'accounts').map((r:Record<string,Object>)=>new SubscriptionAccount(r,hub))));
           answered = true;
         } else failed = true;
       } catch (error) {
-        if (!owner.owns(generation,scope)) return;
+        if (!owner.owns(generation,scope)) { staleOwner = true; return; }
         if (error instanceof HttpFailure && (error.status===404 || error.status===405)) {
           next.delete(hub);
           answered = true;
         } else failed = true;
       }
     }));
-    if (this.loadRevision!==run || !client.owns(epoch,base)) return;
+    if (this.loadRevision!==run) return;
+    if (!client.owns(epoch,base)) {
+      this.source='';
+      this.lastFetch=0;
+      return;
+    }
     const live=client.directoryOwners();this.hubs=new Map();const all:SubscriptionAccount[]=[];
     live.forEach((owner:ClientModel)=>{const part=next.get(owner.profile.id);if (part && part.owner===owner && part.scope===owner.scope()) {this.hubs.set(owner.profile.id,part);all.push(...part.accounts);}});
     this.lastReadFailed = failed && !answered;
+    if (this.lastReadFailed || staleOwner) {
+      this.source='';
+      this.lastFetch=0;
+    }
     this.accounts=all;
   }
   cancel():void { this.loadRevision++;this.source='';this.lastFetch=0; }

@@ -1,0 +1,16 @@
+
+❯ show the update notice
+
+⏺ Opening the release notice.
+
+✻ Brewed for 2s · done 12:00 pm
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ What's new in Claude Code v2.1.358
+
+ This update includes reliability improvements and bug fixes.
+
+ Restart Claude Code when convenient to use the new version. Your current session can finish first.
+
+ Enter to continue · Esc to cancel
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents

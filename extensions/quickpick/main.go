@@ -36,13 +36,20 @@ func packagedManifest(raw []byte) []byte {
 }
 
 type app struct {
-	mu       sync.RWMutex
-	store    *Store
-	executor *Executor
-	proposer *Proposer
-	hub      *ext.Hub
-	now      func() time.Time
-	runner   Runner
+	mu         sync.RWMutex
+	store      *Store
+	executor   *Executor
+	proposer   *Proposer
+	hub        *ext.Hub
+	lifeCancel context.CancelFunc
+	now        func() time.Time
+	runner     Runner
+}
+
+func (a *app) deps() (*Store, *Executor, *Proposer) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.store, a.executor, a.proposer
 }
 
 func newApp(now func() time.Time, runner Runner) *app {
@@ -53,6 +60,12 @@ func newApp(now func() time.Time, runner Runner) *app {
 }
 
 func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
+	if a == nil || in == nil {
+		return nil, errors.New("missing initialization parameters")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	dir := in.Info().DataDir
 	if dir == "" {
 		dir = ext.Env().Data
@@ -72,27 +85,51 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 
 	sessions := newHubSessionClient(in.Hub.URL, in.Hub.Token)
+	lifeCtx, lifeCancel := context.WithCancel(ctx)
+	ex := NewExecutor(store, a.runner, a.syncUI)
+	pr := NewProposer(store, hub, sessions, a.now, a.syncUI)
 
 	a.mu.Lock()
+	prevExec := a.executor
+	prevCancel := a.lifeCancel
 	a.hub = hub
 	a.store = store
-	a.executor = NewExecutor(store, a.runner, a.syncUI)
-	a.proposer = NewProposer(store, hub, sessions, a.now, a.syncUI)
+	a.executor = ex
+	a.proposer = pr
+	a.lifeCancel = lifeCancel
 	a.mu.Unlock()
 
-	a.proposer.StartDigestLoop(ctx)
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevExec != nil {
+		prevExec.Close()
+	}
+
+	pr.StartDigestLoop(lifeCtx)
 	go func() {
-		<-ctx.Done()
-		a.close()
+		<-lifeCtx.Done()
+		a.closeExecutor(ex)
 	}()
 	a.syncUI()
 	return nil, nil
 }
 
+func (a *app) closeExecutor(ex *Executor) {
+	if ex != nil {
+		ex.Close()
+	}
+}
+
 func (a *app) close() {
-	a.mu.RLock()
+	a.mu.Lock()
+	cancel := a.lifeCancel
 	ex := a.executor
-	a.mu.RUnlock()
+	a.lifeCancel = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if ex != nil {
 		ex.Close()
 	}

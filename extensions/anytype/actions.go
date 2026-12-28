@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -88,6 +89,15 @@ func describeAction(name string, raw json.RawMessage) (actionDescription, error)
 	}, nil
 }
 
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+}
+
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	if a == nil {
 		return nil, errors.New("Anytype extension is not initialized")
@@ -121,7 +131,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return errors.New("Anytype API key is not configured")
 		}
 		if !validAPIKey(c.token) {
-			a.record(errToken)
+			a.recordFor(c, errToken)
 			return errToken
 		}
 		if err := ctx.Err(); err != nil {
@@ -134,7 +144,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			}
 			page, err := c.types(ctx, in.SpaceID, offset)
 			if err != nil {
-				a.record(err)
+				a.recordFor(c, err)
 				return err
 			}
 			for _, item := range page.Data {
@@ -153,22 +163,21 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		}
 		return nil
 	}
-	text, replayed, err := receipts.commitWithKeys(ctx, requestID, key, legacyKey, preflight, func() (string, error) {
-		item, err := c.createObject(ctx, in.SpaceID, in.Name, in.Body, in.TypeKey)
+	text, _, err := receipts.commitWithKeys(ctx, requestID, key, legacyKey, preflight, func() (string, error) {
+		writeCtx, cancelWrite := detachedWriteContext(ctx)
+		defer cancelWrite()
+		item, err := c.createObject(writeCtx, in.SpaceID, in.Name, in.Body, in.TypeKey)
+		a.recordFor(c, err)
 		if err != nil {
-			a.record(err)
 			return "", err
+		}
+		if hub != nil {
+			_ = hub.Invalidate(pageUI)
 		}
 		return "Created Anytype object " + sanitizeSingleLine(item.ID) + ": " + sanitizeSingleLine(item.Name), nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	if !replayed {
-		a.record(nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
-		}
 	}
 	return map[string]any{"text": text}, nil
 }

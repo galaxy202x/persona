@@ -35,7 +35,7 @@ class MissingExtensionInstallRouteTest {
     )
     private val officialBroken = ExtensionMarket(
         id = "official-broken",
-        spec = "github:nwverse/broken",
+        spec = "github:example/broken-market",
         name = "Broken",
         official = true,
         error = "rate limited",

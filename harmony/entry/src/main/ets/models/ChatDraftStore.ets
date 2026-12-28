@@ -15,12 +15,31 @@ export class ChatDraft {
 }
 /** A prepared forwarded image is the same MIME + base64 pair as a normal picked image. */
 export class DraftForwardImage {
+  // One transfer also has to fit the detached launch recovery journal.
+  static readonly maxPerTransfer: number = 4;
   id:string='';
   mime:string='';
   data:string='';
   item:string='';
+  constructor(id: string = '', mime: string = '', data: string = '', item: string = '') {
+    this.id = id;
+    this.mime = mime;
+    this.data = data;
+    this.item = item;
+  }
+}
+export class QueueTakeBack {
+  text: string = '';
+  images: DraftForwardImage[] = [];
+}
+class QueueTakeBackWrite {
+  readonly epoch: number;
+  readonly values: Map<string, string> = new Map();
+  constructor(epoch: number) { this.epoch = epoch; }
 }
 const FORWARD_CHUNK=128*1024;
+const TAKE_BACK_BYTES = 32 * 1024 * 1024;
+const UUID_PATTERN: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function draftRows(raw:string):Record<string,Object>[] {
   if (!raw) return [];
   const doc=Wire.parse(raw), rows=Wire.rows(doc,'contexts');
@@ -32,7 +51,7 @@ export function draftForwardRows(raw:string):Record<string,Object>[] {
 function savedForwardImages(raw:string):Record<string,Object>[] {
   const result:Record<string,Object>[]=[];
   for(const row of draftForwardRows(raw)) for(const file of Wire.rows(row,'local_images')) {
-    if (/^[0-9a-f-]{36}$/i.test(Wire.text(file,'id')) && ['image/jpeg','image/png'].includes(Wire.text(file,'mime')) &&
+    if (UUID_PATTERN.test(Wire.text(file,'id')) && ['image/jpeg','image/png'].includes(Wire.text(file,'mime')) &&
       Number.isInteger(Wire.number(file,'chunks')) && Wire.number(file,'chunks')>0 && Wire.number(file,'chunks')<=32) result.push(file);
   }
   return result;
@@ -69,26 +88,27 @@ export class ChatOutboxEntry {
   draft: string = '';
 }
 
-/** Serialize complete read/modify/write transactions across all detail contexts sharing a database handle. */
+/** Serialize complete read/modify/write transactions across all handles on the same local database. */
 export interface OutboxTargetIdPair {
   target: string;
   id: string;
 }
 
 export class ChatDraftStore {
-  private static queues: Map<LocalStore, Map<string, Promise<void>>> = new Map();
+  private static queues: WeakMap<Object, Map<string, Promise<void>>> = new WeakMap();
   private local: LocalStore;
   constructor(local: LocalStore) { this.local = local; }
   private async transaction<T>(key: string, action: (epoch: number) => Promise<T>): Promise<T> {
-    let queues = ChatDraftStore.queues.get(this.local);
-    if (!queues) { queues = new Map(); ChatDraftStore.queues.set(this.local, queues); }
+    const owner = this.local.storageOwner?.() || this.local;
+    let queues = ChatDraftStore.queues.get(owner);
+    if (!queues) { queues = new Map(); ChatDraftStore.queues.set(owner, queues); }
     const epoch = this.local.revision(key), previous = queues.get(key) || Promise.resolve();
     const work = previous.catch(() => {}).then(async (): Promise<T> => {
       if (!this.local.accepts(key, epoch)) throw new Error('scope_retired');
       const result = await action(epoch); if (!this.local.accepts(key, epoch)) throw new Error('scope_retired'); return result;
     }), tail = work.then(() => {}, () => {});
     queues.set(key, tail);
-    try { return await work; } finally { if (queues.get(key) === tail) queues.delete(key); if (!queues.size) ChatDraftStore.queues.delete(this.local); }
+    try { return await work; } finally { if (queues.get(key) === tail) queues.delete(key); if (!queues.size) ChatDraftStore.queues.delete(owner); }
   }
   private decodeDraft(raw: string): ChatDraft {
     const data = raw ? Wire.record(JSON.parse(raw) as Object) : Wire.payload([], []), draft = new ChatDraft();
@@ -106,6 +126,25 @@ export class ChatDraftStore {
       if (value) await this.local.put(key, value, epoch); else await this.local.remove(key, epoch);
     });
   }
+  /** Serialize a deletion behind any older directory write, bypassing the refresh throttle. */
+  async pruneSessionSnapshot(scope: string, prune: (snapshot: Record<string, Object>) => void): Promise<void> {
+    const key = 'snapshot:' + scope;
+    await this.transaction(key, async (epoch: number): Promise<void> => {
+      try {
+        const raw = await this.local.get(key);
+        if (!raw) return;
+        const snapshot = decodeSessionSnapshot(raw);
+        if (!snapshot) { await this.local.remove(key, epoch); return; }
+        prune(snapshot);
+        await this.local.put(key, JSON.stringify(snapshot), epoch);
+      } catch (error) {
+        // A failed rewrite must not leave a readable pre-deletion roster.
+        await this.local.remove(key, epoch);
+        throw error as Error;
+      }
+    });
+  }
+
   // Commit a definite held receipt before retiring its outbox copy, even if the owner switched chats or managers.
   async cacheHeldMessage(scope: string, target: string, owner: ResourceRow, id: string, held: Record<string, Object> | undefined, paired: () => boolean,
     action?: Record<string, Object>): Promise<void> {
@@ -136,9 +175,174 @@ export class ChatDraftStore {
   async read(target: string): Promise<ChatDraft> {
     const key = 'draft:' + target; return this.transaction(key, async (): Promise<ChatDraft> => this.decodeDraft(await this.local.get(key)));
   }
-  async save(target: string, draft: ChatDraft): Promise<void> {
-    const key = 'draft:' + target, raw = JSON.stringify(draft); return this.transaction(key, async (epoch: number): Promise<void> => this.local.put(key, raw, epoch));
+  // Read and append in the same per-target lane as ordinary draft saves.
+  async editStoredDraft(target: string, change: (draft: ChatDraft) => boolean): Promise<boolean> {
+    const key = 'draft:' + target;
+    return this.transaction(key, async (epoch: number): Promise<boolean> => {
+      const draft = this.decodeDraft(await this.local.get(key));
+      if (!change(draft)) return false;
+      await this.local.put(key, JSON.stringify(draft), epoch);
+      return true;
+    });
   }
+  async save(target: string, draft: ChatDraft, prepare?: (snapshot: ChatDraft) => void, committed?: () => void): Promise<void> {
+    const key = 'draft:' + target, captured = new ChatDraft();
+    captured.text = draft.text; captured.context = draft.context; captured.revision = draft.revision;
+    return this.transaction(key, async (epoch: number): Promise<void> => {
+      // Rebase snapshots taken while a preceding edit was committing, before writing
+      // this snapshot. A rejected edit must never escape through an autosave.
+      prepare?.(captured);
+      await this.local.put(key, JSON.stringify(captured), epoch);
+      if (committed && this.local.accepts(key, epoch)) committed();
+    });
+  }
+  /** Keep one recoverable take-back per target. The attachment database has a separate
+   * transaction boundary, so replay each photo using its persisted receipt identity.
+   * The journal lives under draftmedia for the same scope purge and pairing epoch as the draft. */
+  private static queueFallbacks: WeakMap<Object, Map<string, QueueTakeBackWrite>> = new WeakMap();
+
+  private pendingTakeBacks(): Map<string, QueueTakeBackWrite> {
+    const owner = this.local.storageOwner?.() || this.local;
+    let active = ChatDraftStore.queueFallbacks.get(owner);
+    if (!active) {
+      active = new Map<string, QueueTakeBackWrite>();
+      ChatDraftStore.queueFallbacks.set(owner, active);
+    }
+    for (const pair of active) {
+      if (!this.local.accepts(pair[0], pair[1].epoch)) active.delete(pair[0]);
+    }
+    return active;
+  }
+
+  private async flushTakeBack(key: string, entry: QueueTakeBackWrite): Promise<void> {
+    const expected = new Map<string,string>();
+    expected.set(key, '');
+    const active = this.pendingTakeBacks();
+    await this.local.updateRecords(key, entry.epoch, entry.values, [], (): boolean => active.get(key) === entry, expected);
+    if (active.get(key) === entry) active.delete(key);
+  }
+
+  /** Cancel volatile receipts immediately. Never wait for an outstanding network withdrawal. */
+  async retireDraftMedia(scope: string, target: string): Promise<void> {
+    checkTargetScope(scope, target);
+    const prefix = 'draftmedia:' + target + ':', key = prefix + 'takeback';
+    const epoch = this.local.revision(key);
+    this.pendingTakeBacks().delete(key);
+    const keys = (await this.local.keys(prefix)).filter((candidate: string): boolean => candidate.startsWith(prefix));
+    if (keys.length) await this.local.updateRecords(key, epoch, new Map<string, string>(), keys, (): boolean => true);
+  }
+
+  async takeBackQueued(scope: string, target: string, withdraw: () => Promise<QueueTakeBack>): Promise<void> {
+    checkTargetScope(scope, target);
+    const key = 'draftmedia:' + target + ':takeback';
+    const active = this.pendingTakeBacks();
+    // Record ownership before yielding, including time spent awaiting the receipt lane.
+    if (active.has(key) || active.size >= 4) throw new Error('pending_action');
+    const entry = new QueueTakeBackWrite(this.local.revision(key));
+    active.set(key, entry);
+    try {
+      await this.transaction(key, async (epoch: number): Promise<void> => {
+        if (await this.local.get(key)) throw new Error('pending_action');
+        if (active.get(key) !== entry || epoch !== entry.epoch) throw new Error('scope_retired');
+        const result = await withdraw();
+        if (!this.local.accepts(key, epoch) || active.get(key) !== entry) throw new Error('scope_retired');
+        const manifest: Record<string, Object>[] = [];
+        const seenIds = new Set<string>();
+        let remaining = TAKE_BACK_BYTES;
+        for (const photo of result.images) {
+          if (!UUID_PATTERN.test(photo.id) || seenIds.has(photo.id) ||
+            (photo.mime !== 'image/png' && photo.mime !== 'image/jpeg') ||
+            !photo.data || photo.data.length > remaining) {
+            throw new Error('chat_attachment_storage_unavailable');
+          }
+          seenIds.add(photo.id);
+          remaining -= photo.data.length;
+          const chunks = Math.ceil(photo.data.length / FORWARD_CHUNK);
+          for (let i = 0; i < chunks; i++) {
+            entry.values.set(imageKey(target, photo.id, i), photo.data.slice(i * FORWARD_CHUNK, (i + 1) * FORWARD_CHUNK));
+          }
+          manifest.push(Wire.payload(['id','mime','chunks'], [photo.id, photo.mime, chunks]));
+        }
+        entry.values.set(key, JSON.stringify(Wire.payload(['text','images'], [result.text, manifest])));
+        await this.flushTakeBack(key, entry);
+      });
+    } finally {
+      // Keep a server receipt on storage failure, unless its owner has been deleted.
+      if (!entry.values.has(key) && active.get(key) === entry) active.delete(key);
+    }
+  }
+
+  // Rebind must read the durable text receipt before publishing recovered photos.
+  // Do not join the write lane here: it may be awaiting the attachment database.
+  async pendingTakeBackImageIds(scope: string, target: string): Promise<string[]> {
+    checkTargetScope(scope, target);
+    const key = 'draftmedia:' + target + ':takeback', epoch = this.local.revision(key);
+    const raw = await this.local.get(key);
+    if (!this.local.accepts(key, epoch)) throw new Error('scope_retired');
+    if (!raw) return [];
+    const manifest = Wire.parse(raw);
+    if (!Array.isArray(manifest['images'])) throw new Error('chat_attachment_storage_unavailable');
+    const ids: string[] = [];
+    for (const photo of Wire.rows(manifest, 'images')) {
+      const id = Wire.text(photo, 'id');
+      if (!UUID_PATTERN.test(id)) throw new Error('chat_attachment_storage_unavailable');
+      ids.push(id);
+    }
+    return ids;
+  }
+
+  async restoreTakeBack(scope: string, target: string, current: () => boolean,
+    merge: (row: QueueTakeBack, save: (base: ChatDraft, next: ChatDraft, valid: () => boolean) => Promise<void>) => Promise<boolean>): Promise<boolean> {
+    checkTargetScope(scope, target);
+    const key = 'draftmedia:' + target + ':takeback', draftKey = 'draft:' + target;
+    return this.transaction(key, async (epoch: number): Promise<boolean> => {
+      if (!current()) return false;
+      const fallback = this.pendingTakeBacks().get(key);
+      if (fallback?.values.has(key)) await this.flushTakeBack(key, fallback);
+      const raw = await this.local.get(key);
+      if (!raw || !current()) return false;
+      const manifest = Wire.parse(raw), row = new QueueTakeBack(), deletions = [key];
+      row.text = Wire.text(manifest, 'text');
+      let remaining = TAKE_BACK_BYTES;
+      for (const photo of Wire.rows(manifest, 'images')) {
+        const image = new DraftForwardImage(), chunks = Wire.number(photo, 'chunks');
+        image.id = Wire.text(photo, 'id');
+        image.mime = Wire.text(photo, 'mime');
+        if (!UUID_PATTERN.test(image.id) || !Number.isInteger(chunks) || chunks < 1 ||
+          chunks > Math.ceil(remaining / FORWARD_CHUNK)) throw new Error('chat_attachment_storage_unavailable');
+        for (let i = 0; i < chunks; i++) {
+          if (!current()) return false;
+          const partKey = imageKey(target, image.id, i), part = await this.local.get(partKey);
+          if (!part || part.length > FORWARD_CHUNK || part.length > remaining) {
+            throw new Error('chat_attachment_storage_unavailable');
+          }
+          remaining -= part.length;
+          image.data += part;
+          deletions.push(partKey);
+        }
+        row.images.push(image);
+      }
+      // Do not hold the text lane across image I/O. The composer first flushes any edits
+      // made while waiting for the Hub, then commits only if both snapshots still match.
+      return merge(row, async (base: ChatDraft, next: ChatDraft, valid: () => boolean): Promise<void> => {
+        await this.transaction(draftKey, async (draftEpoch: number): Promise<void> => {
+          if (!valid() || epoch !== draftEpoch) throw new Error('request_updated');
+          const savedRaw = await this.local.get(draftKey);
+          if (!valid()) throw new Error('request_updated');
+          const saved = this.decodeDraft(savedRaw);
+          if (saved.text !== base.text || saved.context !== base.context || saved.revision !== base.revision) {
+            throw new Error('request_updated');
+          }
+          const values = new Map<string, string>(), expected = new Map<string, string>();
+          values.set(draftKey, JSON.stringify(next));
+          expected.set(draftKey, savedRaw);
+          expected.set(key, raw);
+          await this.local.updateRecords(draftKey, epoch, values, deletions, valid, expected);
+        });
+      });
+    });
+  }
+
   // The extension has one outstanding WAL slot. Keep its last receipt outside the draft:
   // a crash between the two databases must not reinsert text after an edit, send or clear.
   async acceptedShare(scope: string, token: string): Promise<boolean> {
@@ -165,21 +369,42 @@ export class ChatDraftStore {
       const refs=draftRows(result.context);
       if(refs.some((r:Record<string,Object>)=>Wire.text(r,'local_transfer')===revision))return result;
       const values=new Map<string,string>();
-      let available=Math.max(0,4-savedForwardImages(result.context).length);
+      if (images.length > DraftForwardImage.maxPerTransfer) throw new Error('chat_attachment_limit_reached');
+      const stagedIds = new Set<string>(savedForwardImages(result.context).map((f: Record<string,Object>) => Wire.text(f,'id')));
+      const skippedForwardItems = new Set<string>();
+      const matchedImageIndices = new Set<number>();
+      let addedCount = 0;
       for (const original of references) {
         const item=Wire.text(original,'msg'),origin=Wire.text(original,'url');
-        if(item && refs.some((ref:Record<string,Object>)=>Wire.text(ref,'kind')==='forward' && Wire.text(ref,'msg')===item && Wire.text(ref,'url')===origin))continue;
+        if(item && refs.some((ref:Record<string,Object>)=>Wire.text(ref,'kind')==='forward' && Wire.text(ref,'msg')===item && Wire.text(ref,'url')===origin)) {
+          if (Wire.text(original, 'kind') === 'forward') skippedForwardItems.add(item);
+          continue;
+        }
         const entry=Wire.parse(JSON.stringify(original));entry['local_transfer']=revision;
         const photos:Record<string,Object>[]=[];
-        for(const accepted of images) {
-          if(!available || accepted.item!==Wire.text(entry,'msg') || !accepted.data) continue;
-          if(!/^[0-9a-f-]{36}$/i.test(accepted.id) || !['image/jpeg','image/png'].includes(accepted.mime) || accepted.data.length>4*1024*1024) throw new Error('chat_attachment_request_too_large');
+        for(let i = 0; i < images.length; i++) {
+          const accepted = images[i];
+          if (!item || accepted.item !== item || Wire.text(entry, 'kind') !== 'forward') continue;
+          if (!accepted.data || stagedIds.has(accepted.id)) throw new Error('chat_attachment_selection_changed');
+          stagedIds.add(accepted.id);
+          matchedImageIndices.add(i);
+          if(!UUID_PATTERN.test(accepted.id) || !['image/jpeg','image/png'].includes(accepted.mime) || accepted.data.length>4*1024*1024) throw new Error('chat_attachment_request_too_large');
           const chunks=Math.ceil(accepted.data.length/FORWARD_CHUNK);
-          for(let i=0;i<chunks;i++) values.set(imageKey(target,accepted.id,i),accepted.data.slice(i*FORWARD_CHUNK,(i+1)*FORWARD_CHUNK));
-          photos.push(Wire.payload(['id','mime','chunks'],[accepted.id,accepted.mime,chunks]));available--;
+          for(let c=0;c<chunks;c++) values.set(imageKey(target,accepted.id,c),accepted.data.slice(c*FORWARD_CHUNK,(c+1)*FORWARD_CHUNK));
+          photos.push(Wire.payload(['id','mime','chunks'],[accepted.id,accepted.mime,chunks]));
         }
         if(photos.length)entry['local_images']=photos;
         refs.push(entry);
+        addedCount++;
+      }
+      for (let i = 0; i < images.length; i++) {
+        if (matchedImageIndices.has(i)) continue;
+        const skipped = images[i];
+        if (!skipped.item || !skippedForwardItems.has(skipped.item)) throw new Error('chat_attachment_selection_changed');
+      }
+      if (!addedCount) {
+        if (!current()) throw new Error('request_updated');
+        return result;
       }
       result.context=JSON.stringify(Wire.payload(['contexts'],[refs]));result.revision=revision;
       values.set(key,JSON.stringify(result));
@@ -188,18 +413,35 @@ export class ChatDraftStore {
       return result;
     });
   }
-  async forwardedImages(target:string,context:string,available:number,current:()=>boolean):Promise<Object[]> {
+  async forwardedImages(target:string,context:string,available:number,current:()=>boolean,
+    imageBytes: number = Wire.maxBytes, requestRoom: number = Number.MAX_SAFE_INTEGER):Promise<Object[]> {
     const key = 'draft:' + target, epoch = this.local.revision(key);
     const admitted = (): boolean => current() && this.local.accepts(key, epoch);
     const result:Object[]=[];
-    for(const file of savedForwardImages(context).slice(0,Math.max(0,available))) {
+    // Acknowledgement consumes the whole draft revision. Never deliver an incomplete selection.
+    const files = savedForwardImages(context);
+    let declared = 0;
+    for (const ref of draftForwardRows(context)) {
+      if (!Wire.has(ref, 'local_images')) continue;
+      const manifest = ref['local_images'];
+      if (!Array.isArray(manifest)) throw new Error('chat_attachment_storage_unavailable');
+      declared += manifest.length;
+    }
+    if (declared !== files.length) throw new Error('chat_attachment_storage_unavailable');
+    if (files.length > Math.max(0, available)) throw new Error('chat_attachment_limit_reached');
+    let remaining = requestRoom;
+    for(const file of files) {
       let data='';
       for(let i=0;i<Wire.number(file,'chunks');i++){
         if(!admitted())throw new Error('request_updated');
         const part=await this.local.get(imageKey(target,Wire.text(file,'id'),i));if(!part)throw new Error('chat_attachment_storage_unavailable');
+        remaining -= part.length;
+        if (remaining < 0) throw new Error('chat_attachment_request_too_large');
         data+=part;
       }
       if(!admitted())throw new Error('request_updated');
+      const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+      if (Math.floor(data.length * 3 / 4) - padding > imageBytes) throw new Error('chat_attachment_image_too_large');
       result.push(Wire.payload(['mime','data'],[Wire.text(file,'mime'),data]));
     }
     return result;

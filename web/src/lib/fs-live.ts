@@ -146,6 +146,7 @@ export function createFsLive(deps: FsLiveDeps) {
     started = false;
     stops.forEach((s) => s());
     stops = [];
+    sent.clear();
   }
 
   return {

@@ -127,7 +127,7 @@ struct UsageProjectsSection: View {
             .accessibilityHidden(true)
             group(.development, r, all: all, top: top)
             group(.other, r, all: all, top: top)
-            ForEach(r.projects(in: .unknown)) { p in row(p, top: top) }
+            group(.unknown, r, all: all, top: top)
             if r.notSplit.total > 0 {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     HStack(spacing: Theme.Space.s) {
@@ -146,22 +146,25 @@ struct UsageProjectsSection: View {
     @ViewBuilder private func group(_ g: UsageProjectGroup, _ r: UsageProjectRange, all: Double, top: Double) -> some View {
         let list = r.projects(in: g)
         if !list.isEmpty {
-            let sum = r.total(of: g)
-            HStack(spacing: Theme.Space.s) {
-                Circle().fill(TokenProjectText.color(g)).scaledFrame(width: Theme.Size.dotS, height: Theme.Size.dotS)
-                Text(g == .development ? String(localized: "Development [Token Project]", comment: "Token usage by project: git repositories")
-                     : String(localized: "Non-development", comment: "Token usage by project: folders, the home folder and the assistant, not in a git repository"))
-                Spacer(minLength: Theme.Space.s)
-                Text("\(TokenFormat.count(sum)) · \(TokenProjectText.share(Double(sum) / all))").monospacedDigit()
+            if g != .unknown {
+                let sum = r.total(of: g)
+                HStack(spacing: Theme.Space.s) {
+                    Circle().fill(TokenProjectText.color(g)).scaledFrame(width: Theme.Size.dotS, height: Theme.Size.dotS)
+                    Text(g == .development ? String(localized: "Development [Token Project]", comment: "Token usage by project: git repositories")
+                         : String(localized: "Non-development", comment: "Token usage by project: folders, the home folder and the assistant, not in a git repository"))
+                    Spacer(minLength: Theme.Space.s)
+                    Text("\(TokenFormat.count(sum)) · \(TokenProjectText.share(Double(sum) / all))").monospacedDigit()
+                }
+                .font(Theme.Font.sectionHeader).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.top, Theme.Space.xs)
+                .accessibilityElement(children: .combine)
             }
-            .font(Theme.Font.sectionHeader).foregroundStyle(.secondary).lineLimit(1)
-            .padding(.top, Theme.Space.xs)
-            .accessibilityElement(children: .combine)
-            let shown = expanded.contains(g) ? list : Array(list.prefix(Self.first))
-            ForEach(shown) { p in row(p, top: top) }
-            if list.count > Self.first {
+            let slice = UsageListSlice(list, limit: Self.first, expanded: expanded.contains(g))
+            ForEach(slice.visible) { p in row(p, top: top) }
+            if slice.canExpand {
                 // Show All N / Show Less, N the group's projects (3.10.1 `.all`, #23900).
-                DisclosureButton(kind: .all(list.count), open: expanded.contains(g), identifier: "token.projects.more") {
+                DisclosureButton(kind: .all(slice.totalCount), open: expanded.contains(g),
+                                 identifier: g == .unknown ? "token.projects.more.unknown" : "token.projects.more") {
                     withAnimation(Theme.Motion.standard) {
                         if expanded.contains(g) { expanded.remove(g) } else { expanded.insert(g) }
                     }

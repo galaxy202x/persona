@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/hub/push/app"
+	"pgregory.net/rapid"
 )
 
 type testHeldKey struct{}
@@ -326,4 +327,229 @@ func TestDeferredHoldsCannotOverwriteNewerLift(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeferredHoldsDoesNotStrandIncomingWhenResumedAfterInvalidate(t *testing.T) {
+	var q fakeQuiescer
+	var holds app.DeferredHolds
+	t0 := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	var mu sync.Mutex
+	var applied []string
+	apply := func(_ context.Context, device string, _ time.Time, d time.Duration) {
+		mu.Lock()
+		applied = append(applied, device+":"+d.String())
+		mu.Unlock()
+	}
+
+	baseGate := q.gate()
+	var hookMu sync.Mutex
+	var afterPaused func()
+	hookedGate := app.NewWriteGate(
+		baseGate.Held,
+		func(onPaused func()) bool {
+			q.mu.Lock()
+			if q.paused {
+				if onPaused != nil {
+					onPaused()
+				}
+				q.mu.Unlock()
+				hookMu.Lock()
+				fn := afterPaused
+				afterPaused = nil
+				hookMu.Unlock()
+				if fn != nil {
+					fn()
+				}
+				return false
+			}
+			q.inflight++
+			q.mu.Unlock()
+			return true
+		},
+		func() {
+			q.mu.Lock()
+			q.inflight--
+			q.mu.Unlock()
+		},
+	)
+
+	// Queue dev1 while writes are paused.
+	q.pause()
+	holds.ApplyOrDefer(context.Background(), baseGate, "dev1", t0, 8*time.Hour, apply)
+
+	// Right after replayOne re-prepends dev1 under quiesce.mu and sees paused,
+	// revoke dev1 and resume writes (with Resume observing an empty queue).
+	hookMu.Lock()
+	afterPaused = func() {
+		holds.Invalidate("dev1")
+		q.resume()
+		holds.Resume(baseGate, apply, nil, nil)
+	}
+	hookMu.Unlock()
+
+	// dev2 arrives while writes are transitioning to resumed; it must NOT be stranded in queued.
+	holds.ApplyOrDefer(context.Background(), hookedGate, "dev2", t0.Add(time.Minute), 10*time.Minute, apply)
+
+	mu.Lock()
+	got := slices.Clone(applied)
+	mu.Unlock()
+	want := []string{"dev2:10m0s"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("applied = %v, want %v (dev2 hold was stranded after Resume)", got, want)
+	}
+}
+
+func TestDeferredHoldsOrderAndNoStrandingRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		var q fakeQuiescer
+		var holds app.DeferredHolds
+		baseGate := q.gate()
+
+		var mu sync.Mutex
+		paused := false
+		// Track sequence numbers per device for the current (uninvalidated) epoch.
+		nextSeq := map[string]int{}
+		expected := map[string][]int{}
+		applied := map[string][]int{}
+
+		apply := func(_ context.Context, device string, _ time.Time, d time.Duration) {
+			q.mu.Lock()
+			if q.paused {
+				q.mu.Unlock()
+				t.Fatalf("apply ran while writes were paused for %s", device)
+			}
+			q.mu.Unlock()
+			mu.Lock()
+			applied[device] = append(applied[device], int(d/time.Second))
+			mu.Unlock()
+		}
+
+		var hookMu sync.Mutex
+		var afterPaused func()
+		hookedGate := app.NewWriteGate(
+			baseGate.Held,
+			func(onPaused func()) bool {
+				q.mu.Lock()
+				if q.paused {
+					if onPaused != nil {
+						onPaused()
+					}
+					q.mu.Unlock()
+					hookMu.Lock()
+					fn := afterPaused
+					afterPaused = nil
+					hookMu.Unlock()
+					if fn != nil {
+						fn()
+					}
+					return false
+				}
+				q.inflight++
+				q.mu.Unlock()
+				return true
+			},
+			func() {
+				q.mu.Lock()
+				q.inflight--
+				q.mu.Unlock()
+			},
+		)
+
+		devGen := rapid.SampledFrom([]string{"dev1", "dev2"})
+		t0 := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+		var resumeWG sync.WaitGroup
+		runAsync := func(fn func()) {
+			resumeWG.Add(1)
+			go func() {
+				defer resumeWG.Done()
+				fn()
+			}()
+		}
+		steps := rapid.IntRange(1, 25).Draw(t, "steps")
+		for range steps {
+			switch rapid.IntRange(0, 4).Draw(t, "op") {
+			case 0: // toggle pause / resume
+				if !paused {
+					q.pause()
+					paused = true
+				} else {
+					q.resume()
+					paused = false
+					holds.Resume(baseGate, apply, nil, nil)
+				}
+			case 1: // ApplyOrDefer
+				dev := devGen.Draw(t, "dev")
+				nextSeq[dev]++
+				seq := nextSeq[dev]
+				expected[dev] = append(expected[dev], seq)
+				gate := baseGate
+				if paused && rapid.Bool().Draw(t, "resumeMidDefer") {
+					other := "dev1"
+					if dev == "dev1" {
+						other = "dev2"
+					}
+					hookMu.Lock()
+					afterPaused = func() {
+						holds.Invalidate(other)
+						mu.Lock()
+						// Only already-applied holds for other survive invalidation.
+						expected[other] = slices.Clone(applied[other])
+						mu.Unlock()
+						q.resume()
+						paused = false
+						holds.Resume(baseGate, apply, nil, runAsync)
+					}
+					hookMu.Unlock()
+					gate = hookedGate
+				}
+				holds.ApplyOrDefer(context.Background(), gate, dev, t0, time.Duration(seq)*time.Second, apply)
+				resumeWG.Wait()
+				if !paused {
+					mu.Lock()
+					for _, d := range []string{"dev1", "dev2"} {
+						if !slices.Equal(applied[d], expected[d]) {
+							mu.Unlock()
+							t.Fatalf("after ApplyOrDefer while unpaused, device %s applied=%v, want %v (stranded)", d, applied[d], expected[d])
+						}
+					}
+					mu.Unlock()
+				}
+			case 2: // Invalidate
+				dev := devGen.Draw(t, "dev")
+				holds.Invalidate(dev)
+				mu.Lock()
+				expected[dev] = slices.Clone(applied[dev])
+				mu.Unlock()
+			case 3: // RunClaim
+				holds.RunClaim(baseGate, apply, func() {
+					q.mu.Lock()
+					isPaused := q.paused
+					q.mu.Unlock()
+					if isPaused {
+						t.Fatal("claim ran while paused")
+					}
+				})
+			case 4: // Resume (idempotent when unpaused)
+				if !paused {
+					holds.Resume(baseGate, apply, nil, nil)
+				}
+			}
+		}
+
+		// Final resume must drain every uninvalidated hold with zero stranding and strict FIFO order.
+		if paused {
+			q.resume()
+			paused = false
+			holds.Resume(baseGate, apply, nil, nil)
+		}
+		resumeWG.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, dev := range []string{"dev1", "dev2"} {
+			if !slices.Equal(applied[dev], expected[dev]) {
+				t.Fatalf("device %s applied=%v, want %v", dev, applied[dev], expected[dev])
+			}
+		}
+	})
 }

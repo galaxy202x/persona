@@ -52,9 +52,15 @@ func (h *Manager) channelProgram(id string) channelcall.Program {
 	}
 }
 
-// channelSendPiece sends one piece to channel id's owner (channels.send): again on a failure, with the same ref. card is
-// the tone card the piece was written with, which a mention channel's ledger row names.
+// channelSendPiece sends one piece to channel id's owner (channels.send), retrying the same ref on failure. card is the tone card a mention channel's ledger row names.
 func (h *Manager) channelSendPiece(ctx context.Context, id string, p channel.SendParams, card proto.ToneCardRef) (channel.SendResult, error) {
+	if p.ReplyTo != "" {
+		resolved, err := h.guestDM.ResolveReply(p.ReplyTo, id)
+		if err != nil {
+			return channel.SendResult{}, err
+		}
+		id = resolved
+	}
 	pc, ok := h.extensionChannel(id)
 	if !ok && h.channels.call == nil {
 		return channel.SendResult{}, fmt.Errorf("no channel %s", id)
@@ -101,17 +107,28 @@ func (h *Manager) extensionChannelCall(extensionID, method string, params json.R
 	}
 	switch method {
 	case channel.MReceive:
-		if id == guestdm.Channel && guestdm.HasGuestMarker(params) {
-			var envelope struct {
-				Message json.RawMessage `json:"message"`
-			}
-			if err := json.Unmarshal(params, &envelope); err != nil {
+		var envelope struct {
+			Message json.RawMessage `json:"message"`
+		}
+		if err := json.Unmarshal(params, &envelope); err != nil {
+			return nil, err
+		}
+		identity, err := guestdm.ClassifyMessage(envelope.Message)
+		if err != nil {
+			return nil, err
+		}
+		switch identity {
+		case guestdm.IdentityGuest:
+			handled, err := h.guestDM.Receive(context.Background(), guestHost{h: h, extension: p, channelID: id}, id, envelope.Message)
+			if err != nil {
 				return nil, err
 			}
-			handled, err := h.receiveLarkxDM(context.Background(), envelope.Message)
-			if handled {
-				return struct{}{}, err
+			if !handled { // no policy assembled for this contribution: refuse and end before owner receive
+				return nil, &rpc.Error{Code: assistantwire.CodeGuestIgnored, Message: "visitor messages are not accepted for this channel"}
 			}
+			return struct{}{}, nil
+		case guestdm.IdentityInvalid:
+			return nil, &rpc.Error{Code: assistantwire.CodeGuestIgnored, Message: "invalid visitor identity"}
 		}
 		var in channel.ReceiveParams
 		if err := json.Unmarshal(params, &in); err != nil {
@@ -216,39 +233,45 @@ func (h *Manager) claimOfflineNote(key string) bool {
 	return true
 }
 
-type larkxDMManagerHost struct{ h *Manager }
-
-func (h larkxDMManagerHost) ConfigRaw() json.RawMessage {
-	m := h.h
-	if m.extensions == nil || m.extensions.reg == nil {
-		return nil
-	}
-	p := m.extensions.reg.Get(guestdm.Channel)
-	if p == nil || p.Manifest == nil {
-		return nil
-	}
-	return m.extensions.reg.Config(p)
+type guestHost struct {
+	h         *Manager
+	extension *extension.Extension
+	channelID string
 }
 
-func (h larkxDMManagerHost) Audit(action, reason string, fields map[string]any) {
+func (h *Manager) guestHostForRequest(requestID string) (guestHost, error) {
+	channelID, err := h.guestDM.ResolveCallback(requestID)
+	if err != nil {
+		return guestHost{}, err
+	}
+	pc, found := h.extensionChannel(channelID)
+	if !found {
+		return guestHost{}, errors.New("guest channel is not installed")
+	}
+	return guestHost{h: h, extension: pc.extension, channelID: channelID}, nil
+}
+
+func (h guestHost) ConfigRaw() json.RawMessage {
+	if h.extension == nil || h.h.extensions == nil || h.h.extensions.reg == nil {
+		return nil
+	}
+	return h.h.extensions.reg.Config(h.extension)
+}
+
+func (h guestHost) Audit(action, reason string, fields map[string]any) {
 	if fields == nil {
 		fields = map[string]any{}
 	}
 	if reason != "" {
 		fields["reason"] = reason
 	}
-	h.h.audit(context.Background(), guestdm.Channel, "larkx_dm_"+action, "", fields)
+	h.h.audit(context.Background(), h.channelID, h.channelID+"_dm_"+action, "", fields)
 }
 
-func (h larkxDMManagerHost) CallAssistant(ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
+func (h guestHost) CallAssistant(ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
 	method := assistantwire.MethodLarkxDMGuest
 	if turn.Guarded {
 		method = assistantwire.MethodGuardedGuest
 	}
-	return h.h.callAssistantWaitingCtx(ctx, method, turn, nil,
-		time.Now().Add(20*time.Second), 20*time.Second)
-}
-
-func (h *Manager) receiveLarkxDM(ctx context.Context, raw json.RawMessage) (bool, error) {
-	return h.guestDM.Receive(ctx, larkxDMManagerHost{h: h}, raw)
+	return h.h.callAssistantWaitingCtx(ctx, method, turn, nil, time.Now().Add(20*time.Second), 20*time.Second)
 }

@@ -321,3 +321,219 @@ test('a private endpoint that cannot be opened is named in the log, and paseo.pi
   assert.deepEqual(dials, ['/tmp/owner-old.sock', '/tmp/owner-new.sock'])
   assert.deepEqual(logs, ['paseo: Paseo at /tmp/owner-old.sock: connect ENOENT; trying again'])
 })
+
+test('re-entrant stop/start inside disconnected listener does not schedule a duplicate reconnect or overwrite the new socket', async (t) => {
+  const home = fakeHome(t)
+  const sockets = []
+  const client = new PaseoClient({
+    home,
+    retryMin: 15,
+    retryMax: 30,
+    pingEvery: 60_000,
+    silentFor: 120_000,
+    dial: async () => {
+      const ws = fakeWs()
+      sockets.push(ws)
+      return ws
+    },
+  })
+  t.after(() => client.stop())
+
+  let restarted = false
+  client.on('disconnected', () => {
+    if (restarted) return
+    restarted = true
+    client.stop()
+    client.start()
+  })
+
+  client.start()
+  await new Promise((r) => setImmediate(r))
+  assert.equal(sockets.length, 1)
+  sockets[0].emit('message', JSON.stringify({
+    type: 'session',
+    message: { type: 'status', payload: { status: 'server_info', serverId: 's1' } },
+  }))
+  assert.equal(client.connected, true)
+
+  // Drop socket 0; the disconnected listener calls stop() + start(), dialing socket 1.
+  sockets[0].emit('close', 1006, '')
+  await new Promise((r) => setImmediate(r))
+  assert.equal(sockets.length, 2)
+  sockets[1].emit('message', JSON.stringify({
+    type: 'session',
+    message: { type: 'status', payload: { status: 'server_info', serverId: 's2' } },
+  }))
+  assert.equal(client.connected, true)
+
+  // Wait past retryMin: the old onClose must NOT fire a duplicate retry that overwrites socket 1.
+  await new Promise((r) => setTimeout(r, 60))
+  assert.equal(sockets.length, 2, 'stale onClose after re-entrant stop/start must not schedule another dial')
+  assert.equal(sockets[1].closedWith.length, 0, 'active restarted socket must stay open')
+  assert.equal(client.ws, sockets[1])
+})
+
+test('keepalive ping immediately tears down and reconnects when ws.send returns false', async (t) => {
+  const home = fakeHome(t)
+  const sockets = []
+  let attempt = 0
+  const client = new PaseoClient({
+    home,
+    retryMin: 15,
+    retryMax: 30,
+    pingEvery: 20,
+    silentFor: 60_000,
+    dial: async () => {
+      attempt++
+      const ws = fakeWs()
+      sockets.push(ws)
+      if (attempt === 1) {
+        ws.close = () => {} // simulate dead socket whose close() does not emit synchronously
+      }
+      setImmediate(() => {
+        ws.emit('message', JSON.stringify({
+          type: 'session',
+          message: { type: 'status', payload: { status: 'server_info', serverId: `s${attempt}` } },
+        }))
+      })
+      return ws
+    },
+  })
+  t.after(() => client.stop())
+
+  const firstReady = new Promise((r) => client.once('connected', r))
+  client.start()
+  await firstReady
+  assert.equal(attempt, 1)
+
+  // Make subsequent sends (the next keepalive ping) fail with false.
+  const secondReady = new Promise((r) => client.once('connected', r))
+  sockets[0].sendResult = false
+
+  let timer
+  const recovered = await Promise.race([
+    secondReady.then(() => true),
+    new Promise((r) => {
+      timer = setTimeout(() => r(false), 250)
+      timer.unref?.()
+    }),
+  ])
+  clearTimeout(timer)
+  assert.equal(recovered, true, 'failed keepalive ping send must trigger immediate reconnect instead of waiting for silentFor')
+  assert.equal(attempt, 2)
+})
+
+test('seeded interleaving: start/stop/re-entrant disconnect/dial settlement maintains single active socket and post-stop quiescence', async (t) => {
+  function seeded(seed) {
+    let state = seed | 0
+    return (bound) => {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      return (state >>> 0) % bound
+    }
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const home = fakeHome(t)
+
+  for (let seed = 1; seed <= 40; seed++) {
+    const nextInt = seeded(seed * 5381 + 31)
+    const pendingDials = []
+    const allSockets = []
+    let dialCount = 0
+    let reentrantRestart = false
+
+    const client = new PaseoClient({
+      home,
+      retryMin: 20,
+      retryMax: 80,
+      pingEvery: 100,
+      silentFor: 250,
+      dial: () => {
+        dialCount++
+        const d = Promise.withResolvers()
+        pendingDials.push(d)
+        return d.promise
+      },
+    })
+
+    client.on('disconnected', () => {
+      if (reentrantRestart) {
+        reentrantRestart = false
+        client.stop()
+        client.start()
+      }
+    })
+
+    const flush = async () => {
+      await new Promise((r) => setImmediate(r))
+      await new Promise((r) => setImmediate(r))
+    }
+
+    let running = false
+    for (let step = 0; step < 24; step++) {
+      const op = nextInt(6)
+      if (op === 0) {
+        running = true
+        client.start()
+      } else if (op === 1) {
+        running = false
+        client.stop()
+      } else if (op === 2 && pendingDials.length > 0) {
+        const idx = nextInt(pendingDials.length)
+        const [d] = pendingDials.splice(idx, 1)
+        if (nextInt(4) === 0) {
+          d.reject(new Error('dial refused'))
+        } else {
+          const ws = fakeWs()
+          allSockets.push(ws)
+          d.resolve(ws)
+        }
+      } else if (op === 3 && client.ws) {
+        if (!client.connected) {
+          client.ws.emit('message', JSON.stringify({
+            type: 'session',
+            message: { type: 'status', payload: { status: 'server_info', serverId: `s-${seed}-${step}` } },
+          }))
+        } else {
+          reentrantRestart = nextInt(2) === 0
+          client.ws.remoteClosed = true
+          client.ws.emit('close', 1006, '')
+        }
+      } else if (op === 4) {
+        t.mock.timers.tick(30)
+      } else {
+        await flush()
+      }
+      await flush()
+
+      // Invariant: at most one unclosed socket is ever live on the client.
+      const unclosed = allSockets.filter((s) => s.closedWith.length === 0 && !s.remoteClosed)
+      assert.ok(unclosed.length <= 1, `seed=${seed} step=${step}: leaked ${unclosed.length} unclosed sockets`)
+      if (unclosed.length === 1) {
+        assert.equal(client.ws, unclosed[0], `seed=${seed} step=${step}: live unclosed socket must be client.ws`)
+      }
+      if (!running) {
+        assert.equal(client.ws, undefined, `seed=${seed} step=${step}: stopped client must hold no ws`)
+        assert.equal(client.connected, false, `seed=${seed} step=${step}: stopped client must not be connected`)
+      }
+    }
+
+    // Stop, settle any remaining dials, and confirm zero further dials occur.
+    reentrantRestart = false
+    client.stop()
+    while (pendingDials.length > 0) {
+      const ws = fakeWs()
+      allSockets.push(ws)
+      pendingDials.shift().resolve(ws)
+    }
+    await flush()
+    const dialsAtStop = dialCount
+    t.mock.timers.tick(500)
+    await flush()
+    assert.equal(dialCount, dialsAtStop, `seed=${seed}: stopped client dialed again`)
+    assert.equal(client.ws, undefined)
+  }
+})
+

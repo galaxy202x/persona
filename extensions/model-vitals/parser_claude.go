@@ -27,16 +27,7 @@ func claudeSafeModel(value any) string {
 	if !ok {
 		return UnknownLabel
 	}
-	s = strings.TrimSpace(s)
-	if s == "" || len(s) > 128 {
-		return UnknownLabel
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 32 {
-			return UnknownLabel
-		}
-	}
-	return s
+	return SafeLabel(strings.TrimSpace(s), false)
 }
 
 func claudeSafeEffort(value any) string {
@@ -44,20 +35,11 @@ func claudeSafeEffort(value any) string {
 	if !ok {
 		return UnknownLabel
 	}
-	s = strings.ToLower(strings.TrimSpace(s))
-	if s == "" || len(s) > 32 {
-		return UnknownLabel
-	}
-	for _, r := range s {
-		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
-			return UnknownLabel
-		}
-	}
-	return s
+	return SafeLabel(s, true)
 }
 
 func claudeValidInterval(start, end int64) bool {
-	if start <= 0 || end <= 0 || end < start {
+	if start <= 0 || end <= 0 || end <= start {
 		return false
 	}
 	return end-start <= MaxIntervalMs
@@ -127,19 +109,17 @@ func claudeToolKey(fileRef, session, toolID string) string {
 
 func claudeNewGroup() map[string]any {
 	return map[string]any{
-		"model":               UnknownLabel,
-		"effort":              UnknownLabel,
-		"request_at":          int64(0),
-		"last_at":             int64(0),
-		"ttft_ms":             nil,
-		"out":                 nil,
-		"reason":              nil,
-		"reason_zero_seen":    false,
-		"reason_contradicted": false,
-		"visible":             nil,
-		"tool_keys":           map[string]any{},
-		"intervals":           map[string]any{},
-		"tool_known":          false,
+		"model":      UnknownLabel,
+		"effort":     UnknownLabel,
+		"request_at": int64(0),
+		"last_at":    int64(0),
+		"ttft_ms":    nil,
+		"out":        nil,
+		"reason":     nil,
+		"visible":    nil,
+		"tool_keys":  map[string]any{},
+		"intervals":  map[string]any{},
+		"tool_known": false,
 	}
 }
 
@@ -217,7 +197,7 @@ func claudeUpdateUsage(group map[string]any, message map[string]any) {
 	if usage == nil {
 		return
 	}
-	if out, ok := StrictInt(usage["output_tokens"]); ok {
+	if out, ok := StrictInt(usage["output_tokens"]); ok && validCounter(out) {
 		prev, hasPrev := StrictInt(group["out"])
 		if !hasPrev || out > prev {
 			group["out"] = out
@@ -226,16 +206,10 @@ func claudeUpdateUsage(group map[string]any, message map[string]any) {
 	details := asMap(usage["output_tokens_details"])
 	if details != nil {
 		if raw, exists := details["thinking_tokens"]; exists {
-			if thinking, ok := StrictInt(raw); ok {
+			if thinking, ok := StrictInt(raw); ok && validCounter(thinking) {
 				prev, hasPrev := StrictInt(group["reason"])
 				if !hasPrev || thinking > prev {
 					group["reason"] = thinking
-				}
-				if thinking == 0 {
-					group["reason_zero_seen"] = true
-				}
-				if vis, hasVis := StrictInt(group["visible"]); hasVis && vis == 1 && thinking == 0 {
-					group["reason_contradicted"] = true
 				}
 			}
 		}
@@ -282,20 +256,23 @@ func claudeBool(v any) bool {
 func claudeBuildMetrics(group map[string]any) Counters {
 	c := Counters{Steps: 1}
 
-	if out, ok := StrictInt(group["out"]); ok {
+	if out, ok := StrictInt(group["out"]); ok && validCounter(out) {
 		c.OutN = 1
 		c.Out = out
 	}
 
-	if reason, ok := StrictInt(group["reason"]); ok && !claudeBool(group["reason_contradicted"]) {
-		c.ReasonN = 1
-		c.Active = boolToInt64(reason > 0)
-		c.Reason = reason
-		c.Long4 = boolToInt64(reason >= 4000)
-		c.Long8 = boolToInt64(reason >= 8000)
+	vis, hasVis := StrictInt(group["visible"])
+	if reason, ok := StrictInt(group["reason"]); ok && validCounter(reason) {
+		if !(reason == 0 && hasVis && vis == 1) {
+			c.ReasonN = 1
+			c.Active = boolToInt64(reason > 0)
+			c.Reason = reason
+			c.Long4 = boolToInt64(reason >= 4000)
+			c.Long8 = boolToInt64(reason >= 8000)
+		}
 	}
 
-	if vis, ok := StrictInt(group["visible"]); ok {
+	if hasVis {
 		c.VisibleN = 1
 		c.Visible = vis
 	}
@@ -318,7 +295,7 @@ func claudeBuildMetrics(group map[string]any) Counters {
 		c.TTFTMs = ttft
 	}
 
-	if out, hasOut := StrictInt(group["out"]); hasOut && requestAt > 0 && lastAt > 0 && claudeValidInterval(requestAt, lastAt) {
+	if out, hasOut := StrictInt(group["out"]); hasOut && validCounter(out) && requestAt > 0 && lastAt > 0 && claudeValidInterval(requestAt, lastAt) {
 		c.EstimateN = 1
 		c.EstimateTokens = out
 		c.EstimateMs = lastAt - requestAt
@@ -519,10 +496,6 @@ func claudeHandleAssistant(record map[string]any, fileRef string, store map[stri
 				}
 			}
 		}
-	}
-
-	if vis, ok := StrictInt(group["visible"]); ok && vis == 1 && claudeBool(group["reason_zero_seen"]) {
-		group["reason_contradicted"] = true
 	}
 
 	if claudeCompleteStopReasons[asString(message["stop_reason"])] {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/filelinks"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -310,7 +311,7 @@ func MapTool(name string, args map[string]json.RawMessage) (string, json.RawMess
 	planRaw, _ := json.Marshal(plan)
 	out["plan"] = planRaw
 	if fp := firstString(args, "TargetFile", "Path", "file_path"); fp != "" {
-		fpRaw, _ := json.Marshal(fp)
+		fpRaw, _ := json.Marshal(filelinks.CanonicalizeManagedBrainPath(fp))
 		out["file_path"] = fpRaw
 	}
 	encoded, err := json.Marshal(out)

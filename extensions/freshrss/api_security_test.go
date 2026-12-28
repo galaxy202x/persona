@@ -108,3 +108,73 @@ func TestInstanceURLRejectsControlAndWhitespacePath(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginRedirectRateLimitAndCancelPreservation(t *testing.T) {
+	t.Run("login 3xx returns errRedirect without following", func(t *testing.T) {
+		var targetHits atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetHits.Add(1)
+		}))
+		t.Cleanup(target.Close)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+
+		c := newClient(srv.URL, "reader", "pass")
+		_, err := c.articles(t.Context(), "unread", "")
+		if !errors.Is(err, errRedirect) {
+			t.Fatalf("login redirect err = %v, want errRedirect", err)
+		}
+		if targetHits.Load() != 0 {
+			t.Fatalf("redirect target called %d times", targetHits.Load())
+		}
+	})
+
+	t.Run("login 429 returns errRateLimited", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		t.Cleanup(srv.Close)
+
+		c := newClient(srv.URL, "reader", "pass")
+		_, err := c.articles(t.Context(), "unread", "")
+		if !errors.Is(err, errRateLimited) {
+			t.Fatalf("login 429 err = %v, want errRateLimited", err)
+		}
+	})
+
+	t.Run("canceled login and authenticated read preserve context.Canceled and do not poison status", func(t *testing.T) {
+		f := newFakeFreshRSS(t)
+		a := f.app()
+
+		// Prime healthy state and cached auth token.
+		if _, err := a.callTool(t.Context(), "freshrss_subscriptions", nil); err != nil {
+			t.Fatalf("initial call failed: %v", err)
+		}
+		if st := a.status(); st["state"] != "ok" {
+			t.Fatalf("initial status = %v, want ok", st)
+		}
+
+		// Canceled authenticated read (doBytesWithAuth path).
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := a.callTool(ctx, "freshrss_subscriptions", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled authenticated read err = %v, want context.Canceled", err)
+		}
+		if st := a.status(); st["state"] != "ok" || st["error"] != nil {
+			t.Fatalf("canceled read poisoned status: %v", st)
+		}
+
+		// Canceled login path (no cached auth token).
+		a.api().invalidateAuth(a.api().auth)
+		_, err = a.callTool(ctx, "freshrss_subscriptions", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled login err = %v, want context.Canceled", err)
+		}
+		if st := a.status(); st["state"] != "ok" || st["error"] != nil {
+			t.Fatalf("canceled login poisoned status: %v", st)
+		}
+	})
+}

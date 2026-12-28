@@ -371,3 +371,58 @@ func TestYqProjectionsAndInterpolatedStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestJqInterpolationCommentMatching(t *testing.T) {
+	// Blocked primitives and yq assignments after a commented ')' or '"' inside
+	// string interpolation must still be detected.
+	refusedJq := []string{
+		"\"x\\(1 # )\n| env)\"",
+		"\"x\\(1 # )\n| $ENV)\"",
+		"\"x\\(1 # )\n| load_str(\\\".env\\\"))\"",
+		"\"x\\(1 # (\n# ))\n| env)\"",
+		"\"x\\(1 # \"\n| env # \"\n)\"",
+		"\"outer \\(\"inner \\(1 # )\n| env)\")\"",
+		"\"x\\(1 # )",
+	}
+	for _, expr := range refusedJq {
+		if isSafeJqFilterExpr(expr) {
+			t.Errorf("isSafeJqFilterExpr(%q) = true, want false", expr)
+		}
+		if StreamFilter([]string{"jq", expr}) {
+			t.Errorf("StreamFilter(jq %q) = true, want false", expr)
+		}
+		if GitHubQuery([]string{"api", "repos/o/r/pulls", "--jq", expr}) {
+			t.Errorf("GitHubQuery(api --jq %q) = true, want false", expr)
+		}
+	}
+
+	refusedYq := []string{
+		"\"x\\(1 # )\n| .a = 1)\"",
+		"\"x\\(1 # )\n| .a |= . + 1)\"",
+		"\"x\\(1 # )\n| load_str(\\\".env\\\"))\"",
+		"\"x\\(1 # \"\n| .a = 1 # \"\n)\"",
+	}
+	for _, expr := range refusedYq {
+		if isSafeYqFilterExpr(expr) {
+			t.Errorf("isSafeYqFilterExpr(%q) = true, want false", expr)
+		}
+		if YqQuery([]string{"yq", expr}) {
+			t.Errorf("YqQuery(yq %q) = true, want false", expr)
+		}
+	}
+
+	// Valid comments inside interpolation (including ')' or '"' in comments) stay allowed.
+	allowed := []string{
+		"\"x\\(1 # )\n+ 2)\"",
+		"\"x\\(1 # keep \"quote\"\n+ 2)\"",
+		"\"x\\(.a # comment with )\n// \"fallback\")\"",
+	}
+	for _, expr := range allowed {
+		if !isSafeJqFilterExpr(expr) {
+			t.Errorf("isSafeJqFilterExpr(%q) = false, want true", expr)
+		}
+		if !isSafeYqFilterExpr(expr) {
+			t.Errorf("isSafeYqFilterExpr(%q) = false, want true", expr)
+		}
+	}
+}

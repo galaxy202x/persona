@@ -22,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proxyproto"
 )
@@ -476,9 +477,9 @@ func TestProxyProtocolPublicMemberForwarding(t *testing.T) {
 	}
 	member := newPublicTestHub(t)
 	centerID := center.hubID()
-	member.peerComponent().SetRunningGroup(true, meshGroup{Center: centerID})
-	member.peerComponent().SetLink(centerID, &peerLink{Ctx: t.Context(), Proxy: linkProxy})
-	member.mesh.view.Store(newTopologyView(member.hubID(), map[string]*topologyViewHub{centerID: {Reachable: true, Next: centerID}}))
+	member.peerComponent().SetRunningGroup(true, federation.Group{Center: centerID})
+	member.peerComponent().SetLink(centerID, &federation.Link{Ctx: t.Context(), Proxy: linkProxy})
+	member.mesh.view.Store(federation.NewTopologyView(member.hubID(), map[string]*federation.ViewHub{centerID: {Reachable: true, Next: centerID}}))
 	r := httptest.NewRequest(http.MethodGet, "https://example.com/api/v1/machines", nil)
 	r.RemoteAddr = net.JoinHostPort(clientIP, "50000")
 	r.Header.Set("Authorization", "Bearer "+center.cfg.Token)

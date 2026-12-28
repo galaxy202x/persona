@@ -57,7 +57,7 @@ func codexMethodMissing(err error) bool {
 	return errors.As(err, &native) && native.Code == -32601
 }
 
-// Read oldest first. A target's occurrence and prompts_after count user inputs, while legacy rollback counts turns.
+// Read oldest first. A target's occurrence and prompts_after count the inputs that opened a turn, legacy rollback counts turns.
 // The pagination, legacy fallback and page-repeat guard live in codexresume; the node keeps its row type so the
 // assistant rewind path and tests keep the full item shape.
 func readCodexRewindTurns(ctx context.Context, c *codexConn, id string) ([]codexRewindTurn, error) {

@@ -93,6 +93,9 @@ func (p *Plugin) toolGet(ctx context.Context, s state, raw json.RawMessage, _ st
 	if err := decodeArgs(raw, &a); err != nil {
 		return "", err
 	}
+	if a.Revision < 0 {
+		return "", coded("invalid_params", "revision must be at least 1")
+	}
 	var b strings.Builder
 	if a.Revision > 0 {
 		if !s.styleOK || !s.granted["style.read"] {

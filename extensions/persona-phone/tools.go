@@ -276,6 +276,16 @@ func (a *app) resolveTaskDeviceHeader(ctx context.Context, st appConfig, rawDevi
 		return "", "", err
 	}
 	devices, derr := a.discoverDevices(ctx, false)
+	if sel == "" && st.runner != nil {
+		if mt := st.runner.find("", taskID); mt != nil {
+			if derr == nil {
+				if dev, ok := deviceByIDFromList(devices, mt.deviceID); ok {
+					return dev.id, formatDeviceHeader(dev), nil
+				}
+			}
+			return mt.deviceID, formatDisconnectedTaskDeviceHeader(mt), nil
+		}
+	}
 	if derr == nil && len(devices) > 0 {
 		if dev, rerr := resolveDeviceFromList(devices, sel); rerr == nil {
 			return dev.id, formatDeviceHeader(dev), nil

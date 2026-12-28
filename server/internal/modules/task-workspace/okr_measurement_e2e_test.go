@@ -476,30 +476,9 @@ func TestHistoricalTenureCollectionSurvivesLeadRotationWithoutReapproval(t *test
 	if err != nil || !view.ManualAllowed || view.State != okrwire.BindingLive {
 		t.Fatalf("authorize = %+v err=%v", view, err)
 	}
-	// Grant merge event on the same approved schedule.
-	cur = port.tasks[key]
-	cur.GrantedEvent = mergeCollectionEvent
-	cur.EventSince = base.Add(-time.Hour)
-	port.tasks[key] = cur
-
-	proof := mergeCandidateForTest(s).proof
-	proof.MergedAt = base.Add(-time.Minute)
-	deliveryAdapter := &fakeMergeDeliveryPort{
-		found:     true,
-		echoProof: true,
-		delivery: modapi.WorkspaceMergeDelivery{
-			TodoID: "todo-rot",
-			Proof:  proof,
-			Lineage: []modapi.WorkspaceMergeLineage{{
-				Direction: dirID,
-				Tenure:    "tenure-2",
-			}},
-		},
-	}
-	s.delivery = deliveryAdapter
 	port.runPayload = manualPayload(t, s)
 
-	// Scheduled, manual, and merge runs all succeed under tenure-2.
+	// Scheduled and manual runs succeed under tenure-2.
 	occ := modapi.ScheduleOccurrence{OwnerKey: key, TaskID: cur.TaskID, RunID: "sched-t2"}
 	if err := s.DispatchSchedule(ctx, occ); err != nil {
 		t.Fatalf("scheduled dispatch under tenure-2: %v", err)
@@ -511,16 +490,9 @@ func TestHistoricalTenureCollectionSurvivesLeadRotationWithoutReapproval(t *test
 	if err != nil || manualRes.State != modapi.ManualStateCommitted {
 		t.Fatalf("manual under tenure-2 = %+v err=%v", manualRes, err)
 	}
-	if err := s.HandleEvent(ctx, mergeEvent(t, proof, modapi.WorkspaceMergeLineage{Direction: dirID, Tenure: "tenure-2"})); err != nil {
-		t.Fatalf("merge under tenure-2: %v", err)
-	}
-	if len(port.eventCalls) != 1 {
-		t.Fatalf("merge event calls under tenure-2 = %d, want 1", len(port.eventCalls))
-	}
 
 	// Now rotate the lead to tenure-3 ("lead-3") WITHOUT re-approving!
 	directory.dirs[dirID] = modapi.WorkspaceDirection{ID: dirID, TenureID: "tenure-3", SessionID: "lead-3"}
-	deliveryAdapter.delivery.Lineage = []modapi.WorkspaceMergeLineage{{Direction: dirID, Tenure: "tenure-3"}}
 
 	// Reconcile preserves the exact same direction-owned task without retirement or duplication.
 	if err := s.reconcileCollections(ctx); err != nil {
@@ -544,13 +516,6 @@ func TestHistoricalTenureCollectionSurvivesLeadRotationWithoutReapproval(t *test
 	manualRes3, err := s.runCollection(ctx, string(dirID), "", "manual-t3")
 	if err != nil || manualRes3.State != modapi.ManualStateCommitted {
 		t.Fatalf("manual after rotation = %+v err=%v", manualRes3, err)
-	}
-	proof3 := distinctMergeProof(proof, "99", base.Add(-30*time.Second))
-	if err := s.HandleEvent(ctx, mergeEvent(t, proof3, modapi.WorkspaceMergeLineage{Direction: dirID, Tenure: "tenure-3"})); err != nil {
-		t.Fatalf("merge after rotation: %v", err)
-	}
-	if len(port.eventCalls) != 2 {
-		t.Fatalf("merge event calls after rotation = %d, want 2", len(port.eventCalls))
 	}
 
 	// Former lead ("lead-2") cannot write via MCP after rotation; new lead ("lead-3") can.

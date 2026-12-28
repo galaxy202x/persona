@@ -178,7 +178,8 @@ no steps.
     opened (`POST /api/v1/todos/{id}/retry` refuses the others), so its row only says why it did not start.
   - A run that waits on the owner: one ask with `run`, and `text` from the session's `asks` (else its
     `attention_reason`). Its `kind` and `interaction` come from the run's pending card, as `input.interactions` says
-    (see "Risk and the lock screen"); with no card, a `question` with no `interaction`.
+    (see "Risk and the lock screen"). With no card there is no `interaction`: `terminal` when the reply asked nothing and
+    the session has a terminal, where alone it can be answered, else a `question`.
   - `risk` and `lockscreen` on every ask: `lockscreen` is `open_only` exactly when `risk` is `open`, else `answer`.
   - A conclusion that says the work cannot be done: a `decision` with its round and no text or options.
   - A step's ask on its parent's row: `step:<step id>/` and the step's own id.
@@ -209,7 +210,8 @@ offers nothing on the lock screen (`lockscreen` `open_only`).
 | A run's card: a plan | `plan` | `open` |
 | A run's card: fields to fill in, or an MCP server's form | `form` | `open` |
 | A run's card that asks for a password (on the screen, or a field to fill in) | `secret` | `open` |
-| A run that asks with no card the hub holds | `question` | `open` |
+| A run that asks in its reply, or has no terminal, with no card the hub holds | `question` | `open` |
+| A run that waits in its terminal, with no card the hub holds | `terminal` | `open` |
 
 ### Line keys
 

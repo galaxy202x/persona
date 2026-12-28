@@ -46,7 +46,8 @@ async function fixture(t, { home = mkdtempSync(join(tmpdir(), 'opencode-rotate-'
   const record = join(home, 'record.jsonl')
   if (!existsSync(record)) writeFileSync(record, '')
   const failNew = join(home, 'fail-new')
-  const env = { ...process.env, OPENCODE_CONFIG_CONTENT: '{}', FAKE_OPENCODE_RECORD: record, FAKE_OPENCODE_VERSION: '2.5.1', FAKE_OPENCODE_FAIL_NEW: failNew }
+  const failConfig = join(home, 'fail-config')
+  const env = { ...process.env, OPENCODE_CONFIG_CONTENT: '{}', FAKE_OPENCODE_RECORD: record, FAKE_OPENCODE_VERSION: '2.5.1', FAKE_OPENCODE_FAIL_NEW: failNew, FAKE_OPENCODE_FAIL_CONFIG: failConfig }
   const node = await startFakeNode(t, { features: ['assistant_pids', 'prefer_running', ...(tools ? ['visitor_run'] : [])] })
   node.visitorRun = () => ['/usr/bin/env']
   const personadBin = tools ? fileURLToPath(new URL('./fake-persona.mjs', import.meta.url)) : undefined
@@ -75,7 +76,7 @@ async function fixture(t, { home = mkdtempSync(join(tmpdir(), 'opencode-rotate-'
   const natives = () => existsSync(join(policyDir, 'natives.json')) ? JSON.parse(readFileSync(join(policyDir, 'natives.json'), 'utf8')).sessions : {}
   const news = () => calls().filter((call) => call.method === 'session/new')
   const prompts = () => calls().filter((call) => call.method === 'session/prompt')
-  return { home, cwd, db, node, companion, store, policyDir, failNew, calls, start, send, settled, natives, news, prompts, stop }
+  return { home, cwd, db, node, companion, store, policyDir, failNew, failConfig, calls, start, send, settled, natives, news, prompts, stop }
 }
 
 test('the rotate channel is advertised for a 2.x engine without an ACP systemPrompt', async (t) => {
@@ -409,4 +410,52 @@ test('only a command of its present native session runs in a conversation', asyn
     await f.node.peer.call('session.modes', { session_id: id, permission_mode: 'acceptEdits' })
     assert.deepEqual((await row(id)).background?.map((b) => b.id), [`in ${natives[2]}`])
   }
+})
+
+test('failed session.start rolls back persisted native mapping and nativeOwner so retries stay clean', async (t) => {
+  // Case 1: rotate-channel start fails during post-creation plan mode config (no explicit session_id).
+  const f = await fixture(t, { tools: true })
+  writeFileSync(f.failConfig, '1')
+  await assert.rejects(
+    f.node.peer.call('session.start', {
+      cwd: f.cwd,
+      assistant: true,
+      supervision_instructions: 'POLICY_A',
+      permission_mode: 'plan',
+    }),
+  )
+  assert.deepEqual(f.natives(), {}, 'failed rotate start must not leave a ghost natives.json entry')
+  assert.equal(f.store.absorbed().size, 0)
+  assert.equal(f.companion.live.size, 0)
+
+  // Case 2: named visitor session fails during start, then retries cleanly with the same session_id.
+  const visitorId = 'opencode-visitor-rollback'
+  await assert.rejects(
+    f.node.peer.call('session.start', {
+      cwd: f.cwd,
+      assistant: true,
+      session_id: visitorId,
+      supervision_instructions: 'POLICY_A',
+      permission_mode: 'plan',
+    }),
+  )
+  assert.deepEqual(f.natives(), {}, 'failed named start must remove the persisted native mapping')
+  assert.equal(f.store.nativeOf(visitorId), visitorId)
+  assert.equal(f.store.absorbed().size, 0)
+
+  rmSync(f.failConfig, { force: true })
+  const retried = await f.node.peer.call('session.start', {
+    cwd: f.cwd,
+    assistant: true,
+    session_id: visitorId,
+    supervision_instructions: 'POLICY_A',
+    permission_mode: 'plan',
+  })
+  assert.equal(retried.session.session_id, visitorId)
+  const currentNative = f.companion.live.get(visitorId).native
+  assert.deepEqual(
+    f.natives()[visitorId].chain,
+    [visitorId, currentNative],
+    'retried named start must not inherit the rolled-back native session in its chain',
+  )
 })

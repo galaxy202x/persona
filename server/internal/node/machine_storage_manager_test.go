@@ -151,7 +151,8 @@ func TestMachineStoragePostgresAndGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	component.RegisterRoutes(func(pattern string, handler http.HandlerFunc) { mux.Handle(pattern, handler) }, nil, nil, nil, mirrors)
+	handle := func(pattern string, handler http.HandlerFunc) { mux.Handle(pattern, handler) }
+	component.RegisterRoutes(handle, handle, nil, nil, nil, mirrors)
 	post := func(machine string, body proto.StorageReclaimRequest) *httptest.ResponseRecorder {
 		t.Helper()
 		raw, _ := json.Marshal(body)

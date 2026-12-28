@@ -49,9 +49,12 @@ export struct ReplyFileRows {
   private thumbPixels: Map<string, image.PixelMap> = new Map();
   private loadingPaths: Set<string> = new Set();
   private lastScopeKey: string = '';
+  private scopeEpoch: number = 0;
 
   private scopeKey(): string {
-    return this.model.profile.hubId + '|' + this.model.profile.id + '|' + this.machineId + '|' + this.messageId;
+    return this.model.profile.hubId + '|' + this.model.profile.id + '|' +
+      (this.model.profile.manager || '') + '|' + String(this.model.connectionGeneration()) + '|' +
+      this.machineId + '|' + this.messageId;
   }
 
   private canUseThumbCache(): boolean {
@@ -75,14 +78,17 @@ export struct ReplyFileRows {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.scopeEpoch++;
+    this.loadingPaths.clear();
     this.releaseAllThumbnails();
   }
 
-  @Monitor('messageId', 'machineId', 'filePaths', 'model.features', 'model.connected')
+  @Monitor('messageId', 'machineId', 'filePaths', 'model.profile', 'model.features', 'model.connected')
   inputsChanged(): void {
     const nextScope = this.scopeKey();
     if (nextScope !== this.lastScopeKey) {
       this.lastScopeKey = nextScope;
+      this.scopeEpoch++;
       this.unfolded = false;
       this.failedPaths = [];
       this.loadingPaths.clear();
@@ -91,6 +97,15 @@ export struct ReplyFileRows {
       this.failedPaths = [];
     }
     this.ensureThumbnails();
+  }
+
+  private storeThumbnail(path: string, pixel: image.PixelMap): void {
+    const existing = this.thumbPixels.get(path);
+    if (existing && existing !== pixel) {
+      try { existing.release().catch(() => {}); } catch (_) {}
+    }
+    this.thumbPixels.set(path, pixel);
+    this.thumbVersion++;
   }
 
   private releaseAllThumbnails(): void {
@@ -146,21 +161,22 @@ export struct ReplyFileRows {
 
   private async loadThumbnail(path: string): Promise<void> {
     const expectedScope = this.scopeKey();
+    const epoch = this.scopeEpoch;
+    const isCurrent = (): boolean => this.mounted && epoch === this.scopeEpoch && this.scopeKey() === expectedScope;
     this.loadingPaths.add(path);
     try {
       const cachePath = this.cacheFileFor(path);
       if (cachePath) {
         const cachedBytes = await readDisplayThumbnail(cachePath);
-        if (!this.mounted || this.scopeKey() !== expectedScope) return;
+        if (!isCurrent()) return;
         if (cachedBytes) {
           const cachedPixel = await this.decodeThumbnail(cachedBytes);
-          if (!this.mounted || this.scopeKey() !== expectedScope) {
+          if (!isCurrent()) {
             if (cachedPixel) { try { cachedPixel.release().catch(() => {}); } catch (_) {} }
             return;
           }
           if (cachedPixel) {
-            this.thumbPixels.set(path, cachedPixel);
-            this.thumbVersion++;
+            this.storeThumbnail(path, cachedPixel);
             return;
           }
         }
@@ -177,9 +193,9 @@ export struct ReplyFileRows {
         return;
       }
       const response = await this.model.repo().transport.requestBytes(route);
-      if (!this.mounted || this.scopeKey() !== expectedScope) return;
+      if (!isCurrent()) return;
       const pixel = await this.decodeThumbnail(response.data);
-      if (!this.mounted || this.scopeKey() !== expectedScope) {
+      if (!isCurrent()) {
         if (pixel) { try { pixel.release().catch(() => {}); } catch (_) {} }
         return;
       }
@@ -187,17 +203,18 @@ export struct ReplyFileRows {
         this.markFailed(path);
         return;
       }
-      this.thumbPixels.set(path, pixel);
-      this.thumbVersion++;
+      this.storeThumbnail(path, pixel);
       if (cachePath && response.data.byteLength <= thumbnailByteLimit) {
-        await writeThumbnail(cachePath, response.data, (): boolean => this.mounted && this.scopeKey() === expectedScope);
+        await writeThumbnail(cachePath, response.data, isCurrent);
       }
     } catch (_) {
-      if (this.mounted && this.scopeKey() === expectedScope) {
+      if (isCurrent()) {
         this.markFailed(path);
       }
     } finally {
-      this.loadingPaths.delete(path);
+      if (epoch === this.scopeEpoch) {
+        this.loadingPaths.delete(path);
+      }
     }
   }
 

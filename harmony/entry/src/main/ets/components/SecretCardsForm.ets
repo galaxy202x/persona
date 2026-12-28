@@ -99,6 +99,44 @@ export struct SecretHandoffForm {
     return tr('secret_handoff_starts_script').replace('{launcher}', h.launcher);
   }
 
+  @Builder
+  private handoffDenyButton() {
+    if (!this.readOnly) {
+      Button(tr('deny'), { type: ButtonType.Capsule })
+        .width('100%')
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+        .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+        .backgroundColor(Colors.control)
+        .fontColor(Colors.ink)
+        .accessibilityText(tr('deny'))
+        .enabled(this.interactive)
+        .onClick(() => { Haptics.tap(); this.onDeny(); })
+        .id('interaction.secret_handoff.deny')
+    }
+  }
+
+  @Builder
+  private handoffAllowButton() {
+    if (!this.readOnly) {
+      Button(tr('allow'), { type: ButtonType.Capsule })
+        .width('100%')
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+        .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+        .backgroundColor(Colors.action)
+        .fontColor(Colors.onAction)
+        .accessibilityText(tr('allow'))
+        .enabled(this.canApprove())
+        .onClick(() => { if (this.canApprove()) { Haptics.impactMedium(); this.onApprove(); } })
+        .id('interaction.secret_handoff.allow')
+    }
+  }
+
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
@@ -250,63 +288,13 @@ export struct SecretHandoffForm {
         Column({ space: 8 }) {
           if (this.env.fontScale >= 1.35) {
             Column({ space: 8 }) {
-              Button(tr('deny'), { type: ButtonType.Capsule })
-                .width('100%')
-                .constraintSize({ minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('buttonSecondary'))
-                .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .backgroundColor(Colors.control)
-                .fontColor(Colors.ink)
-                .accessibilityText(tr('deny'))
-                .enabled(this.interactive)
-                .onClick(() => { Haptics.tap(); this.onDeny(); })
-                .id('interaction.secret_handoff.deny')
-
-              Button(tr('allow'), { type: ButtonType.Capsule })
-                .width('100%')
-                .constraintSize({ minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('buttonPrimary'))
-                .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
-                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .backgroundColor(Colors.action)
-                .fontColor(Colors.onAction)
-                .accessibilityText(tr('allow'))
-                .enabled(this.canApprove())
-                .onClick(() => { if (this.canApprove()) { Haptics.impactMedium(); this.onApprove(); } })
-                .id('interaction.secret_handoff.allow')
+              this.handoffDenyButton()
+              this.handoffAllowButton()
             }.width('100%')
           } else {
             Row({ space: 8 }) {
-              Button(tr('deny'), { type: ButtonType.Capsule })
-                .layoutWeight(1)
-                .constraintSize({ minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('buttonSecondary'))
-                .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .backgroundColor(Colors.control)
-                .fontColor(Colors.ink)
-                .accessibilityText(tr('deny'))
-                .enabled(this.interactive)
-                .onClick(() => { Haptics.tap(); this.onDeny(); })
-                .id('interaction.secret_handoff.deny')
-
-              Button(tr('allow'), { type: ButtonType.Capsule })
-                .layoutWeight(1)
-                .constraintSize({ minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('buttonPrimary'))
-                .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
-                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .backgroundColor(Colors.action)
-                .fontColor(Colors.onAction)
-                .accessibilityText(tr('allow'))
-                .enabled(this.canApprove())
-                .onClick(() => { if (this.canApprove()) { Haptics.impactMedium(); this.onApprove(); } })
-                .id('interaction.secret_handoff.allow')
+              Row() { this.handoffDenyButton() }.layoutWeight(1)
+              Row() { this.handoffAllowButton() }.layoutWeight(1)
             }.width('100%')
           }
 
@@ -386,6 +374,51 @@ export struct SecretRunForm {
 
   private canRun(): boolean {
     return !this.readOnly && this.interactive && this.password.trim().length > 0;
+  }
+
+  @Builder
+  private runDeclineButton() {
+    if (!this.readOnly) {
+      Button(tr('secret_run_decline'), { type: ButtonType.Capsule })
+        .width('100%')
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+        .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+        .backgroundColor(Colors.control)
+        .fontColor(Colors.ink)
+        .enabled(this.interactive)
+        .onClick(() => {
+          Haptics.tap();
+          this.password = '';
+          this.onDecline();
+        })
+        .id('interaction.secret_run.decline')
+    }
+  }
+
+  @Builder
+  private runSubmitButton() {
+    if (!this.readOnly) {
+      Button(tr('secret_run_run'), { type: ButtonType.Capsule })
+        .width('100%')
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+        .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+        .backgroundColor(Colors.action)
+        .fontColor(Colors.onAction)
+        .enabled(this.canRun())
+        .onClick(() => {
+          const secretValue = this.password;
+          this.password = '';
+          Haptics.impactMedium();
+          this.onSubmitRun(secretValue);
+        })
+        .id('interaction.secret_run.submit')
+    }
   }
 
   build() {
@@ -512,77 +545,13 @@ export struct SecretRunForm {
 
         if (this.env.fontScale >= 1.35) {
           Column({ space: 8 }) {
-            Button(tr('secret_run_decline'), { type: ButtonType.Capsule })
-              .width('100%')
-              .constraintSize({ minHeight: Tokens.controlBar })
-              .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('buttonSecondary'))
-              .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-              .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-              .backgroundColor(Colors.control)
-              .fontColor(Colors.ink)
-              .enabled(this.interactive)
-              .onClick(() => {
-                Haptics.tap();
-                this.password = '';
-                this.onDecline();
-              })
-              .id('interaction.secret_run.decline')
-
-            Button(tr('secret_run_run'), { type: ButtonType.Capsule })
-              .width('100%')
-              .constraintSize({ minHeight: Tokens.controlBar })
-              .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('buttonPrimary'))
-              .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
-              .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-              .backgroundColor(Colors.action)
-              .fontColor(Colors.onAction)
-              .enabled(this.canRun())
-              .onClick(() => {
-                const secretValue = this.password;
-                this.password = '';
-                Haptics.impactMedium();
-                this.onSubmitRun(secretValue);
-              })
-              .id('interaction.secret_run.submit')
+            this.runDeclineButton()
+            this.runSubmitButton()
           }.width('100%')
         } else {
           Row({ space: 8 }) {
-            Button(tr('secret_run_decline'), { type: ButtonType.Capsule })
-              .layoutWeight(1)
-              .constraintSize({ minHeight: Tokens.controlBar })
-              .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('buttonSecondary'))
-              .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-              .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-              .backgroundColor(Colors.control)
-              .fontColor(Colors.ink)
-              .enabled(this.interactive)
-              .onClick(() => {
-                Haptics.tap();
-                this.password = '';
-                this.onDecline();
-              })
-              .id('interaction.secret_run.decline')
-
-            Button(tr('secret_run_run'), { type: ButtonType.Capsule })
-              .layoutWeight(1)
-              .constraintSize({ minHeight: Tokens.controlBar })
-              .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('buttonPrimary'))
-              .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
-              .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-              .backgroundColor(Colors.action)
-              .fontColor(Colors.onAction)
-              .enabled(this.canRun())
-              .onClick(() => {
-                const secretValue = this.password;
-                this.password = '';
-                Haptics.impactMedium();
-                this.onSubmitRun(secretValue);
-              })
-              .id('interaction.secret_run.submit')
+            Row() { this.runDeclineButton() }.layoutWeight(1)
+            Row() { this.runSubmitButton() }.layoutWeight(1)
           }.width('100%')
         }
       }

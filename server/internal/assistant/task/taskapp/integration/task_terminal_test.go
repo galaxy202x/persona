@@ -136,7 +136,7 @@ func TestStartedPlanEditBroadcastsOnlyChanges(t *testing.T) {
 
 	for _, step := range []string{"withdraw", "repeat"} {
 		t.Run(step, func(t *testing.T) {
-			reply := request[map[string]string](t, svc, http.MethodDelete, "/api/v1/todos/"+todoID+"/terminal-cleanup", "full", nil, http.StatusOK)
+			reply := request[map[string]string](t, svc, http.MethodDelete, "/api/v1/tasks/"+todoID+"/terminal-cleanup", "full", nil, http.StatusOK)
 			if got := reply["terminal_cleanup"]; got != devicewire.TaskTerminalSkipped {
 				t.Fatalf("terminal cleanup = %q, want %q", got, devicewire.TaskTerminalSkipped)
 			}

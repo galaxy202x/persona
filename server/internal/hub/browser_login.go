@@ -94,7 +94,7 @@ func (h *Hub) ownerAutoEnrollStore() ownerAutoEnrollStore {
 }
 
 func (h *Hub) autoEnrollBrowserLogin(ctx context.Context, deviceID string, approver *db.DeviceToken) {
-	if h.isMember() || h.hubID() == "" || deviceID == "" || approver == nil || approver.ID == "" {
+	if h.peerComponent().IsMember() || h.hubID() == "" || deviceID == "" || approver == nil || approver.ID == "" {
 		return
 	}
 	store := h.ownerAutoEnrollStore()

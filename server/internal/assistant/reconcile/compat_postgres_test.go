@@ -358,7 +358,7 @@ func TestPostgresCompatibilityLockCancellationAndBackendCap(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/todos/"+ids[4]+"/reconcile/confirm",
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+ids[4]+"/reconcile/confirm",
 		strings.NewReader(`{"proposal_id":`+strconvQuote(fmt.Sprint(proposals[4].ID))+`}`))
 	req = req.WithContext(ctx)
 	req.SetPathValue("id", ids[4])

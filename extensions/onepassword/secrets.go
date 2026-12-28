@@ -332,7 +332,7 @@ func pick[T any](list []T, want string, key func(T) (id, name string)) (T, bool)
 // language; none carries the value or the token.
 func (a *app) resolve(ctx context.Context, reference string) (string, error) {
 	a.mu.Lock()
-	t := textsFor(a.locale)
+	gen, t := a.configGen, textsFor(a.locale)
 	a.mu.Unlock()
 	if _, ok := parseReference(reference); !ok || a.validate(ctx, reference) != nil {
 		return "", &ext.Error{Code: "refused", Message: t.secretInvalid}
@@ -343,10 +343,10 @@ func (a *app) resolve(ctx context.Context, reference string) (string, error) {
 	}
 	value, err := api.resolve(ctx, reference)
 	if err != nil {
-		a.record(err)
+		a.recordFor(gen, err)
 		return "", a.secretError(err, t)
 	}
-	a.record(nil)
+	a.recordFor(gen, nil)
 	if value == "" {
 		return "", &ext.Error{Code: "refused", Message: t.secretEmpty}
 	}

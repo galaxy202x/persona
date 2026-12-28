@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
+	"github.com/nwverse/persona/server/internal/assistant/undelivered"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -373,4 +374,20 @@ func TestHeldQueueDoesNotBlockASwitch(t *testing.T) {
 			t.Errorf("%s: switch blocked %v, want %v; %d queued", name, view.SwitchBlocked(), tc.want, view.ManagerQueued())
 		}
 	}
+}
+
+func TestKeptInputAfterDeliveryFailure(t *testing.T) {
+	kept := undelivered.KeptMessage{ID: "input", State: proto.UndeliveredFailed}
+	check := func(want reconcile.ExecutionState, reason string, messages ...proto.UndeliveredMessage) {
+		t.Helper()
+		row := proto.Session{Status: proto.StatusIdle, State: proto.StateIdle, Undelivered: &messages}
+		view := reconcile.DeriveConversationState(reconcile.NewConversationSignals(row, false, 0, true, false, false, false, false, ""))
+		if view.State() != want || view.Reason() != reason || view.AcceptsDrain() || view.QueuedTotal() != 0 {
+			t.Fatalf("unexpected delivery state: %s, drain=%t", view.ReadHeaderSuffix(row.State), view.AcceptsDrain())
+		}
+	}
+	check(reconcile.StateBlocked, "input_delivery_failed", kept.Shown())
+	check(reconcile.StateRecovering, "input_delivery_pending", kept.Shown(), proto.UndeliveredMessage{ID: "next", State: proto.UndeliveredWaiting})
+	kept.State = proto.UndeliveredWaiting
+	check(reconcile.StateRecovering, "input_delivery_pending", kept.Shown())
 }

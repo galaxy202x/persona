@@ -12,11 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
-// kbHistoryCheckpoint is the core-owned projection of the host importer's durable progress for the chat an installed
-// provider's binding names (kb.import_checkpoint, and the fresh recheck in kb.sent_markers). K2 moved the consent
-// plan, its rules and this projection out of the optional knowledge-history module into internal/kb/historyconsent,
-// so the checkpoint answers with the module compiled out (persona_core_only, persona_without_knowledge_history) or
-// switched off for imports the host still holds on disk. The module's driver keeps running the import while present.
+// The archive owns progress. Only marker reads require an active importer.
 func (c *Component) kbHistoryCheckpoint(ctx context.Context, b assistantwire.KBImportProvider, history *assistantwire.KBHistory, day string) (*kb.Engine, wire.KBImportCheckpointResult, bool) {
 	engine, err := c.Get(ctx)
 	if err != nil {

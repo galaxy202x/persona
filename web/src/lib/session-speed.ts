@@ -40,7 +40,3 @@ export function startSpeedTier(model: Pick<Session, "service_tiers"> | undefined
   return speed === "fast" ? "priority" : speed;
 }
 
-export function speedTier(s: Session, speed: string): string | undefined {
-  if (!speedOptions(s).some((choice) => choice.id === speed)) return undefined;
-  return s.service_tiers?.find((tier) => speedId(tier.id) === speed)?.id ?? "default";
-}

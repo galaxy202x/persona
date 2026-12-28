@@ -180,7 +180,15 @@ func parseSource(raw string, base *url.URL) (source, error) {
 		u.Host = strings.ToLower(u.Host)
 		u.Fragment = ""
 		if base != nil && u.Host == base.Host && (base.Path == "" || u.Path == base.Path || strings.HasPrefix(u.Path, base.Path+"/")) {
-			return routeSource(strings.TrimPrefix(u.EscapedPath(), base.Path), u.RawQuery)
+			rel := u.EscapedPath()
+			if base.Path != "" {
+				if trimmed, ok := strings.CutPrefix(rel, base.EscapedPath()); ok {
+					rel = trimmed
+				} else {
+					rel = strings.TrimPrefix(u.Path, base.Path)
+				}
+			}
+			return routeSource(rel, u.RawQuery)
 		}
 		if err := feedAddressOK(u); err != nil {
 			return source{}, err
@@ -200,7 +208,11 @@ func routeSource(path, query string) (source, error) {
 		return source{}, errors.New("路由不能是空的，要写成 /github/issue/nwverse/persona 这样")
 	}
 	for _, seg := range strings.Split(path[1:], "/") {
-		if seg == "" || seg == "." || seg == ".." {
+		unescaped, err := url.PathUnescape(seg)
+		if err != nil {
+			return source{}, fmt.Errorf("路由「%s」不对", clip(path, 80))
+		}
+		if seg == "" || seg == "." || seg == ".." || unescaped == "." || unescaped == ".." {
 			return source{}, fmt.Errorf("路由「%s」里有空的或 .. 的一段", clip(path, 80))
 		}
 	}
@@ -268,6 +280,10 @@ func (in instance) url(src source) (*url.URL, error) {
 		return u, nil
 	}
 	path, query, _ := strings.Cut(src.Route, "?")
+	parsed, err := url.ParseRequestURI(path)
+	if err != nil {
+		return nil, err
+	}
 	q, _ := url.ParseQuery(query)
 	if in.json && q.Get("format") == "" {
 		q.Set("format", "json")
@@ -280,8 +296,11 @@ func (in instance) url(src source) (*url.URL, error) {
 		}
 	}
 	u := *in.base
-	u.Path = in.base.Path + path
+	u.Path = in.base.Path + parsed.Path
 	u.RawPath = ""
+	if rawPath := in.base.EscapedPath() + parsed.EscapedPath(); rawPath != u.EscapedPath() {
+		u.RawPath = rawPath
+	}
 	u.RawQuery = q.Encode()
 	return &u, nil
 }

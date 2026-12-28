@@ -193,10 +193,55 @@ func TestAgyLocalFileURLToPathParityWithFileLinks(t *testing.T) {
 		{"file://localhost/Users/demo/file%20name.txt", "/Users/demo/file%20name.txt"},
 		{"file:///C:/Users/demo/main.go#L5", "C:/Users/demo/main.go#L5"},
 		{"file:///C%3a/Users/demo/main.go", "C:/Users/demo/main.go"},
+		{
+			"file:///home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/sid/scratch/a.png#L1",
+			"/home/demo/.gemini/antigravity-cli/brain/sid/scratch/a.png#L1",
+		},
+		{
+			"file:///C%3a/Users/demo/.persona/agy-profiles/work-1/home/.gemini/antigravity-cli/brain/sid/a.png",
+			"C:/Users/demo/.gemini/antigravity-cli/brain/sid/a.png",
+		},
+		// Encoded traversal and non-brain profile secrets stay under .persona/agy-profiles so pathguard blocks them.
+		{
+			"file:///home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/%2e%2e/antigravity-oauth-token-unified",
+			"/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/%2e%2e/antigravity-oauth-token-unified",
+		},
+		{
+			"file:///home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+			"/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+		},
 	}
 	for _, tc := range allowed {
 		if got := filelinks.LocalFileURLToPath(tc.raw); got != tc.want {
 			t.Errorf("agyLocalFileURLToPath(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	brainRewrites := []struct{ raw, want string }{
+		{
+			"/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/sid/scratch/a.png",
+			"/home/demo/.gemini/antigravity-cli/brain/sid/scratch/a.png",
+		},
+		{
+			`C:\Users\demo\.persona\agy-profiles\work_1\home\.gemini\antigravity-cli\brain\sid\a.png`,
+			`C:\Users\demo\.gemini\antigravity-cli\brain\sid\a.png`,
+		},
+		{
+			"/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/../antigravity-oauth-token-unified",
+			"/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/../antigravity-oauth-token-unified",
+		},
+		{
+			"/home/demo/.persona/agy-profiles/default/home/.gemini/antigravity-cli/brain/sid/a.png",
+			"/home/demo/.persona/agy-profiles/default/home/.gemini/antigravity-cli/brain/sid/a.png",
+		},
+		{
+			"/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/sid/a.png",
+			"/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/sid/a.png",
+		},
+	}
+	for _, tc := range brainRewrites {
+		if got := filelinks.CanonicalizeManagedBrainPath(tc.raw); got != tc.want {
+			t.Errorf("CanonicalizeManagedBrainPath(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
 }

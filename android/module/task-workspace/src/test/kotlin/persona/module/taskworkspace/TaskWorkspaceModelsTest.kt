@@ -724,6 +724,51 @@ class TaskWorkspaceModelsTest {
         assertEquals("dir_b", model.state.value.okr.directionId)
         assertEquals("m_b", model.state.value.okr.activeMetricBoard?.metric?.id)
     }
+
+    @Test
+    fun okrBoardDecodesUnknownKeyResultsAndEmptyMetrics() {
+        // PR 甲 adds optional key_results and allows cycles without metrics. kotlinx is configured
+        // with ignoreUnknownKeys/coerceInputValues, so older clients ignore the new field and an
+        // empty metrics array decodes to an empty list.
+        val body = """
+            {
+              "direction_id": "dir-1",
+              "tenure_id": "ten-1",
+              "controls": { "ui_visible": true },
+              "controls_revision": 1,
+              "metrics": [],
+              "cycle": {
+                "cycle": {
+                  "id": "cycle-1",
+                  "direction_id": "dir-1",
+                  "tenure_id": "ten-1",
+                  "title": "Objective",
+                  "phase": "tracking",
+                  "period_start": "2026-12-20T00:00:00Z",
+                  "period_end": "2027-01-05T00:00:00Z",
+                  "status": "active",
+                  "revision": 1
+                },
+                "key_results": [
+                  {
+                    "id": "kr-1",
+                    "title": "Result",
+                    "status": "partial",
+                    "acceptance": "Accepted by a second agent",
+                    "reason": "Measured on the isolated hub"
+                  }
+                ],
+                "metrics": [],
+                "revision": 1,
+                "updated_at": "2026-12-28T10:00:00Z"
+              }
+            }
+        """.trimIndent()
+
+        val board = decodeOkrBoard(body)
+        assertEquals("cycle-1", board.cycle?.cycle?.id)
+        assertTrue(board.metrics.isEmpty())
+    }
 }
 
 internal class FakeTaskWorkspaceApi(

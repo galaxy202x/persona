@@ -1,7 +1,7 @@
 import { structuredQuestion } from "./FindingDropScope";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { api, credentialOwner, errorText } from "../../lib/api";
+import { api, credentialOwner, errorText, isAbort } from "../../lib/api";
 import { cardAction } from "../../lib/card-actions";
 import { conversationPage } from "../../lib/conversation-page";
 import { addQuote } from "../../lib/drafts";
@@ -35,19 +35,73 @@ export function decisionDiscussionText(ask: TodoAsk): string {
   ].join("\n");
 }
 
+function useAskLifecycle(scope: string, onOpenChat?: () => void) {
+  const [renderedScope, setRenderedScope] = useState(scope);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scope);
+  const openingRef = useRef(false);
+  const ctrlRef = useRef<AbortController | null>(null);
+  const onOpenChatRef = useRef(onOpenChat);
+
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
+    setBusy(false);
+  }
+
+  useLayoutEffect(() => {
+    onOpenChatRef.current = onOpenChat;
+  }, [onOpenChat]);
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      openingRef.current = false;
+      ctrlRef.current?.abort();
+      ctrlRef.current = null;
+    }
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      openingRef.current = false;
+      ctrlRef.current?.abort();
+      ctrlRef.current = null;
+    };
+  }, []);
+
+  return { busy, setBusy, mountedRef, scopeEpochRef, openingRef, ctrlRef, onOpenChatRef };
+}
+
 /** "Ask in main chat" for a task decision (#14880): quotes the decision into the main conversation's composer and opens it.
  *  A hook, so the decision card puts it in its ⋯ menu (#23314); `available` is false for decisions it does not apply to. */
 export function useAskAboutDecision({ todo, ask, disabled, onOpenChat }: { todo: Todo; ask?: TodoAsk; disabled: boolean; onOpenChat?: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const opening = useRef(false);
+  const scope = JSON.stringify([todo.id, todo.manager ?? ""]);
+  const { busy, setBusy, mountedRef, scopeEpochRef, openingRef, ctrlRef, onOpenChatRef } = useAskLifecycle(scope, onOpenChat);
+
   const open = async () => {
-    if (!ask || disabled || opening.current) return;
-    opening.current = true;
-    setBusy(true);
+    if (!ask || disabled || !mountedRef.current || openingRef.current) return;
+    const epoch = scopeEpochRef.current;
     const owner = credentialOwner();
+    const ctrl = new AbortController();
+    ctrlRef.current?.abort();
+    ctrlRef.current = ctrl;
+    openingRef.current = true;
+    setBusy(true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ctrl.signal.aborted &&
+      ctrlRef.current === ctrl &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === owner;
     try {
-      const assistant = await api<AssistantInfo>("/assistant", { headers: ownerHeaders(todo.manager) });
-      if (owner !== credentialOwner()) return;
+      const assistant = await api<AssistantInfo>("/assistant", { headers: ownerHeaders(todo.manager), signal: ctrl.signal });
+      if (!isCurrent()) return;
       const sid = assistant.main;
       const mid = mainConversationMachine(assistant);
       if (sid ? !mid : !sameManager(todo.manager, shownManager())) throw new Error(t("chat-chatview.session_gone"));
@@ -65,13 +119,16 @@ export function useAskAboutDecision({ todo, ask, disabled, onOpenChat }: { todo:
       } else {
         navigate({ name: "persona" });
       }
-      onOpenChat?.();
+      onOpenChatRef.current?.();
       if (hasFinePointer()) whenComposer(key, (composer) => requestAnimationFrame(() => composer.focus()));
     } catch (e) {
-      if (owner === credentialOwner()) toast(t("assistant-decisionrow.ask_in_main_failed", { error: errorText(e) }), "error");
+      if (isCurrent() && !isAbort(e)) toast(t("assistant-decisionrow.ask_in_main_failed", { error: errorText(e) }), "error");
     } finally {
-      opening.current = false;
-      setBusy(false);
+      if (ctrlRef.current === ctrl) ctrlRef.current = null;
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        openingRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -89,17 +146,29 @@ export function directionAskTarget(ask?: TodoAsk): string {
  *  {@link useAskAboutDecision}, but the quote goes into the direction leader conversation the hub names. The card
  *  keeps waiting; nothing is answered or sent. */
 export function useAskAboutDirection({ todo, ask, disabled, onOpenChat }: { todo: Todo; ask?: TodoAsk; disabled: boolean; onOpenChat?: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const opening = useRef(false);
+  const target = directionAskTarget(ask);
+  const scope = JSON.stringify([todo.id, todo.manager ?? "", target]);
+  const { busy, setBusy, mountedRef, scopeEpochRef, openingRef, ctrlRef, onOpenChatRef } = useAskLifecycle(scope, onOpenChat);
+
   const open = async () => {
     const sid = directionAskTarget(ask);
-    if (!ask || !sid || disabled || opening.current) return;
-    opening.current = true;
-    setBusy(true);
+    if (!ask || !sid || disabled || !mountedRef.current || openingRef.current) return;
+    const epoch = scopeEpochRef.current;
     const owner = credentialOwner();
+    const ctrl = new AbortController();
+    ctrlRef.current?.abort();
+    ctrlRef.current = ctrl;
+    openingRef.current = true;
+    setBusy(true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ctrl.signal.aborted &&
+      ctrlRef.current === ctrl &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === owner;
     try {
-      const assistant = await api<AssistantInfo>("/assistant", { headers: ownerHeaders(todo.manager) });
-      if (owner !== credentialOwner()) return;
+      const assistant = await api<AssistantInfo>("/assistant", { headers: ownerHeaders(todo.manager), signal: ctrl.signal });
+      if (!isCurrent()) return;
       // Resolve the leader conversation's computer exactly as PersonaAssistant.conversationHome does: the assistant's
       // own conversation row, a loaded session row, a hand-off this tab adopted, then the assistant machine.
       const rowMachine = assistant.conversations.find((c) => c.session_id === sid)?.machine_id?.trim();
@@ -117,16 +186,18 @@ export function useAskAboutDirection({ todo, ask, disabled, onOpenChat }: { todo
       // The owner is switching the composer from an earlier task reply to the direction discussion.
       setRoute(sid, null);
       navigate(conversationPage(sid, mid, todo.manager));
-      onOpenChat?.();
+      onOpenChatRef.current?.();
       if (hasFinePointer()) whenComposer(key, (composer) => requestAnimationFrame(() => composer.focus()));
     } catch (e) {
-      if (owner === credentialOwner()) toast(t("assistant-decisionrow.ask_in_direction_failed", { error: errorText(e) }), "error");
+      if (isCurrent() && !isAbort(e)) toast(t("assistant-decisionrow.ask_in_direction_failed", { error: errorText(e) }), "error");
     } finally {
-      opening.current = false;
-      setBusy(false);
+      if (ctrlRef.current === ctrl) ctrlRef.current = null;
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        openingRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
-  const target = directionAskTarget(ask);
   return { available: Boolean(target && ask && askOptions(ask).length && taskReviewDecisionAsk(todo)), busy, target, run: () => void open() };
 }

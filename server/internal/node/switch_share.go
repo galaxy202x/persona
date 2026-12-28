@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -42,7 +43,7 @@ type switchShare struct {
 	// pending: the switches waiting for a message, of sessions with no state record (a recorded session keeps its own
 	// in the record).
 	pending      map[string]proto.PendingSwitch
-	queuedModels map[string]*queuedModel // model picks of sessions without a state record
+	queuedModels map[string]*recordwire.QueuedModel // model picks of sessions without a state record
 	modelRetries map[string]queuedModelRetry
 	// late: the switches to Codex whose thread is looked for still (watchLateCodex), the latest last: listed and kept as
 	// under way meanwhile (decorateIn, listed, keep), as that thread may yet take the conversation.

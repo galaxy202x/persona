@@ -350,7 +350,7 @@ test('LabsSettings: six task preferences, manager scoping and Labs reminders', a
   assert.equal(updatedPrefs.todos_v2_quiet_hours, '23:00-07:00');
   assert.equal(updatedPrefs.todos_v2_digest_window_minutes, 60);
 
-  const seenRes = await demo.call('/api/v1/assistant?manager=demo', 'PUT', labs.buildLabsSeenPayload(['timeline_highlights']), '', undefined, false, undefined, false, undefined, labs.managerHeader('demo'));
+  const seenRes = await demo.call('/api/v1/assistant?manager=demo', 'PUT', { labs_seen: ['timeline_highlights'] }, '', undefined, false, undefined, false, undefined, labs.managerHeader('demo'));
   assert.deepEqual(seenRes.labs_seen, ['timeline_highlights']);
 
   // Verify Settings -> Advanced -> Labs navigation route & search catalog

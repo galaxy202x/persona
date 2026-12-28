@@ -2061,3 +2061,62 @@ func TestGrepAndFileToolLongValueFlagAbbreviations(t *testing.T) {
 		}
 	}
 }
+
+func TestReadonlyChecksumCheckRejectsStdin(t *testing.T) {
+	cwd := t.TempDir()
+	for _, f := range []string{"README.md", "checksums.txt"} {
+		if err := os.WriteFile(filepath.Join(cwd, f), []byte("ok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Stdin check mode lets a read-only pipeline feed arbitrary paths (including
+	// protected credential files) to checksum tools without policy.readPath checks.
+	for _, cmd := range []string{
+		`printf '0000  .env\n' | sha256sum -c`,
+		`echo '0000  .env' | sha256sum --check`,
+		`echo '0000  .env' | sha256sum -c -`,
+		`echo '0000  .env' | sha256sum -bc`,
+		`echo '0000  .env' | shasum -a 256 -c`,
+		`echo '0000  .env' | shasum -a 256 --check -`,
+		`echo '0000  .env' | md5sum -c`,
+		`echo '0000  .env' | b2sum --check`,
+		`cat checksums.txt | sha256sum -c`,
+		`cat checksums.txt | sha256sum --check -`,
+		`sha256sum -c`,
+		`sha256sum --check`,
+		`sha256sum -c -`,
+		`sha256sum -c -- -`,
+		`sha256sum -c checksums.txt -`,
+		`sha256sum -c < checksums.txt`,
+		`shasum -a 256 -c < checksums.txt`,
+		`md5sum --check < checksums.txt`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if Safe(raw, cwd) {
+			t.Errorf("Safe allowed stdin checksum check command: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); res.Allowed {
+			t.Errorf("EvaluateForDispatch allowed stdin checksum check command: %q", cmd)
+		}
+	}
+
+	// Explicit file -c/--check and non-check stdin hashing remain allowed.
+	for _, cmd := range []string{
+		`sha256sum -c checksums.txt`,
+		`sha256sum --check checksums.txt`,
+		`shasum -a 256 -c checksums.txt`,
+		`cat README.md | sha256sum`,
+		`cat README.md | sha256sum -`,
+		`cat README.md | sha256sum -b -`,
+		`cat README.md | shasum -a 256`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if !Safe(raw, cwd) {
+			t.Errorf("Safe rejected valid checksum command: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); !res.Allowed {
+			t.Errorf("EvaluateForDispatch rejected valid checksum command %q: %+v", cmd, res)
+		}
+	}
+}

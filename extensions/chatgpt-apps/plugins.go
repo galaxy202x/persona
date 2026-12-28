@@ -572,6 +572,20 @@ func (a *App) download(ctx context.Context, p pluginDetail) ([]string, error) {
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := a.http.Do(req)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if ctx != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, fmt.Errorf("downloading the plugin package: %w", cerr)
+			}
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("downloading the plugin package: %w", context.Canceled)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("downloading the plugin package: %w", context.DeadlineExceeded)
+		}
 		return nil, fmt.Errorf("downloading the plugin package: %v", errors.Unwrap(err))
 	}
 	defer resp.Body.Close()

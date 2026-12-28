@@ -174,65 +174,92 @@ struct MachineWorkspaceReclaim {
     finally { if (this.retentionRead === current) this.retentionRead = undefined; }
   }
 
-  private async load(): Promise<void> {
-    this.busy = true; this.error = ''; this.preview = undefined;
-    const current = this.ticket(), owner = this.owner, machine = this.machine.id;
+  private sameTarget(seq: number, model: ClientModel, target: string): boolean {
+    return this.alive && this.expanded && seq === this.sequence && this.owner === model &&
+      model.connected && this.machine.key() === target;
+  }
+
+  private async load(force: boolean = false): Promise<void> {
+    if (!this.alive || !this.expanded || !this.owner.connected || (!force && this.busy)) return;
+    this.busy = true; this.error = ''; this.preview = undefined; this.ownsPreview = undefined;
+    const owner = this.owner, machine = this.machine.id, target = this.machine.key();
+    const current = this.ticket(), seq = this.sequence;
     void this.loadRetention(owner);
     try {
       const inventory = await WorktreeActions.workspaceInventory(owner, machine, false);
-      if (!current()) return;
+      if (!current()) {
+        if (this.sameTarget(seq, owner, target)) this.error = 'request_updated';
+        return;
+      }
       this.items = inventory.items; this.partial = inventory.partial;
     } catch (e) {
       if (current()) this.error = (e as Error).message;
-    } finally { if (current()) this.busy = false; }
+      else if (this.sameTarget(seq, owner, target)) this.error = 'request_updated';
+    } finally { if (seq === this.sequence) this.busy = false; }
   }
 
   private async prepare(item: WorkspaceStorageItem): Promise<void> {
-    if (this.busy || !this.expanded || !this.items.some((row: WorkspaceStorageItem) => row.id === item.id && row.path === item.path && row.eligible) || !item.eligible) return;
-    this.busy = true; this.error = ''; this.preview = undefined;
-    const current = this.ticket();
+    if (!this.alive || this.busy || !this.expanded || !this.owner.connected ||
+      !this.items.some((row: WorkspaceStorageItem) => row.id === item.id && row.path === item.path && row.eligible) || !item.eligible) return;
+    this.busy = true; this.error = ''; this.preview = undefined; this.ownsPreview = undefined;
+    const owner = this.owner, targetKey = this.machine.key();
+    const current = this.ticket(), seq = this.sequence;
     try {
-      const fresh = await WorktreeActions.workspaceInventory(this.owner, this.machine.id, true);
-      if (!current()) return;
+      const fresh = await WorktreeActions.workspaceInventory(owner, this.machine.id, true);
+      if (!current()) {
+        if (this.sameTarget(seq, owner, targetKey)) this.error = 'request_updated';
+        return;
+      }
       this.items = fresh.items; this.partial = fresh.partial;
       const target = fresh.items.find((row: WorkspaceStorageItem) => row.id === item.id);
       if (!target || !target.eligible || !target.previewToken || target.path !== item.path || target.kind !== item.kind) {
         this.error = 'tree_preview_changed'; return;
       }
       this.ownsPreview = current; this.preview = target;
-    } catch (e) { if (current()) this.error = (e as Error).message; }
-    finally { if (current()) this.busy = false; }
+    } catch (e) {
+      if (current()) this.error = (e as Error).message;
+      else if (this.sameTarget(seq, owner, targetKey)) this.error = 'request_updated';
+    } finally { if (seq === this.sequence) this.busy = false; }
   }
 
   private async confirm(item: WorkspaceStorageItem): Promise<void> {
-    if (!this.alive || this.busy || !this.expanded || !this.preview || !this.ownsPreview?.() ||
+    if (!this.alive || this.busy || !this.expanded || !this.owner.connected || !this.preview || !this.ownsPreview?.() ||
         this.preview.id !== item.id || this.preview.previewToken !== item.previewToken) return;
-    const target = this.preview, owner = this.owner, machine = this.machine.id;
+    const target = this.preview, owner = this.owner, machine = this.machine.id, targetKey = this.machine.key();
     const notify = this.onReclaimed, scope = owner.scope(), epoch = owner.connectionGeneration();
-    this.preview = undefined; this.busy = true; this.error = ''; this.receipt = '';
-    const current = this.ticket();
+    this.preview = undefined; this.ownsPreview = undefined; this.busy = true; this.error = ''; this.receipt = '';
+    const current = this.ticket(), seq = this.sequence;
     try {
       const result = await WorktreeActions.confirmWorkspaceReclaim(owner, machine, target);
       // Replacing a filtered list retires its panel, not the operation admitted by the owning catalog.
       if ((result.state === 'removed' || result.state === 'removed_unrecorded') && owner.connected && owner.owns(epoch, scope)) {
         void notify(owner, machine, target.path);
       }
-      if (!current()) return;
+      if (!current()) {
+        if (this.sameTarget(seq, owner, targetKey)) {
+          this.items = [];
+          this.error = 'w44c_reclaim_unknown';
+        }
+        return;
+      }
       if (result.state === 'skipped') {
         this.receipt = this.blockerText(result.blocker) + ' · ' + target.path;
       } else {
         this.items = this.items.filter((row: WorkspaceStorageItem) => row.id !== target.id);
         this.receipt = this.workspaceText(result.state === 'removed_unrecorded' ? 'w44c_reclaimed_unrecorded' : 'w44c_reclaimed', target.path);
       }
-      await this.load();
+      await this.load(true);
     } catch (e) {
       if (current()) {
         this.items = [];
         const message = (e as Error).message;
         this.error = message === 'result_unknown' || (e instanceof HttpFailure && e.resultUnknown)
           ? 'w44c_reclaim_unknown' : message;
+      } else if (this.sameTarget(seq, owner, targetKey)) {
+        this.items = [];
+        this.error = 'w44c_reclaim_unknown';
       }
-    } finally { if (current()) this.busy = false; }
+    } finally { if (seq === this.sequence) this.busy = false; }
   }
 
   private workspaceText(key: string, path: string): string {
@@ -287,7 +314,7 @@ struct MachineWorkspaceReclaim {
             if (item.eligible) {
               if (this.preview?.id === item.id) {
                 this.note(this.workspaceText('w44c_confirm_reclaim', item.path))
-                this.action(tr('cancel'), () => { this.preview = undefined; })
+                this.action(tr('cancel'), () => { this.preview = undefined; this.ownsPreview = undefined; })
                 this.action(tr('w44c_reclaim'), () => { void this.confirm(item); })
               } else {
                 this.action(tr('w44c_preview'), () => { void this.prepare(item); })

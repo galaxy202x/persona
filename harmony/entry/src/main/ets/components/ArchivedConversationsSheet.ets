@@ -14,6 +14,7 @@ import { PhoneStyle } from '../design/PhoneStyle';
 import { tr, trError } from '../design/Strings';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
+import { ArrayDataSource } from '../models/ArrayDataSource';
 import { ClientModel } from '../models/ClientModel';
 import { segment } from '../models/HubRepository';
 import { toastCenter } from '../models/ToastCenter';
@@ -46,37 +47,70 @@ export struct ArchivedConversationsSheet {
   @Local private agentsLoaded: boolean = false;
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private paneWidth: number = 0;
+  private mounted: boolean = false;
   private agentsRevision: number = 0;
+  private unarchiveSeqByRow: Map<string, number> = new Map<string, number>();
+  private archivedRowsDataSource: ArrayDataSource<ResourceRow> = new ArrayDataSource<ResourceRow>();
+  private archivedAgentsDataSource: ArrayDataSource<ResourceRow> = new ArrayDataSource<ResourceRow>();
 
   @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
 
+  private archivedRowKey(row: ResourceRow): string {
+    return row.key() + ':' + Wire.text(row.data(), 'updated_at');
+  }
+
+  @Monitor('archivedRows')
+  private syncArchivedRowsSource(): void {
+    this.archivedRowsDataSource.replaceAll(this.archivedRows, (row: ResourceRow) => this.archivedRowKey(row));
+  }
+
+  @Monitor('filteredAgents')
+  private syncArchivedAgentsSource(): void {
+    this.archivedAgentsDataSource.replaceAll(this.filteredAgents, (row: ResourceRow) => this.archivedRowKey(row));
+  }
+
   aboutToAppear(): void {
+    this.mounted = true;
     this.tab = this.initialTab;
+    this.syncArchivedRowsSource();
+    this.syncArchivedAgentsSource();
     if (this.tab === 'agents') {
       void this.loadArchivedAgents();
     }
   }
 
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.agentsRevision++;
+    this.loadingAgents = false;
+    this.busyKeys = [];
+  }
+
   @Monitor('model', 'model.connected', 'model.profile')
   onModelChanged(): void {
+    if (!this.mounted) return;
+    this.agentsRevision++;
+    this.loadingAgents = false;
     this.archivedAgents = [];
     this.agentsLoaded = false;
     this.agentsError = '';
+    this.busyKeys = [];
     if (this.tab === 'agents') {
       void this.loadArchivedAgents();
     }
   }
 
   private selectTab(next: ArchivedTab): void {
-    if (this.tab === next) return;
+    if (!this.mounted || this.tab === next) return;
     Haptics.selection();
     this.tab = next;
-    if (next === 'agents' && !this.agentsLoaded) {
+    if (next === 'agents' && !this.agentsLoaded && !this.loadingAgents) {
       void this.loadArchivedAgents();
     }
   }
 
   private async loadArchivedAgents(): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const rev = ++this.agentsRevision;
     if (!owner.connected) {
@@ -87,11 +121,12 @@ export struct ArchivedConversationsSheet {
     }
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const admit = (): boolean => this.mounted && rev === this.agentsRevision && owner === this.model && owner.owns(generation, scope);
     this.loadingAgents = true;
     this.agentsError = '';
     try {
-      const res = await owner.repo().call('/api/v1/sessions/archived');
-      if (rev !== this.agentsRevision || owner !== this.model || !owner.owns(generation, scope)) return;
+      const res = await owner.repo().call('/api/v1/sessions/archived', 'GET', {}, '', admit);
+      if (!admit()) return;
       const rows = Wire.rows(res, 'sessions').map((item: Record<string, Object>) => {
         const row = ResourceRow.from(item, 'session');
         row.group = owner.profile.id;
@@ -104,10 +139,10 @@ export struct ArchivedConversationsSheet {
       this.agentsLoaded = true;
       this.agentsError = '';
     } catch (err) {
-      if (rev !== this.agentsRevision || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!admit()) return;
       this.agentsError = trError((err as Error).message || 'failed');
     } finally {
-      if (rev === this.agentsRevision && owner === this.model && owner.owns(generation, scope)) {
+      if (rev === this.agentsRevision) {
         this.loadingAgents = false;
       }
     }
@@ -188,7 +223,19 @@ export struct ArchivedConversationsSheet {
     }
   }
 
+  private nextUnarchiveSeq(scope: string, machine: string, id: string): number {
+    const key = JSON.stringify([scope, machine, id]);
+    const next = (this.unarchiveSeqByRow.get(key) ?? 0) + 1;
+    this.unarchiveSeqByRow.set(key, next);
+    return next;
+  }
+
+  private isLatestUnarchiveSeq(scope: string, machine: string, id: string, seq: number): boolean {
+    return this.unarchiveSeqByRow.get(JSON.stringify([scope, machine, id])) === seq;
+  }
+
   private async unarchive(row: ResourceRow): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const id = this.rowSessionId(row);
     if (!owner.connected || !id) return;
@@ -201,13 +248,15 @@ export struct ArchivedConversationsSheet {
     if (this.busyKeys.includes(busyKey)) return;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const seq = this.nextUnarchiveSeq(scope, row.machine, id);
+    const admit = (): boolean => this.mounted && owner === this.model && owner.owns(generation, scope);
     this.busyKeys = this.busyKeys.concat([busyKey]);
     owner.setConversationArchived?.(row.machine, id, false);
     let ok = false;
     try {
-      await owner.repo().call(path, 'POST', {}, '', () => owner === this.model && owner.owns(generation, scope));
+      await owner.repo().call(path, 'POST', {}, '', admit);
       ok = true;
-      if (owner === this.model && owner.owns(generation, scope)) {
+      if (owner.owns(generation, scope)) {
         const updated = owner.conversations.map((item: ResourceRow) => {
           if (item !== row && this.rowSessionId(item) !== id) return item;
           const data = item.data();
@@ -220,12 +269,16 @@ export struct ArchivedConversationsSheet {
           return next;
         });
         owner.conversations = updated;
+      }
+      if (admit()) {
         Haptics.success();
         toastCenter.success(tr('unarchived_toast'));
       }
     } catch (error) {
-      if (owner === this.model && owner.owns(generation, scope)) {
+      if (owner.scope() === scope && this.isLatestUnarchiveSeq(scope, row.machine, id, seq)) {
         owner.setConversationArchived?.(row.machine, id, true);
+      }
+      if (admit()) {
         owner.reportError(error as Error);
         Haptics.error();
         toastCenter.error(trError(owner.error || 'failed'));
@@ -239,6 +292,7 @@ export struct ArchivedConversationsSheet {
   }
 
   private async unarchiveAgent(row: ResourceRow): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const machine = row.machine;
     const sid = this.rowSessionId(row);
@@ -252,13 +306,15 @@ export struct ArchivedConversationsSheet {
     if (this.busyKeys.includes(busyKey)) return;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const seq = this.nextUnarchiveSeq(scope, machine, sid);
+    const admit = (): boolean => this.mounted && owner === this.model && owner.owns(generation, scope);
     this.busyKeys = this.busyKeys.concat([busyKey]);
     owner.setConversationArchived?.(machine, sid, false);
     let ok = false;
     try {
-      await owner.repo().call(path, 'POST', {}, '', () => owner === this.model && owner.owns(generation, scope));
+      await owner.repo().call(path, 'POST', {}, '', admit);
       ok = true;
-      if (owner === this.model && owner.owns(generation, scope)) {
+      if (admit()) {
         this.archivedAgents = this.archivedAgents.filter((item: ResourceRow) =>
           !(item.machine === machine && this.rowSessionId(item) === sid)
         );
@@ -266,8 +322,10 @@ export struct ArchivedConversationsSheet {
         toastCenter.success(tr('unarchived_toast'));
       }
     } catch (error) {
-      if (owner === this.model && owner.owns(generation, scope)) {
+      if (owner.scope() === scope && this.isLatestUnarchiveSeq(scope, machine, sid, seq)) {
         owner.setConversationArchived?.(machine, sid, true);
+      }
+      if (admit()) {
         owner.reportError(error as Error);
         Haptics.error();
         toastCenter.error(trError(owner.error || 'failed'));
@@ -303,9 +361,13 @@ export struct ArchivedConversationsSheet {
         })
           .enabled(!this.isBusy(row))
           .onClick(() => {
-            confirmAndDeleteAssistantConversation(this.getUIContext(), this.model, row, {
+            const owner = this.model;
+            const scope = owner.scope();
+            confirmAndDeleteAssistantConversation(this.getUIContext(), owner, row, {
               onDeleted: (deletedId: string) => {
-                this.onConversationDeleted(deletedId);
+                if (this.mounted && owner === this.model && owner.scope() === scope) {
+                  this.onConversationDeleted(deletedId);
+                }
               }
             });
           })
@@ -462,7 +524,7 @@ export struct ArchivedConversationsSheet {
             )
           } else {
             List({ space: Tokens.spaceS }) {
-              ForEach(this.archivedRows, (row: ResourceRow) => {
+              LazyForEach(this.archivedRowsDataSource, (row: ResourceRow) => {
                 ListItem() {
                   Row({ space: Tokens.spaceM }) {
                     Column({ space: Tokens.spaceXxs }) {
@@ -527,9 +589,13 @@ export struct ArchivedConversationsSheet {
                       .accessibilityText(tr('removal_delete_conversation_action'))
                       .enabled(!this.isBusy(row))
                       .onClick(() => {
-                        confirmAndDeleteAssistantConversation(this.getUIContext(), this.model, row, {
+                        const owner = this.model;
+                        const scope = owner.scope();
+                        confirmAndDeleteAssistantConversation(this.getUIContext(), owner, row, {
                           onDeleted: (deletedId: string) => {
-                            this.onConversationDeleted(deletedId);
+                            if (this.mounted && owner === this.model && owner.scope() === scope) {
+                              this.onConversationDeleted(deletedId);
+                            }
                           }
                         });
                       })
@@ -550,8 +616,9 @@ export struct ArchivedConversationsSheet {
                   .bindContextMenu(this.rowContextMenu(row, false), ResponseType.LongPress)
                   .id('archived.row.' + this.rowSessionId(row))
                 }
-              }, (row: ResourceRow) => row.key() + ':' + Wire.text(row.data(), 'updated_at'))
+              }, (row: ResourceRow) => this.archivedRowKey(row))
             }
+            .cachedCount(6)
             .width('100%')
             .layoutWeight(1)
             .scrollBar(BarState.Auto)
@@ -612,7 +679,7 @@ export struct ArchivedConversationsSheet {
             )
           } else {
             List({ space: Tokens.spaceS }) {
-              ForEach(this.filteredAgents, (row: ResourceRow) => {
+              LazyForEach(this.archivedAgentsDataSource, (row: ResourceRow) => {
                 ListItem() {
                   Row({ space: Tokens.spaceM }) {
                     Column({ space: Tokens.spaceXxs }) {
@@ -691,8 +758,9 @@ export struct ArchivedConversationsSheet {
                   .bindContextMenu(this.rowContextMenu(row, true), ResponseType.LongPress)
                   .id('archived.agent.row.' + this.rowSessionId(row))
                 }
-              }, (row: ResourceRow) => row.key() + ':' + Wire.text(row.data(), 'updated_at'))
+              }, (row: ResourceRow) => this.archivedRowKey(row))
             }
+            .cachedCount(6)
             .width('100%')
             .layoutWeight(1)
             .scrollBar(BarState.Auto)

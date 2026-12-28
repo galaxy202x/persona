@@ -326,12 +326,24 @@ export class NativeWorkSchedulerController {
     }
   }
 
-  async clearReconcileNeededOnResume(context: common.Context): Promise<void> {
+  /** A background worker can replace the flag while the foreground client awaits a Hub receipt. */
+  async clearReconcileNeededOnResume(context: common.Context, expected?: ReconcileResumeFlag,
+    current: () => boolean = (): boolean => true): Promise<void> {
     try {
-      const writes: Record<string, string> = {};
-      writes[WIDGET_STORE_RECONCILE_FLAG_KEY] = '';
-      await widgetSharedStore.putMany(context, writes, WIDGET_STORE_NAME);
-    } catch (_) {}
+      await widgetSharedStore.update<void>(context, [WIDGET_STORE_RECONCILE_FLAG_KEY],
+        (values: Record<string, string>) => {
+          const flag = parseReconcileFlag(values[WIDGET_STORE_RECONCILE_FLAG_KEY]);
+          const writes: Record<string, string> = {};
+          if (current() && (!expected || (flag && flag.flaggedAt === expected.flaggedAt &&
+            flag.pendingCount === expected.pendingCount && flag.reason === expected.reason))) {
+            writes[WIDGET_STORE_RECONCILE_FLAG_KEY] = '';
+          }
+          return { writes: writes, result: undefined };
+        }, WIDGET_STORE_NAME, undefined, false, current);
+    } catch (_) {
+      // Leave the unread flag in the WAL for the next foreground reconciliation.
+      return;
+    }
   }
 
   async consumeReconcileNeededOnResume(context: common.Context): Promise<ReconcileResumeFlag | undefined> {

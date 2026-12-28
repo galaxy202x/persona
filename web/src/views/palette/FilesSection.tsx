@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 import type { FileIndex, FileSearch } from "../../lib/file-find";
 import { fileContext, highlightRuns, hitPath, mentionOf, type FileContext, type FileHit } from "../../lib/file-hits";
 import { openPanel } from "../../lib/panel";
-import type { MachinePanes } from "../../lib/palette";
+import type { MachinePanes } from "../../lib/palette-search";
 import type { Route } from "../../lib/router";
 import { getSession } from "../../lib/store";
 import { copyText } from "../../ui/atoms";

@@ -169,7 +169,7 @@ function apiFor(state: DemoState) {
       };
       return { body: { pipeline: state.pipeline } };
     }
-    if (path === `/todos/${TASK_ID}/pipeline/receipt` && state.pipeline) {
+    if (path === `/tasks/${TASK_ID}/pipeline/receipt` && state.pipeline) {
       return { body: { pipeline: state.pipeline } };
     }
     return undefined;

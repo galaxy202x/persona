@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,10 +71,175 @@ type redactedError struct {
 func (e *redactedError) Error() string { return e.msg }
 func (e *redactedError) Unwrap() error { return e.err }
 
+func asciiWordAt(text string, i int, word string) bool {
+	if i+len(word) > len(text) {
+		return false
+	}
+	for j := range word {
+		a, b := text[i+j], word[j]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func isSecretStop(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '"' || b == '\'' || b == ')' || b == ']'
+}
+
+func isHeaderValueStop(b byte) bool {
+	return b == '\n' || b == '\r' || b == '"' || b == '\'' || b == ')' || b == ']'
+}
+
+func skipAuthScheme(text string, k int) (int, bool) {
+	for _, scheme := range []string{"bearer", "basic", "bot", "token"} {
+		if asciiWordAt(text, k, scheme) {
+			p := k + len(scheme)
+			q := p
+			for q < len(text) && (text[q] == ' ' || text[q] == '\t') {
+				q++
+			}
+			if q > p {
+				return q, true
+			}
+		}
+	}
+	return k, false
+}
+
+func scanSecretSpan(text string, k int, headerValue bool) (valStart, end int) {
+	if k >= len(text) {
+		return k, k
+	}
+	if text[k] == '"' || text[k] == '\'' {
+		quote := text[k]
+		valStart = k + 1
+		end = valStart
+		for end < len(text) && text[end] != quote && text[end] != '\n' && text[end] != '\r' {
+			end++
+		}
+		return valStart, end
+	}
+	valStart = k
+	end = k
+	if headerValue {
+		for end < len(text) && !isHeaderValueStop(text[end]) {
+			end++
+		}
+	} else {
+		for end < len(text) && !isSecretStop(text[end]) {
+			end++
+		}
+	}
+	return valStart, end
+}
+
+func redactHeaderValue(text, keyword string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		prevWord := i > 0 && isWordByte(text[i-1])
+		if !prevWord && asciiWordAt(text, i, keyword) {
+			j := i + len(keyword)
+			k := j
+			for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+				k++
+			}
+			if k < len(text) && text[k] == ':' {
+				k++
+				for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+					k++
+				}
+				afterScheme, hasScheme := skipAuthScheme(text, k)
+				valStart, end := scanSecretSpan(text, afterScheme, !hasScheme)
+				if end > valStart {
+					b.WriteString(text[i:valStart])
+					b.WriteString("[REDACTED]")
+					i = end
+					continue
+				}
+			} else if k > j {
+				valStart, end := scanSecretSpan(text, k, false)
+				if end > valStart {
+					b.WriteString(text[i:valStart])
+					b.WriteString("[REDACTED]")
+					i = end
+					continue
+				}
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+func redactURLUserInfo(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		if asciiWordAt(text, i, "://") {
+			start := i + 3
+			sep := start
+			for sep < len(text) && text[sep] != '/' && text[sep] != '?' && text[sep] != '#' &&
+				text[sep] != ' ' && text[sep] != '\t' && text[sep] != '"' && text[sep] != '\'' &&
+				text[sep] != '\\' && text[sep] != '\n' && text[sep] != '\r' &&
+				text[sep] != ')' && text[sep] != ']' {
+				sep++
+			}
+			if at := strings.LastIndexByte(text[start:sep], '@'); at >= 0 {
+				b.WriteString(text[i : i+3])
+				b.WriteString("[REDACTED]@")
+				i = start + at + 1
+				continue
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+func redactAmbientSecrets(s string) string {
+	if s == "" {
+		return s
+	}
+	s = redactURLUserInfo(s)
+	for _, keyword := range []string{
+		"proxy-authorization", "authorization", "bearer", "basic", "bot",
+	} {
+		s = redactHeaderValue(s, keyword)
+	}
+	for _, envKey := range []string{
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+	} {
+		raw := strings.TrimSpace(os.Getenv(envKey))
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil {
+			for _, sec := range proxyURLSecrets(u) {
+				s = strings.ReplaceAll(s, sec, "[REDACTED]")
+			}
+		}
+	}
+	return s
+}
+
 func (a *api) redact(s string) string {
 	if s == "" {
 		return s
 	}
+	s = redactAmbientSecrets(s)
 	for _, sec := range a.secrets {
 		if sec != "" && strings.Contains(s, sec) {
 			s = strings.ReplaceAll(s, sec, "[REDACTED]")
@@ -158,6 +324,9 @@ func seconds(d time.Duration) int { return max(int((d+time.Second-1)/time.Second
 // get asks for path (with q) and decodes the answer into out; it answers the status of a success (message search
 // answers 202 while Discord is still indexing).
 func (a *api) get(ctx context.Context, path string, q url.Values, out any) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for try := 0; ; try++ {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -182,6 +351,9 @@ func (a *api) get(ctx context.Context, path string, q url.Values, out any) (int,
 		req.Header.Set("User-Agent", a.agent)
 		resp, err := a.hc.Do(req)
 		if err != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 			return 0, a.redactErr(err) // a *url.Error: scrubbed of any secrets
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, bodyMost+1))

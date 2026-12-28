@@ -1,6 +1,6 @@
 // Avatar picker, upload and delete dialogs (Settings › Avatar and the profile page; #3200, #2404, #15449).
 // Kept separate from Persona.tsx so the picker, its dialogs, look-upload.ts and its copy stay off the cold first screen.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../../lib/api";
 import { BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice, usablePersonas, type LookCurrent, type LookView, type PersonaInfo } from "../../lib/persona";
 import { PERSONA_STATES } from "../../lib/persona-states";
@@ -204,13 +204,37 @@ export function PersonaPicker({ onExtensions, compact = false }: { onExtensions?
   // where the choices stood as the upload left (takePersonaChoice)
   const uploadSent = useRef(0);
   const grid = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const refreshingRef = useRef(false);
+  const focusFrameRef = useRef<number | null>(null);
   const uploadDrop = useFileDrop({
     disabled: !uploads,
     onFile: (file) => setUpload((u) => ({ open: true, key: u.key + 1, file })),
   });
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+      refreshingRef.current = false;
+      if (focusFrameRef.current !== null) {
+        cancelAnimationFrame(focusFrameRef.current);
+        focusFrameRef.current = null;
+      }
+    };
+  }, []);
   const load = () => {
+    if (refreshingRef.current || !mountedRef.current) return;
+    const seq = ++refreshSeqRef.current;
+    refreshingRef.current = true;
     setRefreshing(true);
-    void refreshPersonas().finally(() => setRefreshing(false));
+    void refreshPersonas().finally(() => {
+      if (refreshSeqRef.current === seq) {
+        refreshingRef.current = false;
+        if (mountedRef.current) setRefreshing(false);
+      }
+    });
   };
   useEffect(load, []);
   const sub = (text: string) => <span className="max-w-full truncate text-[11px] whitespace-nowrap text-ink-3">{text}</span>;
@@ -335,7 +359,10 @@ export function PersonaPicker({ onExtensions, compact = false }: { onExtensions?
         onDeleted={() => {
           setDeleting(null);
           // the card that opened it is gone: the focus goes to the avatar now chosen (unless it moved on meanwhile)
-          requestAnimationFrame(() => {
+          if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current);
+          focusFrameRef.current = requestAnimationFrame(() => {
+            focusFrameRef.current = null;
+            if (!mountedRef.current) return;
             if (document.activeElement && document.activeElement !== document.body) return;
             grid.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus({ preventScroll: true });
           });
@@ -350,39 +377,80 @@ function DeleteLookDialog({ look, onClose, onDeleted }: { look: { id: string; na
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [was, setWas] = useState(look);
+  const mountedRef = useRef(true);
+  const lookRef = useRef(look);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const onDeletedRef = useRef(onDeleted);
+
+  useLayoutEffect(() => {
+    lookRef.current = look;
+    onDeletedRef.current = onDeleted;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
   if (look && look !== was) {
     // another look (or the same one again): it starts over
     setWas(look);
     setBusy(false);
     setError("");
   }
+
+  const scopeKey = look ? `${look.id}\u0000${look.name}\u0000${look.current}` : "";
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setError("");
+    return () => {
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, [scopeKey]);
+
+  const isCurrent = (epoch: number) => mountedRef.current && lookRef.current !== null && scopeEpochRef.current === epoch;
   const remove = async () => {
-    if (!look || busy) return;
+    const active = lookRef.current;
+    if (!active || busyRef.current || busy) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     const since = personaChoiceMark();
     try {
-      uploadedLookDeleted(look.id, await deleteUploadedLook(look.id), since);
-      setBusy(false);
-      onDeleted();
+      uploadedLookDeleted(active.id, await deleteUploadedLook(active.id), since);
+      if (!isCurrent(epoch)) return;
+      onDeletedRef.current();
     } catch (e) {
-      setBusy(false);
-      setError(refusalText(e));
       // gone already (another device deleted it): a list read after this says so (one on its way may be older)
       if (e instanceof ApiError && e.code === "not_found") readPersonasAgain();
+      if (isCurrent(epoch)) setError(refusalText(e));
+    } finally {
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   const shown = look ?? was;
   return (
     <Dialog
       open={!!look}
-      onClose={onClose}
+      onClose={() => { if (!busyRef.current && !busy) onClose(); }}
       title={shown ? t("assistant-persona.delete_title", { name: shown.name }) : undefined}
       width={400}
       footer={
         <>
-          <Button tone="quiet" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button tone="danger" icon="trash" busy={busy} onClick={() => void remove()}>{t("assistant-persona.delete")}</Button>
+          <Button tone="quiet" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
+          <Button tone="danger" icon="trash" busy={busy} disabled={busy} onClick={() => void remove()}>{t("assistant-persona.delete")}</Button>
         </>
       }
     >

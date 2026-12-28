@@ -119,7 +119,7 @@ async function startPipeline(id, stages, max = 2) {
   return await api("POST", `/api/v1/todos/${encodeURIComponent(id)}/pipeline`, { max_rework_rounds: max, stages });
 }
 async function receipt(id, r) {
-  return await api("POST", `/api/v1/todos/${encodeURIComponent(id)}/pipeline/receipt`, { receipt: r });
+  return await api("POST", `/api/v1/tasks/${encodeURIComponent(id)}/pipeline/receipt`, { receipt: r });
 }
 async function allTodos() { return (await api("GET", "/api/v1/todos")).todos ?? []; }
 async function pipelineOf(id) { return (await api("GET", `/api/v1/todos/${encodeURIComponent(id)}/pipeline`)).pipeline; }

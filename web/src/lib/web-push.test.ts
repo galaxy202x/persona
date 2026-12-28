@@ -558,6 +558,34 @@ describe("syncWebPush", () => {
     await renewal;
     expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
   });
+
+  it("does not abort an in-flight turnOffWebPush or re-subscribe when syncWebPush fires concurrently", async () => {
+    stubSyncSupport();
+    const existing = new FakeSubscription("https://fcm.googleapis.com/fcm/send/existing", KEY);
+    current = existing;
+    localStorage.setItem("persona.webPush", "1");
+
+    let finishDelete!: () => void;
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") return new Promise<{ ok: boolean }>((resolve) => { finishDelete = () => resolve({ ok: true }); });
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return Promise.resolve({ subscribed: true });
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+
+    const off = turnOffWebPush();
+    await vi.waitFor(() => expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1));
+
+    // A background reconnect triggers syncWebPush before DELETE resolves and clears the localStorage flag.
+    await syncWebPush("sync-during-turn-off");
+    finishDelete();
+    await off;
+
+    expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(0);
+    expect(existing.unsubscribed).toBe(true);
+    expect(localStorage.getItem("persona.webPush")).toBeNull();
+    expect(webPushSnapshot().status?.subscribed).toBe(false);
+  });
 });
 
 describe("settlePushed", () => {

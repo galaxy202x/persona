@@ -1065,11 +1065,39 @@
     },
     {
       "dst": "main_test.go",
-      "why": "TestConfigWithinBuiltinSchema (the frozen copy testdata/builtin-config.schema.json, regenerated from the hub's voiceConfigSchema at the source), TestManifestMatchesBuiltinContract, TestTranslationsNameTheManifestsFields and TestProtocol (exttest.Check)."
+      "why": "Manifest identity and entry-list contract plus en/ja translation coverage for services/stt/tts lists."
     },
     {
       "dst": "tools/portcheck/main.go",
       "why": "This check, the minimal copies' extraction and the table; check holds persona-extension.json's version to at or above the source's official_package.json record."
+    },
+    {
+      "dst": "internal/voice/services_config.go",
+      "why": "The package's own services entry-list settings: parse rows, per-entry secrets and preset builders (gateway/volc/pipeline); no host upstream env."
+    },
+    {
+      "dst": "internal/voice/config_rapid_test.go",
+      "why": "Rapid properties for credential-target binding, address-change key clearing, unknown-model refusal and pipeline key separation."
+    },
+    {
+      "dst": "internal/voice/credential_target_test.go",
+      "why": "Dial-level proof each entry key is sent only to its own host (Bearer or X-Api-Key)."
+    },
+    {
+      "dst": "internal/voice/test_config_fixture_test.go",
+      "why": "Test fixtures building runtime Config and entry settings."
+    },
+    {
+      "dst": "internal/voice/test_merge_shim_test.go",
+      "why": "Test-only adapter from the old single-form fixtures into the entry-list settings; no production Sources type."
+    },
+    {
+      "dst": "internal/voice/speech_services_config.go",
+      "why": "Independent stt_services/tts_services entry lists: per-endpoint keys, selection and resolution."
+    },
+    {
+      "dst": "internal/voice/speech_services_test.go",
+      "why": "Endpoint selection, separate credentials and address-change behavior."
     }
   ],
   "dropped": [

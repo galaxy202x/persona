@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	contract "github.com/nwverse/persona/server/internal/extension/hostmodule"
+	hmguard "github.com/nwverse/persona/server/internal/extmgr/hostmodule"
 	"github.com/nwverse/persona/server/internal/extmgr/jobrunner"
 	"github.com/nwverse/persona/server/internal/extmgr/storage"
 	"pgregory.net/rapid"
@@ -1110,6 +1111,98 @@ func TestRapidQueueDeclarationBounds(t *testing.T) {
 		if decl.Extension() != ext || decl.Key() != key || decl.Dispatch() != dispatch ||
 			decl.LeaseSeconds() != normalizedLease || decl.MaxConcurrency() != normalizedConc || decl.Target() != normalizedTarget {
 			rt.Fatalf("declaration = (%q,%q,%v,%d,%d,%q), want normalized values", decl.Extension(), decl.Key(), decl.Dispatch(), decl.LeaseSeconds(), decl.MaxConcurrency(), decl.Target())
+		}
+	})
+}
+
+// Concurrent bursts of SetEnabled, EnableExtension, DisableExtension and
+// RemoveExtension must never leave Runner's enabled/generations map out of sync
+// with hostmodule.Guard.
+func TestRapidLifecycleGuardConsistency(t *testing.T) {
+	ext := contract.ModuleExtensionID("rapid-guard-ext")
+	const key = "queue/rapid-guard"
+	ctx := context.Background()
+
+	rapid.Check(t, func(rt *rapid.T) {
+		clock := newRapidJRClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+		store := jobrunner.NewStateStore()
+		target := newRapidJRTarget(nil)
+		runner := jobrunner.NewRunner(store, target, jobrunner.WithClock(clock.Now), jobrunner.WithOwner("rapid-guard-mgr"))
+
+		hasPending := false
+		jobSeq := 0
+		rounds := rapid.IntRange(4, 14).Draw(rt, "rounds")
+		for round := 0; round < rounds; round++ {
+			rapidJRDeclare(rt, runner, ext, key, true, 30, 1)
+			if !hasPending {
+				now := clock.Advance(time.Second)
+				jobSeq++
+				if _, err := store.Enqueue(ctx, ext, key, fmt.Sprintf("ack-%d", jobSeq), []byte("ok"), now.UnixMilli(), now); err != nil {
+					rt.Fatalf("round %d Enqueue(): %v", round, err)
+				}
+				hasPending = true
+			}
+
+			burst := rapid.IntRange(2, 5).Draw(rt, fmt.Sprintf("burst_%d", round))
+			ops := make([]int, burst)
+			for j := 0; j < burst; j++ {
+				ops[j] = rapid.IntRange(0, 4).Draw(rt, fmt.Sprintf("op_%d_%d", round, j))
+			}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for _, op := range ops {
+				wg.Add(1)
+				go func(op int) {
+					defer wg.Done()
+					<-start
+					switch op {
+					case 0:
+						runner.SetEnabled(true)
+					case 1:
+						runner.SetEnabled(false)
+					case 2:
+						_, _ = runner.EnableExtension(ext)
+					case 3:
+						runner.DisableExtension(ext)
+					case 4:
+						runner.RemoveExtension(ext)
+					}
+				}(op)
+			}
+			close(start)
+			wg.Wait()
+
+			_, hasWake, err := runner.NextWake(ctx)
+			if err != nil {
+				rt.Fatalf("round %d NextWake(): %v", round, err)
+			}
+			n, err := runner.RunOnce(ctx)
+			if err != nil {
+				rt.Fatalf("round %d RunOnce(): %v", round, err)
+			}
+			if !runner.Enabled() {
+				if hasWake || n != 0 {
+					rt.Fatalf("round %d disabled runner had hasWake=%v dispatched=%d", round, hasWake, n)
+				}
+				if _, err := runner.EnableExtension(ext); !errors.Is(err, jobrunner.ErrRunnerDisabled) {
+					rt.Fatalf("round %d disabled runner EnableExtension() = %v, want ErrRunnerDisabled", round, err)
+				}
+				continue
+			}
+			if hasWake {
+				if n != 1 {
+					rt.Fatalf("round %d runner hasWake=true but RunOnce dispatched %d jobs (guard desync)", round, n)
+				}
+				hasPending = false
+			} else if n != 0 {
+				rt.Fatalf("round %d runner hasWake=false but RunOnce dispatched %d jobs", round, n)
+			}
+			if _, err := runner.EnableExtension(ext); errors.Is(err, hmguard.ErrDisabled) {
+				rt.Fatalf("round %d runner.Enabled()==true but EnableExtension returned guard ErrDisabled", round)
+			} else if err != nil {
+				rt.Fatalf("round %d EnableExtension() error = %v", round, err)
+			}
 		}
 	})
 }

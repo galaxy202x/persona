@@ -8,7 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
-import { isMachineRef, resolveRef } from "../lib/files";
+import { isMachineRef, resolveRef } from "../lib/machine-refs";
 import { closePanel, getPanel } from "../lib/panel";
 import { resetPathPresence } from "../lib/path-presence";
 import { getState } from "../lib/store";

@@ -1049,10 +1049,10 @@ func actCardSave(c *ctx, _ string) (*wire.ActionResult, error) {
 		return nil, err
 	}
 	nt := cloneType(t)
+	nt.Card.Lead = c.choiceOr("c_lead", nt.Card.Lead)
 	if travel.HiddenField(c.sp, t, nt.Card.Lead) {
 		nt.Card.Lead = ""
 	}
-	nt.Card.Lead = c.choiceOr("c_lead", nt.Card.Lead)
 	if raw, ok := c.r.Values["c_pills"]; ok {
 		pills, err := c.pillKeys(t, raw)
 		if err != nil {
@@ -1111,7 +1111,14 @@ func actViewSave(c *ctx, arg string) (*wire.ActionResult, error) {
 	nv.Name = strings.TrimSpace(c.sentOr("v_name", old.Name))
 	nv.Kind = c.sentOr("v_kind", old.Kind)
 	nv.Group = c.choiceOr("v_group", old.Group)
-	nv.Sort = sortWith(old.Sort, c.choiceOr("v_sort", sortBy), desc)
+	if travel.HiddenField(c.sp, t, nv.Group) {
+		nv.Group = ""
+	}
+	sortBy = c.choiceOr("v_sort", sortBy)
+	if travel.HiddenField(c.sp, t, sortBy) {
+		sortBy = ""
+	}
+	nv.Sort = sortWith(old.Sort, sortBy, desc)
 	nt := cloneType(t)
 	if i < 0 {
 		nt.Views = append(nt.Views, nv)

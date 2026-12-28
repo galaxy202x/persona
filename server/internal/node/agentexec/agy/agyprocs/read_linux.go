@@ -6,9 +6,12 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 
 	"github.com/nwverse/persona/server/internal/procinfo"
@@ -75,6 +78,23 @@ func readProcess(pid int) (p process, runs bool, err error) {
 		}
 	}
 	return p, true, nil
+}
+
+// holdsPresence reads whether pid has a conversation's presence lock open: agy closes it when it lets go of the lock.
+// One whose files cannot be read (another user's) says nothing.
+func holdsPresence(pid int) bool {
+	dir := "/proc/" + strconv.Itoa(pid) + "/fd/"
+	files, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(files, func(f os.DirEntry) bool {
+		path, err := os.Readlink(dir + f.Name())
+		return err == nil && isPresenceLock(path)
+	})
+}
+
+// isPresenceLock tells the file that an agy in a terminal locks for each conversation it opens, presence/<id>.lock.
+func isPresenceLock(path string) bool {
+	id, ok := strings.CutSuffix(filepath.Base(path), ".lock")
+	return ok && filepath.Base(filepath.Dir(path)) == "presence" && uuid.Validate(id) == nil
 }
 
 func gone(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) }

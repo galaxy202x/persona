@@ -71,6 +71,13 @@ Pitfalls, odd behavior and the trade-offs made at the time (formerly in `CLAUDE.
   (Cloudflare rejected it with `externally managed DNS records`, publish exited 1, but the script had already uploaded). Run `git fetch` before creating the worktree, and check `git rev-parse HEAD origin/main`
   match before deploying; when publish errors, first check whether the live site already switched to this code, then decide how to fix it.
 - Trimmed Go build metadata can omit linker flags, so a serving-binary verifier must read exact `vcs.revision` and clean-source settings instead of searching for `main.commit` in the flags (#1553). Keep the serving/built binary hash comparison. A hub deployment already publishes its web artifact; acknowledge that only with a matching commit and exact built/installed tree receipt, rather than repeat a stale deploy after main advances.
+- A partial extension publication can lack the first platform while
+  the last existing tag conflicts with the rebuild (#45394). Verify
+  the entire set before the first upload. Keep only the local size and
+  digest between validation and use, then check the bytes read for the
+  upload. Fix the synthetic gzip header time as well as tar member times
+  so separate builds of the same fixture compare equal.
+
 - Autorelease incident identity must survive new main commits (#4671): a commit-keyed notification budget still spams
   when a broken build spans many merges. Hash the target's step/result and diagnostic summary, clear it only on actual
   recovery, and keep delivery retries separate from action retries. A deploy guard rejecting a checkout missing upstream

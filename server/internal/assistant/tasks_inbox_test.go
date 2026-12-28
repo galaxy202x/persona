@@ -272,7 +272,7 @@ func TestTaskPlanInboxConcurrentWriteCannotLeaveADeletedTarget(t *testing.T) {
 	if row.InboxItem != it.ID || p.Tasks[0].TodoID != id || summary != "A newer user edit must survive" {
 		t.Fatalf("concurrent winner lost its task or user edit: %+v, plan %+v, summary %q", row, p, summary)
 	}
-	if td, _ := s.todoNow(id); len(td.Agents) != 0 || s.taskStartOnWay(id) {
+	if td, _ := s.todoNow(id); len(td.Agents) != 0 || s.tasks.starts.TaskStartOnWay(id) {
 		t.Fatal("an unpersisted admission started an Agent")
 	}
 	var retry map[string][]map[string]any
@@ -349,10 +349,7 @@ func TestTaskPlanInboxFailedAdmissionLeavesNoDanglingLink(t *testing.T) {
 					t.Fatalf("failed source write changed the reused task: %+v", row)
 				}
 			}
-			s.tasks.mu.Lock()
-			holds := len(s.tasks.reusing)
-			s.tasks.mu.Unlock()
-			if holds != 0 {
+			if held, busy := s.tasks.starts.TakeoverStatus(p.Tasks[0].ReservedTodoID); held || busy {
 				t.Fatal("failed admission retained its task reservation")
 			}
 		})

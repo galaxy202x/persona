@@ -1670,6 +1670,34 @@ struct ChatLinesTests {
         ) == "newest")
     }
 
+    @Test func startMisplacedMatchesChatViewRowSpacingAndEmptyToolViewsDoNotFalseTriggerHole() {
+        // Healthy layout using ChatView.rowSpacing (12 pt after #45018): must never trigger misplaced-start rebuilds.
+        #expect(ChatView.rowSpacing == Theme.Space.m)
+        #expect(!ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: ChatRowSpan(id: "newest", minY: ChatView.rowSpacing, maxY: 220),
+            newestLineID: "newest",
+            beforeNewest: nil,
+            beforeNewestID: nil,
+            beforeNewestIsFirst: false,
+            newestAlone: true,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: ChatView.rowSpacing,
+            slack: ChatView.startSlack
+        ))
+
+        // Empty/non-drawable toolViews row must not false-trigger missingVisibleRowID when surrounded by drawn rows.
+        let emptyView = ExtensionView(title: "Empty", sections: [ExtensionSection(items: [])])
+        let rows: [ChatStackRow] = [
+            .line(.row(.assistant(item(3, .text, text: "Reply")))),
+            .line(.toolViews(id: "tv-empty", views: [emptyView])),
+            .line(.row(.user(item(1, .text, role: "user", text: "Prompt")))),
+        ]
+        #expect(!rows[1].expectsVisibleBox(assistantStyle: true))
+        #expect(ChatLines.missingVisibleRowID(in: rows, drawn: ["3#0", "1#0"], assistantStyle: true) == nil)
+    }
+
     @Test(arguments: [false, true])
     func onlyTheLatestPlanCallHasACardInOpenWork(chipRuns: Bool) {
         let items = [item(1, .text, role: "user", text: "Check the layout"),

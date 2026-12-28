@@ -149,6 +149,18 @@ func ClarificationProofOf(ctx context.Context) string {
 	return token
 }
 
+type startReceiptWaitKey struct{}
+
+// WithStartReceiptWait marks a relay whose original hub receipt remains open
+// after the caller's wait. Only the trusted relay envelope carries this mark.
+func WithStartReceiptWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, startReceiptWaitKey{}, true)
+}
+
+func WaitsForStartReceipt(ctx context.Context) bool {
+	return ctx.Value(startReceiptWaitKey{}) == true
+}
+
 type replyInputKey struct{}
 
 // WithReplyInput marks a conversation start as a direct legacy app start for missing-reply recovery.

@@ -77,12 +77,32 @@ type wireLookupRes[T comparable] struct {
 	ok bool
 }
 
+// wirePlaceTrackerMaxKeys bounds the total number of distinct observed lookup
+// keys retained across t.proj, t.sess, and t.conv while ImpactVersion stays
+// unchanged. Once exceeded, the tracker marks itself overflowed and stops
+// storing new keys so memory stays bounded; the next Reconcile fails closed,
+// rotates ImpactVersion, and starts fresh on the new index's empty tracker.
+const wirePlaceTrackerMaxKeys = 16384
+
 type wirePlaceTracker struct {
-	mu    sync.RWMutex
-	owner *WirePlaceIndex
-	proj  map[string]wireLookupRes[string]
-	sess  map[string]wireLookupRes[WireSessionPlace]
-	conv  map[string]wireLookupRes[WireConversationPlace]
+	mu         sync.RWMutex
+	owner      *WirePlaceIndex
+	maxKeys    int // 0 uses wirePlaceTrackerMaxKeys
+	overflowed bool
+	proj       map[string]wireLookupRes[string]
+	sess       map[string]wireLookupRes[WireSessionPlace]
+	conv       map[string]wireLookupRes[WireConversationPlace]
+}
+
+func (t *wirePlaceTracker) limit() int {
+	if t.maxKeys > 0 {
+		return t.maxKeys
+	}
+	return wirePlaceTrackerMaxKeys
+}
+
+func (t *wirePlaceTracker) totalKeysLocked() int {
+	return len(t.proj) + len(t.sess) + len(t.conv)
 }
 
 var wirePlaceImpactSeq atomic.Uint64
@@ -132,17 +152,23 @@ func recordWireLookup[T comparable](idx *WirePlaceIndex, m *map[string]wireLooku
 	want := wireLookupRes[T]{v: v, ok: ok}
 	t.mu.RLock()
 	got, hit := (*m)[k]
-	hit = hit && t.owner == idx && got == want
+	skip := t.owner == idx && ((hit && got == want) || t.overflowed)
 	t.mu.RUnlock()
-	if hit {
+	if skip {
 		return
 	}
 	t.mu.Lock()
 	if t.owner == idx && !idx.superseded.Load() {
-		if *m == nil {
-			*m = make(map[string]wireLookupRes[T])
+		if _, exists := (*m)[k]; exists {
+			(*m)[k] = want
+		} else if t.overflowed || t.totalKeysLocked() >= t.limit() {
+			t.overflowed = true
+		} else {
+			if *m == nil {
+				*m = make(map[string]wireLookupRes[T])
+			}
+			(*m)[k] = want
 		}
-		(*m)[k] = want
 	}
 	t.mu.Unlock()
 }
@@ -176,6 +202,7 @@ func (idx *WirePlaceIndex) Reconcile(prev *WirePlaceIndex) bool {
 	defer t.mu.Unlock()
 	prev.superseded.Store(true)
 	if t.owner != prev ||
+		t.overflowed ||
 		wireLookupsChanged(t.sess, func(k string) (WireSessionPlace, bool) { sp, ok := idx.Sessions[k]; return sp, ok }) ||
 		wireLookupsChanged(t.conv, func(k string) (WireConversationPlace, bool) { cp, ok := idx.Conversations[k]; return cp, ok }) ||
 		wireLookupsChanged(t.proj, idx.lookupKBProjectRaw) {
@@ -373,7 +400,9 @@ func (idx *WirePlaceIndex) LookupKBProject(raw string) (string, bool) {
 	}
 	slug, ok := idx.lookupKBProjectRaw(trimmed)
 	if idx.tracker != nil {
-		recordWireLookup(idx, &idx.tracker.proj, trimmed, slug, ok)
+		if nk := normalizeWirePlaceID(trimmed); nk != "" {
+			recordWireLookup(idx, &idx.tracker.proj, nk, slug, ok)
+		}
 	}
 	return slug, ok
 }

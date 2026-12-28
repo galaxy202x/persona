@@ -2,7 +2,10 @@ package db
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -171,4 +174,115 @@ func TestManagerWriterLeaseUsesControlPoolUnderSaturation(t *testing.T) {
 	if err := d.ReleaseManagerWriterLease(Background(opCtx), lease); err != nil {
 		t.Fatalf("release from background ctx under fg+bg saturation: %v", err)
 	}
+}
+
+func TestManagerBackgroundLeaseCollectsHeartbeats(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var group backgroundRenewals
+		calls := 0
+		write := func(req []renewalRequest) (map[backgroundLeaseKey]time.Time, error) {
+			calls++
+			if len(req) != 2 {
+				t.Errorf("batch length=%d", len(req))
+			}
+			return nil, nil
+		}
+		first := group.join(renewalRequest{key: backgroundLeaseKey{"first", "one"}}, write)
+		second := group.join(renewalRequest{key: backgroundLeaseKey{"second", "two"}}, write)
+		<-first.done
+		if first != second || calls != 1 {
+			t.Fatalf("distinct batches, writes=%d", calls)
+		}
+	})
+}
+
+func TestManagerBackgroundLeaseBatchFencingAndExpiry(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const ttl = 2 * time.Minute
+	acquire := func(name string) *ManagerBackgroundLease {
+		t.Helper()
+		l, err := d.AcquireManagerBackgroundLease(ctx, name, "worker", ttl)
+		if err != nil || l == nil {
+			t.Fatalf("acquire %s: %v", name, err)
+		}
+		return l
+	}
+	a, b, expired := acquire("a"), acquire("b"), acquire("expired")
+	before := a.ExpiresAt
+	if err := d.CheckManagerBackgroundLease(ctx, a, ttl); err != nil || a.ExpiresAt != before {
+		t.Fatalf("unexpected early renewal: %v", err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE manager_background_leases SET acquired_at=now()-interval '3 minutes',
+		expires_at=now()-interval '1 second' WHERE name='expired'`); err != nil {
+		t.Fatal(err)
+	}
+	request := func(l *ManagerBackgroundLease) renewalRequest {
+		return renewalRequest{backgroundLeaseKey{l.Name, l.Token}, ttl, ctx}
+	}
+	one, two, stale := request(a), request(b), request(a)
+	two.ttl = 2 * ttl
+	stale.key.token = "stale"
+	got, err := d.renewBackgroundBatch([]renewalRequest{one, two, stale, request(expired)})
+	if err != nil || len(got) != 2 || !got[one.key].After(before) || !got[two.key].After(b.ExpiresAt.Add(ttl)) {
+		t.Fatalf("renewed %d leases, err=%v", len(got), err)
+	}
+	var transactions int
+	if err := d.pool.QueryRow(ctx, "SELECT count(DISTINCT xmin::text) FROM manager_background_leases WHERE name IN ('a','b')").Scan(&transactions); err != nil || transactions != 1 {
+		t.Fatalf("transactions=%d err=%v", transactions, err)
+	}
+	if _, err := d.pool.Exec(ctx, "UPDATE manager_background_leases SET expires_at=clock_timestamp()+interval '75 seconds' WHERE name='a'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CheckManagerBackgroundLease(ctx, a, ttl); err != nil || !a.ExpiresAt.After(got[one.key]) {
+		t.Fatalf("due heartbeat: %v", err)
+	}
+	if err := d.RenewManagerBackgroundLease(ctx, expired, ttl); !errors.Is(err, ErrConversationLeaseLost) {
+		t.Fatalf("expired lease: %v", err)
+	}
+	next, err := d.AcquireManagerBackgroundLease(ctx, expired.Name, "replacement", ttl)
+	if err != nil || next == nil {
+		t.Fatalf("reclaim: %v", err)
+	}
+	if err := d.CheckManagerBackgroundLease(ctx, expired, ttl); !errors.Is(err, ErrConversationLeaseLost) {
+		t.Fatalf("fenced checkpoint: %v", err)
+	}
+}
+
+func TestManagerBackgroundLeaseMixedTimeout(t *testing.T) {
+	short := renewalBatchTimeout(0, time.Second)
+	if short != time.Second/3 || renewalBatchTimeout(0, 0) != short {
+		t.Fatalf("unexpected heartbeat budget floor %v", short)
+	}
+	medium := renewalBatchTimeout(short, 9*time.Second)
+	if medium != 3*time.Second || renewalBatchTimeout(medium, time.Second) != medium {
+		t.Fatal("short heartbeat shortened another lease's timeout")
+	}
+	if renewalBatchTimeout(medium, time.Minute) != 5*time.Second {
+		t.Fatal("batch timeout exceeded the control query limit")
+	}
+}
+
+func TestManagerBackgroundLeaseAbortedWriteReleasesWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var group backgroundRenewals
+		fail := func([]renewalRequest) (map[backgroundLeaseKey]time.Time, error) {
+			// Exercise deferred cleanup without suppressing a panic in production.
+			runtime.Goexit()
+			return nil, nil
+		}
+		first := group.join(renewalRequest{}, fail)
+		second := group.join(renewalRequest{}, fail)
+		<-first.done
+		<-second.done
+		if first != second || first.expires != nil {
+			t.Fatal("failed batch did not notify all waiters")
+		}
+		next := group.join(renewalRequest{}, func([]renewalRequest) (map[backgroundLeaseKey]time.Time, error) {
+			return nil, nil
+		})
+		<-next.done
+		if next == first || next.err != nil {
+			t.Fatal("failed batch affected the next heartbeat")
+		}
+	})
 }

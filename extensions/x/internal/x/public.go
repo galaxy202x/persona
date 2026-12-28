@@ -217,13 +217,24 @@ func (c *Connector) searchAPI(ctx context.Context, a searchArgs) (string, error)
 	}
 	q := postQuery()
 	q.Set("query", query)
-	for key, value := range map[string]string{"start_time": a.From, "end_time": a.To} {
-		if value != "" {
-			date, err := time.Parse("2006-01-02", value)
-			if err != nil {
-				return "", err
-			}
-			q.Set(key, date.UTC().Format(time.RFC3339))
+	if a.From != "" {
+		date, err := time.Parse("2006-01-02", a.From)
+		if err != nil {
+			return "", err
+		}
+		q.Set("start_time", date.UTC().Format(time.RFC3339))
+	}
+	if a.To != "" {
+		date, err := time.Parse("2006-01-02", a.To)
+		if err != nil {
+			return "", err
+		}
+		// X API v2 treats end_time as an exclusive upper bound and requires it to be
+		// at least 10 seconds before request time. Advance by one day to cover the
+		// entire UTC date; omit end_time when that reaches into the present or future.
+		end := date.AddDate(0, 0, 1).UTC()
+		if !end.After(c.now().UTC().Add(-10 * time.Second)) {
+			q.Set("end_time", end.Format(time.RFC3339))
 		}
 	}
 	c.mu.Lock()

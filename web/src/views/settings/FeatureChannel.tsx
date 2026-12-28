@@ -2,7 +2,7 @@
 // which features are on; this page only shows its decision and writes the owner's choices: the channel, after a
 // confirmation listing what it turns on and off, a feature back to its default, and a kept feature to its new version.
 // Part of the Labs page, so it loads with it, never on the first screen.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { api, ApiError } from "../../lib/api";
 import { ConfigurationError } from "../../lib/configuration/contract";
@@ -89,10 +89,15 @@ export function useFeatureChannels(manager: string): Channels | null {
   useEffect(() => {
     if (!manager || storeMatches) return;
     let alive = true;
-    const controller = new AbortController();
+    let reqSeq = 0;
+    let controller: AbortController | null = null;
     const load = () => {
-      api<AssistantInfo>("/assistant", { headers: { [MANAGER_HEADER]: manager }, signal: controller.signal })
-        .then((view) => { if (alive) setLinked(view); })
+      const seq = ++reqSeq;
+      controller?.abort();
+      const next = new AbortController();
+      controller = next;
+      api<AssistantInfo>("/assistant", { headers: { [MANAGER_HEADER]: manager }, signal: next.signal })
+        .then((view) => { if (alive && seq === reqSeq) setLinked(view); })
         .catch(() => {
           // An unavailable linked projection leaves the settled control hidden, matching the store-miss path.
         });
@@ -103,7 +108,8 @@ export function useFeatureChannels(manager: string): Channels | null {
     });
     return () => {
       alive = false;
-      controller.abort();
+      reqSeq++;
+      controller?.abort();
       unsubscribe();
     };
   }, [manager, storeMatches]);
@@ -137,7 +143,13 @@ function earlyOn(features: readonly FeatureDecision[]): number {
 /** The channel at the top of Labs, with what it turns on below the choice. */
 export function FeatureChannelChoice({ manager }: { manager: string }) {
   const view = useFeatureChannels(manager);
-  const [target, setTarget] = useState<FeatureChannel | null>(null);
+  const [renderedManager, setRenderedManager] = useState(manager);
+  const [target, setTarget] = useState<{ manager: string; channel: FeatureChannel } | null>(null);
+  if (!sameManager(renderedManager, manager)) {
+    setRenderedManager(manager);
+    setTarget(null);
+  }
+  const activeTarget = target && sameManager(target.manager, manager) ? target.channel : null;
   // Without channels the page starts with its labs; Settings search still lands at its top.
   if (!view) return <div data-settings-group="labs" />;
   // In development is offered only while Developing Persona is on here, or when the assistant is already on it.
@@ -150,9 +162,9 @@ export function FeatureChannelChoice({ manager }: { manager: string }) {
     <Group anchor="labs" title={t("settings-labs.channel_title")} footer={footer}>
       <div data-feature-channel={view.channel} className="px-4 py-2.5">
         <Segmented<FeatureChannel> label={t("settings-labs.channel_title")} value={view.channel} options={options}
-          onChange={(c) => { if (c !== view.channel) setTarget(c); }} />
+          onChange={(c) => { if (c !== view.channel) setTarget({ manager, channel: c }); }} />
       </div>
-      {target && <ChannelConfirm manager={manager} view={view} target={target} onClose={() => setTarget(null)} />}
+      {activeTarget && <ChannelConfirm key={`${manager}:${activeTarget}`} manager={manager} view={view} target={activeTarget} onClose={() => setTarget(null)} />}
     </Group>
   );
 }
@@ -160,22 +172,49 @@ export function FeatureChannelChoice({ manager }: { manager: string }) {
 function ChannelConfirm({ manager, view, target, onClose }: { manager: string; view: Channels; target: FeatureChannel; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    const epoch = ++scopeEpochRef.current;
+    busyRef.current = false;
+    setBusy(false);
+    setError(null);
+    return () => {
+      mountedRef.current = false;
+      if (scopeEpochRef.current === epoch) scopeEpochRef.current++;
+      busyRef.current = false;
+    };
+  }, [manager, target]);
   const change = view.changes[target];
   const on = (change?.on ?? []).filter(follows);
   const off = (change?.off ?? []).filter(follows);
   const model = (id: string) => view.features.some((f) => f.id === id && f.cost === "model");
   const save = async () => {
+    if (busyRef.current || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await writeFeatures(manager, { feature_channel: target, expected_feature_channel: view.channel });
+      if (!mountedRef.current || epoch !== scopeEpochRef.current) return;
       onClose();
     } catch (e) {
-      setError(failure(e));
-      void refreshAssistant();
+      if (mountedRef.current && epoch === scopeEpochRef.current) {
+        setError(failure(e));
+        void refreshAssistant();
+      }
     } finally {
-      setBusy(false);
+      if (epoch === scopeEpochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
+  };
+  const closeDialog = () => {
+    if (!busy && !busyRef.current) onClose();
   };
   const list = (title: string, ids: readonly string[]) => ids.length > 0 && (
     <section className="mt-3">
@@ -196,10 +235,10 @@ function ChannelConfirm({ manager, view, target, onClose }: { manager: string; v
     </section>
   );
   return (
-    <Dialog open onClose={() => { if (!busy) onClose(); }} width={480}
+    <Dialog open onClose={closeDialog} width={480}
       title={t("settings-labs.channel_confirm_title", { channel: t(CHANNEL_LABEL[target]) })}
       footer={<>
-        <Button tone="quiet" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
+        <Button tone="quiet" disabled={busy} onClick={closeDialog}>{t("common.cancel")}</Button>
         <Button tone="primary" busy={busy} onClick={() => { void save(); }}>{t("settings-labs.channel_confirm_switch")}</Button>
       </>}>
       <div data-feature-channel-confirm={target}>
@@ -228,18 +267,43 @@ export function useFeatureMarks(manager: string): FeatureMarks | null {
 }
 
 function useFeatureMarksView(manager: string, view: Channels | null): FeatureMarks | null {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<{ id: string; text: string } | null>(null);
+  const [busyState, setBusyState] = useState<{ manager: string; id: string } | null>(null);
+  const [errorState, setErrorState] = useState<{ manager: string; id: string; text: string } | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    const epoch = ++scopeEpochRef.current;
+    busyRef.current = false;
+    setBusyState(null);
+    setErrorState(null);
+    return () => {
+      mountedRef.current = false;
+      if (scopeEpochRef.current === epoch) scopeEpochRef.current++;
+      busyRef.current = false;
+    };
+  }, [manager]);
   if (!view) return null;
+  const busy = busyState && sameManager(busyState.manager, manager) ? busyState.id : null;
+  const error = errorState && sameManager(errorState.manager, manager) ? errorState : null;
   const run = async (id: string, json: Record<string, unknown>) => {
-    setBusy(id);
-    setError(null);
+    if (busyRef.current || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
+    setBusyState({ manager, id });
+    setErrorState(null);
     try {
       await writeFeatures(manager, json);
     } catch (e) {
-      setError({ id, text: failure(e) });
+      if (mountedRef.current && epoch === scopeEpochRef.current) {
+        setErrorState({ manager, id, text: failure(e) });
+      }
     } finally {
-      setBusy(null);
+      if (epoch === scopeEpochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusyState(null);
+      }
     }
   };
   // The context menu keeps its own Labs write (the manager refuses it in feature_overrides).

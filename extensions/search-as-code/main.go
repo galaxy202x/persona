@@ -85,10 +85,11 @@ type configSpec struct {
 }
 
 type app struct {
-	mu    sync.Mutex
-	store *store
-	stop  chan struct{}
-	now   func() time.Time
+	mu        sync.Mutex
+	store     *store
+	stop      chan struct{}
+	stopAfter func() bool
+	now       func() time.Time
 	// restores tracks the page's background restores (tests wait on it).
 	restores sync.WaitGroup
 	// scans tracks physical workers and supervisors. At most one worker runs; background is the newest visible
@@ -130,13 +131,17 @@ func program(a *app) ext.Program {
 	}
 }
 
-func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
+func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.invalidateBackground()
 	a.vec.detachIndex()
 	if a.fleet != nil {
 		a.fleet.detachCache()
+	}
+	if a.stopAfter != nil {
+		a.stopAfter()
+		a.stopAfter = nil
 	}
 	if a.stop != nil {
 		close(a.stop)
@@ -192,14 +197,25 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: ext.NewSafeHTTPClient(10 * time.Second)}, db.dir, cfg.Machines)
 		a.fleet.pacer = pacer
 	}
-	a.stop = make(chan struct{})
-	go watch(a.store, hub, a.stop)
+	stop := make(chan struct{})
+	a.stop = stop
+	if ctx != nil {
+		a.stopAfter = context.AfterFunc(ctx, func() {
+			a.mu.Lock()
+			if a.stop == stop {
+				close(stop)
+				a.stop = nil
+			}
+			a.mu.Unlock()
+		})
+	}
+	go watch(a.store, hub, stop)
 	if a.fleet != nil {
-		go a.fleet.syncLoop(a.stop)
+		go a.fleet.syncLoop(stop)
 	}
 	a.vec.configure(db.dir, cfg.Semantic, cfg.EmbedURL, cfg.EmbedModel)
 	if a.vec.index() != nil {
-		go a.vec.loop(a.stop, a.scanState, a.fleet)
+		go a.vec.loop(stop, a.scanState, a.fleet)
 	}
 	return nil, nil
 }

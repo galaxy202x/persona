@@ -25,7 +25,7 @@ const hooks = registerHooks({
       return { url: 'wave82:platform', shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
-      const ext = specifier.includes('/core/') ? '.ts' : '.ets';
+      const ext = (specifier.includes('/core/') || specifier === './BundleInfoCache') ? '.ts' : '.ets';
       return { url: new URL(specifier + ext, context.parentURL).href, shortCircuit: true };
     }
     return next(specifier, context);
@@ -60,10 +60,12 @@ const { assertMockPlanMode } = await import('../entry/src/ohosTest/ets/test/Plan
 const { isDebugAppBuild, isDebugLoopbackMockUrl, parseDebugMockHubLaunch } =
   await import('../entry/src/main/ets/platform/DebugMockHubLaunch.ets');
 const { EndpointConfig, HubTransport } = await import('../entry/src/main/ets/platform/HubTransport.ets');
+const { resetBundleInfoCacheForTest } = await import('../entry/src/main/ets/platform/BundleInfoCache.ts');
 const { default: TestAbility } = await import('../entry/src/ohosTest/ets/testability/TestAbility.ets');
 hooks.deregister();
 
 function build(debug) {
+  resetBundleInfoCacheForTest();
   bundleManager.getBundleInfoForSelfSync = flag => ({
     versionName: '1', versionCode: 1,
     appInfo: flag === bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION ? { debug } : undefined

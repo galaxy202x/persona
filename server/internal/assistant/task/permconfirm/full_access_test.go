@@ -245,3 +245,37 @@ func TestNoComputerStartsJudgesOnlyWhatPlacementConsidered(t *testing.T) {
 		t.Errorf("one considered might start it: blamed %q", got)
 	}
 }
+
+func TestRefuseUnstartableRefusesExplicitLaunchFailure(t *testing.T) {
+	failed := assistantwire.TaskPermissionPreview{
+		Reason:           "unverified",
+		UnverifiedCause:  assistantwire.PlanUnverifiedCauseLaunchFailed,
+		UnverifiedDetail: "Launch settings drifted from preflight choices.",
+		Machine:          "box",
+		Launcher:         "claude",
+	}
+	err := permconfirm.RefuseUnstartable(failed, nil, "full", false, permconfirm.OutcomeNotSaved)
+	if err == nil || !permconfirm.IsUnstartable(err) {
+		t.Fatalf("explicit launch_failed refusal = %v, want IsUnstartable error", err)
+	}
+	for _, want := range []string{"claude on box", "Launch settings drifted from preflight choices", permconfirm.OutcomeNotSaved} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal = %v, want substring %q", err, want)
+		}
+	}
+	// Auto-placed rows and other unverified causes (offline, unproven wrapper, target_unresolved) stay allowed.
+	if err := permconfirm.RefuseUnstartable(failed, nil, "full", true, permconfirm.OutcomeNotSaved); err != nil {
+		t.Fatalf("auto-placed launch_failed was refused: %v", err)
+	}
+	for _, cause := range []assistantwire.PlanUnverifiedCause{
+		"",
+		assistantwire.PlanUnverifiedCauseAgentUnknown,
+		assistantwire.PlanUnverifiedCauseComputerOffline,
+		assistantwire.PlanUnverifiedCauseTargetUnresolved,
+	} {
+		row := assistantwire.TaskPermissionPreview{Reason: "unverified", UnverifiedCause: cause, Machine: "box"}
+		if err := permconfirm.RefuseUnstartable(row, nil, "full", false, permconfirm.OutcomeNotSaved); err != nil {
+			t.Fatalf("cause %q should not be refused at submit: %v", cause, err)
+		}
+	}
+}

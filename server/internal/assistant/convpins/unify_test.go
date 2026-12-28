@@ -125,6 +125,15 @@ func TestDeleteProtectionKeyAndHasPin(t *testing.T) {
 	if got := DeleteProtectionKeyFor(false, true, false, false); got != "assistant-conversation_delete.lead_protected" {
 		t.Fatalf("default delete must still protect leader: %q", got)
 	}
+	if got := DeleteProtectionKeyWithGroup(false, true, false, true); got != "assistant-conversation_delete.grouped_protected" {
+		t.Fatalf("grouped leader key = %q", got)
+	}
+	if got := DeleteProtectionKeyForWithGroup(false, true, false, true, true); got != "" {
+		t.Fatalf("endDirection should allow active grouped leader: %q", got)
+	}
+	if got := DeleteProtectionKeyForWithGroup(false, false, false, true, true); got != "assistant-conversation_delete.grouped_protected" {
+		t.Fatalf("endDirection must not bypass non-leader grouped protection: %q", got)
+	}
 }
 
 func TestDeleteEndDirectionAndTasksPlan(t *testing.T) {

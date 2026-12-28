@@ -121,9 +121,9 @@ export struct HealthWorkspacePage {
   @Builder reportUploadMenu() {
     Menu() {
       MenuItem({ content: tr('health_upload_pdf') }).enabled(!this.pickerBusy && this.workspace.canUploadReports())
-        .onClick(() => this.pickReportDocuments())
+        .onClick(() => { void this.pickReportDocuments(); })
       MenuItem({ content: tr('health_upload_photos') }).enabled(!this.pickerBusy && this.workspace.canUploadReports())
-        .onClick(() => this.pickReportPhotos())
+        .onClick(() => { void this.pickReportPhotos(); })
     }
   }
 
@@ -144,24 +144,29 @@ export struct HealthWorkspacePage {
     return failure.message === 'health_report_file_too_large' ? 'health_report_file_too_large' : 'health_report_file_read_failed';
   }
 
-  private readReport(uri: string, name: string = ''): HealthPickedReport {
-    const info = fileIo.statSync(uri);
+  private async readReport(uri: string, name: string = ''): Promise<HealthPickedReport> {
+    const info = await fileIo.stat(uri);
     if (!Number.isSafeInteger(info.size) || info.size <= 0) throw new Error('health_report_file_read_failed');
     if (info.size > HEALTH_REPORT_LIMIT) throw new Error('health_report_file_too_large');
-    const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+    const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
     try {
       const bytes = new ArrayBuffer(info.size);
       let offset = 0;
       while (offset < info.size) {
         const chunk = new ArrayBuffer(Math.min(256 * 1024, info.size - offset));
-        const read = fileIo.readSync(file.fd, chunk, { length: chunk.byteLength });
+        const read = await fileIo.read(file.fd, chunk, { length: chunk.byteLength });
         if (read <= 0 || read > chunk.byteLength) throw new Error('health_report_file_read_failed');
         new Uint8Array(bytes, offset, read).set(new Uint8Array(chunk, 0, read));
         offset += read;
       }
       if (offset !== info.size) throw new Error('health_report_file_read_failed');
       return new HealthPickedReport(name || this.reportName(uri), bytes);
-    } finally { fileIo.closeSync(file.fd); }
+    } finally {
+      try { await fileIo.close(file.fd); } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('cleanup:health_report_close', typeof code === 'number' ? code : 0);
+      }
+    }
   }
 
   private appendReportPath(path: string): void {
@@ -181,7 +186,8 @@ export struct HealthWorkspacePage {
       if (!this.pickerCurrent(scope, manager, revision)) return;
       for (const uri of uris) {
         if (!this.pickerCurrent(scope, manager, revision)) return;
-        const report = this.readReport(uri);
+        const report = await this.readReport(uri);
+        if (!this.pickerCurrent(scope, manager, revision)) return;
         const path = await this.workspace.uploadReport(report.name, report.bytes);
         if (!this.pickerCurrent(scope, manager, revision)) return;
         if (!path) return;
@@ -218,7 +224,8 @@ export struct HealthWorkspacePage {
         } finally { result.close(); }
         if (!this.pickerCurrent(scope, manager, revision)) return;
         if (!asset || asset.photoType !== photoAccessHelper.PhotoType.IMAGE || asset.uri !== uri) throw new Error('health_report_file_read_failed');
-        const report = this.readReport(asset.uri, asset.displayName || this.reportName(asset.uri));
+        const report = await this.readReport(asset.uri, asset.displayName || this.reportName(asset.uri));
+        if (!this.pickerCurrent(scope, manager, revision)) return;
         const path = await this.workspace.uploadReport(report.name, report.bytes);
         if (!this.pickerCurrent(scope, manager, revision)) return;
         if (!path) return;
@@ -271,6 +278,14 @@ export struct HealthWorkspacePage {
     return workspaceHorizontalPadding(this.paneWidth);
   }
 
+  @Builder private memoryDeleteButton(binding: Binding<HealthMemoryFile>) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(IconActions.symbol('delete')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('delete', false)])
+    }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('delete')).bindTips(tr('delete'))
+      .enabled(this.workspace.canEditMemory() && !this.workspace.busy)
+      .onClick(() => { Haptics.attention(); this.confirmDeleteMemory(binding.value); }).id('health.memory.delete')
+  }
+
   @Builder memoryDetail(binding: Binding<HealthMemoryFile>) {
     Column({ space: Tokens.gap }) {
       Row({ space: Tokens.gap }) {
@@ -296,16 +311,14 @@ export struct HealthWorkspacePage {
           Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('save')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('save', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('save')).bindTips(tr('save')).enabled(this.workspace.canSaveMemory())
             .onClick(() => this.workspace.saveMemory().then((saved: boolean) => { if (saved) { Haptics.success(); this.editingMemory = false; } }).catch(() => false))
             .id('health.memory.save')
-          Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('delete')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('delete', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('delete')).bindTips(tr('delete')).enabled(this.workspace.canEditMemory() && !this.workspace.busy)
-            .onClick(() => { Haptics.attention(); this.confirmDeleteMemory(binding.value); }).id('health.memory.delete')
+          this.memoryDeleteButton(binding)
         }.width('100%')
       } else {
         MarkdownText({ text: this.workspace.memoryDraft, chatReply: true, onLink: (url: string) => this.safeLink(url) })
         if (this.workspace.memoryError) Text(tr(this.workspace.memoryError))
           .fontSize(Tokens.typeSize('secondary', this.listCompact())).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor($r('app.color.persona_danger')).width('100%')
-        if (binding.value.name !== 'MEMORY.md') Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('delete')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('delete', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('delete')).bindTips(tr('delete')).enabled(this.workspace.canEditMemory() && !this.workspace.busy)
-          .onClick(() => { Haptics.attention(); this.confirmDeleteMemory(binding.value); }).id('health.memory.delete')
+        if (binding.value.name !== 'MEMORY.md') this.memoryDeleteButton(binding)
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(Tokens.inset)
       .backgroundColor($r('sys.color.comp_background_tertiary')).borderRadius(PhoneStyle.cardRadius)

@@ -409,54 +409,72 @@ func (s core) batchDecideAction(ctx context.Context, a *botcard.CardAction) *bot
 	if busy := s.acquireBatchCard(mid, replayKey); busy != "" {
 		return toast("info", i18n.T(l, busy))
 	}
+	baseCtx := context.WithoutCancel(ctx)
 	done := make(chan *botcard.CardResponse, 1)
 	s.t.workers.Add(1)
 	go func() {
 		defer s.t.workers.Done()
 		defer close(done)
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		rctx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
 		defer cancel()
 		done <- s.h.BatchDecisionAction(rctx, a)
 	}()
+	finishAsync := func(resp *botcard.CardResponse, ok bool) {
+		var completed bool
+		defer func() { s.finishBatchCard(mid, replayKey, completed) }()
+		if !ok || resp == nil {
+			return
+		}
+		completed = batchResponseCompleted(resp)
+		if mid == "" {
+			return
+		}
+		uCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		defer cancel()
+		if resp.Card != nil {
+			if c, isCard := resp.Card.Data.(*botcard.Card); isCard {
+				s.workbenchStamp(uCtx, c)
+				if err := s.botUpdateCard(uCtx, mid, c); err == nil {
+					return
+				} else {
+					s.logf("bots: batch decide redraw: %v", err)
+				}
+			}
+		}
+		if resp.Toast != nil && resp.Toast.Content != "" {
+			s.botNote(uCtx, mid, resp.Toast.Content)
+		}
+	}
+	handoff := func() *botcard.CardResponse {
+		s.t.workers.Add(1)
+		go func() {
+			defer s.t.workers.Done()
+			resp, ok := <-done
+			finishAsync(resp, ok)
+		}()
+		return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+	}
 	timer := time.NewTimer(s.timing("card_answer_wait"))
 	defer timer.Stop()
 	select {
 	case resp, ok := <-done:
+		if ctx.Err() != nil {
+			s.t.workers.Add(1)
+			go func() {
+				defer s.t.workers.Done()
+				finishAsync(resp, ok)
+			}()
+			return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+		}
 		s.finishBatchCard(mid, replayKey, ok && batchResponseCompleted(resp))
 		if !ok {
 			return toast("error", i18n.T(l, "http-status.unavailable"))
 		}
 		return resp
 	case <-timer.C:
-		s.t.workers.Add(1)
-		go func() {
-			var completed bool
-			defer s.t.workers.Done()
-			defer func() { s.finishBatchCard(mid, replayKey, completed) }()
-			resp, ok := <-done
-			if !ok || resp == nil {
-				return
-			}
-			completed = batchResponseCompleted(resp)
-			if mid == "" {
-				return
-			}
-			uCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-			defer cancel()
-			if resp.Card != nil {
-				if c, isCard := resp.Card.Data.(*botcard.Card); isCard {
-					if err := s.botUpdateCard(uCtx, mid, c); err == nil {
-						return
-					} else {
-						s.logf("bots: batch decide redraw: %v", err)
-					}
-				}
-			}
-			if resp.Toast != nil && resp.Toast.Content != "" {
-				s.botNote(uCtx, mid, resp.Toast.Content)
-			}
-		}()
-		return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+		return handoff()
+	case <-ctx.Done():
+		return handoff()
 	}
 }
 
@@ -534,15 +552,57 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			delivery = randomHex(8)
 		}
 		clientMsgID := channel.ClientMsgID(channel.Feishu, "approval-"+delivery)
+		baseCtx := context.WithoutCancel(ctx)
 		done := make(chan outcome, 1)
+		s.t.workers.Add(1)
 		go func() {
-			rctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer s.t.workers.Done()
+			defer close(done)
+			rctx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
 			defer cancel()
 			ok, err := s.h.ClarifyInteractionAt(rctx, id, question, clientMsgID, action, a.Context.ChatID, a.Context.MessageID, expected)
 			done <- outcome{assistantwire.InteractionResolveReceipt{OK: ok}, err}
 		}()
+		msg := a.Context.MessageID
+		finishClarifyAsync := func(o outcome, ok bool) {
+			if msg == "" {
+				return
+			}
+			nctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+			defer cancel()
+			switch {
+			case !ok:
+				s.botNote(nctx, msg, i18n.T(l, "http-status.unavailable"))
+			case o.err != nil:
+				s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": clip(oneLine(o.err.Error()), 200)}))
+			case o.receipt.OK:
+				s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.question_sent_pending"))
+			}
+		}
+		handoffClarify := func() *botcard.CardResponse {
+			s.t.workers.Add(1)
+			go func() {
+				defer s.t.workers.Done()
+				o, ok := <-done
+				finishClarifyAsync(o, ok)
+			}()
+			return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+		}
+		timer := time.NewTimer(s.timing("card_answer_wait"))
+		defer timer.Stop()
 		select {
-		case o := <-done:
+		case o, ok := <-done:
+			if ctx.Err() != nil {
+				s.t.workers.Add(1)
+				go func() {
+					defer s.t.workers.Done()
+					finishClarifyAsync(o, ok)
+				}()
+				return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+			}
+			if !ok {
+				return toast("error", i18n.T(l, "http-status.unavailable"))
+			}
 			if o.err != nil {
 				return toast("error", clip(oneLine(o.err.Error()), 120))
 			}
@@ -550,22 +610,10 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 				return toast("info", i18n.T(l, "assistant-feishu_cards.already_handled"))
 			}
 			return toast("success", i18n.T(l, "assistant-feishu_cards.question_sent_pending"))
-		case <-time.After(s.timing("card_answer_wait")):
-			msg := a.Context.MessageID
-			go func() {
-				o := <-done
-				if msg == "" {
-					return
-				}
-				nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				if o.err != nil {
-					s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": clip(oneLine(o.err.Error()), 200)}))
-				} else if o.receipt.OK {
-					s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.question_sent_pending"))
-				}
-			}()
-			return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+		case <-timer.C:
+			return handoffClarify()
+		case <-ctx.Done():
+			return handoffClarify()
 		}
 	}
 	yes, no := true, false
@@ -716,16 +764,88 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 	}
 	how := s.h.ResolutionText(l, ix, r)
 	// Screen and Codex cards act on the terminal and can take a few seconds; Feishu waits 3 s for this answer.
+	baseCtx := context.WithoutCancel(ctx)
 	done := make(chan outcome, 1)
+	s.t.workers.Add(1)
 	go func() {
-		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer s.t.workers.Done()
+		defer close(done)
+		rctx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
 		defer cancel()
 		receipt, err := s.h.ResolveInteractionAt(rctx, id, r, action, expected)
 		done <- outcome{receipt, err}
 	}()
-	select {
-	case o := <-done:
+	msg := a.Context.MessageID
+	finishResolveAsync := func(o outcome, ok bool) {
+		if ok && o.err != nil {
+			s.logf("bots: answer %s: %v", id, o.err)
+		}
+		if ok && o.err == nil && o.receipt.OK {
+			cctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+			defer cancel()
+			if msg != "" {
+				s.botCardDone(cctx, msg, ix, how)
+			}
+			if had {
+				for _, mid := range cardMessageIDs(card, msg) {
+					s.botCardDone(cctx, mid, ix, how)
+				}
+			}
+			return
+		}
+		rctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		back := restore(rctx)
+		cancel()
+		nctx, ncancel := context.WithTimeout(baseCtx, 15*time.Second)
+		defer ncancel()
 		switch {
+		case !ok:
+			if msg != "" {
+				s.botNote(nctx, msg, i18n.T(l, "http-status.unavailable"))
+			}
+		case o.err != nil:
+			if msg != "" {
+				s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": localizeCardResolveError(l, o.err, 200)}))
+			}
+		case !back:
+			handled := s.h.EndedText(l, o.receipt.EndedKey(), "assistant-feishu_cards.handled")
+			if msg != "" {
+				s.botCardDone(nctx, msg, ix, handled)
+			}
+			if had {
+				for _, mid := range cardMessageIDs(card, msg) {
+					s.botCardDone(nctx, mid, ix, handled)
+				}
+			}
+		}
+	}
+	handoffResolve := func() *botcard.CardResponse {
+		s.t.workers.Add(1)
+		go func() {
+			defer s.t.workers.Done()
+			o, ok := <-done
+			finishResolveAsync(o, ok)
+		}()
+		return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+	}
+	timer := time.NewTimer(s.timing("card_answer_wait"))
+	defer timer.Stop()
+	select {
+	case o, ok := <-done:
+		if ctx.Err() != nil {
+			s.t.workers.Add(1)
+			go func() {
+				defer s.t.workers.Done()
+				finishResolveAsync(o, ok)
+			}()
+			return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+		}
+		switch {
+		case !ok:
+			rctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+			restore(rctx)
+			cancel()
+			return toast("error", i18n.T(l, "http-status.unavailable"))
 		case o.err != nil:
 			restore(ctx)
 			return toast("error", localizeCardResolveError(l, o.err, 120))
@@ -746,51 +866,10 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			s.closeCardMessagesAsync(cardMessageIDs(card, a.Context.MessageID), ix, how)
 		}
 		return &botcard.CardResponse{Toast: &botcard.Toast{Type: "success", Content: how}, Card: s.answeredCard(ctx, ix, how).Raw()}
-	case <-time.After(s.timing("card_answer_wait")):
-		msg := a.Context.MessageID
-		s.t.workers.Add(1)
-		go func() {
-			defer s.t.workers.Done()
-			o := <-done
-			if o.err != nil {
-				s.logf("bots: answer %s: %v", id, o.err)
-			}
-			if o.err == nil && o.receipt.OK {
-				cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				if msg != "" {
-					s.botCardDone(cctx, msg, ix, how)
-				}
-				if had {
-					for _, mid := range cardMessageIDs(card, msg) {
-						s.botCardDone(cctx, mid, ix, how)
-					}
-				}
-				return
-			}
-			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			back := restore(rctx)
-			cancel()
-			nctx, ncancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer ncancel()
-			switch {
-			case o.err != nil:
-				if msg != "" {
-					s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": localizeCardResolveError(l, o.err, 200)}))
-				}
-			case !back:
-				handled := s.h.EndedText(l, o.receipt.EndedKey(), "assistant-feishu_cards.handled")
-				if msg != "" {
-					s.botCardDone(nctx, msg, ix, handled)
-				}
-				if had {
-					for _, mid := range cardMessageIDs(card, msg) {
-						s.botCardDone(nctx, mid, ix, handled)
-					}
-				}
-			}
-		}()
-		return toast("info", i18n.T(l, "assistant-feishu_cards.working_on_it"))
+	case <-timer.C:
+		return handoffResolve()
+	case <-ctx.Done():
+		return handoffResolve()
 	}
 }
 

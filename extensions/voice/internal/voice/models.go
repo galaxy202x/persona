@@ -307,8 +307,10 @@ func (c *catalog) voices(ctx context.Context, id string) (voiceList, error) {
 		var err error
 		p, model, err = c.resolve(ctx, id)
 		if err != nil {
-			if tts := c.cfg.TTS(); tts.Configured() {
-				return c.ttsVoices(ctx, tts), nil
+			if len(c.cfg.Providers) > 0 {
+				if tts, terr := c.cfg.TTSFor(ctx, &c.cfg.Providers[0]); terr == nil && tts.Configured() {
+					return c.ttsVoices(ctx, tts), nil
+				}
 			}
 			if id != "" || errors.Is(err, errNoUpstream) || errors.Is(err, errNoProvider) {
 				return voiceList{}, err

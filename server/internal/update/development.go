@@ -337,8 +337,7 @@ func DetachDevelopmentWeb(dir, web string, p *Pending) error {
 	return nil
 }
 
-// ClaimConfirmation moves pending into the existing adoption journal before resolving a controlled attempt
-// or finalizing a Web adoption. A claimed record keeps confirmation recoverable across a restart.
+// ClaimConfirmation moves the pending marker into the adoption journal so a restart can finish the update.
 func ClaimConfirmation(dir string) error {
 	adoption := DevelopmentAdoptionPath(dir)
 	if err := os.MkdirAll(filepath.Dir(adoption), 0700); err != nil {

@@ -70,9 +70,29 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 	return map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": summary}, nil
 }
 
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+}
+
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
-	var text string
-	var err error
+	cl, hub, receipts := a.snapshot()
+	if receipts == nil {
+		return nil, errors.New("write receipts are not initialized")
+	}
+	onCommitted := func() {
+		a.recordFor(cl, nil)
+		if hub != nil {
+			_ = hub.Invalidate(pageUI)
+		}
+	}
+
+	var key string
+	var fn func() (string, error)
 	switch name {
 	case "vikunja_create_task":
 		var in createArgs
@@ -83,13 +103,18 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return nil, err
 		}
 		keyData, _ := json.Marshal(in)
-		text, _, err = a.receipts.commitContext(ctx, requestID, name+":"+string(keyData), func() (string, error) {
-			item, err := a.client.createTask(ctx, in.ProjectID, in.Title, in.Description, in.DueDate)
+		key = name + ":" + string(keyData)
+		fn = func() (string, error) {
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			item, err := cl.createTask(writeCtx, in.ProjectID, in.Title, in.Description, in.DueDate)
 			if err != nil {
+				a.recordFor(cl, err)
 				return "", err
 			}
+			onCommitted()
 			return fmt.Sprintf("Created Vikunja task #%d: %s", item.ID, item.Title), nil
-		})
+		}
 	case "vikunja_complete_task":
 		var in struct {
 			TaskID int64 `json:"task_id"`
@@ -101,21 +126,37 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return nil, errors.New("task ID must be positive")
 		}
 		keyData, _ := json.Marshal(in)
-		text, _, err = a.receipts.commitContext(ctx, requestID, name+":"+string(keyData), func() (string, error) {
-			if _, err := a.client.completeTask(ctx, in.TaskID); err != nil {
+		key = name + ":" + string(keyData)
+		fn = func() (string, error) {
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if _, err := cl.completeTask(writeCtx, in.TaskID); err != nil {
+				a.recordFor(cl, err)
 				return "", err
 			}
+			onCommitted()
 			return fmt.Sprintf("Completed Vikunja task #%d", in.TaskID), nil
-		})
+		}
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	if err != nil {
-		return nil, err
-	}
-	a.record(nil)
-	if a.hub != nil {
-		_ = a.hub.Invalidate(pageUI)
+
+	var text string
+	var err error
+	if cl == nil || cl.base == "" || cl.token == "" {
+		var ok bool
+		text, ok, err = receipts.lookupRecorded(requestID, key)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errors.New("Vikunja API token is not configured")
+		}
+	} else {
+		text, _, err = receipts.commitContext(ctx, requestID, key, fn)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{"text": text}, nil
 }

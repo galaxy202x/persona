@@ -66,6 +66,10 @@
           "type": "string",
           "description": "Default INBOX"
         },
+        "uid_validity": {
+          "type": "integer",
+          "minimum": 0
+        },
         "part": {
           "type": "string",
           "enum": [
@@ -149,6 +153,10 @@
               "uid": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "uid_validity": {
+                "type": "integer",
+                "minimum": 0
               },
               "attachment_id": {
                 "type": "string"

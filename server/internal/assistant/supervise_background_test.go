@@ -1088,9 +1088,9 @@ func TestBackgroundSupervisorGoneAfterRestartKeepsItsQueuedMessage(t *testing.T)
 	setSettings(t, s, func(v *Settings) {
 		v.BackgroundSupervisor, v.BackgroundSupervisorMachineID, v.BackgroundSupervisorAt = "gone1", "server", &old
 	})
-	if s.queueRelay("gone1", relayMsg{From: superviseTool, Tool: superviseTool, Text: "📋 督办：重启前排队的", At: time.Now().UTC()}) == 0 {
-		t.Fatal("could not queue for the old background supervisor")
-	}
+	msg := relayMsg{From: superviseTool, Tool: superviseTool, Text: "📋 督办：重启前排队的", At: old,
+		TriedAt: old, DoubtedAt: old, ScanFrom: 3, ScanThrough: 12, ConfirmPending: true, ConfirmFails: supervisionConfirmRetryLimit - 1}
+	failSupervisionIf(t, s.queueRelay("gone1", msg) == 0, "could not queue for the old background supervisor")
 	s.backgroundStranded(ctx)
 	waitFor(t, "the message in the main conversation", func() bool {
 		return slices.ContainsFunc(f.noticesTo("conv1"), func(n string) bool { return strings.Contains(n, "重启前排队的") })

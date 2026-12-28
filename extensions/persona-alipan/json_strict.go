@@ -54,6 +54,7 @@ func checkStrictObject(raw []byte, maxBytes int) error {
 		return errStrictJSON
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var frames []jsonFrame
 	started := false
 	for {
@@ -309,8 +310,10 @@ func validateRemotePath(p string) error {
 	if !utf8.ValidString(p) {
 		return errors.New("remote path must be valid UTF-8")
 	}
-	if strings.Contains(p, "..") {
-		return errors.New("remote path must not contain '..'")
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if strings.TrimSpace(seg) == ".." {
+			return errors.New("remote path must not contain '..' segments")
+		}
 	}
 	if len(p) > maxRemotePathBytes {
 		return errors.New("remote path too long")

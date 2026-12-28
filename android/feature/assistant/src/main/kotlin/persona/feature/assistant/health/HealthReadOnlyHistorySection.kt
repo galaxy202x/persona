@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -93,17 +94,34 @@ internal fun rememberHealthReadOnlyHistoryBindings(
         )
     }
     val state by controller.state.collectAsState()
-    var pendingExportDataset by remember(controller) { mutableStateOf<HealthHistoryDataset?>(null) }
-    var exportStatus by remember(controller, hubScope, state.dataset) { mutableStateOf<String?>(null) }
+    // Saved so an Activity recreation while the SAF picker is open still knows which dataset the
+    // user asked to export. A plain remember would be lost and the callback could otherwise export
+    // the controller's reset default dataset (#41744).
+    var pendingExportDatasetSlug by rememberSaveable { mutableStateOf<String?>(null) }
+    // Do not key this on state.dataset: a restored SAF result re-selects the saved dataset in the
+    // same callback that later writes the saved banner, and re-creating the state there would make
+    // the async write land in an unobserved instance. Dataset switches clear it explicitly in
+    // onSelectDataset; scope/controller changes reset it via the keys below.
+    var exportStatus by remember(controller, hubScope) { mutableStateOf<String?>(null) }
 
     val saveDocument = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-ndjson"),
     ) { uri ->
-        val expectedDataset = pendingExportDataset
-        pendingExportDataset = null
-        if (uri == null || (expectedDataset != null && controller.state.value.dataset != expectedDataset)) {
+        val expectedDataset = pendingExportDatasetSlug
+            ?.let { slug -> HealthHistoryDataset.entries.firstOrNull { it.slug == slug } }
+        pendingExportDatasetSlug = null
+        if (uri == null || expectedDataset == null) {
+            // User cancelled, or the pending intent was lost across recreation: never guess and
+            // export the controller's current (possibly reset) dataset.
             return@rememberLauncherForActivityResult
         }
+        // Recreation rebuilds the controller on its default dataset. The registry can redeliver
+        // the pending result while the launcher registers, before the post-restore LaunchedEffect
+        // binds scope. Bind synchronously here so that later effect sees the same identity and does
+        // not bump the export generation out from under this export; re-select the saved target so
+        // the stream matches exactly the dataset chosen before opening the picker.
+        controller.bindScope(hubScope, manager = manager, defaultManager = defaultManager)
+        controller.selectDataset(expectedDataset)
         scope.launch {
             val result = controller.exportCurrent { writeTo ->
                 withContext(Dispatchers.IO) {
@@ -161,7 +179,7 @@ internal fun rememberHealthReadOnlyHistoryBindings(
                     )
                 }
             } else {
-                pendingExportDataset = targetDataset
+                pendingExportDatasetSlug = targetDataset.slug
                 saveDocument.launch(HealthHistoryContract.defaultExportFilename(targetDataset))
             }
         },

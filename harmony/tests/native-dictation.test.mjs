@@ -181,3 +181,24 @@ test('denial, cancel during recording, and closing an already completed review p
     assert.equal(state.drafts.A,'existing');assert.equal(state.insertions,0);
   }
 });
+
+test('finish during pending AudioCapturer.start completes cleanly when releasing input rejects start()', async () => {
+  const {run, engine, input, events} = setup();
+  let rejectStart;
+  input.start = () => new Promise((_, reject) => { rejectStart = reject; });
+  input.release = async () => {
+    input.released++;
+    if (rejectStart) {
+      const fn = rejectStart;
+      rejectStart = undefined;
+      fn(new Error('capturer_released'));
+    }
+  };
+  await run.start({});
+  await tick();
+  engine.listener.onResult(engine.session, {result: '早安', isFinal: true});
+  run.finish();
+  await tick();
+  engine.listener.onComplete(engine.session, '');
+  assert.deepEqual(events, [['preview', '早安'], ['complete', '早安']]);
+});

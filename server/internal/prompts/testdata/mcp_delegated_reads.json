@@ -1724,7 +1724,16 @@
                   },
                   "required_skill_fingerprint": {
                     "type": "string"
+                  },
+                  "resource_lock": {
+                    "type": "string"
                   }
+                }
+              },
+              "tool_env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
                 }
               },
               "cwd": {
@@ -2266,7 +2275,16 @@
                   },
                   "required_skill_fingerprint": {
                     "type": "string"
+                  },
+                  "resource_lock": {
+                    "type": "string"
                   }
+                }
+              },
+              "tool_env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
                 }
               },
               "cwd": {
@@ -2808,7 +2826,16 @@
                   },
                   "required_skill_fingerprint": {
                     "type": "string"
+                  },
+                  "resource_lock": {
+                    "type": "string"
                   }
+                }
+              },
+              "tool_env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
                 }
               },
               "cwd": {

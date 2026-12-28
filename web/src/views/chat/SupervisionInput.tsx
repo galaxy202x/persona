@@ -3,7 +3,8 @@ import { lazy, Suspense, useMemo, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { useDirectionName } from "../../lib/direction-names";
 import { injectedOf } from "../../lib/injected";
-import { clickLink, linkHref } from "../../lib/link-more";
+import { activatePendingLink, auxClickLink, clickLink, prefetchLink } from "../../lib/link-more";
+import { useResolvedLink } from "../../lib/use-link";
 import { sameManager, useLinkManager } from "../../lib/manager-choice";
 import { href, onLinkClick, type Route } from "../../lib/router";
 import { useStore } from "../../lib/store";
@@ -33,9 +34,25 @@ const LINK_STYLE = "touch-hit hover:underline decoration-line underline-offset-2
 
 function SummaryLink({ url, className, children }: { url?: string; className?: string; children: ReactNode }) {
   const manager = useLinkManager();
-  const resolved = url ? linkHref(url) : undefined;
+  const resolved = useResolvedLink(url, manager);
   if (!url || !resolved) return children;
-  return <a className={cx(LINK_STYLE, className)} href={resolved} target="_blank" rel="noopener noreferrer" onClick={(e) => clickLink(e, url, undefined, manager)}>{children}</a>;
+  return (
+    <a
+      className={cx(LINK_STYLE, className)}
+      href={resolved.href}
+      role={resolved.pending ? "link" : undefined}
+      tabIndex={resolved.pending ? 0 : undefined}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => clickLink(e, url, undefined, manager)}
+      onAuxClick={resolved.pending ? (e) => auxClickLink(e, url, undefined, manager) : undefined}
+      onKeyDown={resolved.pending ? (e) => activatePendingLink(e, url, undefined, manager) : undefined}
+      onPointerEnter={resolved.pending ? () => prefetchLink(url, manager) : undefined}
+      onFocus={resolved.pending ? () => prefetchLink(url, manager) : undefined}
+    >
+      {children}
+    </a>
+  );
 }
 
 function matchingMachines(machines: Machine[], name: string | undefined, manager: string | undefined): Machine[] {

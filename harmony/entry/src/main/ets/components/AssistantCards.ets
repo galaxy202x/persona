@@ -27,6 +27,7 @@ import {
   resolveBlockedDecisionRound,
   resolveDecisionCardActions
 } from '../core/CardActions';
+import { sharedMinuteTicker } from '../core/SharedMinuteTicker';
 import { assistantCardResource } from '../models/AssistantCardLinks';
 import { ComposeListItemV2, ContentItemV2, LengthMetrics } from '@kit.ArkUI';
 import {
@@ -812,7 +813,7 @@ export struct AssistantCards {
     if (!this.active || !this.trayOpen || this.trayBucket!=='needs' ||
       this.trayOwner!==this.trayScope() || !this.expandedEntry.startsWith('plan:')) return undefined;
     return this.trayRows.find((row: TaskTrayRow) => row.kind==='plan' && row.bucket==='needs' &&
-      row.key()===this.expandedEntry && this.feed.planState(row.id)==='open');
+      row.key()===this.expandedEntry && this.feed.planIsPendingStart(row.id));
   }
   private alignOpenedTrayPlan(entry:TaskTrayRow, area:Area): void {
     if (!this.planScrollKey || this.planScrollKey!==entry.key() || this.pinnedTrayPlan?.id!==entry.id) return;
@@ -955,16 +956,20 @@ export struct AssistantCards {
 
   @Local private editorReady: boolean = false;
   @Local private needsTimeNow: number = Date.now();
-  private needsTickTimer: number = -1;
+  private stopNeedsTicker: (() => void) | undefined = undefined;
   aboutToAppear(): void {
     this.images.decisionImagesUnmounted = false;
     this.syncRequests();
     if (this.dockOnly) this.onDockVisibility(this.visibleDock);
     this.needsTimeNow = Date.now();
-    this.needsTickTimer = setInterval(() => { this.needsTimeNow = Date.now(); }, 60000);
+    this.stopNeedsTicker?.();
+    this.stopNeedsTicker = sharedMinuteTicker.subscribe((nowMs: number): void => {
+      this.needsTimeNow = nowMs;
+    });
   }
   aboutToDisappear():void {
-    if (this.needsTickTimer !== -1) { clearInterval(this.needsTickTimer); this.needsTickTimer = -1; }
+    this.stopNeedsTicker?.();
+    this.stopNeedsTicker = undefined;
     this.images.decisionImagesUnmounted = true;
     this.setWaveTrayInputFocus(false);
     this.images.releaseDecisionImages();
@@ -2421,13 +2426,13 @@ export struct AssistantCards {
           })
       } else if (this.item) {
         if (this.detailOnly) {
-          Column() { this.activity() }.width('100%')
+          Column() { this.activity() }.width('100%').alignItems(HorizontalAlign.Start)
             .bindSheet($$this.feed.editing, this.planEditor(), {
               title: { title: tr('assistant_feed_edit_plan') }, height: SheetSize.LARGE, showClose: true,
               onAppear: () => { this.editorReady = true; }, onDisappear: () => this.editorReady = false,
             onWillDismiss: () => this.feed.cancelPlanEdit()
             })
-        } else this.activity()
+        } else Column() { this.activity() }.width('100%').alignItems(HorizontalAlign.Start)
       }
       Column().width(0).height(0).bindSheet($$this.boardOpen,this.renderTaskBoard(),{height:'97.4%',preferType:SheetType.BOTTOM,
         dragBar:false,showClose:false,onDisappear:()=>this.boardClosed()})

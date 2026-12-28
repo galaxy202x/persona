@@ -3,6 +3,7 @@ package capturelive
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"sync"
@@ -26,18 +27,30 @@ type feedConn struct {
 	conn *websocket.Conn
 	ctx  context.Context
 
-	writeMu   sync.Mutex
-	closed    chan struct{}
-	closeOnce sync.Once
+	writeMu     sync.Mutex
+	writeClosed bool
+	closed      chan struct{}
+	closeOnce   sync.Once
+
+	audioMu sync.Mutex // serializes acceptFeedAudio with EndFeeds
+
+	stopping bool // guarded by s.feedMu: set when EndFeeds begins stopping this feed
 
 	mu      sync.Mutex
 	started bool
 	ended   bool
+	stopped string
 	pos     int64
 	// lineNext is the live log position after the last one this feed knows: the
 	// ready frame's next, or a line it was sent. End flushes only what follows.
 	lineNext int
 	speech   feedSpeech
+}
+
+func (f *feedConn) isStopped() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopped != ""
 }
 
 // handleFeed implements GET /capture/recordings/{id}/feed.
@@ -89,7 +102,7 @@ func (s *Service) handleFeed(w http.ResponseWriter, r *http.Request, id string) 
 	}()
 	// Asked once EndFeeds knows this feed: a stop stored before is seen here, and a later one tells the feed itself.
 	if s.stopped != nil && s.stopped(ctx, id) {
-		_ = f.writeEvent(feedEvent{Type: "error", Code: codeRecordingStopped, Fatal: true})
+		_ = f.writeFatalEvent(feedEvent{Type: "error", Code: codeRecordingStopped, Fatal: true})
 		_ = conn.Close(websocket.StatusNormalClosure, codeRecordingStopped)
 		return
 	}
@@ -137,6 +150,9 @@ func (s *Service) handleFeed(w http.ResponseWriter, r *http.Request, id string) 
 				return
 			}
 		case websocket.MessageText:
+			if f.isStopped() {
+				return
+			}
 			var frame feedFrame
 			if err := json.Unmarshal(raw, &frame); err != nil {
 				_ = f.failBadFrame()
@@ -258,11 +274,17 @@ func (s *Service) acceptFeedAudio(f *feedConn, pcm []byte) bool {
 	if len(pcm) == 0 {
 		return true
 	}
+	f.audioMu.Lock()
+	if f.isStopped() {
+		f.audioMu.Unlock()
+		return false
+	}
 	f.mu.Lock()
 	from := f.pos
 	f.mu.Unlock()
 	if s.audio != nil {
 		if _, err := s.audio.Append(f.ctx, f.id, from, pcm); err != nil {
+			f.audioMu.Unlock()
 			we, ok := asWireError(err)
 			if !ok {
 				we = classify(err)
@@ -271,12 +293,13 @@ func (s *Service) acceptFeedAudio(f *feedConn, pcm []byte) bool {
 			if we != nil {
 				code = we.Code()
 			}
-			_ = f.writeEvent(feedEvent{Type: "error", Code: code, Fatal: true})
+			_ = f.writeFatalEvent(feedEvent{Type: "error", Code: code, Fatal: true})
 			_ = f.conn.Close(websocket.StatusPolicyViolation, code)
 			return false
 		}
 		if _, err := s.audio.Sync(f.ctx, f.id); err != nil {
-			_ = f.writeEvent(feedEvent{Type: "error", Code: codeUnavailable, Fatal: true})
+			f.audioMu.Unlock()
+			_ = f.writeFatalEvent(feedEvent{Type: "error", Code: codeUnavailable, Fatal: true})
 			_ = f.conn.Close(websocket.StatusInternalError, "sync failed")
 			return false
 		}
@@ -287,12 +310,13 @@ func (s *Service) acceptFeedAudio(f *feedConn, pcm []byte) bool {
 	f.mu.Unlock()
 	s.bumpAudioPos(f.id, pos)
 	s.writeLiveAudio(f.ctx, f.id, from, pcm)
+	f.audioMu.Unlock()
 	_ = f.writeEvent(feedEvent{Type: "ack", At: float64(pos) / audioRate})
 	return true
 }
 
 func (f *feedConn) failBadFrame() error {
-	_ = f.writeEvent(feedEvent{Type: "error", Code: codeBadFrame, Fatal: true})
+	_ = f.writeFatalEvent(feedEvent{Type: "error", Code: codeBadFrame, Fatal: true})
 	return f.conn.Close(websocket.StatusPolicyViolation, codeBadFrame)
 }
 
@@ -303,6 +327,9 @@ func (f *feedConn) writeJSONFrame(v any) error {
 	}
 	f.writeMu.Lock()
 	defer f.writeMu.Unlock()
+	if f.writeClosed {
+		return io.ErrClosedPipe
+	}
 	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	defer cancel()
 	if err := f.conn.Write(ctx, websocket.MessageText, raw); err != nil {
@@ -313,6 +340,30 @@ func (f *feedConn) writeJSONFrame(v any) error {
 		f.lineNext = max(f.lineNext, ev.N+1)
 		f.mu.Unlock()
 	}
+	return nil
+}
+
+// writeFatalEvent sends a terminal error frame at most once and blocks any
+// subsequent frames from being written after it.
+func (f *feedConn) writeFatalEvent(ev feedEvent) error {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	f.writeMu.Lock()
+	if f.writeClosed {
+		f.writeMu.Unlock()
+		return io.ErrClosedPipe
+	}
+	f.writeClosed = true
+	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
+	err = f.conn.Write(ctx, websocket.MessageText, raw)
+	cancel()
+	f.writeMu.Unlock()
+	if err != nil {
+		return err
+	}
+	f.s.emitEventSink(f.id, ev)
 	return nil
 }
 
@@ -335,27 +386,42 @@ func (s *Service) emitEventSink(id string, ev feedEvent) {
 
 // EndFeeds tells recording id's open feeds that they are over for code (recording_stopped: the hub ended it, so the
 // bot leaves) and closes them. No audio is taken from them after it.
+// Matched feeds stay in s.feeds until their in-flight acceptFeedAudio finishes and f.stopped is set so concurrent
+// EndFeeds callers (for example stopIfGone racing stopPhoneAudio) also wait before calling CloseLiveTranscription.
 func (s *Service) EndFeeds(id, code string) {
 	s.feedMu.Lock()
 	var feeds []*feedConn
 	for f := range s.feeds {
 		if f.id == id {
+			f.stopping = true
 			feeds = append(feeds, f)
 		}
 	}
 	s.feedMu.Unlock()
 	for _, f := range feeds {
-		_ = f.writeEvent(feedEvent{Type: "error", Code: code, Fatal: true})
-		go func() { _ = f.conn.Close(websocket.StatusNormalClosure, code) }() // waits for the peer's close
+		f.audioMu.Lock()
+		f.mu.Lock()
+		if f.stopped == "" {
+			f.stopped = code
+		}
+		f.ended = true
+		f.mu.Unlock()
+		f.audioMu.Unlock()
+		s.feedMu.Lock()
+		delete(s.feeds, f)
+		s.feedMu.Unlock()
+		if err := f.writeFatalEvent(feedEvent{Type: "error", Code: code, Fatal: true}); err != io.ErrClosedPipe {
+			go func() { _ = f.conn.Close(websocket.StatusNormalClosure, code) }() // waits for the peer's close
+		}
 	}
 }
 
-// hasActiveFeed reports whether id has an open feed connection.
+// hasActiveFeed reports whether id has an open feed connection that is not already stopping.
 func (s *Service) hasActiveFeed(id string) bool {
 	s.feedMu.Lock()
 	defer s.feedMu.Unlock()
 	for f := range s.feeds {
-		if f.id == id {
+		if f.id == id && !f.stopping {
 			return true
 		}
 	}

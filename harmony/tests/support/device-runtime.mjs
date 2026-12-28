@@ -372,8 +372,8 @@ const screenLock = {
 
 const fileIo = {
   OpenMode: {READ_ONLY: 0},
-  openSync(uri) { return {fd: 42, uri}; },
-  closeSync() {}
+  async open(uri) { return {fd: 42, uri}; },
+  async close() {}
 };
 
 const image = {

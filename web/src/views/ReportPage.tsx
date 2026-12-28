@@ -3,13 +3,30 @@
 // authenticated API and renders the full text with the shared Markdown renderer.
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../i18n";
-import { errorText, isAbort } from "../lib/api";
+import { apiBlob, errorText, isAbort } from "../lib/api";
 import { navigate, type Route } from "../lib/router";
 import { MANAGER_HEADER } from "../lib/manager-choice";
-import { apiTaskTwinBlob } from "../lib/task-twin";
+import { isPreHandlerRouteAbsent, type TaskTwinCallOptions } from "../lib/task-twin";
 import { Markdown } from "../ui/Markdown";
 import { Button, Loading } from "../ui/atoms";
 import { Icon } from "../ui/icons";
+
+/**
+ * Blob (raw-bytes) counterpart of lib/task-twin.ts apiTaskTwin for artifact reads such as the card report Markdown. It applies
+ * the identical strict pre-handler-absence rule: a genuine handler refusal or a transport error never replays.
+ */
+async function apiTaskTwinBlob(
+  taskPath: string,
+  legacyPath: string,
+  init: TaskTwinCallOptions = {},
+): Promise<Blob> {
+  try {
+    return await apiBlob(taskPath, init);
+  } catch (error) {
+    if (!isPreHandlerRouteAbsent(error)) throw error;
+    return apiBlob(legacyPath, init);
+  }
+}
 
 type ReportRoute = Extract<Route, { name: "report" }>;
 

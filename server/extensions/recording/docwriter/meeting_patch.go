@@ -120,8 +120,7 @@ func (s *Service) SetPrivate(ctx context.Context, id string, private bool) (bool
 	if err != nil {
 		return false, err
 	}
-	changed := false
-	_, _, err = s.commitMeeting(ctx, did, "", func(rec *rawMeeting) (kbdoc.Commit, bool, error) {
+	_, written, err := s.commitMeeting(ctx, did, "", func(rec *rawMeeting) (kbdoc.Commit, bool, error) {
 		if !rec.hasMeta {
 			return kbdoc.Commit{}, false, ErrNotFound
 		}
@@ -144,13 +143,12 @@ func (s *Service) SetPrivate(ctx context.Context, id string, private bool) (bool
 		if err := bumpMeetingRevs(rec.meeting, partPrivate); err != nil {
 			return kbdoc.Commit{}, false, err
 		}
-		changed = true
 		return rec.meetingCommit(did), true, nil
 	})
 	if err != nil {
 		return false, err
 	}
-	return changed, nil
+	return written, nil
 }
 
 // meetingCommit builds a DocMeeting commit carrying the current meeting CAS token.

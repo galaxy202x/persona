@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 var testCutoff = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
@@ -372,5 +373,13 @@ func TestFreshOwnerTurnToolResultImagesAndMultipartInput(t *testing.T) {
 				t.Fatalf("FreshOwnerTurn = (%q, %v), want (%q, %v)", id, ok, tc.wantID, tc.wantOK)
 			}
 		})
+	}
+}
+
+// Why an action was refused starts no turn: the input that a turn belongs to is the one before it.
+func TestLatestTurnStartPassesARefusal(t *testing.T) {
+	refused := proto.Item{ID: "refused", Seq: 3, Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice, TS: testCutoff.Add(2 * time.Second)}
+	if got := latestTurnStart([]proto.Item{deliveryItem(), humanItem("human", "Go on."), refused}); got != 1 {
+		t.Fatalf("the turn starts at %d", got)
 	}
 }

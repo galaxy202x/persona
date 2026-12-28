@@ -130,6 +130,7 @@ import {
   mapUiResponse,
 } from '../lib/rpc/index.js'
 import { createSessionStore, SESSION_FIELDS, readFirstNonEmptyLineBounded } from '../lib/rpc/store.js'
+import { createBridgeIpcServer } from '../lib/rpc/ipc-server.js'
 import { isCleanSwitchRejection } from '../lib/rpc/driver.js'
 import { readSessionView, clearViewCache } from '../lib/rpc/projection.js'
 import {
@@ -367,10 +368,10 @@ async function harness(t, opts = {}) {
       clients.push(client)
       return client
     },
-    createBridgeIpcServer: ({ handlers }) => {
+    createBridgeIpcServer: opts.createBridgeIpcServer || (({ handlers }) => {
       Object.assign(bridgeHandlers, handlers)
       return bridge
-    },
+    }),
     ...(opts.createWorkerPool ? { createWorkerPool: opts.createWorkerPool } : {}),
     ...(opts.createLlmProxy ? { createLlmProxy: opts.createLlmProxy } : {}),
     ...(opts.fetchTools === false
@@ -6882,4 +6883,161 @@ test('llm-proxy preserves upstream baseUrl query params, rejects bad provider en
   assert.equal(r1.headers.get('te'), null)
   assert.equal(r1.headers.get('trailer'), null)
   assert.equal(r1.headers.get('x-hop-custom'), null)
+})
+
+test('concurrent session starts wait for LLM proxy and bridge IPC startup and recover from transient failures', async (t) => {
+  const providerConfig = {
+    $schema: 'models',
+    providers: {
+      acme: {
+        baseUrl: 'http://127.0.0.1:18080/v1',
+        apiKey: '$ACME_API_KEY',
+        models: [{ id: 'alpha' }],
+      },
+    },
+  }
+
+  // Case 1: Two concurrent session.start calls race initial proxy + bridge startup.
+  {
+    const proxyGate = deferredGate()
+    const bridgeGate = deferredGate()
+    let proxyStartCalls = 0
+    let bridgeStartCalls = 0
+    let bridgeReady = false
+    const seenBridgeReadyAtSpawn = []
+
+    const h = await harness(t, {
+      config: { providerConfig },
+      createLlmProxy: (opts) => {
+        const inner = createLlmProxy(opts)
+        return {
+          ...inner,
+          get port() { return inner.port },
+          baseUrlFor: (pid) => inner.baseUrlFor(pid),
+          issueKey: (...args) => inner.issueKey(...args),
+          revokeKey: (...args) => inner.revokeKey(...args),
+          close: () => inner.close(),
+          async start() {
+            proxyStartCalls += 1
+            await proxyGate.promise
+            return inner.start()
+          },
+        }
+      },
+      createBridgeIpcServer: ({ socketDir }) => ({
+        socketPath: join(socketDir, 'bridge.sock'),
+        async start() {
+          bridgeStartCalls += 1
+          await bridgeGate.promise
+          bridgeReady = true
+          return this.socketPath
+        },
+        async close() {},
+        issueToken(sid) {
+          seenBridgeReadyAtSpawn.push(bridgeReady)
+          return `tok-${sid}`
+        },
+        revokeToken() {},
+      }),
+    })
+
+    const p1 = startSession(h, { session_id: 'conc-1' })
+    const p2 = startSession(h, { session_id: 'conc-2' })
+    await new Promise((r) => setTimeout(r, 20))
+    bridgeGate.resolve()
+    proxyGate.resolve()
+    const [s1, s2] = await Promise.all([p1, p2])
+    assert.equal(s1.session_id, 'conc-1')
+    assert.equal(s2.session_id, 'conc-2')
+    assert.equal(proxyStartCalls, 1)
+    assert.equal(bridgeStartCalls, 1)
+    assert.deepEqual(seenBridgeReadyAtSpawn, [true, true], 'bridge must be started before issuing tokens to either caller')
+  }
+
+  // Case 2: Transient llmProxy.start() failure does not wedge subsequent session.start calls.
+  {
+    let proxyAttempts = 0
+    let closedFailed = 0
+    const h = await harness(t, {
+      config: { providerConfig },
+      createLlmProxy: (opts) => {
+        proxyAttempts += 1
+        const attempt = proxyAttempts
+        const inner = createLlmProxy(opts)
+        return {
+          ...inner,
+          get port() { return inner.port },
+          baseUrlFor: (pid) => inner.baseUrlFor(pid),
+          issueKey: (...args) => inner.issueKey(...args),
+          revokeKey: (...args) => inner.revokeKey(...args),
+          async start() {
+            if (attempt === 1) throw new Error('transient bind failure')
+            return inner.start()
+          },
+          async close() {
+            if (attempt === 1) closedFailed += 1
+            return inner.close()
+          },
+        }
+      },
+    })
+
+    await assert.rejects(startSession(h, { session_id: 'proxy-retry-1' }), /transient bind failure/)
+    assert.equal(closedFailed, 1)
+    const recovered = await startSession(h, { session_id: 'proxy-retry-2' })
+    assert.equal(recovered.session_id, 'proxy-retry-2')
+    assert.equal(proxyAttempts, 2)
+  }
+
+  // Case 3: Transient bridgeServer.start() failure does not wedge subsequent session.start calls.
+  {
+    let bridgeAttempts = 0
+    let closedFailed = 0
+    const h = await harness(t, {
+      config: { providerConfig },
+      createBridgeIpcServer: ({ socketDir }) => {
+        bridgeAttempts += 1
+        const attempt = bridgeAttempts
+        return {
+          socketPath: join(socketDir, 'bridge.sock'),
+          async start() {
+            if (attempt === 1) throw new Error('transient ipc failure')
+            return this.socketPath
+          },
+          async close() {
+            if (attempt === 1) closedFailed += 1
+          },
+          issueToken(sid) { return `tok-${sid}` },
+          revokeToken() {},
+        }
+      },
+    })
+
+    await assert.rejects(startSession(h, { session_id: 'bridge-retry-1' }), /transient ipc failure/)
+    assert.equal(closedFailed, 1)
+    const recovered = await startSession(h, { session_id: 'bridge-retry-2' })
+    assert.equal(recovered.session_id, 'bridge-retry-2')
+    assert.equal(bridgeAttempts, 2)
+  }
+})
+
+test('concurrent createLlmProxy.start() and createBridgeIpcServer.start() wait until bound and secured', async (t) => {
+  const proxy = createLlmProxy({ resolveUpstream: async () => null })
+  t.after(() => proxy.close())
+  const [a, b] = await Promise.all([proxy.start(), proxy.start()])
+  assert.ok(a.port > 0, 'first start must return bound port')
+  assert.equal(b.port, a.port, 'concurrent start must not resolve with port 0')
+  assert.equal(b.address, a.address)
+
+  const dir = freshDir(t, 'ipc-conc-')
+  const ipc = createBridgeIpcServer({ socketDir: dir, handlers: {} })
+  t.after(() => ipc.close())
+  const [p1, p2] = await Promise.all([
+    ipc.start().then((sock) => ({ sock, exists: existsSync(sock), mode: statSync(sock).mode & 0o777 })),
+    ipc.start().then((sock) => ({ sock, exists: existsSync(sock), mode: statSync(sock).mode & 0o777 })),
+  ])
+  assert.equal(p1.exists, true)
+  assert.equal(p2.exists, true)
+  assert.equal(p1.mode, 0o600)
+  assert.equal(p2.mode, 0o600)
 })

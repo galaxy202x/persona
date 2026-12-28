@@ -80,14 +80,17 @@ describe("a model error's fix", () => {
     expect(html).not.toContain("修复");
   });
 
-  it("recognizes safeguards as requiring action and offers editing only on a supported agent chat", () => {
-    const text = "API Error: Opus 5.5's safeguards flagged this message. Details: [frontier_llm]";
+  it.each([
+    "API Error: Opus 5.5's safeguards flagged this message. Details: [frontier_llm]",
+    "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry.",
+  ])("recognizes safeguards as requiring action and offers editing only on a supported agent chat: %s", (text) => {
     const info = parseAPIError(text)!;
     expect(info.code).toBe("safeguards");
     expect(info.transient).toBe(false);
     const html = banner(text, false, { onEditLastMessage: () => {} });
     expect(html).toContain("编辑上一条消息");
     expect(html).toContain("模型的安全检查拦截了这条消息");
+    expect(html).not.toContain("参数或上下文存在异常");
     expect(html).not.toContain(">重试</button>");
     expect(banner(text, false)).not.toContain("编辑上一条消息");
     expect(banner(text, true, { onEditLastMessage: () => {} })).not.toContain("编辑上一条消息");

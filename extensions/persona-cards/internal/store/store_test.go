@@ -3,6 +3,8 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -24,7 +26,7 @@ func TestSaveAndLoad(t *testing.T) {
 		t.Fatalf("got %v %v", got, err)
 	}
 	info, err := os.Stat(filepath.Join(s.Dir(), "cards", "to_owner.json"))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("file mode: %v %v", info, err)
 	}
 	entries, _ := os.ReadDir(filepath.Join(s.Dir(), "cards"))
@@ -151,5 +153,72 @@ func TestSaveCleansTempFileWhenRenameFails(t *testing.T) {
 		if e.Name() != "blocked.json" {
 			t.Fatalf("stray temp file left behind after failed rename: %s", e.Name())
 		}
+	}
+}
+
+func TestErrorsDoNotLeakDataDirectoryPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private-data-dir")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(dir, "cards", "blocked.json")
+	if err := os.MkdirAll(filepath.Join(blocked, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save("cards/blocked.json", struct{ A int }{A: 1}); err == nil {
+		t.Fatal("expected Save to fail on a non-empty directory target")
+	} else if strings.Contains(err.Error(), dir) {
+		t.Fatalf("Save error leaked the data directory path: %v", err)
+	}
+	var v struct{}
+	if err := s.Load("cards/blocked.json", &v); err == nil {
+		t.Fatal("expected Load to fail on a directory target")
+	} else if strings.Contains(err.Error(), dir) {
+		t.Fatalf("Load error leaked the data directory path: %v", err)
+	}
+	if err := s.Remove("cards/blocked.json"); err == nil {
+		t.Fatal("expected Remove to fail on a non-empty directory target")
+	} else if strings.Contains(err.Error(), dir) {
+		t.Fatalf("Remove error leaked the data directory path: %v", err)
+	}
+}
+
+func TestLoadRefusesOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "cards", "huge.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(p, maxFileBytes+1); err != nil {
+		t.Skipf("sparse truncate unsupported: %v", err)
+	}
+	var v struct{}
+	err = s.Load("cards/huge.json", &v)
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("Load of oversized file = %v, want a too-large error", err)
+	}
+	if strings.Contains(err.Error(), dir) {
+		t.Fatalf("oversized file error leaked the data directory: %v", err)
+	}
+}
+
+func TestOpenErrorDoesNotLeakPath(t *testing.T) {
+	base := t.TempDir()
+	blocker := filepath.Join(base, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(filepath.Join(blocker, "data")); err == nil {
+		t.Fatal("expected Open to fail when the parent is a file")
+	} else if strings.Contains(err.Error(), base) {
+		t.Fatalf("Open error leaked the path: %v", err)
 	}
 }

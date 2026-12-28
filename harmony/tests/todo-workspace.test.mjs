@@ -347,6 +347,7 @@ test('Personal detail cold-reads the item and applies edits, completion, marks a
   workspace.setNotesDraft('Pick a time');
   assert.equal(await workspace.save(), true);
   assert.equal(workspace.selected.notes, 'Pick a time');
+  assert.deepEqual(state.calls.at(-1).body, { notes: 'Pick a time' });
   assert.equal(await workspace.setDone(workspace.selected, true), true);
   assert.equal(workspace.selected.isDone(), true);
   assert.equal(await workspace.setDone(workspace.selected, false), true);
@@ -359,7 +360,8 @@ test('Personal detail cold-reads the item and applies edits, completion, marks a
   assert.equal(workspace.selected.data().restored_at, item.updated_at);
   assert.equal(await workspace.remove(workspace.selected), true);
   assert.deepEqual(state.calls.map(call => [call.method, call.path]), [
-    ['GET', path], ['PATCH', path], ['PATCH', path], ['PATCH', path],
+    ['GET', path], ['GET', path], ['PATCH', path],
+    ['GET', path], ['PATCH', path], ['GET', path], ['PATCH', path],
     ['PUT', path + '/someday'], ['DELETE', path + '/someday'], ['PUT', path + '/restored'], ['DELETE', path]
   ]);
   assert.ok(state.calls.every(call => call.headers?.['X-Persona-Manager'] === 'work'));
@@ -1124,13 +1126,13 @@ test('TodoWorkspace debounces rapid draft edits by 350ms and flushes immediately
   // Switching to another todo flushes the previous todo draft immediately.
   await workspace.openRow(workspace.items[1]);
   await workspace.draftWrites;
-  assert.deepEqual(JSON.parse(state.views.get(draftKey1)), { title: 'Typing 12', notes: 'Note A' });
+  assert.deepEqual(JSON.parse(state.views.get(draftKey1)), { title: 'Typing 12', notes: 'Note A', base: { title: 'Todo t1', notes: '' } });
 
   workspace.setTitleDraft('Second draft');
   assert.equal(state.views.has(draftKey2), false);
   workspace.hide();
   await workspace.draftWrites;
-  assert.deepEqual(JSON.parse(state.views.get(draftKey2)), { title: 'Second draft', notes: '' });
+  assert.deepEqual(JSON.parse(state.views.get(draftKey2)), { title: 'Second draft', notes: '', base: { title: 'Todo t2', notes: '' } });
   workspace.close();
 });
 
@@ -1172,7 +1174,7 @@ test('rapid A -> B -> A Todo switching awaits draft flush before loadView, and p
   harness.state.profile = { id: 'profile-2', manager: 'other' };
   harness.state.scope = 'hub:other';
   await flushing;
-  assert.deepEqual(JSON.parse(harness.state.views.get(oldScopeKey)), { title: 'Old hub pending draft', notes: '' });
+  assert.deepEqual(JSON.parse(harness.state.views.get(oldScopeKey)), { title: 'Old hub pending draft', notes: '', base: { title: 'Todo t1', notes: '' } });
   workspace.close();
 });
 
@@ -1702,4 +1704,868 @@ test('loadDirections filters out taskless pinned chats while keeping secretary a
   });
   await workspace.loadDirections();
   assert.deepEqual(workspace.directions.map(d => d.id), ['main', 'pin-active', 'pin-counted']);
+});
+
+test('closing the list-mode editor before or after remote deletion does not leave a persistent todo_gone loop on empty refresh', async () => {
+  const item = todo('t1', { title: 'Last task' });
+  const { workspace, state } = await opened({ todos: [item] });
+  workspace.beginEdit(workspace.items[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(workspace.selected.id, 't1');
+  assert.equal(workspace.editorOpen, true);
+
+  // Close editor, delete remotely, then refresh: list refresh succeeds empty without sticky todo_gone.
+  workspace.closeEditor();
+  state.todos = [];
+  await workspace.refresh();
+  assert.equal(workspace.items.length, 0);
+  assert.equal(workspace.targetGone, false);
+  assert.equal(workspace.error, '');
+
+  // Also cover remote deletion while the list-mode editor is open, followed by closing the editor.
+  state.todos = [item];
+  await workspace.refresh();
+  workspace.beginEdit(workspace.items[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  state.todos = [];
+  await workspace.refresh();
+  assert.equal(workspace.targetGone, true);
+  assert.equal(workspace.error, 'todo_gone');
+  workspace.closeEditor();
+  assert.equal(workspace.targetGone, false);
+  assert.equal(workspace.error, '');
+  workspace.close();
+});
+
+// A personal item has optional title and notes PATCH keys. The GET and PATCH snapshots are deliberately independent.
+async function sharedPersonalItem(extra = {}) {
+  const live = personalTodo('todo_shared', { title: 'Initial', notes: 'Previous notes', ...extra });
+  const detail = personalItemsPath + '/' + live.id;
+  const api = { live, failure: false };
+  const harness = await opened({
+    managers: [coreManager], features: personalFeatures,
+    request({ path, method, body }) {
+      if (path === personalItemsPath && method === 'GET') return { items: [structuredClone(live)] };
+      if (path !== detail) throw new Error('Unexpected route ' + path);
+      if (method === 'GET' && api.failure) throw new HttpFailure(503, 'unavailable');
+      if (method === 'PATCH') {
+        if (Object.hasOwn(body, 'due_at') || Object.hasOwn(body, 'due_date')) {
+          delete live.due_at;
+          delete live.due_date;
+        }
+        Object.assign(live, body);
+        delete live.expected_version;
+        if (live.due_at === null) delete live.due_at;
+      }
+      return { item: structuredClone(live) };
+    }
+  });
+  return { ...harness, api, changes: () => harness.state.calls.filter(c => c.method === 'PATCH').map(c => c.body) };
+}
+
+test('B11: saving a title after a list refresh omits notes changed on another device', async () => {
+  const { workspace, api, changes } = await sharedPersonalItem();
+  await workspace.openRow(workspace.items[0]);
+  workspace.setTitleDraft('  Local title  ');
+  api.live.notes = 'Written on desktop';
+  await workspace.refresh();
+  assert.equal(workspace.selected.notes, 'Written on desktop');
+  assert.equal(await workspace.save(), true);
+  assert.deepEqual(changes(), [{ title: 'Local title' }]);
+  assert.equal(api.live.notes, 'Written on desktop');
+});
+
+test('B11: clearing notes only survives draft restore without sending a stale title', async () => {
+  const { workspace, api, changes } = await sharedPersonalItem();
+  await workspace.openRow(workspace.items[0]);
+  workspace.setNotesDraft('');
+  await workspace.flushSelectedDraft();
+  api.live.title = 'Desktop owns this title';
+  await workspace.openRow(workspace.items[0]);
+  assert.equal(await workspace.save(), true);
+  assert.deepEqual(changes(), [{ notes: '' }]);
+  assert.equal(api.live.title, 'Desktop owns this title');
+});
+
+test('B11: a conflicting edit without a push preserves the draft across close and reopen', async () => {
+  const { workspace, api, changes } = await sharedPersonalItem();
+  await workspace.openRow(workspace.items[0]);
+  workspace.editorOpen = true;
+  workspace.setTitleDraft('Local title');
+  api.live.title = 'Remote title';
+  assert.equal(await workspace.save(), false);
+  assert.equal(workspace.error, 'request_updated');
+  assert.equal(workspace.editorOpen, true);
+  assert.equal(workspace.titleDraft, 'Local title');
+  await workspace.flushSelectedDraft();
+  await workspace.openRow(workspace.items[0]);
+  assert.equal(workspace.titleDraft, 'Local title');
+  assert.equal(await workspace.save(), false);
+  assert.deepEqual(changes(), []);
+  assert.equal(api.live.title, 'Remote title');
+});
+
+test('B11: failure to read the personal item never opens a writable stale editor', async () => {
+  const { workspace, api, changes } = await sharedPersonalItem();
+  api.failure = true;
+  workspace.beginEdit(workspace.items[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(workspace.draftReady, false);
+  assert.equal(workspace.editorOpen, false);
+  assert.equal(await workspace.save(), false);
+  assert.deepEqual(changes(), []);
+});
+
+test('B11: an unchanged edit and a change already committed elsewhere do not emit redundant patches', async () => {
+  const { workspace, api, changes } = await sharedPersonalItem();
+  await workspace.openRow(workspace.items[0]);
+  workspace.setTitleDraft('Changed temporarily');
+  workspace.setTitleDraft('Initial');
+  await workspace.save();
+  await workspace.openRow(workspace.items[0]);
+  workspace.setNotesDraft('Same result');
+  api.live.notes = 'Same result';
+  assert.equal(await workspace.save(), true);
+  assert.deepEqual(changes(), []);
+});
+
+// Execute both page handlers and the real workspace. Replace the native toast and haptics only.
+async function batchDueEditor(workspace, model, due) {
+  const page = readFileSync(new URL('../entry/src/main/ets/components/TodoWorkspacePage.ets', import.meta.url), 'utf8');
+  const start = page.indexOf('  private todoMatchesDueTarget(');
+  const end = page.indexOf('  private async runTodoBatchReschedule(', start);
+  assert.ok(start >= 0 && end > start);
+  const batch = await import('../entry/src/main/ets/core/BatchSelection.ts');
+  let undo;
+  const noop = () => {};
+  const deps = {
+    TodoWorkspace, ...batch, Haptics: { success: noop, warning: noop, selection: noop },
+    tr: key => key, trError: key => key, formatCount: noop,
+    toastCenter: { success: (_message, _label, action) => { undo = action; }, error: noop }
+  };
+  const Handler = new Function(...Object.keys(deps),
+    'return ' + stripTypeScriptTypes('class DuePage {' + page.slice(start, end) + '}'))(...Object.values(deps));
+  const host = Object.assign(new Handler(), { model, workspace, pageAvailable: true, visible: true, batchBusy: false });
+  await host.applyTodoBatchDueTargets(workspace.items, () => due, !!due.clear);
+  assert.equal(typeof undo, 'function');
+  return async () => {
+    undo();
+    for (let turn = 0; host.batchBusy && turn < 8; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.batchBusy, false);
+  };
+}
+
+test('B12: batch undo cannot clear a later due date after another client edits the item', async () => {
+  const { workspace, client, api, changes } = await sharedPersonalItem();
+  const undo = await batchDueEditor(workspace, client, { day: '2027-01-10', at: '', clear: false });
+  api.live.due_date = '2027-01-20';
+  await workspace.refresh();
+  await undo();
+  assert.deepEqual(changes(), [{ due_date: '2027-01-10' }]);
+  assert.equal(api.live.due_date, '2027-01-20');
+});
+
+test('B12: retaining a toast across a repository rebind never undoes on a different owner', async () => {
+  const { workspace, state, client, changes } = await sharedPersonalItem();
+  const undo = await batchDueEditor(workspace, client, { day: '2027-01-10', at: '', clear: false });
+  state.repo = { ...state.repo };
+  await workspace.refresh();
+  await undo();
+  assert.deepEqual(changes(), [{ due_date: '2027-01-10' }]);
+});
+
+test('B12: unchanged applied date survives row replacement and undo restores the exact previous timestamp', async () => {
+  const at = '2027-01-01T04:20:00Z';
+  const { workspace, client, api, changes } = await sharedPersonalItem({ due_at: at });
+  const undo = await batchDueEditor(workspace, client, { day: '', at: '', clear: true });
+  await workspace.refresh();
+  await undo();
+  assert.equal(api.live.due_at, at);
+  assert.deepEqual(changes(), [{ due_at: null }, { due_at: at }]);
+});
+
+
+test('B11: the item version, including zero, protects PATCH and a write conflict preserves the draft', async () => {
+  const { writeResultUnknown } = await import('../entry/src/main/ets/core/TransportPolicy.ts');
+  for (const version of [0, 17]) {
+    const { workspace, state, changes } = await sharedPersonalItem({ state_revision: version });
+    await workspace.openRow(workspace.items[0]);
+    workspace.editorOpen = true;
+    workspace.setNotesDraft('Keep these edits');
+    const request = state.request;
+    state.request = call => {
+      if (call.method === 'PATCH') {
+        const raw = version === 0 ? 'Conflict\n' : '{"code":"conflict"}';
+        throw new HttpFailure(409, version === 0 ? 'http_error' : 'conflict', writeResultUnknown(409, raw));
+      }
+      return request(call);
+    };
+    assert.equal(await workspace.save(), false);
+    assert.equal(workspace.error, 'request_updated');
+    assert.deepEqual(changes(), [{ notes: 'Keep these edits', expected_version: version }]);
+    assert.equal(workspace.notesDraft, 'Keep these edits');
+    assert.equal(workspace.editorOpen, true);
+    await workspace.flushSelectedDraft();
+    await workspace.openRow(workspace.items[0]);
+    assert.equal(workspace.notesDraft, 'Keep these edits');
+  }
+});
+
+test('B11: never downgrade an invalid advertised revision into an unconditional write', async () => {
+  for (const version of [null, '4', -1, 2.3, Number.MAX_SAFE_INTEGER + 1]) {
+    const { workspace, changes } = await sharedPersonalItem({ state_revision: version });
+    await workspace.openRow(workspace.items[0]);
+    workspace.setTitleDraft('Local edit');
+    assert.equal(await workspace.save(), false);
+    assert.deepEqual(changes(), []);
+  }
+});
+
+test('B12: restoring a date uses the freshly checked revision and never retries a conflict', async () => {
+  const { workspace, state, client, api, changes } = await sharedPersonalItem({ state_revision: 0 });
+  const undo = await batchDueEditor(workspace, client, { day: '2027-01-10', at: '', clear: false });
+  const request = state.request;
+  api.live.state_revision = 2;
+  state.request = call => {
+    if (call.method === 'PATCH') throw new HttpFailure(409, 'conflict');
+    return request(call);
+  };
+  await undo();
+  assert.deepEqual(changes(), [{ due_date: '2027-01-10', expected_version: 0 }, { due_at: null, expected_version: 2 }]);
+  assert.equal(api.live.due_date, '2027-01-10');
+});
+
+
+test('B11: stale conflict buttons cannot act after typing, and resolving either choice keeps disjoint edits', async () => {
+  for (const keep of [true, false]) {
+    const { workspace, api, changes } = await sharedPersonalItem({ state_revision: 4 });
+    await workspace.openRow(workspace.items[0]);
+    workspace.editorOpen = true;
+    workspace.setTitleDraft('Local title');
+    workspace.setNotesDraft('Local notes');
+    api.live.title = 'Remote title';
+    api.live.state_revision = 5;
+    assert.equal(await workspace.save(), false);
+    const stale = workspace.editConflict;
+    assert.ok(stale?.titleConflict);
+    assert.equal(stale.notesConflict, false);
+    workspace.setTitleDraft('Edited again');
+    assert.equal(workspace.resolveEditConflict(stale, keep), false);
+    assert.equal(await workspace.save(), false);
+    const current = workspace.editConflict;
+    assert.equal(workspace.resolveEditConflict(current, keep), true);
+    assert.deepEqual(changes(), []);
+    assert.equal(await workspace.save(), true);
+    assert.deepEqual(changes(), [{ ...(keep ? { title: 'Edited again' } : {}), notes: 'Local notes', expected_version: 5 }]);
+    assert.equal(api.live.title, keep ? 'Edited again' : 'Remote title');
+  }
+});
+
+test('B11: a newer edit during PATCH uses the acknowledged baseline on the next save', async () => {
+  const { workspace, state, api, changes } = await sharedPersonalItem({ state_revision: 1 });
+  await workspace.openRow(workspace.items[0]);
+  workspace.editorOpen = true;
+  workspace.setTitleDraft('First save');
+  const started = deferred(), release = deferred(), request = state.request;
+  state.request = async call => {
+    if (call.method === 'PATCH') {
+      started.resolve();
+      await release.promise;
+      api.live.state_revision++;
+      api.live.notes = 'Current notes';
+    }
+    return request(call);
+  };
+  const saving = workspace.save();
+  await started.promise;
+  workspace.setTitleDraft('Newer draft');
+  await workspace.flushSelectedDraft();
+  release.resolve();
+  assert.equal(await saving, true);
+  assert.equal(workspace.titleDraft, 'Newer draft');
+  assert.equal(workspace.notesDraft, 'Current notes');
+  assert.equal(workspace.editorOpen, true);
+  state.request = request;
+  await workspace.openRow(workspace.items[0]);
+  assert.equal(await workspace.save(), true);
+  assert.deepEqual(changes(), [{ title: 'First save', expected_version: 1 }, { title: 'Newer draft', expected_version: 2 }]);
+});
+
+test('B11: when the save check is delayed, a new edit or editor close cannot submit an old value', async () => {
+  for (const action of ['type', 'close']) {
+    const { workspace, state, changes } = await sharedPersonalItem({ state_revision: 1 });
+    await workspace.openRow(workspace.items[0]);
+    workspace.editorOpen = true;
+    workspace.setTitleDraft('Pending');
+    const started = deferred(), release = deferred(), request = state.request;
+    state.request = async call => {
+      if (call.method === 'GET' && call.path.endsWith('todo_shared')) {
+        started.resolve();
+        await release.promise;
+      }
+      return request(call);
+    };
+    const saving = workspace.save();
+    await Promise.race([started.promise, saving]);
+    assert.equal(workspace.checkingEdit, true);
+    assert.equal(await workspace.save(), false);
+    if (action === 'type') workspace.setNotesDraft('Additional notes');
+    else workspace.closeEditor();
+    release.resolve();
+    assert.equal(await saving, false);
+    assert.deepEqual(changes(), []);
+    assert.equal(workspace.checkingEdit, false);
+  }
+});
+
+// Run the actual page callbacks and task model. Only I/O, rendering and the clock are synthetic.
+async function todoMutationPage(t, count = 4) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2027, 0, 5, 8) });
+  const rows = Array.from({ length: count }, (_, i) => personalTodo('todo_' + i, { state_revision: 0 }));
+  const live = new Map(rows.map(row => [row.id, row]));
+  const rejected = new Set();
+  const { workspace, state, client } = await opened({
+    managers: [coreManager], features: personalFeatures,
+    request({ path, method, body }) {
+      if (method === 'GET' && path === personalItemsPath) return { items: structuredClone([...live.values()]) };
+      // The personal calendar omits undated items even though they remain on the server.
+      if (method === 'GET' && path.includes('/calendar?')) return { entries: [], time_zone: 'UTC' };
+      const id = path.split('/').at(-1);
+      if (path !== personalItemsPath + '/' + id) throw new Error('Unexpected route ' + path);
+      const row = live.get(id);
+      if (!row) throw new HttpFailure(404, 'item_not_found');
+      if (method !== 'GET' && rejected.has(id)) throw new HttpFailure(409, 'conflict');
+      if (method === 'DELETE') { live.delete(id); return {}; }
+      if (method === 'PATCH') {
+        if (Object.hasOwn(body, 'expected_version') && body.expected_version !== row.state_revision) {
+          throw new HttpFailure(409, 'conflict');
+        }
+        if (body.done) row.done_at = new Date().toISOString();
+        else if (body.done === false) delete row.done_at;
+        row.state_revision++;
+      }
+      return { item: structuredClone(row) };
+    }
+  });
+  const source = readFileSync(new URL('../entry/src/main/ets/components/TodoWorkspacePage.ets', import.meta.url), 'utf8');
+  const handlers = (from, until) => {
+    const start = source.indexOf('  private ' + from + '(');
+    const end = source.indexOf('  private ' + until + '(', start);
+    assert.ok(start >= 0 && end > start);
+    return source.slice(start, end);
+  };
+  const batch = await import('../entry/src/main/ets/core/BatchSelection.ts');
+  const { ToastCenter } = await import('../entry/src/main/ets/models/ToastCenter.ets');
+  const { formatCount } = await import('../entry/src/main/ets/core/LocalePluralize.ts');
+  const toastCenter = new ToastCenter();
+  const noop = () => {};
+  const deps = {
+    TodoWorkspace, ...batch, Haptics: { success: noop, warning: noop, selection: noop }, toastCenter, formatCount,
+    tr: key => key, trError: key => key
+  };
+  const pageLogic = handlers('dismissBatchDeleteToast', 'reconcileDueBoundaryTimer') +
+    handlers('selectedTodoItems', 'async applyTodoBatchDueTargets') +
+    handlers('stageTodoBatchDelete', 'handleTodoBatchAction');
+  const Page = new Function(...Object.keys(deps),
+    'return ' + stripTypeScriptTypes('class BatchPage {' + pageLogic + '}'))(...Object.values(deps));
+  const page = Object.assign(new Page(), {
+    workspace, model: client, visible: true, pageAvailable: true, batchBusy: false,
+    batchSelection: batch.selectAllBatchItems([...live.keys()]), batchDeleteTimer: -1,
+    batchDeletePendingItems: [], batchDeleteToastId: 0,
+    visibleLeadTodos: () => workspace.items, completionShown: item => item.isDone()
+  });
+  const stage = (items = workspace.items) => page.stageTodoBatchDelete(items, client.connectionGeneration(), client.scope());
+  const leave = () => {
+    page.pageAvailable = false;
+    page.flushPendingBatchDeletesOnDisappear();
+    workspace.close();
+  };
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const writes = method => state.calls.filter(c => c.method === method).map(c => c.path.split('/').at(-1));
+  return { page, workspace, state, client, live, rejected, toastCenter, stage, leave, advance, writes };
+}
+
+test('B39 Todo batch completion survives fresh row instances and refreshes the collection once', async t => {
+  const { page, live, writes, state, advance } = await todoMutationPage(t);
+  const expected = [...live.keys()];
+  await page.runTodoBatchDone(true);
+  await advance(0);
+  assert.deepEqual(writes('PATCH'), expected, 'every selected task reaches the server exactly once');
+  assert.equal([...live.values()].every(item => !!item.done_at), true);
+  assert.equal(state.calls.filter(c => c.method === 'GET' && c.path === personalItemsPath).length, 2);
+  assert.equal(page.batchSelection.active, false);
+});
+
+test('B39 Todo partial completion preserves failed IDs for review and reports the partial outcome', async t => {
+  const { page, live, rejected, toastCenter, advance } = await todoMutationPage(t);
+  rejected.add('todo_1');
+  await page.runTodoBatchDone(true);
+  await advance(0);
+  assert.deepEqual([...live.values()].filter(row => !row.done_at).map(row => row.id), ['todo_1']);
+  assert.deepEqual(page.batchSelection.selectedIds, ['todo_1']);
+  assert.equal(toastCenter.current?.kind, 'error');
+});
+
+test('B39 Todo calendar projection never counts absent rows as acknowledged DELETEs', async t => {
+  const { workspace, live, writes, stage, advance } = await todoMutationPage(t);
+  const expected = [...live.keys()];
+  stage();
+  workspace.setViewMode('calendar');
+  await advance(0);
+  assert.equal(workspace.items.length, 0);
+  assert.equal(live.size, 4);
+  await advance(5200);
+  assert.deepEqual(writes('DELETE'), expected, 'the confirmed IDs survive a change of list projection');
+  assert.equal(live.size, 0);
+  workspace.setViewMode('list');
+  await advance(0);
+  assert.equal(workspace.items.length, 0);
+});
+
+test('B39 Todo delayed delete keeps Undo available across page teardown', async t => {
+  const { writes, stage, advance, toastCenter, leave, live } = await todoMutationPage(t);
+  stage();
+  await advance(1000);
+  leave();
+  await advance(1000);
+  assert.deepEqual(writes('DELETE'), [], 'teardown cannot shorten the user undo window');
+  assert.equal(typeof toastCenter.current?.onAction, 'function');
+  toastCenter.current.onAction();
+  await advance(5200);
+  assert.deepEqual(writes('DELETE'), []);
+  assert.equal(live.size, 4);
+});
+
+test('B39 Todo committed delete outlives its page but respects the original deadline and owner', async t => {
+  const { writes, stage, advance, leave, live } = await todoMutationPage(t);
+  const expected = [...live.keys()];
+  stage();
+  await advance(2000);
+  leave();
+  await advance(3199);
+  assert.deepEqual(writes('DELETE'), []);
+  await advance(1);
+  assert.deepEqual(writes('DELETE'), expected);
+  assert.equal(live.size, 0);
+});
+
+test('B39 Todo stale delayed delete never crosses an owner change', async t => {
+  const { writes, stage, advance, state, live } = await todoMutationPage(t);
+  stage();
+  state.generation++;
+  await advance(5300);
+  assert.deepEqual(writes('DELETE'), []);
+  assert.equal(live.size, 4);
+});
+
+test('B39 Todo second batch cannot commit the first before the minimum Undo interval', async t => {
+  const { writes, stage, advance, workspace } = await todoMutationPage(t);
+  stage(workspace.items.slice(0, 2));
+  await advance(1000);
+  stage(workspace.items.slice(2));
+  await advance(4199);
+  assert.deepEqual(writes('DELETE'), []);
+  await advance(1);
+  assert.deepEqual(writes('DELETE'), ['todo_0', 'todo_1']);
+  await advance(1000);
+  assert.deepEqual(writes('DELETE'), ['todo_0', 'todo_1', 'todo_2', 'todo_3']);
+});
+
+
+for (const transition of ['new editor', 'another task', 'reconnect']) {
+  test('B48 Todo releases a stale save after ' + transition + ' and allows the next write', async t => {
+    const { workspace, state, writes } = await todoMutationPage(t, 2);
+    const request = state.request, started = deferred(), released = deferred();
+    state.request = async call => {
+      if (call.method === 'PATCH') { started.resolve(); await released.promise; }
+      return request(call);
+    };
+    const first = workspace.setDone(workspace.items[0], true, true);
+    await started.promise;
+    assert.equal(workspace.saving, true);
+    if (transition === 'new editor') workspace.startCreate();
+    if (transition === 'another task') await workspace.openRow(workspace.items[1]);
+    if (transition === 'reconnect') { state.generation++; await workspace.refresh(); }
+    released.resolve();
+    await first;
+    assert.equal(workspace.saving, false, 'discarding a stale result must still release its busy state');
+    assert.notEqual(workspace.writeState, 'sending');
+    assert.equal(await workspace.setDone(workspace.items[1], true, true), true);
+    assert.deepEqual(writes('PATCH'), ['todo_0', 'todo_1']);
+  });
+}
+
+test('B48 Todo obsolete finally cannot unlock a successor on the reopened workspace', async t => {
+  const { workspace, state, client, writes } = await todoMutationPage(t, 2);
+  const request = state.request;
+  const started = [deferred(), deferred()], release = [deferred(), deferred()];
+  state.request = async call => {
+    if (call.method === 'PATCH') {
+      const i = call.path.endsWith('todo_0') ? 0 : 1;
+      started[i].resolve();
+      await release[i].promise;
+    }
+    return request(call);
+  };
+  const first = workspace.setDone(workspace.items[0], true, true);
+  await started[0].promise;
+  workspace.close();
+  await workspace.open(client);
+  const second = workspace.setDone(workspace.items[1], true, true);
+  await started[1].promise;
+  release[0].resolve();
+  await first;
+  assert.equal(workspace.saving, true);
+  assert.equal(workspace.writeState, 'sending');
+  release[1].resolve();
+  assert.equal(await second, true);
+  assert.equal(workspace.saving, false);
+  assert.deepEqual(writes('PATCH'), ['todo_0', 'todo_1']);
+});
+
+for (const mode of ['status', 'due', 'failed starts']) {
+  test('R4 Todo sections index subtask and relation keys once per projection in ' + mode, t => {
+    const now = Date.UTC(2027, 0, 6);
+    const samples = [];
+    for (const size of [80, 160, 320]) {
+      const workspace = createTodoWorkspace();
+      const reads = { partOf: 0, title: 0 };
+      const failed = mode === 'failed starts';
+      const items = Array.from({ length: size }, (_, i) => {
+        const fields = failed ? { done_at: new Date(now - 1000).toISOString(), start_error: 'failed' } : {};
+        const row = new TodoWorkspaceItem(todo('task' + i, fields));
+        for (const key of Object.keys(reads)) {
+          const value = row[key];
+          Object.defineProperty(row, key, { get() { reads[key]++; return value; } });
+        }
+        return row;
+      });
+      workspace.items = items;
+      if (mode === 'due') {
+        workspace.boardDue = { groups: [{ key: 'later', total_count: size, visible_count: size, todo_ids: items.map(i => i.id) }] };
+        workspace.groupBy = 'due';
+        assert.equal(workspace.effectiveGroup(), 'due');
+      }
+      const projected = workspace.sections(now).flatMap(section => section.rows).flatMap(group => group.members);
+      assert.deepEqual(new Set(projected.map(item => item.id)), new Set(items.map(item => item.id)));
+      samples.push({ size, ...reads });
+    }
+    t.diagnostic(JSON.stringify(samples));
+    // Read counts are deterministic. A wall-clock threshold would depend on host load.
+    for (const { size, partOf, title } of samples) {
+      assert.ok(partOf <= 8 * size, 'subtask lookups must not scan every row for every parent: ' + partOf);
+      assert.ok(title <= 12 * size, 'relation lookup must not normalize every pair of titles: ' + title);
+    }
+  });
+}
+
+test('R4 Todo projection preserves visible transitive relations, manager, completion and subtask boundaries', () => {
+  const workspace = createTodoWorkspace();
+  const row = (id, fields) => new TodoWorkspaceItem(todo(id, fields));
+  const pr = 'https://example.test/pull/314';
+  const child = row('child', { part_of: 'parent', agents: [{ machine_id: 'm1', session_id: 'running' }] });
+  const bridge = row('bridge', { plan_id: 'shared', pr_url: pr });
+  workspace.items = [
+    row('first', { plan_id: 'shared' }), bridge, row('last', { pr_url: pr + '/?x=1' }),
+    row('foreign', { manager: 'different', plan_id: 'shared' }),
+    row('concern', { kind: 'concern', plan_id: 'shared' }),
+    row('closed', { done_at: '2026-01-01T10:00:00Z', plan_id: 'shared' }),
+    row('parent'), child,
+    row('other', { part_of: 'parent', manager: 'different', agents: [{ machine_id: 'm1', session_id: 'running' }] })
+  ];
+  workspace.sessions = [session('running', 'working')];
+  const groups = () => workspace.sections().flatMap(section => section.rows);
+  const groupOf = id => groups().find(group => group.members.some(item => item.id === id));
+  assert.equal(groups().length, 7);
+  assert.deepEqual(groupOf('first').members.map(item => item.id).sort(), ['bridge', 'first', 'last']);
+  assert.equal(groupOf('parent').state, 'working');
+  workspace.items = workspace.items.filter(item => item !== bridge && item !== child);
+  assert.deepEqual(groupOf('first').members.map(item => item.id), ['first']);
+  assert.equal(groupOf('parent').state, 'not_started');
+});
+
+
+test('B39 Todo completion binds each personal write to its live version and stops stale writes', async t => {
+  const { page, live, state, writes, advance } = await todoMutationPage(t, 2);
+  const request = state.request;
+  state.request = call => {
+    if (call.method === 'PATCH' && call.path.endsWith('/todo_0')) {
+      // A concurrent write between read and PATCH invalidates even a zero revision.
+      live.get('todo_0').state_revision++;
+    }
+    return request(call);
+  };
+  await page.runTodoBatchDone(true);
+  await advance(0);
+  assert.deepEqual(writes('PATCH'), ['todo_0', 'todo_1']);
+  assert.deepEqual(state.calls.filter(c => c.method === 'PATCH').map(c => c.body),
+    [{ done: true, expected_version: 0 }, { done: true, expected_version: 0 }]);
+  assert.equal(!!live.get('todo_0').done_at, false);
+  assert.deepEqual(page.batchSelection.selectedIds, ['todo_0']);
+});
+
+test('B39 Todo completion rejects an acknowledgement that did not apply the requested state', async t => {
+  const { page, live, state, toastCenter } = await todoMutationPage(t, 1);
+  const request = state.request;
+  state.request = call => call.method === 'PATCH' ? { item: structuredClone(live.get('todo_0')) } : request(call);
+  await page.runTodoBatchDone(true);
+  assert.deepEqual(page.batchSelection.selectedIds, ['todo_0']);
+  assert.equal(toastCenter.current?.kind, 'error');
+});
+
+test('B39 Todo stale batch never continues into a replacement owner with matching IDs', async t => {
+  const { page, workspace, state, client, writes, toastCenter } = await todoMutationPage(t, 3);
+  const request = state.request, started = deferred(), release = deferred();
+  state.request = async call => {
+    if (call.method === 'PATCH') { started.resolve(); await release.promise; }
+    return request(call);
+  };
+  const batch = page.runTodoBatchDone(true);
+  await started.promise;
+  state.generation++;
+  await workspace.open(client);
+  release.resolve();
+  await batch;
+  assert.deepEqual(writes('PATCH'), ['todo_0']);
+  assert.equal(toastCenter.current, undefined);
+  assert.equal(workspace.items.some(item => item.isDone()), false);
+});
+
+test('B39 Todo duplicate confirmations cannot send duplicate DELETEs for held rows', async t => {
+  const { workspace, stage, advance, writes } = await todoMutationPage(t, 2);
+  const first = workspace.items[0];
+  stage([first]);
+  await advance(200);
+  stage([first]);
+  await advance(5100);
+  assert.deepEqual(writes('DELETE'), ['todo_0']);
+  await advance(200);
+  assert.deepEqual(writes('DELETE'), ['todo_0']);
+});
+
+test('B48 Todo a new route immediately releases the slot and a late error cannot clear a successor', async t => {
+  const { workspace, state } = await todoMutationPage(t, 2);
+  const request = state.request;
+  const started = [deferred(), deferred()], release = [deferred(), deferred()];
+  state.request = async call => {
+    if (call.method === 'PATCH') {
+      const i = call.path.endsWith('todo_0') ? 0 : 1;
+      started[i].resolve();
+      await release[i].promise;
+      if (!i) throw new HttpFailure(409, 'conflict');
+    }
+    return request(call);
+  };
+  const first = workspace.setDone(workspace.items[0], true, true);
+  await started[0].promise;
+  await workspace.openRow(workspace.items[1]);
+  assert.equal(workspace.saving, false);
+  const second = workspace.setDone(workspace.items[1], true, true);
+  await started[1].promise;
+  release[0].resolve();
+  assert.equal(await first, false);
+  assert.equal(workspace.saving, true);
+  assert.equal(workspace.writeState, 'sending');
+  assert.equal(workspace.error, '');
+  release[1].resolve();
+  assert.equal(await second, true);
+  assert.equal(workspace.saving, false);
+});
+
+test('R4 Todo grouping resolves each session once even with one active agent per task', t => {
+  const workspace = createTodoWorkspace();
+  const size = 240;
+  let reads = 0;
+  workspace.sessions = Array.from({ length: size }, (_, i) => {
+    const agent = session('s-' + i, 'working');
+    const kind = agent.kind;
+    Object.defineProperty(agent, 'kind', { get() { reads++; return kind; } });
+    return agent;
+  });
+  workspace.items = Array.from({ length: size }, (_, i) => new TodoWorkspaceItem(todo('parent' + i, {
+    agents: [{ session_id: 's-' + i, machine_id: 'm1' }]
+  })));
+  const groups = workspace.sections().flatMap(section => section.rows);
+  assert.equal(groups.length, size);
+  assert.ok(groups.every(group => group.state === 'working'));
+  t.diagnostic(JSON.stringify({ size, sessionKind: reads }));
+  assert.ok(reads <= size * 5, 'resolving an agent must not scan all sessions: ' + reads);
+});
+
+test('R4 Todo a shared relation for failed starts is expanded once, including hidden replacements', t => {
+  const now = Date.UTC(2027, 0, 6);
+  const workspace = createTodoWorkspace();
+  const size = 120;
+  let reads = 0;
+  workspace.items = Array.from({ length: size }, (_, i) => {
+    const row = new TodoWorkspaceItem(todo('failed' + i, { plan_id: 'shared', start_error: 'failure',
+      updated_at: new Date(now - 1000).toISOString(), done_at: new Date(now - 1000).toISOString() }));
+    const title = row.title;
+    Object.defineProperty(row, 'title', { get() { reads++; return title; } });
+    return row;
+  });
+  workspace.items.push(new TodoWorkspaceItem(todo('replacement', { plan_id: 'shared',
+    done_at: new Date(now - 500).toISOString() })));
+  workspace.search = 'failed';
+  const sections = workspace.sections(now);
+  assert.deepEqual(sections.map(section => section.key), ['done']);
+  assert.equal(sections[0].rows.length, 1);
+  assert.equal(sections[0].rows[0].members.length, size);
+  t.diagnostic(JSON.stringify({ size, title: reads }));
+  assert.ok(reads <= size * 12, 'group supersession must not walk the component once per failed row: ' + reads);
+});
+
+test('B39 Todo detached delete rechecks the manager even if the transport generation was reused', async t => {
+  const { client, stage, leave, writes, advance, live } = await todoMutationPage(t, 1);
+  stage();
+  leave();
+  client.profile.manager = 'replacement';
+  await advance(5200);
+  assert.deepEqual(writes('DELETE'), []);
+  assert.equal(live.size, 1);
+});
+
+test('B39 Todo a disappearing calendar item is a failure when DELETE is rejected', async t => {
+  const { workspace, stage, advance, toastCenter, live, rejected, writes } = await todoMutationPage(t, 2);
+  rejected.add('todo_1');
+  stage();
+  workspace.setViewMode('calendar');
+  await advance(0);
+  await advance(5200);
+  assert.deepEqual(writes('DELETE'), ['todo_0', 'todo_1']);
+  assert.equal(toastCenter.current?.kind, 'error');
+  workspace.setViewMode('list');
+  await advance(0);
+  assert.deepEqual([...live.keys()], ['todo_1']);
+  assert.deepEqual(workspace.scopedItems().map(row => row.id), ['todo_1']);
+});
+
+test('B39 Todo repeated Undo actions are independent and cannot commit or restore a newer hold', async t => {
+  const { workspace, stage, advance, toastCenter, writes } = await todoMutationPage(t, 2);
+  stage(workspace.items.slice(0, 1));
+  const previous = toastCenter.current.onAction;
+  await advance(1000);
+  stage(workspace.items.slice(1));
+  const next = toastCenter.current.onAction;
+  previous();
+  previous();
+  assert.deepEqual(workspace.scopedItems().map(item => item.id), ['todo_0']);
+  assert.equal(toastCenter.current.onAction, next);
+  await advance(5200);
+  assert.deepEqual(writes('DELETE'), ['todo_1']);
+});
+
+test('B39 Todo item reads distinguish unsupported, invalid and current conditional write versions', async t => {
+  const { state, page, writes, live } = await todoMutationPage(t, 3);
+  delete live.get('todo_0').state_revision;
+  live.get('todo_1').state_revision = null;
+  live.get('todo_2').state_revision = 7;
+  await page.runTodoBatchDone(true);
+  assert.deepEqual(writes('PATCH'), ['todo_0', 'todo_2']);
+  assert.deepEqual(state.calls.filter(call => call.method === 'PATCH').map(call => call.body),
+    [{ done: true }, { done: true, expected_version: 7 }]);
+  assert.deepEqual(page.batchSelection.selectedIds, ['todo_1']);
+});
+
+test('B48 Todo batch ownership expires across a same-identity workspace reopen', async t => {
+  const { workspace, client } = await todoMutationPage(t, 2);
+  const owner = workspace.captureBatchOwner();
+  assert.equal(workspace.ownsBatchOwner(owner), true);
+  workspace.close();
+  await workspace.open(client);
+  assert.equal(workspace.ownsBatchOwner(owner), false);
+  assert.equal(workspace.ownsBatchOwner(workspace.captureBatchOwner()), true);
+});
+
+for (const mode of ['project', 'direction', 'search']) {
+  test('R4 Todo sections use a single directory pass for ' + mode, t => {
+    const workspace = createTodoWorkspace();
+    const size = 160;
+    let reads = 0;
+    const directory = (prefix, make) => Array.from({ length: size }, (_, index) => {
+      const id = prefix + index;
+      const row = make(id);
+      Object.defineProperty(row, 'id', { get() { reads++; return id; } });
+      return row;
+    });
+    workspace.directions = directory('d', id => ({ id, secretary: false, name: '' }));
+    workspace.conversations = directory('d', id => new ResourceRow(id, 'Conversation ' + id, 'conversation'));
+    workspace.projects = directory('p', id => new ResourceRow(id, 'Project ' + id, 'knowledge'));
+    workspace.machines = directory('m', id => new ResourceRow(id, 'Device ' + id, 'machine'));
+    workspace.items = Array.from({ length: size }, (_, i) => new TodoWorkspaceItem(todo('task' + i, {
+      project: 'p' + i, direction_id: 'd' + i, spaces: [{ machine_id: 'm' + i, space: 'space-' + i }]
+    })));
+    if (mode === 'search') workspace.search = 'Device m159';
+    else workspace.groupBy = mode;
+    const sections = workspace.sections();
+    if (mode === 'search') {
+      assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.lead.id)), ['task159']);
+    } else {
+      assert.equal(sections.length, size);
+      assert.equal(sections.find(section => section.rows[0].lead.id === 'task159').title,
+        mode === 'project' ? 'Project p159' : 'Conversation d159');
+    }
+    t.diagnostic(JSON.stringify({ size, reads }));
+    assert.ok(reads <= size * 12, mode + ' metadata lookup must not scan every entry per task: ' + reads);
+  });
+}
+
+test('B39 Todo batch completion reloads a legacy due projection without todo_view counts', async t => {
+  const { page, advance } = await todoMutationPage(t, 2);
+  const rows = [todo('todo_0'), todo('todo_1')];
+  let reads = 0;
+  const { workspace, client } = await opened({
+    request({ path, method }) {
+      if (method === 'GET') {
+        reads++;
+        const ids = rows.filter(row => !row.done_at).map(row => row.id);
+        return { todos: structuredClone(rows), due: { groups: [
+          { key: 'later', total_count: ids.length, visible_count: ids.length, todo_ids: ids }
+        ] } };
+      }
+      assert.equal(method, 'PATCH');
+      const row = rows.find(item => path.includes(item.id));
+      row.done_at = new Date().toISOString();
+      return { todo: structuredClone(row) };
+    }
+  });
+  page.workspace = workspace;
+  page.model = client;
+  page.visibleLeadTodos = () => workspace.items;
+  assert.equal(workspace.boardDue.groups[0].total_count, 2);
+  assert.equal(workspace.hubCounts, undefined);
+  await page.runTodoBatchDone(true);
+  await advance(0);
+  assert.equal(rows.every(row => !!row.done_at), true);
+  assert.equal(workspace.boardDue.groups[0].total_count, 0, 'the server owns the due projection');
+  assert.equal(reads, 2, 'read the initial list and refresh it once');
+});
+
+test('R4 Todo calendar row state keys share one indexed status projection per snapshot', t => {
+  const workspace = createTodoWorkspace();
+  const size = 200;
+  let partOfReads = 0, sessionKindReads = 0;
+  workspace.sessions = Array.from({ length: size }, (_, i) => {
+    const s = session('cal-' + i, 'working');
+    const kind = s.kind;
+    Object.defineProperty(s, 'kind', { get() { sessionKindReads++; return kind; } });
+    return s;
+  });
+  workspace.items = Array.from({ length: size }, (_, i) => {
+    const fields = i % 2 === 0 ? {} : { part_of: 'cal_task_' + (i - 1), agents: [{ machine_id: 'm1', session_id: 'cal-' + i }] };
+    const row = new TodoWorkspaceItem(todo('cal_task_' + i, fields));
+    const partOf = row.partOf;
+    Object.defineProperty(row, 'partOf', { get() { partOfReads++; return partOf; } });
+    return row;
+  });
+  // Mirror TodoWorkspacePage.ets calendar month list ForEach key calling workspace.state(item) per open item.
+  const states = workspace.items.map(item => workspace.state(item));
+  assert.equal(states.length, size);
+  assert.equal(states[0], 'working', 'parent rolls up active subtask working state');
+  t.diagnostic(JSON.stringify({ size, partOfReads, sessionKindReads }));
+  assert.ok(partOfReads <= size * 2, 'calendar state keys must not rebuild child index per item: ' + partOfReads);
+  assert.ok(sessionKindReads <= size * 2, 'calendar state keys must not rescan sessions per item: ' + sessionKindReads);
 });

@@ -197,7 +197,7 @@ func TestAgyCompanionStopRecheck(t *testing.T) {
 	}
 	setAgents := func(m map[string]host.Agent) {
 		n.mu.Lock()
-		n.agents = m
+		seedLiveAgentsLocked(n, m)
 		n.mu.Unlock()
 	}
 
@@ -262,7 +262,7 @@ func TestAgyStopAbsentVerdict(t *testing.T) {
 	}
 
 	n.mu.Lock()
-	n.agents = map[string]host.Agent{"agy-w2-p2": agentFor("w2:p2")}
+	seedLiveAgentsLocked(n, map[string]host.Agent{"agy-w2-p2": agentFor("w2:p2")})
 	n.mu.Unlock()
 	if err := n.agyStopAbsentVerdict(agyCompanionStopID, agyTestRow); err == nil {
 		t.Fatal("a moved conversation attributed to another pane must refuse the idempotent stopped=false answer")
@@ -295,7 +295,7 @@ func TestAgyCompanionStopAttributesSubagentPaneToParent(t *testing.T) {
 		AgentSession: &host.AgentSession{Source: "herdr:antigravity_cli", Agent: agyAgent, Kind: "id", Value: subID},
 	}
 	n.mu.Lock()
-	n.agents = map[string]host.Agent{agyTestRow: a}
+	seedLiveAgentsLocked(n, map[string]host.Agent{agyTestRow: a})
 	n.mu.Unlock()
 
 	rowID, got := n.agyCompanionStopAttribution(agyTestID)
@@ -320,8 +320,8 @@ func TestAgyCompanionStopRawOnlySecondClaimantStaysHard(t *testing.T) {
 	}
 	n := &Node{}
 	n.mu.Lock()
-	n.agents = map[string]host.Agent{agyTestRow: claim(agyTestPane)}
-	n.hostAgents = map[string][]host.Agent{"herdr": {claim("w2:p2")}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{agyTestRow: claim(agyTestPane)})
+	n.hostBook.AcceptAnswer("herdr", 1, []host.Agent{claim("w2:p2")}, nil)
 	n.mu.Unlock()
 
 	if rowID, got := n.agyCompanionStopAttribution(agyTestID); !got.ambiguous || rowID != "" {
@@ -458,7 +458,7 @@ func TestAgyCompanionStopAndRetireResolveExtraAccountRoots(t *testing.T) {
 			AgentSession: &host.AgentSession{Source: "herdr:antigravity_cli", Agent: agyAgent, Kind: "id", Value: subID},
 		}
 		n.mu.Lock()
-		n.agents = map[string]host.Agent{agyTestRow: a}
+		seedLiveAgentsLocked(n, map[string]host.Agent{agyTestRow: a})
 		n.mu.Unlock()
 
 		rowID, got := n.agyCompanionStopAttribution(agyTestID)

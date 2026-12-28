@@ -147,7 +147,7 @@ func (n *Node) deliveryGateStatus(ctx context.Context, p repositorywire.Delivery
 	defer releaseDeliveryVerifySlot()
 	verifier := n.deliveryVerifiers.match(p.Repository, p.RepositoryURL)
 	if verifier == nil {
-		return repositorywire.DeliveryGateStatusResult{}, &rpc.Error{Code: "not_configured", Message: "no delivery gate verifier is configured for this repository"}
+		return repositorywire.DeliveryGateStatusResult{}, &rpc.Error{Code: repositorywire.DeliveryGateNotConfigured, Message: "no delivery gate verifier is configured for this repository"}
 	}
 	repo := deliveryrepo.Requested(p.Repository, p.RepositoryURL)
 	return verifier.run(ctx, n.deliveryVerifiers.dir, repo.Path(), sha)

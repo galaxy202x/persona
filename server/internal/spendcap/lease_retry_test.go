@@ -39,7 +39,7 @@ func (w *leasedWindows) snapshot() (int, map[string]assistantwire.SpendingCapWin
 	return w.attempts, maps.Clone(w.rows)
 }
 
-func (w *leasedWindows) UpsertSpendCapWindowAtEpoch(ctx context.Context, u assistantwire.SpendingCapWindowUsage, epoch int64) error {
+func (w *leasedWindows) UpsertSpendCapWindows(ctx context.Context, windows []assistantwire.SpendingCapWindowUsage, epoch int64) error {
 	w.mu.Lock()
 	w.attempts++
 	lost := w.epoch != epoch || !w.expires.After(time.Now())
@@ -47,7 +47,7 @@ func (w *leasedWindows) UpsertSpendCapWindowAtEpoch(ctx context.Context, u assis
 	if lost {
 		return fmt.Errorf("write: %w", db.ErrWriterLeaseLost)
 	}
-	return w.memWindowStore.UpsertSpendCapWindow(ctx, u)
+	return w.memWindowStore.UpsertSpendCapWindows(ctx, windows, epoch)
 }
 
 func (w *leasedWindows) bind(epoch, takeBackFrom int64) {
@@ -97,7 +97,7 @@ func TestSpendCapLeaseRetryCoalescesAndWakesOnRenewal(t *testing.T) {
 		w.bind(1, 0)
 		synctest.Wait()
 		attempts, rows := w.snapshot()
-		if attempts != 3 || len(rows) != 2 {
+		if attempts != 2 || len(rows) != 2 {
 			t.Fatalf("renewal did not flush both windows immediately: %d attempts, %v", attempts, rows)
 		}
 		for _, row := range rows {
@@ -154,7 +154,7 @@ func TestSpendCapLeaseRetryExplicitFlushAndShutdown(t *testing.T) {
 		}
 		w.bind(1, 0)
 		synctest.Wait()
-		if attempts, rows := w.snapshot(); attempts != 4 || len(rows) != 2 {
+		if attempts, rows := w.snapshot(); attempts != 3 || len(rows) != 2 {
 			t.Fatalf("shutdown did not drain exactly once: %d writes", attempts)
 		}
 	})
@@ -186,7 +186,7 @@ func TestSpendCapLeaseRetryUsesDatabaseClock(t *testing.T) {
 		l.Configure(spendcap.WithClock(func() time.Time { return time.Now().Add(time.Hour) }))
 		w.bind(1, 0)
 		synctest.Wait()
-		if attempts, rows := w.snapshot(); attempts != 3 || len(rows) != 2 {
+		if attempts, rows := w.snapshot(); attempts != 2 || len(rows) != 2 {
 			t.Fatalf("local clock suppressed a valid renewal: %d writes, %d rows", attempts, len(rows))
 		}
 	})
@@ -209,7 +209,7 @@ func TestSpendCapLeaseRetryResumesOnlyVerifiedParent(t *testing.T) {
 				w.bind(tc.epoch, tc.from)
 				synctest.Wait()
 				attempts, rows := w.snapshot()
-				if attempts != 1+tc.wantRows || len(rows) != tc.wantRows {
+				if attempts != 1+tc.wantRows/2 || len(rows) != tc.wantRows {
 					t.Fatalf("rollback: %d attempts, %d rows", attempts, len(rows))
 				}
 				for _, row := range rows {
@@ -228,7 +228,7 @@ func TestSpendCapLeaseRetryResumesOnlyVerifiedParent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if attempts, _ := w.snapshot(); attempts != 5 {
+				if attempts, _ := w.snapshot(); attempts != 3 {
 					t.Fatalf("later writes remained fenced: %d attempts", attempts)
 				}
 			})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -151,9 +152,12 @@ func (d *LoopDetector) Line(line []byte) {
 	case "event_msg":
 		var p struct {
 			Type string
-			Item *struct{ Type string }
+			Item *struct {
+				Type     string
+				ClientID string `json:"client_id"`
+			}
 		}
-		if json.Unmarshal(l.Payload, &p) == nil && (p.Type == "task_started" || p.Type == "task_complete" || p.Type == "turn_aborted" || p.Type == "user_message" || p.Type == "item_completed" && p.Item != nil && p.Item.Type == "UserMessage") {
+		if json.Unmarshal(l.Payload, &p) == nil && (p.Type == "task_started" || p.Type == "task_complete" || p.Type == "turn_aborted" || p.Type == "user_message" || p.Type == "item_completed" && p.Item != nil && p.Item.Type == "UserMessage" && !strings.HasPrefix(p.Item.ClientID, prompts.RefusalID)) {
 			d.reset()
 		}
 	case "response_item":

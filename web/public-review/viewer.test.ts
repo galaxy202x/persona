@@ -311,4 +311,127 @@ describe("public-review viewer controller", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ display_name: "Dee" });
     expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ section_key: "sec-1", body: "Looks good", display_name: "Dee" });
   });
+
+  it("ignores overlapping load() calls while a request is already in flight", async () => {
+    let resolveLoad!: (res: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementationOnce(
+      () => new Promise<Response>((resolve) => { resolveLoad = resolve; }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const ctrl = new ReviewViewerController("tok12345678901234567890", () => {});
+
+    const first = ctrl.load();
+    const second = ctrl.load();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(ctrl.state.busy).toBe(true);
+
+    resolveLoad(jsonResponse(200, {
+      status: "active",
+      requires_passcode: false,
+      unlocked: true,
+      review: { id: "r1", title: "Doc", markdown: "# Doc", locked: false, expires_at: null, created_at: "2026-12-11T00:00:00Z", assets: [] },
+      comments: [],
+      viewer: { display_name: "Dee", has_name: true },
+    }));
+    await Promise.all([first, second]);
+    expect(ctrl.state.phase).toBe("ready");
+    expect(ctrl.state.busy).toBe(false);
+  });
+
+  it("preserves a newly opened reply form or another section's draft and quote when an earlier comment finishes", async () => {
+    let resolvePost!: (res: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(200, {
+        status: "active",
+        requires_passcode: false,
+        unlocked: true,
+        review: { id: "r1", title: "Doc", markdown: "# Doc\n\nPara 1\n\nPara 2", locked: false, expires_at: null, created_at: "2026-12-11T00:00:00Z", assets: [] },
+        comments: [{ id: "c0", parent_id: null, section_key: "sec-1", author_name: "Ann", body: "Earlier", is_mine: false, created_at: "2026-12-11T01:00:00Z" }],
+        viewer: { display_name: "Dee", has_name: true },
+      }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolvePost = resolve; }));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctrl = new ReviewViewerController("tok12345678901234567890", () => {});
+    await ctrl.load();
+
+    // Start a quoted comment in sec-1.
+    ctrl.setQuoteSelection({ sectionKey: "sec-1", text: "Para 1", start: 0, end: 6 });
+    ctrl.setDraftBody(null, "Comment on sec-1");
+    const sending = ctrl.submitComment("sec-1", "Comment on sec-1", null);
+
+    // While sec-1's POST is in flight, reader moves to sec-2, selects a quote, and types a new draft.
+    ctrl.setQuoteSelection({ sectionKey: "sec-2", text: "Para 2", start: 0, end: 6 });
+    ctrl.setDraftBody(null, "Draft for sec-2");
+
+    resolvePost(jsonResponse(201, {
+      comment: {
+        id: "c1",
+        parent_id: null,
+        section_key: "sec-1",
+        author_name: "Dee",
+        body: "Comment on sec-1",
+        is_mine: true,
+        created_at: "2026-12-11T02:00:00Z",
+        quote_text: "Para 1",
+      },
+      viewer: { display_name: "Dee", has_name: true },
+    }));
+    expect(await sending).toBe(true);
+
+    // sec-2's active draft, quote, and highlight must not be clobbered by sec-1's completion.
+    expect(ctrl.state.activeSection).toBe("sec-2");
+    expect(ctrl.state.draftCommentBody).toBe("Draft for sec-2");
+    expect(ctrl.state.selectedQuote).toEqual({ sectionKey: "sec-2", text: "Para 2", start: 0, end: 6 });
+    expect(ctrl.state.activeHighlightCommentId).toBeNull();
+  });
+
+  it("preserves a switched reply target and draft when an earlier comment or reply finishes", async () => {
+    let resolveTopPost!: (res: Response) => void;
+    let resolveReplyPost!: (res: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(200, {
+        status: "active",
+        requires_passcode: false,
+        unlocked: true,
+        review: { id: "r1", title: "Doc", markdown: "# Doc", locked: false, expires_at: null, created_at: "2026-12-11T00:00:00Z", assets: [] },
+        comments: [
+          { id: "c0", parent_id: null, section_key: "sec-1", author_name: "Ann", body: "First", is_mine: false, created_at: "2026-12-11T01:00:00Z" },
+          { id: "c2", parent_id: null, section_key: "sec-1", author_name: "Ben", body: "Second", is_mine: false, created_at: "2026-12-11T01:05:00Z" },
+        ],
+        viewer: { display_name: "Dee", has_name: true },
+      }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveTopPost = resolve; }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveReplyPost = resolve; }));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctrl = new ReviewViewerController("tok12345678901234567890", () => {});
+    await ctrl.load();
+
+    // Send top-level comment on sec-1, then immediately open a reply to c0 before it settles.
+    ctrl.selectSection("sec-1");
+    ctrl.setDraftBody(null, "Top-level");
+    const sendingTop = ctrl.submitComment("sec-1", "Top-level", null);
+    ctrl.setReplyTo("c0");
+    ctrl.setDraftBody("c0", "Reply to c0");
+
+    resolveTopPost(jsonResponse(201, {
+      comment: { id: "c3", parent_id: null, section_key: "sec-1", author_name: "Dee", body: "Top-level", is_mine: true, created_at: "2026-12-11T02:00:00Z" },
+      viewer: { display_name: "Dee", has_name: true },
+    }));
+    expect(await sendingTop).toBe(true);
+    expect(ctrl.state.replyToId).toBe("c0");
+    expect(ctrl.state.draftReplyBody).toBe("Reply to c0");
+
+    // Send reply to c0, then switch to replying to c2 before c0's reply settles.
+    const sendingReply = ctrl.submitComment("sec-1", "Reply to c0", "c0");
+    ctrl.setReplyTo("c2");
+    ctrl.setDraftBody("c2", "Reply to c2");
+
+    resolveReplyPost(jsonResponse(201, {
+      comment: { id: "c4", parent_id: "c0", section_key: "sec-1", author_name: "Dee", body: "Reply to c0", is_mine: true, created_at: "2026-12-11T02:05:00Z" },
+      viewer: { display_name: "Dee", has_name: true },
+    }));
+    expect(await sendingReply).toBe(true);
+    expect(ctrl.state.replyToId).toBe("c2");
+    expect(ctrl.state.draftReplyBody).toBe("Reply to c2");
+  });
 });

@@ -40,8 +40,13 @@ export function createBackgroundWork({ request, changed, log }) {
       Promise.resolve().then(() => request(id)).then((p) => {
         if (current !== epoch || records.get(id) !== r || revision !== r.revision) return
         if (p?.error || !Array.isArray(p?.items) || p.agentId !== id) throw new Error(p?.error || 'Invalid background work inventory')
-        r.items = p.items
-        r.count = p.items.length
+        if (p.items.length === 0) {
+          records.delete(id)
+          queued.delete(id)
+        } else {
+          r.items = p.items
+          r.count = p.items.length
+        }
         changed()
       }).catch((error) => {
         if (current !== epoch || records.get(id) !== r || revision !== r.revision) return
@@ -91,13 +96,21 @@ export function createBackgroundWork({ request, changed, log }) {
     },
     update({ agentId, items }) {
       if (!enabled || !Array.isArray(items)) return
+      queued.delete(agentId)
+      if (items.length === 0) {
+        records.delete(agentId)
+        changed()
+        return
+      }
       const r = records.get(agentId) ?? { revision: 0, request: null }
       r.revision++
       r.items = items
       r.count = items.length
       r.dirty = false
+      // An authoritative event supersedes any in-flight detail read so a newer
+      // count change does not stall behind a slow superseded RPC.
+      r.request = null
       records.set(agentId, r)
-      queued.delete(agentId)
       changed()
     },
     refresh() {

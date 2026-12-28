@@ -66,19 +66,55 @@ func pasteElementSensitive(el screenElement) bool {
 	if el.Secret {
 		return true
 	}
-	lower := strings.ToLower(el.Name + " " + el.Placeholder + " " + el.ResourceID + " " + el.Role + " " + strings.Join(el.States, " "))
+	raw := el.Name + " " + el.Placeholder + " " + el.ResourceID + " " + el.Role + " " + strings.Join(el.States, " ")
+	lower := strings.ToLower(raw)
 	for _, needle := range []string{
 		"password", "passwd", "passcode", "pin code", "pin码", "pin 码",
 		"security code", "安全码", "密码", "口令", "验证码", "校验码", "动态码",
-		"otp", "sms", "verify", "verification", "captcha", "滑块",
+		"sms", "verify", "verification", "captcha", "滑块",
 	} {
 		if strings.Contains(lower, needle) {
 			return true
 		}
 	}
 	for _, word := range []string{"pin", "pwd", "cvv", "cvc", "secret"} {
-		if containsASCIIWord(lower, word) {
+		if containsIdentifierWord(raw, word) {
 			return true
+		}
+	}
+	return forEachIdentifierToken(raw, isOTPFieldToken)
+}
+
+// otpFieldSuffixes are the identifier suffixes that, after "hotp", still name
+// an OTP field ("hotpcode", "hotpinput") without matching ordinary words such
+// as "hotpot", "hotplate" or "hotpants".
+var otpFieldSuffixes = []string{
+	"code", "input", "field", "edit", "text", "box", "view", "widget",
+	"token", "secret", "key", "pin", "auth", "login", "form", "entry",
+	"cell", "digit", "number", "num", "value", "verify", "verification",
+	"seed", "id", "ui", "layout",
+}
+
+// isOTPFieldToken reports whether a lowercased identifier token names a
+// one-time-password field: otp/totp/hotp themselves, tokens starting with otp
+// or totp, tokens ending with otp, and hotp-prefixed field identifiers such as
+// hotpcode or hotpinput.
+func isOTPFieldToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	if strings.HasSuffix(token, "otp") {
+		return true
+	}
+	if strings.HasPrefix(token, "otp") || strings.HasPrefix(token, "totp") {
+		return true
+	}
+	if strings.HasPrefix(token, "hotp") {
+		rest := token[len("hotp"):]
+		for _, suffix := range otpFieldSuffixes {
+			if strings.HasPrefix(rest, suffix) {
+				return true
+			}
 		}
 	}
 	return false

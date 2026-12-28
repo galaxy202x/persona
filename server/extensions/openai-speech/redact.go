@@ -13,7 +13,14 @@ var skPattern = regexp.MustCompile(`sk-[A-Za-z0-9_-]{6,}`)
 
 // namedSecretKeys are credential field names accepted with either ":" or "="
 // separators (including JSON quote wrapping).
-var namedSecretKeys = []string{"x-api-key", "api_key", "token"}
+var namedSecretKeys = []string{"x-api-access-key", "x-api-key", "api_key", "access_token", "token"}
+
+// secretQueryParams are query parameters that carry a credential.
+var secretQueryParams = map[string]struct{}{
+	"key": {}, "token": {}, "access_token": {}, "access_key": {},
+	"api_key": {}, "api-key": {}, "apikey": {},
+	"secret": {}, "signature": {}, "x-api-key": {}, "x-api-access-key": {},
+}
 
 // asciiFoldByte lowercases only ASCII A-Z bytes. Multi-byte runes are never
 // rewritten, so byte offsets always refer to the original message.
@@ -40,20 +47,44 @@ func asciiWordAt(s string, i int, word string) bool {
 	return true
 }
 
-// isAuthorityTerminator reports bytes that end a URL authority (host[:port] or
-// userinfo) when scanning an error message.
-func isAuthorityTerminator(b byte) bool {
+// isAuthorityHardTerminator reports bytes that always end a URL authority
+// (host[:port] or userinfo) when scanning an error message. ')' is excluded
+// because passwords may contain it; authorityEnd treats ')' as a terminator
+// only after an '@' has been seen.
+func isAuthorityHardTerminator(b byte) bool {
 	switch b {
-	case '/', '?', '#', '\\', ' ', '\t', '\r', '\n', '"', '\'', ')', ']':
+	case '/', '?', '#', '\\', ' ', '\t', '\r', '\n', '"', '\'', ']':
 		return true
 	default:
 		return false
 	}
 }
 
+// authorityEnd returns the index just past the authority starting at start.
+func authorityEnd(text string, start int) int {
+	end := start
+	seenAt := false
+	for end < len(text) {
+		c := text[end]
+		if c == '@' {
+			seenAt = true
+			end++
+			continue
+		}
+		if c == ')' && seenAt {
+			return end
+		}
+		if isAuthorityHardTerminator(c) {
+			return end
+		}
+		end++
+	}
+	return end
+}
+
 // redactURLUserInfo replaces every userinfo span (user:password@) inside a URL
 // authority while keeping the host and port. It scans original bytes and uses
-// the last '@' so a password containing '@' stays hidden.
+// the last '@' so a password containing '@' or ')' stays hidden.
 func redactURLUserInfo(text string) string {
 	var b strings.Builder
 	b.Grow(len(text))
@@ -64,10 +95,7 @@ func redactURLUserInfo(text string) string {
 			break
 		}
 		authStart := i + rel + 3
-		authEnd := authStart
-		for authEnd < len(text) && !isAuthorityTerminator(text[authEnd]) {
-			authEnd++
-		}
+		authEnd := authorityEnd(text, authStart)
 		authority := text[authStart:authEnd]
 		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
 			b.WriteString(text[i:authStart])
@@ -82,9 +110,62 @@ func redactURLUserInfo(text string) string {
 	return b.String()
 }
 
+func asciiLowerBytes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		b.WriteByte(asciiFoldByte(s[i]))
+	}
+	return b.String()
+}
+
+// redactQuerySecrets hides credential values in URL query strings.
+func redactQuerySecrets(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		c := text[i]
+		if c != '?' && c != '&' {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		b.WriteByte(c)
+		i++
+		start := i
+		eq := -1
+		for i < len(text) && text[i] != '&' && text[i] != ')' && !isAuthorityHardTerminator(text[i]) {
+			if text[i] == '=' && eq < 0 {
+				eq = i
+			}
+			i++
+		}
+		end := i
+		if eq >= 0 {
+			name := asciiLowerBytes(text[start:eq])
+			if _, secret := secretQueryParams[name]; secret {
+				b.WriteString(text[start:eq])
+				b.WriteByte('=')
+				b.WriteString("[REDACTED]")
+				if end < len(text) {
+					if text[end] == '&' {
+						continue
+					}
+					b.WriteByte(text[end])
+					i = end + 1
+					continue
+				}
+				continue
+			}
+		}
+		b.WriteString(text[start:end])
+	}
+	return b.String()
+}
+
 func isSecretStop(b byte) bool {
 	switch b {
-	case ' ', '\t', '\r', '\n', '"', '\'', ')', ']', ',', ';':
+	case ' ', '\t', '\r', '\n', '"', '\'', ')', ']', ',', ';', '&':
 		return true
 	default:
 		return false
@@ -92,17 +173,19 @@ func isSecretStop(b byte) bool {
 }
 
 // redactBareScheme redacts the secret that follows a standalone "Bearer" or
-// "Basic" scheme when no colon is present (for example `Bearer sk-abc`).
+// "Basic" scheme separated by whitespace when no colon is present (for example
+// `Bearer sk-abc`).
 func redactBareScheme(text, scheme string) string {
 	var b strings.Builder
 	for i := 0; i < len(text); {
 		prevWord := i > 0 && isWordByte(text[i-1])
 		if !prevWord && asciiWordAt(text, i, scheme) {
-			k := i + len(scheme)
+			afterScheme := i + len(scheme)
+			k := afterScheme
 			for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
 				k++
 			}
-			if k < len(text) && text[k] != ':' && text[k] != '=' {
+			if k > afterScheme && k < len(text) && text[k] != ':' && text[k] != '=' {
 				if strings.HasPrefix(text[k:], "[REDACTED]") {
 					// Already scrubbed by an earlier header pass; keep the marker intact.
 					end := k + len("[REDACTED]")
@@ -172,9 +255,14 @@ func isASCIILetter(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+func isKnownAuthScheme(word string) bool {
+	return strings.EqualFold(word, "bearer") || strings.EqualFold(word, "basic")
+}
+
 // redactHeaderValue removes the credential following an authorization keyword,
-// preserving an optional scheme such as "Bearer". The scan works on original
-// bytes, so a Unicode fold that changes UTF-8 length cannot shift offsets.
+// preserving a known HTTP auth scheme ("Bearer" or "Basic") only for the two
+// Authorization headers. The scan works on original bytes, so a Unicode fold
+// that changes UTF-8 length cannot shift offsets.
 func redactHeaderValue(text, keyword string) string {
 	var b strings.Builder
 	for i := 0; i < len(text); {
@@ -191,27 +279,34 @@ func redactHeaderValue(text, keyword string) string {
 					k++
 				}
 				secretStart := k
-				schemeEnd := k
-				for schemeEnd < len(text) && isASCIILetter(text[schemeEnd]) {
-					schemeEnd++
-				}
-				if schemeEnd > k && schemeEnd < len(text) && (text[schemeEnd] == ' ' || text[schemeEnd] == '\t') {
-					secretStart = schemeEnd + 1
-					for secretStart < len(text) && (text[secretStart] == ' ' || text[secretStart] == '\t') {
-						secretStart++
+				if keyword == "authorization" || keyword == "proxy-authorization" {
+					schemeEnd := k
+					for schemeEnd < len(text) && isASCIILetter(text[schemeEnd]) {
+						schemeEnd++
+					}
+					if schemeEnd > k && schemeEnd < len(text) && (text[schemeEnd] == ' ' || text[schemeEnd] == '\t') &&
+						isKnownAuthScheme(text[k:schemeEnd]) {
+						secretStart = schemeEnd + 1
+						for secretStart < len(text) && (text[secretStart] == ' ' || text[secretStart] == '\t') {
+							secretStart++
+						}
 					}
 				}
-				if secretStart > k || schemeEnd > k {
-					end := secretStart
-					for end < len(text) && !isSecretStop(text[end]) {
-						end++
-					}
-					if end > secretStart {
-						b.WriteString(text[i:secretStart])
-						b.WriteString("[REDACTED]")
-						i = end
-						continue
-					}
+				if strings.HasPrefix(text[secretStart:], "[REDACTED]") {
+					end := secretStart + len("[REDACTED]")
+					b.WriteString(text[i:end])
+					i = end
+					continue
+				}
+				end := secretStart
+				for end < len(text) && !isSecretStop(text[end]) {
+					end++
+				}
+				if end > secretStart {
+					b.WriteString(text[i:secretStart])
+					b.WriteString("[REDACTED]")
+					i = end
+					continue
 				}
 			}
 		}
@@ -235,6 +330,7 @@ func redactSecrets(text, token string) string {
 	}
 	// Userinfo is redacted first so inserted brackets cannot truncate the authority scan.
 	text = redactURLUserInfo(text)
+	text = redactQuerySecrets(text)
 	for _, keyword := range []string{"proxy-authorization", "authorization", "bearer", "basic"} {
 		text = redactHeaderValue(text, keyword)
 	}

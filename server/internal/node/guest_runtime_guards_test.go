@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -577,10 +578,10 @@ func TestGuestRuntimeGuardsOnModesDirectSendAndFork(t *testing.T) {
 		if got := n.guestOf(subID); len(got) != 2 || !slices.Contains(got, "agent_read") || !slices.Contains(got, "kb_search") {
 			t.Fatalf("guestOf(%q) = %v, want [agent_read kb_search]", subID, got)
 		}
-		if n.guestToolAllowed(subID, "owner_secret_tool") {
+		if nodeassistant.W122GuestToolAllowed(w122GuestDeps{n: n}, subID, "owner_secret_tool") {
 			t.Fatal("guestToolAllowed allowed non-guest tool for guest @sub1")
 		}
-		if !n.guestToolAllowed(subID, "agent_read") {
+		if !nodeassistant.W122GuestToolAllowed(w122GuestDeps{n: n}, subID, "agent_read") {
 			t.Fatal("guestToolAllowed rejected allowed tool for guest @sub1")
 		}
 

@@ -22,13 +22,15 @@ const jobColumns = `id, supervisor_id, todo_id, title, probe_kind,
     created_at, updated_at, stopped_at, management_mode, config_revision,
     reconcile_suspended, owner_binding, latest_reason_code`
 
-// HistorySupervisedJobs returns every built-in history registration, including
-// disabled and completed rows, so reconciliation can adopt the exact identity
-// instead of relying on the partial unique index to hide older candidates.
-func (d *DB) HistorySupervisedJobs(ctx context.Context) ([]bgjobwire.Job, error) {
+// SupervisedJobsByProbe returns every registration for one trusted probe
+// identity, including disabled and completed rows, so reconciliation can adopt
+// the exact identity instead of relying on the partial unique index to hide
+// older candidates. The identity is supplied by the registering source; the
+// database layer has no knowledge of any particular source.
+func (d *DB) SupervisedJobsByProbe(ctx context.Context, kind, target string) ([]bgjobwire.Job, error) {
 	rows, err := d.pool.Query(ctx, `SELECT `+jobColumns+` FROM supervised_jobs
- WHERE probe_kind='builtin' AND probe_target='kb_history'
- ORDER BY created_at,id`)
+ WHERE probe_kind=$1 AND probe_target=$2
+ ORDER BY created_at,id`, kind, target)
 	if err != nil {
 		return nil, err
 	}
@@ -67,18 +69,21 @@ func (d *DB) SupervisedJobByDedupKey(ctx context.Context, key string) (bgjobwire
 }
 
 // DueSupervisedJobs also picks up a terminal observation whose outbox write
-// did not finish before a handover. It never reopens a completed job.
-func (d *DB) DueSupervisedJobs(ctx context.Context, now time.Time, source string) ([]bgjobwire.Job, error) {
+// did not finish before a handover. It never reopens a completed job. A
+// non-empty source key scopes the query to that registered source identity and
+// key, matching a wake; the scan otherwise uses next_poll_at.
+func (d *DB) DueSupervisedJobs(ctx context.Context, now time.Time, kind, target, sourceKey string) ([]bgjobwire.Job, error) {
 	query := `SELECT ` + jobColumns + ` FROM supervised_jobs WHERE enabled AND
  (observed_state <> 'completed' OR (NOT shadow AND completed_notified_at IS NULL)) AND `
-	var arg any = now
-	if source != "" {
-		query += `probe_kind='builtin' AND probe_target='kb_history' AND probe_spec->>'source'=$1`
-		arg = source
+	var args []any
+	if sourceKey != "" {
+		query += `probe_kind=$1 AND probe_target=$2 AND probe_spec->>'source'=$3`
+		args = []any{kind, target, sourceKey}
 	} else {
 		query += `next_poll_at <= $1`
+		args = []any{now}
 	}
-	rows, err := d.pool.Query(ctx, query+` ORDER BY next_poll_at,id LIMIT 64`, arg)
+	rows, err := d.pool.Query(ctx, query+` ORDER BY next_poll_at,id LIMIT 64`, args...)
 	if err != nil {
 		return nil, err
 	}

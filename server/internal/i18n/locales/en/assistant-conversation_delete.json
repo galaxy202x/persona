@@ -4,6 +4,7 @@
   "protected": "The main chat and background supervisor cannot be deleted. Clear the main chat's context first, then delete its archived conversation.",
   "lead_protected": "End this direction before deleting the chat.",
   "pinned_protected": "Unpin this conversation before deleting it.",
+  "grouped_protected": "Remove this conversation from its group before deleting it.",
   "busy": "This conversation is working or has waiting messages or requests. Finish or stop that work before deleting it.",
   "unknown": "Conversation not found",
   "invalid": "Choose a computer and a valid conversation.",

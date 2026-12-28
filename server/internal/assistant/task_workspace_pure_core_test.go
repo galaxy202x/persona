@@ -244,7 +244,7 @@ func testPureCoreWorkspace(t *testing.T) {
 	}
 	e.f.setSessions("box")
 	e = pureCoreEnv(t, st, e.f)
-	base := "/api/v1/todos/" + task.ReservedTodoID + "/backend-workspace"
+	base := "/api/v1/tasks/" + task.ReservedTodoID + "/backend-workspace"
 	payload := fmt.Sprintf(`{"operation_id":%q}`, head.OperationID)
 	w = e.must(http.MethodPost, base+"/cancel", payload)
 	cancelled := pureCoreJSON[taskworkspace.Record](t, w.Body.Bytes())

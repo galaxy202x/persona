@@ -1,0 +1,23 @@
+<resources>
+    <string name="assistant_morning_computers">电脑</string>
+    <string name="assistant_morning_tokens">今日 Token</string>
+    <string name="assistant_morning_knowledge">知识库</string>
+    <string name="assistant_morning_calendar">日历</string>
+    <string name="assistant_morning_online">在线</string>
+    <string name="assistant_morning_ratio">%1$d/%2$d</string>
+    <string name="assistant_morning_resources">CPU %1$s · 内存 %2$s</string>
+    <string name="assistant_morning_offline">%1$s 离线</string>
+    <string name="assistant_morning_no_computers">尚未连接电脑</string>
+    <string name="assistant_morning_missing">—</string>
+    <string name="assistant_morning_requests">今日请求 %1$d 次</string>
+    <string name="assistant_morning_entries">条内容</string>
+    <string name="assistant_morning_knowledge_details">文档 %1$d · 项目 %2$d</string>
+    <string name="assistant_morning_counting">正在统计…</string>
+    <string name="assistant_morning_now">进行中</string>
+    <string name="assistant_morning_nothing_upcoming">今天暂无后续安排</string>
+    <string name="assistant_morning_all_day">全天</string>
+    <string name="assistant_morning_agenda">今日安排</string>
+    <string name="assistant_morning_free">今天没有安排。</string>
+    <string name="assistant_morning_failed">部分内容未能刷新。</string>
+    <string name="assistant_morning_loading">正在查看今日安排…</string>
+</resources>

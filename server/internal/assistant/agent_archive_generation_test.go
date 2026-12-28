@@ -76,6 +76,7 @@ func archiveGenerationFixture(t *testing.T, row proto.Session) (*fleetTest, *db.
 	key := runtimeListID("mac", row.SessionID)
 	store := &archiveGenerationStore{DB: database, key: key}
 	ft := newFleetTestOn(t, overrideDB(store.DB, store))
+	ft.s.agentPrefs().LoadSnoozes(t.Context()) // before the first list, as fleetStart does; a late retry would republish it
 	t.Cleanup(func() { archiveGenerationDrainNative(ft.s, row.SessionID) })
 	ft.f.mu.Lock()
 	ft.f.sessions["mac"] = nil
@@ -113,6 +114,7 @@ func archiveGenerationStored(t *testing.T, database *db.DB, sid string) (agentAr
 func archiveGenerationRestart(t *testing.T, database *db.DB, row proto.Session) (*fleetTest, agentArchive, bool) {
 	t.Helper()
 	restarted := newFleetTestOn(t, database)
+	restarted.s.agentPrefs().LoadSnoozes(t.Context())
 	t.Cleanup(func() { archiveGenerationDrainNative(restarted.s, row.SessionID) })
 	restarted.d.setSessions("mac", []proto.Session{row})
 	if _, _, err := restarted.s.archivedRow(t.Context(), "mac", row.SessionID); err != nil {
@@ -536,8 +538,6 @@ func TestAgentArchiveGenerationForcePublishUsesCompletionMark(t *testing.T) {
 		t.Fatalf("newer re-archive: %+v present=%v", newer, ok)
 	}
 	archiveGenerationAfter(t, "re-archive after close completion", started.ChangedAt, newer.ChangedAt)
-	row.Status, row.State = proto.StatusOffline, proto.StateOffline
-	ft.d.setSessions(row.MachineID, []proto.Session{row})
 	ft.s.fleet.sentMu.Unlock()
 	locked = false
 	if err := <-done; err != nil {

@@ -1,10 +1,6 @@
 // Pure logic of a session's files / Git panels and the file viewer (docs/apple/ios.md "File viewer", the session page's
 // "Files" / Git; iOS: FilesPane, GitPane, FileViewer, Persona/Code). No DOM here: tested in files.test.ts.
 
-import { BASE } from "./base";
-import { PATH_LINE_END } from "./path-refs";
-import { decodeURIComponentSafe } from "./uri";
-
 // ── wire types (docs/protocol/protocol.md: /machines/{mid}/fs, /file, /git/*) ─────────
 
 export interface FsEntry {
@@ -127,7 +123,7 @@ export function joinPath(dir: string, name: string): string {
 // A path from a Windows computer: a drive letter or a UNC share, the same test as baseName's in lib/format.ts. Only
 // there is a backslash a separator (the node answers such paths with backslashes); in any other path it is a character
 // of a name.
-const WINDOWS_PATH = /^[A-Za-z]:[\\/]|^\\\\/;
+export const WINDOWS_PATH = /^[A-Za-z]:[\\/]|^\\\\/;
 
 /** `p` without separators at its end, and where its last separator is now (-1: none). */
 function lastPart(p: string): { t: string; at: number } {
@@ -151,69 +147,6 @@ export function dirName(p: string): string {
 export function fileName(p: string): string {
   const { t, at } = lastPart(p);
   return t.slice(at + 1) || p;
-}
-
-/** Whether `ref` starts with a Windows drive letter and separator (`C:\…` or `C:/…`). */
-export function isWindowsDrivePath(ref: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(decodeURIComponentSafe(ref.trim()));
-}
-
-/** Whether `ref` is an internal hub API route (`/api/v1/…` or `${BASE}/api/v1/…`), not a local file path. */
-function isHubRoutePath(ref: string): boolean {
-  const lower = ref.toLowerCase();
-  if (lower.startsWith("/api/v1/")) return true;
-  if (BASE) {
-    const prefix = `${BASE.toLowerCase()}/api/v1/`;
-    if (lower.startsWith(prefix)) return true;
-  }
-  return false;
-}
-
-/** Windows file URIs name files on the target node, never on the browser's computer. */
-export function windowsFilePath(ref: string): string {
-  if (!/^file:\/\//i.test(ref)) return "";
-  try {
-    const url = new URL(ref);
-    if (url.hostname) return "";
-    const path = decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:[\\/])/, "");
-    return /^[A-Za-z]:[\\/]/.test(path) ? path : "";
-  } catch {
-    return "";
-  }
-}
-
-/** A path a Markdown file refers to (an image, a link), resolved against the file's folder; "" for a web URL / anchor. */
-export function resolveRef(baseDir: string, ref: string): string {
-  const trimmed = ref.trim().replace(/^<|>$/g, "");
-  const src = trimmed.split(/[?#]/)[0].replace(PATH_LINE_END, "");
-  if (!src || !isMachineRef(trimmed)) return "";
-  const path = windowsFilePath(src) || decodeURIComponentSafe(src);
-  if (WINDOWS_PATH.test(path)) return windowsResolve(path.startsWith("\\\\") ? "\\\\" + path.slice(2).split(/[\\/]+/).slice(0, 2).join("\\") : path.slice(0, 2) + "\\", path.startsWith("\\\\") ? path.slice(2).split(/[\\/]+/).slice(2).join("\\") : path.slice(3));
-  if (path.startsWith("~") || path.startsWith("/")) return normalizePath(path);
-  if (WINDOWS_PATH.test(baseDir)) return windowsResolve(baseDir, path);
-  return normalizePath(joinPath(baseDir, path));
-}
-
-/** `rel` inside a Windows computer's folder `dir`, either separator, in backslashes; ".." never goes above the drive or
- *  the UNC share. */
-function windowsResolve(dir: string, rel: string): string {
-  const unc = dir.startsWith("\\\\");
-  const out = dir.split(/[\\/]+/).filter(Boolean);
-  const root = unc ? 2 : 1; // the drive, or the server and its share
-  for (const part of rel.split(/[\\/]+/)) {
-    if (!part || part === ".") continue;
-    if (part !== "..") out.push(part);
-    else if (out.length > root) out.pop();
-  }
-  return (unc ? "\\\\" : "") + out.join("\\") + (out.length === root && !unc ? "\\" : "");
-}
-
-/** A reference that points into the machine (relative, absolute, ~/ or Windows drive), not a URL, hub route or in-page anchor. */
-export function isMachineRef(ref: string): boolean {
-  const r = ref.trim().replace(/^<|>$/g, "");
-  if (!r || r.startsWith("#") || r.startsWith("//") || isHubRoutePath(r)) return false;
-  if (isWindowsDrivePath(r) || windowsFilePath(r)) return true;
-  return !/^[a-z][a-z0-9+.-]*:/i.test(r);
 }
 
 /** A path without "." parts, doubled slashes or ".." where it can go up (a file named two ways is one path). */

@@ -10,8 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// OutboundUserConfirmKey keeps a card of its own for every message a gated command sends as the owner, also under
-// autonomous orchestration. It is on until the owner turns it off (#40278).
+// OutboundUserConfirmKey keeps a card of its own for every message sent as the owner (via gated commands
+// or message_send), also under autonomous orchestration. It is on until the owner turns it off (#40278).
 const OutboundUserConfirmKey = "assistant.outbound_user_confirm"
 
 // OutboundUserConfirm reports whether messages sent as the owner keep their card. Only a saved false turns that off:

@@ -124,3 +124,26 @@ func TestImportHostRejectsOversizedDecodedInputAndLocalizesPrivateErrors(t *test
 		}
 	}
 }
+
+func TestHostPreservesBothOccurrenceOffsetsOfAnAllDayHold(t *testing.T) {
+	now := instant(t, "2025-10-01T00:00:00Z")
+	h := exttest.CheckMCPTools(t, manifest, exttest.Serve(t, program(func() time.Time { return now })))
+	q := islandInput("2025-11-02", 1, dateEvent("20251102", ""))
+	got, err := importThroughHost(h, q)
+	if err != nil || len(got.Dates) != 1 || got.Dates[0].WindowMinutes != 1500 || got.Participant == nil {
+		t.Fatal(got, err)
+	}
+	p := *got.Participant
+	p.Hours = allWeek("00:00", "24:00")
+	people := []participant{p, {Zone: "UTC", Hours: allWeek("00:00", "24:00")}}
+	for _, start := range []string{"2025-11-02T00:15:00-04:00", "2025-11-02T00:15:00-05:00"} {
+		reply, err := callAtHost(t, h, checkTool, request{People: people, Start: start, Minutes: 15})
+		if err != nil || reply.Checked == nil || reply.Checked.Fits || reply.Checked.Local[0].Reason != "busy" {
+			t.Fatal(start, reply, err)
+		}
+	}
+	next, err := callAtHost(t, h, checkTool, request{People: people, Start: "2025-11-03T00:00:00-05:00", Minutes: 15})
+	if err != nil || next.Checked == nil || !next.Checked.Fits {
+		t.Fatal(next, err)
+	}
+}

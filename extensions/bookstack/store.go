@@ -33,6 +33,7 @@ type inflightCall struct {
 	legacyKey    string
 	done         chan struct{}
 	text         string
+	retryable    bool
 	err          error
 }
 
@@ -186,54 +187,72 @@ func (s *writeStore) commit(
 		return "", false, errors.New("missing BookStack write operation")
 	}
 
-	s.mu.Lock()
-	if s.entries == nil {
-		s.entries = map[string]writeReceipt{}
-	}
-	if s.inflight == nil {
-		s.inflight = map[string]*inflightCall{}
-	}
-	if active, ok := s.inflight[id]; ok {
-		hook := s.onWait
-		s.mu.Unlock()
-		if !active.matches(canonicalKey, legacyKey) {
-			return "", false, errors.New("request_id was already used for different BookStack parameters")
+	var call *inflightCall
+	for {
+		s.mu.Lock()
+		if s.entries == nil {
+			s.entries = map[string]writeReceipt{}
 		}
-		if hook != nil {
-			hook(id)
+		if s.inflight == nil {
+			s.inflight = map[string]*inflightCall{}
 		}
-		select {
-		case <-active.done:
+		if active, ok := s.inflight[id]; ok {
+			hook := s.onWait
+			s.mu.Unlock()
+			if !active.matches(canonicalKey, legacyKey) {
+				return "", false, errors.New("request_id was already used for different BookStack parameters")
+			}
+			if hook != nil {
+				hook(id)
+			}
+			waitedDone := false
+			select {
+			case <-active.done:
+				waitedDone = true
+			default:
+			}
+			if !waitedDone {
+				select {
+				case <-active.done:
+					waitedDone = true
+				case <-ctx.Done():
+					return "", false, ctx.Err()
+				}
+			}
+			// If the leader exited before persisting a pending receipt because its own
+			// context was canceled, a still-live waiter retries as leader.
+			if active.err != nil && active.retryable && ctx.Err() == nil {
+				continue
+			}
 			return active.text, false, active.err
-		case <-ctx.Done():
-			return "", false, ctx.Err()
 		}
-	}
-	if old, ok := s.entries[id]; ok {
-		s.mu.Unlock()
-		if !receiptKeyMatches(old.Key, canonicalKey, legacyKey) {
-			return "", false, errors.New("request_id was already used for different BookStack parameters")
+		if old, ok := s.entries[id]; ok {
+			s.mu.Unlock()
+			if !receiptKeyMatches(old.Key, canonicalKey, legacyKey) {
+				return "", false, errors.New("request_id was already used for different BookStack parameters")
+			}
+			if old.Status == "done" {
+				return old.Text, false, nil
+			}
+			return "", false, errors.New("the previous BookStack change has an unknown outcome; inspect it before retrying")
 		}
-		if old.Status == "done" {
-			return old.Text, false, nil
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return "", false, err
 		}
-		return "", false, errors.New("the previous BookStack change has an unknown outcome; inspect it before retrying")
-	}
-	if err := ctx.Err(); err != nil {
+		if s.reservedCountLocked() >= maxWriteReceipts {
+			s.mu.Unlock()
+			return "", false, errors.New("BookStack write receipt history is full; preserve it before more changes")
+		}
+		call = &inflightCall{
+			canonicalKey: canonicalKey,
+			legacyKey:    legacyKey,
+			done:         make(chan struct{}),
+		}
+		s.inflight[id] = call
 		s.mu.Unlock()
-		return "", false, err
+		break
 	}
-	if s.reservedCountLocked() >= maxWriteReceipts {
-		s.mu.Unlock()
-		return "", false, errors.New("BookStack write receipt history is full; preserve it before more changes")
-	}
-	call := &inflightCall{
-		canonicalKey: canonicalKey,
-		legacyKey:    legacyKey,
-		done:         make(chan struct{}),
-	}
-	s.inflight[id] = call
-	s.mu.Unlock()
 
 	finished := false
 	defer func() {
@@ -249,8 +268,9 @@ func (s *writeStore) commit(
 		close(call.done)
 	}()
 
-	complete := func(resText string, resErr error) {
+	complete := func(resText string, retryable bool, resErr error) {
 		call.text = resText
+		call.retryable = retryable
 		call.err = resErr
 		s.mu.Lock()
 		if s.inflight[id] == call {
@@ -263,12 +283,13 @@ func (s *writeStore) commit(
 
 	if preflight != nil {
 		if err := preflight(ctx); err != nil {
-			complete("", err)
+			retryable := ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+			complete("", retryable, err)
 			return "", false, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		complete("", err)
+		complete("", true, err)
 		return "", false, err
 	}
 
@@ -303,7 +324,7 @@ func (s *writeStore) commit(
 	text, err := mutate(ctx)
 	if err != nil {
 		wrapped := fmt.Errorf("BookStack change outcome is unknown; inspect it before retrying: %w", err)
-		complete("", wrapped)
+		complete("", false, wrapped)
 		return "", false, wrapped
 	}
 

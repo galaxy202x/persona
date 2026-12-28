@@ -543,7 +543,15 @@ func RevokeMachine(ctx context.Context, p RevokePort, id wireids.MachineID, uid 
 		actor = "hub"
 	}
 
-	rec, credIDs, connRevoked, already, err := p.PersistRevoke(ctx, id, uid, reason, actor)
+	book := p.Book()
+	persistActor, persistReason := actor, reason
+	if via == viaCenter {
+		if existing, ok := book.Lookup(id); ok && existing.RevokedBy != "" && existing.RevokedBy != viaCenter {
+			persistActor = existing.RevokedBy
+			persistReason = cmp.Or(existing.Reason, reason)
+		}
+	}
+	rec, credIDs, connRevoked, already, err := p.PersistRevoke(ctx, id, uid, persistReason, persistActor)
 	if err != nil {
 		return RevokeResult{}, err
 	}
@@ -557,7 +565,6 @@ func RevokeMachine(ctx context.Context, p RevokePort, id wireids.MachineID, uid 
 		rec.RevokedAt = time.Now().UTC()
 	}
 
-	book := p.Book()
 	book.Add(rec)
 
 	affectedIDs := []wireids.MachineID{id}
@@ -567,7 +574,14 @@ func RevokeMachine(ctx context.Context, p RevokePort, id wireids.MachineID, uid 
 				continue
 			}
 			affectedIDs = append(affectedIDs, aliasID)
-			if aRec, aCreds, aConn, _, aErr := p.PersistRevoke(ctx, aliasID, uid, reason, actor); aErr == nil {
+			aActor, aReason := actor, reason
+			if via == viaCenter {
+				if aExisting, ok := book.Lookup(aliasID); ok && aExisting.RevokedBy != "" && aExisting.RevokedBy != viaCenter {
+					aActor = aExisting.RevokedBy
+					aReason = cmp.Or(aExisting.Reason, reason)
+				}
+			}
+			if aRec, aCreds, aConn, _, aErr := p.PersistRevoke(ctx, aliasID, uid, aReason, aActor); aErr == nil {
 				book.Add(aRec)
 				credIDs = append(credIDs, aCreds...)
 				connRevoked = connRevoked || aConn
@@ -1091,23 +1105,48 @@ func SyncFromCenter(ctx context.Context, p RevokePort, epoch, rev int64, entries
 			}
 		}
 	}
+	uidProtected := func(uid devicewire.NodeUID) bool {
+		if uid == "" {
+			return false
+		}
+		if wantUIDs[uid] {
+			return true
+		}
+		if versioned {
+			if floor, hasFloor := book.directUIDFloor[uid]; hasFloor && !ver.newerThan(floor) {
+				return true
+			}
+		}
+		return false
+	}
+	rowProtected := func(existing RevocationRecord) bool {
+		if wantIDs[existing.MachineID] || uidProtected(existing.MachineUID) || uidProtected(p.ResolveUID(existing.MachineID)) {
+			return true
+		}
+		for _, pinned := range book.pinnedUIDsFor(existing.MachineID) {
+			if uidProtected(pinned) {
+				return true
+			}
+		}
+		if versioned {
+			if floor, hasFloor := book.directUnrevokeFloor[existing.MachineID]; hasFloor && !ver.newerThan(floor) {
+				return true
+			}
+		}
+		return false
+	}
+	broadcast := false
 	for _, existing := range book.List() {
-		if existing.RevokedBy != viaCenter {
+		if existing.RevokedBy != viaCenter || rowProtected(existing) {
 			continue
 		}
-		if !wantIDs[existing.MachineID] && (existing.MachineUID == "" || !wantUIDs[existing.MachineUID]) {
-			if versioned {
-				if floor, hasFloor := book.directUnrevokeFloor[existing.MachineID]; hasFloor && !ver.newerThan(floor) {
-					continue
-				}
-			}
-			if _, err := UnrevokeMachine(ctx, p, existing.MachineID, viaCenter, viaCenter); err != nil {
-				p.Logf("machines: sync unrevoke %q from center: %v", existing.MachineID, err)
-			} else {
-				book.clearDirectFloorLocked(existing.MachineID)
-				book.clearPinnedUIDs(existing.MachineID)
-				changed = true
-			}
+		if _, err := unrevokeSyncedRow(ctx, p, existing.MachineID); err != nil {
+			p.Logf("machines: sync unrevoke %q from center: %v", existing.MachineID, err)
+		} else {
+			book.clearDirectFloorLocked(existing.MachineID)
+			book.clearPinnedUIDs(existing.MachineID)
+			changed = true
+			broadcast = true
 		}
 	}
 	for _, rem := range book.List() {
@@ -1145,4 +1184,25 @@ func SyncFromCenter(ctx context.Context, p RevokePort, epoch, rev int64, entries
 	if changed {
 		p.PushDevicesConfig()
 	}
+	if broadcast {
+		p.BroadcastChanged()
+	}
+}
+
+// unrevokeSyncedRow removes a single center-originated revocation row without cascading across UID aliases.
+// SyncFromCenter reconciles every row in the book individually and restores remaining UID bans before pushing config.
+func unrevokeSyncedRow(ctx context.Context, p RevokePort, id wireids.MachineID) (bool, error) {
+	removed, err := p.PersistUnrevoke(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	p.Book().Remove(id)
+	detail, _ := json.Marshal(unrevokeAuditDetail{
+		Unrevoked:      removed,
+		RePairRequired: true,
+		Via:            viaCenter,
+	})
+	p.Audit(ctx, id, "unrevoke", viaCenter, detail)
+	p.Logf("machines: [%s] unrevoked by %s (removed=%v re_pair_required=true)", id, viaCenter, removed)
+	return removed, nil
 }

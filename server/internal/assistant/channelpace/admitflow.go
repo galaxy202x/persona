@@ -222,26 +222,54 @@ func LoadPending(ctx context.Context, h PendingHost) error {
 	if err != nil {
 		return err
 	}
+	launchPendingRows(h, rows)
+	h.MarkAdmissionsLoaded()
+	return nil
+}
+
+func launchPendingRows(h PendingHost, rows []PendingRow) {
 	for _, row := range rows {
 		if h.AdmissionActive(row.Seq()) {
 			continue
 		}
 		h.LaunchPending(row)
 	}
-	h.MarkAdmissionsLoaded()
-	return nil
 }
 
 // Recover restores pending admissions and then sweeps undelivered notices. It
 // bounds the whole pass and mirrors the root recoverChannelAdmissions ordering.
-func Recover(ctx context.Context, h RecoveryHost) {
+func (r *Recovery) Recover(ctx context.Context, h RecoveryHost) {
 	ctx, cancel := context.WithTimeout(ctx, RecoverTimeout)
 	defer cancel()
+	now := time.Now()
 	h.Lock()
-	err := LoadPending(ctx, h)
+	if !h.AdmissionsLoaded() {
+		err := LoadPending(ctx, h)
+		if err == nil {
+			r.nextScan = now.Add(15 * time.Second)
+		}
+		h.Unlock()
+		if err != nil {
+			h.Logf("channels: restore admissions: %v", err)
+		}
+		SweepNotices(ctx, h)
+		return
+	}
+	due := !now.Before(r.nextScan)
+	if due {
+		// Advance before unlocking so concurrent callers and failed reads back off for 15s.
+		r.nextScan = now.Add(15 * time.Second)
+	}
 	h.Unlock()
-	if err != nil {
-		h.Logf("channels: restore admissions: %v", err)
+	if due {
+		rows, err := h.PendingRows(ctx)
+		if err != nil {
+			h.Logf("channels: restore admissions: %v", err)
+		} else {
+			h.Lock()
+			launchPendingRows(h, rows)
+			h.Unlock()
+		}
 	}
 	SweepNotices(ctx, h)
 }

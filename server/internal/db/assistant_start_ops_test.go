@@ -82,8 +82,8 @@ func TestAssistantStartOpsLifecycleAndLateFinishAfterRecovery(t *testing.T) {
 	if ok, err := d.BindAssistantStartTarget(ctx, final, "m1"); err != nil || !ok {
 		t.Fatalf("bind target = %v, %v", ok, err)
 	}
-	if err := d.FinishAssistantStartOp(ctx, final, AssistantStartOpUnknown, []byte(`{"status":502,"body":{"code":"send_in_doubt"}}`)); err != nil {
-		t.Fatal(err)
+	if won, err := d.FinishAssistantStartOp(ctx, final, AssistantStartOpUnknown, []byte(`{"status":502,"body":{"code":"send_in_doubt"}}`)); err != nil || !won {
+		t.Fatalf("receipt update won=%v, want true, err=%v", won, err)
 	}
 	if err := d.RecoverAssistantStartOps(ctx); err != nil {
 		t.Fatal(err)
@@ -93,15 +93,15 @@ func TestAssistantStartOpsLifecycleAndLateFinishAfterRecovery(t *testing.T) {
 	}
 
 	result := []byte(`{"status":200,"body":{"session":{"machine_id":"m1","session_id":"s1"}}}`)
-	if err := d.FinishAssistantStartOp(ctx, late, AssistantStartOpDone, result); err != nil {
-		t.Fatal(err)
+	if won, err := d.FinishAssistantStartOp(ctx, late, AssistantStartOpDone, result); err != nil || !won {
+		t.Fatalf("receipt update won=%v, want true, err=%v", won, err)
 	}
 	if op := read(late); op == nil || op.State != AssistantStartOpDone || len(op.Result) == 0 || !op.RecoveredAt.IsZero() {
 		t.Fatalf("late finished op = %+v", op)
 	}
 	// Once finalized, a second write must not overwrite it.
-	if err := d.FinishAssistantStartOp(ctx, late, AssistantStartOpFailed, []byte(`{"status":409}`)); err != nil {
-		t.Fatal(err)
+	if won, err := d.FinishAssistantStartOp(ctx, late, AssistantStartOpFailed, []byte(`{"status":409}`)); err != nil || won {
+		t.Fatalf("receipt update won=%v, want false, err=%v", won, err)
 	}
 	if op := read(late); op == nil || op.State != AssistantStartOpDone {
 		t.Fatalf("finished op overwritten: %+v", op)
@@ -117,8 +117,8 @@ func TestAssistantStartOpsLifecycleAndLateFinishAfterRecovery(t *testing.T) {
 
 	// An executor-written unknown with a result is never overwritten by Finish or Forget,
 	// but can be upgraded to done by ReconcileAssistantStartOp when the node confirms the session started.
-	if err := d.FinishAssistantStartOp(ctx, final, AssistantStartOpDone, result); err != nil {
-		t.Fatal(err)
+	if won, err := d.FinishAssistantStartOp(ctx, final, AssistantStartOpDone, result); err != nil || won {
+		t.Fatalf("receipt update won=%v, want false, err=%v", won, err)
 	}
 	if err := d.ForgetAssistantStartOp(ctx, final); err != nil {
 		t.Fatal(err)
@@ -126,14 +126,14 @@ func TestAssistantStartOpsLifecycleAndLateFinishAfterRecovery(t *testing.T) {
 	if op := read(final); op == nil || op.State != AssistantStartOpUnknown {
 		t.Fatalf("executor unknown changed: %+v", op)
 	}
-	if err := d.ReconcileAssistantStartOp(ctx, final, "m2", result); err != nil {
-		t.Fatal(err)
+	if won, err := d.ReconcileAssistantStartOp(ctx, final, "m2", result); err != nil || won {
+		t.Fatalf("receipt update won=%v, want false, err=%v", won, err)
 	}
 	if op := read(final); op.State != AssistantStartOpUnknown || op.TargetMachineID != "m1" {
 		t.Fatalf("wrong computer settled receipt: %+v", op)
 	}
-	if err := d.ReconcileAssistantStartOp(ctx, final, "m1", result); err != nil {
-		t.Fatal(err)
+	if won, err := d.ReconcileAssistantStartOp(ctx, final, "m1", result); err != nil || !won {
+		t.Fatalf("receipt update won=%v, want true, err=%v", won, err)
 	}
 	if op := read(final); op == nil || op.State != AssistantStartOpDone || string(op.Result) == "" {
 		t.Fatalf("reconciled unknown = %+v", op)
@@ -253,16 +253,16 @@ func TestAssistantStartTargetSingleAssignment(t *testing.T) {
 	bind("bound", "second", false)
 	claim("legacy")
 	claim("finished")
-	if err := d.FinishAssistantStartOp(ctx, "finished", AssistantStartOpFailed, nil); err != nil {
-		t.Fatal(err)
+	if won, err := d.FinishAssistantStartOp(ctx, "finished", AssistantStartOpFailed, nil); err != nil || !won {
+		t.Fatalf("receipt update won=%v, want true, err=%v", won, err)
 	}
 	bind("finished", "first", false)
 	if err := d.RecoverAssistantStartOps(ctx); err != nil {
 		t.Fatal(err)
 	}
 	bind("legacy", "second", false)
-	if err := d.ReconcileAssistantStartOp(ctx, "legacy", "second", []byte(`{"status":200}`)); err != nil {
-		t.Fatal(err)
+	if won, err := d.ReconcileAssistantStartOp(ctx, "legacy", "second", []byte(`{"status":200}`)); err != nil || won {
+		t.Fatalf("receipt update won=%v, want false, err=%v", won, err)
 	}
 	for id, want := range map[proto.StartOpID]wireids.MachineID{"bound": "first", "legacy": ""} {
 		row, err := d.AssistantStartOp(ctx, id)

@@ -44,6 +44,7 @@ type app struct {
 	disableAuto bool // tests can disable background polling
 	gen         uint64
 	lastSyncErr string
+	loopCancel  context.CancelFunc
 }
 
 func newApp() *app {
@@ -83,23 +84,41 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		}
 	}
 
-	if err := a.setup(dir, loc, cfg, hub); err != nil {
+	gen, err := a.setupGen(dir, loc, cfg, hub)
+	if err != nil {
 		a.resetRuntime()
 		return nil, err
 	}
 
-	// Start background sync loop without blocking initialize or test shutdown.
-	if !a.disableAuto && a.fetcher != nil {
-		go a.syncLoop(ctx)
+	// Start at most one background sync loop for the active generation without
+	// blocking initialize or test shutdown.
+	var loopCtx context.Context
+	var prevCancel context.CancelFunc
+	a.mu.Lock()
+	if a.gen == gen && !a.disableAuto && a.fetcher != nil {
+		prevCancel = a.loopCancel
+		var cancel context.CancelFunc
+		loopCtx, cancel = context.WithCancel(ctx)
+		a.loopCancel = cancel
+	}
+	a.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if loopCtx != nil {
+		go a.syncLoop(loopCtx)
 	}
 	return nil, nil
 }
 
 // resetRuntime drops every in-memory runtime handle and invalidates any
-// in-flight generation. Idle HTTP connections are closed outside the lock.
+// in-flight generation. Idle HTTP connections and any active sync loop are
+// stopped outside the lock.
 func (a *app) resetRuntime() {
 	a.mu.Lock()
 	old := a.fetcher
+	cancelLoop := a.loopCancel
+	a.loopCancel = nil
 	a.store = nil
 	a.hub = nil
 	a.token = ""
@@ -107,25 +126,35 @@ func (a *app) resetRuntime() {
 	a.lastSyncErr = ""
 	a.gen++
 	a.mu.Unlock()
+	if cancelLoop != nil {
+		cancelLoop()
+	}
 	if old != nil && old.Client != nil {
 		old.Client.CloseIdleConnections()
 	}
 }
 
 func (a *app) setup(dir string, loc *time.Location, cfg Config, hub *ext.Hub) error {
+	_, err := a.setupGen(dir, loc, cfg, hub)
+	return err
+}
+
+func (a *app) setupGen(dir string, loc *time.Location, cfg Config, hub *ext.Hub) (uint64, error) {
 	st, err := openStore(dir, loc, a.now)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	tok, err := loadOrCreateToken(dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var notifier hubNotifier
 	if hub != nil {
 		notifier = hub
 	}
 	a.mu.Lock()
+	oldCancel := a.loopCancel
+	a.loopCancel = nil
 	a.store = st
 	a.dataDir = dir
 	a.token = tok
@@ -134,8 +163,12 @@ func (a *app) setup(dir string, loc *time.Location, cfg Config, hub *ext.Hub) er
 	a.hub = notifier
 	a.lastSyncErr = ""
 	a.gen++
+	gen := a.gen
 	a.mu.Unlock()
-	return nil
+	if oldCancel != nil {
+		oldCancel()
+	}
+	return gen, nil
 }
 
 func (a *app) currentGeneration() uint64 {
@@ -216,8 +249,14 @@ func (a *app) syncLoop(ctx context.Context) {
 func (a *app) syncNow(ctx context.Context) (int, int, map[string]SourceSync) {
 	// Read every runtime handle in one critical section so a re-init between
 	// the reads cannot mix an old generation's store with a new config/location.
-	cfg, st, loc, _, _, _, gen := a.atomicState()
-	if st == nil || a.fetcher == nil {
+	a.mu.RLock()
+	cfg := a.cfg
+	st := a.store
+	loc := a.loc
+	fetcher := a.fetcher
+	gen := a.gen
+	a.mu.RUnlock()
+	if st == nil || fetcher == nil {
 		return 0, 0, nil
 	}
 	d := st.Snapshot()
@@ -226,7 +265,7 @@ func (a *app) syncNow(ctx context.Context) (int, int, map[string]SourceSync) {
 	syncCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
-	fetched, markets, stats := a.fetcher.SyncAll(syncCtx, cfg, d.ThemeRules, now, loc)
+	fetched, markets, stats := fetcher.SyncAll(syncCtx, cfg, d.ThemeRules, now, loc)
 
 	// A caller cancellation (shutdown or re-init) must not be persisted as a
 	// source failure or merged into state. The error chain stays intact in the

@@ -67,7 +67,7 @@ func (s *Service) recoverTaskStarts(ctx context.Context, before time.Time) error
 			if pt.TodoID == "" || pt.Error != "" || pt.Start != nil && pt.startAttempt == nil || pt.Queue != nil {
 				continue
 			}
-			if (pt.startAttempt == nil && p.UpdatedAt.Before(before.Add(-pt.planStartTimeout()))) || s.taskStartOnWay(pt.TodoID) {
+			if (pt.startAttempt == nil && p.UpdatedAt.Before(before.Add(-pt.planStartTimeout()))) || s.taskStartInFlight(pt.TodoID) {
 				continue
 			}
 			if pt.startAttempt != nil {

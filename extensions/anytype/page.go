@@ -263,7 +263,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		if strings.TrimSpace(st.Query) == "" {
 			st = pageState{}
 		} else {
-			return a.searchView(ctx, r, st)
+			return a.searchView(ctx, c, r, st)
 		}
 	}
 	if st.Mode == "detail" {
@@ -271,7 +271,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			return nil, err
 		}
 		item, err := c.object(ctx, st.SpaceID, st.ObjectID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -281,8 +281,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		if err := validObjectID(st.SpaceID); err != nil {
 			return nil, err
 		}
-		objects, more, err := a.collectObjects(ctx, st.SpaceID, st.Offset)
-		a.record(err)
+		objects, more, err := a.collectObjects(ctx, c, st.SpaceID, st.Offset)
+		a.recordFor(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -331,8 +331,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.Mode != "" {
 		return nil, errors.New("invalid knowledge view")
 	}
-	spaces, more, err := a.collectSpaces(ctx, st.Offset)
-	a.record(err)
+	spaces, more, err := a.collectSpaces(ctx, c, st.Offset)
+	a.recordFor(c, err)
 	if err != nil {
 		return nil, err
 	}
@@ -371,11 +371,13 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 
 // collectObjects reads batches from offset 0 through offset so that Load more extends the list instead of
 // replacing it, and reports whether Anytype has more objects that the cap still leaves room to show.
-func (a *app) collectObjects(ctx context.Context, spaceID string, offset int) ([]knowledgeObject, bool, error) {
+func (a *app) collectObjects(ctx context.Context, c *client, spaceID string, offset int) ([]knowledgeObject, bool, error) {
 	if err := validOffset(offset); err != nil {
 		return nil, false, err
 	}
-	c, _, _ := a.deps()
+	if c == nil {
+		c, _, _ = a.deps()
+	}
 	var out []knowledgeObject
 	seen := map[string]bool{}
 	more := false
@@ -419,11 +421,13 @@ func (a *app) collectObjects(ctx context.Context, spaceID string, offset int) ([
 
 // collectSpaces reads batches from offset 0 through offset so that Load more extends the spaces list instead of
 // replacing it, and reports whether Anytype has more spaces that the cap still leaves room to show.
-func (a *app) collectSpaces(ctx context.Context, offset int) ([]space, bool, error) {
+func (a *app) collectSpaces(ctx context.Context, c *client, offset int) ([]space, bool, error) {
 	if err := validOffset(offset); err != nil {
 		return nil, false, err
 	}
-	c, _, _ := a.deps()
+	if c == nil {
+		c, _, _ = a.deps()
+	}
 	var out []space
 	seen := map[string]bool{}
 	more := false
@@ -467,11 +471,13 @@ func (a *app) collectSpaces(ctx context.Context, offset int) ([]space, bool, err
 
 // collectSearch reads batches from offset 0 through offset so that Load more extends the results instead of
 // replacing them, and reports whether Anytype has more matches that the cap still leaves room to show.
-func (a *app) collectSearch(ctx context.Context, query string, offset int) ([]knowledgeObject, bool, error) {
+func (a *app) collectSearch(ctx context.Context, c *client, query string, offset int) ([]knowledgeObject, bool, error) {
 	if err := validOffset(offset); err != nil {
 		return nil, false, err
 	}
-	c, _, _ := a.deps()
+	if c == nil {
+		c, _, _ = a.deps()
+	}
 	var out []knowledgeObject
 	seen := map[string]bool{}
 	more := false
@@ -513,10 +519,10 @@ func (a *app) collectSearch(ctx context.Context, query string, offset int) ([]kn
 	return out, more && len(out) < maxViewObjects && pages < maxCollectPages, nil
 }
 
-func (a *app) searchView(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
+func (a *app) searchView(ctx context.Context, c *client, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
-	results, more, err := a.collectSearch(ctx, st.Query, st.Offset)
-	a.record(err)
+	results, more, err := a.collectSearch(ctx, c, st.Query, st.Offset)
+	a.recordFor(c, err)
 	if err != nil {
 		return nil, err
 	}

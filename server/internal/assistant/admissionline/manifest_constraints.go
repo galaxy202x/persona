@@ -152,6 +152,10 @@ func NormalizePlacementConstraints(
 	if err != nil {
 		return nil, err
 	}
+	resourceLock, err := NormalizeResourceLock(c.ResourceLock, maxTagRunes)
+	if err != nil {
+		return nil, err
+	}
 	return &assistantwire.PlacementConstraints{
 		OS:                       osName,
 		RequireHub:               c.RequireHub,
@@ -162,7 +166,23 @@ func NormalizePlacementConstraints(
 		RequiredRepoOrigin:       reqRepo,
 		RequiredEgressClass:      reqEgress,
 		RequiredSkillFingerprint: reqSkill,
+		ResourceLock:             resourceLock,
 	}, nil
+}
+
+// NormalizeResourceLock validates and normalizes an optional host-scoped exclusive lock identifier (e.g. "docker-pg16").
+func NormalizeResourceLock(raw string, maxRunes int) (string, error) {
+	if maxRunes <= 0 {
+		maxRunes = MaxCapabilityTagRunes
+	}
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(v) > maxRunes || !validManifestSlug(v) {
+		return "", fmt.Errorf("placement_constraints.resource_lock %q is invalid", raw)
+	}
+	return v, nil
 }
 
 // CheckPlacementHardConstraints verifies the pure kernel-enforced placement constraints (space pinning, hub requirement,

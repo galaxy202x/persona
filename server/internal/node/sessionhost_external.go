@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
@@ -27,7 +29,7 @@ import (
 // node process; a hot exit hands them to the next one through the same state machine as every runner
 // (runner_handover.go), and what the host does not know travels as the entry's adapter state:
 //
-//   - a companion: its instance id and its runtime.sock registration (agyCompanionState);
+//   - a companion: its instance id and its runtime.sock registration (agy.CompanionState);
 //   - an external adapter: the adapter protocol version, the target id and its revision, around the conversation's
 //     handover record (externalAdapterState).
 //
@@ -42,7 +44,6 @@ const externalRuntimePrefix = "external:"
 
 // Adapter state schemas; each is frozen like persona.handover/v2: later versions only add optional fields.
 const (
-	agyCompanionStateSchema    = "persona.agy-companion/v1"
 	externalAdapterStateSchema = "persona.external-adapter/v1"
 )
 
@@ -125,18 +126,45 @@ func companionRuntime(runtime string) bool {
 	return ok
 }
 
-// companionRecord is what a node process leaves about a companion it supervises for the next one, should it be killed
-// outright with no hot exit to write a generation (a crash, SIGKILL): the exact runner, the output it applied and the
-// adapter state a hot exit would have written. It holds no message text and no credentials. The next node makes a
-// companion entry of it (importLegacyRunnerRecords) instead of reclaiming a runner that kept the companion alive.
-type companionRecord struct {
-	Conv        string          `json:"conv"`
-	Runtime     string          `json:"runtime"`
-	RunnerPID   int             `json:"runner_pid"`
-	RunnerStart string          `json:"runner_start"`
-	LastSeq     uint64          `json:"last_seq"`
-	State       json.RawMessage `json:"state"`
+func (rh *RuntimeHost) slotTransfer() resident.CompanionTransfer {
+	return resident.CompanionTransfer{DataDir: rh.dataDir, Records: runnerRecords, RecordDir: companionRecordDir(rh.dataDir), Runtime: agyCompanionRuntime, Prefix: "agyc-", Logf: rh.logger.Printf}
 }
+
+func (rh *RuntimeHost) releaseSlotAgy(c *agyCompanion) bool {
+	if rh.slotRelease == nil || rh.agy().disabled.Load() || rh.ctx == nil || rh.ctx.Err() == nil || c.pkgHash == "" || !runnerHandoverPossible() || !rh.slotRelease() {
+		return false
+	}
+	r := c.runner
+	v, ok := liveCompanions.Load(r.conv)
+	if !ok {
+		return false
+	}
+	state, err := v.(*hostedCompanion).state()
+	if err != nil {
+		return false
+	}
+	cursor, ok := r.handOff(runnerHandoverWithin)
+	if !ok {
+		return false
+	}
+	liveCompanions.Delete(r.conv)
+	return rh.slotTransfer().Publish(r.meta, state, cursor, c.bin.Info, reclaimRunnersWait)
+}
+
+func (rh *RuntimeHost) recoverSlotAgy(ctx context.Context) error {
+	return rh.slotTransfer().Recover(ctx, runnerHandoverPossible(), retireRunnerRecord, func(e sessionhost.Hosted, rec companionRecord, client *noderunner.Client, meta runnerproto.Metadata) error {
+		state, err := agy.DecodeCompanionState(rec.State)
+		if err != nil {
+			return err
+		}
+		if state.Socket != rh.dialPath() || state.AgyBin == "" || state.PackageHash == "" {
+			return errors.New("incompatible companion state")
+		}
+		return rh.attachAgyCompanion(e, &runnerHostStream{client: client, meta: meta}, state, rec.Slot)
+	})
+}
+
+type companionRecord = resident.CompanionRecord
 
 // companionRecordDir keeps the companion records beside the conversations' (runnerHandoverDir), apart from them.
 func companionRecordDir(dataDir string) string {
@@ -161,7 +189,7 @@ func recordCompanion(c *hostedCompanion) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(companionRecord{Conv: r.conv, Runtime: r.runtime, RunnerPID: r.meta.PID, RunnerStart: r.meta.StartTime,
+	data, err := json.Marshal(companionRecord{Conv: r.conv, Runtime: r.runtime, RunnerPID: r.meta.PID, RunnerStart: r.meta.StartTime, ChildPID: r.meta.ChildPID, ChildStart: r.meta.ChildStartTime,
 		LastSeq: r.appliedCursor(), State: state})
 	if err != nil {
 		return err
@@ -184,39 +212,8 @@ func recordCompanionsOnce() {
 	})
 }
 
-// readCompanionRecords reads every companion record under dataDir, removing the unreadable ones and temporary files.
 func readCompanionRecords(dataDir string, logf func(string, ...any)) map[string]companionRecord {
-	out := map[string]companionRecord{}
-	dir := companionRecordDir(dataDir)
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		conv, ok := strings.CutSuffix(e.Name(), ".json")
-		if !ok || strings.HasPrefix(e.Name(), ".") {
-			if strings.HasPrefix(e.Name(), ".tmp-") {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
-			}
-			continue
-		}
-		path := companionRecordPath(dataDir, conv)
-		var rec companionRecord
-		b, err := os.ReadFile(path)
-		if err == nil {
-			err = json.Unmarshal(b, &rec)
-		}
-		if err == nil && rec.Conv != conv {
-			err = errors.New("record names another companion")
-		}
-		if err == nil && !companionRuntime(rec.Runtime) {
-			err = fmt.Errorf("no companion runtime %q", rec.Runtime)
-		}
-		if err != nil {
-			logf("companion %s: unreadable handover record dropped: %v", conv, err)
-			_ = os.Remove(path)
-			continue
-		}
-		out[conv] = rec
-	}
-	return out
+	return resident.ReadCompanionRecords(companionRecordDir(dataDir), companionRuntime, logf)
 }
 
 // handOffCompanions lets go of every companion this process supervises for a hot exit's snapshot, each one at the
@@ -318,44 +315,15 @@ func adoptRunner(e sessionhost.Hosted, s *runnerHostStream) (*runnerProcess, err
 	return r, nil
 }
 
-// agyCompanionState is the Antigravity companion's adapter state: the instance it registers with on runtime.sock
-// (runtime.hello's instance, which marks it the node's own companion) and what it was started with. The companion
-// reconnects with that same instance once the next node listens; the next node expects it under that name.
-type agyCompanionState struct {
-	Schema      string `json:"schema"`
-	Instance    string `json:"instance"`
-	Socket      string `json:"socket"`
-	AgyBin      string `json:"agy_bin"`
-	PackageHash string `json:"package_hash,omitempty"`
-}
-
-func (s agyCompanionState) encode() ([]byte, error) {
-	s.Schema = agyCompanionStateSchema
-	return json.Marshal(s)
-}
-
-func decodeAgyCompanionState(blob []byte) (agyCompanionState, error) {
-	var s agyCompanionState
-	if err := json.Unmarshal(blob, &s); err != nil {
-		return s, fmt.Errorf("companion state: %w", err)
-	}
-	if s.Schema != agyCompanionStateSchema {
-		return s, fmt.Errorf("companion state schema %q", s.Schema)
-	}
-	if s.Instance == "" {
-		return s, errors.New("companion state names no instance")
-	}
-	return s, nil
-}
-
 // agyCompanion is the Antigravity companion a RuntimeHost supervises, launched by it or taken over from the node
 // process before it.
 type agyCompanion struct {
-	runner   *runnerProcess
-	instance string
-	mu       sync.Mutex
-	bin      agyBinary
-	pkgHash  string // the runtime package it runs (builtinAgyPackageHash when this node launched it)
+	slotAdopted bool
+	runner      *runnerProcess
+	instance    string
+	mu          sync.Mutex
+	bin         agyBinary
+	pkgHash     string // the runtime package it runs (builtinAgyPackageHash when this node launched it)
 }
 
 func (c *agyCompanion) binPath() string {
@@ -419,7 +387,7 @@ func (c *agyCompanion) stop(dataDir string) {
 // and records it at once for a node killed before its first periodic record (recordRunners).
 func (c *agyCompanion) supervise(dataDir, socket string) {
 	hc := &hostedCompanion{runner: c.runner, dataDir: dataDir, state: func() ([]byte, error) {
-		return agyCompanionState{Instance: c.instance, Socket: socket, AgyBin: c.binPath(), PackageHash: c.pkgHash}.encode()
+		return agy.CompanionState{Instance: c.instance, Socket: socket, AgyBin: c.binPath(), PackageHash: c.pkgHash}.Encode()
 	}}
 	liveCompanions.Store(c.runner.conv, hc)
 	if runnerHandoverPossible() {
@@ -439,7 +407,9 @@ func (rh *RuntimeHost) launchAgyCompanion(ctx context.Context, agyBin, instance 
 	if err != nil {
 		return nil, err
 	}
-	r, err := launchHostedProcess(ctx, rh.dataDir, newAgyCompanionConv(), agyCompanionRuntime, noderunner.CommandSpec(cmd))
+	child := noderunner.CommandSpec(cmd)
+	child.LocalTransfer = rh.slotRelease != nil
+	r, err := launchHostedProcess(ctx, rh.dataDir, newAgyCompanionConv(), agyCompanionRuntime, child)
 	if err != nil {
 		return nil, fmt.Errorf("start: %w", err)
 	}
@@ -461,15 +431,12 @@ func (rh *RuntimeHost) expectAgyCompanion() {
 		if e.Runtime != agyCompanionRuntime {
 			continue
 		}
-		state, err := decodeAgyCompanionState(e.AdapterBlob)
+		state, err := agy.DecodeCompanionState(e.AdapterBlob)
 		if err != nil {
 			continue
 		}
 		rh.agy().mu.Lock()
-		rh.agy().expected = string(e.Conv)
-		rh.agy().instance, rh.agy().pid, rh.agy().bin = state.Instance, e.ChildPID, state.AgyBin
-		rh.agy().hello = companionHello{}
-		rh.agy().childStart, rh.agy().reconnectBy = e.ChildStart, time.Now().Add(companionHelloGrace)
+		rh.agy().expectLocked(e, state)
 		rh.agy().mu.Unlock()
 		return
 	}
@@ -522,10 +489,17 @@ func (rh *RuntimeHost) takeAdoptedAgy(ctx context.Context) (*agyCompanion, bool)
 	}
 }
 
+func (b *agyBridge) expectLocked(e sessionhost.Hosted, state agy.CompanionState) {
+	b.expected = string(e.Conv)
+	b.instance, b.pid, b.bin = state.Instance, e.ChildPID, state.AgyBin
+	b.hello = companionHello{}
+	b.childStart, b.reconnectBy = e.ChildStart, time.Now().Add(companionHelloGrace)
+}
+
 // restoreAgyCompanion takes over the Antigravity companion for n's runtime host: its bridge supervises it from then on
 // under the same instance. A node without a bridge to hand it to releases it.
 func restoreAgyCompanion(_ context.Context, n *Node, e sessionhost.Hosted, s *runnerHostStream) error {
-	state, err := decodeAgyCompanionState(e.AdapterBlob)
+	state, err := agy.DecodeCompanionState(e.AdapterBlob)
 	if err != nil {
 		return err
 	}
@@ -533,6 +507,10 @@ func restoreAgyCompanion(_ context.Context, n *Node, e sessionhost.Hosted, s *ru
 	if rh == nil || !rh.autoCompanions {
 		return errors.New("no Antigravity bridge on this node")
 	}
+	return rh.attachAgyCompanion(e, s, state, nil)
+}
+
+func (rh *RuntimeHost) attachAgyCompanion(e sessionhost.Hosted, s *runnerHostStream, state agy.CompanionState, slot *resident.SlotReceipt) error {
 	// Under the bridge's lock: a bridge that stops meanwhile finds it in adopted and hands it on or releases it.
 	rh.agy().mu.Lock()
 	defer rh.agy().mu.Unlock()
@@ -546,7 +524,14 @@ func restoreAgyCompanion(_ context.Context, n *Node, e sessionhost.Hosted, s *ru
 	if err != nil {
 		return err
 	}
-	rh.agy().adopted <- &agyCompanion{runner: r, instance: state.Instance, bin: statAgy(state.AgyBin), pkgHash: state.PackageHash}
+	bin := statAgy(state.AgyBin)
+	if slot != nil {
+		rh.agy().expectLocked(e, state)
+		if slot.Binary != resident.BinaryStamp(bin.Info) {
+			bin.Info = nil
+		}
+	}
+	rh.agy().adopted <- &agyCompanion{runner: r, instance: state.Instance, bin: bin, pkgHash: state.PackageHash, slotAdopted: slot != nil}
 	return nil
 }
 

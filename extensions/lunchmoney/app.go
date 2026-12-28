@@ -25,12 +25,18 @@ type app struct {
 func newApp() *app { return &app{client: newClient("")} }
 
 func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
-	if strings.TrimSpace(in.Secrets["api_token"]) == "" {
-		return nil, nil
+	token := ""
+	if in != nil {
+		token = strings.TrimSpace(in.Secrets["api_token"])
 	}
 	a.mu.Lock()
-	a.client = newClient(in.Secrets["api_token"])
+	old := a.client
+	a.client = newClient(token)
+	a.lastOK, a.lastErr = time.Time{}, nil
 	a.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
 	return nil, nil
 }
 
@@ -40,9 +46,15 @@ func (a *app) currentClient() *client {
 	return a.client
 }
 
-func (a *app) record(err error) {
+func (a *app) record(c *client, err error) {
+	if c == nil || errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.client != c {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -339,4 +340,49 @@ func TestRelayOriginRefusalAfterLocalFailure(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestWithdrawnRelaySurvivesManagerRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := newSetupTestStore()
+		hub := newSetupTestHub(newFakeClock(time.Now()))
+		hub.sessions = []proto.Session{
+			{SessionID: "sender", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+			{SessionID: "target", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		}
+		var deliveries sessionexec.Deliveries
+		cancellation := deliveries.Once("old", func() error { return &rpc.Error{Code: "cancelled", Message: "request cancelled"} })
+		if !sessionexec.MaybeDelivered(cancellation) {
+			t.Fatal("legacy cancellation lost its uncertain outcome")
+		}
+		refusal := deliveries.Once("relay-review", func() error {
+			return &rpc.Error{Code: "input_dismissed", Data: json.RawMessage(`{"delivered":"none"}`)}
+		})
+		if !sessionexec.ConfirmedNotDelivered(refusal) {
+			t.Fatal("withdrawal lost its delivery evidence")
+		}
+		hub.setFail("target", refusal)
+		first := time.Now().UTC().Add(-time.Hour)
+		head := map[string]any{"from": "sender", "tool": "conversation_send", "text": "Review the draft", "at": first, "once_id": "relay-review", "tried_at": first, "doubted_at": first, "looks": 2}
+		next := map[string]any{"from": "sender", "tool": "conversation_send", "text": "Later work", "at": first.Add(time.Second), "once_id": "later", "look_after": time.Now().Add(time.Minute)}
+		st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{"target": {head, next}}})
+		for round := range 2 {
+			svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: t.Logf})
+			for range 3 {
+				go svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+			}
+			synctest.Wait()
+			svc.Close()
+			if round == 0 {
+				hub.setFail("target", nil)
+				<-time.After(2 * time.Minute)
+			}
+		}
+		if got := hub.deliveredTo("sender"); len(got) != 1 || !strings.Contains(got[0].Text, "Review the draft") {
+			t.Fatalf("sender notifications: %+v", got)
+		}
+		if got := hub.deliveredTo("target"); len(got) != 1 || !strings.Contains(got[0].Text, "Later work") {
+			t.Fatalf("later delivery: %+v, attempts: %+v", got, hub.attemptsFor("target"))
+		}
+	})
 }

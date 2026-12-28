@@ -133,3 +133,39 @@ test('pi skips a symlinked memory index', { skip: process.platform === 'win32' }
  const result = await assistantBeforeTurn({ tools: async () => [] }, {}, { sessionManager: sm }, {}, new Set())
  assert.doesNotMatch(result.systemPrompt, /secret/)
 })
+
+test('recordAssistant clears standing context on isolated guest/inbox turns, assistant:false, and explicit null context', async () => {
+ const turn = (sm) => assistantBeforeTurn({ tools: async () => [] }, {}, { sessionManager: sm }, { systemPrompt: 'base' }, new Set())
+
+ for (const isolated of [
+  { guest_policy: { kind: 'meeting' } },
+  { guest_token: 'tok-guest' },
+  { origin: 'inbox' },
+  { inbox_policy: { kind: 'external' } },
+  { assistant: false },
+ ]) {
+  const sm = manager('owner-ctx')
+  recordAssistant(sm, { assistant: true, context: 'owner private calendar', supervision_instructions: 'policy' })
+  assert.equal((await turn(sm)).message?.content, 'owner private calendar')
+
+  // Entering an isolated source or explicit assistant:false without a replacement context must drop prior standing context.
+  recordAssistant(sm, { assistant: true, ...isolated })
+  assert.equal(assistantState(sm).context, '', `expected cleared context for ${JSON.stringify(isolated)}`)
+  assert.equal((await turn(sm)).message, undefined, `prior standing context must not leak into ${JSON.stringify(isolated)}`)
+ }
+
+ // Explicit guest-scoped context string on an isolated turn is still accepted.
+ const smGuest = manager('guest-explicit')
+ recordAssistant(smGuest, { assistant: true, context: 'owner private calendar' })
+ recordAssistant(smGuest, { assistant: true, guest_policy: { kind: 'meeting' }, context: 'guest scoped context' })
+ assert.equal(assistantState(smGuest).context, 'guest scoped context')
+ assert.equal((await turn(smGuest)).message?.content, 'guest scoped context')
+
+ // Explicit null clears both context and memory_dir on a normal assistant turn.
+ const smNull = manager('owner-null')
+ recordAssistant(smNull, { assistant: true, context: 'owner private calendar', memory_dir: '/tmp/mem' })
+ recordAssistant(smNull, { assistant: true, context: null, memory_dir: null })
+ assert.equal(assistantState(smNull).context, '')
+ assert.equal(assistantState(smNull).memoryDir, '')
+ assert.equal((await turn(smNull)).message, undefined)
+})

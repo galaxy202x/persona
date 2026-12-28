@@ -57,21 +57,32 @@ type PersonalTodoMaterialReceipt struct {
 // PersonalTodo is the individual checklist item. A historical item with task work can be read here and edited for
 // scheduling, while its content and completion remain managed by the task.
 type PersonalTodo struct {
-	ID               PersonalTodoID                `json:"id"`
-	Title            string                        `json:"title"`
-	Notes            string                        `json:"notes"`
-	CreatedAt        time.Time                     `json:"created_at"`
-	UpdatedAt        time.Time                     `json:"updated_at"`
-	DoneAt           PersonalTodoTime              `json:"done_at,omitzero"`
-	DueAt            PersonalTodoTime              `json:"due_at,omitzero"`
-	DueDate          string                        `json:"due_date,omitempty"`
-	RemindAt         PersonalTodoTime              `json:"remind_at,omitzero"`
-	RemindedAt       PersonalTodoTime              `json:"reminded_at,omitzero"`
-	Priority         string                        `json:"priority,omitempty"`
-	SomedayUntil     PersonalTodoTime              `json:"someday_until,omitzero"`
-	RestoredAt       PersonalTodoTime              `json:"restored_at,omitzero"`
-	ScheduleOnly     bool                          `json:"schedule_only,omitempty"`
-	Section          string                        `json:"section,omitempty"`
+	ID            PersonalTodoID   `json:"id"`
+	StateRevision int64            `json:"state_revision"` // Presence, including zero, advertises conditional edits.
+	Title         string           `json:"title"`
+	Notes         string           `json:"notes"`
+	CreatedAt     time.Time        `json:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at"`
+	DoneAt        PersonalTodoTime `json:"done_at,omitzero"`
+	DueAt         PersonalTodoTime `json:"due_at,omitzero"`
+	DueDate       string           `json:"due_date,omitempty"`
+	RemindAt      PersonalTodoTime `json:"remind_at,omitzero"`
+	RemindedAt    PersonalTodoTime `json:"reminded_at,omitzero"`
+	Priority      string           `json:"priority,omitempty"`
+	SomedayUntil  PersonalTodoTime `json:"someday_until,omitzero"`
+	RestoredAt    PersonalTodoTime `json:"restored_at,omitzero"`
+	ScheduleOnly  bool             `json:"schedule_only,omitempty"`
+	Section       string           `json:"section,omitempty"`
+	// DirectionID is the item's explicit direction membership; empty when ungrouped.
+	DirectionID wireids.ConversationID `json:"direction_id,omitempty"`
+	// OwnerRequested marks an item the owner asked for in an app or a message.
+	OwnerRequested bool `json:"owner_requested,omitempty"`
+	// InboxItem is the Inbox row the item was made from; SplitFrom/MergedInto name related ledger tasks. Kind is the
+	// stored to-do kind. These provenance markers match the legacy /todos row.
+	InboxItem        wireids.InboxItemID           `json:"inbox_item,omitempty"`
+	SplitFrom        assistantwire.TaskID          `json:"split_from,omitempty"`
+	MergedInto       assistantwire.TaskID          `json:"merged_into,omitempty"`
+	Kind             assistantwire.CoreTaskKind    `json:"kind,omitempty"`
 	Checklist        []PersonalTodoStep            `json:"checklist,omitempty"`
 	Handoffs         []PersonalTodoHandoff         `json:"handoffs,omitempty"`
 	LinkedTasks      []PersonalTodoLinkedTask      `json:"linked_tasks,omitempty"`
@@ -155,6 +166,8 @@ type PersonalTodoEdit struct {
 	Title *string                `json:"title"`
 	Notes *string                `json:"notes"`
 	Done  PersonalTodoCompletion `json:"done,omitzero"`
+	// The HTTP route supplies this precondition separately from the shared tool input.
+	ExpectedVersion *int64 `json:"-"`
 }
 
 // ReminderExternalID is the identifier Apple Reminders gives an item.

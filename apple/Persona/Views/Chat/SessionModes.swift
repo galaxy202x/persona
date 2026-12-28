@@ -1474,12 +1474,15 @@ struct ModeChip: View {
     var mark: Ultracode.Mark? = nil
     var effortChange: SessionModes.EffortChange? = nil
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.islandColorScheme) private var islandColorScheme
+
+    private var effectiveColorScheme: ColorScheme { islandColorScheme ?? colorScheme }
 
     private var foregroundInk: Color {
         if known {
-            return tint == .secondary ? ComposerModelLabel.resolvedPrimaryInk(for: colorScheme) : tint
+            return tint == .secondary ? ComposerModelLabel.resolvedPrimaryInk(for: effectiveColorScheme) : tint
         }
-        return ComposerModelLabel.resolvedSecondaryInk(for: colorScheme)
+        return ComposerModelLabel.resolvedSecondaryInk(for: effectiveColorScheme)
     }
 
     var body: some View {
@@ -1491,7 +1494,7 @@ struct ModeChip: View {
             }
             if let effortChange {
                 ThemedIcon(effortChange.symbol)
-                    .foregroundStyle(ComposerModelLabel.resolvedSecondaryInk(for: colorScheme))
+                    .foregroundStyle(ComposerModelLabel.resolvedSecondaryInk(for: effectiveColorScheme))
                     .accessibilityHidden(true)
             }
             ThemedIcon(Theme.Icon.choices).font(Theme.Font.labelHeavy).imageScale(.small).opacity(0.6)
@@ -1503,6 +1506,7 @@ struct ModeChip: View {
         .padding(.vertical, Theme.Space.sm)
         .background((known && tint != .secondary ? tint : foregroundInk).opacity(known && tint != .secondary ? 0.12 : 0.08), in: .capsule)
         .contentShape(.capsule)
+        .id(effectiveColorScheme)
     }
 }
 

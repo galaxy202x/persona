@@ -420,6 +420,11 @@ func (s *Service) editTodoIn(ctx context.Context, id string, e db.TodoEdit, chec
 			unlock()
 			return Todo{}, err
 		}
+		if err := taskapp.CapturePersonalFields(ctx, s.personalStore(), id, e.OnPersonalFields); err != nil {
+			ow.rollback(ctx)
+			unlock()
+			return Todo{}, err
+		}
 		row = &r
 	}
 	var hold error

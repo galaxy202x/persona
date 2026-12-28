@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import type { DesktopMeetingTranscriptionErrorCode, DesktopMeetingTranscriptionEvent } from "../../spec/desktop-bridge.js";
 
 const EXIT_DRAIN_MS = 200;
+const KILL_ESCALATE_MS = 1500;
 const STOP_TIMEOUT_MS = 3000;
 const VALID_ERRORS = new Set<DesktopMeetingTranscriptionErrorCode>([
   "not-allowed",
@@ -16,7 +17,7 @@ const VALID_ERRORS = new Set<DesktopMeetingTranscriptionErrorCode>([
 ]);
 
 function sanitizeLang(lang?: string): string {
-  const cleaned = (lang ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 80);
+  const cleaned = (lang ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
   return cleaned || "zh-CN";
 }
 
@@ -27,7 +28,7 @@ function parseEvent(raw: string): DesktopMeetingTranscriptionEvent | null {
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object") return null;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const e = parsed as Record<string, unknown>;
   switch (e.type) {
     case "ready":
@@ -128,7 +129,7 @@ export class DesktopMeetingTranscription {
       if (!event) return;
       if (event.type === "ended" || event.type === "error") {
         this.clear(child);
-        child.kill();
+        this.terminateChild(child, exited);
         this.send(event);
         return;
       }
@@ -143,6 +144,7 @@ export class DesktopMeetingTranscription {
     child.on("error", () => {
       if (this.child !== child) return;
       this.clear(child);
+      this.killNow(child, exited);
       this.send({ type: "error", code: "failed" });
     });
 
@@ -188,9 +190,10 @@ export class DesktopMeetingTranscription {
     this.stopTimer = setTimeout(() => {
       if (this.child !== child) return;
       this.clear(child);
-      child.kill("SIGKILL");
+      this.killNow(child, false);
       this.send({ type: "ended" });
     }, STOP_TIMEOUT_MS);
+    this.stopTimer.unref?.();
   }
 
   cancel(): void {
@@ -198,7 +201,49 @@ export class DesktopMeetingTranscription {
     if (!child) return;
     this.writeLine(child, "cancel");
     this.clear(child);
-    child.kill("SIGKILL");
+    this.killNow(child, false);
+  }
+
+  private killNow(child: ChildProcessWithoutNullStreams, alreadyExited: boolean): void {
+    if (alreadyExited || child.exitCode != null || child.signalCode != null) return;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Ignore already-exited or unspawned child processes.
+    }
+  }
+
+  private terminateChild(child: ChildProcessWithoutNullStreams, alreadyExited: boolean): void {
+    if (alreadyExited || child.exitCode != null || child.signalCode != null) return;
+    let settled = false;
+    let escalateTimer: ReturnType<typeof setTimeout> | undefined;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      if (escalateTimer) {
+        clearTimeout(escalateTimer);
+        escalateTimer = undefined;
+      }
+      child.off("exit", onDone);
+      child.off("close", onDone);
+    };
+    child.once("exit", onDone);
+    child.once("close", onDone);
+    try {
+      child.kill();
+    } catch {
+      onDone();
+      return;
+    }
+    if (settled || child.exitCode != null || child.signalCode != null) {
+      onDone();
+      return;
+    }
+    escalateTimer = setTimeout(() => {
+      onDone();
+      this.killNow(child, false);
+    }, KILL_ESCALATE_MS);
+    escalateTimer.unref?.();
   }
 
   private writeLine(child: ChildProcessWithoutNullStreams, command: string): void {

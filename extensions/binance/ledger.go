@@ -258,15 +258,61 @@ func (l *ledger) update(fn func(st *ledgerState) error) error {
 	return err
 }
 
-// prune keeps 30 days of results, the last 300 orders and 120 days of snapshots.
+const maxRetainedPlaced = 300
+
+// pinnedInLedger reports whether an order must never be evicted by history pruning:
+// open/pending/unknown orders are required for overnight USDT allowance carry,
+// in-flight request recovery, and fill monitoring; recent NOT_FOUND orders remain
+// under late-observation polling for 10 minutes.
+func (o placedOrder) pinnedInLedger(now time.Time) bool {
+	return o.open() || (o.Status == "NOT_FOUND" && !o.At.IsZero() && now.Sub(o.At) < 10*time.Minute)
+}
+
+// prune keeps 30 days of results, all pinned (open/pending/late-observation) orders plus the newest
+// closed orders up to maxRetainedPlaced, Notified entries for retained orders, and 120 days of snapshots.
 func (l *ledger) prune(now time.Time) {
 	for k, r := range l.st.Results {
 		if now.Sub(r.At) > 30*24*time.Hour {
 			delete(l.st.Results, k)
 		}
 	}
-	if n := len(l.st.Placed); n > 300 {
-		l.st.Placed = append([]placedOrder(nil), l.st.Placed[n-300:]...)
+	if n := len(l.st.Placed); n > maxRetainedPlaced {
+		pinned := make([]bool, n)
+		pinnedCount := 0
+		for i, o := range l.st.Placed {
+			if o.pinnedInLedger(now) {
+				pinned[i] = true
+				pinnedCount++
+			}
+		}
+		closedBudget := max(0, maxRetainedPlaced-pinnedCount)
+		keep := make([]bool, n)
+		for i := n - 1; i >= 0; i-- {
+			if pinned[i] {
+				keep[i] = true
+			} else if closedBudget > 0 {
+				keep[i] = true
+				closedBudget--
+			}
+		}
+		kept := make([]placedOrder, 0, max(maxRetainedPlaced, pinnedCount))
+		for i, o := range l.st.Placed {
+			if keep[i] {
+				kept = append(kept, o)
+			}
+		}
+		l.st.Placed = kept
+	}
+	if len(l.st.Notified) > 0 {
+		retained := make(map[string]struct{}, len(l.st.Placed))
+		for _, o := range l.st.Placed {
+			retained[o.key()] = struct{}{}
+		}
+		for k := range l.st.Notified {
+			if _, ok := retained[k]; !ok {
+				delete(l.st.Notified, k)
+			}
+		}
 	}
 	if len(l.st.Snap) > 120 {
 		days := make([]string, 0, len(l.st.Snap))

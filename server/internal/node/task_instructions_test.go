@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
@@ -299,5 +300,22 @@ func TestTaskInstructionsBareResumeRefusesBeforeCreatingATerminal(t *testing.T) 
 	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": startID, "workspace_id": "w1", "launcher": "fallback", "client_msg_id": "resume-echo", "prompt": "Continue"})
 	if rec, ok := n.echoes.record(startID, "resume-echo"); err != nil || !ok || rec.Text != "Continue\n\nKeep the scope" {
 		t.Fatalf("resume echo=%+v err=%v", rec, err)
+	}
+}
+
+// A family without a Claude owner has no instruction file: its rules go in with the first message.
+func TestTaskInstructionsWorkAgentFirstMessage(t *testing.T) {
+	for _, kind := range []string{agyAgent, cursorAgent} {
+		t.Run(kind, func(t *testing.T) {
+			x := newWorkFirstFixture(t, kind, agentWithStatus(kind, proto.StatusWorking))
+			const rules = "Keep the scope of this task."
+			if _, err := x.n.startOnce(t.Context(), x.home, kind, agyFirstMessage, "", "w1", "", "", "", "", "", modelExecution{TaskInstructions: rules}); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			x.n.firstWait.Wait()
+			if got := strings.Join(x.f.trace("agent.prompt"), "\n"); !strings.Contains(got, agyFirstMessage) || !strings.Contains(got, rules) {
+				t.Fatalf("the first message lost its rules: %s", got)
+			}
+		})
 	}
 }

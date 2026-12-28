@@ -76,7 +76,7 @@ func TestSwitchNowLeavesOtherQuestions(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusBlocked, nil)
 	q := screenFixture(t, "claude-limit-question.txt")
 	f.setScreen("w1:p1", strings.Replace(strings.Replace(q, "❯ 1.", "  1.", 1), "  3. Switch", "❯ 3. Switch", 1))
-	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
+	n.state.queueSwitch(sidA, &proto.PendingSwitch{Launcher: "work", At: time.Now()})
 	f.reset()
 	err := tellNow(t, n, sidA, "go on")
 	if code, _ := refusalOf(t, err); code != proto.CodeSwitchBusy {

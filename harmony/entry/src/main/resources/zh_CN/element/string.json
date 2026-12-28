@@ -6770,7 +6770,7 @@
     },
     {
       "name": "phone_inbox_search",
-      "value": "搜索标题、发件人、内容"
+      "value": "搜索收件箱"
     },
     {
       "name": "phone_inbox_waiting_agents",
@@ -9274,7 +9274,7 @@
     },
     {
       "name": "composer_queue_arrives_next",
-      "value": "随下一条消息送达"
+      "value": "未自动唤醒，你下次发消息时带上"
     },
     {
       "name": "starred_messages",
@@ -14637,6 +14637,14 @@
       "value": "等电脑重新连接后再开始任务，或轻点“{edit}”选择另一台电脑。"
     },
     {
+      "name": "perm_launch_failed",
+      "value": "无法在 {name} 上完成这项任务的启动前检查。"
+    },
+    {
+      "name": "perm_launch_failed_next",
+      "value": "轻点“{edit}”调整电脑、模型或启动设置，或告诉 Persona 要怎么修改。"
+    },
+    {
       "name": "perm_target_unresolved",
       "value": "Persona 无法确定这项任务需要哪台电脑、哪个文件夹或哪个应用。"
     },
@@ -14963,6 +14971,30 @@
     {
       "name": "timeline_scope_web_regular",
       "value": "Web 桌面端"
+    },
+    {
+      "name": "assistant_offline",
+      "value": "助手不在线，请稍后再试。"
+    },
+    {
+      "name": "shell_empty_assistant_hint",
+      "value": "从侧栏打开一个对话即可开始。"
+    },
+    {
+      "name": "shell_empty_agents_hint",
+      "value": "从侧栏选择一个 Agent 会话或项目。"
+    },
+    {
+      "name": "shell_empty_offline_hint",
+      "value": "正在等待重新连接到你的 Hub。"
+    },
+    {
+      "name": "chat_wide_width",
+      "value": "宽屏宽度"
+    },
+    {
+      "name": "chat_standard_width",
+      "value": "标准宽度"
     }
   ]
 }

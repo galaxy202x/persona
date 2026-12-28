@@ -556,9 +556,6 @@
       "icon": 16,
       "style": 1
     },
-    "android/feature/inbox/src/main/kotlin/persona/feature/inbox/InboxTopBar.kt": {
-      "icon": 1
-    },
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/InboxTriage.kt": {
       "icon": 2
     },

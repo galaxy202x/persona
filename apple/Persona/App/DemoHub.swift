@@ -456,6 +456,9 @@ final class DemoHub {
                 return data["dirs"] ?? .object([:])
             case "claude-settings", "codex-settings", "agy-settings": return ["settings": .array([])]
             case "claude-dirs": return claudeDirsState(id)
+            case "live-replies":
+                return ["on": .bool(liveReplies[id] ?? true),
+                        "engines": .object(["claude": .bool(liveReplies[id] ?? true), "agy": .bool(liveReplies[id] ?? true)])]
             case "claude-live-replies": return ["on": .bool(liveReplies[id] ?? true)]
             default: throw notFound()
             }
@@ -821,6 +824,11 @@ final class DemoHub {
                 return .object(o)
             }
             return ["ok": true]
+        case ("machines", 3) where p[2] == "live-replies" && method == "PUT":
+            guard let on = body["on"]?.bool else { throw refuse() }
+            liveReplies[p[1]] = on
+            return ["on": .bool(on),
+                    "engines": .object(["claude": .bool(on), "agy": .bool(on)])]
         case ("machines", 3) where p[2] == "claude-live-replies" && method == "PUT":
             guard let on = body["on"]?.bool else { throw refuse() }
             liveReplies[p[1]] = on

@@ -74,6 +74,7 @@ export struct MarkdownRenderHost {
 
   private controller: webview.WebviewController = new webview.WebviewController();
   private pageReady: boolean = false;
+  private disposed: boolean = false;
   private jobSeq: number = 0;
   private activeCall: ActiveRenderCall | undefined = undefined;
   private readonly hostWidthVp: number = 720;
@@ -89,6 +90,7 @@ export struct MarkdownRenderHost {
   );
 
   aboutToAppear(): void {
+    this.disposed = false;
     try {
       webview.WebviewController.enableWholeWebPageDrawing();
     } catch (_) {}
@@ -96,6 +98,7 @@ export struct MarkdownRenderHost {
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     markdownRenderQueue.unregisterExecutor(this.executor);
     this.rejectActiveCall('host_disposed');
     this.pageReady = false;
@@ -157,7 +160,7 @@ export struct MarkdownRenderHost {
   }
 
   private runRenderScript(spec: MarkdownRenderJobSpec, callId: string): Promise<RenderDonePayload> {
-    if (!this.pageReady) return Promise.reject(new Error('renderer_not_ready'));
+    if (this.disposed || !this.pageReady) return Promise.reject(new Error('renderer_not_ready'));
     return new Promise<RenderDonePayload>((resolve: (res: RenderDonePayload) => void, reject: (err: Error) => void) => {
       this.rejectActiveCall('superseded');
       const timer = setTimeout(() => {
@@ -191,7 +194,7 @@ export struct MarkdownRenderHost {
   }
 
   private setRenderBackground(bgColor: string, callId: string): Promise<void> {
-    if (!this.pageReady) return Promise.reject(new Error('renderer_not_ready'));
+    if (this.disposed || !this.pageReady) return Promise.reject(new Error('renderer_not_ready'));
     return new Promise<void>((resolve: () => void, reject: (err: Error) => void) => {
       this.rejectActiveCall('superseded');
       const timer = setTimeout(() => {
@@ -278,7 +281,7 @@ export struct MarkdownRenderHost {
   ): Promise<SettledMatteSnapshot> {
     const maxAttempts = 8;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (!this.pageReady) throw new Error('host_disposed');
+      if (this.disposed || !this.pageReady) throw new Error('host_disposed');
       const pm = await this.captureSnapshot(snapshotId + '-' + String(attempt), snapW, snapH);
       let transferred = false;
       try {
@@ -338,7 +341,7 @@ export struct MarkdownRenderHost {
           try { await pm.release(); } catch (_) {}
         }
       }
-      if (!this.pageReady) throw new Error('host_disposed');
+      if (this.disposed || !this.pageReady) throw new Error('host_disposed');
       await this.delayMs(120);
     }
     throw new Error('snapshot_failed');
@@ -425,9 +428,11 @@ export struct MarkdownRenderHost {
       try { await outPm?.release(); } catch (_) {}
       try { await blackSnap?.pm.release(); } catch (_) {}
       try { await whiteSnap?.pm.release(); } catch (_) {}
-      try {
-        this.controller.runJavaScript('window.clearOut && window.clearOut();');
-      } catch (_) {}
+      if (!this.disposed && this.pageReady) {
+        try {
+          this.controller.runJavaScript('window.clearOut && window.clearOut();').catch(() => {});
+        } catch (_) {}
+      }
     }
   }
 
@@ -476,6 +481,7 @@ export struct MarkdownRenderHost {
             return this.handleInterceptRequest(reqUrl);
           })
           .onPageEnd((): void => {
+            if (this.disposed) return;
             this.pageReady = true;
             markdownRenderQueue.registerExecutor(this.executor);
           })
@@ -498,6 +504,7 @@ export struct MarkdownRenderHost {
             this.pageReady = false;
             markdownRenderQueue.unregisterExecutor(this.executor);
             this.rejectActiveCall('web_process_exited');
+            if (this.disposed) return;
             this.controller = new webview.WebviewController();
             this.webEpoch++;
           })

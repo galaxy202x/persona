@@ -159,3 +159,19 @@ func FuzzReadCalendar(f *testing.F) {
 		}
 	})
 }
+
+func TestCancellationIgnoresUnusedLocation(t *testing.T) {
+	cancel := func(location string) string {
+		return "BEGIN:VEVENT\nUID:rail\nSEQUENCE:2\nSTATUS:CANCELLED\n" + location + "\nEND:VEVENT"
+	}
+	for _, location := range []string{"LOCATION:" + strings.Repeat("x", 2001), `LOCATION:bad\escape`} {
+		e := readOne(t, cancel(location), "UTC")
+		if e.Problem != "" || !e.Canceled || e.UID != "rail" || e.Sequence != 2 {
+			t.Fatalf("cancellation with %q: %+v", location, e)
+		}
+		active := readOne(t, booking("DTSTART:20260331T100000Z\nDURATION:PT1H\n"+location), "UTC")
+		if active.Problem != InvalidLocation {
+			t.Fatalf("active event accepted %q: %+v", location, active)
+		}
+	}
+}

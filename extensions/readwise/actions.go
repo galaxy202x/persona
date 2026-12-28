@@ -51,6 +51,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if c == nil || receipts == nil {
 		return nil, errors.New("Readwise is not initialized")
 	}
+	if c.token == "" {
+		return nil, errors.New("Readwise access token is not configured")
+	}
 
 	var key string
 	var fn func() (string, error)

@@ -290,7 +290,7 @@ internal fun UsageCalendarDestination(navigator: Navigator) {
     val host = LocalAssistantHost.current
     val choice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
     val management = remember(host?.management, choice.shown) { host?.management?.forManager(choice.shown) }
-    key(management) { UsageCalendarPage(management as? UsageHistoryApi, navigator::back) }
+    key(management) { UsageCalendarPage(management?.usageHistory, navigator::back) }
 }
 
 /** The full usage page. It reads on every resumed appearance and offers pull-to-refresh, never a timer. */

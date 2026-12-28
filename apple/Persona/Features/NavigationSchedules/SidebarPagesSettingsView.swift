@@ -207,7 +207,10 @@ struct SidebarPagesSettingsView: View {
 
     private func update(_ op: NavigationClient.SidebarUpdate.Operation, page: SidebarNavigationCatalog.PageItem) {
         Haptics.tap()
-        _ = controller.setPageVisible(page.id, visible: op == .restore || op == .enable, features: model.hubFeatures)
+        _ = controller.setPageVisible(
+            page.id, visible: op == .restore || op == .enable, features: model.hubFeatures,
+            extensionPages: ExtensionSlots.shared.pages
+        )
     }
 
     @ViewBuilder private func hiddenSection(_ hidden: [SidebarNavigationCatalog.PageItem]) -> some View {
@@ -273,14 +276,18 @@ struct SidebarPagesSettingsView: View {
                         page: page,
                         index: index,
                         count: page.supportsArrangement ? arrangeableCount : pages.count,
-                        visibility: snapshot.arrangement.visibility(of: page.id),
+                        visibility: SidebarNavigationCatalog.visibility(of: page, in: snapshot.arrangement),
                         canEdit: rowCanEdit,
                         canOmit: canUpdateSidebar && (!page.isExtension || controller.canUpdateSidebar(features: model.hubFeatures)),
                         onMove: { offset in move(IndexSet(integer: index), to: offset, in: pages) },
                         onOmit: { update(.omit, page: page) },
                         onSelectVisibility: { next in
                             Haptics.tap()
-                            controller.apply(.setVisibility(page.id, next))
+                            _ = controller.apply(.setVisibility(SidebarNavigationCatalog.arrangementKey(for: page), next))
+                            if SidebarNavigationCatalog.isHealthExtensionBacked(page),
+                               snapshot.arrangement.visibility(of: SidebarNavigationCatalog.health) != .automatic {
+                                _ = controller.apply(.setVisibility(SidebarNavigationCatalog.health, .automatic))
+                            }
                         }
                     )
                     .disabled(busy)

@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -39,7 +40,7 @@ func (s *Service) taskTerminalPlan(ctx context.Context, t Todo) (PlanTask, int, 
 }
 
 func (s *Service) taskTerminalRoute() {
-	taskRoutesOf(s).HandleWave0S1("DELETE /api/v1/todos/{id}/terminal-cleanup", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleTask(assistantwire.RouteTaskTerminalCleanup, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("only the owner can withdraw terminal cleanup"))
 			return

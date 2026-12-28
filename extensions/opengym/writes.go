@@ -22,9 +22,12 @@ import (
 // keys it sends, over the revision it read. A conflict (someone else wrote meanwhile) is built once more over the
 // document the conflict carries; a second one gives up.
 
+const maxDoneReceipts = 500
+
 type writeReceipt struct {
 	fingerprint string
 	text        string
+	seq         uint64
 }
 
 // write is one checked write.
@@ -679,6 +682,30 @@ func (a *app) lookupDone(key, fingerprint string) (string, bool, error) {
 	return rec.text, true, nil
 }
 
+func (a *app) recordDone(key string, rec writeReceipt) {
+	a.doneMu.Lock()
+	defer a.doneMu.Unlock()
+	if a.done == nil {
+		a.done = map[string]writeReceipt{}
+	}
+	if _, exists := a.done[key]; !exists && len(a.done) >= maxDoneReceipts {
+		var oldestKey string
+		var oldestSeq uint64
+		first := true
+		for k, v := range a.done {
+			if first || v.seq < oldestSeq || (v.seq == oldestSeq && k < oldestKey) {
+				oldestKey, oldestSeq, first = k, v.seq, false
+			}
+		}
+		if !first {
+			delete(a.done, oldestKey)
+		}
+	}
+	a.doneSeq++
+	rec.seq = a.doneSeq
+	a.done[key] = rec
+}
+
 func (a *app) runWrite(ctx context.Context, requestID string, w write) (any, error) {
 	if requestID == "" || len(requestID) > 256 {
 		return nil, bad("没有 request_id")
@@ -707,12 +734,7 @@ func (a *app) runWrite(ctx context.Context, requestID string, w write) (any, err
 	if err != nil {
 		return nil, err
 	}
-	a.doneMu.Lock()
-	if a.done == nil || len(a.done) > 500 {
-		a.done = map[string]writeReceipt{}
-	}
-	a.done[key] = writeReceipt{fingerprint: w.fingerprint, text: text}
-	a.doneMu.Unlock()
+	a.recordDone(key, writeReceipt{fingerprint: w.fingerprint, text: text})
 	return map[string]any{"text": text}, nil
 }
 

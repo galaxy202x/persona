@@ -1,30 +1,52 @@
 {
   "name": "Realtime voice",
-  "description": "Talk with Persona by voice in the app through a realtime service compatible with the GPT-Live protocol. Enter the service address and key, then turn the extension on; upstreams configured in manager.json keep working.",
+  "description": "Talk with Persona by voice in the app through your own realtime service. Add a service (GPT-Live, Codex, OpenAI Realtime, a model gateway, Volcengine realtime dialogue, or an OpenAI-compatible pipeline) under Call services, with the address and a key bound to that address. Keys are never read from other extensions.",
   "configuration": {
-    "url": {
-      "title": "Service address",
-      "description": "Session or chat API address: wss://<host>/v1/live (or ws:// on a trusted LAN) for realtime protocols, or http(s)://<host>/v1 for the STT + Chat LLM + TTS pipeline."
-    },
-    "name": {
-      "title": "Name",
-      "description": "Shown after the model name when several services are configured."
-    },
-    "dialect": {
-      "title": "Protocol",
-      "choices": {
-        "live": "GPT-Live",
-        "codex": "Codex (gpt-live-1-codex)",
-        "realtime": "OpenAI Realtime (gpt-realtime)",
-        "pipeline": "OpenAI-compatible Pipeline (STT + Chat LLM + TTS)"
+    "services": {
+      "title": "Call services",
+      "description": "One or more voice services. Each entry's key is sent only to that entry's address; changing the address clears its saved key. The extension runs without a service, but calls ask you to configure one first.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "description": "Shown after the model name when several services are configured."
+        },
+        "kind": {
+          "title": "Service type",
+          "choices": {
+            "live": "GPT-Live",
+            "codex": "Codex (gpt-live-1-codex)",
+            "realtime": "OpenAI Realtime (gpt-realtime)",
+            "gateway": "Model gateway (/v1/live, Codex wire)",
+            "volc": "Volcengine realtime dialogue (Seeduplex)",
+            "pipeline": "OpenAI-compatible pipeline (STT + chat model + TTS)",
+            "deepseek": "DeepSeek (fixed speech endpoints)"
+          },
+          "description": "Choose the wire protocol or service preset."
+        },
+        "url": {
+          "title": "Service address",
+          "description": "Real-time protocols: wss://<host>/v1/live (ws:// allowed on a trusted LAN). Gateway preset: the gateway base address, converted to /v1/live. Pipeline: http(s)://<host>/v1. Volcengine: https://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue."
+        },
+        "models": {
+          "title": "Models",
+          "description": "Comma-separated model list. Leave empty to read the service's own list or use the protocol default."
+        },
+        "default_model": {
+          "title": "Default model"
+        },
+        "app_id": {
+          "title": "Old-console App ID (Volcengine only)",
+          "description": "Only when using the old Volcengine console App ID + Access Token. Real-time dialogue cannot use those credentials; filling this refuses the entry. Use a new-console API key instead."
+        },
+        "stt": {
+          "title": "Recognition service",
+          "description": "STT endpoint entry a pipeline call uses (entry name or id); when empty it is auto-selected only if exactly one STT entry row is filled. An unusable selected row is never replaced by another row."
+        },
+        "tts": {
+          "title": "Synthesis service",
+          "description": "TTS endpoint entry a call uses (entry name or id); when empty it is auto-selected only if exactly one TTS entry row is filled. An unusable selected row is never replaced by another row."
+        }
       }
-    },
-    "models": {
-      "title": "Models",
-      "description": "Leave empty to read the model list from the service itself."
-    },
-    "default_model": {
-      "title": "Default model"
     },
     "input_rate": {
       "title": "Microphone sample rate",
@@ -44,33 +66,64 @@
       "title": "Archive directory",
       "description": "A directory on that computer starting with ~/ or an absolute path; empty defaults to ~/PersonaCalls."
     },
-    "stt_url": {
-      "title": "STT Endpoint",
-      "description": "OpenAI-compatible speech-to-text address for the pipeline protocol (http:// or https://, base URL or full …/v1/audio/transcriptions)"
+    "stt_services": {
+      "title": "Speech recognition services",
+      "description": "流水线通话使用的语音识别服务；每条服务的 Key 只发给该条地址，改地址会清空 Key。",
+      "properties": {
+        "name": {
+          "title": "名字"
+        },
+        "url": {
+          "title": "認識アドレス",
+          "description": "OpenAI-compatible …/v1/audio/transcriptions URL, or DeepSeek's /v1/tools/asr."
+        },
+        "model": {
+          "title": "模型",
+          "description": "Sent as the model; defaults to whisper-1 (fixed for the DeepSeek format)."
+        },
+        "format": {
+          "title": "接口格式",
+          "choices": {
+            "openai": "OpenAI 兼容",
+            "deepseek": "DeepSeek"
+          }
+        }
+      }
     },
-    "stt_model": {
-      "title": "STT Model",
-      "description": "Model name sent to the STT endpoint; leave empty to send \"whisper-1\""
-    },
-    "stt_format": {
-      "title": "STT API format",
-      "description": "Format of the speech-to-text endpoint; choose deepseek for DeepSeek"
-    },
-    "tts_url": {
-      "title": "TTS Endpoint",
-      "description": "Optional OpenAI-compatible streaming TTS address (http:// or https://, base URL or full …/v1/audio/speech). Leave empty to use the realtime service's own voice"
-    },
-    "tts_model": {
-      "title": "TTS Model",
-      "description": "Model name sent to the TTS endpoint; leave empty to send \"default\""
-    },
-    "tts_format": {
-      "title": "TTS API format",
-      "description": "Format of the speech-synthesis endpoint; choose deepseek for DeepSeek"
-    },
-    "tts_default_voice": {
-      "title": "TTS Default Voice",
-      "description": "Fallback voice ID used when the app picks none or picks one the TTS endpoint does not list"
+    "tts_services": {
+      "title": "Speech synthesis services",
+      "description": "通话使用的流式语音合成服务；每条服务的 Key 只发给该条地址，改地址会清空 Key。",
+      "properties": {
+        "name": {
+          "title": "名字"
+        },
+        "url": {
+          "title": "合成アドレス",
+          "description": "OpenAI-compatible …/v1/audio/speech URL, or DeepSeek's /v1/tools/tts."
+        },
+        "model": {
+          "title": "模型",
+          "description": "Sent as the model; defaults to whisper-1 (fixed for the DeepSeek format)."
+        },
+        "format": {
+          "title": "接口格式",
+          "choices": {
+            "openai": "OpenAI 兼容",
+            "deepseek": "DeepSeek"
+          }
+        },
+        "voice": {
+          "title": "默认音色"
+        },
+        "sample_rate": {
+          "title": "采样率",
+          "description": "文本数字 8000–48000；响应未带采样率头时使用。"
+        },
+        "send_language": {
+          "title": "发送回答语言",
+          "description": "true/false；默认 true。"
+        }
+      }
     },
     "tts_sample_rate": {
       "title": "TTS Sample Rate",
@@ -110,12 +163,16 @@
     "avatar_listen_models": {
       "title": "Models for listening reactions",
       "description": "The models verified to listen silently, as model or service/model. Listening reactions start only on calls that use one of them."
+    },
+    "models": {
+      "title": "Models (legacy migration)",
+      "description": "Only for the single service migrated from 1.3.x: the list stays top-level and is merged into that entry by the program. Configure models per entry for new services. Remove this field once no 1.3.x user remains."
     }
   },
   "secrets": {
     "key": {
-      "title": "API Key",
-      "description": "Sent to the service address above as Authorization: Bearer. Optional for keyless local endpoints and the pipeline protocol."
+      "title": "Service API Key",
+      "description": "Sent only to the address of the service entry that owns it. Optional for keyless local services and the pipeline. Volcengine realtime dialogue requires a new-console API key; old-console App ID/Access Token credentials are rejected."
     },
     "stt_key": {
       "title": "STT API Key",

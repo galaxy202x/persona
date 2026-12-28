@@ -76,7 +76,13 @@ Options:
                        (scripts/ci/verify_formal_permconfirm.sh). Needs Java and
                        a pinned tla2tools.jar (TLA2TOOLS_JAR). The lane is
                        local-only and never edits .github/workflows/*.
-  --all-fast           --docs, --go-rapid and --web-vitals (the fast local set).
+  --ux-contracts       Cross-client UX contract validators: the U8 needs-you
+                       fixtures and known_differences baseline ratchet, the U7
+                       chat-timeline fixtures and replay manifest, the counts
+                       surface ratchet, counts agreement, and the U1 minimized
+                       counterexamples (pure Python).
+  --all-fast           --docs, --go-rapid, --web-vitals and --ux-contracts
+                       (the fast local set).
   --changed            Select lanes from paths changed vs BASE_REF (default
                        origin/main) plus staged, unstaged and untracked working
                        tree changes; explicit lane options are also run. Fails
@@ -291,6 +297,15 @@ lane_rust() {
     --test transport_fixtures || return 1
 }
 
+lane_ux_contracts() {
+  echo "== Cross-client UX contract validators (U8/U7/counts/U1)"
+  python3 -B scripts/test/test_needs_you_u8_fixtures.py || return 1
+  python3 -B scripts/test/test_chat_timeline_fixtures.py || return 1
+  python3 -B scripts/test/test_counts_surfaces.py || return 1
+  python3 -B scripts/test/test_counts_agreement.py || return 1
+  python3 -B scripts/test/test_counterexample_fixtures.py || return 1
+}
+
 lane_web_vitals() {
   local vitest="$ROOT/web/node_modules/.bin/vitest"
   if [ ! -x "$vitest" ]; then
@@ -420,6 +435,11 @@ select_changed_path() {
       add_lane web-vitals
       ;;
   esac
+  case "$p" in
+    docs/review/ux-invariants.md|spec/fixtures/needs-you/*|spec/fixtures/chat-timeline/*|spec/fixtures/counts/*|spec/fixtures/counterexamples/*|spec/fixtures/approval/*|spec/formal/ux/*|scripts/test/test_needs_you_u8_fixtures.py|scripts/test/test_chat_timeline_fixtures.py|scripts/test/test_counts_surfaces.py|scripts/test/test_counts_agreement.py|scripts/test/test_counterexample_fixtures.py|scripts/ci/verify_formal_ux.sh)
+      add_lane ux-contracts
+      ;;
+  esac
 }
 
 collect_changed_paths() {
@@ -523,10 +543,14 @@ while [ $# -gt 0 ]; do
     --formal-permconfirm)
       add_lane formal-permconfirm
       ;;
+    --ux-contracts)
+      add_lane ux-contracts
+      ;;
     --all-fast)
       add_lane docs
       add_lane go-rapid
       add_lane web-vitals
+      add_lane ux-contracts
       ;;
     --changed)
       select_changed=1

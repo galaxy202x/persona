@@ -132,6 +132,7 @@ func cjkAnchorTerms(tokens []string) []string {
 }
 
 type scannedLine struct {
+	number  int
 	trimmed string
 	folded  string
 }
@@ -140,7 +141,7 @@ type scannedLine struct {
 func nonEmptyLines(t *findText, skips []func(line string) bool) []scannedLine {
 	rawLines := strings.Split(t.raw, "\n")
 	lines := make([]scannedLine, 0, len(rawLines))
-	for _, l := range rawLines {
+	for i, l := range rawLines {
 		tr := strings.TrimSpace(l)
 		if tr == "" || lineSkipped(l, skips) {
 			continue
@@ -149,15 +150,20 @@ func nonEmptyLines(t *findText, skips []func(line string) bool) []scannedLine {
 		if !t.same {
 			fl = fold(tr)
 		}
-		lines = append(lines, scannedLine{trimmed: tr, folded: fl})
+		lines = append(lines, scannedLine{number: i + 1, trimmed: tr, folded: fl})
 	}
 	return lines
+}
+
+type proximitySnippet struct {
+	start, end int
+	text       string
 }
 
 // proximitySnippets finds minimal windows of at most proximityWindow consecutive non-empty lines that
 // together contain every term in terms. Each matching window yields one compact snippet combining the
 // contributing lines (" | "), clipped to 300 runes.
-func proximitySnippets(lines []scannedLine, terms []string, maxHits int) []string {
+func proximitySnippets(lines []scannedLine, terms []string, maxHits int) []proximitySnippet {
 	if len(terms) < 2 || maxHits <= 0 {
 		return nil
 	}
@@ -173,7 +179,7 @@ func proximitySnippets(lines []scannedLine, terms []string, maxHits int) []strin
 		}
 	}
 
-	var out []string
+	var out []proximitySnippet
 	counts := make([]int, len(terms))
 	covered := 0
 	start := 0
@@ -227,7 +233,7 @@ func proximitySnippets(lines []scannedLine, terms []string, maxHits int) []strin
 			}
 		}
 		if len(parts) > 0 {
-			out = append(out, clip(strings.Join(parts, " | "), 300))
+			out = append(out, proximitySnippet{lines[start].number, lines[end].number, clip(strings.Join(parts, " | "), 300)})
 			if len(out) >= maxHits {
 				return out
 			}

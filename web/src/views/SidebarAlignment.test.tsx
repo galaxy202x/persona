@@ -92,9 +92,11 @@ describe("sidebar alignment (#14892)", () => {
   it("keeps the drawer's page grid's More free of a visible count while its aria-label says how many it holds, and the list's More too", async () => {
     restoreLocalEnabledNavPages(["home", "inbox", "todos", "routines", "kb", "machines", "settings"]);
     setPageShown("home", true);
-    // put away all six More pages explicitly: two everyday ones and the four used now and then
-    // (#45073 otherwise lists routines/kb/machines/settings by default)
-    for (const k of ["inbox", "todos", "routines", "kb", "machines", "settings"]) setPageShown(k, false);
+    // put away four pages: two of the daily ones and two of those used now and then
+    setPageShown("inbox", false);
+    setPageShown("todos", false);
+    setPageShown("kb", false);
+    setPageShown("routines", false);
     // a phone's drawer: the pages are a grid of icons
     screen.narrow = true;
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));

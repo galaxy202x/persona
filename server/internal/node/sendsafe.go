@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/inputbox"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/node/engineport"
@@ -167,7 +168,7 @@ type sendOpts struct {
 	// readBox: a screen that cannot be read refuses (unreadBoxRefusal) instead of passing for an empty box. After a
 	// command that may still sit in the box (ultracode.go), not knowing is not enough to type after it.
 	readBox       bool
-	lockedSession string // only a send holding this session's input lock may recover a takeback
+	lockedSession string // only a send holding this session's input lock may recover a takeback, or probe a herdr box
 	// boxByCaller: the caller reads Claude's box itself right after this check, to refuse in words of its own (an
 	// effort or speed change: claudeBox). On a plain screen the box is then left to it, not probed here as well.
 	boxByCaller bool
@@ -379,15 +380,28 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 			n.logf("session %s: emptied Claude's input box of the words it took back, before a send", opts.lockedSession)
 		}
 	}
+	// Read or drawn without colors (NO_COLOR), the box is asked: for a message only, never for a check of the node's own (#46483).
+	if code == screen.InputDraft && (!colored || in.Colorless) && n.holdsSuggestion(ctx, pane, opts) {
+		return nil
+	}
 	if code == screen.InputDraft && clearDraft != "" && in.Clearable == clearDraft {
 		if err := n.sendKeys(ctx, pane, screen.ClearKeys...); err != nil {
 			return refusal(code, draftMessage(in.Text), map[string]any{"draft": in.Text})
 		}
+		n.boxDrafts.Forget(pane) // the suggestion that comes back may read the same as the draft
 		time.Sleep(150 * time.Millisecond)
 		if shown, err = read(); err != nil {
 			return err
 		}
 		code, in = screen.CheckClaude(shown)
+		// The keys empty a draft and do nothing to a suggestion: the same text still there may be one in a style unknown here.
+		same := in.Clearable == clearDraft
+		if code == screen.InputDraft && (same || !colored || in.Colorless) && n.holdsSuggestion(ctx, pane, opts) {
+			return nil
+		}
+		if same {
+			in.Clearable = "" // a clear that has just failed is not offered again
+		}
 	}
 	if unread != nil && (opts.readBox || cut) {
 		return n.unreadScreen(pane, unread)
@@ -447,7 +461,7 @@ func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft stri
 	}
 	var box boxState
 	var err error
-	if clearDraft != "" && clearDraft == text && boxOneRow(text) {
+	if clearDraft != "" && clearDraft == text && inputbox.OneRow(text) {
 		box, err = n.clearClaudeBox(ctx, pane, text)
 	} else {
 		box, err = n.probedBox(ctx, pane, text)
@@ -466,7 +480,7 @@ func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft stri
 	// Never the draft's text in the log.
 	n.logf("send to %s refused: text typed in the box (box probe)", pane)
 	data := map[string]any{"draft": box.text}
-	if boxOneRow(box.text) {
+	if inputbox.OneRow(box.text) {
 		data["clearable"] = box.text
 	}
 	return refusal(screen.InputDraft, draftMessage(box.text), data)
@@ -705,7 +719,7 @@ func (n *Node) notRunningRefusal(ctx context.Context, id string) error {
 		return nil
 	}
 	n.mu.Lock()
-	pane := n.lastPanes[id]
+	pane := n.panes.LastPane(id)
 	n.mu.Unlock()
 	if pane != "" {
 		if ph, ref := n.hosts.Pane(pane); ph != nil {

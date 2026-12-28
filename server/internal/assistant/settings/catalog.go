@@ -214,12 +214,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		},
 		OutboundUserConfirmKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_outbound_user_confirm"),
-			About: "on (the default): under autonomous orchestration, every message a gated command sends as the owner waits for " +
-				"the owner's card. off: a command that is exactly one send or reply and whose whole text the card could show " +
-				"goes through the same autonomous checks as other command cards and leaves the same audit entry. Scripts, " +
-				"several calls in one command, text past the preview limit, mentions of everyone, comments, mail, reactions and " +
-				"every other outward write keep their card, and so does message_send as the owner. Only the owner can change this " +
-				"key: even in autonomous mode persona_settings asks for the owner's card",
+			About: "on (the default): under autonomous orchestration, every message sent as the owner (via gated commands or " +
+				"message_send) waits for the owner's card. off: a gated command that is exactly one send or reply whose whole " +
+				"text the card could show, or a message_send resolving to a unique enabled personal (user) sender, goes through " +
+				"the same autonomous checks and leaves the same audit and sent-as-user entries. Scripts, several calls in one " +
+				"command, text past the preview limit, mentions of everyone, bot_invite, ambiguous senders, comments, mail, " +
+				"reactions, privacy-reviewed sends, and every other outward write keep their card (and every message asks while " +
+				"assistant.approval_inline_preview is off). Only the owner can change this key: even in autonomous mode " +
+				"persona_settings asks for the owner's card",
 			Value: "true or false (default true)",
 		},
 		"assistant.outbound_voice_gate": {
@@ -931,10 +933,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		},
 		MemoryTurnDisplayKey: {
 			Title: "Show injected memories in chat",
-			About: "on (the default): when a turn in the main or a direction conversation automatically injects reference memories, " +
+			About: "off (the default): hide the memory capsule in chat without changing memory recall. " +
+				"on: when a turn in the main or a direction conversation automatically injects reference memories, " +
 				"show a compact, collapsed capsule above the reply so you can expand and inspect the sanitized summaries and their sources. " +
-				"off: hide the memory capsule in chat immediately without changing memory recall. Takes effect immediately",
-			Value: "true or false (default true)",
+				"Takes effect immediately",
+			Value: "true or false (default false)",
 		},
 		"assistant.done_close_minutes": {
 			Title: "Stop completed Agents after",
@@ -1296,6 +1299,8 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"only a positive value limits one direction. launcher_groups (none by default) caps " +
 				"running tasks across launchers that share one budget, on every computer: each {name, launchers (exact launcher names), " +
 				"cap}, a launcher in one group at most; a task held by a full group stays queued until it has room. " +
+				"slow_candidate_backoff (off by default) configures optional per-(task, machine) short cooldown and bounded read-only probe failover during automatic placement fallback: " +
+				"{enabled (default false), probe_timeout_ms (0 uses 2500, max 8000), cooldown_seconds (0 uses 45, max 600), max_candidates (0 uses 32, max 32)}; unknown fields inside slow_candidate_backoff are rejected. " +
 				"Get first and send the whole object",
 			Value: "the full AdmissionSettings JSON object from get; a nil pointer keeps the code default, direction_cap and min_free_disk_bytes accept 0 (disabled / per-computer opt-out) or a positive value, every other set line and time-window line must be positive",
 		},

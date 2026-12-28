@@ -28,7 +28,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
     requests.push(path);
-    if (path.includes("/ln-mode")) return json({ enabled: mode });
+    if (path.includes("/grading")) return json({ enabled: mode });
     if (path.includes("/intercepts")) return json({ intercepts: [
       { at, level: "P1", reason: "ln_p1_held", title: "Review the release", also: ["Check the rollout"] },
       { at, level: "P2", reason: "ln_p2_silent", body: "Quiet update" },
@@ -69,7 +69,7 @@ describe("held-push entry", () => {
     expect(entry).not.toBeNull();
     expect(entry.textContent).toContain("2");
     expect(requests.some((path) => path.includes("/api/v1/api/v1/"))).toBe(false);
-    expect(requests.some((path) => path.endsWith("/api/v1/push/ln-mode"))).toBe(true);
+    expect(requests.some((path) => path.endsWith("/api/v1/push/grading"))).toBe(true);
     expect(requests.some((path) => path.endsWith("/api/v1/push/intercepts"))).toBe(true);
     await act(async () => entry.click());
     expect(document.body.textContent).toContain("Review the release");
@@ -84,7 +84,7 @@ describe("held-push entry", () => {
   it("shows an empty state when ln mode is on but nothing was held", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const path = String(url);
-      if (path.includes("/ln-mode")) return json({ enabled: true });
+      if (path.includes("/grading")) return json({ enabled: true });
       if (path.includes("/intercepts")) return json({ intercepts: [] });
       return json({});
     }));
@@ -102,7 +102,7 @@ describe("held-push entry", () => {
       root.render(<StrictMode><HeldPushesDialog open onClose={() => {}} /></StrictMode>);
     });
     expect(requests.some((path) => path.endsWith("/api/v1/push/intercepts"))).toBe(true);
-    expect(requests.some((path) => path.includes("/ln-mode"))).toBe(false);
+    expect(requests.some((path) => path.includes("/grading"))).toBe(false);
     expect(document.body.textContent).toContain("Review the release");
   });
 

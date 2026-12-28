@@ -45,6 +45,9 @@ func randomCode() string {
 }
 
 func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]string) (wire.ConnectorPrompt, error) {
+	b.mu.Lock()
+	authGen := b.authGen
+	b.mu.Unlock()
 	if err := b.load(ctx); err != nil {
 		return wire.ConnectorPrompt{}, err
 	}
@@ -54,6 +57,9 @@ func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]stri
 		id, secret := strings.TrimSpace(values["bot_id"]), strings.TrimSpace(values["secret"])
 		if id == "" || secret == "" {
 			return credsPrompt(l, t(l, "login.creds_missing")), nil
+		}
+		if b.authChanged(authGen) {
+			return wire.ConnectorPrompt{}, errors.New(t(l, "login.canceled"))
 		}
 		// WeCom keeps one connection per robot: the check must not compete with the robot's own connection (it
 		// would close it), so that one is ended first and started again after the check
@@ -70,6 +76,9 @@ func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]stri
 				b.kick()
 			}
 		}()
+		if b.authChanged(authGen) {
+			return wire.ConnectorPrompt{}, errors.New(t(l, "login.canceled"))
+		}
 		if err := ctx.Err(); err != nil {
 			return wire.ConnectorPrompt{}, err
 		}
@@ -78,6 +87,9 @@ func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]stri
 			err = c.Subscribe(ctx)
 		}
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return wire.ConnectorPrompt{}, ctxErr
+			}
 			return credsPrompt(l, t(l, "login.creds_refused", "error", api.ErrText(err))), nil
 		}
 		b.secretsMu.Lock()
@@ -86,6 +98,10 @@ func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]stri
 			return wire.ConnectorPrompt{}, err
 		}
 		b.mu.Lock()
+		if b.authGen != authGen {
+			b.mu.Unlock()
+			return wire.ConnectorPrompt{}, errors.New(t(l, "login.canceled"))
+		}
 		next := state{BotID: id, Secret: secret}
 		if b.st.BotID == id && !b.unreadable {
 			next.Seen = slices.Clone(b.st.Seen)
@@ -159,6 +175,13 @@ func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]stri
 		return b.pairing.prompt(l), nil
 	}
 	return credsPrompt(l, ""), nil
+}
+
+// authChanged reports whether a sign-out completed since authGen was captured.
+func (b *Bot) authChanged(authGen uint64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.authGen != authGen
 }
 
 // pause ends the robot's connection, if any, and holds Run back until unpauseLocked drops the refcount to zero.
@@ -300,6 +323,7 @@ func (b *Bot) Logout(ctx context.Context) error {
 	b.unpauseLocked()
 	paused = false
 	b.advanceGenLocked()
+	b.authGen++
 	b.st, b.pairing, b.problem, b.unreadable = state{}, nil, "", false
 	b.session = nil
 	b.last = time.Time{}

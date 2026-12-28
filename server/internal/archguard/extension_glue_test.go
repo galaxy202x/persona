@@ -665,16 +665,23 @@ func frozenContracts(t *testing.T, name string, permittedAdditions ...[]string) 
 	t.Helper()
 	allowed := contractRows(t, readList(t, name))
 	if base, ok := testdataAtBase(t, domainMergeBase(t), name); ok {
-		added := missing(allowed, contractRows(t, listLines(base)))
-		for _, permitted := range permittedAdditions {
-			added = missing(added, permitted)
-		}
+		added := frozenListAdditions(allowed, contractRows(t, listLines(base)), permittedAdditions...)
 		if len(added) > 0 {
 			t.Error(guardDiagnostic(t.Name(), fmt.Sprintf("testdata/%s adds %q", name, added),
 				"Remove the new exemptions and keep business logic in the extension"))
 		}
 	}
 	return allowed
+}
+
+// frozenListAdditions are the allowed rows absent from the base copy of a
+// frozen testdata list, after exact permitted additions are removed.
+func frozenListAdditions(allowed, baseRows []string, permittedAdditions ...[]string) []string {
+	added := missing(allowed, baseRows)
+	for _, permitted := range permittedAdditions {
+		added = missing(added, permitted)
+	}
+	return added
 }
 
 func TestExtensionGlueBusinessContracts(t *testing.T) {

@@ -1,7 +1,7 @@
 // Attention Modes entry (#13531) on a domain space home. The mode is hub-wide (normal/fragment/immersive/quiet) with
 // a time limit; from a space the natural action is Deep focus with immersive focus={track: slug}. The picker uses the
 // house radio-group pattern (ui/Segmented's onSegmentKey + role="radio" rows, as #24946's KnowledgeMap views).
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "../../../lib/api";
 import { formatDate, t } from "../../../i18n";
 import {
@@ -46,28 +46,62 @@ export function AttentionEntryPanel({ slug, spaceTitle, readOnly, onMutated }: {
   const [focusSpace, setFocusSpace] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const busyRef = useRef(false);
+  const prevSlugRef = useRef(slug);
+  const onMutatedRef = useRef(onMutated);
+
+  useLayoutEffect(() => {
+    onMutatedRef.current = onMutated;
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      loadSeqRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const epoch = epochRef.current;
+    const seq = ++loadSeqRef.current;
     setLoadError(false);
     try {
       const r = await getAttention();
+      if (!mountedRef.current || epochRef.current !== epoch || loadSeqRef.current !== seq) return;
       setReply(r);
       const current = (r.attention?.mode ?? "normal") as AttentionMode;
       setDraft(ATTENTION_MODES.includes(current) ? current : "normal");
     } catch {
+      if (!mountedRef.current || epochRef.current !== epoch || loadSeqRef.current !== seq) return;
       setLoadError(true);
     }
   }, []);
 
   useEffect(() => {
+    if (prevSlugRef.current !== slug) {
+      prevSlugRef.current = slug;
+      epochRef.current += 1;
+      loadSeqRef.current += 1;
+      busyRef.current = false;
+      setBusy(false);
+    }
     void load();
-  }, [load]);
+  }, [slug, load]);
 
   const current = reply?.attention ?? null;
   const active = attentionActive(current, now);
   const canWrite = reply?.can_write !== false && !readOnly;
 
   const apply = async (mode: AttentionMode, opts?: { minutes?: number; focus?: boolean }) => {
-    if (!canWrite || busy) return;
+    if (!canWrite || busyRef.current || !mountedRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       const r = await setAttention({
@@ -75,14 +109,19 @@ export function AttentionEntryPanel({ slug, spaceTitle, readOnly, onMutated }: {
         minutes: opts?.minutes ?? minutes,
         focus: mode === "immersive" && (opts?.focus ?? focusSpace) ? { track: slug } : null,
       });
+      if (!mountedRef.current || epochRef.current !== epoch) return;
+      loadSeqRef.current += 1;
       setReply(r);
       setDraft(mode);
       toast(mode === "normal" ? t("space-entries.attention_off") : t("space-entries.attention_updated"), "ok");
-      onMutated?.();
+      onMutatedRef.current?.();
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current && epochRef.current === epoch) toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      if (epochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 

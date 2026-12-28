@@ -70,7 +70,7 @@ func (n *Node) codexOnTerminal(id string) (t codexTerminal, why error, ok bool) 
 
 func (n *Node) codexOnTerminalCtx(ctx context.Context, id string, fresh bool) (t codexTerminal, why error, ok bool) {
 	n.mu.Lock()
-	a, live := n.agents[id]
+	a, live := n.panes.AgentOK(id)
 	n.mu.Unlock()
 	if !live || a.Agent != "codex" || a.PaneID == "" || host.ParsePane(a.PaneID).Kind == host.Botmux {
 		return codexTerminal{}, nil, false

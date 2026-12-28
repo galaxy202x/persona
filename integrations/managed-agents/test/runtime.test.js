@@ -2030,6 +2030,70 @@ test('session.send reports delivered: none when local secret resolution fails be
   )
 })
 
+test('reloadConfig after or racing with stop() does not apply config or replace the stopped runtime', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const node = await startFakeNode(t, { strict: true })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-reload-stop-'))
+  const configPath = join(dir, 'managed-agents.json')
+  const profile1 = { id: 'cloud', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', poll_seconds: 60, stream: false }
+  const profile2 = { id: 'cloud-two', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', poll_seconds: 60, stream: false }
+  await writeFile(configPath, JSON.stringify({ profiles: [profile1] }), { mode: 0o600 })
+
+  const rt = createManagedAgentsRuntime({
+    configPath,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const stoppedRuntime = rt.runtime
+  await writeFile(configPath, JSON.stringify({ profiles: [profile1, profile2] }), { mode: 0o600 })
+  const reloading = rt.reload()
+  await rt.stop()
+  await reloading
+
+  assert.equal(rt.profiles.has('cloud-two'), false, 'reloadConfig racing with stop() must not add new profiles')
+  assert.equal(rt.runtime, stoppedRuntime, 'reloadConfig racing with stop() must not construct a replacement runtime')
+
+  await writeFile(configPath, JSON.stringify({ runtime: 'ma-after-stop', profiles: [profile1, profile2] }), { mode: 0o600 })
+  await rt.reload()
+  assert.equal(rt.profiles.has('cloud-two'), false, 'reloadConfig after stop() must be a no-op')
+  assert.equal(rt.runtime, stoppedRuntime, 'reloadConfig after stop() must not construct a replacement runtime')
+
+  // Restarting must still observe the config file written while stopped (configStamp was not poisoned).
+  await rt.start()
+  assert.equal(rt.profiles.has('cloud-two'), true, 'restart after stopped reload must still load the updated config')
+})
+
+test('stop() during start() aborts before applying config or hitting remote endpoints', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const node = await startFakeNode(t, { strict: true })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-start-stop-'))
+  const configPath = join(dir, 'managed-agents.json')
+  const profile = { id: 'cloud', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', poll_seconds: 60, stream: false }
+  await writeFile(configPath, JSON.stringify({ profiles: [profile] }), { mode: 0o600 })
+
+  const rt = createManagedAgentsRuntime({
+    configPath,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  const starting = rt.start()
+  await rt.stop()
+  await starting
+
+  assert.equal(rt.profiles.size, 0, 'start() stopped during loadState must not apply config')
+  assert.equal(ma.requests.length, 0, 'start() stopped early must not issue remote API requests')
+})
+
 
 
 

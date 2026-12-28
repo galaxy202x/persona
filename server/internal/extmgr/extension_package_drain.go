@@ -299,7 +299,7 @@ func (ps *extensions) preparePackageSwap(ctx context.Context, targets []packageS
 	}
 	wg.Wait()
 	for _, a := range g.attempts { // sorted ids make the reported first failure deterministic
-		if errors.Is(a.err, errPackageDrainUnsupported) && !a.explicitDrain {
+		if errors.Is(a.err, errPackageDrainUnsupported) && !a.explicitDrain && !a.touched {
 			// Older installed packages predate the drain method. Their manifests did not promise it, so refusing here
 			// would strand GitHub, Mail and other inferred writers on the old version forever. Keep the pre-gate stop
 			// path for this one upgrade; a program that does answer drain is still held to a complete receipt below.
@@ -515,7 +515,10 @@ func drainPackageWriter(ctx context.Context, proc packageWriterProcess, poll tim
 			return result, touched, generation, err
 		}
 		if !supported {
-			return result, false, generation, errPackageDrainUnsupported
+			if proc.Generation() != generation {
+				return result, touched, generation, errPackageDrainGeneration
+			}
+			return result, touched, generation, errPackageDrainUnsupported
 		}
 		if proc.Generation() != generation {
 			return result, touched, generation, errPackageDrainGeneration

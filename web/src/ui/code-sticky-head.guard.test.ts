@@ -36,7 +36,7 @@ describe("hand-written code bars share the sticky-head contract (#25169)", () =>
     const src = web("ui/Mermaid.tsx");
     expect(src).toContain('className="code-sticky-head h-0"');
     // the shared strip keeps its corner placement and hover/touch reveal; both branches render it
-    expect(src).toContain('"absolute top-1.5 right-1.5 flex gap-1 opacity-0 transition-opacity duration-150');
+    expect(src).toContain('"absolute top-1.5 right-1.5 z-10 flex items-center gap-0.5 rounded-control border border-line bg-surface/90 p-0.5 shadow-btn backdrop-blur-sm opacity-0 transition-opacity duration-150');
     expect(src).toContain("group-hover/code:opacity-100");
     expect(src).toContain("[@media(hover:none)]:opacity-100");
     // the sticky anchor is the first child, before the source <pre>, so sticky travel starts at the block top

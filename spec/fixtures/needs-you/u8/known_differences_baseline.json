@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "by_client": {
+    "server": 0,
+    "web": 0,
+    "apple": 10,
+    "android": 10,
+    "harmony": 9
+  }
+}

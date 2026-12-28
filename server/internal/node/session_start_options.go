@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -54,8 +55,10 @@ func (n *Node) workSessionOptions(ctx context.Context, name, configuredAgent, ho
 			opts.AgentType = launcherAgentType(name)
 		}
 		// A Codex the runtime creates with no first message (Paseo's) does not need one.
-		opts.PromptRequired = opts.AgentType == "codex" && !(own && l.PromptOptional)
-		opts.InlinePrompt = true
+		runtimeFamily := agentexec.Family(opts.AgentType)
+		runtimePolicy := agentexec.WorkStartPolicyFor(runtimeFamily, l.PromptOptional, own, true)
+		opts.PromptRequired = runtimePolicy.PromptRequired
+		opts.InlinePrompt = runtimePolicy.InlinePrompt
 		return opts, nil
 	}
 	kind := n.startKind(ctx)
@@ -100,8 +103,8 @@ func (n *Node) workSessionOptions(ctx context.Context, name, configuredAgent, ho
 	if codex {
 		opts.AgentType = "codex"
 	}
-	if !slices.Contains([]string{"claude", "codex", traexAgent, ompAgent}, opts.AgentType) ||
-		(opts.AgentType == "codex" && !codex) || (opts.AgentType == ompAgent && name != ompAgent) {
+	family := agentexec.Family(opts.AgentType)
+	if !agentexec.WorkStartSupported(family, name, codex) {
 		return opts, workStartRefused("work_launcher_unavailable", "This harness cannot start through the selected launcher.")
 	}
 	command := name
@@ -116,9 +119,10 @@ func (n *Node) workSessionOptions(ctx context.Context, name, configuredAgent, ho
 		return opts, workStartRefused("work_launcher_unavailable", "The launcher command is missing on this computer.")
 	}
 	// A Codex in a terminal starts with no first message too: it waits in its box for one (codex_waiting.go).
-	opts.PromptRequired = false
-	opts.InlinePrompt = opts.AgentType != "claude"
-	opts.Attachments = opts.AgentType == "claude"
+	policy := agentexec.WorkStartPolicyFor(family, false, false, false)
+	opts.PromptRequired = policy.PromptRequired
+	opts.InlinePrompt = policy.InlinePrompt
+	opts.Attachments = policy.Attachments
 	if !codex && opts.AgentType != "claude" {
 		return opts, nil
 	}

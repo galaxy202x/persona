@@ -58,23 +58,18 @@ func seedDeviceOS(h *Hub, credential, osName string) {
 	h.clientOS[credential] = osName
 }
 func TestHealthToolRoutesToIOSAndSkipsMoreRecentIPadOS(t *testing.T) {
-	for _, tool := range []string{"phone_health_summary", "phone_workouts_recent", "phone_workout_detail", "phone_medications"} {
-		t.Run(tool, func(t *testing.T) {
-			h, _, _ := primaryPhoneHub(t, tool, "phone_device_info")
-			iphone := connectPhoneWithOS(t, h, "iphone", "Test iPhone", "ios", "iOS", tool, "phone_device_info")
-			ipad := connectPhoneWithOS(t, h, "ipad", "Test iPad", "ios", "iPadOS", tool, "phone_device_info")
-			h.onClientMessage(context.Background(), ipad, []byte(`{"type":"ping"}`))
-			if h.phoneClient(tool) != iphone {
-				t.Fatalf("phoneClient(%s) != iPhone", tool)
-			}
-			done := callPhoneAsync(h, tool, `{}`)
-			answerPhoneCall(t, h, iphone, tool, `{"ok":true}`)
-			if got := <-done; got.IsError || textOf(got) != `{"ok":true}` {
-				t.Fatalf("result = %+v", got)
-			}
-			noCallTo(t, ipad)
-		})
+	const tool = "phone_health_summary"
+	h, _, _ := primaryPhoneHub(t, tool, "phone_device_info")
+	iphone := connectPhoneWithOS(t, h, "iphone", "Test iPhone", "ios", "iOS", tool, "phone_device_info")
+	ipad := connectPhoneWithOS(t, h, "ipad", "Test iPad", "ios", "iPadOS", tool, "phone_device_info")
+	h.onClientMessage(context.Background(), ipad, []byte(`{"type":"ping"}`))
+	requireThat(t, h.phoneClient("phone_device_info") == ipad, "an undeclared tool skipped the iPad active last")
+	done := callPhoneAsync(h, tool, `{}`)
+	answerPhoneCall(t, h, iphone, tool, `{"ok":true}`)
+	if got := <-done; got.IsError || textOf(got) != `{"ok":true}` {
+		t.Fatalf("result = %+v", got)
 	}
+	noCallTo(t, ipad)
 }
 func TestHealthToolWakesOfflineIOSAndNeverCallsConnectedIPadOS(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -135,28 +130,25 @@ func TestHealthToolReportsIOSOfflineWhenPushUnavailableBesideOnlineIPad(t *testi
 	noCallTo(t, ipad)
 }
 func TestHealthToolOnlyIPadConnectedReturnsNoIOSDeviceHint(t *testing.T) {
-	for _, tool := range []string{"phone_health_summary", "phone_workouts_recent", "phone_workout_detail", "phone_health_request_access", "phone_medications"} {
-		t.Run(tool, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h, _, sink := primaryPhoneHub(t, "phone_device_info")
-				h.mu.Lock()
-				delete(h.phoneTools, "iphone")
-				h.mu.Unlock()
-				ipad := connectPhoneWithOS(t, h, "ipad", "Test iPad", "ios", "iPadOS", "phone_device_info", tool)
-				start := time.Now()
-				got := h.callPhone(t.Context(), tool, nil)
-				want := prompts.RenderPhoneHealthNoIOSDevice(prompts.PhoneHealthNoIOSDevice{Device: "Test iPad", Tool: tool})
-				if time.Since(start) != 0 || !got.IsError || textOf(got) != want {
-					t.Fatalf("result = %+v, want immediate %q", got, want)
-				}
-				synctest.Wait()
-				if sink.count("iphone", "background", "")+sink.count("ipad", "background", "") != 0 {
-					t.Fatal("unexpected wake push")
-				}
-				noCallTo(t, ipad)
-			})
-		})
-	}
+	const tool = "phone_health_summary"
+	synctest.Test(t, func(t *testing.T) {
+		h, _, sink := primaryPhoneHub(t, "phone_device_info")
+		h.mu.Lock()
+		delete(h.phoneTools, "iphone")
+		h.mu.Unlock()
+		ipad := connectPhoneWithOS(t, h, "ipad", "Test iPad", "ios", "iPadOS", "phone_device_info", tool)
+		start := time.Now()
+		got := h.callPhone(t.Context(), tool, nil)
+		want := prompts.RenderPhoneToolNoIOSDevice("tools/phone_health_no_ios_device", "Test iPad", tool)
+		if time.Since(start) != 0 || !got.IsError || textOf(got) != want {
+			t.Fatalf("result = %+v, want immediate %q", got, want)
+		}
+		synctest.Wait()
+		if sink.count("iphone", "background", "")+sink.count("ipad", "background", "") != 0 {
+			t.Fatal("unexpected wake push")
+		}
+		noCallTo(t, ipad)
+	})
 }
 func TestHealthToolConnectedIOSWithoutHealthStillReportsNotOffered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -177,22 +169,6 @@ func TestHealthToolConnectedIOSWithoutHealthStillReportsNotOffered(t *testing.T)
 		noCallTo(t, iphone)
 		noCallTo(t, ipad)
 	})
-}
-func TestNonHealthToolsStillRouteToOnlyConnectedIPad(t *testing.T) {
-	for _, tool := range []string{"phone_device_info", "phone_calendar_events", "phone_location_current"} {
-		t.Run(tool, func(t *testing.T) {
-			h, _, _ := primaryPhoneHub(t, tool)
-			h.mu.Lock()
-			delete(h.phoneTools, "iphone")
-			h.mu.Unlock()
-			ipad := connectPhoneWithOS(t, h, "ipad", "Test iPad", "ios", "iPadOS", tool)
-			done := callPhoneAsync(h, tool, `{}`)
-			answerPhoneCall(t, h, ipad, tool, `{"device":"iPad"}`)
-			if got := <-done; got.IsError || textOf(got) != `{"device":"iPad"}` {
-				t.Fatalf("result = %+v", got)
-			}
-		})
-	}
 }
 func TestHealthToolPrefersIOSOverAndroidWhenBothConnected(t *testing.T) {
 	h, _, _ := primaryPhoneHub(t, "phone_health_summary")
@@ -291,7 +267,6 @@ func TestPhoneHealthToolsFollowHealthSwitch(t *testing.T) {
 		}
 		noCallTo(t, phone)
 	}
-	checkOff("unconnected", "pw_1")
 	setDefaultManagerFeatures(h, []string{"modules", "module.voice"})
 	checkOff("disabled", "pw_1")
 	hw := httptest.NewRecorder()
@@ -312,11 +287,7 @@ func TestPhoneHealthToolsFollowHealthSwitch(t *testing.T) {
 	if store.state("pw_1") != "succeeded" {
 		t.Fatalf("pw_1 state = %s, want succeeded", store.state("pw_1"))
 	}
-	setDefaultManagerFeatures(h, nil)
 	_, _ = store.EnqueuePhoneWrite(context.Background(), "pw_2", "phone_health_write_sample", json.RawMessage(`{"type":"water"}`))
-	checkOff("enabled-to-disconnected", "pw_2")
 	setDefaultManagerFeatures(h, []string{"modules"})
 	checkOff("enabled-to-disabled", "pw_2")
-	setDefaultManagerFeatures(h, []string{"file_upload"})
-	checkOff("older-without-modules", "pw_2")
 }

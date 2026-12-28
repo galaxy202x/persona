@@ -237,12 +237,12 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			return reviewCommentView(r, st)
 		}
 		item, err := cli.pullRequest(ctx, st.Owner, st.Repo, st.PRID)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return nil, err
 		}
 		comments, err := cli.comments(ctx, st.Owner, st.Repo, st.PRID)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return nil, err
 		}
@@ -272,7 +272,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		st.Page = maxListPages
 	}
 	items, more, err := a.collectPullRequests(ctx, cli, st.Owner, st.Repo, st.Page)
-	a.record(err)
+	a.recordFor(cli, err)
 	if err != nil {
 		return nil, err
 	}

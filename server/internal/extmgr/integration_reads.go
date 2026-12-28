@@ -66,7 +66,7 @@ func (h *Manager) CapabilityExtensions(ctx context.Context) ([]assistantwire.Int
 			Dormant:      true, ReadOnly: true,
 			Provider: h.installedModuleProvider(ctx, &extension.Extension{Record: row}),
 		}
-		if manifest, err := extension.Parse(row.Manifest); err == nil {
+		if manifest, err := extension.ParseStored(row.Manifest); err == nil {
 			item.Name, item.Description = manifest.Name, manifest.Description
 			item.Categories, item.Contributions = manifest.CatalogCategories(), manifest.Contributions()
 		}

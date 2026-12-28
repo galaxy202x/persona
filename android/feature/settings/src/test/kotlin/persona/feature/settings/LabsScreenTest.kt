@@ -1,6 +1,12 @@
 package persona.feature.settings
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
+import java.io.File
+import org.robolectric.annotation.GraphicsMode
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -281,6 +287,36 @@ class LabsScreenTest {
 
         rule.runOnIdle { showLabs = false }
         rule.onNodeWithText("Integrations & Extensions").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rCN-w400dp-h860dp-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun highlightsExplainsTheGroupingMenuAndUpdatesTheAssistant() {
+        val repo = FakeAssistantRepo(AssistantSnapshot(agentsHighlights = false))
+        val management = FakeAssistantManagement(mutableMapOf("assistant" to AssistantConfig(
+            manager = "assistant", agentsHighlights = false, timelineHighlights = false,
+        )))
+        val svc = services(assistant = repo, management = management)
+        var night by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(darkTheme = night, reduceMotion = true) {
+                LabsPage(services = svc, assistant = currentAssistantOf("assistant", "Persona"), connection = ConnectionState.Online, onBack = {})
+            }
+        }
+        val toggle = rule.onNodeWithTag("labs-toggle-agents_highlights")
+        toggle.assertIsOff().performClick()
+        rule.waitForIdle()
+        toggle.assertIsOn()
+        assertTrue(repo.assistant.value.agentsHighlightsEnabled)
+        for (dark in listOf(false, true)) {
+            rule.runOnIdle { night = dark }
+            rule.onNodeWithText(rule.activity.getString(R.string.settings_labs_agents_highlights_subtitle)).assertIsDisplayed()
+            val dir = File("build/labs-highlights").apply { mkdirs() }
+            File(dir, "labs-$dark.png").outputStream().use {
+                rule.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        }
     }
 
     @Test fun conflict409RefreshesAndDisplaysNonSilentConflictNotice() {

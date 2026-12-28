@@ -3,10 +3,12 @@
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { ApiError, enc, errorText } from "./api";
+import { isConversationPinned } from "./assistant-conversation-pins";
+import { setConversationPinned } from "./assistant-conversation-pin-actions";
 import { isBackgroundSupervisor } from "./background-supervisor";
 import { availableConversation } from "./conversation-deleted";
 import { conversationGroups, groupPreview, groupsSupported, nextGroupColor, previewGroupWrite, sameGroups, sameTags, type GroupTagChange } from "./conversation-groups";
-import { movedTags } from "./conversation-group-actions";
+import { movedTags, parseDropTarget, type SidebarDropTarget } from "./conversation-group-actions";
 import { groupHoldText } from "./conversation-group-hold";
 import { captureGroupWrite, groupHold, groupWriteCurrent, sameGroupChat, scopeCurrent, structuralGroupHold, type GroupHold, type GroupWriteContext, type GroupWriteScope, type SidebarGroupHoldOptions } from "./conversation-groups-scope";
 import { autoOrigin, isAside, isContinuation } from "./conversation-origin-reads";
@@ -25,6 +27,7 @@ type Mutation = {
   /** A replacement, creation or rename must materialize the saved list, not just its filter projection. */
   savesList?: boolean;
   rows?: GroupTagChange[];
+  unpinnedIds?: string[];
   matches?: (profile: AssistantInfo) => boolean;
 };
 
@@ -49,9 +52,11 @@ async function write(action: GroupWriteContext, mutation: Mutation): Promise<Ass
   const { scope, expected } = action;
   const { path, method, body, groups, rows = [] } = mutation;
   const listChanged = !sameGroups(expected, groups);
+  const unpinnedIds = mutation.unpinnedIds ?? [];
   const changeExpected = listChanged || (mutation.savesList && !Array.isArray(action.profile.conversation_groups))
+    || unpinnedIds.length > 0
     || rows.some(({ id, tags }) => !sameTags(action.profile.conversations.find(c => c.session_id === id)?.tags, tags));
-  const clear = previewGroupWrite(action.profile, listChanged ? groups.map(g => ({ ...g })) : undefined, rows);
+  const clear = previewGroupWrite(action.profile, listChanged ? groups.map(g => ({ ...g })) : undefined, rows, unpinnedIds);
   try {
     if (!groupWriteCurrent(action)) return;
     let mayHaveCommitted = false;
@@ -79,13 +84,55 @@ async function write(action: GroupWriteContext, mutation: Mutation): Promise<Ass
       } });
     } catch { /* An unavailable read cannot authorize success or Undo. */ }
     if (!scopeCurrent(scope)) return;
-    const profile = confirmed;
-    if (mayHaveCommitted && profile && liveAssistantProfile(scope.owner) === profile && groupsSupported(profile)
-      && (!mutation.savesList || Array.isArray(profile.conversation_groups)) && sameGroups(conversationGroups(profile), groups)
+    let profile = confirmed;
+    const matchesCore = (p: AssistantInfo | undefined): p is AssistantInfo =>
+      !!p && liveAssistantProfile(scope.owner) === p && groupsSupported(p)
+      && (!mutation.savesList || Array.isArray(p.conversation_groups)) && sameGroups(conversationGroups(p), groups)
       && rows.every(({ id, tags }) => {
-        const row = profile.conversations.find(c => c.session_id === id);
+        const row = p.conversations.find(c => c.session_id === id);
         return !!row && sameTags(row.tags, tags);
-      }) && (!mutation.matches || mutation.matches(profile))) return profile;
+      }) && (!mutation.matches || mutation.matches(p));
+    const pinsRemoved = (p: AssistantInfo) => unpinnedIds.every(id => !isConversationPinned(p, id));
+    if (mayHaveCommitted && matchesCore(profile)) {
+      if (unpinnedIds.length === 0 || pinsRemoved(profile)) return profile;
+      // Rolling upgrade: an older hub can advertise conversation_groups_conditional before atomic unpin-on-move.
+      // Re-read once in case the first refresh returned a stale pin projection; if still pinned on a pin-capable
+      // hub, issue a follow-up unpin so the chat converges into the target group rather than snapping back to Pinned.
+      let rechecked: AssistantInfo | undefined;
+      try {
+        await refreshAssistant({ reconcile: {
+          manager: scope.manager, current: () => scopeCurrent(scope),
+          accept(next) { rechecked = next; },
+        } });
+      } catch { /* Handled below. */ }
+      if (!scopeCurrent(scope)) return;
+      if (matchesCore(rechecked) && pinsRemoved(rechecked)) return rechecked;
+      profile = rechecked ?? profile;
+      if (matchesCore(profile) && profile.conversation_pins_supported) {
+        let allUnpinned = true;
+        for (const id of unpinnedIds) {
+          if (!isConversationPinned(profile, id)) continue;
+          const row = profile.conversations.find(c => c.session_id === id);
+          if (!row) { allUnpinned = false; break; }
+          try {
+            await setConversationPinned(row, false);
+          } catch {
+            allUnpinned = false;
+            break;
+          }
+        }
+        if (!scopeCurrent(scope)) return;
+        let finalProfile: AssistantInfo | undefined;
+        try {
+          await refreshAssistant({ reconcile: {
+            manager: scope.manager, current: () => scopeCurrent(scope),
+            accept(next) { finalProfile = next; },
+          } });
+        } catch { /* Handled below. */ }
+        if (!scopeCurrent(scope)) return;
+        if (allUnpinned && matchesCore(finalProfile) && pinsRemoved(finalProfile)) return finalProfile;
+      }
+    }
     toast(failure && !mayHaveCommitted
       ? t(path.endsWith("/group") ? "conversation-groups.move_failed" : "conversation-groups.save_failed", { error: errorText(failure) })
       : t("conversation-groups.unconfirmed"), "error");
@@ -98,10 +145,12 @@ export function moveToGroup(action: GroupWriteContext, chat: Pick<Session, "sess
   const groups = action.expected;
   const created = !!group && !groups.some(g => g.tag === group);
   const chosen = color ?? nextGroupColor(groups);
+  const wasPinned = !!group && isConversationPinned(action.profile, chat.session_id);
   return write(action, {
     path: `/assistant/conversations/${enc(chat.session_id)}/group`, method: "PUT", body: created ? { group, color: chosen } : { group },
     savesList: created, groups: created ? [...groups, { tag: group, color: chosen }] : groups,
     rows: [{ id: chat.session_id, tags: movedTags(chat.tags, groups, group) }],
+    unpinnedIds: wasPinned ? [chat.session_id] : undefined,
   });
 }
 
@@ -209,15 +258,30 @@ export function moveChatFromMenu(
   return moveToGroup(resolved.context, resolved.chat, tag);
 }
 
-/** A chat dropped on a group ("": out of every group). As a menu's choice does, it writes against the groups the page
- *  holds at that moment: a profile read again during the drag is no reason to refuse. `scope` is the press's, so a change of
- *  login or assistant on the way ends it, and `write` compares once more before sending. */
+/** A chat dropped on a structured sidebar target (`pinned`, `recent`, or a custom `group` tag).
+ *  As a menu's choice does, it writes against the groups the page holds at that moment: a profile read again during
+ *  the drag is no reason to refuse. `scope` is the press's, so a change of login or assistant on the way ends it, and
+ *  `write` compares once more before sending. */
 export function dropChat(
   read: () => { profile: AssistantInfo | null; groups: readonly ConversationGroup[]; chats: readonly Session[] },
-  scope: GroupWriteScope, id: string, tag: string,
+  scope: GroupWriteScope, id: string, rawTarget: string | SidebarDropTarget,
 ) {
+  const target = typeof rawTarget === "string" ? parseDropTarget(rawTarget) : rawTarget;
   const { profile, groups, chats } = read();
   const chat = chats.find(c => c.session_id === id);
+  if (target.kind === "pinned") {
+    if (!chat || !profile || !scopeCurrent(scope)) return sayGroupHold(scopeCurrent(scope) && groupHold(profile) || "changed");
+    if (isConversationPinned(profile, chat.session_id)) return;
+    return setConversationPinned(chat, true).catch((error) => {
+      toast(t("conversation-groups.move_failed", { error: errorText(error) }), "error");
+    });
+  }
+  if (target.kind === "recent" && chat && profile && scopeCurrent(scope) && isConversationPinned(profile, chat.session_id)) {
+    return setConversationPinned(chat, false).catch((error) => {
+      toast(t("conversation-groups.move_failed", { error: errorText(error) }), "error");
+    });
+  }
+  const tag = target.kind === "group" ? target.tag : "";
   const action = chat && scopeCurrent(scope) ? captureGroupWrite(profile, groups, scope) : undefined;
   if (!chat || !action) return sayGroupHold(scopeCurrent(scope) && groupHold(profile) || "changed");
   if (tag && !action.expected.some(g => g.tag === tag)) return sayGroupHold("changed");

@@ -14,6 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // A worker's question goes to its leader, not the user: no push, the card shown as delegating, the main
@@ -464,14 +466,24 @@ func TestSupervisorDecidesAnApprovalWithoutADeadline(t *testing.T) {
 			if kind == proto.IxPlan && (got.Approve == nil || !*got.Approve || !strings.Contains(res, "separate permission")) {
 				t.Fatalf("the plan was not approved: %+v", got)
 			}
-			var list []db.TodoDecisionRow
-			waitFor(t, "the decision", func() bool {
-				list, _ = database.ListTodoDecisions(context.Background(), e.todo.ID, false)
-				return len(list) == 1
-			})
-			if d := list[0]; d.Source != db.DecisionAgent || d.SourceSession != "lead1" || d.SourceMessage != "ix1" ||
-				d.Reason != "推任务分支在任务范围内" || d.Choice == "" {
-				t.Fatalf("decision = %+v", d)
+			e.settle()
+			list, err := database.ListTodoDecisions(context.Background(), e.todo.ID, false)
+			if err != nil {
+				t.Fatalf("ListTodoDecisions: %v", err)
+			}
+			if kind == proto.IxPermission {
+				if len(list) != 0 {
+					t.Fatalf("IxPermission approval polluted todo_decisions: %+v", list)
+				}
+			} else {
+				waitFor(t, "the decision", func() bool {
+					list, _ = database.ListTodoDecisions(context.Background(), e.todo.ID, false)
+					return len(list) == 1
+				})
+				if d := list[0]; d.Source != db.DecisionAgent || d.SourceSession != "lead1" || d.SourceMessage != "ix1" ||
+					d.Reason != "推任务分支在任务范围内" || d.Choice == "" {
+					t.Fatalf("decision = %+v", d)
+				}
 			}
 			e.settle()
 			if n := e.pushesOf(ix.ID); n != 0 {
@@ -1646,5 +1658,94 @@ func TestAskEscalateUnknownTaskEchoesTheRawID(t *testing.T) {
 	if _, err := runJSON(t, e.s, "lead1", "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "recommend": "proceed", "todo_id": "a", "interaction_id": "b", "reason": "x"}); err == nil ||
 		err.Error() != "provide exactly one of todo_id and interaction_id" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestPermissionApprovalDoesNotPolluteTodoDecisionsWhileAskUserQuestionDoes(t *testing.T) {
+	database := newHeldRestartStore()
+	e := newRouteEnv(t, database, true)
+	ctx := context.Background()
+
+	perm := askPermission("ix-perm-1", "worker-1")
+	perm.CanAttachReceipt = true
+	ansPerm := e.raise(perm)
+	e.watchAttribution(perm.ID, nil, 0)
+	sent, err := e.s.answeredApproval(ctx, e.todo.ID, "lead1", perm, true, "safe read command")
+	if err != nil {
+		t.Fatalf("answeredApproval: %v", err)
+	}
+	if !sent {
+		t.Fatal("expected attribution receipt for IxPermission")
+	}
+	_ = answerOf(t, ansPerm)
+
+	screenPerm := proto.Interaction{
+		ID:        "ix-screen-perm",
+		MachineID: "mac",
+		SessionID: "worker-1",
+		Kind:      proto.IxScreen,
+		CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
+		Dialog: &screen.Dialog{
+			Question: "Allow Bash command?",
+			Command:  "git status",
+			Options: []screen.Option{
+				{Key: "1", Label: "Yes"},
+				{Key: "2", Label: "No"},
+			},
+		},
+	}
+	ansScreenPerm := e.raise(screenPerm)
+	if err := e.s.answeredScreen(ctx, e.todo.ID, "lead1", screenPerm, screenPerm.Dialog.Options[0], "routine read"); err != nil {
+		t.Fatalf("answeredScreen permission: %v", err)
+	}
+	_ = answerOf(t, ansScreenPerm)
+
+	list, err := database.ListTodoDecisions(ctx, e.todo.ID, false)
+	if err != nil {
+		t.Fatalf("ListTodoDecisions after approvals: %v", err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("permission approvals should not pollute todo_decisions, got %+v", list)
+	}
+
+	screenQ := proto.Interaction{
+		ID:        "ix-screen-q",
+		MachineID: "mac",
+		SessionID: "worker-1",
+		Kind:      proto.IxScreen,
+		CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
+		Dialog: &screen.Dialog{
+			Question: "Which schema layout should we keep?",
+			Options: []screen.Option{
+				{Key: "1", Label: "Normalized"},
+				{Key: "2", Label: "Denormalized"},
+			},
+		},
+	}
+	ansScreenQ := e.raise(screenQ)
+	if err := e.s.answeredScreen(ctx, e.todo.ID, "lead1", screenQ, screenQ.Dialog.Options[0], "fits existing queries"); err != nil {
+		t.Fatalf("answeredScreen question: %v", err)
+	}
+	_ = answerOf(t, ansScreenQ)
+
+	qIx := askQuestion("ix-askuser-1", "worker-1")
+	qIx.ToolName = "AskUserQuestion"
+	qIx.TodoID = wireids.TodoID(e.todo.ID)
+	e.s.cardDecisions(ctx, qIx, proto.Resolution{Answers: map[string]string{"用哪个分支？": "main"}}, "resolved")
+
+	list, err = database.ListTodoDecisions(ctx, e.todo.ID, false)
+	if err != nil {
+		t.Fatalf("ListTodoDecisions after questions: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 question decisions (IxScreen option + AskUserQuestion), got %d: %+v", len(list), list)
+	}
+	if list[0].SourceMessage != "ix-screen-q" && list[1].SourceMessage != "ix-screen-q" {
+		t.Fatalf("missing IxScreen option decision in %+v", list)
+	}
+	if list[0].SourceMessage != "ix-askuser-1" && list[1].SourceMessage != "ix-askuser-1" {
+		t.Fatalf("missing AskUserQuestion decision in %+v", list)
 	}
 }

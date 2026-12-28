@@ -28,12 +28,6 @@ import (
 // Process/socket enumeration and attribution live in machineops/local/portscan. This file keeps the
 // Node's sweep loop, per-pane probe cache, listener cache, and port.dial / port.probe RPC handlers.
 
-const (
-	portSweep   = portscan.PortSweep
-	portKickGap = portscan.PortKickGap
-	portQuiet   = portscan.PortQuiet
-)
-
 type portState struct {
 	mu     sync.Mutex
 	byPane map[string][]proto.Port // pane -> its ports, as last found
@@ -75,7 +69,7 @@ func (c *listenerCache) listeners(pids []int, procs map[int]portscan.Proc, kicke
 		seen[pid] = p
 	}
 	c.seen = seen
-	if kicked && c.ok && now.Sub(c.fresh) >= portQuiet && now.Sub(c.listed) < portSweep {
+	if kicked && c.ok && now.Sub(c.fresh) >= portscan.PortQuiet && now.Sub(c.listed) < portscan.PortSweep {
 		var out []portscan.Listener
 		for _, l := range c.ls {
 			if _, in := seen[l.PID()]; in {
@@ -146,7 +140,7 @@ func (n *Node) mayReuseListing(kicked bool) bool {
 
 // watchPorts scans while the node serves the hub.
 func (n *Node) watchPorts(ctx context.Context) {
-	t := time.NewTicker(portSweep)
+	t := time.NewTicker(portscan.PortSweep)
 	defer t.Stop()
 	var last time.Time
 	for {
@@ -160,7 +154,7 @@ func (n *Node) watchPorts(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(max(500*time.Millisecond, time.Until(last.Add(portKickGap)))):
+			case <-time.After(max(500*time.Millisecond, time.Until(last.Add(portscan.PortKickGap)))):
 			}
 		}
 		last = time.Now()
@@ -174,7 +168,7 @@ func (n *Node) watchPorts(ctx context.Context) {
 func (n *Node) scanPorts(ctx context.Context, kicked bool) (changed bool) {
 	n.mu.Lock()
 	panes := map[string]bool{}
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		if a.PaneID != "" {
 			panes[a.PaneID] = true
 		}

@@ -91,8 +91,13 @@ func (b *tuiBridge) run(ctx context.Context, lines <-chan []byte, stdout io.Writ
 	}
 	b.out.Emit(map[string]any{"type": "system", "subtype": tuiReadySubtype})
 	inputs := make(chan []byte, 256)
+	writer := b.submitter().WithCompactRecovery(b.tm, tuiPane, b.screens, cancel)
+	defer writer.KeepPending(inputs)
 	submitted := make(chan struct{})
-	go func() { defer close(submitted); b.submitLoop(ctx, inputs) }()
+	go func() {
+		defer close(submitted)
+		writer.Loop(ctx, b.replayInputs, inputs)
+	}()
 	for _, l := range pending {
 		inputs <- l
 	}
@@ -220,15 +225,7 @@ func (b *tuiBridge) submit(ctx context.Context, text string) error {
 	strict := b.spec.SubmitConfirm == nil || *b.spec.SubmitConfirm
 	return tuisubmit.Submit(ctx, b.tm, tuiPane, text,
 		tuisubmit.WithStrict(strict),
-		tuisubmit.WithRead(b.screens),
-		tuisubmit.WithRefusal(func(ctx context.Context) (string, error) {
-			_, ansi, err := b.screens(ctx)
-			if err != nil {
-				return "", err
-			}
-			code, _ := screenCheck(ansi)
-			return code, nil
-		}),
+		tuisubmit.WithClaudeScreen(b.screens),
 		tuisubmit.WithAnchor(b.transcriptAnchor),
 		tuisubmit.WithOwn(func(box string) bool { return pendingPrompt(box, text) }),
 		tuisubmit.WithWarn(func(format string, args ...any) { fmt.Fprintf(b.stderr, format+"\n", args...) }),

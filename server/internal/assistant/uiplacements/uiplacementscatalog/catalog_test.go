@@ -518,6 +518,7 @@ func TestOrderGroupsCatalogDeclarations(t *testing.T) {
 		},
 		uiplacementscatalog.MessageProcessBlocks: {
 			{
+				"core/message.turn-memory",
 				"core/message.thinking-block",
 				"core/message.work-steps",
 				"core/message.answer-body",

@@ -6,6 +6,25 @@
  * with exact fallback defaults if any individual task rejects.
  */
 
+/** Callbacks are the identity of subscriptions. The existing void registration API stays stable. */
+const clientHookReleases: WeakMap<Object, () => void> = new WeakMap();
+
+export function bindClientHook(hook: Object, release: () => void): void {
+  clientHookReleases.set(hook, release);
+}
+
+export function subscribeClientHook<T extends Object>(listeners: Set<T>, hook: T): void {
+  listeners.add(hook);
+  bindClientHook(hook, (): void => { listeners.delete(hook); });
+}
+
+export function releaseClientHook(hook: Object): void {
+  const release = clientHookReleases.get(hook);
+  if (!release) return;
+  clientHookReleases.delete(hook);
+  release();
+}
+
 export interface ColdStartMetrics {
   readonly openMs: number;
   readonly parallelStageMs: number;
@@ -13,6 +32,10 @@ export interface ColdStartMetrics {
   readonly totalMs: number;
   readonly failedTasks: string[];
 }
+
+export const DEFERRED_NOTIFICATIONS_DELAY_MS: number = 0;
+export const DEFERRED_BACKGROUND_CACHE_DELAY_MS: number = 150;
+export const DEFERRED_ARCHIVE_OPEN_DELAY_MS: number = 1500;
 
 export interface ColdStartDependencies {
   openStore: () => Promise<void>;
@@ -24,6 +47,7 @@ export interface ColdStartDependencies {
   openArchiveStore?: () => Promise<void>;
   warmBackgroundCaches?: () => void;
   nowMs?: () => number;
+  scheduleDeferred?: (task: () => void, delayMs: number, taskName: string) => (() => void) | void;
 }
 
 export interface ColdStartPhaseResult {
@@ -33,6 +57,7 @@ export interface ColdStartPhaseResult {
   readonly openMs: number;
   readonly parallelStageMs: number;
   readonly failedTasks: string[];
+  readonly cancelDeferred: () => void;
 }
 
 export function emptyColdStartMetrics(): ColdStartMetrics {
@@ -80,36 +105,104 @@ function recordVoidOutcome(result: PromiseSettledResult<void>, taskName: string,
   }
 }
 
+function scheduleDeferredTask(
+  scheduler: ((task: () => void, delayMs: number, taskName: string) => (() => void) | void) | undefined,
+  delayMs: number,
+  taskName: string,
+  action: () => Promise<void> | void
+): () => void {
+  let cancelled = false;
+  let timerId: number = -1;
+  const runner = (): void => {
+    timerId = -1;
+    if (cancelled) return;
+    try {
+      const result = action();
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch((): void => {});
+      }
+    } catch (err) {
+      console.warn('bootstrap:deferred_failed', taskName, err instanceof Error ? err.name : 'error');
+    }
+  };
+  if (scheduler) {
+    const customCancel = scheduler(runner, delayMs, taskName);
+    return (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      if (typeof customCancel === 'function') {
+        try { customCancel(); } catch (err) {
+          console.warn('bootstrap:deferred_cancel_failed', taskName, err instanceof Error ? err.name : 'error');
+        }
+      }
+    };
+  }
+  timerId = setTimeout(runner, delayMs) as number;
+  return (): void => {
+    if (cancelled) return;
+    cancelled = true;
+    if (timerId !== -1) {
+      clearTimeout(timerId);
+      timerId = -1;
+    }
+  };
+}
+
 export async function executeColdStartStages(deps: ColdStartDependencies): Promise<ColdStartPhaseResult> {
   const now = deps.nowMs || ((): number => Date.now());
   const openStart = now();
   await deps.openStore();
   const openMs = Math.max(0, Math.round(now() - openStart));
 
-  if (deps.warmBackgroundCaches) {
-    try {
-      deps.warmBackgroundCaches();
-    } catch (_) {}
-  }
-
   const parallelStart = now();
   const settled = await Promise.allSettled([
     deps.readQuestionCardHeight(),
     deps.readPreferences(),
-    deps.initializeNotifications(),
     deps.readProfiles(),
-    deps.restoreCleanup(),
-    deps.openArchiveStore ? deps.openArchiveStore() : Promise.resolve()
+    deps.restoreCleanup()
   ]);
   const parallelStageMs = Math.max(0, Math.round(now() - parallelStart));
 
   const failedTasks: string[] = [];
   const questionCardHeight = settledString(settled[0] as PromiseSettledResult<string>, 'questionCardHeight', failedTasks);
   const preferencesRaw = settledString(settled[1] as PromiseSettledResult<string>, 'preferences', failedTasks);
-  recordVoidOutcome(settled[2] as PromiseSettledResult<void>, 'notifications', failedTasks);
-  const profilesRaw = settledString(settled[3] as PromiseSettledResult<string>, 'profiles', failedTasks);
-  recordVoidOutcome(settled[4] as PromiseSettledResult<void>, 'restoreCleanup', failedTasks);
-  recordVoidOutcome(settled[5] as PromiseSettledResult<void>, 'archiveStore', failedTasks);
+  const profilesRaw = settledString(settled[2] as PromiseSettledResult<string>, 'profiles', failedTasks);
+  recordVoidOutcome(settled[3] as PromiseSettledResult<void>, 'restoreCleanup', failedTasks);
+
+  // Defer non-critical notification init, background cache warmers, and the
+  // secondary S3 SQLite archive DB (persona_archive.db) past the critical
+  // cold-start path so model.ready = true and first paint are never blocked.
+  const cancels: (() => void)[] = [];
+  cancels.push(scheduleDeferredTask(
+    deps.scheduleDeferred,
+    DEFERRED_NOTIFICATIONS_DELAY_MS,
+    'notifications',
+    (): Promise<void> => deps.initializeNotifications()
+  ));
+  if (deps.warmBackgroundCaches) {
+    const warm = deps.warmBackgroundCaches;
+    cancels.push(scheduleDeferredTask(
+      deps.scheduleDeferred,
+      DEFERRED_BACKGROUND_CACHE_DELAY_MS,
+      'warmBackgroundCaches',
+      (): void => { warm(); }
+    ));
+  }
+  if (deps.openArchiveStore) {
+    const openArchive = deps.openArchiveStore;
+    cancels.push(scheduleDeferredTask(
+      deps.scheduleDeferred,
+      DEFERRED_ARCHIVE_OPEN_DELAY_MS,
+      'archiveStore',
+      (): Promise<void> => openArchive()
+    ));
+  }
+  const cancelDeferred = (): void => {
+    for (let i = 0; i < cancels.length; i++) {
+      cancels[i]();
+    }
+    cancels.length = 0;
+  };
 
   return {
     questionCardHeight,
@@ -117,7 +210,8 @@ export async function executeColdStartStages(deps: ColdStartDependencies): Promi
     profilesRaw,
     openMs,
     parallelStageMs,
-    failedTasks
+    failedTasks,
+    cancelDeferred
   };
 }
 
@@ -220,12 +314,14 @@ export interface SidebarChatTotal { owner: string; value: number; }
 export interface DevicePreferenceChange { appearance?: number; style?: string; alerts?: boolean; }
 
 export interface ClientViewLease {
+  readonly storageOwner?: Object;
   readonly storageKey?: string;
   readonly epoch: number;
   valid: () => boolean;
   read: () => Promise<string>;
   write: (value: string) => Promise<void>;
-  clearIfUnchanged: (expected: string) => Promise<void>;
+  compareAndWrite?: (expected: string, value: string, guard?: () => boolean) => Promise<void>;
+  clearIfUnchanged: (expected: string, guard?: () => boolean) => Promise<void>;
 }
 
 export class PhoneListRead {

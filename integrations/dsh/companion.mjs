@@ -21,10 +21,11 @@ import { createDshFiles } from './lib/files.js'
 
 const WAKE_TIMEOUT_MS = 30_000
 const WAKE_KILL_GRACE_MS = 2_000
+const SIGNALS = ['SIGTERM', 'SIGINT']
 
-function arg(name) {
-  const i = process.argv.indexOf(`--${name}`)
-  return i > 0 ? process.argv[i + 1] : undefined
+function arg(argv, name) {
+  const i = argv.indexOf(`--${name}`)
+  return i > 0 ? argv[i + 1] : undefined
 }
 
 /** An import from the DSH install: resolved from its CLI package (an npm install) or its checkout's base bundle. */
@@ -101,57 +102,171 @@ export function createWakeCommand(wakeCommand, {
   })
 }
 
-async function main() {
-  const dshDir = arg('dsh') || process.env.DSH_DIR
+export async function runDshCompanion({
+  argv = process.argv,
+  env = process.env,
+  importerFn = dshImporter,
+  createFilesFn = createDshFiles,
+  createWakeFn = createWakeCommand,
+  log = (m) => console.error(m),
+  exit = (code) => process.exit(code),
+  onSignal = (sig, fn) => process.on(sig, fn),
+  offSignal = (sig, fn) => process.off(sig, fn),
+  setKeepAlive = () => setInterval(() => {}, 1 << 30),
+  clearKeepAlive = (id) => clearInterval(id),
+  pollMs = 50,
+  persistenceTimeoutMs = 10_000,
+} = {}) {
+  const dshDir = arg(argv, 'dsh') || env.DSH_DIR
   if (!dshDir) {
-    console.error('persona DSH companion: --dsh <DSH install or checkout> is required')
-    process.exit(2)
+    log('persona DSH companion: --dsh <DSH install or checkout> is required')
+    exit(2)
+    return
   }
-  const home = resolve(arg('home') || process.env.DSH_HOME || join(homedir(), '.dsh'))
-  const wakeCommand = arg('wake')
-  const imp = dshImporter(resolve(dshDir))
-  const { Context } = await imp('@deepseek-ai/cordis')
-  const Persistence = await imp('@deepseek-ai/dsh-session-persistence-jsonl')
-  const ctx = new Context()
-  ctx.plugin(Persistence, { root: join(home, 'sessions') })
-  const persistence = await new Promise((done, fail) => {
-    const start = Date.now()
-    const look = () => {
-      const p = ctx.get('sessionPersistence')
-      if (p) return done(p)
-      if (Date.now() - start > 10_000) return fail(new Error('DSH\'s session store did not load'))
-      setTimeout(look, 50)
-    }
-    look()
-  })
 
-  const log = (m) => console.error(m)
-  const files = createDshFiles({
-    persistence,
-    readJson: (path) => {
-      try {
-        return JSON.parse(readFileSync(path, 'utf8'))
-      } catch {
-        return undefined // missing, or being rewritten by DSH: read again next time
+  let alive
+  let ctx
+  let files
+  let stopping = false
+  let stopPromise
+  let exited = false
+  const stopAbort = new AbortController()
+
+  const detachSignals = () => {
+    for (const sig of SIGNALS) offSignal(sig, onShutdown)
+  }
+  const clearAlive = () => {
+    if (alive !== undefined) {
+      clearKeepAlive(alive)
+      alive = undefined
+    }
+  }
+  const finishExit = (code) => {
+    if (exited) return
+    exited = true
+    clearAlive()
+    detachSignals()
+    exit(code)
+  }
+  const stopOnce = () => {
+    clearAlive()
+    stopPromise ??= Promise.resolve()
+      .then(async () => {
+        if (files) {
+          try { await files.stop() } catch (err) { log(`persona DSH companion: stop error: ${err?.message ?? err}`) }
+        }
+        if (ctx) {
+          try { await ctx.stop?.() } catch (err) { log(`persona DSH companion: context stop error: ${err?.message ?? err}`) }
+        }
+      })
+    return stopPromise
+  }
+  function onShutdown() {
+    if (stopping) return
+    stopping = true
+    stopAbort.abort()
+    clearAlive()
+    detachSignals()
+    if (!files && !ctx) {
+      finishExit(0)
+      return
+    }
+    void stopOnce().finally(() => finishExit(0))
+  }
+
+  for (const sig of SIGNALS) onSignal(sig, onShutdown)
+
+  const home = resolve(arg(argv, 'home') || env.DSH_HOME || join(homedir(), '.dsh'))
+  const wakeCommand = arg(argv, 'wake')
+  try {
+    const imp = importerFn(resolve(dshDir))
+    const { Context } = await imp('@deepseek-ai/cordis')
+    if (stopping) return
+    const Persistence = await imp('@deepseek-ai/dsh-session-persistence-jsonl')
+    if (stopping) return
+    ctx = new Context()
+    ctx.plugin(Persistence, { root: join(home, 'sessions') })
+    const persistence = await new Promise((done, fail) => {
+      const start = Date.now()
+      let timer
+      const onAbort = () => {
+        clearTimeout(timer)
+        done(undefined)
       }
-    },
-    mtime: (path) => {
-      try {
-        return statSync(path).mtimeMs
-      } catch {
-        return undefined // gone since it was listed
+      if (stopAbort.signal.aborted) {
+        done(undefined)
+        return
       }
-    },
-    wake: createWakeCommand(wakeCommand, { log }),
-    log,
-  }, { home, runtime: arg('runtime') || undefined, name: arg('name') || undefined, socketPath: arg('socket') || undefined })
-  files.start()
-  // The SDK's timers do not hold a process; this one is only the runtime.
-  const alive = setInterval(() => {}, 1 << 30)
-  log(`persona DSH companion: listing the sessions in ${join(home, 'sessions')}`)
-  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { clearInterval(alive); files.stop(); process.exit(0) })
+      stopAbort.signal.addEventListener('abort', onAbort, { once: true })
+      const cleanup = () => {
+        clearTimeout(timer)
+        stopAbort.signal.removeEventListener('abort', onAbort)
+      }
+      const look = () => {
+        if (stopping || stopAbort.signal.aborted) {
+          cleanup()
+          done(undefined)
+          return
+        }
+        const p = ctx.get('sessionPersistence')
+        if (p) {
+          cleanup()
+          done(p)
+          return
+        }
+        if (Date.now() - start > persistenceTimeoutMs) {
+          cleanup()
+          fail(new Error('DSH\'s session store did not load'))
+          return
+        }
+        timer = setTimeout(look, pollMs)
+      }
+      look()
+    })
+    if (stopping || !persistence) {
+      if (stopping) await stopOnce()
+      return
+    }
+
+    files = createFilesFn({
+      persistence,
+      readJson: (path) => {
+        try {
+          return JSON.parse(readFileSync(path, 'utf8'))
+        } catch {
+          return undefined // missing, or being rewritten by DSH: read again next time
+        }
+      },
+      mtime: (path) => {
+        try {
+          return statSync(path).mtimeMs
+        } catch {
+          return undefined // gone since it was listed
+        }
+      },
+      wake: createWakeFn(wakeCommand, { log }),
+      log,
+    }, { home, runtime: arg(argv, 'runtime') || undefined, name: arg(argv, 'name') || undefined, socketPath: arg(argv, 'socket') || undefined })
+    await files.start()
+    if (stopping) {
+      await stopOnce()
+      return
+    }
+    // The SDK's timers do not hold a process; this one is only the runtime.
+    alive = setKeepAlive()
+    log(`persona DSH companion: listing the sessions in ${join(home, 'sessions')}`)
+  } catch (err) {
+    if (stopping) {
+      if (files || ctx) await stopOnce()
+      return
+    }
+    stopping = true
+    log(`persona DSH companion: failed to start: ${err?.message ?? err}`)
+    if (files || ctx) await stopOnce()
+    finishExit(1)
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  await main()
+  await runDshCompanion()
 }

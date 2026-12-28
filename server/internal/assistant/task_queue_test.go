@@ -1381,7 +1381,7 @@ func TestQueuedStartWithLiveAgentIsSuppressedAndSignalsSupervisor(t *testing.T) 
 		t.Fatal("direct duplicate guard allowed launch")
 	}
 	startsBefore := len(f.started())
-	s.runPlanTaskStart("plan_duplicate", "conv1", 0, *task, false)
+	s.startPlanTask("plan_duplicate", "conv1", 0, *task, false)
 	if got := len(f.started()) - startsBefore; got != 0 {
 		t.Fatalf("duplicate queued start added %d node starts", got)
 	}

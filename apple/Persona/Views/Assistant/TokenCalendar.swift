@@ -7,6 +7,49 @@ import SwiftUI
 
 // MARK: - Layout
 
+/// Pure geometry helpers for heat-grid width measurements (docs/apple/performance.md P7):
+/// floor to whole points so drawn cells never overflow their container, and ignore sub-point jitter or
+/// non-positive widths to prevent layout <-> state feedback loops.
+nonisolated enum UsageGridGeometry {
+    static func quantizedWidth(_ width: CGFloat) -> CGFloat {
+        guard width.isFinite, width > 0 else { return 0 }
+        return width.rounded(.down)
+    }
+
+    static func shouldUpdateWidth(current: CGFloat, proposed: CGFloat) -> Bool {
+        let q = quantizedWidth(proposed)
+        guard q > 0 else { return false }
+        return abs(q - current) >= 1
+    }
+}
+
+/// First-screen truncation for usage project groups: shows the leading `limit` items until expanded, matching the
+/// app's Show All N / Show Less fold (3.10.1 `.all`, #27537).
+nonisolated struct UsageListSlice<Element> {
+    static var defaultLimit: Int { 6 }
+
+    let visible: [Element]
+    let totalCount: Int
+    let canExpand: Bool
+
+    init(_ items: [Element], limit: Int = Self.defaultLimit, expanded: Bool) {
+        let cap = max(limit, 0)
+        totalCount = items.count
+        canExpand = items.count > cap
+        visible = expanded || !canExpand ? items : Array(items.prefix(cap))
+    }
+}
+
+/// Chooses between the compact aligned `Grid` (typical short lists) and a `LazyVStack` (large historical computer or
+/// agent lists) so unbounded breakdowns never run multi-pass `Grid` layout over dozens of nested `GeometryReader`s.
+nonisolated enum UsageBreakdownLayout {
+    static let gridRowLimit = 6
+
+    static func usesLazyList(count: Int) -> Bool {
+        count > gridRowLimit
+    }
+}
+
 /// Where each day of the calendar goes: a column a week, Monday on top, this week last, the days to come left out;
 /// today outlined; the steps from the days shown (`HeatLevels`); a month's name over the first week that starts in it,
 /// and the names of Monday, Wednesday and Friday at the left. Pure, so the tests check it.
@@ -50,7 +93,9 @@ nonisolated struct TokenCalendarLayout: Equatable, Sendable {
 
     /// How many weeks fit `width` (the squares' room), within `Theme.Heat`'s bounds.
     static func weeks(width: CGFloat) -> Int {
-        let n = Int(((width + Theme.Heat.gap) / (Theme.Heat.cell + Theme.Heat.gap)).rounded(.down))
+        let q = UsageGridGeometry.quantizedWidth(width)
+        guard q > 0 else { return Theme.Heat.minWeeks }
+        let n = Int(((q + Theme.Heat.gap) / (Theme.Heat.cell + Theme.Heat.gap)).rounded(.down))
         return min(max(n, Theme.Heat.minWeeks), Theme.Heat.maxWeeks)
     }
 
@@ -224,7 +269,7 @@ nonisolated enum TokenCalendarText {
 struct UsageCalendar: View {
     var days: [UsageDay]
     @Binding var picked: String?
-    @State private var room: CGFloat = 0
+    @State private var weeks = Theme.Heat.minWeeks
     @State private var layout = TokenCalendarLayout()
 
     private var gridHeight: CGFloat { 7 * (Theme.Heat.cell + Theme.Heat.gap) - Theme.Heat.gap }
@@ -246,7 +291,11 @@ struct UsageCalendar: View {
                 Color.clear
                     .frame(maxWidth: .infinity)
                     .frame(height: gridHeight)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+                    .onGeometryChange(for: Int.self) { proxy in
+                        TokenCalendarLayout.weeks(width: proxy.size.width)
+                    } action: { newWeeks in
+                        if newWeeks != weeks { weeks = newWeeks }
+                    }
                     .overlay(alignment: .trailing) {
                         HeatGrid(levels: layout.levels, rows: 7, cell: CGSize(width: Theme.Heat.cell, height: Theme.Heat.cell),
                                  gap: Theme.Heat.gap, outlined: layout.today, picked: picked.flatMap(layout.cell(of:))) { cell in
@@ -255,7 +304,7 @@ struct UsageCalendar: View {
                     }
             }
         }
-        .onChange(of: LayoutKey(days: days, weeks: TokenCalendarLayout.weeks(width: room)), initial: true) { _, key in
+        .onChange(of: LayoutKey(days: days, weeks: weeks), initial: true) { _, key in
             layout = TokenCalendarLayout(days: key.days, weeks: key.weeks)
         }
         .accessibilityElement(children: .ignore)
@@ -409,7 +458,7 @@ struct TokenUsageContent: View {
     @Binding var pickedHour: HeatGrid.Cell?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
+        LazyVStack(alignment: .leading, spacing: Theme.Space.l) {
             if let days = usage.days {
                 totals(days)
                 if let projects = usage.projects {
@@ -479,18 +528,41 @@ struct TokenUsageContent: View {
         }
     }
 
+    @ViewBuilder
     private func machines(_ hours: UsageHours) -> some View {
-        let top = Double(hours.machines.first?.tokens.total ?? 0)
-        // A grid, so every bar starts and ends where the others do whatever the name's and the number's widths.
-        return Grid(alignment: .leading, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.s) {
-            ForEach(hours.machines.filter { $0.tokens.total > 0 }) { m in
-                GridRow {
-                    Text(m.name.isEmpty ? String(localized: "Removed Computer") : m.name)
-                        .font(Theme.Font.body).lineLimit(1)
-                    MeterBar(fraction: top > 0 ? Double(m.tokens.total) / top : 0, color: Theme.accent)
-                    Text(TokenFormat.count(m.tokens.total))
-                        .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                        .gridColumnAlignment(.trailing)
+        let active = hours.machines.filter { $0.tokens.total > 0 }
+        let top = Double(active.map(\.tokens.total).max() ?? 0)
+        if UsageBreakdownLayout.usesLazyList(count: active.count) {
+            // Large historical computer lists lay out rows lazily instead of solving an eager multi-pass Grid (#33113, P6).
+            LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+                ForEach(active) { m in
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        HStack(spacing: Theme.Space.s) {
+                            Text(m.name.isEmpty ? String(localized: "Removed Computer") : m.name)
+                                .font(Theme.Font.body).lineLimit(1)
+                            Spacer(minLength: Theme.Space.s)
+                            Text(TokenFormat.count(m.tokens.total))
+                                .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                                .fixedSize()
+                                .layoutPriority(1)
+                        }
+                        MeterBar(fraction: top > 0 ? Double(m.tokens.total) / top : 0, color: Theme.accent)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        } else {
+            // A grid, so every bar starts and ends where the others do whatever the name's and the number's widths.
+            Grid(alignment: .leading, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.s) {
+                ForEach(active) { m in
+                    GridRow {
+                        Text(m.name.isEmpty ? String(localized: "Removed Computer") : m.name)
+                            .font(Theme.Font.body).lineLimit(1)
+                        MeterBar(fraction: top > 0 ? Double(m.tokens.total) / top : 0, color: Theme.accent)
+                        Text(TokenFormat.count(m.tokens.total))
+                            .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                            .gridColumnAlignment(.trailing)
+                    }
                 }
             }
         }
@@ -498,29 +570,55 @@ struct TokenUsageContent: View {
 
     /// Each agent's tokens, as the computers': its mark and name, a bar against the largest, the number. Usage the hub
     /// stored before it kept agents apart has no agent: a row of its own, named so, without a mark.
+    @ViewBuilder
     private func agents(_ hours: UsageHours) -> some View {
-        let top = Double(hours.agents.first?.tokens.total ?? 0)
-        return Grid(alignment: .leading, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.s) {
-            ForEach(hours.agents.filter { $0.tokens.total > 0 }) { a in
-                let kind = AgentKind(usageAgent: a.agent)
-                GridRow {
-                    HStack(spacing: Theme.Space.s) {
-                        if let kind {
-                            AgentMark(kind: kind).accessibilityHidden(true) // the name says it
-                            Text(kind.name).font(Theme.Font.body).lineLimit(1)
-                        } else {
-                            Text(String(localized: "Not Split (Before the Update)",
-                                        comment: "Token usage page, By Agent: usage the hub kept before it counted each agent apart"))
-                                .font(Theme.Font.body).foregroundStyle(.secondary).lineLimit(1)
+        let active = hours.agents.filter { $0.tokens.total > 0 }
+        let top = Double(active.map(\.tokens.total).max() ?? 0)
+        if UsageBreakdownLayout.usesLazyList(count: active.count) {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+                ForEach(active) { a in
+                    let kind = AgentKind(usageAgent: a.agent)
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        HStack(spacing: Theme.Space.s) {
+                            agentLabel(kind)
+                            Spacer(minLength: Theme.Space.s)
+                            Text(TokenFormat.count(a.tokens.total))
+                                .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                                .fixedSize()
+                                .layoutPriority(1)
                         }
+                        MeterBar(fraction: top > 0 ? Double(a.tokens.total) / top : 0, color: Theme.accent)
                     }
-                    .layoutPriority(1) // at large text sizes the bar gives way before the name does
-                    MeterBar(fraction: top > 0 ? Double(a.tokens.total) / top : 0, color: Theme.accent)
-                    Text(TokenFormat.count(a.tokens.total))
-                        .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                        .gridColumnAlignment(.trailing)
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
+            }
+        } else {
+            Grid(alignment: .leading, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.s) {
+                ForEach(active) { a in
+                    let kind = AgentKind(usageAgent: a.agent)
+                    GridRow {
+                        agentLabel(kind)
+                            .layoutPriority(1) // at large text sizes the bar gives way before the name does
+                        MeterBar(fraction: top > 0 ? Double(a.tokens.total) / top : 0, color: Theme.accent)
+                        Text(TokenFormat.count(a.tokens.total))
+                            .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                            .gridColumnAlignment(.trailing)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private func agentLabel(_ kind: AgentKind?) -> some View {
+        HStack(spacing: Theme.Space.s) {
+            if let kind {
+                AgentMark(kind: kind).accessibilityHidden(true) // the name says it
+                Text(kind.name).font(Theme.Font.body).lineLimit(1)
+            } else {
+                Text(String(localized: "Not Split (Before the Update)",
+                            comment: "Token usage page, By Agent: usage the hub kept before it counted each agent apart"))
+                    .font(Theme.Font.body).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }
@@ -552,6 +650,22 @@ struct TokenUsageContent: View {
 /// Where each hour of the last days goes: a row a day (oldest on top, today last), a column an hour on the clock; the
 /// hour that comes twice on the day the clocks go back adds into its square, the one a day skips stays empty.
 nonisolated struct UsageHourLayout: Equatable, Sendable {
+    /// Hours labelled under the 24-column grid, in display order so `body` never sorts dictionary keys (P4).
+    static let labeledHours = [0, 6, 12, 18]
+
+    /// Total height of the hour grid for `rows` day rows, clamped to `>= 0` so an initial or empty layout never
+    /// proposes an illegal negative frame height to SwiftUI.
+    static func gridHeight(rows: Int) -> CGFloat {
+        guard rows > 0 else { return 0 }
+        return Swift.max(CGFloat(rows) * (Theme.Heat.hourHeight + Theme.Heat.hourGap) - Theme.Heat.hourGap, 0)
+    }
+
+    /// Width of each of the 24 hourly columns for a measured container width.
+    static func cellWidth(room: CGFloat) -> CGFloat {
+        guard room.isFinite, room > 0 else { return 1 }
+        return Swift.max((room + Theme.Heat.hourGap) / 24 - Theme.Heat.hourGap, 1)
+    }
+
     var dates: [String] = []
     /// Each row's name (the day, the last "Today") and the hours named under the grid.
     var rowNames: [String] = []
@@ -567,7 +681,7 @@ nonisolated struct UsageHourLayout: Equatable, Sendable {
          locale: Locale = .autoupdatingCurrent) {
         dates = hours.reduce(into: [String]()) { if $0.last != $1.date { $0.append($1.date) } }
         rowNames = dates.map { $0 == dates.last ? today : TokenCalendarText.day($0, locale: locale) }
-        hourNames = Dictionary(uniqueKeysWithValues: [0, 6, 12, 18].map { ($0, TokenCalendarText.hour($0, locale: locale)) })
+        hourNames = Dictionary(uniqueKeysWithValues: Self.labeledHours.map { ($0, TokenCalendarText.hour($0, locale: locale)) })
         let rows = dates.count
         var sums = Array(repeating: Array(repeating: UsageTokens(), count: rows), count: 24)
         var seen = Array(repeating: Array(repeating: false, count: rows), count: 24)
@@ -596,7 +710,8 @@ struct UsageHourGrid: View {
 
     var body: some View {
         let rows = layout.dates.count
-        let width = max((room + Theme.Heat.hourGap) / 24 - Theme.Heat.hourGap, 1)
+        let width = UsageHourLayout.cellWidth(room: room)
+        let height = UsageHourLayout.gridHeight(rows: rows)
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             pickedLine
             HStack(alignment: .top, spacing: Theme.Space.s) {
@@ -614,15 +729,23 @@ struct UsageHourGrid: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     Color.clear
                         .frame(maxWidth: .infinity)
-                        .frame(height: CGFloat(rows) * (Theme.Heat.hourHeight + Theme.Heat.hourGap) - Theme.Heat.hourGap)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+                        .frame(height: height)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            UsageGridGeometry.quantizedWidth(proxy.size.width)
+                        } action: { newWidth in
+                            if UsageGridGeometry.shouldUpdateWidth(current: room, proposed: newWidth) {
+                                room = newWidth
+                            }
+                        }
                         .overlay(alignment: .leading) {
                             HeatGrid(levels: layout.levels, rows: rows, cell: CGSize(width: width, height: Theme.Heat.hourHeight),
                                      gap: Theme.Heat.hourGap, picked: picked) { picked = $0 }
                         }
                     ZStack(alignment: .topLeading) {
-                        ForEach(layout.hourNames.keys.sorted(), id: \.self) { h in
-                            Text(layout.hourNames[h] ?? "").fixedSize().offset(x: CGFloat(h) * (width + Theme.Heat.hourGap))
+                        ForEach(UsageHourLayout.labeledHours, id: \.self) { h in
+                            if let label = layout.hourNames[h] {
+                                Text(label).fixedSize().offset(x: CGFloat(h) * (width + Theme.Heat.hourGap))
+                            }
                         }
                     }
                     .font(Theme.Font.label)

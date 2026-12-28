@@ -1,6 +1,6 @@
 import { pendingModelNote } from '../core/QueuedModelChange';
-import type { UIPlacementFormFactor, UIPlacementRegion } from '../core/UIPlacementProjection';
-import { entryIn, projectUIPlacements } from '../core/UIPlacementProjection';
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { composerModelPinVisibility } from '../core/ConversationPlacements';
 import { catalogModelName, formatModelSourceDetail, modelDisplayName, modelRowDescription, explicitEffort } from '../core/ModelDisplay';
 import { ComposeListItemV2, ContentItemV2, LengthMetrics, OperateCheckV2, OperateIconV2, OperateItemV2, SymbolGlyphModifier } from '@kit.ArkUI';
 import type { ClientModel } from '../models/ClientModel';
@@ -149,13 +149,7 @@ export struct AssistantModelSheet {
   }
 
   private pinVisible(): boolean {
-    const read = this.model.publicPlacementRead;
-    if (!read) return true;
-    // Until this Hub binds the switch to Harmony, it lives only in the on-demand model sheet.
-    const id = 'core/composer.pin-conversation-model';
-    const region: UIPlacementRegion = { id: 'core/composer.actions', entries: [id], variants: [] };
-    const layout = projectUIPlacements(read.layout, read.recommendation, region, this.placementFormFactor);
-    return entryIn(layout, id)?.visibility !== 'hidden';
+    return composerModelPinVisibility(this.model.publicPlacementRead, this.placementFormFactor) !== 'hidden';
   }
 
   @Monitor('model.sessions', 'model.conversations', 'model.decision')

@@ -52,6 +52,7 @@ type app struct {
 	authEpoch            uint64
 	authCtx              context.Context
 	authCancel           context.CancelFunc
+	watchCancel          context.CancelFunc
 	metaSeqCounter       uint64
 	appliedMetaSeq       uint64
 	hub                  *ext.Hub
@@ -284,8 +285,17 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		scopeFP = accountScopeFingerprint(norm.BaseURL, nil, apiKey, policy)
 	}
 
+	nextClient := newHPCClient(norm.BaseURL, apiKey, a.customHTTP)
+	var watchCtx context.Context
+	var watchCancel context.CancelFunc
+	if norm.BaseURL != "" && apiKey != "" && ctx != nil {
+		watchCtx, watchCancel = context.WithCancel(ctx)
+	}
+
 	a.mu.Lock()
 	previousClient := a.client
+	prevWatchCancel := a.watchCancel
+	a.watchCancel = watchCancel
 	a.bumpAuthEpochLocked()
 	a.metaSeqCounter = 0
 	a.appliedMetaSeq = 0
@@ -293,7 +303,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.dataDir = dataDir
 	a.cfg = norm
 	a.triageRules = rules
-	a.client = newHPCClient(norm.BaseURL, apiKey, a.customHTTP)
+	a.client = nextClient
 	a.store = store
 	a.policy = policy
 	a.scopeFP = scopeFP
@@ -319,20 +329,27 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	a.pendingAnchorID = 0
 	a.historyAnchorID = 0
 	a.historyWaitStreak = 0
+	if watchCtx != nil {
+		a.watchWG.Add(1)
+	}
 	a.mu.Unlock()
+
+	if prevWatchCancel != nil {
+		prevWatchCancel()
+	}
 
 	// Close the previous client's pooled idle connections outside the lock so
 	// key/base-url rotation cannot reuse a stale credential on a keep-alive
 	// connection. In-flight requests are unaffected by CloseIdleConnections.
-	if previousClient != nil && previousClient.http != nil && previousClient != a.client {
+	if previousClient != nil && previousClient.http != nil && previousClient != nextClient {
 		previousClient.http.CloseIdleConnections()
 	}
 
-	if norm.BaseURL != "" && apiKey != "" && ctx != nil {
-		a.watchWG.Add(1)
+	if watchCtx != nil {
 		go func() {
 			defer a.watchWG.Done()
-			a.watchLoop(ctx)
+			defer watchCancel()
+			a.watchLoop(watchCtx)
 		}()
 	}
 	return nil, nil
@@ -345,6 +362,8 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 func (a *app) failInitCleanup(cause error) {
 	a.mu.Lock()
 	previousClient := a.client
+	prevWatchCancel := a.watchCancel
+	a.watchCancel = nil
 	a.bumpAuthEpochLocked()
 	a.metaSeqCounter = 0
 	a.appliedMetaSeq = 0
@@ -381,6 +400,10 @@ func (a *app) failInitCleanup(cause error) {
 	a.historyAnchorID = 0
 	a.historyWaitStreak = 0
 	a.mu.Unlock()
+
+	if prevWatchCancel != nil {
+		prevWatchCancel()
+	}
 
 	if previousClient != nil && previousClient.http != nil {
 		previousClient.http.CloseIdleConnections()
@@ -774,6 +797,9 @@ func (a *app) nowUTC() time.Time {
 }
 
 func (a *app) recordStatusErrorForEpoch(expectedEpoch uint64, err error, missingMailRead, missingIsolationPerm bool) {
+	if err != nil && errors.Is(err, context.Canceled) && !missingMailRead && !missingIsolationPerm {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.authEpoch != expectedEpoch {

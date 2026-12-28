@@ -8,6 +8,8 @@ import jaQuickStart from "../../i18n/locales/ja/settings-quickstart.json";
 import zhQuickStart from "../../i18n/locales/zh-Hans/settings-quickstart.json";
 import { setToken } from "../../lib/api";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { applyCompleteSessions, getState, reset as resetStore } from "../../lib/store";
+import { CategoryContent } from "./CategoryContent";
 import { QuickStartSetupSection } from "./QuickStartSetupSection";
 import type { CapabilityMatrix, OnboardingReply, OnboardPresetCatalog, OnboardPresetDiff } from "./quick-start-api";
 
@@ -65,7 +67,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  act(() => root.unmount()); host.remove(); resetManagerChoice(); setToken(""); localStorage.clear();
+  act(() => root.unmount()); host.remove(); resetManagerChoice(); setToken(""); localStorage.clear(); resetStore();
+  window.history.replaceState(null, "", "/");
   vi.restoreAllMocks(); vi.unstubAllGlobals(); await initI18n("zh-Hans");
 });
 
@@ -157,6 +160,7 @@ describe("QuickStartSetupSection", () => {
       calls.push({ path: p, body });
       if (p.endsWith("/assistant")) return json({ manager: "assistant-a" });
       if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/conditional-apply")) return json({ version: 1 });
       if (p.endsWith("/capability-matrix")) return json({}, 404);
       if (p.endsWith("/onboarding")) return json(onboardingReply("not_started", undefined, {}, false));
       if (p.endsWith("/onboard-presets/preview")) {
@@ -394,6 +398,7 @@ describe("QuickStartSetupSection", () => {
       const p = new URL(String(input), "http://localhost").pathname;
       if (p.endsWith("/assistant")) return Promise.resolve(json({ manager: "assistant-a" }));
       if (p.endsWith("/onboard-presets")) return Promise.resolve(json(CATALOG));
+      if (p.endsWith("/onboard-presets/conditional-apply")) return Promise.resolve(json({ version: 1 }));
       if (p.endsWith("/capability-matrix")) return Promise.resolve(json({}, 404));
       if (p.endsWith("/onboarding")) return Promise.resolve(json(onboardingReply("not_started")));
       if (p.endsWith("/onboard-presets/preview")) {
@@ -465,22 +470,46 @@ describe("QuickStartSetupSection", () => {
     expect(onboardingError!.textContent).not.toContain("invalid onboarding reply");
   });
 
+  it("strips the trailing HTTP status tail from a failed preset preview", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/assistant")) return json({ manager: "assistant-a" });
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/conditional-apply")) return json({ version: 1 });
+      if (p.endsWith("/capability-matrix")) return json({}, 404);
+      if (p.endsWith("/onboarding")) return json(onboardingReply("not_started", undefined, {}, false));
+      if (p.endsWith("/onboard-presets/preview")) return json({ user_message: "Preview could not be prepared." }, 500);
+      return json({}, 404);
+    }));
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="daily"]')!.click());
+    await flush();
+    const previewError = host.querySelector("[data-preview-error]");
+    expect(previewError).not.toBeNull();
+    expect(previewError!.textContent).toContain("Preview could not be prepared.");
+    expect(previewError!.textContent).not.toMatch(/HTTP\s*\d{3}/);
+  });
+
   it("shows a failed preset apply error exactly once when another preset was applied before", async () => {
     let applyCalls = 0;
     const changes: OnboardPresetDiff[] = [
       { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
     ];
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const p = new URL(String(input), "http://localhost").pathname;
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) as { preset?: string } : undefined;
+      const matched = CATALOG.presets.find((item) => item.id === body?.preset) ?? CATALOG.presets[3];
       if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/conditional-apply")) return json({ version: 1 });
       if (p.endsWith("/capability-matrix")) return json({}, 404);
       if (p.endsWith("/onboarding")) return json({}, 404);
       if (p.endsWith("/onboard-presets/preview")) {
-        return json({ preset: CATALOG.presets[3], changes });
+        return json({ preset: matched, changes });
       }
       if (p.endsWith("/onboard-presets/apply")) {
         applyCalls += 1;
-        if (applyCalls === 1) return json({ applied: true, preview: { preset: CATALOG.presets[3], changes } });
+        if (applyCalls === 1) return json({ applied: true, preview: { preset: matched, changes } });
         return json({ error: "write failed" }, 500);
       }
       return json({}, 404);
@@ -920,6 +949,7 @@ describe("QuickStartSetupSection", () => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       if (p.endsWith("/assistant")) return json({ manager: "assistant-a" });
       if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/conditional-apply")) return json({ version: 1 });
       if (p.endsWith("/capability-matrix")) return json(MATRIX_MIXED);
       if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "computer"));
       if (p.endsWith("/onboard-presets/preview")) {
@@ -1106,6 +1136,7 @@ describe("QuickStartSetupSection", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const p = new URL(String(input), "http://localhost").pathname;
       if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/conditional-apply")) return json({ version: 1 });
       if (p.endsWith("/capability-matrix")) return json(MATRIX_MIXED);
       if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "computer"));
       if (p.endsWith("/onboard-presets/preview")) return json({ preset: CATALOG.presets[3], changes });
@@ -1170,5 +1201,1418 @@ describe("QuickStartSetupSection", () => {
     expect(enQuickStart.preview_summary_undo_other).toContain("You can undo right after applying");
     expect(zhQuickStart.preview_summary_undo_other).toBe("将调整 {count} 项设置（{items}），应用后可立即撤销。");
     expect(jaQuickStart.preview_summary_undo_other).toBe("{count} 件の設定（{items}）を調整します。適用直後なら元に戻せます。");
+  });
+
+  it("shows Now -> After preview distinguishing changed, unchanged, and server-unsupported items", async () => {
+    const previewReply = {
+      preset: {
+        id: "read_only",
+        settings: [
+          { key: "assistant.readonly_mode", value: { kind: "text", text: "sandbox" } },
+          { key: "assistant.auto_supervision_mode", value: { kind: "text", text: "off" } },
+        ],
+      },
+      changes: [
+        { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+      ],
+      unsupported: [{ key: "assistant.future_flag" }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/preview")) return json(previewReply);
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+
+    // Clear "Now -> After applying" header + 3 distinct groups: will change, unchanged, unsupported
+    expect(host.querySelector("[data-preview-comparison-header]")?.textContent).toContain("Now");
+    expect(host.querySelector("[data-preview-comparison-header]")?.textContent).toContain("After");
+    const changeRows = host.querySelectorAll('[data-preview-group="changes"] [data-preview-diff]');
+    expect(changeRows).toHaveLength(1);
+    expect(changeRows[0]?.getAttribute("data-preview-diff")).toBe("assistant.readonly_mode");
+    expect(changeRows[0]?.textContent).toContain("Ask before editing");
+    expect(changeRows[0]?.textContent).toContain("Safe read-only");
+
+    const unchangedRows = host.querySelectorAll('[data-preview-group="unchanged"] [data-preview-unchanged]');
+    expect(unchangedRows).toHaveLength(1);
+    expect(unchangedRows[0]?.getAttribute("data-preview-unchanged")).toBe("assistant.auto_supervision_mode");
+    expect(unchangedRows[0]?.textContent).toContain("Progress updates");
+    expect(unchangedRows[0]?.textContent).toContain("Off");
+
+    // Both explicit server unsupported entry AND catalog setting omitted by server preview appear as unsupported.
+    const unsupportedRows = host.querySelectorAll('[data-preview-group="unsupported"] [data-preview-unsupported]');
+    const unsupportedKeys = [...unsupportedRows].map((el) => el.getAttribute("data-preview-unsupported"));
+    expect(unsupportedKeys).toContain("assistant.future_flag");
+    expect(unsupportedKeys).toContain("assistant.autopull_idle_directions");
+    expect(host.textContent).not.toContain("assistant.future_flag");
+  });
+
+  it("fences late preview responses on rapid preset switching and rejects wrong-scenario preview replies", async () => {
+    let resolveReadOnly!: (res: Response) => void;
+    let resolveDev!: (res: Response) => void;
+    let returnWrongScenario = false;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      if (p.endsWith("/onboard-presets")) return Promise.resolve(json(CATALOG));
+      if (p.endsWith("/onboard-presets/preview")) {
+        if (returnWrongScenario) {
+          return Promise.resolve(json({
+            preset: CATALOG.presets[0],
+            changes: [{ key: "assistant.auto_supervision_mode", before: { kind: "text", text: "all" }, after: { kind: "text", text: "outcomes" } }],
+          }));
+        }
+        if (body?.preset === "read_only") {
+          return new Promise<Response>((resolve) => { resolveReadOnly = resolve; });
+        }
+        if (body?.preset === "development") {
+          return new Promise<Response>((resolve) => { resolveDev = resolve; });
+        }
+      }
+      return Promise.resolve(json({}, 404));
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+
+    // Rapid switch: read_only -> development; development resolves first, then stale read_only resolves late.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="development"]')!.click());
+    await flush(2);
+    await act(async () => resolveDev(json({
+      preset: CATALOG.presets[1],
+      changes: [{ key: "assistant.task_workspace_preference", before: { kind: "text", text: "prefer-existing" }, after: { kind: "text", text: "prefer-new" } }],
+    })));
+    await flush();
+    expect(host.querySelector('[data-preset-preview="development"]')).not.toBeNull();
+    expect(host.querySelector('[data-preview-diff="assistant.task_workspace_preference"]')).not.toBeNull();
+
+    // Late read_only reply must be fenced and never replace development preview.
+    await act(async () => resolveReadOnly(json({
+      preset: CATALOG.presets[3],
+      changes: [{ key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } }],
+    })));
+    await flush();
+    expect(host.querySelector('[data-preset-preview="development"]')).not.toBeNull();
+    expect(host.querySelector('[data-preview-diff="assistant.readonly_mode"]')).toBeNull();
+    expect(host.querySelector('[data-preview-diff="assistant.task_workspace_preference"]')).not.toBeNull();
+
+    // Wrong-scenario response from server is rejected cleanly without rendering wrong diffs or apply button.
+    returnWrongScenario = true;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector("[data-preview-error]")?.textContent).toContain("unexpected response");
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+    expect(host.querySelector('[data-preview-diff]')).toBeNull();
+  });
+
+  it("blocks same-tick double submits for preset apply, onboarding settle, and explicit readiness probe", async () => {
+    let applyCount = 0;
+    let completeCount = 0;
+    let probeCount = 0;
+    const applySignals: (AbortSignal | null | undefined)[] = [];
+    const completeSignals: (AbortSignal | null | undefined)[] = [];
+    const probeSignals: (AbortSignal | null | undefined)[] = [];
+    let finishApply!: (res: Response) => void;
+    let finishComplete!: (res: Response) => void;
+    let finishProbe!: (res: Response) => void;
+    const changes: OnboardPresetDiff[] = [
+      { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+    ];
+    const readinessBase = {
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "unknown", action: { id: "test_assistant" } }],
+    };
+
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      const p = url.pathname;
+      if (p.endsWith("/onboard-presets")) return Promise.resolve(json(CATALOG));
+      if (p.endsWith("/onboard-presets/conditional-apply")) return Promise.resolve(json({ version: 1 }));
+      if (p.endsWith("/onboard-presets/preview")) return Promise.resolve(json({ preset: CATALOG.presets[3], changes }));
+      if (p.endsWith("/onboard-presets/apply")) {
+        applyCount += 1;
+        applySignals.push(init?.signal);
+        return new Promise<Response>((resolve) => { finishApply = resolve; });
+      }
+      if (p.endsWith("/onboarding")) return Promise.resolve(json(onboardingReply("in_progress", "computer")));
+      if (p.endsWith("/onboarding/complete")) {
+        completeCount += 1;
+        completeSignals.push(init?.signal);
+        return new Promise<Response>((resolve) => { finishComplete = resolve; });
+      }
+      if (p.endsWith("/assistant/readiness")) {
+        if (url.searchParams.get("probe") === "1") {
+          probeCount += 1;
+          probeSignals.push(init?.signal);
+          return new Promise<Response>((resolve) => { finishProbe = resolve; });
+        }
+        return Promise.resolve(json(readinessBase));
+      }
+      return Promise.resolve(json({}, 404));
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+
+    // Same-tick double click on Apply, Onboarding Complete, and Readiness Probe.
+    const applyBtn = host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!;
+    const completeBtn = host.querySelector<HTMLButtonElement>('[data-testid="onboarding-complete-computer"]')!;
+    const probeBtn = host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!;
+    await act(async () => {
+      applyBtn.click();
+      applyBtn.click();
+      completeBtn.click();
+      completeBtn.click();
+      probeBtn.click();
+      probeBtn.click();
+    });
+    await flush(2);
+
+    expect(applyCount).toBe(1);
+    expect(applySignals[0]?.aborted).toBe(false);
+    expect(completeCount).toBe(1);
+    expect(completeSignals[0]?.aborted).toBe(false);
+    expect(probeCount).toBe(1);
+    expect(probeSignals[0]?.aborted).toBe(false);
+    expect(host.querySelector('[data-selfcheck-status="checking"]')).not.toBeNull();
+
+    await act(async () => {
+      finishApply(json({ applied: true, preview: { preset: CATALOG.presets[3], changes } }));
+      finishComplete(json(onboardingReply("in_progress", "claude", { computer: "completed" })));
+      finishProbe(json({
+        ...readinessBase,
+        steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "ok" }],
+        probe: { ok: true, answer: "ok" },
+      }));
+    });
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+  });
+
+  it("enforces read-only preview permission and refuses blind writes when hub lacks safe apply or conflicts", async () => {
+    const writes: { method: string; path: string }[] = [];
+    let applyStatus = 404;
+    let previewExtra: Record<string, unknown> = {};
+    const changes: OnboardPresetDiff[] = [
+      { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method !== "GET") writes.push({ method, path: p });
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/conditional-apply")) return json({ version: 1 });
+      if (p.endsWith("/onboard-presets/preview")) return json({ preset: CATALOG.presets[3], changes, ...previewExtra });
+      if (p.endsWith("/onboard-presets/apply")) return json({ error: applyStatus === 409 ? "conflict" : "unsupported" }, applyStatus);
+      return json({}, 404);
+    }));
+
+    // 1. Read-only temporary session can preview, cannot apply.
+    Object.assign(getState(), { readOnlySession: true });
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preview-diff="assistant.readonly_mode"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+    expect(host.querySelector('[data-preset-apply-readonly="true"]')).not.toBeNull();
+    expect(writes.filter((w) => w.path.endsWith("/apply") || w.path.endsWith("/assistant"))).toHaveLength(0);
+
+    // 2. Hub reporting conditional_apply: false keeps preview only without apply/undo buttons.
+    act(() => root.unmount());
+    root = createRoot(host);
+    resetStore();
+    previewExtra = { conditional_apply: false };
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preset-apply-unsupported="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+
+    // 3. Apply returning 404 transitions to unsupported notice and never falls back to PUT /assistant.
+    act(() => root.unmount());
+    root = createRoot(host);
+    previewExtra = {};
+    applyStatus = 404;
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preset-apply-unsupported="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+    expect(writes.some((w) => w.method === "PUT" && w.path.endsWith("/assistant"))).toBe(false);
+
+    // 4. Apply returning 409 conflict surfaces conflict honestly without blind retry.
+    act(() => root.unmount());
+    root = createRoot(host);
+    applyStatus = 409;
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
+    await flush();
+    expect(host.querySelector("[data-preset-apply-error]")?.textContent).toContain("changed");
+    expect(host.querySelector("[data-preset-applied]")).toBeNull();
+  });
+
+  it("handles explicit readiness probe honestly: no auto-probe, offline real-state override, unsupported, no-result, and skipped != passed", async () => {
+    const requests: string[] = [];
+    let readinessResponse: () => Response = () => json({
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "unknown", action: { id: "test_assistant" } }],
+    });
+    const matrixAllOk: CapabilityMatrix = {
+      version: 1, state: "ok",
+      capabilities: [
+        { id: "model", state: "ok" },
+        { id: "launcher", state: "ok" },
+        { id: "hub", state: "ok" },
+        { id: "push", state: "ok" },
+        { id: "channel", state: "ok" },
+      ],
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      requests.push(url.pathname + url.search);
+      if (url.pathname.endsWith("/capability-matrix")) return json(matrixAllOk);
+      if (url.pathname.endsWith("/onboarding")) {
+        return json(onboardingReply("complete", undefined, {
+          computer: "completed", claude: "skipped", model: "completed", first_message: "skipped",
+        }));
+      }
+      if (url.pathname.endsWith("/assistant/readiness")) return readinessResponse();
+      return json({}, 404);
+    }));
+
+    Object.assign(getState(), { conn: "online", link: { lastOnline: 0, nextTry: 0, restarting: false, networkUp: true } });
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+
+    // Initial load & Refresh NEVER call ?probe=1.
+    expect(requests.some((r) => r.includes("probe=1"))).toBe(false);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    expect(requests.some((r) => r.includes("probe=1"))).toBe(false);
+
+    // Skipped onboarding steps are never marked green-complete or self-check passed.
+    expect(host.querySelector('[data-onboarding-has-skipped="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-onboarding-status="complete"]')?.className).not.toContain("green");
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+    // Honest everyday disclosure: minimal test request/usage (never technical "token"), not real chat, not notifications/channels.
+    const selfCheck = host.querySelector("[data-quickstart-selfcheck]")!;
+    expect(selfCheck.textContent).toMatch(/test request|usage/i);
+    expect(selfCheck.textContent).not.toMatch(/\btoken\b/i);
+    expect(selfCheck.textContent).toMatch(/not.*chat|real chat/i);
+    expect(selfCheck.textContent).toMatch(/notification|channel/i);
+
+    // 200 OK without probe field -> no_result (NEVER passed).
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(requests.filter((r) => r.includes("probe=1"))).toHaveLength(1);
+    expect(host.querySelector('[data-selfcheck-status="no_result"]')).not.toBeNull();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+
+    // 200 OK with probe.ok === false -> failed (NEVER passed).
+    readinessResponse = () => json({
+      version: 1, mode: "setup", ready: false, next: "model", machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "problem", code: "auth_failed", title: "Key failed", action: { id: "edit_provider" } }],
+      probe: { ok: false, error: "Invalid API key" },
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="failed"]')).not.toBeNull();
+    expect(host.querySelector("[data-quickstart-selfcheck]")?.textContent).toContain("Invalid API key");
+
+    // 200 OK with probe.ok === true -> passed (with honest scope note).
+    readinessResponse = () => json({
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "ok" }],
+      probe: { ok: true, answer: "ready", millis: 320 },
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+
+    // Going offline (real browser/store state) IMMEDIATELY revokes passed & overrides cached matrix hub row to offline!
+    await act(async () => { window.dispatchEvent(new Event("offline")); });
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="offline"]')).not.toBeNull();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')?.disabled).toBe(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-matrix-overall="ok"]')).toBeNull();
+    expect(host.querySelector('[data-capability-row="hub"]')?.getAttribute("data-capability-state")).toBe("degraded");
+
+    // Restore online and verify 404 readiness -> unsupported (NEVER passed).
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    readinessResponse = () => json({ error: "not found" }, 404);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="unsupported"]')).not.toBeNull();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+  });
+
+  it("routes all four blocker categories to exact existing repair targets and never guesses unknown action destinations", async () => {
+    const onIntegrations = vi.fn();
+    const onNavigate = vi.fn();
+    const requestPermission = vi.fn();
+    vi.stubGlobal("Notification", { permission: "default", requestPermission });
+    const matrixWithUnknown = {
+      version: 1,
+      state: "blocked",
+      capabilities: [
+        { id: "model", state: "blocked", code: "no_model", next: "configure_model" },
+        { id: "launcher", state: "blocked", code: "no_launcher", next: "install_launcher" },
+        { id: "hub", state: "degraded", code: "hub_offline", next: "reconnect_hub" },
+        { id: "push", state: "degraded", code: "push_disabled", next: "enable_push" },
+        { id: "channel", state: "degraded", code: "no_channel", next: "future_unknown_action" },
+      ],
+    };
+    const readinessBlocked = {
+      version: 1,
+      mode: "setup",
+      ready: false,
+      next: "claude",
+      machine: { id: "m1", name: "Work Mac" },
+      launcher: "claude",
+      steps: [
+        { id: "computer", state: "ok" },
+        { id: "claude", state: "problem", code: "claude_missing", title: "Claude Code missing", action: { id: "install_claude" } },
+        { id: "model", state: "problem", code: "model_route", title: "Model unavailable", action: { id: "main_chat_model" } },
+        { id: "custom_step", state: "problem", title: "Future step", action: { id: "magic_future_repair" } },
+      ],
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/capability-matrix")) return json(matrixWithUnknown);
+      if (p.endsWith("/assistant/readiness")) return json(readinessBlocked);
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(
+      <QuickStartSetupSection manager="assistant-a" linkedManager="assistant-b" onIntegrations={onIntegrations} onNavigate={onNavigate} />,
+    ));
+    await flush();
+
+    // 1. Model blocker from matrix -> Settings › Models › Connections.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-model"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("models", { view: "connections", anchor: "settings-providers" });
+
+    // 2. Main chat model blocker from readiness -> Settings › Models › By use.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-model"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("models", { view: "uses", anchor: "settings-model-config" });
+
+    // 3. Hub blocker -> Settings › Hub (connection recovery / server settings).
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-hub"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("hub");
+
+    // 4. Push notifications blocker -> Settings › Notifications (never requests browser permission or sends test push).
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-push"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("notifications", { anchor: "system" });
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    // 5. Computer/helper blocker from readiness (install_claude) -> opens existing HelpDialog guidance in place.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-claude"]')!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(document.body.textContent).toContain("curl -fsSL https://claude.ai/install.sh | bash");
+
+    // 6. Unknown action in BOTH capability matrix and readiness NEVER guesses onIntegrations or navigates.
+    expect(host.querySelector('[data-testid="capability-action-channel"]')).toBeNull();
+    expect(host.querySelector('[data-capability-row="channel"] [data-unknown-action="future_unknown_action"]')).not.toBeNull();
+    expect(host.querySelector('[data-readiness-blocker="custom_step"] [data-unknown-action="magic_future_repair"]')).not.toBeNull();
+    expect(onIntegrations).not.toHaveBeenCalled();
+  });
+
+  it("aborts and fences in-flight preset preview and readiness probe when switching assistants", async () => {
+    let previewASignal: AbortSignal | undefined;
+    let probeASignal: AbortSignal | undefined;
+    let resolvePreviewA!: (res: Response) => void;
+    let resolveProbeA!: (res: Response) => void;
+    const readinessOk = (machineName: string) => ({
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: machineName }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "unknown", action: { id: "test_assistant" } }],
+    });
+
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      const p = url.pathname;
+      const mgr = headerOf(init, MANAGER_HEADER) ?? "assistant-a";
+      if (p.endsWith("/onboard-presets")) return Promise.resolve(json(CATALOG));
+      if (p.endsWith("/onboard-presets/preview")) {
+        if (mgr === "assistant-a") {
+          previewASignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => { resolvePreviewA = resolve; });
+        }
+        return Promise.resolve(json({ preset: CATALOG.presets[0], changes: [] }));
+      }
+      if (p.endsWith("/assistant/readiness")) {
+        if (url.searchParams.get("probe") === "1" && mgr === "assistant-a") {
+          probeASignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => { resolveProbeA = resolve; });
+        }
+        return Promise.resolve(json(readinessOk(mgr === "assistant-a" ? "Mac A" : "Mac B")));
+      }
+      return Promise.resolve(json({}, 404));
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush(2);
+    expect(previewASignal?.aborted).toBe(false);
+    expect(probeASignal?.aborted).toBe(false);
+
+    // Switch to assistant-b: both assistant-a requests abort and clear immediately.
+    await act(async () => { chooseManager("assistant-b"); });
+    await flush();
+    expect(previewASignal?.aborted).toBe(true);
+    expect(probeASignal?.aborted).toBe(true);
+    expect(host.querySelector("[data-preset-preview]")).toBeNull();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+
+    // ABA switch back to assistant-a: late gen-1 preview and probe responses must never land.
+    await act(async () => { chooseManager("assistant-a"); });
+    await flush();
+    await act(async () => {
+      resolvePreviewA(json({
+        preset: CATALOG.presets[3],
+        changes: [{ key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } }],
+      }));
+      resolveProbeA(json({ ...readinessOk("Mac A"), probe: { ok: true, answer: "stale-ok" } }));
+    });
+    await flush();
+    expect(host.querySelector("[data-preset-preview]")).toBeNull();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+  });
+
+  it("wires CategoryContent -> AssistantPage -> QuickStartSetupSection so models/integrations keep linkedManager while hub/notifications omit it", async () => {
+    const onNavigate = vi.fn();
+    const matrixBlocked: CapabilityMatrix = {
+      version: 1, state: "blocked",
+      capabilities: [
+        { id: "model", state: "blocked", code: "no_model", next: "configure_model" },
+        { id: "launcher", state: "ok" },
+        { id: "hub", state: "degraded", code: "hub_offline", next: "reconnect_hub" },
+        { id: "push", state: "degraded", code: "push_disabled", next: "enable_push" },
+        { id: "channel", state: "degraded", code: "no_channel", next: "connect_channel" },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/assistant")) return json({ manager: "assistant-b", machine_id: "m1", cwd: "/work" });
+      if (p.endsWith("/capability-matrix")) return json(matrixBlocked);
+      if (p.endsWith("/managers")) return json({ managers: [{ id: "assistant-a", name: "A" }, { id: "assistant-b", name: "B" }] });
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(
+      <CategoryContent
+        category="assistant"
+        sub={null}
+        isRecoverySubpage={false}
+        modelsPage="connections"
+        agentSection={null}
+        manager="assistant-b"
+        linkedManager="assistant-b"
+        search=""
+        phone={false}
+        integration={undefined}
+        integrationsSplit={false}
+        parentView={undefined}
+        onNavigate={onNavigate}
+        onOpenIntegration={() => {}}
+        onGoBack={() => {}}
+        onPageWide={() => {}}
+        onOpenSettingsUrl={() => {}}
+      />,
+    ));
+    await act(async () => vi.dynamicImportSettled());
+    await flush(12);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-model"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("models", { view: "connections", anchor: "settings-providers", manager: "assistant-b" });
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-channel"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("integrations", { manager: "assistant-b" });
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-hub"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("hub", undefined);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-push"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("notifications", { anchor: "system" });
+  });
+
+  it("routes install_launcher (with and without readiness blocker), launcher-scoped connect_model, model_route remap, connect_channel, and standalone URL fallback", async () => {
+    const onIntegrations = vi.fn();
+    let readinessReply: Record<string, unknown> | null = null;
+    const matrixBlocked: CapabilityMatrix = {
+      version: 1, state: "blocked",
+      capabilities: [
+        { id: "model", state: "blocked", code: "no_model", next: "configure_model" },
+        { id: "launcher", state: "blocked", code: "no_launcher", next: "install_launcher" },
+        { id: "hub", state: "degraded", code: "hub_offline", next: "reconnect_hub" },
+        { id: "push", state: "degraded", code: "push_disabled", next: "enable_push" },
+        { id: "channel", state: "degraded", code: "no_channel", next: "connect_channel" },
+      ],
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/capability-matrix")) return json(matrixBlocked);
+      if (p.endsWith("/assistant/readiness")) return readinessReply ? json(readinessReply) : json({ error: "not found" }, 404);
+      return json({}, 404);
+    }));
+
+    // 1. Standalone (no onNavigate): install_launcher without computer/claude readiness blocker opens /machines;
+    //    hub & notifications URLs omit manager, while models preserves linkedManager; channel calls onIntegrations.
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" linkedManager="assistant-b" onIntegrations={onIntegrations} />));
+    await flush();
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-launcher"]')!.click());
+    expect(window.location.pathname).toBe("/machines");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-hub"]')!.click());
+    expect(window.location.pathname + window.location.search).toBe("/settings?tab=hub");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-push"]')!.click());
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=notifications#system");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-model"]')!.click());
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=models&view=connections&manager=assistant-b#settings-providers");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-channel"]')!.click());
+    expect(onIntegrations).toHaveBeenCalledTimes(1);
+
+    // 2. With readiness blockers: connect_model with launcher opens launcher-scoped providers,
+    //    connect_model with code=model_route remaps to uses#settings-model-config,
+    //    and install_launcher with login_claude readiness blocker opens HelpDialog guidance.
+    const onNavigate = vi.fn();
+    readinessReply = {
+      version: 1, mode: "setup", ready: false, next: "claude",
+      machine: { id: "m1", name: "Dev Mac" }, launcher: "codex",
+      steps: [
+        { id: "computer", state: "ok" },
+        { id: "claude", state: "problem", code: "claude_login", title: "Sign in to Claude", action: { id: "login_claude" } },
+        { id: "provider_key", state: "problem", code: "missing_key", title: "Missing key", launcher: "codex", action: { id: "connect_model" } },
+        { id: "model_pick", state: "problem", code: "model_route", title: "Model route broken", action: { id: "connect_model" } },
+      ],
+    };
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(
+      <QuickStartSetupSection manager="assistant-a" linkedManager="assistant-b" onIntegrations={onIntegrations} onNavigate={onNavigate} />,
+    ));
+    await flush();
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-provider_key"]')!.click());
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=models&launcher=codex&manager=assistant-b#settings-providers");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-model_pick"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("models", { view: "uses", anchor: "settings-model-config" });
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="capability-action-launcher"]')!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(document.body.textContent).toContain("claude");
+  });
+
+  it("handles preview 404/503, undo_supported=false, expected_revision on apply & undo, 409 inline refresh, transient 503 apply, and undo while previewing", async () => {
+    const applyPayloads: Record<string, unknown>[] = [];
+    let previewStatus = 404;
+    let previewBody: Record<string, unknown> = {};
+    let applyMode: "ok" | "conflict" | "unavailable" | "undo_fail" = "ok";
+    let pendingPreviewResolve: ((r: Response) => void) | null = null;
+    const changes: OnboardPresetDiff[] = [
+      { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+    ];
+
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      if (p.endsWith("/onboard-presets")) return Promise.resolve(json(CATALOG));
+      if (p.endsWith("/onboard-presets/conditional-apply")) return Promise.resolve(json({ version: 1 }));
+      if (p.endsWith("/onboard-presets/preview")) {
+        if (pendingPreviewResolve === null && body?.preset === "daily") {
+          return new Promise<Response>((resolve) => { pendingPreviewResolve = resolve; });
+        }
+        if (previewStatus !== 200) return Promise.resolve(json({ error: "unsupported" }, previewStatus));
+        return Promise.resolve(json({ preset: CATALOG.presets[3], changes, ...previewBody }));
+      }
+      if (p.endsWith("/onboard-presets/apply")) {
+        applyPayloads.push(body);
+        if (applyMode === "conflict") return Promise.resolve(json({ error: "conflict" }, 409));
+        if (applyMode === "unavailable") return Promise.resolve(json({ error: "busy" }, 503));
+        if (applyMode === "undo_fail") return Promise.resolve(json({ error: "undo failed" }, 500));
+        return Promise.resolve(json({
+          applied: true,
+          preview: {
+            preset: CATALOG.presets[3],
+            changes,
+            revision: body?.changes ? "rev-3" : "rev-2",
+            ...(previewBody.undo_supported === false ? { undo_supported: false } : {}),
+          },
+        }));
+      }
+      return Promise.resolve(json({}, 404));
+    }));
+
+    // 1. Preview 404 renders honest unsupported notice without retry error or apply button.
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preview-unsupported-route="true"]')).not.toBeNull();
+    expect(host.querySelector("[data-preview-error]")).toBeNull();
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+
+    // 2. Preview undo_supported=false hides undo promise AND applied undo button.
+    previewStatus = 200;
+    previewBody = { undo_supported: false, revision: "rev-0" };
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector("[data-preset-preview-summary]")?.getAttribute("data-preview-undoable")).toBe("false");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preset-applied="read_only"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="preset-undo"]')).toBeNull();
+
+    // 3. Apply 503 is transient (stays retryable), 409 shows inline Refresh preview button, then apply & undo forward expected_revision.
+    previewBody = { revision: "rev-1" };
+    applyMode = "unavailable";
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preset-apply-unsupported="true"]')).toBeNull();
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).not.toBeNull();
+
+    applyMode = "conflict";
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-testid="preset-refresh-preview"]')).not.toBeNull();
+    previewBody = { revision: "rev-1b" };
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-refresh-preview"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-testid="preset-refresh-preview"]')).toBeNull();
+
+    applyMode = "ok";
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
+    await flush();
+    expect(applyPayloads.at(-1)?.expected_revision).toBe("rev-1b");
+    expect(host.querySelector('[data-testid="preset-undo"]')).not.toBeNull();
+
+    // 4. Start previewing another preset (stays pending), then click Undo while it fails: clears preview/spinner & shows Undo error.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="daily"]')!.click());
+    await flush(2);
+    expect(host.querySelector('[data-preset-preview="daily"]')).not.toBeNull();
+    applyMode = "undo_fail";
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-undo"]')!.click());
+    await flush();
+    expect(applyPayloads.at(-1)?.expected_revision).toBe("rev-2");
+    expect(host.querySelector("[data-preset-preview]")).toBeNull();
+    expect(host.querySelector("[data-preset-apply-error]")?.textContent).toContain("undo failed");
+  });
+
+  it("handles WS-down offline state, never resurrects pre-outage passed probe, fences Refresh vs probe and post-probe matrix, and enforces read-only/offline onboarding", async () => {
+    const onNavigate = vi.fn();
+    let probeResolve!: (r: Response) => void;
+    let probeSignal: AbortSignal | undefined;
+    let matrixResolves: ((r: Response) => void)[] = [];
+    let holdMatrix = false;
+    let readinessStatus = 200;
+    let probeStatus = 200;
+    let onboardingWriteCount = 0;
+    const readinessOk = {
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "unknown", action: { id: "test_assistant" } }],
+    };
+    const matrixOk: CapabilityMatrix = {
+      version: 1, state: "ok",
+      capabilities: [
+        { id: "model", state: "ok" }, { id: "launcher", state: "ok" },
+        { id: "hub", state: "ok" }, { id: "push", state: "ok" }, { id: "channel", state: "ok" },
+      ],
+    };
+
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      const p = url.pathname;
+      if (p.endsWith("/capability-matrix")) {
+        if (holdMatrix) return new Promise<Response>((resolve) => { matrixResolves.push(resolve); });
+        return Promise.resolve(json(matrixOk));
+      }
+      if (p.endsWith("/onboarding")) {
+        return Promise.resolve(json(onboardingReply("in_progress", "model", { computer: "completed", claude: "skipped" })));
+      }
+      if (p.endsWith("/onboarding/complete") || p.endsWith("/onboarding/skip")) {
+        onboardingWriteCount += 1;
+        return Promise.resolve(json(onboardingReply("in_progress", "first_message", { computer: "completed", claude: "skipped", model: "completed" })));
+      }
+      if (p.endsWith("/assistant/readiness")) {
+        if (url.searchParams.get("probe") === "1") {
+          if (probeStatus !== 200) return Promise.resolve(json({ error: "probe boom" }, probeStatus));
+          probeSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => { probeResolve = resolve; });
+        }
+        if (readinessStatus !== 200) return Promise.resolve(json({ error: "read fail" }, readinessStatus));
+        return Promise.resolve(json(readinessOk));
+      }
+      return Promise.resolve(json({}, 404));
+    }));
+
+    Object.assign(getState(), { conn: "online", link: { lastOnline: 0, nextTry: 0, restarting: false, networkUp: true } });
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} onNavigate={onNavigate} />));
+    await flush();
+
+    // Skipped in-progress step does NOT count toward "done" (1 of 4 done, not 2 of 4).
+    expect(host.querySelector('[data-onboarding-status="in_progress"]')?.textContent).toBe("1 of 4 done");
+
+    // Start explicit probe; trigger Refresh mid-probe -> Refresh must NOT overwrite the live probe result.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush(2);
+    expect(host.querySelector('[data-selfcheck-status="checking"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    // Hold only the post-probe silent matrix refresh, then resolve the probe.
+    holdMatrix = true;
+    await act(async () => probeResolve(json({
+      ...readinessOk,
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "ok" }],
+      probe: { ok: true, answer: "ok" },
+    })));
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+    expect(matrixResolves).toHaveLength(1);
+
+    // Stale post-probe matrix response must be fenced if Refresh ran after it started.
+    holdMatrix = false;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    for (const resolveOld of matrixResolves) {
+      await act(async () => resolveOld(json(MATRIX_MIXED)));
+    }
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-matrix-overall="ok"]')).not.toBeNull();
+
+    // WS offline (conn === "offline" even while networkUp === true) invalidates passed, disables onboarding actions,
+    // overrides cached matrix hub row to degraded, and selfcheck-open-hub routes to hub.
+    const noopRemoval = JSON.stringify(["__noop", "__noop"]);
+    await act(async () => { applyCompleteSessions([], [noopRemoval], { conn: "offline" }); });
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="offline"]')).not.toBeNull();
+    expect(host.querySelector('[data-capability-row="hub"]')?.getAttribute("data-capability-state")).toBe("degraded");
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="onboarding-complete-model"]')?.disabled).toBe(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="selfcheck-open-hub"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("hub");
+    expect(onboardingWriteCount).toBe(0);
+
+    // Coming back online NEVER resurrects the pre-outage green passed pill.
+    await act(async () => { applyCompleteSessions([], [noopRemoval], { conn: "online" }); });
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+    expect(host.querySelector('[data-selfcheck-status="idle"]')).not.toBeNull();
+
+    // Mid-probe disconnect aborts the in-flight probe cleanly and unlocks subsequent probes after reconnect.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush(2);
+    expect(probeSignal?.aborted).toBe(false);
+    await act(async () => { window.dispatchEvent(new Event("offline")); });
+    await flush();
+    expect(probeSignal?.aborted).toBe(true);
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await flush();
+
+    // Explicit probe HTTP 500 -> failed; passive readiness HTTP 500 -> error RetryRow.
+    probeStatus = 500;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="failed"]')).not.toBeNull();
+    readinessStatus = 500;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    expect(host.querySelector("[data-selfcheck-read-error]")).not.toBeNull();
+
+    // Read-only session hides onboarding mutation buttons and test_assistant blocker action.
+    act(() => root.unmount());
+    root = createRoot(host);
+    readinessStatus = 200;
+    Object.assign(getState(), { readOnlySession: true, conn: "online", link: { lastOnline: 0, nextTry: 0, restarting: false, networkUp: true } });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "model", { computer: "completed" }));
+      if (p.endsWith("/assistant/readiness")) {
+        return json({
+          version: 1, mode: "setup", ready: false, next: "model", machine: { id: "m1", name: "Mac" }, launcher: "claude",
+          steps: [{ id: "model", state: "todo", title: "Test model", action: { id: "test_assistant" } }],
+        });
+      }
+      return json({}, 404);
+    }));
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    expect(host.querySelector('[data-testid="onboarding-complete-model"]')).toBeNull();
+    expect(host.querySelector('[data-testid="onboarding-skip-model"]')).toBeNull();
+    expect(host.querySelector('[data-testid="quickstart-run-probe"]')).toBeNull();
+    expect(host.querySelector('[data-testid="readiness-action-model"]')).toBeNull();
+  });
+
+  it.each([
+    { lang: "en", copy: enQuickStart, jargon: /\bhub\b|coding tool|capability readiness|\btoken\b/i },
+    { lang: "zh-Hans", copy: zhQuickStart, jargon: new RegExp("\\u4e2d\\u67a2|\\u80fd\\u529b\\u5c31\\u7eea|\\u63a2\\u6d4b|\\u963b\\u585e\\u9879|\\btoken\\b", "i") },
+    { lang: "ja", copy: jaQuickStart, jargon: new RegExp("\\u30cf\\u30d6|\\u6a5f\\u80fd\\u306e\\u6e96\\u5099\\u72b6\\u6cc1|\\bPC\\b|\\u5dee\\u5206|\\u30c8\\u30fc\\u30af\\u30f3|\\btoken\\b", "i") },
+  ])("renders self-check and Now -> After preview cleanly with everyday wording and no uninterpolated placeholders in $lang", async ({ lang, copy, jargon }) => {
+    await initI18n(lang);
+    const previewReply = {
+      preset: {
+        id: "read_only",
+        settings: [
+          { key: "assistant.readonly_mode", value: { kind: "text", text: "sandbox" } },
+          { key: "assistant.auto_supervision_mode", value: { kind: "text", text: "off" } },
+        ],
+      },
+      changes: [{ key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } }],
+      unsupported: [{ key: "assistant.future_flag" }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/preview")) return json(previewReply);
+      if (p.endsWith("/assistant/readiness")) {
+        return json({
+          version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+          steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "ok" }],
+          probe: { ok: true, answer: "ok" },
+        });
+      }
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+
+    expect(host.textContent).toContain(copy.selfcheck_title);
+    expect(host.textContent).toContain(copy.selfcheck_status_passed);
+    expect(host.textContent).toContain(copy.preview_now_after);
+    expect(host.textContent).toContain(copy.preview_group_changes);
+    expect(host.textContent).toContain(copy.preview_group_unchanged);
+    expect(host.textContent).toContain(copy.preview_group_unsupported);
+    expect(host.textContent).not.toContain("{");
+    expect(host.textContent).not.toContain("}");
+    expect(host.textContent).not.toMatch(jargon);
+  });
+
+  it("refuses blind legacy /apply when conditional-apply capability is absent, offers manual settings jumps, and never labels unsupported zero-diff as already matched", async () => {
+    const onNavigate = vi.fn();
+    let applyCalls = 0;
+    let condResponse: () => Response = () => json({ error: "not found" }, 404);
+    let previewPayload: Record<string, unknown> = {
+      preset: {
+        id: "read_only",
+        settings: [
+          { key: "assistant.readonly_mode", value: { kind: "text", text: "sandbox" } },
+          { key: "assistant.auto_supervision_mode", value: { kind: "text", text: "off" } },
+        ],
+      },
+      changes: [
+        { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+        { key: "assistant.auto_supervision_mode", before: { kind: "text", text: "all" }, after: { kind: "text", text: "off" } },
+      ],
+      unsupported: [{ key: "assistant.future_flag" }],
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/onboard-presets/conditional-apply")) return condResponse();
+      if (p.endsWith("/onboard-presets/preview")) return json(previewPayload);
+      if (p.endsWith("/onboard-presets/apply")) {
+        applyCalls += 1;
+        return json({ applied: true, preview: previewPayload });
+      }
+      return json({}, 404);
+    }));
+
+    // 1. Current-main hub (404 on /conditional-apply): preview works, Apply/Undo hidden, manual jump links work, 0 /apply calls.
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} onNavigate={onNavigate} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preview-diff="assistant.readonly_mode"]')).not.toBeNull();
+    expect(host.querySelector('[data-preset-preview-summary]')?.getAttribute("data-preview-undoable")).toBe("false");
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+    expect(host.querySelector('[data-preset-apply-unsupported="true"]')).not.toBeNull();
+    expect(applyCalls).toBe(0);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-manual-safety"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("safety", { anchor: "assistant-write-boundary" });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-manual-automation"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("automation", { anchor: "dispatch-tasks" });
+
+    // 2. Non-v1 /conditional-apply ({ version: 2 }) still fails closed (no Apply).
+    act(() => root.unmount());
+    root = createRoot(host);
+    condResponse = () => json({ version: 2 });
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+    expect(host.querySelector('[data-preset-apply-unsupported="true"]')).not.toBeNull();
+
+    // 3. Zero writable changes + unsupported items MUST NOT show green "Already matches" pill or claim every setting matches.
+    previewPayload = {
+      preset: {
+        id: "read_only",
+        settings: [{ key: "assistant.readonly_mode", value: { kind: "text", text: "sandbox" } }],
+      },
+      changes: [],
+      unsupported: [{ key: "assistant.future_flag" }],
+    };
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    const countPill = host.querySelector('[data-preview-count="0"]')!;
+    expect(countPill.getAttribute("data-preview-has-unsupported")).toBe("true");
+    expect(countPill.textContent).toBe("Supported settings unchanged");
+    expect(countPill.className).not.toContain("green");
+    expect(host.querySelector("[data-preview-no-changes-note]")?.textContent).toContain("Unsupported options below are not applied");
+    expect(host.querySelector("[data-preview-no-changes-note]")?.textContent).not.toContain("every setting");
+    expect(applyCalls).toBe(0);
+  });
+
+  it("matches confirm_computer strictly by named machine id and never opens trust dialog for another pending computer", async () => {
+    let readinessStepMachine = "mac-a";
+    let fetchCount = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/assistant/readiness")) {
+        fetchCount += 1;
+        return json({
+          version: 1, mode: "setup", ready: false, next: "computer",
+          machine: { id: readinessStepMachine, name: "Mac A" }, launcher: "claude",
+          steps: [{ id: "computer", state: "todo", code: "machine_pending", machine: readinessStepMachine, title: "Confirm Mac A", action: { id: "confirm_computer" } }],
+        });
+      }
+      return json({}, 404);
+    }));
+
+    // Mac A was already trusted elsewhere while Mac B is pending: clicking Confirm Mac A MUST NOT open Mac B's dialog.
+    Object.assign(getState(), {
+      features: ["machine_trust"],
+      machines: [
+        { id: "mac-a", name: "Mac A", online: true, trust: "trusted" },
+        { id: "mac-b", name: "Mac B", online: true, trust: "pending" },
+      ],
+    });
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    const beforeRefreshCount = fetchCount;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-computer"]')!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    expect(window.location.pathname).toBe("/machines");
+    expect(document.body.textContent).not.toContain("Mac B");
+    expect(fetchCount).toBeGreaterThan(beforeRefreshCount);
+
+    // When Mac A itself IS pending alongside Mac B, exact match opens Mac A's confirm dialog.
+    act(() => root.unmount());
+    root = createRoot(host);
+    window.history.replaceState(null, "", "/settings?tab=assistant");
+    readinessStepMachine = "mac-a";
+    Object.assign(getState(), {
+      features: ["machine_trust"],
+      machines: [
+        { id: "mac-b", name: "Mac B", online: true, trust: "pending" },
+        { id: "mac-a", name: "Mac A", online: true, trust: "pending" },
+      ],
+    });
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-computer"]')!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(document.body.textContent).toContain("Mac A");
+    expect(document.body.textContent).not.toContain("Mac B");
+  });
+
+  it("revokes a previous passed model pill on Refresh when computer is checking, model is unknown, or target changes despite ready:true", async () => {
+    let passiveReply: Record<string, unknown> = {
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "ok" }],
+    };
+    const probeReply = {
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "ok" }],
+      probe: { ok: true, answer: "ready", millis: 120 },
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.endsWith("/onboard-presets")) return json(CATALOG);
+      if (url.pathname.endsWith("/assistant/readiness")) {
+        return json(url.searchParams.get("probe") === "1" ? probeReply : passiveReply);
+      }
+      return json({}, 404);
+    }));
+
+    Object.assign(getState(), { conn: "online", link: { lastOnline: 0, nextTry: 0, restarting: false, networkUp: true } });
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+
+    // 1. Explicit probe passes -> green pill.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+
+    // 2. Refresh returns ready:true with computer:checking (node_reconnecting) -> MUST revoke green pill & show reconnecting note.
+    passiveReply = {
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [
+        { id: "computer", state: "checking", code: "node_reconnecting" },
+        { id: "claude", state: "unknown" },
+        { id: "model", state: "unknown" },
+      ],
+    };
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+    expect(host.querySelector("[data-selfcheck-reconnecting]")).not.toBeNull();
+
+    // 3. Probe passes again, then Refresh returns ready:true with model:unknown (model switched / unverified) -> MUST revoke green pill.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+    passiveReply = {
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "unknown", code: "model_unverified" }],
+    };
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+
+    // 4. Probe passes again, then Refresh returns ready:true with model:ok on a DIFFERENT launcher (codex) -> MUST revoke green pill.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+    passiveReply = {
+      version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "codex",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "skipped" }, { id: "model", state: "ok", launcher: "codex" }],
+    };
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+  });
+
+  it("treats 503 assistant_offline as transient unavailable (keeping Test AI model, retry, and reconnect) rather than old-version unsupported", async () => {
+    const onNavigate = vi.fn();
+    let readiness503 = true;
+    let preview503 = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.endsWith("/onboard-presets")) return json(CATALOG);
+      if (url.pathname.endsWith("/onboard-presets/preview")) {
+        return preview503
+          ? json({ code: "assistant_offline", error: "Assistant offline" }, 503)
+          : json({ preset: CATALOG.presets[3], changes: [] });
+      }
+      if (url.pathname.endsWith("/assistant/readiness")) {
+        if (readiness503) return json({ code: "assistant_offline", error: "Assistant offline" }, 503);
+        return json({
+          version: 1, mode: "full", ready: true, next: null, machine: { id: "m1", name: "Mac" }, launcher: "claude",
+          steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: "ok" }],
+          ...(url.searchParams.get("probe") === "1" ? { probe: { ok: true, answer: "ok" } } : {}),
+        });
+      }
+      return json({}, 404);
+    }));
+
+    Object.assign(getState(), { conn: "online", link: { lastOnline: 0, nextTry: 0, restarting: false, networkUp: true } });
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} onNavigate={onNavigate} />));
+    await flush();
+
+    // 503 assistant_offline -> unavailable (NOT unsupported!), Test AI model button stays visible, Retry/Reconnect/Hub shown.
+    expect(host.querySelector('[data-selfcheck-status="unavailable"]')).not.toBeNull();
+    expect(host.querySelector('[data-selfcheck-status="unsupported"]')).toBeNull();
+    expect(host.querySelector('[data-selfcheck-unavailable]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="quickstart-run-probe"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="selfcheck-retry-unavailable"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="selfcheck-reconnect-unavailable"]')).not.toBeNull();
+
+    // Clicking probe while still 503 assistant_offline MUST NOT hide the probe button or switch to unsupported.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="unavailable"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="quickstart-run-probe"]')).not.toBeNull();
+
+    // Preset preview 503 assistant_offline shows retryable error, NOT unsupported route notice.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    expect(host.querySelector("[data-preview-error]")).not.toBeNull();
+    expect(host.querySelector('[data-preview-unsupported-route="true"]')).toBeNull();
+
+    // Clicking Open server settings routes to hub; once assistant recovers, Retry clears unavailable and probe passes.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="selfcheck-open-hub-unavailable"]')!.click());
+    expect(onNavigate).toHaveBeenLastCalledWith("hub");
+    readiness503 = false;
+    preview503 = false;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="selfcheck-retry-unavailable"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-unavailable]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+  });
+
+  it("routes model_route to the active main chat with default-model backup, preserves alt_actions (API key wizard), promotes mobile primary repair over Mark done, and pushes history on phone", async () => {
+    const onNavigate = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboarding")) {
+        return json(onboardingReply("in_progress", "model", { computer: "completed", claude: "completed" }));
+      }
+      if (p.endsWith("/assistant/readiness")) {
+        return json({
+          version: 1, mode: "setup", ready: false, next: "claude",
+          machine: { id: "m1", name: "Mac" }, launcher: "claude",
+          steps: [
+            { id: "computer", state: "ok" },
+            {
+              id: "claude", state: "problem", code: "claude_missing", launcher: "claude",
+              title: "Claude Code missing", detail: "Install Claude Code or use an API key.",
+              action: { id: "install_claude" }, alt_actions: [{ id: "connect_model" }],
+            },
+            {
+              id: "model", state: "problem", code: "model_route", launcher: "claude",
+              title: "Picked model unavailable", detail: "This chat picked a model that cannot run.",
+              action: { id: "connect_model" }, alt_actions: [{ id: "test_assistant" }],
+            },
+          ],
+        });
+      }
+      return json({}, 404);
+    }));
+
+    window.history.replaceState({ personaSettingsList: true }, "", "/settings?tab=assistant");
+    await act(async () => root.render(
+      <QuickStartSetupSection
+        manager="assistant-a"
+        linkedManager="assistant-b"
+        phone
+        mainChat={{ sid: "conv-main", mid: "m1" }}
+        onIntegrations={() => {}}
+        onNavigate={onNavigate}
+      />,
+    ));
+    await flush();
+
+    // 1. Visual hierarchy: current onboarding step promotes primary repair CTA BEFORE demoted Mark done.
+    const stepEl = host.querySelector('[data-onboarding-step="model"]')!;
+    const repairBtn = stepEl.querySelector<HTMLButtonElement>('[data-testid="onboarding-repair-model"]')!;
+    const markDoneBtn = stepEl.querySelector<HTMLButtonElement>('[data-testid="onboarding-complete-model"]')!;
+    expect(repairBtn).not.toBeNull();
+    expect(markDoneBtn).not.toBeNull();
+    expect(repairBtn.compareDocumentPosition(markDoneBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(repairBtn.className).toContain("bg-ink");
+    expect(markDoneBtn.className).not.toContain("bg-ink");
+
+    // 2. Alternative repair action on claude_missing ("Use an API key" -> connect_model) opens Add Provider wizard (?add=1) with pushState on phone!
+    const historyLenBefore = window.history.length;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-alt-claude-connect_model"]')!.click());
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=models&add=1&manager=assistant-b#settings-providers");
+    expect((window.history.state as { personaSettingsList?: number } | null)?.personaSettingsList).toBe(1);
+    expect(window.history.length).toBeGreaterThanOrEqual(historyLenBefore);
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    // 3. Backup default model action on model_route pushes /settings?tab=models&view=uses&manager=assistant-b#settings-model-config on phone.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-alt-model-main_chat_model"]')!.click());
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=models&view=uses&manager=assistant-b#settings-model-config");
+    expect((window.history.state as { personaSettingsList?: number } | null)?.personaSettingsList).toBe(1);
+
+    // 4. Primary model_route repair (pick_model) opens the active Assistant's main chat directly!
+    await act(async () => repairBtn.click());
+    expect(window.location.pathname + window.location.search).toBe("/persona/conv-main?machine=m1&manager=assistant-b");
+  });
+
+  it("completely invalidates stale preview, errors, applied banner, and busy flags on offline and fences bounded seeded probe/refresh/switch/offline interleavings", async () => {
+    const noopRemoval = JSON.stringify(["__noop", "__noop"]);
+    const changes: OnboardPresetDiff[] = [
+      { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+    ];
+    const readinessOk = (mgr: string, probeOk = false) => ({
+      version: 1, mode: "full", ready: true, next: null,
+      machine: { id: `m-${mgr}`, name: `Mac ${mgr}` }, launcher: "claude",
+      steps: [{ id: "computer", state: "ok" }, { id: "claude", state: "ok" }, { id: "model", state: probeOk ? "ok" : "unknown" }],
+      ...(probeOk ? { probe: { ok: true, answer: "ok" } } : {}),
+    });
+
+    // Deterministic bounded seeded property test (16 seeds) over {probe, refresh, switch, offline} interleavings.
+    const SEEDS = 16;
+    let rng = 0x51a7c3d1;
+    const nextRand = () => {
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      return rng;
+    };
+
+    let lateProbeDropped = 0;
+    let latePreviewDropped = 0;
+    let offlineAbortedProbe = 0;
+    let switchAbortedProbe = 0;
+    let refreshDuringProbeKept = 0;
+
+    for (let seed = 0; seed < SEEDS; seed++) {
+      const pendingProbes: { mgr: string; signal?: AbortSignal | null; resolve: (r: Response) => void }[] = [];
+      const pendingPreviews: { mgr: string; signal?: AbortSignal | null; resolve: (r: Response) => void }[] = [];
+      const pendingPassive: { mgr: string; resolve: (r: Response) => void }[] = [];
+      let holdProbe = true;
+      let holdPreview = true;
+      let holdPassive = false;
+
+      vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        const p = url.pathname;
+        const mgr = headerOf(init, MANAGER_HEADER) ?? "assistant-a";
+        if (p.endsWith("/onboard-presets")) return Promise.resolve(json(CATALOG));
+        if (p.endsWith("/onboard-presets/conditional-apply")) return Promise.resolve(json({ version: 1 }));
+        if (p.endsWith("/onboard-presets/preview")) {
+          if (holdPreview) {
+            return new Promise<Response>((resolve) => { pendingPreviews.push({ mgr, signal: init?.signal, resolve }); });
+          }
+          return Promise.resolve(json({ preset: CATALOG.presets[3], changes }));
+        }
+        if (p.endsWith("/assistant/readiness")) {
+          if (url.searchParams.get("probe") === "1") {
+            if (holdProbe) {
+              return new Promise<Response>((resolve) => { pendingProbes.push({ mgr, signal: init?.signal, resolve }); });
+            }
+            return Promise.resolve(json(readinessOk(mgr, true)));
+          }
+          if (holdPassive) {
+            return new Promise<Response>((resolve) => { pendingPassive.push({ mgr, resolve }); });
+          }
+          return Promise.resolve(json(readinessOk(mgr, false)));
+        }
+        return Promise.resolve(json({}, 404));
+      }));
+
+      Object.assign(getState(), { conn: "online", link: { lastOnline: 0, nextTry: 0, restarting: false, networkUp: true } });
+      await act(async () => root.render(<QuickStartSetupSection onIntegrations={() => {}} />));
+      await flush();
+
+      // Start both an in-flight preview AND an in-flight probe on assistant-a.
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-run-probe"]')!.click());
+      await flush(2);
+      expect(host.querySelector('[data-selfcheck-status="checking"]')).not.toBeNull();
+      expect(host.querySelector('[data-preset-preview="read_only"]')).not.toBeNull();
+
+      const branch = seed % 3;
+      if (branch === 0) {
+        // Offline interrupts both in-flight preview & in-flight probe -> clears ALL state, late responses NEVER land on reconnect.
+        await act(async () => { applyCompleteSessions([], [noopRemoval], { conn: "offline" }); });
+        await flush();
+        expect(host.querySelector('[data-selfcheck-status="offline"]')).not.toBeNull();
+        expect(host.querySelector("[data-preset-preview]")).toBeNull();
+        expect(host.querySelector("[data-preset-apply-error]")).toBeNull();
+        if (pendingProbes.at(-1)?.signal?.aborted) offlineAbortedProbe += 1;
+
+        await act(async () => { applyCompleteSessions([], [noopRemoval], { conn: "online" }); });
+        await flush();
+        // Settle pre-outage probe & preview in seeded random order.
+        const settlePreviewFirst = (nextRand() & 1) === 0;
+        const settleAll = async () => {
+          if (settlePreviewFirst) {
+            for (const x of pendingPreviews.splice(0)) { await act(async () => x.resolve(json({ preset: CATALOG.presets[3], changes }))); latePreviewDropped += 1; }
+            for (const x of pendingProbes.splice(0)) { await act(async () => x.resolve(json(readinessOk(x.mgr, true)))); lateProbeDropped += 1; }
+          } else {
+            for (const x of pendingProbes.splice(0)) { await act(async () => x.resolve(json(readinessOk(x.mgr, true)))); lateProbeDropped += 1; }
+            for (const x of pendingPreviews.splice(0)) { await act(async () => x.resolve(json({ preset: CATALOG.presets[3], changes }))); latePreviewDropped += 1; }
+          }
+        };
+        await settleAll();
+        await flush();
+        expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+        expect(host.querySelector("[data-preset-preview]")).toBeNull();
+      } else if (branch === 1) {
+        // Switch A -> B (and optionally ABA back to A) interrupts both probe & preview.
+        await act(async () => { chooseManager("assistant-b"); });
+        await flush();
+        if (pendingProbes.at(-1)?.signal?.aborted) switchAbortedProbe += 1;
+        if ((nextRand() & 1) === 0) {
+          await act(async () => { chooseManager("assistant-a"); });
+          await flush();
+        }
+        for (const x of pendingProbes.splice(0)) { await act(async () => x.resolve(json(readinessOk(x.mgr, true)))); lateProbeDropped += 1; }
+        for (const x of pendingPreviews.splice(0)) { await act(async () => x.resolve(json({ preset: CATALOG.presets[3], changes }))); latePreviewDropped += 1; }
+        await flush();
+        expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+        expect(host.querySelector("[data-preset-preview]")).toBeNull();
+      } else {
+        // Refresh triggered mid-probe must NEVER clobber the live probe once it resolves, while offline right after wipes both.
+        holdPassive = true;
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-refresh"]')!.click());
+        await flush(2);
+        for (const x of pendingProbes.splice(0)) await act(async () => x.resolve(json(readinessOk(x.mgr, true))));
+        for (const x of pendingPassive.splice(0)) await act(async () => x.resolve(json(readinessOk(x.mgr, false))));
+        await flush();
+        expect(host.querySelector('[data-selfcheck-status="passed"]')).not.toBeNull();
+        refreshDuringProbeKept += 1;
+
+        // Also settle preview so it is visible, then go offline -> preview & passed BOTH wiped completely.
+        for (const x of pendingPreviews.splice(0)) await act(async () => x.resolve(json({ preset: CATALOG.presets[3], changes })));
+        await flush();
+        expect(host.querySelector('[data-preset-preview="read_only"]')).not.toBeNull();
+        await act(async () => { applyCompleteSessions([], [noopRemoval], { conn: "offline" }); });
+        await flush();
+        expect(host.querySelector('[data-preset-preview]')).toBeNull();
+        expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+        await act(async () => { applyCompleteSessions([], [noopRemoval], { conn: "online" }); });
+        await flush();
+        expect(host.querySelector('[data-preset-preview]')).toBeNull();
+        expect(host.querySelector('[data-selfcheck-status="passed"]')).toBeNull();
+      }
+
+      holdProbe = true;
+      holdPreview = true;
+      holdPassive = false;
+      act(() => root.unmount());
+      root = createRoot(host);
+      resetManagerChoice();
+      setRosterDefault("assistant-a");
+      resetStore();
+    }
+
+    // Anti-vacuity gates: every concurrency path actually ran.
+    expect(lateProbeDropped).toBeGreaterThanOrEqual(5);
+    expect(latePreviewDropped).toBeGreaterThanOrEqual(5);
+    expect(offlineAbortedProbe).toBeGreaterThanOrEqual(5);
+    expect(switchAbortedProbe).toBeGreaterThanOrEqual(5);
+    expect(refreshDuringProbeKept).toBeGreaterThanOrEqual(5);
   });
 });

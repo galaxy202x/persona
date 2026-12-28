@@ -224,7 +224,7 @@ func sameImportRoot(ref *importReference) bool {
 }
 
 func importConflict(name, cwd string) error {
-	if err := importConflictOutsideUser(name, cwd); err != nil {
+	if err := importConflictOutsideUser(name, cwd, false); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(UserDir())
@@ -239,12 +239,13 @@ func importConflict(name, cwd string) error {
 	return nil
 }
 
-func importConflictOutsideUser(name, cwd string) error {
+func importConflictOutsideUser(name, cwd string, allowUserLink bool) error {
 	for _, n := range slices.Concat(builtinNames(), pluginNames(PluginDir())) {
 		if strings.EqualFold(n, name) {
 			return importErr("skill_conflict")
 		}
 	}
+	userDir := UserDir()
 	for _, dir := range []string{filepath.Join(cwd, ".claude", "skills"), filepath.Join(cwd, ".agents", "skills")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil && !os.IsNotExist(err) {
@@ -252,11 +253,40 @@ func importConflictOutsideUser(name, cwd string) error {
 		}
 		for _, e := range entries {
 			if strings.EqualFold(e.Name(), name) {
+				if allowUserLink && isUserSkillLink(dir, e.Name(), userDir) {
+					continue
+				}
 				return importErr("skill_conflict")
 			}
 		}
 	}
 	return nil
+}
+
+// isUserSkillLink reports whether dir/entry is a Sync-managed symlink pointing directly at userDir/entry.
+func isUserSkillLink(dir, entry, userDir string) bool {
+	target, err := os.Readlink(filepath.Join(dir, entry))
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(dir, target)
+	}
+	target = filepath.Clean(target)
+	if filepath.Base(target) != entry {
+		return false
+	}
+	return sameDir(filepath.Dir(target), userDir)
+}
+
+func sameDir(a, b string) bool {
+	aClean, bClean := filepath.Clean(a), filepath.Clean(b)
+	if aClean == bClean {
+		return true
+	}
+	ai, aerr := os.Stat(aClean)
+	bi, berr := os.Stat(bClean)
+	return aerr == nil && berr == nil && ai.IsDir() && bi.IsDir() && os.SameFile(ai, bi)
 }
 
 // restore atomically installs or replaces an existing user-installed skill directory under UserDir()
@@ -274,7 +304,7 @@ func (i *Importer) restore(ctx context.Context, target ImportTarget, in ImportRe
 	if p.name != expectedName {
 		return empty, importErr("skill_import_request")
 	}
-	if err := importConflictOutsideUser(p.name, target.Cwd); err != nil {
+	if err := importConflictOutsideUser(p.name, target.Cwd, true); err != nil {
 		return empty, err
 	}
 	root, err := filepath.Abs(UserDir())
@@ -306,7 +336,7 @@ func (i *Importer) restore(ctx context.Context, target ImportTarget, in ImportRe
 	if i.beforePublish != nil {
 		i.beforePublish()
 	}
-	if err := importConflictOutsideUser(p.name, target.Cwd); err != nil {
+	if err := importConflictOutsideUser(p.name, target.Cwd, true); err != nil {
 		return empty, err
 	}
 	if err := ctx.Err(); err != nil {

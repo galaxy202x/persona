@@ -10,21 +10,20 @@ import { linkRoute } from "./links";
 import { parseUserText } from "./turns";
 import { isPersonaTool, personaToolVerb } from "./tool-chips";
 import { mcpServerLabel } from "./turn-words";
-import { builtinForHub, canonicalBuiltin, compatibleEnvelope, managedProvider, messageForHub, setCompatibilityFeatures } from "./compatibility";
+import { canonicalBuiltin, compatibleEnvelope, managedProvider, setCompatibilityFeatures } from "./compatibility";
 
-// Request and message spellings captured from baseline 39a706a338, not renamed current-version fixtures.
-const OLD_SESSION = { machine_id: "test-machine", session_id: "test-session", started_by_jarvis: true, title: "jarvis is a user title" };
+// Message spellings captured from baseline 39a706a338: historical user content still renders unchanged.
+const SESSION = { machine_id: "test-machine", session_id: "test-session", started_by_persona: true, title: "jarvis is a user title" };
 const OLD_MESSAGE = '<jarvis-context kind="workspace" title="Project" url="jarvis://session/test-machine/test-session" machine="test-machine" cwd="/workspace">Notes</jarvis-context>\nQuestion\n<jarvis-file kind="video" path="/workspace/demo.mp4" name="Demo" size="12" duration="3.0"/>';
 afterEach(() => { vi.unstubAllGlobals(); setCompatibilityFeatures([]); });
 
 describe("baseline naming compatibility", () => {
-  it("reads both session fields, lets explicit canonical false win, and leaves tool JSON and user data intact", () => {
-    const value = compatibleEnvelope({ sessions: [OLD_SESSION, { ...OLD_SESSION, started_by_persona: false }] });
+  it("keeps session envelopes and tool JSON intact, and reads the canonical started field", () => {
+    const value = compatibleEnvelope({ sessions: [SESSION, { ...SESSION, started_by_persona: false }] });
     expect(value.sessions.map(s => (s as typeof s & { started_by_persona: boolean }).started_by_persona)).toEqual([true, false]);
-    expect(value.sessions[0].title).toBe(OLD_SESSION.title);
+    expect(value.sessions[0].title).toBe(SESSION.title);
     const opaque = { items: [{ input: { started_by_jarvis: true }, text: OLD_MESSAGE }] };
     expect(compatibleEnvelope(opaque)).toBe(opaque);
-    expect(compatibleEnvelope({ upsert: [OLD_SESSION] }).upsert[0]).toMatchObject({ started_by_persona: true });
   });
 
   it("renders baseline contexts/files and the canonical forms as the same cards", () => {
@@ -54,7 +53,6 @@ describe("baseline naming compatibility", () => {
     expect(managedProvider("jarvis")).toBe(true);
     expect(canonicalBuiltin("jarvis")).toBe("persona-visor");
     expect(canonicalBuiltin("my-jarvis-art")).toBe("my-jarvis-art");
-    expect(builtinForHub("persona-circuit", [])).toBe("jarvis-circuit");
   });
 
   it("accepts baseline connector, peer, and extension links at their real input gates", () => {
@@ -68,26 +66,19 @@ describe("baseline naming compatibility", () => {
     expect(extensionSettingsIntent("jarvis://settings/extensions/%2Finvalid", "/invalid")).toBeUndefined();
   });
 
-  it("uses both identity/op headers and baseline message spelling on real API paths", async () => {
+  it("sends only Persona identity/op headers and canonical message spelling on real API paths", async () => {
     const calls: RequestInit[] = [];
     vi.stubGlobal("fetch", vi.fn(async (_url, init: RequestInit) => {
       calls.push(init);
-      return new Response(JSON.stringify({ sessions: [OLD_SESSION] }), { status: 200 });
+      return new Response(JSON.stringify({ sessions: [SESSION] }), { status: 200 });
     }));
     const canonical = '<persona-context kind="workspace" title="Project" url="persona://session/test-machine/test-session" machine="test-machine" cwd="/workspace">Notes</persona-context>\nQuestion';
     const id = "00000000-0000-4000-8000-000000000001";
     const response = await api<{ sessions: { started_by_persona: boolean }[] }>("/sessions/test-machine/test-session/messages", { method: "POST", json: { text: canonical, client_msg_id: id }, headers: { "X-Persona-Op-Id": id }, token: "test-token" });
     const headers = new Headers(calls[0].headers);
-    expect(headers.get("X-Jarvis-Client")).toBe(headers.get("X-Persona-Client"));
-    expect(headers.get("X-Jarvis-Op-Id")).toBe(id);
-    expect(JSON.parse(calls[0].body as string).text).toContain('<jarvis-context kind="workspace"');
-    expect(JSON.parse(calls[0].body as string).text).toContain('url="jarvis://session/');
+    expect(headers.get("X-Persona-Client")).toBe("web/1");
+    expect(headers.get("X-Persona-Op-Id")).toBe(id);
+    expect(JSON.parse(calls[0].body as string).text).toBe(canonical);
     expect(response.sessions[0].started_by_persona).toBe(true);
-    setCompatibilityFeatures(["persona_contracts_v1"]);
-    await api("/sessions/test-machine/test-session/messages", { method: "POST", json: { text: canonical }, token: "test-token" });
-    expect(JSON.parse(calls[1].body as string).text).toBe(canonical);
-    expect(messageForHub("My persona://task/link is prose", [])).toBe("My persona://task/link is prose");
-    expect(messageForHub('<persona-context kind="quote" title="Persona">\n含 <persona-context> 标签\n</persona-context>\n\n请问 <persona-context> 为什么裸露', []))
-      .toBe('<jarvis-context kind="quote" title="Persona">\n含 <persona-context> 标签\n</jarvis-context>\n\n请问 <persona-context> 为什么裸露');
   });
 });

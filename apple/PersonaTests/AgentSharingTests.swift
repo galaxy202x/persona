@@ -2307,6 +2307,193 @@ struct AgentSharingTests {
         #expect(settings.savedNotice == .reverted)
     }
 
+    private func site(origin: String, source: AgentSharingSite.Source, canEdit: Bool = true) -> AgentSharingSite {
+        AgentSharingSite(
+            origin: origin, defaultOrigin: "https://hub.example.com", source: source,
+            ready: !origin.isEmpty, http: false, privateNetwork: false, canEdit: canEdit, reason: nil
+        )
+    }
+
+    @Test func sharingSiteSettingsMapsMissingRoutesAndOtherFailures() async {
+        for code in ["route_not_found", "method_not_allowed", "not_implemented", "hub_outdated"] {
+            let transport = MockSharingTransport()
+            transport.siteLoadError = AgentShareError(code: code, status: 404)
+            let settings = SharingSiteSettingsModel()
+            settings.configure(transport: transport)
+            await settings.load()
+            #expect(settings.olderHub == true)
+            #expect(settings.errorCode == nil)
+            #expect(settings.site == nil)
+            #expect(settings.loading == false)
+        }
+
+        let refused = MockSharingTransport()
+        refused.siteLoadError = AgentShareError(code: "site_needs_admin", status: 403)
+        let refusedModel = SharingSiteSettingsModel()
+        refusedModel.configure(transport: refused)
+        await refusedModel.load()
+        #expect(refusedModel.olderHub == false)
+        #expect(refusedModel.errorCode == "site_needs_admin")
+        #expect(refusedModel.site == nil)
+        #expect(refusedModel.loading == false)
+
+        let broken = MockSharingTransport()
+        broken.siteLoadError = URLError(.badServerResponse)
+        let brokenModel = SharingSiteSettingsModel()
+        brokenModel.configure(transport: broken)
+        await brokenModel.load()
+        #expect(brokenModel.olderHub == false)
+        #expect(brokenModel.errorCode == "unavailable")
+        #expect(brokenModel.site == nil)
+        #expect(brokenModel.loading == false)
+    }
+
+    @Test func sharingSiteSettingsLoadSyncsDraftAndClearsNotices() async {
+        let transport = MockSharingTransport()
+        transport.siteResponse = site(origin: "https://custom.example.com", source: .settings)
+        let settings = SharingSiteSettingsModel()
+        settings.configure(transport: transport, connectedHubURL: URL(string: "https://proxy.example.com:8443/app"))
+        await settings.load()
+        #expect(settings.draftOrigin == "https://custom.example.com")
+        #expect(settings.isCustomOrigin == true)
+        #expect(settings.canSaveDraft == false)
+        #expect(settings.canRevertToHubAddress == true)
+
+        settings.draftOrigin = "  https://new.example.com  "
+        #expect(settings.trimmedDraft == "https://new.example.com")
+        #expect(settings.canSaveDraft == true)
+        transport.siteResponse = site(origin: "https://new.example.com", source: .settings)
+        await settings.saveDraft()
+        #expect(transport.siteUpdates == ["https://new.example.com"])
+        #expect(settings.draftOrigin == "https://new.example.com")
+        #expect(settings.savedNotice == .saved)
+
+        settings.draftOrigin = "   "
+        #expect(settings.canSaveDraft == false)
+
+        transport.siteResponse = site(origin: "https://hub.example.com", source: .hubDefault)
+        await settings.useHubAddress()
+        #expect(transport.siteUpdates.last == "")
+        #expect(settings.draftOrigin.isEmpty)
+        #expect(settings.isCustomOrigin == false)
+        #expect(settings.canRevertToHubAddress == false)
+        #expect(settings.savedNotice == .reverted)
+
+        transport.siteLoadError = URLError(.badServerResponse)
+        await settings.load()
+        #expect(settings.errorCode == "unavailable")
+        #expect(settings.savedNotice == nil)
+
+        transport.siteLoadError = nil
+        transport.siteResponse = site(origin: "", source: .unset)
+        await settings.load()
+        #expect(settings.errorCode == nil)
+        #expect(settings.olderHub == false)
+        #expect(settings.draftOrigin.isEmpty)
+        #expect(settings.isCustomOrigin == false)
+        #expect(settings.savedNotice == nil)
+        #expect(settings.canSaveDraft == false)
+        #expect(settings.canRevertToHubAddress == false)
+
+        transport.siteResponse = site(origin: "https://locked.example.com", source: .settings, canEdit: false)
+        await settings.load()
+        #expect(settings.draftOrigin == "https://locked.example.com")
+        settings.draftOrigin = "https://changed.example.com"
+        #expect(settings.canSaveDraft == false)
+        #expect(settings.canRevertToHubAddress == false)
+    }
+
+    @Test func sharingSiteSettingsSaveMapsErrorsAndKeepsState() async throws {
+        let transport = MockSharingTransport()
+        let original = site(origin: "https://custom.example.com", source: .settings)
+        transport.siteResponse = original
+        let settings = SharingSiteSettingsModel()
+        settings.configure(transport: transport)
+        await settings.load()
+        settings.draftOrigin = "https://new.example.com"
+
+        transport.siteUpdateError = AgentShareError(code: "site_private_address", status: 400)
+        await settings.saveDraft()
+        #expect(settings.errorCode == "site_private_address")
+        #expect(settings.site == original)
+        #expect(settings.draftOrigin == "https://new.example.com")
+        #expect(settings.savedNotice == nil)
+        #expect(settings.saving == false)
+        #expect(transport.siteUpdates == ["https://new.example.com"])
+
+        transport.siteUpdateError = URLError(.badServerResponse)
+        await settings.save(origin: "https://other.example.com")
+        #expect(settings.errorCode == "unavailable")
+        #expect(settings.site == original)
+        #expect(settings.draftOrigin == "https://new.example.com")
+        #expect(settings.savedNotice == nil)
+        #expect(settings.saving == false)
+        #expect(transport.siteUpdates == ["https://new.example.com", "https://other.example.com"])
+
+        transport.siteUpdateError = nil
+        let updated = site(origin: "https://new.example.com", source: .settings)
+        transport.siteResponse = updated
+        await settings.saveDraft()
+        #expect(settings.errorCode == nil)
+        #expect(settings.site == updated)
+        #expect(settings.draftOrigin == "https://new.example.com")
+        #expect(settings.savedNotice == .saved)
+        #expect(settings.saving == false)
+    }
+
+    @Test func sharingSiteSettingsLoadIgnoresReentrantCalls() async {
+        let transport = MockSharingTransport()
+        let gate = SharingSiteGate()
+        transport.siteResponse = site(origin: "https://custom.example.com", source: .settings)
+        transport.siteHold = { try await gate.pause() }
+        let settings = SharingSiteSettingsModel()
+        settings.configure(transport: transport)
+        let pending = Task { await settings.load() }
+        await gate.waitUntilEntered()
+        #expect(settings.loading == true)
+        #expect(settings.canSaveDraft == false)
+        #expect(settings.canRevertToHubAddress == false)
+        await settings.load()
+        #expect(transport.siteCallCount == 1)
+        #expect(settings.loading == true)
+        await gate.release()
+        await pending.value
+        #expect(settings.loading == false)
+        #expect(settings.site?.origin == "https://custom.example.com")
+        #expect(settings.draftOrigin == "https://custom.example.com")
+        #expect(transport.siteCallCount == 1)
+    }
+
+    @Test func sharingSiteSettingsSaveIgnoresReentrantCalls() async {
+        let transport = MockSharingTransport()
+        let gate = SharingSiteGate()
+        transport.siteResponse = site(origin: "https://custom.example.com", source: .settings)
+        let settings = SharingSiteSettingsModel()
+        settings.configure(transport: transport, connectedHubURL: URL(string: "https://proxy.example.com:8443"))
+        await settings.load()
+        settings.draftOrigin = "https://new.example.com"
+        transport.siteResponse = site(origin: "https://new.example.com", source: .settings)
+        transport.siteUpdateHold = { try await gate.pause() }
+        let pending = Task { await settings.saveDraft() }
+        await gate.waitUntilEntered()
+        #expect(settings.saving == true)
+        #expect(settings.canSaveDraft == false)
+        #expect(settings.canRevertToHubAddress == false)
+        await settings.saveDraft()
+        await settings.useSuggestedOrigin()
+        await settings.save(origin: "https://other.example.com")
+        await settings.useHubAddress()
+        #expect(transport.siteUpdates == ["https://new.example.com"])
+        #expect(settings.saving == true)
+        await gate.release()
+        await pending.value
+        #expect(settings.saving == false)
+        #expect(settings.site?.origin == "https://new.example.com")
+        #expect(settings.draftOrigin == "https://new.example.com")
+        #expect(settings.savedNotice == .saved)
+        #expect(transport.siteUpdates == ["https://new.example.com"])
+    }
+
     // MARK: - Speaker Labels (#27435)
 
     @Test func speakerLabelNamesTheAssistantOnlyInAnAssistantShare() {
@@ -2531,6 +2718,34 @@ private final class FixedClock: @unchecked Sendable {
     }
 }
 
+
+private struct SharingSiteUnexpectedReentry: Error {}
+
+private actor SharingSiteGate {
+    private var entered = false
+    private var enteredContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func pause() async throws {
+        // Only the first mock request may pause; an unexpected second request fails fast instead of hanging the gate.
+        guard !entered else { throw SharingSiteUnexpectedReentry() }
+        entered = true
+        enteredContinuation?.resume()
+        enteredContinuation = nil
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredContinuation = $0 }
+    }
+
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
 private final class MockSharingTransport: AgentSharingTransport, @unchecked Sendable {
     var scopeValid = true
     var listResponse = AgentShareListResponse(shares: [])
@@ -2538,7 +2753,11 @@ private final class MockSharingTransport: AgentSharingTransport, @unchecked Send
     var catalogResponse: AgentShareCatalog?
     var catalogError: AgentShareError?
     var siteResponse: AgentSharingSite?
-    var siteUpdateError: AgentShareError?
+    var siteLoadError: Error?
+    var siteUpdateError: Error?
+    var siteCallCount = 0
+    var siteHold: (@Sendable () async throws -> Void)?
+    var siteUpdateHold: (@Sendable () async throws -> Void)?
     var claimConfirmResponse: AgentShareOwnershipClaimResult?
     var claimConfirmError: Error?
     var previewResponse: AgentSharePreview?
@@ -2563,13 +2782,18 @@ private final class MockSharingTransport: AgentSharingTransport, @unchecked Send
 
     func isScopeValid() -> Bool { scopeValid }
     func site() async throws -> AgentSharingSite {
+        siteCallCount += 1
+        if let siteHold { try await siteHold() }
+        if let siteLoadError { throw siteLoadError }
         guard let siteResponse else { throw AgentShareError(code: "not_found", status: 404) }
         return siteResponse
     }
     func setSite(origin: String) async throws -> AgentSharingSite {
         siteUpdates.append(origin)
+        if let siteUpdateHold { try await siteUpdateHold() }
         if let siteUpdateError { throw siteUpdateError }
-        return try await site()
+        guard let siteResponse else { throw AgentShareError(code: "not_found", status: 404) }
+        return siteResponse
     }
     func catalog(snapshotID: String?, cursor: String?) async throws -> AgentShareCatalog {
         if let catalogError { throw catalogError }

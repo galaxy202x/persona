@@ -8,13 +8,15 @@ const row = (patch: Partial<Session> = {}): Session => ({ machine_id: "hub", ses
 afterEach(() => { reset(); vi.unstubAllGlobals(); });
 
 it("only offers deletion for ordinary inactive assistant conversations on a capable hub", () => {
-  const opts = { supported: true, main: false, builtIn: false, pending: false, pinned: false, leader: false };
+  const opts = { supported: true, main: false, builtIn: false, pending: false, pinned: false, leader: false, grouped: false };
   expect(conversationDeleteAllowed(row(), opts)).toBe(true);
-  for (const patch of [{ supported: false }, { main: true }, { builtIn: true }, { pending: true }, { pinned: true }, { leader: true }]) {
+  for (const patch of [{ supported: false }, { main: true }, { builtIn: true }, { pending: true }, { pinned: true }, { leader: true }, { grouped: true }]) {
     expect(conversationDeleteAllowed(row(), { ...opts, ...patch })).toBe(false);
   }
-  // Unpinning restores delete eligibility immediately.
-  expect(conversationDeleteAllowed(row(), { ...opts, pinned: false })).toBe(true);
+  // Unpinning or removing from a sidebar group restores delete eligibility immediately.
+  expect(conversationDeleteAllowed(row(), { ...opts, pinned: false, grouped: false })).toBe(true);
+  // Archived conversations keep stored tags, so custom sidebar group protection does not block deleting them.
+  expect(conversationDeleteAllowed(row({ archived: true }), { ...opts, grouped: true })).toBe(true);
   for (const patch of [{ status: "working" }, { status: "blocked" }, { starting: true }, { waiting: true }, { background_working: true }, { deleted: true }, { assistant: false }]) expect(conversationDeleteAllowed(row(patch), opts)).toBe(false);
 });
 

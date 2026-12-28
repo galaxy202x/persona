@@ -103,11 +103,11 @@ func WriteEquivalenceSet(t testing.TB, home string, day1, day2, recent, now time
 	}
 	oldBody := SyntheticCodexRollout(idOld, workDir, day1.Add(15*time.Minute), "gpt-6-codex", 3, 20*time.Minute)
 	forkExtra := TokenCountLine(day1.Add(90*time.Minute), 99999, 500, 200, 75)
-	resplitBody := SyntheticCodexRollout(idOld, workDir, day2.Add(10*time.Minute), "gpt-6-mini", 2, 15*time.Minute)
+	daySegmentBody := SyntheticCodexRollout(idOld, workDir, day2.Add(10*time.Minute), "gpt-6-mini", 2, 15*time.Minute)
 	recentBody := SyntheticCodexRollout(idRecent, workDir, recent, "gpt-6-codex", 2, 5*time.Minute)
 	WriteRollout(t, filepath.Join(home, ".codex", "archived_sessions", "rollout-2026-01-01T00-00-00-"+idOld+ext), oldBody, compressed, now.Add(-time.Hour))
 	WriteRollout(t, filepath.Join(home, ".codex", "archived_sessions", "rollout-2026-01-01T01-00-00-"+idFork+ext), oldBody+forkExtra, compressed, now.Add(-time.Hour))
-	WriteRollout(t, filepath.Join(home, ".codex", "sessions", day2.Format("2006/01/02"), "rollout-2026-01-02T00-00-00-"+idOld+"_"+idSegment+ext), resplitBody, compressed, day2.Add(time.Hour))
+	WriteRollout(t, filepath.Join(home, ".codex", "sessions", day2.Format("2006/01/02"), "rollout-2026-01-02T00-00-00-"+idOld+"_"+idSegment+ext), daySegmentBody, compressed, day2.Add(time.Hour))
 	WriteRollout(t, filepath.Join(home, ".codex", "sessions", recent.Format("2006/01/02"), "rollout-2026-01-03T00-00-00-"+idRecent+ext), recentBody, compressed, now.Add(-time.Minute))
 	return workDir
 }

@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import { blankTask, withRepeat, type Task } from "../../lib/routines";
 import { getState } from "../../lib/store";
 import { Toasts } from "../../ui/atoms";
@@ -257,5 +258,449 @@ describe("task tags", () => {
     type(field, "work\ndaily");
     await act(async () => button(existing ? "保存" : "添加").click());
     expect(sent?.tags).toEqual(["work", "daily"]);
+  });
+});
+
+describe("TaskEditor mutation and scope fencing", () => {
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  };
+
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  const clickSync = (el: HTMLElement) => {
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  };
+
+  it("blocks duplicate Add/grant-remove submits and suppresses late callbacks, toasts, and navigation after unmount or stale scope", async () => {
+    const prevURL = location.pathname + location.search + location.hash;
+    try {
+      const postGate = deferred<Response>();
+      const grantGate = deferred<Response>();
+      const runSaveGate = deferred<Response>();
+      const runGate = deferred<Response>();
+      let postCount = 0;
+      let grantDeleteCount = 0;
+      let runPostCount = 0;
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const path = new URL(String(input), "http://localhost").pathname;
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (path.endsWith("/assistant/tasks") && method === "POST") {
+            postCount++;
+            return postGate.promise;
+          }
+          if (path.endsWith("/start-grant") && method === "DELETE") {
+            grantDeleteCount++;
+            return grantGate.promise;
+          }
+          if (path.endsWith("/assistant/tasks/t-run") && method === "PUT") {
+            return runSaveGate.promise;
+          }
+          if (path.endsWith("/assistant/tasks/t-run/run") && method === "POST") {
+            runPostCount++;
+            return runGate.promise;
+          }
+          return Promise.resolve(json({ runs: [] }));
+        }),
+      );
+
+      // 1. Synchronous double-click on Add must send only one POST /assistant/tasks.
+      const onSaved = vi.fn();
+      const onClose = vi.fn();
+      const onDeleted = vi.fn();
+      await act(async () =>
+        root.render(<><TaskEditor task={blankTask()} onClose={onClose} onSaved={onSaved} onDeleted={onDeleted} /><Toasts /></>),
+      );
+      type(title(), "Morning briefing");
+      type(dialog().querySelector("textarea")!, "Summarize today");
+      const addBtn = add();
+      await act(async () => {
+        clickSync(addBtn);
+        clickSync(addBtn);
+      });
+      expect(postCount).toBe(1);
+
+      // Unmount while Add POST is still pending, then reject it: must not toast or call callbacks.
+      act(() => root.unmount());
+      await act(async () => postGate.reject(new Error("late create failure")));
+      await flush();
+      expect(onSaved).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(document.body.textContent).not.toContain("late create failure");
+
+      // 2. Synchronous double-click on start-grant Remove must send only one DELETE, and late failure after isCurrent=false must not toast.
+      root = createRoot(host);
+      let current = true;
+      const taskWithGrant: Task = {
+        ...withRepeat(blankTask(), "daily", new Date(2026, 0, 2, 8)),
+        id: "t-grant",
+        title: "Granted task",
+        prompt: "Check repo",
+        time: "09:00",
+        start_grant: { kinds: ["m1|/srv/app|edit"], granted_at: "2026-11-01T09:00:00Z" },
+      };
+      await act(async () =>
+        root.render(
+          <>
+            <TaskEditor task={taskWithGrant} isCurrent={() => current} onClose={onClose} onSaved={onSaved} onDeleted={onDeleted} />
+            <Toasts />
+          </>,
+        ),
+      );
+      const grantRemoveBtn = dialog().querySelector<HTMLButtonElement>("[data-start-grant-kind] button")!;
+      await act(async () => {
+        clickSync(grantRemoveBtn);
+        clickSync(grantRemoveBtn);
+      });
+      expect(grantDeleteCount).toBe(1);
+      current = false;
+      await act(async () => grantGate.reject(new Error("late grant failure")));
+      await flush();
+      expect(document.body.textContent).not.toContain("late grant failure");
+
+      // 3. Unmounting during Run now must prevent /run navigation, toast, and onClose on late settlement.
+      act(() => root.unmount());
+      root = createRoot(host);
+      const runTask: Task = {
+        ...withRepeat(blankTask(), "daily", new Date(2026, 0, 2, 8)),
+        id: "t-run",
+        title: "Run target",
+        prompt: "Run checks",
+        time: "09:00",
+      };
+      await act(async () =>
+        root.render(
+          <>
+            <TaskEditor task={runTask} onClose={onClose} onSaved={onSaved} onDeleted={onDeleted} />
+            <Toasts />
+          </>,
+        ),
+      );
+      type(title(), "Run target edited");
+      const runBtn = button("立即运行");
+      await act(async () => {
+        clickSync(runBtn);
+        clickSync(runBtn);
+      });
+      // Unmount before PUT settles.
+      act(() => root.unmount());
+      await act(async () => runSaveGate.resolve(json({ task: { ...runTask, title: "Run target edited" } })));
+      await flush();
+      expect(runPostCount).toBe(0);
+      expect(onSaved).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(location.pathname + location.search + location.hash).toBe(prevURL);
+    } finally {
+      window.history.replaceState(null, "", prevURL);
+    }
+  });
+
+  it("preserves mutation exclusivity and scope/unmount fencing across seeded interleavings", async () => {
+    const prevURL = location.pathname + location.search + location.hash;
+    const mulberry32 = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let value = state;
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const makeTask = (id: string): Task => ({
+      ...withRepeat(blankTask(), "daily", new Date(2026, 0, 2, 8)),
+      id,
+      title: `Task ${id}`,
+      prompt: `Prompt for ${id}`,
+      time: "09:00",
+      run_session_id: `sess_${id}`,
+      run_machine_id: "m1",
+      start_grant: { kinds: [`m1|/work/${id}|edit`], granted_at: "2026-11-01T09:00:00Z" },
+    });
+
+    const taskIds = ["t1", "t2", "t3"] as const;
+    const hits = {
+      duplicateSaveBlocked: 0,
+      duplicateRunBlocked: 0,
+      duplicateFreshBlocked: 0,
+      duplicateDeleteBlocked: 0,
+      duplicateGrantBlocked: 0,
+      switchDuringPending: 0,
+      abaSwitch: 0,
+      staleCallbackBlocked: 0,
+      staleErrorToastBlocked: 0,
+      currentMutationSucceeded: 0,
+      unmountSettledSafely: 0,
+    };
+
+    try {
+      for (let seed = 1; seed <= 16; seed++) {
+        const rng = mulberry32(seed * 6151);
+
+        type OpKind = "save" | "run" | "fresh" | "delete" | "grant";
+        interface PendingOp {
+          kind: OpKind;
+          taskId: string;
+          epoch: number;
+          token: string;
+          resolve: (r: Response) => void;
+          reject: (e: unknown) => void;
+        }
+
+        const pending: PendingOp[] = [];
+        let activeId: string = taskIds[seed % taskIds.length]!;
+        let prevId = "";
+        let epoch = 1;
+        let scopeCurrent = true;
+        let mounted = true;
+        let opCounter = 0;
+
+        let savedCalls = 0;
+        let deletedCalls = 0;
+        let closedCalls = 0;
+        let reqsInEpoch = 0;
+        let grantReqsInEpoch = 0;
+        let deletedInEpoch = false;
+
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input), "http://localhost").pathname;
+            const method = (init?.method ?? "GET").toUpperCase();
+            if (path.includes("/assistant/runs")) return Promise.resolve(json({ runs: [] }));
+            const m = path.match(/\/assistant\/tasks\/([^/]+)(\/.*)?$/);
+            if (!m) return Promise.resolve(json({}));
+            const taskId = decodeURIComponent(m[1]!);
+            const suffix = m[2] ?? "";
+            let kind: OpKind = "save";
+            if (suffix === "/run" && method === "POST") kind = "run";
+            else if (suffix === "/fresh" && method === "POST") kind = "fresh";
+            else if (suffix === "/start-grant" && method === "DELETE") kind = "grant";
+            else if (suffix === "" && method === "DELETE") kind = "delete";
+            else if (suffix === "" && method === "PUT") kind = "save";
+
+            if (kind === "grant") grantReqsInEpoch++;
+            else reqsInEpoch++;
+
+            const token = `err-${seed}-${++opCounter}`;
+            return new Promise<Response>((resolve, reject) => {
+              pending.push({ kind, taskId, epoch, token, resolve, reject });
+            });
+          }),
+        );
+
+        const renderEditor = async () => {
+          await act(async () =>
+            root.render(
+              <>
+                <TaskEditor
+                  task={makeTask(activeId)}
+                  isCurrent={() => scopeCurrent}
+                  onClose={() => { closedCalls++; }}
+                  onSaved={() => { savedCalls++; }}
+                  onDeleted={() => { deletedCalls++; }}
+                />
+                <Toasts />
+              </>,
+            ),
+          );
+        };
+
+        const settle = async (idx: number) => {
+          const [op] = pending.splice(idx, 1);
+          if (!op) return;
+          const isStale = !mounted || !scopeCurrent || op.epoch !== epoch;
+          const fail = rng() < 0.35;
+          const savedBefore = savedCalls;
+          const deletedBefore = deletedCalls;
+          const closedBefore = closedCalls;
+          const urlBefore = location.pathname + location.search + location.hash;
+
+          await act(async () => {
+            if (fail) {
+              op.reject(new Error(op.token));
+            } else if (op.kind === "save") {
+              op.resolve(json({ task: { ...makeTask(op.taskId), title: `Saved ${op.taskId}` } }));
+            } else if (op.kind === "run") {
+              op.resolve(json({ session_id: `run_${op.taskId}`, machine_id: "m1" }));
+            } else if (op.kind === "fresh") {
+              op.resolve(json({ task: { ...makeTask(op.taskId), run_session_id: "" } }));
+            } else if (op.kind === "grant") {
+              op.resolve(json({ task: { ...makeTask(op.taskId), start_grant: null } }));
+            } else {
+              op.resolve(json({ ok: true }));
+            }
+          });
+          await flush();
+
+          if (isStale) {
+            expect(savedCalls, `seed=${seed}: stale ${op.kind} called onSaved`).toBe(savedBefore);
+            expect(deletedCalls, `seed=${seed}: stale ${op.kind} called onDeleted`).toBe(deletedBefore);
+            expect(closedCalls, `seed=${seed}: stale ${op.kind} called onClose`).toBe(closedBefore);
+            expect(location.pathname + location.search + location.hash).toBe(urlBefore);
+            if (fail) {
+              expect(document.body.textContent).not.toContain(op.token);
+              hits.staleErrorToastBlocked++;
+            }
+            if (!mounted) hits.unmountSettledSafely++;
+            else hits.staleCallbackBlocked++;
+          } else {
+            if (!fail) {
+              if (op.kind === "save" || op.kind === "fresh" || op.kind === "grant") {
+                expect(savedCalls).toBe(savedBefore + 1);
+              } else if (op.kind === "delete") {
+                expect(deletedCalls).toBe(deletedBefore + 1);
+                expect(closedCalls).toBe(closedBefore + 1);
+                deletedInEpoch = true;
+              } else if (op.kind === "run") {
+                expect(closedCalls).toBe(closedBefore + 1);
+                window.history.replaceState(null, "", prevURL);
+              }
+              hits.currentMutationSucceeded++;
+            }
+          }
+        };
+
+        await renderEditor();
+        await flush();
+
+        for (let step = 0; step < 12; step++) {
+          const roll = rng();
+          const hasMainPending = pending.some((p) => p.epoch === epoch && p.kind !== "grant");
+          const hasGrantPending = pending.some((p) => p.epoch === epoch && p.kind === "grant");
+
+          if (roll < 0.45 && scopeCurrent) {
+            const action = Math.floor(rng() * 5);
+            if (action === 0 && !hasMainPending && !deletedInEpoch) {
+              const titleEl = dialog().querySelector<HTMLInputElement>("input:not([type])");
+              if (titleEl) {
+                type(titleEl, `Edited ${activeId} ${step}`);
+                const saveBtn = button(t("common.save"));
+                if (saveBtn && !saveBtn.disabled) {
+                  const before = reqsInEpoch;
+                  await act(async () => {
+                    clickSync(saveBtn);
+                    clickSync(saveBtn);
+                  });
+                  expect(reqsInEpoch).toBe(before + 1);
+                  hits.duplicateSaveBlocked++;
+                }
+              }
+            } else if (action === 1 && !hasMainPending && !deletedInEpoch) {
+              const runBtn = button(t("assistant-taskeditor.run_now"));
+              if (runBtn && !runBtn.disabled) {
+                const before = reqsInEpoch;
+                await act(async () => {
+                  clickSync(runBtn);
+                  clickSync(runBtn);
+                });
+                expect(reqsInEpoch).toBe(before + 1);
+                hits.duplicateRunBlocked++;
+              }
+            } else if (action === 2 && !hasMainPending && !deletedInEpoch) {
+              const freshBtn = button(t("assistant-taskeditor.fresh_chat"));
+              if (freshBtn && !freshBtn.disabled) {
+                const before = reqsInEpoch;
+                await act(async () => {
+                  clickSync(freshBtn);
+                  clickSync(freshBtn);
+                });
+                expect(reqsInEpoch).toBe(before + 1);
+                hits.duplicateFreshBlocked++;
+              }
+            } else if (action === 3 && !hasMainPending && !deletedInEpoch) {
+              const delOpenBtn = button(t("assistant-taskeditor.delete"));
+              if (delOpenBtn && !delOpenBtn.disabled) {
+                await act(async () => { clickSync(delOpenBtn); });
+                const confirmBtn = button(t("assistant-taskeditor.delete"));
+                if (confirmBtn && !confirmBtn.disabled) {
+                  const before = reqsInEpoch;
+                  await act(async () => {
+                    clickSync(confirmBtn);
+                    clickSync(confirmBtn);
+                  });
+                  expect(reqsInEpoch).toBe(before + 1);
+                  hits.duplicateDeleteBlocked++;
+                }
+              }
+            } else if (!hasGrantPending && !deletedInEpoch) {
+              const grantBtn = dialog().querySelector<HTMLButtonElement>("[data-start-grant-kind] button");
+              if (grantBtn && !grantBtn.disabled) {
+                const before = grantReqsInEpoch;
+                await act(async () => {
+                  clickSync(grantBtn);
+                  clickSync(grantBtn);
+                });
+                expect(grantReqsInEpoch).toBe(before + 1);
+                hits.duplicateGrantBlocked++;
+              }
+            }
+          } else if (roll < 0.72) {
+            if (pending.some((p) => p.epoch === epoch)) hits.switchDuringPending++;
+            if (rng() < 0.25 && scopeCurrent) {
+              scopeCurrent = false;
+            } else {
+              scopeCurrent = true;
+              const others = taskIds.filter((id) => id !== activeId);
+              const nextId = prevId && prevId !== activeId && rng() < 0.5 ? prevId : others[Math.floor(rng() * others.length)]!;
+              if (nextId === prevId) hits.abaSwitch++;
+              prevId = activeId;
+              activeId = nextId;
+              epoch++;
+              reqsInEpoch = 0;
+              grantReqsInEpoch = 0;
+              deletedInEpoch = false;
+              await renderEditor();
+              await flush();
+            }
+          } else if (pending.length > 0) {
+            const staleIdx = pending.findIndex((p) => p.epoch !== epoch || !scopeCurrent);
+            const idx = staleIdx >= 0 && rng() < 0.65 ? staleIdx : Math.floor(rng() * pending.length);
+            await settle(idx);
+          }
+        }
+
+        if (seed % 3 === 0 && pending.length > 0) {
+          mounted = false;
+          act(() => root.unmount());
+          while (pending.length > 0) await settle(0);
+        } else {
+          while (pending.length > 0) await settle(0);
+          mounted = false;
+          act(() => root.unmount());
+        }
+        root = createRoot(host);
+      }
+
+      expect(hits.duplicateSaveBlocked).toBeGreaterThanOrEqual(4);
+      expect(hits.duplicateRunBlocked).toBeGreaterThanOrEqual(4);
+      expect(hits.duplicateFreshBlocked).toBeGreaterThanOrEqual(3);
+      expect(hits.duplicateDeleteBlocked).toBeGreaterThanOrEqual(3);
+      expect(hits.duplicateGrantBlocked).toBeGreaterThanOrEqual(3);
+      expect(hits.switchDuringPending).toBeGreaterThanOrEqual(4);
+      expect(hits.abaSwitch).toBeGreaterThanOrEqual(3);
+      expect(hits.staleCallbackBlocked).toBeGreaterThanOrEqual(4);
+      expect(hits.staleErrorToastBlocked).toBeGreaterThanOrEqual(2);
+      expect(hits.currentMutationSucceeded).toBeGreaterThanOrEqual(4);
+      expect(hits.unmountSettledSafely).toBeGreaterThanOrEqual(3);
+    } finally {
+      window.history.replaceState(null, "", prevURL);
+    }
   });
 });

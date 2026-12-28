@@ -131,14 +131,14 @@ func TestEnqueueOnce(t *testing.T) {
 func TestEnqueueNoted(t *testing.T) {
 	noted := func(p *post) (bool, error) {
 		r, _ := p.receiver("a")
-		return EnqueueNoted(context.Background(), r, Record[string](p), func(entries map[string]string) (map[string]string, note, bool) {
+		return EnqueueNoted(context.Background(), r, Record[string](p), func(entries map[string]string, _ []note) (map[string]string, note, bool, bool) {
 			if entries["seen"] != "" {
-				return nil, note{}, false
+				return nil, note{}, false, false
 			}
 			next := maps.Clone(entries)
 			next["seen"] = "once"
 			delete(entries, "old") // what it is given is its own
-			return next, note{id: "n"}, true
+			return next, note{id: "n"}, true, true
 		})
 	}
 	const before, with = "a:first() old=1", "a:first() a:n() old=1 seen=once"

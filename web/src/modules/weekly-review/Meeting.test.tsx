@@ -179,4 +179,39 @@ describe("the review meeting", () => {
     await flush();
     expect(stale).toBe(0);
   });
+
+  it("fences in-flight picks and clears busy/error state when manager changes for the same review id", async () => {
+    hub.answer = "__DEFER__";
+    const shown: WeeklyReview[] = [];
+    let stale = 0;
+    act(() => root.render(<MeetingBar review={offered} manager="work" onReview={(r) => shown.push(r)} onStale={() => stale++} />));
+    const slotLabel = meetingTime(offered.meeting!.slots![0]!);
+    act(() => button(slotLabel)!.click());
+    expect(hub.picks).toHaveLength(1);
+    const workPending = hub.pending!;
+
+    // Switch to another manager viewing the same week's review id while work's pick is still in flight.
+    act(() => root.render(<MeetingBar review={offered} manager="home" onReview={(r) => shown.push(r)} onStale={() => stale++} />));
+    expect(button(slotLabel)!.disabled).toBe(false);
+
+    // Work's late resolution must NOT overwrite home's review.
+    await act(async () => {
+      workPending.resolve(booked);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(shown).toEqual([]);
+    expect(stale).toBe(0);
+
+    // An error on home must not leak when switching back to work for the same review id.
+    hub.pending = null;
+    hub.refuse = true;
+    hub.answer = booked;
+    act(() => button(slotLabel)!.click());
+    await flush();
+    expect(host.querySelector("[role=alert]")?.textContent).toBe("That time is no longer free. Pick another.");
+
+    act(() => root.render(<MeetingBar review={offered} manager="work" onReview={(r) => shown.push(r)} onStale={() => stale++} />));
+    expect(host.querySelector("[role=alert]")).toBeNull();
+  });
 });

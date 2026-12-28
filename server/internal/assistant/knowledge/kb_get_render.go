@@ -14,14 +14,15 @@ import (
 	"github.com/nwverse/persona/server/internal/entityref"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Sectioned and compact rendering for kb_get (#26414).
 //
-// Leaving section empty (or "all") keeps the historical full rendering byte-for-byte so existing callers and
-// tests are unaffected. Callers that want smaller inline payloads without spilling to disk can pass
+// The full view prepends shared project context when present. Without it the historical output is unchanged.
+// Callers that want smaller inline payloads without spilling to disk can pass
 // section="compact" (essentials of meta + summary + latest log tail), or read individual sections ("meta",
 // "summary", "log", "messages") with optional recent_chars, limit and offset parameters.
 
@@ -271,6 +272,53 @@ func renderKBGetBoundedWithPath(
 		return FitKBGetBounded(out, displayPath, maxBytes, 0)
 	}
 	return out
+}
+
+// projectWithContext reserves the first part of the full owner view before
+// fitting history. Only line-limited requests pass a log offset to the renderer.
+func (r kbGetRender) projectWithContext(rows []kbwire.WorkspaceContext, maxBytes int) string {
+	budget := effectiveKBGetMaxBytes(maxBytes)
+	prefix := renderWorkspaceContext(rows, budget/2)
+	history := renderKBGetFullRaw(r.e, r.kind, r.detail, r.limit, r.offset, r.loc, r.lang, r.review,
+		r.minutesActions, r.recapActions, r.recordingsAt, false, nil, nil, r.priority...)
+	if r.limit > 0 && maxBytes <= 0 {
+		return FitKBGet(prefix+history, r.detail.Path)
+	}
+	return fitProjectHistory(prefix, history, r.detail.Path, budget)
+}
+
+// renderWorkspaceContext divides the reserved space among directions. A long
+// brief leaves room for decisions, which in turn leave room for artifacts.
+func renderWorkspaceContext(rows []kbwire.WorkspaceContext, budget int) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("workspace_context:\n")
+	for i, row := range rows {
+		left := budget - b.Len()
+		if left < 128 {
+			break
+		}
+		end := b.Len() + min(left, max(128, left/(len(rows)-i)))
+		fmt.Fprintf(&b, "[%s] ", textfmt.ClipBytes(row.WorkspaceID.String(), (end-b.Len())/4))
+		write := func(text string, more bool) {
+			n := end - b.Len() - 1
+			if more {
+				n /= 2
+			}
+			b.WriteString(textfmt.ClipBytes(text, n))
+			b.WriteByte('\n')
+		}
+		write(row.Brief, len(row.Decisions)+len(row.Artifacts) > 0)
+		if len(row.Decisions) > 0 {
+			write("Confirmed: "+strings.Join(row.Decisions, "\nConfirmed: "), len(row.Artifacts) > 0)
+		}
+		if len(row.Artifacts) > 0 {
+			write("Artifact: "+strings.Join(row.Artifacts, "\nArtifact: "), false)
+		}
+	}
+	return b.String()
 }
 
 func stripKBGetPathHeader(out, localPath string) string {

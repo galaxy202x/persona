@@ -74,6 +74,7 @@ type fleetBook struct {
 	// reportSent: assistant conversation -> when a scheduled run or a task notice was sent into it (noteReportTurn):
 	// the turn it starts is pushed however short it is.
 	reportSent map[string]time.Time
+	codexTurn  fleetstate.Turn // the first saves of new Codex cards and the session-over pass take turns (fleet_ix_codex.go)
 	// cardTell serializes telling the hub a card with checking it is still held (fleet_ix.go tellCard).
 	cardTell sync.Mutex
 	// A card can be withdrawn while it is being told. Reconnect takes both locks to order its
@@ -83,15 +84,10 @@ type fleetBook struct {
 	codexEnded     map[string]time.Time // Codex card id -> when the node stopped listing it (fleet_ix_codex.go)
 	// An exact occurrence can still be in an in-flight node inventory after its receipt.
 	codexAnswered map[string]time.Time
-	// screenAnswered: screen card id -> when it was answered (fleet_ix_screen.go screenJustAnsweredLocked)
-	screenAnswered map[string]answeredScreen
-	screenProbes   screencard.Probes
-	// screenDetached: screen card id -> the card its node's connection ended while it was open, or that went while its
-	// terminal could not be read: read again off the same dialog, it is that card, not a new question (screencard.Back).
-	screenDetached map[string]screencard.Gone
-	// screenHandedBack: screen card id -> the card handed back to the computer (screencard.HandedBack):
-	// the same dialog still on screen gets no new card until the agent moves on (#4867).
-	screenHandedBack map[string]screencard.Gone
+	// screen owns the screen-card occurrence memory (answered holds, probe
+	// coalescing, detached and handed-back marks) with its own lock; the rules
+	// and records live in screencard.Book (fleet_ix_screen.go).
+	screen screencard.Book
 	// handoffBy: hand-off card id -> the approval that claimed it, with the device the hub vouched for (secret_handoff.go:
 	// only such an approval counts).
 	handoffBy map[string]handoffClaim

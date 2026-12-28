@@ -2,6 +2,7 @@ package convtags
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -41,6 +43,10 @@ func (*tagBookHost) InvalidateGroupProfile(int64) {
 	panic("legacy tag writes never invalidate a profile")
 }
 func (*tagBookHost) GroupsChanged(ctx context.Context) { panic("tag writes never emit a group change") }
+func (*tagBookHost) SyncResidents(context.Context, *struct{}, []group, []group, Records, Records, []string) (ResidentTransition, error) {
+	return ResidentTransition{}, nil
+}
+func (*tagBookHost) ResidentsChanged(context.Context, struct{}, struct{}, ResidentTransition) {}
 
 func TestConversationTagsRecordsStayStableAcrossWrites(t *testing.T) {
 	h := &tagBookHost{platformtest.NewBase(t)}
@@ -259,4 +265,174 @@ func TestOneGroup(t *testing.T) {
 			t.Errorf("OneGroup(%v, %v) = %v, want %v", c.prev, c.next, got, c.want)
 		}
 	}
+}
+
+type batchProfile struct {
+	Groups  []group
+	Filters []string
+}
+
+type batchGroupStore struct {
+	*platformtest.MemStore
+	mu       sync.Mutex
+	revs     map[string]int64
+	compares int
+}
+
+func (s *batchGroupStore) SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error) {
+	found, err := s.Setting(ctx, key, out)
+	if err != nil {
+		return 0, false, err
+	}
+	s.mu.Lock()
+	rev := s.revs[key]
+	s.mu.Unlock()
+	return rev, found, nil
+}
+
+func (s *batchGroupStore) CompareSettingsRevisions(ctx context.Context, expected map[string]int64, values map[string]any) (map[string]int64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.compares++
+	for k, want := range expected {
+		if s.revs[k] != want {
+			return nil, false, nil
+		}
+	}
+	out := make(map[string]int64, len(values))
+	for k, v := range values {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, false, err
+		}
+		var parsed any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, false, err
+		}
+		if err := s.PutSetting(ctx, k, parsed); err != nil {
+			return nil, false, err
+		}
+		s.revs[k]++
+		out[k] = s.revs[k]
+	}
+	return out, true, nil
+}
+
+func (s *batchGroupStore) CompareSettingsWithPendingAdmissions(ctx context.Context, expected map[string]int64, values map[string]any, _ func([]byte, []byte) ([]byte, []byte, error)) (map[string]int64, bool, error) {
+	return s.CompareSettingsRevisions(ctx, expected, values)
+}
+
+type batchGroupHost struct {
+	*platformtest.FakeBase
+	onTarget func(id string) (string, int64, error)
+}
+
+func (*batchGroupHost) ValidConversationID(id string) bool { return id != "" }
+func (*batchGroupHost) GroupFields(p batchProfile) ([]group, []string) {
+	return p.Groups, p.Filters
+}
+func (*batchGroupHost) WithGroupFields(p batchProfile, gs []group, fs []string) batchProfile {
+	p.Groups, p.Filters = gs, fs
+	return p
+}
+func (*batchGroupHost) LegacyGroups(context.Context) []group { return nil }
+func (h *batchGroupHost) TagTarget(_ context.Context, _ settings.RevisionStore, _ *batchProfile, _, id string) (string, int64, error) {
+	return h.onTarget(id)
+}
+func (*batchGroupHost) CompareGroupRename(context.Context, GroupStore, map[string]int64, map[string]any, string, string) (map[string]int64, bool, error) {
+	panic("unused")
+}
+func (*batchGroupHost) InstallGroupProfile(context.Context, settings.RevisionStore, *batchProfile) {}
+func (*batchGroupHost) InvalidateGroupProfile(int64)                                               {}
+func (*batchGroupHost) GroupsChanged(context.Context)                                              {}
+func (*batchGroupHost) SyncResidents(context.Context, *batchProfile, []group, []group, Records, Records, []string) (ResidentTransition, error) {
+	return ResidentTransition{}, nil
+}
+func (*batchGroupHost) ResidentsChanged(context.Context, batchProfile, batchProfile, ResidentTransition) {
+}
+
+func TestReplaceGroupsRejectsMidBatchDeletionRevisionAdvance(t *testing.T) {
+	ctx := t.Context()
+	initial := []group{{Tag: "trip", Color: "blue"}}
+	moves := []assistantwire.ConversationGroupPlacement{
+		{ConversationID: "convA", Group: "trip"},
+		{ConversationID: "convB", Group: "trip"},
+	}
+
+	t.Run("mid-batch deletion advances deletions revision", func(t *testing.T) {
+		st := &batchGroupStore{
+			MemStore: &platformtest.MemStore{},
+			revs:     map[string]int64{settings.ProfileKey: 1, BookKey: 1, db.ConversationDeletionsKey: 5},
+		}
+		if err := st.PutSetting(ctx, settings.ProfileKey, batchProfile{Groups: initial}); err != nil {
+			t.Fatal(err)
+		}
+		base := platformtest.NewBase(t)
+		base.SetStore(st)
+		h := &batchGroupHost{
+			FakeBase: base,
+			onTarget: func(id string) (string, int64, error) {
+				st.mu.Lock()
+				rev := st.revs[db.ConversationDeletionsKey]
+				if id == "convA" {
+					// Simulate convA being deleted concurrently after move 1 validated it.
+					st.revs[db.ConversationDeletionsKey] = rev + 1
+				}
+				st.mu.Unlock()
+				return "mac", rev, nil
+			},
+		}
+		book := new(Book[batchProfile])
+		ed := NewEditor[batchProfile](h, new(sync.Mutex), book)
+
+		changed, err := ed.ReplaceGroups(ctx, initial, initial, moves)
+		if !errors.Is(err, ErrGroupsChanged) || changed {
+			t.Fatalf("ReplaceGroups with mid-batch deletion = (changed=%v, err=%v), want (false, ErrGroupsChanged)", changed, err)
+		}
+		if st.compares != 0 {
+			t.Fatalf("expected no CAS commit on stale deletion revision, got %d compares", st.compares)
+		}
+		var saved Records
+		if _, err := st.Setting(ctx, BookKey, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if len(saved) != 0 {
+			t.Fatalf("deleted convA must not be written into stored tag book, got %+v", saved)
+		}
+	})
+
+	t.Run("consistent deletions revision across moves commits", func(t *testing.T) {
+		st := &batchGroupStore{
+			MemStore: &platformtest.MemStore{},
+			revs:     map[string]int64{settings.ProfileKey: 1, BookKey: 1, db.ConversationDeletionsKey: 5},
+		}
+		if err := st.PutSetting(ctx, settings.ProfileKey, batchProfile{Groups: initial}); err != nil {
+			t.Fatal(err)
+		}
+		base := platformtest.NewBase(t)
+		base.SetStore(st)
+		h := &batchGroupHost{
+			FakeBase: base,
+			onTarget: func(id string) (string, int64, error) {
+				st.mu.Lock()
+				rev := st.revs[db.ConversationDeletionsKey]
+				st.mu.Unlock()
+				return "mac", rev, nil
+			},
+		}
+		book := new(Book[batchProfile])
+		ed := NewEditor[batchProfile](h, new(sync.Mutex), book)
+
+		changed, err := ed.ReplaceGroups(ctx, initial, initial, moves)
+		if err != nil || !changed {
+			t.Fatalf("ReplaceGroups with stable deletion revision = (changed=%v, err=%v), want (true, nil)", changed, err)
+		}
+		var saved Records
+		if _, err := st.Setting(ctx, BookKey, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(saved.TagsOf("convA"), []string{"trip"}) || !slices.Equal(saved.TagsOf("convB"), []string{"trip"}) {
+			t.Fatalf("saved records = %+v, want both convA and convB in trip", saved)
+		}
+	})
 }

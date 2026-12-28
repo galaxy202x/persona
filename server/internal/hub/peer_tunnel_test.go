@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/federation/tunneltest"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
@@ -202,7 +203,7 @@ func startRealTunnelHub(t *testing.T, opts realTunnelHubOpts) *realTunnelHub {
 	})
 
 	t.Cleanup(func() {
-		h.stopPeerLinks()
+		h.peerComponent().StopPeerLinks()
 		cancel()
 		select {
 		case <-rh.serveDone:
@@ -219,30 +220,30 @@ func pairPrimaryToEntry(t *testing.T, primary, entry *realTunnelHub) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	code, err := entry.h.newPeerCode(ctx)
+	code, err := entry.h.peerComponent().NewPeerCode(ctx)
 	if err != nil {
 		t.Fatalf("entry newPeerCode: %v", err)
 	}
-	if _, err := primary.h.joinPeer(ctx, code.Code); err != nil {
+	if _, err := primary.h.peerComponent().JoinPeer(ctx, code.Code); err != nil {
 		t.Fatalf("primary joinPeer: %v", err)
 	}
 	eventually(t, 15*time.Second, "primary-dialed mesh link and mesh view established", func() bool {
-		pl := primary.h.peerLinkTo(entry.h.hubID())
-		el := entry.h.peerLinkTo(primary.h.hubID())
+		pl := primary.h.peerComponent().PeerLinkTo(entry.h.hubID())
+		el := entry.h.peerComponent().PeerLinkTo(primary.h.hubID())
 		return pl != nil && el != nil && primary.h.topologyView().Reachable(entry.h.hubID())
 	})
-	if _, err := primary.h.setCenter(ctx, primary.h.hubID(), false); err != nil {
+	if _, err := primary.h.peerComponent().SetCenter(ctx, primary.h.hubID(), false); err != nil {
 		t.Fatalf("primary setCenter: %v", err)
 	}
 	eventually(t, 15*time.Second, "entry recognizes primary as center and has primary record", func() bool {
-		if !entry.h.isMember() || entry.h.centerID() != primary.h.hubID() {
+		if !entry.h.peerComponent().IsMember() || entry.h.peerComponent().CenterID() != primary.h.hubID() {
 			return false
 		}
-		rec := entry.h.recordOf(primary.h.hubID())
+		rec := entry.h.peerComponent().RecordOf(primary.h.hubID())
 		return rec != nil && rec.TLSPort > 0 && rec.FP != "" && entry.h.topologyView().Reachable(primary.h.hubID())
 	})
-	pl := primary.h.peerLinkTo(entry.h.hubID())
-	el := entry.h.peerLinkTo(primary.h.hubID())
+	pl := primary.h.peerComponent().PeerLinkTo(entry.h.hubID())
+	el := entry.h.peerComponent().PeerLinkTo(primary.h.hubID())
 	if pl == nil || el == nil || pl.Dialer != primary.h.hubID() || el.Dialer != primary.h.hubID() {
 		t.Fatalf("mesh link must be dialed outbound by primary: primary=%v entry=%v", pl, el)
 	}
@@ -427,7 +428,7 @@ func TestMeshLinkTunnelConnectTargetRefused(t *testing.T) {
 	// Tunneled connections on the primary hub always classify as sourcePublic even if a compromised member
 	// supplies a loopback client IP in X-Persona-Peer-Client (master token must be refused on /api/v1/auth/tokens).
 	t.Run("compromised member cannot spoof loopback source on tunnel", func(t *testing.T) {
-		pipe, status, err := entry.h.openLinkTunnel(context.Background(), hubB, netip.MustParseAddr("127.0.0.1"))
+		pipe, status, err := entry.h.peerComponent().OpenLinkTunnel(context.Background(), hubB, netip.MustParseAddr("127.0.0.1"))
 		if err != nil || status != http.StatusSwitchingProtocols {
 			t.Fatalf("openLinkTunnel with loopback client IP: status=%d err=%v", status, err)
 		}
@@ -771,7 +772,7 @@ func (r *simpleRecorder) Header() http.Header         { return r.hdr }
 func (r *simpleRecorder) WriteHeader(code int)        { r.code = code }
 func (r *simpleRecorder) Write(p []byte) (int, error) { return r.buf.Write(p) }
 
-type pipeNetConn struct{ pipe *nodePipe }
+type pipeNetConn struct{ pipe *federation.NodePipe }
 
 func (p *pipeNetConn) Read(b []byte) (int, error)       { return p.pipe.R.Read(b) }
 func (p *pipeNetConn) Write(b []byte) (int, error)      { return p.pipe.W.Write(b) }
@@ -1225,29 +1226,29 @@ func TestAcquireEntryTunnelSlotCaps(t *testing.T) {
 	h := &Hub{}
 	var releases []func()
 	// Fill the member's global cap (64) across 16 distinct client source keys (4 each).
-	numClients := maxLinkTunnelsPerMember / maxLinkTunnelsPerIP
+	numClients := federation.MaxLinkTunnelsPerMember / federation.MaxLinkTunnelsPerIP
 	for i := range numClients {
 		key := fmt.Sprintf("203.0.113.%d", i+1)
-		for j := range maxLinkTunnelsPerIP {
-			rel, status, ok := h.acquireEntryTunnelSlot(key)
+		for j := range federation.MaxLinkTunnelsPerIP {
+			rel, status, ok := h.peerComponent().AcquireEntryTunnelSlot(key)
 			if !ok || status != 0 || rel == nil {
-				t.Fatalf("client %s slot %d/%d failed: status=%d ok=%v", key, j+1, maxLinkTunnelsPerIP, status, ok)
+				t.Fatalf("client %s slot %d/%d failed: status=%d ok=%v", key, j+1, federation.MaxLinkTunnelsPerIP, status, ok)
 			}
 			releases = append(releases, rel)
 		}
 		// One extra slot from the same client hits the per-IP cap (429).
-		if _, status, ok := h.acquireEntryTunnelSlot(key); ok || status != http.StatusTooManyRequests {
+		if _, status, ok := h.peerComponent().AcquireEntryTunnelSlot(key); ok || status != http.StatusTooManyRequests {
 			t.Fatalf("client %s over per-IP cap: status=%d ok=%v, want 429 false", key, status, ok)
 		}
 	}
 	// A fresh distinct client hits the global member cap (503).
-	if _, status, ok := h.acquireEntryTunnelSlot("198.51.100.1"); ok || status != http.StatusServiceUnavailable {
+	if _, status, ok := h.peerComponent().AcquireEntryTunnelSlot("198.51.100.1"); ok || status != http.StatusServiceUnavailable {
 		t.Fatalf("fresh client over global cap: status=%d ok=%v, want 503 false", status, ok)
 	}
 	// Releasing one slot frees room for a new client; double release is a no-op.
 	releases[0]()
 	releases[0]()
-	relNew, status, ok := h.acquireEntryTunnelSlot("198.51.100.1")
+	relNew, status, ok := h.peerComponent().AcquireEntryTunnelSlot("198.51.100.1")
 	if !ok || status != 0 {
 		t.Fatalf("fresh client after 1 release: status=%d ok=%v, want ok", status, ok)
 	}
@@ -1341,16 +1342,16 @@ func TestMeshLinkTunnelAvailabilityHardening(t *testing.T) {
 		defer closeHeld()
 
 		// Fill attacker IPv4's per-IP cap.
-		for i := range maxLinkTunnelsPerIP {
+		for i := range federation.MaxLinkTunnelsPerIP {
 			status, _, conn, _ := tunneltest.ConnectResp(t, attackerV4Addr, proxyTLS, validTarget, validTarget)
 			if status != http.StatusOK {
 				_ = conn.Close()
-				t.Fatalf("attacker IPv4 tunnel %d/%d = %d, want 200", i+1, maxLinkTunnelsPerIP, status)
+				t.Fatalf("attacker IPv4 tunnel %d/%d = %d, want 200", i+1, federation.MaxLinkTunnelsPerIP, status)
 			}
 			held = append(held, conn)
 		}
-		if entryN, entryIPs, _ := tunnelSlotCounts(entry.h); entryN != maxLinkTunnelsPerIP || entryIPs != 1 {
-			t.Fatalf("entry active tunnels = %d (%d IPs), want %d (1 IP)", entryN, entryIPs, maxLinkTunnelsPerIP)
+		if entryN, entryIPs, _ := tunnelSlotCounts(entry.h); entryN != federation.MaxLinkTunnelsPerIP || entryIPs != 1 {
+			t.Fatalf("entry active tunnels = %d (%d IPs), want %d (1 IP)", entryN, entryIPs, federation.MaxLinkTunnelsPerIP)
 		}
 
 		// 5th concurrent tunnel from the same IPv4 must be refused with 429 + Retry-After.
@@ -1367,11 +1368,11 @@ func TestMeshLinkTunnelAvailabilityHardening(t *testing.T) {
 		checkInnerHealth(t, otherV4Addr)
 
 		// IPv6 clients are grouped by /64: filling via ::1 refuses ::2 in the same /64, while another /64 succeeds.
-		for i := range maxLinkTunnelsPerIP {
+		for i := range federation.MaxLinkTunnelsPerIP {
 			status, _, conn, _ := tunneltest.ConnectResp(t, attackerV6AAddr, proxyTLS, validTarget, validTarget)
 			if status != http.StatusOK {
 				_ = conn.Close()
-				t.Fatalf("attacker IPv6 tunnel %d/%d = %d, want 200", i+1, maxLinkTunnelsPerIP, status)
+				t.Fatalf("attacker IPv6 tunnel %d/%d = %d, want 200", i+1, federation.MaxLinkTunnelsPerIP, status)
 			}
 			held = append(held, conn)
 		}
@@ -1621,11 +1622,11 @@ func TestMeshLinkTunnelAvailabilityHardening(t *testing.T) {
 				_ = c.Close()
 			}
 		}()
-		for i := range maxLinkTunnelsPerIP {
+		for i := range federation.MaxLinkTunnelsPerIP {
 			status, _, conn, _ := tunneltest.ConnectResp(t, attackerV4Addr, proxyTLS, validTarget, validTarget)
 			if status != http.StatusOK {
 				_ = conn.Close()
-				t.Fatalf("attacker fill %d/%d = %d, want 200", i+1, maxLinkTunnelsPerIP, status)
+				t.Fatalf("attacker fill %d/%d = %d, want 200", i+1, federation.MaxLinkTunnelsPerIP, status)
 			}
 			attackerHeld = append(attackerHeld, conn)
 		}
@@ -1706,13 +1707,13 @@ func setEntryEndpoints(entry *realTunnelHub, eps ...Endpoint) {
 	entry.h.public.mu.Lock()
 	entry.h.public.endpoints = eps
 	entry.h.public.mu.Unlock()
-	entry.h.meshPublish(true)
+	entry.h.peerComponent().MeshPublish(true)
 }
 
 // restartRealTunnelHub stops rh and starts it again on its addresses, directory (its TLS key) and store.
 func restartRealTunnelHub(t *testing.T, rh *realTunnelHub) *realTunnelHub {
 	t.Helper()
-	rh.h.stopPeerLinks()
+	rh.h.peerComponent().StopPeerLinks()
 	rh.cancel()
 	err := <-rh.serveDone
 	rh.serveDone <- err // for its cleanup
@@ -1780,7 +1781,7 @@ func TestComputerJoinsThroughTheEntryHubFromItsPairingLinkPostgres(t *testing.T)
 	pc := linkComputer(t, center, machineID)
 	u, err := url.Parse(pc.PairURL)
 	if err != nil || !slices.Equal(pc.Via, []string{entryURL}) || !slices.Equal(pc.ViaFP, []string{entryPin}) ||
-		!slices.Equal(u.Query()["via"], pc.Via) || !slices.Contains(u.Query()["alt"], center.h.linkTunnelURL()) {
+		!slices.Equal(u.Query()["via"], pc.Via) || !slices.Contains(u.Query()["alt"], center.h.peerComponent().LinkTunnelURL()) {
 		t.Fatalf("the computer's pairing link %s (%v)", pc.PairURL, err)
 	}
 	node, _ := tunneltest.ResidentNode(t, "uid-mac-entry", sessionID, "Entry Session", nil)
@@ -1856,12 +1857,12 @@ func TestEntryHubFailuresSayWhichHopFailed(t *testing.T) {
 	network.EntryDown.Store(false)
 
 	port, _ := center.h.tlsPin()
-	target, raw := linkTunnelAuthority(center.h.hubID(), port), &tls.Config{InsecureSkipVerify: true} // Link pins it
+	target, raw := federation.LinkTunnelAuthority(center.h.hubID(), port), &tls.Config{InsecureSkipVerify: true} // Link pins it
 	var held []net.Conn
-	for i := range maxLinkTunnelsPerIP + 1 {
+	for i := range federation.MaxLinkTunnelsPerIP + 1 {
 		status, conn, _ := tunneltest.Connect(t, entry.tlsAddr, raw, target, target)
 		held = append(held, conn)
-		if want := cmp.Or(http.StatusTooManyRequests*min(1, i/maxLinkTunnelsPerIP), http.StatusOK); status != want {
+		if want := cmp.Or(http.StatusTooManyRequests*min(1, i/federation.MaxLinkTunnelsPerIP), http.StatusOK); status != want {
 			t.Fatalf("tunnel %d: %d, want %d", i+1, status, want)
 		}
 	}
@@ -1870,7 +1871,7 @@ func TestEntryHubFailuresSayWhichHopFailed(t *testing.T) {
 		_ = c.Close()
 	}
 
-	center.h.stopPeerLinks()
-	eventually(t, 15*time.Second, "the entry hub lost the center", func() bool { return entry.h.peerLinkTo(center.h.hubID()) == nil })
+	center.h.peerComponent().StopPeerLinks()
+	eventually(t, 15*time.Second, "the entry hub lost the center", func() bool { return entry.h.peerComponent().PeerLinkTo(center.h.hubID()) == nil })
 	fails(cut, "link-errors.entry_no_hub", i18n.Args{"status": http.StatusServiceUnavailable})
 }

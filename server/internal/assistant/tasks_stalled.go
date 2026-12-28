@@ -277,11 +277,11 @@ func (s *Service) continueTimedOut(ctx context.Context, task Todo) (json.RawMess
 		}
 		byID[[2]string{c.MachineID, c.SessionID}] = c
 	}
-	st, claimed := s.claimTaskStart(task.ID)
+	st, claimed := s.tasks.starts.Claim(task.ID)
 	if !claimed {
 		return s.todoView(ctx, task.ID)
 	}
-	defer func() { s.endTaskStart(task.ID, st, proto.Session{}) }()
+	defer func() { s.tasks.starts.Finish(st, proto.Session{}, false) }()
 	for _, a := range current.Agents {
 		if !a.active() {
 			continue

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -220,6 +221,9 @@ type responseEnvelope struct {
 }
 
 func (c *client) do(ctx context.Context, path string, query url.Values, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if c == nil || c.base == "" || c.token == "" {
 		return errNotConfigured
 	}
@@ -241,6 +245,9 @@ func (c *client) do(ctx context.Context, path string, query url.Values, out any)
 
 	res, err := c.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return mapRequestError(ctx, err)
 	}
 	defer res.Body.Close()
@@ -269,12 +276,15 @@ func (c *client) do(ctx context.Context, path string, query url.Values, out any)
 	switch {
 	case res.StatusCode >= 200 && res.StatusCode < 300:
 		var envelope responseEnvelope
-		if err := json.Unmarshal(data, &envelope); err != nil || !envelope.Success ||
-			len(envelope.Data) == 0 || string(envelope.Data) == "null" {
+		if err := json.Unmarshal(data, &envelope); err != nil || !envelope.Success {
+			return errInvalidResponse
+		}
+		trimmedData := bytes.TrimSpace(envelope.Data)
+		if len(trimmedData) == 0 || bytes.Equal(trimmedData, []byte("null")) {
 			return errInvalidResponse
 		}
 		if out != nil {
-			if err := json.Unmarshal(envelope.Data, out); err != nil {
+			if err := json.Unmarshal(trimmedData, out); err != nil {
 				return errInvalidResponse
 			}
 		}
@@ -385,9 +395,20 @@ func instanceURL(raw string) (string, error) {
 		return "", errors.New("instance_url must be one clean absolute HTTPS address")
 	}
 	u, err := url.Parse(value)
-	if err != nil || u.Host == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" ||
-		u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.RawPath != "" {
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.RawPath != "" || strings.HasSuffix(u.Host, ":") {
 		return "", errors.New("instance_url must be a clean absolute address without credentials, query or fragment")
+	}
+	if port := u.Port(); port != "" {
+		p, perr := strconv.Atoi(port)
+		if perr != nil || p < 1 || p > 65535 || strconv.Itoa(p) != port {
+			return "", errors.New("instance_url has an invalid port")
+		}
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil {
+		if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			return "", errors.New("instance_url points to a disallowed network address")
+		}
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "https" && !(scheme == "http" && isLoopbackHost(u.Hostname())) {

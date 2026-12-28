@@ -62,7 +62,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 }
 
 func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p logicalhistory.Projection) {
-	now, after, projecting := p.Begin(s.inOrder)
+	now, after := p.Begin(s.inOrder)
 	delta := p.Delta(&s.fleet.dirty, s.devs, machine)
 	list = s.deletionRows(context.Background(), machine, list, false)
 	list = slices.DeleteFunc(list, func(row proto.Session) bool { return row.IsDeleted() })
@@ -87,6 +87,7 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 		list[i].Title = transcript.Title(list[i].Title)
 	}
 	for _, sess := range list {
+		s.compactionCycles.ObserveSession(machine, sess.SessionID, sess.Compaction.Running(), now)
 		if roundbind.IsStandaloneCompactionRow(sess.Compaction, sess.Status, sess.UpdatedAt) {
 			continue // standalone maintenance has no work edge
 		}
@@ -151,7 +152,7 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 			defer s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.clearDeliveryFollowupTurn(sess.SessionID)
 			s.turnEndSeen(machine, sess, now, after)
-			s.noteAgentSendReplyObserved(machine, sess, now)
+			s.applyReplyWakes(nil, s.tasks.replyWaits.Observe(machine, sess, now, s.logf))
 		case (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) &&
 			(sess.Status != prev || sess.Rev != was.Rev || sess.LastText != was.LastText || !sess.UpdatedAt.Equal(was.UpdatedAt)) &&
 			s.takeTaskAnswerRetry(machine, sess.SessionID):
@@ -252,12 +253,8 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 	s.sessionsChanged(machine)
 	s.searchIndex().ObserveSessions(machine, list) // the chat search index reads what changed (searchindex)
 	s.durableHistory().ObserveSessions(machine, list)
-	d := DeviceSessions{MachineID: machine, Sessions: list, Connected: connected}
-	if projecting {
-		after(func() { s.SessionsChanged(context.Background(), d) })
-	} else {
-		s.fleet.q.lists.Put(machine, d, after, func(d DeviceSessions) { s.SessionsChanged(context.Background(), d) })
-	}
+	// Messages from other conversations, for those no longer running; the todos' links and herdr marks (newest list only, a projected one too: #27746).
+	s.fleet.q.lists.Put(machine, DeviceSessions{MachineID: machine, Sessions: list, Connected: connected}, s.inOrder, func(d DeviceSessions) { s.SessionsChanged(context.Background(), d) })
 }
 
 // turnEndSeen is what a working → stopped edge of sess starts: its finished push, the next message's suggestion and the turn's end for the conversations and tasks (TurnEnded). The caller ends a "just me" mark after it (justMeEnded).
@@ -313,7 +310,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 		return // no longer listed, or working again: that is its turn now
 	}
 	s.turnEndSeen(machine, sess, time.Now(), s.inOrder)
-	s.noteAgentSendReplyObserved(machine, sess, observedAt)
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe(machine, sess, observedAt, s.logf))
 	s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
@@ -337,7 +334,7 @@ func (s *Service) reconnectedTaskEnd(machine, todo string, conn time.Time, group
 	}
 	s.turnEndSeen(machine, rep, time.Now(), s.inOrder)
 	for _, sess := range group {
-		s.noteAgentSendReplyObserved(machine, sess, observedAt)
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe(machine, sess, observedAt, s.logf))
 		s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 	}
 }
@@ -609,7 +606,7 @@ func (s *Service) publishListAtArchiveMarkLocked(machine string, fixed ...uint64
 		return list, true, !tagsKnownBefore && f.rep.tagsKnown()
 	}
 	if s.directionTreeMachine(machine) && !s.todoRunsOn(machine) {
-		s.directionTreeSoon()
+		s.refreshDirectionTree(false)
 	}
 	s.todoRunsChanged(machine, true) // a card, a seen turn: a to-do's view may file it elsewhere (todo_view_push.go)
 	delivered := s.hub.Tell(event, payload) == nil && archivedOK

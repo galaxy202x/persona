@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,20 +205,7 @@ func (s *Service) collectBoundReviewRepos(ctx context.Context, t Todo, run AutoR
 		}
 	}
 
-	// Copy task-owned workspace claims without holding s.tasks.mu across any RPC/store work.
-	var claimed []string
-	prefix := targetMachine + "\x00"
-	s.tasks.mu.Lock()
-	for claim, owner := range s.tasks.workspaceClaims {
-		if owner == t.ID {
-			if dir, ok := strings.CutPrefix(claim, prefix); ok {
-				claimed = append(claimed, dir)
-			}
-		}
-	}
-	s.tasks.mu.Unlock()
-	slices.Sort(claimed)
-	for _, dir := range claimed {
+	for _, dir := range s.tasks.workspaces.Paths(targetMachine, t.ID) {
 		add(dir)
 	}
 

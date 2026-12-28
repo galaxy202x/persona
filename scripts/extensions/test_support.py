@@ -1,5 +1,6 @@
 """Synthetic, ephemeral signing and archive fixtures; never use an official private key."""
 import base64
+import gzip
 import io
 import os
 import pathlib
@@ -62,9 +63,12 @@ def isolated_environ(**values):
 
 def archive(manifest, files=()):
     output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode="w:gz") as file:
-        for path, data, mode in [("persona-extension.json", catalog.encode(manifest), 0o644), *files]:
-            info = tarfile.TarInfo(manifest["id"] + "/" + path)
-            info.size, info.mode = len(data), mode
-            file.addfile(info, io.BytesIO(data))
+    # Use the production packer's stable gzip header. The tar member
+    # times alone cannot prevent two builds from differing across seconds.
+    with gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0, compresslevel=9) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as bundle:
+            for path, data, mode in [("persona-extension.json", catalog.encode(manifest), 0o644), *files]:
+                info = tarfile.TarInfo(manifest["id"] + "/" + path)
+                info.size, info.mode = len(data), mode
+                bundle.addfile(info, io.BytesIO(data))
     return output.getvalue()

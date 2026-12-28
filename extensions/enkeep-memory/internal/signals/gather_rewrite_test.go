@@ -377,3 +377,90 @@ func TestGatherSignalsRetryAfterCancelledPassPreservesStaleCursor(t *testing.T) 
 		})
 	}
 }
+
+// Same-day signals rereads (c.Day == day) populate CursorSeq and Cursor even though After is 0, so a cold-cache
+// shortened rewrite resets sd.Read[ref] and committing a same-day rewrite ending at the exact same seq clears
+// the stale cursor marker without looping on Rewritten.
+func TestGatherSameDayColdCacheShortenedAndSameSeqCommit(t *testing.T) {
+	day := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+	const ref = "agents/m1/s1"
+
+	t.Run("same_day_cold_cache_shortened_resets_cursor", func(t *testing.T) {
+		h := &rewriteHub{
+			sessions: []hubapi.Session{{Machine: "m1", ID: "s1", Started: day, Updated: day.Add(time.Hour)}},
+			items: []hubapi.Item{
+				{Seq: 1, At: day, Kind: kUser, Text: "short-same-day"},
+				{Seq: 2, At: day.Add(time.Minute), Kind: kAgent, Text: "ack"},
+			},
+			history: "v2",
+		}
+		sd := &side{Read: map[string]Cursor{ref: {Seq: 100, Day: "2026-11-04"}}}
+		g, err := gather(context.Background(), Options{Hub: h, Items: sources.NewItemsCache(), Loc: time.UTC}, "2026-11-04", sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess := g.session(ref)
+		if sess == nil || len(sess.Items) != 2 || sess.Items[0].Text != "short-same-day" {
+			t.Fatalf("same-day cold gathered session = %+v", sess)
+		}
+		if got := sd.Read[ref]; got != (Cursor{Seq: 2, Day: "2026-11-04"}) {
+			t.Fatalf("same-day cold cursor = %+v, want {Seq:2 Day:2026-11-04}", got)
+		}
+		if len(h.queries) != 1 || h.queries[0] != (hubapi.ItemsQuery{Fold: true}) {
+			t.Fatalf("queries = %+v, want single zero-after query", h.queries)
+		}
+	})
+
+	t.Run("same_day_same_seq_commit_clears_stale_cursor", func(t *testing.T) {
+		makeItems := func(n int, text string) []hubapi.Item {
+			out := make([]hubapi.Item, 0, n)
+			for i := 1; i <= n; i++ {
+				out = append(out, hubapi.Item{Seq: i, At: day.Add(time.Duration(i) * time.Minute), Kind: kUser, Text: text})
+			}
+			return out
+		}
+		h := &rewriteHub{
+			sessions: []hubapi.Session{{Machine: "m1", ID: "s1", Started: day, Updated: day.Add(time.Hour)}},
+			items:    makeItems(5, "v1"),
+			history:  "v1",
+		}
+		cache := sources.NewItemsCache()
+		sd := &side{Read: map[string]Cursor{}}
+		if _, err := gather(context.Background(), Options{Hub: h, Items: cache, Loc: time.UTC}, "2026-11-04", sd); err != nil {
+			t.Fatal(err)
+		}
+		if got := sd.Read[ref]; got != (Cursor{Seq: 5, Day: "2026-11-04"}) {
+			t.Fatalf("initial cursor = %+v, want {Seq:5 Day:2026-11-04}", got)
+		}
+
+		// Same-day rewrite ending at the exact same seq 5.
+		h.history = "v2"
+		h.items = makeItems(5, "v2")
+		h.sessions[0].Updated = day.Add(2 * time.Hour)
+		g, err := gather(context.Background(), Options{Hub: h, Items: cache, Loc: time.UTC}, "2026-11-04", sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sd.Read[ref]; got != (Cursor{Seq: 5, Day: "2026-11-04"}) {
+			t.Fatalf("rewritten cursor = %+v, want {Seq:5 Day:2026-11-04}", got)
+		}
+		// Commit the rewrite (same call signals.Run makes after sd.save succeeds).
+		g.commitRewrites(cache)
+
+		v, err := cache.Read(context.Background(), h, sources.ItemsRead{
+			By:        sources.ReadSignals,
+			Machine:   "m1",
+			Session:   "s1",
+			Updated:   day.Add(3 * time.Hour),
+			After:     0,
+			CursorSeq: 5,
+			Cursor:    "sig:5|2026-11-04",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Rewritten {
+			t.Fatalf("post-commit ReadSignals looped on same-seq cursor: %+v", v)
+		}
+	})
+}

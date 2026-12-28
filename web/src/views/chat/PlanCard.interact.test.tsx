@@ -525,6 +525,15 @@ describe("latestPlan", () => {
       kind: "tool", id, use: { id, seq: 1, role: "assistant", kind: "tool_use", tool_name: name, tool_input: {} } as Item,
       result: { id: `${id}-r`, seq: 2, role: "user", kind: "tool_result", text, ...(plan ? { plan_snapshot: plan } : {}) } as Item, images: [],
     });
+    const hubTask = (id: string, planSnapshot: PlanSnapshot, ts?: string): Segment["steps"][number] => {
+      const step = task(id, "TaskUpdate", planSnapshot);
+      if (step.kind !== "tool") throw new Error("expected a tool step");
+      const result: Item = {
+        id: `${id}-r`, seq: 2, role: "user", kind: "tool_result", tool_use_id: id,
+        text: "ok", ...(ts ? { ts } : {}), plan_snapshot: planSnapshot,
+      };
+      return { ...step, result };
+    };
     const item = (id: string, subject: string, status: PlanSnapshot["items"][number]["status"]) => ({ id: `task:${id}`, subject, status }) as PlanSnapshot["items"][number];
     const plan = (...items: PlanSnapshot["items"]): PlanSnapshot => ({ items, done: items.filter((it) => it.status === "completed").length, total: items.length });
     const stepsSeg = (id: string, steps: Segment["steps"], u?: UserMessage): Segment => ({ id, user: u, steps, tools: steps.length, thoughts: 0, replies: 0, folds: [] });
@@ -622,6 +631,206 @@ describe("latestPlan", () => {
       expect(withSessionPlan(sup, undefined, { working: true })?.superseded).toBe(false);
       expect(withSessionPlan(sup, undefined, { working: false })?.superseded).toBe(true);
 
+      // 6a. A plan snapshot from a previous segment or before a compaction boundary must not be revived by the new
+      // owner turn while the new segment is already working.
+      const oldPlanStep = {
+        ...task("old-plan", "TaskUpdate", plan(item("1", "A", "completed"), item("2", "B", "in_progress"))),
+        result: {
+          id: "old-plan-r#0", seq: 2, role: "user" as const, kind: "tool_result" as const,
+          tool_use_id: "old-plan", text: "ok", ts: "2026-12-22T11:50:30Z",
+        },
+      };
+      const oldPlanSeg = (extra: Partial<UserMessage> = {}) =>
+        stepsSeg("old", [oldPlanStep], user("u1", { ts: "2026-12-22T11:50:00Z", ...extra }));
+      const agedHubSegs = [
+        oldPlanSeg(),
+        plain("u2", user("u2", { ts: "2026-12-22T18:05:00Z" })),
+      ];
+      const agedHubInfo: PlanInfo = { ...info, at: "2026-12-22T11:50:00Z" };
+      expect(withSessionPlan(latestPlan(agedHubSegs), agedHubInfo, { segs: agedHubSegs, working: true, pendingOwner: true })?.superseded).toBe(true);
+
+      const twoLaterTurnsHubSegs = [
+        oldPlanSeg(),
+        plain("u2", user("u2", { ts: "2026-12-22T11:53:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T11:56:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(twoLaterTurnsHubSegs), agedHubInfo, { segs: twoLaterTurnsHubSegs, working: true, pendingOwner: true })?.superseded).toBe(true);
+
+      const supervisionHubSegs = [
+        oldPlanSeg(),
+        plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-22T12:00:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(supervisionHubSegs), agedHubInfo, { segs: supervisionHubSegs, working: true, pendingOwner: true })?.superseded).toBe(true);
+
+      const beforeCompactHubSegs = [
+        oldPlanSeg({ beforeCompact: true }),
+        plain("u2", user("u2", { ts: "2026-12-22T11:55:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(beforeCompactHubSegs), agedHubInfo, { segs: beforeCompactHubSegs, working: true, pendingOwner: true })?.superseded).toBe(true);
+
+      const retiredHubSegs = [
+        oldPlanSeg({ retiredSegment: true }),
+        plain("u2", user("u2", { ts: "2026-12-22T11:55:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(retiredHubSegs), agedHubInfo, { segs: retiredHubSegs, working: true, pendingOwner: true })?.superseded).toBe(true);
+
+      const oldRetiredInfo: PlanInfo = { ...info, at: "2026-12-22T12:00:00Z" };
+      const oldRetiredTail = [
+        stepsSeg("old-retired", [], user("u1", { ts: "2026-12-22T11:50:00Z", retiredSegment: true })),
+        plain("u2", user("u2", { ts: "2026-12-22T12:00:00Z" })),
+      ];
+      expect(withSessionPlan(undefined, oldRetiredInfo, {
+        segs: oldRetiredTail,
+        hasMore: true,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "session-plan", superseded: false });
+      const newRetiredTail = [
+        stepsSeg("new-retired", [], user("u1", { ts: "2026-12-22T12:05:00Z", retiredSegment: true })),
+      ];
+      expect(withSessionPlan(undefined, oldRetiredInfo, {
+        segs: newRetiredTail,
+        hasMore: true,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "session-plan", superseded: true });
+
+      const compactedHubSegs = [
+        stepsSeg("old", [
+          oldPlanStep,
+          {
+            kind: "notice" as const,
+            id: "compact#0",
+            item: { id: "compact#0", seq: 2, role: "system", kind: "notice", compact: { trigger: "auto" } } as Item,
+          },
+        ], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("u2", user("u2", { ts: "2026-12-22T11:55:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(compactedHubSegs), agedHubInfo, { segs: compactedHubSegs, working: true, pendingOwner: true })?.superseded).toBe(true);
+
+      const compactedInfo: PlanInfo = { ...info, at: "2026-12-22T11:55:00Z" };
+      const compactedItems: Item[] = [
+        { id: "u1#0", seq: 1, ts: "2026-12-22T11:50:00Z", role: "user", kind: "text", text: "旧任务", before_compact: true },
+        { id: "pre-plan#0", seq: 2, ts: "2026-12-22T11:50:30Z", role: "assistant", kind: "tool_use", tool_use_id: "pre-plan", tool_name: "TaskUpdate", tool_input: {} },
+        { id: "pre-plan-r#0", seq: 3, ts: "2026-12-22T11:50:31Z", role: "user", kind: "tool_result", tool_use_id: "pre-plan", text: "ok", plan_snapshot: plan(item("1", "A", "completed"), item("2", "B", "in_progress")) },
+        { id: "compact#0", seq: 4, ts: "2026-12-22T11:52:00Z", role: "system", kind: "notice", text: "上下文已压缩", compact: { trigger: "auto" } },
+        { id: "post-plan#0", seq: 5, ts: "2026-12-22T11:55:00Z", role: "assistant", kind: "tool_use", tool_use_id: "post-plan", tool_name: "TaskUpdate", tool_input: {} },
+        { id: "post-plan-r#0", seq: 6, ts: "2026-12-22T11:55:01Z", role: "user", kind: "tool_result", tool_use_id: "post-plan", text: "ok", plan_snapshot: plan(item("1", "A", "completed"), item("2", "B", "in_progress")) },
+      ];
+      const compactedRealSegs = segments(compactedItems);
+      expect(compactedRealSegs).toHaveLength(1);
+      expect(compactedRealSegs[0]?.user?.beforeCompact).toBe(true);
+      const compactedRealPlan = latestPlan(compactedRealSegs);
+      expect(compactedRealPlan).toMatchObject({ id: "post-plan#0", superseded: false });
+      expect(withSessionPlan(compactedRealPlan, compactedInfo, { segs: compactedRealSegs, working: true, pendingOwner: true })).toBe(compactedRealPlan);
+
+      const preCompactItems: Item[] = [
+        { id: "u1#0", seq: 1, ts: "2026-12-22T11:50:00Z", role: "user", kind: "text", text: "旧任务", before_compact: true },
+        { id: "pre-plan#0", seq: 2, ts: "2026-12-22T11:50:30Z", role: "assistant", kind: "tool_use", tool_use_id: "pre-plan", tool_name: "TaskUpdate", tool_input: {} },
+        { id: "pre-plan-r#0", seq: 3, ts: "2026-12-22T11:50:31Z", role: "user", kind: "tool_result", tool_use_id: "pre-plan", text: "ok", plan_snapshot: plan(item("1", "A", "completed"), item("2", "B", "in_progress")) },
+        { id: "compact#0", seq: 4, ts: "2026-12-22T11:52:00Z", role: "system", kind: "notice", text: "上下文已压缩", compact: { trigger: "auto" } },
+      ];
+      const preCompactRealSegs = segments(preCompactItems);
+      const preCompactRealPlan = latestPlan(preCompactRealSegs);
+      expect(preCompactRealPlan).toMatchObject({ id: "pre-plan#0" });
+      expect(withSessionPlan(preCompactRealPlan, agedHubInfo, { segs: preCompactRealSegs, working: true, pendingOwner: true })?.superseded).toBe(true);
+
+      const doubleCompactionItems: Item[] = [
+        { id: "u1#0", seq: 1, ts: "2026-12-22T11:49:00Z", role: "user", kind: "text", text: "旧任务", before_compact: true },
+        { id: "old-compact#0", seq: 2, ts: "2026-12-22T11:50:30Z", role: "system", kind: "notice", text: "上下文已压缩", compact: { trigger: "auto" } },
+        { id: "thinking#0", seq: 3, ts: "2026-12-22T12:01:00Z", role: "assistant", kind: "thinking", text: "继续", },
+        { id: "new-compact#0", seq: 4, ts: "2026-12-22T12:05:00Z", role: "system", kind: "notice", text: "上下文已压缩", compact: { trigger: "auto" } },
+      ];
+      const doubleCompactionSegs = segments(doubleCompactionItems);
+      expect(doubleCompactionSegs).toHaveLength(1);
+      expect(doubleCompactionSegs[0]?.user?.beforeCompact).toBe(true);
+      expect(withSessionPlan(undefined, { ...info, at: "2026-12-22T12:00:00Z" }, {
+        segs: doubleCompactionSegs,
+        hasMore: true,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "session-plan", superseded: true });
+
+      // 6b. One short follow-up in the same segment keeps the floating plan during active work.
+      const sameTurnSteps: Segment["steps"] = [
+        hubTask("same-turn-plan", plan(item("1", "A", "completed"), item("2", "B", "in_progress")), "2026-12-22T11:50:30Z"),
+      ];
+      const sameTurnPlanSegs = [stepsSeg("same-turn", sameTurnSteps, user("u1", { ts: "2026-12-22T11:50:00Z" }))];
+      const sameTurnPlan = latestPlan(sameTurnPlanSegs);
+      expect(withSessionPlan(sameTurnPlan, undefined, {
+        segs: sameTurnPlanSegs,
+        working: true,
+        pendingOwner: true,
+      })).toBe(sameTurnPlan);
+      const sameSegmentSteps: Segment["steps"] = [
+        hubTask("same-plan", plan(item("1", "A", "completed"), item("2", "B", "in_progress")), "2026-12-22T11:50:30Z"),
+        {
+          kind: "thinking" as const,
+          id: "same-thinking#0",
+          item: { id: "same-thinking#0", seq: 3, role: "assistant" as const, kind: "thinking", text: "继续执行", ts: "2026-12-22T11:55:00Z" } as Item,
+        }];
+      const sameSegmentFollowUp = [
+        stepsSeg("same", sameSegmentSteps, user("u1", { ts: "2026-12-22T11:50:00Z" })),
+      ];
+      const sameSegmentPlan = latestPlan(sameSegmentFollowUp);
+      const sameSegmentResult = withSessionPlan(sameSegmentPlan, { ...info, at: "2026-12-22T11:50:00Z" }, {
+        segs: sameSegmentFollowUp,
+        working: true,
+        pendingOwner: true,
+      });
+      expect(sameSegmentResult?.superseded).toBe(false);
+
+      const foldedPlanSeg: Segment = {
+        id: "folded",
+        user: user("u1", { ts: "2026-12-22T11:50:00Z" }),
+        steps: [{
+          kind: "fold" as const,
+          id: "fold#0",
+          item: {
+            id: "fold#0", seq: 2, role: "assistant" as const, kind: "fold" as const, ts: "2026-12-22T11:50:30Z",
+            fold: {
+              items: 1, tools: 1, thoughts: 0, through_seq: 3, until: "2026-12-22T11:50:31Z",
+              tasks: [{
+                replace: "todo" as const,
+                entries: [
+                  { id: "task:1", subject: "A", status: "completed" as const },
+                  { id: "task:2", subject: "B", status: "in_progress" as const },
+                ],
+                source_item_id: "folded-plan#0", source_tool_use_id: "folded-plan", source_seq: 2,
+              }],
+            },
+          } as Item,
+        }],
+        tools: 1, thoughts: 0, replies: 0, folds: [],
+      };
+      const foldedLater = [
+        plain("u2", user("u2", { ts: "2026-12-22T11:50:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T11:50:00Z" })),
+      ];
+      const foldedPlan = latestPlan([foldedPlanSeg, ...foldedLater]);
+      expect(foldedPlan).toMatchObject({ id: "folded-plan#0" });
+      const foldedResult = withSessionPlan(foldedPlan, agedHubInfo, {
+        segs: [foldedPlanSeg, ...foldedLater],
+        working: true,
+        pendingOwner: true,
+      });
+      expect(foldedResult?.superseded).toBe(true);
+      expect(foldedResult?.id).toBe("folded-plan#0");
+
+      const sameTimestampSteps: Segment["steps"] = [
+        hubTask("same-time-plan", plan(item("1", "A", "completed"), item("2", "B", "in_progress"))),
+      ];
+      const sameTimestampHubSegs = [
+        stepsSeg("same-time", sameTimestampSteps, user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("u2", user("u2", { ts: "2026-12-22T11:50:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T11:50:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(sameTimestampHubSegs), agedHubInfo, {
+        segs: sameTimestampHubSegs,
+        working: true,
+        pendingOwner: true,
+      })?.superseded).toBe(true);
+
       // 7. Supervision rounds filling the loaded tail window must keep an old off-window Session.plan superseded both at rest,
       //    while waking, and when the owner sends a subsequent status question (`pendingOwner` or echoed follow-up turn).
       const supTail = [plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-21T05:53:00Z" }))];
@@ -644,6 +853,24 @@ describe("latestPlan", () => {
       ];
       expect(withSessionPlan(latestPlan(staleTwoTurns), timedInfo, { segs: staleTwoTurns, hasMore: true, working: true }))
         .toMatchObject({ id: "session-plan", superseded: true });
+
+      const olderBoundaryInfo: PlanInfo = { ...info, at: "2026-12-22T12:00:00Z" };
+      const olderBoundaryTail = [
+        stepsSeg("old-boundary", [
+          {
+            kind: "notice" as const,
+            id: "old-compact#0",
+            item: { id: "old-compact#0", seq: 1, ts: "2026-12-22T11:50:00Z", role: "system", kind: "notice", compact: { trigger: "auto" } } as Item,
+          },
+        ], user("u1", { ts: "2026-12-22T11:50:00Z", beforeCompact: true })),
+        plain("u2", user("u2", { ts: "2026-12-22T12:00:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(olderBoundaryTail), olderBoundaryInfo, {
+        segs: olderBoundaryTail,
+        hasMore: true,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "session-plan", superseded: false });
 
       // 8. Genuine wake/owner-answer and non-notice sourced rounds newer than info.at also supersede the scrolled-off Session.plan.
       const laterRelayTail = [plain("relay", user("r1", { source: { kind: "conversation" }, ts: "2026-12-21T04:20:25Z" }))];
@@ -698,6 +925,159 @@ describe("latestPlan", () => {
       ];
       expect(withSessionPlan(latestPlan(placeholderOneFollowUp), info, { segs: placeholderOneFollowUp, working: true }))
         .toMatchObject({ id: "c1", session: true, superseded: false, done: 1, total: 3 });
+
+      // 12. A session placeholder's old transcript boundaries must not override the newer live Session.plan time.
+      const livePlaceholderInfo: PlanInfo = { ...info, at: "2026-12-22T12:00:00Z" };
+      const oldPlaceholderCompact = {
+        kind: "notice" as const,
+        id: "old-placeholder-compact#0",
+        item: {
+          id: "old-placeholder-compact#0", seq: 2, role: "system" as const, kind: "notice" as const,
+          ts: "2026-12-22T11:55:00Z", compact: { trigger: "auto" },
+        } as Item,
+      };
+      const oldPlaceholderBoundaries = [
+        stepsSeg("a", [task("c1", "TaskCreate"), oldPlaceholderCompact], user("u1", {
+          ts: "2026-12-22T11:50:00Z", beforeCompact: true, retiredSegment: true,
+        })),
+        plain("u2", user("u2", { ts: "2026-12-22T11:51:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T11:52:00Z" })),
+        plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-22T11:53:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(oldPlaceholderBoundaries), livePlaceholderInfo, {
+        segs: oldPlaceholderBoundaries,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: false, done: 1, total: 3 });
+      expect(withSessionPlan(latestPlan(oldPlaceholderBoundaries), livePlaceholderInfo, {
+        segs: oldPlaceholderBoundaries,
+        working: true,
+        pendingOwner: false,
+      })).toMatchObject({ id: "c1", session: true, superseded: false, done: 1, total: 3 });
+
+      const missingTimestampSourced = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("relay", user("r1", { source: { kind: "conversation" } })),
+      ];
+      expect(withSessionPlan(latestPlan(missingTimestampSourced), livePlaceholderInfo, {
+        segs: missingTimestampSourced,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const sameTimestampTwoTurns = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("u2", user("u2", { ts: "2026-12-22T12:00:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T12:00:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(sameTimestampTwoTurns), livePlaceholderInfo, {
+        segs: sameTimestampTwoTurns,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const sameTimestampSupervision = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-22T12:00:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(sameTimestampSupervision), livePlaceholderInfo, {
+        segs: sameTimestampSupervision,
+        working: true,
+        pendingOwner: false,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const sameTimestampSourced = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("relay", user("r1", { source: { kind: "conversation" }, ts: "2026-12-22T12:00:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(sameTimestampSourced), livePlaceholderInfo, {
+        segs: sameTimestampSourced,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const laterPlaceholderCompact = {
+        ...oldPlaceholderCompact,
+        id: "new-placeholder-compact#0",
+        item: { ...oldPlaceholderCompact.item, id: "new-placeholder-compact#0", ts: "2026-12-22T12:05:00Z" },
+      };
+      const laterSameSegmentCompact = [
+        stepsSeg("a", [task("c1", "TaskCreate"), laterPlaceholderCompact], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(laterSameSegmentCompact), livePlaceholderInfo, {
+        segs: laterSameSegmentCompact,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const laterPlaceholderTurns = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("u2", user("u2", { ts: "2026-12-22T12:05:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T12:06:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(laterPlaceholderTurns), livePlaceholderInfo, {
+        segs: laterPlaceholderTurns,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const laterPlaceholderSupervision = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-22T12:05:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(laterPlaceholderSupervision), livePlaceholderInfo, {
+        segs: laterPlaceholderSupervision,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const laterPlaceholderCompactionTail = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        stepsSeg("compact", [laterPlaceholderCompact], user("u2", { ts: "2026-12-22T12:05:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(laterPlaceholderCompactionTail), livePlaceholderInfo, {
+        segs: laterPlaceholderCompactionTail,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const laterPlaceholderRetired = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+        stepsSeg("retired", [], user("u1", { ts: "2026-12-22T12:05:00Z", retiredSegment: true })),
+      ];
+      expect(withSessionPlan(latestPlan(laterPlaceholderRetired), livePlaceholderInfo, {
+        segs: laterPlaceholderRetired,
+        working: true,
+        pendingOwner: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      // Without info.at, the placeholder path keeps the original order-based conservative boundary behavior.
+      const missingAtPlaceholderCompact = [
+        stepsSeg("a", [task("c1", "TaskCreate"), oldPlaceholderCompact], user("u1", { ts: "2026-12-22T11:50:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(missingAtPlaceholderCompact), info, {
+        segs: missingAtPlaceholderCompact,
+        working: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const missingAtPlaceholderTwoTurns = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-18T20:50:00Z" })),
+        plain("u2", user("u2", { ts: "2026-12-22T08:00:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T08:05:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(missingAtPlaceholderTwoTurns), info, {
+        segs: missingAtPlaceholderTwoTurns,
+        working: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
+
+      const missingAtPlaceholderSupervision = [
+        stepsSeg("a", [task("c1", "TaskCreate")], user("u1", { ts: "2026-12-18T20:50:00Z" })),
+        plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-21T05:53:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(missingAtPlaceholderSupervision), info, {
+        segs: missingAtPlaceholderSupervision,
+        working: true,
+      })).toMatchObject({ id: "c1", session: true, superseded: true, done: 1, total: 3 });
     });
   });
 });

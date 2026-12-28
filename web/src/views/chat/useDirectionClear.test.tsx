@@ -17,18 +17,19 @@ let controls: ReturnType<typeof useDirectionClear>;
 let posts: Record<string, unknown>[];
 let reads: number;
 let replies: { status: number; body: Record<string, unknown> }[];
+let repliesBySid: Record<string, { status: number; body: Record<string, unknown> }[]>;
 let eligible: boolean;
 const onCleared = vi.fn();
 const onRefresh = vi.fn();
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-function Probe({ enabled = true }: { enabled?: boolean }) {
-  controls = useDirectionClear("example-computer", "example-direction", enabled, "before", onCleared, onRefresh);
+function Probe({ enabled = true, sid = "example-direction" }: { enabled?: boolean; sid?: string }) {
+  controls = useDirectionClear("example-computer", sid, enabled, "before", onCleared, onRefresh);
   return null;
 }
 
-async function render(enabled = true) {
-  await act(async () => root.render(<Probe enabled={enabled} />));
+async function render(enabled = true, sid = "example-direction") {
+  await act(async () => root.render(<Probe enabled={enabled} sid={sid} />));
   await act(async () => { await vi.dynamicImportSettled(); });
 }
 
@@ -40,17 +41,22 @@ beforeEach(() => {
   posts = [];
   reads = 0;
   replies = [];
+  repliesBySid = {};
   root = createRoot(document.createElement("div"));
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith("/segments?machine_id=example-computer")) {
+    const url = String(input);
+    if (url.endsWith("/segments?machine_id=example-computer")) {
       reads++;
       return Response.json({ epoch: 4, direction_clear: eligible });
     }
-    expect(String(input)).toBe("/api/v1/assistant/conversations/example-direction/clear");
+    const match = url.match(/^\/api\/v1\/assistant\/conversations\/([^/]+)\/clear$/);
+    expect(match).not.toBeNull();
+    const sid = match![1];
     expect(init?.method).toBe("POST");
     const body = JSON.parse(String(init?.body));
-    posts.push(body);
-    const reply = replies.shift()!;
+    posts.push({ sid, ...body });
+    const queue = repliesBySid[sid] ?? replies;
+    const reply = queue.shift()!;
     return Response.json({ operation_id: body.operation_id, ...reply.body }, { status: reply.status });
   }));
 });
@@ -99,7 +105,7 @@ it("confirms the shown turn and polls the same clear request until it is accepte
   });
   expect(await result!).toBe(true);
   expect(posts).toEqual([
-    { machine_id: "example-computer", operation_id: expect.any(String), expected_epoch: 4 },
+    { sid: "example-direction", machine_id: "example-computer", operation_id: expect.any(String), expected_epoch: 4 },
     { ...posts[0], confirmation_token: "proof" },
     { ...posts[0], confirmation_token: "proof" },
   ]);
@@ -156,4 +162,39 @@ it("surfaces the server message on non-409 non-2xx responses and falls back when
   await act(async () => { expect(await controls.clear()).toBe(false); });
   await act(async () => { await vi.dynamicImportSettled(); });
   expect(controls.error).toContain("HTTP 409");
+});
+
+it("does not block clearing conversation B while conversation A is polling, and ignores A's late onCleared while viewing B", async () => {
+  const acceptedA = { phase: "accepted", epoch: 5, history: "after-a", clear_floor_seq: 8, clear_floor_at: at };
+  const acceptedB = { phase: "accepted", epoch: 6, history: "after-b", clear_floor_seq: 12, clear_floor_at: at };
+  repliesBySid = {
+    "dir-a": [{ status: 202, body: { phase: "prepared" } }, { status: 200, body: acceptedA }],
+    "dir-b": [{ status: 200, body: acceptedB }],
+  };
+
+  await render(true, "dir-a");
+  expect(controls.available).toBe(true);
+  let clearA!: Promise<boolean>;
+  await act(async () => { clearA = controls.clear(); await vi.dynamicImportSettled(); });
+  expect(controls.busy).toBe(true);
+  expect(posts.filter((p) => p.sid === "dir-a")).toHaveLength(1);
+
+  // Switch to conversation B while A's clear is still polling.
+  await render(true, "dir-b");
+  expect(controls.available).toBe(true);
+  expect(controls.busy).toBe(false);
+
+  // Clearing B must not be blocked by A's in-flight clear.
+  let clearBResult = false;
+  await act(async () => { clearBResult = await controls.clear(); await vi.dynamicImportSettled(); });
+  expect(clearBResult).toBe(true);
+  expect(posts.filter((p) => p.sid === "dir-b")).toHaveLength(1);
+  expect(onCleared).toHaveBeenCalledTimes(1);
+  expect(onCleared).toHaveBeenLastCalledWith({ epoch: 6, history: "after-b", clear_floor_seq: 12, clear_floor_at: at });
+
+  // Now let A's background poll finish with 200 accepted while still viewing B: A must not fire onCleared onto B.
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(await clearA).toBe(true);
+  expect(posts.filter((p) => p.sid === "dir-a")).toHaveLength(2);
+  expect(onCleared).toHaveBeenCalledTimes(1);
 });

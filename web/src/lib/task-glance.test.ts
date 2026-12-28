@@ -240,6 +240,36 @@ it("counts criteria and words the deadline by how near it is", () => {
   expect(panel({}).due).toBeUndefined();
 });
 
+describe("deadline while a task waits", () => {
+  const futureUntil = new Date(NOW + 2 * 86_400_000).toISOString();
+  const pastUntil = new Date(NOW - 2 * 3_600_000).toISOString();
+
+  it("keeps a future scheduled wait from reading as overdue on the side panel and Tasks page", () => {
+    const wait = { kind: "date" as const, until: futureUntil, wake_at: futureUntil, waiting_on: "1月1日复查" };
+    const side = panel({ due_at: iso(120), wait }, { status: "waiting" });
+    expect(side.due).toMatchObject({ over: false, held: true });
+    expect(side.due?.text).toContain("原截止");
+    expect(side.due?.originalText).toBe(t("task-glance.due_over", { age: "2 小时" }));
+
+    const full = page({ phase: "waiting", due_at: iso(120), wait });
+    expect(full.due).toMatchObject({ over: false, held: true });
+  });
+
+  it("still marks an expired scheduled wait as overdue", () => {
+    const wait = { kind: "date" as const, until: pastUntil, wake_at: pastUntil };
+    expect(panel({ due_at: iso(120), wait }, { status: "waiting" }).due).toEqual({ text: "已过截止 2 小时", over: true });
+    expect(page({ phase: "waiting", due_at: iso(120), wait }).due).toEqual({ text: "已过截止 2 小时", over: true });
+  });
+
+  it("keeps a deadline overdue when there is no active wait, including an owner-requested task row", () => {
+    // owner_requested records who requested the task, not who set its due time; without an active wait the deadline
+    // remains the conservative overdue signal.
+    const ownerRequested = panel({ due_at: iso(120), owner_requested: true }, { status: "follow_up" });
+    expect(ownerRequested.due).toEqual({ text: "已过截止 2 小时", over: true });
+    expect(page({ due_at: iso(120) }).due).toEqual({ text: "已过截止 2 小时", over: true });
+  });
+});
+
 it("an unconfirmed criterion reads the same in the side panel and on the Tasks page, in every language", async () => {
   for (const language of ["en", "zh-Hans", "ja"]) {
     const review = (await import(`../i18n/locales/${language}/criterion-review.json`)).default as Record<string, string>;

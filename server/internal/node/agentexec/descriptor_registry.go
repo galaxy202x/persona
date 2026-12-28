@@ -94,6 +94,44 @@ func (r *Registry) WireForLauncher(l proto.Launcher) *proto.DriverDescriptorWire
 	return agentdesc.WireForLauncher(l)
 }
 
+// FamilyForDeclaration resolves an explicit agent declaration against the
+// closed family set and, when the registry is available, its registered
+// descriptors and runtime ids (including aliases such as "claude-code"). An
+// empty declaration falls back to the name heuristic, whose Claude result is
+// the legacy compatibility policy for shell rows without an agent field. An
+// unknown explicit declaration is a typed miss and never becomes Claude.
+func (r *Registry) FamilyForDeclaration(declared, name string) (Family, error) {
+	declared = strings.TrimSpace(declared)
+	if declared == "" {
+		return FamilyForName(name), nil
+	}
+	if family, err := ParseFamily(declared); err == nil {
+		return family, nil
+	}
+	if r != nil {
+		if d, ok := r.DescriptorByFamily(declared); ok {
+			return d.Identity.Family, nil
+		}
+	}
+	return "", &UnknownFamilyError{Agent: declared}
+}
+
+// DescriptorFact reads a boolean capability fact for a family through the
+// live registry, falling back to the built-in table when no registry is
+// injected. The fact predicate is the only family-specific input; a missing
+// descriptor yields false.
+func DescriptorFact(r *Registry, family string, fact func(DriverDescriptor) bool) bool {
+	if r != nil {
+		if d, ok := r.DescriptorByFamily(family); ok {
+			return fact(d)
+		}
+	}
+	if d, ok := agentdesc.DescriptorForFamily(family); ok {
+		return fact(d)
+	}
+	return false
+}
+
 // isRuntimeLauncherSource reports whether Source names the connected runtime
 // that advertised the launcher. Discovery surfaces and app integrations use
 // their own fixed source ids, which must not be mistaken for runtime ids.

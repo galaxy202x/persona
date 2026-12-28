@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
@@ -27,7 +29,8 @@ func (port briefTodoPort) readWorkspaceRows(ctx context.Context) (workspaceRead,
 	s := port.s
 	cfg := s.todoListSettings(ctx)
 	cfg.TasksKernel = labsPreference{state: labsOn}
-	rows, err := s.collectTodoReadRows(ctx, true, false, nil, zoneOf(cfg.Timezone))
+	ctx = db.WithTerminalHeaders(records.WithHeaderOnly(ctx))
+	rows, err := s.collectTodoReadRows(ctx, false, false, nil, zoneOf(cfg.Timezone))
 	if err != nil {
 		return workspaceRead{}, err
 	}
@@ -42,17 +45,18 @@ func (port briefTodoPort) readWorkspaceRows(ctx context.Context) (workspaceRead,
 	// Resolve inherited directions with the full hierarchy before applying filters.
 	s.populateTodoEffectiveDirections(rows, directions)
 	for i, task := range p.tasks {
-		applyWorkspaceTerminalSection(&rows[i], task.summary.Phase)
+		if p.facts[i].Canonical == nil {
+			applyWorkspaceTerminalSection(&rows[i], task.summary.Phase)
+		}
 	}
 	return workspaceRead{rows, p, directions, now, cfg.todosV2FoldChildrenOn()}, nil
 }
 
 func applyWorkspaceTerminalSection(row *listedTodo, phase assistantwire.CoreTaskPhase) {
-	if terminal := assistantwire.TodoBoardSectionKey(phase); workspace.ClosedSection(terminal) {
-		// Keep the v2 sort order for rows already in the correct terminal bucket.
-		if section, _ := classifyBoardSection(*row); section != terminal {
-			row.stateSection = string(terminal)
-		}
+	terminal := assistantwire.TodoBoardSectionKey(phase)
+	// Keep the v2 sort order for rows already in the correct terminal bucket.
+	if section, _ := classifyBoardSection(*row); workspace.ClosedSection(terminal) && section != terminal {
+		row.stateSection = string(terminal)
 	}
 }
 
@@ -76,8 +80,7 @@ func (port briefTodoPort) buildWorkspaceBoard(ctx context.Context, query modapi.
 			continue
 		}
 		if query.StaleAfter != 0 {
-			section, _ := classifyBoardSection(row)
-			if !workspace.OpenSection(section) {
+			if section, _ := classifyBoardSection(row); !workspace.OpenSection(section) {
 				continue
 			}
 			var reported time.Time

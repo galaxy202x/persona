@@ -181,49 +181,6 @@ func TestProbeBox(t *testing.T) {
 	}
 }
 
-func TestSentinelAdded(t *testing.T) {
-	for _, c := range []struct {
-		before, after string
-		want          bool
-	}{
-		{"fix", "fixz", true},
-		{"fix", "zfix", true},
-		{"fix", "fizx", true},
-		{"fix the test", "fix the test   z", true},
-		{"line one\nline two", "line one\nline twoz", true},
-		{"fix", "fix", false},
-		{"fix", "z", false},
-		{"fix", "fixzz", false},
-		{"fix", "fiz", false},
-		{"fix", "hfixz", false},
-	} {
-		if got := sentinelAdded(c.before, c.after); got != c.want {
-			t.Errorf("sentinelAdded(%q, %q) = %v", c.before, c.after, got)
-		}
-	}
-}
-
-// A draft the probe found is taken as still there while the box shows the same text: a retried change types nothing.
-func TestBoxDraftMemory(t *testing.T) {
-	var m boxDraftMemory
-	if m.seen("p", "fix") {
-		t.Fatal("seen before noted")
-	}
-	m.note("p", "fix")
-	if !m.seen("p", "fix") || m.seen("p", "fix it") || m.seen("q", "fix") {
-		t.Fatal("memory by pane and text")
-	}
-	m.texts["p"] = boxDraftSeen{text: "fix", at: time.Now().Add(-boxDraftKeep)}
-	if m.seen("p", "fix") {
-		t.Fatal("kept past boxDraftKeep")
-	}
-	m.note("p", "fix")
-	m.forget("p")
-	if m.seen("p", "fix") {
-		t.Fatal("kept after forget")
-	}
-}
-
 // Clearing a draft for "clear and send" (#19340): the box is probed again, cleared with ctrl+k ctrl+u, and must then be
 // empty or show only Claude's suggestion (probed once more). Anything else stops it with what the box shows.
 func TestClearBox(t *testing.T) {
@@ -248,7 +205,7 @@ func TestClearBox(t *testing.T) {
 			keys: probe + "|" + clear + "|" + probe},
 		{name: "draft, no suggestion after", sim: newBoxSim("", "fix the test   "), want: boxSuggestion(), keys: probe + "|" + clear},
 		{name: "the suggestion after all", sim: newBoxSim("run the tests", ""), want: boxSuggestion(), keys: probe},
-		// Never handed in (boxOneRow), but should it be: the confirmation finds the first row left.
+		// Never handed in (inputbox.OneRow), but should it be: the confirmation finds the first row left.
 		{name: "draft of two rows", sim: newBoxSim("run the tests", "line one\nline two"), want: boxDraft(), left: "line one",
 			keys: probe + "|" + clear + "|" + probe},
 	} {
@@ -303,14 +260,5 @@ func TestClearBox(t *testing.T) {
 	}
 	if v, left, _ := clearBox(ctx, s, "fix it"); v == boxSuggestion() || left != "new words" {
 		t.Fatalf("typed after the clear: %v %q", v, left)
-	}
-}
-
-func TestBoxOneRow(t *testing.T) {
-	for text, want := range map[string]bool{"fix the flaky test": true, "修复这个测试": true, "": false,
-		"line one\nline two": false, strings.Repeat("g", 116) + "\ng": false} {
-		if got := boxOneRow(text); got != want {
-			t.Errorf("boxOneRow(%q) = %v", text, got)
-		}
 	}
 }

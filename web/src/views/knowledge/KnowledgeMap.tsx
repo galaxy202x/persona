@@ -6,7 +6,8 @@
 // the nodes are kept until the map or its folding changes.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { api, enc, errorText, isAbort } from "../../lib/api";
+import { api, enc, isAbort } from "../../lib/api";
+import { plainErrorText } from "./plain-error";
 import { BASE } from "../../lib/base";
 import { type KBDetail, type KBDetailResponse, type KBEntry, type KBList } from "../../lib/kb";
 import { pointDay, pointSources, pointWarns, POINT_KINDS, pointKindLabel } from "../../lib/kb-points";
@@ -29,7 +30,7 @@ import { currentKBScope } from "./cache";
 import { giveContext } from "../link/handoff";
 import { ErrorBox } from "./KBList";
 import { Card, SectionTitle, TonePill } from "./KBParts";
-import { moveProject, nodeMenu, ProjectHome, TreeRootPanel, useTreeData } from "./ProjectTree";
+import { moveProject, nodeMenu, ProjectHome, TreeRootPanel, useMilestoneControl, useTreeData } from "./ProjectTree";
 
 const TONE = { accent: "var(--accent)", green: "var(--green)", orange: "var(--orange)" } as const;
 const tint = (c: string, p: number) => `color-mix(in srgb, ${c} ${p}%, var(--surface))`;
@@ -168,7 +169,7 @@ function useMapData(view: View, reload: number): [Load, () => void] {
         }
       } catch (e) {
         if (isAbort(e)) return;
-        const error = errorText(e);
+        const error = plainErrorText(e);
         setState((s) => (quiet && s[view] && "root" in s[view] ? s : { ...s, [view]: { error } }));
       }
     })();
@@ -337,6 +338,7 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
   const [mapLoad, refresh] = useMapData(view, reload);
   // The project tree: its own list, drawn by hierarchy or by tag; what the user opened or closed survives a redraw.
   const tree = useTreeData(view === "tree", reload);
+  const milestoneControl = useMilestoneControl();
   const [mode, setMode] = useState<"tree" | "tag">("tree");
   const closed = useRef(new Map<string, boolean>());
   const treeRoot = useMemo(() => (view === "tree" && tree.list ? buildTreeMap(tree.list, tree.parents, mode, closed.current) : null), [view, tree.list, tree.parents, mode]);
@@ -489,7 +491,7 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
   };
   const panel = (n: MapNode) => view === "tree"
     ? n.project
-      ? <ProjectHome node={n} data={tree} onOpen={openProject} milestoneAsk={milestoneAsk} onMenu={(el) => setMenu({ node: n, at: { anchor: el } })} />
+      ? <ProjectHome node={n} data={tree} onOpen={openProject} milestoneAsk={milestoneAsk} milestoneControl={milestoneControl} onMenu={(el) => setMenu({ node: n, at: { anchor: el } })} />
       : <TreeRootPanel data={tree} />
     : <Panel node={n} root={load && "root" in load ? load.root : n} parents={parents} failed={load && "root" in load ? load.failed : 0} onOpen={reveal} />;
 

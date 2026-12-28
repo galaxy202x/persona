@@ -1,5 +1,9 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- Mirror persisted decisions from the shared `decisionInserted` hook, including post-transaction receipt writers.
+  Keep updates that bypass insertion separate, and test duplicate and failed inserts as well as POST and PATCH.
+  A callback at individual routes misses internal writers; retaining those callbacks after adding the hook doubles sends.
+
 - How one task runs belongs on that task, not in the conversation (#44328). The Codex terminal notice came back
   twice because each fix exempted the reported permission mode and deduplicated per to-do, while every new review is a
   new to-do. When a line repeats per task, move it to the task's card and stop writing the row. Check that its text is

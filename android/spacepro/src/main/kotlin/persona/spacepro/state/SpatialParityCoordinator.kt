@@ -106,9 +106,24 @@ internal class SpatialParityCoordinator(
         liveObsSeq: Long,
     ) -> Unit = { _, _, _ -> },
     private val onConcreteParityObservedLocked: (hubGen: Long) -> Unit = {},
+    private val onSnapshotTodoMutationSeqsLocked: () -> Map<String, Long> = { emptyMap() },
+    private val onCurrentTodoMutationSeqLocked: (String) -> Long = { 0L },
+    private val onSnapshotTodoHydrationSeqsLocked: () -> Map<String, Long> = { emptyMap() },
+    private val onCurrentTodoHydrationSeqLocked: (String) -> Long = { 0L },
+    private val onCurrentTodoHydratedCacheVersionLocked: (String) -> Long = { 0L },
+    private val onNoteTodoMutatedLocked: (String) -> Unit = {},
+    private val onCurrentTodoInvalidationGenLocked: (String) -> Long = { 0L },
+    private val onInvalidateTodoDetailReadLocked: (String) -> Unit = {},
+    private val onCancelSupersededDetailReadLocked: (String) -> Unit = {},
     private val defaultManagerDiscovery: SpatialDefaultManagerDiscovery? = null,
 ) {
     private var paritySyncJob: Job? = null
+    /** Tracks live optimistic `setTodoDone` ownership alongside the pre-optimistic authoritative row; guarded by [hubStorageLock]. */
+    private val optimisticDoneBaselines = HashMap<String, Todo>()
+
+    internal fun relinquishOptimisticDoneLocked(todoId: String) {
+        optimisticDoneBaselines.remove(todoId)
+    }
 
     internal fun activeParitySyncJobForTest(): Job? = synchronized(hubStorageLock) { paritySyncJob }
     // R35-P2-3: Remember coalesced recovery requests arriving while a parity refresh is in flight so invalidations
@@ -479,6 +494,7 @@ internal class SpatialParityCoordinator(
         inboxThreadJobs.values.forEach { it.cancel() }
         inboxThreadJobs.clear()
         inboxThreadSeq.clear()
+        optimisticDoneBaselines.clear()
     }
 
     private fun isRevokedLiveLocked(connection: OkHttpHubConnection): Boolean =
@@ -590,11 +606,18 @@ internal class SpatialParityCoordinator(
 
         val job = childScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
+                var startTodoMutationSeqs: Map<String, Long> = emptyMap()
+                var startTodoHydrationSeqs: Map<String, Long> = emptyMap()
                 val stillAuthorized = synchronized(hubStorageLock) {
-                    currentGenLocked() == hubGen &&
+                    val ok = currentGenLocked() == hubGen &&
                         activeLiveConnectionLocked() === connection &&
                         paritySyncSeq == seq &&
                         !isRevokedLiveLocked(connection)
+                    if (ok) {
+                        startTodoMutationSeqs = onSnapshotTodoMutationSeqsLocked()
+                        startTodoHydrationSeqs = onSnapshotTodoHydrationSeqsLocked()
+                    }
+                    ok
                 }
                 if (!stillAuthorized) return@launch
                 coroutineScope {
@@ -604,7 +627,11 @@ internal class SpatialParityCoordinator(
                 }
                 val todoListDeferred = async {
                     if (tasks == null) null
-                    else runCatching { tasks.todoList() }.getOrNull()
+                    else runCatching {
+                        val snap = tasks.todoList()
+                        val needed = snap.todos.filter { tasks.todoNeedsDetail(it) }.mapTo(HashSet()) { it.id }
+                        snap to needed
+                    }.getOrNull()
                 }
                 val usageDeferred = async {
                     if (token == null || baseUrl == null) null
@@ -772,7 +799,10 @@ internal class SpatialParityCoordinator(
                 }
 
                 val inboxItems = inboxDeferred.await()
-                val todoSnapshot = todoListDeferred.await()
+                val todoListOutcome = todoListDeferred.await()
+                val todoSnapshot = todoListOutcome?.first
+                val todoDetailNeededIds = todoListOutcome?.second
+                val todoSnapshotCacheVersions = todoSnapshot?.cacheVersionsByTodoId?.takeIf { it.isNotEmpty() }
                 val usage = usageDeferred.await()
                 val extensionsOutcome = extensionsListingDeferred.await()
                 val extensionsAuthorityStartGen = extensionsOutcome?.startExtAuthGen
@@ -882,6 +912,10 @@ internal class SpatialParityCoordinator(
                         dashboardOrderSeq = dashboardOrderSeq,
                         inboxItems = inboxItems,
                         todos = todoSnapshot?.todos,
+                        todoDetailNeededIds = todoDetailNeededIds,
+                        todoMutationStartSeqs = startTodoMutationSeqs,
+                        todoHydrationStartSeqs = startTodoHydrationSeqs,
+                        todoSnapshotCacheVersions = todoSnapshotCacheVersions,
                         todoClosedCursors = todoSnapshot?.closedCursors,
                         usage = usage,
                         extensions = if (canPublishExtensionsRows) extensionsListing?.extensions else null,
@@ -967,6 +1001,10 @@ internal class SpatialParityCoordinator(
         dashboardOrderSeq: Long,
         inboxItems: List<InboxItemSummary>? = null,
         todos: List<Todo>? = null,
+        todoDetailNeededIds: Set<String>? = null,
+        todoMutationStartSeqs: Map<String, Long> = emptyMap(),
+        todoHydrationStartSeqs: Map<String, Long>? = null,
+        todoSnapshotCacheVersions: Map<String, Long>? = null,
         todoClosedCursors: List<TodoHistoryCursor>? = null,
         usage: TokenUsageSummary? = null,
         extensions: List<persona.core.contracts.api.HubExtension>? = null,
@@ -1076,6 +1114,10 @@ internal class SpatialParityCoordinator(
                 omittedKnownIds,
             )
         }
+        var lastReplacedTodoIds: Set<String> = emptySet()
+        var lastUnversionedInvalidatedIds: Set<String> = emptySet()
+        var lastSupersededDetailReadIds: Set<String> = emptySet()
+        val liveTasksApi = activeTasksApiLocked()
         state.update { current ->
             val prev = current.hubParity
             val mergedMetrics = when {
@@ -1267,13 +1309,206 @@ internal class SpatialParityCoordinator(
                 }
                 else -> current.machineTelemetry
             }
-            val nextTodos = todos ?: prev.todos
+            val prevById = if (todos != null) {
+                buildMap<String, Todo>(prev.todos.size + current.todosWorkbench.historyTodos.size) {
+                    current.todosWorkbench.historyTodos.forEach { put(it.id, it) }
+                    prev.todos.forEach { put(it.id, it) }
+                }
+            } else {
+                emptyMap()
+            }
+            val curDetailById = current.todosWorkbench.detailByTodoId
+            val curDetailNeeded = current.todosWorkbench.detailNeededTodoIds
+            val preservedPrevTodoIds = HashSet<String>()
+            val hydratedNotesSurvivedIds = HashSet<String>()
+            val replacedTodoIds = HashSet<String>()
+            val unversionedInvalidatedIds = HashSet<String>()
+            val nextTodos = if (todos != null) {
+                val mapped = todos.mapNotNull { incoming ->
+                    val prevRow = prevById[incoming.id]
+                    val mutatedSinceStart =
+                        onCurrentTodoMutationSeqLocked(incoming.id) != (todoMutationStartSeqs[incoming.id] ?: 0L)
+                    // A row deleted locally after parity started must not be resurrected by the older snapshot.
+                    if (prevRow == null && mutatedSinceStart) {
+                        return@mapNotNull null
+                    }
+                    val staleAgainstLocalMutation = prevRow != null &&
+                        mutatedSinceStart &&
+                        !SpatialTodosModel.isNewerTodoRevision(incoming.updatedAt, prevRow.updatedAt)
+                    val snapshotCacheVer = todoSnapshotCacheVersions?.get(incoming.id) ?: 0L
+                    val currentApiCacheVer = liveTasksApi?.todoCacheVersion(incoming.id) ?: 0L
+                    val hydratedCacheVer = onCurrentTodoHydratedCacheVersionLocked(incoming.id)
+                    val hydratedSinceStart = todoHydrationStartSeqs != null &&
+                        onCurrentTodoHydrationSeqLocked(incoming.id) != (todoHydrationStartSeqs[incoming.id] ?: 0L)
+                    val parityNewerThanHydration = incoming.updatedAt.isNullOrBlank() &&
+                        snapshotCacheVer > 0L &&
+                        snapshotCacheVer > hydratedCacheVer &&
+                        snapshotCacheVer >= currentApiCacheVer &&
+                        (todoDetailNeededIds == null || incoming.id in todoDetailNeededIds)
+                    val staleAgainstLocalHydration = prevRow != null &&
+                        hydratedSinceStart &&
+                        !SpatialTodosModel.isNewerTodoRevision(incoming.updatedAt, prevRow.updatedAt) &&
+                        !parityNewerThanHydration
+                    val staleAgainstApiCache = prevRow != null &&
+                        snapshotCacheVer > 0L &&
+                        currentApiCacheVer > snapshotCacheVer &&
+                        !SpatialTodosModel.isNewerTodoRevision(incoming.updatedAt, prevRow.updatedAt)
+                    val olderThanCurrent = prevRow != null &&
+                        SpatialTodosModel.isOlderTodoRevision(incoming.updatedAt, prevRow.updatedAt)
+                    val optimisticBaseline = optimisticDoneBaselines[incoming.id]
+                    val unchangedOptimistic304 = prevRow != null &&
+                        optimisticBaseline != null &&
+                        incoming == optimisticBaseline &&
+                        !(todoDetailNeededIds != null && incoming.id in todoDetailNeededIds && incoming.id !in curDetailNeeded)
+                    if (staleAgainstLocalMutation ||
+                        staleAgainstLocalHydration ||
+                        staleAgainstApiCache ||
+                        olderThanCurrent ||
+                        unchangedOptimistic304
+                    ) {
+                        preservedPrevTodoIds.add(incoming.id)
+                        prevRow
+                    } else {
+                        replacedTodoIds.add(incoming.id)
+                        // Compare against the pre-optimistic authoritative baseline when an optimistic Done
+                        // placeholder is active so an unchanged 304 parity never appears as a remote change.
+                        val comparisonRow = optimisticDoneBaselines[incoming.id] ?: prevRow
+                        val unversionedCacheChanged = incoming.updatedAt.isNullOrBlank() &&
+                            incoming.itemType == "task" && (
+                                comparisonRow == null ||
+                                    incoming != comparisonRow ||
+                                    (todoDetailNeededIds != null &&
+                                        incoming.id in todoDetailNeededIds &&
+                                        incoming.id !in curDetailNeeded)
+                                )
+                        if (unversionedCacheChanged) {
+                            unversionedInvalidatedIds.add(incoming.id)
+                        }
+                        val loadedRev = curDetailById[incoming.id]?.loadedRevision
+                        val hydratedAtSameRev = loadedRev != null &&
+                            SpatialTodosModel.nonBlankRevisionsMatch(loadedRev, incoming.updatedAt) &&
+                            incoming.id !in curDetailNeeded &&
+                            prevRow != null &&
+                            SpatialTodosModel.nonBlankRevisionsMatch(prevRow.updatedAt, incoming.updatedAt)
+                        if (hydratedAtSameRev) {
+                            hydratedNotesSurvivedIds.add(incoming.id)
+                            if (incoming.notes != prevRow.notes) incoming.copy(notes = prevRow.notes) else incoming
+                        } else {
+                            incoming
+                        }
+                    }
+                }
+                // Preserve locally mutated/promoted primary rows omitted by an older in-flight parity snapshot.
+                val incomingIds = todos.mapTo(HashSet(todos.size)) { it.id }
+                val retainedPromoted = prev.todos.filter { prevRow ->
+                    prevRow.id !in incomingIds &&
+                        onCurrentTodoMutationSeqLocked(prevRow.id) != (todoMutationStartSeqs[prevRow.id] ?: 0L)
+                }
+                if (retainedPromoted.isEmpty()) {
+                    mapped
+                } else {
+                    retainedPromoted.forEach { preservedPrevTodoIds.add(it.id) }
+                    retainedPromoted + mapped
+                }
+            } else {
+                prev.todos
+            }
             val nextHistoryTodos = if (todos != null && current.todosWorkbench.historyTodos.isNotEmpty()) {
-                val primaryIds = todos.mapTo(HashSet(todos.size)) { it.id }
+                val primaryIds = nextTodos.mapTo(HashSet(nextTodos.size)) { it.id }
                 current.todosWorkbench.historyTodos.filterNot { it.id in primaryIds }
             } else {
                 current.todosWorkbench.historyTodos
             }
+            val supersededDetailReadIds = HashSet<String>()
+            val newerAuthoritativeHydratedIds = HashSet<String>()
+            val nextTodosWorkbench = if (todos != null) {
+                val primaryIds = nextTodos.mapTo(HashSet(nextTodos.size)) { it.id }
+                val liveIds = HashSet<String>(nextTodos.size + nextHistoryTodos.size).apply {
+                    addAll(primaryIds)
+                    nextHistoryTodos.forEach { add(it.id) }
+                }
+                val nextDetailNeeded = if (todoDetailNeededIds != null) {
+                    buildSet {
+                        // Retain detail-needed flags for rows remaining in closed history.
+                        curDetailNeeded.forEach { id ->
+                            if (id in liveIds && id !in primaryIds) add(id)
+                        }
+                        // Flag primary rows reported narrow unless hydrated notes actually survived reconciliation,
+                        // and retain detail-needed state for locally fenced rows or rows with an active detail GET
+                        // (retiring older detail state/GETs when a strictly newer authoritative hydrated row arrives).
+                        for (row in nextTodos) {
+                            val prevRow = prevById[row.id]
+                            val newerAuthoritativeHydrated = row.id !in preservedPrevTodoIds &&
+                                row.id !in todoDetailNeededIds &&
+                                prevRow != null &&
+                                SpatialTodosModel.isNewerTodoRevision(row.updatedAt, prevRow.updatedAt)
+                            if (newerAuthoritativeHydrated) {
+                                newerAuthoritativeHydratedIds.add(row.id)
+                                if (curDetailById[row.id]?.loading == true) {
+                                    supersededDetailReadIds.add(row.id)
+                                }
+                                continue
+                            }
+                            val detailLoadingForRow = row.id in curDetailNeeded && curDetailById[row.id]?.loading == true
+                            if (row.id in preservedPrevTodoIds || detailLoadingForRow) {
+                                if (row.id in curDetailNeeded) add(row.id)
+                                continue
+                            }
+                            val alreadyLoadedAtRev = row.id in hydratedNotesSurvivedIds
+                            if (row.id in todoDetailNeededIds && !alreadyLoadedAtRev) {
+                                add(row.id)
+                            }
+                        }
+                    }
+                } else {
+                    curDetailNeeded.filterTo(HashSet()) { it in liveIds }
+                }
+                val nextDetailById = buildMap {
+                    for ((id, entry) in curDetailById) {
+                        if (id !in liveIds) continue
+                        if (id in preservedPrevTodoIds) {
+                            put(id, entry)
+                            continue
+                        }
+                        val row = nextTodos.firstOrNull { it.id == id }
+                            ?: nextHistoryTodos.firstOrNull { it.id == id }
+                        if (id in newerAuthoritativeHydratedIds && row != null) {
+                            put(
+                                id,
+                                SpatialTodoDetailEntry(
+                                    loading = false,
+                                    loadedRevision = row.updatedAt.orEmpty(),
+                                    error = null,
+                                ),
+                            )
+                            continue
+                        }
+                        val revMoved = entry.loadedRevision != null &&
+                            row != null &&
+                            !SpatialTodosModel.revisionsMatch(entry.loadedRevision, row.updatedAt)
+                        val lostHydration = entry.loadedRevision != null &&
+                            id in primaryIds &&
+                            id in nextDetailNeeded
+                        if (revMoved || lostHydration) {
+                            if (entry.loading) put(id, entry.copy(loadedRevision = null))
+                        } else {
+                            put(id, entry)
+                        }
+                    }
+                }
+                current.todosWorkbench.copy(
+                    historyTodos = nextHistoryTodos,
+                    detailNeededTodoIds = nextDetailNeeded,
+                    detailByTodoId = nextDetailById,
+                )
+            } else if (nextHistoryTodos !== current.todosWorkbench.historyTodos) {
+                current.todosWorkbench.copy(historyTodos = nextHistoryTodos)
+            } else {
+                current.todosWorkbench
+            }
+            lastReplacedTodoIds = replacedTodoIds
+            lastUnversionedInvalidatedIds = unversionedInvalidatedIds
+            lastSupersededDetailReadIds = supersededDetailReadIds
             current.copy(
                 hubParity = HubParitySnapshot(
                     inboxItems = inboxItems ?: prev.inboxItems,
@@ -1318,13 +1553,20 @@ internal class SpatialParityCoordinator(
                         OverviewData.Current
                     } else OverviewData.Incomplete,
                 ),
-                todosWorkbench = if (nextHistoryTodos !== current.todosWorkbench.historyTodos) {
-                    current.todosWorkbench.copy(historyTodos = nextHistoryTodos)
-                } else {
-                    current.todosWorkbench
-                },
+                todosWorkbench = nextTodosWorkbench,
                 machineTelemetry = nextTelemetry,
             )
+        }
+        // Relinquish optimistic setTodoDone ownership and invalidate in-flight unversioned detail GETs
+        // outside state.update (never inside a retryable CAS transform or extension-only branch).
+        if (lastReplacedTodoIds.isNotEmpty()) {
+            lastReplacedTodoIds.forEach(optimisticDoneBaselines::remove)
+        }
+        if (lastUnversionedInvalidatedIds.isNotEmpty()) {
+            lastUnversionedInvalidatedIds.forEach(onInvalidateTodoDetailReadLocked)
+        }
+        if (lastSupersededDetailReadIds.isNotEmpty()) {
+            lastSupersededDetailReadIds.forEach(onCancelSupersededDetailReadLocked)
         }
         if (extensions != null && extensions.any { !it.manager.isNullOrBlank() } && !hadConcreteParityBefore) {
             // R50-P2-2: Notify Markets to bump `marketOwnerEpoch` the first time concrete-owner extension rows arrive
@@ -1480,11 +1722,20 @@ internal class SpatialParityCoordinator(
                 .onSuccess { created ->
                     synchronized(hubStorageLock) {
                         if (currentGenLocked() != hubGen) return@onSuccess
+                        onNoteTodoMutatedLocked(created.id)
+                        val needsDetail = liveTasks.todoNeedsDetail(created)
                         state.update { current ->
                             val withoutDup = current.hubParity.todos.filterNot { it.id == created.id }
                             current.copy(
                                 creatingTodo = false,
                                 hubParity = current.hubParity.copy(todos = listOf(created) + withoutDup),
+                                todosWorkbench = if (needsDetail) {
+                                    current.todosWorkbench.copy(
+                                        detailNeededTodoIds = current.todosWorkbench.detailNeededTodoIds + created.id,
+                                    )
+                                } else {
+                                    current.todosWorkbench
+                                },
                             )
                         }
                     }
@@ -1512,7 +1763,11 @@ internal class SpatialParityCoordinator(
         val isDemo: Boolean
         val activeScope: CoroutineScope
         val previousTodo: Todo
+        val optimistic: Todo
         val wasHistoryOnly: Boolean
+        val previousDetailNeeded: Boolean
+        val previousDetailEntry: SpatialTodoDetailEntry?
+        val startInvalidationGen: Long
         synchronized(hubStorageLock) {
             if (todoId in state.value.mutatingTodoIds || todoId in state.value.todosWorkbench.mutatingTodoIds) return
             hubGen = currentGenLocked()
@@ -1527,12 +1782,19 @@ internal class SpatialParityCoordinator(
             }
             previousTodo = mainHit ?: historyHit ?: return
             wasHistoryOnly = mainHit == null
+            previousDetailNeeded = todoId in state.value.todosWorkbench.detailNeededTodoIds ||
+                (tasks != null && tasks.todoNeedsDetail(previousTodo))
+            previousDetailEntry = state.value.todosWorkbench.detailByTodoId[todoId]
+            startInvalidationGen = onCurrentTodoInvalidationGenLocked(todoId)
             val nowIso = Instant.now().toString()
-            val optimistic = previousTodo.copy(
+            optimistic = previousTodo.copy(
                 doneAt = if (done) nowIso else null,
-                updatedAt = nowIso,
+                updatedAt = if (isDemo) nowIso else previousTodo.updatedAt,
                 reopenedAt = if (!done) nowIso else previousTodo.reopenedAt,
             )
+            if (!isDemo) {
+                optimisticDoneBaselines[todoId] = previousTodo
+            }
             state.update { current ->
                 val nextPrimary: List<Todo>
                 val nextHistory: List<Todo>
@@ -1554,58 +1816,165 @@ internal class SpatialParityCoordinator(
             }
         }
         if (isDemo) return
-        val restoreTodoLocked: (SpatialUiState) -> SpatialUiState = { current ->
-            if (wasHistoryOnly) {
-                val restoredHistory = (current.todosWorkbench.historyTodos.filterNot { it.id == todoId } + previousTodo)
-                    .sortedByDescending { it.done?.toEpochMilli() ?: it.updated?.toEpochMilli() ?: Long.MIN_VALUE }
-                current.copy(
-                    mutatingTodoIds = current.mutatingTodoIds - todoId,
-                    hubParity = current.hubParity.copy(
-                        todos = current.hubParity.todos.filterNot { it.id == todoId },
-                    ),
-                    todosWorkbench = current.todosWorkbench.copy(historyTodos = restoredHistory),
-                )
-            } else {
-                current.copy(
-                    mutatingTodoIds = current.mutatingTodoIds - todoId,
-                    hubParity = current.hubParity.copy(
-                        todos = current.hubParity.todos.map { if (it.id == todoId) previousTodo else it },
-                    ),
-                )
+        fun restoreTodoUnderLock(errorNotice: String? = null) {
+            val stillOptimistic = optimisticDoneBaselines.remove(todoId) != null
+            state.update { current ->
+                val currentRow = current.hubParity.todos.firstOrNull { it.id == todoId }
+                    ?: current.todosWorkbench.historyTodos.firstOrNull { it.id == todoId }
+                val supersededByNewer = currentRow != null &&
+                    SpatialTodosModel.isNewerTodoRevision(currentRow.updatedAt, previousTodo.updatedAt)
+                // Never roll back once optimistic ownership was relinquished (even if a later snapshot removed the row)
+                // or once a newer authoritative revision superseded the optimistic placeholder.
+                val nextState = if (!stillOptimistic || supersededByNewer) {
+                    current.copy(mutatingTodoIds = current.mutatingTodoIds - todoId)
+                } else {
+                    // Restore completion fields while retaining any same-revision detail/title updates hydrated during flight.
+                    val restoredRow = if (currentRow != null) {
+                        currentRow.copy(
+                            doneAt = previousTodo.doneAt,
+                            reopenedAt = previousTodo.reopenedAt,
+                            updatedAt = previousTodo.updatedAt,
+                        )
+                    } else {
+                        previousTodo
+                    }
+                    val alreadyHydratedNow = current.todosWorkbench.detailByTodoId[todoId]?.loadedRevision != null &&
+                        todoId !in current.todosWorkbench.detailNeededTodoIds
+                    val restoredDetailNeeded = if (previousDetailNeeded && !alreadyHydratedNow) {
+                        current.todosWorkbench.detailNeededTodoIds + todoId
+                    } else {
+                        current.todosWorkbench.detailNeededTodoIds
+                    }
+                    val restoredDetailById = if (todoId !in current.todosWorkbench.detailByTodoId && previousDetailEntry != null) {
+                        current.todosWorkbench.detailByTodoId + (todoId to previousDetailEntry.copy(loading = false))
+                    } else {
+                        current.todosWorkbench.detailByTodoId
+                    }
+                    if (wasHistoryOnly) {
+                        val restoredHistory = (current.todosWorkbench.historyTodos.filterNot { it.id == todoId } + restoredRow)
+                            .sortedByDescending { it.done?.toEpochMilli() ?: it.updated?.toEpochMilli() ?: Long.MIN_VALUE }
+                        current.copy(
+                            mutatingTodoIds = current.mutatingTodoIds - todoId,
+                            hubParity = current.hubParity.copy(
+                                todos = current.hubParity.todos.filterNot { it.id == todoId },
+                            ),
+                            todosWorkbench = current.todosWorkbench.copy(
+                                historyTodos = restoredHistory,
+                                detailNeededTodoIds = restoredDetailNeeded,
+                                detailByTodoId = restoredDetailById,
+                            ),
+                        )
+                    } else {
+                        current.copy(
+                            mutatingTodoIds = current.mutatingTodoIds - todoId,
+                            hubParity = current.hubParity.copy(
+                                todos = current.hubParity.todos.map { if (it.id == todoId) restoredRow else it },
+                            ),
+                            todosWorkbench = current.todosWorkbench.copy(
+                                detailNeededTodoIds = restoredDetailNeeded,
+                                detailByTodoId = restoredDetailById,
+                            ),
+                        )
+                    }
+                }
+                if (errorNotice != null) nextState.copy(bannerNotice = errorNotice) else nextState
             }
         }
         val liveTasks = tasks ?: run {
             synchronized(hubStorageLock) {
                 if (currentGenLocked() == hubGen) {
-                    state.update(restoreTodoLocked)
+                    restoreTodoUnderLock()
                 }
             }
             return
         }
         activeScope.launch {
-            runCatching { liveTasks.patchTodo(id = todoId, done = done) }
-                .onSuccess { updated ->
+            runCatching { liveTasks.patchTodoChecked(id = todoId, done = done) }
+                .onSuccess { outcome ->
+                    val updated = outcome.todo
                     synchronized(hubStorageLock) {
                         if (currentGenLocked() != hubGen) return@onSuccess
+                        val currentRowBefore = state.value.hubParity.todos.firstOrNull { it.id == todoId }
+                            ?: state.value.todosWorkbench.historyTodos.firstOrNull { it.id == todoId }
+                        val lostOwnershipAndRemoved = currentRowBefore == null && todoId !in optimisticDoneBaselines
+                        if (lostOwnershipAndRemoved) {
+                            state.update { current -> current.copy(mutatingTodoIds = current.mutatingTodoIds - todoId) }
+                            return@onSuccess
+                        }
+                        val floorUpdatedAt = if (currentRowBefore != null &&
+                            SpatialTodosModel.isNewerTodoRevision(currentRowBefore.updatedAt, previousTodo.updatedAt)
+                        ) {
+                            currentRowBefore.updatedAt
+                        } else {
+                            previousTodo.updatedAt
+                        }
+                        val invalidatedUnversioned = updated.updatedAt.isNullOrBlank() &&
+                            onCurrentTodoInvalidationGenLocked(todoId) != startInvalidationGen
+                        val supersededAfterAccept = updated.updatedAt.isNullOrBlank() &&
+                            outcome.committedCacheVersion > 0L &&
+                            liveTasks.todoCacheVersion(todoId) > outcome.committedCacheVersion
+                        val staleResponse = !outcome.accepted ||
+                            invalidatedUnversioned ||
+                            supersededAfterAccept ||
+                            SpatialTodosModel.isOlderTodoRevision(updated.updatedAt, floorUpdatedAt)
+                        if (staleResponse) {
+                            restoreTodoUnderLock()
+                            return@onSuccess
+                        }
+                        optimisticDoneBaselines.remove(todoId)
+                        onNoteTodoMutatedLocked(todoId)
+                        if (updated.updatedAt.isNullOrBlank()) {
+                            onInvalidateTodoDetailReadLocked(todoId)
+                        }
+                        val stillNeedsDetail = liveTasks.todoNeedsDetail(updated)
                         state.update { current ->
-                            val keepInHistory = wasHistoryOnly && updated.isDone
+                            val existingDetail = current.todosWorkbench.detailByTodoId[todoId]
+                            val hydratedBaseRow = currentRowBefore ?: previousTodo
+                            val hydratedAtSameRev = existingDetail?.loadedRevision != null &&
+                                SpatialTodosModel.nonBlankRevisionsMatch(existingDetail.loadedRevision, updated.updatedAt) &&
+                                todoId !in current.todosWorkbench.detailNeededTodoIds &&
+                                SpatialTodosModel.nonBlankRevisionsMatch(hydratedBaseRow.updatedAt, updated.updatedAt)
+                            val effectiveUpdated = if (hydratedAtSameRev && updated.notes != hydratedBaseRow.notes) {
+                                updated.copy(notes = hydratedBaseRow.notes)
+                            } else {
+                                updated
+                            }
+                            val keepInHistory = wasHistoryOnly && effectiveUpdated.isDone
                             val nextPrimary = if (keepInHistory) {
                                 current.hubParity.todos.filterNot { it.id == todoId }
                             } else if (current.hubParity.todos.any { it.id == todoId }) {
-                                current.hubParity.todos.map { if (it.id == todoId) updated else it }
+                                current.hubParity.todos.map { if (it.id == todoId) effectiveUpdated else it }
                             } else {
-                                listOf(updated) + current.hubParity.todos
+                                listOf(effectiveUpdated) + current.hubParity.todos
                             }
                             val nextHistory = if (keepInHistory) {
-                                (current.todosWorkbench.historyTodos.filterNot { it.id == todoId } + updated)
+                                (current.todosWorkbench.historyTodos.filterNot { it.id == todoId } + effectiveUpdated)
                                     .sortedByDescending { it.done?.toEpochMilli() ?: it.updated?.toEpochMilli() ?: Long.MIN_VALUE }
                             } else {
                                 current.todosWorkbench.historyTodos.filterNot { it.id == todoId }
                             }
+                            val nextDetailNeeded = if (stillNeedsDetail) {
+                                current.todosWorkbench.detailNeededTodoIds + todoId
+                            } else {
+                                current.todosWorkbench.detailNeededTodoIds
+                            }
+                            val nextDetailById = if (stillNeedsDetail && existingDetail != null) {
+                                if (existingDetail.loading || existingDetail.error != null) {
+                                    current.todosWorkbench.detailByTodoId + (todoId to existingDetail.copy(loadedRevision = null))
+                                } else {
+                                    current.todosWorkbench.detailByTodoId - todoId
+                                }
+                            } else {
+                                current.todosWorkbench.detailByTodoId
+                            }
                             current.copy(
                                 mutatingTodoIds = current.mutatingTodoIds - todoId,
                                 hubParity = current.hubParity.copy(todos = nextPrimary),
-                                todosWorkbench = current.todosWorkbench.copy(historyTodos = nextHistory),
+                                todosWorkbench = current.todosWorkbench.copy(
+                                    historyTodos = nextHistory,
+                                    detailNeededTodoIds = nextDetailNeeded,
+                                    detailByTodoId = nextDetailById,
+                                ),
                             )
                         }
                     }
@@ -1614,11 +1983,8 @@ internal class SpatialParityCoordinator(
                     if (err is CancellationException) throw err
                     synchronized(hubStorageLock) {
                         if (currentGenLocked() != hubGen) return@onFailure
-                        state.update { current ->
-                            restoreTodoLocked(current).copy(
-                                bannerNotice = SpatialErrorFormatting.formatUserFacingError(err, current.selectedLanguageTag),
-                            )
-                        }
+                        val notice = SpatialErrorFormatting.formatUserFacingError(err, state.value.selectedLanguageTag)
+                        restoreTodoUnderLock(errorNotice = notice)
                     }
                 }
         }
@@ -1630,11 +1996,13 @@ internal class SpatialParityCoordinator(
         val hubGen: Long
         val tasks: TasksApi?
         val activeScope: CoroutineScope
+        val startInvalidationGen: Long
         synchronized(hubStorageLock) {
             if (todoId in state.value.mutatingTodoIds) return
             hubGen = currentGenLocked()
             tasks = activeTasksApiLocked() ?: return
             activeScope = activeScopeLocked() ?: defaultScope
+            startInvalidationGen = onCurrentTodoInvalidationGenLocked(todoId)
             state.update { it.copy(mutatingTodoIds = it.mutatingTodoIds + todoId) }
         }
         val liveTasks = tasks ?: return
@@ -1643,11 +2011,67 @@ internal class SpatialParityCoordinator(
                 .onSuccess { updated ->
                     synchronized(hubStorageLock) {
                         if (currentGenLocked() != hubGen) return@onSuccess
+                        val currentRowBefore = state.value.hubParity.todos.firstOrNull { it.id == todoId }
+                            ?: state.value.todosWorkbench.historyTodos.firstOrNull { it.id == todoId }
+                        val invalidatedUnversioned = updated.updatedAt.isNullOrBlank() &&
+                            onCurrentTodoInvalidationGenLocked(todoId) != startInvalidationGen
+                        if (invalidatedUnversioned ||
+                            (currentRowBefore != null && SpatialTodosModel.isOlderTodoRevision(updated.updatedAt, currentRowBefore.updatedAt))
+                        ) {
+                            state.update { current -> current.copy(mutatingTodoIds = current.mutatingTodoIds - todoId) }
+                            return@onSuccess
+                        }
+                        onNoteTodoMutatedLocked(todoId)
+                        optimisticDoneBaselines.remove(todoId)
+                        if (updated.updatedAt.isNullOrBlank()) {
+                            onInvalidateTodoDetailReadLocked(todoId)
+                        }
+                        val stillNeedsDetail = liveTasks.todoNeedsDetail(updated)
                         state.update { current ->
+                            val existingDetail = current.todosWorkbench.detailByTodoId[todoId]
+                            val hydratedAtSameRev = existingDetail?.loadedRevision != null &&
+                                SpatialTodosModel.nonBlankRevisionsMatch(existingDetail.loadedRevision, updated.updatedAt) &&
+                                todoId !in current.todosWorkbench.detailNeededTodoIds &&
+                                currentRowBefore != null &&
+                                SpatialTodosModel.nonBlankRevisionsMatch(currentRowBefore.updatedAt, updated.updatedAt)
+                            val effectiveUpdated = if (hydratedAtSameRev && updated.notes != currentRowBefore.notes) {
+                                updated.copy(notes = currentRowBefore.notes)
+                            } else {
+                                updated
+                            }
+                            val inPrimary = current.hubParity.todos.any { it.id == todoId }
+                            val inHistory = current.todosWorkbench.historyTodos.any { it.id == todoId }
+                            val nextPrimary = when {
+                                inPrimary -> current.hubParity.todos.map { if (it.id == todoId) effectiveUpdated else it }
+                                inHistory && !effectiveUpdated.isDone -> listOf(effectiveUpdated) + current.hubParity.todos
+                                else -> current.hubParity.todos
+                            }
+                            val nextHistory = when {
+                                inHistory && !effectiveUpdated.isDone -> current.todosWorkbench.historyTodos.filterNot { it.id == todoId }
+                                inHistory -> current.todosWorkbench.historyTodos.map { if (it.id == todoId) effectiveUpdated else it }
+                                else -> current.todosWorkbench.historyTodos
+                            }
+                            val nextDetailNeeded = if (stillNeedsDetail) {
+                                current.todosWorkbench.detailNeededTodoIds + todoId
+                            } else {
+                                current.todosWorkbench.detailNeededTodoIds
+                            }
+                            val nextDetailById = if (stillNeedsDetail && existingDetail != null) {
+                                if (existingDetail.loading || existingDetail.error != null) {
+                                    current.todosWorkbench.detailByTodoId + (todoId to existingDetail.copy(loadedRevision = null))
+                                } else {
+                                    current.todosWorkbench.detailByTodoId - todoId
+                                }
+                            } else {
+                                current.todosWorkbench.detailByTodoId
+                            }
                             current.copy(
                                 mutatingTodoIds = current.mutatingTodoIds - todoId,
-                                hubParity = current.hubParity.copy(
-                                    todos = current.hubParity.todos.map { if (it.id == todoId) updated else it },
+                                hubParity = current.hubParity.copy(todos = nextPrimary),
+                                todosWorkbench = current.todosWorkbench.copy(
+                                    historyTodos = nextHistory,
+                                    detailNeededTodoIds = nextDetailNeeded,
+                                    detailByTodoId = nextDetailById,
                                 ),
                             )
                         }
@@ -2158,6 +2582,9 @@ internal class SpatialParityCoordinator(
             if (err is CancellationException) throw err
             synchronized(hubStorageLock) {
                 if (!isCurrentHubGen(hubGen)) return@launch
+                if (result.isSuccess) {
+                    onNoteTodoMutatedLocked(todoId)
+                }
                 state.update { current ->
                     val nextTodos = if (result.isSuccess) {
                         current.hubParity.todos.map { t ->
@@ -2208,13 +2635,18 @@ internal class SpatialParityCoordinator(
         }
         activeScope.launch {
             val result = runCatching {
-                if (start) tasksApi.startPlan(planId, remember = false)
+                val plan = if (start) tasksApi.startPlan(planId, remember = false)
                 else tasksApi.dismissPlan(planId)
+                tasksApi.noteTodoActionResolved(todoId = todoId, planId = planId, resolvedPlanState = plan.state)
+                plan
             }
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err
             synchronized(hubStorageLock) {
                 if (!isCurrentHubGen(hubGen)) return@launch
+                if (result.isSuccess) {
+                    onNoteTodoMutatedLocked(todoId)
+                }
                 state.update { current ->
                     val nextTodos = if (result.isSuccess) {
                         val returnedPlan = result.getOrThrow()
@@ -2286,6 +2718,9 @@ internal class SpatialParityCoordinator(
             synchronized(hubStorageLock) {
                 if (!isCurrentHubGen(hubGen)) return@launch
                 shouldRefresh = result.isSuccess
+                if (result.isSuccess) {
+                    onNoteTodoMutatedLocked(todoId)
+                }
                 state.update { current ->
                     val nextTodos = if (result.isSuccess) {
                         current.hubParity.todos.map { t ->

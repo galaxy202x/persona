@@ -89,7 +89,7 @@ func (n *Replay) Run(ctx context.Context, sp *Spool, replayed chan struct{}, sta
 		switch {
 		case time.Since(e.At) > SpoolMaxAge:
 			stale++
-		case !n.Allows(e.Kind, e.Request):
+		case !n.allows(e):
 			blocked++
 		case e.Kind == "hook" && n.ahead.Behind(e):
 			n.replayQuestion(e) // stale news is dropped, but a resumed hook still needs its exact question state
@@ -287,9 +287,9 @@ func SleepContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// Allows: the user has not stopped what an event or notification that was kept is about.
-func (n *Replay) Allows(kind string, req nodeclient.Request) bool {
-	return n.allowEntry == nil || n.allowEntry(kind, req)
+// allows: the user has not stopped what an event or notification that was kept is about.
+func (n *Replay) allows(e spoolEntry) bool {
+	return n.allowEntry == nil || n.allowEntry(e)
 }
 
 // RetryNotifications tries again, on this connection, the notifications its replay kept, and one that the connection
@@ -330,7 +330,7 @@ func (n *Replay) RetryNotificationsOnce(ctx context.Context, sp *Spool) (again b
 			done.add(e.ID)
 			continue
 		}
-		if !n.Allows(e.Kind, e.Request) {
+		if !n.allows(e) {
 			n.logf("spool: notification %s blocked by stop-loss, dropped unsent", e.ID)
 			done.add(e.ID)
 			continue
@@ -397,8 +397,8 @@ type Replay struct {
 	notifyCall   NotifyCall
 	disconnected <-chan struct{}
 	controlReady <-chan struct{}
-	allowEntry   func(kind string, req nodeclient.Request) bool
-	paneSession  func(pane string) string // the session that runs in a pane, as this node writes it; "" when none is known
+	allowEntry   func(spoolEntry) bool
+	noticeOwner  func(pane string) (session, shared string)
 	logf         func(string, ...any)
 }
 
@@ -406,8 +406,15 @@ type Replay struct {
 // session belongs to; its workflow is the task of the workspace that the session shares. A notification names no session:
 // it is about the one that asked for it, and about the task (todo) which that one was started for.
 func (n *Replay) WithStopLoss(state *stoploss.NodeState, lookup func(session string) (workflow, direction, launcher, model string), paneSession, todo func(string) string) *Replay {
-	n.paneSession = paneSession
-	return n.WithControlBarrier(state.ControlReady(), func(kind string, req nodeclient.Request) bool {
+	n.noticeOwner = func(pane string) (session, shared string) {
+		session = paneSession(pane)
+		if session != "" {
+			shared, _, _, _ = lookup(session)
+		}
+		return session, shared
+	}
+	return n.withControlBarrier(state.ControlReady(), func(e spoolEntry) bool {
+		kind, req := e.Kind, e.Request
 		if !state.AllowSpoolInput(kind, req.Input, lookup) {
 			return false
 		}
@@ -419,6 +426,10 @@ func (n *Replay) WithStopLoss(state *stoploss.NodeState, lookup func(session str
 			return true
 		}
 		shared, direction, launcher, model := lookup(session)
+		if shared == "" {
+			// State load after a restart does not restore the shared task.
+			shared = e.SharedWorkflow
+		}
 		about := stoploss.NewTarget().WithSession(session).WithRootWorkflow(shared).WithDirection(direction).WithLauncher(launcher).WithModel(model)
 		if id := todo(session); id != "" {
 			about = about.WithWorkflow("todo:" + id)
@@ -428,9 +439,9 @@ func (n *Replay) WithStopLoss(state *stoploss.NodeState, lookup func(session str
 	})
 }
 
-// WithControlBarrier configures an optional control-plane readiness channel and per-entry predicate
+// withControlBarrier configures an optional control-plane readiness channel and per-entry predicate
 // evaluated before replaying spooled entries or opening the live-hook gate.
-func (n *Replay) WithControlBarrier(controlReady <-chan struct{}, allowEntry func(kind string, req nodeclient.Request) bool) *Replay {
+func (n *Replay) withControlBarrier(controlReady <-chan struct{}, allowEntry func(spoolEntry) bool) *Replay {
 	if n == nil {
 		return nil
 	}

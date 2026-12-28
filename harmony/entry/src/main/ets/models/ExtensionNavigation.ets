@@ -122,7 +122,7 @@ export class ExtensionNavigation {
     if (!hasExtensionSlots(this.negotiatedFeatures)) { this.entries = []; this.visible = false; return; }
     this.loading = true;
     try {
-      const result = await client.repo().call(extensionSlotsPath(this.negotiatedFeatures));
+      const result = await client.repo().call(extensionSlotsPath());
       if (request !== this.sequence || client !== this.client || owner !== this.owner || !client.owns(generation, scope)) return;
       if (!Array.isArray(result['ui'])) throw new Error('failed');
       const next: ExtensionNavigationEntry[] = [], seen: Set<string> = new Set<string>();
@@ -154,7 +154,7 @@ export class ExtensionNavigation {
     const features = client.features.length ? client.features : this.negotiatedFeatures;
     if (!hasExtensionSlots(features)) { this.sidePanels = []; return; }
     try {
-      const result = await client.repo().call(extensionSidePanelSlotsPath(features));
+      const result = await client.repo().call(extensionSidePanelSlotsPath());
       if (request !== this.sidePanelSequence || client !== this.client || !client.connected || owner !== this.owner || !client.owns(generation, scope)) return;
       this.sidePanels = parseSidePanelPlaces(Wire.rows(result, 'ui'), owner);
     } catch (_) {

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 )
 
 var (
@@ -247,19 +249,19 @@ func TestKeepImagePathsLeavesOtherTextAlone(t *testing.T) {
 // message still waiting and gets one Enter; the same placeholder after a short message without pictures is someone
 // else's paste and gets none.
 func TestEnsureSubmittedKnowsAPictureMessageBehindItsPlaceholder(t *testing.T) {
-	withSubmitGrace(t, 100*time.Millisecond)
+	ctx, timing := context.Background(), claude.PaneTiming{Grace: 100 * time.Millisecond}
 	placeholder := strings.Replace(screenFixture(t, "claude-2.1.312-typed-162.ansi"), "fix the flaky test", "[Image #1][Pasted text #2 +3 lines]", 1)
 	empty := screenFixture(t, "claude-2.1.312-empty-162.ansi")
 	text := keepImagePaths("fix the flaky test\n\n<attached_images>\n/tmp/a.jpg\n</attached_images>")
 
 	stuck := &fakePane{screens: []string{placeholder, empty}}
-	(&Node{hosts: herdrHosts(stuck.serve(t))}).ensureSubmitted(context.Background(), "w1:p1", text, time.Now(), nil)
+	claude.Confirm(ctx, "w1:p1", text, time.Now(), (&Node{hosts: herdrHosts(stuck.serve(t))}).claudePane(nil), timing)
 	if len(stuck.keys) != 1 || stuck.keys[0][0] != "enter" {
 		t.Fatalf("a picture message behind its placeholder: keys %v", stuck.keys)
 	}
 
 	other := &fakePane{screens: []string{placeholder}}
-	(&Node{hosts: herdrHosts(other.serve(t))}).ensureSubmitted(context.Background(), "w1:p1", "fix the flaky test", time.Now(), nil)
+	claude.Confirm(ctx, "w1:p1", "fix the flaky test", time.Now(), (&Node{hosts: herdrHosts(other.serve(t))}).claudePane(nil), timing)
 	if len(other.keys) != 0 {
 		t.Fatalf("pressed enter on someone else's paste: %v", other.keys)
 	}

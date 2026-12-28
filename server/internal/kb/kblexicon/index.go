@@ -140,3 +140,31 @@ func (idx *Index) Lookup(term string) []Candidate {
 	out = slices.Compact(out)
 	return out
 }
+
+// TermSet counts each project term once, including repeated aliases and links.
+type TermSet map[string]struct{}
+
+func NewTermSet(terms []string) TermSet {
+	if len(terms) == 0 {
+		return nil
+	}
+	set := make(TermSet, len(terms))
+	for _, term := range terms {
+		set[term] = struct{}{}
+	}
+	return set
+}
+
+// Overlap counts common terms without allocating a temporary intersection.
+func (a TermSet) Overlap(b TermSet) int {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	n := 0
+	for term := range a {
+		if _, ok := b[term]; ok {
+			n++
+		}
+	}
+	return n
+}

@@ -103,7 +103,7 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 		return DecisionIrreversible
 	}
 	switch key {
-	case "assistant.delivery_gate", "assistant.done_needs_delivery":
+	case "assistant.delivery_gate", "assistant.done_needs_delivery", "inbox.agent.machine":
 		return DecisionInPerson
 	case "assistant.recording_audio_days",
 		"assistant.recording_text_days",

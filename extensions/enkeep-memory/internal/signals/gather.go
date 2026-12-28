@@ -34,6 +34,7 @@ const (
 // words before them, for context).
 type session struct {
 	hubapi.Session
+	origin             hubapi.ItemsOrigin
 	Ref                string             // "agents/<machine>/<session>"
 	Source             string             // S1 for the assistant's own session, S3 for other agents
 	SessionClass       entry.SessionClass // structural session class for S3 agent sessions
@@ -74,6 +75,23 @@ type gathered struct {
 	// hubapi.ItemsPagedHub (0 means unavailable or zero pages read). Never persisted.
 	reads           sources.ItemsStats
 	maxSessRawBytes int
+	rewrites        []signalRewrite
+}
+
+type signalRewrite struct {
+	machine string
+	session string
+	gen     uint64
+	cursor  string
+}
+
+func (g *gathered) commitRewrites(cache *sources.ItemsCache) {
+	if g == nil || cache == nil {
+		return
+	}
+	for _, r := range g.rewrites {
+		cache.CommitRewrite(sources.ReadSignals, r.machine, r.session, r.gen, r.cursor)
+	}
 }
 
 // gather reads the day from the hub: the sessions active that day, each as a folded page (fold_work=1: words, and
@@ -107,23 +125,7 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 	}
 	live, err := o.Hub.Sessions(ctx, g.Start)
 	if !missing("sessions", err) {
-		// The live list projects logical conversations at their root machine/session.
-		// Keep its row when history repeats that address. History also lists archived
-		// and inactive sessions, including physical segments with no root mapping.
-		sessions := make([]hubapi.Session, 0, len(live))
-		listed := make(map[string]int, len(live))
-		for _, s := range live {
-			ref := sessionRef(s)
-			if i, seen := listed[ref]; seen {
-				if s.Updated.After(sessions[i].Updated) {
-					sessions[i] = s
-				}
-				continue
-			}
-			listed[ref] = len(sessions)
-			sessions = append(sessions, s)
-		}
-		liveCount := len(sessions)
+		var history []hubapi.Session
 		if hh, ok := o.Hub.(hubapi.HistoryHub); ok {
 			h, herr := hh.History(ctx, g.Start, time.Time{})
 			switch {
@@ -134,37 +136,26 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 				g.Missing = append(g.Missing, "history: "+herr.Error())
 				o.logf("signals: history: %v", herr)
 			default:
-				for _, s := range h.Sessions {
-					ref := sessionRef(s)
-					if i, seen := listed[ref]; seen {
-						// A switched root can inherit the active segment's start.
-						// The history row at the same address can date it earlier.
-						if sessions[i].ExecutionMachine != "" && !s.Started.IsZero() && s.Started.Before(sessions[i].Started) {
-							sessions[i].Started = s.Started
-						}
-						continue
-					}
-					listed[ref] = len(sessions)
-					sessions = append(sessions, s)
-				}
+				history = h.Sessions
 			}
 		}
+		sessions, _ := hubapi.SessionSources(ctx, o.Hub, live, history, nil)
 		sort.Slice(sessions, func(i, j int) bool { return sessions[i].Started.Before(sessions[j].Started) })
 		now := o.now()
+		sharedBackoff := hubapi.HasItemsBackoff(o.Hub)
 		for _, s := range sessions {
 			if s.Updated.Before(g.Start) || !s.Started.Before(g.End) || (!s.Assistant && !o.Agents.Allows(s.Machine)) {
 				continue
 			}
-			ref := sessionRef(s)
+			ref := sessionRef(s.Session)
 			top, framed := 0, false
 			if o.Frame != nil {
 				if top, framed = o.Frame.Sessions[ref]; !framed {
 					continue // not read the first time: it waits for the next day's pass
 				}
 			}
-			fromLive := listed[ref] < liveCount // positions in listed describe the pre-sort merge
 			what := "items " + ref
-			if r := sd.ReadRefusals[ref]; r.shouldSkip(s, fromLive, now) {
+			if r := sd.ReadRefusals[ref]; (!sharedBackoff || !hubapi.IsItemsOwnershipRefusal(r.Reason)) && r.shouldSkip(s.Session, s.Live, now) {
 				g.Missing = append(g.Missing, what+": "+r.Reason)
 				continue
 			}
@@ -173,11 +164,13 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			if err := pressure.Step(ctx); err != nil {
 				return nil, err
 			}
-			q := sources.ItemsRead{By: sources.ReadSignals, Machine: s.Machine, Session: s.ID, Updated: s.Updated}
-			if c, ok := sd.Read[ref]; ok && c.Day < day {
-				q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
+			q := sources.ItemsRead{By: sources.ReadSignals, Machine: s.Machine, Session: s.ID, Updated: s.Updated, Origin: s.ItemsOrigin()}
+			if c, ok := sd.Read[ref]; ok {
 				q.CursorSeq = c.Seq
 				q.Cursor = fmt.Sprintf("sig:%d|%s", c.Seq, c.Day)
+				if c.Day < day {
+					q.After = max(0, c.Seq-contextSeqs) // read on from the last day, with some words before for context
+				}
 			}
 			v, err := o.Items.Read(ctx, o.Hub, q)
 			items := v.Items
@@ -188,9 +181,13 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 					return nil, ctx.Err()
 				}
 				if reason, permanent := hubapi.ItemsFailure(err); reason != "" {
-					sd.recordReadRefusal(ref, s, fromLive, reason, permanent, o.now())
+					if !sharedBackoff || !hubapi.IsItemsOwnershipRefusal(reason) {
+						sd.recordReadRefusal(ref, s.Session, s.Live, reason, permanent, o.now())
+					}
 					g.Missing = append(g.Missing, what+": "+reason)
-					o.logf("signals: %s: %s", what, reason)
+					if !errors.Is(err, hubapi.ErrItemsDeferred) {
+						o.logf("signals: %s: %s", what, reason)
+					}
 				} else {
 					missing(what, err)
 				}
@@ -205,10 +202,10 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 				// What came after the first read (the session going on past midnight, a late message) is left out.
 				items = slices.DeleteFunc(items, func(it hubapi.Item) bool { return it.Seq > top })
 			}
-			ss := &session{Session: s, Ref: ref, Source: src, Items: items, start: g.Start, end: g.End}
+			ss := &session{Session: s.Session, origin: q.Origin, Ref: ref, Source: src, Items: items, start: g.Start, end: g.End}
 			sort.SliceStable(ss.Items, func(i, j int) bool { return ss.Items[i].Seq < ss.Items[j].Seq })
 			if !s.Assistant {
-				det := sources.ClassifyAgentSessionDetailed(s, ss.Items)
+				det := sources.ClassifyAgentSessionDetailed(s.Session, ss.Items)
 				ss.SessionClass = det.Class
 				ss.SessionClassReason = det.Reason
 				ss.FirstMsgOrigin = det.FirstMsgOrigin
@@ -229,6 +226,14 @@ func gather(ctx context.Context, o Options, day string, sd *side) (*gathered, er
 			}
 			if c := sd.Read[ref]; v.Rewritten || day >= c.Day {
 				sd.Read[ref] = Cursor{Seq: last, Day: day}
+				if v.Rewritten && v.RewriteGen > 0 {
+					g.rewrites = append(g.rewrites, signalRewrite{
+						machine: s.Machine,
+						session: s.ID,
+						gen:     v.RewriteGen,
+						cursor:  fmt.Sprintf("sig:%d|%s", last, day),
+					})
+				}
 			}
 		}
 	}

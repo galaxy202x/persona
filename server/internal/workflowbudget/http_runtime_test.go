@@ -604,3 +604,31 @@ func TestWorkflowBudgetHTTPRoutesAndRealPostgresE2E_T1_to_T7(t *testing.T) {
 		t.Fatalf("T7 post-midnight breaker = %+v, want StateClosed", snaps)
 	}
 }
+
+type replayHost struct {
+	*fakeRuntimeHost
+	checked []string
+}
+
+func (h *replayHost) IsExempt(_ context.Context, m, sid string) bool {
+	h.checked = append(h.checked, m+"/"+sid)
+	return true
+}
+
+func TestUsageReplayChecksExemptionsOnlyForOwnedSessions(t *testing.T) {
+	host := &replayHost{fakeRuntimeHost: &fakeRuntimeHost{
+		sessions: map[string]struct{ todoID, origin string }{"m/task": {"t", "origin"}},
+		a2a:      map[string]struct{ id, srcM, srcS string }{"m/child": {"launch", "other", "parent"}},
+		pricer:   func(string) *proto.ModelPrice { t.Fatal("priced exempt or unowned usage"); return nil },
+	}}
+	rt := workflowbudget.NewRuntime(workflowbudget.NewController(nil, workflowbudget.WithMode(workflowbudget.ModeShadow)), host)
+	usage := map[string]proto.UsageCounts{"model": {Input: 100}}
+	for range 100 {
+		rt.RecordSessionUsage(t.Context(), "other", "task", usage, false)
+	}
+	rt.RecordSessionUsage(t.Context(), "m", "task", usage, false)
+	rt.RecordSessionUsage(t.Context(), "m", "child", usage, true)
+	if len(host.checked) != 2 || host.checked[0] != "m/task" || host.checked[1] != "m/child" {
+		t.Fatalf("got %d exemption checks, want only m/task and m/child", len(host.checked))
+	}
+}

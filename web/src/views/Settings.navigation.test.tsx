@@ -5,13 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const viewport = vi.hoisted(() => ({
-  phone: false, tasksKernel: false, inboxSources: false,
+  phone: false, inboxSources: false,
   selected: undefined as string | undefined,
   extraFeatures: [] as string[],
 }));
 const profileReads = vi.hoisted(() => vi.fn((manager: string) => ({
   manager,
-  tasks_kernel: viewport.tasksKernel,
 })));
 const webShellReads = vi.hoisted(() => vi.fn());
 const apiReads = vi.hoisted(() => vi.fn());
@@ -26,7 +25,7 @@ vi.mock("../lib/store", async (original) => {
     features: ["channels", "connectors", "extension_manager", ...(viewport.inboxSources ? ["inbox_sources"] : []), ...viewport.extraFeatures],
     conn: "online",
     loaded: true,
-    assistant: { manager: viewport.selected, tasks_kernel: viewport.tasksKernel },
+    assistant: { manager: viewport.selected },
   });
   return {
     ...store,
@@ -106,7 +105,6 @@ beforeAll(() => loadPages());
 
 beforeEach(() => {
   viewport.phone = false;
-  viewport.tasksKernel = false;
   viewport.inboxSources = false;
   viewport.selected = undefined;
   viewport.extraFeatures = [];

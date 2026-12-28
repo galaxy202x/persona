@@ -77,11 +77,12 @@ func TestAvatarConfig(t *testing.T) {
 	}
 }
 
-// The form and the secrets merge into the avatar's settings (the package has no hub.json source).
+// The settings and the secrets hand over the avatar's settings.
 func TestAvatarConfigMerge(t *testing.T) {
-	form, _ := json.Marshal(map[string]any{"url": "wss://live.example.com/v1/live", "avatar_url": "https://avatar.example.com",
-		"avatar_room_url": "wss://rooms.example.com", "avatar_id": "anna", "avatar_video": "512@25"})
-	c, err := Merge(Sources{Form: form, Key: "k", AvatarKey: "av", AvatarRoomAPIKey: "lk", AvatarRoomAPISecret: "sec"})
+	form, _ := json.Marshal(map[string]any{"services": []map[string]any{{"_id": "key", "kind": "live", "url": "wss://live.example.com/v1/live"}},
+		"avatar_url": "https://avatar.example.com", "avatar_room_url": "wss://rooms.example.com",
+		"avatar_id": "anna", "avatar_video": "512@25"})
+	c, err := FromSettings(form, map[string]string{"key": "k", "avatar_key": "av", "avatar_room_api_key": "lk", "avatar_room_api_secret": "sec"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,9 +2,9 @@
 // Manages the pools the owner saves: cross-machine hybrid pools (mixing local CLI sign-ins and shared API gateways
 // with optional late-bound runtime), undoable rollback history and a live routing test.
 // Hides silently on older hubs (404).
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { ApiError, errorText } from "../../lib/api";
+import { ApiError, credentialOwner, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { isRevisionConflict, runtimeLabel, type ChannelModel, type ExecutionCatalog } from "../../lib/execution";
 import {
   deleteExecutionPool,
@@ -232,15 +232,22 @@ function poolSubtitle(p: ExecutionPoolView): string {
 }
 
 export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: () => void; onConnections?: () => void } = {}) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const onMissingRef = useRef(onMissing);
   useEffect(() => {
     onMissingRef.current = onMissing;
   }, [onMissing]);
   const machines = useStore((s) => s.machines);
   const { catalog } = useExecutionCatalog(undefined, true);
-  const [view, setView] = useState<ExecutionPoolCatalogView | null>(null);
-  const [error, setError] = useState("");
-  const [missing, setMissing] = useState(false);
+  const [catalogState, setCatalogState] = useState<{
+    owner: string;
+    view: ExecutionPoolCatalogView | null;
+    error: string;
+    missing: boolean;
+  }>({ owner, view: null, error: "", missing: false });
+  const view = catalogState.owner === owner ? catalogState.view : null;
+  const error = catalogState.owner === owner ? catalogState.error : "";
+  const missing = catalogState.owner === owner ? catalogState.missing : false;
   const [selectedID, setSelectedID] = useState<string | null>(null);
   const [draft, setDraft] = useState<PoolDraft | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -256,12 +263,28 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   const [routeMachineScope, setRouteMachineScope] = useState<Record<string, string>>({});
   const [expandedCLIGateways, setExpandedCLIGateways] = useState<Record<string, boolean>>({});
   const mountedRef = useRef(true);
-  const busyRef = useRef(false);
+  const ownerEpochRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const busyEpochRef = useRef<number | null>(null);
   const resolvingRef = useRef(false);
   const draftEpochRef = useRef(0);
   const resolveSeqRef = useRef(0);
+  const isOwnerCurrent = (epoch: number, expectedOwner: string) =>
+    mountedRef.current && ownerEpochRef.current === epoch && credentialOwner() === expectedOwner;
   const routeFetchSeqRef = useRef<Record<string, number>>({});
   const fetchingRouteRef = useRef<Record<string, boolean>>({});
+  const routeFetchControllersRef = useRef<Record<string, AbortController>>({});
+  const abortRouteFetch = (routeKey: string) => {
+    const ctrl = routeFetchControllersRef.current[routeKey];
+    if (!ctrl) return;
+    delete routeFetchControllersRef.current[routeKey];
+    ctrl.abort();
+  };
+  const abortAllRouteFetches = () => {
+    const controllers = routeFetchControllersRef.current;
+    routeFetchControllersRef.current = {};
+    for (const ctrl of Object.values(controllers)) ctrl.abort();
+  };
   const draftRef = useRef<PoolDraft | null>(draft);
   const routeMachineScopeRef = useRef<Record<string, string>>(routeMachineScope);
   draftRef.current = draft;
@@ -286,10 +309,48 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      ownerEpochRef.current += 1;
+      loadSeqRef.current += 1;
       draftEpochRef.current += 1;
       resolveSeqRef.current += 1;
+      busyEpochRef.current = null;
+      resolvingRef.current = false;
+      const controllers = routeFetchControllersRef.current;
+      routeFetchControllersRef.current = {};
+      for (const ctrl of Object.values(controllers)) ctrl.abort();
     };
   }, []);
+
+  useLayoutEffect(() => {
+    ownerEpochRef.current += 1;
+    loadSeqRef.current += 1;
+    draftEpochRef.current += 1;
+    resolveSeqRef.current += 1;
+    busyEpochRef.current = null;
+    resolvingRef.current = false;
+    rebaseOnLoad.current = false;
+    editBase.current = null;
+    shown.current = null;
+    const controllers = routeFetchControllersRef.current;
+    routeFetchControllersRef.current = {};
+    for (const ctrl of Object.values(controllers)) ctrl.abort();
+    routeFetchSeqRef.current = {};
+    fetchingRouteRef.current = {};
+    setCatalogState({ owner, view: null, error: "", missing: false });
+    setSelectedID(null);
+    setDraft(null);
+    setDirty(false);
+    setShowAdvanced(false);
+    setResolveResult(null);
+    setResolving(false);
+    setBusy(false);
+    setLiveLocalModels({});
+    setLiveGatewayModels({});
+    setFetchingRoute({});
+    setFetchIssues({});
+    setRouteMachineScope({});
+    setExpandedCLIGateways({});
+  }, [owner]);
   const invalidateResolve = () => {
     resolveSeqRef.current += 1;
     resolvingRef.current = false;
@@ -313,6 +374,11 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     for (const key of staleKeys) {
       routeFetchSeqRef.current[key] = (routeFetchSeqRef.current[key] ?? 0) + 1;
       delete fetchingRouteRef.current[key];
+      const ctrl = routeFetchControllersRef.current[key];
+      if (ctrl) {
+        delete routeFetchControllersRef.current[key];
+        ctrl.abort();
+      }
     }
     setFetchingRoute((prev) => {
       let changed = false;
@@ -343,6 +409,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     resolveSeqRef.current += 1;
     resolvingRef.current = false;
     setResolving(false);
+    abortAllRouteFetches();
     routeFetchSeqRef.current = {};
     fetchingRouteRef.current = {};
     setFetchingRoute({});
@@ -367,31 +434,32 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   const reload = () => setRound((n) => n + 1);
 
   useEffect(() => {
-    let live = true;
+    const requestOwner = owner;
+    const ownerEpoch = ownerEpochRef.current;
+    const seq = ++loadSeqRef.current;
     executionPools(round > 0 ? { dedupe: false } : undefined)
       .then((v) => {
-        if (!live) return;
+        if (!mountedRef.current || ownerEpochRef.current !== ownerEpoch || loadSeqRef.current !== seq || credentialOwner() !== requestOwner) return;
         const normalized: ExecutionPoolCatalogView = {
           revision: v.revision ?? 0,
           pools: v.pools ?? [],
           rollbacks: v.rollbacks ?? [],
         };
-        setView(normalized);
-        setError("");
+        setCatalogState({ owner: requestOwner, view: normalized, error: "", missing: false });
       })
       .catch((e) => {
-        if (!live) return;
+        if (!mountedRef.current || ownerEpochRef.current !== ownerEpoch || loadSeqRef.current !== seq || credentialOwner() !== requestOwner) return;
         if (e instanceof ApiError && e.status === 404) {
-          setMissing(true);
+          setCatalogState({ owner: requestOwner, view: null, error: "", missing: true });
           onMissingRef.current?.();
         } else {
-          setError(errorText(e));
+          setCatalogState({ owner: requestOwner, view: null, error: errorText(e), missing: false });
         }
       });
     return () => {
-      live = false;
+      if (loadSeqRef.current === seq) loadSeqRef.current += 1;
     };
-  }, [round]);
+  }, [round, owner]);
 
   useEffect(() => {
     if (!dirty) editBase.current = null;
@@ -429,6 +497,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       setSelectedID(view.pools[0].id);
       showPool(view.pools[0]);
     } else if (!draft?.isNew) {
+      abortAllRouteFetches();
       setSelectedID(null);
       setDraft(null);
     }
@@ -478,14 +547,19 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   };
 
   const handleFetchRouteModels = async (routeKey: string, row: RouteRow) => {
-    if (fetchingRouteRef.current[routeKey] || !draft) return;
+    const requestOwner = owner;
+    const ownerEpoch = ownerEpochRef.current;
+    if (fetchingRouteRef.current[routeKey] || !draft || !isOwnerCurrent(ownerEpoch, requestOwner)) return;
+    abortRouteFetch(routeKey);
+    const controller = new AbortController();
+    routeFetchControllersRef.current[routeKey] = controller;
     const epoch = draftEpochRef.current;
     const expectedSig = routeSig(draft, row, routeMachineScope[routeKey]);
     const seq = (routeFetchSeqRef.current[routeKey] ?? 0) + 1;
     routeFetchSeqRef.current[routeKey] = seq;
     fetchingRouteRef.current[routeKey] = true;
     const isCurrent = () =>
-      mountedRef.current &&
+      isOwnerCurrent(ownerEpoch, requestOwner) &&
       draftEpochRef.current === epoch &&
       routeFetchSeqRef.current[routeKey] === seq &&
       currentRouteSig(routeKey) === expectedSig;
@@ -509,6 +583,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         const res = await discoverNativeModels(rt, {
           machines: targets,
           refresh: true,
+          signal: controller.signal,
         });
         if (!isCurrent()) return;
         setLiveLocalModels((prev) => ({
@@ -528,15 +603,19 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         }
       } else if (row.channel.trim()) {
         const ch = row.channel.trim();
-        const models = await discoverGatewayModels(ch);
+        const models = await discoverGatewayModels(ch, { signal: controller.signal });
         if (!isCurrent()) return;
         setLiveGatewayModels((prev) => ({ ...prev, [ch]: models }));
       }
     } catch (e) {
+      if (controller.signal.aborted || isAbort(e)) return;
       if (isCurrent()) {
         setFetchIssues((prev) => ({ ...prev, [routeKey]: classifyPoolModelFetchError(e) }));
       }
     } finally {
+      if (routeFetchControllersRef.current[routeKey] === controller) {
+        delete routeFetchControllersRef.current[routeKey];
+      }
       if (isCurrent()) {
         delete fetchingRouteRef.current[routeKey];
         setFetchingRoute((prev) => ({ ...prev, [routeKey]: false }));
@@ -574,7 +653,9 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   };
 
   const handleSave = async () => {
-    if (busyRef.current || !draft || !view) return;
+    const requestOwner = owner;
+    const ownerEpoch = ownerEpochRef.current;
+    if (busyEpochRef.current === ownerEpoch || !draft || !view || !isOwnerCurrent(ownerEpoch, requestOwner)) return;
     const id = (draft.isNew
       ? draft.id.trim() || unusedId(draft.name, "pool", new Set(view.pools.map((p) => p.id)), RESERVED_POOL_IDS)
       : draft.id).toLowerCase();
@@ -603,11 +684,11 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       max_concurrent_tasks: draft.maxConcurrent > 0 ? draft.maxConcurrent : undefined,
     };
     const epoch = draftEpochRef.current;
-    busyRef.current = true;
+    busyEpochRef.current = ownerEpoch;
     setBusy(true);
     try {
       await saveExecutionPool(cfg, editBase.current ?? view.revision);
-      if (!mountedRef.current) return;
+      if (!isOwnerCurrent(ownerEpoch, requestOwner)) return;
       if (draftEpochRef.current === epoch) {
         setDirty(false);
         setSelectedID(id);
@@ -616,7 +697,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       toast(t("execution-pools.pool_saved", { pool: cfg.name || id }));
       reload();
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!isOwnerCurrent(ownerEpoch, requestOwner)) return;
       if (isRevisionConflict(e)) {
         // what was typed stays; the reload says what changed, and the next save is checked against its revision
         if (draftEpochRef.current === epoch) {
@@ -629,19 +710,23 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         toast(errorText(e));
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (busyEpochRef.current === ownerEpoch) {
+        busyEpochRef.current = null;
+        if (isOwnerCurrent(ownerEpoch, requestOwner)) setBusy(false);
+      }
     }
   };
 
   const handleDelete = async () => {
-    if (busyRef.current || !draft || !view || draft.isNew) return;
+    const requestOwner = owner;
+    const ownerEpoch = ownerEpochRef.current;
+    if (busyEpochRef.current === ownerEpoch || !draft || !view || draft.isNew || !isOwnerCurrent(ownerEpoch, requestOwner)) return;
     const epoch = draftEpochRef.current;
-    busyRef.current = true;
+    busyEpochRef.current = ownerEpoch;
     setBusy(true);
     try {
       await deleteExecutionPool(draft.id, view.revision);
-      if (!mountedRef.current) return;
+      if (!isOwnerCurrent(ownerEpoch, requestOwner)) return;
       if (draftEpochRef.current === epoch) {
         setDirty(false);
         setSelectedID(null);
@@ -650,26 +735,30 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       toast(t("execution-pools.pool_deleted", { pool: draft.name || draft.id }));
       reload();
     } catch (e) {
-      if (mountedRef.current) toast(errorText(e));
+      if (isOwnerCurrent(ownerEpoch, requestOwner)) toast(errorText(e));
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (busyEpochRef.current === ownerEpoch) {
+        busyEpochRef.current = null;
+        if (isOwnerCurrent(ownerEpoch, requestOwner)) setBusy(false);
+      }
     }
   };
 
   const handleTestResolve = async () => {
-    if (resolvingRef.current || !draft || draft.isNew) return;
+    const requestOwner = owner;
+    const ownerEpoch = ownerEpochRef.current;
+    if (resolvingRef.current || !draft || draft.isNew || !isOwnerCurrent(ownerEpoch, requestOwner)) return;
     const seq = ++resolveSeqRef.current;
     resolvingRef.current = true;
     setResolving(true);
     try {
       const res = await resolveExecutionPool({ pool: draft.id });
-      if (!mountedRef.current || seq !== resolveSeqRef.current) return;
+      if (!isOwnerCurrent(ownerEpoch, requestOwner) || seq !== resolveSeqRef.current) return;
       setResolveResult(res);
     } catch (e) {
-      if (mountedRef.current && seq === resolveSeqRef.current) toast(errorText(e));
+      if (isOwnerCurrent(ownerEpoch, requestOwner) && seq === resolveSeqRef.current) toast(errorText(e));
     } finally {
-      if (mountedRef.current && seq === resolveSeqRef.current) {
+      if (isOwnerCurrent(ownerEpoch, requestOwner) && seq === resolveSeqRef.current) {
         resolvingRef.current = false;
         setResolving(false);
       }
@@ -677,13 +766,15 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   };
 
   const handleRollback = async (rev?: number) => {
-    if (busyRef.current) return;
+    const requestOwner = owner;
+    const ownerEpoch = ownerEpochRef.current;
+    if (busyEpochRef.current === ownerEpoch || !isOwnerCurrent(ownerEpoch, requestOwner)) return;
     const epoch = draftEpochRef.current;
-    busyRef.current = true;
+    busyEpochRef.current = ownerEpoch;
     setBusy(true);
     try {
       await rollbackExecutionPools(rev);
-      if (!mountedRef.current) return;
+      if (!isOwnerCurrent(ownerEpoch, requestOwner)) return;
       if (draftEpochRef.current === epoch) {
         rebaseOnLoad.current = false;
         setDirty(false);
@@ -692,10 +783,12 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       toast(t("execution-pools.pool_rolled_back"));
       reload();
     } catch (e) {
-      if (mountedRef.current) toast(errorText(e));
+      if (isOwnerCurrent(ownerEpoch, requestOwner)) toast(errorText(e));
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (busyEpochRef.current === ownerEpoch) {
+        busyEpochRef.current = null;
+        if (isOwnerCurrent(ownerEpoch, requestOwner)) setBusy(false);
+      }
     }
   };
 

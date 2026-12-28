@@ -94,6 +94,59 @@ class InboxRepositoryTest {
         } finally { directory.deleteRecursively() }
     }
 
+    @Test fun supervisorHeldCardsStayOutOfInboxUntilEscalated() = runTest {
+        val directory = Files.createTempDirectory("inbox-supervisor-held-test").toFile()
+        try {
+            val heldPermission = Interaction("held-perm", "box", "s1", kind = "permission", delegating = true)
+            val heldPlan = Interaction("held-plan", "box", "s1", kind = "plan", delegating = true)
+            val heldScreen = Interaction("held-screen", "box", "s1", kind = "screen", delegating = true)
+            val heldElicitation = Interaction("held-elicit", "box", "s1", kind = "elicitation", delegating = true)
+            val delegatingQuestion = Interaction("deleg-q", "box", "s2", kind = "question", delegating = true)
+            val userQuestion = Interaction("user-q", "box", "s2", kind = "question", delegating = false)
+            val mirror = userQuestion.copy(id = "mirror-q", sessionId = "main", mirrorOf = userQuestion.id)
+            val pendingFlow = MutableStateFlow(
+                listOf(heldPermission, heldPlan, heldScreen, heldElicitation, delegatingQuestion, userQuestion, mirror),
+            )
+            val repository = repository(FakeTransport(), directory, backgroundScope, FakeHub(), pendingFlow = pendingFlow)
+
+            val initial = repository.snapshot.first { it.targetsReady }.interactions
+            assertEquals(listOf("deleg-q", "user-q"), initial.map { it.id })
+
+            pendingFlow.value = listOf(
+                heldPermission.copy(delegating = false),
+                heldPlan.copy(delegating = false),
+                heldScreen.copy(delegating = false),
+                heldElicitation.copy(delegating = false),
+                delegatingQuestion,
+                userQuestion,
+                mirror,
+            )
+            val escalated = repository.snapshot.first { it.interactions.size == 6 }.interactions
+            assertEquals(
+                listOf("held-perm", "held-plan", "held-screen", "held-elicit", "deleg-q", "user-q"),
+                escalated.map { it.id },
+            )
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun inboxInteractionsStayEmptyWhenOnlySupervisorHeldCardsExist() = runTest {
+        val directory = Files.createTempDirectory("inbox-supervisor-held-only-test").toFile()
+        try {
+            val heldPermission = Interaction("held-perm", "box", "s1", kind = "permission", delegating = true)
+            val heldPlan = Interaction("held-plan", "box", "s1", kind = "plan", delegating = true)
+            val heldScreen = Interaction("held-screen", "box", "s1", kind = "screen", delegating = true)
+            val pendingFlow = MutableStateFlow(listOf(heldPermission, heldPlan, heldScreen))
+            val repository = repository(FakeTransport(), directory, backgroundScope, FakeHub(), pendingFlow = pendingFlow)
+
+            val initial = repository.snapshot.first { it.targetsReady }.interactions
+            assertTrue(initial.isEmpty())
+
+            pendingFlow.value = listOf(heldPermission.copy(delegating = false), heldPlan, heldScreen)
+            val escalated = repository.snapshot.first { it.interactions.isNotEmpty() }.interactions
+            assertEquals(listOf("held-perm"), escalated.map { it.id })
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun persistentSnapshotSubscribersDoNotPollAHubButInboxEventsStillRefresh() = runTest {
         val directory = Files.createTempDirectory("inbox-no-poll-test").toFile()
         try {
@@ -2157,7 +2210,9 @@ class InboxRepositoryTest {
 
     private fun repository(transport: FakeTransport, directory: java.io.File, owner: CoroutineScope,
         hub: FakeHub, snapshots: ListSnapshotStore? = null, sender: MainConversationSender? = null,
-        pending: List<Interaction> = emptyList(), refreshWindowMillis: Long = 1_000): RealInboxRepository = RealInboxRepository(
+        pending: List<Interaction> = emptyList(),
+        pendingFlow: MutableStateFlow<List<Interaction>> = MutableStateFlow(pending),
+        refreshWindowMillis: Long = 1_000): RealInboxRepository = RealInboxRepository(
         object : InboxAssistantConnection { override val current = MutableStateFlow<InboxAssistantTransport?>(transport) },
         InboxReplyJournal(directory, "hub/generation"),
         object : SessionsRepository {
@@ -2166,7 +2221,7 @@ class InboxRepositoryTest {
             override suspend fun refresh() = Unit
         },
         object : InteractionCenter {
-            override val pending = MutableStateFlow(pending)
+            override val pending = pendingFlow
             override suspend fun refresh() = Unit
             override suspend fun resolve(id: String, resolution: Resolution) = Unit
         }, owner, snapshots = snapshots, hubConnection = hub, mainConversationSender = sender,

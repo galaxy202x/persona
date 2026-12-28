@@ -1,6 +1,7 @@
 package updateprogram
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,38 @@ import (
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/update"
 )
+
+func TestDirectDeployWaitsForOrdinaryFinishing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("candidate fixture uses a Unix shell")
+	}
+	t.Parallel()
+	h := newFinishingHub(t, t.TempDir())
+	h.claim()
+	h.saveErr = errors.New("history unavailable")
+	if why := h.resume(); why != "err_finishing" {
+		t.Fatalf("finishing failure: %q", why)
+	}
+	bin := filepath.Join(h.root, "candidate")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$*\" = 'upgrade check' ] && echo direct_start\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deploy := func() error {
+		return AdmitEdgeSwitch(t.Context(), h.dir(), hubedge.Msg{Kind: hubedge.KindDeploy, Binary: bin})
+	}
+	if err := deploy(); err == nil || !strings.HasPrefix(err.Error(), BlockedRecovery.Code) ||
+		!strings.Contains(err.Error(), update.DevelopmentAdoptionPath(h.dir())) {
+		t.Fatalf("direct deploy with unfinished history: %v", err)
+	}
+	h.saveErr = nil
+	if why := h.resume(); why != "" {
+		t.Fatal(why)
+	}
+	h.requireFinished()
+	if err := deploy(); err != nil {
+		t.Fatalf("direct deploy after finishing: %v", err)
+	}
+}
 
 func TestAdmitEdgeSwitchClientCompatOverrideOnlyForWarning(t *testing.T) {
 	if runtime.GOOS == "windows" {

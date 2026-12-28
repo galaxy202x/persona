@@ -38,13 +38,22 @@ func TestBackendWorkspaceRoutesBindAuthenticatedIdentity(t *testing.T) {
 }
 
 func TestBackendWorkspaceExtensionRoutesStayInTheirManager(t *testing.T) {
-	_, url, a, _ := reachHub(t)
+	_, url, a, b := reachHub(t)
+	for manager, id := range map[*guardManager]string{a: assistantwire.AssistantID, b: "m-0b0b0b"} {
+		if err := manager.call(t, assistantwire.MethodHello, map[string]any{"id": id, "capabilities": []string{
+			assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.call(t, assistantwire.MethodSnapshot, assistantwire.Snapshot{Epoch: "tasks", Seq: 1, TasksKernel: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, c := range []struct{ method, path, body string }{
-		{"GET", "/api/v1/todos/example/backend-workspace", ""},
-		{"GET", "/api/v1/todos/example/backend-workspace/operations/op_example", ""},
-		{"POST", "/api/v1/todos/example/backend-workspace/prepare", `{"operation_id":"op_example","machine_id":"ma"}`},
-		{"POST", "/api/v1/todos/example/backend-workspace/cancel", `{"operation_id":"op_example"}`},
-		{"POST", "/api/v1/todos/example/backend-workspace/cleanup", `{"operation_id":"op_example"}`},
+		{"GET", "/api/v1/tasks/example/backend-workspace", ""},
+		{"GET", "/api/v1/tasks/example/backend-workspace/operations/op_example", ""},
+		{"POST", "/api/v1/tasks/example/backend-workspace/prepare", `{"operation_id":"op_example","machine_id":"ma"}`},
+		{"POST", "/api/v1/tasks/example/backend-workspace/cancel", `{"operation_id":"op_example"}`},
+		{"POST", "/api/v1/tasks/example/backend-workspace/cleanup", `{"operation_id":"op_example"}`},
 	} {
 		before := len(reached(a))
 		if code, out := extDo(t, url, c.method, c.path, c.body, map[string]string{ManagerHeader: assistantwire.AssistantID}); code != 403 {

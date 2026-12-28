@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/household/internal/imports"
 	"github.com/nwverse/persona-extensions/extensions/household/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 )
 
 // The import part of the page: the drafts waiting for the user's yes (made by the assistant from a receipt, a photo or
@@ -41,7 +42,7 @@ func (a *App) UseImports(imp *imports.Store) *App {
 // importsOf is the app's draft store.
 func (a *App) importsOf() *imports.Store {
 	if a.imp == nil {
-		a.imp = imports.Open("")
+		return imports.Open("")
 	}
 	return a.imp
 }
@@ -103,7 +104,7 @@ const addTitle = "记新东西"
 func (c *ctx) importSections() []wire.Section {
 	if c.impErr != nil {
 		return []wire.Section{{Title: "待确认的导入", Items: []wire.Component{quiet(cut(
-			"导入草稿的文件现在读不了，所以这里先不显示（别的功能照常用）："+c.impErr.Error(), 400))}}}
+			"导入草稿的文件现在读不了，所以这里先不显示（别的功能照常用）："+safefile.Sanitize(c.impErr, c.app.dir).Error(), 400))}}}
 	}
 	var out []wire.Section
 	drafts := c.imps.Drafts

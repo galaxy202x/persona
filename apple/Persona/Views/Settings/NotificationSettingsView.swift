@@ -10,6 +10,7 @@ import UserNotifications
 /// buttons work without the hub, and a failed read says why with Retry (#1860).
 struct NotificationSettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.phoneSettings) private var phoneSettings
     @State private var page: NotificationSettingsModel?
     @State private var system: UNAuthorizationStatus?
     /// Turn On's request in flight, until the system's answer is read: the button can't be tapped twice.
@@ -68,15 +69,7 @@ struct NotificationSettingsView: View {
             // Whether any of what follows can reach this device while Persona is closed (#5998).
             BackgroundPushSection(status: pushStatus)
 
-            Section {
-                SettingsSwitchRow(title: String(localized: "When You're Needed"),
-                                  detail: String(localized: "Questions, plan approvals, tool permissions, a terminal waiting for input"),
-                                  symbol: "exclamationmark.bubble", tint: StatusPalette.needsYou.dot, iconColor: StatusPalette.needsYou.dot,
-                                  isOn: binding(\.input))
-                .disabled(prefs == nil)
-            } footer: {
-                Text("On permission and plan notifications you can Allow/Approve (after unlocking) or Deny/Reject directly.")
-            }
+            inputSection
 
             Section {
                 Picker(selection: binding(\.done)) {
@@ -92,7 +85,7 @@ struct NotificationSettingsView: View {
             } header: {
                 Text("When an Agent Finishes")
             } footer: {
-                Text(doneFooter)
+                footnote(Text(doneFooter))
             }
 
             // This device's quiet hours (#1863); a hub whose prefs have no `quiet` has none.
@@ -136,7 +129,7 @@ struct NotificationSettingsView: View {
             } header: {
                 Text("Live Activities")
             } footer: {
-                Text("On the Lock Screen you can Allow/Approve (after unlocking) or Deny directly. The Dynamic Island appears only when unlocked and always shows details.")
+                footnote(Text("On the Lock Screen you can Allow/Approve (after unlocking) or Deny directly. The Dynamic Island appears only when unlocked and always shows details."))
             }
             #endif
 
@@ -147,11 +140,15 @@ struct NotificationSettingsView: View {
                     NavigationLink {
                         UrgentCallSettingsView()
                     } label: {
-                        Label("Urgent Calls", systemImage: Theme.Icon.voiceChannel)
+                        if phoneSettings {
+                            SettingsRow(title: String(localized: "Urgent Calls"), symbol: Theme.Icon.voiceChannel, tint: Theme.accent)
+                        } else {
+                            Label("Urgent Calls", systemImage: Theme.Icon.voiceChannel)
+                        }
                     }
                     .accessibilityIdentifier("notify.urgentCalls")
                 } footer: {
-                    Text("When something can't wait, Persona can ring this iPhone like a phone call.")
+                    footnote(Text("When something can't wait, Persona can ring this iPhone like a phone call."))
                 }
             }
             #endif
@@ -219,6 +216,34 @@ struct NotificationSettingsView: View {
             proxy.scrollTo(Self.lowDistractionAnchor, anchor: .center)
         }
         #endif
+    }
+
+    /// Keep the explanation beside the setting, without squeezing it between the icon and switch.
+    private var inputSection: some View {
+        let detail = String(localized: "Questions, plan approvals, tool permissions, a terminal waiting for input")
+        return Section {
+            SettingsSwitchRow(title: String(localized: "When You're Needed"),
+                              detail: phoneSettings ? nil : detail,
+                              symbol: "exclamationmark.bubble", tint: StatusPalette.needsYou.dot, iconColor: StatusPalette.needsYou.dot,
+                              isOn: binding(\.input))
+                .disabled(prefs == nil)
+        } footer: {
+            footnote(Text("On permission and plan notifications you can Allow/Approve (after unlocking) or Deny/Reject directly."), detail: detail)
+        }
+    }
+
+    @ViewBuilder private func footnote(_ text: Text, detail: String? = nil) -> some View {
+        if phoneSettings {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                if let detail { Text(detail) }
+                text
+            }
+            .font(Theme.Font.secondary)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            text
+        }
     }
 
     /// The first card on this page, if any (`permissionCard`): only a permission never asked reads whether this device
@@ -326,7 +351,7 @@ struct NotificationSettingsView: View {
         Section {
             openSystemSettings
         } footer: {
-            Text("Change sounds, Lock Screen display, and Focus in Settings.")
+            footnote(Text("Change sounds, Lock Screen display, and Focus in Settings."))
         }
     }
 
@@ -351,15 +376,15 @@ struct NotificationSettingsView: View {
     /// persona_settings `notifications.low_distraction` changes after a card. It is the hub's, not this device's: the
     /// footer says so, that it is on by default, and what still comes.
     private func lowDistractionSection(_ on: Bool) -> some View {
-        Section {
-            SettingsSwitchRow(title: String(localized: "Low-Distraction Mode"),
-                              detail: String(localized: "Only what needs you notifies you; the rest waits for the briefing"),
+        let detail = String(localized: "Only what needs you notifies you; the rest waits for the briefing")
+        return Section {
+            SettingsSwitchRow(title: String(localized: "Low-Distraction Mode"), detail: phoneSettings ? nil : detail,
                               symbol: Theme.Icon.muted, tint: Theme.Hue.orange, iconColor: Theme.Hue.orange,
                               accessibilityID: "notify.lowDistraction",
                               isOn: Binding { on } set: { lowDistraction?.set($0) })
                 .id(Self.lowDistractionAnchor)
         } footer: {
-            Text(Self.lowDistractionFooter)
+            footnote(Text(Self.lowDistractionFooter), detail: detail)
         }
     }
 
@@ -401,9 +426,9 @@ struct NotificationSettingsView: View {
     }
 
     @ViewBuilder private func quietHoursSection(_ quiet: QuietHours) -> some View {
+        let detail = quiet.enabled ? nil : String(localized: "Off: notifications come at any time")
         Section {
-            SettingsSwitchRow(title: String(localized: "Quiet Hours"),
-                              detail: quiet.enabled ? nil : String(localized: "Off: notifications come at any time"),
+            SettingsSwitchRow(title: String(localized: "Quiet Hours"), detail: phoneSettings ? nil : detail,
                               symbol: Theme.Icon.quietHours, tint: Theme.Hue.indigo, iconColor: Theme.Hue.indigo,
                               accessibilityID: "notify.quiet", isOn: quietBinding(quiet, \.enabled))
             if quiet.enabled {
@@ -416,9 +441,9 @@ struct NotificationSettingsView: View {
             }
         } footer: {
             if let zone = quiet.elsewhere() {
-                Text("During these hours you're not told when an agent finishes (the morning's Today card sums it up), and things that need you arrive without a sound. Reminders you asked the assistant for still come as usual. A chat bot's nudges about unanswered cards also wait while any of your devices is in its quiet hours. They're in \(zone), where they were set; changing them here puts them in this device's time zone.")
+                footnote(Text("During these hours you're not told when an agent finishes (the morning's Today card sums it up), and things that need you arrive without a sound. Reminders you asked the assistant for still come as usual. A chat bot's nudges about unanswered cards also wait while any of your devices is in its quiet hours. They're in \(zone), where they were set; changing them here puts them in this device's time zone."), detail: detail)
             } else {
-                Text("During these hours you're not told when an agent finishes (the morning's Today card sums it up), and things that need you arrive without a sound. Reminders you asked the assistant for still come as usual. A chat bot's nudges about unanswered cards also wait while any of your devices is in its quiet hours. In this device's time zone.")
+                footnote(Text("During these hours you're not told when an agent finishes (the morning's Today card sums it up), and things that need you arrive without a sound. Reminders you asked the assistant for still come as usual. A chat bot's nudges about unanswered cards also wait while any of your devices is in its quiet hours. In this device's time zone."), detail: detail)
             }
         }
     }

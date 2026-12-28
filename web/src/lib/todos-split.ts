@@ -10,9 +10,32 @@ export { isPersonalTodosAddress, PERSONAL_TODOS_PAGE } from "./personal-todos-ad
 export function useTodosSplit(): boolean {
   const roster = useRoster();
   const shown = useShownManager();
-  const hub = useStore((s) => s.features.includes("tasks_contracts_v1") || s.assistant?.tasks_kernel === true);
-  const entry = roster?.managers.find((m) => m.id === shown);
-  return entry ? entry.tasks_contracts_v1 === true : hub;
+  return managerContractsEnabled(roster, shown, useStoreHubContracts());
+}
+
+function useStoreHubContracts(): boolean {
+  return useStore((s) => s.features.includes("tasks_contracts_v1"));
+}
+
+/**
+ * Whether the named manager (or the shown one when omitted) publishes the Core Task contract. The roster entry is
+ * authoritative; before the roster arrives the hub hello's aggregate flag is the fallback. The retired profile
+ * `tasks_kernel` is never consulted.
+ */
+export function useManagerTaskContracts(manager?: string): boolean {
+  const shown = useShownManager();
+  const roster = useRoster();
+  const hub = useStoreHubContracts();
+  return managerContractsEnabled(roster, manager || shown, hub);
+}
+
+function managerContractsEnabled(
+  roster: ReturnType<typeof useRoster>,
+  manager: string | null | undefined,
+  hubContracts: boolean,
+): boolean {
+  const entry = roster?.managers.find((m) => m.id === manager);
+  return entry ? entry.tasks_contracts_v1 === true : hubContracts;
 }
 
 export type TodosRoute = Extract<Route, { name: "todos" }>;

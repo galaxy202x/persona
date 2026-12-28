@@ -533,3 +533,181 @@ func TestManualEvidenceCommitsAtomicallyWithReceiptAndAdmission(t *testing.T) {
 		t.Fatalf("guard retry changed evidence: %d", len(evidence))
 	}
 }
+
+type afterGetKeyHook struct {
+	modapi.RecordsPort
+	targetKey string
+	onGet     func()
+	once      func()
+}
+
+func (h *afterGetKeyHook) Get(ctx context.Context, query modapi.RecordGetQuery) (modapi.RecordGetResult, error) {
+	res, err := h.RecordsPort.Get(ctx, query)
+	if err == nil {
+		for _, k := range query.Keys {
+			if string(k) == h.targetKey {
+				if h.onGet != nil {
+					h.onGet()
+				}
+				if h.once != nil {
+					fn := h.once
+					h.once = nil
+					fn()
+				}
+				break
+			}
+		}
+	}
+	return res, err
+}
+
+func TestManualRequestCASTOCTOUPreventsDowngradeAndResurrection(t *testing.T) {
+	t.Run("terminalize cannot downgrade concurrently committed request", func(t *testing.T) {
+		ctx := t.Context()
+		s, _, b := manualFixture(t)
+		reqID := "toctou-term-1"
+		base := s.records
+		req := manualCollectionRequest{
+			DirectionID: b.Direction,
+			TenureID:    testScopeTenure,
+			RequestID:   reqID,
+			State:       modapi.ManualStateExecution,
+			RunID:       "run-1",
+			UpdatedAt:   s.now().UTC(),
+		}
+		if err := s.putManualRequest(ctx, req, 0); err != nil {
+			t.Fatal(err)
+		}
+		key := okrManualKey(b.Direction, testScopeTenure, reqID)
+		s.records = &afterGetKeyHook{
+			RecordsPort: base,
+			targetKey:   key,
+			once: func() {
+				// Simulate a concurrent DispatchArtifact committing the request between load and CAS.
+				direct := *s
+				direct.records = base
+				rec, err := direct.get(ctx, okrStateCollection, key)
+				if err != nil || rec == nil {
+					t.Errorf("concurrent load: rec=%v err=%v", rec, err)
+					return
+				}
+				committed := req
+				committed.State = modapi.ManualStateCommitted
+				committed.UpdatedAt = s.now().UTC().Add(time.Second)
+				if err := direct.putManualRequest(ctx, committed, revisionOf(rec)); err != nil {
+					t.Errorf("concurrent commit: %v", err)
+				}
+			},
+		}
+
+		if err := s.terminalizeManualRequest(ctx, b.Direction, testScopeTenure, reqID, modapi.ManualStateFailed, "execution_failed"); err != nil {
+			t.Fatalf("terminalizeManualRequest: %v", err)
+		}
+		s.records = base
+		got, err := s.loadManualRequest(ctx, b.Direction, testScopeTenure, reqID)
+		if err != nil || got == nil {
+			t.Fatalf("load after terminalize: got=%+v err=%v", got, err)
+		}
+		if got.State != modapi.ManualStateCommitted {
+			t.Fatalf("committed manual request downgraded to %q (reason=%q)", got.State, got.Reason)
+		}
+	})
+
+	t.Run("markManualExecution cannot resurrect concurrently failed request", func(t *testing.T) {
+		ctx := t.Context()
+		s, _, b := manualFixture(t)
+		reqID := "toctou-exec-1"
+		base := s.records
+		req := manualCollectionRequest{
+			DirectionID: b.Direction,
+			TenureID:    testScopeTenure,
+			RequestID:   reqID,
+			State:       modapi.ManualStateAccepted,
+			UpdatedAt:   s.now().UTC(),
+		}
+		if err := s.putManualRequest(ctx, req, 0); err != nil {
+			t.Fatal(err)
+		}
+		key := okrManualKey(b.Direction, testScopeTenure, reqID)
+		s.records = &afterGetKeyHook{
+			RecordsPort: base,
+			targetKey:   key,
+			once: func() {
+				direct := *s
+				direct.records = base
+				if err := direct.terminalizeManualRequest(ctx, b.Direction, testScopeTenure, reqID, modapi.ManualStateFailed, "not_eligible"); err != nil {
+					t.Errorf("concurrent terminalize: %v", err)
+				}
+			},
+		}
+
+		occ := modapi.ScheduleOccurrence{
+			OwnerKey:  directionCollectionKey(b.Direction),
+			RunID:     "run-exec-1",
+			RequestID: modapi.ManualRequestID(reqID),
+		}
+		err := s.markManualExecution(ctx, b.Direction, testScopeTenure, occ)
+		if !errors.Is(err, modapi.ErrScheduleNotEligible) {
+			t.Fatalf("markManualExecution err = %v, want ErrScheduleNotEligible", err)
+		}
+		s.records = base
+		got, loadErr := s.loadManualRequest(ctx, b.Direction, testScopeTenure, reqID)
+		if loadErr != nil || got == nil {
+			t.Fatalf("load after markManualExecution: got=%+v err=%v", got, loadErr)
+		}
+		if got.State != modapi.ManualStateFailed {
+			t.Fatalf("terminal manual request resurrected to %q (run=%q)", got.State, got.RunID)
+		}
+	})
+
+	t.Run("DispatchArtifact cannot commit concurrently failed manual request", func(t *testing.T) {
+		ctx := t.Context()
+		s, _, b := manualFixture(t)
+		reqID := "toctou-dispatch-1"
+		base := s.records
+		req := manualCollectionRequest{
+			DirectionID: b.Direction,
+			TenureID:    testScopeTenure,
+			RequestID:   reqID,
+			State:       modapi.ManualStateExecution,
+			RunID:       "run-dispatch-1",
+			UpdatedAt:   s.now().UTC(),
+		}
+		if err := s.putManualRequest(ctx, req, 0); err != nil {
+			t.Fatal(err)
+		}
+		key := okrManualKey(b.Direction, testScopeTenure, reqID)
+		s.records = &afterGetKeyHook{
+			RecordsPort: base,
+			targetKey:   key,
+			once: func() {
+				direct := *s
+				direct.records = base
+				if err := direct.terminalizeManualRequest(ctx, b.Direction, testScopeTenure, reqID, modapi.ManualStateFailed, "execution_failed"); err != nil {
+					t.Errorf("concurrent terminalize: %v", err)
+				}
+			},
+		}
+
+		occ := modapi.ScheduleOccurrence{
+			OwnerKey:  directionCollectionKey(b.Direction),
+			RunID:     "run-dispatch-1",
+			RequestID: modapi.ManualRequestID(reqID),
+		}
+		err := s.DispatchArtifact(ctx, occ, manualPayload(t, s))
+		if !errors.Is(err, errOKRConflict) && !errors.Is(err, modapi.ErrScheduleNotEligible) {
+			t.Fatalf("DispatchArtifact err = %v, want conflict or ErrScheduleNotEligible", err)
+		}
+		s.records = base
+		got, loadErr := s.loadManualRequest(ctx, b.Direction, testScopeTenure, reqID)
+		if loadErr != nil || got == nil {
+			t.Fatalf("load after DispatchArtifact: got=%+v err=%v", got, loadErr)
+		}
+		if got.State != modapi.ManualStateFailed {
+			t.Fatalf("failed manual request overwritten to %q by DispatchArtifact", got.State)
+		}
+		if rows, err := s.loadObservations(ctx, b.Direction, testScopeTenure, "cycle"); err != nil || len(rows) != 0 {
+			t.Fatalf("conflicting DispatchArtifact wrote %d observations: %v", len(rows), err)
+		}
+	})
+}

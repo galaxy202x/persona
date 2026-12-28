@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Project Hub</title>
+  <desc>Original geometric causal topology workspace icon for Project Hub.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="55%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F2942"/>
+    </linearGradient>
+    <linearGradient id="nodeA" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="nodeB" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="nodeC" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="nodeD" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="96" fill="none" stroke="#334155" stroke-width="4"/>
+  <!-- Subtle top control bar representing the coordinator strip -->
+  <rect x="84" y="88" width="344" height="44" rx="22" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="3"/>
+  <circle cx="114" cy="110" r="10" fill="#34D399"/>
+  <rect x="140" y="103" width="132" height="14" rx="7" fill="#E2E8F0" fill-opacity="0.88"/>
+  <rect x="316" y="99" width="88" height="22" rx="11" fill="#0EA5E9" fill-opacity="0.28" stroke="#38BDF8" stroke-width="2"/>
+  <!-- Causal solid edges (left-to-right evolution) -->
+  <path d="M 164 252 C 208 252, 208 214, 252 214" fill="none" stroke="#38BDF8" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 164 252 C 208 252, 208 326, 252 326" fill="none" stroke="#34D399" stroke-width="10" stroke-linecap="round"/>
+  <path d="M 304 214 C 338 214, 344 268, 376 268" fill="none" stroke="#38BDF8" stroke-width="10" stroke-linecap="round"/>
+  <!-- Inferred dashed edge -->
+  <path d="M 304 326 C 340 326, 344 276, 376 276" fill="none" stroke="#FBBF24" stroke-width="7" stroke-linecap="round" stroke-dasharray="14 14"/>
+  <!-- Origin node -->
+  <rect x="84" y="216" width="84" height="72" rx="18" fill="#0F172A" stroke="url(#nodeA)" stroke-width="6"/>
+  <circle cx="110" cy="242" r="9" fill="#38BDF8"/>
+  <rect x="128" y="236" width="24" height="10" rx="5" fill="#CBD5E1"/>
+  <rect x="102" y="262" width="48" height="8" rx="4" fill="#64748B"/>
+  <!-- Upper branch node -->
+  <rect x="236" y="178" width="84" height="72" rx="18" fill="#0F172A" stroke="url(#nodeB)" stroke-width="6"/>
+  <circle cx="262" cy="204" r="9" fill="#34D399"/>
+  <rect x="280" y="198" width="24" height="10" rx="5" fill="#CBD5E1"/>
+  <rect x="254" y="224" width="48" height="8" rx="4" fill="#64748B"/>
+  <!-- Lower branch node -->
+  <rect x="236" y="290" width="84" height="72" rx="18" fill="#0F172A" stroke="url(#nodeC)" stroke-width="6"/>
+  <circle cx="262" cy="316" r="9" fill="#FBBF24"/>
+  <rect x="280" y="310" width="24" height="10" rx="5" fill="#CBD5E1"/>
+  <rect x="254" y="336" width="48" height="8" rx="4" fill="#64748B"/>
+  <!-- Converged delivery node -->
+  <rect x="358" y="232" width="76" height="76" rx="22" fill="url(#nodeD)"/>
+  <path d="M 380 270 L 392 282 L 414 256" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Bottom timeline progress accent -->
+  <rect x="84" y="400" width="344" height="14" rx="7" fill="#1E293B"/>
+  <rect x="84" y="400" width="224" height="14" rx="7" fill="url(#nodeA)"/>
+  <circle cx="308" cy="407" r="11" fill="#F8FAFC" stroke="#38BDF8" stroke-width="5"/>
+</svg>

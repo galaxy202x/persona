@@ -122,6 +122,8 @@ class HeadlessA2ABridge implements A2AHubBridge {
     return {
       answer: res.answer,
       pending: res.pending,
+      delivery: res.delivery,
+      notice: XiaoYiRuntimeContext.deliveryText(res.delivery === 'submitted' && res.pending ? 'answer_pending' : res.delivery),
       machineId: res.machineId,
       sessionId: res.sessionId,
       deepLinkUri: res.deepLinkUri,
@@ -182,6 +184,7 @@ class HeadlessA2ABridge implements A2AHubBridge {
     return {
       target: res.target,
       id: res.id,
+      notice: res.target === 'draft' ? XiaoYiRuntimeContext.deliveryText('draft') : '',
       text: res.text,
       redacted: res.redacted,
       autoSend: false,
@@ -217,6 +220,8 @@ class HeadlessA2ABridge implements A2AHubBridge {
       machineName: sent.machineName,
       sessionId: sent.sessionId,
       sessionTitle: sent.sessionTitle,
+      delivery: sent.delivery,
+      notice: XiaoYiRuntimeContext.deliveryText(sent.delivery),
       deepLinkUri: sent.deepLinkUri
     };
   }
@@ -369,7 +374,7 @@ export default class PersonaAgentExtensionAbility extends AgentExtensionAbility 
 
   onData(proxy: common.AgentHostProxy, data: string): void {
     const server = this.server;
-    if (!server || this.owner !== proxy || data.length > 262144) return;
+    if (!server || this.owner !== proxy || typeof data !== 'string' || data.length > 262144) return;
     try {
       server.onMessage(data, (resp: string): void => {
         if (this.server !== server || this.owner !== proxy) return;

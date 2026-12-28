@@ -31,6 +31,10 @@ import PersonaWire
     private var cardModels: [String: ExtensionViewModel] = [:]
     private var loadedSource: Source?
     @ObservationIgnored private var reloadGeneration = 0
+    /// Bumped after a catalog is successfully applied, even when the page list itself is unchanged. The Health
+    /// default-Manager probe uses it to tell a reload for a new default Manager from the stale catalog left by a
+    /// roster push, because `Source`/`Scope` omit the raw default Manager ID (#41753).
+    var appliedRevision = 0
     @ObservationIgnored private let deps: ExtensionViewModel.Deps
     @ObservationIgnored private let currentSource: () -> Source
 
@@ -100,6 +104,7 @@ import PersonaWire
             )
         }
         cardModels = models
+        appliedRevision &+= 1
     }
 
     /// Badge events carry a manager stamp normalized by the receiving Hub's roster.

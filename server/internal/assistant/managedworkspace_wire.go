@@ -16,6 +16,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -24,16 +26,16 @@ import (
 )
 
 func (s *Service) managedWorkspace() managedworkspace.Component {
-	return managedworkspace.New(managedWorkspaceHost{Base: s, s: s})
+	return managedworkspace.New(managedWorkspaceHost{Base: s, StartClaims: &s.tasks.starts, s: s})
 }
 
 type managedWorkspaceHost struct {
 	platform.Base
+	*taskapp.StartClaims
 	s *Service
 }
 
-func (h managedWorkspaceHost) ManagerIdentity() string       { return h.s.managerIdentity() }
-func (h managedWorkspaceHost) TaskStartOnWay(id string) bool { return h.s.taskStartOnWay(id) }
+func (h managedWorkspaceHost) ManagerIdentity() string { return h.s.managerIdentity() }
 
 func (h managedWorkspaceHost) CompleteSessions(ctx context.Context, machine string) ([]proto.Session, bool, error) {
 	list, _, complete, err := h.s.sessionsMutedWithCompleteness(ctx, machine)
@@ -142,8 +144,8 @@ func backendWorkspaceError(w http.ResponseWriter, err error) {
 	namingError(w, err)
 }
 func (s *Service) taskWorkspaceRoutes() {
-	taskRoutesOf(s).HandleWave0S2("POST /api/v1/todos/{id}/backend-workspace/start", s.startOwnerBackendPlan)
-	s.managedWorkspace().RegisterRoutes(taskRoutesOf(s).HandleWave0S2, namingBody, readNamingIntent, backendWorkspaceError, s.repoMirrors())
+	taskRoutesOf(s).HandleTask(assistantwire.RouteTaskBackendWorkspaceStart, s.startOwnerBackendPlan)
+	s.managedWorkspace().RegisterRoutes(s.handle, taskRoutesOf(s).HandleTask, namingBody, readNamingIntent, backendWorkspaceError, s.repoMirrors())
 }
 
 func (s *Service) toolTodoWorkspace(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {

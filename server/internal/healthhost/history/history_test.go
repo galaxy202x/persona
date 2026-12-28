@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 type fakeHistoryStore struct {
@@ -114,6 +115,14 @@ func historyRequest(mux http.Handler, method, target, role string) *httptest.Res
 	req := httptest.NewRequest(method, target, nil)
 	if role != "" {
 		req.Header.Set(assistantwire.RoleHeader, role)
+		var scopes []string
+		if role == "scoped" || role == "extension" {
+			scopes = []string{extwire.ScopeHealthArchiveRead}
+		}
+		req = req.WithContext(assistantwire.WithHTTPRelayPrincipal(req.Context(), assistantwire.HTTPRelayPrincipal{
+			Scopes:      scopes,
+			ScopesKnown: true,
+		}))
 	}
 	if role == "extension" {
 		req.Header.Set(assistantwire.ExtensionHeader, "health-reader")

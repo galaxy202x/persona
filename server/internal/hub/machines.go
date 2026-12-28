@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -145,7 +146,7 @@ func (h *Hub) machineList() []proto.Machine {
 
 // recordEntries are this hub's hub.json computers as its mesh record lists them: how each one's manager says it
 // reaches it now (another manager's report of it counts for nothing).
-func (h *Hub) recordEntries() []recMachine {
+func (h *Hub) recordEntries() []federation.RecMachine {
 	d := &h.devices
 	d.mu.Lock()
 	reach := map[string]map[string]devicewire.RecMachine{} // by manager
@@ -156,10 +157,10 @@ func (h *Hub) recordEntries() []recMachine {
 		}
 	}
 	d.mu.Unlock()
-	var out []recMachine
+	var out []federation.RecMachine
 	for _, mc := range h.knownEntries() {
 		e := reach[h.entryOwner(mc.ID)][mc.ID]
-		out = append(out, recMachine{ID: mc.ID, Cfg: mc.forMesh(), Kind: kindOf(mc), Avail: e.Avail, RTTMS: e.RTTMS})
+		out = append(out, federation.RecMachine{ID: mc.ID, Cfg: mc.forMesh(), Kind: kindOf(mc), Avail: e.Avail, RTTMS: e.RTTMS})
 	}
 	return out
 }

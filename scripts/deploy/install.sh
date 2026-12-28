@@ -41,7 +41,7 @@ install_language() {
 
 # install_text <key>: print the text for key in INSTALL_LANG. Keys and all three translations live in this block.
 # Catalog entries are printed as data: install_format, not this lookup, substitutes their placeholders.
-INSTALL_TEXT_KEYS="admin_help admin_choose admin_invalid_choice admin_cidrs admin_any_confirm admin_any_fallback admin_reminder admin_reminder_if_hub lang_invalid unknown_option pair_hub_conflict pair_listen_conflict role_invalid admin_access_invalid state_conflict python_required state_symlink_unavailable legacy_command_directory artifact_missing unsupported_os unsupported_arch harmony_sign harmony_herdr gzip_required fetch_required checksum_tool_required download_failed checksum_missing checksum_mismatch unpack_failed empty_binary create_dest_failed write_failed install_failed release_program_required release_program_kept node_link_required unknown_version program_installed not_on_path herdr_already herdr_installing herdr_installed herdr_failed node_connect_help node_connect_choose node_pair_prompt mac_connector node_switch_warning node_stays_warning hub_found hub_one_only install_node_confirm run_hub_confirm connect_node_confirm hub_setup_next hub_setup_incomplete hub_upgraded hub_run_next messaging_connectors other_computers edition_kept edition_unknown"
+INSTALL_TEXT_KEYS="admin_help admin_choose admin_invalid_choice admin_cidrs admin_any_confirm admin_any_fallback admin_reminder admin_reminder_if_hub lang_invalid unknown_option option_value_required pair_hub_conflict pair_listen_conflict role_invalid admin_access_invalid state_conflict python_required state_symlink_unavailable legacy_command_directory artifact_missing unsupported_os unsupported_arch harmony_sign harmony_herdr gzip_required fetch_required checksum_tool_required download_failed checksum_missing checksum_mismatch unpack_failed empty_binary create_dest_failed write_failed install_failed release_program_required release_program_kept node_link_required unknown_version program_installed not_on_path herdr_already herdr_installing herdr_installed herdr_failed node_connect_help node_connect_choose node_pair_prompt mac_connector node_switch_warning node_stays_warning hub_found hub_one_only install_node_confirm run_hub_confirm connect_node_confirm hub_setup_next hub_setup_incomplete hub_upgraded hub_run_next messaging_connectors other_computers edition_kept edition_unknown"
 # shellcheck disable=SC2183 # Catalog entries are format strings; install_format supplies their arguments.
 install_text() {
 	case "$INSTALL_LANG:$1" in
@@ -99,6 +99,9 @@ TEXT
 	en:unknown_option) printf '%s' 'personad: unknown option %s (--node [--pair <link> [--machine <id>] | --listen [addr] [--addr <host>]], --hub, --core | --full, --admin-access <loopback|lan|cidrs|any>, --admin-cidrs a,b, --lang <en|zh-Hans|ja>)' ;;
 	zh-Hans:unknown_option) printf '%s' 'personad：未知选项 %s（可用：--node [--pair <链接> [--machine <id>] | --listen [地址] [--addr <主机>]]、--hub、--core | --full、--admin-access <loopback|lan|cidrs|any>、--admin-cidrs a,b、--lang <en|zh-Hans|ja>）' ;;
 	ja:unknown_option) printf '%s' 'personad：不明なオプション %s（使用可能：--node [--pair <リンク> [--machine <id>] | --listen [アドレス] [--addr <ホスト>]]、--hub、--core | --full、--admin-access <loopback|lan|cidrs|any>、--admin-cidrs a,b、--lang <en|zh-Hans|ja>）' ;;
+	en:option_value_required) printf '%s' 'personad: %s requires a value' ;;
+	zh-Hans:option_value_required) printf '%s' 'personad：%s 需要参数值' ;;
+	ja:option_value_required) printf '%s' 'personad：%s には値が必要です' ;;
 	en:pair_hub_conflict) printf '%s' 'personad: --pair / --listen are for the node service, not --hub' ;;
 	zh-Hans:pair_hub_conflict) printf '%s' 'personad：--pair / --listen 用于 node 服务，不能和 --hub 一起使用' ;;
 	ja:pair_hub_conflict) printf '%s' 'personad：--pair / --listen は node サービス用で、--hub では使用できません' ;;
@@ -393,24 +396,44 @@ LISTEN_SET="${PERSONA_LISTEN:+1}"
 EDITION="${PERSONA_EDITION:-}"
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--admin-access) ADMIN_ACCESS="${2:-}" && shift ;;
-	--admin-access=*) ADMIN_ACCESS="${1#*=}" ;;
-	--admin-cidrs) ADMIN_CIDRS="${2:-}" && shift ;;
-	--admin-cidrs=*) ADMIN_CIDRS="${1#*=}" ;;
+	--admin-access)
+		[ $# -ge 2 ] && [ -n "$2" ] || { warn option_value_required "$1" && exit 2; }
+		ADMIN_ACCESS="$2"; shift ;;
+	--admin-access=*)
+		[ -n "${1#*=}" ] || { warn option_value_required "${1%%=*}" && exit 2; }
+		ADMIN_ACCESS="${1#*=}" ;;
+	--admin-cidrs)
+		[ $# -ge 2 ] && [ -n "$2" ] || { warn option_value_required "$1" && exit 2; }
+		ADMIN_CIDRS="$2"; shift ;;
+	--admin-cidrs=*)
+		[ -n "${1#*=}" ] || { warn option_value_required "${1%%=*}" && exit 2; }
+		ADMIN_CIDRS="${1#*=}" ;;
 	--node) ROLE=node ;;
 	--hub) ROLE=hub ;;
 	--core) EDITION=core ;;
 	--full) EDITION=full ;;
-	--pair) PAIR="${2:-}" && shift ;;
-	--pair=*) PAIR="${1#*=}" ;;
-	--machine) MACHINE="${2:-}" && shift ;;
-	--machine=*) MACHINE="${1#*=}" ;;
+	--pair)
+		[ $# -ge 2 ] && [ -n "$2" ] || { warn option_value_required "$1" && exit 2; }
+		PAIR="$2"; shift ;;
+	--pair=*)
+		[ -n "${1#*=}" ] || { warn option_value_required "${1%%=*}" && exit 2; }
+		PAIR="${1#*=}" ;;
+	--machine)
+		[ $# -ge 2 ] && [ -n "$2" ] || { warn option_value_required "$1" && exit 2; }
+		MACHINE="$2"; shift ;;
+	--machine=*)
+		[ -n "${1#*=}" ] || { warn option_value_required "${1%%=*}" && exit 2; }
+		MACHINE="${1#*=}" ;;
 	--listen)
 		LISTEN_SET=1
-		case "${2:-}" in '' | -*) ;; *) LISTEN="$2" && shift ;; esac ;;
-	--listen=*) LISTEN_SET=1 && LISTEN="${1#*=}" ;;
-	--addr) ADDRS="${ADDRS:-} ${2:-}" && LISTEN_SET=1 && shift ;;
-	--addr=*) ADDRS="${ADDRS:-} ${1#*=}" && LISTEN_SET=1 ;;
+		case "${2:-}" in '' | -*) ;; *) LISTEN="$2"; shift ;; esac ;;
+	--listen=*) LISTEN_SET=1; LISTEN="${1#*=}" ;;
+	--addr)
+		[ $# -ge 2 ] && [ -n "$2" ] || { warn option_value_required "$1" && exit 2; }
+		ADDRS="${ADDRS:-} $2"; LISTEN_SET=1; shift ;;
+	--addr=*)
+		[ -n "${1#*=}" ] || { warn option_value_required "${1%%=*}" && exit 2; }
+		ADDRS="${ADDRS:-} ${1#*=}"; LISTEN_SET=1 ;;
 	--lang) shift ;;
 	--lang=*) ;;
 	*) warn unknown_option "$1" && exit 2 ;;

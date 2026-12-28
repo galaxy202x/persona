@@ -5,6 +5,7 @@ package usage
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"time"
 
@@ -20,16 +21,40 @@ type Tokens struct {
 	Requests   int   `json:"req"`
 }
 
-// Total is every token, cache reads included.
-func (t Tokens) Total() int64 { return t.Input + t.CacheWrite + t.CacheRead + t.Output }
+// satAddInt64 adds two signed 64-bit counts, clamping at the range instead of wrapping.
+func satAddInt64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
 
-// add counts one bucket.
+// satAddInt adds two signed counts, clamping at the int range instead of wrapping.
+func satAddInt(a, b int) int {
+	if b > 0 && a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	if b < 0 && a < math.MinInt-b {
+		return math.MinInt
+	}
+	return a + b
+}
+
+// Total is every token, cache reads included, clamped at the int64 range instead of wrapping.
+func (t Tokens) Total() int64 {
+	return satAddInt64(satAddInt64(satAddInt64(t.Input, t.CacheWrite), t.CacheRead), t.Output)
+}
+
+// add counts one bucket, clamping at the integer range instead of wrapping.
 func (t *Tokens) add(b store.Bucket) {
-	t.Input += b.Input
-	t.CacheWrite += b.CacheWrite
-	t.CacheRead += b.CacheRead
-	t.Output += b.Output
-	t.Requests += b.Requests
+	t.Input = satAddInt64(t.Input, b.Input)
+	t.CacheWrite = satAddInt64(t.CacheWrite, b.CacheWrite)
+	t.CacheRead = satAddInt64(t.CacheRead, b.CacheRead)
+	t.Output = satAddInt64(t.Output, b.Output)
+	t.Requests = satAddInt(t.Requests, b.Requests)
 }
 
 // Share is one name's sums: a model, a machine or a launcher.
@@ -67,9 +92,15 @@ type Range struct {
 	Machines, Launchers []Share
 }
 
+// The page uses empty strings for all names. Assistant filters can also
+// select a terminal session explicitly. Both run before any aggregation.
+type bucketFilter interface {
+	keeps(machine string, b store.Bucket) bool
+}
+
 // Summarize counts usage for the span ending today and the equally long span before it.
 // loc determines the current calendar day. f selects the buckets included in the totals, trend and rankings.
-func Summarize(st *store.State, today time.Time, days int, loc *time.Location, f Filter) Range {
+func Summarize(st *store.State, today time.Time, days int, loc *time.Location, f bucketFilter) Range {
 	if days < 1 {
 		days = 1
 	}

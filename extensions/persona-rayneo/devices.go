@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -70,6 +71,7 @@ func (s *importer) selection() string {
 }
 
 const preference = "wearable.sha256"
+const preferenceMaxBytes = 64
 
 func (s *importer) loadSelection(dir string) error {
 	if dir == "" {
@@ -79,12 +81,31 @@ func (s *importer) loadSelection(dir string) error {
 		return errors.New("invalid data directory")
 	}
 	s.dir = dir
-	raw, err := os.ReadFile(filepath.Join(dir, preference))
+	path := filepath.Join(dir, preference)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > preferenceMaxBytes {
+		return errors.New("invalid binding")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, preferenceMaxBytes+1))
+	closeErr := f.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if len(raw) > preferenceMaxBytes {
+		return errors.New("invalid binding")
 	}
 	key := string(raw)
 	if key != "" {

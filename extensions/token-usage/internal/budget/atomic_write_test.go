@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,9 @@ func TestSaveLockedAtomicPersistsPrivateJSON(t *testing.T) {
 // directory returns an error, keeps the previous budgets.json byte-for-byte,
 // and leaves no temporary file behind.
 func TestSaveLockedReadOnlyDirPreservesFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not enforced on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory permission bits")
 	}
@@ -77,6 +81,8 @@ func TestSaveLockedReadOnlyDirPreservesFile(t *testing.T) {
 
 	if err := f.saveLocked(&State{Budgets: []Budget{{Span: Weekly, Limit: 5}}}); err == nil {
 		t.Fatal("expected the write to fail in a read-only directory")
+	} else if strings.Contains(err.Error(), dir) {
+		t.Fatalf("budget write failure leaked host path: %v", err)
 	}
 
 	after, err := os.ReadFile(f.path())

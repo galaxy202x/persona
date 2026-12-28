@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
@@ -393,7 +394,7 @@ const (
 	startToldMain = "the main conversation supervises it and is told when it is done or waits for the user, nothing else notifies the user"
 )
 
-// InteractionRaised: an agent of a quiet task asks the user something; the hub pushed nothing.
+// InteractionRaised: an agent of a quiet task asks the user something; the hub pushed nothing of it, but for a plan (pushQuietPlan).
 func (s *Service) InteractionRaised(ctx context.Context, r InteractionRaised) {
 	ix := r.Interaction
 	s.taskPlanApproval()
@@ -405,7 +406,7 @@ func (s *Service) InteractionRaised(ctx context.Context, r InteractionRaised) {
 	if m, ok := s.device(ctx, ix.MachineID); ok {
 		name = m.Name
 	}
-	s.taskNotice(ctx, t, name, "needs", noticeAsk(ix), "")
+	s.taskNotice(ctx, t, name, "needs", noticeAsk(ix)+cardpolicy.AlertedNote(ix), "")
 	s.quietCard(t.ID, ix.ID)
 	if t.Quiet { // any other task's card is in the next report already (taskAsks)
 		s.taskReport(t, reportNeeds, name, [2]string{ix.MachineID, ix.SessionID}, noticeAsk(ix), &ix)

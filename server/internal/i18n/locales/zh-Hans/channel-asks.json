@@ -3,7 +3,7 @@
   "fields_in_app": "有一步要在 App 里填写后才能批准：{summary}",
   "reason": "\n原因：{reason}",
   "permission": "要你批准「{tool}」：\n{what}",
-  "reply_permission": "\n\n回复「允许」让它做这一次，「拒绝」不让它做。",
+  "reply_permission": "\n\n回复「允许」让它做这一次，或回复「拒绝」不让它做。想说明原因，就在「拒绝」后面加冒号和理由，例如「拒绝：换一个方案」。",
   "senders": "\n\n可选的发送账号：\n{list}",
   "plan": "Agent 写好了计划：\n\n{plan}",
   "reply_plan": "\n\n回复 1 批准并自动执行，2 批准、改文件时自动同意，「拒绝」打回；也可以直接写要改什么，会打回并带上你的话。",

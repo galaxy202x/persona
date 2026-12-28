@@ -104,8 +104,8 @@ func TestManifest(t *testing.T) {
 
 func TestManifestMCPToolsMatchesCode(t *testing.T) {
 	d := parseManifest(t)
-	if d.Version != "0.8.0" {
-		t.Fatalf("version = %q, want 0.8.0", d.Version)
+	if d.Version != "0.9.0" {
+		t.Fatalf("version = %q, want 0.9.0", d.Version)
 	}
 	if d.Engines.ExtensionProtocol != 1 || d.Engines.Persona != ">=202612060546" {
 		t.Fatalf("engines = %+v, want extension_protocol=1 persona=>=202612060546", d.Engines)

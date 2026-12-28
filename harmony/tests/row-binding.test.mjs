@@ -115,7 +115,7 @@ test('native settings retain current schedule and field bindings and retire them
 });
 
 test('native workspace rows retain latest file, Git, stash and preview values across refresh', () => {
-  const page = pageMethods('SessionTools', ['syncRowBindings']); page.model = model();
+  const page = pageMethods('SessionTools', ['get toolRow', 'syncRowBindings']); page.model = model();
   page.workspace = { cwd: '/demo', currentPath: '/demo', entries: [Object.freeze({ path: '/demo/a', size: 1 })],
     gitFiles: [{ path: 'a', mark: 'M' }], gitStashes: [{ oid: 'oid', index: 0 }], previewServers: [{ name: 'app', listening: false }] };
   for (const name of ['fileRowBindings', 'gitRowBindings', 'stashRowBindings', 'previewRowBindings']) page[name] = [];
@@ -127,7 +127,18 @@ test('native workspace rows retain latest file, Git, stash and preview values ac
   assert.equal(page.gitRowBindings[0], git); assert.equal(git.value.mark, 'A');
   assert.equal(page.stashRowBindings[0], stash); assert.equal(stash.value.index, 2);
   assert.equal(page.previewRowBindings[0], preview); assert.equal(preview.value.listening, true);
+  // A detached view stays with its original owner even when the primary switches in the same folder.
+  page.detachedRow = page.model.selected;
   page.model.selected = { key: () => 'another-agent' }; page.syncRowBindings();
+  assert.equal(page.fileRowBindings[0], file);
+  assert.equal(page.gitRowBindings[0], git);
+  assert.equal(page.stashRowBindings[0], stash);
+  assert.equal(page.previewRowBindings[0], preview);
+  // The primary view follows the selection. Retire all four identities when it changes.
+  page.detachedRow = undefined; page.syncRowBindings();
+  assert.notEqual(page.fileRowBindings[0].key, file.key); assert.notEqual(page.gitRowBindings[0].key, git.key);
+  assert.notEqual(page.stashRowBindings[0].key, stash.key); assert.notEqual(page.previewRowBindings[0].key, preview.key);
+  page.model.selected = { key: () => 'agent' }; page.syncRowBindings();
   assert.notEqual(page.fileRowBindings[0].key, file.key); assert.notEqual(page.gitRowBindings[0].key, git.key);
 });
 

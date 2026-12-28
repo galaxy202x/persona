@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
-import { api, enc, errorText, isAbort } from "../../lib/api";
+import { api, enc, isAbort } from "../../lib/api";
+import { plainErrorText } from "./plain-error";
 import { conversationPage } from "../../lib/conversation-page";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { openPanel } from "../../lib/panel";
@@ -45,6 +46,11 @@ export function useProjectDesks(project: string, auth: Scope["auth"], current: S
   const desks = result?.path === path ? result.desks : undefined;
   return { desks, mid, cwd, auth, manager: assistant?.manager, loading: path && result?.path !== path,
     reload: () => { setResult(undefined); setRetry((n) => n + 1); } };
+}
+
+/** True once at least one direction workspace desk is loaded and renderable for the active project. */
+export function hasProjectDesks(workspace: Pick<ReturnType<typeof useProjectDesks>, "desks" | "mid" | "cwd" | "loading">): boolean {
+  return Boolean(!workspace.loading && workspace.desks?.length && workspace.mid && workspace.cwd);
 }
 
 type DeskScope = Scope & { root: string; mid: string; desk: Desk };
@@ -209,7 +215,7 @@ export function RenameProject({ project, name, auth, current, onSaved }: Scope &
       await api(`/kb/projects/${enc(project)}`, { ...auth, method: "PUT", json: { name: draft.trim() } });
       if (current()) { setDraft(undefined); onSaved(); }
     } catch (err) {
-      if (current()) toast(errorText(err), "error");
+      if (current()) toast(plainErrorText(err), "error");
     } finally { setBusy(false); }
   };
   const label = t("knowledge-projecttree.rename");

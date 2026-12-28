@@ -28,11 +28,11 @@ func NormalizePlacementRecommendRequest(req assistantwire.PlacementRecommendRequ
 	if req.TaskIndex < 0 {
 		return req, fmt.Errorf("task_index must not be negative")
 	}
-	osName, _, capabilities, err := admissionline.NormalizePlatformConstraints(req.OS, "", req.Capabilities, dispatchMaxCapabilities, dispatchMaxTagRunes)
+	osName, workload, capabilities, err := admissionline.NormalizePlatformConstraints(req.OS, req.Workload, req.Capabilities, dispatchMaxCapabilities, dispatchMaxTagRunes)
 	if err != nil {
 		return req, err
 	}
-	req.OS, req.Capabilities = osName, capabilities
+	req.OS, req.Workload, req.Capabilities = osName, workload, capabilities
 	req.PlanID = assistantwire.PlanID(strings.TrimSpace(string(req.PlanID)))
 	req.Launcher = strings.TrimSpace(req.Launcher)
 	req.Tier = strings.TrimSpace(req.Tier)

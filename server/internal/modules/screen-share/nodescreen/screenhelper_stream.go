@@ -206,8 +206,13 @@ func (c *streamPreflightCache) get(ctx context.Context, helper string) streamPre
 	if c.helper == helper && c.value.permission != "" && time.Since(c.at) < c.ttl {
 		return c.value
 	}
-	c.helper, c.at, c.value = helper, time.Now(), streamPreflightForTest(ctx, helper)
-	return c.value
+	v := streamPreflightForTest(ctx, helper)
+	if ctx.Err() == nil && v.permission != "" && v.permission != "unknown" {
+		c.helper, c.at, c.value = helper, time.Now(), v
+	} else {
+		c.helper, c.at, c.value = "", time.Time{}, streamPreflightAnswer{}
+	}
+	return v
 }
 
 // reset drops the cached answer: a new helper binary was installed.
@@ -244,8 +249,10 @@ func runStreamPreflight(ctx context.Context, helper string) streamPreflightAnswe
 	case <-done:
 	case <-timer.C:
 		kill()
+		return answer
 	case <-ctx.Done():
 		kill()
+		return answer
 	}
 	sawPermission := false
 	for _, line := range strings.Split(stdout.String(), "\n") {

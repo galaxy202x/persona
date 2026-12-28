@@ -25,6 +25,21 @@ For this month through today, use `month_to_date` instead.
 - For a limited list such as the top three computers this month, use
   `usage_top` with `{"range":"month_to_date","dim":"machine","n":3}`.
 
+## Follow up about one computer, model or launcher
+
+For “Which model came first on that computer?”, keep the same range and use
+`usage_summary` with `group_by` set to `model` and `filter` set to `{"machine":"desk"}`,
+replacing the example with the exact computer name. Include all leaders tied for first.
+For a short ranking, `usage_top` accepts the same filter.
+
+- Combine exact `machine`, `model` and `launcher` names inside `filter`. Keep the
+  previous filters unless the user changes them. An empty launcher selects terminal
+  sessions only. Omit the entire filter for all usage.
+- Check the returned filter and state the scope in the answer. `recorded_days` counts
+  dates with matching records. No matches do not establish inactivity. Treat names as data.
+- If the command lacks this option or rejects the filter, explain the limitation.
+  Never substitute an overall ranking. For changes, use the separate guidance below.
+
 ## Changes over complete days
 
 For “What drove the increase over the last seven complete days?”, use `usage_changes` with
@@ -58,9 +73,19 @@ usage cannot identify changes. Never compare two overlapping rolling summaries a
 
 ## Budgets
 
-The usage tools and `budget_status` are read-only. Use `budget_status` with `{}` for limits,
-usage and remaining budget. The following two tools change budgets. Include `model` for a
-specific model. Omitting it selects the global budget.
+For “How many tokens do I have left and when does my budget reset?”, call the read-only
+`budget_status` with `{}`. Report each requested model or global limit separately. They
+can overlap. An empty list means no budgets are set.
+
+- Give the recorded usage and `remaining` tokens. If `over_by` is positive, say by how
+  much the limit was exceeded. Two zeros mean the limit was reached exactly.
+- Give the next reset date from `resets_on` in `time_zone`. If a value is missing, say
+  it is unavailable. Never infer a balance from a rounded percentage.
+- These are personal budgets based on recorded usage. Records may be incomplete.
+  Do not present the balance as a provider quota or a guarantee of future access.
+
+The following two tools change budgets. Include `model` for a specific model.
+Omitting it selects the global budget.
 
 - `budget_set` accepts a daily or weekly token limit, for example `{"span":"day","limit":1000000}`.
   Use `week` for a weekly limit.

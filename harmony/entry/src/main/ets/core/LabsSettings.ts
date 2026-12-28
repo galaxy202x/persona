@@ -263,54 +263,6 @@ export function isConfigurationConflict(status: number, code: string = ''): bool
   return status === 409 || code.trim() === 'configuration_conflict';
 }
 
-export function parseLabsSeen(raw: Record<string, Object> | undefined): string[] | null {
-  if (!raw) return null;
-  const list = raw['labs_seen'];
-  if (!Array.isArray(list)) return null;
-  const out: string[] = [];
-  for (const entry of list as Object[]) {
-    if (typeof entry === 'string') {
-      const id = entry.trim();
-      if (id && !out.includes(id)) out.push(id);
-    }
-  }
-  return out;
-}
-
-export function mergeLabsSeenIds(existing: readonly string[], additions: readonly string[]): string[] {
-  const merged: string[] = [];
-  for (const id of existing) {
-    const clean = (id || '').trim();
-    if (clean && !merged.includes(clean)) merged.push(clean);
-  }
-  for (const id of additions) {
-    const clean = (id || '').trim();
-    if (clean && !merged.includes(clean)) merged.push(clean);
-  }
-  return merged;
-}
-
-export function missingLabsSeenIds(seen: readonly string[] | null, visible: readonly string[]): string[] {
-  const known = seen || [];
-  const missing: string[] = [];
-  for (const id of visible) {
-    const clean = (id || '').trim();
-    if (clean && !known.includes(clean) && !missing.includes(clean)) missing.push(clean);
-  }
-  return missing;
-}
-
-export function buildLabsSeenPayload(ids: readonly string[]): Record<string, Object> {
-  const clean: string[] = [];
-  for (const id of ids) {
-    const trimmed = (id || '').trim();
-    if (trimmed && !clean.includes(trimmed)) clean.push(trimmed);
-  }
-  const payload: Record<string, Object> = {};
-  payload['labs_seen'] = clean;
-  return payload;
-}
-
 export function assistantProfilePathForManager(managerId: string): string {
   const clean = (managerId || '').trim();
   return '/api/v1/assistant' + (clean ? '?manager=' + encodeURIComponent(clean) : '');

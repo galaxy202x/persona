@@ -1,0 +1,1 @@
+This plan is an exception to what is said above about pushes: Persona alerts the user to it itself, if it can. Only they can approve it, on its card in the Agent's conversation. Do not send them a push of your own about it.

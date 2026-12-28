@@ -246,7 +246,7 @@ registerHooks({
   resolve(specifier, context, next) {
     if (kits.has(specifier)) return { url: 'wave101:' + specifier, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
-      const suffix = specifier.startsWith('../core/') ? '.ts' : '.ets';
+      const suffix = (specifier.startsWith('../core/') || specifier === './BundleInfoCache') ? '.ts' : '.ets';
       return { url: new URL(specifier + suffix, context.parentURL).href, shortCircuit: true };
     }
     return next(specifier, context);

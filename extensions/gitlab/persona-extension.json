@@ -2,13 +2,13 @@
   "manifest_version": 1,
   "id": "gitlab",
   "name": "GitLab 评审",
-  "version": "0.1.8",
+  "version": "0.2.1",
   "icon": "assets/icon.png",
   "description": "在 Persona 里处理 GitLab 和自建 GitLab 的合并请求：查看分配、待评审的 MR、描述和讨论；批准、取消批准或发表评论前在手机上确认。个人访问令牌加密存在 hub，不合并 MR，不改项目设置。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/gitlab/README.md",
   "tags": ["GitLab", "合并请求", "代码评审", "自托管"],
-  "engines": {"plugin_protocol": 1},
+  "engines": {"persona": ">=202612280452", "plugin_protocol": 1},
   "runtime": {
     "command": {
       "linux-amd64": "bin/gitlab-linux-amd64",
@@ -23,12 +23,16 @@
       "hosts": [], "agent_tools": ["gitlab_*"],
       "confirm_always": ["gitlab_approve", "gitlab_unapprove", "gitlab_comment"]
     }],
-    "ui": [{"id": "gitlab", "title": "合并请求", "placement": "nav_page", "icon": "pull_request"}]
+    "ui": [{"id": "gitlab", "title": "合并请求", "placement": "nav_page", "icon": "pull_request"}],
+    "repository_providers": [{
+      "id": "gitlab", "name": "GitLab", "hosts": ["gitlab.com", "altssh.gitlab.com", "config:instance_url"],
+      "link_kinds": [{"kind": "pull_request", "label": "MR"}], "capabilities": ["pr_status"]
+    }]
   },
   "configuration": {
     "type": "object",
     "properties": {
-      "instance_url": {"type": "string", "title": "GitLab 实例地址", "description": "默认 https://gitlab.com；自建实例填 HTTPS 地址，同一台机器上的实例可写 http://127.0.0.1", "format": "uri"}
+      "instance_url": {"type": "string", "title": "GitLab 实例地址", "description": "默认 https://gitlab.com；自建实例填 HTTPS 地址，同一台机器上的实例可写 http://127.0.0.1。先填地址再填令牌：换地址会删除已保存的令牌并关闭扩展，填好新令牌后重新打开", "format": "uri"}
     }
   },
   "secrets": [{

@@ -87,16 +87,22 @@ On the web the top-level headings (Pages, Persona chats, Personal Agents, Agents
 fold-all button, its tallest control) and 44 px on a touch screen, and centres the controls beside the title in it, so
 they never set its height and the headings stand evenly apart, folded or not.
 
-## Directions and pinned chats
+## Directions, pinned chats, and sidebar tag groups
 
-**Pinned directions** in older versions are now **Directions** (`assistant.leaders`). The separate **Pinned**
-section holds ordinary chats in the manager's order (#31269). It appears only when there are pins to show;
-they take no slots in Waiting for You or Recent. Pin and Unpin change neither supervision nor filings.
-Pinned conversations and active direction leads are protected from accidental deletion across iOS and standalone macOS
-(`RemovalRules.conversation`, `AppModel.canDeleteAssistantConversation`, and
-`ConversationSidebar.AssistantRoster.canDeleteConversation`), matching the server's `conversation_protected` refusal;
-unpinning restores delete eligibility immediately. Every active non-main conversation supports standing notes and
-knowledge-base project binding without needing legacy direction promotion (#40579).
+**Pinned** and custom sidebar tag groups (`conversation_groups`) form one unified single-slot resident grouping model
+(#31269, #44826, #45539, #45609): **Pinned** is the built-in top quick group (older pre-orthogonal hubs still show a
+separate **Directions** section), appearing in the manager's pin order only when there are pins to show, before custom
+sidebar tag groups, Waiting for You, and Recent. Each conversation appears in at most one sidebar slot (**Pinned**, one
+custom tag group, or **Recent**). Instant **Pin** / **Unpin** and direct **Move to group** / **New group…** actions work
+without an unpin-first hold: pinning a grouped conversation optimistically clears its sidebar group tags while keeping
+ordinary filter tags, and moving a pinned conversation into a custom group atomically unpins it while preserving
+continuous resident membership. Unpinning or leaving all sidebar groups exits resident leader membership without handing
+open tasks back to Main. Pinned conversations, active (unarchived) custom-group conversations, and active direction leads
+are protected from accidental deletion across iOS (`RemovalRules.conversation` and
+`AppModel.canDeleteAssistantConversation`, matching the server's `conversation_protected` / `grouped_protected` refusal);
+unpinning, removing from the group, or archiving restores delete eligibility immediately. Every active non-main
+conversation supports standing notes and knowledge-base project binding without needing legacy direction promotion
+(#40579).
 
 A direction is usually its leader conversation; since #8236
 it can instead be an outside reporting direction with no Persona conversation. Both kinds stay in the hub's order under

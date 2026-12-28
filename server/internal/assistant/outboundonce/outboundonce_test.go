@@ -306,3 +306,135 @@ func TestRecipientArchivedResumeAndConfirmProposal(t *testing.T) {
 		t.Fatalf("a2a_send desktop ConfirmProposal asks = %d, want 3", asks)
 	}
 }
+
+func TestOutboundOnceLeaderContextCancelLetsLiveWaitersRetry(t *testing.T) {
+	var o Once
+	key := Key("lead", "agent_send", "retry-after-leader-cancel", "to an Agent")
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderStarted := make(chan struct{})
+	var asks atomic.Int32
+
+	type result struct {
+		ok      bool
+		outcome string
+		err     error
+	}
+	leaderRes := make(chan result, 1)
+	go func() {
+		ok, outcome, err := o.Confirm(leaderCtx, key, func() (bool, string, error) {
+			asks.Add(1)
+			close(leaderStarted)
+			<-leaderCtx.Done()
+			return false, "", leaderCtx.Err()
+		})
+		leaderRes <- result{ok: ok, outcome: outcome, err: err}
+	}()
+	<-leaderStarted
+
+	retryStarted := make(chan struct{}, 2)
+	releaseRetry := make(chan struct{})
+	waiterRes := make([]chan result, 2)
+	for i := range waiterRes {
+		waiterRes[i] = make(chan result, 1)
+		ch := waiterRes[i]
+		go func() {
+			ok, outcome, err := o.Confirm(context.Background(), key, func() (bool, string, error) {
+				asks.Add(1)
+				retryStarted <- struct{}{}
+				<-releaseRetry
+				return true, "allowed", nil
+			})
+			ch <- result{ok: ok, outcome: outcome, err: err}
+		}()
+	}
+
+	waitFor(t, "both waiters joined leader flight", func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		f := o.flight[key]
+		return f != nil && f.joined == 2
+	})
+
+	cancelLeader()
+	lGot := <-leaderRes
+	if lGot.ok || !errors.Is(lGot.err, context.Canceled) {
+		t.Fatalf("leader result = %+v, want context.Canceled", lGot)
+	}
+
+	select {
+	case <-retryStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("live waiters did not retry after leader context canceled")
+	}
+	waitFor(t, "second live waiter joined promoted flight", func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		f := o.flight[key]
+		return f != nil && f.joined == 1
+	})
+	close(releaseRetry)
+
+	for i, ch := range waiterRes {
+		got := <-ch
+		if !got.ok || got.outcome != "allowed" || got.err != nil {
+			t.Fatalf("waiter %d = %+v, want (true, allowed, nil)", i, got)
+		}
+	}
+	if asks.Load() != 2 {
+		t.Fatalf("asks = %d, want 2 (original canceled leader + one coalesced retry)", asks.Load())
+	}
+}
+
+func TestOutboundOnceDownstreamTimeoutDoesNotRetryWhenLeaderAlive(t *testing.T) {
+	var o Once
+	key := Key("lead", "agent_send", "downstream-timeout", "to an Agent")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var asks atomic.Int32
+
+	type result struct {
+		ok      bool
+		outcome string
+		err     error
+	}
+	leaderRes := make(chan result, 1)
+	go func() {
+		ok, outcome, err := o.Confirm(context.Background(), key, func() (bool, string, error) {
+			asks.Add(1)
+			close(started)
+			<-release
+			return false, "", context.DeadlineExceeded
+		})
+		leaderRes <- result{ok: ok, outcome: outcome, err: err}
+	}()
+	<-started
+
+	waiterRes := make(chan result, 1)
+	go func() {
+		ok, outcome, err := o.Confirm(context.Background(), key, func() (bool, string, error) {
+			asks.Add(1)
+			return true, "unexpected", nil
+		})
+		waiterRes <- result{ok: ok, outcome: outcome, err: err}
+	}()
+
+	waitFor(t, "waiter joined leader flight", func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		f := o.flight[key]
+		return f != nil && f.joined == 1
+	})
+	close(release)
+
+	if lGot := <-leaderRes; lGot.ok || !errors.Is(lGot.err, context.DeadlineExceeded) {
+		t.Fatalf("leader result = %+v, want context.DeadlineExceeded", lGot)
+	}
+	if wGot := <-waiterRes; wGot.ok || !errors.Is(wGot.err, context.DeadlineExceeded) {
+		t.Fatalf("waiter result = %+v, want context.DeadlineExceeded without retry", wGot)
+	}
+	if asks.Load() != 1 {
+		t.Fatalf("asks = %d, want 1", asks.Load())
+	}
+}

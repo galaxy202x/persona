@@ -1,7 +1,5 @@
 // A menu, editor or drag belongs to the manager, login, profile and list that opened it.
 import { credentialOwner, getToken, onCredentialChange } from "./api";
-import { resolveSidebarPinnedConversations } from "./assistant-conversation-pins";
-import { isBackgroundSupervisor } from "./background-supervisor";
 import { clearGroupPreview, conversationGroups, groupPreview, groupsSupported, sameGroupProfile, sameGroups } from "./conversation-groups";
 import { autoOrigin, type TaskChatFallback } from "./conversation-origin-reads";
 import { uuid } from "./format";
@@ -44,8 +42,8 @@ export function groupProfileCurrent(profile: AssistantInfo | null | undefined): 
 /** Why the groups cannot be changed at this moment, for the menu and the drag to say:
  *  `saving` the last change is still on its way; `loading` this page has no profile of its own login and assistant yet (a
  *  saved copy, or the list of assistants not read); `changed` the groups or the login moved on since the gesture began;
- *  `task` a scheduled task's chat is in no group; `pinned` a pinned chat stays under Pinned until unpinned (#39427). */
-export type GroupHold = "saving" | "loading" | "changed" | "task" | "pinned";
+ *  `task` a scheduled task's chat is in no group. */
+export type GroupHold = "saving" | "loading" | "changed" | "task";
 
 export function groupHold(profile: AssistantInfo | null | undefined): GroupHold | undefined {
   if (!groupProfileCurrent(profile)) return "loading";
@@ -79,9 +77,9 @@ export interface SidebarGroupHoldOptions {
   displayedPins?: readonly Pick<Session, "session_id" | "machine_id">[];
 }
 
-/** Single source of truth for why a chat stays outside every sidebar tag group (`task` or `pinned`).
- *  Scheduled task chats stay out of groups unless `profile.recent_task_chats` is on (DESIGN_SYSTEM.md),
- *  and task hold takes precedence over pinned hold when both apply. */
+/** Single source of truth for why a chat stays outside every sidebar tag group (`task`).
+ *  Scheduled task chats stay out of groups unless `profile.recent_task_chats` is on (DESIGN_SYSTEM.md).
+ *  Pinned chats can move directly into any sidebar tag group (atomically unpinning on the server, #45539). */
 export function structuralGroupHold(
   chat: Session,
   profile: AssistantInfo | null | undefined,
@@ -93,19 +91,6 @@ export function structuralGroupHold(
     && autoOrigin(chat, profile?.background_supervisor, options?.taskChats) === "task"
   ) {
     return "task";
-  }
-  if (options?.showPinnedSection !== false && profile) {
-    const pins = options?.displayedPins ?? resolveSidebarPinnedConversations({
-      pins: profile.pinned_conversations,
-      main: profile.main,
-      backgroundSupervisor: profile.background_supervisor,
-      leaders: (profile.leaders ?? []).filter((id) => id !== profile.main && !isBackgroundSupervisor(profile, id)),
-      conversations: profile.conversations.some((c) => sameGroupChat(c, chat, profile))
-        ? profile.conversations
-        : [...profile.conversations, chat],
-      orthogonal: Boolean(profile.conversation_pins_orthogonal),
-    });
-    if (pins.some((p) => sameGroupChat(p, chat, profile))) return "pinned";
   }
   return undefined;
 }

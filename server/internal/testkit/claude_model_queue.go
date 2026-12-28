@@ -39,6 +39,7 @@ type ModelQueue struct {
 	Apply             func() error
 	PickedModel       func() string
 	Permission        func() string
+	ReadLive          func() // one look at a watched, working Agent's status line
 	PermissionFailed  func() bool
 	PendingPermission func() string
 	RestartMode       func() string

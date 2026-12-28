@@ -10,6 +10,7 @@ const badWinPath = (p) => sep === '\\' && (/^[A-Za-z]:(?![\\/])/.test(p) || /^[/
 const hasTildePrefix = (p) => p === '~' || /^~[^/\\]*[/\\]/.test(p)
 const MEMORY_WRITE_TOOLS = new Set(['write_file', 'edit_file'])
 const MEMORY_PATH_KEYS = ['file_path', 'path', 'target_file', 'filePath']
+const MEMORY_DENY_KEYS = ['files', 'paths', 'patch', 'patchText', 'patch_text', 'diff', 'locations', 'edits']
 
 function realPath(p, base = '', st = { hops: 0 }) {
   if (typeof p !== 'string' || !p || p.includes('\0') || badWinPath(p)) return null
@@ -57,6 +58,15 @@ function isInside(root, p) {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel)
 }
 
+function isSafeMemoryTarget(p) {
+  try {
+    const st = lstatSync(p)
+    return st.isFile() && st.nlink === 1
+  } catch (err) {
+    return err?.code === 'ENOENT'
+  }
+}
+
 export function isMemoryWritePath(file, memoryDir, cwd) {
   if (
     typeof file !== 'string' || !file ||
@@ -79,12 +89,14 @@ export function isMemoryWritePath(file, memoryDir, cwd) {
     kTarget = realPath(file, realBase)
     lexTarget = realPath(resolve(cwd, file))
   }
-  return isInside(root, kTarget) && isInside(root, lexTarget)
+  return isInside(root, kTarget) && isInside(root, lexTarget) &&
+    isSafeMemoryTarget(kTarget) && (lexTarget === kTarget || isSafeMemoryTarget(lexTarget))
 }
 
 export function isMemoryWriteToolCall(name, input, memoryDir, cwd) {
   if (!MEMORY_WRITE_TOOLS.has(name) || !memoryDir) return false
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  if (MEMORY_DENY_KEYS.some((key) => input[key] !== undefined)) return false
   const files = []
   for (const key of MEMORY_PATH_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(input, key) || input[key] === undefined) continue

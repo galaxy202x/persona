@@ -109,8 +109,8 @@ func TestStartTypesADroppedFirstMessageAgain(t *testing.T) {
 // A first message that stays in the box (typed, not submitted) gets one Enter, and is not typed a second time.
 func TestStartEntersAFirstMessageLeftInTheBox(t *testing.T) {
 	useSignedInClaudeProbe(t)
-	withSubmitGrace(t, 100*time.Millisecond)
 	n, f, home := herdrNode(t)
+	n.claudeTiming.Grace = 100 * time.Millisecond
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	typedTxt, typedANSI := screenFixture(t, "claude-2.1.312-typed-162.txt"), screenFixture(t, "claude-2.1.312-typed-162.ansi")
@@ -159,7 +159,7 @@ func TestStartSubmitsImageAndLongPaste(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			useSignedInClaudeProbe(t)
 			n, f, home := herdrNode(t)
-			withSubmitGrace(t, 60*time.Millisecond)
+			n.claudeTiming.Grace = 60 * time.Millisecond
 			withFirstPromptWaits(t, 500*time.Millisecond, 3*time.Second)
 			cwd := mkdir(t, filepath.Join(home, "proj"))
 			empty, emptyANSI := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
@@ -307,7 +307,7 @@ func TestStartLeavesOtherPasteAndDialogAlone(t *testing.T) {
 		t.Run(draft, func(t *testing.T) {
 			useSignedInClaudeProbe(t)
 			n, f, home := herdrNode(t)
-			withSubmitGrace(t, 60*time.Millisecond)
+			n.claudeTiming.Grace = 60 * time.Millisecond
 			cwd := mkdir(t, filepath.Join(home, "proj"))
 			startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 			f.after(func(c herdrCall) {
@@ -334,8 +334,8 @@ func TestStartLeavesOtherPasteAndDialogAlone(t *testing.T) {
 // its Enter.
 func TestStartEntersAnInertFirstMessageLeftInTheBox(t *testing.T) {
 	useSignedInClaudeProbe(t)
-	withSubmitGrace(t, 100*time.Millisecond)
 	n, f, home := herdrNode(t)
+	n.claudeTiming.Grace = 100 * time.Millisecond
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	inert := func(s string) string {
@@ -365,7 +365,7 @@ func TestStartEntersAnInertFirstMessageLeftInTheBox(t *testing.T) {
 func TestStartDecodesImageAttachments(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
-	withSubmitGrace(t, 60*time.Millisecond)
+	n.claudeTiming.Grace = 60 * time.Millisecond
 	withFirstPromptWaits(t, 500*time.Millisecond, 3*time.Second)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	empty, emptyANSI := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
@@ -419,8 +419,8 @@ func TestStartDecodesImageAttachments(t *testing.T) {
 // needing the user, saying why, until a message from the phone goes in.
 func TestStartMarksANeverDeliveredFirstMessage(t *testing.T) {
 	useSignedInClaudeProbe(t)
-	withSubmitGrace(t, 50*time.Millisecond)
 	n, f, home := herdrNode(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	plain, ansi := updatedScreen(t)
 	startPane(t, f, plain, ansi)

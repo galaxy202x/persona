@@ -1,7 +1,6 @@
 package persona.core.contracts
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -9,6 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -38,8 +38,7 @@ class AssistantConfigUpdateSplitSerializerTest {
         "supervision_dedup_window_minutes", "memory_extension_standing_bytes",
         "memory_dreaming", "orchestration_policy", "prompt_runtime_slim",
         "prompt_context_dedup", "prompt_worker_slim", "schedule_conclusion_relay",
-        "schedule_launcher_fallback", "confirm_autonomous", "tasks_kernel",
-        "expected_tasks_kernel", "timeline_highlights", "expected_timeline_highlights",
+        "schedule_launcher_fallback", "confirm_autonomous", "timeline_highlights", "expected_timeline_highlights",
         "agents_highlights", "expected_agents_highlights", "collaboration_roles",
         "expected_collaboration_roles", "visual_answers_density",
         "expected_visual_answers_density", "intelligent_ui_v1",
@@ -64,7 +63,7 @@ class AssistantConfigUpdateSplitSerializerTest {
 
     @Test fun flattenedDescriptorKeepsAllWireNamesInOrder() {
         val descriptor = AssistantConfigUpdateSerializer.descriptor
-        assertEquals(90, descriptor.elementsCount)
+        assertEquals(88, descriptor.elementsCount)
         val actual = (0 until descriptor.elementsCount).map { descriptor.getElementName(it) }
         assertEquals(expectedWireNames, actual)
     }
@@ -89,7 +88,6 @@ class AssistantConfigUpdateSplitSerializerTest {
             orchestrationPolicy = persona.core.contracts.api.OrchestrationPolicy.Autonomous,
             promptRuntimeSlim = true,
             confirmAutonomous = true,
-            tasksKernel = persona.core.contracts.api.FieldUpdate.Clear,
             timelineHighlights = true,
             visualAnswersDensity = "compact",
             intelligentUiV1 = true,
@@ -111,9 +109,7 @@ class AssistantConfigUpdateSplitSerializerTest {
             conversationOrder = listOf("a", "b"),
         )
         val json = JsonCodec.encodeToJsonElement(AssistantConfigUpdateSerializer, update).jsonObject
-        // Clear writes explicit JSON null even with explicitNulls=false semantics.
-        assertTrue("tasks_kernel must be present as null for FieldUpdate.Clear", json.containsKey("tasks_kernel"))
-        assertEquals(JsonNull, json["tasks_kernel"])
+        assertFalse("tasks_kernel must no longer be serialized", json.containsKey("tasks_kernel"))
         assertEquals("machine-1", json.getValue("machine_id").jsonPrimitive.content)
         assertEquals("autonomous", json.getValue("orchestration_policy").jsonPrimitive.content)
 

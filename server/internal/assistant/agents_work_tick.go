@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -121,7 +122,7 @@ func (s *Service) workGuard(v *workView, e db.SessionWork, ownCard bool) (proto.
 	if err != nil {
 		return c, "todo state unavailable"
 	}
-	dirKey := func(dir string) string { return homeDirKey(dir, d.Home, d.HomeReal) }
+	dirKey := func(dir string) string { return managedworkspace.HomeDirKey(dir, d.Home, d.HomeReal) }
 	if closed || (ok && s.isSupersededWorkspaceOrphanWithKey(v.ctx, e.MachineID, c, dirKey)) {
 		return c, "task done"
 	}
@@ -223,7 +224,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 	retrySess := c
 	if e.Work.On == proto.WaitTransient {
 		if !c.Assistant && sw.transientOn() {
-			if todo, open := s.openTodoOfAgent(k[0], k[1]); open && s.taskStartOnWay(todo.ID) {
+			if todo, open := s.openTodoOfAgent(k[0], k[1]); open && s.tasks.starts.TaskStartOnWay(todo.ID) {
 				return
 			}
 			if e.Retries == 0 && !e.Turn1FailoverDone && len(c.Queued) == 0 && c.QueuedRelayed == 0 {

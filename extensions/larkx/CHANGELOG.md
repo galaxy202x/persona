@@ -1,5 +1,11 @@
 # larkx changelog
 
+## 0.13.1 - 2026-12-28
+
+- Decode long-connection WebSocket frames reliably: decompress gzip payloads (including unlabeled gzip magic headers), deflate/zlib payloads, skip JSON control frames without acknowledging them, pass identity/pb frames through, reject unknown encodings, and bound decompressed size against compression bombs.
+- Dispatch push commands beyond cmd=6: pull compacted sid packets (cmd=6000) via `PullPacketsBySidsRequest`, hydrate batch-copied messages (cmd=134) via `PullMessagesByIdsRequest` with per-message chat/channel decoding, deduplicate ids, and deliver by position while keeping one bad frame from stopping the connection.
+- Replace silent frame drops with rate-limited, metadata-only stderr warnings (stage, exception class, counts; never frame bytes, message text, user/chat ids, or links), and cancel the heartbeat cleanly on stop or session expiry.
+
 ## 0.13.0 - 2026-12-26
 
 - Support the exact single-character wildcard `sender_id: "*"` in `agent_trusted_rules` so any non-owner human sender can invoke the full `/agent` assistant with explicit mention + prefix guardrails (e.g. `@owner /agent <task>`).

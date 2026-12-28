@@ -125,7 +125,7 @@ func (n *Node) expireKeptStart(pane string, until time.Time) {
 	}
 	delete(n.keptStarts, pane)
 	bound := n.panes.Session(pane) != ""
-	for _, a := range n.agents { // an agent that came up there after all (a stalled claude that went on)
+	for _, a := range n.panes.Agents() { // an agent that came up there after all (a stalled claude that went on)
 		bound = bound || a.PaneID == pane
 	}
 	n.mu.Unlock()

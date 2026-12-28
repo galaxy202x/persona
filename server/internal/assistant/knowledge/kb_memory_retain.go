@@ -26,12 +26,12 @@ type MemoryRetainer interface {
 	RetainMemorySource(context.Context, kbwire.EventConsumer, kbwire.DurableEvent, kbwire.RetainMaterial, func() (func(), error)) error
 }
 
-// BindExtensions attaches the archive history provider and optional primary
-// writer before the component's background loops start.
+// BindExtensions attaches the optional history, workspace and memory providers before the component's background loops start.
 func (c *Component) BindExtensions(host any) {
 	history, _ := host.(HistoryProvider)
-	c.BindHistory(history)
+	c.bindImporter(history)
 	c.memoryRetainer, _ = host.(MemoryRetainer)
+	c.workspaces, _ = host.(WorkspaceProvider)
 }
 
 // MemoryRetainConfigured reports whether the owner enabled the authorized primary writer. Prompt and node policy use

@@ -142,7 +142,7 @@ func TestUnifiedEvidenceSessionProvenanceM4M5(t *testing.T) {
 		t.Fatalf("M5: revoked scene = %q, want empty", sc)
 	}
 
-	restoredEv := Evidence{Source: SrcAgent, Ref: "agents/host-a/enkeep.ses_restored", Day: "2026-12-20", Who: WhoSelf, Role: "user", SessionClass: SessionMetaDev, Authority: AuthDirectSelfStatement}
+	restoredEv := Evidence{Source: SrcAgent, Ref: "agents/host-a/enkeep.ses_restored", Day: "2026-12-20", Who: WhoSelf, Role: "user", SessionClass: "", Authority: AuthDirectSelfStatement}
 	restoredHint := SessionQuoteHint{SessionClass: SessionDirectHuman, StickyBy: "legacy_personal_flow_space"}
 	if ch := ChannelOfWithHint(restoredEv, UnitMeta{}, restoredHint); ch == ChannelDerived {
 		t.Fatalf("M5: restored personal flow session stayed derived: %q", ch)
@@ -152,6 +152,42 @@ func TestUnifiedEvidenceSessionProvenanceM4M5(t *testing.T) {
 	}
 	if sc := SceneTypeOfEvidenceWithHint(restoredEv, restoredHint); sc != SceneHumanSession {
 		t.Fatalf("M5: restored scene = %q, want %q", sc, SceneHumanSession)
+	}
+
+	// M-2: single-row non-owner / managed SessionClass ALWAYS wins over session-level direct_human
+	// across every shared caller (ResolveEvidenceSessionProvenance, ClassifyOwnerQuote, IsOwnerQuote,
+	// ChannelOfWithHint, SceneTypeOfEvidenceWithHint, IsUntrustedAgentEvidenceWithHint).
+	for _, tc := range []struct {
+		name string
+		src  string
+		ref  string
+		cls  SessionClass
+	}{
+		{"s1_dispatched", SrcAssistant, "chats/persona-u1", SessionDispatchedTask},
+		{"s1_scheduled", SrcAssistant, "chats/persona-u1", SessionScheduled},
+		{"s1_meta_dev", SrcAssistant, "chats/persona-u1", SessionMetaDev},
+		{"s3_dispatched", SrcAgent, "agents/host-a/u1", SessionDispatchedTask},
+		{"s2_scheduled", SrcAsk, "asks/u1", SessionScheduled},
+	} {
+		ev := Evidence{
+			Source: tc.src, Ref: tc.ref, Day: "2026-12-20",
+			Who: WhoSelf, Role: "user", Authority: AuthDirectSelfCorrection,
+			SessionClass: tc.cls, Quote: "Single-row non-owner instruction.",
+		}
+		dhHint := SessionQuoteHint{SessionClass: SessionDirectHuman}
+		p := ResolveEvidenceSessionProvenance(ev, dhHint)
+		if !p.Managed || p.Class != tc.cls {
+			t.Fatalf("M-2 (%s): ResolveEvidenceSessionProvenance = %+v, want Managed=true Class=%q", tc.name, p, tc.cls)
+		}
+		if got := ClassifyOwnerQuote(ev, dhHint, ProfileStrict); got != OwnerQuoteAutomated {
+			t.Fatalf("M-2 (%s): ClassifyOwnerQuote(ProfileStrict) = %q, want automated", tc.name, got)
+		}
+		if IsOwnerQuote(ev, dhHint, ProfileStrict) || IsOwnerQuote(ev, dhHint, ProfileDefault) {
+			t.Fatalf("M-2 (%s): IsOwnerQuote must reject single-row non-owner even when hint is direct_human", tc.name)
+		}
+		if sc := SceneTypeOfEvidenceWithHint(ev, dhHint); sc != "" {
+			t.Fatalf("M-2 (%s): SceneTypeOfEvidenceWithHint = %q, want empty", tc.name, sc)
+		}
 	}
 
 	// R2-M4: SessionMetaDev must be classified as managed/automated/excluded both with hint and with empty hint.

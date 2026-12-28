@@ -92,9 +92,7 @@ function classDescFor(entry: ResolvedTimelineClass): string {
 
 function outsideArchetypeFor(classId: UIPlacementTimelineClassID | undefined): OutsideArchetype {
   switch (classId) {
-    case "compaction_recap":
     case "auto_rollover":
-    case "mode_change":
     case "device_handoff":
       return "divider";
     case "today_briefing":

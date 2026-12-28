@@ -41,13 +41,16 @@ func (a *app) remember(r *ext.UIRequest, now time.Time) error {
 	return a.update(now, func(s *state) { s.Zone = r.TZ })
 }
 
-// lowDistraction reads the ln-mode cache. It runs before app.mu is taken, because the hub request can
+// lowDistraction reads the push grading cache. It runs before app.mu is taken, because the hub request can
 // take seconds. The clock here only ages that cache; every state decision reads the clock under app.mu.
 func (a *app) lowDistraction(ctx context.Context) *bool {
 	return a.hub.lowDistraction(ctx, a.now())
 }
 
 func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
+	if r == nil {
+		return nil, fmt.Errorf("missing UI request")
+	}
 	ln := a.lowDistraction(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -201,6 +204,9 @@ func progressToast(c config, s state, now time.Time) string {
 }
 
 func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
+	if r == nil {
+		return nil, fmt.Errorf("missing UI request")
+	}
 	ln := a.lowDistraction(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()

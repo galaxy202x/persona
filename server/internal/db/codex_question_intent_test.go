@@ -79,3 +79,31 @@ func TestCodexQuestionDurableIntent(t *testing.T) {
 		t.Fatal("preflight refusal did not clear intent")
 	}
 }
+
+func TestExpiredCodexQuestionAtStartup(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	now := time.Now().UTC()
+	ix := proto.Interaction{
+		ID: "cxq_expired", MachineID: "box", SessionID: "worker", Kind: proto.IxQuestion, Agent: "codex",
+		ToolName: "request_user_input_async", ToolUseID: "call", NativeQuestionIndices: []int{0},
+		Questions: []proto.Question{{Question: "Color?"}}, CreatedAt: now.Add(-25 * time.Hour), ExpiresAt: now.Add(-time.Hour),
+	}
+	if err := d.InsertInteraction(ctx, ix); err != nil {
+		t.Fatal(err)
+	}
+	intent := &CodexQuestionIntent{By: "owner", At: ix.CreatedAt.Add(time.Minute), Resolution: proto.Resolution{Answers: map[string]string{"Color?": "Green"}}}
+	if err := d.SaveCodexQuestionIntent(ctx, ix, intent); err != nil {
+		t.Fatal(err)
+	}
+	kept, ended, err := d.ExpireStaleInteractions(ctx)
+	if err != nil || len(kept) != 0 || len(ended) != 1 || ended[0].ID != ix.ID {
+		t.Fatalf("startup retained %d and ended %d cards: %v", len(kept), len(ended), err)
+	}
+	rec, err := d.InteractionRecord(ctx, ix.ID)
+	if err != nil || rec == nil {
+		t.Fatalf("missing stored question: %v", err)
+	}
+	if rec.Status != "expired" || rec.EndedBy != EndedByExpired || rec.Resolution != nil {
+		t.Fatalf("status=%s ended_by=%s, want expired without an answer", rec.Status, rec.EndedBy)
+	}
+}

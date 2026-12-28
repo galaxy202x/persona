@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/household/internal/imports"
 	"github.com/nwverse/persona-extensions/extensions/household/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/kernel"
 )
 
@@ -29,6 +30,7 @@ const (
 type App struct {
 	st      kernel.Storage
 	loc     func() *time.Location
+	dir     string
 	changed func()
 	now     func() time.Time // the clock; replaced in tests
 	imp     *imports.Store   // the import drafts; in memory until UseImports
@@ -37,7 +39,13 @@ type App struct {
 // New returns the app over st. loc gives the time zone the days are counted in (time.Local when nil). changed is
 // called after every action that wrote; it may be nil.
 func New(st kernel.Storage, loc func() *time.Location, changed func()) *App {
-	return &App{st: st, loc: loc, changed: changed, now: time.Now}
+	return &App{st: st, loc: loc, changed: changed, now: time.Now, imp: imports.Open("")}
+}
+
+// WithDataDir tells the app where its state lives so storage errors never show that host path.
+func (a *App) WithDataDir(dir string) *App {
+	a.dir = dir
+	return a
 }
 
 // Page is the nav page 家庭管家.
@@ -116,7 +124,11 @@ var actions = map[string]func(c *ctx, arg string) (*wire.ActionResult, error){
 
 // renderPage draws the nav page for the request.
 func (a *App) renderPage(_ context.Context, r *ext.UIRequest) (*wire.View, error) {
-	return a.draw(a.newCtx(r))
+	v, err := a.draw(a.newCtx(r))
+	if err != nil {
+		return nil, safefile.Sanitize(err, a.dir)
+	}
+	return v, nil
 }
 
 // renderCard draws the overview card.
@@ -129,7 +141,7 @@ func (a *App) renderCard(_ context.Context, r *ext.UIRequest) (*wire.View, error
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, safefile.Sanitize(err, a.dir)
 	}
 	return v, nil
 }
@@ -181,7 +193,7 @@ func (a *App) act(_ context.Context, r *ext.UIRequest) (*wire.ActionResult, erro
 	}
 	if err != nil && !errors.Is(err, errKeep) {
 		c.st = st0
-		res = &wire.ActionResult{Toast: err.Error()}
+		res = &wire.ActionResult{Toast: safefile.Sanitize(err, a.dir).Error()}
 	}
 	if wrote && a.changed != nil {
 		a.changed()
@@ -192,7 +204,7 @@ func (a *App) act(_ context.Context, r *ext.UIRequest) (*wire.ActionResult, erro
 	if res.View == nil && res.Push == nil && !res.Pop {
 		v, err := a.draw(c)
 		if err != nil {
-			return nil, err
+			return nil, safefile.Sanitize(err, a.dir)
 		}
 		res.View = v
 	}

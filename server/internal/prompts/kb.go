@@ -20,6 +20,8 @@ type KBOwner struct {
 	Online       bool
 	PersonaSpoke bool // true when Persona itself spoke in the meeting (〔Persona〕 lines)
 	Merge        bool // set by RenderKBMinutesMerge: the merged minutes of a long meeting (kb/minutes_card's topic budget)
+
+	ProjectMetadataOnly bool // extract structured fields without rewriting summary or one_line
 }
 
 func RenderKBCompress(o KBOwner) string { return render("kb/compress", o) }

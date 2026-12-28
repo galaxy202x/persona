@@ -283,7 +283,7 @@ class InboxHistoryUiTest {
                     ack = AssistantNotificationAck(state = AssistantNotificationAck.HANDLED),
                 ),
             ),
-            gradingEnabled = null, // Older hub without /push/ln-mode or /push/intercepts -> graceful degradation.
+            gradingEnabled = null, // Older hub without /push/grading or /push/intercepts -> graceful degradation.
         )
 
         rule.setContent {

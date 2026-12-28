@@ -113,6 +113,22 @@
       "value": "カメラプレビューを利用できません。全画面スキャンまたは写真から選択してください。"
     },
     {
+      "name": "phone_pair_camera_denied",
+      "value": "カメラの権限がありません。設定で有効にするか、全画面スキャンまたは写真から選択してください。"
+    },
+    {
+      "name": "phone_pair_open_settings",
+      "value": "設定を開く"
+    },
+    {
+      "name": "phone_pair_camera_failed",
+      "value": "スキャナーのカメラを起動できませんでした。他のアプリで使用中でないか確認するか、写真または手動入力をご利用ください。"
+    },
+    {
+      "name": "phone_pair_scan_unavailable",
+      "value": "この端末はシステムスキャンに対応していません。写真から選択するか手動で入力してください。"
+    },
+    {
       "name": "phone_pair_computer_link",
       "value": "このQRコードはパソコン追加用（Persona Link）であり、スマートフォン接続用ではありません。"
     },
@@ -123,6 +139,26 @@
     {
       "name": "hub_identity_error",
       "value": "ハブの本人確認または TLS ピン検証に失敗しました。新しい QR コードを読み取るか、アドレスとフィンガープリントを確認してください。"
+    },
+    {
+      "name": "credentials_require_https",
+      "value": "このアドレスでは平文でペアリング資格情報を送信できません。TLS 対応の HTTPS アドレスを使うか、新しい QR コードを読み取ってください。"
+    },
+    {
+      "name": "invalid_pairing",
+      "value": "ペアリングリンクまたはコードが無効です。新しく発行して再試行してください。"
+    },
+    {
+      "name": "invalid_pin",
+      "value": "TLS フィンガープリントの形式が無効です。新しい QR コードを読み取ってください。"
+    },
+    {
+      "name": "hub_unavailable",
+      "value": "現在このハブに接続できません。ネットワーク、アドレス、またはファイアウォール設定を確認してください。"
+    },
+    {
+      "name": "pairing_already_used",
+      "value": "このペアリングリンクは使用済みか期限切れです。新しい QR コードを発行してください。"
     }
   ]
 }

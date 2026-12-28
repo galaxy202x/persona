@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -40,10 +41,6 @@ func hookSettings(bin, dir string, assistant bool) map[string]any {
 
 func hookSettingsForOS(goos, bin, dir string, assistant bool) map[string]any {
 	return secgate.HookSettingsForOS(goos, bin, dir, secgate.HookCmd(bin, dir, "hook", shellQuote, rootAssign), nodeclient.HomeFlag, nodeclient.ResultContextFlag, cuaMCPMatcher, claude.PowerShellToolEnv)
-}
-
-func claudeNodeHook(goos, bin, dir, command string, timeout int) map[string]any {
-	return secgate.ClaudeNodeHook(goos, bin, dir, command, nodeclient.HomeFlag, timeout)
 }
 
 func readonlyPreToolEntry(goos, bin, dir string) map[string]any {
@@ -82,20 +79,21 @@ func displayHooks(bin, dir string) []any {
 func generatedFiles(bin, dir string, legacy bool) ([]generatedFile, error) {
 	var out []generatedFile
 	for _, kind := range []string{"claude", "assistant"} {
-		settings := hookSettings(bin, dir, kind == "assistant")
+		assistant := kind == "assistant"
+		settings := hookSettings(bin, dir, assistant)
 		b, err := marshalJSON(settings)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, generatedFile{Group: kind + "-settings.json", Rel: kind + "-settings.json", Content: b})
-		files, err := hooksPluginFiles(settings["hooks"])
+		files, err := hooks.PluginFiles(hooksPluginName, "Persona's hooks for the sessions it starts: questions, permission requests and turn ends go to the phone", settings["hooks"], marshalJSON)
 		if err != nil {
 			return nil, err
 		}
 		for _, rel := range slices.Sorted(maps.Keys(files)) {
 			out = append(out, generatedFile{Group: kind + "-hooks", Rel: filepath.Join(kind+"-hooks", rel), Content: files[rel]})
 		}
-		if kind != "claude" {
+		if assistant { // only the Agents' group carries the live replies plugin
 			continue
 		}
 		live, err := liveRepliesPluginFiles(bin, dir)

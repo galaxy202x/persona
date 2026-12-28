@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -32,7 +33,7 @@ import (
 func historyMember(primary *Hub) *Hub {
 	member := historyHub("member", newMeshStore())
 	id := primary.hubID()
-	member.peerComponent().SetGroupState(meshGroup{Center: id})
+	member.peerComponent().SetGroupState(federation.Group{Center: id})
 	l := historyLink(member, id, "member", "current")
 	member.setupPeerHTTP(l)
 	l.Proxy.Transport = registrationTransport(func(r *http.Request) (*http.Response, error) {
@@ -41,7 +42,7 @@ func historyMember(primary *Hub) *Hub {
 		return w.Result(), nil
 	})
 	member.peerComponent().SetLink(id, l)
-	member.mesh.view.Store(newTopologyView("member", map[string]*topologyViewHub{id: {Reachable: true, Next: id}}))
+	member.mesh.view.Store(federation.NewTopologyView("member", map[string]*federation.ViewHub{id: {Reachable: true, Next: id}}))
 	return member
 }
 
@@ -112,10 +113,10 @@ func TestPeerHistory(t *testing.T) {
 				transport := relayPipeTransport{ended: ended, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					c, err := websocket.Accept(w, r, nil)
 					if err == nil {
-						h.runPeerLink(r.Context(), c, "other", "other", "pipe", "current")
+						h.peerComponent().RunPeerLink(r.Context(), c, "other", "other", "pipe", "current")
 					}
 				})}
-				c, _, err := websocket.Dial(t.Context(), "ws://hub.example.test"+peerPath, &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport},
+				c, _, err := websocket.Dial(t.Context(), "ws://hub.example.test"+federation.PeerPath, &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport},
 					OnPingReceived: func(context.Context, []byte) bool { return pong }})
 				if err != nil {
 					t.Fatal(err)
@@ -123,7 +124,7 @@ func TestPeerHistory(t *testing.T) {
 				rw := &wsFrameRW{ctx: t.Context(), conn: c}
 				p := rpc.New("r", rw)
 				p.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
-					return peerHello{HubID: wireids.HubID("other")}, nil
+					return federation.Hello{HubID: wireids.HubID("other")}, nil
 				}
 				read := make(chan error, 1)
 				go func() { read <- p.Serve(t.Context(), rw) }()
@@ -133,17 +134,17 @@ func TestPeerHistory(t *testing.T) {
 			rng := rand.New(rand.NewPCG(0x09c9c71dcbe40c12, 1))
 			first := connect(false)
 			for range 4 {
-				previous := h.peerLinkTo("other")
+				previous := h.peerComponent().PeerLinkTo("other")
 				synctest.Sleep(time.Second + time.Duration(rng.IntN(500))*time.Millisecond)
 				next := connect(false)
-				if code := websocket.CloseStatus(<-first.read); code != peerCloseDuplicate {
+				if code := websocket.CloseStatus(<-first.read); code != federation.PeerCloseDuplicate {
 					t.Fatalf("old wire close %v", code)
 				}
 				<-first.ended
-				h.unregisterLink(previous)
-				h.unpairFromLink(previous)
-				var hello peerHello
-				if err := next.rpc.Call(t.Context(), peerMethodHello, peerHello{}, &hello); err != nil || string(hello.HubID) != h.hubID() {
+				h.peerComponent().UnregisterLink(previous)
+				h.peerComponent().UnpairFromLink(previous)
+				var hello federation.Hello
+				if err := next.rpc.Call(t.Context(), federation.PeerMethodHello, federation.Hello{}, &hello); err != nil || string(hello.HubID) != h.hubID() {
 					t.Fatalf("replacement round trip: %v", err)
 				}
 				first = next
@@ -232,7 +233,7 @@ func TestPeerHistory(t *testing.T) {
 	})
 	t.Run("HUB-PEER-IMPORT-CACHE", func(t *testing.T) { // #14451 98968ce1
 		h := historyHub("primary", newMeshStore())
-		h.peerComponent().SetRecord("member", &hubRecord{HubID: "member", Center: h.hubID()}, time.Time{})
+		h.peerComponent().SetRecord("member", &federation.Record{HubID: "member", Center: h.hubID()}, time.Time{})
 		rng := rand.New(rand.NewPCG(0xd64f831be0ee6517, 1))
 		keys := make([]string, 12)
 		for i := range keys {
@@ -248,7 +249,7 @@ func TestPeerHistory(t *testing.T) {
 			raw, _ := json.Marshal(struct {
 				Tokens []db.ExportedToken `json:"tokens"`
 			}{[]db.ExportedToken{token}})
-			if _, err := h.meshLocalCall(t.Context(), "member", "creds.import", raw); err != nil {
+			if _, err := h.peerComponent().MeshLocalCall(t.Context(), "member", "creds.import", raw); err != nil {
 				t.Fatal(err)
 			}
 			known[k] = true
@@ -276,21 +277,21 @@ func TestPeerHistory(t *testing.T) {
 				if failure == 1 {
 					cancel()
 				}
-				writeJSON(w, peerInfo{HubID: id, Token: "jd_example", Center: "remote", Term: 5})
+				writeJSON(w, federation.Info{HubID: id, Token: "jd_example", Center: "remote", Term: 5})
 			}))
 			if failure == 2 {
 				st.savePeerErr = errors.New("store unavailable")
 			}
 			q := url.Values{"hub": {"remote"}, "code": {"jx_example"}, "fp": {link.Pin(server.Certificate())}, "url": {server.URL}}
-			before := h.group()
-			_, err := h.joinPeer(ctx, "persona://peer?"+q.Encode())
+			before := h.peerComponent().Group()
+			_, err := h.peerComponent().JoinPeer(ctx, "persona://peer?"+q.Encode())
 			cancel()
 			server.Close()
-			if err == nil || h.group() != before {
+			if err == nil || h.peerComponent().Group() != before {
 				t.Fatalf("failed join changed group, failure=%d", failure)
 			}
 			tokens, _ := st.DeviceTokens(t.Context())
-			if len(tokens) != 1 || !st.revoked[tokens[0].ID] || len(st.peers) != 0 || h.peerLinkTo("remote") != nil {
+			if len(tokens) != 1 || !st.revoked[tokens[0].ID] || len(st.peers) != 0 || h.peerComponent().PeerLinkTo("remote") != nil {
 				t.Fatalf("failed join retained provisioning, failure=%d", failure)
 			}
 		}
@@ -298,17 +299,17 @@ func TestPeerHistory(t *testing.T) {
 	t.Run("HUB-PEER-LOCK-ORDER", func(t *testing.T) { // #17391 5e999e1a
 		synctest.Test(t, func(t *testing.T) {
 			defer synctest.Sleep(time.Second) // Drain the scheduled role notifications.
-			s := &historyGroupStore{meshStore: newMeshStore(), groups: map[string]meshGroup{}, started: make(chan struct{}), release: make(chan struct{})}
+			s := &historyGroupStore{meshStore: newMeshStore(), groups: map[string]federation.Group{}, started: make(chan struct{}), release: make(chan struct{})}
 			h := historyHub("self", s)
 			done := make(chan bool, 1)
-			go func() { done <- h.adoptGroup("next", 1, "blocked persistence") }()
+			go func() { done <- h.peerComponent().AdoptGroup("next", 1, "blocked persistence") }()
 			<-s.started
 			rng := rand.New(rand.NewPCG(0xeb47b8278eb15db5, 1))
 			l := historyLink(h, "other", "other", "current")
 			for _, step := range rng.Perm(3) {
 				switch step {
 				case 0:
-					if err := h.registerLink(l); err != nil {
+					if err := h.peerComponent().RegisterLink(l); err != nil {
 						t.Fatal(err)
 					}
 				case 1:
@@ -316,11 +317,11 @@ func TestPeerHistory(t *testing.T) {
 						t.Fatal("unexpected identity")
 					}
 				case 2:
-					h.meshPersist(true)
+					h.peerComponent().MeshPersist(true)
 				}
 			}
 			close(s.release)
-			if !<-done || h.peerLinkTo("other") != l {
+			if !<-done || h.peerComponent().PeerLinkTo("other") != l {
 				t.Fatal("registration or election lost")
 			}
 		})
@@ -330,7 +331,7 @@ func TestPeerHistory(t *testing.T) {
 		for _, transition := range rng.Perm(4) {
 			h := historyHub("self", newMeshStore())
 			l := historyLink(h, "other", "self", "current")
-			if _, err := h.peerRequest(t.Context(), l, peerMethodStream, nil); !errors.Is(err, errLinkUnpaired) {
+			if _, err := h.peerComponent().PeerRequest(t.Context(), l, federation.PeerMethodStream, nil); !errors.Is(err, federation.ErrLinkUnpaired) {
 				t.Fatalf("pre-admission dispatch: %v", err)
 			}
 			switch transition {
@@ -341,26 +342,26 @@ func TestPeerHistory(t *testing.T) {
 			case 2:
 				h.devtok.revokedIDs = map[string]time.Time{"current": time.Now()}
 			}
-			err := h.registerLink(l)
-			if (err == nil) != (transition == 3) || (h.peerLinkTo("other") == l) != (transition == 3) {
+			err := h.peerComponent().RegisterLink(l)
+			if (err == nil) != (transition == 3) || (h.peerComponent().PeerLinkTo("other") == l) != (transition == 3) {
 				t.Fatalf("transition %d registered: %v", transition, err)
 			}
 			if transition == 3 {
 				l.Serial = 2
 				late := historyLink(h, "other", "self", "current")
 				late.Serial = 1
-				if err := h.registerLink(late); !errors.Is(err, errDuplicateLink) || h.peerLinkTo("other") != l {
+				if err := h.peerComponent().RegisterLink(late); !errors.Is(err, federation.ErrDuplicateLink) || h.peerComponent().PeerLinkTo("other") != l {
 					t.Fatalf("older hello displaced the published connection: %v", err)
 				}
 			}
 			if transition == 1 {
 				next := historyLink(h, "other", "self", "new")
-				if err := h.registerLink(next); err != nil {
+				if err := h.peerComponent().RegisterLink(next); err != nil {
 					t.Fatal(err)
 				}
-				h.unpairFromLink(l)
-				h.unregisterLink(l)
-				if !h.activePeer(next) {
+				h.peerComponent().UnpairFromLink(l)
+				h.peerComponent().UnregisterLink(l)
+				if !h.peerComponent().ActivePeer(next) {
 					t.Fatal("old generation retired its replacement")
 				}
 			}
@@ -404,7 +405,7 @@ func TestPeerUnpairDuringReplacement(t *testing.T) {
 	for _, after := range []bool{false, true} {
 		s := &historyUnpairGate{meshStore: newMeshStore(), entered: make(chan struct{}), proceed: make(chan struct{}), after: after}
 		h := historyHub("self", s)
-		old, _ := h.pairedWith("other")
+		old, _ := h.peerComponent().PairedWith("other")
 		old.Token = "first"
 		h.peerComponent().SetPeer(old)
 		if err := s.SavePeer(t.Context(), old); err != nil {
@@ -413,7 +414,7 @@ func TestPeerUnpairDuringReplacement(t *testing.T) {
 		retired := historyLink(h, "other", "self", old.CredentialID)
 		h.peerComponent().SetLink("other", retired)
 		done := make(chan struct{})
-		go func() { h.unpairFromLink(retired); close(done) }()
+		go func() { h.peerComponent().UnpairFromLink(retired); close(done) }()
 		<-s.entered
 		replacement := old
 		replacement.Token, replacement.CredentialID = "second", "new"
@@ -424,9 +425,9 @@ func TestPeerUnpairDuringReplacement(t *testing.T) {
 		h.peerComponent().SetPeerAndLink(replacement, link)
 		close(s.proceed)
 		<-done
-		p, ok := h.pairedWith("other")
+		p, ok := h.peerComponent().PairedWith("other")
 		rows, err := s.Peers(t.Context())
-		if err != nil || !ok || p.CredentialID != "new" || !h.activePeer(link) || len(rows) != 1 || rows[0].CredentialID != "new" {
+		if err != nil || !ok || p.CredentialID != "new" || !h.peerComponent().ActivePeer(link) || len(rows) != 1 || rows[0].CredentialID != "new" {
 			t.Fatalf("replacement lost, database write already committed: %v", after)
 		}
 	}
@@ -451,13 +452,13 @@ func TestPostgresPeerGenerationDelete(t *testing.T) {
 	if err := pg.SavePeer(ctx, next); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := h.dropPeerGeneration(ctx, expected); err != nil || removed {
+	if removed, err := h.peerComponent().DropPeerGeneration(ctx, expected); err != nil || removed {
 		t.Fatalf("stale delete: %v %v", removed, err)
 	}
-	if removed, err := h.dropPeerGeneration(ctx, next); err != nil || !removed {
+	if removed, err := h.peerComponent().DropPeerGeneration(ctx, next); err != nil || !removed {
 		t.Fatalf("current delete: %v %v", removed, err)
 	}
-	if removed, err := h.dropPeerGeneration(ctx, next); err != nil || removed {
+	if removed, err := h.peerComponent().DropPeerGeneration(ctx, next); err != nil || removed {
 		t.Fatalf("repeated delete: %v %v", removed, err)
 	}
 }
@@ -474,9 +475,9 @@ func TestPeerPublicationUsesCommittedGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h.peerSaved(last)
+	h.peerComponent().PeerSaved(last)
 	winner := historyLink(h, "other", "self", last.CredentialID)
-	if err := h.registerLink(winner); err != nil {
+	if err := h.peerComponent().RegisterLink(winner); err != nil {
 		t.Fatal(err)
 	}
 	// During the stale callback its candidate is visible in the registry,
@@ -485,16 +486,16 @@ func TestPeerPublicationUsesCommittedGeneration(t *testing.T) {
 	if h.peerComponent().ConfirmedPairing("other", first.CredentialID) {
 		t.Fatal("uncommitted registry candidate authorized a link")
 	}
-	h.peerSaved(first)
-	if h.peerLinkTo("other") != winner || winner.Ctx.Err() != nil {
+	h.peerComponent().PeerSaved(first)
+	if h.peerComponent().PeerLinkTo("other") != winner || winner.Ctx.Err() != nil {
 		t.Fatal("late pairing callback closed the committed link")
 	}
-	current, ok := h.pairedWith("other")
+	current, ok := h.peerComponent().PairedWith("other")
 	if !ok || current.CredentialID != last.CredentialID || current.Token != last.Token {
 		t.Fatal("late callback rolled back the pairing")
 	}
 	retired := historyLink(h, "other", "self", first.CredentialID)
-	if err := h.registerLink(retired); !errors.Is(err, errLinkUnpaired) {
+	if err := h.peerComponent().RegisterLink(retired); !errors.Is(err, federation.ErrLinkUnpaired) {
 		t.Fatalf("admitted retired pairing: %v", err)
 	}
 }

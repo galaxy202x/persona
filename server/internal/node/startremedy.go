@@ -46,7 +46,7 @@ func (n *Node) keptTabFreeLocked(pane string, k keptStart) bool {
 	if n.panes.Session(pane) != "" {
 		return false
 	}
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		if a.PaneID == pane {
 			return false
 		}

@@ -3,7 +3,7 @@ import { canonicalSharedMediaKey, isSafeSharedMediaUri, isSharedProviderUri, MAX
 
 // Only app-created files use a local path. Never resolve a foreign bundle's URI
 // against this process's sandbox, even if the path looks like our own cache.
-export function sandboxShareSize(uri: string, bundle: string, roots: string[]): number {
+export async function sandboxShareSize(uri: string, bundle: string, roots: string[]): Promise<number> {
   try {
     if (!canIUse('SystemCapability.FileManagement.File.FileIO') || !isSafeSharedMediaUri(uri)) return -1;
     const match = /^file:\/\/([^/]*)(\/data\/storage\/.+)$/.exec(uri);
@@ -15,11 +15,11 @@ export function sandboxShareSize(uri: string, bundle: string, roots: string[]): 
     if (parts.length > 16 || parts.some((part: string): boolean => !part || part === '.' || part === '..')) return -1;
     let current = root;
     for (const part of parts) {
-      const parent = fileIo.lstatSync(current);
+      const parent = await fileIo.lstat(current);
       if (parent.isSymbolicLink() || !parent.isDirectory()) return -1;
       current += '/' + part;
     }
-    const stat = fileIo.lstatSync(current);
+    const stat = await fileIo.lstat(current);
     return stat.isFile() && !stat.isSymbolicLink() ? stat.size : -1;
   } catch (_) {
     return -1;
@@ -29,23 +29,32 @@ export function sandboxShareSize(uri: string, bundle: string, roots: string[]): 
 export const MAX_SHARE_FILE_BYTES: number = 32 * 1024 * 1024;
 export const MAX_SHARE_BATCH_BYTES: number = 64 * 1024 * 1024;
 
-// Outgoing SharedData is built synchronously. Inspect the granted descriptor, never a decoded path.
-function providerShareSize(uri: string): number {
+// Inspect the granted descriptor asynchronously, never a decoded path, and always close the fd.
+async function providerShareSize(uri: string): Promise<number> {
+  let file: fileIo.File | undefined = undefined;
   try {
     if (!canIUse('SystemCapability.FileManagement.File.FileIO')) return -1;
-    const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW);
-    try {
-      const stat = fileIo.statSync(file.fd);
-      return stat.isFile() ? stat.size : -1;
-    } finally {
-      fileIo.closeSync(file);
-    }
+    file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW);
+    const stat = await fileIo.stat(file.fd);
+    return stat.isFile() ? stat.size : -1;
   } catch (_) {
     return -1;
+  } finally {
+    if (file !== undefined) {
+      try { await fileIo.close(file); } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('cleanup:share_provider_close', typeof code === 'number' ? code : 0);
+      }
+    }
   }
 }
 
-export function validHandoffFiles(uris: string[], bundle: string, roots: string[], outgoing: boolean = false): boolean {
+export async function validHandoffFiles(
+  uris: string[],
+  bundle: string,
+  roots: string[],
+  outgoing: boolean = false
+): Promise<boolean> {
   if (uris.length > MAX_SHARE_EXT_MEDIA_URIS) return false;
   const seen = new Set<string>();
   let total = 0;
@@ -56,7 +65,7 @@ export function validHandoffFiles(uris: string[], bundle: string, roots: string[
     seen.add(key);
     // Incoming grants were checked by the extension and may no longer be live here.
     if (provider && !outgoing) continue;
-    const size = provider ? providerShareSize(uri) : sandboxShareSize(uri, bundle, roots);
+    const size = provider ? await providerShareSize(uri) : await sandboxShareSize(uri, bundle, roots);
     if (!Number.isSafeInteger(size) || size < 0 || size > MAX_SHARE_FILE_BYTES) return false;
     total += size;
     if (total > MAX_SHARE_BATCH_BYTES) return false;
@@ -80,7 +89,10 @@ export async function validProviderBatch(uris: string[]): Promise<boolean> {
         bytes += stat.size;
         if (bytes > MAX_SHARE_BATCH_BYTES) return false;
       } finally {
-        await fileIo.close(file);
+        try { await fileIo.close(file); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:share_batch_close', typeof code === 'number' ? code : 0);
+        }
       }
     }
     return true;

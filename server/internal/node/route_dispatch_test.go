@@ -536,10 +536,7 @@ func TestNodeRouteEpochFencingOnResumeWakeAndAlias(t *testing.T) {
 	canonical := "canon-fence-1"
 	alias := "alias-fence-1"
 	n.mu.Lock()
-	if n.idAlias == nil {
-		n.idAlias = map[string]paneAlias{}
-	}
-	n.idAlias[alias] = paneAlias{id: canonical}
+	seedAliasLocked(n, alias, canonical, "")
 	n.mu.Unlock()
 
 	routeA := proto.SessionRouteRef{Kind: proto.SessionRouteAppServer, ID: "inst-a"}

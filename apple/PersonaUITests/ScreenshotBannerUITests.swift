@@ -25,13 +25,43 @@ final class ScreenshotBannerUITests: XCTestCase {
         hub = h
     }
 
+    private static var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+
     @MainActor func testAssistantChat() throws {
         for scheme in ["light", "dark"] {
             let off = try look(banner: false, scheme: scheme, page: "assistant", ["-openAssistant", Self.main], control: "assistant-new")
             let on = try look(banner: true, scheme: scheme, page: "assistant", ["-openAssistant", Self.main], control: "assistant-new",
                               tapThrough: "assistant-welcome")
             XCTAssertGreaterThan(off.spread, 40, "\(scheme): with the switch off the screenshot has the bar's New Chat")
-            XCTAssertGreaterThan(on.changed(from: off), Self.gone, "\(scheme): with it on the screenshot has the banner where New Chat is")
+            if Self.isPhone {
+                // iPhone keeps the original top bar in place and adds the repo lockup centered in the top status-bar gap.
+                XCTAssertGreaterThan(on.spread, 40, "\(scheme): iPhone keeps the original New Chat control visible in screenshots")
+                XCTAssertLessThan(on.changed(from: off), 0.12, "\(scheme): iPhone top bar layout stays unchanged")
+                if let onShot = lastShot, let offShot = secondLastShot {
+                    try verifyPhoneStatusBarMark(onShot: onShot, offShot: offShot, topBarMinY: on.controlFrame.minY, scheme: scheme, page: "assistant")
+                }
+            } else {
+                XCTAssertGreaterThan(on.changed(from: off), Self.gone, "\(scheme): with it on the screenshot has the banner where New Chat is")
+            }
+        }
+    }
+
+    /// Default compact iPhone navigation (`-app.navigation tabs`): Assistant chat renders the floating capsule bar
+    /// (`moshiBar(opaqueBackdrop: true)`). Verifies both light and dark system screenshots keep the capsule top bar
+    /// intact while toggling the centered status-bar repository mark with the switch.
+    @MainActor func testAssistantChatTabsLayout() throws {
+        guard Self.isPhone else { throw XCTSkip("iPhone compact tabs layout") }
+        let args = ["-app.navigation", "tabs", "-openAssistant", Self.main]
+        for scheme in ["light", "dark"] {
+            let off = try look(banner: false, scheme: scheme, page: "assistant-tabs", args, control: "assistant-new")
+            let on = try look(banner: true, scheme: scheme, page: "assistant-tabs", args, control: "assistant-new",
+                              tapThrough: "assistant-welcome")
+            XCTAssertGreaterThan(off.spread, 40, "\(scheme) tabs: with the switch off the screenshot has the capsule bar's New Chat")
+            XCTAssertGreaterThan(on.spread, 40, "\(scheme) tabs: with it on the capsule bar's New Chat stays visible")
+            XCTAssertLessThan(on.changed(from: off), 0.12, "\(scheme) tabs: capsule top bar layout stays unchanged")
+            if let onShot = lastShot, let offShot = secondLastShot {
+                try verifyPhoneStatusBarMark(onShot: onShot, offShot: offShot, topBarMinY: on.controlFrame.minY, scheme: scheme, page: "assistant-tabs")
+            }
         }
     }
 
@@ -41,7 +71,15 @@ final class ScreenshotBannerUITests: XCTestCase {
             let off = try look(banner: false, scheme: scheme, page: "agent", args, control: "chat.more")
             let on = try look(banner: true, scheme: scheme, page: "agent", args, control: "chat.more")
             XCTAssertGreaterThan(off.spread, 40, "\(scheme): with the switch off the screenshot has the header's ⋯")
-            XCTAssertGreaterThan(on.changed(from: off), Self.gone, "\(scheme): with it on the screenshot has the banner where ⋯ is")
+            if Self.isPhone {
+                XCTAssertGreaterThan(on.spread, 40, "\(scheme): iPhone keeps the original Agent header ⋯ visible in screenshots")
+                XCTAssertLessThan(on.changed(from: off), 0.12, "\(scheme): iPhone Agent header layout stays unchanged")
+                if let onShot = lastShot, let offShot = secondLastShot {
+                    try verifyPhoneStatusBarMark(onShot: onShot, offShot: offShot, topBarMinY: on.controlFrame.minY, scheme: scheme, page: "agent")
+                }
+            } else {
+                XCTAssertGreaterThan(on.changed(from: off), Self.gone, "\(scheme): with it on the screenshot has the banner where ⋯ is")
+            }
         }
     }
 
@@ -122,6 +160,9 @@ final class ScreenshotBannerUITests: XCTestCase {
     /// persona's ("Persona", "Pers…"), which it said before. TEST_RUNNER_PERSONA_SHOTS keeps
     /// `screenshot-banner-name-<off|on>-<light|dark>.png` (off: what the screen shows; on: what a screenshot shows).
     @MainActor func testTheBannerSaysTheBarsName() throws {
+        if Self.isPhone {
+            throw XCTSkip("iPhone keeps the original top bar and shows only the status-bar repository mark")
+        }
         for scheme in ["light", "dark"] {
             let args = ["-openAssistant", Self.main, "-app.navigation", "sidebar"]
             try look(banner: false, scheme: scheme, page: "name", args, control: "persona-avatar", measure: false)
@@ -263,7 +304,7 @@ final class ScreenshotBannerUITests: XCTestCase {
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         let tab = extra.contains("-app.tab") ? [] : ["-app.tab", "assistant"]
-        app.launchArguments = ["-pairURL", pair, "-dev.openChat", "", "-openChatsFresh", "YES", "-ui.screenshotBanner", banner ? "YES" : "NO"]
+        app.launchArguments = ["-pairURL", pair, "-dev.openChat", "", "-openChatsFresh", "YES", "-showSameIcon", "YES", "-ui.screenshotBanner", banner ? "YES" : "NO"]
             + tab + extra
         app.launchPinned()
         return app
@@ -275,9 +316,49 @@ final class ScreenshotBannerUITests: XCTestCase {
     /// control is gone from it (the banner's repository and GitHub's mark stand about there now, #10172).
     private static let gone = 0.03
 
+    /// Most recent two screenshots from `look(...)`, so iPhone tests can compare on vs off in the status-bar gap.
+    private var lastShot: XCUIScreenshot?
+    private var secondLastShot: XCUIScreenshot?
+
+    /// Verifies that on a portrait Face ID / Dynamic Island iPhone (with a top band above the top bar):
+    /// - Switch ON renders `nwverse/persona` centered in the status-bar gap above `topBarMinY`;
+    /// - Switch OFF has no repository text in that gap;
+    /// - On compact non-notch phones (e.g. iPhone SE, where the clock sits in the center and `topBarMinY < 44`),
+    ///   the mark is intentionally omitted so it never overlaps the clock.
+    private func verifyPhoneStatusBarMark(onShot: XCUIScreenshot, offShot: XCUIScreenshot, topBarMinY: CGFloat,
+                                          scheme: String, page: String) throws {
+        let size = onShot.image.size
+        guard size.height > size.width else { return }
+        let bandHeight = min(topBarMinY, 64)
+        let centerRect = CGRect(x: size.width * 0.25, y: 0, width: size.width * 0.5, height: max(bandHeight, 24))
+        let offLines = try Self.text(in: offShot, centerRect).map(\.text)
+        XCTAssertFalse(offLines.contains { $0.localizedCaseInsensitiveContains("nwverse") || $0.localizedCaseInsensitiveContains("persona") },
+                       "\(scheme) \(page): switch off must not draw repository mark in status bar: \(offLines)")
+        if topBarMinY >= PhoneScreenshotStatusBarLayoutTestConstants.minimumSafeTop {
+            let onLines = try Self.text(in: onShot, centerRect)
+            let words = onLines.map(\.text)
+            let repoHit = onLines.first { $0.text.localizedCaseInsensitiveContains("nwverse/persona") || $0.text.localizedCaseInsensitiveContains("nwverse") }
+            XCTAssertNotNil(repoHit, "\(scheme) \(page): switch on must draw nwverse/persona centered in status bar: \(words)")
+            if let hit = repoHit {
+                // Vision boundingBox is normalized within `centerRect` (0…1), so 0.5 is exact horizontal center.
+                XCTAssertLessThan(abs(hit.box.midX - 0.5), 0.18,
+                                  "\(scheme) \(page): mark should be horizontally centered in status bar (midX=\(hit.box.midX)): \(words)")
+            }
+        } else {
+            let onLines = try Self.text(in: onShot, centerRect).map(\.text)
+            XCTAssertFalse(onLines.contains { $0.localizedCaseInsensitiveContains("nwverse") },
+                           "\(scheme) \(page): compact non-notch phone must skip status-bar mark rather than overlap clock: \(onLines)")
+        }
+    }
+
+    private enum PhoneScreenshotStatusBarLayoutTestConstants {
+        static let minimumSafeTop: CGFloat = 44
+    }
+
     /// A control's square in a screenshot: each pixel's luminance.
     struct Crop {
         var luma: [Int]
+        var controlFrame: CGRect = .zero
         /// The lightest pixel less the darkest: a button has edges, a plain backdrop has none.
         var spread: Int { (luma.max() ?? 0) - (luma.min() ?? 0) }
         /// The share of pixels more than a sixth of the range away from `other`'s (a square of the same size).
@@ -301,9 +382,12 @@ final class ScreenshotBannerUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts[Self.repository].exists, "\(page): the banner is out of VoiceOver's reach")
         RunLoop.current.run(until: Date().addingTimeInterval(2))
         let shot = Self.screenshot(of: app)
+        secondLastShot = lastShot
+        lastShot = shot
         save(shot, name ?? "screenshot-banner-\(page)-\(banner ? "on" : "off")-\(scheme)")
-        guard measure else { return Crop(luma: []) }
-        let crop = try Self.crop(shot, el.frame.insetBy(dx: 4, dy: 4))
+        guard measure else { return Crop(luma: [], controlFrame: el.frame) }
+        var crop = try Self.crop(shot, el.frame.insetBy(dx: 4, dy: 4))
+        crop.controlFrame = el.frame
         if let tapThrough {
             // The bar in the capture layer still takes its taps.
             el.tap()

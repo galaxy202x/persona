@@ -1,4 +1,4 @@
-Ingest one structured, verified code-scale or performance-benchmark report and let the server recompute reconciliation and attribution. No shell command or arbitrary script is executed. Repeating the same idempotency_key with identical content returns the earlier result; different content conflicts. Collection authorization is required. Do not send verified_self, verified_external, delta or other attribution claims: pass artifact facts, series IDs, values, measurement time, environment, sample count, commit range and file scope only.{{template "shared/mcp_language" .}}
+Ingest one structured, verified code-scale or performance-benchmark report and let the server recompute current value, baseline, trend and freshness. No shell command or arbitrary script is executed. Repeating the same idempotency_key with identical content returns the earlier result; different content conflicts. Collection authorization is required. Pass artifact facts, series IDs, values, measurement time, environment, sample count, commit range and file scope only.{{template "shared/mcp_language" .}}
 
 ```json
 {

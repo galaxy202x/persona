@@ -510,3 +510,196 @@ test('OpencodeAcpClient.stopChild settles promptly on failed spawn and when chil
   assert.equal(errChild.listenerCount('exit'), 0, 'exit listener must be cleaned up after error')
   assert.equal(errChild.listenerCount('error'), 0, 'error listener must be cleaned up after error')
 })
+
+test('OpencodeAcpClient ignores non-object JSON stdout lines without crashing or dropping subsequent frames', async (t) => {
+  const child = makeFakeChild()
+  const logs = []
+  child.stdin.on('data', (buf) => {
+    for (const line of String(buf).split('\n').filter(Boolean)) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentCapabilities: {} } })}\n`)
+      }
+    }
+  })
+  const client = new OpencodeAcpClient({ spawn: () => child, log: (m) => logs.push(m) })
+  t.after(() => client.stop())
+  await client.ensureStarted()
+
+  const pending = client._callRaw('session/new', { cwd: '/w' }, 1000)
+  pending.catch(() => {})
+  const req = JSON.parse(child.written.at(-1))
+
+  // Deliver null, primitives, and array JSON before a valid JSON-RPC reply in the same chunk.
+  assert.doesNotThrow(() => {
+    child.stdout.write(
+      `null\n42\n"noise"\ntrue\n[]\n${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'ses_ok' } })}\n`,
+    )
+  })
+  const res = await pending
+  assert.equal(res.sessionId, 'ses_ok')
+  assert.ok(logs.some((l) => l.includes('null')), 'non-object JSON line should be logged')
+})
+
+test('OpencodeAcpClient prompt() and call() abort promptly on AbortSignal during ensureStarted() and in-flight RPC', async (t) => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  // Part 1: abort while ensureStarted() is still awaiting initialize.
+  let initMsg = null
+  const child1 = makeFakeChild()
+  child1.stdin.on('data', (buf) => {
+    for (const line of String(buf).split('\n').filter(Boolean)) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') initMsg = msg
+    }
+  })
+  const client1 = new OpencodeAcpClient({ spawn: () => child1 })
+  t.after(() => client1.stop())
+
+  const acStart = new AbortController()
+  const waitingStart = client1.prompt('s1', [{ type: 'text', text: 'hi' }], 0, acStart.signal)
+  await new Promise((r) => setTimeout(r, 15))
+  assert.ok(initMsg, 'initialize request should be in flight')
+  acStart.abort()
+
+  const startOutcome = await Promise.race([
+    waitingStart.then(() => 'resolved', (err) => ({ rejected: err.name })),
+    new Promise((r) => setTimeout(() => r('hung'), 300)),
+  ])
+  assert.deepEqual(startOutcome, { rejected: 'AbortError' }, 'call() must abort while awaiting ensureStarted()')
+  await client1.stop()
+
+  // Part 2: abort while session/prompt with timeoutMs=0 is in flight.
+  const child2 = makeFakeChild()
+  let lastPromptId = null
+  child2.stdin.on('data', (buf) => {
+    for (const line of String(buf).split('\n').filter(Boolean)) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        child2.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentCapabilities: {} } })}\n`)
+      } else if (msg.method === 'session/prompt') {
+        lastPromptId = msg.id
+      }
+    }
+  })
+  const client2 = new OpencodeAcpClient({ spawn: () => child2 })
+  t.after(() => client2.stop())
+
+  const acPrompt = new AbortController()
+  const prompting = client2.prompt('s1', [{ type: 'text', text: 'long turn' }], 0, acPrompt.signal)
+  await new Promise((r) => setTimeout(r, 15))
+  assert.notEqual(lastPromptId, null)
+  assert.equal(client2.pending.size, 1)
+  acPrompt.abort()
+
+  const promptOutcome = await Promise.race([
+    prompting.then(() => 'resolved', (err) => ({ rejected: err.name })),
+    new Promise((r) => setTimeout(() => r('hung'), 300)),
+  ])
+  assert.deepEqual(promptOutcome, { rejected: 'AbortError' }, 'prompt() must abort in-flight _callRaw when signal fires')
+  assert.equal(client2.pending.size, 0, 'aborted RPC must clean up pending map entry')
+  // A late reply for the aborted request must be silently ignored.
+  child2.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: lastPromptId, result: { stopReason: 'end_turn' } })}\n`)
+  await new Promise((r) => setTimeout(r, 15))
+  assert.deepEqual(unhandled, [], 'no unhandled rejections after aborting ensureStarted or in-flight prompt')
+})
+
+test('seeded interleaving: racing AbortSignal, JSON-RPC reply, and exit across call() leaves zero leaked pending entries', async (t) => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  let currentChild = null
+  const pendingReqs = []
+  const client = new OpencodeAcpClient({
+    spawn: () => {
+      const c = makeFakeChild()
+      currentChild = c
+      c.stdin.on('data', (buf) => {
+        for (const line of String(buf).split('\n').filter(Boolean)) {
+          const msg = JSON.parse(line)
+          if (msg.method === 'initialize') {
+            c.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentCapabilities: {} } })}\n`)
+          } else if (msg.id !== undefined) {
+            pendingReqs.push({ child: c, id: msg.id })
+          }
+        }
+      })
+      return c
+    },
+  })
+  t.after(() => client.stop())
+
+  // Deterministic PRNG (mulberry32).
+  let seed = 0x4f1bbcdc
+  const nextRand = () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let z = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    z ^= z + Math.imul(z ^ (z >>> 7), 61 | z)
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296
+  }
+
+  for (let round = 0; round < 24; round++) {
+    const ac = new AbortController()
+    const mode = Math.floor(nextRand() * 4)
+    const p = client.prompt(`s-${round}`, [{ type: 'text', text: `r${round}` }], 0, ac.signal).then(
+      (res) => ({ status: 'ok', res }),
+      (err) => ({ status: 'err', name: err.name, message: err.message }),
+    )
+    if (mode === 0) {
+      // Abort before request settles (may hit ensureStarted or _callRaw).
+      ac.abort()
+      const out = await Promise.race([p, new Promise((r) => setTimeout(() => r({ status: 'hung' }), 300))])
+      assert.equal(out.status, 'err', `round ${round}: expected rejection`)
+      assert.equal(out.name, 'AbortError', `round ${round}: expected AbortError`)
+    } else if (mode === 1) {
+      // Wait for request to be written, then either abort with no reply or race abort vs reply.
+      while (!pendingReqs.length) await new Promise((r) => setTimeout(r, 2))
+      const req = pendingReqs.shift()
+      const variant = nextRand()
+      if (variant < 0.34) {
+        // Pure abort while RPC never replies (matches stalled session/prompt with timeoutMs=0).
+        ac.abort()
+      } else if (variant < 0.67) {
+        ac.abort()
+        req.child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } })}\n`)
+      } else {
+        req.child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } })}\n`)
+        ac.abort()
+      }
+      const out = await Promise.race([p, new Promise((r) => setTimeout(() => r({ status: 'hung' }), 300))])
+      assert.notEqual(out.status, 'hung', `round ${round}: call hung`)
+      if (variant < 0.34) assert.equal(out.name, 'AbortError', `round ${round}: pure abort must reject with AbortError`)
+    } else if (mode === 2) {
+      // Wait for request, then race child exit vs abort.
+      while (!pendingReqs.length) await new Promise((r) => setTimeout(r, 2))
+      const req = pendingReqs.shift()
+      if (nextRand() < 0.5) {
+        ac.abort()
+        req.child.exitCode = 1
+        req.child.emit('exit', 1, null)
+      } else {
+        req.child.exitCode = 1
+        req.child.emit('exit', 1, null)
+        ac.abort()
+      }
+      const out = await Promise.race([p, new Promise((r) => setTimeout(() => r({ status: 'hung' }), 300))])
+      assert.equal(out.status, 'err', `round ${round}: expected rejection on exit/abort`)
+    } else {
+      // Normal reply without abort.
+      while (!pendingReqs.length) await new Promise((r) => setTimeout(r, 2))
+      const req = pendingReqs.shift()
+      req.child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } })}\n`)
+      const out = await p
+      assert.equal(out.status, 'ok')
+    }
+    pendingReqs.length = 0
+    assert.equal(client.pending.size, 0, `round ${round}: leaked pending entry`)
+    assert.ok(currentChild || round >= 0)
+  }
+  assert.deepEqual(unhandled, [])
+})

@@ -24,6 +24,9 @@ func (a *app) listCollections(ctx context.Context) ([]collection, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.api != c {
+		return items, nil
+	}
 	if !a.colsAt.IsZero() && time.Since(a.colsAt) <= 2*time.Minute {
 		return a.cols, nil
 	}

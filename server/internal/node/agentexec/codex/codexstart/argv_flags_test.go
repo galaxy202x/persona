@@ -222,7 +222,6 @@ func TestBuildManagedLaunchArgvAttachedShortModelFlag(t *testing.T) {
 				"",
 				"default-model",
 				stripModel,
-				func(argv []string, _ int, _ string) []string { return argv },
 				func([]string) []string { return nil },
 				testCodexValueFlags,
 				func() string { return "" },

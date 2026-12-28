@@ -1,6 +1,6 @@
 // Quick Capture entry (#13530) on a domain space home: jot a note or link with space_hint=<slug>, then watch the
 // hub sort and file it. The server has no dismiss route for captures (only GET/POST), so this panel creates and lists.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "../../../lib/api";
 import { ago } from "../../../lib/format";
 import { createCapture, listCaptures, normalizeCaptureUrl, type Capture } from "../../../lib/space-entries";
@@ -29,20 +29,57 @@ export function CaptureEntryPanel({ slug, spaceTitle, readOnly, captureTarget = 
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const busyRef = useRef(false);
+  const prevSlugRef = useRef(slug);
+  const onMutatedRef = useRef(onMutated);
+
+  useLayoutEffect(() => {
+    onMutatedRef.current = onMutated;
+  });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      loadSeqRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const epoch = epochRef.current;
+    const seq = ++loadSeqRef.current;
     setLoadError(false);
     try {
-      setCaptures(await listCaptures());
+      const next = await listCaptures();
+      if (!mountedRef.current || epochRef.current !== epoch || loadSeqRef.current !== seq) return;
+      setCaptures(next);
     } catch {
+      if (!mountedRef.current || epochRef.current !== epoch || loadSeqRef.current !== seq) return;
       setLoadError(true);
     }
   }, []);
 
   useEffect(() => {
+    if (prevSlugRef.current !== slug) {
+      prevSlugRef.current = slug;
+      epochRef.current += 1;
+      loadSeqRef.current += 1;
+      busyRef.current = false;
+      setBusy(false);
+      setFormError("");
+      setText("");
+      setUrl("");
+    }
     void load();
-  }, [load]);
+  }, [slug, load]);
 
   const submit = async () => {
+    if (busyRef.current || !mountedRef.current) return;
     setFormError("");
     const note = text.trim();
     const link = url.trim();
@@ -60,6 +97,8 @@ export function CaptureEntryPanel({ slug, spaceTitle, readOnly, captureTarget = 
         return;
       }
     }
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       await createCapture({
@@ -70,6 +109,7 @@ export function CaptureEntryPanel({ slug, spaceTitle, readOnly, captureTarget = 
         // sorts the capture itself (a rejected space_hint is a 400, captures.go checkCapture).
         spaceHint: captureTarget ? slug : undefined,
       });
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       toast(
         captureTarget ? t("space-entries.capture_added", { space: spaceTitle || slug }) : t("space-entries.capture_added_generic"),
         "ok",
@@ -77,11 +117,15 @@ export function CaptureEntryPanel({ slug, spaceTitle, readOnly, captureTarget = 
       setText("");
       setUrl("");
       await load();
-      onMutated?.();
+      if (!mountedRef.current || epochRef.current !== epoch) return;
+      onMutatedRef.current?.();
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current && epochRef.current === epoch) toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      if (epochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 

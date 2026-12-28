@@ -97,8 +97,11 @@ func TestCacheStaleWindowBoundaries(t *testing.T) {
 	if CacheShouldKeepStale(true, true, t0, t0.Add(15*time.Minute+time.Second)) {
 		t.Fatal("expected stale batch dropped past 15m")
 	}
-	if CacheShouldKeepStale(false, true, t0, t0.Add(time.Minute)) {
-		t.Fatal("generation change must never retain previous generation's stale batch")
+	if !CacheShouldKeepStale(false, true, t0, t0.Add(time.Minute)) {
+		t.Fatal("generation change with outage inside stale window must retain previous non-empty batch")
+	}
+	if CacheShouldKeepStale(false, true, t0, t0.Add(15*time.Minute+time.Second)) {
+		t.Fatal("generation change past stale ceiling must drop stale batch")
 	}
 	if CacheShouldKeepStale(true, false, t0, t0.Add(time.Minute)) {
 		t.Fatal("empty previous batch must not report keep-stale")

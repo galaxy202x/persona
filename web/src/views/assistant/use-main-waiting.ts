@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { assistantEntries, hasOwnWait, taskAwaitsDecision, type AssistantEntries } from "../../lib/assistant-entries";
 import { isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
 import { sessionKey as pairKey } from "../../lib/child-sessions";
-import { suppressedStepRollups, treeDeliveryChecks, treeTaskAgentRequest } from "../../lib/conversation-subtask-status";
+import { isSuppressedOwnerRequest, suppressedStepRollups, treeDeliveryChecks, treeTaskAgentRequest } from "../../lib/conversation-subtask-status";
 import { directUserInteraction, directUserWaiting, directWaitingCount, projectDirectWaiting, waitingAsks } from "../../lib/direct-waiting";
-import { directionCounts } from "../../lib/direction-names";
+import { directionCounts, type LeaderCounts } from "../../lib/direction-names";
 import { leaderDirections, taskAgents, type Direction, type DirectionAgent, type DirectionTask, type DirectionTree } from "../../lib/direction-tree";
 import { loadFeed, retainFeedConversation, useFeed, type FeedItem } from "../../lib/feed";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
@@ -91,6 +91,20 @@ export function sidebarHomes(tree: DirectionTree | null | undefined, conversatio
   return [...leaderDirections(tree), ...conversations].filter((home) => home.id !== background && visible.has(home.id));
 }
 
+/** The request's owner scope home (U8-SCOPE-DISJOINT): its direction or conversation attribution, else its origin,
+ *  falling back to its supervisor attribution. */
+function todoScopeHome(todo: Todo): string | undefined {
+  return [todo.direction_id, todo.effective_direction_id, todo.conversation_id, todo.origin, todo.supervision?.supervisor]
+    .map((value) => value?.trim())
+    .find(Boolean);
+}
+
+function belongsToOtherScope(todo: Todo, scopeId: string | undefined, homeIds: ReadonlySet<string>): boolean {
+  if (!scopeId) return false;
+  const home = todoScopeHome(todo);
+  return Boolean(home && home !== scopeId && homeIds.has(home));
+}
+
 function nearestTreeParent(todo: Todo, named: ReadonlyMap<string, DirectionTask>, todos: ReadonlyMap<string, Todo>): string | undefined {
   const seen = new Set<string>();
   let child = todo;
@@ -109,15 +123,27 @@ function addRowRequests(row: Extract<AssistantEntries["needsYou"][number], { kin
   row.steps?.forEach((step) => addRowRequests(step, ids));
 }
 
+/** The main scope's partitioned counts (U8-EXCLUSIVITY): `tray` is the in-chat Needs-you tray count of requests the
+ *  main sidebar tree does not own, `badge` is the main sidebar row's own count (the kept named tree requests plus
+ *  any anonymous remainder the tray does not explain), `total` is their disjoint sum, and `counts` carries the
+ *  partitioned LeaderCounts with `needs_you` equal to `total`. A decided request the stale tree still counts in its
+ *  anonymous remainder is suppressed from both surfaces. */
+export interface MainScopeCounts {
+  counts: LeaderCounts;
+  tray: number;
+  badge: number;
+  total: number;
+}
+
 /** The sidebar shows the union of the chat's direct requests and the tasks behind its disclosure. */
-export function mainDirectionCounts(node: Direction | undefined, { waiting, ownAsks, count, requestTodos, stepRollupSuppressed, settledTreeAgents }: {
+export function mainScopeCounts(node: Direction | undefined, { waiting, ownAsks, count, requestTodos, stepRollupSuppressed, settledTreeAgents }: {
   waiting: ReturnType<typeof useMainWaiting>["waiting"];
   ownAsks: readonly Interaction[];
   count: number;
   requestTodos?: ReadonlyMap<string, Todo>;
   stepRollupSuppressed?: ReturnType<typeof suppressedStepRollups>;
   settledTreeAgents?: ReadonlySet<DirectionAgent>;
-}, conversations: readonly Direction[] = []) {
+}, conversations: readonly Direction[] = []): MainScopeCounts {
   const counts = directionCounts(node);
   const homeIds = new Set(conversations.map((home) => home.id));
   const directAsks = projectDirectWaiting(waiting, ownAsks).ownAsks;
@@ -141,7 +167,7 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   const namedTasks = node?.tasks?.filter((task) => task.state === "needs_you") ?? [];
   // Filtering named rows cannot consume the unlisted portion of the tree count.
   const anonymous = Math.max(0, counts.needs_you - namedTasks.length);
-  const tasks = namedTasks.filter((task) => {
+  const unscopedTasks = namedTasks.filter((task) => {
     const todo = requestTodos?.get(task.id);
     const agentRequest = agentRequestFor(task);
     const ownTaskRequest = waitingTaskIds.has(task.id) ||
@@ -151,8 +177,23 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
     return !onlySettledAgent && !(todo && ((agentRequest !== "live" && requestHidden(todo)) ||
       (!agentRequest && stepRollupSuppressed?.(todo, requestHidden, task))));
   });
+  const tasks = unscopedTasks.filter((task) => {
+    const todo = requestTodos?.get(task.id);
+    if (!todo) return true;
+    if (belongsToOtherScope(todo, node?.id, homeIds)) return false;
+    return !(agentRequestFor(task) !== "live" && isSuppressedOwnerRequest(todo));
+  });
   const named = Math.max(0, counts.needs_you - anonymous - (namedTasks.length - tasks.length));
-  const treeCount = anonymous + named;
+  // A decided request (closed, superseded, dismissed, deferred, briefing-held, Can wait, parked, quiet or a
+  // supervised closed failed start) the stale tree still counts in its anonymous remainder is suppressed too.
+  // Every listed tree row (not only needs-you rows) is outside that anonymous remainder.
+  const namedAll = new Set((node?.tasks ?? []).map((task) => task.id));
+  const suppressedAnonymous = requestTodos
+    ? Math.min(anonymous, [...requestTodos.values()].reduce((n, todo) =>
+        n + (!todo.part_of && !namedAll.has(todo.id) && !belongsToOtherScope(todo, node?.id, homeIds) && isSuppressedOwnerRequest(todo) ? 1 : 0), 0))
+    : 0;
+  const anonymousEff = Math.max(0, anonymous - suppressedAnonymous);
+  const treeCount = anonymousEff + named;
   if (counts.user_check && requestTodos) {
     const checks = counts.user_check - treeDeliveryChecks(node?.tasks ?? [], requestTodos);
     if (checks > 0) counts.user_check = checks;
@@ -161,9 +202,25 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   const mainTasks = new Map(tasks.map((task) => [task.id, task]));
   const todoIds = new Set(mainTasks.keys());
   const agentIds = new Set(tasks.flatMap(taskAgents).map((agent) => pairKey(agent.machine_id, agent.session_id)));
-  // An older snapshot may have only a scalar; its anonymous requests can be the same ones as the tree's.
+  // An older snapshot may have only a scalar; without per-request rows partition the scalar tray from the tree badge.
   if (!(waiting.length || directAsks.length)) {
-    return { ...counts, needs_you: Math.max(treeCount, count) };
+    const scalar = Math.max(0, count);
+    if (!requestTodos) {
+      const badge = treeCount;
+      const tray = Math.max(0, scalar - badge);
+      const total = tray + badge;
+      return { counts: { ...counts, needs_you: total }, tray, badge, total };
+    }
+    if (namedTasks.length) {
+      const badge = anonymousEff + named;
+      const tray = Math.max(0, scalar - badge);
+      const total = tray + badge;
+      return { counts: { ...counts, needs_you: total }, tray, badge, total };
+    }
+    const tray = scalar;
+    const badge = Math.max(0, anonymousEff - tray);
+    const total = tray + badge;
+    return { counts: { ...counts, needs_you: total }, tray, badge, total };
   }
 
   // The main tray gathers requests from across Assistant. Sidebar requests with their own conversation home appear there.
@@ -171,7 +228,7 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   conversationTasks.forEach((task) => todoIds.add(task.id));
   conversationTasks.flatMap(taskAgents).forEach((agent) => agentIds.add(pairKey(agent.machine_id, agent.session_id)));
   conversations.flatMap((home) => home.sessions ?? []).forEach((session) => agentIds.add(pairKey(session.machine_id, session.session_id)));
-  const outsideTree = waiting.filter((item) => {
+  const unscopedOutsideTree = waiting.filter((item) => {
     if (item.kind === "task") {
       const asks = waitingAsks(item);
       if (!asks.length && stepRollupSuppressed?.(item.todo, requestHidden)) return false;
@@ -182,6 +239,18 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
     }
     if (item.kind === "agent") return !agentIds.has(agentRef(item.session)) && !todoIds.has(item.session.todo?.id ?? "");
     if (item.kind === "plan") return !conversations.some((home) => home.id === item.plan.conversation);
+    return true;
+  });
+  // A decided or suppressed request counts nowhere, including a stale tree's tray row; a request owned by
+  // another scope never counts on Main (U8-SCOPE-DISJOINT).
+  const outsideTree = unscopedOutsideTree.filter((item) => {
+    if (item.kind === "task") {
+      if (requestTodos && isSuppressedOwnerRequest(item.todo)) return false;
+      if (belongsToOtherScope(item.todo, node?.id, homeIds)) return false;
+    } else if (item.kind === "agent") {
+      const agentTodo = item.session.todo ? requestTodos?.get(item.session.todo.id) : undefined;
+      if (agentTodo && belongsToOtherScope(agentTodo, node?.id, homeIds)) return false;
+    }
     return true;
   });
   const requestsByParent = new Map<string, Set<string>>();
@@ -203,6 +272,45 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
     // One tree rollup can overlap several visible steps, but contributes just one to the count.
     if (stepRollupSuppressed?.(parent, (step) => steps.has(step.id) || requestHidden(step), parentRow)) sharedRollups++;
   }
-  const remaining = outsideTree.length + directAsks.filter((ask) => !agentIds.has(pairKey(ask.machine_id, ask.session_id))).length;
-  return { ...counts, needs_you: namedTasks.length ? anonymous + (named - sharedRollups) + remaining : Math.max(anonymous, remaining) };
+  const unmatchedDirectAsks = directAsks.filter((ask) => !agentIds.has(pairKey(ask.machine_id, ask.session_id))).length;
+  const remaining = outsideTree.length + unmatchedDirectAsks;
+  // A top-level unlisted task or Agent request the tray already explains may also sit in the tree's anonymous
+  // remainder; subtract it there so the same request is not counted on both surfaces. Carried child steps stay with
+  // their parent, and chat plans never enter the direction tree's anonymous task slot.
+  const trayAnonymous = outsideTree.reduce((n, item) => {
+    if (item.kind === "task") return n + (!item.todo.part_of && !namedAll.has(item.todo.id) ? 1 : 0);
+    if (item.kind === "agent") {
+      const agentTodo = item.session.todo ? requestTodos?.get(item.session.todo.id) : undefined;
+      if (agentTodo?.part_of || (item.session.todo && namedAll.has(item.session.todo.id))) return n;
+      return n + 1;
+    }
+    return n;
+  }, 0);
+  // Only unlisted tree-eligible tray requests (tasks and agents, plus unmatched direct asks) can share an anonymous
+  // tree slot; listed tree rows, chat plans and message drafts never do.
+  const treeTray = outsideTree.reduce((n, item) => {
+    if (item.kind === "task") return n + (namedAll.has(item.todo.id) ? 0 : 1);
+    if (item.kind === "agent") return n + (item.session.todo && namedAll.has(item.session.todo.id) ? 0 : 1);
+    return n;
+  }, 0) + unmatchedDirectAsks;
+  // Partition (U8-EXCLUSIVITY): the tray owns the counted requests outside the sidebar tree; the badge owns the kept
+  // named tree requests and any anonymous remainder the tray does not explain.
+  const tray = remaining;
+  const badge = namedTasks.length
+    ? Math.max(0, anonymousEff - trayAnonymous) + (named - sharedRollups)
+    : Math.max(0, anonymousEff - treeTray);
+  const total = tray + badge;
+  return { counts: { ...counts, needs_you: total }, tray, badge, total };
+}
+
+/** The sidebar main row's total count (U8-EXCLUSIVITY): the disjoint sum of the tray and badge counts. */
+export function mainDirectionCounts(node: Direction | undefined, input: {
+  waiting: ReturnType<typeof useMainWaiting>["waiting"];
+  ownAsks: readonly Interaction[];
+  count: number;
+  requestTodos?: ReadonlyMap<string, Todo>;
+  stepRollupSuppressed?: ReturnType<typeof suppressedStepRollups>;
+  settledTreeAgents?: ReadonlySet<DirectionAgent>;
+}, conversations: readonly Direction[] = []) {
+  return mainScopeCounts(node, input, conversations).counts;
 }

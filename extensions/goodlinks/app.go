@@ -63,6 +63,52 @@ func (a *app) install(next *client, hub hubNotifier, store *writeStore) {
 	}
 }
 
+func (a *app) installWithStore(dir string, next *client, hub hubNotifier) error {
+	targetPath, err := resolveWriteStorePath(dir)
+	if err != nil {
+		a.install(newClient("", ""), hub, nil)
+		return err
+	}
+	a.mu.RLock()
+	existing := a.receipts
+	a.mu.RUnlock()
+
+	var opened *writeStore
+	if existing == nil || existing.path != targetPath {
+		opened, err = openWriteStore(dir)
+		if err != nil {
+			a.install(newClient("", ""), hub, nil)
+			return err
+		}
+	}
+
+	a.mu.Lock()
+	old := a.client
+	if a.receipts == nil || a.receipts.path != targetPath {
+		if opened == nil {
+			a.mu.Unlock()
+			opened, err = openWriteStore(dir)
+			if err != nil {
+				a.install(newClient("", ""), hub, nil)
+				return err
+			}
+			a.mu.Lock()
+			old = a.client
+		}
+		if a.receipts == nil || a.receipts.path != targetPath {
+			a.receipts = opened
+		}
+	}
+	a.client = next
+	a.hub = hub
+	a.lastOK, a.lastErr = time.Time{}, nil
+	a.mu.Unlock()
+	if old != nil && old.http != nil {
+		old.http.CloseIdleConnections()
+	}
+	return nil
+}
+
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	if a == nil {
 		return nil, errors.New("missing application state")
@@ -75,23 +121,23 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	if rawCfg := bytes.TrimSpace(in.InitializeParams.Config); len(rawCfg) > 0 && !bytes.Equal(rawCfg, []byte("null")) {
 		if err := validateSingleObject(rawCfg, maxConfigBytes); err != nil {
-			a.install(newClient("", ""), toHubNotifier(hub), newWriteStore(""))
+			a.install(newClient("", ""), toHubNotifier(hub), nil)
 			return nil, errors.New("invalid GoodLinks configuration JSON")
 		}
 	}
 	if err := in.Config(&cfg); err != nil {
-		a.install(newClient("", ""), toHubNotifier(hub), newWriteStore(""))
+		a.install(newClient("", ""), toHubNotifier(hub), nil)
 		return nil, err
 	}
 	token := strings.TrimSpace(in.Secrets["api_token"])
 	if token == "" {
 		// Empty configuration means disabled: drop the previous client so a
 		// removed token cannot keep serving reads or writes.
-		a.install(newClient("", ""), toHubNotifier(hub), newWriteStore(""))
+		a.install(newClient("", ""), toHubNotifier(hub), nil)
 		return nil, nil
 	}
 	if err := validToken(token); err != nil {
-		a.install(newClient("", ""), toHubNotifier(hub), newWriteStore(""))
+		a.install(newClient("", ""), toHubNotifier(hub), nil)
 		return nil, err
 	}
 	rawURL := strings.TrimSpace(cfg.InstanceURL)
@@ -100,15 +146,12 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	base, err := instanceURL(rawURL)
 	if err != nil {
-		a.install(newClient("", ""), toHubNotifier(hub), newWriteStore(""))
+		a.install(newClient("", ""), toHubNotifier(hub), nil)
 		return nil, err
 	}
-	store, err := openWriteStore(in.Info().DataDir)
-	if err != nil {
-		a.install(newClient("", ""), toHubNotifier(hub), newWriteStore(""))
+	if err := a.installWithStore(in.Info().DataDir, newClient(base, token), toHubNotifier(hub)); err != nil {
 		return nil, err
 	}
-	a.install(newClient(base, token), toHubNotifier(hub), store)
 	return nil, nil
 }
 
@@ -148,16 +191,17 @@ func (a *app) record(c *client, err error) {
 }
 
 func (a *app) status() map[string]any {
-	c, _, _ := a.snapshot()
+	a.mu.RLock()
+	c := a.client
+	lastOK, lastErr := a.lastOK, a.lastErr
+	a.mu.RUnlock()
+
 	var token string
 	configured := false
 	if c != nil {
 		token = c.token
 		configured = c.base != "" && token != ""
 	}
-	a.mu.RLock()
-	lastOK, lastErr := a.lastOK, a.lastErr
-	a.mu.RUnlock()
 
 	state := "ok"
 	if !configured {

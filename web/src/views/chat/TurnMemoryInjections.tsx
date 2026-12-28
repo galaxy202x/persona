@@ -26,13 +26,6 @@ function sourceSpec(source: TurnMemorySource): SourceBadgeSpec {
         labelKey: "chat-turnmemory.source_local_kb",
         badgeClass: "bg-accent-tint text-accent-ink",
       };
-    case "hindsight":
-      return {
-        key: "hindsight",
-        icon: "sparkles",
-        labelKey: "chat-turnmemory.source_hindsight",
-        badgeClass: "bg-ai-tint text-ai",
-      };
     case "project_shared":
       return {
         key: "project_shared",

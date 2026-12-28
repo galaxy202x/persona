@@ -11,7 +11,47 @@ import (
 	"github.com/gotd/td/tgerr"
 )
 
-var urlCredsRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+var (
+	authSchemeRe = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s,;"]+`)
+	authHeaderRe = regexp.MustCompile(`(?i)\b(proxy-authorization|authorization)\b(\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s,;"]+`)
+)
+
+func isURLAuthorityStop(b byte) bool {
+	switch b {
+	case '/', '?', '#', '\\', ' ', '\t', '\r', '\n', '"', '\'', ')', ']':
+		return true
+	}
+	return false
+}
+
+// redactURLUserinfo strips userinfo up to the last '@' inside each URL authority
+// so proxy passwords containing '@' cannot leak their trailing fragment.
+func redactURLUserinfo(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if i+3 <= len(s) && s[i:i+3] == "://" {
+			start := i + 3
+			j := start
+			for j < len(s) && !isURLAuthorityStop(s[j]) {
+				j++
+			}
+			authority := s[start:j]
+			if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+				b.WriteString(s[i:start])
+				b.WriteString("[redacted]@")
+				i = start + at + 1
+				continue
+			}
+			b.WriteString(s[i:j])
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
 
 func isBiDiControl(r rune) bool {
 	return r == 0x061C || r == 0x200E || r == 0x200F ||
@@ -68,7 +108,9 @@ func sanitizeMultiline(s string) string {
 func sanitizeErrorLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
 	line, _, _ = strings.Cut(line, "\r")
-	line = urlCredsRe.ReplaceAllString(line, "${1}[redacted]@")
+	line = redactURLUserinfo(line)
+	line = authHeaderRe.ReplaceAllString(line, "${1}${2}[redacted]")
+	line = authSchemeRe.ReplaceAllString(line, "${1} [redacted]")
 	var b strings.Builder
 	b.Grow(len(line))
 	for _, r := range line {

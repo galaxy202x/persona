@@ -1,5 +1,5 @@
 /**
- * Pure TypeScript Push Intercepts (/ln-mode) & Owner Approval Settings helpers aligned with
+ * Pure TypeScript Push Intercepts (/push/grading) & Owner Approval Settings helpers aligned with
  * `apple/Shared/PushIntercepts.swift`,
  * `apple/Persona/Views/Assistant/Tasks/PushInterceptsView.swift`,
  * `apple/Persona/Views/Assistant/OwnerApprovalSettings.swift`,
@@ -84,7 +84,7 @@ function strArray(rec: Record<string, Object>, key: string): string[] {
 }
 
 export function pushLnModePath(): string {
-  return '/api/v1/push/ln-mode';
+  return '/api/v1/push/grading';
 }
 
 export function pushInterceptsPath(): string {

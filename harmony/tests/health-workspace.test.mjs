@@ -182,6 +182,14 @@ function fixture(options = {}) {
       async loadView(key) { return shared.views.get(state.scope + ':' + key) || ''; },
       viewRevision(){return state.epoch||0;},
       async saveView(key, value) { shared.views.set(state.scope + ':' + key, value); },
+      captureView(key) {
+        const scope = state.scope, epoch = client.viewRevision(key);
+        const valid = () => state.scope === scope && client.viewRevision(key) === epoch;
+        return { epoch, valid, read: () => client.loadView(key), compareAndWrite: async (expected, next) => {
+          if (!valid() || (shared.views.get(scope + ':' + key) || '') !== expected) throw new Error('request_updated');
+          await client.saveView(key, next, epoch);
+        } };
+      },
       async viewFor(row) {
         const next = shared.childClients.get(row.manager);
         if (!next) throw new Error('manager_unavailable');
@@ -777,4 +785,79 @@ test('retained Health gauge callbacks follow both metrics, authoritative goals, 
   env.workspace.hide();
   assert.deepEqual(water(), ['', 0, '', '']);
   assert.deepEqual(protein(), ['', 0, '', '']);
+});
+
+test('R02 health a warm read failure followed by a failed midnight load has exactly one retry', async t => {
+  // The Hub reports Asia/Tokyo, so 14:59 UTC is the last local minute.
+  t.mock.timers.enable({apis:['Date'], now:Date.UTC(2026,8,25,14,59)});
+  const env = intakeFixture(), intake = env.workspace.intake;
+  await env.workspace.open(env.root);
+  assert.ok(intake.data);
+  env.current.readFail = failure(503,'unavailable');
+  await intake.refresh();
+  assert.deepEqual([intake.error,intake.refreshError],['','health_intake_load_failed']);
+  t.mock.timers.tick(60001);
+  intake.refreshDay();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(intake.data, undefined);
+  assert.deepEqual([intake.error,intake.refreshError],['health_intake_load_failed',''],
+    'cold retry and stale warm retry may not both be visible');
+  env.current.readFail = null;
+  await intake.refresh();
+  assert.ok(intake.data);
+  assert.deepEqual([intake.error,intake.refreshError],['','']);
+  assert.equal(env.writes.length,0);
+  const page = readFileSync(new URL('../entry/src/main/ets/components/HealthToday.ets', import.meta.url),'utf8');
+  const feedback = page.slice(page.indexOf('@Builder feedback()'),page.indexOf('  build() {',page.indexOf('@Builder feedback()')));
+  assert.equal(feedback.split(".id('health.intake.retry')").length - 1,1,'one stable retry selector for either read state');
+  assert.match(feedback,/this\.intake\.refresh\(\);?\s*}\)\.id\('health\.intake\.retry'\)/);
+  const buildBlock = page.slice(page.indexOf('  build() {', page.indexOf('@Builder feedback()')));
+  assert.match(
+    buildBlock,
+    /if\s*\(!this\.model\.demo\s*&&\s*this\.model\.connected\s*&&\s*this\.model\.features\.includes\('health_intake'\)\s*&&\s*\(this\.intake\.available\s*\|\|\s*this\.resolving\)\)\s*\{\s*this\.feedback\(\)/,
+    'offline/unsupported/unavailable placeholders must not render stale readError + disabled retry underneath'
+  );
+});
+
+test('R02 health the next day does not display yesterday’s error while its first read is still pending', async t => {
+  t.mock.timers.enable({apis:['Date'], now:Date.UTC(2026,8,25,14,59)});
+  const env = intakeFixture(), intake = env.workspace.intake;
+  await env.workspace.open(env.root);
+  env.current.readFail = failure(503,'unavailable');
+  await intake.refresh();
+  assert.equal(intake.refreshError,'health_intake_load_failed');
+  env.current.readFail = null;
+  const next = Promise.withResolvers();
+  env.current.readOverride = () => next.promise;
+  t.after(() => next.resolve(env.value()));
+  t.mock.timers.tick(60001);
+  intake.refreshDay();
+  assert.equal(intake.loading,true);
+  assert.deepEqual([intake.error,intake.refreshError],['','']);
+  next.resolve(env.value());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(intake.loading,false);
+  assert.equal(env.writes.length,0);
+});
+
+test('R02 health midnight read failure preserves acknowledged undo and never replays the intake', async t => {
+  t.mock.timers.enable({apis:['Date'], now:Date.UTC(2026,8,25,14,59)});
+  const env = intakeFixture(), intake = env.workspace.intake;
+  await env.workspace.open(env.root);
+  await intake.record('water',20);
+  const undo = intake.actionId;
+  assert.ok(undo);
+  env.current.readFail = failure(503,'unavailable');
+  t.mock.timers.tick(60001);
+  intake.refreshDay();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([intake.error,intake.refreshError],['health_intake_load_failed','']);
+  assert.equal(intake.actionId, undo);
+  await intake.act(undo);
+  assert.equal(env.writes.length,1,'the write action requires a current baseline');
+  env.current.readFail = null;
+  await intake.refresh();
+  assert.equal(intake.actionId, undo);
+  await intake.act(undo);
+  assert.deepEqual(env.writes.map(w => w.method),['POST','DELETE']);
 });

@@ -97,28 +97,31 @@ func TestHerdrTruncatedSnapshotKeepsNodeLayout(t *testing.T) {
 	n, f, _ := herdrNode(t)
 	largeHerdrSnapshot(t, f)
 	h := n.hosts.Get(host.Herdr)
-	want, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.engEpoch, 0, false, "")
+	want, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.hostBook.Epoch(), 0, false, "")
 	if err != nil || !full {
 		t.Fatalf("whole snapshot: full=%v, err=%v", full, err)
 	}
-	wantLayout := n.layouts[host.Herdr]
 	f.limitReplies(8192)
 	f.reset()
-	got, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.engEpoch, 0, false, "")
+	got, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.hostBook.Epoch(), 0, false, "")
 	if err != nil || !full {
 		t.Fatalf("cut snapshot: full=%v, err=%v", full, err)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal("reconstructed agents differ from the whole snapshot")
 	}
-	gotLayout := n.layouts[host.Herdr]
-	gotLayout.at = wantLayout.at
-	if !reflect.DeepEqual(gotLayout, wantLayout) {
-		t.Fatal("reconstructed spaces, slots, panes or pane indexes differ from the whole snapshot")
+	gotLayout, _ := n.hostBook.LayoutOf(host.Herdr)
+	if gotLayout.PaneCount() != 3 {
+		t.Fatalf("incomplete layout panes: %+v", gotLayout)
 	}
-	if len(gotLayout.panes) != 3 || gotLayout.spaces["w1"].Label != "project" || gotLayout.slots["w1:t1"].Label != "review" ||
-		!reflect.DeepEqual(gotLayout.paneIndex, map[string]int{"w1:p1": 0, "w1:p2": 1, "w1:p3": 2}) {
-		t.Fatalf("incomplete layout: %+v", gotLayout)
+	if sp, ok := gotLayout.Space("w1"); !ok || sp.Label != "project" {
+		t.Fatalf("incomplete layout spaces: %+v", gotLayout)
+	}
+	if sl, ok := gotLayout.Slot("w1:t1"); !ok || sl.Label != "review" {
+		t.Fatalf("incomplete layout slots: %+v", gotLayout)
+	}
+	if pi, ok := gotLayout.PaneIndex("w1:p1"); !ok || pi != 0 {
+		t.Fatalf("incomplete pane index: %+v", gotLayout)
 	}
 	if len(f.trace("agent.list")) != 0 || len(f.trace("pane.layout")) != 1 {
 		t.Fatalf("fallback should read one layout per tab and avoid agent.list: %v", f.trace())
@@ -140,11 +143,11 @@ func TestHerdrTruncatedSnapshotFallsBackToAgentsWhenSmallCallFails(t *testing.T)
 				n, f, _ := herdrNode(t)
 				largeHerdrSnapshot(t, f)
 				h := n.hosts.Get(host.Herdr)
-				want, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.engEpoch, 0, false, "")
+				want, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.hostBook.Epoch(), 0, false, "")
 				if err != nil || !full {
 					t.Fatalf("whole snapshot: full=%v, err=%v", full, err)
 				}
-				previous := n.layouts[host.Herdr]
+				previous, _ := n.hostBook.LayoutOf(host.Herdr)
 				f.limitReplies(8192)
 				var fail any = herdrFail{Code: "internal", Message: "list unavailable"}
 				if truncated {
@@ -159,11 +162,11 @@ func TestHerdrTruncatedSnapshotFallsBackToAgentsWhenSmallCallFails(t *testing.T)
 					return fail
 				})
 				f.reset()
-				got, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.engEpoch, 0, false, "")
+				got, _, full, err := n.lookAtSnapshotWithRaw(context.Background(), h, n.hostBook.Epoch(), 0, false, "")
 				if err != nil || full || !reflect.DeepEqual(got, want) {
 					t.Fatalf("agent fallback: full=%v, err=%v, agents match=%v", full, err, reflect.DeepEqual(got, want))
 				}
-				if !reflect.DeepEqual(n.layouts[host.Herdr], previous) {
+				if current, _ := n.hostBook.LayoutOf(host.Herdr); !reflect.DeepEqual(current, previous) {
 					t.Fatal("failed reconstruction replaced the last complete layout")
 				}
 				wantCalls := 1

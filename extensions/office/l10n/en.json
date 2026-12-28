@@ -1,4 +1,4 @@
 {
   "name": "Office Files",
-  "description": "Create Word, PowerPoint and Excel files from Markdown, JSON and CSV. Check Word comments and revisions, write or inspect PowerPoint speaker notes and compare Excel workbooks locally. Works with Assistant and Agents without Office, Python or Node."
+  "description": "Create Word, PowerPoint and Excel files from Markdown, JSON and CSV. Compare Word drafts, check comments and revisions, write or inspect PowerPoint speaker notes and compare Excel workbooks locally. Works with Assistant and Agents without Office, Python or Node."
 }

@@ -919,7 +919,7 @@ func performRecoverySideEffect(ctx context.Context, host RecoverHost, todoID str
 		}
 		return nil
 	case assistantwire.RolePipelineRecoveryActionNudgeReceipt:
-		if facts.receiptUnknown && !factsBlockAuto(facts) {
+		if facts.receiptUnknown && !factsBlockReminder(facts) {
 			return ErrTaskFactsUnavailable
 		}
 		if !manualNudgeAllowed(p, facts) {
@@ -934,7 +934,7 @@ func performRecoverySideEffect(ctx context.Context, host RecoverHost, todoID str
 			if taskFactsClosed(facts) || host.Supervisor(ctx, todoID) != op.Supervisor {
 				return errRecoveryStale // handOverNotStarted looks who has it now
 			}
-			if factsBlockAuto(facts) {
+			if factsBlockReminder(facts) {
 				return ErrConflict // something of the owner's came up before the message went out
 			}
 		}

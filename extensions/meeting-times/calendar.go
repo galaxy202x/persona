@@ -23,7 +23,7 @@ func writeLine(out *strings.Builder, text string) {
 }
 
 type calendarEvent struct {
-	id         string
+	id, title  string
 	start, end time.Time
 }
 
@@ -43,10 +43,14 @@ func calendarEvents(events []calendarEvent, title string, now time.Time) string 
 		writeLine(&out, line)
 	}
 	for _, event := range events {
+		summary := title
+		if event.title != "" {
+			summary = event.title
+		}
 		for _, line := range []string{
 			"BEGIN:VEVENT", "UID:" + event.id + "@persona.invalid",
 			"DTSTAMP:" + stamp(now), "DTSTART:" + stamp(event.start), "DTEND:" + stamp(event.end),
-			"CLASS:PRIVATE", "SUMMARY:" + escape.Replace(title), "END:VEVENT",
+			"CLASS:PRIVATE", "SUMMARY:" + escape.Replace(summary), "END:VEVENT",
 		} {
 			writeLine(&out, line)
 		}

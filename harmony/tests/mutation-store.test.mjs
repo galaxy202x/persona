@@ -4,13 +4,14 @@ import {registerHooks, stripTypeScriptTypes} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
+import {commitSchedule} from './support/schedule-task-wire.mjs';
 
 globalThis.__personaMutationTestUUID = randomUUID;
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier==='@kit.ArkData' || specifier==='@kit.AbilityKit') return {url:'persona-test:'+specifier,shortCircuit:true};
     if (specifier.endsWith('/core/StorageOwnership') || specifier === '../core/ChatDiagnostics' || specifier === '../core/OutboundSenders' || specifier === '../core/DriverDescriptor' || specifier === '../core/SurfaceStream' || specifier === '../core/DecisionEvidenceState' || specifier === '../core/FeedCacheSync' || specifier === '../core/ViewExpr' || specifier === '../core/FeedTailProtocol' || specifier === '../core/ExecutionPermission') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-    if (specifier.endsWith('/core/ScheduleTemplates') || specifier.endsWith('/core/ScheduleTags') || specifier.endsWith('/core/ScheduledRunOutcomes')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+    if (specifier.endsWith('/core/ScheduleTemplates') || specifier.endsWith('/core/ScheduleEdit') || specifier.endsWith('/core/ScheduleTags') || specifier.endsWith('/core/ScheduledRunOutcomes')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier.endsWith('/core/PhoneSettingsPermissions') || specifier.endsWith('/core/IdleCloseSettings')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier.endsWith('/core/ModelSpeed') || specifier.endsWith('/core/QueuedModelChange')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
     if (specifier.endsWith('/core/IntegrationsV2') || specifier.endsWith('/core/ClientLocale') || specifier.endsWith('/core/ModelSwitchAll')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
@@ -600,10 +601,11 @@ test('schedule drafts stay with their starting owner while same-owner refreshes 
 
 test('schedule task mutations reject stale owner rows even when IDs collide',async()=>{
  for(const action of ['enabled','run','delete']){
-  let writes=0;const task={id:'shared-task-id',title:'Task',prompt:'prompt',repeat:'daily',time:'09:00',weekdays:[1,2,3,4,5]};
-  const model=managementClient(async(path,method='GET')=>{
-   if(path==='/api/v1/assistant/tasks')return {tasks:[task]};
+  let writes=0;const tasks=[{id:'shared-task-id',title:'Task',prompt:'prompt',repeat:'daily',time:'09:00',enabled:true,weekdays:[1,2,3,4,5]}];
+  const model=managementClient(async(path,method='GET',body)=>{
+   if(path==='/api/v1/assistant/tasks')return {tasks:structuredClone(tasks)};
    if(path==='/api/v1/assistant/runs')return {runs:[]};
+   if(method==='PUT'){writes++;assert.deepEqual(body,{enabled:false});return commitSchedule(tasks,path,method,body);}
    if(method!=='GET'){writes++;return path.endsWith('/run')?{machine_id:'machine',session_id:'session'}:{ };}
    return {};
   }),page=new ManagementModel();
@@ -616,11 +618,11 @@ test('schedule task mutations reject stale owner rows even when IDs collide',asy
 });
 
 test('same-owner refreshed schedule rows remain editable while pre-refresh row identities expire',async()=>{
- let writes=0;const task={id:'task-1',title:'Task',prompt:'original',repeat:'daily',time:'09:00',weekdays:[1,2,3,4,5]};
- const model=managementClient(async(path,method='GET')=>{
-  if(path==='/api/v1/assistant/tasks')return {tasks:[task]};
+ let writes=0;const tasks=[{id:'task-1',title:'Task',prompt:'original',enabled:true,repeat:'daily',time:'09:00',weekdays:[1,2,3,4,5]}];
+ const model=managementClient(async(path,method='GET',body)=>{
+  if(path==='/api/v1/assistant/tasks')return {tasks:structuredClone(tasks)};
   if(path==='/api/v1/assistant/runs')return {runs:[]};
-  if(method!=='GET'){writes++;return {};}
+  if(method!=='GET'){writes++;return commitSchedule(tasks,path,method,body);}
   return {};
  }),page=new ManagementModel();
  await page.load('schedules',model);const beforeRefresh=page.rows[0];
@@ -630,6 +632,7 @@ test('same-owner refreshed schedule rows remain editable while pre-refresh row i
  assert.equal(await page.setScheduleEnabled(model,beforeRefresh,false),false);assert.equal(writes,0);
  assert.equal(await page.setScheduleEnabled(model,refreshed,false),true);assert.equal(writes,1);
  assert.equal(await page.saveSchedule(model),true);assert.equal(writes,2);
+ assert.deepEqual([tasks[0].enabled,tasks[0].prompt],[false,'edited safely']);
 });
 
 test('edited schedule identity and connection generation must remain current',async()=>{
@@ -989,11 +992,11 @@ test('new recurring schedules default to push=asked, switch with repeat until to
   assert.equal(new ScheduleDraft({id: 'legacy-daily', repeat: 'daily'}).push, '');
   assert.equal(new ScheduleDraft({id: 'legacy-cron', repeat: 'cron'}).push, '');
 
-  const writes = [];
+  const writes = [], tasks = [];
   const model = managementClient(async (path, method = 'GET', body = {}) => {
-    if (path === '/api/v1/assistant/tasks' && method === 'GET') return {tasks: []};
+    if (path === '/api/v1/assistant/tasks' && method === 'GET') return {tasks: structuredClone(tasks)};
     if (path === '/api/v1/assistant/runs' && method === 'GET') return {runs: []};
-    if (method !== 'GET') { writes.push({path, method, body}); return {}; }
+    if (method !== 'GET') { writes.push({path, method, body}); return commitSchedule(tasks, path, method, body, 'new-' + writes.length); }
     return {};
   });
   model.features = ['task_push'];
@@ -1070,10 +1073,11 @@ test('editing and toggling existing schedules preserve push unless explicitly ch
   const writes = [];
   const legacy = {id: 'task-legacy', title: 'Legacy', prompt: 'Daily brief', repeat: 'daily', time: '09:00', weekdays: [1, 2, 3, 4, 5], enabled: true, session_id: 'chat-1'};
   const asked = {id: 'task-asked', title: 'Patrol', prompt: 'Watch queue', repeat: 'interval', every_minutes: 30, enabled: true, push: 'asked'};
+  const tasks = structuredClone([legacy, asked]);
   const model = managementClient(async (path, method = 'GET', body = {}) => {
-    if (path === '/api/v1/assistant/tasks' && method === 'GET') return {tasks: [legacy, asked]};
+    if (path === '/api/v1/assistant/tasks' && method === 'GET') return {tasks: structuredClone(tasks)};
     if (path === '/api/v1/assistant/runs' && method === 'GET') return {runs: []};
-    if (method !== 'GET') { writes.push({path, method, body}); return {}; }
+    if (method !== 'GET') { writes.push({path, method, body}); return commitSchedule(tasks, path, method, body); }
     return {};
   });
   model.features = ['task_push'];
@@ -1122,7 +1126,10 @@ test('editing and toggling existing schedules preserve push unless explicitly ch
   assert.equal(writes.at(-1).body.push, '');
 
   // Hub without task_push hides push for new/legacy tasks, keeps it visible for an existing asked task even after toggling to ''.
+  assert.deepEqual(tasks.map(task => task.push || ''), ['asked', '']);
+  tasks.splice(0, tasks.length, legacy, asked);
   model.features = [];
+  await page.load('schedules', model);
   page.beginSchedule();
   assert.equal(page.schedulePushVisible(model), false);
   page.beginSchedule(page.rows[0]);
@@ -1223,4 +1230,388 @@ test('W2: old no-query widget journal blocks new ?manager=<scope> /tasks PATCH',
   // (Physical scoping means this is a defensive check of canonical key semantics.)
   const other = await store.begin('/api/v1/tasks/t1?manager=other', 'PATCH', '{}', 'w-other');
   assert.ok(other.id);
+});
+
+test('closing the originating storage handle settles through another active handle sharing the journal session', async () => {
+  const owner = {};
+  const backing = new Map();
+  const session = {};
+  function makeHandle() {
+    const h = {
+      open: true,
+      storageOwner: () => owner,
+      storageSession: (requireOpen = false) => (requireOpen && !h.open ? undefined : session),
+      async get(k) { if (!h.open) throw new Error('handle_closed'); return backing.get(k) || ''; },
+      async put(k, v) { if (!h.open) throw new Error('handle_closed'); backing.set(k, v); },
+      async remove(k) { if (!h.open) throw new Error('handle_closed'); backing.delete(k); }
+    };
+    return h;
+  }
+  const handleA = makeHandle();
+  const handleB = makeHandle();
+  const storeA = MutationStore.shared(handleA, JSON.stringify(['hub-shared', 'work']));
+  const storeB = MutationStore.shared(handleB, JSON.stringify(['hub-shared', 'work']));
+  const record = await storeA.begin('/api/v1/agents/sessions/s1/messages', 'POST', '{}', 'op-shared');
+
+  // Close originating handle A while handle B keeps the shared session open.
+  handleA.open = false;
+
+  const terminalSeen = [];
+  const changedCalls = [];
+  storeB.observeChanged(() => { changedCalls.push('changed'); });
+  storeB.observeTerminal(record, () => { throw new Error('listener boom'); });
+  storeB.observeTerminal(record, (row) => { terminalSeen.push(row.state); });
+
+  await storeA.finish(record, 'done');
+  assert.equal(record.state, 'done');
+  assert.equal(storeB.blocked().length, 0);
+  assert.deepEqual(terminalSeen, ['done'], 'a throwing listener must not block sibling terminal observers');
+  assert.ok(changedCalls.length >= 1, 'journal state observers must fire across shared handles');
+
+  // Verify durable persistence went through handle B.
+  const restored = new MutationStore(handleB, JSON.stringify(['hub-shared', 'work']));
+  await restored.load();
+  assert.equal(restored.record('op-shared').state, 'done');
+});
+
+// Edited messages keep their client_msg_id across an explicit retry. Exercise
+// HubRepository.call through the durable journal, including a fresh store handle.
+async function rejectedEdit() {
+  const config = {hubId: 'edit-hub', managerId: 'personal'};
+  const index = 'mutations:' + JSON.stringify([config.hubId, config.managerId]);
+  const data = new Map(), requests = [];
+  const open = () => {
+    const local = new MemoryStore();
+    local.data = data;
+    return new HubRepository(config, local, undefined, config.managerId, {
+      async request(path, method, payload, op) {
+        requests.push({path, method, body: JSON.parse(payload), op});
+        if (requests.length === 1) throw new HttpFailure(400, 'request_failed');
+        return '{"state":"done"}';
+      }
+    });
+  };
+  const repo = open(), messages = '/api/v1/sessions/desk/chat/messages';
+  const send = (target, id = 'edit') => target.call(messages, 'POST',
+    {text: 'replacement', client_msg_id: id}, id, () => true, true);
+  await assert.rejects(send(repo), e => e.status === 400);
+  assert.equal(repo.mutations.record('edit').state, 'failed');
+  return {repo, open, send, data, index, messages, requests};
+}
+
+test('B06: an explicit edit retry replaces the failed receipt after restart', async () => {
+  const f = await rejectedEdit();
+  const reopened = f.open();
+  await f.send(reopened);
+  assert.deepEqual(f.requests.map(r => [r.op, r.body.client_msg_id]), [['edit', 'edit'], ['edit', 'edit']]);
+  assert.equal(reopened.mutations.record('edit').state, 'done');
+  assert.deepEqual(JSON.parse(f.data.get(f.index)).ids, ['edit']);
+  assert.equal(JSON.parse(f.data.get(f.index + ':edit')).payload, '');
+  await assert.rejects(f.send(reopened));
+  assert.equal(f.requests.length, 2, 'a confirmed message must never dispatch again');
+});
+
+test('B06: pruning 100 terminal receipts cannot orphan an edit retry and block the next launch', async () => {
+  const f = await rejectedEdit();
+  await f.send(f.repo);
+  for (let i = 0; i < 99; i++) await f.send(f.repo, 'message-' + i);
+  const reopened = f.open();
+  await reopened.mutations.load();
+  assert.equal(reopened.mutations.record('edit').state, 'done');
+  await f.send(reopened, 'after-restart');
+  assert.equal(f.data.has(f.index + ':edit'), false, 'the oldest unique receipt can now expire');
+  const final = f.open();
+  await final.mutations.load();
+  assert.equal(final.mutations.record('after-restart').state, 'done');
+  assert.equal(JSON.parse(f.data.get(f.index)).ids.length, 100);
+});
+
+test('B06: a retry checks the original owner, target and verb before touching the failed receipt', async () => {
+  const f = await rejectedEdit();
+  const previous = f.repo.mutations.record('edit');
+  for (const [path, method, manager] of [
+    [f.messages, 'POST', 'work'],
+    ['/api/v1/sessions/desk/other/messages', 'POST', ''],
+    [f.messages, 'DELETE', '']
+  ]) {
+    await assert.rejects(f.repo.call(path, method, {}, 'edit', undefined, false,
+      undefined, false, undefined, {'X-Persona-Manager': manager}));
+    assert.equal(f.repo.mutations.record('edit'), previous);
+    assert.equal(JSON.parse(f.data.get(f.index + ':edit')).state, 'failed');
+  }
+  assert.equal(f.requests.length, 1);
+  await f.send(f.repo);
+  assert.equal(f.requests.length, 2);
+});
+
+test('B06: late settlement of a failed attempt cannot overwrite the retried message', async () => {
+  const f = await rejectedEdit();
+  const previous = f.repo.mutations.record('edit');
+  await f.send(f.repo);
+  await f.repo.mutations.finish(previous, 'unknown');
+  const reopened = f.open();
+  await reopened.mutations.load();
+  assert.equal(reopened.mutations.record('edit').state, 'done');
+  assert.deepEqual(reopened.mutations.blocked(), []);
+});
+
+test('B06: restore keeps each existing operation at its latest index position and preserves blockers', async () => {
+  const f = await rejectedEdit();
+  await f.send(f.repo);
+  await f.send(f.repo, 'another');
+  const pending = await f.repo.mutations.begin('/other', 'POST', '{}', 'pending');
+  await f.repo.mutations.finish(pending, 'pending');
+  await f.repo.mutations.begin('/interrupted', 'POST', '{}', 'interrupted');
+  f.data.set(f.index, JSON.stringify({ids: ['edit', 'pending', 'another', 'edit', 'pending', 'interrupted', 'interrupted']}));
+  const reopened = f.open();
+  await reopened.mutations.load();
+  assert.deepEqual(JSON.parse(f.data.get(f.index)).ids, ['another', 'edit', 'pending', 'interrupted']);
+  assert.deepEqual(reopened.mutations.blocked().map(r => [r.id, r.state]), [['pending', 'pending'], ['interrupted', 'unknown']]);
+  for (const id of ['edit', 'pending', 'interrupted']) {
+    await assert.rejects(f.send(reopened, id));
+  }
+  assert.equal(f.requests.length, 3, 'neither a receipt nor an uncertain write may be replayed');
+});
+
+test('B06: retries preserve canonical task aliases and ignore superseded settlement handles', async () => {
+  const local = new MemoryStore(), scope = JSON.stringify(['hub', 'work']);
+  const journal = new MutationStore(local, scope);
+  const previous = await journal.begin('/api/v1/todos/task?manager=work', 'PATCH', '{}', 'toggle');
+  await journal.finish(previous, 'failed');
+  const retry = await journal.begin('/api/v1/tasks/task', 'PATCH', '{}', 'toggle', 'work');
+  await journal.finish(previous, 'done');
+  assert.equal(journal.record('toggle'), retry);
+  const restored = new MutationStore(local, scope);
+  await restored.load();
+  assert.equal(restored.record('toggle').state, 'unknown', 'the interrupted second attempt still needs a receipt');
+  await assert.rejects(restored.begin('/unrelated', 'POST', '{}', 'toggle'));
+});
+
+test('B06: a repeated operation ID cannot dispatch done, reviewed or uncertain writes on any path', async () => {
+  const f = await rejectedEdit();
+  const journal = f.repo.mutations;
+  for (const state of ['done', 'checked', 'pending', 'unknown']) {
+    const path = '/actions/' + state;
+    const record = await journal.begin(path, 'POST', '{}', state);
+    await journal.finish(record, state === 'checked' ? 'unknown' : state);
+    if (state === 'checked') await journal.acknowledge(state);
+    for (const target of [path, '/another-action']) {
+      await assert.rejects(f.repo.call(target, 'POST', {}, state));
+      assert.equal(journal.record(state).state, state);
+    }
+  }
+  assert.equal(f.requests.length, 1);
+});
+
+test('B06: migration retains a newer receipt over an embedded legacy copy and fails closed on missing rows', async () => {
+  const f = await rejectedEdit();
+  await f.send(f.repo);
+  const legacy = {id: 'edit', path: f.messages, method: 'POST', state: 'unknown', requiresReceipt: true};
+  f.data.set(f.index, JSON.stringify({ids: ['edit'], records: [legacy]}));
+  const reopened = f.open();
+  await reopened.mutations.load();
+  assert.equal(reopened.mutations.record('edit').state, 'done');
+  assert.deepEqual(reopened.mutations.blocked(), []);
+  assert.deepEqual(JSON.parse(f.data.get(f.index)).ids, ['edit']);
+  f.data.delete(f.index + ':edit');
+  await assert.rejects(f.open().mutations.load(), /storage_unavailable/);
+  assert.deepEqual(JSON.parse(f.data.get(f.index)).ids, ['edit']);
+});
+
+async function openMutationPeers(t, request = async () => '{"state":"done"}') {
+  const {LocalStore} = await import('../entry/src/main/ets/platform/LocalStore.ets');
+  const db = new DatabaseSync(':memory:');
+  globalThis.worktreeTestRdb = {
+    version: 1,
+    async querySql(sql, args = []) {
+      const rows = db.prepare(sql).all(...args);
+      let i = -1;
+      return {goToNextRow() { return ++i < rows.length; }, goToFirstRow() { i = 0; return rows.length > 0; },
+        getString(col) { return Object.values(rows[i])[col]; }, close() {}};
+    },
+    async executeSql(sql, args = []) { db.prepare(sql).run(...args); },
+    async insert(_table, row) { db.prepare('INSERT OR REPLACE INTO client_state(key,value) VALUES (?,?)').run(row.key, row.value); },
+    async beginTransaction() { db.exec('BEGIN IMMEDIATE'); }, async commit() { db.exec('COMMIT'); },
+    async rollBack() { db.exec('ROLLBACK'); }, async close() {}
+  };
+  const config = {hubId: 'test-hub', managerId: 'personal'};
+  const scope = JSON.stringify([config.hubId, config.managerId]);
+  const name = 'mutation-' + randomUUID() + '.db';
+  const locals = [new LocalStore(name), new LocalStore(name)];
+  t.after(async () => {
+    for (const local of locals) await local.close();
+    db.close();
+    delete globalThis.worktreeTestRdb;
+  });
+  // A repository may be constructed before its database is opened.
+  const repos = locals.map(local => new HubRepository(config, local, undefined, config.managerId, {request}));
+  await Promise.all(locals.map(local => local.open({})));
+  return {repos, locals, scope, key: 'mutations:' + scope, config};
+}
+
+test('B06: owner handles starting together keep both operation IDs and both live receipts on disk', async t => {
+  const f = await openMutationPeers(t);
+  const [a, b] = f.repos;
+  await Promise.all([a.mutations.load(), b.mutations.load()]);
+  const [first, second] = await Promise.all([
+    a.mutations.begin('/first', 'POST', '{}', 'a'),
+    b.mutations.begin('/second', 'POST', '{}', 'b')
+  ]);
+  await Promise.all([a.mutations.finish(first, 'pending'), b.mutations.finish(second, 'unknown')]);
+  const ids = JSON.parse(await f.locals[0].get(f.key)).ids;
+  assert.deepEqual(ids.sort(), ['a', 'b']);
+  assert.equal(b.mutations.record('a'), first);
+  assert.equal(a.mutations.record('b'), second);
+  const cold = new MutationStore(f.locals[1], f.scope);
+  await cold.load();
+  assert.deepEqual(cold.blocked().map(r => [r.id, r.state]).sort(), [['a', 'pending'], ['b', 'unknown']]);
+});
+
+test('B06: owner handles cannot dispatch a second POST while the first holds the receipt', async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const writes = [];
+  const f = await openMutationPeers(t, async (path, method, body, op) => {
+    writes.push([method, path, op]);
+    if (writes.length === 1) {
+      started.resolve();
+      await release.promise;
+    }
+    return '{"state":"done"}';
+  });
+  const [a, b] = f.repos;
+  await Promise.all([a.mutations.load(), b.mutations.load()]);
+  const path = '/api/v1/sessions/desk/chat/messages';
+  const first = a.call(path, 'POST', {text: 'edited'}, 'edit');
+  await started.promise;
+  try {
+    for (const id of ['edit', 'new-id']) {
+      await assert.rejects(b.call(path, 'POST', {text: 'edited'}, id), e => e.code === 'pending_action');
+    }
+  } finally {
+    release.resolve();
+    await first;
+  }
+  await assert.rejects(b.call(path, 'POST', {text: 'edited'}, 'edit'), e => e.code === 'pending_action');
+  assert.deepEqual(writes, [['POST', path, 'edit']]);
+  assert.equal(b.mutations.record('edit').state, 'done');
+});
+
+test('B06: owner forget on one handle retires the other before the same hub is paired again', async t => {
+  const f = await openMutationPeers(t);
+  const [a, b] = f.repos, [local, peer] = f.locals;
+  const old = await b.mutations.begin('/messages', 'POST', '{}', 'old');
+  const purging = local.purgeHub(f.config.hubId);
+  MutationStore.forgetHub(local, f.config.hubId);
+  await purging;
+  peer.allowHub(f.config.hubId);
+  const fresh = MutationStore.shared(peer, f.scope);
+  await fresh.begin('/new', 'POST', '{}', 'new');
+  await assert.rejects(b.mutations.finish(old, 'done'), e => e.code === 'scope_retired');
+  assert.equal(a.mutations.scopeRetired, true);
+  assert.equal(b.mutations.scopeRetired, true);
+  assert.deepEqual(JSON.parse(await peer.get(f.key)).ids, ['new']);
+  assert.equal(await peer.get(f.key + ':old'), '');
+});
+
+for (const closed of [0, 1]) {
+  test('B06: owner keeps the surviving handle writable after closing handle ' + closed + ' and cold-loads after final close', async t => {
+    const f = await openMutationPeers(t);
+    const other = 1 - closed, journal = f.repos[other].mutations;
+    await Promise.all(f.repos.map(repo => repo.mutations.load()));
+    await f.repos[closed].mutations.begin('/before', 'POST', '{}', 'before');
+    await f.locals[closed].close();
+    await journal.begin('/after', 'POST', '{}', 'after');
+    assert.deepEqual(JSON.parse(await f.locals[other].get(f.key)).ids, ['before', 'after']);
+    await f.locals[other].close();
+    await f.locals[other].open({});
+    const cold = MutationStore.shared(f.locals[other], f.scope);
+    await cold.load();
+    assert.deepEqual(cold.blocked().map(r => [r.id, r.state]), [['before', 'unknown'], ['after', 'unknown']]);
+    await assert.rejects(journal.begin('/stale', 'POST', '{}', 'stale'), e => e.code === 'scope_retired');
+  });
+}
+
+test('ownsReceipt matches exact manager-encoded query and rejects retired or mismatched targets', () => {
+  const local = new MemoryStore();
+  const scoped = MutationStore.shared(local, JSON.stringify(['hub-r', "team alpha!*'()"]));
+  const bare = MutationStore.shared(local, JSON.stringify(['hub-r', '']));
+  const good = { id: 'op-1', target: { path: '/api/v1/mail/reply', query: 'manager=team+alpha%21%2A%27%28%29' } };
+  assert.equal(scoped.ownsReceipt('OP-1', '/api/v1/mail/reply', good), true);
+  assert.equal(scoped.ownsReceipt('OP-1', '/api/v1/mail/reply', { id: 'op-1', target: { path: '/api/v1/mail/reply', query: "manager=team+alpha!*'()" } }), false);
+  assert.equal(scoped.ownsReceipt('', '/api/v1/mail/reply', good), false);
+  assert.equal(scoped.ownsReceipt('OP-1', '/api/v1/mail/other', good), false);
+  assert.equal(scoped.ownsReceipt('OP-1', '/api/v1/mail/reply', { id: 'op-1', target: { path: '/api/v1/mail/reply', query: 'manager=other' } }), false);
+  assert.equal(bare.ownsReceipt('op-2', '/api/v1/mail/reply', { id: 'op-2', target: { path: '/api/v1/mail/reply', query: '' } }), true);
+  MutationStore.forgetHub(local, 'hub-r');
+  assert.equal(scoped.ownsReceipt('OP-1', '/api/v1/mail/reply', good), false);
+});
+
+test('observeTerminal notifies once across peer handles and stays bound to one attempt across retries', async t => {
+  const f = await openMutationPeers(t);
+  const [a, b] = f.repos;
+  await Promise.all([a.mutations.load(), b.mutations.load()]);
+  const first = await a.mutations.begin('/api/v1/mail/reply', 'POST', '{}', 'reply-1');
+  const seenFirst = [], seenCancelled = [];
+  b.mutations.observeTerminal(first, row => seenFirst.push(row.state));
+  const stop = b.mutations.observeTerminal(first, row => seenCancelled.push(row.state));
+  stop();
+  await a.mutations.finish(first, 'failed');
+  assert.deepEqual(seenFirst, ['failed']);
+  assert.deepEqual(seenCancelled, []);
+
+  // Re-subscribing after terminal fires immediately; retrying the same ID does not re-notify old attempt.
+  const immediate = [];
+  b.mutations.observeTerminal(first, row => immediate.push(row.state));
+  assert.deepEqual(immediate, ['failed']);
+
+  const second = await a.mutations.begin('/api/v1/mail/reply', 'POST', '{}', 'reply-1');
+  const seenSecond = [];
+  b.mutations.observeTerminal(second, () => { throw new Error('observer boom'); });
+  b.mutations.observeTerminal(second, row => seenSecond.push(row.state));
+  // Observing superseded attempt is a no-op.
+  const stale = [];
+  b.mutations.observeTerminal(first, row => stale.push(row.state));
+  assert.deepEqual(stale, []);
+
+  await a.mutations.finish(second, 'unknown');
+  assert.deepEqual(seenSecond, []);
+  await b.mutations.acknowledge('reply-1');
+  assert.deepEqual(seenSecond, ['checked']);
+  assert.deepEqual(seenFirst, ['failed']);
+});
+
+test('P2 acknowledgeRemovedRename notifies and releases terminal observers across peer handles', async t => {
+  const f = await openMutationPeers(t);
+  const [a, b] = f.repos;
+  await Promise.all([a.mutations.load(), b.mutations.load()]);
+
+  const renamePath = '/api/v1/machines/m1/worktree/rename';
+  const record = await a.mutations.begin(renamePath, 'POST', '{}', 'rename-1');
+  await a.mutations.finish(record, 'unknown');
+  assert.equal(record.state, 'unknown');
+
+  const viewScope = f.scope;
+  const targetArr = [viewScope, 'm1', 'repo', 'wt', 'branch', 'old', 'sub', 'rename'];
+  const targetStr = JSON.stringify(targetArr);
+  const prefix = 'view:' + viewScope + ':worktree-request:';
+  const oldFormKey = prefix + targetStr;
+  const currentFormKey = prefix + JSON.stringify([viewScope, 'm1', 'repo', 'wt', 'branch', 'new', 'sub', 'rename']);
+  const snapshot = JSON.stringify({ id: record.id, action: 'rename', path: record.path, target: targetStr });
+  await f.locals[0].put(oldFormKey, snapshot);
+
+  const seen = [];
+  b.mutations.observeTerminal(record, () => { throw new Error('observer boom'); });
+  b.mutations.observeTerminal(record, row => seen.push(row.state));
+
+  // Rejected acknowledgeRemovedRename (admit=false) must NOT notify or drop observers.
+  assert.equal(await a.mutations.acknowledgeRemovedRename(record, viewScope, oldFormKey, snapshot, currentFormKey, () => false), false);
+  assert.equal(record.state, 'unknown');
+  assert.deepEqual(seen, []);
+  assert.equal(a.mutations.journal.terminalObservers.has(record), true);
+
+  // Successful acknowledgeRemovedRename transitions to checked, notifies all observers, and releases them.
+  assert.equal(await a.mutations.acknowledgeRemovedRename(record, viewScope, oldFormKey, snapshot, currentFormKey, () => true), true);
+  assert.equal(record.state, 'checked');
+  assert.deepEqual(seen, ['checked']);
+  assert.equal(a.mutations.journal.terminalObservers.has(record), false);
 });

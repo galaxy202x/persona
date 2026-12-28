@@ -582,14 +582,21 @@ async function loadVideoMetadata(video: ExtendedVideoElement, signal?: AbortSign
 }
 
 async function resumeAudioContext(ctx: AudioContext, signal?: AbortSignal): Promise<boolean> {
+  checkAborted(signal);
   if (ctx.state === "running") return true;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
+    const resumePromise = ctx.resume();
+    resumePromise.catch(() => {});
     await Promise.race([
-      ctx.resume(),
+      resumePromise,
       new Promise<void>((_, reject) => {
         timer = setTimeout(() => reject(new Error("audio_resume_timeout")), 2000);
-        signal?.addEventListener("abort", () => reject(makeAbortError()), { once: true });
+        if (signal) {
+          onAbort = () => reject(makeAbortError());
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
       }),
     ]);
   } catch (e) {
@@ -597,7 +604,9 @@ async function resumeAudioContext(ctx: AudioContext, signal?: AbortSignal): Prom
     return false;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
+  checkAborted(signal);
   return (ctx.state as AudioContextState) === "running";
 }
 
@@ -637,6 +646,9 @@ async function runCompressionPass(opts: {
   let rvfcId: number | null = null;
   let drawTimer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
+  let mediaCleaned = false;
+  let acceptingChunks = true;
+  let cleanPlayback: (() => void) | null = null;
   let sink: ChunkSink | null = null;
   let writeChain = Promise.resolve();
   let sinkError: unknown = null;
@@ -648,7 +660,11 @@ async function runCompressionPass(opts: {
   };
 
   const cleanupMedia = async () => {
+    if (mediaCleaned) return;
+    mediaCleaned = true;
     stopped = true;
+    cleanPlayback?.();
+    cleanPlayback = null;
     if (rvfcId !== null && typeof video.cancelVideoFrameCallback === "function") {
       try { video.cancelVideoFrameCallback(rvfcId); } catch { /* ignore */ }
       rvfcId = null;
@@ -731,6 +747,7 @@ async function runCompressionPass(opts: {
 
     const actualMime = recorder.mimeType || opts.format.mimeType;
     sink = await createChunkSink(opts.outputName, actualMime, opts.maxBytes);
+    checkAborted(opts.signal);
 
     let lastProgressAt = 0;
     let lastProgress = -1;
@@ -771,31 +788,42 @@ async function runCompressionPass(opts: {
     // Avoid unhandled rejection if playback aborts before recorder.onerror settles.
     recorderDone.catch(() => {});
 
+    let playbackEnded = false;
+    let recorderStoppedEarly = false;
+
     recorder.ondataavailable = (event: BlobEvent) => {
-      if (!event.data || event.data.size === 0 || sinkError) return;
+      if (!event.data || event.data.size === 0 || sinkError || !acceptingChunks) return;
       const chunk = event.data;
       writeChain = writeChain.then(async () => {
-        if (sinkError || !sink) return;
+        if (sinkError || !acceptingChunks || !sink) return;
         try {
           await sink.write(chunk);
         } catch (err) {
           sinkError = err;
+          acceptingChunks = false;
           try {
             if (recorder && recorder.state !== "inactive") recorder.stop();
-          } catch { /* ignore */ }
+          } catch {
+            failRecording(err);
+          }
           try { video.pause(); } catch { /* ignore */ }
         }
       });
     };
-    recorder.onstop = () => finishRecording();
+    recorder.onstop = () => {
+      if (!playbackEnded && !sinkError) {
+        recorderStoppedEarly = true;
+      }
+      finishRecording();
+    };
     recorder.onerror = (event: Event) => {
       const err = (event as { error?: unknown }).error;
       failRecording(err ?? new VideoCompressError("failed"));
     };
 
-    let onAbortPlay: (() => void) | null = null;
     const playbackDone = new Promise<void>((resolve, reject) => {
       const onEnded = () => {
+        playbackEnded = true;
         clean();
         resolve();
       };
@@ -803,7 +831,7 @@ async function runCompressionPass(opts: {
         clean();
         reject(new VideoCompressError("unsupported_format"));
       };
-      onAbortPlay = () => {
+      const onAbortPlay = () => {
         clean();
         reject(makeAbortError());
       };
@@ -811,13 +839,21 @@ async function runCompressionPass(opts: {
         video.removeEventListener("ended", onEnded);
         video.removeEventListener("error", onError);
         video.removeEventListener("timeupdate", reportProgress);
-        if (onAbortPlay) opts.signal?.removeEventListener("abort", onAbortPlay);
+        opts.signal?.removeEventListener("abort", onAbortPlay);
+        if (cleanPlayback === clean) cleanPlayback = null;
       };
+      cleanPlayback = clean;
+      if (opts.signal?.aborted) {
+        onAbortPlay();
+        return;
+      }
       video.addEventListener("ended", onEnded, { once: true });
       video.addEventListener("error", onError, { once: true });
       video.addEventListener("timeupdate", reportProgress);
       opts.signal?.addEventListener("abort", onAbortPlay, { once: true });
     });
+    // Avoid unhandled rejection if the pass exits via recorderDone, sinkError, or video.play() failure.
+    playbackDone.catch(() => {});
 
     recorder.start(RECORDER_TIMESLICE_MS);
     scheduleVideoFrame();
@@ -834,16 +870,28 @@ async function runCompressionPass(opts: {
       throw new VideoCompressError("unsupported_format");
     }
 
-    await Promise.race([
-      playbackDone,
-      recorderDone.then(async () => {
+    const recorderExit = recorderDone.then(
+      async () => {
         await writeChain;
         if (sinkError) throw sinkError;
-      }),
-    ]);
+        if (recorderStoppedEarly || !playbackEnded) throw new VideoCompressError("failed");
+      },
+      async (err) => {
+        await writeChain;
+        throw sinkError ?? err;
+      },
+    );
+    recorderExit.catch(() => {});
+
+    await Promise.race([playbackDone, recorderExit]);
 
     checkAborted(opts.signal);
     if (sinkError) throw sinkError;
+    if (recorderStoppedEarly || !playbackEnded) {
+      await writeChain;
+      if (sinkError) throw sinkError;
+      throw new VideoCompressError("failed");
+    }
 
     // Draw the final frame before stopping the recorder.
     drawCurrentFrame();
@@ -855,9 +903,15 @@ async function runCompressionPass(opts: {
     if (recorder.state !== "inactive") {
       recorder.stop();
     }
-    await recorderDone;
+    try {
+      await recorderDone;
+    } catch (recErr) {
+      await writeChain;
+      throw sinkError ?? recErr;
+    }
     await writeChain;
     if (sinkError) throw sinkError;
+    if (recorderStoppedEarly) throw new VideoCompressError("failed");
     checkAborted(opts.signal);
 
     // Guard against silent audio loss: if the container declared an audio track and Chromium decoded zero audio bytes,
@@ -866,7 +920,7 @@ async function runCompressionPass(opts: {
       throw new VideoCompressError("audio_unsupported");
     }
     // Guard against truncated playback (for example, corrupt stream ending far short of its declared duration).
-    if (opts.duration >= 1 && endedAt > 0 && endedAt < opts.duration * 0.75) {
+    if (opts.duration >= 1 && (!Number.isFinite(endedAt) || endedAt < opts.duration * 0.75)) {
       throw new VideoCompressError("unsupported_format");
     }
 
@@ -883,10 +937,14 @@ async function runCompressionPass(opts: {
     }
     return { ok: true, file: finished.file, cleanup: finished.cleanup };
   } catch (err) {
+    acceptingChunks = false;
+    await cleanupMedia();
+    await writeChain.catch(() => {});
     if (err instanceof VideoCompressError && err.code === "too_large" && sink) {
       const overshotBytes = Math.max(opts.maxBytes + 1, sink.bytesWritten());
       await sink.abort();
       sink = null;
+      checkAborted(opts.signal);
       return { ok: false, overshotBytes };
     }
     if (sink) {

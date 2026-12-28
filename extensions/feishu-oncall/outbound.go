@@ -12,6 +12,16 @@ import (
 var messageIDPattern = regexp.MustCompile("^om_[A-Za-z0-9_-]{1,128}$")
 var errDestination = errors.New("message destination unverified: check chat, topic and message IDs")
 
+// transientDestinationError wraps a transient Feishu/CLI lookup failure during
+// verifyDestination while still matching errDestination via errors.Is so
+// fail-closed callers reject unverified sends and outbox delivery can retry.
+type transientDestinationError struct {
+	cause error
+}
+
+func (e *transientDestinationError) Error() string   { return errDestination.Error() }
+func (e *transientDestinationError) Unwrap() []error { return []error{errDestination, e.cause} }
+
 // A message-only Feishu endpoint does not receive chat_id. Resolve the ID
 // independently, including for stored destinations recovered after restart.
 func (b *feishuBot) verifyDestination(ctx context.Context, chat, thread string, ids ...string) error {
@@ -29,7 +39,10 @@ func (b *feishuBot) verifyDestination(ctx context.Context, chat, thread string, 
 		seen[id] = true
 		data, err := b.larkAPI(ctx, "GET", "/open-apis/im/v1/messages/"+id, nil, nil)
 		if err != nil {
-			return errDestination
+			if errors.Is(err, errLarkRejected) {
+				return errDestination
+			}
+			return &transientDestinationError{cause: err}
 		}
 		items, _ := data["items"].([]any)
 		if len(items) != 1 {

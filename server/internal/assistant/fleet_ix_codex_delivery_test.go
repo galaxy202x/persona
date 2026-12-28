@@ -25,12 +25,13 @@ func codexSkipBoot(t *testing.T) func(*codexqtest.Node) codexqtest.SkipFleet {
 	st := newFleetMem()
 	return func(node *codexqtest.Node) codexqtest.SkipFleet {
 		ft, _ := bubbleCardFleet(t)
-		fleet := codexqtest.NewSkipFleet(ft.s.fleetHandler(http.NotFoundHandler()), ft.event, ft.s.pendingIx, ft.s.pendingInteractions, st, codexqtest.NewManager(ft.sessions, ft.s.noteAgentArchive, ft.s.NodeDetached, ft.s.pendingDisplayInteractions, ft.toldOf, ft.s.expireLoop))
-		ft.s.setStore(func() Store { return codexSkipStore{&fleetOver{fleetMem: st, finishOccurrence: fleet.Finish}} })
+		fleet := codexqtest.NewSkipFleet(ft.s.fleetHandler(http.NotFoundHandler()), ft.event, ft.s.pendingIx, ft.s.pendingInteractions, st, codexqtest.NewManager(ft.sessions, ft.s.noteAgentArchive, ft.s.NodeDetached, ft.s.pendingDisplayInteractions, ft.toldOf, ft.s.expireLoop, func(ctx context.Context) { ft.s.running.Store(&ctx) }))
+		over := &fleetOver{fleetMem: st, finishOccurrence: fleet.Finish, insertInteraction: fleet.Save(st.InsertInteraction)}
+		ft.s.setStore(func() Store { return codexSkipStore{over} })
 		ft.d.mu.Lock()
 		ft.d.machines["mac"].call = node.Call
 		ft.d.mu.Unlock()
-		ft.s.restoreStoredInteractions(t.Context(), &restoreMem{st})
+		fleet.Restore(node, func() { ft.s.restoreStoredInteractions(t.Context(), &restoreMem{st}) })
 		return fleet
 	}
 }
@@ -47,7 +48,6 @@ func (n *cardNode) sent() []map[string]any {
 func (m codexSkipStore) SaveCodexQuestionIntent(_ context.Context, ix proto.Interaction, intent *db.CodexQuestionIntent) error {
 	return codexqtest.SaveIntent(&m.fmu, m.recs, m.status, ix, intent)
 }
-
 func TestTerminalCodexAnswerQueue(t *testing.T) {
 	for _, finish := range []string{"confirmed", "session ended", "unconfirmed", "interrupt"} {
 		t.Run(finish, func(t *testing.T) {

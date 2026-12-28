@@ -128,6 +128,14 @@ export class ShellRoutes {
   private previousPrimary: number = 0;
   activeScope: string = '';
   private restoring: number = 0;
+  savePathDebounceMs: number = 350;
+  private savePathTimer: number = -1;
+  private pendingSaveOwner: ClientModel | undefined = undefined;
+  private pendingSaveScope: string = '';
+  private pendingSaveGeneration: number = -1;
+  private lastSavedScope: string = '';
+  private lastSavedPayload: string = '';
+  private readonly pendingFlushCallback: () => void = (): void => { this.flushSavedPath(); };
   @Trace pendingInboxHandoff: string = '';
   @Trace meetingServices:NativeMeetingServices=nativeMeetingServices;
   @Trace activityRow: ResourceRow | undefined = undefined;
@@ -151,7 +159,7 @@ export class ShellRoutes {
   mainDestination(name: string, param: Object): boolean {
     if (name !== 'conversation') return false;
     const row = this.routeRow(param);
-    return name === 'conversation' && Wire.bool(row.data(), 'navigation_root') && row.id === this.model.mainId && (!row.group || row.group === this.model.profile.id) &&
+    return name === 'conversation' && Wire.bool(row.readData(), 'navigation_root') && row.id === this.model.mainId && (!row.group || row.group === this.model.profile.id) &&
       (!row.manager || row.manager === this.model.profile.manager) && (!this.model.mainMachineId || row.machine === this.model.mainMachineId);
   }
   projectPlace(): boolean {
@@ -206,7 +214,7 @@ export class ShellRoutes {
     return this.pendingSearchHit && this.pendingSearchTarget === this.hitIdentity(this.routeRow(param)) ? this.pendingSearchHit : '';
   }
   decisionToolFor(param: Object): string | undefined {
-    const data = this.routeRow(param).data();
+    const data = this.routeRow(param).readData();
     return typeof data['navigation_decision_tool'] === 'string' ? Wire.text(data,'navigation_decision_tool') : undefined;
   }
   openPickedChat(row:ResourceRow,hit:string = ''): void {
@@ -246,7 +254,7 @@ export class ShellRoutes {
     const top = this.stack.size()-1;
     const parent = this.phoneToolParent, name = parent ? 'tools' : 'session';
     if (this.stack.getAllPathName()[top] !== name || this.stack.getParamByIndex(top) !== this.phoneParam) return;
-    const old = this.routeRow(parent || this.phoneParam), target = this.routeTarget(tab.row,Wire.bool(old.data(),'navigation_root'));
+    const old = this.routeRow(parent || this.phoneParam), target = this.routeTarget(tab.row,Wire.bool(old.readData(),'navigation_root'));
     target.group = this.detailModel.profile.id; target.manager = this.detailModel.profile.manager;
     if (this.model.section === 4) this.projectCatalog.browser.selectedSession = target.key();
     this.pendingSearchTarget = ''; this.pendingSearchHit = ''; this.chatReady = false; this.detailRoute = '';
@@ -298,10 +306,10 @@ export class ShellRoutes {
   ensureAgentWorkspace(): void {
     if (!this.agentWorkspace.isBoundTo(this.model)) this.agentWorkspace.open(this.model, this.peer() === 1).catch((): void => {});
   }
-  ensureMainDestination(): void {
+  ensureMainDestination(force: boolean = false): void {
     if (!this.model.ready || !this.model.connected || this.model.section !== 0 || this.navigationRestoredScope !== this.model.scope() || this.showSheet || this.spacesShown || this.stack.size() || this.defaultMainPending || this.creatingConversations.has(JSON.stringify([this.model.scope(), this.model.connectionGeneration()]))) return;
     const attempt = JSON.stringify([this.model.scope(), this.model.connectionGeneration(), this.model.mainId, this.model.mainMachineId]);
-    if (attempt === this.defaultMainAttempt) return;
+    if (!force && attempt === this.defaultMainAttempt) return;
     this.defaultMainAttempt = attempt; this.resolveMainDestination();
   }
   private async resolveMainDestination(): Promise<void> {
@@ -399,6 +407,7 @@ export class ShellRoutes {
   }
   async restoreScope(): Promise<void> {
     const scope = this.model.scope(); if (scope === this.activeScope) return;
+    if (typeof this.flushSavedPath === 'function') this.flushSavedPath();
     this.activeScope = scope; this.stack = this.paths.get(scope + ':' + this.model.section) || new NavPathStack(); this.navigationRestoredScope = ''; this.rowVisibility.clear(); const epoch = ++this.restoring, intent = this.navigationIntent; this.syncPhonePath();
     let view: Record<string, Object>;
     try { view = Wire.parse(await this.model.loadView('navigation')); }
@@ -424,7 +433,7 @@ export class ShellRoutes {
     if (this.model.pendingXiaoYiRoute && this.model.ready) { this.host.consumeXiaoYiRoute(); return; }
     if (this.model.ready && typeof this.model.hasPendingShareHandoff === 'function' && this.model.hasPendingShareHandoff()) { this.host.consumeShareHandoff(); return; }
     if (this.model.pendingContinuation && this.model.ready) { this.host.consumeContinuation(); return; }
-    if (intent !== this.navigationIntent) this.savePath();
+    if (intent !== this.navigationIntent) this.savePath(true);
     if (this.model.section === 2 && !this.model.inboxPageVisible() || this.model.section === 5 && !this.model.todosPageVisible() || this.model.section === 6 && !this.model.knowledgePageVisible()) {
       this.openSpace('persona');
       return;
@@ -468,7 +477,7 @@ export class ShellRoutes {
   consumeNotification(): void {
     if (!this.model.notificationTarget) return;
     const row = this.routeRow(this.model.notificationTarget); this.model.notificationTarget = '';
-    if (!Wire.bool(row.data(), 'archived') && !this.model.sessions.concat(this.model.conversations).some((item: ResourceRow): boolean => item.key() === row.key())) return;
+    if (!Wire.bool(row.readData(), 'archived') && !this.model.sessions.concat(this.model.conversations).some((item: ResourceRow): boolean => item.key() === row.key())) return;
     this.spacesShown = false; this.phoneSettingsShown = false; this.chatSearchShown = false;
     this.changeSection(row.kind === 'conversation' ? 0 : 1); this.openRow(row, false);
   }
@@ -478,26 +487,127 @@ export class ShellRoutes {
     this.model.pairingLink = '';
     this.host.openSheet('connect', 'manual', link);
   }
-  savePath(): void {
+  private buildNavigationPayload(scope: string): string {
+    const tabs: Record<string, Object>[] = [];
+    for (let index = 0; index < sectionSpaces.length; index++) {
+      const stack = this.paths.get(scope + ':' + index);
+      const routes: Record<string, Object>[] = [];
+      stack?.getAllPathName().forEach((name: string, position: number): number =>
+        routes.push(Wire.payload(['name', 'param'], [name, stack.getParamByIndex(position) as string || ''])));
+      tabs.push(Wire.payload(['index', 'routes'], [index, routes]));
+    }
+    return JSON.stringify(Wire.payload(['section', 'tabs'], [this.model.section, tabs]));
+  }
+
+  private commitNavigationPayload(owner: ClientModel, scope: string, generation: number): void {
+    if (this.model !== owner || this.navigationRestoredScope !== scope || owner.scope() !== scope) return;
+    if (typeof owner.owns === 'function' && !owner.owns(generation, scope)) return;
+    const payload = this.buildNavigationPayload(scope);
+    if (scope === this.lastSavedScope && payload === this.lastSavedPayload) return;
+    this.lastSavedScope = scope;
+    this.lastSavedPayload = payload;
+    owner.saveView('navigation', payload).catch((): void => {
+      if (this.lastSavedScope === scope && this.lastSavedPayload === payload) {
+        this.lastSavedPayload = '';
+      }
+      if (this.model === owner && owner.scope() === scope) owner.error = 'failed';
+    });
+  }
+
+  flushSavedPath(): void {
+    if (typeof NavigationContext.unregisterPendingFlush === 'function') {
+      NavigationContext.unregisterPendingFlush(this.pendingFlushCallback);
+    }
+    if (this.savePathTimer !== -1) {
+      clearTimeout(this.savePathTimer);
+      this.savePathTimer = -1;
+    }
+    const owner = this.pendingSaveOwner;
+    const scope = this.pendingSaveScope;
+    const generation = this.pendingSaveGeneration;
+    this.pendingSaveOwner = undefined;
+    this.pendingSaveScope = '';
+    this.pendingSaveGeneration = -1;
+    if (!owner || !scope) return;
+    this.commitNavigationPayload(owner, scope, generation);
+  }
+
+  disposeSavedPathTimer(): void {
+    if (typeof NavigationContext.unregisterPendingFlush === 'function') {
+      NavigationContext.unregisterPendingFlush(this.pendingFlushCallback);
+    }
+    if (this.savePathTimer !== -1) {
+      clearTimeout(this.savePathTimer);
+      this.savePathTimer = -1;
+    }
+    this.pendingSaveOwner = undefined;
+    this.pendingSaveScope = '';
+    this.pendingSaveGeneration = -1;
+  }
+
+  savePath(immediate: boolean = false): void {
     if (this.activeScope !== this.model.scope()) this.restoreScope();
     this.syncPhonePath(); this.navigationIntent++;
     const child = this.projectCatalog.createdSelection;
     if (child && !this.phonePath.some((name: string, i: number): boolean => name === 'project_tree' && this.stack.getParamByIndex(i) === child.key)) {
       this.projectCatalog.createdSelection = undefined;
     }
-    const key = this.model.scope() + ':' + this.model.section;
-    if (this.navigationRestoredScope === this.model.scope() || this.stack.size() || this.paths.has(key)) this.paths.set(key, this.stack);
-    const tabs: Record<string, Object>[] = [];
-    for (let index = 0; index < sectionSpaces.length; index++) { const stack = this.paths.get(this.model.scope() + ':' + index);
-      const routes: Record<string, Object>[] = [];
-      stack?.getAllPathName().forEach((name: string, position: number): number => routes.push(Wire.payload(['name', 'param'], [name, stack.getParamByIndex(position) as string || ''])));
-      tabs.push(Wire.payload(['index', 'routes'], [index, routes]));
+    const owner = this.model;
+    const scope = owner.scope();
+    const key = scope + ':' + owner.section;
+    if (this.navigationRestoredScope === scope || this.stack.size() || this.paths.has(key)) this.paths.set(key, this.stack);
+    if (this.navigationRestoredScope !== scope) return;
+    const generation = typeof owner.connectionGeneration === 'function' ? owner.connectionGeneration() : 0;
+    const debounceMs = typeof this.savePathDebounceMs === 'number' ? this.savePathDebounceMs : 0;
+    if (immediate || debounceMs <= 0 || typeof this.commitNavigationPayload !== 'function') {
+      if (typeof NavigationContext.unregisterPendingFlush === 'function') {
+        NavigationContext.unregisterPendingFlush(this.pendingFlushCallback);
+      }
+      if (this.savePathTimer !== undefined && this.savePathTimer !== -1) {
+        clearTimeout(this.savePathTimer);
+        this.savePathTimer = -1;
+      }
+      this.pendingSaveOwner = undefined;
+      this.pendingSaveScope = '';
+      this.pendingSaveGeneration = -1;
+      if (typeof this.commitNavigationPayload === 'function') {
+        this.commitNavigationPayload(owner, scope, generation);
+      } else {
+        const tabs: Record<string, Object>[] = [];
+        for (let index = 0; index < sectionSpaces.length; index++) {
+          const stack = this.paths.get(scope + ':' + index);
+          const routes: Record<string, Object>[] = [];
+          stack?.getAllPathName().forEach((name: string, position: number): number =>
+            routes.push(Wire.payload(['name', 'param'], [name, stack.getParamByIndex(position) as string || ''])));
+          tabs.push(Wire.payload(['index', 'routes'], [index, routes]));
+        }
+        owner.saveView('navigation', JSON.stringify(Wire.payload(['section', 'tabs'], [owner.section, tabs]))).catch((): void => { owner.error = 'failed'; });
+      }
+      return;
     }
-    if (this.navigationRestoredScope !== this.model.scope()) return;
-    this.model.saveView('navigation', JSON.stringify(Wire.payload(['section', 'tabs'], [this.model.section, tabs]))).catch((): void => { this.model.error = 'failed'; });
+    this.pendingSaveOwner = owner;
+    this.pendingSaveScope = scope;
+    this.pendingSaveGeneration = generation;
+    if (typeof NavigationContext.registerPendingFlush === 'function') {
+      NavigationContext.registerPendingFlush(this.pendingFlushCallback);
+    }
+    if (this.savePathTimer !== -1) {
+      clearTimeout(this.savePathTimer);
+    }
+    this.savePathTimer = setTimeout((): void => {
+      this.savePathTimer = -1;
+      this.flushSavedPath();
+    }, debounceMs) as number;
   }
   changeSection(index: number): void {
-    this.pendingInboxHandoff = ''; this.savePath(); this.routeRevision++; this.activeChild = ''; this.shownName = ''; this.chatReady = false; this.detailRoute = ''; this.detailModel.hideConversation(); this.model.releaseTerminal(); this.model.section = index; this.stack = this.paths.get(this.model.scope() + ':' + index) || new NavPathStack();
+    if (typeof NavigationContext.notifyTransitionActivity === 'function') NavigationContext.notifyTransitionActivity(1500);
+    this.pendingInboxHandoff = '';
+    if (this.activeScope !== this.model.scope()) this.restoreScope();
+    const leavingKey = this.model.scope() + ':' + this.model.section;
+    if (this.navigationRestoredScope === this.model.scope() || this.stack.size() || this.paths.has(leavingKey)) {
+      this.paths.set(leavingKey, this.stack);
+    }
+    this.routeRevision++; this.activeChild = ''; this.shownName = ''; this.chatReady = false; this.detailRoute = ''; this.detailModel.hideConversation(); this.model.releaseTerminal(); this.model.section = index; this.stack = this.paths.get(this.model.scope() + ':' + index) || new NavPathStack();
     if (index === 1 && this.wide() && !this.stack.size() && this.model.sessions.length) this.openRow(this.model.sessions[0]);
     if (index === 2) this.model.listResources('inbox'); this.savePath();
   }
@@ -507,6 +617,7 @@ export class ShellRoutes {
     return copy;
   }
   openRow(row: ResourceRow, root: boolean = true): void {
+    if (typeof NavigationContext.notifyTransitionActivity === 'function') NavigationContext.notifyTransitionActivity(1500);
     const resolved = row.kind === 'session' && typeof this.model.resolveEngineSwitchHome === 'function'
       ? this.model.resolveEngineSwitchHome(row)
       : row;
@@ -800,7 +911,7 @@ export class ShellRoutes {
     this.openExtension(this.model, entry.extensionId, entry.uiId, entry.title, '', {}, entry.extensionId, entry.uiId);
   }
   applicationAllowed(param: Object): boolean {
-    const row = this.routeRow(param), data = row.data(), root = Wire.text(data, 'navigation_extension');
+    const row = this.routeRow(param), data = row.readData(), root = Wire.text(data, 'navigation_extension');
     return !root || this.applications.allows(row.group, row.manager, root, Wire.text(data, 'navigation_ui'));
   }
   openExtension(owner: ClientModel, extensionId: string, uiId: string, title: string, state: string = '', context: Record<string, Object> = Wire.payload([], []), navigationExtension: string = '', navigationUI: string = ''): void {
@@ -999,7 +1110,7 @@ export class ShellRoutes {
       if (['todo', 'knowledge', 'inbox'].includes(name)) return name;
       if (name === 'settings_root') return 'settings';
       if (name === 'settings') return this.settingsKind(param) === 'machines' ? 'resources' : 'settings';
-      if (name === 'applications' || name === 'extension' && !!Wire.text(this.routeRow(param).data(), 'navigation_extension')) return 'applications';
+      if (name === 'applications' || name === 'extension' && !!Wire.text(this.routeRow(param).readData(), 'navigation_extension')) return 'applications';
       if (['conversation', 'session', 'assistant', 'tools', 'history'].includes(name)) return 'chat';
     }
     return '';
@@ -1152,7 +1263,7 @@ export class ShellRoutes {
     if (this.detailModel.isAutoRenamingRow(target)) {
       return tr('agent_renaming');
     }
-    return sessionDisplayTitle(target.title, target.data(), this.detailModel.useHerdrTabName) || tr(row.kind === 'conversation' ? 'main_chat' : 'agents');
+    return sessionDisplayTitle(target.title, target.readData(), this.detailModel.useHerdrTabName) || tr(row.kind === 'conversation' ? 'main_chat' : 'agents');
   }
   async restoreTarget(name: string, param: Object): Promise<void> {
     const descriptor = NavigationContext.from(name, param as string);
@@ -1209,7 +1320,7 @@ export class ShellRoutes {
     return page === 'devices' || page === 'machines' ? Tokens.inset : 0;
   }
   destinationBackHidden(name: string, param: Object): boolean {
-    if (this.mainDestination(name, param) || name === 'session' && Wire.bool(this.routeRow(param).data(), 'navigation_root') && this.wide() && this.model.section === 1) return true;
+    if (this.mainDestination(name, param) || name === 'session' && Wire.bool(this.routeRow(param).readData(), 'navigation_root') && this.wide() && this.model.section === 1) return true;
     return this.wide() && this.stack.size() === 1 && this.stack.getAllPathName()[0] === name && this.stack.getParamByIndex(0) === param;
   }
   destinationTitleText(name: string, param: Object): string {
@@ -1229,7 +1340,7 @@ export class ShellRoutes {
     if (name === 'project') return this.projectCatalog.projects.find((row: PersonaProject): boolean => row.key === param)?.title || tr('projects');
     if (name === 'project_tree') return this.projectCatalog.tree(param as string)?.title || tr('project_worktree');
     if (name === 'settings_root') return tr('settings');
-    if (name === 'assistant') return tr(Wire.text(this.routeRow(param).data(), 'assistant_item_kind') === 'plan' ? 'assistant_feed_plan' : 'assistant_feed_receipt');
+    if (name === 'assistant') return tr(Wire.text(this.routeRow(param).readData(), 'assistant_item_kind') === 'plan' ? 'assistant_feed_plan' : 'assistant_feed_receipt');
     return name === 'session' || name === 'conversation' ? this.chatTitle(param) : name === 'resources' ? tr(param === 'todo' ? 'todos' : param === 'inbox' ? 'inbox' : param === 'health' ? 'health_home_title' : 'knowledge') : name === 'applications' ? tr('applications') : name === 'extension' ? this.extensionTitle : name === 'todo' ? this.todoTitle || this.routeRow(param).title || this.routeRow(param).id : name === 'settings' ? this.settingsTitle(param) : name === 'tools' ? tr('workspace') : name === 'history' ? tr('interaction_history') : this.routeRow(param).title || this.routeRow(param).id;
   }
 }

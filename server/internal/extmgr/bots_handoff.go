@@ -426,6 +426,84 @@ func (s FeishuBotSettings) handoffLimits(chatID string, now time.Time) string {
 	return ""
 }
 
+type handoffClaimResult struct {
+	botOff   bool
+	refusal  string
+	replayed *BotAISource
+	conflict bool
+	limitWhy string
+	src      BotAISource
+	delivery assistantwire.FeishuHandoffDelivery
+	launcher string
+	now      time.Time
+}
+
+// claimHandoffSource re-checks bot state, handoff policy, ref idempotency/conflict, and rate limits atomically under
+// h.bots.mu before recording src. A failed save leaves the settings as they were.
+func (h *Manager) claimHandoffSource(in botHandoffRequest, caller, refSum, id string) (handoffClaimResult, error) {
+	b := &h.bots
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loaded {
+		h.loadBotsLocked(context.Background())
+	}
+	if b.api == nil || !b.set.Enabled || b.set.Owner == nil {
+		return handoffClaimResult{botOff: true}, nil
+	}
+	delivery, refusal := b.set.handoffDelivery(in.ChatID)
+	if refusal != "" {
+		return handoffClaimResult{refusal: refusal}, nil
+	}
+	now := b.clock().UTC()
+	if in.Ref != "" {
+		if existing := b.set.handoffByRef(refSum, now); existing != nil {
+			cp := *existing
+			return handoffClaimResult{replayed: &cp}, nil
+		}
+		if b.set.handoffRefOther(caller, in.Ref, refSum, now) {
+			return handoffClaimResult{conflict: true}, nil
+		}
+	}
+	if why := b.set.handoffLimits(in.ChatID, now); why != "" {
+		return handoffClaimResult{limitWhy: why}, nil
+	}
+	src := BotAISource{
+		ChatID:    in.ChatID,
+		MessageID: in.MessageID,
+		At:        now,
+		Kind:      botSourceProxyReply,
+		HandoffID: id,
+		Confirm:   delivery == botHandoffDeliveryConfirm,
+		InThread:  in.InThread,
+		By:        caller,
+		Ref:       in.Ref,
+		RefSum:    refSum,
+	}
+	kept := slices.DeleteFunc(slices.Clone(b.set.AISources), func(s BotAISource) bool {
+		keep := botAISourcesKeepFor
+		if s.Kind == botSourceProxyReply {
+			keep = botHandoffKeepFor
+		}
+		return now.Sub(s.At) > keep
+	})
+	kept = append(kept, src)
+	if len(kept) > botAISourcesKeep {
+		kept = kept[len(kept)-botAISourcesKeep:]
+	}
+	before := b.set.AISources
+	b.set.AISources = kept
+	if err := h.saveBotSettingsLocked(); err != nil {
+		b.set.AISources = before
+		return handoffClaimResult{}, err
+	}
+	return handoffClaimResult{
+		src:      src,
+		delivery: delivery,
+		launcher: b.set.handoffLauncher(),
+		now:      now,
+	}, nil
+}
+
 // takeHandoffSource keeps the handoff as a source the bot may answer (the caller's lock is not held). A failed save
 // leaves the settings as they were.
 func (h *Manager) takeHandoffSource(src BotAISource) error {
@@ -506,35 +584,41 @@ func (h *Manager) postHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusConflict, "bot_off", errBotOff)
 		return
 	}
-	delivery, refusal := set.handoffDelivery(in.ChatID)
-	if refusal != "" {
+	writeRefusal := func(refusal string) {
 		h.auditBot(r.Context(), botRecord{auditBotHandoffRefused, map[string]any{"chat_id": in.ChatID, "reason": map[string]string{"chat_blocked": "blocked", "handoff_off": "off"}[refusal]}})
 		status, key := http.StatusForbidden, "hub-bots.handoff_chat_blocked"
 		if refusal == "handoff_off" {
 			key = "hub-bots.handoff_off"
 		}
 		writeErrCode(w, status, refusal, i18n.Err(key))
-		return
 	}
-	caller := handoffCaller(r.Context())
-	now := h.bots.clock().UTC()
-	if in.Ref != "" {
-		sum := handoffRefSum(caller, in.Ref, in)
-		if src := set.handoffByRef(sum, now); src != nil {
-			writeJSON(w, assistantwire.FeishuHandoffResponse{Handoff: handoffAccepted(src.HandoffID, handoffDeliveryOf(src), src.At.Add(botHandoffKeepFor)), Replayed: true})
-			return
-		}
-		if set.handoffRefOther(caller, in.Ref, sum, now) {
-			handoffWriteErr(w, &botHandoffError{http.StatusConflict, "handoff_conflict", i18n.Err("hub-bots.handoff_conflict"), 0})
-			return
-		}
-	}
-	if why := set.handoffLimits(in.ChatID, now); why != "" {
+	writeRateLimit := func(why string) {
 		retry := 60
 		if why == "day" {
 			retry = 3600
 		}
 		handoffWriteErr(w, &botHandoffError{http.StatusTooManyRequests, "handoff_rate_limited", i18n.Err("hub-bots.handoff_rate_limited"), retry})
+	}
+	_, refusal := set.handoffDelivery(in.ChatID)
+	if refusal != "" {
+		writeRefusal(refusal)
+		return
+	}
+	caller := handoffCaller(r.Context())
+	now := h.bots.clock().UTC()
+	refSum := handoffRefSum(caller, in.Ref, in)
+	if in.Ref != "" {
+		if src := set.handoffByRef(refSum, now); src != nil {
+			writeJSON(w, assistantwire.FeishuHandoffResponse{Handoff: handoffAccepted(src.HandoffID, handoffDeliveryOf(src), src.At.Add(botHandoffKeepFor)), Replayed: true})
+			return
+		}
+		if set.handoffRefOther(caller, in.Ref, refSum, now) {
+			handoffWriteErr(w, &botHandoffError{http.StatusConflict, "handoff_conflict", i18n.Err("hub-bots.handoff_conflict"), 0})
+			return
+		}
+	}
+	if why := set.handoffLimits(in.ChatID, now); why != "" {
+		writeRateLimit(why)
 		return
 	}
 	if in.MessageID != "" {
@@ -545,23 +629,42 @@ func (h *Manager) postHandoff(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := "bh_" + handoffHex(8)
-	src := BotAISource{ChatID: in.ChatID, MessageID: in.MessageID, At: now, Kind: botSourceProxyReply, HandoffID: id,
-		Confirm: delivery == botHandoffDeliveryConfirm, InThread: in.InThread, By: caller, Ref: in.Ref, RefSum: handoffRefSum(caller, in.Ref, in)}
-	if err := h.takeHandoffSource(src); err != nil {
+	claim, err := h.claimHandoffSource(in, caller, refSum, id)
+	if err != nil {
 		writeErrCode(w, http.StatusServiceUnavailable, "assistant_unavailable", errBotSettingsUnread)
 		return
 	}
-	expires := now.Add(botHandoffKeepFor)
+	switch {
+	case claim.botOff:
+		writeErrCode(w, http.StatusConflict, "bot_off", errBotOff)
+		return
+	case claim.refusal != "":
+		writeRefusal(claim.refusal)
+		return
+	case claim.replayed != nil:
+		writeJSON(w, assistantwire.FeishuHandoffResponse{
+			Handoff:  handoffAccepted(claim.replayed.HandoffID, handoffDeliveryOf(claim.replayed), claim.replayed.At.Add(botHandoffKeepFor)),
+			Replayed: true,
+		})
+		return
+	case claim.conflict:
+		handoffWriteErr(w, &botHandoffError{http.StatusConflict, "handoff_conflict", i18n.Err("hub-bots.handoff_conflict"), 0})
+		return
+	case claim.limitWhy != "":
+		writeRateLimit(claim.limitWhy)
+		return
+	}
+	expires := claim.now.Add(botHandoffKeepFor)
 	payload := assistantwire.FeishuHandoff{ID: assistantwire.FeishuHandoffID(id), ChatID: assistantwire.FeishuChatID(in.ChatID), ChatName: in.ChatName, SenderName: in.SenderName,
-		Question: in.Question, Context: in.Context, Confirm: src.Confirm, Launcher: set.handoffLauncher(), By: caller, ExpiresAt: expires}
+		Question: in.Question, Context: in.Context, Confirm: claim.src.Confirm, Launcher: claim.launcher, By: caller, ExpiresAt: expires}
 	if err := h.callAssistantWaiting(assistantwire.MethodFeishuHandoff, payload, nil, time.Now().Add(inboundWait), 20*time.Second); err != nil {
 		h.dropHandoffSource(id)
 		writeErrCode(w, http.StatusServiceUnavailable, "assistant_unavailable", i18n.Err("hub-bots.handoff_assistant_away"))
 		return
 	}
 	h.audit(r.Context(), channel.Feishu, auditBotHandoffTaken, caller, map[string]any{
-		"chat_id": in.ChatID, "handoff_id": id, "delivery": delivery, "anchored": in.MessageID != ""})
-	writeJSON(w, assistantwire.FeishuHandoffResponse{Handoff: handoffAccepted(id, delivery, expires)})
+		"chat_id": in.ChatID, "handoff_id": id, "delivery": claim.delivery, "anchored": in.MessageID != ""})
+	writeJSON(w, assistantwire.FeishuHandoffResponse{Handoff: handoffAccepted(id, claim.delivery, expires)})
 }
 
 func (s FeishuBotSettings) handoffLauncher() string {
@@ -655,23 +758,28 @@ func (h *Manager) useHandoffReply(id string) bool {
 	if src == nil || src.Ended != "" || src.Replies >= src.repliesMax() {
 		return false
 	}
+	if _, refusal := b.set.handoffDelivery(src.ChatID); refusal != "" {
+		return false
+	}
 	src.Replies++
 	h.saveBotSettingsLocked()
 	return true
 }
 
 // finishHandoff marks a handoff ended and uses up its tries, so nothing more is posted for it.
-func (h *Manager) finishHandoff(id, outcome string) {
+// It reports whether this call transitioned the handoff to an ended state.
+func (h *Manager) finishHandoff(id, outcome string) bool {
 	b := &h.bots
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	src := b.set.handoffSource(id, b.clock().UTC())
 	if src == nil || src.Ended != "" {
-		return
+		return false
 	}
 	src.Ended = outcome
 	src.Replies = src.repliesMax()
 	h.saveBotSettingsLocked()
+	return true
 }
 
 // endHandoff is feishu.handoff_end: the assistant says a handoff is over without a post.
@@ -690,11 +798,14 @@ func (h *Manager) endHandoff(ctx context.Context, id, outcome string) error {
 		return errBotSourceReply
 	}
 	chat, by, ended := src.ChatID, src.By, src.Ended
-	b.mu.Unlock()
 	if ended != "" {
+		b.mu.Unlock()
 		return nil // already over: saying so again changes nothing
 	}
-	h.finishHandoff(id, outcome)
+	src.Ended = outcome
+	src.Replies = src.repliesMax()
+	h.saveBotSettingsLocked()
+	b.mu.Unlock()
 	h.audit(ctx, channel.Feishu, auditBotHandoffEnded, by, map[string]any{"chat_id": chat, "handoff_id": id, "outcome": outcome})
 	return nil
 }

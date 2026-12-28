@@ -470,6 +470,36 @@ func TestSetup(t *testing.T) {
 	}
 }
 
+// Pressing dry_run or save on the setup page after the connector removed or changed the tool must redraw the gone
+// view with a toast instead of returning an empty ActionResult, and save with nil form values must not panic.
+func TestSetupActionsMissingToolAndNilValues(t *testing.T) {
+	t.Run("missing tool redraws gone view", func(t *testing.T) {
+		for _, action := range []string{"dry_run", "save"} {
+			f := newFake()
+			st := state{P: pageSetup, C: "apps", S: "calendar", T: "removed_tool"}
+			res := handle(t, f, env(i18n.En, true), st, action, map[string]string{})
+			if res.View == nil {
+				t.Fatalf("%s on removed tool returned nil View: %+v", action, res)
+			}
+			if item(*res.View, "gone") == nil {
+				t.Fatalf("%s on removed tool did not draw gone view: %+v", action, res.View)
+			}
+			if res.Toast == "" {
+				t.Fatalf("%s on removed tool returned empty Toast", action)
+			}
+		}
+	})
+
+	t.Run("save with nil values does not panic", func(t *testing.T) {
+		f := newFake()
+		st := state{P: pageSetup, C: "apps", S: "calendar", T: "get_event", I: "$.items"}
+		res := handle(t, f, env(i18n.En, true), st, "save", nil)
+		if res.View == nil || len(f.created) != 1 || f.created[0].Recipe == nil || f.created[0].Recipe.ItemsPath != "$.items" {
+			t.Fatalf("save with nil values: res=%+v created=%+v", res, f.created)
+		}
+	})
+}
+
 // The setup form has no pickers for who and where (#6165), read state (#6176) or replies (#6198): saving it keeps the
 // recipe's sender_id, chat, chat_name, seen and reply_to while the subscription reads the same tool, and drops them
 // for another tool, whose paths they would not fit.

@@ -17,7 +17,6 @@ import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironm
 export struct UrgentCallScreen {
   @Local private urgent: UrgentCallCenter = urgentCallCenter;
   @Local private env: NativeEnvironment = nativeEnvironment;
-  @Local private typedInput: string = '';
 
   private topSafeInsetVp(): number {
     if (this.env.safeTopPx > 0) {
@@ -37,6 +36,8 @@ export struct UrgentCallScreen {
   }
 
   private phaseLabel(): string {
+    const notice = this.urgent.turnNotice();
+    if (notice) return notice;
     if (this.urgent.held) return tr('voicebar_status_on_hold');
     if (this.urgent.phase === 'ringing') return tr('urgent_call_state_ringing');
     if (this.urgent.phase === 'connecting') return tr('voicebar_status_connecting');
@@ -48,11 +49,10 @@ export struct UrgentCallScreen {
   }
 
   private submitTyped(): void {
-    const text = this.typedInput.trim();
-    if (!text) return;
+    const text = this.urgent.typedInput.trim();
+    if (!text || !this.urgent.canSubmitTurn()) return;
     Haptics.tap();
-    this.typedInput = '';
-    this.urgent.submitSpokenOrTyped(text).catch(() => {});
+    void this.urgent.submitSpokenOrTyped(text, true);
   }
 
   @Builder ringingBody() {
@@ -309,7 +309,7 @@ export struct UrgentCallScreen {
                   .layoutWeight(1)
                   .onClick(() => {
                     Haptics.impactMedium();
-                    this.urgent.confirmPending().catch(() => {});
+                    void this.urgent.confirmPending();
                   })
                   .id('urgent.call.confirm.ok')
               }
@@ -320,6 +320,7 @@ export struct UrgentCallScreen {
             .backgroundColor(Colors.selection)
             .borderRadius(Tokens.radiusCard)
             .border({ width: 1, color: Colors.link, radius: Tokens.radiusCard })
+            .enabled(this.urgent.canSubmitTurn())
             .id('urgent.call.confirm.gate')
           } else if (this.urgent.activeCard && this.urgent.activeCard.answerableHere) {
             Column({ space: Tokens.spaceS }) {
@@ -377,6 +378,7 @@ export struct UrgentCallScreen {
             .padding(Tokens.page)
             .backgroundColor(Colors.surface)
             .borderRadius(Tokens.radiusCard)
+            .enabled(this.urgent.canSubmitTurn())
             .id('urgent.call.card')
           }
 
@@ -442,7 +444,7 @@ export struct UrgentCallScreen {
         .width(Tokens.touch)
         .height(Tokens.touch)
         .padding(0)
-        .enabled(!this.urgent.muted && !this.urgent.held)
+        .enabled(this.urgent.canSubmitTurn() && !this.urgent.muted && !this.urgent.held)
         .accessibilityText(tr(this.urgent.listeningSpeech ? 'stop' : 'urgent_call_speak'))
         .onClick(() => {
           Haptics.tap();
@@ -452,7 +454,7 @@ export struct UrgentCallScreen {
         .id('urgent.call.speak')
 
         TextInput({
-          text: this.typedInput,
+          text: this.urgent.typedInput,
           placeholder: tr(this.urgent.pendingDecision ? 'urgent_call_confirm_input_placeholder' : 'urgent_call_reply_placeholder')
         })
           .layoutWeight(1)
@@ -465,7 +467,7 @@ export struct UrgentCallScreen {
           .backgroundColor(Colors.control)
           .borderRadius(Tokens.radiusCapsule)
           .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-          .onChange((val: string) => { this.typedInput = val; })
+          .onChange((val: string) => { this.urgent.updateTypedInput(val); })
           .onSubmit(() => this.submitTyped())
           .id('urgent.call.input')
 
@@ -473,7 +475,7 @@ export struct UrgentCallScreen {
           SymbolGlyph(Symbols.send).fontSize('16vp').fontColor([Colors.onAction])
         }
         .attributeModifier(ButtonStyles.iconPrimary)
-        .enabled(this.typedInput.trim().length > 0)
+        .enabled(this.urgent.canSubmitTurn() && this.urgent.typedInput.trim().length > 0)
         .accessibilityText(tr('send'))
         .onClick(() => this.submitTyped())
         .id('urgent.call.send')

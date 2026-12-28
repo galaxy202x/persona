@@ -29,7 +29,7 @@ type Archive struct {
 
 func NewArchive(raw string, list func(context.Context, ListOptions) (*ListResult, error), now time.Time) *Archive {
 	a := &Archive{original: raw, list: list, now: now, cursors: make(map[string]json.RawMessage)}
-	if raw != "" && (json.Unmarshal([]byte(raw), &a.cursors) != nil || a.cursors == nil) {
+	if raw != "" && (DecodeStrictJSON([]byte(raw), &a.cursors, false) != nil || a.cursors == nil) {
 		// No reliable checkpoint. Seed each current folder without replaying history.
 		a.cursors = make(map[string]json.RawMessage)
 		a.rebuild = true
@@ -75,7 +75,7 @@ func (a *Archive) load(key string) (mailCursor, bool) {
 	var st mailCursor
 	invalid := a.rebuild
 	for suffix, value := range st.fields() {
-		if raw, ok := a.cursors[key+suffix]; ok && (string(raw) == "null" || json.Unmarshal(raw, value) != nil) {
+		if raw, ok := a.cursors[key+suffix]; ok && DecodeStrictJSON(raw, value, false) != nil {
 			invalid = true
 		}
 	}

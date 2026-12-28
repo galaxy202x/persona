@@ -354,12 +354,14 @@ func newPlugin(form settingsForm, key string, lang string, logger *log.Logger) *
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
+	key = strings.TrimSpace(key)
 	return &Plugin{
 		form:   form,
-		key:    strings.TrimSpace(key),
+		key:    key,
 		lang:   language(lang, "en"),
 		logger: logger,
 		client: newAPIClient(),
+		board:  board{print: fingerprint(key, form)},
 	}
 }
 
@@ -460,7 +462,10 @@ func (pl *Plugin) initialize(init *ext.Init) error {
 	prevLang := pl.lang
 	pl.cfgMu.RUnlock()
 	lang := language(init.Hub.Locale, prevLang)
-	dataDir := ext.Env().Data
+	dataDir := init.Info().DataDir
+	if dataDir == "" {
+		dataDir = ext.Env().Data
+	}
 
 	pl.cfgMu.Lock()
 	old := pl.client

@@ -144,7 +144,7 @@ beforeEach(async () => {
     if (path === "/api/v1/assistant/runs") return Promise.resolve(json({ runs: [] }));
     if (path === "/api/v1/assistant/watches" && method === "GET") {
       if (watchesGetReply) return Promise.resolve(watchesGetReply());
-      if (watchesStatus !== 200) return Promise.resolve(json({ error: "watches error" }, watchesStatus));
+      if (watchesStatus !== 200) return Promise.resolve(json({ code: watchesStatus === 404 ? "not_found" : "internal", error: "watches error" }, watchesStatus));
       const counts = {
         active: watches.filter((w) => w.status === "active").length,
         paused: watches.filter((w) => w.status === "paused").length,

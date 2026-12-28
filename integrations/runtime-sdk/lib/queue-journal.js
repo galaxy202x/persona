@@ -64,11 +64,13 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
   }
 
   function save(id, inputs, receipts = sessions.get(id)?.receipts ?? []) {
-    if (unavailable.has(id) || !inputs.every(validInput)) throw new Error('Invalid queue')
+    if (unavailable.has(id) || !inputs.every(validInput) || !Array.isArray(receipts) || !receipts.every(validReceipt)) {
+      throw new Error('Invalid queue')
+    }
     const state = { inputs, receipts: receipts.slice(-MAX_RECEIPTS) }
     // Never serialize the whole RPC, environment or authorization.
-    const safe = inputs.map(({ text, images, clientMsgId, onceId, resumeKey, dispatch }) => ({
-      text, images: images.map(({ mime, data }) => ({ mime, data })), clientMsgId, onceId, resumeKey, dispatch,
+    const safe = inputs.map(({ text, images, clientMsgId, onceId, resumeKey, waitingOnly, dispatch }) => ({
+      text, images: images.map(({ mime, data }) => ({ mime, data })), clientMsgId, onceId, resumeKey, waitingOnly, dispatch,
     }))
     // Older v1 readers reject the entire queue if any receipt lacks a string clientMsgId.
     const disk = { version: 1, owner, id, inputs: safe, receipts: [] }
@@ -90,7 +92,11 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
     const receipts = sessions.get(id)?.receipts.slice() ?? []
     for (const input of before) {
       const key = receiptKey(input)
-      if (key && !kept.has(input)) receipts.push(key)
+      if (!key || kept.has(input)) continue
+      // Restored legacy entries and direct sends put back in the queue can lack a
+      // dispatch marker even when the message has already reached the runtime.
+      if (key.onceId && input.waitingOnly === true && !input.dispatch) key.dismissed = true
+      receipts.push(key)
     }
     save(id, [...held, ...after], receipts)
   }
@@ -111,8 +117,19 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
   // Change the markers of inputs already dispatched, and the receipts when given, in one write.
   function remark(id, markers, receipts) {
     const inputs = restore(id), state = sessions.get(id)
-    for (const input of inputs) if (input.dispatch && markers.has(input)) input.dispatch = markers.get(input)
-    save(id, inputs, receipts)
+    const previous = []
+    for (const input of inputs) {
+      if (input.dispatch && markers.has(input)) {
+        previous.push([input, input.dispatch])
+        input.dispatch = markers.get(input)
+      }
+    }
+    try {
+      save(id, inputs, receipts)
+    } catch (error) {
+      for (const [input, dispatch] of previous) input.dispatch = dispatch
+      throw error
+    }
     // With receipts only it stays the same state: what is being checked against it still counts.
     if (state && !markers.size) sessions.set(id, Object.assign(state, sessions.get(id)))
   }
@@ -162,7 +179,11 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
       const state = sessions.get(id)
       const match = item => (clientMsgId && item.clientMsgId === clientMsgId) || (onceId && item.onceId === onceId)
       const receipt = state?.receipts.find(match)
-      if (receipt) return receipt.echo ? 'confirmed' : 'withdrawn'
+      if (receipt) {
+        if (receipt.echo) return 'confirmed'
+        if (onceId && receipt.onceId === onceId && receipt.dismissed === true) return 'dismissed'
+        return 'withdrawn'
+      }
       const input = state?.inputs.find(match)
       if (input) return input.dispatch ? 'uncertain' : 'waiting'
     },

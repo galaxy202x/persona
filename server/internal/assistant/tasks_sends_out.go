@@ -68,6 +68,7 @@ type agentSendNote struct {
 	// s.tasks.mu.
 	until    time.Time
 	answered bool
+	exit     bool
 }
 
 // sendsOut is what is out for one agent (tasksState.sendsOut): every send of more for its accepted task that still
@@ -140,8 +141,8 @@ func (o *sendsOut) holds(id string, doneAt time.Time) bool {
 // lost with a manager restart while the node holds the text, so the send must not go: the note is taken back as a send
 // that never went out, and the caller returns the error (the note is nil then).
 func (s *Service) noteAgentSend(ctx context.Context, self, mid, sid, task, text string) (*agentSendNote, error) {
-	n := &agentSendNote{s: s, key: [2]string{mid, sid}, from: self, at: time.Now()}
-	if exitText(text) {
+	n := &agentSendNote{s: s, key: [2]string{mid, sid}, from: self, at: time.Now(), exit: exitText(text)}
+	if n.exit {
 		return n, nil
 	}
 	t, ok := s.closedTaskOf(ctx, mid, sid)
@@ -198,6 +199,9 @@ func (n *agentSendNote) sent(ctx context.Context, err error) {
 	if n.task == "" {
 		if err == nil {
 			n.s.noteTaskFollowup(ctx, n.from, n.key[0], n.key[1])
+			if !n.exit {
+				n.s.noteSupervisorDirective(ctx, n.from, n.key[0], n.key[1], time.Now())
+			}
 		}
 		return
 	}
@@ -213,6 +217,9 @@ func (n *agentSendNote) sent(ctx context.Context, err error) {
 	n.s.sendAnswered(ctx, n, how)
 	if err == nil {
 		n.s.noteTaskFollowup(ctx, n.from, n.key[0], n.key[1])
+		if !n.exit {
+			n.s.noteSupervisorDirective(ctx, n.from, n.key[0], n.key[1], time.Now())
+		}
 	}
 }
 

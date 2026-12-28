@@ -53,7 +53,21 @@ func (s *Store) historyStatePath(chatID string) string {
 // "none": the import would start over and read the whole chat again.
 func (s *Store) HistoryState(chatID string) (HistoryState, bool, error) {
 	var st HistoryState
-	ok, err := readJSON(s.historyStatePath(chatID), &st)
+	path := s.historyStatePath(chatID)
+	if stamp, regular, err := statArchiveFile(path); err == nil && regular {
+		if !stamp.exists {
+			s.meta.drop(path)
+			return st, false, nil
+		}
+		if s.meta.get(path, stamp.meta, &st) {
+			return st, true, nil
+		}
+	}
+	s.meta.misses.Add(1)
+	stamp, ok, stable, err := readJSONWithStamp(path, &st)
+	if ok && stable && err == nil {
+		s.meta.put(path, stamp.meta, &st)
+	}
 	if err != nil {
 		return HistoryState{}, false, fmt.Errorf("history state of %s: %w", chatID, err)
 	}
@@ -76,7 +90,10 @@ func (s *Store) PutHistoryState(chatID string, st HistoryState) error {
 		f := st.Filter.Clean()
 		st.Filter = &f
 	}
-	return writeJSON(s.historyStatePath(chatID), st)
+	path := s.historyStatePath(chatID)
+	err := writeJSON(path, st)
+	s.meta.drop(path)
+	return err
 }
 
 // forgetHistory removes the import states of a source's chats (ForgetSource): the files named like one of its chats
@@ -104,6 +121,7 @@ func (s *Store) forgetHistory(source string) error {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		s.meta.drop(p)
 	}
 	return nil
 }

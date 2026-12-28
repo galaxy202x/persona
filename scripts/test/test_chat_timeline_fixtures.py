@@ -26,14 +26,23 @@ clear_floor_seq maps directly to clear_floor = clear_floor_seq + 1; clear_floor 
 """
 import importlib.util
 import json
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "spec" / "fixtures" / "chat-timeline"
 SCHEMA_PATH = DIR / "schema.json"
 CASES_PATH = DIR / "cases.json"
+MANIFEST_PATH = DIR / "replay_manifest.json"
+MANIFEST_REL = "spec/fixtures/chat-timeline/replay_manifest.json"
 README_PATH = DIR / "README.md"
+REPLAY_LANES = ("web", "apple", "android", "harmony")
+CASES_REFERENCE = "chat-timeline/cases.json"
+FORMAL_MODEL_REFERENCE = "ChatTimelineU7.tla"
 
 REQUIRED_CASES = (
     "feed_before_delayed_user_echo",
@@ -1098,11 +1107,161 @@ def _case(name, events, initial=None, hub_causal=True):
     }
 
 
+def _not_repo_relative(path):
+    return path.startswith("/") or "\\" in path or ".." in Path(path).parts
+
+
+def validate_replay_manifest(manifest, root=ROOT, check_files=True):
+    """The replay manifest names the four client replay lanes and, separately, the server formal trace emitter.
+    Covered client lanes cite an existing test path whose text references chat-timeline/cases.json; pending lanes
+    cite a reason and a tracking reference. server_formal_trace cites the existing server trace test, whose text
+    references ChatTimelineU7.tla, and the existing model; it does not claim a replay of the shared client cases.
+    With check_files=False only structure, keys, statuses, non-empty fields and repository-relative paths are
+    validated, so a historical base manifest may name a test path that was renamed or moved since."""
+    errors = []
+    if not isinstance(manifest, dict):
+        return ["replay manifest must be an object"]
+    if set(manifest) != {"version", "lanes", "server_formal_trace"}:
+        errors.append(
+            f"replay manifest keys must be version, lanes and server_formal_trace, got {sorted(manifest)}"
+        )
+    if manifest.get("version") != 1:
+        errors.append(f"replay manifest version must be 1, got {manifest.get('version')!r}")
+    lanes = manifest.get("lanes")
+    if not isinstance(lanes, dict):
+        errors.append("replay manifest lanes must be an object")
+    else:
+        if set(lanes) != set(REPLAY_LANES):
+            missing = sorted(set(REPLAY_LANES) - set(lanes))
+            extra = sorted(set(lanes) - set(REPLAY_LANES))
+            if missing:
+                errors.append(f"replay manifest missing lanes: {missing}")
+            if extra:
+                errors.append(f"replay manifest unknown lanes: {extra}")
+        for lane in REPLAY_LANES:
+            entry = lanes.get(lane)
+            if not isinstance(entry, dict):
+                errors.append(f"replay manifest {lane} must be an object")
+                continue
+            status = entry.get("status")
+            if status not in ("covered", "pending"):
+                errors.append(f"replay manifest {lane} status must be covered or pending, got {status!r}")
+                continue
+            if status == "covered":
+                if set(entry) != {"status", "test"}:
+                    errors.append(
+                        f"replay manifest covered lane {lane} must have only status and test, got {sorted(entry)}"
+                    )
+                test = entry.get("test")
+                if not isinstance(test, str) or not test:
+                    errors.append(f"replay manifest covered lane {lane} needs a non-empty test path")
+                elif _not_repo_relative(test):
+                    errors.append(f"replay manifest lane {lane} test path {test!r} must be repository-relative")
+                elif check_files:
+                    path = root / test
+                    if not path.is_file():
+                        errors.append(f"replay manifest lane {lane} test {test!r} does not exist")
+                    else:
+                        try:
+                            text = path.read_text(encoding="utf-8")
+                        except (OSError, UnicodeDecodeError) as exc:
+                            errors.append(f"replay manifest lane {lane} test {test!r} cannot be read: {exc}")
+                        else:
+                            if CASES_REFERENCE not in text:
+                                errors.append(
+                                    f"replay manifest covered lane {lane} test {test!r} does not reference "
+                                    f"{CASES_REFERENCE}"
+                                )
+            else:
+                if set(entry) != {"status", "reason", "tracking"}:
+                    errors.append(
+                        f"replay manifest pending lane {lane} must have only status, reason and tracking, "
+                        f"got {sorted(entry)}"
+                    )
+                for key in ("reason", "tracking"):
+                    if not isinstance(entry.get(key), str) or not entry[key].strip():
+                        errors.append(f"replay manifest pending lane {lane} needs a non-empty {key}")
+    formal = manifest.get("server_formal_trace")
+    if not isinstance(formal, dict):
+        errors.append("replay manifest server_formal_trace must be an object")
+    else:
+        if set(formal) != {"test", "model"}:
+            errors.append(
+                f"replay manifest server_formal_trace must have only test and model, got {sorted(formal)}"
+            )
+        for key in ("test", "model"):
+            value = formal.get(key)
+            if not isinstance(value, str) or not value:
+                errors.append(f"replay manifest server_formal_trace needs a non-empty {key}")
+            elif _not_repo_relative(value):
+                errors.append(
+                    f"replay manifest server_formal_trace {key} {value!r} must be repository-relative"
+                )
+            elif check_files and not (root / value).is_file():
+                errors.append(f"replay manifest server_formal_trace {key} {value!r} does not exist")
+            elif check_files and key == "test":
+                try:
+                    text = (root / value).read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    errors.append(f"replay manifest server_formal_trace test {value!r} cannot be read: {exc}")
+                else:
+                    if FORMAL_MODEL_REFERENCE not in text:
+                        errors.append(
+                            f"replay manifest server_formal_trace test {value!r} does not reference "
+                            f"{FORMAL_MODEL_REFERENCE}"
+                        )
+    return errors
+
+
+def coverage_problems(manifest, base_manifest, root=ROOT):
+    """Replay coverage only goes up: a client lane covered at the base commit cannot become pending. The base
+    manifest is historical, so its covered test paths are checked for shape only, never for current disk presence."""
+    errors = validate_replay_manifest(manifest, root)
+    if errors or base_manifest is None:
+        return errors
+    base_errors = validate_replay_manifest(base_manifest, root, check_files=False)
+    if base_errors:
+        return [f"base {error}" for error in base_errors]
+    for lane in REPLAY_LANES:
+        if base_manifest["lanes"][lane]["status"] == "covered" and manifest["lanes"][lane]["status"] == "pending":
+            errors.append(f"U7 replay coverage only goes up: {lane} was covered at the base commit and is pending now")
+    return errors
+
+
+def _git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=60)
+
+
+def base_replay_manifest(root=ROOT):
+    """The manifest at the base commit (CI_BASE_SHA, else the merge base with origin's default branch), or None
+    when no base ref resolves or the file did not exist there. A base commit that exists but whose tree or file
+    cannot be read is an error, never treated as 'new there'."""
+    base = os.environ.get("CI_BASE_SHA", "").strip()
+    if not base:
+        for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+            merge = _git(root, "merge-base", "HEAD", ref)
+            if merge.returncode == 0:
+                base = merge.stdout.strip()
+                break
+    if not base:
+        return None
+    listed = _git(root, "ls-tree", "-z", "--full-tree", base, "--", MANIFEST_REL)
+    if listed.returncode != 0:
+        raise RuntimeError(f"cannot read the tree of the base commit {base}: {listed.stderr.strip()}")
+    if not any(entry.partition("\t")[2] == MANIFEST_REL for entry in listed.stdout.split("\0")):
+        return None
+    shown = _git(root, "show", f"{base}:{MANIFEST_REL}")
+    if shown.returncode != 0:
+        raise RuntimeError(f"cannot read {base}:{MANIFEST_REL}: {shown.stderr.strip()}")
+    return json.loads(shown.stdout)
+
+
 class ChatTimelineFixtureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         cls.document = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+        cls.manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         cls.validator = ext.Validator({SCHEMA_PATH.name: cls.schema})
         cls.cases = {case["name"]: case for case in cls.document["cases"]}
 
@@ -1110,6 +1269,7 @@ class ChatTimelineFixtureTests(unittest.TestCase):
         self.assertTrue(README_PATH.is_file())
         self.assertTrue(SCHEMA_PATH.is_file())
         self.assertTrue(CASES_PATH.is_file())
+        self.assertTrue(MANIFEST_PATH.is_file())
 
     def test_document_matches_schema(self):
         errors = self.validator.errors(self.schema, self.document, SCHEMA_PATH.name)
@@ -1679,6 +1839,170 @@ class ChatTimelineFixtureTests(unittest.TestCase):
         self.assertEqual(state.hub_log["f1"]["causal_seq"], 1)
         self.assertEqual(state.rendered(), ["u1"])
         self.assertEqual(checkpoints["after_rewind"], [])
+
+    def test_replay_manifest_holds_and_coverage_only_goes_up(self):
+        self.assertEqual(validate_replay_manifest(self.manifest), [])
+        self.assertEqual(coverage_problems(self.manifest, base_replay_manifest()), [])
+
+    def test_replay_manifest_separates_server_formal_trace_from_client_lanes(self):
+        self.assertEqual(set(self.manifest["lanes"]), {"web", "apple", "android", "harmony"})
+        self.assertNotIn("server", self.manifest["lanes"])
+        self.assertEqual(self.manifest["lanes"]["web"], {
+            "status": "covered",
+            "test": "web/src/lib/chat-timeline-u7.contract.test.ts",
+        })
+        self.assertEqual(self.manifest["lanes"]["apple"], {
+            "status": "covered",
+            "test": "apple/Packages/PersonaKit/Tests/PersonaKitTests/ChatTimelineU7ContractTests.swift",
+        })
+        for lane in ("android", "harmony"):
+            self.assertEqual(self.manifest["lanes"][lane]["status"], "pending")
+            self.assertEqual(self.manifest["lanes"][lane]["tracking"], "#40625")
+            self.assertTrue(self.manifest["lanes"][lane]["reason"].strip())
+        self.assertEqual(self.manifest["server_formal_trace"], {
+            "test": "server/internal/assistant/feedwindow/formal_trace_test.go",
+            "model": "spec/formal/ux/chat-timeline/ChatTimelineU7.tla",
+        })
+
+    def test_tamper_replay_manifest_is_rejected(self):
+        def mutated(change):
+            manifest = json.loads(json.dumps(self.manifest))
+            change(manifest)
+            return validate_replay_manifest(manifest)
+
+        errors = mutated(lambda m: m["lanes"].pop("web"))
+        self.assertTrue(any("missing lanes" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"].update(desktop={"status": "pending", "reason": "x", "tracking": "#1"}))
+        self.assertTrue(any("unknown lanes" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"].update(
+            server={"status": "covered", "test": "server/internal/assistant/feedwindow/formal_trace_test.go"}))
+        self.assertTrue(any("unknown lanes" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"]["web"].update(test="web/src/lib/missing.test.ts"))
+        self.assertTrue(any("does not exist" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"]["web"].update(test="scripts/test/test_core_paths.py"))
+        self.assertTrue(any("does not reference chat-timeline/cases.json" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"]["web"].update(test="../outside.test.ts"))
+        self.assertTrue(any("repository-relative" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"]["web"].update(reason="extra"))
+        self.assertTrue(any("only status and test" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"]["android"].pop("tracking"))
+        self.assertTrue(any("tracking" in error for error in errors), errors)
+        errors = mutated(lambda m: m["lanes"]["apple"].update(status="unknown"))
+        self.assertTrue(any("covered or pending" in error for error in errors), errors)
+        errors = mutated(lambda m: m.update(extra=1))
+        self.assertTrue(any("version, lanes and server_formal_trace" in error for error in errors), errors)
+        errors = mutated(lambda m: m.pop("server_formal_trace"))
+        self.assertTrue(any("server_formal_trace must be an object" in error for error in errors), errors)
+        errors = mutated(lambda m: m["server_formal_trace"].update(extra="x"))
+        self.assertTrue(any("only test and model" in error for error in errors), errors)
+        errors = mutated(lambda m: m["server_formal_trace"].update(
+            test="server/internal/assistant/feedwindow/missing_test.go"))
+        self.assertTrue(any("server_formal_trace test" in error and "does not exist" in error for error in errors),
+                        errors)
+        errors = mutated(lambda m: m["server_formal_trace"].update(model="/abs/ChatTimelineU7.tla"))
+        self.assertTrue(any("server_formal_trace model" in error and "repository-relative" in error
+                            for error in errors), errors)
+        errors = mutated(lambda m: m["server_formal_trace"].update(
+            test="web/src/lib/chat-timeline-u7.contract.test.ts"))
+        self.assertTrue(any("does not reference ChatTimelineU7.tla" in error for error in errors), errors)
+        errors = mutated(lambda m: m["server_formal_trace"].update(
+            model="spec/fixtures/chat-timeline/missing.tla"))
+        self.assertTrue(any("server_formal_trace model" in error and "does not exist" in error for error in errors),
+                        errors)
+
+    def test_base_manifest_may_name_a_renamed_or_moved_test_path(self):
+        base = json.loads(json.dumps(self.manifest))
+        base["lanes"]["web"]["test"] = "web/src/lib/old-chat-timeline-u7.contract.test.ts"
+        base["lanes"]["apple"]["test"] = "apple/Old/ChatTimelineU7ContractTests.swift"
+        base["server_formal_trace"]["test"] = "server/internal/assistant/feedwindow/old_formal_trace_test.go"
+        base["server_formal_trace"]["model"] = "spec/formal/ux/chat-timeline/OldChatTimelineU7.tla"
+        self.assertEqual(validate_replay_manifest(base, check_files=False), [])
+        self.assertTrue(any("does not exist" in error for error in validate_replay_manifest(base)))
+        self.assertEqual(coverage_problems(self.manifest, base), [])
+
+    def test_structurally_invalid_base_manifest_is_reported_with_base_prefix(self):
+        for change in (
+            lambda m: m["lanes"].pop("web"),
+            lambda m: m["lanes"]["web"].update(status="unknown"),
+            lambda m: m["lanes"]["web"].update(test="../outside.test.ts"),
+            lambda m: m["lanes"]["android"].pop("reason"),
+            lambda m: m.update(version=2),
+            lambda m: m.pop("server_formal_trace"),
+        ):
+            base = json.loads(json.dumps(self.manifest))
+            change(base)
+            errors = coverage_problems(self.manifest, base)
+            self.assertTrue(errors and all(error.startswith("base ") for error in errors), errors)
+
+    def test_base_renamed_path_with_head_regression_is_still_blocked(self):
+        base = json.loads(json.dumps(self.manifest))
+        base["lanes"]["web"]["test"] = "web/src/lib/old-chat-timeline-u7.contract.test.ts"
+        head = json.loads(json.dumps(self.manifest))
+        head["lanes"]["web"] = {"status": "pending", "reason": "Regressed.", "tracking": "#40625"}
+        errors = coverage_problems(head, base)
+        self.assertTrue(any("only goes up" in error and "web" in error for error in errors), errors)
+
+    def test_replay_coverage_cannot_regress_against_base(self):
+        base = json.loads(json.dumps(self.manifest))
+        for lane in ("web", "apple"):
+            with self.subTest(lane=lane):
+                head = json.loads(json.dumps(self.manifest))
+                head["lanes"][lane] = {
+                    "status": "pending",
+                    "reason": "Regressed.",
+                    "tracking": "#40625",
+                }
+                errors = coverage_problems(head, base)
+                self.assertTrue(any("only goes up" in error and lane in error for error in errors), errors)
+        bad_base = json.loads(json.dumps(base))
+        bad_base["lanes"]["web"] = {"status": "covered"}
+        errors = coverage_problems(self.manifest, bad_base)
+        self.assertTrue(errors and all(error.startswith("base ") for error in errors), errors)
+
+
+class ReplayManifestBaseTests(unittest.TestCase):
+    def test_base_replay_manifest_reads_the_file_at_the_base_commit(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"CI_BASE_SHA": ""}):
+            root = Path(directory)
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", *args],
+                    cwd=root, check=True, capture_output=True, timeout=60,
+                )
+
+            git("init", "-q")
+            path = root / MANIFEST_REL
+            path.parent.mkdir(parents=True)
+            base = {
+                "version": 1,
+                "lanes": {
+                    "web": {"status": "covered", "test": "web/src/lib/chat-timeline-u7.contract.test.ts"},
+                    "apple": {
+                        "status": "covered",
+                        "test": "apple/Packages/PersonaKit/Tests/PersonaKitTests/ChatTimelineU7ContractTests.swift",
+                    },
+                    "android": {"status": "pending", "reason": "r", "tracking": "#40625"},
+                    "harmony": {"status": "pending", "reason": "r", "tracking": "#40625"},
+                },
+                "server_formal_trace": {
+                    "test": "server/internal/assistant/feedwindow/formal_trace_test.go",
+                    "model": "spec/formal/ux/chat-timeline/ChatTimelineU7.tla",
+                },
+            }
+            path.write_text(json.dumps(base) + "\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "base manifest")
+            base_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            path.write_text(json.dumps(base, indent=2) + "\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "reformat")
+            os.environ["CI_BASE_SHA"] = base_sha
+            self.assertEqual(base, base_replay_manifest(root))
+            os.environ["CI_BASE_SHA"] = ""
+            self.assertIsNone(base_replay_manifest(root))
 
 
 if __name__ == "__main__":

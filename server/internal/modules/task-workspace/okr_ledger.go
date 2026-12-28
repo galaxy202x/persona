@@ -28,11 +28,7 @@ func okrObservationSortKey(direction, tenure, cycle string, observation okrwire.
 
 func okrEvidenceSortKey(direction, tenure, cycle string, evidence okrwire.Evidence) []byte {
 	key := okrEvidencePrefix(direction, tenure, cycle)
-	if evidence.Change != nil {
-		key = append(key, fmt.Sprintf("o/%020d/", evidence.Change.Order)...)
-	} else {
-		key = append(key, "t/"+okrTimeKey(evidence.OccurredAt)+"/"...)
-	}
+	key = append(key, "t/"+okrTimeKey(evidence.OccurredAt)+"/"...)
 	return append(key, okrIDHash(string(evidence.ID))...)
 }
 
@@ -68,20 +64,6 @@ func (s *okrStore) loadEvidence(ctx context.Context, direction, tenure, cycle st
 		items = append(items, item)
 	}
 	return items, nil
-}
-
-func (s *okrStore) loadChanges(ctx context.Context, direction, tenure, cycle string) ([]okrwire.Change, error) {
-	evidence, err := s.loadEvidence(ctx, direction, tenure, cycle)
-	if err != nil {
-		return nil, err
-	}
-	changes := make([]okrwire.Change, 0, len(evidence))
-	for _, item := range evidence {
-		if item.Kind == okrwire.EvidenceChange && item.Change != nil {
-			changes = append(changes, *item.Change)
-		}
-	}
-	return changes, nil
 }
 
 // loadFactSnapshotByObservation resolves the same-batch FactSnapshot for one authoritative observation through
@@ -158,12 +140,12 @@ func mapOKRReconcileError(err error) error {
 	}
 }
 
-func (s *okrStore) reconcileSeries(snapshot okrwire.CycleSnapshot, series okrwire.MetricSeries, observations []okrwire.Observation, changes []okrwire.Change, now time.Time) (okrwire.SeriesState, error) {
+func (s *okrStore) reconcileSeries(snapshot okrwire.CycleSnapshot, series okrwire.MetricSeries, observations []okrwire.Observation, now time.Time) (okrwire.SeriesState, error) {
 	metric, err := okrMetric(snapshot, series)
 	if err != nil {
 		return okrwire.SeriesState{}, err
 	}
-	result, err := okr.Reconcile(metric, series, observations, changes)
+	result, err := okr.Reconcile(metric, series, observations)
 	if err != nil {
 		return okrwire.SeriesState{}, mapOKRReconcileError(err)
 	}
@@ -188,10 +170,9 @@ func (s *okrStore) reconcileSeries(snapshot okrwire.CycleSnapshot, series okrwir
 	state := okrwire.SeriesState{
 		Series:         series,
 		Reconciliation: result.Reconciliation,
-		Noise:          result.Noise,
 		Migration:      result.Migration,
 		Breakpoints:    append([]okrwire.Breakpoint(nil), breakpoints...),
-		RecentEntries:  append([]okrwire.AttributionEntry(nil), recent...),
+		RecentEntries:  append([]okrwire.TrendEntry(nil), recent...),
 		LastMeasuredAt: lastMeasuredAt,
 		HasTimestamps:  hasTimestamps,
 		Windows:        windows,
@@ -203,10 +184,10 @@ func (s *okrStore) reconcileSeries(snapshot okrwire.CycleSnapshot, series okrwir
 	return state, nil
 }
 
-func (s *okrStore) reconcileAll(snapshot okrwire.CycleSnapshot, observations []okrwire.Observation, changes []okrwire.Change, now time.Time) ([]okrwire.SeriesState, error) {
+func (s *okrStore) reconcileAll(snapshot okrwire.CycleSnapshot, observations []okrwire.Observation, now time.Time) ([]okrwire.SeriesState, error) {
 	states := make([]okrwire.SeriesState, 0, len(snapshot.Series))
 	for _, series := range snapshot.Series {
-		state, err := s.reconcileSeries(snapshot, series, observations, changes, now)
+		state, err := s.reconcileSeries(snapshot, series, observations, now)
 		if err != nil {
 			return nil, err
 		}
@@ -216,10 +197,9 @@ func (s *okrStore) reconcileAll(snapshot okrwire.CycleSnapshot, observations []o
 }
 
 // reconcileAllRead recomputes current freshness and windows for a board or history response, but keeps the
-// persisted rollup timestamp. Older web clients still infer staleness from updated_at, so a read must not make a
-// stale collector look fresh. Only a rollup write advances that timestamp.
-func (s *okrStore) reconcileAllRead(ctx context.Context, direction, tenure, cycle string, snapshot okrwire.CycleSnapshot, observations []okrwire.Observation, changes []okrwire.Change, now time.Time) ([]okrwire.SeriesState, error) {
-	states, err := s.reconcileAll(snapshot, observations, changes, now)
+// persisted rollup timestamp.
+func (s *okrStore) reconcileAllRead(ctx context.Context, direction, tenure, cycle string, snapshot okrwire.CycleSnapshot, observations []okrwire.Observation, now time.Time) ([]okrwire.SeriesState, error) {
+	states, err := s.reconcileAll(snapshot, observations, now)
 	if err != nil {
 		return nil, err
 	}
@@ -384,13 +364,9 @@ func (s *okrStore) recordObservation(ctx context.Context, in okrwire.Observation
 		if err != nil {
 			return okrwire.ObservationWriteResult{}, err
 		}
-		changes, err := s.loadChanges(ctx, direction, tenure, cycleID)
-		if err != nil {
-			return okrwire.ObservationWriteResult{}, err
-		}
 		observations = append(observations, observation)
 		now := s.now().UTC()
-		state, err := s.reconcileSeries(snapshot, series, observations, changes, now)
+		state, err := s.reconcileSeries(snapshot, series, observations, now)
 		if err != nil {
 			return okrwire.ObservationWriteResult{}, err
 		}
@@ -398,7 +374,6 @@ func (s *okrStore) recordObservation(ctx context.Context, in okrwire.Observation
 			ObservationID:  observation.ID,
 			SeriesID:       observation.SeriesID,
 			Reconciliation: state.Reconciliation,
-			Noise:          state.Noise,
 		}
 		receiptData, err := okrEncode(okrObservationReceipt{Fingerprint: fingerprint, Result: result})
 		if err != nil {
@@ -441,9 +416,7 @@ func (s *okrStore) recordObservation(ctx context.Context, in okrwire.Observation
 	return okrwire.ObservationWriteResult{}, okrConflictf("concurrent OKR update; retry with the same idempotency key")
 }
 
-// recordEvidence persists an already authenticated mainline change or milestone and then rebuilds every series in the
-// cycle. There is deliberately no HTTP or MCP evidence-write request carrying a producer-supplied attribution state:
-// callers of this internal boundary are authoritative evidence sources.
+// recordEvidence persists an authenticated milestone and then rebuilds every series in the cycle.
 func (s *okrStore) recordEvidence(ctx context.Context, direction, tenure, cycleID string, items []okrwire.Evidence) error {
 	if err := s.ready(); err != nil {
 		return err
@@ -470,15 +443,6 @@ func (s *okrStore) recordEvidence(ctx context.Context, direction, tenure, cycleI
 			return okrInvalidf("evidence id is required")
 		}
 		switch item.Kind {
-		case okrwire.EvidenceChange:
-			if item.Change == nil {
-				return okrInvalidf("change evidence %q has no change", item.ID)
-			}
-			change := *item.Change
-			if change.ID == "" {
-				change.ID = okrwire.ChangeID(item.ID)
-			}
-			item.Change = &change
 		case okrwire.EvidenceMilestone:
 		default:
 			return okrInvalidf("evidence %q has invalid kind %q", item.ID, item.Kind)
@@ -514,11 +478,7 @@ func (s *okrStore) refreshRollups(ctx context.Context, direction, tenure, cycleI
 		if err != nil {
 			return err
 		}
-		changes, err := s.loadChanges(ctx, direction, tenure, cycleID)
-		if err != nil {
-			return err
-		}
-		states, err := s.reconcileAll(snapshot, observations, changes, s.now().UTC())
+		states, err := s.reconcileAll(snapshot, observations, s.now().UTC())
 		if err != nil {
 			return err
 		}
@@ -594,13 +554,9 @@ func (s *okrStore) board(ctx context.Context, query okrwire.DirectionQuery) (okr
 	if err != nil {
 		return okrwire.Board{}, err
 	}
-	changes, err := s.loadChanges(ctx, direction, tenure, string(snapshot.Cycle.ID))
-	if err != nil {
-		return okrwire.Board{}, err
-	}
-	// Recompute freshness and sliding windows at read time from the complete ledger, while retaining the last
-	// persisted rollup's UpdatedAt for legacy clients.
-	states, err := s.reconcileAllRead(ctx, direction, tenure, string(snapshot.Cycle.ID), snapshot, observations, changes, now)
+	// Recompute freshness and windows at read time from the complete ledger while retaining the last persisted
+	// rollup timestamp for older clients.
+	states, err := s.reconcileAllRead(ctx, direction, tenure, string(snapshot.Cycle.ID), snapshot, observations, now)
 	if err != nil {
 		return okrwire.Board{}, err
 	}
@@ -627,14 +583,6 @@ func (s *okrStore) board(ctx context.Context, query okrwire.DirectionQuery) (okr
 			}
 			state.Series = series
 			metricBoard.Series = append(metricBoard.Series, state)
-			if len(board.RecentChanges) < 12 {
-				remaining := 12 - len(board.RecentChanges)
-				recent := state.RecentEntries
-				if len(recent) > remaining {
-					recent = recent[len(recent)-remaining:]
-				}
-				board.RecentChanges = append(board.RecentChanges, recent...)
-			}
 		}
 		board.Metrics = append(board.Metrics, metricBoard)
 	}
@@ -676,11 +624,7 @@ func (s *okrStore) history(ctx context.Context, direction, tenure, cycleID, seri
 		if err != nil {
 			return okrwire.HistoryPage{}, err
 		}
-		changes, err := s.loadChanges(ctx, direction, tenure, cycleID)
-		if err != nil {
-			return okrwire.HistoryPage{}, err
-		}
-		states, err := s.reconcileAllRead(ctx, direction, tenure, cycleID, snapshot, observations, changes, now)
+		states, err := s.reconcileAllRead(ctx, direction, tenure, cycleID, snapshot, observations, now)
 		if err != nil {
 			return okrwire.HistoryPage{}, err
 		}
@@ -690,7 +634,7 @@ func (s *okrStore) history(ctx context.Context, direction, tenure, cycleID, seri
 		historyCycle := okrwire.CycleHistory{CycleSnapshot: snapshot, Series: states}
 		page.Cycles = append(page.Cycles, historyCycle)
 
-		page.Entries = []okrwire.AttributionEntry{}
+		page.Entries = []okrwire.TrendEntry{}
 		for _, series := range snapshot.Series {
 			if seriesID != "" && string(series.ID) != seriesID {
 				continue
@@ -699,7 +643,7 @@ func (s *okrStore) history(ctx context.Context, direction, tenure, cycleID, seri
 			if err != nil {
 				return okrwire.HistoryPage{}, err
 			}
-			result, err := okr.Reconcile(metric, series, observations, changes)
+			result, err := okr.Reconcile(metric, series, observations)
 			if err != nil {
 				return okrwire.HistoryPage{}, mapOKRReconcileError(err)
 			}
@@ -735,11 +679,7 @@ func (s *okrStore) history(ctx context.Context, direction, tenure, cycleID, seri
 		if err != nil {
 			return okrwire.HistoryPage{}, err
 		}
-		changes, err := s.loadChanges(ctx, direction, tenure, cycleID)
-		if err != nil {
-			return okrwire.HistoryPage{}, err
-		}
-		states, err := s.reconcileAllRead(ctx, direction, tenure, cycleID, snapshot, observations, changes, now)
+		states, err := s.reconcileAllRead(ctx, direction, tenure, cycleID, snapshot, observations, now)
 		if err != nil {
 			return okrwire.HistoryPage{}, err
 		}

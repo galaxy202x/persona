@@ -76,9 +76,12 @@ func (s *appServer) begin(turn string) {
 	})
 }
 
-// end ends the turn, and waits until the manager sees the thread at rest.
+// end ends the turn, and waits until the manager sees the thread at rest. The
+// idle thread projects as done before any turn starts, so wait for the turn to
+// be running first: only the turn/completed event can then move the row to done.
 func (s *appServer) end(turn string) {
 	s.n.t.Helper()
+	s.n.untilRow("the turn on "+s.name, thread, func(row proto.Session) bool { return row.Status == proto.StatusWorking })
 	s.mu.Lock()
 	s.turn = ""
 	socket := s.socket

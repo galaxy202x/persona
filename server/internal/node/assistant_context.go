@@ -9,9 +9,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/compaction"
-	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -131,7 +131,7 @@ func (n *Node) contextOlder(id string, answer contextAnswer) bool {
 // and marks its frozen opening record for replacement on the next start/resume/send.
 func (n *Node) contextCompacted(id string) {
 	n.state.update(id, func(v *sessionState) bool {
-		v.Opening = nodeassistant.MarkOpeningCompacted(v.Opening, v.Guest != nil || v.Visitor)
+		v.Opening = record.MarkOpeningCompacted(v.Opening, v.Guest != nil || v.Visitor)
 		if v.RecoveryHookPending {
 			v.RecoveryHookPending = false
 			return true

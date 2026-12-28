@@ -394,11 +394,13 @@ func NewProcess(pid int, home string, desktop bool, endpoint string) Process {
 	return Process{pid: pid, home: home, desktop: desktop, endpoint: endpoint}
 }
 
-// DesktopState is the session state store subset effort/settings use.
+// DesktopState is the session state store subset effort/settings use. It only
+// exposes a read projection and the named confirmation of an applied change;
+// the driver cannot write records through an update function.
 type DesktopState interface {
 	Loaded(ctx context.Context) error
 	Get(id string) (DesktopPending, bool)
-	Update(id string, fn func(*DesktopPending) bool)
+	ConfirmSettings(id, model, effort string)
 }
 
 // DesktopPending are the pending model/effort fields the driver reconciles.

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
@@ -705,8 +706,9 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 		if v.Round > displayMax {
 			displayMax = maxTotalReworkRounds
 		}
+		boundedFindings := agentdelivery.BoundDiagnosticExcerpt(ended.Findings, "", "review findings", 4000)
 		text := prompts.RenderSuperviseReviewRework(prompts.SuperviseReviewRework{Round: v.Round, Max: displayMax,
-			Count: ended.Count, Blocking: ended.Blocking, Findings: ended.Findings})
+			Count: ended.Count, Blocking: ended.Blocking, Findings: boundedFindings})
 		s.sendAutoReviewRework(ctx, cur, worker, ended, v.Round, beforeRework, text)
 	case pending:
 		s.logf("task %s: waits for review (reviewed: %s)", todoID, ended.State)

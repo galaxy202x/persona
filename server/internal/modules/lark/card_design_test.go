@@ -372,8 +372,10 @@ func TestTaskResultCardGolden(t *testing.T) {
 }
 
 // TestTaskDigest230028Fallback reproduces the production rejection class end-to-end through the
-// Layer task digest path: the first (full F1) card is refused with 230028 EMAIL_ADDRESS, and the
-// send guard must post the deterministic content-free sensitive fallback card with the App link.
+// Layer task digest path: the first (full F1) card is refused with 230028 EMAIL_ADDRESS, the
+// send guard retries once with a redacted copy (without the raw email), and when that retry is
+// still refused with 230028 it posts the deterministic content-free sensitive fallback card with
+// the App link.
 func TestTaskDigest230028Fallback(t *testing.T) {
 	now := time.Unix(95_000, 0)
 	f := newFakeHub()
@@ -384,7 +386,7 @@ func TestTaskDigest230028Fallback(t *testing.T) {
 	posts := 0
 	f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
 		posts++
-		if posts == 1 {
+		if posts <= 2 {
 			return nil, &botcard.APIError{Op: "send", Code: 230028,
 				Msg: "The messages do NOT pass the audit, ext=contain sensitive data: EMAIL_ADDRESS"}
 		}
@@ -400,14 +402,25 @@ func TestTaskDigest230028Fallback(t *testing.T) {
 	layer.TaskDigestMirror(context.Background(), to, turn)
 
 	params := f.appParams(AppFeishu, FeishuPost)
-	if len(params) != 2 {
-		t.Fatalf("FeishuPost calls = %d, want 2 (original + sensitive fallback)", len(params))
+	if len(params) != 3 {
+		t.Fatalf("FeishuPost calls = %d, want 3 (original + redacted retry + sensitive fallback)", len(params))
 	}
 	firstCard, _ := params[0]["card"].(string)
 	if !strings.Contains(firstCard, "alice@example.com") {
 		t.Fatalf("first card should be the rejected PII-bearing F1 card:\n%s", firstCard)
 	}
-	safeCard, _ := params[1]["card"].(string)
+	redactedCard, _ := params[1]["card"].(string)
+	if strings.Contains(redactedCard, "alice@example.com") {
+		t.Fatalf("redacted retry leaked the original email:\n%s", redactedCard)
+	}
+	redactedNote := i18n.T(i18n.En, "assistant-feishu_cards.sensitive_redacted_note")
+	if !strings.Contains(redactedCard, redactedNote) {
+		t.Fatalf("redacted retry missing notation note %q:\n%s", redactedNote, redactedCard)
+	}
+	if err := botcard.ValidateCardNesting(redactedCard); err != nil {
+		t.Fatalf("redacted retry nesting invalid: %v\n%s", err, redactedCard)
+	}
+	safeCard, _ := params[2]["card"].(string)
 	notice := i18n.T(i18n.En, "assistant-feishu_cards.sensitive_card_notice")
 	if !strings.Contains(safeCard, notice) {
 		t.Fatalf("fallback card missing sensitive notice:\n%s", safeCard)

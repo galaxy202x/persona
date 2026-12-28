@@ -235,7 +235,7 @@ describe("InboxEvent explicit follow waiting targets", () => {
   });
 
   it("supports controlled scope, resolveHref, and onRouteClick on both EventBody and EventMark", async () => {
-    const scope: InboxWorkScope = { manager: "custom", tasksKernel: true, tasksInbox: true, personalTodos: false };
+    const scope: InboxWorkScope = { manager: "custom", coreTasks: true, tasksInbox: true, personalTodos: false };
     const resolveHref = vi.fn((route: Route) => route.name === "tasks" ? `/panel/tasks/${route.id}?m=${route.manager}` : "/");
     const onRouteClick = vi.fn((event: ReactMouseEvent) => { event.preventDefault(); });
     const item = baseItem({
@@ -490,7 +490,7 @@ describe("InboxEvent explicit follow waiting targets", () => {
     expect(inboxReturnTo(history.state)).toEqual({ id: item.id });
 
     // Controlled routing callbacks also intercept the Leader session deep-link cleanly.
-    const scope: InboxWorkScope = { manager: "custom", tasksKernel: true, tasksInbox: true, personalTodos: false };
+    const scope: InboxWorkScope = { manager: "custom", coreTasks: true, tasksInbox: true, personalTodos: false };
     const resolveHref = vi.fn((route: Route) => route.name === "session" ? `/panel/s/${route.mid}/${route.sid}` : `/panel/t/${"id" in route ? route.id : ""}`);
     const onRouteClick = vi.fn((event: ReactMouseEvent) => { event.preventDefault(); });
     await act(async () => root.render(<EventBody item={item} onSource={() => {}} scope={scope} resolveHref={resolveHref} onRouteClick={onRouteClick} />));

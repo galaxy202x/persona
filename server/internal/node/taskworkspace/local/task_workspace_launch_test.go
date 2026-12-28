@@ -24,7 +24,7 @@ func (launchRefusalHost) DesktopLauncher(string) bool { return false }
 func (launchRefusalHost) Sessions(context.Context) []proto.Session {
 	return nil
 }
-func (launchRefusalHost) LaunchStopped(context.Context, string, string, bool) bool {
+func (launchRefusalHost) LaunchStopped(context.Context, string, string, bool, bool) bool {
 	return false
 }
 func (launchRefusalHost) StartFailed(err error) bool {

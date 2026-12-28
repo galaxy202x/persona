@@ -31,34 +31,48 @@ export function ClaudeTakeoverAction({
   const path = `/machines/${enc(mid)}/claude/${enc(sid)}/takeover`;
   const [plan, setPlan] = useState<Plan | null>(null);
   const [phase, setPhase] = useState<"prepare" | "commit" | "fork" | null>(null);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
   const description = useId();
   const busy = phase !== null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     onPendingChange?.(busy || plan !== null);
   }, [onPendingChange, busy, plan]);
 
   const prepare = async () => {
-    if (!cap?.can_resume || busy) return;
+    if (!cap?.can_resume || busyRef.current) return;
+    busyRef.current = true;
     setPhase("prepare");
     try {
-      setPlan(await api<Plan>(path));
+      const next = await api<Plan>(path);
+      if (mountedRef.current) setPlan(next);
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current) toast(errorText(e), "error");
     } finally {
-      setPhase(null);
+      busyRef.current = false;
+      if (mountedRef.current) setPhase(null);
     }
   };
 
   const commit = async () => {
-    if (!plan?.can_resume || !plan.token || busy) return;
+    if (!plan?.can_resume || !plan.token || busyRef.current) return;
+    busyRef.current = true;
     setPhase("commit");
     try {
       const { session: resumed } = await api<{ session: Session }>(path, { method: "POST", json: { token: plan.token, confirm_stop: true } });
       upsertSession({ ...resumed, machine_id: mid });
-      setPlan(null);
+      if (mountedRef.current) setPlan(null);
       toast(t("chat-takeover.takeover_done"), "ok");
     } catch (e) {
+      if (!mountedRef.current) return;
       if (e instanceof ApiError && e.code === "claude_takeover_fork_only") {
         setPlan({ running: plan.running, can_resume: false, reason: "writer_busy" });
       } else {
@@ -66,23 +80,27 @@ export function ClaudeTakeoverAction({
         toast(errorText(e), "error");
       }
     } finally {
-      setPhase(null);
+      busyRef.current = false;
+      if (mountedRef.current) setPhase(null);
     }
   };
 
   const fork = async () => {
-    if (busy || !session.can_fork) return;
+    if (busyRef.current || !session.can_fork) return;
+    busyRef.current = true;
     setPhase("fork");
     try {
       const branch = await api<{ session_id: string }>(`${sessionPath(mid, sid)}/fork`, { method: "POST", json: {} });
       await refresh();
+      if (!mountedRef.current) return;
       setPlan(null);
       navigate({ name: "session", mid, sid: branch.session_id });
       toast(t("chat-chatview.forked"), "ok");
     } catch (e) {
-      toast(t("chat-chatview.fork_failed", { error: errorText(e) }), "error");
+      if (mountedRef.current) toast(t("chat-chatview.fork_failed", { error: errorText(e) }), "error");
     } finally {
-      setPhase(null);
+      busyRef.current = false;
+      if (mountedRef.current) setPhase(null);
     }
   };
 

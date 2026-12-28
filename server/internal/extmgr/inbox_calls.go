@@ -447,6 +447,7 @@ func (h *Manager) readInboxConfig(ctx context.Context, options assistantwire.Inb
 	}
 
 	out.Agent.Enabled = twin.Enabled
+	out.Agent.Machine = twin.Machine
 	out.Agent.AutoStartAgent = twin.AutoStartAgent
 	delay := twin.AutoStartDelayMinutes
 	out.Agent.AutoStartDelayMinutes = &delay

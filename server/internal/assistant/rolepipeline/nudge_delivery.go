@@ -101,7 +101,7 @@ func claimAutomaticNudge(ctx context.Context, h DeliveryHost, prepared *assistan
 		return nil, err
 	}
 	if !nudgeSendable(cur) || cur.Revision != prepared.Revision || !nudgeTargetMatches(cur, prepared) ||
-		factsBlockAuto(taskFactsOf(h, ctx)) || !h.On(ctx) || ctx.Err() != nil {
+		factsBlockReminder(taskFactsOf(h, ctx)) || !h.On(ctx) || ctx.Err() != nil {
 		return nil, ErrConflict
 	}
 	cur.ReceiptNudge.Dispatching = true
@@ -118,7 +118,7 @@ func cancelReminderClaim(ctx context.Context, h DeliveryHost, claim *assistantwi
 
 func checkAutomaticNudge(ctx context.Context, h DeliveryHost, source SessionSource, claim *assistantwire.RolePipeline, now time.Time) bool {
 	sessions, known := source.StageSessions(ctx, claim)
-	if !known || ObserveSessions(claim, sessions, now) != assistantwire.RolePipelineEffectiveStateReceiptMissing || factsBlockAuto(taskFactsOf(h, ctx)) {
+	if !known || ObserveSessions(claim, sessions, now) != assistantwire.RolePipelineEffectiveStateReceiptMissing || factsBlockReminder(taskFactsOf(h, ctx)) {
 		return false
 	}
 	cur, err := h.Load(ctx)
@@ -161,7 +161,8 @@ func recordAutomaticNudge(ctx context.Context, h DeliveryHost, expected *assista
 		case proto.SessionDeliveryDelivered:
 			n.SentAt, n.NextAt = now, now.Add(ReceiptNudgeDelay)
 		case proto.SessionDeliveryRejected:
-			if nudgeSendable(cur) {
+			// While the owner checks the work the refusal is only kept: planReceiptNudge escalates it if the stage goes on.
+			if nudgeSendable(cur) && !taskFactsOf(h, ctx).UserCheck {
 				escalateNudge(cur, n, now)
 			}
 		}

@@ -11,7 +11,7 @@ works the change out from the diff against the merge base:
   tests read a changed file outside the module (a fixture, schema, doc or client source) come from check-fast's plan
   (scripts/test/check-fast.sh: its "server go test ./<group>/..." lines), as does whether the repo-wide guard tests
   run. These packages are tested against Postgres the way scripts/ci/server-shards.py tests a shard (the partitioned
-  packages in their partitions), and vetted for Linux and Windows.
+  packages in their partitions), and vetted for the current Go target and, where buildable, windows/amd64.
 - Everything else (privacy scan, the scripts suites a path selects, web tests vitest related picks, site, sdk/ts,
   integrations, the ratchets) is check-fast's own plan for the same diff, run by check-fast with --no-server-go.
 - A change to what decides or runs the checks themselves (FULL: the CI scripts, the workflows, go.mod, the test

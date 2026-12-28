@@ -50,8 +50,8 @@ func (n *Node) inputOrchDeps() agy.InputOrchDeps {
 		AgentRows: func() []agy.InputOrchAgent {
 			n.mu.Lock()
 			defer n.mu.Unlock()
-			rows := make([]agy.InputOrchAgent, 0, len(n.agents))
-			for id, a := range n.agents {
+			rows := make([]agy.InputOrchAgent, 0, n.panes.AgentCount())
+			for id, a := range n.panes.Agents() {
 				rows = append(rows, agy.InputOrchAgent{
 					ID: id, Agent: a.Agent, Pane: a.PaneID, Cwd: a.Cwd, Status: a.AgentStatus,
 				})

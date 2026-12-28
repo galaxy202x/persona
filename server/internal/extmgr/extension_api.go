@@ -137,7 +137,7 @@ func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Hand
 			return
 		}
 		if owner == meetingbook.UploadSpace {
-			h.forwardRecordingUploadToAssistant(w, r, recordingUploadID(r.URL.EscapedPath()), body)
+			h.forwardRecordingUploadToAssistant(w, r, recordingSlot.ItemID(r.URL.EscapedPath()), body)
 			return
 		}
 		h.proxyExtensionAPI(w, r, hp, item)

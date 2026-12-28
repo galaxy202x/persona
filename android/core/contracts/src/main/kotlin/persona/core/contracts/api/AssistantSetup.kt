@@ -189,9 +189,6 @@ data class AssistantConfig(
     @SerialName("autopull_idle_directions") val autopullIdleDirections: Boolean? = null,
     /** Routine supervision batching interval in minutes (`supervision_batch_minutes` on `GET` / `PUT /api/v1/assistant`). */
     @SerialName("supervision_batch_minutes") val supervisionBatchMinutes: Int? = null,
-    /** Effective Task Kernel preference. Supporting assistants report the default as true. */
-    @Serializable(with = StrictOptionalBooleanSerializer::class)
-    @SerialName("tasks_kernel") val tasksKernel: Boolean? = null,
     /**
      * Experimental chat timeline highlights (`timeline_highlights` on `GET` / `PUT /api/v1/assistant`, #18813):
      * modern hubs report `false` by default (or `true` when opted in); null from an older hub that omits it.
@@ -314,9 +311,6 @@ data class AssistantConfig(
     /** The task orchestration policy in effect, or null when absent/blank on an older hub (#18766). */
     val effectiveOrchestrationPolicy: OrchestrationPolicy?
         get() = orchestrationPolicy?.takeUnless { it.wire.isBlank() }
-
-    /** An assistant that omits the setting still uses the legacy To-dos routes. */
-    val tasksKernelEnabled: Boolean get() = tasksKernel == true
 
     /** Whether chat timeline highlights are active; safely degrades to false when omitted by an older hub. */
     val timelineHighlightsEnabled: Boolean get() = timelineHighlights == true
@@ -490,10 +484,6 @@ data class AssistantConfigUpdate(
     @SerialName("schedule_launcher_fallback") val scheduleLauncherFallback: Boolean? = null,
     /** Explicit owner confirmation flag required by the hub when escalating `orchestration_policy` to `autonomous`. */
     @SerialName("confirm_autonomous") val confirmAutonomous: Boolean? = null,
-    /** Clear restores the server default. Omit the field to leave the preference unchanged. */
-    @SerialName("tasks_kernel") val tasksKernel: FieldUpdate<Boolean>? = null,
-    /** Expected effective value for assistants that enforce the Tasks Kernel precondition. */
-    @SerialName("expected_tasks_kernel") val expectedTasksKernel: Boolean? = null,
     /** Chat timeline highlights toggle (`timeline_highlights`, #18813); null leaves the setting unchanged. */
     @SerialName("timeline_highlights") val timelineHighlights: Boolean? = null,
     /** Optimistic-lock expected current value for `timeline_highlights`; serialized only when non-null. */

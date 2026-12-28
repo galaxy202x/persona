@@ -167,7 +167,7 @@ func TestReadChatZeroUpdatedUsesNowAnchorForRecentWindow(t *testing.T) {
 	}
 	entry := wire.KBEntry{Kind: "chats", ID: "chat-stale", Name: "Stale Group", Extra: "group", Source: "lark"}
 	rep := &scanReport{}
-	lines, _, ownerDays := readChat(context.Background(), s, entry, "group", "2026-09-01", false, rep)
+	lines, _, ownerDays, _ := readChat(context.Background(), s, entry, "group", "2026-09-01", false, rep)
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 historical lines, got %d", len(lines))
 	}
@@ -832,6 +832,9 @@ type sinceAwareHub struct {
 	convSinces      []time.Time
 	kbChatSinces    []time.Time
 	kbDayReads      map[string]int
+	failKBDay       map[string]bool
+	kbDayFails      int
+	voiceFails      int
 }
 
 func newSinceAwareHub() *sinceAwareHub {
@@ -842,6 +845,7 @@ func newSinceAwareHub() *sinceAwareHub {
 		groupRule:  "Lead with the conclusion",
 		voiceRule:  map[string]string{"familiar": "Use short casual replies", "formal": "Keep updates concise and direct"},
 		kbDayReads: map[string]int{},
+		failKBDay:  map[string]bool{},
 	}
 }
 
@@ -913,6 +917,10 @@ func (h *sinceAwareHub) Call(_ context.Context, method string, params, out any) 
 	case "kb.day":
 		p := params.(wire.KBDayParams)
 		h.kbDayReads[p.ID]++
+		if h.failKBDay[p.ID+"|"+p.Day] {
+			h.kbDayFails++
+			return &ext.Error{Code: "kb_unavailable", Message: "kb.day failed for " + p.ID + " " + p.Day}
+		}
 		if res, ok := h.days[p.ID][p.Day]; ok {
 			*out.(*wire.KBDayResult) = res
 			return nil
@@ -1010,6 +1018,7 @@ func (h *sinceAwareHub) Call(_ context.Context, method string, params, out any) 
 				return err
 			}
 			if h.failVoice[in.Setting] {
+				h.voiceFails++
 				return &ext.Error{Code: "model_unavailable", Message: "voice failed for " + in.Setting}
 			}
 			var quotes []string
@@ -1340,4 +1349,388 @@ func TestMixedScanFailedSourceDoesNotPoisonWatermarksOrHideWeeklyHistory(t *test
 			t.Fatalf("chatsSince = %v, want %v", got, t1)
 		}
 	})
+}
+
+func TestReadChatOwnerDaysCountsLastThirtyDaysFromNow(t *testing.T) {
+	readDays := func(anchor string, days []string, now time.Time, tz *time.Location) (int, int) {
+		t.Helper()
+		m := map[string]wire.KBDayResult{}
+		for i, d := range days {
+			prev := ""
+			if i+1 < len(days) {
+				prev = days[i+1]
+			}
+			m[d] = wire.KBDayResult{Day: d, Prev: prev, SentOrigin: "available",
+				Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 我: 好的我看下哈"}}}
+		}
+		hub := stubCallerFunc(func(_ context.Context, method string, params, out any) error {
+			if method != "kb.day" {
+				return fmt.Errorf("unexpected method %s", method)
+			}
+			p := params.(wire.KBDayParams)
+			*out.(*wire.KBDayResult) = m[p.Day]
+			return nil
+		})
+		s := state{hub: hub, tz: tz, now: func() time.Time { return now }, styleOK: true, granted: map[string]bool{"style.read": true}}
+		entry := wire.KBEntry{Kind: "chats", ID: "chat-1", Name: "Group", Extra: "group", Source: "lark", Updated: at(anchor, 12)}
+		lines, _, ownerDays, _ := readChat(context.Background(), s, entry, "group", "2025-09-01", false, &scanReport{})
+		return len(lines), ownerDays
+	}
+
+	// The chat was last active a month ago: only today-30 (Dec 1) is inside the hub's window.
+	if lines, ownerDays := readDays("2026-12-01", []string{"2026-12-01", "2026-11-30", "2026-11-29"}, at("2026-12-31", 12), time.UTC); lines != 3 || ownerDays != 1 {
+		t.Fatalf("stale chat: lines=%d ownerDays=%d, want 3 and 1", lines, ownerDays)
+	}
+	// The hub's window includes today-30 and drops anything older.
+	if lines, ownerDays := readDays("2026-12-31", []string{"2026-12-31", "2026-12-02", "2026-12-01", "2026-11-30"}, at("2026-12-31", 12), time.UTC); lines != 4 || ownerDays != 3 {
+		t.Fatalf("boundary chat: lines=%d ownerDays=%d, want 4 and 3", lines, ownerDays)
+	}
+	// AddDate runs in the owner's zone, not the host clock's zone across a DST change.
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("load owner time zone: %v", err)
+	}
+	now := time.Date(2026, 4, 1, 4, 15, 0, 0, time.UTC) // Apr 1 00:15 EDT; today-30 is Mar 2 local
+	if lines, ownerDays := readDays("2026-03-03", []string{"2026-03-03", "2026-03-02", "2026-03-01"}, now, ny); lines != 3 || ownerDays != 2 {
+		t.Fatalf("DST boundary: lines=%d ownerDays=%d, want 3 and 2", lines, ownerDays)
+	}
+}
+
+func TestReadChatOwnerDaysCapsAtThirtyDays(t *testing.T) {
+	days := make([]string, 0, 31)
+	m := map[string]wire.KBDayResult{}
+	for d := 31; d >= 1; d-- {
+		day := fmt.Sprintf("2026-12-%02d", d)
+		days = append(days, day)
+	}
+	for i, d := range days {
+		prev := ""
+		if i+1 < len(days) {
+			prev = days[i+1]
+		}
+		m[d] = wire.KBDayResult{Day: d, Prev: prev, SentOrigin: "available",
+			Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 我: 好的我看下哈"}}}
+	}
+	hub := stubCallerFunc(func(_ context.Context, method string, params, out any) error {
+		if method != "kb.day" {
+			return fmt.Errorf("unexpected method %s", method)
+		}
+		p := params.(wire.KBDayParams)
+		*out.(*wire.KBDayResult) = m[p.Day]
+		return nil
+	})
+	now := at("2026-12-31", 12)
+	s := state{hub: hub, tz: time.UTC, now: func() time.Time { return now }, styleOK: true, granted: map[string]bool{"style.read": true}}
+	entry := wire.KBEntry{Kind: "chats", ID: "chat-1", Name: "Group", Extra: "group", Source: "lark", Updated: at("2026-12-31", 12)}
+	lines, _, ownerDays, _ := readChat(context.Background(), s, entry, "group", "2025-09-01", false, &scanReport{})
+	if len(lines) != 31 || ownerDays != 30 {
+		t.Fatalf("31-day chat: lines=%d ownerDays=%d, want 31 lines and ownerDays capped at 30", len(lines), ownerDays)
+	}
+}
+
+func TestReadChatOwnerDaysIgnoresFutureBeyondTwoDays(t *testing.T) {
+	days := []string{"2027-01-03", "2027-01-02", "2027-01-01", "2026-12-31"}
+	m := map[string]wire.KBDayResult{}
+	for i, d := range days {
+		prev := ""
+		if i+1 < len(days) {
+			prev = days[i+1]
+		}
+		m[d] = wire.KBDayResult{Day: d, Prev: prev, SentOrigin: "available",
+			Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 我: 好的我看下哈"}}}
+	}
+	hub := stubCallerFunc(func(_ context.Context, method string, params, out any) error {
+		if method != "kb.day" {
+			return fmt.Errorf("unexpected method %s", method)
+		}
+		p := params.(wire.KBDayParams)
+		*out.(*wire.KBDayResult) = m[p.Day]
+		return nil
+	})
+	now := at("2026-12-31", 12)
+	s := state{hub: hub, tz: time.UTC, now: func() time.Time { return now }, styleOK: true, granted: map[string]bool{"style.read": true}}
+	entry := wire.KBEntry{Kind: "chats", ID: "chat-1", Name: "Group", Extra: "group", Source: "lark", Updated: at("2027-01-03", 12)}
+	lines, _, ownerDays, _ := readChat(context.Background(), s, entry, "group", "2025-09-01", false, &scanReport{})
+	if len(lines) != 4 || ownerDays != 3 {
+		t.Fatalf("future-day chat: lines=%d ownerDays=%d, want 4 lines and ownerDays 3 (today+2 is the latest)", len(lines), ownerDays)
+	}
+}
+
+func TestReadChatIncrementalOwnerDaysCoversLastThirtyDays(t *testing.T) {
+	days := []string{"2026-12-05", "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"}
+	m := map[string]wire.KBDayResult{}
+	for i, d := range days {
+		prev := ""
+		if i+1 < len(days) {
+			prev = days[i+1]
+		}
+		m[d] = wire.KBDayResult{Day: d, Prev: prev, SentOrigin: "available",
+			Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 我: 好的我看下哈"}}}
+	}
+	hub := stubCallerFunc(func(_ context.Context, method string, params, out any) error {
+		if method != "kb.day" {
+			return fmt.Errorf("unexpected method %s", method)
+		}
+		p := params.(wire.KBDayParams)
+		*out.(*wire.KBDayResult) = m[p.Day]
+		return nil
+	})
+	now := at("2026-12-06", 12)
+	s := state{hub: hub, tz: time.UTC, now: func() time.Time { return now }, styleOK: true, granted: map[string]bool{"style.read": true}}
+	entry := wire.KBEntry{Kind: "chats", ID: "chat-1", Name: "Group", Extra: "group", Source: "lark", Updated: at("2026-12-05", 12)}
+	rep := &scanReport{}
+	lines, newest, ownerDays, _ := readChat(context.Background(), s, entry, "group", "2026-12-04", true, rep)
+	if len(lines) != 1 || lines[0].Day != "2026-12-05" {
+		t.Fatalf("incremental lines = %+v, want only the new day", lines)
+	}
+	if newest != "2026-12-05" {
+		t.Fatalf("newest = %q, want the collected day 2026-12-05", newest)
+	}
+	if ownerDays != 5 {
+		t.Fatalf("incremental ownerDays = %d, want 5 days in the last 30", ownerDays)
+	}
+	if rep.Counts["days_read"] != 1 || rep.Counts["owner_lines_read"] != 1 {
+		t.Fatalf("count-only days changed scan report counts: %v", rep.Counts)
+	}
+}
+
+func TestDraftToOwnerScoresInOwnerTimeZone(t *testing.T) {
+	hub := stubCallerFunc(func(_ context.Context, method string, _ any, out any) error {
+		if method != "model.complete" {
+			return fmt.Errorf("unexpected method %s", method)
+		}
+		raw := `{"groups":[{"rule":"Keep replies short","dimension":"length","surface":"any","language":"en","evidence":["e0","e1"],"opposes":[],"question":"","existing":-1,"against":-1}],"examples":[]}`
+		*out.(*wire.ModelCompleteResult) = wire.ModelCompleteResult{Text: raw, JSON: json.RawMessage(raw)}
+		return nil
+	})
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	now := time.Date(2026, 12, 9, 16, 30, 0, 0, time.UTC) // Dec 10 00:30 in UTC+8
+	s := state{hub: hub, lang: i18n.En, tz: loc, granted: map[string]bool{}}
+	items := []weigh.Item{
+		{ID: "m1", Date: "2026-12-08", Label: weigh.StyleCorrection, Text: "too long", Source: "persona_chat"},
+		{ID: "m2", Date: "2026-12-09", Label: weigh.StyleCorrection, Text: "shorter", Source: "persona_chat"},
+	}
+	d, _, err := draftToOwner(context.Background(), s, clean.NewScrubber("en", nil, nil, nil), items, now)
+	if err != nil {
+		t.Fatalf("draftToOwner: %v", err)
+	}
+	if len(d.Rules) != 1 || d.Rules[0].Score != 3.95 {
+		t.Fatalf("owner-zone score = %+v, want one rule scored 3.95", d.Rules)
+	}
+}
+
+func TestFindProposalsScoresInOwnerTimeZone(t *testing.T) {
+	hub := newSinceAwareHub()
+	loc := time.FixedZone("UTC+8", 8*60*60)
+	hub.convs = []wire.AssistantConversation{{ID: "conv-main", Origin: "user", Updated: time.Date(2026, 12, 9, 2, 0, 0, 0, time.UTC)}}
+	hub.msgs["conv-main"] = []wire.AssistantMessage{
+		{Seq: 1, At: time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC), Role: "user", Text: "always keep replies concise"},
+		{Seq: 2, At: time.Date(2026, 12, 9, 2, 0, 0, 0, time.UTC), Role: "user", Text: "always keep replies concise"},
+	}
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	curNow := time.Date(2026, 12, 9, 16, 30, 0, 0, time.UTC) // Dec 10 00:30 in UTC+8
+	pl, _ := newTestPluginWithHub(t, hub, func() time.Time { return curNow })
+	pl.mu.Lock()
+	pl.tz = loc
+	pl.mu.Unlock()
+	s, err := pl.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.Save(store.Watermarks, watermarks{FirstScan: t0, LastAssistantScan: t0, LastChatsScan: t0, LastScan: t0}); err != nil {
+		t.Fatal(err)
+	}
+	added, err := pl.findProposals(context.Background(), s)
+	if err != nil {
+		t.Fatalf("findProposals: %v", err)
+	}
+	all := loadProposals(s.st)
+	if added != 1 || len(all.Items) != 1 {
+		t.Fatalf("added=%d proposals=%+v, want one", added, all.Items)
+	}
+	if got := all.Items[0].Rule.Score; got < 5.925 || got > 5.935 {
+		t.Fatalf("proposal score = %v, want 5.93 in the owner's calendar days", got)
+	}
+}
+
+func TestGroupKeepsNewestStatementsWhenOverTheCap(t *testing.T) {
+	var sent []groupIn
+	hub := stubCallerFunc(func(_ context.Context, method string, params, out any) error {
+		if method != "model.complete" {
+			return fmt.Errorf("unexpected method %s", method)
+		}
+		p := params.(wire.ModelCompleteParams)
+		var payload struct {
+			Statements []groupIn `json:"statements"`
+		}
+		if err := json.Unmarshal([]byte(p.Messages[0].Content), &payload); err != nil {
+			return err
+		}
+		sent = payload.Statements
+		raw := `{"groups":[],"examples":[]}`
+		*out.(*wire.ModelCompleteResult) = wire.ModelCompleteResult{Text: raw, JSON: json.RawMessage(raw)}
+		return nil
+	})
+	base := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	items := make([]weigh.Item, 0, maxGroupItems+1)
+	for i := 0; i <= maxGroupItems; i++ {
+		items = append(items, weigh.Item{ID: fmt.Sprintf("m%d", i), Date: base.AddDate(0, 0, i).Format(time.DateOnly),
+			Label: weigh.StyleCorrection, Text: fmt.Sprintf("statement %d", i), Source: "persona_chat"})
+	}
+	// Newest first, as the persisted evidence list is ordered.
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+	s := state{hub: hub, lang: i18n.En, tz: time.UTC}
+	if _, _, _, err := group(context.Background(), s, clean.NewScrubber("en", nil, nil, nil), items, nil, ""); err != nil {
+		t.Fatalf("group: %v", err)
+	}
+	if len(sent) != maxGroupItems {
+		t.Fatalf("statements = %d, want %d", len(sent), maxGroupItems)
+	}
+	hasNewest, hasOldest := false, false
+	for _, st := range sent {
+		if st.Said == fmt.Sprintf("statement %d", maxGroupItems) {
+			hasNewest = true
+		}
+		if st.Said == "statement 0" {
+			hasOldest = true
+		}
+	}
+	if !hasNewest || hasOldest {
+		t.Fatalf("newest kept=%v oldest kept=%v; want newest kept and oldest dropped", hasNewest, hasOldest)
+	}
+}
+
+func TestWeeklyKeepsChatWatermarkBelowMinNewLines(t *testing.T) {
+	hub := newSinceAwareHub()
+	hub.chats = []wire.KBEntry{
+		{Kind: "chats", ID: "chat-group", Name: "Work", Extra: "group", Source: "lark", Updated: at("2026-11-25", 12)},
+		{Kind: "chats", ID: "chat-silent", Name: "Quiet", Extra: "group", Source: "lark", Updated: at("2026-11-25", 12)},
+	}
+	hub.addChatLines("chat-group", "2026-11-25", "", minNewLines-20, "formal day1")
+	hub.days["chat-silent"] = map[string]wire.KBDayResult{"2026-11-25": {
+		Day: "2026-11-25", Prev: "", SentOrigin: "available",
+		Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 Riley Sample: hello there"}},
+	}}
+	t0 := at("2026-11-02", 12)
+	curNow := at("2026-12-01", 12)
+	pl, s := newTestPluginWithHub(t, hub, func() time.Time { return curNow })
+	for _, key := range cards.Outward {
+		d := &cards.Draft{Key: key, Name: cards.NameOf(key, i18n.En), Lang: "en", Source: "from_history",
+			DefaultUse: cards.DefaultUseOf(key), Baseline: true, At: t0}
+		if err := s.st.Save(store.Card(key), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.st.Save(store.Watermarks, watermarks{Chats: map[string]string{"chat-group": "2026-11-01", "chat-silent": "2026-11-01"}, FirstScan: t0, LastChatsScan: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pl.findProposals(context.Background(), s); err != nil {
+		t.Fatalf("findProposals: %v", err)
+	}
+	if hub.kbDayReads["chat-group"] == 0 {
+		t.Fatal("weekly pass did not read the chat day at all")
+	}
+	wm := loadWatermarks(s.st)
+	if got := wm.Chats["chat-group"]; got != "2026-11-01" {
+		t.Fatalf("below-threshold weekly pass advanced chat watermark to %q, losing %d lines", got, minNewLines-20)
+	}
+	if got := wm.Chats["chat-silent"]; got != "2026-11-25" {
+		t.Fatalf("silent chat watermark = %q, want 2026-11-25 so it is not re-read weekly", got)
+	}
+}
+
+func TestWeeklyIncompleteSilentChatDoesNotAdvanceWatermark(t *testing.T) {
+	hub := newSinceAwareHub()
+	hub.chats = []wire.KBEntry{{Kind: "chats", ID: "chat-silent", Name: "Quiet", Extra: "group", Source: "lark", Updated: at("2026-11-25", 12)}}
+	hub.days["chat-silent"] = map[string]wire.KBDayResult{
+		"2026-11-25": {Day: "2026-11-25", Prev: "2026-11-24", SentOrigin: "available",
+			Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 Riley Sample: hello there"}}},
+		"2026-11-24": {Day: "2026-11-24", Prev: "", SentOrigin: "available",
+			Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 Riley Sample: older unread message"}}},
+	}
+	hub.failKBDay["chat-silent|2026-11-24"] = true
+	t0 := at("2026-11-02", 12)
+	curNow := at("2026-12-01", 12)
+	pl, s := newTestPluginWithHub(t, hub, func() time.Time { return curNow })
+	for _, key := range cards.Outward {
+		d := &cards.Draft{Key: key, Name: cards.NameOf(key, i18n.En), Lang: "en", Source: "from_history",
+			DefaultUse: cards.DefaultUseOf(key), Baseline: true, At: t0}
+		if err := s.st.Save(store.Card(key), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.st.Save(store.Watermarks, watermarks{Chats: map[string]string{"chat-silent": "2026-11-01"}, FirstScan: t0, LastChatsScan: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pl.findProposals(context.Background(), s); err != nil {
+		t.Fatalf("findProposals: %v", err)
+	}
+	if hub.kbDayFails == 0 {
+		t.Fatal("test did not hit the injected kb.day failure")
+	}
+	if got := loadWatermarks(s.st).Chats["chat-silent"]; got != "2026-11-01" {
+		t.Fatalf("incomplete silent chat watermark = %q, want 2026-11-01 (failed day 2026-11-24 must stay unprocessed)", got)
+	}
+}
+
+func TestScanIncompleteSilentChatDoesNotAdvanceWatermark(t *testing.T) {
+	hub := newSinceAwareHub()
+	hub.chats = []wire.KBEntry{{Kind: "chats", ID: "chat-silent", Name: "Quiet", Extra: "group", Source: "lark", Updated: at("2026-11-25", 12)}}
+	hub.days["chat-silent"] = map[string]wire.KBDayResult{
+		"2026-11-25": {Day: "2026-11-25", Prev: "2026-11-24", SentOrigin: "available",
+			Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 Riley Sample: hello there"}}},
+		"2026-11-24": {Day: "2026-11-24", Prev: "", SentOrigin: "available",
+			Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 Riley Sample: older unread message"}}},
+	}
+	hub.failKBDay["chat-silent|2026-11-24"] = true
+	t0 := at("2026-11-02", 12)
+	curNow := at("2026-12-01", 12)
+	pl, s := newTestPluginWithHub(t, hub, func() time.Time { return curNow })
+	if err := s.st.Save(store.Watermarks, watermarks{Chats: map[string]string{"chat-silent": "2026-11-01"}, FirstScan: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pl.runScan(context.Background(), s, &scanJob{done: make(chan struct{})}, 3, cards.Keys); err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+	if hub.kbDayFails == 0 {
+		t.Fatal("test did not hit the injected kb.day failure")
+	}
+	if got := loadWatermarks(s.st).Chats["chat-silent"]; got != "2026-11-01" {
+		t.Fatalf("incomplete full-scan silent chat watermark = %q, want 2026-11-01", got)
+	}
+}
+
+func TestWeeklyCommitsOnlyProcessedSettings(t *testing.T) {
+	hub := newSinceAwareHub()
+	hub.chats = []wire.KBEntry{
+		{Kind: "chats", ID: "chat-casual", Name: "Friend", Extra: "dm", Source: "lark", Updated: at("2026-11-25", 12)},
+		{Kind: "chats", ID: "chat-formal", Name: "Work", Extra: "group", Source: "lark", Updated: at("2026-11-25", 12)},
+	}
+	hub.addChatLines("chat-casual", "2026-11-25", "", minNewLines-20, "casual day1")
+	hub.addChatLines("chat-formal", "2026-11-25", "", minNewLines, "formal day1")
+	t0 := at("2026-11-02", 12)
+	curNow := at("2026-12-01", 12)
+	pl, s := newTestPluginWithHub(t, hub, func() time.Time { return curNow })
+	for _, key := range cards.Outward {
+		d := &cards.Draft{Key: key, Name: cards.NameOf(key, i18n.En), Lang: "en", Source: "from_history",
+			DefaultUse: cards.DefaultUseOf(key), Baseline: true, At: t0}
+		if err := s.st.Save(store.Card(key), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.st.Save(store.Watermarks, watermarks{Chats: map[string]string{"chat-casual": "2026-11-01", "chat-formal": "2026-11-01"}, FirstScan: t0, LastChatsScan: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pl.findProposals(context.Background(), s); err != nil {
+		t.Fatalf("findProposals: %v", err)
+	}
+	wm := loadWatermarks(s.st)
+	if got := wm.Chats["chat-formal"]; got != "2026-11-25" {
+		t.Fatalf("processed formal chat watermark = %q, want 2026-11-25", got)
+	}
+	if got := wm.Chats["chat-casual"]; got != "2026-11-01" {
+		t.Fatalf("below-threshold casual chat watermark = %q, want 2026-11-01", got)
+	}
 }

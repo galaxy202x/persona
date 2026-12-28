@@ -439,8 +439,7 @@ enum HealthTool {
         return type.aggregationStyle == .cumulative ? .cumulativeSum : .discreteAverage
     }
 
-    /// Sleep is a category type: sum every sample whose value counts as asleep,
-    /// clipped to the day so a night that crosses midnight splits correctly.
+    /// Sleep is a category type. Multiple devices and sleep stages can describe the same time.
     @concurrent nonisolated private static func sleepByDay(
         _ store: HKHealthStore,
         start: Date,
@@ -464,16 +463,26 @@ enum HealthTool {
         }
         try Task.checkCancellation()
 
+        return sleepHours(samples, start: start, end: end, calendar: calendar)
+    }
+
+    /// Count the union of asleep intervals, splitting at local midnight before rounding.
+    nonisolated static func sleepHours(
+        _ samples: [HKCategorySample], start: Date, end: Date, calendar: Calendar
+    ) -> [String: JSONValue] {
         let asleepValues = Set(HKCategoryValueSleepAnalysis.allAsleepValues.map(\.rawValue))
         var seconds: [String: TimeInterval] = [:]
-        for sample in samples where asleepValues.contains(sample.value) {
-            var cursor = max(sample.startDate, start)
+        var coveredThrough = start
+        for sample in samples.sorted(by: { $0.startDate < $1.startDate }) where asleepValues.contains(sample.value) {
+            var cursor = max(sample.startDate, coveredThrough)
             let sampleEnd = min(sample.endDate, end)
+            guard cursor < sampleEnd else { continue }
+            coveredThrough = sampleEnd
             while cursor < sampleEnd {
                 let dayStart = calendar.startOfDay(for: cursor)
-                let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? sampleEnd
+                let dayEnd = calendar.dateInterval(of: .day, for: cursor)?.end ?? sampleEnd
                 let chunkEnd = min(dayEnd, sampleEnd)
-                let day = ToolDate.day(dayStart)
+                let day = ToolDate.day(dayStart, timeZone: calendar.timeZone)
                 seconds[day, default: 0] += chunkEnd.timeIntervalSince(cursor)
                 cursor = chunkEnd
             }

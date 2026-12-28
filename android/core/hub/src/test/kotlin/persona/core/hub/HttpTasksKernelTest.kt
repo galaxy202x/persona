@@ -552,26 +552,21 @@ class HttpTasksKernelTest {
         assertEquals(JsonPrimitive("disabled"), wire.request("PUT", path).json()["state"])
     }
 
-    @Test fun scopedProfileWritesCarryFalseAndExplicitNull() = withHub { wire, connection, hub ->
+    @Test fun scopedProfileWritesNeverSendTheRetiredKernelSwitch() = withHub { wire, connection, hub ->
         val management = HttpAssistantManagement(hub.endpoint("lan").url, "fixture-device", connection.http.client)
             .forManager(manager.raw)
         val path = "/api/v1/assistant"
-        wire.reply("""{"manager":"work","tasks_kernel":false}""")
-        assertFalse(management.config().tasksKernelEnabled)
+        // An older manager still returns the legacy key; the client model ignores it and the write path never sends it.
+        wire.reply("""{"manager":"work","tasks_kernel":false,"timeline_highlights":true}""")
+        val config = management.config()
+        assertTrue(config.timelineHighlights == true)
         wire.request("GET", path)
-        wire.reply("""{"manager":"work","tasks_kernel":true}""")
-        assertTrue(management.updateConfig(AssistantConfigUpdate(tasksKernel = FieldUpdate.Clear, expectedTasksKernel = false)).tasksKernelEnabled)
-        val reset = wire.request("PUT", path).json()
-        assertEquals(JsonNull, reset["tasks_kernel"])
-        assertEquals(JsonPrimitive(false), reset["expected_tasks_kernel"])
-        wire.reply("""{"code":"configuration_conflict","error":"Setting changed"}""", status = 409)
-        val update = AssistantConfigUpdate(tasksKernel = FieldUpdate.Set(false), expectedTasksKernel = true)
-        val error = runCatching { management.updateConfig(update) }.exceptionOrNull()
-        assertNotNull(error)
-        assertTrue(isAssistantConfigurationConflict(checkNotNull(error)))
-        val off = wire.request("PUT", path).json()
-        assertEquals(JsonPrimitive(false), off["tasks_kernel"])
-        assertEquals(JsonPrimitive(true), off["expected_tasks_kernel"])
+        wire.reply("""{"manager":"work","timeline_highlights":false}""")
+        management.updateConfig(AssistantConfigUpdate(timelineHighlights = false))
+        val body = wire.request("PUT", path).json()
+        assertFalse("tasks_kernel" in body)
+        assertFalse("expected_tasks_kernel" in body)
+        assertEquals(JsonPrimitive(false), body["timeline_highlights"])
     }
 
     private fun RecordedRequest.json() = JsonCodec.parseToJsonElement(body.readUtf8()).jsonObject

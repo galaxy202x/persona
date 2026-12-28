@@ -388,7 +388,7 @@ func TestCLICallTaskSpawnUsesLivePaneSession(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.mu.Lock()
 	n.panes = boundPanes(map[string]string{"w1:p1": "sess-stale"})
-	n.agents = map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	n.mu.Unlock()
 	taskCall := mcpRelay(t, n, hub)
 
@@ -424,7 +424,7 @@ func TestCLICallAgentToolsGoAsThePaneAgent(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.mu.Lock()
 	n.panes = boundPanes(map[string]string{"w1:p1": "sess-stale", "w2:p2": "sess-bound"})
-	n.agents = map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	n.mu.Unlock()
 	ask, refused := mcpRelayChecked(t, n, hub)
 	for _, name := range callerTools {
@@ -475,7 +475,7 @@ func TestCLICallAgentToolsRefuseUnknownCallers(t *testing.T) {
 	n.codices = newCodexRegistry()
 	n.codices.threads["c0de-10000000000000000000000000000001"] = codexSource{thread: thread, home: "/profiles/codex"}
 	n.mu.Lock()
-	n.agents = map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	n.mu.Unlock()
 	peer := n.peer
 	n.peer = nil
@@ -1062,7 +1062,7 @@ func TestMCPAssistantOfForcesAttestedInboxWorkerSessionID(t *testing.T) {
 	// mcp.call, mcp.tools, and cli.call (callerTools) MUST lock session_id to inboxID, stamp origin="inbox" on calls,
 	// and NEVER escalate assistant to true or spoof another pane.
 	n.mu.Lock()
-	n.agents = map[string]host.Agent{ordinaryID: {PaneID: "w9:p9"}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{ordinaryID: {PaneID: "w9:p9"}})
 	n.mu.Unlock()
 	for _, tc := range []struct {
 		name       string
@@ -1127,7 +1127,7 @@ func TestWebPublishRequiresVerifiedCallerAcrossHarnesses(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.mu.Lock()
 	n.panes = boundPanes(map[string]string{"w1:p1": "sess-pane"})
-	n.agents = map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	n.mu.Unlock()
 	_, refused := mcpRelayChecked(t, n, hub)
 
@@ -1166,7 +1166,7 @@ func TestWebPublishRequiresVerifiedCallerAcrossHarnesses(t *testing.T) {
 
 	const codexThread = "019a1111-1111-7111-8111-111111111111"
 	n.mu.Lock()
-	n.agents[codexThread] = host.Agent{Agent: "codex"}
+	seedLiveAgentLocked(n, codexThread, host.Agent{Agent: "codex"})
 	n.mu.Unlock()
 
 	const rawCLI = "aaaa1111-1111-4111-8111-111111111111"

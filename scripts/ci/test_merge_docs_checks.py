@@ -87,6 +87,70 @@ class MergeDocsChecksTests(unittest.TestCase):
                 self.assertEqual(2, code)
                 self.assertIn("merge docs checks: could not run", stderr)
 
+    def test_detects_docs_with_spaces_and_non_ascii_names(self):
+        self.git("checkout", "-q", "main")
+        self.write(
+            "scripts/test/test_doc_paths.py",
+            "from pathlib import Path\n"
+            "for p in sorted(Path('docs').rglob('*.md')):\n"
+            "    if '(missing.md)' in p.read_text(encoding='utf-8'):\n"
+            "        raise SystemExit(f'missing doc target in {p.as_posix()}')\n",
+        )
+        self.base = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+
+        for branch, rel_path in (
+            ("space-doc", "docs/release notes.md"),
+            ("unicode-doc", "docs/caf\u00e9.md"),
+        ):
+            with self.subTest(path=rel_path):
+                self.git("checkout", "-q", "-b", branch, self.base)
+                self.write(rel_path, "# Notes\n[Broken](missing.md)\n")
+                head = self.commit()
+                code, stdout, stderr = self.run_gate(self.base, head)
+                self.assertEqual(1, code, (stdout, stderr))
+                self.assertIn("missing doc target", stdout + stderr)
+
+    def test_ignores_commit_gpgsign_and_repo_hooks_in_throwaway_merge(self):
+        # Create a non-fast-forward merge scenario by advancing main independently.
+        self.git("checkout", "-q", "main")
+        self.write("README.md", "main advance\n")
+        self.base = self.commit()
+
+        self.git("checkout", "-q", "change")
+        self.write("docs/guide.md", "# Updated guide\n")
+        head = self.commit()
+
+        # Enable GPG signing, signature verification, and repo hooks before invoking the gate.
+        marker = self.repo / ".hook-ran"
+        for hook_name in ("post-checkout", "pre-merge-commit", "post-merge"):
+            hook_path = self.repo / "scripts/hooks" / hook_name
+            hook_path.parent.mkdir(parents=True, exist_ok=True)
+            hook_path.write_text(
+                f"#!/bin/sh\necho {hook_name} >> \"{marker}\"\nexit 1\n",
+                encoding="utf-8",
+            )
+            hook_path.chmod(0o755)
+        self.git("config", "core.hooksPath", "scripts/hooks")
+        self.git("config", "commit.gpgSign", "true")
+        self.git("config", "gpg.program", "/nonexistent/gpg-must-not-run")
+        self.git("config", "merge.verifySignatures", "true")
+
+        code, stdout, stderr = self.run_gate(self.base, head)
+        self.assertEqual(0, code, (stdout, stderr))
+        self.assertIn("doc paths checked on the merge", stdout)
+        self.assertFalse(marker.exists(), "git hooks must not execute during throwaway merge")
+
+    def test_refuses_true_merge_conflict(self):
+        self.write("docs/guide.md", "# Branch version\n")
+        head = self.commit()
+        self.git("checkout", "-q", "main")
+        self.write("docs/guide.md", "# Main version\n")
+        base = self.commit()
+        code, stdout, stderr = self.run_gate(base, head)
+        self.assertEqual(1, code, (stdout, stderr))
+        self.assertIn("does not merge cleanly", stdout + stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

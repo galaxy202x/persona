@@ -298,6 +298,7 @@
   "sensitive_card_title": "内容に敏感な情報が含まれています",
   "sensitive_card_tag": "機密",
   "sensitive_card_notice": "この内容には敏感な情報が含まれ、Lark に表示できません。Persona またはアプリで確認してください。",
+  "sensitive_redacted_note": "Lark での送信のため機密情報を自動でマスクしました。原文は Persona で確認してください。",
   "sender_section_title": "送信元",
   "sender_default_tag": "既定",
   "sender_unavailable_tag": "利用不可",

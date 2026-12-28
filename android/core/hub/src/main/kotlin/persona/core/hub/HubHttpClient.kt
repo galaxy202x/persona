@@ -1,7 +1,5 @@
 package persona.core.hub
 
-import persona.core.contracts.ProtocolCompatibility
-
 import persona.core.contracts.Endpoint
 import persona.core.contracts.Health
 import persona.core.contracts.JsonCodec
@@ -344,7 +342,7 @@ class HubHttpClient(
                 }
                 // The language the app shows, so the hub answers in it (docs/protocol/i18n.md); also on WebSocket upgrades.
                 val builder = request.newBuilder().header("Accept-Language", persona.core.contracts.ClientLanguage.tag)
-                ProtocolCompatibility.clientHeaders.forEach { builder.header(it, clientHeaderValue) }
+                builder.header("X-Persona-Client", clientHeaderValue)
                 if (request.header(persona.core.contracts.api.HubCompat.ClientProtocolHeader) == null) {
                     builder.header(persona.core.contracts.api.HubCompat.ClientProtocolHeader, persona.core.contracts.api.HubCompat.ClientProtocol.toString())
                 }
@@ -353,9 +351,6 @@ class HubHttpClient(
                 }
                 if (appBuild > 0 && request.header(persona.core.contracts.api.HubCompat.AppBuildHeader) == null) {
                     builder.header(persona.core.contracts.api.HubCompat.AppBuildHeader, appBuild.toString())
-                }
-                ProtocolCompatibility.operationHeaders.firstNotNullOfOrNull { request.header(it) }?.let { id ->
-                    ProtocolCompatibility.operationHeaders.forEach { builder.header(it, id) }
                 }
                 // The current assistant (docs/assistant/managers.md): its requests name it; none for the default.
                 // A thing a merged list showed as another manager's (an inbox item, an extension) names that one. A

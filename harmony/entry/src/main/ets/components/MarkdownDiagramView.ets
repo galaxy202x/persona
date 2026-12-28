@@ -55,6 +55,11 @@ struct MarkdownDiagramZoomViewer {
   private startX: number = 0;
   private startY: number = 0;
 
+  @Monitor('kind', 'source', 'pixelMap')
+  diagramChanged(): void {
+    this.resetZoom();
+  }
+
   private resetZoom(): void {
     this.zoom = 1;
     this.shiftX = 0;
@@ -63,8 +68,10 @@ struct MarkdownDiagramZoomViewer {
 
   private fitScale(): number {
     const inset = 2 * Tokens.spaceL;
-    return Math.min(Math.max(1, this.viewportW - inset) / this.naturalWidthVp,
-      Math.max(1, this.viewportH - inset) / this.naturalHeightVp);
+    const natW = Number.isFinite(this.naturalWidthVp) && this.naturalWidthVp > 0 ? this.naturalWidthVp : 320;
+    const natH = Number.isFinite(this.naturalHeightVp) && this.naturalHeightVp > 0 ? this.naturalHeightVp : 180;
+    return Math.min(Math.max(1, this.viewportW - inset) / natW,
+      Math.max(1, this.viewportH - inset) / natH);
   }
 
   private fitWidthVp(): number {
@@ -241,6 +248,8 @@ export struct MarkdownDiagramView {
   private cancelHandle: MarkdownRenderRequestHandle | undefined = undefined;
   private ticket: number = 0;
   private zoomDialog: promptAction.DialogController | undefined = undefined;
+  private appeared: boolean = false;
+  private disposed: boolean = false;
 
   private isDarkTheme(): boolean {
     return this.forceTheme === 'auto' ? this.env.dark : this.forceTheme === 'dark';
@@ -270,26 +279,32 @@ export struct MarkdownDiagramView {
   }
 
   aboutToAppear(): void {
+    this.appeared = true;
+    this.disposed = false;
     // Export snapshots use a forced theme and may never cross a viewport boundary.
-    if (this.forceTheme !== 'auto') void this.loadDiagram();
+    if (this.visible || this.forceTheme !== 'auto') void this.loadDiagram();
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     this.visible = false;
     this.retireDiagram();
   }
 
   @Monitor('kind', 'source', 'points', 'forceTheme', 'env.dark')
   sourceChanged(): void {
+    if (!this.appeared || this.disposed) return;
     this.retireDiagram();
     this.entry = undefined;
     this.cardHeight = 0;
     this.failedReason = '';
-    this.loading = true;
-    if (this.visible || this.forceTheme !== 'auto') void this.loadDiagram();
+    const shouldLoad = this.visible || this.forceTheme !== 'auto';
+    this.loading = shouldLoad;
+    if (shouldLoad) void this.loadDiagram();
   }
 
   private visibilityChanged(visible: boolean): void {
+    if (this.disposed) return;
     if (visible === this.visible) return;
     this.visible = visible;
     if (this.forceTheme !== 'auto') return;
@@ -301,6 +316,7 @@ export struct MarkdownDiagramView {
 
   private retireDiagram(): void {
     this.ticket++;
+    this.loading = false;
     this.cancelHandle?.cancel();
     this.cancelHandle = undefined;
     this.closeZoomViewer();
@@ -318,6 +334,10 @@ export struct MarkdownDiagramView {
   }
 
   private async loadDiagram(): Promise<void> {
+    if (this.disposed) {
+      this.loading = false;
+      return;
+    }
     const ticket = ++this.ticket;
     this.cancelHandle?.cancel();
     if (!canRenderMarkdownSource(this.kind, this.source) || !Number.isFinite(this.points) || this.points <= 0) {
@@ -337,22 +357,26 @@ export struct MarkdownDiagramView {
         this.getUIContext().getHostContext(),
         handle
       );
-      if (ticket !== this.ticket || handle.cancelled) return;
+      if (this.disposed || ticket !== this.ticket || handle.cancelled) return;
       // The host clamps before reporting dimensions. An edge at the cap can be cropped;
       // keep the complete selectable source instead of presenting an incomplete diagram.
       if (!(result.widthVp >= 1 && result.widthVp < RENDER_MAX_WIDTH_VP &&
         result.heightVp >= 1 && result.heightVp < 4096)) return;
       const pm = await this.queue.decodePixelMap(result);
-      if (ticket !== this.ticket || handle.cancelled) {
+      if (this.disposed || ticket !== this.ticket || handle.cancelled) {
         try { await pm?.release(); } catch (_) {}
         return;
       }
       if (!pm) return;
       const geometry: DiagramGeometry = { widthVp: result.widthVp, heightVp: result.heightVp };
+      const previous = this.pixelMap;
       this.entry = geometry;
       this.pixelMap = pm;
+      if (previous && previous !== pm) {
+        try { void previous.release().catch((): void => {}); } catch (_) {}
+      }
     } catch (err) {
-      if (ticket !== this.ticket || handle.cancelled) return;
+      if (this.disposed || ticket !== this.ticket || handle.cancelled) return;
       const msg = err instanceof Error ? err.message : '';
       this.failedReason = msg === 'renderer_unavailable' || msg === 'render_cancelled' ? '' : msg.slice(0, 160);
     } finally {
@@ -372,33 +396,37 @@ export struct MarkdownDiagramView {
       naturalWidthVp: this.entry?.widthVp ?? 320,
       naturalHeightVp: this.entry?.heightVp ?? 180,
       dark: this.isDarkTheme(),
-      onClose: (): void => dialog.close()
+      onClose: (): void => { try { dialog.close(); } catch (_) {} }
     })
   }
 
   private zoomDismissed(dialog: promptAction.DialogController): void {
     if (this.zoomDialog !== dialog) return;
     this.zoomDialog = undefined;
-    if (!this.visible && this.forceTheme === 'auto') this.retireDiagram();
+    if (this.disposed || (!this.visible && this.forceTheme === 'auto')) this.retireDiagram();
   }
 
   private openZoomViewer(): void {
-    if (this.zoomDialog) return;
+    if (this.disposed || this.zoomDialog) return;
     const dialog = new promptAction.DialogController();
     this.zoomDialog = dialog;
-    this.getUIContext().getPromptAction().presentCustomDialog(() => this.zoomContent(dialog), dialog, {
-      width: '100%',
-      height: '100%',
-      alignment: DialogAlignment.Center,
-      cornerRadius: 0,
-      maskColor: Color.Transparent,
-      backgroundColor: Color.Transparent,
-      backgroundBlurStyle: BlurStyle.NONE,
-      transition: this.env.reduceMotion
-        ? TransitionEffect.IDENTITY
-        : TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })).animation(Motion.reveal(this.env.reduceMotion)),
-      onDidDisappear: (): void => this.zoomDismissed(dialog)
-    }).catch((): void => this.zoomDismissed(dialog));
+    try {
+      this.getUIContext().getPromptAction().presentCustomDialog(() => this.zoomContent(dialog), dialog, {
+        width: '100%',
+        height: '100%',
+        alignment: DialogAlignment.Center,
+        cornerRadius: 0,
+        maskColor: Color.Transparent,
+        backgroundColor: Color.Transparent,
+        backgroundBlurStyle: BlurStyle.NONE,
+        transition: this.env.reduceMotion
+          ? TransitionEffect.IDENTITY
+          : TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })).animation(Motion.reveal(this.env.reduceMotion)),
+        onDidDisappear: (): void => this.zoomDismissed(dialog)
+      }).catch((): void => this.zoomDismissed(dialog));
+    } catch (_) {
+      this.zoomDismissed(dialog);
+    }
   }
 
   @Computed get titleLabel(): string {

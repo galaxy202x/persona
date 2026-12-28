@@ -1,6 +1,7 @@
 import { HubAccess } from '../core/HubAccess';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { ScreenCredentialStore } from './ScreenCredentialStore';
 import {
@@ -88,16 +89,21 @@ export class CredentialVault {
     return pairing ? pairing.generation : '';
   }
 
-  private readEpochFile(epochPath: string): number {
-    if (!fileIo.accessSync(epochPath)) return 0;
-    const file = fileIo.openSync(epochPath, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW);
+  private async readEpochFile(epochPath: string): Promise<number> {
+    let file: fileIo.File | undefined;
     try {
-      const size = fileIo.statSync(file.fd).size;
+      file = await fileIo.open(epochPath, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW);
+    } catch (error) {
+      if ((error as BusinessError).code === 13900002) return 0;
+      throw error as Error;
+    }
+    try {
+      const size = (await fileIo.stat(file.fd)).size;
       if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_EPOCH_FILE_BYTES) {
         throw new Error('storage_unavailable');
       }
       const buf = new ArrayBuffer(size + 1);
-      const bytes = fileIo.readSync(file.fd, buf, { offset: 0 });
+      const bytes = await fileIo.read(file.fd, buf, { offset: 0 });
       if (bytes !== size) throw new Error('storage_unavailable');
       const view = new Uint8Array(buf, 0, bytes);
       if (view[0] < 0x31 || view[0] > 0x39) throw new Error('storage_unavailable');
@@ -110,17 +116,20 @@ export class CredentialVault {
       }
       return parsed;
     } finally {
-      fileIo.closeSync(file);
+      try { await fileIo.close(file); } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('cleanup:vault_epoch_close', typeof code === 'number' ? code : 0);
+      }
     }
   }
 
   // Persist the cross-process monotonic counter via temp-file write + fsync + atomic rename
   // + parent-directory fsync while holding /device-credentials.lock, keeping the lock inode untouched.
-  private nextLockEpoch(floor: number = 0): number {
+  private async nextLockEpoch(floor: number = 0): Promise<number> {
     const dir = this.context.getApplicationContext().filesDir;
     const epochPath = dir + EPOCH_FILE;
     const tmpPath = epochPath + '.tmp';
-    const current = this.readEpochFile(epochPath);
+    const current = await this.readEpochFile(epochPath);
     const base = Math.max(current, floor, CredentialVault.lastEpoch);
     if (!Number.isSafeInteger(base) || base >= Number.MAX_SAFE_INTEGER) {
       throw new Error('storage_unavailable');
@@ -129,28 +138,37 @@ export class CredentialVault {
     const bytes = new util.TextEncoder().encodeInto(String(next));
     let committed = false;
     try {
-      const tmp = fileIo.openSync(
+      const tmp = await fileIo.open(
         tmpPath,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC | fileIo.OpenMode.NOFOLLOW
       );
       try {
-        const written = fileIo.writeSync(tmp.fd, bytes.buffer, { offset: 0, length: bytes.byteLength });
+        const written = await fileIo.write(tmp.fd, bytes.buffer, { offset: 0, length: bytes.byteLength });
         if (written !== bytes.byteLength) throw new Error('storage_unavailable');
-        fileIo.fsyncSync(tmp.fd);
+        await fileIo.fsync(tmp.fd);
       } finally {
-        fileIo.closeSync(tmp);
+        try { await fileIo.close(tmp); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:vault_tmp_close', typeof code === 'number' ? code : 0);
+        }
       }
-      fileIo.renameSync(tmpPath, epochPath);
-      const dirFile = fileIo.openSync(dir, fileIo.OpenMode.READ_ONLY);
+      await fileIo.rename(tmpPath, epochPath);
+      const dirFile = await fileIo.open(dir, fileIo.OpenMode.READ_ONLY);
       try {
-        fileIo.fsyncSync(dirFile.fd);
+        await fileIo.fsync(dirFile.fd);
       } finally {
-        fileIo.closeSync(dirFile);
+        try { await fileIo.close(dirFile); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:vault_dir_close', typeof code === 'number' ? code : 0);
+        }
       }
       committed = true;
     } finally {
       if (!committed) {
-        try { fileIo.unlinkSync(tmpPath); } catch (_) {}
+        try { await fileIo.unlink(tmpPath); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:vault_tmp_unlink', typeof code === 'number' ? code : 0);
+        }
       }
     }
     CredentialVault.lastEpoch = next;
@@ -249,7 +267,7 @@ export class CredentialVault {
           // (a peer may have committed a newer generation before lock acquisition). Advance the
           // shared lock epoch so both pre-lock and concurrent unread pairings stay fenced.
           failedGeneration = '';
-          try { failedEpoch = this.nextLockEpoch(failedEpoch); } catch (_) { failedEpoch = 0; }
+          try { failedEpoch = await this.nextLockEpoch(failedEpoch); } catch (_) { failedEpoch = 0; }
         }
         throw err as Error;
       }
@@ -360,7 +378,7 @@ export class CredentialVault {
     const protectedCredential = access ? access.protect(token) : token;
     await this.change(hubId, false, async (): Promise<void> => {
       const existing = await this.readPairing(hubId).catch((): StoredPairing | null => null);
-      const epoch = this.nextLockEpoch(existing ? existing.epoch : 0);
+      const epoch = await this.nextLockEpoch(existing ? existing.epoch : 0);
       // A single AssetStore update publishes generation, durable epoch, and credential atomically.
       const stored = ENVELOPE_V2 + util.generateRandomUUID() + '\u0000' + String(epoch) + '\u0000' + protectedCredential;
       const encoded = new util.TextEncoder().encodeInto(stored);

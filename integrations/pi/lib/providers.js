@@ -22,6 +22,8 @@ function readLaunchKey(socket) {
   }
 }
 
+const MAX_ANSWER_CHARS = 2 * 1024 * 1024
+
 /**
  * Ask the node for the providers (one request, one JSON line back). null when there is nothing to ask (no node, no
  * launch key this process can read: a sandbox that hides the data directory) or the node refused; never throws.
@@ -42,6 +44,7 @@ export function askPersonaProviders({ socket = nodeSocketPath(), timeoutMs = 300
     const finish = (v) => {
       if (done) return
       done = true
+      buf = ''
       clearTimeout(timer)
       conn?.destroy()
       resolve(v)
@@ -57,9 +60,10 @@ export function askPersonaProviders({ socket = nodeSocketPath(), timeoutMs = 300
     const timer = setTimeout(() => { log('persona providers: the node did not answer in time'); finish(null) }, timeoutMs)
     timer.unref?.()
     conn.on('error', () => finish(null))
-    conn.on('end', () => finish(parseAnswer(buf.trim())))
-    conn.on('close', () => finish(parseAnswer(buf.trim())))
+    conn.on('end', () => { if (!done) finish(parseAnswer(buf.trim())) })
+    conn.on('close', () => { if (!done) finish(parseAnswer(buf.trim())) })
     conn.on('connect', () => {
+      if (done) return
       try {
         conn.write(JSON.stringify({ kind: 'launcher.pi', launch_key: key }) + '\n')
       } catch {
@@ -67,10 +71,22 @@ export function askPersonaProviders({ socket = nodeSocketPath(), timeoutMs = 300
       }
     })
     conn.on('data', (chunk) => {
+      if (done) return
       buf += chunk
       const nl = buf.indexOf('\n')
-      if (nl < 0) return
-      finish(parseAnswer(buf.slice(0, nl)))
+      if (nl >= 0) {
+        if (nl > MAX_ANSWER_CHARS) {
+          log('persona providers: response too large')
+          finish(null)
+          return
+        }
+        finish(parseAnswer(buf.slice(0, nl)))
+        return
+      }
+      if (buf.length > MAX_ANSWER_CHARS) {
+        log('persona providers: response too large')
+        finish(null)
+      }
     })
   })
 }

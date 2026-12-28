@@ -345,16 +345,15 @@ printf '\033]1337;ShellIntegrationVersion=14;shell=zsh\007{"type":"result","subt
 	}
 }
 
-// checkWithFakeClaude runs "Test" against a fake claude, with the timeout cut to timeout (#5951).
+// checkWithFakeClaude runs "Test" against a fake claude, with the timeout cut to timeout through the parent context (#5951).
 func checkWithFakeClaude(t *testing.T, script string, timeout time.Duration) proto.LauncherCheck {
 	t.Helper()
 	fakeClaudeHome(t, script)
-	was := launcherCheckTimeout
-	launcherCheckTimeout = timeout
-	t.Cleanup(func() { launcherCheckTimeout = was })
 	home := os.Getenv("HOME")
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), logger: log.New(io.Discard, "", 0)}
-	return n.launcherCheck(context.Background(), "claude")
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return n.launcherCheck(ctx, "claude")
 }
 
 // A check that runs out of time says what was printed before it did: the upstream's error, not only that no answer

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -107,7 +108,7 @@ func (s *Service) adoptStartedSession(ctx context.Context, m Device, launcher, c
 	// Use m's home directly without extra devices.list RPCs, and only resolve
 	// wantAgent lazily when matching a managed Antigravity launcher whose
 	// companion row reports launcher="agy".
-	dirKey := func(dir string) string { return homeDirKey(dir, m.Home, m.HomeReal) }
+	dirKey := func(dir string) string { return managedworkspace.HomeDirKey(dir, m.Home, m.HomeReal) }
 	wantAgentResolved := false
 	wantAgent := ""
 	for attempt := 0; attempt < 2; attempt++ {

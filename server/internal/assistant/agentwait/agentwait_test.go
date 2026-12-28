@@ -472,3 +472,27 @@ func TestObserveRejectsErrorCutoffRefusalPlaceholderAndErrorNotices(t *testing.T
 		}
 	})
 }
+
+// Why an action was refused is said inside the turn. The reply after it still answers this input, and so does a question.
+func TestObservePassesARefusalInTheTurn(t *testing.T) {
+	at := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	items := []proto.Item{
+		{ID: "u", Role: "user", Kind: proto.KindText, Text: "Look.", ClientMsgID: "mine", TS: at},
+		{ID: "r", Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice, TS: at.Add(time.Second)},
+		{ID: "a", Role: "assistant", Kind: proto.KindText, Text: "Done by reading.", TS: at.Add(2 * time.Second)},
+	}
+	c := proto.Session{Status: proto.StatusIdle, UpdatedAt: at.Add(2 * time.Second)}
+	if state, reply, _, ok := Observe(items, "mine", c); !ok || state != "completed" || reply != "Done by reading." {
+		t.Fatalf("(%q, %q, %v)", state, reply, ok)
+	}
+	if it, ok := FindInput(items, "mine"); !ok || it.ID != "u" {
+		t.Fatalf("the input: %+v, %v", it, ok)
+	}
+	if !readInputStillUnanswered(items[:2], "mine") || readInputStillUnanswered(items, "mine") || !readHasInputBefore(items, 3, "mine") {
+		t.Fatal("the refusal counts as an answer, or as another input")
+	}
+	items[1].Role, items[1].Kind, items[1].Text = "user", proto.KindText, "Something else first."
+	if _, _, _, ok := Observe(items, "mine", c); ok {
+		t.Fatal("another input's reply was taken for this one's")
+	}
+}

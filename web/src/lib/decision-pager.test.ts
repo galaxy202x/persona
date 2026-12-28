@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DECISION_SHOWN_LIMIT, DECISION_SHOWN_STORAGE_KEY, decisionCards, decisionDots, decisionKey, decisionPosition, rememberDecisionShown, shownDecisionKeys, taskDecisionCards, withheldRowCards } from "./decision-pager";
+import { decisionCards, decisionDots, decisionKey, taskDecisionCards, withheldRowCards } from "./decision-pager";
+import { DECISION_SHOWN_LIMIT, DECISION_SHOWN_STORAGE_KEY, decisionPosition, rememberDecisionShown, shownDecisionKeys } from "./decision-pager-cards";
 import { assistantEntries } from "./assistant-entries";
 import { blockedDecisionSkip, decisionSource } from "./decision-details";
 import type { Interaction, Item } from "./types";

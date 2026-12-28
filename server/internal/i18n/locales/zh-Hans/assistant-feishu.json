@@ -122,6 +122,8 @@
   "missing_pieces_other": "这条回答有 {count} 段没能发到飞书（第 {pieces} 段），完整内容在 App 里看。",
   "file_too_large": "这些文件太大，没交给助手：{files}。可以放到电脑上，再告诉它路径。",
   "file_too_large_only": "文件太大（{files}），可以放到电脑上，再告诉助手路径。",
+  "file_restricted": "受飞书文件或群权限限制，这些附件未能下载：{files}。其余消息内容已正常交给助手。",
+  "file_restricted_only": "受飞书文件或群权限限制，附件未能下载（{files}）。可以放到电脑上，再告诉助手路径。",
   "thread_unbound": "这个话题还没有绑定待办，你的消息没有转出去。发「/ai」加一句想做的事就能建一个待办，也可以先在 App 里把话题绑到一个待办上。",
   "thread_done": "这个话题绑定的待办已经完成，你的回复没有转出去。要继续的话，先在 App 里重新打开它。",
   "thread_question": "在飞书话题里的回复",

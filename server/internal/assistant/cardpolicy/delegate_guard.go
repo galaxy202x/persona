@@ -64,7 +64,7 @@ var (
 		"いいえ", "キャンセル", "スキップ", "後で", // i18n-ignore: Japanese hold-off labels
 	}
 	// holdOffNegatedPrefixes directly negate one following action verb ("先不合并", "暂不发布", "先別推送", "don't merge yet").
-	// Chinese prefixes accept only an exact risky action word or an entry in holdOffNegatedSafeVerbs.
+	// Both English and Chinese prefixes accept only an exact risky action word or an explicit safe action verb.
 	holdOffNegatedPrefixes = []string{
 		"don't", "do not",
 		"先不", "暂不", "暫不", "不要", "不用", "先别", "先別", "别", "別", // i18n-ignore: hold-off negation prefixes
@@ -73,6 +73,13 @@ var (
 	// (e.g. "先别做", "先不动", "暫不改"). Unknown remainders such as "別管測試", "別等了", or "別備份" are rejected.
 	holdOffNegatedSafeVerbs = []string{
 		"做", "动", "動", "改", "补", "補", "发", "發", "推", "删", "刪", "操作", "处理", "處理", "启用", "啟用", // i18n-ignore: safe negated single-verb hold-offs
+	}
+	// holdOffNegatedEnglishSafeVerbs are explicit forward action verbs allowed after "don't" / "do not"
+	// (e.g. "don't change", "don't do it", "don't run it"). Double-negations ("don't cancel", "don't wait",
+	// "don't skip") and safeguard skips ("don't test", "don't backup", "don't check") are rejected.
+	holdOffNegatedEnglishSafeVerbs = []string{
+		"do", "change", "update", "modify", "edit", "touch", "run", "apply",
+		"start", "create", "add", "remove", "ship", "submit", "enable", "act", "execute",
 	}
 	// holdOffExactNegations are explicit negated Chinese action labels without bare "不" wildcarding.
 	holdOffExactNegations = []string{
@@ -185,9 +192,9 @@ func DelegateRedLine(texts ...string) bool {
 // DelegateBlockedInteraction enforces hard P0 exclusions before any delegation attempt:
 // web_publish confirmation cards, IxPermission/IxPlan/IxScreen, structured forms (Fields),
 // secrets/private/outward/owner proposals, irreversible/visible_to_others, owner_action,
-// send-as-user, and credential prompts.
+// send-as-user, credential prompts, and a shared Codex's cards, whose node takes the owner's answer only.
 func DelegateBlockedInteraction(ix proto.Interaction) bool {
-	if ix.ToolName == assistantwire.ArtifactToolName {
+	if ix.ToolName == assistantwire.ArtifactToolName || CodexObserverCard(ix) {
 		return true
 	}
 	if ix.Kind != proto.IxQuestion || len(ix.Questions) == 0 || len(ix.Fields) > 0 {
@@ -322,9 +329,35 @@ func HoldsOff(label string, isRisky func(...string) bool) bool {
 			}
 			return isExactRiskyWord(rest) || slices.Contains(holdOffNegatedSafeVerbs, rest)
 		}
-		return true
+		return isSafeEnglishNegatedRest(rest)
 	}
 	return false
+}
+
+// isSafeEnglishNegatedRest accepts bare negation or one exact risky / safe forward action verb
+// followed by an optional generic object pronoun ("it", "this", "that", "them") and/or time
+// deferral ("yet", "now", "for now"). Double-negations, safeguard skips, and multi-verb clauses fail closed.
+func isSafeEnglishNegatedRest(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	fields := strings.Fields(rest)
+	if n := len(fields); n >= 2 && fields[n-2] == "for" && fields[n-1] == "now" {
+		fields = fields[:n-2]
+	} else if n >= 1 && (fields[n-1] == "yet" || fields[n-1] == "now") {
+		fields = fields[:n-1]
+	}
+	if n := len(fields); n >= 1 {
+		switch fields[n-1] {
+		case "it", "this", "that", "them":
+			fields = fields[:n-1]
+		}
+	}
+	if len(fields) != 1 {
+		return false
+	}
+	verb := fields[0]
+	return isExactRiskyWord(verb) || slices.Contains(holdOffNegatedEnglishSafeVerbs, verb)
 }
 
 func textRisky(t string, isRisky func(...string) bool) bool {

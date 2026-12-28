@@ -318,6 +318,68 @@ func TestHealthClaimRouteRejectsUnofficialInstallationAvailability(t *testing.T)
 	}
 }
 
+func TestHealthClaimOfficialPackageProvenance(t *testing.T) {
+	retired, other := newMarketKey(t).text, newMarketKey(t).text
+	for _, tc := range []struct {
+		name          string
+		installedKey  string
+		catalogState  string
+		wantOfficial  bool
+		wantSignature string
+	}{
+		{"current_key", "", extension.SigSigned, true, extSigOfficial},
+		{"retired_key", retired, extension.SigSigned, true, extSigMarketInvalid},
+		{"retired_key_unverified_catalog", retired, "", true, extSigMarketInvalid},
+		{"retired_key_failed_catalog", retired, extension.SigInvalid, true, extSigMarketInvalid},
+		{"unrecognized_key", other, extension.SigSigned, false, extSigMarketInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, policy, _, token := newHealthClaimRouteTest(t, modapi.ModuleOwnershipLegacy, func(row *extension.Record) {
+				if tc.installedKey != "" {
+					row.MarketKey = tc.installedKey
+				}
+			})
+			h.extensions.h = h
+			extension.Official.PreviousSigningKeys = []string{retired}
+			if tc.catalogState != extension.SigSigned {
+				h.extensions.markets.byID["official"].rec.Signature = extension.MarketSignature{State: tc.catalogState}
+			}
+			handler := h.routes()
+
+			path := healthClaimPath(healthhost.ProviderID, "")
+			code, claim := call(t, handler, http.MethodGet, path+"/preflight", token, "")
+			installation, _ := claim["installation"].(map[string]any)
+			if code != http.StatusOK || installation["official"] != tc.wantOfficial ||
+				installation["signed"] != tc.wantOfficial || claim["claim_available"] != tc.wantOfficial {
+				t.Errorf("claim preflight code=%d body=%v, want official=%v", code, claim, tc.wantOfficial)
+			}
+
+			code, detail := call(t, handler, http.MethodGet, "/api/v1/extensions/"+healthhost.ProviderID+"/-/", token, "")
+			signature, _ := detail["market_signature"].(map[string]any)
+			if code != http.StatusOK || detail["official_package"] != tc.wantOfficial || signature["state"] != tc.wantSignature {
+				t.Errorf("extension detail code=%d official_package=%v market_signature.state=%v, want %v and %q",
+					code, detail["official_package"], signature["state"], tc.wantOfficial, tc.wantSignature)
+			}
+
+			// A successful takeover pins the existing package and uses it as the claimed provider.
+			p := h.extensions.reg.SnapshotExact(healthhost.ProviderID)
+			policy.ownership.State = modapi.ModuleOwnershipClaimed
+			policy.ownership.Evidence = modapi.PackageEvidence{PackageVersion: p.Record.Version, PackageDigest: p.Record.PackageDigest}
+			status, err := h.moduleProviderStatus(t.Context(), policy)
+			if err != nil || status.Matched != tc.wantOfficial {
+				t.Errorf("claimed provider status=%+v err=%v, want matched=%v", status, err, tc.wantOfficial)
+			}
+
+			policy.ownership.Evidence.PackageDigest = ""
+			status, err = h.moduleProviderStatus(t.Context(), policy)
+			wantLegacyMatch := tc.wantOfficial && tc.catalogState == extension.SigSigned
+			if err != nil || status.Matched != wantLegacyMatch {
+				t.Errorf("provider without pinned digest status=%+v err=%v, want matched=%v", status, err, wantLegacyMatch)
+			}
+		})
+	}
+}
+
 func TestHealthClaimRouteRejectsUninstalledInstallation(t *testing.T) {
 	h, _, svc, token := newHealthClaimRouteTest(t, modapi.ModuleOwnershipLegacy)
 	emptyReg := extension.NewRegistry(t.TempDir(), newExtensionStore(), nil, 0)

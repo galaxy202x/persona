@@ -14,7 +14,6 @@ import (
 const (
 	RouteTodoRolePipeline            = "GET /api/v1/todos/{id}/pipeline"
 	RouteTodoRolePipelineStart       = "POST /api/v1/todos/{id}/pipeline"
-	RouteTodoRolePipelineReceipt     = "POST /api/v1/todos/{id}/pipeline/receipt"
 	RouteTodoRolePipelineHotSwap     = "POST /api/v1/todos/{id}/pipeline/hot-swap"
 	RouteTodoRolePipelineDispatch    = "POST /api/v1/todos/{id}/pipeline/dispatch"
 	RouteTodoRolePipelineResume      = "POST /api/v1/todos/{id}/pipeline/resume"
@@ -31,7 +30,6 @@ func init() {
 var todoRolePipelineRoutes = []string{
 	RouteTodoRolePipeline,
 	RouteTodoRolePipelineStart,
-	RouteTodoRolePipelineReceipt,
 	RouteTodoRolePipelineHotSwap,
 	RouteTodoRolePipelineDispatch,
 	RouteTodoRolePipelineResume,
@@ -573,7 +571,7 @@ type RolePipelineStartRequest struct {
 	MaxReworkRounds *int                `json:"max_rework_rounds,omitempty"`
 }
 
-// RolePipelineReceiptRequest is POST /api/v1/todos/{id}/pipeline/receipt.
+// RolePipelineReceiptRequest is POST /api/v1/tasks/{id}/pipeline/receipt.
 type RolePipelineReceiptRequest struct {
 	Receipt RolePipelineReceipt `json:"receipt"`
 	// A parallel receipt needs either the exact revision or the seat's unique

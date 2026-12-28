@@ -9,8 +9,9 @@ import (
 
 // CardWakeTurns reads the exact automated input and its output. Never treat a
 // queued input, a user quote or output from the next turn as this wake's work.
-// The returned map keys each logical relay id by the items of that turn.
-func CardWakeTurns(items []proto.Item) map[string][]proto.Item {
+// The map holds each relay's output. The second result identifies the latest
+// input only, since a session error belongs to that turn even when it has no output.
+func CardWakeTurns(items []proto.Item) (map[string][]proto.Item, string) {
 	out := make(map[string][]proto.Item)
 	start, id := 0, ""
 	for i, item := range items {
@@ -31,5 +32,5 @@ func CardWakeTurns(items []proto.Item) map[string][]proto.Item {
 	if id != "" && (start < len(items) || out[id] == nil) {
 		out[id] = items[start:]
 	}
-	return out
+	return out, id
 }

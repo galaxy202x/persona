@@ -830,11 +830,19 @@ func (r *hubRunner) wait(ctx context.Context, deviceID, taskID string, timeoutS 
 		return remoteTask{}, false, errNotFound
 	}
 	readerConversationID := originConversationIDFrom(ctx)
+	isOrigin := readerConversationID != "" && readerConversationID == mt.originConversationID
 	mt.activeWaiters.Add(1)
 	defer mt.activeWaiters.Add(-1)
-	if readerConversationID != "" && readerConversationID == mt.originConversationID {
+	originReleased := false
+	releaseOrigin := func() {
+		if isOrigin && !originReleased {
+			originReleased = true
+			mt.originWaiters.Add(-1)
+		}
+	}
+	defer releaseOrigin()
+	if isOrigin {
 		mt.originWaiters.Add(1)
-		defer mt.originWaiters.Add(-1)
 	}
 	mt.mu.Lock()
 	initial := mt.snapshotLocked()
@@ -882,8 +890,27 @@ func (r *hubRunner) wait(ctx context.Context, deviceID, taskID string, timeoutS 
 			cur.Changed = &changed
 			return cur, true, nil
 		case <-ctx.Done():
+			// The caller leaves without reading the terminal snapshot. Release the
+			// origin waiter before re-checking, so a terminal transition that
+			// deferred its wake to this wait is still delivered.
+			if isOrigin {
+				releaseOrigin()
+				r.abandonOriginWait(mt)
+			}
 			return remoteTask{}, true, ctx.Err()
 		}
+	}
+}
+
+// abandonOriginWait re-checks a task after its origin wait left without reading
+// the terminal snapshot, so a wake that was deferred to that wait still fires.
+func (r *hubRunner) abandonOriginWait(mt *hubManagedTask) {
+	mt.mu.Lock()
+	terminal := isTerminalStatus(mt.task.Status)
+	step := stepVal(mt.task.Step)
+	mt.mu.Unlock()
+	if terminal {
+		r.maybeNotifyTerminal(mt, step)
 	}
 }
 
@@ -3929,37 +3956,14 @@ func inferRequiresForeground(waitingFor, reason, pkg string) bool {
 	if strings.EqualFold(strings.TrimSpace(waitingFor), "screen_locked") {
 		return true
 	}
-	blob := strings.ToLower(waitingFor + " " + reason + " " + pkg)
+	raw := waitingFor + " " + reason + " " + pkg
+	blob := strings.ToLower(raw)
 	for _, kw := range []string{"screen_locked", "biometric", "fingerprint", "faceid", "指纹", "面容", "刷脸", "人脸", "flag_secure", "protected"} {
 		if strings.Contains(blob, kw) {
 			return true
 		}
 	}
-	return containsASCIIWord(blob, "face")
-}
-
-func containsASCIIWord(s, word string) bool {
-	if word == "" || len(s) < len(word) {
-		return false
-	}
-	isWordChar := func(b byte) bool {
-		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
-	}
-	for i := 0; i <= len(s)-len(word); {
-		idx := strings.Index(s[i:], word)
-		if idx < 0 {
-			return false
-		}
-		start := i + idx
-		end := start + len(word)
-		leftOK := start == 0 || !isWordChar(s[start-1])
-		rightOK := end == len(s) || !isWordChar(s[end])
-		if leftOK && rightOK {
-			return true
-		}
-		i = start + 1
-	}
-	return false
+	return containsIdentifierWord(raw, "face")
 }
 
 func handoverHintFor(requiresForeground bool) string {

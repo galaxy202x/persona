@@ -1,18 +1,24 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import test from 'node:test';
 
 const scripts = fileURLToPath(new URL('../scripts/', import.meta.url));
-const python = (args, input) => execFileSync('python3', ['-IB', ...args], { cwd: scripts, encoding: 'utf8', input });
+const python = (args, input) => execFileSync('python3', ['-IB', ...args], {
+  cwd: scripts, encoding: 'utf8', input, timeout: 30_000,
+});
 
 function checkCases(cases) {
+  // Keep the many repeated host snapshots small on the synchronous stdin pipe.
+  const input = deflateSync(JSON.stringify(cases));
   return JSON.parse(python(['-c', `
-import json, sys
+import json, sys, zlib
 sys.path.insert(0, '.')
 from shell_boundaries import check
-print(json.dumps([list(check(*case)) for case in json.load(sys.stdin)]))
-`], JSON.stringify(cases)));
+cases = json.loads(zlib.decompress(sys.stdin.buffer.read()))
+print(json.dumps([list(check(*case)) for case in cases]))
+`], input));
 }
 
 function checkTrees(files, before = {}) {
@@ -614,6 +620,7 @@ test('imported ArkUI controls retain their original mount budget; types do not g
 });
 
 test('builder slots keep exact per-builder counts, even when the fragment is already in HEAD', () => {
+  const cases = [];
   for (const [path, from, to, error] of [
     [modals, 'this.quickPaletteSheet()', 'this.phoneSettings()', /sheet phoneSettings: expected 1 anchors, got 2/],
     [fold, 'this.panes()', 'this.panes(); Row().bindSheet(true, this.screen(), {})', /sheet screen: expected 0 anchors/],
@@ -628,13 +635,15 @@ test('builder slots keep exact per-builder counts, even when the fragment is alr
     [sheets, 'this.content()', 'const again = this.content; again()', /invoke builder slot content directly/]
   ]) {
     const changed = { ...extractedIndex, [path]: extractedIndex[path].replace(from, to) };
-    for (const before of [{ [index]: legacy }, changed]) assert.match(checkTrees(changed, before).join(), error);
+    for (const before of [{ [index]: legacy }, changed]) cases.push([changed, before, error, path]);
   }
+  assertRejected(cases);
   const moved = leaves[nav].replace('this.agentsList()', '').replace('this.projectRoot()', 'this.projectRoot(); this.agentsList()');
   assert.match(checkTrees({ ...extractedIndex, [nav]: moved }, extractedIndex).join(), /agentsList in railShell/);
 });
 
 test('non-UI model fragments cannot take UI dependencies or mount native or local components', () => {
+  const cases = [];
   for (const path of Object.keys(models)) {
     for (const [code, error] of [
       ["import { ExistingSheet } from '../components/ExistingSheet';", /non-UI fragment cannot import components\/ExistingSheet/],
@@ -646,9 +655,10 @@ test('non-UI model fragments cannot take UI dependencies or mount native or loca
       ['function render() { ExistingSheet({}) }', /non-UI fragment cannot mount ExistingSheet/]
     ]) {
       const changed = { ...extractedIndex, [path]: code };
-      for (const before of [{ [index]: legacy }, changed]) assert.match(checkTrees(changed, before).join(), error);
+      for (const before of [{ [index]: legacy }, changed]) cases.push([changed, before, error, path]);
     }
   }
+  assertRejected(cases);
 });
 
 test('model imports come from Index only at extraction, then ratchet against each model alone', () => {
@@ -856,6 +866,7 @@ test('workbench and modal inputs are private and new model budgets are independe
   assert.deepEqual(checkTrees(tree, base), []);
   assert.deepEqual(checkTrees(tree, tree), []);
   assert.match(checkTrees({ ...tree, [launch]: '', [routes]: dep }, tree).join(), /ShellRoutes.*new import models\/Wire.ResourceRow/);
+  const cases = [];
   for (const [path, code, failure] of [
     [fold, "import { ShellRoutes } from '../models/ShellRoutes';", /private Index fragment/],
     [modals, "import { ShellWorkstation } from '../models/ShellWorkstation';", /private Index fragment/],
@@ -869,6 +880,118 @@ test('workbench and modal inputs are private and new model budgets are independe
     [modals, "import { Sheet } from '@kit.ArkUI'; const Alt = enabled ? other() : Sheet;", /indirect mounts/]
   ]) {
     const changed = { ...tree, [path]: code + tree[path] };
-    for (const before of [base, changed]) assert.match(checkTrees(changed, before).join(), failure);
+    for (const before of [base, changed]) cases.push([changed, before, failure, path]);
   }
+  assertRejected(cases);
+});
+
+test('R03 rejects empty catches at production boundaries even with comments and a parameter', () => {
+  const path = 'models/Draft.ets';
+  const prior = 'try { load() } catch (e) { failed(e) }';
+  assertRejected([
+    [{ [path]: 'try { load() } catch (e) { /* ignored */ }' }, { [path]: prior }, /Draft.ets.*empty catch/],
+    [{ [path]: 'try { save() } catch {}' }, { 'models/Other.ets': 'try { read() } catch {}' }, /Draft.ets.*empty catch/],
+  ]);
+});
+
+test('R03 compares component IDs across files without trading one duplicate for another', () => {
+  const a = 'components/One.ets', b = 'components/Two.ets';
+  const before = { [a]: "Text('A').id('shared')", [b]: "Row() {}.id('shared')" };
+  const moved = { [a]: 'Row() {}.id("next")', [b]: "Column().id(/* id */ 'next')" };
+  assertRejected([
+    [moved, before, /duplicate.*next/],
+    [{ ...before, [a]: before[a] + " Button().id('shared')" }, before, /duplicate.*shared/],
+    [{ [a]: before[a] + ' Text().id(`shared`)' }, {}, /duplicate.*shared/],
+  ]);
+  assert.deepEqual(checkTrees({ [a]: before[a] + ' Text().id(`shared`)' }, before), []);
+});
+
+test('R03 traps a new ArkUI overlay including a chained modifier, with no credit from other files', () => {
+  const before = { 'components/Card.ets': 'Row() {}.overlay(this.rim())' };
+  assertRejected([
+    [{ 'components/Tray.ets': 'Button().width(40)\n .overlay(this.rim())' }, before, /Tray.ets.*overlay/],
+    [{ 'components/Tray.ets': 'Stack() {}.overlay(\'text\')' }, {}, /Tray.ets.*overlay/],
+  ]);
+});
+
+test('R03 preserves historic counts, reading state, dynamic IDs, regex, comments and recovery', () => {
+  const path = 'components/Tray.ets';
+  const legacy = "Row() {}.overlay(this.rim()); try { close() } catch {}";
+  const current = legacy + `
+    this.header?.overlay(this.owner, 'chat', true)
+    this.state.overlay(this.owner, 'read', false)
+    Button().id('choice.' + key)
+    Button().id('choice.' + value)
+    Row() {}.id(\`notice.\${key}\`)
+    Row() {}.id(\`notice.\${key}\`)
+    const ignored = "Button().overlay(x).id('choice')"
+    const parsed = /catch {}/
+    // Text('').id('choice').overlay(this.rim())
+    try { store() } catch (error) { retain(error) }
+  `;
+  assert.deepEqual(checkTrees({ [path]: current }, { [path]: legacy }), []);
+});
+
+test('R03 requires the explicit merge parent in PR CI even in a shallow checkout', () => {
+  python(['-c', `
+import os, sys
+from unittest.mock import Mock, patch
+sys.path.insert(0, '.')
+import shell_boundaries as boundary
+repo = Mock()
+repo.run.return_value = b'true'
+repo.merge_base.side_effect = boundary.CheckError('missing base')
+repo.tree_entries.side_effect = AssertionError('tried to compare the PR to itself instead of the base')
+with patch.dict(os.environ, HARMONY_SHELL_BASE='HEAD^1'), patch.object(boundary,'Repository',return_value=repo):
+    try:
+        boundary.main()
+    except boundary.CheckError:
+        repo.merge_base.assert_called_once_with('HEAD^1', 'HEAD')
+    else:
+        raise AssertionError('missing comparison base was ignored')
+`]);
+});
+
+test('R03 normalizes grouped and trailing-comma literal .id() selectors', () => {
+  const first = 'components/First.ets';
+  const second = 'components/Second.ets';
+  const grouped = checkTrees(
+    { [first]: "Row() {}.id(('shared'))", [second]: "Button().id('shared')" },
+    { [first]: "Row() {}.id('shared')" }
+  );
+  assert.match(grouped.join('\n'), /duplicate component id "shared"/);
+  const trailing = checkTrees(
+    { [first]: "Row() {}.id('shared',)", [second]: "Button().id('shared')" },
+    { [first]: "Row() {}.id('shared')" }
+  );
+  assert.match(trailing.join('\n'), /duplicate component id "shared"/);
+  const concat = checkTrees(
+    { [first]: "Row() {}.id(('a') + ('b'))", [second]: "Button().id(('a') + ('b'))" },
+    {}
+  );
+  assert.deepEqual(concat, []);
+});
+
+test('R03 unescapes JS/TS string escapes in literal .id() selectors', () => {
+  const first = 'components/First.ets';
+  const second = 'components/Second.ets';
+  const base = { [first]: "Row() {}.id('shared')" };
+  assertRejected([
+    [{ ...base, [second]: "Button().id('\\u0073hared')" }, base, /duplicate component id "shared"/],
+    [{ ...base, [second]: 'Button().id("\\u{73}hared")' }, base, /duplicate component id "shared"/],
+    [{ ...base, [second]: "Button().id('\\x73hared')" }, base, /duplicate component id "shared"/],
+    [{ ...base, [second]: "Button().id('sh\\ared')" }, base, /duplicate component id "shared"/],
+    [{ ...base, [second]: 'Button().id(`s\\u0068ared`)' }, base, /duplicate component id "shared"/],
+    [{ [first]: "Row() {}.id('a\\nb')", [second]: "Button().id('a\\u000ab')" }, { [first]: "Row() {}.id('a\\nb')" }, /duplicate component id/],
+    [{ [first]: "Row() {}.id('\\uD83D\\uDE00')", [second]: "Button().id('\\u{1F600}')" }, {}, /duplicate component id/],
+    [{ [first]: "Row() {}.id('notice.${key}')", [second]: 'Button().id(`notice.\\${key}`)' }, {}, /duplicate component id "notice\.\$\{key\}"/],
+  ]);
+  assert.deepEqual(checkTrees({
+    [first]: "Row() {}.id('a\\\\u0073')",
+    [second]: "Button().id('as')",
+  }, {}), []);
+  assert.deepEqual(checkTrees({
+    [first]: 'Row() {}.id(`notice.${key}`)',
+    [second]: 'Button().id(`notice.${key}`)',
+  }, {}), []);
 });

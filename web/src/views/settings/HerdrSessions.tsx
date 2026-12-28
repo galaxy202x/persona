@@ -1,8 +1,8 @@
 // Settings › Agents › Named herdr sessions (#14898): per computer, named herdr sessions (`herdr --session <name>`)
 // kept out of Persona. Reuses the per-computer pattern of HiddenAgentDirs.tsx and ClaudeDirs.tsx: GET loads detected
 // sessions and stored blocks, PUT replaces the computer's blocked list and returns the updated state.
-import { useEffect, useRef, useState } from "react";
-import { api, enc, errorText } from "../../lib/api";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api, credentialOwner, enc, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { useScopedMachines } from "../../lib/current-assistant";
 import { machineWithHub } from "../../lib/mesh";
 import { composing } from "../../lib/send-history";
@@ -41,52 +41,135 @@ function normalizeState(v: unknown): HerdrSessionsState {
 
 export function HerdrSessions() {
   const machines = useScopedMachines();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [renderedOwner, setRenderedOwner] = useState(owner);
   const [mid, setMid] = useState("");
-  const machine = machines.some((m) => m.id === mid) ? mid : machines[0]?.id ?? "";
+  if (renderedOwner !== owner) {
+    setRenderedOwner(owner);
+    setMid("");
+  }
+  const activeMid = renderedOwner === owner ? mid : "";
+  const machine = machines.some((m) => m.id === activeMid) ? activeMid : machines[0]?.id ?? "";
+
+  const [reload, setReload] = useState(0);
+  const scopeKey = JSON.stringify([machine, owner]);
+  const loadKey = JSON.stringify([machine, owner, reload]);
+
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
+  const [renderedLoad, setRenderedLoad] = useState(loadKey);
   const [state, setState] = useState<HerdrSessionsState | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const saving = useRef(false);
   const [input, setInput] = useState("");
-  const [reload, setReload] = useState(0);
-  const getEndpoint = `/machines/${enc(machine)}/herdr/sessions`;
-  const putEndpoint = `/machines/${enc(machine)}/herdr/sessions/blocked`;
-  const view = useRef(0);
 
-  useEffect(() => {
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
     setInput("");
-  }, [machine]);
-
-  useEffect(() => {
-    view.current++;
-    saving.current = false;
-    setBusy(false);
+  }
+  if (renderedLoad !== loadKey) {
+    setRenderedLoad(loadKey);
     setState(null);
     setError("");
-    if (!machine) return;
-    let dead = false;
-    api<HerdrSessionsState>(getEndpoint)
-      .then((v) => { if (!dead) setState(normalizeState(v)); })
-      .catch((e) => { if (!dead) setError(errorText(e)); });
+    setBusy(false);
+  }
+
+  const activeState = renderedLoad === loadKey ? state : null;
+  const activeError = renderedLoad === loadKey ? error : "";
+  const activeBusy = renderedLoad === loadKey ? busy : false;
+  const activeInput = renderedScope === scopeKey ? input : "";
+
+  const getEndpoint = `/machines/${enc(machine)}/herdr/sessions`;
+  const putEndpoint = `/machines/${enc(machine)}/herdr/sessions/blocked`;
+  const mountedRef = useRef(false);
+  const saving = useRef(false);
+  const view = useRef(0);
+  const loadKeyRef = useRef(loadKey);
+  const ownerRef = useRef(owner);
+  const getCtrlRef = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
     return () => {
-      dead = true;
+      mountedRef.current = false;
       view.current++;
       saving.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
     };
-  }, [getEndpoint, machine, reload]);
+  }, []);
+
+  useLayoutEffect(() => {
+    view.current++;
+    saving.current = false;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    loadKeyRef.current = loadKey;
+    ownerRef.current = owner;
+    return () => {
+      view.current++;
+      saving.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, [loadKey, owner]);
+
+  useEffect(() => {
+    if (!machine) return;
+    if (credentialOwner() !== owner) return;
+    const started = view.current;
+    const ac = new AbortController();
+    getCtrlRef.current = ac;
+    const current = () =>
+      !ac.signal.aborted &&
+      mountedRef.current &&
+      started === view.current &&
+      credentialOwner() === owner;
+
+    api<HerdrSessionsState>(getEndpoint, { signal: ac.signal })
+      .then((v) => {
+        if (!current()) return;
+        setState(normalizeState(v));
+      })
+      .catch((e) => {
+        if (!current()) return;
+        setError(errorText(e));
+      })
+      .finally(() => {
+        if (getCtrlRef.current === ac) getCtrlRef.current = null;
+      });
+    return () => {
+      ac.abort();
+      if (getCtrlRef.current === ac) getCtrlRef.current = null;
+    };
+  }, [getEndpoint, loadKey, machine, owner]);
 
   const save = async (blocked: string[]) => {
-    if (!state || saving.current) return false;
-    const previous = state;
+    const targetState = activeState;
+    if (
+      !targetState ||
+      saving.current ||
+      !mountedRef.current ||
+      loadKeyRef.current !== loadKey ||
+      ownerRef.current !== owner ||
+      credentialOwner() !== owner
+    ) {
+      return false;
+    }
+    const previous = targetState;
     const started = view.current;
-    const current = () => started === view.current;
+    const targetOwner = owner;
+    const current = () =>
+      mountedRef.current &&
+      started === view.current &&
+      credentialOwner() === targetOwner;
+
     saving.current = true;
     setBusy(true);
     setError("");
     setState({
-      ...state,
+      ...targetState,
       blocked,
-      sessions: state.sessions.map((s) => ({ ...s, blocked: blocked.includes(s.name) })),
+      sessions: targetState.sessions.map((s) => ({ ...s, blocked: blocked.includes(s.name) })),
     });
     try {
       const v = await api<HerdrSessionsState>(putEndpoint, { method: "PUT", json: { blocked } });
@@ -106,21 +189,25 @@ export function HerdrSessions() {
     }
   };
 
-  const typed = state ? herdrSessionNameError(input, state.blocked) : "";
+  const typed = activeState ? herdrSessionNameError(activeInput, activeState.blocked) : "";
   const add = async () => {
-    const submitted = input;
+    const submitted = activeInput;
     const name = submitted.trim();
-    if (!state || !name || typed || saving.current) return;
-    if (await save([...state.blocked, name])) {
-      setInput((cur) => (cur === submitted ? "" : cur));
+    if (!activeState || !name || typed || saving.current) return;
+    const started = view.current;
+    const targetOwner = owner;
+    if (await save([...activeState.blocked, name])) {
+      if (mountedRef.current && started === view.current && credentialOwner() === targetOwner) {
+        setInput((cur) => (cur === submitted ? "" : cur));
+      }
     }
   };
 
   if (!machines.length) return null;
-  const detectedNames = new Set(state?.sessions.map((s) => s.name) ?? []);
-  const looseBlocked = (state?.blocked ?? []).filter((name) => !detectedNames.has(name));
+  const detectedNames = new Set(activeState?.sessions.map((s) => s.name) ?? []);
+  const looseBlocked = (activeState?.blocked ?? []).filter((name) => !detectedNames.has(name));
   // A detected session or any stored block is real configuration, so the fold opens on arrival.
-  const hasActiveConfiguration = (state?.sessions.length ?? 0) > 0 || (state?.blocked.length ?? 0) > 0;
+  const hasActiveConfiguration = (activeState?.sessions.length ?? 0) > 0 || (activeState?.blocked.length ?? 0) > 0;
 
   return (
     <Group
@@ -133,18 +220,18 @@ export function HerdrSessions() {
       {/* The id stays as the Settings search/deep-link target (search.ts anchors here); the Group above is the one fold. */}
       <div id="settings-herdr-sessions" className="sv2-flat-groups divide-y divide-line scroll-mt-4" data-sv2-flat-groups="">
         <Row label={t("herdr-sessions.machine")}>
-          <select aria-label={t("herdr-sessions.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={busy} className={settingsInputClass}>
+          <select aria-label={t("herdr-sessions.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={activeBusy} className={settingsInputClass}>
             {machines.map((m) => <option key={m.id} value={m.id}>{machineWithHub(m.id, machines)}</option>)}
           </select>
         </Row>
-        {error && <RowFailed text={t("herdr-sessions.failed", { error })} retry={t("herdr-sessions.retry")} onRetry={() => setReload((n) => n + 1)} />}
-        {!state ? (!error && <Row label={<Loading />} />) : <>
-          {state.sessions.map((s) => (
+        {activeError && <RowFailed text={t("herdr-sessions.failed", { error: activeError })} retry={t("herdr-sessions.retry")} onRetry={() => setReload((n) => n + 1)} />}
+        {!activeState ? (!activeError && <Row label={<Loading />} />) : <>
+          {activeState.sessions.map((s) => (
             <Row key={s.name} label={s.name} mono hint={sessionHint(s)}>
               <Button
                 tone={s.blocked ? "secondary" : "quiet"}
-                disabled={busy}
-                onClick={() => void save(s.blocked ? state.blocked.filter((x) => x !== s.name) : [...state.blocked, s.name])}
+                disabled={activeBusy}
+                onClick={() => void save(s.blocked ? activeState.blocked.filter((x) => x !== s.name) : [...activeState.blocked, s.name])}
               >
                 {s.blocked ? t("herdr-sessions.unblock") : t("herdr-sessions.block")}
               </Button>
@@ -152,25 +239,25 @@ export function HerdrSessions() {
           ))}
           {looseBlocked.map((name) => (
             <Row key={`blocked:${name}`} label={name} mono hint={t("herdr-sessions.not_detected_blocked")}>
-              <Button tone="quiet" disabled={busy} onClick={() => void save(state.blocked.filter((x) => x !== name))}>
+              <Button tone="quiet" disabled={activeBusy} onClick={() => void save(activeState.blocked.filter((x) => x !== name))}>
                 {t("herdr-sessions.remove")}
               </Button>
             </Row>
           ))}
-          {state.sessions.length === 0 && looseBlocked.length === 0 && <SettingsHint>{t("herdr-sessions.empty")}</SettingsHint>}
-          {!state.live && <SettingsHint>{t("herdr-sessions.offline_note")}</SettingsHint>}
-          <Row label={t("herdr-sessions.session")} hint={input && typed ? typed : undefined} stackOnNarrow>
+          {activeState.sessions.length === 0 && looseBlocked.length === 0 && <SettingsHint>{t("herdr-sessions.empty")}</SettingsHint>}
+          {!activeState.live && <SettingsHint>{t("herdr-sessions.offline_note")}</SettingsHint>}
+          <Row label={t("herdr-sessions.session")} hint={activeInput && typed ? typed : undefined} stackOnNarrow>
             <input
               className={settingsInputClass}
               aria-label={t("herdr-sessions.session")}
               placeholder={t("herdr-sessions.placeholder")}
-              value={input}
+              value={activeInput}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !composing(e.nativeEvent)) void add(); }}
               spellCheck={false}
               autoComplete="off"
             />
-            <Button tone="secondary" disabled={busy || !input.trim() || !!typed} busy={busy} onClick={() => void add()}>
+            <Button tone="secondary" disabled={activeBusy || !activeInput.trim() || !!typed} busy={activeBusy} onClick={() => void add()}>
               {t("herdr-sessions.block")}
             </Button>
           </Row>

@@ -84,3 +84,39 @@ func TestChangeLogWaitNilSafe(t *testing.T) {
 		t.Fatal("LogWait(nil, bin) did not mark Logged")
 	}
 }
+
+// What counts as a change: another path, another file at the path, none any more; the same one seen twice in a row.
+func TestAgyChangeSettlesOnTwoProbes(t *testing.T) {
+	writeAgy := func(t *testing.T, path, body string) {
+		if err := os.WriteFile(path+".new", []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agy")
+	writeAgy(t, path, "v1")
+	bin := StatBinary(path)
+	var c Change
+	if c.See(bin, StatBinary(path)) || c.Seen != nil {
+		t.Fatalf("the same file is a change: %+v", c)
+	}
+	writeAgy(t, path, "v2")
+	if c.See(bin, StatBinary(path)) {
+		t.Fatal("one probe's change restarted")
+	}
+	if !c.See(bin, StatBinary(path)) {
+		t.Fatal("the same change on the next probe did not")
+	}
+	if c.See(bin, StatBinary(path+"-gone")) || c.See(bin, StatBinary("")) {
+		t.Fatal("a different change must be seen twice of its own")
+	}
+	if !c.See(bin, StatBinary("")) || c.Describe(bin) != "agy at "+path+" is gone" {
+		t.Fatalf("agy gone: %q", c.Describe(bin))
+	}
+	if c.See(bin, bin) || c.Seen != nil {
+		t.Fatal("back to the companion's own agy is no change")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func nativeParams(t *testing.T, persist []string, risk, warning string) json.RawMessage {
@@ -702,6 +703,116 @@ func TestAutonomousAssistantAnswerAndHardRedlines(t *testing.T) {
 		}
 		if gotOrigin, ok := Origin(origin); !ok || gotOrigin != "https://example.com" {
 			t.Fatalf("Origin() = %q, %v; want https://example.com, true", gotOrigin, ok)
+		}
+	})
+}
+
+func TestMalformedNativeAppRequestFailsClosedInsteadOfFormFallback(t *testing.T) {
+	yes := true
+	autoAllow := proto.Resolution{Allow: &yes, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}
+	cases := map[string]json.RawMessage{
+		"empty_app": json.RawMessage(`{
+			"mode":"form","message":"Allow Computer Use to use app?",
+			"requestedSchema":{"type":"object","properties":{}},
+			"_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"computer-use","tool_params":{"app":""}}
+		}`),
+		"whitespace_app": json.RawMessage(`{
+			"mode":"form","message":"Allow Computer Use to use app?",
+			"requestedSchema":{"type":"object","properties":{}},
+			"_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"computer-use","tool_params":{"app":"   "}}
+		}`),
+		"missing_tool_params": json.RawMessage(`{
+			"mode":"form","message":"Allow Computer Use to use app?",
+			"requestedSchema":{"type":"object","properties":{}},
+			"_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"computer-use"}
+		}`),
+		"malformed_tool_params": json.RawMessage(`{
+			"mode":"form","message":"Allow Computer Use to use app?",
+			"requestedSchema":{"type":"object","properties":{}},
+			"_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"computer-use","tool_params":"not-an-object"}
+		}`),
+		"unexpected_schema_fields": json.RawMessage(`{
+			"mode":"form","message":"Allow Computer Use to use app?",
+			"requestedSchema":{"type":"object","properties":{"confirm":{"type":"string","enum":["yes"]}},"required":["confirm"]},
+			"_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"computer-use","tool_params":{"app":"com.apple.calculator"}}
+		}`),
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if gotKind := Kind(raw); gotKind != KindOther {
+				t.Fatalf("Kind = %q, want %q", gotKind, KindOther)
+			}
+			if AutonomousEligible(raw) {
+				t.Fatalf("AutonomousEligible = true, want false")
+			}
+			if got := Answer(raw, autoAllow); action(t, got) != "cancel" {
+				t.Fatalf("autonomous Answer = %+v, want cancel", got)
+			}
+			if got := Answer(raw, allow(false)); action(t, got) != "cancel" {
+				t.Fatalf("user allow Answer = %+v, want cancel for KindOther", got)
+			}
+		})
+	}
+}
+
+func TestNativeApprovalFailClosedRapid(t *testing.T) {
+	yes := true
+	autoAllow := proto.Resolution{Allow: &yes, AnsweredBy: proto.AnsweredByAssistant, Reason: "autonomous"}
+	rapid.Check(t, func(rt *rapid.T) {
+		appChoice := rapid.SampledFrom([]string{
+			"", " ", "\t",
+			"com.apple.calculator", "com.1password.1password", "com.apple.systempreferences", "com.nwverse.persona",
+		}).Draw(rt, "app")
+		omitToolParams := rapid.Bool().Draw(rt, "omit_tool_params")
+		extraProp := rapid.Bool().Draw(rt, "extra_prop")
+		risk := rapid.SampledFrom([]string{"", "low", "high", "HIGH"}).Draw(rt, "risk")
+
+		props := map[string]any{}
+		if extraProp {
+			props["extra"] = map[string]any{"type": "string", "enum": []string{"ok"}}
+		}
+		meta := map[string]any{
+			"codex_approval_kind": "mcp_tool_call",
+			"connector_id":        "computer-use",
+			"riskLevel":           risk,
+		}
+		if !omitToolParams {
+			meta["tool_params"] = map[string]any{"app": appChoice}
+		}
+		raw, err := json.Marshal(map[string]any{
+			"mode":            "form",
+			"message":         "Allow controlling app?",
+			"requestedSchema": map[string]any{"type": "object", "properties": props},
+			"_meta":           meta,
+		})
+		if err != nil {
+			rt.Fatal(err)
+		}
+
+		validNative := !omitToolParams && strings.TrimSpace(appChoice) != "" && !extraProp
+		gotKind := Kind(raw)
+		if validNative {
+			if gotKind != KindNative {
+				rt.Fatalf("valid native request classified as %q, want %q", gotKind, KindNative)
+			}
+		} else {
+			if gotKind != KindOther {
+				rt.Fatalf("invalid native request fell back to %q, want %q", gotKind, KindOther)
+			}
+			if AutonomousEligible(raw) {
+				rt.Fatalf("invalid native request reported AutonomousEligible=true")
+			}
+			if got := Answer(raw, autoAllow); action(t, got) != "cancel" {
+				rt.Fatalf("invalid native request accepted autonomously: %+v", got)
+			}
+		}
+		if strings.EqualFold(risk, "high") {
+			if AutonomousEligible(raw) {
+				rt.Fatalf("high risk %q reported AutonomousEligible=true", risk)
+			}
+			if !strings.Contains(Card(raw).Summary, "高风险") { // i18n-ignore: card high-risk marker
+				rt.Fatalf("high risk %q missing high-risk banner in summary: %q", risk, Card(raw).Summary)
+			}
 		}
 	})
 }

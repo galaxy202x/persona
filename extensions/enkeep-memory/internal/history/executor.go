@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -47,6 +48,8 @@ const (
 	HistoryMaxPendingCommitBytes = int64(4 << 20)
 	historyCheckpointStopReason  = "checkpoint_save_failed"
 )
+
+const pendingInvalidOutput = "invalid_output"
 
 // historyCheckpointDue decides whether one checkpoint trigger fired. Round-end and
 // cancellation pass force=true; otherwise only the elapsed interval or the pending-byte
@@ -307,6 +310,7 @@ type ExecReport struct {
 	ModelCalls       int `json:"model_calls"`
 	Archived         int `json:"archived"`
 	DoneMarked       int `json:"done_marked"`
+	PendingOutput    int `json:"pending_output,omitempty"`
 	EntriesProduced  int `json:"entries_produced"`
 	SlotResults      int `json:"slot_results"`
 	CurrentValues    int `json:"current_values"`
@@ -485,6 +489,9 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 			Processed:               rep.Processed,
 			Replayed:                rep.Replayed,
 			ModelCalls:              rep.ModelCalls,
+			Scanned:                 rep.Scanned,
+			Archived:                rep.Archived,
+			PendingOutput:           rep.PendingOutput,
 			Committed:               int(committedUnits.Load()),
 			ErrorCount:              len(rep.Errors),
 		}
@@ -1031,18 +1038,34 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 				return oc
 			}
 			req.Multiple = len(ranked) >= 2
-			release, gerr := gate.Acquire(ctx)
-			if gerr != nil {
-				oc.Status = "error"
-				oc.Error = gerr.Error()
-				return oc
+			call := func() (string, error) {
+				release, err := gate.Acquire(ctx)
+				if err != nil {
+					return "", err
+				}
+				defer release()
+				modelCalls.Add(1)
+				oc.ModelCalls++
+				answer, err := cfg.Model.CallContract(ctx, req)
+				if err != nil {
+					return "", err
+				}
+				var out schema.DailyOutput
+				if json.Unmarshal([]byte(answer), &out) != nil || out.Observations == nil {
+					return "", &model.UnreadableOutputError{Message: "invalid history extraction JSON"}
+				}
+				return answer, nil
 			}
-			answer, merr := cfg.Model.CallContract(ctx, req)
-			release()
+			answer, merr := call()
+			invalidOutput := errors.Is(merr, model.ErrUnreadableOutput)
+			if caller, ok := cfg.Model.(*ModelContractCaller); ok && invalidOutput && caller.canLowerEffort() {
+				req.lowEffort = true
+				answer, merr = call()
+			}
 			if merr != nil {
-				if errors.Is(merr, model.ErrRefused) {
-					modelCalls.Add(1)
-					oc.ModelCalls = 1
+				if invalidOutput {
+					oc.Reason = pendingInvalidOutput
+				} else if errors.Is(merr, model.ErrRefused) {
 					oc.Status = "skipped"
 					oc.Reason = skipReasonModelRefused
 					refusalSkips.Add(1)
@@ -1067,14 +1090,8 @@ func RunExecute(ctx context.Context, deps ExecDeps) (*ExecReport, error) {
 				return oc
 			}
 			raw = answer
-			modelCalls.Add(1)
 		}
 		oc.Replayed = replayed
-		if replayed {
-			oc.ModelCalls = 0
-		} else {
-			oc.ModelCalls = 1
-		}
 
 		// 3. Project (era stamping + entry/record build) before archiving fresh answers so
 		// unparseable or type-mismatched replies never land in history/raw/*.jsonl.gz.
@@ -1280,6 +1297,9 @@ dispatch:
 			}
 			rep.Yielded = true
 		case "error":
+			if oc.Reason == pendingInvalidOutput {
+				rep.PendingOutput++
+			}
 			addError("unit %s/%s: %s", oc.Chat, oc.Day, oc.Error)
 		}
 		if oc.Acked {

@@ -27,10 +27,10 @@ export function ChannelDefaultsDialog({ manager, provider: fixedProvider, channe
   const [provider, setProvider] = useState(fixedProvider ?? first?.provider ?? "");
   const [channel, setChannel] = useState(fixedChannel ?? first?.channel ?? "");
   const [editing, setEditing] = useState<{ scope: string; draft: PolicyDraft }>();
-  const { busy, error, write } = useExternalWrite();
 
   const ref = channelInput(provider, channel);
   const scope = ref ? refKey(ref) : "";
+  const { busy, error, write } = useExternalWrite(`${manager}\0${scope}`);
   const refJSON = ref ? JSON.stringify(ref) : "";
   const read = useCallback((signal: AbortSignal) => readExternalPolicy(manager, JSON.parse(refJSON) as ExternalRef, signal), [manager, refJSON]);
   const saved = useExternalRead(refJSON ? read : null);

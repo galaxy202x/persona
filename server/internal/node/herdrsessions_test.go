@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -19,7 +20,7 @@ func testHerdrNode(dir string) *Node {
 		dir:    dir,
 		home:   dir,
 		logger: log.New(io.Discard, "", 0),
-		agents: map[string]host.Agent{},
+		panes:  panes.PaneBookWithRows(map[string]host.Agent{}, nil),
 		hooks:  newHookTurns(),
 		cdirs:  newClaudeDirs(),
 		state:  newState(),
@@ -36,7 +37,7 @@ func TestBlockedHerdrSessionsPersistAndConfigure(t *testing.T) {
 	// Live agent in @agent:w1:p1 is remembered when "agent" is blocked.
 	sid := "0e000000-0000-4000-8000-0000000000cc"
 	n.mu.Lock()
-	n.agents[sid] = host.Agent{PaneID: "@agent:w1:p1", Cwd: "/work/repo"}
+	seedLiveAgentLocked(n, sid, host.Agent{PaneID: "@agent:w1:p1", Cwd: "/work/repo"})
 	n.mu.Unlock()
 
 	if _, err := request(t, n, "node.configure", map[string]any{"herdr_sessions_blocked": []string{"agent"}}); err != nil {

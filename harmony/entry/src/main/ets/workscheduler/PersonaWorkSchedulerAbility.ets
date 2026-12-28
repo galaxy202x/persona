@@ -10,6 +10,7 @@ import {
   WIDGET_STORE_FORM_NAMES_KEY,
   WIDGET_STORE_LAST_BG_REFRESH_KEY,
   WIDGET_STORE_NAME,
+  WIDGET_PENDING_TOGGLE_TTL_MS,
   WIDGET_STORE_PENDING_TOGGLES_KEY,
   WIDGET_STORE_RECONCILE_FLAG_KEY,
   WIDGET_STORE_SNAPSHOT_KEY,
@@ -22,7 +23,7 @@ import {
   toOverviewWidgetBindingObject,
   updateWidgetCardsBackgroundMeta
 } from '../core/WidgetCards';
-import type { WidgetCardsSnapshot, WidgetFormName } from '../core/WidgetCards';
+import type { WidgetCardsSnapshot, WidgetFormName, WidgetPendingTodoToggle } from '../core/WidgetCards';
 import {
   WIDGET_REFRESH_WORK_ID,
   WIDGET_STORE_BG_HEALTH_KEY,
@@ -266,6 +267,18 @@ export default class PersonaWorkSchedulerAbility extends WorkSchedulerExtensionA
           }
           const cardsSnapshot = parseWidgetCardsSnapshot(current[WIDGET_STORE_CARDS_KEY] || '');
           const pendingToggles = parsePendingTodoToggles(current[WIDGET_STORE_PENDING_TOGGLES_KEY] || '');
+          let scopedPendingCount = 0;
+          for (let i = 0; i < pendingToggles.length; i++) {
+            const entry: WidgetPendingTodoToggle = pendingToggles[i];
+            if (entry.queuedAt > 0 && nowMs > entry.queuedAt && nowMs - entry.queuedAt > WIDGET_PENDING_TOGGLE_TTL_MS) {
+              continue;
+            }
+            if (entry.demoMode === cardsSnapshot.demoMode &&
+              entry.profileId === cardsSnapshot.profileId &&
+              entry.managerId === cardsSnapshot.managerId) {
+              scopedPendingCount++;
+            }
+          }
           const rolledCards = reconcileWidgetMeetingAtTime(cardsSnapshot, nowMs);
           // Occurrence-aware rollover detection (Astra P2-R2-04).
           const meetingNeedsRollover = rolledCards !== cardsSnapshot && (
@@ -277,13 +290,13 @@ export default class PersonaWorkSchedulerAbility extends WorkSchedulerExtensionA
           );
           // Conservative reconciliation on truncated scans (Astra P1-R2-03).
           const reconcileTotal = scanResult.truncated
-            ? Math.max(1, unknownMutationsCount + pendingToggles.length)
-            : (unknownMutationsCount + pendingToggles.length);
+            ? Math.max(1, unknownMutationsCount + scopedPendingCount)
+            : (unknownMutationsCount + scopedPendingCount);
           const needsDelivery = meetingNeedsRollover || reconcileTotal > 0 || prevHealth.pendingDelivery === true;
           const skip = shouldSkipBackgroundRefresh({
             lastSuccessAt: prevHealth.lastSuccessAt,
             nowMs: nowMs,
-            hasPendingToggles: pendingToggles.length > 0,
+            hasPendingToggles: scopedPendingCount > 0,
             hasPendingReconcile: reconcileTotal > 0 || scanResult.truncated,
             meetingNeedsRollover: meetingNeedsRollover,
             pendingDelivery: prevHealth.pendingDelivery === true
@@ -316,7 +329,7 @@ export default class PersonaWorkSchedulerAbility extends WorkSchedulerExtensionA
 
           const updatedCards: WidgetCardsSnapshot = updateWidgetCardsBackgroundMeta(
             rolledCards,
-            pendingToggles.length,
+            scopedPendingCount,
             reconcileTotal,
             nowMs
           );

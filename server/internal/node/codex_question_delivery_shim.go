@@ -9,7 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -130,7 +129,7 @@ func (n *Node) deliverCodexQuestion(ctx context.Context, session string, card *c
 	} else if joined {
 		err = n.sendCodex(ctx, session, msg, nil)
 	} else {
-		err = n.codexType(ctx, card.pane, msg, codexstart.BoxShows)
+		err = n.submitCodexQuestionReply(ctx, card.pane, msg)
 	}
 	if err != nil {
 		if interrupt {

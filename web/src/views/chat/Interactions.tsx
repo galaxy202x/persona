@@ -1450,7 +1450,7 @@ function SupervisorHeldCard({ ix }: { ix: Interaction }) {
         </p>
       )}
     >
-      {toRead ? (
+      {toRead || ix.kind === "permission" ? (
         <Suspense fallback={<Loading />}><CardToReadBody ix={ix} fallback={detail && detail !== title ? detail : undefined} /></Suspense>
       ) : (
         detail && detail !== title && <p className="text-meta leading-snug break-words whitespace-pre-wrap text-ink-2">{detail}</p>
@@ -1836,7 +1836,8 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   const from = ix.folded_under && (ix.kind !== "permission" || isSecretRun(ix) || isSecretHandoff(ix) || isCommandInput(ix)) ? permissionFrom(ix) : "";
   // what it asks in one line, as the folded cards' line says it (the command of a tool approval, a question)
   const about = cardLine(ix);
-  const disabled = pending || (!canApprove && !managerWork && !toRead && !handBackOnly);
+  // a held or read-only card has no answers to lock, and its Expand and Details must work where the session cannot be answered
+  const disabled = pending || (!canApprove && !managerWork && !held && !handBackOnly);
   // drawn by a module (the last branch above): no Card, so no header or ⋯ to carry the pager's controls
   const moduleDrawn = Boolean(renderer) && !held && !isSessionReview(ix) && !["question", "plan", "permission", "elicitation"].includes(ix.kind) && !isSecretRun(ix) && !isSecretHandoff(ix);
   // To decide's controls go over the card when it has no header for them, or when it cannot be answered here (its
@@ -1866,7 +1867,7 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
               </div>
             )}
             <DecisionCardContext.Provider value={separateNavigation ? { ...decision, navigation: undefined, viewSource: undefined, position: undefined, onCollapse: undefined } : decision}>
-              <fieldset disabled={disabled} className={canApprove || toRead ? "contents" : undefined}>{card}</fieldset>
+              <fieldset disabled={disabled} className={canApprove || held ? "contents" : undefined}>{card}</fieldset>
             </DecisionCardContext.Provider>
             {!held && ix.kind !== "question" && <DelegateContext lines={delegateLines(ix.delegate)} className="mx-1" />}
             {!held && Boolean(ix.delegate?.links?.length) && <div data-delegate-links className="flex min-w-0 flex-col gap-1 px-1"><EvidenceLinks ask={{ links: ix.delegate?.links }} todoId="" /></div>}

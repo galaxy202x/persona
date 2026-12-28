@@ -7,13 +7,15 @@ const MAIN_DIR = resolve(new URL('../entry/src/main', import.meta.url).pathname)
 const LOCALES = ['base', 'en_US', 'zh_CN', 'ja_JP'];
 
 function loadLocaleMap(locale) {
-  const path = resolve(MAIN_DIR, 'resources', locale, 'element/string.json');
-  const parsed = JSON.parse(readFileSync(path, 'utf8'));
+  const directory = resolve(MAIN_DIR, 'resources', locale, 'element');
   const map = new Map();
-  for (const item of parsed.string) {
-    assert.ok(item.name && typeof item.value === 'string', `${locale}: malformed entry`);
-    assert.ok(!map.has(item.name), `${locale}: duplicate key ${item.name}`);
-    map.set(item.name, item.value);
+  for (const filename of ['string.json', 'xiaoyi_delivery.json']) {
+    const parsed = JSON.parse(readFileSync(join(directory, filename), 'utf8'));
+    for (const item of parsed.string) {
+      assert.ok(item.name && typeof item.value === 'string', `${locale}: malformed entry`);
+      assert.ok(!map.has(item.name), `${locale}: duplicate key ${item.name}`);
+      map.set(item.name, item.value);
+    }
   }
   return map;
 }
@@ -68,5 +70,17 @@ test('every tr("xiaoyi_*") key referenced in XiaoYi code exists in all four loca
     for (const loc of LOCALES) {
       assert.ok(maps.get(loc).has(key), `${loc}: missing referenced key "${key}"`);
     }
+  }
+});
+
+test('XiaoYi distinguishes draft, delivery and reply feedback in each locale', () => {
+  const keys = ['waiting', 'failed', 'pending', 'unknown', 'answer_pending', 'draft'].map(phase => 'xiaoyi_delivery_' + phase);
+  keys.push('xiaoyi_draft_too_long');
+  for (const locale of LOCALES) {
+    const translations = loadLocaleMap(locale);
+    const values = keys.map(key => translations.get(key));
+    assert.ok(values.every(value => value?.trim()), locale);
+    assert.equal(new Set(values).size, keys.length, locale);
+    for (const value of values) assert.notEqual(value, translations.get('xiaoyi_task_sent_summary'));
   }
 });

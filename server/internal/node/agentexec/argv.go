@@ -3,10 +3,60 @@ package agentexec
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// ManagedModelFlag reports whether arg is a model option for the launcher
+// family: the common --model/-m spellings, plus Codex's attached short form
+// (-m<id>).
+func ManagedModelFlag(agent, arg string) bool {
+	if arg == "-m" || arg == "--model" || strings.HasPrefix(arg, "--model=") || strings.HasPrefix(arg, "-m=") {
+		return true
+	}
+	return agent == "codex" && len(arg) > 2 && strings.HasPrefix(arg, "-m")
+}
+
+// PrepareManagedLaunchArgs cleans the launcher response arguments for the
+// requested agent and returns the base vector (the agent word followed by the
+// cleaned response args), the cleaned response args, the model value the family
+// still applies (cleared for `agy models`), and whether a model or settings flag
+// was already present. Claude and Codex own their final argv assembly on top of
+// this shared ordering.
+func PrepareManagedLaunchArgs(agent string, args, respArgs []string, respModel string, withoutModelArgs func([]string) []string) (launchArgs, cleanRespArgs []string, cleanModel string, hasModelArg, hasSettingsArg bool) {
+	cleanModel = respModel
+	if agent == "agy" && slices.Equal(args, []string{"models"}) {
+		respArgs = withoutModelArgs(respArgs)
+		cleanModel = ""
+	}
+	cleanRespArgs = slices.Clone(respArgs)
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if ManagedModelFlag(agent, arg) {
+			hasModelArg = true
+			cleanRespArgs = withoutModelArgs(cleanRespArgs)
+		}
+		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
+			hasSettingsArg = true
+		}
+	}
+	for _, arg := range cleanRespArgs {
+		if arg == "--" {
+			break
+		}
+		if ManagedModelFlag(agent, arg) {
+			hasModelArg = true
+		}
+		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
+			hasSettingsArg = true
+		}
+	}
+	return append([]string{agent}, cleanRespArgs...), cleanRespArgs, cleanModel, hasModelArg, hasSettingsArg
+}
 
 // WithoutModelArgs leaves one unambiguous model flag: the purpose-specific
 // caller's. It drops every --model/-m/--model=/-m= flag and its value, stopping

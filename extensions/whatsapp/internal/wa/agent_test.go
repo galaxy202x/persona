@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/whatsapp/internal/connector"
 	"github.com/nwverse/persona-extensions/extensions/whatsapp/internal/wa/spec"
+	"github.com/nwverse/persona/sdk/go/ext"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -86,6 +87,10 @@ type fakeHub struct {
 	kbContextByChat   map[string]string
 	reporters         []map[string]any
 	todos             []map[string]any
+	tasks             []map[string]any
+	taskDetails       map[string]map[string]any
+	taskMarker        bool
+	taskDetailStatus  map[string]int
 	assistantMain     string
 	assistantMach     string
 	onStart           func(body map[string]any) (int, map[string]any)
@@ -100,6 +105,9 @@ func newFakeHub(t *testing.T) *fakeHub {
 		rawItemsBySession: map[string][]json.RawMessage{},
 		rawFullByItemID:   map[string]json.RawMessage{},
 		kbContextByChat:   map[string]string{},
+		taskMarker:        true,
+		taskDetails:       map[string]map[string]any{},
+		taskDetailStatus:  map[string]int{},
 	}
 	fh.srv = httptest.NewServer(http.HandlerFunc(fh.handle))
 	t.Cleanup(fh.srv.Close)
@@ -293,6 +301,36 @@ func (fh *fakeHub) handle(w http.ResponseWriter, r *http.Request) {
 		reps := append([]map[string]any(nil), fh.reporters...)
 		fh.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"reporters": reps})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
+		fh.mu.Lock()
+		tasks := append([]map[string]any(nil), fh.tasks...)
+		marker := fh.taskMarker
+		fh.mu.Unlock()
+		if marker {
+			w.Header().Set(ext.TaskOwnerRowsHeader, "1")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"tasks": tasks, "next_cursor": ""})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/tasks/"):
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
+		fh.mu.Lock()
+		detail, hasDetail := fh.taskDetails[id]
+		status := fh.taskDetailStatus[id]
+		fh.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			if status == http.StatusNotFound {
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "task not found", "code": "task_not_found"})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "internal", "code": "internal_error"})
+			}
+			return
+		}
+		if !hasDetail {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "task not found", "code": "task_not_found"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"task": detail})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/todos":
 		fh.mu.Lock()
 		rawTodos := append([]json.RawMessage(nil), fh.rawTodos...)

@@ -6,9 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,11 +65,14 @@ type openCredentials struct {
 }
 
 type openClient struct {
+	mu    sync.Mutex
 	base  string
 	http  *http.Client
 	creds openCredentials
 	store *tokenStore
 	now   func() time.Time
+	gate  *credentialGate
+	gen   uint64
 }
 
 func newOpenClient(creds openCredentials, store *tokenStore) *openClient {
@@ -98,6 +104,7 @@ type openQRChallenge struct {
 type openAuthSession struct {
 	mu      sync.Mutex
 	client  *openClient
+	gate    *credentialGate
 	epoch   *atomic.Uint64
 	gen     uint64
 	status  string
@@ -111,7 +118,38 @@ func newOpenAuthSession(c *openClient, dataDir string, now func() time.Time, epo
 }
 
 func (s *openAuthSession) staleGeneration() bool {
+	if s.gate != nil {
+		return s.gate.current() != s.gen
+	}
 	return s.epoch != nil && s.epoch.Load() != s.gen
+}
+
+func (s *openAuthSession) withCurrent(fn func() error) error {
+	if s.gate != nil {
+		return s.gate.ifCurrent(s.gen, fn)
+	}
+	if s.staleGeneration() {
+		return errCredentialGeneration
+	}
+	return fn()
+}
+
+func (s *openAuthSession) saveToken(rec *openTokenRecord) error {
+	if s.client == nil || s.client.store == nil {
+		return fmt.Errorf("token store unavailable")
+	}
+	s.client.mu.Lock()
+	defer s.client.mu.Unlock()
+	write := func() error { return s.client.store.saveOpen(rec) }
+	if s.gate != nil {
+		unlock := s.gate.lockToken(s.client.store.path)
+		defer unlock()
+		return s.gate.ifCurrent(s.gen, write)
+	}
+	if s.staleGeneration() {
+		return errCredentialGeneration
+	}
+	return write()
 }
 
 func newCodeVerifier() (string, error) {
@@ -130,6 +168,11 @@ func newCodeVerifier() (string, error) {
 func (s *openAuthSession) start(ctx context.Context, dataDir string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.staleGeneration() {
+		s.status = loginFailed
+		s.message = "开放平台授权会话已失效，请重新开始。"
+		return s.snapshotLocked(), nil
+	}
 	if !s.client.configured() {
 		return map[string]any{
 			"ok": false, "status": "missing_app_credentials",
@@ -171,29 +214,55 @@ func (s *openAuthSession) start(ctx context.Context, dataDir string) (map[string
 		s.message = "开放平台未返回二维码会话"
 		return s.snapshotLocked(), nil
 	}
+	if s.staleGeneration() {
+		s.status = loginFailed
+		s.message = "开放平台授权会话已被新的初始化取代，请重新授权。"
+		return s.snapshotLocked(), nil
+	}
 	png, err := qrcode.Encode(resp.QRCodeURL, qrcode.Medium, 320)
 	if err != nil {
 		return nil, err
 	}
-	qrDir := dataDir + "/qrcode"
+	qrDir := filepath.Join(dataDir, "qrcode")
 	if err := ensurePrivateDir(qrDir); err != nil {
 		return nil, err
 	}
-	path := qrDir + "/open-" + s.client.now().Format("20060102-150405") + ".png"
+	now := s.client.now
+	if now == nil {
+		now = time.Now
+	}
+	path := filepath.Join(qrDir, fmt.Sprintf("open-%d-%s.png", s.gen, now().Format("20060102-150405")))
 	if err := writePrivateFile(path, png, maxQRBytes); err != nil {
 		return nil, err
 	}
-	s.qr = &openQRChallenge{SID: resp.SID, QRCodeURL: resp.QRCodeURL, CodeVerifier: verifier}
-	s.qrPath = path
-	s.status = loginWaiting
-	s.message = "请用阿里云盘 App 扫码并授权开放平台应用（含文件分享权限）。"
+	publish := func() error {
+		if s.staleGeneration() {
+			return errCredentialGeneration
+		}
+		s.qr = &openQRChallenge{SID: resp.SID, QRCodeURL: resp.QRCodeURL, CodeVerifier: verifier}
+		s.qrPath = path
+		s.status = loginWaiting
+		s.message = "请用阿里云盘 App 扫码并授权开放平台应用（含文件分享权限）。"
+		return nil
+	}
+	if err := s.withCurrent(publish); err != nil {
+		_ = os.Remove(path)
+		s.status = loginFailed
+		if errors.Is(err, errCredentialGeneration) {
+			s.message = "开放平台授权会话已被新的初始化取代，请重新授权。"
+		} else {
+			s.message = "保存开放平台二维码失败: " + safeErr(err, 300)
+		}
+		return s.snapshotLocked(), nil
+	}
 	return s.snapshotLocked(), nil
 }
 
 func (s *openAuthSession) poll(ctx context.Context) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.qr == nil || s.status == loginSuccess || s.status == loginFailed {
+	if s.qr == nil || s.status == loginSuccess || s.status == loginFailed ||
+		s.status == loginExpired || s.status == loginCanceled {
 		return s.snapshotLocked(), nil
 	}
 	if s.staleGeneration() {
@@ -238,9 +307,18 @@ func (s *openAuthSession) poll(ctx context.Context) (map[string]any, error) {
 			s.message = "换取开放平台令牌失败: " + safeErr(err, 300)
 			return s.snapshotLocked(), nil
 		}
-		if err := s.client.saveToken(rec); err != nil {
+		if s.staleGeneration() {
 			s.status = loginFailed
-			s.message = "保存开放平台令牌失败: " + safeErr(err, 300)
+			s.message = "授权会话已被新的初始化取代，未保存令牌，请重新授权。"
+			return s.snapshotLocked(), nil
+		}
+		if err := s.saveToken(rec); err != nil {
+			s.status = loginFailed
+			if errors.Is(err, errCredentialGeneration) {
+				s.message = "授权会话已被新的初始化取代，未保存令牌，请重新授权。"
+			} else {
+				s.message = "保存开放平台令牌失败: " + safeErr(err, 300)
+			}
 			return s.snapshotLocked(), nil
 		}
 		s.status = loginSuccess
@@ -329,11 +407,31 @@ func parseOpenToken(raw []byte, now time.Time) (*openTokenRecord, error) {
 	}, nil
 }
 
-func (c *openClient) saveToken(rec *openTokenRecord) error {
+func (c *openClient) stale() bool {
+	return c != nil && c.gate != nil && c.gate.current() != c.gen
+}
+
+// saveOpenCurrent writes rec while the caller holds the token path lock (when
+// a gate is configured), so generation fencing stays atomic with the write.
+func (c *openClient) saveOpenCurrent(rec *openTokenRecord) error {
 	if c.store == nil {
 		return fmt.Errorf("token store unavailable")
 	}
-	return c.store.saveOpen(rec)
+	write := func() error { return c.store.saveOpen(rec) }
+	if c.gate != nil {
+		return c.gate.ifCurrent(c.gen, write)
+	}
+	return write()
+}
+
+func (c *openClient) saveToken(rec *openTokenRecord) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gate != nil && c.store != nil {
+		unlock := c.gate.lockToken(c.store.path)
+		defer unlock()
+	}
+	return c.saveOpenCurrent(rec)
 }
 
 func (c *openClient) loadToken() (*openTokenRecord, error) {
@@ -344,6 +442,15 @@ func (c *openClient) loadToken() (*openTokenRecord, error) {
 }
 
 func (c *openClient) token(ctx context.Context) (*openTokenRecord, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gate != nil && c.store != nil {
+		unlock := c.gate.lockToken(c.store.path)
+		defer unlock()
+	}
+	if c.stale() {
+		return nil, errCredentialGeneration
+	}
 	rec, err := c.loadToken()
 	if err != nil {
 		return nil, fmt.Errorf("open platform not authorized: %w", err)
@@ -364,7 +471,7 @@ func (c *openClient) token(ctx context.Context) (*openTokenRecord, error) {
 	nr.UserID = firstNonEmpty(nr.UserID, rec.UserID)
 	nr.DriveID = firstNonEmpty(nr.DriveID, rec.DriveID)
 	nr.Nickname = firstNonEmpty(nr.Nickname, rec.Nickname)
-	if err := c.saveToken(nr); err != nil {
+	if err := c.saveOpenCurrent(nr); err != nil {
 		return nil, err
 	}
 	return nr, nil

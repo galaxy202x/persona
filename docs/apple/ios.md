@@ -138,11 +138,6 @@ knowledge-base project (`GET`/`PUT /api/v1/assistant/conversations/{id}/project`
 `SettingsConversationNotesSection`) lists standing notes for both pinned conversations and active directions
 (deduplicated), without requiring a pinned chat to be promoted to a legacy direction first.
 
-On standalone macOS, `PersonaMacLoom` shows the same ordered pins between Directions and Recent, even with the
-conversation tree off, and enforces the same pinned/direction deletion guard in
-`ConversationSidebar.AssistantRoster.canDeleteConversation`. `AppController` refreshes the assistant profile on
-`assistant_settings` and the tree on `directions`. Without the capability, the Mac omits the Pinned section.
-
 One tree from the hub drives the sidebar, the To-dos page and the Agents page: `GET /api/v1/assistant/directions/tree`
 (`DirectionTree` in `apple/Shared/DirectionTree.swift`, `APIClient.directionsTree`, 404 → nil; with `?conversation_homes=1`
 while **Expand tasks & agents in sidebar** is on). It is the app's only copy:
@@ -150,8 +145,8 @@ the sidebar's lead rows (#4331: their "N need you" and, #6626, their spinner fro
 conversation, or outside reporting direction with no Persona conversation (#8236), is a direction with the open to-dos it supervises, each with its one
 state (`needs_you` / `review` / `stuck` / `working`), its Agents and their sub-Agents; the secretary group (书记官, the main
 conversation's id) last; with `?conversation_homes=1`, `conversations` carries open to-dos and Agents owned by ordinary (non-direction) chats.
-**Expand tasks & agents in sidebar** (`SidebarConversationTreePrefs`, key `sidebar.conversationTree` on iOS and `MacSettings.conversationTree` on standalone macOS)
-is **on by default** on both iOS and macOS and can be turned off anytime in Settings › Appearance › Icons & Navigation (persisted locally on this device only, restoring the compact classic sidebar immediately). The app neither groups to-dos by supervisor nor works out their state: it draws the tree.
+**Expand tasks & agents in sidebar** (`SidebarConversationTreePrefs`, key `sidebar.conversationTree` on iOS)
+is **on by default** and can be turned off anytime in Settings › Appearance › Icons & Navigation (persisted locally on this device only, restoring the compact classic sidebar immediately). The app neither groups to-dos by supervisor nor works out their state: it draws the tree.
 
 - **Reading it**: `AppModel.refreshDirectionTree` into `AppModel.directionTree`, read on every hello of the hub and on the `{"type":"directions"}` event (`ServerEvent.directions`); an answer older than the last
   one taken is dropped (a newer read that fails does not count, so it never throws away a good answer); a 404 leaves it
@@ -1108,7 +1103,10 @@ Apps built with older Xcode do not extend under the status bar and camera on Duo
   page's room at the top shrinks as much. Read only on a phone's regular-width Assistant page. Where the region is not above the
   safe area's top (on its side: measured at y 26 with no safe area over it), and when built with Xcode 26, nothing moves.
   Measured upright (iOS 27.3 simulator): the region is (16, 26, 509, 44) under an 82 pt safe area, up to the status bar's (525, 0, 144, 82).
-  An Agent's chat keeps its header under the status bar.
+  An Agent chat's header (`ChatView.devChrome`) does the same: its bar's row, open or folded, stands beside the clock and its
+  second row starts under it (`StatusBarRowHeight`). `ChatChrome` keeps the heights the page reads as what is under the safe
+  area's top and adds its `lift` only where the header is drawn, so folded it takes no room from the page. Not beside a workspace
+  (terminal, Git, files), whose chat column ends before the clock, nor in a task's sheet.
   Whatever draws the bar takes its margins from `statusRow` and hands it to the banner: with fixed margins its trailing
   button lay under the battery, where iOS takes the tap for Control Center (#45128, `DuoOpenChromeTests`).
 - **The shell's side rail** (2026-11-07, TestFlight: on the outer screen every button was at the top, out of reach of the hand holding the phone): with bars on the side, the shell's
@@ -3952,7 +3950,7 @@ group's. With one installed manager, or a hub without a roster, nothing below sh
   An older hub answers yes and keeps nothing: the list read after it still says shown, the switch goes back and a toast says to
   update the hub. While the hub marks it `hidden` its row in the list carries a Hidden chip. Tests `ManagersModelTests`.
 - **Push grading** (#8157): the last section of Settings › Notifications, after this device's own rows, is the hub's
-  push grading switch (`APIClient.pushLnMode` / `setPushLnMode`, `GET` / `PUT /api/v1/push/ln-mode`, the legacy wire route); its footer says it holds
+  push grading switch (`APIClient.pushLnMode` / `setPushLnMode`, `GET` / `PUT /api/v1/push/grading`; `/api/v1/push/ln-mode` remains a legacy alias); its footer says it holds
   for every device, that it is on by default, and what still notifies (the web's words). The hub turns it on unless the owner
   saved off (#22449), so the page never makes a value up (`LowDistractionModel`): no section until the hub answers, none on a
   hub without the route or with no answer, and then the hub's on or off; a change shows at once, and a refusal puts it back and

@@ -146,12 +146,23 @@ func TestListenSettingOffByDefaultAndModelAllowlist(t *testing.T) {
 	if off.listensWith("rt", "m1") {
 		t.Fatal("off: no model listens")
 	}
-	merged, err := Merge(Sources{Form: json.RawMessage(`{"avatar_listen":true,"avatar_listen_models":["m1"," custom/m2 ","bad model"]}`)})
-	if err != nil || !merged.AvatarListen || !slices.Equal(merged.AvatarListenModels, []string{"m1", "custom/m2"}) {
-		t.Fatalf("form: %v %+v %q", err, merged.AvatarListen, merged.AvatarListenModels)
+	merged, err := parseSettings(json.RawMessage(`{
+		"services":[{"_id":"key","kind":"live","url":"wss://live.example.com/v1/live"}],
+		"avatar_listen":true,"avatar_listen_models":["m1"," custom/m2 ","bad model"]
+	}`), map[string]string{"key": "k"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if merged, err = Merge(Sources{Form: json.RawMessage(`{"url":"wss://live.example.com/v1/live"}`), Key: "k"}); err != nil || merged.AvatarListen {
-		t.Fatalf("a form without it: %v %v", err, merged.AvatarListen)
+	if !merged.AvatarListen || !slices.Equal(merged.AvatarListenModels, []string{"m1", "custom/m2"}) {
+		t.Fatalf("settings: %+v %q", merged.AvatarListen, merged.AvatarListenModels)
+	}
+	merged, err = parseSettings(json.RawMessage(`{"services":[{"_id":"key","kind":"live","url":"wss://live.example.com/v1/live"}]}`),
+		map[string]string{"key": "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.AvatarListen {
+		t.Fatalf("settings without it: %v", merged.AvatarListen)
 	}
 }
 

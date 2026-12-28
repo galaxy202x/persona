@@ -4,7 +4,7 @@
 // (EXTENSIONS_CHANGED) and when the page comes back into view a minute after the last read. The last list stays while
 // the next one is read. Off the first screen: only OpenerTile's lazy chunk imports it.
 import { useSyncExternalStore } from "react";
-import { api, ApiError } from "./api";
+import { api, ApiError, credentialOwner, onCredentialChange } from "./api";
 import { connectorBrand, type BrandId } from "./connector-profiles";
 import { extRoot, listOf } from "./extension-api";
 import { extensionLogoSource } from "./extension-logo";
@@ -42,36 +42,53 @@ let list: Listed[] | undefined;
 let askedAt = 0;
 let asking = false;
 let again = false;
+let generation = 0;
 let started = false;
 const listeners = new Set<() => void>();
 
 /** `fresh`: something may have changed since a read under way was asked, so another follows it. */
 async function read(fresh: boolean) {
+  const features = getState().features;
+  if (!features.includes("extensions") && !features.includes("plugins")) {
+    if (features.length > 0 && list !== undefined) {
+      generation++;
+      asking = false;
+      again = false;
+      askedAt = 0;
+      list = undefined;
+      listeners.forEach((l) => l());
+    }
+    return; // before hello, or a hub without them
+  }
   if (asking) {
     again ||= fresh;
     return;
   }
-  const features = getState().features;
-  if (!features.includes("extensions") && !features.includes("plugins")) return; // before hello, or a hub without them
+  const gen = generation;
+  const owner = typeof credentialOwner === "function" ? credentialOwner() : "";
   asking = true;
   try {
-    const next = listOf(await api<{ extensions?: HubExtension[]; plugins?: HubExtension[] }>(extRoot())).map(({ id, manager, icon_url, name, contributes }) =>
+    const next = listOf(await api<{ extensions?: HubExtension[] }>(extRoot())).map(({ id, manager, icon_url, name, contributes }) =>
       ({ id, manager, icon_url, name, contributes: { connectors: ids(contributes?.connectors), messaging: ids(contributes?.messaging) } }));
+    if (gen !== generation || (typeof credentialOwner === "function" && owner !== credentialOwner())) return;
     if (JSON.stringify(next) !== JSON.stringify(list)) {
       list = next;
       listeners.forEach((l) => l());
     }
   } catch (e) {
+    if (gen !== generation || (typeof credentialOwner === "function" && owner !== credentialOwner())) return;
     if (e instanceof ApiError && e.status === 404 && list?.length !== 0) {
       list = [];
       listeners.forEach((l) => l());
     }
   } finally {
-    askedAt = Date.now();
-    asking = false;
-    if (again) {
-      again = false;
-      void read(false);
+    if (gen === generation) {
+      askedAt = Date.now();
+      asking = false;
+      if (again) {
+        again = false;
+        void read(false);
+      }
     }
   }
 }
@@ -82,9 +99,22 @@ function changed() {
   if (listeners.size) void read(true);
 }
 
+function resetForCredential() {
+  generation++;
+  asking = false;
+  again = false;
+  askedAt = 0;
+  if (list !== undefined) {
+    list = undefined;
+    listeners.forEach((l) => l());
+  }
+  if (listeners.size) void read(false);
+}
+
 function start() {
   if (started) return;
   started = true;
+  if (typeof onCredentialChange === "function") onCredentialChange(resetForCredential);
   onHubEvent("hello", changed);
   window.addEventListener(EXTENSIONS_CHANGED, changed);
   document.addEventListener("visibilitychange", () => {
@@ -113,7 +143,9 @@ export function useOpenerIcon(id: string, manager: string | undefined, brand?: B
 
 /** Tests: nothing read yet. */
 export function forgetOpenerIcons() {
+  generation++;
   list = undefined;
   askedAt = 0;
+  asking = false;
   again = false;
 }

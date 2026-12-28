@@ -89,7 +89,11 @@ func runMCP(args []string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return mcp.Serve(context.Background(), in, out, store.Open(dir), budget.Open(dir), store.Zone(dir), time.Now)
+	loc, err := store.ZoneChecked(dir)
+	if err != nil {
+		return err
+	}
+	return mcp.Serve(context.Background(), in, out, store.Open(dir), budget.Open(dir), loc, time.Now)
 }
 
 // extension holds the app that Init creates. Requests are handled concurrently, so the pointer is atomic.

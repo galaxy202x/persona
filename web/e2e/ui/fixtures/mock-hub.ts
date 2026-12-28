@@ -111,6 +111,7 @@ export const test = base.extend<{ openApp: OpenAppFn }>({
   openApp: async ({ page, baseURL, browserName }, use, testInfo) => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
+    const consumedExpected500s = new Set<number>();
     page.on("pageerror", (err) => {
       // WebKit reports a size change seen while sizes are being handed out, which it hands out in the next frame.
       if (browserName === "webkit" && err.message.startsWith("ResizeObserver loop")) return;
@@ -118,9 +119,21 @@ export const test = base.extend<{ openApp: OpenAppFn }>({
     });
     page.on("console", (msg) => {
       if (msg.type() !== "error") return;
-      // Negative / compatibility API tests may expect a mocked failure (404, 409, 502). Keep all other console failures actionable.
-      const status = /^Failed to load resource: the server responded with a status of (404|409|502) /.exec(msg.text())?.[1];
-      const expected = status && testInfo.annotations.some((a) => a.type === `expected-http-${status}` && a.description === msg.location().url);
+      // Negative / compatibility API tests may expect a mocked failure (404, 409, 500, 502). Keep all other console failures actionable.
+      const status = /^Failed to load resource: the server responded with a status of (404|409|500|502) /.exec(msg.text())?.[1];
+      let expected = false;
+      if (status === "500") {
+        // Consume one matching annotation per 500 console error so a later unexpected 500 on the same URL still fails.
+        const matchIndex = testInfo.annotations.findIndex(
+          (a, i) => !consumedExpected500s.has(i) && a.type === "expected-http-500" && a.description === msg.location().url,
+        );
+        if (matchIndex >= 0) {
+          consumedExpected500s.add(matchIndex);
+          expected = true;
+        }
+      } else if (status) {
+        expected = testInfo.annotations.some((a) => a.type === `expected-http-${status}` && a.description === msg.location().url);
+      }
       if (!expected) consoleErrors.push(msg.text());
     });
 

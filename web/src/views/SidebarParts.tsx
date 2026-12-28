@@ -262,9 +262,8 @@ export function useNavPages(readInboxBadge = true) {
 
   // as arranged in Settings › General › Sidebar pages: the list, and the pages that wait under More (docs/web/web.md "The sidebar's pages")
   // and in their groups (#9071): `pages` is every group's in order, for the rail, the drawer and ⌘K.
-  // The hub answers with the everyday built-in pages enabled by default (TOP_PAGES, #45073); the rest need an explicit
-  // enable in Settings › Appearance › Show in sidebar & More or Interface Layout (#44362), while `all` stays complete so
-  // ⌘K, direct routes, Start page, and Settings remain unaffected.
+  // Built-in pages start hidden by default until explicitly enabled in Settings › Appearance › Show in sidebar & More
+  // or Interface Layout (#44362), while `all` stays complete so ⌘K, direct routes, Start page, and Settings remain unaffected.
   const local = useHiddenNavPages();
   const omitted = useSidebarOmitted();
   const syncedVisibility = useSyncedSidebarVisibility();

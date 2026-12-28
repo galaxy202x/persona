@@ -84,12 +84,23 @@ internal fun SpatialUiState.toRemoteScreenWindowSlice(
     launchFocusEpoch: Long? = null,
 ): RemoteScreenWindowSlice {
     val demo = workspaceMode == WorkspaceMode.Demo || remoteScreenCredentials?.demoMode == true
-    val effectiveMachineId = boundMachineId ?: activeRemoteScreenMachineId
+    val effectiveMachineId = if (demo) {
+        DemoWindowTargets.resolveRemoteMachine(this, boundMachineId ?: activeRemoteScreenMachineId)?.id
+            ?: boundMachineId ?: activeRemoteScreenMachineId
+    } else {
+        boundMachineId ?: activeRemoteScreenMachineId
+    }
     val listedMachine = effectiveMachineId?.let { id -> machineById[id] }
     val offline = listedMachine != null && !demo && !listedMachine.online
     val excluded = launchFocusEpoch != null && launchFocusEpoch < remoteScreenFocusEpoch
     return RemoteScreenWindowSlice(
-        target = if (excluded) null else if (boundMachineId != null) remoteScreenTargetFor(boundMachineId) else remoteScreenTarget,
+        target = if (excluded) {
+            null
+        } else if (boundMachineId != null || demo) {
+            effectiveMachineId?.let(::remoteScreenTargetFor)
+        } else {
+            remoteScreenTarget
+        },
         hasCredentials = remoteScreenCredentials != null,
         machinesEmpty = machines.isEmpty(),
         boundMachineOffline = offline,
@@ -246,10 +257,19 @@ internal data class DetachedAgentWindowSlice(
 }
 
 internal fun SpatialUiState.toDetachedAgentWindowSlice(
-    targetKey: SessionKey?,
+    requestedTargetKey: SessionKey?,
     launchFocusEpoch: Long? = null,
 ): DetachedAgentWindowSlice {
     val excluded = launchFocusEpoch != null && launchFocusEpoch < detachedFocusEpoch
+    val targetKey = if (excluded) {
+        null
+    } else {
+        DemoWindowTargets.resolveAgentSession(
+            state = this,
+            requestedMachineId = requestedTargetKey?.machineId,
+            requestedSessionId = requestedTargetKey?.sessionId,
+        ) ?: requestedTargetKey
+    }
     val rawSession = if (excluded) {
         null
     } else {

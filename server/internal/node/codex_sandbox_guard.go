@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/writeboundary"
@@ -32,7 +33,7 @@ func guardCodexWritableSymlinks(ctx context.Context, argv, env []string, cwd, ho
 				value = argv[i]
 			}
 			if key, raw, ok := strings.Cut(value, "="); ok && strings.TrimSpace(key) == "sandbox_workspace_write.writable_roots" {
-				overrideRoots = writeboundary.TOMLPathArray(raw, tomlScalar)
+				overrideRoots = writeboundary.TOMLPathArray(raw, codexmodel.TomlScalar)
 			}
 			continue
 		}
@@ -68,7 +69,7 @@ func guardCodexWritableSymlinks(ctx context.Context, argv, env []string, cwd, ho
 	var configuredRoots []string
 	for _, path := range configs {
 		if body, err := os.ReadFile(path); err == nil {
-			if parsed := writeboundary.CodexConfigWritableRoots(string(body), tomlScalar); parsed != nil {
+			if parsed := writeboundary.CodexConfigWritableRoots(string(body), codexmodel.TomlScalar); parsed != nil {
 				configuredRoots = parsed
 			}
 		}

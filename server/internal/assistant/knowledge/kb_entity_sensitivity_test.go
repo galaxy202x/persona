@@ -619,7 +619,7 @@ func TestKBProjectTreeOutwardRenderMetaSourcesAndChatContextGating(t *testing.T)
 
 	// 3. N1-2: RenderKBGetTool with outward=true filters ProjectTree, Meta, and Sources across all, meta, and compact modes.
 	for _, section := range []string{"all", "meta", "compact"} {
-		rendered, err := RenderKBGetTool(e, kb.KindProject, "proj-pub-child", section, "", "", "", nil, 0, 0, 0, true, nil, time.UTC, i18n.En, nil, nil, nil)
+		rendered, err := RenderKBGetTool(context.Background(), nil, e, kb.KindProject, "proj-pub-child", section, "", "", "", nil, 0, 0, 0, true, nil, time.UTC, i18n.En, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("outward RenderKBGetTool(%s): %v", section, err)
 		}
@@ -633,7 +633,7 @@ func TestKBProjectTreeOutwardRenderMetaSourcesAndChatContextGating(t *testing.T)
 		}
 	}
 	// Private RenderKBGetTool (outward=false) still includes the full tree.
-	privRendered, err := RenderKBGetTool(e, kb.KindProject, "proj-pub-child", "all", "", "", "", nil, 0, 0, 0, false, nil, time.UTC, i18n.En, nil, nil, nil)
+	privRendered, err := RenderKBGetTool(context.Background(), nil, e, kb.KindProject, "proj-pub-child", "all", "", "", "", nil, 0, 0, 0, false, nil, time.UTC, i18n.En, nil, nil, nil)
 	if err != nil || !strings.Contains(privRendered, "proj-sens-parent") || !strings.Contains(privRendered, "proj-sens-grandchild") {
 		t.Fatalf("private RenderKBGetTool missing expected tree: err=%v out=%s", err, privRendered)
 	}

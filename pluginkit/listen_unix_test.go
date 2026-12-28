@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -105,5 +106,111 @@ func TestServeHTTPUnixSocket(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-dir", "bad.sock")
 	if err := ServeHTTP(context.Background(), missing, http.NotFoundHandler()); err == nil {
 		t.Fatal("expected error when socket parent directory does not exist")
+	}
+}
+
+func TestServeHTTPWaitsForInFlightRequestOnCancel(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "drain.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeHTTP(ctx, sock, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/ready" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("drained"))
+		}))
+	}()
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			},
+		},
+		Timeout: 5 * time.Second,
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		resp, err := client.Get("http://unix/ready")
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("server did not become ready: %v", err)
+		}
+		timer := time.NewTimer(10 * time.Millisecond)
+		<-timer.C
+	}
+
+	type httpRes struct {
+		status int
+		body   string
+		err    error
+	}
+	reqDone := make(chan httpRes, 1)
+	go func() {
+		resp, err := client.Get("http://unix/slow")
+		if err != nil {
+			reqDone <- httpRes{err: err}
+			return
+		}
+		b, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		reqDone <- httpRes{status: resp.StatusCode, body: string(b), err: readErr}
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight request never reached handler")
+	}
+
+	cancel()
+
+	// ServeHTTP must wait for srv.Shutdown to drain the active request before returning.
+	hold := time.NewTimer(150 * time.Millisecond)
+	select {
+	case err := <-done:
+		hold.Stop()
+		t.Fatalf("ServeHTTP returned early (%v) while an HTTP request was still in flight", err)
+	case <-hold.C:
+	}
+
+	unblock()
+
+	select {
+	case res := <-reqDone:
+		if res.err != nil || res.status != http.StatusOK || res.body != "drained" {
+			t.Fatalf("in-flight request did not finish cleanly: %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight request did not finish after unblock")
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeHTTP returned %v after graceful drain, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeHTTP did not return after in-flight request drained")
 	}
 }

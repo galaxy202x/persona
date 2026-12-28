@@ -89,6 +89,8 @@ export function parseTaskPermissionPreview(raw: Object | null | undefined): Task
   if (obj && Object.keys(obj).includes('unverified_cause')) {
     preview.unverified_cause = str(obj, 'unverified_cause') as PlanUnverifiedCause;
   }
+  const unverifiedDetail = str(obj, 'unverified_detail');
+  if (unverifiedDetail) preview.unverified_detail = unverifiedDetail;
   if (obj && obj['owner_confirmable'] === true && allowsOwnerCause(preview)) preview.owner_confirmable = true;
   const roleId = str(obj, 'role_id');
   if (roleId) preview.role_id = roleId;
@@ -201,7 +203,7 @@ export function previewToOffer(preview: TaskPermissionPreview): ExecutionPermiss
 export function planTaskIsDeferred(task: Object | null | undefined): boolean {
   const obj = asRecord(task);
   if (!obj) return false;
-  return obj['permission_deferred'] === true && !str(obj, 'todo_id').trim();
+  return obj['permission_deferred'] === true;
 }
 
 export function planHasDeferredTasks(plan: Object | null | undefined): boolean {
@@ -368,6 +370,7 @@ export function previewToWireObject(preview: TaskPermissionPreview): Record<stri
   };
   if (preview.reason) out['reason'] = preview.reason;
   if (preview.unverified_cause !== undefined) out['unverified_cause'] = preview.unverified_cause;
+  if (preview.unverified_detail) out['unverified_detail'] = preview.unverified_detail;
   if (preview.owner_confirmable === true && allowsOwnerCause(preview)) out['owner_confirmable'] = true;
   if (preview.role_id) out['role_id'] = preview.role_id;
   if (preview.role) out['role'] = preview.role;
@@ -394,6 +397,8 @@ export function unverifiedPlanCopy(preview: TaskPermissionPreview): UnverifiedPl
       return { why: preview.launcher ? 'perm_agent_unknown_named' : 'perm_agent_unknown', next: 'perm_agent_unknown_next' };
     case 'computer_offline':
       return { why: 'perm_computer_offline', next: 'perm_computer_offline_next' };
+    case 'launch_failed':
+      return { why: 'perm_launch_failed', next: 'perm_launch_failed_next' };
     case 'target_unresolved':
       return { why: 'perm_target_unresolved', next: 'perm_pick_computer_next' };
     default:

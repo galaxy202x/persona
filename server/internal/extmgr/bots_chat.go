@@ -336,39 +336,36 @@ func (h *Manager) botRecalled(ev botcard.Recalled, api botport.Client, appID str
 	if ev.MessageID == "" || ev.RecallType != "" && ev.RecallType != "message_owner" {
 		return
 	}
+	notify := false
 	b := &h.bots
 	b.mu.Lock()
-	set := b.set
-	if !b.acceptBotEventLocked(api, appID) || set.Owner == nil || !botChatAllowed(set, ev.ChatID) {
-		b.mu.Unlock()
-		return
-	}
-	ref := botMessageReference(b.api, set.Owner.OpenID, ev.ChatID, ev.MessageID)
-	state, known := b.recentMessages[ref]
-	queued := b.queuedMessages[ref]
-	if queued != nil && !queued.handed && state != botMessageHandedDM && state != botMessageHandedGroup {
-		queued.recalled = true
-		b.rememberBotMessageLocked(ev.MessageID)
-		b.mu.Unlock()
-		return
-	}
-	if state == botMessageCanceled {
-		b.rememberBotMessageLocked(ev.MessageID)
-		b.mu.Unlock()
-		return
-	}
-	if ev.ChatID != set.Owner.ChatID && state != botMessageHandedGroup ||
-		queued == nil && !known && b.messageInOtherContextLocked(ref) {
-		b.mu.Unlock()
-		return
-	}
-	if queued != nil {
-		queued.recalled = true
-	}
-	if queued != nil || known {
-		b.rememberBotMessageLocked(ev.MessageID)
+	if set := b.set; b.acceptBotEventLocked(api, appID) && set.Owner != nil {
+		ref := botMessageReference(b.api, set.Owner.OpenID, ev.ChatID, ev.MessageID)
+		state, known := b.recentMessages[ref]
+		queued := b.queuedMessages[ref]
+		unhanded := queued != nil && !queued.handed && state != botMessageHandedDM && state != botMessageHandedGroup
+		if botguard.ShouldAcceptRecall(botChatAllowed(set, ev.ChatID), unhanded) {
+			if unhanded || state == botMessageCanceled {
+				if unhanded {
+					queued.recalled = true
+				}
+				b.rememberBotMessageLocked(ev.MessageID)
+			} else if (ev.ChatID == set.Owner.ChatID || state == botMessageHandedGroup) &&
+				(queued != nil || known || !b.messageInOtherContextLocked(ref)) {
+				if queued != nil {
+					queued.recalled = true
+				}
+				if queued != nil || known {
+					b.rememberBotMessageLocked(ev.MessageID)
+				}
+				notify = true
+			}
+		}
 	}
 	b.mu.Unlock()
+	if !notify {
+		return
+	}
 	if err := h.notifyAssistant(assistantwire.EventFeishuRecalled, assistantwire.FeishuRecalled{MessageID: ev.MessageID}); err != nil {
 		h.logf("bots: tell the assistant of a recall: %v", err)
 	}
@@ -512,7 +509,7 @@ func (h *Manager) botMessage(ev botcard.MessageEvent, raw json.RawMessage, since
 					h.bots.rememberBotMessageSourceLocked(queued.ref, botMessageCanceled)
 				}
 				delete(h.bots.queuedMessages, queued.ref)
-				h.bots.rememberBotMessageLocked(queued.ref.id)
+				h.bots.rememberBotMessageLocked(queued.ref.MessageID())
 			}
 			h.bots.mu.Unlock()
 		}()
@@ -548,9 +545,6 @@ func (h *Manager) botMessage(ev botcard.MessageEvent, raw json.RawMessage, since
 	}
 	if msg.ChatType == "p2p" || set.Owner != nil && msg.ChatID != "" && !set.groupChatBlocked(msg.ChatID) && (sender == set.Owner.OpenID || set.guestAccess(sender, msg.ChatID) == "") {
 		if !botguard.VerifyInboundGate(baseCtx, api, ev, now, 0, h.logf, func(apiRecalled bool) bool {
-			if !apiRecalled && queued == nil {
-				return true
-			}
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			if apiRecalled {
@@ -560,9 +554,11 @@ func (h *Manager) botMessage(ev botcard.MessageEvent, raw json.RawMessage, since
 				return false
 			}
 			set = b.set.copy()
-			return !queued.recalled && b.api == api && set.Owner != nil &&
-				queued.ref == botMessageReference(b.api, set.Owner.OpenID, msg.ChatID, msg.MessageID) &&
-				b.recentMessages[queued.ref] != botMessageCanceled
+			if !b.allowPostAwaitLocked(queued, api, msg.ChatID, msg.MessageID) {
+				return false
+			}
+			api = b.api
+			return true
 		}) {
 			return
 		}

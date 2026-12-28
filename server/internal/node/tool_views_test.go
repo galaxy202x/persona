@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -236,7 +237,7 @@ func TestToolViewsAttachCorrelateAcrossTranscriptPagesFoldsAndWatches(t *testing
 
 	const sid = "s-tv"
 	n := &Node{home: dir, paths: map[string]string{}, files: map[string]*transcript.File{sid: transcript.NewFile(path)},
-		agents: map[string]host.Agent{}, state: &stateFile{Sessions: map[string]sessionState{}}}
+		panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}}}
 
 	// Queue two views (route + cli), then verify BeforeSeq > 0 (allowBind=false) never steals them onto old history!
 	routeRes := proto.ToolResult{ToolViews: []wire.View{testMapView("v-drive", "Drive")}}

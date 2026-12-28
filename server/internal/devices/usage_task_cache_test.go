@@ -256,3 +256,69 @@ func TestTaskOutcomesNarrowsSupervisionToCandidatesAndDetailFallback(t *testing.
 		t.Fatalf("zero-usage detail acceptance=%q want accepted", detail.Task.Outcome.AcceptanceState)
 	}
 }
+
+func TestBuildTaskDetailZeroUsageLoadsDispatchDurationAndChildren(t *testing.T) {
+	base := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	from, to := base.Add(-time.Hour), base.Add(time.Hour)
+	dispatchAt := base.Add(-30 * time.Minute)
+	acceptedAt := base.Add(10 * time.Minute)
+	acceptedReview, _ := json.Marshal([]map[string]any{{"at": acceptedAt, "verdict": "accepted", "round": 1}})
+
+	st := &fakeTaskStore{
+		enabled: true,
+		buckets: []db.UsageBucketRow{taskBucket(base, "m1", "seed", 100)},
+		shards: []db.UsageSessionShardRow{{
+			MachineID: "m1", Ts: base, Model: "seed", Agent: "claude", SessionID: "s-child",
+			Input: 100, CacheRead: 100, Output: 10, Requests: 1,
+		}},
+		agents: []db.TodoAgentRow{{
+			TodoID: "todo-child-b", MachineID: "m1", SessionID: "s-child", LinkedAt: base.Add(-time.Minute),
+		}},
+		todos: []db.TodoRow{
+			{ID: "todo-parent-zero", Title: "parent with child usage", CreatedAt: base.Add(-2 * time.Hour)},
+			{ID: "todo-child-b", Title: "attributed child", PartOf: "todo-parent-zero", CreatedAt: base.Add(-20 * time.Minute)},
+			{ID: "todo-child-a", Title: "unattributed child", PartOf: "todo-parent-zero", CreatedAt: base.Add(-25 * time.Minute)},
+			{ID: "todo-no-dispatch", Title: "zero usage no dispatch", CreatedAt: base.Add(-2 * time.Hour)},
+		},
+		sup: []db.TodoSupervisionRow{
+			{TodoID: "todo-parent-zero", State: "accepted", Reviews: acceptedReview},
+			{TodoID: "todo-no-dispatch", State: "accepted", Reviews: acceptedReview},
+		},
+		firstDispatches: map[string]time.Time{
+			"todo-parent-zero": dispatchAt,
+			"todo-child-b":     base.Add(-15 * time.Minute),
+		},
+	}
+	d := &Devices{opts: Options{Store: st}}
+
+	detail, err := d.buildTaskDetail(context.Background(), "todo-parent-zero", usageTaskQuery{Days: 7}, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Task.Outcome.AcceptanceState != "accepted" {
+		t.Fatalf("acceptance = %q, want accepted", detail.Task.Outcome.AcceptanceState)
+	}
+	wantDispatched := dispatchAt.UTC().Format(time.RFC3339)
+	if detail.Task.DispatchedAt != wantDispatched {
+		t.Fatalf("DispatchedAt = %q, want %q (not CreatedAt fallback)", detail.Task.DispatchedAt, wantDispatched)
+	}
+	wantDuration := int64(acceptedAt.Sub(dispatchAt).Seconds())
+	if detail.Task.DurationSeconds == nil || *detail.Task.DurationSeconds != wantDuration {
+		t.Fatalf("DurationSeconds = %v, want %d", detail.Task.DurationSeconds, wantDuration)
+	}
+	if len(detail.Task.ChildTodoIDs) != 2 || string(detail.Task.ChildTodoIDs[0]) != "todo-child-a" || string(detail.Task.ChildTodoIDs[1]) != "todo-child-b" {
+		t.Fatalf("ChildTodoIDs = %+v, want [todo-child-a todo-child-b]", detail.Task.ChildTodoIDs)
+	}
+	if detail.Task.FamilyTokens.Input == 0 {
+		t.Fatalf("expected non-zero FamilyTokens from child, got %+v", detail.Task.FamilyTokens)
+	}
+
+	// A zero-usage todo with no recorded FirstActiveDispatch must still keep DurationSeconds nil.
+	noDispatch, err := d.buildTaskDetail(context.Background(), "todo-no-dispatch", usageTaskQuery{Days: 7}, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noDispatch.Task.DurationSeconds != nil {
+		t.Fatalf("todo without proven dispatch got DurationSeconds=%d, want nil", *noDispatch.Task.DurationSeconds)
+	}
+}

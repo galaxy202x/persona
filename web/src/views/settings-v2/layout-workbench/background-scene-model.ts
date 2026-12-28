@@ -50,8 +50,9 @@ export interface TimelineClassMeta {
   titleKey: string;
   descKey: string;
   icon: IconName;
-  sampleTitleKey: string;
-  sampleMetaKey: string;
+  // Preview sample copy is optional: classes without a representative preview entry stay out of the preview.
+  sampleTitleKey?: string;
+  sampleMetaKey?: string;
 }
 
 export interface ResolvedTimelineClass {
@@ -140,6 +141,9 @@ export const TIMELINE_SEMANTIC_GROUPS: readonly {
   },
 ];
 
+// Every wire class keeps its name/description/icon here even when the server catalog no longer offers it for new
+// settings (mode_change/compaction_recap): saved overrides and the recommendation plan/takeover dialogs still address
+// them. The list of rows itself is catalog-driven, and preview samples are optional per class.
 export const TIMELINE_CLASS_META: Readonly<Record<UIPlacementTimelineClassID, TimelineClassMeta>> = {
   supervision: {
     group: "background_runs",
@@ -266,16 +270,12 @@ export const TIMELINE_CLASS_META: Readonly<Record<UIPlacementTimelineClassID, Ti
     titleKey: "settings-ui-layout.tl_class_compaction_recap",
     descKey: "settings-ui-layout.tl_class_compaction_recap_desc",
     icon: "layers",
-    sampleTitleKey: "settings-ui-layout.tl_sample_compaction_recap_title",
-    sampleMetaKey: "settings-ui-layout.tl_sample_compaction_recap_meta",
   },
   mode_change: {
     group: "session_markers",
     titleKey: "settings-ui-layout.tl_class_mode_change",
     descKey: "settings-ui-layout.tl_class_mode_change_desc",
     icon: "flag",
-    sampleTitleKey: "settings-ui-layout.tl_sample_mode_change_title",
-    sampleMetaKey: "settings-ui-layout.tl_sample_mode_change_meta",
   },
   device_handoff: {
     group: "session_markers",
@@ -545,7 +545,7 @@ export function resolveTimelineWorkbenchState(
 
 function makeMovableMeta(classId: UIPlacementTimelineClassID, seq: number): TimelineEntryMeta {
   const sourceKind =
-    classId === "mode_change" || classId === "device_handoff"
+    classId === "device_handoff"
       ? "mode_change"
       : classId === "today_briefing" ||
           classId === "active_task_card" ||
@@ -614,6 +614,9 @@ export function buildTimelinePreviewProjection(
   ) => {
     if (!catalogSet.has(classId)) return;
     const info = TIMELINE_CLASS_META[classId];
+    const titleKey = overrideTitleKey ?? info?.sampleTitleKey;
+    // Classes without representative sample copy do not get a preview row.
+    if (!info || !titleKey || !info.sampleMetaKey) return;
     const meta = makeMovableMeta(classId, seq++);
     inputs.push({
       key,
@@ -623,7 +626,7 @@ export function buildTimelinePreviewProjection(
         id: key,
         kind: "movable",
         classId,
-        titleKey: overrideTitleKey ?? info.sampleTitleKey,
+        titleKey,
         subtitleKey: info.sampleMetaKey,
         time,
         icon: info.icon,
@@ -664,7 +667,6 @@ export function buildTimelinePreviewProjection(
   pushMovable("mv-task-card-1", "active_task_card", "09:46");
   pushMovable("mv-task-done-1", "task_done_notice", "09:48");
   pushMovable("mv-receipt-1", "answered_receipt", "09:50");
-  pushMovable("mv-compaction-1", "compaction_recap", "09:52");
   pushMovable("mv-handoff-1", "device_handoff", "09:54");
 
   // 5. Failure/alert notice stays locked outside regardless of layout settings.

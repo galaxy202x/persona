@@ -81,4 +81,23 @@ struct TokenProjectsTests {
         #expect(TokenProjectText.share(0.024) == 0.024.formatted(.percent.precision(.fractionLength(0...1))))
         #expect(TokenProjectText.share(0.0004).hasPrefix("<"))
     }
+
+    /// The `unknown` project group truncates to 6 rows on initial render and expands to all items, matching
+    /// `development` and `other`.
+    @Test func truncatesUnknownProjectGroupLikeOtherGroups() {
+        let projects = (1...10).map { i in
+            UsageProject(key: "unknown:\(i)", kind: .unknown, group: .unknown, name: "Folder \(i)",
+                         tokens: UsageTokens(output: Int64(100 - i)))
+        }
+        let range = UsageProjectRange(days: 7, total: UsageTokens(output: 950), projects: projects, notSplit: UsageTokens())
+        let unknown = range.projects(in: .unknown)
+        #expect(unknown.count == 10)
+
+        let collapsed = UsageListSlice(unknown, limit: 6, expanded: false)
+        #expect(collapsed.visible.count == 6 && collapsed.canExpand && collapsed.totalCount == 10)
+        #expect(collapsed.visible.map(\.key) == (1...6).map { "unknown:\($0)" })
+
+        let expanded = UsageListSlice(unknown, limit: 6, expanded: true)
+        #expect(expanded.visible.count == 10 && expanded.canExpand)
+    }
 }

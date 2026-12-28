@@ -26,7 +26,7 @@ func TestGuestTopicAdmission(t *testing.T) {
 	check(true)
 	raw, _ := json.Marshal(m)
 	s := new(Service)
-	if _, err := s.Receive(t.Context(), h, raw); err != nil || len(h.turns) != 1 {
+	if _, err := s.Receive(t.Context(), h, "larkx", raw); err != nil || len(h.turns) != 1 {
 		t.Fatalf("handover %v %d", err, len(h.turns))
 	}
 	turn := h.turns[0]

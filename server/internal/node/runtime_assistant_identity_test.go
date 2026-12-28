@@ -368,7 +368,7 @@ func TestRuntimeAssistantIdentitySecurityBoundaries(t *testing.T) {
 	n.state.put(regularAgentSID, sessionState{Launcher: agyAgent, Cwd: customCwd})
 	n.state.put(livePaneSID, sessionState{Launcher: agyAgent, Cwd: customCwd, RuntimeAssistant: true})
 	n.mu.Lock()
-	n.agents[livePaneSID] = host.Agent{PaneID: "w1:p1", Cwd: customCwd}
+	seedLiveAgentLocked(n, livePaneSID, host.Agent{PaneID: "w1:p1", Cwd: customCwd})
 	n.mu.Unlock()
 	n.state.put(statePaneSID, sessionState{Launcher: agyAgent, Cwd: customCwd, Pane: "w1:p2", RuntimeAssistant: true})
 	n.state.put(taskOnlySID, sessionState{Launcher: agyAgent, Cwd: customCwd, TaskExecution: true})

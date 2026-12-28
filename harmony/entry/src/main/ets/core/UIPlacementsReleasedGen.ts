@@ -125,6 +125,7 @@ export const HARMONY_UI_PLACEMENTS_RELEASED: readonly UIPlacementReleasedRegion[
       { id: 'core/composer.model', visibility: 'pinned', variant: 'full' },
       { id: 'module/voice/dictation', visibility: 'pinned' },
       { id: 'core/composer.expand', visibility: 'pinned' },
+      { id: 'core/composer.pin-conversation-model', visibility: 'pinned' },
     ],
   },
   {
@@ -144,6 +145,7 @@ export const HARMONY_UI_PLACEMENTS_RELEASED: readonly UIPlacementReleasedRegion[
       { id: 'core/composer.model', visibility: 'pinned', variant: 'full' },
       { id: 'module/voice/dictation', visibility: 'pinned' },
       { id: 'core/composer.expand', visibility: 'pinned' },
+      { id: 'core/composer.pin-conversation-model', visibility: 'pinned' },
     ],
   },
   {

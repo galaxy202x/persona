@@ -3,7 +3,9 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -111,6 +113,43 @@ func TestCodexGoalSyncPausesResumesAndDoesNotRetryFailure(t *testing.T) {
 	}
 	if got := failedRPC.setCount(); got != 1 {
 		t.Fatalf("failed generation was retried %d times, want exactly 1", got)
+	}
+}
+
+// A release is stored as the released proof and survives a node restart: the next sync must still recognise that a
+// later pause is this node's own. Clearing the proof to nil on release would lose that ownership across reload.
+func TestGoalReleaseSurvivesReload(t *testing.T) {
+	n, rpc, id := newGoalSyncNode(t, proto.GoalActive, false)
+	var raw []byte
+	n.state.persist = func(_ string, state sessionState) {
+		raw, _ = json.Marshal(state)
+	}
+	ctx := context.Background()
+	pause := assistantwire.GoalSyncParams{SessionID: wireids.SessionID(id), Waiting: true, Generation: "park-1"}
+	if reply, err := n.codexGoalSync(ctx, pause); err != nil || reply.Action != assistantwire.GoalSyncPaused {
+		t.Fatalf("pause = %+v, %v", reply, err)
+	}
+	wake := pause
+	wake.Waiting, wake.Generation = false, "clear"
+	if reply, err := n.codexGoalSync(ctx, wake); err != nil || reply.Action != assistantwire.GoalSyncResumed {
+		t.Fatalf("release = %+v, %v", reply, err)
+	}
+	if !bytes.Contains(raw, []byte(`"codex_goal_pause":{"released":true}`)) {
+		t.Fatalf("release was not persisted as the released proof: %s", raw)
+	}
+	var saved sessionState
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newState()
+	reloaded.merge(map[string]sessionState{id: saved})
+	got, ok := reloaded.get(id)
+	proof := got.CodexGoalPause
+	if !ok || proof == nil || !proof.Released || proof.Generation != "" || proof.Digest != "" {
+		t.Fatalf("released proof did not survive reload: ok=%v proof=%+v", ok, proof)
+	}
+	if rpc.setCount() != 2 {
+		t.Fatalf("pause and release sent %d goal/set calls, want 2", rpc.setCount())
 	}
 }
 

@@ -83,10 +83,10 @@ class NativeHarmonyShareController {
     this.appBundleName = (name || '').trim();
   }
 
-  validateFiles(uris: string[], bundle: string): boolean {
+  async validateFiles(uris: string[], bundle: string): Promise<boolean> {
     if (!uris.length) return true;
-    const roots = bundle === this.appBundleName ? this.roots : [];
-    return validHandoffFiles(uris, bundle, roots, true);
+    const roots = bundle === this.appBundleName ? this.roots.slice() : [];
+    return await validHandoffFiles(uris, bundle, roots, true);
   }
 
   resolveWindowId(uiContext: UIContext | undefined): number {
@@ -293,20 +293,20 @@ export function buildTextSharedData(title: string, text: string): systemShare.Sh
   }
 }
 
-export function buildFileSharedData(
+export async function buildFileSharedData(
   utd: string,
   fileUriString: string,
   title: string,
   description: string = '',
   allowedBundleName: string = ''
-): systemShare.SharedData | undefined {
+): Promise<systemShare.SharedData | undefined> {
   const safeUtd = sanitizeShareUtd(utd);
   const safeUri = fileUriString;
   const effectiveBundle = allowedBundleName || nativeHarmonyShare.getAppBundleName();
   if (!safeUtd || !isSafeHarmonyShareFileUri(safeUri, effectiveBundle)) return undefined;
   if (!canBuildSharedData() || containsSensitiveShareData(title || '')) return undefined;
   if (description && containsSensitiveShareData(description)) return undefined;
-  if (!nativeHarmonyShare.validateFiles([safeUri], effectiveBundle)) return undefined;
+  if (!(await nativeHarmonyShare.validateFiles([safeUri], effectiveBundle))) return undefined;
   try {
     return new systemShare.SharedData({
       utd: safeUtd,
@@ -319,10 +319,10 @@ export function buildFileSharedData(
   }
 }
 
-export function buildMultiRecordSharedData(
+export async function buildMultiRecordSharedData(
   bundle: ShareBundlePayload,
   allowedBundleName: string = ''
-): systemShare.SharedData | undefined {
+): Promise<systemShare.SharedData | undefined> {
   if (!canBuildSharedData() || !bundle || bundle.blockedReason !== '' || bundle.droppedCount !== 0 ||
     !Array.isArray(bundle.records) || !bundle.records.length || bundle.records.length > MAX_HARMONY_SHARE_RECORDS) {
     return undefined;
@@ -354,7 +354,7 @@ export function buildMultiRecordSharedData(
           description: rec.description ? sanitizeShareText(rec.description) : undefined });
       } else return undefined;
     }
-    if (!nativeHarmonyShare.validateFiles(files, effectiveBundle)) return undefined;
+    if (!(await nativeHarmonyShare.validateFiles(files, effectiveBundle))) return undefined;
     const shared = new systemShare.SharedData(safeRecords[0]);
     for (let i = 1; i < safeRecords.length; i++) shared.addRecord(safeRecords[i]);
     return shared;

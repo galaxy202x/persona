@@ -76,11 +76,11 @@ export class PhoneSearchIndex {
     }, 200);
   }
   private async lookup(model: ClientModel, q: string, rev: number, epoch: number, scope: string): Promise<void> {
-    const current = (): boolean => rev === this.revision && model.owns(epoch, scope);
-    if (!current()) return;
-    const includeArchived = model.features.includes(ARCHIVE_SEARCH_FEATURE);
+    const current = (): boolean => rev === this.revision && model.connected && model.owns(epoch, scope);
     try {
-      const res = await model.repo().call(assistantSearchPath(q, ASSISTANT_SEARCH_LIMIT, includeArchived));
+      if (!current()) return;
+      const includeArchived = model.features.includes(ARCHIVE_SEARCH_FEATURE);
+      const res = await model.repo().call(assistantSearchPath(q, ASSISTANT_SEARCH_LIMIT, includeArchived), 'GET', {}, '', current);
       if (!current()) return;
       const found: PhoneChatMatch[] = [];
       for (const v of Wire.rows(res, 'results')) {
@@ -108,15 +108,15 @@ export class PhoneSearchIndex {
         const reason = (err as Error).message;
         this.failed = reason !== 'unsupported' && reason !== 'not_found' && reason !== 'unsupported_feature';
       }
-    } finally { if (current()) this.busy = false; }
+    } finally { if (rev === this.revision) this.busy = false; }
   }
   private async lookupAgents(model: ClientModel, q: string, rev: number, epoch: number, scope: string): Promise<void> {
-    const current = (): boolean => rev === this.revision && model.owns(epoch, scope);
-    if (!current()) return;
-    const includeArchived = model.features.includes(ARCHIVE_SEARCH_FEATURE);
+    const current = (): boolean => rev === this.revision && model.connected && model.owns(epoch, scope);
     try {
+      if (!current()) return;
+      const includeArchived = model.features.includes(ARCHIVE_SEARCH_FEATURE);
       const path = runtimeAgentSearchPath(q, RUNTIME_SEARCH_PAGE_SIZE, includeArchived);
-      const res = await model.repo().call(path);
+      const res = await model.repo().call(path, 'GET', {}, '', current);
       if (!current()) return;
       const parsed = parseRuntimeSessionSearchAnswer(res);
       if (!parsed) {
@@ -151,7 +151,7 @@ export class PhoneSearchIndex {
         const reason = (err as Error).message;
         this.failed = reason !== 'unsupported' && reason !== 'not_found' && reason !== 'unsupported_feature';
       }
-    } finally { if (current()) this.busy = false; }
+    } finally { if (rev === this.revision) this.busy = false; }
   }
 }
 

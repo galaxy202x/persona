@@ -180,6 +180,7 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/schedules.automation-toolbar:web/src/views/settings-v2/AutomationPage.tsx": schedulesAutomationToolbarPlacementBinding,
   "core/schedules.automation-toolbar:web/src/views/subscriptions/SourcesGraph.tsx": schedulesAutomationToolbarPlacementBinding,
   "core/schedules.automation-toolbar:web/src/views/subscriptions/SubscriptionsPage.tsx": schedulesAutomationToolbarPlacementBinding,
+  "core/conversation.task-tray:web/src/views/assistant/DecisionReply.tsx": conversationTaskTrayPlacementBinding,
   "core/usage.popover:web/src/views/UsagePopover.tsx": usagePopoverPlacementBinding,
   "core/usage.task-outcomes:web/src/views/assistant/TaskOutcomesSection.tsx": taskOutcomesPlacementBinding,
   "core/usage.task-outcomes:web/src/views/assistant/TaskDetailDialog.tsx": taskOutcomesPlacementBinding,

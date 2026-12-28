@@ -281,7 +281,7 @@ func TestParkWakeReviewNewRoundBypassesIdenticalAnswerDedup(t *testing.T) {
 type supervisedJobStore struct{ *memStore }
 
 func (*supervisedJobStore) SupervisedJobsWritable(context.Context) error { return nil }
-func (*supervisedJobStore) DueSupervisedJobs(context.Context, time.Time, string) ([]bgjobwire.Job, error) {
+func (*supervisedJobStore) DueSupervisedJobs(context.Context, time.Time, string, string, string) ([]bgjobwire.Job, error) {
 	return nil, nil
 }
 func (*supervisedJobStore) SaveSupervisedJob(context.Context, bgjobwire.Job) error { return nil }

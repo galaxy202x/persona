@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -64,33 +65,29 @@ func (f *Fetcher) realAddrs(ctx context.Context, host string) ([]net.IPAddr, err
 		return nil, errors.New("no DNS-over-HTTPS service")
 	}
 	now := f.o.now()
+	cacheKey := service + "\x00" + strings.ToLower(strings.TrimSuffix(host, "."))
 	f.mu.Lock()
-	if e, ok := f.doh[host]; ok && now.Before(e.until) && e.until.Sub(now) <= dohFor {
+	if e, ok := f.doh[cacheKey]; ok && now.Before(e.until) && e.until.Sub(now) <= dohFor {
 		f.mu.Unlock()
 		return e.ips, nil
 	}
 	f.mu.Unlock()
 	var ips []net.IPAddr
-	var last error
 	for _, kind := range []int{1, 28} { // A, AAAA
 		got, err := f.dohQuery(ctx, service, host, kind)
 		if err != nil {
-			last = err
-			continue
+			return nil, err
 		}
 		ips = append(ips, got...)
 	}
 	if len(ips) == 0 {
-		if last == nil {
-			last = errors.New("no address")
-		}
-		return nil, last
+		return nil, errors.New("no address")
 	}
 	f.mu.Lock()
 	if len(f.doh) > 256 {
 		clear(f.doh)
 	}
-	f.doh[host] = dohEntry{ips: ips, until: f.o.now().Add(dohFor)}
+	f.doh[cacheKey] = dohEntry{ips: ips, until: f.o.now().Add(dohFor)}
 	f.mu.Unlock()
 	return ips, nil
 }

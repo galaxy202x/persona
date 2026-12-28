@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { currentHash, installCurrent, packageHash, PACKAGES, readShipped, registerActiveVersion, selfPackage } from '../lib/package.js'
+import { currentHash, installCurrent, packageHash, PACKAGES, readShipped, registerActiveVersion, selfPackage, writeJSON } from '../lib/package.js'
 
 const version = (text) => {
   const files = [{ path: 'pi/index.js', data: Buffer.from(text) }, { path: 'runtime-sdk/index.js', data: Buffer.from('export {}') },
@@ -257,4 +257,46 @@ test('persona-opencode-runtime hashes index, companion, lib and runtime-sdk iden
   assert.equal(fromStore.name, 'persona-opencode-runtime')
   assert.equal(fromStore.hash, hash)
   assert.equal(fromStore.store, realpathSync(store))
+})
+
+test('unexpected non-directory entry in .active fails closed for that hash without breaking registerActiveVersion or sibling GC', (t) => {
+  const store = mkdtempSync(join(tmpdir(), 'jrt-pkg-active-corrupt-'))
+  t.after(() => rmSync(store, { recursive: true, force: true }))
+  const versions = ['0', '1', '2', '3', '4', '5', '6', '7'].map(version)
+  for (let index = 0; index < 3; index++) {
+    const v = versions[index]
+    installCurrent(store, v.hash, v.files)
+    utimesSync(join(store, v.hash), new Date((index + 1) * 1000), new Date((index + 1) * 1000))
+  }
+  // Place a stray regular file at .active/<v1.hash> (ENOTDIR) and a stale PID lease at .active/<v2.hash>.
+  mkdirSync(join(store, '.active'), { recursive: true })
+  writeFileSync(join(store, '.active', versions[1].hash), 'stray-file')
+  mkdirSync(join(store, '.active', versions[2].hash), { recursive: true })
+  writeFileSync(join(store, '.active', versions[2].hash, '999999999-0000000000000000'), '')
+
+  // registerActiveVersion for another valid version must succeed despite the stray entry in .active.
+  const release = registerActiveVersion(store, versions[2].hash)
+  release()
+
+  // Install newer versions to push v1 and v2 outside the recent-versions retention window.
+  for (let index = 3; index < versions.length; index++) {
+    const v = versions[index]
+    installCurrent(store, v.hash, v.files)
+    utimesSync(join(store, v.hash), new Date((index + 1) * 1000), new Date((index + 1) * 1000))
+  }
+  const releaseLatest = registerActiveVersion(store, versions[7].hash)
+  t.after(releaseLatest)
+
+  assert.ok(existsSync(join(store, versions[1].hash)), 'unexpected lease entry must fail closed and retain its own version')
+  assert.ok(!existsSync(join(store, '.active', versions[2].hash)), 'stale sibling lease must still be scavenged')
+  assert.ok(!existsSync(join(store, versions[2].hash)), 'idle sibling version outside retention window must still be pruned')
+})
+
+test('writeJSON cleans up temporary file when rename fails', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'jrt-pkg-writejson-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const targetDir = join(dir, 'current.json')
+  mkdirSync(targetDir)
+  assert.throws(() => writeJSON(targetDir, { hash: 'abc' }))
+  assert.deepEqual(readdirSync(dir), ['current.json'], 'failed writeJSON must not leave orphan .tmp files behind')
 })

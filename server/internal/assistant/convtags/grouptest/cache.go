@@ -88,6 +88,9 @@ func CheckConversationGroupsAtomicDeleteCleanupCache(t *testing.T, manager Cache
 		st := new(Store)
 		Seed(t, st, "server")
 		s := manager(t, st)
+		// Grouped conversations are delete-protected; ungroup Other (leaving its ordinary tag "keep")
+		// before exercising DELETE tag cleanup retry cache invariants.
+		new(Trace).Edit(t, s, http.MethodPut, Move, `{"group":"","expected_conversation_groups":`+Planning+`}`, http.StatusOK, true)
 		before := s.Prime()
 		attempt := FailCleanup(t, st, s, manager(t, st), "server", sibling)
 		before.AssertUnchanged(t, s.Observe())

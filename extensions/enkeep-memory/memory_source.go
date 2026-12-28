@@ -637,6 +637,7 @@ func exportPersonPortraitsFromStateWithClaims(st *store.State, today string, foc
 		ClaimsSource:    claimsIn.Source,
 		ClaimsBase:      claimsIn.Base,
 		ClaimsAudit:     audit,
+		PrivacyLookup:   st.PrivacyLookup(),
 	}
 	items := exportPersonPortraitsWithIndex(people.NewCardIndex(in), focusLimit, lang, dualChannel)
 	return memsrc.AttachDerivedAliases(st, items)
@@ -1194,22 +1195,17 @@ func (a *app) buildExtrasWithSnapshots(st *store.State, includeAllLedger bool, a
 		var carrier memsrc.Extra
 		if led != nil {
 			pol := a.ledgerPolicy()
-			if unifiedLine {
-				lOpts := ledger.ExportOptions{
-					UnifiedLine:              true,
-					PreserveCoreProfileClass: preserveCoreProfile,
-					ClaimsCtx:                claimsIn.Base,
-					ClaimsSource:             claimsIn.Source,
-				}
-				if includeAllLedger {
-					carrier.LedgerItems = led.ExportAllWithOptions(st, asOfDay, pol, lOpts)
-				} else {
-					carrier.LedgerItems = led.ExportResidentWithOptions(st, asOfDay, pol, lOpts)
-				}
-			} else if includeAllLedger {
-				carrier.LedgerItems = led.ExportAllWithPolicy(st, asOfDay, pol)
+			lOpts := ledger.ExportOptions{
+				UnifiedLine:              unifiedLine,
+				PreserveCoreProfileClass: preserveCoreProfile,
+				ClaimsCtx:                claimsIn.Base,
+				ClaimsSource:             claimsIn.Source,
+				ExtraTombstones:          tombstones,
+			}
+			if includeAllLedger {
+				carrier.LedgerItems = led.ExportAllWithOptions(st, asOfDay, pol, lOpts)
 			} else {
-				carrier.LedgerItems = led.ExportResidentWithPolicy(st, asOfDay, pol)
+				carrier.LedgerItems = led.ExportResidentWithOptions(st, asOfDay, pol, lOpts)
 			}
 			if len(tombstones) > 0 && len(carrier.LedgerItems) > 0 {
 				carrier.LedgerItems = filterLedgerItemsByTombstones(carrier.LedgerItems, tombstones)
@@ -1330,12 +1326,39 @@ func filterLedgerItemsByTombstones(items []entry.ResidentLedgerItem, tombstones 
 func filterLedgerItemsByTombstonesWithTraces(items []entry.ResidentLedgerItem, tombstones []entry.LineageTombstone) ([]entry.ResidentLedgerItem, []entry.ExitTraceItem) {
 	out := make([]entry.ResidentLedgerItem, 0, len(items))
 	var removed []entry.ExitTraceItem
+	removedWinner := false
 	for _, it := range items {
 		if ledgerItemTombstoned(it, tombstones) {
+			if len(it.AllSupersededRuleIDs()) > 0 {
+				removedWinner = true
+			}
 			removed = append(removed, ledger.TombstonedItemExitTrace(it))
 			continue
 		}
 		out = append(out, it)
+	}
+	if removedWinner && len(out) > 0 {
+		sup := entry.BuildSupersededRuleSet(out)
+		for i := range out {
+			stillSup := sup[strings.TrimSpace(out[i].ID)]
+			wasDemoted := out[i].DemotedByConflict
+			out[i].DemotedByConflict = stillSup
+			if wasDemoted && !stillSup && out[i].RankScore > 0 {
+				out[i].RankScore = min(1.0, out[i].RankScore*2)
+			}
+			if !stillSup && out[i].StandingDisqualifiedReason == entry.ExitReasonSupersededByAuthority {
+				if reopenOK, reopenReason := entry.CanReopenSupersededStanding(out[i]); reopenOK {
+					out[i].StandingDisqualified = false
+					out[i].StandingDisqualifiedReason = ""
+				} else {
+					out[i].StandingDisqualified = true
+					out[i].StandingDisqualifiedReason = reopenReason
+				}
+			}
+			if !stillSup {
+				out[i].ReopenStandingQualified = false
+			}
+		}
 	}
 	return out, removed
 }

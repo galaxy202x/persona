@@ -61,10 +61,10 @@ func (v *vecService) configure(dir, mode, url, model string) {
 	}
 }
 
-// vecFileStamp is the modification time and size of path (zero when it cannot be read).
+// vecFileStamp is the modification time and size of path (zero when it is missing or not a regular file).
 func vecFileStamp(path string) stamp {
-	fi, err := os.Stat(path)
-	if err != nil {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
 		return stamp{}
 	}
 	return stamp{mod: fi.ModTime(), size: fi.Size()}

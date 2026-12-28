@@ -394,7 +394,7 @@ export struct PhoneDefaultPermissionSection {
                 .maxFontScale(Tokens.typeMaxScale('caption'))
                 .fontColor(Colors.danger)
                 .width('100%').padding({left:20,right:20,bottom:10})
-                .id('settings.default_permission_error')
+                .id('settings.unified_permission.error')
             }
           }.width('100%').clip(true).alignItems(HorizontalAlign.Start).backgroundColor(Colors.card(this.elevated))
             .borderRadius(PhoneStyle.settingsGroupRadius)

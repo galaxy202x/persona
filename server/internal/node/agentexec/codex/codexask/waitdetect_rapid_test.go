@@ -65,8 +65,11 @@ func TestRapidChooseHeldThreadPriority(t *testing.T) {
 func TestRapidSelectNewThreadsFilters(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		base := time.Unix(1_700_000_000, 0).UTC()
-		const pane, waitCwd, resolved = "pane", "/w", "/resolved"
+		const pane, waitCwd, resolved, equivalent = "pane", "/w", "/resolved", "/W"
 		began := base.Add(-time.Minute)
+		sameDir := func(left, right string) bool {
+			return (left == waitCwd && right == equivalent) || (left == equivalent && right == waitCwd)
+		}
 
 		ids := []string{"t1", "t2"}
 		var candidates []ThreadCandidate
@@ -76,7 +79,7 @@ func TestRapidSelectNewThreadsFilters(t *testing.T) {
 			id := rapid.SampledFrom(ids).Draw(t, "id")
 			c := NewThreadCandidate(
 				id,
-				rapid.SampledFrom([]string{waitCwd, resolved, "/other"}).Draw(t, "cwd"),
+				rapid.SampledFrom([]string{waitCwd, resolved, equivalent, "/other"}).Draw(t, "cwd"),
 				began.Add(time.Duration(rapid.IntRange(-100, 100).Draw(t, "mtime-100ms"))*100*time.Millisecond),
 				rapid.Bool().Draw(t, "sub"),
 				began.Add(time.Duration(rapid.IntRange(-100, 100).Draw(t, "began-100ms"))*100*time.Millisecond),
@@ -93,6 +96,7 @@ func TestRapidSelectNewThreadsFilters(t *testing.T) {
 		filter := NewThreadFilter(
 			pane, waitCwd, resolved, began, ownerPane,
 			func(id string) (string, bool) { p, ok := agentPane[id]; return p, ok },
+			sameDir,
 		)
 		got := SelectNewThreads(candidates, filter)
 
@@ -120,7 +124,8 @@ func TestRapidSelectNewThreadsFilters(t *testing.T) {
 		// The count cannot exceed the number of distinct passing ids.
 		passing := map[string]bool{}
 		for _, c := range candidates {
-			if c.sub || (c.cwd != waitCwd && c.cwd != resolved) || c.mtime.Before(began.Add(-time.Second)) {
+			cwdMatches := c.cwd == waitCwd || c.cwd == resolved || c.cwd == equivalent
+			if c.sub || !cwdMatches || c.mtime.Before(began.Add(-time.Second)) {
 				continue
 			}
 			if c.began.Before(began.Add(-2*time.Second)) || trimSpace(c.first) == "" {

@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // A slot's side of a switch, past the control messages (docs/operations/hub-restart.md "Blue-green switching: the
@@ -91,11 +93,6 @@ func (s *Slot) Drain() {
 	}
 	d.begun = true
 	servers, within := slices.Clone(d.servers), cmp.Or(d.within, DrainWait)
-	var idle chan struct{}
-	if len(d.busy) > 0 {
-		idle = make(chan struct{})
-		d.idle = idle
-	}
 	d.mu.Unlock()
 	// A context that has already ended: Shutdown closes the listeners, starts GOAWAY and closes the idle connections,
 	// then returns instead of polling. The answering connections close after their answers (keep-alives are off).
@@ -104,6 +101,15 @@ func (s *Slot) Drain() {
 	for _, srv := range servers {
 		_ = srv.Shutdown(done)
 	}
+	// Check busy connections only after Shutdown has closed listeners and idle connections so a connection that became
+	// active during Shutdown (or replaced an earlier active one) is always waited on.
+	d.mu.Lock()
+	var idle chan struct{}
+	if len(d.busy) > 0 {
+		idle = make(chan struct{})
+		d.idle = idle
+	}
+	d.mu.Unlock()
 	if idle == nil {
 		return
 	}
@@ -112,6 +118,11 @@ func (s *Slot) Drain() {
 	select {
 	case <-idle:
 	case <-timer.C:
+		d.mu.Lock()
+		if d.idle == idle {
+			d.idle = nil
+		}
+		d.mu.Unlock()
 	}
 }
 
@@ -129,39 +140,51 @@ func (s *Slot) AfterDrain(ctx context.Context) {
 	}
 }
 
-// arrival is the built-in manager's first bus connection after this slot started it.
+// arrival tracks initial startup separately from read readiness during a slot switch.
 type arrival struct {
-	mu     sync.Mutex
-	wait   chan struct{} // open while requests wait; nil when there is nothing to wait for
-	done   bool          // it connected, or a wait ran out: no request waits again
-	timer  *time.Timer
-	within time.Duration // ManagerWait when zero (tests set it)
+	mu        sync.Mutex
+	wait      chan struct{} // open while requests wait; nil when there is nothing to wait for
+	done      bool          // the initial wait completed
+	timer     *time.Timer
+	readUntil time.Time // fixed at activation, including for a separately supervised manager
+	changed   chan struct{}
+	within    time.Duration // ManagerWait when zero (tests set it)
 }
 
 // ExpectManager makes client requests wait for ManagerArrived when this slot starts its built-in manager itself
 // (builtin). A slot says Ready as soon as it listens, and the manager dials the hub through the edge's port, so it can
 // only connect once the edge routes clients here. Call it before the hub listens; on a nil slot it does nothing.
 func (s *Slot) ExpectManager(builtin bool) {
-	if s == nil || !builtin {
-		return
-	}
-	a := &s.arrival
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.done && a.wait == nil {
-		a.wait = make(chan struct{})
-	}
-}
-
-// ManagerArrived says the built-in manager is on the bus: the requests that wait go on, and none waits again.
-func (s *Slot) ManagerArrived() {
 	if s == nil {
 		return
 	}
 	a := &s.arrival
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if s.Standby && !a.done && a.readUntil.IsZero() {
+		a.readUntil = time.Now().Add(DefaultChildHandoverHold)
+	}
+	if builtin && !a.done && a.wait == nil {
+		a.wait = make(chan struct{})
+	}
+}
+
+// ManagerArrived releases the one-shot startup wait and wakes readers to check the current connection.
+func (s *Slot) ManagerArrived() { s.finishStartup(false) }
+
+func (s *Slot) finishStartup(expired bool) {
+	if s == nil {
+		return
+	}
+	a := &s.arrival
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if expired && !a.done {
+		// Never add a second wait after initial admission exhausted its budget.
+		a.readUntil = time.Time{}
+	}
 	a.done = true
+	a.wakeReaders()
 	if a.wait != nil {
 		close(a.wait)
 		a.wait = nil
@@ -181,7 +204,7 @@ func (s *Slot) AwaitManager(ctx context.Context) {
 	a.mu.Lock()
 	wait := a.wait
 	if wait != nil && a.timer == nil {
-		a.timer = time.AfterFunc(cmp.Or(a.within, ManagerWait), s.ManagerArrived)
+		a.timer = time.AfterFunc(cmp.Or(a.within, ManagerWait), func() { s.finishStartup(true) })
 	}
 	a.mu.Unlock()
 	if wait == nil {
@@ -190,6 +213,81 @@ func (s *Slot) AwaitManager(ctx context.Context) {
 	select {
 	case <-wait:
 	case <-ctx.Done():
+	}
+}
+
+// ManagerReadChanged wakes readers after a handshake or the first device report on a new connection.
+func (s *Slot) ManagerReadChanged() {
+	if s == nil || !s.Standby {
+		return
+	}
+	a := &s.arrival
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.wakeReaders()
+}
+
+func (a *arrival) wakeReaders() {
+	if a.changed != nil {
+		close(a.changed)
+		a.changed = nil
+	}
+}
+
+// AwaitManagerRead covers a service reconnecting to the new slot and then restarting on its own.
+// The window belongs to the promoted slot. Neither a disconnect nor another request can extend it.
+// Returning true outside the window leaves ordinary offline and cold-start handling to the caller.
+func (s *Slot) AwaitManagerRead(r *http.Request, id string, ready func() bool) bool {
+	if s == nil || !s.Standby || r.Method != http.MethodGet || id != assistantwire.AssistantID {
+		return true
+	}
+	a := &s.arrival
+	a.mu.Lock()
+	until := a.readUntil
+	a.mu.Unlock()
+	if !time.Now().Before(until) {
+		return true
+	}
+	if ready() {
+		return r.Context().Err() == nil
+	}
+	if limit := time.Now().Add(ManagerWait); limit.Before(until) {
+		until = limit
+	}
+	for r.Context().Err() == nil && time.Now().Before(until) {
+		// Subscribe before checking current state. A wake may already refer to a departed manager.
+		a.mu.Lock()
+		if a.changed == nil {
+			a.changed = make(chan struct{})
+		}
+		changed := a.changed
+		a.mu.Unlock()
+		if ready() {
+			return true
+		}
+		if WaitManagerSignal(r.Context(), changed, s.released, until, context.DeadlineExceeded) != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// WaitManagerSignal waits for a connection or inventory change, bounded by both caller and handoff.
+func WaitManagerSignal(ctx context.Context, changed, released <-chan struct{}, until time.Time, timeout error) error {
+	if !time.Now().Before(until) {
+		return timeout
+	}
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	select {
+	case <-changed:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-released:
+		return context.Canceled
+	case <-timer.C:
+		return timeout
 	}
 }
 

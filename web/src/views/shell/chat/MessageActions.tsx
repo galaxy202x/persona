@@ -505,7 +505,7 @@ export function MessageActions({
       {interactive && canTranslate && translation.error && <p role="alert" className="mt-1 text-xs text-red">{translation.error}</p>}
       {interactive && canTranslate && translation.notice && <p role="status" className="mt-1 text-xs text-ink-3">{translation.notice}</p>}
       {!interactive || picking ? null : bar ? (
-        <Suspense fallback={<div data-reply-bar="loading" className="mt-1.5 hidden h-6 [@media(hover:hover)]:block" />}>
+        <Suspense fallback={<div data-reply-bar="loading" className="mt-1.5 hidden h-6 select-none [@media(hover:hover)]:block" />}>
           <ReplyBar text={text} copy={shownText} plain={plain} ts={ts} pinned={pinned} itemId={itemId} isUser={isUser} pick={pick} more={actions} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} model={replyModel} onPriced={setPriced} translation={showTranslateButton ? translation : undefined} onSelectText={canSelectText ? () => setSelecting(true) : undefined} onDelete={onDelete} placements={footerPlacements} />
         </Suspense>
       ) : (side || corner) && (
@@ -514,7 +514,7 @@ export function MessageActions({
         data-side-bar={side ? (below ? "below" : "beside") : undefined}
         data-chat-find-skip="true"
         className={cx(
-          "hidden h-6 items-center gap-0.5 opacity-0 transition-opacity duration-200 group-hover/msg:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:flex",
+          "hidden h-6 items-center gap-0.5 opacity-0 transition-opacity duration-200 select-none group-hover/msg:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:flex",
           moreAnchor && "opacity-100", // the ⋯ menu is open: its bar stays while the pointer is in the menu
           side
             ? below

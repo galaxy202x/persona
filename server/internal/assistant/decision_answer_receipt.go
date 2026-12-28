@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -88,7 +89,7 @@ func (s *Service) storedDecisionAnswer(ctx context.Context, id, asked string) (*
 	a.Answer, err = agentdelivery.PrepareStoredReceipt(a.Answer, at, a.Chosen, a.Recommend, a.TextDelivery == decisionTextAgent, errAskStale, errAnswerRecorded(&a))
 	return &a, err
 }
-func (s *Service) replayDecisionAnswer(ctx context.Context, id, asked, choice string) (acceptResult, bool, error) {
+func (s *Service) replayDecisionAnswer(ctx context.Context, id, asked, choice string, rawText ...string) (acceptResult, bool, error) {
 	a, err := s.storedDecisionAnswer(ctx, id, asked)
 	if err != nil || a == nil {
 		return acceptResult{}, a != nil, err
@@ -99,7 +100,12 @@ func (s *Service) replayDecisionAnswer(ctx context.Context, id, asked, choice st
 	if err := permconfirm.CheckReplayExecutionMode(ctx, a.Answer.ExecutionMode); err != nil {
 		return acceptResult{}, true, err
 	}
-	if err := agentdelivery.CheckReplayChoice(choice, a.Recommend, a.Answer.Choice, answerBlocked(a), errAnswerRecorded(a), errDecisionOption); err != nil {
+	_, _, imgDigest := taskapp.DecisionReplyImagesFromContext(ctx)
+	fullText := ""
+	if len(rawText) > 0 {
+		fullText = rawText[0]
+	}
+	if err := agentdelivery.CheckReplayAnswer(choice, fullText, a.Recommend, a.Answer.Choice, a.Answer.Answer, a.Answer.RelayText, imgDigest, a.Answer.ImageDigest, answerBlocked(a), errAnswerRecorded(a), errDecisionOption); err != nil {
 		return acceptResult{}, true, err
 	}
 	if a.Answer.Unsettled() || answerBlocked(a) {
@@ -136,11 +142,12 @@ func (s *Service) saveAnsweredDecision(ctx context.Context, at time.Time, row db
 	if cur == nil || !cur.AskedAt.Equal(at) || !cur.AcceptedAt.IsZero() || cur.Answer != nil {
 		return acceptAsk{}, row, false, errAskStale
 	}
+	commitCtx, pendingImgs, needsSave := b.replyImages.BindDecisionCommit(ctx, s.todoDB(), taskapp.DecisionReplyAskKey(at))
 	next := *cur
 	next.AcceptedAt, next.Chosen, next.OptionTaken = row.CreatedAt, row.Choice, receipt.Answer != ""
 	next.Response, next.TextDelivery, next.Answer, next.prepared = "", "", receipt, nil
 	next.Unsettled = b.replaced.Saving(row.TodoID, at, next.AcceptedAt, receipt)
-	row, first, err := agentdelivery.CommitAnswer(ctx, s.todoDB(), row, &next, func() error {
+	row, first, err := agentdelivery.CommitAnswer(commitCtx, s.todoDB(), row, &next, func() error {
 		b.asks[row.TodoID] = &next
 		err := s.saveAcceptErrLocked(ctx)
 		b.asks[row.TodoID] = cur
@@ -149,6 +156,11 @@ func (s *Service) saveAnsweredDecision(ctx context.Context, at time.Time, row db
 	if mapped := agentdelivery.MapCommitError(err, row.TodoID, row.Choice, errRecordedChoice, errAskStale, errAcceptStore, s.logf); mapped != nil {
 		b.replaced.Saving(row.TodoID, at, cur.AcceptedAt, cur.Answer)
 		return acceptAsk{}, row, false, mapped
+	}
+	if needsSave {
+		if saveErr := b.replyImages.Save(ctx, s.store(), row.TodoID, taskapp.DecisionReplyAskKey(at), pendingImgs); saveErr != nil {
+			return acceptAsk{}, row, false, errAcceptStore
+		}
 	}
 	b.asks[row.TodoID] = &next
 	return next, row, first, nil
@@ -185,6 +197,9 @@ func (s *Service) takeRecordedDecisionAnswer(ctx context.Context, id string, t T
 	successor, _ := ctx.Value(successorRuntimeKey{}).(string)
 	receipt := agentdelivery.NewPendingReceipt(row, relayText, answer, successor,
 		"none", a.AskedAt, s.attestationForAnswer(ctx, cur, a, answer, row.ID))
+	if storedImgs, _, imgDigest := taskapp.DecisionReplyImagesFromContext(ctx); len(storedImgs) > 0 {
+		receipt.ImageCount, receipt.ImageDigest = len(storedImgs), imgDigest
+	}
 	// Reserve before the receipt becomes visible to a sweep or a retry.
 	key := decisionAnswerSendKey(id, a.AskedAt)
 	if !s.decisionSends.Begin(key) {
@@ -365,7 +380,7 @@ func (s *Service) followReplacedAnswer(ctx context.Context, id string, r decisio
 		r, hand = r.Over(hand), nil
 	}
 	if (late || was.Unsettled() && r.Delivery == decisionAnswerSent) && !s.withdrawDecisionHandoff(ctx, id, r.DecisionAskedAt, r.Choice) ||
-		hand != nil && !s.handUndeliveredDecision(ctx, id, r.DecisionAskedAt, r.Choice, hand) {
+		hand != nil && !s.handUndeliveredDecision(ctx, id, r.DecisionAskedAt, r.Choice, hand, r.ImageCount > 0) {
 		return // the next sweep tries again
 	}
 	s.accept.mu.Lock()
@@ -407,7 +422,9 @@ func (s *Service) reconcileDecisionAnswer(ctx context.Context, id string, a *acc
 		meta := func(a TodoAgent) (string, string, time.Time, *time.Time) {
 			return a.MachineID, a.SessionID, a.LinkedAt, a.ReleasedAt
 		}
-		key := func(sid string) string { return decisionSendClientMsgID(id, a.AskedAt, sid, r.RelayText) }
+		key := func(sid string) string {
+			return taskapp.DecisionSendClientMsgIDWithImages(id, a.AskedAt, sid, r.RelayText, r.ImageDigest)
+		}
 		if err := agentdelivery.ConfirmLegacyAgents(ctx, &r, t.Agents, a.AcceptedAt, meta, key, s.call, s.decisionWriter(ctx, id, a.AskedAt)); err != nil {
 			return acceptResult{}, err
 		}
@@ -584,6 +601,12 @@ func (s *Service) submitDecision(ctx context.Context, t Todo, a *acceptAsk, r de
 	writer := s.decisionWriter(ctx, t.ID, a.AskedAt)
 	handback := r.HandbackReasonFor(decisionWaitsForSupervisor, func(e error) string { return decisionNotDeliveredReason(e, s.botLang(ctx)) })
 	send := r.WithHandbackProbe(withTaskDecisionSend(ctx, a.AskedAt), writer, handback)
+	if r.ImageCount > 0 {
+		var loadErr error
+		if send, loadErr = s.accept.replyImages.LoadDecisionReplyImagesForSend(send, s.store(), t.ID, a.AskedAt, r.ImageCount, r.ImageDigest); loadErr != nil {
+			return acceptResult{}, errAcceptStore
+		}
+	}
 	guard := func(cur Todo) bool { return cur.DoneAt == nil && !acceptAskStale(a, cur) }
 	relay := ""
 	if r.Answer != "" {

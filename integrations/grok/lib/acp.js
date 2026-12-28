@@ -45,7 +45,7 @@ export class GrokAcp extends EventEmitter {
     child.on('error', (error) => this.lost(child, error))
     child.stdin.on('error', (error) => { void this._retire(child, error) })
     child.on('exit', (code, signal) => this.lost(child, new Error(`Grok exited (${signal || code})`)))
-    this.starting = this.raw('initialize', {
+    const starting = this.raw('initialize', {
       protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'persona', version: '0.1.0' },
     }, 30_000).then((value) => {
       if (this.stopped || this.child !== child) throw new Error('Grok runtime is stopped')
@@ -54,8 +54,13 @@ export class GrokAcp extends EventEmitter {
         throw new Error('This Grok version does not support the tool hooks required by Persona')
       }
       return value
-    }).catch((error) => { void this._retire(child, error); throw error })
-    return this.starting
+    }).catch((error) => {
+      if (this.starting === starting) this.starting = null
+      void this._retire(child, error)
+      throw error
+    })
+    if (this.child === child && !this.stopped) this.starting = starting
+    return starting
   }
 
   _retire(child, error) {
@@ -185,6 +190,7 @@ export class GrokAcp extends EventEmitter {
 
   stop() {
     this.stopped = true
+    this.starting = null
     return this.stopping ??= (async () => {
       const child = this.child
       if (child) void this._retire(child, new Error('Grok runtime stopped'))

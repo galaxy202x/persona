@@ -1173,6 +1173,21 @@ func TestRapidStandingActionsSensitiveCandidateAndAssessment(t *testing.T) {
 		{"question_matching_input", withToolInput(plainQuestionCard("Which branch?"), json.RawMessage(`{"questions":[{"question":"Which branch?","options":[{"label":"One"},{"label":"Two"}]}]}`)), true},
 		{"question_mismatch_input", withToolInput(plainQuestionCard("Which branch?"), json.RawMessage(`{"questions":[{"question":"Other","options":[{"label":"One"},{"label":"Two"}]}]}`)), false},
 		{"permission_kind", proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash"}, false},
+		{"question_shared_codex", func() proto.Interaction {
+			ix := plainQuestionCard("Which branch?")
+			ix.Agent, ix.ID = "codex", "codex-1"
+			return ix
+		}(), false},
+		{"question_other_codex", func() proto.Interaction {
+			ix := plainQuestionCard("Which branch?")
+			ix.Agent, ix.ID = "codex", "ix_1"
+			return ix
+		}(), true},
+		{"plan_shared_codex", func() proto.Interaction {
+			ix := planCard
+			ix.Agent, ix.ID, ix.ToolName = "codex", "ix_1", "ExitPlanMode"
+			return ix
+		}(), false},
 		{"elicitation", func() proto.Interaction { ix := planCard; ix.Elicitation = &proto.Elicitation{Message: "f"}; return ix }(), false},
 	}
 	for _, w := range planWitness {

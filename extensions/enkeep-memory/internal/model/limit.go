@@ -54,10 +54,30 @@ type Gate interface {
 	Admit(ctx context.Context) (done func(), err error)
 }
 
-// WithGate makes every limited call made with ctx pass g first.
+type gateFunc func(context.Context) (func(), error)
+
+func (f gateFunc) Admit(ctx context.Context) (func(), error) { return f(ctx) }
+
+// WithGate makes every limited call made with ctx pass g first. Gates compose:
+// a later gate is admitted before the gates already attached to ctx.
 func WithGate(ctx context.Context, g Gate) context.Context {
 	if v := reflect.ValueOf(g); g == nil || v.Kind() == reflect.Pointer && v.IsNil() {
 		return ctx // a nil pointer in the interface is no gate either
+	}
+	if prev, ok := ctx.Value(keyGate).(Gate); ok && prev != nil {
+		outer := g
+		g = gateFunc(func(ctx context.Context) (func(), error) {
+			releaseOuter, err := outer.Admit(ctx)
+			if err != nil {
+				return nil, err
+			}
+			releasePrev, err := prev.Admit(ctx)
+			if err != nil {
+				releaseOuter()
+				return nil, err
+			}
+			return func() { releasePrev(); releaseOuter() }, nil
+		})
 	}
 	return context.WithValue(ctx, keyGate, g)
 }
@@ -85,7 +105,7 @@ func ClassOf(ctx context.Context) string {
 // returns). Each turn counts once in the minute it was given.
 type Limiter struct {
 	Concurrent int           // at most this many turns out at once; ≤0: LimitConcurrent
-	PerMinute  int           // at most this many turns given in any Window; ≤0: LimitPerMinute
+	PerMinute  int           // at most this many turns given in any Window; 0: LimitPerMinute, <0: no minute limit
 	Window     time.Duration // ≤0: a minute (tests shorten it)
 	Now        func() time.Time
 
@@ -134,6 +154,9 @@ func (l *Limiter) conc() int {
 	return LimitConcurrent
 }
 func (l *Limiter) perMin() int {
+	if l.PerMinute < 0 {
+		return int(^uint(0) >> 1) // concurrency-only gate
+	}
 	if l.PerMinute > 0 {
 		return l.PerMinute
 	}
@@ -152,6 +175,19 @@ func (l *Limiter) now() time.Time {
 	return time.Now()
 }
 
+// SetGateConcurrency configures a concurrency-only gate. Another limiter, not
+// this gate, can own the process-wide per-minute budget.
+func (l *Limiter) SetGateConcurrency(n int) {
+	if n <= 0 {
+		n = LimitConcurrent
+	}
+	l.mu.Lock()
+	l.Concurrent = min(n, LimitConcurrent)
+	l.PerMinute = -1
+	l.dispatch()
+	l.mu.Unlock()
+}
+
 // Acquire waits for a turn at ctx's priority; release gives it back. An error is ctx's: no turn was taken.
 func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
 	// The gate comes before the queue: a call held back keeps no turn that others could use.
@@ -161,11 +197,27 @@ func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
 			return nil, err
 		}
 	}
+	turn, err := l.Admit(ctx)
+	if err != nil {
+		done()
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			turn()
+			done()
+		})
+	}, nil
+}
+
+// Admit implements Gate by taking a turn on l. It deliberately does not apply
+// ctx's gate again, so one Limiter can gate another without recursing.
+func (l *Limiter) Admit(ctx context.Context) (func(), error) {
 	l.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		// Queuing a stopped call could take a turn, and with it one of the minute's, only to give it back.
 		l.mu.Unlock()
-		done()
 		return nil, err
 	}
 	w := &waiter{prio: PriorityOf(ctx), seq: l.seq, ready: make(chan struct{})}
@@ -181,7 +233,6 @@ func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
 		case <-w.ready: // given meanwhile: give it back
 			l.mu.Unlock()
 			l.release()
-			done()
 			return nil, ctx.Err()
 		default:
 		}
@@ -189,15 +240,11 @@ func (l *Limiter) Acquire(ctx context.Context) (release func(), err error) {
 			heap.Remove(&l.waiting, w.index)
 		}
 		l.mu.Unlock()
-		done()
 		return nil, ctx.Err()
 	}
 	var once sync.Once
 	return func() {
-		once.Do(func() {
-			l.release()
-			done()
-		})
+		once.Do(l.release)
 	}, nil
 }
 

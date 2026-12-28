@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,9 +20,9 @@ import (
 // moduleTools are the tools their own packages register (#44874), in the order the assistant lists them.
 var moduleTools = []string{"schedule_followup", "schedule_routine", "schedule_state_set", "schedule_run_quiet", "delete_routine",
 	"list_followups", "cancel_followup", "machines_list", "machine_redeploy", "model_profiles_list", "model_profile_get",
-	"model_profile_switch", "model_profile_rollback", "model_profile_capture", "model_profile_deactivate", "model_profile_clear",
-	"model_probe", "launcher_import", "repositories_list", "repository_get", "repository_add", "view_show", "view_update", "view_get", "page"}
+	"model_profile_switch", "model_profile_rollback", "model_profile_capture", "model_profile_deactivate", "model_profile_clear", "model_probe", "launcher_import", "repositories_list", "repository_get", "repository_add", "view_show", "view_update", "view_get", "page"}
 
+var nextRunRe = regexp.MustCompile(`next \d{2}-\d{2} \d{2}:\d{2} [A-Z][a-z]{2}`) // clock-dependent next run, pinned to a placeholder
 // dispatchOrderHarness is a conversation in state, "+" joining several: what each check before a tool reads.
 func dispatchOrderHarness(t *testing.T, state string) (*dispatchPolicyHarness, *memStore, context.Context, string) {
 	t.Helper()
@@ -34,6 +35,7 @@ func dispatchOrderHarness(t *testing.T, state string) (*dispatchPolicyHarness, *
 		switch part {
 		case "deleted":
 			mustDo(t, st.PutSetting(ctx, deletedConversationsKey, map[string]deletedConversation{runtimeListID("server", self): {}}))
+			d.s.refreshDurableConversationDeletion(ctx, "server", self, deletedConversation{})
 		case "hidden":
 			deny, _ := json.Marshal(moduleTools)
 			if w := serveAs(d.s, roleFull, "PUT", assistantwire.ToolVisibilityRoute, `{"tool_visibility":{"roles":{"ordinary":{"denylist":`+string(deny)+`}}}}`); w.Code != 200 {
@@ -54,8 +56,7 @@ func dispatchOrderHarness(t *testing.T, state string) (*dispatchPolicyHarness, *
 			d.s.meetingHooks().TurnStarted("server", self, true)
 		case "policy":
 			self = d.patrolID
-			d.putPolicy(t, &DispatchPolicy{Rules: []DispatchRule{{ConversationClass: dispatchClassScheduled, Deny: []string{dispatchActionTaskPlan},
-				Message: "Write the finding into the matching leader's requirement-pool file instead."}}})
+			d.putPolicy(t, &DispatchPolicy{Rules: []DispatchRule{{ConversationClass: dispatchClassScheduled, Deny: []string{dispatchActionTaskPlan}, Message: "Write the finding into the matching leader's requirement-pool file instead."}}})
 		case "compact": // the main conversation's
 			self = d.mainID
 			setSettings(t, d.s, func(v *Settings) { v.ToolSurface = assistantwire.ToolSurfaceCompact })
@@ -71,8 +72,7 @@ func dispatchOrderHarness(t *testing.T, state string) (*dispatchPolicyHarness, *
 func TestModuleToolsKeepTheirCheckOrder(t *testing.T) {
 	var out strings.Builder
 	reached := map[string]string{}
-	for _, state := range []string{"open", "deleted", "hidden", "inbox", "meeting", "policy", "outward", "unknown",
-		"unknown+policy", "policy+meeting", "inbox+meeting", "hidden+inbox", "deleted+hidden"} {
+	for _, state := range []string{"open", "deleted", "hidden", "inbox", "meeting", "policy", "outward", "unknown", "unknown+policy", "policy+meeting", "inbox+meeting", "hidden+inbox", "deleted+hidden"} {
 		for _, entry := range []string{"run", "tool", "mcp"} {
 			d, st, base, self := dispatchOrderHarness(t, state)
 			answers, order := map[string][]string{}, []string{}
@@ -85,7 +85,7 @@ func TestModuleToolsKeepTheirCheckOrder(t *testing.T) {
 				before := st.Puts()
 				text, failed := callModuleTool(ctx, d.s, entry, self, name, `{}`)
 				cancel()
-				answer := fmt.Sprintf("%v %s", failed, strings.ReplaceAll(oneLine(text), name, "<tool>"))
+				answer := nextRunRe.ReplaceAllString(fmt.Sprintf("%v %s", failed, strings.ReplaceAll(oneLine(text), name, "<tool>")), "next <time>")
 				if state == "open" && entry == "run" {
 					reached[name] = answer
 					fmt.Fprintf(&out, "%s: %s\n", name, answer)

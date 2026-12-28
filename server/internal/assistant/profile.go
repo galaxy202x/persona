@@ -68,14 +68,16 @@ const settingsKey = settings.ProfileKey
 type profileSave func(context.Context, settings.ProfileEdit, storedSettings) error
 
 type profileEditOptions struct {
-	selectMain  bool
-	menu        *settings.MenuIntent // menu-only edit, in place of the general callback
-	notify      *bool                // let the HTTP writer combine pin and settings notifications
-	save        profileSave
-	changed     *bool // conditional profile edit, including the first migration
-	check       func(Settings) error
-	sideRowOnly func(Settings) bool // the JSON profile was checked but not written
-	leaders     func(*[]string, settings.ProfileEdit) error
+	selectMain   bool
+	menu         *settings.MenuIntent // menu-only edit, in place of the general callback
+	notify       *bool                // let the HTTP writer combine pin and settings notifications
+	save         profileSave
+	changed      *bool // conditional profile edit, including the first migration
+	check        func(Settings) error
+	sideRowOnly  func(Settings) bool // the JSON profile was checked but not written
+	leaders      func(*[]string, settings.ProfileEdit) error
+	inMemory     *Settings // mutate resident leaders on an already-locked CAS proposal without persisting here
+	onCommitBook func()    // optional callback run under s.prefs.change after commit (e.g. update s.tags cache)
 }
 
 var errAssistantSettingsUnread = errors.New("the assistant's settings could not be read")
@@ -408,7 +410,7 @@ type Settings struct {
 	// MemoryDreaming consolidates durable preferences and explicit corrections from the idle main chat into
 	// dreaming.md (memory_dream.go). nil falls back to manager.json's assistant.memory_dreaming (default off).
 	MemoryDreaming *bool `json:"memory_dreaming,omitempty"`
-	// MemoryTurnDisplay shows per-turn automatically injected reference memories above assistant replies (default true).
+	// MemoryTurnDisplay shows per-turn automatically injected reference memories above assistant replies (default false).
 	MemoryTurnDisplay *bool `json:"memory_turn_display,omitempty"`
 	// OutboundVoiceGate selects the opt-in outbound voice gate mode (off, advisory, strict).
 	// nil falls back to manager.json's assistant.outbound_voice_gate (default off).
@@ -718,21 +720,23 @@ func (v Settings) normalizedPins() []assistantwire.ConversationPin {
 
 func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings.ProfileEdit) error, edit profileEditOptions) (Settings, error) {
 	b := &s.prefs
-	b.profileFlight.Invalidate()
-	b.change.Lock()
 	var gateChanged, notify, migrated bool
-	defer func() {
+	if edit.inMemory == nil {
 		b.profileFlight.Invalidate()
-		b.change.Unlock()
-		if edit.notify != nil {
-			*edit.notify = notify
-		} else if notify {
-			broadcastSettingsChanged(ctx, s)
-		}
-		if gateChanged {
-			s.reconcileDeploymentPolicy(ctx)
-		}
-	}()
+		b.change.Lock()
+		defer func() {
+			b.profileFlight.Invalidate()
+			b.change.Unlock()
+			if edit.notify != nil {
+				*edit.notify = notify
+			} else if notify {
+				broadcastSettingsChanged(ctx, s)
+			}
+			if gateChanged {
+				s.reconcileDeploymentPolicy(ctx)
+			}
+		}()
+	}
 	mcpSettings := func(v Settings) settings.MCPToolSettings {
 		v = s.effective(ctx, v)
 		return settings.NewMCPToolSettings(v.ToolFolding, v.LoadAllTools, v.WorkGuide, v.Dashboards, v.OwnerReplyApproval,
@@ -746,37 +750,48 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 	}
 	change := func(v *Settings, write settings.ProfileEdit, changes *settings.ChangeSet) error {
 		previous = *v
-		// Seed leaders before the first unpin. Side-row writers defer migration.
-		if !v.PinnedDirectionsMigrated && settings.Conditional(write.Store()) && edit.sideRowOnly == nil {
-			if err := convpins.Migrate(ctx, write, &v.PinnedConversations, v.Leaders, s.sameMachine, func(id string) string {
-				return s.directionMachine(ctx, s.effective(ctx, *v), id)
-			}); err != nil {
+		if edit.inMemory == nil {
+			// Seed leaders before the first unpin. Side-row writers defer migration.
+			if !v.PinnedDirectionsMigrated && settings.Conditional(write.Store()) && edit.sideRowOnly == nil {
+				if err := convpins.Migrate(ctx, write, &v.PinnedConversations, v.Leaders, s.sameMachine, func(id string) string {
+					return s.directionMachine(ctx, s.effective(ctx, *v), id)
+				}, func() (func(string) bool, error) {
+					return convtags.ReadGroupedChecker(ctx, write, v.ConversationGroups, v.ConversationTagFilters)
+				}); err != nil {
+					return err
+				}
+				migrated, v.PinnedDirectionsMigrated = true, true
+				changes.RequireMigration()
+			}
+			if edit.menu != nil {
+				if migrated {
+					v.PinnedConversations = v.normalizedPins()
+				}
+				return changes.ApplyMenu(&v.UILabs, *edit.menu)
+			}
+			before, floor = mcpSettings(previous), deliveryGateOf(previous)
+			if err := fn(v, write); err != nil {
 				return err
 			}
-			migrated, v.PinnedDirectionsMigrated = true, true
-			changes.RequireMigration()
+			v.setMain(v.mainSelection().Renewed(previous.mainSelection(), edit.selectMain, rand.Text()))
 		}
-		if edit.menu != nil {
-			if migrated {
-				v.PinnedConversations = v.normalizedPins()
-			}
-			return changes.ApplyMenu(&v.UILabs, *edit.menu)
-		}
-		before, floor = mcpSettings(previous), deliveryGateOf(previous)
-		if err := fn(v, write); err != nil {
-			return err
-		}
-		v.setMain(v.mainSelection().Renewed(previous.mainSelection(), edit.selectMain, rand.Text()))
 		if edit.leaders != nil {
 			if err := edit.leaders(&v.Leaders, write); err != nil {
 				return err
 			}
+		}
+		if edit.inMemory != nil {
+			return nil
 		}
 		v.PinnedConversations = v.normalizedPins()
 		if proto.IsExternalLauncher(v.Launcher) {
 			return i18n.Err("external-adapter.purpose_unsupported")
 		}
 		return nil
+	}
+	if edit.inMemory != nil {
+		err := change(edit.inMemory, settings.ProfileEdit{}, nil)
+		return *edit.inMemory, err
 	}
 	v, result, err := settings.Update(ctx, &b.profile, s.store(), withProfileDigest, change, edit.check, edit.sideRowOnly, edit.save, errAssistantSettingsUnread, s.logf)
 	if err != nil || result.NoOp() {
@@ -786,7 +801,9 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 		notify = result.Menu().SavedChanged() || migrated && !slices.Equal(previous.normalizedPins(), v.PinnedConversations)
 		return v, nil
 	}
-	if result.Unpair() {
+	if edit.onCommitBook != nil {
+		edit.onCommitBook()
+	} else if result.Unpair() {
 		s.tags.Unpair() // still under change, never take the book lock while holding prefs.mu
 	}
 	priorLeads, currentLeads := previous.Leaders, v.Leaders
@@ -1320,7 +1337,7 @@ func keptSessions(v Settings, tasks []TaskView, links []TodoLink, leads, convs, 
 
 // Resolve leaders without a recorded machine after releasing the directions lock.
 func (s *Service) leadSessions(ctx context.Context, v Settings) []SessionRef {
-	spaces, _ := s.supervisorsWith(v).Spaces(ctx)
+	spaces, _ := s.supervisors(ctx).Spaces(ctx)
 	if len(v.Leaders)+len(spaces) == 0 {
 		return nil
 	}
@@ -1556,7 +1573,7 @@ type assistantView struct {
 	HandoffRequiresStructure       bool `json:"handoff_requires_structure"`
 	// MemoryDreaming is in effect (saved setting, else manager.json's assistant.memory_dreaming; default false).
 	MemoryDreaming bool `json:"memory_dreaming"`
-	// MemoryTurnDisplay is in effect (true by default).
+	// MemoryTurnDisplay is in effect (false by default).
 	MemoryTurnDisplay bool `json:"memory_turn_display"`
 	// OutboundVoiceGate is in effect (saved setting, else manager.json's assistant.outbound_voice_gate; default off).
 	OutboundVoiceGate    proto.OutboundVoiceGateMode `json:"outbound_voice_gate"`
@@ -1772,7 +1789,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		AcceptUnlandedFollowupRequired: v.AcceptUnlandedFollowupRequired != nil && *v.AcceptUnlandedFollowupRequired,
 		HandoffRequiresStructure:       v.HandoffRequiresStructure != nil && *v.HandoffRequiresStructure,
 		MemoryDreaming:                 s.memoryDreamingOn(ctx, v),
-		MemoryTurnDisplay:              settings.DefaultOn(v.MemoryTurnDisplay),
+		MemoryTurnDisplay:              settings.BoolOn(v.MemoryTurnDisplay),
 		OutboundVoiceGate:              outboundvoice.ResolveGateMode(v.OutboundVoiceGate, s.hello(ctx).Assistant.OutboundVoiceGate),
 		OutboundComposeMode:            outboundcompose.ResolveMode(v.OutboundComposeMode, s.hello(ctx).Assistant.OutboundComposeMode).String(),
 		OutboundDocBriefMode:           outboundcompose.ResolveMode(v.OutboundDocBriefMode, s.hello(ctx).Assistant.OutboundDocBriefMode).String(),
@@ -1970,25 +1987,23 @@ func (s *Service) profileRoutes() {
 			apierr.WriteJSON(w, s.mainConversation().Execution(r.Context()))
 			return
 		}
-		archived := r.URL.Query().Get("archived")
-		space := r.URL.Query().Get("space")
+		archived, space := r.URL.Query().Get("archived"), r.URL.Query().Get("space")
 		if !s.trackKnown(r.Context(), space) {
 			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("space %q: not a registered space", space))
 			return
 		}
 		isExt := r.Header.Get(RoleHeader) == roleExtension
 		topicsFilter := strings.TrimSpace(r.URL.Query().Get("topics"))
-		if topicsFilter != "" {
-			if isExt {
-				apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-model_pick.err_role"))
-				return
-			}
-			if topicsFilter != topics.FilterNeedsAction {
-				topics.WriteError(w, errors.New("invalid conversation topics filter"))
+		if !topics.ValidProfileFilter(w, topicsFilter, isExt) {
+			return
+		}
+		tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+		if settings.WantsMainRoute(r, fullRole(r)) {
+			if v, ok := s.savedSettings(r.Context()); ok && v.Main != "" && v.MainMachineID != "" {
+				settings.WriteMainRoute(w, s.managerIdentity(), v.Main, s.confirmedMainMachine(r.Context(), v), s.resolvedMainBackgroundFolded(r.Context(), quietOn(v.MainBackgroundFolded)), v.mainBackgroundToNotifications())
 				return
 			}
 		}
-		tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 		serve := func(w http.ResponseWriter, r *http.Request) {
 			cfg, membership, ok := s.settingsAndMembership(r.Context())
 			caps := convpins.Capabilities(r, space == "" && settings.Conditional(s.store()))
@@ -2055,7 +2070,6 @@ func (s *Service) profileRoutes() {
 	s.handle(assistantwire.RoutePatchAssistantSettings, s.putSettings)
 	admissionapi.RegisterRoutes(s.handle, admissionAPIHost{s})
 	settings.CopyRoutes(s.handle, settingsHost{s, s})
-	settings.ModelLedBundleRoutes(s.handle)
 	settings.TemplateRoutes(s.handle, settingsHost{s, s})
 	s.autonomyRoutes()
 	s.approvalExplanationRoute()

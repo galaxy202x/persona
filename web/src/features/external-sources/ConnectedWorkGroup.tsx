@@ -2,9 +2,9 @@
 // Consumes the Phase 2B (#18047) & #18452 external binding summary contract: server-paginated active and finished
 // rows (with seamless client-only fallback on older hubs), incremental expand/collapse, error retry without losing
 // loaded items, and distinct completed/cancelled badges.
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { errorText, isAbort } from "../../lib/api";
+import { credentialOwner, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { defaultManager } from "../../lib/manager-choice";
 import { href, onLinkClick, type Route } from "../../lib/router";
 import { useStore } from "../../lib/store";
@@ -87,7 +87,8 @@ export function ConnectedWorkGroup({
 }: ConnectedWorkGroupProps) {
   const listId = useId();
   const finishedListId = useId();
-  const scopeKey = JSON.stringify([manager, provider ?? "", channel ?? ""]);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([owner, manager, provider ?? "", channel ?? ""]);
   const [viewState, setViewState] = useState({
     scope: scopeKey,
     includeDone: false,
@@ -98,8 +99,49 @@ export function ConnectedWorkGroup({
 
   const [activeExtraState, setActiveExtraState] = useState<PagedExtra | null>(null);
   const [finishedExtraState, setFinishedExtraState] = useState<PagedExtra | null>(null);
+  const mountedRef = useRef(true);
+  const activeScopeRef = useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+  const prevScopeRef = useRef(scopeKey);
   const activeFetchRef = useRef<AbortController | null>(null);
   const finishedFetchRef = useRef<AbortController | null>(null);
+  const activeReqSeqRef = useRef(0);
+  const finishedReqSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+
+  const abortActiveFetch = useCallback(() => {
+    activeReqSeqRef.current += 1;
+    activeFetchRef.current?.abort();
+    activeFetchRef.current = null;
+    if (!finishedFetchRef.current) loadingMoreRef.current = false;
+  }, []);
+
+  const abortFinishedFetch = useCallback(() => {
+    finishedReqSeqRef.current += 1;
+    finishedFetchRef.current?.abort();
+    finishedFetchRef.current = null;
+    if (!activeFetchRef.current) loadingMoreRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortActiveFetch();
+      abortFinishedFetch();
+    };
+  }, [abortActiveFetch, abortFinishedFetch]);
+
+  useEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      abortActiveFetch();
+      abortFinishedFetch();
+      setViewState({ scope: scopeKey, includeDone: false, visibleCount: INITIAL_VISIBLE });
+      setActiveExtraState(null);
+      setFinishedExtraState(null);
+    }
+  }, [abortActiveFetch, abortFinishedFetch, scopeKey]);
 
   const normalizedSummary = useMemo(
     () => normalizeExternalBindingSummary(summary.data),
@@ -121,21 +163,23 @@ export function ConnectedWorkGroup({
 
   useEffect(() => {
     return () => {
-      activeFetchRef.current?.abort();
-      activeFetchRef.current = null;
+      abortActiveFetch();
     };
-  }, [scopeKey, summary.data]);
+  }, [abortActiveFetch, scopeKey, summary.data]);
 
   const readFinished = useCallback(
-    (signal: AbortSignal) => externalFinishedBindingSummary(
-      manager,
-      provider,
-      channel,
-      signal,
-      doneOnlySupported,
-      { limit: INITIAL_VISIBLE, offset: 0 },
-    ),
-    [manager, provider, channel, doneOnlySupported],
+    (signal: AbortSignal) => {
+      void owner;
+      return externalFinishedBindingSummary(
+        manager,
+        provider,
+        channel,
+        signal,
+        doneOnlySupported,
+        { limit: INITIAL_VISIBLE, offset: 0 },
+      );
+    },
+    [owner, manager, provider, channel, doneOnlySupported],
   );
   const finished = useExternalRead(includeDone && summary.data ? readFinished : null);
   const finishedExtra = finishedExtraState && finishedExtraState.scope === scopeKey && finishedExtraState.base === finished.data
@@ -153,16 +197,18 @@ export function ConnectedWorkGroup({
 
   useEffect(() => {
     return () => {
-      finishedFetchRef.current?.abort();
-      finishedFetchRef.current = null;
+      abortFinishedFetch();
     };
-  }, [scopeKey, finished.data, includeDone]);
+  }, [abortFinishedFetch, scopeKey, finished.data, includeDone]);
 
   const hasDirectionTarget = useMemo(
     () => bindings.some((b) => b.target_kind === "direction") || finishedBindings.some((b) => b.target_kind === "direction"),
     [bindings, finishedBindings],
   );
-  const readDirections = useCallback((signal: AbortSignal) => readExternalDirections(manager, signal), [manager]);
+  const readDirections = useCallback((signal: AbortSignal) => {
+    void owner;
+    return readExternalDirections(manager, signal);
+  }, [owner, manager]);
   const directions = useExternalRead(hasDirectionTarget ? readDirections : null);
   const todos = useStore((state) => state.todos);
   const todoTitles = useMemo(
@@ -220,11 +266,15 @@ export function ConnectedWorkGroup({
     const prevBindings = activeExtra?.bindings ?? [];
     const prevPage = activePage;
     const offset = activeNextOffset;
-    activeFetchRef.current?.abort();
+    const reqScope = activeScopeRef.current;
+    const reqOwner = credentialOwner();
+    abortActiveFetch();
+    const seq = ++activeReqSeqRef.current;
     const controller = new AbortController();
     activeFetchRef.current = controller;
+    loadingMoreRef.current = true;
     setActiveExtraState({
-      scope: scopeKey,
+      scope: reqScope,
       base: baseSnapshot,
       bindings: prevBindings,
       page: prevPage,
@@ -233,7 +283,17 @@ export function ConnectedWorkGroup({
     });
     void externalBindingSummary(manager, provider, channel, controller.signal, "active", { limit: EXPAND_STEP, offset }).then(
       (raw) => {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          activeReqSeqRef.current !== seq ||
+          activeScopeRef.current !== reqScope ||
+          credentialOwner() !== reqOwner
+        ) {
+          return;
+        }
+        if (activeFetchRef.current === controller) activeFetchRef.current = null;
+        if (!finishedFetchRef.current) loadingMoreRef.current = false;
         const pageData = normalizeExternalBindingSummary(raw);
         const mergedExtra = dedupeExternalBindings([...prevBindings, ...pageData.bindings]);
         const nextPage = pageData.page
@@ -243,7 +303,7 @@ export function ConnectedWorkGroup({
             : undefined;
         const nextOffset = pageData.page ? pageData.page.offset + pageData.rawCount : offset + pageData.rawCount;
         setActiveExtraState({
-          scope: scopeKey,
+          scope: reqScope,
           base: baseSnapshot,
           bindings: mergedExtra,
           page: nextPage,
@@ -251,15 +311,26 @@ export function ConnectedWorkGroup({
           loading: false,
         });
         setViewState((prev) => ({
-          scope: scopeKey,
-          includeDone: prev.scope === scopeKey ? prev.includeDone : false,
-          visibleCount: Math.max(prev.scope === scopeKey ? prev.visibleCount : INITIAL_VISIBLE, targetVisible),
+          scope: reqScope,
+          includeDone: prev.scope === reqScope ? prev.includeDone : false,
+          visibleCount: Math.max(prev.scope === reqScope ? prev.visibleCount : INITIAL_VISIBLE, targetVisible),
         }));
       },
       (error) => {
-        if (controller.signal.aborted || isAbort(error)) return;
+        if (
+          controller.signal.aborted ||
+          isAbort(error) ||
+          !mountedRef.current ||
+          activeReqSeqRef.current !== seq ||
+          activeScopeRef.current !== reqScope ||
+          credentialOwner() !== reqOwner
+        ) {
+          return;
+        }
+        if (activeFetchRef.current === controller) activeFetchRef.current = null;
+        if (!finishedFetchRef.current) loadingMoreRef.current = false;
         setActiveExtraState({
-          scope: scopeKey,
+          scope: reqScope,
           base: baseSnapshot,
           bindings: prevBindings,
           page: prevPage,
@@ -276,11 +347,15 @@ export function ConnectedWorkGroup({
     const prevBindings = finishedExtra?.bindings ?? [];
     const prevPage = finishedPage;
     const offset = finishedNextOffset;
-    finishedFetchRef.current?.abort();
+    const reqScope = activeScopeRef.current;
+    const reqOwner = credentialOwner();
+    abortFinishedFetch();
+    const seq = ++finishedReqSeqRef.current;
     const controller = new AbortController();
     finishedFetchRef.current = controller;
+    loadingMoreRef.current = true;
     setFinishedExtraState({
-      scope: scopeKey,
+      scope: reqScope,
       base: baseSnapshot,
       bindings: prevBindings,
       page: prevPage,
@@ -289,7 +364,17 @@ export function ConnectedWorkGroup({
     });
     void externalFinishedBindingSummary(manager, provider, channel, controller.signal, doneOnlySupported, { limit: EXPAND_STEP, offset }).then(
       (pageData) => {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          finishedReqSeqRef.current !== seq ||
+          activeScopeRef.current !== reqScope ||
+          credentialOwner() !== reqOwner
+        ) {
+          return;
+        }
+        if (finishedFetchRef.current === controller) finishedFetchRef.current = null;
+        if (!activeFetchRef.current) loadingMoreRef.current = false;
         const mergedExtra = dedupeExternalBindings([...prevBindings, ...pageData.bindings]);
         const nextPage = pageData.page
           ? { ...pageData.page, has_more: pageData.rawCount > 0 ? pageData.page.has_more : false }
@@ -298,7 +383,7 @@ export function ConnectedWorkGroup({
             : undefined;
         const nextOffset = pageData.page ? pageData.page.offset + pageData.rawCount : offset + pageData.rawCount;
         setFinishedExtraState({
-          scope: scopeKey,
+          scope: reqScope,
           base: baseSnapshot,
           bindings: mergedExtra,
           page: nextPage,
@@ -306,15 +391,26 @@ export function ConnectedWorkGroup({
           loading: false,
         });
         setViewState((prev) => ({
-          scope: scopeKey,
-          includeDone: prev.scope === scopeKey ? prev.includeDone : true,
-          visibleCount: Math.max(prev.scope === scopeKey ? prev.visibleCount : INITIAL_VISIBLE, targetVisible),
+          scope: reqScope,
+          includeDone: prev.scope === reqScope ? prev.includeDone : true,
+          visibleCount: Math.max(prev.scope === reqScope ? prev.visibleCount : INITIAL_VISIBLE, targetVisible),
         }));
       },
       (error) => {
-        if (controller.signal.aborted || isAbort(error)) return;
+        if (
+          controller.signal.aborted ||
+          isAbort(error) ||
+          !mountedRef.current ||
+          finishedReqSeqRef.current !== seq ||
+          activeScopeRef.current !== reqScope ||
+          credentialOwner() !== reqOwner
+        ) {
+          return;
+        }
+        if (finishedFetchRef.current === controller) finishedFetchRef.current = null;
+        if (!activeFetchRef.current) loadingMoreRef.current = false;
         setFinishedExtraState({
-          scope: scopeKey,
+          scope: reqScope,
           base: baseSnapshot,
           bindings: prevBindings,
           page: prevPage,
@@ -327,7 +423,7 @@ export function ConnectedWorkGroup({
   };
 
   const handleShowMore = () => {
-    if (loadingMore) return;
+    if (loadingMore || loadingMoreRef.current) return;
     if (remainingActive > 0 || (activePaged && activeHasMore && visibleActive.length >= activeBindings.length)) {
       const targetVisible = visibleCount + EXPAND_STEP;
       if (activePaged && activeHasMore && activeBindings.length < targetVisible) {
@@ -351,18 +447,31 @@ export function ConnectedWorkGroup({
       setViewState({ scope: scopeKey, includeDone, visibleCount: visibleCount + EXPAND_STEP });
     }
   };
-  const handleShowFewer = () => setViewState({
-    scope: scopeKey,
-    includeDone,
-    visibleCount: INITIAL_VISIBLE,
-  });
+  const handleShowFewer = () => {
+    abortActiveFetch();
+    abortFinishedFetch();
+    setActiveExtraState((prev) => (prev && prev.loading ? { ...prev, loading: false } : prev));
+    setFinishedExtraState((prev) => (prev && prev.loading ? { ...prev, loading: false } : prev));
+    setViewState({
+      scope: scopeKey,
+      includeDone,
+      visibleCount: INITIAL_VISIBLE,
+    });
+  };
   const toggleFinished = (
     <Button
       tone="quiet"
       className="min-h-11 whitespace-nowrap"
       aria-pressed={includeDone}
       aria-controls={separateFinishedSection ? finishedListId : listId}
-      onClick={() => setViewState({ scope: scopeKey, includeDone: !includeDone, visibleCount })}
+      onClick={() => {
+        const nextIncludeDone = !includeDone;
+        if (!nextIncludeDone) {
+          abortFinishedFetch();
+          setFinishedExtraState((prev) => (prev && prev.loading ? { ...prev, loading: false } : prev));
+        }
+        setViewState({ scope: scopeKey, includeDone: nextIncludeDone, visibleCount });
+      }}
     >
       {includeDone ? t("external-sources.hide_finished") : t("external-sources.show_finished", { count: omittedDoneCount })}
     </Button>

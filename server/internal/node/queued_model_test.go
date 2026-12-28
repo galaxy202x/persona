@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
@@ -143,7 +144,7 @@ func queueTestModel(t *testing.T, n *Node, model string, effort string) map[stri
 	return reply
 }
 
-func assertPendingModel(t *testing.T, n *Node, want string) *queuedModel {
+func assertPendingModel(t *testing.T, n *Node, want string) *recordwire.QueuedModel {
 	t.Helper()
 	q := n.queuedModelOf(sidA)
 	if q == nil || q.Model != want || q.Error != "" {
@@ -154,7 +155,7 @@ func assertPendingModel(t *testing.T, n *Node, want string) *queuedModel {
 
 // The testkit observes one actual queue entry, including the process binding
 // and confirmation barrier that never leave the node in session.list.
-func observedPick(q *queuedModel) *testkit.ModelPick {
+func observedPick(q *recordwire.QueuedModel) *testkit.ModelPick {
 	if q == nil {
 		return nil
 	}
@@ -214,6 +215,7 @@ func claudeQueue(t *testing.T, status string, record bool) testkit.ModelQueue {
 			mode, _ := n.modesOf(sidA)
 			return mode
 		},
+		ReadLive:          func() { n.readLive(t.Context(), modelQueueTestPane) },
 		PermissionFailed:  func() bool { return n.switches().Permission(sidA).Failed() },
 		PendingPermission: func() string { return n.switches().Permission(sidA).Mode() },
 		RestartMode:       func() string { return n.switches().restartMode(sidA) },
@@ -272,6 +274,35 @@ func TestQueuedModelPickCancelAndLauncherExclusion(t *testing.T) {
 	}
 }
 
+func TestQueuedFailedPickKeepsLauncherSwitch(t *testing.T) {
+	n, _, persisted := modelQueueFixture(t, proto.StatusWorking, true)
+	pickTestLauncher(n)
+	writes := len(persisted())
+	failed := (&recordwire.QueuedModel{Model: "opus", At: time.Now()}).Failed("unknown model")
+	n.putQueuedModel(sidA, failed)
+	if n.pendingSwitch(sidA) == nil {
+		t.Fatal("a failed model pick cleared the launcher switch")
+	}
+	st, ok := n.state.get(sidA)
+	if !ok || st.PendingSwitch == nil || st.PendingModel == nil || st.PendingModel.Error == "" {
+		t.Fatalf("record after failed pick = %+v ok=%v", st, ok)
+	}
+	if got := len(persisted()); got != writes+1 {
+		t.Fatalf("record writes after a failed pick = %d, want %d", got, writes+1)
+	}
+}
+
+func TestQueuedModelSameInstanceDoesNotWrite(t *testing.T) {
+	n, _, persisted := modelQueueFixture(t, proto.StatusWorking, true)
+	q := &recordwire.QueuedModel{Model: "opus", At: time.Now()}
+	n.putQueuedModel(sidA, q)
+	writes := len(persisted())
+	n.putQueuedModel(sidA, q)
+	if got := len(persisted()); got != writes {
+		t.Fatalf("same queued instance wrote again: %d vs %d", got, writes)
+	}
+}
+
 func TestQueuedModelForUnrecordedSession(t *testing.T) {
 	testkit.CheckQueuedModelForUnrecordedSession(t, claudeQueue)
 }
@@ -293,7 +324,7 @@ func TestQueuedModelExpiration(t *testing.T) {
 	queueTestModel(t, n, "opus", "")
 	q := *assertPendingModel(t, n, "opus")
 	q.At = time.Now().Add(-24*time.Hour - time.Second)
-	n.state.setQueuedModel(sidA, &q)
+	n.state.queueModel(sidA, &q)
 	if row := rowOf(t, n, sidA); row.PendingModelValue() != nil {
 		t.Fatal("expired pick still on the row")
 	}

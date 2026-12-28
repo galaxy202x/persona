@@ -167,11 +167,16 @@ describe("Core Task Kernel API client & capability negotiation", () => {
       canWrite: false,
       known: true,
     });
-    // Fallback when roster has not loaded yet:
-    expect(resolveTasksCapability({ features: ["tasks_contracts_v1"], assistant: { tasks_kernel: false } })).toEqual({
+    // Fallback when roster has not loaded yet uses only the hello contract flags.
+    expect(resolveTasksCapability({ features: ["tasks_contracts_v1"] })).toEqual({
       canRead: true,
       canWrite: false,
       known: true,
+    });
+    expect(resolveTasksCapability({ features: [] })).toEqual({
+      canRead: false,
+      canWrite: false,
+      known: false,
     });
   });
 
@@ -194,7 +199,7 @@ describe("Core Task Kernel API client & capability negotiation", () => {
     expect(supportsTasksInbox({ roster, targetManager: "older", features: ["tasks_inbox_v1"] })).toBe(false);
     expect(supportsTasksInbox({ roster, targetManager: "away" })).toBe(false);
     expect(supportsTasksInbox({ features: ["tasks_inbox_v1"] })).toBe(true);
-    expect(supportsTasksInbox({ assistant: { tasks_kernel: true } })).toBe(false);
+    expect(supportsTasksInbox({})).toBe(false);
   });
 
   it("sends the five Inbox commands with the owner's header and round-trips filing undo", async () => {

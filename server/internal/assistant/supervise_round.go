@@ -384,10 +384,7 @@ func (s *Service) backgroundOutgrown(ctx context.Context, cfg Settings, id strin
 	rl.mu.Lock()
 	reserved := s.relayLocked(ctx) && !rl.draining[id]
 	if reserved {
-		if rl.replacing == nil {
-			rl.replacing = map[string]int{}
-		}
-		rl.replacing[id] = 1 // idempotent retirement hold; backgroundLost/releaseBackground clear it
+		rl.replacingRefs().SetLocked(id, 1) // idempotent retirement hold; backgroundLost/releaseBackground clear it
 	}
 	rl.mu.Unlock()
 	if !reserved {
@@ -406,7 +403,7 @@ func (s *Service) backgroundOutgrown(ctx context.Context, cfg Settings, id strin
 func (s *Service) releaseBackground(ctx context.Context, machine, id string) {
 	rl := &s.relays
 	rl.mu.Lock()
-	delete(rl.replacing, id)
+	rl.replacingRefs().ClearLocked(id)
 	rl.mu.Unlock()
 	if c, ok := s.session(ctx, machine, id); ok {
 		s.drainRelays(machine, []proto.Session{c})

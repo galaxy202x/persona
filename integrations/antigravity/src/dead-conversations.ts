@@ -4,7 +4,8 @@ import { uptime } from "node:os";
 // Antigravity keeps a conversation's status in its database, and nobody corrects it when the process that worked on it
 // is killed. Persona knows the owner of the turns it drives (STALE_WORKING); of a subagent's or a terminal's conversation
 // it knows none. What tells there is time: whoever wrote to the conversation last was there then, so it is gone when every
-// agy that lives now started later. An open database tells nothing: agy closes it while a command runs.
+// agy that lives now, and does not say that it is at another one, started later. An open database tells nothing: agy
+// closes it while a command runs.
 
 /** How far the times of files and of processes may be apart: nearer than that, nobody can tell which came first. */
 const CLOCKS_MS = 5000;
@@ -68,10 +69,14 @@ export function onOwnDisk(paths: string[], { platform, disk, mounts, mount, pids
   } catch { return false; }
 }
 
+interface Started { pid: number; at: number }
+
 /** What runs of Antigravity, as Persona's node program reads it (server/internal/node/agentexec/agy/agyprocs). */
 export interface Processes {
   /** the agy that runs longest, whoever runs it; null: none runs */
-  oldest_agy: { pid: number; at: number } | null;
+  oldest_agy: Started | null;
+  /** the same without those that hold a conversation's presence lock, which say what they are at; absent: not known */
+  oldest_unplaced?: Started | null;
   /** when the commands started that Antigravity left running, by conversation; null where that cannot be told; "": of whatever does not say whose it is */
   commands: Record<string, number[]> | null;
 }
@@ -89,7 +94,7 @@ export async function agyProcesses(node: string, program: string, execFile: Exec
     })) as Processes;
     if (process.platform !== "linux") return found; // Linux counts from the host's start
     const host = hostStarted();
-    if (found.oldest_agy) found.oldest_agy.at += host;
+    for (const agy of [found.oldest_agy, found.oldest_unplaced]) if (agy) agy.at += host;
     for (const [id, starts] of Object.entries(found.commands ?? {})) found.commands![id] = starts.map(at => at + host);
     return found;
   } catch {
@@ -163,7 +168,16 @@ export interface Suspect {
   waits: boolean;
   steps: number;
   writtenAt: number;
+  /** a terminal had it once, or that cannot be told: an agy that has another one open now may still be at work on it */
+  terminal: boolean;
 }
+
+/**
+ * The agy whose age decides on suspect. A terminal's agy locks each conversation it opens and leaves the lock's file behind,
+ * so one that holds such a lock never worked on a conversation without that file, however long it has been running.
+ */
+const decides = (found: Processes, { terminal }: Suspect) =>
+  terminal || found.oldest_unplaced === undefined ? found.oldest_agy : found.oldest_unplaced;
 
 interface Ports {
   /** none once the companion stops */
@@ -177,9 +191,9 @@ interface Ports {
 }
 
 /**
- * Finds conversations that died at work: every agy that lives started after the last write to it, and nothing was written
- * for a minute, in two looks ten seconds apart. What cannot be told stays as it is. Call what it returns when something may
- * be dead: it looks soon, unless a look is on its way.
+ * Finds conversations that died at work: every agy that may be at it started after the last write to it, and nothing
+ * was written for a minute, in two looks ten seconds apart. What cannot be told stays as it is. Call what it returns when
+ * something may be dead: it looks soon, unless a look is on its way.
  */
 export function createDeadConversations(ports: Ports, { quietMs = 60_000, betweenMs = 10_000, restMs = 60_000 } = {}) {
   let seen = new Set<string>(), planned = false, found: Processes | undefined, foundAt = 0; // one look at a time, each at least a pause after the last
@@ -195,16 +209,21 @@ export function createDeadConversations(ports: Ports, { quietMs = 60_000, betwee
     try {
       if (ports.suspects().length) {
         next = restMs;
-        // The agy that runs longest does so until it ends, so nothing is asked meanwhile, but for its number being given
-        // out again. Nor is anything at the second look: whatever wrote since the answer is not quiet yet.
+        // The agy that decides does so until it ends, so nothing is asked meanwhile, but for its number being given out
+        // again. Nor is anything at the second look: whatever wrote since the answer is not quiet yet.
         const age = Date.now() - foundAt;
-        if (quiet().length && !(before.size && age < quietMs) && !(found?.oldest_agy && age < 10 * restMs && ports.lives(found.oldest_agy.pid))) {
+        const known = (suspect: Suspect) => {
+          const agy = found && decides(found, suspect);
+          return !!agy && age < 10 * restMs && ports.lives(agy.pid);
+        };
+        if (!(before.size && age < quietMs) && !quiet().every(known)) {
           found = await ports.processes();
           foundAt = Date.now();
         }
         for (const suspect of quiet()) { // as they are now: one may have been taken up, or written to
           const key = JSON.stringify(suspect);
-          if (!(found && (!found.oldest_agy || suspect.writtenAt + CLOCKS_MS < found.oldest_agy.at))) continue;
+          const agy = found && decides(found, suspect);
+          if (agy === undefined || agy && !(suspect.writtenAt + CLOCKS_MS < agy.at)) continue;
           if (before.has(key)) ports.dead(suspect);
           else {
             seen.add(key);

@@ -8,6 +8,8 @@ package panes
 import (
 	"iter"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/host"
 )
 
 // PaneGrants is what the pane book needs of the grants bound to panes. A grant is good for one pane and the session in
@@ -34,6 +36,11 @@ type PaneBook struct {
 	attached map[string]attached // waiting row's id → the thread it became
 	claims   map[string]string   // thread → the pane whose start has claimed it but not bound it yet
 	starts   map[*Start]struct{} // the Codex starts under way
+
+	agents    map[string]host.Agent // session id → the live agent the last scan committed
+	onList    map[string]bool       // parked sessions shown on Claude's agents list
+	lastPanes map[string]string     // session id → last pane it was seen in
+	aliases   map[string]Alias      // fallback row id → the session its pane turned out to run
 }
 
 // Start is one Codex start's hold on the pane it opens. Two starts can be in one pane, and each ends only its own.
@@ -72,6 +79,16 @@ func (b *PaneBook) set(pane, session string) {
 // Session is the session bound to pane, "" for none.
 func (b *PaneBook) Session(pane string) string { return b.rows[pane].session }
 
+// PaneOf is the pane bound to session, "" for none. Of several (Relabel) it is first if that is one, else the lowest.
+func (b *PaneBook) PaneOf(session, first string) (pane string) {
+	for p, r := range b.rows {
+		if session != "" && r.session == session && (p == first || pane == "" || pane != first && p < pane) {
+			pane = p
+		}
+	}
+	return pane
+}
+
 // All goes through the bindings, pane and session. The caller holds the lock until it is done.
 func (b *PaneBook) All() iter.Seq2[string, string] {
 	return func(yield func(pane, session string) bool) {
@@ -104,18 +121,6 @@ func (b *PaneBook) BindGrant(grants PaneGrants, token, pane, session string) {
 	if r := b.rows[pane]; token != "" && session != "" && r.session == session {
 		grants.Bind(token, pane, session, r.wait != nil)
 	}
-}
-
-// Relabel gives pane to the id a scan lists its agent under and returns the one before. It ends no grant and leaves the
-// session's other panes: the scan sweeps the grants against all it found before it lets go of the lock.
-//
-// Transitional: it is the one way to change a binding without ending its grant, and it is only for the two places the
-// scan commit uses it today (a fallback id upgraded, a Cursor pane's new conversation). It goes when the scan commit
-// moves here. Do not add a caller: use Bind.
-func (b *PaneBook) Relabel(pane, session string) (previous string) {
-	previous = b.Session(pane)
-	b.set(pane, session)
-	return previous
 }
 
 // Forget drops whatever pane was bound to. A waiting row, a manual thread or a start of the pane stays.
@@ -279,6 +284,7 @@ func (b *PaneBook) Promote(grants PaneGrants, w *Wait, thread, runsIn string, no
 	}
 	b.put(w.pane, r)
 	grants.RebindPane(w.pane, w.id, thread)
+	b.MoveWaitingRowToThread(w.id, thread, w.pane)
 	for id, a := range b.attached {
 		if now.Sub(a.at) > attachedFor {
 			delete(b.attached, id)

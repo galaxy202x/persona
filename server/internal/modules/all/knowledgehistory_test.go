@@ -60,8 +60,8 @@ func TestHistoryImportUsesHostRulesAndFiles(t *testing.T) {
 	sel.History = map[string]kb.HistorySelection{"example": {Messages: &rules, BackDays: &back}}
 	e := &kb.Engine{Store: store, TextDays: 365, Selection: func() *kb.Selection { return &sel }}
 	host := &historyImportHost{assets: e.HistoryAssets(func(context.Context, string, bool) bool { return true })}
-	layer, ok := knowledgeuihost.New(moduleswitch.Set{}, host)
-	if !ok {
+	controls, layer := knowledgeuihost.New(moduleswitch.Set{}, host)
+	if controls == nil || layer == nil {
 		t.Fatal("history module missing")
 	}
 	now := time.Now().In(store.Zone())
@@ -83,7 +83,7 @@ func TestHistoryImportUsesHostRulesAndFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, ok := knowledgeuihost.New(moduleswitch.Off(knowledgeuihost.ModuleID), host); ok {
+	if c, r := knowledgeuihost.New(moduleswitch.Off(knowledgeuihost.ModuleID), host); c != nil || r != nil {
 		t.Fatal("import still enabled")
 	}
 	reopened, err := kb.NewStore(store.Dir)

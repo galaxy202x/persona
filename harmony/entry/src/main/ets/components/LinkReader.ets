@@ -17,22 +17,60 @@ export struct LinkReader {
   @Local progress: number = 0;
   @Local backward: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
+  private mounted: boolean = false;
   private attached: boolean = false;
+  private mountedAddress: string = '';
   private loadedAddress: string = '';
   private timeout: number = -1;
   private isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
+  aboutToAppear(): void { this.mounted = true; this.mountedAddress = readerLink(this.address); }
   @Monitor('address') addressChanged(): void { this.loadAddress(); }
   private clearTimeout(): void { if (this.timeout !== -1) clearTimeout(this.timeout); this.timeout = -1; }
   private armTimeout(): void {
-    this.clearTimeout(); this.timeout = setTimeout(() => { this.timeout = -1; this.loading = false; this.failed = true; try { this.controller.stop(); } catch (_) {} }, 30000);
+    this.clearTimeout(); this.timeout = setTimeout(() => { this.timeout = -1; if (!this.mounted || !this.attached) return; this.loading = false; this.failed = true; try { this.controller.stop(); } catch (_) {} }, 30000);
   }
   private loadAddress(): void {
     const address = readerLink(this.address);
-    if (!this.attached || !address || address === this.loadedAddress) return;
+    if (!address) {
+      this.clearTimeout(); this.attached = false; this.mountedAddress = ''; this.loadedAddress = ''; this.loading = false; this.failed = false; this.backward = false;
+      return;
+    }
+    if (!this.attached) {
+      if (!this.mountedAddress) this.mountedAddress = address;
+      return;
+    }
+    if (address === this.loadedAddress) return;
     this.loadedAddress = address; this.loading = true; this.failed = false; this.armTimeout();
     try { this.controller.loadUrl(address); } catch (_) { this.loading = false; this.failed = true; this.clearTimeout(); }
   }
-  aboutToDisappear(): void { this.clearTimeout(); this.attached = false; try { this.controller.stop(); } catch (_) {} }
+  private handleControllerAttached(): void {
+    if (!this.mounted) return;
+    const address = readerLink(this.address);
+    if (!address) return;
+    this.attached = true;
+    const initial = this.mountedAddress;
+    this.loadedAddress = initial || address;
+    if (initial && address !== initial) this.loadAddress();
+  }
+  private handlePageBegin(url: string): void {
+    if (!this.mounted || !this.attached) return;
+    this.progress = 0; this.loading = true; this.failed = false; this.armTimeout();
+    const host = readerHost(url); if (host) this.onHost(host);
+  }
+  private handlePageEnd(): void {
+    if (!this.mounted || !this.attached) return;
+    this.clearTimeout(); this.loading = false;
+    try { this.backward = this.controller.accessBackward(); } catch (_) { this.backward = false; }
+  }
+  private handleErrorReceive(isMainFrame: boolean): void {
+    if (!this.mounted || !this.attached || !isMainFrame) return;
+    this.clearTimeout(); this.loading = false; this.failed = true;
+  }
+  private handleSslError(): void {
+    if (!this.mounted) return;
+    this.loading = false; this.failed = true; this.clearTimeout();
+  }
+  aboutToDisappear(): void { this.mounted = false; this.clearTimeout(); this.attached = false; this.mountedAddress = ''; this.loadedAddress = ''; try { this.controller.stop(); } catch (_) {} }
   build() {
     Column() {
       if (this.loading) Progress({ value: this.progress, total: 100, type: ProgressType.Linear }).width('100%')
@@ -56,14 +94,14 @@ export struct LinkReader {
       if (readerLink(this.address)) {
       Web({ src: readerLink(this.address), controller: this.controller, incognitoMode: true })
         .javaScriptAccess(true).fileAccess(false).domStorageAccess(false)
-        .onControllerAttached(() => { this.attached = true; this.loadedAddress = readerLink(this.address); })
+        .onControllerAttached(() => this.handleControllerAttached())
         .onLoadIntercept((event) => !readerLink(event.data.getRequestUrl()))
         .onPermissionRequest((event) => event.request.deny())
-        .onSslErrorEventReceive((event) => { event.handler.handleCancel(); this.loading = false; this.failed = true; this.clearTimeout(); })
-        .onProgressChange((event) => this.progress = event.newProgress)
-        .onPageBegin((event) => { this.progress = 0; this.loading = true; this.failed = false; this.armTimeout(); const host = readerHost(event.url); if (host) this.onHost(host); })
-        .onPageEnd(() => { this.clearTimeout(); this.loading = false; this.backward = this.controller.accessBackward(); })
-        .onErrorReceive((event) => { if (event.request.isMainFrame()) { this.clearTimeout(); this.loading = false; this.failed = true; } })
+        .onSslErrorEventReceive((event) => { event.handler.handleCancel(); this.handleSslError(); })
+        .onProgressChange((event) => { if (this.mounted && this.attached) this.progress = event.newProgress; })
+        .onPageBegin((event) => this.handlePageBegin(event.url))
+        .onPageEnd(() => this.handlePageEnd())
+        .onErrorReceive((event) => this.handleErrorReceive(event.request.isMainFrame()))
         .width('100%').layoutWeight(1)
       }
     }.width('100%').height('100%')

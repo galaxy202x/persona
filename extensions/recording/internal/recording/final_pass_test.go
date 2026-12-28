@@ -642,3 +642,76 @@ func TestOlderRecordingsKeepTheirAudioAfterAnUpgrade(t *testing.T) {
 		t.Fatalf("%d deletions and jobs at %v for an older recording, want none", rig.audio.deleteCalls, rig.replay.paid())
 	}
 }
+
+func TestFinalPassClearsStatsAfterFinalizeAndCancel(t *testing.T) {
+	t.Run("finalized", func(t *testing.T) {
+		rig := newFinalRig(t, 10, time.Hour, [2]float64{0, 10})
+		rig.look(t)
+		if tr := rig.docs.transcription(); tr.State != "final" {
+			t.Fatalf("state = %q, want final", tr.State)
+		}
+		rig.app.final.mu.Lock()
+		n := len(rig.app.final.stats)
+		rig.app.final.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("stats entries after finalize = %d, want 0", n)
+		}
+	})
+
+	t.Run("waiting for audio", func(t *testing.T) {
+		rig := newFinalRig(t, 10, 10*time.Minute, [2]float64{0, 9})
+		rig.look(t)
+		rig.app.final.mu.Lock()
+		n := len(rig.app.final.stats)
+		rig.app.final.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("stats entries while awaiting audio = %d, want 0", n)
+		}
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		rig := newFinalRig(t, 10, time.Hour, [2]float64{0, 10})
+		started := make(chan struct{})
+		rig.replay.script = func(int) replayEnd {
+			close(started)
+			return replayEnd{hang: true}
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		rig.app.final.run(ctx)
+		<-started
+		stop()
+		if err := rig.app.final.drain(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		rig.app.final.mu.Lock()
+		n := len(rig.app.final.stats)
+		rig.app.final.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("stats entries after cancel = %d, want 0", n)
+		}
+	})
+
+	t.Run("scheduled retry keeps nextAt and clears cancel", func(t *testing.T) {
+		rig := newFinalRig(t, 10, time.Hour, [2]float64{0, 10})
+		rig.replay.script = func(int) replayEnd { return replayEnd{fatal: wire.TEUpstreamFailed} }
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		rig.app.final.run(ctx)
+		if err := rig.app.final.drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rig.app.final.mu.Lock()
+		st := rig.app.final.stats[audioTestID]
+		var running, hasCancel, hasNext bool
+		if st != nil {
+			running = st.running
+			hasCancel = st.cancel != nil
+			hasNext = !st.nextAt.IsZero()
+		}
+		rig.app.final.mu.Unlock()
+		if st == nil || running || hasCancel || !hasNext {
+			t.Fatalf("retry stat = (present=%v running=%v hasCancel=%v hasNext=%v), want (true false false true)",
+				st != nil, running, hasCancel, hasNext)
+		}
+	})
+}

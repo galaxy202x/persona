@@ -280,7 +280,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		c, _, _ := a.deps()
 		page, err := c.mergeRequests(ctx, in.Scope, in.Search, in.Page)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -326,12 +326,12 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 func (a *app) readDetail(ctx context.Context, project string, iid int64) (mergeRequest, []note, string, error) {
 	c, _, _ := a.deps()
 	item, err := c.mergeRequest(ctx, project, iid)
-	a.record(err)
+	a.recordFor(c, err)
 	if err != nil {
 		return mergeRequest{}, nil, "", err
 	}
 	notes, next, err := c.notes(ctx, project, iid)
-	a.record(err)
+	a.recordFor(c, err)
 	if err != nil {
 		return mergeRequest{}, nil, "", err
 	}

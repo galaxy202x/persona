@@ -22,9 +22,6 @@ import (
 // The route handlers and the script templates/rendering moved to hub/federation; this file keeps the hub address,
 // command and release adapters they are wired to, plus the thin forwarders white-box tests use.
 
-// installScriptPath is where the script is: /i/<code>.
-const installScriptPath = federation.InstallScriptPath
-
 // managerAddress is the hub as a manager installed from request r reaches it, with fp the hub's TLS pin when that is
 // its own TLS port (its self-signed certificate), else "".
 //
@@ -123,11 +120,11 @@ func (h *Hub) managerCommands(r *http.Request, id, code string) map[string]strin
 		join += " --fingerprint " + fp
 	}
 	out := map[string]string{
-		"service": fmt.Sprintf("%s %s | sh", curl, shellWord(base+installScriptPath+code)),
+		"service": fmt.Sprintf("%s %s | sh", curl, shellWord(base+federation.InstallScriptPath+code)),
 		"join":    join,
 	}
 	if h.managerImage() != "" {
-		out["docker"] = fmt.Sprintf("%s %s | sh", curl, shellWord(base+installScriptPath+code+"/docker"))
+		out["docker"] = fmt.Sprintf("%s %s | sh", curl, shellWord(base+federation.InstallScriptPath+code+"/docker"))
 	}
 	return out
 }
@@ -171,11 +168,8 @@ func (h *Hub) managerBuild() (nodeproto.Edition, string) {
 	return h.build.Edition, h.build.Version
 }
 
-// managerScript is the install script's input; the rendering moved to hub/federation.
-type managerScript = federation.ManagerScript
-
 // managerInstallScript renders the script; the root forwards for the white-box script tests.
-func managerInstallScript(m managerScript) string {
+func managerInstallScript(m federation.ManagerScript) string {
 	return federation.ManagerInstallScript(m)
 }
 

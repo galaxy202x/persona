@@ -299,12 +299,17 @@ func TestPromoteHubDBTxSeedsUnseededMeshGroup(t *testing.T) {
 
 func TestPromoteHubDBTxSharedDBRecordsSentMessagesUncertain(t *testing.T) {
 	ctx, d := t.Context(), open(t)
-	if _, err := d.pool.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state) VALUES ('shared-sm-1', 'm1', 's1', 'sending')`); err != nil {
+	if _, err := d.pool.Exec(ctx, `INSERT INTO sent_messages (client_msg_id, machine_id, session_id, state) VALUES ('shared-sm-1', 'm1', 's1', 'sending');
+		INSERT INTO settings (key, value) VALUES ('hub.event_log', '{"stream":"stale"}')`); err != nil {
 		t.Fatal(err)
 	}
 	res, err := d.PromoteHubDBTx(ctx, "prom-shared-1", "hub-shared", "ops", "shared failover", "")
 	if err != nil {
 		t.Fatalf("PromoteHubDBTx shared: %v", err)
+	}
+	var log any
+	if ok, err := d.Setting(ctx, "hub.event_log", &log); err != nil || ok {
+		t.Fatalf("shared log left after promotion: %v %v", ok, err)
 	}
 	if res.SentMessagesMarked != 1 {
 		t.Fatalf("SentMessagesMarked = %d, want 1", res.SentMessagesMarked)

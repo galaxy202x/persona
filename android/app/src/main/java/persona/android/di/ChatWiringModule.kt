@@ -180,12 +180,20 @@ private class RoutedAssistantManagement(
     override fun forManager(manager: String?): AssistantManagement =
         RoutedAssistantManagement(data, connection, isCurrent, manager.orEmpty())
 
-    private fun api(): AssistantManagement {
+    private fun api(): HttpAssistantManagement {
         if (!isCurrent()) throw CancellationException("Pairing changed")
         val route = connection.route.value ?: throw HubFailure(HubError.NoNetwork)
         return HttpAssistantManagement(route.endpoint.url, connection.token, connection.http.client) {
             isCurrent() && connection.route.value === route
         }.let { api -> if (pinnedManager == null) api else api.forManager(pinnedManager) }
+    }
+    override suspend fun agentHighlights() = api().agentHighlights()
+    override suspend fun knowledgeOverview() = api().knowledgeOverview()
+    override val usageHistory = object : UsageHistoryApi {
+        override suspend fun usageDays(days: Int) = api().usageDays(days)
+        override suspend fun usageHours(days: Int) = api().usageHours(days)
+        override suspend fun usageProjects() = api().usageProjects()
+        override suspend fun usageProjectDetail(key: String) = api().usageProjectDetail(key)
     }
     override suspend fun warm() = api().warm()
     override suspend fun readiness(probe: Boolean) = api().readiness(probe)

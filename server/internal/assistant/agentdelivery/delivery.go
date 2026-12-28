@@ -108,12 +108,23 @@ func sameActiveTurn(latest db.SessionWork, ok bool, turnAt time.Time) bool {
 	return ok && latest.TurnAt.Equal(turnAt) && latest.WakeAt != nil && latest.Work.RetiredAt.IsZero() && !latest.Work.Deferred
 }
 
+func retryPending(e db.SessionWork) bool {
+	return e.Work.On == proto.WaitTransient || e.Work.On == proto.WaitUser && e.Retries > 0
+}
+
+// RetrySession reads the latest session only for work that can retire a retry.
+func RetrySession(e db.SessionWork, lookup func(string, string) (proto.Session, bool)) (proto.Session, bool) {
+	if !retryPending(e) {
+		return proto.Session{}, false
+	}
+	return lookup(e.MachineID, e.SessionID)
+}
+
 // RetiredRetry retires a transient retry when a later stopped row no longer carries its model failure. The node has
 // already required closing evidence before dropping an old error-only preview; an offline or running row is not recovery.
 // With no newer words the work stays unsure rather than becoming an invented textual conclusion.
 func RetiredRetry(c proto.Session, e db.SessionWork, failure string, rateLimited bool) (db.SessionWork, bool) {
-	retry := e.Work.On == proto.WaitTransient || e.Work.On == proto.WaitUser && e.Retries > 0
-	if !retry || c.Status != proto.StatusDone || !c.UpdatedAt.After(e.TurnAt) || failure != "" || rateLimited {
+	if !retryPending(e) || c.Status != proto.StatusDone || !c.UpdatedAt.After(e.TurnAt) || failure != "" || rateLimited {
 		return e, false
 	}
 	e.TurnAt = c.UpdatedAt

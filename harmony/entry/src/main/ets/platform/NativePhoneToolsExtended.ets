@@ -1,4 +1,5 @@
-import { bundleManager, common, Want, wantAgent } from '@kit.AbilityKit';
+import { common, Want, wantAgent } from '@kit.AbilityKit';
+import { getCachedBundleName } from './BundleInfoCache';
 import { dataSharePredicates } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { avSession } from '@kit.AVSessionKit';
@@ -215,11 +216,7 @@ function resolveWorkoutCanonicalFromSdk(exerciseType: healthStore.SubDataType | 
 
 async function resolvePersonaDataSourceId(context: common.Context): Promise<string> {
   if (cachedPersonaDataSourceId) return cachedPersonaDataSourceId;
-  let bundleName = 'com.example.persona.harmony';
-  try {
-    const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-    if (info && info.name) bundleName = info.name;
-  } catch (_) { }
+  let bundleName = getCachedBundleName('com.example.persona.harmony');
   try {
     if (typeof healthStore.readDataSource === 'function') {
       const existing = await healthStore.readDataSource({ bundleName: bundleName });
@@ -1311,7 +1308,7 @@ export async function runPhotoGet(
   let pixelMap: image.PixelMap | undefined = undefined;
   let packer: image.ImagePacker | undefined = undefined;
   try {
-    file = fileIo.openSync(verifiedUri, fileIo.OpenMode.READ_ONLY);
+    file = await fileIo.open(verifiedUri, fileIo.OpenMode.READ_ONLY);
     source = image.createImageSource(file.fd);
     const info = await source.getImageInfo();
     const origW = info.size.width;
@@ -1346,7 +1343,7 @@ export async function runPhotoGet(
     try { await pixelMap?.release(); } catch (_) { }
     try { await source?.release(); } catch (_) { }
     if (file) {
-      try { fileIo.closeSync(file); } catch (_) { }
+      try { await fileIo.close(file); } catch (_) { }
     }
   }
 }
@@ -1636,13 +1633,15 @@ export async function runPhoneNotify(
     };
     if (url && context) {
       try {
-        const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-        request.wantAgent = await wantAgent.getWantAgent({
-          wants: [{ bundleName: info.name, abilityName: 'EntryAbility', uri: url, parameters: Wire.payload(['deep_link'], [url]) }],
-          actionType: wantAgent.OperationType.START_ABILITY,
-          requestCode: id,
-          actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
-        });
+        const bundleName = getCachedBundleName();
+        if (bundleName) {
+          request.wantAgent = await wantAgent.getWantAgent({
+            wants: [{ bundleName: bundleName, abilityName: 'EntryAbility', uri: url, parameters: Wire.payload(['deep_link'], [url]) }],
+            actionType: wantAgent.OperationType.START_ABILITY,
+            requestCode: id,
+            actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+          });
+        }
       } catch (_) { }
     }
     await notificationManager.publish(request);

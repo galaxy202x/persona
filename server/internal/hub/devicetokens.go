@@ -356,10 +356,10 @@ func allowed(p principal, method, path string) bool {
 		return method == http.MethodGet && (path == link.Path || path == link.StreamPath)
 	case roleLinkPair:
 		return method == http.MethodPost && path == "/api/v1/auth/tokens"
-	case rolePeer:
-		return method == http.MethodGet && path == peerPath
-	case rolePeerPair:
-		return method == http.MethodPost && path == peerPairPath
+	case federation.RolePeer:
+		return method == http.MethodGet && path == federation.PeerPath
+	case federation.RolePeerPair:
+		return method == http.MethodPost && path == federation.PeerPairPath
 	case roleAnswer:
 		return httpauth.AnswerAllowed(method, path)
 	}
@@ -432,7 +432,9 @@ func (h *Hub) tokenDeps() httpauth.TokenDeps {
 		DefaultName: func(kind, machine string) string {
 			name := map[string]string{"phone": "iPhone", "watch": "Apple Watch"}[kind]
 			if kind == "link" {
-				name = h.knownEntry(machine).Name + " 的 Persona Link"
+				if mc := h.knownEntry(machine); mc != nil {
+					name = mc.Name + " 的 Persona Link"
+				}
 			}
 			if name == "" {
 				name = "设备"
@@ -630,7 +632,7 @@ func (h *Hub) revoked(id string) {
 	links += h.dropRelayed(id)
 	if hub := h.peerComponent().PeerForCredential(id); hub != "" { // a peer's credential: that pairing ends
 		go func() {
-			if _, err := h.unpairPeer(context.Background(), hub, true); err != nil {
+			if _, err := h.peerComponent().UnpairPeer(context.Background(), hub, true); err != nil {
 				h.logf("mesh: unpair after revoking %s: %v", id, err)
 			}
 		}()

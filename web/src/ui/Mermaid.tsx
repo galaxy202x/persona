@@ -150,7 +150,7 @@ export function MermaidBlock({ code }: { code: string }) {
   const sourceView = showSource || !svg;
   const tool = "flex size-6 touch-hit items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-hover hover:text-ink";
   const stripClass =
-    "absolute top-1.5 right-1.5 z-10 flex items-center gap-0.5 rounded-[8px] border border-line bg-surface/90 p-0.5 shadow-btn backdrop-blur-sm opacity-0 transition-opacity duration-150 group-hover/code:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100";
+    "absolute top-1.5 right-1.5 z-10 flex items-center gap-0.5 rounded-control border border-line bg-surface/90 p-0.5 shadow-btn backdrop-blur-sm opacity-0 transition-opacity duration-150 group-hover/code:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100";
   const stripButtons = (
     <>
       {svg && (

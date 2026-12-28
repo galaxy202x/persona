@@ -108,7 +108,7 @@ type checkHost interface {
 
 // RecordCheck saves an open question's latest source assessment, not a
 // decision. The ordinary owner-confirmation and answer paths are untouched.
-func RecordCheck(ctx context.Context, h checkHost, b *AskTodoBook, machine, self, id string, args json.RawMessage, now time.Time, stale func(), prior *AskTodo) (string, error) {
+func RecordCheck(ctx context.Context, h checkHost, b *AskTodoBook, machine, self, id string, args json.RawMessage, now time.Time, stale func(), prior *AskTodo, runID string) (string, error) {
 	check, err := parseCheck(args, now)
 	if err != nil {
 		return "", err
@@ -136,6 +136,7 @@ func RecordCheck(ctx context.Context, h checkHost, b *AskTodoBook, machine, self
 	if latest := a.latestCheck(); latest != nil && latest.At.After(check.At) {
 		return "", errors.New("the question has a newer check")
 	}
+	check.RunID = assistantwire.ScheduleRunID(runID)
 	previous := slices.Clone(b.list)
 	if a.asker(machine, self) {
 		b.list[i].Recheck = check

@@ -101,7 +101,11 @@ func Run(args []string) error {
 // seatbeltProfile is the macOS write-deny profile allowing writes only beneath roots.
 func seatbeltProfile(roots []string) string {
 	var profile strings.Builder
-	profile.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write-data (literal \"/dev/null\" \"/dev/tty\"))\n")
+	// Allow data writes to standard terminal devices and kernel-scoped PTY slaves;
+	// com.apple.sandbox.pty restricts slave writes to PTYs allocated by this process tree.
+	profile.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n" +
+		"(allow file-write-data (literal \"/dev/null\" \"/dev/tty\" \"/dev/ptmx\"))\n" +
+		"(allow file-write-data (require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n")
 	seen := make(map[string]struct{}, len(roots)*2)
 	for _, root := range roots {
 		for _, spelling := range spellings(root) {

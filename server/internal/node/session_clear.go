@@ -337,10 +337,10 @@ func (n *Node) restartClearedSession(ctx context.Context, p *sessionClearLaunch,
 		addCleared(p.agyConversation)
 		addCleared(reportedAgyConversation(a))
 		addCleared(n.agyReports[a.PaneID].conversation)
-		for _, byPane := range n.hostAgyRaw {
-			addCleared(byPane[a.PaneID])
+		for raw := range n.hostBook.AgyRawForPane(a.PaneID) {
+			addCleared(raw)
 		}
-		for _, agents := range n.hostAgents {
+		for _, agents := range n.hostBook.AllAgents() {
 			for _, raw := range agents {
 				if raw.PaneID == a.PaneID {
 					addCleared(reportedAgyConversation(raw))

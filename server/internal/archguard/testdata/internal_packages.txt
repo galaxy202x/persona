@@ -515,7 +515,6 @@ internal/node/netdiag refactor-split coarse network and machine-diagnostics doma
 internal/node/nodekit legacy
 internal/node/resident refactor-split process-long resident kernel skeleton, injectable Handle/Table containers and the extracted private record store moved from the node root hot-upgrade globals in issue-33387 Wave6-1
 internal/node/runtimeextras legacy
-internal/node/runtimerelay core-capability W7-2b (#33387) per-plugin 0600 runtime.sock relay, short-lived run tickets and ext-namespace identity extracted so the node root stays line-neutral
 internal/node/screenport legacy
 internal/node/secgate refactor-split coarse security-gate domain (#33387 W8-1d) absorbing the read-only command classifier from node/readonlyguard, the visualization fragment guard from node/vizguard, and the pure secret-redaction engine from the node root (secretenv scrub core)
 internal/node/sessionexec refactor-split Wave 10 W10-2g (#33387) re-home the session execution root with its assistant, goal-pause and transcript-tail packages under internal/node

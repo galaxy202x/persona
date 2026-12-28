@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { decisionKey, decisionPosition, shownDecisionKeys, type DecisionCard } from "../../lib/decision-pager";
+import { decisionKey, type DecisionCard } from "../../lib/decision-pager";
+import { decisionPosition, shownDecisionKeys } from "../../lib/decision-pager-cards";
 import { editorVersion, type EditorChange, type EditorDraft, type QuestionDraft } from "../chat/decision-card";
 
 function findCardIndex(cards: readonly DecisionCard[], id: string): number {

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -127,60 +128,21 @@ func ProviderArgs(base string, hasKey bool, catalog string, bindings map[string]
 	return []string{"-c", `model_provider="persona-launcher"`, "-c", "model_providers.persona-launcher=" + provider + "}"}
 }
 
-func isManagedModelFlag(agent, arg string) bool {
-	if arg == "-m" || arg == "--model" || strings.HasPrefix(arg, "--model=") || strings.HasPrefix(arg, "-m=") {
-		return true
-	}
-	return agent == "codex" && len(arg) > 2 && strings.HasPrefix(arg, "-m")
-}
-
-// BuildManagedLaunchArgv assembles the argument vector for a managed launcher.
-// For Codex, provider overrides, default model flags, and caller options are
-// all placed before any "--" carried by respArgs.
+// BuildManagedLaunchArgv assembles the argument vector for a managed Codex or
+// Agy launcher. For Codex, provider overrides, default model flags, and caller
+// options are all placed before any "--" carried by respArgs.
 func BuildManagedLaunchArgv(
 	agent string,
 	args, respArgs []string,
 	respEffort, respModel string,
 	withoutModelArgs func([]string) []string,
-	claudeEffort func(argv []string, callerStart int, effort string) []string,
 	codexProvider func(mergedArgs []string) []string,
 	codexValueFlags map[string]bool,
 	agySettings func() string,
 ) []string {
-	if agent == "agy" && slices.Equal(args, []string{"models"}) {
-		respArgs = withoutModelArgs(respArgs)
-		respModel = ""
-	}
-	hasModelArg := false
-	hasSettingsArg := false
-	cleanRespArgs := slices.Clone(respArgs)
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		if isManagedModelFlag(agent, arg) {
-			hasModelArg = true
-			cleanRespArgs = withoutModelArgs(cleanRespArgs)
-		}
-		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
-			hasSettingsArg = true
-		}
-	}
-	for _, arg := range cleanRespArgs {
-		if arg == "--" {
-			break
-		}
-		if isManagedModelFlag(agent, arg) {
-			hasModelArg = true
-		}
-		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
-			hasSettingsArg = true
-		}
-	}
-	launchArgs := append([]string{agent}, cleanRespArgs...)
+	launchArgs, cleanRespArgs, respModel, hasModelArg, hasSettingsArg :=
+		agentexec.PrepareManagedLaunchArgs(agent, args, respArgs, respModel, withoutModelArgs)
 	switch agent {
-	case "claude":
-		return claudeEffort(append(launchArgs, args...), len(launchArgs), respEffort)
 	case "codex":
 		launchArgs = InsertBeforeDashDash(launchArgs, codexProvider(MergeManagedArgs(slices.Clone(cleanRespArgs), args, codexValueFlags)))
 		if respModel != "" && !hasModelArg {

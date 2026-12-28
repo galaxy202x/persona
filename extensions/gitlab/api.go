@@ -309,11 +309,17 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		if errors.Is(err, errBlockedAddress) {
 			return nil, errBlockedAddress
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, fmt.Errorf("%w: %w", errUnavailable, cerr)
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
@@ -332,6 +338,9 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 		}
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, fmt.Errorf("%w: %w", errUnavailable, cerr)
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
@@ -408,6 +417,18 @@ func parseNextPage(raw string, current int) (string, int, bool) {
 		return "", 0, false
 	}
 	return next, n, true
+}
+
+func (c *client) project(ctx context.Context, path string) (projectInfo, error) {
+	var out projectInfo
+	_, err := c.do(ctx, http.MethodGet, "/projects/"+projectPath(path), nil, nil, &out)
+	return out, err
+}
+
+func (c *client) issue(ctx context.Context, project string, iid int64) (issue, error) {
+	var out issue
+	_, err := c.do(ctx, http.MethodGet, "/projects/"+projectPath(project)+"/issues/"+strconv.FormatInt(iid, 10), nil, nil, &out)
+	return out, err
 }
 
 func (c *client) mergeRequests(ctx context.Context, scope, search string, page int) (mrPage, error) {

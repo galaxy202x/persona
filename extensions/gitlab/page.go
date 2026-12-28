@@ -216,8 +216,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return nil, errors.New("invalid page state")
 	}
 	st.Mode, st.Project, st.IID, st.DraftID, st.Body = "list", "", 0, "", ""
-	items, more, err := a.collectMergeRequests(ctx, st.Scope, st.Query, st.Page)
-	a.record(err)
+	items, more, err := a.collectMergeRequestsWithClient(ctx, c, st.Scope, st.Query, st.Page)
+	a.recordFor(c, err)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +262,10 @@ func mrRowKey(item mergeRequest) string {
 // and reports whether GitLab has more merge requests that the cap still leaves room to show.
 func (a *app) collectMergeRequests(ctx context.Context, scope, query string, page int) ([]mergeRequest, bool, error) {
 	c, _, _ := a.deps()
+	return a.collectMergeRequestsWithClient(ctx, c, scope, query, page)
+}
+
+func (a *app) collectMergeRequestsWithClient(ctx context.Context, c *client, scope, query string, page int) ([]mergeRequest, bool, error) {
 	if page > maxViewListPages {
 		page = maxViewListPages
 	}

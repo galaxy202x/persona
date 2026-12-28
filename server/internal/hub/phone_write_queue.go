@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
+	"github.com/nwverse/persona/server/internal/hub/taskcaps"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -81,7 +82,7 @@ func (h *Hub) enqueuePhoneWrite(ctx context.Context, name string, args json.RawM
 	}
 	// Do not store invented tools or a tool whose registration has been revoked.
 	hints := h.phoneDeviceHints()
-	skipIPad := phoneToolSkipsIPad(name)
+	skipIPad := taskcaps.PhoneToolSkipsIPad(name)
 	h.mu.Lock()
 	known := false
 	for _, registration := range h.phoneTools {
@@ -175,11 +176,11 @@ func (h *Hub) deliverPhoneWrites(ctx context.Context) {
 			h.logf("read phone write queue: %v", err)
 			return
 		}
-		healthOff := h.healthModuleDisabled()
+		access := h.phoneToolAccess()
 		var next *db.PhoneWrite
 		var phone *client
 		for i := range writes {
-			if healthOff && isPhoneHealthTool(writes[i].Tool) {
+			if policy, declared := taskcaps.PhoneToolPolicyFor(writes[i].Tool); declared && !access.Allowed(policy) {
 				continue
 			}
 			if phone = h.queuedWriteClient(writes[i].Tool); phone != nil { // the primary device only, when it offers the tool

@@ -9,6 +9,7 @@ import { api, credentialOwner, isAbort, subscribeCredentialOwner } from "../../l
 import { MANAGER_HEADER, sameManager, shownManager } from "../../lib/manager-choice";
 import { memoryEntries, type MemoryEntry, type MemoryFile } from "../../lib/memory";
 import { patchAssistant, refreshAssistant } from "../../lib/store";
+import { useManagerTaskContracts } from "../../lib/todos-split";
 import { Button, cx, Loading, toast } from "../../ui/atoms";
 import { textareaClass } from "../assistant/parts";
 import { aboutMeSaves } from "../settings/about-me-saves";
@@ -48,7 +49,6 @@ interface MemoryProfileState {
   memory_turn_display?: boolean;
   memory_extension_standing_bytes?: number;
   task_lessons?: boolean;
-  tasks_kernel?: boolean;
 }
 
 export interface MemoryPageProps {
@@ -310,7 +310,8 @@ function MemoryPageInner({
     typeof info?.memory_dreaming === "boolean" ||
     typeof info?.memory_extension_standing_bytes === "number" ||
     typeof info?.task_lessons === "boolean";
-  const hideDirections = info?.tasks_kernel === true && moduleOn("task-workspace", undefined, manager);
+  const taskContracts = useManagerTaskContracts(manager);
+  const hideDirections = taskContracts && moduleOn("task-workspace", undefined, manager);
   const originalNotes = info?.notes ?? info?.notes_effective ?? "";
   const usingHubNotes = Boolean(info && info.notes === undefined && originalNotes);
 

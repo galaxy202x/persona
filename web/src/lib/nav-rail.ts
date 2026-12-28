@@ -6,11 +6,17 @@ import { lineItemIds } from "./chat-search";
 import { parseCommentBlock, rangeLabel } from "./comments";
 import { splitQuotes, type DraftQuote } from "./drafts";
 import { splitInlineTrailer } from "./inline-mentions";
-import { isInternalCardReviewLine } from "./internal-card-review";
+import { parseInternalCardReview } from "./internal-card-review";
 import type { MessagePin } from "./message-pins";
 import { isLoopTick, isOwnMessage, parseUserText, type ChatLine, type Segment, type UserMessage } from "./turns";
 import type { Item } from "./types";
 import { hasInputExcerpt, inputEntry, type UserInputIndex, type UserInputPosition } from "./user-input-index";
+
+/** Any segment whose prompt is a routed internal card review, regardless of its turn state. Used by the nav rail so an
+ *  internal automated turn never becomes a dead target once its row is folded into a group. */
+export function isInternalCardReviewLine(line: ChatLine): boolean {
+  return line.kind === "segment" && parseInternalCardReview(line.seg.user) !== null;
+}
 
 export interface NavRailPin {
   /** Pinned message/item identifier to jump directly to on click. */

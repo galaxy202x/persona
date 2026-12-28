@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/echomatch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -66,7 +67,7 @@ func TestEchoCorpus(t *testing.T) {
 			l.expect(echoRecord{SessionID: "s", ClientMsgID: "x", Text: sent, Images: images, SentAt: time.Now(), AfterSeq: seq - 1})
 			found := l.match("s", echoInTranscript, items)
 			switch {
-			case len(found) == 1 && found[0].Line == echoLineKey(items[0].ID):
+			case len(found) == 1 && found[0].Line == echomatch.LineKey(items[0].ID):
 				tied++
 			case len(found) == 1:
 				wrong++

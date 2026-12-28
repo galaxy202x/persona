@@ -694,7 +694,14 @@ func (c *Connector) Collect(context.Context) ([]connector.InboxThing, error) {
 	for _, t := range st.things {
 		out = append(out, c.stamped(*t))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	// Equal timestamps need a fixed order: the things live in a map, so without
+	// a tie-break Collect could hand the same inbox rows in different orders.
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].At.Equal(out[j].At) {
+			return out[i].At.Before(out[j].At)
+		}
+		return out[i].Thread < out[j].Thread
+	})
 	return out, nil
 }
 

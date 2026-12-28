@@ -68,6 +68,67 @@ describe("public-review markdown & SVG sanitizer", () => {
     expect(use?.hasAttribute("href")).toBe(false);
   });
 
+  it("blocks external url() smuggling alongside url(#id) and control-obfuscated schemes in SVG", () => {
+    const dirty = [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 40">',
+      '<rect id="r1" width="10" height="10" fill="url(#safe) url(https://evil.example/pixel)" clip-path="url(#a) url(\'https://evil.example/c.svg#x\')" mask="url(#ok"/>',
+      '<rect id="r2" width="10" height="10" fill="url(#safe) #000" stroke="url(\'#stroke-grad\')"/>',
+      '<rect id="r3" width="10" height="10" fill="url( https://evil.example/a )" stroke="url (https://evil.example/b)"/>',
+      '<use id="u1" xlink:href="java&#9;script:alert(1)"/>',
+      '<use id="u2" href="https://evil.example/icon.svg#x"/>',
+      '<use id="u3" xlink:href="#valid-icon"/>',
+      "</svg>",
+    ].join("");
+
+    const svg = sanitizeSvgToElement(dirty);
+    expect(svg).not.toBeNull();
+
+    const r1 = svg!.querySelector("#r1");
+    expect(r1?.hasAttribute("fill")).toBe(false);
+    expect(r1?.hasAttribute("clip-path")).toBe(false);
+    expect(r1?.hasAttribute("mask")).toBe(false);
+
+    const r2 = svg!.querySelector("#r2");
+    expect(r2?.getAttribute("fill")).toBe("url(#safe) #000");
+    expect(r2?.getAttribute("stroke")).toBe("url('#stroke-grad')");
+
+    const r3 = svg!.querySelector("#r3");
+    expect(r3?.hasAttribute("fill")).toBe(false);
+    expect(r3?.hasAttribute("stroke")).toBe(false);
+
+    const u1 = svg!.querySelector("#u1");
+    expect(u1?.hasAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe(false);
+    expect(u1?.hasAttribute("xlink:href")).toBe(false);
+
+    const u2 = svg!.querySelector("#u2");
+    expect(u2?.hasAttribute("href")).toBe(false);
+
+    const u3 = svg!.querySelector("#u3");
+    expect(u3?.getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe("#valid-icon");
+  });
+
+  it("preserves canonical camelCase SVG tag names and attributes for gradients and clip paths", () => {
+    const raw = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" preserveAspectRatio="xMidYMid meet">',
+      "<defs>",
+      '<linearGradient id="lg" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fff"/></linearGradient>',
+      '<radialGradient id="rg"><stop offset="100%" stop-color="#000"/></radialGradient>',
+      '<clipPath id="cp"><rect width="50" height="40"/></clipPath>',
+      "</defs>",
+      '<rect width="100" height="40" fill="url(#lg)" clip-path="url(#cp)"/>',
+      "</svg>",
+    ].join("");
+
+    const svg = sanitizeSvgToElement(raw);
+    expect(svg).not.toBeNull();
+    expect(svg!.querySelector("linearGradient")?.localName).toBe("linearGradient");
+    expect(svg!.querySelector("radialGradient")?.localName).toBe("radialGradient");
+    expect(svg!.querySelector("clipPath")?.localName).toBe("clipPath");
+    expect(svg!.getAttribute("viewBox")).toBe("0 0 100 40");
+    expect(svg!.getAttribute("preserveAspectRatio")).toBe("xMidYMid meet");
+    expect(svg!.querySelector("linearGradient")?.getAttribute("gradientUnits")).toBe("userSpaceOnUse");
+  });
+
   it("resolves frozen snapshot assets and renders structured markdown with deterministic section keys", () => {
     const md = [
       "# Architecture",

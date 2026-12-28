@@ -76,6 +76,82 @@ func (d *DB) DecisionImageContent(ctx context.Context, todoID, askKey string, po
 	return im, err
 }
 
+type replyImagesCommitKey struct{}
+
+type replyImagesCommit struct {
+	askKey string
+	images []DecisionImageInput
+}
+
+// WithDecisionReplyImagesCommit binds validated reply images to ctx so CommitTodoDecisionAnswer and CommitTodoAnswer
+// write them in the same database transaction as the decision row and settings update.
+func WithDecisionReplyImagesCommit(ctx context.Context, askKey string, images []DecisionImageInput) context.Context {
+	if askKey == "" || len(images) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, replyImagesCommitKey{}, replyImagesCommit{askKey: askKey, images: images})
+}
+
+func decisionReplyImagesCommit(ctx context.Context) (string, []DecisionImageInput, bool) {
+	c, ok := ctx.Value(replyImagesCommitKey{}).(replyImagesCommit)
+	return c.askKey, c.images, ok && c.askKey != "" && len(c.images) > 0
+}
+
+func replaceDecisionImagesTx(ctx context.Context, q execer, todoID, askKey string, images []DecisionImageInput) error {
+	if askKey == "" {
+		return errors.New("decision image commit requires an ask key")
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM decision_images WHERE todo_id=$1 AND ask_key=$2`, todoID, askKey); err != nil {
+		return err
+	}
+	return putDecisionImagesTx(ctx, q, todoID, askKey, images)
+}
+
+// DecisionReplyImagesAtomicCommit advertises that CommitTodoDecisionAnswer and CommitTodoAnswer write ctx-bound reply
+// images inside the same Postgres transaction. Embedded *db.DB wrappers (such as repositorystore.Store and test
+// overrides) inherit this method automatically, whereas in-memory test stores do not.
+func (*DB) DecisionReplyImagesAtomicCommit() bool { return true }
+
+// PutDecisionImages durably replaces all committed decision images for (todoID, askKey) inside a single transaction.
+// Reply images use an isolated askKey namespace ("reply:<asked_at>") so they never collide with visual_evidence slots
+// or pending imports (ask_key = ”).
+func (d *DB) PutDecisionImages(ctx context.Context, todoID, askKey string, images []DecisionImageInput) error {
+	if askKey == "" {
+		return errors.New("decision image commit requires an ask key")
+	}
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := replaceDecisionImagesTx(ctx, tx, todoID, askKey, images); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// DecisionImagesByAskKey reads all committed decision images for (todoID, askKey) ordered by position.
+func (d *DB) DecisionImagesByAskKey(ctx context.Context, todoID, askKey string) ([]DecisionImage, error) {
+	if askKey == "" {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT todo_id, evidence_id, ask_key, position, mime, name, data
+		FROM decision_images WHERE todo_id=$1 AND ask_key=$2 ORDER BY position ASC`, todoID, askKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DecisionImage
+	for rows.Next() {
+		var im DecisionImage
+		if err := rows.Scan(&im.TodoID, &im.EvidenceID, &im.AskKey, &im.Position, &im.Mime, &im.Name, &im.Data); err != nil {
+			return nil, err
+		}
+		out = append(out, im)
+	}
+	return out, rows.Err()
+}
+
 // putDecisionImagesTx copies imported pending bytes or inserts preflight bytes in the same
 // transaction as the ledger. Committed evidence ids are derived from the exact ask time and
 // position, so a retry is idempotent and a pending import remains reusable by later decisions.

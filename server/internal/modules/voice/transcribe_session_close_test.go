@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"sync"
@@ -24,6 +25,7 @@ type fakeTrUpLink struct {
 	writeOverlap   atomic.Bool
 
 	readMsgs chan []byte
+	readErrs chan error
 
 	writeHook func(ctx context.Context, frameType string) error
 }
@@ -32,6 +34,7 @@ func newFakeTrUpLink() *fakeTrUpLink {
 	return &fakeTrUpLink{
 		closed:   make(chan struct{}),
 		readMsgs: make(chan []byte, 4),
+		readErrs: make(chan error, 4),
 	}
 }
 
@@ -39,6 +42,8 @@ func (f *fakeTrUpLink) Read(ctx context.Context) (websocket.MessageType, []byte,
 	select {
 	case msg := <-f.readMsgs:
 		return websocket.MessageText, msg, nil
+	case err := <-f.readErrs:
+		return 0, nil, err
 	case <-f.closed:
 		return 0, nil, io.EOF
 	case <-ctx.Done():
@@ -455,6 +460,115 @@ func TestTrSessionCloseOrderingAndConcurrency(t *testing.T) {
 				j.cancel()
 				synctest.Wait()
 			})
+		}
+	})
+}
+
+func TestTrSessionGoneForceClosesDroppedSession(t *testing.T) {
+	t.Run("unexpected drop cancels reader context, closes socket, and unblocks stuck writer while scheduling reconnect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			j := newTestTrJob(context.Background(), modeLive, 0)
+			j.over = true // avoid writing warning frames to nil manager socket
+			defer j.cancel()
+
+			chunk := make([]byte, trChunkMost)
+			j.buf.add(0, chunk)
+
+			writeEntered := make(chan struct{})
+			up := newFakeTrUpLink()
+			up.writeHook = func(ctx context.Context, _ string) error {
+				close(writeEntered)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+
+			sl := &trSlot{kind: trVerbatim}
+			s := newTrSession(j, trVerbatim, sl, 0, "first")
+			sl.cur = s
+			j.slots = []*trSlot{sl}
+			j.all = []*trSession{s}
+			s.run(up, 0)
+
+			<-writeEntered
+			up.readErrs <- errors.New("upstream reset")
+			r := <-j.reads
+			j.fromSession(r)
+			synctest.Wait()
+
+			if s.rctx.Err() == nil {
+				t.Fatal("sessionGone did not cancel s.rctx on unexpected drop")
+			}
+			if up.closeNowCnt.Load() == 0 {
+				t.Fatal("sessionGone did not call up.CloseNow()")
+			}
+			select {
+			case <-s.writerDone:
+			default:
+				t.Fatal("sessionGone left in-flight writer blocked after read error")
+			}
+			if sl.cur != nil || sl.tries != 1 || j.reconnects != 1 || sl.retryAt.IsZero() {
+				t.Fatalf("unexpected drop did not schedule reconnect: cur=%v tries=%d reconnects=%d retryAt=%v",
+					sl.cur, sl.tries, j.reconnects, sl.retryAt)
+			}
+			if len(j.all) != 0 {
+				t.Fatalf("dropped session still tracked in j.all: %d", len(j.all))
+			}
+		})
+	})
+
+	t.Run("polite close followed by sessionGone is idempotent without reconnect", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			j := newTestTrJob(context.Background(), modeLive, 0)
+			j.over = true
+			defer j.cancel()
+
+			up := newFakeTrUpLink()
+			sl := &trSlot{kind: trVerbatim}
+			s := newTrSession(j, trVerbatim, sl, 0, "first")
+			sl.cur = s
+			j.slots = []*trSlot{sl}
+			j.all = []*trSession{s}
+			s.run(up, 0)
+			synctest.Wait()
+
+			s.close(false)
+			synctest.Wait()
+			up.readErrs <- io.EOF
+			r := <-j.reads
+			j.fromSession(r)
+			synctest.Wait()
+
+			if got := up.closeNowCnt.Load(); got != 1 {
+				t.Fatalf("polite close + sessionGone CloseNow count = %d, want 1", got)
+			}
+			if s.rctx.Err() == nil {
+				t.Fatal("polite close + sessionGone did not cancel s.rctx")
+			}
+			if j.reconnects != 0 {
+				t.Fatalf("intentional close triggered %d reconnects, want 0", j.reconnects)
+			}
+		})
+	})
+
+	t.Run("sessionGone on unstarted session with nil upLink does not panic", func(t *testing.T) {
+		j := newTestTrJob(context.Background(), modeLive, 0)
+		j.over = true
+		defer j.cancel()
+
+		sl := &trSlot{kind: trVerbatim}
+		s := newTrSession(j, trVerbatim, sl, 0, "first")
+		sl.cur = s
+		j.slots = []*trSlot{sl}
+		j.all = []*trSession{s}
+		j.sessionGone(s, errors.New("dial aborted"))
+
+		select {
+		case <-s.gone:
+		default:
+			t.Fatal("sessionGone did not close s.gone for unstarted session")
+		}
+		if sl.cur != nil || j.reconnects != 1 {
+			t.Fatalf("unstarted session drop: cur=%v reconnects=%d", sl.cur, j.reconnects)
 		}
 	})
 }

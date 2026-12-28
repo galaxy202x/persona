@@ -359,12 +359,13 @@ type LeaseWakeGuard struct {
 	lostOnce       sync.Once
 	logf           func(string, ...any)
 
-	stamp      atomic.Pointer[wakeClockStamp]
-	clocks     atomic.Pointer[wakeClockFuncs]
-	sf         singleflight.Group
-	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
-	inflightWg sync.WaitGroup
+	stamp        atomic.Pointer[wakeClockStamp]
+	clocks       atomic.Pointer[wakeClockFuncs]
+	sf           singleflight.Group
+	lifeCtx      context.Context
+	lifeCancel   context.CancelFunc
+	inflightWg   sync.WaitGroup
+	verifyCancel context.CancelFunc
 
 	mu           sync.Mutex
 	closed       bool
@@ -591,10 +592,19 @@ func (g *LeaseWakeGuard) verifyEnforce(ctx context.Context, reason string) error
 }
 
 func (g *LeaseWakeGuard) verifyOnceCoalesced(ctx context.Context, reason string) error {
+	_, err := g.verifyOnceCoalescedDetailed(ctx, reason)
+	return err
+}
+
+func (g *LeaseWakeGuard) verifyOnceCoalescedDetailed(ctx context.Context, reason string) (bool, error) {
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
-		return g.lifeCtx.Err()
+		return false, g.lifeCtx.Err()
+	}
+	if p := g.paused; p != nil && p.Load() {
+		g.mu.Unlock()
+		return false, nil
 	}
 	g.inflightWg.Add(1)
 	g.mu.Unlock()
@@ -603,26 +613,42 @@ func (g *LeaseWakeGuard) verifyOnceCoalesced(ctx context.Context, reason string)
 		const maxSwapRetries = 3
 		for attempt := 0; attempt < maxSwapRetries; attempt++ {
 			if g.isPaused() {
-				return nil, nil
+				return false, nil
 			}
 			lease := g.handle.Current()
 			if lease == nil {
-				return nil, nil
+				return false, nil
 			}
 			timeout := g.verifyTimeout
 			if timeout <= 0 {
 				timeout = defaultWakeVerifyTimeout
 			}
 			callCtx, cancel := context.WithTimeout(db.WithRole(g.lifeCtx, db.PoolLease), timeout)
+			g.mu.Lock()
+			if g.closed {
+				g.mu.Unlock()
+				cancel()
+				return false, g.lifeCtx.Err()
+			}
+			if p := g.paused; p != nil && p.Load() {
+				g.mu.Unlock()
+				cancel()
+				return false, nil
+			}
+			g.verifyCancel = cancel
+			g.mu.Unlock()
 			startMono, startWall := g.readClocks()
 			start := time.Now()
 			err := g.reclaim(callCtx, lease, g.ttl)
 			cancel()
+			g.mu.Lock()
+			g.verifyCancel = nil
+			g.mu.Unlock()
 			if g.lifeCtx.Err() != nil {
-				return nil, g.lifeCtx.Err()
+				return false, g.lifeCtx.Err()
 			}
 			if g.isPaused() {
-				return nil, nil
+				return false, nil
 			}
 			if err == nil {
 				if !sameLeaseBinding(g.handle.Current(), lease) {
@@ -633,16 +659,16 @@ func (g *LeaseWakeGuard) verifyOnceCoalesced(ctx context.Context, reason string)
 				if f := g.fence.Load(); f != nil {
 					f.extend(start, g.ttl-g.ttl/3)
 				}
-				return nil, nil
+				return true, nil
 			}
 			if errors.Is(err, db.ErrWriterLeaseLost) {
 				if g.isPaused() {
-					return nil, nil
+					return false, nil
 				}
 				cur := g.handle.Current()
 				if !sameLeaseBinding(cur, lease) {
 					if cur == nil {
-						return nil, nil
+						return false, nil
 					}
 					// Binding swapped concurrently (e.g. handover take-back): re-verify new binding before NoteHealthy.
 					continue
@@ -658,16 +684,16 @@ func (g *LeaseWakeGuard) verifyOnceCoalesced(ctx context.Context, reason string)
 				if g.onLost != nil {
 					g.lostOnce.Do(g.onLost)
 				}
-				return nil, err
+				return false, err
 			}
 			g.transientErrorsTotal.Add(1)
 			if g.mode().IsObserve() {
 				g.logTransientObserve(reason, lease.Epoch, err)
-				return nil, nil
+				return false, nil
 			}
-			return nil, err
+			return false, err
 		}
-		return nil, errors.New("writer lease wake re-verification: lease binding changed repeatedly")
+		return false, errors.New("writer lease wake re-verification: lease binding changed repeatedly")
 	})
 
 	resCh := make(chan singleflight.Result, 1)
@@ -679,11 +705,12 @@ func (g *LeaseWakeGuard) verifyOnceCoalesced(ctx context.Context, reason string)
 
 	select {
 	case res := <-resCh:
-		return res.Err
+		verified, _ := res.Val.(bool)
+		return verified, res.Err
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	case <-g.lifeCtx.Done():
-		return g.lifeCtx.Err()
+		return false, g.lifeCtx.Err()
 	}
 }
 
@@ -697,6 +724,18 @@ func (g *LeaseWakeGuard) logTransientObserve(reason string, epoch int64, err err
 	g.lastLogAt = mono
 	g.mu.Unlock()
 	g.logf("writer lease wake re-verification [observe] transient failure (reason=%s, epoch=%d): %v", reason, epoch, err)
+}
+
+func (g *LeaseWakeGuard) pauseAndWait() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.verifyCancel != nil {
+		g.verifyCancel()
+	}
+	g.mu.Unlock()
+	g.inflightWg.Wait()
 }
 
 // Stats returns a point-in-time snapshot of wake guard counters.
@@ -858,10 +897,12 @@ func renewWriterLeaseHandleControlled(
 						verifyBudget = min(verifyBudget, rem)
 					}
 					vctx, vcancel := context.WithTimeout(renewCtx, verifyBudget)
+					setInFlight(vcancel)
 					guard.wakeTriggersTotal.Add(1)
-					werr := guard.verifyOnceCoalesced(vctx, "renew_tick:"+reason)
+					verified, werr := guard.verifyOnceCoalescedDetailed(vctx, "renew_tick:"+reason)
+					setInFlight(nil)
 					vcancel()
-					if werr == nil {
+					if verified || (paused != nil && paused.Load()) || !sameLeaseBinding(handle.Current(), lease) {
 						if pauseMu != nil {
 							pauseMu.Unlock()
 						}
@@ -1127,6 +1168,9 @@ func (s *WriterLeaseSession) PauseRenewal() {
 	}
 	s.renewMu.Lock()
 	s.renewMu.Unlock()
+	if s.guard != nil {
+		s.guard.pauseAndWait()
+	}
 }
 
 // ResumeRenewal re-enables background lease renewals after an aborted handover pre-fence.

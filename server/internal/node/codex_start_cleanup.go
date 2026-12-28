@@ -68,10 +68,9 @@ func (n *Node) dropCodexStart(ctx context.Context, key string, start codexAbando
 	rejected := start.session
 	if prepared != nil {
 		rejected = prepared.public
-		if start.thread != nil {
-			prepared.path = "" // it was archived just now, or Codex did not answer
+		if start.thread == nil {
+			prepared.discard()
 		}
-		prepared.discard()
 	}
 	if b != nil && closed {
 		if err := b.ClearConfirmedClosedLaunch(rejected); err != nil {
@@ -201,14 +200,13 @@ func (n *Node) closeFailedCodexStart(ctx context.Context, start codexAbandonedSt
 		return codexstart.ErrUsed // something is under way in it, such as a Clear Context that starts it again here
 	}
 	defer unlock()
-	return codexstart.CloseUnused(ctx, start.leaf(), ports, func() bool { return start.used(n) })
+	return codexstart.CloseUnused(ctx, start.leaf(), ports, func() bool { return start.used(n) },
+		func() { start.thread.path = ""; start.thread.discard() }) // it was archived just now, or Codex did not answer
 }
 
 func (n *Node) deleteFailedAgent(session, pane string) {
 	n.mu.Lock()
-	if a, ok := n.agents[session]; ok && a.PaneID == pane {
-		delete(n.agents, session)
-	}
+	n.panes.RemoveAgentIfPane(session, pane)
 	n.readonlyRegistryLocked().RevokeSession(session)
 	n.mu.Unlock()
 }

@@ -1,7 +1,8 @@
 // The knowledge page's dialogs: "Tag" (importance, relevance, tags, a project's kind and status), one day of a chat's
 // archive opened at a found message, and one archived Moments post.
-import { useEffect, useRef, useState } from "react";
-import { api, enc, errorText, isAbort } from "../../lib/api";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api, enc, isAbort } from "../../lib/api";
+import { plainErrorText } from "./plain-error";
 import {
   dayTitle,
   dropTitle,
@@ -68,43 +69,83 @@ export function TagEditor({ entry, auth, open, onClose, onSaved }: { entry: KBEn
   const [f, setF] = useState<TagForm>(() => tagForm(entry));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    if (!open) return;
-    setF(tagForm(entry));
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const scopeEpochRef = useRef(0);
+  const savingRef = useRef(false);
+  const onSavedRef = useRef(onSaved);
+  const onCloseRef = useRef(onClose);
+
+  useLayoutEffect(() => {
+    openRef.current = open;
+    onSavedRef.current = onSaved;
+    onCloseRef.current = onClose;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      savingRef.current = false;
+    };
+  }, []);
+
+  const scopeKey = JSON.stringify([open, entry.kind, entry.id, auth?.tokenOwner ?? "", auth?.headers ?? {}]);
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    savingRef.current = false;
+    setSaving(false);
     setError("");
-    // the form starts from the entry each time it opens, not on every reload behind it
-  }, [open]);
+    if (open) {
+      setF(tagForm(entry));
+    }
+    return () => {
+      scopeEpochRef.current += 1;
+      savingRef.current = false;
+    };
+    // the form starts from the entry each time it opens or switches target, not on every reload behind it
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKey]);
+
+  const isCurrent = (epoch: number) => mountedRef.current && openRef.current && scopeEpochRef.current === epoch;
   const project = entry.kind === "projects";
   const set = <K extends keyof TagForm>(k: K, v: TagForm[K]) => setF((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
-    if (saving) return; // Enter in the tags field saves too: a second one while the first save is out
+    if (!openRef.current || savingRef.current || saving) return; // Enter in the tags field saves too: block same-tick duplicates
+    const epoch = scopeEpochRef.current;
+    savingRef.current = true;
     setSaving(true);
     setError("");
     try {
       await api(`/kb/${enc(entry.kind)}/${enc(entry.id)}`, { method: "PUT", json: tagUpdate(entry.kind, f), ...auth });
+      if (!isCurrent(epoch)) return;
       toast(t("knowledge-kbdialogs.tags_saved"), "ok");
-      onSaved();
-      onClose();
+      onSavedRef.current();
+      onCloseRef.current();
     } catch (e) {
-      setError(errorText(e));
+      if (isCurrent(epoch)) setError(plainErrorText(e));
     } finally {
-      setSaving(false);
+      if (scopeEpochRef.current === epoch) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   };
 
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!savingRef.current && !saving) onClose(); }}
       width={460}
       title={<span className="line-clamp-2">{t("knowledge-kbdialogs.tag_title", { name: entry.name })}</span>}
       footer={
         <>
-          <Button tone="quiet" onClick={onClose}>
+          <Button tone="quiet" disabled={saving} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button tone="primary" busy={saving} onClick={save}>
+          <Button tone="primary" busy={saving} disabled={saving} onClick={save}>
             {t("common.save")}
           </Button>
         </>
@@ -172,16 +213,25 @@ export function DayDialog({ chat, chatName, auth, day, focus, query, onClose }: 
   const [page, setPage] = useState<KBDay | null>(null);
   const [error, setError] = useState("");
   const box = useRef<HTMLDivElement>(null);
+  const reqSeqRef = useRef(0);
   useEffect(() => setShown(day), [day]);
   useEffect(() => {
-    if (!shown) return;
+    const seq = ++reqSeqRef.current;
     setPage(null);
     setError("");
+    if (!shown) return;
     const ac = new AbortController();
     api<KBDay>(`/kb/chats/${enc(chat)}/days/${enc(shown)}`, { ...auth, signal: ac.signal })
-      .then(setPage)
-      .catch((e) => !isAbort(e) && setError(errorText(e)));
-    return () => ac.abort();
+      .then((res) => {
+        if (!ac.signal.aborted && reqSeqRef.current === seq) setPage(res);
+      })
+      .catch((e) => {
+        if (!ac.signal.aborted && reqSeqRef.current === seq && !isAbort(e)) setError(plainErrorText(e));
+      });
+    return () => {
+      reqSeqRef.current += 1;
+      ac.abort();
+    };
   }, [chat, shown, auth]);
   const msgs = page?.messages ?? [];
   // The found line may be a continuation of a longer message: the last one starting at or before it.
@@ -244,15 +294,24 @@ export function DayDialog({ chat, chatName, auth, day, focus, query, onClose }: 
 export function MomentDialog({ moment, auth, onClose }: { moment: KBMomentRef | null; auth?: KBAuth; onClose: () => void }) {
   const [md, setMd] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const reqSeqRef = useRef(0);
   useEffect(() => {
-    if (!moment) return;
+    const seq = ++reqSeqRef.current;
     setMd(null);
     setError("");
+    if (!moment) return;
     const ac = new AbortController();
     api<{ markdown: string }>(`/kb/moments/${enc(moment.id)}`, { ...auth, signal: ac.signal })
-      .then((r) => setMd(dropTitle(r.markdown ?? "").trim()))
-      .catch((e) => !isAbort(e) && setError(errorText(e)));
-    return () => ac.abort();
+      .then((r) => {
+        if (!ac.signal.aborted && reqSeqRef.current === seq) setMd(dropTitle(r.markdown ?? "").trim());
+      })
+      .catch((e) => {
+        if (!ac.signal.aborted && reqSeqRef.current === seq && !isAbort(e)) setError(plainErrorText(e));
+      });
+    return () => {
+      reqSeqRef.current += 1;
+      ac.abort();
+    };
   }, [moment, auth]);
   return (
     <Dialog open={Boolean(moment)} onClose={onClose} width={600} title={moment ? momentFeed(moment) : t("knowledge-kbdialogs.moments")}>

@@ -410,7 +410,8 @@ export default function nativeXiaoYiTests(): void {
     it('recording_module_guard_fails_closed_on_arkts_for_live_stored_and_a2a', 0, async (): Promise<void> => {
       expect(isRecordingModuleAllowed(['modules', 'module.voice'])).assertFalse();
       expect(isRecordingModuleAllowed(['modules', 'module.recording'])).assertTrue();
-      expect(isRecordingModuleAllowed(['file_upload'])).assertTrue();
+      // Older hubs without `modules` + `module.recording` strictly fail closed.
+      expect(isRecordingModuleAllowed(['file_upload'])).assertFalse();
 
       const storedOff = serializeStoredHubModules(extractPublishedModules(['modules']));
       expect(isRecordingModuleAllowed([], parseStoredHubModules(storedOff))).assertFalse();

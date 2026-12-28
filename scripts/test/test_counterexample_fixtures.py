@@ -46,9 +46,9 @@ ROW_REQUIRED = {
     "launcher",
     "agent",
 }
-ROW_OPTIONAL = {"unverified_cause", "owner_confirmable", "role_id", "role", "host", "model"}
+ROW_OPTIONAL = {"unverified_cause", "unverified_detail", "owner_confirmable", "role_id", "role", "host", "model"}
 ROW_FIELDS = ROW_REQUIRED | ROW_OPTIONAL
-UNVERIFIED_CAUSES = {"agent_unknown", "computer_offline", "target_unresolved"}
+UNVERIFIED_CAUSES = {"agent_unknown", "computer_offline", "launch_failed", "target_unresolved"}
 TOP_DIRS = {
     "android",
     "apple",

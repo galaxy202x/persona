@@ -557,7 +557,7 @@ func (n *Node) finishAssistantRecoveryOnExit(p *assistantProc, r *assistantTurnR
 	if valid && current == nil {
 		n.finishAssistantRecovery(p, r, waitErr)
 	} else if !valid { // cancelled meanwhile (a Stop): the exit is the last word, as without a recovery (#3495)
-		n.emitDelta(p.id, "")
+		n.emitLive(p, "")
 		n.notifySessions()
 	}
 }
@@ -593,7 +593,7 @@ func (n *Node) finishAssistantRecovery(p *assistantProc, r *assistantTurnRecover
 		}
 		p.mu.Unlock()
 	}
-	n.emitDelta(p.id, "")
+	n.emitLive(p, "")
 	n.notifySessions()
 }
 

@@ -30,9 +30,13 @@ const (
 	maxAudioBody    = 10 << 20
 	audioRate       = 16000
 	maxAudioSeconds = 24 * 3600
-	audioSilentMost = 60 * time.Second
 	audioStartWait  = 10 * time.Second
+)
+
+var (
+	audioSilentMost = 60 * time.Second
 	audioPingEvery  = 30 * time.Second
+	audioPingWait   = 10 * time.Second
 )
 
 func (a *recordingAPI) registerAudioRoutes() {
@@ -530,6 +534,7 @@ type phoneAudioSocket struct {
 	stopMu    sync.Mutex
 	stopCode  string
 	lastHeard atomic.Int64
+	heard     *atomic.Int64
 }
 
 func (p *phoneAudioSocket) markStopped(code string) {
@@ -546,14 +551,24 @@ func (p *phoneAudioSocket) stoppedCode() string {
 	return p.stopCode
 }
 
-func newPhoneAudioSocket(conn *websocket.Conn, ctx context.Context) *phoneAudioSocket {
+func (p *phoneAudioSocket) heardSlot() *atomic.Int64 {
+	if p.heard != nil {
+		return p.heard
+	}
+	return &p.lastHeard
+}
+
+func newPhoneAudioSocket(conn *websocket.Conn, ctx context.Context, heard *atomic.Int64) *phoneAudioSocket {
 	c, cancel := context.WithCancel(ctx)
-	p := &phoneAudioSocket{conn: conn, ctx: c, cancel: cancel}
-	p.lastHeard.Store(time.Now().UnixNano())
+	p := &phoneAudioSocket{conn: conn, ctx: c, cancel: cancel, heard: heard}
+	if p.heardAt() == 0 {
+		p.noteHeard()
+	}
 	return p
 }
 
-func (p *phoneAudioSocket) noteHeard() { p.lastHeard.Store(time.Now().UnixNano()) }
+func (p *phoneAudioSocket) noteHeard()     { p.heardSlot().Store(time.Now().UnixNano()) }
+func (p *phoneAudioSocket) heardAt() int64 { return p.heardSlot().Load() }
 
 func (p *phoneAudioSocket) writeJSON(v any) error {
 	raw, err := json.Marshal(v)
@@ -788,8 +803,7 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 	conn.SetReadLimit(audioReadMost)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	p := newPhoneAudioSocket(conn, ctx)
-	p.lastHeard.Store(heard.Load())
+	p := newPhoneAudioSocket(conn, ctx, heard)
 	defer p.closeWith(websocket.StatusNormalClosure)
 
 	id := r.PathValue("id")
@@ -828,7 +842,6 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		p.noteHeard()
-		note()
 		if typ != websocket.MessageText || len(raw) > maxAudioText || json.Unmarshal(raw, &start) != nil {
 			startCancel()
 			p.failBadFrame()
@@ -858,6 +871,7 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 	if gaps == nil {
 		gaps = [][2]float64{}
 	}
+	pingEvery, pingWait, silentMost := audioPingEvery, audioPingWait, audioSilentMost
 	next := a.liveSegmentsCount(ctx, id)
 	if err := p.writeJSON(audioReadyWire{From: fromSec, Gaps: gaps, Next: next, Type: "ready"}); err != nil {
 		return
@@ -900,7 +914,7 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 	keepWG.Add(1)
 	go func() {
 		defer keepWG.Done()
-		ticker := time.NewTicker(audioPingEvery)
+		ticker := time.NewTicker(pingEvery)
 		defer ticker.Stop()
 		for {
 			select {
@@ -910,14 +924,21 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 				return
 			case <-ticker.C:
 			}
-			if time.Since(time.Unix(0, p.lastHeard.Load())) >= audioSilentMost {
+			if time.Since(time.Unix(0, p.heardAt())) >= silentMost {
 				p.closeNow()
 				return
 			}
-			pingCtx, pingCancel := context.WithTimeout(p.ctx, 10*time.Second)
+			pingCtx, pingCancel := context.WithTimeout(p.ctx, pingWait)
 			err := conn.Ping(pingCtx)
 			pingCancel()
 			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) && p.ctx.Err() == nil {
+					if time.Since(time.Unix(0, p.heardAt())) >= silentMost {
+						p.closeNow()
+						return
+					}
+					continue
+				}
 				return
 			}
 		}
@@ -934,7 +955,6 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		p.noteHeard()
-		note()
 		if typ == websocket.MessageBinary {
 			if len(raw)%2 != 0 || len(raw) > maxAudioFrame {
 				p.failBadFrame()

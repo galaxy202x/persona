@@ -230,15 +230,16 @@ func TestColorless(t *testing.T) {
 			t.Errorf("reference colorless(%q) = %v, want %v", c.ansi, ref, c.want)
 		}
 	}
-	// Every recorded screen is drawn in color, and the scanner agrees with the regexp on each.
+	// Every recorded screen is drawn in color, but one under NO_COLOR, and the scanner agrees with the regexp on each.
 	names, err := filepath.Glob(filepath.Join("testdata", "*.ansi"))
 	if err != nil || len(names) == 0 {
 		t.Fatalf("no recorded screens: %v", err)
 	}
 	for _, name := range names {
 		ansi := fixture(t, filepath.Base(name))
-		if got, ref := colorless(ansi), colorlessByRegexp(ansi); got || got != ref {
-			t.Errorf("%s: colorless %v, regexp %v, want false", name, got, ref)
+		want := strings.Contains(name, "-nocolor-")
+		if got, ref := colorless(ansi), colorlessByRegexp(ansi); got != want || got != ref {
+			t.Errorf("%s: colorless %v, regexp %v, want %v", name, got, ref, want)
 		}
 		// Without its colors the same screen is colorless.
 		plain := regexp.MustCompile(`\x1b\[[0-9;:]*m`).ReplaceAllString(ansi, "\x1b[0m")
@@ -296,5 +297,27 @@ func TestGreySuggestion(t *testing.T) {
 		if in := ClaudeInput(box(c.row)); in.Draft != c.draft {
 			t.Errorf("%q: draft %v, want %v", c.row, in.Draft, c.draft)
 		}
+	}
+}
+
+// Under NO_COLOR Claude Code 2.1.358 draws its suggestion as it draws typed text (#46483): the box says so, and the node
+// asks it. A box with colors, a typed draft's too, is judged by them.
+func TestColorlessBox(t *testing.T) {
+	for name, want := range map[string]bool{
+		"claude-2.1.358-suggestion-nocolor-46483.ansi": true,
+		"claude-2.1.348-suggestion-33511.ansi":         false,
+		"claude-2.1.348-typed-33511.ansi":              false,
+		"claude-2.1.312-typed-162.ansi":                false,
+	} {
+		if in := ClaudeInput(fixture(t, name)); !in.Box || in.Colorless != want {
+			t.Errorf("%s: box %v colorless %v, want %v", name, in.Box, in.Colorless, want)
+		}
+	}
+	if code, in := CheckClaude(fixture(t, "claude-2.1.358-suggestion-nocolor-46483.ansi")); code != InputDraft || in.Clearable == "" {
+		t.Errorf("colorless suggestion: code %q clearable %q", code, in.Clearable)
+	}
+	// Colors elsewhere on the screen (the shell's prompt above) say nothing of the box.
+	if in := ClaudeInput("\x1b[32m~/src\x1b[0m $ claude\n" + fixture(t, "claude-2.1.358-suggestion-nocolor-46483.ansi")); !in.Colorless {
+		t.Error("a colored row above the box")
 	}
 }

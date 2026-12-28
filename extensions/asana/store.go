@@ -34,6 +34,7 @@ type inflightCall struct {
 	done         chan struct{}
 	text         string
 	executed     bool
+	retryable    bool
 	err          error
 }
 
@@ -188,72 +189,83 @@ func (s *writeStore) commit(
 		return "", false, errors.New("missing Asana write operation")
 	}
 
-	s.mu.Lock()
-	if s.entries == nil {
-		s.entries = map[string]writeReceipt{}
-	}
-	if s.inflight == nil {
-		s.inflight = map[string]*inflightCall{}
-	}
-	if active, ok := s.inflight[id]; ok {
-		hook := s.onWait
-		s.mu.Unlock()
-		if !active.matches(canonicalKey, legacyKey) {
-			return "", false, errors.New("request_id was already used for different Asana parameters")
+	for {
+		s.mu.Lock()
+		if s.entries == nil {
+			s.entries = map[string]writeReceipt{}
 		}
-		if hook != nil {
-			hook(id)
+		if s.inflight == nil {
+			s.inflight = map[string]*inflightCall{}
 		}
-		select {
-		case <-active.done:
+		if active, ok := s.inflight[id]; ok {
+			hook := s.onWait
+			s.mu.Unlock()
+			if !active.matches(canonicalKey, legacyKey) {
+				return "", false, errors.New("request_id was already used for different Asana parameters")
+			}
+			if hook != nil {
+				hook(id)
+			}
+			waitedDone := false
+			select {
+			case <-active.done:
+				waitedDone = true
+			default:
+			}
+			if !waitedDone {
+				select {
+				case <-active.done:
+					waitedDone = true
+				case <-ctx.Done():
+					return "", false, ctx.Err()
+				}
+			}
+			// If the leader exited before persisting a pending receipt because its own
+			// context was canceled, a still-live waiter retries as leader.
+			if active.err != nil && active.retryable && ctx.Err() == nil {
+				continue
+			}
 			return active.text, false, active.err
+		}
+		if old, ok := s.entries[id]; ok {
+			s.mu.Unlock()
+			if !receiptKeyMatches(old.Key, canonicalKey, legacyKey) {
+				return "", false, errors.New("request_id was already used for different Asana parameters")
+			}
+			if old.Status == "done" {
+				return old.Text, false, nil
+			}
+			return "", false, errors.New("the previous Asana change has an unknown outcome; inspect it before retrying")
+		}
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return "", false, err
+		}
+		if s.reservedCountLocked() >= maxWriteReceipts {
+			s.mu.Unlock()
+			return "", false, errors.New("Asana write receipt history is full; preserve it before more changes")
+		}
+		call := &inflightCall{
+			canonicalKey: canonicalKey,
+			legacyKey:    legacyKey,
+			done:         make(chan struct{}),
+		}
+		s.inflight[id] = call
+		s.mu.Unlock()
+
+		go s.runInflight(ctx, id, canonicalKey, call, preflight, mutate)
+
+		select {
+		case <-call.done:
+			return call.text, call.executed, call.err
 		default:
 		}
 		select {
-		case <-active.done:
-			return active.text, false, active.err
+		case <-call.done:
+			return call.text, call.executed, call.err
 		case <-ctx.Done():
 			return "", false, ctx.Err()
 		}
-	}
-	if old, ok := s.entries[id]; ok {
-		s.mu.Unlock()
-		if !receiptKeyMatches(old.Key, canonicalKey, legacyKey) {
-			return "", false, errors.New("request_id was already used for different Asana parameters")
-		}
-		if old.Status == "done" {
-			return old.Text, false, nil
-		}
-		return "", false, errors.New("the previous Asana change has an unknown outcome; inspect it before retrying")
-	}
-	if err := ctx.Err(); err != nil {
-		s.mu.Unlock()
-		return "", false, err
-	}
-	if s.reservedCountLocked() >= maxWriteReceipts {
-		s.mu.Unlock()
-		return "", false, errors.New("Asana write receipt history is full; preserve it before more changes")
-	}
-	call := &inflightCall{
-		canonicalKey: canonicalKey,
-		legacyKey:    legacyKey,
-		done:         make(chan struct{}),
-	}
-	s.inflight[id] = call
-	s.mu.Unlock()
-
-	go s.runInflight(ctx, id, canonicalKey, call, preflight, mutate)
-
-	select {
-	case <-call.done:
-		return call.text, call.executed, call.err
-	default:
-	}
-	select {
-	case <-call.done:
-		return call.text, call.executed, call.err
-	case <-ctx.Done():
-		return "", false, ctx.Err()
 	}
 }
 
@@ -265,9 +277,10 @@ func (s *writeStore) runInflight(
 	mutate func(context.Context) (string, error),
 ) {
 	finished := false
-	finish := func(resText string, executed bool, resErr error) {
+	finish := func(resText string, executed, retryable bool, resErr error) {
 		call.text = resText
 		call.executed = executed
+		call.retryable = retryable
 		call.err = resErr
 		s.mu.Lock()
 		if s.inflight[id] == call {
@@ -281,23 +294,24 @@ func (s *writeStore) runInflight(
 	defer func() {
 		if r := recover(); r != nil {
 			if !finished {
-				finish("", false, errors.New("Asana change aborted unexpectedly; inspect it before retrying"))
+				finish("", false, false, errors.New("Asana change aborted unexpectedly; inspect it before retrying"))
 			}
 			return
 		}
 		if !finished {
-			finish("", false, errors.New("Asana change aborted unexpectedly; inspect it before retrying"))
+			finish("", false, false, errors.New("Asana change aborted unexpectedly; inspect it before retrying"))
 		}
 	}()
 
 	if preflight != nil {
 		if err := preflight(ctx); err != nil {
-			finish("", false, err)
+			retryable := ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+			finish("", false, retryable, err)
 			return
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		finish("", false, err)
+		finish("", false, true, err)
 		return
 	}
 
@@ -336,7 +350,7 @@ func (s *writeStore) runInflight(
 
 	text, err := mutate(ctx)
 	if err != nil {
-		finish("", false, fmt.Errorf("Asana change outcome is unknown; inspect it before retrying: %w", err))
+		finish("", false, false, fmt.Errorf("Asana change outcome is unknown; inspect it before retrying: %w", err))
 		return
 	}
 

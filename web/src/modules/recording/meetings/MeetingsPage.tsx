@@ -11,8 +11,9 @@
 // meanwhile.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../../i18n";
-import { api } from "../../../lib/api";
+import { api, credentialOwner, subscribeCredentialOwner } from "../../../lib/api";
 import type { KBEntry, KBList } from "../../../lib/kb";
+import { shownManager, useChosenManager, useKnownDefault } from "../../../lib/manager-choice";
 import { navigate } from "../../../lib/router";
 import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
 import { PHONE, useMedia } from "../../../lib/viewport";
@@ -61,6 +62,14 @@ const WORDED_FAILURES = new Set([
 
 export function useRecording(): Recording | null {
   return useSyncExternalStore(subscribeRecording, recording, recording);
+}
+
+function useMeetingAuthScope(): { owner: string; manager: string; scope: string } {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const picked = useChosenManager();
+  const knownDefault = useKnownDefault();
+  const manager = picked ?? (knownDefault || shownManager());
+  return { owner, manager, scope: `${owner}\0${manager}` };
 }
 
 function storedSource(): PageSource {
@@ -115,7 +124,7 @@ export function MeetingsPage() {
             disabled={Boolean(live)}
           />
           {placed.shown && <OnlineMeetings data-ui-placement={ONLINE_MEETINGS} />}
-          <MeetingList />
+          <MeetingList refreshKey={refreshKey} />
         </div>
       </div>
     </div>
@@ -170,13 +179,56 @@ function QuickStart({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState<PageSource>(storedSource);
   const [mode, setMode] = useState<MeetingTranscriptionMode>(() => storedTranscribeMode(deviceSupported));
-  const [explainerSupported, setExplainerSupported] = useState(false);
-  const [explainerOn, setExplainerOn] = useState(false);
-  const [explainerContext, setExplainerContext] = useState(() => localStorage.getItem(EXPLAINER_CONTEXT_KEY) ?? "");
+  const { owner, manager, scope } = useMeetingAuthScope();
+  const [assistantState, setAssistantState] = useState<{
+    scope: string;
+    ready: boolean | null;
+    explainerSupported: boolean;
+    explainerOn: boolean;
+    explainerContext: string;
+  }>(() => ({
+    scope,
+    ready: null,
+    explainerSupported: false,
+    explainerOn: false,
+    explainerContext: localStorage.getItem(EXPLAINER_CONTEXT_KEY) ?? "",
+  }));
+  const sameScope = assistantState.scope === scope;
+  const ready = sameScope ? assistantState.ready : null;
+  const explainerSupported = sameScope ? assistantState.explainerSupported : false;
+  const explainerOn = sameScope ? assistantState.explainerOn : false;
+  const explainerContext = sameScope
+    ? assistantState.explainerContext
+    : (localStorage.getItem(EXPLAINER_CONTEXT_KEY) ?? "");
+  const setExplainerOn = (next: boolean) => {
+    setAssistantState((prev) =>
+      prev.scope === scope
+        ? { ...prev, explainerOn: next }
+        : {
+            scope,
+            ready: null,
+            explainerSupported: false,
+            explainerOn: next,
+            explainerContext: localStorage.getItem(EXPLAINER_CONTEXT_KEY) ?? "",
+          },
+    );
+  };
+  const setExplainerContext = (next: string) => {
+    setAssistantState((prev) =>
+      prev.scope === scope
+        ? { ...prev, explainerContext: next }
+        : {
+            scope,
+            ready: null,
+            explainerSupported: false,
+            explainerOn: false,
+            explainerContext: next,
+          },
+    );
+  };
   const explainerTouchedRef = useRef(false);
   const contextTouchedRef = useRef(localStorage.getItem(EXPLAINER_CONTEXT_KEY) !== null);
   const [asking, setAsking] = useState(false);
-  const [ready, setReady] = useState<boolean | null>(null);
   const menu = useMenu();
   const transcribeMenu = useMenu();
   // while the owner has Online meetings on, a hub that joins meetings at any provider lists them there; otherwise the
@@ -207,30 +259,75 @@ function QuickStart({
   }, [prefillTitle]);
   useEffect(() => {
     let live = true;
+    const ac = new AbortController();
+    const requestOwner = owner;
+    const requestManager = manager;
+    const targetScope = scope;
+    const savedContext = localStorage.getItem(EXPLAINER_CONTEXT_KEY);
+    explainerTouchedRef.current = false;
+    contextTouchedRef.current = savedContext !== null;
+    setAssistantState((prev) =>
+      prev.scope === targetScope
+        ? prev
+        : {
+            scope: targetScope,
+            ready: null,
+            explainerSupported: false,
+            explainerOn: false,
+            explainerContext: savedContext ?? "",
+          },
+    );
     api<{
       meeting_transcription_ready?: boolean;
       meeting_live_explainer?: boolean;
       meeting_live_explainer_context?: string;
-    }>("/assistant").then(
+    }>("/assistant", { signal: ac.signal, dedupe: false }).then(
       (r) => {
-        if (!live || !r) return;
-        setReady(r.meeting_transcription_ready ?? null);
-        if (typeof r.meeting_live_explainer === "boolean") {
-          setExplainerSupported(true);
-          if (!explainerTouchedRef.current) {
-            setExplainerOn(r.meeting_live_explainer);
-          }
+        if (
+          !live ||
+          ac.signal.aborted ||
+          !r ||
+          credentialOwner() !== requestOwner ||
+          shownManager() !== requestManager
+        ) {
+          return;
         }
-        if (!contextTouchedRef.current && typeof r.meeting_live_explainer_context === "string" && r.meeting_live_explainer_context) {
-          setExplainerContext(r.meeting_live_explainer_context);
-        }
+        setAssistantState((prev) => {
+          const base =
+            prev.scope === targetScope
+              ? prev
+              : {
+                  scope: targetScope,
+                  ready: null,
+                  explainerSupported: false,
+                  explainerOn: false,
+                  explainerContext: savedContext ?? "",
+                };
+          const hasExplainer = typeof r.meeting_live_explainer === "boolean";
+          const nextExplainerOn =
+            hasExplainer && !explainerTouchedRef.current ? r.meeting_live_explainer! : base.explainerOn;
+          const nextContext =
+            !contextTouchedRef.current &&
+            typeof r.meeting_live_explainer_context === "string" &&
+            r.meeting_live_explainer_context
+              ? r.meeting_live_explainer_context
+              : base.explainerContext;
+          return {
+            scope: targetScope,
+            ready: r.meeting_transcription_ready ?? null,
+            explainerSupported: hasExplainer ? true : base.explainerSupported,
+            explainerOn: nextExplainerOn,
+            explainerContext: nextContext,
+          };
+        });
       },
       () => {},
     );
     return () => {
       live = false;
+      ac.abort();
     };
-  }, []);
+  }, [scope, owner, manager]);
   const effectiveMode: MeetingTranscriptionMode = deviceSupported ? mode : "hub";
   const support = sourceSupport();
   const deviceSource: MeetingSource = source === "lark" ? "mic" : source;
@@ -473,34 +570,59 @@ function QuickStart({
 function LiveMeeting({ rec, initialExplainer }: { rec: Recording; initialExplainer?: MeetingExplainerStart }) {
   const [ending, setEnding] = useState(false);
   const [followUp, setFollowUp] = useState<JustMeRef | null>(null);
-  const [defaultAskPrefs, setDefaultAskPrefs] = useState<{
-    explainerSupported?: boolean;
-    enabled?: boolean;
-    mode?: "direct" | "main_chat";
-  }>({});
+  const { owner, manager, scope } = useMeetingAuthScope();
+  const [askPrefsState, setAskPrefsState] = useState<{
+    scope: string;
+    prefs: {
+      explainerSupported?: boolean;
+      enabled?: boolean;
+      mode?: "direct" | "main_chat";
+    };
+  }>(() => ({ scope, prefs: {} }));
+  const defaultAskPrefs = askPrefsState.scope === scope ? askPrefsState.prefs : {};
   const photosOn = usePhotosOn();
   const justMeOn = useJustMeOn();
   const active = rec.phase === "recording" || rec.phase === "paused";
 
   useEffect(() => {
     let alive = true;
-    api<{ meeting_live_explainer?: boolean; meeting_private_ask_enabled?: boolean; meeting_private_ask_mode?: string }>("/assistant").then(
+    const ac = new AbortController();
+    const requestOwner = owner;
+    const requestManager = manager;
+    const targetScope = scope;
+    setAskPrefsState((prev) => (prev.scope === targetScope ? prev : { scope: targetScope, prefs: {} }));
+    api<{ meeting_live_explainer?: boolean; meeting_private_ask_enabled?: boolean; meeting_private_ask_mode?: string }>(
+      "/assistant",
+      { signal: ac.signal, dedupe: false },
+    ).then(
       (r) => {
-        if (!alive || !r) return;
-        setDefaultAskPrefs({
-          ...(typeof r.meeting_live_explainer === "boolean" ? { explainerSupported: true } : {}),
-          ...(typeof r.meeting_private_ask_enabled === "boolean" ? { enabled: r.meeting_private_ask_enabled } : {}),
-          ...(r.meeting_private_ask_mode === "direct" || r.meeting_private_ask_mode === "main_chat"
-            ? { mode: r.meeting_private_ask_mode }
-            : {}),
+        if (
+          !alive ||
+          ac.signal.aborted ||
+          !r ||
+          credentialOwner() !== requestOwner ||
+          shownManager() !== requestManager
+        ) {
+          return;
+        }
+        setAskPrefsState({
+          scope: targetScope,
+          prefs: {
+            ...(typeof r.meeting_live_explainer === "boolean" ? { explainerSupported: true } : {}),
+            ...(typeof r.meeting_private_ask_enabled === "boolean" ? { enabled: r.meeting_private_ask_enabled } : {}),
+            ...(r.meeting_private_ask_mode === "direct" || r.meeting_private_ask_mode === "main_chat"
+              ? { mode: r.meeting_private_ask_mode }
+              : {}),
+          },
         });
       },
       () => {},
     );
     return () => {
       alive = false;
+      ac.abort();
     };
-  }, []);
+  }, [scope, owner, manager]);
 
   const companion = useMeetingCompanionLive(rec.id, active, {
     explainerSupported: defaultAskPrefs.explainerSupported ?? Boolean(initialExplainer),
@@ -649,19 +771,55 @@ function EndedMeeting({ rec }: { rec: Recording }) {
   );
 }
 
-function MeetingList() {
-  const [items, setItems] = useState<KBEntry[] | null>(null);
+function MeetingList({ refreshKey }: { refreshKey?: string | number }) {
+  const { owner, manager, scope } = useMeetingAuthScope();
+  const [data, setData] = useState<{ scope: string; items: KBEntry[] | null }>(() => ({ scope, items: null }));
+  const items = data.scope === scope ? data.items : null;
   const now = useNow(60_000, true);
   useEffect(() => {
     let live = true;
-    api<KBList>("/kb/recordings").then(
-      (r) => live && setItems((r.items ?? []).filter((x) => x.recording_kind === "meeting")),
-      () => live && setItems([]),
+    let seq = 0;
+    const ac = new AbortController();
+    const requestSeq = ++seq;
+    const requestOwner = owner;
+    const requestManager = manager;
+    const targetScope = scope;
+    setData((prev) => (prev.scope === targetScope ? prev : { scope: targetScope, items: null }));
+    api<KBList>("/kb/recordings", { signal: ac.signal, dedupe: false }).then(
+      (r) => {
+        if (
+          !live ||
+          ac.signal.aborted ||
+          requestSeq !== seq ||
+          credentialOwner() !== requestOwner ||
+          shownManager() !== requestManager
+        ) {
+          return;
+        }
+        setData({ scope: targetScope, items: (r.items ?? []).filter((x) => x.recording_kind === "meeting") });
+      },
+      () => {
+        if (
+          !live ||
+          ac.signal.aborted ||
+          requestSeq !== seq ||
+          credentialOwner() !== requestOwner ||
+          shownManager() !== requestManager
+        ) {
+          return;
+        }
+        setData((prev) => ({
+          scope: targetScope,
+          items: prev.scope === targetScope && prev.items !== null ? prev.items : [],
+        }));
+      },
     );
     return () => {
       live = false;
+      seq += 1;
+      ac.abort();
     };
-  }, []);
+  }, [scope, owner, manager, refreshKey]);
   if (!items) return null;
   return (
     <section className="flex flex-col gap-1.5">

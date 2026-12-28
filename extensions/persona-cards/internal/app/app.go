@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // the hub names the owner's time zone; its host may have no zoneinfo database
 
 	"github.com/nwverse/persona-extensions/extensions/persona-cards/internal/i18n"
 	"github.com/nwverse/persona-extensions/extensions/persona-cards/internal/store"

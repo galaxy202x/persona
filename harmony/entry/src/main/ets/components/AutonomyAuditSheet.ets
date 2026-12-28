@@ -60,18 +60,47 @@ export struct AutonomyAuditSheet {
 
   private mounted: boolean = false;
   private loadSeq: number = 0;
+  private rollbackSeq: number = 0;
+  private boundContextKey: string = '';
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.boundContextKey = this.contextKey();
     void this.loadAudit();
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.loadSeq++;
+    this.rollbackSeq++;
+    this.loading = false;
+    this.rollingBackId = '';
+  }
+
+  private contextKey(): string {
+    return JSON.stringify([this.model.scope(), this.activeManager()]);
+  }
+
+  private resetContextState(): void {
+    this.loadSeq++;
+    this.rollbackSeq++;
+    this.entries = [];
+    this.loading = false;
+    this.loadError = '';
+    this.rollbackError = '';
+    this.rollingBackId = '';
   }
 
   @Monitor('model', 'model.connected', 'model.profile', 'managerOverride')
   onScopeChanged(): void {
+    const nextKey = this.contextKey();
+    if (nextKey !== this.boundContextKey) {
+      this.boundContextKey = nextKey;
+      this.resetContextState();
+    }
+    if (!this.mounted) {
+      return;
+    }
     void this.loadAudit();
   }
 
@@ -88,23 +117,32 @@ export struct AutonomyAuditSheet {
   }
 
   private async loadAudit(): Promise<void> {
+    const seq = ++this.loadSeq;
     if (!this.mounted || !this.model.connected || this.model.demo) {
       this.loading = false;
       this.entries = [];
+      this.loadError = '';
+      this.rollbackError = '';
+      this.rollingBackId = '';
+      this.rollbackSeq++;
       return;
     }
     const owner = this.model;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
-    const headers = autonomyAuditHeaders(this.activeManager());
+    const manager = this.activeManager();
+    const headers = autonomyAuditHeaders(manager);
     const filter: AutonomousAuditFilter = {
       limit: 50,
       actionKind: this.filterKind,
       reversible: this.filterReversible
     };
-    const seq = ++this.loadSeq;
     const valid = (): boolean =>
-      this.mounted && seq === this.loadSeq && owner === this.model && owner.owns(generation, scope);
+      this.mounted &&
+      seq === this.loadSeq &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.activeManager() === manager;
 
     this.loading = true;
     this.loadError = '';
@@ -112,9 +150,9 @@ export struct AutonomyAuditSheet {
       const res = await owner.repo().call(
         autonomyAuditListPath(filter),
         'GET',
-        undefined,
+        {},
         '',
-        undefined,
+        valid,
         false,
         undefined,
         false,
@@ -130,19 +168,21 @@ export struct AutonomyAuditSheet {
       const kind = classifyAutonomyAuditError(info.status, info.code, info.rawBody);
       this.loadError = tr(autonomyAuditErrorKey(kind) || 'autonomy_error_failed');
     } finally {
-      if (valid()) {
+      if (seq === this.loadSeq) {
         this.loading = false;
       }
     }
   }
 
   private confirmRollback(entry: AutonomousAuditEntry): void {
-    if (this.rollingBackId || entry.rollbackState !== 'available' || !this.model.connected || this.model.demo) {
+    if (!this.mounted || this.rollingBackId || entry.rollbackState !== 'available' || !this.model.connected || this.model.demo) {
       return;
     }
     const owner = this.model;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const manager = this.activeManager();
+    const rbSeq = this.rollbackSeq;
     const targetId = entry.id;
     const msg = (entry.summary ? entry.summary + '\n\n' : '') + tr('autonomy_rollback_confirm_body');
     this.getUIContext().showAlertDialog({
@@ -158,19 +198,36 @@ export struct AutonomyAuditSheet {
         value: tr('autonomy_rollback_btn'),
         fontColor: Colors.action,
         action: () => {
-          if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
-          void this.performRollback(targetId);
+          if (
+            !this.mounted ||
+            rbSeq !== this.rollbackSeq ||
+            owner !== this.model ||
+            !owner.owns(generation, scope) ||
+            this.activeManager() !== manager
+          ) {
+            return;
+          }
+          void this.performRollback(targetId, manager);
         }
       }
     });
   }
 
-  private async performRollback(entryId: string): Promise<void> {
-    if (!entryId || this.rollingBackId || !this.model.connected || this.model.demo) return;
+  private async performRollback(entryId: string, expectedManager?: string): Promise<void> {
+    if (!this.mounted || !entryId || this.rollingBackId || !this.model.connected || this.model.demo) return;
     const owner = this.model;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
-    const headers = autonomyAuditHeaders(this.activeManager());
+    const manager = this.activeManager();
+    if (expectedManager !== undefined && manager !== expectedManager) return;
+    const headers = autonomyAuditHeaders(manager);
+    const rbSeq = ++this.rollbackSeq;
+    const valid = (): boolean =>
+      this.mounted &&
+      rbSeq === this.rollbackSeq &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      this.activeManager() === manager;
     this.rollingBackId = entryId;
     this.rollbackError = '';
     try {
@@ -179,14 +236,14 @@ export struct AutonomyAuditSheet {
         'POST',
         {},
         '',
-        undefined,
+        valid,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!valid()) return;
       const parsed = parseAutonomyRollbackResponse(res);
       this.entries = replaceRolledBackEntry(
         this.entries,
@@ -198,7 +255,7 @@ export struct AutonomyAuditSheet {
       toastCenter.success(parsed.summary || tr('autonomy_rollback_success'));
       owner.refreshAssistantSettings().catch(() => undefined);
     } catch (err) {
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!valid()) return;
       const info = auditHttpError(err as Object);
       const kind = classifyAutonomyAuditError(info.status, info.code, info.rawBody);
       const errKey = autonomyAuditErrorKey(kind);
@@ -222,7 +279,7 @@ export struct AutonomyAuditSheet {
         }
       }
     } finally {
-      if (this.mounted) {
+      if (rbSeq === this.rollbackSeq) {
         this.rollingBackId = '';
       }
     }

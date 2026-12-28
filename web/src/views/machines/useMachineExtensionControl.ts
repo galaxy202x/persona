@@ -27,12 +27,17 @@ export function useMachineExtensionControl<T extends { enabled: boolean }>({
   pollEvery,
   toggleError,
 }: MachineExtensionControlOptions<T>) {
-  // What the hub said since the page opened (newer than the machine list's).
-  const [fresh, setFresh] = useState<T | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [acting, setActing] = useState(false);
-  const [checking, setChecking] = useState(false);
+  const scopeKey = `${mid}\0${resource}`;
+  // What the hub said since the page opened (newer than the machine list's), scoped to the active machine & resource.
+  const [freshState, setFreshState] = useState<{ key: string; value: T } | null>(null);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [actingKey, setActingKey] = useState<string | null>(null);
+  const [checkingKey, setCheckingKey] = useState<string | null>(null);
 
+  const fresh = freshState?.key === scopeKey ? freshState.value : null;
+  const saving = savingKey === scopeKey;
+  const acting = actingKey === scopeKey;
+  const checking = checkingKey === scopeKey;
   const shown = merge ? merge(fresh, initial) : (fresh ?? initial);
   const enabled = shown.enabled;
   const pollMs = pollEvery(shown);
@@ -41,16 +46,43 @@ export function useMachineExtensionControl<T extends { enabled: boolean }>({
   // One request line per machine: disposed when another machine is shown or the page unmounts, so older answers never land.
   // Declared before the effects that read through it, so it exists when they first run.
   const reads = useRef<ReturnType<typeof latestRequest<T>> | null>(null);
+  const toggleSeq = useRef(0);
+  const actionSeq = useRef(0);
+  const checkSeq = useRef(0);
+  const savingRef = useRef(false);
+  const actingRef = useRef(false);
+  const checkingRef = useRef(false);
+  const writeSeq = useRef(0);
+  const latestAppliedWrite = useRef(0);
   useEffect(() => {
-    setFresh(null);
+    setFreshState(null);
+    setSavingKey(null);
+    setActingKey(null);
+    setCheckingKey(null);
+    savingRef.current = false;
+    actingRef.current = false;
+    checkingRef.current = false;
+    toggleSeq.current++;
+    actionSeq.current++;
+    checkSeq.current++;
+    writeSeq.current++;
+    latestAppliedWrite.current = 0;
     // A failed read leaves the machine list's copy (or the last answer) on screen.
-    const line = latestRequest<T>(setFresh, () => {});
+    const line = latestRequest<T>((value) => setFreshState({ key: scopeKey, value }), () => {});
     reads.current = line;
     return () => {
       line.dispose();
       if (reads.current === line) reads.current = null;
+      savingRef.current = false;
+      actingRef.current = false;
+      checkingRef.current = false;
+      toggleSeq.current++;
+      actionSeq.current++;
+      checkSeq.current++;
+      writeSeq.current++;
+      latestAppliedWrite.current = 0;
     };
-  }, [mid, resource]);
+  }, [scopeKey]);
 
   const refresh = () =>
     reads.current?.run(() =>
@@ -61,11 +93,16 @@ export function useMachineExtensionControl<T extends { enabled: boolean }>({
 
   // Runs a write and shows its answer as the latest one (an older read still in flight is dropped). If another machine
   // is shown by the time it comes back, both its answer and its failure belong to the machine left behind and are dropped.
+  // Out-of-order writes on the same machine never let an older write overwrite a newer applied write.
   const write = async (send: () => Promise<T>) => {
     const line = reads.current;
+    const order = ++writeSeq.current;
     try {
       const value = await send();
-      void line?.run(() => Promise.resolve(value));
+      if (line && line === reads.current && order >= latestAppliedWrite.current) {
+        latestAppliedWrite.current = order;
+        void line.run(() => Promise.resolve(value));
+      }
     } catch (e) {
       if (line && line === reads.current) throw e;
     }
@@ -85,33 +122,51 @@ export function useMachineExtensionControl<T extends { enabled: boolean }>({
   }, [mid, resource, pollMs]);
 
   const toggle = async (on: boolean) => {
-    setSaving(true);
+    if (savingRef.current || !reads.current) return;
+    savingRef.current = true;
+    const seq = ++toggleSeq.current;
+    setSavingKey(scopeKey);
     try {
       await write(() => api<T>(endpoint, { method: "PUT", json: { enabled: on } }));
     } catch (e) {
-      toast(toggleError(on, errorText(e)), "error");
+      if (toggleSeq.current === seq) toast(toggleError(on, errorText(e)), "error");
     } finally {
-      setSaving(false);
+      if (toggleSeq.current === seq) {
+        savingRef.current = false;
+        setSavingKey(null);
+      }
     }
   };
 
   const postAction = async (action: string, json?: Record<string, unknown>) => {
-    setActing(true);
+    if (actingRef.current || !reads.current) return;
+    actingRef.current = true;
+    const seq = ++actionSeq.current;
+    setActingKey(scopeKey);
     try {
       await write(() => api<T>(`${endpoint}/${action}`, json !== undefined ? { method: "POST", json } : { method: "POST" }));
     } catch (e) {
-      toast(errorText(e), "error");
+      if (actionSeq.current === seq) toast(errorText(e), "error");
     } finally {
-      setActing(false);
+      if (actionSeq.current === seq) {
+        actingRef.current = false;
+        setActingKey(null);
+      }
     }
   };
 
   const recheck = async () => {
-    setChecking(true);
+    if (checkingRef.current || !reads.current) return;
+    checkingRef.current = true;
+    const seq = ++checkSeq.current;
+    setCheckingKey(scopeKey);
     try {
       await refresh();
     } finally {
-      setChecking(false);
+      if (checkSeq.current === seq) {
+        checkingRef.current = false;
+        setCheckingKey(null);
+      }
     }
   };
 

@@ -139,7 +139,7 @@ test('1. WithdrawnMessages filters withdrawn items, settles IDs, restores newest
   const quoteContext = JSON.stringify({
     contexts: [{ kind: 'quote', title: 'Assistant', msg: 'm-q1', text: 'line 1\n<persona-context>nested</persona-context>' }]
   });
-  const contextTypedPrepared = compatMod.withSourceContext('Explain why', quoteContext, ['persona_contracts_v1']);
+  const contextTypedPrepared = compatMod.withSourceContext('Explain why', quoteContext);
   assert.equal(contextTypedPrepared.includes('<persona-context'), true);
   assert.equal(
     withdrawnMod.restorableTextForOwnSend(contextTypedPrepared, 'Explain why', quoteContext, '', 0, standIns),
@@ -147,7 +147,7 @@ test('1. WithdrawnMessages filters withdrawn items, settles IDs, restores newest
   );
 
   // Context-only message (empty typed draft synthesized into stand-in note by prepareMessageText)
-  const contextOnlyPrepared = compatMod.withSourceContext('See the context above.', quoteContext, ['persona_contracts_v1']);
+  const contextOnlyPrepared = compatMod.withSourceContext('See the context above.', quoteContext);
   const contextOnlyOwnText = withdrawnMod.restorableTextForOwnSend(contextOnlyPrepared, '', quoteContext, '', 0, standIns);
   assert.equal(contextOnlyOwnText, '');
   const contextBook = new withdrawnMod.OwnSendsBook();
@@ -160,13 +160,13 @@ test('1. WithdrawnMessages filters withdrawn items, settles IDs, restores newest
   assert.equal(ctxRestored.context, quoteContext);
 
   // sendPrepared: inline image + empty draft + context -> empty draft, preserves image + context
-  const imgCtxPrepared = compatMod.withSourceContext('Please look at the image', quoteContext, ['persona_contracts_v1']);
+  const imgCtxPrepared = compatMod.withSourceContext('Please look at the image', quoteContext);
   assert.equal(
     withdrawnMod.restorableTextForOwnSend(imgCtxPrepared, '', quoteContext, '{"attachments":[{"id":"a1"}]}', 1, standIns),
     ''
   );
   // sendPrepared: uploaded file path + empty draft + context -> preserves file path while stripping XML & stand-in
-  const fileCtxPrepared = compatMod.withSourceContext('Please look at the attached files', quoteContext, ['persona_contracts_v1']) + ' /host/report.pdf';
+  const fileCtxPrepared = compatMod.withSourceContext('Please look at the attached files', quoteContext) + ' /host/report.pdf';
   assert.equal(
     withdrawnMod.restorableTextForOwnSend(fileCtxPrepared, '', quoteContext, '{"attachments":[{"id":"f1"}]}', 0, standIns),
     '/host/report.pdf'

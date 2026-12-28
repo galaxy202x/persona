@@ -41,6 +41,8 @@ data class TodoListSnapshot(
     val board: TodoBoardProjection? = null,
     /** Per-manager v2 board projections on multi-manager hubs; null on single-manager or older hubs. */
     val boardsByManager: Map<String, TodoBoardProjection>? = null,
+    /** Immutable per-to-do transport cache versions stamped when this snapshot was produced. */
+    val cacheVersionsByTodoId: Map<String, Long> = emptyMap(),
 )
 
 /** An opaque continuation belongs to the manager whose list supplied it. */
@@ -54,6 +56,16 @@ class LauncherRetryUnsupportedException : UnsupportedOperationException("Launche
 
 /** The connected hub does not expose the parked-watch control routes (`watch/check`, `watch/stop`). */
 class TaskWatchUnsupportedException : UnsupportedOperationException("Task watch controls unavailable")
+
+/** Thrown before dispatching a notes write when cached detail is missing or superseded. */
+class TodoDetailStaleException(val todoId: String) : IllegalStateException("To-do detail stale for $todoId")
+
+/** Result of a cache-checked to-do write; [accepted] is false when a newer cached row superseded the receipt. */
+data class TodoWriteOutcome(
+    val todo: Todo,
+    val accepted: Boolean = true,
+    val committedCacheVersion: Long = 0L,
+)
 
 /** Tasks dispatched from an assistant conversation (docs/assistant/unified-entry.md; docs/protocol/protocol.md "Tasks and the chat feed"). */
 interface TasksApi {
@@ -77,6 +89,15 @@ interface TasksApi {
 
     /** True when [todo] is a narrow list summary whose detail has not been read at this revision. */
     fun todoNeedsDetail(todo: Todo): Boolean = false
+    /** Monotonic per-to-do cache version tracked by the transport (`0` when untracked). */
+    fun todoCacheVersion(id: String): Long = 0L
+    /** Records an out-of-band ask/plan resolution in the transport cache when supported. */
+    suspend fun noteTodoActionResolved(
+        todoId: String,
+        clearAskAt: String? = null,
+        planId: String? = null,
+        resolvedPlanState: String? = null,
+    ) = Unit
     suspend fun todoHandoffs(id: String): List<TodoContextHandoff> = emptyList()
     suspend fun requestTodoHandoff(id: String, request: TodoHandoffRequest): TodoContextHandoff =
         throw UnsupportedOperationException("To-do handoffs unavailable")
@@ -107,14 +128,41 @@ interface TasksApi {
     suspend fun todoReport(todoId: String, reportId: String, manager: String? = null): TodoReportContent =
         throw UnsupportedOperationException("Task reports unavailable")
     suspend fun patchTodo(id: String, title: String? = null, notes: String? = null, done: Boolean? = null): Todo = error("patchTodo not implemented")
+    /**
+     * Patches [id] while atomically verifying [requireHydratedBaseline] under the API cache lock when non-null
+     * (throwing [TodoDetailStaleException] before dispatch if stale) and reporting whether the returned receipt
+     * was accepted as current ([TodoWriteOutcome.accepted]).
+     */
+    suspend fun patchTodoChecked(
+        id: String,
+        title: String? = null,
+        notes: String? = null,
+        done: Boolean? = null,
+        requireHydratedBaseline: Todo? = null,
+    ): TodoWriteOutcome {
+        if (requireHydratedBaseline != null && todoNeedsDetail(requireHydratedBaseline)) {
+            throw TodoDetailStaleException(id)
+        }
+        val row = patchTodo(id, title = title, notes = notes, done = done)
+        val accepted = notes == null || !todoNeedsDetail(row)
+        return TodoWriteOutcome(todo = row, accepted = accepted)
+    }
     /** Files a Just finished to-do under Done, or removes only that seen mark for Undo (`PUT` / `DELETE .../{id}/seen`). */
     suspend fun setTodoSeen(id: String, seen: Boolean): Todo = error("setTodoSeen not implemented")
+    /** Cache-checked variant of [setTodoSeen] reporting whether the receipt remained current. */
+    suspend fun setTodoSeenChecked(id: String, seen: Boolean): TodoWriteOutcome = TodoWriteOutcome(setTodoSeen(id, seen))
     /** Moves a to-do's due date (`PATCH /api/v1/todos/{id}` with `due_at` or `due_date`, the other cleared; #2045). */
     suspend fun setTodoDue(id: String, due: persona.core.contracts.TodoDue): Todo = error("setTodoDue not implemented")
+    /** Cache-checked variant of [setTodoDue] reporting whether the receipt remained current. */
+    suspend fun setTodoDueChecked(id: String, due: persona.core.contracts.TodoDue): TodoWriteOutcome = TodoWriteOutcome(setTodoDue(id, due))
     /** Clears a to-do's due date (`PATCH /api/v1/todos/{id}` with `{"due_at": null}`), leaving reminder and priority intact. */
     suspend fun clearTodoDue(id: String): Todo = error("clearTodoDue not implemented")
+    /** Cache-checked variant of [clearTodoDue] reporting whether the receipt remained current. */
+    suspend fun clearTodoDueChecked(id: String): TodoWriteOutcome = TodoWriteOutcome(clearTodoDue(id))
     /** Updates a to-do's priority (`PATCH /api/v1/todos/{id}` with `{"priority": "high" | "" | "low"}`). */
     suspend fun setTodoPriority(id: String, priority: String): Todo = error("setTodoPriority not implemented")
+    /** Cache-checked variant of [setTodoPriority] reporting whether the receipt remained current. */
+    suspend fun setTodoPriorityChecked(id: String, priority: String): TodoWriteOutcome = TodoWriteOutcome(setTodoPriority(id, priority))
     /** The detail page's due date, reminder and priority, all three in one PATCH (#4636). */
     suspend fun setTodoPlan(id: String, plan: persona.core.contracts.TodoPlan): Todo = error("setTodoPlan not implemented")
     /** Replaces a to-do's prerequisite ids (`PATCH /api/v1/todos/{id}` with `{"after": [...]}`; #26743 / #26774). */

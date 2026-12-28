@@ -197,7 +197,7 @@ func (s *Service) retryReconnectStarts(ctx context.Context, machine string) {
 }
 
 func (s *Service) dispatchReconnectStart(ctx context.Context, p *TaskPlan, i int, t PlanTask) bool {
-	st, claimed := s.claimTaskStart(t.TodoID)
+	st, claimed := s.tasks.starts.Claim(t.TodoID)
 	if !claimed {
 		return false
 	}
@@ -205,16 +205,17 @@ func (s *Service) dispatchReconnectStart(ctx context.Context, p *TaskPlan, i int
 	q := *t.Queue
 	q.Claimed = true
 	if todo, ok := s.todoNow(t.TodoID); !ok || !todoWaitsForStart(todo, t.Queue.QueuedAt) || !s.replaceTaskQueue(ctx, t, &q, queueDispatch) {
-		s.endTaskStart(t.TodoID, st, proto.Session{})
+		s.tasks.starts.Finish(st, proto.Session{}, false)
 		return false
 	}
 	s.todosChanged(ctx)
 	t.Queue, t.reconnectReplay, t.Machine = &q, true, q.ReconnectMachine
+	t.startClaim = st
 	s.taskStarting.Add(1)
 	go func() {
 		defer s.taskStarting.Add(-1)
 		s.runPlanTaskStart(p.ID, p.Conversation, i, t, q.Retry, func(final PlanTask) {
-			defer s.endTaskStart(t.TodoID, st, proto.Session{})
+			defer s.tasks.starts.Finish(st, proto.Session{}, false)
 			t.startAttempt, t.run = final.startAttempt, final.run
 			s.releaseReconnectClaim(s.runCtx(), t)
 		})

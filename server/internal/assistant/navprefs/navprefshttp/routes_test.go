@@ -69,8 +69,8 @@ func navigationCall(t *testing.T, s http.Handler, method, body, role string) (in
 // answer changes nothing and tells no one.
 func TestNavigationStartPage(t *testing.T) {
 	s, hub := navigationService(t, &platformtest.MemStore{})
-	if code, got := navigationCall(t, s, "GET", "", roleFull); code != http.StatusOK || got["start"] != nil {
-		t.Fatalf("never chosen: %d %v, want 200 without start", code, got)
+	if code, got := navigationCall(t, s, "GET", "", roleFull); code != http.StatusOK || len(got) != 0 {
+		t.Fatalf("never chosen: %d %v, want 200 {}", code, got)
 	}
 	for _, start := range []string{"p:example-today/today", "inbox", "workspace-board", ""} {
 		code, got := navigationCall(t, s, "PUT", `{"start":"`+start+`"}`, roleFull)
@@ -84,7 +84,7 @@ func TestNavigationStartPage(t *testing.T) {
 			t.Fatalf("GET after PUT %q: %d %v", start, code, got)
 		}
 	}
-	if _, got := navigationCall(t, s, "GET", "", roleFull); got["start"] != "" || len(got) != 2 {
+	if _, got := navigationCall(t, s, "GET", "", roleFull); got["start"] != "" || len(got) != 1 {
 		t.Fatalf("the default chosen reads %v, want an empty start that is there", got)
 	}
 

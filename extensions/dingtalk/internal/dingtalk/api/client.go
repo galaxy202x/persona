@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -422,7 +423,11 @@ func (c *Client) Download(ctx context.Context, downloadCode string, most int64) 
 	if resp.ContentLength > most {
 		return nil, ErrTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
+	limit := most
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return nil, err
 	}

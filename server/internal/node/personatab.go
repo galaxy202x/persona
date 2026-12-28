@@ -145,7 +145,8 @@ func (n *Node) updatePersonaTabOnSessionMove(ctx context.Context, hh *herdrHost,
 	}
 	owned := false
 	n.mu.Lock()
-	for _, p := range n.layouts[host.Herdr].panes {
+	l, _ := n.hostBook.LayoutOf(host.Herdr)
+	for p := range l.Panes() {
 		if p.PaneID == pane && p.Tokens[personaTabToken] != "" {
 			owned = true
 			break
@@ -238,8 +239,8 @@ func (n *Node) namePersonaTab(ctx context.Context, pane, id string) {
 	}
 	n.mu.Lock()
 	mark, found := "", false
-	for _, l := range n.layouts {
-		for _, p := range l.panes {
+	for _, l := range n.hostBook.Layouts() {
+		for p := range l.Panes() {
 			if p.PaneID == pane {
 				mark, found = p.Tokens[personaTabToken], true
 			}
@@ -323,10 +324,11 @@ func (n *Node) closeWorktreeShells(ctx context.Context, launch host.Launcher, ws
 	var shells []host.Agent
 	n.mu.Lock()
 	inUse := map[string]bool{}
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		inUse[a.PaneID] = true
 	}
-	for _, p := range n.layouts[h.Kind()].panes {
+	l, _ := n.hostBook.LayoutOf(h.Kind())
+	for p := range l.Panes() {
 		if p.WorkspaceID == ws && p.PaneID != "" && p.PaneID != keep && n.worktreeShellLocked(p, marks, inUse) {
 			shells = append(shells, p)
 		}

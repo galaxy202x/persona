@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, enc, errorText, isAbort } from "../../lib/api";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, ApiError, credentialOwner, enc, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { fileOpenRoutePath, onDownloadLinkClick } from "../../lib/url-sign";
 import { bytes, clock, safeWebURL } from "../../lib/format";
 import { tightCJK } from "../../lib/format-duration";
@@ -33,6 +33,7 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
   const uidIndex = uid !== undefined ? uids.indexOf(uid) : -1;
   const mailbox = m.mailbox || "INBOX";
   const manager = useItemManager();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const msgKey = uid !== undefined ? `${m.account_id}\u0000${mailbox}\u0000${uid}\u0000${manager ?? ""}` : "";
   const [loaded, setLoaded] = useState<{ key: string; msg: MailMessage } | null>(null);
   const [fetchError, setFetchError] = useState<{ key: string; text: string } | null>(null);
@@ -44,7 +45,7 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
   const markedSeenRef = useRef(new Set<string>());
   const [preferPlainByKey, setPreferPlainByKey] = useState<Record<string, boolean>>({});
   // "Reply" open: its template & draft key captured on open so incoming thread updates never discard or reassign it (#4563).
-  const [replying, setReplying] = useState<{ item: string; draftKey: string; initial: ComposeDraft } | null>(null);
+  const [replying, setReplying] = useState<{ owner: string; item: string; draftKey: string; initial: ComposeDraft } | null>(null);
   const accounts = useMailAccounts();
   const prefs = useTranslatePrefs();
   const [translation, setTranslation] = useState<{ key: string; value: MailTranslation } | null>(null);
@@ -113,10 +114,14 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
     };
   }, [msg, wants, prefs.target, m.account_id, uid, mailbox, manager, translationKey]);
 
+  useEffect(() => {
+    setReplying((current) => (current?.owner === owner ? current : null));
+  }, [owner]);
+
   const replyItem = itemKey({ id: item.id, manager: item.manager || defaultManager() });
-  const dialog = replying?.item === replyItem && (
+  const dialog = replying?.owner === owner && replying.item === replyItem && (
     <ComposeDialog
-      key={replying.draftKey}
+      key={`${owner}:${replying.draftKey}`}
       draftKey={replying.draftKey}
       initial={replying.initial}
       accounts={accounts}
@@ -231,10 +236,12 @@ export function FullMailBody({ item, onLatest }: { item: InboxItem; onLatest?: (
   };
 
   const openReply = (mode: "reply" | "reply-all", initial: ComposeDraft) => {
+    const activeOwner = credentialOwner();
+    if (activeOwner !== owner) return;
     const draftKey = selectedUid !== null
       ? `${mode}:${replyItem}:${m.account_id}:${mailbox}:${uid}`
       : `${mode}:${replyItem}`;
-    setReplying({ item: replyItem, draftKey, initial });
+    setReplying({ owner: activeOwner, item: replyItem, draftKey, initial });
   };
 
   const copySubject = async () => {

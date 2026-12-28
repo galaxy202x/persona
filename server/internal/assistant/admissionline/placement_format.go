@@ -131,6 +131,10 @@ func PlacementHitText(lang i18n.Lang, h PlacementHitView) string {
 			"required": PlacementArg(h.args, "required", "unknown"),
 			"actual":   PlacementArg(h.args, "actual", "none"),
 		})
+	case "candidate_cooldown":
+		return i18n.T(lang, "assistant-tasks.placement_hit_candidate_cooldown")
+	case "workspace_prepared":
+		return i18n.T(lang, "assistant-tasks.placement_hit_workspace_prepared")
 	default:
 		return h.key
 	}

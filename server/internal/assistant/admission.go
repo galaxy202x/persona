@@ -74,6 +74,8 @@ type admissionLimits struct {
 	Launcher string
 	// Dynamic is the resolved slot mode; Workload is the declared session class ("" means standard).
 	Dynamic, Workload string
+	// ResourceLock names an optional host-scoped exclusive lock (e.g. "docker-pg16") held for this task.
+	ResourceLock string
 }
 
 // withLauncher resets lim.Groups to launcher's global launcher group (if any); call before withPoolLimit.
@@ -90,15 +92,16 @@ func (lim admissionLimits) withLauncher(cfg AdmissionSettings, launcher string) 
 // against its machine, direction and launcher group from the moment it passes until its agent is linked into the todo
 // (or the start fails), so neither concurrent admits nor the 10-second metrics gap can let two starts take the last slot.
 type admissionBook struct {
-	mu              sync.Mutex
-	cached          *AdmissionSettings
-	at              time.Time
-	gen             uint64
-	machineClaims   map[string]int
-	directionClaims map[string]int
-	groupClaims     map[string]int // by launcher group name
-	reservations    loadadmit.Reservations
-	loads           loadadmit.LoadHistory
+	mu                 sync.Mutex
+	cached             *AdmissionSettings
+	at                 time.Time
+	gen                uint64
+	machineClaims      map[string]int
+	directionClaims    map[string]int
+	groupClaims        map[string]int    // by launcher group name
+	resourceLockClaims map[[2]string]int // by (canonical machine, normalized resource lock)
+	reservations       loadadmit.Reservations
+	loads              loadadmit.LoadHistory
 }
 
 func (s *Service) groupClaims(groupName string) int {
@@ -417,9 +420,7 @@ func (s *Service) rankedAdmissionCandidates(ctx context.Context, except string, 
 			continue
 		}
 		lim := s.limitsForAt(ctx, s.placementNow(), d.ID, "", "", cfg)
-		if len(workload) > 0 {
-			lim.Workload = workload[0]
-		}
+		lim.Workload = placementrank.ResolveWorkloadArg(workload...)
 		if !lim.MinMemoryExplicit {
 			lim.RaiseMinMemory(recommendMinMemoryBytes)
 		}
@@ -531,7 +532,9 @@ func (s *Service) admissionRefused(ctx context.Context, task *PlanTask, directio
 	// Another computer frees no slot in a shared limit (launcher group or direction cap), so name none.
 	if reason == nil || !admissionline.SharedLimit(reason) && (task == nil || !task.noRecommendation) {
 		var suitable func(Device) bool
+		workload := placementrank.ResolveWorkload("")
 		if task != nil {
+			workload = placementrank.TaskWorkload(task.PlacementConstraints)
 			ctx = placementrank.WithManifestConstraints(ctx, task.PlacementConstraints)
 			from, _ := s.machineByName(ctx, machineID)
 			suitable = func(alt Device) bool {
@@ -546,7 +549,7 @@ func (s *Service) admissionRefused(ctx context.Context, task *PlanTask, directio
 				return len(admissionline.DedicatedCapabilitiesFor(admCfg, alt.ID, s.canonical)) == 0
 			}
 		}
-		if alt, ok := s.recommendMachine(ctx, machineID, suitable); ok {
+		if alt, ok := s.recommendMachine(ctx, machineID, suitable, workload); ok {
 			recommended = alt.ID
 			if p := placementOf(ctx); p != nil {
 				p.Recommendation = alt.ID
@@ -593,12 +596,20 @@ func (s *Service) claimIfAllowed(ctx context.Context, machineID, direction strin
 	if s.admission.groupClaims == nil {
 		s.admission.groupClaims = map[string]int{}
 	}
+	if s.admission.resourceLockClaims == nil {
+		s.admission.resourceLockClaims = map[[2]string]int{}
+	}
 	s.admission.machineClaims[machineID]++
 	if lim.Dynamic == admissionline.DynamicSlotsOn || lim.SessionMemoryBytes() != nil {
 		s.admission.reservations.NoteBytes(machineID, loadadmit.SessionBudget(lim.Workload, lim.SessionMemoryBytes()), time.Now())
 	}
 	if direction != "" {
 		s.admission.directionClaims[direction]++
+	}
+	var lockKey [2]string
+	if lock := strings.ToLower(strings.TrimSpace(lim.ResourceLock)); lock != "" {
+		lockKey = s.resourceLockKey(machineID, lock)
+		s.admission.resourceLockClaims[lockKey]++
 	}
 	claimedGroups := admissionline.ClaimNames(lim.Groups)
 	for _, group := range claimedGroups {
@@ -618,12 +629,79 @@ func (s *Service) claimIfAllowed(ctx context.Context, machineID, direction strin
 		if direction != "" && s.admission.directionClaims[direction] > 0 {
 			s.admission.directionClaims[direction]--
 		}
+		if lockKey != ([2]string{}) && s.admission.resourceLockClaims[lockKey] > 0 {
+			s.admission.resourceLockClaims[lockKey]--
+		}
 		for _, group := range claimedGroups {
 			if s.admission.groupClaims[group] > 0 {
 				s.admission.groupClaims[group]--
 			}
 		}
 	}, nil
+}
+
+// claimWithMemoryReclaim attempts claimIfAllowed and, when denied for memory/swap pressure, runs an active idle-agent
+// reclaim pass on machineID and re-checks admission once before returning the refusal.
+func (s *Service) claimWithMemoryReclaim(ctx context.Context, machineID, direction string, lim admissionLimits) (func(), *i18n.Message) {
+	release, violation := s.claimIfAllowed(ctx, machineID, direction, lim)
+	if violation != nil && admissionline.IsMemoryPressureRefusal(violation.Key) {
+		if s.reclaimIdleAgentsOnMemoryPressure(ctx, machineID) > 0 {
+			release, violation = s.claimIfAllowed(ctx, machineID, direction, lim)
+		}
+	}
+	return release, violation
+}
+
+func (s *Service) resourceLockKey(machineID, lock string) [2]string {
+	return [2]string{s.canonical(machineID), strings.ToLower(strings.TrimSpace(lock))}
+}
+
+func (s *Service) resourceLockCountLocked(machineID, lock string) int {
+	lock = strings.ToLower(strings.TrimSpace(lock))
+	if lock == "" {
+		return 0
+	}
+	return s.todos.resourceLockCount(s.canonical(machineID), lock, s.canonical)
+}
+
+func (b *todoBook) resourceLockCount(machineID, lock string, canonical func(string) string) int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	count := 0
+	for _, t := range b.todos {
+		if t == nil || t.DoneAt != nil || t.Cancelled() || !strings.EqualFold(t.ResourceLock, lock) {
+			continue
+		}
+		if slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
+			return a.active() && canonical(a.MachineID) == machineID
+		}) {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Service) resourceLockViolationLocked(p *placement, machineID, lock string) *i18n.Message {
+	lock = strings.ToLower(strings.TrimSpace(lock))
+	if lock == "" {
+		return nil
+	}
+	key := s.resourceLockKey(machineID, lock)
+	if s.resourceLockCountLocked(machineID, lock)+s.admission.resourceLockClaims[key] > 0 {
+		msg := admissionline.Message(admissionline.ResourceLockBusyKey, i18n.Args{"lock": lock, "machine": machineID})
+		p.violation(machineID, msg)
+		return msg
+	}
+	return nil
+}
+
+func (s *Service) resourceLockViolation(ctx context.Context, machineID, lock string) *i18n.Message {
+	if strings.TrimSpace(lock) == "" {
+		return nil
+	}
+	s.admission.mu.Lock()
+	defer s.admission.mu.Unlock()
+	return s.resourceLockViolationLocked(placementOf(ctx), machineID, lock)
 }
 
 func (s *Service) placementViolation(ctx context.Context, machine, direction string, lim admissionLimits) *i18n.Message {
@@ -638,6 +716,9 @@ func (s *Service) placementViolationLocked(p *placement, machine, direction stri
 	first := s.groupViolationLocked(lim)
 	p.violation(machine, first)
 	if why := s.machineViolationWith(p, machine, lim, s.admission.machineClaims[machine]); first == nil {
+		first = why
+	}
+	if why := s.resourceLockViolationLocked(p, machine, lim.ResourceLock); first == nil {
 		first = why
 	}
 	if direction != "" && lim.DirectionCap > 0 {
@@ -827,8 +908,8 @@ func (s *Service) getAdmission(ctx context.Context) (string, error) {
 // valid: every pointer field nil means "keep the code default", direction_cap zero means unlimited, and other explicit
 // non-positive lines are refused.
 func (s *Service) setAdmission(ctx context.Context, v json.RawMessage) (*ownChange, error) {
-	var in AdmissionSettings
-	if err := json.Unmarshal(v, &in); err != nil {
+	in, err := admissionline.DecodeAdmissionSettings(v)
+	if err != nil {
 		return nil, fmt.Errorf("value must be an AdmissionSettings JSON object: %v", err)
 	}
 	if err := admissionline.ValidateSettings(in); err != nil {
@@ -921,8 +1002,8 @@ func (h admissionAPIHost) AdmissionView(ctx context.Context) (assistantwire.Admi
 }
 
 func (h admissionAPIHost) SaveAdmission(ctx context.Context, expected int64, raw json.RawMessage) (assistantwire.AdmissionView, error) {
-	var in AdmissionSettings
-	if err := json.Unmarshal(raw, &in); err != nil {
+	in, err := admissionline.DecodeAdmissionSettings(raw)
+	if err != nil {
 		return assistantwire.AdmissionView{}, fmt.Errorf("%w: %v", admissionapi.ErrValidation, err)
 	}
 	if err := admissionline.ValidateSettings(in); err != nil {

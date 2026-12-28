@@ -97,7 +97,7 @@ internal fun AgentsOverlaysHost(
     everySession: List<Session>, everyMachine: List<Machine>, requests: List<Interaction>,
     delivery: Map<String, RequestDelivery>, requestHistory: List<Interaction>,
     commandInputErrors: Map<String, persona.feature.chat.InteractionReply>, now: Instant, names: Map<String, String>,
-    groupings: List<AgentGrouping>, homeChrome: Boolean, requestsInMenu: Boolean, creation: NewAgentState?,
+    groupings: List<GroupingChoice>, ranked: HighlightsView?, homeChrome: Boolean, requestsInMenu: Boolean, creation: NewAgentState?,
     takeoverClient: CodexTakeoverClient?, takeoverCoordinator: persona.feature.chat.CodexTakeoverCoordinator,
     feedback: AppFeedback?, resources: android.content.res.Resources, open: (SessionKey) -> Unit,
     reachable: (Interaction) -> Boolean,
@@ -117,7 +117,7 @@ internal fun AgentsOverlaysHost(
     var allRequests by allRequestsState
     var requestDetail by requestDetailState
     if (menu) AgentsListSettingsMenu(overlays.menu, showArchivesState, searchVisibleState, allRequestsState, model,
-        navigator, onMachineSelected, terminalPanes, homeTerminal, sidebar, page, archives, groupings, homeChrome, requestsInMenu,
+        navigator, onMachineSelected, terminalPanes, homeTerminal, sidebar, page, archives, groupings, ranked, homeChrome, requestsInMenu,
         onNewAgent = {
             creationModel?.startIn(null)
             newAgent = true

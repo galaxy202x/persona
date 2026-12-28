@@ -87,7 +87,8 @@ func TestSpoolReplayControlBarrierBlocksEvenAfterStateMissedAndFiltersCancelled(
 			return nil
 		},
 		logf: func(string, ...any) {},
-	}).WithControlBarrier(controlReady, func(kind string, req nodeclient.Request) bool {
+	}).withControlBarrier(controlReady, func(e spoolEntry) bool {
+		kind, req := e.Kind, e.Request
 		if kind != "hook" {
 			return true
 		}
@@ -165,7 +166,8 @@ func TestSpoolReplayRetryNotificationsFiltersBlockedEntries(t *testing.T) {
 			return nodeclient.NotifyReply{}, nil
 		},
 		logf: func(string, ...any) {},
-	}).WithControlBarrier(nil, func(_ string, req nodeclient.Request) bool {
+	}).withControlBarrier(nil, func(e spoolEntry) bool {
+		req := e.Request
 		var in hookwire.Input
 		return json.Unmarshal(req.Input, &in) != nil || string(in.SessionID) != "sess-blocked"
 	})

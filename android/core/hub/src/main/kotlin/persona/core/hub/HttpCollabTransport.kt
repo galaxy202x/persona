@@ -141,7 +141,7 @@ class HttpCollabTransport(
         currentCoroutineContext().ensureActive()
         checkScope()
         try {
-            connection.consumeStream(path, mapOf(ManagerHeader to owner.id), method, body?.let { writeOnce(path, it) }) {
+            connection.consumeStream(path, mapOf(ManagerHeader to owner.id), method, body?.let { writeOnce(it) }) {
                 checkScope()
                 decode(it)
             }
@@ -153,8 +153,8 @@ class HttpCollabTransport(
     }
 
     /** Do not replay a write on a follow-up response, including 503 with Retry-After: 0. */
-    private fun writeOnce(path: String, json: String): RequestBody {
-        val body = requireNotNull(compatibleRequestBody(path, json.toRequestBody(JsonType)))
+    private fun writeOnce(json: String): RequestBody {
+        val body = json.toRequestBody(JsonType)
         return object : RequestBody() {
             override fun contentType() = body.contentType()
             override fun contentLength() = body.contentLength()

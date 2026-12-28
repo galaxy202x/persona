@@ -1,6 +1,7 @@
 {
   "assistant_required": "Update the assistant before using this renamed extension's stored model or knowledge ownership. Existing settings are preserved.",
   "invalid": "Invalid extension identity transition.",
+  "recording_off": "Turn on recording in Settings first, then install this extension.",
   "no_builtin_rollback": "This version of Persona does not include the built-in extension to restore.",
   "no_rollback": "There is no previous version to restore.",
   "rollback_digest_mismatch": "The files of the previous version {version} changed after it was installed, so Persona cannot safely roll back. The current version was left unchanged.",

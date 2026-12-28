@@ -54,7 +54,7 @@ func ForkToWorktree(ctx context.Context, p Port, session string, turn int64, cwd
 	if err != nil {
 		return res, fail("worktree_failed", "could not resolve the repository root: %v", err)
 	}
-	unlock := p.Lock(commonDir)
+	unlock := Lock(commonDir)
 	defer unlock()
 	refs, err := refsOf(ctx, p.Git, sourceRoot, session)
 	if err != nil {

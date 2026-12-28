@@ -1623,9 +1623,11 @@ func (s *Store) dropColdTierLocked() error {
 	}
 	old := s.cold
 	s.cold = nil
+	s.coldPrivacyIdx = nil
 	s.coldLoaded = true
 	s.coldFlattened = false
 	s.coldDirty = nil
+	_ = s.refreshPrivacyIndexLocked()
 	if old != nil {
 		if err := os.Remove(filepath.Join(old.dir, ColdManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

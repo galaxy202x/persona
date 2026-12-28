@@ -6,7 +6,7 @@
 // closes once the hub says so, asking first when a program other than the shell runs there, and the page then shows the
 // next tab, or says the terminal was closed: it never asks the hub for a new shell by itself. The rules are pure in
 // lib/home-tabs.ts.
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent, type PointerEvent, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent, type PointerEvent, type SetStateAction } from "react";
 import { t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
 import { errorText } from "../../lib/api";
@@ -82,7 +82,22 @@ export function useTabActions(input: TabActionsInput): TabActions {
 
   // what a callback reads when the hub answers, not when it was asked (the page may be on another computer by then)
   const now = useRef({ mid, strip, shownId, onShownClosed, onClosed });
-  now.current = { mid, strip, shownId, onShownClosed, onClosed };
+  const mountedRef = useRef(true);
+  const pendingRenameRef = useRef<Set<string>>(new Set());
+  const pendingCloseRef = useRef<Set<string>>(new Set());
+  useLayoutEffect(() => {
+    now.current = { mid, strip, shownId, onShownClosed, onClosed };
+  });
+  useEffect(() => {
+    mountedRef.current = true;
+    const pendingRename = pendingRenameRef.current;
+    const pendingClose = pendingCloseRef.current;
+    return () => {
+      mountedRef.current = false;
+      pendingRename.clear();
+      pendingClose.clear();
+    };
+  }, []);
 
   // a closed tab's terminals, once a read no longer lists them, are gone as any other (and stop being hidden here: a
   // terminal listed again under the same address later is a new one)
@@ -119,28 +134,37 @@ export function useTabActions(input: TabActionsInput): TabActions {
   const rename = useCallback(
     async (s: StripShell) => {
       const item = actionOf(s, "node-rename");
-      if (!mid || !item?.rename) return;
-      const typed = await askText(t("terminal-shellpage.rename_title"), t("lib-node-actions.tab_name"), s.label);
-      const name = nextTabName(typed, s.label);
-      if (!name) return;
+      if (!mid || !item?.rename || !mountedRef.current) return;
       const k = tabKey(mid, s.tabId);
-      // shown at once; the computer keeps the name, and the next listing says it
-      setEdits((e) => ({ ...e, names: { ...e.names, [k]: name } }));
-      const settle = () =>
-        setEdits((e) => {
-          if (e.names[k] !== name) return e;
-          const { [k]: _sent, ...names } = e.names;
-          return { ...e, names };
-        });
+      if (pendingRenameRef.current.has(k) || pendingCloseRef.current.has(k)) return;
+      pendingRenameRef.current.add(k);
       try {
-        await item.rename.commit(name);
-      } catch (e) {
-        settle(); // back to the name the computer has
-        toast(e instanceof Error ? e.message : errorText(e), "error");
-        return;
+        const typed = await askText(t("terminal-shellpage.rename_title"), t("lib-node-actions.tab_name"), s.label);
+        if (!mountedRef.current || now.current.mid !== mid || pendingCloseRef.current.has(k)) return;
+        const name = nextTabName(typed, s.label);
+        if (!name) return;
+        // shown at once; the computer keeps the name, and the next listing says it
+        setEdits((e) => ({ ...e, names: { ...e.names, [k]: name } }));
+        const settle = () => {
+          if (!mountedRef.current) return;
+          setEdits((e) => {
+            if (e.names[k] !== name) return e;
+            const { [k]: _sent, ...names } = e.names;
+            return { ...e, names };
+          });
+        };
+        try {
+          await item.rename.commit(name);
+        } catch (e) {
+          settle(); // back to the name the computer has
+          if (mountedRef.current) toast(e instanceof Error ? e.message : errorText(e), "error");
+          return;
+        }
+        await reload([mid]).catch(() => {});
+        settle();
+      } finally {
+        pendingRenameRef.current.delete(k);
       }
-      await reload([mid]).catch(() => {});
-      settle();
     },
     [actionOf, mid, reload],
   );
@@ -148,45 +172,55 @@ export function useTabActions(input: TabActionsInput): TabActions {
   const close = useCallback(
     async (s: StripShell) => {
       const item = actionOf(s, "node-close-tab");
-      if (!mid || !item) return;
+      if (!mid || !item || !mountedRef.current) return;
       const k = tabKey(mid, s.tabId);
-      const data = listing[mid]?.data;
-      const stops = closeStops(data, s.tabId);
-      if (stops) {
-        // an Agent by the name the app gives it ("Claude Code"), another program by its own ("npm")
-        const program = "agent" in stops ? agentName(stops.agent) : stops.program;
-        const ok = await askConfirm({
-          title: t("terminal-shellpage.close_title", { name: s.label || t("sidebar.nav_shell") }),
-          message: program ? t("terminal-shellpage.close_running", { program }) : t("terminal-shellpage.close_running_unknown"),
-          confirmLabel: t("lib-node-actions.close_tab"),
-          destructive: true,
-        });
-        if (!ok) return;
-      }
-      const ids = tabTerminals(data, s.tabId);
-      if (!ids.includes(s.id)) ids.push(s.id);
-      setEdits((e) => ({ ...e, closing: new Set(e.closing).add(k) }));
+      if (pendingCloseRef.current.has(k)) return;
+      pendingCloseRef.current.add(k);
+      let markedClosing = false;
       try {
-        await item.onSelect();
-        const at = now.current;
-        // the tab on screen, still on this computer (terminal ids are numbered per computer: another's may read the
-        // same): the next one, picked from the strip as it is now (no other tab on its way out)
-        if (at.mid === mid && at.shownId && ids.includes(at.shownId)) at.onShownClosed(nextAfterClose(at.strip.filter((x) => x.tabId === s.tabId || !x.closing), s.tabId));
-        setClosed((c) => {
-          const next = new Set(c);
-          for (const id of ids) next.add(terminalKey(mid, id));
-          return next;
-        });
-        at.onClosed(mid, ids);
-        void reload([mid]).catch(() => {});
-      } catch (e) {
-        toast(e instanceof Error ? e.message : errorText(e), "error");
+        const data = listing[mid]?.data;
+        const stops = closeStops(data, s.tabId);
+        if (stops) {
+          // an Agent by the name the app gives it ("Claude Code"), another program by its own ("npm")
+          const program = "agent" in stops ? agentName(stops.agent) : stops.program;
+          const ok = await askConfirm({
+            title: t("terminal-shellpage.close_title", { name: s.label || t("sidebar.nav_shell") }),
+            message: program ? t("terminal-shellpage.close_running", { program }) : t("terminal-shellpage.close_running_unknown"),
+            confirmLabel: t("lib-node-actions.close_tab"),
+            destructive: true,
+          });
+          if (!ok || !mountedRef.current || now.current.mid !== mid) return;
+        }
+        const ids = tabTerminals(data, s.tabId);
+        if (!ids.includes(s.id)) ids.push(s.id);
+        markedClosing = true;
+        setEdits((e) => ({ ...e, closing: new Set(e.closing).add(k) }));
+        try {
+          await item.onSelect();
+          if (!mountedRef.current) return;
+          const at = now.current;
+          // the tab on screen, still on this computer (terminal ids are numbered per computer: another's may read the
+          // same): the next one, picked from the strip as it is now (no other tab on its way out)
+          if (at.mid === mid && at.shownId && ids.includes(at.shownId)) at.onShownClosed(nextAfterClose(at.strip.filter((x) => x.tabId === s.tabId || !x.closing), s.tabId));
+          setClosed((c) => {
+            const next = new Set(c);
+            for (const id of ids) next.add(terminalKey(mid, id));
+            return next;
+          });
+          at.onClosed(mid, ids);
+          void reload([mid]).catch(() => {});
+        } catch (e) {
+          if (mountedRef.current) toast(e instanceof Error ? e.message : errorText(e), "error");
+        }
       } finally {
-        setEdits((e) => {
-          const closing = new Set(e.closing);
-          closing.delete(k);
-          return { ...e, closing };
-        });
+        pendingCloseRef.current.delete(k);
+        if (markedClosing && mountedRef.current) {
+          setEdits((e) => {
+            const closing = new Set(e.closing);
+            closing.delete(k);
+            return { ...e, closing };
+          });
+        }
       }
     },
     [actionOf, listing, mid, reload, setClosed],
@@ -246,7 +280,8 @@ export function Strip({ mid, shells, shownId, pending, big, fine, items }: {
 }) {
   const ref = useRef<HTMLElement>(null);
   const row = useSidewaysRow({ ref });
-  const [menu, setMenu] = useState<{ id: string; at: MenuAt } | null>(null);
+  const [rawMenu, setMenu] = useState<{ mid: string | undefined; id: string; at: MenuAt } | null>(null);
+  const menu = rawMenu && rawMenu.mid === mid ? rawMenu : null;
   const press = useRef<{ id: string; x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   // when a long press opened a menu: the lift's click and the browser's own contextmenu after it do nothing more
   const held = useRef(0);
@@ -254,6 +289,11 @@ export function Strip({ mid, shells, shownId, pending, big, fine, items }: {
   useEffect(() => {
     ref.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [shownId, shells.length]);
+  useEffect(() => {
+    clearTimeout(press.current?.timer);
+    press.current = null;
+    setMenu(null);
+  }, [mid]);
   useEffect(() => () => clearTimeout(press.current?.timer), []);
   const shown = menu ? shells.find((s) => s.id === menu.id) : undefined;
   const menuItems = shown ? items(shown) : [];
@@ -266,7 +306,7 @@ export function Strip({ mid, shells, shownId, pending, big, fine, items }: {
     clearTimeout(press.current?.timer);
     press.current = null;
   };
-  const open = (s: StripShell, at: MenuAt) => items(s).length > 0 && setMenu({ id: s.id, at });
+  const open = (s: StripShell, at: MenuAt) => items(s).length > 0 && setMenu({ mid, id: s.id, at });
 
   return (
     <nav ref={row} aria-label={t("lib-terminals.my_terminals")} className="flex min-w-0 flex-1 items-center gap-1 self-stretch overflow-x-auto [scrollbar-width:none]">

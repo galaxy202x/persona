@@ -2,7 +2,7 @@
 // revoking one, and a pairing QR code for a new phone. On a member hub the center manages them all (409 member_hub): this page says so.
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ago } from "../../lib/format";
 import { Button, Dialog, toast, useNow } from "../../ui/atoms";
 import { adminApi, AdminError, createOwnerSubject, enrollDeviceOwner, errorText, getDeviceOwner, getOwnerSubjects, withdrawDeviceOwner } from "../api";
@@ -192,17 +192,17 @@ export function Devices() {
         subjects={data?.subjects ?? []}
         onClose={() => setEnrolling(null)}
         onSubjectCreated={addSubject}
-        onEnrolled={(deviceId, binding) => {
+        onEnrolled={(deviceId, binding, sameDialog) => {
           applyBinding(deviceId, binding);
-          setEnrolling(null);
+          if (sameDialog) setEnrolling(null);
         }}
       />
       <WithdrawDialog
         target={withdrawing}
         onClose={() => setWithdrawing(null)}
-        onWithdrawn={(deviceId) => {
+        onWithdrawn={(deviceId, sameDialog) => {
           removeDevice(deviceId);
-          setWithdrawing(null);
+          if (sameDialog) setWithdrawing(null);
         }}
       />
     </>
@@ -225,17 +225,31 @@ function DeviceRow({
   onRevoked: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
   const sharing = sharingAvailable ? deviceSharingState(d, subjects) : null;
   const revoke = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await adminApi(`/devices/${encodeURIComponent(d.id)}`, "DELETE");
+      if (!mountedRef.current) return;
       toast(t("admin-pages-devices.revoked", { name: d.name }), "ok");
       onRevoked();
     } catch (e) {
+      if (!mountedRef.current) return;
       toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
   return (
@@ -317,15 +331,32 @@ function EnrollDialog({
   subjects: OwnerSubject[];
   onClose: () => void;
   onSubjectCreated: (s: OwnerSubject) => void;
-  onEnrolled: (deviceId: string, binding: DeviceOwnerBinding) => void;
+  onEnrolled: (deviceId: string, binding: DeviceOwnerBinding, sameDialog: boolean) => void;
 }) {
   const [selection, setSelection] = useState(NEW_SUBJECT_OPTION);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
 
   useEffect(() => {
-    if (!target) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    if (!target) {
+      setBusy(false);
+      return;
+    }
     setSelection(subjects.length > 0 ? subjects[0].owner_subject : NEW_SUBJECT_OPTION);
     setLabel(t("admin-pages-devices.sharing_default_owner_label"));
     setError("");
@@ -339,26 +370,37 @@ function EnrollDialog({
   const canSubmit = Boolean(target) && !busy && (!creating || trimmedLabel.length > 0);
 
   const submit = async () => {
-    if (!target || !canSubmit) return;
+    if (!target || busyRef.current || (creating && trimmedLabel.length === 0)) return;
+    const epoch = epochRef.current;
+    const targetDevice = target.device;
+    const targetRevision = target.revision;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       let subjectId = selection;
       if (creating) {
         const created = await createOwnerSubject(trimmedLabel, CREATE_OWNER_REASON);
+        if (!mountedRef.current) return;
         onSubjectCreated(created);
+        if (epochRef.current !== epoch) return;
         subjectId = created.owner_subject;
         setSelection(created.owner_subject);
       }
-      const binding = await enrollDeviceOwner(target.device.id, subjectId, target.revision, ENROLL_DEVICE_REASON);
-      toast(t("admin-pages-devices.sharing_enrolled_toast", { name: target.device.name }), "ok");
-      onEnrolled(target.device.id, binding);
+      const binding = await enrollDeviceOwner(targetDevice.id, subjectId, targetRevision, ENROLL_DEVICE_REASON);
+      if (!mountedRef.current) return;
+      toast(t("admin-pages-devices.sharing_enrolled_toast", { name: targetDevice.name }), "ok");
+      onEnrolled(targetDevice.id, binding, epochRef.current === epoch);
     } catch (e) {
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       const msg = errorText(e);
       setError(msg);
       toast(msg, "error");
     } finally {
-      setBusy(false);
+      if (mountedRef.current && epochRef.current === epoch) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -448,31 +490,53 @@ function WithdrawDialog({
 }: {
   target: { device: Device; revision: number } | null;
   onClose: () => void;
-  onWithdrawn: (deviceId: string) => void;
+  onWithdrawn: (deviceId: string, sameDialog: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
 
   useEffect(() => {
-    if (!target) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
     setError("");
     setBusy(false);
   }, [target]);
 
   const confirm = async () => {
-    if (!target || busy) return;
+    if (!target || busyRef.current) return;
+    const epoch = epochRef.current;
+    const targetDevice = target.device;
+    const targetRevision = target.revision;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
-      await withdrawDeviceOwner(target.device.id, target.revision, WITHDRAW_DEVICE_REASON);
-      toast(t("admin-pages-devices.sharing_withdrawn_toast", { name: target.device.name }), "ok");
-      onWithdrawn(target.device.id);
+      await withdrawDeviceOwner(targetDevice.id, targetRevision, WITHDRAW_DEVICE_REASON);
+      if (!mountedRef.current) return;
+      toast(t("admin-pages-devices.sharing_withdrawn_toast", { name: targetDevice.name }), "ok");
+      onWithdrawn(targetDevice.id, epochRef.current === epoch);
     } catch (e) {
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       const msg = errorText(e);
       setError(msg);
       toast(msg, "error");
     } finally {
-      setBusy(false);
+      if (mountedRef.current && epochRef.current === epoch) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 

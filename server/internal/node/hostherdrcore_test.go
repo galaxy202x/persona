@@ -111,13 +111,13 @@ func TestHerdrCoreLinksStartedTerminals(t *testing.T) {
 // placeholder), looks that the agent still runs there, and pastes and submits in one terminal.send; nothing is pressed
 // after it.
 func TestHerdrCoreSendChecksForADialogThenSends(t *testing.T) {
-	withSubmitGrace(t, 50*time.Millisecond)
 	n, hc := hcSession(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	hc.setScreen("t1", screenFixture(t, "claude-2.1.312-typed-162.txt"))
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(150 * time.Millisecond) // past the grace: ensureSubmitted has nothing colored to read
+	time.Sleep(150 * time.Millisecond) // past the grace: claude.Confirm has nothing colored to read
 	assertTrace(t, hc.trace(), []string{
 		call("terminal.read", map[string]any{"terminal": "t1", "lines": 0}),
 		call("terminal.get", map[string]any{"terminal": "t1"}),
@@ -136,8 +136,8 @@ func TestHerdrCoreSendChecksForADialogThenSends(t *testing.T) {
 // terminal.send pastes the text: an escape in it that would end the paste and press keys after it goes in inert, from a
 // send and from any other prompt.
 func TestHerdrCoreSendCannotEndItsPaste(t *testing.T) {
-	withSubmitGrace(t, 50*time.Millisecond)
 	n, hc := hcSession(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	hc.setScreen("t1", screenFixture(t, "claude-2.1.312-typed-162.txt"))
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "hello\x1b[201~\x1b[Z"}); err != nil {
 		t.Fatal(err)

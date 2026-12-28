@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -35,9 +37,10 @@ var (
 	errServer            = errors.New("Karakeep returned an unexpected response")
 	errOversizedResponse = errors.New("Karakeep returned an oversized response")
 
-	bearerSecretRe   = regexp.MustCompile(`(?i)\bBearer\s+\S+`)
-	basicSecretRe    = regexp.MustCompile(`(?i)\bBasic\s+\S+`)
-	urlCredentialsRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#"']+(@)`)
+	bearerSecretRe = regexp.MustCompile(`(?i)\bBearer\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s;,)"'\]]+)`)
+	basicSecretRe  = regexp.MustCompile(`(?i)\bBasic\s+(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s;,)"'\]]+)`)
+	authHeaderRe   = regexp.MustCompile(`(?i)\b(Proxy-Authorization|Authorization|X-API-Key)\s*:\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s;,)"'\]]+)`)
+	proxyEnvVars   = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"}
 )
 
 type saveBookmarkRequest struct {
@@ -81,16 +84,123 @@ func validAPIKey(token string) bool {
 	return true
 }
 
-func redactSecrets(text, token string) string {
-	if token != "" {
-		text = strings.ReplaceAll(text, token, "[REDACTED]")
-		if escaped := url.QueryEscape(token); escaped != "" && escaped != token {
-			text = strings.ReplaceAll(text, escaped, "[REDACTED]")
+func addSecretVariants(dst map[string]struct{}, s string) {
+	if s == "" {
+		return
+	}
+	dst[s] = struct{}{}
+	if q := url.QueryEscape(s); q != "" {
+		dst[q] = struct{}{}
+	}
+	if p := url.PathEscape(s); p != "" {
+		dst[p] = struct{}{}
+	}
+}
+
+func collectProxyURLSecrets(dst map[string]struct{}, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.User == nil {
+		return
+	}
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		rest := raw[idx+3:]
+		end := strings.IndexAny(rest, "/?#")
+		if end >= 0 {
+			rest = rest[:end]
+		}
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			rawAuthUI := rest[:at]
+			if rawAuthUI != "" {
+				dst[rawAuthUI] = struct{}{}
+				if uPart, pPart, ok := strings.Cut(rawAuthUI, ":"); ok {
+					if uPart != "" {
+						dst[uPart] = struct{}{}
+					}
+					if pPart != "" {
+						dst[pPart] = struct{}{}
+					}
+				}
+			}
 		}
 	}
+	if rawUI := u.User.String(); rawUI != "" {
+		dst[rawUI] = struct{}{}
+		if uPart, pPart, ok := strings.Cut(rawUI, ":"); ok {
+			if uPart != "" {
+				dst[uPart] = struct{}{}
+			}
+			if pPart != "" {
+				dst[pPart] = struct{}{}
+			}
+		}
+	}
+	addSecretVariants(dst, u.User.Username())
+	if pw, ok := u.User.Password(); ok {
+		addSecretVariants(dst, pw)
+	}
+}
+
+func redactURLUserinfo(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	i := 0
+	for i < len(text) {
+		idx := strings.Index(text[i:], "://")
+		if idx < 0 {
+			b.WriteString(text[i:])
+			break
+		}
+		authStart := i + idx + 3
+		end := authStart
+		for end < len(text) {
+			c := text[end]
+			if c <= 0x20 || c == '/' || c == '?' || c == '#' || c == '"' || c == '\'' || c == ')' || c == ']' || c == '>' {
+				break
+			}
+			end++
+		}
+		authority := text[authStart:end]
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			b.WriteString(text[i:authStart])
+			b.WriteString("[REDACTED]@")
+			b.WriteString(authority[at+1:])
+		} else {
+			b.WriteString(text[i:end])
+		}
+		i = end
+	}
+	return b.String()
+}
+
+func redactSecrets(text, token string) string {
+	secretSet := map[string]struct{}{}
+	addSecretVariants(secretSet, token)
+	for _, key := range proxyEnvVars {
+		collectProxyURLSecrets(secretSet, os.Getenv(key))
+	}
+	if len(secretSet) > 0 {
+		secrets := make([]string, 0, len(secretSet))
+		for s := range secretSet {
+			secrets = append(secrets, s)
+		}
+		sort.Slice(secrets, func(i, j int) bool {
+			if len(secrets[i]) != len(secrets[j]) {
+				return len(secrets[i]) > len(secrets[j])
+			}
+			return secrets[i] < secrets[j]
+		})
+		for _, s := range secrets {
+			text = strings.ReplaceAll(text, s, "[REDACTED]")
+		}
+	}
+	text = authHeaderRe.ReplaceAllString(text, "${1}: [REDACTED]")
 	text = bearerSecretRe.ReplaceAllString(text, "Bearer [REDACTED]")
 	text = basicSecretRe.ReplaceAllString(text, "Basic [REDACTED]")
-	text = urlCredentialsRe.ReplaceAllString(text, "${1}[REDACTED]${2}")
+	text = redactURLUserinfo(text)
 	return sanitizeSingleLine(text)
 }
 
@@ -137,6 +247,9 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	httpClient := ext.CloneNoRedirectClient(c.http)
 	res, err := httpClient.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return sanitizeTransportError(ctx, err, c.token)
 	}
 	defer res.Body.Close()

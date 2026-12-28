@@ -50,3 +50,9 @@ func TestCompactPolicyPinWindowEnv(t *testing.T) {
 		t.Fatal("a capped unmanaged launcher is not a pinned Codex limit")
 	}
 }
+
+func TestTUICompactTimeoutResult(t *testing.T) {
+	if got := CompactFailure("en", false, true, "compaction timed out"); got != "Compaction timed out." {
+		t.Fatalf("unexpected timeout result %q", got)
+	}
+}

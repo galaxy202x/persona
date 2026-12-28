@@ -163,6 +163,7 @@ export class ReviewViewerController {
       this.emit();
       return;
     }
+    if (this.state.busy) return;
     this.state.busy = true;
     this.clearError();
     this.emit();
@@ -266,14 +267,30 @@ export class ReviewViewerController {
     return comment;
   }
 
-  /** What a comment that went through leaves behind: its form closed and emptied, its quote shown in the text. */
-  private commentSent(comment: ReviewCommentItem, parentId: string | null, quote: SelectedQuote | null) {
-    this.state.replyToId = null;
-    if (parentId) this.state.draftReplyBody = "";
-    else this.state.draftCommentBody = "";
+  /** What a comment that went through leaves behind: its own form closed and emptied, its quote shown in the text,
+   *  without clobbering a draft, reply target, or quote the reader already moved on to while it was in flight. */
+  private commentSent(
+    comment: ReviewCommentItem,
+    parentId: string | null,
+    quote: SelectedQuote | null,
+    sentBody: string,
+    startedSection: string | null,
+    startedReplyTo: string | null,
+  ) {
+    if (parentId) {
+      const sameReplyTarget = this.state.replyToId === startedReplyTo;
+      if (this.state.replyToId === parentId) this.state.replyToId = null;
+      if (sameReplyTarget && this.state.draftReplyBody.trim() === sentBody) {
+        this.state.draftReplyBody = "";
+      }
+    } else if (this.state.activeSection === startedSection && this.state.draftCommentBody.trim() === sentBody) {
+      this.state.draftCommentBody = "";
+    }
     if (quote) {
-      this.state.selectedQuote = null;
-      this.state.activeHighlightCommentId = comment.id;
+      if (this.state.selectedQuote === quote) this.state.selectedQuote = null;
+      if (this.state.activeSection === comment.section_key) {
+        this.state.activeHighlightCommentId = comment.id;
+      }
     }
   }
 
@@ -361,6 +378,8 @@ export class ReviewViewerController {
     const trimmed = name.trim();
     if (!trimmed || this.state.busy) return false;
     const pending = this.state.nicknamePrompt.pendingSubmit;
+    const startedSection = this.state.activeSection;
+    const startedReplyTo = this.state.replyToId;
     // a failure is told where the name was typed: in the popover, or beside the first comment
     let at: SendForm = this.state.nicknamePrompt.open || !pending ? { form: "name" } : { form: "comment", sectionKey: pending.sectionKey, parentId: pending.parentId };
     let named = false;
@@ -376,7 +395,7 @@ export class ReviewViewerController {
       if (pending) {
         at = { form: "comment", sectionKey: pending.sectionKey, parentId: pending.parentId };
         const comment = await this.postComment(pending.sectionKey, pending.parentId, pending.body, pending.quote ?? null, viewer.display_name);
-        this.commentSent(comment, pending.parentId, pending.quote ?? null);
+        this.commentSent(comment, pending.parentId, pending.quote ?? null, pending.body, startedSection, startedReplyTo);
       }
       return true;
     } catch (err) {
@@ -407,13 +426,15 @@ export class ReviewViewerController {
       this.openNicknameModal(pending);
       return false;
     }
+    const startedSection = this.state.activeSection;
+    const startedReplyTo = this.state.replyToId;
     this.state.busy = true;
     // sending from one form leaves another's unseen note in place
     if (!this.failedUnseen() || isCommentForm(this.state.errorAt, sectionKey, parentId)) this.clearError();
     this.emit();
     try {
       const comment = await this.postComment(sectionKey, parentId, trimmed, quote);
-      this.commentSent(comment, parentId, quote);
+      this.commentSent(comment, parentId, quote, trimmed, startedSection, startedReplyTo);
       return true;
     } catch (err) {
       if (err instanceof ReviewApiError && err.code === "display_name_required") {

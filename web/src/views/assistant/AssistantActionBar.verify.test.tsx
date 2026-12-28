@@ -43,7 +43,7 @@ beforeEach(async () => {
     if (init?.method === "POST" || init?.method === "PATCH") {
       return new Response(JSON.stringify({ ok: true, todo: { ...(todos[0] ?? {}), done_at: now.toISOString() } }), { headers: { "Content-Type": "application/json" } });
     }
-    const body = path.includes("/push/ln-mode") ? { enabled: false }
+    const body = path.includes("/push/grading") ? { enabled: false }
       : path.includes("/feed") ? { items: feed, plans: { [plan.id]: plan }, task_cards: [] }
       : path.includes("/todos") ? { todos }
       : path.includes("/sessions") ? { sessions }

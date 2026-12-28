@@ -21,6 +21,8 @@ type ProfileCache[P any] struct {
 	pending      *int64 // revision before a write whose acknowledgement was lost
 	at, pairedAt time.Time
 	writeGen     uint64
+	confirmed    uint64 // accepted reads and local writes (excludes Expire and Invalidate)
+	confirmedGen uint64 // generation of the last accepted read or local write
 	loading      chan struct{}
 	loadMark     profileReadMark[P]
 }
@@ -53,6 +55,8 @@ func (b *ProfileCache[P]) Replace(p *P, at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.gen++
+	b.confirmed++
+	b.confirmedGen = b.gen
 	b.cached, b.at, b.pending, b.writeGen = p, at, nil, b.gen
 	b.pairedAt = time.Time{}
 }
@@ -94,6 +98,8 @@ func (b *ProfileCache[P]) publishRead(mark profileReadMark[P], p *P, started tim
 	}
 	b.at, b.pending, b.writeGen = started, nil, 0
 	b.reads++
+	b.confirmed++
+	b.confirmedGen = b.gen
 	return b.cached, true
 }
 
@@ -122,6 +128,8 @@ func (b *ProfileCache[P]) InstallGroup(p *P, digest *int, err error, previous fu
 	}
 	*p = withDigest(*p, digest)
 	b.gen++
+	b.confirmed++
+	b.confirmedGen = b.gen
 	b.cached, b.at, b.pending, b.writeGen = p, at, nil, b.gen
 }
 
@@ -166,10 +174,12 @@ func ProfileValue[T any](p *settingshape.Preserving[T]) (T, bool) {
 	return p.Value(), true
 }
 
-// ProfileSnapshotLoad pairs an immutable profile with its generation. A nil profile means the read failed.
+// ProfileSnapshotLoad pairs an immutable profile with its generation and confirmation counter.
+// A nil profile means the pre-lock read failed.
 type ProfileSnapshotLoad[P any] struct {
-	profile *P
-	gen     uint64
+	profile   *P
+	gen       uint64
+	confirmed uint64
 }
 
 // Preload does all profile I/O before the publisher takes its build lock.
@@ -181,12 +191,13 @@ func (b *ProfileCache[P]) Preload(ctx context.Context, store func() platform.Sto
 // Expiry alone never requires another read. Invalidation fences the old generation, even
 // without a pending write. Only a local write or an accepted read can confirm it again.
 // Within the same generation, b.cached only advances forward via accepted reads, so prefer it
-// over an older preloaded pointer when a fresher read already landed after expiry.
+// both over an older preloaded pointer and after a failed preload when a newer concurrent read
+// has since been confirmed.
 func (b *ProfileCache[P]) ResolveForSnapshot(pre ProfileSnapshotLoad[P]) (saved *P, savedOK bool, lastGood *P, hasLastGood bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if pre.gen != b.gen {
-		if b.cached != nil && (b.writeGen == b.gen || !b.at.IsZero()) {
+		if b.cached != nil && b.confirmed > 0 && b.confirmedGen == b.gen {
 			return b.cached, true, b.cached, true
 		}
 	} else if pre.profile != nil {
@@ -194,6 +205,8 @@ func (b *ProfileCache[P]) ResolveForSnapshot(pre ProfileSnapshotLoad[P]) (saved 
 			return b.cached, true, b.cached, true
 		}
 		return pre.profile, true, pre.profile, true
+	} else if b.cached != nil && b.confirmed > pre.confirmed {
+		return b.cached, true, b.cached, true
 	}
 	return nil, false, b.cached, b.cached != nil
 }
@@ -204,20 +217,24 @@ func (b *ProfileCache[P]) load(ctx context.Context, store func() platform.Store,
 }
 
 func (b *ProfileCache[P]) loadWithGen(ctx context.Context, store func() platform.Store, withDigest func(P, *int) P, logf func(string, ...any), retry bool) ProfileSnapshotLoad[P] {
-	var firstGen uint64
+	var firstGen, lastGen, genConfirmed uint64
 	var hasFirstGen bool
 	for {
 		st := store()
 		b.mu.Lock()
 		if b.cached != nil && b.pending == nil && (st == nil || !retry && time.Since(b.at) < profileFresh) {
-			v := ProfileSnapshotLoad[P]{b.cached, b.gen}
+			v := ProfileSnapshotLoad[P]{b.cached, b.gen, b.confirmed}
 			b.mu.Unlock()
 			return v
 		}
 		mark, pending := b.profileReadMark, b.pending
 		if !hasFirstGen {
 			firstGen, hasFirstGen = mark.gen, true
+			genConfirmed = b.confirmed
+		} else if mark.gen != lastGen {
+			genConfirmed = b.confirmed
 		}
+		lastGen = mark.gen
 		if !retry && b.loading != nil && b.loadMark == mark {
 			wait := b.loading
 			b.mu.Unlock()
@@ -225,13 +242,13 @@ func (b *ProfileCache[P]) loadWithGen(ctx context.Context, store func() platform
 			case <-wait:
 				continue
 			case <-ctx.Done():
-				return ProfileSnapshotLoad[P]{gen: mark.gen}
+				return ProfileSnapshotLoad[P]{gen: mark.gen, confirmed: genConfirmed}
 			}
 		}
 		done := make(chan struct{})
 		b.loading, b.loadMark = done, mark
 		b.mu.Unlock()
-		p, repeat := b.loadOnce(ctx, st, mark, pending, firstGen, done, withDigest, logf)
+		p, repeat := b.loadOnce(ctx, st, mark, pending, firstGen, genConfirmed, done, withDigest, logf)
 		if !repeat {
 			return p
 		}
@@ -245,6 +262,7 @@ func (b *ProfileCache[P]) loadOnce(
 	mark profileReadMark[P],
 	pending *int64,
 	firstGen uint64,
+	genConfirmed uint64,
 	done chan struct{},
 	withDigest func(P, *int) P,
 	logf func(string, ...any),
@@ -260,7 +278,7 @@ func (b *ProfileCache[P]) loadOnce(
 	if pending != nil {
 		if err := WaitForWrite(ctx, st, ProfileKey, *pending); err != nil {
 			logf("assistant: wait for profile write: %v", err)
-			return ProfileSnapshotLoad[P]{gen: mark.gen}, false
+			return ProfileSnapshotLoad[P]{gen: mark.gen, confirmed: genConfirmed}, false
 		}
 	}
 	var record P
@@ -272,23 +290,23 @@ func (b *ProfileCache[P]) loadOnce(
 		// this GET began, never to an expired observation or an unconfirmed edit.
 		b.mu.Lock()
 		if ctx.Err() == nil && b.writeGen != firstGen && b.writeGen == b.gen && b.cached != nil && b.pending == nil && time.Since(b.at) < profileFresh {
-			v := ProfileSnapshotLoad[P]{b.cached, b.gen}
+			v := ProfileSnapshotLoad[P]{b.cached, b.gen, b.confirmed}
 			b.mu.Unlock()
 			return v, false
 		}
 		b.mu.Unlock()
 		logf("assistant: settings: %v", err)
-		return ProfileSnapshotLoad[P]{gen: mark.gen}, false
+		return ProfileSnapshotLoad[P]{gen: mark.gen, confirmed: genConfirmed}, false
 	}
 	record = withDigest(record, digest)
 	if p, accepted := b.publishRead(mark, &record, started, false); accepted {
 		// publishRead accepted only while the full mark, including gen, still matched.
-		return ProfileSnapshotLoad[P]{p, mark.gen}, false
+		return ProfileSnapshotLoad[P]{p, mark.gen, genConfirmed + 1}, false
 	}
 	if ctx.Err() != nil {
-		return ProfileSnapshotLoad[P]{gen: mark.gen}, false
+		return ProfileSnapshotLoad[P]{gen: mark.gen, confirmed: genConfirmed}, false
 	}
-	return ProfileSnapshotLoad[P]{gen: mark.gen}, true
+	return ProfileSnapshotLoad[P]{gen: mark.gen, confirmed: genConfirmed}, true
 }
 
 // Update requires the manager's profile change lock. No cache lock spans I/O or application callbacks.
@@ -354,6 +372,8 @@ func Update[T any](ctx context.Context, b *ProfileCache[settingshape.Preserving[
 		// the previous joint view is an authoritative result of this write.
 		b.expireLocked()
 	} else {
+		b.confirmed++
+		b.confirmedGen = b.gen
 		b.cached, b.at, b.pending, b.writeGen = &record, time.Now(), nil, b.gen
 		if sideOnly {
 			b.at = started

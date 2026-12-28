@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type semanticReadFunc func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult
@@ -637,7 +638,7 @@ func TestSemanticResultsPreserveLexicalStop(t *testing.T) {
 		{kbwire.SearchStopComplete, kbwire.SearchCauseNone, false},
 		{kbwire.SearchStopScanTruncated, kbwire.SearchCauseDeadline, true},
 	} {
-		out, err := c.formatSearchToolOutput(t.Context(), "delivery", "", 0, 0, nil, false, false, false, true, tc.reason, tc.cause, match)
+		out, err := c.formatSearchToolOutput(t.Context(), nil, "delivery", "", 0, 0, nil, false, false, false, true, tc.reason, tc.cause, match)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -716,6 +717,56 @@ func TestMainFactsSkipsFillerAndCredentialRequests(t *testing.T) {
 	for _, q := range []string{"天气", "Go", "继续查配送", "39757"} {
 		if skipFactTurn(q) {
 			t.Fatalf("dropped topic %q", q)
+		}
+	}
+}
+
+func TestMainFactsInterfaceFeedback(t *testing.T) {
+	h := newHost(t)
+	_, ref := archiveSemanticChat(t, h)
+	ctx := WithMemoryPersonal(t.Context(), true)
+	c := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
+		return []wire.MemoryEntriesResult{{Tagged: true, Entries: []wire.MemoryEntry{{ID: "unrelated", Text: "Check the orchard irrigation schedule", Layer: "fact", Status: "active", SourceRef: ref}}}}
+	}))
+	for _, q := range []string{"check it yourself, nothing there", "你自己点开看看 根本没有？？", "看下图", "这里不对", "你再看看截图，还是找不到啊", "这个按钮在哪？", "怎么还是看不到", "如图，怎么回事", "这是什么？", "[图片] 图里这个呢？"} {
+		if got := c.MainFacts(ctx, q, nil); len(got) != 0 {
+			t.Fatalf("unexpected recall for %q", q)
+		}
+	}
+	for _, q := range []string{"截图", "图", "我在哪", "订单怎么退款", "看下图，支付按钮在哪", "Atlas 根本没有", "点开看看 #39757", "你自己点开看看 配送时间不对", "Go"} {
+		if skipFactTurn(q) {
+			t.Errorf("dropped topic %q", q)
+		}
+	}
+}
+
+func TestMainFactsVerifiedWorkerShare(t *testing.T) {
+	h := newHost(t)
+	ctx := WithMemoryPersonal(t.Context(), true)
+	for _, tc := range []struct{ shared, mixed bool }{{true, false}, {true, true}, {false, false}} {
+		tags := []string{kb.RememberTag}
+		want := proto.MemoryInjectionSourceExtension
+		if tc.shared {
+			tags = append(tags, kb.WorkerShareTag)
+			want = proto.MemoryInjectionSourceProjectShared
+		}
+		const body = "Orchard irrigation schedule"
+		if _, err := h.e.PutUserDoc(kb.DocWrite{ID: retainedRememberID, Title: "Example", Body: body, Tags: tags}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		doc, _ := h.e.Store.Item(kb.KindDoc, retainedRememberID)
+		row := wire.MemoryEntry{ID: "a", Layer: "fact", Status: "active", SourceRef: kb.RememberSource(doc), Text: body}
+		if tc.mixed {
+			row.Observation = true
+			row.SourceRefs = []string{row.SourceRef, "external:notes.md"}
+			want = proto.MemoryInjectionSourceExtension
+		}
+		c := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
+			return []wire.MemoryEntriesResult{{Tagged: true, Entries: []wire.MemoryEntry{row}}}
+		}))
+		got := c.MainFacts(ctx, body, nil)
+		if len(got) != 1 || memoryapp.ClassifyInjectionSource(got[0]) != want {
+			t.Fatalf("%+v: want %q, got %+v", tc, want, got)
 		}
 	}
 }

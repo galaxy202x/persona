@@ -13,10 +13,10 @@ import type { TodoWriteDelta } from "./todo-board-wire";
 import {
   isPersonalDomainRow,
   personalItemToTodo,
-  splitTodoPatchByDomain,
   taskDomainBackboneEnabled,
   type PersonalItemLike,
 } from "./todo-domain-wire";
+import { splitTodoPatchByDomain } from "./todo-patch-split";
 import type { TodoStillRunning } from "./todo-view-wire";
 import type { Todo, TodoCreateOptions, TodoImage, TodoMergeTrainResponse, TodoPatch } from "./todos";
 
@@ -103,7 +103,7 @@ export async function confirmCoreTaskCreate(
 
 /** Whether the strict domain backbone should create through Core `/tasks` (advertised contract or kernel). */
 function taskCreateDomainEnabled(): boolean {
-  return taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel);
+  return taskDomainBackboneEnabled(getState().features);
 }
 
 /** Fold a Core `{task: TaskWritten}` create reply (or a legacy `{todo}` reply) into the wide Todo cache row. */
@@ -205,7 +205,7 @@ export async function updateTodoReply(id: string, patch: TodoPatch, manager?: st
 
   // Personal-domain rows write through the Personal To-dos module item route. The module owns the day/reminder
   // schedule fields; its `{item}` reply is adapted back to the wide Todo cache shape.
-  if (taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel) && isPersonalDomainRow(known)) {
+  if (taskDomainBackboneEnabled(getState().features) && isPersonalDomainRow(known)) {
     const headers = manager ? { [MANAGER_HEADER]: manager } : taskOwnerHeaders(enc(id), manager);
     const res = await api<{ item?: PersonalItemLike }>(`/modules/personal-todos/items/${enc(id)}`, {
       method: "PATCH",
@@ -219,7 +219,7 @@ export async function updateTodoReply(id: string, patch: TodoPatch, manager?: st
 
   // Core path: never forward personal-only schedule scalars (`due_date`, `remind_at`) into PATCH /tasks/{id}. Those
   // keys are split out; the legacy /todos twin below still accepts the full patch for N-1 hubs.
-  const corePatch = taskDomainBackboneEnabled(getState().features, getState().assistant?.tasks_kernel)
+  const corePatch = taskDomainBackboneEnabled(getState().features)
     ? domainSplit.core as TodoPatch
     : patch;
   const raw = await taskWriteTwin<unknown>(id, manager, "", "PATCH", { json: corePatch });

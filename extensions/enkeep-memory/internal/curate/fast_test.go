@@ -11,10 +11,52 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/export"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/hubapi"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/stub"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+func TestRunFastInvalidOutputKeepsCursorPending(t *testing.T) {
+	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	day := now.Format("2006-01-02")
+	const id = "persona-synthetic-garden"
+	e, detail := makeSyntheticOrchardChat(id, "Synthetic Garden", now)
+	kb := &synthBackfillKB{
+		day:     day,
+		entries: []wire.KBEntry{e},
+		details: map[string]wire.KBDetail{"chats/" + id: detail},
+		days: map[string]wire.KBDayResult{id + "@" + day: {Day: day, Messages: []wire.KBDayMessage{
+			{N: 1, Text: "09:00 我: 我说过了，花盆别再摆窗台"},
+		}}},
+	}
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &countingFuncModel{fn: func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{StopReason: "max_tokens", OutTokens: 16384}, nil
+	}}
+	c := &Curator{Src: kb, Model: m, St: st, Cfg: Defaults(), Loc: time.UTC, Now: func() time.Time { return now }}
+	ctx := context.Background()
+	key := "chats/" + id + "@" + day
+	if n, err := c.RunFast(ctx); err != nil || n != 0 || m.calls.Load() != 1 {
+		t.Fatalf("failed digest: processed=%d calls=%d error=%v", n, m.calls.Load(), err)
+	}
+	if seen, _ := st.FastSeenOverlay(); seen[key] != 0 || seen["@reads@"+day] != 0 {
+		t.Fatalf("fast progress advanced: %v", seen)
+	}
+	m.fn = func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{Text: `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`}, nil
+	}
+	if n, err := c.RunFast(ctx); err != nil || n != 1 || m.calls.Load() != 2 {
+		t.Fatalf("retry: processed=%d calls=%d error=%v", n, m.calls.Load(), err)
+	}
+	if n, err := c.RunFast(ctx); err != nil || n != 0 || m.calls.Load() != 2 {
+		t.Fatalf("repeated run: processed=%d calls=%d error=%v", n, m.calls.Load(), err)
+	}
+}
 
 // The fast path reads today's assistant conversation once the user corrects the assistant in it, and only lines it
 // has not looked at; other conversations and other sources are not read. Synthetic fixture.

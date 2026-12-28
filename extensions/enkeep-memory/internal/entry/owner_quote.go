@@ -85,10 +85,10 @@ func LookupSessionHint(lookup SessionHintLookup, ref string) SessionQuoteHint {
 var weakTaskTodoPathRe = regexp.MustCompile(`(?i)(?:^|[/\\._-])task-todo[_-]`)
 
 // IsNonOwnerRole reports whether role explicitly denotes a non-owner speaker
-// (assistant, agent draft, or bot).
+// (another person, assistant, agent draft, or bot).
 func IsNonOwnerRole(role string) bool {
 	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "assistant", "agent_draft", "bot":
+	case "other", "assistant", "agent_draft", "bot":
 		return true
 	}
 	return false

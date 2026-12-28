@@ -59,7 +59,7 @@
   "push_failed_title": "Persona server update failed",
   "push_failed_body": "{why}. This version won’t be installed automatically again.",
   "reason_no_database": "Couldn’t reach the database",
-  "reason_machines_missing": "These machines didn’t reconnect within 2 minutes: {machines}",
+  "reason_machines_missing": "For some connection types, none of the computers online before the update were back after 2 minutes ({machines})",
   "list_sep": ", ",
   "push_updated_title": "Persona server updated to {version}",
   "push_updated_body": "Installed automatically while the assistant and agents were idle. Persona on your computers will switch to this version too.",

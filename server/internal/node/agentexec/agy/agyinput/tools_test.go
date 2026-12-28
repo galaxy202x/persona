@@ -233,3 +233,41 @@ func TestAgyMultiEditFoldChangesAndTruncation(t *testing.T) {
 		t.Fatalf("truncated element ReplacementChunks fold change = %+v, want Path=/repo/d.go non-zero counts Exact=false", gotTruncItem)
 	}
 }
+
+func TestAgyToolInputCanonicalizesManagedBrainPaths(t *testing.T) {
+	const (
+		profileImg   = "/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/sid/scratch/preview.png"
+		sharedImg    = "/home/demo/.gemini/antigravity-cli/brain/sid/scratch/preview.png"
+		profilePlan  = "/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/sid/plan.md"
+		sharedPlan   = "/home/demo/.gemini/antigravity-cli/brain/sid/plan.md"
+		profileToken = "/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+		traversal    = "/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/../antigravity-oauth-token-unified"
+	)
+
+	cases := []struct {
+		name, call, raw, wantTool, wantField, wantPath string
+	}{
+		{"read_file brain", "read_file", `{"Path":"` + profileImg + `"}`, "Read", "file_path", sharedImg},
+		{"write_file brain", "write_file", `{"Path":"` + profileImg + `","Content":"x"}`, "Write", "file_path", sharedImg},
+		{"edit_file brain", "edit_file", `{"Path":"` + profilePlan + `","Target":"a","Replacement":"b"}`, "Edit", "file_path", sharedPlan},
+		{"grep_search brain", "grep_search", `{"Query":"q","SearchPath":"/home/demo/.persona/agy-profiles/oauth/home/.gemini/antigravity-cli/brain/sid"}`, "Grep", "path", "/home/demo/.gemini/antigravity-cli/brain/sid"},
+		{"plan artifact brain", "write_file", `{"Path":"` + profilePlan + `","Content":"# Plan","ArtifactMetadata":{"RequestFeedback":true}}`, "ExitPlanMode", "file_path", sharedPlan},
+		{"profile token untouched", "read_file", `{"Path":"` + profileToken + `"}`, "Read", "file_path", profileToken},
+		{"brain traversal untouched", "read_file", `{"Path":"` + traversal + `"}`, "Read", "file_path", traversal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTool, gotInput := tool(tc.call, json.RawMessage(tc.raw))
+			if gotTool != tc.wantTool {
+				t.Fatalf("tool = %q, want %q", gotTool, tc.wantTool)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(gotInput, &decoded); err != nil {
+				t.Fatalf("unmarshal %s: %v", gotInput, err)
+			}
+			if got := decoded[tc.wantField]; got != tc.wantPath {
+				t.Fatalf("%s = %q, want %q", tc.wantField, got, tc.wantPath)
+			}
+		})
+	}
+}

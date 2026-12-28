@@ -8,11 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
 // maxTextChars is the longest description or comment Jira accepts (jira.text.field.character.limit, 32,767 on Jira Cloud).
 const maxTextChars = 32767
+
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(base, actionWriteTimeout)
+}
 
 type createArgs struct {
 	ProjectID   string `json:"project_id"`
@@ -164,7 +175,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		preflight = func() error {
 			types, err := cli.issueTypes(ctx, in.ProjectID)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cli, err)
 				return err
 			}
 			for _, typ := range types {
@@ -175,6 +186,8 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return errors.New("issue type does not belong to this project or is a subtask")
 		}
 		fn = func() (string, error) {
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
 			payload := createPayloadFields{
 				Project:   idRef{ID: in.ProjectID},
 				IssueType: idRef{ID: in.IssueTypeID},
@@ -187,14 +200,18 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if in.AssigneeID != "" {
 				payload.Assignee = &accountRef{AccountID: in.AssigneeID}
 			}
-			item, err := cli.create(ctx, createRequest{Fields: payload})
+			item, err := cli.create(writeCtx, createRequest{Fields: payload})
 			if err != nil {
-				a.record(err)
+				a.recordFor(cli, err)
 				return "", err
 			}
 			issueKey := oneLine(clipText(strings.TrimSpace(item.Key), 128))
 			if issueKey == "" {
 				return "", errors.New("Jira returned no issue key")
+			}
+			a.recordFor(cli, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return "Created Jira issue " + issueKey, nil
 		}
@@ -213,24 +230,24 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		legacyKey = string(keyData)
 		key = hashReceiptKey(keyData)
 		fn = func() (string, error) {
-			if err := cli.comment(ctx, in.Key, in.Body); err != nil {
-				a.record(err)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if err := cli.comment(writeCtx, in.Key, in.Body); err != nil {
+				a.recordFor(cli, err)
 				return "", err
+			}
+			a.recordFor(cli, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return "Commented on Jira issue " + in.Key, nil
 		}
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	text, replayed, err := store.commitWithKeys(ctx, requestID, key, legacyKey, preflight, fn)
+	text, _, err := store.commitWithKeys(ctx, requestID, key, legacyKey, preflight, fn)
 	if err != nil {
 		return nil, err
-	}
-	if !replayed {
-		a.record(nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
-		}
 	}
 	return map[string]any{"text": text}, nil
 }

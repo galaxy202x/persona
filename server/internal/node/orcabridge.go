@@ -136,7 +136,7 @@ func (rh *RuntimeHost) runOrcaBridge(ctx context.Context, c *orcahost.Runtime) e
 	defer cancel()
 	hostEnd, bridgeEnd := net.Pipe()
 	go func() {
-		rh.serveConn(ctx, hostEnd, "", "")
+		rh.serveConn(ctx, hostEnd, "")
 		cancel()
 	}()
 	instance := newUUID()

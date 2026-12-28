@@ -1429,7 +1429,7 @@ func TestBotStateMachineBoundedSeededProperty(t *testing.T) {
 		{botID: "bot-gamma", userID: "gamma@im.wechat"},
 	}
 
-	seeds := []uint64{1, 7, 42, 1337, 20261227}
+	seeds := []uint64{1, 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 20261227}
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed_%d", seed), func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))

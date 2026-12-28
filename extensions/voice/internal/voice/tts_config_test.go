@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -126,116 +127,89 @@ func TestDeriveTTSURLs(t *testing.T) {
 	}
 }
 
-// form is the settings form's upstream with more fields of the form (a JSON object's members, or "").
-func form(more string) json.RawMessage {
-	if more != "" {
-		more = "," + more
+func firstTTS(t *testing.T, cfg Config) TTSEndpoint {
+	t.Helper()
+	if len(cfg.Providers) == 0 {
+		t.Fatal("no provider")
 	}
-	return json.RawMessage(`{"url":"wss://rt.example.com/v1/live","models":["m1"]` + more + `}`)
+	ep, err := cfg.TTSFor(context.Background(), &cfg.Providers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ep
 }
 
-func TestMergeTTSConfig(t *testing.T) {
-	// Without TTS configured, behavior is unchanged.
-	c, err := Merge(Sources{Form: form(""), Key: "k"})
+func parseTTSSettings(t *testing.T, ttsJSON string, secrets map[string]string) Config {
+	t.Helper()
+	raw := `{"services":[{"_id":"key","kind":"live","url":"wss://rt.example.com/v1/live","models":"m1"}]`
+	if ttsJSON != "" {
+		raw += `,"tts_services":[{"_id":"tts_key",` + ttsJSON + `}]`
+	}
+	raw += `}`
+	cfg, err := parseSettings(json.RawMessage(raw), secrets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.HasTTS() || c.TTS().Configured() || len(c.Warnings) != 0 || len(c.Providers) != 1 {
-		t.Fatalf("without TTS: has=%v ep=%+v warnings=%v", c.HasTTS(), c.TTS(), c.Warnings)
+	return cfg
+}
+
+func TestTTSServiceEntry(t *testing.T) {
+	// No synthesis entry: the realtime provider speaks its own audio.
+	c := parseTTSSettings(t, "", map[string]string{"key": "k"})
+	if len(c.Providers) != 1 || c.Providers[0].TTSURL != "" {
+		t.Fatalf("without TTS entry: %+v", c.Providers)
 	}
 
-	// Form TTS settings + secret tts_key; empty tts_model resolves to "default".
-	c, err = Merge(Sources{
-		Form: form(`
-			"tts_url": "https://tts.example.com/custom",
-			"tts_default_voice": "af_heart",
-			"tts_sample_rate": 24000`),
-		Key:    "k",
-		TTSKey: "sk-tts-form",
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Entry settings and its own secret; an empty model resolves to "default".
+	c = parseTTSSettings(t, `"url":"https://tts.example.com/custom","voice":"af_heart","sample_rate":"24000"`,
+		map[string]string{"key": "k", "tts_key": "sk-tts-form"})
+	if len(c.Warnings) != 0 {
+		t.Fatalf("warnings %v", c.Warnings)
 	}
-	ep := c.TTS()
-	if !c.HasTTS() || !ep.Configured() || len(c.Warnings) != 0 ||
-		ep.SpeechURL() != "https://tts.example.com/custom/v1/audio/speech" ||
+	ep := firstTTS(t, c)
+	if ep.SpeechURL() != "https://tts.example.com/custom/v1/audio/speech" ||
 		ep.VoicesURL() != "https://tts.example.com/custom/v1/audio/voices" ||
-		ep.Model() != DefaultTTSModel ||
-		ep.DefaultVoice() != "af_heart" ||
-		ep.SampleRate() != 24000 ||
-		ep.Key() != "sk-tts-form" {
-		t.Fatalf("form TTS: ep=%+v warnings=%v", ep, c.Warnings)
+		ep.Model() != DefaultTTSModel || ep.DefaultVoice() != "af_heart" ||
+		ep.SampleRate() != 24000 || ep.Key() != "sk-tts-form" {
+		t.Fatalf("TTS endpoint %+v", ep)
 	}
 
-	// An address, model, voice and rate of the form's; an inline tts_key is ignored (the key is the secret only).
-	c, err = Merge(Sources{
-		Form: form(`
-			"tts_url":"http://127.0.0.1:8880/v1/audio/speech",
-			"tts_model":"org/model-v1",
-			"tts_default_voice":"voice_1",
-			"tts_sample_rate":16000,
-			"tts_key":"inline-ignored"`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ep = c.TTS()
-	if !c.HasTTS() || len(c.Warnings) != 0 ||
-		ep.SpeechURL() != "http://127.0.0.1:8880/v1/audio/speech" ||
-		ep.VoicesURL() != "http://127.0.0.1:8880/v1/audio/voices" ||
-		ep.Model() != "org/model-v1" ||
-		ep.DefaultVoice() != "voice_1" ||
-		ep.SampleRate() != 16000 ||
-		ep.Key() != "" {
-		t.Fatalf("form TTS without a key: ep=%+v warnings=%v", ep, c.Warnings)
+	// Address, model, voice and rate; an inline tts_key in JSON is not a credential (secret only).
+	c = parseTTSSettings(t, `"url":"http://127.0.0.1:8880/v1/audio/speech","model":"org/model-v1","voice":"voice_1","sample_rate":"16000","key":"inline-ignored"`, map[string]string{"key": "k"})
+	ep = firstTTS(t, c)
+	if ep.SpeechURL() != "http://127.0.0.1:8880/v1/audio/speech" ||
+		ep.Model() != "org/model-v1" || ep.DefaultVoice() != "voice_1" ||
+		ep.SampleRate() != 16000 || ep.Key() != "" {
+		t.Fatalf("entry without secret: %+v", ep)
 	}
 
-	// The tts_key secret is bound to the form's tts_url: without one it is not attached.
-	c, err = Merge(Sources{Form: form(""), Key: "k", TTSKey: "stray-secret-ignored"})
-	if err != nil || c.HasTTS() || c.TTSKey != "" {
-		t.Fatalf("a key without tts_url: has=%v key=%q err=%v", c.HasTTS(), c.TTSKey, err)
+	// A secret without an entry is not attached to anything.
+	c = parseTTSSettings(t, "", map[string]string{"key": "k", "tts_key": "stray"})
+	if c.Providers[0].TTSURL != "" {
+		t.Fatalf("stray tts secret attached: %+v", c.Providers[0])
 	}
 
-	// Boundary sample rates 8000 and 48000 are accepted without warnings.
+	// Boundary sample rates.
 	for _, rate := range []int{8000, 48000} {
-		c, err = Merge(Sources{
-			Form: json.RawMessage(`{"tts_url":"https://tts.example.com","tts_sample_rate":` + jsonNumber(rate) + `}`),
-		})
-		if err != nil || !c.HasTTS() || c.TTS().SampleRate() != rate || len(c.Warnings) != 0 {
-			t.Fatalf("rate %d: ep=%+v warnings=%v err=%v", rate, c.TTS(), c.Warnings, err)
+		c = parseTTSSettings(t, `"url":"https://tts.example.com","sample_rate":"`+jsonNumber(rate)+`"`, map[string]string{"key": "k"})
+		if len(c.Warnings) != 0 || firstTTS(t, c).SampleRate() != rate {
+			t.Fatalf("rate %d: warnings=%v ep=%+v", rate, c.Warnings, firstTTS(t, c))
 		}
 	}
 }
 
-func TestMergeTTSBadValuesWarnWithoutStoppingExtension(t *testing.T) {
-	// Bad tts_url disables TTS with a warning and keeps the extension and its realtime provider running.
-	c, err := Merge(Sources{
-		Form:   form(`"tts_url":"wss://not-http.example.com"`),
-		Key:    "k",
-		TTSKey: "sk-never-sent",
-	})
-	if err != nil {
-		t.Fatalf("bad tts_url must not fail Merge: %v", err)
-	}
-	if c.HasTTS() || c.TTS().Configured() || c.TTSKey != "" || len(c.Providers) != 1 || !slices.Contains(c.Warnings, WarnTTSURL) {
-		t.Fatalf("bad tts_url: has=%v key=%q providers=%d warnings=%v", c.HasTTS(), c.TTSKey, len(c.Providers), c.Warnings)
+func TestTTSServiceBadValuesWarnWithoutStopping(t *testing.T) {
+	// A bad URL drops the entry with a warning; the realtime provider stays.
+	c := parseTTSSettings(t, `"url":"wss://not-http.example.com"`, map[string]string{"key": "k", "tts_key": "sk-never-sent"})
+	if len(c.Providers) != 1 || c.Providers[0].TTSURL != "" || !slices.Contains(c.Warnings, WarnTTSURL) {
+		t.Fatalf("bad url: providers=%+v warnings=%v", c.Providers, c.Warnings)
 	}
 
-	// Bad tts_model, tts_default_voice and tts_sample_rate warn and fall back while keeping TTS enabled.
-	c, err = Merge(Sources{
-		Form: form(`
-			"tts_url":"https://tts.example.com",
-			"tts_model":"bad model name",
-			"tts_default_voice":"../invalid voice",
-			"tts_sample_rate":7999`),
-		Key: "k",
-	})
-	if err != nil {
-		t.Fatalf("bad optional TTS fields must not fail Merge: %v", err)
-	}
-	ep := c.TTS()
-	if !c.HasTTS() || ep.Model() != DefaultTTSModel || ep.DefaultVoice() != "" || ep.SampleRate() != 0 {
-		t.Fatalf("fallbacks: ep=%+v", ep)
+	// Bad model/voice/rate warn and fall back while the entry stays usable.
+	c = parseTTSSettings(t, `"url":"https://tts.example.com","model":"bad model name","voice":"../invalid voice","sample_rate":"7999"`, map[string]string{"key": "k"})
+	ep := firstTTS(t, c)
+	if ep.Model() != DefaultTTSModel || ep.DefaultVoice() != "" || ep.SampleRate() != 0 {
+		t.Fatalf("fallbacks: %+v", ep)
 	}
 	for _, want := range []string{WarnTTSModel, WarnTTSDefaultVoice, WarnTTSSampleRate} {
 		if !slices.Contains(c.Warnings, want) {
@@ -243,103 +217,55 @@ func TestMergeTTSBadValuesWarnWithoutStoppingExtension(t *testing.T) {
 		}
 	}
 
-	// Sample rate above upper bound and overly long model name also warn.
-	c, err = Merge(Sources{
-		Form: form(`
-			"tts_url":"https://tts.example.com",
-			"tts_model":"` + strings.Repeat("a", 129) + `",
-			"tts_sample_rate":48001`),
-		Key: "k",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !c.HasTTS() || c.TTS().Model() != DefaultTTSModel || c.TTS().SampleRate() != 0 ||
+	// Overlong model and over-high rate warn.
+	c = parseTTSSettings(t, `"url":"https://tts.example.com","model":"`+strings.Repeat("a", 129)+`","sample_rate":"48001"`, map[string]string{"key": "k"})
+	ep = firstTTS(t, c)
+	if ep.Model() != DefaultTTSModel || ep.SampleRate() != 0 ||
 		!slices.Contains(c.Warnings, WarnTTSModel) || !slices.Contains(c.Warnings, WarnTTSSampleRate) {
-		t.Fatalf("upper-bound checks: ep=%+v warnings=%v", c.TTS(), c.Warnings)
+		t.Fatalf("upper bounds: ep=%+v warnings=%v", ep, c.Warnings)
 	}
 }
 
-// What initialize hands over: the settings and the secrets key and tts_key.
-func TestFromSettingsReadsTTSKey(t *testing.T) {
-	c, err := FromSettings(json.RawMessage(`{"url":"wss://live.example.com/v1/live","tts_url":"https://tts.example.com","tts_default_voice":"af_heart"}`),
+func TestFromSettingsTTSServiceSecret(t *testing.T) {
+	c, err := FromSettings(json.RawMessage(`{"services":[{"_id":"key","kind":"live","url":"wss://live.example.com/v1/live"}],"tts_services":[{"_id":"tts_key","url":"https://tts.example.com","voice":"af_heart"}]}`),
 		map[string]string{"key": "sk-live", "tts_key": "sk-tts"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ep := c.TTS()
-	if !c.HasTTS() || ep.SpeechURL() != "https://tts.example.com/v1/audio/speech" || ep.Key() != "sk-tts" || ep.DefaultVoice() != "af_heart" {
-		t.Fatalf("FromSettings TTS: ep=%+v", ep)
+	ep := firstTTS(t, c)
+	if ep.SpeechURL() != "https://tts.example.com/v1/audio/speech" || ep.Key() != "sk-tts" || ep.DefaultVoice() != "af_heart" {
+		t.Fatalf("FromSettings TTS: %+v", ep)
 	}
 }
 
-func TestDirectConfigStructResolvesTTS(t *testing.T) {
-	cfg := Config{
-		TTSURL:          "https://tts.example.com/api",
-		TTSDefaultVoice: "v1",
-		TTSSampleRate:   24000,
-		TTSKey:          "sk-direct",
-	}
-	if !cfg.HasTTS() {
-		t.Fatal("expected HasTTS true")
-	}
-	ep := cfg.TTS()
+func TestResolveTTSDirectly(t *testing.T) {
+	ep, _ := resolveTTS("https://tts.example.com/api", "v1", "v1", 24000, nil, "sk-direct", "")
 	if ep.SpeechURL() != "https://tts.example.com/api/v1/audio/speech" ||
 		ep.VoicesURL() != "https://tts.example.com/api/v1/audio/voices" ||
-		ep.Model() != DefaultTTSModel || ep.DefaultVoice() != "v1" || ep.SampleRate() != 24000 || !ep.SendLanguage() || ep.Key() != "sk-direct" {
-		t.Fatalf("direct Config TTS: %+v", ep)
+		ep.Model() != "v1" || ep.DefaultVoice() != "v1" || ep.SampleRate() != 24000 ||
+		!ep.SendLanguage() || ep.Key() != "sk-direct" {
+		t.Fatalf("resolveTTS: %+v", ep)
 	}
 }
 
-func TestMergeTTSSendLanguageSwitch(t *testing.T) {
-	baseHub := json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}],"tts_url":"https://tts.example.com"}`)
-
-	// Default is true when unset.
-	c, err := Merge(Sources{HubJSON: baseHub})
+func TestTTSSendLanguageSwitch(t *testing.T) {
+	// Unset defaults to true.
+	c := parseTTSSettings(t, `"url":"https://tts.example.com"`, map[string]string{"key": "k"})
+	if !firstTTS(t, c).SendLanguage() {
+		t.Fatal("expected default SendLanguage true")
+	}
+	// Global tts_send_language=false applies to the migrated entry.
+	c, err := parseSettings(json.RawMessage(`{"services":[{"_id":"key","kind":"live","url":"wss://rt.example.com/v1/live"}],"tts_services":[{"_id":"tts_key","url":"https://tts.example.com"}],"tts_send_language":false}`), map[string]string{"key": "k"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.TTS().SendLanguage() {
-		t.Fatal("expected SendLanguage() to default to true")
+	if firstTTS(t, c).SendLanguage() {
+		t.Fatal("global tts_send_language=false must disable the hint")
 	}
-
-	// Form false disables it.
-	c, err = Merge(Sources{
-		HubJSON: baseHub,
-		Form:    json.RawMessage(`{"tts_send_language":false}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.TTS().SendLanguage() {
-		t.Fatal("expected Form tts_send_language=false to disable SendLanguage()")
-	}
-
-	// hub.json false disables it when form omits the field; form true re-enables it.
-	hubOff := json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}],"tts_url":"https://tts.example.com","tts_send_language":false}`)
-	c, err = Merge(Sources{HubJSON: hubOff})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.TTS().SendLanguage() {
-		t.Fatal("expected hub.json tts_send_language=false to disable SendLanguage()")
-	}
-	c, err = Merge(Sources{
-		HubJSON: hubOff,
-		Form:    json.RawMessage(`{"tts_send_language":true}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !c.TTS().SendLanguage() {
-		t.Fatal("expected Form tts_send_language=true to override hub.json false")
-	}
-
-	// Direct Config with explicit false disables it.
-	off := false
-	direct := Config{TTSURL: "https://tts.example.com", TTSSendLanguage: &off}
-	if direct.TTS().SendLanguage() {
-		t.Fatal("expected direct Config TTSSendLanguage=false to disable SendLanguage()")
+	// Entry-level send_language overrides.
+	c = parseTTSSettings(t, `"url":"https://tts.example.com","send_language":"true"`, map[string]string{"key": "k"})
+	if !firstTTS(t, c).SendLanguage() {
+		t.Fatal("entry send_language=true must keep the hint")
 	}
 }
 

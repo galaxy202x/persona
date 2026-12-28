@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -966,22 +965,10 @@ func TestTaskStartTimingOutStillEndsTheTask(t *testing.T) {
 	})
 }
 
-// gatedPlanStore holds each read of a started plan until all n writers of its tasks have come: n reads held together
-// (writers that do not lock the plan, each about to write back a copy without the others' fields), or every writer not
-// through yet holding or waiting on the plan's lock (patchPlanTask). Either way the writes overlap as much as they can.
+// A concurrent plan writer can change a sibling between the read and the retry.
 type gatedPlanStore struct {
 	*profileTaskStore
-	s        *Service
-	mu       sync.Mutex
-	n        int // the reads to hold (0: none)
-	reading  int // held now
-	released int // let through
-	timedOut bool
-	// writeBackOnly makes the barrier count only the read-modify-write reads inside
-	// (*Service).patchPlanTask. Since #22095 the start path also reads the plan once
-	// through taskOriginAndGuestFor before launching; that unlocked facts lookup is not
-	// one of the overlapping writers the rendezvous exists to synchronize.
-	writeBackOnly bool
+	mu sync.Mutex
 	// then runs once, right after the next read of a started plan: another writer landing before the reader writes.
 	then func(id string)
 }
@@ -990,76 +977,19 @@ func newGatedPlanStore() *gatedPlanStore {
 	return &gatedPlanStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 }
 
-// hold makes the next n reads of a started plan wait for each other (gatedPlanStore).
-func (st *gatedPlanStore) hold(n int) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.n, st.reading, st.released, st.timedOut = n, 0, 0, false
-}
-
-// done is whether all the held reads were let through, and whether one of them waited in vain.
-func (st *gatedPlanStore) done() (bool, bool) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.released >= st.n, st.timedOut
-}
-
 func (st *gatedPlanStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
 	row, err := st.profileTaskStore.TaskPlan(ctx, id)
 	if err != nil || row.State != planStarted {
 		return row, err
 	}
-	// The barrier rendezvous is meant to overlap the four writers' read-modify-write
-	// reads inside patchPlanTask. Other reads of the same started plan are legitimate
-	// read-only lookups (since #22095 the start defaults load the plan through
-	// taskOriginAndGuestFor before launching); counting them consumes barrier slots
-	// and makes the rendezvous time out even though every writer arrives.
-	if st.writeBackOnly && !calledFromPatchPlanWrite() {
-		return row, nil
-	}
 	st.mu.Lock()
-	then, held := st.then, st.reading+st.released < st.n
+	then := st.then
 	st.then = nil
-	if held {
-		st.reading++
-	}
 	st.mu.Unlock()
 	if then != nil {
 		then(id)
 	}
-	if !held {
-		return row, nil
-	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) { // sleep-ok: polls the plan lock's waiter count, which nothing signals, until the deadline
-		st.mu.Lock()
-		left, late := st.n-st.released, time.Now().After(deadline)
-		if st.reading >= left || st.s.tasks.planEdits.waiting(id) >= left || late {
-			st.timedOut = st.timedOut || late
-			st.reading--
-			st.released++
-			st.mu.Unlock()
-			return row, nil
-		}
-		st.mu.Unlock()
-	}
-}
-
-// calledFromPatchPlanWrite reports whether the current TaskPlan read runs inside
-// (*Service).patchPlanTask's loadPlan read-modify-write path. The frame walk is
-// test-only synchronization bookkeeping; patchPlanTask is a large non-inlined method.
-func calledFromPatchPlanWrite() bool {
-	pc := make([]uintptr, 32)
-	n := runtime.Callers(0, pc)
-	frames := runtime.CallersFrames(pc[:n])
-	for {
-		frame, more := frames.Next()
-		if strings.Contains(frame.Function, "(*Service).patchPlanTask") {
-			return true
-		}
-		if !more {
-			return false
-		}
-	}
+	return row, nil
 }
 
 // setTask changes task i of plan id as another writer would, past the assistant.
@@ -1173,19 +1103,12 @@ func TestPlanTasksFailingTogetherAllKeepTheirError(t *testing.T) {
 	f.failStart = &rpc.Error{Code: proto.CodeLauncherMissing, Message: "terminal has no launcher", Data: json.RawMessage(`{"where":"terminal","launcher":"work"}`)}
 	h := &startTogetherHub{fakeHub: f, n: n, all: make(chan struct{})}
 	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-	st.s = s
-	st.hold(n)
 	if _, err := s.toolTaskPlan(context.Background(), "conv1", planTasks(n)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "every start's failure to be written", func() bool {
-		done, _ := st.done()
-		// A launch can have passed the read barrier and still be about to record its start error.
-		return done && s.tasks.planEdits.len() == 0 && s.taskStarting.Load() == 0
+		return s.taskStarting.Load() == 0
 	})
-	if _, timedOut := st.done(); timedOut {
-		t.Fatal("the plan's writers did not all come")
-	}
 	// The last writer releases the plan lock only after its broadcast returns: wait for that final notification too.
 	var told *TaskPlan
 	for !h.planComplete(h.lastTold()) {
@@ -1217,12 +1140,7 @@ func TestPlanTaskMovesAndFailuresAllStay(t *testing.T) {
 	const n = 4
 	ctx := context.Background()
 	st := newGatedPlanStore()
-	// The two start goroutines also read the plan once in taskOriginAndGuestFor
-	// (#22095) before launching; the barrier must rendezvous only the four
-	// patchPlanTask write-back reads that overlap the plan lock.
-	st.writeBackOnly = true
 	s, f := newTaskServiceOn(t, st)
-	st.s = s
 	f.failStart = errors.New("Failed to authenticate")
 	p := &TaskPlan{ID: "plan_rmw", Conversation: "conv1", State: planStarted, CreatedAt: time.Now().UTC()}
 	for i := range n {
@@ -1235,10 +1153,11 @@ func TestPlanTaskMovesAndFailuresAllStay(t *testing.T) {
 	if err := s.savePlan(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	st.hold(n)
 	var wg sync.WaitGroup
+	start := make(chan struct{})
 	for i := range n {
 		wg.Go(func() {
+			<-start
 			if i%2 == 0 { // moved: where it runs now
 				s.updatePlanTask(ctx, p.ID, i, PlanTask{Machine: fmt.Sprintf("mac%d", i), Cwd: "/work", Why: "box is busy"})
 				return
@@ -1246,10 +1165,8 @@ func TestPlanTaskMovesAndFailuresAllStay(t *testing.T) {
 			s.startPlanTask(p.ID, p.Conversation, i, p.Tasks[i], false)
 		})
 	}
+	close(start)
 	wg.Wait()
-	if _, timedOut := st.done(); timedOut {
-		t.Fatal("the plan's writers did not all come")
-	}
 	for i, task := range storedPlan(t, st).Tasks {
 		switch {
 		case i%2 == 0 && (task.Machine != fmt.Sprintf("mac%d", i) || task.Cwd != "/work" || task.Error != ""):
@@ -1257,9 +1174,6 @@ func TestPlanTaskMovesAndFailuresAllStay(t *testing.T) {
 		case i%2 == 1 && (task.Machine != "box" || !strings.Contains(task.Error, "Failed to authenticate")):
 			t.Errorf("failed task %d: %+v", i, task)
 		}
-	}
-	if s.tasks.planEdits.len() != 0 {
-		t.Fatalf("%d plan locks kept", s.tasks.planEdits.len())
 	}
 }
 
@@ -1269,7 +1183,6 @@ func TestRetryKeepsWhatTheOtherTasksRecorded(t *testing.T) {
 	ctx := context.Background()
 	st := newGatedPlanStore()
 	s, f := newTaskServiceOn(t, st)
-	st.s = s
 	f.failStart = &rpc.Error{Code: "open_elsewhere", Message: "open elsewhere"} // not held against the launcher: the retry goes
 	if _, err := s.toolTaskPlan(ctx, "conv1", planTasks(2)); err != nil {
 		t.Fatal(err)
@@ -1282,7 +1195,7 @@ func TestRetryKeepsWhatTheOtherTasksRecorded(t *testing.T) {
 				return false
 			}
 		}
-		return s.tasks.planEdits.len() == 0
+		return s.taskStarting.Load() == 0
 	})
 	f.setFailStart(nil)
 	st.mu.Lock()

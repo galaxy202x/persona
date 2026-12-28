@@ -53,16 +53,31 @@ func (k Keys) DirectChat() string { return k.directChat }
 
 // Keys are the route keys of the message m.
 func (r Routing) Keys(m channel.Message) Keys {
-	if r.policy != nil && m.GuestWindowRoute && r.policy.private != channel.PrivatePolicyPerChat() {
-		// The full-session visitor anchor is an internal legacy mechanism. Under the target private policy it keeps
-		// the shipped empty-mode behavior (opaque thread primary rewritten to the stable direct-chat key); the
-		// per-chat policy already owns that key natively and must not collapse topics into the window.
-		return Routing{mode: "", legacyThreads: r.legacyThreads}.legacyKeys(m)
-	}
 	if r.policy != nil {
+		if legacyEquivalent(r.policy.private, r.policy.group) && !r.matchesGroupOverride(m) {
+			// For a legacy-equivalent channel policy, a message that matches no group override keeps the exact legacy
+			// keys (including the guest window and incomplete identifier fallbacks); a matched group message still uses
+			// the override policy.
+			return Routing{mode: ProjectMode(r.policy.private, r.policy.group), legacyThreads: r.legacyThreads}.legacyKeys(m)
+		}
+		if m.GuestWindowRoute && r.policy.private != channel.PrivatePolicyPerChat() {
+			// The full-session visitor anchor is an internal legacy mechanism. Under the target private policy it keeps
+			// the shipped empty-mode behavior (opaque thread primary rewritten to the stable direct-chat key); the
+			// per-chat policy already owns that key natively and must not collapse topics into the window.
+			return Routing{mode: "", legacyThreads: r.legacyThreads}.legacyKeys(m)
+		}
 		return r.policyKeys(m)
 	}
 	return r.legacyKeys(m)
+}
+
+// matchesGroupOverride reports whether m is a group-like message whose chat has a per-group override.
+func (r Routing) matchesGroupOverride(m channel.Message) bool {
+	if r.policy == nil || !isGroupLike(m.ChatKind.Known()) {
+		return false
+	}
+	_, ok := r.policy.overrides[strings.TrimSpace(m.ChatID)]
+	return ok
 }
 
 func (r Routing) legacyKeys(m channel.Message) Keys {

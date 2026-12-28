@@ -362,6 +362,7 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
         { id: "core/conversation.task-tray-finished", visibility: "hidden" },
         { id: "core/conversation.task-tray-wrapup", visibility: "hidden" },
         { id: "core/conversation.task-tray-summary", visibility: "hidden" },
+        { id: "core/conversation.decision-reply-images", visibility: "hidden" },
       ],
     },
     "web:regular": {
@@ -378,6 +379,7 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
         { id: "core/conversation.task-tray-finished", visibility: "hidden" },
         { id: "core/conversation.task-tray-wrapup", visibility: "hidden" },
         { id: "core/conversation.task-tray-summary", visibility: "hidden" },
+        { id: "core/conversation.decision-reply-images", visibility: "hidden" },
       ],
     },
   },
@@ -470,6 +472,7 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
       count_rule: "none",
       entries: [
         { id: "core/message.background-activity", visibility: "hidden" },
+        { id: "core/message.turn-memory", visibility: "hidden" },
         { id: "core/message.thinking-block", visibility: "pinned" },
         { id: "core/message.work-steps", visibility: "pinned" },
         { id: "core/message.answer-body", visibility: "pinned", protected: true },
@@ -483,6 +486,7 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
       count_rule: "none",
       entries: [
         { id: "core/message.background-activity", visibility: "hidden" },
+        { id: "core/message.turn-memory", visibility: "hidden" },
         { id: "core/message.thinking-block", visibility: "pinned" },
         { id: "core/message.work-steps", visibility: "pinned" },
         { id: "core/message.answer-body", visibility: "pinned", protected: true },

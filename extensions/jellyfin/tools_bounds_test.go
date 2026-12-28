@@ -38,3 +38,20 @@ func TestItemsNextIndexStaysWithinHardCap(t *testing.T) {
 		t.Fatalf("suggested next index exceeds the hard cap:\n%s", text)
 	}
 }
+
+func TestFormatItemRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		ticks int64
+		want  string
+	}{
+		{-1, "unknown"}, {0, "unknown"}, {1, "<1s"}, {300_000_000, "30s"},
+		{45 * seriesMinute, "45m"}, {90 * seriesMinute, "1h 30m"},
+		{3601 * seriesSecond, "1h 1s"}, {61*seriesSecond + 1, "1m 1s"},
+	} {
+		item := sampleItem()
+		item.RunTimeTicks = tc.ticks
+		if got := formatItem(item); !strings.Contains(got, " | runtime: "+tc.want+" | progress: ") || strings.Contains(got, "runtime ticks") {
+			t.Errorf("runtime for %d ticks: %q, want %q", tc.ticks, got, tc.want)
+		}
+	}
+}

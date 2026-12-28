@@ -135,6 +135,10 @@ export class ReviewCenterStore {
   private scopeEpoch: number = 0;
   private listSeq: number = 0;
   private detailSeq: number = 0;
+  private mutationSeq: number = 0;
+  private activeMutationToken: number = 0;
+  private digestSeq: number = 0;
+  private activeDigestToken: number = 0;
   @Trace private detailView: number = 0;
   private cancelDownload: (() => void) | undefined = undefined;
   private detailMutationVersion: number = 0;
@@ -228,8 +232,10 @@ export class ReviewCenterStore {
       this.unreadTotal = 0;
       this.loadingList = false;
       this.loadingDetail = false;
+      this.activeMutationToken = 0;
       this.mutating = false;
       this.savingSettingsId = '';
+      this.activeDigestToken = 0;
       this.digestBusy = false;
       this.unsupported = false;
       this.listError = '';
@@ -298,6 +304,36 @@ export class ReviewCenterStore {
     this.retainers.clear();
     this.reset(model);
     this.detailPage = undefined;
+  }
+
+  private beginMutation(savingId: string = ''): number {
+    const token = ++this.mutationSeq;
+    this.activeMutationToken = token;
+    this.mutating = true;
+    if (savingId) this.savingSettingsId = savingId;
+    return token;
+  }
+
+  private endMutation(token: number, clearSavingId: boolean = false): void {
+    if (this.activeMutationToken === token) {
+      this.activeMutationToken = 0;
+      this.mutating = false;
+      if (clearSavingId) this.savingSettingsId = '';
+    }
+  }
+
+  private beginDigest(): number {
+    const token = ++this.digestSeq;
+    this.activeDigestToken = token;
+    this.digestBusy = true;
+    return token;
+  }
+
+  private endDigest(token: number): void {
+    if (this.activeDigestToken === token) {
+      this.activeDigestToken = 0;
+      this.digestBusy = false;
+    }
   }
 
   private retireDetailRead(): number {
@@ -485,7 +521,7 @@ export class ReviewCenterStore {
         this.listError = classifyReviewError(error as Object);
       }
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch) && seq === this.listSeq) {
+      if (epoch === this.scopeEpoch && seq === this.listSeq) {
         this.loadingList = false;
       }
     }
@@ -546,7 +582,7 @@ export class ReviewCenterStore {
     } finally {
       if (seq === this.detailSeq) {
         this.cancelDownload = undefined;
-        if (this.isScopeCurrent(model, generation, scope, epoch)) this.loadingDetail = false;
+        if (epoch === this.scopeEpoch) this.loadingDetail = false;
       }
     }
   }
@@ -569,7 +605,7 @@ export class ReviewCenterStore {
     }
     const seq = this.detailSeq, version = ++this.detailMutationVersion;
     const detailCurrent = (): boolean => ownerCurrent() && this.detailSeq === seq && this.detailMutationVersion === version;
-    this.mutating = true;
+    const mutToken = this.beginMutation();
     this.mutationError = '';
     try {
       const raw = await this.requestJson(model.repo(), reviewShareSeenPath(id), 'POST', {}, detailCurrent);
@@ -592,7 +628,7 @@ export class ReviewCenterStore {
       if (detailCurrent()) this.mutationError = classifyReviewError(error as Object);
       return false;
     } finally {
-      if (ownerCurrent()) this.mutating = false;
+      this.endMutation(mutToken);
     }
   }
 
@@ -657,7 +693,10 @@ export class ReviewCenterStore {
           mime_type: allowedMime,
           data_base64: encodeBytesToBase64(new Uint8Array(downloaded.data))
         });
-      } catch (_) {}
+      } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('wave21:review_asset_download_failed', typeof code === 'number' ? code : 0);
+      }
     }
     return out;
   }
@@ -728,7 +767,7 @@ export class ReviewCenterStore {
     const epoch = this.scopeEpoch;
     const admit = (): boolean => this.isScopeCurrent(model, generation, scope, epoch);
 
-    this.mutating = true;
+    const mutToken = this.beginMutation();
     try {
       const repo = model.repo();
       const assets = await this.collectLocalAssets(repo, draft, admit);
@@ -769,9 +808,7 @@ export class ReviewCenterStore {
       }
       return undefined;
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) {
-        this.mutating = false;
-      }
+      this.endMutation(mutToken);
     }
   }
 
@@ -796,8 +833,7 @@ export class ReviewCenterStore {
     const admit = (): boolean => this.isScopeCurrent(model, generation, scope, epoch);
     const atRequest = this.reviews.find((r: ReviewSnapshotSummary) => r.id === id);
     this.detailMutationVersion++;
-    this.mutating = true;
-    this.savingSettingsId = id;
+    const mutToken = this.beginMutation(id);
     this.mutationError = '';
     try {
       const raw = await this.requestJson(model.repo(), reviewSharePath(id), 'PATCH', body, admit);
@@ -819,7 +855,7 @@ export class ReviewCenterStore {
       if (admit() && seq === this.detailSeq && this.selectedId === id) this.mutationError = classifyReviewError(error as Object);
       return false;
     } finally {
-      if (admit()) { this.savingSettingsId = ''; this.mutating = false; }
+      this.endMutation(mutToken, true);
     }
   }
 
@@ -834,7 +870,7 @@ export class ReviewCenterStore {
 
     const seq = this.detailSeq, view = this.detailView;
     this.detailMutationVersion++;
-    this.mutating = true;
+    const mutToken = this.beginMutation();
     this.mutationError = '';
     try {
       const repo = model.repo();
@@ -860,7 +896,7 @@ export class ReviewCenterStore {
       if (admit() && seq === this.detailSeq && this.selectedId === cleanId) this.mutationError = classifyReviewError(error as Object);
       return false;
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) this.mutating = false;
+      this.endMutation(mutToken);
     }
   }
 
@@ -883,7 +919,7 @@ export class ReviewCenterStore {
 
     const seq = this.detailSeq, view = this.detailView;
     this.detailMutationVersion++;
-    this.mutating = true;
+    const mutToken = this.beginMutation();
     this.mutationError = '';
     try {
       const repo = model.repo();
@@ -916,7 +952,7 @@ export class ReviewCenterStore {
       if (admit() && seq === this.detailSeq && this.selectedId === cleanId) this.mutationError = classifyReviewError(error as Object);
       return undefined;
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) this.mutating = false;
+      this.endMutation(mutToken);
     }
   }
 
@@ -948,8 +984,14 @@ export class ReviewCenterStore {
       this.detail = applyOptimisticCommentResolution(this.detail, cleanCommentId, status, cleanNote);
       pending = this.detail.comments.find((c: ReviewExternalComment) => c.id === cleanCommentId);
     }
+    const rollbackOptimistic = (): void => {
+      if (epoch === this.scopeEpoch && inOriginalView() && this.detail && prevComment && pending) {
+        const current = this.detail.comments.find((c: ReviewExternalComment) => c.id === cleanCommentId);
+        if (current === pending) this.detail = reconcileBundleResolution(this.detail, prevComment);
+      }
+    };
 
-    this.mutating = true;
+    const mutToken = this.beginMutation();
     this.mutationError = '';
     try {
       const repo = model.repo();
@@ -965,7 +1007,10 @@ export class ReviewCenterStore {
         payload,
         admit
       );
-      if (!admit()) return false;
+      if (!admit()) {
+        rollbackOptimistic();
+        return false;
+      }
       const receipt = asRecord(raw['comment']), event = asRecord(raw['event']);
       const updatedComment = parseReviewExternalComment(receipt), updatedEvent = parseReviewCommentEvent(event);
       if (receipt['id'] !== cleanCommentId || receipt['resolution_status'] !== status || !matchesOptionalText(receipt, 'resolution_note', cleanNote) ||
@@ -989,14 +1034,16 @@ export class ReviewCenterStore {
       }
       return true;
     } catch (error) {
-      if (admit() && inOriginalView() && this.detail) {
-        const current = this.detail.comments.find((c: ReviewExternalComment) => c.id === cleanCommentId);
-        if (prevComment && pending && current === pending) this.detail = reconcileBundleResolution(this.detail, prevComment);
-        if (seq === this.detailSeq || (pending && current === pending)) this.mutationError = classifyReviewError(error as Object);
+      const current = inOriginalView() && this.detail
+        ? this.detail.comments.find((c: ReviewExternalComment) => c.id === cleanCommentId)
+        : undefined;
+      rollbackOptimistic();
+      if (admit() && inOriginalView() && this.detail && (seq === this.detailSeq || (pending && current === pending))) {
+        this.mutationError = classifyReviewError(error as Object);
       }
       return false;
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) this.mutating = false;
+      this.endMutation(mutToken);
     }
   }
 
@@ -1018,7 +1065,7 @@ export class ReviewCenterStore {
     if (!inOriginalView() || this.detail?.review.status === 'revoked' || this.detail?.review.status === 'expired') return undefined;
 
     this.detailMutationVersion++;
-    this.mutating = true;
+    const mutToken = this.beginMutation();
     this.mutationError = '';
     try {
       const repo = model.repo();
@@ -1046,7 +1093,7 @@ export class ReviewCenterStore {
       }
       return undefined;
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) this.mutating = false;
+      this.endMutation(mutToken);
     }
   }
 
@@ -1062,7 +1109,7 @@ export class ReviewCenterStore {
     const admit = (): boolean => this.isScopeCurrent(model, generation, scope, epoch);
 
     this.detailMutationVersion++;
-    this.mutating = true;
+    const mutToken = this.beginMutation();
     this.mutationError = '';
     try {
       const repo = model.repo();
@@ -1083,7 +1130,7 @@ export class ReviewCenterStore {
       }
       return false;
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) this.mutating = false;
+      this.endMutation(mutToken);
     }
   }
 
@@ -1096,7 +1143,7 @@ export class ReviewCenterStore {
     const epoch = this.scopeEpoch;
     const admit = (): boolean => this.isScopeCurrent(model, generation, scope, epoch);
 
-    this.digestBusy = true;
+    const digestToken = this.beginDigest();
     this.mutationError = '';
     try {
       const repo = model.repo();
@@ -1111,7 +1158,7 @@ export class ReviewCenterStore {
       }
       return undefined;
     } finally {
-      if (this.isScopeCurrent(model, generation, scope, epoch)) this.digestBusy = false;
+      this.endDigest(digestToken);
     }
   }
 }

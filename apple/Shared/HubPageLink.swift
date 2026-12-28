@@ -63,7 +63,7 @@ nonisolated enum HubPageLink {
             parts.removeFirst(prefix.count)
         }
         guard let decoded = decode(parts) else { return nil }
-        return page(path: decoded, query: comps.queryItems ?? [])
+        return page(path: decoded, query: comps.queryItems ?? [], fragment: comps.fragment)
     }
 
     /// The page an app link opens, with the hub it names (`hub=<hub id>`, nil: the one on screen): `persona://open<path>`,
@@ -80,7 +80,7 @@ nonisolated enum HubPageLink {
         case "open":
             if comps.percentEncodedPath.hasPrefix("//") { return nil } // persona://open//<host>: not a path of the hub
             if !parts.isEmpty {
-                found = page(path: parts, query: query)
+                found = page(path: parts, query: query, fragment: comps.fragment)
             } else if let route = value("route", in: query) {
                 found = routePage(route)
             } else if let m = value("machine", in: query), let s = value("session", in: query) {
@@ -117,7 +117,7 @@ nonisolated enum HubPageLink {
               !route.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               let comps = URLComponents(string: route), comps.host == nil, comps.scheme == nil,
               let parts = decode(segments(comps.percentEncodedPath)) else { return nil }
-        return page(path: parts, query: comps.queryItems ?? [])
+        return page(path: parts, query: comps.queryItems ?? [], fragment: comps.fragment)
     }
 
     /// The Sent records' item of the connectors tab (web/src/views/settings/nav.ts `SENT_SUB`).
@@ -132,7 +132,7 @@ nonisolated enum HubPageLink {
 
     /// The page for a path's segments (already decoded) and its query; the hub is not checked here. Keys the route
     /// table does not list for the page are not read.
-    static func page(path p: [String], query: [URLQueryItem]) -> HubPage? {
+    static func page(path p: [String], query: [URLQueryItem], fragment: String? = nil) -> HubPage? {
         let at = value("at", in: query)
         switch p.first {
         case nil:
@@ -185,6 +185,9 @@ nonisolated enum HubPageLink {
             // One extension of a market; `extensions` is the older form. One that names its assistant (`@`) stays a web page.
             return .settings(tab: "integrations", item: p[2...].joined(separator: "/"))
         case "settings" where p.count == 1:
+            if value("tab", in: query) == "persona", fragment == "inbox-twin" {
+                return .settings(tab: "inbox-twin", item: value("manager", in: query))
+            }
             return settings(query)
         case "extension" where p.count == 3, "plugin" where p.count == 3:
             return .extensionPage(extension: p[1], ui: p[2], state: value("state", in: query))

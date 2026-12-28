@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -284,7 +285,7 @@ func TestRecordReachIsTheOwnersReport(t *testing.T) {
 		Machines: []devicewire.State{{Machine: proto.Machine{ID: "lap", Name: "Lap", Kind: "ssh", Online: true}, Connected: true}},
 		Entries:  []devicewire.RecMachine{{ID: "lap", Kind: "ssh", Avail: true, RTTMS: 7}},
 	})
-	got := map[string]recMachine{}
+	got := map[string]federation.RecMachine{}
 	for _, r := range h.recordEntries() {
 		got[r.ID] = r
 	}
@@ -293,7 +294,7 @@ func TestRecordReachIsTheOwnersReport(t *testing.T) {
 	}
 	// m-0a0a0a goes away: the hub cannot reach lap through it now.
 	h.devicesGone("m-0a0a0a", h.deviceGeneration("m-0a0a0a"))
-	got = map[string]recMachine{}
+	got = map[string]federation.RecMachine{}
 	for _, r := range h.recordEntries() {
 		got[r.ID] = r
 	}

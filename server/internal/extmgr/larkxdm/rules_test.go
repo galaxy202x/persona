@@ -45,7 +45,7 @@ func TestScopedGuestHandover(t *testing.T) {
 		h := &phase1Host{raw: json.RawMessage(scopedSettings)}
 		raw, _ := json.Marshal(scopedMessage(t, tc.sender, tc.chat, tc.group))
 		s := new(Service)
-		_, err := s.Receive(t.Context(), h, raw)
+		_, err := s.Receive(t.Context(), h, "larkx", raw)
 		if tc.mode == "" {
 			if err == nil || len(h.turns) != 0 || s.HourlyCount(tc.sender+"/"+tc.chat) != 0 {
 				t.Fatalf("failed to reject %+v", tc)

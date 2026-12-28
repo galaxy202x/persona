@@ -122,6 +122,11 @@ object AgentPermissionCopy {
             } else {
                 res.getString(R.string.designsystem_perm_reason_unverified)
             }
+            "launch_failed" -> if (machineName != null) {
+                res.getString(R.string.designsystem_perm_reason_unverified_launch_failed, machineName)
+            } else {
+                res.getString(R.string.designsystem_perm_reason_unverified)
+            }
             "target_unresolved" -> res.getString(R.string.designsystem_perm_reason_unverified_target)
             "card_outdated" -> res.getString(R.string.designsystem_perm_reason_unverified_card_outdated)
             else -> when {
@@ -160,6 +165,11 @@ object AgentPermissionCopy {
             res.getString(R.string.designsystem_perm_reason_unverified_next_offline_decision)
         } else {
             res.getString(R.string.designsystem_perm_reason_unverified_next_offline)
+        }
+        "launch_failed" -> if (surface == ExecutionPermissionSurface.Decision) {
+            res.getString(R.string.designsystem_perm_reason_unverified_next_launch_failed_decision)
+        } else {
+            res.getString(R.string.designsystem_perm_reason_unverified_next_launch_failed)
         }
         "target_unresolved" -> if (surface == ExecutionPermissionSurface.Decision) {
             res.getString(R.string.designsystem_perm_reason_unverified_next_target_decision)

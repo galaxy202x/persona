@@ -71,6 +71,11 @@ func (f *Frame) Marshal() []byte {
 	return b
 }
 
+const (
+	maxFrameHeaders = 1024
+	maxFrameFields  = 4096
+)
+
 var errMalformedFrame = errors.New("feishu: malformed protobuf frame")
 
 // UnmarshalFrame decodes a Feishu long-connection protobuf frame.
@@ -87,6 +92,9 @@ func UnmarshalFrame(b []byte) (*Frame, error) {
 		case 4:
 			f.Method = int32(v)
 		case 5:
+			if len(f.Headers) >= maxFrameHeaders {
+				return errMalformedFrame
+			}
 			var h Header
 			if err := eachField(data, func(num int, _ uint64, data []byte) error {
 				switch num {
@@ -118,7 +126,12 @@ func UnmarshalFrame(b []byte) (*Frame, error) {
 }
 
 func eachField(b []byte, fn func(num int, v uint64, data []byte) error) error {
+	fields := 0
 	for len(b) > 0 {
+		fields++
+		if fields > maxFrameFields {
+			return errMalformedFrame
+		}
 		key, n := readVarint(b)
 		if n == 0 {
 			return errMalformedFrame

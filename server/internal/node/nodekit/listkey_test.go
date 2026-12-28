@@ -680,3 +680,26 @@ func TestListKeyBotMark(t *testing.T) {
 		t.Fatal("clearing bot mark must restore the original ListKey")
 	}
 }
+
+// parent_agent_id goes over the wire, and it or the aliases (#14395) changing alone changes the key.
+func TestListKeyHierarchy(t *testing.T) {
+	s := proto.Session{MachineID: "m", SessionID: "side", Title: "btw: why"}
+	seen := map[string]bool{listKey([]proto.Session{s}): true}
+	s.SetParentAgentID("main")
+	b, err := s.MarshalJSON()
+	var back proto.Session
+	if err != nil || back.UnmarshalJSON(b) != nil || back.ParentAgentID() != "main" {
+		t.Fatalf("parent_agent_id after a round trip = %q in %s: %v", back.ParentAgentID(), b, err)
+	}
+	for _, aliases := range [][]string{nil, {"agy-a"}, {"agy-b"}, {"agy-a", "agy-w1-p2"}} {
+		s.SetAliases(aliases)
+		if key := listKey([]proto.Session{s}); seen[key] || key != listKey([]proto.Session{s}) {
+			t.Fatalf("aliases %v did not change the key, or do each time", aliases)
+		}
+		seen[listKey([]proto.Session{s})] = true
+	}
+	s.SetAliases(nil)
+	if s.SetParentAgentID(""); s.Hierarchy != nil {
+		t.Fatal("a hierarchy with nothing in it is kept")
+	}
+}

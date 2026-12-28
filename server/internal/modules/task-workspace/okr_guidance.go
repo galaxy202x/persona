@@ -288,14 +288,31 @@ func (s *okrStore) propose(ctx context.Context, in okrwire.ProposalRequest) (okr
 	if err != nil {
 		return okrwire.ProposalResult{}, err
 	}
-	if in.ExpectedCycleRevision != 0 && source != nil && source.Revision != in.ExpectedCycleRevision {
+	if in.SourceCycleID != "" && source == nil {
 		return okrwire.ProposalResult{}, guidanceProblem(okrwire.ReasonCycleChanged,
-			"cycle revision %d does not match expected %d", source.Revision, in.ExpectedCycleRevision)
+			"source cycle %q does not exist", in.SourceCycleID)
+	}
+	if kind == okrwire.ProposalCalibration && source == nil {
+		return okrwire.ProposalResult{}, guidanceProblem(okrwire.ReasonCycleChanged, "calibration requires an active source cycle")
+	}
+	if kind == okrwire.ProposalNextCycle && source == nil {
+		return okrwire.ProposalResult{}, guidanceProblem(okrwire.ReasonCycleChanged, "next-cycle proposal requires an active source cycle")
+	}
+	if source != nil && source.Cycle.Status == okrwire.CycleStatusArchived {
+		return okrwire.ProposalResult{}, guidanceProblem(okrwire.ReasonCycleChanged,
+			"source cycle %q is archived", source.Cycle.ID)
+	}
+	if in.ExpectedCycleRevision != 0 {
+		if source == nil {
+			return okrwire.ProposalResult{}, guidanceProblem(okrwire.ReasonCycleChanged,
+				"expected cycle revision %d but no source cycle exists", in.ExpectedCycleRevision)
+		}
+		if source.Revision != in.ExpectedCycleRevision {
+			return okrwire.ProposalResult{}, guidanceProblem(okrwire.ReasonCycleChanged,
+				"cycle revision %d does not match expected %d", source.Revision, in.ExpectedCycleRevision)
+		}
 	}
 	if kind == okrwire.ProposalCalibration {
-		if source == nil {
-			return okrwire.ProposalResult{}, guidanceProblem(okrwire.ReasonCycleChanged, "calibration requires an active source cycle")
-		}
 		if problem := okr.ValidateCalibration(source.Metrics, draft.Metrics, adjustmentAllowed); problem != nil {
 			return okrwire.ProposalResult{}, problem
 		}

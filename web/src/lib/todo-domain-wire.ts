@@ -97,11 +97,11 @@ export function strictClosedManagerIds(
 
 /**
  * Whether the merged backbone may use the strict `/tasks` domain. The hub publishes `tasks_contracts_v1` only when
- * every manager in the merged roster offers the contract; the assistant profile's `tasks_kernel` is the same signal on
- * the default-manager path. Unit tests and N-1 hubs that advertise neither stay on the legacy `/todos` transport.
+ * every manager in the merged roster offers the contract. Unit tests and older hubs that do not advertise it stay on
+ * the legacy `/todos` transport.
  */
-export function taskDomainBackboneEnabled(features: readonly string[] | undefined, tasksKernel: boolean | undefined): boolean {
-  return Boolean(features?.includes(TASK_CONTRACTS_FEATURE) || tasksKernel === true);
+export function taskDomainBackboneEnabled(features: readonly string[] | undefined): boolean {
+  return Boolean(features?.includes(TASK_CONTRACTS_FEATURE));
 }
 
 /** Whether a module is advertised in the merged hello feature list. */
@@ -176,6 +176,7 @@ export function taskSummaryToTodo(summary: TaskSummary): Todo {
   const reviewing = summary.phase === "working" && summary.working?.reason === "reviewing";
   return {
     ...coreRow(summary),
+    core_summary: true,
     ...(origin ? { origin } : {}),
     ...(reviewing ? { supervision: { supervisor: supervisor || direction, state: "pending_review" as const } } : {}),
     ...(summary.phase === "pending_review" ? narrowWaitingFallback(summary) : {}),
@@ -391,28 +392,6 @@ export function mergeDomainTodoRows(taskRows: readonly Todo[], personalRows: rea
     merged.push(row);
   }
   return merged;
-}
-
-/**
- * Personal scheduling fields that belong to the Personal To-dos module and must never be forwarded as-is to the Core
- * `PATCH /tasks/{id}` wire. Core owns the instant `due_at` scalar; day-level `due_date` and `remind_at` are the
- * personal domain's schedule projection. The legacy merged `/todos/{id}` handler accepts both, which is why the
- * partition is applied only on the strict domain path.
- */
-export const PERSONAL_SCHEDULE_PATCH_KEYS = ["due_date", "remind_at"] as const;
-
-/** A patch shaped like the wide `TodoPatch` (structural to avoid importing the circular todos module). */
-export type DomainTodoPatch = Record<string, unknown>;
-
-/** Split a wide Todo patch into the Core-safe subset and the personal-schedule subset. */
-export function splitTodoPatchByDomain(patch: DomainTodoPatch): { core: DomainTodoPatch; personal: DomainTodoPatch } {
-  const core: DomainTodoPatch = {};
-  const personal: DomainTodoPatch = {};
-  for (const [key, value] of Object.entries(patch)) {
-    if ((PERSONAL_SCHEDULE_PATCH_KEYS as readonly string[]).includes(key)) personal[key] = value;
-    else core[key] = value;
-  }
-  return { core, personal };
 }
 
 /** Whether a loaded cache row belongs to the Personal domain (explicit classification or human audience). */

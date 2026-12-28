@@ -27,12 +27,11 @@ var userCheckRoleCases = []string{"ordinary", "worker", roleLeader}
 // leader task is started.
 func markPlanTaskLeader(t *testing.T, s *Service, todoID string) {
 	t.Helper()
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	for _, p := range s.tasks.plans {
+	for _, p := range s.queueCandidatePlans(t.Context()) {
 		for i := range p.Tasks {
 			if p.Tasks[i].TodoID == todoID {
 				p.Tasks[i].Role = roleLeader
+				mustSaveTestPlan(t, s, p)
 				return
 			}
 		}

@@ -132,6 +132,7 @@ async function acp() {
     const kind = rest[0]
     const argument = rest.slice(1).join(' ')
     if (kind === 'edit') return { toolCallId: 'tool-1', title: 'Edit file', kind: 'edit', rawInput: { file_path: argument } }
+    if (kind === 'raw-edit') return { toolCallId: 'tool-1', title: 'Edit file', kind: 'edit', rawInput: JSON.parse(argument) }
     // Real Kiro's file write: `path` (not `file_path`) and a `command`.
     if (kind === 'kiro-write') return { toolCallId: 'tool-1', title: 'Creating file', kind: 'edit', rawInput: { command: 'create', path: argument, content: 'x' } }
     // An MCP tool call: no kind, a `Running: @server/tool` title and only the purpose as input.

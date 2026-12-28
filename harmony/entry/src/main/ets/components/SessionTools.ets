@@ -15,7 +15,8 @@ import { Colors } from '../design/Colors';
 import { ButtonStyles, SelectStyles } from '../design/Controls';
 import { PersonaStatusPill } from '../design/NormalizedPrimitives';
 import { common } from '@kit.AbilityKit';
-import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { fileUri, picker } from '@kit.CoreFileKit';
+import { WorkspaceFileIO } from '../platform/WorkspaceFileIO';
 import { filePreview } from '@kit.PreviewKit';
 import { util } from '@kit.ArkTS';
 import { ComposeListItemV2, ContentItemV2, FrameCallback, LengthMetrics } from '@kit.ArkUI';
@@ -42,7 +43,7 @@ import { phoneWhenText } from '../core/PhoneDate';
 import { gitMarkBadgeLabel, summarizeUnifiedDiff } from '../core/WorkPresentation';
 import { AgentCommunicationScopesCard } from './AgentCommunicationScopesCard';
 import { FileInfoSheet } from './FileInfoSheet';
-import { FileEditSheet } from './FileEditSheet';
+import { FileEditDismissal, FileEditSheet } from './FileEditSheet';
 import { RichFileContentView } from './RichFileContentView';
 import { ArchivePreviewView } from './ArchivePreviewView';
 import { PersonaEmptyState } from './PersonaEmptyState';
@@ -77,14 +78,11 @@ class PickedFile {
   data: ArrayBuffer = new ArrayBuffer(0);
 }
 
-class FilePreviewCopy {
-  name: string = '';
-  path: string = '';
-}
-
 @ComponentV2
 export struct SessionTools {
   @Require @Param model: ClientModel;
+  @Param detachedRow: ResourceRow | undefined = undefined;
+  @Param detachedScope: string = '';
   @Param placementFormFactor: UIPlacementFormFactor = 'compact';
   @Local private gitHistoryRevealed: boolean = false;
   @Param initialFile: string = '';
@@ -114,6 +112,7 @@ export struct SessionTools {
   @Local collapseChanges: boolean = false;
   @Local gitFilter: string = 'all';
   @Local terminalInput: string = '';
+  private terminalInputTarget: string = '';
   @Local transferError: string = '';
   @Local fileOpen: boolean = false;
   @Local private accessOpen: boolean = false;
@@ -128,12 +127,11 @@ export struct SessionTools {
   @Local moveConflictChoice: number = 0;
   @Local newFolderDraft: string = '';
   @Local textEditSheetOpen: boolean = false;
+  private readonly textEditDismissal: FileEditDismissal = new FileEditDismissal();
   @Local textEditMode: 'edit' | 'create' | 'cas' = 'edit';
   @Local fileSelectMode: boolean = false;
   @Local selectedFilePaths: string[] = [];
   @Local fileEditBusy: boolean = false;
-  @Local pickerBusy: boolean = false;
-  @Local previewBusy: boolean = false;
   @Local previewPixels: image.PixelMap | undefined = undefined;
   @Local previewRatio: number = 1;
   @Local previewServerIndex: number = 0;
@@ -165,7 +163,6 @@ export struct SessionTools {
   private codeIntelStatusSeq: number = 0;
   private codeIntelSymbolsSeq: number = 0;
   private stopCodeIntelEvents: (() => void) | undefined = undefined;
-  private previewCopies: FilePreviewCopy[] = [];
   private folderScroller:Scroller = new Scroller();
   private folderPlacement:string = '';
   private pathInputFocused: boolean = false;
@@ -185,7 +182,22 @@ export struct SessionTools {
   }
 
   aboutToAppear(): void {
-    this.stopCodeIntelEvents = this.model.observeEvents((raw: string): void => {
+    this.observeToolEvents();
+    this.bindWorkspace();
+    if (this.initialFile) { this.fileOpen = true; this.workspace.openFile(this.initialFile, this.initialFile.split('/').pop() || this.initialFile); }
+  }
+
+  private observeToolEvents(): void {
+    this.stopCodeIntelEvents?.();
+    const owner = this.model;
+    this.stopCodeIntelEvents = owner.observeEvents((raw: string, type: string): void => {
+      if (owner !== this.model) return;
+      // Main tools use ClientModel's single workspace slot. A subwindow observes its own frames.
+      if (this.detachedScope && (type === 'terminal' || type === 'terminal_control' || type === 'terminal.end' || type === 'fs_changed')) {
+        this.workspace.onEvent(raw);
+        return;
+      }
+      if (type && type !== EVENT_CODE_INTELLIGENCE_CHANGED) return;
       try {
         const event = Wire.parse(raw);
         if (Wire.text(event, 'type') === EVENT_CODE_INTELLIGENCE_CHANGED) {
@@ -193,8 +205,6 @@ export struct SessionTools {
         }
       } catch (_) {}
     });
-    this.bindWorkspace();
-    if (this.initialFile) { this.fileOpen = true; this.workspace.openFile(this.initialFile, this.initialFile.split('/').pop() || this.initialFile); }
   }
 
   @Monitor('initialTab') initialTabChanged(): void {
@@ -210,8 +220,17 @@ export struct SessionTools {
     }
   }
 
+  private bindTerminalInput(): void {
+    const target = this.workspace.terminalInputOwner();
+    if (this.terminalInputTarget === target) return;
+    this.terminalInputTarget = target;
+    this.terminalInput = '';
+  }
+
   private bindWorkspace(): void {
-    this.workspace.bind(this.model);
+    this.accessOpen = false;
+    this.workspace.bind(this.model, this.detachedRow, this.detachedScope);
+    this.bindTerminalInput();
     this.workspace.selectTab(this.initialFile ? 0 : this.initialTab);
     this.workspace.setTerminalRenderVisible(this.surfaceVisible && this.workspace.tab === 2);
     this.syncRowBindings();
@@ -223,8 +242,8 @@ export struct SessionTools {
     this.fileActionEntry = undefined; this.fileEditMode = '';
     this.textEditSheetOpen = false; this.fileSelectMode = false; this.selectedFilePaths = []; this.newFolderDraft = '';
     this.transferOpen = false;
-    this.fileEditBusy = false; this.pickerBusy = false; this.previewBusy = false; this.transferError = '';
-    this.previewPathDraft = '/'; this.previewInput = ''; this.terminalInput = '';
+    this.fileEditBusy = false; this.transferError = '';
+    this.previewPathDraft = '/'; this.previewInput = '';
     this.previewPixels?.release(); this.previewPixels = undefined;
     this.codeIntelStatusSeq++;
     this.codeIntelStatus = undefined;
@@ -256,7 +275,8 @@ export struct SessionTools {
 
   private async loadCodeIntelStatus(): Promise<void> {
     const owner = this.model;
-    const machineId = owner.selected.machine || owner.mainMachineId;
+    if (this.detachedScope && !this.workspace.isCurrent()) return;
+    const machineId = this.workspace.currentMachineId() || owner.mainMachineId;
     if (!machineId || (!owner.connected && !owner.demo)) {
       this.codeIntelStatusSeq++;
       this.codeIntelStatus = undefined;
@@ -287,7 +307,8 @@ export struct SessionTools {
       return;
     }
     const owner = this.model;
-    const machineId = owner.selected.machine || owner.mainMachineId;
+    if (this.detachedScope && !this.workspace.isCurrent()) return;
+    const machineId = this.workspace.currentMachineId() || owner.mainMachineId;
     const filePath = this.workspace.selectedFile;
     if (!machineId || !filePath || this.codeIntelSymbolsBusy) return;
     this.codeIntelOutlineVisible = true;
@@ -325,19 +346,34 @@ export struct SessionTools {
     }
   }
 
+  @Computed get toolRow(): ResourceRow { return this.detachedRow || this.model.selected; }
+
+  // The host owns menu visibility. The sheet can present only the session actually bound to this window.
+  @Computed get sessionControlsRow(): ResourceRow | undefined {
+    const row = this.toolRow;
+    if (this.detachedScope && (!this.detachedRow || this.model.scope() !== this.detachedScope)) return undefined;
+    if (row.kind !== 'session' || !row.machine || !(row.session || row.id)) return undefined;
+    return row;
+  }
+
   @Monitor('model.selected') selectedChanged(): void {
+    if (!this.stopCodeIntelEvents || this.detachedScope) return;
     const cwd = this.model.selected.path || Wire.text(this.model.selected.data(), 'cwd');
     if (this.workspace.isCurrent() && this.workspace.cwd === cwd) return;
     this.bindWorkspace();
   }
 
-  @Monitor('model.profile') profileChanged(): void {
+  @Monitor('model', 'model.profile', 'detachedRow', 'detachedScope') profileChanged(): void {
+    if (!this.stopCodeIntelEvents) return;
+    this.observeToolEvents();
     this.bindWorkspace();
   }
 
   @Monitor('model.connected', 'model.features') connectionChanged(): void {
+    if (!this.stopCodeIntelEvents) return;
     if (this.model.connected) {
       this.workspace.onConnected();
+      this.bindTerminalInput();
       void this.loadCodeIntelStatus();
     } else {
       this.workspace.onDisconnected();
@@ -368,7 +404,7 @@ export struct SessionTools {
 
   private syncRowBindings(): void {
     const scope = JSON.stringify([this.model.scope(), this.model.profile.id, this.model.profile.manager,
-      this.model.selected.key(), this.workspace.cwd]);
+      this.toolRow.key(), this.workspace.cwd]);
     const fileScope = JSON.stringify([scope, this.workspace.currentPath]);
     this.fileRowBindings = reconcileBoundRows(this.fileRowBindings, this.workspace.entries,
       (row: WorkspaceEntry) => row.path, this.rowBindingOwner, this.model, this.fileBindingScope, fileScope);
@@ -395,6 +431,7 @@ export struct SessionTools {
     if (error.message === 'duplicate_confirmation_required') return tr('file_transfer_confirm_duplicate');
     if (error.message === 'scope_changed' || error.message === 'request_updated') return tr('request_updated');
     if (error.message === 'file_read_failed') return tr('session_tools_file_read_failed');
+    if (error.message === 'file_write_failed') return tr('file_transfer_status_failed');
     if (error.message === 'preview_unavailable') return tr('session_tools_preview_unavailable');
     if (error.message === 'write_unavailable' || error.message === 'pending_action') return tr('session_tools_write_unavailable');
     return trError(error.message || 'failed');
@@ -645,10 +682,13 @@ export struct SessionTools {
   }
 
   private async compressPathsToCurrentFolder(paths: string[]): Promise<void> {
-    if (!paths.length || !this.workspace.canZipFiles()) return;
+    const owner = this.workspace;
+    if (!paths.length || !owner.canZipFiles()) return;
+    const revision = owner.currentRevision(), folder = owner.folderSelectionRevision(), selection = this.selectedFilePaths;
     const name = defaultZipFileName(paths);
-    const dir = this.workspace.currentPath || this.workspace.cwd;
-    const res = await this.workspace.zipFiles(paths, dir, name);
+    const res = await owner.zipFiles(paths.slice(), owner.currentPath || owner.cwd, name);
+    if (owner !== this.workspace || !owner.isCurrent() || revision !== owner.currentRevision() ||
+      folder !== owner.folderSelectionRevision() || selection !== this.selectedFilePaths) return;
     if (res) {
       this.fileSelectMode = false;
       this.selectedFilePaths = [];
@@ -660,29 +700,31 @@ export struct SessionTools {
   }
 
   private async saveDownloadZip(paths: string[]): Promise<void> {
-    if (!paths.length || this.pickerBusy || !this.workspace.canZipFiles()) return;
+    const owner = this.workspace;
+    if (!paths.length || !owner.canZipFiles()) return;
+    const ticket = owner.beginFilePicker();
+    if (!ticket) return;
+    const selection = this.selectedFilePaths;
+    const current = (): boolean => owner === this.workspace && owner.ownsFilePicker(ticket) && this.selectedFilePaths === selection;
     this.transferError = '';
-    this.pickerBusy = true;
     try {
       const archiveName = defaultZipFileName(paths);
-      const file = await this.workspace.downloadZipArchive(paths, archiveName);
+      const file = await owner.downloadZipArchive(paths.slice(), archiveName, ticket);
+      if (!current()) return;
       const options = new picker.DocumentSaveOptions();
       options.newFileNames = [file.name];
       const viewPicker = new picker.DocumentViewPicker(this.uiContext());
       const uris = await viewPicker.save(options);
-      if (uris.length === 0) return;
-      const output = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE);
-      try {
-        const written = fileIo.writeSync(output.fd, file.data);
-        if (written !== file.data.byteLength) throw new Error('file_write_failed');
-      } finally { fileIo.closeSync(output.fd); }
+      if (!current() || uris.length === 0) return;
+      await WorkspaceFileIO.write(uris[0], file.data, current);
+      if (!current()) return;
       this.fileSelectMode = false;
       this.selectedFilePaths = [];
       Haptics.success();
     } catch (error) {
-      this.transferError = this.errorText(error as Error);
+      if (current()) this.transferError = this.errorText(error as Error);
     } finally {
-      this.pickerBusy = false;
+      owner.finishFilePicker(ticket);
     }
   }
 
@@ -813,33 +855,29 @@ export struct SessionTools {
   }
 
   private async previewSelectedFile(): Promise<void> {
-    if (!this.fileOpen || !this.workspace.selectedFile || this.previewBusy) return;
-    const revision = this.workspace.currentRevision(), target = this.workspace.currentTarget(), path = this.workspace.selectedFile;
-    this.previewBusy = true; this.transferError = '';
+    const owner = this.workspace, path = owner.selectedFile, mime = owner.selectedFileMime;
+    if (!this.fileOpen || !path) return;
+    const ticket = owner.beginFilePicker(true);
+    if (!ticket) return;
+    const current = (): boolean => owner === this.workspace && owner.ownsFilePicker(ticket) && this.fileOpen && owner.selectedFile === path;
+    this.transferError = '';
     try {
       if (!canIUse('SystemCapability.FileManagement.FilePreview.Core')) throw new Error('preview_unavailable');
-      const file = await this.workspace.downloadFile();
-      if (!this.fileOpen || !this.workspace.isCurrent() || revision !== this.workspace.currentRevision() || target !== this.workspace.currentTarget() || path !== this.workspace.selectedFile)
-        throw new Error('request_updated');
+      const file = await owner.downloadFile();
+      if (!current()) return;
       const context = this.uiContext(), directory = context.cacheDir + '/session-workspace-previews';
-      try { fileIo.statSync(directory); } catch (_) { fileIo.mkdirSync(directory, true); }
-      this.prunePreviewCopies(directory);
-      const extension = this.previewExtension(file.name, this.workspace.selectedFileMime);
-      const copy = new FilePreviewCopy(); copy.name = file.name;
-      copy.path = directory + '/' + util.generateRandomUUID() + (extension ? '.' + extension : '');
-      const output = fileIo.openSync(copy.path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      try { if (fileIo.writeSync(output.fd, file.data) !== file.data.byteLength) throw new Error('preview_unavailable'); }
-      finally { fileIo.closeSync(output.fd); }
-      this.previewCopies.push(copy);
-      const uri = fileUri.getUriFromPath(copy.path);
-      if (!await filePreview.canPreview(context, uri)) throw new Error('preview_unavailable');
-      if (!this.fileOpen || !this.workspace.isCurrent() || revision !== this.workspace.currentRevision() || target !== this.workspace.currentTarget()) throw new Error('request_updated');
-      await filePreview.openPreview(context, { title: file.name, uri: uri, mimeType: this.workspace.selectedFileMime });
-      if (!this.fileOpen || !this.workspace.isCurrent() || revision !== this.workspace.currentRevision() || target !== this.workspace.currentTarget()) {
-        await filePreview.closePreview(context); throw new Error('request_updated');
-      }
-    } catch (error) { this.transferError = this.errorText(error as Error); }
-    finally { this.previewBusy = false; }
+      const extension = this.previewExtension(file.name, mime);
+      const copy = directory + '/' + util.generateRandomUUID() + (extension ? '.' + extension : '');
+      let uri = '';
+      await WorkspaceFileIO.preview(context, directory, copy, file.data, current,
+        async (): Promise<boolean> => {
+          uri = fileUri.getUriFromPath(copy);
+          return await filePreview.canPreview(context, uri);
+        },
+        async (): Promise<void> => { await filePreview.openPreview(context, { title: file.name, uri: uri, mimeType: mime }); },
+        async (): Promise<void> => { await filePreview.closePreview(context); });
+    } catch (error) { if (current()) this.transferError = this.errorText(error as Error); }
+    finally { owner.finishFilePicker(ticket); }
   }
 
   private previewExtension(name: string, mime: string): string {
@@ -854,13 +892,6 @@ export struct SessionTools {
     if (mime.startsWith('audio/')) return 'audio';
     if (mime.startsWith('video/')) return 'video';
     return '';
-  }
-
-  private prunePreviewCopies(directory: string): void {
-    let names: string[] = [];
-    try { names = fileIo.listFileSync(directory); } catch (_) { return; }
-    const keep = names.filter((name: string) => /^[A-Za-z0-9_-]{16,80}(?:\.[A-Za-z0-9]{1,12})?$/.test(name));
-    while (keep.length >= 8) { const old = keep.shift(); if (old) { try { fileIo.unlinkSync(directory + '/' + old); } catch (_) {} } }
   }
 
   private async decodePreviewFrame(): Promise<void> {
@@ -923,10 +954,9 @@ export struct SessionTools {
       primaryButton: { value: tr('cancel'), action: () => {} },
       secondaryButton: { value: tr('start'), action: () => {
         if (!this.workspace.isCurrent() || revision !== this.workspace.currentRevision() || target !== this.workspace.currentTarget()) return;
-        this.workspace.startPreview(server.name).then((ok: boolean) => {
-          if (!ok && revision === this.workspace.currentRevision() && target === this.workspace.currentTarget())
-            this.transferError = this.errorText(new Error(this.workspace.previewError || 'failed'));
-        });
+        if (!this.workspace.previewServers.includes(server)) { this.transferError = tr('request_updated'); return; }
+        this.transferError = '';
+        void this.workspace.startPreview(server.name);
       } }
     });
   }
@@ -935,10 +965,9 @@ export struct SessionTools {
     if (!this.workspace.canUsePreview() || server.port < 1) return;
     const path = this.previewPathFromUrl(server.url);
     this.previewPathDraft = path;
-    this.workspace.openPreview(server.port, path, server.name).then((ok: boolean) => {
-      if (ok) this.transferError = '';
-      else this.transferError = this.errorText(new Error(this.workspace.previewError || 'preview_unavailable'));
-    });
+    // The workspace owns preview errors. A superseded promise cannot write to a different page.
+    this.transferError = '';
+    void this.workspace.openPreview(server.port, path, server.name);
   }
 
   private previewPathFromUrl(value: string): string {
@@ -998,7 +1027,7 @@ export struct SessionTools {
     ];
     if (this.workspace.canWriteTextFiles()) items.push(secondaryAction('core/files.new-text', tr('file_edit_new_file'), true, identity));
     if (this.workspace.canMkdirFiles()) items.push(secondaryAction('core/files.new-folder', tr('file_edit_new_folder'), true, identity));
-    if (this.workspace.canUploadFiles()) items.push(secondaryAction('core/files.upload', tr('upload'), !this.pickerBusy, identity));
+    if (this.workspace.canUploadFiles()) items.push(secondaryAction('core/files.upload', tr('upload'), !this.workspace.filePickerBusy, identity));
     return secondaryActions(this.browserPlacement, position, items);
   }
 
@@ -1018,7 +1047,7 @@ export struct SessionTools {
     const identity = this.placementTarget(binding.value.path);
     const items: SecondaryAction[] = [secondaryAction('core/files.open', tr('open'), true, identity)];
     if (this.workspace.canCopyFiles()) items.push(secondaryAction('core/files.copy-to', tr('file_copy_to'), true, identity));
-    if (this.workspace.canZipFiles()) items.push(secondaryAction('core/files.download', tr('file_zip_download'), !this.pickerBusy, identity));
+    if (this.workspace.canZipFiles()) items.push(secondaryAction('core/files.download', tr('file_zip_download'), !this.workspace.filePickerBusy, identity));
     if (this.workspace.canEditFiles()) {
       items.push(secondaryAction('core/files.rename', tr('rename'), true, identity));
       items.push(secondaryAction('core/files.move', tr('session_tools_move'), true, identity));
@@ -1053,7 +1082,7 @@ export struct SessionTools {
       if (this.model.selected.kind === 'session' && this.model.selected.machine && (this.model.selected.session || this.model.selected.id)) {
         MenuItem({ content: tr('wave44b_session_controls') })
           .constraintSize({ minHeight: Tokens.touch }).accessibilityText(tr('wave44b_session_controls'))
-          .onClick(() => { this.accessOpen = true; })
+          .onClick(() => { this.accessOpen = !!this.sessionControlsRow; })
       }
       MenuItem({content:tr('session_enter_path')}).onClick(() => this.editFolder())
       SecondaryMenuItems(this.folderMenuActions.slice(0, 1), (item: SecondaryAction) => this.runFileToolbarAction(item, 'more'))
@@ -1642,7 +1671,7 @@ export struct SessionTools {
       if (['pending', 'unknown'].includes(this.workspace.fileWriteState)) Text(tr('session_tools_write_' + this.workspace.fileWriteState))
         .fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
         .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.isCompact)).fontColor(Colors.danger).padding(Tokens.inset)
-      if (this.pickerBusy) LoadingProgress().height(Tokens.touch).width(Tokens.touch)
+      if (this.workspace.filePickerBusy) LoadingProgress().height(Tokens.touch).width(Tokens.touch)
       if (this.workspace.fileBusy || this.fileQuery.trim() && this.workspace.findBusy) LoadingProgress().height(28).width(28)
       List() {
         if (this.fileQuery.trim()) {
@@ -1754,7 +1783,7 @@ export struct SessionTools {
               .onClick(() => { void this.compressPathsToCurrentFolder(this.selectedFilePaths.slice()); })
               .id('session.files.batch.zip')
             Button(tr('file_zip_download')).attributeModifier(ButtonStyles.secondary)
-              .enabled(this.selectedFilePaths.length > 0 && !this.pickerBusy && !this.workspace.fileOperationBusy)
+              .enabled(this.selectedFilePaths.length > 0 && !this.workspace.filePickerBusy && !this.workspace.fileOperationBusy)
               .onClick(() => { void this.saveDownloadZip(this.selectedFilePaths.slice()); })
               .id('session.files.batch.dl_zip')
           }
@@ -1794,7 +1823,10 @@ export struct SessionTools {
 
       Column() {}
         .width(0).height(0)
-        .bindSheet($$this.textEditSheetOpen, this.textFileEditSheet(), { height: SheetSize.LARGE, showClose: false })
+        .bindSheet($$this.textEditSheetOpen, this.textFileEditSheet(), {
+          height: SheetSize.LARGE, showClose: false,
+          onWillDismiss: (action: DismissSheetAction): void => this.textEditDismissal.request((): void => action.dismiss())
+        })
 
       Column() {}
         .width(0).height(0)
@@ -1810,6 +1842,7 @@ export struct SessionTools {
   @Builder textFileEditSheet() {
     FileEditSheet({
       workspace: this.workspace,
+      dismissal: this.textEditDismissal,
       mode: this.textEditMode,
       folderPath: this.workspace.currentPath || this.workspace.cwd,
       onSaved: () => { this.textEditSheetOpen = false; },
@@ -1823,6 +1856,7 @@ export struct SessionTools {
         model: this.model,
         workspace: this.workspace,
         entry: this.fileInfoEntry,
+        row: this.toolRow,
         onGoToRealLocation: (realPath: string, isDir: boolean) => {
           if (isDir) {
             this.goFolder(realPath);
@@ -1966,7 +2000,7 @@ export struct SessionTools {
           cwd: this.workspace.cwd,
           active: this.fileOpen, placementFormFactor: this.placementFormFactor,
           isCompact: this.isCompact,
-          downloadingWhole: this.pickerBusy,
+          downloadingWhole: this.workspace.filePickerBusy,
           onDownloadWhole: (): void => { void this.saveDownload(); },
           onOpenLink: (address: string): void => this.onOpenLink(address)
         })
@@ -2019,7 +2053,7 @@ export struct SessionTools {
         }
         Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('download')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('download', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('download')).bindTips(tr('download')).enabled(!!this.workspace.selectedFile).onClick(() => this.saveDownload())
         if (!this.workspace.selectedFileIsText && this.workspace.selectedFile && this.model.features.includes('file_download'))
-          Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('session_tools_preview_file')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('session_tools_preview_file', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('session_tools_preview_file')).bindTips(tr('session_tools_preview_file')).enabled(!this.previewBusy && !this.pickerBusy)
+          Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('session_tools_preview_file')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('session_tools_preview_file', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('session_tools_preview_file')).bindTips(tr('session_tools_preview_file')).enabled(!this.workspace.filePickerBusy)
             .onClick(() => this.previewSelectedFile())
       }.width('100%').justifyContent(FlexAlign.End)
       if (!this.workspace.fileReadBusy && this.workspace.selectedFile && !this.workspace.fileEditEligibility().editable && this.workspace.fileEditEligibility().reasonKey) {
@@ -3227,62 +3261,60 @@ export struct SessionTools {
   }
 
   private async pickUpload(): Promise<void> {
+    const owner = this.workspace;
+    if (!owner.canUploadFiles()) return;
+    const ticket = owner.beginFilePicker();
+    if (!ticket) return;
+    const current = (): boolean => owner === this.workspace && owner.ownsFilePicker(ticket);
     this.transferError = '';
-    this.pickerBusy = true;
     try {
       const options = new picker.DocumentSelectOptions();
       options.maxSelectNumber = 1;
       const viewPicker = new picker.DocumentViewPicker(this.uiContext());
       const uris = await viewPicker.select(options);
-      if (uris.length === 0) return;
-      const selected = this.readPickedFile(uris[0]);
-      await this.workspace.uploadFile(selected.name, selected.data);
-    } catch (error) { this.transferError = this.errorText(error as Error); }
-    finally { this.pickerBusy = false; }
+      if (!current() || uris.length === 0 || !owner.canUploadFiles()) return;
+      const selected = await this.readPickedFile(uris[0], current);
+      if (!current() || !owner.canUploadFiles()) return;
+      await owner.uploadFile(selected.name, selected.data, ticket);
+    } catch (error) { if (current()) this.transferError = this.errorText(error as Error); }
+    finally { owner.finishFilePicker(ticket); }
   }
 
-  private readPickedFile(uri: string): PickedFile {
-    const info = fileIo.statSync(uri);
-    if (info.size <= 0 || info.size > TRANSFER_LIMIT) throw new Error('transfer_limit');
-    const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-    let bytes: ArrayBuffer = new ArrayBuffer(0);
-    try {
-      const buffer = new ArrayBuffer(info.size);
-      const read = fileIo.readSync(file.fd, buffer);
-      if (read !== info.size) throw new Error('file_read_failed');
-      bytes = buffer;
-    } finally { fileIo.closeSync(file.fd); }
+  private readPickedFile(uri: string, current: () => boolean): Promise<PickedFile> {
     const result = new PickedFile();
-    const leaf = uri.substring(uri.lastIndexOf('/') + 1);
-    try { result.name = decodeURIComponent(leaf); } catch (_) { result.name = leaf; }
-    if (!result.name) result.name = 'upload';
-    result.data = bytes;
-    return result;
+    const cleanUri = uri.split('#', 1)[0].split('?', 1)[0];
+    const rawSep = Math.max(cleanUri.lastIndexOf('/'), cleanUri.lastIndexOf('\\'));
+    const leaf = cleanUri.substring(rawSep + 1);
+    let decoded = leaf;
+    try { decoded = decodeURIComponent(leaf); } catch (_) { decoded = leaf; }
+    const decodedSep = Math.max(decoded.lastIndexOf('/'), decoded.lastIndexOf('\\'));
+    const name = (decodedSep >= 0 ? decoded.slice(decodedSep + 1) : decoded).replace(/[\u0000-\u001f\u007f]/g, '');
+    const trimmed = name.trim();
+    result.name = !trimmed || trimmed === '.' || trimmed === '..' ? 'upload' : trimmed;
+    return WorkspaceFileIO.read(uri, TRANSFER_LIMIT, current).then((bytes: ArrayBuffer): PickedFile => {
+      result.data = bytes;
+      return result;
+    });
   }
 
   private async saveDownload(): Promise<void> {
     if (!this.fileOpen || !this.workspace.selectedFile) return;
-    const revision = this.workspace.currentRevision(), target = this.workspace.currentTarget(), path = this.workspace.selectedFile;
+    const owner = this.workspace, path = owner.selectedFile;
+    const ticket = owner.beginFilePicker(true);
+    if (!ticket) return;
+    const current = (): boolean => this.fileOpen && owner === this.workspace && owner.ownsFilePicker(ticket) && path === owner.selectedFile;
     this.transferError = '';
-    this.pickerBusy = true;
     try {
-      const file = await this.workspace.downloadFile();
-      if (!this.fileOpen || !this.workspace.isCurrent() || revision !== this.workspace.currentRevision() ||
-        target !== this.workspace.currentTarget() || path !== this.workspace.selectedFile) throw new Error('request_updated');
+      const file = await owner.downloadFile();
+      if (!current()) return;
       const options = new picker.DocumentSaveOptions();
       options.newFileNames = [file.name];
       const viewPicker = new picker.DocumentViewPicker(this.uiContext());
       const uris = await viewPicker.save(options);
-      if (uris.length === 0) return;
-      if (!this.fileOpen || !this.workspace.isCurrent() || revision !== this.workspace.currentRevision() ||
-        target !== this.workspace.currentTarget() || path !== this.workspace.selectedFile) throw new Error('request_updated');
-      const output = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE);
-      try {
-        const written = fileIo.writeSync(output.fd, file.data);
-        if (written !== file.data.byteLength) throw new Error('file_write_failed');
-      } finally { fileIo.closeSync(output.fd); }
-    } catch (error) { this.transferError = this.errorText(error as Error); }
-    finally { this.pickerBusy = false; }
+      if (!current() || uris.length === 0) return;
+      await WorkspaceFileIO.write(uris[0], file.data, current);
+    } catch (error) { if (current()) this.transferError = this.errorText(error as Error); }
+    finally { owner.finishFilePicker(ticket); }
   }
 
   private sizeText(size: number): string {
@@ -3293,8 +3325,8 @@ export struct SessionTools {
   }
 
   @Builder accessSheet() {
-    if (this.accessOpen && this.model.selected.kind === 'session') {
-      AgentSessionControls({ model: this.model, row: this.model.selected })
+    if (this.accessOpen && this.sessionControlsRow) {
+      AgentSessionControls({ model: this.model, row: this.sessionControlsRow })
     }
   }
 

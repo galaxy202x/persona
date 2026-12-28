@@ -57,27 +57,27 @@ func buildTombstoneState(corrections []CorrectionEvent) tombstoneState {
 	for i, c := range corrections {
 		switch c.Type {
 		case CorrectionTombstone:
-			// An explicit tombstone targets both the value fingerprint and the
+			// An explicit tombstone targets both the value fingerprint(s) and the
 			// exact evidence line coordinate it was raised against.
-			if strings.TrimSpace(c.ValueFP) != "" {
-				st.fpEvent[c.ValueFP] = i
+			for _, fp := range c.AllValueFPs() {
+				st.fpEvent[fp] = i
 			}
 			if strings.TrimSpace(c.Ref.Ref) != "" && strings.TrimSpace(c.Ref.Day) != "" {
 				st.coordEvent[coordKey{ref: c.Ref.Ref, day: c.Ref.Day, n: c.Ref.N}] = i
 			}
 		case CorrectionCorrect:
-			// A correct event implicitly tombstones its OLD value via ValueFP.
+			// A correct event implicitly tombstones all superseded OLD values via ValueFP/ValueFPs.
 			// Its Ref points at the correction utterance itself (the ≤120-rune
 			// quote's line), which becomes the C1 candidate evidence coordinate;
 			// registering that coordinate as a tombstone would kill the new
 			// value's own anchor. The coordinate double-key for wrong lines is
 			// carried by explicit tombstone events.
-			if strings.TrimSpace(c.ValueFP) != "" {
-				st.fpEvent[c.ValueFP] = i
+			for _, fp := range c.AllValueFPs() {
+				st.fpEvent[fp] = i
 			}
 		case CorrectionUntombstone:
-			if strings.TrimSpace(c.ValueFP) != "" {
-				delete(st.fpEvent, c.ValueFP)
+			for _, fp := range c.AllValueFPs() {
+				delete(st.fpEvent, fp)
 			}
 			if strings.TrimSpace(c.Ref.Ref) != "" && strings.TrimSpace(c.Ref.Day) != "" {
 				delete(st.coordEvent, coordKey{ref: c.Ref.Ref, day: c.Ref.Day, n: c.Ref.N})

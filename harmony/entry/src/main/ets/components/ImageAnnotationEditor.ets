@@ -1263,13 +1263,16 @@ export struct ImageAnnotationEditor {
     try {
       const pngBytes = await this.renderExportPng();
       const dir = host.cacheDir + '/annotated-share';
-      if (!fileIo.accessSync(dir)) fileIo.mkdirSync(dir, true);
+      if (!(await fileIo.access(dir))) await fileIo.mkdir(dir, true);
       tempPath = dir + '/' + util.generateRandomUUID() + '.png';
-      const file = fileIo.openSync(tempPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const file = await fileIo.open(tempPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       try {
-        fileIo.writeSync(file.fd, pngBytes);
+        await fileIo.write(file.fd, pngBytes);
       } finally {
-        fileIo.closeSync(file.fd);
+        try { await fileIo.close(file.fd); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:annotation_close', typeof code === 'number' ? code : 0);
+        }
       }
       const sharedData = new systemShare.SharedData({
         utd: uniformTypeDescriptor.UniformDataType.PNG,
@@ -1281,7 +1284,7 @@ export struct ImageAnnotationEditor {
       toastCenter.error(tr('image_editor_export_failed'));
     } finally {
       if (!shared && tempPath) {
-        try { fileIo.unlinkSync(tempPath); } catch (_) {}
+        try { await fileIo.unlink(tempPath); } catch (_) {}
       }
       if (this.mounted) this.exporting = false;
     }

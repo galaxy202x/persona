@@ -139,11 +139,16 @@ type taskCollection struct {
 // the whole list, longer. It stops at maxViewRecords and reports whether more
 // results remain beyond that cap.
 func (a *app) collectTasks(ctx context.Context, username, query string, current int) (taskCollection, error) {
+	cl, _, _ := a.snapshot()
+	return collectTasksWithClient(ctx, cl, username, query, current)
+}
+
+func collectTasksWithClient(ctx context.Context, cl *client, username, query string, current int) (taskCollection, error) {
 	var out []task
 	lastMore := false
 	limit := min(current, maxTaskPages)
 	for page := 1; page <= limit && len(out) < maxViewRecords; page++ {
-		batch, err := a.client.tasks(ctx, username, query, page)
+		batch, err := cl.tasks(ctx, username, query, page)
 		if err != nil {
 			return taskCollection{}, err
 		}
@@ -175,11 +180,16 @@ type projectCollection struct {
 }
 
 func (a *app) collectProjects(ctx context.Context, current int) (projectCollection, error) {
+	cl, _, _ := a.snapshot()
+	return collectProjectsWithClient(ctx, cl, current)
+}
+
+func collectProjectsWithClient(ctx context.Context, cl *client, current int) (projectCollection, error) {
 	var out []project
 	lastMore := false
 	limit := min(current, maxProjectPages)
 	for page := 1; page <= limit && len(out) < maxViewRecords; page++ {
-		batch, err := a.client.projects(ctx, page)
+		batch, err := cl.projects(ctx, page)
 		if err != nil {
 			return projectCollection{}, err
 		}
@@ -206,7 +216,8 @@ func (a *app) collectProjects(ctx context.Context, current int) (projectCollecti
 
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
-	if a.client.base == "" || a.client.token == "" {
+	cl, _, _ := a.snapshot()
+	if cl == nil || cl.base == "" || cl.token == "" {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.missingConfig}}}}}, nil
 	}
 	if st.Mode == "create" || st.Mode == "review-create" {
@@ -221,8 +232,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		if st.Page < 1 {
 			st.Page = 1
 		}
-		collected, err := a.collectProjects(ctx, st.Page)
-		a.record(err)
+		collected, err := collectProjectsWithClient(ctx, cl, st.Page)
+		a.recordFor(cl, err)
 		if err != nil {
 			return nil, err
 		}
@@ -259,8 +270,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return &wire.View{Title: t.projects, State: ext.EncodeState(st), Sections: []wire.Section{section, {Items: []wire.Component{{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}}}}}}, nil
 	}
 	if st.Mode == "detail" {
-		item, err := a.client.task(ctx, st.TaskID)
-		a.record(err)
+		item, err := cl.task(ctx, st.TaskID)
+		a.recordFor(cl, err)
 		if err != nil {
 			return nil, err
 		}
@@ -270,15 +281,16 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.Mode != "" {
 		return nil, errors.New("invalid task view")
 	}
-	me, err := a.client.currentUser(ctx)
+	me, err := cl.currentUser(ctx)
 	if err != nil {
+		a.recordFor(cl, err)
 		return nil, err
 	}
 	if st.Page == 0 {
 		st.Page = 1
 	}
-	collected, err := a.collectTasks(ctx, me.Username, st.Query, st.Page)
-	a.record(err)
+	collected, err := collectTasksWithClient(ctx, cl, me.Username, st.Query, st.Page)
+	a.recordFor(cl, err)
 	if err != nil {
 		return nil, err
 	}

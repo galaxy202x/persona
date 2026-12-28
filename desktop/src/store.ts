@@ -9,10 +9,23 @@ export class JSONStore {
   constructor(private readonly file: string) {}
   static inUserData(userData: string): JSONStore { return new JSONStore(join(userData, "desktop-state.json")); }
 
+  private async readForUpdate<T>(): Promise<T | undefined> {
+    let raw: string;
+    try {
+      raw = await readFile(this.file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
+      throw error;
+    }
+    try {
+      const value: unknown = JSON.parse(raw);
+      return value && typeof value === "object" && !Array.isArray(value) ? value as T : undefined;
+    } catch { return undefined; }
+  }
+
   async read<T>(): Promise<T | undefined> {
     try {
-      const value: unknown = JSON.parse(await readFile(this.file, "utf8"));
-      return value && typeof value === "object" && !Array.isArray(value) ? value as T : undefined;
+      return await this.readForUpdate<T>();
     } catch { return undefined; }
   }
 
@@ -21,7 +34,9 @@ export class JSONStore {
     // Store instances are lightweight, so coordinate by their shared state path.
     const previousWrite = JSONStore.pendingWrites.get(this.file) ?? Promise.resolve();
     const operation = previousWrite.then(async () => {
-      const previous = await this.read<Record<string, unknown>>() ?? {};
+      const previous = await (this.read === JSONStore.prototype.read
+        ? this.readForUpdate<Record<string, unknown>>()
+        : this.read<Record<string, unknown>>()) ?? {};
       const next = { ...previous, ...patch };
       const temporary = `${this.file}.${process.pid}.${++JSONStore.writeSequence}.tmp`;
       try {

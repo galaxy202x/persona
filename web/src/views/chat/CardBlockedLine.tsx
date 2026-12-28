@@ -12,6 +12,7 @@ import { engineName } from "../../lib/engine-names";
 import { sessionCan } from "../../lib/format";
 import { lazyPage } from "../../lib/lazy-page";
 import { getSession, useStore } from "../../lib/store";
+import { supervisorHeld } from "../../lib/supervisor-held";
 import type { Interaction } from "../../lib/types";
 import { Button, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -72,7 +73,7 @@ export function CardToReadMultiTitle() {
   return <>{t("chat-cardblocked.questions_title")}</>;
 }
 
-/** Read-only body of a request only another app takes the answer to (#41220): plan markdown, tool permission details,
+/** Read-only body of a permission its supervisor holds, or a request only another app takes the answer to (#41220): plan markdown, tool permission details,
  *  multi-question structured blocks, or single-question choices. */
 export function CardToReadBody({ ix, fallback }: { ix: Interaction; fallback?: string }) {
   if (ix.kind === "plan") {
@@ -88,7 +89,8 @@ export function CardToReadBody({ ix, fallback }: { ix: Interaction; fallback?: s
     );
   }
   if (ix.kind === "permission") {
-    return <Suspense fallback={<Loading />}><PermissionBody ix={ix} /></Suspense>;
+    // no plain-language explanation is requested for a card its supervisor decides
+    return <Suspense fallback={<Loading />}><PermissionBody ix={ix} complex={supervisorHeld(ix) ? false : undefined} /></Suspense>;
   }
   if (ix.kind === "question") {
     const blocks = readQuestions(ix.questions);

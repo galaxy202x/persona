@@ -381,16 +381,29 @@ export struct ArchivePreviewView {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!context) return;
 
-    const generation = this.model.connectionGeneration();
-    const scope = this.model.scope();
-    const targetPath = this.filePath;
+    const owner = this.model;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const sourceKey = this.currentSourceKey();
+    const listingRevision = this.listing ? this.listing.revision : '';
+    const startListTicket = this.listTicket;
+    const startEntryTicket = this.entryTicket;
+    const valid = (): boolean =>
+      this.visible &&
+      this.active &&
+      this.model === owner &&
+      this.currentSourceKey() === sourceKey &&
+      (this.listing ? this.listing.revision : '') === listingRevision &&
+      this.listTicket === startListTicket &&
+      this.entryTicket === startEntryTicket &&
+      owner.owns(generation, scope);
     this.actionBusy = true;
     this.actionError = '';
     try {
       let data = (this.selectedEntry?.path === entry.path && this.entryBytes) ? this.entryBytes : undefined;
       if (!data) {
         const fetched = await this.fetchEntryBytes(entry, false);
-        if (!this.visible || !this.active || this.filePath !== targetPath || !this.model.owns(generation, scope)) return;
+        if (!valid()) return;
         data = fetched.data;
       }
       const options = new picker.DocumentSaveOptions();
@@ -398,18 +411,25 @@ export struct ArchivePreviewView {
       const viewPicker = new picker.DocumentViewPicker(context);
       const uris = await viewPicker.save(options);
       if (!uris || uris.length === 0) return;
-      if (!this.visible || !this.active || this.filePath !== targetPath || !this.model.owns(generation, scope)) return;
-      const output = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE);
+      if (!valid()) return;
+      const output = await fileIo.open(uris[0], fileIo.OpenMode.READ_WRITE);
+      let wrote = false;
       try {
-        const written = fileIo.writeSync(output.fd, data);
+        if (!valid()) return;
+        const written = await fileIo.write(output.fd, data);
         if (written !== data.byteLength) throw new Error('file_write_failed');
+        wrote = true;
       } finally {
-        fileIo.closeSync(output.fd);
+        try { await fileIo.close(output.fd); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:archive_save_close', typeof code === 'number' ? code : 0);
+        }
       }
+      if (!wrote || !valid()) return;
       Haptics.success();
       toastCenter.success(tr('archive_preview_entry_saved'));
     } catch (error) {
-      if (!this.visible || !this.active || this.filePath !== targetPath || !this.model.owns(generation, scope)) return;
+      if (!valid()) return;
       const details = extractArchiveErrorDetails(error as Object);
       const mapped = mapArchiveError(details.status, details.code, 'entry');
       if (mapped.fallbackToDownload) {

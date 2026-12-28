@@ -105,7 +105,7 @@ func (rh *RuntimeHost) runCindyBridge(ctx context.Context, ep *cindy.Endpoint) e
 	defer cancel()
 	hostEnd, bridgeEnd := net.Pipe()
 	go func() {
-		rh.serveConn(ctx, hostEnd, "", "")
+		rh.serveConn(ctx, hostEnd, "")
 		cancel()
 	}()
 	ver := ep.Version

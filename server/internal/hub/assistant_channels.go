@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -162,7 +163,7 @@ func isAssistantSocket(r *http.Request) bool {
 
 // managerBotConflicts compares the last reports of installed managers, including offline ones. Reports from
 // removed managers and repeated identities within one manager cannot create a warning.
-func (h *Hub) managerBotConflicts(roster []managerInfo) []managerBotConflict {
+func (h *Hub) managerBotConflicts(roster []federation.ManagerInfo) []federation.ManagerBotConflict {
 	groups := map[extwire.BotIdentity][]string{}
 	for _, m := range roster {
 		if m.Installing != nil {
@@ -182,20 +183,20 @@ func (h *Hub) managerBotConflicts(roster []managerInfo) []managerBotConflict {
 			}
 		}
 	}
-	var out []managerBotConflict
+	var out []federation.ManagerBotConflict
 	for bot, ids := range groups {
 		if len(ids) > 1 {
 			slices.Sort(ids)
-			out = append(out, managerBotConflict{Platform: bot.Kind, Managers: ids})
+			out = append(out, federation.ManagerBotConflict{Platform: bot.Kind, Managers: ids})
 		}
 	}
-	slices.SortFunc(out, func(a, b managerBotConflict) int {
+	slices.SortFunc(out, func(a, b federation.ManagerBotConflict) int {
 		if c := cmp.Compare(a.Platform, b.Platform); c != 0 {
 			return c
 		}
 		return slices.Compare(a.Managers, b.Managers)
 	})
-	return slices.CompactFunc(out, func(a, b managerBotConflict) bool {
+	return slices.CompactFunc(out, func(a, b federation.ManagerBotConflict) bool {
 		return a.Platform == b.Platform && slices.Equal(a.Managers, b.Managers)
 	})
 }

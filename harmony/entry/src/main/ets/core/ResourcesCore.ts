@@ -10,6 +10,7 @@ import { quotaAccountLabel, quotaAccountTitle } from './SubscriptionQuota';
 import {
   buildResourcesTodayCurve,
   evaluateResourcesTodaySummary,
+  metricsTodayTotal,
   parseUsageDaysResponse,
   parseUsageHoursResponse,
   parseUsageProjectsResponse
@@ -68,12 +69,12 @@ export interface ResourcesFleetMachineInput {
   readonly id: string;
   readonly name: string;
   readonly online: boolean;
-  readonly cpuPercent: number;
+  readonly cpuPercent: number | null;
   readonly cores: number;
-  readonly memoryUsedBytes: number;
-  readonly memoryTotalBytes: number;
-  readonly memoryPercent: number;
-  readonly todayTokens: number;
+  readonly memoryUsedBytes: number | null;
+  readonly memoryTotalBytes: number | null;
+  readonly memoryPercent: number | null;
+  readonly todayTokens: number | null;
   readonly platform?: string;
 }
 
@@ -83,8 +84,8 @@ export interface ResourcesFleetException {
   readonly id: string;
   readonly name: string;
   readonly kind: FleetMachineIssueKind;
-  readonly cpuPercent: number;
-  readonly memoryPercent: number;
+  readonly cpuPercent: number | null;
+  readonly memoryPercent: number | null;
 }
 
 export interface ResourcesFleetSummary {
@@ -94,55 +95,74 @@ export interface ResourcesFleetSummary {
   readonly busyCount: number;
   readonly criticalCount: number;
   readonly anyCritical: boolean;
+  readonly incomplete: boolean;
+  readonly missingOwners: boolean;
   readonly cpuPercent: number | null;
   readonly memoryPercent: number | null;
   readonly memoryUsedBytes: number;
   readonly memoryTotalBytes: number;
-  readonly todayTokensTotal: number;
+  readonly todayTokensTotal: number | null;
   readonly exceptions: ResourcesFleetException[];
 }
 
-export function parseMetricsMachines(raw: Object | null | undefined): ResourcesFleetMachineInput[] {
+function measurement(raw: Object | null | undefined, max: number = Number.MAX_SAFE_INTEGER): number | null {
+  const value = asNum(raw, Number.NaN);
+  return value >= 0 && value <= max ? value : null;
+}
+
+/** Decode the same MachineMetrics contract for dashboard reads and directory snapshots.
+ * A new node's first sample has no CPU. system.memory is capacity, never a usage sample.
+ */
+export function parseFleetMachine(
+  obj: Record<string, Object>, id: string, name: string, online: boolean
+): ResourcesFleetMachineInput {
+  const latest = asObj(obj['latest']);
+  const system = asObj(obj['system']);
+  const cpu = asObj(obj['cpu']);
+  const memory = asObj(obj['memory']);
+  const cpuPercent = measurement(latest ? latest['cpu'] : cpu?.['percent'] ?? obj['cpu_percent'], 100);
+  const cores = asNum(system?.['cores'], 0) || asNum(cpu?.['cores'] ?? obj['cores'], 1);
+  const used = measurement(latest ? latest['mem_used'] : memory?.['used'] ?? obj['memory_used']);
+  const capacity = measurement(latest ? latest['mem_total'] : memory?.['total'] ?? obj['memory_total']);
+  const total = capacity || measurement(system?.['memory']);
+  const memoryPercent = used !== null && total !== null && total > 0
+    ? Math.min(100, (used / total) * 100)
+    : latest ? null : measurement(memory?.['percent'] ?? obj['memory_percent'], 100);
+  return {
+    id, name: name.trim() || id,
+    online: typeof obj['online'] === 'boolean' ? obj['online'] === true : online,
+    cpuPercent, cores: Math.max(1, Math.round(cores)),
+    memoryUsedBytes: used, memoryTotalBytes: total, memoryPercent,
+    todayTokens: metricsTodayTotal(asObj(obj['usage']), obj['today_tokens']),
+    platform: asText(system?.['os'] ?? obj['os'] ?? obj['platform'])
+  };
+}
+
+export interface ResourcesMetricsSnapshot {
+  readonly machines: ResourcesFleetMachineInput[];
+  readonly complete: boolean;
+}
+
+/** A valid, empty fleet is an answer. A missing envelope or unidentifiable row is not. */
+export function readResourcesMetrics(raw: Object | null | undefined): ResourcesMetricsSnapshot {
   const root = asObj(raw);
-  if (!root) return [];
-  const rawList = Array.isArray(root['cards'])
-    ? (root['cards'] as Object[])
-    : Array.isArray(root['machines'])
-      ? (root['machines'] as Object[])
-      : [];
+  if (!root) return { machines: [], complete: false };
+  const rawList = Array.isArray(root['machines']) ? root['machines'] as Object[] :
+    Array.isArray(root['cards']) ? root['cards'] as Object[] : null;
+  if (!rawList) return { machines: [], complete: false };
   const out: ResourcesFleetMachineInput[] = [];
   for (const item of rawList) {
     const obj = asObj(item);
     if (!obj) continue;
-    const id = asText(obj['id'] ?? obj['machine_id']).trim();
+    const id = asText(obj['machine_id'] ?? obj['id']).trim();
     if (!id) continue;
-    const cpuObj = asObj(obj['cpu']);
-    const memObj = asObj(obj['memory']);
-    const usageObj = asObj(obj['usage']);
-    const online = obj['online'] === false ? false : true;
-    const cpuPercent = Math.max(0, Math.min(100, asNum(cpuObj?.['percent'] ?? obj['cpu_percent'], 0)));
-    const cores = Math.max(1, Math.round(asNum(cpuObj?.['cores'] ?? obj['cores'], 1)));
-    const memoryUsedBytes = Math.max(0, asNum(memObj?.['used'] ?? obj['memory_used'], 0));
-    const memoryTotalBytes = Math.max(0, asNum(memObj?.['total'] ?? obj['memory_total'], 0));
-    const rawMemPct = memObj?.['percent'] !== undefined
-      ? asNum(memObj['percent'], 0)
-      : (memoryTotalBytes > 0 ? (memoryUsedBytes / memoryTotalBytes) * 100 : asNum(obj['memory_percent'], 0));
-    const memoryPercent = Math.max(0, Math.min(100, rawMemPct));
-    const todayTokens = Math.max(0, asNum(usageObj?.['today'] ?? usageObj?.['tokens'] ?? obj['today_tokens'], 0));
-    out.push({
-      id,
-      name: asText(obj['name'] ?? obj['title'], id).trim() || id,
-      online,
-      cpuPercent,
-      cores,
-      memoryUsedBytes,
-      memoryTotalBytes,
-      memoryPercent,
-      todayTokens,
-      platform: asText(obj['os'] ?? obj['platform'])
-    });
+    out.push(parseFleetMachine(obj, id, asText(obj['name'] ?? obj['title']), true));
   }
-  return out;
+  return { machines: out, complete: out.length === rawList.length };
+}
+
+export function parseMetricsMachines(raw: Object | null | undefined): ResourcesFleetMachineInput[] {
+  return readResourcesMetrics(raw).machines;
 }
 
 function machineIssueRank(kind: FleetMachineIssueKind): number {
@@ -151,7 +171,9 @@ function machineIssueRank(kind: FleetMachineIssueKind): number {
   return 2;
 }
 
-export function computeResourcesFleetSummary(machines: readonly ResourcesFleetMachineInput[]): ResourcesFleetSummary {
+export function computeResourcesFleetSummary(
+  machines: readonly ResourcesFleetMachineInput[], missingOwners: boolean = false
+): ResourcesFleetSummary {
   const totalCount = machines.length;
   let onlineCount = 0;
   let offlineCount = 0;
@@ -162,11 +184,13 @@ export function computeResourcesFleetSummary(machines: readonly ResourcesFleetMa
   let memoryUsedBytes = 0;
   let memoryTotalBytes = 0;
   let memoryPercentSum = 0;
-  let todayTokensTotal = 0;
+  let memoryCount = 0;
+  let incomplete = missingOwners;
+  let todayTokensTotal: number | null = null;
   const exceptions: ResourcesFleetException[] = [];
 
   for (const m of machines) {
-    todayTokensTotal += Math.max(0, m.todayTokens);
+    if (m.todayTokens !== null) todayTokensTotal = (todayTokensTotal ?? 0) + m.todayTokens;
     if (!m.online) {
       offlineCount++;
       exceptions.push({
@@ -179,17 +203,24 @@ export function computeResourcesFleetSummary(machines: readonly ResourcesFleetMa
       continue;
     }
     onlineCount++;
-    const cores = Math.max(1, m.cores);
-    cpuWeightedSum += m.cpuPercent * cores;
-    totalCores += cores;
-    if (m.memoryTotalBytes > 0) {
-      memoryUsedBytes += Math.max(0, m.memoryUsedBytes);
+    if (m.cpuPercent === null || m.memoryPercent === null) incomplete = true;
+    if (m.cpuPercent !== null) {
+      const cores = Math.max(1, m.cores);
+      cpuWeightedSum += m.cpuPercent * cores;
+      totalCores += cores;
+    }
+    if (m.memoryUsedBytes !== null && m.memoryTotalBytes !== null && m.memoryTotalBytes > 0) {
+      memoryUsedBytes += m.memoryUsedBytes;
       memoryTotalBytes += m.memoryTotalBytes;
     }
-    memoryPercentSum += Math.max(0, Math.min(100, m.memoryPercent));
+    if (m.memoryPercent !== null) {
+      memoryPercentSum += m.memoryPercent;
+      memoryCount++;
+    }
 
-    const isCritical = m.cpuPercent >= FLEET_CRITICAL_PERCENT || m.memoryPercent >= FLEET_CRITICAL_PERCENT;
-    const isWarning = !isCritical && (m.cpuPercent >= FLEET_CPU_WARNING_PERCENT || m.memoryPercent >= FLEET_MEMORY_WARNING_PERCENT);
+    const cpu = m.cpuPercent ?? -1, memory = m.memoryPercent ?? -1;
+    const isCritical = cpu >= FLEET_CRITICAL_PERCENT || memory >= FLEET_CRITICAL_PERCENT;
+    const isWarning = !isCritical && (cpu >= FLEET_CPU_WARNING_PERCENT || memory >= FLEET_MEMORY_WARNING_PERCENT);
     if (isCritical) {
       criticalCount++;
       busyCount++;
@@ -215,8 +246,8 @@ export function computeResourcesFleetSummary(machines: readonly ResourcesFleetMa
   exceptions.sort((a: ResourcesFleetException, b: ResourcesFleetException) => {
     const rankDiff = machineIssueRank(a.kind) - machineIssueRank(b.kind);
     if (rankDiff !== 0) return rankDiff;
-    const loadA = Math.max(a.cpuPercent, a.memoryPercent);
-    const loadB = Math.max(b.cpuPercent, b.memoryPercent);
+    const loadA = Math.max(a.cpuPercent ?? -1, a.memoryPercent ?? -1);
+    const loadB = Math.max(b.cpuPercent ?? -1, b.memoryPercent ?? -1);
     if (loadB !== loadA) return loadB - loadA;
     return a.name.localeCompare(b.name);
   });
@@ -224,10 +255,10 @@ export function computeResourcesFleetSummary(machines: readonly ResourcesFleetMa
   const cpuPercent = onlineCount > 0 && totalCores > 0
     ? Math.max(0, Math.min(100, cpuWeightedSum / totalCores))
     : null;
-  const memoryPercent = onlineCount > 0
+  const memoryPercent = memoryCount > 0
     ? (memoryTotalBytes > 0
       ? Math.max(0, Math.min(100, (memoryUsedBytes / memoryTotalBytes) * 100))
-      : Math.max(0, Math.min(100, memoryPercentSum / onlineCount)))
+      : Math.max(0, Math.min(100, memoryPercentSum / memoryCount)))
     : null;
 
   return {
@@ -237,13 +268,30 @@ export function computeResourcesFleetSummary(machines: readonly ResourcesFleetMa
     busyCount,
     criticalCount,
     anyCritical: criticalCount > 0,
+    incomplete,
+    missingOwners,
     cpuPercent,
     memoryPercent,
     memoryUsedBytes,
     memoryTotalBytes,
-    todayTokensTotal,
+    todayTokensTotal: missingOwners ? null : todayTokensTotal,
     exceptions
   };
+}
+
+export function resourcesFleetStatus(fleet: ResourcesFleetSummary, translate: (key: string) => string): string {
+  if (fleet.totalCount === 0) return translate(fleet.missingOwners ? 'unknown' : 'overview_computers_none');
+  if (fleet.criticalCount > 0) return translate('overview_computers_crit_count').replace('{count}', String(fleet.criticalCount));
+  if (fleet.busyCount > 0) return translate('overview_computers_busy_count').replace('{count}', String(fleet.busyCount));
+  if (fleet.offlineCount > 0) return translate('overview_computers_offline_count').replace('{count}', String(fleet.offlineCount));
+  return translate(fleet.incomplete ? 'unknown' : 'overview_computers_all_normal');
+}
+
+export function fleetReadingLabel(fleet: ResourcesFleetSummary): string {
+  const parts: string[] = [];
+  if (fleet.cpuPercent !== null) parts.push('CPU ' + String(Math.round(fleet.cpuPercent)) + '%');
+  if (fleet.memoryPercent !== null) parts.push('MEM ' + String(Math.round(fleet.memoryPercent)) + '%');
+  return parts.join(' · ');
 }
 
 export interface ResourcesQuotaWindowInput {
@@ -852,9 +900,9 @@ export function createDemoResourcesSnapshot(nowMs: number = Date.now()): DemoRes
     }
   ];
 
-  const todaySummary = evaluateResourcesTodaySummary(hoursData, fleetMachines[0].todayTokens + fleetMachines[1].todayTokens);
-  const todayCurve = buildResourcesTodayCurve(hoursData);
   const fleetSummary = computeResourcesFleetSummary(fleetMachines);
+  const todaySummary = evaluateResourcesTodaySummary(hoursData, fleetSummary.todayTokensTotal);
+  const todayCurve = buildResourcesTodayCurve(hoursData);
   const tightestQuota = selectTightestQuotaSummary(quotaAccounts, nowMs);
 
   return {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -31,6 +32,12 @@ func TestManagedLauncherNamedLikeARuntimeProviderIsNotTheRuntimes(t *testing.T) 
 		t.Fatal("the runtime's own launcher: the runtime runs it")
 	}
 	n.setManaged([]proto.ManagedLauncher{{Name: "dsh", BaseURL: "https://gw.example", Model: "m"}})
+	// The unique selection point keys the name to the managed row, never to
+	// the runtime advertising the same name.
+	plan, err := n.resolveLauncherPlan(context.Background(), proto.Launcher{Name: "dsh"}, agentexec.HealthProbe)
+	if err != nil || plan.Adapter.Family != agentexec.FamilyClaude {
+		t.Fatalf("resolveLauncherPlan(dsh) = %+v, %v; want the managed claude row", plan.Adapter, err)
+	}
 	if n.runtimeOf("dsh") != nil || n.assistantRuntime("dsh") != nil {
 		t.Fatal("a managed launcher of the runtime's name went to the runtime")
 	}

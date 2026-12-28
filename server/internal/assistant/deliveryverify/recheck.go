@@ -10,6 +10,19 @@ import (
 
 var errAuthMissingRework = errors.New("cannot send task back for Agent rework solely because GitHub authentication is unavailable; restore Hub GitHub authentication and re-verify the PR instead")
 
+// ClearTaskCheckEvidence drops the delivery report when the task's links change.
+func ClearTaskCheckEvidence(c *assistantwire.TaskCheck) *assistantwire.TaskCheck {
+	if c == nil || c.DeliveryVerification == nil {
+		return c
+	}
+	if c.Verdict == "" && c.Reason == "" {
+		return nil
+	}
+	cp := *c
+	cp.DeliveryVerification = nil
+	return &cp
+}
+
 // HasPRReadFailure reports whether report contains an unverified PR or commit-PR read failure that can be
 // re-checked once code-host authentication recovers.
 func HasPRReadFailure(report *assistantwire.DeliveryVerification) bool {

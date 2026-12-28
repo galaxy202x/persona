@@ -204,6 +204,12 @@ func (e *edge) supervise() error {
 	var err error
 	for err == nil && e.ctx.Err() == nil && len(e.handoff) == 0 {
 		p := e.current()
+		if p != nil && len(p.deferred) > 0 && p.alive() && !p.released.Load() {
+			m := p.deferred[0]
+			p.deferred = p.deferred[1:]
+			err = e.fromActive(p, m)
+			continue
+		}
 		var msgs <-chan Msg
 		var exited <-chan struct{}
 		var controlBy <-chan time.Time
@@ -851,6 +857,7 @@ type proc struct {
 	cancelRead   context.CancelFunc // unblocks a full external mailbox on forced close
 	out          *lineWriter
 	msgs         chan Msg // closed once the slot's pipe ends
+	deferred     []Msg    // slot-initiated switch/refresh requests buffered during checkIdle (supervisor goroutine only)
 	exited       chan struct{}
 	reaped       chan struct{}
 	confirmed    atomic.Bool      // decoded before exited closes, even when the mailbox is full
@@ -1285,6 +1292,8 @@ func (e *edge) checkIdle(p *proc) error {
 				return nil
 			case MsgConfirmed:
 				e.confirm(p)
+			case MsgSwitch, MsgRefreshEdge:
+				p.deferred = append(p.deferred, m)
 			}
 		case <-p.exited:
 			return fmt.Errorf("slot %s exited during idle check", p.name)

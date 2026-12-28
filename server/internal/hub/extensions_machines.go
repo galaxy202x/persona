@@ -26,7 +26,7 @@ func (h *Hub) hubMachinesPairLink(ctx context.Context, from, extID string, raw j
 			return wire.MachinesPairLinkResult{}, &rpc.Error{Code: "invalid_params", Message: err.Error()}
 		}
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		return wire.MachinesPairLinkResult{}, &rpc.Error{Code: "mesh_member", Message: "pairing computers through a member hub is not supported"}
 	}
 	if h.store == nil {

@@ -172,8 +172,8 @@ func (s *Service) toolChannelReply(ctx context.Context, machine, session string,
 			a, ok := s.chans.st.ChannelAnchor.Resolve(m, sid, id)
 			return s.chans.stLoaded && ok && a == orig
 		},
-		func(c string, reply channel.SendParams, cur func() bool) error {
-			return s.channelSendFrom(ctx, c, reply, "", proto.ToneCardRef{}, cur)
+		func(c string, reply channel.SendParams, m string, cur func() bool) error {
+			return s.channelSendFrom(ctx, c, reply, m, proto.ToneCardRef{}, cur)
 		},
 		func(c, replyTo string) {
 			s.chans.mu.Lock()

@@ -69,7 +69,7 @@ data class PushGradingSettingsUiState(
 }
 
 /**
- * Coordinates hub push grading (`/api/v1/push/ln-mode`), held pushes (`/api/v1/push/intercepts`),
+ * Coordinates hub push grading (`/api/v1/push/grading`), held pushes (`/api/v1/push/intercepts`),
  * per-manager attention mode (`/api/v1/assistant/attention`), and urgent-call computer ringing
  * (`/api/v1/assistant/urgent-call`).
  *
@@ -102,11 +102,20 @@ internal class PushGradingSettingsController(
             val next = if (enabled == null) PushGradingSwitchState.Unsupported else PushGradingSwitchState.Ready(enabled)
             mutable.update { it.copy(switchState = next, switchError = null) }
         } catch (cancelled: CancellationException) {
+            if (seq == switchSeq.get()) {
+                mutable.update {
+                    if (it.switchState is PushGradingSwitchState.Loading) {
+                        it.copy(switchState = PushGradingSwitchState.Error(null), switchBusy = false)
+                    } else {
+                        it.copy(switchBusy = false)
+                    }
+                }
+            }
             throw cancelled
         } catch (error: Exception) {
             if (seq != switchSeq.get()) return
             mutable.update {
-                it.copy(switchState = PushGradingSwitchState.Error(error.message?.takeIf(String::isNotBlank)))
+                it.copy(switchState = PushGradingSwitchState.Error(failureDetailReason(error)))
             }
         }
     }
@@ -137,6 +146,9 @@ internal class PushGradingSettingsController(
                 )
             }
         } catch (cancelled: CancellationException) {
+            if (seq == switchSeq.get()) {
+                mutable.update { it.copy(switchBusy = false) }
+            }
             throw cancelled
         } catch (_: Exception) {
             if (seq != switchSeq.get()) return
@@ -167,11 +179,20 @@ internal class PushGradingSettingsController(
             val next = if (status == null) AttentionModeUiState.Unsupported else AttentionModeUiState.Ready(status)
             mutable.update { it.copy(attentionState = next, attentionError = null) }
         } catch (cancelled: CancellationException) {
+            if (seq == attentionSeq.get()) {
+                mutable.update {
+                    if (it.attentionState is AttentionModeUiState.Loading) {
+                        it.copy(attentionState = AttentionModeUiState.Error(null), attentionBusy = false)
+                    } else {
+                        it.copy(attentionBusy = false)
+                    }
+                }
+            }
             throw cancelled
         } catch (error: Exception) {
             if (seq != attentionSeq.get()) return
             mutable.update {
-                it.copy(attentionState = AttentionModeUiState.Error(error.message?.takeIf(String::isNotBlank)))
+                it.copy(attentionState = AttentionModeUiState.Error(failureDetailReason(error)))
             }
         }
     }
@@ -202,6 +223,9 @@ internal class PushGradingSettingsController(
                 )
             }
         } catch (cancelled: CancellationException) {
+            if (seq == attentionSeq.get()) {
+                mutable.update { it.copy(attentionBusy = false) }
+            }
             throw cancelled
         } catch (_: Exception) {
             if (seq != attentionSeq.get()) return
@@ -257,6 +281,9 @@ internal class PushGradingSettingsController(
                 )
             }
         } catch (cancelled: CancellationException) {
+            if (seq == urgentSeq.get()) {
+                mutable.update { it.copy(urgentCallBusy = false) }
+            }
             throw cancelled
         } catch (_: Exception) {
             if (seq != urgentSeq.get()) return
@@ -315,6 +342,10 @@ internal class PushGradingSettingsController(
             if (seq != heldSeq.get()) return
             mutable.update {
                 it.copy(heldPushes = it.heldPushes.copy(loading = false, failed = true))
+            }
+        } finally {
+            if (seq == heldSeq.get()) {
+                mutable.update { it.copy(heldPushes = it.heldPushes.copy(loading = false)) }
             }
         }
     }
@@ -412,13 +443,15 @@ internal class TodosV2AttentionPrefsController(
                         throw cancelled
                     } catch (error: Exception) {
                         if (seq != loadSeq.get()) return
-                        val message = error.message?.takeIf(String::isNotBlank)?.let(SettingsUiText::Raw)
-                            ?: SettingsUiText.Res(R.string.settings_push_grading_task_prefs_load_failed)
+                        val errorText = failureSettingsText(
+                            error,
+                            SettingsUiText.Res(R.string.settings_push_grading_task_prefs_load_failed),
+                        )
                         mutable.update {
                             if (latestConfig == null) {
-                                it.copy(loading = false, loaded = false, loadError = message)
+                                it.copy(loading = false, loaded = false, loadError = errorText)
                             } else {
-                                it.copy(loading = false, error = message)
+                                it.copy(loading = false, error = errorText)
                             }
                         }
                         return
@@ -453,14 +486,20 @@ internal class TodosV2AttentionPrefsController(
             throw cancelled
         } catch (error: Exception) {
             if (seq != loadSeq.get()) return
-            val message = error.message?.takeIf(String::isNotBlank)?.let(SettingsUiText::Raw)
-                ?: SettingsUiText.Res(R.string.settings_push_grading_task_prefs_load_failed)
+            val errorText = failureSettingsText(
+                error,
+                SettingsUiText.Res(R.string.settings_push_grading_task_prefs_load_failed),
+            )
             mutable.update {
                 if (latestConfig == null) {
-                    it.copy(loading = false, loaded = false, loadError = message)
+                    it.copy(loading = false, loaded = false, loadError = errorText)
                 } else {
-                    it.copy(loading = false, error = message)
+                    it.copy(loading = false, error = errorText)
                 }
+            }
+        } finally {
+            if (seq == loadSeq.get()) {
+                mutable.update { it.copy(loading = false) }
             }
         }
     }
@@ -566,12 +605,15 @@ internal class TodosV2AttentionPrefsController(
         } catch (error: Exception) {
             mutable.update {
                 it.copy(
-                    saving = false,
                     saved = false,
-                    error = error.message?.takeIf(String::isNotBlank)?.let(SettingsUiText::Raw)
-                        ?: SettingsUiText.Res(R.string.settings_push_grading_task_prefs_save_failed),
+                    error = failureSettingsText(
+                        error,
+                        SettingsUiText.Res(R.string.settings_push_grading_task_prefs_save_failed),
+                    ),
                 )
             }
+        } finally {
+            mutable.update { it.copy(saving = false) }
         }
     }
 
@@ -607,12 +649,15 @@ internal class TodosV2AttentionPrefsController(
         } catch (error: Exception) {
             mutable.update {
                 it.copy(
-                    saving = false,
                     saved = false,
-                    error = error.message?.takeIf(String::isNotBlank)?.let(SettingsUiText::Raw)
-                        ?: SettingsUiText.Res(R.string.settings_push_grading_task_prefs_save_failed),
+                    error = failureSettingsText(
+                        error,
+                        SettingsUiText.Res(R.string.settings_push_grading_task_prefs_save_failed),
+                    ),
                 )
             }
+        } finally {
+            mutable.update { it.copy(saving = false) }
         }
     }
 }

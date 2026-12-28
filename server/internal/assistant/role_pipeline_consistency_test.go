@@ -306,7 +306,7 @@ func TestPipelineConsistencyRouteReviewRepair(t *testing.T) {
 	fail := &pipelineFailureStore{pipelineTestStore: st, review: func(db.TodoSupervisionRow) error { return errors.New("ledger unavailable") }}
 	s.setStore(func() Store { return fail })
 	defer s.setStore(func() Store { return st })
-	path, body := "/api/v1/todos/"+todo.ID+"/pipeline/receipt", `{"receipt":{"kind":"done","artifact_ref":"report.md"}}`
+	path, body := "/api/v1/tasks/"+todo.ID+"/pipeline/receipt", `{"receipt":{"kind":"done","artifact_ref":"report.md"}}`
 	w := pipelinePost(t, s, path, body)
 	require(t, w.Code == http.StatusServiceUnavailable, "missing ledger error: %d %s", w.Code, w.Body)
 	saved := mustRolePipeline(t, s, todo.ID)

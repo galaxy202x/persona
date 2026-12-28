@@ -170,6 +170,21 @@ func cloneMCPTools(tools []MCPToolItem) []MCPToolItem {
 	return out
 }
 
+// HostMCPToolEnabled mirrors the effective manifest for a host-managed offer: a contribution switched off in the
+// extension details must remove its host offer too, even though the host declaration is not read from that manifest.
+// A stored disable key applies only while the installed full manifest still declares the item; a key left behind by an
+// upgrade that removed the item has no effect (docs/extensions/extensions.md "Turning contributions on and off").
+func (p *Extension) HostMCPToolEnabled(name string) bool {
+	if p == nil {
+		return false
+	}
+	if p.Full == nil || !slices.Contains(p.Full.Items("mcp_tools"), name) {
+		return true
+	}
+	return !slices.Contains(p.Record.DisabledContributions,
+		ContributionKey("mcp_tools", name))
+}
+
 // MCPToolPrefix is what each of an extension id's tools' names starts with: the id without '-' and then '_'
 // (example-notes -> examplenotes_). The hub's own tools never start with an installed extension's prefix.
 func MCPToolPrefix(id string) string { return strings.ReplaceAll(id, "-", "") + "_" }

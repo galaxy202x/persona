@@ -201,6 +201,14 @@
         "description": "开启后暂停全部自动后台整理任务（运行中任务会在当前安全批次落盘断点后优雅暂停）；在线记忆读取、页面浏览、手动操作与按需工具仍完全可用",
         "default": false
       },
+      "curation_concurrency": {
+        "type": "integer",
+        "title": "整理时同时处理的任务数",
+        "description": "每日整理、每周整理和补跑积压日期时，最多同时让模型处理几项。数字越小，补跑越慢、越稳妥；默认 4，需要放慢时可设为 1 或 2。此设置不影响在线记忆读取、当场记住或纠正的快通道，也不影响历史通道自己的并发设置；修改后从下一次后台整理开始生效。 / Maximum simultaneous model calls for daily and weekly curation, reruns, and backfills. Default 4; use 1 or 2 for a slower backlog ramp. Online recall, the interactive correction fast path, and the separate history lane are not limited by this setting. Applies to the next background pass.",
+        "default": 4,
+        "minimum": 1,
+        "maximum": 4
+      },
       "daily_tier": {
         "type": "string",
         "title": "日级模型档",
@@ -390,6 +398,21 @@
         "default": 0.95,
         "minimum": 0.5,
         "maximum": 1
+      },
+      "review_archive_days": {
+        "type": "integer",
+        "title": "Archive unreviewed items after this many days",
+        "description": "Move proposed rules and pending suggestions out of review after this many days without new evidence. Set to 0 to undo automatic archiving.",
+        "minimum": 0,
+        "maximum": 3650,
+        "default": 0
+      },
+      "review_archive_through": {
+        "type": "string",
+        "title": "Archive unreviewed items through a date",
+        "description": "Enter YYYY-MM-DD to archive items last seen on or before that date. Clear to undo this batch. Automatic archiving still applies.",
+        "default": "",
+        "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"
       },
       "proposal_expiry_days": {
         "type": "integer",

@@ -22,6 +22,7 @@
   "extension_event": "拡張機能イベント：{title}",
   "extension_event_generic": "拡張機能イベント",
   "answer_again_failed": "アシスタントから回答がありませんでした。メッセージをもう一度送ってください。",
+  "refused": "Persona が操作を止めました。実行されていません",
   "restart_continued": "再起動後に自動で回答を続けました",
   "restart_interrupted": "このターンは再起動で中断されました。メッセージをもう一度送ってください。",
   "approval_approved": "ツールの再試行を承認",

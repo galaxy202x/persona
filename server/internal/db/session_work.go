@@ -178,15 +178,31 @@ type WorkEvent struct {
 
 // AddWorkEvent records an event.
 func (d *DB) AddWorkEvent(ctx context.Context, e WorkEvent) error {
-	if e.Detail == nil {
-		e.Detail = map[string]any{}
+	return d.AddWorkEvents(ctx, []WorkEvent{e})
+}
+
+// AddWorkEvents inserts one ordered batch without replaying an uncertain commit.
+func (d *DB) AddWorkEvents(ctx context.Context, events []WorkEvent) error {
+	if len(events) == 0 {
+		return nil
 	}
-	b, err := json.Marshal(e.Detail)
-	if err != nil {
-		return err
+	at := make([]time.Time, len(events))
+	machines, sessions := make([]string, len(events)), make([]string, len(events))
+	kinds, details := make([]string, len(events)), make([]string, len(events))
+	for i, e := range events {
+		if e.Detail == nil {
+			e.Detail = map[string]any{}
+		}
+		b, err := json.Marshal(e.Detail)
+		if err != nil {
+			return err
+		}
+		at[i], machines[i], sessions[i], kinds[i], details[i] = e.At, e.MachineID, e.SessionID, e.Kind, string(b)
 	}
 	return d.execNonReplayableWrite(ctx, `INSERT INTO session_work_events (at, machine_id, session_id, kind, detail)
-		VALUES ($1, $2, $3, $4, $5)`, e.At, e.MachineID, e.SessionID, e.Kind, b)
+		SELECT at, machine, session, kind, detail::jsonb
+		FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::text[])
+		AS e(at, machine, session, kind, detail)`, at, machines, sessions, kinds, details)
 }
 
 // WorkEvents are the events since since, oldest first.

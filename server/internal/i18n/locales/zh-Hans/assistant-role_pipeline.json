@@ -19,6 +19,7 @@
   "reason_closed": "流水线已关闭。",
   "reason_archived": "流水线已归档。",
   "reason_task_waiting": "任务正在等待其他步骤完成后继续流水线。",
+  "reason_user_check": "主管已验收，流水线在等你做最后确认。",
   "reason_handoff_pending": "流水线正在交接给下一个阶段。",
   "err_revision_conflict": "流水线在读取后已发生变化。请刷新后重试。",
   "err_action_not_allowed": "当前流水线状态不支持该操作。",

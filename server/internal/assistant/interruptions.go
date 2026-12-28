@@ -533,21 +533,9 @@ func (s *Service) feedInteractionStore(machine string) (feed.InteractionStore, s
 }
 
 func (s *Service) feedKept(conversation string, keep func(it FeedItem, planAt *time.Time, planOpen bool) bool) []FeedItem {
-	var items []FeedItem
 	s.tasks.mu.Lock()
-	for _, it := range s.tasks.feed[conversation] {
-		var at *time.Time
-		open := false
-		if p := s.tasks.plans[it.Ref]; p != nil {
-			updated := p.UpdatedAt
-			at, open = &updated, p.State == planOpen
-		}
-		if keep(it, at, open) {
-			items = append(items, it)
-		}
-	}
-	s.tasks.mu.Unlock()
-	return items
+	defer s.tasks.mu.Unlock()
+	return s.tasks.planBook.Feed(s.tasks.feed[conversation], keep)
 }
 
 func (s *Service) feedLaterTodos(ctx context.Context) (map[string]string, bool) {

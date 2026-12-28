@@ -51,6 +51,7 @@ test('Wave 100: observable façades retain their trace, public API and export fi
   assert.match(client, /@ObservedV2\s+export class ClientModel/);
   assert.match(feed, /@ObservedV2\s+export class AssistantFeedModel/);
   assert.deepEqual(declarations(client, [
+    'ClientModel.pairingStorageGeneration(): string | undefined {',
     'ClientModel.isHealthModuleAllowed(): boolean {',
     'ClientModel.sidebarEnabled(): string[] {',
     'ClientModel.supportsSidebarVisibilityV2(): boolean {',
@@ -59,8 +60,10 @@ test('Wave 100: observable façades retain their trace, public API and export fi
     'ClientModel.resetSidebarVisibility(): Promise<boolean> {',
     'ClientModel.async applyOverallRecommendation(plan: UIPlacementPlan | undefined, selectedKeys: readonly string[]): Promise<UIPlacementOverallOutcome> {',
     'ClientModel.async undoPublicProtectedPlacement(): Promise<UIPlacementUndoOutcome> {',
-    'ClientModel.routinesBackgroundSeenAt(managerId: string = \'\'): string {'
-  ], ['  @Trace taskChangeRevision: number = 0;']), [
+    'ClientModel.routinesBackgroundSeenAt(managerId: string = \'\'): string {',
+    'ClientModel.queueDraftStore(): ChatDraftStore {',
+    'ClientModel.async applyPendingWidgetTodoToggle(todoId: string, done: boolean, manager: string, claim: (proposed: string, replacing: string) => Promise<string>, admit?: () => boolean): Promise<WidgetTodoToggleResult> {'
+  ], ['  @Trace taskChangeRevision: number = 0;', '  @Trace revisionItemsVersion: number = 0;']), [
     [214, '8c7ac481a7ad09b80d69191b0d5d86dd7df6a012da15db2a1cb57c1a3cedd38a'],
     // Wave 108/110: modelQueue, scoped forward staging/quarantine/recovery/receipts, durable async useDemo.
     [464, 'fa2ed27fd6844ba81050fd420d24d87f47f5700f131fff204272c0f0ce1f56a9'],

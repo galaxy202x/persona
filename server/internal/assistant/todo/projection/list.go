@@ -319,17 +319,23 @@ func compareRank(section assistantwire.TodoListSection, a, b rankKey) int {
 // list that is open. Such a step is no row of its own in the counts (its parent counts once, proposal 3.4 "Steps roll
 // up"); a step whose parent is closed or not listed counts as a row.
 func carried(list []Facts, views []assistantwire.TodoSummary) []bool {
-	open := map[string]*Facts{}
-	for i := range list {
-		if views[i].Phase != assistantwire.TodoPhaseDone {
-			open[list[i].ID] = &list[i]
-		}
-	}
+	var open map[string]*Facts
 	out := make([]bool, len(list))
-	for i, f := range list {
+	for i := range list {
+		f := &list[i]
+		if f.PartOf == "" || f.PartOf == f.ID || outsideDecisionRow(*f) {
+			continue
+		}
+		if open == nil {
+			open = make(map[string]*Facts, len(list))
+			for j := range list {
+				if views[j].Phase != assistantwire.TodoPhaseDone {
+					open[list[j].ID] = &list[j]
+				}
+			}
+		}
 		parent := open[f.PartOf]
-		out[i] = f.PartOf != "" && f.PartOf != f.ID && parent != nil && !outsideDecisionRow(f) &&
-			(parent.Canonical == nil || views[i].Section != assistantwire.TodoListSectionNeedsYou)
+		out[i] = parent != nil && (parent.Canonical == nil || views[i].Section != assistantwire.TodoListSectionNeedsYou)
 	}
 	return out
 }
@@ -344,8 +350,12 @@ func isOpen(v assistantwire.TodoSummary) bool {
 // held for the briefing; in_progress, the rows of Working and Waiting; and the rows of each section, every section
 // named. A step its parent carries is counted with its parent only. views[i] is list[i]'s.
 func Counts(list []Facts, views []assistantwire.TodoSummary) assistantwire.TodoCounts {
+	return countRows(list, views, carried(list, views))
+}
+
+func countRows(list []Facts, views []assistantwire.TodoSummary, steps []bool) assistantwire.TodoCounts {
 	c := assistantwire.TodoCounts{}
-	for i, skip := range carried(list, views) {
+	for i, skip := range steps {
 		v := views[i]
 		if skip {
 			continue
@@ -368,14 +378,15 @@ func Counts(list []Facts, views []assistantwire.TodoSummary) assistantwire.TodoC
 // yet), then each project with an open to-do, by slug (bytes), with its part of N. titles are the knowledge base's
 // project titles by slug; a project it does not name is titled by its slug. views[i] is list[i]'s.
 func Places(list []Facts, views []assistantwire.TodoSummary, titles map[string]string) assistantwire.TodoPlaces {
-	counts := Counts(list, views)
+	steps := carried(list, views)
+	counts := countRows(list, views, steps)
 	out := assistantwire.TodoPlaces{Counts: counts, Places: []assistantwire.TodoPlace{
 		{ID: assistantwire.TodoPlaceKindAll, Kind: assistantwire.TodoPlaceKindAll, NeedsYou: counts.NeedsYou},
 		{ID: assistantwire.TodoPlaceKindToday, Kind: assistantwire.TodoPlaceKindToday},
 		{ID: assistantwire.TodoPlaceKindUpcoming, Kind: assistantwire.TodoPlaceKindUpcoming},
 	}}
 	needsYou := map[string]int{}
-	for i, skip := range carried(list, views) {
+	for i, skip := range steps {
 		f, v := &list[i], views[i]
 		if skip || f.Project == "" || !isOpen(v) {
 			continue

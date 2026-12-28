@@ -421,9 +421,7 @@ func TestInboxGoneReviewerFallsBackToMain(t *testing.T) {
 	failIf(t, !e.s.fallbackGoneCardReviewer(context.Background(), "server", "bg1", msg), "gone bg1 reviewer did not fall back to Main")
 	failIf(t, goneRouteAt(e, ix.ID) != "conv1", "route target after fallback = %q, want conv1", goneRouteAt(e, ix.ID))
 	failIf(t, !slices.ContainsFunc(queuedRelays(e.s, "conv1"), func(m relayMsg) bool { return m.Card == ix.ID }), "fallback did not durable-queue the card relay to Main")
-	if _, err := runJSON(t, e.s, "conv1", "interaction_answer", cardAnswerMap(ix, true)); err != nil {
-		t.Fatalf("Main could not answer the fallback card: %v", err)
-	}
+	mustJSONAnswer(t, e.s, "conv1", cardAnswerMap(ix, true))
 	got := answerOf(t, done)
 	failIf(t, got.Allow == nil || !*got.Allow, "fallback card answer not delivered: %+v", got)
 }
@@ -431,8 +429,7 @@ func boundGoneCardMsg(t *testing.T, e *routeEnv, cardID string) relayMsg {
 	t.Helper()
 	e.s.fleet.mu.Lock()
 	p := e.s.fleet.interactions[cardID]
-	var at time.Time
-	var created time.Time
+	var at, created time.Time
 	cardRouted := false
 	if p != nil && p.route != nil {
 		at = p.route.routedAt
@@ -521,15 +518,9 @@ func TestDrainCardRelaySessionNotFoundRepointsToMain(t *testing.T) {
 	waitFor(t, "Main relay durably queued", func() bool {
 		return slices.ContainsFunc(queuedRelays(e.s, "conv1"), func(m relayMsg) bool { return m.Card == ix.ID })
 	})
-	select {
-	case <-enteredMain:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Main relay was not dispatched after the fallback")
-	}
+	waitSignal(t, enteredMain, "Main relay dispatch after fallback")
 	close(releaseMain)
-	if _, err := runJSON(t, e.s, "conv1", "interaction_answer", cardAnswerMap(ix, true)); err != nil {
-		t.Fatalf("Main could answer the fallback card: %v", err)
-	}
+	mustJSONAnswer(t, e.s, "conv1", cardAnswerMap(ix, true))
 	got := answerOf(t, done)
 	failIf(t, got.Allow == nil || !*got.Allow, "fallback card answer not delivered: %+v", got)
 }
@@ -579,16 +570,20 @@ func goneMigrationEnv(t *testing.T) (*routeEnv, proto.Interaction, relayMsg, tim
 	e.listed("server", unattendedSess("conv1", proto.StatusWorking), unattendedSess("bg1", proto.StatusIdle))
 	return e, ix, goneCardHead(t, e, ix), now
 }
-func setBg1Draining(e *routeEnv, head relayMsg, extra ...relayMsg) {
+func setBg1Draining(t testing.TB, e *routeEnv, head relayMsg, extra ...relayMsg) {
+	t.Helper()
 	b := &e.s.relays
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	_ = e.s.relayLocked(context.Background())
+	if !e.s.relayLocked(context.Background()) {
+		t.Fatal("relay book did not load")
+	}
 	if b.drainActive == nil {
 		b.drainActive = map[string]int{}
 	}
 	b.st.Queue["bg1"] = append([]relayMsg{head}, extra...)
 	b.draining["bg1"], b.drainActive["bg1"] = true, 1
+	t.Cleanup(func() { b.mu.Lock(); defer b.mu.Unlock(); delete(b.draining, "bg1"); delete(b.drainActive, "bg1") })
 }
 func runBgLost(e *routeEnv) <-chan struct{} {
 	done := make(chan struct{})
@@ -622,23 +617,19 @@ func TestBackgroundLostGoneRouteCoordination(t *testing.T) {
 			seedGoneRoute(e, ix, now)
 			e.listed("server", list...)
 			head := goneCardHead(t, e, ix)
-			b := &e.s.relays
-			b.mu.Lock()
-			if !e.s.relayLocked(context.Background()) {
-				b.mu.Unlock()
-				t.Fatal("relay book did not load")
-			}
 			waiting := relayMsg{From: "bg1", Tool: "conversation_send", Text: "behind", At: now}
 			if drain {
-				b.st.Queue["bg1"] = []relayMsg{head, waiting}
-				if b.drainActive == nil {
-					b.drainActive = map[string]int{}
-				}
-				b.draining["bg1"], b.drainActive["bg1"] = true, 1
+				setBg1Draining(t, e, head, waiting)
 			} else {
+				b := &e.s.relays
+				b.mu.Lock()
+				if !e.s.relayLocked(context.Background()) {
+					b.mu.Unlock()
+					t.Fatal("relay book did not load")
+				}
 				b.st.Queue["bg1"] = []relayMsg{head}
+				b.mu.Unlock()
 			}
-			b.mu.Unlock()
 			e.s.backgroundLost(context.Background(), "bg1", "conv1", e.s.webBase(context.Background()))
 			if drain {
 				q := queuedRelays(e.s, "bg1")
@@ -696,7 +687,7 @@ func TestBackgroundLostReservesSourceDrainAcrossSync(t *testing.T) {
 	seedHealthyBackgroundReviewer(t, e, "bg1")
 	seedGoneRoute(e, ix, time.Now().UTC())
 	head := goneCardHead(t, e, ix)
-	setBg1Draining(e, head)
+	setBg1Draining(t, e, head)
 	gate := installGate(t, &goneSyncRoutesHook)
 	done := make(chan struct{})
 	go func() {
@@ -768,7 +759,7 @@ func TestBackgroundLostNilReplacingMapSafe(t *testing.T) {
 func TestDrainHeldRelaysKeepsReservedCardRelay(t *testing.T) {
 	t.Run("source_migration", func(t *testing.T) {
 		e, ix, head, now := goneMigrationEnv(t)
-		setBg1Draining(e, head)
+		setBg1Draining(t, e, head)
 		gate := installGate(t, &goneSyncRoutesHook)
 		done := runBgLost(e)
 		<-gate.entered
@@ -796,7 +787,7 @@ func TestDrainHeldRelaysKeepsReservedCardRelay(t *testing.T) {
 }
 func TestBackgroundLostRetryableRequeueMovesRouteWithHead(t *testing.T) {
 	e, ix, head, _ := goneMigrationEnv(t)
-	setBg1Draining(e, head)
+	setBg1Draining(t, e, head)
 	gate := installGate(t, &goneSyncRoutesHook)
 	done := runBgLost(e)
 	<-gate.entered
@@ -813,7 +804,7 @@ func TestBackgroundLostRetryableRequeueMovesRouteWithHead(t *testing.T) {
 }
 func TestBackgroundLostSameCardIDDifferentOccurrence(t *testing.T) {
 	e, ix, head, now := goneMigrationEnv(t)
-	setBg1Draining(e, head)
+	setBg1Draining(t, e, head)
 	gate := installGate(t, &goneSyncRoutesHook)
 	done := runBgLost(e)
 	<-gate.entered
@@ -878,11 +869,7 @@ func TestResolveBackgroundReviewerCancelKeepsFlight(t *testing.T) {
 	}
 	resA := make(chan reviewer, 1)
 	go func() { id, _, ok := e.s.resolveBackgroundReviewer(ctxA, "conv1"); resA <- reviewer{id, ok} }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("cold start did not reach the node send")
-	}
+	waitSignal(t, entered, "cold start to reach the node send")
 	cancelA()
 	select {
 	case r := <-resA:
@@ -983,7 +970,7 @@ func TestOwnerAuthorityAndStrangerPending(t *testing.T) {
 func TestOrdinaryInFlightHeadNotMigrated(t *testing.T) {
 	e, _, _, now := goneMigrationEnv(t)
 	head := relayMsg{Tool: "conversation_send", From: "conv1", FromTitle: "Main", Text: "in-flight ordinary send", At: now, Internal: true}
-	setBg1Draining(e, head)
+	setBg1Draining(t, e, head)
 	gate := installGate(t, &goneSyncRoutesHook)
 	done := runBgLost(e)
 	<-gate.entered
@@ -1030,11 +1017,7 @@ func TestAnnouncementEnqueueFollowsLiveRung(t *testing.T) {
 	e.listed("server", unattendedSess("conv1", proto.StatusWorking), unattendedSess("lead1", proto.StatusIdle), unattendedSess("scheduled-run", proto.StatusWorking), unattendedSess("bg1", proto.StatusWorking))
 	e.s.backgroundLost(context.Background(), "bg1", "conv1", e.s.webBase(context.Background()))
 	gate.open()
-	select {
-	case <-raiseReady:
-	case <-time.After(5 * time.Second):
-		t.Fatal("raise did not finish after the barrier released")
-	}
+	waitSignal(t, raiseReady, "raise to finish after the barrier released")
 	waitFor(t, "announcement relocated to conv1", func() bool { return goneRouteAt(e, ix.ID) == "conv1" && queueHasCard(e.s, "conv1", ix.ID) })
 	failIf(t, queueHasCard(e.s, "bg1", ix.ID), "announcement stranded on stale bg1: %+v", queuedRelays(e.s, "bg1"))
 	var msg relayMsg
@@ -1053,7 +1036,7 @@ func TestAnnouncementEnqueueFollowsLiveRung(t *testing.T) {
 }
 func TestMigrationFollowsChangedSupervisor(t *testing.T) {
 	e, ix, head, _ := goneMigrationEnv(t)
-	setBg1Draining(e, head)
+	setBg1Draining(t, e, head)
 	gate := installGate(t, &goneSyncRoutesHook)
 	done := runBgLost(e)
 	<-gate.entered
@@ -1222,26 +1205,16 @@ func TestRealSendSessionNotFoundFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.drainRelays("server", []proto.Session{unattendedSess("bg1", proto.StatusIdle)})
-	select {
-	case <-bgEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("bg1 send did not pause in flight")
-	}
+	waitSignal(t, bgEntered, "bg1 send to pause in flight")
 	e.s.backgroundLost(context.Background(), "bg1", "conv1", web)
 	close(releaseBg)
 	waitFor(t, "card recovered to conv1", func() bool {
 		return goneRouteAt(e, ix.ID) == "conv1" && queueHasCard(e.s, "conv1", ix.ID)
 	})
-	select {
-	case <-mainEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Main relay was not dispatched after terminal failure")
-	}
+	waitSignal(t, mainEntered, "Main relay dispatch after terminal failure")
 	close(releaseMain)
 	waitFor(t, "bg1 queue emptied after retirement", func() bool { return len(queuedRelays(e.s, "bg1")) == 0 })
-	if _, err := runJSON(t, e.s, "conv1", "interaction_answer", cardAnswerMap(ix, true)); err != nil {
-		t.Fatalf("Main could answer recovered card: %v", err)
-	}
+	mustJSONAnswer(t, e.s, "conv1", cardAnswerMap(ix, true))
 	got := answerOf(t, done)
 	failIf(t, got.Allow == nil || !*got.Allow, "recovered card answer not delivered: %+v", got)
 }
@@ -1480,4 +1453,31 @@ func TestOwnGuardTransferRollbackKeepsAdvancedRung(t *testing.T) {
 	e.s.supervise.routingMu.Unlock()
 	failIf(t, err == nil, "expected relay checkpoint failure")
 	failIf(t, goneRouteAt(e, ix.ID) != "next", "rollback clobbered advanced rung %q, want next", goneRouteAt(e, ix.ID))
+}
+
+func TestUnattendedPermissionReviewerTurnError(t *testing.T) {
+	e, ix := unattendedPermissionEnv(t, OriginInbox)
+	seedHealthyBackgroundReviewer(t, e, "bg1")
+	done := e.raise(ix)
+	input := cardWakeInput(e.noticeWith("bg1", "interaction_id="+ix.ID))
+	waitFor(t, "permission delivered", func() bool { return relayRouteDelivered(e.s, ix.ID, "bg1") && e.s.queuedFor("bg1") == 0 })
+	reviewer := unattendedSess("bg1", proto.StatusWorking)
+	reviewer.TurnError = "API Error: 503"
+	check := func(held bool, items ...proto.Item) {
+		t.Helper()
+		ownerDeliveryHistory(e.f, "bg1", items...)
+		e.s.recoverCardWakes(t.Context(), "server", reviewer)
+		e.s.askTick(time.Now())
+		shown := e.lastShown(ix.ID)
+		failIf(t, shown.Delegating != held || !shown.ExpiresAt.Equal(ix.ExpiresAt) || e.pushesOf(ix.ID) != 0, "want held=%v without a push, got %+v", held, shown)
+	}
+	check(true, input)
+	reviewer.Status = proto.StatusDone
+	check(true, input, cardWakeInput("another request"))
+	reviewer.TurnErrorResumes = true
+	check(true, input)
+	reviewer.TurnErrorResumes = false
+	check(false, input)
+	mustDo(t, e.s.resolve(ix.ID, proto.Resolution{Dismiss: true}))
+	answerOf(t, done)
 }

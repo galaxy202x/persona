@@ -133,7 +133,7 @@ type leaseHost struct {
 
 func (h *leaseHost) RuntimeSessions() []proto.Session { return []proto.Session{h.row} }
 
-func (h *leaseHost) LaunchStopped(_ context.Context, root, id string, _ bool) bool {
+func (h *leaseHost) LaunchStopped(_ context.Context, root, id string, _, _ bool) bool {
 	return h.stopped && root == h.row.Cwd && id == h.row.SessionID
 }
 

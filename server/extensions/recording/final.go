@@ -151,19 +151,24 @@ func (f *finalCoordinator) run(ctx context.Context) {
 		}
 		f.mu.Lock()
 		st := f.stats[id]
-		if st == nil {
-			st = &finalStat{}
-			f.stats[id] = st
-		}
-		busy := st.running || now.Before(st.nextAt)
+		busy := st != nil && (st.running || now.Before(st.nextAt))
 		f.mu.Unlock()
 		if busy || f.awaitsAudio(ctx, id, state, now) || !speech() {
 			continue
 		}
 		// A pass takes a quarter of its audio's length: each runs on its own, so a long one holds up no other.
 		f.mu.Lock()
+		st = f.stats[id]
+		if st != nil && (st.running || now.Before(st.nextAt)) {
+			f.mu.Unlock()
+			continue
+		}
+		if st == nil {
+			st = &finalStat{}
+			f.stats[id] = st
+		}
 		passCtx, cancel := context.WithCancel(ctx)
-		st.running, st.cancel = true, cancel
+		st.running, st.cancel, st.nextAt = true, cancel, time.Time{}
 		f.active++ // run's own count keeps it above zero until here
 		f.mu.Unlock()
 		go func() {
@@ -209,8 +214,14 @@ func (f *finalCoordinator) stopGone(ctx context.Context) {
 func (f *finalCoordinator) cancel(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if st := f.stats[id]; st != nil && st.running {
-		st.cancel()
+	if st := f.stats[id]; st != nil {
+		st.nextAt = time.Time{}
+		st.owed = 0
+		if st.running {
+			st.cancel()
+		} else {
+			delete(f.stats, id)
+		}
 	}
 }
 
@@ -308,12 +319,15 @@ func (f *finalCoordinator) listIDs(ctx context.Context) ([]string, error) {
 
 func (f *finalCoordinator) markRunning(id string, running bool) {
 	f.mu.Lock()
-	st := f.stats[id]
-	if st == nil {
-		st = &finalStat{}
-		f.stats[id] = st
+	if st := f.stats[id]; st != nil {
+		st.running = running
+		if !running {
+			st.cancel = nil
+			if st.nextAt.IsZero() && st.owed == 0 {
+				delete(f.stats, id)
+			}
+		}
 	}
-	st.running = running
 	f.mu.Unlock()
 }
 
@@ -600,8 +614,11 @@ func (f *finalCoordinator) resume() {
 	}
 	f.mu.Lock()
 	f.paused = false
-	for _, st := range f.stats {
+	for id, st := range f.stats {
 		st.nextAt = time.Time{}
+		if !st.running && st.owed == 0 {
+			delete(f.stats, id)
+		}
 	}
 	f.mu.Unlock()
 	f.kick()

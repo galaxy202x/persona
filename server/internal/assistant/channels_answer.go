@@ -13,8 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/suggestnext"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/closeout"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -86,7 +86,7 @@ func (s *Service) checkChannelRun(id string) (mayMirror bool) {
 		look.Online = d.Online
 	} else if !look.Working {
 		held := s.heldBy(ctx, r.MachineID, r.SessionID)
-		look.Waiting = sess.Status == proto.StatusBlocked || held != nil
+		look.Waiting = sess.Status == proto.StatusBlocked || held != nil || s.transientRetryPending(ctx, r.MachineID, sess)
 		look.Failed = !look.Waiting && func() bool { e, _ := turnError(sess); return e != "" }()
 		if held != nil && prog.heldBy != held.ID { // said once per card, not on every tick
 			prog.heldBy = held.ID
@@ -472,9 +472,110 @@ func (s *Service) channelAnswered(ctx context.Context, machine, session string) 
 	return c.mem.AnsweredWithin(machine, session, window, c.clock())
 }
 
-// transientRetryTurn is a failed turn the mechanical auto-continue loop will retry, suppressing intermediate mirrors.
-func (s *Service) transientRetryTurn(ctx context.Context, sess proto.Session) bool {
-	return s.triageSwitches(ctx).transientOn() && turnErrorTransient(sess) && !modelretry.LocalNetworkFailure(sess.TurnError)
+const (
+	// transientPreTriageCap bounds how long channels wait for workTurnEnded (default settleOf=15s) to persist WaitTransient.
+	transientPreTriageCap = 45 * time.Second
+	// transientPostSendCap bounds how long a delivered "Continue" (WakeAt cleared, Max==0) waits for the node to report Working.
+	transientPostSendCap = 30 * time.Second
+	// transientClockSkew tolerates minor NTP or node-to-hub skew without letting far-future timestamps bypass caps.
+	transientClockSkew = 5 * time.Second
+)
+
+func withinTransientCap(now, since time.Time, limit time.Duration) bool {
+	if since.IsZero() {
+		return false
+	}
+	age := now.Sub(since)
+	return age >= -transientClockSkew && age < limit
+}
+
+// transientRetryPending reports whether the mechanical auto-continue loop will still retry sess's failed turn.
+// It is the single read-only source of truth shared by checkChannelRun keepalive and mirror suppression.
+func (s *Service) transientRetryPending(ctx context.Context, machine string, sess proto.Session) bool {
+	if machine == "" {
+		machine = sess.MachineID
+	}
+	if machine == "" || sess.SessionID == "" || !s.triageSwitches(ctx).transientOn() {
+		return false
+	}
+	if sess.Status == proto.StatusWorking || sess.Starting || sess.Status == proto.StatusOffline ||
+		sess.Status == proto.StatusBlocked || sess.PendingInteractions > 0 ||
+		sess.ReadOnlyReason != "" || sess.HiddenByDirectory() || s.isReviewer(machine, sess.SessionID) {
+		return false
+	}
+	if !turnErrorTransient(sess) && !s.invalidArgumentRecovers(ctx, sess) {
+		return false
+	}
+	k := [2]string{machine, sess.SessionID}
+	s.work.mu.Lock()
+	s.work.init()
+	var (
+		entry    db.SessionWork
+		hasEntry bool
+		tried    triedTurn
+		hasTried bool
+	)
+	if e := s.work.entries[k]; e != nil {
+		entry, hasEntry = *e, true
+	}
+	tried, hasTried = s.work.tried[k]
+	sentAt := s.work.sent[k]
+	retrying := s.work.retrying[k]
+	triaging := s.work.triaging[k]
+	s.work.mu.Unlock()
+
+	now := s.chans.clock()
+	cfg := s.triageCfg(ctx)
+
+	if hasEntry && sameTurn(sess, entry.TurnAt) {
+		if workRetiredForTurn(entry.Work, sess.UpdatedAt) || entry.Work.Deferred {
+			return false
+		}
+		if entry.Work.Phase != proto.WorkBlocked || entry.Work.On != proto.WaitTransient || !entry.Work.ResetsAt.IsZero() {
+			return false
+		}
+		if entry.WakeAt != nil {
+			_, _, _, stopped, _, _, _ := s.evalTransientStop(ctx, machine, sess, entry, cfg)
+			return !stopped
+		}
+		// Policy stops keep Max > 0 while a delivered continuation clears Max to 0 (agentdelivery.DeliverWake).
+		if entry.Work.Max > 0 {
+			return false
+		}
+		if retrying {
+			return true
+		}
+		if sentAt.IsZero() || sentAt.Before(entry.Work.At) {
+			return false
+		}
+		since := sentAt
+		if entry.UpdatedAt.After(since) {
+			since = entry.UpdatedAt
+		}
+		return withinTransientCap(now, since, transientPostSendCap)
+	}
+
+	// Pre-triage window: workTurnEnded has not persisted this turn yet (default settleOf = 15s).
+	if hasEntry && workRetiredForTurn(entry.Work, sess.UpdatedAt) {
+		return false
+	}
+	if !triaging && hasTried && sameTurn(sess, tried.turn) && !tried.modelFailed {
+		return false
+	}
+	if !withinTransientCap(now, sess.UpdatedAt, transientPreTriageCap) {
+		return false
+	}
+	candidate := db.SessionWork{
+		MachineID: machine,
+		SessionID: sess.SessionID,
+		TurnAt:    sess.UpdatedAt,
+		Work:      proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Wait: clip(oneLine(sess.TurnError), 200)},
+	}
+	if hasEntry {
+		carryCounts(&candidate, entry, sess)
+	}
+	_, _, _, stopped, _, _, _ := s.evalTransientStop(ctx, machine, sess, candidate, cfg)
+	return !stopped
 }
 
 // channelTurnEnded: a conversation finished a turn (session.turn_ended). Its runs are checked at once; a turn nobody asked

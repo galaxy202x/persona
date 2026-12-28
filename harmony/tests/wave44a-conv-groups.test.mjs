@@ -19,7 +19,7 @@ const { DirectionTreeModel } = await import('../entry/src/main/ets/models/Direct
 const { SidebarConversationLabel, SidebarDirectionEntry } = await import('../entry/src/main/ets/components/SidebarDirectionEntry.ets');
 const { SidebarGroupList, SidebarConversationGroups, ConversationGroupHeadingMenu, ConversationGroupRowMenu, NewConversationGroupItem } =
   await import('../entry/src/main/ets/components/SidebarConversationGroups.ets');
-const { PhoneRecentChatMenu, stepRecentConversation } = await import('../entry/src/main/ets/components/PhoneRecentChatMenu.ets');
+const { PhoneRecentChatMenu, stepRecentConversation, toggleOrdinaryConversationPin } = await import('../entry/src/main/ets/components/PhoneRecentChatMenu.ets');
 const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
 const { BoundRow, reconcileBoundRows } = await import('../entry/src/main/ets/models/RowBinding.ets');
 const { toasts, deviceLook, HttpFailure } = await import('wave44a:native');
@@ -526,7 +526,8 @@ test('grouped headers alone own activation, menus and visibility; branch tasks a
   const sidebar = source('components/SidebarConversationGroups.ets'), branch = source('components/SidebarDirectionEntry.ets');
   const header = sidebar.slice(sidebar.indexOf('  @Builder chatHeader('), sidebar.indexOf('  @Builder chat('));
   const item = sidebar.slice(sidebar.indexOf('  @Builder chat('), sidebar.indexOf('  private beginRecentDrag('));
-  assert.match(header, /!pinned[\s\S]*\.bindContextMenu\(this\.recentChatMenu\(/);
+  assert.doesNotMatch(header, /!pinned/, 'pinned rows must also receive the unified group/pin context menu');
+  assert.match(header, /this\.hasRowContextMenu\(binding\)[\s\S]*\.bindContextMenu\(this\.recentChatMenu\(/);
   assert.match(item, /home: \(prefix === 'spaces\.direction\.' \|\| this\.isDirectionRow\(binding\.value\)\) \? 'pinned' : 'conversation'/);
   assert.match(item, /content: \(\) => \{ this\.chatHeader\(/);
   assert.match(item, /onHeaderVisibility:[^\n]*!this\.drawer[^\n]*visible \? ratio : -1/);
@@ -681,7 +682,16 @@ test('derived segments distinguish origins, explicit continuations and earlier s
 });
 
 test('a chat creates its group in one scoped PUT, can leave it, and protected or ambiguous targets cannot write', async () => {
-  const rows = [chat('chat/1', ['note', 'One']), chat('main'), chat('pinned'), chat('supervisor')];
+  const rows = [
+    chat('chat/1', ['note', 'One']),
+    chat('main'),
+    chat('supervisor'),
+    chat('ext-dir', [], { external: true }),
+    chat('sub-chat', [], { is_subagent: true }),
+    chat('aside-chat', [], { origin: 'aside' }),
+    chat('arch-chat', [], { archived: true }),
+    chat('pinned', ['note'])
+  ];
   const { actions, client, snapshot, state, target } = await fixture(rows);
   assert.equal(await actions.move(snapshot(), target(rows[0]), ' New ', 'teal'), '');
   assert.equal(state.calls[0].path, '/api/v1/assistant/conversations/chat%2F1/group');
@@ -691,14 +701,19 @@ test('a chat creates its group in one scoped PUT, can leave it, and protected or
   assert.equal(await actions.move(snapshot(), target(rows[0]), ''), '');
   assert.deepEqual(state.calls.at(-1).body, { group: '', expected_conversation_groups: [one, two, group('New', 'teal')] });
   assert.deepEqual(actions.tags(client.conversations[0]), ['note']);
+  // Pinned conversations can move directly into a custom group without unpinning first.
+  const pinnedRow = rows.at(-1);
+  assert.equal(await actions.move(snapshot(), target(pinnedRow), 'One'), '');
+  assert.equal(state.calls.at(-1).path, '/api/v1/assistant/conversations/pinned/group');
+  assert.deepEqual(actions.tags(client.conversations.at(-1)), ['note', 'One']);
   const held = snapshot();
-  for (const row of rows.slice(1)) assert.equal(await actions.move(held, target(row), 'One'), 'request_updated');
+  for (const row of rows.slice(1, -1)) assert.equal(await actions.move(held, target(row), 'One'), 'request_updated');
   client.conversations = [...client.conversations, chat('chat/1', [], { machine_id: 'another' })];
   assert.equal(await actions.move(held, target(rows[0]), 'One'), 'request_updated');
   client.viewerRole = 'answer_only';
   assert.equal(snapshot(), undefined);
   assert.equal(await actions.ungroup(held, 'One'), 'request_updated');
-  assert.equal(state.calls.length, 2);
+  assert.equal(state.calls.length, 3);
 });
 
 test('the last free group slot and the ten-tag limit reject without creating a phantom group', async () => {
@@ -1077,3 +1092,102 @@ test('a rejected edit never retries; the next scoped bind reads authoritative se
   assert.equal(state.calls.length, 1);
   assert.deepEqual(actions.groups, state.profile.conversation_groups);
 });
+
+test('pinned and custom sidebar groups transition atomically in single-slot projection with clean error rollback', async () => {
+  const rows = [chat('pinned', ['note']), chat('grouped', ['One', 'keep']), chat('plain', [])];
+  const sidebarCfg = {
+    main: 'main',
+    background_supervisor: 'supervisor',
+    leaders: ['pinned', 'grouped'],
+    conversation_pins_supported: true,
+    conversation_pins_orthogonal: true,
+    pinned_conversations: [{ conversation_id: 'pinned', machine_id: 'computer' }],
+    conversation_groups: [one, two]
+  };
+  const { view, client, actions, state, target, project } = await orderView(rows, [], {
+    sidebarConfig: JSON.stringify(sidebarCfg),
+    refreshAssistantSettings: async () => ({})
+  });
+  const pinCalls = [];
+  const origRepo = client.repo();
+  const repoWithPin = {
+    ...origRepo,
+    async pinConversation(id, manager, admit) {
+      assert.ok(admit());
+      pinCalls.push(['POST', id, manager]);
+      return { ok: true, pinned: true, changed: true };
+    },
+    async unpinConversation(id, manager, admit) {
+      assert.ok(admit());
+      pinCalls.push(['DELETE', id, manager]);
+      return { ok: true, pinned: false, changed: true };
+    }
+  };
+  client.repo = () => repoWithPin;
+  actions.bind(client);
+  await nextTurn();
+  project();
+
+  view.recentChatMenuAvailable = () => false;
+  // Initial single-slot placement: pinned in Pinned, grouped in One, plain in Recent, zero duplication.
+  assert.deepEqual(idsOf(view.pinned), ['pinned']);
+  assert.deepEqual(view.sections.map(s => [s.group.tag, idsOf(s.rows)]), [['One', ['grouped']], ['Two', []]]);
+  assert.deepEqual(idsOf(view.recent), ['plain']);
+  assert.equal(view.hasRowContextMenu(view.pinned[0]), true);
+
+  // 1. Pinned -> existing custom group (optimistic during flight + settled single slot, keeping resident leader).
+  const moveGate = Promise.withResolvers();
+  state.change = () => moveGate.promise;
+  const pinnedRow = view.pinned[0].value;
+  const movePromise = actions.move(view.groupAction, target(pinnedRow), 'Two');
+  project();
+  assert.deepEqual(idsOf(view.pinned), [], 'optimistic Pinned -> Group removes chat from Pinned immediately');
+  assert.deepEqual(view.sections.map(s => [s.group.tag, idsOf(s.rows)]), [['One', ['grouped']], ['Two', ['pinned']]]);
+  assert.ok(JSON.parse(client.sidebarConfig).leaders.includes('pinned'), 'resident leader stays uninterrupted');
+  moveGate.resolve({ ok: true, changed: true });
+  assert.equal(await movePromise, '');
+  project();
+  assert.deepEqual(idsOf(view.pinned), []);
+  assert.deepEqual(view.sections.map(s => [s.group.tag, idsOf(s.rows)]), [['One', ['grouped']], ['Two', ['pinned']]]);
+  assert.deepEqual(idsOf(view.recent), ['plain']);
+
+  // 2. Custom group -> Pinned via one-click Pin strips group tag and moves atomically to Pinned without duplication.
+  const groupedBinding = view.sections[0].rows[0];
+  const groupMenuView = view.orderMenuView(groupedBinding.value);
+  const groupRowMenu = Object.assign(new ConversationGroupRowMenu(), {
+    actions, action: view.groupAction, target: target(groupedBinding.value), bindings: view.order, view: groupMenuView
+  });
+  assert.equal(groupRowMenu.isRowPinned(), false);
+  assert.equal(await toggleOrdinaryConversationPin(client, groupedBinding.value, groupMenuView.owner, groupMenuView.current, ['One', 'Two']), true);
+  project();
+  assert.deepEqual(pinCalls, [['POST', 'grouped', 'desk']]);
+  assert.deepEqual(idsOf(view.pinned), ['grouped']);
+  assert.deepEqual(view.sections.map(s => [s.group.tag, idsOf(s.rows)]), [['One', []], ['Two', ['pinned']]]);
+  assert.deepEqual(actions.tags(view.pinned[0].value), ['keep'], 'ordinary non-group tags survive pinning');
+
+  // 3. Pinned -> New group failure rolls back both groups and sidebarConfig cleanly (still only in Pinned).
+  state.change = () => { throw refusal(409, 'conversation_groups_changed'); };
+  const failingPinRow = view.pinned[0].value;
+  assert.equal(await actions.move(actions.actionSnapshot(), target(failingPinRow), 'Fresh', 'pink'), 'request_updated');
+  project();
+  assert.deepEqual(idsOf(view.pinned), ['grouped'], 'failed Pinned -> New group rolls back cleanly to Pinned');
+  assert.deepEqual(view.sections.map(s => [s.group.tag, idsOf(s.rows)]), [['One', []], ['Two', ['pinned']]]);
+  assert.deepEqual(actions.groups, [one, two]);
+
+  // 4. Pinned -> New group succeeds in one scoped PUT, atomically unpinning into the newly created group.
+  state.change = undefined;
+  const freshSnap = actions.actionSnapshot();
+  assert.equal(await actions.move(freshSnap, target(view.pinned[0].value), 'Fresh', 'pink'), '');
+  project();
+  assert.deepEqual(idsOf(view.pinned), []);
+  assert.deepEqual(view.sections.map(s => [s.group.tag, idsOf(s.rows)]), [['One', []], ['Two', ['pinned']], ['Fresh', ['grouped']]]);
+
+  // 5. Removing a chat from its group clears resident leader status and returns it to Recent.
+  assert.equal(await actions.move(actions.actionSnapshot(), target(view.sections[1].rows[0].value), ''), '');
+  project();
+  assert.equal(JSON.parse(client.sidebarConfig).leaders.includes('pinned'), false);
+  assert.deepEqual(idsOf(view.pinned), []);
+  assert.deepEqual(view.sections.map(s => [s.group.tag, idsOf(s.rows)]), [['One', []], ['Two', []], ['Fresh', ['grouped']]]);
+  assert.ok(idsOf(view.recent).includes('pinned'));
+});
+

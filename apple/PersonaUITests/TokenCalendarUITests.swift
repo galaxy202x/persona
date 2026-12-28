@@ -69,13 +69,18 @@ final class TokenCalendarUITests: XCTestCase {
             XCTAssertTrue(line.waitForExistence(timeout: 30), "\(scheme): no token calendar on the home")
             line.tap()
             XCTAssertTrue(openedOnTokenUsage(), "\(scheme): no Token Usage page")
-            XCTAssertTrue(app.staticTexts["最近 7 天 · 每小时"].waitForExistence(timeout: 10), "\(scheme): no hours")
+            XCTAssertTrue(app.staticTexts["按项目"].waitForExistence(timeout: 10), "\(scheme): no By Project")
             shot("page \(scheme)")
-            // By Project (#16530) sits under the totals: the computers are further down.
+            // TokenUsageContent lays out sections lazily: scroll below the fold for hours, computers, agents and kinds.
+            let hours = app.staticTexts["最近 7 天 · 每小时"]
+            for _ in 0..<8 where !hours.isHittable { app.swipeUp() }
+            XCTAssertTrue(hours.waitForExistence(timeout: 5), "\(scheme): no hours")
             let computers = app.staticTexts["按电脑 · 最近 7 天"]
             for _ in 0..<8 where !computers.isHittable { app.swipeUp() }
             XCTAssertTrue(computers.waitForExistence(timeout: 5), "\(scheme): no computers")
-            XCTAssertTrue(app.staticTexts["按类别 · 最近 7 天"].exists, "\(scheme): no kinds")
+            let kinds = app.staticTexts["按类别 · 最近 7 天"]
+            for _ in 0..<4 where !kinds.isHittable { app.swipeUp() }
+            XCTAssertTrue(kinds.exists, "\(scheme): no kinds")
             shot("page lower \(scheme)")
             // By Agent (#10015): the demo's agents, and the usage kept before the hub counted agents apart.
             XCTAssertTrue(app.staticTexts["按 Agent · 最近 7 天"].exists, "\(scheme): no agents")

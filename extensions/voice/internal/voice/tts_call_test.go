@@ -103,11 +103,8 @@ func ttsPlugin(t *testing.T, up *fakeUpstream, ttsSrv *mockTTSServer, hub *httpt
 	t.Helper()
 	id := fmt.Sprintf("rt-tts-%d", ttsTestProviderSeq.Add(1))
 	cfg := Config{
-		Providers:       []Provider{{ID: id, URL: up.url(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(false)}},
-		TTSURL:          ttsSrv.srv.URL,
-		TTSModel:        "kokoro-test",
-		TTSDefaultVoice: "af_heart",
-		TTSKey:          "sk-tts-secret-99",
+		Providers: []Provider{{ID: id, URL: up.url(), Dialect: DialectLive, Key: "k", Models: []string{"m1"}, Tools: new(false),
+			TTSURL: ttsSrv.srv.URL, TTSModel: "kokoro-test", TTSDefaultVoice: "af_heart", ttsCredential: "sk-tts-secret-99"}},
 	}
 	if edit != nil {
 		edit(&cfg)
@@ -295,7 +292,7 @@ func TestTTSCallOutputRatePolicy(t *testing.T) {
 					u.send(c, replyLifecycleEvent("r1", "response.completed"))
 				}
 			})
-			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.TTSSampleRate = tc.cfgRate })
+			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.Providers[0].TTSSampleRate = tc.cfgRate })
 			a := dialApp(t, pl, boundStart("a1", nil))
 			ready := a.until(ofType("ready"))
 			if ready["output_rate"] != float64(tc.wantOutRate) {
@@ -351,7 +348,7 @@ func TestTTSCallVoiceResolution(t *testing.T) {
 					u.send(c, replyLifecycleEvent("r1", "response.completed"))
 				}
 			})
-			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.TTSDefaultVoice = tc.defaultVoice })
+			pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.Providers[0].TTSDefaultVoice = tc.defaultVoice })
 			logs := captureLog(t, pl)
 			start := boundStart("a1", nil)
 			if tc.appVoice != "" {
@@ -1111,7 +1108,7 @@ func TestTTSCallPieceFailures(t *testing.T) {
 			u.send(c, map[string]any{"type": "session.started", "session": map[string]any{"output_modalities": []string{"text"}}})
 		}
 	})
-	pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.TTSKey = secretKey })
+	pl := ttsPlugin(t, up, ttsSrv, hub.server(t), func(c *Config) { c.Providers[0].ttsCredential = secretKey })
 	logs := captureLog(t, pl)
 	a := dialApp(t, pl, boundStart("a1", nil))
 	a.until(ofType("ready"))

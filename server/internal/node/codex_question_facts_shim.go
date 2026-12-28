@@ -22,7 +22,7 @@ func (n *Node) nativeQuestionVisible(row proto.Session, own func() ownPersona) b
 
 func (n *Node) nativeQuestionRow(ctx context.Context, id string) (proto.Session, bool) {
 	n.mu.Lock()
-	a, ok := n.agents[id]
+	a, ok := n.panes.AgentOK(id)
 	n.mu.Unlock()
 	if ok && a.Agent == "codex" && a.PaneID != "" {
 		cwd := n.reportedAgentCwd(ctx, id, a)

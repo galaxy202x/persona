@@ -1,4 +1,5 @@
-import { bundleManager, common } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
+import { getCachedBundleInfo } from '../platform/BundleInfoCache';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { Symbols } from '../design/Symbols';
@@ -55,6 +56,10 @@ export struct PhoneSettingsDevicePages {
   @Local screenScroll:ScreenScrollPreference=screenScrollPreference;
   private active:boolean=false;
   private healthRevision:number=0;
+  private workoutToggleSeq:number=0;
+  private storageClearSeq:number=0;
+  private hubRenameSeq:number=0;
+  private clearDialogOpen:boolean=false;
   @Local workoutState:string='';
   @Local workoutCode:number=0;
   @Local autoWorkoutReports:boolean=false;
@@ -62,6 +67,10 @@ export struct PhoneSettingsDevicePages {
   @Local private codexDirsSheetOpen:boolean=false;
   @Local private codexDirsMachineId:string='';
   @Local private codexDirsMachineName:string='';
+
+  private currentScope(): string {
+    return this.model && typeof this.model.scope === 'function' ? (this.model.scope() || 'default') : 'default';
+  }
 
   private openMachineCodexDirs(row?: ResourceRow): void {
     const picked = row || this.model.machines.find((m: ResourceRow) => (m.machine || m.id) === this.model.mainMachineId) || this.model.machines[0];
@@ -74,18 +83,45 @@ export struct PhoneSettingsDevicePages {
   }
   aboutToAppear():void { this.active=true;this.load().catch(() => {}); }
   aboutToDisappear():void {
-    this.active=false;this.healthRevision++;
+    this.active=false;
+    this.healthRevision++;
+    this.workoutToggleSeq++;
+    this.storageClearSeq++;
+    this.hubRenameSeq++;
+    this.clearDialogOpen=false;
+    this.clearingBucket='';
+    this.workoutReportsSaving=false;
+    this.hubSaving=false;
+    this.renamingHub='';
+    this.hubDraft='';
+    this.postPairingOpen=false;
+    this.licenses=false;
     this.codexDirsSheetOpen=false;this.codexDirsMachineId='';this.codexDirsMachineName='';
   }
   @Monitor('page') changed():void { this.load().catch(() => {}); }
-  @Monitor('page','model.profile') resetCodexDirsSheet():void {
+  @Monitor('page','model','model.profile') resetCodexDirsSheet():void {
+    this.workoutToggleSeq++;
+    this.storageClearSeq++;
+    this.hubRenameSeq++;
+    this.clearDialogOpen=false;
+    this.clearingBucket='';
+    this.workoutReportsSaving=false;
+    this.hubSaving=false;
+    this.renamingHub='';
+    this.hubDraft='';
+    this.postPairingOpen=false;
+    this.licenses=false;
     this.codexDirsSheetOpen=false;this.codexDirsMachineId='';this.codexDirsMachineName='';
+    if (this.active && this.page==='phone_health_reports') {
+      this.load().catch(() => {});
+    }
   }
   private hostContext():common.Context | undefined {
     try { return this.getUIContext().getHostContext(); }
     catch (_) { return undefined; }
   }
   private async load():Promise<void> {
+    if (!this.active) return;
     const healthRevision=++this.healthRevision;
     if (this.page==='phone_health_reports') {
       this.workoutState='';this.workoutCode=0;
@@ -99,24 +135,24 @@ export struct PhoneSettingsDevicePages {
       } catch (_) {
         answer=new WorkoutAccessResult('unknown');
       }
-      if (this.active && this.page==='phone_health_reports' && healthRevision===this.healthRevision) {
+      const liveScope = this.model && typeof this.model.scope === 'function' ? (this.model.scope() || 'default') : 'default';
+      if (this.active && this.page==='phone_health_reports' && healthRevision===this.healthRevision && liveScope===scope) {
         this.autoWorkoutReports=enabled;
         this.workoutState=answer.state;this.workoutCode=answer.code;
       }
     }
     if (this.page==='phone_live_screen') this.screenScroll.load(this.hostContext());
     if (this.page==='about') {
-      try {
-        const info=bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-        this.version=info.versionName;this.buildNumber=String(info.versionCode);
-      } catch (_) { this.version='';this.buildNumber=''; }
+      const info = getCachedBundleInfo(false);
+      this.version = info?.versionName || '';
+      this.buildNumber = info ? String(info.versionCode) : '';
     }
     if (this.page==='storage') {
       this.storageError=false;
       try {
         const summary=await scanLocalStorage(this.hostContext());
-        if (this.active && this.page==='storage') { this.localStorage=summary; }
-      } catch (_) { if (this.active && this.page==='storage') this.storageError=true; }
+        if (this.active && this.page==='storage' && healthRevision===this.healthRevision) { this.localStorage=summary; }
+      } catch (_) { if (this.active && this.page==='storage' && healthRevision===this.healthRevision) this.storageError=true; }
     }
   }
   private bytes(value:number):string { return formatLocalStorageBytes(value); }
@@ -145,48 +181,78 @@ export struct PhoneSettingsDevicePages {
     }
   }
   private confirmClearBucket(row:LocalStorageBucketRow):void {
-    if (!row.meta.clearable || row.bytes<=0 || this.clearingBucket) return;
-    this.getUIContext().showAlertDialog({
-      title:tr('local_storage_clear_one_title').replace('{title}',tr(row.meta.titleKey)).replace('{size}',formatLocalStorageBytes(row.bytes)),
-      message:tr(row.meta.clearEffectKey),
-      primaryButton:{value:tr('cancel'),action:():void=>{}},
-      secondaryButton:{value:tr('local_storage_clear_action'),action:():void=>{ void this.runClearBucket(row.meta.kind); }}
-    });
+    if (!this.active || this.page!=='storage' || !row.meta.clearable || row.bytes<=0 || this.clearingBucket || this.clearDialogOpen) return;
+    const clearSeq=this.storageClearSeq;
+    this.clearDialogOpen=true;
+    const release=():void=>{ if (clearSeq===this.storageClearSeq) this.clearDialogOpen=false; };
+    try {
+      this.getUIContext().showAlertDialog({
+        title:tr('local_storage_clear_one_title').replace('{title}',tr(row.meta.titleKey)).replace('{size}',formatLocalStorageBytes(row.bytes)),
+        message:tr(row.meta.clearEffectKey),
+        cancel:release,
+        primaryButton:{value:tr('cancel'),action:release},
+        secondaryButton:{value:tr('local_storage_clear_action'),action:():void=>{
+          release();
+          if (this.active && this.page==='storage' && clearSeq===this.storageClearSeq) {
+            void this.runClearBucket(row.meta.kind);
+          }
+        }}
+      });
+    } catch (_) { release(); }
   }
   private async runClearBucket(kind:LocalStorageKind):Promise<void> {
-    if (this.clearingBucket) return;
+    if (!this.active || this.page!=='storage' || this.clearingBucket) return;
+    const seq=++this.storageClearSeq;
     this.clearingBucket=kind;
     try {
       await clearLocalStorageBucket(this.hostContext(),kind);
+      if (!this.active || this.page!=='storage' || seq!==this.storageClearSeq) return;
       Haptics.tap();
       await this.load();
     } catch (_) {
-      if (this.active) this.getUIContext().getPromptAction().showToast({message:tr('cache_unavailable')});
+      if (this.active && this.page==='storage' && seq===this.storageClearSeq) {
+        try { this.getUIContext().getPromptAction().showToast({message:tr('cache_unavailable')}); } catch (_) {}
+      }
     } finally {
-      if (this.active) this.clearingBucket='';
+      if (seq===this.storageClearSeq) this.clearingBucket='';
     }
   }
   private confirmClearAllCaches():void {
     const clearable=this.localStorage?.clearableBytes || 0;
-    if (clearable<=0 || this.clearingBucket) return;
-    this.getUIContext().showAlertDialog({
-      title:tr('local_storage_clear_all_title').replace('{size}',formatLocalStorageBytes(clearable)),
-      message:tr('local_storage_clear_all_body'),
-      primaryButton:{value:tr('cancel'),action:():void=>{}},
-      secondaryButton:{value:tr('local_storage_clear_action'),action:():void=>{ void this.runClearAllCaches(); }}
-    });
+    if (!this.active || this.page!=='storage' || clearable<=0 || this.clearingBucket || this.clearDialogOpen) return;
+    const clearSeq=this.storageClearSeq;
+    this.clearDialogOpen=true;
+    const release=():void=>{ if (clearSeq===this.storageClearSeq) this.clearDialogOpen=false; };
+    try {
+      this.getUIContext().showAlertDialog({
+        title:tr('local_storage_clear_all_title').replace('{size}',formatLocalStorageBytes(clearable)),
+        message:tr('local_storage_clear_all_body'),
+        cancel:release,
+        primaryButton:{value:tr('cancel'),action:release},
+        secondaryButton:{value:tr('local_storage_clear_action'),action:():void=>{
+          release();
+          if (this.active && this.page==='storage' && clearSeq===this.storageClearSeq) {
+            void this.runClearAllCaches();
+          }
+        }}
+      });
+    } catch (_) { release(); }
   }
   private async runClearAllCaches():Promise<void> {
-    if (this.clearingBucket) return;
+    if (!this.active || this.page!=='storage' || this.clearingBucket) return;
+    const seq=++this.storageClearSeq;
     this.clearingBucket='all';
     try {
       await clearAllLocalStorageCaches(this.hostContext());
+      if (!this.active || this.page!=='storage' || seq!==this.storageClearSeq) return;
       Haptics.tap();
       await this.load();
     } catch (_) {
-      if (this.active) this.getUIContext().getPromptAction().showToast({message:tr('cache_unavailable')});
+      if (this.active && this.page==='storage' && seq===this.storageClearSeq) {
+        try { this.getUIContext().getPromptAction().showToast({message:tr('cache_unavailable')}); } catch (_) {}
+      }
     } finally {
-      if (this.active) this.clearingBucket='';
+      if (seq===this.storageClearSeq) this.clearingBucket='';
     }
   }
   @Builder localStorageView() {
@@ -336,11 +402,23 @@ export struct PhoneSettingsDevicePages {
     }
   }
   private async saveHubName(profile:HubProfile):Promise<void> {
-    if (this.hubSaving || this.renamingHub!==profile.id) return;
+    if (!this.active || this.page!=='phone_hubs' || this.hubSaving || this.renamingHub!==profile.id) return;
+    const seq=++this.hubRenameSeq;
+    const ownerModel=this.model;
+    const draft=this.hubDraft;
     this.hubSaving=true;
-    try { await this.model.renameWorkspace(profile,this.hubDraft); if (this.renamingHub===profile.id) this.renamingHub=''; }
-    catch (_) { if (this.active) this.getUIContext().getPromptAction().showToast({message:tr('cache_unavailable')}); }
-    finally { this.hubSaving=false; }
+    try {
+      await ownerModel.renameWorkspace(profile,draft);
+      if (this.active && seq===this.hubRenameSeq && this.model===ownerModel && this.renamingHub===profile.id) {
+        this.renamingHub='';
+      }
+    } catch (_) {
+      if (this.active && seq===this.hubRenameSeq && this.model===ownerModel) {
+        try { this.getUIContext().getPromptAction().showToast({message:tr('cache_unavailable')}); } catch (_) {}
+      }
+    } finally {
+      if (seq===this.hubRenameSeq) this.hubSaving=false;
+    }
   }
   @Builder hubRename(profile:HubProfile) {
     Column({space:8}) {
@@ -354,37 +432,51 @@ export struct PhoneSettingsDevicePages {
     }.width('100%').alignItems(HorizontalAlign.Start).padding({left:20,right:20,top:4,bottom:8})
   }
   private async toggleAutoWorkoutReports(enabled: boolean): Promise<void> {
-    if (this.workoutReportsSaving) return;
+    if (!this.active || this.page !== 'phone_health_reports' || this.workoutReportsSaving) return;
+    const seq = ++this.workoutToggleSeq;
+    const ownerModel = this.model;
+    const scope = this.currentScope();
+    const stillCurrent = (): boolean =>
+      this.active &&
+      this.page === 'phone_health_reports' &&
+      seq === this.workoutToggleSeq &&
+      this.model === ownerModel &&
+      this.currentScope() === scope;
     this.workoutReportsSaving = true;
     const context = this.hostContext();
-    const scope = this.model && typeof this.model.scope === 'function' ? (this.model.scope() || 'default') : 'default';
     try {
       if (enabled) {
         if (!context) {
-          if (this.active) this.autoWorkoutReports = false;
+          if (stillCurrent()) this.autoWorkoutReports = false;
           return;
         }
         const requested = await requestWorkoutAccess(context as common.UIAbilityContext);
-        if (this.active) {
-          this.workoutState = requested.state;
-          this.workoutCode = requested.code;
-        }
+        if (!stillCurrent()) return;
+        this.workoutState = requested.state;
+        this.workoutCode = requested.code;
         if (requested.state !== 'granted') {
           await nativeHealthSync.setAutoWorkoutReportsEnabled(context, scope, false);
-          if (this.active) {
+          if (stillCurrent()) {
             this.autoWorkoutReports = false;
-            this.getUIContext().getPromptAction().showToast({ message: tr('phone_workout_not_granted') });
+            try { this.getUIContext().getPromptAction().showToast({ message: tr('phone_workout_not_granted') }); } catch (_) {}
           }
           return;
         }
       }
+      if (!stillCurrent()) return;
       const saved = await nativeHealthSync.setAutoWorkoutReportsEnabled(context, scope, enabled);
-      if (this.active) {
+      if (stillCurrent()) {
         if (saved) this.autoWorkoutReports = enabled;
-        else this.getUIContext().getPromptAction().showToast({ message: tr('cache_unavailable') });
+        else {
+          try { this.getUIContext().getPromptAction().showToast({ message: tr('cache_unavailable') }); } catch (_) {}
+        }
+      }
+    } catch (_) {
+      if (stillCurrent()) {
+        try { this.getUIContext().getPromptAction().showToast({ message: tr('cache_unavailable') }); } catch (_) {}
       }
     } finally {
-      this.workoutReportsSaving = false;
+      if (seq === this.workoutToggleSeq) this.workoutReportsSaving = false;
     }
   }
   build() {

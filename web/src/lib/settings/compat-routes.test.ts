@@ -181,4 +181,129 @@ describe("Settings v2 destinations", () => {
     expect(resolve("/settings?tab=constructor")).toEqual({ category: "general" });
     expect(resolve("/machines#settings-providers")).toBeNull();
   });
+
+  describe("compaction single-editor trial", () => {
+    const anchors = [
+      "auto-compaction",
+      "main-compact-window",
+      "idle-auto-compact",
+      "agy-idle-auto-compact",
+      "idle-release",
+    ] as const;
+
+    it("keeps existing compaction routes unchanged while the trial is off", () => {
+      const off = (path: string) =>
+        resolveSettingsV2Route(new URL(path, "https://example.invalid"), { compactionSingleEditor: false });
+      expect(off("/settings#auto-compaction")).toEqual({ category: "general", anchor: "auto-compaction" });
+      expect(off("/settings?tab=models#auto-compaction")).toEqual({ category: "models", anchor: "auto-compaction" });
+      for (const anchor of ["main-compact-window", "idle-auto-compact", "agy-idle-auto-compact", "idle-release"]) {
+        expect(off(`/settings#${anchor}`)).toEqual({ category: "models", anchor });
+        expect(off(`/settings?tab=persona#${anchor}`)).toEqual({ category: "models", anchor });
+        expect(off(`/settings?tab=models#${anchor}`)).toEqual({ category: "models", anchor });
+      }
+    });
+
+    it.each(anchors)("routes #%s to Automation across bare, legacy persona/assistant, models, and model-config links when enabled", (anchor) => {
+      for (const path of [
+        `/settings#${anchor}`,
+        `/settings/#${anchor}`,
+        `/settings?manager=work#${anchor}`,
+        `/settings?tab=persona&manager=work#${anchor}`,
+        `/settings/persona?manager=work#${anchor}`,
+        `/settings?tab=assistant&manager=work#${anchor}`,
+        `/settings/assistant?manager=work#${anchor}`,
+        `/settings?tab=models&manager=work#${anchor}`,
+        `/settings/models?manager=work#${anchor}`,
+        `/settings?tab=models&view=uses&manager=work#${anchor}`,
+        `/settings?tab=model-config&manager=work#${anchor}`,
+        `/settings/model-config?manager=work#${anchor}`,
+        `/settings?tab=automation&manager=work#${anchor}`,
+      ]) {
+        const url = new URL(path, "https://example.invalid");
+        expect(resolveSettingsV2Route(url, { compactionSingleEditor: true }), path).toEqual({
+          category: "automation",
+          anchor,
+        });
+        if (path.includes("manager=work")) expect(url.searchParams.get("manager")).toBe("work");
+      }
+      expect(
+        resolveSettingsV2Route(new URL(`/settings#${anchor}`, "https://example.invalid"), {
+          fallbackToGeneral: false,
+          compactionSingleEditor: true,
+        }),
+      ).toEqual({ category: "automation", anchor });
+    });
+
+    it("never redirects unrelated model detail links or non-compaction fragments when enabled", () => {
+      const on = (path: string) =>
+        resolveSettingsV2Route(new URL(path, "https://example.invalid"), { compactionSingleEditor: true });
+      expect(on("/settings?tab=models&purpose=assistant.supervise")).toEqual({ category: "models" });
+      expect(on("/settings?tab=models&purpose=assistant.supervise#settings-model-config")).toEqual({
+        category: "models",
+        anchor: "settings-model-config",
+      });
+      expect(on("/settings?tab=models&purpose=assistant.supervise#readonly-mode")).toEqual({
+        category: "models",
+        anchor: "readonly-mode",
+      });
+      expect(on("/settings?tab=models&purpose=assistant.supervise#auto-compaction")).toEqual({
+        category: "models",
+        anchor: "auto-compaction",
+      });
+      expect(on("/settings?tab=models&launcher=claude#auto-compaction")).toEqual({
+        category: "models",
+        anchor: "auto-compaction",
+      });
+      expect(on("/settings?tab=models&view=connections&add=1#auto-compaction")).toEqual({
+        category: "models",
+        anchor: "auto-compaction",
+      });
+      expect(on("/settings?tab=model-config&purpose=assistant.supervise")).toEqual({
+        category: "models",
+        anchor: "settings-model-config",
+      });
+      expect(on("/settings?tab=model-config&purpose=assistant.supervise#auto-compaction")).toEqual({
+        category: "models",
+        anchor: "auto-compaction",
+      });
+      // Legacy persona/assistant links whose pre-trial destination is Models with explicit model details must stay on Models.
+      expect(on("/settings?tab=persona&purpose=assistant.supervise#main-compact-window")).toEqual({
+        category: "models",
+        anchor: "main-compact-window",
+      });
+      expect(on("/settings?tab=persona&launcher=claude#idle-release")).toEqual({
+        category: "models",
+        anchor: "idle-release",
+      });
+      expect(on("/settings?tab=persona&add=1#idle-auto-compact")).toEqual({
+        category: "models",
+        anchor: "idle-auto-compact",
+      });
+      expect(on("/settings?tab=assistant&purpose=assistant.supervise#agy-idle-auto-compact")).toEqual({
+        category: "models",
+        anchor: "agy-idle-auto-compact",
+      });
+      // Omitted-tab links whose pre-trial destination is Models with explicit model details must also stay on Models.
+      expect(on("/settings?purpose=assistant.supervise#main-compact-window")).toEqual({
+        category: "models",
+        anchor: "main-compact-window",
+      });
+      expect(on("/settings?launcher=claude#idle-release")).toEqual({
+        category: "models",
+        anchor: "idle-release",
+      });
+      expect(on("/settings?add=1#idle-auto-compact")).toEqual({
+        category: "models",
+        anchor: "idle-auto-compact",
+      });
+      expect(on("/settings?tab=models#settings-providers")).toEqual({
+        category: "models",
+        anchor: "settings-providers",
+      });
+      expect(on("/settings/extensions/calendar@work/ui/setup#auto-compaction")).toEqual({
+        category: "integrations",
+        anchor: "auto-compaction",
+      });
+    });
+  });
 });

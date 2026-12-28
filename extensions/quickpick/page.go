@@ -27,6 +27,10 @@ type pageState struct {
 }
 
 func (a *app) renderPage(_ context.Context, r *ext.UIRequest) (*wire.View, error) {
+	store, executor, _ := a.deps()
+	if store == nil || executor == nil {
+		return nil, &ext.Error{Code: "unavailable", Message: "quickpick is not initialized"}
+	}
 	lang := langOf(r.Locale)
 	var st pageState
 	_ = r.DecodeState(&st)
@@ -34,7 +38,7 @@ func (a *app) renderPage(_ context.Context, r *ext.UIRequest) (*wire.View, error
 		st.Tab = "deck"
 	}
 
-	pending, stats, taste, err := a.store.Deck()
+	pending, stats, taste, err := store.Deck()
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +83,7 @@ func (a *app) renderPage(_ context.Context, r *ext.UIRequest) (*wire.View, error
 		sections = append(sections, a.deckSections(lang, pending, st.ShowEvidence)...)
 	}
 
-	if a.executor.runner == nil && (st.Tab == "deck" && len(pending) != 0 || st.Tab == "deferred" && stats.DeferredCount != 0) {
+	if executor.runner == nil && (st.Tab == "deck" && len(pending) != 0 || st.Tab == "deferred" && stats.DeferredCount != 0) {
 		sections[0].Items = append(sections[0].Items, wire.Component{Type: wire.ComponentText, Text: tr(lang, txRecordOnly), Style: "caption"})
 	}
 	return &wire.View{
@@ -338,8 +342,12 @@ func (a *app) tasteSections(lang Lang, records []TasteRecord) []wire.Section {
 }
 
 func (a *app) renderOverviewCard(_ context.Context, r *ext.UIRequest) (*wire.View, error) {
+	store, _, _ := a.deps()
+	if store == nil {
+		return nil, &ext.Error{Code: "unavailable", Message: "quickpick is not initialized"}
+	}
 	lang := langOf(r.Locale)
-	pending, stats, _, err := a.store.Deck()
+	pending, stats, _, err := store.Deck()
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +373,10 @@ func (a *app) renderOverviewCard(_ context.Context, r *ext.UIRequest) (*wire.Vie
 }
 
 func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
+	store, executor, proposer := a.deps()
+	if store == nil || executor == nil {
+		return nil, &ext.Error{Code: "unavailable", Message: "quickpick is not initialized"}
+	}
 	lang := langOf(r.Locale)
 	var st pageState
 	_ = r.DecodeState(&st)
@@ -374,7 +386,7 @@ func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult
 
 	var toast string
 	approved := txToastApproved
-	if a.executor.runner == nil {
+	if executor.runner == nil {
 		approved = txRecorded
 	}
 	switch {
@@ -386,73 +398,76 @@ func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult
 	case r.Action == actToggleEvidence:
 		st.ShowEvidence = !st.ShowEvidence
 	case r.Action == actSeedSamples:
-		a.proposer.SeedSampleBatch(ctx)
+		if proposer == nil {
+			return nil, &ext.Error{Code: "unavailable", Message: "proposer is not initialized"}
+		}
+		proposer.SeedSampleBatch(ctx)
 		toast = tr(lang, txToastSeeded)
 	case strings.HasPrefix(r.Action, actApprove):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actApprove))
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+			return nil, &ext.Error{Code: "invalid", Message: userMessage(err)}
 		}
 		did := DecisionID(fmt.Sprintf("ui_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionApprove, did, ""); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+		if _, err := executor.Decide(id, DecisionApprove, did, ""); err != nil {
+			return nil, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 		}
 		st.ShowEvidence = false
 		toast = tr(lang, approved)
 	case strings.HasPrefix(r.Action, actApproveDefer):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actApproveDefer))
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+			return nil, &ext.Error{Code: "invalid", Message: userMessage(err)}
 		}
-		p, err := a.store.Get(id)
+		p, err := store.Get(id)
 		if err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+			return nil, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 		}
 		did := DecisionID(fmt.Sprintf("ui_defer_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionApprove, did, p.Note); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+		if _, err := executor.Decide(id, DecisionApprove, did, p.Note); err != nil {
+			return nil, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 		}
 		st.Tab = "deck"
 		toast = tr(lang, approved)
 	case strings.HasPrefix(r.Action, actReject):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actReject))
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+			return nil, &ext.Error{Code: "invalid", Message: userMessage(err)}
 		}
 		did := DecisionID(fmt.Sprintf("ui_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionReject, did, ""); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+		if _, err := executor.Decide(id, DecisionReject, did, ""); err != nil {
+			return nil, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 		}
 		st.ShowEvidence = false
 		toast = tr(lang, txToastRejected)
 	case strings.HasPrefix(r.Action, actDefer):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actDefer))
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+			return nil, &ext.Error{Code: "invalid", Message: userMessage(err)}
 		}
 		did := DecisionID(fmt.Sprintf("ui_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionDefer, did, r.Values["note"]); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+		if _, err := executor.Decide(id, DecisionDefer, did, r.Values["note"]); err != nil {
+			return nil, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 		}
 		st.ShowEvidence = false
 		toast = tr(lang, txToastDeferred)
 	case strings.HasPrefix(r.Action, actUndo):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actUndo))
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+			return nil, &ext.Error{Code: "invalid", Message: userMessage(err)}
 		}
-		if _, err := a.executor.Undo(id); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+		if _, err := executor.Undo(id); err != nil {
+			return nil, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 		}
 		st.Tab = "deck"
 		toast = tr(lang, txToastUndone)
 	case strings.HasPrefix(r.Action, actRequeue):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actRequeue))
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+			return nil, &ext.Error{Code: "invalid", Message: userMessage(err)}
 		}
-		if _, err := a.executor.Requeue(id); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+		if _, err := executor.Requeue(id); err != nil {
+			return nil, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 		}
 		st.Tab = "deck"
 		toast = tr(lang, txToastRequeued)

@@ -93,11 +93,41 @@ func canonicalURLPathByteNeedsEscape(c byte) bool {
 	return c == '%' || c == '?' || c == '#' || c < 0x20 || c == 0x7f
 }
 
+// validCanonicalURLHost reports whether host is a lowercase, port-free host
+// with no whitespace, control characters or URL authority delimiters.
+func validCanonicalURLHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if strings.Count(host, ":") == 1 {
+		return false
+	}
+	for _, r := range host {
+		if r <= 0x20 || r == 0x7f || r == '?' || r == '#' || r == '@' || r == '\\' || r == '[' || r == ']' {
+			return false
+		}
+	}
+	return true
+}
+
+// validCanonicalURLPath reports whether rawPath carries no control characters
+// or query/fragment delimiters.
+func validCanonicalURLPath(rawPath string) bool {
+	for _, r := range rawPath {
+		if r < 0x20 || r == 0x7f || r == '?' || r == '#' {
+			return false
+		}
+	}
+	return true
+}
+
 // NormalizeDocKey normalizes a document URL or canonical doc reference into a
 // deterministic query/fragment-free key:
 //   - Feishu/Lark /docx/<token>, /docs/<token>, /wiki/<token> URLs normalize to
 //     feishu:docx/<token>, feishu:docs/<token>, or feishu:wiki/<token>;
 //   - existing canonical feishu:<kind>/<token> keys are preserved;
+//   - existing canonical url:<lower-host><clean-path> keys are validated and
+//     preserved cleanly;
 //   - other http(s) URLs normalize to url:<lower-host><clean-path>.
 func NormalizeDocKey(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -113,6 +143,25 @@ func NormalizeDocKey(raw string) string {
 			return "feishu:" + kind + "/" + token
 		}
 		return ""
+	}
+	if strings.HasPrefix(s, "url:") {
+		rest := strings.TrimPrefix(s, "url:")
+		host, restPath, ok := strings.Cut(rest, "/")
+		if !ok {
+			return ""
+		}
+		host = strings.ToLower(host)
+		rawPath := "/" + restPath
+		if !validCanonicalURLHost(host) || !validCanonicalURLPath(rawPath) {
+			return ""
+		}
+		cleanPath := trimCanonicalDocPath(rawPath)
+		if isLarkDocHost(host) {
+			if kind, token, ok := extractFeishuPathDocToken(cleanPath); ok {
+				return "feishu:" + kind + "/" + token
+			}
+		}
+		return "url:" + host + cleanPath
 	}
 	u, err := url.Parse(s)
 	if err != nil || (strings.ToLower(u.Scheme) != "http" && strings.ToLower(u.Scheme) != "https") || u.Hostname() == "" {
@@ -200,10 +249,12 @@ func cleanDocToken(raw string) string {
 
 func isLarkDocReservedSegment(seg string) bool {
 	switch strings.ToLower(strings.TrimSpace(seg)) {
-	case "v1", "v2", "v3", "v4",
+	case "_", "v1", "v2", "v3", "v4",
 		"space", "spaces", "settings", "blocks", "create", "documents",
 		"convert", "nodes", "get_node", "edit", "new", "list", "search",
-		"batch_update", "content", "meta", "raw_content":
+		"batch_update", "content", "meta", "raw_content",
+		"comments", "comment", "replies", "reply", "resolve", "share", "password", "table", "update",
+		"export", "import", "permissions", "copy", "move", "download":
 		return true
 	}
 	return false
@@ -415,12 +466,9 @@ func (l *writeLedger) Lookup(ref string) (at time.Time, count int64, ok bool) {
 
 // LookupNormalized resolves a canonical NormalizeDocKey result (as extracted
 // from document text) against the ledger keyed by the same hash. The argument is
-// already normalized to a "feishu:..." or "url:..." key, so it must be hashed
+// already normalized to a "feishu:..." or "url:..." key, so it is hashed
 // directly with hash32, exactly as the write path hashes NormalizeDocKey's
-// result. Running it through HashDocKey32 would normalize a second time:
-// NormalizeDocKey only accepts http(s) URLs and "feishu:" keys, so a "url:" key
-// normalizes to "" and every Notion/Google Docs/generic /docs/ reference would
-// miss the ledger.
+// result, without a second normalization pass.
 func (l *writeLedger) LookupNormalized(normalizedKey string) (time.Time, int64, bool) {
 	if normalizedKey == "" {
 		return time.Time{}, 0, false

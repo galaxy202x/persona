@@ -51,7 +51,9 @@ func TestLoaderKeepsRegistrationAcrossSnapshots(t *testing.T) {
 
 func setting(key string) modapi.Setting {
 	return modapi.Setting{Key: key, Value: func(json.RawMessage) json.RawMessage { return nil },
-		Check: func(json.RawMessage) (json.RawMessage, error) { return nil, nil }, Describe: func(json.RawMessage, string) string { return "" }}
+		Check: func(json.RawMessage) (json.RawMessage, error) { return nil, nil }, Describe: func(json.RawMessage, string) string { return "" },
+		Meta: &modapi.SettingMeta{Title: "T", CardTitle: func(string) string { return "T" }, About: "A", Value: "v", Default: "bool:false",
+			Scope: "account", Exposure: "advanced", Risk: "low"}}
 }
 
 func info(id string, settings ...string) modapi.Info {
@@ -446,5 +448,55 @@ func TestManifestDefaultValidationAndOptIn(t *testing.T) {
 	}
 	if !slices.Equal(kOff.OptIn(), []string{"def-off"}) {
 		t.Fatalf("kOff.OptIn() = %v, want [def-off]", kOff.OptIn())
+	}
+}
+
+func TestAddSettingRequiresMetaExceptLegacyKeys(t *testing.T) {
+	// A new self-described key without Meta is rejected at registration so it cannot reach the tool without catalog
+	// and metadata text.
+	missing := fake{info: info("new-missing", "x.new"), reg: func(h modapi.Host) error {
+		s := setting("x.new")
+		s.Meta = nil
+		return h.AddSetting(s)
+	}}
+	if k := New([]modapi.Module{missing}, nil, t.Logf); k.Loaded("new-missing") ||
+		!strings.Contains(k.Skipped("new-missing"), "needs its catalog, metadata and card description in Meta") {
+		t.Fatalf("missing Meta: loaded=%v skipped=%q", k.Loaded("new-missing"), k.Skipped("new-missing"))
+	}
+
+	// A partial Meta is rejected too.
+	partial := fake{info: info("new-partial", "x.partial"), reg: func(h modapi.Host) error {
+		s := setting("x.partial")
+		s.Meta.Exposure = ""
+		return h.AddSetting(s)
+	}}
+	if k := New([]modapi.Module{partial}, nil, t.Logf); k.Loaded("new-partial") ||
+		!strings.Contains(k.Skipped("new-partial"), "Meta must set") {
+		t.Fatalf("partial Meta: loaded=%v skipped=%q", k.Loaded("new-partial"), k.Skipped("new-partial"))
+	}
+
+	// The legacy profile-backed keys keep working without Meta.
+	for _, key := range modapi.LegacyProfileSettingKeys() {
+		legacy := fake{info: info("legacy-"+key, key), reg: func(h modapi.Host) error {
+			s := setting(key)
+			s.Meta = nil
+			return h.AddSetting(s)
+		}}
+		if k := New([]modapi.Module{legacy}, nil, t.Logf); !k.Loaded("legacy-" + key) {
+			t.Fatalf("legacy key %q rejected: %q", key, k.Skipped("legacy-"+key))
+		}
+	}
+}
+
+func TestSettingsAreServedInRegistrationOrder(t *testing.T) {
+	first := fake{info: info("a", "x.a"), reg: func(h modapi.Host) error { return h.AddSetting(setting("x.a")) }}
+	second := fake{info: info("b", "x.b"), reg: func(h modapi.Host) error { return h.AddSetting(setting("x.b")) }}
+	k := New([]modapi.Module{first, second}, nil, t.Logf)
+	var got []string
+	for _, s := range k.Settings() {
+		got = append(got, s.Key)
+	}
+	if want := []string{"x.a", "x.b"}; !slices.Equal(got, want) {
+		t.Fatalf("Settings() = %v, want %v", got, want)
 	}
 }

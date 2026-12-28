@@ -108,23 +108,24 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	return nil, nil
 }
 
-// record stores an outcome only when it belongs to the client that made the
-// call, so a result arriving after credential rotation cannot overwrite the
-// new client's status. Cancellation is not an operational error.
-func (a *app) record(c *client, err error) {
+// record reports whether the current connection accepted this outcome.
+// Ignore cancellation and results arriving after credential rotation.
+// Multi-page reads use the same check before publishing their report.
+func (a *app) record(c *client, err error) bool {
 	if a == nil || c == nil || errors.Is(err, context.Canceled) {
-		return
+		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.client != c {
-		return
+		return false
 	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {
 		a.lastErr = err
 	}
+	return true
 }
 
 func (a *app) status() map[string]any {

@@ -11,7 +11,7 @@ import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
     properties: {
       entityId: { type: 'string', description: 'Unique result identifier' },
       summary: { type: 'string', description: 'Human-readable result summary' },
-      status: { type: 'string', description: 'Outcome: ok, redacted, disambiguation, pending, needs_screen, queued, auth_required, or error' },
+      status: { type: 'string', description: 'Outcome: ok, redacted, disambiguation, pending, needs_screen, queued, unknown, auth_required, or error' },
       choices: { type: 'array', items: { type: 'string' } },
       deepLinkUri: { type: 'string', description: 'Persona deep link URI to continue in the app' },
       machine: { type: 'string', description: 'Target computer ID or name when applicable' },
@@ -206,7 +206,7 @@ export function errorIntentResult(
   }
   const status = error.message === 'xiaoyi_not_paired' || error.message === 'xiaoyi_auth_expired'
     ? 'auth_required'
-    : error.message === 'xiaoyi_unlock_required' || error.message === 'xiaoyi_needs_screen'
+    : error.message === 'xiaoyi_unlock_required' || error.message === 'xiaoyi_needs_screen' || error.message === 'xiaoyi_draft_too_long'
       ? 'needs_screen'
       : 'error';
   return {

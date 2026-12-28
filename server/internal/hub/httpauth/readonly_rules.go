@@ -128,6 +128,27 @@ var readOnlyAllowedSocketEvents = map[string]bool{
 // ReadOnlySocketEvent reports whether a core event goes to a roleReadOnly socket unchanged.
 func ReadOnlySocketEvent(event string) bool { return readOnlyAllowedSocketEvents[event] }
 
+// readOnlyScopedSocketEvents declares events that reach a read-only socket only with the named scope.
+var readOnlyScopedSocketEvents = map[string]string{
+	"health_intake":   ReadOnlyScopeHealth,
+	"health_items":    ReadOnlyScopeHealth,
+	"health_strength": ReadOnlyScopeHealth,
+}
+
+// ReadOnlySocketEventAccess classifies an event for a read-only socket: allowed is true when it may be sent, and
+// scoped is true when the event is scope-gated (a missing scope drops it). Unknown events fall through to the
+// caller's event filtering.
+func ReadOnlySocketEventAccess(event string, scopes []string) (allowed, scoped bool) {
+	if readOnlyAllowedSocketEvents[event] {
+		return true, false
+	}
+	scope, ok := readOnlyScopedSocketEvents[event]
+	if !ok {
+		return false, false
+	}
+	return slices.Contains(scopes, scope), true
+}
+
 // ScopedSocketCommand: scoped sockets can follow conversations and check connectivity.
 func ScopedSocketCommand(command string) bool {
 	switch command {

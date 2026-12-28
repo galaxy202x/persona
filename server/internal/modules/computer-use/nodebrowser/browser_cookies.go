@@ -213,11 +213,9 @@ func cookiesCall(ctx context.Context, set []proto.BrowserCookie, clear []string,
 	if len(set) > 0 && len(cdp) == 0 {
 		return nil, errors.New("没有能导入的 cookie：都已过期或格式不对")
 	}
-	sites := make([]string, 0, len(clear))
-	for _, s := range clear {
-		if s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "."); s != "" && !strings.ContainsAny(s, "/ :") {
-			sites = append(sites, s)
-		}
+	sites := normalizeClearSites(clear)
+	if !clearAll && len(clear) > 0 && len(sites) == 0 {
+		return nil, errors.New("specify valid sites to clear or set all=true")
 	}
 	r, err := runEgo(ctx, cookieScript(cdp, sites, clearAll), cookieMark)
 	if err != nil {

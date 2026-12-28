@@ -95,6 +95,7 @@ func TestDirectionOKRPreservedAcrossLeadChangeEmptyBindingAndRestart(t *testing.
 	}
 	cycleReq := okrCycleRequest(string(dirID), okrInitialTenure, "cycle-v1", okrwire.CycleStatusActive)
 	cycleReq.Series[0].ExpectedCadence = 24 * time.Hour
+	cycleReq.Measurement = testMeasurementForMetrics(cycleReq.Metrics)
 	if _, err := seed.saveCycle(ctx, cycleReq); err != nil {
 		t.Fatalf("seed cycle: %v", err)
 	}
@@ -284,7 +285,7 @@ func TestMissingAndMigrationFallbackOmitCurrentAndNetChange(t *testing.T) {
 	}
 
 	t.Run("no observations", func(t *testing.T) {
-		res, err := okr.Reconcile(spec, series, nil, nil)
+		res, err := okr.Reconcile(spec, series, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -319,7 +320,7 @@ func TestMissingAndMigrationFallbackOmitCurrentAndNetChange(t *testing.T) {
 			Quality:           okr.QualityVerified,
 			DefinitionVersion: "v2",
 		}
-		res, err := okr.Reconcile(spec, series, []okr.Observation{migrated}, nil)
+		res, err := okr.Reconcile(spec, series, []okr.Observation{migrated})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -456,7 +457,7 @@ func TestOldClientDecodesOmittedCurrentAndNetChange(t *testing.T) {
 		ID: "primary", MetricID: "latency", EnvFingerprint: "linux-amd64",
 		Role: okr.SeriesPrimary, ExpectedCadence: 24 * time.Hour,
 	}
-	res, err := okr.Reconcile(spec, series, nil, nil)
+	res, err := okr.Reconcile(spec, series, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

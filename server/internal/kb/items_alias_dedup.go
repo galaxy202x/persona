@@ -623,6 +623,10 @@ func (e *Engine) convergeHollowPair(kind, canonicalID, hollowID string, extra ..
 			}
 			st.itemMeta.drop(pathHollow)
 			st.bumpCountsVersion()
+			// Always invalidate after removing the hollow file, even when wrote is true:
+			// a concurrent canonicalAliasTargets scan runs without metaMu and may have
+			// observed both files between writeJSON and os.Remove at the post-write generation.
+			st.invalidateItemAliases(next.Kind)
 			removed = true
 		}
 		return commit{next: &next, wrote: wrote, removed: removed || hollow != nil}, nil

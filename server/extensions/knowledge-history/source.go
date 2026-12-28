@@ -16,7 +16,7 @@ import (
 // historyBlock is why a configured source does not run now ("" it can), as the selection sel reads now: "widened"
 // when it reads more than the owner approved (the caller takes the approval back). info is what the hub says the
 // connector offers (nil: not asked yet, so whether its anchors are still to gather is not known).
-func (d *historyDriver) historyBlock(src history.KBHistorySource, info *history.ArchiveSource, e Assets, sel Rules) (string, Plan) {
+func historyBlock(data string, src history.KBHistorySource, info *history.ArchiveSource, e Assets, sel Rules) (string, Plan) {
 	if src.SearchIndexNeeded() && !e.Indexed() {
 		return "needs_search_index", nil
 	}
@@ -39,11 +39,11 @@ func (d *historyDriver) historyBlock(src history.KBHistorySource, info *history.
 	if w.Changed {
 		return "widened", p
 	}
-	return d.completion(src.Name, p, info, e, sel), p
+	return completion(data, src.Name, p, info, e, sel), p
 }
 
 func (d *historyDriver) sourceState(src history.KBHistorySource, info *history.ArchiveSource, e Assets, sel Rules) sourceState {
-	why, p := d.historyBlock(src, info, e, sel)
+	why, p := historyBlock(d.data, src, info, e, sel)
 	if why != "deferred" {
 		return sourceState{State: why}
 	}
@@ -87,7 +87,7 @@ func (d *historyDriver) deferredStateFor(src history.KBHistorySource, p Plan, e 
 
 // completion reads the authoritative checkpoints. Errors end scheduling without claiming
 // success. Deferred chats take precedence so a mode change can still release them.
-func (d *historyDriver) completion(source string, p Plan, info *history.ArchiveSource, e Assets, sel Rules) string {
+func completion(data, source string, p Plan, info *history.ArchiveSource, e Assets, sel Rules) string {
 	personal := false
 	state := "done"
 	for _, r := range planReading(p, sel) {
@@ -108,7 +108,7 @@ func (d *historyDriver) completion(source string, p Plan, info *history.ArchiveS
 	if info != nil && info.HistoryAnchors {
 		u := unlistedNeed(sel, source)
 		if personal || u.Read {
-			summary, err := loadHistoryAnchorsSummary(d.data, source)
+			summary, err := loadHistoryAnchorsSummary(data, source)
 			if err != nil || !summary.Done || (u.Read && u.Days > 0 && e != nil && !summary.covers(e.CutoffFor(u.Days))) {
 				return ""
 			}
@@ -149,7 +149,7 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	// the selection now reads more of than was approved loses its approval, and the owner is told.
 	var approved []history.KBHistorySource
 	for _, src := range cfg.Sources {
-		why, p := d.historyBlock(src, nil, e, sel)
+		why, p := historyBlock(d.data, src, nil, e, sel)
 		switch why {
 		case "widened":
 			n, err := p.RevokeIfWidened()
@@ -240,6 +240,16 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 		return fmt.Errorf("backup before the import: %w", err)
 	}
 	d.log(logLine{Event: "backup", Result: "ok", historyReason: NewReason("backup", "file", filepath.Base(path))})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e, err = d.assets(ctx)
+	if err != nil || e.ReadOnly() {
+		return nil
+	}
+	if _, stopped := readStop(e); stopped || !d.cfg(ctx).On() {
+		return nil
+	}
 	// A connector may have changed capabilities during backup. Keep the original snapshot if refresh fails or omits a source.
 	if latest, err := d.src.Archives(ctx); err == nil {
 		for _, info := range latest {
@@ -247,7 +257,24 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 		}
 	}
 	for _, i := range order {
-		src := approved[i]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		e, err = d.assets(ctx)
+		if err != nil || e.ReadOnly() {
+			return nil
+		}
+		if _, stopped := readStop(e); stopped {
+			return nil
+		}
+		latestCfg := d.cfg(ctx)
+		if !latestCfg.On() {
+			return nil
+		}
+		src, ok := latestCfg.Source(approved[i].Name)
+		if !ok {
+			continue
+		}
 		info := infos[src.Name]
 		if !info.History {
 			d.setStatus(src.Name, func(st *sourceStatus) {
@@ -299,7 +326,7 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 // blocked records a source-level halt without stopping other sources. The
 // scheduler sees a withdrawn plan as not_approved on every subsequent poll.
 func (d *historyDriver) blocked(ctx context.Context, source string, why historyReason) {
-	if !d.recordBlock(source, why) {
+	if !d.alerts.recordBlock(d.data, source, why, d.now(), d.logf) {
 		return
 	}
 	event := "end"

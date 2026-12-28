@@ -73,7 +73,12 @@ func (policy scope) evaluatePathsWithGlob(raw json.RawMessage, cwd string, exter
 			return policy.readPath(target, cwd, false)
 		}
 	}
-	segments, ok := shellread.CheckedPipelineWithOptions(line, stdinStage, check, inputCheck, allowInnerGlob)
+	var segments [][]string
+	if external != nil {
+		segments, ok = shellread.CheckedPipelineForDispatch(line, stdinStage, check, inputCheck, allowInnerGlob)
+	} else {
+		segments, ok = shellread.CheckedPipelineWithOptions(line, stdinStage, check, inputCheck, allowInnerGlob)
+	}
 	verdict := syntax
 	if ok {
 		// Node-local dispatch can propagate a validated literal `cd` through the
@@ -1738,7 +1743,7 @@ func safeReadonlyGitConfigFlag(kv string) bool {
 		"status.short", "status.aheadbehind", "status.relativepaths",
 		"status.renames", "status.renamelimit",
 		"grep.linenumber", "grep.patterntype", "grep.extendedregexp",
-		"grep.fallbacktonoindex", "grep.fullname", "grep.threads", "grep.column",
+		"grep.fullname", "grep.threads", "grep.column",
 		"merge.conflictstyle", "merge.renamelimit",
 		"i18n.logoutputencoding", "i18n.commitencoding",
 		"format.pretty", "format.subjectprefix", "format.numbered",
@@ -1855,6 +1860,9 @@ func (policy scope) safeReadonlyChecksum(cmd string, args []string, cwd string) 
 		}
 	}
 	afterEnd := false
+	checkMode := false
+	seenDash := false
+	seenFile := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if !afterEnd && arg == "--" {
@@ -1875,12 +1883,18 @@ func (policy scope) safeReadonlyChecksum(cmd string, args []string, cwd string) 
 			} else if !takesVal && inline {
 				return false
 			}
+			if key == "--check" {
+				checkMode = true
+			}
 			continue
 		}
 		if !afterEnd && strings.HasPrefix(arg, "-") && len(arg) > 1 {
 			for j := 1; j < len(arg); j++ {
 				ch := rune(arg[j])
 				if strings.ContainsRune(shortBool, ch) {
+					if ch == 'c' {
+						checkMode = true
+					}
 					continue
 				}
 				if strings.ContainsRune(shortVal, ch) {
@@ -1896,8 +1910,11 @@ func (policy scope) safeReadonlyChecksum(cmd string, args []string, cwd string) 
 			}
 			continue
 		}
-		if arg == "-" && !afterEnd {
-			continue
+		if arg == "-" {
+			seenDash = true
+			if !afterEnd {
+				continue
+			}
 		}
 		if policy.stdinOnly {
 			return false
@@ -1905,6 +1922,10 @@ func (policy scope) safeReadonlyChecksum(cmd string, args []string, cwd string) 
 		if !policy.readPath(arg, cwd, false) {
 			return false
 		}
+		seenFile = true
+	}
+	if checkMode && (policy.stdinOnly || seenDash || !seenFile) {
+		return false
 	}
 	return true
 }
@@ -2499,45 +2520,29 @@ func (policy scope) safeReadonlyFilterWithFiles(words []string, cwd string) bool
 		}
 		return true
 	}
-	query := shellread.StreamFilter
-	if query(words) {
+	if shellread.StreamFilter(words) {
 		return true
 	}
-	splitQuery := query
-	isAwk := words[0] == "awk"
-	for split := len(words) - 1; split >= 2; split-- {
-		if !splitQuery(words[:split]) {
-			continue
-		}
-		rest := words[split:]
-		afterDashDash := false
-		if rest[0] == "--" {
-			afterDashDash = true
-			rest = rest[1:]
-		}
-		if len(rest) == 0 {
-			continue
-		}
-		allOK := true
-		for _, f := range rest {
-			if !afterDashDash && strings.HasPrefix(f, "-") {
-				allOK = false
-				break
-			}
-			if isAwk && strings.Contains(f, "=") {
-				allOK = false
-				break
-			}
-			if !policy.readPath(f, cwd, false) {
-				allOK = false
-				break
-			}
-		}
-		if allOK {
-			return true
+	if policy.stdinOnly {
+		return false
+	}
+	var files []string
+	var ok bool
+	switch words[0] {
+	case "sed":
+		files, ok = shellread.SedFiles(words[1:])
+	case "awk":
+		files, ok = shellread.AwkFiles(words[1:])
+	}
+	if !ok || len(files) == 0 {
+		return false
+	}
+	for _, f := range files {
+		if !policy.readPath(f, cwd, false) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // Additional stdin consumers still pass through the full argument checks.

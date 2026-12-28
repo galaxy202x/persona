@@ -149,44 +149,50 @@ func (e *Engine) startReviewPanel(ctx context.Context, req collabwire.ReviewPane
 		DeadlineAt:   deadline,
 		UpdatedAt:    now,
 	}
-	if err := e.store.PutRun(ctx, run); err != nil {
-		return startedReviewPanel{}, err
-	}
-	g.ActiveRunID = run.ID
-	g.UpdatedAt = now
-	if err := e.store.PutGroup(ctx, g); err != nil {
-		return startedReviewPanel{}, err
-	}
-	e.emit(collabwire.CollabEvent{
-		Kind:    collabwire.CollabEventKindRunStarted,
-		GroupID: g.ID,
-		RunID:   run.ID,
-		Epoch:   run.Epoch,
-		Detail:  fmt.Sprintf("review panel started with %d reviewers", len(seats)),
-		At:      now,
-	})
 	criteria := cleanReviewLabels(req.Criteria)
 	dimensions := cleanReviewLabels(req.Dimensions)
-	assignments := make([]collabwire.ReviewAssignment, 0, len(seats))
-	for _, seat := range seats {
-		permit := e.issuePermitLocked(g.ID, run.ID, run.Epoch, seat.ParticipantID, 1, now, deadline)
-		assignments = append(assignments, collabwire.ReviewAssignment{
-			Reviewer:     seat,
-			Subject:      run.Topic,
-			Artifact:     req.Artifact,
-			EvidenceRefs: slices.Clone(req.EvidenceRefs),
-			Criteria:     slices.Clone(criteria),
-			Dimensions:   slices.Clone(dimensions),
-			Context:      kernel.BuildContext(g, run, permit, msgs),
-		})
+	var assignments []collabwire.ReviewAssignment
+	if err := e.commitTurnChange(func() error {
+		if err := e.store.PutRun(ctx, run); err != nil {
+			return err
+		}
+		g.ActiveRunID = run.ID
+		g.UpdatedAt = now
+		if err := e.store.PutGroup(ctx, g); err != nil {
+			return err
+		}
 		e.emit(collabwire.CollabEvent{
-			Kind:    collabwire.CollabEventKindTurnIssued,
+			Kind:    collabwire.CollabEventKindRunStarted,
 			GroupID: g.ID,
 			RunID:   run.ID,
 			Epoch:   run.Epoch,
-			Detail:  string(seat.ParticipantID),
+			Detail:  fmt.Sprintf("review panel started with %d reviewers", len(seats)),
 			At:      now,
 		})
+		assignments = make([]collabwire.ReviewAssignment, 0, len(seats))
+		for _, seat := range seats {
+			permit := e.issuePermitLocked(g.ID, run.ID, run.Epoch, seat.ParticipantID, 1, now, deadline)
+			assignments = append(assignments, collabwire.ReviewAssignment{
+				Reviewer:     seat,
+				Subject:      run.Topic,
+				Artifact:     req.Artifact,
+				EvidenceRefs: slices.Clone(req.EvidenceRefs),
+				Criteria:     slices.Clone(criteria),
+				Dimensions:   slices.Clone(dimensions),
+				Context:      kernel.BuildContext(g, run, permit, msgs),
+			})
+			e.emit(collabwire.CollabEvent{
+				Kind:    collabwire.CollabEventKindTurnIssued,
+				GroupID: g.ID,
+				RunID:   run.ID,
+				Epoch:   run.Epoch,
+				Detail:  string(seat.ParticipantID),
+				At:      now,
+			})
+		}
+		return nil
+	}); err != nil {
+		return startedReviewPanel{}, err
 	}
 	return startedReviewPanel{
 		runner:      e.reviewRunner,
@@ -724,35 +730,65 @@ func (e *Engine) finishReviewPanel(ctx context.Context, callerErr error, s start
 	if callerErr != nil {
 		res.Verdict = collabwire.ReviewVerdictInconclusive
 		res.StopReason = collabwire.RunStopReasonTimeoutGuardrail
-		if err := e.stopRunWithReasonLocked(ctx, &g, &run, collabwire.RunStopReasonTimeoutGuardrail, now); err != nil {
+		if err := e.commitTurnChange(func() error {
+			return e.stopRunWithReasonLocked(ctx, &g, &run, collabwire.RunStopReasonTimeoutGuardrail, now)
+		}); err != nil {
 			return res, err
 		}
 		return res, callerErr
 	}
 
-	for i, o := range exec.outcomes {
-		if o.Status != collabwire.ReviewerStatusCompleted || o.Opinion == nil {
-			continue
+	if err := e.commitTurnChange(func() error {
+		for i, o := range exec.outcomes {
+			if o.Status != collabwire.ReviewerStatusCompleted || o.Opinion == nil {
+				continue
+			}
+			msg := collabwire.GroupMessage{
+				ID:           collabwire.GroupMessageID(e.nextID("msg")),
+				GroupID:      g.ID,
+				RunID:        run.ID,
+				TurnID:       s.assignments[i].Context.Permit.TurnID,
+				Round:        1,
+				Epoch:        run.Epoch,
+				Revision:     1,
+				SenderID:     o.Reviewer.ParticipantID,
+				SenderName:   reviewerLabel(o.Reviewer),
+				SenderKind:   memberKindOr(ctx, e.store, g.ID, o.Reviewer.ParticipantID),
+				Kind:         collabwire.GroupMessageKindStatement,
+				Text:         reviewOpinionText(o),
+				EvidenceRefs: slices.Clone(o.Opinion.EvidenceRefs),
+				CreatedAt:    now,
+			}
+			stored, _, err := e.store.AppendMessage(ctx, msg)
+			if err != nil {
+				return err
+			}
+			e.emit(collabwire.CollabEvent{
+				Kind:      collabwire.CollabEventKindMessageAppended,
+				GroupID:   g.ID,
+				RunID:     run.ID,
+				MessageID: stored.ID,
+				Epoch:     run.Epoch,
+				At:        now,
+			})
 		}
-		msg := collabwire.GroupMessage{
-			ID:           collabwire.GroupMessageID(e.nextID("msg")),
-			GroupID:      g.ID,
-			RunID:        run.ID,
-			TurnID:       s.assignments[i].Context.Permit.TurnID,
-			Round:        1,
-			Epoch:        run.Epoch,
-			Revision:     1,
-			SenderID:     o.Reviewer.ParticipantID,
-			SenderName:   reviewerLabel(o.Reviewer),
-			SenderKind:   memberKindOr(ctx, e.store, g.ID, o.Reviewer.ParticipantID),
-			Kind:         collabwire.GroupMessageKindStatement,
-			Text:         reviewOpinionText(o),
-			EvidenceRefs: slices.Clone(o.Opinion.EvidenceRefs),
-			CreatedAt:    now,
+		summary := collabwire.GroupMessage{
+			ID:         collabwire.GroupMessageID(e.nextID("msg")),
+			GroupID:    g.ID,
+			RunID:      run.ID,
+			Round:      1,
+			Epoch:      run.Epoch,
+			Revision:   1,
+			SenderID:   "system",
+			SenderName: "Review Panel",
+			SenderKind: collabwire.ParticipantKindPersonaAgent,
+			Kind:       collabwire.GroupMessageKindChairSummary,
+			Text:       res.Summary,
+			CreatedAt:  now,
 		}
-		stored, _, err := e.store.AppendMessage(ctx, msg)
+		stored, _, err := e.store.AppendMessage(ctx, summary)
 		if err != nil {
-			return res, err
+			return err
 		}
 		e.emit(collabwire.CollabEvent{
 			Kind:      collabwire.CollabEventKindMessageAppended,
@@ -762,70 +798,47 @@ func (e *Engine) finishReviewPanel(ctx context.Context, callerErr error, s start
 			Epoch:     run.Epoch,
 			At:        now,
 		})
-	}
-	summary := collabwire.GroupMessage{
-		ID:         collabwire.GroupMessageID(e.nextID("msg")),
-		GroupID:    g.ID,
-		RunID:      run.ID,
-		Round:      1,
-		Epoch:      run.Epoch,
-		Revision:   1,
-		SenderID:   "system",
-		SenderName: "Review Panel",
-		SenderKind: collabwire.ParticipantKindPersonaAgent,
-		Kind:       collabwire.GroupMessageKindChairSummary,
-		Text:       res.Summary,
-		CreatedAt:  now,
-	}
-	stored, _, err := e.store.AppendMessage(ctx, summary)
-	if err != nil {
-		return res, err
-	}
-	e.emit(collabwire.CollabEvent{
-		Kind:      collabwire.CollabEventKindMessageAppended,
-		GroupID:   g.ID,
-		RunID:     run.ID,
-		MessageID: stored.ID,
-		Epoch:     run.Epoch,
-		At:        now,
-	})
 
-	var objections []string
-	for _, d := range res.Disagreements {
-		objections = append(objections, fmt.Sprintf("%s: %s", d.Kind, d.Topic))
-	}
-	run.Resolution = &collabwire.RunResolution{
-		Kind:               collabwire.ResolutionKindRecommendation,
-		Summary:            res.Summary,
-		MinorityObjections: objections,
-		CreatedAt:          now,
-	}
-	run.PendingQueue = nil
-	run.ActiveTurn = nil
-	run.UpdatedAt = now
-	if exec.stopReason == collabwire.RunStopReasonCompleted && res.QuorumMet {
-		run.Status = collabwire.GroupRunStatusConverged
-		run.StopReason = collabwire.RunStopReasonConverged
-	} else {
-		run.Status = collabwire.GroupRunStatusStopped
-		run.StopReason = exec.stopReason
-	}
-	if err := e.store.PutRun(ctx, run); err != nil {
+		var objections []string
+		for _, d := range res.Disagreements {
+			objections = append(objections, fmt.Sprintf("%s: %s", d.Kind, d.Topic))
+		}
+		run.Resolution = &collabwire.RunResolution{
+			Kind:               collabwire.ResolutionKindRecommendation,
+			Summary:            res.Summary,
+			MinorityObjections: objections,
+			CreatedAt:          now,
+		}
+		run.PendingQueue = nil
+		run.ActiveTurn = nil
+		run.UpdatedAt = now
+		if exec.stopReason == collabwire.RunStopReasonCompleted && res.QuorumMet {
+			run.Status = collabwire.GroupRunStatusConverged
+			run.StopReason = collabwire.RunStopReasonConverged
+		} else {
+			run.Status = collabwire.GroupRunStatusStopped
+			run.StopReason = exec.stopReason
+		}
+		if err := e.store.PutRun(ctx, run); err != nil {
+			return err
+		}
+		g.ActiveRunID = ""
+		g.UpdatedAt = now
+		if err := e.store.PutGroup(ctx, g); err != nil {
+			return err
+		}
+		e.emit(collabwire.CollabEvent{
+			Kind:    collabwire.CollabEventKindRunStopped,
+			GroupID: g.ID,
+			RunID:   run.ID,
+			Epoch:   run.Epoch,
+			Detail:  fmt.Sprintf("review panel %s: %s", run.StopReason, res.Verdict),
+			At:      now,
+		})
+		return nil
+	}); err != nil {
 		return res, err
 	}
-	g.ActiveRunID = ""
-	g.UpdatedAt = now
-	if err := e.store.PutGroup(ctx, g); err != nil {
-		return res, err
-	}
-	e.emit(collabwire.CollabEvent{
-		Kind:    collabwire.CollabEventKindRunStopped,
-		GroupID: g.ID,
-		RunID:   run.ID,
-		Epoch:   run.Epoch,
-		Detail:  fmt.Sprintf("review panel %s: %s", run.StopReason, res.Verdict),
-		At:      now,
-	})
 	return res, nil
 }
 

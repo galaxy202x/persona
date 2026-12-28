@@ -105,7 +105,7 @@ func TestUsageMeterGolden(t *testing.T) {
 	lim := &usageledger.Limiter{Rate: 1 << 40, Start: time.Now()}
 	since := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	files := n.backfillFiles(context.Background(), since, lim)
-	got.Backfill, err = n.usageScanHorizon(context.Background(), files, nil, since, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), time.Time{}, lim, 3600)
+	got.Backfill, err = n.usageScanHorizon(context.Background(), files, nil, since, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), time.Time{}, lim)
 	if err != nil {
 		t.Fatal(err)
 	}

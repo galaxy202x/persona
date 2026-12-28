@@ -78,16 +78,22 @@ func CheckReportedModule(
 
 // HubHarness binds the scenario runner to a real Hub HTTP/WebSocket server and bus.
 type HubHarness struct {
-	BaseURL              string
-	Client               *http.Client
-	Token                string
-	BusTokens            map[string]string
-	WaitOffline          func(t *testing.T, id string)
-	AdvanceClock         func(d time.Duration)
-	SeedUntrustedReport  func(id string, features []string)
-	HealthModuleDisabled func() bool
-	RevokeManager        func(ctx context.Context, id string) (bool, error)
-	ForgetManager        func(id string)
+	BaseURL             string
+	Client              *http.Client
+	Token               string
+	BusTokens           map[string]string
+	WaitOffline         func(t *testing.T, id string)
+	AdvanceClock        func(d time.Duration)
+	SeedUntrustedReport func(id string, features []string)
+	HealthModuleState   func() taskcaps.ModuleState
+	RevokeManager       func(ctx context.Context, id string) (bool, error)
+	ForgetManager       func(id string)
+}
+
+// healthDisabled evaluates the declared Health phone-tool gate through the hub's live module state.
+func (h HubHarness) healthDisabled() bool {
+	policy, _ := taskcaps.PhoneToolPolicyFor("phone_health_summary")
+	return !h.HealthModuleState().Allowed(policy)
 }
 
 type busManagerConn struct {
@@ -253,7 +259,7 @@ func RunHubScenarios(t *testing.T, h HubHarness) {
 	primary := dialManager(t, h, assistantwire.AssistantID, []string{"modules", "module.recording", "module.health", "example_mgr_flag"})
 	primary.sendReport(t, extwire.Report{Modules: []extwire.ModuleProvider{{ID: "volc", On: true}}})
 	WantFeatures(t, "manager online", wsFeatures(), []string{"modules", "module.recording", "module.health", "module.volc", "example_mgr_flag"}, nil)
-	if h.HealthModuleDisabled() {
+	if h.healthDisabled() {
 		t.Fatal("online manager with module.health reported health disabled")
 	}
 
@@ -271,7 +277,7 @@ func RunHubScenarios(t *testing.T, h HubHarness) {
 	WantFeatures(t, "brief disconnect health +5s", health.Features,
 		[]string{"modules", "module.recording", "module.health", "module.volc"},
 		[]string{"example_mgr_flag"})
-	if !h.HealthModuleDisabled() {
+	if !h.healthDisabled() {
 		t.Fatal("server-side health guard must remain fail-closed while manager is offline")
 	}
 	if online, mods := rosterEntry(t, h, assistantwire.AssistantID); online || len(mods) != 0 {
@@ -309,7 +315,7 @@ func RunHubScenarios(t *testing.T, h HubHarness) {
 			caps = append(caps, assistantwire.CapabilityPhoneHealth)
 		}
 		primary.sendStatus(t, assistantwire.ManagerStatus{ModuleFeatures: []string{"modules", "module.voice"}, Capabilities: caps})
-		if h.HealthModuleDisabled() == on {
+		if h.healthDisabled() == on {
 			t.Fatalf("unclaimed Health with its switch on=%t: phone tools disabled=%t", on, on)
 		}
 		WantFeatures(t, "unclaimed Health", wsFeatures(), []string{"modules"}, []string{"module.health", assistantwire.CapabilityPhoneHealth})

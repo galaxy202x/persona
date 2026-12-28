@@ -110,15 +110,16 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
           out.push(meta)
         }
         page = body.next_page ?? body.NextPage
-        if (!page || body.has_more === false) {
-          // A full page without a cursor (and without has_more: false) may still hide older rows on servers that page by offset only.
-          if (!page && body.has_more !== false && metas.length >= 100) complete = false
+        const hasMore = body.has_more ?? body.HasMore
+        if (hasMore === false) return { sessions: out, complete }
+        if (!page) {
+          // Explicit has_more: true or a full page without a cursor (and without has_more: false) may still hide older rows.
+          if (hasMore === true || metas.length >= 100) complete = false
           return { sessions: out, complete }
         }
         const cursor = String(page)
         if (seenPages.has(cursor)) return { sessions: out, complete: false }
         seenPages.add(cursor)
-        if (metas.length === 0) return { sessions: out, complete: true }
       }
       return { sessions: out, complete: false }
     },
@@ -144,7 +145,9 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
         const body = await request('GET', `/sessions/${encodeURIComponent(id)}/events`, { query: { order: 'asc', limit: 100, after: page ? undefined : after, page }, signal })
         out.push(...listOf(body))
         page = body.next_page ?? body.NextPage
-        if (!page || (body.has_more === false)) return { events: out, complete: true }
+        const hasMore = body.has_more ?? body.HasMore
+        if (hasMore === false) return { events: out, complete: true }
+        if (!page) return { events: out, complete: hasMore !== true }
         const cursor = String(page)
         if (seenPages.has(cursor)) return { events: out, complete: false }
         seenPages.add(cursor)

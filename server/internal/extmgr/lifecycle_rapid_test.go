@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	contract "github.com/nwverse/persona/server/internal/extension/hostmodule"
+	"github.com/nwverse/persona/server/internal/extmgr/autohandoff"
 	hostmodule "github.com/nwverse/persona/server/internal/extmgr/hostmodule"
 	"github.com/nwverse/persona/server/internal/extmgr/jobrunner"
 	"pgregory.net/rapid"
@@ -146,7 +147,7 @@ func TestRapidUpgradeSettingsRollbackPrecedence(t *testing.T) {
 		blocked, skipped, failed := false, false, false
 		for step := range rapid.IntRange(1, 12).Draw(rt, "steps") {
 			v := rapid.SampledFrom(verdicts).Draw(rt, "verdict")
-			tr := RollbackTransition(v)
+			tr := autohandoff.RollbackTransition(v)
 			effects := 0
 			if tr.SkipVersion != "" {
 				effects++
@@ -168,7 +169,7 @@ func TestRapidUpgradeSettingsRollbackPrecedence(t *testing.T) {
 			}
 			switch v {
 			case watchSuperseded:
-				if tr != (rollbackTransition{}) {
+				if tr != (autohandoff.RollbackEffect{}) {
 					rt.Fatalf("step %d: superseded verdict recorded %+v", step, tr)
 				}
 			case watchConfirmed:
@@ -211,18 +212,18 @@ func TestRapidUpgradeSettingsRollbackPrecedence(t *testing.T) {
 			// skips the withdrawn version.
 			switch {
 			case tr.BlockReason != "":
-				if got := CandidateState(candidateFacts{
+				if got := autohandoff.CandidateState(autohandoff.CandidateFacts{
 					Blocked: true, SkippedVersion: true, Disabled: true, Rename: true, AutoOff: true,
 					NeedsConsent: true, BundleConsent: true, Failed: true, Busy: true,
 				}); got != upgradeFailed {
 					rt.Fatalf("step %d: blocking failure %q did not block the slot: %q", step, tr.BlockReason, got)
 				}
 			case tr.ClearBlock:
-				if got := CandidateState(candidateFacts{}); got != upgradeAvailable {
+				if got := autohandoff.CandidateState(autohandoff.CandidateFacts{}); got != upgradeAvailable {
 					rt.Fatalf("step %d: confirmed upgrade left a clear slot %q, want available", step, got)
 				}
 			case tr.SkipVersion != "":
-				if got := CandidateState(candidateFacts{SkippedVersion: true, Disabled: true, Failed: true, Busy: true}); got != upgradeSkipped {
+				if got := autohandoff.CandidateState(autohandoff.CandidateFacts{SkippedVersion: true, Disabled: true, Failed: true, Busy: true}); got != upgradeSkipped {
 					rt.Fatalf("step %d: rolled-back version %q did not skip the slot: %q", step, tr.SkipVersion, got)
 				}
 			}
@@ -230,7 +231,7 @@ func TestRapidUpgradeSettingsRollbackPrecedence(t *testing.T) {
 			// Candidate precedence: bias the generator toward the high-priority
 			// tail states (available, failed, waiting_idle) while still checking
 			// the persisted block/skip state and the earlier precedence arms.
-			var facts candidateFacts
+			var facts autohandoff.CandidateFacts
 			switch rapid.SampledFrom([]string{
 				"available", "available", "available",
 				"failed", "failed", "failed",
@@ -239,13 +240,13 @@ func TestRapidUpgradeSettingsRollbackPrecedence(t *testing.T) {
 				"incompatible", "disabled", "skipped", "rename", "consent", "auto_off", "blocked",
 			}).Draw(rt, "candidate_kind") {
 			case "available":
-				facts = candidateFacts{}
+				facts = autohandoff.CandidateFacts{}
 			case "failed":
-				facts = candidateFacts{Failed: true, Busy: rapid.Bool().Draw(rt, "failed_busy")}
+				facts = autohandoff.CandidateFacts{Failed: true, Busy: rapid.Bool().Draw(rt, "failed_busy")}
 			case "busy":
-				facts = candidateFacts{Busy: true}
+				facts = autohandoff.CandidateFacts{Busy: true}
 			case "persisted":
-				facts = candidateFacts{
+				facts = autohandoff.CandidateFacts{
 					NoPackage:      rapid.Bool().Draw(rt, "no_package"),
 					Incompatible:   rapid.Bool().Draw(rt, "incompatible"),
 					Blocked:        blocked,
@@ -259,27 +260,27 @@ func TestRapidUpgradeSettingsRollbackPrecedence(t *testing.T) {
 					Busy:           rapid.Bool().Draw(rt, "busy"),
 				}
 			case "incompatible":
-				facts = candidateFacts{NoPackage: rapid.Bool().Draw(rt, "no_package"), Incompatible: true, Blocked: blocked, SkippedVersion: skipped, Failed: true, Busy: true}
+				facts = autohandoff.CandidateFacts{NoPackage: rapid.Bool().Draw(rt, "no_package"), Incompatible: true, Blocked: blocked, SkippedVersion: skipped, Failed: true, Busy: true}
 				if rapid.Bool().Draw(rt, "incompatible_swap") {
 					facts.NoPackage, facts.Incompatible = true, rapid.Bool().Draw(rt, "incompatible_also")
 				}
 			case "disabled":
-				facts = candidateFacts{Disabled: true, Rename: rapid.Bool().Draw(rt, "rename"), NeedsConsent: true, AutoOff: true, Failed: true, Busy: true}
+				facts = autohandoff.CandidateFacts{Disabled: true, Rename: rapid.Bool().Draw(rt, "rename"), NeedsConsent: true, AutoOff: true, Failed: true, Busy: true}
 			case "skipped":
-				facts = candidateFacts{SkippedVersion: true, Disabled: true, Rename: true, AutoOff: true, NeedsConsent: true, BundleConsent: true, Failed: true, Busy: true}
+				facts = autohandoff.CandidateFacts{SkippedVersion: true, Disabled: true, Rename: true, AutoOff: true, NeedsConsent: true, BundleConsent: true, Failed: true, Busy: true}
 			case "rename":
-				facts = candidateFacts{Rename: true, AutoOff: rapid.Bool().Draw(rt, "rename_auto_off"), Failed: true, Busy: true}
+				facts = autohandoff.CandidateFacts{Rename: true, AutoOff: rapid.Bool().Draw(rt, "rename_auto_off"), Failed: true, Busy: true}
 			case "consent":
-				facts = candidateFacts{NeedsConsent: true, BundleConsent: rapid.Bool().Draw(rt, "bundle"), Failed: true, Busy: true}
+				facts = autohandoff.CandidateFacts{NeedsConsent: true, BundleConsent: rapid.Bool().Draw(rt, "bundle"), Failed: true, Busy: true}
 				if rapid.Bool().Draw(rt, "bundle_only") {
 					facts.NeedsConsent, facts.BundleConsent = false, true
 				}
 			case "auto_off":
-				facts = candidateFacts{AutoOff: true, Failed: true, Busy: true}
+				facts = autohandoff.CandidateFacts{AutoOff: true, Failed: true, Busy: true}
 			case "blocked":
-				facts = candidateFacts{Blocked: true, SkippedVersion: skipped, Disabled: true, Rename: true, AutoOff: true, NeedsConsent: true, BundleConsent: true, Failed: failed, Busy: true}
+				facts = autohandoff.CandidateFacts{Blocked: true, SkippedVersion: skipped, Disabled: true, Rename: true, AutoOff: true, NeedsConsent: true, BundleConsent: true, Failed: failed, Busy: true}
 			}
-			got := CandidateState(facts)
+			got := autohandoff.CandidateState(facts)
 			valid := map[string]bool{
 				upgradeAvailable: true, upgradeWaitingIdle: true, upgradeNeedsConsent: true,
 				upgradeOff: true, upgradeSkipped: true, upgradeFailed: true, upgradeIncompatible: true,
@@ -311,14 +312,14 @@ func TestRapidUpgradeSettingsRollbackPrecedence(t *testing.T) {
 				want = upgradeWaitingIdle
 			}
 			if got != want {
-				rt.Fatalf("step %d: CandidateState(%+v) = %q, want %q", step, facts, got, want)
+				rt.Fatalf("step %d: autohandoff.CandidateState(%+v) = %q, want %q", step, facts, got, want)
 			}
 			// A disabled candidate outranks every lower-priority signal.
 			negative := facts
 			negative.NoPackage, negative.Incompatible = false, false
 			negative.Blocked, negative.SkippedVersion = false, false
 			negative.Disabled = true
-			if got := CandidateState(negative); got != upgradeOff {
+			if got := autohandoff.CandidateState(negative); got != upgradeOff {
 				rt.Fatalf("step %d: disabled candidate = %q, want off", step, got)
 			}
 		}

@@ -49,6 +49,7 @@ type inflightWrite struct {
 	text     string
 	err      error
 	panicked bool
+	panicVal any
 }
 
 type writeStore struct {
@@ -145,6 +146,29 @@ func openWriteStore(dir string) (*writeStore, error) {
 	return s, nil
 }
 
+func (s *writeStore) lookupRecorded(id, key string) (string, bool, error) {
+	if s == nil {
+		return "", false, errors.New("Todoist write store is not initialized")
+	}
+	if !validReceiptID(id) {
+		return "", true, errInvalidReceiptID
+	}
+	digest := receiptKeyDigest(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous, ok := s.entries[id]
+	if !ok {
+		return "", false, nil
+	}
+	if !receiptKeyMatches(previous.Key, key, digest) {
+		return "", true, errReceiptMismatch
+	}
+	if previous.Status == "done" {
+		return previous.Text, true, nil
+	}
+	return "", true, errUnknownOutcome
+}
+
 // commit runs fn at most once per request_id without holding the store lock across network I/O.
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {
 	text, _, err := s.commitContext(context.Background(), id, key, fn)
@@ -229,12 +253,45 @@ func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func(
 	s.inflight[id] = flight
 	s.mu.Unlock()
 
-	return s.runInflight(id, pending, flight, fn)
+	go s.runInflight(id, pending, flight, fn)
+	return s.waitLeader(ctx, flight)
 }
 
-func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflightWrite, fn func() (string, error)) (string, bool, error) {
+func (s *writeStore) waitLeader(ctx context.Context, flight *inflightWrite) (string, bool, error) {
+	result := func() (string, bool, error) {
+		if flight.panicked {
+			if flight.panicVal != nil {
+				panic(flight.panicVal)
+			}
+			return "", true, errInflightAborted
+		}
+		return flight.text, true, flight.err
+	}
+	select {
+	case <-flight.done:
+		return result()
+	default:
+	}
+	select {
+	case <-flight.done:
+		return result()
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflightWrite, fn func() (string, error)) {
 	panicked := true
 	defer func() {
+		if r := recover(); r != nil {
+			s.mu.Lock()
+			flight.panicked = true
+			flight.panicVal = r
+			delete(s.inflight, id)
+			close(flight.done)
+			s.mu.Unlock()
+			return
+		}
 		if panicked {
 			s.mu.Lock()
 			flight.panicked = true
@@ -254,7 +311,7 @@ func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflig
 		flight.err = outErr
 		delete(s.inflight, id)
 		close(flight.done)
-		return "", true, outErr
+		return
 	}
 	storedText := clipReceiptText(text)
 	s.entries[id] = writeReceipt{Key: pending.Key, Status: "done", StartedAt: time.Now().UTC(), Text: storedText}
@@ -265,12 +322,11 @@ func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflig
 		flight.err = outErr
 		delete(s.inflight, id)
 		close(flight.done)
-		return "", true, outErr
+		return
 	}
 	flight.text = storedText
 	delete(s.inflight, id)
 	close(flight.done)
-	return storedText, true, nil
 }
 
 func (s *writeStore) write() error {

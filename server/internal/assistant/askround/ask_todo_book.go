@@ -140,19 +140,20 @@ func askTodoOpen(ctx context.Context, h Host, a AskTodo) bool {
 // losing their record would orphan the ask conversation and erase its protection classification.
 func SaveAskTodos(ctx context.Context, h Host, b *AskTodoBook) error {
 	now := time.Now()
-	b.list = slices.DeleteFunc(b.list, func(a AskTodo) bool { return !askTodoOpen(ctx, h, a) && now.Sub(a.AskedAt) > Keep })
-	if len(b.list) > Max {
-		settled := make([]int, 0, len(b.list))
-		for i := range b.list {
-			if !askTodoOpen(ctx, h, b.list[i]) {
+	list := slices.Clone(b.list)
+	list = slices.DeleteFunc(list, func(a AskTodo) bool { return !askTodoOpen(ctx, h, a) && now.Sub(a.AskedAt) > Keep })
+	if len(list) > Max {
+		settled := make([]int, 0, len(list))
+		for i := range list {
+			if !askTodoOpen(ctx, h, list[i]) {
 				settled = append(settled, i)
 			}
 		}
 		slices.SortStableFunc(settled, func(i, j int) int {
-			return b.list[i].AskedAt.Compare(b.list[j].AskedAt)
+			return list[i].AskedAt.Compare(list[j].AskedAt)
 		})
 		drop := make(map[int]bool, len(settled))
-		over := len(b.list) - Max
+		over := len(list) - Max
 		for _, i := range settled {
 			if len(drop) >= over {
 				break
@@ -160,27 +161,29 @@ func SaveAskTodos(ctx context.Context, h Host, b *AskTodoBook) error {
 			drop[i] = true
 		}
 		if len(drop) > 0 {
-			kept := make([]AskTodo, 0, len(b.list)-len(drop))
-			for i := range b.list {
+			kept := make([]AskTodo, 0, len(list)-len(drop))
+			for i := range list {
 				if !drop[i] {
-					kept = append(kept, b.list[i])
+					kept = append(kept, list[i])
 				}
 			}
-			b.list = kept
+			list = kept
 		}
-		if len(b.list) > Max {
-			h.Logf("ask_user to-dos: %d open records kept past the %d cap; settled records are evicted first", len(b.list), Max)
+		if len(list) > Max {
+			h.Logf("ask_user to-dos: %d open records kept past the %d cap; settled records are evicted first", len(list), Max)
 		}
 	}
-	st := h.Store()
-	if st == nil {
-		return nil
+	if st := h.Store(); st != nil {
+		toStore := list
+		if toStore == nil {
+			toStore = []AskTodo{}
+		}
+		if err := st.PutSetting(ctx, Key, toStore); err != nil {
+			return err
+		}
 	}
-	list := b.list
-	if list == nil {
-		list = []AskTodo{}
-	}
-	return st.PutSetting(ctx, Key, list)
+	b.list = list
+	return nil
 }
 
 // Index is the position of to-do id's record in the book, -1 when it has none; the caller holds the lock.

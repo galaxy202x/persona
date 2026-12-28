@@ -232,7 +232,7 @@ func (c *Coordinator) Resume(ctx context.Context, expected uint64) (sessionhost.
 	if rerr != nil {
 		snap = sessionhost.Snapshot{Update: report.Update}
 	}
-	rctx, cancel := context.WithTimeout(ctx, c.limits[sessionhost.StageRollback])
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.limits[sessionhost.StageRollback])
 	defer cancel()
 	if herr := c.spawner.Rollback(rctx, snap, report); herr != nil {
 		report.Outcome = sessionhost.OutcomeRollbackFailed
@@ -342,7 +342,7 @@ func (c *Coordinator) undoSnapshot(ctx context.Context, report sessionhost.Repor
 	c.setStage(sessionhost.StageRollback)
 	report.FailedStage = sessionhost.StageSnapshot
 	report.Cause = cause.Error()
-	rctx, cancel := context.WithTimeout(ctx, c.limits[sessionhost.StageRollback])
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.limits[sessionhost.StageRollback])
 	defer cancel()
 	var attached []sessionhost.Attached
 	var failures []string
@@ -375,7 +375,7 @@ func (c *Coordinator) rollback(ctx context.Context, report sessionhost.Report, s
 	c.setStage(sessionhost.StageRollback)
 	report.FailedStage = stage
 	report.Cause = cause.Error()
-	rctx, cancel := context.WithTimeout(ctx, c.limits[sessionhost.StageRollback])
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.limits[sessionhost.StageRollback])
 	defer cancel()
 	var failures []string
 	if err := c.spawner.Rollback(rctx, snap, report); err != nil {
@@ -411,7 +411,11 @@ func keyOf(h sessionhost.Hosted) entryKey { return entryKey{conv: h.Conv, compan
 // entry is accounted for, runs the VerifyFunc when hook is set, and records the generation. On any failure it lets
 // go of what it attached. It returns the stage that failed.
 func (c *Coordinator) reattach(ctx context.Context, report sessionhost.Report, expected uint64, hook bool) (sessionhost.Report, []sessionhost.Attached, sessionhost.Stage, error) {
-	vctx, cancel := context.WithTimeout(ctx, c.limits[sessionhost.StageVerify])
+	limit := c.limits[sessionhost.StageVerify]
+	if !hook {
+		limit = c.limits[sessionhost.StageRollback]
+	}
+	vctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	snap, after, err := c.store.currentRaw()
 	if err != nil {

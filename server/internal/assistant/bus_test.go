@@ -32,7 +32,7 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 	got, want := s.Routes(), slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes)
 	if !s.recordingOn() { // no ready writer: the core's own reads stay in every build, and the phone's sync entries while the module is on (#39166)
 		kept := assistantwire.CoreReservedRecordingReadRoutes
-		if s.recordingModuleOn() {
+		if s.RecordingRuntime().ModuleOn() {
 			kept = assistantwire.CoreReservedRecordingRoutes
 		}
 		want = slices.DeleteFunc(want, func(r string) bool { return strings.Contains(r, " /api/v1/recordings") && !slices.Contains(kept, r) })

@@ -240,6 +240,35 @@ func is(text string, words []string) bool {
 	return slices.Contains(words, t)
 }
 
+// denyWithReason reads text as a deny word followed by a colon (half- or full-width) and a non-empty reason. Spaces
+// may sit before the colon and around the reason. Only a colon separates the word from its reason: a comma, a space
+// or a newline after the word is ordinary speech ("no, use the other file", "不要，换一个方案"), so it is not an answer.
+// The reason is text for the agent, never parsed as a command.
+func denyWithReason(text string) (reason string, ok bool) {
+	t := strings.TrimSpace(text)
+	lower := strings.ToLower(t)
+	runes := []rune(t)
+	for _, word := range no {
+		w := []rune(word)
+		if len(runes) < len(w) || !strings.HasPrefix(lower, word) {
+			continue
+		}
+		i := len(w)
+		for i < len(runes) && (runes[i] == ' ' || runes[i] == '\t') {
+			i++
+		}
+		if i >= len(runes) || (runes[i] != ':' && runes[i] != '：') {
+			continue
+		}
+		reason = strings.TrimSpace(string(runes[i+1:]))
+		if reason == "" { // "deny:" asks for the reason but gives none: it is not an answer, as before
+			return "", false
+		}
+		return reason, true
+	}
+	return "", false
+}
+
 // IsApprovalWord says whether text is only a word that approves or refuses a card (yes, no, the plan's approve), in
 // any of the three languages: a voice conversation does not send it on while its conversation waits on such a card,
 // since a card is answered on the screen (docs/assistant/voice.md "Sending, gates, and 409").
@@ -322,7 +351,11 @@ var TypedAnswerKinds = []string{proto.IxPermission, proto.IxPlan, proto.IxScreen
 // not answer it (again). A question of several takes one answer per message: a.Step moves on, and the caller asks
 // QuestionText(l, a, a.Step) next.
 func ReadAnswer(l i18n.Lang, a *Ask, text string) (r proto.Resolution, done bool, again string) {
-	if a.Refused != "" {
+	denyReason, denyWith := denyWithReason(text)
+	if a.Refused != "" &&
+		!(a.Refused == RefusedTyped && a.Kind == proto.IxPermission && denyWith) {
+		// A button channel answers a permission with its buttons, but the owner may still type "deny: reason": only
+		// that one case passes. Bare words and every other refusal keep pointing to the buttons or the app.
 		return r, false, AskHead(l, a) + refusedWhere(l, a)
 	}
 	t, f := true, false
@@ -333,6 +366,9 @@ func ReadAnswer(l i18n.Lang, a *Ask, text string) (r proto.Resolution, done bool
 			r.Allow = &t
 		case is(text, no):
 			r.Allow = &f
+		case denyWith:
+			r.Allow = &f
+			r.Message = denyReason
 		default:
 			return r, false, i18n.T(l, "channel-asks.again_permission")
 		}
@@ -382,7 +418,8 @@ func ReadAnswer(l i18n.Lang, a *Ask, text string) (r proto.Resolution, done bool
 func ReadsAsAnswer(a *Ask, text string) bool {
 	switch a.Kind {
 	case proto.IxPermission:
-		return is(text, yes) || is(text, no)
+		_, denyWith := denyWithReason(text)
+		return is(text, yes) || is(text, no) || denyWith
 	case proto.IxPlan:
 		n, numbered := number(text)
 		return numbered && (n == 1 || n == 2) || is(text, planRun) || is(text, planApprove) || is(text, yes) || is(text, no)

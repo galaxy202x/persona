@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -17,131 +16,8 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestVoiceOriginLiveCallVerification(t *testing.T) {
-	h := newTestHub(t)
-	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{
-		VoiceExtensionsDeclared: true,
-		VoiceExtensions:         []string{"voice", "talk"},
-	})
-	h.keepExtReport("m-relayed", &extwire.Report{
-		VoiceExtensionsDeclared: true,
-		VoiceExtensions:         []string{"voice-pkg"},
-	})
-
-	wsReq := func(path string) *http.Request {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
-		r.Header.Set("Upgrade", "websocket")
-		return r
-	}
-	pairedCtx := func(id string) context.Context {
-		return context.WithValue(context.Background(), principalKey{}, principal{
-			ID:               id,
-			Role:             roleFull,
-			registeredDevice: true,
-		})
-	}
-	sendReq := func(p principal, hdrs ...string) *http.Request {
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/m1/s1/messages", strings.NewReader(`{}`))
-		for _, v := range hdrs {
-			r.Header.Add(extwire.HeaderVoiceOriginDevice, v)
-		}
-		return r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
-	}
-
-	masterPrincipal := principal{Role: roleFull}
-	voicePkgPrincipal := principal{ID: "extension:voice-pkg", Role: roleExtension, Extension: "voice-pkg", Manager: "m-relayed"}
-	otherExtPrincipal := principal{ID: "extension:lark", Role: roleExtension, Extension: "lark", Manager: "m-relayed"}
-	assistantOtherExt := principal{ID: "extension:lark", Role: roleExtension, Extension: "lark", Manager: assistantwire.AssistantID}
-
-	// 1. Without an active voice WebSocket, both master token and voice extension fail closed.
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_a")); got != "" {
-		t.Fatalf("master without live call = %q, want empty", got)
-	}
-	if got := h.verifyVoiceOriginDevice(sendReq(voicePkgPrincipal, "dev_phone_a")); got != "" {
-		t.Fatalf("voice extension without live call = %q, want empty", got)
-	}
-
-	// 2. Non-voice extension /ws is NEVER tracked even for a registered full device.
-	doneNonVoice := h.trackLiveVoiceCall(pairedCtx("dev_phone_a"), wsReq("/api/v1/extensions/not-voice/ws"), assistantwire.AssistantID)
-	defer doneNonVoice()
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_a")); got != "" {
-		t.Fatalf("non-voice /ws tracked unexpectedly: %q", got)
-	}
-
-	// 3. Pairing code opening voice /ws is NEVER tracked.
-	pairCtx := context.WithValue(context.Background(), principalKey{}, principal{
-		ID:       "pair_deadbeef",
-		Role:     roleFull,
-		PairHash: "hash",
-	})
-	donePair := h.trackLiveVoiceCall(pairCtx, wsReq("/api/v1/extensions/voice/ws"), assistantwire.AssistantID)
-	defer donePair()
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "pair_deadbeef")); got != "" {
-		t.Fatalf("pairing code voice /ws accepted: %q", got)
-	}
-
-	// 4. Built-in voice call on assistant manager -> master token succeeds ONLY for that paired device.
-	doneBuiltin := h.trackLiveVoiceCall(pairedCtx("dev_phone_a"), wsReq("/api/v1/extensions/talk/ws"), assistantwire.AssistantID)
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_a")); got != "dev_phone_a" {
-		t.Fatalf("builtin voice with live call = %q, want dev_phone_a", got)
-	}
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_other")); got != "" {
-		t.Fatalf("builtin voice wrong device = %q, want empty", got)
-	}
-	// Non-voice extension on the SAME manager cannot piggyback on the active voice call.
-	if got := h.verifyVoiceOriginDevice(sendReq(assistantOtherExt, "dev_phone_a")); got != "" {
-		t.Fatalf("non-voice extension piggybacked on builtin voice call: %q", got)
-	}
-	// Forwarded local master call from a standby mesh member is rejected.
-	fwdReq := sendReq(masterPrincipal, "dev_phone_a")
-	fwdReq = fwdReq.WithContext(context.WithValue(fwdReq.Context(), forwardedLocalKey{}, true))
-	if got := h.verifyVoiceOriginDevice(fwdReq); got != "" {
-		t.Fatalf("forwardedLocal accepted voice origin: %q", got)
-	}
-	// Header smuggling (multiple values / comma-joined) is rejected.
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_a", "dev_phone_b")); got != "" {
-		t.Fatalf("multi-value header accepted: %q", got)
-	}
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_a,dev_phone_b")); got != "" {
-		t.Fatalf("comma-joined header accepted: %q", got)
-	}
-	// Another paired device cannot override its own identity with the voice header.
-	pairedOther := principal{ID: "dev_phone_b", Role: roleFull, registeredDevice: true}
-	otherReq := h.withVerifiedVoiceOrigin(sendReq(pairedOther, "dev_phone_a"))
-	if got := originDeviceID(otherReq.Context()); got != "dev_phone_b" {
-		t.Fatalf("paired device identity overridden: got %q, want dev_phone_b", got)
-	}
-	// Once the voice WebSocket closes, attribution immediately stops.
-	doneBuiltin()
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_a")); got != "" {
-		t.Fatalf("ended voice call still accepted: %q", got)
-	}
-
-	// 5. Marketplace / relayed voice package on extension token -> ONLY exact (manager, extID, device) matches.
-	donePkg := h.trackLiveVoiceCall(pairedCtx("dev_phone_pkg"), wsReq("/api/v1/extensions/voice-pkg/ws"), "m-relayed")
-	defer donePkg()
-	if got := h.verifyVoiceOriginDevice(sendReq(voicePkgPrincipal, "dev_phone_pkg")); got != "dev_phone_pkg" {
-		t.Fatalf("voice package with live call = %q, want dev_phone_pkg", got)
-	}
-	if got := h.verifyVoiceOriginDevice(sendReq(otherExtPrincipal, "dev_phone_pkg")); got != "" {
-		t.Fatalf("other extension on same manager piggybacked: %q", got)
-	}
-	if got := h.verifyVoiceOriginDevice(sendReq(masterPrincipal, "dev_phone_pkg")); got != "" {
-		t.Fatalf("master token piggybacked on relayed manager voice call: %q", got)
-	}
-
-	// 6. Revoking the device immediately rejects attribution even while tracked.
-	h.devtok.mu.Lock()
-	if h.devtok.revokedIDs == nil {
-		h.devtok.revokedIDs = map[string]time.Time{}
-	}
-	h.devtok.revokedIDs["dev_phone_pkg"] = time.Now()
-	h.devtok.mu.Unlock()
-	if got := h.verifyVoiceOriginDevice(sendReq(voicePkgPrincipal, "dev_phone_pkg")); got != "" {
-		t.Fatalf("revoked device still accepted: %q", got)
-	}
-}
-
+// The origin-attribution rules and their unit cases live in hub/federation/voice; this end-to-end test keeps the
+// root wiring (send, startMain relay and header stripping) covered through the real Hub routes.
 func TestVoiceDelegationSendAndStartMainEndToEnd(t *testing.T) {
 	h := newTestHub(t)
 	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{
@@ -302,5 +178,65 @@ func TestVoiceDelegationSendAndStartMainEndToEnd(t *testing.T) {
 	fwdAfter := <-gotHTTP
 	if got := http.Header(fwdAfter.Header).Get(assistantwire.DeviceIDHeader); got != "" {
 		t.Fatalf("post-call startMain DeviceIDHeader = %q, want empty", got)
+	}
+}
+
+// TestVoiceOriginKeptWhenDefaultManagerOffline proves a briefly disconnected default manager must not
+// drop the verified device: queued/offline messages still carry origin_device_id, so origin verification
+// depends on the live call registry, not on the manager handshake being online.
+func TestVoiceOriginKeptWhenDefaultManagerOffline(t *testing.T) {
+	h := newTestHub(t)
+	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{
+		VoiceExtensionsDeclared: true,
+		VoiceExtensions:         []string{"voice"},
+	})
+	h.bus.mu.Lock()
+	h.bus.current = map[string]*busConn{busAssistant: {}}
+	h.bus.mu.Unlock()
+
+	p := principal{Role: roleFull, ID: "dev_phone_a", registeredDevice: true}
+	wsReq := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/voice/ws", nil)
+	wsReq.Header.Set("Upgrade", "websocket")
+	done := h.trackLiveVoiceCall(context.WithValue(context.Background(), principalKey{}, p), wsReq, assistantwire.AssistantID)
+	defer done()
+
+	// Default manager goes briefly offline (connection removed), as during a restart.
+	h.bus.mu.Lock()
+	delete(h.bus.current, assistantwire.AssistantID)
+	h.bus.mu.Unlock()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/m1/s1/messages", strings.NewReader(`{}`))
+	req.Header.Set(extwire.HeaderVoiceOriginDevice, "dev_phone_a")
+	req = req.WithContext(context.WithValue(req.Context(), principalKey{}, principal{Role: roleFull}))
+	if got := h.verifyVoiceOriginDevice(req); got != "dev_phone_a" {
+		t.Fatalf("origin lost while default manager offline: %q, want dev_phone_a", got)
+	}
+}
+
+// TestVoiceCallOnOtherManagerRegisters proves a voice extension on a non-default manager is tracked and
+// attributed using that manager's own report, even when the default manager reports no voice.
+func TestVoiceCallOnOtherManagerRegisters(t *testing.T) {
+	h := newTestHub(t)
+	h.keepExtReport(assistantwire.AssistantID, &extwire.Report{
+		VoiceExtensionsDeclared: true,
+		VoiceExtensions:         nil, // default manager has voice switched off
+	})
+	h.keepExtReport("m-other", &extwire.Report{
+		VoiceExtensionsDeclared: true,
+		VoiceExtensions:         []string{"voice-pkg"},
+	})
+
+	p := principal{Role: roleFull, ID: "dev_other", registeredDevice: true}
+	wsReq := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/voice-pkg/ws", nil)
+	wsReq.Header.Set("Upgrade", "websocket")
+	done := h.trackLiveVoiceCall(context.WithValue(context.Background(), principalKey{}, p), wsReq, "m-other")
+	defer done()
+
+	extPrincipal := principal{ID: "extension:voice-pkg", Role: roleExtension, Extension: "voice-pkg", Manager: "m-other"}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/m1/s1/messages", strings.NewReader(`{}`))
+	req.Header.Set(extwire.HeaderVoiceOriginDevice, "dev_other")
+	req = req.WithContext(context.WithValue(req.Context(), principalKey{}, extPrincipal))
+	if got := h.verifyVoiceOriginDevice(req); got != "dev_other" {
+		t.Fatalf("other-manager voice origin = %q, want dev_other", got)
 	}
 }

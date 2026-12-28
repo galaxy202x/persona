@@ -260,6 +260,19 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 					return a.ViolationCount > b.ViolationCount
 				}
 			} else {
+				ah := a.IsConfirmedHard() || a.Pinned
+				bh := b.IsConfirmedHard() || b.Pinned
+				if ah != bh {
+					return ah
+				}
+				if ah {
+					if a.RecentViol14d != b.RecentViol14d {
+						return a.RecentViol14d > b.RecentViol14d
+					}
+					if a.ViolationCount != b.ViolationCount {
+						return a.ViolationCount > b.ViolationCount
+					}
+				}
 				ca, cb := standingImportanceClass(a), standingImportanceClass(b)
 				if ca != cb {
 					return ca > cb
@@ -292,6 +305,13 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 	chosenIDs := make(map[string]bool, len(arbitrated))
 	totalUsed := 0
 
+	wireSize := func(c Candidate) int {
+		if c.ID != "" {
+			return len(c.Text) + len(c.ID) + 8
+		}
+		return len(c.Text) + residentOverhead
+	}
+
 	tryAdmit := func(c Candidate, segRem *int, allowFallback bool) (admitted bool, dupOf string) {
 		if c.ID != "" && chosenIDs[c.ID] {
 			return false, c.ID
@@ -300,7 +320,7 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 		if priorID, dup := dedup.checkDuplicate(c, &ck, true); dup {
 			return false, priorID
 		}
-		sz := len(c.Text) + residentOverhead
+		sz := wireSize(c)
 		if sz <= *segRem && totalUsed+sz <= contentBudget {
 			chosen = append(chosen, c)
 			if c.ID != "" {
@@ -336,7 +356,7 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 			}
 			fbKey := newCandidateCoverageKey(fb)
 			if _, dup := dedup.checkDuplicate(fb, &fbKey, true); !dup {
-				fbSize := len(fb.Text) + residentOverhead
+				fbSize := wireSize(fb)
 				if fbSize <= *segRem && totalUsed+fbSize <= contentBudget {
 					chosen = append(chosen, fb)
 					if fb.ID != "" {
@@ -380,7 +400,7 @@ func nucleus4KResident(cands []Candidate, total int, asOfDay string, wantTrace b
 				recordExcl(c, entry.ExitDispCoveredByStanding, "", dupOf)
 				continue
 			}
-			if c.Bucket == BucketHot && isUserSovereignStanding(c) {
+			if (c.Bucket == BucketHot || c.IsConfirmedHard()) && isUserSovereignStanding(c) {
 				seg1HotSovereignOverflow = append(seg1HotSovereignOverflow, c)
 			} else {
 				recordExcl(c, entry.ExitDispRecallOnly, entry.ExitReasonBudgetFull, "")
@@ -504,15 +524,23 @@ func nucleus4KCheckPhase0Admission(c Candidate, asOfDay string, opts ResidentOpt
 	if !nucleus4KWhereUniversal(c, asOfDay, opts) {
 		return entry.ExitDispRecallOnly, "nucleus4k_scoped_recall_only", "", false
 	}
-	// Rule 3: non-general domain (work / life / health) -> dynamic recall only
-	// (for both curated and synthetic candidates). Core identity in Segment 0 is
-	// allowed unless its domain is health.
-	isSeg0Identity := nucleus4KIsCoreIdentity(c)
+	// Rule 3: non-general domain (work / life / health) or sensitive life/health/portrait
+	// subject tags -> dynamic recall only (aligned with Hub standing privacy policy).
 	dom := deriveCandidateDomain(c)
-	if dom == WireDomainHealth || (dom != "" && dom != WireDomainGeneral && !isSeg0Identity) {
+	if (dom != "" && dom != WireDomainGeneral) || hasNucleus4KSensitiveSubject(c.Subjects) {
 		return entry.ExitDispRecallOnly, "nucleus4k_domain_recall_only", "", false
 	}
 	return "", "", "", true
+}
+
+func hasNucleus4KSensitiveSubject(subjects []string) bool {
+	for _, raw := range subjects {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "life", "生活", "health", "健康", "track:life", "track:health":
+			return true
+		}
+	}
+	return false
 }
 
 func deriveCandidateDomain(c Candidate) string {

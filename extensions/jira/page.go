@@ -212,14 +212,14 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			return nil, err
 		}
 		item, err := cli.issue(ctx, st.IssueKey)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return nil, err
 		}
 		return detailView(r, st, item), nil
 	}
 	issues, next, err := a.collectIssues(ctx, cli, st)
-	a.record(err)
+	a.recordFor(cli, err)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +386,7 @@ func capComponents(items []wire.Component, n int) []wire.Component {
 func (a *app) createView(ctx context.Context, cli *client, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
 	projects, err := cli.projects(ctx)
-	a.record(err)
+	a.recordFor(cli, err)
 	if err != nil {
 		return nil, err
 	}

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 // fakeSigner stands in for nodesign: "signing" appends a trailer naming how, which changes the file's sha256 as a
@@ -461,5 +463,248 @@ func TestHarmonyStageChecksUploadBeforeSigning(t *testing.T) {
 	defer os.Remove(stage)
 	if check.Version != "next" || sum == raw || hash(t, stage) != sum || hash(t, path) != raw || calls != 1 {
 		t.Fatal("expected checked signed copy, signed digest and unchanged upload")
+	}
+}
+
+func TestSignInstalledPreservesDriftForExternalDeploy(t *testing.T) {
+	t.Run("adopts_same_signed_update_without_self_exec_loop", func(t *testing.T) {
+		m, nextData, _ := signingManager(t, &fakeSigner{})
+		refuseWatch(t, m)
+		// External deploy replaces m.exe with unsigned "next" while the process still runs "old".
+		installExternally(t, m, nextData)
+		if !m.SignInstalled(t.Context()) {
+			t.Fatal("SignInstalled did not sign externally deployed build")
+		}
+		if !signedAs(m.exe, "cert") {
+			t.Fatal("externally deployed build is not signed with cert")
+		}
+		signedHash := hash(t, m.exe)
+		id := receive(t, m, nextData, spec(nextData, "next"))
+		res, err := m.Commit(t.Context(), id, nil)
+		if err != nil || !res.Accepted {
+			t.Fatalf("Commit(next) after SignInstalled = %+v, %v", res, err)
+		}
+		p, err := loadPending(markerPath(m.exe))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !p.Adopted || p.NewHash != signedHash {
+			t.Fatalf("pending marker = %+v, want Adopted=true with NewHash=%s", p, signedHash)
+		}
+		running := &Manager{exe: m.exe, version: "next", startWatch: m.startWatch}
+		if err := running.recover(); err != nil {
+			t.Fatal(err)
+		}
+		if running.RestartRequired() {
+			t.Fatal("healthy signed next build entered restart loop during recover()")
+		}
+		if err := running.Confirm("next"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+			t.Fatal("confirmed adoption marker remained on disk")
+		}
+	})
+
+	t.Run("rollback_records_external_version_after_sign_installed", func(t *testing.T) {
+		m, nextData, _ := signingManager(t, &fakeSigner{})
+		m.timeout = -time.Second // expired deadline triggers rollback on startup
+		interData := intermediateFixture(t)
+		// External deploy replaces m.exe with unsigned "intermediate" while the process still runs "old".
+		installExternally(t, m, interData)
+		if !m.SignInstalled(t.Context()) {
+			t.Fatal("SignInstalled did not sign externally deployed intermediate build")
+		}
+		signedInterHash := hash(t, m.exe)
+		id := receive(t, m, nextData, spec(nextData, "next"))
+		if _, err := m.Commit(t.Context(), id, nil); err != nil {
+			t.Fatalf("Commit(next) = %v", err)
+		}
+		p, err := loadPending(markerPath(m.exe))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.From != "intermediate" {
+			t.Fatalf("pending.From = %q, want %q (on-disk backup version)", p.From, "intermediate")
+		}
+		// Unconfirmed "next" rolls back to the signed "intermediate" backup.
+		runningNext := &Manager{exe: m.exe, version: "next", startWatch: m.startWatch}
+		if err := runningNext.recover(); err != nil {
+			t.Fatal(err)
+		}
+		if !runningNext.RestartRequired() || hash(t, m.exe) != signedInterHash {
+			t.Fatalf("next did not roll back to signed intermediate: restart=%v hash=%s want=%s", runningNext.RestartRequired(), hash(t, m.exe), signedInterHash)
+		}
+		// Restored "intermediate" starts and must clear the rollback barrier instead of self-exec looping.
+		runningInter := &Manager{exe: m.exe, version: "intermediate", startWatch: m.startWatch}
+		if err := runningInter.recover(); err != nil {
+			t.Fatal(err)
+		}
+		if runningInter.RestartRequired() {
+			t.Fatal("restored intermediate build stuck in self-exec loop (p.From did not match restored version)")
+		}
+		if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+			t.Fatal("rollback barrier marker remained after restored intermediate started")
+		}
+	})
+
+	t.Run("same_version_external_rebuild_preserves_drift", func(t *testing.T) {
+		m, _, _ := signingManager(t, &fakeSigner{})
+		oldPath, _ := fixtures(t)
+		oldData, err := os.ReadFile(oldPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		installExternally(t, m, oldData)
+		origID := m.identity
+		if !m.SignInstalled(t.Context()) {
+			t.Fatal("SignInstalled did not sign externally rebuilt same-version binary")
+		}
+		current, err := executableInfo(m.exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(m.identity, origID) || os.SameFile(m.identity, current) {
+			t.Fatal("SignInstalled overwrote m.identity after signing an externally replaced same-version file")
+		}
+	})
+}
+
+func TestSignInstalledIdentityRefreshProperty(t *testing.T) {
+	// Property test: the identity-refresh gate refreshes m.identity (to the pre-rename signed
+	// staging identity) if and only if runningID exists, beforeID is the exact same file as
+	// runningID, both stat lookups succeeded, and signedVersion is non-empty and matches
+	// runningVersion. A distinct post-rename external replacement never aliases signedID.
+	rapid.Check(t, func(rt *rapid.T) {
+		dir := t.TempDir()
+		fRunning := filepath.Join(dir, "running")
+		fExternal := filepath.Join(dir, "external")
+		fSigned := filepath.Join(dir, "signed")
+		fPostRename := filepath.Join(dir, "post-rename")
+		for _, p := range []string{fRunning, fExternal, fSigned, fPostRename} {
+			if err := os.WriteFile(p, []byte("bin"), 0o755); err != nil {
+				rt.Fatal(err)
+			}
+		}
+		idRunning, err := executableInfo(fRunning)
+		if err != nil {
+			rt.Fatal(err)
+		}
+		idExternal, err := executableInfo(fExternal)
+		if err != nil {
+			rt.Fatal(err)
+		}
+		idSigned, err := executableInfo(fSigned)
+		if err != nil {
+			rt.Fatal(err)
+		}
+		idPostRename, err := executableInfo(fPostRename)
+		if err != nil {
+			rt.Fatal(err)
+		}
+
+		hasRunningID := rapid.Bool().Draw(rt, "hasRunningID")
+		sameInode := rapid.Bool().Draw(rt, "sameInode")
+		beforeFail := rapid.Bool().Draw(rt, "beforeFail")
+		signedFail := rapid.Bool().Draw(rt, "signedFail")
+		runningVer := rapid.SampledFrom([]string{"", "old", "intermediate", "next"}).Draw(rt, "runningVer")
+		signedVer := rapid.SampledFrom([]string{"", "old", "intermediate", "next"}).Draw(rt, "signedVer")
+
+		var runningID os.FileInfo
+		if hasRunningID {
+			runningID = idRunning
+		}
+		beforeID := idExternal
+		if sameInode {
+			beforeID = idRunning
+		}
+		var beforeErr, signedErr error
+		if beforeFail {
+			beforeErr = errors.New("stat before failed")
+		}
+		if signedFail {
+			signedErr = errors.New("stat signed failed")
+		}
+
+		got := shouldRefreshSignedIdentity(runningID, beforeID, beforeErr, signedVer, runningVer, idSigned, signedErr)
+		want := hasRunningID && sameInode && !beforeFail && !signedFail && runningVer != "" && signedVer == runningVer
+		if got != want {
+			rt.Fatalf("shouldRefreshSignedIdentity = %v, want %v (hasRunningID=%v sameInode=%v beforeFail=%v signedFail=%v runningVer=%q signedVer=%q)",
+				got, want, hasRunningID, sameInode, beforeFail, signedFail, runningVer, signedVer)
+		}
+		// When refreshed to pre-rename idSigned, a subsequent external replacement at fPostRename
+		// must still be detected as drifted (!os.SameFile(idSigned, idPostRename)).
+		if got && os.SameFile(idSigned, idPostRename) {
+			rt.Fatal("pre-rename signed identity aliased a distinct post-rename external file")
+		}
+	})
+
+	// End-to-end matrix exercising real SignInstalled across key identity/drift/failure combinations.
+	oldPath, nextPath := fixtures(t)
+	oldData, err := os.ReadFile(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextData, err := os.ReadFile(nextPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interData := intermediateFixture(t)
+
+	for _, tc := range []struct {
+		name             string
+		hasIdentity      bool
+		externalPayload  []byte
+		signErr          error
+		concurrentDeploy []byte
+		wantOK           bool
+		wantRefresh      bool
+	}{
+		{name: "undrifted_running_build_refreshes", hasIdentity: true, wantOK: true, wantRefresh: true},
+		{name: "nil_identity_stays_nil", hasIdentity: false, wantOK: true, wantRefresh: false},
+		{name: "external_next_keeps_drift", hasIdentity: true, externalPayload: nextData, wantOK: true, wantRefresh: false},
+		{name: "external_intermediate_keeps_drift", hasIdentity: true, externalPayload: interData, wantOK: true, wantRefresh: false},
+		{name: "external_same_version_rebuild_keeps_drift", hasIdentity: true, externalPayload: oldData, wantOK: true, wantRefresh: false},
+		{name: "sign_error_keeps_identity", hasIdentity: true, signErr: errors.New("sign failed"), wantOK: false, wantRefresh: false},
+		{name: "concurrent_deploy_aborts_and_keeps_identity", hasIdentity: true, concurrentDeploy: nextData, wantOK: false, wantRefresh: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _ := signingManager(t, &fakeSigner{})
+			if tc.hasIdentity {
+				st, err := executableInfo(m.exe)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.identity = st
+			}
+			origID := m.identity
+			if tc.externalPayload != nil {
+				replaceExternally(t, m.exe, tc.externalPayload)
+			}
+			signer := &fakeSigner{certErr: tc.signErr}
+			if tc.concurrentDeploy != nil {
+				signer.during = func() { replaceExternally(t, m.exe, tc.concurrentDeploy) }
+			}
+			m.signer = signer
+
+			if ok := m.SignInstalled(t.Context()); ok != tc.wantOK {
+				t.Fatalf("SignInstalled() = %v, want %v", ok, tc.wantOK)
+			}
+			current, err := executableInfo(m.exe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantRefresh {
+				if m.identity == nil || !os.SameFile(m.identity, current) || os.SameFile(m.identity, origID) {
+					t.Fatal("undrifted running build did not refresh m.identity to signed inode")
+				}
+			} else if origID == nil {
+				if m.identity != nil {
+					t.Fatal("SignInstalled fabricated m.identity when originally nil")
+				}
+			} else if !os.SameFile(m.identity, origID) {
+				t.Fatal("SignInstalled unexpectedly mutated m.identity")
+			}
+		})
 	}
 }

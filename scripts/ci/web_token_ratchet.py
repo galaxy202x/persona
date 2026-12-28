@@ -222,6 +222,9 @@ TOKEN_FILES = frozenset({
     "web/src/ui/share-tokens.css",
     "web/src/ui/share-tokens.ts",
     "web/src/views/theme.ts",
+    # The lazy Mermaid frame needs concrete theme variables: its palette reads the host's CSS tokens at runtime and
+    # the categorical fills are diagram content, like scene colors (docs/design/DESIGN_SYSTEM.md 2.1).
+    "web/src/lib/mermaid-theme.ts",
 })
 BASELINE_REL = "scripts/ci/web_token_baseline.json"
 

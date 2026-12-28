@@ -27,6 +27,7 @@ import { refresh, reset } from "../lib/store";
 import { setToken } from "../lib/api";
 import { t } from "../i18n";
 import { setAgentReposLoaderForTest, Sidebar } from "./shell/navigation/Sidebar";
+import { setAgentReposLoaderForTest as setSharedAgentReposLoaderForTest } from "./agents/agent-chunk-loaders";
 
 let host: HTMLDivElement, root: Root;
 const flush = async () => {
@@ -59,6 +60,7 @@ afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
   setAgentReposLoaderForTest(null);
+  setSharedAgentReposLoaderForTest(null);
   reset();
   setToken("");
   vi.unstubAllGlobals();
@@ -66,7 +68,9 @@ afterEach(() => {
 
 describe("By repo lazy chunk stale-hash recovery", () => {
   it("reloads once on first stale chunk failure and offers a Reload button on repeat failure", async () => {
-    setAgentReposLoaderForTest(() => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/agent-repos-stale.js")));
+    const stale = () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/agent-repos-stale.js"));
+    setAgentReposLoaderForTest(stale);
+    setSharedAgentReposLoaderForTest(stale);
     await act(() => refresh());
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();

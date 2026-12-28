@@ -72,7 +72,13 @@ type ReadTools interface {
 type Action struct {
 	Name    string `json:"name,omitempty"`
 	Visible string `json:"visible,omitempty"`
+	// Format is how the approval card draws Describe's text; the comment/review
+	// bodies are Markdown and the hub renders them as such.
+	Format string `json:"format,omitempty"`
 }
+
+// FormatMarkdown is the card format the hub renders as Markdown.
+const FormatMarkdown = "markdown"
 
 // WriteResult is what a confirmed action answered. MessageRef is the written message's id on the other side, when
 // the service gave one and the message can be recalled; it is empty when there is none.

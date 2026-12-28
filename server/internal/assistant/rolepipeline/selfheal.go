@@ -60,6 +60,11 @@ func factsBlockAuto(f TaskFacts) bool {
 		f.Waiting || f.DecisionOpen || f.OwnerHeld
 }
 
+// factsBlockReminder reports whether task facts keep the manager from asking for a missing receipt or a result: also
+// while the owner checks work the supervisor accepted. That check is no reason to hold back a handoff (factsBlockAuto),
+// since the owner's own feedback goes out through one while the check is still open.
+func factsBlockReminder(f TaskFacts) bool { return factsBlockAuto(f) || f.UserCheck }
+
 // Reserve a stable key without spending the send budget. A restart can
 // resume a prepared reminder even if its first observation was deferred.
 func planReceiptNudge(p *assistantwire.RolePipeline, ss assistantwire.RolePipelineStageSession, now time.Time) (receiptNudgeAction, bool) {
@@ -228,7 +233,7 @@ func SelfHealReceiptMissing(ctx context.Context, h DeliveryHost, p *assistantwir
 	if !NeedsReceiptWatch(p) {
 		return nil
 	}
-	if facts := taskFactsOf(h, ctx); factsBlockAuto(facts) {
+	if factsBlockReminder(taskFactsOf(h, ctx)) {
 		return nil
 	}
 	source, ok := h.(SessionSource)
@@ -256,7 +261,7 @@ func SelfHealReceiptMissing(ctx context.Context, h DeliveryHost, p *assistantwir
 			// Reset every attempt's plan: a CAS loser whose retry finds nothing left to do must never reuse an
 			// earlier attempt's action.
 			action, planned = receiptNudgeNone, nil
-			if !sameHealTarget(cur, p, ss) || factsBlockAuto(taskFactsOf(h, ctx)) {
+			if !sameHealTarget(cur, p, ss) || factsBlockReminder(taskFactsOf(h, ctx)) {
 				return assistantwire.RolePipelineDecision{}, false, nil
 			}
 			a, changed := planReceiptNudge(cur, ss, now)

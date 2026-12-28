@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/writerlease"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -204,9 +203,6 @@ func ConfirmHandoverSnapshot(ctx context.Context, s *Service, gen int64) error {
 	return HandoverRegistry(s).ConfirmGeneration(ctx, st, gen)
 }
 
-type handoverAgentTarget = agentwait.ReplyWakeHandoverTarget
-type handoverAgentBatch = agentwait.ReplyWakeHandoverBatch
-type handoverAgentWaits = agentwait.ReplyWakeHandover
 type handoverCardReminder struct {
 	Reminded bool
 	RemindAt time.Time
@@ -268,75 +264,9 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 	reg.Register(writerlease.NewParticipant("inbox_task_events", inboxSnap, inboxRestore))
 	reg.Register(writerlease.NewParticipant("notif_followups", s.notifs.followups.HandoverSnapshot, s.notifs.followups.HandoverRestore))
 	reg.Register(writerlease.NewParticipant("agent_send_waits", func(context.Context) (int, []byte, error) {
-		now, w := time.Now(), &s.tasks.agentSendWaits
-		w.mu.Lock()
-		w.prune(now)
-		handledRaw, herr := w.handled.HandoverSnapshot(now, agentSendWaitTTL, lim)
-		batches := make(map[string]handoverAgentBatch, len(w.batches))
-		for k, b := range w.batches {
-			ts := make(map[string]handoverAgentTarget, len(b.targets))
-			for r, t := range b.targets {
-				ts[writerlease.PackTuple(r.MachineID, r.SessionID)] = agentwait.NewReplyWakeHandoverTarget(t.sentAt.UTC(), t.baselineUpdatedAt.UTC(), t.settledAt.UTC(), t.inputID, t.label, t.outcome, t.baselineRev, t.sawWorking, t.settled, t.wakeKey)
-			}
-			policy, bk := b.replyWake.Policy(), writerlease.PackTuple(k.Supervisor, k.TodoID)
-			next := agentwait.NewReplyWakeHandoverBatch(ts, b.lastSentAt.UTC(), b.epoch, b.wakeKey, k.ReplyWake, policy.Interval(), b.replyWake.Deadline().UTC())
-			if k.ReplyWake == agentwait.ReplyWakeImmediate {
-				batches[bk] = next.WithPolicyBatches(batches[bk].PolicyBatches())
-			} else {
-				batches[bk] = batches[bk].WithPolicyBatch(next)
-			}
-		}
-		w.mu.Unlock()
-		if herr != nil {
-			return 1, nil, herr
-		}
-		raw, err := writerlease.MarshalHandoverJSON(agentwait.NewReplyWakeHandover(writerlease.CapMap(batches, lim), handledRaw))
-		return 1, raw, err
+		return s.tasks.replyWaits.Snapshot(time.Now(), lim)
 	}, func(_ context.Context, ver int, raw []byte) error {
-		var d handoverAgentWaits
-		if err := writerlease.UnmarshalHandoverJSON(ver, 1, raw, &d); err != nil {
-			return err
-		}
-		now, w := time.Now(), &s.tasks.agentSendWaits
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if err := w.handled.HandoverRestore(d.Handled(), now, agentSendWaitTTL); err != nil {
-			return err
-		}
-		for bk, b := range d.Batches() {
-			p, ok := writerlease.UnpackTuple(bk, 2)
-			if !ok {
-				p, ok = writerlease.UnpackTuple(bk, 3)
-			}
-			if !ok {
-				continue
-			}
-			legacyMode, legacyKnown := agentwait.ReplyWakeImmediate, true
-			if len(p) == 3 {
-				legacyMode, legacyKnown = agentwait.ParseReplyWakeMode(p[2])
-				if !legacyKnown {
-					continue
-				}
-			}
-			for _, current := range b.AllBatches() {
-				key := agentSendWaitKey{Supervisor: p[0], TodoID: p[1], ReplyWake: current.ReplyWake()}
-				if len(p) == 3 {
-					key.ReplyWake = legacyMode
-				}
-				policy := agentwait.NewReplyWakePolicy(key.ReplyWake, current.ReplyWakeInterval())
-				nb := &agentSendWaitBatch{targets: map[SessionRef]*agentSendWaitTarget{}, lastSentAt: current.LastAt(), epoch: current.Epoch(), wakeKey: current.WakeKey(),
-					replyWake: agentwait.RestoreReplyWakeWindow(policy, current.ReplyWakeDue())}
-				for tk, t := range current.Targets() {
-					if tp, ok := writerlease.UnpackTuple(tk, 2); ok {
-						nb.targets[SessionRef{MachineID: tp[0], SessionID: tp[1]}] = &agentSendWaitTarget{t.SentAt(), t.Input(), t.BaseRev(), t.BaseUpd(), t.Label(), t.Saw(), t.Set(), t.SetAt(), t.Outcome(), t.WakeKey()}
-					}
-				}
-				w.handled.ObserveWakeKey(current.WakeKey())
-				writerlease.SetMapEntry(&w.batches, key, nb)
-			}
-		}
-		w.prune(now)
-		return nil
+		return s.tasks.replyWaits.Restore(ver, raw, time.Now())
 	}))
 	reg.Register(writerlease.NewParticipant("card_reminders", func(context.Context) (int, []byte, error) {
 		now, out := time.Now(), map[string]handoverCardReminder{}
@@ -434,10 +364,7 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 		writerlease.CopyMapInto(&b.told, writerlease.PruneTimeMap(d.Told, cut, lim))
 		writerlease.CopyMapInto(&b.todoTold, writerlease.PruneTimeMap(d.TodoTold, cut, lim))
 		writerlease.CopyMapInto(&b.sent, d.Sent)
-		w := &s.tasks.agentSendWaits
-		w.mu.Lock()
-		w.handled.ObserveWakeKeys(d.Sent)
-		w.mu.Unlock()
+		s.tasks.replyWaits.ObserveRestored(nil, d.Sent)
 		writerlease.CopyMapInto(&b.asks, d.Asks)
 		for k, hh := range d.EndedHolds {
 			h := supervisionHold{At: hh.At, Machine: hh.Machine, RelayID: hh.Relay, PushReleased: hh.Released, Visible: hh.Visible}

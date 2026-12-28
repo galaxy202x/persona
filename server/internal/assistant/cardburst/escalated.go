@@ -79,6 +79,14 @@ func RestoreEscalated(stored EscalatedSnapshot, now time.Time, keep, fpKeep time
 	}
 }
 
+// MarkFingerprint notes fp at at in *fps, making the map when an escalation recorded in the app only made none yet.
+func MarkFingerprint(fps *map[string]time.Time, fp string, at time.Time) {
+	if *fps == nil {
+		*fps = map[string]time.Time{}
+	}
+	(*fps)[fp] = at
+}
+
 // PruneAndSnapshotEscalated prunes expired IDs/fingerprints and builds a persistence snapshot.
 func PruneAndSnapshotEscalated(now time.Time, keep, fpKeep time.Duration, idCount, fpCount int, walkIDs func(func(id, todo string, at time.Time, explicit bool, level, key, whyOwner string, inApp bool) bool), walkFPs func(func(string, time.Time) bool)) EscalatedSnapshot {
 	snap := persistedEscalatedState{}

@@ -12,8 +12,8 @@ import (
 // while Orca's terminal.agentStatus says isRunningAgent false. Our scan sees the claude in front of the pane's own
 // pty: the message goes in (#5463: refused as not_delivered, with nothing logged).
 func TestOrcaSendsWhileClaudeHasBackgroundTasks(t *testing.T) {
-	withSubmitGrace(t, 50*time.Millisecond)
 	n, o, _ := orcaSession(t)
+	n.claudeTiming.Grace = 50 * time.Millisecond
 	o.SetScreen("term_1", "❯ \n")
 	o.SetAgentStatus("term_1", false, "") // Orca's answer while Claude has background tasks
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "hello"}); err != nil {

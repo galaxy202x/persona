@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, utimesSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, symlinkSync, utimesSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { acpArgs } from '../lib/acp.js'
 import {
-  POLICY_HEADING, policyAgentName, readDefaultAgent, removePolicyAgent, sweepPolicyAgents, writePolicyAgent,
+  POLICY_HEADING, policyAgentCurrent, policyAgentName, readDefaultAgent, removePolicyAgent, sweepPolicyAgents,
+  touchPolicyAgent, writePolicyAgent,
 } from '../lib/policy.js'
 import { createKiroRuntime } from '../lib/runtime.js'
 
@@ -225,6 +226,39 @@ test('a start whose policy agent Kiro does not load is refused before any prompt
   assert.deepEqual(readdirSync(f.agentsDir).filter((n) => n.startsWith('persona-sup-')), [], 'no policy agent left behind')
   const { rows } = await f.call('sessions.history', { since: new Date(0).toISOString() })
   assert.equal(rows.length, 0)
+})
+
+test('a supervised start that fails closed rolls back its persisted identity so retry applies policy and delivers the prompt', async (t) => {
+  const f = await setup(t, { env: { KIRO_TEST_IGNORE_AGENT: 'persona-sup-' } })
+  const requestedId = 'asst-supervised-retry'
+  await assert.rejects(
+    f.call('session.start', {
+      cwd: f.assistantCwd,
+      session_id: requestedId,
+      assistant: true,
+      supervision_instructions: 'RULE-ALPHA',
+      prompt: 'which policy',
+    }),
+    { code: 'assistant_supervision_runtime' },
+  )
+
+  const identityFiles = await readdir(join(f.storage, 'identities')).catch(() => [])
+  assert.deepEqual(identityFiles, [], 'rolled-back supervised start must remove its persisted identity record')
+
+  // Even after a restart + scan, retrying session.start with the same session_id must start fresh on RULE-ALPHA
+  // and deliver the initial prompt instead of returning a resurrected unprompted session.
+  delete f.env.KIRO_TEST_IGNORE_AGENT
+  await f.restart()
+  const { session } = await f.call('session.start', {
+    cwd: f.assistantCwd,
+    session_id: requestedId,
+    assistant: true,
+    supervision_instructions: 'RULE-ALPHA',
+    prompt: 'which policy',
+  })
+  assert.equal(session.session_id, requestedId)
+  await until('retried supervised prompt replied with policy', async () => (await lastReply(f, requestedId)) === 'policy: RULE-ALPHA')
+  await settled(f, requestedId)
 })
 
 test('a policy that cannot be written fails closed without sending the message', async (t) => {
@@ -476,4 +510,58 @@ test('expired policy agents nobody uses are swept; live and fresh ones and other
   assert.deepEqual(removed.sort(), ['nometa', 'old'])
   const left = readdirSync(dir).sort()
   assert.deepEqual(left, ['guarded.json', 'persona-sup-fresh.json', 'persona-sup-fresh.meta', 'persona-sup-live.json', 'persona-sup-live.meta'])
+})
+
+test('policyAgentCurrent and touchPolicyAgent refuse symlinks at the .meta path', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-policy-symlink-'))
+  t.after(() => removeRoot(root))
+  const env = { HOME: root, USERPROFILE: root }
+  await kiroHome(root)
+  const { name, hash } = writePolicyAgent({ env, rawId: 'sym-1', policy: 'RULE-SYM', now: 1_000 })
+  const dir = join(root, '.kiro', 'agents')
+  const metaPath = join(dir, name + '.meta')
+  const externalMeta = join(root, 'external.meta')
+  await writeFile(externalMeta, readFileSync(metaPath, 'utf8'))
+  await rm(metaPath)
+  symlinkSync(externalMeta, metaPath)
+
+  assert.equal(policyAgentCurrent({ env, rawId: 'sym-1', hash }), false, 'symlinked .meta must be refused by policyAgentCurrent')
+  touchPolicyAgent({ env, rawId: 'sym-1', now: 10_000_000, minAgeMs: 1_000 })
+  assert.equal(lstatSync(metaPath).isSymbolicLink(), true, 'touchPolicyAgent must not replace a symlinked .meta')
+  assert.equal(JSON.parse(readFileSync(externalMeta, 'utf8')).updated_at, 1_000, 'touchPolicyAgent must not overwrite symlink target')
+})
+
+test('basePrompt decodes percent-encoded absolute POSIX file:/// URIs', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-policy-uri-'))
+  t.after(() => removeRoot(root))
+  const env = { HOME: root, USERPROFILE: root }
+  const promptDir = join(root, 'my prompts')
+  await mkdir(promptDir, { recursive: true })
+  const promptFile = join(promptDir, 'agent rules.md')
+  await writeFile(promptFile, 'Encoded URI prompt.\n')
+  const fileUri = pathToFileURL(promptFile).href
+  assert.ok(fileUri.includes('%20'), 'expected percent-encoded space in file URI')
+  await kiroHome(root, { defaultAgent: 'uriagent', agents: { uriagent: { name: 'uriagent', prompt: fileUri, tools: ['read'] } } })
+
+  const { name } = writePolicyAgent({ env, rawId: 'uri-1', policy: 'RULE-URI' })
+  const config = JSON.parse(readFileSync(join(root, '.kiro', 'agents', name + '.json'), 'utf8'))
+  assert.equal(config.prompt, `Encoded URI prompt.\n\n${POLICY_HEADING}\n\nRULE-URI`)
+})
+
+test('sweepPolicyAgents sweeps expired assistant temp files and keeps sweeping when a temp removal fails', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-policy-sweep-'))
+  t.after(() => removeRoot(root))
+  const env = { HOME: root, USERPROFILE: root }
+  await kiroHome(root)
+  const day = 24 * 60 * 60_000
+  const now = Date.now()
+  writePolicyAgent({ env, rawId: 'expired-1', policy: 'R', now: now - 8 * day })
+  const dir = join(root, '.kiro', 'agents')
+  const assistantTmp = join(dir, '.persona-assistant.json.999.deadbeef.tmp')
+  await writeFile(assistantTmp, 'stale')
+  utimesSync(assistantTmp, (now - 2 * day) / 1000, (now - 2 * day) / 1000)
+
+  const removed = sweepPolicyAgents({ env, activeIds: new Set(), now })
+  assert.deepEqual(removed, ['expired-1'])
+  assert.equal(existsSync(assistantTmp), false, 'stale .persona-assistant.json.*.tmp must be swept')
 })

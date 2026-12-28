@@ -271,7 +271,7 @@ func TestSessionListInMixedSessionsConstantTraexLookups(t *testing.T) {
 			n.mu.Unlock()
 			t.Fatal(err)
 		}
-		n.agents[id] = host.Agent{Agent: agent, AgentStatus: proto.StatusIdle, Cwd: home}
+		seedLiveAgentLocked(n, id, host.Agent{Agent: agent, AgentStatus: proto.StatusIdle, Cwd: home})
 		n.paths[id] = transcript
 		if n.pathsAt == nil {
 			n.pathsAt = map[string]time.Time{}
@@ -372,7 +372,7 @@ func BenchmarkFindOwnTranscriptPathMixed500(b *testing.B) {
 		if err := os.WriteFile(transcript, nil, 0o600); err != nil {
 			b.Fatal(err)
 		}
-		n.agents[id] = host.Agent{Agent: kind}
+		seedLiveAgentLocked(n, id, host.Agent{Agent: kind})
 		n.setPath(id, transcript)
 		pass.agentKinds[id] = kind
 	}

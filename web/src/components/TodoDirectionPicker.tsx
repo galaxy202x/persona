@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import {
   buildReorganizeRequest,
@@ -47,11 +47,50 @@ export function TodoDirectionPicker({
 }) {
   const normalizedCurrent = currentDirectionId?.trim() ?? "";
   const inherited = Boolean(currentDirectionInherited && normalizedCurrent);
-  const [selectedValue, setSelectedValue] = useState(normalizedCurrent);
-  const [includeChildren, setIncludeChildren] = useState(true);
-  const [transferSupervision, setTransferSupervision] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState(() => ({
+    todoId,
+    selectedValue: normalizedCurrent,
+    includeChildren: true,
+    transferSupervision: false,
+  }));
+  const [submitState, setSubmitState] = useState<{ todoId: string; submitting: boolean; error: string | null }>({
+    todoId,
+    submitting: false,
+    error: null,
+  });
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      submittingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current += 1;
+    submittingRef.current = false;
+    setDraft({
+      todoId,
+      selectedValue: normalizedCurrent,
+      includeChildren: true,
+      transferSupervision: false,
+    });
+    setSubmitState({ todoId, submitting: false, error: null });
+    // Reset only when switching to a different to-do; prop refreshes on the same to-do preserve the user's draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [todoId]);
+
+  const currentDraft =
+    draft.todoId === todoId
+      ? draft
+      : { todoId, selectedValue: normalizedCurrent, includeChildren: true, transferSupervision: false };
+  const submitting = submitState.todoId === todoId ? submitState.submitting : false;
+  const error = submitState.todoId === todoId ? submitState.error : null;
 
   const options = useMemo(() => {
     if (!normalizedCurrent || directions.some((d) => d.id === normalizedCurrent)) {
@@ -67,6 +106,18 @@ export function TodoDirectionPicker({
     ];
   }, [directions, normalizedCurrent, currentDirectionLabel]);
 
+  const optionIds = useMemo(() => new Set(options.map((d) => d.id)), [options]);
+  const selectedMissing = Boolean(currentDraft.selectedValue && !optionIds.has(currentDraft.selectedValue));
+  const selectedValue = selectedMissing ? normalizedCurrent : currentDraft.selectedValue;
+  const includeChildren = currentDraft.includeChildren;
+  const transferSupervision = currentDraft.transferSupervision;
+
+  useEffect(() => {
+    if (selectedMissing) {
+      setDraft((prev) => (prev.todoId === todoId ? { ...prev, selectedValue: normalizedCurrent } : prev));
+    }
+  }, [selectedMissing, todoId, normalizedCurrent]);
+
   const activeDirectionIds = useMemo(
     () => new Set(directions.filter((d) => d.active).map((d) => d.id)),
     [directions],
@@ -77,9 +128,9 @@ export function TodoDirectionPicker({
 
   useEffect(() => {
     if (!transferAllowed && transferSupervision) {
-      setTransferSupervision(false);
+      setDraft((prev) => (prev.todoId === todoId ? { ...prev, transferSupervision: false } : prev));
     }
-  }, [transferAllowed, transferSupervision]);
+  }, [transferAllowed, transferSupervision, todoId]);
 
   const changed =
     selectedValue.trim() !== normalizedCurrent ||
@@ -97,16 +148,24 @@ export function TodoDirectionPicker({
   }, [changed, todoId, directionTarget, childCount, includeChildren, transferSupervision, activeDirectionIds]);
 
   const handleSubmit = async () => {
-    if (!request || submitting) return;
-    setSubmitting(true);
-    setError(null);
+    if (!request || submittingRef.current) return;
+    const epoch = epochRef.current;
+    submittingRef.current = true;
+    setSubmitState({ todoId, submitting: true, error: null });
     try {
       await onApply(request);
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!mountedRef.current || epochRef.current !== epoch) return;
+      setSubmitState({ todoId, submitting: false, error: e instanceof Error ? e.message : String(e) });
     } finally {
-      setSubmitting(false);
+      if (epochRef.current === epoch) {
+        submittingRef.current = false;
+        if (mountedRef.current) {
+          setSubmitState((prev) => (prev.todoId === todoId ? { ...prev, submitting: false } : prev));
+        }
+      }
     }
   };
 
@@ -132,8 +191,9 @@ export function TodoDirectionPicker({
             value={selectedValue}
             disabled={submitting}
             onChange={(e) => {
-              setSelectedValue(e.target.value);
-              setError(null);
+              const val = e.target.value;
+              setDraft({ ...currentDraft, selectedValue: val });
+              setSubmitState((prev) => (prev.todoId === todoId ? { ...prev, error: null } : prev));
             }}
             className="h-8 w-full min-w-0 rounded-control border border-line bg-inset px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           >
@@ -155,7 +215,7 @@ export function TodoDirectionPicker({
                   data-testid="todo-direction-include-children"
                   checked={includeChildren}
                   disabled={submitting}
-                  onChange={(e) => setIncludeChildren(e.target.checked)}
+                  onChange={(e) => setDraft({ ...currentDraft, includeChildren: e.target.checked })}
                   className="size-3.5 accent-accent"
                 />
                 <span>{t("todos.direction_include_children", { count: childCount })}</span>
@@ -172,7 +232,7 @@ export function TodoDirectionPicker({
                   data-testid="todo-detail-direction-transfer-supervision"
                   checked={transferSupervision}
                   disabled={submitting}
-                  onChange={(e) => setTransferSupervision(e.target.checked)}
+                  onChange={(e) => setDraft({ ...currentDraft, transferSupervision: e.target.checked })}
                   className="size-3.5 accent-accent"
                 />
                 <span>{t("todos.reorganize_transfer_supervision")}</span>

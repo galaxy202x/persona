@@ -213,10 +213,14 @@ func (n *Node) bindPaneSeen(pane, id string, seen func() time.Time) {
 	}
 }
 
-// savePaneMove writes what a scan found, once it has let go of n.mu: pane is id's and not left's any more. id takes over
-// the record st, or, with none, keeps its own. A session bound to the pane since then has written its own.
-func (n *Node) savePaneMove(pane, id string, st *sessionState, left ...string) {
-	n.state.movePane(id, pane, st, left, &n.mu, func() bool { return n.panes.Session(pane) == id })
+// savePaneMove writes what a scan found once it has let go of n.mu (stateFile.movePane). seen is as bindPaneSeen has it.
+func (n *Node) savePaneMove(pane, id string, seen func() time.Time, st *sessionState, left ...string) {
+	n.state.movePane(id, pane, st, left, &n.mu, func() (holder, at string, ran time.Time) {
+		if at = n.panes.PaneOf(id, pane); at != "" && !n.processes.Has(id) {
+			ran = seen()
+		}
+		return n.panes.Session(pane), at, ran
+	})
 }
 
 // forgetPane drops every binding of pane, a tab the engine just made: the node's, with a row that waited there, and the

@@ -7,44 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 )
-
-// queuedModel belongs to the process that was running when the model was picked.
-// Only the embedded value leaves the node as part of a session row.
-type queuedModel struct {
-	proto.QueuedModel
-	Pane         string `json:"pane"`
-	PID          int    `json:"pid,omitempty"`
-	ProcessStart string `json:"process_start,omitempty"`
-	ModelApplied bool   `json:"model_applied,omitempty"`
-	// Non-nil after /model opened its own confirmation. Never type it twice
-	// or answer the question. A negative offset means there was no transcript.
-	ConfirmationOffset *int64 `json:"confirmation_offset,omitempty"`
-}
-
-// QueuedModel is the persisted pick for one process, not a new session default.
-type QueuedModel = queuedModel
-
-func (q *queuedModel) Failed(reason string) *queuedModel {
-	if q == nil {
-		return nil
-	}
-	if q.Error != "" {
-		return q
-	}
-	failed := *q
-	if q.ConfirmationOffset != nil {
-		off := *q.ConfirmationOffset
-		failed.ConfirmationOffset = &off
-	}
-	failed.Error = reason
-	return &failed
-}
 
 // ModelCommandPort binds the command to the pane chosen under the input lock.
 type ModelCommandPort interface {
-	InputReady(context.Context, string, string, *QueuedModel) (string, error)
+	InputReady(context.Context, string, string, *recordwire.QueuedModel) (string, error)
 	NoteModel(id, model, from string)
 	AwaitModel(string, AwaitedModel)
 	Prompt(context.Context, string, string) error
@@ -61,7 +29,7 @@ type ModelCommandPort interface {
 
 // RunModelCommand never replays an already typed command while its own
 // confirmation is outstanding. Only this command's fresh evidence counts.
-func RunModelCommand(ctx context.Context, p ModelCommandPort, id, pane, model, cmd, record, from string, recordFrom int64, queued *QueuedModel) error {
+func RunModelCommand(ctx context.Context, p ModelCommandPort, id, pane, model, cmd, record, from string, recordFrom int64, queued *recordwire.QueuedModel) error {
 	var err error
 	var before string
 	if queued != nil {

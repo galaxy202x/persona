@@ -3,9 +3,9 @@
 // the individual checks behind "Show all checks". It checks when the page opens and on "Check again"; "Fix" (after one confirmation)
 // has the node write its own generated files again and re-check. A node too old for the self-check says so, with the
 // same update action the deployment strip has. Reading and fixing are for a full device (the hub refuses the rest).
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { api, ApiError, enc, errorText, isAbort, pastHub } from "../../lib/api";
+import { api, ApiError, credentialOwner, enc, errorText, isAbort, pastHub, subscribeCredentialOwner } from "../../lib/api";
 import {
   CHECK_STATUS_LABEL,
   deriveFeatures,
@@ -40,61 +40,123 @@ type Load = { kind: "loading" } | { kind: "report"; report: DoctorReport } | { k
 export function NodeHealth({ machine, heading }: { machine: Machine; heading: React.ReactNode }) {
   const mid = machine.id;
   const online = machine.online;
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([mid, online, owner]);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [busy, setBusy] = useState(false); // a re-check or a fix is running over the report that is shown
   const [fixing, setFixing] = useState(false);
   const [confirmFix, setConfirmFix] = useState(false);
   const [all, setAll] = useState(false);
-  const seq = useRef(0);
 
-  const check = useCallback(
-    async (signal?: AbortSignal) => {
-      const mine = ++seq.current;
-      setBusy(true);
-      try {
-        // the hub waits 45 s for the node's self-check (hub/node_doctor.go)
-        const report = await api<DoctorReport>(`/machines/${enc(mid)}/doctor`, { signal, timeout: pastHub(45_000) });
-        if (mine === seq.current) setLoad({ kind: "report", report: { ...report, checks: report.checks ?? [] } });
-      } catch (e) {
-        if (isAbort(e) || mine !== seq.current) return;
-        const why = doctorUnavailable(e instanceof ApiError ? { status: e.status, message: e.message, isJson: e.isJson } : { message: errorText(e) });
-        setLoad(why ? { kind: "unavailable", why } : { kind: "error", text: errorText(e) });
-      } finally {
-        if (mine === seq.current) setBusy(false);
-      }
-    },
-    [mid],
-  );
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scopeKey);
+  const seqRef = useRef(0);
+  const checkCtrlRef = useRef<AbortController | null>(null);
+  const fixingRef = useRef(false);
 
-  // Once when the page opens (or the computer changes, or comes online); an offline computer has nothing to ask.
-  useEffect(() => {
-    setAll(false);
-    if (!online) {
-      seq.current++;
-      setLoad({ kind: "loading" });
-      setBusy(false);
-      return;
-    }
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
     setLoad({ kind: "loading" });
+    setBusy(false);
+    setFixing(false);
+    setConfirmFix(false);
+    setAll(false);
+  }
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      seqRef.current += 1;
+      fixingRef.current = false;
+      checkCtrlRef.current?.abort();
+      checkCtrlRef.current = null;
+    }
+  }, [scopeKey]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      seqRef.current += 1;
+      fixingRef.current = false;
+      checkCtrlRef.current?.abort();
+      checkCtrlRef.current = null;
+    };
+  }, []);
+
+  const check = useCallback(async () => {
+    if (!mountedRef.current || !online || fixingRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    const mine = ++seqRef.current;
+    checkCtrlRef.current?.abort();
     const ctrl = new AbortController();
-    void check(ctrl.signal);
-    return () => ctrl.abort();
-  }, [mid, online, check]);
+    checkCtrlRef.current = ctrl;
+    setBusy(true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ctrl.signal.aborted &&
+      scopeEpochRef.current === epoch &&
+      seqRef.current === mine &&
+      credentialOwner() === targetOwner;
+    try {
+      // the hub waits 45 s for the node's self-check (hub/node_doctor.go)
+      const report = await api<DoctorReport>(`/machines/${enc(mid)}/doctor`, { signal: ctrl.signal, timeout: pastHub(45_000) });
+      if (isCurrent()) setLoad({ kind: "report", report: { ...report, checks: report.checks ?? [] } });
+    } catch (e) {
+      if (isAbort(e) || !isCurrent()) return;
+      const why = doctorUnavailable(e instanceof ApiError ? { status: e.status, message: e.message, isJson: e.isJson } : { message: errorText(e) });
+      setLoad(why ? { kind: "unavailable", why } : { kind: "error", text: errorText(e) });
+    } finally {
+      if (checkCtrlRef.current === ctrl) checkCtrlRef.current = null;
+      if (mountedRef.current && scopeEpochRef.current === epoch && seqRef.current === mine) setBusy(false);
+    }
+  }, [mid, online, owner]);
+
+  // Once when the page opens (or the computer / owner changes, or comes online); an offline computer has nothing to ask.
+  useEffect(() => {
+    if (!online) return;
+    void check();
+    return () => {
+      seqRef.current += 1;
+      checkCtrlRef.current?.abort();
+      checkCtrlRef.current = null;
+    };
+  }, [mid, online, owner, check]);
 
   const fix = async () => {
+    if (!mountedRef.current || !online || fixingRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    fixingRef.current = true;
+    seqRef.current += 1; // a check still on its way would show the older report
+    checkCtrlRef.current?.abort();
+    checkCtrlRef.current = null;
     setConfirmFix(false);
     setFixing(true);
-    seq.current++; // a check still on its way would show the older report
+    setBusy(true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     try {
       const report = await api<DoctorReport>(`/machines/${enc(mid)}/doctor/fix`, { method: "POST" });
+      if (!isCurrent()) return;
       setLoad({ kind: "report", report: { ...report, checks: report.checks ?? [] } });
       const r = fixResult(report);
       toast(r.text, r.tone);
     } catch (e) {
-      toast(t("node-health.fix_failed", { error: errorText(e) }), "error");
+      if (isCurrent()) toast(t("node-health.fix_failed", { error: errorText(e) }), "error");
     } finally {
-      setFixing(false);
-      setBusy(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        fixingRef.current = false;
+        setFixing(false);
+        setBusy(false);
+      }
     }
   };
 
@@ -193,14 +255,14 @@ export function NodeHealth({ machine, heading }: { machine: Machine; heading: Re
       </div>
       <Dialog
         open={confirmFix}
-        onClose={() => setConfirmFix(false)}
+        onClose={() => { if (!fixingRef.current) setConfirmFix(false); }}
         title={t("node-health.fix_dialog_title")}
         footer={
           <>
-            <Button tone="quiet" onClick={() => setConfirmFix(false)}>
+            <Button tone="quiet" disabled={fixing} onClick={() => setConfirmFix(false)}>
               {t("common.cancel")}
             </Button>
-            <Button tone="primary" onClick={() => void fix()}>
+            <Button tone="primary" busy={fixing} disabled={fixing} onClick={() => void fix()}>
               {t("node-health.fix")}
             </Button>
           </>

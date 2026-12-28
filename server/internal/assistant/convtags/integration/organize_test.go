@@ -32,7 +32,8 @@ func TestOrganizeReadsCurrentGroupMembership(t *testing.T) {
 				devs = n.Fleet()
 			}
 			s := manager(st, n, devs)
-			new(g.Trace).Edit(t, s, http.MethodPut, g.Root+"/conversations/"+ids[0]+"/tags", `{"tags":["trip"]}`, 200, true)
+			// Adding a sidebar group tag via PUT /tags promotes ids[0] into resident leaders too.
+			new(g.Trace).Do(t, s, http.MethodPut, g.Root+"/conversations/"+ids[0]+"/tags", `{"tags":["trip"]}`, 200)
 			if tags := view(t, s, "").row(t, ids[0]).Tags; tags == nil || !slices.Equal(*tags, []string{"trip"}) {
 				t.Fatalf("the view does not show %s in trip: %v", ids[0], tags)
 			}

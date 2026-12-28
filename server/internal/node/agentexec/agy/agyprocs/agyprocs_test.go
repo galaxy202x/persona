@@ -33,7 +33,13 @@ func TestLookOf(t *testing.T) {
 		"nothing runs": {nil, look{Commands: map[string][]int64{}}},
 		"the longest running agy counts, by its own name or by that of the program it is started with": {
 			[]process{agy(1, 50, "bash"), agy(2, 30, "/opt/bin/agy.real"), agy(3, 20, "node", "/opt/bin/start-it"), agy(4, 40, "AGY.exe")},
-			look{OldestAgy: &started{PID: 3, At: 20}, Commands: map[string][]int64{}}},
+			look{OldestAgy: &started{PID: 3, At: 20}, OldestUnplaced: &started{PID: 3, At: 20}, Commands: map[string][]int64{}}},
+		"an agy that says which conversation it has does not count among those that do not": {
+			[]process{{pid: 1, at: 10, names: []string{"agy"}, placed: true}, agy(2, 30, "agy"), agy(3, 20, "agy")},
+			look{OldestAgy: &started{PID: 1, At: 10}, OldestUnplaced: &started{PID: 3, At: 20}, Commands: map[string][]int64{}}},
+		"all that run say which conversation they have": {
+			[]process{{pid: 1, at: 10, names: []string{"agy"}, placed: true}},
+			look{OldestAgy: &started{PID: 1, At: 10}, Commands: map[string][]int64{}}},
 		"a command is listed once, whatever it starts itself, each conversation by itself": {
 			[]process{command(10, 1, 100, one), command(11, 10, 101, one), command(12, 11, 102, one), command(13, 10, 103, two), command(14, 1, 104, one)},
 			look{Commands: map[string][]int64{one: {100, 104}, two: {103}}}},
@@ -41,7 +47,7 @@ func TestLookOf(t *testing.T) {
 			[]process{command(1, 0, 5, ""), command(20, 1, 200, "")}, look{Commands: map[string][]int64{"": {5, 200}}}},
 		"a script by the name of agy is a command too": {
 			[]process{{pid: 30, parent: 1, at: 300, names: []string{"node", "agy_check.js"}, conversation: one, known: true}},
-			look{OldestAgy: &started{PID: 30, At: 300}, Commands: map[string][]int64{one: {300}}}},
+			look{OldestAgy: &started{PID: 30, At: 300}, OldestUnplaced: &started{PID: 30, At: 300}, Commands: map[string][]int64{one: {300}}}},
 	} {
 		if got := lookOf(tc.all, true, "/usr/local/bin/start-it"); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %+v", name, got)

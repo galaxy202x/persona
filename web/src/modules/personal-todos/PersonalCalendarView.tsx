@@ -4,8 +4,8 @@
 // #24944. Writes are the page's, through the module: a move sets the due date, a tick done, a slot opens the quick add.
 // A schedule-only entry (a task with a personal schedule) moves here and opens rather than ticks: its completion is the
 // task's. The mode and the day are in the address (/personal-todos/calendar?mode=…&date=…).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { errorText } from "../../lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { useShownManager } from "../../lib/manager-choice";
 import { calendarRange, dayKey, type CalendarMode, type DuePatch, weekStartDay } from "../../lib/todo-calendar";
 import type { SessionLookup, Todo } from "../../lib/todos";
@@ -16,6 +16,7 @@ import { fetchPersonalCalendar, type PersonalCalendarEntry } from "./api";
 
 /** No Agents on a personal to-do: the calendar's state lookup finds none. */
 const noSessions: SessionLookup = () => undefined;
+const EMPTY_ENTRIES: PersonalCalendarEntry[] = [];
 
 /** An entry as the calendar's to-do: due on its day (all day) or at its moment, done or not, its reminder marked. */
 export function entryTodo(entry: PersonalCalendarEntry, manager?: string): Todo {
@@ -70,38 +71,89 @@ export function PersonalCalendarView({
 }) {
   const shown = useShownManager();
   const activeManager = manager ?? shown;
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = `${owner}\0${activeManager}`;
   const first = useMemo(() => weekStartDay(), []);
   const [showDone, setShowDone] = useState(false);
-  const [entries, setEntries] = useState<PersonalCalendarEntry[]>([]);
-  const [error, setError] = useState("");
+  const [entriesState, setEntriesState] = useState<{ scope: string; items: PersonalCalendarEntry[] }>({
+    scope: scopeKey,
+    items: EMPTY_ENTRIES,
+  });
+  const [errorState, setErrorState] = useState<{ scope: string; text: string }>({
+    scope: scopeKey,
+    text: "",
+  });
+  const entries = entriesState.scope === scopeKey ? entriesState.items : EMPTY_ENTRIES;
+  const error = errorState.scope === scopeKey ? errorState.text : "";
+
+  const mountedRef = useRef(true);
+  const activeScopeRef = useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
   const loadSeq = useRef(0);
   const loadAbort = useRef<AbortController | null>(null);
+  const moveEpochRef = useRef(0);
+  const moveSeqByIdRef = useRef<Map<string, number>>(new Map());
+  const prevScopeRef = useRef(scopeKey);
 
   // what the calendar draws, the pages either side as it reads them: from inclusive, to exclusive
   const [from, to] = calendarRange(mode, anchor, first);
   const fromDay = dayKey(from);
   const toDay = dayKey(to);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbort.current?.abort();
+      loadAbort.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      moveEpochRef.current += 1;
+      moveSeqByIdRef.current.clear();
+      setEntriesState({ scope: scopeKey, items: EMPTY_ENTRIES });
+      setErrorState({ scope: scopeKey, text: "" });
+    }
+  }, [scopeKey]);
+
   const load = useCallback(async () => {
     loadAbort.current?.abort();
     const controller = new AbortController();
     loadAbort.current = controller;
     const seq = ++loadSeq.current;
-    setError("");
+    const reqScope = scopeKey;
+    const reqOwner = owner;
+    setErrorState({ scope: reqScope, text: "" });
     try {
       const res = await fetchPersonalCalendar(fromDay, toDay, true, controller.signal, activeManager);
-      if (seq !== loadSeq.current || controller.signal.aborted) return;
-      setEntries(res.entries);
+      if (
+        !mountedRef.current ||
+        seq !== loadSeq.current ||
+        controller.signal.aborted ||
+        activeScopeRef.current !== reqScope ||
+        credentialOwner() !== reqOwner
+      ) {
+        return;
+      }
+      moveEpochRef.current += 1;
+      moveSeqByIdRef.current.clear();
+      setEntriesState({ scope: reqScope, items: res.entries });
     } catch (e) {
-      if (seq !== loadSeq.current || controller.signal.aborted) return;
-      setError(errorText(e));
+      if (
+        !mountedRef.current ||
+        seq !== loadSeq.current ||
+        controller.signal.aborted ||
+        activeScopeRef.current !== reqScope ||
+        credentialOwner() !== reqOwner
+      ) {
+        return;
+      }
+      setErrorState({ scope: reqScope, text: errorText(e) });
     }
-  }, [activeManager, fromDay, toDay]);
-
-  useEffect(() => {
-    setEntries([]);
-    setError("");
-  }, [activeManager]);
+  }, [activeManager, fromDay, owner, scopeKey, toDay]);
 
   useEffect(() => {
     void load();
@@ -145,9 +197,29 @@ export function PersonalCalendarView({
           onShowList={onShowList}
           onMove={async (id, patch) => {
             const entry = byId.get(id);
-            if (!entry || !(await onMove(entry, patch))) return;
+            if (!entry) return;
+            const reqScope = activeScopeRef.current;
+            const reqOwner = credentialOwner();
+            const epoch = moveEpochRef.current;
+            const moveSeq = (moveSeqByIdRef.current.get(id) ?? 0) + 1;
+            moveSeqByIdRef.current.set(id, moveSeq);
+            const saved = await onMove(entry, patch);
+            if (
+              !saved ||
+              !mountedRef.current ||
+              activeScopeRef.current !== reqScope ||
+              credentialOwner() !== reqOwner ||
+              moveEpochRef.current !== epoch ||
+              moveSeqByIdRef.current.get(id) !== moveSeq
+            ) {
+              return;
+            }
             // saved: drawn where it went until the next read says so too
-            setEntries((list) => list.map((e) => (e.id === id ? movedEntry(e, patch) : e)));
+            setEntriesState((prev) =>
+              prev.scope !== reqScope
+                ? prev
+                : { scope: reqScope, items: prev.items.map((e) => (e.id === id ? movedEntry(e, patch) : e)) },
+            );
           }}
           onToggleDone={(todo, done) => {
             const entry = byId.get(todo.id);

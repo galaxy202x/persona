@@ -1,7 +1,7 @@
 // Inbox policies (docs/assistant/inbox.md "Policies", #5764): "Rule for this chat / sender / repository…" from an item's menu opens
 // PolicyDialog (the tier its items get, what the AI twin does with them); "Rules" in the Inbox's ⋯ menu lists them
 // (RulesDialog) with Edit and Remove. The hub decides in code; this only sets and lists.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { InboxItem, InboxMuteOption, InboxPolicy, PolicyAutoAgent, PolicyTier, PolicyTwin } from "../../lib/inbox";
 import { saveInboxPolicy } from "../../lib/inbox-writes";
 import { listInboxPolicies, muteLine, muteShortName, policyAutoAgentName, policySummary, policyTierName, policyTwinName, removeInboxPolicy } from "../../lib/inbox-page";
@@ -34,7 +34,8 @@ export function openPolicyDialog(target: PolicyTarget) {
   emit();
 }
 
-function closePolicyDialog() {
+function closePolicyDialog(expected?: PolicyTarget) {
+  if (expected !== undefined && current !== expected) return;
   current = null;
   emit();
 }
@@ -46,7 +47,7 @@ function usePolicyTarget(): PolicyTarget | null {
 /** Mounted once on the Inbox page: the rule dialog when one is open. */
 export function PolicyDialogHost() {
   const target = usePolicyTarget();
-  return target ? <PolicyDialog key={`${ownerOf(target) ?? ""}:${target.source}:${target.option.tag}:${target.option.value}`} target={target} onClose={closePolicyDialog} /> : null;
+  return target ? <PolicyDialog key={`${ownerOf(target) ?? ""}:${target.source}:${target.option.tag}:${target.option.value}`} target={target} onClose={() => closePolicyDialog(target)} /> : null;
 }
 
 const TIERS: PolicyTier[] = ["", "action", "fyi", "noise"];
@@ -62,12 +63,20 @@ export function PolicyDialog({ target, onClose }: { target: PolicyTarget; onClos
   const [twin, setTwin] = useState<PolicyTwin>(target.policy?.twin ?? "");
   const [autoAgent, setAutoAgent] = useState<PolicyAutoAgent>(target.policy?.auto_agent ?? "");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const Notice = twinNotice.useModule(loaded)?.InboxTwinNotice;
   useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  useEffect(() => {
     if (target.policy) return;
+    let cancelled = false;
     // the item's manager's rules: a rule of the same chat under another manager is not this one
     listInboxPolicies(otherManager(ownerOf(target))).then(
       (list) => {
+        if (cancelled) return;
         const same = list.find((p) => p.source === target.source && p.tag === target.option.tag && p.value === target.option.value);
         setPolicy(same);
         setTier(same?.tier ?? "");
@@ -75,16 +84,25 @@ export function PolicyDialog({ target, onClose }: { target: PolicyTarget; onClos
         setAutoAgent(same?.auto_agent ?? "");
         setLoaded(true);
       },
-      () => setLoaded(true), // no list (an older hub): start from nothing
+      () => {
+        if (!cancelled) setLoaded(true); // no list (an older hub): start from nothing
+      },
     );
+    return () => { cancelled = true; };
   }, [target]);
   const save = async (nextTier: PolicyTier, nextTwin: PolicyTwin, nextAutoAgent: PolicyAutoAgent) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    // removing a rule opened from the Rules list names the manager the list read it from, even when that is the default now
-    const stamped = !target.item && !nextTier && !nextTwin && !nextAutoAgent;
-    const ok = await saveInboxPolicy({ item: target.item, option: target.option, source: target.source, id: policy?.id, manager: ownerOf(target), stamped }, nextTier, nextTwin, nextAutoAgent);
-    setBusy(false);
-    if (ok !== null) onClose();
+    try {
+      // removing a rule opened from the Rules list names the manager the list read it from, even when that is the default now
+      const stamped = !target.item && !nextTier && !nextTwin && !nextAutoAgent;
+      const ok = await saveInboxPolicy({ item: target.item, option: target.option, source: target.source, id: policy?.id, manager: ownerOf(target), stamped }, nextTier, nextTwin, nextAutoAgent);
+      if (mountedRef.current && ok !== null) onClose();
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
   return (
     <Dialog open onClose={onClose} title={t("inbox-policydialog.title", { name: muteShortName(target.option) })} width={440}
@@ -144,25 +162,78 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
   const [groups, setGroups] = useState<RuleGroup[] | null>(null);
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const busyRef = useRef(false);
+  const lastScopeRef = useRef(several);
   const editing = usePolicyTarget();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
   const load = () => {
+    const seq = ++loadSeqRef.current;
+    const epoch = scopeEpochRef.current;
     setFailed("");
-    if (managers) void rulesByManager(managers).then(setGroups);
-    else listInboxPolicies().then(setList, (e) => setFailed(errorText(e)));
+    if (managers) {
+      void rulesByManager(managers).then((next) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq || scopeEpochRef.current !== epoch) return;
+        setGroups(next);
+      });
+    } else {
+      listInboxPolicies().then(
+        (next) => {
+          if (!mountedRef.current || loadSeqRef.current !== seq || scopeEpochRef.current !== epoch) return;
+          setList(next);
+        },
+        (e) => {
+          if (!mountedRef.current || loadSeqRef.current !== seq || scopeEpochRef.current !== epoch) return;
+          setFailed(errorText(e));
+        },
+      );
+    }
   };
-  useEffect(load, [editing, several]); // again after an edit closes
+  useEffect(() => {
+    if (lastScopeRef.current !== several) {
+      lastScopeRef.current = several;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+      setList(null);
+      setGroups(null);
+      setFailed("");
+      setBusy(null);
+    }
+    if (editing) {
+      loadSeqRef.current += 1;
+      return;
+    }
+    load();
+  }, [editing, several]); // again after an edit closes
   const remove = async (p: InboxPolicy) => {
+    if (busyRef.current) return;
     const key = `${p.manager ?? ""}:${p.id}`;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(key);
     try {
       await removeInboxPolicy(p);
-      setList((l) => (l ?? []).filter((x) => x.id !== p.id));
-      setGroups((gs) => gs?.map((g) => (g.manager.id === p.manager ? { ...g, rules: g.rules?.filter((x) => x.id !== p.id) ?? null } : g)) ?? gs);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        loadSeqRef.current += 1;
+        setList((l) => (l ?? []).filter((x) => x.id !== p.id));
+        setGroups((gs) => gs?.map((g) => (g.manager.id === p.manager ? { ...g, rules: g.rules?.filter((x) => x.id !== p.id) ?? null } : g)) ?? gs);
+      }
       toast(t("inbox-policydialog.removed", { name: p.name }), "ok");
     } catch (e) {
       toast(t("inbox-policydialog.remove_failed", { error: errorText(e) }), "error");
     } finally {
-      setBusy(null);
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   };
   if (editing) return null; // the rule's own dialog is open over the list's place

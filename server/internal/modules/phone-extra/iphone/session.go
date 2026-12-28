@@ -116,6 +116,7 @@ type session struct {
 	info          json.RawMessage // the last device_info (the ready event's, then the health probe's)
 	cur           *conn
 	up            chan struct{} // closed while cur != nil
+	stateCh       chan struct{} // closed and replaced whenever state or lastErr changes
 	lastDemand    time.Time     // last time a call wanted the link
 	lastUse       time.Time     // last time a call finished
 	since         time.Time     // when the state last changed
@@ -127,7 +128,34 @@ type session struct {
 }
 
 func newSession(m *Manager, udid string) *session {
-	return &session{m: m, udid: udid, wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), state: StateIdle, up: make(chan struct{}), since: m.now()}
+	return &session{m: m, udid: udid, wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), state: StateIdle, up: make(chan struct{}), stateCh: make(chan struct{}), since: m.now()}
+}
+
+func (s *session) notifyStateLocked() {
+	if s.stateCh != nil {
+		close(s.stateCh)
+	}
+	s.stateCh = make(chan struct{})
+}
+
+func (s *session) launchOrWake(start bool) {
+	if start {
+		select {
+		case <-s.wake: // drop any stale wake signal from an earlier cycle
+		default:
+		}
+		if !s.m.spawn(s.run) {
+			s.mu.Lock()
+			s.running, s.state = false, StateIdle
+			s.notifyStateLocked()
+			s.mu.Unlock()
+		}
+		return
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 }
 
 // ensureRunning starts the supervisor if it isn't running, and notes that a call wants the link.
@@ -143,22 +171,7 @@ func (s *session) ensureRunning() {
 		s.lastErr, s.errAt = nil, time.Time{}
 	}
 	s.mu.Unlock()
-	if start {
-		select {
-		case <-s.wake: // drop any stale wake signal from an earlier cycle
-		default:
-		}
-		if !s.m.spawn(s.run) {
-			s.mu.Lock()
-			s.running, s.state = false, StateIdle
-			s.mu.Unlock()
-		}
-		return
-	}
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
+	s.launchOrWake(start)
 }
 
 // observeUSB records whether this phone is currently attached over USB.
@@ -192,6 +205,7 @@ func (s *session) setState(state string, err error) {
 	if err != nil || state == StateConnected {
 		s.lastErr, s.errAt = err, s.m.now()
 	}
+	s.notifyStateLocked()
 }
 
 // run is the supervisor: connect, serve until the link drops, back off, again.
@@ -206,6 +220,7 @@ func (s *session) run() {
 		s.restart = false
 		s.attemptCancel = nil
 		s.state, s.since = StateIdle, s.m.now() // no link outlives the supervisor
+		s.notifyStateLocked()
 		s.mu.Unlock()
 	}()
 	var backoff time.Duration
@@ -711,25 +726,39 @@ func (s *session) infoNow() json.RawMessage {
 // to fix on the phone or this computer ends the wait at once instead.
 func (s *session) await(ctx context.Context) (*conn, error) {
 	start := s.m.now()
+	s.ensureRunning()
 	for {
-		s.ensureRunning()
 		s.mu.Lock()
-		c, up, state, lastErr, errAt := s.cur, s.up, s.state, s.lastErr, s.errAt
-		s.mu.Unlock()
+		c, up, stateCh, state, lastErr, errAt := s.cur, s.up, s.stateCh, s.state, s.lastErr, s.errAt
 		if c != nil && !c.ended() {
+			s.mu.Unlock()
 			return c, nil
 		}
 		if state == StateIdle && Code(lastErr) == CodeNotPaired {
+			s.mu.Unlock()
 			return nil, unsent(lastErr)
 		}
 		if lastErr != nil && !errAt.Before(start) && needsUser[Code(lastErr)] {
+			s.mu.Unlock()
 			return nil, unsent(lastErr)
 		}
+		s.lastDemand = s.m.now()
+		startSup := !s.running && s.m.ctx.Err() == nil
+		if startSup {
+			s.running = true
+			s.state, s.since = StateConnecting, s.m.now()
+			s.lastErr, s.errAt = nil, time.Time{}
+		}
+		s.mu.Unlock()
+		s.launchOrWake(startSup)
 		select {
 		case <-up:
 			if c != nil { // up was the ended link's: wait for the supervisor to take it down
 				time.Sleep(5 * time.Millisecond)
 			}
+		case <-stateCh:
+		case <-s.m.ctx.Done():
+			return nil, unsent(&Error{Code: CodeUnreachable, Message: "the node is shutting down"})
 		case <-ctx.Done():
 			msg := "the phone couldn't be reached in time"
 			s.mu.Lock()

@@ -32,6 +32,9 @@ type Facts struct {
 	CanonicalWaitTodo *BlockerTodo                    `json:"-"`
 	StartWait         *assistantwire.TodoWait         `json:"-"`
 	StartQueuedAt     time.Time                       `json:"-"`
+	// StartInFlight reports that this manager process currently has an active session.start launch in flight
+	// for the to-do (before its session has been linked), so projection surfaces working/starting instead of idle/queued.
+	StartInFlight bool `json:"-"`
 	// OrphanReason and OrphanSince: nobody is working on the open to-do, as the manager's orphan watch found (error,
 	// offline, closed or queued), and since when from stored facts; zero when none says (#24266).
 	OrphanReason string     `json:"-"`
@@ -77,6 +80,11 @@ type Facts struct {
 	SeenAt                  *time.Time   `json:"seen_at,omitempty"`
 	PartOf                  string       `json:"part_of,omitempty"`
 	After                   []string     `json:"after,omitempty"`
+	// InboxItem is the Inbox row the to-do was made from; SplitFrom/MergedInto name related ledger tasks. They feed the
+	// Core Task summary so extension readers get the same provenance markers as the legacy /todos row.
+	InboxItem  string `json:"inbox_item,omitempty"`
+	SplitFrom  string `json:"split_from,omitempty"`
+	MergedInto string `json:"merged_into,omitempty"`
 	// WaitingKind and WaitingOn are the wait the owner or the assistant recorded on the to-do itself (todo_create,
 	// todo_update, task_create, task_update, PATCH /api/v1/todos/{id}). An external one places an open to-do that
 	// nothing else holds in Waiting (ledgerWait), so the pages say what the assistant saved.

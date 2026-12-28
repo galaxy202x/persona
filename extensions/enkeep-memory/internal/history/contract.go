@@ -42,6 +42,8 @@ type ContractRequest struct {
 	// Identity fields for logging/report correlation (not sent separately).
 	Chat string `json:"-"`
 	Day  string `json:"-"`
+
+	lowEffort bool
 }
 
 // ContractCaller is the model-call port the executor depends on. The production
@@ -85,13 +87,18 @@ func (c *ModelContractCaller) CallContract(ctx context.Context, req ContractRequ
 		tier = model.Small
 	}
 	mr := model.Request{
-		Step:      req.Step,
-		Tier:      tier,
-		System:    req.System,
-		User:      req.UserJSON,
-		MaxTokens: maxTokens,
-		Schema:    req.Schema,
-		Effort:    c.Effort, CacheSystem: model.BatchCache(req.Step, req.Multiple),
+		Step:               req.Step,
+		Tier:               tier,
+		System:             req.System,
+		User:               req.UserJSON,
+		MaxTokens:          maxTokens,
+		Schema:             req.Schema,
+		Effort:             c.Effort,
+		CacheSystem:        model.BatchCache(req.Step, req.Multiple),
+		RequireValidOutput: true,
+	}
+	if req.lowEffort {
+		mr.Effort = "low"
 	}
 	// A dedicated lane model is an explicit single-candidate chain: the Hub tries
 	// exactly that model via model.complete's "models" field and never falls back
@@ -103,7 +110,19 @@ func (c *ModelContractCaller) CallContract(ctx context.Context, req ContractRequ
 	if err != nil {
 		return "", err
 	}
+	if err := resp.OutputError(); err != nil {
+		return "", err
+	}
 	return resp.Text, nil
+}
+
+// canLowerEffort reports when a retry can ask the hub for less reasoning.
+func (c *ModelContractCaller) canLowerEffort() bool {
+	hub, ok := c.Model.(model.Hub)
+	if !ok || !hub.SupportsCandidateEffort || (c.LaneModel == "" && !hub.HasActiveRoute()) {
+		return false
+	}
+	return c.Effort == "medium" || c.Effort == "high"
 }
 
 // ErrContractModelMissing is returned when the production caller has no model.

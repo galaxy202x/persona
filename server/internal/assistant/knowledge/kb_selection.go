@@ -102,6 +102,21 @@ func (c *Component) kbSelectionRead(ctx context.Context) (*kb.Selection, error) 
 	return &sel, nil
 }
 
+// A history grant needs a current selection. Never use the daily cache
+// (including its last good value during a database outage) as consent.
+func (s *Component) historySelection() *kb.Selection {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	k := &s.kb.selection
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	sel, err := s.kbSelectionRead(ctx)
+	if err != nil {
+		return nil
+	}
+	return sel
+}
+
 // kbSelectionNow is the engine's Selection: the document in force, or kb.KeepEverything (a stopgap: everything is
 // written, nothing pruned, no approval made or taken back) when it cannot be read and never was (asked again a
 // minute later).
@@ -344,21 +359,21 @@ func (s *Component) getKBSelectionCandidates(w http.ResponseWriter, r *http.Requ
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBUnavailable, errKBRouteNotOpen)
 		return
 	}
-	sel, err := s.Selection(ctx)
-	if err != nil {
-		apierr.Write(w, http.StatusServiceUnavailable, kbSelectionErr(err))
-		return
-	}
-	out := selectionCandidates{Source: source, Chats: []selectionCandidate{}}
 	ctx, done, _, ok := s.historyRun(ctx)
 	if !ok {
 		apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-kb_selection.no_history", i18n.Args{"source": source}))
 		return
 	}
 	defer done()
-	chats, listedAt, cached, err := s.ui.Chats(ctx, e.Store.Dir, source)
+	sel := s.historySelection()
+	if sel == nil {
+		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-kb_history.selection_unavailable"))
+		return
+	}
+	out := selectionCandidates{Source: source, Chats: []selectionCandidate{}}
+	chats, listedAt, cached, err := s.controls.Chats(ctx, e.Store.Dir, source)
 	if err != nil {
-		switch problem, text := s.ui.ChatsProblem(err, i18n.From(ctx).Or(s.host.Lang(ctx))); problem {
+		switch problem, text := s.controls.ChatsProblem(err, i18n.From(ctx).Or(s.host.Lang(ctx))); problem {
 		case "no_history":
 			apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-kb_selection.no_history", i18n.Args{"source": source}))
 		case "stopped":
@@ -370,8 +385,8 @@ func (s *Component) getKBSelectionCandidates(w http.ResponseWriter, r *http.Requ
 	}
 	out.Cached, out.ListedAt = cached, listedAt
 	if !cached { // the source was asked: its names went into the selection (refreshSelectionNames)
-		if sel, err = s.Selection(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, kbSelectionErr(err))
+		if sel = s.historySelection(); sel == nil {
+			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-kb_history.selection_unavailable"))
 			return
 		}
 	}

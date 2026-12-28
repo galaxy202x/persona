@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 func TestCapabilityCatalogRelayAndRosterAreManagerScoped(t *testing.T) {
@@ -85,7 +86,7 @@ func TestCapabilityCatalogRelayAndRosterAreManagerScoped(t *testing.T) {
 	assertRoster := func(otherSupports bool) {
 		t.Helper()
 		var roster struct {
-			Managers []managerInfo `json:"managers"`
+			Managers []federation.ManagerInfo `json:"managers"`
 		}
 		if code := managersDo(t, h, srv, http.MethodGet, "/api/v1/managers", nil, &roster); code != http.StatusOK || len(roster.Managers) != 2 {
 			t.Fatalf("roster HTTP %d: %+v", code, roster)

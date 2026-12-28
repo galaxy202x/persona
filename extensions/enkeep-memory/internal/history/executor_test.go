@@ -957,8 +957,8 @@ func TestRunExecuteSourceFilterAllModes(t *testing.T) {
 			if err := json.Unmarshal(raw, &fields); err != nil {
 				t.Fatalf("decode last-round: %v", err)
 			}
-			if len(fields) != 14 {
-				t.Fatalf("last-round field count = %d, want exactly 14: %s", len(fields), raw)
+			if len(fields) != 16 {
+				t.Fatalf("last-round field count = %d, want exactly 16: %s", len(fields), raw)
 			}
 			var summary LastRoundSummary
 			if err := json.Unmarshal(raw, &summary); err != nil {
@@ -966,7 +966,8 @@ func TestRunExecuteSourceFilterAllModes(t *testing.T) {
 			}
 			if summary.Mode != string(mode) || summary.EffectiveMemoryYieldMiB != 300 ||
 				summary.ExcludedBySource != 2 || summary.Processed != wantProcessed ||
-				summary.ModelCalls != 1 || summary.Committed != wantCommits || summary.ErrorCount != 0 {
+				summary.ModelCalls != 1 || summary.Scanned != 1 || summary.Archived != 1 ||
+				summary.Committed != wantCommits || summary.ErrorCount != 0 {
 				t.Fatalf("last-round summary wrong: %+v", summary)
 			}
 			if summary.StartedAt == "" || summary.FinishedAt == "" {

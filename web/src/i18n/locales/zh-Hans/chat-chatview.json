@@ -40,7 +40,7 @@
   "clear_and_send": "清空并发送",
   "clear_session_confirm_title": "清空上下文？",
   "draft_detail": "为避免与其中的内容混在一起，此次未输入任何文字。",
-  "draft_multiline": "输入框中的内容包含多行，请在电脑上处理。",
+  "draft_on_computer": "为避免与其中的内容混在一起，此次未输入任何文字。这些内容无法从这里清空，请在电脑上处理。",
   "open_in_lark": "在飞书中打开",
   "muted": "已屏蔽通知",
   "unmuted": "已恢复通知",

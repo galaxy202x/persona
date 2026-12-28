@@ -18,6 +18,14 @@ const OwnerWordsTriageEnabledKey = "assistant.owner_words_triage_enabled"
 // OwnerWordsTriageEveryDefault while nothing is stored. 20 pending lines start a round at once whatever it says.
 const OwnerWordsTriageEveryKey = "assistant.owner_words_triage_every_minutes"
 
+// LegacyProfileSettingKeys are the AddSetting keys that predate self-describing registered settings and stay stored in
+// the assistant profile with their central catalog, metadata and card copy. They are exempt from the Setting.Meta
+// requirement. The other two legacy module keys (assistant.briefing_waits and assistant.weekly_review) are not
+// registered through AddSetting: the briefing and weekly paths serve them directly, so they need no exemption here.
+func LegacyProfileSettingKeys() []string {
+	return []string{OwnerWordsProgressAwayKey, OwnerWordsTriageEnabledKey, OwnerWordsTriageEveryKey}
+}
+
 // The triage's interval in minutes: its default, and the least and most it takes. Each round is a model call carrying
 // the open tasks, so a longer wait sorts more lines a call: on one owner's real arrival times, 5 minutes made about 139
 // calls a day at 3.4 lines each, 15 minutes about 62 with a line waiting 7 minutes typically (#28876).

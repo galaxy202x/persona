@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/hostmodule"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -131,7 +132,7 @@ func (h *Manager) offeredTools(ctx context.Context) []offeredTool {
 			case assistantOffers(name):
 				ps.dataLog("mcp_tools/"+name, fmt.Sprintf("plugin %s: tool %s not offered: an assistant tool with that name wins", p.Record.ID, name))
 				continue
-			case hostEligible(p) && hostContributionEnabled(p, name) && h.hostManagedToolName(p.Record.ID, name):
+			case hostEligible(p) && p.HostMCPToolEnabled(name) && h.hostManagedToolName(p.Record.ID, name):
 				ps.dataLog("mcp_tools/"+name, fmt.Sprintf("plugin %s: tool %s not offered: the host-managed offer wins", p.Record.ID, name))
 				continue
 			}
@@ -160,7 +161,7 @@ func (h *Manager) offeredTools(ctx context.Context) []offeredTool {
 			}
 			for _, decl := range h.opts.HostTools(p.Record.ID) {
 				name := string(decl.ID)
-				if name == "" || !hostContributionEnabled(p, name) || taken[name] ||
+				if name == "" || !p.HostMCPToolEnabled(name) || taken[name] ||
 					(h.connectors != nil && h.connectors.Offers(name)) {
 					continue
 				}
@@ -180,19 +181,21 @@ func (h *Manager) offeredTools(ctx context.Context) []offeredTool {
 	return out
 }
 
-// hostContributionEnabled mirrors the effective manifest for a host-managed offer: a contribution switched off in the
-// extension details must remove its host offer too, even though the host declaration is not read from that manifest.
-// A stored disable key applies only while the installed full manifest still declares the item; a key left behind by an
-// upgrade that removed the item has no effect (docs/extensions/extensions.md "Turning contributions on and off").
-func hostContributionEnabled(p *extension.Extension, name string) bool {
-	if p == nil {
-		return false
+// WorkspacePublications supplies the KB with a read from the current trusted runtime.
+func (h *Manager) WorkspacePublications(ctx context.Context) ([]kbwire.WorkspacePublication, error) {
+	if h == nil || !h.startedNow() || h.extensions == nil {
+		return nil, nil
 	}
-	if p.Full == nil || !slices.Contains(p.Full.Items(mcpToolsPoint), name) {
-		return true
+	allowed := func(p *extension.Extension) bool {
+		return agentSkillsAllowed(p, h.marketSpec) && h.moduleCallAllowed(ctx, p, false)
 	}
-	return !slices.Contains(p.Record.DisabledContributions,
-		extension.ContributionKey(mcpToolsPoint, name))
+	return host.WorkspacePublications(ctx, h.extensions.reg, allowed, func(p *extension.Extension) *host.Proc {
+		hp := h.extensions.runtimeAt(p.Record.ID)
+		if hp == nil || !sameExtensionRevision(hp.started, p) {
+			return nil
+		}
+		return hp.proc
+	})
 }
 
 // hostManagedToolName reports whether extensionID's HostTools declaration owns name. It is the same domain-neutral
@@ -330,13 +333,7 @@ func (hp *hubExtension) invokeMCPTool(ctx context.Context, by asker, t offeredTo
 	defer cancel()
 	params := wire.MCPToolCallParams{Contribution: t.item.ID, Args: wire.MCPToolArguments(args)}
 	if assistant {
-		// The calling conversation's context is attached by the assistant's fleet_tools route for extension tools as
-		// for connectors; copy it onto the wire params so the program can apply the same scene rules.
-		if cc, ok := connector.CallContextOf(ctx); ok {
-			params.Categories = cc.Categories
-			params.ConversationID = wire.ConnectorConversationID(cc.ConversationID)
-			params.OriginDeviceID = wire.ConnectorOriginDeviceID(cc.OriginDeviceID)
-		}
+		attachMCPToolCallContext(ctx, &params)
 	}
 	if ticket := hp.issueReviewTicket(cctx, t.ext, by, assistant, params); ticket != "" {
 		params.ReviewTicket = ticket

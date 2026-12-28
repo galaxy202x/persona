@@ -291,18 +291,18 @@ export class MarkdownRenderQueue {
     };
   }
 
-  private readDiskCache(key: string, kind: MarkdownRenderKind): MarkdownRenderEntry | undefined {
+  private async readDiskCache(key: string, kind: MarkdownRenderKind): Promise<MarkdownRenderEntry | undefined> {
     if (!this.cacheRootDir) return undefined;
+    let file: fileIo.File | undefined;
     try {
       const pngPath = this.cacheRootDir + '/' + key + PNG_SUFFIX;
       const metaPath = this.cacheRootDir + '/' + key + META_SUFFIX;
-      if (!fileIo.accessSync(pngPath) || !fileIo.accessSync(metaPath)) return undefined;
-      const metaText = fileIo.readTextSync(metaPath);
+      const metaText = await fileIo.readText(metaPath);
       const meta = JSON.parse(metaText) as Record<string, Object>;
       const widthVp = typeof meta['widthVp'] === 'number' ? meta['widthVp'] as number : 0;
       const heightVp = typeof meta['heightVp'] === 'number' ? meta['heightVp'] as number : 0;
       if (!(widthVp > 0 && heightVp > 0)) return undefined;
-      const stat = fileIo.statSync(pngPath);
+      const stat = await fileIo.stat(pngPath);
       if (!(stat.size > 0 && stat.size <= 16 * 1024 * 1024)) return undefined;
       const projectedCost = computeRenderByteCostForLengths(
         widthVp,
@@ -313,60 +313,83 @@ export class MarkdownRenderQueue {
       if (!Number.isFinite(projectedCost) || projectedCost > DEFAULT_RENDER_CACHE_MAX_BYTES) {
         return undefined;
       }
-      const file = fileIo.openSync(pngPath, fileIo.OpenMode.READ_ONLY);
-      try {
-        const buffer = new ArrayBuffer(stat.size);
-        const read = fileIo.readSync(file.fd, buffer);
-        if (read !== stat.size) return undefined;
-        const base64 = encodeBase64Bytes(buffer);
-        if (!base64) return undefined;
-        const entry: MarkdownRenderEntry = {
-          key,
-          kind,
-          widthVp,
-          heightVp,
-          pngBase64: base64,
-          diskPath: pngPath,
-          byteCost: computeRenderByteCost(widthVp, heightVp, base64)
-        };
-        const stored = this.cache.storeSuccessChecked(entry);
-        this.evictRawBytesForKeys(stored.evictedKeys);
-        if (!stored.admitted) {
-          this.removeRawBytes(key);
-          return undefined;
-        }
-        this.rememberRawBytes(key, buffer);
-        return entry;
-      } finally {
-        fileIo.closeSync(file);
+      file = await fileIo.open(pngPath, fileIo.OpenMode.READ_ONLY);
+      const openedStat = await fileIo.stat(file.fd);
+      if (!(openedStat.size > 0 && openedStat.size <= 16 * 1024 * 1024)) return undefined;
+      const openedCost = computeRenderByteCostForLengths(
+        widthVp,
+        heightVp,
+        encodedBase64CharsForBytes(openedStat.size),
+        0
+      );
+      if (!Number.isFinite(openedCost) || openedCost > DEFAULT_RENDER_CACHE_MAX_BYTES) {
+        return undefined;
       }
+      const buffer = new ArrayBuffer(openedStat.size);
+      const read = await fileIo.read(file.fd, buffer);
+      if (read !== openedStat.size) return undefined;
+      const base64 = encodeBase64Bytes(buffer);
+      if (!base64) return undefined;
+      const entry: MarkdownRenderEntry = {
+        key,
+        kind,
+        widthVp,
+        heightVp,
+        pngBase64: base64,
+        diskPath: pngPath,
+        byteCost: computeRenderByteCost(widthVp, heightVp, base64)
+      };
+      const stored = this.cache.storeSuccessChecked(entry);
+      this.evictRawBytesForKeys(stored.evictedKeys);
+      if (!stored.admitted) {
+        this.removeRawBytes(key);
+        return undefined;
+      }
+      this.rememberRawBytes(key, buffer);
+      return entry;
     } catch (_) {
       return undefined;
+    } finally {
+      if (file !== undefined) {
+        try { await fileIo.close(file); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:md_cache_read_close', typeof code === 'number' ? code : 0);
+        }
+      }
     }
   }
 
-  private writeDiskCache(key: string, widthVp: number, heightVp: number, pngBytes: ArrayBuffer): void {
+  private async writeDiskCache(key: string, widthVp: number, heightVp: number, pngBytes: ArrayBuffer): Promise<void> {
     if (!this.cacheRootDir || !pngBytes.byteLength) return;
     try {
-      if (!fileIo.accessSync(this.cacheRootDir)) {
-        fileIo.mkdirSync(this.cacheRootDir, true);
+      if (!(await fileIo.access(this.cacheRootDir))) {
+        await fileIo.mkdir(this.cacheRootDir, true);
       }
       const pngPath = this.cacheRootDir + '/' + key + PNG_SUFFIX;
       const metaPath = this.cacheRootDir + '/' + key + META_SUFFIX;
-      const pngFile = fileIo.openSync(pngPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const pngFile = await fileIo.open(pngPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       try {
-        fileIo.writeSync(pngFile.fd, pngBytes);
+        await fileIo.write(pngFile.fd, pngBytes);
       } finally {
-        fileIo.closeSync(pngFile);
+        try { await fileIo.close(pngFile); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:md_cache_png_close', typeof code === 'number' ? code : 0);
+        }
       }
-      const metaFile = fileIo.openSync(metaPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const metaFile = await fileIo.open(metaPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       try {
         const metaObj: DiskRenderMeta = { widthVp: widthVp, heightVp: heightVp };
-        fileIo.writeSync(metaFile.fd, JSON.stringify(metaObj));
+        await fileIo.write(metaFile.fd, JSON.stringify(metaObj));
       } finally {
-        fileIo.closeSync(metaFile);
+        try { await fileIo.close(metaFile); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:md_cache_meta_close', typeof code === 'number' ? code : 0);
+        }
       }
-    } catch (_) {}
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('cleanup:md_cache_write', typeof code === 'number' ? code : 0);
+    }
   }
 
   private waitForHost(timeoutMs: number = 1500, handle?: MarkdownRenderRequestHandle): Promise<boolean> {
@@ -403,11 +426,20 @@ export class MarkdownRenderQueue {
     if (cached) return cached;
     const failed = this.cache.getFailure(key);
     if (failed) throw new Error(failed);
-    const disk = this.readDiskCache(key, kind);
+    const disk = await this.readDiskCache(key, kind);
+    if (handle?.cancelled) throw new Error('render_cancelled');
     if (disk) return disk;
+    const cachedAfterDisk = this.cache.getCached(key);
+    if (cachedAfterDisk) return cachedAfterDisk;
+    const failedAfterDisk = this.cache.getFailure(key);
+    if (failedAfterDisk) throw new Error(failedAfterDisk);
 
     const ready = await this.waitForHost(3500, handle);
     if (handle?.cancelled) throw new Error('render_cancelled');
+    const cachedAfterHost = this.cache.getCached(key);
+    if (cachedAfterHost) return cachedAfterHost;
+    const failedAfterHost = this.cache.getFailure(key);
+    if (failedAfterHost) throw new Error(failedAfterHost);
     if (!ready || !this.executor) {
       throw new Error('renderer_unavailable');
     }
@@ -482,7 +514,7 @@ export class MarkdownRenderQueue {
       this.evictRawBytesForKeys(completed.evictedKeys);
       if (completed.admitted && hasPng && out.pngBytes) {
         this.rememberRawBytes(out.key, out.pngBytes);
-        this.writeDiskCache(out.key, out.widthVp, out.heightVp, out.pngBytes);
+        await this.writeDiskCache(out.key, out.widthVp, out.heightVp, out.pngBytes);
       } else {
         this.removeRawBytes(out.key);
       }

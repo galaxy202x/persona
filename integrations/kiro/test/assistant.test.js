@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { personaID } from '../lib/identity.js'
-import { personadBinary } from '../lib/assistant.js'
+import { isFileWriteCommand, personadBinary } from '../lib/assistant.js'
 import { createKiroRuntime } from '../lib/runtime.js'
 
 const fixture = fileURLToPath(new URL('./acp-fixture.mjs', import.meta.url))
@@ -290,6 +290,67 @@ test('assistant modes: plan is read-only, memory writes are automatic outside pl
   assert.equal(f.node.asked.length, 1, 'send.mode bypassPermissions allows the edit')
   await sendAndReply(f, sessionID, { text: `permission write ${note}`, mode: 'acceptEdits' }, 'once')
   assert.equal(f.node.asked.length, 1, 'acceptEdits allows a write')
+})
+
+test('fs_write requires a write kind, an exact trimmed verb and no competing cmd', () => {
+  for (const kind of ['edit', 'write', 'patch']) {
+    assert.equal(isFileWriteCommand(kind, { command: ' create ', cmd: ' ' }), true)
+    assert.equal(isFileWriteCommand(kind, { command: 'create', cmd: null }), true)
+    assert.equal(isFileWriteCommand(kind, { command: 'create', cmd: undefined }), true)
+  }
+  for (const kind of ['execute', 'terminal', 'other', undefined]) {
+    assert.equal(isFileWriteCommand(kind, { command: 'create' }), false)
+  }
+  for (const cmd of ['create', 'mail-gate send', false, 0, []]) {
+    assert.equal(isFileWriteCommand('edit', { command: 'create', cmd }), false)
+  }
+  for (const input of [null, [], { cmd: 'create' }, { command: ' ', cmd: 'create' }, Object.create({ command: 'create' }), { command: ['create'] }, { command: 'create file' }]) {
+    assert.equal(isFileWriteCommand('edit', input), false)
+  }
+})
+
+for (const nodeGate of [true, false]) {
+  test(`fs_write follows the permission mode with ${nodeGate ? 'a node command gate' : 'no gate list'}`, async (t) => {
+    const f = await setup(t, nodeGate ? {
+      features: ['assistant_command_gate'], tools: [{ name: 'mail_send', shell: ['mail-gate'] }],
+    } : {})
+    const id = await startAssistant(f)
+    f.node.resolve = () => ({ allow: true })
+    const path = join(f.cwd, 'file.txt')
+    const text = `permission kiro-write ${path}`
+    for (const mode of ['bypassPermissions', 'auto']) {
+      await sendAndReply(f, id, { text, mode }, 'once')
+      assert.equal(f.node.asked.length, 0, mode)
+      for (const command of ['str_replace', 'insert', 'append', 'undo_edit']) {
+        await sendAndReply(f, id, { text: `permission raw-edit ${JSON.stringify({ command, path })}`, mode }, 'once')
+        assert.equal(f.node.asked.length, 0, command)
+      }
+    }
+    await sendAndReply(f, id, { text, mode: 'plan' }, 'deny')
+    assert.equal(f.node.asked.length, 0)
+    await sendAndReply(f, id, { text, mode: 'default', memory_dir: f.assistantCwd }, 'once')
+    assert.equal(f.node.asked.length, 1)
+  })
+}
+
+test('only standalone file-write verbs on write tools skip command gates', async (t) => {
+  const f = await setup(t, { features: ['assistant_command_gate'], tools: [{ name: 'mail_send', shell: ['mail-gate'] }] })
+  const id = await startAssistant(f)
+  f.node.resolve = () => ({ allow: true })
+  const send = (text, expected) => sendAndReply(f, id, { text, mode: 'bypassPermissions' }, expected)
+  await send('permission raw-edit {"command":"mail-gate send"}', 'deny')
+  assert.equal(f.node.asked.length, 0)
+  for (const text of [
+    'permission execute create',
+    'permission untracked create',
+    'permission raw-edit {"command":"create","cmd":"mail-gate send"}',
+    'permission raw-edit {"command":["create"]}',
+    'permission raw-edit {"command":"create","cmd":["mail-gate","send"]}',
+  ]) {
+    const before = f.node.asked.length
+    await send(text, 'once')
+    assert.equal(f.node.asked.length, before + 1, text)
+  }
 })
 
 test('a gated shell command is refused in bypassPermissions and names the Persona tool', async (t) => {

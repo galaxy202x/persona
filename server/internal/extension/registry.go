@@ -237,6 +237,10 @@ type Registry struct {
 	// PlanCandidates gives the main preview the joint upgrade graph; PlanGuard keeps market trust unchanged while committing.
 	PlanCandidates func(context.Context, *Manifest, string) []*Manifest
 	PlanGuard      func(context.Context, []*Preview) (func(), error)
+	// HeldInstall says why package m may not be previewed for a new install while its module is switched off
+	// (HoldModule), nil when it may; the host then turns the module on before it commits. official: the official market
+	// signed the package. Nil refuses every one with ErrIdentity.
+	HeldInstall func(ctx context.Context, m *Manifest, official bool) error
 	// BoundSecrets names the secrets of p that hold only for its configuration old, so changing it to next deletes
 	// them (a direct usage source's key goes with its HTTPS address, docs/extensions/extensions.md "Usage extensions").
 	// Both are the configurations with the schema's defaults. SetConfig deletes them before it saves next, in the same
@@ -449,6 +453,12 @@ func (r *Registry) Load(ctx context.Context) error {
 	if r.store == nil {
 		return nil
 	}
+	// Before reading rows, restore the row a removed default-on built-in would
+	// have had on a server that really ran it; Load then sets it aside as the
+	// orphan the existing takeover adopts (#45504).
+	if backfill, ok := r.store.(RetiredBuiltinBackfillStore); ok {
+		r.backfillRetiredBuiltins(ctx, backfill)
+	}
 	rows, err := r.store.Extensions(ctx)
 	if err != nil {
 		return err
@@ -651,7 +661,7 @@ func (r *Registry) fromRow(row Record) *Extension {
 	p := &Extension{Record: row}
 	// An attached program is not the signed package (Attach refuses one that holds a reserved host).
 	official := row.Remote == nil && row.hasOfficialMarketKey()
-	m, err := parseManifest(row.Manifest, restorePackage)
+	m, err := ParseStored(row.Manifest)
 	if err == nil {
 		err = checkReservedRepositoryHosts(m, official)
 	}

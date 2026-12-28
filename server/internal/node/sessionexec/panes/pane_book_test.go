@@ -92,7 +92,7 @@ func TestPaneBookOperations(t *testing.T) {
 			b.BindGrant(g, "", "p1", "a")
 			b.BindGrant(g, "tok", "p3", "")
 		}, map[string]string{"p1": "a", "p2": "b"}, nil},
-		{"scan", func(b *PaneBook, _ PaneGrants) { b.Relabel("p1", "b") }, map[string]string{"p1": "b", "p2": "b"}, nil},
+		{"scan", func(b *PaneBook, g PaneGrants) { relabelForTest(b, g, "p1", "b") }, map[string]string{"p1": "b", "p2": "b"}, nil},
 		{"forget", func(b *PaneBook, g PaneGrants) { b.Forget(g, "p1") }, map[string]string{"p2": "b"}, []string{"revoke p1 of "}},
 		{"eviction", func(b *PaneBook, g PaneGrants) {
 			b.AddWait(g, testWait("w", "p1", false), "tok")
@@ -146,11 +146,29 @@ func TestPaneBookOperations(t *testing.T) {
 	})
 }
 
+func TestPaneBookPaneOf(t *testing.T) {
+	for range 20 { // a map's order
+		var b PaneBook
+		b.RestoreMissing(map[string]string{"p1": "a", "p2": "b", "p3": "b", "p4": "b"})
+		for q, want := range map[[2]string]string{{"a", "p1"}: "p1", {"a", "p2"}: "p1", {"b", "p3"}: "p3", {"b", "p4"}: "p4", {"b", "p1"}: "p2", {"b", ""}: "p2", {"c", "p1"}: "", {"", "p9"}: ""} {
+			if got := b.PaneOf(q[0], q[1]); got != want {
+				t.Fatalf("PaneOf(%q) = %q, want %q", q, got, want)
+			}
+		}
+	}
+}
+
 func TestPaneBookReturnsThePreviousSession(t *testing.T) {
 	var b PaneBook
 	g := &paneGrantLog{book: &b, held: map[string]string{}}
-	got := []string{b.Bind(g, "p", "a"), b.Bind(g, "p", "a"), b.Relabel("p", "b"), b.Bind(g, "p", "c")}
+	got := []string{b.Bind(g, "p", "a"), b.Bind(g, "p", "a"), relabelForTest(&b, g, "p", "b"), b.Bind(g, "p", "c")}
 	if want := []string{"", "a", "a", "b"}; !slices.Equal(got, want) {
 		t.Fatalf("previous sessions %q, want %q", got, want)
 	}
+}
+
+func relabelForTest(b *PaneBook, g PaneGrants, pane, id string) string {
+	prev := b.Session(pane)
+	b.CommitScan(g, ScanPlan{agents: b.agents, onList: b.onList, relabels: []CommitRelabel{{pane: pane, newID: id}}})
+	return prev
 }

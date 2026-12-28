@@ -40,7 +40,7 @@ class ProtocolCompatibilityLiveTest {
                 }.toString()
                 fun message() = request(path).apply {
                     ProtocolCompatibility.operationHeaders(id).forEach { (name, value) -> header(name, value) }
-                }.post(compatibleRequestBody(path, json.toRequestBody("application/json".toMediaType()))!!).build()
+                }.post(json.toRequestBody("application/json".toMediaType())).build()
                 val first = hub.client.newCall(message()).awaitResponse().use { assertEquals(200, it.code); it.body!!.string() }
                 val repeat = hub.client.newCall(message()).awaitResponse().use { assertEquals(200, it.code); it.body!!.string() }
                 assertEquals(JsonCodec.parseToJsonElement(first), JsonCodec.parseToJsonElement(repeat))

@@ -1023,6 +1023,37 @@ func launcherDefaultEffort(l proto.ManagedLauncher) string {
 	return cmp.Or(l.Effort, pm.DefaultEffort)
 }
 
+// ModelEffortDefaults maps a declared model ID to its gateway-reported DefaultEffort. It is a named type in the
+// modelswitch package so node root DTOs name it through a selector rather than growing a root state field.
+type ModelEffortDefaults map[string]string
+
+// modelEffortDefaultsFor maps each declared model ID to its gateway-reported DefaultEffort, for the launch to choose
+// the level of the model the session actually runs (launchEffort).
+func modelEffortDefaultsFor(l proto.ManagedLauncher) ModelEffortDefaults {
+	var out ModelEffortDefaults
+	for _, pm := range l.Models {
+		if pm.DefaultEffort != "" {
+			if out == nil {
+				out = ModelEffortDefaults{}
+			}
+			out[pm.ID] = pm.DefaultEffort
+		}
+	}
+	return out
+}
+
+// sessionDefaultEffort is the DefaultEffort of the model session names, matching a trailing "[1m]" marker as
+// providerModel does.
+func sessionDefaultEffort(defaults map[string]string, session string) string {
+	if effort := defaults[session]; effort != "" {
+		return effort
+	}
+	if id := proto.TrimModelWindow(session); id != session {
+		return defaults[id]
+	}
+	return ""
+}
+
 // noEffortModels are the IDs of l's models its gateway says take no thinking level (ProviderModel.NoEffort), for
 // `personad launch` to leave out the default level for one (launcher.env's no_effort, launchEffort).
 func noEffortModels(l proto.ManagedLauncher) []string {
@@ -1036,11 +1067,17 @@ func noEffortModels(l proto.ManagedLauncher) []string {
 }
 
 // launchEffort is the default level `personad launch` passes as --effort (launcher.env's effort), "" when the
-// session's model (sessionModel) is one of noEffort ("<id>" or "<id>[1m]", #8798): the provider's level is not asked
-// of a model the gateway says has none. Leaving the flag out does not make Claude Code send no level: to a model it
-// does not know it still sends its own default (high, 2.1.325). The start decides it once; a /model switch later in
-// the session keeps the level it has.
-func launchEffort(effort string, noEffort []string, session string) string {
+// launcher names no level and the session's model (session) has no DefaultEffort, or when that model is one of
+// noEffort ("<id>" or "<id>[1m]", #8798): the provider's level is not asked of a model the gateway says has none.
+// The launcher's own effort (launcherEffort, its configured Effort) wins over the session model's default; an empty
+// one follows the model the start actually runs. Leaving the flag out does not make Claude Code send no level: to a
+// model it does not know it still sends its own default (high, 2.1.325). The start decides it once; a /model switch
+// later in the session keeps the level it has.
+func launchEffort(launcherEffort string, modelDefaults ModelEffortDefaults, noEffort []string, session string) string {
+	effort := launcherEffort
+	if effort == "" {
+		effort = sessionDefaultEffort(modelDefaults, session)
+	}
 	if effort == "" || session == "" {
 		return effort
 	}

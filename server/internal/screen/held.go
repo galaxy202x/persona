@@ -15,6 +15,9 @@ const (
 	heldBody    = "Message body (this is what will be delivered):"
 	heldDeny    = "Deny — drop it and tell the sender it was declined"
 	heldDeliver = "Deliver this message to Claude"
+	// maxHeldTailLines bounds the non-blank rows that may follow Deliver in an active held-message
+	// dialog (optional always-deliver choices, the ctrl+x hint, and a Claude Code status bar).
+	maxHeldTailLines = 12
 )
 
 // heldCauses are the dialog's reasons, as it words them, by what they say.
@@ -50,7 +53,7 @@ func heldMessage(lines []string) *Dialog {
 			break
 		}
 	}
-	if title < 0 {
+	if title < 0 || isHistory(lines[title]) {
 		return nil
 	}
 	deny, deliver, cursor := -1, -1, -1
@@ -74,6 +77,19 @@ func heldMessage(lines []string) *Dialog {
 	}
 	if deny < 0 || deliver < 0 {
 		return nil
+	}
+	tail := 0
+	for i := deliver + 1; i < len(lines); i++ {
+		if clean[i] == "" {
+			continue
+		}
+		if isRule(lines[i]) || pickerEdge(lines[i]) || isHistory(lines[i]) || numberedRE.MatchString(lines[i]) {
+			return nil
+		}
+		tail++
+		if tail > maxHeldTailLines {
+			return nil
+		}
 	}
 	d := &Dialog{Held: &dialogwire.Held{}}
 	var who, why, body []string

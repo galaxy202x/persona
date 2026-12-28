@@ -1125,7 +1125,7 @@ struct AssistantText: View, Equatable {
     @Environment(\.assistantCardConversation) private var cardConversation
 
     /// In the new layout's box (not the words between an agent's steps).
-    private var boxed: Bool { layout.on && !quiet }
+    private var boxed: Bool { layout.on && !layout.reading && !quiet }
     /// Keep inline `persona-view` cards directly on the chat canvas instead of nesting them inside the prose box.
     private var splitsCardsOutOfBox: Bool {
         boxed && cardConversation != nil && !AssistantViewBlocks.parse(item.text ?? "").isEmpty

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 	"sync"
 	"time"
 )
@@ -123,12 +124,26 @@ func (e *Executor) scheduleLocked(p Proposal, recovered bool) {
 }
 
 func (e *Executor) run(p Proposal) {
-	summary, err := e.runner(e.ctx, p)
+	var (
+		summary  string
+		err      error
+		panicked bool
+	)
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		summary, err = e.runner(e.ctx, p)
+	}()
 	next, detail := StatusDone, ""
 	switch {
+	case panicked:
+		next, detail, summary = StatusFailed, interrupted, ""
 	case err != nil:
 		next, detail, summary = StatusFailed, err.Error(), ""
-	case e.ctx.Err() != nil:
+	case strings.TrimSpace(summary) == "" || p.placeholder(summary):
 		next, detail, summary = StatusFailed, interrupted, ""
 	}
 	_, saveErr := e.store.transitionExecution(p, next, summary, detail)

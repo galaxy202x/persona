@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -255,19 +256,134 @@ func (d *DB) AcquireManagerBackgroundLease(ctx context.Context, name, holder str
 	return l, nil
 }
 
+// CheckManagerBackgroundLease fences every checkpoint, including fast loops
+// over one sweep. Only the first checkpoint due for a heartbeat needs a write.
+// The database clock decides both expiry and the one-third TTL threshold.
+func (d *DB) CheckManagerBackgroundLease(ctx context.Context, l *ManagerBackgroundLease, ttl time.Duration) error {
+	if l == nil {
+		return ErrConversationLeaseLost
+	}
+	var due bool
+	err := d.pool.QueryRow(Control(ctx), `SELECT expires_at <= clock_timestamp()+make_interval(secs => $3)
+		FROM manager_background_leases WHERE name=$1 AND lease_token=$2 AND expires_at > clock_timestamp()`,
+		l.Name, l.Token, (clampLeaseTTL(ttl) * 2 / 3).Seconds()).Scan(&due)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrConversationLeaseLost
+	}
+	if err != nil || !due {
+		return err
+	}
+	return d.RenewManagerBackgroundLease(ctx, l, ttl)
+}
+
+type backgroundLeaseKey struct{ name, token string }
+type renewalRequest struct {
+	key backgroundLeaseKey
+	ttl time.Duration
+	ctx context.Context
+}
+type renewalBatch struct {
+	requests []renewalRequest
+	done     chan struct{}
+	expires  map[backgroundLeaseKey]time.Time
+	err      error
+}
+type backgroundRenewals struct {
+	mu      sync.Mutex
+	pending *renewalBatch
+}
+
 // RenewManagerBackgroundLease extends l between a sweep's checkpoints; ErrConversationLeaseLost once another holder
 // took it over.
+// Concurrent heartbeats share one control-pool statement per database. Only the waiting caller updates its lease.
 func (d *DB) RenewManagerBackgroundLease(ctx context.Context, l *ManagerBackgroundLease, ttl time.Duration) error {
 	if l == nil {
 		return ErrConversationLeaseLost
 	}
-	ctx = Control(ctx)
-	err := d.pool.QueryRow(ctx, `UPDATE manager_background_leases SET expires_at=clock_timestamp()+make_interval(secs => $3)
-	 WHERE name=$1 AND lease_token=$2 AND expires_at > clock_timestamp() RETURNING expires_at`, l.Name, l.Token, clampLeaseTTL(ttl).Seconds()).Scan(&l.ExpiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrConversationLeaseLost
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return err
+	key := backgroundLeaseKey{l.Name, l.Token}
+	b := d.renewals.join(renewalRequest{key, clampLeaseTTL(ttl), ctx}, d.renewBackgroundBatch)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.done:
+		if b.err != nil {
+			return b.err
+		}
+		exp, ok := b.expires[key]
+		if !ok {
+			return ErrConversationLeaseLost
+		}
+		l.ExpiresAt = exp
+		return nil
+	}
+}
+
+func (r *backgroundRenewals) join(req renewalRequest, write func([]renewalRequest) (map[backgroundLeaseKey]time.Time, error)) *renewalBatch {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pending == nil {
+		b := &renewalBatch{done: make(chan struct{})}
+		r.pending = b
+		time.AfterFunc(2*time.Millisecond, func() {
+			defer close(b.done)
+			r.mu.Lock()
+			r.pending = nil
+			r.mu.Unlock()
+			b.expires, b.err = write(b.requests)
+		})
+	}
+	r.pending.requests = append(r.pending.requests, req)
+	return r.pending
+}
+
+// A short lease must not shorten another heartbeat's query budget.
+func renewalBatchTimeout(current, ttl time.Duration) time.Duration {
+	return max(current, min(5*time.Second, clampLeaseTTL(ttl)/3))
+}
+
+func (d *DB) renewBackgroundBatch(requests []renewalRequest) (map[backgroundLeaseKey]time.Time, error) {
+	var names, tokens []string
+	var seconds []float64
+	var timeout time.Duration
+	for _, r := range requests {
+		if r.ctx.Err() != nil {
+			continue
+		}
+		names = append(names, r.key.name)
+		tokens = append(tokens, r.key.token)
+		seconds = append(seconds, r.ttl.Seconds())
+		timeout = renewalBatchTimeout(timeout, r.ttl)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	// A single caller's cancellation must not cancel unrelated heartbeats.
+	ctx, cancel := context.WithTimeout(Control(context.Background()), timeout)
+	defer cancel()
+	rows, err := d.pool.Query(ctx, `UPDATE manager_background_leases AS l
+		SET expires_at=clock_timestamp()+make_interval(secs => r.ttl)
+		FROM (SELECT name, token, max(ttl) AS ttl
+			FROM unnest($1::text[], $2::text[], $3::float8[]) AS u(name, token, ttl)
+			GROUP BY name, token) r
+		WHERE l.name=r.name AND l.lease_token=r.token AND l.expires_at > clock_timestamp()
+		RETURNING l.name, l.lease_token, l.expires_at`, names, tokens, seconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[backgroundLeaseKey]time.Time, len(names))
+	for rows.Next() {
+		var key backgroundLeaseKey
+		var exp time.Time
+		if err := rows.Scan(&key.name, &key.token, &exp); err != nil {
+			return nil, err
+		}
+		out[key] = exp
+	}
+	return out, rows.Err()
 }
 
 // ReleaseManagerBackgroundLease lets l go; a lease another holder took over is left alone.

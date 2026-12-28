@@ -717,6 +717,22 @@ func NormalizeSupersededFailure(superseded bool, err, errSuperseded error) (bool
 	return superseded, err
 }
 
+// SessionReportsWritable reports whether a listed session row says it may write. The rule mirrors the node
+// task-workspace Executor.observedFor (node/taskworkspace/local/task_workspace_launch.go): a read-only start accepts
+// the empty, default, plan, readonly and read-only permission modes; acceptEdits, auto, bypassPermissions and an
+// unknown mode report a writable session. Empty and default are not writable: an enforced read-only start records
+// default on the node (runtimes_start.go) and a starting/unknown row reports an empty mode, so treating either as
+// writable would stop a read-only task reclaiming its own session. ReadOnlyReason is intentionally ignored: it is a
+// UI explanation of why the row cannot accept messages now (stopped, no plugin, ...), not write permission.
+func SessionReportsWritable(c proto.Session) bool {
+	switch c.PermissionMode {
+	case "", proto.ModeDefault, proto.ModePlan, "readonly", "read-only":
+		return false
+	default:
+		return true
+	}
+}
+
 // RetryCandidate prefers a confirmed creation ID in either kind of workspace.
 // Only a verified dedicated directory can match a session without a creation ID.
 // A launcher override cannot silently switch away from an existing session.

@@ -40,7 +40,7 @@ func DefaultFile(home string) string { return filepath.Join(DefaultDir(home), Fi
 var Moved = []string{
 	"lark", "lark_gate", "connector_gate", "connector_auto_confirm", "github", "imessage", "google", "microsoft", "bots",
 	"extensions", "plugins", "trusted_extension_markets", "extension_market", "extension_egress", "extension_resources", "extension_memory_engines", "extension_sandbox_grants", "extension_runtime", "ui_page_sessions", "usage", "sent_ledger_days", "sent_recall_hours",
-	"agents", "kb", "ai", "inbox", "hook_timeout_minutes",
+	"agents", "kb", "ai", "inbox", "hook_timeout_minutes", "todos",
 	"assistant.owner", "assistant.notes", "assistant.machine", "assistant.launcher", "assistant.memory_dreaming",
 	"assistant.outbound_voice_gate", "assistant.outbound_compose_mode", "assistant.outbound_doc_brief_mode",
 	"assistant.complete_agentless_todos", "assistant.auto_approve_reversible_settings", "assistant.supervision_batch_minutes",

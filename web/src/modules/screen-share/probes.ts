@@ -71,8 +71,11 @@ export function probeHub(on: (ms: number) => void, origin: string = window.locat
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight = false;
+  let activeAbort: AbortController | null = null;
+  let activeTimeout: ReturnType<typeof setTimeout> | undefined;
 
   const settle = (url: string) => {
+    if (stopped) return;
     const p = pending.get(url);
     if (!p || p.ok === undefined || p.ms === undefined) return; // both halves are needed
     pending.delete(url);
@@ -97,7 +100,9 @@ export function probeHub(on: (ms: number) => void, origin: string = window.locat
     const p: Pending = { at: performance.now() };
     pending.set(url, p);
     const ask = new AbortController();
+    activeAbort = ask;
     const late = setTimeout(() => ask.abort(), PROBE_TIMEOUT_MS);
+    activeTimeout = late;
     try {
       // no-store: an answer from a cache would time nothing; manual: a sign-in layer's redirect is not the hub.
       const res = await fetch(url, { cache: "no-store", redirect: "manual", signal: ask.signal });
@@ -107,8 +112,11 @@ export function probeHub(on: (ms: number) => void, origin: string = window.locat
       p.ok = false;
     } finally {
       clearTimeout(late);
+      if (activeTimeout === late) activeTimeout = undefined;
+      if (activeAbort === ask) activeAbort = null;
       inFlight = false;
     }
+    if (stopped) return;
     settle(url);
     // An entry that never came (a full buffer does not stop observers, but a browser may skip it): given up later.
     const now = performance.now();
@@ -132,6 +140,11 @@ export function probeHub(on: (ms: number) => void, origin: string = window.locat
   return () => {
     stopped = true;
     clearTimeout(timer);
+    timer = undefined;
+    clearTimeout(activeTimeout);
+    activeTimeout = undefined;
+    activeAbort?.abort();
+    activeAbort = null;
     seen.disconnect();
     document.removeEventListener("visibilitychange", shown);
     pending.clear();

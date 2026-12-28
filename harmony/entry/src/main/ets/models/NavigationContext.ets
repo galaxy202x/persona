@@ -39,4 +39,33 @@ export class NavigationContext {
   static destination(row: ResourceRow): string {
     return ['session', 'conversation', 'inbox', 'todo', 'knowledge', 'file', 'todo_source', 'todo_thread'].includes(row.kind) ? row.kind : 'resource';
   }
+  private static pendingFlushers: Set<() => void> = new Set();
+  static registerPendingFlush(flush: () => void): void {
+    NavigationContext.pendingFlushers.add(flush);
+  }
+  static unregisterPendingFlush(flush: () => void): void {
+    NavigationContext.pendingFlushers.delete(flush);
+  }
+  static flushPendingSaves(): void {
+    const flushers = Array.from(NavigationContext.pendingFlushers.values());
+    for (let i = 0; i < flushers.length; i++) {
+      try {
+        flushers[i]();
+      } catch (err) {
+        console.warn('navigation:flush_failed', err instanceof Error ? err.name : 'error');
+      }
+    }
+  }
+  private static transitionWindowHandler: ((idleTimeoutMs: number) => void) | undefined = undefined;
+  static setTransitionWindowHandler(handler?: (idleTimeoutMs: number) => void): void {
+    NavigationContext.transitionWindowHandler = handler;
+  }
+  static notifyTransitionActivity(idleTimeoutMs: number = 1500): void {
+    if (!NavigationContext.transitionWindowHandler) return;
+    try {
+      NavigationContext.transitionWindowHandler(idleTimeoutMs);
+    } catch (err) {
+      console.warn('navigation:transition_window_failed', err instanceof Error ? err.name : 'error');
+    }
+  }
 }

@@ -219,12 +219,11 @@ type pipelineLink struct {
 	history          []pipelineChatMessage
 	pendingTools     map[string]bool
 	pendingToolOrder []string
+	pendingUsers     []string
 	pendingToolFinal bool
 	replySeq         int
-	turnWanted       bool
-	llmActive        bool
-	replyStarted     bool
-	interruptedCur   bool
+	interruptPending int
+	turnWanted, llmActive, replyStarted, interruptedCur bool
 	llmCancel        context.CancelFunc
 	estPlayEnd       time.Time
 	heardID          string // a pipeline.heard that came before its reply was kept, and its text
@@ -326,11 +325,7 @@ func (p *pipelineLink) Write(ctx context.Context, _ websocket.MessageType, raw [
 	switch m.Type {
 	case "pipeline.start":
 		if m.ReadAloud {
-			return p.emit(ctx, map[string]any{
-				"type":    "pipeline.error",
-				"code":    "unsupported_capability",
-				"message": "pipeline dialect does not support read-aloud sessions",
-			})
+			return p.emit(ctx, map[string]any{"type": "pipeline.error", "code": "unsupported_capability", "message": "pipeline dialect does not support read-aloud sessions"})
 		}
 		p.mu.Lock()
 		if m.Model != "" {
@@ -343,11 +338,7 @@ func (p *pipelineLink) Write(ctx context.Context, _ websocket.MessageType, raw [
 		}
 		p.tools = convertPipelineTools(m.Tools)
 		p.mu.Unlock()
-		return p.emit(ctx, map[string]any{
-			"type":              "pipeline.started",
-			"rate":              24000,
-			"output_modalities": []string{"text"},
-		})
+		return p.emit(ctx, map[string]any{"type": "pipeline.started", "rate": 24000, "output_modalities": []string{"text"}})
 
 	case "pipeline.instructions":
 		p.mu.Lock()
@@ -373,7 +364,7 @@ func (p *pipelineLink) Write(ctx context.Context, _ websocket.MessageType, raw [
 		shouldEmitInterrupt := speechStarted && p.interruptLocked()
 		p.mu.Unlock()
 		if shouldEmitInterrupt {
-			_ = p.emit(p.sessionCtx, map[string]any{"type": "pipeline.interrupted"})
+			p.emitInterrupt()
 		}
 		for _, utt := range utterances {
 			select {
@@ -396,7 +387,7 @@ func (p *pipelineLink) Write(ctx context.Context, _ websocket.MessageType, raw [
 		p.scheduleTurnLocked()
 		p.mu.Unlock()
 		if shouldEmitInterrupt {
-			_ = p.emit(p.sessionCtx, map[string]any{"type": "pipeline.interrupted"})
+			p.emitInterrupt()
 		}
 		return nil
 
@@ -483,9 +474,20 @@ func (p *pipelineLink) interruptLocked() bool {
 	p.estPlayEnd = time.Time{}
 	if speaking && !p.interruptedCur {
 		p.interruptedCur = true
+		p.interruptPending++
 		return true
 	}
 	return false
+}
+
+func (p *pipelineLink) emitInterrupt() {
+	_ = p.emit(p.sessionCtx, map[string]any{"type": "pipeline.interrupted"})
+	p.mu.Lock()
+	p.interruptPending--
+	if p.interruptPending == 0 && p.turnWanted {
+		signalChan(p.turnWake)
+	}
+	p.mu.Unlock()
 }
 
 // settlePendingToolsLocked closes any unanswered tool calls in history with an in-progress marker
@@ -505,8 +507,13 @@ func (p *pipelineLink) settlePendingToolsLocked() {
 	p.pendingToolFinal = false
 }
 
-// addUserLocked adds a user line to history, after the tool calls it leaves unanswered (mu held).
+// addUserLocked adds a user line to history, queuing it while an LLM turn is active so the
+// active reply is recorded first (mu held).
 func (p *pipelineLink) addUserLocked(text string) {
+	if p.llmActive {
+		p.pendingUsers = append(p.pendingUsers, text)
+		return
+	}
 	p.settlePendingToolsLocked()
 	p.history = append(p.history, pipelineChatMessage{Role: "user", Content: text})
 	p.trimHistoryLocked()
@@ -677,7 +684,7 @@ func (p *pipelineLink) turnWorker() {
 		}
 		for {
 			p.mu.Lock()
-			if !p.turnWanted || p.sessionCtx.Err() != nil {
+			if !p.turnWanted || p.interruptPending > 0 || p.sessionCtx.Err() != nil {
 				p.mu.Unlock()
 				break
 			}
@@ -685,10 +692,7 @@ func (p *pipelineLink) turnWorker() {
 			p.replySeq++
 			replyID := fmt.Sprintf("pipe-%d", p.replySeq)
 			turnCtx, turnCancel := context.WithCancel(p.sessionCtx)
-			p.llmActive = true
-			p.replyStarted = false
-			p.interruptedCur = false
-			p.llmCancel = turnCancel
+			p.llmActive, p.replyStarted, p.interruptedCur, p.llmCancel = true, false, false, turnCancel
 
 			model := p.model
 			msgs := make([]pipelineChatMessage, 0, len(p.history)+1)
@@ -706,10 +710,12 @@ func (p *pipelineLink) turnWorker() {
 			turnCancel()
 
 			p.mu.Lock()
-			p.llmActive = false
-			p.replyStarted = false
-			p.llmCancel = nil
-			more := p.turnWanted && p.sessionCtx.Err() == nil
+			p.llmActive, p.replyStarted, p.llmCancel = false, false, nil
+			for _, text := range p.pendingUsers {
+				p.addUserLocked(text)
+			}
+			p.pendingUsers = nil
+			more := p.turnWanted && p.interruptPending == 0 && p.sessionCtx.Err() == nil
 			p.mu.Unlock()
 			if !more {
 				break
@@ -805,12 +811,7 @@ func (p *pipelineLink) runChatTurn(turnCtx context.Context, replyID, model strin
 	p.mu.Unlock()
 
 	for _, tc := range completedTools {
-		if err := p.emit(turnCtx, map[string]any{
-			"type":      "pipeline.tool_call",
-			"call_id":   tc.ID,
-			"name":      tc.Function.Name,
-			"arguments": tc.Function.Arguments,
-		}); err != nil {
+		if err := p.emit(turnCtx, map[string]any{"type": "pipeline.tool_call", "call_id": tc.ID, "name": tc.Function.Name, "arguments": tc.Function.Arguments}); err != nil {
 			return
 		}
 	}
@@ -818,11 +819,7 @@ func (p *pipelineLink) runChatTurn(turnCtx context.Context, replyID, model strin
 }
 
 func (p *pipelineLink) doChatRequest(ctx context.Context, model string, msgs []pipelineChatMessage, tools []pipelineChatTool) (*http.Response, error) {
-	body := map[string]any{
-		"model":    model,
-		"messages": msgs,
-		"stream":   true,
-	}
+	body := map[string]any{"model": model, "messages": msgs, "stream": true}
 	if len(tools) > 0 {
 		body["tools"] = tools
 	}

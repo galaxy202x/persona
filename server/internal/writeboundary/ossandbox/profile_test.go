@@ -137,3 +137,29 @@ func TestSeatbeltProfileDoesNotWidenLinkOrMissingRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestSeatbeltProfileAllowsScopedPTY(t *testing.T) {
+	profile := seatbeltProfile([]string{"/tmp/allowed"})
+	for _, want := range []string{
+		`(allow file-write-data (literal "/dev/null" "/dev/tty" "/dev/ptmx"))`,
+		`(allow file-write-data (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))`,
+	} {
+		if !strings.Contains(profile, want) {
+			t.Errorf("profile missing %s:\n%s", want, profile)
+		}
+	}
+	for _, forbidden := range []string{
+		`(allow file-write-data (regex #"^/dev/ttys[0-9]+$"))`,
+		`(subpath "/dev")`,
+	} {
+		if strings.Contains(profile, forbidden) {
+			t.Errorf("profile contains overly broad rule %s:\n%s", forbidden, profile)
+		}
+	}
+	if got := balancedParens(profile); got != 0 {
+		t.Errorf("profile parentheses are unbalanced: %d\n%s", got, profile)
+	}
+	if got := strings.Count(profile, "(allow file-write*"); got != 1 {
+		t.Errorf("profile has %d writable root rules, want 1\n%s", got, profile)
+	}
+}

@@ -15,25 +15,37 @@ const runtime = createKiroRuntime({
 })
 const alive = setInterval(() => {}, 60_000)
 let stopping = false
-const shutdown = () => {
+const shutdown = (exitCode = 0) => {
   if (stopping) return
   stopping = true
   clearInterval(alive)
-  void runtime.stop().finally(() => process.exit(0))
+  let code = exitCode
+  void Promise.resolve()
+    .then(() => runtime.stop())
+    .catch((err) => {
+      console.error(`persona-kiro: ${err?.message || err}`)
+      code = 1
+    })
+    .finally(() => {
+      process.stdin.destroy()
+      process.exit(code)
+    })
 }
-for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, shutdown)
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => shutdown(0))
 // Supervised by the node: exit when the node goes away and its end of stdin closes.
 if (values['parent-stdin'] && !process.stdin.isTTY) {
-  for (const event of ['end', 'close', 'error']) process.stdin.on(event, shutdown)
+  const onStdinClosed = () => shutdown(0)
+  for (const event of ['end', 'close', 'error']) process.stdin.on(event, onStdinClosed)
   process.stdin.resume()
+  if (process.stdin.readableEnded || process.stdin.destroyed) shutdown(0)
 }
-try {
-  await runtime.start()
-} catch (error) {
-  stopping = true
-  console.error(`persona-kiro: ${error.message}`)
-  clearInterval(alive)
-  await runtime.stop()
-  process.exitCode = 1
-  process.stdin.destroy()
+if (!stopping) {
+  try {
+    await runtime.start()
+  } catch (error) {
+    if (!stopping) {
+      console.error(`persona-kiro: ${error?.message || error}`)
+      shutdown(1)
+    }
+  }
 }

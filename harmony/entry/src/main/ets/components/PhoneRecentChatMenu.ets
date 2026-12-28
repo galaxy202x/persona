@@ -4,8 +4,10 @@ import {
   applyPinChangeToSidebarConfig,
   conversationPinsSupported,
   isConversationPinned,
-  mapConversationPinErrorCode
+  mapConversationPinErrorCode,
+  stripConversationGroupTags
 } from '../core/ConversationPins';
+import { memberRowKey, withConversationTags } from '../models/ConversationMembership';
 import { Symbols } from '../design/Symbols';
 import { tr, trError } from '../design/Strings';
 import { ClientModel } from '../models/ClientModel';
@@ -57,12 +59,14 @@ export async function toggleOrdinaryConversationPin(
   model: ClientModel,
   row: ResourceRow,
   owner: GroupOwner | undefined,
-  current: () => boolean
+  current: () => boolean,
+  extraGroupTags?: readonly string[]
 ): Promise<boolean> {
   if (!ownsOrder(model, owner) || !current() || !canToggleOrdinaryConversationPin(model, row)) return false;
   const sid = (row.session || row.id || '').trim();
   const config = Wire.parse(model.sidebarConfig);
-  const nextPinned = !isConversationPinned(config, sid);
+  const rowTags = Wire.strings(row.readData(), 'tags');
+  const nextPinned = !isConversationPinned(config, sid, rowTags, extraGroupTags);
   const manager = owner!.manager;
   const path = '/api/v1/assistant/conversations/' + encodeURIComponent(sid) + '/pin';
   if (model.operationBlocked(path)) {
@@ -79,7 +83,24 @@ export async function toggleOrdinaryConversationPin(
       await repo.unpinConversation(sid, manager, admit);
     }
     if (!ownsOrder(model, owner)) return false;
-    model.sidebarConfig = JSON.stringify(applyPinChangeToSidebarConfig(Wire.parse(model.sidebarConfig), sid, row.machine, nextPinned));
+    const nextConfig = applyPinChangeToSidebarConfig(Wire.parse(model.sidebarConfig), sid, row.machine, nextPinned);
+    model.sidebarConfig = JSON.stringify(nextConfig);
+    // Pinning atomically removes custom sidebar group tags so the chat renders only in Pinned.
+    if (nextPinned) {
+      let tagsChanged = false;
+      const updatedRows = model.conversations.map((item: ResourceRow): ResourceRow => {
+        if ((item.session || item.id) !== sid || item.machine !== row.machine) return item;
+        const stripped = stripConversationGroupTags(nextConfig, Wire.strings(item.readData(), 'tags'), extraGroupTags);
+        const updated = withConversationTags(item, stripped);
+        if (updated !== item) tagsChanged = true;
+        return updated;
+      });
+      if (tagsChanged) {
+        model.conversations = updatedRows;
+        const key = memberRowKey(model.profile.id, manager, row);
+        if (key) model.rosterMembershipRead?.forget(key);
+      }
+    }
     toastCenter.success(tr(nextPinned ? 'phone_chat_pinned_ordinary' : 'phone_chat_unpinned_ordinary'));
     model.refreshAssistantSettings().catch(() => {});
     model.refresh().catch(() => {});
@@ -102,7 +123,8 @@ export async function toggleOrdinaryConversationPin(
 
 export function canReorderRecentChat(model: ClientModel, row: ResourceRow, rowCount: number): boolean {
   const sid = row.session || row.id;
-  if (isBackgroundSupervisorChat(model, row) || isConversationPinned(Wire.parse(model.sidebarConfig), sid)) return false;
+  const rowTags = Wire.strings(row.readData(), 'tags');
+  if (isBackgroundSupervisorChat(model, row) || isConversationPinned(Wire.parse(model.sidebarConfig), sid, rowTags)) return false;
   return rowCount > 1 || model.conversationOrder.length > 0;
 }
 
@@ -190,7 +212,9 @@ export struct PhoneRecentChatMenu {
   @Param @Require @Once current: () => boolean;
 
   private orderIndex(): number { return recentSessionIds(this.bindings).indexOf(this.row.session || this.row.id); }
-  private isRowPinned(): boolean { return isConversationPinned(Wire.parse(this.model.sidebarConfig), this.row.session || this.row.id); }
+  private isRowPinned(): boolean {
+    return isConversationPinned(Wire.parse(this.model.sidebarConfig), this.row.session || this.row.id, Wire.strings(this.row.readData(), 'tags'));
+  }
 
   private reset(): void {
     // This predicate belongs to the sidebar. Dismissing this native menu is not a change of target.

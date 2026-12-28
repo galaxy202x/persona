@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AssistantSnapshot
+import persona.core.contracts.api.SidebarPrefs
 import persona.core.designsystem.*
 import persona.core.domain.inbox.InboxItem
 import persona.feature.assistant.AssistantSidebarContent
@@ -71,7 +72,9 @@ class InboxUnreadBadgeShotsTest {
                                     onOpen = {}, onAction = {}, onSettings = {}, onInbox = {}, onKnowledge = {},
                                     onTodos = null, todoCount = 0, showTodos = false, inboxCount = inboxUnreadCount(records, conversations),
                                     settingsCount = 0, settingsDot = false, settingsBadge = null, pages = emptyList(),
-                                    onPage = {}, onRetired = {})
+                                    onPage = {}, onRetired = {},
+                                    sidebarPrefs = SidebarPrefs(shown = listOf("inbox")),
+                                    sidebarEnabled = listOf("inbox"))
                             }
                         }
                     }

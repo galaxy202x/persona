@@ -283,9 +283,9 @@ func (s *oncallStore) agentSearch(q string) (map[string]any, error) {
 )
 SELECT case_id, seq, severity, status, needs_code_change, chat_name, case_title, external, role, at, body
 FROM items
-WHERE instr(lower(body), lower(?1)) > 0
-   OR instr(lower(case_title), lower(?1)) > 0
-   OR instr(lower(chat_name), lower(?1)) > 0
+WHERE instr(oncall_lower(body), oncall_lower(?1)) > 0
+   OR instr(oncall_lower(case_title), oncall_lower(?1)) > 0
+   OR instr(oncall_lower(chat_name), oncall_lower(?1)) > 0
 ORDER BY at DESC, external DESC
 LIMIT 20`
 	rows, err := s.db.Query(searchSQL, q)

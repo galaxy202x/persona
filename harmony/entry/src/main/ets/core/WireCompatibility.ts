@@ -2,11 +2,15 @@
 export const legacyProduct: string = 'jarvis';
 export const legacyContextTag: string = 'jarvis-context';
 export const legacyFileTag: string = 'jarvis-file';
-export const legacyClientHeader: string = 'X-Jarvis-Client';
-export const legacyOperationHeader: string = 'X-Jarvis-Op-Id';
 export function isPairingScheme(value: string): boolean { return value === 'persona:' || value === 'jarvis:'; }
-export function isPairingAddress(value: string): boolean { return value.startsWith('persona:') || value.startsWith('jarvis:'); }
-export function isPairingLink(value: string): boolean { return value.startsWith('persona://pair') || value.startsWith('jarvis://pair'); }
+export function isPairingAddress(value: string): boolean {
+  const lower = value.toLowerCase();
+  return lower.startsWith('persona:') || lower.startsWith('jarvis:');
+}
+export function isPairingLink(value: string): boolean {
+  const lower = value.toLowerCase();
+  return lower.startsWith('persona://pair') || lower.startsWith('jarvis://pair');
+}
 
 /** Normalize supported Persona deep links at the compatibility boundary. */
 export function canonicalPersonaLink(value: string): string {

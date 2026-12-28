@@ -102,14 +102,15 @@ const (
 )
 
 // SendPayload builds the channel send params for a reviewed DM answer or the one-time hold notice. The class picks a
-// distinct ref so the extension's per-ref send ledger never collapses the placeholder into the approved draft; the
-// extension resolves the visitor chat from reply_to (the original guest request id).
+// distinct ref so the extension's per-ref send ledger never collapses the placeholder into the approved draft. The
+// channel is intentionally omitted: the manager resolves it from the receive-time source (or the sole policy after a
+// restart) and refuses an ambiguous source.
 func SendPayload(chatID, requestID, text, class string) map[string]any {
 	ref := "larkxdm:" + requestID
 	if class == SendClassHoldNotice {
 		ref = "larkxdm-hold:" + requestID
 	}
-	return map[string]any{"channel": "larkx", "ref": ref, "text": text,
+	return map[string]any{"ref": ref, "text": text,
 		"kind": "answer", "reply_to": requestID}
 }
 

@@ -191,3 +191,49 @@ func noAttachmentSymlinks(path string) bool {
 		path = parent
 	}
 }
+
+// Check the configured attachment root and every component below it. System
+// ancestors above the root (for example /var on macOS) may be symlinks.
+func noAttachmentSymlinksWithin(root, path string) bool {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(rootAbs, pathAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	if st, err := os.Lstat(rootAbs); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return false
+		}
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	cur := rootAbs
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return true
+			}
+			return false
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if i < len(parts)-1 && !st.IsDir() {
+			return false
+		}
+	}
+	return true
+}

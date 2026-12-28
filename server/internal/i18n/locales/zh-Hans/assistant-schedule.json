@@ -39,6 +39,7 @@
   "busy_skipped": "上一轮还在运行，这次跳过",
   "previous_round_task_running": "上一轮的任务「{title}」还在进行，这次跳过",
   "busy_wait": "上一轮还在运行，等它跑完再试",
+  "question_checks_missing": "部分信息复核结果未保存，未完成的问题仍在复核队列中。",
   "run_failed": "定时任务失败：{name}",
   "run_unconfirmed": "「{name}」的结果尚未确认",
   "conclusion_done": "定时任务「{name}」跑完了",

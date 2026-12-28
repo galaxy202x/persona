@@ -64,7 +64,7 @@ def run(args):
                             data = {"todos": [TODO]}
                         elif path.endswith("/items"):
                             data = {"items": [{"id": "demo-answer", "seq": 1, "role": "assistant", "kind": "text", "text": "今天的推送记录都在这里。", "ts": AT}], "has_more": False}
-                        elif path == "/push/ln-mode":
+                        elif path in ("/push/ln-mode", "/push/grading"):
                             data = {"enabled": args.ln == "on"}
                         elif path == "/push/intercepts":
                             data = {"intercepts": HELD}

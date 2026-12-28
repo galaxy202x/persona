@@ -755,8 +755,10 @@ func TestColdStart_ZeroS6HotSlotImmediate(t *testing.T) {
 	}
 }
 
-// Conflict resolution lets the newer, higher-confidence rule win (SupersedesRuleID),
-// demotes the loser's RankScore by 0.5x, NEVER auto-rewrites Poles, and emits PropRuleReconcile.
+// Conflict resolution requires verifiable direct user correction evidence in the same scope
+// before automatically superseding an older conflicting rule (demoting the loser's RankScore
+// by 0.5x, NEVER auto-rewriting Poles, and emitting PropRuleReconcile). Without verifiable
+// direct correction evidence, conflicts stay pending confirmation.
 func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testing.T) {
 	s := NewState()
 	older := &LedgerRule{
@@ -780,12 +782,27 @@ func TestConflictResolution_1107NewerHigherConfidenceWinsNoPolesRewrite(t *testi
 	s.Rules[older.ID] = older
 	s.Rules[newer.ID] = newer
 
+	// Without verifiable direct user correction evidence, conflict defers to manual confirmation.
+	pendingProps := s.ResolveConflicts(nil, "2026-10-30")
+	if newer.SupersedesRuleID != "" || len(newer.SupersedesRuleIDs) != 0 || IsSupersededByLiveRule(s, older.ID) {
+		t.Fatalf("conflict without verifiable direct user correction must defer, got supersedes=%q ids=%v", newer.SupersedesRuleID, newer.SupersedesRuleIDs)
+	}
+	if !hasProposalKind(pendingProps, PropRuleReconcile) {
+		t.Fatalf("expected pending PropRuleReconcile proposal, got %+v", pendingProps)
+	}
+
+	// With verifiable direct user correction evidence in the same scope, newer supersedes older.
+	newer.ViolationEvents = []SightingEvent{{
+		ID:    "e-corr-watering",
+		Day:   "2026-10-29",
+		Quote: "Stop applying greenhouse watering schedule changes directly, verify and confirm first instead.",
+	}}
 	beforeLoserScore := RankScore(s, older, nil, "2026-10-30")
 	props := s.ResolveConflicts(nil, "2026-10-30")
 	afterLoserScore := RankScore(s, older, nil, "2026-10-30")
 
-	if newer.SupersedesRuleID != older.ID {
-		t.Fatalf("expected newer higher-confidence rule to supersede older, got %q", newer.SupersedesRuleID)
+	if newer.SupersedesRuleID != older.ID || !slices.Equal(newer.SupersedesRuleIDs, []string{older.ID}) {
+		t.Fatalf("expected newer verifiable correction rule to supersede older, got single=%q multi=%v", newer.SupersedesRuleID, newer.SupersedesRuleIDs)
 	}
 	if !IsSupersededByLiveRule(s, older.ID) {
 		t.Fatal("older rule must report IsSupersededByLiveRule=true")

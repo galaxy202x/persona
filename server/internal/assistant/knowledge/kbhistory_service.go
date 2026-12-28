@@ -2,7 +2,9 @@ package knowledge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 )
 
@@ -34,7 +36,7 @@ func (c *Component) HistoryWake() {
 // historyLoop runs the import while ctx lasts, looking every minute (at once when woken). Without the knowledge-history
 // module there is no import and it returns at once.
 func (c *Component) historyLoop(ctx context.Context) {
-	if c.kb.dir == "" || c.ui == nil {
+	if c.kb.dir == "" || c.runner == nil {
 		return
 	}
 	t := time.NewTicker(kbHistoryPoll)
@@ -59,8 +61,8 @@ func (c *Component) kbHistoryRound(ctx context.Context) {
 	if set := c.Settings(ctx); set == nil || !set.History.On() {
 		return
 	}
-	ctx, done, prepare, ok := c.historyRun(ctx)
-	if !ok || prepare == nil {
+	ctx, done, slot, ok := c.historyRun(ctx)
+	if !ok {
 		return
 	}
 	defer done()
@@ -68,7 +70,13 @@ func (c *Component) kbHistoryRound(ctx context.Context) {
 	if err != nil || e.Store.ReadOnly() {
 		return
 	}
-	if err := c.ui.RunScheduled(ctx, e.Store.Dir, prepare); err != nil && !errors.Is(err, context.Canceled) {
+	prepare := func(ctx context.Context, data json.RawMessage, result *[]int) error {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, err := slot.CallJSON(ctx, http.MethodPost, "/prepare", data, "", result)
+		return err
+	}
+	if err := c.runner.RunScheduled(ctx, e.Store.Dir, prepare); err != nil && !errors.Is(err, context.Canceled) {
 		c.host.Logf("kb history: %v", err)
 	}
 }

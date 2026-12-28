@@ -198,6 +198,59 @@ func inlineShellOptionArg(shell, rest string) bool {
 	}
 }
 
+// parseFishScripts extracts script operand indices for a fish invocation and
+// reports whether any script is passed inline (--command=..., --init-command=...,
+// -c..., -C...) or multiple -c/-C scripts are present so callers that only
+// inspect a single operand can fail closed.
+func parseFishScripts(words []string) (indices []int, opaque bool) {
+	for i := 1; i < len(words); i++ {
+		option := words[i]
+		if option == "--" || option == "-" || !strings.HasPrefix(option, "-") {
+			break
+		}
+		if option == "--command" || option == "--init-command" {
+			if i+1 < len(words) {
+				indices = append(indices, i+1)
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(option, "--command=") || strings.HasPrefix(option, "--init-command=") {
+			opaque = true
+			continue
+		}
+		if WrapperHasOption("--debug --debug-output --features --profile --profile-startup", option) {
+			i++
+			continue
+		}
+		if strings.HasPrefix(option, "--") {
+			continue
+		}
+		for j := 1; j < len(option); j++ {
+			switch option[j] {
+			case 'c', 'C':
+				if j+1 < len(option) {
+					opaque = true
+					j = len(option)
+				} else if i+1 < len(words) {
+					indices = append(indices, i+1)
+					i++
+				}
+			case 'd', 'o', 'f', 'p':
+				if j+1 < len(option) {
+					j = len(option)
+				} else {
+					i++
+				}
+			}
+		}
+	}
+	if len(indices) > 1 {
+		opaque = true
+	}
+	return indices, opaque
+}
+
 // A shell consumes the command operand selected by -c (including -lc, -cl, post--c flags/--,
 // and bundled -o/-O options) or --command. Match basenames with optional numeric versions,
 // such as ksh93 and bash5.2.
@@ -209,7 +262,15 @@ func ShellScriptIndex(words []string) int {
 	if !CommandShells[shell] {
 		return -1
 	}
-	directArg := shell == "csh" || shell == "tcsh" || shell == "fish"
+	if shell == "fish" {
+		indices, _ := parseFishScripts(words)
+		if len(indices) > 0 {
+			return indices[0]
+		}
+		return -1
+	}
+	directArg := shell == "csh" || shell == "tcsh"
+	takesCapO := shell == "bash" || shell == "rbash" || shell == "sh"
 	wantScript := false
 	for i := 1; i < len(words); i++ {
 		option := words[i]
@@ -240,6 +301,7 @@ func ShellScriptIndex(words []string) int {
 		}
 		isMinus := option[0] == '-'
 		extraArgs := 0
+		endOpts := false
 		for j := 1; j < len(option); j++ {
 			switch option[j] {
 			case 'c':
@@ -252,7 +314,20 @@ func ShellScriptIndex(words []string) int {
 					}
 					wantScript = true
 				}
-			case 'o', 'O':
+			case 'b':
+				if shell == "zsh" {
+					endOpts = true
+				}
+			case 'o':
+				if inlineShellOptionArg(shell, option[j+1:]) {
+					j = len(option)
+					break
+				}
+				extraArgs++
+			case 'O':
+				if !takesCapO {
+					continue
+				}
 				if inlineShellOptionArg(shell, option[j+1:]) {
 					j = len(option)
 					break
@@ -261,6 +336,12 @@ func ShellScriptIndex(words []string) int {
 			}
 		}
 		i += extraArgs
+		if endOpts {
+			if wantScript && i+1 < len(words) {
+				return i + 1
+			}
+			return -1
+		}
 	}
 	return -1
 }
@@ -306,6 +387,9 @@ func ShellCommandUnknown(cmd string, includeCLI bool, depth int) bool {
 		for i, word := range call.Args {
 			words[i], dynamic[i] = ExecutionWord(word)
 		}
+		if !dynamic[0] {
+			words[0] = strings.TrimPrefix(words[0], "=")
+		}
 		rest, parsed := UnwrapCommand(words)
 		offset := len(words) - len(rest)
 		if !parsed {
@@ -327,7 +411,16 @@ func ShellCommandUnknown(cmd string, includeCLI bool, depth int) bool {
 				unknown = ShellCommandUnknown(strings.Join(rest[1:], " "), includeCLI, depth+1)
 			}
 		}
-		if i := ShellScriptIndex(rest); i >= 0 {
+		if strings.TrimRight(name, "0123456789.") == "fish" {
+			indices, opaque := parseFishScripts(rest)
+			if opaque {
+				unknown = true
+			} else {
+				for _, i := range indices {
+					unknown = unknown || dynamic[offset+i]
+				}
+			}
+		} else if i := ShellScriptIndex(rest); i >= 0 {
 			// A dynamic script is opaque here. A literal one is classified recursively by ClassifyLarkAt after its own
 			// assignments have been normalized; checking its expansions again here would lose those literal bindings.
 			unknown = unknown || dynamic[offset+i]

@@ -128,7 +128,7 @@ func TestConfirmedUpdateRequestsOneManagedResidentHandover(t *testing.T) {
 			h.build = update.Build{Version: h.version, Number: build}
 			h.cfg.AutoUpdateNodes = true
 			h.upd.Services = service
-			p := update.Pending{FromVersion: "v1", ToVersion: "v2", ToBuild: build, Target: target, Started: time.Now()}
+			p := update.Pending{FromVersion: "v1", ToVersion: "v2", ToBuild: build, Target: target, Started: time.Now(), InstallComplete: true}
 			if mode == "split-node" {
 				p.Nodes = t.TempDir()
 				pkg := filepath.Join(p.Nodes, update.PackageName(installed, "linux-"+runtime.GOARCH))

@@ -107,12 +107,11 @@ for (const [name, view] of Object.entries(views)) describe(name, () => {
   });
 });
 
-it("keeps API order and optional metadata through old/new response adapters", () => {
+it("keeps API order and optional metadata through the response adapter", () => {
   const first = item({ ...extra, name: "Zebra", downloads: 1200 });
   const last = item({ name: "Alpha" });
   const market: Market = { id: "official", name: "Official", official: true, spec: "https://example.com", has_token: false, extensions: 2, downloads_updated_at: extra.downloads_updated_at };
   expect(catalogOf({ markets: [market], extensions: [first, last] }).extensions.map((x) => x.name)).toEqual(["Zebra", "Alpha"]);
-  expect(catalogOf({ markets: [market], plugins: [item(extra)] } as Parameters<typeof catalogOf>[0]).extensions[0]).toMatchObject(extra);
   expect(marketView(market).downloads_updated_at).toBe(extra.downloads_updated_at);
   expect(detailOf(installed(extra))).toMatchObject(extra);
 });

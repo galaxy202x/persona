@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // The gate's order: a track capped at P2 never rings; then an owner-subscribed scheduled or watch task (its own
@@ -119,6 +120,7 @@ func TestClassifyVerifiesAnOwnerQuoteOnce(t *testing.T) {
 		{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Deploy to  staging and\ntell me when staging is ready", TS: now.Add(-3 * time.Minute)},
 		{Seq: 2, Role: "user", Kind: proto.KindText, From: "a colleague", Text: "ping me when the report is out", TS: now.Add(-2 * time.Minute)},
 		{Seq: 3, Role: "user", Kind: proto.KindText, Text: "and remind me about the old release", TS: now.Add(-8 * 24 * time.Hour)},
+		{Seq: 4, Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice, TS: now.Add(-time.Minute)},
 	}
 	unreadable := false
 	h.HandleCalls(func(_ context.Context, target, method string, params any) (any, error) {
@@ -148,6 +150,7 @@ func TestClassifyVerifiesAnOwnerQuoteOnce(t *testing.T) {
 		{"nobody wrote it", "box", "dot-chat", "always alert me on every commit"},
 		{"only a forwarded message holds it", "box", "dot-chat", "ping me when the report is out"},
 		{"too old", "box", "dot-chat", "remind me about the old release"},
+		{"only why Persona refused holds it", "box", "dot-chat", transcript.RefusedNotice},
 		{"too short", "box", "dot-chat", "tel"},
 		{"no machine", "", "dot-chat", "tell me when staging is ready"},
 	} {

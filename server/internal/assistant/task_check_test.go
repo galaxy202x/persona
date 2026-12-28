@@ -175,11 +175,11 @@ func TestDeliveryEvidenceRespectsExcludedAndForgottenPR(t *testing.T) {
 	s.deploy.forge = forge
 	s.setTaskStage(ctx, todo.ID, "review", wrong)
 	_, _ = st.SetTodoRepositoryLinks(ctx, todo.ID, "repo_o_r", repository.LinksInput{Links: []repository.LinkInput{{URL: wrong, Role: repository.LinkRoleReference}}})
-	if got := verifyDeliveryForTodo(ctx, s, todoNow(s, todo.ID), "", nil, nil); got != nil || forge.calls != 0 {
+	if got := verifyDeliveryForTodo(ctx, s, todoNow(s, todo.ID), "", nil, nil, false); got != nil || forge.calls != 0 {
 		t.Fatalf("excluded stage PR was verified: report=%+v calls=%d", got, forge.calls)
 	}
 	_, _ = st.SetTodoRepositoryLinks(ctx, todo.ID, "repo_o_r", repository.LinksInput{Links: []repository.LinkInput{{URL: wrong, Role: repository.LinkRoleReference}, {URL: right, Role: repository.LinkRoleDelivery}}})
-	if got := verifyDeliveryForTodo(ctx, s, todoNow(s, todo.ID), "", nil, nil); got == nil || forge.calls != 1 || got.Checks[0].URL != right {
+	if got := verifyDeliveryForTodo(ctx, s, todoNow(s, todo.ID), "", nil, nil, false); got == nil || forge.calls != 1 || got.Checks[0].URL != right {
 		t.Fatalf("expected only %s verified: report=%+v calls=%d", right, got, forge.calls)
 	}
 	stale := &assistantwire.DeliveryVerification{SchemaVersion: 1, Binding: "review:" + reviewKey(todo.Supervision)}

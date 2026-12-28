@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wire_types_ratchet as w
@@ -395,6 +396,116 @@ class CommittedBaselineTests(unittest.TestCase):
             if metric in w.FIELD_METRICS:
                 for name, count in names.items():
                     self.assertLessEqual(count, wide.get(metric, {}).get(name, 0), metric + " " + name)
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not on PATH")
+class MergeWireTypesGitIsolationTests(unittest.TestCase):
+    """Git path quoting, hook isolation, and GPG signing independence in scripts/ci/merge_wire_types.py."""
+
+    def setUp(self):
+        import merge_wire_types
+        self.m = merge_wire_types
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name) / "repo"
+        (self.root / "server/internal/proto").mkdir(parents=True)
+        (self.root / "server/internal/proto/a.go").write_text("package proto\n", encoding="utf-8")
+        (self.root / "scripts/ci").mkdir(parents=True)
+        (self.root / w.BASELINE_REL).write_text(
+            baseline({"bare-id": {"Session.MachineID": 1}}, wide={"bare-id": {"Session.MachineID": 1}}),
+            encoding="utf-8",
+        )
+        (self.root / "README.md").write_text("x\n", encoding="utf-8")
+        self.git("init", "-q", "-b", "main")
+        self.base = self.commit("base")
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            capture_output=True, encoding="utf-8", check=True,
+        ).stdout.strip()
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    @staticmethod
+    def _clean_counter(_server_dir):
+        return {"metrics": {"bare-id": {"Session.MachineID": 1}}, "wide": {"bare-id": {"Session.MachineID": 1}}}
+
+    def test_detects_go_files_with_spaces_and_non_ascii_names(self):
+        for branch, rel_path in (
+            ("space-go", "server/internal/proto/my file.go"),
+            ("unicode-go", "server/internal/proto/caf\u00e9.go"),
+        ):
+            with self.subTest(path=rel_path):
+                self.git("checkout", "-q", "-b", branch, self.base)
+                (self.root / rel_path).write_text("package proto\n", encoding="utf-8")
+                head = self.commit("add go file")
+                called = []
+
+                def counting_counter(server_dir, target=rel_path):
+                    called.append(Path(server_dir))
+                    if (Path(server_dir) / target[len("server/"):]).is_file():
+                        return {
+                            "metrics": {"bare-id": {"Session.MachineID": 1, "Session.NewID": 1}},
+                            "wide": {"bare-id": {"Session.MachineID": 1, "Session.NewID": 1}},
+                        }
+                    return self._clean_counter(server_dir)
+
+                notes = []
+                with mock.patch.object(shutil, "which", return_value="/usr/bin/go"):
+                    lines = self.m.check(self.root, self.base, head, counter=counting_counter, out=notes.append)
+                self.assertTrue(called, f"counter was skipped for {rel_path}: {notes}")
+                self.assertTrue(any("Session.NewID (new)" in line for line in lines), lines)
+
+    def test_ignores_commit_gpgsign_and_repo_hooks_in_throwaway_merge(self):
+        # Advance main independently so merging the branch requires creating a merge commit.
+        self.git("checkout", "-q", "-b", "feature", self.base)
+        (self.root / "server/internal/proto/b.go").write_text("package proto\n", encoding="utf-8")
+        head = self.commit("feature go change")
+
+        self.git("checkout", "-q", "main")
+        (self.root / "README.md").write_text("main advance\n", encoding="utf-8")
+        base = self.commit("advance main")
+
+        marker = self.root / ".hook-ran"
+        for hook_name in ("post-checkout", "pre-merge-commit", "post-merge"):
+            hook_path = self.root / "scripts/hooks" / hook_name
+            hook_path.parent.mkdir(parents=True, exist_ok=True)
+            hook_path.write_text(f"#!/bin/sh\necho {hook_name} >> \"{marker}\"\nexit 1\n", encoding="utf-8")
+            hook_path.chmod(0o755)
+        self.git("config", "core.hooksPath", "scripts/hooks")
+        self.git("config", "commit.gpgSign", "true")
+        self.git("config", "gpg.program", "/nonexistent/gpg-must-not-run")
+        self.git("config", "merge.verifySignatures", "true")
+
+        called = []
+
+        def stub_counter(server_dir):
+            called.append(Path(server_dir))
+            return self._clean_counter(server_dir)
+
+        notes = []
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/go"):
+            lines = self.m.check(self.root, base, head, counter=stub_counter, out=notes.append)
+        self.assertEqual([], lines, notes)
+        self.assertEqual(1, len(called))
+        self.assertFalse(marker.exists(), "git hooks must not execute during throwaway merge")
+
+    def test_refuses_true_merge_conflict(self):
+        self.git("checkout", "-q", "-b", "conflict", self.base)
+        (self.root / "server/internal/proto/a.go").write_text("package proto // branch\n", encoding="utf-8")
+        head = self.commit("branch edit")
+
+        self.git("checkout", "-q", "main")
+        (self.root / "server/internal/proto/a.go").write_text("package proto // main\n", encoding="utf-8")
+        base = self.commit("main edit")
+
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/go"):
+            lines = self.m.check(self.root, base, head, counter=self._clean_counter, out=lambda _m: None)
+        self.assertTrue(any("does not merge cleanly" in line for line in lines), lines)
 
 
 if __name__ == "__main__":

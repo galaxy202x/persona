@@ -159,11 +159,26 @@ func TestObserveRejectedFieldDoesNotGrantSelfCorrectionOrRelaxFacetAdmission(t *
 			t.Fatalf("coding_agent judgement with only Rejected: rej = %q, want %q", got, obsFacetNotAllowed)
 		}
 
-		// Control: Type=="correction" still passes hasDirectUserCorrection.
-		obsCorr := obsWithOnlyRejected
-		obsCorr.Type = "correction"
-		if !hasDirectUserCorrection(w, kept, obsCorr) {
-			t.Fatalf("hasDirectUserCorrection must return true when Type==correction")
+		// Model Type=="correction" alone on a plain non-correction quote must fail closed.
+		obsCorrPlain := obsWithOnlyRejected
+		obsCorrPlain.Type = "correction"
+		if hasDirectUserCorrection(w, kept, obsCorrPlain) {
+			t.Fatalf("hasDirectUserCorrection must fail closed when Type==correction lacks verifiable correction evidence")
+		}
+
+		// Control: genuine direct user correction quote passes hasDirectUserCorrection.
+		const corrQuote = "Stop using damp cardboard cartons, switch to dry cedar crates instead."
+		wCorr := &verify.Window{
+			All: map[int]norm.Line{
+				1: {N: 1, Speaker: norm.Me, Body: corrQuote},
+			},
+		}
+		keptCorr := []obsEvidence{{
+			Evidence: store.Evidence{N: 1, Speaker: norm.Me, Role: voice.RoleUser, Quote: corrQuote},
+			who:      entry.WhoSelf,
+		}}
+		if !hasDirectUserCorrection(wCorr, keptCorr, obsCorrPlain) {
+			t.Fatalf("hasDirectUserCorrection must return true for verifiable direct user correction quote")
 		}
 	})
 }
@@ -197,12 +212,30 @@ func TestBlockedUntrustedAgentAuthorityIgnoresRejectedWithoutCorrectionType(t *t
 		t.Fatalf("blockedUntrustedAgentAuthority must block non-correction Judgement with only Rejected set")
 	}
 
-	// Control: explicit Type=="correction" still passes the untrusted-agent coding_agent gate.
+	// Model Type=="correction" alone on a plain quote must still be blocked fail-closed.
+	eCorrPlain := *eRejOnly
+	eCorrPlain.ID = "e-untrusted-corr-plain"
+	eCorrPlain.Type = "correction"
+	if !blockedUntrustedAgentAuthority(st, &eCorrPlain) {
+		t.Fatalf("blockedUntrustedAgentAuthority must block plain-quote Judgement even when Type==correction")
+	}
+
+	// Control: genuine verifiable direct user correction quote passes the coding_agent gate.
 	eCorr := *eRejOnly
 	eCorr.ID = "e-untrusted-corr"
 	eCorr.Type = "correction"
+	eCorr.Evidence = []entry.Evidence{{
+		Source:       entry.SrcAgent,
+		Ref:          "agents/host-a/ses-coding",
+		Day:          "2026-12-12",
+		Who:          entry.WhoSelf,
+		Role:         voice.RoleUser,
+		Authority:    entry.AuthDirectSelfCorrection,
+		SessionClass: entry.SessionCodingAgent,
+		Quote:        "Stop using metal bins, use cedar shelves instead.",
+	}}
 	if blockedUntrustedAgentAuthority(st, &eCorr) {
-		t.Fatalf("blockedUntrustedAgentAuthority unexpectedly blocked explicit Type==correction Judgement")
+		t.Fatalf("blockedUntrustedAgentAuthority unexpectedly blocked verifiable direct correction Judgement")
 	}
 }
 

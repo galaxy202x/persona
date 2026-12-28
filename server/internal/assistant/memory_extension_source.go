@@ -63,16 +63,19 @@ func (c *memoryExtensionCache) cache() *memrecall.BatchCache[memoryExtensionBatc
 	c.once.Do(func() {
 		c.bc = memrecall.NewBatchCache(
 			func(ctx context.Context) (memoryExtensionBatch, memrecall.ReadOutcome) {
-				generation := c.r.MemorySourcesGeneration()
+				reason, generation := memrecall.CacheRefreshReasonFromContext(ctx), c.r.MemorySourcesGeneration()
 				reads := c.r.MemorySourceReads(ctx, extmgr.DefaultMemoryReadBounds())
 				b, outcome, dropped := memoryExtensionMergeReported(reads)
+				failed := kbtools.FailedSourceReads(reads)
 				if generation != c.r.MemorySourcesGeneration() {
+					kbtools.ObserveRefresh(c.logf, reason, generation, len(b.Entries), len(reads), failed, true)
 					return memoryExtensionBatch{}, memrecall.ReadOutcome{}.WithSource(true)
 				}
 				b.SourceGeneration = &generation
 				if len(dropped) > 0 && c.logf != nil {
 					c.logf("memory: ignored invalid applicability dimensions (entries kept): %s", memoryapp.FormatDrops(dropped))
 				}
+				kbtools.ObserveRefresh(c.logf, reason, generation, len(b.Entries), len(reads), failed, false)
 				return b, outcome
 			},
 			c.r.MemorySourcesGeneration,
@@ -189,7 +192,7 @@ func (s *Service) recallOwnership(ctx context.Context, machine, session string, 
 		WithVisitor(s.visitor(ctx, machine, session) != "").
 		WithBackground(s.isBackgroundSession(ctx, session) || s.isInboxSession(ctx, session)).
 		WithScheduled(s.runsScheduledTask(ctx, session) || s.schedule().CleanRoundSession(session)).
-		WithOutward(isOutwardReader(ctx) || s.outwardReader(ctx, machine, session))
+		WithOutward(isOutwardReader(ctx) || s.outwardReader(memoryapp.WithTrustedStartContext(ctx), machine, session))
 }
 
 func (s *Service) unifiedRecallForTurn(ctx context.Context, machine, session, query string, f assembleFor, dedup *memrecall.TurnDedup) memrecall.UnifiedRecallOutcome {
@@ -224,7 +227,7 @@ func (s *Service) ownersPersonal(ctx context.Context, machine, session string) b
 }
 
 func (s *Service) canReadPersonalMemory(ctx context.Context, machine, session string) bool {
-	return !isOutwardReader(ctx) && s.ownersPersonal(ctx, machine, session) && !s.outwardReader(ctx, machine, session)
+	return !isOutwardReader(ctx) && s.ownersPersonal(ctx, machine, session) && !s.outwardReader(memoryapp.WithTrustedStartContext(ctx), machine, session)
 }
 
 // standingMemorySection renders session's standing extension entries, or "" when none/owner-personal is not allowed.
@@ -235,24 +238,25 @@ func (s *Service) standingMemorySection(ctx context.Context, machine, session st
 func (s *Service) standingMemorySectionWith(ctx context.Context, machine, session string, dedup *memrecall.TurnDedup, personal bool) string {
 	// The cheap checks first: a guest's conversation or a work computer never takes the batch.
 	if !personal {
-		return ""
+		return memrecall.ReportStanding(ctx, "", true)
 	}
 	b := s.cachedExtensionMemoryBatch(ctx)
 	version := s.live.standing.Open(machine, session, "")
 	b.Entries = version.Select(b.Entries)
-	if len(b.Entries) == 0 {
-		return ""
-	}
 	f := s.assembleForConversation(ctx, session, memoryapp.RoleStanding)
+	if len(b.Entries) == 0 {
+		return memrecall.ReportStandingFromCache(ctx, "", f.Scene.StandingScopeKey(f.MemoryRole, f.MemoryLang, f.SpaceKnown, f.MemoryCheck), s.memoryExtension == nil)
+	}
 	f.renderStanding = true
 	a := s.assembleExtension(ctx, f, b)
-	section, entries := memoryapp.Standing(a.Entries, f.MemoryLang, b.standingBudget(s.memoryExtensionStandingBytes(ctx)))
+	section, entries := memoryapp.StandingAll(a.Entries, f.MemoryLang)
+	kbtools.ObserveStanding(s.logf, f.MemoryRole, string(f.Scene.CallerScene()), entries, section)
 	version.Remember(b.Entries, entries)
 	s.journalMemory(ctx, session, "", "standing", entries)
 	for _, e := range entries {
 		dedup.Add(string(e.ID), normalizeMemoryLine(e.Text))
 	}
-	return section
+	return memrecall.ReportStandingFromCache(ctx, section, f.Scene.StandingScopeKey(f.MemoryRole, f.MemoryLang, f.SpaceKnown, f.MemoryCheck), s.memoryExtension == nil)
 }
 
 // withStandingMemory is snapshot with the standing memory section after it (standingMemorySection).

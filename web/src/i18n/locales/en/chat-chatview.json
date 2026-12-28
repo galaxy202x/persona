@@ -40,7 +40,7 @@
   "clear_and_send": "Clear and send",
   "clear_session_confirm_title": "Clear context?",
   "draft_detail": "Nothing was typed, so your message wouldn't get mixed into it.",
-  "draft_multiline": "It spans several lines, so handle it on the computer.",
+  "draft_on_computer": "Nothing was typed, so your message wouldn't get mixed into it. This text can't be cleared from here, so handle it on the computer.",
   "open_in_lark": "Open in Lark",
   "muted": "Notifications muted",
   "unmuted": "Notifications back on",

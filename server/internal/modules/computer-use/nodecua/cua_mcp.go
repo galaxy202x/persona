@@ -181,18 +181,19 @@ type cuaMCPClient struct {
 	ensureMu sync.Mutex // serializes process start/restart so concurrent callers never double-spawn
 	wmu      sync.Mutex // serializes writes to stdin
 
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	wait      chan struct{}
-	pending   map[int64]chan cuaMCPMessage
-	next      int64
-	failed    error
-	everReady bool
-	closed    bool
-	inFlight  int
-	lastUsed  time.Time
-	idleTimer *time.Timer
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	wait        chan struct{}
+	pending     map[int64]chan cuaMCPMessage
+	next        int64
+	failed      error
+	everReady   bool
+	unsupported bool
+	closed      bool
+	inFlight    int
+	lastUsed    time.Time
+	idleTimer   *time.Timer
 }
 
 func newCuaMCPClient(bin string, sig cuaBinSig, idleTimeout, handshakeTimeout time.Duration, startCmd func(string) *exec.Cmd) *cuaMCPClient {
@@ -225,6 +226,9 @@ var cuaReadOnlyTools = map[string]bool{
 func (c *cuaMCPClient) acquire() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.unsupported {
+		return errCuaMCPUnsupported
+	}
 	if c.closed {
 		return errCuaMCPEnded
 	}
@@ -346,6 +350,10 @@ func (c *cuaMCPClient) ensure(ctx context.Context) error {
 	defer c.ensureMu.Unlock()
 
 	c.mu.Lock()
+	if c.unsupported {
+		c.mu.Unlock()
+		return errCuaMCPUnsupported
+	}
 	if c.closed {
 		c.mu.Unlock()
 		return errCuaMCPEnded
@@ -378,6 +386,9 @@ func (c *cuaMCPClient) ensure(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		if !everReady {
+			c.mu.Lock()
+			c.unsupported = true
+			c.mu.Unlock()
 			return errCuaMCPUnsupported
 		}
 		return fmt.Errorf("start cua-driver mcp: %w", err)
@@ -439,6 +450,9 @@ func (c *cuaMCPClient) ensure(ctx context.Context) error {
 		// A binary that has never completed initialize and exits immediately, refuses initialize, or prints non-MCP
 		// output does not support `cua-driver mcp`; fall back cleanly to one-shot `cua-driver call`.
 		if !everReady && (errors.Is(err, errCuaMCPEnded) || errors.Is(err, errCuaMCPUnsupported) || errors.Is(rerr, errCuaBadMCPFrame)) {
+			c.mu.Lock()
+			c.unsupported = true
+			c.mu.Unlock()
 			return errCuaMCPUnsupported
 		}
 		return err

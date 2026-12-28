@@ -28,6 +28,8 @@ export interface PerfMonitorBackend {
 }
 
 const PRE_TRIM_TTL_MS = 10000;
+export const DEFAULT_FRAME_WINDOW_IDLE_MS = 1500;
+const CONTINUOUS_MEMORY_POLL_MS = 30000;
 
 function uptimeMs(): number | undefined {
   if (!canIUse('SystemCapability.MiscServices.Time')) return undefined;
@@ -142,9 +144,13 @@ export class HarmonyPerfMonitor {
   private lifetime = 0;
   private epoch = 0;
   private timer?: number;
+  private idleFrameTimer?: number;
   private stopFrames?: Stop;
   private stopEvents?: Stop;
   private stopReports?: Stop;
+  private continuousSamplingEnabled = false;
+  private activeWindows: Set<number> = new Set();
+  private windowSeq = 0;
   private preTrim?: MemorySample;
   private memorySampleSeq = 0;
   private committedMemorySampleSeq = 0;
@@ -258,6 +264,153 @@ export class HarmonyPerfMonitor {
     if (this.painted && !this.resumed) this.startup.markInteractive(this.nowMs());
   }
 
+  private ensureFramesRunning(epoch: number): void {
+    if (!this.created || !this.foreground || this.stopFrames) return;
+    // Reset prior frame baseline before attaching so any idle gap since the previous
+    // window can never be miscounted as a frozen frame on the next callback.
+    this.frames.onBackground();
+    let active = true;
+    try {
+      const unsubscribe = this.backend.startFrames?.((timestampNs: number, targetTimestampNs?: number): void => {
+        if (!active || epoch !== this.epoch || !this.foreground) return;
+        this.frames.onFrame(timestampNs, targetTimestampNs);
+      });
+      if (unsubscribe) {
+        this.stopFrames = (): void => {
+          if (!active) return;
+          active = false;
+          unsubscribe();
+        };
+      }
+    } catch (err) {
+      active = false;
+      console.warn('perf:start_frames_failed', err instanceof Error ? err.name : 'error');
+    }
+  }
+
+  private detachFrames(): void {
+    this.clearIdleFrameTimer();
+    const stop = this.stopFrames;
+    this.stopFrames = undefined;
+    if (stop) {
+      try { stop(); } catch (err) {
+        console.warn('perf:stop_frames_failed', err instanceof Error ? err.name : 'error');
+      }
+      this.frames.onBackground();
+    }
+  }
+
+  private clearIdleFrameTimer(): void {
+    if (this.idleFrameTimer !== undefined) {
+      clearTimeout(this.idleFrameTimer);
+      this.idleFrameTimer = undefined;
+    }
+  }
+
+  private clearMemoryTimer(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  private startMemoryTimer(epoch: number): void {
+    if (this.timer !== undefined || !this.created || !this.foreground) return;
+    this.timer = setInterval((): void => {
+      if (epoch === this.epoch && this.foreground && this.continuousSamplingEnabled) {
+        this.sampleMemoryNow().catch((): void => {});
+      }
+    }, CONTINUOUS_MEMORY_POLL_MS) as number;
+  }
+
+  private armIdleDetach(idleTimeoutMs: number, epoch: number): void {
+    this.clearIdleFrameTimer();
+    if (this.continuousSamplingEnabled || idleTimeoutMs <= 0) return;
+    this.idleFrameTimer = setTimeout((): void => {
+      this.idleFrameTimer = undefined;
+      if (epoch !== this.epoch || this.continuousSamplingEnabled) return;
+      this.activeWindows.clear();
+      this.detachFrames();
+    }, idleTimeoutMs) as number;
+  }
+
+  /**
+   * Begins an active frame-sampling window (scroll, space switch, or transition).
+   * DisplaySync attaches only while a window is active and automatically detaches
+   * after `idleTimeoutMs` (default 1.5s) of inactivity so idle screens incur zero
+   * 60-120Hz JS callbacks and allow LTPO/RenderService sleep.
+   */
+  beginWindow(idleTimeoutMs: number = DEFAULT_FRAME_WINDOW_IDLE_MS): number {
+    if (!this.created || !this.foreground) return 0;
+    const token = ++this.windowSeq;
+    this.activeWindows.add(token);
+    this.ensureFramesRunning(this.epoch);
+    this.armIdleDetach(idleTimeoutMs, this.epoch);
+    return token;
+  }
+
+  beginFrameWindow(idleTimeoutMs: number = DEFAULT_FRAME_WINDOW_IDLE_MS): number {
+    return this.beginWindow(idleTimeoutMs);
+  }
+
+  /** Extends the idle detach timeout while a scroll or transition stays active. */
+  touchWindow(idleTimeoutMs: number = DEFAULT_FRAME_WINDOW_IDLE_MS): void {
+    if (!this.created || !this.foreground) return;
+    if (!this.stopFrames) {
+      this.ensureFramesRunning(this.epoch);
+    }
+    this.armIdleDetach(idleTimeoutMs, this.epoch);
+  }
+
+  endWindow(token?: number): void {
+    if (token !== undefined) {
+      this.activeWindows.delete(token);
+    } else {
+      this.activeWindows.clear();
+    }
+    if (this.activeWindows.size === 0 && !this.continuousSamplingEnabled) {
+      this.detachFrames();
+    }
+  }
+
+  endFrameWindow(token?: number): void {
+    this.endWindow(token);
+  }
+
+  /**
+   * Opt-in flag for continuous DisplaySync + 30s PSS memory sampling during explicit
+   * perf benchmarking or diagnostics. Off by default to eliminate idle allocation
+   * and TaskPool worker churn.
+   */
+  setContinuousSamplingEnabled(enabled: boolean): void {
+    if (this.continuousSamplingEnabled === enabled) return;
+    this.continuousSamplingEnabled = enabled;
+    if (enabled) {
+      this.clearIdleFrameTimer();
+      if (this.created && this.foreground) {
+        this.ensureFramesRunning(this.epoch);
+        this.startMemoryTimer(this.epoch);
+      }
+      return;
+    }
+    this.clearMemoryTimer();
+    if (this.activeWindows.size === 0) {
+      this.detachFrames();
+    }
+  }
+
+  isContinuousSamplingEnabled(): boolean {
+    return this.continuousSamplingEnabled;
+  }
+
+  isFrameSamplingActive(): boolean {
+    return this.stopFrames !== undefined;
+  }
+
+  isMemoryPollingActive(): boolean {
+    return this.timer !== undefined;
+  }
+
   onForeground(stage?: window.WindowStage): void {
     if (!this.created || this.foreground) return;
     this.foreground = true;
@@ -270,16 +423,15 @@ export class HarmonyPerfMonitor {
       try { installed = this.afterRender(stage?.getMainWindowSync().getUIContext(), this.ready); } catch (_) {}
       if (!installed) this.startup.markBackground();
     }
-    try {
-      this.stopFrames = this.backend.startFrames?.((timestampNs: number, targetTimestampNs?: number): void => {
-        if (epoch !== this.epoch) return;
-        this.frames.onFrame(timestampNs, targetTimestampNs);
-      });
-    } catch (_) {}
-    this.sampleMemoryNow().catch((): void => {});
-    this.timer = setInterval((): void => {
-      if (epoch === this.epoch) this.sampleMemoryNow().catch((): void => {});
-    }, 30000);
+    if (this.continuousSamplingEnabled) {
+      this.ensureFramesRunning(epoch);
+      this.sampleMemoryNow().catch((): void => {});
+      this.startMemoryTimer(epoch);
+    } else {
+      // Lightweight synchronous main-VM watermark without spawning a TaskPool PSS worker
+      // or attaching an always-on 60-120Hz DisplaySync callback while idle.
+      this.captureMemory(this.nowMs());
+    }
   }
 
   onBackground(): void {
@@ -288,13 +440,12 @@ export class HarmonyPerfMonitor {
     this.foreground = false;
     this.resumed = true;
     this.epoch++;
+    this.activeWindows.clear();
+    this.detachFrames();
     this.frames.onBackground();
     this.startup.markBackground();
     this.memory.resetTrend();
-    try { this.stopFrames?.(); } catch (_) {}
-    this.stopFrames = undefined;
-    if (this.timer !== undefined) clearInterval(this.timer);
-    this.timer = undefined;
+    this.clearMemoryTimer();
   }
 
   // Called before client cache trimming. Direct optimizer callers are covered
@@ -358,15 +509,20 @@ export class HarmonyPerfMonitor {
   }
 
   get activeHandleCount(): number {
-    return Number(this.timer !== undefined) + Number(!!this.stopFrames) +
-      Number(!!this.stopEvents) + Number(!!this.stopReports);
+    return Number(this.timer !== undefined) + Number(this.idleFrameTimer !== undefined) +
+      Number(!!this.stopFrames) + Number(!!this.stopEvents) + Number(!!this.stopReports);
   }
 
   dispose(): void {
     if (!this.created) return;
     this.created = false;
     this.lifetime++;
+    this.continuousSamplingEnabled = false;
+    this.activeWindows.clear();
     this.onBackground();
+    this.clearIdleFrameTimer();
+    this.clearMemoryTimer();
+    this.detachFrames();
     this.epoch++;
     try { this.stopEvents?.(); } catch (_) {}
     try { this.stopReports?.(); } catch (_) {}

@@ -87,8 +87,12 @@ func TestPushGradingLayerRoutesNeverMutateOwnerSwitch(t *testing.T) {
 			}
 			checkSwitch := func(stage string) {
 				t.Helper()
+				on, explicit, ok := h.push.readPushGrading()
+				if !ok || explicit != tc.set || on != (!tc.set || tc.value) {
+					t.Fatalf("%s: owner switch = (%v, %v, %v)", stage, on, explicit, ok)
+				}
 				store.mu.Lock()
-				raw, exists := store.vals[gradingSwitchSettingKey]
+				raw, exists := store.vals[gradingSwitchMirrorKey]
 				store.mu.Unlock()
 				if !tc.set {
 					if exists {
@@ -350,7 +354,7 @@ func TestPushGradingLayerRoutesAndLifecycleRealPostgres(t *testing.T) {
 	t.Cleanup(store.Close)
 	cleanup := func() {
 		_, _ = store.ClearPushGradingLayer(context.Background(), pushGradingLayerSettingKey, "", "")
-		_ = store.PutSetting(context.Background(), gradingSwitchSettingKey, false)
+		_ = store.SetPushGradingSwitch(context.Background(), pushGradingBaseSettingKey, gradingSwitchMirrorKey, false)
 	}
 	cleanup()
 	t.Cleanup(cleanup)
@@ -427,7 +431,7 @@ func TestPushGradingLayerRoutesAndLifecycleRealPostgres(t *testing.T) {
 
 	// Verify owner hub.ln_mode remained true throughout.
 	var lnMode bool
-	if found, err := store.Setting(ctx, gradingSwitchSettingKey, &lnMode); err != nil || !found || !lnMode {
+	if found, err := store.Setting(ctx, gradingSwitchMirrorKey, &lnMode); err != nil || !found || !lnMode {
 		t.Fatalf("PG hub.ln_mode mutated: found=%v val=%v err=%v", found, lnMode, err)
 	}
 }

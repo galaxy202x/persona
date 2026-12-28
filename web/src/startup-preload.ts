@@ -13,7 +13,7 @@ import { brotliCompress, constants, gzip as gzipCompress } from "node:zlib";
 import { startupMatcher } from "./i18n/startup-keys";
 import { MODULE_SWITCH_KEY } from "./core/module-switch";
 import { MODULE_HUB_KEY_PREFIX } from "./core/module-hub-storage";
-import { CLIENT_FEATURES, CLIENT_HEADERS, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, CLIENT_VERSION, DEV_MODE_KEY, MANAGER_CHOICE_KEY, MANAGER_HEADER, MIN_HUB_PROTOCOL, MIN_HUB_PROTOCOL_HEADER, READ_TIMEOUT_MS } from "./lib/early-contract";
+import { CLIENT_FEATURES, CLIENT_HEADER, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, CLIENT_VERSION, DEV_MODE_KEY, MANAGER_CHOICE_KEY, MANAGER_HEADER, MIN_HUB_PROTOCOL, MIN_HUB_PROTOCOL_HEADER, READ_TIMEOUT_MS } from "./lib/early-contract";
 
 /** The languages under `dir` (src/i18n/locales): code → the language subtags its _meta.json matches. Build time only. */
 export function localeDirs(dir: string): Record<string, string[]> {
@@ -67,7 +67,7 @@ export function preloadAfterBase(html: string, script: string): string {
 /** Start the main conversation's read while the document is still being parsed. The module checks the inputs again. */
 export function earlyAssistantScript(): string {
   const client = JSON.stringify(CLIENT_PLATFORM + "/" + CLIENT_VERSION);
-  const clients = CLIENT_HEADERS.map((header) => JSON.stringify(header) + ": " + client).join(", ");
+  const clients = JSON.stringify(CLIENT_HEADER) + ": " + client;
   return `(function () {
     if (own) return;
     var apiBase = base.replace(/\\/+$/, "");
@@ -88,13 +88,13 @@ export function earlyAssistantScript(): string {
         "Authorization": "Bearer " + token,
         "Accept-Language": lang,
         ${clients},
-        ${JSON.stringify(CLIENT_HEADERS[0] + "-Instance")}: instance,
+        ${JSON.stringify(CLIENT_HEADER + "-Instance")}: instance,
         ${JSON.stringify(CLIENT_PROTOCOL_HEADER)}: ${JSON.stringify(String(CLIENT_PROTOCOL))},
         ${JSON.stringify(MIN_HUB_PROTOCOL_HEADER)}: ${JSON.stringify(String(MIN_HUB_PROTOCOL))},
         "X-Persona-Features": ${JSON.stringify(CLIENT_FEATURES.join(","))}
       };
       if (manager) headers[${JSON.stringify(MANAGER_HEADER)}] = manager;
-      var url = apiBase + "/api/v1/assistant?startup=1";
+      var url = apiBase + "/api/v1/assistant?startup=1&view=main-route";
       var controller = new AbortController();
       var abort = function () { controller.abort(); };
       var at = Date.now();

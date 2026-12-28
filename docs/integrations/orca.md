@@ -167,6 +167,12 @@ type into it again; a suggestion is never remembered (Tab turns it into typed te
 that lists terminals without their process (`incarnationId`) is not probed and keeps the checks from before the probe
 (effort and speed refuse any text in the box).
 
+herdr panes use the same probe where their colors cannot tell (`herdrHost.PinBox`, #46483): a box read or drawn
+without colors, and one that Clear and Send leaves unchanged. Only a message someone sends probes there; a check of
+the node's own (a waiting restart, a queued switch, closing a finished task's terminal) types nothing and takes the
+text as a draft. herdr lists no process to fence the keys to, so there the two equal reads before the sentinel are the
+guard. Checked with herdr 0.9.5 and Claude Code 2.1.358 under `NO_COLOR`.
+
 Checked on an isolated Orca 1.4.284 with Claude Code 2.1.331 (`node/hostorca_iso_claude_test.go`): the `z` replaces
 the suggestion (a typed letter does so also when the suggestion starts with it: `r` over "run the tests"), and no
 history or command completion opens; one backspace brings the suggestion back; a draft of one line, of two lines, ending in spaces, with the cursor inside it, or the suggestion

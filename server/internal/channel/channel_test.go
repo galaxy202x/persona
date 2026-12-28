@@ -1138,3 +1138,26 @@ func TestQuestionMarkedApprovalWordsNeverApproveRapid(t *testing.T) {
 		}
 	})
 }
+
+// TestOwnerFalseAlwaysSerializes guards T7: an explicit non-owner marker must survive serialization even when an old
+// decoder ignores the guest descriptor, so it cannot be read as the owner's message.
+func TestOwnerFalseAlwaysSerializes(t *testing.T) {
+	no := false
+	raw, err := json.Marshal(Message{ID: "m1", Owner: &no, Guest: &wire.ChannelGuestIdentity{Version: 1, RequestID: "m1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"owner":false`) {
+		t.Fatalf("owner:false missing from %s", raw)
+	}
+	var oldDecoder struct {
+		ID    string `json:"id"`
+		Owner *bool  `json:"owner"`
+	}
+	if err := json.Unmarshal(raw, &oldDecoder); err != nil {
+		t.Fatal(err)
+	}
+	if oldDecoder.Owner == nil || *oldDecoder.Owner {
+		t.Fatalf("old decoder did not see owner:false: %+v", oldDecoder.Owner)
+	}
+}

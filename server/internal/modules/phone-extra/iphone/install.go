@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +47,41 @@ var (
 )
 
 // installClient fetches the build; tests replace it.
-var installClient = &http.Client{Timeout: 0}
+var installClient = &http.Client{
+	Timeout:       0,
+	CheckRedirect: checkInstallRedirect,
+}
+
+func validateInstallURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
+		return nil, errors.New("a build's address must be http(s)")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return nil, errors.New("a build's address has no host")
+	}
+	return u, nil
+}
+
+// checkInstallRedirect re-applies the address rule to every redirect target
+// and refuses to step down from https to http.
+func checkInstallRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if _, err := validateInstallURL(req.URL.String()); err != nil {
+		return err
+	}
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("a build's address must not step down from https to http")
+		}
+	}
+	return nil
+}
 
 // BinDir is where an installed bridge goes, <PERSONA_HOME>/bin: one of the places FindBridge looks.
 func BinDir() string { return filepath.Join(identity.HomeDir(), "bin") }
@@ -71,11 +107,15 @@ func (m *Manager) StartInstall(src InstallSource) error {
 		return &Error{Code: "bad_request", Message: "no build to install"}
 	}
 	src.SHA256, src.BinarySHA256 = sha, binSHA
-	for _, u := range src.URLs {
-		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-			return &Error{Code: "bad_request", Message: "a build's address must be http(s)"}
+	urls := make([]string, 0, len(src.URLs))
+	for _, raw := range src.URLs {
+		parsed, err := validateInstallURL(raw)
+		if err != nil {
+			return &Error{Code: "bad_request", Message: err.Error()}
 		}
+		urls = append(urls, parsed.String())
 	}
+	src.URLs = urls
 	return m.startJob("install", "", func(ctx context.Context, step func(string, string)) error {
 		ctx, cancel := context.WithTimeout(ctx, installTimeout)
 		defer cancel()
@@ -160,6 +200,9 @@ func download(ctx context.Context, u, path string, want int64) error {
 	if err != nil {
 		return err
 	}
+	// Request raw archive bytes so mirrors serving .gz files with Content-Encoding: gzip
+	// are not transparently unpacked by http.Transport before size and SHA256 checks.
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := installClient.Do(req)
 	if err != nil {
 		return err

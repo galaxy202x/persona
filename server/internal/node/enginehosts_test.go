@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/node/engineport"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -197,12 +198,14 @@ func TestEngineUseDefaultOnlyKeepsHosts(t *testing.T) {
 	if err := n.refreshHosts(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	epoch := n.engEpoch
+	epoch := n.hostBook.Epoch()
+	n.hostBook.AcceptLayout(host.Herdr, 0, panes.Layout{})
 	if err := n.useEngineChoice(context.Background(), proto.EngineChoice{Hosts: []string{"herdr", "orca"}, Default: "orca"}); err != nil {
 		t.Fatal(err)
 	}
-	if n.engEpoch != epoch || n.hosts.Get(host.Herdr) != hh || n.hosts.Get(host.Orca) != oh {
-		t.Errorf("hosts were replaced: epoch %d → %d", epoch, n.engEpoch)
+	_, layoutKept := n.hostBook.LayoutOf(host.Herdr)
+	if n.hostBook.Epoch() != epoch || n.hosts.Get(host.Herdr) != hh || n.hosts.Get(host.Orca) != oh || !layoutKept {
+		t.Errorf("hosts/observations replaced: epoch %d → %d, layout=%v", epoch, n.hostBook.Epoch(), layoutKept)
 	}
 	if _, ok := n.agent(sidOnly); !ok {
 		t.Error("agents were dropped")

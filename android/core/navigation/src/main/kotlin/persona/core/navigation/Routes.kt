@@ -94,6 +94,8 @@ data class InboxItemUiRoute(val itemId: String, val extensionId: String, val uiI
 ) : NavKey
 /** Tasks Kernel Personal To-dos list & calendar (`module.personal-todos`, #27128). */
 @Serializable @SerialName("persona.core.navigation.PersonalTodosRoute") data object PersonalTodosRoute : NavKey
+/** A drill-down from Overview that opens today's calendar without changing the list default. */
+@Serializable @SerialName("persona.core.navigation.PersonalCalendarRoute") data object PersonalCalendarRoute : NavKey
 /** Tasks Kernel Personal To-do detail addressed by `(manager, todoId)`. */
 @Serializable @SerialName("persona.core.navigation.PersonalTodoDetailRoute") data class PersonalTodoDetailRoute(
     val manager: String,

@@ -4,7 +4,7 @@
 // break). Runs that only blank lines kept apart (separate paragraphs) are one. Quotes, code, links and tables are left
 // as they are. Loaded with a reply's first picture (reply-images-lazy.ts), so others never carry it.
 import type { Element, ElementContent, Root, RootContent } from "hast";
-import { isMachineRef } from "../lib/files";
+import { isMachineRef } from "../lib/machine-refs";
 import { isWebImage } from "../lib/reply-images";
 
 export const GROUP_TAG = "reply-images";

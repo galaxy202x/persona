@@ -62,8 +62,8 @@ func TestRefusedBatchIsSplit(t *testing.T) {
 		read = append(read, shownLines(d)...)
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, model.ErrUnreadableOutput) || run.Counts["daily_unreadable_pending"] != 1 {
+		t.Fatalf("unreadable batch = %v, counts = %v, want one pending leaf", err, run.Counts)
 	}
 	slices.Sort(read)
 	var want []int
@@ -84,7 +84,7 @@ func TestRefusedBatchIsSplit(t *testing.T) {
 	for _, r := range run.Refusals {
 		got = append(got, fmt.Sprintf("%d-%d %s", r.From, r.To, r.Outcome))
 	}
-	if w := []string{"1-40 split", "1-20 split", "11-20 split", "16-20 skipped"}; !slices.Equal(got, w) {
+	if w := []string{"1-40 split", "1-20 split", "11-20 split"}; !slices.Equal(got, w) {
 		t.Fatalf("unreadable splits %v, want %v", got, w)
 	}
 	if run.Counts["daily_refused"] != 0 || run.Counts["daily_refused_skipped"] != 0 {

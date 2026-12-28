@@ -15,6 +15,8 @@
   "plan_permission_agent_unknown_next": "Claude Code や Codex など判別できるランチャーに切り替えるよう Persona に頼むか、「{edit}」で別のコンピュータを選んでください。",
   "plan_permission_offline": "{name} は今つながっていません。",
   "plan_permission_offline_next": "つながってから開始するか、「{edit}」で別のコンピュータを選んでください。",
+  "plan_permission_launch_failed": "{name}でこのタスクの起動設定を確認できませんでした。",
+  "plan_permission_launch_failed_next": "「{edit}」でコンピューターやモデル、起動設定を見直すか、どう変えるかをPersonaに伝えてください。",
   "plan_permission_target": "このタスクに必要なコンピュータ・フォルダ・ランチャーを、Persona が事前に決められませんでした。",
   "plan_permission_target_next": "「{edit}」でコンピュータを選ぶか、どう変えるかを Persona に伝えてください。",
   "plan_permission_confirm_hint": "このコンピュータで実際にどの Agent が動くか、Persona では確認できません。確認すると、選択した権限で開始します。",

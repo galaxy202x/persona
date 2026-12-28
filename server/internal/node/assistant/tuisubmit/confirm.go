@@ -66,15 +66,19 @@ const (
 	ReasonIO
 )
 
+var errMismatch = errors.New("the input box did not confirm the message in the transcript")
+
+var errUnreadable = errors.New("the input box could not be read while confirming submission")
+
 // ReasonError maps a failure reason to a stable error; callers may wrap it.
 func ReasonError(r Reason) error {
 	switch r {
 	case ReasonStuck:
 		return errors.New("the message stayed in the input box after repeated Enter")
 	case ReasonMismatch:
-		return errors.New("the input box did not confirm the message in the transcript")
+		return errMismatch
 	case ReasonUnreadable:
-		return errors.New("the input box could not be read while confirming submission")
+		return errUnreadable
 	case ReasonPaste:
 		return errors.New("the pasted message did not appear in the input box")
 	case ReasonIO:

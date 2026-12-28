@@ -63,6 +63,9 @@ func (s binarySpec) download(ctx context.Context, name string) ([]byte, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return nil, errors.New("cannot download OpenH264 from Cisco; check internet access or set a local OpenH264 path")
 	}
 	defer resp.Body.Close()
@@ -140,6 +143,7 @@ func Load(ctx context.Context, dataDir, local string, enabled bool) (*Library, e
 	}
 	if save {
 		if err = os.Rename(tmp.Name(), cache); err != nil {
+			_ = lib.Close()
 			return nil, fmt.Errorf("cannot cache OpenH264: %w", err)
 		}
 	}

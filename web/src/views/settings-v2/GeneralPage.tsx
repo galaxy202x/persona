@@ -8,7 +8,8 @@
 // 5. About Persona (desktop app local options when available, source code, Developing Persona diagnostics)
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { errorText, getToken, isAbort } from "../../lib/api";
+import { getToken, isAbort } from "../../lib/api";
+import { plainErrorText } from "./plain-error-text";
 import { hasSlots } from "../../lib/extension-slots";
 import { setMainChatReturnPosition, useMainChatReturnPosition } from "../../lib/main-chat-return-choice";
 import { otherManager, shownManager, useChosenManager } from "../../lib/manager-choice";
@@ -95,7 +96,7 @@ function TranslationCard({ onModel }: { onModel: () => void }) {
     } catch (e) {
       // Changed on another device meanwhile (409), or not saved: show what the server has.
       setModel(await modelPurpose("translate").catch(() => ({ ...model!, purpose })));
-      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+      toast(t("settings-assistantsettings.save_failed", { error: plainErrorText(e) }), "error");
     } finally {
       setSwitching(false);
     }
@@ -307,7 +308,7 @@ function TranslationChatPicker({
       })
       .catch((e) => {
         if (isAbort(e) || controller.signal.aborted) return;
-        setError(errorText(e));
+        setError(plainErrorText(e));
         setFailed(true);
         setChoices([]);
         setLoading(false);

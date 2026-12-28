@@ -35,12 +35,6 @@ var opGateOS = runtime.GOOS
 // carries it never opens a prompt. Persona does not use one, but an owner who does is not blocked.
 const opServiceAccountEnv = "OP_SERVICE_ACCOUNT_TOKEN"
 
-// opWrappers/opShellControls/opWrapperValues are the shared shell-wrapper classification in the neutral shellcmd
-// leaf; the Cua Driver gate (computer-use nodecua) follows the identical wrapper chains.
-var opWrappers = shellcmd.WrapperPrograms
-
-var opShellControls = shellcmd.ShellControlWords
-
 // stripLineContinuations removes POSIX backslash-newline line continuations so split tokens like `o\\\np`
 // are reassembled before fallback word matching.
 func stripLineContinuations(command string) string {
@@ -201,8 +195,6 @@ func shellCommandString(words []string) (string, bool) {
 	}
 	return "", false
 }
-
-var opWrapperValues = shellcmd.WrapperValueOptions
 
 // opCallText looks like an op command somewhere in a command that shellcmd cannot follow: only then is it refused
 // without being read.
@@ -368,7 +360,7 @@ func opCallsAST(cmd string, serviceAccount bool, depth int) (calls []opCall, ok 
 
 func opAnalyzeCallWords(words []string, serviceAccount bool, depth int) (calls []opCall, shellReadsStdin bool, segmentServiceAccount bool, ok bool) {
 	segmentServiceAccount = serviceAccount
-	for len(words) > 0 && opShellControls[words[0]] {
+	for len(words) > 0 && shellcmd.ShellControlWords[words[0]] {
 		words = words[1:]
 	}
 	commandLookup := false
@@ -401,7 +393,7 @@ func opAnalyzeCallWords(words []string, serviceAccount bool, depth int) (calls [
 			}
 			words = words[1:]
 		}
-		if len(words) == 0 || !opWrappers[filepath.Base(words[0])] {
+		if len(words) == 0 || !shellcmd.WrapperPrograms[filepath.Base(words[0])] {
 			break
 		}
 		name := filepath.Base(words[0])
@@ -474,7 +466,7 @@ func opAnalyzeCallWords(words []string, serviceAccount bool, depth int) (calls [
 					continue
 				}
 				if strings.HasPrefix(w, "--") {
-					if !strings.Contains(w, "=") && opWrapperValues[name][w] && len(words) > 0 {
+					if !strings.Contains(w, "=") && shellcmd.WrapperValueOptions[name][w] && len(words) > 0 {
 						words = words[1:]
 					}
 					continue
@@ -524,7 +516,7 @@ func opAnalyzeCallWords(words []string, serviceAccount bool, depth int) (calls [
 			if strings.Contains(w, "=") {
 				continue // --option=value
 			}
-			if opWrapperValues[name][w] && len(words) > 0 {
+			if shellcmd.WrapperValueOptions[name][w] && len(words) > 0 {
 				words = words[1:]
 			}
 		}

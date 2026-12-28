@@ -11,12 +11,14 @@ export function InlineTodoQuickAdd({
   sectionLabel,
   variant,
   testIdPrefix,
+  scopeKey,
   onCreate,
 }: {
   section: string;
   sectionLabel: string;
   variant: "board" | "list";
   testIdPrefix: string;
+  scopeKey?: string;
   onCreate: (title: string, section: string) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
@@ -24,13 +26,25 @@ export function InlineTodoQuickAdd({
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
+  const scopeEpochRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      submittingRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    submittingRef.current = false;
+    setSubmitting(false);
+    setDraft("");
+    setOpen(false);
+  }, [section, scopeKey]);
 
   const openInput = () => {
     setOpen(true);
@@ -39,25 +53,32 @@ export function InlineTodoQuickAdd({
   };
 
   const closeInput = () => {
-    if (submitting) return;
+    if (submitting || submittingRef.current) return;
     setOpen(false);
     setDraft("");
   };
 
   const submit = async () => {
     const title = draft.trim();
-    if (!title || submitting) return;
+    if (!title || submitting || submittingRef.current) return;
+    const epoch = scopeEpochRef.current;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const ok = await onCreate(title, section);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       if (ok) {
         setDraft("");
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        submittingRef.current = false;
         setSubmitting(false);
-        requestAnimationFrame(() => inputRef.current?.focus());
+        requestAnimationFrame(() => {
+          if (mountedRef.current && scopeEpochRef.current === epoch) {
+            inputRef.current?.focus();
+          }
+        });
       }
     }
   };

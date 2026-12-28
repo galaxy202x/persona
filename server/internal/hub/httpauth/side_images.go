@@ -2,7 +2,11 @@
 package httpauth
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -65,4 +69,60 @@ func GuardAsideImages(w http.ResponseWriter, r *http.Request, capable bool) bool
 // inbox_handoff_images.
 func GuardHandoffImages(w http.ResponseWriter, r *http.Request, capable bool) bool {
 	return GuardManagerImages(w, r, capable, "inbox_handoff_images_unsupported", "inbox-errors.handoff_images_unsupported")
+}
+
+// GuardDecisionReplyImages refuses image-bearing decision replies targeting an older manager that has not announced
+// decision_reply_images. Non-array images payloads fail closed with 400 delivered:"none" instead of passing through
+// to an older manager that silently ignores unknown fields. The 501 body includes delivered:"none" so todo receipt
+// classification marks it failed rather than unknown.
+func GuardDecisionReplyImages(w http.ResponseWriter, r *http.Request, capable bool) bool {
+	if capable {
+		return true
+	}
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, proto.MessageBodyLimit))
+	_ = r.Body.Close()
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		status, code := http.StatusBadRequest, ""
+		if errors.As(err, &tooLarge) {
+			status, code = http.StatusRequestEntityTooLarge, proto.CodeTooLarge
+			err = fmt.Errorf("request body is larger than %d bytes", tooLarge.Limit)
+		}
+		body := apierr.LocalizedBody(status, code, err, i18n.OfWriter(w))
+		body["delivered"] = "none"
+		apierr.WriteBody(w, status, body)
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	r.ContentLength = int64(len(raw))
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return true
+	}
+	rawImages, has := fields["images"]
+	if !has {
+		return true
+	}
+	trimmed := bytes.TrimSpace(rawImages)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var imgs []json.RawMessage
+	if err := json.Unmarshal(trimmed, &imgs); err != nil {
+		body := apierr.LocalizedBody(http.StatusBadRequest, "", errors.New("images must be an array"), i18n.OfWriter(w))
+		body["delivered"] = "none"
+		apierr.WriteBody(w, http.StatusBadRequest, body)
+		return false
+	}
+	if len(imgs) > 0 {
+		body := apierr.LocalizedBody(http.StatusNotImplemented, "decision_reply_images_unsupported",
+			i18n.Err("assistant-tasks.decision_reply_images_unsupported"), i18n.OfWriter(w))
+		body["delivered"] = "none"
+		apierr.WriteBody(w, http.StatusNotImplemented, body)
+		return false
+	}
+	return true
 }

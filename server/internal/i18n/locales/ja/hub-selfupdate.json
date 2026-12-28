@@ -58,7 +58,7 @@
   "push_failed_title": "Persona サーバーの更新に失敗しました",
   "push_failed_body": "{why}。このバージョンは今後自動でインストールされません。",
   "reason_no_database": "データベースに接続できません",
-  "reason_machines_missing": "次のマシンが2分以内に再接続しませんでした：{machines}",
+  "reason_machines_missing": "一部の接続方法では、更新前にオンラインだったパソコンが2分経っても1台も再接続していません（{machines}）",
   "list_sep": "、",
   "push_updated_title": "Persona サーバーを{version}に更新しました",
   "push_updated_body": "アシスタントとエージェントが待機中のときに自動でインストールしました。各コンピューターの Persona もこのバージョンに切り替わります。",

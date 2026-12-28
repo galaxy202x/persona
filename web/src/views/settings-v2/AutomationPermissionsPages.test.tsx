@@ -26,8 +26,17 @@ vi.hoisted(() => {
 import { connectModuleHub, MODULES_FEATURE, registerModule, resetModulesForTest } from "../../core/module-host";
 import { forgetModuleSwitches, setModuleSwitchedOff } from "../../core/module-switch";
 import { initI18n, t } from "../../i18n";
+import { setToken } from "../../lib/api";
 import { loadPages } from "../../lib/lazy-page";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { navigate } from "../../lib/router";
+import {
+  readCompactionDraft,
+  resetCompactionDraftMemoryForTest,
+  resetCompactionDraftsForTest,
+  writeCompactionDraft,
+} from "../../lib/settings/compaction-drafts";
+import { writeCompactionSingleEditorLab } from "../../lib/settings/compaction-single-editor-lab";
 import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
 import { getState, reset as resetStore, subscribe } from "../../lib/store";
 import * as AutomationPageModule from "./AutomationPage";
@@ -137,7 +146,6 @@ const fullAssistantProfile = {
   task_workspace_preference: "prefer-existing",
   agent_reply_wake_default: "immediate",
   workspace_cleanup_retention: "24h",
-  tasks_kernel: true,
   agent_auto_naming: true,
   agent_auto_naming_max: 2,
   agent_auto_naming_interval_hours: 24,
@@ -248,7 +256,7 @@ function installApiMock(
     if (path.endsWith("/model-config")) return json(modelConfigPayload);
     if (path.endsWith("/assistant/outbound-messages")) return json({ identity: "bot", privacy: "rules_and_model" });
     if (path.endsWith("/assistant/standing-authorizations")) return json({ revision: 2, authorizations: [] });
-    if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] });
+    if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true }] });
     if (path.endsWith("/connectors/github/auth")) {
       authReads.push({ headers: Object.fromEntries(new Headers(init?.headers).entries()), signal: init?.signal ?? null });
       return authAnswer?.() ?? json({ source: "device", machines: [] });
@@ -292,6 +300,8 @@ afterEach(async () => {
   resetStore();
   resetModulesForTest();
   forgetModuleSwitches();
+  resetCompactionDraftsForTest();
+  sessionStorage.clear();
   localStorage.clear();
   writeSettingsScrollMode(false);
   history.replaceState(null, "", "/settings");
@@ -732,7 +742,7 @@ describe("Settings v2 AutomationPage", () => {
     Object.assign(getState(), {
       loaded: true,
       features: moduleActive ? [MODULES_FEATURE, "module.task-workspace"] : [MODULES_FEATURE],
-      assistant: { manager: "assistant", tasks_kernel: true },
+      assistant: { manager: "assistant" },
     });
 
     history.replaceState(null, "", "/settings?tab=automation#workspace-naming");
@@ -767,7 +777,7 @@ describe("Settings v2 AutomationPage", () => {
     Object.assign(getState(), {
       loaded: true,
       features: [MODULES_FEATURE],
-      assistant: { manager: "assistant", tasks_kernel: true },
+      assistant: { manager: "assistant" },
     });
 
     history.replaceState(null, "", "/settings?tab=automation#reply-wake-default");
@@ -799,7 +809,7 @@ describe("Settings v2 AutomationPage", () => {
     Object.assign(getState(), {
       loaded: true,
       features: [MODULES_FEATURE],
-      assistant: { manager: "assistant", tasks_kernel: true },
+      assistant: { manager: "assistant" },
     });
 
     history.replaceState(null, "", "/settings?tab=automation#reply-wake-default");
@@ -842,7 +852,7 @@ describe("Settings v2 AutomationPage", () => {
       if (path.endsWith("/assistant/tasks")) return json({ tasks: [] });
       if (path.endsWith("/settings/inbox-twin")) return json({ enabled: false, writable: true });
       if (path.endsWith("/agents/triage")) return json({ enabled: false });
-      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] });
+      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true }] });
       return json({});
     });
     vi.stubGlobal("fetch", fetcher);
@@ -945,7 +955,7 @@ describe("Settings v2 AutomationPage", () => {
       if (path.endsWith("/assistant/tasks")) return json({ tasks: [] });
       if (path.endsWith("/settings/inbox-twin")) return json({ enabled: false, writable: true });
       if (path.endsWith("/agents/triage")) return json({ enabled: false });
-      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] });
+      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true }] });
       return json({});
     });
     vi.stubGlobal("fetch", fetcher);
@@ -1049,7 +1059,7 @@ describe("Settings v2 AutomationPage", () => {
       if (path.endsWith("/assistant/tasks")) return json({ tasks: [] });
       if (path.endsWith("/settings/inbox-twin")) return json({ enabled: false, writable: true });
       if (path.endsWith("/agents/triage")) return json({ enabled: false });
-      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] });
+      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true }] });
       return json({});
     }));
 
@@ -1062,7 +1072,7 @@ describe("Settings v2 AutomationPage", () => {
     expect(host.querySelector('[data-settings-row="supervision-digest"]')).toBeNull();
   });
 
-  it("surfaces a Modules discovery row when Tasks Kernel is off with task-workspace enabled, and hides both when the module is off", async () => {
+  it("surfaces a Modules discovery row when the Core contract is advertised but task-workspace is off, and hides both when the module is off", async () => {
     registerModule({
       id: "task-workspace",
       feature: "module.task-workspace",
@@ -1070,18 +1080,19 @@ describe("Settings v2 AutomationPage", () => {
       description: () => "Task Workspace",
       load: async () => ({}),
     });
+    // The Core Task contract is available, but the task-workspace module is not enabled for this manager.
     Object.assign(getState(), {
       loaded: true,
-      features: [MODULES_FEATURE, "module.task-workspace"],
-      assistant: { manager: "assistant", tasks_kernel: false },
+      features: [MODULES_FEATURE, "tasks_contracts_v1"],
+      assistant: { manager: "assistant" },
     });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input).split("?")[0];
-      if (path.endsWith("/assistant")) return json({ ...fullAssistantProfile, tasks_kernel: false });
+      if (path.endsWith("/assistant")) return json({ ...fullAssistantProfile });
       if (path.endsWith("/assistant/tasks")) return json({ tasks: [] });
       if (path.endsWith("/settings/inbox-twin")) return json({ enabled: false, writable: true });
       if (path.endsWith("/agents/triage")) return json({ enabled: false });
-      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] });
+      if (path.endsWith("/managers")) return json({ default: "assistant", managers: [{ id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true, module_features: ["modules"] }] });
       return json({});
     }));
 
@@ -1092,7 +1103,7 @@ describe("Settings v2 AutomationPage", () => {
     await act(async () => vi.dynamicImportSettled());
     await flush();
 
-    // Task Workspace setup opens its capability detail.
+    // The Core contract is advertised but the Task Workspace module is not active for this manager, so setup is offered.
     expect(host.querySelector('[data-settings-row="task-workspace-moved"]')).toBeNull();
     const enableRow = host.querySelector<HTMLButtonElement>('[data-settings-row="task-workspace-enable"]');
     expect(enableRow).not.toBeNull();
@@ -1727,5 +1738,604 @@ describe("Settings v2 Automation profile read mutation fence", () => {
   it("rejects an aborted read or a page that unmounted before it settled", () => {
     expect(automationProfileReadAllowed!(1, 1, { aborted: true, mounted: true })).toBe(false);
     expect(automationProfileReadAllowed!(1, 1, { aborted: false, mounted: false })).toBe(false);
+  });
+});
+
+describe("Settings v2 Automation compaction robustness, permissions, and draft recovery", () => {
+  const inputOf = (anchor: string) =>
+    automationGroup("auto-compaction").querySelector<HTMLInputElement>(`[data-settings-row="${anchor}"] input`)!;
+  const saveButton = () =>
+    [...automationGroup("auto-compaction").querySelectorAll<HTMLButtonElement>('button[type="submit"]')].find(
+      (b) => b.textContent === t("settings-autocompact.save"),
+    );
+  const typeValue = async (input: HTMLInputElement, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+  };
+
+  it("blocks same-tick double submit, rejects whitespace, handles malformed/partial replies, and ignores unsubmitted fields", async () => {
+    let putReply!: (response: Response) => void;
+    const puts: Record<string, unknown>[] = [];
+    let mode: "pending" | "null" | "wrong-manager" | "mismatched" | "partial" = "pending";
+    const baseFetch = installApiMock();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if ((init?.method ?? "GET").toUpperCase() === "PUT" && path.endsWith("/assistant")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        puts.push(body);
+        if (mode === "pending") {
+          return new Promise<Response>((resolve) => {
+            putReply = resolve;
+          });
+        }
+        if (mode === "null") return json(null);
+        if (mode === "wrong-manager") return json({ ...fullAssistantProfile, ...body, manager: "other-assistant" });
+        if (mode === "mismatched") return json({ manager: "assistant", idle_release_minutes: 54 });
+        // Partial reply: confirms idle_release_minutes, omits main_compact_window, and injects unsubmitted idle_auto_compact: false
+        return json({ manager: "assistant", idle_release_minutes: body.idle_release_minutes, idle_auto_compact: false });
+      }
+      return baseFetch(input, init);
+    }));
+
+    await renderAutomation();
+    await expandAutomationGroup("auto-compaction");
+
+    // Whitespace must be rejected as invalid rather than coerced to 0.
+    await typeValue(inputOf("main-compact-window"), "   ");
+    expect(inputOf("main-compact-window").getAttribute("aria-invalid")).toBe("true");
+    expect(saveButton()?.disabled).toBe(true);
+    await typeValue(inputOf("main-compact-window"), "400000");
+
+    // Same-tick double submit sends only one PUT.
+    await typeValue(inputOf("idle-release"), "25");
+    const form = automationGroup("auto-compaction").closest("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(puts).toHaveLength(1);
+    await act(async () => putReply(json({ ...fullAssistantProfile, idle_release_minutes: 25 })));
+    await flush();
+    expect(inputOf("idle-release").valueAsNumber).toBe(25);
+
+    // Malformed null reply reports unconfirmed without throwing TypeError or disabling main_compact_window.
+    mode = "null";
+    await typeValue(inputOf("main-compact-window"), "500000");
+    await act(async () => saveButton()!.click());
+    await flush();
+    expect(automationGroup("auto-compaction").querySelector('[role="alert"]')?.textContent).toContain(
+      t("settings-autocompact.unconfirmed"),
+    );
+    expect(inputOf("main-compact-window").disabled).toBe(false);
+    expect(inputOf("main-compact-window").value).toBe("500000");
+
+    // Wrong-assistant reply preserves draft and never marks saved.
+    mode = "wrong-manager";
+    await act(async () => saveButton()!.click());
+    await flush();
+    expect(automationGroup("auto-compaction").querySelector('[role="alert"]')?.textContent).toContain(
+      t("settings-autocompact.wrong_assistant"),
+    );
+    expect(inputOf("main-compact-window").value).toBe("500000");
+
+    // Mismatched echo (Hub returns 54 when 29 was submitted) must NOT corrupt saved info when canceled.
+    mode = "mismatched";
+    await typeValue(inputOf("idle-release"), "29");
+    await act(async () => saveButton()!.click());
+    await flush();
+    expect(automationGroup("auto-compaction").querySelector('[role="alert"]')?.textContent).toContain(
+      t("settings-autocompact.unconfirmed"),
+    );
+    const cancelBtn = [...automationGroup("auto-compaction").querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === t("common.cancel"),
+    )!;
+    await act(async () => cancelBtn.click());
+    await flush();
+    expect(inputOf("idle-release").valueAsNumber).toBe(25);
+
+    // Partial reply confirms only submitted+returned fields, ignores unsubmitted fields,
+    // keeps unconfirmed user input editable in the draft, and explains why it was not saved.
+    mode = "partial";
+    await typeValue(inputOf("main-compact-window"), "500000");
+    await typeValue(inputOf("idle-release"), "30");
+    await act(async () => saveButton()!.click());
+    await flush();
+    expect(inputOf("idle-release").valueAsNumber).toBe(30);
+    expect(inputOf("main-compact-window").disabled).toBe(false);
+    expect(inputOf("main-compact-window").value).toBe("500000");
+    expect(readCompactionDraft("assistant")?.draft).toEqual({ main_compact_window: "500000" });
+    expect(automationGroup("auto-compaction").querySelector('[role="alert"]')?.textContent).toContain(
+      t("settings-autocompact.unconfirmed"),
+    );
+    expect(saveButton()?.disabled).toBe(false);
+    const idleSwitch = automationGroup("auto-compaction").querySelector<HTMLButtonElement>('[data-settings-row="idle-auto-compact"] [role="switch"]')!;
+    expect(idleSwitch.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps newer edits when an older in-flight save settles after leave and re-enter, and deduplicates cross-instance saves", async () => {
+    const replies: Array<(response: Response) => void> = [];
+    const puts: Record<string, unknown>[] = [];
+    let currentServerProfile = { ...fullAssistantProfile, manager: "assistant" };
+    const baseFetch = installApiMock();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if ((init?.method ?? "GET").toUpperCase() === "PUT" && path.endsWith("/assistant")) {
+        puts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Promise<Response>((resolve) => {
+          replies.push(resolve);
+        });
+      }
+      if (path.endsWith("/assistant")) return json(currentServerProfile);
+      return baseFetch(input, init);
+    }));
+
+    // 1. Edit idle_release_minutes to 28 and submit -> leave before reply -> re-enter same Assistant -> edit to 29.
+    await renderAutomation("/settings?tab=automation&manager=assistant");
+    await expandAutomationGroup("auto-compaction");
+    await typeValue(inputOf("idle-release"), "28");
+    await act(async () => saveButton()!.click());
+    await flush(3);
+    expect(puts).toEqual([{ idle_release_minutes: 28 }]);
+
+    await act(async () => navigate("/settings?tab=general"));
+    await flush();
+    await act(async () => navigate("/settings?tab=automation&manager=assistant"));
+    await flush();
+    expectAutomationGroupOpen("auto-compaction", true);
+    expect(inputOf("idle-release").value).toBe("28");
+
+    // Cross-instance in-flight deduplication: Save stays disabled and programmatic submit sends 0 duplicate PUTs.
+    expect(saveButton()?.disabled).toBe(true);
+    await act(async () => {
+      automationGroup("auto-compaction").closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(puts).toHaveLength(1);
+
+    // Re-entering allows editing to 29 before the stale reply arrives.
+    await typeValue(inputOf("idle-release"), "29");
+    expect(inputOf("idle-release").value).toBe("29");
+    expect(saveButton()?.disabled).toBe(true);
+
+    // Old reply confirming 28 arrives: MUST NOT clear or overwrite 29.
+    currentServerProfile = { ...currentServerProfile, idle_release_minutes: 28 };
+    await act(async () => replies.shift()!(json(currentServerProfile)));
+    await flush();
+    expect(inputOf("idle-release").value).toBe("29");
+    expect(readCompactionDraft("assistant")?.draft).toEqual({ idle_release_minutes: "29" });
+    expect(saveButton()?.disabled).toBe(false);
+
+    // 2. Partial reply arriving after leave -> re-enter -> edit must not overwrite newer draft with older draft.
+    await typeValue(inputOf("main-compact-window"), "500000");
+    await act(async () => saveButton()!.click());
+    await flush(3);
+    expect(puts).toHaveLength(2);
+
+    await act(async () => navigate("/settings?tab=general"));
+    await flush();
+    await act(async () => navigate("/settings?tab=automation&manager=assistant"));
+    await flush();
+    await typeValue(inputOf("idle-release"), "31");
+
+    // Partial reply confirms only 29 (stale) and omits main_compact_window: both 500000 and 31 must survive.
+    currentServerProfile = { ...currentServerProfile, idle_release_minutes: 29 };
+    await act(async () => replies.shift()!(json({ manager: "assistant", idle_release_minutes: 29 })));
+    await flush();
+    expect(inputOf("main-compact-window").value).toBe("500000");
+    expect(inputOf("idle-release").value).toBe("31");
+    expect(readCompactionDraft("assistant")?.draft).toEqual({
+      main_compact_window: "500000",
+      idle_release_minutes: "31",
+    });
+    expect(saveButton()?.disabled).toBe(false);
+  });
+
+  it("preserves unsaved valid and invalid idle inputs when temporarily toggling idle compaction off and back on", async () => {
+    const baseFetch = installApiMock();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && path.endsWith("/assistant")) {
+        return json({ ...fullAssistantProfile, idle_auto_compact: false });
+      }
+      return baseFetch(input, init);
+    }));
+
+    await renderAutomation("/settings?tab=automation&manager=assistant");
+    await expandAutomationGroup("auto-compaction");
+    const group = automationGroup("auto-compaction");
+    const idleSwitch = group.querySelector<HTMLButtonElement>('[data-settings-row="idle-auto-compact"] [role="switch"]')!;
+    const idleMinutesInput = [...group.querySelectorAll<HTMLInputElement>("input")][1]!;
+
+    // Turn idle compaction on, enter a valid unsaved value (45), turn off, then turn back on -> 45 is preserved.
+    await act(async () => idleSwitch.click());
+    await flush();
+    await typeValue(idleMinutesInput, "45");
+    expect(idleMinutesInput.value).toBe("45");
+
+    await act(async () => idleSwitch.click());
+    await flush();
+    expect(idleSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(readCompactionDraft("assistant")?.draft.idle_auto_compact_minutes).toBe("45");
+
+    await act(async () => idleSwitch.click());
+    await flush();
+    expect(idleMinutesInput.value).toBe("45");
+
+    // Enter an invalid unsaved value (0), temporarily toggle off, then toggle back on -> 0 and invalid state return.
+    await typeValue(idleMinutesInput, "0");
+    expect(idleMinutesInput.getAttribute("aria-invalid")).toBe("true");
+    await act(async () => idleSwitch.click());
+    await flush();
+    expect(readCompactionDraft("assistant")?.draft.idle_auto_compact_minutes).toBe("0");
+
+    await act(async () => idleSwitch.click());
+    await flush();
+    expect(idleMinutesInput.value).toBe("0");
+    expect(idleMinutesInput.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("does not write back after unmount, clears confirmed drafts on late success, and blocks late old-assistant GET/PUT replies from overwriting another assistant", async () => {
+    let putReply!: (response: Response) => void;
+    let lateOldGetReply!: (response: Response) => void;
+    let holdAssistantGet = false;
+    const baseFetch = installApiMock();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      const mgr = new Headers(init?.headers).get("X-Persona-Manager") ?? "assistant";
+      if ((init?.method ?? "GET").toUpperCase() === "PUT" && path.endsWith("/assistant")) {
+        return new Promise<Response>((resolve) => {
+          putReply = resolve;
+        });
+      }
+      if (path.endsWith("/assistant")) {
+        if (mgr === "assistant" && holdAssistantGet) {
+          return new Promise<Response>((resolve) => {
+            lateOldGetReply = resolve;
+          });
+        }
+        return json({ ...fullAssistantProfile, manager: mgr, idle_release_minutes: mgr === "assistant" ? 20 : 42 });
+      }
+      return baseFetch(input, init);
+    }));
+
+    // 1. Late PUT from old assistant after switching to work must not overwrite work and must clear confirmed draft.
+    await renderAutomation("/settings?tab=automation&manager=assistant");
+    await expandAutomationGroup("auto-compaction");
+    await typeValue(inputOf("idle-release"), "28");
+    const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+    await act(async () => saveButton()!.click());
+    await flush(3);
+
+    await act(async () => navigate("/settings?tab=automation&manager=work"));
+    await flush();
+    await expandAutomationGroup("auto-compaction");
+    expect(inputOf("idle-release").valueAsNumber).toBe(42);
+
+    await act(async () => putReply(json({ ...fullAssistantProfile, manager: "assistant", idle_release_minutes: 28 })));
+    await flush();
+    expect(inputOf("idle-release").valueAsNumber).toBe(42);
+    expect(readCompactionDraft("assistant")).toBeNull();
+
+    // 2. Late GET from old assistant settling after switching to work must not overwrite work.
+    holdAssistantGet = true;
+    await act(async () => navigate("/settings?tab=automation&manager=assistant"));
+    await flush(3);
+    await act(async () => navigate("/settings?tab=automation&manager=work"));
+    await flush();
+    await expandAutomationGroup("auto-compaction");
+    expect(inputOf("idle-release").valueAsNumber).toBe(42);
+
+    await act(async () => lateOldGetReply(json({ ...fullAssistantProfile, manager: "assistant", idle_release_minutes: 15 })));
+    await flush();
+    expect(inputOf("idle-release").valueAsNumber).toBe(42);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("hides saveable state and blocks write requests in read-only sessions, read-only + retained draft, and Hub 403 refusal", async () => {
+    const puts: Record<string, unknown>[] = [];
+    const baseFetch = installApiMock();
+    let forbidWrite = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      const mgr = new Headers(init?.headers).get("X-Persona-Manager") ?? "assistant";
+      if ((init?.method ?? "GET").toUpperCase() === "PUT" && path.endsWith("/assistant")) {
+        puts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (forbidWrite) return json({ error: "forbidden", user_message: "Read-only permission" }, 403);
+      }
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && path.endsWith("/assistant")) {
+        return json({ ...fullAssistantProfile, manager: mgr });
+      }
+      return baseFetch(input, init);
+    }));
+
+    // 1. Read-only session with a pre-existing draft: inputs/switches disabled and show saved values, no Save/Continue, Discard works, zero PUTs.
+    writeCompactionDraft("assistant", { idle_auto_compact: false, idle_release_minutes: "39" }, "automation");
+    Object.assign(getState(), { readOnlySession: true });
+    await renderAutomation();
+    expectAutomationGroupOpen("auto-compaction", true);
+    expect(automationGroup("auto-compaction").textContent).toContain(t("settings-autocompact.read_only"));
+    expect(automationGroup("auto-compaction").textContent).not.toContain(t("settings-autocompact.legacy"));
+    expect(inputOf("idle-release").disabled).toBe(true);
+    expect(inputOf("idle-release").valueAsNumber).toBe(20);
+    const idleSwitch = automationGroup("auto-compaction").querySelector<HTMLButtonElement>('[data-settings-row="idle-auto-compact"] [role="switch"]')!;
+    expect(idleSwitch.disabled).toBe(true);
+    expect(idleSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(saveButton()).toBeUndefined();
+    expect(host.querySelector("[data-compaction-draft-continue]")).toBeNull();
+    expect(host.querySelector("[data-compaction-draft-discard]")).not.toBeNull();
+    const form = automationGroup("auto-compaction").closest("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(puts).toHaveLength(0);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-compaction-draft-discard]")!.click());
+    await flush();
+    expect(readCompactionDraft("assistant")).toBeNull();
+
+    // 2. Writable session where Hub refuses with 403: Hub refusal is final, draft kept, Save disappears, 2nd submit blocked, Cancel clears draft.
+    Object.assign(getState(), { readOnlySession: false });
+    forbidWrite = true;
+    await act(async () => navigate("/settings?tab=general"));
+    await flush();
+    await act(async () => navigate("/settings?tab=automation"));
+    await flush();
+    await expandAutomationGroup("auto-compaction");
+    await typeValue(inputOf("idle-release"), "31");
+    await act(async () => saveButton()!.click());
+    await flush();
+    expect(puts).toHaveLength(1);
+    expect(automationGroup("auto-compaction").querySelector('[role="alert"]')?.textContent).toContain("Read-only permission");
+    expect(automationGroup("auto-compaction").textContent).toContain(t("settings-autocompact.read_only"));
+    expect(inputOf("idle-release").value).toBe("31");
+    expect(saveButton()).toBeUndefined();
+
+    // A second form submit after 403 must not send another PUT.
+    const refusedForm = automationGroup("auto-compaction").closest("form")!;
+    await act(async () => {
+      refusedForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(puts).toHaveLength(1);
+
+    // Cancel after 403 reverts value and clears persisted draft.
+    const cancelBtn = [...automationGroup("auto-compaction").querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === t("common.cancel"),
+    )!;
+    await act(async () => cancelBtn.click());
+    await flush();
+    expect(inputOf("idle-release").valueAsNumber).toBe(20);
+    expect(readCompactionDraft("assistant")).toBeNull();
+
+    // 3. Navigating away and returning after 403 MUST remember write refusal until credential changes or server confirms writable.
+    await act(async () => navigate("/settings?tab=general"));
+    await flush();
+    await act(async () => navigate("/settings?tab=automation&manager=assistant"));
+    await flush();
+    await expandAutomationGroup("auto-compaction");
+    expect(automationGroup("auto-compaction").textContent).toContain(t("settings-autocompact.read_only"));
+    expect(inputOf("idle-release").disabled).toBe(true);
+    expect(saveButton()).toBeUndefined();
+    await act(async () => {
+      automationGroup("auto-compaction").closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(puts).toHaveLength(1);
+
+    // Another assistant is not blocked by assistant's 403 refusal.
+    await act(async () => navigate("/settings?tab=automation&manager=work"));
+    await flush();
+    await expandAutomationGroup("auto-compaction");
+    expect(inputOf("idle-release").disabled).toBe(false);
+    expect(saveButton()).not.toBeUndefined();
+
+    // Switching credentials clears assistant's 403 refusal.
+    await act(async () => {
+      setToken("fresh-writable-token", "tok-fresh");
+      navigate("/settings?tab=automation&manager=assistant");
+    });
+    await flush();
+    await expandAutomationGroup("auto-compaction");
+    expect(inputOf("idle-release").disabled).toBe(false);
+    expect(saveButton()).not.toBeUndefined();
+  });
+
+  it("recovers valid and invalid drafts across desktop navigation, mobile back, real sessionStorage reload, and trial switches without auto-saving or leaking", async () => {
+    const puts: Record<string, unknown>[] = [];
+    const baseFetch = installApiMock((_url, body) => {
+      puts.push(body);
+      return { ...fullAssistantProfile, ...body };
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      const mgr = new Headers(init?.headers).get("X-Persona-Manager") ?? "assistant";
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && path.endsWith("/assistant")) {
+        return json({ ...fullAssistantProfile, manager: mgr, main_compact_window: mgr === "assistant" ? 400_000 : 600_000 });
+      }
+      return baseFetch(input, init);
+    }));
+
+    await renderAutomation("/settings?tab=automation&manager=assistant");
+    await expandAutomationGroup("auto-compaction");
+    await typeValue(inputOf("main-compact-window"), "1");
+    await typeValue(inputOf("idle-release"), "33");
+
+    // 1. Leave to another Settings tab and come back: draft (including invalid input) is recovered without auto-save.
+    await act(async () => navigate("/settings?tab=general"));
+    await flush();
+    await act(async () => navigate("/settings?tab=automation&manager=assistant"));
+    await flush();
+    expectAutomationGroupOpen("auto-compaction", true);
+    expect(inputOf("main-compact-window").value).toBe("1");
+    expect(inputOf("main-compact-window").getAttribute("aria-invalid")).toBe("true");
+    expect(inputOf("idle-release").value).toBe("33");
+    expect(host.querySelector("[data-compaction-draft-recovered]")).not.toBeNull();
+    expect(host.querySelector("[data-compaction-draft-continue]")).not.toBeNull();
+    expect(host.querySelector("[data-compaction-draft-discard]")).not.toBeNull();
+    expect(puts).toHaveLength(0);
+
+    // 2. Another assistant does NOT see assistant's draft.
+    await act(async () => navigate("/settings?tab=automation&manager=work"));
+    await flush();
+    expectAutomationGroupOpen("auto-compaction", false);
+    expect(host.querySelector("[data-compaction-draft-recovered]")).toBeNull();
+    expect(inputOf("main-compact-window").valueAsNumber).toBe(600_000);
+
+    // 3. Toggling the Labs trial + real reload (wipe in-memory cache so sessionStorage MUST back recovery).
+    await act(async () => {
+      writeCompactionSingleEditorLab(true);
+    });
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    act(() => root.unmount());
+    resetCompactionDraftMemoryForTest();
+    root = createRoot(host);
+    await renderAutomation("/settings?tab=automation&manager=assistant");
+    expectAutomationGroupOpen("auto-compaction", true);
+    expect(inputOf("main-compact-window").value).toBe("1");
+    expect(inputOf("idle-release").value).toBe("33");
+    expect(puts).toHaveLength(0);
+
+    // 4. Choosing Continue editing focuses the invalid input and keeps the draft.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-compaction-draft-continue]")!.click());
+    await flush();
+    expect(host.querySelector("[data-compaction-draft-recovered]")).toBeNull();
+    expect(document.activeElement).toBe(inputOf("main-compact-window"));
+    expect(inputOf("idle-release").value).toBe("33");
+
+    // 5. Mobile back button to Settings list -> reopen Automation recovers draft without auto-saving.
+    mediaState.phone = true;
+    act(() => root.unmount());
+    root = createRoot(host);
+    await renderAutomation("/settings?tab=automation&manager=assistant");
+    const backBtn = host.querySelector<HTMLButtonElement>(`header button[aria-label="${t("settings.back")}"]`)!;
+    expect(backBtn).not.toBeNull();
+    await act(async () => backBtn.click());
+    await flush();
+    expect(host.querySelector("[data-settings-v2-mobile-list]")).not.toBeNull();
+    await act(async () => navigate("/settings?tab=automation&manager=assistant"));
+    await flush();
+    expectAutomationGroupOpen("auto-compaction", true);
+    expect(inputOf("main-compact-window").value).toBe("1");
+    expect(inputOf("idle-release").value).toBe("33");
+
+    // 6. Choosing Discard clears draft, storage, and beforeunload.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-compaction-draft-discard]")!.click());
+    await flush();
+    expect(host.querySelector("[data-compaction-draft-recovered]")).toBeNull();
+    expect(inputOf("main-compact-window").valueAsNumber).toBe(400_000);
+    expect(inputOf("idle-release").valueAsNumber).toBe(20);
+    expect(readCompactionDraft("assistant")).toBeNull();
+    const unload = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(false);
+    expect(puts).toHaveLength(0);
+  });
+
+  it("updates SettingsV2Shell search results and Modified-only live when toggling the single-editor trial", async () => {
+    await initI18n("zh-Hans");
+    installApiMock();
+    Object.assign(getState(), { assistant: { ...fullAssistantProfile, main_compact_window: 250_000 } });
+    writeCompactionSingleEditorLab(false);
+    await renderAutomation("/settings?tab=general");
+
+    // Modified-only while trial is OFF marks Models, not Automation.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!.click());
+    await flush();
+    expect(host.querySelector('[data-settings-v2-tab="models"]')).not.toBeNull();
+    expect(host.querySelector('[data-settings-v2-tab="automation"]')).toBeNull();
+
+    // Live toggle ON updates Modified-only immediately without remounting.
+    await act(async () => {
+      writeCompactionSingleEditorLab(true);
+    });
+    await flush();
+    expect(host.querySelector('[data-settings-v2-tab="automation"]')).not.toBeNull();
+    expect(host.querySelector('[data-settings-v2-tab="models"]')).toBeNull();
+
+    // Live search points to Automation while ON, and switches back to Models when toggled OFF.
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await typeValue(search, t("settings-autocompact.release_title"));
+    const findHit = () => [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")].find(
+      (b) => b.textContent?.includes(t("settings-autocompact.release_title")),
+    );
+    expect(findHit()?.textContent).toContain(t("settings-v2.cat_automation"));
+
+    await act(async () => {
+      writeCompactionSingleEditorLab(false);
+    });
+    await flush();
+    expect(findHit()?.textContent).toContain(t("settings-v2.cat_models"));
+  });
+
+  it("evaluates Modified only against the verified ?manager= assistant when it differs from the global selected assistant", async () => {
+    writeCompactionSingleEditorLab(true);
+    const profiles: Record<string, Record<string, unknown>> = {
+      assistant: { ...fullAssistantProfile, manager: "assistant", main_compact_window: 250_000 },
+      work: { ...fullAssistantProfile, manager: "work", main_compact_window: 400_000, idle_release_minutes: 20 },
+    };
+    const baseFetch = installApiMock();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      const mgr = new Headers(init?.headers).get("X-Persona-Manager") ?? "assistant";
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && path.endsWith("/assistant")) {
+        return json(profiles[mgr] ?? profiles.assistant);
+      }
+      return baseFetch(input, init);
+    }));
+
+    // Global store holds modified "assistant", while URL targets default "work": Modified only must NOT blame work.
+    Object.assign(getState(), { assistant: profiles.assistant });
+    await renderAutomation("/settings?tab=automation&manager=work");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!.click());
+    await flush();
+    expect(host.querySelector('[data-settings-v2-tab="automation"]')).toBeNull();
+    expect(host.querySelector('[data-settings-v2-tab="models"]')).toBeNull();
+
+    // Reverse: global store holds default "assistant", while ?manager=work has modified idle_release_minutes (35).
+    profiles.assistant = { ...fullAssistantProfile, manager: "assistant", main_compact_window: 400_000, idle_release_minutes: 20 };
+    profiles.work = { ...fullAssistantProfile, manager: "work", main_compact_window: 400_000, idle_release_minutes: 35 };
+    Object.assign(getState(), { assistant: profiles.assistant });
+    await act(async () => navigate("/settings?tab=general&manager=work"));
+    await flush();
+    // Modified-only on General lazily fetches & verifies "work", marking Automation modified.
+    expect(host.querySelector('[data-settings-v2-tab="automation"]')).not.toBeNull();
+    expect(host.querySelector('[data-settings-v2-tab="models"]')).toBeNull();
+  });
+
+  it("carries an unsaved Models compaction draft over to Automation when enabling the single-editor trial", async () => {
+    const puts: Record<string, unknown>[] = [];
+    installApiMock((_url, body) => {
+      puts.push(body);
+      return { ...fullAssistantProfile, ...body };
+    });
+
+    // Trial OFF: edit in Models without saving.
+    writeCompactionSingleEditorLab(false);
+    await renderAutomation("/settings?tab=models&manager=assistant");
+    const modelsGroup = host.querySelector<HTMLElement>('[data-settings-group="auto-compaction"]')!;
+    const modelsToggle = modelsGroup.querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    await act(async () => modelsToggle.click());
+    await flush();
+    const modelsReleaseInput = modelsGroup.querySelector<HTMLInputElement>('[data-settings-group="idle-release"] input')!;
+    await typeValue(modelsReleaseInput, "37");
+
+    // Flip trial ON: Models removes duplicate form, and Automation recovers the exact draft without auto-saving.
+    await act(async () => {
+      writeCompactionSingleEditorLab(true);
+    });
+    await flush();
+    expect(host.querySelector("[data-sv2-models-compaction]")).toBeNull();
+
+    await act(async () => navigate("/settings?tab=automation&manager=assistant"));
+    await flush();
+    expectAutomationGroupOpen("auto-compaction", true);
+    expect(inputOf("idle-release").value).toBe("37");
+    expect(host.querySelector("[data-compaction-draft-recovered]")).not.toBeNull();
+    expect(puts).toHaveLength(0);
   });
 });

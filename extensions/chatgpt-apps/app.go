@@ -47,16 +47,18 @@ type App struct {
 	beforeCompleteLogin func()
 	afterPoll           func()
 
-	mu      sync.Mutex
-	ctx     context.Context // the program's, from Init
-	hub     *ext.Hub
-	text    texts
-	dataDir string
-	loaded  chan struct{} // closed once the stored tokens were asked for
-	tok     *tokens       // nil: not signed in
-	expired bool          // the last sign-in stopped working (refresh refused)
-	login   *deviceLogin  // the sign-in in progress, if any
-	authGen uint64        // monotonic counter for local auth mutations (guards late loadTokens)
+	mu         sync.Mutex
+	ctx        context.Context // the program's, from Init
+	hub        *ext.Hub
+	text       texts
+	dataDir    string
+	loaded     chan struct{} // closed once the stored tokens were asked for
+	tok        *tokens       // nil: not signed in
+	expired    bool          // the last sign-in stopped working (refresh refused)
+	login      *deviceLogin  // the sign-in in progress, if any
+	authGen    uint64        // monotonic counter for local auth mutations (guards late loadTokens)
+	initGen    uint64        // monotonic counter for init reloads
+	refreshing *refreshFlight
 
 	refreshMu sync.Mutex // one refresh at a time: a refresh token works once
 
@@ -175,9 +177,12 @@ func (a *App) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	}
 	a.ledger = newLedger(a.dataDir)
 	a.loaded = loaded
+	a.initGen++
+	initGen := a.initGen
+	startAuthGen := a.authGen
 	a.mu.Unlock()
 	// The stored sign-in comes from the hub (connector.secrets.load), asked once initialize is answered.
-	go a.loadTokensWith(ctx, hub, loaded)
+	go a.loadTokensWith(ctx, hub, loaded, initGen, startAuthGen)
 	// The connector as the manifest has it, so the hub does not log that the program does not say it has one.
 	var m struct {
 		Contributes struct {
@@ -198,12 +203,12 @@ func (a *App) getLedger() *ledger {
 
 func (a *App) loadTokens(ctx context.Context) {
 	a.mu.Lock()
-	hub, loaded := a.hub, a.loaded
+	hub, loaded, initGen := a.hub, a.loaded, a.initGen
 	a.mu.Unlock()
-	a.loadTokensWith(ctx, hub, loaded)
+	a.loadTokensWith(ctx, hub, loaded, initGen, 0)
 }
 
-func (a *App) loadTokensWith(ctx context.Context, hub *ext.Hub, loaded chan struct{}) {
+func (a *App) loadTokensWith(ctx context.Context, hub *ext.Hub, loaded chan struct{}, initGen, startAuthGen uint64) {
 	defer close(loaded)
 	if hub == nil {
 		return
@@ -219,7 +224,7 @@ func (a *App) loadTokensWith(ctx context.Context, hub *ext.Hub, loaded chan stru
 		return
 	}
 	a.mu.Lock()
-	if a.authGen == 0 {
+	if a.initGen == initGen && a.authGen == startAuthGen {
 		a.tok = t
 	}
 	a.mu.Unlock()

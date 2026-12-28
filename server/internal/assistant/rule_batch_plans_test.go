@@ -77,9 +77,7 @@ func TestRulePlansForDecisionsStoreless(t *testing.T) {
 	if seen["plan_gate000000"] == nil {
 		t.Fatal("the in-memory plan was not pre-warmed")
 	}
-	s.tasks.mu.Lock()
-	delete(s.tasks.plans, "plan_gate000000")
-	s.tasks.mu.Unlock()
+	s = batchPlansService(t, nil, "plan_gate000000")
 	seen = s.rulePlansForDecisions(withBatchPlanCount(context.Background()), decisions)
 	if p, ok := seen["plan_gate000000"]; !ok || p != nil {
 		t.Fatalf("the missing in-memory plan = %v (present %t), want an explicit nil", p, ok)

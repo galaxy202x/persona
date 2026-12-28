@@ -81,6 +81,68 @@ def _json_run_of_text(text, package="example.com/m/pkg"):
     return gfc.GoTestJSONRun("".join(lines))
 
 
+class ExtensionGoosTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.manifest = self.root / "persona-extension.json"
+
+    def test_declared_platforms(self):
+        runtime = {"command": {"darwin-arm64": "bin/app", "linux-amd64": "bin/app"}}
+        windows = {"windows-amd64": "bin/app.exe"}
+        self.manifest.write_text(json.dumps({"runtime": runtime}))
+        for mod in ("extensions/app", "sdk/examples/app", "sdk/templates/app"):
+            with self.subTest(mod=mod):
+                self.assertEqual(mv.extension_declared_goos(mod, self.root), frozenset({"linux", "darwin"}))
+        for mod in (".", "server", "sdk/go", "pluginkit", "tools", "extensions/app/sub",
+                    "extensions/..", "extensions\\app", "sdk/other/app"):
+            with self.subTest(mod=mod):
+                self.assertIsNone(mv.extension_declared_goos(mod, self.root))
+        for extra in ({"node": {"command": windows}},
+                      {"contributes": {"skills": [{}, {"programs": {}}, {"programs": {"office": windows}}]}}):
+            with self.subTest(extra=extra):
+                self.manifest.write_text(json.dumps({"runtime": runtime, **extra}))
+                self.assertEqual(mv.extension_declared_goos("extensions/app", self.root),
+                                 frozenset({"darwin", "linux", "windows"}))
+
+    def test_missing_or_invalid_targets(self):
+        mod = "extensions/app"
+        self.assertIsNone(mv.extension_declared_goos(mod, self.root))
+        for raw in ('{', '[]', '{}', '{"contributes":{"skills":[{},{"programs":{}}]}}',
+                    '{"runtime":{"source":"main.ts"}}',
+                    '{"runtime":{"command":{"linux-amd64":"run"}},"invalid":NaN}',
+                    '{"runtime":{"command":{"windows-amd64":"a"},"command":{"linux-amd64":"b"}}}'):
+            with self.subTest(raw=raw):
+                self.manifest.write_text(raw)
+                self.assertIsNone(mv.extension_declared_goos(mod, self.root))
+        # An invalid sibling must invalidate even a valid Unix declaration.
+        for invalid in ({"node": []}, {"node": {"command": None}}, {"node": {"command": {}}},
+                        {"node": {"command": "run"}}, {"node": {"command": {"linux-amd64": ""}}},
+                        {"node": {"command": {"linux-amd64": None}}},
+                        {"node": {"command": {"linux-386": "run"}}}, {"contributes": []},
+                        {"contributes": {"skills": {}}}, {"contributes": {"skills": ["bad"]}},
+                        {"contributes": {"skills": [{"programs": []}]}},
+                        {"contributes": {"skills": [{"programs": {"tool": {}}}]}}):
+            with self.subTest(invalid=invalid):
+                self.manifest.write_text(json.dumps({"runtime": {"command": {"linux-arm64": "run"}}, **invalid}))
+                self.assertIsNone(mv.extension_declared_goos(mod, self.root))
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink test")
+    def test_symlinked_manifest(self):
+        target = self.root / "other.json"
+        target.write_text('{"runtime":{"command":{"linux-amd64":"run"}}}')
+        self.manifest.symlink_to(target)
+        self.assertIsNone(mv.extension_declared_goos("extensions/app", self.root))
+
+    def test_cross_goos_prefers_posix(self):
+        for host, expr, expected in (("darwin", "!darwin", "linux"), ("darwin", "windows", "windows"),
+                                     ("darwin", "!unix", "windows"), ("linux", "!linux", "darwin")):
+            with self.subTest(expr=expr), mock.patch.object(mv, "_host_goos", return_value=host):
+                (self.root / "helper.go").write_text(f"//go:build {expr}\n\npackage helper\n")
+                self.assertEqual(mv.detect_cross_goos_targets(self.root, ".", ["helper.go"]), {expected: ["."]})
+
+
 class SelectionRuleTests(unittest.TestCase):
     """Reverse-importer selection, heavy-package exclusion, formatting, and guard rules."""
 
@@ -917,6 +979,72 @@ class MergeVerifyRepoTests(unittest.TestCase):
         res = self.run_verify(base, head)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("go build ./... failed in app", res.stderr)
+        self.assert_cleaned_up()
+
+    _unix_manifest = '{"runtime":{"command":{"linux-amd64":"app","darwin-arm64":"app"}}}'
+    _flock = 'package lock\n\nimport "syscall"\n\nvar Lock = syscall.Flock\n'
+
+    @unittest.skipUnless(shutil.which("go") and mv._host_goos() != "windows", "requires go on non-Windows host")
+    def test_unix_extension_direct_and_sdk_change(self):
+        self.write_files({
+            "sdk/go/go.mod": "module example.com/sdk\n\ngo 1.22\n",
+            "sdk/go/sdk.go": "package sdk\n\nconst Value = 1\n",
+            "extensions/unixonly/go.mod": (
+                "module example.com/app\n\ngo 1.22\n\nrequire example.com/sdk v0.0.0\n"
+                "replace example.com/sdk => ../../sdk/go\n"
+            ),
+            "extensions/unixonly/persona-extension.json": self._unix_manifest,
+            "extensions/unixonly/lock.go": self._flock,
+            "extensions/unixonly/sdk.go": 'package lock\n\nimport "example.com/sdk"\n\nconst V = sdk.Value\n',
+        })
+        base = self.commit("Add Unix extension using SDK")
+        for path, source in (("extensions/unixonly/lock.go", self._flock + "var Unlock = syscall.Flock\n"),
+                             ("sdk/go/sdk.go", "package sdk\n\nconst Value = 2\n")):
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "--detach", base)
+                self.write_files({path: source})
+                result = self.run_verify(base, self.commit("Change " + path))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("GOOS=windows go vet skipped in extensions/unixonly: "
+                              "persona-extension.json targets only darwin, linux", result.stdout)
+                self.assertIn("go build ./... in extensions/unixonly passed", result.stdout)
+                if path == "sdk/go/sdk.go":
+                    self.assertRegex(result.stdout, r"GOOS=windows go vet .* in sdk/go passed")
+                self.assert_cleaned_up()
+
+    @unittest.skipUnless(shutil.which("go") and mv._host_goos() != "windows", "requires go on non-Windows host")
+    def test_windows_skill_and_non_extension_still_vet_windows(self):
+        manifest = json.loads(self._unix_manifest)
+        manifest["contributes"] = {"skills": [{"programs": {"office": {"windows-arm64": "office.exe"}}}]}
+        for mod, content in (("extensions/office", json.dumps(manifest)), ("server", self._unix_manifest)):
+            with self.subTest(mod=mod):
+                self.git("checkout", "-q", "--detach", self.base)
+                if mod != "server":
+                    self.write_files({f"{mod}/go.mod": "module example.com/office\n\ngo 1.22\n"})
+                self.write_files({f"{mod}/persona-extension.json": content, f"{mod}/lock/lock.go": self._flock})
+                result = self.run_verify(self.base, self.commit("Add unguarded Unix call"))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("GOOS=windows go vet", result.stderr)
+                self.assertIn("syscall.Flock", result.stderr)
+                self.assert_cleaned_up()
+
+    @unittest.skipUnless(shutil.which("go") and mv._host_goos() != "windows", "requires go on non-Windows host")
+    def test_unix_extension_explicit_windows_package(self):
+        self.write_files({
+            "extensions/unixonly/go.mod": "module example.com/app\n\ngo 1.22\n",
+            "extensions/unixonly/persona-extension.json": self._unix_manifest,
+            "extensions/unixonly/pkg/lock/lock.go": self._flock,
+            "extensions/unixonly/pkg/helper/helper.go": "package helper\n",
+        })
+        base = self.commit("Add Unix package and portable sibling")
+        self.git("checkout", "-q", "-b", "pr", base)
+        path = "extensions/unixonly/pkg/helper/helper_windows.go"
+        self.write_files({path: "package helper\n\nvar Value = missingWindowsSymbol\n"})
+        result = self.run_verify(base, self.commit("Add broken Windows helper"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("GOOS=windows go vet", result.stderr)
+        self.assertIn("missingWindowsSymbol", result.stderr)
+        self.assertNotIn("syscall.Flock", result.stderr)
         self.assert_cleaned_up()
 
     @unittest.skipUnless(shutil.which("go") and mv._host_goos() != "windows", "requires non-Windows host with go")

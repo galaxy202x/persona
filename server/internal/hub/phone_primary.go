@@ -127,7 +127,7 @@ func (h *Hub) primaryPhoneLocked(tool string, hints phoneDeviceHints) (credentia
 	if id == "" {
 		return "", false
 	}
-	skipIPad := phoneToolSkipsIPad(tool)
+	skipIPad := taskcaps.PhoneToolSkipsIPad(tool)
 	if c := h.phoneClientMatchingLocked("", id, hints, false, false); c != nil {
 		if skipIPad && h.isClientIPadLocked(c, hints) {
 			return id, false
@@ -201,7 +201,7 @@ func (h *Hub) phoneClientMatchingLocked(tool, credential string, hints phoneDevi
 // empty; tools that skip iPads prefer iOS; real devices before simulators, then the one active last.
 // The caller holds h.mu.
 func (h *Hub) phoneClientLocked(tool, credential string, hints phoneDeviceHints) *client {
-	skipIPad := phoneToolSkipsIPad(tool)
+	skipIPad := taskcaps.PhoneToolSkipsIPad(tool)
 	return h.phoneClientMatchingLocked(tool, credential, hints, skipIPad, skipIPad)
 }
 
@@ -337,7 +337,7 @@ func withStandInNote(r proto.ToolResult, device, primary string) proto.ToolResul
 			}
 		}
 	}
-	// TextResult builds the block in the proto package (see compat.AnnotateHealthSnapshot).
+	// TextResult builds the block in the proto package (see compat.AnnotatePhoneToolResult).
 	r.Content = append(r.Content, proto.TextResult(note, false).Content...)
 	return r
 }

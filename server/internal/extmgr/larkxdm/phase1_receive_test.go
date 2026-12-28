@@ -51,7 +51,7 @@ func TestReceivePhaseOneTurnCarriesRulesTogglesAndSummarySlugs(t *testing.T) {
 	}`)
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, phase1Message("om_1", "u1", "oc1")); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", phase1Message("om_1", "u1", "oc1")); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 {
@@ -99,7 +99,7 @@ func TestReceiveEmptySummaryConfigLeavesSlugsEmpty(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &phase1Host{raw: json.RawMessage(tc.raw)}
 			var s Service
-			if _, err := s.Receive(context.Background(), h, phase1Message("om_empty", "u1", "oc1")); err != nil {
+			if _, err := s.Receive(context.Background(), h, "larkx", phase1Message("om_empty", "u1", "oc1")); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.turns) != 1 {
@@ -136,7 +136,7 @@ func TestReceiveSummarySlugsNormalizedAndCapped(t *testing.T) {
 	}
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, phase1Message("om_cap", "u1", "oc1")); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", phase1Message("om_cap", "u1", "oc1")); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 {
@@ -172,7 +172,7 @@ func TestReceiveGroupChatOmitsSummarySlugs(t *testing.T) {
 	}
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, msgRaw); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", msgRaw); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 {
@@ -225,7 +225,7 @@ func TestReceiveVisitorAndChatBoundariesProtectSummarySlugs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &phase1Host{raw: raw}
 			var s Service
-			_, _ = s.Receive(context.Background(), h, tc.msg)
+			_, _ = s.Receive(context.Background(), h, "larkx", tc.msg)
 			if len(h.turns) != 0 {
 				t.Fatalf("disallowed request must not emit a turn: %+v", h.turns)
 			}
@@ -234,7 +234,7 @@ func TestReceiveVisitorAndChatBoundariesProtectSummarySlugs(t *testing.T) {
 	t.Run("allowed plain direct chat receives selected summaries", func(t *testing.T) {
 		h := &phase1Host{raw: raw}
 		var s Service
-		if _, err := s.Receive(context.Background(), h, buildDirect("om_ok", "allowed", "oc_allowed", "plain", 3)); err != nil {
+		if _, err := s.Receive(context.Background(), h, "larkx", buildDirect("om_ok", "allowed", "oc_allowed", "plain", 3)); err != nil {
 			t.Fatal(err)
 		}
 		if len(h.turns) != 1 {
@@ -282,7 +282,7 @@ func TestReceiveCarriesGuestPromptToTurn(t *testing.T) {
 	}`)
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, phase1Message("om_gp", "u1", "oc1")); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", phase1Message("om_gp", "u1", "oc1")); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 || h.turns[0].GuestPrompt != "CUSTOM-GUEST-PROTOCOL" {
@@ -300,7 +300,7 @@ func TestReceiveCarriesVerifiedTopicRootToTurn(t *testing.T) {
 		"guest":{"version":1,"sender_id":"u1","chat_id":"oc1","trigger":"mention","request_id":"om_topic"}}`)
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, msg); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", msg); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 || h.turns[0].TopicRoot != "om_existing_root" {
@@ -315,7 +315,7 @@ func TestReceiveMissingTopicRootStaysEmpty(t *testing.T) {
 	}`)
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, phase1Message("om_root", "u1", "oc1")); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", phase1Message("om_root", "u1", "oc1")); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 || h.turns[0].TopicRoot != "" {
@@ -331,7 +331,7 @@ func TestReceiveMissingGuestPromptStaysEmpty(t *testing.T) {
 	}`)
 	h := &phase1Host{raw: raw}
 	var s Service
-	if _, err := s.Receive(context.Background(), h, phase1Message("om_old", "u1", "oc1")); err != nil {
+	if _, err := s.Receive(context.Background(), h, "larkx", phase1Message("om_old", "u1", "oc1")); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.turns) != 1 || h.turns[0].GuestPrompt != "" {

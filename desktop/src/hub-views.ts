@@ -34,6 +34,19 @@ export class HubViewManager<T extends HubViewLease> {
   get views(): readonly T[] { return [...this.pool.values()]; }
   get(key: string): T | undefined { return this.pool.get(key); }
 
+  retainBackground(view: T): boolean {
+    if (!this.isUsable(view) || this.pool.has(view.key) || this.pool.size >= this.limit) return false;
+    view.setForeground(false);
+    const entries = [...this.pool.entries()];
+    this.pool.clear();
+    for (const [key, existing] of entries) {
+      if (existing === this.foreground) this.pool.set(view.key, view);
+      this.pool.set(key, existing);
+    }
+    if (!this.pool.has(view.key)) this.pool.set(view.key, view);
+    return true;
+  }
+
   private isUsable(view: T): boolean {
     return view.usable ? view.usable() : true;
   }
@@ -88,7 +101,9 @@ export class HubViewManager<T extends HubViewLease> {
     const victim = needsSlot ? retained.find(existing => !existing.protected()) : undefined;
     if (needsSlot && !victim) throw new Error("No idle Hub view to suspend");
     const retiring = victim ? [...obsolete, victim] : obsolete;
-    if (this.foreground !== view) this.foreground?.setForeground(false);
+    if (this.foreground !== view && this.foreground) {
+      try { this.foreground.setForeground(false); } catch { /* Best-effort deactivation of retiring/destroyed foreground view. */ }
+    }
     for (const existing of retiring) this.pool.delete(existing.key);
     this.pool.delete(view.key);
     this.pool.set(view.key, view); // insertion order is foreground-use order, never background activity
@@ -125,12 +140,13 @@ export class ActiveRouteController<TRoute, TWindow, TController extends RouteCon
   private route: TRoute | undefined;
   private window: TWindow | undefined;
   private reroutingController: TController | undefined;
+  private rerouteDepth = 0;
 
   get current(): TController | undefined { return this.controller; }
   get currentRoute(): TRoute | undefined { return this.route; }
   get currentWindow(): TWindow | undefined { return this.window; }
   get isRerouting(): boolean {
-    return this.reroutingController !== undefined && this.reroutingController === this.controller;
+    return this.rerouteDepth > 0 && this.reroutingController !== undefined && this.reroutingController === this.controller;
   }
 
   stop(): void {
@@ -139,6 +155,7 @@ export class ActiveRouteController<TRoute, TWindow, TController extends RouteCon
     this.route = undefined;
     this.window = undefined;
     this.reroutingController = undefined;
+    this.rerouteDepth = 0;
   }
 
   windowClosed(window: TWindow): void {
@@ -150,12 +167,19 @@ export class ActiveRouteController<TRoute, TWindow, TController extends RouteCon
   async withReroute<T>(run: () => Promise<T>, keepAlive: () => boolean): Promise<T> {
     const owner = this.controller;
     if (!owner) return run();
-    this.reroutingController = owner;
+    if (this.reroutingController !== owner) {
+      this.reroutingController = owner;
+      this.rerouteDepth = 0;
+    }
+    this.rerouteDepth++;
     try {
       return await run();
     } finally {
-      if (this.reroutingController === owner) this.reroutingController = undefined;
-      if (this.controller === owner && !keepAlive()) this.stop();
+      if (this.reroutingController === owner) {
+        this.rerouteDepth = Math.max(0, this.rerouteDepth - 1);
+        if (this.rerouteDepth === 0) this.reroutingController = undefined;
+      }
+      if (this.controller === owner && !this.isRerouting && !keepAlive()) this.stop();
     }
   }
 
@@ -217,10 +241,10 @@ export class SessionHandlerOwners<S extends HubSessionHandlers = HubSessionHandl
     const active = this.owners.get(session);
     if (!active || !active.delete(token) || active.size > 0) return false;
     this.owners.delete(session);
-    session.webRequest.onErrorOccurred(null);
-    session.setPermissionRequestHandler(null);
-    session.setPermissionCheckHandler(null);
-    session.setDisplayMediaRequestHandler(null);
+    try { session.webRequest.onErrorOccurred(null); } catch {}
+    try { session.setPermissionRequestHandler(null); } catch {}
+    try { session.setPermissionCheckHandler(null); } catch {}
+    try { session.setDisplayMediaRequestHandler(null); } catch {}
     return true;
   }
 }

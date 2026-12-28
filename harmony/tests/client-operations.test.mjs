@@ -1166,7 +1166,9 @@ test('composer state reads reuse the current roster row and decoded metadata, an
   let decodes = 0, rosterSearches = 0;
   for (const row of [writable, laptop]) {
     const read = row.data.bind(row);
+    const readZeroCopy = row.readData.bind(row);
     row.data = () => { decodes++; return read(); };
+    row.readData = () => { decodes++; return readZeroCopy(); };
   }
   for (const roster of [model.sessions, model.machines]) {
     for (const method of ['find', 'findIndex']) {

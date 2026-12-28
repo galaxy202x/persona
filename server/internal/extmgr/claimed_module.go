@@ -66,7 +66,13 @@ func (h *Manager) moduleProviderStatus(ctx context.Context, policy modapi.Claime
 	if !found {
 		spaceID = ""
 	}
-	official := officialPackage(p.Record, h.signedMarketSpec(ctx))
+	var official bool
+	if authority.Evidence.PackageDigest != "" {
+		official = h.installedOfficialPackage(ctx, p.Record)
+	} else {
+		// Claims without a pinned package digest still require a trusted catalog.
+		official = officialPackage(p.Record, h.signedMarketSpec(ctx))
+	}
 	matched, enabled := claimedInstallationMatches(p, modapi.StorageSpaceID(spaceID), official, authority.Target, authority.Evidence,
 		contract, h.modules().On(string(contract.ID)))
 	status.Matched, status.Enabled = matched, enabled
@@ -92,8 +98,7 @@ func (h *Manager) moduleProviderStatus(ctx context.Context, policy modapi.Claime
 }
 
 // claimedInstallationMatches is the pure verification matrix. The caller supplies the stable space id read from the
-// Manager database, the current official-market verdict, the host-owned contract and the persisted module switch;
-// no field from the package manifest chooses a space or overrides that switch.
+// Manager database, the installation's official provenance, the host-owned contract and the persisted module switch.
 func claimedInstallationMatches(p *extension.Extension, spaceID modapi.StorageSpaceID, official bool,
 	target modapi.ClaimedInstallationTarget, evidence modapi.PackageEvidence,
 	contract modapi.ClaimedModuleContract, moduleOn bool) (matched, enabled bool) {

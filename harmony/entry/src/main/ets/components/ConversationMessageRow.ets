@@ -6,7 +6,6 @@ import { deviceLookQuoteInk } from '../core/DeviceLook';
 import { parseMarkdown, MarkdownInline, markdownInlineText, structuredBubble } from '../core/Markdown';
 import { Theme } from '@kit.ArkUI';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
-import { nativeMessageTheme } from '../design/LookTheme';
 import { AssistantMessage } from './AssistantMessage';
 import { AgentEventLine } from './AgentEventLine';
 import { agentEventDisplay, AgentEventDisplay, eventClock, recordedDuration } from '../core/AgentEvents';
@@ -53,12 +52,13 @@ struct MessageSurface {
   @Param text: string = '';
   @Param maximum: number = Tokens.readingMax;
   @Param sourceId: string = '';
+  @Param ownFill: ResourceColor | undefined = undefined;
   @BuilderParam content: () => void;
   @Local fill: ResourceColor = Color.Transparent;
   @Local private env: NativeEnvironment = nativeEnvironment;
   onWillApplyTheme(theme: Theme): void { this.fill = theme.colors.compBackgroundPrimary; }
   private surfaceFill(): ResourceColor {
-    if (this.own) return this.fill;
+    if (this.own) return this.ownFill ?? this.fill;
     if (this.personaReply) {
       if (Colors.styleCard) return Colors.styleCard;
       return Colors.messageSurfaceOwn;
@@ -84,7 +84,7 @@ struct MessageSurface {
     } catch (_) { return this.maximum; }
   }
   build() {
-    Column() { this.content() }.width(this.own ? (this.structured ? this.structuredWidth : undefined) : '100%').constraintSize({ maxWidth: this.maximum })
+    Column() { this.content() }.width(this.own ? (this.structured ? this.structuredWidth : undefined) : '100%').alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: this.maximum })
       .padding(this.agentPrompt ? { left: Tokens.page, right: Tokens.page, top: Tokens.inset, bottom: Tokens.inset } :
         this.personaReply ? { left: 16, right: 16, top: 12, bottom: 12 } :
           this.own ? { left: Tokens.inset, right: Tokens.inset, top: 10, bottom: 10 } : 0)
@@ -283,19 +283,24 @@ export struct ConversationMessageRow {
         Text(tr('ev_elapsed') + ' · ' + recordedDuration(transcriptRecord(this.line.message!.event!.turn_duration)?.duration_ms))
           .fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
       } else {
-        AgentEventLine({ event: agentEventDisplay(this.line.message!.event!, tr), sourceMessage: this.line.message!.event!.kind === 'text',
-          model: this.messages.model, message: this.line.message!, active: this.messages.active && this.sendCurrent(),
-          onLink: (address: string): void => this.line.message!.supervisionActivity ? this.handleChatLink(address) : this.onLink(address), hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
-          identity: this.messages.model.target() + this.line.message!.id,
-          clock: eventClock(this.line.message!.event!.ts), collaborationRolesEnabled: !!this.line.message!.supervisionActivity })
+        Column() {
+          AgentEventLine({ event: agentEventDisplay(this.line.message!.event!, tr), sourceMessage: this.line.message!.event!.kind === 'text',
+            model: this.messages.model, message: this.line.message!, active: this.messages.active && this.sendCurrent(),
+            onLink: (address: string): void => this.line.message!.supervisionActivity ? this.handleChatLink(address) : this.onLink(address), hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
+            identity: this.messages.model.target() + this.line.message!.id,
+            clock: eventClock(this.line.message!.event!.ts), collaborationRolesEnabled: !!this.line.message!.supervisionActivity })
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding(this.line.message!.supervisionActivity ? 0 : { left: Tokens.page, right: Tokens.page })
       }
     }
     if (this.line.message!.queued) Text(tr('ev_queued')).fontSize(Tokens.caption).minFontScale(Tokens.typeMinScaleFor(Tokens.caption)).maxFontScale(Tokens.interfaceScaleFor(Tokens.caption)).fontColor(Colors.secondary)
     if (this.line.message!.source) {
-      if (this.messages.model.sentForwards(this.line.message!).length) PhoneForwardSentCard({model:this.messages.model,message:this.line.message!,
-        onOpen:(row:ResourceRow,item:string):void => this.onForwardOrigin(row,item)})
-      MentionHistorySources({ model: this.messages.model, message: this.line.message!, active: this.messages.active,
-        onOpen: (row: ResourceRow): void => this.onOpenResource(row) })
+      Column({ space: Tokens.gap }) {
+        if (this.messages.model.sentForwards(this.line.message!).length) PhoneForwardSentCard({model:this.messages.model,message:this.line.message!,
+          onOpen:(row:ResourceRow,item:string):void => this.onForwardOrigin(row,item)})
+        MentionHistorySources({ model: this.messages.model, message: this.line.message!, active: this.messages.active,
+          onOpen: (row: ResourceRow): void => this.onOpenResource(row) })
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: Tokens.page, right: Tokens.page })
     }
     if (this.line.message!.taskBrief && this.line.message!.text) this.taskInstructions()
     if (this.line.message!.role === 'user') {
@@ -395,116 +400,122 @@ export struct ConversationMessageBubble {
     void this.messages.readAloudText(text, this.messages.model.selected.title || tr('persona'), (message.itemId || message.id) + ':sel');
   }
   @Builder messageBody() {
-    WithTheme({ colorMode: this.messages.environment.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-      theme: nativeMessageTheme(this.messages.look, this.messages.model.style, this.line.message!.role === 'user', this.messages.environment.dark) }) {
-      MessageSurface({
-        sourceId:'chat.lift.source.'+this.line.id,
-        agentTranscript:!this.messages.isAssistantConversationRow(),
-        personaReply:this.line.message!.role === 'assistant' && this.messages.isAssistantConversationRow(),
-        own: this.line.message!.role === 'user',
-        structured: this.line.message!.role === 'user' && structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
-        text: this.line.message!.role === 'assistant' ? this.messages.renderedMessageText(this.line.message!) : this.messages.renderedUserMessageText(this.line.message!),
-        maximum: this.line.message!.role === 'user' ? this.messages.messageMaximum(this.line.message!) : Tokens.readingMax
-      }) {
-        if (this.line.message!.role === 'assistant') AssistantMessage({
-            streaming:this.messages.isStreamingMessage(this.line.message!),
-            agentTranscript: !this.messages.isAssistantConversationRow(),
-            model: this.messages.model,
-            documents:this.messages.documents,
-            feed: this.messages.feed,
-            message: this.line.message!,
-            translation:this.messages.translationEntry(this.line.message!),
-            translationVersion:this.messages.translationEntry(this.line.message!)?.version ?? 0,
-            active: this.messages.active,
-            workspaceRoot:this.messages.markdownWorkspace,
-            mediaWidth:Math.min(Tokens.readingMax,this.messages.availableWidth - 2 * Tokens.page),
-            onPreview:(request: ConversationPhotoRequest): void => this.showPhoto(request),
-            onEditImage:(image: LoadedMessageImage): void => this.editReceivedImage(image),
-            onOpenFile:(path: string): void => this.onOpenFile(path),
-            onLink: (address: string): void => this.handleChatLink(address),
-            onOpenResource: (row: ResourceRow): void => this.onOpenResource(row),
-            onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
-            onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
-            onReadAloudSelection: (text: string): void => this.readSelection(text)
-          })
-        else if (this.line.message!.role === 'user' && this.messages.isUserMessageFoldable(this.line.message!) && !this.messages.unfoldedBubbles.includes(this.line.message!.id)) MarkdownText({
-            streaming:false,
-            transcript: true,
-            agentTranscript:!this.messages.isAssistantConversationRow(),
-            documents:this.messages.documents,
-            text: this.messages.renderedUserMessageText(this.line.message!),
-            translation:this.messages.translationEntry(this.line.message!),
-            extractTranslationSlots:false,
-            narration:this.line.message!.narration,
-            ownMessage: true,
-            onBodyTap:this.line.message!.at > 0 ? (): void => this.messages.toggleMessageTime(this.line.message!) : undefined,
-            messageId:this.line.message!.id, clipped:false,
-            readOriginal:(): Promise<string> => this.messages.model.readFullUserText(this.line.message!),
-            messageInk:this.messages.bubbleColors.userBubbleText,
-            messageQuoteInk:deviceLookQuoteInk(this.messages.bubbleColors), ownWidth:Math.max(1,this.messages.messageMaximum(this.line.message!) - 2 * Tokens.inset),
-            hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
-            fitContent: !structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
-            workspaceRoot:this.messages.markdownWorkspace,
-            onOpenFile: (path: string): void => this.onOpenFile(path),
-            onLink: (address: string): void => this.handleChatLink(address),
-            onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
-            onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
-            onReadAloudSelection: (text: string): void => this.readSelection(text)
-          })
-        else if (this.line.message!.role === 'user' && this.messages.quoteSplit(this.line.message!).hasQuotes) MarkdownText({
-            streaming:false,
-            transcript: true,
-            agentTranscript:!this.messages.isAssistantConversationRow(),
-            documents:this.messages.documents,
-            text: this.messages.quoteSplit(this.line.message!).rest,
-            translation:this.messages.translationEntry(this.line.message!),
-            extractTranslationSlots:false,
-            narration:this.line.message!.narration,
-            ownMessage: true,
-            onBodyTap:this.line.message!.at > 0 ? (): void => this.messages.toggleMessageTime(this.line.message!) : undefined,
-            messageId:this.line.message!.id, clipped:this.line.message!.userTextClipped,
-            readOriginal:(): Promise<string> => this.messages.model.readFullUserText(this.line.message!),
-            messageInk:this.messages.bubbleColors.userBubbleText,
-            messageQuoteInk:deviceLookQuoteInk(this.messages.bubbleColors), ownWidth:Math.max(1,this.messages.messageMaximum(this.line.message!) - 2 * Tokens.inset),
-            hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
-            fitContent: !structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
-            workspaceRoot:this.messages.markdownWorkspace,
-            onOpenFile: (path: string): void => this.onOpenFile(path),
-            onLink: (address: string): void => this.handleChatLink(address),
-            onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
-            onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
-            onReadAloudSelection: (text: string): void => this.readSelection(text)
-          })
-        else MarkdownText({
-            streaming:this.messages.isStreamingMessage(this.line.message!),
-            transcript: true,
-            agentTranscript:!this.messages.isAssistantConversationRow(),
-            documents:this.messages.documents,
-            text: this.line.message!.role === 'assistant' ? this.messages.renderedMessageText(this.line.message!) : this.line.message!.text,
-            translation:this.messages.translationEntry(this.line.message!),
-            extractTranslationSlots:this.messages.extractsTranslationSlots(this.line.message!),
-            narration:this.line.message!.narration,
-            ownMessage:this.line.message!.role === 'user',
-            onBodyTap:this.line.message!.role === 'user' && this.line.message!.at > 0 ? (): void => this.messages.toggleMessageTime(this.line.message!) : undefined,
-            messageId:this.line.message!.id, clipped:this.line.message!.userTextClipped,
-            readOriginal:(): Promise<string> => this.messages.model.readFullUserText(this.line.message!),
-            messageInk:this.line.message!.role === 'user' ? this.messages.bubbleColors.userBubbleText : undefined,
-            messageQuoteInk:this.line.message!.role === 'user' ? deviceLookQuoteInk(this.messages.bubbleColors) : undefined,
-            ownWidth:Math.max(1,this.messages.messageMaximum(this.line.message!) - 2 * Tokens.inset),
-            hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
-            fitContent: this.line.message!.role === 'user' && !structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
-            workspaceRoot:this.messages.markdownWorkspace, mediaModel:undefined,
-            mediaActive:this.messages.active,
-            mediaTarget:this.line.message!.ownerTarget,
-            mediaWidth:Math.min(Tokens.readingMax,this.messages.availableWidth - 2 * Tokens.page),
-            onPreview:(request: ConversationPhotoRequest): void => this.showPhoto(request), onEditImage:(image: LoadedMessageImage): void => this.editReceivedImage(image),
-            onOpenFile: (path: string): void => this.onOpenFile(path),
-            onLink: (address: string): void => this.handleChatLink(address),
-            onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
-            onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
-            onReadAloudSelection: (text: string): void => this.readSelection(text)
-          })
-      }
+    MessageSurface({
+      sourceId:'chat.lift.source.'+this.line.id,
+      agentTranscript:!this.messages.isAssistantConversationRow(),
+      personaReply:this.line.message!.role === 'assistant' && this.messages.isAssistantConversationRow(),
+      own: this.line.message!.role === 'user',
+      ownFill: this.line.message!.role === 'user' ? this.messages.bubbleColors.userBubble : undefined,
+      structured: this.line.message!.role === 'user' && structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
+      text: this.line.message!.role === 'assistant' ? this.messages.renderedMessageText(this.line.message!) : this.messages.renderedUserMessageText(this.line.message!),
+      maximum: this.line.message!.role === 'user' ? this.messages.messageMaximum(this.line.message!) : Tokens.readingMax
+    }) {
+      if (this.line.message!.role === 'assistant') AssistantMessage({
+          streaming:this.messages.isStreamingMessage(this.line.message!),
+          agentTranscript: !this.messages.isAssistantConversationRow(),
+          model: this.messages.model,
+          documents:this.messages.documents,
+          feed: this.messages.feed,
+          message: this.line.message!,
+          translation:this.messages.translationEntry(this.line.message!),
+          translationVersion:this.messages.translationEntry(this.line.message!)?.version ?? 0,
+          active: this.messages.active,
+          workspaceRoot:this.messages.markdownWorkspace,
+          mediaWidth:Math.min(Tokens.readingMax,this.messages.availableWidth - 2 * Tokens.page),
+          onPreview:(request: ConversationPhotoRequest): void => this.showPhoto(request),
+          onEditImage:(image: LoadedMessageImage): void => this.editReceivedImage(image),
+          onOpenFile:(path: string): void => this.onOpenFile(path),
+          onLink: (address: string): void => this.handleChatLink(address),
+          onOpenResource: (row: ResourceRow): void => this.onOpenResource(row),
+          onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
+          onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
+          onReadAloudSelection: (text: string): void => this.readSelection(text)
+        })
+      else if (this.line.message!.role === 'user' && this.messages.isUserMessageFoldable(this.line.message!) && !this.messages.unfoldedBubbles.includes(this.line.message!.id)) MarkdownText({
+          streaming:false,
+          transcript: true,
+          agentTranscript:!this.messages.isAssistantConversationRow(),
+          documents:this.messages.documents,
+          text: this.messages.renderedUserMessageText(this.line.message!),
+          translation:this.messages.translationEntry(this.line.message!),
+          extractTranslationSlots:false,
+          narration:this.line.message!.narration,
+          ownMessage: true,
+          onBodyTap:this.line.message!.at > 0 ? (): void => this.messages.toggleMessageTime(this.line.message!) : undefined,
+          messageId:this.line.message!.id, clipped:false,
+          readOriginal:(): Promise<string> => this.messages.model.readFullUserText(this.line.message!),
+          messageInk:this.messages.bubbleColors.userBubbleText,
+          messageQuoteInk:deviceLookQuoteInk(this.messages.bubbleColors),
+          messageCodeFill:this.messages.bubbleColors.userBubble,
+          messageLinkInk:this.messages.bubbleColors.userBubbleText,
+          ownWidth:Math.max(1,this.messages.messageMaximum(this.line.message!) - 2 * Tokens.inset),
+          hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
+          fitContent: !structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
+          workspaceRoot:this.messages.markdownWorkspace,
+          onOpenFile: (path: string): void => this.onOpenFile(path),
+          onLink: (address: string): void => this.handleChatLink(address),
+          onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
+          onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
+          onReadAloudSelection: (text: string): void => this.readSelection(text)
+        })
+      else if (this.line.message!.role === 'user' && this.messages.quoteSplit(this.line.message!).hasQuotes) MarkdownText({
+          streaming:false,
+          transcript: true,
+          agentTranscript:!this.messages.isAssistantConversationRow(),
+          documents:this.messages.documents,
+          text: this.messages.quoteSplit(this.line.message!).rest,
+          translation:this.messages.translationEntry(this.line.message!),
+          extractTranslationSlots:false,
+          narration:this.line.message!.narration,
+          ownMessage: true,
+          onBodyTap:this.line.message!.at > 0 ? (): void => this.messages.toggleMessageTime(this.line.message!) : undefined,
+          messageId:this.line.message!.id, clipped:this.line.message!.userTextClipped,
+          readOriginal:(): Promise<string> => this.messages.model.readFullUserText(this.line.message!),
+          messageInk:this.messages.bubbleColors.userBubbleText,
+          messageQuoteInk:deviceLookQuoteInk(this.messages.bubbleColors),
+          messageCodeFill:this.messages.bubbleColors.userBubble,
+          messageLinkInk:this.messages.bubbleColors.userBubbleText,
+          ownWidth:Math.max(1,this.messages.messageMaximum(this.line.message!) - 2 * Tokens.inset),
+          hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
+          fitContent: !structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
+          workspaceRoot:this.messages.markdownWorkspace,
+          onOpenFile: (path: string): void => this.onOpenFile(path),
+          onLink: (address: string): void => this.handleChatLink(address),
+          onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
+          onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
+          onReadAloudSelection: (text: string): void => this.readSelection(text)
+        })
+      else MarkdownText({
+          streaming:this.messages.isStreamingMessage(this.line.message!),
+          transcript: true,
+          agentTranscript:!this.messages.isAssistantConversationRow(),
+          documents:this.messages.documents,
+          text: this.line.message!.role === 'assistant' ? this.messages.renderedMessageText(this.line.message!) : this.line.message!.text,
+          translation:this.messages.translationEntry(this.line.message!),
+          extractTranslationSlots:this.messages.extractsTranslationSlots(this.line.message!),
+          narration:this.line.message!.narration,
+          ownMessage:this.line.message!.role === 'user',
+          onBodyTap:this.line.message!.role === 'user' && this.line.message!.at > 0 ? (): void => this.messages.toggleMessageTime(this.line.message!) : undefined,
+          messageId:this.line.message!.id, clipped:this.line.message!.userTextClipped,
+          readOriginal:(): Promise<string> => this.messages.model.readFullUserText(this.line.message!),
+          messageInk:this.line.message!.role === 'user' ? this.messages.bubbleColors.userBubbleText : undefined,
+          messageQuoteInk:this.line.message!.role === 'user' ? deviceLookQuoteInk(this.messages.bubbleColors) : undefined,
+          messageCodeFill:this.line.message!.role === 'user' ? this.messages.bubbleColors.userBubble : undefined,
+          messageLinkInk:this.line.message!.role === 'user' ? this.messages.bubbleColors.userBubbleText : $r('sys.color.font_emphasize'),
+          ownWidth:Math.max(1,this.messages.messageMaximum(this.line.message!) - 2 * Tokens.inset),
+          hold: (change: () => void): void => this.messages.reading.holdWorkReading(change),
+          fitContent: this.line.message!.role === 'user' && !structuredBubble(this.messages.renderedUserMessageText(this.line.message!)),
+          workspaceRoot:this.messages.markdownWorkspace, mediaModel:undefined,
+          mediaActive:this.messages.active,
+          mediaTarget:this.line.message!.ownerTarget,
+          mediaWidth:Math.min(Tokens.readingMax,this.messages.availableWidth - 2 * Tokens.page),
+          onPreview:(request: ConversationPhotoRequest): void => this.showPhoto(request), onEditImage:(image: LoadedMessageImage): void => this.editReceivedImage(image),
+          onOpenFile: (path: string): void => this.onOpenFile(path),
+          onLink: (address: string): void => this.handleChatLink(address),
+          onQuoteSelection: (text: string): void => this.quoteSelectionFromMessage(this.line.message!, text),
+          onCreateTodoSelection: (text: string): void => { void this.createTodoFromSelection(text); },
+          onReadAloudSelection: (text: string): void => this.readSelection(text)
+        })
     }
   }
   build() { this.messageBody() }

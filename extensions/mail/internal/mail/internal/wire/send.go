@@ -10,9 +10,10 @@ type Draft struct {
 }
 
 type AttachmentRef struct {
-	AccountID mailwire.MailAccountID    `json:"account_id"`
-	Mailbox   string                    `json:"mailbox"`
-	UID       uint32                    `json:"uid"`
-	ID        mailwire.MailAttachmentID `json:"attachment_id"`
-	Filename  string                    `json:"filename"`
+	AccountID   mailwire.MailAccountID    `json:"account_id"`
+	Mailbox     string                    `json:"mailbox"`
+	UID         uint32                    `json:"uid"`
+	UIDValidity uint32                    `json:"uid_validity,omitempty"`
+	ID          mailwire.MailAttachmentID `json:"attachment_id"`
+	Filename    string                    `json:"filename"`
 }

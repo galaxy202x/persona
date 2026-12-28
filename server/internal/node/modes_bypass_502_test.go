@@ -54,7 +54,7 @@ func TestBypassDiscoversLiveProcessViaPaneProcessesAndSwitchesDirectly(t *testin
 	}
 	f.setScreen("w1:p1", screens["default"])
 	f.after(func(c herdrCall) {
-		if isKeys("shift+tab")(c) && str(c.Params["pane_id"]) == "w1:p1" {
+		if c.String() == shiftTab("w1:p1") {
 			f.setScreen("w1:p1", screens[proto.ModeBypass])
 		}
 	})
@@ -69,7 +69,7 @@ func TestBypassDiscoversLiveProcessViaPaneProcessesAndSwitchesDirectly(t *testin
 	if restartTyped(f) != "" {
 		t.Errorf("unexpected restart when process already had bypass flag")
 	}
-	if !strings.Contains(strings.Join(f.trace("pane.send_keys"), "\n"), "shift+tab") {
+	if !strings.Contains(strings.Join(f.trace(), "\n"), shiftTab("w1:p1")) {
 		t.Errorf("expected shift+tab to switch directly")
 	}
 }
@@ -148,7 +148,7 @@ func TestBypassNonRestartableKnownProcessReturnsCoded409WithoutShiftTab(t *testi
 	if status != http.StatusConflict || code != proto.CodeModesBypassUnavailable {
 		t.Fatalf("status=%d code=%q err=%v, want 409 %s", status, code, err, proto.CodeModesBypassUnavailable)
 	}
-	if got := f.trace("pane.send_keys"); len(got) != 0 {
+	if got := f.trace("pane.send_keys", "pane.send_text"); len(got) != 0 {
 		t.Errorf("pressed keys unnecessarily: %q", got)
 	}
 }

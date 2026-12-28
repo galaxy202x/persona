@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 // A browser signed in with a pairing code opens Published pages on a single-owner hub and is enrolled as the owner's
@@ -140,7 +141,7 @@ func TestArtifactsOwnerEndpointsEnrollTheOwnersBrowserOnASingleOwnerHub(t *testi
 		"full Link machine":   {db.DeviceToken{Kind: "link", Role: roleFull, MachineID: "box-1"}, http.StatusForbidden, "human_owner_required"},
 		"machine-bound web":   {db.DeviceToken{Kind: "web", Role: roleFull, MachineID: "box-1"}, http.StatusForbidden, "human_owner_required"},
 		"Link":                {db.DeviceToken{Kind: "link", Role: roleLink, MachineID: "box-1"}, http.StatusForbidden, "forbidden"},
-		"peer hub":            {db.DeviceToken{Kind: rolePeer, Role: rolePeer, MachineID: "hub-x"}, http.StatusForbidden, "forbidden"},
+		"peer hub":            {db.DeviceToken{Kind: federation.RolePeer, Role: federation.RolePeer, MachineID: "hub-x"}, http.StatusForbidden, "forbidden"},
 		"answer-only":         {db.DeviceToken{Kind: "web", Role: roleAnswer}, http.StatusForbidden, "forbidden"},
 		"scoped":              {db.DeviceToken{Kind: "web", Role: roleScoped}, http.StatusForbidden, "permission_denied"},
 		"read-only":           {db.DeviceToken{Kind: "readonly", Role: roleReadOnly, ExpiresAt: &readOnlyUntil}, http.StatusForbidden, "readonly_sessions_disabled"},

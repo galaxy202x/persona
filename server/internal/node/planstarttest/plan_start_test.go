@@ -1748,13 +1748,13 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 		}
 	})
 
-	t.Run("engine_switch_from_readonly_claude_to_codex_and_back_to_claude", func(t *testing.T) {
+	switchEngines := func(t *testing.T, afterRestart bool) {
 		t.Setenv("PERSONA_NODE_E2E_ALLOW_TEMP_CODEX_HOMES", "1")
 		sid := "15151515-1515-4151-8151-151515151515"
 		codexSID := "16161616-1616-4161-8161-161616161616"
 		var putsMu sync.Mutex
 		puts := map[string]map[string]any{}
-		h := newPlanTestHarnessWithEvents(t, "2.1.332", "", nil, func(method string, raw json.RawMessage) {
+		record := func(method string, raw json.RawMessage) {
 			if method == "state.put" {
 				var p struct {
 					SessionID string         `json:"session_id"`
@@ -1766,7 +1766,13 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 					putsMu.Unlock()
 				}
 			}
-		})
+		}
+		var h *planTestHarness
+		if afterRestart {
+			h = reloadReadonlyClaude(t, sid, record)
+		} else {
+			h = newPlanTestHarnessWithEvents(t, "2.1.332", "", nil, record)
+		}
 		cwd := h.herdr.cwd
 
 		// Install a fake codex alongside fake claude, laid out as npm does: a read-only session starts only a codex the
@@ -1844,14 +1850,16 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 		}
 		h.herdr.mu.Unlock()
 
-		h.call(t, "session.start", map[string]any{
-			"session_id":       sid,
-			"cwd":              cwd,
-			"launcher":         "claude",
-			"permission_mode":  "plan",
-			"enforce_readonly": true,
-		})
-		h.herdr.waitResumeArgv(t)
+		if !afterRestart {
+			h.call(t, "session.start", map[string]any{
+				"session_id":       sid,
+				"cwd":              cwd,
+				"launcher":         "claude",
+				"permission_mode":  "plan",
+				"enforce_readonly": true,
+			})
+			h.herdr.waitResumeArgv(t)
+		}
 
 		// Seed a completed transcript in the Claude project directory matching cwd so switchCwd and engineHandoff succeed.
 		projName := strings.NewReplacer("/", "-", ".", "-", " ", "-", "_", "-").Replace(cwd)
@@ -1861,7 +1869,7 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 		}
 		now := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
 		uLine, _ := json.Marshal(map[string]any{
-			"type": "user", "uuid": "u1", "sessionId": sid, "timestamp": now, "cwd": cwd,
+			"type": "user", "uuid": "u1", "sessionId": sid, "timestamp": now, "cwd": cwd, "permissionMode": proto.ModeDefault,
 			"message": map[string]any{"role": "user", "content": "audit"},
 		})
 		aLine, _ := json.Marshal(map[string]any{
@@ -1918,6 +1926,12 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 			strings.Contains(backClaudeCmd, "--permission-mode bypassPermissions") {
 			t.Fatalf("engine switch back to claude lost readonly default-mode protections: %s", backClaudeCmd)
 		}
+	}
+	t.Run("engine_switch_from_readonly_claude_to_codex_and_back_to_claude", func(t *testing.T) {
+		switchEngines(t, false)
+	})
+	t.Run("engine_switch_after_restart", func(t *testing.T) {
+		switchEngines(t, true)
 	})
 }
 

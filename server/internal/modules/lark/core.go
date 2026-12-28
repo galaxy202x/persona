@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -173,13 +175,35 @@ func (s core) botPostTo(ctx context.Context, to feishuTarget, replyTo string, ca
 	if err == nil || !botcard.SensitiveContentRejected(err) {
 		return mid, err
 	}
-	// Feishu 230028 content audit / EMAIL_ADDRESS: every retry and rich-text/plain fallback carries the same refused
-	// text, so send the fixed content-free sensitive fallback card with the App deep link instead (card_design.go).
-	safeCard, safeFallback := sensitiveFallbackCard(s.botLang(ctx), s.sensitiveAppLink(ctx))
-	if key != "" {
-		key += ":sensitive"
+	// Feishu 230028 (and related content-audit rejections): redact matching sensitive values in a
+	// copy of the card JSON and retry once before falling back to the content-free safe card.
+	lang := s.botLang(ctx)
+	if card != nil {
+		cats := formats.ParseAuditCategories(err.Error())
+		note := i18n.T(lang, "assistant-feishu_cards.sensitive_redacted_note")
+		redactedCard, redactedFallback, hits := formats.RedactCardJSON(card.JSON(), fallback, cats, note)
+		if hits > 0 {
+			rmid, rerr := s.h.PostContent(ctx, to, replyTo, redactedCard, redactedFallback, formats.AuditDerivedKey(key, "redacted"))
+			var fenced interface{ SendNotStarted() bool }
+			if errors.As(rerr, &fenced) && fenced.SendNotStarted() {
+				return rmid, rerr // refused before anything was sent: let the caller defer the card
+			}
+			if rerr == nil {
+				s.logf("bots: card refused by content audit (code=%d); sent redacted retry (categories=%s hits=%d)",
+					botcard.ErrorCode(err), strings.Join(cats, ","), hits)
+				return rmid, nil
+			}
+			if !botcard.SensitiveContentRejected(rerr) {
+				s.logf("bots: redacted retry failed (code=%d; categories=%s hits=%d): %v",
+					botcard.ErrorCode(rerr), strings.Join(cats, ","), hits, rerr)
+				return rmid, rerr
+			}
+			s.logf("bots: redacted retry still refused by content audit (code=%d; categories=%s hits=%d); falling back to safe card",
+				botcard.ErrorCode(rerr), strings.Join(cats, ","), hits)
+		}
 	}
-	smid, serr := s.h.Post(ctx, to, replyTo, safeCard, safeFallback, key)
+	safeCard, safeFallback := sensitiveFallbackCard(lang, s.sensitiveAppLink(ctx))
+	smid, serr := s.h.Post(ctx, to, replyTo, safeCard, safeFallback, formats.AuditDerivedKey(key, "sensitive"))
 	var fenced interface{ SendNotStarted() bool }
 	if errors.As(serr, &fenced) && fenced.SendNotStarted() {
 		return smid, serr // refused before anything was sent: the caller defers the card instead of losing it

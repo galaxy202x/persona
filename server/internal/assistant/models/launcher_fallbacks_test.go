@@ -1641,3 +1641,74 @@ func TestLauncherFallbacksReviewRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordHealthMultiProtocolEndpointRecoversPurposeCooldown(t *testing.T) {
+	ctx := context.Background()
+	s, _, now, clockMu := newLauncherBackupTestHub(t)
+	if err := s.host.Store().PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{
+		{ManagedLauncher: proto.ManagedLauncher{
+			Name: "relay-claude", Agent: "claude", Channel: "ch-multi",
+			BaseURL: "https://relay.example/v1", Model: "claude-opus-4-6",
+		}},
+		{ManagedLauncher: proto.ManagedLauncher{
+			Name: "relay-codex", Agent: "codex", Channel: "ch-multi",
+			BaseURL: "https://relay.example/v1", Model: "gpt-5.4",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res := modelRequest(s, http.MethodPut, PurposeAgent,
+		`{"revision":0,"provider":"launcher.relay-claude","model":"claude-opus-4-6","fallbacks":[{"provider":"launcher.claude-b","model":"claude-sonnet-4-5"}]}`); res.Code != http.StatusOK {
+		t.Fatalf("PUT inbox.agent: %d %s", res.Code, res.Body.String())
+	}
+
+	t0 := *now
+	// Sibling protocol endpoint (relay-codex) is failing on the shared multi-protocol gateway channel.
+	s.RecordHealth(ctx, "server", "relay-codex", HealthResult{
+		Agent: "codex", Model: "gpt-5.4", Err: "upstream 503", Source: HealthSourceCheck, At: t0,
+	})
+
+	claudeKey := PurposeHealthKey{Purpose: PurposeAgent, Provider: "launcher.relay-claude", Model: "claude-opus-4-6"}
+	codexKey := PurposeHealthKey{Purpose: PurposeAgent, Provider: "launcher.relay-codex", Model: "gpt-5.4"}
+	s.PurposeHealthState().RecordObservedFailure(claudeKey, assistantwire.PurposeFailureUpstream, "503 no_account", "mp-claude-503", t0, nil)
+	s.PurposeHealthState().RecordObservedFailure(codexKey, assistantwire.PurposeFailureUpstream, "503 no_account", "mp-codex-503", t0, nil)
+	if !s.PurposeHealthState().IsTripped(claudeKey) || !s.PurposeHealthState().IsTripped(codexKey) {
+		t.Fatalf("expected both protocol circuits tripped before recovery")
+	}
+
+	// While relay-claude is in cooldown, ApplyModel fails over to the backup launcher.
+	beforeParams := map[string]any{}
+	if err := s.ApplyModel(ctx, PurposeAgent, beforeParams); err != nil {
+		t.Fatal(err)
+	}
+	if beforeParams["launcher"] != "claude-b" {
+		t.Fatalf("ApplyModel before recovery = %v, want failover to claude-b", beforeParams)
+	}
+
+	// Now relay-claude passes health verification while relay-codex remains failing on the same channel.
+	clockMu.Lock()
+	*now = t0.Add(5 * time.Second)
+	t1 := *now
+	clockMu.Unlock()
+	out := s.RecordHealth(ctx, "server", "relay-claude", HealthResult{
+		Ok: true, Agent: "claude", Model: "claude-opus-4-6", Source: HealthSourceCheck, At: t1,
+	})
+	if out.State != HealthFailing {
+		t.Fatalf("aggregate channel State = %q, want %q while sibling relay-codex is failing", out.State, HealthFailing)
+	}
+	if s.PurposeHealthState().IsTripped(claudeKey) {
+		t.Fatal("passing RecordHealth on healthy multi-protocol endpoint relay-claude failed to recover its purpose cooldown while sibling relay-codex is failing")
+	}
+	if !s.PurposeHealthState().IsTripped(codexKey) {
+		t.Fatal("passing RecordHealth on relay-claude must not clear sibling relay-codex purpose cooldown")
+	}
+
+	// Traffic for inbox.agent should route back to relay-claude immediately.
+	afterParams := map[string]any{}
+	if err := s.ApplyModel(ctx, PurposeAgent, afterParams); err != nil {
+		t.Fatal(err)
+	}
+	if afterParams["launcher"] != "relay-claude" || afterParams["model"] != "claude-opus-4-6" {
+		t.Fatalf("ApplyModel after recovery = %v, want relay-claude/claude-opus-4-6", afterParams)
+	}
+}

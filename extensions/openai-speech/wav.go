@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 )
 
 const (
@@ -36,6 +37,17 @@ var ksDataFormatSubtypePCM = [16]byte{
 func samplesToSec(n int64) float64 { return float64(n) / sampleRate }
 
 func secToSamples(s float64) int64 { return int64(s * sampleRate) }
+
+// maxRecordingSeconds bounds frame times so secToSamples leaves an hour of
+// audio headroom before the int64 sample clock could overflow.
+const (
+	maxRecordingSamples = math.MaxInt64/sampleRate - 3600*sampleRate
+	maxRecordingSeconds = float64(maxRecordingSamples)
+)
+
+func validRecordingTime(s float64) bool {
+	return !math.IsNaN(s) && !math.IsInf(s, 0) && s >= -maxRecordingSeconds && s <= maxRecordingSeconds
+}
 
 // encodeWAV wraps mono 16 kHz PCM16LE bytes in a standard 44-byte RIFF/WAVE header.
 func encodeWAV(pcm []byte) []byte {

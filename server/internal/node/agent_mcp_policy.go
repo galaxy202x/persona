@@ -16,7 +16,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 )
 
 // Agent starts inherit the CLI's own user/project MCP registrations unless the launch isolates them. The policy below
@@ -37,18 +37,16 @@ const (
 	maxClaudeMCPEntry     = 64 << 10
 )
 
-// agentMCPPolicy is one launch's exposure of third-party MCP configuration. nil on an older session means the
-// historical behavior (inherit), not persona-only. The shape lives in the execution-domain core as herdr.MCPPolicy
-// (an alias to its unexported record); the node keeps this name so its policy file and helpers are unchanged.
-type agentMCPPolicy = herdr.MCPPolicy
-
+// recordwire.MCPPolicy is one launch's exposure of third-party MCP configuration. nil on an older session means the
+// historical behavior (inherit), not persona-only. The shape lives in sessionexec/record; the node keeps its policy
+// file and helpers below.
 // agentMCPolicyFileConfig is the optional agent-mcp-policy.json in the Node directory. An absent file keeps the
 // secure default for newly started sessions; an explicit {"default":{"mode":"inherit"}} preserves the old behavior
 // for every new session.
 type agentMCPolicyFileConfig struct {
-	Default    agentMCPPolicy            `json:"default"`
-	Launchers  map[string]agentMCPPolicy `json:"launchers,omitempty"`
-	Workspaces []agentMCPWorkspaceRule   `json:"workspaces,omitempty"`
+	Default    recordwire.MCPPolicy            `json:"default"`
+	Launchers  map[string]recordwire.MCPPolicy `json:"launchers,omitempty"`
+	Workspaces []agentMCPWorkspaceRule         `json:"workspaces,omitempty"`
 }
 
 // agentMCPWorkspaceRule applies to cwd and its descendants. The longest matching prefix wins over launcher and
@@ -59,9 +57,7 @@ type agentMCPWorkspaceRule struct {
 	Servers []string `json:"servers,omitempty"`
 }
 
-func cloneAgentMCPPolicy(p *agentMCPPolicy) *agentMCPPolicy { return herdr.CloneMCPPolicy(p) }
-
-func normalizeAgentMCPPolicy(p *agentMCPPolicy) error {
+func normalizeAgentMCPPolicy(p *recordwire.MCPPolicy) error {
 	if p.Mode == "" {
 		p.Mode = agentMCPPersonaOnly
 	}
@@ -165,7 +161,7 @@ func loadAgentMCPolicyConfig(path, home string) (agentMCPolicyFileConfig, error)
 			return cfg, fmt.Errorf("agent MCP policy: workspace prefix %q must be absolute", rule.Prefix)
 		}
 		rule.Prefix = canonicalAgentMCPPath(rule.Prefix)
-		policy := agentMCPPolicy{Mode: rule.Mode, Servers: rule.Servers}
+		policy := recordwire.MCPPolicy{Mode: rule.Mode, Servers: rule.Servers}
 		if err := normalizeAgentMCPPolicy(&policy); err != nil {
 			return cfg, fmt.Errorf("workspace %q: %w", rule.Prefix, err)
 		}
@@ -229,7 +225,7 @@ func agentMCPPathWithin(prefix, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-func (cfg agentMCPolicyFileConfig) policyFor(launcher, cwd string) agentMCPPolicy {
+func (cfg agentMCPolicyFileConfig) policyFor(launcher, cwd string) recordwire.MCPPolicy {
 	if cwd != "" {
 		canonical := canonicalAgentMCPPath(cwd)
 		best := -1
@@ -245,16 +241,16 @@ func (cfg agentMCPolicyFileConfig) policyFor(launcher, cwd string) agentMCPPolic
 			}
 		}
 		if selected != nil {
-			return agentMCPPolicy{Mode: selected.Mode, Servers: append([]string(nil), selected.Servers...)}
+			return recordwire.MCPPolicy{Mode: selected.Mode, Servers: append([]string(nil), selected.Servers...)}
 		}
 	}
 	if policy, ok := cfg.Launchers[launcher]; ok {
-		return agentMCPPolicy{Mode: policy.Mode, Servers: append([]string(nil), policy.Servers...)}
+		return recordwire.MCPPolicy{Mode: policy.Mode, Servers: append([]string(nil), policy.Servers...)}
 	}
-	return agentMCPPolicy{Mode: cfg.Default.Mode, Servers: append([]string(nil), cfg.Default.Servers...)}
+	return recordwire.MCPPolicy{Mode: cfg.Default.Mode, Servers: append([]string(nil), cfg.Default.Servers...)}
 }
 
-func (n *Node) configuredAgentMCPPolicy(launcher, cwd string) agentMCPPolicy {
+func (n *Node) configuredAgentMCPPolicy(launcher, cwd string) recordwire.MCPPolicy {
 	path := ""
 	if n.dir != "" {
 		path = filepath.Join(n.dir, agentMCPolicyFile)
@@ -264,7 +260,7 @@ func (n *Node) configuredAgentMCPPolicy(launcher, cwd string) agentMCPPolicy {
 		// A broken policy must never widen exposure. Persona-only still starts; the log names the file and the
 		// validation problem but no server environment or secret.
 		n.logf("agent MCP policy: %v; using persona_only", err)
-		return agentMCPPolicy{Mode: agentMCPPersonaOnly}
+		return recordwire.MCPPolicy{Mode: agentMCPPersonaOnly}
 	}
 	return cfg.policyFor(launcher, cwd)
 }
@@ -273,11 +269,11 @@ func (n *Node) configuredAgentMCPPolicy(launcher, cwd string) agentMCPPolicy {
 // with a real Persona launcher/start record keeps inheriting. resume == "" is always a new process for this policy
 // purpose, even when async start reserved the id and wrote an initial row first; an external CLI placeholder row
 // (ExternalResume with no launcher) is likewise not an old Persona session, so its resume uses the configured default.
-func (n *Node) agentMCPolicyForStart(id, resume, launcher, cwd string) *agentMCPPolicy {
+func (n *Node) agentMCPolicyForStart(id, resume, launcher, cwd string) *recordwire.MCPPolicy {
 	if n.state != nil && id != "" {
 		if previous, ok := n.state.get(id); ok {
 			if previous.MCPPolicy != nil {
-				return cloneAgentMCPPolicy(previous.MCPPolicy)
+				return recordwire.CloneMCPPolicy(previous.MCPPolicy)
 			}
 			if resume != "" && previous.Launcher != "" || resume != "" && !previous.ExternalResume && !previous.StartedAt.IsZero() {
 				return nil
@@ -309,7 +305,7 @@ func (n *Node) agentMCPGlobalConfigFile(ctx context.Context, launcher, pinned st
 
 // withResolvedConfigFile records the source profile for an allowlist before the policy is persisted in session state.
 // Later resumes and herdr restore commands then read the same definitions without probing the launcher again.
-func (n *Node) withResolvedConfigFile(ctx context.Context, policy *agentMCPPolicy, launcher, pinned string) *agentMCPPolicy {
+func (n *Node) withResolvedConfigFile(ctx context.Context, policy *recordwire.MCPPolicy, launcher, pinned string) *recordwire.MCPPolicy {
 	if policy == nil || policy.Mode != agentMCPAllowlist || policy.ConfigFile != nil {
 		return policy
 	}
@@ -320,9 +316,9 @@ func (n *Node) withResolvedConfigFile(ctx context.Context, policy *agentMCPPolic
 
 // forkMCPPolicy carries the source exposure into a branch or side chat. A recorded old session keeps nil (legacy
 // inherit); an unrecorded external source gets the configured default for the launcher and directory.
-func (n *Node) forkMCPPolicy(recorded bool, source *agentMCPPolicy, launcher, cwd string) *agentMCPPolicy {
+func (n *Node) forkMCPPolicy(recorded bool, source *recordwire.MCPPolicy, launcher, cwd string) *recordwire.MCPPolicy {
 	if recorded {
-		return cloneAgentMCPPolicy(source)
+		return recordwire.CloneMCPPolicy(source)
 	}
 	policy := n.configuredAgentMCPPolicy(launcher, cwd)
 	return &policy
@@ -387,7 +383,7 @@ func (cfg *claudeRawMCPConfig) projectsFor(cwd string) []claudeRawProject {
 // writeClaudeAgentMCPAllowConfig writes a 0600 config containing only the allowed servers found in the profile and
 // project sources. The returned path is content-addressed so a herdr resume command keeps pointing at a valid file
 // while another start with a different workspace policy writes beside it.
-func (n *Node) writeClaudeAgentMCPAllowConfig(cwd string, policy agentMCPPolicy) (string, error) {
+func (n *Node) writeClaudeAgentMCPAllowConfig(cwd string, policy recordwire.MCPPolicy) (string, error) {
 	if n.dir == "" || len(policy.Servers) == 0 {
 		return "", nil
 	}

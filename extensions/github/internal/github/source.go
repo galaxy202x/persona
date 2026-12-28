@@ -137,6 +137,14 @@ func (c *Connector) canWrite() bool {
 	return CanWrite(c.scopes, c.scopesKnown)
 }
 
+// SetScopeChangedHook registers the hub notification fired when the effective
+// write capability changes after a successful /user scope read.
+func (c *Connector) SetScopeChangedHook(hook func()) {
+	c.mu.Lock()
+	c.scopeChanged = hook
+	c.mu.Unlock()
+}
+
 // scopesOf reads X-OAuth-Scopes ("repo, read:org"); known is false when GitHub did not send it.
 func scopesOf(h http.Header) ([]string, bool) {
 	if h == nil || len(h.Values("X-OAuth-Scopes")) == 0 {

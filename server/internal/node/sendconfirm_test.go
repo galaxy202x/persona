@@ -1,7 +1,6 @@
 package node
 
 import (
-	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -87,7 +86,7 @@ func confirmPane(t *testing.T, f *fakeHerdr, home, cwd string, showsAt int, ente
 // transcript's tail holds.
 func TestSendPressesEnterForAPromptThatShowsLate(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
-	withSubmitWindow(t, 10*time.Second, 20*time.Millisecond)
+	n.claudeTiming.Window, n.claudeTiming.Poll = 10*time.Second, 20*time.Millisecond
 	enters := confirmPane(t, f, home, cwd, 5, true, promptLine(cwd, "fix the flaky test", 600<<10))
 	start := time.Now()
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "fix the flaky test"}); err != nil {
@@ -107,7 +106,7 @@ func TestSendPressesEnterForAPromptThatShowsLate(t *testing.T) {
 // are not this prompt.
 func TestSendAPromptStuckInTheBoxIsNotReportedDelivered(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
-	withSubmitWindow(t, 400*time.Millisecond, 20*time.Millisecond)
+	n.claudeTiming.Window, n.claudeTiming.Poll = 400*time.Millisecond, 20*time.Millisecond
 	enters := confirmPane(t, f, home, cwd, 1, false)
 	f.after(func(c herdrCall) {
 		if c.Method == "agent.prompt" {
@@ -144,7 +143,7 @@ func TestSendAPictureOnlyPromptLeftInTheBoxGetsEnter(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n, f, home, cwd := guideNode(t, true)
-			withSubmitWindow(t, 400*time.Millisecond, 20*time.Millisecond)
+			n.claudeTiming.Window, n.claudeTiming.Poll = 400*time.Millisecond, 20*time.Millisecond
 			empty := screenFixture(t, "claude-2.1.312-empty-162.txt")
 			emptyANSI := screenFixture(t, "claude-2.1.312-empty-162.ansi")
 			typed := screenFixture(t, "claude-2.1.312-typed-162.txt") // the box shows "fix the flaky test"
@@ -206,7 +205,7 @@ func TestSendAPictureOnlyPromptLeftInTheBoxGetsEnter(t *testing.T) {
 // Enter and without waiting out the window, and the send is answered queued though the row did not show the turn yet.
 func TestSendConfirmedByClaudesQueue(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
-	withSubmitWindow(t, 10*time.Second, 20*time.Millisecond)
+	n.claudeTiming.Window, n.claudeTiming.Poll = 10*time.Second, 20*time.Millisecond
 	enters := confirmPane(t, f, home, cwd, 0, false)
 	f.after(func(c herdrCall) {
 		if c.Method == "agent.prompt" {
@@ -238,7 +237,7 @@ func TestSendWithNothingToConfirmTakesOneLook(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n, f, home, cwd := guideNode(t, c.transcript)
-			withSubmitWindow(t, 10*time.Second, 20*time.Millisecond)
+			n.claudeTiming.Window, n.claudeTiming.Poll = 10*time.Second, 20*time.Millisecond
 			enters := confirmPane(t, f, home, cwd, 0, false)
 			start := time.Now()
 			if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": c.text}); err != nil {
@@ -251,28 +250,6 @@ func TestSendWithNothingToConfirmTakesOneLook(t *testing.T) {
 				t.Fatalf("Enter pressed %d times", enters())
 			}
 		})
-	}
-}
-
-// No screen to look at after the prompt (botmux has none; here a read that cannot be made): one try, as before, not a
-// wait for the window.
-func TestEnsureSubmittedWithoutAScreenTakesOneLook(t *testing.T) {
-	withSubmitGrace(t, 10*time.Millisecond)
-	withSubmitWindow(t, 10*time.Second, 20*time.Millisecond)
-	rule := strings.Repeat("─", 30)
-	longMenu := rule + "\r\n❯ /re\r\n" + rule + strings.Repeat("\r\n  /review   review a pull request", 40)
-	f := &fakePane{screens: []string{longMenu}, cutOver: 10, plainCutOver: 16} // no box in any rows that fit
-	n := &Node{hosts: herdrHosts(f.serve(t))}
-	p := filepath.Join(t.TempDir(), "s.jsonl")
-	if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	if _, err := n.ensureSubmitted(context.Background(), "w1:p1", "fix the flaky test", time.Now(), &promptWatch{path: p, off: 3, want: echoWords("fix the flaky test")}); err != nil {
-		t.Fatal(err)
-	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("waited %s with no screen", took)
 	}
 }
 
@@ -388,11 +365,11 @@ func TestLongPaste(t *testing.T) {
 }
 
 // #1707: the transcript has the prompt right after it is typed, as it usually does within a second. The send answers then,
-// not after the whole submitGrace; the one screen read for a guide still happens.
+// not after the whole grace; the one screen read for a guide still happens.
 func TestSendAnswersOnceTheTranscriptTookThePrompt(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
-	withSubmitGrace(t, 3*time.Second)
-	withSubmitWindow(t, 10*time.Second, 20*time.Millisecond)
+	n.claudeTiming.Grace = 3 * time.Second
+	n.claudeTiming.Window, n.claudeTiming.Poll = 10*time.Second, 20*time.Millisecond
 	enters := confirmPane(t, f, home, cwd, 0, false)
 	f.after(func(c herdrCall) {
 		if c.Method == "agent.prompt" {
@@ -420,12 +397,12 @@ func TestSendAnswersOnceTheTranscriptTookThePrompt(t *testing.T) {
 	}
 }
 
-// After the grace the box is looked at only every submitPoll, but the transcript is still read every graceLook in
+// After the grace the box is looked at only every Poll, but the transcript is still read every Look in
 // between (#36087): a line Claude writes just after the grace answers the send soon after, not at the next look.
 func TestSendNoticesATranscriptLineBetweenLooks(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
-	withSubmitGrace(t, 300*time.Millisecond)
-	withSubmitWindow(t, 10*time.Second, 3*time.Second)
+	n.claudeTiming.Grace = 300 * time.Millisecond
+	n.claudeTiming.Window, n.claudeTiming.Poll = 10*time.Second, 3*time.Second
 	enters := confirmPane(t, f, home, cwd, 0, false)
 	dir := filepath.Join(home, ".claude", "projects", nonAlnum.ReplaceAllString(cwd, "-"))
 	line := promptLine(cwd, "fix the flaky test", 0) + "\n"
@@ -467,8 +444,8 @@ func TestSendNoticesATranscriptLineBetweenLooks(t *testing.T) {
 // inert text is the send going in: it answers as soon as the transcript has it.
 func TestSendCannotEndItsPaste(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
-	withSubmitGrace(t, 3*time.Second)
-	withSubmitWindow(t, 10*time.Second, 20*time.Millisecond)
+	n.claudeTiming.Grace = 3 * time.Second
+	n.claudeTiming.Window, n.claudeTiming.Poll = 10*time.Second, 20*time.Millisecond
 	confirmPane(t, f, home, cwd, 0, false)
 	f.after(func(c herdrCall) {
 		if c.Method == "agent.prompt" {
@@ -498,8 +475,8 @@ func TestSendCannotEndItsPaste(t *testing.T) {
 // for one the transcript has.
 func TestSendWithoutTheTranscriptWaitsTheGrace(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
-	withSubmitGrace(t, 600*time.Millisecond)
-	withSubmitWindow(t, 900*time.Millisecond, 20*time.Millisecond)
+	n.claudeTiming.Grace = 600 * time.Millisecond
+	n.claudeTiming.Window, n.claudeTiming.Poll = 900*time.Millisecond, 20*time.Millisecond
 	confirmPane(t, f, home, cwd, 0, false)
 	var typed, firstRead time.Time
 	var mu sync.Mutex

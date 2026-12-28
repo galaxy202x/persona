@@ -11,8 +11,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -21,73 +19,12 @@ import (
 // fileTransferKey is the settings key holding map[machineID]bool: the machines the user turned file transfer on for.
 const fileTransferKey = "machine_file_transfer"
 
-// fileTransferSwitches caches fileTransferKey, loaded on first use (machine lists read it on every report).
-type fileTransferSwitches struct {
-	mu       sync.Mutex
-	loadedAt time.Time // zero: never loaded
-	failedAt time.Time
-	on       map[string]bool
-}
-
-// fileTransferFresh is how long a load of the switches is trusted: another manager process on the same settings (a
-// blue-green switch) may have turned one off, and an off switch must not stay on here for long.
-const fileTransferFresh = 10 * time.Second
-
-// fileTransferOn is whether the user turned file transfer on for machine; off when never set, and off while the
-// settings cannot be read (it fails closed).
 func (d *Devices) fileTransferOn(machine string) bool {
-	c := &d.fileTransfer
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Since(c.loadedAt) >= fileTransferFresh && (c.failedAt.IsZero() || time.Since(c.failedAt) >= engineRetry) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := d.loadFileTransferLocked(ctx); err != nil {
-			d.logf("file transfer switches: %v (retried in %s)", err, engineRetry)
-			c.failedAt, c.on = time.Now(), nil // fails closed
-		}
-	}
-	return c.on[machine]
+	return d.switchOn(&d.fileTransfer, fileTransferKey, "file transfer", machine)
 }
 
-func (d *Devices) loadFileTransferLocked(ctx context.Context) error {
-	c := &d.fileTransfer
-	on := map[string]bool{}
-	if d.opts.Store != nil {
-		if _, err := d.opts.Store.Setting(ctx, fileTransferKey, &on); err != nil {
-			return err
-		}
-	}
-	c.on, c.loadedAt, c.failedAt = on, time.Now(), time.Time{}
-	return nil
-}
-
-// setFileTransferOn stores the switch of machine: read, changed and written under the lock, so two switches flipped
-// at once both stay.
 func (d *Devices) setFileTransferOn(ctx context.Context, machine string, on bool) error {
-	if d.opts.Store == nil {
-		return i18n.Err("devices-api.no_store")
-	}
-	c := &d.fileTransfer
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := d.loadFileTransferLocked(ctx); err != nil {
-		return err
-	}
-	next := make(map[string]bool, len(c.on)+1)
-	for id, v := range c.on {
-		next[id] = v
-	}
-	if on {
-		next[machine] = true
-	} else {
-		delete(next, machine)
-	}
-	if err := d.opts.Store.PutSetting(ctx, fileTransferKey, next); err != nil {
-		return err
-	}
-	c.on = next
-	return nil
+	return d.setSwitch(ctx, &d.fileTransfer, fileTransferKey, machine, on)
 }
 
 // fileTransferState is proto.Machine.FileTransfer: the switch, and the receive folder while it is on.

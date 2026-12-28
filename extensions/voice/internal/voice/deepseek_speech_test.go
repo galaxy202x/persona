@@ -9,110 +9,72 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
 
-func TestMergeDeepSeekSpeechFormats(t *testing.T) {
-	// Form pipeline with DeepSeek STT and TTS: URLs are used as configured, no /audio path is appended, the default
-	// voice falls back to stella and the sample rate is 24000 regardless of tts_default_voice / tts_sample_rate.
-	cfg, err := Merge(Sources{
-		Form: json.RawMessage(`{
-			"dialect": "pipeline",
-			"url": "http://127.0.0.1:11434/v1",
-			"default_model": "qwen2.5:7b",
-			"stt_url": "https://api.deepseek.example/v1/tools/asr",
-			"stt_format": "deepseek",
-			"tts_url": "https://api.deepseek.example/v1/tools/tts",
-			"tts_format": "deepseek",
-			"tts_default_voice": "alloy",
-			"tts_sample_rate": 16000
-		}`),
-		STTKey: "sk-stt",
-		TTSKey: "sk-tts",
-	})
+func parseSpeechSettings(t *testing.T, raw string, secrets map[string]string) Config {
+	t.Helper()
+	cfg, err := parseSettings(json.RawMessage(raw), secrets)
 	if err != nil {
-		t.Fatalf("Merge: %v", err)
+		t.Fatalf("parseSettings: %v", err)
 	}
+	return cfg
+}
+
+func TestPipelineEntryDeepSeekFormats(t *testing.T) {
+	// A pipeline service selects the sole STT/TTS entries; DeepSeek URLs are used as configured and the default voice
+	// falls back to stella with 24 kHz output.
+	cfg := parseSpeechSettings(t, `{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1","default_model":"qwen2.5:7b"}],
+		"stt_services":[{"_id":"stt_key","url":"https://api.deepseek.example/v1/tools/asr","format":"deepseek"}],
+		"tts_services":[{"_id":"tts_key","url":"https://api.deepseek.example/v1/tools/tts","format":"deepseek","voice":"alloy","sample_rate":"16000"}]
+	}`, map[string]string{"key": "k", "stt_key": "sk-stt", "tts_key": "sk-tts"})
 	if cfg.Setup != "" || len(cfg.Warnings) != 0 || len(cfg.Providers) != 1 {
-		t.Fatalf("Merge deepseek pipeline = %+v", cfg)
+		t.Fatalf("deepseek pipeline = %+v", cfg)
 	}
 	p := cfg.Providers[0]
 	if p.STTURL != "https://api.deepseek.example/v1/tools/asr" || p.STTFormat != SpeechFormatDeepSeek || p.STTKey != "sk-stt" {
 		t.Fatalf("provider STT = %+v", p)
 	}
-	stt := cfg.STT()
-	if !stt.Configured() || stt.URL() != "https://api.deepseek.example/v1/tools/asr" || stt.Format() != SpeechFormatDeepSeek {
-		t.Fatalf("STT endpoint = %+v", stt)
+	if p.TTSURL != "https://api.deepseek.example/v1/tools/tts" || p.TTSFormat != SpeechFormatDeepSeek ||
+		p.TTSDefaultVoice != deepSeekDefaultVoice || p.TTSSampleRate != 24000 || p.ttsCredential != "sk-tts" {
+		t.Fatalf("provider TTS = %+v", p)
 	}
-	tts := cfg.TTS()
-	if !tts.Configured() || tts.SpeechURL() != "https://api.deepseek.example/v1/tools/tts" || tts.VoicesURL() != "" ||
-		tts.Format() != SpeechFormatDeepSeek || tts.DefaultVoice() != deepSeekDefaultVoice || tts.SampleRate() != 24000 || tts.Key() != "sk-tts" {
-		t.Fatalf("TTS endpoint = %+v", tts)
-	}
-
-	// hub.json carries both formats; a form value overrides the format without repeating the URL, and a pipeline
-	// provider in hub.json inherits the top-level STT URL and its format.
-	cfg, err = Merge(Sources{
-		HubJSON: json.RawMessage(`{
-			"providers": [{"id": "pipe", "url": "http://127.0.0.1:11434/v1", "dialect": "pipeline"}],
-			"stt_url": "https://api.deepseek.example/v1/tools/asr",
-			"stt_format": "deepseek",
-			"tts_url": "https://hub-tts.example.com",
-			"tts_format": "openai",
-			"tts_default_voice": "tide"
-		}`),
-		Form: json.RawMessage(`{"tts_format":"deepseek"}`),
-	})
-	if err != nil {
-		t.Fatalf("Merge hub.json: %v", err)
-	}
-	if len(cfg.Warnings) != 0 || len(cfg.Providers) != 1 {
-		t.Fatalf("hub.json deepseek: cfg=%+v", cfg)
-	}
-	if p := cfg.Providers[0]; p.STTURL != "https://api.deepseek.example/v1/tools/asr" || p.STTFormat != SpeechFormatDeepSeek {
-		t.Fatalf("hub.json pipeline provider = %+v", p)
-	}
-	if tts := cfg.TTS(); tts.SpeechURL() != "https://hub-tts.example.com" || tts.VoicesURL() != "" || tts.Format() != SpeechFormatDeepSeek || tts.DefaultVoice() != deepSeekTideVoice {
-		t.Fatalf("form format override: TTS = %+v", tts)
+	ep, err := cfg.TTSFor(context.Background(), &p)
+	if err != nil || ep.Key() != "sk-tts" || ep.SpeechURL() != "https://api.deepseek.example/v1/tools/tts" {
+		t.Fatalf("TTSFor %+v %v", ep, err)
 	}
 
-	// Old format (providers in the form) takes both formats too.
-	cfg, err = Merge(Sources{
-		Form: json.RawMessage(`{
-			"providers": [{"id": "pipe", "url": "http://127.0.0.1:11434/v1", "dialect": "pipeline"}],
-			"stt_url": "https://api.deepseek.example/v1/tools/asr",
-			"stt_format": "deepseek",
-			"tts_url": "https://api.deepseek.example/v1/tools/tts",
-			"tts_format": "deepseek"
-		}`),
-	})
-	if err != nil || !cfg.HasSTT() || !cfg.HasTTS() || cfg.STT().Format() != SpeechFormatDeepSeek || cfg.TTS().Format() != SpeechFormatDeepSeek ||
-		cfg.Providers[0].STTFormat != SpeechFormatDeepSeek {
-		t.Fatalf("old format deepseek: cfg=%+v err=%v", cfg, err)
+	// A named TTS entry is selected when several exist.
+	cfg = parseSpeechSettings(t, `{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1","tts":"Speak"}],
+		"stt_services":[{"_id":"stt_key","url":"https://api.deepseek.example/v1/tools/asr","format":"deepseek"}],
+		"tts_services":[
+			{"_id":"tts1","name":"Other","url":"https://other.example/v1/tools/tts","format":"deepseek"},
+			{"_id":"tts_key","name":"Speak","url":"https://hub-tts.example.com","format":"deepseek","voice":"tide"}
+		]
+	}`, map[string]string{"key": "k", "stt_key": "s", "tts1": "a", "tts_key": "t"})
+	if len(cfg.Providers) != 1 || cfg.Providers[0].TTSURL != "https://hub-tts.example.com" ||
+		cfg.Providers[0].TTSDefaultVoice != deepSeekTideVoice {
+		t.Fatalf("named TTS selection: %+v", cfg.Providers)
 	}
 }
 
-func TestMergeSpeechFormatBadValuesWarnAndUseOpenAI(t *testing.T) {
-	// Invalid formats warn and behave as openai: URLs are derived the OpenAI-compatible way.
-	cfg, err := Merge(Sources{
-		Form: json.RawMessage(`{
-			"dialect": "pipeline",
-			"url": "http://127.0.0.1:11434/v1",
-			"stt_url": "http://127.0.0.1:8000",
-			"stt_format": "bogus",
-			"tts_url": "https://tts.example.com",
-			"tts_format": "bogus"
-		}`),
-	})
-	if err != nil {
-		t.Fatalf("Merge: %v", err)
+func TestSpeechFormatBadValuesWarnAndUseOpenAI(t *testing.T) {
+	cfg := parseSpeechSettings(t, `{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000","format":"bogus"}],
+		"tts_services":[{"_id":"tts","url":"https://tts.example.com","format":"bogus"}]
+	}`, nil)
+	p := cfg.Providers[0]
+	if p.STTURL != "http://127.0.0.1:8000/v1/audio/transcriptions" || p.STTFormat != SpeechFormatOpenAI {
+		t.Fatalf("bad STT format: %+v", p)
 	}
-	stt, tts := cfg.STT(), cfg.TTS()
-	if stt.URL() != "http://127.0.0.1:8000/v1/audio/transcriptions" || stt.Format() != SpeechFormatOpenAI ||
-		tts.SpeechURL() != "https://tts.example.com/v1/audio/speech" || tts.VoicesURL() != "https://tts.example.com/v1/audio/voices" ||
-		tts.Format() != SpeechFormatOpenAI {
-		t.Fatalf("bad formats fell back wrong: stt=%+v tts=%+v", stt, tts)
+	if p.TTSURL != "https://tts.example.com/v1/audio/speech" || p.TTSFormat != SpeechFormatOpenAI ||
+		!strings.Contains(p.TTSURL, "/v1/audio/speech") {
+		t.Fatalf("bad TTS format: %+v", p)
 	}
 	for _, want := range []string{WarnSTTFormat, WarnTTSFormat} {
 		if !slices.Contains(cfg.Warnings, want) {
@@ -120,42 +82,27 @@ func TestMergeSpeechFormatBadValuesWarnAndUseOpenAI(t *testing.T) {
 		}
 	}
 
-	// An invalid stt_format on a hub.json provider warns and uses openai too.
-	cfg, err = Merge(Sources{HubJSON: json.RawMessage(`{
-		"providers": [{"id": "pipe", "url": "http://127.0.0.1:11434/v1", "dialect": "pipeline",
-			"stt_url": "http://127.0.0.1:8000", "stt_format": "bogus"}],
-		"tts_url": "https://tts.example.com"
-	}`)})
-	if err != nil {
-		t.Fatalf("Merge hub.json: %v", err)
-	}
-	if p := cfg.Providers[0]; p.STTFormat != SpeechFormatOpenAI || p.STTURL != "http://127.0.0.1:8000/v1/audio/transcriptions" ||
-		!slices.Contains(cfg.Warnings, WarnSTTFormat) {
-		t.Fatalf("hub.json provider bad format: %+v warnings=%v", p, cfg.Warnings)
-	}
-
-	// DeepSeek URLs still need a valid http(s) URL: a bad stt_url disables STT with a warning, and Provider.validate
-	// refuses it outright.
-	if cfg, err := Merge(Sources{
-		Form: json.RawMessage(`{"dialect":"pipeline","url":"http://127.0.0.1:11434/v1","stt_url":"ftp://127.0.0.1:8000","stt_format":"deepseek","tts_url":"http://127.0.0.1:8880"}`),
-	}); err != nil || cfg.HasSTT() || cfg.Setup != SetupPipelineSTT || !slices.Contains(cfg.Warnings, WarnSTTURL) {
-		t.Fatalf("bad deepseek stt_url should warn and disable STT: cfg=%+v err=%v", cfg, err)
+	// A bad stt_url drops the STT entry and the pipeline is not usable.
+	cfg = parseSpeechSettings(t, `{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"ftp://127.0.0.1:8000","format":"deepseek"}],
+		"tts_services":[{"_id":"tts","url":"http://127.0.0.1:8880"}]
+	}`, nil)
+	if len(cfg.Providers) != 0 || cfg.Setup != SetupPipelineSTT || !slices.Contains(cfg.Warnings, WarnSTTURL) {
+		t.Fatalf("bad stt_url: providers=%d setup=%q warnings=%v", len(cfg.Providers), cfg.Setup, cfg.Warnings)
 	}
 	if err := (&Provider{ID: "p", URL: "http://127.0.0.1:11434/v1", Dialect: DialectPipeline, STTURL: "ftp://127.0.0.1:8000", STTFormat: "deepseek"}).validate(); err == nil {
 		t.Fatal("Provider.validate should refuse a non-http deepseek stt_url")
 	}
-	if cfg, err := Merge(Sources{
-		HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}]}`),
-		Form: json.RawMessage(`{
-			"dialect": "pipeline",
-			"url": "http://127.0.0.1:11434/v1",
-			"stt_url": "http://127.0.0.1:8000",
-			"stt_format": "deepseek",
-			"tts_url": "ftp://127.0.0.1:8880",
-			"tts_format": "deepseek"
-		}`),
-	}); err != nil || cfg.HasTTS() || cfg.TTSFormat != SpeechFormatDeepSeek || !slices.Contains(cfg.Warnings, WarnTTSURL) {
-		t.Fatalf("bad deepseek tts_url should warn and disable TTS: cfg=%+v err=%v", cfg, err)
+
+	// A bad tts_url drops the TTS entry and the pipeline is not usable.
+	cfg = parseSpeechSettings(t, `{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000","format":"deepseek"}],
+		"tts_services":[{"_id":"tts","url":"ftp://127.0.0.1:8880","format":"deepseek"}]
+	}`, nil)
+	if len(cfg.Providers) != 0 || cfg.Setup != SetupPipelineTTS || !slices.Contains(cfg.Warnings, WarnTTSURL) {
+		t.Fatalf("bad tts_url: providers=%d setup=%q warnings=%v", len(cfg.Providers), cfg.Setup, cfg.Warnings)
 	}
 }
 
@@ -190,20 +137,11 @@ func TestDeepSeekSTTTranscription(t *testing.T) {
 	}))
 	t.Cleanup(sttSrv.Close)
 
-	cfg, err := Merge(Sources{
-		Form: json.RawMessage(`{
-			"dialect": "pipeline",
-			"url": "http://127.0.0.1:11434/v1",
-			"default_model": "qwen2.5:7b",
-			"stt_url": ` + jsonQuote(sttSrv.URL+"/v1/tools/asr") + `,
-			"stt_format": "deepseek",
-			"tts_url": "http://127.0.0.1:8880"
-		}`),
-		STTKey: "sk-ds-stt",
-	})
-	if err != nil {
-		t.Fatalf("Merge: %v", err)
-	}
+	cfg := parseSpeechSettings(t, `{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1","default_model":"qwen2.5:7b"}],
+		"stt_services":[{"_id":"stt_key","url":`+jsonQuote(sttSrv.URL+"/v1/tools/asr")+`,"format":"deepseek"}],
+		"tts_services":[{"_id":"tts_key","url":"http://127.0.0.1:8880"}]
+	}`, map[string]string{"key": "k", "stt_key": "sk-ds-stt", "tts_key": "tk"})
 	pl, err := newPipelineLink(context.Background(), &cfg.Providers[0], "qwen2.5:7b")
 	if err != nil {
 		t.Fatalf("newPipelineLink: %v", err)
@@ -263,8 +201,12 @@ func TestDeepSeekTTSRequestAndPCM(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	cfg := Config{TTSURL: srv.URL + "/v1/tools/tts", TTSFormat: "deepseek", TTSKey: "sk-ds-tts"}
-	ep := cfg.TTS()
+	cfg := Config{Providers: []Provider{{ID: "p", Dialect: DialectPipeline,
+		TTSURL: srv.URL + "/v1/tools/tts", TTSFormat: "deepseek", ttsCredential: "sk-ds-tts"}}}
+	ep, err := cfg.TTSFor(context.Background(), &cfg.Providers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !ep.Configured() || ep.Format() != SpeechFormatDeepSeek || ep.SpeechURL() != srv.URL+"/v1/tools/tts" || ep.VoicesURL() != "" ||
 		ep.DefaultVoice() != deepSeekDefaultVoice || ep.SampleRate() != 24000 {
 		t.Fatalf("TTS endpoint = %+v", ep)
@@ -338,8 +280,13 @@ func TestDeepSeekTTSVoicesAndDefaultVoice(t *testing.T) {
 		{"tide kept", "tide", deepSeekTideVoice},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := Config{TTSURL: srv.URL + "/v1/tools/tts", TTSFormat: "deepseek", TTSDefaultVoice: tc.configured}
-			ep := cfg.TTS()
+			cfg := Config{Providers: []Provider{{ID: "p", Dialect: DialectPipeline,
+				TTSURL: srv.URL + "/v1/tools/tts", TTSFormat: "deepseek", TTSDefaultVoice: tc.configured,
+				ttsCredential: "k"}}}
+			ep, err := cfg.TTSFor(context.Background(), &cfg.Providers[0])
+			if err != nil {
+				t.Fatal(err)
+			}
 			if ep.DefaultVoice() != tc.wantDefault {
 				t.Fatalf("endpoint default voice = %q, want %q", ep.DefaultVoice(), tc.wantDefault)
 			}

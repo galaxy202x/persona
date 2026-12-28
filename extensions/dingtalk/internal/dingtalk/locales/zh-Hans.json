@@ -29,6 +29,7 @@
   "login.creds_hint": "在钉钉开发者后台创建企业内部应用，添加「机器人」能力、消息接收模式选 Stream 模式并发布，然后填入应用的 Client ID 和 Client Secret。",
   "login.creds_missing": "请同时填写 Client ID 和 Client Secret",
   "login.creds_refused": "钉钉没有接受这组凭证：{error}",
+  "login.changed": "核对应用凭证时绑定已变更，请重试。",
   "login.pair_expired": "配对码已过期，请重新开始绑定",
   "login.pair_hint": "请在 10 分钟内，在钉钉里通过单聊把这个配对码发给机器人。只有发送配对码的人能使用这个机器人。"
 }

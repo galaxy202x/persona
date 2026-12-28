@@ -32,7 +32,7 @@ func TestWorkAgentPaneRefusesModes(t *testing.T) {
 					t.Fatalf("%v: err %v, want %s", params, err, proto.CodeModesUnsupported)
 				}
 			}
-			if keys := f.trace("pane.send_keys", "pane.send_input"); len(keys) != 0 {
+			if keys := f.trace("pane.send_keys", "pane.send_input", "pane.send_text"); len(keys) != 0 {
 				t.Fatalf("keys reached the pane: %v", keys)
 			}
 		})

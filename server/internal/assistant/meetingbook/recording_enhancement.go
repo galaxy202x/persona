@@ -44,6 +44,10 @@ func (r *RecordingRuntime) SetEnhancementTransport(transport CandidateEnhancemen
 	r.mu.Unlock()
 }
 
+// Supplied reports whether something supplies recording now (kb's recordingSupplied): the knowledge base may open before
+// the extension manager has loaded the package.
+func (p *CandidateEnhancement) Supplied() bool { return p.runtime == nil || p.runtime.Enabled() }
+
 func (p *CandidateEnhancement) enter() (func(), error) {
 	if p == nil || p.runtime == nil {
 		return func() {}, nil

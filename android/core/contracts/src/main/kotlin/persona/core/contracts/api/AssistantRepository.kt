@@ -69,8 +69,6 @@ data class AssistantSnapshot(
     val intelligentUiV1: Boolean? = null,
     /** The selected assistant's collaboration roles trial. Null until confirmed or on an older hub. */
     val collaborationRoles: Boolean? = null,
-    /** Assistant-scoped Tasks Kernel preference. Absent on older assistants. */
-    val tasksKernel: Boolean? = null,
     /**
      * Ordered ordinary pinned conversations for this manager (newest first, #31269).
      * Independent of direction `leaders` and `preferences.pins.sessions`.
@@ -98,7 +96,6 @@ data class AssistantSnapshot(
     fun externalDirection(id: String): ExternalDirection? =
         if (directionTree != null) directionTree.direction(id)?.external else externalDirections[id]
 
-    val tasksKernelEnabled: Boolean get() = tasksKernel == true
     /** Effective chat timeline highlights mode; absent/null on older hubs safely degrades to false. */
     val timelineHighlightsEnabled: Boolean get() = timelineHighlights == true
     /** Effective Agents Highlights tab mode; absent/null on older hubs safely degrades to false. */

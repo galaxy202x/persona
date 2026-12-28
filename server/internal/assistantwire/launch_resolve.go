@@ -27,6 +27,7 @@ type DispatchStartArgs struct {
 	Capability           string                `json:"capability"`
 	Tier                 string                `json:"tier"`
 	PlacementConstraints *PlacementConstraints `json:"placement_constraints"`
+	ToolEnv              map[string]string     `json:"tool_env,omitempty"`
 	MessageID            DispatchMessageID     `json:"message_id"`
 	Worktree             struct {
 		Branch string `json:"branch"`
@@ -343,6 +344,14 @@ func (r ResolvedLaunchWire) DefaultsInput() LaunchDefaultsInput {
 
 // SameExplicitChoices reports whether r and other agree on every dimension explicitly requested by the caller.
 func (r ResolvedLaunchWire) SameExplicitChoices(other ResolvedLaunchWire) bool {
+	return r.SameExplicitChoicesForModel(other, "")
+}
+
+// SameExplicitChoicesForModel reports whether r and other agree on every dimension explicitly requested by the caller.
+// For Claude launches, a tier alias (opus, sonnet, haiku, fable) resolving to or from a concrete Claude model of the
+// same tier — or refreshing to another concrete model of that same tier when requestedModel is that alias — is treated
+// as the same choice as long as the [1m] context-window marker matches.
+func (r ResolvedLaunchWire) SameExplicitChoicesForModel(other ResolvedLaunchWire, requestedModel string) bool {
 	if proto.IsAgyAccountLauncher(r.LegacyLauncher) && (r.Machine != other.Machine || r.LegacyLauncher != other.LegacyLauncher) {
 		return false
 	}
@@ -362,7 +371,7 @@ func (r ResolvedLaunchWire) SameExplicitChoices(other ResolvedLaunchWire) bool {
 	if r.Sources.Channel == "explicit" && r.Channel != other.Channel && !standIn && !(sameLegacy && (r.Runtime == "unknown" || other.Runtime == "unknown")) {
 		return false
 	}
-	if r.Sources.Model == "explicit" && r.Model != other.Model {
+	if r.Sources.Model == "explicit" && !sameExplicitResolvedModel(r, other, requestedModel) {
 		return false
 	}
 	if r.Sources.Effort == "explicit" && r.Effort != other.Effort {
@@ -372,6 +381,85 @@ func (r ResolvedLaunchWire) SameExplicitChoices(other ResolvedLaunchWire) bool {
 		return false
 	}
 	return true
+}
+
+func sameExplicitResolvedModel(r, other ResolvedLaunchWire, requestedModel string) bool {
+	if r.Model == other.Model {
+		return true
+	}
+	if r.Runtime != "claude" || other.Runtime != "claude" {
+		return false
+	}
+	if hasOneMillionMarker(cmp.Or(r.WireModel, r.Model)) != hasOneMillionMarker(cmp.Or(other.WireModel, other.Model)) {
+		return false
+	}
+	rTier := claudeTierAliasBase(r.Model)
+	oTier := claudeTierAliasBase(other.Model)
+	if rTier != "" && oTier != "" {
+		return rTier == oTier
+	}
+	if rTier != "" {
+		return claudeModelMatchesTier(other.Model, rTier)
+	}
+	if oTier != "" {
+		return claudeModelMatchesTier(r.Model, oTier)
+	}
+	if reqTier := claudeTierAliasBase(requestedModel); reqTier != "" {
+		return claudeModelMatchesTier(r.Model, reqTier) && claudeModelMatchesTier(other.Model, reqTier)
+	}
+	return false
+}
+
+func hasOneMillionMarker(id string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(id)), proto.OneMillionSuffix)
+}
+
+func claudeTierAliasBase(id string) string {
+	switch strings.ToLower(proto.TrimModelWindow(strings.TrimSpace(id))) {
+	case "opus":
+		return "opus"
+	case "sonnet":
+		return "sonnet"
+	case "haiku":
+		return "haiku"
+	case "fable":
+		return "fable"
+	default:
+		return ""
+	}
+}
+
+func claudeModelMatchesTier(model, tier string) bool {
+	base := strings.ToLower(proto.TrimModelWindow(strings.TrimSpace(model)))
+	if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	if base == "" {
+		return false
+	}
+	if base == tier {
+		return true
+	}
+	if !strings.HasPrefix(base, "claude") && !strings.HasPrefix(base, tier) {
+		return false
+	}
+	tokens := strings.FieldsFunc(base, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.' || r == ' '
+	})
+	matched := false
+	for _, tok := range tokens {
+		if tok == "opusplan" {
+			return false
+		}
+		if tok == tier || (strings.HasPrefix(tok, tier) && len(tok) > len(tier) && tok[len(tier)] >= '0' && tok[len(tier)] <= '9') {
+			matched = true
+			continue
+		}
+		if tok == "opus" || tok == "sonnet" || tok == "haiku" || tok == "fable" {
+			return false
+		}
+	}
+	return matched
 }
 
 // WithReadonlyMode records the assistant policy without changing the other resolved choices.

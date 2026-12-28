@@ -11,7 +11,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agents"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -43,7 +43,7 @@ func TestOrcaLiveReadOnly(t *testing.T) {
 	t.Logf("Orca %s, runtime protocol %d (client floor %d)", st.AppVersion, st.RuntimeProtocolVersion,
 		st.MinCompatibleRuntimeClientVersion)
 	h := newOrcaHost(c)
-	n := &Node{home: home, paths: map[string]string{}, agents: map[string]host.Agent{},
+	n := &Node{home: home, paths: map[string]string{}, panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil),
 		panePIDs: map[string]panePID{}, state: newState(), cdirs: newClaudeDirs()}
 	n.hosts = host.NewRegistry(h)
 	start := time.Now()
@@ -52,7 +52,7 @@ func TestOrcaLiveReadOnly(t *testing.T) {
 	}
 	t.Logf("refresh took %s", time.Since(start).Round(time.Millisecond))
 	n.mu.Lock()
-	agents := maps.Clone(n.agents)
+	agents := n.panes.AgentsSnapshot()
 	n.mu.Unlock()
 	var lines []string
 	for id, a := range agents {

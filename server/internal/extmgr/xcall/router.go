@@ -319,14 +319,10 @@ func (r *Router) SetEnabled(enabled bool) {
 	if !enabled {
 		r.targets = make(map[wireids.ExtensionID]*registeredTarget)
 		r.callers = make(map[wireids.ExtensionID]*registeredCaller)
+		r.inflight.clear()
 	}
-	inflight := r.inflight
-	guard := r.guard
+	r.guard.SetEnabled(enabled)
 	r.mu.Unlock()
-	if !enabled {
-		inflight.clear()
-	}
-	guard.SetEnabled(enabled)
 }
 
 // Enabled reports whether cross-extension RPC routing is currently enabled.
@@ -489,11 +485,10 @@ func (r *Router) DisableTarget(extensionID wireids.ExtensionID) {
 	if r.inflight != nil {
 		r.inflight.dropTarget(extensionID)
 	}
-	guard := r.guard
-	r.mu.Unlock()
-	if guard != nil {
-		guard.Disable(hostcontract.ModuleExtensionID(extensionID))
+	if r.guard != nil {
+		r.guard.Disable(hostcontract.ModuleExtensionID(extensionID))
 	}
+	r.mu.Unlock()
 }
 
 // InvokeRaw strictly decodes caller JSON params (rejecting unknown or spoofed caller fields)

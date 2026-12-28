@@ -87,6 +87,7 @@ func TestMissingReplyExchange(t *testing.T) {
 	if in := prompts.ParseInjected(again.Text); in == nil || in.State != "answer_again" {
 		t.Fatalf("the follow-up does not parse as Persona's answer_again: %+v", in)
 	}
+	refused := proto.Item{ID: "n2#0", Seq: 2, Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice}
 	placeholder := proto.Item{ID: "a5#0", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "No response requested."}
 	with := func(base proto.Item, edit func(*proto.Item)) proto.Item {
 		edit(&base)
@@ -105,6 +106,8 @@ func TestMissingReplyExchange(t *testing.T) {
 		// Two durable answer_again nudges are one episode under the configurable N budget, not an attribution error.
 		{name: "a second follow-up", items: []proto.Item{owner, again, with(again, func(it *proto.Item) { it.ID, it.Seq = "u6#0", 6 })},
 			ok: true, retried: true, reply: nil},
+		// Codex reads why an action was refused as a user message. It stands within the turn, and the reply is still missing.
+		{name: "something refused on the way", items: []proto.Item{owner, refused, placeholder}, ok: true, reply: []proto.Item{refused, placeholder}},
 		{name: "a second ordinary input", items: []proto.Item{owner, tool, with(owner, func(it *proto.Item) {
 			it.ID, it.Seq, it.ClientMsgID, it.Text = "u6#0", 6, "app-2", "And yesterday's?"
 		})}},

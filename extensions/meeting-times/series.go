@@ -123,14 +123,12 @@ func calculateSeries(ctx context.Context, tool string, raw []byte, now time.Time
 		return seriesReport{}, err
 	}
 	result := seriesReport{At: q.At, Minutes: q.Minutes, Interval: q.Interval, Flex: q.Flex}
-	var people []schedule
+	normalized, people, err := resolveSchedules(q.People)
+	if err != nil {
+		return seriesReport{}, err
+	}
+	q.People = normalized
 	for i, person := range q.People {
-		s, err := compile(person)
-		if err != nil {
-			return seriesReport{}, err
-		}
-		q.People[i].Hours = effectiveHours(person.Hours)
-		people = append(people, s)
 		result.People = append(result.People, seriesPerson{Number: i + 1, Zone: person.Zone, Label: person.Label})
 	}
 	base, _ := civil(q.From)

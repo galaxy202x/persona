@@ -1,4 +1,7 @@
 {
+  "retry_failed": "Retry failed",
+  "retry_result": "Queued for retry: {queued} · Unchanged: {unchanged} · Skipped: {skipped} · Failed: {failed}",
+  "retry_error": "Couldn’t retry: {error}",
   "source_lark": "Lark",
   "search_placeholder": "Search titles, senders, content",
   "search_label": "Search Inbox",

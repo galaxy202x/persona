@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -83,7 +84,7 @@ func TestTransferRoutesAreForFullDevicesOnly(t *testing.T) {
 	for _, p := range devicewire.TransferRoutes {
 		method, path, _ := strings.Cut(p, " ")
 		path = strings.ReplaceAll(path, "{id}", "x")
-		for _, role := range []string{roleAnswer, roleLink, roleLinkPair, rolePeer, rolePeerPair} {
+		for _, role := range []string{roleAnswer, roleLink, roleLinkPair, federation.RolePeer, federation.RolePeerPair} {
 			if allowed(principal{Role: role}, method, path) {
 				t.Errorf("%s may %s", role, p)
 			}

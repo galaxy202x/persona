@@ -9,14 +9,23 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// CheckTodoAnswer refuses a body that is not one answer: more than one of option, response, text and outcome, words
-// that are only space, a response or an outcome of no known kind, or a receipt that does not go with an undo.
+// CheckTodoAnswer refuses a body that is not one answer: more than one of option, response, text/images (custom reply)
+// and outcome, words that are only space, a response or an outcome of no known kind, or a receipt that does not go with
+// an undo. Images may accompany text or stand alone as an image-only custom reply, but cannot combine with option,
+// response or outcome.
 func CheckTodoAnswer(in assistantwire.TodoAskAnswer, ownerResponses []string, decisionTextMax int) error {
 	given := 0
-	for _, v := range []string{in.Option, in.Response, in.Text, in.Outcome} {
-		if v != "" {
-			given++
-		}
+	if in.Option != "" {
+		given++
+	}
+	if in.Response != "" {
+		given++
+	}
+	if in.Text != "" || len(in.Images) > 0 {
+		given++
+	}
+	if in.Outcome != "" {
+		given++
 	}
 	switch {
 	case given > 1:

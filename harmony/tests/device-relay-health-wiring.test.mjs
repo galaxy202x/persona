@@ -5,6 +5,8 @@ await import('./support/device-runtime.mjs');
 const { makeClient, native, waitFor } = await import('./support/device-runtime.mjs');
 const { testFixture } = await import('./support/test-resources.mjs');
 const { DeviceFeatures } = await import('../entry/src/main/ets/models/DeviceFeatures.ets');
+const { ClientHealthSnapshotStorage } = await import('../entry/src/main/ets/models/ClientHealthSnapshotStorage.ets');
+const { nativeHealthSync } = await import('../entry/src/main/ets/platform/NativeHealthSync.ets');
 const { HealthRelayNativeSource, HealthRelaySnapshotCache } = await import('../entry/src/main/ets/platform/device/HealthRelayNative.ets');
 const { HealthRelayService } = await import('../entry/src/main/ets/core/HealthRelayService.ts');
 const { parseHealthRelayQuery } = await import('../entry/src/main/ets/core/DeviceRelayProtocol.ts');
@@ -331,4 +333,62 @@ test('DeviceFeatures prepares old-account cleanup before replacing the health ba
   assert.equal(backingAtPrepare, oldBacking);
   assert.equal(device.healthStoreBacking, newBacking);
   device.unregisterPhone();
+});
+
+test('HealthRelaySnapshotCache.clearAccount and clearScopeData purge persisted relay snapshots after app restart', async () => {
+  const clock = { value: NOW };
+  const rows = new Map();
+  const fakeLocalStore = {
+    revision: () => 0,
+    accepts: () => true,
+    async get(key) { return rows.get(key) || ''; },
+    async put(key, value) { rows.set(key, value); },
+    async remove(key) { rows.delete(key); },
+    async keys(prefix = '') {
+      return Array.from(rows.keys()).filter((k) => k.startsWith(prefix));
+    }
+  };
+
+  let oldActive = true;
+  const oldStorage = new ClientHealthSnapshotStorage(fakeLocalStore, 'hub:old', () => oldActive);
+  const newStorage = new ClientHealthSnapshotStorage(fakeLocalStore, 'hub:new', () => true);
+
+  // Process 1 writes relay snapshots for both hub:old and hub:new
+  const cacheBeforeRestartOld = new HealthRelaySnapshotCache({
+    ...nativeEnvironment(clock, oldStorage),
+    backing: () => oldStorage,
+    scope: () => 'hub:old'
+  });
+  const cacheBeforeRestartNew = new HealthRelaySnapshotCache({
+    ...nativeEnvironment(clock, newStorage),
+    backing: () => newStorage,
+    scope: () => 'hub:new'
+  });
+  const origin = healthOrigin();
+  await cacheBeforeRestartOld.remember(origin, { op: 'changes' }, [{
+    id: 'record-old', endMs: NOW - 1000, source: 'source-a', value: { id: 'record-old' }
+  }], NOW);
+  await cacheBeforeRestartNew.remember(origin, { op: 'changes' }, [{
+    id: 'record-new', endMs: NOW - 1000, source: 'source-b', value: { id: 'record-new' }
+  }], NOW);
+
+  const oldKey = Array.from(rows.keys()).find((k) => k.startsWith('health:watch:snapshot:hub:old:relay_'));
+  const newKey = Array.from(rows.keys()).find((k) => k.startsWith('health:watch:snapshot:hub:new:relay_'));
+  assert.ok(oldKey, 'old scope relay snapshot persisted');
+  assert.ok(newKey, 'new scope relay snapshot persisted');
+
+  // Simulate app restart: fresh HealthRelaySnapshotCache instance has an empty in-memory knownKeys set.
+  oldActive = false;
+  const cacheAfterRestart = new HealthRelaySnapshotCache({
+    ...nativeEnvironment(clock, newStorage),
+    backing: () => newStorage,
+    scope: () => 'hub:new'
+  });
+  await cacheAfterRestart.clearAccount('hub:old', oldStorage);
+  assert.equal(rows.has(oldKey), false, 'persisted old-account relay snapshot must be purged after restart');
+  assert.equal(rows.has(newKey), true, 'new-account relay snapshot must stay intact');
+
+  // clearScopeData must also remove persisted relay snapshots for the target scope
+  await nativeHealthSync.clearScopeData(newStorage, 'hub:new');
+  assert.equal(rows.has(newKey), false, 'clearScopeData must purge persisted relay snapshots');
 });

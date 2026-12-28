@@ -542,7 +542,7 @@ func TestRapidHealthAnnotationPreservesPayloads(t *testing.T) {
 	var annotatedHits, passThroughHits, malformedHits, emptyHits int
 	payload := `{"data":[],"source":"snapshot","as_of":"2026-11-14T12:00:00+08:00"}`
 	for _, name := range []string{"phone_health_summary", "phone_health_samples", "phone_health_sources"} {
-		got := AnnotateHealthSnapshot(name, proto.TextResult(payload, false))
+		got := AnnotatePhoneToolResult(name, proto.TextResult(payload, false))
 		if len(got.Content) != 2 || got.Content[1].Text != payload || !strings.Contains(got.Content[0].Text, "as_of=2026-11-14T12:00:00+08:00") {
 			t.Fatalf("%s snapshot payload not annotated: %+v", name, got)
 		}
@@ -559,7 +559,7 @@ func TestRapidHealthAnnotationPreservesPayloads(t *testing.T) {
 		{"phone_health_summary", proto.TextResult(`{"source":"snapshot"`+"`"+`}`, false), &malformedHits},
 		{"phone_health_summary", proto.ToolResult{}, &emptyHits},
 	} {
-		got := AnnotateHealthSnapshot(tc.name, tc.result)
+		got := AnnotatePhoneToolResult(tc.name, tc.result)
 		if !reflect.DeepEqual(got, tc.result) {
 			// proto.TextResult Content is a fresh slice but DeepEqual compares values.
 			t.Fatalf("%s: pass-through changed result %+v -> %+v", tc.name, tc.result, got)
@@ -567,7 +567,7 @@ func TestRapidHealthAnnotationPreservesPayloads(t *testing.T) {
 		*tc.kind++
 	}
 	// Non-JSON content is malformed and must pass through unchanged.
-	if got := AnnotateHealthSnapshot("phone_health_summary", proto.TextResult("not json", false)); len(got.Content) != 1 || got.Content[0].Text != "not json" {
+	if got := AnnotatePhoneToolResult("phone_health_summary", proto.TextResult("not json", false)); len(got.Content) != 1 || got.Content[0].Text != "not json" {
 		t.Fatalf("non-JSON content changed: %+v", got)
 	}
 	malformedHits++
@@ -596,7 +596,7 @@ func TestRapidHealthAnnotationPreservesPayloads(t *testing.T) {
 		if contentLen >= 2 {
 			input.Content = append(input.Content, proto.Content{Type: "text", Text: "extra"})
 		}
-		got := AnnotateHealthSnapshot(name, input)
+		got := AnnotatePhoneToolResult(name, input)
 		shouldAnnotate := HealthSnapshotTools[name] && !isErr && contentLen > 0 && source == "snapshot"
 		if !shouldAnnotate {
 			if !reflect.DeepEqual(got, input) {
@@ -613,7 +613,7 @@ func TestRapidHealthAnnotationPreservesPayloads(t *testing.T) {
 		if !reflect.DeepEqual(got.Content[1:], input.Content) {
 			rt.Fatalf("%s: original content changed: %+v", name, got.Content[1:])
 		}
-		if again := AnnotateHealthSnapshot(name, got); !reflect.DeepEqual(again, got) {
+		if again := AnnotatePhoneToolResult(name, got); !reflect.DeepEqual(again, got) {
 			rt.Fatalf("%s: annotation not idempotent: %+v then %+v", name, got, again)
 		}
 	})

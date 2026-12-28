@@ -31,6 +31,31 @@ func TestTodoEditRestartsAnOpenWorkRoundOnlyWhenRequested(t *testing.T) {
 	}
 }
 
+func TestTodoEditChecksStoredTimestampPrecision(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Date(2026, 12, 28, 9, 0, 0, 123456993, time.UTC)
+	row := TodoRow{ID: "todo_ask_review", Title: "Still needed?", CreatedAt: at, UpdatedAt: at}
+	if err := d.CreateTodo(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	done := true
+	edit := TodoEdit{ExpectedUpdatedAt: &at, Done: &done}
+	if edit.CheckRevision(at.Add(-time.Nanosecond)) == nil {
+		t.Fatal("in-memory check accepted a different timestamp")
+	}
+	if _, err := d.EditTodo(ctx, row.ID, edit, at.Add(time.Microsecond)); err != nil {
+		t.Fatalf("original creation timestamp rejected: %v", err)
+	}
+	done = false
+	if _, err := d.EditTodo(ctx, row.ID, edit, at.Add(time.Second)); err == nil {
+		t.Fatal("stale review reopened the question after a one-microsecond edit")
+	}
+	stored, err := d.GetTodo(ctx, row.ID)
+	if err != nil || stored.DoneAt == nil {
+		t.Fatalf("question should still be closed: %+v, %v", stored, err)
+	}
+}
+
 func TestTodos(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)

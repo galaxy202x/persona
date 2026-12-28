@@ -2,8 +2,12 @@ package clientoptest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +18,18 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
 )
+
+// StartRequest builds the first POST or a repeat under the same operation ID.
+func StartRequest(ctx context.Context, token, op string) *http.Request {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://hub.example.com/api/v1/assistant/conversations",
+		strings.NewReader(`{"prompt":"Plan a weekend trip.","main":true}`))
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+	if op != "" {
+		r.Header.Set("X-Persona-Op-Id", op)
+	}
+	return r
+}
 
 // StartAgainHub is one hub behind its real conversation-start route, with its receipt store and the bus a manager
 // connects to (#42570).

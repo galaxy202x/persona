@@ -29,7 +29,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
-	"github.com/nwverse/persona/server/internal/node/runtimerelay"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -39,6 +38,9 @@ import (
 
 // RuntimeHost serves runtime connections and owns their registrations; a resident starts it once and attaches each manager session, and runtimes can register without a manager.
 type RuntimeHost struct {
+	// Only the standalone node owned by a local slot can transfer a companion.
+	slotRelease func() bool
+
 	reg     *runtimeRegistry
 	dataDir string
 	path    string
@@ -717,11 +719,8 @@ func (rh *RuntimeHost) SetDriverRegistry(r *agentexec.Registry) {
 }
 
 // driverBridgeAllowed reports whether a connection may register a dynamic driver.
-// Relay ids are authenticated; direct drivers must advertise a descriptor or SPI.
+// Direct drivers must advertise a descriptor or SPI.
 func (h *runtimeConn) driverBridgeAllowed() bool {
-	if h.relayExt != "" {
-		return true
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.daemon == "" && !h.builtinAgy && (h.hello.Driver != nil || h.hello.Caps.DriverSPI)
@@ -749,11 +748,11 @@ func (rh *RuntimeHost) mcpConfig() string {
 
 // serve runs one runtime's connection until it ends; its sessions leave the list with it.
 func (rh *RuntimeHost) serve(ctx context.Context, c net.Conn) {
-	rh.serveConn(ctx, c, "", "")
+	rh.serveConn(ctx, c, "")
 }
 
 // serveConn is serve for any stream: a socket connection, or a daemon's link (daemon: its id in daemons.json).
-func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daemon, relayExt string) {
+func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daemon string) {
 	ctx, cancel := context.WithCancel(hooks.WithNodeLife(ctx, rh.ctx))
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
@@ -781,7 +780,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	}
 	h := rh.reg.add(peer)
 	h.mu.Lock()
-	h.drop, h.daemon, h.relayExt, h.pid, h.procID, h.proc, h.sameUser = cancel, daemon, relayExt, pid, procID, nodekit.NewRuntimeProcess(lineage(pid, parentPID)), sameUser
+	h.drop, h.daemon, h.pid, h.procID, h.proc, h.sameUser = cancel, daemon, pid, procID, nodekit.NewRuntimeProcess(lineage(pid, parentPID)), sameUser
 	h.mu.Unlock()
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return rh.request(ctx, h, method, params)
@@ -1117,15 +1116,6 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		if hello.Runtime == "" || !runtimeIDRe.MatchString(hello.Runtime) {
 			return nil, errors.New("runtime.hello needs a runtime id ([A-Za-z0-9][A-Za-z0-9_.-]*)")
 		}
-		// W7-2b (w7-f3): verify the relay ticket against the active grant and resolve identity. Bad ticket fails closed; a ticket-less relay conn is forced into ext:<id>/ (never a built-in family); direct/daemon conns keep their id.
-		resolved, rerr := runtimerelay.ResolveHello(h.relayExt, hello.Runtime, hello.RelayTicket)
-		if rerr != nil {
-			return nil, &rpc.Error{Code: "relay_ticket_invalid", Message: rerr.Error()}
-		}
-		if !runtimeIDRe.MatchString(resolved) { // ResolveHello may namespace; re-check the replaced id fail-closed
-			return nil, errors.New("runtime.hello: resolved runtime id does not match the runtime id grammar")
-		}
-		hello.Runtime = resolved
 		hello.Name = strings.TrimSpace(hello.Name)
 		if hello.Agent = strings.TrimSpace(hello.Agent); hello.Agent != "" && !runtimeIDRe.MatchString(hello.Agent) {
 			return nil, fmt.Errorf("runtime.hello: bad agent %q", hello.Agent)
@@ -1183,7 +1173,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		rh.attachRuntimeDriver(h, hello)
 		runtimeextras.LogRuntime(rh.logger.Printf, "connected", hello.Runtime, h.serial, hello.Version, nil)
 		rh.claimCodex(h, hello.CodexClaims)
-		if cursor.LendsAssistantCap(hello.Runtime) || (rh.autoCompanions || h.relayExt != "" || hello.Driver != nil) && (hello.Launcher != "" || len(hello.Launchers) > 0) {
+		if cursor.LendsAssistantCap(hello.Runtime) || (rh.autoCompanions || hello.Driver != nil) && (hello.Launcher != "" || len(hello.Launchers) > 0) {
 			if n := rh.current(); n != nil && n.runtimePeer() != nil {
 				_ = n.runtimePeer().Notify("launchers.changed", map[string]any{})
 			}

@@ -31,6 +31,7 @@ import { PhoneChatForward } from '../models/PhoneChatForward';
 import { AgentDecisionCard, AgentDecisionQueue } from '../models/AgentDecisionQueue';
 import { AgentSessionControls } from './SessionTools';
 import { AgentWorkspace, AgentWorkspaceGroup, agentGroupingLabels, NEEDS_GROUP } from '../models/AgentWorkspace';
+import type { AgentArchiveBatch, AgentEndIntent } from '../models/AgentWorkspace';
 import { ProjectAgent, ProjectCatalog, ProjectWorktree } from '../models/ProjectCatalog';
 import { AgentFamilyLine, FamilyDisclosureButton } from './AgentFamilyLine';
 import { AgentDirectoryRowContent } from './AgentDirectoryRowContent';
@@ -43,9 +44,11 @@ import { agentPaneSource } from '../core/AgentListAdapter';
 import { herdrTabName } from '../core/SessionNaming';
 import { fastTextHash } from '../core/StreamMarkdown';
 import { WorktreeChange, WorktreeActions } from '../models/WorktreeActions';
-import type { AgentWorktreeStatus } from '../core/AgentWorktree';
+import type { AgentWorktreeCleanup, AgentWorktreeStatus } from '../core/AgentWorktree';
 import {
-  agentWorktreeEngineKind,
+  AGENT_WORKTREE_REMOVE_TRIES,
+  AGENT_WORKTREE_REMOVE_POLL_MS,
+  shouldForceWorktreeRemove,
   isWorktreeCleanupReady,
   isWorktreeForcePromptCode,
   worktreeCleanupLoss,
@@ -386,7 +389,10 @@ export struct AgentListPage {
   @Local private closeSpaceClosing: boolean = false;
   @Local private closeSpaceError: string = '';
   private closeSpaceEpoch: number = 0;
+  @Local private wtCleanupIntent: AgentEndIntent | undefined = undefined;
+  @Local private wtCleanupForce: AgentWorktreeStatus | undefined = undefined;
   @Local private wtCleanupOpen: boolean = false;
+  @Local private wtCleanupStep: number = 0;
   @Local private wtCleanupRow: ResourceRow | undefined = undefined;
   @Local private wtCleanupAction: 'close' | 'delete' = 'close';
   @Local private wtCleanupStatus: AgentWorktreeStatus | undefined = undefined;
@@ -433,7 +439,7 @@ export struct AgentListPage {
     else this.environment.leaveTextInput();
   }
 
-  aboutToDisappear(): void { this.pinnedReordering = false; this.setAgentInputFocus('search', false); this.setAgentInputFocus('rename_title', false); this.setAgentInputFocus('rename_tab', false); this.shiftHeld = false; if (this.needsTickTimer !== -1) { clearInterval(this.needsTickTimer); this.needsTickTimer = -1; } this.listMoving = false; this.directoryPending = false; this.bindingsPending = false; this.stopClock(); if (!this.externalSearchControls) this.taskGrouping.clear(); this.stopDecisionEvents?.(); this.retireDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.closeSpaceOpen = false; this.closeSpaceTarget = null; this.closeSpacePreview = null; this.closeSpaceEpoch++; this.startDefaultsLoadSeq++; this.startDefaultsPendingScope = ''; this.startDefaultsPolicy = undefined; this.startDefaultsScope = ''; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); }
+  aboutToDisappear(): void { this.cancelSessionEnd(); this.pinnedReordering = false; this.setAgentInputFocus('search', false); this.setAgentInputFocus('rename_title', false); this.setAgentInputFocus('rename_tab', false); this.shiftHeld = false; if (this.needsTickTimer !== -1) { clearInterval(this.needsTickTimer); this.needsTickTimer = -1; } this.listMoving = false; this.directoryPending = false; this.bindingsPending = false; this.stopClock(); if (!this.externalSearchControls) this.taskGrouping.clear(); this.stopDecisionEvents?.(); this.retireDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.closeSpaceOpen = false; this.closeSpaceTarget = null; this.closeSpacePreview = null; this.closeSpaceEpoch++; this.startDefaultsLoadSeq++; this.startDefaultsPendingScope = ''; this.startDefaultsPolicy = undefined; this.startDefaultsScope = ''; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); }
 
   private startClock(): void {
     this.clock = Date.now();
@@ -441,9 +447,9 @@ export struct AgentListPage {
   }
   private stopClock(): void { if (this.clockTimer !== -1) { clearInterval(this.clockTimer); this.clockTimer = -1; } }
 
-  @Monitor('active') visibleChanged(): void { if (!this.active) { this.pinnedReordering = false; this.listMoving=false; this.directoryPending=false; this.bindingsPending=false; } if (this.active) this.startClock(); else this.stopClock(); if (this.active) { this.reloadDecisions(); this.refreshPersonalAgents().catch(() => undefined); } else this.retireDecisions(); if (!this.active) { this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.editingRow = undefined; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); } else this.activateWorkspace(); }
-  @Monitor('model.forgottenEpoch') forgottenChanged(): void { this.retireDecisions(); this.reloadDecisions(); this.workspace.forgetHub(this.model.forgottenProfile); if (this.editingRow?.group === this.model.forgottenProfile) { this.editorOpen = false; this.editingRow = undefined; this.editingAdmission = undefined; } }
-  @Monitor('model.profile') profileChanged(): void { this.pinnedReordering = false; this.taskGrouping.clear(); this.retireDecisions(); this.reloadDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.personalAgentCount = 0; this.editingAdmission = undefined; this.syncRowBindings(); if (!this.active) return; this.activateWorkspace(); this.refreshPersonalAgents().catch(() => undefined); }
+  @Monitor('active') visibleChanged(): void { if (!this.active) { this.cancelSessionEnd(); this.pinnedReordering = false; this.listMoving=false; this.directoryPending=false; this.bindingsPending=false; } if (this.active) this.startClock(); else this.stopClock(); if (this.active) { this.reloadDecisions(); this.refreshPersonalAgents().catch(() => undefined); } else this.retireDecisions(); if (!this.active) { this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.editingRow = undefined; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); } else this.activateWorkspace(); }
+  @Monitor('model.forgottenEpoch') forgottenChanged(): void { this.cancelSessionEnd(); this.retireDecisions(); this.reloadDecisions(); this.workspace.forgetHub(this.model.forgottenProfile); if (this.editingRow?.group === this.model.forgottenProfile) { this.editorOpen = false; this.editingRow = undefined; this.editingAdmission = undefined; } }
+  @Monitor('model.profile') profileChanged(): void { this.cancelSessionEnd(); this.pinnedReordering = false; this.taskGrouping.clear(); this.retireDecisions(); this.reloadDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.personalAgentCount = 0; this.editingAdmission = undefined; this.syncRowBindings(); if (!this.active) return; this.activateWorkspace(); this.refreshPersonalAgents().catch(() => undefined); }
   @Monitor('selectedRow') externalSelectionChanged(): void { this.workspace.selectExternal(this.selectedRow); }
   @Monitor('model.directorySessions', 'model.directoryReady') directoryChanged(): void { if (this.active && !this.listMoving) this.reloadDecisions(); }
   @Computed get machineRosterKey(): string {
@@ -454,6 +460,7 @@ export struct AgentListPage {
   }
   @Monitor('model.directorySessions', 'model.directoryReady', 'model.sessionsReady', 'model.sessions', 'machineRosterKey', 'model.showBotmux', 'model.showBotmuxSupported')
   catalogChanged(): void {
+    this.checkSessionEnd();
     if (!this.active) return;
     if (this.listMoving) { this.directoryPending = true; return; }
     this.workspace.update(this.model, this.readingDetail);
@@ -467,7 +474,14 @@ export struct AgentListPage {
     this.refreshGroupingSupport();
     this.workspace.refresh(this.model).catch(() => undefined);
   }
+  @Computed get sessionEndAdmitted(): boolean {
+    const signal = this.workspace.sessionEndSignal;
+    const intent = this.wtCleanupIntent;
+    return signal >= 0 && (!intent || this.sessionEndCurrent(intent, this.wtCleanupBusy || this.wtCleanupSessionEnded));
+  }
+  @Monitor('sessionEndAdmitted') sessionEndChanged(): void { this.checkSessionEnd(); }
   @Monitor('model.connected') connectionChanged(): void {
+    this.cancelSessionEnd();
     this.reloadDecisions(); if (!this.active) return; this.workspace.update(this.model, this.readingDetail);
     if (this.model.connected) { this.refreshGroupingSupport(); this.workspace.refresh(this.model).catch(() => undefined); this.refreshPersonalAgents().catch(() => undefined); }
   }
@@ -900,51 +914,98 @@ export struct AgentListPage {
   }
 
   private confirmClose(row: ResourceRow): void {
-    if (!this.workspace.canClose(row) || this.workspace.busy) return;
-    const data = row.data();
-    const wtPath = Wire.text(data, 'worktree') || row.path || Wire.text(data, 'cwd');
-    const machine = row.machine || Wire.text(data, 'machine_id');
-    const owner = this.model.directoryOwnerFor(row) || this.model;
-    if (this.wtCleanupOpen === false && wtPath && machine && owner.connected && !Wire.bool(data, 'assistant')) {
-      void this.beginSessionEndWithWorktreeCheck(row, 'close');
-      return;
-    }
-    const admitted = this.workspace.actionTicket(row), key = row.key();
-    this.getUIContext().showAlertDialog({ title: tr('close'), message: row.title || row.id,
-      primaryButton: { value: tr('cancel'), action: () => {} },
-      secondaryButton: { value: tr('close'), action: () => {
-        if (!this.active || !admitted() || row.key() !== key) return;
-        void this.executeQuickClose(row);
-      } } });
+    void this.beginSessionEndWithWorktreeCheck(row, 'close');
   }
 
-  private presentOccupiedCloseOffer(row: ResourceRow, offer: OccupiedTerminalOffer): void {
-    this.wtCleanupRow = row;
-    this.wtCleanupAction = 'close';
+  private confirmDelete(row: ResourceRow): void {
+    void this.beginSessionEndWithWorktreeCheck(row, 'delete');
+  }
+
+  private sessionEndCurrent(intent: AgentEndIntent, afterEnd: boolean = false): boolean {
+    return this.wtCleanupIntent === intent && this.active && this.model === intent.root && intent.current(afterEnd);
+  }
+
+  private checkSessionEnd(): void {
+    const intent = this.wtCleanupIntent;
+    // A successful close can remove the session from the roster before its reply arrives.
+    if (intent && !this.sessionEndCurrent(intent, this.wtCleanupBusy || this.wtCleanupSessionEnded)) this.cancelSessionEnd(intent);
+  }
+
+  private cancelSessionEnd(intent: AgentEndIntent | undefined = this.wtCleanupIntent): void {
+    if (!intent || this.wtCleanupIntent !== intent) return;
+    this.wtCleanupIntent = undefined;
+    intent.release();
+    if (this.wtCleanupOccupiedOffer && this.workspace.terminalCloseOfferFor(intent.row) === this.wtCleanupOccupiedOffer) {
+      this.workspace.dropTerminalCloseOffer(intent.row);
+    }
+    this.wtCleanupOpen = false;
+    this.wtCleanupBusy = false;
+    this.wtCleanupRow = undefined;
     this.wtCleanupStatus = undefined;
+    this.wtCleanupOccupiedOffer = undefined;
+    this.wtCleanupForce = undefined;
+    this.wtCleanupSessionEnded = false;
     this.wtCleanupRemove = false;
     this.wtCleanupDeleteBranch = false;
     this.wtCleanupConfirmedLoss = false;
-    this.wtCleanupOccupiedOffer = offer;
     this.wtCleanupError = '';
-    this.wtCleanupBusy = false;
-    this.wtCleanupSessionEnded = false;
-    this.wtCleanupOpen = true;
   }
 
-  private async executeQuickClose(row: ResourceRow): Promise<void> {
-    const done = await this.workspace.close(row);
-    if (done) return;
-    const offer = this.workspace.terminalCloseOfferFor(row);
-    if (offer) {
-      this.presentOccupiedCloseOffer(row, offer);
-      return;
+  private async beginSessionEndWithWorktreeCheck(row: ResourceRow, action: 'close' | 'delete'): Promise<void> {
+    if (!this.active || this.workspace.busy || this.wtCleanupOpen || this.wtCleanupBusy) return;
+    this.cancelSessionEnd();
+    const intent = this.workspace.prepareSessionEnd(row, action, (): void => this.checkSessionEnd());
+    if (!intent) return;
+    this.wtCleanupIntent = intent;
+    this.wtCleanupStep++;
+    this.wtCleanupRow = intent.row;
+    this.wtCleanupAction = action;
+    const current = (): boolean => this.sessionEndCurrent(intent);
+    if (intent.cwd && !Wire.bool(intent.row.readData(), 'assistant')) {
+      try {
+        const status = await WorktreeActions.queryAgentWorktreeStatus(intent.owner, intent.machine, intent.cwd, intent.engine, current);
+        if (!current()) { this.cancelSessionEnd(intent); return; }
+        const offered = worktreeCleanupOffered(status);
+        if (offered) {
+          this.wtCleanupStatus = offered;
+          this.wtCleanupOpen = true;
+          return;
+        }
+      } catch (failure) {
+        // A missing worktree service permits the standard session action only.
+        if (!current() || (failure as Error).message === 'request_updated') { this.cancelSessionEnd(intent); return; }
+      }
     }
-    const refusalMsg = this.workspace.lastCloseErrorMessage();
-    if (refusalMsg) {
-      toastCenter.error(trError(refusalMsg));
-    } else if (this.workspace.error) {
-      toastCenter.error(trError(this.workspace.error));
+    if (!current()) { this.cancelSessionEnd(intent); return; }
+    this.getUIContext().showAlertDialog({
+      title: tr(action), message: intent.row.title || intent.row.id,
+      cancel: () => this.cancelSessionEnd(intent),
+      primaryButton: { value: tr('cancel'), action: () => this.cancelSessionEnd(intent) },
+      secondaryButton: { value: tr(action), action: () => { void this.executeQuickClose(intent); } }
+    });
+  }
+
+  private async executeQuickClose(intent: AgentEndIntent): Promise<void> {
+    if (!this.sessionEndCurrent(intent) || this.wtCleanupOpen || this.wtCleanupBusy) return;
+    this.wtCleanupBusy = true;
+    try {
+      const admit = (): boolean => this.sessionEndCurrent(intent) && !this.wtCleanupOpen;
+      const done = intent.action === 'close' ? await this.workspace.close(intent.row, '', admit) :
+        await this.workspace.delete(intent.row, admit);
+      if (done || !admit()) { this.cancelSessionEnd(intent); return; }
+      const offer = intent.action === 'close' ? this.workspace.terminalCloseOfferFor(intent.row) : undefined;
+      if (offer) {
+        this.wtCleanupOccupiedOffer = offer;
+        this.wtCleanupStep++;
+        this.wtCleanupOpen = true;
+        return;
+      }
+      const refusalMsg = intent.action === 'close' ? this.workspace.lastCloseErrorMessage() : '';
+      if (refusalMsg) toastCenter.error(trError(refusalMsg));
+      else if (this.workspace.error) toastCenter.error(trError(this.workspace.error));
+      this.cancelSessionEnd(intent);
+    } finally {
+      if (this.wtCleanupIntent === intent) this.wtCleanupBusy = false;
     }
   }
 
@@ -957,145 +1018,144 @@ export struct AgentListPage {
     });
   }
 
-  private confirmDelete(row: ResourceRow): void {
-    if (!this.workspace.canDelete(row) || this.workspace.busy) return;
-    const data = row.data();
-    const wtPath = Wire.text(data, 'worktree') || row.path || Wire.text(data, 'cwd');
-    const machine = row.machine || Wire.text(data, 'machine_id');
-    const owner = this.model.directoryOwnerFor(row) || this.model;
-    if (this.wtCleanupOpen === false && wtPath && machine && owner.connected && !Wire.bool(data, 'assistant')) {
-      void this.beginSessionEndWithWorktreeCheck(row, 'delete');
-      return;
-    }
-    const admitted = this.workspace.actionTicket(row), key = row.key();
-    this.getUIContext().showAlertDialog({ title: tr('delete'), message: row.title || row.id,
-      primaryButton: { value: tr('cancel'), action: () => {} },
-      secondaryButton: { value: tr('delete'), action: () => {
-        if (!this.active || !admitted() || row.key() !== key) return;
-        this.workspace.delete(row).catch(() => undefined);
-      } } });
+  private async verifyCheckout(intent: AgentEndIntent, expected: AgentWorktreeStatus, admit: () => boolean,
+    allowNewLoss: boolean = false): Promise<AgentWorktreeStatus> {
+    const latest = await WorktreeActions.queryAgentWorktreeStatus(intent.owner, intent.machine, intent.cwd, intent.engine, admit);
+    if (!admit() || !latest.ours || !latest.worktree || latest.path !== expected.path || latest.root !== expected.root ||
+        latest.branch !== expected.branch || latest.main_branch !== expected.main_branch || latest.checkouts !== expected.checkouts ||
+        (!allowNewLoss && (latest.dirty !== expected.dirty || latest.unmerged !== expected.unmerged))) throw new Error('request_updated');
+    return latest;
   }
 
-  private async beginSessionEndWithWorktreeCheck(row: ResourceRow, action: 'close' | 'delete'): Promise<void> {
-    const scope = this.model.scope(), generation = this.model.connectionGeneration(), key = row.key();
-    const admitted = this.workspace.actionTicket(row);
-    const data = row.data();
-    const wtPath = Wire.text(data, 'worktree') || row.path || Wire.text(data, 'cwd');
-    const machine = row.machine || Wire.text(data, 'machine_id');
-    const owner = this.model.directoryOwnerFor(row) || this.model;
-    if (wtPath && machine && owner.connected && !Wire.bool(data, 'assistant')) {
-      try {
-        const status = await WorktreeActions.queryAgentWorktreeStatus(owner, machine, wtPath, agentWorktreeEngineKind(data));
-        if (!this.active || !admitted() || !this.model.owns(generation, scope) || row.key() !== key) return;
-        const offered = worktreeCleanupOffered(status);
-        if (offered) {
-          this.wtCleanupRow = row;
-          this.wtCleanupAction = action;
-          this.wtCleanupStatus = offered;
-          this.wtCleanupRemove = false;
-          this.wtCleanupDeleteBranch = false;
-          this.wtCleanupConfirmedLoss = false;
-          this.wtCleanupError = '';
-          this.wtCleanupBusy = false;
-          this.wtCleanupSessionEnded = false;
-          this.wtCleanupOccupiedOffer = undefined;
-          this.wtCleanupOpen = true;
-          return;
-        }
-      } catch (_) { /* Fallback to standard close/delete prompt when status is unavailable */ }
-    }
-    if (!this.active || !admitted() || !this.model.owns(generation, scope) || row.key() !== key) return;
-    this.getUIContext().showAlertDialog({ title: tr(action), message: row.title || row.id,
-      primaryButton: { value: tr('cancel'), action: () => {} },
-      secondaryButton: { value: tr(action), action: () => {
-        if (!this.active || !admitted() || !this.model.owns(generation, scope) || row.key() !== key) return;
-        if (action === 'close') void this.executeQuickClose(row);
-        else this.workspace.delete(row).catch(() => undefined);
-      } } });
-  }
-
-  private async submitWorktreeCleanup(): Promise<void> {
-    const row = this.wtCleanupRow, status = this.wtCleanupStatus;
-    const activeOffer = this.wtCleanupOccupiedOffer;
-    if (!row || this.wtCleanupBusy || (!status && !activeOffer)) return;
-    const owner = this.model.directoryOwnerFor(row) || this.model;
-    const machine = row.machine || Wire.text(row.data(), 'machine_id');
-    const engineKind = agentWorktreeEngineKind(row.data());
-    const token = activeOffer ? activeOffer.closeToken : '';
+  private async submitWorktreeCleanup(offer?: OccupiedTerminalOffer, step: number = this.wtCleanupStep): Promise<void> {
+    if (step !== this.wtCleanupStep) return;
+    const intent = this.wtCleanupIntent, status = this.wtCleanupStatus;
+    if (!intent || !this.wtCleanupOpen || this.wtCleanupBusy || this.wtCleanupForce || (!status && !offer) ||
+        this.wtCleanupOccupiedOffer !== offer) return;
+    if (offer && (intent.action !== 'close' || this.workspace.terminalCloseOfferFor(intent.row) !== offer)) return;
+    const options: AgentWorktreeCleanup = {
+      remove: this.wtCleanupRemove, deleteBranch: this.wtCleanupDeleteBranch, confirmed: this.wtCleanupConfirmedLoss
+    };
+    if (!offer && !isWorktreeCleanupReady(status, options)) return;
+    const current = (afterEnd: boolean): boolean => this.sessionEndCurrent(intent, afterEnd) && this.wtCleanupOpen &&
+      this.wtCleanupStatus === status && this.wtCleanupAction === intent.action && this.wtCleanupOccupiedOffer === offer &&
+      this.wtCleanupRemove === options.remove && this.wtCleanupDeleteBranch === options.deleteBranch &&
+      this.wtCleanupConfirmedLoss === options.confirmed;
+    const admit = (): boolean => current(this.wtCleanupSessionEnded);
+    if (!admit()) { this.cancelSessionEnd(intent); return; }
     this.wtCleanupBusy = true;
     this.wtCleanupError = '';
     try {
+      if (status && !offer && !this.wtCleanupSessionEnded) await this.verifyCheckout(intent, status, admit);
+      if (!admit()) { this.cancelSessionEnd(intent); return; }
       if (!this.wtCleanupSessionEnded) {
-        const done = this.wtCleanupAction === 'close'
-          ? await this.workspace.close(row, token)
-          : await this.workspace.delete(row);
+        const done = intent.action === 'close' ? await this.workspace.close(intent.row, offer?.closeToken || '', admit) :
+          await this.workspace.delete(intent.row, admit);
+        if (!current(done)) { this.cancelSessionEnd(intent); return; }
         if (!done) {
-          const nextOffer = this.wtCleanupAction === 'close' ? this.workspace.terminalCloseOfferFor(row) : undefined;
-          if (nextOffer) {
-            this.wtCleanupOccupiedOffer = nextOffer;
-            this.wtCleanupError = '';
-          } else {
+          const next = intent.action === 'close' ? this.workspace.terminalCloseOfferFor(intent.row) : undefined;
+          this.wtCleanupStep++;
+          if (next) this.wtCleanupOccupiedOffer = next;
+          else {
             this.wtCleanupOccupiedOffer = undefined;
-            const plainMsg = this.workspace.lastCloseErrorMessage();
+            const plainMsg = intent.action === 'close' ? this.workspace.lastCloseErrorMessage() : '';
             this.wtCleanupError = plainMsg ? trError(plainMsg) : trError(this.workspace.error || 'failed');
           }
           return;
         }
         this.wtCleanupSessionEnded = true;
       }
-      if (token || !status || !this.wtCleanupRemove) {
-        this.wtCleanupOccupiedOffer = undefined;
-        this.wtCleanupOpen = false;
-        return;
-      }
-      try {
-        const res = await WorktreeActions.removeAgentWorktree(
-          owner,
-          machine,
-          status.path,
-          engineKind,
-          this.wtCleanupDeleteBranch,
-          this.wtCleanupConfirmedLoss
-        );
-        this.wtCleanupOpen = false;
-        Haptics.success();
-        toastCenter.success(tr(res.branch_deleted ? 'worktree_removed_branch_toast' : 'worktree_removed_toast'));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'failed';
-        if (isWorktreeForcePromptCode(msg)) {
-          this.getUIContext().showAlertDialog({
-            title: tr('worktree_force_title'),
-            message: tr(worktreeErrorKey(msg)),
-            primaryButton: { value: tr('cancel'), action: () => {} },
-            secondaryButton: {
-              value: tr('worktree_force_remove'),
-              action: () => { void this.forceRemoveWorktree(owner, machine, status.path, engineKind); }
-            }
-          });
-        } else {
-          this.wtCleanupError = tr(worktreeErrorKey(msg));
-        }
-      }
+      if (offer || !status || !options.remove) { this.cancelSessionEnd(intent); return; }
+      await this.removeConfirmedCheckout(intent, status, options, admit);
+    } catch (failure) {
+      this.cleanupFailed(intent, admit, failure as Error);
     } finally {
-      this.wtCleanupBusy = false;
+      if (this.wtCleanupIntent === intent) this.wtCleanupBusy = false;
     }
   }
 
-  private async forceRemoveWorktree(owner: ClientModel, machine: string, path: string, kind: string): Promise<void> {
+  private cleanupFailed(intent: AgentEndIntent, admit: () => boolean, failure: Error): void {
+    if (!admit() || failure.message === 'request_updated') {
+      this.cancelSessionEnd(intent);
+    } else {
+      this.wtCleanupError = tr(worktreeErrorKey(failure.message || 'failed'));
+    }
+  }
+
+  private forceRemoveMessage(fresh: AgentWorktreeStatus, options: AgentWorktreeCleanup, reason: string): string {
+    const loss = worktreeCleanupLoss(fresh, options.deleteBranch);
+    const lines: string[] = [];
+    const freshReason = loss.dirty > 0 && loss.unmerged === 0 ? 'worktree_dirty'
+      : loss.unmerged > 0 && loss.dirty === 0 ? 'worktree_unmerged'
+      : reason;
+    lines.push(tr(worktreeErrorKey(freshReason)));
+    if (loss.dirty > 0) {
+      lines.push(formatCount(tr, 'worktree_dirty_warning_one', 'worktree_dirty_warning', loss.dirty));
+    }
+    if (loss.unmerged > 0) {
+      lines.push(formatCountWith(tr, 'worktree_unmerged_warning_one', 'worktree_unmerged_warning',
+        loss.unmerged, ['main'], [fresh.main_branch || 'main']));
+    }
+    return lines.join('\n');
+  }
+
+  private async removeConfirmedCheckout(intent: AgentEndIntent, status: AgentWorktreeStatus, options: AgentWorktreeCleanup,
+    admit: () => boolean, force: boolean = false): Promise<void> {
+    const check = async (): Promise<boolean> => {
+      await this.verifyCheckout(intent, status, admit);
+      return admit();
+    };
+    try {
+      const result = await WorktreeActions.removeAgentWorktree(intent.owner, intent.machine, status.path, intent.engine,
+        options.deleteBranch, force || shouldForceWorktreeRemove(status, options), AGENT_WORKTREE_REMOVE_TRIES,
+        AGENT_WORKTREE_REMOVE_POLL_MS, admit, check);
+      if (!admit()) return;
+      this.cancelSessionEnd(intent);
+      Haptics.success();
+      toastCenter.success(tr(result.branch_deleted ? 'worktree_removed_branch_toast' : 'worktree_removed_toast'));
+    } catch (failure) {
+      const reason = (failure as Error).message;
+      if (force || !admit() || !isWorktreeForcePromptCode(reason)) throw failure as Error;
+      // Capture the changed loss at the prompt. No new checkout or branch may inherit it.
+      const fresh = await this.verifyCheckout(intent, status, admit, true);
+      if (!admit()) throw new Error('request_updated');
+      this.wtCleanupForce = fresh;
+      const decline = (): void => {
+        if (this.wtCleanupIntent === intent && this.wtCleanupForce === fresh) this.cancelSessionEnd(intent);
+      };
+      this.getUIContext().showAlertDialog({
+        title: tr('worktree_force_title'), message: this.forceRemoveMessage(fresh, options, reason), cancel: decline,
+        primaryButton: { value: tr('cancel'), action: decline },
+        secondaryButton: { value: tr('worktree_force_remove'),
+          action: () => { void this.forceRemoveWorktree(intent, fresh, options, admit); } }
+      });
+    }
+  }
+
+  private async forceRemoveWorktree(intent: AgentEndIntent, preview: AgentWorktreeStatus, options: AgentWorktreeCleanup,
+    admit: () => boolean): Promise<void> {
+    if (this.wtCleanupForce !== preview || this.wtCleanupBusy) return;
+    this.wtCleanupForce = undefined;
+    if (!admit() || !this.wtCleanupSessionEnded) { this.cancelSessionEnd(intent); return; }
     this.wtCleanupBusy = true;
     try {
-      const res = await WorktreeActions.removeAgentWorktree(owner, machine, path, kind, this.wtCleanupDeleteBranch, true);
-      this.wtCleanupOpen = false;
-      Haptics.success();
-      toastCenter.success(tr(res.branch_deleted ? 'worktree_removed_branch_toast' : 'worktree_removed_toast'));
-    } catch (err) {
-      this.wtCleanupError = tr(worktreeErrorKey(err instanceof Error ? err.message : 'failed'));
+      await this.removeConfirmedCheckout(intent, preview, options, admit, true);
+    } catch (failure) {
+      this.cleanupFailed(intent, admit, failure as Error);
     } finally {
-      this.wtCleanupBusy = false;
+      if (this.wtCleanupIntent === intent) this.wtCleanupBusy = false;
     }
   }
 
   @Builder worktreeCleanupSheetBuilder() {
+    // A replacement confirmation owns new controls, including when one occupied
+    // offer replaces another. Flipping a switch must not remount the sheet.
+    ForEach([this.wtCleanupStep], (step: number) => {
+      this.worktreeCleanupContent(step)
+    }, (step: number) => String(step))
+  }
+
+  @Builder worktreeCleanupContent(step: number) {
     Column({ space: 0 }) {
       PersonaSheetHeader({
         title: this.wtCleanupOccupiedOffer || !this.wtCleanupStatus ? tr(this.wtCleanupAction) : tr('worktree_cleanup_title'),
@@ -1103,10 +1163,7 @@ export struct AgentListPage {
         closeIdentity: 'agents.worktree_cleanup.close',
         showDivider: true,
         onClose: () => {
-          if (!this.wtCleanupBusy) {
-            this.wtCleanupOccupiedOffer = undefined;
-            this.wtCleanupOpen = false;
-          }
+          if (!this.wtCleanupBusy && this.wtCleanupStep === step) this.wtCleanupOpen = false;
         }
       })
       if (this.wtCleanupOccupiedOffer || this.wtCleanupStatus || this.wtCleanupError) {
@@ -1147,7 +1204,13 @@ export struct AgentListPage {
                     .layoutWeight(1)
                   Toggle({ type: ToggleType.Switch, isOn: this.wtCleanupRemove })
                     .selectedColor(Colors.positive)
-                    .onChange((v: boolean) => { this.wtCleanupRemove = v; })
+                    .enabled(!this.wtCleanupBusy)
+                    .onChange((v: boolean) => {
+                      if (!this.wtCleanupOpen || this.wtCleanupStep !== step || this.wtCleanupBusy || this.wtCleanupRemove === v) return;
+                      this.wtCleanupRemove = v;
+                      this.wtCleanupDeleteBranch = false;
+                      this.wtCleanupConfirmedLoss = false;
+                    })
                     .id('agents.worktree_cleanup.remove')
                 }.width('100%').padding(Tokens.spaceM).backgroundColor(Colors.sheetCard).borderRadius(Tokens.radiusCard)
 
@@ -1161,7 +1224,12 @@ export struct AgentListPage {
                       .layoutWeight(1)
                     Toggle({ type: ToggleType.Switch, isOn: this.wtCleanupDeleteBranch })
                       .selectedColor(Colors.danger)
-                      .onChange((v: boolean) => { this.wtCleanupDeleteBranch = v; })
+                      .enabled(!this.wtCleanupBusy)
+                      .onChange((v: boolean) => {
+                        if (!this.wtCleanupRemove || this.wtCleanupStep !== step || this.wtCleanupBusy || this.wtCleanupDeleteBranch === v) return;
+                        this.wtCleanupDeleteBranch = v;
+                        this.wtCleanupConfirmedLoss = false;
+                      })
                       .id('agents.worktree_cleanup.delete_branch')
                   }.width('100%').padding(Tokens.spaceM).backgroundColor(Colors.sheetCard).borderRadius(Tokens.radiusCard)
 
@@ -1193,7 +1261,10 @@ export struct AgentListPage {
                         .layoutWeight(1)
                       Toggle({ type: ToggleType.Switch, isOn: this.wtCleanupConfirmedLoss })
                         .selectedColor(Colors.danger)
-                        .onChange((v: boolean) => { this.wtCleanupConfirmedLoss = v; })
+                        .enabled(!this.wtCleanupBusy)
+                        .onChange((v: boolean) => {
+                          if (this.wtCleanupStep === step && this.wtCleanupRemove && !this.wtCleanupBusy) this.wtCleanupConfirmedLoss = v;
+                        })
                         .id('agents.worktree_cleanup.confirm_loss')
                     }.width('100%').padding(Tokens.spaceM).backgroundColor(Colors.dangerWash).borderRadius(Tokens.radiusCard)
                   }
@@ -1215,22 +1286,21 @@ export struct AgentListPage {
               Button(tr('cancel')).attributeModifier(ButtonStyles.secondary)
                 .enabled(!this.wtCleanupBusy)
                 .onClick(() => {
-                  this.wtCleanupOccupiedOffer = undefined;
-                  this.wtCleanupOpen = false;
+                  if (!this.wtCleanupBusy && this.wtCleanupStep === step) this.wtCleanupOpen = false;
                 })
               if (this.wtCleanupOccupiedOffer) {
                 Button(tr('occupied_close_anyway')).attributeModifier(ButtonStyles.primary)
                   .backgroundColor(Colors.danger)
-                  .enabled(!this.wtCleanupBusy)
-                  .onClick(() => { void this.submitWorktreeCleanup(); })
+                  .enabled(!this.wtCleanupBusy && !this.wtCleanupForce)
+                  .onClick(() => { void this.submitWorktreeCleanup(this.wtCleanupOccupiedOffer, step); })
                   .id('agents.worktree_cleanup.confirm')
               } else if (this.wtCleanupStatus) {
                 Button(tr(this.wtCleanupAction)).attributeModifier(ButtonStyles.primary)
-                  .enabled(!this.wtCleanupBusy && isWorktreeCleanupReady(
+                  .enabled(!this.wtCleanupBusy && !this.wtCleanupForce && isWorktreeCleanupReady(
                     this.wtCleanupStatus,
                     { remove: this.wtCleanupRemove, deleteBranch: this.wtCleanupDeleteBranch, confirmed: this.wtCleanupConfirmedLoss }
                   ))
-                  .onClick(() => { void this.submitWorktreeCleanup(); })
+                  .onClick(() => { void this.submitWorktreeCleanup(undefined, step); })
                   .id('agents.worktree_cleanup.confirm')
               }
             }.width('100%')
@@ -1525,11 +1595,11 @@ export struct AgentListPage {
       unread: row.state === 'unread',
       working: row.state === 'working' || row.state === 'needs_you',
       canMarkSeen: this.workspace.canMarkSeen(row),
-      canArchive: this.workspace.canClose(row),
+      canArchive: this.workspace.canArchive(row),
       canInterrupt: this.workspace.canInterrupt(row)
     }));
     const eligibility = computeBatchEligibility('agents', this.batchSelection.selectedIds, meta);
-    return [
+    const actions: BatchActionDescriptor[] = [
       {
         id: 'mark_seen',
         label: tr('batch_action_mark_seen'),
@@ -1551,6 +1621,7 @@ export struct AgentListPage {
         destructive: true
       }
     ];
+    return this.workspace.archiveAvailable() ? actions : actions.filter((action: BatchActionDescriptor) => action.id !== 'archive');
   }
 
   private async runAgentBatchMarkSeen(): Promise<void> {
@@ -1574,59 +1645,47 @@ export struct AgentListPage {
   }
 
   private confirmAgentBatchArchive(): void {
-    const targets = this.selectedAgentRows().filter((row: ResourceRow) => this.workspace.canClose(row));
-    if (!targets.length || this.batchBusy) return;
+    if (!this.active || this.batchBusy || this.workspace.busy) return;
+    const batch = this.workspace.prepareArchiveBatch(this.selectedAgentRows());
+    if (!batch.count) return;
     this.getUIContext().showAlertDialog({
-      title: formatCount(tr, 'batch_confirm_archive_agents_title_one', 'batch_confirm_archive_agents_title', targets.length),
+      title: formatCount(tr, 'batch_confirm_archive_agents_title_one', 'batch_confirm_archive_agents_title', batch.count),
       message: tr('batch_confirm_archive_agents_message'),
       primaryButton: { value: tr('cancel'), action: () => {} },
       secondaryButton: {
         value: tr('batch_action_archive'),
-        action: () => {
-          void this.runAgentBatchArchive(targets);
-        }
+        action: () => { void this.runAgentBatchArchive(batch); }
       }
     });
   }
 
-  private async runAgentBatchArchive(targets: ResourceRow[]): Promise<void> {
-    if (!targets.length || this.batchBusy) return;
+  private async runAgentBatchArchive(batch: AgentArchiveBatch): Promise<void> {
+    if (!this.active || this.batchBusy || this.workspace.busy) return;
     this.batchBusy = true;
-    let archived = 0;
-    let firstOfferRow: ResourceRow | undefined = undefined;
-    let firstOffer: OccupiedTerminalOffer | undefined = undefined;
-    let firstError: string = '';
     try {
-      for (const row of targets) {
-        const ok = await this.workspace.close(row);
-        if (ok) {
-          archived++;
-          continue;
-        }
-        const offer = this.workspace.terminalCloseOfferFor(row);
-        if (offer && !firstOffer) {
-          firstOffer = offer;
-          firstOfferRow = row;
-        }
-        const rawErr = this.workspace.lastCloseErrorMessage() || this.workspace.error;
-        if (!firstError && rawErr) {
-          firstError = trError(rawErr);
-        }
-      }
-      if (archived > 0) {
+      const receipt = await batch.run();
+      if (!this.active) return;
+      const undo = receipt.undo;
+      if (receipt.count && undo) {
         Haptics.success();
-        toastCenter.success(formatCount(tr, 'batch_toast_agents_archived_one', 'batch_toast_agents_archived', archived));
+        let message = formatCount(tr, 'batch_toast_agents_archived_one', 'batch_toast_agents_archived', receipt.count);
+        if (receipt.error) message += ' · ' + trError(receipt.error);
+        toastCenter.success(message, tr('undo'), () => { void this.undoAgentBatchArchive(undo); });
         this.batchSelection = exitBatchSelection();
-      }
-      if (firstOffer && firstOfferRow) {
-        if (archived === 0) this.batchSelection = exitBatchSelection();
-        this.presentOccupiedCloseOffer(firstOfferRow, firstOffer);
-      } else if (firstError) {
-        toastCenter.error(firstError);
+      } else if (receipt.error) {
+        toastCenter.error(trError(receipt.error));
       }
     } finally {
       this.batchBusy = false;
     }
+  }
+
+  private async undoAgentBatchArchive(batch: AgentArchiveBatch): Promise<void> {
+    if (!this.active) return;
+    const receipt = await batch.run();
+    if (!this.active) return;
+    if (receipt.error) toastCenter.error(trError(receipt.error));
+    else if (receipt.count) toastCenter.success(tr('unarchived_toast'));
   }
 
   private confirmAgentBatchInterrupt(): void {
@@ -3772,8 +3831,7 @@ export struct AgentListPage {
           backgroundColor: Colors.sheetBackground,
           onWillDismiss: (action: DismissSheetAction) => { if (!this.wtCleanupBusy) action.dismiss(); },
           onDisappear: () => {
-            if (this.wtCleanupRow) this.workspace.dropTerminalCloseOffer(this.wtCleanupRow);
-            this.wtCleanupOccupiedOffer = undefined;
+            if (!this.wtCleanupOpen && (this.wtCleanupStatus || this.wtCleanupOccupiedOffer || this.wtCleanupError)) this.cancelSessionEnd();
           }
         })
     }.width('100%').height('100%').backgroundColor(Colors.grouped)

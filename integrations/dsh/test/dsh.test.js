@@ -2802,3 +2802,223 @@ test('send validates content and serializes assistant mode, memory_dir, and runn
   assert.equal(await askWrite('w-after-default'), 'allowed-once')
   assert.equal(n.asked.length, 3, 'admitted default send should now allow memoryWrite without asking')
 })
+
+test('dsh start() is idempotent without duplicating bus listeners and stop() fences late readDshModels()', async (t) => {
+  const n = await startFakeNode(t, { tools: [] })
+  const ctl = controller()
+  const ev = bus()
+  const activeListeners = new Map()
+  const countedOn = (name, fn, opts) => {
+    const off = ev.on(name, fn, opts)
+    activeListeners.set(name, (activeListeners.get(name) ?? 0) + 1)
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      activeListeners.set(name, (activeListeners.get(name) ?? 1) - 1)
+      off()
+    }
+  }
+
+  let modelsCalls = 0
+  const firstModelsGate = deferred()
+  const rt = createDshRuntime({
+    controller: ctl,
+    on: countedOn,
+    models: {
+      async list() {
+        modelsCalls++
+        if (modelsCalls === 1) {
+          await firstModelsGate.promise
+          return [{ id: 'stale-model', name: 'Stale Model', default: true }]
+        }
+        return [{ id: 'fresh-model', name: 'Fresh Model', default: true }]
+      },
+    },
+  }, { socketPath: n.path, pushDelayMs: 5, retryMs: 20, assistant: true })
+  t.after(() => {
+    firstModelsGate.resolve()
+    rt.stop()
+  })
+
+  rt.start()
+  const listenersAfterFirst = activeListeners.get('approval/request')
+  assert.equal(listenersAfterFirst, 1)
+
+  // Calling start() a second time while already started must not duplicate listeners.
+  rt.start()
+  assert.equal(activeListeners.get('approval/request'), 1, 'repeated start() must not register duplicate bus listeners')
+  assert.equal(activeListeners.get('tools/pre-execute'), 1, 'repeated start() must not register duplicate pre-execute listeners')
+
+  // Stop while the initial readDshModels() is still in flight; then restart so a fresh model list loads.
+  await n.ready
+  rt.stop()
+  assert.equal(activeListeners.get('approval/request'), 0, 'stop() must dispose all bus listeners')
+
+  const hellosBefore = n.hellos
+  rt.start()
+  await until('restarted hello', () => n.hellos > hellosBefore && n.peer && !n.peer.closed)
+  const latestLauncherModel = () => n.last('runtime.launchers')?.launchers?.[0]?.model ?? n.hello?.launchers?.[0]?.model
+  await until('fresh launcher published', () => latestLauncherModel() === 'Fresh Model')
+
+  // Resolve the stale pre-stop readDshModels() call: it must not overwrite the fresh launcher catalog.
+  firstModelsGate.resolve()
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(
+    latestLauncherModel(),
+    'Fresh Model',
+    'stale pre-stop readDshModels() must not overwrite restarted launchers',
+  )
+})
+
+test('dsh failed session.start rolls back assistant memoryDir and session.close clears assistant state', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const realMem = mkdtempSync(join(tmpdir(), 'dsh-mem-close-'))
+  t.after(() => rmSync(realMem, { recursive: true, force: true }))
+
+  const archived = new Set()
+  let failPrompt = false
+  let nextId = 1
+  const { n, ctl, ev, rt } = await setup(t, {
+    assistant: true,
+    interactions: 'phone',
+    workspace: {
+      get archivedSessionIds() { return [...archived] },
+      async archiveSession(id) { archived.add(id) },
+    },
+  })
+  ctl.create = async ({ cwd }) => {
+    const id = `asst-sess-${nextId++}`
+    ctl.add(id, { cwd, blank: true })
+    return { sessionId: id }
+  }
+  const origPrompt = ctl.prompt.bind(ctl)
+  ctl.prompt = async (req) => {
+    if (failPrompt) throw new Error('prompt delivery failed')
+    return origPrompt(req)
+  }
+  rt.start()
+  await n.ready
+  n.resolve = () => ({ allow: false })
+
+  const emitWrite = (id, seq, callId) => {
+    ev.emit('session/event', { id }, {
+      type: 'assistant/message',
+      seq,
+      data: { message: { content: [{ type: 'tool-call', id: callId, name: 'write', arguments: JSON.stringify({ file_path: join(realMem, 'note.md') }) }] } },
+    })
+  }
+  const askWrite = (id, callId) =>
+    ev.waterfall('approval/request', { agent: { session: { id } }, toolName: 'write', callId }, () => 'web-gui')
+
+  // 1. Failed session.start (prompt rejects) must roll back assistants entry so memoryWrite does NOT auto-approve.
+  failPrompt = true
+  await assert.rejects(
+    n.peer.call('session.start', { cwd: '/tmp/work', assistant: true, mode: 'default', memory_dir: realMem, prompt: 'boom' }),
+    /prompt delivery failed/,
+  )
+  emitWrite('asst-sess-1', 1, 'call-failed-start')
+  assert.notEqual(
+    await askWrite('asst-sess-1', 'call-failed-start'),
+    'allowed-once',
+    'failed session.start must roll back assistant memoryDir so memoryWrite does not auto-approve',
+  )
+
+  // 2. Successful assistant start auto-approves memoryWrite while active, then session.close revokes it.
+  failPrompt = false
+  const started = await n.peer.call('session.start', { cwd: '/tmp/work', assistant: true, mode: 'default', memory_dir: realMem, prompt: 'ok' })
+  const sid = started.session.session_id
+  emitWrite(sid, 1, 'call-active')
+  assert.equal(await askWrite(sid, 'call-active'), 'allowed-once', 'active assistant session auto-approves memory write')
+
+  await n.peer.call('session.close', { session_id: sid })
+  emitWrite(sid, 2, 'call-after-close')
+  assert.notEqual(
+    await askWrite(sid, 'call-after-close'),
+    'allowed-once',
+    'closed/archived assistant session must not retain memoryDir auto-approval',
+  )
+})
+
+test('seeded interleaving: start()/stop() cycles and delayed readDshModels() preserve exact listener counts and launcher freshness', async (t) => {
+  const n = await startFakeNode(t, { tools: [] })
+  const ctl = controller()
+  const ev = bus()
+  const activeListeners = new Map()
+  const countedOn = (name, fn, opts) => {
+    const off = ev.on(name, fn, opts)
+    activeListeners.set(name, (activeListeners.get(name) ?? 0) + 1)
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      activeListeners.set(name, (activeListeners.get(name) ?? 1) - 1)
+      off()
+    }
+  }
+
+  const pendingModelReads = []
+  let callSeq = 0
+  const rt = createDshRuntime({
+    controller: ctl,
+    on: countedOn,
+    models: {
+      async list() {
+        const idx = ++callSeq
+        const gate = deferred()
+        pendingModelReads.push({ idx, gate })
+        await gate.promise
+        return [{ id: `model-${idx}`, name: `Model ${idx}`, default: true }]
+      },
+    },
+  }, { socketPath: n.path, pushDelayMs: 5, retryMs: 20, assistant: true })
+  t.after(() => {
+    for (const r of pendingModelReads) r.gate.resolve()
+    rt.stop()
+  })
+
+  // Deterministic PRNG (mulberry32).
+  let seed = 0xc2b2ae35
+  const nextRand = () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let z = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    z ^= z + Math.imul(z ^ (z >>> 7), 61 | z)
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296
+  }
+
+  let running = false
+  for (let round = 0; round < 16; round++) {
+    const op = Math.floor(nextRand() * 3)
+    if (op === 0) {
+      rt.start()
+      running = true
+    } else if (op === 1) {
+      rt.start()
+      rt.start()
+      running = true
+    } else {
+      rt.stop()
+      running = false
+    }
+    assert.equal(
+      activeListeners.get('approval/request') ?? 0,
+      running ? 1 : 0,
+      `round ${round}: listener count mismatch`,
+    )
+    assert.equal(
+      activeListeners.get('tools/pre-execute') ?? 0,
+      running ? 1 : 0,
+      `round ${round}: pre-execute listener count mismatch`,
+    )
+    if (pendingModelReads.length && nextRand() < 0.5) {
+      const oldest = pendingModelReads.shift()
+      oldest.gate.resolve()
+      await Promise.resolve()
+    }
+  }
+  for (const r of pendingModelReads.splice(0)) r.gate.resolve()
+  rt.stop()
+  assert.equal(activeListeners.get('approval/request') ?? 0, 0)
+  assert.equal(activeListeners.get('tools/pre-execute') ?? 0, 0)
+})

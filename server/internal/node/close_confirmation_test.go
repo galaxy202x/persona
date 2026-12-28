@@ -182,9 +182,9 @@ func TestForceCloseIdleWithoutDialog(t *testing.T) {
 
 func TestForceCloseRestingHerdrCodexHooksReview(t *testing.T) {
 	n, f, _ := codexNode(t, proto.StatusIdle)
-	a := n.agents[cxID]
+	a := n.panes.Agent(cxID)
 	a.WorkspaceID, a.TabID = "w1", "w1:t1"
-	n.agents[cxID] = a
+	seedLiveAgentLocked(n, cxID, a)
 	f.reply("pane.list", map[string]any{"panes": []map[string]any{{"id": cxPane, "tab_id": a.TabID}}})
 	f.setScreen(cxPane, codexHooksReviewScreen)
 
@@ -224,9 +224,9 @@ func TestForceCloseHerdrCodexHooksReviewFollowsTurnOver(t *testing.T) {
 		if err := os.Chtimes(rollout, rolloutTime, rolloutTime); err != nil {
 			t.Fatal(err)
 		}
-		a := n.agents[cxID]
+		a := n.panes.Agent(cxID)
 		a.WorkspaceID, a.TabID = "w1", "w1:t1"
-		n.agents[cxID] = a
+		seedLiveAgentLocked(n, cxID, a)
 		f.reply("pane.list", map[string]any{"panes": []map[string]any{{"id": cxPane, "tab_id": a.TabID}}})
 		f.setScreen(cxPane, codexHooksReviewScreen)
 
@@ -309,4 +309,90 @@ func TestForceCloseRuntimeConfirmation(t *testing.T) {
 	if !params.Force {
 		t.Fatal("runtime did not get guarded close")
 	}
+}
+
+// TestCloseWaitsForTheSendsWriteLock pins the lock ordering behind the management entry's close: a close requested
+// while an in-flight send holds the session's write queue must not touch the terminal until that holder releases.
+//
+// The black-box sessionops case cannot observe the wait itself: while blocked on the write queue the close makes no
+// terminal or manager call. This white-box case uses the close's earlier recovery-queue take as the deterministic
+// arrival signal (session.close takes Recovery immediately before Writes), then keeps the write holder taken for a
+// short observation window and classifies every herdr call via the fake hook: a terminal call before the holder
+// releases is a crossing and fails. The window only bounds the negative assertion; arrival is event-driven. If
+// session.close stopped taking the write lock, its terminal-tail read and first Ctrl+C reach the hook within
+// milliseconds and the case fails on every run (verified with a repeated mutation).
+func TestCloseWaitsForTheSendsWriteLock(t *testing.T) {
+	n, f, cwd := herdrNode(t)
+	f.reply("session.snapshot", snapshot(nil, nil,
+		[]any{claudeAgent(sidA, "idle", "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
+	listSessions(t, n)
+	f.reset()
+
+	// Hold the write queue exactly as an in-flight send does after inputTurn.
+	holderRelease := n.execution().Writes().Take(sidA)
+	released := make(chan struct{})
+
+	// crossing records any herdr call the close makes before the holder releases.
+	crossing := make(chan string, 8)
+	f.after(func(c herdrCall) {
+		select {
+		case <-released:
+		default:
+			select {
+			case crossing <- c.Method:
+			default:
+			}
+		}
+	})
+
+	closed := make(chan error, 1)
+	go func() {
+		_, err := request(t, n, "session.close", map[string]any{"session_id": sidA})
+		closed <- err
+	}()
+
+	// Deterministic arrival: session.close takes the recovery queue before the write queue. A non-blocking probe finds
+	// the close's entry ahead once it has arrived; before that the queue is empty and the probe reserves/releases its
+	// own entry.
+	waitWithin(t, 5*time.Second, "the close to reach its queue takes", func() bool {
+		release, got := n.execution().Recovery().TryTake(sidA)
+		if got {
+			release()
+			return false
+		}
+		return true
+	})
+
+	// Negative observation window: a correctly serialized close is parked on the write queue and makes no herdr call.
+	// A bypass reaches the terminal within this window and is reported by the hook.
+	select {
+	case method := <-crossing:
+		t.Fatalf("the close reached the terminal (%s) while the in-flight send still held the write lock", method)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// Release the send's lock; open the gate first so calls after acquiring the queue count as legal.
+	close(released)
+	holderRelease()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("session.close after release: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the close did not finish after the write lock was released")
+	}
+
+	select {
+	case method := <-crossing:
+		t.Fatalf("the close reached the terminal (%s) before the write-lock holder released", method)
+	default:
+	}
+
+	want := []string{
+		sendKeys("w1:p1", "ctrl+c"),
+		sendKeys("w1:p1", "ctrl+c"),
+		`tab.close {"tab_id":"w1:t1"}`,
+	}
+	assertTrace(t, f.trace("pane.send_keys", "tab.close"), want)
 }

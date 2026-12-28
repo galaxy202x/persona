@@ -143,6 +143,12 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
   const scopeGen = useRef(0);
   const loadSeq = useRef(0);
   const loadAbort = useRef<AbortController | null>(null);
+  const selectSeqRef = useRef(0);
+  const selectAbortRef = useRef<AbortController | null>(null);
+  const creatingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const toggleSeqRef = useRef<Map<string, number>>(new Map());
+  const itemActionBusyRef = useRef<Set<string>>(new Set());
   const moveSeqRef = useRef<Map<string, number>>(new Map());
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -224,19 +230,36 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     setDeletingId(null);
     setCreating(false);
     setImportOpen(false);
+    creatingRef.current = false;
+    deletingRef.current = false;
+    selectSeqRef.current++;
+    selectAbortRef.current?.abort();
+    selectAbortRef.current = null;
+    toggleSeqRef.current.clear();
+    itemActionBusyRef.current.clear();
     moveSeqRef.current.clear();
     void load();
     return () => {
       scopeGen.current++;
       loadSeq.current++;
+      selectSeqRef.current++;
+      creatingRef.current = false;
+      deletingRef.current = false;
+      toggleSeqRef.current.clear();
+      itemActionBusyRef.current.clear();
       clearTimeout(dueReadTimer.current);
       dueReadTimer.current = undefined;
       loadAbort.current?.abort();
       loadAbort.current = null;
+      selectAbortRef.current?.abort();
+      selectAbortRef.current = null;
     };
   }, [load, manager]);
 
   useEffect(() => {
+    selectSeqRef.current++;
+    selectAbortRef.current?.abort();
+    selectAbortRef.current = null;
     setSelectedId(linkedItemId ?? null);
     setFetchedSelected(null);
   }, [linkedItemId, manager]);
@@ -378,12 +401,18 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
   useDueBoundary(due?.next_boundary, readDueAgain);
 
   const openDrawerFor = useCallback((item: PersonalTodo, focusHandoff = false) => {
+    selectSeqRef.current++;
+    selectAbortRef.current?.abort();
+    selectAbortRef.current = null;
     setSelectedId(item.id);
     if (item.schedule_only) setFetchedSelected(item);
     if (focusHandoff) setFocusHandoffSeq((n) => n + 1);
   }, []);
 
   const closeDrawer = useCallback(() => {
+    selectSeqRef.current++;
+    selectAbortRef.current?.abort();
+    selectAbortRef.current = null;
     setSelectedId(null);
     setFetchedSelected(null);
     if (linkedItemId) {
@@ -400,8 +429,9 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const title = quickTitle.trim();
-    if (!title || creating) return;
+    if (!title || creating || creatingRef.current) return;
     const gen = scopeGen.current;
+    creatingRef.current = true;
     setCreating(true);
     try {
       const due = buildDueFields(quickDueDate, quickDueTime);
@@ -430,20 +460,25 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     } catch (err) {
       if (scopeGen.current === gen) toast(errorText(err));
     } finally {
-      if (scopeGen.current === gen) setCreating(false);
+      if (scopeGen.current === gen) {
+        creatingRef.current = false;
+        setCreating(false);
+      }
     }
   };
 
   const handleToggleDone = async (item: PersonalTodo) => {
     if (item.schedule_only) return;
     const gen = scopeGen.current;
+    const seq = (toggleSeqRef.current.get(item.id) ?? 0) + 1;
+    toggleSeqRef.current.set(item.id, seq);
     const nextDone = !isItemDone(item);
     const previous = item;
     // Optimistic local feedback before network round-trip (defer due reload until server confirms)
     upsertItem({ ...item, done_at: nextDone ? new Date().toISOString() : null }, { refreshDue: false });
     try {
       const saved = await editPersonalTodo(item.id, { done: nextDone }, manager);
-      if (scopeGen.current !== gen) return;
+      if (scopeGen.current !== gen || toggleSeqRef.current.get(item.id) !== seq) return;
       upsertItem(saved, { refreshDue: true });
       bumpRefresh();
       toast(
@@ -452,29 +487,35 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
         {
           label: t("personal-todos.undo"),
           run: () => {
-            if (scopeGen.current !== gen) return;
+            if (scopeGen.current !== gen || toggleSeqRef.current.get(item.id) !== seq) return;
+            const undoSeq = (toggleSeqRef.current.get(item.id) ?? 0) + 1;
+            toggleSeqRef.current.set(item.id, undoSeq);
             void editPersonalTodo(item.id, { done: !nextDone }, manager)
               .then((reverted) => {
-                if (scopeGen.current !== gen) return;
+                if (scopeGen.current !== gen || toggleSeqRef.current.get(item.id) !== undoSeq) return;
                 upsertItem(reverted, { refreshDue: true });
                 bumpRefresh();
               })
               .catch((e) => {
-                if (scopeGen.current === gen) toast(errorText(e), "error");
+                if (scopeGen.current === gen && toggleSeqRef.current.get(item.id) === undoSeq) {
+                  toast(errorText(e), "error");
+                }
               });
           },
         },
       );
     } catch (err) {
-      if (scopeGen.current !== gen) return;
+      if (scopeGen.current !== gen || toggleSeqRef.current.get(item.id) !== seq) return;
       upsertItem(previous, { refreshDue: false });
       toast(errorText(err));
     }
   };
 
   const handleSomedayToggle = async (item: PersonalTodo) => {
+    if (itemActionBusyRef.current.has(item.id)) return;
     const gen = scopeGen.current;
     const currentlySomeday = isItemSomeday(item, now);
+    itemActionBusyRef.current.add(item.id);
     try {
       const saved = currentlySomeday
         ? await clearPersonalTodoSomeday(item.id, manager)
@@ -485,11 +526,15 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
       toast(currentlySomeday ? t("personal-todos.someday_cleared_toast") : t("personal-todos.someday_toast"));
     } catch (err) {
       if (scopeGen.current === gen) toast(errorText(err));
+    } finally {
+      if (scopeGen.current === gen) itemActionBusyRef.current.delete(item.id);
     }
   };
 
   const handleRestore = async (item: PersonalTodo) => {
+    if (itemActionBusyRef.current.has(item.id)) return;
     const gen = scopeGen.current;
+    itemActionBusyRef.current.add(item.id);
     try {
       let saved = await restorePersonalTodo(item.id, manager);
       if (scopeGen.current !== gen) return;
@@ -507,12 +552,15 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
       toast(t("personal-todos.restored_toast"));
     } catch (err) {
       if (scopeGen.current === gen) toast(errorText(err));
+    } finally {
+      if (scopeGen.current === gen) itemActionBusyRef.current.delete(item.id);
     }
   };
 
   const handleDelete = async (item: PersonalTodo) => {
-    if (deletingId) return;
+    if (deletingId || deletingRef.current) return;
     const gen = scopeGen.current;
+    deletingRef.current = true;
     setDeletingId(item.id);
     try {
       await deletePersonalTodo(item.id, manager);
@@ -529,7 +577,10 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     } catch (err) {
       if (scopeGen.current === gen) toast(errorText(err));
     } finally {
-      if (scopeGen.current === gen) setDeletingId(null);
+      if (scopeGen.current === gen) {
+        deletingRef.current = false;
+        setDeletingId(null);
+      }
     }
   };
 
@@ -539,14 +590,21 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
       openDrawerFor(existing);
       return;
     }
+    selectAbortRef.current?.abort();
+    const controller = new AbortController();
+    selectAbortRef.current = controller;
+    const seq = ++selectSeqRef.current;
     const gen = scopeGen.current;
     try {
-      const fetched = await getPersonalTodo(entry.id, undefined, manager);
-      if (scopeGen.current !== gen) return;
+      const fetched = await getPersonalTodo(entry.id, controller.signal, manager);
+      if (scopeGen.current !== gen || selectSeqRef.current !== seq || controller.signal.aborted) return;
       setFetchedSelected(fetched);
       setSelectedId(fetched.id);
     } catch (err) {
-      if (scopeGen.current === gen) toast(errorText(err));
+      if (scopeGen.current !== gen || selectSeqRef.current !== seq || controller.signal.aborted) return;
+      toast(errorText(err));
+    } finally {
+      if (selectAbortRef.current === controller) selectAbortRef.current = null;
     }
   };
 
@@ -559,13 +617,15 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
       return;
     }
     const gen = scopeGen.current;
+    const seq = (toggleSeqRef.current.get(entry.id) ?? 0) + 1;
+    toggleSeqRef.current.set(entry.id, seq);
     try {
       const saved = await editPersonalTodo(entry.id, { done }, manager);
-      if (scopeGen.current !== gen) return;
+      if (scopeGen.current !== gen || toggleSeqRef.current.get(entry.id) !== seq) return;
       upsertItem(saved);
       bumpRefresh();
     } catch (err) {
-      if (scopeGen.current === gen) toast(errorText(err));
+      if (scopeGen.current === gen && toggleSeqRef.current.get(entry.id) === seq) toast(errorText(err));
     }
   };
 
@@ -1596,28 +1656,34 @@ function ImportRemindersDialog({
   const [result, setResult] = useState<ReminderImportResult | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
+  const busyRef = useRef(false);
+  const fileSeqRef = useRef(0);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      busyRef.current = false;
+      fileSeqRef.current++;
     };
   }, []);
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const seq = ++fileSeqRef.current;
     try {
       const text = await file.text();
-      if (!mounted.current) return;
+      if (!mounted.current || fileSeqRef.current !== seq) return;
       setRaw(text);
       setError("");
       setResult(null);
     } catch (err) {
-      if (mounted.current) setError(errorText(err));
+      if (mounted.current && fileSeqRef.current === seq) setError(errorText(err));
     }
   };
 
   const submit = async () => {
+    if (busyRef.current) return;
     const parsed = parseRemindersImportInput(raw);
     if (parsed.error === "empty") {
       setError(t("personal-todos.import_empty_error"));
@@ -1627,6 +1693,7 @@ function ImportRemindersDialog({
       setError(t("personal-todos.import_invalid_error"));
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -1637,6 +1704,7 @@ function ImportRemindersDialog({
     } catch (err) {
       if (mounted.current) setError(errorText(err));
     } finally {
+      busyRef.current = false;
       if (mounted.current) setBusy(false);
     }
   };

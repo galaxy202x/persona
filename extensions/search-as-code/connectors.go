@@ -69,6 +69,15 @@ const (
 	maxCursorCLIMessages   = 5000
 )
 
+// Bounds of the connector files read into memory (vars for tests).
+var (
+	maxConnectorTranscriptBytes = int64(64 << 20) // Gemini CLI and Antigravity transcripts
+	maxConnectorSidecarBytes    = int64(1 << 20)  // workspace.json and metadata.json
+	maxAntigravityArtifactBytes = int64(4 << 20)  // task.md, plan and walkthrough artifacts
+	maxCursorKVValueBytes       = int64(64 << 20) // one Cursor database value
+	maxCursorMetaBytes          = int64(1 << 20)  // Cursor CLI meta row
+)
+
 // harnessLabels names the supported coding agents.
 var harnessLabels = map[string]string{
 	"claude-code": "Claude Code",
@@ -238,14 +247,17 @@ func openReadOnly(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// fileStamp is a database and its write-ahead log as one change marker.
+// fileStamp is a database and its write-ahead log as one change marker. Symlinks and non-regular files are refused.
 func fileStamp(path string) (string, bool) {
-	fi, err := os.Stat(path)
-	if err != nil || !fi.Mode().IsRegular() {
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return "", false
 	}
 	s := fmt.Sprintf("%d/%d", fi.Size(), fi.ModTime().UnixNano())
-	if wi, err := os.Stat(path + "-wal"); err == nil {
+	if wi, err := os.Lstat(path + "-wal"); err == nil {
+		if wi.Mode()&os.ModeSymlink != 0 || !wi.Mode().IsRegular() {
+			return "", false
+		}
 		s += fmt.Sprintf("+%d/%d", wi.Size(), wi.ModTime().UnixNano())
 	}
 	return s, true
@@ -360,7 +372,7 @@ func cursorSessionsChecked(home string) ([]*SessionRecord, bool) {
 			incomplete = true
 			return nil
 		}
-		if fi.Size() == 0 {
+		if !fi.Mode().IsRegular() || fi.Size() == 0 {
 			return nil
 		}
 		rec := cachedParseFile(fileEntry{path: path, mod: fi.ModTime(), size: fi.Size()})
@@ -406,7 +418,7 @@ func cursorWorkspaces(dir string) map[string]string {
 		if !e.IsDir() {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name(), "workspace.json"))
+		raw, err := readRegularFileBounded(filepath.Join(dir, e.Name(), "workspace.json"), maxConnectorSidecarBytes)
 		if err != nil {
 			continue
 		}
@@ -420,12 +432,16 @@ func cursorWorkspaces(dir string) map[string]string {
 		if u, err := url.Parse(ws.Folder); err == nil && u.Scheme == "file" {
 			folder = u.Path
 		}
-		db, err := openReadOnly(filepath.Join(dir, e.Name(), "state.vscdb"))
+		dbPath := filepath.Join(dir, e.Name(), "state.vscdb")
+		if _, ok := fileStamp(dbPath); !ok {
+			continue
+		}
+		db, err := openReadOnly(dbPath)
 		if err != nil {
 			continue
 		}
 		var val string
-		if db.QueryRow(`SELECT value FROM ItemTable WHERE key = 'composer.composerData'`).Scan(&val) == nil {
+		if db.QueryRow(`SELECT value FROM ItemTable WHERE key = 'composer.composerData' AND length(CAST(value AS BLOB)) <= ?`, maxCursorKVValueBytes).Scan(&val) == nil {
 			var cd struct {
 				AllComposers []struct {
 					ComposerID string `json:"composerId"`
@@ -507,9 +523,10 @@ func parseCursorGlobalChecked(path string, workspaces map[string]string) (recs [
 	rows, err := db.Query(`SELECT key FROM (
 		SELECT key, CAST(value AS TEXT) AS v FROM cursorDiskKV
 		WHERE key >= 'composerData:' AND key < 'composerData;' AND value IS NOT NULL
+			AND length(CAST(value AS BLOB)) <= ?
 	) WHERE json_valid(v)
 	ORDER BY max(coalesce(json_extract(v, '$.lastUpdatedAt'), 0), coalesce(json_extract(v, '$.createdAt'), 0)) DESC
-	LIMIT ?`, maxConnectorSessions+1)
+	LIMIT ?`, maxCursorKVValueBytes, maxConnectorSessions+1)
 	if err != nil {
 		return nil, true, false
 	}
@@ -532,7 +549,7 @@ func parseCursorGlobalChecked(path string, workspaces map[string]string) (recs [
 	var comps []cursorComposer
 	for _, key := range keys {
 		var val []byte
-		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key = ?`, key).Scan(&val) != nil {
+		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key = ? AND length(CAST(value AS BLOB)) <= ?`, key, maxCursorKVValueBytes).Scan(&val) != nil {
 			continue
 		}
 		var c cursorComposer
@@ -553,7 +570,7 @@ func parseCursorGlobalChecked(path string, workspaces map[string]string) (recs [
 		if len(c.Headers) > 0 {
 			byID := map[string]cursorBubble{}
 			prefix := "bubbleId:" + c.ComposerID + ":"
-			brows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ? AND value IS NOT NULL`, prefix, "bubbleId:"+c.ComposerID+";")
+			brows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ? AND value IS NOT NULL AND length(CAST(value AS BLOB)) <= ?`, prefix, "bubbleId:"+c.ComposerID+";", maxCursorKVValueBytes)
 			if err != nil {
 				return nil, true, false
 			}
@@ -676,7 +693,7 @@ func cursorCLISessionsChecked(home string) ([]*SessionRecord, bool) {
 func storeBytes(path string) int64 {
 	var n int64
 	for _, p := range []string{path, path + "-wal"} {
-		if fi, err := os.Stat(p); err == nil {
+		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
 			n += fi.Size()
 		}
 	}
@@ -693,7 +710,7 @@ func parseCursorCLI(path, id string) *SessionRecord {
 	}
 	defer db.Close()
 	var hexMeta string
-	if db.QueryRow(`SELECT value FROM meta WHERE key = '0'`).Scan(&hexMeta) != nil {
+	if db.QueryRow(`SELECT value FROM meta WHERE key = '0' AND length(CAST(value AS BLOB)) <= ?`, maxCursorMetaBytes).Scan(&hexMeta) != nil {
 		return nil
 	}
 	rawMeta, err := hex.DecodeString(strings.TrimSpace(hexMeta))
@@ -748,7 +765,7 @@ func parseCursorCLI(path, id string) *SessionRecord {
 		walk(meta.Root, 0)
 	}
 	if len(msgs) == 0 { // no tree: every JSON blob in storage order
-		rows, err := db.Query(`SELECT data FROM blobs WHERE hex(substr(data, 1, 1)) = '7B'`)
+		rows, err := db.Query(`SELECT data FROM blobs WHERE hex(substr(data, 1, 1)) = '7B' AND length(data) <= ?`, budget)
 		if err != nil {
 			return nil
 		}
@@ -905,7 +922,7 @@ var agyArtifacts = []string{"task.md", "implementation_plan.md", "walkthrough.md
 func dirStamp(dir string) string {
 	var b strings.Builder
 	for _, p := range append([]string{filepath.Join(".system_generated", "logs", "transcript.jsonl")}, agyArtifacts...) {
-		if fi, err := os.Stat(filepath.Join(dir, p)); err == nil {
+		if fi, err := os.Lstat(filepath.Join(dir, p)); err == nil && fi.Mode().IsRegular() {
 			fmt.Fprintf(&b, "%s:%d/%d;", p, fi.Size(), fi.ModTime().UnixNano())
 		}
 	}
@@ -927,14 +944,14 @@ func parseAntigravity(dir, id, layout string) *SessionRecord {
 		ToolCalls []map[string]any `json:"tool_calls"`
 	}
 	var steps []step
-	if f, err := os.Open(filepath.Join(dir, ".system_generated", "logs", "transcript.jsonl")); err == nil {
-		_ = eachLine(f, maxSessionFileBytes, func(line []byte) {
+	if f, err := openRegularFile(filepath.Join(dir, ".system_generated", "logs", "transcript.jsonl")); err == nil {
+		_ = eachLine(io.LimitReader(f, maxConnectorTranscriptBytes), maxSessionFileBytes, func(line []byte) {
 			var s step
 			if json.Unmarshal(line, &s) == nil {
 				steps = append(steps, s)
 			}
 		})
-		f.Close()
+		_ = f.Close()
 	}
 	slices.SortStableFunc(steps, func(a, b step) int { return cmp.Compare(a.Index, b.Index) })
 	for _, s := range steps {
@@ -987,7 +1004,7 @@ func parseAntigravity(dir, id, layout string) *SessionRecord {
 			Summary   string `json:"summary"`
 			UpdatedAt string `json:"updatedAt"`
 		}
-		if m, err := os.ReadFile(path + ".metadata.json"); err == nil && json.Unmarshal(m, &meta) == nil {
+		if m, err := readRegularFileBounded(path+".metadata.json", maxConnectorSidecarBytes); err == nil && json.Unmarshal(m, &meta) == nil {
 			at = cmp.Or(parseRFC3339(meta.UpdatedAt), at)
 		}
 		text := "[" + name + "] " + string(raw)
@@ -1006,19 +1023,29 @@ func parseAntigravity(dir, id, layout string) *SessionRecord {
 	return finishRecord(rec)
 }
 
-// readFileWithMod reads a file and its modification time through one handle (it may vanish in between).
+// readFileWithMod reads a bounded regular file and its modification time through one handle (it may vanish in
+// between).
 func readFileWithMod(path string) ([]byte, time.Time, error) {
-	f, err := os.Open(path)
+	f, err := openRegularFile(path)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, withoutPath(err)
 	}
-	raw, err := io.ReadAll(f)
-	return raw, fi.ModTime(), err
+	if fi.Size() > maxAntigravityArtifactBytes {
+		return nil, time.Time{}, errFileTooLarge
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxAntigravityArtifactBytes+1))
+	if err != nil {
+		return nil, time.Time{}, withoutPath(err)
+	}
+	if int64(len(raw)) > maxAntigravityArtifactBytes {
+		return nil, time.Time{}, errFileTooLarge
+	}
+	return raw, fi.ModTime(), nil
 }
 
 // eachLine calls fn with every line of r (without its line ending) of at most maxLine bytes; a longer line is
@@ -1101,8 +1128,11 @@ func geminiCLISessionsChecked(home string) ([]*SessionRecord, bool) {
 				incomplete = true
 				continue
 			}
-			if fi.Size() == 0 || fi.Size() > 64<<20 {
-				if fi.Size() > 64<<20 {
+			if !fi.Mode().IsRegular() {
+				continue
+			}
+			if fi.Size() == 0 || fi.Size() > maxConnectorTranscriptBytes {
+				if fi.Size() > maxConnectorTranscriptBytes {
 					incomplete = true
 				}
 				continue
@@ -1143,7 +1173,7 @@ type geminiSession struct {
 }
 
 func parseGeminiCLI(path string, mod time.Time) *SessionRecord {
-	raw, err := os.ReadFile(path)
+	raw, err := readRegularFileBounded(path, maxConnectorTranscriptBytes)
 	if err != nil {
 		return nil
 	}

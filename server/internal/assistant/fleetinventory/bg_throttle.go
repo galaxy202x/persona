@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -181,7 +180,6 @@ type DirectionTreeGate struct {
 	streak          int
 	priorityPending bool
 	armedDelay      time.Duration
-	sessionTriggers atomic.Int32
 	pressure        pressureCache
 }
 
@@ -335,39 +333,13 @@ func directionTreeGateFor(key *sync.Mutex) *DirectionTreeGate {
 	return actual.(*DirectionTreeGate)
 }
 
-// NoteSessionTreeTrigger marks one imminent directionTreeSoon call as originating from a
-// node session-list update so adaptive burst backoff applies only to session-driven storms.
-func NoteSessionTreeTrigger(key *sync.Mutex) {
-	if key == nil || !BGThrottleEnabled() {
-		return
+// PrepareDirectionTreeSoonLocked keeps the reason with the call under the tree lock.
+// Session updates, view invalidations, progress and periodic reports preserve backoff.
+// A concurrent notification cannot consume the priority of a task or direction change.
+func PrepareDirectionTreeSoonLocked(key *sync.Mutex, base time.Duration, timer **time.Timer, armed, priority bool) {
+	if priority {
+		PromoteDirectionTreeLocked(key, base, timer, armed)
 	}
-	directionTreeGateFor(key).sessionTriggers.Add(1)
-}
-
-func tryConsumeSessionTrigger(counter *atomic.Int32) bool {
-	for {
-		n := counter.Load()
-		if n <= 0 {
-			return false
-		}
-		if counter.CompareAndSwap(n, n-1) {
-			return true
-		}
-	}
-}
-
-// PrepareDirectionTreeSoonLocked classifies a directionTreeSoon call (b.mu held): session
-// triggers preserve adaptive backoff, while any business trigger (todo mutation, deletion,
-// direction/route update) immediately promotes priority and shortens an armed >base timer.
-func PrepareDirectionTreeSoonLocked(key *sync.Mutex, base time.Duration, timer **time.Timer, armed bool) {
-	if key == nil || !BGThrottleEnabled() {
-		return
-	}
-	g := directionTreeGateFor(key)
-	if tryConsumeSessionTrigger(&g.sessionTriggers) {
-		return
-	}
-	PromoteDirectionTreeLocked(key, base, timer, armed)
 }
 
 // PromoteDirectionTreeLocked resets adaptive backoff for a high-priority business trigger

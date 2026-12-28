@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -57,16 +58,16 @@ func agyDesktopMCPWanted(bin, dir, home string) (json.RawMessage, error) {
 	if bin == "" {
 		return nil, errors.New("persona binary path is empty")
 	}
-	var env jsonObject
-	env.set("PERSONA_MCP_SCOPE", nodeclient.MCPScopeDesktop)
+	var env codexhooks.JSONObject
+	env.Set("PERSONA_MCP_SCOPE", nodeclient.MCPScopeDesktop)
 	if dir != "" && dir != identity.DataDir(home) {
-		env.set("PERSONA_HOME", dir)
+		env.Set("PERSONA_HOME", dir)
 	}
-	var entry jsonObject
-	entry.set("command", bin)
-	entry.set("args", []string{"mcp"})
-	entry.set("env", env)
-	return marshalPlain(entry)
+	var entry codexhooks.JSONObject
+	entry.Set("command", bin)
+	entry.Set("args", []string{"mcp"})
+	entry.Set("env", env)
+	return codexhooks.MarshalPlain(entry)
 }
 
 func resolveAgyDesktopMCPTarget(path string) (string, error) {
@@ -95,18 +96,18 @@ func installAgyDesktopMCP(path string, want json.RawMessage) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return false, err
 	}
-	return editSettings(target, true, func(top *jsonObject) (bool, error) {
-		var servers jsonObject
-		if raw, ok := top.get("mcpServers"); ok && len(bytes.TrimSpace(raw)) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	return codexhooks.EditSettings(target, true, func(top *codexhooks.JSONObject) (bool, error) {
+		var servers codexhooks.JSONObject
+		if raw, ok := top.Get("mcpServers"); ok && len(bytes.TrimSpace(raw)) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			if err := json.Unmarshal(raw, &servers); err != nil {
 				return false, fmt.Errorf("mcpServers is not a JSON object, left alone: %w", err)
 			}
 		}
-		if cur, ok := servers.get(agyDesktopMCPServerName); ok && sameGroups([]json.RawMessage{cur}, []json.RawMessage{want}) {
+		if cur, ok := servers.Get(agyDesktopMCPServerName); ok && codexhooks.SameGroups([]json.RawMessage{cur}, []json.RawMessage{want}) {
 			return false, nil
 		}
-		servers.set(agyDesktopMCPServerName, want)
-		top.set("mcpServers", servers)
+		servers.Set(agyDesktopMCPServerName, want)
+		top.Set("mcpServers", servers)
 		return true, nil
 	})
 }
@@ -117,20 +118,20 @@ func uninstallAgyDesktopMCP(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return editSettings(target, false, func(top *jsonObject) (bool, error) {
-		raw, ok := top.get("mcpServers")
+	return codexhooks.EditSettings(target, false, func(top *codexhooks.JSONObject) (bool, error) {
+		raw, ok := top.Get("mcpServers")
 		if !ok || len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return false, nil
 		}
-		var servers jsonObject
+		var servers codexhooks.JSONObject
 		if err := json.Unmarshal(raw, &servers); err != nil {
 			return false, fmt.Errorf("mcpServers is not a JSON object, left alone: %w", err)
 		}
-		if _, exists := servers.get(agyDesktopMCPServerName); !exists {
+		if _, exists := servers.Get(agyDesktopMCPServerName); !exists {
 			return false, nil
 		}
-		servers.remove(agyDesktopMCPServerName)
-		top.set("mcpServers", servers)
+		servers.Remove(agyDesktopMCPServerName)
+		top.Set("mcpServers", servers)
 		return true, nil
 	})
 }
@@ -146,23 +147,23 @@ func agyDesktopMCPState(path string, want json.RawMessage) (string, error) {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return "missing", nil
 	}
-	var top jsonObject
+	var top codexhooks.JSONObject
 	if err := json.Unmarshal(b, &top); err != nil {
 		return "", fmt.Errorf("not a JSON object: %w", err)
 	}
-	raw, ok := top.get("mcpServers")
+	raw, ok := top.Get("mcpServers")
 	if !ok || len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return "missing", nil
 	}
-	var servers jsonObject
+	var servers codexhooks.JSONObject
 	if err := json.Unmarshal(raw, &servers); err != nil {
 		return "", fmt.Errorf("mcpServers is not a JSON object: %w", err)
 	}
-	cur, ok := servers.get(agyDesktopMCPServerName)
+	cur, ok := servers.Get(agyDesktopMCPServerName)
 	if !ok {
 		return "missing", nil
 	}
-	if sameGroups([]json.RawMessage{cur}, []json.RawMessage{want}) {
+	if codexhooks.SameGroups([]json.RawMessage{cur}, []json.RawMessage{want}) {
 		return "installed", nil
 	}
 	return "stale", nil

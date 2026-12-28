@@ -434,3 +434,117 @@ test("setSelected unlocks in-flight choose immediately and stale completion does
   assert.equal(ui.trigger.title, third.label);
   assert.equal(ui.trigger.getAttribute("aria-disabled"), null);
 });
+
+test("setDisabled(true) fences in-flight choose against stale success/error and unlocks re-enable", async () => {
+  const first = target("First chat");
+  const second = target("Second chat");
+  const pending = [];
+
+  const ui = fixture({
+    selected: null,
+    loadTargets: async () => reply([first, second]),
+    onSelect: (chosen) => new Promise((resolve) => { pending.push({ chosen, resolve }); }),
+  });
+
+  // Start choosing `first`, then disable the picker (e.g. send started / uncertain retry lock).
+  ui.trigger.fire("click");
+  await Promise.resolve();
+  ui.byRole("option").find((el) => el.getAttribute("aria-label").startsWith(first.label)).fire("click");
+  assert.equal(pending.length, 1);
+  assert.equal(ui.trigger.getAttribute("aria-disabled"), "true");
+
+  ui.setDisabled(true);
+  assert.equal(ui.trigger.disabled, true);
+  assert.equal(ui.trigger.getAttribute("aria-disabled"), null, "setDisabled(true) must clear stale aria-disabled");
+
+  // Re-enabling while the fenced select is still pending must allow opening immediately.
+  ui.setDisabled(false);
+  const panel = ui.byClass("destination-panel");
+  ui.trigger.fire("click");
+  await Promise.resolve();
+  assert.equal(panel.hidden, false, "picker must open after setDisabled(true) -> setDisabled(false)");
+
+  // Stale first selection settles with success: must not overwrite selection.
+  pending[0].resolve({ ok: true, target: first });
+  await Promise.resolve();
+  assert.equal(ui.trigger.title, "Main conversation");
+
+  // Repeat for a stale failure arriving while still disabled.
+  ui.byRole("option").find((el) => el.getAttribute("aria-label").startsWith(second.label)).fire("click");
+  assert.equal(pending.length, 2);
+  ui.setDisabled(true);
+  pending[1].resolve({ ok: false, error: "Stale disabled failure" });
+  await Promise.resolve();
+  assert.equal(ui.trigger.title, "Main conversation");
+  assert.deepEqual(ui.byRole("status").map((el) => el.textContent).filter(Boolean), []);
+});
+
+test("seeded open/choose/setDisabled/setSelected interleavings preserve selection fence and unlock state", async () => {
+  const chats = [target("Alpha"), target("Beta"), target("Gamma")];
+  function nextRand(state) {
+    state.v ^= state.v << 13;
+    state.v ^= state.v >>> 17;
+    state.v ^= state.v << 5;
+    return (state.v >>> 0);
+  }
+
+  for (let seed = 1; seed <= 80; seed++) {
+    const rng = { v: seed };
+    const pendingSelects = [];
+    const pendingLoads = [];
+    let expectedLabel = "Main conversation";
+    let activePickId = null;
+    let pickSeq = 0;
+
+    const ui = fixture({
+      selected: null,
+      loadTargets: () => new Promise((resolve) => { pendingLoads.push(resolve); }),
+      onSelect: (chosen) => {
+        const id = ++pickSeq;
+        activePickId = id;
+        return new Promise((resolve) => { pendingSelects.push({ id, chosen, resolve }); });
+      },
+    });
+
+    for (let step = 0; step < 10; step++) {
+      const action = nextRand(rng) % 6;
+      if (action === 0) {
+        ui.trigger.fire("click");
+      } else if (action === 1 && pendingLoads.length) {
+        const resolve = pendingLoads.splice(nextRand(rng) % pendingLoads.length, 1)[0];
+        resolve(reply(chats));
+      } else if (action === 2) {
+        const opts = ui.byRole("option");
+        if (opts.length) opts[nextRand(rng) % opts.length].fire("click");
+      } else if (action === 3) {
+        const disable = (nextRand(rng) % 2) === 0;
+        ui.setDisabled(disable);
+        if (disable) activePickId = null;
+      } else if (action === 4) {
+        const chosen = (nextRand(rng) % 4 === 0) ? null : chats[nextRand(rng) % chats.length];
+        ui.setSelected(chosen);
+        activePickId = null;
+        expectedLabel = chosen ? chosen.label : "Main conversation";
+      } else if (action === 5 && pendingSelects.length) {
+        const item = pendingSelects.splice(nextRand(rng) % pendingSelects.length, 1)[0];
+        const ok = (nextRand(rng) % 2) === 0;
+        item.resolve(ok ? { ok: true, target: item.chosen } : { ok: false, error: "err" });
+        if (item.id === activePickId) {
+          activePickId = null;
+          if (ok) expectedLabel = item.chosen ? item.chosen.label : "Main conversation";
+        }
+      }
+      await Promise.resolve();
+    }
+
+    // Drain any remaining loads/selects after disabling and assert invariants.
+    ui.setDisabled(true);
+    activePickId = null;
+    for (const resolve of pendingLoads.splice(0)) resolve(reply(chats));
+    for (const item of pendingSelects.splice(0)) item.resolve({ ok: true, target: item.chosen });
+    await Promise.resolve();
+    assert.equal(ui.trigger.title, expectedLabel, `seed ${seed}: fenced select overwrote expected selection`);
+    assert.equal(ui.trigger.getAttribute("aria-disabled"), null, `seed ${seed}: aria-disabled stuck after disable`);
+    ui.dispose();
+  }
+});

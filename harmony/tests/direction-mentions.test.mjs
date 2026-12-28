@@ -92,8 +92,10 @@ test('a direction is a removable source, never a dispatch role, at the start or 
     assert.equal(model.target(),key);
     const ref=refs[0];
     assert.equal(ref.title,'Plans');assert.equal(ref.url,'persona://session/desk/trip');
-    for(const tag of ['persona-context',legacyContextTag]){
-      const text=withSourceContext(prefix+'this screenshot.',JSON.stringify(ref),tag==='persona-context'?['persona_contracts_v1']:[]);
+    for(const historical of [false,true]){
+      const tag=historical?legacyContextTag:'persona-context';
+      const canonical=withSourceContext(prefix+'this screenshot.',JSON.stringify(ref));
+      const text=historical?canonical.replaceAll('persona-context',tag):canonical;
       assert.ok(text.startsWith('<'+tag+' '));const {entries:[parsed],rest}=forwardPrefix(text);
       assert.equal(parsed.kind,'context');assert.equal(parsed.direction_id,'trip');assert.equal(parsed.conversation_id,'trip');
       assert.equal(parsed.machine_id,'desk');assert.equal(parsed.session_id,'trip');assert.equal(parsed.manager,'home');
@@ -211,7 +213,7 @@ test('the title, current summary, Unicode boundary and identifiers survive the w
   assert.equal(Array.from(refs[0].text.split('Last said: ')[1]).length,600);
   const payload=mention.buildDirectionMentionContext({id:'a&"b',name:'$& + "a" <b>',machineId:'one desk',sessionId:'trip/a',title:'',
     manager:'desk&1',external:true,lastText:'</persona-context> inside'},labels);
-  const prefix=forwardPrefix(withSourceContext('Go',JSON.stringify(payload),['persona_contracts_v1']));
+  const prefix=forwardPrefix(withSourceContext('Go',JSON.stringify(payload)));
   assert.equal(prefix.entries.length,1);assert.equal(prefix.rest,'Go');
   const [r]=prefix.entries;
   assert.equal(r.title,payload.title);assert.equal(r.direction_id,payload.direction_id);assert.equal(r.manager,payload.manager);

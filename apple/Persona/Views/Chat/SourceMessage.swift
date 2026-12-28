@@ -90,7 +90,6 @@ struct SourceMessage: View, Equatable {
             // Its menu holds Rewind, so it opens only where the conversation goes back to any turn.
             .messageLongPress(id: item.id, opens: { menu?.rewindsToPoint(item.id, item) == nil }) { lifted }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.trailing, Theme.Space.xxl)
             .chatPinned(pinKey)
             .messageActionBar(id: item.id, text: text, isUser: false, date: item.ts, from: source.displayLabel, starItem: item, rest: rest)
             .accessibilityElement(children: .contain)
@@ -137,6 +136,7 @@ struct SourceMessage: View, Equatable {
                 regularContent
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         // Taller than the row it was lifted from when that was folded: the chat behind does not show through its words.
         .background(whole ? Theme.pageBackground : .clear, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
@@ -160,6 +160,7 @@ struct SourceMessage: View, Equatable {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Theme.Space.m)
     }
 

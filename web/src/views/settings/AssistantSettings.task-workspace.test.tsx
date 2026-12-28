@@ -21,7 +21,7 @@ vi.hoisted(() => {
 vi.mock("../../ui/Markdown", () => ({ Markdown: () => null }));
 vi.mock("./ModelProfiles", () => ({ ModelProfiles: () => null }));
 vi.mock("../../lib/managers", () => ({
-  useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }, { id: "work", name: "Work" }] }),
+  useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal", online: true, tasks_contracts_v1: true }, { id: "work", name: "Work", online: true, tasks_contracts_v1: true }] }),
   managerOrder: (r: { managers: unknown[] }) => r.managers,
   managerOf: () => null,
 }));
@@ -170,7 +170,7 @@ describe("AssistantSettings transitional convergence for task-workspace", () => 
     const { writes } = stubAssistantFetch({ tasks_kernel: true });
     Object.assign(getState(), {
       loaded: true,
-      features: [MODULES_FEATURE, "module.task-workspace"],
+      features: [MODULES_FEATURE, "tasks_contracts_v1", "module.task-workspace"],
     });
     history.replaceState(null, "", "/settings?tab=persona#repositories");
 
@@ -229,7 +229,7 @@ describe("AssistantSettings transitional convergence for task-workspace", () => 
     stubAssistantFetch({ tasks_kernel: false });
     Object.assign(getState(), {
       loaded: true,
-      features: [MODULES_FEATURE],
+      features: [MODULES_FEATURE, "tasks_contracts_v1"],
     });
     history.replaceState(null, "", "/settings?tab=persona#repositories");
 
@@ -253,7 +253,7 @@ describe("AssistantSettings transitional convergence for task-workspace", () => 
     setModuleSwitchedOff("task-workspace", true);
     Object.assign(getState(), {
       loaded: true,
-      features: [MODULES_FEATURE, "module.task-workspace"],
+      features: [MODULES_FEATURE, "tasks_contracts_v1", "module.task-workspace"],
     });
 
     act(() => root.render(<AssistantSettings />));
@@ -270,7 +270,7 @@ describe("AssistantSettings transitional convergence for task-workspace", () => 
     stubAssistantFetch({ tasks_kernel: true, omitReplyWake: true });
     Object.assign(getState(), {
       loaded: true,
-      features: [MODULES_FEATURE],
+      features: [MODULES_FEATURE, "tasks_contracts_v1"],
     });
 
     act(() => root.render(<AssistantSettings />));
@@ -283,7 +283,7 @@ describe("AssistantSettings transitional convergence for task-workspace", () => 
     stubAssistantFetch({ tasks_kernel: true });
     Object.assign(getState(), {
       loaded: true,
-      features: [MODULES_FEATURE, "module.task-workspace"],
+      features: [MODULES_FEATURE, "tasks_contracts_v1", "module.task-workspace"],
     });
 
     act(() => root.render(<AssistantSettings revealAnchor="default-permissions" />));

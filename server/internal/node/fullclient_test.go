@@ -62,7 +62,7 @@ type fullHub struct {
 
 func newFullHub(t *testing.T, tail string) *fullHub {
 	t.Helper()
-	n := &Node{agents: nil, state: newState(), hosts: herdrHosts(&herdr.Client{Bin: fakeFullHerdrBin(t, tail), Socket: fullTestSocket})}
+	n := &Node{state: newState(), hosts: herdrHosts(&herdr.Client{Bin: fakeFullHerdrBin(t, tail), Socket: fullTestSocket})}
 	ctx, cancel := context.WithCancel(context.Background())
 	n2hR, n2hW := io.Pipe()
 	h2nR, h2nW := io.Pipe()

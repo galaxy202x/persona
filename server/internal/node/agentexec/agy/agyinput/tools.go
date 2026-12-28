@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	agytext "github.com/nwverse/persona/server/internal/node/agentexec/agy/agyfulltext"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyplan"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/filelinks"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -433,6 +434,15 @@ func ToolInput(name string, raw json.RawMessage, truncated bool) (string, json.R
 		}
 		return value
 	}
+	takePath := func(keys ...string) json.RawMessage {
+		v := take(keys...)
+		if s, ok := stringToken(v); ok {
+			if canon := filelinks.CanonicalizeManagedBrainPath(s); canon != s {
+				return marshalString(canon)
+			}
+		}
+		return v
+	}
 	switch base {
 	case "run_command":
 		args["command"] = take("CommandLine", "command")
@@ -448,12 +458,12 @@ func ToolInput(name string, raw json.RawMessage, truncated bool) (string, json.R
 			args["description"] = marshalString("")
 		}
 	case "view_file", "read_file":
-		args["file_path"] = take("AbsolutePath", "Path", "file_path")
+		args["file_path"] = takePath("AbsolutePath", "Path", "file_path")
 	case "write_to_file", "write_file":
-		args["file_path"] = take("TargetFile", "Path", "file_path")
+		args["file_path"] = takePath("TargetFile", "Path", "file_path")
 		args["content"] = take("CodeContent", "Content", "content")
 	case "replace_file_content", "edit_file":
-		args["file_path"] = take("TargetFile", "Path", "file_path")
+		args["file_path"] = takePath("TargetFile", "Path", "file_path")
 		if base == "edit_file" &&
 			!hasNonNilKey(args, "TargetContent", "Target", "old_string", "ReplacementContent", "Replacement", "new_string") &&
 			hasNonNilKey(args, "Edits", "edits") {
@@ -467,16 +477,16 @@ func ToolInput(name string, raw json.RawMessage, truncated bool) (string, json.R
 			args["new_string"] = take("ReplacementContent", "Replacement", "new_string")
 		}
 	case "multi_replace_file_content":
-		args["file_path"] = take("TargetFile", "Path", "file_path")
+		args["file_path"] = takePath("TargetFile", "Path", "file_path")
 		normalizeMultiEditArgs(args)
 	case "notebook_edit":
-		args["notebook_path"] = take("notebook_path", "NotebookPath", "TargetFile", "Path", "file_path")
+		args["notebook_path"] = takePath("notebook_path", "NotebookPath", "TargetFile", "Path", "file_path")
 	case "grep_search":
 		args["pattern"] = take("Query", "Pattern", "pattern")
-		args["path"] = take("SearchPath", "Path", "path")
+		args["path"] = takePath("SearchPath", "Path", "path")
 	case "find_by_name":
 		args["pattern"] = take("Pattern", "pattern")
-		args["path"] = take("SearchDirectory", "Path", "path")
+		args["path"] = takePath("SearchDirectory", "Path", "path")
 	case "search_web":
 		args["query"] = take("query", "Query")
 	case "read_url_content":

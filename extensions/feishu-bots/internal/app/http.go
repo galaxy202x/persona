@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -125,21 +126,28 @@ func decodeAutoJoinRequest(w http.ResponseWriter, r *http.Request) (autoJoinHTTP
 		return req, "invalid_request", "request body is required", http.StatusBadRequest
 	}
 	limited := http.MaxBytesReader(w, r.Body, maxAutoJoinBodyBytes)
-	dec := json.NewDecoder(limited)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	raw, err := io.ReadAll(limited)
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			return req, "payload_too_large", "request body exceeds 64 KiB limit", http.StatusRequestEntityTooLarge
 		}
 		return req, "invalid_json", "invalid JSON request body: " + err.Error(), http.StatusBadRequest
 	}
+	canonical, err := canonicalizeJSONArgs(raw)
+	if err != nil {
+		if errors.Is(err, errJSONTrailing) {
+			return req, "invalid_json", "request body must contain a single JSON object", http.StatusBadRequest
+		}
+		return req, "invalid_json", "invalid JSON request body: " + err.Error(), http.StatusBadRequest
+	}
+	dec := json.NewDecoder(bytes.NewReader(canonical))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, "invalid_json", "invalid JSON request body: " + err.Error(), http.StatusBadRequest
+	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return req, "payload_too_large", "request body exceeds 64 KiB limit", http.StatusRequestEntityTooLarge
-		}
 		return req, "invalid_json", "request body must contain a single JSON object", http.StatusBadRequest
 	}
 

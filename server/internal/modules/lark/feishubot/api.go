@@ -683,6 +683,12 @@ func (c *Client) Resource(ctx context.Context, messageID, key, kind string, limi
 	return nil, "", lastErr
 }
 
+const (
+	codeResourceTooLarge      = 234037 // Feishu refused download because the file exceeds its limit
+	codeResourceExternalGroup = 234009 // Feishu refused download due to external group permission restrictions
+	codeResourceRestricted    = 234038 // Feishu refused download because the file is restricted
+)
+
 // resourceOnce makes one download. retry: the failure may pass (a throttle, a server failure, the connection); after:
 // the wait the server asked for first.
 func (c *Client) resourceOnce(ctx context.Context, u, tok string, limit int64) (b []byte, ct string, retry bool, after time.Duration, err error) {
@@ -704,12 +710,19 @@ func (c *Client) resourceOnce(ctx context.Context, u, tok string, limit int64) (
 			Msg  string `json:"msg"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&env)
-		retry = env.Code != botcodec.CodeMonthlyQuotaExceeded && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 || env.Code == codeRateLimited)
-		after = botcodec.RetryWait(resp.Header, resp.StatusCode, env.Code, chatLimitWindow)
 		if env.Code == 0 {
 			env.Code, env.Msg = resp.StatusCode, http.StatusText(resp.StatusCode)
 		}
-		return nil, "", retry, after, &APIError{Op: "download", Code: env.Code, Msg: env.Msg}
+		apiErr := &APIError{Op: "download", Code: env.Code, Msg: env.Msg}
+		if env.Code == codeResourceTooLarge || resp.StatusCode == http.StatusRequestEntityTooLarge {
+			return nil, "", false, 0, fmt.Errorf("%w: %w", ErrTooLarge, apiErr)
+		}
+		if env.Code == codeResourceExternalGroup || env.Code == codeResourceRestricted {
+			return nil, "", false, 0, apiErr
+		}
+		retry = env.Code != botcodec.CodeMonthlyQuotaExceeded && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 || env.Code == codeRateLimited)
+		after = botcodec.RetryWait(resp.Header, resp.StatusCode, env.Code, chatLimitWindow)
+		return nil, "", retry, after, apiErr
 	}
 	if resp.ContentLength > limit { // said up front: refused without downloading it
 		return nil, "", false, 0, fmt.Errorf("%w: larger than %d MB", ErrTooLarge, limit>>20)

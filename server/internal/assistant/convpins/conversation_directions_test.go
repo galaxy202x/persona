@@ -194,6 +194,16 @@ func TestActiveConversationIDsAndSnapshotProgressHint(t *testing.T) {
 	if got := FormatDirectionSnapshotName("Release", stale, now); got != "Release" {
 		t.Fatalf("stale progress hint should be omitted, got %q", got)
 	}
+
+	// Base resident leaders above SnapshotActiveConversationCap are capped so main-chat snapshots stay bounded.
+	many := make([]string, SnapshotActiveConversationCap+10)
+	for i := range many {
+		many[i] = "lead-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26)))
+	}
+	capped := ActiveConversationIDs("main", "bg", many, nil, nil, nil, nil, SnapshotActiveConversationCap)
+	if len(capped) != SnapshotActiveConversationCap {
+		t.Fatalf("ActiveConversationIDs len = %d, want %d", len(capped), SnapshotActiveConversationCap)
+	}
 }
 
 func TestOutsideDirectionWriteValuesOmitsEmptyConversationKey(t *testing.T) {

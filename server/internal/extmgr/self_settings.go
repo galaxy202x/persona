@@ -73,6 +73,14 @@ func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 				return strconv.FormatBool(state.Enabled), err
 			},
 			set: h.setInboxTwinSetting},
+		selfSetting{key: inboxTwinMachineKey, title: ss(l, "title_inbox_twin_machine"),
+			about: "the preferred computer for new Inbox AI twin work; changes require owner confirmation",
+			value: `a computer ID on this manager, or "" to follow the assistant's default computer`,
+			get: func(ctx context.Context) (string, error) {
+				state, err := h.inboxTwin(ctx)
+				return h.twinMachineLabel(state.Machine), err
+			},
+			set: h.setInboxTwinMachineSetting},
 		selfSetting{key: inboxTwinAutoStartAgentKey, title: ss(l, "title_inbox_twin_auto_start_agent"),
 			about: "whether the AI twin automatically starts suggested Agents after the configured wait window (default off); requires the AI twin to be enabled",
 			value: "a boolean (true turns it on, false turns it off)",

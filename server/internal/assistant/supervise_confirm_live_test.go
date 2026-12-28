@@ -408,8 +408,8 @@ func TestDirectSupervisionConfirmRealFailurePreservesQueueAndRetryInvariants(t *
 		f.mu.Unlock()
 		failSupervisionIf(t, reads != 1, "transcript reads on error = %d, want 1 (no settle spin on read error)", reads)
 		msg := savedRelay(t, store, "conv2")
-		if msg.Looks != 1 || s.queuedFor("conv2") != 1 {
-			t.Fatalf("persisted relay on read error = %+v queued=%d, want Looks=1 queued=1", msg, s.queuedFor("conv2"))
+		if msg.Looks != 0 || msg.ReadFailures != 1 || s.queuedFor("conv2") != 1 {
+			t.Fatalf("persisted relay on read error = %+v queued=%d, want zero misses and one pending read failure", msg, s.queuedFor("conv2"))
 		}
 	})
 }

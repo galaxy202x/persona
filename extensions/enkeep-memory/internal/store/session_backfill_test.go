@@ -444,7 +444,7 @@ func TestStateEntryIsUntrustedAgentOnlyRespectsQuoteHintM5(t *testing.T) {
 	}
 	restoredE := &entry.Entry{
 		ID: "e-res", Facet: entry.Persona,
-		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/host-a/ses-restored", SessionClass: entry.SessionMetaDev, Authority: entry.AuthDirectSelfStatement}},
+		Evidence: []entry.Evidence{{Source: entry.SrcAgent, Ref: "agents/host-a/ses-restored", SessionClass: "", Authority: entry.AuthDirectSelfStatement}},
 	}
 	if !st.EntryIsUntrustedAgentOnly(revokedE) {
 		t.Fatal("M5: revoked direct_human entry must be untrusted via QuoteHint")
@@ -505,8 +505,8 @@ func TestServeModeLazyUntrustedAgentOnlyZeroDiskReadsR2M2(t *testing.T) {
 		"e-res": {
 			ID: "e-res", Facet: entry.Persona, Grain: entry.Action, Status: entry.Stable, Text: "Restored lazy entry",
 			Evidence: []entry.Evidence{
-				{Source: entry.SrcAgent, Ref: "agents/host-a/ses-restored", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionMetaDev, Authority: entry.AuthDirectSelfStatement, Quote: "q3"},
-				{Source: entry.SrcAgent, Ref: "agents/host-a/ses-restored", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", SessionClass: entry.SessionMetaDev, Authority: entry.AuthDirectSelfStatement, Quote: "q4"},
+				{Source: entry.SrcAgent, Ref: "agents/host-a/ses-restored", Day: "2026-12-01", Who: entry.WhoSelf, Role: "user", SessionClass: "", Authority: entry.AuthDirectSelfStatement, Quote: "q3"},
+				{Source: entry.SrcAgent, Ref: "agents/host-a/ses-restored", Day: "2026-12-02", Who: entry.WhoSelf, Role: "user", SessionClass: "", Authority: entry.AuthDirectSelfStatement, Quote: "q4"},
 			},
 		},
 	}

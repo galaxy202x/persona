@@ -77,9 +77,11 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
               "required_clis": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
               "required_repo_origin": {"type": "string"},
               "required_egress_class": {"type": "string"},
-              "required_skill_fingerprint": {"type": "string"}
+              "required_skill_fingerprint": {"type": "string"},
+              "resource_lock": {"type": "string"}
             }
           },
+          "tool_env": {"type": "object", "additionalProperties": {"type": "string"}},
           "cwd": {
             "type": "string",
             "description": "{{if eq .Lang "ja"}}絶対パスか ~/（Space は省略可）{{else}}abs/~/; Space opt{{end}}"

@@ -3,13 +3,14 @@
 // ContextView reuse (matrix_grid / table / chart), same-snapshot 144-row pagination,
 // snapshot/layout drift detection, whole-view degradation, visibility-aware bounded refresh,
 // strict identity-switch state clearing, and 3-locale i18n parity.
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../../i18n";
 import { setToken } from "../../../lib/api";
 import { loadPages } from "../../../lib/lazy-page";
 import { getState, reset } from "../../../lib/store";
+import { runMbtAsync, type AsyncMbtModel, type Prng } from "../../../test/mbt-engine";
 import enTaskWorkspace from "../locales/en/task-workspace.json";
 import jaTaskWorkspace from "../locales/ja/task-workspace.json";
 import zhTaskWorkspace from "../locales/zh-Hans/task-workspace.json";
@@ -126,24 +127,11 @@ function makeBoard(overrides: Partial<OkrBoard> = {}): OkrBoard {
             baseline: 20,
             current: 84,
             net_change: 64,
-            verified_self: 60,
-            verified_external: 4,
-            unverified: 0,
-            progress_ratio: 0.8,
             change_rate: 3.2,
             measurement_trust: "trusted",
             target_status: "not_achieved",
-            budget_status: "not_configured",
-            change_significance: "confirmed_change",
-            attribution_status: "mixed",
             baseline_observation_id: "obs_0",
             current_observation_id: "obs_144",
-            noise: {
-              state: "confirmed_change",
-              exceeds_band: true,
-              consecutive_windows: 2,
-              required_windows: 2,
-            },
             recent_entries: [],
             last_measured_at: NOW_ISO,
             freshness_state: "fresh",
@@ -502,10 +490,10 @@ describe("DirectionOkrSection + OkrPresentationPanel integration", () => {
     });
     await flush();
 
-    // Default upgrade layout: authoritative header + progress + native chart are visible;
-    // custom presentation stays collapsed and makes zero opt-in requests.
+    // Default upgrade layout: authoritative header + current trend are visible; custom presentation stays collapsed.
     expect(host.querySelector('[data-testid="tw-okr-cycle-title"]')?.textContent).toBe("Q4 Migration Wave");
-    expect(host.querySelector('[data-testid="tw-okr-target-progress"]')?.textContent).toContain("80%");
+    expect(host.querySelector('[data-testid="tw-okr-current-value"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tw-okr-target-progress"]')).toBeNull();
     expect(host.querySelector('[data-testid="tw-okr-trend-chart"]')).not.toBeNull();
     expect(urls.some((u) => u.includes("presentation=view"))).toBe(false);
 
@@ -893,5 +881,440 @@ describe("DirectionOkrSection + OkrPresentationPanel integration", () => {
     await flush();
     expect(host.querySelector('[data-testid="tw-okr-toggle-presentation"]')?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector('[data-testid="tw-okr-presentation-meta"]')).toBeNull();
+  });
+
+  it("invalidates cached presentation when refreshTick advances while collapsed so re-expanding loads fresh data", async () => {
+    let version = 1;
+    let fetchCount = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      fetchCount += 1;
+      return json({
+        ...makeBoard(),
+        presentation: makeMatrixPage(1, {
+          layout_revision: version,
+          observation_id: `obs_v${version}`,
+          fact_digest: `dig_v${version}`,
+        }),
+      });
+    });
+
+    const renderPanel = async (refreshTick: number) => {
+      await act(async () => {
+        root.render(
+          <StrictMode>
+            <OkrPresentationPanel
+              directionId="dir_migration"
+              tenureId="tenure_1"
+              owner="owner-1"
+              refreshTick={refreshTick}
+              refreshIntervalMs={0}
+            />
+          </StrictMode>,
+        );
+      });
+      await flush();
+    };
+
+    await renderPanel(0);
+    // Expand -> fetches v1
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-toggle-presentation"]')!.click();
+    });
+    await flush();
+    expect(fetchCount).toBe(1);
+    expect(host.querySelector('[data-testid="tw-okr-presentation-revision"]')?.textContent).toContain("v1");
+
+    // Collapse
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-toggle-presentation"]')!.click();
+    });
+    await flush();
+
+    // Parent refreshes to v2 while collapsed: must NOT fetch while collapsed
+    version = 2;
+    await renderPanel(1);
+    expect(fetchCount).toBe(1);
+
+    // Re-expand: must fetch fresh v2 instead of showing stale v1
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-toggle-presentation"]')!.click();
+    });
+    await flush();
+    expect(fetchCount).toBe(2);
+    expect(host.querySelector('[data-testid="tw-okr-presentation-revision"]')?.textContent).toContain("v2");
+  });
+
+  it("resets state and aborts/ignores in-flight fetches when directionId or tenureId props change directly", async () => {
+    const pending: Array<{ url: string; signal?: AbortSignal; resolve: (r: Response) => void }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      return new Promise<Response>((resolve) => {
+        pending.push({ url, signal: init?.signal ?? undefined, resolve });
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <OkrPresentationPanel directionId="dir_a" tenureId="ten_a" owner="owner-1" refreshTick={0} refreshIntervalMs={0} />,
+      );
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-toggle-presentation"]')!.click();
+    });
+    expect(pending).toHaveLength(1);
+
+    // Switch directionId/tenureId props directly (without React key remount) while dir_a fetch is in flight
+    await act(async () => {
+      root.render(
+        <OkrPresentationPanel directionId="dir_b" tenureId="ten_b" owner="owner-1" refreshTick={0} refreshIntervalMs={0} />,
+      );
+    });
+    await flush();
+
+    expect(pending[0]!.signal?.aborted).toBe(true);
+    expect(host.querySelector('[data-testid="tw-okr-toggle-presentation"]')?.getAttribute("aria-expanded")).toBe("false");
+
+    // Resolve dir_a's stale fetch anyway: must NOT populate dir_b
+    await act(async () => {
+      pending[0]!.resolve(
+        new Response(JSON.stringify({ ...makeBoard({ direction_id: "dir_a" }), presentation: makeTablePresentation(4) }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tw-okr-presentation-meta"]')).toBeNull();
+  });
+
+  it("blocks synchronous duplicate pagination clicks before re-render and invalidates late responses after collapse", async () => {
+    const pending: Array<{ url: string; resolve: (r: Response) => void }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      return new Promise<Response>((resolve) => {
+        pending.push({ url, resolve });
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <OkrPresentationPanel directionId="dir_migration" tenureId="tenure_1" owner="owner-1" refreshTick={0} refreshIntervalMs={0} />,
+      );
+    });
+    // Expand and resolve page 1
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-toggle-presentation"]')!.click();
+    });
+    expect(pending).toHaveLength(1);
+    await act(async () => {
+      pending[0]!.resolve(
+        new Response(JSON.stringify({ ...makeBoard(), presentation: makeMatrixPage(1) }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+    await flush();
+
+    // Synchronously double-click Next Page before React re-renders
+    const nextBtn = host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-presentation-next"]')!;
+    await act(async () => {
+      nextBtn.click();
+      nextBtn.click();
+    });
+    // Only ONE page-2 request should have been dispatched
+    expect(pending).toHaveLength(2);
+
+    // Collapse while page 2 is in flight, then resolve page 2 (ignoring abort signal): must NOT advance to page 2
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-toggle-presentation"]')!.click();
+    });
+    await act(async () => {
+      pending[1]!.resolve(
+        new Response(JSON.stringify({ ...makeBoard(), presentation: makeMatrixPage(2) }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tw-okr-presentation-page-info"]')?.textContent).toContain("Page 1 of 9");
+  });
+
+  it("preserves collapsed refresh invalidation, single-flight paging, and scope fencing across bounded seeded interleavings", async () => {
+    interface PendingFetch {
+      id: number;
+      scope: string;
+      seq: number;
+      page: number;
+      version: number;
+      signal?: AbortSignal;
+      resolve: (r: Response) => void;
+    }
+
+    type Action =
+      | { kind: "toggle" }
+      | { kind: "bump_refresh" }
+      | { kind: "double_next" }
+      | { kind: "switch_dir"; dir: "dir_a" | "dir_b" }
+      | { kind: "resolve_fetch"; fetchId: number };
+
+    interface ModelState {
+      dir: "dir_a" | "dir_b";
+      refreshTick: number;
+      serverVersion: number;
+      open: boolean;
+      loaded: boolean;
+      shownVersion: number | null;
+      shownPage: number | null;
+      fgFetchId: number | null;
+      activeSeq: number;
+      pendingFetches: PendingFetch[];
+    }
+
+    const cov = {
+      refreshedWhileCollapsed: 0,
+      reexpandedAfterCollapsedRefresh: 0,
+      doubleNextBlocked: 0,
+      staleFetchDropped: 0,
+      freshFetchApplied: 0,
+      dirSwitchReset: 0,
+    };
+
+    const microFlush = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    for (let seed = 1; seed <= 25; seed++) {
+      let nextFetchId = 1;
+      let activeDir: "dir_a" | "dir_b" = "dir_a";
+      let serverVersion = 1;
+      let seqCounter = 0;
+      let fetchCalls = 0;
+      let queue: PendingFetch[] = [];
+
+      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        fetchCalls += 1;
+        const url = String(input);
+        const parsed = new URL(url, "http://localhost");
+        const page = Number(parsed.searchParams.get("page") || "1");
+        const ver = serverVersion;
+        const dir = activeDir;
+        const seq = ++seqCounter;
+        return new Promise<Response>((resolve) => {
+          queue.push({ id: nextFetchId++, scope: dir, seq, page, version: ver, signal: init?.signal ?? undefined, resolve });
+        });
+      });
+
+      const renderState = async (dir: "dir_a" | "dir_b", refreshTick: number) => {
+        await act(async () => {
+          root.render(
+            <OkrPresentationPanel directionId={dir} tenureId={`ten_${dir}`} owner="owner-1" refreshTick={refreshTick} refreshIntervalMs={0} />,
+          );
+        });
+        await microFlush();
+      };
+
+      const model: AsyncMbtModel<
+        ModelState,
+        Action,
+        { fetchDelta: number; expanded: boolean; shownRev: string | null; shownPage: string | null }
+      > = {
+        name: "okr-presentation-panel-fencing",
+        async initial() {
+          nextFetchId = 1;
+          activeDir = "dir_a";
+          serverVersion = 1;
+          seqCounter = 0;
+          fetchCalls = 0;
+          queue = [];
+          await act(async () => root.unmount());
+          root = createRoot(host, { onCaughtError: () => {} });
+          await renderState("dir_a", 0);
+          return {
+            dir: "dir_a",
+            refreshTick: 0,
+            serverVersion: 1,
+            open: false,
+            loaded: false,
+            shownVersion: null,
+            shownPage: null,
+            fgFetchId: null,
+            activeSeq: 0,
+            pendingFetches: [],
+          };
+        },
+        actions(s: ModelState, rng: Prng): readonly Action[] {
+          const list: Action[] = [];
+          list.push({ kind: "toggle" });
+          list.push({ kind: "bump_refresh" });
+          if (s.open && s.shownPage === 1 && s.fgFetchId === null) {
+            list.push({ kind: "double_next" });
+            list.push({ kind: "double_next" });
+          }
+          list.push({ kind: "switch_dir", dir: s.dir === "dir_a" ? "dir_b" : "dir_a" });
+          if (s.pendingFetches.length > 0) {
+            const p = rng.pick(s.pendingFetches);
+            list.push({ kind: "resolve_fetch", fetchId: p.id });
+            const fg = s.pendingFetches.find((f) => f.id === s.fgFetchId);
+            if (fg) list.push({ kind: "resolve_fetch", fetchId: fg.id });
+          }
+          return list;
+        },
+        async step(s: ModelState, action: Action) {
+          const beforeCalls = fetchCalls;
+          const next: ModelState = {
+            ...s,
+            pendingFetches: [...s.pendingFetches],
+          };
+
+          switch (action.kind) {
+            case "toggle": {
+              const willOpen = !s.open;
+              await act(async () => {
+                host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-toggle-presentation"]')!.click();
+              });
+              await microFlush();
+              next.open = willOpen;
+              if (willOpen && !s.loaded && s.fgFetchId === null) {
+                if (s.shownVersion !== null && s.shownVersion < s.serverVersion) {
+                  cov.reexpandedAfterCollapsedRefresh += 1;
+                }
+                const spawned = queue.shift()!;
+                next.fgFetchId = spawned.id;
+                next.activeSeq = spawned.seq;
+                next.pendingFetches.push(spawned);
+              } else if (!willOpen) {
+                next.fgFetchId = null;
+                next.activeSeq = ++seqCounter;
+              }
+              break;
+            }
+            case "bump_refresh": {
+              serverVersion += 1;
+              next.serverVersion = serverVersion;
+              next.refreshTick = s.refreshTick + 1;
+              await renderState(s.dir, next.refreshTick);
+              if (s.open) {
+                const spawned = queue.shift()!;
+                next.fgFetchId = spawned.id;
+                next.activeSeq = spawned.seq;
+                next.pendingFetches.push(spawned);
+              } else {
+                if (s.loaded) cov.refreshedWhileCollapsed += 1;
+                next.loaded = false;
+              }
+              break;
+            }
+            case "double_next": {
+              const btn = host.querySelector<HTMLButtonElement>('[data-testid="tw-okr-presentation-next"]')!;
+              await act(async () => {
+                btn.click();
+                btn.click();
+              });
+              await microFlush();
+              cov.doubleNextBlocked += 1;
+              const spawned = queue.shift()!;
+              next.fgFetchId = spawned.id;
+              next.activeSeq = spawned.seq;
+              next.pendingFetches.push(spawned);
+              break;
+            }
+            case "switch_dir": {
+              if (s.open || s.loaded) cov.dirSwitchReset += 1;
+              activeDir = action.dir;
+              await renderState(action.dir, s.refreshTick);
+              next.dir = action.dir;
+              next.open = false;
+              next.loaded = false;
+              next.shownVersion = null;
+              next.shownPage = null;
+              next.fgFetchId = null;
+              next.activeSeq = ++seqCounter;
+              break;
+            }
+            case "resolve_fetch": {
+              const req = next.pendingFetches.find((f) => f.id === action.fetchId)!;
+              next.pendingFetches = next.pendingFetches.filter((f) => f.id !== action.fetchId);
+              const isFresh = req.scope === s.dir && req.id === s.fgFetchId && !req.signal?.aborted;
+              await act(async () => {
+                req.resolve(
+                  new Response(
+                    JSON.stringify({
+                      ...makeBoard({ direction_id: req.scope }),
+                      presentation: makeMatrixPage(req.page, {
+                        layout_revision: req.version,
+                        observation_id: `obs_v${req.version}`,
+                        fact_digest: `dig_v${req.version}`,
+                      }),
+                    }),
+                    { status: 200, headers: { "Content-Type": "application/json" } },
+                  ),
+                );
+              });
+              await microFlush();
+              if (isFresh) {
+                cov.freshFetchApplied += 1;
+                next.loaded = true;
+                next.fgFetchId = null;
+                // Keep same-snapshot anchor check: only update shownVersion/shownPage if no drift
+                if (req.page === 1 || s.shownVersion === req.version) {
+                  next.shownVersion = req.version;
+                  next.shownPage = req.page;
+                }
+              } else {
+                cov.staleFetchDropped += 1;
+              }
+              break;
+            }
+          }
+
+          return {
+            state: next,
+            observed: {
+              fetchDelta: fetchCalls - beforeCalls,
+              expanded: host.querySelector('[data-testid="tw-okr-toggle-presentation"]')?.getAttribute("aria-expanded") === "true",
+              shownRev: host.querySelector('[data-testid="tw-okr-presentation-revision"]')?.textContent ?? null,
+              shownPage: host.querySelector('[data-testid="tw-okr-presentation-page-info"]')?.textContent ?? null,
+            },
+          };
+        },
+        invariants({ stateBefore, stateAfter, action, observed }) {
+          const errs: string[] = [];
+          if (action.kind === "double_next" && observed.fetchDelta !== 1) {
+            errs.push(`double_next fetchDelta=${observed.fetchDelta} expected=1`);
+          }
+          if (action.kind === "bump_refresh" && !stateBefore.open && observed.fetchDelta !== 0) {
+            errs.push(`collapsed bump_refresh fetched (${observed.fetchDelta})`);
+          }
+          if (observed.expanded !== stateAfter.open) {
+            errs.push(`expanded=${String(observed.expanded)} expected=${String(stateAfter.open)}`);
+          }
+          if (stateAfter.shownVersion === null) {
+            if (observed.shownRev !== null) errs.push(`unexpected rev="${observed.shownRev}" after reset`);
+          } else if (observed.shownRev && !observed.shownRev.includes(`v${stateAfter.shownVersion}`)) {
+            errs.push(`rev="${observed.shownRev}" expected v${stateAfter.shownVersion}`);
+          }
+          if (stateAfter.shownPage !== null && observed.shownPage && !observed.shownPage.includes(`Page ${stateAfter.shownPage} of 9`)) {
+            errs.push(`page="${observed.shownPage}" expected Page ${stateAfter.shownPage}`);
+          }
+          return errs;
+        },
+      };
+
+      const res = await runMbtAsync(model, seed, { steps: 30 });
+      expect(res.ok, res.violation ? JSON.stringify(res.violation) : undefined).toBe(true);
+    }
+
+    expect(cov.refreshedWhileCollapsed).toBeGreaterThan(0);
+    expect(cov.reexpandedAfterCollapsedRefresh).toBeGreaterThan(0);
+    expect(cov.doubleNextBlocked).toBeGreaterThan(0);
+    expect(cov.staleFetchDropped).toBeGreaterThan(0);
+    expect(cov.freshFetchApplied).toBeGreaterThan(0);
+    expect(cov.dirSwitchReset).toBeGreaterThan(0);
   });
 });

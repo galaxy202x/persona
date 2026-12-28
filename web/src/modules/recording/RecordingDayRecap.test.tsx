@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { recording } from "./module";
 import { handleUnauthorized, setToken } from "../../lib/api";
-import { dayTitle, type KBDetailResponse } from "../../lib/kb";
-import { minutesKeptUntil, recordingClock } from "./recording-view";
+import { dayTitle, type KBDetail, type KBDetailResponse } from "../../lib/kb";
+import { minutesKeptUntil, recordingClock, recordingView } from "./recording-view";
+import { RecordingDayRecap } from "./RecordingDayRecap";
+import { runMbtAsync, type AsyncMbtModel, type Prng } from "../../test/mbt-engine";
 import { setRosterDefault } from "../../lib/manager-choice";
 import { toast } from "../../ui/atoms";
 import { EntryDetail } from "../../views/knowledge/KBDetail";
@@ -747,5 +749,363 @@ describe("an open day's recap", () => {
     count = requests.length;
     act(() => vi.advanceTimersByTime(60_000));
     expect(requests).toHaveLength(count);
+  });
+});
+
+describe("all-day recap day switching and part discovery fencing", () => {
+  const auth = { token: "synthetic-owner-a", tokenOwner: "synthetic-owner-a", headers: { "X-Persona-Manager": "assistant" } };
+
+  const makeDayDetail = (
+    recId: string,
+    day: string,
+    startedAt: string,
+    part: number,
+    summary: string,
+    version = 1,
+    actionTitle = `Action ${recId}`,
+  ): KBDetail => ({
+    kind: "recordings",
+    id: recId,
+    path: `recordings/${recId}`,
+    meta: {
+      title: `Day · ${day}`,
+      kind: "day",
+      day,
+      tz: "Asia/Tokyo",
+      part,
+      started_at: startedAt,
+      complete: true,
+      device: "watch",
+      revision: version,
+      recap_state: "ready",
+      coverage: { to: 3600, gaps: [] },
+    },
+    segments: [{ start: 600, end: 610, text: `Spoken ${recId}` }],
+    recap: {
+      version,
+      revision: version,
+      generated_at: startedAt,
+      day,
+      covers: { from: 0, to: 3600 },
+      final: true,
+      summary,
+      timeline: [
+        { from: 600, to: 900, kind: "outside", title: `Entry ${recId}`, points: [{ text: `Point ${recId}`, at: 600 }] },
+      ],
+      actions: [{ id: "a1", what: actionTitle, at: 600 }],
+      gaps: [],
+      partial: false,
+      markdown: `# ${day}\n${summary}`,
+    },
+  });
+
+  const renderRecap = (detail: KBDetail, refresh = vi.fn(async () => true)) => {
+    const rec = recordingView(detail.kind, detail.meta, detail.segments)!;
+    act(() => {
+      root.render(
+        <RecordingDayRecap
+          detail={detail}
+          rec={rec}
+          auth={auth}
+          current={() => true}
+          refresh={refresh}
+          onSaved={saved}
+          onJump={() => {}}
+          onOpen={opened}
+        />,
+      );
+    });
+  };
+
+  it("clears previous day parts, resets search state, and aborts in-flight discovery when switching days", async () => {
+    const day1Start = "2026-11-11T08:00:00+09:00";
+    const day2Start = "2026-11-12T08:00:00+09:00";
+    const day1P1 = makeDayDetail("d1-p1", "2026-11-11", day1Start, 1, "Day 1 Part 1 summary");
+    const day1P2 = makeDayDetail("d1-p2", "2026-11-11", day1Start, 2, "Day 1 Part 2 summary");
+    const day2P1 = makeDayDetail("d2-p1", "2026-11-12", day2Start, 1, "Day 2 Part 1 summary");
+
+    renderRecap(day1P1);
+    const list1 = requests.find((r) => r.url === "/api/v1/recordings")!;
+    expect(list1).toBeDefined();
+    await reply(list1, {
+      recordings: [
+        { id: "d1-p1", kind: "day", day: "2026-11-11", started_at: day1Start },
+        { id: "d1-p2", kind: "day", day: "2026-11-11", started_at: day1Start },
+      ],
+    });
+    const part1 = requests.find((r) => r.url === "/api/v1/kb/recordings/d1-p2")!;
+    expect(part1).toBeDefined();
+    await reply(part1, { detail: day1P2 });
+    expect(section().textContent).toContain("Day 1 Part 2 summary");
+
+    // Switch to Day 2 while mounted: Day 1's part 2 must disappear immediately (even before Day 2's /recordings answers)
+    renderRecap(day2P1);
+    expect(section().textContent).toContain("Day 2 Part 1 summary");
+    expect(section().textContent).not.toContain("Day 1 Part 2 summary");
+
+    // If Day 2's /recordings fails, Day 1's part 2 must stay gone and failure notice must appear
+    const list2 = requests.filter((r) => r.url === "/api/v1/recordings").at(-1)!;
+    await reply(list2, { error: "down" }, 500);
+    expect(section().textContent).not.toContain("Day 1 Part 2 summary");
+    expect(section().querySelector("[data-recap-parts-failed]")).not.toBeNull();
+
+    // Start a fresh discovery on Day 2, then switch back to Day 1: Day 2's in-flight request must be aborted
+    renderRecap(day1P1);
+    const list3 = requests.filter((r) => r.url === "/api/v1/recordings").at(-1)!;
+    expect(list3.init.signal?.aborted).toBe(false);
+    renderRecap(day2P1);
+    expect(list3.init.signal?.aborted).toBe(true);
+  });
+
+  it("resets unchecked action exclusions when recap version updates or recording switches", async () => {
+    const day1Start = "2026-11-11T08:00:00+09:00";
+    const v1 = makeDayDetail("d1-p1", "2026-11-11", day1Start, 1, "Version 1", 1, "Old action");
+    const v2 = makeDayDetail("d1-p1", "2026-11-11", day1Start, 1, "Version 2", 2, "New action");
+
+    renderRecap(v1);
+    await reply(requests.at(-1)!, { recordings: [] });
+
+    const cb1 = section().querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(cb1.checked).toBe(true);
+    act(() => cb1.click());
+    expect(cb1.checked).toBe(false);
+
+    // Regenerated recap bumps version to 2 with same action id "a1": checkbox must reset to checked
+    renderRecap(v2);
+    const cb2 = section().querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(cb2.checked).toBe(true);
+  });
+
+  it("preserves day-part scope isolation and abort invariants across bounded seeded interleavings", async () => {
+    const dayStart: Record<"d1" | "d2", string> = {
+      d1: "2026-11-11T08:00:00+09:00",
+      d2: "2026-11-12T08:00:00+09:00",
+    };
+    const dayDate: Record<"d1" | "d2", string> = { d1: "2026-11-11", d2: "2026-11-12" };
+    const ownDetail = {
+      d1: makeDayDetail("d1-p1", dayDate.d1, dayStart.d1, 1, "Own D1"),
+      d2: makeDayDetail("d2-p1", dayDate.d2, dayStart.d2, 1, "Own D2"),
+    };
+    const otherDetail = {
+      d1: makeDayDetail("d1-p2", dayDate.d1, dayStart.d1, 2, "Extra D1 Part2"),
+      d2: makeDayDetail("d2-p2", dayDate.d2, dayStart.d2, 2, "Extra D2 Part2"),
+    };
+
+    interface TrackedReq {
+      id: number;
+      day: "d1" | "d2";
+      gen: number;
+      kind: "list" | "part";
+      req: Request;
+    }
+
+    type Action =
+      | { kind: "switch_day"; day: "d1" | "d2" }
+      | { kind: "retry" }
+      | { kind: "settle"; reqId: number; ok: boolean };
+
+    interface ModelState {
+      day: "d1" | "d2";
+      gen: number;
+      search: "searching" | "found" | "failed";
+      hasExtra: boolean;
+      pending: TrackedReq[];
+    }
+
+    const cov = {
+      switchedWhileListPending: 0,
+      switchedWhilePartPending: 0,
+      staleListDropped: 0,
+      stalePartDropped: 0,
+      freshPartLoaded: 0,
+      freshListFailed: 0,
+      retriedAfterFail: 0,
+    };
+
+    const runSeed = async (seed: number, steps: number) => {
+      let nextId = 1;
+      let currentGen = 1;
+      let activeDay: "d1" | "d2" = "d1";
+
+      const collectNew = (beforeLen: number, day: "d1" | "d2", gen: number): TrackedReq[] => {
+        const added: TrackedReq[] = [];
+        for (let i = beforeLen; i < requests.length; i++) {
+          const r = requests[i]!;
+          if (r.url === "/api/v1/recordings") {
+            added.push({ id: nextId++, day, gen, kind: "list", req: r });
+          } else if (r.url.startsWith("/api/v1/kb/recordings/")) {
+            added.push({ id: nextId++, day, gen, kind: "part", req: r });
+          }
+        }
+        return added;
+      };
+
+      const model: AsyncMbtModel<
+        ModelState,
+        Action,
+        { showsOwn: boolean; showsOwnExtra: boolean; showsForeignExtra: boolean; showsFailed: boolean; staleAborted: boolean }
+      > = {
+        name: "recording-day-recap-parts-fencing",
+        async initial() {
+          requests.length = 0;
+          nextId = 1;
+          currentGen = 1;
+          activeDay = "d1";
+          await act(async () => root.unmount());
+          root = createRoot(host);
+          const before = requests.length;
+          renderRecap(ownDetail.d1);
+          const created = collectNew(before, "d1", 1);
+          return {
+            day: "d1",
+            gen: 1,
+            search: "searching",
+            hasExtra: false,
+            pending: created,
+          };
+        },
+        actions(s: ModelState, rng: Prng): readonly Action[] {
+          const list: Action[] = [];
+          list.push({ kind: "switch_day", day: s.day === "d1" ? "d2" : "d1" });
+          if (s.search === "failed") list.push({ kind: "retry" });
+          if (s.pending.length > 0) {
+            const p = rng.pick(s.pending);
+            list.push({ kind: "settle", reqId: p.id, ok: rng.bool(0.65) });
+          }
+          return list;
+        },
+        async step(s: ModelState, action: Action) {
+          let next: ModelState = { ...s, pending: [...s.pending] };
+          let staleAborted = true;
+
+          switch (action.kind) {
+            case "switch_day": {
+              const prevPending = s.pending.filter((p) => p.gen === s.gen);
+              if (prevPending.some((p) => p.kind === "list")) cov.switchedWhileListPending += 1;
+              if (prevPending.some((p) => p.kind === "part")) cov.switchedWhilePartPending += 1;
+              currentGen += 1;
+              activeDay = action.day;
+              const before = requests.length;
+              renderRecap(ownDetail[action.day]);
+              for (const p of prevPending) {
+                if (!p.req.init.signal?.aborted) staleAborted = false;
+              }
+              const created = collectNew(before, action.day, currentGen);
+              next = {
+                day: action.day,
+                gen: currentGen,
+                search: "searching",
+                hasExtra: false,
+                pending: [...next.pending, ...created],
+              };
+              break;
+            }
+            case "retry": {
+              const retryBtn = section().querySelector<HTMLButtonElement>("[data-recap-parts-failed] button");
+              if (retryBtn && !retryBtn.disabled) {
+                cov.retriedAfterFail += 1;
+                currentGen += 1;
+                const before = requests.length;
+                act(() => retryBtn.click());
+                const created = collectNew(before, s.day, currentGen);
+                next = {
+                  ...next,
+                  gen: currentGen,
+                  pending: [...next.pending, ...created],
+                };
+              }
+              break;
+            }
+            case "settle": {
+              const target = next.pending.find((p) => p.id === action.reqId)!;
+              next.pending = next.pending.filter((p) => p.id !== action.reqId);
+              const isCurrent = target.gen === s.gen && target.day === activeDay;
+              const before = requests.length;
+              if (target.kind === "list") {
+                if (action.ok) {
+                  await reply(target.req, {
+                    recordings: [
+                      { id: `${target.day}-p1`, kind: "day", day: dayDate[target.day], started_at: dayStart[target.day] },
+                      { id: `${target.day}-p2`, kind: "day", day: dayDate[target.day], started_at: dayStart[target.day] },
+                    ],
+                  });
+                } else {
+                  await reply(target.req, { error: "list_err" }, 500);
+                }
+              } else {
+                if (action.ok) {
+                  await reply(target.req, { detail: otherDetail[target.day] });
+                } else {
+                  await reply(target.req, { error: "part_err" }, 500);
+                }
+              }
+              const created = collectNew(before, target.day, target.gen);
+              next.pending = [...next.pending, ...created];
+              if (isCurrent) {
+                if (target.kind === "list") {
+                  if (!action.ok) {
+                    cov.freshListFailed += 1;
+                    next.search = "failed";
+                  }
+                } else {
+                  if (action.ok) {
+                    cov.freshPartLoaded += 1;
+                    next.search = "found";
+                    next.hasExtra = true;
+                  } else {
+                    next.search = "failed";
+                  }
+                }
+              } else {
+                if (target.kind === "list") cov.staleListDropped += 1;
+                else cov.stalePartDropped += 1;
+              }
+              break;
+            }
+          }
+
+          const text = section().textContent ?? "";
+          const otherDay: "d1" | "d2" = next.day === "d1" ? "d2" : "d1";
+          return {
+            state: next,
+            observed: {
+              showsOwn: text.includes(ownDetail[next.day].recap!.summary),
+              showsOwnExtra: text.includes(otherDetail[next.day].recap!.summary),
+              showsForeignExtra: text.includes(otherDetail[otherDay].recap!.summary),
+              showsFailed: section().querySelector("[data-recap-parts-failed]") !== null,
+              staleAborted,
+            },
+          };
+        },
+        invariants({ stateAfter, observed }) {
+          const errs: string[] = [];
+          if (!observed.showsOwn) errs.push(`missing own summary for ${stateAfter.day}`);
+          if (observed.showsForeignExtra) errs.push(`leaked foreign day part into ${stateAfter.day}`);
+          if (observed.showsOwnExtra !== stateAfter.hasExtra) {
+            errs.push(`showsOwnExtra=${String(observed.showsOwnExtra)} expected=${String(stateAfter.hasExtra)}`);
+          }
+          if (observed.showsFailed !== (stateAfter.search === "failed")) {
+            errs.push(`showsFailed=${String(observed.showsFailed)} expected=${String(stateAfter.search === "failed")}`);
+          }
+          if (!observed.staleAborted) errs.push("previous day discovery was not aborted on day switch");
+          return errs;
+        },
+      };
+
+      const res = await runMbtAsync(model, seed, { steps });
+      expect(res.ok, res.violation ? JSON.stringify(res.violation) : undefined).toBe(true);
+    };
+
+    for (let seed = 1; seed <= 25; seed++) {
+      await runSeed(seed, 30);
+    }
+
+    expect(cov.switchedWhileListPending).toBeGreaterThan(0);
+    expect(cov.switchedWhilePartPending).toBeGreaterThan(0);
+    expect(cov.staleListDropped).toBeGreaterThan(0);
+    expect(cov.stalePartDropped).toBeGreaterThan(0);
+    expect(cov.freshPartLoaded).toBeGreaterThan(0);
+    expect(cov.freshListFailed).toBeGreaterThan(0);
+    expect(cov.retriedAfterFail).toBeGreaterThan(0);
   });
 });

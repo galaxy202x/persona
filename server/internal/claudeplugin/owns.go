@@ -25,9 +25,6 @@ func (m *Manager) Owns(ctx context.Context, id, dir string) (ok bool, why string
 	if id != m.Bundle.ID() {
 		return false, fmt.Sprintf("%s is not this build's plugin (%s)", id, m.Bundle.ID())
 	}
-	if same, err := holdsExactly(m.MarketRoot(), m.Bundle.marketFiles()); err != nil || !same {
-		return false, fmt.Sprintf("%s does not hold this build's plugin", m.MarketRoot())
-	}
 	if m.FindClaude == nil {
 		return false, "no Claude Code to ask"
 	}
@@ -35,9 +32,15 @@ func (m *Manager) Owns(ctx context.Context, id, dir string) (ok bool, why string
 	defer m.mu.Unlock()
 	unlock, err := lockFile(filepath.Join(m.DataDir, lockName))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Sprintf("%s does not hold this build's plugin", m.MarketRoot())
+		}
 		return false, err.Error()
 	}
 	defer unlock()
+	if same, err := holdsExactly(m.MarketRoot(), m.Bundle.marketFiles()); err != nil || !same {
+		return false, fmt.Sprintf("%s does not hold this build's plugin", m.MarketRoot())
+	}
 	claude, found := m.FindClaude(ctx)
 	if !found {
 		return false, "no Claude Code to ask"

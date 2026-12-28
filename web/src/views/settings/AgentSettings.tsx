@@ -2,7 +2,7 @@
 // computer, picked at the top (online ones; the choice is remembered). A change is sent at once (PUT {key, value},
 // null = back to the default) and rolled back if that computer refuses; "Change all online machines" sends it to every online
 // computer, and a row's ⋯ pushes its value to all of them. The footer says which file changes and when it applies.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AGENT_TEXT,
   applySummary,
@@ -21,7 +21,7 @@ import {
   type ApplyResult,
   type SettingValue,
 } from "../../lib/agent-settings";
-import { api, enc, errorText } from "../../lib/api";
+import { api, credentialOwner, enc, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { t } from "../../i18n";
 import { machineWithHub } from "../../lib/mesh";
 import { suggestModelId, typedModelProblem } from "../../lib/model-id-input";
@@ -41,11 +41,16 @@ const controlClass = "h-8 rounded-control bg-field px-2.5 text-[12.5px] text-ink
 
 export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { agent: AgentKind; hideDefaultLauncherHealth?: boolean }) {
   const text = AGENT_TEXT[agent];
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   // the current assistant's computers (docs/assistant/managers.md "The current assistant"): all of them with one
   const machines = useScopedMachines();
   const online = useMemo(() => machines.filter((m) => m.online), [machines]);
   const [mid, setMid] = useState(() => localStorage.getItem(MACHINE_KEY) ?? "");
   const [applyAll, setApplyAll] = useState(() => localStorage.getItem(ALL_KEY) !== "0"); // on by default, as on iOS
+  // The remembered computer while it is online, else the first online one.
+  const shown = pickMachine(machines, mid);
+  const scope = JSON.stringify([shown, agent, owner]);
+  const [renderedScope, setRenderedScope] = useState(scope);
   const [settings, setSettings] = useState<AgentSetting[] | null>(null);
   const [error, setError] = useState("");
   // The keys with a save in flight: each row stays disabled until its own save ends, whatever else finishes first.
@@ -55,25 +60,75 @@ export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { ag
   const saving = useRef(new Set<string>());
   const started = useRef(0);
   const [reload, setReload] = useState(0);
-  const current = useRef(mid);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scope);
+  const loadSeqRef = useRef(0);
+  const getCtrlRef = useRef<AbortController | null>(null);
 
-  // The remembered computer while it is online, else the first online one.
-  const shown = pickMachine(machines, mid);
-  current.current = shown;
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
+    setSettings(null);
+    setError("");
+    setBusy(new Set());
+  }
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      loadSeqRef.current += 1;
+      saving.current.clear();
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    }
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      loadSeqRef.current += 1;
+      saving.current.clear();
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, []);
+
   const name = (id: string) => machineWithHub(id, machines);
 
   useEffect(() => {
     if (!shown) return;
-    let dead = false;
+    const epoch = scopeEpochRef.current;
+    const seq = ++loadSeqRef.current;
+    const targetOwner = owner;
+    getCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    getCtrlRef.current = ctrl;
     setSettings(null);
     setError("");
-    api<{ settings: AgentSetting[] }>(`/machines/${enc(shown)}/${text.path}`)
-      .then((r) => !dead && setSettings(r.settings ?? []))
-      .catch((e) => !dead && setError(errorText(e)));
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ctrl.signal.aborted &&
+      scopeEpochRef.current === epoch &&
+      loadSeqRef.current === seq &&
+      credentialOwner() === targetOwner;
+    api<{ settings: AgentSetting[] }>(`/machines/${enc(shown)}/${text.path}`, { signal: ctrl.signal })
+      .then((r) => {
+        if (isCurrent()) setSettings(r.settings ?? []);
+      })
+      .catch((e) => {
+        if (isCurrent() && !isAbort(e)) setError(errorText(e));
+      })
+      .finally(() => {
+        if (getCtrlRef.current === ctrl) getCtrlRef.current = null;
+      });
     return () => {
-      dead = true;
+      ctrl.abort();
+      if (getCtrlRef.current === ctrl) getCtrlRef.current = null;
     };
-  }, [shown, text.path, reload]);
+  }, [shown, text.path, owner, reload]);
 
   const choose = (id: string) => {
     setMid(id);
@@ -99,17 +154,27 @@ export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { ag
   // shown computer refuses, and says what happened. While another row's save is in flight (or one started after
   // this), the answer's list may hold that row's old value, so only this row is taken from it.
   const change = async (s: AgentSetting, value: SettingValue) => {
+    if (!mountedRef.current || !shown || saving.current.has(s.key)) return;
     const target = shown;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
     const seq = ++started.current;
+    loadSeqRef.current += 1;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
     saving.current.add(s.key);
     setSettings((cur) => cur && withValue(cur, s.key, value));
     markBusy(s.key, true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     const ids = applyAll ? [target, ...online.map((m) => m.id).filter((id) => id !== target)] : [target];
     const results: ApplyResult[] = await Promise.all(
       ids.map(async (id) => {
         try {
           const r = await put(id, s.key, value);
-          if (id === target && current.current === target && r.settings) {
+          if (id === target && isCurrent() && r.settings) {
             const alone = saving.current.size === 1 && started.current === seq;
             const answered = r.settings.find((x) => x.key === s.key);
             if (alone) setSettings(r.settings);
@@ -117,11 +182,12 @@ export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { ag
           }
           return { id, name: name(id) };
         } catch (e) {
-          if (id === target && current.current === target) setSettings((cur) => cur && cur.map((row) => row.key === s.key ? s : row));
+          if (id === target && isCurrent()) setSettings((cur) => cur && cur.map((row) => row.key === s.key ? s : row));
           return { id, name: name(id), error: errorText(e) };
         }
       }),
     );
+    if (!isCurrent()) return;
     saving.current.delete(s.key);
     markBusy(s.key, false);
     const sum = applySummary(results);
@@ -130,9 +196,17 @@ export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { ag
 
   // ⋯ › "Apply to all online machines": this computer's value (unset = the default) on every other online one.
   const pushToAll = async (s: AgentSetting) => {
+    if (!mountedRef.current || !shown || saving.current.has(s.key)) return;
     const others = online.filter((m) => m.id !== shown);
     if (!others.length) return toast(t("settings-agentsettings.no_other_online"), "info");
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    saving.current.add(s.key);
     markBusy(s.key, true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     const results: ApplyResult[] = await Promise.all(
       others.map((m) =>
         put(m.id, s.key, s.value ?? null).then(
@@ -141,6 +215,8 @@ export function AgentSettings({ agent, hideDefaultLauncherHealth = false }: { ag
         ),
       ),
     );
+    if (!isCurrent()) return;
+    saving.current.delete(s.key);
     markBusy(s.key, false);
     const sum = applySummary(results);
     toast(sum.ok ? t("settings-agentsettings.pushed_to_others", { title: settingTitle(s), value: valueText(s.value ?? null, s.key), count: results.length }) : t("settings-agentsettings.toast_failed", { title: settingTitle(s), summary: sum.text }), sum.ok ? "ok" : "error");

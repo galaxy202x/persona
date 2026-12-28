@@ -665,6 +665,102 @@ func TestResourceJSONFileTooLarge(t *testing.T) {
 	}
 }
 
+// Server-side download refusals (234037 / HTTP 413 too large, 234009 external group restriction,
+// 234038 restricted file) never retry (even on 5xx/429 wrappers); 234037 and HTTP 413 wrap ErrTooLarge
+// while preserving the underlying *APIError code.
+func TestResourceAttachmentRefusalCodes(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantCode   int
+		wantTooBig bool
+	}{
+		{
+			name:       "234037 on 400 wraps ErrTooLarge without retry",
+			status:     http.StatusBadRequest,
+			body:       `{"code":234037,"msg":"file size exceeds limit"}`,
+			wantCode:   234037,
+			wantTooBig: true,
+		},
+		{
+			name:       "234037 on 500 still refuses without retry",
+			status:     http.StatusInternalServerError,
+			body:       `{"code":234037,"msg":"file size exceeds limit"}`,
+			wantCode:   234037,
+			wantTooBig: true,
+		},
+		{
+			name:       "HTTP 413 without JSON wraps ErrTooLarge without retry",
+			status:     http.StatusRequestEntityTooLarge,
+			body:       "",
+			wantCode:   http.StatusRequestEntityTooLarge,
+			wantTooBig: true,
+		},
+		{
+			name:       "HTTP 413 with 234037 body keeps 234037 and ErrTooLarge",
+			status:     http.StatusRequestEntityTooLarge,
+			body:       `{"code":234037,"msg":"payload too large"}`,
+			wantCode:   234037,
+			wantTooBig: true,
+		},
+		{
+			name:       "234009 external group restriction does not retry",
+			status:     http.StatusForbidden,
+			body:       `{"code":234009,"msg":"external group resource restricted"}`,
+			wantCode:   234009,
+			wantTooBig: false,
+		},
+		{
+			name:       "234009 on 500 still forces retry=false",
+			status:     http.StatusInternalServerError,
+			body:       `{"code":234009,"msg":"external group resource restricted"}`,
+			wantCode:   234009,
+			wantTooBig: false,
+		},
+		{
+			name:       "234038 restricted file does not retry",
+			status:     http.StatusBadRequest,
+			body:       `{"code":234038,"msg":"file is restricted"}`,
+			wantCode:   234038,
+			wantTooBig: false,
+		},
+		{
+			name:       "234038 on 503 still forces retry=false",
+			status:     http.StatusServiceUnavailable,
+			body:       `{"code":234038,"msg":"file is restricted"}`,
+			wantCode:   234038,
+			wantTooBig: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, hits, _ := retryAPIClient(t, func(w http.ResponseWriter, _ *http.Request, _ *atomic.Int32) {
+				if tc.body != "" {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			slept := recordSleeps()
+			b, _, err := downloadOnce(context.Background(), c)
+			if b != nil || err == nil {
+				t.Fatalf("b=%q err=%v, want nil body and error", b, err)
+			}
+			if hits.Load() != 1 || len(*slept) != 0 {
+				t.Fatalf("hits=%d sleeps=%v, want 1 hit and 0 sleeps", hits.Load(), *slept)
+			}
+			if gotTooBig := errors.Is(err, ErrTooLarge); gotTooBig != tc.wantTooBig {
+				t.Fatalf("errors.Is(err, ErrTooLarge)=%v, want %v (err=%v)", gotTooBig, tc.wantTooBig, err)
+			}
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Code != tc.wantCode || ErrorCode(err) != tc.wantCode {
+				t.Fatalf("apiErr=%+v ErrorCode=%d, want code %d (err=%v)", apiErr, ErrorCode(err), tc.wantCode, err)
+			}
+		})
+	}
+}
+
 // A token-gone answer (non-200) is retried once with a fresh token; a second one is the error.
 func TestResourceTokenGoneIsRetriedOnce(t *testing.T) {
 	for _, tc := range []struct {

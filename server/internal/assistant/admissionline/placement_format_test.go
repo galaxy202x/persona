@@ -35,5 +35,11 @@ func TestPlacementFormatHelpers(t *testing.T) {
 		if !strings.Contains(text, "3") || !strings.Contains(text, "@audit") || !strings.Contains(text, "http://127.0.0.1:8088") {
 			t.Errorf("PlacementHitText(%s) = %q, want stage, role, and reason", lang, text)
 		}
+		for _, key := range []string{"candidate_cooldown", "workspace_prepared"} {
+			got := PlacementHitText(lang, NewPlacementHitView(key, nil))
+			if got == "" || got == key || strings.Contains(got, "assistant-tasks.") || strings.ContainsAny(got, "{}") {
+				t.Errorf("PlacementHitText(%s, %q) = %q, want localized text", lang, key, got)
+			}
+		}
 	}
 }

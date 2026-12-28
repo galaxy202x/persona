@@ -34,7 +34,6 @@
   "bad_orchestration_policy": "任务编排方式必须是 guided 或 autonomous。",
   "bad_permission_tier": "权限等级必须是 default、acceptEdits、auto 或 bypassPermissions。",
   "full_access_confirmation_required": "开启完全访问（bypassPermissions）必须携带本人的显式确认（confirm_autonomous: true）。",
-  "model_led_bundle_retired": "均衡档（model_led）已停用，它的推荐配套也随之停用。相关能力已并入全托管；如需要，可通过设置确认卡片经本人确认开启，或在 App / 网页设置中开启全托管。",
   "autonomous_confirmation_required": "开启全托管模式必须携带本人的显式二次确认（confirm_autonomous: true）。",
   "bad_max_rework_rounds": "max_rework_rounds 必须为 1 至 {max} 的整数。",
   "bad_autopull_idle_directions": "autopull_idle_directions 必须为 true 或 false。",

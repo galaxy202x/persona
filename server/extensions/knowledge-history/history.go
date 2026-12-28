@@ -192,12 +192,19 @@ func failed(ctx context.Context, code string, err error) error {
 // The driver never receives an engine or the selection document.
 type Host interface {
 	historySource
+	controlHost
+	Connected() bool
+}
+
+// controlHost deliberately has no page, anchor or media reader.
+type controlHost interface {
+	Archives(context.Context) ([]history.ArchiveSource, error)
+	Chats(context.Context, string) ([]history.HistoryChat, error)
 	Language(context.Context) Language
 	Assets(context.Context) (Assets, error)
 	HistorySettings(context.Context) *history.KBHistory
 	History(context.Context) *history.KBHistory
 	Location(context.Context) *time.Location
-	Connected() bool
 	Wake()
 	Stopped(context.Context, string, Reason)
 	Logf(string, ...any)
@@ -208,16 +215,26 @@ type Host interface {
 // Reason is why a run stopped, as the push says it.
 type Reason = historyReason
 
-// Driver shares one call lock and running source across a manager's tools and runs.
-type Driver struct {
-	host     Host
+// Controls owns the user operations, including when no worker exists.
+type Controls struct {
+	host     controlHost
 	instance string
 	alerts   historyAlerts
 	calls    sync.Mutex
 	running  atomic.Pointer[string]
 }
 
-func NewDriver(h Host, instance string) *Driver { return &Driver{host: h, instance: instance} }
+func NewControls(h controlHost, instance string) *Controls {
+	return &Controls{host: h, instance: instance}
+}
+
+// Driver uses the same call lock, lease identity and alerts as user operations.
+type Driver struct {
+	host    Host
+	control *Controls
+}
+
+func NewDriver(h Host, c *Controls) *Driver { return &Driver{host: h, control: c} }
 
 // Each invocation gets fresh pacing and scheduling state. Only persisted
 // checkpoints and the lease cross process boundaries.
@@ -246,7 +263,7 @@ func (s *Driver) newRun(data string) *historyDriver {
 		data: data, src: h, assets: h.Assets, cfg: h.History, connected: h.Connected,
 		now: time.Now, sleep: sleepCtx,
 		rng:  mrand.New(mrand.NewPCG(mrand.Uint64(), mrand.Uint64())),
-		logf: h.Logf, notify: h.Stopped, alerts: &s.alerts, calls: &s.calls, instance: s.instance, running: &s.running,
+		logf: h.Logf, notify: h.Stopped, alerts: &s.control.alerts, calls: &s.control.calls, instance: s.control.instance, running: &s.control.running,
 		timeout:          CallTimeout,
 		pressureProbe:    probe,
 		pressure:         newPressureController(defaultPressurePolicy()),

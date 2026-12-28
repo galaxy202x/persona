@@ -1,4 +1,5 @@
 {
+  "answer_unsent": "The last answer did not reach Codex. Please choose again.",
   "exec_allow": "Always allow commands starting with {prefix} across sessions",
   "exec_scope": "Changing a listed argument or adding another command may require approval again.",
   "network_allow": "Always allow access to {host} across sessions",

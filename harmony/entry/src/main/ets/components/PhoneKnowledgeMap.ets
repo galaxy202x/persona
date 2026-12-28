@@ -35,43 +35,67 @@ export struct PhoneKnowledgeMap {
   @Local pointShown:boolean=false;
   private reader:PhoneKnowledgeSelectionModel=new PhoneKnowledgeSelectionModel();
   private scenes:Map<string,MapScene>=new Map<string,MapScene>();
+  private mounted:boolean=false;
   private revision:number=0;
   private epoch:number=0;
   private scope:string='';
   private generation:number=0;
 
-  aboutToAppear():void { this.begin(); }
-  aboutToDisappear():void { this.epoch++;this.revision++;this.reader.close(); }
-  @Monitor('model.profile','model.connected') ownerChanged():void { this.begin(); }
+  aboutToAppear():void { this.mounted=true;this.begin(); }
+  aboutToDisappear():void { this.mounted=false;this.epoch++;this.revision++;this.busy=false;this.point=undefined;this.pointShown=false;this.reader.close(); }
+  @Monitor('model','model.profile','model.connected') ownerChanged():void {
+    if (!this.mounted) return;
+    this.begin();
+  }
 
   private begin():void {
     const epoch=++this.epoch;
-    this.revision++;this.scenes.clear();this.lines=[];this.stats=[];this.mode='topics';this.point=undefined;this.pointShown=false;
+    const rev=++this.revision;
+    this.scenes.clear();this.lines=[];this.stats=[];this.mode='topics';this.point=undefined;this.pointShown=false;
+    this.problem=false;this.failed=0;this.curating=undefined;this.busy=true;
     this.scope=this.model.scope();this.generation=this.model.connectionGeneration();
     this.reader.open(this.model,true).then(()=>{
-      if (epoch===this.epoch) this.selectMode('topics');
+      if (epoch===this.epoch && rev===this.revision && this.mounted) void this.selectMode('topics');
+    }).catch(()=>{
+      if (epoch===this.epoch && rev===this.revision && this.mounted) { this.busy=false;this.problem=true; }
     });
   }
-  private live():boolean { return this.model.owns(this.generation,this.scope); }
+  private sameScopeLive():boolean {
+    return this.mounted && this.model.connected && this.model.scope()===this.scope && this.model.owns(this.model.connectionGeneration(),this.scope);
+  }
+  private live():boolean {
+    return this.mounted && this.model.scope()===this.scope && this.model.owns(this.model.connectionGeneration(),this.scope);
+  }
   private display(scene:MapScene):void {
     this.lines=flattenMap(scene.roots,scene.expanded);this.stats=scene.stats;this.failed=scene.failed;this.curating=scene.curating;
   }
   private async selectMode(mode:string,refresh:boolean=false):Promise<void> {
+    if (!this.mounted) return;
+    const owner=this.model;
+    const epoch=this.epoch;
     const rev=++this.revision;this.mode=mode;this.problem=false;this.failed=0;this.curating=undefined;
+    if (!this.sameScopeLive()) { this.busy=false;this.lines=[];this.stats=[];this.problem=true;return; }
     const cached=this.scenes.get(mode);
     if (cached && !refresh) { this.busy=false;this.display(cached);return; }
     this.busy=true;this.lines=[];this.stats=[];
     try {
+      const currentGen=owner.connectionGeneration();
+      if (this.generation!==currentGen) {
+        await this.reader.open(owner,true);
+        if (rev!==this.revision || epoch!==this.epoch || !this.mounted || owner!==this.model) return;
+        if (!this.sameScopeLive()) { this.problem=true;return; }
+        this.generation=owner.connectionGeneration();
+      }
       const data:KnowledgeMapData|undefined=await this.reader.readOutline(mode);
-      if (rev!==this.revision) return;
-      if (!data || !this.live()) { this.problem=true;return; }
+      if (rev!==this.revision || epoch!==this.epoch || !this.mounted || owner!==this.model) return;
+      if (!data || !this.sameScopeLive()) { this.problem=true;return; }
       const scene=new MapScene();
       scene.roots=mode==='topics' ? topicOutline(data.items,data.details,(k:string)=>tr(k)) :
         projectOutline(data.items,data.details,(k:string)=>tr(k));
       scene.expanded=initialMapExpansion(scene.roots);scene.failed=data.failed;scene.curating=data.curating;
       scene.stats=knowledgeMapStats(mode,scene.roots,tr('map_summary'));
       this.scenes.set(mode,scene);this.display(scene);
-    } catch (_) { if (rev===this.revision) this.problem=true; }
+    } catch (_) { if (rev===this.revision && epoch===this.epoch && this.mounted) this.problem=true; }
     finally { if (rev===this.revision) this.busy=false; }
   }
   private toggle(n:KnowledgeMapNode):void {
@@ -232,9 +256,11 @@ export struct PhoneKnowledgeMap {
   }
   private async copyPoint():Promise<void> {
     const value=this.point?.title;
+    const owner=this.model;
+    const epoch=this.epoch;
     if (!value || !this.live()) return;
     try { await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,value)); }
-    catch (error) { if (this.live()) this.model.reportError(error as Error); }
+    catch (error) { if (this.mounted && epoch===this.epoch && owner===this.model && this.live()) owner.reportError(error as Error); }
   }
   @Builder pill(text:string) {
     Text(text).fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))

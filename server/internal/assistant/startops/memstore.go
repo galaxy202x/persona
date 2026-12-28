@@ -116,12 +116,12 @@ func (m *MemStore) BindAssistantStartTarget(_ context.Context, opID proto.StartO
 }
 
 // FinishAssistantStartOp writes a final or unknown outcome once over an unfinished receipt.
-func (m *MemStore) FinishAssistantStartOp(_ context.Context, opID proto.StartOpID, state db.AssistantStartOpState, result []byte) error {
+func (m *MemStore) FinishAssistantStartOp(_ context.Context, opID proto.StartOpID, state db.AssistantStartOpState, result []byte) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	op, ok := m.ops[opID]
 	if !ok || !isUnfinished(op) {
-		return nil
+		return false, nil
 	}
 	op.State = state
 	if len(result) > 0 {
@@ -132,7 +132,7 @@ func (m *MemStore) FinishAssistantStartOp(_ context.Context, opID proto.StartOpI
 	op.RecoveredAt = time.Time{}
 	op.UpdatedAt = m.nowTime()
 	m.ops[opID] = op
-	return nil
+	return true, nil
 }
 
 // ForgetAssistantStartOp deletes an unfinished receipt so a retry can claim and run again.
@@ -148,12 +148,12 @@ func (m *MemStore) ForgetAssistantStartOp(_ context.Context, opID proto.StartOpI
 }
 
 // ReconcileAssistantStartOp upgrades an unknown receipt to done once the node confirms the conversation started.
-func (m *MemStore) ReconcileAssistantStartOp(_ context.Context, opID proto.StartOpID, machine wireids.MachineID, result []byte) error {
+func (m *MemStore) ReconcileAssistantStartOp(_ context.Context, opID proto.StartOpID, machine wireids.MachineID, result []byte) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	op, ok := m.ops[opID]
 	if !ok || op.State != db.AssistantStartOpUnknown || machine == "" || op.TargetMachineID != machine {
-		return nil
+		return false, nil
 	}
 	op.State = db.AssistantStartOpDone
 	if len(result) > 0 {
@@ -164,7 +164,7 @@ func (m *MemStore) ReconcileAssistantStartOp(_ context.Context, opID proto.Start
 	op.RecoveredAt = time.Time{}
 	op.UpdatedAt = m.nowTime()
 	m.ops[opID] = op
-	return nil
+	return true, nil
 }
 
 // DeleteExpiredAssistantStartOp deletes one non-pending receipt created at or before the cutoff.

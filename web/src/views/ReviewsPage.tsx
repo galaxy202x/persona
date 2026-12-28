@@ -150,14 +150,42 @@ export function ReviewsPage({
   const tabsID = useId();
   const moreMenu = useMenu();
   const docPreviewRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const listReqRef = useRef(0);
   const detailReqRef = useRef(0);
+  const detailEpochRef = useRef(0);
+  const actionBusyRef = useRef(false);
+  const digestBusyRef = useRef(false);
+  const handoffBusyRef = useRef(false);
+  const createInviteBusyRef = useRef(false);
+  const revokingInvitesRef = useRef(new Set<string>());
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const detailRef = useRef(detail);
   detailRef.current = detail;
 
+  const isDetailCurrent = (epoch: number, targetId: string) =>
+    mountedRef.current && detailEpochRef.current === epoch && selectedIdRef.current === targetId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listReqRef.current += 1;
+      detailReqRef.current += 1;
+      detailEpochRef.current += 1;
+      actionBusyRef.current = false;
+      digestBusyRef.current = false;
+      handoffBusyRef.current = false;
+      createInviteBusyRef.current = false;
+      revokingInvitesRef.current.clear();
+    };
+  }, []);
+
   const loadList = useCallback(async () => {
+    const reqId = ++listReqRef.current;
     if (!moduleOn("external-review")) {
+      if (!mountedRef.current || listReqRef.current !== reqId) return;
       setReviews([]);
       setListError("");
       setListBusy(false);
@@ -167,18 +195,28 @@ export function ReviewsPage({
     setListError("");
     try {
       const res = await listReviewShares();
+      if (!mountedRef.current || listReqRef.current !== reqId) return;
       const list = res.reviews ?? [];
       setReviews(list);
       setReviewsUnreadCount(sumUnreadReviewComments(list));
     } catch {
+      if (!mountedRef.current || listReqRef.current !== reqId) return;
       setListError(lbl("error"));
     } finally {
-      setListBusy(false);
+      if (mountedRef.current && listReqRef.current === reqId) {
+        setListBusy(false);
+      }
     }
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
     const reqId = ++detailReqRef.current;
+    const epoch = detailEpochRef.current;
+    const stillCurrent = () =>
+      mountedRef.current &&
+      detailReqRef.current === reqId &&
+      detailEpochRef.current === epoch &&
+      selectedIdRef.current === id;
     setDetail(null);
     setDetailBusy(true);
     setDetailError("");
@@ -186,11 +224,11 @@ export function ReviewsPage({
     setHighlightCommentId(null);
     try {
       const res = await getReviewShare(id);
-      if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
+      if (!stillCurrent()) return;
       const invites = Array.isArray(res.invites)
         ? res.invites
         : (await listReviewInvites(id).catch(() => ({ invites: [] }))).invites ?? [];
-      if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
+      if (!stillCurrent()) return;
       const nextDetail = {
         review: res.review,
         assets: res.assets ?? [],
@@ -211,34 +249,46 @@ export function ReviewsPage({
 
       void markReviewShareSeen(id)
         .then((seen) => {
+          if (!mountedRef.current) return;
           setReviews((prev) =>
             prev.map((r) => (r.id === id ? { ...r, ...seen.review, unread_comment_count: 0 } : r)),
           );
-          if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
+          void refreshReviewsUnread();
+          if (!stillCurrent()) return;
           setDetail((cur) =>
             cur && cur.review.id === id
               ? { ...cur, review: { ...cur.review, ...seen.review, unread_comment_count: 0 } }
               : cur,
           );
-          void refreshReviewsUnread();
         })
         .catch(() => {});
     } catch {
-      if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
+      if (!stillCurrent()) return;
       setDetailError(lbl("error"));
     } finally {
-      if (detailReqRef.current === reqId) {
+      if (mountedRef.current && detailReqRef.current === reqId && detailEpochRef.current === epoch) {
         setDetailBusy(false);
       }
     }
   }, []);
 
   useEffect(() => {
-    if (!externalReviewOn) return;
+    if (!externalReviewOn) {
+      listReqRef.current += 1;
+      return;
+    }
     void loadList();
   }, [externalReviewOn, loadList]);
 
   useEffect(() => {
+    detailEpochRef.current += 1;
+    actionBusyRef.current = false;
+    digestBusyRef.current = false;
+    handoffBusyRef.current = false;
+    createInviteBusyRef.current = false;
+    revokingInvitesRef.current.clear();
+    setDigestBusy(false);
+    setHandoffAllBusy(false);
     if (!externalReviewOn) {
       detailReqRef.current++;
       setDetail(null);
@@ -329,6 +379,7 @@ export function ReviewsPage({
   }, [detail]);
 
   const handleCommentAdded = (targetId: string, c: ReviewExternalComment) => {
+    if (!mountedRef.current) return;
     const existingDetail = detailRef.current;
     const dupInDetail =
       existingDetail?.review.id === targetId &&
@@ -359,7 +410,7 @@ export function ReviewsPage({
   };
 
   const handleResolutionUpdated = (targetId: string, updated: ReviewExternalComment | undefined, ev: ReviewCommentEvent | undefined) => {
-    if (!updated?.id) return;
+    if (!mountedRef.current || !updated?.id) return;
     setDetail((cur) => {
       if (!cur || (targetId && cur.review.id !== targetId)) return cur;
       const nextComments = cur.comments.map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
@@ -384,76 +435,105 @@ export function ReviewsPage({
   };
 
   const handleToggleLock = async (nextLocked: boolean) => {
-    if (!detail || detail.review.id !== selectedId) return;
+    if (!detail || detail.review.id !== selectedId || actionBusyRef.current) return;
     const targetId = detail.review.id;
+    const epoch = detailEpochRef.current;
+    actionBusyRef.current = true;
     setDetailBusy(true);
     try {
       const res = await updateReviewShare(targetId, { locked: nextLocked });
+      if (!mountedRef.current) return;
       setReviews((prev) => prev.map((r) => (r.id === targetId ? { ...r, ...res.review } : r)));
-      if (selectedIdRef.current === targetId) {
+      if (isDetailCurrent(epoch, targetId)) {
         setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
       }
     } catch {
-      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
+      if (isDetailCurrent(epoch, targetId)) toast(lbl("error"), "error");
     } finally {
-      if (selectedIdRef.current === targetId) setDetailBusy(false);
+      if (mountedRef.current && detailEpochRef.current === epoch) {
+        actionBusyRef.current = false;
+        setDetailBusy(false);
+      }
     }
   };
 
   const handleRevoke = async () => {
-    if (!detail || detail.review.id !== selectedId) return;
+    if (!detail || detail.review.id !== selectedId || actionBusyRef.current) return;
     const targetId = detail.review.id;
-    const ok = await askConfirm({ title: lbl("confirm_revoke"), message: lbl("revoke_help"), confirmLabel: lbl("revoke"), destructive: true });
-    if (!ok || selectedIdRef.current !== targetId) return;
-    setDetailBusy(true);
+    const epoch = detailEpochRef.current;
+    actionBusyRef.current = true;
+    let confirmed = false;
     try {
+      const ok = await askConfirm({ title: lbl("confirm_revoke"), message: lbl("revoke_help"), confirmLabel: lbl("revoke"), destructive: true });
+      if (!ok || !isDetailCurrent(epoch, targetId)) return;
+      confirmed = true;
+      setDetailBusy(true);
       const res = await revokeReviewShare(targetId);
+      if (!mountedRef.current) return;
       setReviews((prev) => prev.map((r) => (r.id === targetId ? { ...r, ...res.review } : r)));
-      if (selectedIdRef.current === targetId) {
+      if (isDetailCurrent(epoch, targetId)) {
         setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
       }
     } catch {
-      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
+      if (isDetailCurrent(epoch, targetId)) toast(lbl("error"), "error");
     } finally {
-      if (selectedIdRef.current === targetId) setDetailBusy(false);
+      if (mountedRef.current && detailEpochRef.current === epoch) {
+        actionBusyRef.current = false;
+        if (confirmed) setDetailBusy(false);
+      }
     }
   };
 
   const handleSendDigest = async () => {
-    if (!detail || detail.review.id !== selectedId || digestBusy) return;
+    if (!detail || detail.review.id !== selectedId || digestBusy || digestBusyRef.current) return;
     const targetId = detail.review.id;
+    const epoch = detailEpochRef.current;
+    digestBusyRef.current = true;
     setDigestBusy(true);
     try {
       const res = await triggerReviewDigest(targetId);
-      toast(lbl(res.notified ? "digest_sent" : "digest_prepared", { digested: res.digested_count, total: res.total_comments }), "ok");
+      if (isDetailCurrent(epoch, targetId)) {
+        toast(lbl(res.notified ? "digest_sent" : "digest_prepared", { digested: res.digested_count, total: res.total_comments }), "ok");
+      }
     } catch {
-      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
+      if (isDetailCurrent(epoch, targetId)) toast(lbl("error"), "error");
     } finally {
-      setDigestBusy(false);
+      if (mountedRef.current && detailEpochRef.current === epoch) {
+        digestBusyRef.current = false;
+        setDigestBusy(false);
+      }
     }
   };
 
   const handleCreateInvite = async (input: NewReviewInvite): Promise<boolean> => {
-    if (!detail || detail.review.id !== selectedId) return false;
+    if (!detail || detail.review.id !== selectedId || createInviteBusyRef.current) return false;
     const targetId = detail.review.id;
+    const epoch = detailEpochRef.current;
+    createInviteBusyRef.current = true;
     try {
       const res = await createReviewInvite(targetId, input);
-      if (selectedIdRef.current === targetId) {
+      if (isDetailCurrent(epoch, targetId)) {
         setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, invites: [res.invite, ...cur.invites] } : cur));
       }
       return true;
     } catch {
-      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
+      if (isDetailCurrent(epoch, targetId)) toast(lbl("error"), "error");
       return false;
+    } finally {
+      if (mountedRef.current && detailEpochRef.current === epoch) {
+        createInviteBusyRef.current = false;
+      }
     }
   };
 
   const handleRevokeInvite = async (inviteId: string) => {
-    if (!detail || detail.review.id !== selectedId) return;
+    if (!detail || detail.review.id !== selectedId || revokingInvitesRef.current.has(inviteId)) return;
     const targetId = detail.review.id;
+    const epoch = detailEpochRef.current;
+    revokingInvitesRef.current.add(inviteId);
     try {
       const res = await revokeReviewInvite(targetId, inviteId);
-      if (selectedIdRef.current === targetId) {
+      if (isDetailCurrent(epoch, targetId)) {
         setDetail((cur) =>
           cur && cur.review.id === targetId
             ? { ...cur, invites: cur.invites.map((inv) => (inv.id === inviteId ? res.invite : inv)) }
@@ -461,7 +541,11 @@ export function ReviewsPage({
         );
       }
     } catch {
-      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
+      if (isDetailCurrent(epoch, targetId)) toast(lbl("error"), "error");
+    } finally {
+      if (mountedRef.current && detailEpochRef.current === epoch) {
+        revokingInvitesRef.current.delete(inviteId);
+      }
     }
   };
 
@@ -508,40 +592,53 @@ export function ReviewsPage({
   };
 
   const handleHandoffComment = async (comment: ReviewExternalComment, secLabel: string) => {
-    if (!detail || detail.review.id !== selectedId) return;
+    if (!detail || detail.review.id !== selectedId || handoffBusyRef.current) return;
     const currentDetail = detail;
     const target = resolveHandoffTarget(currentDetail.review);
     if (!target) return;
 
+    const epoch = detailEpochRef.current;
+    handoffBusyRef.current = true;
     const nextStatus = (comment.resolution_status ?? "open") === "open" ? "in_progress" : undefined;
     try {
-      const res = await updateReviewCommentResolution(currentDetail.review.id, comment.id, {
-        ...(nextStatus ? { resolution_status: nextStatus } : {}),
-        handoff_session_id: target.targetSid,
-        actor_name: lbl("author_default"),
-      });
-      handleResolutionUpdated(currentDetail.review.id, res.comment, res.event);
-    } catch {
-      // Proceed with composer handoff even if resolution log call fails transiently.
-    }
+      try {
+        const res = await updateReviewCommentResolution(currentDetail.review.id, comment.id, {
+          ...(nextStatus ? { resolution_status: nextStatus } : {}),
+          handoff_session_id: target.targetSid,
+          actor_name: lbl("author_default"),
+        });
+        if (mountedRef.current) {
+          handleResolutionUpdated(currentDetail.review.id, res.comment, res.event);
+        }
+      } catch {
+        // Proceed with composer handoff even if resolution log call fails transiently.
+      }
 
-    openHandoffDraft(
-      target,
-      `${currentDetail.review.title} · ${secLabel}`,
-      currentDetail.review.id,
-      formatCommentExcerpt(comment),
-      lbl("handoff_prompt", { source: target.sourceHint }),
-      lbl("handoff_sent"),
-    );
+      if (!isDetailCurrent(epoch, currentDetail.review.id)) return;
+      openHandoffDraft(
+        target,
+        `${currentDetail.review.title} · ${secLabel}`,
+        currentDetail.review.id,
+        formatCommentExcerpt(comment),
+        lbl("handoff_prompt", { source: target.sourceHint }),
+        lbl("handoff_sent"),
+      );
+    } finally {
+      if (mountedRef.current && detailEpochRef.current === epoch) {
+        handoffBusyRef.current = false;
+      }
+    }
   };
 
   const handleHandoffAllComments = async () => {
-    if (!detail || detail.review.id !== selectedId || handoffAllBusy || openThreads.length === 0) return;
+    if (!detail || detail.review.id !== selectedId || handoffAllBusy || handoffBusyRef.current || openThreads.length === 0) return;
     const currentDetail = detail;
     const target = resolveHandoffTarget(currentDetail.review);
     if (!target) return;
 
+    const epoch = detailEpochRef.current;
     const threads = openThreads;
+    handoffBusyRef.current = true;
     setHandoffAllBusy(true);
     try {
       await Promise.allSettled(
@@ -552,12 +649,19 @@ export function ReviewsPage({
             handoff_session_id: target.targetSid,
             actor_name: lbl("author_default"),
           });
-          handleResolutionUpdated(currentDetail.review.id, res.comment, res.event);
+          if (mountedRef.current) {
+            handleResolutionUpdated(currentDetail.review.id, res.comment, res.event);
+          }
         }),
       );
     } finally {
-      setHandoffAllBusy(false);
+      if (mountedRef.current && detailEpochRef.current === epoch) {
+        handoffBusyRef.current = false;
+        setHandoffAllBusy(false);
+      }
     }
+
+    if (!isDetailCurrent(epoch, currentDetail.review.id)) return;
 
     const combinedExcerpt = threads
       .map((g, idx) => {

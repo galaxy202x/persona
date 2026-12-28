@@ -196,11 +196,13 @@ func (s *Service) directionTreeRoutes() {
 }
 
 // directionTreeSoon schedules a settled rebuild after snapshot, to-do, or session changes.
-func (s *Service) directionTreeSoon() {
+func (s *Service) directionTreeSoon() { s.refreshDirectionTree(true) }
+
+func (s *Service) refreshDirectionTree(priority bool) {
 	b := &s.dtree
 	b.mu.Lock()
 	b.gen++
-	fleetinventory.PrepareDirectionTreeSoonLocked(&b.mu, directionTreeSettle, &b.timer, b.armed)
+	fleetinventory.PrepareDirectionTreeSoonLocked(&b.mu, directionTreeSettle, &b.timer, b.armed, priority)
 	s.directionTreeScheduleLocked()
 	b.mu.Unlock()
 	b.flight.Invalidate()
@@ -229,14 +231,11 @@ func (s *Service) directionTreeStop() {
 }
 
 func (s *Service) directionTreeSessions(d DeviceSessions) {
-	if !s.dtree.sessionFilter.Changed(s.canonical(d.MachineID), d.Sessions) {
-		return
-	}
-	if s.todoRunsOn(d.MachineID) || s.directionSessionsOn(context.Background(), d.MachineID, d.Sessions) {
-		if fleetinventory.TreeSessionsChanged(&s.dtree.mu, s.canonical(d.MachineID), d.Sessions) {
-			fleetinventory.NoteSessionTreeTrigger(&s.dtree.mu)
-			s.directionTreeSoon()
-		}
+	machine := s.canonical(d.MachineID)
+	if s.dtree.sessionFilter.Changed(machine, d.Sessions) &&
+		(s.todoRunsOn(d.MachineID) || s.directionSessionsOn(context.Background(), d.MachineID, d.Sessions)) &&
+		fleetinventory.TreeSessionsChanged(&s.dtree.mu, machine, d.Sessions) {
+		s.refreshDirectionTree(false)
 	}
 }
 

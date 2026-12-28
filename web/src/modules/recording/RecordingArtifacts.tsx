@@ -61,27 +61,42 @@ export function useRecordingArtifacts(
   const [state, setState] = useState<{ id: string; list?: RecordingArtifact[] }>({ id });
   const request = useRef(auth);
   request.current = auth;
+  const currentRef = useRef(current);
+  currentRef.current = current;
   const shown = useRef(id);
   shown.current = id;
+  const seqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const aliveRef = useRef(true);
 
   const load = useCallback(() => {
-    if (!shouldLoad || !current()) return;
+    if (!shouldLoad || !currentRef.current()) return;
     const target = id;
-    api<unknown>(`/recordings/${enc(target)}/artifacts`, { ...request.current, dedupe: false })
+    const seq = ++seqRef.current;
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    api<unknown>(`/recordings/${enc(target)}/artifacts`, { ...request.current, dedupe: false, signal: ac.signal })
       .then((r) => {
-        if (!current() || shown.current !== target) return;
+        if (!aliveRef.current || ac.signal.aborted || seq !== seqRef.current || !currentRef.current() || shown.current !== target) return;
         setState({ id: target, list: recordingArtifacts(r) });
       })
       .catch(() => {
-        if (!current() || shown.current !== target) return;
+        if (!aliveRef.current || ac.signal.aborted || seq !== seqRef.current || !currentRef.current() || shown.current !== target) return;
         setState((prev) => (prev.id === target && prev.list !== undefined ? prev : { id: target, list: [] }));
       });
-  }, [id, shouldLoad, current]);
+  }, [id, shouldLoad]);
 
   useEffect(() => {
+    aliveRef.current = true;
     if (!shouldLoad) {
+      seqRef.current++;
+      abortRef.current?.abort();
+      abortRef.current = null;
       setState({ id });
-      return;
+      return () => {
+        aliveRef.current = false;
+      };
     }
     load();
     const offHello = onHubEvent("hello", load);
@@ -91,6 +106,10 @@ export function useRecordingArtifacts(
       if (changed.includes("artifacts")) load();
     });
     return () => {
+      aliveRef.current = false;
+      seqRef.current++;
+      abortRef.current?.abort();
+      abortRef.current = null;
       offHello();
       offLive();
     };

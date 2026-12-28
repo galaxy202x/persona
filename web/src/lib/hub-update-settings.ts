@@ -159,13 +159,24 @@ export interface UpdateGuidance {
 }
 
 export function updateGuidance(s: HubUpdateStatus, view: UpdateView = updateView(s)): UpdateGuidance | null {
-  if (view.kind === "ahead") {
+  const beta = s.source === "beta" && s.can_update && s.state === "idle" && !s.error && s.latest?.newer === false;
+  if (beta && view.kind === "current") {
+    return {
+      tone: "neutral",
+      title: t("settings-hubsettings.beta_no_update"),
+      body: t("settings-hubsettings.beta_promotion"),
+      nextStep: t("settings-hubsettings.beta_next_step"),
+    };
+  }
+  if (view.kind === "ahead" || (beta && view.kind === "source_behind")) {
     const webDev = runningChannelOf(s) === "web-dev";
     return {
       tone: "neutral",
       title: t(webDev ? "settings-hubsettings.ahead_web_dev_title" : "settings-hubsettings.ahead_title"),
       body: t(webDev ? "settings-hubsettings.ahead_web_dev_body" : "settings-hubsettings.ahead_of_source"),
-      nextStep: t("settings-hubsettings.ahead_next_step"),
+      nextStep: beta
+        ? `${t("settings-hubsettings.beta_promotion")} ${t("settings-hubsettings.beta_next_step")}`
+        : t("settings-hubsettings.ahead_next_step"),
     };
   }
   if (view.kind === "cannot") {

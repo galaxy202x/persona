@@ -23,28 +23,40 @@ struct NotebookImageOutput {
   @Local private pixels: image.PixelMap | undefined = undefined;
   @Local private ratio: number = 1.5;
   @Local private failed: boolean = false;
+  private mounted: boolean = false;
   private ticket: number = 0;
 
+  private releasePixels(): void {
+    const current = this.pixels;
+    this.pixels = undefined;
+    if (current) {
+      void current.release().catch(() => {});
+    }
+  }
+
   aboutToAppear(): void {
+    this.mounted = true;
     void this.decode();
   }
 
   aboutToDisappear(): void {
+    this.mounted = false;
     this.ticket++;
-    this.pixels?.release();
-    this.pixels = undefined;
+    this.failed = false;
+    this.releasePixels();
   }
 
   @Monitor('base64')
   sourceChanged(): void {
+    if (!this.mounted) return;
     void this.decode();
   }
 
   private async decode(): Promise<void> {
+    if (!this.mounted) return;
     const ticket = ++this.ticket;
     this.failed = false;
-    this.pixels?.release();
-    this.pixels = undefined;
+    this.releasePixels();
     if (!this.base64) {
       this.failed = true;
       return;
@@ -52,27 +64,40 @@ struct NotebookImageOutput {
     let source: image.ImageSource | undefined;
     try {
       const bytes = new util.Base64Helper().decodeSync(this.base64);
-      if (ticket !== this.ticket) return;
-      source = image.createImageSource(bytes.buffer as ArrayBuffer);
+      if (!this.mounted || ticket !== this.ticket) return;
+      const buffer = (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)
+        ? bytes.buffer as ArrayBuffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      source = image.createImageSource(buffer);
       const info = await source.getImageInfo();
-      if (ticket !== this.ticket) return;
+      if (!this.mounted || ticket !== this.ticket) return;
       const w = info.size.width;
       const h = info.size.height;
       if (w <= 0 || h <= 0 || w * h > 40000000) {
         this.failed = true;
         return;
       }
-      const nextPixels = await source.createPixelMap({ desiredSize: { width: Math.min(w, 1600), height: Math.min(h, 1600) } });
-      if (ticket !== this.ticket) {
-        await nextPixels.release();
+      const scale = Math.min(1, 1600 / Math.max(w, h));
+      const nextPixels = await source.createPixelMap({
+        desiredSize: { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) }
+      });
+      if (!this.mounted || ticket !== this.ticket) {
+        try {
+          await nextPixels.release();
+        } catch (_) {}
         return;
       }
+      this.releasePixels();
       this.ratio = w / h;
       this.pixels = nextPixels;
     } catch (_) {
-      if (ticket === this.ticket) this.failed = true;
+      if (this.mounted && ticket === this.ticket) this.failed = true;
     } finally {
-      if (source) await source.release();
+      if (source) {
+        try {
+          await source.release();
+        } catch (_) {}
+      }
     }
   }
 
@@ -102,11 +127,19 @@ struct NotebookHtmlOutput {
   @Local private showText: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
   private attached: boolean = false;
+  private disposed: boolean = false;
   private allowBlankLoad: boolean = true;
   private docPending: boolean = false;
 
+  aboutToAppear(): void {
+    this.disposed = false;
+  }
+
   aboutToDisappear(): void {
+    this.disposed = true;
     this.attached = false;
+    this.docPending = false;
+    this.allowBlankLoad = false;
     try {
       this.controller.stop();
     } catch (_) {}
@@ -114,20 +147,42 @@ struct NotebookHtmlOutput {
 
   @Monitor('html', 'dark')
   contentChanged(): void {
-    if (this.attached && !this.showText) {
+    if (!this.disposed && this.attached && !this.showText) {
       this.loadSnippet();
     }
   }
 
-  private loadSnippet(): void {
-    if (!this.attached) return;
+  private enterTextMode(): void {
+    this.attached = false;
+    this.docPending = false;
+    this.allowBlankLoad = false;
+    this.showText = true;
+    try {
+      this.controller.stop();
+    } catch (_) {}
+  }
+
+  private loadSnippet(toggleDisplay: boolean = false): void {
+    if (toggleDisplay) {
+      if (this.disposed) return;
+      if (!this.showText) {
+        this.enterTextMode();
+        return;
+      }
+      this.attached = false;
+      this.docPending = false;
+      this.allowBlankLoad = true;
+      this.showText = false;
+      return;
+    }
+    if (this.disposed || !this.attached || this.showText) return;
     this.allowBlankLoad = true;
     this.docPending = true;
     try {
       const doc = buildNotebookHtmlSnippet(this.html, this.dark);
       this.controller.loadData(encodeHtmlUtf8Base64(doc), 'text/html', 'base64');
     } catch (_) {
-      this.showText = true;
+      this.enterTextMode();
     }
   }
 
@@ -160,16 +215,19 @@ struct NotebookHtmlOutput {
           .multiWindowAccess(false)
           .allowWindowOpenMethod(false)
           .onControllerAttached((): void => {
+            if (this.disposed || this.showText) return;
             this.attached = true;
             this.loadSnippet();
           })
           .onLoadIntercept((event): boolean => {
+            if (this.disposed || this.showText) return true;
             if (event.data.isMainFrame() && this.allowBlankLoad && isSandboxInitialLoadUrl(event.data.getRequestUrl())) {
               return false;
             }
             return true;
           })
           .onPageEnd((event): void => {
+            if (this.disposed || this.showText || !this.attached) return;
             const url = (event?.url || '').trim().toLowerCase();
             if (!url || url === 'about:blank') return;
             if (this.docPending) {
@@ -178,8 +236,9 @@ struct NotebookHtmlOutput {
             }
           })
           .onErrorReceive((event): void => {
+            if (this.disposed || this.showText || !this.attached) return;
             if (event.request.isMainFrame()) {
-              this.showText = true;
+              this.enterTextMode();
             }
           })
           .width('100%')
@@ -194,10 +253,7 @@ struct NotebookHtmlOutput {
         .minFontScale(Tokens.typeMinScale('caption'))
         .maxFontScale(Tokens.typeMaxScale('caption'))
         .onClick((): void => {
-          this.showText = !this.showText;
-          if (!this.showText && this.attached) {
-            this.loadSnippet();
-          }
+          this.loadSnippet(true);
         })
         .id('file.notebook.html.toggle.' + String(this.outputKey))
     }
@@ -212,6 +268,11 @@ struct NotebookFoldedTextOutput {
   @Require @Param outputKey: number;
   @Param isError: boolean = false;
   @Local private expanded: boolean = false;
+
+  @Monitor('text')
+  textChanged(): void {
+    this.expanded = false;
+  }
 
   build() {
     Column({ space: Tokens.fine }) {
@@ -260,6 +321,8 @@ export struct NotebookFileView {
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private doc: NotebookDocument | undefined = undefined;
   @Local private parseFailed: boolean = false;
+  @Local private docRevision: number = 0;
+  private parsedRawJson: string | undefined = undefined;
 
   aboutToAppear(): void {
     this.parseSource();
@@ -271,6 +334,9 @@ export struct NotebookFileView {
   }
 
   private parseSource(): void {
+    if (this.parsedRawJson === this.rawJson) return;
+    this.parsedRawJson = this.rawJson;
+    this.docRevision++;
     try {
       this.doc = parseNotebook(this.rawJson);
       this.parseFailed = false;
@@ -399,14 +465,14 @@ export struct NotebookFileView {
 
                   ForEach(cell.outputs, (output: NotebookOutput, outputIndex: number) => {
                     this.renderOutput(output, this.outputOrdinal(cell.id, outputIndex))
-                  }, (_output: NotebookOutput, outputIndex: number) => String(cell.id) + ':' + String(outputIndex))
+                  }, (output: NotebookOutput, outputIndex: number) => String(this.docRevision) + ':' + String(cell.id) + ':' + String(outputIndex) + ':' + output.kind)
                 }
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
               .id('file.notebook.cell.' + String(cell.id))
             }
-          }, (cell: NotebookCell) => String(cell.id) + ':' + cell.kind)
+          }, (cell: NotebookCell) => String(this.docRevision) + ':' + String(cell.id) + ':' + cell.kind)
         }
         .width('100%')
         .layoutWeight(1)

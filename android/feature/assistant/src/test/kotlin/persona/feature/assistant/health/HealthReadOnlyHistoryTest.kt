@@ -339,6 +339,71 @@ class HealthReadOnlyHistoryTest {
         }
     }
 
+    @Test fun defaultManagerSwitchUsesDistinctUnsupportedCacheKeyInsteadOfReusingOld404() = runTest {
+        // Production HealthSpaceBody always passes manager = null, so routing targets the current
+        // default Manager. The unsupported cache key must therefore identify that concrete default
+        // Manager; otherwise switching to a history-capable default reuses the old Manager's 404.
+        val readDefaultManagers = mutableListOf<String?>()
+        val api = object : HealthReadOnlyHistoryApi {
+            override suspend fun readPage(
+                dataset: HealthHistoryDataset,
+                query: HealthHistoryQuery,
+            ): HealthHistoryPage<HealthHistoryRow> {
+                readDefaultManagers += query.defaultManager
+                if (query.defaultManager == "old-manager") {
+                    throw HubFailure(HubError.Server, "HTTP 404", status = 404)
+                }
+                return HealthHistoryPage(
+                    changes = listOf(
+                        HealthIntakeHistoryRow(
+                            "i-new", "water", 200.0, "2026-12-25T08:00:00Z", "", 1L,
+                            "2026-12-25T08:00:00Z",
+                        ),
+                    ),
+                    next = "1",
+                    hasMore = false,
+                )
+            }
+
+            override suspend fun exportNdjson(
+                dataset: HealthHistoryDataset,
+                query: HealthHistoryQuery,
+                destination: OutputStream,
+            ): HealthHistoryExportResult = error("export not exercised by this test")
+        }
+
+        val sharedUnsupportedScopes = mutableSetOf<String>()
+        val controller = HealthReadOnlyHistoryController(api, unsupportedScopes = sharedUnsupportedScopes)
+
+        // 1. The old default Manager lacks the routes -> its 404 is cached for its own scope.
+        controller.bindScope("hub-1", manager = null, defaultManager = "old-manager")
+        controller.loadInitial()
+        assertTrue(controller.state.value.unsupported)
+
+        // 2. Switching the default Manager to a supporting one must re-probe, not inherit the 404.
+        controller.bindScope("hub-1", manager = null, defaultManager = "new-manager")
+        assertFalse(
+            "new default Manager must not reuse the old default Manager's unsupported cache",
+            controller.state.value.unsupported,
+        )
+        controller.loadInitial()
+        assertFalse(controller.state.value.unsupported)
+        assertEquals(1, controller.state.value.rows.size)
+
+        // 3. Switching back to the old Manager reuses its cached 404 without another probe.
+        controller.bindScope("hub-1", manager = null, defaultManager = "old-manager")
+        assertTrue(controller.state.value.unsupported)
+        controller.loadInitial()
+        assertEquals(listOf("old-manager", "new-manager"), readDefaultManagers)
+
+        // 4. A remounted controller sharing the cache also keys the two default Managers separately.
+        val remounted = HealthReadOnlyHistoryController(api, unsupportedScopes = sharedUnsupportedScopes)
+        remounted.bindScope("hub-1", manager = null, defaultManager = "new-manager")
+        assertFalse(remounted.state.value.unsupported)
+        remounted.bindScope("hub-1", manager = null, defaultManager = "old-manager")
+        assertTrue(remounted.state.value.unsupported)
+    }
+
     /**
      * Deterministic bounded-seed model test (REVIEW.md §1 New-FSM anti-rot):
      * Interleaves scope/manager switches, dataset switches, paginated reads, streaming exports,

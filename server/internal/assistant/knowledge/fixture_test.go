@@ -19,9 +19,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
@@ -304,7 +304,7 @@ func (f *fakeHub) MinutesDaysNow() int                                          
 func (f *fakeHub) RecordingAudioDaysNow() int                                           { return 0 }
 func (f *fakeHub) RecordingHook(*kb.Engine)                                             {}
 func (f *fakeHub) RecordingOn() bool                                                    { return false }
-func (f *fakeHub) RecordingRoutes(func(http.ResponseWriter, *http.Request) *kb.Engine)  {}
+func (f *fakeHub) RecordingModuleOn() bool                                              { return false }
 func (f *fakeHub) RecordingTextDaysNow() int                                            { return 0 }
 func (f *fakeHub) RecordingWait(time.Duration)                                          {}
 func (f *fakeHub) TranscriptionReadyCached() bool                                       { return false }
@@ -349,9 +349,9 @@ func (g docGrant) Hides(sensitive bool, category string) bool {
 	return DocSensitive(sensitive, category) && !g.owner && (category == "" || !slices.Contains(g.categories, category))
 }
 
-// stubUI is the knowledge-history module's layer present, answering nothing: the handlers that only ask whether the
-// module is there.
-type stubUI struct{ knowledgeuihost.Layer }
+func activeHistory(ctx context.Context) (context.Context, context.CancelFunc, extmgr.Installation, bool) {
+	return ctx, func() {}, extmgr.Installation{}, true
+}
 
 // runRound does what a round of the loop starts, every lane once, one after another on this goroutine (the loop runs
 // each in its own).

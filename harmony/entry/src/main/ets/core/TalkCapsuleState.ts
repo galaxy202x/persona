@@ -25,6 +25,11 @@ export interface TalkReleaseOutcome {
   readonly action: TalkCapsuleAction;
   readonly text: string;
   readonly empty: boolean;
+  readonly tooLong?: boolean;
+}
+
+function joinedLength(draft: string, spoken: string): number {
+  return draft.length + (draft && !/\s$/.test(draft) ? 1 : 0) + spoken.length;
 }
 
 function clampFinite(value: number): number {
@@ -141,7 +146,7 @@ export class TalkCapsuleStateMachine {
     return true;
   }
 
-  releaseHold(settledText?: string, maxLength: number = MAX_TALK_DRAFT_LENGTH): TalkReleaseOutcome {
+  releaseHold(settledText?: string, maxLength: number = MAX_TALK_DRAFT_LENGTH, reviewOnly: boolean = false): TalkReleaseOutcome {
     if (!this.isActive()) {
       return { action: 'cancel', text: this.draft, empty: true };
     }
@@ -156,9 +161,12 @@ export class TalkCapsuleStateMachine {
     if (!spoken) {
       return { action: 'cancel', text: priorDraft, empty: true };
     }
+    if (joinedLength(priorDraft, spoken) > maxLength) {
+      return { action: 'cancel', text: priorDraft, empty: false, tooLong: true };
+    }
     const joined = joinDictatedDraft(priorDraft, spoken, maxLength);
     this.committed = true;
-    if (zone === 'slide-up-right-edit') {
+    if (reviewOnly || zone === 'slide-up-right-edit') {
       this.modeOn = false;
       return { action: 'edit', text: joined, empty: false };
     }
@@ -177,7 +185,7 @@ export class TalkCapsuleStateMachine {
     }
     const spoken = (latestHeard !== undefined && latestHeard.trim() ? latestHeard : this.heard).trim();
     let result = priorDraft;
-    if (!this.committed && spoken) {
+    if (!this.committed && spoken && joinedLength(priorDraft, spoken) <= maxLength) {
       result = joinDictatedDraft(priorDraft, spoken, maxLength);
       this.committed = true;
       this.modeOn = false;

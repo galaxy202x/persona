@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -124,5 +125,90 @@ func TestTranscribeCancelsAFailedJob(t *testing.T) {
 	mu.Unlock()
 	if _, err := Transcribe(context.Background(), h, make([]byte, 3), wire.TranscriptionStartParams{}); err == nil {
 		t.Fatal("odd PCM")
+	}
+}
+
+func TestTranscribeBoundsCancelWaitOnStalledHub(t *testing.T) {
+	defer func(d time.Duration) { transcriptionCancelTimeout = d }(transcriptionCancelTimeout)
+	transcriptionCancelTimeout = 50 * time.Millisecond
+
+	for _, stallMethod := range []string{"transcription.audio", "transcription.finish"} {
+		t.Run("stalled_"+stallMethod, func(t *testing.T) {
+			toHubR, toHubW := io.Pipe()
+			fromHubR, fromHubW := io.Pipe()
+			p := newPeer(toHubW)
+			go func() { _ = p.serve(context.Background(), fromHubR) }()
+
+			stallReached := make(chan struct{})
+			cancelSeen := make(chan struct{})
+			stopHub := make(chan struct{})
+			t.Cleanup(func() {
+				close(stopHub)
+				_ = toHubW.Close()
+				_ = fromHubW.Close()
+			})
+
+			go func() {
+				sc := bufio.NewScanner(toHubR)
+				sc.Buffer(make([]byte, 64<<10), 16<<20)
+				for sc.Scan() {
+					var f frame
+					if json.Unmarshal(sc.Bytes(), &f) != nil || f.Method == "" {
+						continue
+					}
+					switch f.Method {
+					case "transcription.start":
+						res, _ := json.Marshal(wire.TranscriptionStartResult{Job: "j-stall"})
+						line, _ := json.Marshal(frame{ID: f.ID, Result: res})
+						_, _ = fromHubW.Write(append(line, '\n'))
+					case "transcription.audio":
+						if stallMethod == "transcription.audio" {
+							close(stallReached)
+							continue // never reply: simulates stalled hub
+						}
+						res, _ := json.Marshal(wire.Empty{})
+						line, _ := json.Marshal(frame{ID: f.ID, Result: res})
+						_, _ = fromHubW.Write(append(line, '\n'))
+					case "transcription.finish":
+						close(stallReached)
+						continue // never reply: simulates stalled hub
+					case "transcription.cancel":
+						close(cancelSeen)
+						<-stopHub
+						return
+					}
+				}
+			}()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := Transcribe(ctx, &Hub{p: p}, make([]byte, 4), wire.TranscriptionStartParams{})
+				done <- err
+			}()
+
+			select {
+			case <-stallReached:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for %s", stallMethod)
+			}
+			cancel()
+
+			select {
+			case <-cancelSeen:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Transcribe did not issue transcription.cancel on failure")
+			}
+
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Transcribe err = %v, want context.Canceled", err)
+				}
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("Transcribe hung waiting indefinitely for stalled transcription.cancel")
+			}
+		})
 	}
 }

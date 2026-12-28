@@ -46,7 +46,7 @@ func unmarshalToolArgs(args json.RawMessage, dst any) error {
 	return json.Unmarshal(args, dst)
 }
 
-func (s *Driver) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+func (s *Controls) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	l := s.host.Language(ctx)
 	e, err := s.host.Assets(ctx)
 	if err != nil {
@@ -164,7 +164,7 @@ func historySources(l Language, cfg *history.KBHistory, source string) ([]histor
 
 // BusyElsewhere: the import runs now, in this process or another (a fresh lease): the list is not refreshed
 // then, so a tool's call never comes between the import's paced ones.
-func (s *Driver) BusyElsewhere(data string) bool {
+func (s *Controls) BusyElsewhere(data string) bool {
 	if s.running.Load() != nil {
 		return true
 	}
@@ -172,19 +172,22 @@ func (s *Driver) BusyElsewhere(data string) bool {
 	return ok && time.Since(lease.Heartbeat) < LeaseStale
 }
 
-func (s *Driver) reviewPlan(ctx context.Context, e Assets, p Plan, refreshed bool) (int, error) {
+func (s *Controls) reviewPlan(ctx context.Context, e Assets, p Plan, refreshed bool) (int, error) {
 	n, err := p.Review(refreshed)
 	if err == nil && n > 0 {
-		d := s.newRun(e.DataDir())
-		d.zone = e.Zone()
-		d.blocked(ctx, p.Source(), NewReason("plan_changed", "count", strconv.Itoa(n)))
+		why := NewReason("plan_changed", "count", strconv.Itoa(n))
+		now := time.Now().UTC()
+		if s.alerts.recordBlock(e.DataDir(), p.Source(), why, now, s.host.Logf) {
+			_ = appendLog(e.DataDir(), e.Zone(), logLine{At: now, Source: p.Source(), Event: "end", historyReason: why})
+			s.host.Stopped(context.WithoutCancel(ctx), p.Source(), why)
+		}
 	}
 	return n, err
 }
 
 // historyPlanText refreshes the source's plan from its list (unless the import runs or is stopped) and lists it by
 // what the selection reads of each chat. An approval the selection now reads more than is taken back.
-func (s *Driver) historyPlanText(ctx context.Context, l Language, e Assets, src history.KBHistorySource) string {
+func (s *Controls) historyPlanText(ctx context.Context, l Language, e Assets, src history.KBHistorySource) string {
 	data := e.DataDir()
 	if sel := e.Selection(); sel.Stopgap() { // what it reads is not known now: nothing is listed or taken back
 		return l.T("assistant-kb_history.selection_unavailable")
@@ -326,10 +329,8 @@ var ErrUnavailable = errors.New("the connector does not offer its history now")
 // own timeout does), and a timeout, a closed connection or a code it does not know stops the whole import (STOP, a
 // push; the error is a *Halt) so that nothing, not even the next kb_history_plan, asks again until a person
 // looked.
-func (s *Driver) ListChats(ctx context.Context, data, source string) ([]history.HistoryChat, error) {
-	d := s.newRun(data)
-	d.source = source
-	list, err := d.src.Archives(ctx)
+func (s *Controls) ListChats(ctx context.Context, data, source string) ([]history.HistoryChat, error) {
+	list, err := s.host.Archives(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -340,60 +341,61 @@ func (s *Driver) ListChats(ctx context.Context, data, source string) ([]history.
 	if !available {
 		return nil, ErrUnavailable
 	}
-	key, err := logKey(data)
-	if err != nil {
-		return nil, err
-	}
-	d.key, d.zone = key, s.host.Location(ctx)
-	d.calls.Lock()
+	s.calls.Lock()
 	if err := ctx.Err(); err != nil {
-		d.calls.Unlock()
+		s.calls.Unlock()
 		return nil, err
 	}
 	// Listing does not require an approved plan, but STOP may have arrived
 	// during discovery or while another call held the lock.
-	a, err := d.assets(ctx)
+	a, err := s.host.Assets(ctx)
 	if err != nil {
-		d.calls.Unlock()
+		s.calls.Unlock()
 		return nil, err
 	}
 	if stop, stopped := readStop(a); stopped {
-		d.calls.Unlock()
+		s.calls.Unlock()
 		return nil, HaltWhy(false, stop.historyReason)
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.timeout)
-	start := d.now()
-	chats, err := d.src.Chats(cctx, source)
-	took := d.now().Sub(start)
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CallTimeout)
+	start := time.Now()
+	chats, err := s.host.Chats(cctx, source)
+	took := time.Since(start)
 	if err != nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
 		err = context.DeadlineExceeded
 	}
 	cancel()
-	d.calls.Unlock()
+	s.calls.Unlock()
 	line := logLine{Method: "history_chats", MS: took.Milliseconds(), Result: ErrCode(err), N: len(chats)}
-	d.log(line)
-	line.At, line.Source = d.now().UTC(), source
-	d.setStatus(source, func(st *sourceStatus) { st.LastCall = &line; st.Calls++ })
+	line.At, line.Source = time.Now().UTC(), source
+	_ = appendLog(data, a.Zone(), line)
+	changeStatus(data, source, func(st *sourceStatus) { st.LastCall = &line; st.Calls++ })
 	limit := VerySlow
-	if d.cfg != nil {
-		if src, ok := d.cfg(ctx).Source(source); ok {
-			limit = historyThreshold(src.VerySlowMS, limit)
-		}
+	if src, ok := s.host.History(ctx).Source(source); ok {
+		limit = historyThreshold(src.VerySlowMS, limit)
 	}
 	if took > limit {
 		why := NewReason("very_slow", "method", "history_chats", "ms", strconv.FormatInt(took.Milliseconds(), 10), "limit",
 			strconv.FormatInt(limit.Milliseconds(), 10), "minutes", "0")
 		why.Code = "very_slow_list"
-		d.log(logLine{Event: "slow", historyReason: why})
-		d.setStatus(source, func(st *sourceStatus) {
-			st.LastSlow = &statusEvent{At: d.now().UTC(), historyReason: why}
+		_ = appendLog(data, a.Zone(), logLine{At: line.At, Source: source, Event: "slow", historyReason: why})
+		changeStatus(data, source, func(st *sourceStatus) {
+			st.LastSlow = &statusEvent{At: time.Now().UTC(), historyReason: why}
 			st.RemoteLastSlow = st.LastSlow
 		})
 	}
 	if err != nil {
 		if o, code := Classify(err); o == historyStopIt {
 			why := Call{method: "history_chats"}.stopWhy(code)
-			d.stopAll(context.WithoutCancel(ctx), why)
+			if err := writeStop(a, stopRecord{At: line.At, historyReason: why, By: "driver", Source: source}); err != nil {
+				s.host.Logf("kb history: write STOP: %v", err)
+			}
+			_ = appendLog(data, a.Zone(), logLine{At: line.At, Source: source, Event: "stop", historyReason: why})
+			changeStatus(data, source, func(st *sourceStatus) {
+				st.State = "stopped"
+				st.LastStop = &statusEvent{At: line.At, historyReason: why}
+			})
+			s.host.Stopped(context.WithoutCancel(ctx), source, why)
 			return nil, HaltWhy(true, why)
 		}
 		return nil, err
@@ -403,7 +405,7 @@ func (s *Driver) ListChats(ctx context.Context, data, source string) ([]history.
 
 // historyRefresh lays the source's list over p (ListChats), and takes the names it lists into the selection's
 // per-item settings.
-func (s *Driver) historyRefresh(ctx context.Context, data, source string, p Plan) error {
+func (s *Controls) historyRefresh(ctx context.Context, data, source string, p Plan) error {
 	chats, err := s.ListChats(ctx, data, source)
 	if err != nil {
 		return err
@@ -453,7 +455,7 @@ func historyResolve(l Language, p Plan, name string) (*planChat, string) {
 // historySetItems changes the selection's per-item settings of the plan's chats, and the source's back_days: all of
 // them or, when one names no chat (or two) or is not valid, none. A change that reads more than the owner approved
 // takes the approval back.
-func (s *Driver) historySetItems(ctx context.Context, l Language, e Assets, src history.KBHistorySource, set []historySetArg,
+func (s *Controls) historySetItems(ctx context.Context, l Language, e Assets, src history.KBHistorySource, set []historySetArg,
 	backRaw json.RawMessage) (string, error) {
 	p, ok, err := e.LoadPlan(src.Name)
 	if err != nil {
@@ -511,7 +513,7 @@ func (s *Driver) historySetItems(ctx context.Context, l Language, e Assets, src 
 }
 
 // Stop writes STOP: the import stops before its next call (the one in flight finishes).
-func (s *Driver) historyStop(ctx context.Context, l Language, e Assets, words string) (string, error) {
+func (s *Controls) historyStop(ctx context.Context, l Language, e Assets, words string) (string, error) {
 	if st, stopped := readStop(e); stopped {
 		return l.T("assistant-kb_history.stop_already", Args{"reason": historyReasonText(l, st.historyReason)}), nil
 	}
@@ -537,7 +539,7 @@ func (s *Driver) historyStop(ctx context.Context, l Language, e Assets, words st
 // slowest pace for two hours. resetBackoff restores the base interval and clears local resting deadlines, but never
 // a source-requested pause or scheduled quiet hours. requeue (optional, for older callers) also puts every deferred
 // conversation back into the active queue at its preserved cursor.
-func (s *Driver) historyResume(ctx context.Context, l Language, e Assets, src history.KBHistorySource, slow, resetBackoff bool, requeue ...bool) (string, error) {
+func (s *Controls) historyResume(ctx context.Context, l Language, e Assets, src history.KBHistorySource, slow, resetBackoff bool, requeue ...bool) (string, error) {
 	data := e.DataDir()
 	p, ok, err := e.LoadPlan(src.Name)
 	if err != nil {
@@ -638,7 +640,6 @@ func releaseDeferredChats(ctx context.Context, e Assets, source string, p Plan, 
 	if err != nil {
 		return nil, err
 	}
-	d := &historyDriver{data: e.DataDir(), source: source, key: key}
 	for _, r := range planReading(p, sel) {
 		if err := ctx.Err(); err != nil {
 			return released, err
@@ -654,7 +655,7 @@ func releaseDeferredChats(ctx context.Context, e Assets, source string, p Plan, 
 		if !ok || st.State != history.HistoryDeferred || !Covers(st.Plan, r.need) {
 			continue
 		}
-		if !d.matchesCheckpoint(st, r.chat) {
+		if !matchesCheckpoint(source, st, r.chat) {
 			return released, errCheckpointOwner
 		}
 		releaseDeferred(&st)
@@ -663,7 +664,7 @@ func releaseDeferredChats(ctx context.Context, e Assets, source string, p Plan, 
 		if err := e.PutHistoryState(id, st); err != nil {
 			return released, err
 		}
-		d.recordChatProgress(r.chat.FiledAs, r.chat.ID, st)
+		recordChatProgress(e.DataDir(), source, key, r.chat.FiledAs, r.chat.ID, st)
 		released = append(released, queued(historyWork{chat: r.chat, id: id, need: r.need}, st, false))
 	}
 	return released, nil
@@ -687,7 +688,7 @@ func writeHistoryPace(b *strings.Builder, l Language, at func(time.Time) string,
 }
 
 // historyStatusText is each configured source's state, progress, pace and last events.
-func (s *Driver) historyStatusText(ctx context.Context, l Language, e Assets, cfg *history.KBHistory, only string, chats ...bool) string {
+func (s *Controls) historyStatusText(ctx context.Context, l Language, e Assets, cfg *history.KBHistory, only string, chats ...bool) string {
 	data := e.DataDir()
 	sel := e.Selection()
 	switch {
@@ -717,8 +718,7 @@ func (s *Driver) historyStatusText(ctx context.Context, l Language, e Assets, cf
 			continue
 		}
 		st := statuses[src.Name]
-		d := &historyDriver{data: data}
-		why, p := d.historyBlock(src, nil, e, sel)
+		why, p := historyBlock(data, src, nil, e, sel)
 		state := st.State
 		switch why {
 		case "needs_search_index", "no_plan", "not_approved", "plan_unreadable", "selection_unavailable":
@@ -922,7 +922,7 @@ func historySpeed(data string, loc *time.Location, now time.Time) map[string]his
 
 // Chats are the source's chats for the selection page. The import's calls are paced: the list is not asked for
 // between them, nor while it is stopped; then they are the chats its plan listed.
-func (t *Driver) Chats(ctx context.Context, data, source string) ([]history.HistoryChat, time.Time, bool, error) {
+func (t *Controls) Chats(ctx context.Context, data, source string) ([]history.HistoryChat, time.Time, bool, error) {
 	var chats []history.HistoryChat
 	var listedAt time.Time
 	cached := false
@@ -931,7 +931,9 @@ func (t *Driver) Chats(ctx context.Context, data, source string) ([]history.Hist
 		return nil, time.Time{}, false, err
 	}
 	if _, stopped := a.ReadStop(); stopped || t.BusyElsewhere(data) {
-		if p, ok, err := a.LoadPlan(source); err == nil && ok {
+		if p, ok, err := a.LoadPlan(source); err != nil {
+			return nil, time.Time{}, false, err
+		} else if ok {
 			for c := range p.Chats() {
 				chats = append(chats, c)
 			}
@@ -948,9 +950,4 @@ func (t *Driver) Chats(ctx context.Context, data, source string) ([]history.Hist
 		listedAt = time.Now()
 	}
 	return chats, listedAt, cached, nil
-}
-
-// Tools are the assistant's existing owner-facing commands.
-func Tools() []string {
-	return []string{"kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume"}
 }

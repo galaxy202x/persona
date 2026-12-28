@@ -19,7 +19,7 @@ export type InboxWorkKind = "task" | "personal";
 
 export interface InboxWorkScope {
   manager?: string;
-  tasksKernel: boolean;
+  coreTasks: boolean;
   tasksInbox: boolean;
   personalTodos: boolean;
   taskWorkspace?: boolean;
@@ -30,34 +30,31 @@ export function useInboxWorkScope(): (manager?: string) => InboxWorkScope {
   useModuleStates();
   const roster = useSyncExternalStore(onRoster, currentRoster, currentRoster);
   const defaultManager = useKnownDefault();
-  const { features, assistantManager, tasks_kernel } = useStore((s) => ({
-    features: s.features, assistantManager: s.assistant?.manager, tasks_kernel: s.assistant?.tasks_kernel,
-  }));
+  const features = useStore((s) => s.features);
   return (manager) => {
     const owner = manager || roster?.default || defaultManager || undefined;
     const options = {
       features,
       roster,
       targetManager: owner,
-      assistant: (assistantManager || roster?.default || defaultManager) === owner ? { tasks_kernel } : undefined,
     };
-    const tasksKernel = resolveTasksCapability(options).canRead;
+    const coreTasks = resolveTasksCapability(options).canRead;
     return {
       manager: owner,
-      tasksKernel,
-      tasksInbox: tasksKernel && supportsTasksInbox(options),
-      personalTodos: tasksKernel && moduleOn(PERSONAL_TODOS, undefined, owner),
-      taskWorkspace: tasksKernel && moduleOn(TASK_WORKSPACE, undefined, owner),
+      coreTasks,
+      tasksInbox: coreTasks && supportsTasksInbox(options),
+      personalTodos: coreTasks && moduleOn(PERSONAL_TODOS, undefined, owner),
+      taskWorkspace: coreTasks && moduleOn(TASK_WORKSPACE, undefined, owner),
     };
   };
 }
 
 export function canAddInboxTodo(scope: InboxWorkScope): boolean {
-  return !scope.tasksKernel || scope.personalTodos;
+  return !scope.coreTasks || scope.personalTodos;
 }
 
 export function canLinkInboxTask(scope: InboxWorkScope): boolean {
-  return scope.tasksKernel && scope.tasksInbox;
+  return scope.coreTasks && scope.tasksInbox;
 }
 
 /** Whether a non-empty batch of Inbox items all belong to one assistant. */
@@ -158,7 +155,7 @@ export function hasInboxWorkProjection(item: InboxItem, scope: InboxWorkScope): 
 }
 
 export function inboxWorkRoute(id: string, scope?: InboxWorkScope, kind: InboxWorkKind = "task"): Route | undefined {
-  if (!scope?.tasksKernel) return { name: "todos", id };
+  if (!scope?.coreTasks) return { name: "todos", id };
   if (kind === "task") return { name: "tasks", id, manager: scope.manager };
   return scope.personalTodos ? {
     name: "module", module: PERSONAL_TODOS, base: PERSONAL_TODOS, path: ["items", id], manager: scope.manager,

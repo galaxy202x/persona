@@ -1,0 +1,142 @@
+{
+  "manifest_version": 1,
+  "id": "doubao-asr",
+  "name": "豆包语音转写",
+  "version": "0.4.2",
+  "description": "通过豆包输入法安卓客户端的非官方私有语音接口，为 Persona 会议、听写及文件转写提供语音识别；音频发送至豆包服务，无官方稳定性承诺。",
+  "publisher": "nwverse",
+  "icon": "assets/icon.png",
+  "tags": [
+    "语音",
+    "转写",
+    "豆包"
+  ],
+  "engines": {
+    "extension_protocol": 1,
+    "persona": ">=202612141557"
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "runtime": {
+    "mode": "process",
+    "rpc": "stdio",
+    "http": true,
+    "command": {
+      "linux-amd64": "bin/doubao-asr-linux-amd64",
+      "linux-arm64": "bin/doubao-asr-linux-arm64",
+      "darwin-amd64": "bin/doubao-asr-darwin-amd64",
+      "darwin-arm64": "bin/doubao-asr-darwin-arm64"
+    }
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "vocabulary": {
+        "type": "array",
+        "title": "本地词表与纠错（每行一条）",
+        "description": "豆包服务端不支持热词，这里只在本机对识别文本做后处理。每行一条：只写标准词（如 acme.billing_api）做整词归一；或写“识别形式=>正确形式”（也支持单个 =）做精确纠错，# 开头为注释。学习工具写入的词表优先级高于这里。保存后对新的转写任务生效。",
+        "items": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "maxItems": 2000,
+        "default": []
+      }
+    }
+  },
+  "permissions": {
+    "network": [
+      "log-klink.zijieapi.com",
+      "frontier-audio-ime-ws.doubao.com"
+    ]
+  },
+  "secrets": [
+    {
+      "name": "app_key",
+      "title": "豆包输入法 ASR App Key（可选，默认内置）",
+      "description": "通常无需填写：扩展已内置豆包输入法安卓客户端的固定 App Key（所有同版本客户端相同的公开标识，非账号、设备或个人密钥），设备 ID 由服务端注册下发。仅当上游更换该值时，在此填写新 Key 覆盖默认值。",
+      "required": false
+    }
+  ],
+  "contributes": {
+    "assistant": [
+      {
+        "id": "doubao-asr",
+        "instructions": "assistant/instructions.md"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "id": "doubaoasr_transcribe",
+        "description": "将音频转成文字。可传本机文件路径 path，或传 audio_base64；支持 16kHz 单声道 PCM/WAV，环境中有 ffmpeg 时也可尝试 m4a/mp3/ogg 等格式。返回识别文本和音频时长。",
+        "access": "read",
+        "agents": false,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "maxProperties": 3,
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "本机音频文件绝对路径。"
+            },
+            "audio_base64": {
+              "type": "string",
+              "minLength": 1,
+              "description": "音频文件的 Base64 编码，可带 data:audio/...;base64, 前缀。"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "wav",
+                "pcm"
+              ],
+              "default": "auto",
+              "description": "auto 时按 RIFF/WAVE 头识别；pcm 表示原始 16kHz、单声道、16-bit little-endian PCM。"
+            }
+          }
+        }
+      },
+      {
+        "id": "doubaoasr_learn",
+        "description": "把一次识别错误记录成本地纠错规则：传入原识别文本 input 和正确写法 output，例如 input=“acme billing api”、output=“acme.billing_api”。规则保存在本机扩展数据目录 vocabulary.json，立即对后续转写生效；这是本地文本纠错，不会改变豆包识别模型，也不会把词表发给豆包。",
+        "access": "write",
+        "agents": false,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "input",
+            "output"
+          ],
+          "properties": {
+            "input": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "description": "豆包实际识别出的文本或错词，例如“acme billing api”。"
+            },
+            "output": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500,
+              "description": "用户确认的正确写法，例如“acme.billing_api”。"
+            }
+          }
+        }
+      }
+    ],
+    "transcription": [
+      {
+        "id": "doubaoasr",
+        "name": "豆包语音识别"
+      }
+    ]
+  },
+  "homepage": "https://github.com/nwverse/persona/tree/main/extensions/doubao-asr"
+}

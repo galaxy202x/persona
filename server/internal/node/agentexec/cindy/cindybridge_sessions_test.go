@@ -292,3 +292,98 @@ func TestCindySessionHelpersProperty(t *testing.T) {
 		}
 	})
 }
+
+func TestCindySessionItemsPropagatesErrors(t *testing.T) {
+	t.Run("http returns error when both endpoints fail", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"db busy"}`))
+		}))
+		defer srv.Close()
+
+		b := newCindyBridge(&cindyEndpoint{BaseURL: srv.URL, Token: "tok"}, nil, nil)
+		b.http = srv.Client()
+
+		if _, err := b.sessionItems(t.Context(), "cindy-1", 50, nil); err == nil {
+			t.Fatal("sessionItems returned nil error when both HTTP endpoints failed; would wipe UI history")
+		}
+	})
+
+	t.Run("http falls back to legacy /api/messages/list", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/sessions/messages":
+				http.NotFound(w, r)
+			case "/api/messages/list":
+				_ = json.NewEncoder(w).Encode([]cindyMessageRow{
+					{ID: "m-1", Role: "user", Content: "hi", CreatedAt: json.RawMessage(`1700000001000`)},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		b := newCindyBridge(&cindyEndpoint{BaseURL: srv.URL, Token: "tok"}, nil, nil)
+		b.http = srv.Client()
+
+		raw, err := b.sessionItems(t.Context(), "cindy-1", 50, nil)
+		if err != nil {
+			t.Fatalf("legacy fallback failed: %v", err)
+		}
+		items := raw.(agentjson.Object)["items"].([]proto.Item)
+		if len(items) != 1 || items[0].Text != "hi" {
+			t.Fatalf("items = %+v, want 1 item 'hi'", items)
+		}
+	})
+
+	t.Run("sqlite rejects unsafe session id with non-nil error", func(t *testing.T) {
+		for _, bad := range []string{"bad'id", `bad"id`, "bad\x00id"} {
+			if _, _, _, _, err := readCindySQLiteMessages(t.Context(), filepath.Join(t.TempDir(), "cindy.db"), bad, 50, nil); err == nil {
+				t.Fatalf("readCindySQLiteMessages(%q) returned nil error, want error", bad)
+			}
+		}
+	})
+
+	t.Run("sqlite propagates database error", func(t *testing.T) {
+		if _, err := exec.LookPath("sqlite3"); err != nil {
+			t.Skip("sqlite3 not available in PATH")
+		}
+		b := newCindyBridge(&cindyEndpoint{DBPath: filepath.Join(t.TempDir(), "missing.db")}, nil, nil)
+		if _, err := b.sessionItems(t.Context(), "cindy-1", 50, nil); err == nil {
+			t.Fatal("sessionItems returned nil error on unreadable SQLite db")
+		}
+	})
+
+	t.Run("unavailable endpoint returns error", func(t *testing.T) {
+		b := newCindyBridge(&cindyEndpoint{}, nil, nil)
+		if _, err := b.sessionItems(t.Context(), "cindy-1", 50, nil); err == nil {
+			t.Fatal("sessionItems returned nil error when neither HTTP nor DB is configured")
+		}
+	})
+}
+
+func TestRapidCindySessionMetadataInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		title := rapid.SampledFrom([]string{"", "   ", "New Maker", "  New Maker  ", "Feature Work"}).Draw(rt, "title")
+		cwd := rapid.SampledFrom([]string{"", ".", "/", "/repo/app", "/wt/branch"}).Draw(rt, "cwd")
+		gotTitle := cindySessionTitle(title, cwd)
+		if gotTitle == "" || gotTitle == "." || gotTitle == "/" || gotTitle == "New Maker" {
+			rt.Fatalf("cindySessionTitle(%q, %q) = %q, must be non-empty, non-placeholder, and not '.'/'/'", title, cwd, gotTitle)
+		}
+
+		agent := rapid.SampledFrom([]string{"claude", "codex", "pi"}).Draw(rt, "agent")
+		sdk := rapid.SampledFrom([]string{"", "not-a-uuid", "11111111-2222-3333-4444-555555555555"}).Draw(rt, "sdk")
+		resume := rapid.SampledFrom([]string{"", "cindy-s1", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}).Draw(rt, "resume")
+		gotTr := cindyResumedTranscript(agent, sdk, resume)
+		if agent != "claude" && gotTr != "" {
+			rt.Fatalf("cindyResumedTranscript(%q, %q, %q) = %q, want empty for non-claude", agent, sdk, resume, gotTr)
+		}
+		if gotTr != "" && !validID(gotTr) {
+			rt.Fatalf("cindyResumedTranscript(%q, %q, %q) = %q, must satisfy validID", agent, sdk, resume, gotTr)
+		}
+		if agent == "claude" && validID(sdk) && gotTr != sdk {
+			rt.Fatalf("cindyResumedTranscript(%q, %q, %q) = %q, want sdk %q", agent, sdk, resume, gotTr, sdk)
+		}
+	})
+}

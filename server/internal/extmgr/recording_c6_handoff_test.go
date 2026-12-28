@@ -12,8 +12,8 @@ import (
 // TestRecordingCandidateProvenanceAcceptsSignedOfficialMarketHandoff verifies
 // Wave C6 provenance gating: verifyRecordingCandidateRoutes accepts both the
 // compiled SourceBuiltin predecessor and a signed official-market
-// SourceInstalled handoff successor, while rejecting unsigned, private-market,
-// unverified-predecessor, remote, or route-tampered packages.
+// SourceInstalled package, whether or not it took the built-in over, while
+// rejecting unsigned, private-market, remote, or route-tampered packages.
 func TestRecordingCandidateProvenanceAcceptsSignedOfficialMarketHandoff(t *testing.T) {
 	h, _, marketManifest, rec := realAutoHandoffHub(t, recordingExtensionID, true)
 	marketStore := h.store.(*marketTestStore)
@@ -52,11 +52,11 @@ func TestRecordingCandidateProvenanceAcceptsSignedOfficialMarketHandoff(t *testi
 		t.Fatal("signed official-market handoff recording package was rejected")
 	}
 
-	// Reject a market install without VerifiedBuiltinPredecessor.
+	// Accept a market install that took no built-in over: it may come from a build without one.
 	noPredecessor := *officialSuccess
 	noPredecessor.Record.BuiltinPredecessor = false
-	if h.verifyRecordingCandidateRoutes(&noPredecessor) {
-		t.Fatal("market recording install without BuiltinPredecessor must be rejected")
+	if !h.verifyRecordingCandidateRoutes(&noPredecessor) {
+		t.Fatal("signed official-market recording package without BuiltinPredecessor was rejected")
 	}
 
 	// Reject a forged/private-market signing key.

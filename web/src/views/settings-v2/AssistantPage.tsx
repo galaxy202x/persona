@@ -17,6 +17,8 @@ import { AssistantMachineControl, useAssistantMachine, useAssistantMachines } fr
 import { Group, Pill, Row } from "../settings/SettingsParts";
 import { plainErrorText } from "./plain-error-text";
 import { QuickStartSetupSection } from "./QuickStartSetupSection";
+import type { CategoryNavigationOptions } from "./CategoryContent";
+import type { V2CategoryId } from "./registry";
 
 interface AssistantOverviewState {
   manager?: string;
@@ -30,10 +32,12 @@ interface AssistantOverviewState {
 
 export interface AssistantPageProps {
   manager?: string;
+  phone?: boolean;
   onIntegrations: () => void;
+  onNavigate?: (cat: V2CategoryId, opts?: CategoryNavigationOptions) => void;
 }
 
-export function AssistantPage({ manager, onIntegrations }: AssistantPageProps) {
+export function AssistantPage({ manager, phone, onIntegrations, onNavigate }: AssistantPageProps) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
   return (
     <ConfigurationManager manager={manager}>
@@ -42,7 +46,9 @@ export function AssistantPage({ manager, onIntegrations }: AssistantPageProps) {
           key={JSON.stringify([target, owner])}
           manager={target}
           linkedManager={manager}
+          phone={phone}
           onIntegrations={onIntegrations}
+          onNavigate={onNavigate}
         />
       )}
     </ConfigurationManager>
@@ -52,11 +58,15 @@ export function AssistantPage({ manager, onIntegrations }: AssistantPageProps) {
 function AssistantPageInner({
   manager,
   linkedManager,
+  phone,
   onIntegrations,
+  onNavigate,
 }: {
   manager: string;
   linkedManager?: string;
+  phone?: boolean;
   onIntegrations: () => void;
+  onNavigate?: (cat: V2CategoryId, opts?: CategoryNavigationOptions) => void;
 }) {
   const [info, setInfo] = useState<AssistantOverviewState | null>(null);
   const [execution, setExecution] = useState<MainExecution | null>(null);
@@ -171,7 +181,10 @@ function AssistantPageInner({
       <QuickStartSetupSection
         manager={manager}
         linkedManager={linkedManager}
+        phone={phone}
+        mainChat={info?.main ? { sid: info.main, mid: info.main_machine_id || info.machine_id } : undefined}
         onIntegrations={onIntegrations}
+        onNavigate={onNavigate}
       />
 
       <Group anchor="avatar" title={t("settings.avatar")}>

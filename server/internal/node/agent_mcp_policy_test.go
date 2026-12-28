@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 )
 
 func writeAgentMCPTestFile(t *testing.T, path, contents string) {
@@ -37,8 +39,8 @@ func TestAgentMCPolicyPrecedenceAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agentMCPolicyFileConfig{
-		Default: agentMCPPolicy{Mode: agentMCPInherit},
-		Launchers: map[string]agentMCPPolicy{
+		Default: recordwire.MCPPolicy{Mode: agentMCPInherit},
+		Launchers: map[string]recordwire.MCPPolicy{
 			"desktop": {Mode: agentMCPAllowlist, Servers: []string{"z-tools", "a-tools"}},
 		},
 		Workspaces: []agentMCPWorkspaceRule{
@@ -88,7 +90,7 @@ func TestAgentMCPolicyPrecedenceAndValidation(t *testing.T) {
 }
 
 func TestAgentMCPolicyForStartKeepsSessionPolicy(t *testing.T) {
-	recorded := agentMCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"recorded"}}
+	recorded := recordwire.MCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"recorded"}}
 	n := &Node{state: &stateFile{Sessions: map[string]sessionState{
 		"old": {StartedAt: time.Now()},
 		"new": {StartedAt: time.Now(), MCPPolicy: &recorded},
@@ -166,7 +168,7 @@ func TestClaudeAgentMCPAllowConfigFiltersAndProtectsSecrets(t *testing.T) {
 		},
 	})
 	n := &Node{home: home, dir: dir}
-	policy := agentMCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"user", "local", "project", "denied", "missing", "unapproved"}}
+	policy := recordwire.MCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"user", "local", "project", "denied", "missing", "unapproved"}}
 	path, err := n.writeClaudeAgentMCPAllowConfig(cwd, policy)
 	if err == nil {
 		t.Fatal("missing, denied and unapproved names should be reported")
@@ -219,10 +221,10 @@ func TestClaudeAgentMCPAllowConfigFiltersAndProtectsSecrets(t *testing.T) {
 	if got := n.agentMCPCommandSuffix(claudeLaunch{}, func(s string) string { return s }); got != "" {
 		t.Fatalf("nil policy suffix = %q, want legacy no-op", got)
 	}
-	if got := n.agentMCPCommandSuffix(claudeLaunch{MCPPolicy: &agentMCPPolicy{Mode: agentMCPInherit}}, func(s string) string { return s }); got != "" {
+	if got := n.agentMCPCommandSuffix(claudeLaunch{MCPPolicy: &recordwire.MCPPolicy{Mode: agentMCPInherit}}, func(s string) string { return s }); got != "" {
 		t.Fatalf("inherit suffix = %q, want no isolation flag", got)
 	}
-	if got := n.agentMCPCommandSuffix(claudeLaunch{MCPPolicy: &agentMCPPolicy{Mode: agentMCPPersonaOnly}}, func(s string) string { return s }); got != " --strict-mcp-config" {
+	if got := n.agentMCPCommandSuffix(claudeLaunch{MCPPolicy: &recordwire.MCPPolicy{Mode: agentMCPPersonaOnly}}, func(s string) string { return s }); got != " --strict-mcp-config" {
 		t.Fatalf("persona-only suffix = %q", got)
 	}
 }
@@ -245,7 +247,7 @@ func TestClaudeAgentMCPAllowConfigUsesPinnedProfile(t *testing.T) {
 	})
 	n := &Node{home: home, dir: filepath.Join(root, "node")}
 	configFile := filepath.Join(profile, ".claude.json")
-	policy := agentMCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"home", "profile"}, ConfigFile: &configFile}
+	policy := recordwire.MCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"home", "profile"}, ConfigFile: &configFile}
 	path, err := n.writeClaudeAgentMCPAllowConfig(cwd, policy)
 	if err == nil {
 		t.Fatal("the unselected home server should be reported as missing from the pinned profile")
@@ -286,7 +288,7 @@ func TestClaudeAgentMCPAllowConfigFindsAncestorProject(t *testing.T) {
 		},
 	})
 	n := &Node{home: home, dir: filepath.Join(root, "node")}
-	policy := agentMCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"ancestor-tools"}}
+	policy := recordwire.MCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"ancestor-tools"}}
 	path, err := n.writeClaudeAgentMCPAllowConfig(cwd, policy)
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +305,7 @@ func TestClaudeAgentMCPAllowConfigFindsAncestorProject(t *testing.T) {
 func TestForkMCPPolicyInheritance(t *testing.T) {
 	n := &Node{}
 	configFile := "/tmp/profile/.claude.json"
-	source := &agentMCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"tools"}, ConfigFile: &configFile}
+	source := &recordwire.MCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"tools"}, ConfigFile: &configFile}
 	got := n.forkMCPPolicy(true, source, "claude", "/project")
 	if got == nil || got.Mode != agentMCPAllowlist || got.ConfigFile == nil || *got.ConfigFile != configFile {
 		t.Fatalf("recorded fork policy = %+v, want source allowlist", got)
@@ -329,7 +331,7 @@ func TestSessionStateMCPPolicyJSONCompatibility(t *testing.T) {
 	if old.MCPPolicy != nil {
 		t.Fatal("old session unexpectedly gained a policy")
 	}
-	raw, err := json.Marshal(sessionState{Launcher: "claude", Cwd: "/tmp", MCPPolicy: &agentMCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"tools"}}})
+	raw, err := json.Marshal(sessionState{Launcher: "claude", Cwd: "/tmp", MCPPolicy: &recordwire.MCPPolicy{Mode: agentMCPAllowlist, Servers: []string{"tools"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

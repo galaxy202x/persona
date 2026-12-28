@@ -48,6 +48,7 @@ require (
 	github.com/gotd/td v0.163.0
 	github.com/nwverse/persona-extensions/pluginkit v0.0.0
 	github.com/nwverse/persona/sdk/go v0.0.0
+	pgregory.net/rapid v1.3.0
 )
 
 replace github.com/nwverse/persona-extensions/pluginkit => ../../pluginkit

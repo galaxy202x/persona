@@ -10,7 +10,7 @@ import { conversationChannel, useChannels } from "../../lib/channels";
 import { ChannelMark, OriginMark } from "../../ui/ChannelMark";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, credentialOwner, enc, errorText, subscribeCredentialOwner } from "../../lib/api";
-import { ago, copyableSessionId, activityOf } from "../../lib/format";
+import { copyableSessionId, activityOf } from "../../lib/format";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { conversationPage } from "../../lib/conversation-page";
 import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../lib/mesh";
@@ -29,6 +29,7 @@ import { useLeftDraft } from "../../lib/drafts";
 import { draftLine } from "../../lib/row-line";
 import { SecondLine } from "../../ui/SecondLine";
 import { Icon } from "../../ui/icons";
+import { When } from "../../ui/When";
 import { arrange, filterConversations, inUseTags, mergeConversations, normalizeTags, splitTitle, withTag, TAG_MAX_LENGTH, TAGS_MAX } from "../../lib/conversation-list";
 import { conversationTitle, hasTopicsNeedsAction, withTopicsNeedsAction, type Conversation } from "./conversations";
 import { inputClass, SectionTitle } from "./parts";
@@ -438,7 +439,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
               )}
               <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
                 {archived.map((s) => (
-                  <ConvRow key={s.session_id} s={s} now={nowMs} said={searching ? saidBy.get(s.session_id) : undefined} fit={fit} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
+                  <ConvRow key={s.session_id} s={s} said={searching ? saidBy.get(s.session_id) : undefined} fit={fit} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
                 ))}
               </div>
               {archived.length > 0 && (
@@ -450,7 +451,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
               {main && (
                 <section className="mb-5">
                   <div className="overflow-hidden rounded-card bg-surface shadow-card">
-                    <ConvRow s={main} main now={nowMs} said={searching ? saidBy.get(main.session_id) : undefined} fit={fit} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
+                    <ConvRow s={main} main said={searching ? saidBy.get(main.session_id) : undefined} fit={fit} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
                   </div>
                 </section>
               )}
@@ -461,7 +462,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
                   <SectionTitle>{d.title}</SectionTitle>
                   <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
                     {d.items.map((s) => (
-                      <ConvRow key={s.session_id} s={s} now={nowMs} said={searching ? saidBy.get(s.session_id) : undefined} fit={fit} order={orderAt(s)} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
+                      <ConvRow key={s.session_id} s={s} said={searching ? saidBy.get(s.session_id) : undefined} fit={fit} order={orderAt(s)} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
                     ))}
                   </div>
                 </section>
@@ -485,7 +486,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
                     <div inert={!(showArchived || searching)}>
                     <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
                       {archived.map((s) => (
-                        <ConvRow key={s.session_id} s={s} now={nowMs} said={searching ? saidBy.get(s.session_id) : undefined} fit={fit} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
+                        <ConvRow key={s.session_id} s={s} said={searching ? saidBy.get(s.session_id) : undefined} fit={fit} taskChats={taskChats} onRename={setRenaming} onArchive={archive} onEditTags={setTagging} />
                       ))}
                     </div>
                     <p className="mt-1.5 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("assistant-history.archived_footer")}</p>
@@ -543,8 +544,8 @@ function ConvChannel({ ids }: { ids?: string[] }) {
   );
 }
 
-function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchive, onEditTags }: {
-  s: Conversation; main?: boolean; now: number; said?: AssistantSearchHit; fit?: "phone" | "wide";
+function ConvRow({ s, main, said, fit, order, taskChats, onRename, onArchive, onEditTags }: {
+  s: Conversation; main?: boolean; said?: AssistantSearchHit; fit?: "phone" | "wide";
   /** Its place among the ordinary conversations: a press and hold moves it, the menu steps it (#12017) */
   order?: { first: boolean; last: boolean; step: (by: -1 | 1) => void };
   taskChats?: TaskChatFallback;
@@ -702,7 +703,7 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
           )}
         </span>
         <span className="flex shrink-0 flex-col items-end gap-1">
-          <span className="text-[11px] text-ink-3 tabular-nums">{ago(s.updated_at, now)}</span>
+          <When at={s.updated_at} className="text-[11px] text-ink-3" />
           {flagged && <StatePill state={st} />}
         </span>
       </a>

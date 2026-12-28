@@ -183,13 +183,10 @@ export struct TodoCalendarDayCard {
     if (!this.model.connected || this.workspace.saving || todo.scheduleOnly) return;
     const nextDone = !todo.isDone() || !!todo.startError;
     if (nextDone) Haptics.success(); else Haptics.tap();
-    const ok = await this.workspace.setDone(todo, nextDone, true);
-    if (!ok) return;
+    const undo = await this.workspace.toggleDoneWithUndo(todo, nextDone);
+    if (!undo) return;
     const msg = tr(nextDone ? 'todo_toggled_done_toast' : 'todo_toggled_open_toast').replace('{title}', todo.title);
-    toastCenter.success(msg, tr('ks_undo'), () => {
-      const latest = this.workspace.items.find((item: TodoWorkspaceItem) => item.id === todo.id && item.manager === todo.manager) || todo;
-      void this.workspace.setDone(latest, !nextDone, true);
-    });
+    toastCenter.success(msg, tr('ks_undo'), () => { void undo(); });
   }
 
   private async openTodoInline(todo: TodoWorkspaceItem): Promise<void> {

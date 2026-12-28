@@ -480,3 +480,49 @@ func TestReplayLeavesANotificationToItsOwnCall(t *testing.T) {
 		t.Fatalf("delivered: %d, sent %d, %d kept", got, sent, len(sp.Load()))
 	}
 }
+
+func TestKeptWorkerNoticeAfterRestart(t *testing.T) {
+	for stopped, want := range map[string]int{"todo:leader": 0, "todo:other": 1} {
+		t.Run(stopped, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), SpoolFile)
+			var before, after stoploss.NodeState
+			before.Reset()
+			after.Reset()
+			after.ObserveManagerSync(true)
+			pane := func(string) string { return "worker" }
+			todo := func(string) string { return "mine" }
+			link := &runLink{start: time.Now(), run: noticeRun{lost: 0, resumed: never}, done: make(chan struct{})}
+			close(link.done)
+			first := (&Replay{notifyCall: func(context.Context, nodeclient.Request, string) (nodeclient.NotifyReply, error) {
+				return nodeclient.NotifyReply{}, errors.New("disconnected")
+			}}).WithStopLoss(&before, func(string) (string, string, string, string) {
+				return "todo:leader", "", "", ""
+			}, pane, todo)
+			var o Observer
+			req := nodeclient.Request{Kind: "notify", Pane: "worker-pane", Input: json.RawMessage(`{"title":"Build done"}`)}
+			if reply := o.Notify(t.Context(), link, OpenSpool(path), req, first); !reply.Queued {
+				t.Fatalf("notification was not kept: %+v", reply)
+			}
+			o.Wait(time.Second)
+
+			// State load restores the worker's own task but loses the shared workspace task.
+			after.ApplyStateLoad(&proto.StopLossSnapshot{Revision: 1, MachineID: "box", Directives: []proto.StopLossDirective{
+				{ID: "sl-1", Scope: proto.StopLossScopeWorkflow, Target: stopped, Action: proto.StopLossActionCancel, State: proto.StopLossStateActive, Revision: 1},
+			}})
+			sent := 0
+			restarted := (&Replay{logf: t.Logf, ownPane: func(p string) string { return p }, notifyCall: func(context.Context, nodeclient.Request, string) (nodeclient.NotifyReply, error) {
+				sent++
+				return nodeclient.NotifyReply{Sent: true}, nil
+			}}).WithStopLoss(&after, func(string) (string, string, string, string) {
+				return "", "", "", ""
+			}, func(string) string { return "" }, todo)
+			sp := OpenSpool(path)
+			if len(sp.Load()) != 1 {
+				t.Fatal("expected one entry on disk")
+			}
+			if again := restarted.RetryNotificationsOnce(t.Context(), sp); again || sent != want || len(sp.Load()) != 0 {
+				t.Fatalf("replayed %d times, want %d and an empty spool; retry=%t", sent, want, again)
+			}
+		})
+	}
+}

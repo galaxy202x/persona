@@ -3,6 +3,7 @@
 Household (家庭管家) keeps a home's stock, shopping list, chores and meal plan, and tells you when something runs low, expires or falls due. It shows a page and an overview card in Persona, sends a daily reminder, and gives the assistant tools over the same records. The records are kept in their own space, built on the same ontology kernel as [spaces](../spaces/README.md).
 
 - [Extension guide and configuration](../../docs/extensions/household.md)
+- [Plan quantities for a shopping trip](../../docs/extensions/household.md#plan-a-shopping-trip)
 - [Fill open meal times from pantry stock](../../docs/extensions/household.md#fill-open-meals-from-the-pantry)
 - [Record actual deliveries and keep missing amounts on the list](../../docs/extensions/household.md#receive-a-shopping-order)
 - [Compare and record physical stock counts](../../docs/extensions/household.md#count-household-stock)

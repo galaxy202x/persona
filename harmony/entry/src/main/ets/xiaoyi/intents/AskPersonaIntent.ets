@@ -1,6 +1,8 @@
 import { InsightIntentEntry, InsightIntentEntryExecutor, insightIntent } from '@kit.AbilityKit';
 import { tr } from '../../design/Strings';
 import { HeadlessHubService } from '../HeadlessHubService';
+import { xiaoYiIntentStatus } from '../../core/XiaoYiActions';
+import { XiaoYiRuntimeContext } from '../XiaoYiRuntimeContext';
 import { PersonaActionResultEntity, okIntentResult, runPersonaIntent } from './PersonaIntentEntities';
 
 @InsightIntentEntry({
@@ -37,9 +39,11 @@ export default class AskPersonaIntent extends InsightIntentEntryExecutor<Persona
   async onExecute(): Promise<insightIntent.IntentResult<PersonaActionResultEntity>> {
     return runPersonaIntent('AskPersona', 'persona://open?dest=assistant', async (hub: HeadlessHubService) => {
       const result = await hub.askPersona(this.question);
-      const summary = result.answer ||
-        (result.askUserPrompt ? result.askUserPrompt : tr('xiaoyi_sent_still_thinking'));
-      const status = result.askUserPrompt ? 'needs_screen' : result.pending ? 'pending' : 'ok';
+      const summary = result.delivery !== 'submitted' ? XiaoYiRuntimeContext.deliveryText(result.delivery) : (result.pending
+        ? XiaoYiRuntimeContext.deliveryText('answer_pending')
+        : result.askUserPrompt || result.answer || tr('xiaoyi_sent_still_thinking'));
+      const status = result.delivery !== 'submitted' ? xiaoYiIntentStatus(result.delivery) :
+        result.askUserPrompt ? 'needs_screen' : result.pending ? 'pending' : 'ok';
       return okIntentResult(
         'ask:' + result.sessionId,
         summary,

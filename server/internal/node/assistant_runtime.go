@@ -22,6 +22,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -744,7 +745,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			}
 		}
 		if !noOwnerData && nextOpening != nil {
-			st.Opening = nodeassistant.MergeOpening(st.Opening, nextOpening)
+			st.Opening = record.MergeOpening(st.Opening, nextOpening)
 		}
 	}
 	if remote {
@@ -1208,7 +1209,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		n.state.update(id, func(cur *sessionState) bool {
 			nodekit.ApplyRuntimePostSendState(supportsPolicy, router, roleKnown, policy, style, customPrompt, role, &cur.SupervisionInstructions, &cur.StyleInstructions, &cur.SystemPrompt, &cur.SupervisionRole, &cur.SessionProfile)
 			if openingChanged && cur.Guest == nil && !cur.Visitor {
-				cur.Opening = nodeassistant.MergeOpening(cur.Opening, nextOpening)
+				cur.Opening = record.MergeOpening(cur.Opening, nextOpening)
 			}
 			return true
 		})

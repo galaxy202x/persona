@@ -3,6 +3,7 @@ package cindy
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -300,14 +301,17 @@ func (b *cindyBridge) fetchLaunchers(ctx context.Context) []agentjson.Object {
 			}
 			var models []agentjson.Object
 			defModel := ""
-			for i, m := range ms {
-				if m.ID == "" {
+			for _, m := range ms {
+				id := strings.TrimSpace(m.ID)
+				if id == "" {
 					continue
 				}
-				if i == 0 {
-					defModel = agentutil.FirstNonEmpty(m.Name, m.ID)
+				label := cmp.Or(strings.TrimSpace(m.Name), id)
+				isDefault := len(models) == 0
+				if isDefault {
+					defModel = label
 				}
-				entry := agentjson.Object{"id": m.ID, "name": agentutil.FirstNonEmpty(m.Name, m.ID), "default": i == 0}
+				entry := agentjson.Object{"id": id, "name": label, "default": isDefault}
 				if len(m.Efforts) > 0 {
 					entry["efforts"] = m.Efforts
 				}

@@ -471,12 +471,12 @@ func (s *Service) inboxConversationVisibilityExcluded(ctx context.Context, targe
 	if excluded {
 		return true
 	}
-	return s.ownerStyleComponentBlocked(ctx, todoIDs, sessions)
+	return s.ownerStyleComponentBlocked(ctx, todoIDs, sessions, false)
 }
 
-func (s *Service) ownerStyleComponentBlocked(ctx context.Context, todoIDs map[string]bool, sessions map[ownerStyleSessionRef]bool) bool {
+func (s *Service) ownerStyleComponentBlocked(ctx context.Context, todoIDs map[string]bool, sessions map[ownerStyleSessionRef]bool, requireKnown bool) bool {
 	for ref := range sessions {
-		if s.ownerStyleSessionBlocked(ctx, ref.machine, ref.session) {
+		if s.ownerStyleSessionBlocked(ctx, ref.machine, ref.session, requireKnown) {
 			return true
 		}
 	}
@@ -535,7 +535,7 @@ func collectOwnerStyleComponentLocked(
 
 // ownerStyleSessionBlocked reports whether session sid is in an active "Just me"
 // private turn or belongs to an isolated/redacting track (failing closed on store errors).
-func (s *Service) ownerStyleSessionBlocked(ctx context.Context, hintMachine, sid string) bool {
+func (s *Service) ownerStyleSessionBlocked(ctx context.Context, hintMachine, sid string, requireKnown ...bool) bool {
 	sid = strings.TrimSpace(sid)
 	if sid == "" {
 		return false
@@ -566,7 +566,10 @@ func (s *Service) ownerStyleSessionBlocked(ctx context.Context, hintMachine, sid
 	if err != nil {
 		return true
 	}
-	if sp := noted[sid]; sp != "" {
+	if sp, known := noted[sid]; !known && len(requireKnown) > 0 && requireKnown[0] {
+		session, ok := s.session(ctx, hintMachine, sid)
+		return !ok || s.trackPolicy(ctx, runSpace(session)).BlocksTaskTransfer()
+	} else if sp != "" {
 		if pol := s.trackPolicy(ctx, sp); pol.ConfirmsOutbound() || pol.Redacts() {
 			return true
 		}
@@ -672,7 +675,7 @@ func (s *Service) ownerStyleHasBotInboxItem(ctx context.Context, target ownersty
 // ownerStyleInboxItemIDExcluded reports whether a specific inbox item (e.g. an OriginInbox
 // session's Ref) or any member of its merge component is visibility-excluded or linked to a
 // blocked session/todo. Fails closed if the inbox store cannot be loaded.
-func (s *Service) ownerStyleInboxItemIDExcluded(ctx context.Context, itemID string, visCfg *assistantwire.InboxVisibilityConfig) bool {
+func (s *Service) ownerStyleInboxItemIDExcluded(ctx context.Context, itemID string, visCfg *assistantwire.InboxVisibilityConfig, requireKnown ...bool) bool {
 	itemID = strings.TrimSpace(itemID)
 	if itemID == "" {
 		return false
@@ -686,5 +689,5 @@ func (s *Service) ownerStyleInboxItemIDExcluded(ctx context.Context, itemID stri
 	seed := b.Held().Items()[itemID]
 	excluded := seed != nil && collectOwnerStyleComponentLocked(b, seed, nil, visCfg, visited, todoIDs, sessions)
 	b.Release()
-	return excluded || s.ownerStyleComponentBlocked(ctx, todoIDs, sessions)
+	return excluded || s.ownerStyleComponentBlocked(ctx, todoIDs, sessions, len(requireKnown) > 0 && requireKnown[0])
 }

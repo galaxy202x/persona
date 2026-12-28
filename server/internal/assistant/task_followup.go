@@ -41,3 +41,32 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	s.todos.mu.Unlock()
 	s.todosChanged(ctx)
 }
+
+func (s *Service) isSupervisorDirectiveSender(ctx context.Context, self string, t Todo) bool {
+	if self == "" || t.Supervision == nil {
+		return false
+	}
+	if t.Supervision.Supervisor == self || s.backgroundSupervises(ctx, self, t) {
+		return true
+	}
+	if t.Supervision.Supervisor != "" {
+		return false
+	}
+	cfg := s.settings(ctx)
+	return s.effectiveSupervisor(ctx, cfg, t) == self || cfg.Main == "" && t.Origin == self
+}
+
+// noteSupervisorDirective records the directive timestamp for a confirmed supervisor agent_send
+// and retracts any pending/queued sigIdle or sigReport signals belonging to the prior/same turn.
+func (s *Service) noteSupervisorDirective(ctx context.Context, self, mid, sid string, sentAt time.Time) {
+	t, ok := s.taskOf(ctx, mid, sid)
+	if !ok || !s.isSupervisorDirectiveSender(ctx, self, t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	s.recordTurnDirective(ctx, t.ID, sentAt)
+	if !s.retractSupervisedTurnSignals(ctx, t.ID, sentAt, true) {
+		s.logf("task %s: could not retire turn signals before supervisor directive; durable forms stay for retry", t.ID)
+	}
+}

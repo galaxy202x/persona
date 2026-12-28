@@ -51,9 +51,22 @@ function Checks({ checks, narrow }: { checks: NonNullable<TaskGlance["checks"]>;
 }
 
 function Due({ due }: { due: NonNullable<TaskGlance["due"]> }) {
+  const tone = due.over ? "bg-orange-tint text-orange" : due.held ? "bg-field text-ink-3" : "bg-field text-ink-2";
   return (
-    <span data-over={due.over || undefined} className={cx("inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-submeta font-medium whitespace-nowrap", due.over ? "bg-orange-tint text-orange" : "bg-field text-ink-2")}>
-      <Icon name={due.over ? "flag" : "calendar"} size={11} />{due.text}
+    <span data-testid="task-glance-due" className="inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
+      <span
+        data-over={due.over || undefined}
+        data-held={due.held || undefined}
+        title={due.recheck ? `${due.text} · ${due.recheck}` : due.text}
+        className={cx("inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-submeta font-medium whitespace-normal break-words", tone)}
+      >
+        <Icon name={due.over ? "flag" : "calendar"} size={11} className="shrink-0" />{due.text}
+      </span>
+      {due.recheck && (
+        <span data-held-recheck className="inline-flex max-w-full items-center gap-1 rounded-md bg-field px-1.5 py-0.5 text-submeta font-medium whitespace-normal break-words text-ink-3">
+          <Icon name="clock" size={11} className="shrink-0" />{due.recheck}
+        </span>
+      )}
     </span>
   );
 }
@@ -90,7 +103,7 @@ export function TaskGlanceCard({ glance, action }: { glance: TaskGlance; action?
             <Mark icon="list-checks" className="text-ink-2" />
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
               {checks ? <Checks checks={checks} /> : <span className="text-label text-ink-3">{t("task-glance.no_checks")}</span>}
-              {due && <span className="ml-auto"><Due due={due} /></span>}
+              {due && <span className="ml-auto min-w-0 max-w-full"><Due due={due} /></span>}
             </div>
           </div>
         )}

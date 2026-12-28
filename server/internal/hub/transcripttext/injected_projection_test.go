@@ -6,6 +6,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 func TestWithInjected(t *testing.T) {
@@ -376,6 +377,27 @@ func TestWithInjectedRoutedCardReview(t *testing.T) {
 	} {
 		if line := Line(lang, got[0].Injected); line != want {
 			t.Errorf("Line(%s) = %q, want %q", lang, line, want)
+		}
+	}
+}
+
+// Why Persona refused an action is one of its lines where a message would be, worded for the reader. What was read stays a notice.
+func TestWithInjectedRefusal(t *testing.T) {
+	read := []proto.Item{
+		{ID: "u", Role: "user", Kind: proto.KindText, Text: "Look."},
+		{ID: "r", Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice},
+		{ID: "n", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
+	}
+	for lang, line := range map[i18n.Lang]string{i18n.En: "Persona stopped an action. Nothing ran.", i18n.ZhHans: "Persona 拦下了一个操作，没有执行", i18n.Ja: "Persona が操作を止めました。実行されていません"} {
+		got := Project(read, lang, func(string) string { return "" })
+		if in := got[1].Injected; got[1].Role != "user" || got[1].Kind != proto.KindText || !got[1].Queued || in == nil || in.State != "refused" || in.Line != line || got[1].Text != line {
+			t.Errorf("%s: %+v, %+v", lang, got[1], in)
+		}
+		if got[2].Kind != proto.KindNotice || !transcript.IsRefusedNotice(read[1]) {
+			t.Errorf("%s: another notice changed, or what was read", lang)
+		}
+		if one := Items(lang, read[1:2]); one[0].Text != line {
+			t.Errorf("%s: read as it is: %q", lang, one[0].Text)
 		}
 	}
 }

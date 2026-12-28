@@ -16,6 +16,11 @@ interface AssistantManagement {
     /** Actions bound to one assistant, even if the page's selection changes; null names the default assistant. */
     fun forManager(manager: String?): AssistantManagement = this
 
+    /** Preserve history reads when a manager is resolved through a routed or grouped client. */
+    val usageHistory: UsageHistoryApi? get() = this as? UsageHistoryApi
+    suspend fun agentHighlights(): List<HighlightSection> = throw UnsupportedOperationException()
+    suspend fun knowledgeOverview(): KnowledgeOverview = throw UnsupportedOperationException()
+
     suspend fun warm()
     /**
      * What the main conversation still needs (GET /api/v1/assistant/readiness, hub feature `assistant_readiness`);
@@ -708,6 +713,8 @@ data class ScheduledTask(
     @SerialName("last_phase") val lastPhase: String? = null,
     /** Read-only timestamp of [lastPhase] during an unresolved run; preferred over [lastRun] when present. */
     @SerialName("last_phase_at") val lastPhaseAt: String? = null,
+    /** Read-only upcoming instants from the scheduler. A single nextRun is used on older peers. */
+    @SerialName("next_runs") val nextRuns: List<String> = emptyList(),
 ) {
     val pushesOnlyAsked: Boolean get() = push == PUSH_ASKED
 

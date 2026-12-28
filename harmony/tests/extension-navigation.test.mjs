@@ -87,10 +87,14 @@ test('a new manager or connection cannot complete an earlier full-page handoff',
     assert.equal(await pending, undefined);
   }
 });
-test('an old Hub is not queried and legacy slot support uses its compatible path',async()=>{
-  const f=fixture();f.client.features=[];f.model.bind(f.client);await f.model.refresh();assert.equal(f.calls.length,0);assert.equal(f.model.visible,false);
-  f.client.features=['plugin_ui_slots'];f.result={ui:[{plugin:'example',id:'old',title:'Old',placement:'nav_page'}]};await f.model.refresh();
-  assert.equal(f.calls.at(-1),'/api/v1/plugins/-/ui?placement=nav_page');assert.equal(f.model.entries[0].extensionId,'example');f.model.dispose();
+test('slot discovery requires the extension_ui_slots bit and reads the extension key',async()=>{
+  const empty=fixture();empty.client.features=[];empty.model.bind(empty.client);await empty.model.refresh();
+  assert.equal(empty.calls.length,0);assert.equal(empty.model.visible,false);empty.model.dispose();
+  const legacy=fixture();legacy.client.features=['plugin_ui_slots'];legacy.model.bind(legacy.client);await legacy.model.refresh();
+  assert.equal(legacy.calls.length,0);assert.equal(legacy.model.visible,false);legacy.model.dispose();
+  const f=fixture();f.client.features=['extension_ui_slots'];f.result={ui:[{extension:'example',id:'page',title:'Page',placement:'nav_page'}]};
+  f.model.bind(f.client);await f.model.refresh();
+  assert.equal(f.calls.at(-1),'/api/v1/extensions/-/ui?placement=nav_page');assert.equal(f.model.entries[0].extensionId,'example');f.model.dispose();
 });
 test('failed discovery offers retry while a successful empty directory removes the entry',async()=>{
   const f=fixture();f.error=true;f.model.bind(f.client);await f.model.refresh();assert.equal(f.model.visible,true);assert.equal(f.model.ready,false);assert.ok(f.model.error);

@@ -421,9 +421,9 @@ export class DeviceMeetingController {
   }
 
   private onHelperEvent(event: DesktopMeetingTranscriptionEvent): void {
-    if (this.disposed) return;
+    if (this.disposed || !this.ownsBridge()) return;
     const rec = this.cb.state();
-    if (!rec) return;
+    if (!rec || rec.id !== this.id) return;
 
     switch (event.type) {
       case "ready": {
@@ -518,7 +518,13 @@ export class DeviceMeetingController {
   private scheduleUpload(): void {
     this.uploadTimer = this.deps.setTimer(() => {
       if (this.ending || this.disposed) return;
-      void this.uploadState(false).then((r) => r?.stop && this.cb.endedElsewhere?.(), () => {});
+      void this.uploadState(false).then(
+        (r) => {
+          if (this.disposed || this.ending) return;
+          if (r?.stop) this.cb.endedElsewhere?.();
+        },
+        () => {},
+      );
       this.scheduleUpload();
     }, UPLOAD_MS);
   }
@@ -681,7 +687,7 @@ export class DeviceMeetingController {
           }
           try {
             const up = await this.uploadState(false);
-            if (this.disposed || this.liveStopped) return;
+            if (this.disposed || this.ending || this.liveStopped) return;
             if (up?.stop) {
               this.liveStopped = true;
               this.cb.endedElsewhere?.();

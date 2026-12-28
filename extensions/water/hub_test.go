@@ -166,7 +166,7 @@ func TestLowDistractionReadAndCache(t *testing.T) {
 			var calls atomic.Int32
 			srv := fakeServer(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if r.Method != "GET" || r.URL.Path != "/api/v1/push/ln-mode" || r.Header.Get("Authorization") != "Bearer test-token" {
+				if r.Method != "GET" || r.URL.Path != "/api/v1/push/grading" || r.Header.Get("Authorization") != "Bearer test-token" {
 					t.Errorf("bad ln request")
 				}
 				w.WriteHeader(tc.status)
@@ -240,7 +240,7 @@ func TestDisabledReminderAndIdlePruning(t *testing.T) {
 func TestLoggingCancelsRetryAndRestartsInterval(t *testing.T) {
 	var calls atomic.Int32
 	srv := fakeServer(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/push/ln-mode" {
+		if r.URL.Path == "/api/v1/push/grading" {
 			io.WriteString(w, `{"enabled":false}`)
 			return
 		}

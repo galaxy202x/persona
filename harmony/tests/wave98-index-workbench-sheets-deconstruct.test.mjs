@@ -67,8 +67,9 @@ test('Index is below 4,000 lines and delegates each V2 surface once with a singl
   }
 });
 
-test('Wave 97 action bindings, placement sources and all 121 hook expressions retain their owners', () => {
-  // Sorted multisets from 368eeae24f, not just counts. No history required in a shallow checkout.
+test('Wave 97 action bindings, placement sources and all 118 hook expressions retain their owners', () => {
+  // Sorted multisets anchored against origin/main (updated after #46775 projection scoping and PR-K1
+  // pairing unification + locked worktree IDs + accessible shell.split.detail_empty). No history required in a shallow checkout.
   const snapshot = JSON.parse(execFileSync('python3', ['-IB', '-c', `
 import hashlib, json, sys
 sys.path.insert(0, '.')
@@ -89,9 +90,9 @@ def stamp(entries):
 print(json.dumps([stamp(actions.elements()), stamp(placements), stamp(hooks)]))
 `], { cwd: new URL('../scripts/', import.meta.url), encoding: 'utf8' }));
   assert.deepEqual(snapshot, [
-    [155, '009e2abb1734ae137e4177f72cd51df81b0567841d2f5d013f70249b12d6c76c'],
-    [40, '24244f86bd65b760138b714c97d750d52ec47f04e53ffe13dcaefd04f48ed977'],
-    [121, '3800bd96fa19aaa2f982c3771b024ac9fe8f1eb7d065d13ec8670c0fa73d15bf']
+    [151, '40149fddc65162acfdef5ec15ad61aebf7e52dc67eb8d0026f00754c73af8976'],
+    [19, '79d26e126b314bb4513f3bc86342a4bfac82fc2cc31d66947fef3c7b454ba2b0'],
+    [118, 'a93c2089ab5b55da9305d1c8950d8223f00ce91928ab53b8e6f101445b176868']
   ]);
 });
 
@@ -811,6 +812,7 @@ test('Overview and Resources round-trip their active section and independent sta
       state.savePath();
     }
     owner.section = active; state.stack = state.paths.get(`${owner.scope()}:${active}`); state.savePath();
+    state.flushSavedPath();
     const restored = routeFixture();
     restored.owner.section = 0;
     restored.owner.loadView = async () => owner.saved.at(-1)[1];

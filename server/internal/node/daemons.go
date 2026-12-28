@@ -438,7 +438,7 @@ func (rh *RuntimeHost) dialDaemon(ctx context.Context, c daemonConfig) (connecte
 			}
 		}
 	}()
-	rh.serveConn(lctx, nodeEnd, c.ID, "")
+	rh.serveConn(lctx, nodeEnd, c.ID)
 	end(errors.New("closed"))
 	l.dp.Close(io.EOF)
 	l.rp.Close(io.EOF)

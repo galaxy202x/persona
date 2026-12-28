@@ -61,7 +61,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			page = *in.Page
 		}
 		items, err := cli.pullRequests(ctx, in.Owner, in.Repo, page)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return "", err
 		}
@@ -82,12 +82,12 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		item, err := cli.pullRequest(ctx, in.Owner, in.Repo, in.Number)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return "", err
 		}
 		comments, err := cli.comments(ctx, in.Owner, in.Repo, in.Number)
-		a.record(err)
+		a.recordFor(cli, err)
 		if err != nil {
 			return "", err
 		}

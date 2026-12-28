@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { t } from "../../i18n";
 import { normalizeTree, type DirectionTree, type SpaceSupervisor } from "../../lib/direction-tree";
 import { supervisorProjectionID } from "../../lib/supervisor-projection-wire";
+import { resetConversationLookupCache } from "../../lib/link-more";
 import { stateName } from "../../lib/state-labels";
+import { getState } from "../../lib/store";
 import { SupervisorProgressView } from "./SupervisorProgress";
 
 const counts = { working: 2, needs_you: 1, stuck: 3, review: 1, waiting: 2, planned: 4 };
@@ -64,5 +66,31 @@ describe("global supervisor progress", () => {
     expect(group.querySelector("[data-space-progress]")).toBeNull();
     expect(group.innerHTML).not.toContain("travel-space");
     expect(group.innerHTML).not.toContain("lead-space-1");
+  });
+
+  it("keeps pending conversation:// progress links rendered and keyboard-operable while dropping unsafe links", () => {
+    const prev = { conn: getState().conn, loaded: getState().loaded, features: getState().features, machines: getState().machines };
+    resetConversationLookupCache();
+    try {
+      getState().conn = "online";
+      getState().loaded = true;
+      getState().features = ["sessions_list", "sessions_lookup"];
+      getState().machines = [{ id: "worker-box", name: "Worker", online: true }];
+      const host = draw(tree([space({
+        progress: {
+          reached: "Ready",
+          at: "2026-12-14T10:00:00Z",
+          links: ["conversation://f6f6f6f6-2222-3333-4444-555555555555", "javascript:alert(1)"],
+        },
+      })]));
+      const links = [...host.querySelectorAll("dl a")];
+      expect(links).toHaveLength(1);
+      expect(links[0].getAttribute("href")).toBeNull();
+      expect(links[0].getAttribute("role")).toBe("link");
+      expect(links[0].getAttribute("tabindex")).toBe("0");
+    } finally {
+      Object.assign(getState(), prev);
+      resetConversationLookupCache();
+    }
   });
 });

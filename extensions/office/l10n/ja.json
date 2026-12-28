@@ -1,4 +1,4 @@
 {
   "name": "Office ファイル",
-  "description": "Markdown、JSON、CSV から Word、PowerPoint、Excel ファイルを作成できます。Word のコメントや変更履歴の確認、PowerPoint の発表者ノートの作成や確認、Excel ブックの比較をローカルで行えます。アシスタントと Agent で利用でき、Office、Python、Node は不要です。"
+  "description": "Markdown、JSON、CSV から Word、PowerPoint、Excel ファイルを作成できます。Word 文書の版の比較、コメントや変更履歴の確認、PowerPoint の発表者ノートの作成や確認、Excel ブックの比較をローカルで行えます。アシスタントと Agent で利用でき、Office、Python、Node は不要です。"
 }

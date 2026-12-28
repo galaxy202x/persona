@@ -10599,19 +10599,24 @@ test('Part A24 (R31): Regressions for Astra R30 P1-1..P1-4, P2-1..P2-7 & Opus R3
     h.take('/api/v1/meetings/bookings').resolve({ bookings: [] });
     assert.equal(await pDel, true);
 
-    // Unrelated typed booking succeeds during outage
-    const pTyped = bm.bookTyped(h.model, 'https://meet.example.com/typed31', futureIso(4));
-    h.take('/api/v1/meetings/bookings').resolve({
+    // The request, acknowledgement and refreshed row describe one exact instant
+    // even if the clock advances while the calendar is unavailable.
+    const typedStart = futureIso(4);
+    const pTyped = bm.bookTyped(h.model, 'https://meet.example.com/typed31', typedStart);
+    const typedRequest = h.take('/api/v1/meetings/bookings');
+    assert.equal(typedRequest.body.start, typedStart);
+    const typedBooking = {
       id: 'bk-t31', provider: 'feishu', repeat: 'once', source: 'owner', created_at: futureIso(0),
-      next: { event_id: '', start: futureIso(4) }
-    });
+      next: { event_id: '', start: typedStart }
+    };
+    typedRequest.resolve(typedBooking);
     await flushMicrotasks();
     h.take('/api/v1/meetings/upcoming').reject(new HttpFailure(503, 'unavailable', false, false, 'cal down'));
     await flushMicrotasks();
-    h.take('/api/v1/meetings/bookings').resolve({
-      bookings: [{ id: 'bk-t31', provider: 'feishu', repeat: 'once', source: 'owner', created_at: futureIso(0), next: { event_id: '', start: futureIso(4) } }]
-    });
-    assert.ok(await pTyped);
+    h.take('/api/v1/meetings/bookings').resolve({ bookings: [typedBooking] });
+    const created = await pTyped;
+    assert.ok(created);
+    assert.equal(created.next?.start, typedStart);
 
     // Unresolved occurrence stays blocked until clean /upcoming carries it unbooked
     bm.upcomingSnapshotCurrent = true;
@@ -10648,6 +10653,9 @@ test('Part A24 (R31): Regressions for Astra R30 P1-1..P1-4, P2-1..P2-7 & Opus R3
     const pOtherJoin = bm.joinByInput(h.model, 'https://meet.example.com/other31');
     h.take('/api/v1/meetings/join').resolve({ join_id: 'jn-other31', provider: 'feishu', state: 'waiting' });
     assert.equal((await pOtherJoin)?.joinId, 'jn-other31');
+    const duplicate = bm.joinByInput(h.model, 'https://meet.example.com/other31');
+    assert.equal(h.queue.some(req => req.path === '/api/v1/meetings/join'), false);
+    assert.equal(await duplicate, null);
   });
 
   await t.test('Astra P1-3 & Opus P2-2: ID-less immediate failure & requested-only competing ID preserve dormant passcode retry target across 3 refreshes', async () => {

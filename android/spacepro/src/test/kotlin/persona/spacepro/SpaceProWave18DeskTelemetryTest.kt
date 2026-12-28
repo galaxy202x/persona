@@ -18,6 +18,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.HubScope
+import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.Interaction
 import persona.core.contracts.Machine
 import persona.core.contracts.MachineMetrics
@@ -69,6 +70,8 @@ import persona.spacepro.state.toOverviewWindowSlice
 import persona.spacepro.state.toRemoteScreenWindowSlice
 import persona.spacepro.ui.RemoteScreenInputState
 import persona.spacepro.ui.SpatialRemoteScreenErgonomics
+import java.security.MessageDigest
+import java.util.Base64
 import java.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -6500,6 +6503,80 @@ class SpaceProWave18DeskTelemetryTest {
         assertEquals(0, summary.minPercent)
         assertEquals(83, summary.maxPercent)
         assertEquals(28, summary.gapCount)
+    }
+
+    @Test
+    fun round50LanHttpRouteUpgradesToPinnedHttpsInsteadOfLoopback() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controller = SpatialAppController(scope = TestScope(dispatcher))
+        val macUnknownOs = Machine(id = "mac-r50-lan", name = "Workstation R50 LAN", online = true, os = null)
+        val lanPin = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(MessageDigest.getInstance("SHA-256").digest("lan-r50-spki".toByteArray()))
+        val lanHttpUrl = "http://hub.example.test:18660"
+
+        controller.installLiveTransportsForTest(
+            hubScope = HubScope("hub-r50-lan", "gen-lan"),
+            transport = NoopMessageTransport,
+            composer = null,
+            workspaceMode = WorkspaceMode.Live(lanHttpUrl, "hub-r50-lan", ConnectionState.Online),
+            hubUrl = lanHttpUrl,
+            candidates = listOf(
+                "http://127.0.0.1:18660",
+                "https://127.0.0.1:18662",
+                "https://hub.example.test:18662",
+                lanHttpUrl,
+            ),
+            token = "tok-r50-lan",
+            fingerprint = lanPin,
+        )
+        controller.seedTestStateForTest(
+            controller.state.value.copy(
+                workspaceMode = WorkspaceMode.Live(lanHttpUrl, "hub-r50-lan", ConnectionState.Online),
+                machines = listOf(macUnknownOs),
+                hubWebAccess = persona.spacepro.state.SpatialHubEndpoints.resolveHubWebAccess(
+                    liveUrl = lanHttpUrl,
+                    allAllowedUrls = listOf(
+                        "http://127.0.0.1:18660",
+                        "https://127.0.0.1:18662",
+                        "https://hub.example.test:18662",
+                        lanHttpUrl,
+                    ),
+                    token = "tok-r50-lan",
+                    fingerprint = lanPin,
+                    systemOrigins = emptySet(),
+                ),
+                remoteScreenCredentials = RemoteScreenCredentials(
+                    hubUrl = "https://hub.example.test:18662",
+                    bearerToken = "tok-r50-lan",
+                    hubFingerprint = lanPin,
+                ),
+                remoteScreenTargets = mapOf(
+                    macUnknownOs.id to RemoteScreenTarget(
+                        machineId = macUnknownOs.id,
+                        machineName = macUnknownOs.displayName,
+                        hubUrl = "https://hub.example.test:18662",
+                        bearerToken = "tok-r50-lan",
+                        hubFingerprint = lanPin,
+                        systemTrusted = false,
+                        demoMode = false,
+                        viewOnly = false,
+                        phase = ScreenPhase.Live,
+                    ),
+                ),
+            ),
+        )
+
+        controller.simulateHubRouteChangeForTest(lanHttpUrl)
+
+        val lanAccess = controller.state.value.hubWebAccess
+        assertEquals("https://hub.example.test:18662", lanAccess?.hubUrl)
+        assertEquals(lanPin, lanAccess?.hubFingerprint)
+        assertFalse(lanAccess?.loopbackPreferred == true)
+        assertEquals("https://hub.example.test:18662", controller.state.value.remoteScreenCredentials?.hubUrl)
+        assertEquals(
+            "https://hub.example.test:18662",
+            controller.state.value.remoteScreenTargets[macUnknownOs.id]?.hubUrl,
+        )
     }
 
     @Test

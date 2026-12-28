@@ -10,6 +10,7 @@ vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof impor
 import { setCsrf, setTransport } from "../api";
 import { share } from "../store";
 import type { Device, OwnerSubject } from "../types";
+import { toast } from "../../ui/atoms";
 import { Devices } from "./Devices";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -396,5 +397,264 @@ describe("Devices sharing owner enrollment", () => {
     expect(row.textContent).toContain("可分享 · 我");
     expect(row.textContent).toContain("自动登记");
     expect(row.textContent).toContain("由「Owner iPhone」扫码批准");
+  });
+
+  it("prevents duplicate owner-subject creation on rapid form submit + click and drops post-unmount toasts", async () => {
+    vi.mocked(toast).mockClear();
+    let resolveSubject!: (r: Response) => void;
+    let resolveWithdraw!: (r: Response) => void;
+    let postSubjectCount = 0;
+    let withdrawCount = 0;
+    const subjects: OwnerSubject[] = [];
+    const devices: Device[] = [
+      {
+        id: "d-phone", name: "iPhone", kind: "phone", role: "full",
+        sharing_owner: { owner_subject: null, binding_revision: 0, revoked: false, enrollable: true },
+      },
+      {
+        id: "d-ipad", name: "iPad", kind: "phone", role: "full",
+        sharing_owner: { owner_subject: "sub-existing", binding_revision: 1, revoked: false, enrollable: false },
+      },
+    ];
+
+    setTransport(async (url, init) => {
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/admin/devices" && method === "GET") return new Response(JSON.stringify({ devices }), { status: 200 });
+      if (url === "/api/v1/admin/owner-subjects" && method === "GET") return new Response(JSON.stringify({ subjects }), { status: 200 });
+      if (url === "/api/v1/admin/owner-subjects" && method === "POST") {
+        postSubjectCount++;
+        return new Promise<Response>((resolve) => { resolveSubject = resolve; });
+      }
+      if (url === "/api/v1/admin/devices/d-ipad/owner" && method === "DELETE") {
+        withdrawCount++;
+        return new Promise<Response>((resolve) => { resolveWithdraw = resolve; });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    await act(async () => root.render(<Devices />));
+    await flush();
+
+    // Open EnrollDialog and fire form submit + Allow button click in the same tick before re-render.
+    await act(async () => findButton(rowOf("iPhone")!, "允许分享")!.click());
+    await flush();
+    const dlg = dialog()!;
+    const form = dlg.querySelector("form")!;
+    const submitBtn = findButton(dlg, "允许分享")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      submitBtn.click();
+    });
+    expect(postSubjectCount).toBe(1);
+
+    // Unmount while createOwnerSubject is still pending: late rejection must not toast.
+    act(() => root.unmount());
+    await act(async () => resolveSubject(new Response(JSON.stringify({ error: "late-boom" }), { status: 500 })));
+    await flush();
+    expect(vi.mocked(toast)).not.toHaveBeenCalled();
+
+    // Remount and test WithdrawDialog duplicate submit + unmount fencing.
+    root = createRoot(host);
+    await act(async () => root.render(<Devices />));
+    await flush();
+    await act(async () => findButton(rowOf("iPad")!, "撤销分享")!.click());
+    await flush();
+    const withdrawBtn = findButton(dialog()!, "撤销并退出登录")!;
+    await act(async () => {
+      withdrawBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      withdrawBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(withdrawCount).toBe(1);
+
+    act(() => root.unmount());
+    await act(async () => resolveWithdraw(new Response(JSON.stringify({ credential_id: "d-ipad", owner_subject: "sub-existing", binding_revision: 2, revoked: true }), { status: 200 })));
+    await flush();
+    expect(vi.mocked(toast)).not.toHaveBeenCalled();
+  });
+
+  it("enforces busy and mount/epoch fencing across seeded enroll, withdraw, revoke, and unmount interleavings", async () => {
+    const mulberry32 = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let value = state;
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const hits = {
+      duplicateEnrollBlocked: 0,
+      duplicateWithdrawBlocked: 0,
+      duplicateRevokeBlocked: 0,
+      unmountWhilePendingSuppressedToast: 0,
+      enrollCompleted: 0,
+      withdrawCompleted: 0,
+    };
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = mulberry32(seed * 7919);
+      vi.mocked(toast).mockClear();
+
+      type OpKind = "subject" | "enroll" | "withdraw" | "revoke";
+      interface PendingOp {
+        kind: OpKind;
+        deviceId?: string;
+        mountedAtStart: boolean;
+        resolve: (r: Response) => void;
+      }
+
+      const pending: PendingOp[] = [];
+      let mounted = true;
+      let subjectCount = 0;
+      let enrollCount = 0;
+      let withdrawCount = 0;
+      let revokeCount = 0;
+
+      const subjects: OwnerSubject[] = [{ owner_subject: "sub-1", label: "Owner", revision: 1 }];
+      const devices: Device[] = [
+        { id: "d-1", name: "Phone One", kind: "phone", role: "full", sharing_owner: { owner_subject: null, binding_revision: 0, revoked: false, enrollable: true } },
+        { id: "d-2", name: "Phone Two", kind: "phone", role: "full", sharing_owner: { owner_subject: "sub-1", binding_revision: 1, revoked: false, enrollable: false } },
+        { id: "d-3", name: "Phone Three", kind: "phone", role: "full", sharing_owner: { owner_subject: null, binding_revision: 0, revoked: false, enrollable: true } },
+      ];
+
+      setTransport(async (url, init) => {
+        const method = init?.method ?? "GET";
+        if (url === "/api/v1/admin/devices" && method === "GET") return new Response(JSON.stringify({ devices }), { status: 200 });
+        if (url === "/api/v1/admin/owner-subjects" && method === "GET") return new Response(JSON.stringify({ subjects }), { status: 200 });
+        if (url === "/api/v1/admin/owner-subjects" && method === "POST") {
+          subjectCount++;
+          return new Promise<Response>((resolve) => { pending.push({ kind: "subject", mountedAtStart: mounted, resolve }); });
+        }
+        const ownerMatch = url.match(/^\/api\/v1\/admin\/devices\/([^/]+)\/owner$/);
+        if (ownerMatch && method === "PUT") {
+          enrollCount++;
+          return new Promise<Response>((resolve) => { pending.push({ kind: "enroll", deviceId: ownerMatch[1], mountedAtStart: mounted, resolve }); });
+        }
+        if (ownerMatch && method === "DELETE") {
+          withdrawCount++;
+          return new Promise<Response>((resolve) => { pending.push({ kind: "withdraw", deviceId: ownerMatch[1], mountedAtStart: mounted, resolve }); });
+        }
+        const devMatch = url.match(/^\/api\/v1\/admin\/devices\/([^/]+)$/);
+        if (devMatch && method === "DELETE") {
+          revokeCount++;
+          return new Promise<Response>((resolve) => { pending.push({ kind: "revoke", deviceId: devMatch[1], mountedAtStart: mounted, resolve }); });
+        }
+        return new Response("{}", { status: 200 });
+      });
+
+      await act(async () => root.render(<Devices />));
+      await flush();
+
+      for (let step = 0; step < 6; step++) {
+        if (!mounted) break;
+        const roll = rng();
+        if (roll < 0.3 && !dialog()) {
+          const row = rowOf("Phone One");
+          const btn = row ? findButton(row, "允许分享") : undefined;
+          if (btn) {
+            await act(async () => btn.click());
+            await flush();
+            const dlg = dialog();
+            const form = dlg?.querySelector("form");
+            const allow = dlg ? findButton(dlg, "允许分享") : undefined;
+            if (form && allow) {
+              const before = enrollCount + subjectCount;
+              await act(async () => {
+                form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+                allow.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              });
+              expect(enrollCount + subjectCount).toBe(before + 1);
+              hits.duplicateEnrollBlocked++;
+            }
+          }
+        } else if (roll < 0.58 && !dialog()) {
+          const row = rowOf("Phone Two");
+          const btn = row ? findButton(row, "撤销分享") : undefined;
+          if (btn) {
+            await act(async () => btn.click());
+            await flush();
+            const dlg = dialog();
+            const confirmBtn = dlg ? findButton(dlg, "撤销并退出登录") : undefined;
+            if (confirmBtn) {
+              const before = withdrawCount;
+              await act(async () => {
+                confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+                confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              });
+              expect(withdrawCount).toBe(before + 1);
+              hits.duplicateWithdrawBlocked++;
+            }
+          }
+        } else if (roll < 0.8 && !dialog() && !pending.some((p) => p.kind === "revoke" && p.deviceId === "d-3")) {
+          const row = rowOf("Phone Three");
+          const btn = row ? findButton(row, "撤销") : undefined;
+          if (btn) {
+            await act(async () => btn.click());
+            await flush();
+            const confirmBtn = findButton(row!, "撤销");
+            if (confirmBtn) {
+              const before = revokeCount;
+              await act(async () => {
+                confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+                confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              });
+              expect(revokeCount).toBe(before + 1);
+              hits.duplicateRevokeBlocked++;
+            }
+          }
+        } else if (pending.length > 0 && rng() < 0.45) {
+          // Unmount mid-flight; settling remaining ops must produce 0 toasts.
+          mounted = false;
+          vi.mocked(toast).mockClear();
+          act(() => root.unmount());
+          break;
+        } else if (pending.length > 0) {
+          const idx = Math.floor(rng() * pending.length);
+          const [op] = pending.splice(idx, 1);
+          const fail = rng() < 0.25;
+          await act(async () => {
+            if (fail) {
+              op.resolve(new Response(JSON.stringify({ error: "transient" }), { status: 500 }));
+            } else if (op.kind === "enroll") {
+              hits.enrollCompleted++;
+              op.resolve(new Response(JSON.stringify({ credential_id: op.deviceId, owner_subject: "sub-1", binding_revision: 1, revoked: false }), { status: 200 }));
+            } else if (op.kind === "withdraw") {
+              hits.withdrawCompleted++;
+              op.resolve(new Response(JSON.stringify({ credential_id: op.deviceId, owner_subject: "sub-1", binding_revision: 2, revoked: true }), { status: 200 }));
+            } else if (op.kind === "revoke") {
+              op.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+            } else {
+              op.resolve(new Response(JSON.stringify({ owner_subject: "sub-new", label: "Owner", revision: 1 }), { status: 201 }));
+            }
+          });
+          await flush();
+        }
+      }
+
+      // Drain any pending operations
+      while (pending.length > 0) {
+        const op = pending.shift()!;
+        const toastsBefore = vi.mocked(toast).mock.calls.length;
+        await act(async () => {
+          op.resolve(new Response(JSON.stringify({ error: "late" }), { status: 500 }));
+        });
+        await flush();
+        if (!mounted) {
+          expect(vi.mocked(toast).mock.calls.length).toBe(toastsBefore);
+          hits.unmountWhilePendingSuppressedToast++;
+        }
+      }
+
+      if (mounted) act(() => root.unmount());
+      root = createRoot(host);
+    }
+
+    expect(hits.duplicateEnrollBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.duplicateWithdrawBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.duplicateRevokeBlocked).toBeGreaterThanOrEqual(3);
+    expect(hits.unmountWhilePendingSuppressedToast).toBeGreaterThanOrEqual(3);
+    expect(hits.enrollCompleted + hits.withdrawCompleted).toBeGreaterThanOrEqual(2);
   });
 });

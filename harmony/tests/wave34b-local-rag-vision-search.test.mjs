@@ -206,18 +206,15 @@ registerHooks({
     }
     if (url === 'w34b-kit:@kit.CoreFileKit') {
       return { format: 'module', shortCircuit: true, source: `const files = new Map(); let nextFd = 1; const fdPath = new Map();
-        export const fileIo = { OpenMode: {},
-        accessSync(path) { return files.has(path); },
-        statSync(fd) { const b = files.get(fdPath.get(fd)); return { size: b ? b.byteLength : 0 }; },
-        openSync(path) { const fd = nextFd++; fdPath.set(fd, path); return { fd }; },
-        async open(path) { const fd = nextFd++; fdPath.set(fd, path); return { fd, async lock() {}, unlock() {} }; },
-        readSync(fd, buf) { const b = files.get(fdPath.get(fd)); if (!b) return 0; const n = Math.min(b.byteLength, buf.byteLength); new Uint8Array(buf).set(b.subarray(0, n)); return n; },
-        writeSync(fd, data, opts) { const src = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data, 0, opts?.length); files.set(fdPath.get(fd), src.slice()); return src.byteLength; },
-        fsyncSync() {},
-        renameSync(oldPath, newPath) { if (files.has(oldPath)) { files.set(newPath, files.get(oldPath)); files.delete(oldPath); } },
-        unlinkSync(path) { files.delete(path); },
-        closeSync(file) { if (file) fdPath.delete(file.fd); },
-        async close(file) { if (file) fdPath.delete(file.fd); } };` };
+        export const fileIo = { OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, CREATE: 64, TRUNC: 512, NOFOLLOW: 131072 },
+        async stat(fd) { const p = typeof fd === 'string' ? fd : fdPath.get(fd); const b = files.get(p); return { size: b ? b.byteLength : 0 }; },
+        async open(path, flags = 0) { if (path.endsWith('.epoch') && !(flags & 64) && !files.has(path)) { const err = new Error('ENOENT'); err.code = 13900002; throw err; } const fd = nextFd++; fdPath.set(fd, path); return { fd, async lock() {}, unlock() {} }; },
+        async read(fd, buf) { const b = files.get(fdPath.get(fd)); if (!b) return 0; const n = Math.min(b.byteLength, buf.byteLength); new Uint8Array(buf).set(b.subarray(0, n)); return n; },
+        async write(fd, data, opts) { const src = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data, 0, opts?.length); files.set(fdPath.get(fd), src.slice()); return src.byteLength; },
+        async fsync() {},
+        async rename(oldPath, newPath) { if (files.has(oldPath)) { files.set(newPath, files.get(oldPath)); files.delete(oldPath); } },
+        async unlink(path) { files.delete(path); },
+        async close(file) { const id = typeof file === 'number' ? file : file?.fd; if (id !== undefined) fdPath.delete(id); } };` };
     }
     if (url === 'w34b-kit:@kit.AssetStoreKit') {
       return {
@@ -393,6 +390,9 @@ registerHooks({
           export const deviceLook = { async forgetHub() {} };
           export class ChatAttachments { static allowHub() {} static async forgetHub() {} static suppressStoredSnapshot() {} static async commitStoredSnapshot() {} }
           export function clearImagePreviews() {}
+          export function getCachedVersionCode() { return 1000000; }
+          export function getCachedBundleInfo() { return { name: 'com.persona.test', versionName: '1.0.0', versionCode: 1000000 }; }
+          export function isDebugBundle() { return false; }
           export const nativeNotifications = { async initialize() {}, async clear() {}, features() { return ['elicitation']; }, receive() {} };
           export const nativeLiveView = { async initialize() {}, async receiveFleetEvent() {}, async syncFromModel() {}, async stopNow() {}, setForeground() {} };
           export function clearWidgetSnapshot() {}
@@ -671,6 +671,73 @@ test('LocalRagEngine redacts quoted multi-word/JSON secrets, keeps peak VisionKi
   });
   assert.equal(rankedDup.length, 1);
   assert.equal(rankedDup[0].similarity, 0.91);
+});
+
+test('LocalRagEngine redacts prefixed env/JSON secrets, non-HTTP DSN credentials, and truncated PEM keys without URL false positives', () => {
+  // 1. Prefixed env vars, snake_case, kebab-case, and camelCase credential assignments must be redacted
+  //    while non-secret keys like token_count / password_hint stay intact.
+  const envAndJson = [
+    'DB_PASSWORD=my_db_pass_1234',
+    'AUTH_TOKEN=tok_live_987654',
+    'JWT_SECRET="jwt_sign_secret_val"',
+    'SERVICE_API_KEY=custom_key_val_55',
+    'AWS_ACCESS_KEY=my_access_val_99',
+    'SSH_PRIVATE_KEY=priv_key_val_77',
+    'OAUTH_CLIENT_SECRET=oauth_sec_val_88',
+    '{"dbPassword": "camel secret pass", "x-api-key": "header_secret_42", "token_count": 4096, "password_hint": "blue bike"}'
+  ].join('\n');
+  const envRes = ragCore.redactSecretsForLocalInference(envAndJson);
+  for (const leaked of [
+    'my_db_pass_1234',
+    'tok_live_987654',
+    'jwt_sign_secret_val',
+    'custom_key_val_55',
+    'my_access_val_99',
+    'priv_key_val_77',
+    'oauth_sec_val_88',
+    'camel secret pass',
+    'header_secret_42'
+  ]) {
+    assert.equal(envRes.redactedText.includes(leaked), false, `expected ${leaked} to be redacted`);
+  }
+  assert.equal(envRes.redactedText.includes('"token_count": 4096'), true, 'token_count must not false-positive');
+  assert.equal(envRes.redactedText.includes('"password_hint": "blue bike"'), true, 'password_hint must not false-positive');
+  assert.equal(envRes.redactionCount, 9);
+
+  // 2. Non-HTTP URI credentials (including empty-username Redis DSN) must be redacted,
+  //    while query/fragment emails after a host:port must not false-positive.
+  const urls = [
+    'postgres://admin:pg_secret_99@db.example.com:5432/app',
+    'redis://:redis_secret_88@cache.example.com:6379/0',
+    'mongodb+srv://svc:mongo_secret_77@cluster.example.com/main',
+    'https://example.com:8080?email=user@example.com'
+  ].join('\n');
+  const urlRes = ragCore.redactSecretsForLocalInference(urls);
+  assert.equal(urlRes.redactedText.includes('pg_secret_99'), false);
+  assert.equal(urlRes.redactedText.includes('redis_secret_88'), false);
+  assert.equal(urlRes.redactedText.includes('mongo_secret_77'), false);
+  assert.equal(urlRes.redactedText.includes('redis://:[REDACTED:url_credential]@cache.example.com:6379/0'), true);
+  assert.equal(
+    urlRes.redactedText.includes('https://example.com:8080?email=user@example.com'),
+    true,
+    'query parameter email after port must not be redacted as url_credential'
+  );
+  assert.equal(urlRes.redactionCount, 3);
+
+  // 3. Truncated PEM private keys missing an END footer must still be redacted without swallowing later paragraphs.
+  const truncatedPem = [
+    'Key excerpt:',
+    '-----BEGIN OPENSSH PRIVATE KEY-----',
+    'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAlwAAAAdzc2gtcn',
+    'NhAAAAAwEAAQAAAIEAt5truncatedkeybody1234567890',
+    '',
+    'Follow-up note stays visible.'
+  ].join('\n');
+  const pemRes = ragCore.redactSecretsForLocalInference(truncatedPem);
+  assert.equal(pemRes.redactedText.includes('b3BlbnNzaC1rZXktdjE'), false, 'truncated PEM body must be redacted');
+  assert.equal(pemRes.redactedText.includes('truncatedkeybody1234567890'), false, 'second line of truncated PEM must be redacted');
+  assert.equal(pemRes.redactedText.includes('[REDACTED:private_key]'), true);
+  assert.equal(pemRes.redactedText.includes('Follow-up note stays visible.'), true, 'paragraph after blank line must remain');
 });
 
 test('LocalAiBridge: 2in1 localChatModel/rag vs phone/tablet extractive fallback + per-hub vision deleteImage (never clearData)', async () => {

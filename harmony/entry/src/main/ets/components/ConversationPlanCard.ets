@@ -103,6 +103,7 @@ export struct ConversationPlanCard {
   private owner: string = '';
   private revision: string = '';
   private request: number = 0;
+  private mounted: boolean = false;
   @Computed get shown(): ConversationPlan { return this.plan.complete ? this.plan : this.recovered || this.plan; }
   @Computed get headline(): string {
     const plan = this.shown;
@@ -114,10 +115,11 @@ export struct ConversationPlanCard {
     if (plan.steps.every((s: PlanStep) => s.status === 'pending')) return tr('plan_not_started');
     return tr('plan_no_active_step');
   }
-  aboutToAppear(): void { this.receivePlan(); }
-  aboutToDisappear(): void { this.request++; this.loading = false; if (this.expanded) this.onExpansion(false); }
+  aboutToAppear(): void { this.mounted = true; this.receivePlan(); }
+  aboutToDisappear(): void { this.mounted = false; this.request++; this.loading = false; if (this.expanded) this.onExpansion(false); }
   @Monitor('plan', 'scope', 'active')
   receivePlan(): void {
+    if (!this.mounted) return;
     const key = JSON.stringify([this.plan.sourceId, this.plan.at, this.plan.done, this.plan.total, this.plan.current, this.plan.complete]);
     if (this.scope !== this.owner) { this.userExpanded = undefined; this.owner = this.scope; this.revision = ''; }
     if (key !== this.revision || !this.active) {
@@ -126,7 +128,7 @@ export struct ConversationPlanCard {
     const open = this.userExpanded ?? this.plan.complete;
     const shown = this.plan.complete ? this.plan : this.recovered || this.plan;
     this.syncRows(open, shown);
-    if (this.active && open && !shown.complete && !this.loading && !this.unavailable) this.load();
+    if (this.active && open && !shown.complete && !this.loading && !this.unavailable) void this.load();
   }
   private syncRows(open: boolean, plan: ConversationPlan): void {
     this.rows = reconcileBoundRows(this.rows, open && plan.complete ? plan.steps : [],
@@ -134,23 +136,27 @@ export struct ConversationPlanCard {
     this.rowScope = this.scope;
   }
   private async load(): Promise<void> {
+    if (!this.mounted || !this.active || !this.expanded) return;
     const id = ++this.request, scope = this.scope;
-    const valid = (): boolean => this.active && this.expanded && this.scope === scope && this.request === id;
+    const planKey = JSON.stringify([this.plan.sourceId, this.plan.at, this.plan.done, this.plan.total, this.plan.current, this.plan.complete]);
+    const valid = (): boolean => this.mounted && this.active && this.expanded && this.scope === scope && this.request === id &&
+      JSON.stringify([this.plan.sourceId, this.plan.at, this.plan.done, this.plan.total, this.plan.current, this.plan.complete]) === planKey;
     this.loading = true; this.unavailable = false;
     try {
       const result = await this.read(this.plan, valid);
       if (valid()) { this.recovered = result; this.unavailable = !result?.complete; this.syncRows(true, result || this.plan); }
     } catch (_) { if (valid()) this.unavailable = true; }
-    finally { if (valid()) this.loading = false; }
+    finally { if (this.request === id) this.loading = false; }
   }
   private toggle(): void {
+    if (!this.mounted) return;
     this.hold(() => {
       const open = !this.expanded;
       this.userExpanded = open;
       this.onExpansion(open);
       if (!open) { this.request++; this.loading = false; }
       this.syncRows(open, this.shown);
-      if (open && !this.shown.complete) this.load();
+      if (open && this.active && !this.shown.complete) void this.load();
     });
   }
   @Computed get countLabel(): string {

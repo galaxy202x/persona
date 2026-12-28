@@ -1,6 +1,7 @@
 ---- MODULE ApprovalWaitU2 ----
 (* Bounded TLA+ model of the Web approval-wait lifecycle (docs/review/ux-invariants.md U2)
-   and the pure matching functions exported by web/src/lib/approval-wait.ts.
+   and the pure matching functions exported by web/src/lib/approval-wait.ts and
+   web/src/lib/approval-denied.ts.
 
    Modeled facts:
    * One permission card and two identical tool steps ("old" and "new") with
@@ -61,7 +62,7 @@ Init ==
 
 InitHappy == Init
 
-(* Pure guards mirroring web/src/lib/approval-wait.ts. *)
+(* Pure guards mirroring web/src/lib/approval-wait.ts and web/src/lib/approval-denied.ts. *)
 
 InScope == IF Strict THEN scope = "in_scope" ELSE TRUE
 

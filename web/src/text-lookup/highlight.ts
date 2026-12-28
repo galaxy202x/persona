@@ -4,6 +4,7 @@ import { savedWordRanges } from "./word";
 
 const NAME = "persona-saved-words";
 const NODES_PER_TURN = 80;
+const MAX_SKIPS_PER_TURN = 2000;
 const DEBOUNCE_MS = 150;
 
 type HighlightSet = Set<AbstractRange>;
@@ -51,7 +52,8 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
   let words: string[] = [];
   let generation = 0;
   const byNode = new Map<Text, AbstractRange[]>();
-  let pending: Text[] = [];
+  const pending = new Set<Text>();
+  let walked = new WeakSet<Text>();
   let walker: TreeWalker | null = null;
   let fullWalk = false;
   let timer: ReturnType<typeof scope.setTimeout> | 0 = 0;
@@ -89,32 +91,44 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
     frame = 0;
     const mine = generation;
     let left = NODES_PER_TURN;
-    while (pending.length && left > 0) {
-      paintNode(pending.shift()!);
+    while (pending.size && left > 0) {
+      const nextPending = pending.values().next().value as Text;
+      pending.delete(nextPending);
+      paintNode(nextPending);
       left--;
     }
     if (fullWalk && !walker && left > 0 && doc.body && words.length) {
       walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
       fullWalk = false;
     }
-    while (walker && left > 0) {
+    if (walker && (!doc.body || !doc.body.contains(walker.currentNode))) {
+      walker = doc.body ? doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT) : null;
+    }
+    let skips = 0;
+    while (walker && left > 0 && skips < MAX_SKIPS_PER_TURN) {
       const next = walker.nextNode();
       if (!next) {
         walker = null;
         break;
       }
-      paintNode(next as Text);
+      const text = next as Text;
+      if (walked.has(text)) {
+        skips++;
+        continue;
+      }
+      walked.add(text);
+      paintNode(text);
       left--;
     }
     if (mine !== generation) return;
-    if (pending.length || walker || fullWalk) frame = scope.requestAnimationFrame(pump);
+    if (pending.size || walker || fullWalk) frame = scope.requestAnimationFrame(pump);
   };
 
   const kick = () => {
     if (timer) scope.clearTimeout(timer);
     timer = scope.setTimeout(() => {
       timer = 0;
-      if (!frame && (pending.length || walker || fullWalk)) frame = scope.requestAnimationFrame(pump);
+      if (!frame && (pending.size || walker || fullWalk)) frame = scope.requestAnimationFrame(pump);
     }, DEBOUNCE_MS);
   };
 
@@ -129,14 +143,21 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
   };
 
   const observer = new MutationObserver((records) => {
-    const extra: Text[] = [];
+    let added = false;
     for (const record of records) {
-      if (record.type === "characterData" && record.target.nodeType === Node.TEXT_NODE) extra.push(record.target as Text);
-      record.addedNodes.forEach((node) => extra.push(...textsIn(node)));
+      if (record.type === "characterData" && record.target.nodeType === Node.TEXT_NODE) {
+        pending.add(record.target as Text);
+        added = true;
+      }
+      record.addedNodes.forEach((node) => {
+        for (const text of textsIn(node)) {
+          pending.add(text);
+          added = true;
+        }
+      });
     }
     for (const node of byNode.keys()) if (!node.isConnected) forget(node);
-    if (!extra.length) return;
-    pending.push(...extra);
+    if (!added) return;
     kick();
   });
 
@@ -152,7 +173,8 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
       cancelScheduled();
       words = [...next];
       for (const node of [...byNode.keys()]) forget(node);
-      pending = [];
+      pending.clear();
+      walked = new WeakSet();
       walker = null;
       fullWalk = false;
       if (!words.length || !doc.body) {
@@ -171,7 +193,8 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
       cancelScheduled();
       observer.disconnect();
       observing = false;
-      pending = [];
+      pending.clear();
+      walked = new WeakSet();
       walker = null;
       fullWalk = false;
       words = [];

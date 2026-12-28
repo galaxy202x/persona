@@ -488,46 +488,71 @@ func SetAssistantModes(ctx context.Context, proc any, mode, effort string, expli
 // sits on the model's default level.
 const EffortPickerDefaultHint = "The default effort for this model"
 
-// DriveTuiMode presses shift+tab until the footer shows target, reporting
-// whether any key was pressed. It is the port-driven body of the node's
-// tuiSetMode: every read, key send, delay and refusal is supplied by d.
-func DriveTuiMode(ctx context.Context, d PaneDriver, id, pane, target string) (bool, error) {
-	changed := false
-	for range len(tuiModeCycle) + 1 {
+// tuiModeLook is the wait before each look at the footer after shift+tab. Claude Code has usually redrawn it by then.
+const tuiModeLook = 350 * time.Millisecond
+
+// tuiModeUnseen is how long one change of mode waits, beyond the look after each key, for effects not on the screen yet.
+// herdr reads a full-screen program's history by scrolling it, for up to about 15 s, and until then the visible screen
+// reads as it was before, though keys arrive at once (#45688): one such read is waited out. The caller that waits the
+// shortest is planAfterTerminal, 20 s (planThenSet; the iOS app 30 s, a queued pick a minute, the hub and agent_modes
+// 90 s), and the looks after a whole cycle of keys, 2.1 s, are in that too.
+const tuiModeUnseen = 16 * time.Second
+
+// DriveTuiMode presses shift+tab until the footer shows target. A key goes in only once the effect of the one before it
+// was seen: a screen that did not change is no reason to press again. It reports whether any key was pressed and the
+// mode last shown, which after a failure need not be the terminal's. Every read, key send, delay and refusal is
+// supplied by d.
+func DriveTuiMode(ctx context.Context, d PaneDriver, id, pane, target string) (changed bool, shown string, err error) {
+	unseen := tuiModeUnseen
+	for keys := 0; ; {
 		text, err := d.ReadPane(ctx, pane)
 		if err != nil {
 			if d.PaneGone(err) {
-				return changed, d.NoPaneForModes(id)
+				return changed, shown, d.NoPaneForModes(id)
 			}
-			return changed, err
+			return changed, shown, err
 		}
 		switch step, dialogHead := decideTuiModeStep(text, target); step {
 		case tuiModeStepDone:
-			return changed, nil
+			return changed, target, nil
 		case tuiModeStepDialog:
-			return changed, d.Refuse(screen.DialogOpen, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", rawJSON(refusalData{Delivered: "none", Dialog: dialogHead}))
+			return changed, shown, d.Refuse(screen.DialogOpen, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", rawJSON(refusalData{Delivered: "none", Dialog: dialogHead}))
 		case tuiModeStepNoComposer:
-			return changed, d.Refuse(proto.CodeModesNoComposer, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", rawJSON(refusalData{Delivered: "none", Retryable: boolPtr(true)}))
+			return changed, shown, d.Refuse(proto.CodeModesNoComposer, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", rawJSON(refusalData{Delivered: "none", Retryable: boolPtr(true)}))
+		}
+		if cur := TuiMode(text); !changed || cur != shown {
+			shown = cur
+		} else if unseen > 0 {
+			unseen -= tuiModeLook
+			d.Wait(tuiModeLook)
+			continue
+		} else {
+			d.Logf("pane %s: still shows %s after shift+tab, no more keys", pane, shown)
+			return changed, shown, d.Refuse(proto.CodeModesTUIFailed, i18n.T(i18n.From(ctx), "rpc-errors.modes_partial_failed"), rawJSON(refusalData{Delivered: "unknown", Mode: target, Retryable: boolPtr(false)}))
+		}
+		if keys > len(tuiModeCycle) {
+			break
 		}
 		if d.AwaitingInput(pane) {
-			return changed, d.Refuse(screen.DialogOpen, i18n.T(i18n.From(ctx), "model-queue.busy"), rawJSON(refusalData{Delivered: "none"}))
+			return changed, shown, d.Refuse(screen.DialogOpen, i18n.T(i18n.From(ctx), "model-queue.busy"), rawJSON(refusalData{Delivered: "none"}))
 		}
 		if err := d.SendKeys(ctx, pane, "shift+tab"); err != nil {
 			if d.PaneGone(err) {
-				return changed, d.NoPaneForModes(id)
+				return changed, shown, d.NoPaneForModes(id)
 			}
 			if r := d.DeliveryRefusal(err); r != nil {
-				return changed, r
+				return changed, shown, r
 			}
-			return changed, err
+			return changed, shown, err
 		}
 		changed = true
-		d.Wait(350 * time.Millisecond)
+		keys++
+		d.Wait(tuiModeLook)
 	}
 	if target == proto.ModeBypass {
-		return changed, d.Refuse(proto.CodeModesBypassUnavailable, "「全部放行」只能在新开 Agent 时选，运行中切不过去", rawJSON(refusalData{Delivered: "none"}))
+		return changed, shown, d.Refuse(proto.CodeModesBypassUnavailable, "「全部放行」只能在新开 Agent 时选，运行中切不过去", rawJSON(refusalData{Delivered: "none"}))
 	}
-	return changed, d.Refuse(proto.CodeModesTUIFailed, fmt.Sprintf("切换权限模式没成功：终端里循环一圈也没出现 %s", target), rawJSON(refusalData{Mode: target, Retryable: boolPtr(true)}))
+	return changed, shown, d.Refuse(proto.CodeModesTUIFailed, fmt.Sprintf("切换权限模式没成功：终端里循环一圈也没出现 %s", target), rawJSON(refusalData{Mode: target, Retryable: boolPtr(true)}))
 }
 
 func effortDialog(ctx context.Context, d PaneDriver) error {

@@ -185,7 +185,7 @@ func TestSameInventory(t *testing.T) {
 		{[]Host{a, a}, []uint64{2, 2}, false},
 		{[]Host{a, &stub{Orca}}, []uint64{2, 3}, false},
 	} {
-		if r.SameInventory(tc.hosts, tc.seq, seq) != tc.want {
+		if r.SameInventory(tc.hosts, tc.seq, func(kind string) uint64 { return seq[kind] }) != tc.want {
 			t.Errorf("hosts %v sequences %v", tc.hosts, tc.seq)
 		}
 	}

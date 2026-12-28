@@ -207,11 +207,8 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		p.catalogDigest = digest
 		p.mu.Unlock()
 	}
-	if !spare {
-		n.publishSession(p)
-		if agent == "codex" { // with its thread id, a new thread's too (write_boundary_starts.go)
-			n.recordWriteBoundaryStart(p.id, execution.IsMain, procOrigin == originInbox, writePolicy)
-		}
+	if !spare && n.publishSession(p) && agent == "codex" { // with its thread id, a new thread's too (write_boundary_starts.go)
+		n.recordWriteBoundaryStart(p.id, execution.IsMain, procOrigin == originInbox, writePolicy)
 	}
 	return p, nil
 }
@@ -254,7 +251,7 @@ func (n *Node) watchCodexExit(p *assistantProc, c *codexConn, key string, wait f
 	}
 	o := p.ownerOr(owner)
 	o.recordAssistantExitError(id, p, waitErr)
-	o.emitDelta(id, "")
+	o.emitLive(p, "")
 	o.notifySessions()
 }
 

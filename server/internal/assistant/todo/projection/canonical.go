@@ -38,7 +38,7 @@ func (r *reading) unsettledStop() (stop *run, unread, ok bool) {
 	f, state := r.f, r.f.Canonical
 	orphaned := f.OrphanReason == "closed" || f.OrphanReason == "error"
 	if state.Lifecycle != "open" || state.ExecutionState != "running" || f.ExternalRun != nil || len(f.Agents) == 0 ||
-		(r.supervised() && !orphaned) {
+		f.StartInFlight || (r.supervised() && !orphaned) {
 		return nil, false, false
 	}
 	recordStop := !r.supervised() && f.OrphanReason != "error"
@@ -80,7 +80,7 @@ func (r *reading) awaitsUserCheck() (at time.Time, ok bool) {
 	f, state := r.f, r.f.Canonical
 	review := latestReview(f.Supervision)
 	if state.Lifecycle != "open" || state.Section != "pending_review" || reviewState(f) != reviewUserCheck ||
-		review == nil || review.Verdict != reviewAccepted || externalRunActive(f) {
+		review == nil || review.Verdict != reviewAccepted || externalRunActive(f) || f.StartInFlight {
 		return time.Time{}, false
 	}
 	for _, rn := range r.runs {
@@ -149,7 +149,7 @@ func (r *reading) settledSupervisedFinish() (at time.Time, title string, ok bool
 		return time.Time{}, "", false
 	}
 	if f.RepoGate != nil || f.BlockerReadFailed || f.ledgerWait() != nil || r.runtimeWait() != nil ||
-		!f.StartQueuedAt.IsZero() {
+		!f.StartQueuedAt.IsZero() || f.StartInFlight {
 		return time.Time{}, "", false
 	}
 	if slices.IndexFunc(f.ActiveBlockers, func(b assistantwire.TodoActiveBlocker) bool {
@@ -245,6 +245,10 @@ func (r *reading) canonicalPlace() placement {
 			section = "pending_review"
 		}
 	case state.Lifecycle == "open" && (state.ExecutionState == "idle" || state.ExecutionState == "queued"):
+		if f.StartInFlight {
+			section = "working"
+			break
+		}
 		blocker = slices.IndexFunc(f.ActiveBlockers, func(b assistantwire.TodoActiveBlocker) bool {
 			return b.State == assistantwire.TodoBlockerStateActive
 		})
@@ -508,7 +512,9 @@ func (r *reading) canonicalHeldDecision(state *assistantwire.TodoDisplayState) b
 }
 
 // liveWork reports whether an Agent or Persona is working on the to-do now.
-func (r *reading) liveWork() bool { return externalRunActive(r.f) || r.localRunActive() }
+func (r *reading) liveWork() bool {
+	return externalRunActive(r.f) || r.localRunActive() || r.f.StartInFlight
+}
 
 func (r *reading) canonicalAttention(p *placement) {
 	f, state := r.f, r.f.Canonical
@@ -578,6 +584,7 @@ func (r *reading) canonicalAttention(p *placement) {
 		// The canonical axes stayed running/todo while the session itself waits on a screen dialog or its first message.
 		if rn, ok := r.liveOwnerAsk(); ok {
 			p.Reason = assistantwire.TodoReasonAgentAsks
+			rn.card, _ = pendingCards(f, rn.link) // the stored state names no card here, so the ask is what the card is
 			ask := runAsk(rn)
 			p.Asks = []assistantwire.OwnerAsk{ask}
 			p.Line, p.Since = line(assistantwire.TodoLineKeyAgentAsks, "run", rn.title(), "text", ask.Text), utc(rn.since())
@@ -590,9 +597,15 @@ func (r *reading) canonicalWork(p *placement) {
 	switch state.ExecutionState {
 	case "waiting_agent_input":
 		p.Reason, p.Line = assistantwire.TodoReasonPersonaWorking, line(assistantwire.TodoLineKeyPersonaWorking)
+	case "queued":
+		p.Reason, p.Line = assistantwire.TodoReasonStarting, line(assistantwire.TodoLineKeyStarting)
+		p.Since = utc(cmp.Or(f.StartQueuedAt, f.UpdatedAt))
 	case "idle", "running", "waiting_owner":
 		if externalRunActive(f) {
 			r.externalRunWorkLine(p)
+		} else if f.StartInFlight && !r.localRunActive() {
+			p.Reason, p.Line = assistantwire.TodoReasonStarting, line(assistantwire.TodoLineKeyStarting)
+			p.Since = utc(cmp.Or(f.StartQueuedAt, f.UpdatedAt))
 		} else if i := slices.IndexFunc(r.runs, func(rn run) bool { return rn.found }); i >= 0 {
 			rn := r.runs[i]
 			p.Line = line(assistantwire.TodoLineKeyWorking, "run", rn.title(), "text", cmp.Or(rn.s.Activity, firstLine(rn.s.LastText)))

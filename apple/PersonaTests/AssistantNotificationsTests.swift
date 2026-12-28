@@ -207,7 +207,7 @@ struct AssistantNotificationsTests {
 
         let hub = FakeHub()
         hub.on("GET", listPath, json: #"{"notifications":[]}"#)
-        hub.on("GET", "/api/v1/push/ln-mode", json: #"{"enabled":true}"#)
+        hub.on("GET", "/api/v1/push/grading", json: #"{"enabled":true}"#)
         hub.on("GET", "/api/v1/push/intercepts", json: #"""
         {"intercepts":[
           {"at":"2026-12-03T09:50:00Z","level":"P1","reason":"ln_p1_held","title":"Please verify fix","body":"Investigated slow /orders query","todo_id":"todo_orders","manager":"assistant"},
@@ -254,7 +254,7 @@ struct AssistantNotificationsTests {
           {"id":"ntf_ln_done","kind":"notify_user","title":"Build retried","body":"Second run succeeded.","at":"2026-12-03T09:30:01Z","machine_id":"server","session_id":"s2","held":true,"held_reason":"ln_dedup_12h","ack":{"state":"handled","at":"2026-12-03T09:31:00Z"}}
         ]}
         """#)
-        hub.on("GET", "/api/v1/push/ln-mode", json: #"{"enabled":true}"#)
+        hub.on("GET", "/api/v1/push/grading", json: #"{"enabled":true}"#)
         hub.on("GET", "/api/v1/push/intercepts", json: #"""
         {"intercepts":[
           {"at":"2026-12-03T09:55:00Z","level":"P1","reason":"ln_p1_held","title":"Deploy ready","body":"Release candidate passed staging.","machine_id":"server","session_id":"s1","manager":"assistant"},
@@ -296,7 +296,7 @@ struct AssistantNotificationsTests {
         var lnEnabled = false
         let hub = FakeHub()
         hub.on("GET", listPath, json: #"{"notifications":[]}"#)
-        hub.on("GET", "/api/v1/push/ln-mode") { _ in
+        hub.on("GET", "/api/v1/push/grading") { _ in
             Data("{\"enabled\":\(lnEnabled ? "true" : "false")}".utf8)
         }
         hub.on("GET", "/api/v1/push/intercepts", json: #"""
@@ -338,7 +338,7 @@ struct AssistantNotificationsTests {
     @Test func theCachedSwitchIsTheHubsDefaultOnUntilTheHubAnswers() async {
         let hub = FakeHub()
         hub.on("GET", listPath, json: #"{"notifications":[]}"#)
-        hub.on("GET", "/api/v1/push/ln-mode", json: #"{"enabled":false}"#)
+        hub.on("GET", "/api/v1/push/grading", json: #"{"enabled":false}"#)
         let store = lowDistractionStore(hub)
         #expect(store.lowDistractionEnabled)
 
@@ -356,7 +356,7 @@ struct AssistantNotificationsTests {
     func aHubWithoutAnAnswerLeavesTheSwitchOn(_ answer: String) async {
         let hub = FakeHub()
         hub.on("GET", listPath, json: #"{"notifications":[]}"#)
-        hub.on("GET", "/api/v1/push/ln-mode") { _ in
+        hub.on("GET", "/api/v1/push/grading") { _ in
             if answer == "fails" { throw APIError(status: 503, message: "busy") }
             return Data("{}".utf8)
         }
@@ -373,7 +373,7 @@ struct AssistantNotificationsTests {
     func theHubsAnswerStands(_ on: Bool) async {
         let hub = FakeHub()
         hub.on("GET", listPath, json: #"{"notifications":[]}"#)
-        hub.on("GET", "/api/v1/push/ln-mode", json: #"{"enabled":\#(on)}"#)
+        hub.on("GET", "/api/v1/push/grading", json: #"{"enabled":\#(on)}"#)
         hub.on("GET", "/api/v1/push/intercepts", json: #"{"intercepts":[]}"#)
         let store = lowDistractionStore(hub)
         store.configure(group: "g1")
@@ -387,17 +387,17 @@ struct AssistantNotificationsTests {
         var on = true
         let hub = FakeHub()
         hub.on("GET", listPath, json: #"{"notifications":[]}"#)
-        hub.on("GET", "/api/v1/push/ln-mode") { _ in Data(#"{"enabled":\#(on)}"#.utf8) }
+        hub.on("GET", "/api/v1/push/grading") { _ in Data(#"{"enabled":\#(on)}"#.utf8) }
         hub.on("GET", "/api/v1/push/intercepts", json: #"{"intercepts":[]}"#)
         let store = lowDistractionStore(hub)
         store.configure(group: "g1")
         await store.load()
         #expect(store.lowDistractionEnabled)
-        let reads = hub.sent("GET", "/api/v1/push/ln-mode").count
+        let reads = hub.sent("GET", "/api/v1/push/grading").count
 
         on = false
         await store.handlePushGradingChangedAndWait(enabled: nil)
-        #expect(hub.sent("GET", "/api/v1/push/ln-mode").count == reads + 1)
+        #expect(hub.sent("GET", "/api/v1/push/grading").count == reads + 1)
         #expect(!store.lowDistractionEnabled) // the owner's off, as the hub answered it
     }
 

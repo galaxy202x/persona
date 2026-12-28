@@ -73,3 +73,56 @@ func TestConcurrentPageReads(t *testing.T) {
 }
 
 func lenString(s string) int { return len(s) }
+
+func TestPageBuildsSeparateScopesAndBoundWork(t *testing.T) {
+	version := projectionVersion("a")
+	source := todolist.NewSource(&version, false, time.Now, func() todolist.Version { return todolist.NewVersion(1, 1, 1, "") })
+	var cache todolist.Projection[string]
+	started := make(chan string, 4)
+	stop := make(chan struct{})
+	defer close(stop)
+	run := func(ctx context.Context, key string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, _, _, err := cache.ReadOrCursor(ctx, source, "", key, nil, func(v string) string { return v }, lenString, func(ctx context.Context) (string, error) {
+				started <- key
+				select {
+				case <-stop:
+					return key, nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			})
+			done <- err
+		}()
+		return done
+	}
+	for _, k := range []string{"owner", "conversation"} {
+		run(t.Context(), k)
+		select {
+		case got := <-started:
+			if got != k {
+				t.Fatalf("building %q, want %q", got, k)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s blocked behind an unrelated rebuild", k)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	third := run(ctx, "other")
+	select {
+	case k := <-started:
+		t.Fatalf("started a third build: %s", k)
+	case <-time.After(30 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-third:
+		if err != context.Canceled {
+			t.Fatalf("canceled page returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled page still waiting for a slot")
+	}
+}

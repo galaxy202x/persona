@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	_ "time/tzdata" // named zones on hosts without a zoneinfo database
+
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 )
 
 const (
@@ -18,6 +21,8 @@ const (
 	zoneFile = "zone"
 	appDir   = "persona-household"
 	noConfig = "找不到用户配置目录，请用 --data 指定数据目录"
+	// maxSmallFileBytes bounds the locator and zone files read here.
+	maxSmallFileBytes = 64 << 10
 )
 
 // Locator is the file that records the data directory of the hub-run extension. It is a variable so that tests
@@ -43,7 +48,7 @@ func Resolve(flag string) (string, error) {
 	if loc == "" {
 		return "", errors.New(noConfig)
 	}
-	if raw, err := os.ReadFile(loc); err == nil {
+	if raw, err := safefile.ReadFile(loc, maxSmallFileBytes); err == nil {
 		if dir := strings.TrimSpace(string(raw)); dir != "" {
 			if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
 				return dir, nil
@@ -59,10 +64,7 @@ func Remember(dir string) {
 	if dir == "" || loc == "" {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(loc), 0o700); err != nil {
-		return
-	}
-	_ = os.WriteFile(loc, []byte(dir+"\n"), 0o600)
+	_ = safefile.WriteAtomic(loc, []byte(dir+"\n"))
 }
 
 // RememberZone writes the IANA name of the hub's time zone to the zone file in dir, so that `household mcp` counts
@@ -72,24 +74,13 @@ func RememberZone(dir, name string) {
 	if dir == "" || name == "" {
 		return
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	tmp, err := os.CreateTemp(dir, ".zone-*")
-	if err != nil {
-		return
-	}
-	_, werr := tmp.WriteString(name + "\n")
-	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Rename(tmp.Name(), filepath.Join(dir, zoneFile)) != nil {
-		_ = os.Remove(tmp.Name())
-	}
+	_ = safefile.WriteAtomic(filepath.Join(dir, zoneFile), []byte(name+"\n"))
 }
 
 // Zone returns the time zone recorded in dir by RememberZone, or this machine's zone when the file is missing or
 // does not name a zone.
 func Zone(dir string) *time.Location {
-	raw, err := os.ReadFile(filepath.Join(dir, zoneFile))
+	raw, err := safefile.ReadFile(filepath.Join(dir, zoneFile), maxSmallFileBytes)
 	if err != nil {
 		return time.Local
 	}

@@ -101,8 +101,8 @@ func ValidateProposalDraft(kind okrwire.ProposalKind, draft okrwire.CycleInput) 
 	return nil
 }
 
-// ValidateCalibration prevents a leader from quietly lowering ambition, increasing a budget or replacing the
-// baseline. User-requested adjustment is the only bypass and is consumed after one proposal revision.
+// ValidateCalibration prevents a leader from quietly lowering ambition or resetting the baseline. User-requested
+// adjustment is the only bypass and is consumed after one proposal revision.
 func ValidateCalibration(current, proposed []okrwire.MetricSpec, userAdjustment bool) *okrwire.GuidanceProblem {
 	if userAdjustment {
 		return nil
@@ -127,9 +127,6 @@ func ValidateCalibration(current, proposed []okrwire.MetricSpec, userAdjustment 
 		}
 		if relaxedTarget(old, newMetric) {
 			return guidanceProblem(okrwire.ReasonTargetRelaxed, "calibration may not lower the target for %q without an explicit user adjustment", id)
-		}
-		if relaxedBudget(old, newMetric) {
-			return guidanceProblem(okrwire.ReasonBudgetRelaxed, "calibration may not increase the budget for %q without an explicit user adjustment", id)
 		}
 	}
 	return nil
@@ -157,16 +154,6 @@ func relaxedTarget(old, newMetric okrwire.MetricSpec) bool {
 	default:
 		return false
 	}
-}
-
-func relaxedBudget(old, newMetric okrwire.MetricSpec) bool {
-	if old.BudgetLimit == nil {
-		return false
-	}
-	if newMetric.BudgetLimit == nil {
-		return true
-	}
-	return *newMetric.BudgetLimit > *old.BudgetLimit && !sameNumber(*newMetric.BudgetLimit, *old.BudgetLimit)
 }
 
 // ProposalAllowed applies the durable low-noise gates. everProposed comes from the persistent evidence receipt;
@@ -414,9 +401,7 @@ func ReviewBoard(board okrwire.Board, now time.Time) okrwire.CycleReview {
 		item.TargetStatus = state.TargetStatus
 		item.MeasurementTrust = state.MeasurementTrust
 		item.Achieved = state.TargetStatus == okrwire.TargetAchieved &&
-			state.MeasurementTrust == okrwire.MeasurementTrusted &&
-			state.ChangeSignificance != okrwire.SignificancePendingRetest &&
-			state.ChangeSignificance != okrwire.SignificanceObserving
+			state.MeasurementTrust == okrwire.MeasurementTrusted
 		switch {
 		case state.TargetStatus != okrwire.TargetAchieved:
 			item.Reason = "target not achieved"
@@ -424,8 +409,6 @@ func ReviewBoard(board okrwire.Board, now time.Time) okrwire.CycleReview {
 		case state.MeasurementTrust != okrwire.MeasurementTrusted:
 			item.Reason = "measurement is not trusted"
 			review.Achieved = false
-		case state.ChangeSignificance == okrwire.SignificancePendingRetest:
-			item.Reason = "sustained result needs another confirmation window"
 		}
 		if !item.Achieved {
 			allConfirmed = false
@@ -458,7 +441,7 @@ func ReadinessFor(board okrwire.Board, evidenceCount int, fingerprint string, no
 	readiness := okrwire.Readiness{
 		EvidenceFingerprint: fingerprint, Missing: []okrwire.ReadinessGap{}, CheckedAt: now,
 	}
-	readiness.DeliveryEvidence = evidenceCount > 0 || len(board.RecentChanges) > 0
+	readiness.DeliveryEvidence = evidenceCount > 0
 	for _, metric := range board.Metrics {
 		if metric.Metric.Baseline != nil {
 			readiness.BaselineEvidence = true

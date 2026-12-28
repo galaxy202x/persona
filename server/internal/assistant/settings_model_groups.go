@@ -42,26 +42,15 @@ func (s *Service) testModelGroupProvider(ctx context.Context, id, action string,
 	if action != "test" {
 		return nil, fmt.Errorf("%s does not take %q", models.ModelKey(id), action)
 	}
-	providerID, err := models.ModelGroupProviderValue(v)
-	if err != nil {
-		return nil, err
+	var machine string
+	if id == models.PurposeAgent {
+		cfg, err := s.inboxConfigFresh(ctx)
+		if err != nil {
+			return nil, err
+		}
+		machine = cfg.Agent.Machine
 	}
-	providers := s.models().ModelProviders(ctx)
-	p, err := s.models().ModelPurpose(ctx, id, providers)
-	if err != nil {
-		return nil, err
-	}
-	provider, err := models.ModelGroupProviderChoice(p, providers, providerID)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, models.LauncherCheckTimeout)
-	defer cancel()
-	machine, check, err := s.models().CheckModelProvider(ctx, provider, "", "model_run")
-	if err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(map[string]any{"key": models.ModelKey(id), "provider": providerID, "machine": machine, "check": check, "api_warning": s.models().BindingAPIWarning(ctx, p.Kind, ModelBinding{Provider: providerID, Model: provider.Model})})
+	raw, err := s.models().CheckModelGroup(ctx, id, v, machine)
 	if err != nil {
 		return nil, err
 	}

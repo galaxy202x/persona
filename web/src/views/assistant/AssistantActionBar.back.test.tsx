@@ -56,7 +56,7 @@ beforeEach(async () => {
   const plan: TaskPlan = { id: "p1", conversation, state: "started", created_at: at, tasks: [] };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
-    const body = path.includes("/push/ln-mode") ? { enabled: false }
+    const body = path.includes("/push/grading") ? { enabled: false }
       : path.includes("/feed") ? { items: [], plans: { [plan.id]: plan }, task_cards: [] }
       : path.includes("/todos") ? { todos: [] }
       : path.includes("/sessions") ? { sessions: [] }

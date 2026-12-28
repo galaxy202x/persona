@@ -507,7 +507,11 @@ func (h *Hub) tlsHandlerDeps() httpauth.TLSHandlerDeps {
 			h.public.certificate, h.public.fp, h.public.fpNext, h.public.tlsRotationErr = cert, newFP, "", ""
 			h.public.mu.Unlock()
 		},
-		OnChanged: func() { h.sendEndpoints(h.endpointList()); h.pushDevicesConfigNow(); h.meshPublish(false) },
+		OnChanged: func() {
+			h.sendEndpoints(h.endpointList())
+			h.pushDevicesConfigNow()
+			h.peerComponent().MeshPublish(false)
+		},
 	}
 }
 

@@ -51,7 +51,7 @@ func Channel() wire.ChannelItem {
 			FilesIn:   true,
 			Format:    "plain",
 			MaxText:   MaxText,
-			Asks:      "text",
+			Asks:      "buttons",
 			Push:      true,
 			Typing:    true,
 		},
@@ -449,11 +449,20 @@ func (b *Bot) Run(ctx context.Context) {
 			if upd.UpdateID < math.MaxInt64 {
 				next = upd.UpdateID + 1
 			}
+			if upd.Message != nil {
+				if !b.handleMessageInSession(cycleCtx, c, gen, *creds, *upd.Message) {
+					break
+				}
+				if !b.advanceOffsetForSession(cycleCtx, gen, *creds, next) {
+					break
+				}
+				if cycleCtx.Err() != nil {
+					break
+				}
+				continue
+			}
 			if !b.advanceOffset(cycleCtx, gen, next) {
 				break
-			}
-			if upd.Message != nil {
-				b.handleMessageInSession(cycleCtx, c, gen, *creds, *upd.Message)
 			}
 			if cycleCtx.Err() != nil {
 				break
@@ -507,6 +516,38 @@ func (b *Bot) advanceOffset(ctx context.Context, gen uint64, next int64) bool {
 		}
 	}
 	return true
+}
+
+func (b *Bot) advanceOffsetForSession(ctx context.Context, gen uint64, creds credentials, next int64) bool {
+	b.mu.Lock()
+	if b.sessionGen != gen || !sameCreds(b.st.Creds, &creds) {
+		b.mu.Unlock()
+		return false
+	}
+	changed := next > b.st.Offset
+	if changed {
+		b.st.Offset = next
+	}
+	b.mu.Unlock()
+	if changed {
+		saveCtx, cancel := detachedSaveContext(ctx)
+		defer cancel()
+		if err := b.persistState(saveCtx, gen); err != nil && saveCtx.Err() == nil {
+			log.Printf("telegram-bot: save secret: %v", err)
+		}
+	}
+	return true
+}
+
+func detachedSaveContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx != nil && ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(base, 5*time.Second)
 }
 
 // Logout clears all stored credentials and runtime state.

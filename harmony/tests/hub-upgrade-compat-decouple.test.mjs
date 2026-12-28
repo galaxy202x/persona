@@ -19,6 +19,7 @@ registerHooks({
     if (specifier.startsWith('@kit.')) return { url: `persona-pr10:kit:${specifier}`, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets')) {
       if (specifier === '../platform/HubTransport') return { url: 'persona-pr10:transport', shortCircuit: true };
+      if (specifier === '../platform/BundleInfoCache') return { url: 'persona-pr10:bundlecache', shortCircuit: true };
       if (specifier === '../platform/LocalStore') return { url: 'persona-pr10:localstore', shortCircuit: true };
       if (specifier === '../platform/Pairing') return { url: 'persona-pr10:pairing', shortCircuit: true };
       if (specifier === '../platform/CredentialVault') return { url: 'persona-pr10:vault', shortCircuit: true };
@@ -92,6 +93,13 @@ registerHooks({
     }
     if (url.startsWith('persona-pr10:kit:')) {
       return { format: 'module', source: 'export default {};', shortCircuit: true };
+    }
+    if (url === 'persona-pr10:bundlecache') {
+      return {
+        format: 'module',
+        source: `export function getCachedVersionCode() { return globalThis.pr10AppBuild ?? 170; }`,
+        shortCircuit: true
+      };
     }
     if (url === 'persona-pr10:transport') {
       return {

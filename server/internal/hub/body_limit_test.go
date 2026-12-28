@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -56,11 +57,11 @@ func TestPeerPairBodyLimit(t *testing.T) {
 	h := newTestHub(t)
 	h.store = newMeshStore()
 	post := func(body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", peerPairPath, strings.NewReader(body))
-		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: rolePeerPair, PairHash: "h"}))
+		r := httptest.NewRequest("POST", federation.PeerPairPath, strings.NewReader(body))
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: federation.RolePeerPair, PairHash: "h"}))
 		r.TLS = &tls.ConnectionState{} // plaintext pairing is mesh.plaintext's (peer_plain_test.go)
 		w := httptest.NewRecorder()
-		h.servePeerPair(w, r)
+		h.peerComponent().ServePeerPair(w, r)
 		return w
 	}
 	requireTooLarge(t, "peer pair", post(oversizedJSON("name", 128<<10)))

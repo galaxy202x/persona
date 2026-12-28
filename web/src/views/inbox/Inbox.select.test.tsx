@@ -22,6 +22,7 @@ vi.mock("../../ui/atoms", async (orig) => {
     },
   };
 });
+const retryBulk = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
   api: (path: string, init?: { method?: string; json?: { items?: { id: string }[] } }) => {
@@ -29,6 +30,9 @@ vi.mock("../../lib/api", async (orig) => ({
     if (path.startsWith("/inbox?")) return Promise.resolve({ items: calls.items });
     if (path === "/mail/accounts") return Promise.resolve({ accounts: [] });
     if (path === "/inbox/bulk") {
+      if (init?.json && "action" in init.json && init.json.action === "retry") {
+        return retryBulk();
+      }
       const ids = new Set((init?.json?.items ?? []).map((x) => x.id));
       const changed = (calls.items as { id: string }[]).filter((x) => ids.has(x.id)).map((x) => ({ ...x, done_at: "2026-11-09T05:00:00Z", done_by: "user" }));
       return Promise.resolve({ changed, unchanged: [], skipped: [] });
@@ -42,6 +46,7 @@ vi.mock("../../lib/store", async (orig) => {
 });
 
 import { t } from "../../i18n";
+import { ApiError } from "../../lib/api";
 import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { Inbox } from "./Inbox";
 
@@ -69,6 +74,7 @@ const click = async (el: Element | undefined) => {
 
 beforeEach(async () => {
   calls.list = [];
+  retryBulk.mockResolvedValue({ changed: [], unchanged: [], skipped: [], failed: ["a1"] });
   calls.cleanAll = undefined;
   // two in Needs you, one in FYI, one in Collapsed (closed at first), one done
   calls.items = [item("a1", { agent: { state: "drafted", draft: "好的，周五前给你。" } as InboxItem["agent"] }), item("a2"), item("f1", { tier: "fyi" }), item("n1", { tier: "noise" }), item("d1", { done_at: "2026-11-09T03:00:00Z", done_by: "user" })];
@@ -93,6 +99,50 @@ afterEach(() => {
 const choice = (id: string) => host.querySelector<HTMLButtonElement>(`[data-bar-choice="${id}"]`) ?? undefined;
 
 describe("inbox selection (#2059)", () => {
+  const retry = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxlist.retry_failed")}"]`) ?? undefined;
+  const failures = async () => {
+    calls.items = [item("a1", { handling: { state: "failed" } }), item("a2", { now: "failed" }), item("a3"),
+      item("a4", { now: "failed", handling: { state: "running" } }), item("n1", { tier: "noise", now: "failed" }),
+      item("d1", { now: "failed", done_at: "2026-11-09T03:00:00Z" })];
+    await act(() => reloadInbox());
+  };
+
+  it("omits retry from selection mode when no failures are visible", async () => {
+    await click(button(t("inbox-inbox.select")));
+    expect(retry()).toBeUndefined();
+  });
+
+  it("offers visible failures only in selection mode and refreshes after the bulk response", async () => {
+    await failures();
+    expect(retry()).toBeUndefined();
+    await click(button(t("inbox-inbox.select")));
+    expect(bar()?.contains(retry()!)).toBe(true);
+    await click(retry());
+    const index = calls.list.findIndex((call) => call.path === "/inbox/bulk");
+    expect(calls.list[index].json).toEqual({ action: "retry", ids: ["a1", "a2"] });
+    expect(calls.list.slice(index + 1).some((call) => call.path.startsWith("/inbox?"))).toBe(true);
+    expect(calls.list.some((call) => call.path === "/inbox/done")).toBe(false);
+  });
+
+  it("limits retry to failures in the selection", async () => {
+    await failures();
+    await click(button(t("inbox-inbox.select")));
+    await click(boxes()[2]);
+    expect(retry()).toBeUndefined();
+    await click(boxes()[0]);
+    expect(bar()?.contains(retry()!)).toBe(true);
+    await click(retry());
+    expect(calls.list.find((call) => call.path === "/inbox/bulk")?.json).toEqual({ action: "retry", ids: ["a1"] });
+  });
+
+  it("never falls back to filing items when an older hub rejects retry", async () => {
+    retryBulk.mockRejectedValueOnce(new ApiError(404, "Not found", {}));
+    await failures();
+    await click(button(t("inbox-inbox.select")));
+    await click(retry());
+    expect(calls.list.filter((call) => call.method === "POST").map((call) => call.path)).toEqual(["/inbox/bulk"]);
+    expect(retry()?.disabled).toBe(false);
+  });
   // a right click (the owner, 2026-12-03): "Select" in a row's menu starts selecting with the row picked; while selecting,
   // a right click on a row picks it and opens what the bar does, for all that is picked
   const rightClick = async (id: string) => {

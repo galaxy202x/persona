@@ -7,7 +7,7 @@
 // owner, created by scanning or the chat bot's app given that permission, then (2) the owner allows it, in the browser
 // (the platform comes back to /lark-oauth, LarkOAuthReturn.tsx), with a code on screen, or after adding the return
 // address to the app's settings by hand when the hub could not.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { isPolled } from "../../lib/channels";
@@ -59,21 +59,41 @@ export function LarkSyncSection({
   // Answers are taken in the order their requests were made: a read that started before a change never undoes it.
   const order = useRef({ issued: 0, shown: 0 });
   const live = useLive();
+  const scopeKey = client?.key ?? client?.managerId ?? "";
+  const prevScopeKeyRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
 
-  const accept = useCallback((n: number, v: LarkSyncView | null) => {
-    if (!live.current || n < order.current.shown) return;
+  useLayoutEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    order.current = { issued: 0, shown: 0 };
+    busyRef.current = false;
+    setView(undefined);
+    setLoadError("");
+    setError("");
+    setBusy("");
+    setConfirm("");
+    setFlow(null);
+  }, [scopeKey]);
+
+  const accept = useCallback((epoch: number, n: number, v: LarkSyncView | null): boolean => {
+    if (!live.current || scopeEpochRef.current !== epoch || n < order.current.shown) return false;
     order.current.shown = n;
     setView(v);
+    return true;
   }, [live]);
 
   const load = useCallback(async () => {
+    const epoch = scopeEpochRef.current;
     const n = ++order.current.issued;
     try {
-      accept(n, await syncView(client));
-      setLoadError("");
+      const next = await syncView(client);
+      if (accept(epoch, n, next)) setLoadError("");
     } catch (e) {
       // Not reaching the hub at all says nothing about the sync: the rest of the page says so already.
-      if (!live.current) return;
+      if (!live.current || scopeEpochRef.current !== epoch || n < order.current.shown) return;
       if (e instanceof TypeError) setView((v) => (v === undefined ? null : v));
       else setLoadError(errorText(e));
     }
@@ -100,19 +120,26 @@ export function LarkSyncSection({
 
   /** A change: its answer is the new view. `what` names it in the error. */
   const change = async (what: string, key: string, call: () => Promise<LarkSyncView | null>, done?: string) => {
+    if (busyRef.current) return false;
+    const epoch = scopeEpochRef.current;
     const n = ++order.current.issued;
+    busyRef.current = true;
     setBusy(key);
     try {
       const next = await call();
-      if (next) accept(n, next);
+      if (!live.current || scopeEpochRef.current !== epoch) return false;
+      if (next) accept(epoch, n, next);
       setError("");
       if (done) toast(done, "ok");
       return true;
     } catch (e) {
-      if (live.current) setError(t("settings-larksync.error_with", { what, error: errorText(e) }));
+      if (live.current && scopeEpochRef.current === epoch) setError(t("settings-larksync.error_with", { what, error: errorText(e) }));
       return false;
     } finally {
-      if (live.current) setBusy("");
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (live.current) setBusy("");
+      }
     }
   };
 
@@ -132,18 +159,24 @@ export function LarkSyncSection({
   // Adding scopes to an existing app (either upgrading to full_with_im or repairing the current tier):
   // launches Lark's official QR/link flow, then moves straight into user authorization on completion.
   const startAddScopes = async (bot: string, tier: string, again: boolean, retryMode: "upgrade" | "repair", busyKey: string) => {
+    if (busyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(busyKey);
     try {
       const prompt = await addSyncScopes(bot, tier, client);
-      if (!live.current) return;
+      if (!live.current || scopeEpochRef.current !== epoch) return;
       if (prompt.done) startAuthorize(bot, tier, again);
       else setFlow({ phase: "register", bot, tier, prompt, scopes: true, retryMode, again });
       setError("");
     } catch (e) {
       const what = retryMode === "upgrade" ? t("settings-larksync.upgrade_failed") : t("settings-larksync.add_scopes_failed");
-      if (live.current) setError(t("settings-larksync.error_with", { what, error: errorText(e) }));
+      if (live.current && scopeEpochRef.current === epoch) setError(t("settings-larksync.error_with", { what, error: errorText(e) }));
     } finally {
-      if (live.current) setBusy("");
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (live.current) setBusy("");
+      }
     }
   };
   const startUpgrade = (bot: string, again: boolean) => startAddScopes(bot, TIER_FULL, again, "upgrade", `upgrade:${bot}`);
@@ -154,19 +187,26 @@ export function LarkSyncSection({
       await startAddScopes(f.bot, f.tier, !!f.again, f.retryMode, `${f.retryMode === "upgrade" ? "upgrade" : "scopes"}:${f.bot}`);
       return;
     }
+    const epoch = scopeEpochRef.current;
     setFlow({ phase: "choose" });
     if (f.scopes) return;
     try {
-      accept(++order.current.issued, await removeSyncBot(f.bot, client));
+      const n = ++order.current.issued;
+      const next = await removeSyncBot(f.bot, client);
+      accept(epoch, n, next);
     } catch {
       // still listed, with its own Remove
     }
   };
   // A sync bot whose setup was left half way: its QR step, asked again.
   const resume = async (b: LarkSyncBot) => {
+    if (busyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(`bot:${b.bot_id}`);
     try {
       const prompt = await registerSyncBot(b.bot_id, "register", client);
+      if (!live.current || scopeEpochRef.current !== epoch) return;
       const tier = b.tier || TIER_DOCS;
       if (prompt.done) {
         startAuthorize(b.bot_id, tier);
@@ -174,9 +214,12 @@ export function LarkSyncSection({
       } else setFlow({ phase: "register", bot: b.bot_id, tier, prompt, scopes: false });
       setError("");
     } catch (e) {
-      if (live.current) setError(t("settings-larksync.error_with", { what: t("settings-larksync.resume_failed"), error: errorText(e) }));
+      if (live.current && scopeEpochRef.current === epoch) setError(t("settings-larksync.error_with", { what: t("settings-larksync.resume_failed"), error: errorText(e) }));
     } finally {
-      if (live.current) setBusy("");
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (live.current) setBusy("");
+      }
     }
   };
   const finished = async () => {
@@ -209,13 +252,23 @@ export function LarkSyncSection({
             onAddBotScopes={() => void startRepairScopes(b.bot_id, botTierOf(b), bindingsOf(view, b.bot_id).length > 0, `scopes:${b.bot_id}`)}
             onUpgradeBot={() => void startUpgrade(b.bot_id, false)}
             onResume={() => void resume(b)}
-            onRemoveBot={() => void change(t("settings-larksync.remove_bot_failed"), `bot:${b.bot_id}`, () => removeSyncBot(b.bot_id, client)).then(() => setConfirm(""))}
+            onRemoveBot={() => {
+              const epoch = scopeEpochRef.current;
+              void change(t("settings-larksync.remove_bot_failed"), `bot:${b.bot_id}`, () => removeSyncBot(b.bot_id, client)).then(() => {
+                if (live.current && scopeEpochRef.current === epoch) setConfirm("");
+              });
+            }}
             onToggle={(x, on) => void change(on ? t("settings-larksync.enable_failed") : t("settings-larksync.disable_failed"), x.key, () => updateSyncBinding(x.key, { enabled: on }, client))}
             onRun={(x) => void change(t("settings-larksync.run_failed"), x.key, () => runSyncBinding(x.key, client), t("settings-larksync.run_started"))}
             onRepairScopes={(x) => void startRepairScopes(x.bot_id, bindingTierOf(x, b.tier), true, `scopes:${x.key}`)}
             onUpgrade={(x) => void startUpgrade(x.bot_id, true)}
             onReauthorize={(x) => startAuthorize(x.bot_id, bindingTierOf(x, b.tier), true)}
-            onRemove={(x) => void change(t("settings-larksync.remove_failed"), x.key, () => removeSyncBinding(x.key, client)).then(() => setConfirm(""))}
+            onRemove={(x) => {
+              const epoch = scopeEpochRef.current;
+              void change(t("settings-larksync.remove_failed"), x.key, () => removeSyncBinding(x.key, client)).then(() => {
+                if (live.current && scopeEpochRef.current === epoch) setConfirm("");
+              });
+            }}
           />
         ))}
         <Row label={t("settings-larksync.schedule_label")} hint={t("settings-larksync.schedule_hint")} wrapHint>
@@ -254,6 +307,7 @@ export function LarkSyncSection({
 
       {flow?.phase === "choose" && (
         <ChooseStep
+          key={scopeKey}
           client={client}
           primary={primary}
           onCancel={() => setFlow(null)}
@@ -263,7 +317,7 @@ export function LarkSyncSection({
       {flow?.phase === "register" && (
         <RegisterStep
           client={client}
-          key={`${flow.bot}:${flow.tier}`}
+          key={`${scopeKey}:${flow.bot}:${flow.tier}`}
           flow={flow}
           isPrimary={flow.bot === primary?.bot_id}
           onPrompt={(prompt) => setFlow((f) => (f?.phase === "register" ? { ...f, prompt } : f))}
@@ -273,7 +327,7 @@ export function LarkSyncSection({
         />
       )}
       {flow?.phase === "authorize" && (
-        <AuthorizeStep client={client} key={`${flow.bot}:${flow.tier}:${flow.again}`} flow={flow} setFlow={setFlow} onDone={finished} onCancel={() => setFlow(null)} />
+        <AuthorizeStep client={client} key={`${scopeKey}:${flow.bot}:${flow.tier}:${flow.again}`} flow={flow} setFlow={setFlow} onDone={finished} onCancel={() => setFlow(null)} />
       )}
     </>
   );
@@ -556,6 +610,8 @@ function ChooseStep({ client, primary, onCancel, onPrompt }: {
   onCancel: () => void;
   onPrompt: (bot: string, tier: string, prompt: ConnectorPrompt, scopes: boolean) => void;
 }) {
+  const live = useLive();
+  const busyRef = useRef(false);
   const [tier, setTier] = useState(TIER_FULL);
   const [label, setLabel] = useState("");
   const [region, setRegion] = useState(() => (primary?.domain?.includes("larksuite") ? "lark" : "feishu"));
@@ -563,16 +619,23 @@ function ChooseStep({ client, primary, onCancel, onPrompt }: {
   const [error, setError] = useState("");
 
   const start = async (which: "new" | "chat") => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(which);
     setError("");
     try {
       if (which === "new") {
         const r = await createSyncBot({ label: label.trim(), tier, region }, client);
+        if (!live.current) return;
         onPrompt(r.bot_id, tier, r.prompt, false);
       } else if (primary) {
-        onPrompt(primary.bot_id, tier, await addSyncScopes(primary.bot_id, tier, client), true);
+        const prompt = await addSyncScopes(primary.bot_id, tier, client);
+        if (!live.current) return;
+        onPrompt(primary.bot_id, tier, prompt, true);
       }
     } catch (e) {
+      if (!live.current) return;
+      busyRef.current = false;
       setError(errorText(e));
       setBusy("");
     }

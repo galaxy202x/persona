@@ -462,8 +462,9 @@ public nonisolated struct TodoRunRef: Codable, Hashable, Sendable {
 }
 
 /// What an ask wants from the owner. The to-do's own asks: decision, verify (Check the result), retry (a start that
-/// failed), signin, steps_proposed, duplicate. A run's asks: question, plan, tool (an approval), secret, form. Open:
-/// a newer hub may send other values.
+/// failed), signin, steps_proposed, duplicate. A run's asks: question, plan, tool (an approval), secret, form,
+/// terminal (it waits, no card can be answered here and it did not say what it asks: its terminal does). Open: a
+/// newer hub may send other values.
 public nonisolated enum OwnerAskKind {
     public static let decision = "decision"
     public static let verify = "verify"
@@ -476,7 +477,8 @@ public nonisolated enum OwnerAskKind {
     public static let tool = "tool"
     public static let secret = "secret"
     public static let form = "form"
-    public static let all = ["decision", "verify", "retry", "signin", "steps_proposed", "duplicate", "question", "plan", "tool", "secret", "form"]
+    public static let terminal = "terminal"
+    public static let all = ["decision", "verify", "retry", "signin", "steps_proposed", "duplicate", "question", "plan", "tool", "secret", "form", "terminal"]
 }
 
 /// Where the ask's full card lives (proposal 3.7): todo, on the to-do's page under its state line; run, at the foot
@@ -512,27 +514,29 @@ public nonisolated enum OwnerAskLockscreen {
 }
 
 /// Why a decision card's offer whose reason is unverified could not be verified, so the card can say what to do:
-/// agent_unknown, computer_offline and target_unresolved as on a plan's row (PlanUnverifiedCause); agent_settings,
-/// the agent's own settings decide its permission, so there is no mode Persona could grant; card_outdated, the task's
-/// conversation or folder is no longer the one the card was raised for. Closed: a client decodes a value a newer hub
-/// sends as unknown and shows its generic sentence.
+/// agent_unknown, computer_offline, launch_failed and target_unresolved as on a plan's row (PlanUnverifiedCause);
+/// agent_settings, the agent's own settings decide its permission, so there is no mode Persona could grant;
+/// card_outdated, the task's conversation or folder is no longer the one the card was raised for. Closed: a client
+/// decodes a value a newer hub sends as unknown and shows its generic sentence.
 /// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
 public nonisolated enum OfferUnverifiedCause: Codable, Hashable, Sendable {
     case agentUnknown
     case agentSettings
     case computerOffline
+    case launchFailed
     case targetUnresolved
     case cardOutdated
     /// A value this app does not know, kept as it came.
     case unknown(String)
 
-    public static let all: [OfferUnverifiedCause] = [.agentUnknown, .agentSettings, .computerOffline, .targetUnresolved, .cardOutdated]
+    public static let all: [OfferUnverifiedCause] = [.agentUnknown, .agentSettings, .computerOffline, .launchFailed, .targetUnresolved, .cardOutdated]
 
     public init(rawValue: String) {
         switch rawValue {
         case "agent_unknown": self = .agentUnknown
         case "agent_settings": self = .agentSettings
         case "computer_offline": self = .computerOffline
+        case "launch_failed": self = .launchFailed
         case "target_unresolved": self = .targetUnresolved
         case "card_outdated": self = .cardOutdated
         default: self = .unknown(rawValue)
@@ -544,6 +548,7 @@ public nonisolated enum OfferUnverifiedCause: Codable, Hashable, Sendable {
         case .agentUnknown: "agent_unknown"
         case .agentSettings: "agent_settings"
         case .computerOffline: "computer_offline"
+        case .launchFailed: "launch_failed"
         case .targetUnresolved: "target_unresolved"
         case .cardOutdated: "card_outdated"
         case .unknown(let raw): raw
@@ -1551,10 +1556,40 @@ public nonisolated enum TodoAskAnswerOutcome {
     public static let all = ["later", "decline", "undo"]
 }
 
+/// One image attached to the owner's custom decision reply (TodoAskAnswer.images): base64-encoded image bytes and
+/// their declared MIME type, validated by the manager before persistence and delivery.
+public nonisolated struct TodoAskAnswerImage: Codable, Hashable, Sendable {
+    /// Declared MIME type of the image (image/png, image/jpeg, image/webp or image/gif).
+    public var mime: String
+    /// Standard base64-encoded image bytes.
+    public var data: String
+    /// Optional filename supplied by the client for display and fallback notes.
+    public var name: String?
+
+    public init(mime: String = "", data: String = "", name: String? = nil) {
+        self.mime = mime
+        self.data = data
+        self.name = name
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mime
+        case data
+        case name
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mime = (try? c.decodeIfPresent(String.self, forKey: .mime)) ?? ""
+        self.data = (try? c.decodeIfPresent(String.self, forKey: .data)) ?? ""
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+    }
+}
+
 /// The body of POST /api/v1/todos/{id}/asks/{ask}/answer (#10465), the answer to one of the to-do's own asks, named
-/// by its view's ask id: at most one of option, response, text and outcome. None is the ask's one action: a failed
-/// start started again, a conclusion that says the work cannot be done acknowledged. A run's ask is answered at its
-/// card, not here. The operation's id is the X-Persona-Op-Id header, never the body.
+/// by its view's ask id: at most one of option, response, text/images (custom reply) and outcome. None is the ask's
+/// one action: a failed start started again, a conclusion that says the work cannot be done acknowledged. A run's ask
+/// is answered at its card, not here. The operation's id is the X-Persona-Op-Id header, never the body.
 public nonisolated struct TodoAskAnswer: Codable, Hashable, Sendable {
     /// The label of one of a decision's options, as its ask lists it; the recommended one takes the recommendation.
     public var option: String?
@@ -1568,19 +1603,23 @@ public nonisolated struct TodoAskAnswer: Codable, Hashable, Sendable {
     /// The owner's own words answering a decision, at most 4000 characters (400 beyond): sent to the to-do's Agent as
     /// they are, and kept with its decisions.
     public var text: String?
-    /// With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
-    /// existing session cannot continue. Does not switch a live or resumed session.
+    /// Optional images attached to a custom decision reply (alone or with text; mutually exclusive with option,
+    /// response and outcome). Requires the decision_reply_images capability.
+    public var images: [TodoAskAnswerImage]?
+    /// With a custom reply (text and/or images) and collaboration roles enabled, the runtime explicitly requested for
+    /// a new worker if the existing session cannot continue. Does not switch a live or resumed session.
     public var successorRuntime: String?
     public var outcome: String?
     /// With outcome undo: the receipt the decline answered.
     public var receipt: String?
 
-    public init(option: String? = nil, executionMode: String? = nil, executionRevision: String? = nil, response: String? = nil, text: String? = nil, successorRuntime: String? = nil, outcome: String? = nil, receipt: String? = nil) {
+    public init(option: String? = nil, executionMode: String? = nil, executionRevision: String? = nil, response: String? = nil, text: String? = nil, images: [TodoAskAnswerImage]? = nil, successorRuntime: String? = nil, outcome: String? = nil, receipt: String? = nil) {
         self.option = option
         self.executionMode = executionMode
         self.executionRevision = executionRevision
         self.response = response
         self.text = text
+        self.images = images
         self.successorRuntime = successorRuntime
         self.outcome = outcome
         self.receipt = receipt
@@ -1592,6 +1631,7 @@ public nonisolated struct TodoAskAnswer: Codable, Hashable, Sendable {
         case executionRevision = "execution_revision"
         case response
         case text
+        case images
         case successorRuntime = "successor_runtime"
         case outcome
         case receipt
@@ -1604,6 +1644,7 @@ public nonisolated struct TodoAskAnswer: Codable, Hashable, Sendable {
         self.executionRevision = try? c.decodeIfPresent(String.self, forKey: .executionRevision)
         self.response = try? c.decodeIfPresent(String.self, forKey: .response)
         self.text = try? c.decodeIfPresent(String.self, forKey: .text)
+        self.images = try? c.decodeIfPresent([TodoAskAnswerImage].self, forKey: .images)
         self.successorRuntime = try? c.decodeIfPresent(String.self, forKey: .successorRuntime)
         self.outcome = try? c.decodeIfPresent(String.self, forKey: .outcome)
         self.receipt = try? c.decodeIfPresent(String.self, forKey: .receipt)

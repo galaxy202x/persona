@@ -180,3 +180,77 @@ test('AssistantWatchesModel clears refreshing flag when setWatching or deleteWat
   assert.equal(model.loading, false);
   assert.equal(model.watches.find((w) => w.id === 'w1')?.status, 'paused');
 });
+
+test('AssistantWatchesModel clears deletedIds after confirmed delete so filtered loads keep server counts and pre-delete loads cannot resurrect', async () => {
+  let deleteStarted;
+  let releaseDelete;
+  const deleteInFlight = new Promise((resolve) => { deleteStarted = resolve; });
+  const deleteGate = new Promise((resolve) => { releaseDelete = resolve; });
+
+  let staleLoadStarted;
+  let releaseStaleLoad;
+  const staleLoadInFlight = new Promise((resolve) => { staleLoadStarted = resolve; });
+  const staleLoadGate = new Promise((resolve) => { releaseStaleLoad = resolve; });
+
+  let getCount = 0;
+  let deleted = false;
+  const client = makeClient({
+    hubId: 'hub-A',
+    call: async (_path, method) => {
+      if (method === 'DELETE') {
+        deleteStarted();
+        await deleteGate;
+        deleted = true;
+        return {};
+      }
+      getCount++;
+      if (getCount === 1) {
+        return {
+          watches: [makeWatch('w1', 'Watch 1', 'active'), makeWatch('w2', 'Watch 2', 'active')],
+          counts: { active: 2, paused: 3, completed: 4, total: 9 }
+        };
+      }
+      if (getCount === 2) {
+        // Stale GET started while DELETE is still in flight; server snapshot predates deletion.
+        staleLoadStarted();
+        await staleLoadGate;
+        return {
+          watches: [makeWatch('w1', 'Watch 1', 'active'), makeWatch('w2', 'Watch 2', 'active')],
+          counts: { active: 2, paused: 3, completed: 4, total: 9 }
+        };
+      }
+      return {
+        watches: deleted ? [makeWatch('w2', 'Watch 2', 'active')] : [makeWatch('w1', 'Watch 1', 'active'), makeWatch('w2', 'Watch 2', 'active')],
+        counts: { active: deleted ? 1 : 2, paused: 3, completed: 4, total: deleted ? 8 : 9 }
+      };
+    }
+  });
+
+  const model = new AssistantWatchesModel();
+  await model.load(client, { status: 'active' });
+  assert.deepEqual(model.counts, { active: 2, paused: 3, completed: 4, total: 9 });
+
+  // Delete w1; while DELETE is in flight, a stale filtered refresh also runs.
+  const deleting = model.deleteWatch(model.watches[0]);
+  await deleteInFlight;
+
+  const staleRefresh = model.load(client, { status: 'active' }, true);
+  await staleLoadInFlight;
+
+  releaseDelete();
+  assert.equal(await deleting, true);
+
+  // Stale load predating DELETE completion resolves late — must NOT resurrect w1.
+  releaseStaleLoad();
+  await staleRefresh;
+  assert.deepEqual(model.watches.map((w) => w.id), ['w2'], 'pre-delete concurrent load must not resurrect deleted watch');
+
+  // Subsequent filtered load must retain authoritative server counts for paused/completed tabs.
+  await model.load(client, { status: 'active' });
+  assert.deepEqual(model.watches.map((w) => w.id), ['w2']);
+  assert.deepEqual(
+    model.counts,
+    { active: 1, paused: 3, completed: 4, total: 8 },
+    'filtered load after deleteWatch must preserve authoritative server counts instead of zeroing other tabs'
+  );
+});

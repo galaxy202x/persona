@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { ApiError } from "../../lib/api";
 import { plainErrorText } from "./plain-error-text";
 
 describe("plainErrorText", () => {
@@ -34,6 +35,38 @@ describe("plainErrorText", () => {
   it("falls back to the original text when the whole message is only the status tail", () => {
     expect(plainErrorText(new Error("(HTTP 500)"))).toBe("(HTTP 500)");
     expect(plainErrorText(new Error("（HTTP 500）"))).toBe("（HTTP 500）");
+  });
+
+  it("keeps a real Hub refusal reason after the status code while dropping the HTTP tail", () => {
+    expect(plainErrorText(new Error("The service couldn't complete this request. (HTTP 503: Synthetic write failure)"))).toBe(
+      "The service couldn't complete this request. (Synthetic write failure)",
+    );
+    expect(plainErrorText(new Error("服务未能完成此次请求，请稍后重试。（HTTP 503: Synthetic read failure）"))).toBe(
+      "服务未能完成此次请求，请稍后重试。（Synthetic read failure）",
+    );
+  });
+
+  it("drops a plain-text gateway error tail instead of treating it as a Hub business reason", () => {
+    const gateway = new ApiError(503, "upstream timeout", { error: "upstream timeout" }, false);
+    const text = plainErrorText(gateway);
+    expect(text.length).toBeGreaterThan(0);
+    expect(text).not.toContain("upstream timeout");
+    expect(text).not.toContain("HTTP 503");
+  });
+
+  it("keeps a Hub business reason that itself contains closing parentheses", () => {
+    const hub = new ApiError(503, "save failed (disk full)", { error: "save failed (disk full)" }, true);
+    const text = plainErrorText(hub);
+    expect(text).toContain("save failed (disk full)");
+    expect(text).not.toContain("HTTP 503");
+  });
+
+  it("drops the status tail for a Hub internal error without leaking its raw message", () => {
+    const internal = new ApiError(500, "panic: nil pointer", { code: "internal", error: "panic: nil pointer" }, true);
+    const text = plainErrorText(internal);
+    expect(text.length).toBeGreaterThan(0);
+    expect(text).not.toContain("panic");
+    expect(text).not.toContain("HTTP 500");
   });
 
   it("leaves unrelated parenthetical text untouched", () => {

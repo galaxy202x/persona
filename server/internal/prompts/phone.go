@@ -59,13 +59,15 @@ func RenderPhoneToolNotOffered(p PhoneToolNotOffered) string {
 	return strings.TrimSuffix(render("tools/phone_tool_not_offered", p), "\n")
 }
 
-// PhoneHealthNoIOSDevice is a health/workout phone call's answer when only an iPadOS device is connected and no paired
-// iPhone (or other Health-capable phone) exists to serve HealthKit tools.
-type PhoneHealthNoIOSDevice struct {
+// PhoneToolNoIOSDevice is a phone-tool family's answer when only an iPadOS device is connected and no paired
+// iPhone (or other phone the family needs) exists to serve the tool.
+type PhoneToolNoIOSDevice struct {
 	Device string // the connected iPad's name; empty when it gave none
-	Tool   string // the phone_health_* / phone_workout* tool that was called
+	Tool   string // the phone tool that was called
 }
 
-func RenderPhoneHealthNoIOSDevice(p PhoneHealthNoIOSDevice) string {
-	return strings.TrimSuffix(render("tools/phone_health_no_ios_device", p), "\n")
+// RenderPhoneToolNoIOSDevice renders the template a tool family declares for that answer. The template name is the
+// declaration's own data, so the Hub stays generic across families.
+func RenderPhoneToolNoIOSDevice(template, device, tool string) string {
+	return strings.TrimSuffix(render(template, PhoneToolNoIOSDevice{Device: device, Tool: tool}), "\n")
 }

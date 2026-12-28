@@ -18,13 +18,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HttpVoiceExtensionsTest {
-    // A hub from before #1844 (/api/v1/plugins, the key `plugins`), unless [legacy] says otherwise.
-    private fun api(server: MockWebServer, legacy: Boolean = true, current: () -> Boolean = { true }) =
-        HttpVoiceExtensions(server.url("/").toString(), "fixture-token", OkHttpClient(), current, legacy = { legacy })
+    private fun api(server: MockWebServer, current: () -> Boolean = { true }) =
+        HttpVoiceExtensions(server.url("/").toString(), "fixture-token", OkHttpClient(), current)
 
     @Test fun aNewHubAnswersUnderExtensions() = runBlocking {
         MockWebServer().use { server ->
-            val api = api(server, legacy = false)
+            val api = api(server)
             server.enqueue(MockResponse().setBody("""{"extensions":[{"id":"voice","name":"语音","kind":"voice","status":"running"}]}"""))
             assertEquals("voice", api.voiceExtension()!!.id)
             assertEquals("/api/v1/extensions", server.takeRequest().path)
@@ -38,24 +37,24 @@ class HttpVoiceExtensionsTest {
         }
     }
 
-    @Test fun theExtensionListYieldsTheFirstRunningVoiceExtensionAndAnOldHubHasNone() = runBlocking {
+    @Test fun theExtensionListYieldsTheFirstRunningVoiceExtensionAndAnEmptyListHasNone() = runBlocking {
         MockWebServer().use { server ->
             val api = api(server)
             server.enqueue(MockResponse().setBody(
-                """{"plugins":[{"id":"notes","kind":"notes","status":"running"},{"id":"v0","kind":"voice","status":"starting"},""" +
+                """{"extensions":[{"id":"notes","kind":"notes","status":"running"},{"id":"v0","kind":"voice","status":"starting"},""" +
                     """{"id":"voice","name":"语音","kind":"voice","status":"running"},{"id":"v2","kind":"voice","status":"running"}]}""",
             ))
             val extension = api.voiceExtension()!!
             assertEquals("voice" to "语音", extension.id to extension.name)
             val request = server.takeRequest()
-            assertEquals("/api/v1/plugins", request.path)
+            assertEquals("/api/v1/extensions", request.path)
             assertEquals("Bearer fixture-token", request.getHeader("Authorization"))
-            server.enqueue(MockResponse().setBody("""{"plugins":[]}"""))
+            server.enqueue(MockResponse().setBody("""{"extensions":[]}"""))
             assertNull(api.voiceExtension())
             server.enqueue(MockResponse().setResponseCode(404))
-            assertNull("A hub from before plugins has none", api.voiceExtension())
+            assertNull("A missing list has no voice extension", api.voiceExtension())
             server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"boom"}"""))
-            try { api.voiceExtension(); fail("A failing hub is not one without plugins") } catch (error: HubFailure) { assertEquals(500, error.status) }
+            try { api.voiceExtension(); fail("A failing hub is not an empty list") } catch (error: HubFailure) { assertEquals(500, error.status) }
         }
     }
 
@@ -69,10 +68,10 @@ class HttpVoiceExtensionsTest {
             assertEquals(listOf("soft", "calm"), voices.voices.map { it.id })
             assertEquals(listOf("zh", "en"), voices.voices.first().languages)
             assertEquals("calm", voices.default)
-            assertEquals("/api/v1/plugins/voice/voices?model=model%20a", server.takeRequest().path)
+            assertEquals("/api/v1/extensions/voice/voices?model=model%20a", server.takeRequest().path)
             server.enqueue(MockResponse().setBody("""{"voices":[]}"""))
             api.voices("voice", null)
-            assertEquals("No model: the plugin's default", "/api/v1/plugins/voice/voices", server.takeRequest().path)
+            assertEquals("No model: the plugin's default", "/api/v1/extensions/voice/voices", server.takeRequest().path)
             server.enqueue(MockResponse().setResponseCode(404))
             try { api.voices("voice", null); fail("Voices of a missing plugin are an error") } catch (error: HubFailure) { assertEquals(404, error.status) }
             server.takeRequest()
@@ -81,7 +80,7 @@ class HttpVoiceExtensionsTest {
             val models = api.models("voice")
             assertEquals(listOf("快", "deep"), models.models.map { it.label })
             assertEquals("deep", models.default)
-            assertEquals("/api/v1/plugins/voice/models", server.takeRequest().path)
+            assertEquals("/api/v1/extensions/voice/models", server.takeRequest().path)
             server.enqueue(MockResponse().setResponseCode(404))
             assertTrue(api.models("voice").models.isEmpty())
             server.enqueue(MockResponse().setBody("not json"))
@@ -133,7 +132,7 @@ class HttpVoiceExtensionsTest {
             val socket = api(server).connect("voice", events)
             assertEquals("open", events.next())
             val request = server.takeRequest()
-            assertEquals("/api/v1/plugins/voice/ws", request.path)
+            assertEquals("/api/v1/extensions/voice/ws", request.path)
             assertEquals("Bearer fixture-token", request.getHeader("Authorization"))
             assertTrue(socket.send("""{"type":"start"}"""))
             assertTrue(socket.send(byteArrayOf(9, 1, 2, 3, 9), 1, 3))

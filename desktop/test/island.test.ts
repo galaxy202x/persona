@@ -502,3 +502,56 @@ test("open live rows forward only a currently present row kind", async t => {
   ipcMain.emit("island:live", event, "open");
   assert.deepEqual(actions, [["open", "recording"], ["open", undefined]]);
 });
+
+test("answering or declining a ringing call cancels hover-close and collapses the island once the ring stops", async t => {
+  const timers: { cleared: boolean }[] = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  t.mock.method(globalThis, "setTimeout", ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ms === 250) {
+      const entry = { cleared: false, unref() { return entry; } };
+      timers.push(entry);
+      return entry as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, ms, ...args);
+  }) as typeof setTimeout);
+  t.mock.method(globalThis, "clearTimeout", ((handle: unknown) => {
+    if (handle && typeof handle === "object" && "cleared" in handle) {
+      (handle as { cleared: boolean }).cleared = true;
+      return;
+    }
+    origClearTimeout(handle as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout);
+
+  const { island, windows, ipcMain, ownEvent, actions } = await createIslandHarness(t);
+  island.setState({ needsYou: 1, rows: [row(1)] }, 1);
+  island.setLiveWords(liveWords);
+  island.applyPreference(islandChoice(true));
+  const w = windows[0];
+  assert.ok(w);
+  const event = ownEvent(w);
+
+  for (const action of ["answer", "decline"] as const) {
+    island.setRings([ringing]);
+    // Moving onto the ringing island to click Answer/Decline sets hover-open; clicking must clear it.
+    ipcMain.emit("island:hover", event, true);
+    ipcMain.emit("island:live", event, action);
+    assert.deepEqual(actions.at(-1), [action, ringing.id]);
+
+    island.setRings([]);
+    const collapsed = w.views.at(-1) as ReturnType<typeof islandViewOf> | undefined;
+    assert.equal(w.visible, true);
+    assert.equal(collapsed?.open, false, `${action} must clear hover-open so the island collapses when the ring stops`);
+
+    // A pending hover-close timer must also be cancelled on Answer/Decline.
+    island.setRings([ringing]);
+    ipcMain.emit("island:hover", event, true);
+    ipcMain.emit("island:hover", event, false);
+    const pending = timers.at(-1);
+    assert.ok(pending && !pending.cleared);
+    ipcMain.emit("island:live", event, action);
+    assert.equal(pending.cleared, true, `${action} must cancel a pending hover-close timer`);
+    island.setRings([]);
+    assert.equal((w.views.at(-1) as ReturnType<typeof islandViewOf> | undefined)?.open, false);
+  }
+});

@@ -1971,7 +1971,23 @@ func recallSourcesFromLedger(led *ledger.State, tombstones []entry.LineageTombst
 			Entities:     ents,
 		})
 	}
-	return out
+	return filterEffectiveLedgerRecallSources(led, tombstones, out)
+}
+
+func filterEffectiveLedgerRecallSources(led *ledger.State, tombstones []entry.LineageTombstone, srcs []memsrc.RecallSource) []memsrc.RecallSource {
+	if led == nil || len(srcs) == 0 {
+		return srcs
+	}
+	sup := led.SupersededRuleSetWithTombstones(tombstones)
+	kept := srcs[:0]
+	for _, src := range srcs {
+		r := led.Rules[src.LineageKey]
+		if r == nil || !r.Active() || led.IsRuleTombstonedWithExtra(r, tombstones) || sup[r.ID] {
+			continue
+		}
+		kept = append(kept, src)
+	}
+	return kept
 }
 
 // recallSourcesFromStances projects only published, active, non-superseded

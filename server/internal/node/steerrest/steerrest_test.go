@@ -56,7 +56,7 @@ func TestSettled(t *testing.T) {
 		want                 bool
 	}{
 		{"busy flag cleared settles", false, time.Time{}, issued, false, "", true},
-		// The P1-2 regression: interactive TUI Claude is absent from n.agents (paneLive=false) and p.busy stays
+		// The P1-2 regression: interactive TUI Claude is absent from the live rows (paneLive=false) and p.busy stays
 		// true until the translated interrupted result is read; the matching evidence must settle the wait.
 		{"tui interrupted result settles while busy and pane unknown", true, after, issued, false, "", true},
 		{"older interrupted result from a previous turn does not settle", true, before, issued, false, "", false},

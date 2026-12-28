@@ -82,6 +82,7 @@ func doneSignals(replies []taskDoneReply) taskDoneSignals {
 type taskDoneCheck struct {
 	run                        *db.TodoRun     // the execution observed before judging
 	claimCurrent, claimEarlier []string        // before display clipping; current closeouts win over earlier ones
+	freshDeliveryGate          bool            // the owner explicitly requested a re-check
 	Verdict                    string          `json:"verdict"`
 	Reason                     string          `json:"reason"`
 	WouldClose                 bool            `json:"would_close"`
@@ -819,6 +820,7 @@ func (s *Service) doneCheckRoute() {
 			}
 			if s.taskCompletionCurrent(ctx, t, since) && !s.tasks.turns.judging.Stopped() { // nothing started or changed while it was judged
 				actx, release := s.tasks.turns.judging.Detach(ctx, taskDoneTimeout) // not ended by the request's end, only by a stop
+				c.freshDeliveryGate = true
 				applied = !s.applyTaskDone(actx, t, since, worked, c, nil)
 				release()
 			}

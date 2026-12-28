@@ -68,6 +68,7 @@ type channelsBook struct {
 	routingMu sync.Mutex
 	mu        sync.Mutex
 	bindings  channelpace.BindingQueue
+	recovery  channelpace.Recovery
 	// Load pending receipts before admitting new traffic so alias joins and pruning
 	// see the same queues after a restart.
 	admissionsLoaded bool

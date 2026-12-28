@@ -87,9 +87,10 @@ func dialTestLinkOpening(t *testing.T, d *Devices, hello link.Message, open func
 		t.Fatal(err)
 	}
 	c := &testLinkClient{closed: make(chan websocket.CloseError, 1), msgs: make(chan link.Message, 64), conn: conn}
+	lifetime := t.Context()
 	go func() {
 		for {
-			_, data, err := conn.Read(ctx)
+			_, data, err := conn.Read(lifetime)
 			if err != nil {
 				var ce websocket.CloseError
 				errors.As(err, &ce)

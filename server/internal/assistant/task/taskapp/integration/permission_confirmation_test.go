@@ -160,7 +160,7 @@ func (h *permTestHub) startedList() []map[string]any {
 	return out
 }
 
-func setupPermService(t *testing.T, hub assistant.Hub) (*assistant.Service, *db.DB) {
+func setupPermService(t *testing.T, hub assistant.Hub, fleet ...assistant.Devices) (*assistant.Service, *db.DB) {
 	t.Helper()
 	database := openIsolatedManagerDB(t)
 	if err := database.PutSetting(t.Context(), "assistant", map[string]any{
@@ -170,11 +170,15 @@ func setupPermService(t *testing.T, hub assistant.Hub) (*assistant.Service, *db.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	svc := newService(assistant.Options{
+	opts := assistant.Options{
 		Hub:   hub,
 		Store: func() assistant.Store { return database },
 		Logf:  safeTestLogf(t),
-	})
+	}
+	if len(fleet) > 0 {
+		opts.Devices = fleet[0]
+	}
+	svc := newService(opts)
 	t.Cleanup(svc.Close)
 	return svc, database
 }
@@ -906,4 +910,241 @@ func TestConfirmedEngineWorktreeRetry(t *testing.T) {
 			})
 		}
 	}
+}
+
+type runtimeOpusPermHub struct {
+	*permTestHub
+	modelProbes  []string
+	claudeModels []proto.AgentModel
+	failLaunch   bool
+}
+
+func (h *runtimeOpusPermHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	switch p.Method {
+	case w.DeviceLaunchersModels:
+		var in struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(p.Params, &in)
+		h.mu.Lock()
+		h.modelProbes = append(h.modelProbes, in.Name)
+		modelsList := slices.Clone(h.claudeModels)
+		h.mu.Unlock()
+		if in.Name == "claude" {
+			return json.Marshal(proto.LauncherModels{Agent: "claude", Models: modelsList})
+		}
+		return nil, errors.New("not logged in")
+	case w.DeviceLaunchersList:
+		h.mu.Lock()
+		fail := h.failLaunch
+		h.mu.Unlock()
+		if fail {
+			return json.Marshal(map[string]any{"launchers": []proto.Launcher{}})
+		}
+	}
+	return h.permTestHub.DeviceCall(ctx, p)
+}
+
+func TestContinuationRuntimeClaudeOpusXHighReady(t *testing.T) {
+	hub := &runtimeOpusPermHub{
+		permTestHub: newPermTestHub(
+			proto.Launcher{Name: "claude", Agent: "claude", Source: "builtin"},
+			proto.Launcher{Name: "codex", Agent: "codex", Source: "builtin"},
+			proto.Launcher{Name: "cursor", Agent: "cursor", Source: "builtin"},
+		),
+		claudeModels: []proto.AgentModel{
+			{ID: "opus", Name: "Opus 5.5", Resolved: "claude-opus-5-5", Efforts: []string{"low", "medium", "high", "xhigh"}},
+		},
+	}
+	svc, _ := setupPermService(t, hub)
+	now := time.Now().UTC()
+	hub.setSessions("box", proto.Session{
+		SessionID: "ro-opus-1", MachineID: "box", Agent: "claude", Launcher: "claude",
+		Cwd: "/home/me/proj", PermissionMode: proto.ModePlan, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
+	})
+	if _, err := runToolOn(t, svc, "server", "conv1", "agent_send", map[string]any{
+		"machine": "box", "session_id": "ro-opus-1", "text": "Inspect repository",
+		"task": map[string]any{"title": "Inspect repository", "readonly": true, "done_when": []string{"findings posted"}},
+	}); err != nil {
+		t.Fatalf("agent_send: %v", err)
+	}
+	rawTodos := permHTTP(t, svc, http.MethodGet, "/api/v1/todos", nil, "", http.StatusOK)
+	var todoList struct {
+		Todos []struct {
+			ID string `json:"id"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(rawTodos, &todoList); err != nil || len(todoList.Todos) != 1 {
+		t.Fatalf("todos: %v (%s)", err, rawTodos)
+	}
+	predTodoID := todoList.Todos[0].ID
+	// Continuation with explicit machine/cwd/workspace=none/runtime=claude/model=opus/effort=xhigh/capability=full/permission=bypassPermissions and no launcher.
+	planID := createPlanID(t, svc, []map[string]any{{
+		"title":         "Follow-up implementation",
+		"prompt":        "Apply the verified fix.",
+		"machine":       "box",
+		"cwd":           "/home/me/proj",
+		"workspace":     "none",
+		"runtime":       "claude",
+		"model":         "opus",
+		"effort":        "xhigh",
+		"capability":    "full",
+		"permission":    proto.ModeBypass,
+		"continues":     predTodoID,
+		"continues_why": "Follow up after read-only investigation.",
+	}})
+
+	// Simulate the Claude opus alias advancing to a newer concrete version before preview refreshes.
+	hub.mu.Lock()
+	hub.claudeModels = []proto.AgentModel{
+		{ID: "opus", Name: "Opus 5.6", Resolved: "claude-opus-5-6", Efforts: []string{"low", "medium", "high", "xhigh"}},
+	}
+	hub.mu.Unlock()
+
+	raw := permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-preview", map[string]any{}, "", http.StatusOK)
+	var review w.PlanPermissionReview
+	if err := json.Unmarshal(raw, &review); err != nil {
+		t.Fatalf("decode review: %v (%s)", err, raw)
+	}
+	if review.ReadyCount != 1 || review.BlockedCount != 0 || len(review.Permissions) != 1 {
+		t.Fatalf("review = %+v, want ready_count=1 blocked_count=0", review)
+	}
+	row := review.Permissions[0]
+	if row.Reason != "" || row.Effective != proto.ModeBypass || row.Agent != "claude" || row.Machine != "box" {
+		t.Fatalf("row = %+v, want ready bypassPermissions claude on box", row)
+	}
+	hub.mu.Lock()
+	probes := slices.Clone(hub.modelProbes)
+	hub.mu.Unlock()
+	for _, name := range probes {
+		if name != "claude" {
+			t.Fatalf("probed unrelated launcher %q when runtime=claude was explicit (probes=%v)", name, probes)
+		}
+	}
+}
+
+func TestPreviewLaunchFailureReportsLaunchFailedNotTargetUnresolved(t *testing.T) {
+	hub := newPermTestHub(proto.Launcher{Name: "claude", Agent: "claude", Source: "builtin"})
+	svc, database := setupPermService(t, hub)
+	planID := createPlanID(t, svc, []map[string]any{{
+		"title":      "Check launch failure cause",
+		"prompt":     "Run check.",
+		"machine":    "box",
+		"cwd":        "/home/me/proj",
+		"workspace":  "none",
+		"runtime":    "claude",
+		"model":      "claude-opus-5-5",
+		"capability": "full",
+		"permission": proto.ModeBypass,
+	}})
+
+	// Drift the persisted preflight resolved snapshot to a different concrete model so resolvePlanTask fails on preview.
+	row, err := database.TaskPlan(t.Context(), planID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tasks []map[string]any
+	if err := json.Unmarshal(row.Tasks, &tasks); err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ := tasks[0]["resolved"].(map[string]any)
+	resolved["model"] = "claude-sonnet-5-5"
+	resolved["wire_model"] = "claude-sonnet-5-5"
+	drifted := *row
+	drifted.ID = planID + "d"
+	if drifted.Tasks, err = json.Marshal(tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateTaskPlan(t.Context(), drifted); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+drifted.ID+"/permission-preview", map[string]any{}, "", http.StatusOK)
+	var review w.PlanPermissionReview
+	if err := json.Unmarshal(raw, &review); err != nil {
+		t.Fatalf("decode review: %v (%s)", err, raw)
+	}
+	if review.ReadyCount != 0 || review.BlockedCount != 1 || len(review.Permissions) != 1 {
+		t.Fatalf("review = %+v, want ready=0 blocked=1", review)
+	}
+	p := review.Permissions[0]
+	if p.Reason != "unverified" || p.UnverifiedCause != w.PlanUnverifiedCauseLaunchFailed || p.OwnerConfirmable {
+		t.Fatalf("preview = %+v, want reason=unverified cause=launch_failed owner_confirmable=false", p)
+	}
+	if p.UnverifiedCause == w.PlanUnverifiedCauseTargetUnresolved {
+		t.Fatalf("launch failure degraded into target_unresolved: %+v", p)
+	}
+	if p.UnverifiedDetail == "" || p.Machine != "box" {
+		t.Fatalf("preview = %+v, want non-empty unverified_detail and machine=box", p)
+	}
+}
+
+func TestTaskPlanRefusesExplicitOnlineMachineLaunchFailure(t *testing.T) {
+	// First resolvePlanTask during taskPlanFrom gets a transient model-list error (catalog unknown, passthrough ok);
+	// on the subsequent support review inside refuseUnstartableCard, the online machine reports a locked catalog
+	// lacking the requested model so previewTaskPermission hits launch_failed and refuseUnstartableCard refuses to
+	// save a 0-startable dead Start card.
+	base := newPermTestHub(proto.Launcher{Name: "claude", Agent: "claude", Source: "builtin"})
+	var modelCalls int
+	hub := &modelSequencePermHub{
+		permTestHub: base,
+		onModels: func() (proto.LauncherModels, error) {
+			modelCalls++
+			if modelCalls == 1 {
+				return proto.LauncherModels{}, errors.New("temporary catalog timeout")
+			}
+			return proto.LauncherModels{
+				Agent:  "claude",
+				Models: []proto.AgentModel{{ID: "claude-opus-5-5", Efforts: []string{"low"}}},
+			}, nil
+		},
+	}
+	svc, _ := setupPermService(t, hub)
+	_, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{
+		"tasks": []map[string]any{{
+			"title":      "Unstartable explicit target",
+			"prompt":     "Run check.",
+			"role":       "worker",
+			"done_when":  []string{"Verified"},
+			"machine":    "box",
+			"cwd":        "/home/me/proj",
+			"workspace":  "none",
+			"runtime":    "claude",
+			"model":      "claude-opus-5-5",
+			"effort":     "xhigh",
+			"capability": "full",
+			"permission": proto.ModeBypass,
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), permconfirm.OutcomeNotSaved) {
+		t.Fatalf("task_plan error = %v, want refusal containing %q", err, permconfirm.OutcomeNotSaved)
+	}
+	body := permHTTP(t, svc, http.MethodGet, "/api/v1/task-plans", nil, "", http.StatusOK)
+	var list struct {
+		Plans []struct{ ID string } `json:"plans"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode plans: %v", err)
+	}
+	if len(list.Plans) != 0 {
+		t.Fatalf("expected no unstartable plan card to be saved, got %+v", list.Plans)
+	}
+}
+
+type modelSequencePermHub struct {
+	*permTestHub
+	onModels func() (proto.LauncherModels, error)
+}
+
+func (h *modelSequencePermHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	if p.Method == w.DeviceLaunchersModels && h.onModels != nil {
+		h.mu.Lock()
+		res, err := h.onModels()
+		h.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(res)
+	}
+	return h.permTestHub.DeviceCall(ctx, p)
 }

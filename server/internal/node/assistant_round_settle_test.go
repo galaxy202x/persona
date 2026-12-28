@@ -3,6 +3,7 @@
 package node
 
 import (
+	"encoding/json"
 	"log"
 	"slices"
 	"strings"
@@ -128,7 +129,9 @@ func TestLettingARetiredRoundProcessGoKeepsItsReplacementsTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks := []string{"a background command"}
-	next.commitTasks(n, func(_ *Node, current, _ bool) bool { next.tasks = tasks; return current })
+	if _, _, err := next.recordBackgroundTasksChanged(n, json.RawMessage(`[{"description":"a background command"}]`)); err != nil {
+		t.Fatal(err)
+	}
 	unlock()
 	<-looked
 

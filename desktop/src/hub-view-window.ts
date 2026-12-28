@@ -1,30 +1,47 @@
 import { EventEmitter } from "node:events";
-import { BaseWindow, WebContentsView } from "electron";
-import type { BrowserWindow } from "electron";
+import type { BaseWindow, BrowserWindow, WebContentsView } from "electron";
 
 /** Compatibility adapter for existing shell controllers: native window operations belong to the single host,
  * document operations and lifecycle events belong to the view. No BrowserWindow is created for a Hub. */
 export function hubViewWindow(host: BaseWindow, view: WebContentsView): BrowserWindow {
   const events = new EventEmitter();
   let destroyed = false;
+  const isClosed = () => destroyed || host.isDestroyed() || view.webContents.isDestroyed();
+  const finalize = () => {
+    if (destroyed) return;
+    destroyed = true;
+    try {
+      if (!host.isDestroyed()) {
+        host.removeListener("closed", finalize);
+        host.contentView.removeChildView(view);
+      }
+      // BaseWindow does not own WebContents lifetime. Never clearStorageData here.
+      if (!view.webContents.isDestroyed()) {
+        view.webContents.removeListener("destroyed", finalize);
+        view.webContents.close({ waitForBeforeUnload: false });
+      }
+    } finally {
+      events.emit("closed");
+      events.removeAllListeners();
+    }
+  };
+  if (host.isDestroyed() || view.webContents.isDestroyed()) {
+    finalize();
+  } else {
+    host.once("closed", finalize);
+    view.webContents.once("destroyed", finalize);
+  }
   const local = {
     webContents: view.webContents,
     contentView: host.contentView,
     loadURL: (url: string) => view.webContents.loadURL(url),
-    isDestroyed: () => destroyed || host.isDestroyed() || view.webContents.isDestroyed(),
-    destroy: () => {
-      if (destroyed) return;
-      destroyed = true;
-      if (!host.isDestroyed()) host.contentView.removeChildView(view);
-      // BaseWindow does not own WebContents lifetime. Never clearStorageData here.
-      if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
-      events.emit("closed");
-      events.removeAllListeners();
-    },
+    isDestroyed: isClosed,
+    destroy: finalize,
     setVibrancy: (type: Parameters<BaseWindow["setVibrancy"]>[0]) => {
-      if (view.getVisible()) host.setVibrancy(type);
+      if (!isClosed() && view.getVisible()) host.setVibrancy(type);
     },
     setBackgroundColor: (color: string) => {
+      if (isClosed()) return;
       view.setBackgroundColor(color);
       if (view.getVisible()) host.setBackgroundColor(color);
     },

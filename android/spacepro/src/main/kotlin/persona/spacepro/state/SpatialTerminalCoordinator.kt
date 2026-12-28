@@ -24,6 +24,7 @@ import persona.core.contracts.api.isPaneAddress
 import persona.core.terminal.ScrollbackGrid
 import persona.core.terminal.TerminalGrid
 import persona.core.terminal.TerminalKeyBytes
+import persona.spacepro.state.SpaceProWebDemoSeed.normalizeTerminalOutput
 
 /**
  * Coordinates VT scrollback grids, multi-panel terminal viewport arbitration, ordered terminal keystroke delivery,
@@ -89,6 +90,7 @@ internal class SpatialTerminalCoordinator(
     // P2-02(R12): Preserve unfinished draft line & cursor while recalling Demo command history.
     private val demoHistoryDraftBySession = mutableMapOf<SessionKey, Pair<String, Int>>()
     private val demoTranscriptBySession = mutableMapOf<SessionKey, StringBuilder>()
+    private val ansiEscapeRegex = Regex("\u001B\\[[0-?]*[ -/]*[@-~]")
     /** Monotonic per-session preview generation (guarded by [hubStorageLock]) to fence stale preview reads on stub conversion. */
     private val previewGenerationBySession = mutableMapOf<SessionKey, Long>()
 
@@ -1112,6 +1114,23 @@ internal class SpatialTerminalCoordinator(
         sessionKey: SessionKey,
         size: TerminalSize = terminalSizeForLocked(sessionKey),
     ): ScrollbackGrid {
+        SpaceProWebDemoSeed.terminalOutputBySession[sessionKey]?.let { output ->
+            val normalized = normalizeTerminalOutput(output)
+            demoTranscriptBySession[sessionKey] = StringBuilder(normalized)
+            demoPromptPrefixBySession[sessionKey] = ""
+            demoTerminalLines[sessionKey] = ""
+            demoCursorBackBySession[sessionKey] = 0
+            val contentSize = demoContentSize(normalized, size)
+            return ScrollbackGrid().apply {
+                apply(
+                    full = true,
+                    cols = contentSize.cols,
+                    rows = contentSize.rows,
+                    bytes = normalized.toByteArray(),
+                    keep = false,
+                )
+            }
+        }
         val session = state.value.sessions.firstOrNull { it.key == sessionKey }
         val title = session?.displayTitle ?: sessionKey.sessionId
         val machine = state.value.machines.firstOrNull { it.id == sessionKey.machineId }?.displayName
@@ -1155,6 +1174,16 @@ internal class SpatialTerminalCoordinator(
                 keep = true,
             )
         }
+    }
+
+    private fun demoContentSize(text: String, preferred: TerminalSize): TerminalSize {
+        val plainText = ansiEscapeRegex.replace(text, "")
+        val lines = plainText.split("\r\n")
+        val maxCols = lines.maxOfOrNull { it.length } ?: preferred.cols
+        return TerminalSize(
+            cols = maxOf(preferred.cols, maxCols).coerceAtMost(TerminalGeometry.MAX_DIM),
+            rows = maxOf(preferred.rows, lines.size),
+        )
     }
 
     fun applyTerminalControlEvent(event: TerminalControlEvent, expectedHubGen: Long? = null) {

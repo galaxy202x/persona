@@ -51,6 +51,8 @@ type decisionAnswerReceipt struct {
 	Response              string                     `json:"response,omitempty"`
 	RelayText             string                     `json:"relay_text"`
 	Answer                string                     `json:"answer"`
+	ImageCount            int                        `json:"image_count,omitempty"`
+	ImageDigest           string                     `json:"image_digest,omitempty"`
 	SourceReason          string                     `json:"source_reason,omitempty"`
 	SourceMessage         string                     `json:"source_message,omitempty"`
 	SourceMachine         string                     `json:"source_machine,omitempty"`
@@ -474,13 +476,16 @@ func (r *decisionAnswerReceipt) Settled(at time.Time) *decisionAnswerReceipt {
 // Replay repairs only a previously delivered receipt that stored the display
 // choice alone. Never infer a resend payload or accept a mismatched pair.
 func (r decisionAnswerReceipt) Replay(chosen, recommended string, text bool) (*decisionAnswerReceipt, bool) {
-	if r.Delivery == "sent" && r.Attestation == nil && r.Answer == "" && r.RelayText == "" && r.Choice == chosen {
+	if r.Delivery == "sent" && r.Attestation == nil && r.Answer == "" && r.RelayText == "" && r.ImageCount == 0 && r.Choice == chosen {
 		if text {
 			r.RelayText = r.Choice
 		} else {
 			r.Choice = cmp.Or(r.Choice, recommended)
 			r.Answer = r.Choice
 		}
+	}
+	if r.ImageCount > 0 {
+		return &r, r.Answer == "" && r.ImageDigest != "" && r.Choice != ""
 	}
 	return &r, r.Choice == cmp.Or(r.Answer, strings.TrimSpace(r.RelayText))
 }

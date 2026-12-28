@@ -22,10 +22,10 @@ const (
 	removedSourceGrace = time.Hour
 )
 
-// historyReconcileStore is optional so existing lightweight Store fixtures and
-// older manager implementations keep their current behavior.
-type historyReconcileStore interface {
-	HistorySupervisedJobs(context.Context) ([]w.Job, error)
+// probeJobStore is optional so existing lightweight Store fixtures and older
+// manager implementations keep their current behavior.
+type probeJobStore interface {
+	SupervisedJobsByProbe(context.Context, string, string) ([]w.Job, error)
 }
 
 type ownerProfile struct {
@@ -37,33 +37,25 @@ type reconcileCoverage struct {
 	desired, registered, missing, disabled, duplicate, orphaned, unroutable int
 }
 
-// reconcileHistorySources converges configured history sources and their
-// existing rows without probing or validating current availability. An
-// unavailable first sample is therefore registrable. It never resets an
-// incident, acknowledgement, cursor or operator-tuned threshold.
-func (m *Module) reconcileHistorySources(ctx context.Context, st Store, now time.Time, forced ...bool) {
-	rs, ok := st.(historyReconcileStore)
+// sourceIdentity is the full dedup identity of one source key. It mirrors the
+// key modeladapt.Registration stores on every row.
+func sourceIdentity(kind, target, source string) string {
+	return modeladapt.Registration(w.Job{
+		ProbeKind: kind, ProbeTarget: target,
+		ProbeSpec: w.ProbeSpec{Source: source},
+	}).DedupKey
+}
+
+// reconcileSources converges every registered source's keys and its existing
+// rows without probing or validating current availability. An unavailable
+// first sample is therefore registrable. It never resets an incident,
+// acknowledgement, cursor or operator-tuned threshold.
+func (m *Module) reconcileSources(ctx context.Context, st Store, now time.Time, forced ...bool) {
+	rs, ok := st.(probeJobStore)
 	force := len(forced) > 0 && forced[0]
-	if !ok || !m.reconcileDue(now, force) {
+	if !ok || len(m.sources) == 0 || !m.reconcileDue(now, force) {
 		return
 	}
-	snapshots := m.snapshots(ctx)
-	if snapshots == nil {
-		return // A failed asset/extension read is not proof that sources vanished.
-	}
-	globalStop := len(snapshots) == 1 && snapshots[0].JobKey == "" &&
-		snapshots[0].State == w.StateUnavailable && snapshots[0].Expected &&
-		snapshots[0].ReasonCode == "intentional_stop"
-	if len(snapshots) == 1 && snapshots[0].JobKey == "" && !globalStop {
-		return // The provider could not enumerate the configured sources.
-	}
-	jobs, err := rs.HistorySupervisedJobs(ctx)
-	if err != nil {
-		m.host.Logf("background job reconcile: read registrations: %v", err)
-		return
-	}
-	// Only complete desired, registration and ownership reads earn the
-	// periodic throttle; any failed read retries on the next round.
 	var profile ownerProfile
 	if found, err := st.Setting(ctx, settings.ProfileKey, &profile); err != nil {
 		m.host.Logf("background job reconcile: read ownership settings: %v", err)
@@ -85,14 +77,52 @@ func (m *Module) reconcileHistorySources(ctx context.Context, st Store, now time
 		_, _, private, _ := m.host.JobRoute(ctx, id)
 		return !private
 	}
-	m.reconcileLast = now
 
+	coverage := reconcileCoverage{}
+	readsOK := true
+	for _, src := range m.sources {
+		kind, target := src.JobIdentity()
+		snapshots := m.readSnapshots(ctx, src)
+		if snapshots == nil {
+			readsOK = false
+			continue // A failed asset/extension read is not proof that sources vanished.
+		}
+		globalStop := len(snapshots) == 1 && snapshots[0].JobKey == "" &&
+			snapshots[0].State == w.StateUnavailable && snapshots[0].Expected &&
+			snapshots[0].ReasonCode == "intentional_stop"
+		if len(snapshots) == 1 && snapshots[0].JobKey == "" && !globalStop {
+			readsOK = false
+			continue // The provider could not enumerate the configured sources.
+		}
+		jobs, err := rs.SupervisedJobsByProbe(ctx, kind, target)
+		if err != nil {
+			m.host.Logf("background job reconcile: read registrations: %v", err)
+			readsOK = false
+			continue
+		}
+		coverage.registered += len(jobs)
+		m.reconcileOneSource(ctx, st, src, kind, target, snapshots, jobs, now, profile, eligible, globalStop, &coverage)
+	}
+	// Only complete desired, registration and ownership reads earn the
+	// periodic throttle or a coverage log; any failed read retries on the next
+	// round without recording partial numbers.
+	if readsOK {
+		m.reconcileLast = now
+		m.logCoverage(coverage)
+	}
+}
+
+func (m *Module) reconcileOneSource(
+	ctx context.Context, st Store, src Source, kind, target string,
+	snapshots []w.JobSnapshot, jobs []w.Job, now time.Time,
+	profile ownerProfile, eligible func(string) bool, globalStop bool,
+	coverage *reconcileCoverage,
+) {
 	byIdentity := make(map[string][]w.Job)
-	coverage := reconcileCoverage{registered: len(jobs)}
 	for _, j := range jobs {
 		key := j.DedupKey
 		if key == "" {
-			key = historyIdentity(j.ProbeSpec.Source)
+			key = sourceIdentity(j.ProbeKind, j.ProbeTarget, j.ProbeSpec.Source)
 		}
 		byIdentity[key] = append(byIdentity[key], j)
 		if !j.Enabled && j.ObservedState != w.StateCompleted {
@@ -102,10 +132,10 @@ func (m *Module) reconcileHistorySources(ctx context.Context, st Store, now time
 	desired := make(map[string]w.JobSnapshot, len(snapshots))
 	for _, s := range snapshots {
 		if s.JobKey != "" {
-			desired[historyIdentity(s.JobKey)] = s
+			desired[sourceIdentity(kind, target, s.JobKey)] = s
 		}
 	}
-	coverage.desired = len(desired)
+	coverage.desired += len(desired)
 	seen := make(map[string]bool, len(desired))
 
 	for key, snapshot := range desired {
@@ -129,7 +159,7 @@ func (m *Module) reconcileHistorySources(ctx context.Context, st Store, now time
 				coverage.unroutable++
 				continue
 			}
-			if err := m.createHistoryJob(ctx, st, source, owner, now); err != nil {
+			if err := m.createSourceJob(ctx, st, src, source, owner, now); err != nil {
 				m.host.Logf("background job reconcile: create source registration: %v", err)
 			}
 			continue
@@ -139,7 +169,7 @@ func (m *Module) reconcileHistorySources(ctx context.Context, st Store, now time
 			j = active[0]
 		}
 		if j.ObservedState == w.StateCompleted {
-			continue // Keep the completed history; never create a fresh row on every pass.
+			continue // Keep the completed row; never create a fresh row on every pass.
 		}
 		// The migration default labels pre-existing rows manual; both manual
 		// and adopted preserve a valid current owner. adopted is the empty-mode
@@ -191,7 +221,7 @@ func (m *Module) reconcileHistorySources(ctx context.Context, st Store, now time
 				continue
 			}
 			if globalStop {
-				m.suspendHistoryJob(ctx, st, j, now)
+				m.suspendSourceJob(ctx, st, j, now)
 				continue
 			}
 			first, ok := m.missingSince[key]
@@ -203,11 +233,10 @@ func (m *Module) reconcileHistorySources(ctx context.Context, st Store, now time
 				m.missingSince[key] = first
 			}
 			if now.Sub(first) >= removedSourceGrace {
-				m.suspendHistoryJob(ctx, st, j, now)
+				m.suspendSourceJob(ctx, st, j, now)
 			}
 		}
 	}
-	m.logCoverage(coverage)
 }
 
 func (m *Module) reconcileDue(now time.Time, force bool) bool {
@@ -243,19 +272,15 @@ func resolveJobOwner(binding, mode, current, background, main string, eligible f
 	return ""
 }
 
-func historyIdentity(source string) string {
-	return modeladapt.Registration(w.Job{ProbeKind: "builtin", ProbeTarget: "kb_history",
-		ProbeSpec: w.ProbeSpec{Source: source}}).DedupKey
-}
-
-func (m *Module) createHistoryJob(ctx context.Context, st Store, source, owner string, now time.Time) error {
+func (m *Module) createSourceJob(ctx context.Context, st Store, src Source, source, owner string, now time.Time) error {
+	kind, target := src.JobIdentity()
 	var raw [6]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return err
 	}
 	j := w.Job{
 		ID: w.JobID("bgj_" + hex.EncodeToString(raw[:])), SupervisorID: w.SupervisorID(owner),
-		Title: "History source " + source, ProbeKind: "builtin", ProbeTarget: "kb_history",
+		Title: src.JobTitle(source), ProbeKind: kind, ProbeTarget: target,
 		ProbeSpec: w.ProbeSpec{Source: source}, PollIntervalSec: 60, StepTimeoutSec: 900,
 		MaxRestSec: 86400, EscalateAfterSec: 1800, RequireCursorMove: true, Enabled: true,
 		ObservedState: w.StateUnknown, AlertState: "healthy", NextPollAt: now,
@@ -283,7 +308,7 @@ func (m *Module) transferOwner(j *w.Job, owner w.SupervisorID, now time.Time) {
 		j.ID, old, owner, j.IncidentSeq)
 }
 
-func (m *Module) suspendHistoryJob(ctx context.Context, st Store, j w.Job, now time.Time) {
+func (m *Module) suspendSourceJob(ctx context.Context, st Store, j w.Job, now time.Time) {
 	if !j.Enabled || j.ReconcileSuspended {
 		return
 	}
@@ -305,9 +330,9 @@ func newestJob(jobs []w.Job) w.Job {
 	return out
 }
 
-// historyCoverageReport is the main-only read-only coverage view. It reports
-// counts and job IDs only, never source labels, probe payloads or summaries.
-type historyCoverageReport struct {
+// coverageReport is the main-only read-only coverage view. It reports counts
+// and job IDs only, never source labels, probe payloads or summaries.
+type coverageReport struct {
 	Desired         int            `json:"desired"`
 	Registered      int            `json:"registered"`
 	HistoryDisabled bool           `json:"history_disabled,omitempty"`
@@ -320,89 +345,98 @@ type historyCoverageReport struct {
 	Management      map[string]int `json:"management_mode"`
 }
 
-func (m Module) historyCoverage(ctx context.Context, st Store) (historyCoverageReport, error) {
-	rs, ok := st.(historyReconcileStore)
+func (m Module) sourceCoverage(ctx context.Context, st Store) (coverageReport, error) {
+	rs, ok := st.(probeJobStore)
 	if !ok {
-		return historyCoverageReport{}, errUnavailable
+		return coverageReport{}, errUnavailable
 	}
-	snapshots := m.snapshots(ctx)
-	if snapshots == nil {
-		return historyCoverageReport{}, errUnavailable
-	}
-	jobs, err := rs.HistorySupervisedJobs(ctx)
-	if err != nil {
-		return historyCoverageReport{}, err
-	}
-	r := historyCoverageReport{Registered: len(jobs), Management: map[string]int{}}
-	desired := map[string]bool{}
-	for _, s := range snapshots {
-		if s.JobKey != "" {
-			desired[historyIdentity(s.JobKey)] = true
+	r := coverageReport{Management: map[string]int{}}
+	allStopped := len(m.sources) > 0
+	for _, src := range m.sources {
+		kind, target := src.JobIdentity()
+		snapshots := m.readSnapshots(ctx, src)
+		if snapshots == nil {
+			return coverageReport{}, errUnavailable
 		}
-	}
-	r.Desired = len(desired)
-	r.HistoryDisabled = len(snapshots) == 1 && snapshots[0].JobKey == "" &&
-		snapshots[0].Expected && snapshots[0].ReasonCode == "intentional_stop"
-	byIdentity := map[string][]w.Job{}
-	main, _, _, _ := m.host.JobRoute(ctx, "")
-	routable := func(id w.SupervisorID) bool {
-		if id == "" {
-			return false
+		globalStop := len(snapshots) == 1 && snapshots[0].JobKey == "" &&
+			snapshots[0].Expected && snapshots[0].ReasonCode == "intentional_stop"
+		if !globalStop {
+			allStopped = false
 		}
-		if string(id) == main {
-			return true
+		jobs, err := rs.SupervisedJobsByProbe(ctx, kind, target)
+		if err != nil {
+			return coverageReport{}, err
 		}
-		_, _, private, _ := m.host.JobRoute(ctx, string(id))
-		return !private
-	}
-	for _, j := range jobs {
-		key := j.DedupKey
-		if key == "" {
-			key = historyIdentity(j.ProbeSpec.Source)
-		}
-		byIdentity[key] = append(byIdentity[key], j)
-		mode := j.ManagementMode
-		if mode == "" {
-			mode = "adopted"
-		}
-		r.Management[mode]++
-		if !j.Enabled && j.ObservedState != w.StateCompleted {
-			r.Disabled++
-		}
-		if j.ReconcileSuspended {
-			r.Suspended++
-		}
-		if j.ObservedState != w.StateCompleted && !routable(j.SupervisorID) {
-			r.Unroutable = append(r.Unroutable, j.ID)
-		}
-	}
-	for key, candidates := range byIdentity {
-		active := 0
-		for _, j := range candidates {
-			if j.ObservedState != w.StateCompleted {
-				active++
+		r.Registered += len(jobs)
+		desired := map[string]bool{}
+		for _, s := range snapshots {
+			if s.JobKey != "" {
+				desired[sourceIdentity(kind, target, s.JobKey)] = true
 			}
 		}
-		if desired[key] && active > 1 {
+		r.Desired += len(desired)
+		byIdentity := map[string][]w.Job{}
+		main, _, _, _ := m.host.JobRoute(ctx, "")
+		routable := func(id w.SupervisorID) bool {
+			if id == "" {
+				return false
+			}
+			if string(id) == main {
+				return true
+			}
+			_, _, private, _ := m.host.JobRoute(ctx, string(id))
+			return !private
+		}
+		for _, j := range jobs {
+			key := j.DedupKey
+			if key == "" {
+				key = sourceIdentity(j.ProbeKind, j.ProbeTarget, j.ProbeSpec.Source)
+			}
+			byIdentity[key] = append(byIdentity[key], j)
+			mode := j.ManagementMode
+			if mode == "" {
+				mode = "adopted"
+			}
+			r.Management[mode]++
+			if !j.Enabled && j.ObservedState != w.StateCompleted {
+				r.Disabled++
+			}
+			if j.ReconcileSuspended {
+				r.Suspended++
+			}
+			if j.ObservedState != w.StateCompleted && !routable(j.SupervisorID) {
+				r.Unroutable = append(r.Unroutable, j.ID)
+			}
+		}
+		for key, candidates := range byIdentity {
+			active := 0
 			for _, j := range candidates {
 				if j.ObservedState != w.StateCompleted {
-					r.DuplicateJobs = append(r.DuplicateJobs, j.ID)
+					active++
+				}
+			}
+			if desired[key] && active > 1 {
+				for _, j := range candidates {
+					if j.ObservedState != w.StateCompleted {
+						r.DuplicateJobs = append(r.DuplicateJobs, j.ID)
+					}
+				}
+			}
+			if !desired[key] && !globalStop {
+				for _, j := range candidates {
+					if j.ObservedState != w.StateCompleted {
+						r.OrphanedJobs = append(r.OrphanedJobs, j.ID)
+					}
 				}
 			}
 		}
-		if !desired[key] && !r.HistoryDisabled {
-			for _, j := range candidates {
-				if j.ObservedState != w.StateCompleted {
-					r.OrphanedJobs = append(r.OrphanedJobs, j.ID)
-				}
+		for key := range desired {
+			if len(byIdentity[key]) == 0 {
+				r.Missing++
 			}
 		}
 	}
-	for key := range desired {
-		if len(byIdentity[key]) == 0 {
-			r.Missing++
-		}
-	}
+	r.HistoryDisabled = allStopped
 	sortJobIDs(r.DuplicateJobs)
 	sortJobIDs(r.OrphanedJobs)
 	sortJobIDs(r.Unroutable)

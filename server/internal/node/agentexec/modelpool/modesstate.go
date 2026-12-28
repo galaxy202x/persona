@@ -56,7 +56,7 @@ const (
 	tuiModeStepNoComposer = "no_composer" // no composer and no dialog
 )
 
-// decideTuiModeStep classifies one read of the TUI during tuiSetMode. dialogHead carries the dialog title for the
+// decideTuiModeStep classifies one read of the TUI during DriveTuiMode. dialogHead carries the dialog title for the
 // refusal's data when the step is tuiModeStepDialog.
 func decideTuiModeStep(screenText, target string) (step string, dialogHead string) {
 	if screen.Choosing(screenText) || screen.ParseDialog(screenText) != nil {

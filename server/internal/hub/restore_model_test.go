@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/routeowner/setuproutestest"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -106,7 +107,7 @@ func TestRestoreModelRouteRegistered(t *testing.T) {
 
 func TestPrivateOutboxPermissions(t *testing.T) {
 	rn := newRestoreNode(t)
-	setuproutestest.CheckPrivatePermissions(t, sessionRoutesAs(rn.hub), rn.calls, roleFull, "", roleAnswer, roleExtension, roleReadOnly, roleScoped, roleLink, roleLinkPair, rolePeer, rolePeerPair)
+	setuproutestest.CheckPrivatePermissions(t, sessionRoutesAs(rn.hub), rn.calls, roleFull, "", roleAnswer, roleExtension, roleReadOnly, roleScoped, roleLink, roleLinkPair, federation.RolePeer, federation.RolePeerPair)
 }
 
 func sessionRoutesAs(h *Hub) http.Handler {

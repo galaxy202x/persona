@@ -326,3 +326,17 @@ func TestLocalDateShiftAndCalendarRescheduleAreOneConflict(t *testing.T) {
 		t.Fatal("mixed local and remote times")
 	}
 }
+
+func TestCancellationWithUnusedLongLocationStillCancels(t *testing.T) {
+	f := makeTrip(t, "UTC")
+	importFile(t, f, invitation(meeting("rail", "Train", 1, trainTimes)))
+	cancel := invitation("BEGIN:VEVENT\nUID:rail\nSEQUENCE:2\nSTATUS:CANCELLED\nLOCATION:" + strings.Repeat("x", 2001) + "\nEND:VEVENT")
+	preview := previewFile(t, f, cancel)
+	if len(preview.Rows) != 1 || preview.Rows[0].Kind != Cancel || preview.Rows[0].Reason != "" {
+		t.Fatalf("cancellation preview %+v", preview.Rows)
+	}
+	result := importFile(t, f, cancel)
+	if len(result.Changed) != 1 || !result.Changed[0].Canceled || result.Totals.Plans != 0 {
+		t.Fatalf("cancellation result %+v", result)
+	}
+}

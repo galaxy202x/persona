@@ -126,8 +126,12 @@ func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	finalizeTargetFlags(fs, &opts.targetOpts)
 	if fs.NArg() != 0 {
 		return clitext.UsageError("usage: personad dr backup --output <file> (--key-file <file> | --passphrase-env <VAR>) [options]")
+	}
+	if opts.databaseURL != "" && !opts.homeExplicit {
+		opts.home = ""
 	}
 	res, err := createBackup(ctx, opts)
 	if err != nil {

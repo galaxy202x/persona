@@ -29,6 +29,7 @@ export const MAX_SESSION_REUSE_MINUTES = 60;
 export const SESSION_REUSE_PRESETS = [0, 15, 20, 30] as const;
 
 type TwinView = {
+  machine?: string;
   enabled?: boolean;
   auto_start_agent?: boolean;
   auto_start_delay_minutes?: number;
@@ -44,6 +45,7 @@ type TwinView = {
 };
 
 export type TwinPatch = {
+  machine?: string;
   enabled?: boolean;
   auto_start_agent?: boolean;
   auto_start_delay_minutes?: number;
@@ -60,6 +62,7 @@ export type TwinPatch = {
 export type TwinState =
   | {
       kind: "ready";
+      machine?: string;
       enabled: boolean;
       autoStartAgent: boolean;
       autoStartDelayMinutes: number;
@@ -162,6 +165,7 @@ function twinState(view: TwinView): TwinState {
     : autoStartDelayMinutes * 60;
   return {
     kind: "ready",
+    machine: typeof view.machine === "string" ? view.machine : undefined,
     enabled: view.enabled,
     autoStartAgent: supportsAutoStart ? view.auto_start_agent === true : false,
     autoStartDelayMinutes,

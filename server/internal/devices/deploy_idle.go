@@ -112,11 +112,7 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (updateList, 
 	if handoff {
 		params["update_handoff"] = true
 	}
-	var list struct {
-		Sessions   []proto.Session `json:"sessions"`
-		Incomplete bool            `json:"incomplete"`
-		UpdateBusy *bool           `json:"update_busy"` // the node's own commit check (node_update_idle)
-	}
+	var list devicewire.SessionsListReply
 	snapshot := new(sessionSnapshot)
 	check, cancel := context.WithTimeout(ctx, cmp.Or(m.deployIdleCheckTimeout, deployIdleCheckTimeout))
 	err := m.callWithSnapshot(check, "sessions.list", params, &list, snapshot)
@@ -124,7 +120,7 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (updateList, 
 	if err != nil {
 		return updateList{}, explain(i18n.Err("devices-deploy.idle_check_failed", i18n.Args{"err": err.Error()}), err)
 	}
-	complete := !list.Incomplete && list.Sessions != nil
+	complete := list.Complete()
 	_, accepted := m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, complete, false)
 	// An event may have superseded the RPC. Only the current complete list
 	// on that same connection can stand in for its rows. A peer's own

@@ -88,12 +88,13 @@ func TestTTSBackpressureShutdownDoesNotDeadlock(t *testing.T) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	pl := New(Config{
-		TTSURL:          ttsSrv.srv.URL,
-		TTSModel:        "kokoro-test",
-		TTSDefaultVoice: "af_heart",
-		TTSKey:          "sk-test",
-	}, "http://127.0.0.1:1", "t", log.New(io.Discard, "", 0))
+	prov := Provider{ID: "tts", Dialect: DialectRealtime, TTSURL: ttsSrv.srv.URL,
+		TTSModel: "kokoro-test", TTSDefaultVoice: "af_heart", ttsCredential: "sk-test"}
+	pl := New(Config{Providers: []Provider{prov}}, "http://127.0.0.1:1", "t", log.New(io.Discard, "", 0))
+	ttsEp, err := pl.cfg.TTSFor(context.Background(), &pl.cfg.Providers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := &conversation{
 		pl:      pl,
 		ctx:     ctx,
@@ -103,7 +104,7 @@ func TestTTSBackpressureShutdownDoesNotDeadlock(t *testing.T) {
 		outRate: 24000,
 		pending: map[string]*time.Timer{},
 	}
-	c.tts = c.newCallTTSBridge(pl.cfg.TTS(), 24000)
+	c.tts = c.newCallTTSBridge(ttsEp, 24000)
 
 	var calls atomic.Int32
 	frame3Entered := make(chan struct{})

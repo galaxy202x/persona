@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -859,6 +860,19 @@ func TestTaskAgentSettledWithLeftOverShells(t *testing.T) {
 				t.Errorf("after a done report: settled %v, want %v", got, tc.onEarly)
 			}
 		})
+	}
+}
+
+// A rule may refuse a task's Agent something in the middle of its turn. Persona says so there, and the turn stays the task's.
+func TestTaskTurnSourceKeepsATurnWithARefusal(t *testing.T) {
+	own := func(proto.Item, *proto.MessageSource) bool { return false }
+	refused := proto.Item{ID: "u1#0", Seq: 1, Role: "system", Kind: proto.KindNotice, Text: transcript.RefusedNotice}
+	if from, src := TaskTurnSource("Lead", []proto.Item{refused}, own); from != "" || src != "" {
+		t.Errorf("the turn is (%q, %q)", from, src)
+	}
+	words := proto.Item{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: prompts.RenderRefusedByPersona("Read only."), From: "OtherAgent"}
+	if _, src := TaskTurnSource("Lead", []proto.Item{words}, own); src != "peer" {
+		t.Errorf("another Agent's message with the same words: %q", src)
 	}
 }
 

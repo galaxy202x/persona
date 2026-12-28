@@ -13,6 +13,8 @@ final class InboxProjection {
         /// The current assistant, on a hub with several (`AppModel.assistantScope`): only its items are in the snapshot,
         /// its source chips included.
         var scope: AssistantScope?
+        var selectionGrouping: String?
+        var groupingDay: Date?
         // Searching and the Moments @Me alias use the current localization, not a cached language's result.
         var localeIdentifier = Locale.current.identifier
         var mentionLabel = String(localized: "@Me")
@@ -49,6 +51,14 @@ final class InboxProjection {
     }
 
     let openItems: [InboxItem]
+    let retryableOpenKeys: Set<String>
+    private final class Bucket {
+        var count = 0
+        var retries = 0
+        var visible = false
+    }
+    private let buckets: [InboxItem.Tier: [String: Bucket]]
+    private let membership: [String: (manager: String?, bucket: Bucket)]
     let byTier: [InboxItem.Tier: [InboxItem]]
     let doneItems: [InboxItem]
     let connectorSources: [Source]
@@ -70,6 +80,9 @@ final class InboxProjection {
 
     init(items: [InboxItem], filter: Filter) {
         var open: [InboxItem] = []
+        var retryableOpenKeys = Set<String>()
+        var buckets: [InboxItem.Tier: [String: Bucket]] = [:]
+        var membership: [String: (manager: String?, bucket: Bucket)] = [:]
         var tiers: [InboxItem.Tier: [InboxItem]] = [:]
         var done: [InboxItem] = []
         var sources: [Source] = []
@@ -99,10 +112,32 @@ final class InboxProjection {
                 done.append(item)
             } else {
                 open.append(item)
-                tiers[item.triage, default: []].append(item)
+                let tier = item.triage
+                tiers[tier, default: []].append(item)
+                let key = item.key
+                let retryable = InboxBulk.isRetryable(item) && retryableOpenKeys.insert(key).inserted
+                if let grouping = filter.selectionGrouping, filter.kind != "agent" {
+                    let group: String
+                    if tier == .working { group = "" }
+                    else if let day = filter.groupingDay { group = InboxGroups.timeKey(item.updatedAt, now: day) }
+                    else if grouping == InboxGroups.Grouping.channel.rawValue { group = InboxGroups.channelKey(item) }
+                    else { group = InboxGroups.sourceKey(item) }
+                    let bucket: Bucket
+                    if let existing = buckets[tier]?[group] {
+                        bucket = existing
+                    } else {
+                        bucket = Bucket()
+                        buckets[tier, default: [:]][group] = bucket
+                    }
+                    if membership.updateValue((item.manager, bucket), forKey: key) == nil { bucket.count += 1 }
+                    if retryable { bucket.retries += 1 }
+                }
             }
         }
         openItems = open
+        self.retryableOpenKeys = retryableOpenKeys
+        self.buckets = buckets
+        self.membership = membership
         byTier = tiers
         doneItems = done
         connectorSources = sources
@@ -115,6 +150,75 @@ final class InboxProjection {
             locale: Locale(identifier: filter.localeIdentifier)
         )
         labelSources = labels
+    }
+
+    struct Visibility: Equatable {
+        var choice: InboxChoice
+        var folds: InboxFolds
+        var groupFoldsJSON: String
+        var hasAgents: Bool
+
+        static func titled(_ tier: InboxItem.Tier, groups: Int, hasAgents: Bool) -> Bool {
+            tier != .working && (groups > 1 || (tier == .action && hasAgents && groups > 0))
+        }
+
+        static func groupID(_ section: String, _ key: String) -> String { "|\(section)|\(key)" }
+    }
+
+    struct Selection {
+        var count = 0
+        var retryCount = 0
+        var canMerge = false
+        var all = false
+        var hasVisible = false
+    }
+
+    private var visibility: Visibility?
+    private var visibleCount = 0
+    private var visibleRetries = 0
+
+    private func updateVisibility(_ state: Visibility) {
+        guard visibility != state else { return }
+        visibility = state
+        visibleCount = 0
+        visibleRetries = 0
+        let overrides = (try? JSONDecoder().decode([String: Bool].self, from: Data(state.groupFoldsJSON.utf8))) ?? [:]
+        for (tier, groups) in buckets {
+            let shown = InboxBar.draws(tier, chosen: state.choice) && (state.choice != .all || state.folds.isOpen(tier.rawValue))
+            let titled = Visibility.titled(tier, groups: groups.count, hasAgents: state.hasAgents)
+            for (key, bucket) in groups {
+                bucket.visible = shown && (!titled || (overrides[Visibility.groupID(tier.rawValue, key)]
+                    ?? InboxGroups.openAtFirst(section: tier.rawValue, key: key)))
+                if bucket.visible {
+                    visibleCount += bucket.count
+                    visibleRetries += bucket.retries
+                }
+            }
+        }
+    }
+
+    func selection(_ picked: Set<String>, state: Visibility) -> Selection {
+        updateVisibility(state)
+        var result = Selection()
+        result.hasVisible = visibleCount > 0
+        if picked.isEmpty {
+            result.retryCount = visibleRetries
+            return result
+        }
+        var manager: String?
+        var sameManager = true
+        var visiblePicked = 0
+        for key in picked {
+            guard let member = membership[key] else { continue }
+            if result.count == 0 { manager = member.manager }
+            if manager != member.manager { sameManager = false }
+            result.count += 1
+            if retryableOpenKeys.contains(key) { result.retryCount += 1 }
+            if member.bucket.visible { visiblePicked += 1 }
+        }
+        result.canMerge = result.count >= 2 && sameManager
+        result.all = result.hasVisible && visiblePicked == visibleCount
+        return result
     }
 }
 

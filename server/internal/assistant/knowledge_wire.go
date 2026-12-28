@@ -103,7 +103,7 @@ func (h knowledgeHost) MeetingRoomsSweep(ctx context.Context, e *kb.Engine) {
 func (h knowledgeHost) MinutesDaysNow() int        { return h.s.minutesDaysNow() }
 func (h knowledgeHost) RecordingAudioDaysNow() int { return h.s.recordingAudioDaysNow() }
 func (h knowledgeHost) RecordingHook(e *kb.Engine) {
-	if h.s.recordingModuleOn() && e != nil {
+	if h.RecordingModuleOn() && e != nil {
 		// Candidate mode owns minutes, titles, recaps and meeting events in its own process. The provider still keeps
 		// Core summary/audio capabilities and gives KB a non-nil module-present state for retention semantics.
 		runtime := h.s.RecordingRuntime()
@@ -112,10 +112,10 @@ func (h knowledgeHost) RecordingHook(e *kb.Engine) {
 		})
 	}
 }
-func (h knowledgeHost) RecordingOn() bool                                                   { return h.s.recordingModuleOn() }
-func (h knowledgeHost) RecordingRoutes(func(http.ResponseWriter, *http.Request) *kb.Engine) {}
-func (h knowledgeHost) RecordingTextDaysNow() int                                           { return h.s.recordingTextDaysNow() }
-func (h knowledgeHost) RecordingWait(time.Duration)                                         {}
+func (h knowledgeHost) RecordingOn() bool           { return h.s.recordingModuleOn() }
+func (h knowledgeHost) RecordingModuleOn() bool     { return h.s.RecordingRuntime().ModuleOn() }
+func (h knowledgeHost) RecordingTextDaysNow() int   { return h.s.recordingTextDaysNow() }
+func (h knowledgeHost) RecordingWait(time.Duration) {}
 func (h knowledgeHost) TranscriptionReadyCached() bool {
 	return h.s.transcriptionReady.CachedMeeting(h.s.transcriptionSource())
 }

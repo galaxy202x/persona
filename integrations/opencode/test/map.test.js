@@ -732,3 +732,92 @@ test('loadBackgroundShells reconciles zombie running rows via DB, opencode-pty, 
   )
   assert.deepEqual(minRes.get('ses_min').running.map((t) => t.id), ['sh_min_1'])
 })
+
+test('loadBackgroundShells checks tool part settled status even when job.recovery already includes a pid', async () => {
+  const nowMs = Date.parse('2026-12-16T12:00:00.000Z')
+  const h = 60 * 60 * 1000
+
+  // 2.4+ session_part schema: running job has recovery.pid pointing to a reused/alive PID,
+  // while session_part metadata already marked the shell completed or failed.
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    create table session_message (
+      id text primary key, session_id text not null, type text not null, seq integer not null,
+      time_created integer not null, time_updated integer not null, data text not null
+    );
+    create table session_part (
+      message_id text not null, session_id text not null, ordinal integer not null, type text not null,
+      data text not null, primary key (message_id, ordinal)
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null,
+      kind text not null, title text, status text not null, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  const addJob = (id, pid) => db.prepare(
+    'insert into job (notification_id, id, session_id, kind, title, status, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?)',
+  ).run(`n_${id}`, id, 'ses_1', 'shell', id, 'running', JSON.stringify({ kind: 'shell', sessionID: 'ses_1', shellID: id, pid, command: 'npm test' }), nowMs - 10 * 60 * 1000, nowMs - 10 * 60 * 1000)
+  const addPart = (ord, shellID, status, pid) => db.prepare(
+    'insert into session_part (message_id, session_id, ordinal, type, data) values (?,?,?,?,?)',
+  ).run('m1', 'ses_1', ord, 'tool', JSON.stringify({ type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID, status, pid } } }))
+
+  addJob('sh_rec_settled', 3001)
+  addPart(0, 'sh_rec_settled', 'completed', 3001)
+  addJob('sh_rec_live', 3002)
+  addPart(1, 'sh_rec_live', 'running', 3002)
+
+  const res = await loadBackgroundShells(
+    async (sql, ...p) => db.prepare(sql).all(...p),
+    ['ses_1'],
+    async () => true,
+    nowMs,
+    {
+      hasPartTable: async () => true,
+      checkMessages: true,
+      isPidAlive: () => true,
+      sessionProcess: () => ({ alive: true, startedAt: nowMs - h }),
+    },
+  )
+  assert.deepEqual(res.get('ses_1').running.map((t) => t.id), ['sh_rec_live'])
+
+  // Pre-2.4 inline session_message schema: same recovery.pid + settled inline tool part.
+  const pre24 = new DatabaseSync(':memory:')
+  pre24.exec(`
+    create table session_message (
+      id text primary key, session_id text not null, type text not null, seq integer not null,
+      time_created integer not null, time_updated integer not null, data text not null
+    );
+    create table job (
+      notification_id text primary key, id text not null, session_id text not null,
+      kind text not null, title text, status text not null, recovery text not null,
+      time_created integer not null, time_updated integer not null
+    );
+  `)
+  pre24.prepare('insert into session_message (id, session_id, type, seq, time_created, time_updated, data) values (?,?,?,?,?,?,?)')
+    .run('m_inline', 'ses_pre24', 'assistant', 1, nowMs - 60_000, nowMs - 60_000, JSON.stringify({
+      content: [
+        { type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_pre_settled', status: 'failed', pid: 4001 } } },
+        { type: 'tool', name: 'shell', state: { status: 'completed', metadata: { shellID: 'sh_pre_live', status: 'running', pid: 4002 } } },
+      ],
+    }))
+  const addPre = (id, pid) => pre24.prepare(
+    'insert into job (notification_id, id, session_id, kind, title, status, recovery, time_created, time_updated) values (?,?,?,?,?,?,?,?,?)',
+  ).run(`n_${id}`, id, 'ses_pre24', 'shell', id, 'running', JSON.stringify({ kind: 'shell', sessionID: 'ses_pre24', shellID: id, pid, command: 'cmd' }), nowMs - 60_000, nowMs - 60_000)
+  addPre('sh_pre_settled', 4001)
+  addPre('sh_pre_live', 4002)
+
+  const preRes = await loadBackgroundShells(
+    async (sql, ...p) => pre24.prepare(sql).all(...p),
+    ['ses_pre24'],
+    async () => true,
+    nowMs,
+    {
+      hasPartTable: async () => false,
+      checkMessages: true,
+      isPidAlive: () => true,
+      sessionProcess: () => ({ alive: true, startedAt: nowMs - h }),
+    },
+  )
+  assert.deepEqual(preRes.get('ses_pre24').running.map((t) => t.id), ['sh_pre_live'])
+})

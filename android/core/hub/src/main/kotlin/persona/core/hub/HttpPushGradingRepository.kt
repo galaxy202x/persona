@@ -30,7 +30,7 @@ import persona.core.contracts.api.WorkspaceAttentionPrefsResponse
 
 /**
  * Hub HTTP repository for:
- * - Push grading switch (`GET` / `PUT /api/v1/push/ln-mode`)
+ * - Push grading switch (`GET` / `PUT /api/v1/push/grading`)
  * - Held pushes log (`GET /api/v1/push/intercepts`)
  * - Assistant attention mode (`GET` / `PUT /api/v1/assistant/attention`)
  * - Urgent call computer ringing (`GET` / `PUT /api/v1/assistant/urgent-call`)
@@ -244,7 +244,7 @@ class HttpPushGradingRepository private constructor(
     private fun JsonObject.toJsonBody(): RequestBody = toString().toRequestBody(JsonMediaType)
 
     companion object {
-        private const val LnModePath = "/api/v1/push/ln-mode"
+        private const val LnModePath = "/api/v1/push/grading"
         private const val InterceptsPath = "/api/v1/push/intercepts"
         private const val AttentionPath = "/api/v1/assistant/attention"
         private const val UrgentCallPath = "/api/v1/assistant/urgent-call"

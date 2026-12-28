@@ -49,16 +49,17 @@ type Slot struct {
 	activate chan struct{}
 	released chan struct{}
 
-	serving      atomic.Bool
-	actOnce      sync.Once
-	relOnce      sync.Once
-	idleMu       sync.Mutex
-	idleFn       func() error
-	releaseCheck func() error
-	switchMu     sync.Mutex
-	pending      *switchReceipt // owned until its reply, even if its caller leaves
-	drain        drain          // the HTTP servers a release closes first (handover.go)
-	arrival      arrival        // the built-in manager's first bus connection (handover.go)
+	serving         atomic.Bool
+	explicitRelease atomic.Bool
+	actOnce         sync.Once
+	relOnce         sync.Once
+	idleMu          sync.Mutex
+	idleFn          func() error
+	releaseCheck    func() error
+	switchMu        sync.Mutex
+	pending         *switchReceipt // owned until its reply, even if its caller leaves
+	drain           drain          // the HTTP servers a release closes first (handover.go)
+	arrival         arrival        // the built-in manager's first bus connection (handover.go)
 }
 
 // FromEnv is the slot this process is, or nil when the edge did not start it.
@@ -167,6 +168,7 @@ func (s *Slot) receive(m Msg) {
 	case MsgRelease, MsgSwitchFailed:
 		s.switchMu.Lock()
 		if m.T == MsgRelease {
+			s.explicitRelease.Store(true)
 			s.release()
 		}
 		if r := s.pending; r != nil {
@@ -494,3 +496,48 @@ func (l *SlotListener) Accept() (net.Conn, error) {
 func (l *SlotListener) Close() error { return l.ln.Close() }
 
 func (l *SlotListener) Addr() net.Addr { return l.addr }
+
+// ReleasingPID identifies the outgoing slot only during a managed local
+// switch. The edge closes its control listener before releasing on stop.
+func (s *Slot) ReleasingPID(control string) int {
+	if !s.explicitRelease.Load() {
+		return 0
+	}
+	status, err := call(control, Msg{T: MsgStatus}, time.Second, nil)
+	if err != nil || status.T != MsgStatus || status.Proto != Proto || !status.Held || status.ExternalSlots || status.Slot != s.Name {
+		return 0
+	}
+	return status.PID
+}
+
+// CheckedStandby publishes a short-lived offer only after local preflight.
+// Registered external slots do not have a shared process tree.
+func (s *Slot) CheckedStandby(ctx context.Context, dir string) error {
+	if s.closeFn == nil {
+		defer osproc.OfferLocalTransfer(dir)()
+	}
+	return s.StandbyReady(ctx)
+}
+
+// ServingContext cancels the slot on release. Confirm a successor before
+// cancellation can close the built-in manager's local node connection.
+func (s *Slot) ServingContext(ctx context.Context, dir, control string) (context.Context, context.CancelFunc) {
+	releaseLocal := func() {}
+	if s.closeFn == nil {
+		releaseLocal = osproc.OwnLocalSlot(dir)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-s.Released():
+			if ctx.Err() == nil && s.closeFn == nil {
+				osproc.ConfirmLocalTransfer(dir, s.ReleasingPID(control))
+			}
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { cancel(); <-done; releaseLocal() }
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/usagemeter"
@@ -159,17 +160,16 @@ func TestPersonaStartedSessionsIndexed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	t.Run("settings", func(t *testing.T) {
+		dbtest.CheckStartedSessionSettings(t, tx, personaStartedSessionsRecentSQL, personaStartedSessionsAllSQL, personaStartedSessionRows)
+	})
 	// Populate realistic retained history so the planner distinguishes a bounded
 	// timestamp index from scanning every primary-key row on one machine.
 	if _, err := tx.Exec(ctx, `INSERT INTO node_sessions(machine_id,session_id,started_at,updated_at,launcher,cwd)
 	 SELECT 'box','history-' || n,now()-interval '1 year',now()-interval '1 year','default','/repo'
-	 FROM generate_series(1,20000) n`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `ANALYZE node_sessions`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan=off`); err != nil {
+	 FROM generate_series(1,20000) n;
+	 ANALYZE node_sessions;
+	 SET LOCAL enable_seqscan=off`); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []struct{ name, sql, types, args string }{

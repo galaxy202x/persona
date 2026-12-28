@@ -66,9 +66,24 @@ export struct MeetingTapesPage {
   private lastTickMs: number = 0;
   private mounted: boolean = false;
   private remoteSeq: number = 0;
+  private fetchSeq: number = 0;
+  private boundScopeKey: string = '';
+
+  private scopeKey(): string {
+    return JSON.stringify([this.model.scope(), this.model.demo]);
+  }
+
+  private resetRemoteState(): void {
+    this.remoteSeq++;
+    this.fetchSeq++;
+    this.remoteTapes = [];
+    this.remoteLoading = false;
+    this.fetchingRemoteId = '';
+  }
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.boundScopeKey = this.scopeKey();
     const bundled = createBundledSampleMeetingTape();
     this.localTapes = [bundled];
     this.activeTape = bundled;
@@ -78,7 +93,23 @@ export struct MeetingTapesPage {
   aboutToDisappear(): void {
     this.mounted = false;
     this.remoteSeq++;
+    this.fetchSeq++;
+    this.remoteLoading = false;
+    this.fetchingRemoteId = '';
     this.stopTimer();
+  }
+
+  @Monitor('model', 'model.connected', 'model.demo', 'model.profile', 'model.machines')
+  onModelChanged(): void {
+    const nextKey = this.scopeKey();
+    if (nextKey !== this.boundScopeKey) {
+      this.boundScopeKey = nextKey;
+      this.resetRemoteState();
+    }
+    if (!this.mounted) {
+      return;
+    }
+    void this.refreshRemoteTapes();
   }
 
   private stopTimer(): void {
@@ -100,6 +131,9 @@ export struct MeetingTapesPage {
     }
     this.playing = true;
     this.lastTickMs = Date.now();
+    if (this.playTimer !== -1) {
+      clearInterval(this.playTimer);
+    }
     this.playTimer = setInterval(() => {
       if (!this.mounted || !this.playing) {
         this.stopTimer();
@@ -130,48 +164,56 @@ export struct MeetingTapesPage {
   }
 
   private async refreshRemoteTapes(): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const seq = ++this.remoteSeq;
     const scope = owner.scope();
     const generation = owner.connectionGeneration();
     if (!owner.connected && !owner.demo) {
       this.remoteTapes = [];
+      this.remoteLoading = false;
       return;
     }
     const onlineMachines = owner.machines.filter((m: ResourceRow) => Wire.bool(m.data(), 'online', true));
     if (onlineMachines.length === 0) {
       this.remoteTapes = [];
+      this.remoteLoading = false;
       return;
     }
+    const isCurrent = (): boolean =>
+      this.mounted && seq === this.remoteSeq && owner === this.model && owner.owns(generation, scope);
     this.remoteLoading = true;
     try {
       const found: RemoteMeetingTapeEntry[] = [];
       for (const m of onlineMachines) {
         try {
-          const res = await owner.repo().call(buildListRemoteTapesPath(m.id));
-          if (!this.mounted || seq !== this.remoteSeq || owner !== this.model || !owner.owns(generation, scope)) return;
+          const res = await owner.repo().call(buildListRemoteTapesPath(m.id), 'GET', {}, '', isCurrent);
+          if (!isCurrent()) return;
           const items = parseRemoteTapeListing(res, m.id, m.title || m.id);
           for (const entry of items) found.push(entry);
         } catch (_) {
           // Computer without ~/.persona/meeting-tapes simply contributes 0 tapes.
         }
       }
-      if (this.mounted && seq === this.remoteSeq) {
+      if (isCurrent()) {
         this.remoteTapes = found;
       }
     } finally {
-      if (this.mounted && seq === this.remoteSeq) {
+      if (seq === this.remoteSeq) {
         this.remoteLoading = false;
       }
     }
   }
 
   private async fetchRemoteTape(remote: RemoteMeetingTapeEntry): Promise<void> {
-    if (this.fetchingRemoteId) return;
+    if (!this.mounted || this.fetchingRemoteId || (!this.model.connected && !this.model.demo)) return;
     Haptics.tap();
     const owner = this.model;
     const scope = owner.scope();
     const generation = owner.connectionGeneration();
+    const seq = ++this.fetchSeq;
+    const isCurrent = (): boolean =>
+      this.mounted && seq === this.fetchSeq && owner === this.model && owner.owns(generation, scope);
     this.fetchingRemoteId = remote.id;
     try {
       const filePath = remote.path.endsWith('/')
@@ -181,7 +223,7 @@ export struct MeetingTapesPage {
         buildDownloadRemoteTapeFilePath(remote.machineId, filePath),
         'GET'
       );
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!isCurrent()) return;
       if (response.data.byteLength <= 0 || response.data.byteLength > MEETING_TAPE_MAX_BYTES) {
         Haptics.error();
         toastCenter.error(tr('tapes_roll_fetch_failed'));
@@ -200,12 +242,12 @@ export struct MeetingTapesPage {
       Haptics.success();
       toastCenter.success(tr('tapes_roll_import_loaded').replace('{title}', summarizeMeetingTape(parsed).title));
     } catch (_) {
-      if (this.mounted) {
+      if (isCurrent()) {
         Haptics.error();
         toastCenter.error(tr('tapes_roll_fetch_failed'));
       }
     } finally {
-      if (this.mounted && this.fetchingRemoteId === remote.id) {
+      if (seq === this.fetchSeq && this.fetchingRemoteId === remote.id) {
         this.fetchingRemoteId = '';
       }
     }

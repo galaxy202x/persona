@@ -5,6 +5,7 @@ mounts, so there is no second list of feature exceptions to maintain.
 """
 import argparse
 from collections import Counter
+import os
 from pathlib import Path
 import posixpath
 import sys
@@ -881,6 +882,130 @@ def dock_wiring(source):
                     yield f'{CONVERSATION}: bind {name}.{slot} directly to this.{builder}'
 
 
+SIMPLE_JS_ESCAPES = {
+    'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v',
+    "'": "'", '"': '"', '`': '`', '\\': '\\',
+}
+HEX_DIGITS = frozenset('0123456789abcdefABCDEF')
+
+
+def unescape_js_literal(raw, quote):
+    """Decode JS/TS string or static template literal escapes; return None for dynamic or malformed forms."""
+    if '\\' not in raw and (quote != '`' or ('${' not in raw and '\r' not in raw)):
+        return raw
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if quote == '`':
+            if ch == '$' and i + 1 < n and raw[i + 1] == '{':
+                return None
+            if ch == '\r':
+                out.append('\n')
+                i += 2 if i + 1 < n and raw[i + 1] == '\n' else 1
+                continue
+        if ch != '\\':
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            return None
+        esc = raw[i]
+        if esc == '\r':
+            i += 2 if i + 1 < n and raw[i + 1] == '\n' else 1
+            continue
+        if esc in ('\n', '\u2028', '\u2029'):
+            i += 1
+            continue
+        if esc in SIMPLE_JS_ESCAPES:
+            out.append(SIMPLE_JS_ESCAPES[esc])
+            i += 1
+            continue
+        if esc in '01234567':
+            if esc == '0' and not (i + 1 < n and raw[i + 1].isdigit()):
+                out.append('\x00')
+                i += 1
+                continue
+            return None
+        if esc == 'x':
+            hex2 = raw[i + 1:i + 3]
+            if len(hex2) != 2 or any(c not in HEX_DIGITS for c in hex2):
+                return None
+            out.append(chr(int(hex2, 16)))
+            i += 3
+            continue
+        if esc == 'u':
+            if i + 1 < n and raw[i + 1] == '{':
+                close = raw.find('}', i + 2)
+                if close < 0:
+                    return None
+                digits = raw[i + 2:close]
+                if not digits or any(c not in HEX_DIGITS for c in digits):
+                    return None
+                codepoint = int(digits, 16)
+                if codepoint > 0x10FFFF:
+                    return None
+                out.append(chr(codepoint))
+                i = close + 1
+                continue
+            hex4 = raw[i + 1:i + 5]
+            if len(hex4) != 4 or any(c not in HEX_DIGITS for c in hex4):
+                return None
+            codepoint = int(hex4, 16)
+            i += 5
+            if 0xD800 <= codepoint <= 0xDBFF and raw[i:i + 2] == '\\u':
+                low_hex = raw[i + 2:i + 6]
+                if len(low_hex) == 4 and all(c in HEX_DIGITS for c in low_hex):
+                    low = int(low_hex, 16)
+                    if 0xDC00 <= low <= 0xDFFF:
+                        codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + (low - 0xDC00)
+                        i += 6
+            out.append(chr(codepoint))
+            continue
+        out.append(esc)
+        i += 1
+    return ''.join(out)
+
+
+def selector_id(source, start):
+    args = list(source.arguments(start))
+    if len(args) != 1:
+        return None
+    first, end = args[0]
+    while first + 1 < end and source.words[first] == '(' and source.ends[first] == end - 1:
+        first += 1
+        end -= 1
+    tokens = source.words[first:end]
+    label = native.literal(tokens)
+    if label is None:
+        return None
+    decoded = unescape_js_literal(label, tokens[0][0])
+    return decoded or None
+
+
+def runtime_inventory(source):
+    """Count literal ArkUI selectors and modifiers separately from ordinary model methods."""
+    words = source.words
+    ids = Counter()
+    hazards = Counter()
+    for i, token in enumerate(words):
+        if token == 'catch' and i and words[i - 1] == '}':
+            body = source.after(i + 1, '(')
+            if words[body:body + 2] == ['{', '}']:
+                hazards['empty catch'] += 1
+        if token != '.' or not i or words[i - 1] not in (')', '}'):
+            continue
+        if words[i + 1:i + 3] == ['overlay', '(']:
+            hazards['ArkUI .overlay()'] += 1
+        if words[i + 1:i + 3] == ['id', '(']:
+            label = selector_id(source, i + 2)
+            if label:
+                ids[label] += 1
+    return ids, hazards
+
+
 def check(files, before):
     if INDEX in before and INDEX not in files:
         yield f'{INDEX}: missing fragment owner'
@@ -900,8 +1025,24 @@ def check(files, before):
         elif path in before:
             yield f'{path}: missing governed fragment'
     baselines = split_baselines(native.Source(before.get(CONVERSATION, ''), 'ets'), splitting) if splitting else {}
+    # Compare literal selectors across files. Catches and overlays have
+    # per-file limits, so removing one cannot pay for it on a different page.
+    previous_ids = Counter()
+    owners = {}
     for path, text in files.items():
         source = native.Source(text, path.rsplit('.', 1)[1])
+        ids, hazards = runtime_inventory(source)
+        original = before.get(path, '')
+        if original == text:
+            prior_ids, prior = ids, hazards
+        else:
+            prior_ids, prior = runtime_inventory(native.Source(original, source.language))
+        previous_ids.update(prior_ids)
+        for label in ids.elements():
+            owners.setdefault(label, []).append(path)
+        for hazard in hazards - prior:
+            yield f'{path}: {hazard} increased from {prior[hazard]} to {hazards[hazard]}'
+
         yield from violations(path, source, path.startswith('components/') and path not in before)
         if path == INDEX:
             yield from index_wiring(source, files)
@@ -958,6 +1099,13 @@ def check(files, before):
         yield from native.compare({full: before.get(path, '')}, {full: text}, CATALOG,
                                   moved=(full,) if splitting and path == CONVERSATION else ())
 
+    for path in before.keys() - files.keys():
+        old = native.Source(before[path], path.rsplit('.', 1)[-1])
+        previous_ids.update(runtime_inventory(old)[0])
+    for label, paths in sorted(owners.items()):
+        if len(paths) > max(1, previous_ids[label]):
+            yield f'{", ".join(paths)}: duplicate component id "{label}" ({previous_ids[label]} -> {len(paths)})'
+
 
 def comparison_base(repo, base):
     # A depth-one checkout can have origin/main but no reachable common ancestor.
@@ -972,15 +1120,20 @@ def comparison_base(repo, base):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', help='Compare mounts from the merge base with this ref (default origin/main)')
+    parser.add_argument('--base', default=os.environ.get('HARMONY_SHELL_BASE'),
+                        help='Compare with the merge base of this ref (default HARMONY_SHELL_BASE or origin/main)')
     args = parser.parse_args()
     repo = Repository(ROOT)
     base = comparison_base(repo, args.base)
-    parent = repo.blobs(base, [ETS + name + '.ets' for name in GOVERNED])
+    entries = repo.tree_entries(base, ETS)
+    paths = [path for path in entries if path.endswith(('.ets', '.ts'))]
+    # Coalesce any partial-clone promisor fetch once, then keep each git cat-file --batch
+    # stdin payload well below macOS's 16 KiB pipe buffer to avoid Python 3.9 communicate deadlocks.
+    repo.prefetch_blobs([entries[path][1] for path in paths])
+    parent = {}
+    for start in range(0, len(paths), 200):
+        parent.update(repo.blobs(base, paths[start:start + 200]))
     before = {path.removeprefix(ETS): data.decode() for path, data in parent.items()}
-    # Existing ordinary components may still import the named SHARED helpers.
-    for path in repo.tree_entries(base, ETS + 'components/'):
-        before.setdefault(path.removeprefix(ETS), '')
     root = ROOT / ETS
     files = {path.relative_to(root).as_posix(): path.read_text(encoding='utf-8')
              for path in root.rglob('*') if path.suffix in ('.ets', '.ts')}

@@ -12,6 +12,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"pgregory.net/rapid"
 )
 
 // drainServer is one slot's HTTP server for the drain tests: closed is closed once it saw a connection close.
@@ -348,4 +351,309 @@ func TestLoggerPrefixesTheSlotName(t *testing.T) {
 	if got := none.Logger().Prefix(); got != "" {
 		t.Fatalf("no slot's prefix = %q", got)
 	}
+}
+
+type shutdownHookListener struct {
+	once    sync.Once
+	closed  chan struct{}
+	onClose func()
+}
+
+func newShutdownHookListener(onClose func()) *shutdownHookListener {
+	return &shutdownHookListener{closed: make(chan struct{}), onClose: onClose}
+}
+
+func (l *shutdownHookListener) Accept() (net.Conn, error) {
+	<-l.closed
+	return nil, net.ErrClosed
+}
+
+func (l *shutdownHookListener) Close() error {
+	l.once.Do(func() {
+		if l.onClose != nil {
+			l.onClose()
+		}
+		close(l.closed)
+	})
+	return nil
+}
+
+func (l *shutdownHookListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0}
+}
+
+type stubConn struct {
+	net.Conn
+	id int
+}
+
+func TestDrainWaitsForConnectionsBecomingActiveDuringShutdown(t *testing.T) {
+	t.Run("idle_to_active_during_shutdown", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var s Slot
+			s.drain.within = 2 * time.Second
+			srv := &http.Server{}
+			s.Serve(srv)
+
+			c1 := &stubConn{id: 1}
+			ln := newShutdownHookListener(func() {
+				// Simulate a keep-alive or newly-accepted connection transitioning to
+				// StateActive while srv.Shutdown is closing listeners and idle conns.
+				srv.ConnState(c1, http.StateActive)
+			})
+			serveDone := make(chan struct{})
+			go func() {
+				_ = srv.Serve(ln)
+				close(serveDone)
+			}()
+			synctest.Wait()
+
+			drained := make(chan struct{})
+			go func() {
+				s.Drain()
+				close(drained)
+			}()
+			synctest.Wait()
+
+			select {
+			case <-drained:
+				t.Fatal("Drain returned immediately even though a connection became active during Shutdown")
+			default:
+			}
+
+			srv.ConnState(c1, http.StateIdle)
+			synctest.Wait()
+
+			select {
+			case <-drained:
+			default:
+				t.Fatal("Drain did not return after active connection became idle")
+			}
+			<-serveDone
+		})
+	})
+
+	t.Run("second_conn_replaces_first_during_shutdown", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var s Slot
+			s.drain.within = 2 * time.Second
+			srv := &http.Server{}
+			s.Serve(srv)
+
+			c1, c2 := &stubConn{id: 1}, &stubConn{id: 2}
+			srv.ConnState(c1, http.StateActive)
+			ln := newShutdownHookListener(func() {
+				// c1 finishes (momentarily emptying busy) and c2 starts answering before
+				// Shutdown finishes.
+				srv.ConnState(c1, http.StateIdle)
+				srv.ConnState(c2, http.StateActive)
+			})
+			serveDone := make(chan struct{})
+			go func() {
+				_ = srv.Serve(ln)
+				close(serveDone)
+			}()
+			synctest.Wait()
+
+			drained := make(chan struct{})
+			go func() {
+				s.Drain()
+				close(drained)
+			}()
+			synctest.Wait()
+
+			select {
+			case <-drained:
+				t.Fatal("Drain returned while replacement connection c2 was still active")
+			default:
+			}
+
+			srv.ConnState(c2, http.StateClosed)
+			synctest.Wait()
+
+			select {
+			case <-drained:
+			default:
+				t.Fatal("Drain did not return after c2 closed")
+			}
+			<-serveDone
+		})
+	})
+}
+
+func TestDrainShutdownBusyTransitionsRapid(t *testing.T) {
+	states := []http.ConnState{
+		http.StateNew,
+		http.StateActive,
+		http.StateIdle,
+		http.StateHijacked,
+		http.StateClosed,
+	}
+	type transition struct {
+		connIdx int
+		state   http.ConnState
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		nConns := rapid.IntRange(1, 5).Draw(rt, "n_conns")
+		drawTransitions := func(tag string, maxLen int) []transition {
+			n := rapid.IntRange(0, maxLen).Draw(rt, tag+"_n")
+			out := make([]transition, n)
+			for i := range n {
+				out[i] = transition{
+					connIdx: rapid.IntRange(0, nConns-1).Draw(rt, fmt.Sprintf("%s_c_%d", tag, i)),
+					state:   rapid.SampledFrom(states).Draw(rt, fmt.Sprintf("%s_s_%d", tag, i)),
+				}
+			}
+			return out
+		}
+		pre := drawTransitions("pre", 6)
+		during := drawTransitions("during", 6)
+		finishBeforeTimeout := rapid.Bool().Draw(rt, "finish_before_timeout")
+
+		synctest.Test(t, func(t *testing.T) {
+			var s Slot
+			s.drain.within = 200 * time.Millisecond
+			srv := &http.Server{}
+			s.Serve(srv)
+
+			conns := make([]*stubConn, nConns)
+			for i := range nConns {
+				conns[i] = &stubConn{id: i}
+			}
+			activeModel := make(map[int]bool)
+			apply := func(tr transition) {
+				srv.ConnState(conns[tr.connIdx], tr.state)
+				if tr.state == http.StateActive {
+					activeModel[tr.connIdx] = true
+				} else {
+					delete(activeModel, tr.connIdx)
+				}
+			}
+			for _, tr := range pre {
+				apply(tr)
+			}
+
+			ln := newShutdownHookListener(func() {
+				for _, tr := range during {
+					apply(tr)
+				}
+			})
+			serveDone := make(chan struct{})
+			go func() {
+				_ = srv.Serve(ln)
+				close(serveDone)
+			}()
+			synctest.Wait()
+
+			start := time.Now()
+			drained := make(chan struct{})
+			go func() {
+				s.Drain()
+				close(drained)
+			}()
+			synctest.Wait()
+
+			if len(activeModel) == 0 {
+				select {
+				case <-drained:
+				default:
+					t.Fatal("Drain blocked despite zero active connections after Shutdown")
+				}
+				<-serveDone
+				return
+			}
+
+			// At least one connection is still active after Shutdown: Drain must block.
+			select {
+			case <-drained:
+				t.Fatalf("Drain returned early with %d active connections remaining", len(activeModel))
+			default:
+			}
+
+			if finishBeforeTimeout {
+				synctest.Sleep(50 * time.Millisecond)
+				synctest.Wait()
+				select {
+				case <-drained:
+					t.Fatal("Drain returned before active connections finished or timeout elapsed")
+				default:
+				}
+				for idx := range activeModel {
+					srv.ConnState(conns[idx], http.StateClosed)
+				}
+				synctest.Wait()
+				select {
+				case <-drained:
+				default:
+					t.Fatal("Drain did not return once all active connections finished")
+				}
+			} else {
+				synctest.Sleep(200 * time.Millisecond)
+				synctest.Wait()
+				select {
+				case <-drained:
+				default:
+					t.Fatal("Drain did not respect within timeout")
+				}
+				if waited := time.Since(start); waited < 200*time.Millisecond {
+					t.Fatalf("Drain returned after %v, before within=200ms", waited)
+				}
+			}
+			<-serveDone
+		})
+	})
+}
+
+func TestManagerReadAcrossSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := &Slot{Name: "a"}
+		next := &Slot{Name: "b", Standby: true}
+		old.ExpectManager(false)
+		next.ExpectManager(false)
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/assistant", nil)
+		var online atomic.Bool
+		await := func(s *Slot) bool { return s.AwaitManagerRead(r, assistantwire.AssistantID, online.Load) }
+		start := time.Now()
+		if !await(old) || !time.Now().Equal(start) {
+			t.Fatal("ordinary offline request entered handoff wait")
+		}
+		for range 2 {
+			done := make(chan bool, 1)
+			go func() { done <- await(next) }()
+			synctest.Wait()
+			next.ManagerArrived() // a fleeting connection is gone by the time the reader runs
+			synctest.Wait()
+			online.Store(true)
+			old.ManagerArrived()
+			synctest.Wait()
+			if len(done) != 0 {
+				t.Fatal("a stale signal or the previous slot released a read")
+			}
+			next.ManagerArrived()
+			if !<-done {
+				t.Fatal("the new slot did not release the read")
+			}
+			online.Store(false)
+		}
+		synctest.Sleep(DefaultChildHandoverHold - time.Second)
+		next.ExpectManager(false)
+		time.AfterFunc(time.Second/2, next.ManagerReadChanged)
+		if await(next) || time.Since(start) != DefaultChildHandoverHold {
+			t.Fatal("wake or repeated setup extended the window")
+		}
+	})
+}
+
+func TestManagerReadAfterStartupTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Slot{Standby: true}
+		s.ExpectManager(true)
+		start := time.Now()
+		s.AwaitManager(t.Context())
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/assistant", nil)
+		s.AwaitManagerRead(r, assistantwire.AssistantID, func() bool { return false })
+		if time.Since(start) != ManagerWait {
+			t.Fatal("read added a second wait after startup timeout")
+		}
+	})
 }

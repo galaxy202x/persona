@@ -2,10 +2,11 @@
 // ContentPresentation.kt): a Codex patch as a diff, the questions an AskUserQuestion or the assistant's ask_user asked
 // (with what the user picked), and the hub's cut texts (full_size) with the mark it adds where it cut them.
 import { toolFile } from "./files";
-import type { ToolQuestion } from "./tool-detail-reads";
+import type { ToolQuestion } from "./tool-questions";
 import type { Interaction } from "./types";
 
-export { baseToolName, patchDiffs, toolQuestions, withoutCutMark, type ToolQuestion } from "./tool-detail-reads";
+export { patchDiffs, withoutCutMark } from "./tool-detail-reads";
+export { baseToolName, toolQuestions, type ToolQuestion } from "./tool-questions";
 
 const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 

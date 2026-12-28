@@ -139,13 +139,15 @@ func RequiresOwnerConfirmation(target string) bool {
 
 // ResolveGlobalTier resolves the single authoritative global permission tier from persisted
 // assistant settings, reconciling explicit permission_tier, legacy default_permission_mode,
-// and legacy orchestration_policy without ever silently escalating a fresh install.
+// and legacy orchestration_policy without ever silently escalating a fresh install or presenting
+// a legacy default_permission_mode=bypassPermissions with guided orchestration as active Full access.
 //
 // Precedence:
 //  1. Explicit persisted permission_tier (canonical four-tier value).
 //  2. Legacy orchestration_policy == "autonomous" -> TierFullAccess (preserves upgraded autonomous owners).
 //  3. Legacy persisted default_permission_mode (normalized: plan -> default, acceptEdits -> acceptEdits,
-//     auto -> auto, bypassPermissions -> bypassPermissions).
+//     auto -> auto; bypassPermissions without autonomous orchestration does NOT falsely claim active
+//     TierFullAccess and falls back to TierDefault until the owner explicitly confirms Full access).
 //  4. Fresh/unset -> TierDefault (safe fail-closed default).
 func ResolveGlobalTier(explicitTier, legacyDefaultMode, legacyOrchestrationPolicy string) string {
 	if parsed, ok := ParsePermissionTier(explicitTier); ok {
@@ -155,7 +157,11 @@ func ResolveGlobalTier(explicitTier, legacyDefaultMode, legacyOrchestrationPolic
 		return TierFullAccess
 	}
 	if strings.TrimSpace(legacyDefaultMode) != "" {
-		return NormalizePermissionTier(legacyDefaultMode)
+		norm := NormalizePermissionTier(legacyDefaultMode)
+		if norm == TierFullAccess {
+			return TierDefault
+		}
+		return norm
 	}
 	return TierDefault
 }

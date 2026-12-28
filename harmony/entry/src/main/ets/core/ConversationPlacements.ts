@@ -211,6 +211,7 @@ const composerActions: readonly UIPlacementOption[] = [
   { id: 'core/composer.reference-inbox', label: 'inbox', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
   { id: 'core/composer.ask-on-side', label: 'ask_on_side', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
   { id: 'core/composer.mention', label: 'mention_menu_action', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true, menuOnly: true },
+  { id: 'core/composer.pin-conversation-model', label: 'wave61_pick_pin_label', defaultVisibility: 'hidden', unboundVisibility: 'pinned' },
 ];
 
 function actionOptions(section: 'messages' | 'composer'): readonly UIPlacementOption[] {
@@ -264,6 +265,32 @@ export interface ComposerModelEditor {
 
 export function composerModelVariant(layout: NativePlacementActions): ComposerModelVariant {
   return entryIn(layout.presentation, modelID)?.variant === 'compact' ? 'compact' : 'full';
+}
+
+const modelPinID = 'core/composer.pin-conversation-model';
+const modelPinRegion: UIPlacementRegion = {
+  id: 'core/composer.actions',
+  entries: [modelPinID],
+  variants: [],
+};
+
+/**
+ * Visibility of the model-sheet conversation pin switch. An unadopted `released` leaf keeps the
+ * switch visible as it shipped; only an adopted or overridden placement governs it.
+ */
+export function composerModelPinVisibility(
+  read: UIPlacementRead | undefined,
+  formFactor: UIPlacementFormFactor,
+): UIPlacementVisibility | undefined {
+  const serverResolved = findResolvedRegion(read?.resolved, harmonyPlacementScope(formFactor), modelPinRegion.id);
+  if (serverResolved) {
+    const entry = serverResolved.entries.find((candidate) => candidate.id === modelPinID);
+    if (entry && entry.source !== 'released') return entry.visibility;
+    return undefined;
+  }
+  if (!read) return undefined;
+  return entryIn(projectUIPlacements(read.layout, read.recommendation, modelPinRegion, formFactor), modelPinID)
+    ?.visibility;
 }
 
 export function composerModelEditor(read: UIPlacementRead | undefined, formFactor: UIPlacementFormFactor): ComposerModelEditor | undefined {

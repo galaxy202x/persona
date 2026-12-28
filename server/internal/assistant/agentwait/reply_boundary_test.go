@@ -40,13 +40,13 @@ func TestReplyWakeMergeTimingUsesEarlierDeadlineAndItsInterval(t *testing.T) {
 }
 
 func TestHandledBookObserveWakeKeyAfterStaleSnapshot(t *testing.T) {
-	var original HandledBook
+	var original handledBook
 	original.NextEpoch()
 	raw, err := original.HandoverSnapshot(time.Now(), 6*time.Hour, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var restored HandledBook
+	var restored handledBook
 	if err := restored.HandoverRestore(raw, time.Now(), 6*time.Hour); err != nil {
 		t.Fatal(err)
 	}

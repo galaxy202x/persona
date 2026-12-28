@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN" data-scheme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>项目工作台</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <svg hidden id="ns" aria-hidden="true"></svg>
+  <main id="app" aria-busy="true"><div class="boot"><span class="boot-dot"></span>正在加载项目工作台…</div></main>
+  <dialog id="sheet" class="modal-sheet" aria-labelledby="dialog-title"></dialog>
+  <dialog id="cmdk" class="cmdk-dialog" aria-label="全局命令面板"></dialog>
+  <div role="status" aria-live="polite" id="notice"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

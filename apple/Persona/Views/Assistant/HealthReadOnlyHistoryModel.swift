@@ -63,6 +63,10 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var reportPreviewGenerations: [String: Int] = [:]
     @ObservationIgnored private var scopeGeneration = 0
     @ObservationIgnored private var boundScope = ""
+    /// Datasets loaded before the current scope was reset. On macOS each dataset is its own expandable section whose
+    /// task does not re-run when the scope changes, so `loadInitial` reloads these (the expanded Strength/Samples
+    /// groups) instead of only the selected Intake dataset (#41753).
+    @ObservationIgnored private var pendingReloadDatasets: Set<HealthHistory.Dataset> = []
     @ObservationIgnored private let deps: Deps
     @ObservationIgnored let explicitManager: String?
 
@@ -100,6 +104,9 @@ import UniformTypeIdentifiers
 
     func resetAll() {
         scopeGeneration += 1
+        pendingReloadDatasets = Set(states.compactMap { dataset, state in
+            state.loaded ? dataset : nil
+        })
         for ds in HealthHistory.Dataset.allCases {
             datasetGenerations[ds, default: 0] += 1
             states[ds] = DatasetState()
@@ -129,11 +136,20 @@ import UniformTypeIdentifiers
 
     func loadInitial(includeCompanions: Bool = true) async {
         bindCurrentScopeIfNeeded()
-        async let historyLoad: Void = loadDataset(dataset, append: false)
-        if includeCompanions {
-            await loadCompanions()
-        }
-        await historyLoad
+        // A scope reset clears every dataset; reload the ones the user had opened (expanded macOS groups) together
+        // with the selected dataset, rather than leaving expanded Strength/Samples sections empty until toggled.
+        // All datasets and the companions start concurrently (the previous `async let` behaviour), so the extra
+        // expanded groups never queue ahead of reports/memory.
+        let datasetsToLoad = pendingReloadDatasets.union([dataset])
+        pendingReloadDatasets = []
+        async let intakeLoad: Void = datasetsToLoad.contains(.intake) ? loadDataset(.intake, append: false) : ()
+        async let strengthLoad: Void = datasetsToLoad.contains(.strength) ? loadDataset(.strength, append: false) : ()
+        async let samplesLoad: Void = datasetsToLoad.contains(.samples) ? loadDataset(.samples, append: false) : ()
+        async let companionsLoad: Void = includeCompanions ? loadCompanions() : ()
+        await intakeLoad
+        await strengthLoad
+        await samplesLoad
+        await companionsLoad
     }
 
     func refresh(includeCompanions: Bool = true) async {

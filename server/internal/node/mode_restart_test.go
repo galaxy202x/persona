@@ -47,7 +47,7 @@ func TestBypassRestartsAnIdleAgentInIt(t *testing.T) {
 	if got := f.trace("tab.create", "workspace.create", "tab.close", "pane.close"); len(got) != 0 {
 		t.Errorf("a tab was opened or closed: %q", got)
 	}
-	if got := f.trace("pane.send_keys"); strings.Contains(strings.Join(got, ""), "shift+tab") {
+	if got := strings.Join(f.trace(), "\n"); strings.Contains(got, shiftTab("w1:p1")) || strings.Contains(got, "shift+tab") {
 		t.Errorf("pressed shift+tab, which never reaches Allow All here: %q", got)
 	}
 	waitFor(t, "the row out of starting", func() bool { return !n.switches().inFlight(sidA) })

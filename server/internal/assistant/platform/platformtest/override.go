@@ -77,6 +77,15 @@ func (o DBOverride) AddWorkEvent(ctx context.Context, e db.WorkEvent) error {
 	return o.DB.AddWorkEvent(ctx, e)
 }
 
+func (o DBOverride) AddWorkEvents(ctx context.Context, events []db.WorkEvent) error {
+	if f, ok := o.over.(interface {
+		AddWorkEvents(context.Context, []db.WorkEvent) error
+	}); ok {
+		return f.AddWorkEvents(ctx, events)
+	}
+	return o.DB.AddWorkEvents(ctx, events)
+}
+
 func (o DBOverride) AppendFeed(ctx context.Context, row db.FeedRow) error {
 	if f, ok := o.over.(interface {
 		AppendFeed(context.Context, db.FeedRow) error

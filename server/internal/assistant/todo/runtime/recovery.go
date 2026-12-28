@@ -28,7 +28,7 @@ func ReportToSupervisor() RecoveryPolicy { return RecoveryPolicy{} }
 
 type RecoveryStore interface {
 	AcquireManagerBackgroundLease(ctx context.Context, name, holder string, ttl time.Duration) (*db.ManagerBackgroundLease, error)
-	RenewManagerBackgroundLease(ctx context.Context, lease *db.ManagerBackgroundLease, ttl time.Duration) error
+	CheckManagerBackgroundLease(ctx context.Context, lease *db.ManagerBackgroundLease, ttl time.Duration) error
 	ReleaseManagerBackgroundLease(ctx context.Context, lease *db.ManagerBackgroundLease) error
 	ListTodoRecoveryStates(context.Context) ([]db.TodoRecoveryState, error)
 	UpdateTodoRecoveryState(context.Context, db.TodoRecoveryState, db.TodoRecoveryState) (bool, error)
@@ -76,7 +76,7 @@ func SweepRecovery(ctx context.Context, store RecoveryStore, delivery RecoveryDe
 	var failed error
 	for i, rec := range checkpoints {
 		if i > 0 {
-			if err := store.RenewManagerBackgroundLease(ctx, lease, todoRecoveryLeaseTTL); err != nil {
+			if err := store.CheckManagerBackgroundLease(ctx, lease, todoRecoveryLeaseTTL); err != nil {
 				if errors.Is(err, db.ErrConversationLeaseLost) {
 					return failed
 				}

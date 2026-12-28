@@ -210,23 +210,15 @@ func runSlot(ctx context.Context, b update.Build, slot *hubedge.Slot) error {
 				return fail(fmt.Errorf("database: %w", err))
 			}
 		}
-		if err := slot.StandbyReady(ctx); err != nil {
+		if err := slot.CheckedStandby(ctx, identity.HomeDir()); err != nil {
 			if errors.Is(err, hubedge.ErrReleased) {
 				return nil // not wanted after all
 			}
 			return err
 		}
 	}
-	// The edge's release is the planned stop, like SIGTERM (restart.go beginStop).
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := slot.ServingContext(ctx, identity.HomeDir(), ControlPath())
 	defer cancel()
-	go func() {
-		select {
-		case <-slot.Released():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	if err := runConfigured(ctx, b, cfg, updating, slot, controlled); err != nil {
 		return fail(err)
 	}

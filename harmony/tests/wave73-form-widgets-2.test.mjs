@@ -807,3 +807,30 @@ test('Wave 73: runtime async meeting race, dispatchXiaoYiRoute owner-scoping & A
   assert.deepEqual(runAp({ swarmActiveCount: 1, swarmMachine: '', swarmSession: '', topAgentMachine: 'other-m', topAgentSession: 'other-s', topAgentProfile: 'hub-a', topAgentManager: 'mgr-1' }), { personaWidgetDest: 'agents' });
   assert.deepEqual(runAp({ swarmActiveCount: 2, swarmMachine: 'mac-s', swarmSession: 'ses-s', topAgentMachine: 'other-m', topAgentSession: 'other-s', topAgentProfile: 'hub-a', topAgentManager: 'mgr-1' }), { personaWidgetDest: 'agents' });
 });
+
+test('applyOptimisticTodoToggle preserves upcomingMeetings so widgets roll over after the active meeting ends', () => {
+  const now = 1_760_000_000_000;
+  const snap = buildWidgetCardsSnapshot({
+    profileId: 'hub-1',
+    managerId: 'mgr-1',
+    todos: [{ id: 't-1', title: 'Ship patch', done: false, urgent: true, dueDate: '', dueAt: '', stage: 'todo', state: 'open' }],
+    meetings: [
+      { id: 'm-1', title: 'Morning Standup', provider: 'Zoom', startMs: now, endMs: now + 1_800_000, allDay: false, autoJoinEnabled: true, isPrivate: false },
+      { id: 'm-2', title: 'Design Review', provider: 'Meet', startMs: now + 3_600_000, endMs: now + 5_400_000, allDay: false, autoJoinEnabled: false, isPrivate: false }
+    ],
+    nowMs: now
+  });
+  assert.equal(snap.nextMeetingId, 'm-1');
+  assert.equal(snap.upcomingMeetings?.length, 2);
+
+  const toggled = applyOptimisticTodoToggle(snap, [], 't-1', now + 5_000);
+  assert.equal(toggled.changed, true);
+  assert.equal(toggled.snapshot.upcomingMeetings?.length, 2, 'upcomingMeetings queue must survive optimistic todo toggle');
+
+  // After persisting and reloading (as PersonaFormAbility does), rollover past m-1 end must surface m-2.
+  const persisted = parseWidgetCardsSnapshot(serializeWidgetCardsSnapshot(toggled.snapshot));
+  const afterFirstEnds = reconcileWidgetMeetingAtTime(persisted, now + 2_000_000);
+  assert.equal(afterFirstEnds.nextMeetingId, 'm-2');
+  assert.equal(afterFirstEnds.nextMeetingTitle, 'Design Review');
+  assert.equal(afterFirstEnds.nextMeetingPhase, 'upcoming');
+});

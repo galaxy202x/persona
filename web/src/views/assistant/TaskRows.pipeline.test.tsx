@@ -12,6 +12,7 @@ const openTask = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../lib/api")>()), api }));
 vi.mock("../../lib/handoff", async (orig) => ({ ...(await orig<typeof import("../../lib/handoff")>()), openTask }));
 
+import { stateName } from "../../lib/state-labels";
 import { getState } from "../../lib/store";
 import { ProgressTaskRow } from "./TaskRows";
 
@@ -54,7 +55,8 @@ afterEach(() => {
   host.remove();
 });
 
-it("keeps the pipeline rail outside the task row button so keyboard activation opens the task", async () => {
+async function renderPipeline() {
+  await import("./RolePipelineMiniRail");
   await act(async () => {
     root.render(
       <Suspense fallback={null}>
@@ -67,6 +69,26 @@ it("keeps the pipeline rail outside the task row button so keyboard activation o
     );
   });
   await vi.waitFor(() => expect(host.querySelector("[data-role-pipeline-mini]")).not.toBeNull());
+}
+
+it.each([
+  { phase: "waiting", effective_state: "task_waiting" },
+  { phase: "waiting", effective_state: undefined },
+  { phase: undefined, effective_state: "task_waiting" },
+])("keeps a waiting pipeline still despite a working lead: %o", async ({ phase, effective_state }) => {
+  Object.assign(getState().todos[0], {
+    phase, role_pipeline: { ...summary, effective_state },
+    wait: phase ? { kind: "todo_handoff", waiting_on: "Build" } : undefined,
+  });
+  await renderPipeline();
+  expect(host.querySelector("[data-shape='arc']")).toBeNull();
+  expect(host.querySelector("[data-task-status]")?.textContent).toBe(stateName("queued"));
+  expect(host.querySelector("[data-role-pipeline-mini='task_waiting']")).not.toBeNull();
+});
+
+it("keeps the pipeline rail outside the task row button so keyboard activation opens the task", async () => {
+  await renderPipeline();
+  expect(host.querySelector("[data-shape='arc']")).not.toBeNull();
   const row = host.querySelector<HTMLButtonElement>("[data-task-slot='card_1']");
   const rail = host.querySelector("[data-role-pipeline-mini]");
   expect(row).not.toBeNull();

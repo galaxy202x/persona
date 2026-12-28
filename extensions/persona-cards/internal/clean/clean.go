@@ -1,7 +1,7 @@
 // Package clean keeps only what the owner wrote and only its style: it parses the knowledge base's chat lines, drops
 // what someone or something else wrote (quotes, code, forwards, pasted parts, voice transcripts, AI-written lines),
-// and scrubs facts (people's, groups' and projects' names, numbers, links, addresses) before anything is shown,
-// stored or sent to a model. Everything here is deterministic: no model call.
+// and scrubs facts (people's, groups' and projects' names, numbers, links, addresses, host paths) before anything is
+// shown, stored or sent to a model. Everything here is deterministic: no model call.
 package clean
 
 import (
@@ -39,7 +39,7 @@ const MaxOwnerRunes = 500
 
 var (
 	fenceRe      = regexp.MustCompile("(?s)```.*?(```|$)")
-	urlRe        = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"'）)】]+`)
+	urlRe        = regexp.MustCompile(`(?i)\b(?:https?://|file://|www\.)[^\s<>"'）)】]+`)
 	emailRe      = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 	dateRe       = regexp.MustCompile(`[0-9０-９]{4}[-/.年][0-9０-９]{1,2}[-/.月][0-9０-９]{1,2}日?`)
 	phoneRe      = regexp.MustCompile(`\+?[0-9０-９][0-9０-９ \-]{6,}[0-9０-９]`)
@@ -168,16 +168,58 @@ func hasLetter(s string) bool {
 // person's line copied back, not the owner's own words.
 func CopiedFrom(text, source string) bool {
 	const run = 30
-	t, s := []rune(normalize(text)), normalize(source)
-	if len(t) < run || len([]rune(s)) < run {
+	t, s := []rune(normalize(text)), []rune(normalize(source))
+	if len(t) < run || len(s) < run {
 		return false
 	}
-	for i := 0; i+run <= len(t); i += run / 2 {
-		if strings.Contains(s, string(t[i:i+run])) {
-			return true
+	// Index every run-rune window of text by a rolling hash, then scan source once. Collisions are checked with
+	// equalRunes, so any common run is found at any offset without quadratic substring scans.
+	const base uint64 = 1000003
+	var pow uint64 = 1
+	for i := 0; i < run-1; i++ {
+		pow *= base
+	}
+	hash := func(rs []rune) uint64 {
+		var h uint64
+		for _, r := range rs {
+			h = h*base + uint64(r) + 1
 		}
+		return h
+	}
+	windows := make(map[uint64][]int, len(t)-run+1)
+	h := hash(t[:run])
+	for i := 0; ; i++ {
+		windows[h] = append(windows[h], i)
+		if i+run == len(t) {
+			break
+		}
+		h = (h-(uint64(t[i])+1)*pow)*base + uint64(t[i+run]) + 1
+	}
+	hs := hash(s[:run])
+	for j := 0; ; j++ {
+		for _, i := range windows[hs] {
+			if equalRunes(t[i:i+run], s[j:j+run]) {
+				return true
+			}
+		}
+		if j+run == len(s) {
+			break
+		}
+		hs = (hs-(uint64(s[j])+1)*pow)*base + uint64(s[j+run]) + 1
 	}
 	return false
+}
+
+func equalRunes(a, b []rune) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Normalize is text folded for comparisons: lower case, every space dropped.
@@ -228,22 +270,22 @@ func Clip(s string, n int) string {
 
 // Placeholders are what a scrubbed fact becomes, in the owner's language.
 type Placeholders struct {
-	Person, Group, Project, Number, Link, Email, Phone string
+	Person, Group, Project, Number, Link, Email, Phone, Path string
 }
 
 // PlaceholdersFor is the placeholder set for a language (zh-Hans, en or ja; anything else is zh-Hans's).
 func PlaceholdersFor(lang string) Placeholders {
 	switch lang {
 	case "en":
-		return Placeholders{"[someone]", "[a group]", "[a project]", "[number]", "[link]", "[email]", "[phone]"}
+		return Placeholders{"[someone]", "[a group]", "[a project]", "[number]", "[link]", "[email]", "[phone]", "[path]"}
 	case "ja":
-		return Placeholders{"【誰か】", "【グループ】", "【プロジェクト】", "【数字】", "【リンク】", "【メール】", "【電話】"}
+		return Placeholders{"【誰か】", "【グループ】", "【プロジェクト】", "【数字】", "【リンク】", "【メール】", "【電話】", "【パス】"}
 	}
-	return Placeholders{"【某人】", "【某群】", "【某项目】", "【数字】", "【链接】", "【邮箱】", "【电话】"}
+	return Placeholders{"【某人】", "【某群】", "【某项目】", "【数字】", "【链接】", "【邮箱】", "【电话】", "【路径】"}
 }
 
 // Scrubber replaces facts with placeholders: people's names (the owner's included), group names, project names,
-// mentions, links, email addresses, phone numbers and numbers.
+// mentions, links, email addresses, phone numbers, host paths and numbers.
 type Scrubber struct {
 	ph       Placeholders
 	people   []compiledName
@@ -312,7 +354,9 @@ func (s *Scrubber) scrub(in string, numbers *regexp.Regexp) string {
 		return ""
 	}
 	segs := []scrubSegment{{text: in}}
+	segs = replaceFileURLSegments(segs, s.ph.Link)
 	segs = replaceRegexpSegments(segs, urlRe, s.ph.Link)
+	segs = replaceHostPathSegments(segs, s.ph.Path)
 	segs = replaceRegexpSegments(segs, emailRe, s.ph.Email)
 	segs = replaceRegexpSegments(segs, mentionRe, "@"+s.ph.Person)
 	segs = replaceNameSegments(segs, s.projects, s.ph.Project)
@@ -440,6 +484,283 @@ func replaceASCIIWordSegments(segs []scrubSegment, re *regexp.Regexp, with strin
 
 func isASCIIWordByte(b byte) bool {
 	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_'
+}
+
+func isASCIILetterByte(b byte) bool {
+	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// hostPathPrefixes are absolute host directory prefixes that reveal a machine's layout or user name. /Users/ is
+// matched with its macOS capital U (so a lowercase /users/ API route is left alone); the rest ignore case.
+var hostPathPrefixes = [...]string{"/home/", "/var/", "/private/", "/tmp/", "/etc/", "/opt/", "/root/", "/mnt/", "/volumes/", "/usr/", "/srv/", "/library/", "/applications/", "/system/", "/run/"}
+
+const (
+	macUsersPrefix     = "/Users/"
+	homeEnvPrefix      = "$HOME/"
+	userProfilePrefix  = `%USERPROFILE%\`
+	windowsUsersPrefix = `\Users\`
+)
+
+// replaceHostPathSegments replaces local host filesystem paths in unprotected segments with a placeholder, leaving
+// ordinary slashes ("and/or", "/agent") and already-protected links untouched.
+func replaceHostPathSegments(segs []scrubSegment, with string) []scrubSegment {
+	var out []scrubSegment
+	for _, seg := range segs {
+		if seg.protected || seg.text == "" {
+			out = append(out, seg)
+			continue
+		}
+		s := seg.text
+		copied := 0
+		for i := 0; i < len(s); {
+			end, ok := matchHostPathAt(s, i)
+			if !ok {
+				i++
+				continue
+			}
+			if i > copied {
+				out = append(out, scrubSegment{text: s[copied:i]})
+			}
+			out = append(out, scrubSegment{text: with, protected: true})
+			copied = end
+			i = end
+		}
+		if copied < len(s) {
+			out = append(out, scrubSegment{text: s[copied:]})
+		}
+	}
+	return out
+}
+
+func matchHostPathAt(s string, pos int) (int, bool) {
+	if pos > 0 {
+		if prev, _ := utf8.DecodeLastRuneInString(s[:pos]); prev < utf8.RuneSelf && isASCIIWordByte(byte(prev)) {
+			return pos, false
+		}
+	}
+	switch {
+	case s[pos] == '/':
+		if strings.HasPrefix(s[pos:], macUsersPrefix) {
+			return consumeHostPath(s, pos+len(macUsersPrefix)), true
+		}
+		if pos+2 < len(s) && s[pos+1] == '/' && isHostPathByte(s[pos+2]) && hasPathSeparatorBeforeTerminator(s, pos+2, '/') {
+			return consumeHostPath(s, pos+2), true
+		}
+		for _, prefix := range hostPathPrefixes {
+			if len(s)-pos >= len(prefix) && strings.EqualFold(s[pos:pos+len(prefix)], prefix) {
+				return consumeHostPath(s, pos+len(prefix)), true
+			}
+		}
+	case s[pos] == '~' && pos+1 < len(s) && s[pos+1] == '/':
+		return consumeHostPath(s, pos+2), true
+	case s[pos] == '~' && pos+1 < len(s) && isHostPathByte(s[pos+1]):
+		for k := pos + 1; k < len(s); k++ {
+			if s[k] == '/' {
+				return consumeHostPath(s, k+1), true
+			}
+			if !isHostPathByte(s[k]) {
+				break
+			}
+		}
+	case s[pos] == '$' && len(s)-pos >= len(homeEnvPrefix) && strings.EqualFold(s[pos:pos+len(homeEnvPrefix)], homeEnvPrefix):
+		return consumeHostPath(s, pos+len(homeEnvPrefix)), true
+	case s[pos] == '%' && len(s)-pos >= len(userProfilePrefix) && strings.EqualFold(s[pos:pos+len(userProfilePrefix)], userProfilePrefix):
+		return consumeHostPath(s, pos+len(userProfilePrefix)), true
+	case s[pos] == '\\' && pos+1 < len(s) && s[pos+1] == '\\':
+		if pos+3 < len(s) && (s[pos+2] == '?' || s[pos+2] == '.') && s[pos+3] == '\\' {
+			if end, ok := consumeDevicePath(s, pos+4); ok {
+				return end, true
+			}
+		}
+		if pos+2 < len(s) && isHostPathByte(s[pos+2]) && hasPathSeparatorBeforeTerminator(s, pos+2, '\\') {
+			return consumeHostPath(s, pos+2), true
+		}
+	case s[pos] == '\\' && len(s)-pos >= len(windowsUsersPrefix) && strings.EqualFold(s[pos:pos+len(windowsUsersPrefix)], windowsUsersPrefix):
+		return consumeHostPath(s, pos+len(windowsUsersPrefix)), true
+	case isASCIILetterByte(s[pos]) && pos+2 < len(s) && s[pos+1] == ':' && (s[pos+2] == '\\' || s[pos+2] == '/'):
+		return consumeHostPath(s, pos+3), true
+	}
+	return pos, false
+}
+
+// consumeDevicePath consumes a Windows device-prefixed path after the leading \\?\ or \\.\ marker: a drive
+// prefix (C:\ or C:/), a UNC share (UNC\server\share), or another device name such as pipe\name.
+func consumeDevicePath(s string, j int) (int, bool) {
+	if len(s)-j >= 4 && strings.EqualFold(s[j:j+4], `UNC\`) {
+		return consumeHostPath(s, j+4), true
+	}
+	if len(s)-j >= 2 && isASCIILetterByte(s[j]) && s[j+1] == ':' {
+		if len(s)-j >= 3 && (s[j+2] == '\\' || s[j+2] == '/') {
+			return consumeHostPath(s, j+3), true
+		}
+		return consumeHostPath(s, j+2), true
+	}
+	if j < len(s) && isHostPathByte(s[j]) {
+		return consumeHostPath(s, j), true
+	}
+	return j, false
+}
+
+// replaceFileURLSegments replaces file:// URLs with a placeholder, allowing the same safe horizontal-space path
+// continuation as host paths so a URL with spaces in a directory name is scrubbed whole without crossing lines or
+// swallowing following ordinary words.
+func replaceFileURLSegments(segs []scrubSegment, with string) []scrubSegment {
+	var out []scrubSegment
+	for _, seg := range segs {
+		if seg.protected || seg.text == "" {
+			out = append(out, seg)
+			continue
+		}
+		s := seg.text
+		copied := 0
+		for i := 0; i < len(s); {
+			if !matchFileURLAt(s, i) {
+				i++
+				continue
+			}
+			end := consumeFileURL(s, i+len("file://"))
+			if i > copied {
+				out = append(out, scrubSegment{text: s[copied:i]})
+			}
+			out = append(out, scrubSegment{text: with, protected: true})
+			copied = end
+			i = end
+		}
+		if copied < len(s) {
+			out = append(out, scrubSegment{text: s[copied:]})
+		}
+	}
+	return out
+}
+
+func matchFileURLAt(s string, pos int) bool {
+	const scheme = "file://"
+	if len(s)-pos < len(scheme) || !strings.EqualFold(s[pos:pos+len(scheme)], scheme) {
+		return false
+	}
+	if pos > 0 {
+		if prev, _ := utf8.DecodeLastRuneInString(s[:pos]); prev < utf8.RuneSelf && isASCIIWordByte(byte(prev)) {
+			return false
+		}
+	}
+	return true
+}
+
+func consumeFileURL(s string, j int) int {
+	end := j
+	for j < len(s) {
+		r, size := utf8.DecodeRuneInString(s[j:])
+		if unicode.IsSpace(r) || strings.ContainsRune("<>\"'）)】", r) {
+			if r == ' ' || r == '\t' {
+				k := j
+				for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+					k++
+				}
+				if k < len(s) && continuesHostPath(s[k:]) {
+					j = k
+					continue
+				}
+			}
+			break
+		}
+		j += size
+		end = j
+	}
+	return end
+}
+
+func consumeHostPath(s string, j int) int {
+	end := j
+	for j < len(s) {
+		r, size := utf8.DecodeRuneInString(s[j:])
+		if isHostPathTerminator(r) {
+			if r == ' ' || r == '\t' {
+				k := j
+				for k < len(s) && (s[k] == ' ' || s[k] == '\t') {
+					k++
+				}
+				if k < len(s) && continuesHostPath(s[k:]) {
+					j = k
+					continue
+				}
+			}
+			break
+		}
+		j += size
+		end = j
+	}
+	return end
+}
+
+// continuesHostPath says whether the token after horizontal whitespace is still part of a path with spaces: it
+// contains a path separator, or is a final file name with a plain extension. Ordinary words after a path
+// ("Please", "Next Monday") and any newline end the path.
+func continuesHostPath(rest string) bool {
+	end := 0
+	sep := false
+	for end < len(rest) {
+		r, size := utf8.DecodeRuneInString(rest[end:])
+		if isHostPathTerminator(r) {
+			break
+		}
+		if r == '/' || r == '\\' {
+			sep = true
+		}
+		end += size
+	}
+	if end == 0 {
+		return false
+	}
+	if sep {
+		return true
+	}
+	token := rest[:end]
+	dot := strings.LastIndexByte(token, '.')
+	if dot <= 0 || dot == len(token)-1 || len(token)-dot-1 > 8 {
+		return false
+	}
+	letter := false
+	for i := dot + 1; i < len(token); i++ {
+		c := token[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			letter = true
+		case c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return letter
+}
+
+func hasPathSeparatorBeforeTerminator(s string, from int, sep byte) bool {
+	for i := from; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if isHostPathTerminator(r) {
+			return false
+		}
+		if s[i] == sep {
+			return true
+		}
+		i += size
+	}
+	return false
+}
+
+func isHostPathByte(b byte) bool {
+	return isASCIIWordByte(b) || b == '.' || b == '-'
+}
+
+func isHostPathTerminator(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case ',', ';', ':', '?', '#', '|', '"', '\'', '(', ')', '[', ']', '{', '}', '<', '>', '`',
+		'。', '，', '、', '；', '：', '！', '？', '（', '）', '【', '】', '《', '》', '「', '」':
+		return true
+	}
+	return false
 }
 
 func isASCII(s string) bool {

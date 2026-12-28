@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { t } from "../../i18n";
 import { addAgyProfile, isValidAgyProfileID, isValidAgyProfileName, loadAgyProfiles, type AgyProfilesResponse, type AgyProfileView } from "../../lib/agy-profiles";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { Button, copyText, Dialog, Switch } from "../../ui/atoms";
 
 export function AgyProfileWizard({ mid, machineName = mid, initialProfile, onChange, onClose }: {
@@ -12,77 +12,131 @@ export function AgyProfileWizard({ mid, machineName = mid, initialProfile, onCha
   onClose: () => void;
 }) {
   const inputId = useId();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([mid, initialProfile?.id ?? "", owner]);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [id, setID] = useState("");
   const [name, setName] = useState("");
   const [profile, setProfile] = useState(initialProfile);
   const [busy, setBusy] = useState(false);
   const [headless, setHeadless] = useState(false);
   const [failure, setFailure] = useState("");
-  const activeMid = useRef(mid);
-  const request = useRef(0);
+
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scopeKey);
+  const requestRef = useRef(0);
+  const busyRef = useRef(false);
+  const onChangeRef = useRef(onChange);
+
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
+    setID("");
+    setName("");
+    setProfile(initialProfile);
+    setBusy(false);
+    setHeadless(false);
+    setFailure("");
+  }
+
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      requestRef.current += 1;
+      busyRef.current = false;
+    }
+  }, [scopeKey]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      requestRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
   const valid = isValidAgyProfileID(id) && isValidAgyProfileName(name.trim());
   const verified = profile?.signed_in === true;
   const command = headless ? profile?.headless_login_command : profile?.login_command;
   const pendingId = verified ? undefined : profile?.id;
 
   useEffect(() => {
-    activeMid.current = mid;
-    return () => {
-      activeMid.current = "";
-      request.current++;
-    };
-  }, [mid]);
-
-  useEffect(() => {
     if (!pendingId) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
     const controller = new AbortController();
-    let timer: number;
+    let timer: number | undefined;
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     const check = async () => {
       try {
         const profiles = await loadAgyProfiles(mid, controller.signal);
-        if (controller.signal.aborted) return;
+        if (!isCurrent()) return;
         const signedIn = profiles.profiles?.find((entry) => entry.id === pendingId && entry.signed_in);
         if (signedIn) {
-          onChange(profiles);
+          onChangeRef.current(profiles);
           setProfile(signedIn);
           return;
         }
       } catch {
-        if (controller.signal.aborted) return;
+        if (!isCurrent()) return;
       }
-      timer = window.setTimeout(check, 3000);
+      if (isCurrent()) timer = window.setTimeout(check, 3000);
     };
     timer = window.setTimeout(check, 3000);
     return () => {
       controller.abort();
-      window.clearTimeout(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [mid, onChange, pendingId]);
+  }, [mid, owner, pendingId]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!valid || busy) return;
-    const token = ++request.current;
+    if (!valid || busyRef.current || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    const token = ++requestRef.current;
+    const submittedId = id;
+    const submittedName = name.trim() || undefined;
+    busyRef.current = true;
     setBusy(true);
     setFailure("");
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      requestRef.current === token &&
+      credentialOwner() === targetOwner;
     try {
-      const profiles = await addAgyProfile(mid, { id, display_name: name.trim() || undefined });
-      if (token !== request.current || mid !== activeMid.current) return;
-      const created = profiles.profiles?.find((entry) => entry.id === id);
+      const profiles = await addAgyProfile(mid, { id: submittedId, display_name: submittedName });
+      if (!isCurrent()) return;
+      const created = profiles.profiles?.find((entry) => entry.id === submittedId);
       if (!created) throw new Error(t("agy-profile-login.missing_profile"));
       setProfile(created);
-      onChange(profiles);
+      onChangeRef.current(profiles);
     } catch (error) {
-      if (token !== request.current || mid !== activeMid.current) return;
+      if (!isCurrent()) return;
       setFailure(errorText(error));
     } finally {
-      if (token === request.current && mid === activeMid.current) setBusy(false);
+      if (scopeEpochRef.current === epoch && requestRef.current === token) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   const title = verified ? t("agy-profile-login.verify") : profile ? t("agy-profile-login.sign_in") : t("agy-profile-login.identify", { machine: machineName });
   return (
-    <Dialog open onClose={() => { if (!busy) onClose(); }} title={title}>
+    <Dialog open onClose={() => { if (!busyRef.current && !busy) onClose(); }} title={title}>
       {!profile && <p className="mb-3 text-meta text-ink-2">{t("agy-profile-login.isolation")}</p>}
       {verified ? (
         <div className="space-y-3">

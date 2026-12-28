@@ -109,6 +109,25 @@ func isWriteTool(name string) bool {
 }
 
 func (a *app) resolveActionTaskDevice(ctx context.Context, st appConfig, rawDevice, taskID string) (deviceEntry, error) {
+	sel, err := validDeviceSelector(rawDevice)
+	if err != nil {
+		return deviceEntry{}, err
+	}
+	if sel == "" && st.runner != nil {
+		if mt := st.runner.find("", taskID); mt != nil {
+			if devices, derr := a.discoverDevices(ctx, false); derr == nil {
+				if dev, ok := deviceByIDFromList(devices, mt.deviceID); ok {
+					return dev, nil
+				}
+			}
+			return deviceEntry{
+				id:     mt.deviceID,
+				name:   firstNonEmpty(mt.deviceName, mt.deviceID),
+				model:  mt.deviceModel,
+				online: false,
+			}, nil
+		}
+	}
 	dev, _, err := a.resolveDevice(ctx, rawDevice, false)
 	if err == nil {
 		return dev, nil
@@ -256,7 +275,7 @@ func (a *app) prepareWrite(ctx context.Context, st appConfig, name string, raw j
 			canonical: canonical,
 			exec: func(execCtx context.Context) (string, error) {
 				if st.runner == nil || st.hub == nil || st.bridge == nil {
-					return "", errors.New("Persona Hub bridge is unavailable")
+					return "", asPreWriteErr(errors.New("Persona Hub bridge is unavailable"))
 				}
 				originConvID := originConversationIDFrom(execCtx)
 				if originConvID == "" {
@@ -393,6 +412,9 @@ func (a *app) prepareWrite(ctx context.Context, st appConfig, name string, raw j
 }
 
 func (a *app) callWriteTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -415,6 +437,9 @@ func (a *app) callWriteTool(ctx context.Context, name string, raw json.RawMessag
 }
 
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -437,16 +462,16 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if st.receipts == nil {
 		return nil, errors.New("Persona Phone write store is unavailable")
 	}
-	text, err := st.receipts.commit(receiptKey(pw.dev.id, requestID), string(keyData), func() (string, error) {
+	text, replayed, err := st.receipts.commitWithReplay(receiptKey(pw.dev.id, requestID), string(keyData), func() (string, error) {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", asPreWriteErr(err)
 		}
 		return pw.exec(ctx)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if st.hub != nil {
+	if !replayed && st.hub != nil {
 		_ = st.hub.Invalidate(pageUI)
 	}
 	return map[string]any{"text": text}, nil

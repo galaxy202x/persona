@@ -416,8 +416,17 @@ func IsUntrustedAgentEvidenceWithHint(ev Evidence, hint SessionQuoteHint) bool {
 	if p.Unverified || (p.Managed && (p.Class != SessionMetaDev || isPersonaDispatchedHint(hint) || ev.Authority == AuthAutomatedDispatch)) {
 		return true
 	}
-	if ev.Authority == AuthUserConfirmedSeed || ev.Authority == AuthDirectSelfCorrection {
+	if ev.Authority == AuthUserConfirmedSeed {
 		return false
+	}
+	if ev.Authority == AuthDirectSelfCorrection {
+		if !ev.Reported &&
+			!IsNonOwnerOrUnverifiedSpeaker(ev.Speaker) &&
+			!strings.EqualFold(strings.TrimSpace(ev.Era), EraHistory) &&
+			ev.Ch != ChannelASR &&
+			(strings.TrimSpace(ev.Quote) == "" || !IsRelayedOrNonDirectQuote(ev.Quote)) {
+			return false
+		}
 	}
 	if p.Class != "" {
 		if p.Class == SessionDirectHuman {
@@ -482,17 +491,20 @@ type ResidentLedgerItem struct {
 	LastEvidenceAt  string       `json:"last_evidence_at,omitempty"`  // YYYY-MM-DD or RFC 3339
 	LastViolationAt string       `json:"last_violation_at,omitempty"` // YYYY-MM-DD or RFC 3339
 	UserEdited      bool         `json:"user_edited,omitempty"`       // T0 user-edited wording lock
+	PrivacyTier     PrivacyTier  `json:"-"`                           // in-memory scene privacy tier computed per publish snapshot
 
 	// v0.6 standing qualification, Band 0 hot-slot, conflict, and ranking metadata (all omitempty).
-	StandingDisqualified bool    `json:"standing_disqualified,omitempty"` // legacy StatusActive failing the automatic standing promotion gate (stays recall/hot-slot only)
-	HotSlotEligible      bool    `json:"hot_slot_eligible,omitempty"`     // 7-day Band 0 high-start correction passing all safety & shadow gates
-	RankScore            float64 `json:"rank_score,omitempty"`            // tie-breaking rank score (never a promotion threshold)
-	PermissionPolarity   string  `json:"permission_polarity,omitempty"`   // grant_or_relax | restrict_or_verify | neutral
-	SupersedesRuleID     string  `json:"supersedes_rule_id,omitempty"`    // conflict-winner chain
-	DemotedByConflict    bool    `json:"demoted_by_conflict,omitempty"`   // loser in conflict resolution
-	MemoryClassV06       string  `json:"memory_class_v06,omitempty"`      // universal_contract | workflow_policy | env_procedure | ephemeral
+	StandingDisqualified bool     `json:"standing_disqualified,omitempty"` // legacy StatusActive failing the automatic standing promotion gate (stays recall/hot-slot only)
+	HotSlotEligible      bool     `json:"hot_slot_eligible,omitempty"`     // 7-day Band 0 high-start correction passing all safety & shadow gates
+	RankScore            float64  `json:"rank_score,omitempty"`            // tie-breaking rank score (never a promotion threshold)
+	PermissionPolarity   string   `json:"permission_polarity,omitempty"`   // grant_or_relax | restrict_or_verify | neutral
+	SupersedesRuleID     string   `json:"supersedes_rule_id,omitempty"`    // legacy primary conflict-winner pointer
+	SupersedesRuleIDs    []string `json:"supersedes_rule_ids,omitempty"`   // full canonical set of superseded conflicting rule IDs
+	DemotedByConflict    bool     `json:"demoted_by_conflict,omitempty"`   // loser in conflict resolution
+	MemoryClassV06       string   `json:"memory_class_v06,omitempty"`      // universal_contract | workflow_policy | env_procedure | ephemeral
 
 	StandingDisqualifiedReason string `json:"standing_disqualified_reason,omitempty"` // ExitReason* when StandingDisqualified; declared for a follow-up projection change
+	ReopenStandingQualified    bool   `json:"reopen_standing_qualified,omitempty"`    // true only when superseded rule passed full ordinary standing eligibility (safety + corroboration + policy)
 
 	// Recall projection metadata (all omitempty). These fields enrich the on-demand
 	// recall channel without changing the wire contract or legacy JSON when unset.
@@ -626,6 +638,9 @@ type PersonPortraitExport struct {
 	EvidenceIDs      []string       `json:"evidence_ids,omitempty"`
 	OriginSpace      string         `json:"origin_space,omitempty"`
 	UpdatedAt        string         `json:"updated_at,omitempty"`
+
+	FactPrivacyTier    PrivacyTier `json:"-"`
+	PrivatePrivacyTier PrivacyTier `json:"-"`
 }
 
 // ExitTrace disposition and exclusion reason constants.

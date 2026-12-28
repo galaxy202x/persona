@@ -1351,6 +1351,8 @@
     <string name="spacepro_todo_edit_cta">編集</string>
     <string name="spacepro_todo_edit_title_placeholder">ToDo のタイトル</string>
     <string name="spacepro_todo_edit_notes_placeholder">メモ（任意）</string>
+    <string name="spacepro_todo_edit_notes_loading">メモを読み込み中…</string>
+    <string name="spacepro_todo_edit_notes_load_failed">既存のメモを読み込めませんでした。再試行してからメモを編集してください。</string>
     <string name="spacepro_todo_edit_save_cta">変更を保存</string>
     <string name="spacepro_todo_seen_got_it">確認済み</string>
     <string name="spacepro_todo_seen_undo">未確認に戻す</string>

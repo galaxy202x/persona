@@ -1351,6 +1351,8 @@
     <string name="spacepro_todo_edit_cta">编辑</string>
     <string name="spacepro_todo_edit_title_placeholder">待办标题</string>
     <string name="spacepro_todo_edit_notes_placeholder">备注（可选）</string>
+    <string name="spacepro_todo_edit_notes_loading">正在加载备注…</string>
+    <string name="spacepro_todo_edit_notes_load_failed">无法加载原有备注，请重试后再编辑备注。</string>
     <string name="spacepro_todo_edit_save_cta">保存修改</string>
     <string name="spacepro_todo_seen_got_it">知道了</string>
     <string name="spacepro_todo_seen_undo">标为未读</string>

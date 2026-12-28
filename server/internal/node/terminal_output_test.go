@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -236,7 +237,7 @@ func TestTerminalOutputFrameParity(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				engine := &localOutputTestHost{callbacks: make(chan func(host.Frame), 1)}
-				n := &Node{machineID: "canonical", agents: map[string]host.Agent{outputTestSession: {PaneID: "w:p"}},
+				n := &Node{machineID: "canonical", panes: panes.PaneBookWithRows(map[string]host.Agent{outputTestSession: {PaneID: "w:p"}}, nil),
 					hosts: host.NewRegistry(engine), secrets: newSecretStage()}
 				const sensitive = "fictional-test-value"
 				n.handoffs().scrub.Add([]byte(sensitive))

@@ -472,6 +472,21 @@ struct LabsSettingsView: View {
     @State private var page = LabsSettingsModel()
     @State private var confirming: FeatureChannelTarget?
 
+    #if os(iOS)
+    private var phoneChatsTrial: some View {
+        let title = String(localized: "Conversation-first navigation [Phone Chats]")
+        return Section {
+            SettingsSwitchRow(title: title,
+                              detail: String(localized: "On this iPhone, open Chats first and arrange shortcuts in More. Turn off to restore your layout. [Phone Chats]"),
+                              symbol: Theme.Icon.conversation, accessibilityID: "settings.labs.phoneChats",
+                              isOn: Binding(get: { model.usesPhoneChats }, set: model.setPhoneChats))
+            PhoneChatsPreview(title: title, enabled: model.usesPhoneChats)
+        } header: {
+            SettingsHeading(String(localized: "This Device [Settings Scope]"))
+        }
+    }
+    #endif
+
     var body: some View {
         SettingsForm {
             if let conflict = page.conflictMessage {
@@ -485,6 +500,10 @@ struct LabsSettingsView: View {
                 }
             }
 
+            #if os(iOS)
+            // This experiment belongs to the phone. It needs neither a feature channel nor a live settings read.
+            if UIDevice.current.userInterfaceIdiom == .phone { phoneChatsTrial }
+            #endif
             FeatureChannelSection(page: page, confirming: $confirming)
 
             if page.state == nil && page.loading {

@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr/classic"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -91,9 +93,12 @@ func TestPanesListRefreshesAStaleLayout(t *testing.T) {
 		t.Errorf("snapshots = %v", got)
 	}
 	n.mu.Lock()
-	l := n.layouts[host.Herdr]
-	l.at = time.Now().Add(-time.Minute)
-	n.layouts[host.Herdr] = l
+	l, _ := n.hostBook.LayoutOf(host.Herdr)
+	var agedPanes []host.Agent
+	for p := range l.Panes() {
+		agedPanes = append(agedPanes, p)
+	}
+	n.hostBook.AcceptLayout(host.Herdr, 0, panes.NewLayout(nil, nil, agedPanes, nil, time.Now().Add(-time.Minute)))
 	n.mu.Unlock()
 	f.handle("session.snapshot", func(map[string]any) any { return herdrFail{Code: "boom", Message: "herdr is gone"} })
 	f.handle("session.list", func(map[string]any) any { return herdrFail{Code: "boom", Message: "herdr is gone"} })
@@ -149,9 +154,9 @@ func TestPaneAddressReachesOnlyTheTerminal(t *testing.T) {
 // A shell pane streams like an agent's: terminal.watch on its address starts the observe on that pane.
 func TestTerminalWatchStreamsAShellByPaneAddress(t *testing.T) {
 	streamingHerdr()
-	n := &Node{agents: map[string]host.Agent{}, state: newState(),
-		hosts:   herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)}),
-		layouts: map[string]layout{host.Herdr: {panes: []host.Agent{{PaneID: "w1:p1"}}, at: time.Now()}}}
+	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: newState(),
+		hosts: herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)})}
+	n.hostBook.AcceptLayout(host.Herdr, 0, panes.NewLayout(nil, nil, []host.Agent{{PaneID: "w1:p1"}}, nil, time.Now()))
 	ctx := context.Background()
 	res, err := n.terminalWatch(ctx, "pane:w1:p1", nil)
 	if err != nil {
@@ -363,4 +368,50 @@ func TestPanesListSaysWhatEachHostCanDo(t *testing.T) {
 	if drivesScreen(&bmxStubHost{}) {
 		t.Error("botmux's terminals are driven by the node")
 	}
+}
+
+func seedLiveAgentsLocked(n *Node, agents map[string]host.Agent) {
+	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(agents, n.panes.OnAgentsListSnapshot()))
+}
+func seedLiveAgentLocked(n *Node, id string, a host.Agent) {
+	rows := n.panes.AgentsSnapshot()
+	rows[id] = a
+	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(rows, n.panes.OnAgentsListSnapshot()))
+}
+func deleteLiveAgentLocked(n *Node, id string) {
+	rows := n.panes.AgentsSnapshot()
+	delete(rows, id)
+	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(rows, n.panes.OnAgentsListSnapshot()))
+}
+func setAgentsListMarkerLocked(n *Node, id string, on bool) {
+	m := n.panes.OnAgentsListSnapshot()
+	if on && m == nil {
+		m = map[string]bool{}
+	}
+	if on {
+		m[id] = true
+	} else {
+		delete(m, id)
+	}
+	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(n.panes.AgentsSnapshot(), m))
+}
+
+// relabelPaneLocked simulates a scan binding rename through the commit; the caller holds n.mu.
+func relabelPaneLocked(n *Node, pane, id string) string {
+	prev := n.panes.Session(pane)
+	plan := panes.NewScanPlan(n.panes.AgentsSnapshot(), n.panes.OnAgentsListSnapshot()).WithRelabel(pane, id)
+	n.panes.CommitScan(n.paneGrantsLocked(), plan)
+	return prev
+}
+
+func seedOnAgentsListLocked(n *Node, markers map[string]bool) {
+	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(n.panes.AgentsSnapshot(), maps.Clone(markers)))
+}
+
+func seedAliasLocked(n *Node, old, id, pane string) {
+	n.panes.RegisterAliasForTest(old, id, pane)
+}
+
+func seedLastPanesLocked(n *Node, panes map[string]string) {
+	n.panes.SetLastPanesForTest(panes)
 }

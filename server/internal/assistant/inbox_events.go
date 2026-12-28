@@ -196,11 +196,11 @@ func sentLink(it *InboxItem) *InboxChainLink {
 // noteHandling records that a processing conversation took the item. Under b.mu.
 func (b *inboxBook) noteHandling(it *InboxItem, machineID, sessionID string, reused ...bool) {
 	if slices.ContainsFunc(it.Chain, func(e InboxChainEntry) bool {
-		return e.Kind == ChainHandling && e.Link != nil && e.Link.SessionID == sessionID
+		return e.Kind == ChainHandling && inboxChainSession(e, machineID, sessionID)
 	}) {
 		return
 	}
-	b.ChainAdd(it, InboxChainEntry{Kind: ChainHandling, Text: i18n.T(b.UserLang(), inboxcontext.HandlingChainKey(reused)),
+	b.ChainAdd(it, InboxChainEntry{Kind: ChainHandling, Detail: machineID, Text: i18n.T(b.UserLang(), inboxcontext.HandlingChainKey(reused)),
 		Link: &InboxChainLink{Type: LinkSession, MachineID: machineID, SessionID: sessionID}})
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/errreport"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 )
 
@@ -157,10 +158,10 @@ func (h *Hub) errorRoute(method, path string) string {
 		return "GET /share/{capability}"
 	case strings.HasPrefix(path, publicshare.AgentSharePrefix):
 		return "GET " + publicshare.AgentSharePrefix + "{capability}"
-	case path == installScriptPath+"<code>/docker":
-		return "GET " + installScriptPath + "{code}/docker"
-	case strings.HasPrefix(path, installScriptPath):
-		return "GET " + installScriptPath + "{code}"
+	case path == federation.InstallScriptPath+"<code>/docker":
+		return "GET " + federation.InstallScriptPath + "{code}/docker"
+	case strings.HasPrefix(path, federation.InstallScriptPath):
+		return "GET " + federation.InstallScriptPath + "{code}"
 	}
 	if h.apiMux == nil || !strings.HasPrefix(path, "/api/v1/") {
 		return ""

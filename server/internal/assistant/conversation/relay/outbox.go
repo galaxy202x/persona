@@ -24,6 +24,9 @@ func NewOutbox[M, R any](mu sync.Locker, queues Queues[M], record Record[R]) Out
 	return Outbox[M, R]{mu: mu, queues: queues, record: record}
 }
 
+// Record lends the feature's saved record to an operation that needs it directly (EnqueueNoted).
+func (o Outbox[M, R]) Record() Record[R] { return o.record }
+
 // Queues is every receiver's queue in the saved relay state. A receiver with nothing waiting has none.
 type Queues[M any] interface {
 	// Load reads the state unless it is in memory, and reports whether it is now.

@@ -117,6 +117,8 @@ func (s *Service) nodeOfflineSince(machine string) (time.Time, bool) {
 // After a reboot or a long outage it also sweeps affected tasks.
 func (s *Service) NodeConnected(ctx context.Context, machine string) {
 	if machine != "" {
+		s.chans.recovery.NodeRecovered(machine, s.canonical(machine))
+		s.keptMessages().WakeForMachine(ctx, machine, s.canonical(machine))
 		s.models().InvalidateLauncherListCache(machine)
 		s.models().HealthMachineConnected(ctx, machine)
 		s.startNodeReachable(ctx, machine)

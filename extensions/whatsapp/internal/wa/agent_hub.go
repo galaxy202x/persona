@@ -120,6 +120,7 @@ type hubError struct {
 	retryable          *bool
 	delivered          string
 	retryAfter         time.Duration
+	body               []byte
 	cause              error
 }
 
@@ -140,12 +141,13 @@ func (h *hubAPI) call(ctx context.Context, method, path string, in, out any) err
 }
 
 func (h *hubAPI) callWithStatus(ctx context.Context, method, path string, in, out any) (int, error) {
-	return h.callWithHeaders(ctx, method, path, nil, in, out)
+	status, _, err := h.callWithHeaders(ctx, method, path, nil, in, out)
+	return status, err
 }
 
-func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, headers map[string]string, in, out any) (int, error) {
+func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, headers map[string]string, in, out any) (int, http.Header, error) {
 	if h == nil {
-		return 0, errors.New("the hub's API is not available to the plugin (permissions.hub)")
+		return 0, nil, errors.New("the hub's API is not available to the plugin (permissions.hub)")
 	}
 	var query url.Values
 	if method == http.MethodGet {
@@ -157,13 +159,13 @@ func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, heade
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, h.base+path, body)
 	if err != nil {
-		return 0, err
+		return 0, nil, redactHubTransportError(err, h.token)
 	}
 	if query != nil {
 		req.URL.RawQuery = query.Encode()
@@ -179,7 +181,10 @@ func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, heade
 	}
 	resp, err := h.http.Do(req)
 	if err != nil {
-		return 0, redactHubTransportError(err, h.token)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return 0, nil, redactHubTransportError(err, h.token)
 	}
 	defer resp.Body.Close()
 	raw, readErr := readLimitedBody(resp.Body, hubMaxResponseBytes)
@@ -203,7 +208,7 @@ func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, heade
 		if e.Error == "" {
 			e.Error = resp.Status
 		}
-		return resp.StatusCode, &hubError{
+		return resp.StatusCode, resp.Header, &hubError{
 			method:             method,
 			path:               path,
 			status:             resp.StatusCode,
@@ -218,11 +223,12 @@ func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, heade
 			retryable:          e.Retryable,
 			delivered:          strings.TrimSpace(e.Delivered),
 			retryAfter:         parseRetryAfter(resp.Header.Get("Retry-After"), e.RetryAfter, time.Now()),
+			body:               raw,
 		}
 	}
 	if readErr != nil {
 		if method != http.MethodGet && method != http.MethodHead {
-			return resp.StatusCode, &hubError{
+			return resp.StatusCode, resp.Header, &hubError{
 				method:    method,
 				path:      path,
 				status:    resp.StatusCode,
@@ -231,19 +237,19 @@ func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, heade
 				cause:     readErr,
 			}
 		}
-		return resp.StatusCode, fmt.Errorf("hub %s %s: reading response: %w", method, path, readErr)
+		return resp.StatusCode, resp.Header, fmt.Errorf("hub %s %s: reading response: %w", method, path, readErr)
 	}
 	if out != nil {
 		if dst, ok := out.(*[]byte); ok {
 			*dst = append((*dst)[:0], raw...)
-			return resp.StatusCode, nil
+			return resp.StatusCode, resp.Header, nil
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
-			return resp.StatusCode, nil
+			return resp.StatusCode, resp.Header, nil
 		}
 		if err := json.Unmarshal(raw, out); err != nil {
 			if method != http.MethodGet && method != http.MethodHead {
-				return resp.StatusCode, &hubError{
+				return resp.StatusCode, resp.Header, &hubError{
 					method:    method,
 					path:      path,
 					status:    resp.StatusCode,
@@ -252,10 +258,10 @@ func (h *hubAPI) callWithHeaders(ctx context.Context, method, path string, heade
 					cause:     err,
 				}
 			}
-			return resp.StatusCode, err
+			return resp.StatusCode, resp.Header, err
 		}
 	}
-	return resp.StatusCode, nil
+	return resp.StatusCode, resp.Header, nil
 }
 
 func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {

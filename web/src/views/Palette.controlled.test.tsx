@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { when, whenExact } from "../lib/format";
 import type { InboxItem } from "../lib/inbox";
 import type { PaletteCommand } from "../lib/palette";
 import { NO_PINS } from "../lib/pins";
@@ -428,6 +429,23 @@ describe("Palette with controlled props", () => {
       await mount(controlledBase({ pages, query }));
       expect(optionByText("Future page")).toBeUndefined();
       if (!query) expect(optionByText("Shell Settings")).toBeDefined();
+    }
+  });
+
+  it("draws the list times by the one time rule: a moment before today is its date, not 'Yesterday'", async () => {
+    const offline: Session = { ...AGENT_SESSION, session_id: "s2", title: "Offline Agent Work", status: "offline", state: "offline" };
+    await mount(controlledBase({ sessions: [AGENT_SESSION, offline] }));
+    for (const [title, at] of [
+      ["Trip Planning", "2026-11-20T09:00:00Z"],
+      ["Offline Agent Work", "2026-11-20T10:00:00Z"],
+      ["Quarterly roadmap review", "2026-11-20T08:00:00Z"],
+    ] as const) {
+      const time = optionByText(title)?.querySelector("time");
+      expect(time, title).not.toBeNull();
+      expect(time!.getAttribute("datetime"), title).toBe(at);
+      expect(time!.querySelector('[aria-hidden="true"]')?.textContent, title).toBe(when(at));
+      expect(time!.textContent, title).not.toMatch(/Yesterday|昨天|昨日/);
+      expect(time!.getAttribute("title"), title).toBe(whenExact(at));
     }
   });
 

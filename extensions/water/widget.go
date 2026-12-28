@@ -71,6 +71,9 @@ func (a *app) sendWidgets(ctx context.Context) {
 }
 
 func (a *app) renderWidget(_ context.Context, r *ext.UIRequest) (*wire.View, error) {
+	if r == nil {
+		return nil, fmt.Errorf("missing UI request")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()

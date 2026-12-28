@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check Apple SwiftUI and Mac Loom shell module and import boundaries (#33969).
+"""Check Apple SwiftUI shell module and import boundaries (#33969).
 
-Uses the shared native governance Swift/Loom lexer and slot catalog so comments,
+Uses the shared native governance Swift lexer and slot catalog so comments,
 localized copy, raw strings, and regex literals never trigger false positives.
 """
 import argparse
@@ -33,18 +33,11 @@ SHELL_SURFACES = {
     "keyboard-shortcuts",
 }
 
-# Registered Apple/iOS/macOS shell hosts from spec/ui-governance/slots.json plus Mac shell controllers/screens.
+# Registered Apple SwiftUI shell hosts from spec/ui-governance/slots.json.
 SHELL_HOSTS = {
     path
     for (path, _), roles in CATALOG.locations.items()
     if path.startswith(APPLE) and any(surface in SHELL_SURFACES for _, surface, _, _ in roles)
-} | {
-    "apple/Mac/Sources/PersonaMac/AppController.swift",
-    "apple/Mac/Sources/PersonaMac/HostLibraries.swift",
-    "apple/Mac/Sources/PersonaMac/MainWindow.swift",
-    "apple/Mac/Sources/PersonaMac/ScreenHost.swift",
-    "apple/Mac/Sources/PersonaMacLoom/Screens/session.loom",
-    "apple/Mac/Sources/PersonaMacLoom/Screens/persona.loom",
 }
 
 HEADLESS_ROOTS = (
@@ -55,8 +48,6 @@ HEADLESS_ROOTS = (
     "apple/Packages/PersonaNavigationSchedules/Sources/",
     "apple/Packages/PersonaAgentSwitch/Sources/",
     "apple/Packages/TasksKernel/Sources/",
-    "apple/Mac/Sources/PersonaMacKit/",
-    "apple/Mac/Sources/PersonaMacLoom/",
 )
 
 SHARED_ROOT = "apple/Shared/"
@@ -76,7 +67,7 @@ STANDALONE_FEATURE_ROOTS = (
     "apple/Persona/Views/Knowledge/",
 )
 
-FORBIDDEN_HEADLESS_IMPORTS = {"Persona", "PersonaMac"}
+FORBIDDEN_HEADLESS_IMPORTS = {"Persona"}
 
 # Shared layout, embedding, and presentation symbols declared inside mixed shell files.
 # Reading these does not grant access to shell containers, menus, or navigation hosts, and
@@ -87,6 +78,8 @@ SHARED_EXPORTS = {
     "ComposerSurface",
     "ComposerModelLabel",
     "SidebarRoute",
+    # Generic vertical-bar layout helper used by standalone feature pages; it only reads the environment.
+    "WithVerticalBars",
 }
 SHARED_MEMBERS = {
     "AgentActionItem": {"screenTitle"},
@@ -108,7 +101,7 @@ def is_production_apple_source(rel):
         return False
     if rel.endswith(".swift"):
         return not rel.endswith(("Tests.swift", "Test.swift"))
-    return rel.startswith("apple/Mac/Sources/PersonaMacLoom/Screens/") and rel.endswith(".loom") and not rel.endswith(".test.loom")
+    return False
 
 
 def swift_imports(source):
@@ -249,12 +242,12 @@ def violations(path, source, shell_types, module_types):
     shell_names = set(shell_types)
     module_names = set(module_types)
 
-    # 1. Headless packages and Mac core kits must never import or reference app shell hosts.
+    # 1. Headless packages must never import or reference app shell hosts.
     if path.startswith(HEADLESS_ROOTS):
         for mod in imports:
             if mod in FORBIDDEN_HEADLESS_IMPORTS:
                 yield f"{path}: headless/core package cannot import app shell module {mod}"
-        for sym, _ in symbol_references(source, shell_names - {"Shortcuts"}):
+        for sym, _ in symbol_references(source, shell_names):
             owner = shell_types[sym]
             if owner != path:
                 yield f"{path}: headless/core package cannot reference shell host {sym} ({owner})"

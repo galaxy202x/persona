@@ -99,8 +99,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function HookProbe({ id, onState }: { id: string; onState: (s: ReturnType<typeof useReview>) => void }) {
-  const state = useReview(id);
+function HookProbe({ id, manager, onState }: { id: string; manager?: string; onState: (s: ReturnType<typeof useReview>) => void }) {
+  const state = useReview(id, true, manager);
   onState(state);
   return <div data-review={state.review?.id ?? ""} data-state={state.review?.state ?? ""} data-title={state.review?.title ?? ""} data-error={state.error ?? ""} />;
 }
@@ -186,6 +186,33 @@ describe("useReview async race & polling safety", () => {
     setToken("tok-b");
     req1.d.resolve(makeReview("2026-W49", "ready", "Old account review"));
     await flush();
+    expect(latest.review).toBeNull();
+  });
+
+  it("clears previous manager review and error immediately when manager changes for the same review id", async () => {
+    let latest!: ReturnType<typeof useReview>;
+    act(() => root.render(<HookProbe id="2026-W49" manager="work" onState={(s) => { latest = s; }} />));
+    const reqWork = hub.getRequests[0]!;
+    reqWork.d.resolve(makeReview("2026-W49", "ready", "Work W49"));
+    await flush();
+    expect(latest.review?.title).toBe("Work W49");
+
+    // Switch to another manager with the same week id; previous manager's review must not linger.
+    act(() => root.render(<HookProbe id="2026-W49" manager="home" onState={(s) => { latest = s; }} />));
+    expect(latest.review).toBeNull();
+    expect(latest.error).toBeNull();
+    expect(hub.getRequests).toHaveLength(2);
+    const reqHome = hub.getRequests[1]!;
+
+    // If the new manager fails (e.g. 404), the previous manager's review must still stay cleared.
+    reqHome.d.reject(new Error("not found"));
+    await flush();
+    expect(latest.review).toBeNull();
+    expect(latest.error).toBe("not found");
+
+    // Switching back to work must clear home's error immediately while reloading.
+    act(() => root.render(<HookProbe id="2026-W49" manager="work" onState={(s) => { latest = s; }} />));
+    expect(latest.error).toBeNull();
     expect(latest.review).toBeNull();
   });
 });

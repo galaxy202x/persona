@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import type { DesktopDictationErrorCode, DesktopDictationEvent } from "../../spec/desktop-bridge.js";
 
 const EXIT_DRAIN_MS = 200;
+const KILL_ESCALATE_MS = 1500;
 const VALID_ERRORS = new Set<DesktopDictationErrorCode>([
   "not-allowed",
   "speech-denied",
@@ -106,7 +107,7 @@ export class DesktopDictation {
       if (event.type === "transcript" || event.type === "done") this.latest = event.text;
       if (event.type === "done" || event.type === "error") {
         this.clear(child);
-        child.kill();
+        this.terminateChild(child, exited);
         this.send(event);
         return;
       }
@@ -119,6 +120,7 @@ export class DesktopDictation {
     child.on("error", () => {
       if (this.child !== child) return;
       this.clear(child);
+      this.killNow(child, exited);
       this.send({ type: "error", code: "failed" });
     });
     child.on("close", code => {
@@ -156,15 +158,52 @@ export class DesktopDictation {
       if (this.child !== child) return;
       const text = this.latest;
       this.clear(child);
-      child.kill("SIGKILL");
+      this.killNow(child, false);
       this.send({ type: "done", text });
     }, 1800);
+    this.timer.unref?.();
   }
   cancel(): void {
     const child = this.child;
     if (!child) return;
     this.clear(child);
-    child.kill("SIGKILL");
+    this.killNow(child, false);
+  }
+  private killNow(child: ChildProcessWithoutNullStreams, alreadyExited: boolean): void {
+    if (alreadyExited || child.exitCode != null || child.signalCode != null) return;
+    try { child.kill("SIGKILL"); } catch {}
+  }
+  private terminateChild(child: ChildProcessWithoutNullStreams, alreadyExited: boolean): void {
+    if (alreadyExited || child.exitCode != null || child.signalCode != null) return;
+    let settled = false;
+    let escalateTimer: ReturnType<typeof setTimeout> | undefined;
+    const onDone = () => {
+      if (settled) return;
+      settled = true;
+      if (escalateTimer) {
+        clearTimeout(escalateTimer);
+        escalateTimer = undefined;
+      }
+      child.off("exit", onDone);
+      child.off("close", onDone);
+    };
+    child.once("exit", onDone);
+    child.once("close", onDone);
+    try {
+      child.kill();
+    } catch {
+      onDone();
+      return;
+    }
+    if (settled || child.exitCode != null || child.signalCode != null) {
+      onDone();
+      return;
+    }
+    escalateTimer = setTimeout(() => {
+      onDone();
+      this.killNow(child, false);
+    }, KILL_ESCALATE_MS);
+    escalateTimer.unref?.();
   }
   private clear(child: ChildProcessWithoutNullStreams): void {
     if (this.child !== child) return;

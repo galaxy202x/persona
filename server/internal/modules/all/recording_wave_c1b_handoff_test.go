@@ -40,8 +40,8 @@ func TestRecordingC5eHandoffSealedAndLegacyRollbackLinked(t *testing.T) {
 		t.Error("recording must opt into controlled AutoHandoff in Wave C6/C7")
 	}
 
-	if !meetingbook.RecordingInBuild(set) {
-		t.Fatal("meetingbook.RecordingInBuild is false in the full build")
+	if !meetingbook.RecordingCompiled() {
+		t.Fatal("meetingbook.RecordingCompiled is false in the full build")
 	}
 	ids := make([]string, 0, len(Builtin()))
 	for _, m := range Builtin() {

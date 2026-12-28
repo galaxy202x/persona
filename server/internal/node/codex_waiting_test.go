@@ -609,7 +609,8 @@ func TestCodexWaitPromotionPreservesExistingTargetAndGrant(t *testing.T) {
 	tok := bindReadonlyReport(t, n, "w1:p2", w.ID())
 	listed := map[string]bool{w.ID(): true} // as a list being built holds it
 	n.mu.Lock()
-	n.agents[w.ID()], n.onAgentsList = host.Agent{Agent: "codex", PaneID: w.Pane()}, listed
+	seedLiveAgentLocked(n, w.ID(), host.Agent{Agent: "codex", PaneID: w.Pane()})
+	seedOnAgentsListLocked(n, listed)
 	n.mu.Unlock()
 	if !n.attachCodexWait(t.Context(), w, startThread, "existing target") || !listed[w.ID()] || listed[startThread] {
 		t.Fatalf("waiting row did not promote, or the map a build holds was edited: %v", listed)

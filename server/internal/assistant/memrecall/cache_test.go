@@ -172,11 +172,12 @@ func TestBatchCacheStaleWhileRevalidateAndBackoff(t *testing.T) {
 		t.Fatalf("post-recovery retained batch = %v, want rule-2", got)
 	}
 
-	// 5. Generation change must NOT keep stale data from the previous generation.
+	// 5. Generation change whose read fails within stale window retains the last non-empty batch
+	// rather than wiping standing memory to empty on timeout.
 	src.mu.Lock()
 	src.gen++
 	src.mu.Unlock()
-	if got, err = c.Get(ctx, time.Second, errSlow); err != nil || len(got) != 0 || src.readCount(t, c) != 9 {
+	if got, err = c.Get(ctx, time.Second, errSlow); err != nil || !slices.Equal(got, []string{"proj-alpha:rule-2"}) || src.readCount(t, c) != 9 {
 		t.Fatalf("gen change with failure: got=%v err=%v reads=%d", got, err, src.readCount(t, c))
 	}
 	if c.Failures() != 1 {
@@ -319,7 +320,8 @@ func TestBatchCacheInvalidateAndNotifyChange(t *testing.T) {
 		t.Fatalf("coalesced burst read count = %d, want 5 (1 in-flight + 1 coalesced follow-up)", n)
 	}
 
-	// 5b. Unlike data invalidation, a configuration generation change must NOT serve old-generation entries via Cached().
+	// 5b. A configuration generation change serves the previous non-empty batch via Cached() while
+	// the new generation's background read is in flight, then switches once the read succeeds.
 	genStarted := make(chan struct{})
 	genRelease := make(chan struct{})
 	src.mu.Lock()
@@ -332,13 +334,16 @@ func TestBatchCacheInvalidateAndNotifyChange(t *testing.T) {
 		}
 	}
 	src.mu.Unlock()
-	if got := c.Cached(ctx); len(got) != 0 {
-		t.Fatalf("Cached after config gen bump = %v, want empty", got)
+	if got := c.Cached(ctx); !slices.Equal(got, []string{"entry-v5-coalesced"}) {
+		t.Fatalf("Cached during config gen bump = %v, want retained v5", got)
 	}
 	<-genStarted
 	close(genRelease)
 	if src.readCount(t, c) != 6 {
 		t.Fatalf("config gen read count = %d, want 6", src.readCount(t, c))
+	}
+	if got := c.Cached(ctx); !slices.Equal(got, []string{"entry-new-gen"}) {
+		t.Fatalf("Cached after config gen refresh = %v, want entry-new-gen", got)
 	}
 
 	// 6. Failure on NotifyChange keeps prior good batch and enters normal 10s backoff;
@@ -554,5 +559,157 @@ func TestBatchCacheEventDrivenAndDayRollover(t *testing.T) {
 	}
 	if !slices.Equal(reasons, wantReasons) {
 		t.Fatalf("observed context reasons = %v, want %v", reasons, wantReasons)
+	}
+}
+
+// TestBatchCacheRetainsLastGoodAcrossGenerationChangeAndTimeout verifies:
+//   - while a generation-change background refresh is in flight, Cached() keeps serving the previous non-empty standing batch;
+//   - when the first read after a generation change times out/fails, the previous non-empty batch is retained rather than wiped to empty;
+//   - once a subsequent read succeeds, the cache immediately switches to the new list (including rule revocation and 0-source disabled extension clearing).
+func TestBatchCacheRetainsLastGoodAcrossGenerationChangeAndTimeout(t *testing.T) {
+	ctx := context.Background()
+	errSlow := errors.New("slow")
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 27, 8, 40, 0, 0, time.UTC)
+	gen := uint64(1)
+	batch := []string{"standing:rule-keep", "standing:rule-revoke"}
+	outcome := ReadOutcome{}.WithSource(false)
+	reads := 0
+	var onRead func(n int)
+
+	c := NewBatchCache(
+		func(_ context.Context) ([]string, ReadOutcome) {
+			mu.Lock()
+			reads++
+			n, b, out, hook := reads, slices.Clone(batch), outcome, onRead
+			mu.Unlock()
+			if hook != nil {
+				hook(n)
+			}
+			return b, out
+		},
+		func() uint64 {
+			mu.Lock()
+			defer mu.Unlock()
+			return gen
+		},
+		func(b []string) bool { return len(b) > 0 },
+		func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
+	)
+
+	// Prime cache on generation 1.
+	got, err := c.Get(ctx, time.Second, errSlow)
+	if err != nil || !slices.Equal(got, []string{"standing:rule-keep", "standing:rule-revoke"}) {
+		t.Fatalf("initial prime = %v, %v", got, err)
+	}
+
+	// 1. Settings change bumps generation; background refresh is in flight and slow.
+	// Cached() must continue returning the previous non-empty standing list.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	mu.Lock()
+	gen = 2
+	batch = nil
+	outcome = ReadOutcome{}.WithSource(true) // simulates 10s timeout failure
+	onRead = func(n int) {
+		if n == 2 {
+			close(started)
+			<-release
+		}
+	}
+	mu.Unlock()
+
+	if during := c.Cached(ctx); !slices.Equal(during, []string{"standing:rule-keep", "standing:rule-revoke"}) {
+		t.Fatalf("Cached() during in-flight generation refresh = %v, want previous non-empty batch", during)
+	}
+	<-started
+	close(release)
+	if err := c.Wait(ctx); err != nil {
+		t.Fatalf("wait failed read: %v", err)
+	}
+
+	// 2. First post-generation read timed out/failed: cache must retain previous non-empty batch.
+	if afterFail := c.Cached(ctx); !slices.Equal(afterFail, []string{"standing:rule-keep", "standing:rule-revoke"}) {
+		t.Fatalf("Cached() after generation-change timeout = %v, want retained non-empty batch", afterFail)
+	}
+	if c.Failures() != 1 {
+		t.Fatalf("Failures() after generation-change timeout = %d, want 1", c.Failures())
+	}
+
+	// 3a. Recovery read succeeds with one rule revoked: switches immediately and drops revoked rule.
+	mu.Lock()
+	onRead = nil
+	batch = []string{"standing:rule-keep"}
+	outcome = ReadOutcome{}.WithSource(false)
+	now = now.Add(CacheRetryBase + time.Second)
+	mu.Unlock()
+
+	if _, err := c.Get(ctx, time.Second, errSlow); err != nil {
+		t.Fatalf("after recovery Get: %v", err)
+	}
+	if err := c.Wait(ctx); err != nil {
+		t.Fatalf("wait recovery read: %v", err)
+	}
+	if afterRecover := c.Cached(ctx); !slices.Equal(afterRecover, []string{"standing:rule-keep"}) || c.Failures() != 0 {
+		t.Fatalf("Cached() after recovery = %v (failures=%d), want [standing:rule-keep]", afterRecover, c.Failures())
+	}
+
+	// 3b. A subsequent failure/timeout after recovery must retain only [standing:rule-keep] and never resurrect rule-revoke.
+	mu.Lock()
+	batch = nil
+	outcome = ReadOutcome{}.WithSource(true)
+	now = now.Add(CacheFresh + time.Second)
+	mu.Unlock()
+	if _, err := c.Get(ctx, time.Second, errSlow); err != nil {
+		t.Fatalf("post-recovery timeout Get: %v", err)
+	}
+	if err := c.Wait(ctx); err != nil {
+		t.Fatalf("wait post-recovery timeout: %v", err)
+	}
+	if afterFail2 := c.Cached(ctx); !slices.Equal(afterFail2, []string{"standing:rule-keep"}) {
+		t.Fatalf("Cached() after second timeout = %v, want [standing:rule-keep] (never revoked rule)", afterFail2)
+	}
+
+	// 3c. An active source succeeding with zero entries (!failed) must clear the cache immediately.
+	mu.Lock()
+	batch = nil
+	outcome = ReadOutcome{}.WithSource(false)
+	now = now.Add(CacheRetryBase + time.Second)
+	mu.Unlock()
+	if _, err := c.Get(ctx, time.Second, errSlow); err != nil {
+		t.Fatalf("active source zero-entries Get: %v", err)
+	}
+	if err := c.Wait(ctx); err != nil {
+		t.Fatalf("wait active source zero-entries: %v", err)
+	}
+	if afterZero := c.Cached(ctx); len(afterZero) != 0 {
+		t.Fatalf("Cached() after active source returned zero entries = %v, want empty", afterZero)
+	}
+
+	// 3d. Re-prime then disable/uninstall all memory sources (0 configured sources, zero ReadOutcome):
+	// cache must clear cleanly rather than keeping dead entries.
+	mu.Lock()
+	gen = 3
+	batch = []string{"standing:rule-readded"}
+	outcome = ReadOutcome{}.WithSource(false)
+	mu.Unlock()
+	if readded, err := c.Get(ctx, time.Second, errSlow); err != nil || !slices.Equal(readded, []string{"standing:rule-readded"}) {
+		t.Fatalf("re-prime Get = %v, %v", readded, err)
+	}
+	mu.Lock()
+	gen = 4
+	batch = nil
+	outcome = ReadOutcome{} // 0 configured sources, !failed
+	mu.Unlock()
+
+	if cleared, err := c.Get(ctx, time.Second, errSlow); err != nil || len(cleared) != 0 {
+		t.Fatalf("disabled extension Get = %v, %v, want empty", cleared, err)
+	}
+	if afterClear := c.Cached(ctx); len(afterClear) != 0 {
+		t.Fatalf("Cached() after disabling extension = %v, want empty", afterClear)
 	}
 }

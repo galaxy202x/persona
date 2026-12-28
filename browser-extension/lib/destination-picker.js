@@ -300,8 +300,8 @@
       activate(-1);
       trigger.setAttribute("aria-expanded", "false");
       search.setAttribute("aria-expanded", "false");
-      view.removeEventListener("resize", placePanel);
-      view.removeEventListener("scroll", placePanel, true);
+      view?.removeEventListener("resize", placePanel);
+      view?.removeEventListener("scroll", placePanel, true);
       if (restoreFocus) trigger.focus({ preventScroll: true });
     }
 
@@ -316,8 +316,8 @@
       search.setAttribute("aria-expanded", "true");
       placePanel();
       renderResults(true);
-      view.addEventListener("resize", placePanel);
-      view.addEventListener("scroll", placePanel, true);
+      view?.addEventListener("resize", placePanel);
+      view?.addEventListener("scroll", placePanel, true);
       search.focus({ preventScroll: true });
       let reply;
       try { reply = await loadTargets(); } catch { /* Show the local fallback below. */ }
@@ -400,8 +400,15 @@
         if (!panel.hidden) renderResults();
       },
       setDisabled(disabled) {
-        if (disabled) close();
-        trigger.disabled = disabled;
+        const next = Boolean(disabled);
+        if (next) {
+          close();
+          ++selectionVersion;
+          selecting = false;
+          trigger.removeAttribute("aria-disabled");
+          error.textContent = "";
+        }
+        trigger.disabled = next;
       },
       dispose() {
         close();

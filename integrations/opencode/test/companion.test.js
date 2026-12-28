@@ -4632,3 +4632,75 @@ test('companion ignores stale refreshGateRules results that settle after a newer
   }
   assert.deepEqual(permResult, { outcome: { outcome: 'selected', optionId: 'reject' } })
 })
+
+test('companion assistant session.start preserves context and memory_dir on turn 1 and prompt-less start', async (t) => {
+  const n = await startFakeNode(t, { tools: [] })
+  const db = fakeV1Db()
+  const acp = new FakeAcpClient()
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'oc-start-mem-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const asstDir = join(dir, '.persona', 'assistant')
+  const memDir = join(asstDir, 'memory')
+  mkdirSync(memDir, { recursive: true })
+
+  const companion = createTestCompanion({
+    socketPath: n.path,
+    retryMs: 20,
+    pushDelayMs: 5,
+    home: dir,
+    openDb: db.openDb,
+    acp,
+    discoverModels: async () => [{ providerID: 'opencode-go', id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' }],
+  })
+  t.after(() => companion.stop())
+  await companion.start()
+  await n.ready
+
+  const seenPrompts = []
+  const permResults = []
+  acp.onPrompt = async (sessionId, blocks, client) => {
+    seenPrompts.push(blocks[0]?.text ?? '')
+    const mem = await client.onPermissionRequest({
+      sessionId,
+      toolCall: { toolCallId: `tc_mem_${seenPrompts.length}`, kind: 'edit', title: 'write', rawInput: { filePath: join(memDir, 'note.md') } },
+      options: [
+        { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+        { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+      ],
+    })
+    permResults.push(mem)
+    return { stopReason: 'end_turn' }
+  }
+
+  // 1. Assistant start with initial prompt must forward context and memory_dir to turn 1.
+  const startedWithPrompt = await n.peer.call('session.start', {
+    cwd: asstDir,
+    assistant: true,
+    prompt: 'write first note',
+    context: 'now=2026',
+    memory_dir: memDir,
+    client_msg_id: 'cm_start_mem_1',
+  })
+  const sid1 = startedWithPrompt.session.session_id
+  await companion.live.get(sid1).tail
+  assert.equal(seenPrompts[0], '<persona-context>\nnow=2026\n</persona-context>\n\nwrite first note')
+  assert.deepEqual(permResults[0], { outcome: { outcome: 'selected', optionId: 'once' } })
+  assert.equal(n.asked.length, 0)
+
+  // 2. Prompt-less assistant start with memory_dir persists memoryDir for subsequent sends.
+  const startedEmpty = await n.peer.call('session.start', {
+    cwd: asstDir,
+    assistant: true,
+    memory_dir: memDir,
+  })
+  const sid2 = startedEmpty.session.session_id
+  await n.peer.call('session.send', {
+    session_id: sid2,
+    text: 'write second note',
+    assistant: true,
+    client_msg_id: 'cm_start_mem_2',
+  })
+  await companion.live.get(sid2).tail
+  assert.deepEqual(permResults[1], { outcome: { outcome: 'selected', optionId: 'once' } })
+  assert.equal(n.asked.length, 0)
+})

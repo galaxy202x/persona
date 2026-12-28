@@ -659,4 +659,226 @@ struct ConversationPinsTests {
         let noPins = AutoConversationsView.orthogonalSections([today], pinnedIDs: [], customOrder: true, now: now)
         #expect(noPins.map(\.id) == ["recent"])
     }
+
+    // MARK: - Unified Pin ↔ Sidebar Tag Group Transitions (#45539)
+
+    private static func taggedSession(
+        _ id: String,
+        machine: String = "hub",
+        title: String? = nil,
+        tags: [String]? = nil,
+        state: String = "idle",
+        updated: TimeInterval = 1_760_000_000
+    ) throws -> Session {
+        let iso = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: updated))
+        let tagsField: String
+        if let tags {
+            let encoded = try String(decoding: JSONEncoder().encode(tags), as: UTF8.self)
+            tagsField = #","tags":\#(encoded)"#
+        } else {
+            tagsField = ""
+        }
+        let json = """
+        {"machine_id":"\(machine)","session_id":"\(id)","title":"\(title ?? id)","status":"\(state)","state":"\(state)",
+         "assistant":true,"archived":false,"updated_at":"\(iso)"\(tagsField)}
+        """
+        return try JSON.decoder.decode(Session.self, from: Data(json.utf8))
+    }
+
+    @Test func groupedResidentLeaderRendersOnlyInItsGroupWithoutDuplicatingInPinnedOrRecent() async throws {
+        let hub = FakeHub()
+        let model = try Self.makeModel(hub)
+        let main = try Self.taggedSession("main", updated: 500)
+        let pinChat = try Self.taggedSession("pin-1", title: "Pinned Chat", updated: 400)
+        let groupedLeader = try Self.taggedSession("grp-1", title: "Travel Chat", tags: ["travel", "loose"], state: "needs_you", updated: 300)
+        let recentChat = try Self.taggedSession("rec-1", title: "Recent Chat", tags: ["loose"], updated: 200)
+        let all = [main, pinChat, groupedLeader, recentChat]
+
+        // Server promotes grouped chat into `assistant.leaders` while keeping it out of `pinned_conversations`.
+        let stateJSON = """
+        {"machine_id":"hub","launcher":"claude","cwd":"/work","main":"main",
+         "leaders":["pin-1","grp-1"],
+         "conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[{"conversation_id":"pin-1","machine_id":"hub"}],
+         "conversation_groups":[{"tag":"travel","color":"blue"},{"tag":"work","color":"green"}],
+         "conversation_groups_conditional":true,
+         "conversations":[]}
+        """
+        model.assistantSettingsSaved(try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(stateJSON.utf8)))
+        model.applySessions([MachineRef(group: "", id: "hub"): all])
+
+        let chats = AssistantSidebarGroups.chats(model.assistantConversations, model: model, tasks: .none, open: false, includeGroups: true)
+        #expect(chats.directions.isEmpty)
+        #expect(chats.pinned.map(\.sessionID) == ["pin-1"])
+        #expect(chats.groups.map(\.group.tag) == ["travel", "work"])
+        #expect(chats.groups[0].sessions.map(\.sessionID) == ["grp-1"])
+        #expect(chats.groups[1].sessions.isEmpty)
+        #expect(chats.sections.waiting.isEmpty, "grouped chat with needs_you stays in its group and never duplicates into Waiting")
+        #expect(chats.sections.recent.map(\.sessionID) == ["rec-1"])
+
+        // Every conversation appears at most once across all sidebar slots.
+        let everywhere = [main.sessionID] + chats.directions.map(\.id) + chats.pinned.map(\.sessionID)
+            + chats.groups.flatMap { $0.sessions.map(\.sessionID) }
+            + chats.sections.waiting.map(\.sessionID) + chats.sections.recent.map(\.sessionID)
+        #expect(Set(everywhere).count == everywhere.count)
+    }
+
+    @Test func pinnedChatMovesDirectlyToGroupAndNewGroupWithSingleSlotOptimismAndRollback() async throws {
+        #expect(APIClient.assistantRoute("/api/v1/assistant/conversations/c1/group", query: [:]))
+        #expect(APIClient.assistantRoute("/api/v1/assistant/conversation-groups", query: [:]))
+
+        let hub = FakeHub()
+        let model = try Self.makeModel(hub)
+        let pinChat = try Self.taggedSession("pin-1", title: "Pinned Chat", tags: ["loose"], updated: 400)
+        let initialJSON = """
+        {"machine_id":"hub","launcher":"claude","cwd":"/work","main":"main",
+         "leaders":["pin-1"],
+         "conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[{"conversation_id":"pin-1","machine_id":"hub"}],
+         "conversation_groups":[{"tag":"travel","color":"blue"}],
+         "conversation_groups_conditional":true,
+         "conversations":[{"machine_id":"hub","session_id":"pin-1","title":"Pinned Chat","assistant":true,"tags":["loose"]}]}
+        """
+        let afterMoveJSON = """
+        {"machine_id":"hub","launcher":"claude","cwd":"/work","main":"main",
+         "leaders":["pin-1"],
+         "conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[],
+         "conversation_groups":[{"tag":"travel","color":"blue"},{"tag":"planning","color":"green"}],
+         "conversation_groups_conditional":true,
+         "conversations":[{"machine_id":"hub","session_id":"pin-1","title":"Pinned Chat","assistant":true,"tags":["loose","planning"]}]}
+        """
+        model.assistantSettingsSaved(try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(initialJSON.utf8)))
+        model.applySessions([MachineRef(group: "", id: "hub"): [pinChat]])
+
+        // Pinned chat is directly groupable without unpinning first, and shows no stale currentGroup.
+        #expect(model.canEditConversationGroup(pinChat))
+        #expect(model.sidebarGroupTag(for: pinChat) == nil)
+        let menuState = ConversationGroupMenuItems.menuState(
+            canEdit: model.canEditConversationGroup(pinChat),
+            groups: model.sidebarConversationGroups,
+            currentGroup: model.sidebarGroupTag(for: pinChat)
+        )
+        #expect(menuState.canCreate == true)
+        #expect(menuState.showsMoveToGroup == true)
+        #expect(menuState.showsRemoveFromGroup == false)
+
+        // Move pinned chat directly into a brand new group "planning" while verifying single-slot optimistic state.
+        var moveContinuation: CheckedContinuation<Data, Error>?
+        hub.onAsync("PUT", "/api/v1/assistant/conversations/pin-1/group") { _ in
+            try await withCheckedThrowingContinuation { continuation in
+                moveContinuation = continuation
+            }
+        }
+        hub.on("GET", "/api/v1/assistant", json: afterMoveJSON)
+
+        let moveTask = Task { await model.moveConversationToGroup(pinChat, group: "planning") }
+        for _ in 0..<200 where moveContinuation == nil { await Task.yield() }
+        #expect(moveContinuation != nil)
+
+        // While in-flight: optimistically unpinned and placed into the new group — never rendered in both slots.
+        #expect(!model.isConversationPinned("pin-1"))
+        #expect(model.sidebarConversationGroups.map(\.tag) == ["travel", "planning"])
+        let inFlightChats = AssistantSidebarGroups.chats(model.assistantConversations, model: model, tasks: .none, open: false, includeGroups: true)
+        #expect(inFlightChats.pinned.isEmpty)
+        #expect(inFlightChats.groups.first(where: { $0.group.tag == "planning" })?.sessions.map(\.sessionID) == ["pin-1"])
+
+        moveContinuation?.resume(returning: Data(#"{"ok":true,"changed":true}"#.utf8))
+        let moved = await moveTask.value
+        #expect(moved == true)
+        #expect(!model.isConversationPinned("pin-1"))
+        #expect(model.sidebarConversationGroups.map(\.tag) == ["travel", "planning"])
+        #expect(model.assistantConversations.first?.tags == ["loose", "planning"])
+
+        // Verify the request carried CAS expected_conversation_groups and next color.
+        let sentBody = try #require(hub.sent("PUT", "/api/v1/assistant/conversations/pin-1/group").first?.body)
+        let sentObj = try #require(try JSONSerialization.jsonObject(with: sentBody) as? [String: Any])
+        #expect(sentObj["group"] as? String == "planning")
+        #expect(sentObj["color"] as? String == "green")
+        let expectedSent = try #require(sentObj["expected_conversation_groups"] as? [[String: Any]])
+        #expect(expectedSent.count == 1 && expectedSent[0]["tag"] as? String == "travel")
+
+        // Now pin the grouped chat directly and simulate a failure: verify optimistic removal from group + clean rollback.
+        var pinContinuation: CheckedContinuation<Data, Error>?
+        hub.onAsync("POST", "/api/v1/assistant/conversations/pin-1/pin") { _ in
+            try await withCheckedThrowingContinuation { continuation in
+                pinContinuation = continuation
+            }
+        }
+        let pinTask = Task { await model.pinConversation("pin-1", machineID: "hub") }
+        for _ in 0..<200 where pinContinuation == nil { await Task.yield() }
+        #expect(pinContinuation != nil)
+
+        let pinInFlight = AssistantSidebarGroups.chats(model.assistantConversations, model: model, tasks: .none, open: false, includeGroups: true)
+        #expect(pinInFlight.pinned.map(\.sessionID) == ["pin-1"])
+        #expect(pinInFlight.groups.first(where: { $0.group.tag == "planning" })?.sessions.isEmpty == true)
+
+        pinContinuation?.resume(throwing: APIError(status: 500, message: "server error"))
+        await pinTask.value
+        // After failure: rolled back to the planning group, no longer pinned.
+        #expect(!model.isConversationPinned("pin-1"))
+        let afterRollback = AssistantSidebarGroups.chats(model.assistantConversations, model: model, tasks: .none, open: false, includeGroups: true)
+        #expect(afterRollback.pinned.isEmpty)
+        #expect(afterRollback.groups.first(where: { $0.group.tag == "planning" })?.sessions.map(\.sessionID) == ["pin-1"])
+    }
+
+    @Test func pinningGroupedChatAtomicallyClearsGroupTagAndUngroupingReturnsToRecent() async throws {
+        let hub = FakeHub()
+        let model = try Self.makeModel(hub)
+        let grouped = try Self.taggedSession("c1", title: "Grouped Chat", tags: ["travel", "keep-loose"], updated: 400)
+        let groupedJSON = """
+        {"machine_id":"hub","launcher":"claude","cwd":"/work","main":"main",
+         "leaders":["c1"],
+         "conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[],
+         "conversation_groups":[{"tag":"travel","color":"blue"}],
+         "conversation_groups_conditional":true,
+         "conversations":[{"machine_id":"hub","session_id":"c1","title":"Grouped Chat","assistant":true,"tags":["travel","keep-loose"]}]}
+        """
+        let pinnedJSON = """
+        {"machine_id":"hub","launcher":"claude","cwd":"/work","main":"main",
+         "leaders":["c1"],
+         "conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[{"conversation_id":"c1","machine_id":"hub"}],
+         "conversation_groups":[{"tag":"travel","color":"blue"}],
+         "conversation_groups_conditional":true,
+         "conversations":[{"machine_id":"hub","session_id":"c1","title":"Grouped Chat","assistant":true,"tags":["keep-loose"]}]}
+        """
+        model.assistantSettingsSaved(try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(groupedJSON.utf8)))
+        model.applySessions([MachineRef(group: "", id: "hub"): [grouped]])
+
+        hub.on("POST", "/api/v1/assistant/conversations/c1/pin",
+               json: #"{"conversation_id":"c1","pinned":true,"changed":true}"#)
+        hub.on("GET", "/api/v1/assistant", json: pinnedJSON)
+        await model.pinConversation("c1", machineID: "hub")
+
+        #expect(model.isConversationPinned("c1"))
+        #expect(model.assistantConversations.first?.tags == ["keep-loose"])
+        let afterPin = AssistantSidebarGroups.chats(model.assistantConversations, model: model, tasks: .none, open: false, includeGroups: true)
+        #expect(afterPin.pinned.map(\.sessionID) == ["c1"])
+        #expect(afterPin.groups.first?.sessions.isEmpty == true)
+
+        // Move back to travel, then remove from group -> lands in Recent with loose tag preserved.
+        let ungroupedJSON = """
+        {"machine_id":"hub","launcher":"claude","cwd":"/work","main":"main",
+         "leaders":[],
+         "conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[],
+         "conversation_groups":[{"tag":"travel","color":"blue"}],
+         "conversation_groups_conditional":true,
+         "conversations":[{"machine_id":"hub","session_id":"c1","title":"Grouped Chat","assistant":true,"tags":["keep-loose"]}]}
+        """
+        model.assistantSettingsSaved(try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(groupedJSON.utf8)))
+        model.applySessions([MachineRef(group: "", id: "hub"): [grouped]])
+        hub.on("PUT", "/api/v1/assistant/conversations/c1/group", json: #"{"ok":true,"changed":true}"#)
+        hub.on("GET", "/api/v1/assistant", json: ungroupedJSON)
+
+        let removed = await model.moveConversationToGroup(grouped, group: "")
+        #expect(removed == true)
+        let afterUngroup = AssistantSidebarGroups.chats(model.assistantConversations, model: model, tasks: .none, open: false, includeGroups: true)
+        #expect(afterUngroup.pinned.isEmpty)
+        #expect(afterUngroup.groups.first?.sessions.isEmpty == true)
+        #expect(afterUngroup.sections.recent.map(\.sessionID) == ["c1"])
+        #expect(model.assistantConversations.first?.tags == ["keep-loose"])
+    }
 }

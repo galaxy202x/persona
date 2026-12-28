@@ -7,7 +7,30 @@ import { Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExter
 import { moduleById, moduleOn, useModuleStates } from "../../core/module-host";
 import { moduleSwitchedOff } from "../../core/module-switch";
 import { currentLanguage, t } from "../../i18n";
-import { api, credentialOwner, subscribeCredentialOwner } from "../../lib/api";
+import { api, ApiError, credentialOwner, subscribeCredentialOwner } from "../../lib/api";
+import {
+  beginCompactionSave,
+  clearCompactionDraft,
+  clearCompactionWriteRefused,
+  COMPACT_IDLE_FIELDS,
+  COMPACT_NUMBER_FIELDS,
+  COMPACT_NUMBERS,
+  COMPACT_TOGGLE_FIELDS,
+  equalCompactionDrafts,
+  evaluateCompactionDraft,
+  extractConfirmedCompactionFields,
+  finishCompactionSave,
+  isCompactionDraftDirty,
+  isCompactionSaveInFlight,
+  isCompactionWriteRefused,
+  readCompactionDraft,
+  subscribeCompactionConfirmed,
+  subscribeCompactionDrafts,
+  writeCompactionDraft,
+  type CompactDraft,
+  type CompactNumberField,
+  type CompactToggleField,
+} from "../../lib/settings/compaction-drafts";
 import { ASSISTANT_PAGES_FEATURE } from "../../lib/extension-ui";
 import { lazyPage } from "../../lib/lazy-page";
 import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
@@ -18,6 +41,7 @@ import { integrationHref, settingsHref } from "../../lib/settings-href";
 import { githubAuthSettingsHref } from "../../lib/delivery-verification";
 import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
 import { refreshAssistant, useStore } from "../../lib/store";
+import { useManagerTaskContracts } from "../../lib/todos-split";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { usePublicUIPlacementsCapabilities } from "../../lib/ui-placements-plan";
@@ -88,7 +112,6 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   workspace_cleanup_retention?: string;
   workspace_reclaim_on_pr_merged?: boolean;
   workspace_reclaim_on_archive?: boolean;
-  tasks_kernel?: boolean;
   agent_tasks?: boolean;
   close_ended_terminals?: boolean;
   agent_cards_to_owner?: boolean;
@@ -146,26 +169,6 @@ const ROTATION_LIMITS = [
 ] as const;
 type RotationField = "idle_auto_rotate" | (typeof ROTATION_LIMITS)[number]["field"];
 
-// Compaction bounds match assistant/{profile,profile_write,idle_compact_settings,main_compact_window}.go.
-const IDLE_MINUTES = { min: 1, max: 1_440 };
-const IDLE_TOKENS = { min: 10_000, max: 10_000_000 };
-const COMPACT_NUMBERS = {
-  main_compact_window: { defaultValue: 400_000, min: 100_000, max: 10_000_000, range: "range_main" },
-  idle_auto_compact_minutes: { defaultValue: 30, ...IDLE_MINUTES, range: "range_minutes" },
-  idle_auto_compact_tokens: { defaultValue: 300_000, ...IDLE_TOKENS, range: "range_tokens" },
-  agy_idle_auto_compact_minutes: { defaultValue: 10, ...IDLE_MINUTES, range: "range_minutes" },
-  agy_idle_auto_compact_tokens: { defaultValue: 200_000, ...IDLE_TOKENS, range: "range_tokens" },
-  idle_release_minutes: { defaultValue: 20, min: 5, max: 55, range: "range_minutes" },
-} as const;
-type CompactNumberField = keyof typeof COMPACT_NUMBERS;
-const COMPACT_NUMBER_FIELDS = Object.keys(COMPACT_NUMBERS) as CompactNumberField[];
-const COMPACT_IDLE_FIELDS = {
-  idle_auto_compact: { minutes: "idle_auto_compact_minutes", tokens: "idle_auto_compact_tokens" },
-  agy_idle_auto_compact: { minutes: "agy_idle_auto_compact_minutes", tokens: "agy_idle_auto_compact_tokens" },
-} as const;
-type CompactToggleField = keyof typeof COMPACT_IDLE_FIELDS;
-const COMPACT_TOGGLE_FIELDS = Object.keys(COMPACT_IDLE_FIELDS) as CompactToggleField[];
-
 function supervisionModeOf(info: Pick<AutomationProfile, "auto_supervision_mode" | "auto_supervision_messages"> | null | undefined): string | undefined {
   if (typeof info?.auto_supervision_mode === "string") return info.auto_supervision_mode;
   if (typeof info?.auto_supervision_messages === "boolean") return info.auto_supervision_messages ? "all" : "off";
@@ -176,9 +179,10 @@ export interface AutomationPageProps {
   manager?: string;
   onTriageModel: () => void;
   onOpenAdmission?: () => void;
+  onAssistantProfile?: (manager: string, profile: Record<string, unknown>) => void;
 }
 
-export function AutomationPage({ manager, onTriageModel, onOpenAdmission }: AutomationPageProps) {
+export function AutomationPage({ manager, onTriageModel, onOpenAdmission, onAssistantProfile }: AutomationPageProps) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
   return (
     <ConfigurationManager manager={manager}>
@@ -189,6 +193,7 @@ export function AutomationPage({ manager, onTriageModel, onOpenAdmission }: Auto
           owner={owner}
           onTriageModel={onTriageModel}
           onOpenAdmission={onOpenAdmission}
+          onAssistantProfile={onAssistantProfile}
         />
       )}
     </ConfigurationManager>
@@ -200,11 +205,13 @@ function AutomationPageInner({
   owner,
   onTriageModel,
   onOpenAdmission,
+  onAssistantProfile,
 }: {
   manager: string;
   owner: string;
   onTriageModel: () => void;
   onOpenAdmission?: () => void;
+  onAssistantProfile?: (manager: string, profile: Record<string, unknown>) => void;
 }) {
   useModuleStates();
   const defaultId = useKnownDefault();
@@ -218,6 +225,7 @@ function AutomationPageInner({
   const phoneLayout = useMedia(SHEET_QUERY);
   const automationPlacements = projectUsageTaskOutcomesRow(publicPlacements, phoneLayout ? "compact" : "regular");
 
+  const taskContracts = useManagerTaskContracts(manager);
   const [info, setInfo] = useState<AutomationProfile | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -249,7 +257,10 @@ function AutomationPageInner({
         if (!automationProfileReadAllowed(readSeq, profileMutationSeqRef.current, {
           aborted: controller.signal.aborted,
           mounted: mountedRef.current,
-        })) return;
+        })) {
+          if (mountedRef.current && !controller.signal.aborted) setLoading(false);
+          return;
+        }
         setInfo(r);
         setError("");
         setLoading(false);
@@ -258,7 +269,10 @@ function AutomationPageInner({
         if (!automationProfileReadAllowed(readSeq, profileMutationSeqRef.current, {
           aborted: controller.signal.aborted,
           mounted: mountedRef.current,
-        })) return;
+        })) {
+          if (mountedRef.current && !controller.signal.aborted) setLoading(false);
+          return;
+        }
         setError(plainErrorText(e));
         setLoading(false);
       },
@@ -289,10 +303,18 @@ function AutomationPageInner({
             throw new Error(t(opts.unconfirmedKey ?? "settings-assistantsettings.save_failed", { error: "" }));
           }
         }
+        if (owner === credentialOwner()) clearCompactionWriteRefused(manager);
         setInfo((cur) => (cur ? { ...cur, ...r } : r));
         if (opts?.refresh) void Promise.resolve(refreshAssistant()).catch(() => {});
       } catch (e) {
-        setInfo(before);
+        if (before) {
+          const rollback = Object.fromEntries(
+            Object.keys(body).map((k) => [k, before[k as keyof AutomationProfile]]),
+          );
+          setInfo((cur) => (cur ? { ...cur, ...rollback } : before));
+        } else {
+          setInfo(before);
+        }
         toast(t("settings-assistantsettings.save_failed", { error: plainErrorText(e) }), "error");
       } finally {
         bumpProfileMutation();
@@ -316,6 +338,7 @@ function AutomationPageInner({
       try {
         const r = await scopedApi<AutomationProfile>("/assistant", { method: "PUT", json: body });
         if (r.manager !== manager || !isConfirmed(r)) throw new Error(t(unconfirmedKey));
+        if (owner === credentialOwner()) clearCompactionWriteRefused(manager);
         setInfo((cur) => (cur ? { ...cur, ...r } : r));
         if (opts?.refresh) void Promise.resolve(refreshAssistant()).catch(() => {});
       } catch (e) {
@@ -341,10 +364,14 @@ function AutomationPageInner({
     bumpProfileMutation();
     try {
       const saved = await scopedApi<AutomationProfile>("/assistant", { method: "PUT", json: patch });
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+        return saved as unknown as AutoCompactProfile;
+      }
       if (saved.manager !== manager) throw new Error(t("settings-autocompact.wrong_assistant"));
-      const fields = Object.keys(patch) as (keyof AutoCompactProfile)[];
-      const confirmed = Object.fromEntries(fields.map((f) => [f, saved[f]]));
-      setInfo((cur) => (cur ? { ...cur, ...confirmed } : cur));
+      const confirmed = extractConfirmedCompactionFields(patch, saved);
+      if (mountedRef.current && owner === credentialOwner() && Object.keys(confirmed).length > 0) {
+        setInfo((cur) => (cur ? { ...cur, ...confirmed } : cur));
+      }
       return saved;
     } finally {
       bumpProfileMutation();
@@ -435,6 +462,26 @@ function AutomationPageInner({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  // Apply confirmed compaction writes settled by a previous unmounted instance for the same credential + assistant.
+  useEffect(() => {
+    return subscribeCompactionConfirmed(manager, (confirmed) => {
+      if (!mountedRef.current || owner !== credentialOwner()) return;
+      bumpProfileMutation();
+      setInfo((cur) => (cur ? { ...cur, ...confirmed } : cur));
+    });
+  }, [manager, owner, bumpProfileMutation]);
+
+  // Share the verified target-assistant profile with SettingsV2Shell ("Modified only" filter) and clear stale 403s
+  // only when the Hub explicitly reports writable again.
+  useEffect(() => {
+    if (!info || info.manager !== manager || owner !== credentialOwner()) return;
+    const caps = info as { writable?: boolean; read_only?: boolean };
+    if (caps.writable === true || caps.read_only === false) {
+      clearCompactionWriteRefused(manager);
+    }
+    onAssistantProfile?.(manager, info as unknown as Record<string, unknown>);
+  }, [info, manager, owner, onAssistantProfile]);
 
   const chooseOrchestrationPolicy = async (policy: OrchestrationPolicy) => {
     if (busyField || policy === info?.orchestration_policy) return;
@@ -856,7 +903,7 @@ function AutomationPageInner({
             />
           )}
           {moduleById("task-workspace") && !moduleSwitchedOff("task-workspace") && (
-            info.tasks_kernel === true && moduleOn("task-workspace", undefined, manager) ? (
+            taskContracts && moduleOn("task-workspace", undefined, manager) ? (
               <Row
                 anchor="task-workspace-moved"
                 label={t("settings-assistantsettings.task_workspace_moved_label")}
@@ -864,7 +911,7 @@ function AutomationPageInner({
                 wrapHint
                 onClick={openTaskWorkspace}
               />
-            ) : typeof info.tasks_kernel === "boolean" && !readOnly ? (
+            ) : taskContracts && !readOnly ? (
               <Row
                 anchor="task-workspace-enable"
                 label={t("settings-assistantsettings.task_workspace_enable_label")}
@@ -1463,8 +1510,11 @@ function AutomationPageInner({
       {/* 7. Consolidated session compaction & idle release */}
       {info && (
         <SessionCompactionGroup
+          key={manager}
+          manager={manager}
           profile={info}
-          readOnly={readOnly}
+          readOnly={readOnly || readOnlySession}
+          readOnlySession={readOnlySession}
           onSave={saveAutoCompact}
         />
       )}
@@ -1479,89 +1529,266 @@ function AutomationPageInner({
   );
 }
 
-type CompactDraft = Partial<Record<CompactNumberField, string> & Record<CompactToggleField, boolean>>;
 type CompactFeedback = { kind: "idle" | "saving" | "saved" } | { kind: "error"; text: string };
 
 function SessionCompactionGroup({
+  manager,
   profile,
   readOnly,
+  readOnlySession,
   onSave,
 }: {
+  manager: string;
   profile: AutoCompactProfile;
   readOnly: boolean;
+  readOnlySession: boolean;
   onSave: (patch: AutoCompactProfile) => Promise<AutoCompactProfile>;
 }) {
-  const [draft, setDraft] = useState<CompactDraft>({});
+  const [initialDraft] = useState(() => {
+    const stored = readCompactionDraft(manager);
+    if (!stored) return { draft: {} as CompactDraft, recovered: false };
+    if (!isCompactionSaveInFlight(manager) && !isCompactionDraftDirty(stored.draft, profile, false)) {
+      clearCompactionDraft(manager);
+      return { draft: {} as CompactDraft, recovered: false };
+    }
+    return { draft: stored.draft, recovered: true };
+  });
+  const [draft, setDraft] = useState<CompactDraft>(initialDraft.draft);
+  const [recovered, setRecovered] = useState(initialDraft.recovered);
   const [feedback, setFeedback] = useState<CompactFeedback>({ kind: "idle" });
   const [mainUnsupported, setMainUnsupported] = useState(false);
-  const saving = feedback.kind === "saving";
+  const [writeRefused, setWriteRefused] = useState(() => isCompactionWriteRefused(manager));
+  const [remoteInFlight, setRemoteInFlight] = useState(() => isCompactionSaveInFlight(manager));
+  const draftRef = useRef<CompactDraft>(initialDraft.draft);
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const mainUnsupportedRef = useRef(mainUnsupported);
+  mainUnsupportedRef.current = mainUnsupported;
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const selfWritingRef = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const localSaving = feedback.kind === "saving";
+  const anySaving = localSaving || remoteInFlight;
+  const effectiveReadOnly = readOnly || writeRefused;
+  const showDraftValues = !readOnly || writeRefused;
 
-  const toggleOn = (field: CompactToggleField) => draft[field] ?? profile[field] ?? true;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Stay synced with cross-instance draft updates, in-flight save leases, and persisted 403 refusal markers.
+  useEffect(() => {
+    return subscribeCompactionDrafts(() => {
+      if (!mountedRef.current) return;
+      setWriteRefused(isCompactionWriteRefused(manager));
+      const inFlight = isCompactionSaveInFlight(manager);
+      setRemoteInFlight(!savingRef.current && inFlight);
+      if (selfWritingRef.current || savingRef.current) return;
+      const latest = readCompactionDraft(manager);
+      if (!latest) {
+        draftRef.current = {};
+        setDraft({});
+        setRecovered(false);
+      } else {
+        const prev = draftRef.current;
+        const changed = !equalCompactionDrafts(prev, latest.draft);
+        draftRef.current = latest.draft;
+        setDraft(latest.draft);
+        if (changed) {
+          const addedOrEdited = Object.entries(latest.draft).some(([k, v]) => prev[k as keyof CompactDraft] !== v);
+          if (addedOrEdited) setRecovered(true);
+        }
+      }
+    });
+  }, [manager]);
+
+  const toggleOn = (field: CompactToggleField) => (showDraftValues ? draft[field] : undefined) ?? profile[field] ?? true;
   const hasToggle = (field: CompactToggleField) => typeof profile[field] === "boolean";
   const hasNumber = (field: CompactNumberField) => field === "main_compact_window" ? !mainUnsupported : typeof profile[field] === "number";
   const canEditNumber = (field: CompactNumberField) => {
     const toggle = COMPACT_TOGGLE_FIELDS.find((key) => field === COMPACT_IDLE_FIELDS[key].minutes || field === COMPACT_IDLE_FIELDS[key].tokens);
-    return !readOnly && hasNumber(field) && (!toggle || toggleOn(toggle));
+    return !effectiveReadOnly && hasNumber(field) && (!toggle || toggleOn(toggle));
   };
   const savedNumber = (field: CompactNumberField) => profile[field] ?? COMPACT_NUMBERS[field].defaultValue;
+  const displayedNumber = (field: CompactNumberField) => {
+    const toggle = COMPACT_TOGGLE_FIELDS.find((key) => field === COMPACT_IDLE_FIELDS[key].minutes || field === COMPACT_IDLE_FIELDS[key].tokens);
+    const keepDraftValue = hasNumber(field) && (!toggle || toggleOn(toggle)) && showDraftValues;
+    return keepDraftValue ? (draft[field] ?? String(savedNumber(field))) : String(savedNumber(field));
+  };
 
-  const invalid = new Set<CompactNumberField>();
-  const patch: AutoCompactProfile = {};
-  for (const toggle of COMPACT_TOGGLE_FIELDS) {
-    if (!readOnly && hasToggle(toggle) && draft[toggle] !== undefined && draft[toggle] !== profile[toggle]) {
-      patch[toggle] = draft[toggle];
+  const { patch, invalid, fields, hasUnsavedInputs } = evaluateCompactionDraft(draft, profile, {
+    readOnly: effectiveReadOnly,
+    mainUnsupported,
+  });
+  const hasRetainedDraft = hasUnsavedInputs;
+  const canSave = !effectiveReadOnly && !anySaving && fields.length > 0 && invalid.size === 0;
+  const permissionLocked = readOnlySession || writeRefused;
+  const legacy = !permissionLocked && (readOnly || COMPACT_NUMBER_FIELDS.some((f) => !hasNumber(f)) || COMPACT_TOGGLE_FIELDS.some((tg) => !hasToggle(tg)));
+
+  const persistDraftStore = (next: CompactDraft, nextProfile = profile, nextUnsupported = mainUnsupported): CompactDraft => {
+    selfWritingRef.current = true;
+    try {
+      if (isCompactionSaveInFlight(manager) || isCompactionDraftDirty(next, nextProfile, nextUnsupported)) {
+        writeCompactionDraft(manager, next, "automation");
+        return next;
+      }
+      clearCompactionDraft(manager);
+      return {};
+    } finally {
+      selfWritingRef.current = false;
     }
-  }
-  for (const field of COMPACT_NUMBER_FIELDS) {
-    const value = draft[field];
-    if (value === undefined || !canEditNumber(field)) continue;
-    const parsed = Number(value);
-    const { min, max } = COMPACT_NUMBERS[field];
-    const valid = value !== "" && Number.isInteger(parsed)
-      && ((parsed >= min && parsed <= max) || (field === "main_compact_window" && parsed === 0));
-    if (!valid) invalid.add(field);
-    else if (parsed !== savedNumber(field)) patch[field] = parsed;
-  }
-
-  const fields = Object.keys(patch) as (keyof AutoCompactProfile)[];
-  const canSave = !saving && fields.length > 0 && invalid.size === 0;
-  const legacy = readOnly || COMPACT_NUMBER_FIELDS.some((f) => !hasNumber(f)) || COMPACT_TOGGLE_FIELDS.some((tg) => !hasToggle(tg));
+  };
 
   const edit = (change: CompactDraft) => {
-    setDraft((cur) => ({ ...cur, ...change }));
+    if (effectiveReadOnly || savingRef.current) return;
+    const merged = { ...draftRef.current, ...change };
+    const stored = persistDraftStore(merged);
+    draftRef.current = stored;
+    setDraft(stored);
+    if (!Object.keys(stored).length) setRecovered(false);
     setFeedback({ kind: "idle" });
+  };
+
+  const discardDraft = () => {
+    if (savingRef.current || isCompactionSaveInFlight(manager)) return;
+    draftRef.current = {};
+    setDraft({});
+    setRecovered(false);
+    setFeedback({ kind: "idle" });
+    selfWritingRef.current = true;
+    try {
+      clearCompactionDraft(manager);
+    } finally {
+      selfWritingRef.current = false;
+    }
   };
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSave) return;
+    if (effectiveReadOnly || !canSave || savingRef.current) return;
+    const submittedPatch = { ...patch };
+    const submittedFields = [...fields];
+    const lease = beginCompactionSave(manager, submittedFields, "automation");
+    if (!lease) {
+      setRemoteInFlight(true);
+      return;
+    }
+    savingRef.current = true;
+    setRemoteInFlight(false);
     setFeedback({ kind: "saving" });
+    let settled = false;
     try {
-      const result = await onSave(patch);
-      if (fields.some((f) => result[f] !== patch[f])) {
-        if (patch.main_compact_window !== undefined && result.main_compact_window == null) setMainUnsupported(true);
+      const result = await onSave(submittedPatch);
+      const validReply = !!result && typeof result === "object" && !Array.isArray(result);
+      const confirmed = validReply ? extractConfirmedCompactionFields(submittedPatch, result) : {};
+      const allConfirmed = validReply && submittedFields.every((f) => Object.prototype.hasOwnProperty.call(confirmed, f));
+      const nextUnsupported = mainUnsupportedRef.current
+        || (validReply
+          && typeof profileRef.current.main_compact_window !== "number"
+          && submittedPatch.main_compact_window !== undefined
+          && result.main_compact_window == null);
+      selfWritingRef.current = true;
+      let remaining: CompactDraft;
+      try {
+        ({ remaining } = finishCompactionSave(lease, {
+          confirmed,
+          profile: profileRef.current,
+          mainUnsupported: nextUnsupported,
+        }));
+        settled = true;
+      } finally {
+        selfWritingRef.current = false;
+      }
+      if (!mountedRef.current) return;
+      if (nextUnsupported && !mainUnsupportedRef.current) setMainUnsupported(true);
+      draftRef.current = remaining;
+      setDraft(remaining);
+      if (!Object.keys(remaining).length) setRecovered(false);
+      if (!allConfirmed) {
         setFeedback({ kind: "error", text: t("settings-autocompact.unconfirmed") });
         return;
       }
-      setDraft({});
       setFeedback({ kind: "saved" });
     } catch (error) {
+      const forbidden = error instanceof ApiError && error.status === 403;
+      selfWritingRef.current = true;
+      try {
+        finishCompactionSave(lease, { writeRefused: forbidden });
+        settled = true;
+      } finally {
+        selfWritingRef.current = false;
+      }
+      if (!mountedRef.current) return;
+      if (forbidden) setWriteRefused(true);
       setFeedback({ kind: "error", text: t("settings-autocompact.save_error", { error: plainErrorText(error) }) });
+    } finally {
+      if (!settled) {
+        selfWritingRef.current = true;
+        try {
+          finishCompactionSave(lease, {});
+        } finally {
+          selfWritingRef.current = false;
+        }
+      }
+      savingRef.current = false;
+      if (mountedRef.current) setRemoteInFlight(isCompactionSaveInFlight(manager));
     }
   }
 
   return (
-    <form noValidate onSubmit={(event) => void submit(event)}>
-      <Group anchor="auto-compaction" title={t("settings-autocompact.title")} collapsible>
+    <form ref={formRef} noValidate onSubmit={(event) => void submit(event)}>
+      <Group anchor="auto-compaction" title={t("settings-autocompact.title")} collapsible reveal={recovered && hasRetainedDraft}>
+        {recovered && hasRetainedDraft && (
+          <div
+            data-compaction-draft-recovered=""
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-inset px-4 py-2.5 text-submeta text-ink-2"
+          >
+            <span>{t("settings-autocompact.draft_recovered")}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!effectiveReadOnly && (
+                <Button
+                  size="sm"
+                  tone="secondary"
+                  className="pointer-coarse:min-h-11"
+                  data-compaction-draft-continue=""
+                  disabled={localSaving}
+                  onClick={() => {
+                    setRecovered(false);
+                    formRef.current
+                      ?.querySelector<HTMLElement>('[aria-invalid="true"], input:not([disabled]), [role="switch"]:not([disabled])')
+                      ?.focus();
+                  }}
+                >
+                  {t("settings-autocompact.draft_continue")}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                tone="quiet"
+                className="pointer-coarse:min-h-11"
+                data-compaction-draft-discard=""
+                disabled={anySaving}
+                onClick={discardDraft}
+              >
+                {t("settings-autocompact.draft_discard")}
+              </Button>
+            </div>
+          </div>
+        )}
+        {permissionLocked && <SettingsHint caution>{t("settings-autocompact.read_only")}</SettingsHint>}
         {legacy && <SettingsHint caution>{t("settings-autocompact.legacy")}</SettingsHint>}
         <CompactNumberRow
           anchor="main-compact-window"
           field="main_compact_window"
           label={t("settings-autocompact.main_window")}
           description={t("settings-autocompact.main_hint")}
-          value={canEditNumber("main_compact_window") ? draft.main_compact_window ?? String(savedNumber("main_compact_window")) : String(savedNumber("main_compact_window"))}
+          value={displayedNumber("main_compact_window")}
           invalid={invalid.has("main_compact_window")}
-          disabled={!canEditNumber("main_compact_window") || saving}
+          disabled={!canEditNumber("main_compact_window") || localSaving}
           onChange={(v) => edit({ main_compact_window: v })}
         />
         <Row
@@ -1575,24 +1802,24 @@ function SessionCompactionGroup({
             on={toggleOn("idle_auto_compact")}
             onChange={(on) => edit({ idle_auto_compact: on })}
             label={t("settings-autocompact.idle_enabled")}
-            disabled={readOnly || !hasToggle("idle_auto_compact") || saving}
+            disabled={effectiveReadOnly || !hasToggle("idle_auto_compact") || localSaving}
           />
         </Row>
         <CompactNumberRow
           field="idle_auto_compact_minutes"
           label={t("settings-autocompact.idle_minutes")}
-          value={canEditNumber("idle_auto_compact_minutes") ? draft.idle_auto_compact_minutes ?? String(savedNumber("idle_auto_compact_minutes")) : String(savedNumber("idle_auto_compact_minutes"))}
+          value={displayedNumber("idle_auto_compact_minutes")}
           invalid={invalid.has("idle_auto_compact_minutes")}
-          disabled={!canEditNumber("idle_auto_compact_minutes") || saving}
+          disabled={!canEditNumber("idle_auto_compact_minutes") || localSaving}
           muted={!toggleOn("idle_auto_compact")}
           onChange={(v) => edit({ idle_auto_compact_minutes: v })}
         />
         <CompactNumberRow
           field="idle_auto_compact_tokens"
           label={t("settings-autocompact.context_tokens")}
-          value={canEditNumber("idle_auto_compact_tokens") ? draft.idle_auto_compact_tokens ?? String(savedNumber("idle_auto_compact_tokens")) : String(savedNumber("idle_auto_compact_tokens"))}
+          value={displayedNumber("idle_auto_compact_tokens")}
           invalid={invalid.has("idle_auto_compact_tokens")}
-          disabled={!canEditNumber("idle_auto_compact_tokens") || saving}
+          disabled={!canEditNumber("idle_auto_compact_tokens") || localSaving}
           muted={!toggleOn("idle_auto_compact")}
           onChange={(v) => edit({ idle_auto_compact_tokens: v })}
         />
@@ -1607,24 +1834,24 @@ function SessionCompactionGroup({
             on={toggleOn("agy_idle_auto_compact")}
             onChange={(on) => edit({ agy_idle_auto_compact: on })}
             label={t("settings-autocompact.agy_enabled")}
-            disabled={readOnly || !hasToggle("agy_idle_auto_compact") || saving}
+            disabled={effectiveReadOnly || !hasToggle("agy_idle_auto_compact") || localSaving}
           />
         </Row>
         <CompactNumberRow
           field="agy_idle_auto_compact_minutes"
           label={t("settings-autocompact.idle_minutes")}
-          value={canEditNumber("agy_idle_auto_compact_minutes") ? draft.agy_idle_auto_compact_minutes ?? String(savedNumber("agy_idle_auto_compact_minutes")) : String(savedNumber("agy_idle_auto_compact_minutes"))}
+          value={displayedNumber("agy_idle_auto_compact_minutes")}
           invalid={invalid.has("agy_idle_auto_compact_minutes")}
-          disabled={!canEditNumber("agy_idle_auto_compact_minutes") || saving}
+          disabled={!canEditNumber("agy_idle_auto_compact_minutes") || localSaving}
           muted={!toggleOn("agy_idle_auto_compact")}
           onChange={(v) => edit({ agy_idle_auto_compact_minutes: v })}
         />
         <CompactNumberRow
           field="agy_idle_auto_compact_tokens"
           label={t("settings-autocompact.context_tokens")}
-          value={canEditNumber("agy_idle_auto_compact_tokens") ? draft.agy_idle_auto_compact_tokens ?? String(savedNumber("agy_idle_auto_compact_tokens")) : String(savedNumber("agy_idle_auto_compact_tokens"))}
+          value={displayedNumber("agy_idle_auto_compact_tokens")}
           invalid={invalid.has("agy_idle_auto_compact_tokens")}
-          disabled={!canEditNumber("agy_idle_auto_compact_tokens") || saving}
+          disabled={!canEditNumber("agy_idle_auto_compact_tokens") || localSaving}
           muted={!toggleOn("agy_idle_auto_compact")}
           onChange={(v) => edit({ agy_idle_auto_compact_tokens: v })}
         />
@@ -1633,32 +1860,33 @@ function SessionCompactionGroup({
           field="idle_release_minutes"
           label={t("settings-autocompact.release_minutes")}
           description={t("settings-autocompact.release_hint")}
-          value={canEditNumber("idle_release_minutes") ? draft.idle_release_minutes ?? String(savedNumber("idle_release_minutes")) : String(savedNumber("idle_release_minutes"))}
+          value={displayedNumber("idle_release_minutes")}
           invalid={invalid.has("idle_release_minutes")}
-          disabled={!canEditNumber("idle_release_minutes") || saving}
+          disabled={!canEditNumber("idle_release_minutes") || localSaving}
           onChange={(v) => edit({ idle_release_minutes: v })}
         />
-        <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3">
-          <span role="status" className="mr-auto text-submeta text-ink-3">
-            {saving ? t("settings-autocompact.saving") : feedback.kind === "saved" ? t("settings-autocompact.saved") : ""}
-          </span>
-          {(fields.length > 0 || invalid.size > 0) && (
-            <Button
-              tone="quiet"
-              className="pointer-coarse:min-h-11"
-              disabled={saving}
-              onClick={() => {
-                setDraft({});
-                setFeedback({ kind: "idle" });
-              }}
-            >
-              {t("common.cancel")}
-            </Button>
-          )}
-          <Button type="submit" tone="primary" className="pointer-coarse:min-h-11" busy={saving} disabled={!canSave}>
-            {t("settings-autocompact.save")}
-          </Button>
-        </div>
+        {(!effectiveReadOnly || hasRetainedDraft || anySaving || feedback.kind === "saved") && (
+          <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3">
+            <span role="status" className="mr-auto text-submeta text-ink-3">
+              {anySaving ? t("settings-autocompact.saving") : feedback.kind === "saved" ? t("settings-autocompact.saved") : ""}
+            </span>
+            {hasRetainedDraft && (
+              <Button
+                tone="quiet"
+                className="pointer-coarse:min-h-11"
+                disabled={anySaving}
+                onClick={discardDraft}
+              >
+                {t("common.cancel")}
+              </Button>
+            )}
+            {!effectiveReadOnly && (
+              <Button type="submit" tone="primary" className="pointer-coarse:min-h-11" busy={anySaving} disabled={!canSave}>
+                {t("settings-autocompact.save")}
+              </Button>
+            )}
+          </div>
+        )}
         {feedback.kind === "error" && <SettingsHint alert>{feedback.text}</SettingsHint>}
       </Group>
     </form>

@@ -481,8 +481,9 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 	direction := s.taskDirection(ctx, t)
 	launcher := s.models().StartLauncher(ctx, t.Launcher)
 	lim := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), t.Machine, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
+	lim.Workload = placementrank.TaskWorkload(t.PlacementConstraints)
 	if t.PlacementConstraints != nil {
-		lim.Workload = t.PlacementConstraints.Workload
+		lim.ResourceLock = t.PlacementConstraints.ResourceLock
 	}
 	spill := admissionline.SpillMode(cfg)
 	movable := t.canReroute() || spill != admissionline.SpillOff && loadadmit.Movable(t.MachinePolicy, t.machineLocalWorkspace()) && len(admissionline.DedicatedCapabilitiesFor(cfg, t.Machine, s.canonical)) == 0
@@ -497,10 +498,13 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 		if violation := s.machineViolation(ctx, t.Machine, lim); violation != nil {
 			return nil, s.admissionRefused(ctx, t, direction, launcher, violation)
 		}
+		if violation := s.resourceLockViolation(ctx, t.Machine, lim.ResourceLock); violation != nil {
+			return nil, s.admissionRefused(ctx, t, direction, launcher, violation)
+		}
 		return nil, nil
 	}
 	// Keep the decision and reservation atomic, including for an alternative selected by the read-only ranking.
-	release, violation := s.claimIfAllowed(ctx, t.Machine, direction, lim)
+	release, violation := s.claimWithMemoryReclaim(ctx, t.Machine, direction, lim)
 	if violation == nil {
 		s.notePlacedPoolTask(ctx, t)
 		return release, nil
@@ -515,6 +519,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 				}
 				altLimits := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), alt.ID, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
 				altLimits.Workload = lim.Workload
+				altLimits.ResourceLock = lim.ResourceLock
 				verdict, hasVerdict := s.currentPlacementMachineVerdict(alt.ID, s.placementNow())
 				var refused *i18n.Message
 				if hasVerdict && verdict.Level == placementMachineVerdictBlocked && t.placementForceReason() == "" {
@@ -525,7 +530,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 					}
 				} else {
 					var release func()
-					release, refused = s.claimIfAllowed(ctx, alt.ID, direction, altLimits)
+					release, refused = s.claimWithMemoryReclaim(ctx, alt.ID, direction, altLimits)
 					if refused == nil {
 						s.reroutePlanTask(ctx, t, from, alt, violation.Text(s.lang(ctx)))
 						s.notePlacedPoolTask(ctx, t)

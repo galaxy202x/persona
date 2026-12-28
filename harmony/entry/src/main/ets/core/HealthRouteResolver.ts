@@ -29,7 +29,7 @@ export interface HealthRouteResolutionInput {
 
 export function supportsExtensionUISlots(features: readonly string[]): boolean {
   if (!features || features.length === 0) return false;
-  return features.includes('extension_ui_slots') || features.includes('plugin_ui_slots');
+  return features.includes('extension_ui_slots');
 }
 
 export function hasHealthExtensionHomeSlot(entries: readonly HealthExtensionSlotLike[]): boolean {
@@ -47,7 +47,7 @@ export function hasHealthExtensionHomeSlot(entries: readonly HealthExtensionSlot
 }
 
 /**
- * Inspects a raw `/api/v1/extensions/-/ui?placement=nav_page` (or legacy `/plugins/-/ui`) payload
+ * Inspects a raw `/api/v1/extensions/-/ui?placement=nav_page` payload
  * for the official Health extension's `home` `nav_page` contribution.
  */
 export function parseHealthExtensionHomeFromSlotsPayload(payload: Record<string, Object> | null | undefined): boolean {
@@ -57,9 +57,7 @@ export function parseHealthExtensionHomeFromSlotsPayload(payload: Record<string,
     const item = rows[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, Object>;
-    const extId = typeof rec['extension'] === 'string' && rec['extension']
-      ? rec['extension'] as string
-      : (typeof rec['plugin'] === 'string' ? rec['plugin'] as string : '');
+    const extId = typeof rec['extension'] === 'string' ? rec['extension'] as string : '';
     const uiId = typeof rec['id'] === 'string' ? rec['id'] as string : '';
     const placement = typeof rec['placement'] === 'string' ? rec['placement'] as string : '';
     if (extId === HEALTH_EXTENSION_ID && uiId === HEALTH_EXTENSION_HOME_UI_ID && placement === 'nav_page') {

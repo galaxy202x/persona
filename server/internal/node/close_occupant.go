@@ -8,10 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/agentdesc"
-	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orca"
@@ -99,9 +97,9 @@ func (n *Node) lookKeptHerdrPane(ctx context.Context, hh *herdrHost, target herd
 		return keptPaneLook{}, busy()
 	}
 	n.mu.Lock()
-	_, running := n.agents[id]
+	_, running := n.panes.AgentOK(id)
 	bound := n.panes.Session(pane) != "" && n.panes.Session(pane) != id
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		bound = bound || a.PaneID == pane
 	}
 	n.mu.Unlock()
@@ -313,25 +311,6 @@ func (n *Node) confirmOccupiedHerdrPane(ctx context.Context, hh *herdrHost, targ
 		return false, false, occupiedRefusal(now, t)
 	}
 	return o.kind == occupantAgent, false, nil
-}
-
-// quitAgentInPane quits the agent in pane with Ctrl+C twice, as a running Agent's close does (control.go), checking
-// beforeClose before each press; gone says the pane went meanwhile.
-func (n *Node) quitAgentInPane(ctx context.Context, pane string, beforeClose func() error) (gone bool, err error) {
-	for _, wait := range []time.Duration{200 * time.Millisecond, 500 * time.Millisecond} {
-		if beforeClose != nil {
-			if err := beforeClose(); err != nil {
-				return false, err
-			}
-		}
-		if err := n.sendKeys(ctx, pane, "ctrl+c"); herdr.IsPaneNotFound(err) {
-			return true, nil
-		} else if err != nil {
-			return false, err
-		}
-		time.Sleep(wait)
-	}
-	return false, nil
 }
 
 // herdrPaneGone settles a pane that went before Persona closed it: still gone in discovery, its finished marks go.

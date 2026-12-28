@@ -94,9 +94,13 @@ export function coreTaskGlance(task: CoreGlanceTask, criteria: readonly BriefCri
   const state = coreGlanceState(task, facts);
   const counted = criteria.filter((c) => c.state !== "dropped");
   const by = task.due_at ? Date.parse(task.due_at) : NaN;
+  const scheduled = task.wait ? Date.parse(task.wait.until ?? task.wait.wake_at ?? "") : NaN;
+  // Core waits omit wake_at for event-driven waits by contract, so an untimed waiting phase is still active.
+  const waitHeld = task.phase === "waiting" && (!Number.isFinite(scheduled) || scheduled > facts.now);
+  const heldUntil = waitHeld && Number.isFinite(scheduled) ? scheduled : undefined;
   return taskGlance(state, {
     progress: glanceProgress(task.supervision ?? undefined, facts.lead), who: glanceWho(task.agents ?? [], facts.lead, facts.planned, state, facts, task.planned_run),
-    met: counted.filter((c) => c.state === "met").length, total: counted.length, dueBy: Number.isFinite(by) ? by : undefined,
+    met: counted.filter((c) => c.state === "met").length, total: counted.length, dueBy: Number.isFinite(by) ? by : undefined, waitHeld, heldUntil,
   }, facts.now);
 }
 

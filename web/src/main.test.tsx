@@ -124,7 +124,7 @@ it.each([["/persona", 1], ["/settings", 0]] as const)(
     try {
       await Promise.race([called, main.then(() => { throw new Error("main finished without starting the catalog"); })]);
       expect(i18n.startI18n).toHaveBeenCalledOnce();
-      expect(posted.mock.calls.filter(([path]) => path === "/assistant?startup=1")).toHaveLength(expected);
+      expect(posted.mock.calls.filter(([path]) => path === "/assistant?startup=1&view=main-route")).toHaveLength(expected);
     } finally {
       finishCatalog?.();
       await main;

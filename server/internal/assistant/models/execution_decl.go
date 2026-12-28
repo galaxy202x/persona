@@ -469,14 +469,7 @@ func (s *Component) buildExecDecl(ctx context.Context, computers, recent bool, p
 				d.agyCatalogs[execModelScope{machine: dev.ID, launcher: launcher}] = rows
 			}
 			if runtime == "claude" && len(rows) > 0 {
-				a := execModelAliases{}
-				a.addRows(rows, d.noAliasContextMarker[launcher])
-				d.modelAliases[execModelScope{machine: dev.ID, launcher: launcher}] = a
-				for i, row := range rows {
-					if target, _ := d.modelAlias(dev.ID, launcher, row.ID); target != "" {
-						rows[i].ID = target
-					}
-				}
+				rows = d.applyClaudeModelRows(dev.ID, launcher, rows)
 			}
 			if len(localChannels[ch.Name].Models) == 0 {
 				localChannels[ch.Name] = hydrateChannelModels(ch, rows)

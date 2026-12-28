@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
-let callbacks, actions;
+let callbacks, actions, systemScanHandler;
 const scan = {
   init() { actions.push('init'); },
   start(surface, callback) { actions.push('start:' + surface.surfaceId); callbacks.push(callback); },
@@ -11,7 +11,11 @@ const scan = {
   async stop() { actions.push('stop'); },
   async release() { actions.push('release'); }
 };
+const barcode = {
+  startScanForResult: () => systemScanHandler()
+};
 globalThis.phoneScanFixture = scan;
+globalThis.phoneBarcodeFixture = barcode;
 registerHooks({
   resolve(path, context, next) {
     if (context.parentURL?.endsWith('/PhonePairScanner.ets'))
@@ -21,7 +25,8 @@ registerHooks({
   load(url, context, next) {
     let source;
     if (url.endsWith('/PhonePairScanner.ets')) source = stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'));
-    if (url === 'phone-scan:@kit.ScanKit') source = 'export const customScan = phoneScanFixture, scanCore = {ScanType:{QR_CODE:1}}, scanBarcode = {};';
+    if (url === 'phone-scan:@kit.ScanKit') source = 'export const customScan = phoneScanFixture, scanCore = {ScanType:{QR_CODE:1}}, scanBarcode = phoneBarcodeFixture;';
+    if (url === 'phone-scan:@kit.PerformanceAnalysisKit') source = 'export const hilog = { info() {}, warn() {}, error() {}, debug() {} };';
     if (url === 'phone-scan:./Pairing') source = "export class Pairing { static parse(code) { if (code !== 'fixture-pair') throw Error('invalid_pairing'); } }";
     return source === undefined ? next(url, context) : { format:'module', source, shortCircuit:true };
   }
@@ -61,4 +66,30 @@ test('a surface replacement and a background cancellation ignore late camera cal
   await settle();
   assert.deepEqual(actions, ['init','start:one','stop','release','init','start:two','stop','release']);
   assert.deepEqual(codes, []); assert.deepEqual(failures, []);
+});
+
+test('inline preview start returns 0 while system scan owns the camera and resumes afterward', async () => {
+  callbacks = []; actions = [];
+  let releaseSystemScan;
+  systemScanHandler = () => new Promise(resolve => { releaseSystemScan = () => resolve({ originalValue: 'fixture-pair' }); });
+  const reader = new PhonePairScanner();
+  const initial = reader.start(surface('preview'), () => {}, () => {});
+  assert.ok(initial > 0);
+  await settle();
+  const systemPromise = reader.scanWithSystemUI({});
+  await settle();
+  const denied = [];
+  const dropped = reader.start(surface('preview-retry'), () => {}, () => denied.push('unavailable'));
+  assert.equal(dropped, 0);
+  await settle();
+  assert.deepEqual(denied, []);
+  assert.equal(callbacks.length, 1);
+  releaseSystemScan();
+  assert.equal(await systemPromise, 'fixture-pair');
+  const resumed = reader.start(surface('preview-after'), () => {}, () => {});
+  assert.ok(resumed > 0);
+  await settle();
+  assert.equal(callbacks.length, 2);
+  reader.stop(resumed);
+  await settle();
 });

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -49,6 +50,40 @@ func TestSaveLineConfinesRecord(t *testing.T) {
 // TestAnnotationPathConfinesKey checks the annotation path primitive rejects
 // escaping fragments and symlinks even though the segment key is not re-parsed
 // at this lower layer.
+func TestReadDayConfinesDayDirectory(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "journal")
+	start := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	day := start.Format(time.DateOnly)
+	inside := line{Key: hashID("inside-clip"), At: start.Add(2 * time.Hour).UnixMilli(), End: start.Add(2*time.Hour + time.Second).UnixMilli(), Text: "inside", Session: "session"}
+	if err := saveLine(base, inside); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readDay(base, start, map[string]annotation{})
+	if err != nil || len(rows) != 1 || rows[0].Key != inside.Key {
+		t.Fatalf("valid day record unreadable: rows=%d err=%v", len(rows), err)
+	}
+
+	outside := t.TempDir()
+	escape := line{Key: hashID("outside-clip"), At: start.Add(3 * time.Hour).UnixMilli(), End: start.Add(3*time.Hour + time.Second).UnixMilli(), Text: "outside", Session: "session"}
+	raw, err := json.Marshal(escape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, escape.Key+".json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(t.TempDir(), "journal")
+	if err := os.MkdirAll(linked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(linked, day)); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if rows, err := readDay(linked, start, map[string]annotation{}); err == nil || len(rows) != 0 {
+		t.Fatalf("readDay followed escaping day symlink: rows=%d err=%v", len(rows), err)
+	}
+}
+
 func TestAnnotationPathConfinesKey(t *testing.T) {
 	base := t.TempDir()
 	from := time.Now().UnixMilli()

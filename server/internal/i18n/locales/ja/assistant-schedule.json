@@ -39,6 +39,7 @@
   "busy_skipped": "前回の実行がまだ続いているため、今回はスキップしました",
   "previous_round_task_running": "前回の実行のタスク「{title}」がまだ続いているため、今回はスキップしました",
   "busy_wait": "前回の実行がまだ続いています。終わってからもう一度お試しください。",
+  "question_checks_missing": "一部の情報の再確認結果が保存されませんでした。未完了の質問は再確認の対象に残ります。",
   "run_failed": "定期タスクが失敗しました：{name}",
   "run_unconfirmed": "「{name}」の結果は未確認です",
   "conclusion_done": "定期タスク「{name}」が完了しました",

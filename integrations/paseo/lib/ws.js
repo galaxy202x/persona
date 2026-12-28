@@ -24,27 +24,43 @@ export function dialWebSocket(target) {
   const host = target.socketPath ? 'localhost' : target.port ? `${hostForHeader(target.host ?? '127.0.0.1')}:${target.port}` : target.host
   const key = randomBytes(16).toString('base64')
   return new Promise((resolve, reject) => {
-    const socket = target.socketPath ? connect(target.socketPath) : connect({ host: target.host ?? '127.0.0.1', port: target.port })
+    let socket
+    try {
+      socket = target.socketPath ? connect(target.socketPath) : connect({ host: target.host ?? '127.0.0.1', port: target.port })
+    } catch (err) {
+      reject(err)
+      return
+    }
     let head = Buffer.alloc(0)
     let done = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      socket.off('error', fail)
+      socket.off('close', onClose)
+      socket.off('connect', onConnect)
+      socket.off('data', onData)
+    }
     const fail = (err) => {
       if (done) return
       done = true
-      clearTimeout(timer)
+      cleanup()
       socket.destroy()
       reject(err)
     }
-    const timer = setTimeout(() => fail(new Error('websocket handshake timed out')), target.timeoutMs ?? 10_000)
-    timer.unref?.()
-    socket.once('error', fail)
-    socket.once('close', () => fail(new Error('connection closed during the websocket handshake')))
-    socket.once('connect', () => {
+    const onClose = () => fail(new Error('connection closed during the websocket handshake'))
+    const onConnect = () => {
+      if (done) return
       const lines = [`GET ${path} HTTP/1.1`, `Host: ${host}`, 'Upgrade: websocket', 'Connection: Upgrade',
         `Sec-WebSocket-Key: ${key}`, 'Sec-WebSocket-Version: 13']
       for (const [k, v] of Object.entries(target.headers ?? {})) lines.push(`${k}: ${v}`)
-      socket.write(`${lines.join('\r\n')}\r\n\r\n`)
-    })
+      try {
+        socket.write(`${lines.join('\r\n')}\r\n\r\n`)
+      } catch (err) {
+        fail(err)
+      }
+    }
     const onData = (chunk) => {
+      if (done) return
       head = Buffer.concat([head, chunk])
       const end = head.indexOf('\r\n\r\n')
       if (end < 0) {
@@ -65,11 +81,14 @@ export function dialWebSocket(target) {
         return fail(new Error('websocket handshake: not a websocket answer'))
       }
       done = true
-      clearTimeout(timer)
-      socket.removeAllListeners('error')
-      socket.removeAllListeners('close')
+      cleanup()
       resolve(new WsClient(socket, head.subarray(end + 4)))
     }
+    const timer = setTimeout(() => fail(new Error('websocket handshake timed out')), target.timeoutMs ?? 10_000)
+    timer.unref?.()
+    socket.once('error', fail)
+    socket.once('close', onClose)
+    socket.once('connect', onConnect)
     socket.on('data', onData)
   })
 }
@@ -99,8 +118,10 @@ export class WsClient extends EventEmitter {
     this.draining = false
     this.socketClosed = false
     this.endTimer = undefined
+    this.restTimer = undefined
     socket.setNoDelay?.(true)
     socket.on('data', (chunk) => {
+      if (this.closed) return
       this.rx.push(chunk)
       this.parse()
     })
@@ -116,7 +137,10 @@ export class WsClient extends EventEmitter {
     // promise settles), not in a microtask before: a first message sent at once by the server would be lost.
     if (rest?.length) {
       this.rx.push(Buffer.from(rest))
-      setImmediate(() => this.parse())
+      this.restTimer = setImmediate(() => {
+        this.restTimer = undefined
+        this.parse()
+      })
     }
   }
 
@@ -175,7 +199,7 @@ export class WsClient extends EventEmitter {
 
   /** Send a frame (masked, as a client must). */
   frame(op, payload) {
-    if (this.closed || this.socket.destroyed || this.socket.writableEnded || this.socket.writable === false) return false
+    if (this.closed || this.socketClosed || this.socket.destroyed || this.socket.writableEnded || this.socket.writable === false) return false
     const n = payload.length
     let head
     if (n < 126) {
@@ -236,15 +260,24 @@ export class WsClient extends EventEmitter {
     if (this.closed) return
     this.closed = true
     if (!this.socketClosed && !this.socket.destroyed) {
-      try { this.socket.end() } catch {}
-      this.endTimer = setTimeout(() => this.socket.destroy(), 1000)
-      this.endTimer.unref?.()
+      try { this.socket.end() } catch { try { this.socket.destroy?.() } catch {} }
+      if (!this.socketClosed && !this.socket.destroyed) {
+        this.endTimer = setTimeout(() => {
+          this.endTimer = undefined
+          try { this.socket.destroy?.() } catch {}
+        }, 1000)
+        this.endTimer.unref?.()
+      }
     }
     this.finish()
   }
 
   finish() {
     if (this.finished) return
+    if (this.restTimer !== undefined) {
+      clearImmediate(this.restTimer)
+      this.restTimer = undefined
+    }
     if (!this.draining && !this.closed && this.rx.length > 0) {
       this.draining = true
       try {
@@ -256,6 +289,9 @@ export class WsClient extends EventEmitter {
     }
     this.finished = true
     this.closed = true
+    this.rx.clear()
+    this.parts = []
+    this.size = 0
     this.emit('close', this.code, this.reason)
   }
 }
@@ -309,5 +345,10 @@ class Received {
     this.chunks.splice(0, used)
     this.length -= n
     return Buffer.concat(pieces, n)
+  }
+
+  clear() {
+    this.chunks = []
+    this.length = 0
   }
 }

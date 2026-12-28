@@ -28,6 +28,7 @@ function seed(panels: Record<string, unknown>, at = Date.now()) {
 }
 
 beforeEach(() => {
+  forgetPanels();
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -58,6 +59,12 @@ describe("the memory", () => {
     const listed: SessionPanel = { kind: "background", mid: "m1", sid: "a" };
     expect(keptPanel({ ...listed, run: "w1" })).toEqual(listed);
     expect(keptPanel({ ...listed, task: "t1", from: "overview" })).toEqual(listed);
+  });
+
+  it("keeps the side-question panel without a one-shot message anchor", () => {
+    expect(keptPanel({ kind: "sides", mid: "m1", sid: "a", side: "s1", at: "reply-7" })).toEqual({
+      kind: "sides", mid: "m1", sid: "a", side: "s1", kept: true,
+    });
   });
 
   it("keeps the Changes panel at the selected file and scope", () => {
@@ -109,6 +116,8 @@ describe("the memory", () => {
     expect(belongsTo({ kind: "background", mid: "m1", sid: "a" }, B)).toBe(false);
     expect(belongsTo({ kind: "message", mid: "m1", sid: "a", id: "a1#0" }, A)).toBe(true);
     expect(belongsTo({ kind: "message", mid: "m1", sid: "a", id: "a1#0" }, B)).toBe(false);
+    expect(belongsTo({ kind: "sides", mid: "m1", sid: "a", side: "s1" }, A)).toBe(true);
+    expect(belongsTo({ kind: "sides", mid: "m1", sid: "a", side: "s1" }, B)).toBe(false);
     expect(belongsTo(gitA, null)).toBe(false);
     // a Persona chat owns anything but the panels no conversation owns
     expect(ownPanel({ kind: "task", todo: "t1" }, null)).toEqual({ kind: "task", todo: "t1" });
@@ -340,6 +349,63 @@ describe("moving between sessions", () => {
     show(A);
     expect(getPanel()).toBeNull();
     expect(localStorage.getItem(STORE)).toBeNull();
+  });
+
+  it("brings A's saved side question back after switching to B and across reloads, without one-shot anchor", () => {
+    const sideA: SessionPanel = { kind: "sides", mid: "m1", sid: "a", side: "s1", at: "reply-3" };
+    show(A);
+    act(() => openPanel(sideA));
+    show(B);
+    expect(getPanel()).toBeNull();
+    show(A);
+    expect(getPanel()).toEqual({ kind: "sides", mid: "m1", sid: "a", side: "s1", kept: true });
+    // Simulate reload: in-memory state resets, localStorage retains the saved side question.
+    act(() => root.unmount());
+    act(() => closePanel());
+    root = createRoot(host);
+    show(A);
+    expect(getPanel()).toEqual({ kind: "sides", mid: "m1", sid: "a", side: "s1", kept: true });
+    // Explicit close forgets it.
+    act(() => closePanel());
+    show(B);
+    show(A);
+    expect(getPanel()).toBeNull();
+  });
+
+  it("does not bring back an empty side-question placeholder", () => {
+    show(A);
+    act(() => openPanel({ kind: "sides", mid: "m1", sid: "a", side: "empty" }));
+    show(B);
+    expect(getPanel()).toBeNull();
+    show(A);
+    expect(getPanel()).toBeNull();
+    expect(localStorage.getItem(STORE)).toBeNull();
+  });
+
+  it("keeps an unsent side-question draft for this browser tab only, persists once sent, and clears on close or sign-out", () => {
+    show(A);
+    act(() => openPanel({ kind: "sides", mid: "m1", sid: "a", side: "draft:d1" }));
+    show(B);
+    expect(getPanel()).toBeNull();
+    expect(localStorage.getItem(STORE)).toBeNull();
+    show(A);
+    expect(getPanel()).toEqual({ kind: "sides", mid: "m1", sid: "a", side: "draft:d1", kept: true });
+    // Sending replaces the draft tab with a real side session, which persists to localStorage.
+    act(() => openPanel({ kind: "sides", mid: "m1", sid: "a", side: "s-real" }, { replace: true }));
+    show(B);
+    show(A);
+    expect(getPanel()).toEqual({ kind: "sides", mid: "m1", sid: "a", side: "s-real", kept: true });
+    expect(JSON.parse(localStorage.getItem(STORE)!).s["m1/a"].panel).toEqual({
+      kind: "sides", mid: "m1", sid: "a", side: "s-real", kept: true,
+    });
+    // A new draft clears the persisted saved side and is dropped on forgetPanels().
+    act(() => openPanel({ kind: "sides", mid: "m1", sid: "a", side: "draft:d2" }, { replace: true }));
+    expect(localStorage.getItem(STORE)).toBeNull();
+    show(B);
+    expect(getPanel()).toBeNull();
+    forgetPanels();
+    show(A);
+    expect(getPanel()).toBeNull();
   });
 
   it("brings it back through a page that is not a session", () => {
@@ -685,5 +751,21 @@ describe("moving between Persona chats", () => {
     expect(getPanel()).toBeNull();
     show("A");
     expect(getPanel()).toBeNull();
+  });
+
+  it("brings a Persona chat's side question and in-tab draft back when returning", () => {
+    show("A");
+    act(() => openPanel({ kind: "sides", mid: "m1", sid: "A", side: "aside-1" }));
+    show("B");
+    expect(getPanel()).toBeNull();
+    show("A");
+    expect(getPanel()).toEqual({ kind: "sides", mid: "m1", sid: "A", side: "aside-1", kept: true });
+
+    act(() => openPanel({ kind: "sides", mid: "m1", sid: "A", side: "draft:p1" }, { replace: true }));
+    show("B");
+    expect(getPanel()).toBeNull();
+    expect(localStorage.getItem(STORE)).toBeNull();
+    show("A");
+    expect(getPanel()).toEqual({ kind: "sides", mid: "m1", sid: "A", side: "draft:p1", kept: true });
   });
 });

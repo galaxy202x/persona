@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/household/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/household/internal/rules"
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 )
 
 // Modes of Config.Mode. Any other value, including "off", sends nothing.
@@ -30,6 +29,8 @@ const (
 	maxTitle  = 120  // runes
 	maxBody   = 1000 // runes
 	ellipsis  = "…"
+	// maxStateFileBytes bounds the reminder state file read and written.
+	maxStateFileBytes = 4 << 20
 )
 
 // Config is the reminder's settings. Mode is notify, todos, both or off ("" means notify). At is the time of day,
@@ -280,10 +281,10 @@ func parseAt(s string) (int, error) {
 	return t.Hour()*60 + t.Minute(), nil
 }
 
-// readState reads the state file. A missing, unreadable or corrupt file is an empty state.
+// readState reads the state file. A missing, unreadable, unsafe or corrupt file is an empty state.
 func readState(path string) state {
 	var st state
-	raw, err := os.ReadFile(path)
+	raw, err := safefile.ReadFile(path, maxStateFileBytes)
 	if err != nil || json.Unmarshal(raw, &st) != nil {
 		return state{}
 	}
@@ -301,24 +302,5 @@ func writeState(path string, st state) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".remind-*.json")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, werr := f.Write(raw)
-	cerr := f.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return safefile.WriteAtomic(path, raw)
 }

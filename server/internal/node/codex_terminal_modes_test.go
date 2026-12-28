@@ -339,7 +339,7 @@ func TestCodexTerminalModesRefused(t *testing.T) {
 		n, f, _ := cxTerminalNode(t, proto.StatusIdle, "0.169.1", "gpt-a", "medium")
 		fresh := "01a19756-0000-7000-8000-000000000001"
 		n.mu.Lock()
-		n.agents[fresh] = host.Agent{Agent: "codex", PaneID: "w1:p2", AgentStatus: proto.StatusIdle}
+		seedLiveAgentLocked(n, fresh, host.Agent{Agent: "codex", PaneID: "w1:p2", AgentStatus: proto.StatusIdle})
 		n.mu.Unlock()
 		if _, err := request(t, n, "session.modes", map[string]any{"session_id": fresh, "effort": "high"}); refusalCode(err) != proto.CodeModesCodexNoRollout {
 			t.Fatalf("err %v", err)
@@ -444,9 +444,9 @@ func TestCodexTerminalModesRefused(t *testing.T) {
 		// botmux hands what is typed over as a whole message: /model would reach the model as a turn.
 		n, f, _ := cxTerminalNode(t, proto.StatusIdle, "0.169.1", "gpt-a", "medium")
 		n.mu.Lock()
-		a := n.agents[cxID]
+		a := n.panes.Agent(cxID)
 		a.PaneID = host.Botmux + ":b1"
-		n.agents[cxID] = a
+		seedLiveAgentLocked(n, cxID, a)
 		n.mu.Unlock()
 		if s := paneRow(t, n, cxID); s.Capabilities != nil && s.Capabilities.Model != nil && *s.Capabilities.Model || len(s.Efforts) != 0 {
 			t.Fatalf("a botmux pane offers model %v, efforts %v", s.Capabilities.Model, s.Efforts)
@@ -707,9 +707,9 @@ func TestCodexTerminalRunningVersion(t *testing.T) {
 		bin := writeFakeCodexBin(t, filepath.Join(t.TempDir(), "codex"), "stub")
 		const pid = 41006
 		n.mu.Lock()
-		a := n.agents[cxID]
+		a := n.panes.Agent(cxID)
 		a.ForegroundPID = pid
-		n.agents[cxID] = a
+		seedLiveAgentLocked(n, cxID, a)
 		n.mu.Unlock()
 		codexProcessExecPath = func(p int) string {
 			if p == pid {

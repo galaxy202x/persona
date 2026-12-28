@@ -10,8 +10,8 @@ import (
 // Attention modes, as the hub delivers pushes in them (#13503, docs/server/server.md "Attention modes"). The mode is the
 // assistant's to keep: the user sets it through the manager's routes, and the manager reports it in its profile
 // (assistantwire.Profile.Attention), which the hub keeps across a restart like the rest of the profile. The hub only
-// reads it when it filters a push: in a mode other than normal the grading filter runs whatever hub.ln_mode says, and
-// assistantwire.DecideAttention says what the mode does to each level. The hub never writes hub.ln_mode for a mode, so
+// reads it when it filters a push: in a mode other than normal the grading filter runs regardless of the switch, and
+// assistantwire.DecideAttention says what the mode does to each level. A mode never writes the switch, so
 // when the mode ends (the hub reads its end itself, Attention.Effective) the switch is what it was.
 
 // attentionMode is the attention mode in the assistant's last profile (nil: normal).
@@ -27,8 +27,8 @@ func (p *Pusher) attentionNow() assistantwire.Attention {
 	return p.attention().Effective(p.now())
 }
 
-// filteringFor reports whether push grading filtering runs for a push owned by manager: an active owner attention
-// mode, the owner's hub.ln_mode / hub.push_grading config, or an active singleton extension layer belonging to manager.
+// filteringFor checks the active attention mode and the owner's grading switch.
+// Extension layers cannot change the switch.
 func (p *Pusher) filteringFor(manager string) bool {
 	if p == nil {
 		return false

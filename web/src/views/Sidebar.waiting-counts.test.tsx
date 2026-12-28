@@ -22,6 +22,7 @@ import { defaultManager, resetManagerChoice } from "../lib/manager-choice";
 import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { resetLocalEnabledNavPages, restoreLocalEnabledNavPages } from "../lib/sidebar-display";
 import { resetSidebarPrefs, setPageShown } from "../lib/sidebar-pages";
+import { setDirectionsMaxVisible } from "../lib/sidebar-directions";
 import { setRecentCount } from "../lib/sidebar-recent";
 import { cardWithdrawn, connect, dropSession, endInteraction, flushPushes, getState, refresh, refreshAssistant, refreshTodos, reset, subscribe, upsertSession, useStore } from "../lib/store";
 import { taskID, taskManagerID } from "../lib/task-core-wire";
@@ -1789,14 +1790,61 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
 
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
+    // 4 anonymous tree tasks + 3 open plans outside visible homes (pMain, folded pVisibleRecent, truncated pTruncatedRecent) => main badge count 7.
     const railMain = [...host.querySelectorAll("[data-sidebar-rail] a")]
-      .find((link) => link.getAttribute("aria-label") === t("sidebar.main_waiting_badge_title", { count: 4 }));
+      .find((link) => link.getAttribute("aria-label") === t("sidebar.main_waiting_badge_title", { count: 7 }));
     expect(railMain).toBeDefined();
     expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).not.toBeNull();
 
     act(() => { writeSidebarConversationTreeEnabled(false); });
     expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).toBeNull();
-    expect(railMain?.getAttribute("aria-label")).not.toBe(t("sidebar.main_waiting_badge_title", { count: 4 }));
+    expect(railMain?.getAttribute("aria-label")).toBe(t("sidebar.main_waiting_badge_title", { count: 3 }));
+    expect(railMain?.getAttribute("aria-label")).not.toBe(t("sidebar.main_waiting_badge_title", { count: 7 }));
+  });
+
+  it("keeps an overflow-folded direction's request out of Main and the section header", async () => {
+    setDirectionsMaxVisible(1);
+    onTestFinished(() => setDirectionsMaxVisible(0));
+    const todo: Todo = {
+      id: "booking", title: "Book tickets", origin: "dir-beta", created_at: AT, updated_at: AT,
+      ask: { outcome: "decide", verdict: "Choose a date", asked_at: AT },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    const tree = {
+      directions: [
+        { id: "dir-alpha", name: "Alpha", counts: { working: 0, needs_you: 1, stuck: 0, review: 0, planned: 0 }, tasks: [{ id: "alpha-task", title: "Alpha task", state: "needs_you" }] },
+        { id: "dir-beta", name: "Beta", counts: { working: 0, needs_you: 1, stuck: 0, review: 0, planned: 0 }, tasks: [{ id: todo.id, title: todo.title, state: "needs_you" }] },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") {
+        return Promise.resolve(Response.json({
+          machine_id: "hub",
+          main: "main",
+          sidebar_derived_nav: false,
+          leaders: ["dir-alpha", "dir-beta"],
+          conversations: [conv("main", "Persona"), conv("dir-alpha", "Alpha"), conv("dir-beta", "Beta")],
+        }));
+      }
+      if (path === "/api/v1/assistant/directions/tree") return Promise.resolve(Response.json(tree));
+      if (path === "/api/v1/assistant/conversations/main/feed") return Promise.resolve(Response.json({ items: [], plans: {}, task_cards: [] }));
+      if (path === "/api/v1/machines") return Promise.resolve(Response.json({ machines: [{ id: "hub", name: "Hub", online: true }] }));
+      if (path === "/api/v1/todos") return Promise.resolve(Response.json({ todos: [todo] }));
+      if (path === "/api/v1/sessions") return Promise.resolve(Response.json({ sessions: [] }));
+      if (path === "/api/v1/interactions") return Promise.resolve(Response.json({ interactions: [] }));
+      return Promise.resolve(Response.json({}));
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+
+    expect(host.querySelector('a[href="/persona/dir-alpha"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/persona/dir-beta"]')).toBeNull();
+    expect(host.querySelector("[data-directions-overflow-toggle]")?.textContent).toContain(t("sidebar.show_more", { count: 1 }));
+    const headerTally = host.querySelector<HTMLElement>("[data-sidebar-rows] [data-direction-counts]");
+    expect(headerTally?.textContent).toBe(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(host.querySelector("[data-main-waiting]")).toBeNull();
   });
 
   it("keeps Overview, Main Chat, To-dos, visible directions, and section header aligned at 1 when 4 internal read-only permission cards are supervisor-held", async () => {

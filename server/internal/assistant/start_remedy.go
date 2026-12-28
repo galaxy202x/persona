@@ -367,7 +367,7 @@ func (s *Service) toolTaskRetry(ctx context.Context, self string, args json.RawM
 			s.rememberRetryFrom(ctx, &pt, m, from)
 		}
 	}
-	st, claimed := s.claimTaskStart(todo.ID)
+	st, claimed := s.tasks.starts.Claim(todo.ID)
 	if !claimed {
 		return "", errors.New("it is starting again already")
 	}
@@ -391,7 +391,7 @@ func (s *Service) toolTaskRetry(ctx context.Context, self string, args json.RawM
 		t.WorkspaceError = nil
 		t.Error, t.ErrorCode, t.ErrorArgs, t.RetryWith = "", "", nil, nil
 	}); err != nil {
-		s.endTaskStart(todo.ID, st, proto.Session{})
+		s.tasks.starts.Finish(st, proto.Session{}, false)
 		return "", err
 	}
 	if switched {
@@ -400,7 +400,8 @@ func (s *Service) toolTaskRetry(ctx context.Context, self string, args json.RawM
 	s.remedyStep(ctx, p.Conversation, todo.ID, step)
 	pt.Start.Attempt, pt.Start.By = attempt, "assistant"
 	pt.inPane = inPane
-	s.startPlanTaskAsync(p.ID, p.Conversation, i, pt, true, func() { s.endTaskStart(todo.ID, st, proto.Session{}) })
+	pt.startClaim = st
+	s.startPlanTaskAsync(p.ID, p.Conversation, i, pt, true, nil)
 	where := "a new tab"
 	if inPane != "" {
 		where = "the same tab"
@@ -415,7 +416,7 @@ func (s *Service) toolTaskRetry(ctx context.Context, self string, args json.RawM
 // tried now. One nothing is running for any more (its hub stopped, or could not record how it ended) is a failed start:
 // recorded as one, with "", for toolTaskRetry to start again under the same key.
 func retryUnsettledStart(ctx context.Context, s *Service, todo Todo, p *TaskPlan, i int, launcher string) (string, error) {
-	starting := fmt.Errorf("task %s did not fail to start: %s", todo.ID, errStartingAgain)
+	starting := fmt.Errorf("task %s did not fail to start: %s", todo.ID, startfailure.StartingAgain)
 	if s.taskStartInFlight(todo.ID) {
 		return "", starting
 	}
@@ -429,11 +430,11 @@ func retryUnsettledStart(ctx context.Context, s *Service, todo Todo, p *TaskPlan
 		}
 		return "starting again on the computer it waited for; how it ends comes as a supervision message", err
 	}
-	st, claimed := s.claimTaskStart(todo.ID)
+	st, claimed := s.tasks.starts.Claim(todo.ID)
 	if !claimed {
 		return "", starting
 	}
-	defer s.endTaskStart(todo.ID, st, proto.Session{})
+	defer s.tasks.starts.Finish(st, proto.Session{}, false)
 	_, err := s.failTodoIf(ctx, todo.ID, i18n.T(s.lang(ctx), "assistant-tasks.start_interrupted"), func(t Todo) bool { return !todoHasActiveAgent(t) })
 	return "", err
 }
@@ -475,7 +476,7 @@ func (s *Service) giveUpStart(ctx context.Context, id, by string, told bool) str
 	if pt.Start == nil || pt.Start.State != remedying {
 		return ""
 	}
-	if s.taskStartOnWay(id) || pt.Queue != nil {
+	if s.tasks.starts.TaskStartOnWay(id) || pt.Queue != nil {
 		return ""
 	}
 	reason := cmp.Or(pt.Start.Reason, pt.Error)

@@ -1116,6 +1116,11 @@ func planRecommendation(current Layout, recommendation Recommendation, released 
 					if !differs {
 						continue
 					}
+					if resEntry.resolvedSource == resolvedSourceReleased() &&
+						recVis == opt.Some(ParseVisibility("hidden")) &&
+						resEntry.presentation.visibility != opt.Some(ParseVisibility("hidden")) {
+						continue
+					}
 				}
 
 				changes = append(changes, PlanChange{

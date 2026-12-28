@@ -11,14 +11,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	pserve "github.com/nwverse/persona/server/internal/extension/serve"
+	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 func startInProcessAuthExtension(t *testing.T, id string, handler pserve.Handler) (*Manager, *host.Proc) {
@@ -446,5 +449,163 @@ func TestExtensionAuthSlowAskDoesNotOverwriteLogout(t *testing.T) {
 	st, _, ok := h.extensions.auth.get("example-auth")
 	if !ok || st.State != authSignedOut {
 		t.Fatalf("slow askAuth overwrote logout state: got (%+v, %v), want signed_out", st, ok)
+	}
+}
+
+func TestExtensionAuthForgetCancelsPendingConnectorOAuthSession(t *testing.T) {
+	state := strings.Repeat("a", 43)
+	var stepCalls atomic.Int32
+	h, _ := startInProcessAuthExtension(t, "example-auth", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "step" {
+			n := stepCalls.Add(1)
+			if n == 1 {
+				return map[string]any{
+					"kind":  "oauth2",
+					"step":  "authorize",
+					"url":   "https://auth.example.com/authorize?state=" + state,
+					"state": state,
+				}, nil
+			}
+			return map[string]any{"done": true, "account": "late@example.com"}, nil
+		}
+		return map[string]any{"state": "signed_out"}, nil
+	})
+
+	mux := h.routes()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/example-auth/-/auth/step",
+		strings.NewReader(`{"step":"","callback_url":"http://127.0.0.1:45678/callback"}`))
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("auth/step status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	// Verify session is initially pollable by the same actor before forgetAuth.
+	if _, ok := h.connectorOAuth.poll("extension:example-auth", "hub token", "authorize"); !ok {
+		t.Fatal("expected pending connector OAuth session before forgetAuth")
+	}
+
+	// Extension stops, disables, upgrades, or is uninstalled while OAuth sign-in is pending.
+	h.extensions.forgetAuth("example-auth")
+
+	if _, ok := h.connectorOAuth.poll("extension:example-auth", "hub token", "authorize"); ok {
+		t.Fatal("pending connector OAuth session remained pollable after forgetAuth")
+	}
+	res, found := h.completeConnectorOAuth(t.Context(), extwire.LoopbackAuthCallbackParams{
+		Token: state,
+		State: wire.AuthPromptState(state),
+		Code:  "synthetic-auth-code",
+	})
+	if found {
+		t.Fatalf("completeConnectorOAuth matched cancelled session after forgetAuth: %+v", res)
+	}
+	if got := stepCalls.Load(); got != 1 {
+		t.Fatalf("auth.step calls = %d, want 1 (cancelled session must not deliver code)", got)
+	}
+}
+
+func TestExtensionAuthStepDoesNotRegisterOAuthForSupersededProc(t *testing.T) {
+	state := strings.Repeat("b", 43)
+	stepEntered, releaseStep := make(chan struct{}), make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(releaseStep) }) }
+	defer unblock()
+
+	h, _ := startInProcessAuthExtension(t, "example-auth", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "step" {
+			enterOnce.Do(func() { close(stepEntered) })
+			<-releaseStep
+			return map[string]any{
+				"kind":  "oauth2",
+				"step":  "authorize",
+				"url":   "https://auth.example.com/authorize?state=" + state,
+				"state": state,
+			}, nil
+		}
+		return map[string]any{"state": "signed_out"}, nil
+	})
+
+	mux := h.routes()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/example-auth/-/auth/step",
+		strings.NewReader(`{"step":"","callback_url":"http://127.0.0.1:45678/callback"}`))
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mux.ServeHTTP(rec, req)
+	}()
+
+	select {
+	case <-stepEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("auth.step RPC did not start")
+	}
+
+	// Simulate extension stopping/restarting while auth.step is in flight.
+	h.extensions.mu.Lock()
+	delete(h.extensions.byID, "example-auth")
+	h.extensions.mu.Unlock()
+	h.extensions.forgetAuth("example-auth")
+	unblock()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("auth/step did not return")
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d (%s), want %d", rec.Code, rec.Body.String(), http.StatusConflict)
+	}
+	if _, ok := h.connectorOAuth.poll("extension:example-auth", "hub token", "authorize"); ok {
+		t.Fatal("stale auth/step registered an OAuth session after proc was superseded")
+	}
+}
+
+func TestExtensionAuthOAuthCompletionFencesSupersededProc(t *testing.T) {
+	state := strings.Repeat("c", 43)
+	var stepCalls atomic.Int32
+	h, _ := startInProcessAuthExtension(t, "example-auth", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "step" {
+			n := stepCalls.Add(1)
+			if n == 1 {
+				return map[string]any{
+					"kind":  "oauth2",
+					"step":  "authorize",
+					"url":   "https://auth.example.com/authorize?state=" + state,
+					"state": state,
+				}, nil
+			}
+			return map[string]any{"done": true, "account": "stale@example.com"}, nil
+		}
+		return map[string]any{"state": "signed_out"}, nil
+	})
+
+	mux := h.routes()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/example-auth/-/auth/step",
+		strings.NewReader(`{"step":"","callback_url":"http://127.0.0.1:45678/callback"}`))
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("auth/step status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+
+	// Simulate the runtime proc disappearing right before complete() invokes it (e.g. racing with forgetAuth).
+	h.extensions.mu.Lock()
+	delete(h.extensions.byID, "example-auth")
+	h.extensions.mu.Unlock()
+
+	res, found := h.completeConnectorOAuth(t.Context(), extwire.LoopbackAuthCallbackParams{
+		Token: state,
+		State: wire.AuthPromptState(state),
+		Code:  "synthetic-auth-code",
+	})
+	if !found || res.Outcome != extwire.LoopbackOutcomeFailed {
+		t.Fatalf("completeConnectorOAuth = (%+v, %v), want (failed, true)", res, found)
+	}
+	if got := stepCalls.Load(); got != 1 {
+		t.Fatalf("auth.step calls = %d, want 1 (superseded proc must not receive OAuth code)", got)
 	}
 }

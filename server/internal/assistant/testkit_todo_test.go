@@ -1699,7 +1699,7 @@ func (c *countingBatchPlanStore) reset() {
 // RequireAcceptedAfter root and naming a distinct started plan, batchPlansPlain plain rows (the first batchPlansClosed
 // closed), and one open decision ask. Every time is fixed, so the same build gives the same bytes on every read. With
 // a nil store the plans live in the service's memory; otherwise they live in st.
-func batchPlansService(tb testing.TB, st *countingBatchPlanStore) *Service {
+func batchPlansService(tb testing.TB, st *countingBatchPlanStore, omit ...string) *Service {
 	tb.Helper()
 	f := newFakeHub().withMachine()
 	var s *Service
@@ -1737,20 +1737,9 @@ func batchPlansService(tb testing.TB, st *countingBatchPlanStore) *Service {
 		s.todos.todos[pieceID] = &Todo{ID: pieceID, Title: "Gated piece " + pieceID, Origin: "conv1",
 			CreatedAt: pieceCreated, UpdatedAt: pieceCreated, Spaces: []TodoSpace{}, PartOf: rootID, PlanID: planID}
 		task := PlanTask{TodoID: pieceID, RequestGate: rootID, OwnerStarted: true}
-		if st == nil {
-			s.tasks.mu.Lock()
-			if s.tasks.plans == nil {
-				s.tasks.plans = map[string]*TaskPlan{}
-			}
-			s.tasks.plans[planID] = &TaskPlan{ID: planID, Conversation: "conv1", State: planStarted,
-				Tasks: []PlanTask{task}, CreatedAt: pieceCreated, UpdatedAt: pieceCreated}
-			s.tasks.mu.Unlock()
-		} else {
-			row := db.TaskPlanRow{ID: planID, Conversation: "conv1", State: planStarted,
-				Tasks: marshalPlanTasks([]PlanTask{task}), CreatedAt: pieceCreated, UpdatedAt: pieceCreated}
-			if err := st.planMemStore.CreateTaskPlan(context.Background(), row); err != nil {
-				tb.Fatal(err)
-			}
+		if len(omit) == 0 || omit[0] != planID {
+			mustSaveTestPlan(tb, s, &TaskPlan{ID: planID, Conversation: "conv1", State: planStarted,
+				Tasks: []PlanTask{task}, CreatedAt: pieceCreated, UpdatedAt: pieceCreated})
 		}
 	}
 	for j := range batchPlansPlain {
@@ -4130,5 +4119,12 @@ func assertOneStopFor(t *testing.T, e *todoEnv, wantID string) {
 	ids := stopCallIDs(e)
 	if len(ids) != 1 || ids[0] != wantID {
 		t.Fatalf("session.stop targets = %v, want exactly [%s]", ids, wantID)
+	}
+}
+
+func mustSaveTestPlan(tb testing.TB, s *Service, p *TaskPlan) {
+	tb.Helper()
+	if err := s.savePlan(tb.Context(), p); err != nil {
+		tb.Fatal(err)
 	}
 }

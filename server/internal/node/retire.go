@@ -276,18 +276,20 @@ func (n *Node) runtimeClose(ctx context.Context, h *runtimeConn, id string, extr
 }
 
 func (n *Node) closeRuntimeWithCauseToken(ctx context.Context, h *runtimeConn, id string, cause proto.StopCause, extra ...map[string]any) (closed bool, token string, err error) {
+	before := proto.StopUnknown
 	if cause == proto.StopUser {
-		if err := n.runtimeStopCause(ctx, h, id, proto.StopUser, true); err != nil {
-			return false, "", err
-		}
-		defer func() { _ = n.runtimeStopCause(ctx, h, id, proto.StopUser, false) }()
-	} else {
-		_ = n.runtimeStopCause(ctx, h, id, proto.StopUnknown, false)
-		defer func() {
-			if closed {
-				_ = n.runtimeStopCause(ctx, h, id, cause, false)
-			}
-		}()
+		before = cause
+	}
+	undo, err := n.runtimeStopCause(ctx, h, id, before, cause == proto.StopUser)
+	defer func() {
+		if closed {
+			_, _ = n.runtimeStopCause(ctx, h, id, cause, false)
+		} else if cause == proto.StopUser {
+			undo() // it still runs
+		} // A failed automatic close leaves unknown, as it did before #45338 and as a terminal's does, not the old cause.
+	}()
+	if err != nil {
+		return false, "", err
 	}
 	return n.runtimeClose(ctx, h, id, extra...)
 }
@@ -295,23 +297,45 @@ func (n *Node) closeRuntimeWithCauseToken(ctx context.Context, h *runtimeConn, i
 // runtimeStopCause records runtime close provenance. A session Persona started keeps its session record and the
 // durable save/readback path; a runtime-owned session Persona only observes has no record by design, so its cause is
 // kept on the connection rather than creating ownership.
-func (n *Node) runtimeStopCause(ctx context.Context, h *runtimeConn, id string, cause proto.StopCause, durable bool) error {
+//
+// undo takes back this one write: the connection and the record each get the cause they had, unless something newer (a
+// run, another stop, the runtime's own report) has replaced it there.
+func (n *Node) runtimeStopCause(ctx context.Context, h *runtimeConn, id string, cause proto.StopCause, durable bool) (undo func(), err error) {
 	dctx := runtimeDispatchFrom(ctx)
+	closeGen := h.closeGenOf(id)
+	connCause, onConn := h.stopCause(id)
 	if n.runtimes != nil {
 		if !n.runtimes.setStopCauseAtGen(h, id, dctx.Gen(), dctx.HasGen(), cause) {
-			return nil
+			return func() {}, nil
 		}
 	} else {
 		h.setStopCause(id, cause)
 	}
+	var at int64 // the record's version of this write; 0 without a record
+	var recordCause proto.StopCause
+	undo = func() {
+		h.mu.Lock()
+		if h.stopCauses[id] == cause && h.closeGen[id] == closeGen { // another close that went through keeps its cause
+			if onConn {
+				h.stopCauses[id] = connCause
+			} else {
+				delete(h.stopCauses, id)
+			}
+		}
+		h.mu.Unlock()
+		if at != 0 {
+			n.state.restoreStopCause(id, recordCause, cause, at)
+		}
+	}
 	if _, owned := n.state.get(id); !owned {
-		return nil
+		return undo, nil
 	}
+	wrote := func(v int64, was proto.StopCause) { at, recordCause = v, was }
 	if durable && cause == proto.StopUser {
-		return n.saveStopCause(ctx, id, cause)
+		return undo, n.saveStopCause(ctx, id, cause, wrote)
 	}
-	n.state.stopped(id, cause)
-	return nil
+	wrote(n.state.stopped(id, cause))
+	return undo, nil
 }
 
 // verifyRetireActivityGuardLocked checks live host state and current transcript activity under n.recovery and n.typing
@@ -647,10 +671,11 @@ func (n *Node) confirmHerdrPaneGone(ctx context.Context, id, pane string) error 
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if _, running := n.agents[id]; running {
+	if _, running := n.panes.AgentOK(id); running {
 		return orca.TerminalChangedRefusal()
 	}
-	for _, p := range n.layouts[h.Kind()].panes {
+	l, _ := n.hostBook.LayoutOf(h.Kind())
+	for p := range l.Panes() {
 		if p.PaneID == pane {
 			return orca.TerminalChangedRefusal()
 		}

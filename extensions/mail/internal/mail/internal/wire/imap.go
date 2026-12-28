@@ -4,12 +4,15 @@ import "time"
 
 // IMAPLimits combines session rotation, idle checks and paging budgets.
 type IMAPLimits struct {
-	MaxAge      time.Duration
-	IdleTimeout time.Duration
-	ProbeAfter  time.Duration
-	ProbeWait   time.Duration
-	Scan        LocalScan
-	Fetch       PageFetch
+	MaxAge                   time.Duration
+	IdleTimeout              time.Duration
+	ProbeAfter               time.Duration
+	ProbeWait                time.Duration
+	Scan                     LocalScan
+	Fetch                    PageFetch
+	MaxMessageBytes          int64 // 0 uses default MaxMessageBytes
+	MaxListHeaderBytes       int64 // 0 uses default list header cap
+	MaxListSectionDrainBytes int64 // 0 uses default list section drain cap
 }
 
 // LocalScan bounds one page of a local header search.

@@ -1,0 +1,23 @@
+{
+  "name": "方向工作台",
+  "description": "按方向整理简报、决策和精选文件，审阅建议并选择要分享的内容。",
+  "tags": [
+    "规划",
+    "决策",
+    "交接"
+  ],
+  "ui": {
+    "workspace": "方向工作台"
+  },
+  "mcp_tools": {
+    "directionworkspace_handoff_brief": {
+      "description": "凭授权读取为当前任务选定的交接简报。"
+    },
+    "directionworkspace_project_projection": {
+      "description": "凭授权读取指定项目和绑定版本已获准展示的简报。"
+    },
+    "directionworkspace_submit_candidate": {
+      "description": "凭任务授权提交待审建议。决策需要理由，产物需要来源和日期（YYYY-MM-DD）。"
+    }
+  }
+}

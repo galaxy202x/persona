@@ -7,10 +7,11 @@ import { cx } from "./atoms";
 // installing is orange here: on a blue avatar the list's accent dot would not show
 const STATUS: Record<Tone, string> = { green: "bg-green", grey: "bg-line-strong", accent: "bg-orange" };
 
-export function AssistantAvatar({ id, name, isDefault, size = 24, status, waiting, ring = "ring-canvas", className }: {
+export function AssistantAvatar({ id, name, isDefault, remote = false, size = 24, status, waiting, ring = "ring-canvas", className }: {
   id: string;
   name: string;
   isDefault: boolean;
+  remote?: boolean;
   /** The disc's diameter in px; the letter and the marks follow it. */
   size?: number;
   status?: Tone;
@@ -22,7 +23,7 @@ export function AssistantAvatar({ id, name, isDefault, size = 24, status, waitin
   const mark = Math.max(7, Math.round(size * 0.28));
   return (
     <span aria-hidden data-assistant-avatar={id} className={cx("relative inline-flex shrink-0", className)} style={{ width: size, height: size }}>
-      {isDefault ? <PersonaAvatar size={size} className="shadow-hairline" /> : (
+      {isDefault ? <PersonaAvatar persona={remote ? null : undefined} size={size} className="shadow-hairline" /> : (
         <span
           className="flex size-full items-center justify-center rounded-full font-semibold text-surface select-none"
           style={{ background: avatarColor(id), fontSize: Math.round(size * 0.44), lineHeight: 1 }}

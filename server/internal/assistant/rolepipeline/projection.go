@@ -239,10 +239,15 @@ func LiveStageSession(p *assistantwire.RolePipeline, machine assistantwire.RoleP
 // WriterFor returns only the latest writer of this checkout. An older assignment
 // cannot authorize work on a replacement machine or in a different directory.
 func WriterFor(p *assistantwire.RolePipeline, ref assistantwire.RolePipelineStageSession) (assistantwire.RolePipelineStageSession, bool) {
+	ss, found := latestWriter(p)
+	return ss, found && ss.MachineID == ref.MachineID && ss.Cwd != "" && ss.Cwd == ref.Cwd
+}
+
+func latestWriter(p *assistantwire.RolePipeline) (assistantwire.RolePipelineStageSession, bool) {
 	for i := len(p.StageSessions) - 1; i >= 0; i-- {
 		ss := p.StageSessions[i]
 		if !ss.ReadOnly && ss.SessionID != "" {
-			return ss, ss.MachineID == ref.MachineID && ss.Cwd != "" && ss.Cwd == ref.Cwd
+			return ss, true
 		}
 	}
 	return assistantwire.RolePipelineStageSession{}, false

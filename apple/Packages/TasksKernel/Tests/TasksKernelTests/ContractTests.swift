@@ -72,23 +72,14 @@ import Testing
     #expect(TasksDiscovery(roster: alone).searches(.all))
 }
 
-@Test func readsRosterAndManagerScopedLabsWithoutSendingUnsupportedCAS() async throws {
+@Test func rosterDiscoveryNeverReadsTheRetiredKernelSwitch() async throws {
     let hub = StubHub([
         StubResponse(json: #"{"default":"primary","managers":[{"id":"primary","online":true}]}"#),
-        StubResponse(json: #"{"tasks_kernel":false}"#),
-        StubResponse(json: #"{"tasks_kernel":true}"#),
-        StubResponse(json: "{}"),
     ])
     let client = CoreTasksClient(transport: hub.transport)
     #expect(try await client.roster().defaultManager == primary)
-    #expect(try await client.settings(for: primary).experiment == .disabled)
-    #expect(try await client.setExperiment(enabled: true, for: primary).experiment == .enabled)
-    #expect(try await client.settings(for: secondary).experiment == .unsupported)
     let requests = await hub.requests
-    #expect(requests.map { $0.url?.path } == ["/api/v1/managers", "/api/v1/assistant", "/api/v1/assistant", "/api/v1/assistant"])
-    #expect(requests.map { $0.value(forHTTPHeaderField: "X-Persona-Manager") } == [nil, "primary", "primary", "secondary"])
-    #expect(requests[2].httpMethod == "PUT")
-    #expect(try jsonBody(requests[2]) as? [String: Bool] == ["tasks_kernel": true])
+    #expect(requests.map { $0.url?.path } == ["/api/v1/managers"])
 }
 
 @Test func pageCursorAndWeakETagAreOpaqueAndNotInterchanged() async throws {

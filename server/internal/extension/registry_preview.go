@@ -363,8 +363,19 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 	if len(candidates) == 0 && r.PlanCandidates != nil {
 		joint = r.PlanCandidates(ctx, m, FromMarket(src.String()))
 	}
+	opened := upgrade == "" && r.HeldInstall != nil && r.ModuleHeld(m.ID)
+	if opened {
+		if err := r.HeldInstall(ctx, m, verifiedOfficial); err != nil {
+			return fail(err)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if opened {
+		hold := r.moduleHolds[m.ID]
+		delete(r.moduleHolds, m.ID)
+		defer func() { r.moduleHolds[m.ID] = hold }()
+	}
 	cur := r.extensions[m.ID]
 	if renameFrom != "" {
 		if src.Kind != "market" || renameFrom != upgrade {

@@ -313,10 +313,10 @@ func TestTerminalSessionManagedLauncherContextWindow(t *testing.T) {
 	// Prime the offline cache before the launcher catalog arrives, verifying setCatalog invalidates it.
 	n.state.put(liveID, sessionState{Launcher: "gw-ag", Cwd: cwd, Model: "gemini-4-carbon", StartedAt: time.Now()})
 	n.state.put(offlineID, sessionState{Launcher: "gw-ag", Cwd: cwd, Model: "gemini-4-carbon", StartedAt: time.Now()})
-	n.agents = map[string]host.Agent{
+	seedLiveAgentsLocked(n, map[string]host.Agent{
 		liveID:     {Agent: "claude", PaneID: "w1:p1", Cwd: cwd, AgentStatus: proto.StatusWorking},
 		inferredID: {Agent: "claude", PaneID: "w1:p2", Cwd: cwd, AgentStatus: proto.StatusIdle},
-	}
+	})
 	n.cdirs = &claudeDirs{
 		byPID:     map[int]string{},
 		bySession: map[string]procEnv{inferredID: {BaseURL: gwURL, Model: "gemini-4-carbon[1m]"}},

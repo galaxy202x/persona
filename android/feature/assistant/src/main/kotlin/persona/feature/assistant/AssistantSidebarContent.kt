@@ -254,7 +254,7 @@ fun AssistantSidebarContent(
     val orderedSnapshot = if (conversationArrangeUi.arranging || conversationArrangeUi.pending > 0) {
         received.copy(conversationOrder = conversationArrangeUi.order)
     } else received
-    val previewedSnapshot = groupController.applyPreview(orderedSnapshot)
+    val previewedSnapshot = mutations.applyPreview(groupController.applyPreview(orderedSnapshot))
     val conversationTreeEnabled = sidebarConversationTreeEnabled()
     // The coordinator outlives the composition that started an archive (a late undo-failure callback can land seconds
     // later); read the current selection, projection and navigation callbacks through stable remembered state so those
@@ -407,10 +407,11 @@ fun AssistantSidebarContent(
                     conversationDeleteAllowed(
                         session = session,
                         supported = deleteSupported,
-                        main = received.mainSession,
-                        builtIn = received.backgroundSupervisor,
-                        pinned = isConversationPinnedForDelete(session, received),
-                        leader = isConversationLeaderForDelete(session, received),
+                        main = previewedSnapshot.mainSession,
+                        builtIn = previewedSnapshot.backgroundSupervisor,
+                        pinned = isConversationPinnedForDelete(session, previewedSnapshot),
+                        leader = isConversationLeaderForDelete(session, previewedSnapshot),
+                        grouped = isConversationGroupedForDelete(session, previewedSnapshot),
                     )
                 },
                 onPin = if (management != null && !demo && received.conversationPinsSupported) ({ session: Session ->
@@ -499,12 +500,13 @@ fun AssistantSidebarContent(
             },
         )
     }
-    ConversationHistoryDialogs(history, received.conversations, operationScope, onOpen = onOpen,
-        customizedTagFilters = received.conversationTagFilters.customized,
-        mainSession = received.mainSession,
-        builtInSupervisor = received.backgroundSupervisor,
+    ConversationHistoryDialogs(history, previewedSnapshot.conversations, operationScope, onOpen = onOpen,
+        customizedTagFilters = previewedSnapshot.conversationTagFilters.customized,
+        mainSession = previewedSnapshot.mainSession,
+        builtInSupervisor = previewedSnapshot.backgroundSupervisor,
         pinnedIds = groups.pinnedIds,
         leaderIds = groups.leaderIds,
+        groupedIds = groups.groupedIds,
         deleteSupported = deleteSupported,
         onDeleted = onRetired,
         notice = { feedback?.notice(it, persona.core.designsystem.FeedbackStyle.Success) }, failure = ::failed)

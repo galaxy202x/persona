@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -240,32 +241,21 @@ func taskSpaceRootFromContext(ctx context.Context) (string, bool) {
 
 // sessionTaskSpaceRoot finds the leader task whose agent this is. Done tasks remain eligible so an explicit resume
 // reopens their recorded workspace; released or dismissed links no longer confer placement.
-func (s *Service) sessionTaskSpaceRoot(ctx context.Context, machine, session string) string {
-	if session == "" || !s.todosLoaded() {
-		return ""
+func (s *Service) sessionTaskSpaceRoot(machine, only string) *fleetinventory.TaskSpaceRoots {
+	roots := fleetinventory.NewTaskSpaceRoots(s.canonical(machine), only)
+	if !s.todosLoaded() {
+		return roots
 	}
-	machine = s.canonical(machine)
-	root := ""
 	s.todos.mu.RLock()
 	for _, todo := range s.todos.todos {
 		for _, agent := range todo.Agents {
-			if agent.MachineID != machine || agent.SessionID != session || agent.ReleasedAt != nil || agent.DismissedAt != nil {
-				continue
-			}
-			candidate := ""
-			switch agent.Source {
-			case sourceLeader:
-				candidate = todo.ID
-			case sourceWorker:
-				candidate = agent.Via
-			}
-			if candidate != "" && (root == "" || todo.DoneAt == nil) {
-				root = candidate
+			if agent.active() {
+				roots.Record(agent.MachineID, agent.SessionID, agent.Source, todo.ID, agent.Via, todo.DoneAt != nil)
 			}
 		}
 	}
 	s.todos.mu.RUnlock()
-	return root
+	return roots
 }
 
 // attachTaskSpaceResume carries the recorded placement through the shared call path used by rework and explicit
@@ -275,7 +265,10 @@ func (s *Service) attachTaskSpaceResume(ctx context.Context, machine, method str
 	if method == deviceTaskStart {
 		session, _ = params["resume_session_id"].(string)
 	}
-	root := s.sessionTaskSpaceRoot(ctx, machine, session)
+	if session == "" {
+		return ""
+	}
+	root := s.sessionTaskSpaceRoot(machine, session).Root(session)
 	space, ok := s.taskSpaceOf(ctx, root)
 	if !ok || s.canonical(space.Machine) != s.canonical(machine) {
 		return ""
@@ -346,11 +339,15 @@ func (s *Service) noteTaskSpaceResult(ctx context.Context, root, machine string,
 // taskSpacesSessionsChanged reconciles asynchronous starts and answers lost after a tab was created. A stopped row
 // may fill an empty placeholder, but cannot overwrite a newer ID, so it cannot move placement back to an old workspace.
 func (s *Service) taskSpacesSessionsChanged(ctx context.Context, d DeviceSessions) {
+	var roots *fleetinventory.TaskSpaceRoots
 	for _, session := range d.Sessions {
 		if session.WorkspaceID == "" {
 			continue
 		}
-		root := s.sessionTaskSpaceRoot(ctx, d.MachineID, session.SessionID)
+		if roots == nil {
+			roots = s.sessionTaskSpaceRoot(d.MachineID, "")
+		}
+		root := roots.Root(session.SessionID)
 		space, ok := s.taskSpaceOf(ctx, root)
 		if !ok || space.ID == session.WorkspaceID {
 			continue

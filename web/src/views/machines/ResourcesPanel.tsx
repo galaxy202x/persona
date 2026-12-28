@@ -1,7 +1,7 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { api, errorText } from "../../lib/api";
-import { fromShownManager, onManagerChoice } from "../../lib/manager-choice";
+import { api, credentialOwner, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
+import { fromShownManager, onDefaultManager, onManagerChoice, shownManager, stampedHeaders } from "../../lib/manager-choice";
 import { onHubEvent } from "../../lib/store";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import { Button, Loading } from "../../ui/atoms";
@@ -272,7 +272,7 @@ function RegistryEditor({ initial, saving, onSave, onCancel }: {
         {syncError && <p id="resources-sync-error" role="alert" className="text-submeta text-red">{syncError}</p>}
     </DisclosureSection>
     {rawError && <p id="resources-raw-error" role="alert" className="break-words text-label text-red">{rawError}</p>}
-    <div className="flex flex-wrap gap-2"><Button tone="primary" busy={saving} disabled={invalid} onClick={() => { if (!invalid) void onSave(definitionsFromDrafts(form)); }}>{t("resources.save")}</Button><Button onClick={onCancel}>{t("resources.cancel")}</Button></div>
+    <div className="flex flex-wrap gap-2"><Button tone="primary" busy={saving} disabled={invalid} onClick={() => { if (!invalid && !saving) void onSave(definitionsFromDrafts(form)); }}>{t("resources.save")}</Button><Button disabled={saving} onClick={() => { if (!saving) onCancel(); }}>{t("resources.cancel")}</Button></div>
   </div>;
 }
 
@@ -284,42 +284,158 @@ export function ResourcesPanel() {
   const [editorDefinitions, setEditorDefinitions] = useState<ResourceDefinition[]>([]);
   const [editorGeneration, setEditorGeneration] = useState(0);
   const [saving, setSaving] = useState(false);
+
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const loadGenRef = useRef(0);
+  const savingRef = useRef(false);
+  const getCtrlRef = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      loadGenRef.current += 1;
+      savingRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     let dead = false;
-    let generation = 0;
     const load = async () => {
-      const request = ++generation;
-      if (!dead) setNow(Date.now());
+      const epoch = scopeEpochRef.current;
+      const targetOwner = credentialOwner();
+      const targetManager = shownManager();
+      const request = ++loadGenRef.current;
+      getCtrlRef.current?.abort();
+      const ctrl = new AbortController();
+      getCtrlRef.current = ctrl;
+      if (!dead && mountedRef.current) setNow(Date.now());
+      const isCurrent = () =>
+        !dead &&
+        mountedRef.current &&
+        !ctrl.signal.aborted &&
+        scopeEpochRef.current === epoch &&
+        loadGenRef.current === request &&
+        credentialOwner() === targetOwner &&
+        shownManager() === targetManager;
       try {
-        const result = await api<{ resources: ResourceStatus[] }>("/resources");
-        if (!dead && request === generation) { setResources(result.resources); setError(""); setNow(Date.now()); }
-      } catch (e) { if (!dead && request === generation) setError(errorText(e)); }
+        const headers = stampedHeaders(targetManager);
+        const result = await api<{ resources: ResourceStatus[] }>("/resources", {
+          ...(headers ? { headers } : {}),
+          signal: ctrl.signal,
+        });
+        if (isCurrent()) {
+          setResources(result.resources);
+          setError("");
+          setNow(Date.now());
+        }
+      } catch (e) {
+        if (isCurrent() && !isAbort(e)) setError(errorText(e));
+      } finally {
+        if (getCtrlRef.current === ctrl) getCtrlRef.current = null;
+      }
     };
-    const choice = onManagerChoice(() => { setResources(null); setEditing(false); setEditorDefinitions([]); void load(); });
+    const resetScope = () => {
+      if (dead || !mountedRef.current) return;
+      scopeEpochRef.current += 1;
+      loadGenRef.current += 1;
+      savingRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+      setResources(null);
+      setError("");
+      setEditing(false);
+      setEditorDefinitions([]);
+      setSaving(false);
+      void load();
+    };
+    const choice = onManagerChoice(resetScope);
+    const defaultChanged = onDefaultManager(resetScope);
+    const ownerChanged = subscribeCredentialOwner(resetScope);
     const stop = visiblePoll(() => void load(), 15_000, documentPage);
     const off = onHubEvent("resources", (event) => {
-      if (fromShownManager(event) && Array.isArray(event.resources)) { ++generation; setError(""); setResources(event.resources as ResourceStatus[]); setNow(Date.now()); }
+      if (!dead && mountedRef.current && fromShownManager(event) && Array.isArray(event.resources)) {
+        loadGenRef.current += 1;
+        getCtrlRef.current?.abort();
+        getCtrlRef.current = null;
+        setError("");
+        setResources(event.resources as ResourceStatus[]);
+        setNow(Date.now());
+      }
     });
-    return () => { dead = true; stop(); off(); choice(); };
+    return () => {
+      dead = true;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+      stop();
+      off();
+      choice();
+      defaultChanged();
+      ownerChanged();
+    };
   }, []);
+
   const configure = () => {
+    if (savingRef.current) return;
     setEditorDefinitions((resources ?? []).map(({ mirror_state: _mirrorState, leases: _leases, ...definition }) => definition));
     setEditorGeneration((generation) => generation + 1);
     setEditing(true);
   };
+
   const save = async (definitions: ResourceDefinition[]) => {
+    if (!mountedRef.current || savingRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = credentialOwner();
+    const targetManager = shownManager();
+    savingRef.current = true;
     setSaving(true);
+    loadGenRef.current += 1;
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner &&
+      shownManager() === targetManager;
+    let followUpCtrl: AbortController | null = null;
     try {
-      await api("/resources", { method: "PUT", headers: { "Content-Type": "application/json" }, body: stringifyJSON({ resources: definitions }) });
-      const result = await api<{ resources: ResourceStatus[] }>("/resources");
-      setResources(result.resources); setEditing(false); setError("");
-    } catch (e) { setError(errorText(e)); }
-    finally { setSaving(false); }
+      const headers = stampedHeaders(targetManager);
+      await api("/resources", {
+        method: "PUT",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: stringifyJSON({ resources: definitions }),
+      });
+      if (!isCurrent()) return;
+      const postSaveGen = ++loadGenRef.current;
+      followUpCtrl = new AbortController();
+      getCtrlRef.current = followUpCtrl;
+      const result = await api<{ resources: ResourceStatus[] }>("/resources", {
+        ...(headers ? { headers } : {}),
+        signal: followUpCtrl.signal,
+      });
+      if (!isCurrent() || followUpCtrl.signal.aborted || loadGenRef.current !== postSaveGen) return;
+      setResources(result.resources);
+      setEditing(false);
+      setError("");
+      setNow(Date.now());
+    } catch (e) {
+      if (isCurrent() && !isAbort(e)) setError(errorText(e));
+    } finally {
+      if (followUpCtrl && getCtrlRef.current === followUpCtrl) getCtrlRef.current = null;
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        savingRef.current = false;
+        setSaving(false);
+      }
+    }
   };
   return <section className="space-y-4" aria-label={t("resources.title")}>
     <div className="flex flex-wrap items-center gap-3">
       <h2 className="font-semibold text-ink">{t("resources.title")}</h2>
-      <Button onClick={configure}>{t("resources.configure")}</Button>
+      <Button disabled={saving} onClick={configure}>{t("resources.configure")}</Button>
     </div>
     {error && <p role="alert" className="text-red">{error}</p>}
     {resources === null && !error && <Loading />}

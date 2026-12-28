@@ -69,6 +69,9 @@ func (p *Plugin) proposeSave(ctx context.Context, s state, a saveArgs, proposalI
 	if a.Reason == "" {
 		return "", "", coded("invalid_params", "reason is required")
 	}
+	if a.RollbackTo < 0 {
+		return "", "", coded("invalid_params", "rollback_to must be at least 1")
+	}
 	if a.RollbackTo > 0 && (len(a.Drafts) > 0 || len(a.Cards) > 0 || a.Bindings != nil || len(a.Retire) > 0) {
 		return "", "", coded("invalid_params", "rollback_to comes alone")
 	}

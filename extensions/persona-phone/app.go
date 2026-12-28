@@ -983,6 +983,9 @@ func summarizeNotReadyDevices(devices []deviceEntry) (shortLabel string, detail 
 }
 
 func (a *app) status(ctx context.Context) map[string]any {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -1197,6 +1200,9 @@ func originConversationIDFrom(ctx context.Context) string {
 }
 
 func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var in struct {
 		Contribution   string                `json:"contribution"`
 		Name           string                `json:"name"`
@@ -1208,8 +1214,8 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		DeviceID       string                `json:"device_id,omitempty"`
 		CallContext    *connectorCallContext `json:"call_context,omitempty"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &in); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "invalid connector parameters"}
 		}
 	}

@@ -1,23 +1,27 @@
 import { AgentReadingHeader } from '../models/AgentReadingHeader';
 import { Colors } from '../design/Colors';
 import { Motion } from '../design/Motion';
-import { nativeEnvironment } from '../platform/NativeEnvironment';
+import { PhoneStyle } from '../design/PhoneStyle';
+import { Tokens } from '../design/Tokens';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct AgentReadingBar {
   @Require @Param state:AgentReadingHeader;
   @Require @Param owner:string;
+  @Param capsule:boolean=false;
   @Event covered:() => boolean=():boolean=>false;
   @Event onHeightChange: (height: number) => void = () => {};
   @BuilderParam full:() => void;
   @BuilderParam slim:() => void;
+  @Local private env: NativeEnvironment = nativeEnvironment;
 
   aboutToAppear():void { this.bindOwner(); }
   @Monitor('owner') bindOwner():void {
     const owner=this.owner;
     this.state.attach(owner,this.covered,(value:number):void => {
       if (!this.state.owns(owner)) return;
-      if (nativeEnvironment.reduceMotion) this.state.collapse=value;
+      if (this.env.reduceMotion) this.state.collapse=value;
       else this.getUIContext().animateTo(Motion.reveal(false),() => { this.state.collapse=value; });
     });
   }
@@ -33,13 +37,18 @@ export struct AgentReadingBar {
         .transition(TransitionEffect.IDENTITY)
       if (this.state.progress>=0.5) Column() { this.slim() }.width('100%')
         .constraintSize({minHeight:AgentReadingHeader.slimHeight})
-        .backgroundColor(Colors.canvas)
+        .backgroundColor(this.capsule ? Color.Transparent : Colors.canvas)
         .opacity(Math.max(0,(this.state.progress-0.5)*2))
         .transition(TransitionEffect.IDENTITY)
     }.width('100%')
       .constraintSize({minHeight:this.state.collapse>0 ? AgentReadingHeader.slimHeight : undefined})
       .height(this.state.height>0 && this.state.collapse>0 && this.state.collapse<this.state.limit ? Math.max(AgentReadingHeader.slimHeight,this.state.height-this.state.collapse) : undefined)
-      .clip(true).backgroundColor(Colors.canvas)
+      .clip(true)
+      .backgroundColor(this.capsule ? (Colors.styleID === 'beautiful' ? Colors.beautifulSurface : PhoneStyle.usesBlurMaterial() ? Colors.elevatedGlass : Colors.surface) : Colors.canvas)
+      .backgroundBlurStyle(this.capsule && PhoneStyle.usesBlurMaterial() ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE)
+      .borderRadius(this.capsule ? Tokens.radiusCapsule : 0)
+      .border(this.capsule ? { width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.floatingBorder(this.env.dark), radius: Tokens.radiusCapsule } : { width: 0 })
+      .shadow(this.capsule ? PhoneStyle.floatingElevation(this.env.dark) : { radius: 0, color: Color.Transparent })
       .onAreaChange((_: Area, area: Area) => { const h = Number(area.height); if (h > 0) this.onHeightChange(h); })
       .onTouch((event:TouchEvent) => {
         if (event.type===TouchType.Down) this.state.overlay(this.owner,'header-touch',true);

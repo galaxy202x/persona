@@ -17,7 +17,10 @@ const (
 	BaseSettingKey        = "hub.push_grading"
 	LayerSettingKey       = "hub.push_grading_layer"
 	ExtensionSourcePrefix = "extension:"
-	SwitchSettingKey      = "hub.ln_mode"
+
+	// SwitchMirrorKey is write-only after migration. Stop mirroring once
+	// no supported rollback target (including v0.27.0) reads this key.
+	SwitchMirrorKey = "hub.ln_mode"
 )
 
 // ErrLayerTaken reports a different manager/source owns the singleton layer.
@@ -88,7 +91,7 @@ func WriteLayer(ctx context.Context, store GradingStore, layer rules.Layer) (rul
 		layer.UpdatedAt = layer.UpdatedAt.UTC()
 	}
 	var stored rules.Layer
-	ok, err := store.PutPushGradingLayer(ctx, BaseSettingKey, LayerSettingKey, SwitchSettingKey, layer.Manager, layer.Source, layer, &stored)
+	ok, err := store.PutPushGradingLayer(ctx, BaseSettingKey, LayerSettingKey, SwitchMirrorKey, layer.Manager, layer.Source, layer, &stored)
 	if err != nil {
 		return rules.Layer{}, err
 	}
@@ -103,7 +106,7 @@ func DeleteLayer(ctx context.Context, store GradingStore, manager, source string
 		return false, errors.New("push grading layer delete needs an exact owner")
 	}
 	manager = strings.TrimSpace(manager)
-	return store.DeletePushGradingLayer(ctx, BaseSettingKey, LayerSettingKey, SwitchSettingKey, manager, source, revision)
+	return store.DeletePushGradingLayer(ctx, BaseSettingKey, LayerSettingKey, SwitchMirrorKey, manager, source, revision)
 }
 
 func ClearLayer(ctx context.Context, store GradingStore, manager, source string) (bool, error) {
@@ -133,7 +136,7 @@ func WriteBase(ctx context.Context, store GradingStore, base pushburst.GradingCo
 	if err := base.Validate(false); err != nil {
 		return err
 	}
-	return store.PutPushGradingBase(ctx, BaseSettingKey, LayerSettingKey, SwitchSettingKey, base)
+	return store.PutPushGradingBase(ctx, BaseSettingKey, LayerSettingKey, SwitchMirrorKey, base)
 }
 
 // ExtensionSource namespaces an extension id as an attribution source.

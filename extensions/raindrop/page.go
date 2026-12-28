@@ -49,7 +49,7 @@ func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 		return nil, err
 	}
 	if st.Mode == "" {
-		st.Collection = a.defaultID
+		st.Collection = a.defaultCollectionID()
 	}
 	return a.page(ctx, r, st)
 }

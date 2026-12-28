@@ -80,8 +80,8 @@ func ResolveItem(f *transcript.File, targetItemID string) (prompt string, occurr
 		}
 		return strings.Join(parts, "\n"), true
 	}
-	// codexInputGroup matches every transcript group produced from a Codex UserMessage item (including mid-turn
-	// steers, heartbeats, peer relays, wake notices, supervision rounds, and injected prompts) so occurrence and
+	// codexInputGroup matches every transcript group produced from a Codex UserMessage item that opened its turn (including
+	// heartbeats, peer relays, wake notices, supervision rounds, and injected prompts) so occurrence and
 	// promptsAfter stay aligned with Codex app-server's turn items in PlanAssistantTarget / PlanTarget.
 	codexInputGroup := func(list []proto.Item) (string, bool, bool) {
 		hasUserItem := false
@@ -96,6 +96,8 @@ func ResolveItem(f *transcript.File, targetItemID string) (prompt string, occurr
 		matchText := true
 		for _, it := range list {
 			switch {
+			case it.Role == "user" && it.Queued:
+				return "", false, false // it came into a running turn: no list has it (planTarget)
 			case it.Role == "user" && it.Kind == proto.KindText:
 				if it.From != "" || it.Source != nil {
 					// Transcript parsing strips peer-relay and heartbeat envelopes that raw Codex turn items retain.

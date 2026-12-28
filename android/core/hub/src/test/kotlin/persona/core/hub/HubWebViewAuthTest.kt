@@ -249,4 +249,14 @@ class HubWebViewAuthTest {
         assertEquals(1, Regex("</script>").findAll(html).count())
         assertTrue(html.contains("""\u003c/script\u003e"""))
     }
+
+    @Test
+    fun bootstrapHtmlClearsBothTokenIdsWhenTheSessionHasNone() {
+        val html = HubWebViewAuth.buildBootstrapHtml(
+            targetUrl = "https://hub.example.com/",
+            session = HubWebViewAuth.WebViewAuthSession(token = "jd_web", tokenId = null, isDedicatedWebToken = true),
+        )
+        assertTrue(html.contains("""localStorage.removeItem("persona.tokenId")"""))
+        assertTrue(html.contains("""localStorage.removeItem("jarvis.tokenId")"""))
+    }
 }

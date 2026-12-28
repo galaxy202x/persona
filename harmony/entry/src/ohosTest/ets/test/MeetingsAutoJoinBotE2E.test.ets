@@ -177,17 +177,10 @@ async function joinAndOpenDetail(driver: Driver): Promise<string> {
     expect(Wire.text(join, 'state')).assertEqual('joined');
     const id = Wire.text(join, 'recording_id');
     expect(id.length > 0).assertTrue();
-    // Open recording on the join card targets local capture. All Meetings opens the Hub's Knowledge detail.
-    await (await ready(driver, LIST, 'recordings.home')).scrollToBottom();
-    await waitForMockHubCondition(driver, 'open all meetings', async (): Promise<boolean> => {
-      try {
-        if ((await driver.findComponent(ON.id('knowledge.entries'))) != null) return true;
-        const all = await ready(driver, 'recordings.all', LIST);
-        await all.click();
-        return (await driver.findComponent(ON.id('knowledge.entries'))) != null;
-      } catch (_) { return false; }
-    }, 15000);
-    await (await ready(driver, 'knowledge.entry.recordings.' + id, 'knowledge.entries')).click();
+    // The following attendance write must target this exact recording_id; never
+    // navigate through the library to compensate for a broken join-card action.
+    await (await ready(driver, 'meetings.join.open_recording', LIST)).click();
+    await ready(driver, 'knowledge.recording.detail');
     await ready(driver, ROLE, 'knowledge.recording.meta');
     return '/api/v1/recordings/' + id;
   } catch (error) {

@@ -108,6 +108,7 @@ export function MemoryDreams({ manager, owner, saving, readOnly, refreshKey, emb
   const [proposalError, setProposalError] = useState<"failed" | "conflict" | "gate_conflict" | "denied" | "forbidden">();
   const onActivityChangeRef = useRef(onActivityChange);
   onActivityChangeRef.current = onActivityChange;
+  const mountedRef = useRef(true);
   const read = useRef<AbortController | null>(null);
   const write = useRef<AbortController | null>(null);
   const unsupported = useRef(false);
@@ -188,6 +189,9 @@ export function MemoryDreams({ manager, owner, saving, readOnly, refreshKey, emb
     setError(false);
     setProposalError(undefined);
     setOpen(undefined);
+    setHistoryOpen(false);
+    setUndoing(false);
+    setUndoError(false);
     setDeciding(undefined);
     return () => {
       write.current?.abort();
@@ -218,7 +222,14 @@ export function MemoryDreams({ manager, owner, saving, readOnly, refreshKey, emb
     };
   }, [load, saving]);
 
-  useEffect(() => () => { write.current?.abort(); }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      write.current?.abort();
+      write.current = null;
+    };
+  }, []);
 
   async function undo(run: MemoryDreamRun) {
     if (readOnly || run.change?.undo !== "available" || write.current) return;
@@ -246,11 +257,11 @@ export function MemoryDreams({ manager, owner, saving, readOnly, refreshKey, emb
         reload = true;
       }
     } finally {
-      if (write.current === controller) write.current = null;
-      if (request.isAuthContextCurrent()) {
-        setUndoing(false);
-        if (reload) void load();
+      if (write.current === controller) {
+        write.current = null;
+        if (mountedRef.current) setUndoing(false);
       }
+      if (request.isAuthContextCurrent() && reload) void load();
     }
   }
 
@@ -292,11 +303,11 @@ export function MemoryDreams({ manager, owner, saving, readOnly, refreshKey, emb
         setProposalError("failed");
       }
     } finally {
-      if (write.current === controller) write.current = null;
-      if (request.isAuthContextCurrent()) {
-        setDeciding(undefined);
-        if (shouldReload) void load();
+      if (write.current === controller) {
+        write.current = null;
+        if (mountedRef.current) setDeciding(undefined);
       }
+      if (request.isAuthContextCurrent() && shouldReload) void load();
     }
   }
 

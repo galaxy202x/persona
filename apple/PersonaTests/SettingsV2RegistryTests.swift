@@ -37,6 +37,20 @@ struct SettingsV2RegistryTests {
         #expect(Set(Registry.entries(in: .automation, for: model).map(\.page)) ==
                 [.assistantProfile(.routines), .assistantProfile(.runs), .assistantProfile(.taskTrust), .assistantProfile(.watches),
                  .triage, .agentFollowUp, .standingAuthorizations, .sent, .defaultPermissions])
+        #expect(SettingsPage.inboxTwin().belongsToCurrentAssistant(in: model))
+    }
+
+    @Test(arguments: [false, true]) func inboxTwinRequiresPairedExtensionManager(demo: Bool) throws {
+        let model = try makeModel(demo: demo)
+        defer { model.handle(.hello(HubHello(features: ["file_upload"])), group: "") }
+        for features in [["file_upload"], ["extension_manager"]] {
+            model.handle(.hello(HubHello(features: features)), group: "")
+            let visible = !demo && features.contains("extension_manager")
+            let entries = Registry.entries(in: .automation, for: model)
+            let results = Registry.search(String(localized: "AI twin computer"), for: model).entries
+            #expect(entries.contains { $0.page == .inboxTwin() } == visible)
+            #expect(results.contains { $0.category == .automation && $0.entry.page == .inboxTwin() } == visible)
+        }
     }
 
     @Test(arguments: [false, true]) func categoryDestinationsAreUnique(demo: Bool) throws {

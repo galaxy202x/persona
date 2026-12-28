@@ -44,6 +44,10 @@ var errCannotSend = errors.New("nowhere to send to yet")
 // while the binding changed); the hub hears cannot_send, so it does not send the message again to the WeChat bound now.
 var errRebound = errors.New("the WeChat it was for is no longer bound")
 
+// errSendBindingChanged: the binding's credentials changed while a send was in flight. The send stops with a sendFailed
+// error, which the hub retries with the new client instead of the superseded one.
+var errSendBindingChanged = &ilink.Error{Code: ilink.CodeProtocol, Msg: "the WeChat binding changed", Retry: false}
+
 // Clock and iLink are what tests replace.
 type Options struct {
 	// Hub takes the owner's messages (the plugin protocol's channel namespace).
@@ -288,10 +292,10 @@ func (b *Bot) cancelPollLocked() {
 	}
 }
 
-func (b *Bot) setStatusIfClient(c *ilink.Client, token string, s wire.ConnectorStatus) bool {
+func (b *Bot) setStatusIfClient(c *ilink.Client, creds ilink.Credentials, s wire.ConnectorStatus) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.client != c || b.st.Creds == nil || b.st.Creds.Token != token {
+	if b.client != c || b.st.Creds == nil || *b.st.Creds != creds {
 		return false
 	}
 	s.LastEvent = b.status.LastEvent
@@ -309,12 +313,12 @@ func (b *Bot) isBoundClient(c *ilink.Client, creds ilink.Credentials) bool {
 func (b *Bot) serve(ctx context.Context, creds ilink.Credentials) {
 	c, err := b.opt.NewClient(creds.BaseURL, creds.Token)
 	if err != nil {
-		b.unbindWithStatus(ctx, creds.Token, wire.ConnectorStatus{State: wire.ConnectorStateError, Account: account(b.lang(), &creds), Error: t(b.lang(), "wechat.bad_address", "error", err.Error())})
+		b.unbindBound(ctx, creds, wire.ConnectorStatus{State: wire.ConnectorStateNotSignedIn, Account: account(b.lang(), &creds), Error: t(b.lang(), "wechat.bad_address", "error", err.Error())})
 		return
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	b.mu.Lock()
-	if b.st.Creds == nil || b.st.Creds.Token != creds.Token {
+	if b.st.Creds == nil || *b.st.Creds != creds {
 		b.mu.Unlock()
 		cancel()
 		return
@@ -335,13 +339,13 @@ func (b *Bot) serve(ctx context.Context, creds ilink.Credentials) {
 	if err := c.NotifyStart(sctx); err != nil && sctx.Err() == nil {
 		log.Printf("wechat: notify start: %v", err) // not needed to receive messages
 	}
-	if sctx.Err() != nil || !b.setStatusIfClient(c, creds.Token, ok) {
+	if sctx.Err() != nil || !b.setStatusIfClient(c, creds, ok) {
 		return
 	}
 	failures := 0
 	for sctx.Err() == nil {
 		b.mu.Lock()
-		still := b.client == c && b.st.Creds != nil && b.st.Creds.Token == creds.Token
+		still := b.client == c && b.st.Creds != nil && *b.st.Creds == creds
 		cursor := b.st.Cursor
 		b.mu.Unlock()
 		if !still {
@@ -354,14 +358,14 @@ func (b *Bot) serve(ctx context.Context, creds ilink.Credentials) {
 			}
 			switch {
 			case ilink.CodeOf(err) == ilink.CodeReplaced:
-				b.unbindWithStatus(ctx, creds.Token, wire.ConnectorStatus{State: wire.ConnectorStateNotSignedIn, Error: t(b.lang(), "wechat.revoked")})
+				b.unbindBound(ctx, creds, wire.ConnectorStatus{State: wire.ConnectorStateNotSignedIn, Error: t(b.lang(), "wechat.revoked")})
 				return
 			case !ilink.Retryable(err):
-				if !b.setStatusIfClient(c, creds.Token, wire.ConnectorStatus{State: wire.ConnectorStateError, Account: ok.Account, Error: t(b.lang(), "wechat.refused", "error", err.Error())}) {
+				if !b.setStatusIfClient(c, creds, wire.ConnectorStatus{State: wire.ConnectorStateError, Account: ok.Account, Error: t(b.lang(), "wechat.refused", "error", err.Error())}) {
 					return
 				}
 			default:
-				if !b.setStatusIfClient(c, creds.Token, wire.ConnectorStatus{State: wire.ConnectorStateError, Account: ok.Account, Error: t(b.lang(), "wechat.retrying", "error", err.Error())}) {
+				if !b.setStatusIfClient(c, creds, wire.ConnectorStatus{State: wire.ConnectorStateError, Account: ok.Account, Error: t(b.lang(), "wechat.retrying", "error", err.Error())}) {
 					return
 				}
 			}
@@ -376,7 +380,7 @@ func (b *Bot) serve(ctx context.Context, creds ilink.Credentials) {
 			break
 		}
 		if failures > 0 {
-			if !b.setStatusIfClient(c, creds.Token, ok) {
+			if !b.setStatusIfClient(c, creds, ok) {
 				break
 			}
 			failures = 0
@@ -389,7 +393,7 @@ func (b *Bot) serve(ctx context.Context, creds ilink.Credentials) {
 		}
 		b.mu.Lock()
 		var saveRev uint64
-		if b.client == c && b.st.Creds != nil && b.st.Creds.Token == creds.Token && b.st.Cursor != p.Cursor {
+		if b.client == c && b.st.Creds != nil && *b.st.Creds == creds && b.st.Cursor != p.Cursor {
 			b.st.Cursor = p.Cursor
 			saveRev = b.markDirtyLocked()
 		}
@@ -405,10 +409,10 @@ func (b *Bot) serve(ctx context.Context, creds ilink.Credentials) {
 	}
 }
 
-// unbindLocked forgets the bound token (only if it is still token, when given), keeping it among the old ones.
-// b.mu must be held.
-func (b *Bot) unbindLocked(token string, status *wire.ConnectorStatus) (uint64, *ilink.Client, bool) {
-	if b.st.Creds == nil || (token != "" && b.st.Creds.Token != token) {
+// unbindLocked forgets the bound credentials (only if they are still token, when given, or creds, when given), keeping
+// the token among the old ones. b.mu must be held.
+func (b *Bot) unbindLocked(token string, creds *ilink.Credentials, status *wire.ConnectorStatus) (uint64, *ilink.Client, bool) {
+	if b.st.Creds == nil || (token != "" && b.st.Creds.Token != token) || (creds != nil && *b.st.Creds != *creds) {
 		return 0, nil, false
 	}
 	oldClient := b.client
@@ -435,7 +439,20 @@ func (b *Bot) unbindLocked(token string, status *wire.ConnectorStatus) (uint64, 
 
 func (b *Bot) unbindWithStatus(ctx context.Context, token string, status wire.ConnectorStatus) bool {
 	b.mu.Lock()
-	rev, _, ok := b.unbindLocked(token, &status)
+	rev, _, ok := b.unbindLocked(token, nil, &status)
+	b.mu.Unlock()
+	if !ok {
+		return false
+	}
+	b.persistState(ctx, rev)
+	return true
+}
+
+// unbindBound forgets creds when they are still the bound credentials, so a stale poll cannot unbind a newer binding
+// that happens to share the token.
+func (b *Bot) unbindBound(ctx context.Context, creds ilink.Credentials, status wire.ConnectorStatus) bool {
+	b.mu.Lock()
+	rev, _, ok := b.unbindLocked("", &creds, &status)
 	b.mu.Unlock()
 	if !ok {
 		return false
@@ -447,7 +464,7 @@ func (b *Bot) unbindWithStatus(ctx context.Context, token string, status wire.Co
 // unbind forgets the bound token (only if it is still token, when given), keeping it among the old ones.
 func (b *Bot) unbind(ctx context.Context, token string) {
 	b.mu.Lock()
-	rev, _, ok := b.unbindLocked(token, nil)
+	rev, _, ok := b.unbindLocked(token, nil, nil)
 	b.mu.Unlock()
 	if ok {
 		b.persistState(ctx, rev)

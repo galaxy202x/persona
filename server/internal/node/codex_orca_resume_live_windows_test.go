@@ -39,6 +39,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -62,12 +63,10 @@ func TestOrcaCodexResumeLiveWindows(t *testing.T) {
 	// What TestMain and herdrNode stub for the fakes, put back for the real terminal.
 	realPaneEnv := paneEnvOfPID
 	firstWait, firstRecover, firstPoll := firstPromptWait, firstPromptRecover, firstPromptPoll
-	oldPaste := codexWaitsForPaste
 	n, _, home := herdrNode(t)
 	paneEnvOfPID = realPaneEnv
 	firstPromptWait, firstPromptRecover, firstPromptPoll = firstWait, firstRecover, firstPoll
-	codexWaitsForPaste = keysPaste
-	t.Cleanup(func() { codexWaitsForPaste = oldPaste })
+	n.codexPaste = codexstart.DefaultPasteTiming()
 	home = longPath(home)
 	n.home, n.dir, n.bin = home, filepath.Join(home, ".persona"), bin
 	n.shellSettled = false // a real shell: wait for it as a start does (shellsettle.go)

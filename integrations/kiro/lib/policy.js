@@ -143,7 +143,7 @@ function basePrompt(config, dir) {
   if (!prompt.startsWith('file://')) return prompt
   let target = prompt.slice('file://'.length)
   try {
-    if (target.startsWith('/') && /^\/[A-Za-z]:/.test(target)) target = fileURLToPath(prompt)
+    if (target.startsWith('/')) target = fileURLToPath(prompt)
   } catch {}
   const path = isAbsolute(target) ? target : resolve(dir, target)
   try {
@@ -244,7 +244,7 @@ export function writePolicyAgent({ env, cwd, rawId, policy, now = Date.now() }) 
 export function policyAgentCurrent({ env, rawId, hash }) {
   try {
     const { file, meta } = policyPaths(agentsDirOf(env), rawId)
-    if (!assertNotLink(file, 'file')) return false
+    if (!assertNotLink(file, 'file') || !assertNotLink(meta, 'file')) return false
     const value = readMeta(meta)
     // A file written by an older companion copied the default agent's auto-approvals; it is rewritten.
     return value?.hash === hash && value?.copy === COPY_VERSION
@@ -267,6 +267,7 @@ export function policyAgentExists({ env, rawId }) {
 export function touchPolicyAgent({ env, rawId, now = Date.now(), minAgeMs = 60 * 60_000 }) {
   try {
     const { meta } = policyPaths(agentsDirOf(env), rawId)
+    if (!assertNotLink(meta, 'file')) return
     const value = readMeta(meta)
     if (!value || typeof value.updated_at !== 'number' || now - value.updated_at < minAgeMs) return
     writeAtomic(meta, JSON.stringify({ ...value, updated_at: now }) + '\n')
@@ -311,9 +312,11 @@ export function sweepPolicyAgents({ env, activeIds = new Set(), now = Date.now()
   }
   for (const entry of entries) {
     if (entry.isSymbolicLink() || !entry.isFile()) continue
-    const temp = entry.name.startsWith('.' + POLICY_AGENT_PREFIX) && entry.name.endsWith('.tmp')
+    const temp = (entry.name.startsWith('.' + POLICY_AGENT_PREFIX) || entry.name.startsWith('.' + ASSISTANT_AGENT + '.json.')) && entry.name.endsWith('.tmp')
     if (temp) {
-      if (age(join(root, entry.name)) >= TEMP_MAX_AGE_MS) rmSync(join(root, entry.name), { force: true })
+      if (age(join(root, entry.name)) >= TEMP_MAX_AGE_MS) {
+        try { rmSync(join(root, entry.name), { force: true }) } catch {}
+      }
       continue
     }
     const match = entry.name.match(/^persona-sup-([A-Za-z0-9][A-Za-z0-9_-]{0,119})\.(json|meta)$/)

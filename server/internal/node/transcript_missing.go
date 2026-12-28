@@ -68,7 +68,7 @@ func claudeWorked(agent, status string) bool {
 // more to tell it by (liveStatus would look for the file again, and read the terminal).
 func (n *Node) transcriptOverdue(id string) bool {
 	n.mu.Lock()
-	a, live := n.agents[id]
+	a, live := n.panes.AgentOK(id)
 	n.mu.Unlock()
 	if !live {
 		return false

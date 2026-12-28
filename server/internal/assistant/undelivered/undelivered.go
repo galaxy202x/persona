@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -133,6 +134,8 @@ type KeptMessage struct {
 	// OwnerRetry: the owner pressed Retry; tries are made even after one in doubt, each looking for it first, until one
 	// goes in or ends in doubt itself (tries that typed nothing keep it).
 	OwnerRetry bool `json:"owner_retry,omitempty"`
+	// WaitRestart records a refusal before dispatch. A new connection can release its backoff.
+	WaitRestart bool `json:"wait_restart,omitempty"`
 	// WaitIdle: the latest try was refused because the conversation was at work while its task-follow-up role changed
 	// (assistantwire.CodeConversationBusy). A session list that shows it still working does not wake it; one that shows
 	// it settled does, so it goes in right after the work ends, on the new role.
@@ -209,6 +212,7 @@ type undeliveredBook struct {
 
 // seenSession is the latest session-list row for one machine/session.
 type seenSession struct {
+	connected  time.Time
 	state      string // SeenState: status plus compaction/background suffixes, for change detection
 	status     string
 	at         time.Time
@@ -324,7 +328,8 @@ func (c *Component) KeepUndelivered(ctx context.Context, p assistantwire.KeepUnd
 		}
 	}
 	k := KeptMessage{ID: id, Machine: p.MachineID, Session: p.SessionID, Params: params, Human: p.Human, Lang: string(lang), CredentialID: p.CredentialID, OriginDeviceID: p.OriginDeviceID,
-		At: now, State: proto.UndeliveredWaiting, Attempts: 1, NextAt: nextAt, CompactionEndedAt: settleEndedAt,
+		WaitRestart: p.Code == nodeproto.CodeRestarting,
+		At:          now, State: proto.UndeliveredWaiting, Attempts: 1, NextAt: nextAt, CompactionEndedAt: settleEndedAt,
 		Error: undeliveredbg.Reason(lang, p.Code), WaitIdle: p.Code == assistantwire.CodeConversationBusy && !compacting, WaitBackground: waitBackground, WaitCompaction: waitCompaction}
 	if compacting {
 		k.Error = undeliveredbg.Reason(lang, assistantwire.CodeConversationCompacting)
@@ -773,7 +778,11 @@ func (c *Component) Seen(d assistantwire.DeviceSessions) {
 				endedAt = was.endedAt
 			}
 		}
-		b.sessions[key] = seenSession{state: state, status: row.Status, at: now, compacting: compacting, endedAt: endedAt}
+		connected := was.connected
+		if d.Connected.After(connected) {
+			connected = d.Connected
+		}
+		b.sessions[key] = seenSession{connected: connected, state: state, status: row.Status, at: now, compacting: compacting, endedAt: endedAt}
 		if len(q) == 0 {
 			continue
 		}
@@ -788,7 +797,8 @@ func (c *Component) Seen(d assistantwire.DeviceSessions) {
 			// the list already reported the compaction ended has not been evaluated against that list yet: evaluate it
 			// so it wakes at once instead of waiting for the next state change. Other waits keep the old dedup.
 			newSettledCompaction := q[i].At.After(was.at) && q[i].WaitCompaction && !compacting
-			if known && was.state == state && !newSettledCompaction {
+			reconnected := q[i].WaitRestart && connected.After(was.connected)
+			if known && was.state == state && !newSettledCompaction && !reconnected {
 				continue
 			}
 			wasWaitingCompaction := q[i].WaitCompaction
@@ -806,7 +816,43 @@ func (c *Component) Seen(d assistantwire.DeviceSessions) {
 				// Record it once: later lists must not restart the 30s settle window.
 				q[i].CompactionEndedAt = now
 			}
-			woke = woke || didWake
+			if didWake {
+				q[i].WaitRestart = false
+				woke = true
+			}
+		}
+	}
+	b.mu.Unlock()
+	if woke {
+		c.wakeUndelivered()
+	}
+}
+
+// WakeForMachine handles a new connection even when both lists were idle.
+// Leave account, busy and compaction waits to their own readiness signals.
+// An uncertain write remains a lookup, never a new send.
+func (c *Component) WakeForMachine(ctx context.Context, machines ...string) {
+	b := &c.undelivered
+	b.mu.Lock()
+	woke := false
+	hasMachine := slices.ContainsFunc(machines, func(m string) bool { return m != "" })
+	if hasMachine && c.LoadLocked(ctx) {
+		now := time.Now().UTC()
+		for _, q := range b.st {
+			for i := range q {
+				k := &q[i]
+				if k.State != proto.UndeliveredWaiting {
+					continue
+				}
+				if k.Machine != "" && slices.Contains(machines, k.Machine) {
+					idle := b.sessions[k.Machine+"\x00"+k.Session].status == proto.StatusIdle
+					if !k.WaitAvailable && (!k.WaitIdle || idle) && !k.WaitCompaction && !k.WaitBackground {
+						k.NextAt = now
+						woke = true
+					}
+				}
+				break // each conversation drains from its head
+			}
 		}
 	}
 	b.mu.Unlock()
@@ -1039,6 +1085,7 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 					m.Error = undeliveredbg.Reason(i18n.Lang(m.Lang), code)
 				}
 				m.WaitIdle, m.WaitBackground, m.WaitCompaction, m.WaitBehind = code == assistantwire.CodeConversationBusy && !compacting, waitBackground, compacting, false
+				m.WaitRestart = code == nodeproto.CodeRestarting
 				m.WaitAvailable = unavailable
 				// Nothing typed: the mark is as before the try. A first try's is cleared (the next need not look
 				// first); an owner's Retry after a try in doubt still has that try to look for, and stays a Retry.
@@ -1067,7 +1114,7 @@ func (c *Component) undeliveredSend(ctx context.Context, id string) string {
 // busy or compacting conversation, or a session its runtime cannot read are not such refusals.
 func unavailableRefusal(err error) bool {
 	switch undeliveredbg.ErrCode(err) {
-	case "machine_offline", "node_closed", assistantwire.CodeConversationBusy, assistantwire.CodeConversationCompacting:
+	case "machine_offline", "node_closed", nodeproto.CodeRestarting, assistantwire.CodeConversationBusy, assistantwire.CodeConversationCompacting:
 		return false
 	}
 	text := err.Error()
@@ -1279,7 +1326,7 @@ func (c *Component) deliverKept(ctx context.Context, k KeptMessage) (doubt bool,
 		c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationDelivered)
 		return false, resolvedLauncher, nil
 	}
-	if !supervisequeue.RelayInDoubt(err) && sctx.Err() == nil {
+	if apierr.ClassifyDeliveryError(err) != apierr.DeliveryInDoubt && !supervisequeue.RelayInDoubt(err) && sctx.Err() == nil {
 		if k.TriedAt.IsZero() {
 			c.settleReaction(context.WithoutCancel(ctx), k.Machine, k.Session, k.ID, assistantwire.ConversationFailed)
 		}

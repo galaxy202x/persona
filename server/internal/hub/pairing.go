@@ -114,7 +114,7 @@ func (h *Hub) pairCodeDeps() httpauth.PairCodeDeps {
 			}
 			h.serveComputerCode(w, r, who, fromDevice, machine, rootAdd)
 		},
-		IsMember:     h.isMember,
+		IsMember:     h.peerComponent().IsMember,
 		MeshPairCode: h.meshPairCode,
 		NewAppPairCode: func(ctx context.Context, primary string) (*httpauth.PairCode, error) {
 			p, err := h.newPairCodeAt(ctx, "", primary)
@@ -132,7 +132,7 @@ func (h *Hub) pairCodeDeps() httpauth.PairCodeDeps {
 // meshPairCode asks the center for the app pairing code on a member hub.
 func (h *Hub) meshPairCode(ctx context.Context) (*httpauth.PairCode, error) {
 	p := &pairCode{}
-	if err := h.peerComponent().MeshCall(ctx, h.centerID(), "pair.code", map[string]any{}, p); err != nil {
+	if err := h.peerComponent().MeshCall(ctx, h.peerComponent().CenterID(), "pair.code", map[string]any{}, p); err != nil {
 		return nil, err
 	}
 	return pairCodeToHTTP(p), nil
@@ -227,7 +227,7 @@ func (h *Hub) newPairCodeAt(ctx context.Context, machine, primary string) (*pair
 		p.Alt = append(p.Alt, h.pairCandidates()...)
 	}
 	if machine != "" && p.FP != "" && h.peerComponent().HasMeshMembers() {
-		if tunnelURL := h.linkTunnelURL(); tunnelURL != "" {
+		if tunnelURL := h.peerComponent().LinkTunnelURL(); tunnelURL != "" {
 			if tunnelURL != p.URL && !slices.Contains(p.Alt, tunnelURL) {
 				p.Alt = append(p.Alt, tunnelURL)
 			}
@@ -307,7 +307,7 @@ func localPairMDNSHost(ctx context.Context) string {
 // that recognize this hub as center.
 func (h *Hub) pairViaCandidates() ([]string, []string, []string) {
 	v := h.topologyView()
-	if v == nil || !h.isCenter() {
+	if v == nil || !h.peerComponent().IsCenter() {
 		return nil, nil, nil
 	}
 	self := h.hubID()
@@ -320,7 +320,7 @@ func (h *Hub) pairViaCandidates() ([]string, []string, []string) {
 		if vh == nil || !vh.Reachable || vh.Rec == nil || vh.Rec.Center != self {
 			continue
 		}
-		p, paired := h.pairedWith(id)
+		p, paired := h.peerComponent().PairedWith(id)
 		fp, fpNext := federation.ResolvedMemberPins(p, paired, vh.Rec.FP, vh.Rec.FPNext)
 		members = append(members, httpauth.NewPairViaMember(vh.Rec.Endpoints, vh.Rec.TLSPort, fp).WithFPNext(fpNext))
 	}
@@ -397,7 +397,7 @@ func (h *Hub) serveComputerCode(w http.ResponseWriter, r *http.Request, who prin
 			return
 		}
 	}
-	if fromDevice && h.isMember() {
+	if fromDevice && h.peerComponent().IsMember() {
 		// The center's devices and computers: what a member does with a computer a device adds is not settled.
 		writeErrCode(w, http.StatusConflict, "mesh_member", i18n.Err("hub-pairing.mesh_member"))
 		return

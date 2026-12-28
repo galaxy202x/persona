@@ -392,7 +392,7 @@ func summary(p parsed) string {
 		}
 		msg += "\n点允许也会取消这次请求。"
 	}
-	if p.risk == "high" {
+	if strings.EqualFold(strings.TrimSpace(p.risk), "high") {
 		msg = "高风险。\n" + msg
 	}
 	msg = strings.TrimSpace(msg)
@@ -450,8 +450,11 @@ func parse(raw json.RawMessage) parsed {
 		}
 		return parsed{kind: KindOther, message: in.Message, risk: risk, warning: warning}
 	}
-	if n, ok := native(in.Mode, in.Message, in.RequestedSchema, meta); ok {
-		return n
+	if isNativeRequest(meta) {
+		if n, ok := native(in.Mode, in.Message, in.RequestedSchema, meta); ok {
+			return n
+		}
+		return parsed{kind: KindOther, message: in.Message, risk: risk, warning: warning}
 	}
 	p := schemaCard(in.Mode, in.Message, in.RequestedSchema)
 	p.risk, p.warning = risk, warning
@@ -530,11 +533,15 @@ func hasUnsafeDisplayRune(s string) bool {
 	return false
 }
 
-func native(mode, message string, schema json.RawMessage, meta map[string]json.RawMessage) (parsed, bool) {
+func isNativeRequest(meta map[string]json.RawMessage) bool {
 	var kind, connector string
 	_ = json.Unmarshal(meta["codex_approval_kind"], &kind)
 	_ = json.Unmarshal(meta["connector_id"], &connector)
-	if mode != "form" || strings.TrimSpace(message) == "" || kind != "mcp_tool_call" || connector != "computer-use" {
+	return kind == "mcp_tool_call" && connector == "computer-use"
+}
+
+func native(mode, message string, schema json.RawMessage, meta map[string]json.RawMessage) (parsed, bool) {
+	if mode != "form" || strings.TrimSpace(message) == "" || !isNativeRequest(meta) {
 		return parsed{}, false
 	}
 	var sch struct {

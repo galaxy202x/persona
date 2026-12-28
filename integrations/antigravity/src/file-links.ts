@@ -6,6 +6,9 @@ const REF_DEF_RE = /^([ ]{0,3}\[[^\]\n]+\]:[ \t]+)(<([^>\r\n]+)>|(\S+))(.*)$/;
 const LINK_TAIL_RE =
   /^[ \t]*(?:(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^)\\])*\))[ \t]*)?\)/;
 const WIN_DRIVE_RE = /^\/([A-Za-z])(?::|%3[Aa])\/(.+)$/;
+const AGY_PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const MANAGED_BRAIN_RE =
+  /^(\/(?!\/)|[A-Za-z]:[\\/])(.+?[\\/])\.persona[\\/]agy-profiles[\\/]([a-z0-9][a-z0-9_-]{0,31})[\\/]home[\\/](\.gemini[\\/]antigravity-cli[\\/]brain(?:[\\/].*)?)$/i;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 const CTRL_OR_NUL_RE = /[\x00-\x1f\x7f]|%00/i;
 
@@ -13,6 +16,33 @@ function decodeSafe(s: string): string {
   return s.replace(/(?:%[\da-f]{2})+/gi, (match) =>
     Buffer.from(match.replace(/%/g, ""), "hex").toString("utf8"),
   );
+}
+
+/**
+ * Rewrites `<home>/.persona/agy-profiles/<id>/home/.gemini/antigravity-cli/brain/...`
+ * to `<home>/.gemini/antigravity-cli/brain/...`. Non-`brain/` paths, invalid profile IDs,
+ * and traversal/empty segments stay untouched so node `pathguard` keeps blocking `.persona/agy-profiles`.
+ */
+function rewriteManagedBrainPath(raw: string, urlEncoded: boolean): string {
+  if (!raw || (urlEncoded ? CTRL_OR_NUL_RE : CTRL_RE).test(raw)) return raw;
+  const m = MANAGED_BRAIN_RE.exec(raw);
+  if (!m || m[3] === "default" || m[3] === "native" || !AGY_PROFILE_ID_RE.test(m[3]!)) return raw;
+  for (const seg of raw.slice(m[1]!.length).replace(/[\\/]$/, "").split(/[\\/]/)) {
+    if (!seg || seg === "." || seg === "..") return raw;
+    if (urlEncoded) {
+      const dec = decodeSafe(seg);
+      if (!dec || dec === "." || dec === ".." || /[\\/]/.test(dec) || CTRL_RE.test(dec)) return raw;
+    }
+  }
+  for (const seg of m[2]!.slice(0, -1).split(/[\\/]/)) {
+    const low = seg.toLowerCase();
+    if (low === ".persona" || low === "agy-profiles") return raw;
+  }
+  return `${m[1]}${m[2]}${m[4]}`;
+}
+
+export function canonicalizeManagedBrainPath(raw: unknown): string {
+  return typeof raw === "string" ? rewriteManagedBrainPath(raw, false) : "";
 }
 
 function localFileURLToPath(dest: unknown): string {
@@ -35,7 +65,8 @@ function localFileURLToPath(dest: unknown): string {
     return "";
   }
   const win = WIN_DRIVE_RE.exec(path);
-  return win ? `${win[1]}:/${win[2]}${frag}` : `${path}${frag}`;
+  const plain = win ? `${win[1]}:/${win[2]}` : path;
+  return `${rewriteManagedBrainPath(plain, true)}${frag}`;
 }
 
 function unescapedBracket(line: string, index: number): boolean {

@@ -76,7 +76,7 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 		gotIDs = append(gotIDs, e.ID)
 	}
 	slices.Sort(gotIDs)
-	wantIDs := []string{"persona-c-main", "persona-c-space-ext", "persona-c-sup-human", "persona-health-task-1"}
+	wantIDs := []string{"persona-c-main", "persona-c-sup-human", "persona-health-task-1"}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("admitted conversations = %v, want %v", gotIDs, wantIDs)
 	}
@@ -84,8 +84,8 @@ func TestHubAdmitsSupervisorSpaceAndHealthTaskConversations(t *testing.T) {
 	if sp := src.SpaceOf("persona-c-main"); sp != "" {
 		t.Errorf("main space = %q, want empty", sp)
 	}
-	if sp := src.SpaceOf("persona-c-space-ext"); sp != "finance" {
-		t.Errorf("extension space = %q, want finance", sp)
+	if sp := src.SpaceOf("persona-c-space-ext"); sp != "" {
+		t.Errorf("excluded extension space = %q, want empty", sp)
 	}
 	if sp := src.SpaceOf("persona-health-task-1"); sp != "health" {
 		t.Errorf("health task space = %q, want health", sp)
@@ -172,15 +172,15 @@ func TestTranscriptsSpawnedExtensionAndSpaceTask(t *testing.T) {
 		gotIDs = append(gotIDs, e.ID)
 	}
 	slices.Sort(gotIDs)
-	wantIDs := []string{"persona-bbbb2222", "persona-health-t"}
+	wantIDs := []string{"persona-health-t"}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("transcripts admitted = %v, want %v", gotIDs, wantIDs)
 	}
 	if sp := src.SpaceOf("persona-health-t"); sp != "health" {
 		t.Errorf("health task space = %q, want health", sp)
 	}
-	if sp := src.SpaceOf("persona-bbbb2222"); sp != "finance" {
-		t.Errorf("extension space = %q, want finance", sp)
+	if sp := src.SpaceOf("persona-bbbb2222"); sp != "" {
+		t.Errorf("excluded extension space = %q, want empty", sp)
 	}
 }
 

@@ -207,7 +207,7 @@ var (
 		regexp.MustCompile(`(?i)((?:app_secret|client_secret|api_key|access_token|refresh_token|tenant_access_token|user_access_token|device_code|bot_secrets_key|secret_key|password)\s*[:=]\s*["']?)[^\s"',;]{8,}`),
 		regexp.MustCompile(`(?i)([?&]page_token=)[^&\s"'<>]+`),
 	}
-	localPathPattern = regexp.MustCompile(`(/(?:home|Users|data00|root|tmp|var)/[^\s"'` + "`" + `<>]+)`)
+	localPathPattern = regexp.MustCompile(`(?i)(?:[a-z]:\\[^\s"'` + "`" + `<>]+|\\\\[^\s"'` + "`" + `<>]+|(?:\\?/)(?:home|Users|data00|root|tmp|var|private|etc|opt|srv|mnt|run|Library|Applications|Volumes|usr|bin|sbin|workspace|data|System)(?:\\?/)[^\s"'` + "`" + `<>]+)`)
 )
 
 // SanitizeOutbound strips leaked secrets and local filesystem paths before posting to a shared Feishu group.

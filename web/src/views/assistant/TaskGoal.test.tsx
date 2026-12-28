@@ -21,7 +21,7 @@ it("returns goal-level feedback to the captured task round rather than writing a
  const dialog=document.querySelector('[role="dialog"]')!;
  const submit=[...dialog.querySelectorAll("button")].find(b=>b.textContent==="打回")!;
  await act(async()=>submit.click());
- expect(send).toHaveBeenCalledExactlyOnceWith("main",expect.stringContaining("Add sources"),{todoId:"goal-task",askedAt:"old-round",manager:defaultManager(),verification:true});
+ expect(send).toHaveBeenCalledExactlyOnceWith("main",expect.stringContaining("Add sources"),{todoId:"goal-task",askedAt:"old-round",manager:defaultManager(),verification:true,signal:expect.any(AbortSignal)});
  await act(async()=>root.unmount());
 });
 
@@ -37,7 +37,7 @@ it("uses ordinary task feedback when no acceptance round is available and notifi
  const dialog=document.querySelector('[role="dialog"]')!;
  const submit=[...dialog.querySelectorAll("button")].find(b=>b.textContent==="打回")!;
  await act(async()=>submit.click());
- expect(send).toHaveBeenCalledExactlyOnceWith("main",expect.stringContaining("Fix the report"),{todoId:"legacy-task",askedAt:"",manager:defaultManager(),verification:false});
+ expect(send).toHaveBeenCalledExactlyOnceWith("main",expect.stringContaining("Fix the report"),{todoId:"legacy-task",askedAt:"",manager:defaultManager(),verification:false,signal:expect.any(AbortSignal)});
  expect(onReturned).toHaveBeenCalledTimes(1);
  await act(async()=>root.unmount());
 });

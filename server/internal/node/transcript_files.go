@@ -128,20 +128,28 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool)
 	if _, _, known := n.runtimes.belongs(id); known {
 		return false
 	}
-	if at, ok := codexResumes.Load(id); ok && time.Since(at.(time.Time)) < codexResumeHold {
+	if n.resumePending(id) {
 		return false
+	}
+	// Check freshness and positive evidence from the same publication.
+	n.mu.Lock()
+	list, at := n.sessionProbeList, n.sessionProbeAt
+	n.mu.Unlock()
+	return (archived || sessionexec.FreshProbeInventory(at, time.Now())) &&
+		!sessionexec.InventoryContains(list, id) && ctx.Err() == nil
+}
+
+func (n *Node) resumePending(id string) bool {
+	if at, ok := codexResumes.Load(id); ok && time.Since(at.(time.Time)) < codexResumeHold {
+		return true
 	}
 	share := n.switches()
 	share.mu.Lock()
 	resuming := share.resumes[id] > 0
 	share.mu.Unlock()
-	// Check freshness and positive evidence from the same publication.
 	n.mu.Lock()
-	claiming := n.panes.Claimed(id)
-	list, at := n.sessionProbeList, n.sessionProbeAt
-	n.mu.Unlock()
-	return !claiming && !resuming && (archived || sessionexec.FreshProbeInventory(at, time.Now())) &&
-		!sessionexec.InventoryContains(list, id) && ctx.Err() == nil
+	defer n.mu.Unlock()
+	return resuming || n.panes.Claimed(id)
 }
 
 // knownSession reports whether the node knows session id, including headless, live, registered, and Persona sessions.
@@ -159,39 +167,30 @@ func (n *Node) knownSession(id string) bool {
 	return known
 }
 
-// startingSession reports whether a session without a transcript may not have written its first line yet, so a read of
-// its history answers an empty page rather than not_found: it runs (a live agent, an outside Claude process, an
-// assistant process, an external start under way, or a loaded Codex app-server); it waits for its first message (a
-// Codex waiting row too: its record names its pane until a thread takes it, also before a
-// host refresh lists it again after a reconnect), has a start in progress or one that failed within the time a failed
-// start stays listed (startFailedFor), or was started less than the start bound (startWait) ago: by its record, or by
-// a start that began since (startsBegun: a synchronous one, which a Resume always is, keeps the record's first time).
-// Other sessions without one are not_found (readErr): the file is gone or no message arrived (#11388, #11450).
+// A missing transcript reads as empty during a live start, a first-message wait,
+// a recent failure's display window or the initial start window (#11388, #11450).
 func (n *Node) startingSession(id string) bool {
-	return n.startingSessionAfter(id, 0)
+	held, recent := n.startingSessionAfter(id, 0)
+	return held || recent
 }
 
-// Only a later recorded stop can supersede a recent start time. Live holds always win.
-func (n *Node) startingSessionAfter(id string, stoppedAt int64) bool {
+// Keep the original start timestamp separate from live holds and subsequent resumes.
+func (n *Node) startingSessionAfter(id string, stoppedAt int64) (held, recent bool) {
 	n.mu.Lock()
 	proc := n.processes.Has(id)
 	n.mu.Unlock()
 	if proc || n.externalStarts.has(id) || n.codexLoaded(id) {
-		return true
+		return true, false
 	}
-	if _, live := n.agent(id); live {
-		return true
-	}
-	if n.starts.get(id) != nil || n.startsBegun.Within(id, time.Now(), n.startWait(), stoppedAt) {
-		return true
+	if _, live := n.agent(id); live || n.starts.get(id) != nil || n.startsBegun.Within(id, time.Now(), n.startWait(), stoppedAt) {
+		return true, false
 	}
 	st, ok := n.state.get(id)
-	if ok && (st.AwaitingFirstMessage || isCodexWaitID(id) && st.Pane != "" ||
-		!st.StartedAt.IsZero() && st.StartedAt.UnixNano() >= stoppedAt && time.Since(st.StartedAt) < n.startWait()) {
-		return true
+	if ok && (st.AwaitingFirstMessage || isCodexWaitID(id) && st.Pane != "") {
+		return true, false
 	}
 	_, live := n.outsideClaude(id)
-	return live
+	return live, ok && !st.StartedAt.IsZero() && st.StartedAt.UnixNano() >= stoppedAt && time.Since(st.StartedAt) < n.startWait()
 }
 
 // startsBegun is when the latest start of each session that startLog does not hold began: a synchronous start, and a
@@ -399,7 +398,7 @@ func isClaudeTranscript(path, id string) bool {
 // other: such an agent never has a Claude transcript to look for.
 func (n *Node) rolloutAgent(id string) string {
 	n.mu.Lock()
-	a, ok := n.agents[id]
+	a, ok := n.panes.AgentOK(id)
 	n.mu.Unlock()
 	if ok && (a.Agent == "codex" || a.Agent == traexAgent) {
 		return a.Agent
@@ -510,8 +509,8 @@ func (n *Node) warmTranscripts(ctx context.Context) {
 	case <-time.After(5 * time.Second): // the first herdr snapshot is in
 	}
 	n.mu.Lock()
-	ids := make([]string, 0, len(n.agents))
-	for id := range n.agents {
+	ids := make([]string, 0, n.panes.AgentCount())
+	for id := range n.panes.Agents() {
 		ids = append(ids, id)
 	}
 	n.mu.Unlock()
@@ -557,7 +556,7 @@ func (n *Node) evictFiles() {
 	var idle []string
 	for id := range n.files {
 		_, watched := n.watches[id]
-		_, live := n.agents[id]
+		_, live := n.panes.AgentOK(id)
 		if p := n.processes.Session(id); !watched && !live && (p == nil || !p.alive()) {
 			idle = append(idle, id)
 		}

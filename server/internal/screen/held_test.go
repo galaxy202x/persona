@@ -69,3 +69,48 @@ func TestHeldMessageDialogSafety(t *testing.T) {
 		t.Error("a dialog without the title read as a held message")
 	}
 }
+
+// A held-message block that scrolled up above new conversation, an idle composer, or a live permission prompt
+// must not be mistaken for an active held-message dialog or shadow the real dialog below it.
+func TestHeldMessageDialogIgnoresStaleOrQuotedBlocks(t *testing.T) {
+	raw, err := os.ReadFile("testdata/claude-2.1.337-held-message-120.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := string(raw)
+
+	withComposer := base + "\n\n⏺ Continuing the migration now.\n\n" +
+		"────────────────────────────────────────────────────────\n" +
+		"❯\n" +
+		"────────────────────────────────────────────────────────\n" +
+		"  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+	if d := ParseDialog(withComposer); d != nil || HeldDialog(withComposer) {
+		t.Errorf("stale held dialog above composer: ParseDialog=%+v HeldDialog=%v", d, HeldDialog(withComposer))
+	}
+
+	withLivePrompt := base + "\n\n" +
+		"────────────────────────────────────────────────────────\n" +
+		" Bash command\n\n" +
+		"   git status\n\n" +
+		" Do you want to proceed?\n" +
+		" ❯ 1. Yes\n" +
+		"   2. No\n\n" +
+		" Esc to cancel\n"
+	if HeldDialog(withLivePrompt) {
+		t.Error("stale held dialog above live permission prompt reported HeldDialog=true")
+	}
+	if d := ParseDialog(withLivePrompt); d == nil || d.Held != nil || d.Question != "Do you want to proceed?" || len(d.Options) != 2 {
+		t.Errorf("live permission prompt shadowed by stale held dialog: %+v", d)
+	}
+
+	quotedBullet := strings.Replace(base, " "+heldTitle, "⏺ "+heldTitle, 1)
+	if d := ParseDialog(quotedBullet); d != nil || HeldDialog(quotedBullet) {
+		t.Errorf("conversation bullet starting with heldTitle matched as held dialog: %+v", d)
+	}
+
+	// A live held-message dialog with a Claude status bar below its footer still matches.
+	withStatusBar := base + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+	if d := ParseDialog(withStatusBar); d == nil || d.Held == nil || !HeldDialog(withStatusBar) {
+		t.Errorf("live held dialog with status bar rejected: %+v", d)
+	}
+}

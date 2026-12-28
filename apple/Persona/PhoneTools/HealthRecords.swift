@@ -43,7 +43,8 @@ enum HealthRecords {
                     device (name, manufacturer, model, versions) and metadata. Pass type from phone_health_types. \
                     Returns at most limit samples with more: true when there are more, and an anchor: pass it back with \
                     the same type and window for the next page, and later for only what was added since, with the ids \
-                    of deleted samples in deleted. A type Persona may not read yet answers its access (not_requested, \
+                    of deleted samples in deleted. A verified one-off read marked recovery has no anchor. Repeat the \
+                    window without an anchor and match by id. A type Persona may not read yet answers its access (not_requested, \
                     or not_granted on Android) instead of failing. Health data goes only to the hub that asked and is not written to \
                     logs. When the iPhone is locked the app cannot read Apple Health: a type kept current with \
                     phone_health_watch answers from the on-device snapshot ("source": "snapshot" with "as_of"; its \
@@ -245,10 +246,16 @@ enum HealthRecords {
         var samples: [HealthStoredSample]
         var deleted: [String]
         var anchor: Data?
+        var recovery: Recovery? = nil
+
+        nonisolated enum Recovery: String, Sendable {
+            case missingAnchor = "missing_anchor"
+            case emptyInitialPage = "empty_initial_page"
+        }
 
         /// Whether another read may find more. Deletions fill a page too: one of only deletions has no samples while
         /// newer samples still wait behind its anchor. A full last page costs one empty read, never a missed sample.
-        func mayHaveMore(limit: Int) -> Bool { samples.count + deleted.count >= limit }
+        func mayHaveMore(limit: Int) -> Bool { recovery == nil && samples.count + deleted.count >= limit }
     }
 
     /// Anchors travel as `a1.` + base64url of HealthKit's archived anchor; `s1.<offset>` pages through a snapshot answer.
@@ -271,6 +278,50 @@ enum HealthRecords {
         return Int(text.dropFirst(3)).flatMap { $0 >= 0 ? $0 : nil }
     }
 
+    nonisolated static func decodeAnchor(_ data: Data?) throws -> HKQueryAnchor? {
+        guard let data else { return nil }
+        guard let anchor = try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data) else {
+            throw ToolFailure(.invalidArgument, "Invalid HealthKit anchor. Omit it to restart the window and match samples by id.")
+        }
+        return anchor
+    }
+
+    /// A time-window query cannot reproduce a delta or its deletions. Only recover a complete first window,
+    /// never pair those rows with a cursor from a different query.
+    nonisolated static func checkedPage(
+        _ page: Page, previous: Data?, limit: Int,
+        readWindow: @Sendable () async throws -> [HealthStoredSample]
+    ) async throws -> Page {
+        let empty = page.samples.isEmpty && page.deleted.isEmpty
+        if previous == nil, empty {
+            let rows = try await readWindow()
+            if !rows.isEmpty {
+                guard rows.count <= limit else {
+                    throw ToolFailure(.unavailable, "Apple Health returned an empty first page, but the window exceeds the limit. "
+                        + "Increase the limit or narrow the window.")
+                }
+                return Page(samples: rows, deleted: [], anchor: nil,
+                            recovery: page.anchor == nil ? .missingAnchor : .emptyInitialPage)
+            }
+        }
+        guard let next = page.anchor else {
+            throw ToolFailure(.unavailable, "Apple Health returned no anchor. Retry the same request without advancing the cursor.")
+        }
+        if !empty, let previous, next == previous {
+            throw ToolFailure(.unavailable, "Apple Health returned changes without advancing the anchor. Retry the same request.")
+        }
+        return page
+    }
+
+    private nonisolated static func encodeSamples(
+        _ samples: [HKSample], entry: HealthCatalog.Entry, type: HKSampleType
+    ) -> [HealthStoredSample] {
+        let unit = (type as? HKQuantityType).flatMap(HealthCatalog.unit(for:))
+        return samples.map {
+            HealthStoredSample(id: $0.uuid.uuidString, end: $0.endDate, json: HealthSampleJSON.encode($0, entry: entry, unit: unit))
+        }
+    }
+
     /// One anchored read. HealthKit's anchor carries on from where the last read stopped: a page when `limit` cut it
     /// short, or what was added and deleted since.
     @concurrent nonisolated static func readPage(
@@ -286,20 +337,33 @@ enum HealthRecords {
         guard let type = HealthCatalog.objectType(entry) as? HKSampleType else {
             throw ToolFailure(.unavailable, "\(entry.name) has no samples to read")
         }
-        return try await HealthQueryExecution<Page>(store: store).result { gate in
+        let previous = try decodeAnchor(anchor)
+        let page = try await HealthQueryExecution<Page>(store: store).result { gate in
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
-            let previous = anchor.flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0) }
             return HKAnchoredObjectQuery(type: type, predicate: predicate, anchor: previous, limit: limit) { @Sendable _, added, deleted, next, error in
                 if let error {
                     gate.fail(error)
                     return
                 }
-                let unit = (type as? HKQuantityType).flatMap(HealthCatalog.unit(for:))
-                let samples = (added ?? []).map {
-                    HealthStoredSample(id: $0.uuid.uuidString, end: $0.endDate, json: HealthSampleJSON.encode($0, entry: entry, unit: unit))
+                do {
+                    let archived = try next.map { try NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
+                    gate.succeed(Page(samples: encodeSamples(added ?? [], entry: entry, type: type),
+                                      deleted: (deleted ?? []).map(\.uuid.uuidString), anchor: archived))
+                } catch {
+                    gate.fail(ToolFailure(.unavailable, "Could not encode the HealthKit anchor. Retry the same request."))
                 }
-                let archived = next.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
-                gate.succeed(Page(samples: samples, deleted: (deleted ?? []).map(\.uuid.uuidString), anchor: archived))
+            }
+        }
+        return try await checkedPage(page, previous: anchor, limit: limit) {
+            try await HealthQueryExecution<[HealthStoredSample]>(store: store).result { gate in
+                let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+                return HKSampleQuery(sampleType: type, predicate: predicate, limit: limit + 1, sortDescriptors: nil) { @Sendable _, rows, error in
+                    if let error {
+                        gate.fail(error)
+                    } else {
+                        gate.succeed(encodeSamples(rows ?? [], entry: entry, type: type))
+                    }
+                }
             }
         }
     }
@@ -367,13 +431,16 @@ enum HealthRecords {
         }
         var unit: String?
         if let quantity = sampleType as? HKQuantityType { unit = HealthCatalog.unit(for: quantity)?.unitString }
+        let emptyDelta = anchor != nil && page.samples.isEmpty && page.deleted.isEmpty
         return Output.json(Output.object(base + [
             ("access", .string(status)),
             ("unit", Output.opt(unit)),
             ("samples", .array(page.samples.map(\.json))),
             ("deleted", .array(page.deleted.map { .string($0) })),
             ("more", .bool(page.mayHaveMore(limit: limit))),
-            ("anchor", Output.opt(anchorText(page.anchor ?? anchor))),
+            ("anchor", Output.opt(anchorText(page.anchor))),
+            ("recovery", Output.opt(page.recovery?.rawValue)),
+            ("note", emptyDelta ? .string("No changes since this anchor. Omit it to read existing samples in the same window.") : nil),
             ("source", .string("live")),
         ]))
     }

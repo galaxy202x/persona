@@ -23,6 +23,7 @@
   "extension_event": "Extension event: {title}",
   "extension_event_generic": "Extension event",
   "answer_again_failed": "The Assistant did not give an answer. Try sending your message again.",
+  "refused": "Persona stopped an action. Nothing ran.",
   "restart_continued": "Continued automatically after a restart",
   "restart_interrupted": "This turn was interrupted by a restart. Try sending your message again.",
   "approval_approved": "Approved tool retry",

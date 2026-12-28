@@ -280,6 +280,43 @@ type jsonRPCRequest struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
+const maxMCPStdioLineBytes = 4 << 20
+
+func sendMCPParseError(send func(map[string]any)) {
+	send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      nil,
+		"error":   map[string]any{"code": -32700, "message": "Parse error"},
+	})
+}
+
+// Read one newline-delimited request without retaining more than max bytes.
+// An oversized line is drained to its delimiter so later requests resynchronize.
+func readMCPStdioLine(r *bufio.Reader, max int) (line []byte, tooLarge bool, err error) {
+	var buf []byte
+	for {
+		frag, readErr := r.ReadSlice('\n')
+		if !tooLarge {
+			if len(buf)+len(frag) > max {
+				tooLarge = true
+				buf = nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if readErr == nil {
+			return buf, tooLarge, nil
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(readErr, io.EOF) {
+			return buf, tooLarge, io.EOF
+		}
+		return buf, tooLarge, readErr
+	}
+}
+
 func runMCPStdio(sockPath string, in io.Reader, out io.Writer) error {
 	if strings.TrimSpace(sockPath) == "" {
 		sockPath = defaultSocketPath()
@@ -298,8 +335,10 @@ func runMCPStdio(sockPath string, in io.Reader, out io.Writer) error {
 	}
 
 	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
+		line, tooLarge, err := readMCPStdioLine(reader, maxMCPStdioLineBytes)
+		if tooLarge {
+			sendMCPParseError(send)
+		} else if len(line) > 0 {
 			trimmed := strings.TrimSpace(string(line))
 			if trimmed != "" {
 				handleMCPStdioLine(sockPath, trimmed, send)
@@ -315,13 +354,13 @@ func runMCPStdio(sockPath string, in io.Reader, out io.Writer) error {
 }
 
 func handleMCPStdioLine(sockPath, trimmed string, send func(map[string]any)) {
+	if len(trimmed) > maxMCPStdioLineBytes {
+		sendMCPParseError(send)
+		return
+	}
 	var req jsonRPCRequest
 	if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
-		send(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      nil,
-			"error":   map[string]any{"code": -32700, "message": "Parse error"},
-		})
+		sendMCPParseError(send)
 		return
 	}
 

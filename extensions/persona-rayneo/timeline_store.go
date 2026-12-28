@@ -174,9 +174,12 @@ func dayLines(base string, start time.Time) ([]line, error) {
 }
 func readDay(base string, start time.Time, edits map[string]annotation) ([]line, error) {
 	var out []line
-	end := start.AddDate(0, 0, 1)
+	end := localDayEnd(start)
 	for d := start.UTC().Truncate(24 * time.Hour); d.Before(end); d = d.Add(24 * time.Hour) {
-		dir := filepath.Join(base, d.Format(time.DateOnly))
+		dir, e := pluginkit.JoinUnder(base, d.Format(time.DateOnly))
+		if e != nil {
+			return nil, e
+		}
 		files, e := os.ReadDir(dir)
 		if errors.Is(e, os.ErrNotExist) {
 			continue

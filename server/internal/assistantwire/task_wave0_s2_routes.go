@@ -1,12 +1,10 @@
 package assistantwire
 
 // Wave 0 PR S2 (#34278) adds the /api/v1/tasks twins of the execution, supervision, workspace and artifact routes
-// that previously existed only under /api/v1/todos. Each twin is served by the same handler as its legacy route; the
-// old /todos paths keep their exact registration and behaviour.
+// that previously existed only under /api/v1/todos. A legacy path that is still served shares its twin's handler.
 //
 // The patterns are listed here once and appended to the relayed Routes table from this file's init (the frozen
-// bus.go Routes literal is not edited). Wave0S2TaskTwin maps each legacy pattern to its twin for the registration
-// points that build patterns in a loop or pass a narrow handle callback (managedworkspace, reconcile).
+// bus.go Routes literal is not edited).
 
 const (
 	// backend-workspace (6): the activity-isolated workspace lifecycle stays Core even when the task-workspace
@@ -89,22 +87,6 @@ var Wave0S2TaskWriteRoutes = []string{
 	RouteTaskPlans,
 	RouteTaskPlan,
 	// RouteTaskReport stays a plain relayed artifact read, like the Task image/timeline reads.
-}
-
-// Wave0S2TaskTwin maps each legacy pattern that the Wave 0 S2 dual registrar handles (the managedworkspace component's
-// start and its RegisterRoutes callback, and reconcile.RegisterRoutes) to its /tasks twin. The loop-built
-// cancel/cleanup patterns arrive concatenated, so one map covers them.
-var Wave0S2TaskTwin = map[string]string{
-	"GET /api/v1/todos/{id}/backend-workspace":                           RouteTaskBackendWorkspace,
-	"GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}": RouteTaskBackendWorkspaceOperation,
-	RouteBackendWorkspacePrepare:                                         RouteTaskBackendWorkspacePrepare,
-	"POST /api/v1/todos/{id}/backend-workspace/start":                    RouteTaskBackendWorkspaceStart,
-	"POST /api/v1/todos/{id}/backend-workspace/cancel":                   RouteTaskBackendWorkspaceCancel,
-	"POST /api/v1/todos/{id}/backend-workspace/cleanup":                  RouteTaskBackendWorkspaceCleanup,
-
-	RouteTodoConditionRead:     RouteTaskConditionRead,
-	RouteTodoConditionWrite:    RouteTaskConditionWrite,
-	RouteTodoConditionEvaluate: RouteTaskConditionEvaluate,
 }
 
 func init() {

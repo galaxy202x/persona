@@ -14,7 +14,8 @@ import type { HubDictationSocket } from '../core/HubDictationSession';
 export interface DictationListener {
   listening: (locale?: string) => void;
   preview: (text: string) => void;
-  completed: (text: string) => void;
+  // Review controls may keep a partial transcript. A hold must never send it on release.
+  completed: (text: string, reviewOnly?: boolean) => void;
   failed: (message: string) => void;
   cancelled: () => void;
 }
@@ -132,7 +133,7 @@ export class NativeDictation {
       this.activeLocale = requested;
       return engine;
     } catch (primaryError) {
-      if (requested === 'zh-CN') throw primaryError as Error;
+      if (!this.active() || requested === 'zh-CN') throw primaryError as Error;
       const fallbackEngine = await speechRecognizer.createEngine({
         language: 'zh-CN',
         online: 1,
@@ -225,7 +226,10 @@ export class NativeDictation {
       this.listenStartedAt = Date.now();
       this.timeout(this.hubSession?.isWorking() === true ? HUB_LISTEN_TIMEOUT_MS : DEVICE_LISTEN_TIMEOUT_MS);
       this.listener.listening(this.activeLocale);
-    } catch (_) { this.fail('phone_dictation_unavailable'); }
+    } catch (_) {
+      if (!this.active() || this.ending || this.settled) return;
+      this.fail('phone_dictation_unavailable');
+    }
   }
 
   private publishPreview(): void {
@@ -358,7 +362,16 @@ export class NativeDictation {
 
   finish(): void {
     if (!this.active() || this.ending || this.settled) return;
-    if (!this.engine && !this.hubSession) return;
+    // Lifting during permission, ASR or capturer startup before any speech arrived retires the run now.
+    // Every pending await checks active() before opening the next resource.
+    if (!this.engine && !this.hubSession) {
+      this.cancel();
+      return;
+    }
+    if (!this.listenStartedAt && !this.finalText && !this.pendingText && !this.hubSession?.committedText().trim()) {
+      this.cancel();
+      return;
+    }
     this.ending = true;
     this.releaseInput();
     const hub = this.hubSession;
@@ -405,7 +418,9 @@ export class NativeDictation {
     this.confirmedText = text;
     const failKey = !text && this.deviceFailedKey ? this.deviceFailedKey : 'phone_dictation_empty';
     this.release();
-    if (text) this.listener.completed(text);
+    const finalOnHub = hubFinished && hubText.trim().length > 0;
+    const finalOnDevice = !this.deviceFailedKey && !this.pendingText && this.finalText.trim().length > 0;
+    if (text) this.listener.completed(text, !finalOnHub && !finalOnDevice);
     else this.listener.failed(failKey);
   }
 
@@ -417,7 +432,7 @@ export class NativeDictation {
   }
 
   private fail(key: string): void {
-    if (!this.active()) return;
+    if (!this.active() || this.settled) return;
     this.release(true);
     this.listener.failed(key);
   }

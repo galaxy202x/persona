@@ -126,7 +126,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", errors.New("invalid start")
 		}
 		page, err := c.pullRequests(ctx, in.Project, in.Repo, in.Start)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -160,7 +160,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", errors.New("PR ID must be positive")
 		}
 		item, err := c.pullRequest(ctx, in.Project, in.Repo, in.ID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -168,7 +168,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		activities, err := c.activities(ctx, in.Project, in.Repo, in.ID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}

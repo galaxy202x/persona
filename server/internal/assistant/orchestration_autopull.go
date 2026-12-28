@@ -253,7 +253,7 @@ func (s *Service) recoverSupervisor(ctx context.Context, cfg Settings, now time.
 		if progressed || t.ReopenedAt != nil && t.ReopenedAt.After(r.Created) {
 			return "", ""
 		}
-		if v.Waits != nil && !r.MatchesCard(v.Waits.InteractionID) || r.HoldsWait(t.Phase, t.WaitState) || s.isWorkspaceDispatching(t.ID) {
+		if v.Waits != nil && !r.MatchesCard(v.Waits.InteractionID) || r.HoldsWait(t.Phase, t.WaitState) || s.tasks.workspaces.Dispatching(t.ID) {
 			return "", ""
 		}
 		if a, readable, has := s.askCopyReadable(t.ID); !readable || has && !acceptAskStale(&a, t) &&
@@ -1058,7 +1058,7 @@ func (s *Service) autopullAncestorsBlocked(ctx context.Context, machine string, 
 }
 
 func (s *Service) autopullTodoEligible(ctx context.Context, cfg Settings, admCfg AdmissionSettings, dir autopullDirection, dirActive int, dirPick models.ModelPick, todo Todo, sessionsByMachine map[string]map[string]proto.Session, sessionReadOK map[string]bool, headroomByMachine map[string]bool, pending autopull.PendingSnapshot, qSnap *autopull.QuotaSnapshot, now time.Time) (bool, *assistantwire.SelfCheckAutopullQuotaLimitDetail) {
-	if s.isWorkspaceDispatching(todo.ID) || autopullPendingHasTodoCard(pending, todo) || s.autopullAncestorsBlocked(ctx, dir.machine, todo, pending, now) || s.autopullTodoPolicyOrSpacesBlocked(ctx, dir.machine, todo) {
+	if s.tasks.workspaces.Dispatching(todo.ID) || autopullPendingHasTodoCard(pending, todo) || s.autopullAncestorsBlocked(ctx, dir.machine, todo, pending, now) || s.autopullTodoPolicyOrSpacesBlocked(ctx, dir.machine, todo) {
 		return false, nil
 	}
 	if proj := strings.TrimSpace(todo.Project); proj != "" {

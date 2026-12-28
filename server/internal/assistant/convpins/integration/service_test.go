@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -522,7 +523,7 @@ type langResponseRecorder struct {
 func (r langResponseRecorder) Lang() i18n.Lang { return r.lang }
 
 func TestDirectionLimit100AndLocalizedHTTPResponses(t *testing.T) {
-	const limit = 100
+	const limit = convpins.ResidentLimit
 	store := new(g.Store)
 	leaders := make([]string, limit)
 	for i := range leaders {
@@ -530,7 +531,7 @@ func TestDirectionLimit100AndLocalizedHTTPResponses(t *testing.T) {
 	}
 	seed(t, store, assistant.Settings{Leaders: leaders})
 	service, host := manager(store)
-	// Confirm 100 leaders are active (above the old 20-leader cap) and the 101st fails with localized 409.
+	// Confirm ResidentLimit leaders are active and the next fails with localized 409.
 	wantStoredDirectionIDs(t, store, leaders...)
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		req := httptest.NewRequest("POST", direction+"/make", nil)
@@ -593,13 +594,13 @@ func TestUnpinEndsActiveDirectionRecordsEndedAtAndRejectsOutside(t *testing.T) {
 	})
 	service, _ := manager(store)
 
-	// Profile exposes direction_limit = 100.
+	// Profile exposes direction_limit = convpins.ResidentLimit.
 	resp := new(g.Trace).Do(t, service, "GET", g.Root, "", 200)
 	var meta struct {
 		DirectionLimit int `json:"direction_limit"`
 	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &meta); err != nil || meta.DirectionLimit != 100 {
-		t.Fatalf("GET %s direction_limit = %d (err=%v), want 100", g.Root, meta.DirectionLimit, err)
+	if err := json.Unmarshal(resp.Body.Bytes(), &meta); err != nil || meta.DirectionLimit != convpins.ResidentLimit {
+		t.Fatalf("GET %s direction_limit = %d (err=%v), want %d", g.Root, meta.DirectionLimit, err, convpins.ResidentLimit)
 	}
 
 	// Unpinning an outside direction is refused with 409 conversation_role_conflict without mutating leaders.
@@ -708,4 +709,233 @@ func TestUnifiedPinPromotesAndUnpinKeepsSideSupervisionInTree(t *testing.T) {
 		t.Fatalf("unpinned conversation task missing from Conversations: %+v (directions=%+v)", tree.Conversations, tree.Directions)
 	}
 	_ = ctx
+}
+
+func TestUnifiedResidentGroupingAtomicTransitionsAndProtection(t *testing.T) {
+	store := &outsideDirStore{
+		Store:   new(g.Store),
+		outside: map[string]db.OutsideDirection{"dir-outside": {MachineID: "mac", SessionID: "agent-1"}},
+	}
+	seed(t, store, assistant.Settings{
+		Leaders:            []string{"dir-outside"},
+		ConversationGroups: []w.ConversationGroup{{Tag: "work", Color: "blue"}, {Tag: "travel", Color: "green"}},
+	})
+	g.Put(t, store, settings.DirectionsKey, map[string]any{
+		"dir-outside": map[string]any{"name": "Outside Direction"},
+	})
+	service, _ := manager(store)
+	const groupsJSON = `[{"tag":"work","color":"blue"},{"tag":"travel","color":"green"}]`
+	tagsOf := func(id string) []string {
+		t.Helper()
+		book := g.Read[convtags.Records](t, store, convtags.BookKey)
+		return book.TagsOf(id)
+	}
+
+	// 1. Ordinary non-group tag NEVER promotes into assistant.leaders.
+	new(g.Trace).Do(t, service, http.MethodPut, chat+"/tags", `{"tags":["ordinary-filter"]}`, 200)
+	wantStoredDirectionIDs(t, store, "dir-outside")
+	if got := tagsOf(g.Other); !slices.Equal(got, []string{"ordinary-filter"}) {
+		t.Fatalf("ordinary tags = %v", got)
+	}
+
+	// 2. Pinning promotes into leaders + pins; then Pinned -> custom group atomically unpins,
+	// adds target group tag, preserves ordinary filter tag, and keeps g.Other continuously in leaders.
+	edit(t, service, http.MethodPost, pin, true)
+	wantPins(t, profile(t, store), g.Other)
+	wantStoredDirectionIDs(t, store, "dir-outside", g.Other)
+
+	new(g.Trace).Do(t, service, http.MethodPut, chat+"/group", `{"group":"work","expected_conversation_groups":`+groupsJSON+`}`, 200)
+	wantPins(t, profile(t, store))
+	wantStoredDirectionIDs(t, store, "dir-outside", g.Other)
+	if got := tagsOf(g.Other); !slices.Equal(got, []string{"ordinary-filter", "work"}) {
+		t.Fatalf("after Pinned -> work, tags = %v", got)
+	}
+
+	// 3. A grouped resident conversation is protected from accidental deletion with grouped_protected message.
+	delRefused := new(g.Trace).Do(t, service, http.MethodDelete, chat, `{"machine_id":"mac"}`, 400)
+	if !strings.Contains(delRefused.Body.String(), "conversation_protected") ||
+		!strings.Contains(delRefused.Body.String(), i18n.T(i18n.En, "assistant-conversation_delete.grouped_protected")) {
+		t.Fatalf("DELETE grouped chat = %s, want grouped_protected", delRefused.Body.String())
+	}
+
+	// 4. Custom group -> Pinned atomically clears sidebar group tag, preserves ordinary tag,
+	// adds to pinned_conversations, and keeps g.Other continuously in leaders.
+	edit(t, service, http.MethodPost, pin, true)
+	wantPins(t, profile(t, store), g.Other)
+	wantStoredDirectionIDs(t, store, "dir-outside", g.Other)
+	if got := tagsOf(g.Other); !slices.Equal(got, []string{"ordinary-filter"}) {
+		t.Fatalf("after work -> Pinned, tags = %v (want only ordinary-filter)", got)
+	}
+
+	// 5. Subsequent unpin cleanly returns g.Other to Recent (exiting leaders, no ghost group tag).
+	editWithEnded(t, service, http.MethodDelete, pin, true, true)
+	wantPins(t, profile(t, store))
+	wantStoredDirectionIDs(t, store, "dir-outside")
+	if got := tagsOf(g.Other); !slices.Equal(got, []string{"ordinary-filter"}) {
+		t.Fatalf("after unpin, tags = %v", got)
+	}
+
+	// 6. Creating a new sidebar group via ReplaceGroups absorbs pre-tagged conversations and promotes them into leaders.
+	new(g.Trace).Do(t, service, http.MethodPut, g.Root+"/conversations/"+second+"/tags", `{"tags":["alpha","keep"]}`, 200)
+	wantStoredDirectionIDs(t, store, "dir-outside")
+	const withAlpha = `[{"tag":"work","color":"blue"},{"tag":"travel","color":"green"},{"tag":"alpha","color":"amber"}]`
+	new(g.Trace).Do(t, service, http.MethodPut, g.Groups, `{"expected_conversation_groups":`+groupsJSON+`,"conversation_groups":`+withAlpha+`}`, 200)
+	wantStoredDirectionIDs(t, store, "dir-outside", second)
+
+	// 7. Ungrouping (removing "alpha" via ReplaceGroups) exits resident leaders cleanly without touching outside direction.
+	new(g.Trace).Do(t, service, http.MethodPut, g.Groups, `{"expected_conversation_groups":`+withAlpha+`,"conversation_groups":`+groupsJSON+`}`, 200)
+	wantStoredDirectionIDs(t, store, "dir-outside")
+
+	// 8. Bulk applyGroups with moves promotes Recent -> group and atomically unpins Pinned -> group in one CAS.
+	edit(t, service, http.MethodPost, pin, true) // g.Other is Pinned
+	wantPins(t, profile(t, store), g.Other)
+	applyBody := `{"expected_conversation_groups":` + groupsJSON + `,"conversation_groups":` + groupsJSON + `,"moves":[{"conversation_id":"` + g.Other + `","group":"travel"},{"conversation_id":"` + second + `","group":"work"}]}`
+	new(g.Trace).Do(t, service, http.MethodPost, g.Groups+"/apply", applyBody, 200)
+	wantPins(t, profile(t, store))
+	wantStoredDirectionIDs(t, store, "dir-outside", g.Other, second)
+	if got := tagsOf(g.Other); !slices.Equal(got, []string{"ordinary-filter", "travel"}) {
+		t.Fatalf("after bulk apply, g.Other tags = %v", got)
+	}
+	if got := tagsOf(second); !slices.Equal(got, []string{"alpha", "keep", "work"}) {
+		t.Fatalf("after bulk apply, second tags = %v", got)
+	}
+
+	// 9. Leaving a group via PUT /group (group:"") or PUT /tags (removing group tag) removes from leaders.
+	new(g.Trace).Do(t, service, http.MethodPut, chat+"/group", `{"group":"","expected_conversation_groups":`+groupsJSON+`}`, 200)
+	wantStoredDirectionIDs(t, store, "dir-outside", second)
+	new(g.Trace).Do(t, service, http.MethodPut, g.Root+"/conversations/"+second+"/tags", `{"tags":["keep"]}`, 200)
+	wantStoredDirectionIDs(t, store, "dir-outside")
+}
+
+func TestUngroupLeavesOpenTasksUnderSideSupervision(t *testing.T) {
+	now := time.Now().UTC()
+	st := newMemTodoStore()
+	seedProfileRaw(t, st, "main-0001", nil)
+	var cfg assistant.Settings
+	if _, err := st.Setting(t.Context(), settings.ProfileKey, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConversationGroups = []w.ConversationGroup{{Tag: "focus", Color: "blue"}}
+	if err := st.PutSetting(t.Context(), settings.ProfileKey, cfg); err != nil {
+		t.Fatal(err)
+	}
+	chatRow := idleAssistant("chat-grp-1")
+	chatRow.Title = "Focus work"
+	svc, _ := newHandoffService(t, st, idleAssistant("main-0001"), chatRow)
+
+	// Move chat into sidebar group "focus" -> promoted to leader.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, g.Root+"/conversations/chat-grp-1/group", strings.NewReader(`{"group":"focus","expected_conversation_groups":[{"tag":"focus","color":"blue"}]}`))
+	req.Header.Set(w.RoleHeader, "full")
+	svc.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT group = %d %s", rec.Code, rec.Body)
+	}
+	wantStoredDirectionIDs(t, st, "chat-grp-1")
+
+	// Seed an open supervised task under chat-grp-1.
+	st.todos["todo_grp"] = db.TodoRow{ID: "todo_grp", Title: "Finish docs", Origin: "chat-grp-1", ConversationID: "chat-grp-1", DirectionID: "chat-grp-1", CreatedAt: now, UpdatedAt: now}
+	st.sups["todo_grp"] = db.TodoSupervisionRow{TodoID: "todo_grp", Supervisor: "chat-grp-1", SupervisorSource: "plan", UpdatedAt: now}
+	svc, _ = newHandoffService(t, st, idleAssistant("main-0001"), chatRow)
+
+	// Remove from group -> exits leaders NON-DESTRUCTIVELY (task remains supervised by chat-grp-1, not handed back to main).
+	leaveRec := httptest.NewRecorder()
+	leaveReq := httptest.NewRequest(http.MethodPut, g.Root+"/conversations/chat-grp-1/group", strings.NewReader(`{"group":"","expected_conversation_groups":[{"tag":"focus","color":"blue"}]}`))
+	leaveReq.Header.Set(w.RoleHeader, "full")
+	svc.ServeHTTP(leaveRec, leaveReq)
+	if leaveRec.Code != http.StatusOK {
+		t.Fatalf("PUT leave group = %d %s", leaveRec.Code, leaveRec.Body)
+	}
+	wantStoredDirectionIDs(t, st)
+	if sup := st.sups["todo_grp"].Supervisor; sup != "chat-grp-1" {
+		t.Fatalf("leaving group handed back active task to %q, want chat-grp-1", sup)
+	}
+}
+
+func TestDeleteGroupedConversationFailsClosedOnUnreadableTagBook(t *testing.T) {
+	store := new(g.Store)
+	seed(t, store, assistant.Settings{
+		ConversationGroups: []w.ConversationGroup{{Tag: "work", Color: "blue"}},
+	})
+	service, _ := manager(store)
+	// Put g.Other into "work" first so the persisted tag book has a grouped entry.
+	new(g.Trace).Do(t, service, http.MethodPut, chat+"/group", `{"group":"work","expected_conversation_groups":[{"tag":"work","color":"blue"}]}`, 200)
+	// Clear stored leaders JSON field so deletion relies specifically on IsGrouped protection,
+	// then start a fresh Service whose tag book is cold and fails to read from storage.
+	raw := g.Read[map[string]any](t, store, settings.ProfileKey)
+	delete(raw, "leaders")
+	g.Put(t, store, settings.ProfileKey, raw)
+	store.FailKey(convtags.BookKey, errors.New("synthetic tag book read failure"))
+	fresh, _ := manager(store)
+
+	rec := new(g.Trace).Do(t, fresh, http.MethodDelete, chat, `{"machine_id":"mac"}`, 502)
+	if !strings.Contains(rec.Body.String(), i18n.T(i18n.En, "assistant-conversation_delete.err_unreadable")) &&
+		!strings.Contains(rec.Body.String(), i18n.T(i18n.ZhHans, "assistant-conversation_delete.err_unreadable")) {
+		t.Fatalf("DELETE with unreadable tag book = %d %s, want err_unreadable", rec.Code, rec.Body.String())
+	}
+	// Verify no deletion tombstone was committed.
+	store.FailKey(convtags.BookKey, nil)
+	var tombstones map[string]json.RawMessage
+	if _, err := store.Setting(t.Context(), db.ConversationDeletionsKey, &tombstones); err != nil {
+		t.Fatal(err)
+	}
+	if len(tombstones) != 0 {
+		t.Fatalf("unreadable tag book committed deletion tombstones: %v", tombstones)
+	}
+}
+
+func TestGroupPromotionPropagatesTransientUnavailableError(t *testing.T) {
+	store := new(g.Store)
+	seed(t, store, assistant.Settings{
+		ConversationGroups: []w.ConversationGroup{{Tag: "work", Color: "blue"}},
+	})
+	// Fail direction book reads so resolveEditableConversation returns convpins.ErrUnavailable.
+	store.FailKey(settings.DirectionsKey, errors.New("synthetic directions unavailable"))
+	service, _ := manager(store)
+
+	rec := new(g.Trace).Do(t, service, http.MethodPut, chat+"/group", `{"group":"work","expected_conversation_groups":[{"tag":"work","color":"blue"}]}`, http.StatusServiceUnavailable)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("PUT group with unavailable direction store = %d %s, want 503", rec.Code, rec.Body.String())
+	}
+	// Verify neither tags nor leaders were partially committed.
+	wantStoredDirectionIDs(t, store)
+	var records map[string]struct{ Tags []string }
+	if _, err := store.Setting(t.Context(), convtags.BookKey, &records); err != nil {
+		t.Fatal(err)
+	}
+	if len(records[g.Other].Tags) != 0 {
+		t.Fatalf("failed promotion still wrote group tags: %v", records[g.Other].Tags)
+	}
+}
+
+func TestFilterDrivenGroupEditsSyncResidentsWhenConversationGroupsNil(t *testing.T) {
+	store := new(g.Store)
+	// conversation_groups stays nil so effective sidebar groups fall back to conversation_tag_filters.
+	// Also keep PinnedDirectionsMigrated=false to verify first-time migration does not auto-pin a grouped leader.
+	seed(t, store, assistant.Settings{
+		ConversationTagFilters: []string{"work"},
+	})
+	service, _ := manager(store)
+	// Tag g.Other with "work" (entering effective group "work" -> promoted to leader).
+	new(g.Trace).Do(t, service, http.MethodPut, chat+"/tags", `{"tags":["work","keep"]}`, 200)
+	wantStoredDirectionIDs(t, store, g.Other)
+	// Tag second with "travel" (not yet a filter/group -> stays non-resident).
+	new(g.Trace).Do(t, service, http.MethodPut, g.Root+"/conversations/"+second+"/tags", `{"tags":["travel"]}`, 200)
+	wantStoredDirectionIDs(t, store, g.Other)
+
+	// Ordinary PUT /api/v1/assistant swaps conversation_tag_filters from ["work"] to ["travel"]
+	// while conversation_groups remains nil: g.Other must exit leaders and second must be promoted.
+	new(g.Trace).Do(t, service, http.MethodPut, g.Root, `{"conversation_tag_filters":["travel"]}`, 200)
+	saved := profile(t, store)
+	if saved.ConversationGroups != nil {
+		t.Fatalf("filter-only edit unexpectedly froze conversation_groups: %#v", saved.ConversationGroups)
+	}
+	wantStoredDirectionIDs(t, store, second)
+	wantActiveDirection(t, service, second, true)
+	wantActiveDirection(t, service, g.Other, false)
+
+	// Clearing conversation_tag_filters to [] removes second from leaders as well.
+	new(g.Trace).Do(t, service, http.MethodPut, g.Root, `{"conversation_tag_filters":[]}`, 200)
+	wantStoredDirectionIDs(t, store)
+	wantActiveDirection(t, service, second, false)
 }

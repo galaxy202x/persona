@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -91,10 +90,10 @@ func TestMCPSearchEmbedsOutsideTheStoreLock(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if f, err := os.OpenFile(filepath.Join(data, ".search_as_code.lock"), os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-			if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			if locked, _ := tryLockFileExclusive(f); !locked {
 				lockedDuringEmbed.Add(1)
 			} else {
-				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = unlockFile(f)
 			}
 			f.Close()
 		}

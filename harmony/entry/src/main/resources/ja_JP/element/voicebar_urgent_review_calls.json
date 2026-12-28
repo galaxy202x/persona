@@ -313,6 +313,26 @@
       "value": "わかりました、実行しませんでした。どうしますか？"
     },
     {
+      "name": "urgent_call_turn_sending",
+      "value": "送信中…"
+    },
+    {
+      "name": "urgent_call_turn_held",
+      "value": "送信待ちとして保存しました。"
+    },
+    {
+      "name": "urgent_call_turn_failed",
+      "value": "送信できませんでした。もう一度お試しください。"
+    },
+    {
+      "name": "urgent_call_turn_settled",
+      "value": "このリクエストは終了しました。"
+    },
+    {
+      "name": "urgent_call_turn_unknown",
+      "value": "送信を確認できません。再試行する前に会話を確認してください。"
+    },
+    {
       "name": "urgent_call_done_prompt",
       "value": "完了しました。他にありますか？"
     },

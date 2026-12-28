@@ -39,7 +39,7 @@ type Host interface {
 	TaskNow(rec db.TodoRecoveryState) (string, bool)
 	// OpenAsks are the to-dos with an open ask of the owner (Service.todoAsks), by id.
 	OpenAsks(ctx context.Context) map[string]bool
-	// TaskStartOnWay says whether a start of task id's agent is on its way (Service.taskStartOnWay).
+	// TaskStartOnWay says whether a start of task id's agent is on its way.
 	TaskStartOnWay(id string) bool
 	// SessionUnresolvedApproval says whether session c has an unresolved approval or owner interaction
 	// (Service.sessionUnresolvedApproval).

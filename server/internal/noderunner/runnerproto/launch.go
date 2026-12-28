@@ -20,6 +20,8 @@ type Child struct {
 	CommandLine string
 	// Runtime names what the child is (claude, codex, ...); the host records it in its metadata.
 	Runtime string `json:",omitempty"`
+	// Bound a local companion transfer even while its child is busy.
+	LocalTransfer bool `json:",omitempty"`
 }
 type CacheControl struct {
 	Action  string

@@ -346,6 +346,9 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, method string,
 	if c.ReadOnly && !readOnlyMethods[method] {
 		return fmt.Errorf("orca %s: refused, the client is read-only", method)
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("orca %s: %w", method, err)
+	}
 	for attempt := 0; ; attempt++ {
 		m, err := c.currentMeta()
 		if err != nil {
@@ -353,7 +356,7 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, method string,
 		}
 		if check {
 			if err := c.checkCompat(ctx, m); err != nil {
-				if retryable(err) && attempt == 0 {
+				if retryable(err) && attempt == 0 && ctx.Err() == nil {
 					c.forget(m)
 					continue
 				}
@@ -361,7 +364,7 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, method string,
 			}
 		}
 		err = c.callOnce(ctx, m, timeout, method, params, out)
-		if err != nil && retryable(err) && attempt == 0 {
+		if err != nil && retryable(err) && attempt == 0 && ctx.Err() == nil {
 			c.forget(m)
 			continue
 		}
@@ -466,7 +469,7 @@ func (c *Client) callOnce(ctx context.Context, m *runtimeMeta, timeout time.Dura
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 	id := "j" + strconv.FormatInt(c.seq.Add(1), 10)
 	if params == nil {
@@ -535,8 +538,11 @@ func (c *Client) callOnce(ctx context.Context, m *runtimeMeta, timeout time.Dura
 	}
 }
 
-// deadlineErr names a timeout as such (the deadline set from ctx).
+// deadlineErr preserves cancellation and names a deadline timeout as such (the deadline set from ctx).
 func deadlineErr(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
 	if gaveUp(ctx) {
 		return context.DeadlineExceeded
 	}

@@ -1,7 +1,7 @@
 // Walkie-talkie fallback card shown when an answered outbound call cannot enter realtime
 // duplex voice within 2 seconds: reads the opening line aloud when browser speech synthesis
 // is available, lets the owner send a quick reply into the conversation, and reports call end.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, errorText } from "../../lib/api";
 import { useComposition } from "../../lib/ime";
@@ -9,16 +9,59 @@ import { Icon } from "../../ui/icons";
 import { isConfirmedUndeliveredError } from "../inbox/outbound-senders";
 import type { IncomingCallView } from "./IncomingCall";
 
+function openingLines(call: IncomingCallView): { who: "persona" | "owner"; text: string }[] {
+  const opener = call.context_packet?.opening_line || call.happening || call.body || call.title;
+  return opener ? [{ who: "persona", text: opener }] : [];
+}
+
 export function UrgentCallFallback({ call, onDone }: { call: IncomingCallView; onDone: () => void }) {
+  const [renderedCallId, setRenderedCallId] = useState(call.id);
   const [reply, setReply] = useState("");
-  const [lines, setLines] = useState<{ who: "persona" | "owner"; text: string }[]>(() => {
-    const opener = call.context_packet?.opening_line || call.happening || call.body || call.title;
-    return opener ? [{ who: "persona", text: opener }] : [];
-  });
+  const [lines, setLines] = useState<{ who: "persona" | "owner"; text: string }[]>(() => openingLines(call));
   const [sending, setSending] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [failure, setFailure] = useState("");
   const startedAt = useRef(Date.now());
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeCallIdRef = useRef(call.id);
+  const sendingRef = useRef(false);
+  const closingRef = useRef(false);
+  const onDoneRef = useRef(onDone);
   const ime = useComposition();
+
+  if (renderedCallId !== call.id) {
+    setRenderedCallId(call.id);
+    setReply("");
+    setLines(openingLines(call));
+    setSending(false);
+    setClosing(false);
+    setFailure("");
+  }
+
+  useLayoutEffect(() => {
+    onDoneRef.current = onDone;
+  }, [onDone]);
+
+  useLayoutEffect(() => {
+    if (activeCallIdRef.current !== call.id) {
+      activeCallIdRef.current = call.id;
+      scopeEpochRef.current += 1;
+      sendingRef.current = false;
+      closingRef.current = false;
+      startedAt.current = Date.now();
+    }
+  }, [call.id]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      sendingRef.current = false;
+      closingRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const opener = call.context_packet?.opening_line || call.happening || call.body || call.title;
@@ -41,7 +84,9 @@ export function UrgentCallFallback({ call, onDone }: { call: IncomingCallView; o
 
   const sendMessage = async () => {
     const text = reply.trim();
-    if (!text || sending) return;
+    if (!text || sendingRef.current || closingRef.current || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    sendingRef.current = true;
     setSending(true);
     setFailure("");
     try {
@@ -51,20 +96,29 @@ export function UrgentCallFallback({ call, onDone }: { call: IncomingCallView; o
           json: { text },
         });
       }
+      if (!mountedRef.current || scopeEpochRef.current !== epoch || closingRef.current) return;
       setLines((prev) => [...prev, { who: "owner", text }]);
       setReply((now) => (now.trim() === text ? "" : now));
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch || closingRef.current) return;
       // The draft stays in the field. A reply that may have arrived (no answer in time) is not called unsent.
       const unsent = isConfirmedUndeliveredError(e) && !(e instanceof ApiError && e.status === 408);
       setFailure(unsent
         ? t("assistant-urgentcall.fallback_send_failed", { error: errorText(e) })
         : t("assistant-urgentcall.fallback_send_unconfirmed"));
     } finally {
-      setSending(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        sendingRef.current = false;
+        setSending(false);
+      }
     }
   };
 
   const close = async () => {
+    if (closingRef.current || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    closingRef.current = true;
+    setClosing(true);
     const seconds = Math.max(1, Math.round((Date.now() - startedAt.current) / 1000));
     const transcript = lines.map((l) => `${l.who === "persona" ? "Persona" : "You"}: ${l.text}`).join("\n");
     const lastOwner = [...lines].reverse().find((l) => l.who === "owner")?.text ?? "";
@@ -76,7 +130,8 @@ export function UrgentCallFallback({ call, onDone }: { call: IncomingCallView; o
     } catch {
       // Best-effort end report.
     }
-    onDone();
+    if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
+    onDoneRef.current();
   };
 
   return (
@@ -108,6 +163,7 @@ export function UrgentCallFallback({ call, onDone }: { call: IncomingCallView; o
         <input
           type="text"
           value={reply}
+          disabled={closing}
           onChange={(e) => setReply(e.target.value)}
           {...ime.handlers}
           onBlur={ime.onBlur}
@@ -117,11 +173,11 @@ export function UrgentCallFallback({ call, onDone }: { call: IncomingCallView; o
           placeholder={t("assistant-urgentcall.fallback_reply_placeholder")}
           aria-label={t("assistant-urgentcall.fallback_reply_placeholder")}
           data-testid="walkie-talkie-input"
-          className="min-w-0 flex-1 rounded-control bg-field px-2.5 py-1.5 text-meta text-ink outline-none"
+          className="min-w-0 flex-1 rounded-control bg-field px-2.5 py-1.5 text-meta text-ink outline-none disabled:opacity-50"
         />
         <button
           type="button"
-          disabled={sending || !reply.trim()}
+          disabled={sending || closing || !reply.trim()}
           data-testid="walkie-talkie-send"
           onClick={() => void sendMessage()}
           className="flex h-8 shrink-0 items-center justify-center rounded-control bg-field px-3 text-meta font-medium text-ink disabled:opacity-50"
@@ -137,9 +193,10 @@ export function UrgentCallFallback({ call, onDone }: { call: IncomingCallView; o
 
       <button
         type="button"
+        disabled={closing}
         data-testid="walkie-talkie-hangup"
         onClick={() => void close()}
-        className="flex h-9 w-full items-center justify-center gap-1.5 rounded-control bg-field text-meta font-medium text-red"
+        className="flex h-9 w-full items-center justify-center gap-1.5 rounded-control bg-field text-meta font-medium text-red disabled:opacity-50"
       >
         <Icon name="hangUp" size={15} stroke={2} />
         {t("assistant-urgentcall.fallback_hangup")}

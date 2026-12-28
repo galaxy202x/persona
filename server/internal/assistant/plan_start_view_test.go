@@ -141,7 +141,7 @@ func TestPlanStartPresentation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.tasks.plans[p.ID] = p
+		mustSaveTestPlan(t, s, p)
 		s.tasks.feed[p.Conversation] = []FeedItem{{ID: "feed_plan", Conversation: p.Conversation, At: time.Now().UTC(), Kind: feedPlan, Ref: p.ID, Body: raw}}
 		cursor, _ := feedwindow.Start(p.Conversation, time.Time{}, time.Now().UTC().Add(time.Hour), nil, false)
 		queries := map[string]string{

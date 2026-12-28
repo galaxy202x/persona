@@ -1,12 +1,11 @@
 import { useRpgRoleIcons } from "../../../ui/RpgRoleIcon";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { rolePipelineInConversation, rolePipelineVisibleInDock } from "../../assistant/role-pipeline-open";
-import { rolePipelineNeedsOwner } from "../../assistant/role-pipeline-attention";
+import { rolePipelineDockOwnsCount, rolePipelineHasLiveDirectAsk } from "../../assistant/role-pipeline-attention";
 import type { AssistantView } from "../../../lib/extension-wire";
-import { summaryStatus } from "../../../lib/summary-card";
 import { LiveCard } from "../../../ui/AssistantCard";
 import { t } from "../../../i18n";
-import { conversationHandedOutIds, type AssistantEntries, type NeedsYouItem, type RunningTask } from "../../../lib/assistant-entries";
+import { conversationHandedOutIds, directUserInteraction, type AssistantEntries, type NeedsYouItem, type RunningTask } from "../../../lib/assistant-entries";
 import { needsYouBySupervisor } from "../../../lib/assistant-entries-tray";
 import { buildRowSteps, partitionRunningDetails, sanitizeOneLine, type QueuedRunningTask } from "../../../lib/assistant-overview";
 import { type BackgroundWork } from "../../../lib/background-work";
@@ -22,6 +21,7 @@ import { moveDecisionFocus } from "../../assistant/decision-option-keys";
 import { focusOpenedPermission } from "../../chat/permission-action-keys";
 import { EDITABLE } from "../../../lib/shortcuts";
 import { stateName } from "../../../lib/state-labels";
+import { supervisorHeld } from "../../../lib/supervisor-held";
 import { useStore } from "../../../lib/store";
 import { openAsk } from "../../../lib/todos";
 import { personalVerificationAsk } from "../../../lib/todos-ask";
@@ -42,7 +42,7 @@ import { StatusMark } from "../../../ui/StatusMark";
 import { cardLine } from "../../chat/dock";
 import { TaskActivityDetail } from "../../assistant/TaskActivityDetail";
 import type { AssistantTray } from "../../assistant/Tasks";
-import { AssistantReviewRow, FinishedTasks, isDecision, NeedsYouBody, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel, WrapUpTasks } from "../../assistant/TaskRows";
+import { AssistantReviewRow, FinishedTasks, heldCards, isDecision, NeedsYouBody, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel, WrapUpTasks } from "../../assistant/TaskRows";
 import { DisclosureChevron } from "../../../ui/Disclosure";
 import { DisclosureBody, DisclosureHeader } from "../../../ui/DisclosureSection";
 import { conversationTitle } from "../../assistant/conversations";
@@ -52,6 +52,15 @@ import { interactionTime, needsYouTime, needsYouTimeParts, type NeedsYouTime } f
 import { subscribeVerifyDrawer, verifyDrawerEnabled } from "../../../lib/labs";
 import { taskStory, taskStoryDecisionLine, taskStoryVerificationLine, type StoryConfidence } from "../../../lib/task-story";
 import { openPanel } from "../../../lib/panel";
+
+/** What the summary says under its title: the text of its leading section keyed `status` (its update time), "" without
+ *  one. The hub's words. */
+export function summaryStatus(card: AssistantView | undefined): string {
+  const first = card?.view.sections?.[0];
+  if (first?.key !== "status") return "";
+  for (const it of first.items ?? []) if (it?.type === "text" && typeof it.text === "string" && it.text) return it.text;
+  return "";
+}
 
 const VerifyDrawer = lazy(() => import("../../assistant/VerifyDrawer").then((module) => ({ default: module.VerifyDrawer })));
 const RolePipelineMiniRail = lazy(() => import("../../assistant/RolePipelineMiniRail"));
@@ -93,6 +102,10 @@ function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; lin
     return { title: item.todo.title, line: recheck || taskStoryVerificationLine(item.todo, Date.now()) || ask?.verdict || item.todo.supervision?.reviews?.at(-1)?.note, kicker: t(item.todo.supervision?.acceptance_recheck ? "assistant-brief.recheck_waiting" : "assistant-tasks.review_user_check"), confidence };
   }
   if (ask) return { title: item.todo.title, line: ask.verdict, kicker: ask.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
+  // a question can be answered while the assistant looks at it, so it leads; the words are the opened card's own
+  const cards = heldCards(item);
+  const held = cards.find((ix) => !supervisorHeld(ix)) ?? cards[0];
+  if (held) return { title: item.todo.title, line: cardLine(held), kicker: t(supervisorHeld(held) ? "chat-delegate.supervisor_held" : "chat-delegate.looking") };
   return { title: item.todo.title, kicker: waitsLabel(item.todo, item.status), danger: item.status === "failed" || item.status === "interrupted" };
 }
 
@@ -637,6 +650,7 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
   const foldBackground = useStore((s) => s.assistant?.main_background_folded) !== false;
   const conversations = useStore((s) => s.assistant?.conversations);
   const todos = useStore((s) => s.todos);
+  const interactions = useStore((s) => s.interactions);
   const useSummaries = useStore((s) => s.features.includes("sessions_list"));
   const sessionSummaries = useStore((s) => s.sessionSummaries);
   const sessionsByMachine = useStore((s) => s.sessions);
@@ -689,7 +703,11 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
     if (!rolePipelineVisibleInDock(todo)) return false;
     return rolePipelineInConversation(todo, conversation, directWaiting, handedOut);
   }) : [];
-  const pipelineNeeds = pipelines.filter(rolePipelineNeedsOwner).length;
+  // A scope-homed, live-asked or task-projected pipeline is counted on its owning tray/tree surface; the dock view
+  // adds no second count. The tray may list the task in its rest/deciding rows without an interaction.
+  const pipelineNeeds = pipelines.filter((todo) => rolePipelineDockOwnsCount(todo,
+    rolePipelineHasLiveDirectAsk(todo, interactions, directUserInteraction) ||
+    waiting.some((item) => item.kind === "task" && item.todo.id === todo.id))).length;
   const pipelineReworks = pipelines.filter((todo) => {
     const state = todo.role_pipeline?.effective_state ?? todo.role_pipeline?.state;
     return state === "rework";

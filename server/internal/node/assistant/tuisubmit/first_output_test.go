@@ -615,3 +615,92 @@ func TestTUIWaitDrainsChannelAndSettles(t *testing.T) {
 		})
 	})
 }
+
+func TestTUICompactSerialDelivery(t *testing.T) {
+	for _, mode := range []string{"late_boundary", "disconnect_retry", "command_failure", "timeout", "restart", "ordinary_mismatch", "paste_failure"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tr := tuisubmit.NewTranslator()
+				j := outputJournal(t)
+				var typed []string
+				var failed int
+				s := outputSubmitter(j, tr, func(_ context.Context, text string) error {
+					prompt := strings.SplitN(text, "\n", 2)[0]
+					typed = append(typed, prompt)
+					if mode == "paste_failure" && prompt == "/compact" {
+						return tuisubmit.ReasonError(tuisubmit.ReasonPaste)
+					}
+					if mode == "ordinary_mismatch" || prompt == "/compact" && mode != "late_boundary" {
+						return tuisubmit.ReasonError(tuisubmit.ReasonMismatch)
+					}
+					return nil
+				}).Telling(io.Discard, func([]devicewire.ModelInputReport) {}, func(_ error, count int) { failed += count })
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				lines := make(chan []byte, 3)
+				if mode != "ordinary_mismatch" {
+					lines <- []byte(`{"type":"user","message":{"content":"/compact"}}`)
+				}
+				lines <- tuisubmittest.Line("one")
+				if mode != "ordinary_mismatch" {
+					<-time.After(time.Millisecond) // the recovery journal orders by send time
+					lines <- tuisubmittest.Line("two")
+				}
+				close(lines)
+				done := make(chan struct{})
+				go func() { defer close(done); s.Loop(ctx, nil, lines) }()
+				synctest.Wait()
+				if mode == "ordinary_mismatch" {
+					if failed != 1 || strings.Join(typed, ",") != "one" {
+						t.Fatalf("ordinary mismatch: %v failures=%d", typed, failed)
+					}
+					return
+				}
+				if mode == "paste_failure" {
+					<-done
+					if failed != 1 || strings.Join(typed, ",") != "/compact,one,two" {
+						t.Fatalf("paste failure: %v failures=%d", typed, failed)
+					}
+					return
+				}
+				tr.Row([]byte(`{"type":"queue-operation","operation":"enqueue"}`))
+				if mode == "disconnect_retry" {
+					tr.Row([]byte(`{"type":"assistant","isApiErrorMessage":true,"message":{"content":"connection lost"}}`))
+					if events := tr.Row([]byte(`{"type":"system","subtype":"turn_duration"}`)); len(events) != 0 {
+						t.Fatalf("retry ended the command: %v", events)
+					}
+				}
+				<-time.After(13 * time.Minute)
+				synctest.Wait()
+				if failed != 0 || strings.Join(typed, ",") != "/compact" {
+					t.Fatalf("premature settlement: %v failures=%d", typed, failed)
+				}
+				switch mode {
+				case "restart":
+					cancel()
+					<-done
+					replay, _, err := j.Recover(t.Context())
+					if err != nil || len(replay) != 2 || !strings.Contains(string(replay[0]), `"one"`) || !strings.Contains(string(replay[1]), `"two"`) {
+						t.Fatalf("restart lost input or replayed command: %q %v", replay, err)
+					}
+					return
+				case "timeout":
+					<-time.After(2*time.Minute + time.Second)
+					synctest.Wait()
+					if failed != 1 {
+						t.Fatalf("timeout failures=%d", failed)
+					}
+				case "command_failure":
+					tr.Row([]byte(`{"type":"user","message":{"content":"<command-name>/compact</command-name>"}}`))
+					tr.Idle()
+				default:
+					tr.Row([]byte(`{"type":"system","subtype":"compact_boundary"}`))
+				}
+				<-done
+				if strings.Join(typed, ",") != "/compact,one,two" || mode != "timeout" && failed != 0 {
+					t.Fatalf("after compact: %v failures=%d", typed, failed)
+				}
+			})
+		})
+	}
+}

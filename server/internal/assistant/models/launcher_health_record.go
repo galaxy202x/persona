@@ -628,6 +628,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		rec.RouteModel, rec.RouteWide = nextRouteModel(old, kind, r, r.Err)
 	}
 	rec.recordModelCooldown(r, at)
+	endpointOK := false
 	if r.Ok {
 		okView := LauncherHealth{
 			Machine:     machine,
@@ -642,7 +643,8 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		} else {
 			okView.State, okView.QuotaScope = rec.State, rec.QuotaScope
 		}
-		if okView.State == HealthOK {
+		endpointOK = okView.State == HealthOK
+		if endpointOK {
 			pruneRecoveredQuotaLimitsLocked(b, okView, machine, now, true, pruneOpt)
 		}
 	}
@@ -659,7 +661,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		if !r.At.IsZero() {
 			successAt = r.At.UTC()
 		}
-		if out.State == HealthOK {
+		if endpointOK {
 			c.purposeHealth.RecordObservedProviderSuccess(LauncherProvider(launcher), r.Model, successAt, c.hostLogf())
 		}
 		if r.Model != "" {

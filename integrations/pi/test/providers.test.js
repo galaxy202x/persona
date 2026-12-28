@@ -272,3 +272,39 @@ test('applyPersonaDefault honors session workspace .pi/settings.json and applies
   )
   assert.equal(sameModel.pi.thinking, undefined)
 })
+
+test('askPersonaProviders logs node refusal once and aborts oversized responses instead of buffering unboundedly', async (t) => {
+  // 1. A refused response followed by EOF/close must log once, not re-parse on end and close.
+  const logs = []
+  const refused = await fakeNode(t, { key: 'b'.repeat(64) })
+  assert.equal(await askPersonaProviders({ socket: refused.socket, log: (m) => logs.push(m) }), null)
+  // Wait a tick for socket end/close events to flush.
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(logs.length, 1, `expected single refusal log, got ${logs.length}: ${JSON.stringify(logs)}`)
+
+  // 2. An oversized response without a newline must fail closed quickly instead of buffering until timeout/OOM.
+  const dir = mkdtempSync(join(tmpdir(), 'pp-big-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'launch.key'), KEY + '\n', { mode: 0o600 })
+  const bigLogs = []
+  const server = createServer((c) => {
+    c.on('error', () => {})
+    c.once('data', () => {
+      const chunk = 'x'.repeat(256 * 1024)
+      for (let i = 0; i < 12; i++) {
+        if (c.destroyed) break
+        c.write(chunk)
+      }
+    })
+  })
+  const socket = join(dir, 'node.sock')
+  await new Promise((r) => server.listen(socket, r))
+  t.after(() => server.close())
+
+  const startedAt = Date.now()
+  const got = await askPersonaProviders({ socket, timeoutMs: 2_000, log: (m) => bigLogs.push(m) })
+  const elapsed = Date.now() - startedAt
+  assert.equal(got, null)
+  assert.ok(elapsed < 1_000, `oversized response should abort immediately instead of waiting for timeout (${elapsed}ms)`)
+  assert.ok(bigLogs.some((m) => /too large/i.test(m)), `expected size-limit log, got ${JSON.stringify(bigLogs)}`)
+})

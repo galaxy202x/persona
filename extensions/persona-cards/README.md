@@ -83,7 +83,7 @@ setting's lines.
 
 **Style only.** Before anything is stored or sent to a model, people's names (the owner's, from `kb.owner`, plus at most
 400 people, 400 chats and 400 projects loaded from the knowledge base), group and project names, mentions, links, email
-addresses, phone numbers, dates and numbers become placeholders. Rules and examples the model writes are scrubbed again;
+addresses, phone numbers, host file paths, dates and numbers become placeholders. Rules and examples the model writes are scrubbed again;
 a "my voice" quote must be found in the owner's real lines, and an example that copies one is refused.
 
 ## Counting

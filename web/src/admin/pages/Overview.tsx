@@ -1,6 +1,6 @@
 // "Overview": the hub at a glance — its name, build, uptime, how it listens, the addresses it hands out, counts, doctor. With
 // no computer but its own yet, adding one comes first (docs/archive/operations/plan-hub-center.md 0).
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { Button, cx, IconButton, toast, useNow } from "../../ui/atoms";
 import { adminApi, errorText } from "../api";
@@ -111,19 +111,52 @@ function NameLine({ o, onSaved }: { o: Overview; onSaved: (name: string, nameSet
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(o.hub.name_set ? o.hub.name : "");
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const onSavedRef = useRef(onSaved);
+
+  useLayoutEffect(() => {
+    onSavedRef.current = onSaved;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setEditing(false);
+  }, [o.hub.hub_id]);
+
+  const isCurrent = (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch;
   const save = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (busyRef.current || busy || !mountedRef.current) return;
+    const epoch = scopeEpochRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       const r = await adminApi<{ name: string; name_set: boolean }>("/hub", "PUT", { name: value.trim() });
-      onSaved(r.name, r.name_set);
+      if (!isCurrent(epoch)) return;
+      onSavedRef.current(r.name, r.name_set);
       share({ hubName: r.name });
       setEditing(false);
       toast(t("admin-pages-overview.saved"), "ok");
     } catch (err) {
-      toast(errorText(err), "error");
+      if (isCurrent(epoch)) toast(errorText(err), "error");
     } finally {
-      setBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   if (editing)
@@ -133,16 +166,17 @@ function NameLine({ o, onSaved }: { o: Overview; onSaved: (name: string, nameSet
         <input
           autoFocus
           value={value}
+          disabled={busy}
           onChange={(e) => setValue(e.target.value)}
           placeholder={o.hub.default_name}
           aria-label={t("admin-pages-overview.name_label")}
           maxLength={64}
           className="h-8 w-[220px] max-w-full rounded-control bg-inset px-2.5 text-meta text-ink shadow-hairline outline-none placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong),0_0_0_3px_var(--accent-tint)]"
         />
-        <Button tone="quiet" className="h-8" onClick={() => setEditing(false)}>
+        <Button tone="quiet" className="h-8" disabled={busy} onClick={() => { if (!busyRef.current) setEditing(false); }}>
           {t("common.cancel")}
         </Button>
-        <Button tone="primary" type="submit" className="h-8" busy={busy}>
+        <Button tone="primary" type="submit" className="h-8" busy={busy} disabled={busy}>
           {t("common.save")}
         </Button>
       </form>
@@ -173,14 +207,34 @@ export function Endpoints({ list }: { list: Endpoint[] }) {
 function Doctor() {
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const runSeqRef = useRef(0);
+  const busyRef = useRef(false);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runSeqRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+
   const run = async () => {
+    if (busyRef.current || busy || !mountedRef.current) return;
+    const seq = ++runSeqRef.current;
+    busyRef.current = true;
     setBusy(true);
     try {
-      setReport(await adminApi<DoctorReport>("/doctor", "POST"));
+      const next = await adminApi<DoctorReport>("/doctor", "POST");
+      if (mountedRef.current && runSeqRef.current === seq) setReport(next);
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current && runSeqRef.current === seq) toast(errorText(e), "error");
     } finally {
-      setBusy(false);
+      if (runSeqRef.current === seq) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   const g = report ? groupDoctor(report.items) : null;
@@ -188,7 +242,7 @@ function Doctor() {
     <Card
       title={t("admin-pages-overview.doctor")}
       right={
-        <Button className="h-7 px-2.5" busy={busy} onClick={run}>
+        <Button className="h-7 px-2.5" busy={busy} disabled={busy} onClick={run}>
           {!busy && <AdminIcon name="radar" size={13} />}
           {report ? t("admin-pages-overview.doctor_rerun") : t("admin-pages-overview.doctor_run")}
         </Button>

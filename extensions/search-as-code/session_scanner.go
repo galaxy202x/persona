@@ -303,7 +303,7 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 				stats.Incomplete = true
 				return nil
 			}
-			if fi.Size() == 0 {
+			if !fi.Mode().IsRegular() || fi.Size() == 0 {
 				return nil
 			}
 			files = append(files, fileEntry{path: path, mod: fi.ModTime(), size: fi.Size()})
@@ -397,7 +397,7 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 		if livePaths[filepath.Clean(path)] {
 			continue
 		}
-		fi, err := os.Stat(path)
+		fi, err := os.Lstat(path)
 		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > maxSessionFileBytes || fi.ModTime().Before(windowFloor) {
 			continue
 		}
@@ -467,7 +467,7 @@ func parseSessionFile(path string, mod time.Time) *SessionRecord {
 }
 
 func parseSessionFileContext(ctx context.Context, path string, mod time.Time) *SessionRecord {
-	f, err := os.Open(path)
+	f, err := openRegularFile(path)
 	if err != nil {
 		return nil
 	}
@@ -1047,17 +1047,14 @@ func scanRepoFilesContext(ctx context.Context, dirs []string, pattern, glob stri
 			if !slices.Contains([]string{".go", ".md", ".json", ".ts", ".tsx", ".js", ".py", ".rs", ".yaml", ".yml", ".sh"}, ext) {
 				return nil
 			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
 			fi, err := d.Info()
-			if err != nil || fi.Size() == 0 || fi.Size() > maxRepoFileBytes {
+			if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > maxRepoFileBytes {
 				return nil
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			raw, err := os.ReadFile(path)
+			raw, err := readRegularFileBounded(path, maxRepoFileBytes)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

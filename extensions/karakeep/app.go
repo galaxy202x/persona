@@ -68,29 +68,52 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		notifier = hub
 	}
 	if strings.TrimSpace(cfg.InstanceURL) == "" && apiKey == "" {
-		store, err := openWriteStore(in.Info().DataDir)
-		if err != nil {
+		if err := a.installInit(in.Info().DataDir, newClient("", ""), notifier); err != nil {
 			return nil, err
 		}
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.client, a.hub, a.receipts = newClient("", ""), notifier, store
-		a.lastOK, a.lastErr = time.Time{}, nil
 		return nil, nil
 	}
 	base, err := instanceURL(cfg.InstanceURL)
 	if err != nil {
 		return nil, err
 	}
-	store, err := openWriteStore(in.Info().DataDir)
-	if err != nil {
+	if err := a.installInit(in.Info().DataDir, newClient(base, apiKey), notifier); err != nil {
 		return nil, err
 	}
+	return nil, nil
+}
+
+func (a *app) installInit(dir string, c *client, notifier hubNotifier) error {
+	targetPath, err := resolveWriteStorePath(dir)
+	if err != nil {
+		return err
+	}
+	a.mu.RLock()
+	existing := a.receipts
+	a.mu.RUnlock()
+
+	var opened *writeStore
+	if existing == nil || existing.path != targetPath {
+		opened, err = openWriteStore(dir)
+		if err != nil {
+			return err
+		}
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.client, a.hub, a.receipts = newClient(base, apiKey), notifier, store
+	if a.receipts == nil || a.receipts.path != targetPath {
+		if opened == nil {
+			opened, err = openWriteStore(dir)
+			if err != nil {
+				return err
+			}
+		}
+		a.receipts = opened
+	}
+	a.client, a.hub = c, notifier
 	a.lastOK, a.lastErr = time.Time{}, nil
-	return nil, nil
+	return nil
 }
 
 func containsPercentEncodedTraversal(rawPath string) bool {

@@ -290,12 +290,16 @@ func ScoreBucket(b AccountBucket, q Query) BucketScore {
 		out.unknown, out.r, out.reasons = true, unknownScore, []string{ReasonStale}
 		return out
 	}
-	if !b.schedulable || b.hasGuardrail && (b.guardrail.excluded || !b.guardrail.schedulable) {
+	unschedulable := !b.schedulable || b.hasGuardrail && (b.guardrail.excluded || !b.guardrail.schedulable)
+	if unschedulable {
 		out.state, out.reasons = StateBlocked, append(out.reasons, ReasonUnschedulable)
 	}
 	if b.cooldownUntil != nil && b.cooldownUntil.After(q.now) {
-		at := *b.cooldownUntil
-		out.state, out.reasons, out.recoversAt = StateBlocked, append(out.reasons, ReasonCooldown), &at
+		out.state, out.reasons = StateBlocked, append(out.reasons, ReasonCooldown)
+		if !unschedulable {
+			at := *b.cooldownUntil
+			out.recoversAt = &at
+		}
 	}
 	windows, ext := ApplicableWindows(b, q)
 	for _, w := range windows {
@@ -344,7 +348,7 @@ func ScoreBucket(b AccountBucket, q Query) BucketScore {
 		out.protectOnly = out.state != StateBlocked
 		out.state, out.reasons = StateBlocked, append(out.reasons, ReasonProtectLine)
 		switch {
-		case resetUnknown:
+		case unschedulable || resetUnknown:
 			out.recoversAt = nil
 		case out.recoversAt == nil || latest.After(*out.recoversAt):
 			at := *latest

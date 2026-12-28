@@ -399,15 +399,16 @@ func TestAgentAccountChangeAndLogoutInvalidateInFlightWork(t *testing.T) {
 		conn, be, fh, _, now := setupAgentTest(t, regCfg(), t.TempDir())
 		run := regStartOne(t, conn, fh, *now)
 
-		inTodos := make(chan struct{})
+		inTasks := make(chan struct{})
 		release := make(chan struct{})
 		var once sync.Once
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/todos" {
-				once.Do(func() { close(inTodos) })
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks" {
+				once.Do(func() { close(inTasks) })
 				<-release
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"todos":[]}`))
+				w.Header().Set("X-Persona-Tasks-Owner-Rows", "1")
+				_, _ = w.Write([]byte(`{"tasks":[]}`))
 				return
 			}
 			fh.handle(w, r)
@@ -431,7 +432,7 @@ func TestAgentAccountChangeAndLogoutInvalidateInFlightWork(t *testing.T) {
 			conn.agent.sweep(context.Background(), now.Add(time.Minute))
 		}()
 
-		<-inTodos
+		<-inTasks
 		var rwg sync.WaitGroup
 		rwg.Add(1)
 		go func() {

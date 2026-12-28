@@ -3,6 +3,7 @@ package httpauth
 import (
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -52,24 +53,57 @@ func BrowserLoginWriteCheck(r *http.Request, forwarded bool) (string, error) {
 	handshake := p == "/api/v1/auth/browser-login/start" ||
 		p == "/api/v1/auth/browser-login/poll" ||
 		p == "/api/v1/auth/browser-login/confirm"
-	return checkWrite(r, false, forwarded, handshake && isBrowserExtensionOrigin(r.Header.Get("Origin")))
+	origins := r.Header.Values("Origin")
+	extOrigin := len(origins) == 1 && isBrowserExtensionOrigin(origins[0])
+	return checkWrite(r, false, forwarded, handshake && extOrigin)
 }
 
 func checkWrite(r *http.Request, upload, forwarded, extension bool) (string, error) {
-	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-	if !strings.HasPrefix(ct, "application/json") && !(upload && strings.HasPrefix(ct, "application/octet-stream")) {
+	cts := r.Header.Values("Content-Type")
+	if len(cts) != 1 {
+		return "csrf", errWriteContentType
+	}
+	mt, _, err := mime.ParseMediaType(cts[0])
+	if err != nil || (mt != "application/json" && !(upload && mt == "application/octet-stream")) {
 		return "csrf", errWriteContentType
 	}
 	if extension {
 		return "", nil
 	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		return "csrf", errWriteFetchSite
+	for _, site := range r.Header.Values("Sec-Fetch-Site") {
+		site = strings.TrimSpace(site)
+		if site != "" && site != "same-origin" && site != "none" {
+			return "csrf", errWriteFetchSite
+		}
 	}
-	if origin := r.Header.Get("Origin"); !forwarded && origin != "" && !strings.EqualFold(originHost(origin), r.Host) {
-		return "csrf", errWriteOrigin
+	if !forwarded {
+		origins := r.Header.Values("Origin")
+		if len(origins) > 1 {
+			return "csrf", errWriteOrigin
+		}
+		if len(origins) == 1 && origins[0] != "" && !originMatchesRequest(origins[0], r) {
+			return "csrf", errWriteOrigin
+		}
 	}
 	return "", nil
+}
+
+func originMatchesRequest(origin string, r *http.Request) bool {
+	if r.Host == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if r.TLS != nil && scheme != "https" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 func originHost(origin string) string {

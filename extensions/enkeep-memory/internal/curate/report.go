@@ -217,8 +217,9 @@ func (c *Curator) weeklyReport(week string, days []string, run *store.Run, findi
 		run.Counts["proposal_item_conflict"], run.Counts["proposal_graph_merge"], run.Counts["proposal_remove_alias"],
 		run.Counts["proposal_remove_members"], run.Counts["proposal_project_pause"], run.Counts["auto_applied"], run.Counts["expired"])
 	pending := 0
+	archive := c.ReviewArchive()
 	for _, p := range c.St.S.Proposals {
-		if p.Status == "pending" || p.Status == "later" {
+		if (p.Status == "pending" || p.Status == "later") && !archive.Proposal(p) {
 			pending++
 		}
 	}

@@ -239,8 +239,10 @@ func (s *Service) releaseStartedPoolSlot(ctx context.Context, id assistantwire.E
 		s.resMu.Lock()
 		r, ok := s.reservations[id]
 		s.resMu.Unlock()
-		if pool, named := strings.CutPrefix(r.groupName, "pool:"); ok && named && pool != "" {
-			s.h.NotePoolSession(ctx, machineID, sessionID, pool)
+		if ok && r != nil {
+			if pool, named := strings.CutPrefix(r.groupName, "pool:"); named && pool != "" {
+				s.h.NotePoolSession(ctx, machineID, sessionID, pool)
+			}
 		}
 	}
 	return s.releaseExecutionPoolSlotCtx(ctx, id)

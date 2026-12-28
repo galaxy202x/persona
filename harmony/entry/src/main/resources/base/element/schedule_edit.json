@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "schedule_edit_conflict",
+      "value": "Someone else changed the same setting. Your edits are still here. Review the current value before overwriting it."
+    },
+    {
+      "name": "schedule_edit_replace",
+      "value": "Save my changes"
+    },
+    {
+      "name": "schedule_edit_tags",
+      "value": "Tags"
+    }
+  ]
+}

@@ -90,18 +90,21 @@ func TestTaskWorkspaceNestedCheckoutClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim := func(dir string) {
-		s.tasks.mu.Lock()
-		s.tasks.workspaceClaims = map[string]string{"box\x00" + dir: owner.ID}
-		s.tasks.mu.Unlock()
+	reserveTestWorkspace(t, s, "/code", owner.ID, false)
+	if got, _, _ := s.WorkspaceOccupant(ctx, "box", "/code/app/src", "", false); got != "" {
+		t.Fatalf("parent claim blocked an independent checkout: %s", got)
 	}
-	claim("/code")
-	if got := s.taskWorkspaceOwner(ctx, "box", "/code/app/src", ""); got != nil {
-		t.Fatalf("parent claim blocked an independent checkout: %s", got.ID)
-	}
-	claim("/code/app")
-	if got := s.taskWorkspaceOwner(ctx, "box", "/code/app/src", ""); got == nil || got.ID != owner.ID {
+	s.tasks.workspaces.Release(owner.ID)
+	reserveTestWorkspace(t, s, "/code/app", owner.ID, false)
+	if got, _, _ := s.WorkspaceOccupant(ctx, "box", "/code/app/src", "", false); got != owner.ID {
 		t.Fatalf("checkout claim did not protect its subdirectory: %v", got)
+	}
+}
+
+func checkWorkspaceOwner(t *testing.T, s *Service, dir, except, want string) {
+	t.Helper()
+	if got, _, _ := s.WorkspaceOccupant(t.Context(), "box", dir, except, false); got != want {
+		t.Errorf("workspace %q excluding %q: owner = %q, want %q", dir, except, got, want)
 	}
 }
 
@@ -112,30 +115,18 @@ func TestTaskWorkspaceOwnerOverlapsNestedFolders(t *testing.T) {
 	ctx := context.Background()
 	owner := occupancyWriter(t, s, "/code/app")
 	for _, dir := range []string{"/code/app", "/code/app/", "/code/app/docs", "/code/app/docs/report", "/code"} {
-		if got := s.taskWorkspaceOwner(ctx, "box", dir, ""); got == nil || got.ID != owner.ID {
-			t.Errorf("%s overlaps the writer's /code/app: owner = %v, want %s", dir, got, owner.ID)
-		}
+		checkWorkspaceOwner(t, s, dir, "", owner.ID)
 	}
 	for _, dir := range []string{"/code/application", "/code/other", "/elsewhere/code/app"} {
-		if got := s.taskWorkspaceOwner(ctx, "box", dir, ""); got != nil {
-			t.Errorf("%s does not overlap /code/app, yet owner = %s", dir, got.ID)
-		}
+		checkWorkspaceOwner(t, s, dir, "", "")
 	}
-	if got := s.taskWorkspaceOwner(ctx, "box", "/code/app/docs", owner.ID); got != nil {
-		t.Errorf("a task's own folder is not occupied by itself: %s", got.ID)
-	}
+	checkWorkspaceOwner(t, s, "/code/app/docs", owner.ID, "")
 
 	// An admission claim on a child folder holds its parent too (the gap before the Agent is linked).
 	claimer, _ := s.createTodo(ctx, "Claimer", "", "other-chat", "")
-	s.tasks.mu.Lock()
-	s.tasks.workspaceClaims = map[string]string{"box\x00" + s.taskDirKey(ctx, "box")("/srv/site/content"): claimer.ID}
-	s.tasks.mu.Unlock()
-	if got := s.taskWorkspaceOwner(ctx, "box", "/srv/site", ""); got == nil || got.ID != claimer.ID {
-		t.Errorf("claim on a child folder missed from its parent: %v", got)
-	}
-	if got := s.taskWorkspaceOwner(ctx, "box", "/srv/other", ""); got != nil {
-		t.Errorf("claim leaked to a sibling: %s", got.ID)
-	}
+	reserveTestWorkspace(t, s, "/srv/site/content", claimer.ID, false)
+	checkWorkspaceOwner(t, s, "/srv/site", "", claimer.ID)
+	checkWorkspaceOwner(t, s, "/srv/other", "", "")
 }
 
 // The home and the folders above it hold projects, they are not one: an Agent working in the home does not lock every
@@ -150,23 +141,17 @@ func TestTaskWorkspaceOwnerHomeIsAContainer(t *testing.T) {
 		t.Fatalf("fixture machine box needs a home: %+v", home)
 	}
 	occupancyWriter(t, s, home.Home)
-	if got := s.taskWorkspaceOwner(ctx, "box", home.Home+"/code/app", ""); got != nil {
-		t.Errorf("an Agent in the home occupied a project under it: %s", got.ID)
-	}
-	if got := s.taskWorkspaceOwner(ctx, "box", home.Home, ""); got == nil {
+	checkWorkspaceOwner(t, s, home.Home+"/code/app", "", "")
+	if got, _, _ := s.WorkspaceOccupant(ctx, "box", home.Home, "", false); got == "" {
 		t.Error("the home itself is still occupied by an Agent working there")
 	}
 
 	s2 := withHome()
 	project := occupancyWriter(t, s2, home.Home+"/code/app")
 	for _, dir := range []string{home.Home, "/data/home/me", "/"} {
-		if got := s2.taskWorkspaceOwner(ctx, "box", dir, ""); got != nil {
-			t.Errorf("%s is a container, yet occupied by %s", dir, got.ID)
-		}
+		checkWorkspaceOwner(t, s2, dir, "", "")
 	}
-	if got := s2.taskWorkspaceOwner(ctx, "box", home.Home+"/code", ""); got == nil || got.ID != project.ID {
-		t.Errorf("a project folder under the home still encloses the writer: %v", got)
-	}
+	checkWorkspaceOwner(t, s2, home.Home+"/code", "", project.ID)
 }
 
 // The hold follows the run: an Agent that never started, a cancelled to-do, and a session that has ended release the
@@ -204,12 +189,12 @@ func TestTaskWorkspaceOwnerFollowsTheRunLifecycle(t *testing.T) {
 			if tc.change != nil {
 				setAgent(s, owner.ID, tc.change)
 			}
-			got := s.taskWorkspaceOwner(ctx, "box", "/code/app/docs", "")
-			if tc.holds && (got == nil || got.ID != owner.ID) {
+			got, _, _ := s.WorkspaceOccupant(ctx, "box", "/code/app/docs", "", false)
+			if tc.holds && got != owner.ID {
 				t.Fatalf("owner = %v, want %s to keep holding the folder", got, owner.ID)
 			}
-			if !tc.holds && got != nil {
-				t.Fatalf("an ended run still holds the folder: %s", got.ID)
+			if !tc.holds && got != "" {
+				t.Fatalf("an ended run still holds the folder: %s", got)
 			}
 		})
 	}

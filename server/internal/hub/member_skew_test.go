@@ -83,7 +83,7 @@ func dialWS(t *testing.T, base string, protocols []string) (string, int) {
 		return "", resp.StatusCode
 	}
 	defer c.CloseNow()
-	if v := resp.Header.Get(hdrPeerAuth); v != "" {
+	if v := resp.Header.Get(federation.PeerAuthHeader); v != "" {
 		t.Fatalf("the center's verdict reached the client in the 101: %q", v)
 	}
 	var hello map[string]any
@@ -139,8 +139,8 @@ func TestCenterSaysWhenItRefusedACredential(t *testing.T) {
 		{"valid token", "/api/v1/machines", valid, http.StatusOK, false},
 	} {
 		w := forwarded(tc.target, tc.token)
-		verdict := w.Header().Get(hdrPeerAuth)
-		if w.Code != tc.status || (verdict == peerAuthRefused) != tc.refused {
+		verdict := w.Header().Get(federation.PeerAuthHeader)
+		if w.Code != tc.status || (verdict == federation.PeerAuthRefused) != tc.refused {
 			t.Fatalf("%s: %d, verdict %q; want %d, refused %t", tc.name, w.Code, verdict, tc.status, tc.refused)
 		}
 	}
@@ -209,7 +209,7 @@ func TestMemberCountsOnlyTheCentersRefusals(t *testing.T) {
 	// Blocked: a refused token is answered 429 in the center's stead, and nothing without a credential reaches it...
 	w := publicRequest(handler, http.MethodGet, "/api/v1/machines", "jd_"+randomHex(24), "", guesser)
 	requireCode(t, w, http.StatusTooManyRequests, "rate_limited")
-	if w.Header().Get("Retry-After") == "" || w.Header().Get(hdrPeerAuth) != "" {
+	if w.Header().Get("Retry-After") == "" || w.Header().Get(federation.PeerAuthHeader) != "" {
 		t.Fatalf("429 headers: %v", w.Header())
 	}
 	requireCode(t, publicRequest(handler, http.MethodGet, "/api/v1/machines", "", "", guesser), http.StatusTooManyRequests, "rate_limited")
@@ -234,9 +234,9 @@ func TestReplayKeepsTheRefusalForTheMember(t *testing.T) {
 	rec := httptest.NewRecorder()
 	refusals := 0
 	cw := &codeWriter{ResponseWriter: rec, onRefused: func() bool { refusals++; return false }}
-	federation.WriteReplay(cw, http.StatusUnauthorized, http.Header{hdrPeerAuth: {peerAuthRefused}, "Content-Type": {"application/json"}}, []byte(`{}`))
-	if refusals != 1 || rec.Header().Get(hdrPeerAuth) != "" || rec.Code != http.StatusUnauthorized {
-		t.Fatalf("refusals %d, header %q, status %d", refusals, rec.Header().Get(hdrPeerAuth), rec.Code)
+	federation.WriteReplay(cw, http.StatusUnauthorized, http.Header{federation.PeerAuthHeader: {federation.PeerAuthRefused}, "Content-Type": {"application/json"}}, []byte(`{}`))
+	if refusals != 1 || rec.Header().Get(federation.PeerAuthHeader) != "" || rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refusals %d, header %q, status %d", refusals, rec.Header().Get(federation.PeerAuthHeader), rec.Code)
 	}
 }
 

@@ -164,7 +164,7 @@ func TestADialogOnARestingClaudeNeedsYou(t *testing.T) {
 		screenFixture(t, "claude-2.1.312-empty-162.txt")}}
 	n, _ := testNode(t)
 	n.hosts = herdrHosts(f.serve(t))
-	n.agents = map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone}})
 	row := func() proto.Session {
 		for _, s := range n.sessionList(context.Background(), false) {
 			if s.SessionID == id {
@@ -203,11 +203,11 @@ func TestADialogOnARestingClaudeNeedsYou(t *testing.T) {
 		_, ok := n.dialogs.m["w1:p1"]
 		return ok
 	}
-	n.agents[id] = host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusWorking}
+	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusWorking})
 	if row(); looked() {
 		t.Fatal("read a working agent's screen for a dialog")
 	}
-	n.agents[id] = host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone}
+	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone})
 	n.driving = map[string]bool{id: true}
 	if s := row(); looked() || s.Status == proto.StatusBlocked {
 		t.Fatalf("read a driven agent's screen for a dialog: %s", s.Status)
@@ -228,7 +228,7 @@ func TestALostFirstMessageIsListedWithItsDialog(t *testing.T) {
 			screenFixture(t, "claude-2.1.312-empty-162.txt")}}
 		n, _ := testNode(t)
 		n.hosts = herdrHosts(f.serve(t))
-		n.agents = map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusIdle}}
+		seedLiveAgentsLocked(n, map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusIdle}})
 		n.lostFirst.set(id, why, time.Now())
 		waitReason := func(want string) {
 			t.Helper()
@@ -284,6 +284,27 @@ func TestDismissNoticeClosesOnlyNotices(t *testing.T) {
 		if code != "dialog_open" || data["notice"] != false || data["dialog"] == nil || len(g.keys) != 0 {
 			t.Fatalf("%s: %s %v keys %v", name, code, data, g.keys)
 		}
+	}
+}
+
+// An upgrade notice above Claude's bottom status row is still closed once before the send; without dismiss_notice it
+// refuses as a notice and presses nothing.
+func TestDismissNoticeClosesNoticeAboveAStatusRow(t *testing.T) {
+	old := noticeSettle
+	noticeSettle = 0
+	t.Cleanup(func() { noticeSettle = old })
+	notice := screenFixture(t, "claude-2.1.358-upgrade-notice-status-120.txt")
+	f := &fakePane{screens: []string{notice, screenFixture(t, "claude-2.1.312-empty-162.ansi")}}
+	n := &Node{hosts: herdrHosts(f.serve(t))}
+	code, data := refusalOf(t, n.checkPaneFor(context.Background(), "w1:p1", "claude", sendOpts{}))
+	if code != "dialog_open" || data["notice"] != true || len(f.keys) != 0 {
+		t.Fatalf("without dismiss_notice: %s %v keys %v", code, data, f.keys)
+	}
+	if err := n.checkPaneFor(context.Background(), "w1:p1", "claude", sendOpts{DismissNotice: true}); err != nil {
+		t.Fatalf("with dismiss_notice: %v", err)
+	}
+	if len(f.keys) != 1 || len(f.keys[0]) != 1 || f.keys[0][0] != "enter" {
+		t.Fatalf("keys %v", f.keys)
 	}
 }
 

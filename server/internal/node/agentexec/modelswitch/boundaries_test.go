@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -180,7 +181,7 @@ func TestModelCommandPrefixBoundaryAndBlankRecord(t *testing.T) {
 
 	// Scrollback containing "/model opus[1m]" and its confirmation must not confirm a queued "/model opus".
 	scrollback := "❯ /model opus[1m]\n  ⎿  Set model to Opus 4.6 (1M)\n"
-	q := &QueuedModel{Pane: "p1"}
+	q := &recordwire.QueuedModel{Pane: "p1"}
 	p := &fakeModelCommandPort{
 		before:  "idle\n",
 		screens: []string{scrollback},
@@ -205,18 +206,6 @@ func TestModelCommandPrefixBoundaryAndBlankRecord(t *testing.T) {
 		t.Fatal("ModelRecordIn matched blank model ID")
 	}
 
-	// QueuedModel.Failed must guard nil receiver and deep-copy ConfirmationOffset.
-	var nilQ *QueuedModel
-	if nilQ.Failed("boom") != nil {
-		t.Fatal("nil QueuedModel.Failed returned non-nil")
-	}
-	off := int64(42)
-	orig := &QueuedModel{Pane: "p1", ConfirmationOffset: &off}
-	failed := orig.Failed("refused")
-	*failed.ConfirmationOffset = 99
-	if *orig.ConfirmationOffset != 42 {
-		t.Fatalf("QueuedModel.Failed aliased ConfirmationOffset: orig=%d", *orig.ConfirmationOffset)
-	}
 }
 
 func TestModeStateBoundsAndShrinkage(t *testing.T) {
@@ -276,7 +265,7 @@ func TestProviderEnvAliasChainsNegativeBoundsAndExactModel(t *testing.T) {
 	if got := sessionModel([]string{"--model", "opusplan"}, nil, envSlice); got != "vendor/opus" {
 		t.Fatalf("sessionModel(--model opusplan) = %q, want vendor/opus", got)
 	}
-	if got := launchEffort("high", []string{"vendor/opus"}, sessionModel([]string{"--model", "opusplan[1m]"}, nil, envSlice)); got != "" {
+	if got := launchEffort("high", nil, []string{"vendor/opus"}, sessionModel([]string{"--model", "opusplan[1m]"}, nil, envSlice)); got != "" {
 		t.Fatalf("launchEffort(opusplan[1m]) = %q, want empty for no-effort opus model", got)
 	}
 	limits := map[string]int{"vendor/opus": 64000, "vendor/default": 64000}

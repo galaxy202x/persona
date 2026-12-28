@@ -897,6 +897,11 @@ internal class AgentsViewModel(
         groupFilter.value = value
         settings.update { if (value.admits(it.machineFilter) || it.machineFilter.isEmpty()) it else it.copy(machineFilter = "", kept = emptySet()) }
     }
+    internal fun highlightsSelected(scope: String) = preferences.highlightsSelected(scope)
+    internal fun selectHighlights(scope: String, enabled: Boolean) = localChange {
+        preferences.selectHighlights(scope, enabled)
+    }
+
     fun grouping(group: AgentGrouping) {
         // Theme.Motion.layout, AgentsMenus.swift:405. The value on screen may still be the previous
         // page: a tap's pending grouping is the one already chosen (the page waits on the throttle).

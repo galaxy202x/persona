@@ -67,7 +67,7 @@ func (b *inboxBook) inboxWakeCandidates(cfg InboxAgentConfig, due []*InboxItem) 
 		return nil
 	}
 	return inboxreconcile.OrderWakes(b.Held().Items(), due, func(it *InboxItem) *time.Time {
-		if it != nil && it.Open() && it.Agent != nil && it.Agent.SessionID != "" && it.Agent.DeferredAt != nil && slices.ContainsFunc(it.Agent.Pending, func(n inboxNote) bool { return n.Deferred }) {
+		if it != nil && it.Open() && it.Agent != nil && !it.Agent.SavingRetry() && it.Agent.SessionID != "" && it.Agent.DeferredAt != nil && slices.ContainsFunc(it.Agent.Pending, func(n inboxNote) bool { return n.Deferred }) {
 			return it.Agent.DeferredAt
 		}
 		return nil

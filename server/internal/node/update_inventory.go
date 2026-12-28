@@ -27,7 +27,7 @@ func (n *Node) collectUpdateInventory(ctx context.Context, target nodeclient.Upd
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	n.mu.Lock()
-	machine, epoch := n.machineID, n.engEpoch
+	machine, epoch := n.machineID, n.hostBook.Epoch()
 	n.mu.Unlock()
 	if target.Manager == "" || target.Manager == "assistant" || !validID(target.Main) ||
 		target.Machine == "" || machine != target.Machine || n.uid == "" || target.MachineUID != n.uid || !doctor.ValidUpdateRevision(target.AuthorityRevision) {
@@ -155,7 +155,7 @@ func (n *Node) collectUpdateInventory(ctx context.Context, target nodeclient.Upd
 	}
 	_, finalStructure := n.updateAssistantSet()
 	n.mu.Lock()
-	unchanged := n.machineID == machine && n.engEpoch == epoch
+	unchanged := n.machineID == machine && n.hostBook.Epoch() == epoch
 	n.mu.Unlock()
 	r.mu.Lock()
 	finalConfig := cloneCodexConfig(r.config)

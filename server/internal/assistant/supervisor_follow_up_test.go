@@ -281,7 +281,7 @@ func TestAgentSendWithoutTaskWakesDuringUserCheck(t *testing.T) {
 	row.State = proto.StateUnread
 	row.Rev++
 	row.UpdatedAt = time.Now().Add(time.Second)
-	s.noteAgentSendReplyObserved(a.MachineID, row, row.UpdatedAt)
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe(a.MachineID, row, row.UpdatedAt, s.logf))
 	wake := expectAgentSendWake(t, s, "conv1", todo.ID)
 	if defaultRelayTimings().routineSupervisionSuppressed(todo, wake, row.UpdatedAt) {
 		t.Fatal("fresh reply muted by user_check")

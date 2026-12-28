@@ -13,7 +13,7 @@
   "manager_compatibility_next_step": "请启动支持当前数据库代次的 Manager，或先恢复兼容的数据库，再启动此 Manager。",
   "stop_standalone_writers": "停止此 Manager 及其监督器。更改安装前，保留安装日志、当前程序和本清单。",
   "retire_standalone_attempt": "验证恢复后，将 attempt.json、旧版 recovery.json（如存在）和此 Manager 的 .manager-update-active.json（如存在）移出原位置，与恢复证据一起保留。启动恢复后的 Manager 并确认它能够提供恢复后的数据。",
-  "check_journal": "受控更新需要处理。请查看 {path} 中的本机记录。",
+  "check_journal": "上次更新尚未完成。请查看 {path} 中的本机记录。",
   "check_config": "无法读取 Persona 服务器配置。",
   "check_database_address": "Hub 配置中没有数据库地址。",
   "check_declaration": "无法验证候选版本的数据库兼容性声明。",

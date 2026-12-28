@@ -60,6 +60,24 @@ struct PersonaBrandLockup: View {
     }
 }
 
+/// Compact single-line GitHub mark + repository name used in the iPhone top status-bar screenshot overlay.
+/// Kept as one tight horizontal lockup at caption scale so it reads crisply and fits between the clock and battery.
+struct PersonaScreenshotRepoLockup: View {
+    var body: some View {
+        HStack(spacing: Theme.Space.xs) {
+            BrandMark(Theme.Brand.github, side: Theme.Size.markS, scaled: false)
+            Text(verbatim: PersonaBrandLockup.repository)
+                .font(Theme.Font.captionStrong)
+        }
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .fixedSize()
+        .dynamicTypeSize(.large)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// The screenshot banner's row (#10172): the assistant's face and name at the leading edge, GitHub's mark and
 /// `PersonaBrandLockup.repository` at the trailing one, one type level below the name in the secondary color (the
 /// mark too), centred on one line. A picture, not a link: the banner takes no touches.

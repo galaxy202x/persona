@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	maxHubShellCommandBytes = 8192
-	maxHubShellTimeoutS     = 300
+	maxHubShellCommandBytes      = 8192
+	maxHubShellTimeoutS          = 300
+	defaultDetachedActionTimeout = (maxHubShellTimeoutS + 30) * time.Second
 )
 
 // toolArgs is the union of all tool argument shapes.
@@ -82,6 +83,9 @@ func parseArgs(raw json.RawMessage) (toolArgs, error) {
 	}
 	if trimmed[0] != '{' {
 		return a, errors.New("invalid arguments: expected JSON object")
+	}
+	if err := adbwire.CheckStrictJSONObject(raw, adbwire.MaxToolArgsJSONBytes); err != nil {
+		return a, fmt.Errorf("invalid arguments: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
@@ -210,15 +214,13 @@ func (a *hubApp) callTool(ctx context.Context, name string, raw json.RawMessage,
 	rec.Serial = firstNonEmpty(resolvedSerial, strings.TrimSpace(args.Serial))
 	switch r := result.(type) {
 	case adbwire.TextResult:
-		rec.ExitCode = r.ExitCode
-		rec.Error = r.Error
+		recordWireResult(&rec, r.Result)
 	case adbwire.Result:
-		rec.ExitCode = r.ExitCode
-		rec.Error = r.Error
-		rec.OutBytes = len(r.Stdout) + len(r.Stderr)
-		if rec.OutBytes > 0 {
-			rec.OutSHA256 = hashBytes([]byte(r.Stdout + r.Stderr))
-		}
+		recordWireResult(&rec, r)
+	case adbwire.DevicesResult:
+		recordWireResult(&rec, r.Result)
+	case adbwire.MDNSResult:
+		recordWireResult(&rec, r.Result)
 	case screenshotResult:
 		rec.OutBytes = r.Bytes
 		rec.OutSHA256 = r.SHA256
@@ -249,6 +251,15 @@ func confirmMode(confirmed, required bool) string {
 	}
 }
 
+func recordWireResult(rec *auditEntry, r adbwire.Result) {
+	rec.ExitCode = r.ExitCode
+	rec.Error = r.Error
+	rec.OutBytes = len(r.Stdout) + len(r.Stderr)
+	if rec.OutBytes > 0 {
+		rec.OutSHA256 = hashBytes([]byte(r.Stdout + r.Stderr))
+	}
+}
+
 func opForTool(name string) string {
 	return strings.TrimPrefix(name, "personaadb_")
 }
@@ -264,8 +275,14 @@ func auditArgv(name string, a toolArgs) []string {
 		}
 		return nil
 	case "personaadb_install":
+		if p, err := normalizeInstallPath(a.Path); err == nil {
+			return []string{"install", p}
+		}
 		return []string{"install", a.Path}
 	case "personaadb_connect":
+		if addr, err := adbwire.ValidateEndpoint(a.Address); err == nil {
+			return []string{"connect", addr}
+		}
 		return []string{"connect", a.Address}
 	case "personaadb_disconnect":
 		if s := strings.TrimSpace(a.Serial); s != "" {
@@ -602,13 +619,21 @@ func (a *hubApp) inputText(ctx context.Context, args toolArgs) (any, string, err
 	return res, resolved, nil
 }
 
-func (a *hubApp) install(ctx context.Context, args toolArgs) (any, string, error) {
-	p := strings.TrimSpace(args.Path)
+func normalizeInstallPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
 	if p == "" {
-		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "path is required"}, "", nil
+		return "", errors.New("path is required")
 	}
 	if len(p) > 4096 || adbwire.ContainsControlOrNUL(p) || !filepath.IsAbs(p) {
-		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "path must be an absolute path without control characters"}, "", nil
+		return "", errors.New("path must be an absolute path without control characters")
+	}
+	return filepath.Clean(p), nil
+}
+
+func (a *hubApp) install(ctx context.Context, args toolArgs) (any, string, error) {
+	p, err := normalizeInstallPath(args.Path)
+	if err != nil {
+		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: err.Error()}, "", nil
 	}
 	reinstall := true
 	if args.Reinstall != nil {
@@ -763,9 +788,9 @@ func (a *hubApp) describeAction(ctx context.Context, name string, raw json.RawMe
 			summary = "ADB shell command will run directly on the phone (no high-risk pattern matched; review the command):\n" + clipForModel(display, 500)
 		}
 	case "personaadb_install":
-		p := strings.TrimSpace(args.Path)
-		if p == "" || len(p) > 4096 || adbwire.ContainsControlOrNUL(p) || !filepath.IsAbs(p) {
-			return describeActionResult{}, errors.New("install path must be an absolute path without control characters")
+		p, pErr := normalizeInstallPath(args.Path)
+		if pErr != nil {
+			return describeActionResult{}, pErr
 		}
 		cats = []string{"install"}
 		summary = "Install APK on the phone from the node path: " + clipForModel(p, 500)
@@ -816,10 +841,16 @@ func (a *hubApp) doAction(ctx context.Context, requestID, name string, raw json.
 		return doActionResult{}, fmt.Errorf("unknown action tool %q", name)
 	}
 	// The hub only routes here after the owner approved the card. Deduplicate
-	// retries by request_id so a retried write never executes twice.
+	// retries by request_id and detach execution from the leader's request
+	// context with a bounded timeout so leader cancellation never aborts an
+	// already-started phone write or poisons coalesced waiters and retries.
 	fp := actionFingerprint(name, raw)
+	baseCtx := context.WithoutCancel(ctx)
+	timeout := a.actionWriteTimeout()
 	text, err := a.writeLedger().do(ctx, requestID, fp, func() (string, error) {
-		return a.callTool(ctx, name, raw, true)
+		writeCtx, cancel := context.WithTimeout(baseCtx, timeout)
+		defer cancel()
+		return a.callTool(writeCtx, name, raw, true)
 	})
 	if err != nil {
 		return doActionResult{}, err
@@ -837,7 +868,7 @@ func (a *hubApp) filesDir(sub string) (string, error) {
 			tmp, err := os.MkdirTemp("", "persona-adb-*")
 			if err != nil {
 				a.mu.Unlock()
-				return "", err
+				return "", errors.New("could not create artifact directory")
 			}
 			a.fallbackDir = tmp
 		}
@@ -866,7 +897,7 @@ func (a *hubApp) writeArtifactAtomic(dir, prefix, ext string, data []byte) (stri
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
-		return "", err
+		return "", errors.New("could not create artifact file")
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -877,21 +908,21 @@ func (a *hubApp) writeArtifactAtomic(dir, prefix, ext string, data []byte) (stri
 	}()
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		return "", err
+		return "", errors.New("could not write artifact file")
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return "", err
+		return "", errors.New("could not write artifact file")
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return "", err
+		return "", errors.New("could not write artifact file")
 	}
 	if err := tmp.Close(); err != nil {
-		return "", err
+		return "", errors.New("could not write artifact file")
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return "", err
+		return "", errors.New("could not store artifact file")
 	}
 	cleanup = false
 	return finalPath, nil

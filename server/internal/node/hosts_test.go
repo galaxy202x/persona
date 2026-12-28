@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/traex"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 )
 
 // bareHost is a host with only the core methods (no Launcher, Organizer, Streamer…), recording the keys it was sent.
@@ -41,7 +42,7 @@ func (h *bareHost) PaneEnv() string                                            {
 
 func TestCloseOnHostThatCannotCloseSendsNothing(t *testing.T) {
 	h := &bareHost{kind: host.Orca}
-	n := &Node{hosts: host.NewRegistry(h), agents: map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}},
+	n := &Node{hosts: host.NewRegistry(h), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, nil),
 		state: newState()}
 	err := n.close(context.Background(), "s1")
 	if !errors.Is(err, host.ErrUnsupported) || !strings.HasPrefix(err.Error(), "unsupported") {
@@ -138,7 +139,7 @@ func TestLiveHostScreenCapabilities(t *testing.T) {
 	for _, h := range []host.Host{&messageOnlyHost{&bareHost{kind: host.Orca}}, &bareHost{kind: host.Herdr}, &ownerTmuxPane{}} {
 		n.hosts = host.NewRegistry(h)
 		a := host.Agent{Agent: "claude", AgentStatus: "idle", PaneID: host.PaneRef{Kind: h.Kind(), ID: "p1"}.String()}
-		n.agents = map[string]host.Agent{sidA: a}
+		seedLiveAgentsLocked(n, map[string]host.Agent{sidA: a})
 		s, found := byID(n.sessionList(context.Background(), false))[sidA]
 		if !found {
 			t.Fatalf("missing session for %s", h.Kind())

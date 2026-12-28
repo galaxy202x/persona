@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/federation/voice"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -123,7 +124,7 @@ func originDeviceID(ctx context.Context) string {
 	if p.ID != "" && p.PairHash == "" && (p.Role == roleFull || p.Role == roleAnswer) {
 		return p.ID
 	}
-	if dev, _ := ctx.Value(voiceOriginDeviceKey{}).(string); dev != "" {
+	if dev := voice.DeviceFromContext(ctx); dev != "" {
 		return dev
 	}
 	return ""

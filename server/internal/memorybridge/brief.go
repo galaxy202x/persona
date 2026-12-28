@@ -105,13 +105,22 @@ func (s *Service) Brief(ctx context.Context, grant SpaceGrant, fork string) (wir
 
 	kept := make([]wire.MemoryTensionBriefAnalogy, 0, min(len(result.Analogies), briefAnalogyMost))
 	for _, analogy := range result.Analogies {
-		if blockedSpace(analogy.OriginDomain) || strings.TrimSpace(analogy.MismatchRisk) == "" {
+		if strings.TrimSpace(analogy.MismatchRisk) == "" {
+			continue
+		}
+		// Reject whitespace-padded origin space slugs so a provider cannot evade
+		// exact-slug SpaceHidden or SourceAuthorizer checks.
+		if analogy.OriginSpace != strings.TrimSpace(analogy.OriginSpace) {
+			continue
+		}
+		originDomain, ok := effectiveDomain(analogy.OriginSpace, analogy.OriginDomain)
+		if !ok {
 			continue
 		}
 		if !s.spaceAllowed(ctx, analogy.OriginSpace) {
 			continue
 		}
-		if strings.EqualFold(analogy.OriginDomain, "life") && !grant.ownerPrivate {
+		if (analogy.LifePersonalOnly || originDomain == "life" || strings.EqualFold(analogy.OriginSpace, "life")) && !grant.ownerPrivate {
 			continue
 		}
 		// Source handles are opaque. An analogy stays only when a registered

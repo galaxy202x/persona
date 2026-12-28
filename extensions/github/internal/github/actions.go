@@ -97,7 +97,7 @@ func (c *Connector) Describe(ctx context.Context, name string, args json.RawMess
 	if _, err := c.Get(ctx, fmt.Sprintf("/repos/%s/issues/%d", a.Repo, a.Number), &it); err == nil && it.Title != "" {
 		where += "「" + it.Title + "」"
 	}
-	act := connector.Action{Name: name, Visible: a.Repo + " 仓库能看到的所有人（公开仓库是所有人）"}
+	act := connector.Action{Name: name, Visible: a.Repo + " 仓库能看到的所有人（公开仓库是所有人）", Format: connector.FormatMarkdown}
 	var head string
 	switch {
 	case name == "github_comment":

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -231,7 +233,7 @@ func TestQuerierBrowseThreeStageAndDeduplication(t *testing.T) {
 	}
 
 	var rounds [][]dnsmessage.Question
-	send := func(qs []dnsmessage.Question) {
+	send := func(_ context.Context, qs []dnsmessage.Question, _ time.Time) {
 		rounds = append(rounds, append([]dnsmessage.Question(nil), qs...))
 		var answers []dnsmessage.Resource
 		for _, qu := range qs {
@@ -280,7 +282,7 @@ func TestQuerierBrowseThreeStageAndDeduplication(t *testing.T) {
 func TestQuerierBrowseSkipsThirdRoundWhenNothingNewUnlocked(t *testing.T) {
 	q := &querier{c: newCache(), got: make(chan struct{}, 1)}
 	var rounds int
-	send := func(qs []dnsmessage.Question) {
+	send := func(_ context.Context, qs []dnsmessage.Question, _ time.Time) {
 		rounds++
 		if rounds == 1 {
 			q.c.add(response(t, []dnsmessage.Resource{{
@@ -311,7 +313,7 @@ func TestQuerierBrowseStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	q := &querier{c: newCache(), got: make(chan struct{}, 1)}
 	var rounds int
-	send := func(qs []dnsmessage.Question) {
+	send := func(_ context.Context, qs []dnsmessage.Question, _ time.Time) {
 		rounds++
 		q.c.add(response(t, []dnsmessage.Resource{{
 			Header: rrHeader(ServiceType, dnsmessage.TypePTR),
@@ -330,4 +332,79 @@ func TestQuerierBrowseStopsOnContextCancel(t *testing.T) {
 	if rounds != 1 {
 		t.Fatalf("rounds = %d, want 1 (must not send follow-up after context cancellation)", rounds)
 	}
+}
+
+type stalledLink struct {
+	net.Conn
+	attempts []string
+}
+
+func (c *stalledLink) SetMulticastInterface(ifi *net.Interface) error {
+	c.attempts = append(c.attempts, ifi.Name)
+	return nil
+}
+
+func TestBonjourStalledWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The peer never reads, so a write can only return on timeout.
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		link := &stalledLink{Conn: a}
+		q := querier{ifs: []net.Interface{{Name: "stalled"}, {Name: "healthy"}}}
+		start := time.Now()
+		var sent bool
+		q.sendFamily(t.Context(), start.Add(120*time.Millisecond), link, func(ifi *net.Interface) {
+			if ifi.Name == "healthy" {
+				sent = true
+				return
+			}
+			if _, err := link.Write([]byte{1}); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("write: %v", err)
+			}
+		})
+		if !sent || time.Since(start) != 60*time.Millisecond {
+			t.Fatalf("attempts %v after %v", link.attempts, time.Since(start))
+		}
+	})
+}
+
+func TestBonjourCancelDuringWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		link := &stalledLink{Conn: a}
+		q := querier{ifs: []net.Interface{{Name: "stalled"}, {Name: "next"}}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		time.AfterFunc(time.Millisecond, cancel)
+		q.sendFamily(ctx, start.Add(time.Second), link, func(*net.Interface) {
+			_, _ = link.Write([]byte{1})
+		})
+		if time.Since(start) != time.Millisecond || len(link.attempts) != 1 {
+			t.Fatalf("attempts %v after %v", link.attempts, time.Since(start))
+		}
+	})
+}
+
+func TestBonjourSendUsesRoundBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		link := &stalledLink{Conn: a}
+		q := querier{ifs: []net.Interface{{Name: "stalled"}}, c: newCache(), got: make(chan struct{}, 1)}
+		start := time.Now()
+		_, err := q.browse(t.Context(), 90*time.Millisecond, nil, func(ctx context.Context, _ []dnsmessage.Question, end time.Time) {
+			q.sendFamily(ctx, end, link, func(*net.Interface) { _, _ = link.Write([]byte{1}) })
+			if time.Since(start) != 60*time.Millisecond {
+				t.Fatalf("send took %v", time.Since(start))
+			}
+		})
+		if err != nil || time.Since(start) != 90*time.Millisecond {
+			t.Fatalf("browse took %v, error %v", time.Since(start), err)
+		}
+	})
 }

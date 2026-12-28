@@ -183,9 +183,17 @@ export class KiroAcp {
   signal(signal) {
     const pid = this.child.pid
     if (!pid) return
+    if (this.processGroup) {
+      try {
+        process.kill(-pid, signal)
+        return
+      } catch (error) {
+        if (error.code === 'ESRCH') return
+        if (error.code !== 'EPERM') throw error
+      }
+    }
     try {
-      if (this.processGroup) process.kill(-pid, signal)
-      else this.child.kill(signal)
+      this.child.kill(signal)
     } catch (error) {
       if (error.code !== 'ESRCH') throw error
     }

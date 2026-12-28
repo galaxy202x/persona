@@ -8,13 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
-	"syscall"
 	"time"
 )
 
@@ -160,11 +158,6 @@ type discoveredFile struct {
 	Path    string
 }
 
-type devIno struct {
-	dev uint64
-	ino uint64
-}
-
 // discoverSources finds trace files modified at or after sinceUnix without following any symlinks below each trace root.
 func discoverSources(home string, sinceUnix int64) []discoveredFile {
 	var out []discoveredFile
@@ -174,7 +167,7 @@ func discoverSources(home string, sinceUnix int64) []discoveredFile {
 		if err != nil {
 			continue
 		}
-		seen := map[devIno]bool{}
+		seen := map[string]bool{}
 		for _, pattern := range spec.Globs {
 			matches, err := filepath.Glob(filepath.Join(base, pattern))
 			if err != nil {
@@ -189,11 +182,10 @@ func discoverSources(home string, sinceUnix int64) []discoveredFile {
 				if err != nil || resolved != match {
 					continue
 				}
-				sys, ok := linfo.Sys().(*syscall.Stat_t)
+				id, ok := fileInodeKey(match, linfo)
 				if !ok {
 					continue
 				}
-				id := devIno{dev: uint64(sys.Dev), ino: uint64(sys.Ino)}
 				if seen[id] {
 					continue
 				}
@@ -268,17 +260,11 @@ func RunLocalScan(home, stateDir string, parsers map[string]ParserFunc, now time
 		return nil, err
 	}
 
-	lockFile, err := os.OpenFile(filepath.Join(stateDir, "scan.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lockFile, err := acquireScanLock(stateDir)
 	if err != nil {
 		return nil, err
 	}
-	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return nil, ErrScanBusy
-	}
-	defer func() {
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
-	}()
+	defer releaseScanLock(lockFile)
 
 	st, err := loadNodeStore(filepath.Join(stateDir, "state.gob"))
 	if err != nil {
@@ -379,8 +365,8 @@ func ensureSafeStateDir(dir string) error {
 	if linfo.Mode()&os.ModeSymlink != 0 {
 		return errors.New("unsafe state directory: symlink")
 	}
-	if sys, ok := linfo.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
-		return errors.New("unsafe state directory: wrong owner")
+	if err := verifyStateDirOwner(linfo); err != nil {
+		return err
 	}
 	return os.Chmod(dir, 0o700)
 }
@@ -389,11 +375,10 @@ func scanOneFile(st *NodeStore, path, runtime string, parser ParserFunc, startMs
 	key := UID(runtime, path)
 	prevCur, hasPrev := st.Cursors[key]
 
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openRegularNoFollow(path)
 	if err != nil {
 		return 0, false, err
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 
 	info, err := f.Stat()
@@ -403,11 +388,10 @@ func scanOneFile(st *NodeStore, path, runtime string, parser ParserFunc, startMs
 	if !info.Mode().IsRegular() {
 		return 0, false, errors.New("not a regular file")
 	}
-	sys, ok := info.Sys().(*syscall.Stat_t)
+	inode, ok := fileInodeKey(path, info)
 	if !ok {
 		return 0, false, errors.New("missing file stat")
 	}
-	inode := fmt.Sprintf("%d:%d", sys.Dev, sys.Ino)
 	size := info.Size()
 
 	var pos int64
@@ -433,15 +417,15 @@ func scanOneFile(st *NodeStore, path, runtime string, parser ParserFunc, startMs
 		return 0, false, err
 	}
 
-	// Stage facts per file so a parse/IO failure never commits partial mutations.
+	// Stage facts per file so an IO failure never commits partial mutations.
+	// Invalid emitted counters are counted as bad records rather than aborting the whole file.
 	staged := map[string]Fact{}
-	var emitErr error
 	emit := func(eventKey string, atMs int64, model, effort string, c Counters) {
 		if atMs < startMs || atMs >= endMs {
 			return
 		}
 		if !c.Valid() {
-			emitErr = errors.New("invalid counter")
+			bad++
 			return
 		}
 		factID := UID(runtime, eventKey)
@@ -494,9 +478,6 @@ func scanOneFile(st *NodeStore, path, runtime string, parser ParserFunc, startMs
 			bad++
 		} else if obj != nil {
 			parser(obj, parserState, emit)
-			if emitErr != nil {
-				return 0, false, emitErr
-			}
 		}
 	}
 

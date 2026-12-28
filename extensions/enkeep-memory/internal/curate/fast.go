@@ -378,6 +378,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	cfg := c.Config()
 	factCueEnabled := cfg.SettleV2Active()
 	factCueHits := 0
+	digestIncomplete := false
 
 	for i := range units {
 		if ctx.Err() != nil {
@@ -400,6 +401,15 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 		key := u.Ref + "@" + day
 		last := effectiveSeen[key]
 		rewritten := fastSrc != nil && fastSrc.UnitRewritten(u.Ref)
+		if !rewritten && code == entry.SrcAgent && last > 0 && fastSrc != nil && !fastSrc.UnitTruncated(u.Ref) {
+			maxN := 0
+			for _, l := range u.Lines {
+				maxN = max(maxN, l.N)
+			}
+			if maxN < last {
+				rewritten = true
+			}
+		}
 		handledUnits[u.Ref] = true
 		scanLast := last
 		if rewritten {
@@ -449,10 +459,11 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				return stageC.digest(ctx, metered, b, u, d, part, owner, known, run)
 			}); err != nil {
 				c.logf("fast path: %s: %v", u.Meta.Name, err)
+				digestIncomplete = true
 				break
 			}
 		}
-		if ctx.Err() != nil {
+		if digestIncomplete || ctx.Err() != nil {
 			// The digest did not finish: do not advance this unit's cursor or count it as a completed cue.
 			break
 		}
@@ -514,7 +525,15 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	// authoritative log. The explicit mark-wrong/page verdict tombstones in
 	// marks.go are independent and persist in every mode.
 	if factCueEnabled {
-		c.recordFastFactCorrections(base, stageSt.S, run, nowRFC)
+		staged := stageSt.S
+		if digestIncomplete {
+			// The failed unit may have staged some valid parts. Corrections follow only the completed units' deltas.
+			staged = &store.State{Entries: map[string]*entry.Entry{}}
+			for _, ev := range deltaBatch {
+				staged.Entries[ev.Entry.ID] = ev.Entry
+			}
+		}
+		c.recordFastFactCorrections(base, staged, run, nowRFC)
 		if factCueHits > 0 {
 			run.Counts["fast_fact_cue_hits"] = factCueHits
 		}
@@ -542,8 +561,22 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	} else if refusedSkipped > 0 {
 		c.logf("fast path %s: 0 correction(s), skipped %d refused conversation(s)", day, refusedSkipped)
 	}
-	if ctx.Err() == nil && fastSrc != nil {
+	if digestIncomplete {
+		c.logf("fast path %s: attempts=%d completed=%d pending_units=1", day, metered.AttemptsCount(), n)
+	}
+	if !digestIncomplete && ctx.Err() == nil && fastSrc != nil {
 		for _, ref := range fastSrc.RewrittenAgentRefs() {
+			if handledUnits[ref] {
+				continue
+			}
+			key := ref + "@" + day
+			if effectiveSeen[key] > 0 {
+				effectiveSeen[key] = 0
+				seenUpdates[key] = 0
+				seenResets[key] = true
+			}
+		}
+		for _, ref := range fastSrc.EmptyAgentRefs() {
 			if handledUnits[ref] {
 				continue
 			}
@@ -603,6 +636,28 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	// replay pull the cursor back up. Cursors are still persisted to fast-seen.json and never trigger
 	// tryDrainFastRun on this path.
 	stopped := ctx.Err() != nil
+	commitFastRewrites := func() {
+		if fastSrc == nil {
+			return
+		}
+		if !stopped && !digestIncomplete {
+			fastSrc.CommitRewrites(nil)
+			return
+		}
+		if len(seenResets) == 0 {
+			return
+		}
+		suffix := "@" + day
+		committedRefs := make(map[string]bool, len(seenResets))
+		for k := range seenResets {
+			if ref, ok := strings.CutSuffix(k, suffix); ok {
+				committedRefs[ref] = true
+			}
+		}
+		if len(committedRefs) > 0 {
+			fastSrc.CommitRewrites(committedRefs)
+		}
+	}
 	if !hasObserve {
 		if len(resetKeys) > 0 {
 			if ld := c.St.LiveDelta(); ld != nil && ld.HasPending() {
@@ -644,6 +699,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 				return n, err
 			}
 		}
+		commitFastRewrites()
 		c.fastMu.Unlock()
 		if stopped {
 			return n, ctx.Err()
@@ -660,6 +716,7 @@ func (c *Curator) RunFast(ctx context.Context) (int, error) {
 	if len(seenUpdates) > 0 || len(resetKeys) > 0 || staleFastSeen {
 		_ = c.St.RecordFastSeenWithReset(day, resetKeys, seenUpdates, nil)
 	}
+	commitFastRewrites()
 	if fn := c.liveDeltaChangeHook(); fn != nil {
 		fn()
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/pgdocker"
@@ -396,31 +397,31 @@ func (e *setupEnv) builtinActiveService(ctx context.Context) (name, printOut str
 }
 
 // builtinStatus reads the built-in manager's entry from GET /api/v1/managers on loopback.
-func (e *setupEnv) builtinStatus(ctx context.Context, cfg *Config) (managerInfo, bool) {
+func (e *setupEnv) builtinStatus(ctx context.Context, cfg *Config) (federation.ManagerInfo, bool) {
 	client, done := loopbackClient()
 	defer done()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, managerconf.CLIHubURL(cfg.Listen)+"/api/v1/managers", nil)
 	if err != nil {
-		return managerInfo{}, false
+		return federation.ManagerInfo{}, false
 	}
 	req.Header = managerconf.CLIHubHeaders(req.URL.Path, cfg.Token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return managerInfo{}, false
+		return federation.ManagerInfo{}, false
 	}
 	defer resp.Body.Close()
 	var body struct {
-		Managers []managerInfo `json:"managers"`
+		Managers []federation.ManagerInfo `json:"managers"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body) != nil {
-		return managerInfo{}, false
+		return federation.ManagerInfo{}, false
 	}
 	for _, m := range body.Managers {
 		if m.ID == assistantwire.AssistantID {
 			return m, true
 		}
 	}
-	return managerInfo{}, false
+	return federation.ManagerInfo{}, false
 }
 
 // builtinOnline: the hub has the built-in manager on its bus as a service of its own (GET /api/v1/managers, from

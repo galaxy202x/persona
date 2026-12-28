@@ -33,6 +33,118 @@ extension View {
                                                                               @ViewBuilder banner: () -> Banner) -> some View {
         ScreenshotSwap(content: self, backdrop: backdrop(), bannerBackdrop: bannerBackdrop(), banner: banner(), solid: solid, fade: fade)
     }
+
+    /// Keeps this bar intact on screen and in screenshots on iPhone, while overlaying a single-line centered
+    /// GitHub mark + repository name strictly inside the top status-bar center gap in captures only.
+    /// Non-iPhone platforms are unaffected (callers use `screenshotBanner` on iPad).
+    func phoneScreenshotStatusBarMark<Cover: View>(visible: Bool = true, @ViewBuilder cover: () -> Cover) -> some View {
+        PhoneScreenshotStatusBarOverlay(content: self, visible: visible, cover: cover())
+    }
+}
+
+#if os(iOS)
+/// Pure geometry calculator for the iPhone status-bar center gap screenshot mark.
+/// Places the lockup horizontally centered on the full window, vertically aligned with the status-bar
+/// clock/battery baseline, and omits it whenever the top safe area is missing, too short (e.g. classic
+/// Home-button iPhones where the clock occupies the center, or landscape), too narrow, or the bar itself
+/// already shares the status-bar row (open iPhone Duo upright).
+nonisolated struct PhoneScreenshotStatusBarLayout: Equatable, Sendable {
+    /// Center-gap rectangle in the host bar's local coordinate space (extending into negative Y above the bar).
+    let rect: CGRect
+
+    /// Minimum top safe area of a Face ID / Dynamic Island iPhone portrait status bar.
+    /// Classic non-notch iPhones have ~20 pt (with centered clock); landscape phones have 0 pt.
+    static let minimumSafeTop: CGFloat = 44
+    /// Vertical thickness of the mark's own slot inside the status bar.
+    static let slotHeight: CGFloat = 18
+    /// Minimum horizontal clearance reserved from each edge of the window for the left clock and right
+    /// signal/Wi-Fi/battery indicators (plus breathing room), so a centered lockup never overlaps them.
+    static let minimumSideReserve: CGFloat = 114
+    /// Minimum available width required for the single-line `GitHub mark + nwverse/persona` lockup.
+    static let minimumCenterWidth: CGFloat = 132
+
+    /// Computes the centered status-bar slot in the bar host's local coordinates, or `nil` when there is
+    /// not enough safe room and the mark must be skipped to avoid overlapping system status-bar items or
+    /// app chrome.
+    static func slot(
+        hostFrameInWindow hostFrame: CGRect,
+        windowBounds: CGRect,
+        safeAreaInsets safe: UIEdgeInsets,
+        statusBarHidden: Bool = false,
+        statusBarFrame: CGRect = .zero,
+        statusBarRow: StatusBarRow = .none,
+        contentWidth: CGFloat = minimumCenterWidth
+    ) -> PhoneScreenshotStatusBarLayout? {
+        guard !statusBarHidden,
+              statusBarRow == .none,
+              windowBounds.width > 0,
+              windowBounds.height > windowBounds.width, // portrait phone only
+              safe.top >= minimumSafeTop,
+              hostFrame.width > 0,
+              hostFrame.minY > 0,
+              hostFrame.minY <= safe.top + 0.5
+        else { return nil }
+
+        // Ensure the bar spans the full window width (e.g. skip narrow split columns or sheets).
+        guard abs(hostFrame.minX) <= 1, abs(windowBounds.width - hostFrame.maxX) <= 1 else {
+            return nil
+        }
+
+        // If the system reports an active taller status bar (e.g. expanded hotspot / call / navigation banner)
+        // that differs markedly from the safe area, do not risk colliding with it.
+        if !statusBarFrame.isEmpty, statusBarFrame.height > safe.top + 8 {
+            return nil
+        }
+
+        let sideReserve = max(minimumSideReserve, windowBounds.width * 0.28)
+        let availableCenterWidth = windowBounds.width - sideReserve * 2
+        let neededWidth = max(minimumCenterWidth, contentWidth)
+        guard availableCenterWidth >= neededWidth else { return nil }
+
+        // Vertically align with the portrait status-bar clock/battery row inside the top safe area:
+        // on Dynamic Island iPhones (safeTop ~59–62 pt) the clock/battery centers around ~31–32 pt from top;
+        // on notch iPhones (safeTop ~44–50 pt) it centers around ~23–26 pt from top.
+        // Using ~52% of `effectiveTopBand` (clamped inside the top safe area with bottom margin above the bar) lands
+        // squarely between the time and battery without touching the app's own top bar below `hostFrame.minY`.
+        let effectiveTopBand = min(hostFrame.minY, safe.top)
+        let targetMidY = (effectiveTopBand * 0.52).rounded()
+        let topInWindow = max(4, min(targetMidY - slotHeight / 2, effectiveTopBand - slotHeight - 2))
+        guard topInWindow + slotHeight <= effectiveTopBand else { return nil }
+
+        let width = min(availableCenterWidth, ceil(neededWidth) + Theme.Space.s)
+        let xInWindow = ((windowBounds.width - width) / 2).rounded()
+        let localRect = CGRect(
+            x: xInWindow - hostFrame.minX,
+            y: topInWindow - hostFrame.minY,
+            width: width,
+            height: slotHeight
+        )
+        return PhoneScreenshotStatusBarLayout(rect: localRect)
+    }
+}
+#endif
+
+private struct PhoneScreenshotStatusBarOverlay<Content: View, Cover: View>: View {
+    let content: Content
+    let visible: Bool
+    let cover: Cover
+    @StoredValue(ScreenshotBannerPrefs.enabledKey) private var enabled = ScreenshotBannerPrefs.enabledByDefault
+
+    var body: some View {
+        #if os(iOS)
+        if ScreenshotBanner.wrapsPhoneStatusBar(enabled) {
+            content.overlay(alignment: .top) {
+                PhoneCaptureMarkHost(cover: cover, visible: visible)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
 }
 
 /// The banner a chat's screenshot shows where its bar is: the brand lockup across it between the page margins (the
@@ -99,6 +211,22 @@ private struct ScreenshotSwap<Content: View, Backdrop: View, BannerBackdrop: Vie
     /// Whether a bar goes into the capture layer: the switch is on and the system has the layer. A bar whose own
     /// background the backdrop replaces leaves it out when this is true.
     static func wraps(_ enabled: Bool) -> Bool { enabled && isAvailable }
+
+    /// Whether an iPhone chat uses the status-bar center-gap screenshot mark (keeping the original top bar intact)
+    /// rather than replacing the top bar with a full-width brand banner (iPad keeps `wraps`).
+    static var usesPhoneStatusBarMark: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+    }
+
+    /// Whether the bar itself should be replaced by the full-width brand banner in captures (iPad, or non-phone iOS).
+    static func wrapsBarReplacement(_ enabled: Bool) -> Bool {
+        !usesPhoneStatusBarMark && wraps(enabled)
+    }
+
+    /// Whether the iPhone status-bar center-gap screenshot mark should be installed.
+    static func wrapsPhoneStatusBar(_ enabled: Bool) -> Bool {
+        usesPhoneStatusBarMark && wraps(enabled)
+    }
 
     /// Whether this system still has the layer (iOS gives a secure text field a drawing view of its own).
     static var isAvailable: Bool {
@@ -243,6 +371,7 @@ private struct CaptureEnvironment: ViewModifier {
         content
             .modifier(IslandEnvironment(env))
             .environment(\.shellRailEdge, env.shellRailEdge)
+            .environment(\.statusBarRow, env.statusBarRow)
             .environment(\.shellPillFollowsStrip, env.shellPillFollowsStrip)
             .environment(\.tabIsActive, env.tabIsActive)
             .environment(\.openURL, env.openURL)
@@ -358,6 +487,205 @@ private final class CaptureSwapView: UIView {
                                 bottom: 0,
                                 trailing: w - f.maxX > 0 && w - f.maxX <= safe.right + 0.5 ? w - f.maxX : 0)
         if geometry?.outset != outset { geometry?.outset = outset }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
+        movedToWindow()
+    }
+}
+
+/// Hosts the iPhone status-bar center-gap screenshot mark:
+/// - `markHost` draws `PersonaScreenshotRepoLockup` horizontally centered in the status-bar gap (visible in captures).
+/// - `coverHost` sits above it inside a `SecureCanvas`, drawing an opaque cover matching the bar's status-bar background
+///   so the mark is completely invisible during normal on-screen use (and revealed only in system screenshots / recordings).
+/// - Both hosts are non-interactive and hidden from accessibility; the app's own top bar is untouched.
+private struct PhoneCaptureMarkHost<Cover: View>: UIViewControllerRepresentable {
+    let cover: Cover
+    let visible: Bool
+
+    func makeUIViewController(context: Context) -> PhoneCaptureMarkController {
+        let vc = PhoneCaptureMarkController()
+        vc.show(cover: AnyView(cover), visible: visible, environment: context.environment)
+        return vc
+    }
+
+    func updateUIViewController(_ vc: PhoneCaptureMarkController, context: Context) {
+        vc.show(cover: AnyView(cover), visible: visible, environment: context.environment)
+    }
+}
+
+private final class PhoneCaptureMarkController: UIViewController {
+    private let container = HiddenAccessibilityView()
+    private let markHost = UIHostingController(rootView: AnyView(EmptyView()))
+    private let coverHost = UIHostingController(rootView: AnyView(EmptyView()))
+    private var secureCanvas: UIView?
+    private var field: UITextField?
+    private var cover = AnyView(EmptyView())
+    private var markVisible = true
+    private var environment = EnvironmentValues()
+    private weak var watched: UIWindow?
+    private var watching: UITraitChangeRegistration?
+    private var measuredLockupSize = CGSize(width: PhoneScreenshotStatusBarLayout.minimumCenterWidth,
+                                            height: PhoneScreenshotStatusBarLayout.slotHeight)
+
+    override func loadView() {
+        let root = PhoneCaptureMarkRootView()
+        root.clipsToBounds = false
+        root.isUserInteractionEnabled = false
+        root.accessibilityElementsHidden = true
+        root.isAccessibilityElement = false
+        root.onLayout = { [weak self] in self?.updateSlotFrame() }
+        root.movedToWindow = { [weak self] in self?.watchWindow() }
+
+        container.backgroundColor = .clear
+        container.clipsToBounds = true
+        container.isUserInteractionEnabled = false
+        container.accessibilityElementsHidden = true
+        container.isAccessibilityElement = false
+        container.isHidden = true
+        root.addSubview(container)
+
+        for host in [markHost, coverHost] {
+            host.safeAreaRegions = []
+            host.sizingOptions = []
+            host.view.backgroundColor = .clear
+            host.view.clipsToBounds = false
+            host.view.isUserInteractionEnabled = false
+            host.view.accessibilityElementsHidden = true
+            host.view.isAccessibilityElement = false
+        }
+
+        addChild(markHost)
+        container.addSubview(markHost.view)
+        markHost.didMove(toParent: self)
+
+        addChild(coverHost)
+        let canvas: UIView
+        if let secure = SecureCanvas.make() {
+            field = secure.field
+            ScreenshotBanner.register(secure.field)
+            canvas = secure.canvas
+            canvas.isUserInteractionEnabled = false
+            canvas.accessibilityElementsHidden = true
+            canvas.isAccessibilityElement = false
+            secureCanvas = canvas
+        } else {
+            // Without a secure capture layer we cannot hide the mark on screen, so never show it.
+            canvas = UIView()
+            canvas.isUserInteractionEnabled = false
+        }
+        canvas.frame = container.bounds
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(canvas)
+        coverHost.view.frame = canvas.bounds
+        coverHost.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        canvas.addSubview(coverHost.view)
+        coverHost.didMove(toParent: self)
+
+        view = root
+    }
+
+    func show(cover: AnyView, visible: Bool, environment: EnvironmentValues) {
+        self.cover = cover
+        self.markVisible = visible
+        self.environment = environment
+        render()
+        updateSlotFrame()
+    }
+
+    private func watchWindow() {
+        let window = viewIfLoaded?.window
+        if window !== watched {
+            if let watching, let watched { watched.unregisterForTraitChanges(watching) }
+            watched = window
+            watching = window?.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (_: UIWindow, _) in
+                self?.render()
+            }
+        }
+        render()
+        updateSlotFrame()
+    }
+
+    private func render() {
+        var look = environment
+        let style = viewIfLoaded?.window?.traitCollection.userInterfaceStyle ?? .unspecified
+        if style == .dark { look.colorScheme = .dark } else if style == .light { look.colorScheme = .light }
+        for host in [markHost, coverHost] where host.overrideUserInterfaceStyle != style {
+            host.overrideUserInterfaceStyle = style
+        }
+        markHost.rootView = AnyView(
+            PersonaScreenshotRepoLockup()
+                .modifier(CaptureEnvironment(look))
+        )
+        coverHost.rootView = AnyView(
+            cover
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(CaptureEnvironment(look))
+        )
+        let fit = markHost.sizeThatFits(in: CGSize(width: 400, height: PhoneScreenshotStatusBarLayout.slotHeight))
+        if fit.width.isFinite, fit.width > 0, fit.height.isFinite, fit.height > 0 {
+            measuredLockupSize = CGSize(width: ceil(fit.width), height: min(ceil(fit.height), PhoneScreenshotStatusBarLayout.slotHeight))
+        }
+    }
+
+    private func updateSlotFrame() {
+        guard let root = viewIfLoaded,
+              let window = root.window,
+              secureCanvas != nil,
+              markVisible
+        else {
+            container.isHidden = true
+            return
+        }
+        let hostFrame = root.convert(root.bounds, to: window)
+        let statusBarManager = window.windowScene?.statusBarManager
+        let layout = PhoneScreenshotStatusBarLayout.slot(
+            hostFrameInWindow: hostFrame,
+            windowBounds: window.bounds,
+            safeAreaInsets: window.safeAreaInsets,
+            statusBarHidden: statusBarManager?.isStatusBarHidden ?? false,
+            statusBarFrame: statusBarManager?.statusBarFrame ?? .zero,
+            statusBarRow: environment.statusBarRow,
+            contentWidth: measuredLockupSize.width
+        )
+        guard let layout else {
+            container.isHidden = true
+            return
+        }
+        container.isHidden = false
+        if container.frame != layout.rect {
+            container.frame = layout.rect
+        }
+        let markFrame = CGRect(
+            x: ((container.bounds.width - measuredLockupSize.width) / 2).rounded(),
+            y: ((container.bounds.height - measuredLockupSize.height) / 2).rounded(),
+            width: measuredLockupSize.width,
+            height: measuredLockupSize.height
+        )
+        if markHost.view.frame != markFrame {
+            markHost.view.frame = markFrame
+        }
+    }
+}
+
+private class HiddenAccessibilityView: UIView {
+    override var accessibilityElements: [Any]? {
+        get { [] }
+        set {}
+    }
+
+    override func accessibilityElementCount() -> Int { 0 }
+}
+
+private final class PhoneCaptureMarkRootView: HiddenAccessibilityView {
+    var onLayout: () -> Void = {}
+    var movedToWindow: () -> Void = {}
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout()
     }
 
     override func didMoveToWindow() {

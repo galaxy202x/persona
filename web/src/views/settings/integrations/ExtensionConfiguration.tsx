@@ -22,6 +22,8 @@ import { Icon } from "../../../ui/icons";
 import { SEARCHABLE_SELECT_THRESHOLD, SearchableSelect } from "../../../ui/SearchableSelect";
 import { TriageRuleField } from "../../../ui/TriageRuleField";
 import { Row, SettingsHint, Switch } from "../SettingsParts";
+import { AwsCredentialsForm, awsProblemText } from "./AwsCredentialsForm";
+import { awsDraftEmpty, awsFromDraft, EMPTY_AWS_DRAFT, type AwsDraftField } from "./awsCredentials";
 import type { ExtensionMutation, Typed } from "./extensionDrafts";
 
 const inputClass = "h-8 w-full rounded-control bg-field px-2.5 text-tree-row text-ink outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
@@ -973,13 +975,29 @@ export function SecretDialog({ extension, secret, onClose, mutate }: { extension
   const [confirm, setConfirm] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const errorId = useId();
+  // Cloud Hosts takes only the text of a credentials file and drops what it cannot read without a word: its AWS key has
+  // fields of its own, read before they are sent.
+  const isAws = !byRef && extension === "cloud-hosts" && secret.name === "aws_credentials";
+  const [aws, setAws] = useState(EMPTY_AWS_DRAFT);
+  const [awsInvalid, setAwsInvalid] = useState<AwsDraftField | null>(null);
+  const empty = isAws ? awsDraftEmpty(aws) : !value.trim();
   // The field is disabled while the hub answers; a refused value stays typed in it, with the focus back to change it.
   useEffect(() => {
     if (!busy && error) input.current?.focus();
   }, [busy, error]);
   const run = async (kind: "save" | "clear") => {
-    const v = value.trim();
-    if (kind === "save" && !v) return;
+    let v = value.trim();
+    if (kind === "save" && empty) return;
+    setAwsInvalid(null);
+    if (kind === "save" && isAws) {
+      const read = awsFromDraft(aws);
+      if (!read.ok) {
+        setAwsInvalid(read.field);
+        setError(t("settings-extensions.not_saved", { error: awsProblemText(read.problem) }));
+        return;
+      }
+      v = read.value;
+    }
     setBusy(kind);
     setError("");
     try {
@@ -987,10 +1005,11 @@ export function SecretDialog({ extension, secret, onClose, mutate }: { extension
         : byRef ? setExtensionSecretReference(extension, secret.name, v, client) : setExtensionSecret(extension, secret.name, v, client));
       // A saved value leaves the page.
       setValue("");
+      setAws(EMPTY_AWS_DRAFT);
       toast(t(kind === "clear" ? "settings-extensions.secret_cleared" : byRef ? "settings-extensions.secret_reference_saved" : "settings-extensions.secret_saved", { title: secret.title }), "ok");
       onClose();
     } catch (e) {
-      if (!isAbort(e)) setError(errorText(e));
+      if (!isAbort(e)) setError(t("settings-extensions.not_saved", { error: errorText(e) }));
     } finally {
       setBusy("");
     }
@@ -1019,7 +1038,7 @@ export function SecretDialog({ extension, secret, onClose, mutate }: { extension
           <Button tone="quiet" onClick={onClose} disabled={!!busy}>
             {t("common.cancel")}
           </Button>
-          <Button tone="primary" busy={busy === "save"} disabled={!value.trim() || !!busy} onClick={() => void run("save")}>
+          <Button tone="primary" busy={busy === "save"} disabled={empty || !!busy} onClick={() => void run("save")}>
             {t("common.save")}
           </Button>
         </>
@@ -1046,42 +1065,80 @@ export function SecretDialog({ extension, secret, onClose, mutate }: { extension
               onChange={(on) => {
                 setByRef(on);
                 setValue(on ? (secret.reference?.reference ?? "") : "");
+                setAws(EMPTY_AWS_DRAFT);
                 setError("");
               }}
             />
           </div>
         )}
-        <div className="flex items-center gap-1.5">
-          <input
-            ref={input}
-            type={byRef || shown ? "text" : "password"}
-            value={value}
-            onChange={(e) => (setValue(e.target.value), setError(""))}
-            autoFocus
-            autoComplete={byRef ? "off" : "new-password"}
-            spellCheck={false}
-            placeholder={byRef ? t("settings-extensions.reference_placeholder") : secret.set ? t("settings-extensions.secret_replace_placeholder") : t("settings-extensions.secret_placeholder")}
-            aria-label={secret.title}
-            aria-invalid={!!error || undefined}
-            aria-describedby={error ? errorId : undefined}
+        {isAws ? (
+          <AwsCredentialsForm
+            key={aws.useFile ? "file" : "fields"}
+            title={secret.title}
+            inputClass={inputClass}
+            draft={aws}
+            onDraft={(draft) => {
+              setAws(draft);
+              setAwsInvalid(null);
+              setError("");
+            }}
+            onProblem={(field, problem) => {
+              setAwsInvalid(field);
+              setError(awsProblemText(problem));
+            }}
+            failed={!!error && !busy}
+            invalid={awsInvalid}
+            errorId={error ? errorId : undefined}
+            replace={secret.set}
             disabled={!!busy}
-            className={cx(inputClass, "h-9 min-w-0 flex-1 font-mono shadow-inset-field")}
           />
-          {!byRef && (
-            <IconButton
-              icon={shown ? "eyeOff" : "eye"}
-              label={shown ? t("settings-extensions.secret_hide") : t("settings-extensions.secret_show")}
-              onClick={() => setShown((x) => !x)}
+        ) : (
+          <div className="flex items-center gap-1.5">
+            <input
+              ref={input}
+              type={byRef || shown ? "text" : "password"}
+              value={value}
+              onChange={(e) => (setValue(e.target.value), setError(""))}
+              autoFocus
+              autoComplete={byRef ? "off" : "new-password"}
+              spellCheck={false}
+              placeholder={byRef ? t("settings-extensions.reference_placeholder") : secret.set ? t("settings-extensions.secret_replace_placeholder") : t("settings-extensions.secret_placeholder")}
+              aria-label={secret.title}
+              aria-invalid={!!error || undefined}
+              aria-describedby={error ? errorId : undefined}
               disabled={!!busy}
+              className={cx(inputClass, "h-9 min-w-0 flex-1 font-mono shadow-inset-field")}
             />
-          )}
-        </div>
+            {!byRef && (
+              <IconButton
+                icon={shown ? "eyeOff" : "eye"}
+                label={shown ? t("settings-extensions.secret_hide") : t("settings-extensions.secret_show")}
+                onClick={() => setShown((x) => !x)}
+                disabled={!!busy}
+              />
+            )}
+          </div>
+        )}
         {error && (
           <p id={errorId} role="alert" className="rounded-[8px] bg-red-tint px-2.5 py-1.5 text-label break-words text-red select-text">
-            {t("settings-extensions.not_saved", { error })}
+            {error}
           </p>
         )}
-        <p className="text-submeta leading-relaxed text-ink-3">{byRef ? t("settings-extensions.reference_hint") : secret.description || t("settings-extensions.secret_hint")}</p>
+        <p className="text-submeta leading-relaxed text-ink-3">{byRef ? t("settings-extensions.reference_hint") : isAws && !aws.useFile ? t("settings-extensions.aws_hint") : secret.description || t("settings-extensions.secret_hint")}</p>
+        {isAws && (
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => {
+              setAws({ ...aws, useFile: !aws.useFile });
+              setAwsInvalid(null);
+              setError("");
+            }}
+            className="touch-hit self-start text-label font-medium text-accent-ink hover:underline disabled:opacity-60"
+          >
+            {aws.useFile ? t("settings-extensions.aws_use_fields") : t("settings-extensions.aws_use_ini")}
+          </button>
+        )}
         <button type="submit" hidden />
       </form>
     </Dialog>

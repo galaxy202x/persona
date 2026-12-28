@@ -43,6 +43,8 @@ type inFlightWrite struct {
 	done      chan struct{}
 	text      string
 	err       error
+	panicked  bool
+	panicVal  any
 }
 
 func (f *inFlightWrite) matches(key, legacyKey string) bool {
@@ -245,6 +247,68 @@ func (s *writeStore) finishInFlight(id string, flight *inFlightWrite, text strin
 	s.finishInFlightLocked(id, flight, text, err)
 }
 
+func (s *writeStore) finishInFlightPanic(id string, flight *inFlightWrite, panicVal any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if flight == nil || s.inFlight[id] != flight {
+		return
+	}
+	flight.panicked = true
+	flight.panicVal = panicVal
+	flight.err = errors.New("Notion change outcome is unknown; inspect it before retrying")
+	delete(s.inFlight, id)
+	close(flight.done)
+}
+
+func (s *writeStore) waitLeader(ctx context.Context, flight *inFlightWrite) (string, bool, error) {
+	result := func() (string, bool, error) {
+		if flight.panicked {
+			panic(flight.panicVal)
+		}
+		if flight.err != nil {
+			return "", false, flight.err
+		}
+		return flight.text, false, nil
+	}
+	select {
+	case <-flight.done:
+		return result()
+	default:
+	}
+	if ctx == nil {
+		<-flight.done
+		return result()
+	}
+	select {
+	case <-flight.done:
+		return result()
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *writeStore) runInFlight(id string, pending writeReceipt, flight *inFlightWrite, fn func() (string, error)) {
+	finished := false
+	defer func() {
+		if r := recover(); r != nil {
+			s.finishInFlightPanic(id, flight, r)
+			return
+		}
+		if !finished {
+			s.finishInFlight(id, flight, "", errors.New("Notion change outcome is unknown; inspect it before retrying"))
+		}
+	}()
+	text, err := fn()
+	if err != nil {
+		outErr := fmt.Errorf("Notion change outcome is unknown; inspect it before retrying: %w", err)
+		s.finishInFlight(id, flight, "", outErr)
+		finished = true
+		return
+	}
+	_, _ = s.complete(id, pending, flight, text)
+	finished = true
+}
+
 func (s *writeStore) waitInFlight(ctx context.Context, flight *inFlightWrite) (string, bool, error) {
 	select {
 	case <-flight.done:
@@ -328,22 +392,8 @@ func (s *writeStore) commitWithKeys(ctx context.Context, id, key, legacyKey stri
 	if !res.owned {
 		return s.waitInFlight(ctx, res.flight)
 	}
-	finished := false
-	defer func() {
-		if !finished {
-			s.finishInFlight(id, res.flight, "", errors.New("Notion change outcome is unknown; inspect it before retrying"))
-		}
-	}()
-	text, err := fn()
-	if err != nil {
-		outErr := fmt.Errorf("Notion change outcome is unknown; inspect it before retrying: %w", err)
-		s.finishInFlight(id, res.flight, "", outErr)
-		finished = true
-		return "", false, outErr
-	}
-	saved, err := s.complete(id, res.pending, res.flight, text)
-	finished = true
-	return saved, false, err
+	go s.runInFlight(id, res.pending, res.flight, fn)
+	return s.waitLeader(ctx, res.flight)
 }
 
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {

@@ -46,11 +46,22 @@ export function installTerminalLocalIPC(
   };
   const onCommit = () => {
     retireHandles();
-    committedFrame = contents.mainFrame;
+    try {
+      committedFrame = contents.isDestroyed() ? undefined : contents.mainFrame;
+    } catch {
+      committedFrame = undefined;
+    }
     navigating = false;
   };
   // On a canceled provisional load, the prior committed frame can start over with new handles.
-  const onStop = () => { navigating = contents.isLoadingMainFrame(); };
+  const onStop = () => {
+    if (contents.isDestroyed()) return;
+    try {
+      navigating = contents.isLoadingMainFrame();
+    } catch {
+      // WebContents may have been destroyed mid-event.
+    }
+  };
   const onInPage = (_event: Electron.Event, url: string, mainFrame: boolean) => {
     if (mainFrame && !terminalHubPage(hub, url)) retireHandles();
   };
@@ -60,11 +71,15 @@ export function installTerminalLocalIPC(
   };
 
   function authorized(event: IpcMainInvokeEvent, frame: WebFrameMain | null, entered: number): boolean {
-    return !disposed && !navigating && generation === entered && !window.isDestroyed() && !contents.isDestroyed() &&
-      event.sender === contents && !!frame && frame === event.senderFrame &&
-      frame === committedFrame && frame === contents.mainFrame &&
-      !frame.detached && frame.parent === null && frame.origin === hub.url.origin &&
-      terminalHubPage(hub, frame.url) && terminalHubPage(hub, contents.getURL());
+    if (disposed || navigating || generation !== entered || window.isDestroyed() || contents.isDestroyed()) return false;
+    try {
+      return event.sender === contents && !!frame && frame === event.senderFrame &&
+        frame === committedFrame && frame === contents.mainFrame &&
+        !frame.detached && frame.parent === null && frame.origin === hub.url.origin &&
+        terminalHubPage(hub, frame.url) && terminalHubPage(hub, contents.getURL());
+    } catch {
+      return false;
+    }
   }
 
   function guard<T>(
@@ -118,14 +133,20 @@ export function installTerminalLocalIPC(
     if (disposed) return;
     disposed = true;
     retireHandles();
-    for (const channel of [PREPARE, CONFIRM, READ, CLOSE]) ipc.removeHandler(channel);
-    contents.removeListener("did-start-navigation", onStart);
-    contents.removeListener("did-navigate", onCommit);
-    contents.removeListener("did-stop-loading", onStop);
-    contents.removeListener("did-navigate-in-page", onInPage);
-    contents.removeListener("render-process-gone", onCrash);
-    window.removeListener("close", retireHandles);
-    window.removeListener("closed", dispose);
+    for (const channel of [PREPARE, CONFIRM, READ, CLOSE]) {
+      try { ipc.removeHandler(channel); } catch {}
+    }
+    if (!contents.isDestroyed()) {
+      try { contents.removeListener("did-start-navigation", onStart); } catch {}
+      try { contents.removeListener("did-navigate", onCommit); } catch {}
+      try { contents.removeListener("did-stop-loading", onStop); } catch {}
+      try { contents.removeListener("did-navigate-in-page", onInPage); } catch {}
+      try { contents.removeListener("render-process-gone", onCrash); } catch {}
+    }
+    if (!window.isDestroyed()) {
+      try { window.removeListener("close", retireHandles); } catch {}
+      try { window.removeListener("closed", dispose); } catch {}
+    }
   };
   contents.on("did-start-navigation", onStart);
   contents.on("did-navigate", onCommit);

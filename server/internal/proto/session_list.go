@@ -404,3 +404,29 @@ func foldsToSessions(name []byte) bool {
 // buffer itself. False when s holds a value it leaves to encoding/json (a time outside the years 0-9999, a nested
 // value that does not encode, Session's fields changed since session_wire.go was written): encode s with json then.
 func AppendSession(b []byte, s *Session) ([]byte, bool) { return appendSession(b, s) }
+
+// SessionOffsets indexes one machine's session list. Replace the index with the list under the same lock.
+// Storing offsets keeps status and revision updates visible without copying session rows.
+type SessionOffsets map[string]int
+
+// Record preserves the first row when a list contains duplicate IDs.
+func (offsets SessionOffsets) Record(id string, i int) {
+	if _, exists := offsets[id]; !exists {
+		offsets[id] = i
+	}
+}
+
+// Lookup initializes the index on first use for warm lists restored without a decoder pass.
+// The caller holds the machine lock.
+func (offsets *SessionOffsets) Lookup(list []Session, id string) (Session, bool) {
+	if *offsets == nil {
+		*offsets = make(SessionOffsets, len(list))
+		for i := range list { // by index: a range value copies every (large) session it passes
+			offsets.Record(list[i].SessionID, i)
+		}
+	}
+	if i, ok := (*offsets)[id]; ok {
+		return list[i], true
+	}
+	return Session{}, false
+}

@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -821,9 +822,6 @@ func TestSynthetic25KObservedTrackerMemoryAndKeys(t *testing.T) {
 	idx.Reconcile(nil)
 	src := synthAppClaimsSource(st, knownProjs, nil, nil)
 
-	runtime.GC()
-	var mBefore runtime.MemStats
-	runtime.ReadMemStats(&mBefore)
 	t0 := time.Now()
 	after := ""
 	totalEmitted := 0
@@ -865,16 +863,90 @@ func TestSynthetic25KObservedTrackerMemoryAndKeys(t *testing.T) {
 		t.Fatal("unrelated project addition unexpectedly invalidated 25K tracker")
 	}
 	ClearPagePoolCache()
-	runtime.GC()
-	var mAfter runtime.MemStats
-	runtime.ReadMemStats(&mAfter)
-	var trackerHeapDelta int64
-	if mAfter.HeapAlloc > mBefore.HeapAlloc {
-		trackerHeapDelta = int64(mAfter.HeapAlloc - mBefore.HeapAlloc)
+
+	// Measure the actual steady-state heap footprint of the populated 25K tracker.
+	// Taking a single HeapAlloc delta across the whole HubPageWith loop is invalid
+	// because GC can collect temporary allocations or dead setup fixtures between
+	// mBefore and mAfter, collapsing the delta to 0 B. Instead, snapshot the exact
+	// observed keys from idxUnrel.tracker and retain N identical replayed trackers
+	// (with cloned key strings so each copy owns independent string backing memory)
+	// across double-GC MemStats readings, keeping all fixtures live.
+	var projKeys, sessKeys, convKeys []string
+	idxUnrel.tracker.mu.RLock()
+	for k := range idxUnrel.tracker.proj {
+		projKeys = append(projKeys, k)
 	}
+	for k := range idxUnrel.tracker.sess {
+		sessKeys = append(sessKeys, k)
+	}
+	for k := range idxUnrel.tracker.conv {
+		convKeys = append(convKeys, k)
+	}
+	idxUnrel.tracker.mu.RUnlock()
+
+	const sampleCopies = 16
+	runtime.GC()
+	runtime.GC()
+	var mTrackerBefore runtime.MemStats
+	runtime.ReadMemStats(&mTrackerBefore)
+
+	copies := make([]*wirePlaceTracker, sampleCopies)
+	for n := 0; n < sampleCopies; n++ {
+		cloneIdx := &WirePlaceIndex{
+			Sessions:      idxUnrel.Sessions,
+			Conversations: idxUnrel.Conversations,
+			projectKeys:   idxUnrel.projectKeys,
+		}
+		tr := &wirePlaceTracker{owner: cloneIdx}
+		cloneIdx.tracker = tr
+		for _, k := range projKeys {
+			kc := strings.Clone(k)
+			slug, ok := cloneIdx.lookupKBProjectRaw(kc)
+			recordWireLookup(cloneIdx, &tr.proj, kc, slug, ok)
+		}
+		for _, k := range sessKeys {
+			kc := strings.Clone(k)
+			sp, ok := cloneIdx.Sessions[kc]
+			recordWireLookup(cloneIdx, &tr.sess, kc, sp, ok)
+		}
+		for _, k := range convKeys {
+			kc := strings.Clone(k)
+			cp, ok := cloneIdx.Conversations[kc]
+			recordWireLookup(cloneIdx, &tr.conv, kc, cp, ok)
+		}
+		copies[n] = tr
+	}
+	runtime.GC()
+	runtime.GC()
+	var mTrackerAfter runtime.MemStats
+	runtime.ReadMemStats(&mTrackerAfter)
+
+	runtime.KeepAlive(copies)
+	runtime.KeepAlive(st)
+	runtime.KeepAlive(entries)
+	runtime.KeepAlive(src)
+	runtime.KeepAlive(projs)
+	runtime.KeepAlive(knownProjs)
+	runtime.KeepAlive(sess)
+	runtime.KeepAlive(convs)
+	runtime.KeepAlive(idx)
 	runtime.KeepAlive(idxUnrel)
-	t.Logf("SYNTH25K_TRACKER emitted=%d elapsed_ms=%d reconcile_us=%d tracked_proj=%d tracked_sess=%d tracked_conv=%d total_keys=%d tracker_heap_delta_bytes=%d",
-		totalEmitted, elapsed.Milliseconds(), reconcileUs, pk, sk, ck, pk+sk+ck, trackerHeapDelta)
+
+	var trackerHeapBytes int64
+	if mTrackerAfter.HeapAlloc > mTrackerBefore.HeapAlloc {
+		trackerHeapBytes = int64((mTrackerAfter.HeapAlloc - mTrackerBefore.HeapAlloc) / sampleCopies)
+	}
+	if trackerHeapBytes <= 0 {
+		t.Fatalf("invalid 25K tracker heap measurement: got %d B (before=%d after=%d copies=%d)",
+			trackerHeapBytes, mTrackerBefore.HeapAlloc, mTrackerAfter.HeapAlloc, sampleCopies)
+	}
+	const maxTrackerBudgetBytes = 5 << 20
+	if trackerHeapBytes >= maxTrackerBudgetBytes {
+		t.Fatalf("25K tracker heap footprint %d B exceeded budget %d B", trackerHeapBytes, maxTrackerBudgetBytes)
+	}
+	totalKeys := pk + sk + ck
+	t.Logf("SYNTH25K_TRACKER emitted=%d elapsed_ms=%d reconcile_us=%d tracked_proj=%d tracked_sess=%d tracked_conv=%d total_keys=%d tracker_heap_bytes=%d bytes_per_key=%d",
+		totalEmitted, elapsed.Milliseconds(), reconcileUs, pk, sk, ck, totalKeys, trackerHeapBytes, trackerHeapBytes/int64(totalKeys))
 }
 
 // TestPoolBuildInFlightInvalidationDoesNotBackfill verifies that an in-flight
@@ -938,4 +1010,730 @@ func TestPoolBuildInFlightInvalidationDoesNotBackfill(t *testing.T) {
 	if cachedBases != 0 {
 		t.Fatalf("in-flight build backfilled pagePoolCache after ClearPagePoolCache(): bases=%d, want 0", cachedBases)
 	}
+}
+
+// TestConcurrentReadWithNewWirePlaceIndexDoesNotCoalesceOntoOldBuild verifies
+// that when an old WirePlaceIndex build is still in flight and a newer index
+// inherits the same ImpactVersion (with a different full Version), a concurrent
+// read using the new index does not coalesce onto the old singleflight build
+// across poolViewSF/standingSF or selfCardWireSF.
+func TestConcurrentReadWithNewWirePlaceIndexDoesNotCoalesceOntoOldBuild(t *testing.T) {
+	t.Run("poolViewSF_and_standingSF", func(t *testing.T) {
+		ClearPagePoolCache()
+		t.Cleanup(ClearPagePoolCache)
+
+		asOf := "2026-12-25"
+		st := &store.State{
+			Exits: &entry.Exits{Projects: []entry.KBProject{
+				{ID: "proj-known", Name: "Known"},
+				{ID: "proj-late", Name: "Late"},
+			}},
+			Entries: map[string]*entry.Entry{
+				"e-sf": {
+					ID: "e-sf", Facet: entry.Work, Grain: entry.Class, Status: entry.Stable, Origin: entry.Behavior,
+					Text: "Concurrent singleflight must not coalesce across WirePlaceIndex versions", Count: 4, First: "2026-12-01", Last: asOf,
+					Scopes:   []entry.Scope{{Kind: entry.ScopeProject, Name: "proj-late"}},
+					Evidence: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/persona-c1", Day: asOf, Who: entry.WhoSelf, Role: "user", Quote: "check singleflight isolation"}},
+				},
+			},
+		}
+
+		idx1 := BuildWirePlaceIndex([]entry.KBProject{{ID: "proj-known", Name: "Known"}}, nil, nil, nil)
+		idx1.Reconcile(nil)
+		_, _ = idx1.LookupKBProject("proj-known")
+		idx2 := BuildWirePlaceIndex([]entry.KBProject{
+			{ID: "proj-known", Name: "Known"},
+			{ID: "proj-late", Name: "Late"},
+		}, nil, nil, nil)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var blockedFirst atomic.Bool
+		restore := SetStandingBuildHooksForTest(func() {
+			if blockedFirst.CompareAndSwap(false, true) {
+				close(entered)
+				<-release
+			}
+		}, nil)
+		defer restore()
+
+		src := synthAppClaimsSource(st, []string{"proj-known", "proj-late"}, nil, nil)
+		mkParams := func(idx *WirePlaceIndex) Params {
+			return Params{
+				Contribution:      "enkeep-memory",
+				Limit:             50,
+				ResidentBytes:     ApplicabilityMaxResidentBytes,
+				AsOfDay:           asOf,
+				StandingProfile:   StandingProfileApplicability,
+				UnifiedLine:       true,
+				ClaimsSource:      src,
+				WireApplicability: true,
+				WireSource:        src,
+				WirePlaceIndex:    idx,
+				WireBase:          WireReadingBase{KnownProjects: []string{"proj-known", "proj-late"}, MainSpaceNames: []string{"main"}},
+			}
+		}
+
+		oldDone := make(chan error, 1)
+		go func() {
+			_, _, err := HubPageWith(st, nil, nil, mkParams(idx1))
+			oldDone <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("in-flight HubPageWith(idx1) did not reach standing build hook")
+		}
+
+		if changed := idx2.Reconcile(idx1); changed {
+			close(release)
+			t.Fatal("expected idx2.Reconcile(idx1) to return false (reusing ImpactVersion)")
+		}
+		if idx2.EffectiveVersion() != idx1.EffectiveVersion() {
+			close(release)
+			t.Fatalf("expected shared ImpactVersion %s, got %s", idx1.EffectiveVersion(), idx2.EffectiveVersion())
+		}
+		if idx2.Version == idx1.Version {
+			close(release)
+			t.Fatal("expected distinct full Versions for idx1 and idx2")
+		}
+
+		// Issue concurrent read with idx2 WHILE idx1 is still blocked inside its build.
+		type newRes struct {
+			res Result
+			err error
+		}
+		newDone := make(chan newRes, 1)
+		go func() {
+			r, _, err := HubPageWith(st, nil, nil, mkParams(idx2))
+			newDone <- newRes{res: r, err: err}
+		}()
+
+		var got newRes
+		select {
+		case got = <-newDone:
+		case <-time.After(3 * time.Second):
+			close(release)
+			<-oldDone
+			t.Fatal("concurrent HubPageWith(idx2) coalesced onto blocked idx1 build instead of building independently")
+		}
+		if got.err != nil {
+			close(release)
+			<-oldDone
+			t.Fatalf("concurrent HubPageWith(idx2) error: %v", got.err)
+		}
+		var alignedLate bool
+		for _, e := range got.res.Entries {
+			if e.ID == "e-sf" && e.Where != nil {
+				for _, p := range e.Where.Places {
+					if p.Kind == settle.WirePlaceProject && p.ID == "proj-late" {
+						alignedLate = true
+					}
+				}
+			}
+		}
+		if !alignedLate {
+			close(release)
+			<-oldDone
+			t.Fatalf("concurrent HubPageWith(idx2) did not align proj-late (likely received idx1 result): entries=%+v", got.res.Entries)
+		}
+
+		close(release)
+		if err := <-oldDone; err != nil {
+			t.Fatalf("in-flight HubPageWith(idx1) error: %v", err)
+		}
+	})
+
+	t.Run("selfCardWireSF", func(t *testing.T) {
+		idx1 := BuildWirePlaceIndex([]entry.KBProject{{ID: "proj-a", Name: "Alpha"}}, nil, nil, nil)
+		idx1.Reconcile(nil)
+		_, _ = idx1.LookupKBProject("proj-a")
+		idx2 := BuildWirePlaceIndex([]entry.KBProject{
+			{ID: "proj-a", Name: "Alpha"},
+			{ID: "proj-b", Name: "Beta"},
+		}, nil, nil, nil)
+		if changed := idx2.Reconcile(idx1); changed {
+			t.Fatal("expected idx2.Reconcile(idx1) to reuse ImpactVersion")
+		}
+		if idx2.EffectiveVersion() != idx1.EffectiveVersion() || idx2.Version == idx1.Version {
+			t.Fatalf("expected same ImpactVersion and distinct Version: idx1=(%s,%s) idx2=(%s,%s)",
+				idx1.EffectiveVersion(), idx1.Version, idx2.EffectiveVersion(), idx2.Version)
+		}
+
+		view := &poolRoomView{}
+		ck := selfCardWireCacheKey{wireAppKey: idx1.EffectiveVersion()}
+		ws1 := &wirePoolState{}
+		ws2 := &wirePoolState{}
+		entered := make(chan struct{})
+		release := make(chan struct{})
+
+		oldDone := make(chan *wirePoolState, 1)
+		go func() {
+			ws, _ := view.getOrBuildSelfCardWireStateCtx(context.Background(), ck, idx1, func() *wirePoolState {
+				close(entered)
+				<-release
+				return ws1
+			})
+			oldDone <- ws
+		}()
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("selfCardWireSF idx1 build did not start")
+		}
+
+		newDone := make(chan *wirePoolState, 1)
+		go func() {
+			ws, _ := view.getOrBuildSelfCardWireStateCtx(context.Background(), ck, idx2, func() *wirePoolState {
+				return ws2
+			})
+			newDone <- ws
+		}()
+		select {
+		case got := <-newDone:
+			if got != ws2 {
+				close(release)
+				<-oldDone
+				t.Fatalf("selfCardWireSF idx2 received wrong state pointer (got ws1=%t)", got == ws1)
+			}
+		case <-time.After(3 * time.Second):
+			close(release)
+			<-oldDone
+			t.Fatal("selfCardWireSF idx2 coalesced onto blocked idx1 build")
+		}
+		close(release)
+		<-oldDone
+	})
+}
+
+// TestSupersededOldIndexLateLookupDoesNotPolluteNewTracker verifies that late
+// lookups on an already-superseded WirePlaceIndex—including lookups that passed
+// the lock-free superseded check before Reconcile took the write lock—never
+// write stale entries into the new index's tracker.
+func TestSupersededOldIndexLateLookupDoesNotPolluteNewTracker(t *testing.T) {
+	t.Run("post_reconcile_late_lookups_ignored", func(t *testing.T) {
+		idx1 := BuildWirePlaceIndex(
+			[]entry.KBProject{{ID: "proj-old", Name: "Shared"}},
+			nil,
+			map[string]WireSessionPlace{"sess-late": {Found: true, LogicalID: "conv-old", Space: "work", Project: "proj-old"}},
+			map[string]WireConversationPlace{"conv-late": {Space: "work", Project: "proj-old"}},
+		)
+		idx1.Reconcile(nil)
+		idx2 := BuildWirePlaceIndex(
+			[]entry.KBProject{{ID: "proj-new", Name: "Shared"}},
+			nil,
+			map[string]WireSessionPlace{"sess-late": {Found: true, LogicalID: "conv-new", Space: "work", Project: "proj-new"}},
+			map[string]WireConversationPlace{"conv-late": {Space: "work", Project: "proj-new"}},
+		)
+		if changed := idx2.Reconcile(idx1); changed {
+			t.Fatal("expected idx2.Reconcile(idx1) == false when idx1 recorded 0 keys")
+		}
+		if idx1.tracker != idx2.tracker {
+			t.Fatal("expected idx2 to inherit idx1's tracker instance")
+		}
+
+		// Late lookups on superseded idx1 return idx1's old values but must NOT record into idx2's tracker.
+		_, _ = idx1.lookupSession("sess-late")
+		_, _ = idx1.lookupConversation("conv-late")
+		_, _ = idx1.LookupKBProject("Shared")
+
+		pk, sk, ck := observedKeyCounts(idx2)
+		if pk != 0 || sk != 0 || ck != 0 {
+			t.Fatalf("late lookups on superseded idx1 polluted idx2 tracker: proj=%d sess=%d conv=%d, want 0/0/0", pk, sk, ck)
+		}
+		// A third index agreeing with idx2 must still reconcile cleanly (no false invalidation from polluted keys).
+		idx3 := BuildWirePlaceIndex(
+			[]entry.KBProject{{ID: "proj-new", Name: "Shared"}, {ID: "proj-extra", Name: "Extra"}},
+			nil,
+			map[string]WireSessionPlace{"sess-late": {Found: true, LogicalID: "conv-new", Space: "work", Project: "proj-new"}},
+			map[string]WireConversationPlace{"conv-late": {Space: "work", Project: "proj-new"}},
+		)
+		if idx3.Reconcile(idx2) {
+			t.Fatal("idx3.Reconcile(idx2) unexpectedly invalidated due to polluted tracker state")
+		}
+	})
+
+	t.Run("lock_internal_recheck_blocks_inflight_lookup_past_fast_check", func(t *testing.T) {
+		idx1 := BuildWirePlaceIndex(
+			[]entry.KBProject{{ID: "proj-old", Name: "Shared"}},
+			nil,
+			map[string]WireSessionPlace{"sess-race": {Found: true, LogicalID: "conv-old", Space: "work", Project: "proj-old"}},
+			map[string]WireConversationPlace{"conv-race": {Space: "work", Project: "proj-old"}},
+		)
+		idx1.Reconcile(nil)
+		idx2 := BuildWirePlaceIndex(
+			[]entry.KBProject{{ID: "proj-new", Name: "Shared"}},
+			nil,
+			map[string]WireSessionPlace{"sess-race": {Found: true, LogicalID: "conv-new", Space: "work", Project: "proj-new"}},
+			map[string]WireConversationPlace{"conv-race": {Space: "work", Project: "proj-new"}},
+		)
+
+		// Hold t.mu.Lock() while idx1.superseded is still false so the three lookup
+		// goroutines pass the lock-free `idx.superseded.Load()` check and park on
+		// t.mu.RLock(); then transfer ownership under t.mu.Lock() (exact Reconcile
+		// critical section) before releasing the lock. The lock-internal guard
+		// `t.owner == idx && !idx.superseded.Load()` must block all three writes.
+		tr := idx1.tracker
+		tr.mu.Lock()
+		var wg sync.WaitGroup
+		wg.Add(3)
+		started := make(chan struct{}, 3)
+		go func() {
+			defer wg.Done()
+			started <- struct{}{}
+			_, _ = idx1.lookupSession("sess-race")
+		}()
+		go func() {
+			defer wg.Done()
+			started <- struct{}{}
+			_, _ = idx1.lookupConversation("conv-race")
+		}()
+		go func() {
+			defer wg.Done()
+			started <- struct{}{}
+			_, _ = idx1.LookupKBProject("Shared")
+		}()
+		for i := 0; i < 3; i++ {
+			<-started
+		}
+		// Give goroutines time to pass the lock-free superseded check and park on tr.mu.RLock().
+		time.Sleep(10 * time.Millisecond)
+
+		idx1.superseded.Store(true)
+		tr.owner = idx2
+		idx2.tracker = tr
+		idx2.ImpactVersion = idx1.EffectiveVersion()
+		tr.mu.Unlock()
+
+		wg.Wait()
+
+		pk, sk, ck := observedKeyCounts(idx2)
+		if pk != 0 || sk != 0 || ck != 0 {
+			t.Fatalf("in-flight lookups past fast check polluted new tracker: proj=%d sess=%d conv=%d, want 0/0/0", pk, sk, ck)
+		}
+	})
+
+	t.Run("concurrent_reconcile_and_old_lookups_race_clean", func(t *testing.T) {
+		for iter := 0; iter < 20; iter++ {
+			sess1 := make(map[string]WireSessionPlace, 32)
+			sess2 := make(map[string]WireSessionPlace, 32)
+			for i := 0; i < 32; i++ {
+				k := fmt.Sprintf("sess-%02d", i)
+				sess1[k] = WireSessionPlace{Found: true, LogicalID: "conv-old", Space: "work", Project: "proj-old"}
+				sess2[k] = WireSessionPlace{Found: true, LogicalID: "conv-new", Space: "work", Project: "proj-new"}
+			}
+			idx1 := BuildWirePlaceIndex(nil, nil, sess1, nil)
+			idx1.Reconcile(nil)
+			idx2 := BuildWirePlaceIndex(nil, nil, sess2, nil)
+
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for g := 0; g < 4; g++ {
+				wg.Add(1)
+				go func(base int) {
+					defer wg.Done()
+					<-start
+					for i := 0; i < 8; i++ {
+						_, _ = idx1.lookupSession(fmt.Sprintf("sess-%02d", base*8+i))
+					}
+				}(g)
+			}
+			var changed bool
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				changed = idx2.Reconcile(idx1)
+			}()
+			close(start)
+			wg.Wait()
+
+			if !changed {
+				// Reconcile returned false (inherited tracker), so NO key recorded in idx2.tracker
+				// may carry idx1's conflicting "proj-old" value.
+				idx2.tracker.mu.RLock()
+				for k, res := range idx2.tracker.sess {
+					if res.ok && res.v.Project == "proj-old" {
+						idx2.tracker.mu.RUnlock()
+						t.Fatalf("iter %d: stale idx1 lookup %q=%+v polluted idx2 tracker after Reconcile()==false", iter, k, res)
+					}
+				}
+				idx2.tracker.mu.RUnlock()
+			}
+		}
+	})
+}
+
+// TestReconcileAlreadySupersededOldIndexForcesNewImpactVersion verifies that
+// calling Reconcile against an already-superseded WirePlaceIndex always returns
+// true and allocates a fresh ImpactVersion, without disturbing the current owner.
+func TestReconcileAlreadySupersededOldIndexForcesNewImpactVersion(t *testing.T) {
+	t.Run("after_tracker_transfer_changed_false", func(t *testing.T) {
+		idx1 := BuildWirePlaceIndex([]entry.KBProject{{ID: "proj-a", Name: "Alpha"}}, nil, nil, nil)
+		idx1.Reconcile(nil)
+		v1 := idx1.EffectiveVersion()
+		_, _ = idx1.LookupKBProject("proj-a")
+
+		idx2 := BuildWirePlaceIndex([]entry.KBProject{
+			{ID: "proj-a", Name: "Alpha"},
+			{ID: "proj-u1", Name: "Unrel1"},
+		}, nil, nil, nil)
+		if idx2.Reconcile(idx1) {
+			t.Fatal("expected idx2.Reconcile(idx1) == false on unrelated addition")
+		}
+		if idx2.EffectiveVersion() != v1 {
+			t.Fatalf("expected idx2 to keep ImpactVersion %s, got %s", v1, idx2.EffectiveVersion())
+		}
+
+		// Re-reconciling a third index against the already-superseded idx1 MUST invalidate and allocate a new version.
+		idx3 := BuildWirePlaceIndex([]entry.KBProject{
+			{ID: "proj-a", Name: "Alpha"},
+			{ID: "proj-u2", Name: "Unrel2"},
+		}, nil, nil, nil)
+		if !idx3.Reconcile(idx1) {
+			t.Fatal("expected idx3.Reconcile(superseded idx1) == true")
+		}
+		if idx3.EffectiveVersion() == "" || idx3.EffectiveVersion() == v1 {
+			t.Fatalf("expected fresh ImpactVersion != %s, got %q", v1, idx3.EffectiveVersion())
+		}
+		// idx2's tracker ownership must remain intact.
+		idx2.tracker.mu.RLock()
+		owner := idx2.tracker.owner
+		idx2.tracker.mu.RUnlock()
+		if owner != idx2 {
+			t.Fatalf("re-reconciling against superseded idx1 corrupted idx2 tracker owner")
+		}
+	})
+
+	t.Run("after_invalidation_changed_true", func(t *testing.T) {
+		idx1 := BuildWirePlaceIndex([]entry.KBProject{{ID: "proj-a", Name: "Alpha"}}, nil, nil, nil)
+		idx1.Reconcile(nil)
+		v1 := idx1.EffectiveVersion()
+		_, _ = idx1.LookupKBProject("proj-a")
+
+		// Mutate observed proj-a so idx2.Reconcile(idx1) returns true and drops t.owner to nil.
+		idx2 := BuildWirePlaceIndex([]entry.KBProject{{ID: "proj-b", Name: "Beta"}}, nil, nil, nil)
+		if !idx2.Reconcile(idx1) {
+			t.Fatal("expected idx2.Reconcile(idx1) == true on observed project removal")
+		}
+		v2 := idx2.EffectiveVersion()
+		if v2 == v1 {
+			t.Fatalf("expected idx2 new ImpactVersion != %s", v1)
+		}
+
+		// Even if idx3 restores proj-a verbatim, re-reconciling against superseded idx1 MUST return true with a brand-new version.
+		idx3 := BuildWirePlaceIndex([]entry.KBProject{{ID: "proj-a", Name: "Alpha"}}, nil, nil, nil)
+		if !idx3.Reconcile(idx1) {
+			t.Fatal("expected idx3.Reconcile(already-invalidated idx1) == true")
+		}
+		v3 := idx3.EffectiveVersion()
+		if v3 == "" || v3 == v1 || v3 == v2 {
+			t.Fatalf("expected fresh ImpactVersion distinct from %s and %s, got %q", v1, v2, v3)
+		}
+	})
+}
+
+// TestWirePlaceTrackerCapAndFailClosedRotation verifies that wirePlaceTracker
+// enforces a bounded total key cap across proj/sess/conv, normalizes project
+// lookup keys, stops growing once full, and fails closed on the next Reconcile
+// by rotating ImpactVersion and starting fresh on a clean tracker.
+func TestWirePlaceTrackerCapAndFailClosedRotation(t *testing.T) {
+	if wirePlaceTrackerMaxKeys != 16384 {
+		t.Fatalf("unexpected wirePlaceTrackerMaxKeys = %d, want 16384", wirePlaceTrackerMaxKeys)
+	}
+
+	idx1 := BuildWirePlaceIndex(
+		[]entry.KBProject{{ID: "proj-a", Name: "Alpha"}},
+		nil,
+		map[string]WireSessionPlace{"sess-0": {Found: true, LogicalID: "conv-0", Space: "work", Project: "proj-a"}},
+		map[string]WireConversationPlace{"conv-0": {Space: "work", Project: "proj-a"}},
+	)
+	idx1.Reconcile(nil)
+	v1 := idx1.EffectiveVersion()
+	oldTracker := idx1.tracker
+	oldTracker.maxKeys = 8
+
+	// Case/whitespace variants of the same project key must normalize to 1 slot in t.proj.
+	for _, raw := range []string{"proj-a", "PROJ-A", "  Proj-A  ", "proj-a\t"} {
+		slug, ok := idx1.LookupKBProject(raw)
+		if !ok || slug != "proj-a" {
+			t.Fatalf("LookupKBProject(%q) = (%q, %t), want (proj-a, true)", raw, slug, ok)
+		}
+	}
+	pk, sk, ck := observedKeyCounts(idx1)
+	if pk != 1 || sk != 0 || ck != 0 {
+		t.Fatalf("project key variants consumed %d proj slots (sess=%d conv=%d), want 1/0/0", pk, sk, ck)
+	}
+
+	// Exceed maxKeys across sess, conv, and proj.
+	for i := 0; i < 10; i++ {
+		_, _ = idx1.lookupSession(fmt.Sprintf("sess-%d", i))
+		_, _ = idx1.lookupConversation(fmt.Sprintf("conv-%d", i))
+		_, _ = idx1.LookupKBProject(fmt.Sprintf("unknown-proj-%d", i))
+	}
+
+	pk, sk, ck = observedKeyCounts(idx1)
+	if total := pk + sk + ck; total != 8 {
+		t.Fatalf("capped tracker retained %d keys (proj=%d sess=%d conv=%d), want exactly 8", total, pk, sk, ck)
+	}
+	oldTracker.mu.RLock()
+	overflowed := oldTracker.overflowed
+	oldTracker.mu.RUnlock()
+	if !overflowed {
+		t.Fatal("expected tracker.overflowed == true after exceeding cap")
+	}
+
+	// Lookups after overflow must still return accurate results without growing maps.
+	if sp, ok := idx1.lookupSession("sess-0"); !ok || sp.Project != "proj-a" {
+		t.Fatalf("lookupSession after overflow returned (%+v, %t), want proj-a", sp, ok)
+	}
+	pk2, sk2, ck2 := observedKeyCounts(idx1)
+	if pk2+sk2+ck2 != 8 {
+		t.Fatalf("tracker grew past cap after overflow: %d", pk2+sk2+ck2)
+	}
+
+	// Next Reconcile (even on a completely unrelated project addition) MUST fail closed,
+	// rotate ImpactVersion, detach oldTracker, and leave idx2 with a fresh empty tracker.
+	idx2 := BuildWirePlaceIndex(
+		[]entry.KBProject{
+			{ID: "proj-a", Name: "Alpha"},
+			{ID: "proj-unrel", Name: "Unrel"},
+		},
+		nil,
+		map[string]WireSessionPlace{"sess-0": {Found: true, LogicalID: "conv-0", Space: "work", Project: "proj-a"}},
+		map[string]WireConversationPlace{"conv-0": {Space: "work", Project: "proj-a"}},
+	)
+	if !idx2.Reconcile(idx1) {
+		t.Fatal("expected Reconcile on overflowed tracker to fail closed (return true)")
+	}
+	v2 := idx2.EffectiveVersion()
+	if v2 == "" || v2 == v1 {
+		t.Fatalf("expected rotated ImpactVersion != %s after overflow, got %q", v1, v2)
+	}
+	oldTracker.mu.RLock()
+	oldOwner := oldTracker.owner
+	oldTracker.mu.RUnlock()
+	if oldOwner != nil {
+		t.Fatal("expected overflowed oldTracker.owner to be cleared to nil on rotation")
+	}
+	if idx2.tracker == oldTracker {
+		t.Fatal("expected idx2 to start with a fresh tracker after overflow rotation")
+	}
+	pk, sk, ck = observedKeyCounts(idx2)
+	if pk != 0 || sk != 0 || ck != 0 {
+		t.Fatalf("expected fresh empty tracker on idx2, got proj=%d sess=%d conv=%d", pk, sk, ck)
+	}
+
+	// Fresh tracker on idx2 resumes normal tracking and avoids invalidation on unrelated refresh.
+	_, _ = idx2.LookupKBProject("proj-a")
+	idx3 := BuildWirePlaceIndex(
+		[]entry.KBProject{
+			{ID: "proj-a", Name: "Alpha"},
+			{ID: "proj-unrel", Name: "Unrel"},
+			{ID: "proj-unrel-2", Name: "Unrel2"},
+		},
+		nil,
+		map[string]WireSessionPlace{"sess-0": {Found: true, LogicalID: "conv-0", Space: "work", Project: "proj-a"}},
+		map[string]WireConversationPlace{"conv-0": {Space: "work", Project: "proj-a"}},
+	)
+	if idx3.Reconcile(idx2) {
+		t.Fatal("expected fresh tracker on idx2 to reconcile cleanly (return false) on unrelated addition")
+	}
+	if idx3.EffectiveVersion() != v2 {
+		t.Fatalf("expected idx3 to inherit v2=%s, got %s", v2, idx3.EffectiveVersion())
+	}
+}
+
+// TestLookupKBProjectNormalizedKeyMatchesRawAndReconciles locks down the
+// invariant required by storing normalizeWirePlaceID(trimmed) in tracker.proj
+// while Reconcile replays lookupKBProjectRaw on the stored normalized key:
+// lookupKBProjectRaw(trimmed) and lookupKBProjectRaw(normalizeWirePlaceID(trimmed))
+// must always agree across case variants, repeated spaces/tabs, project:/projects/
+// prefixes, colon-prefixed directory paths, ambiguous/poisoned collisions, and
+// display forms stripped by export.KBSlug / stripProjectDisplay.
+func TestLookupKBProjectNormalizedKeyMatchesRawAndReconciles(t *testing.T) {
+	baseProjects := []entry.KBProject{
+		{
+			ID:      "alpha-project",
+			Name:    "Alpha  Project",
+			Aliases: []string{"Alpha Alias", "My Core"},
+			Dirs:    []string{"box-a:/Users/dev/Work Space/Alpha Repo/"},
+		},
+		{
+			ID:      "cjk-display",
+			Name:    "星辰计划（内部代号）：一句话简介",
+			Aliases: []string{"星辰计划"},
+			Dirs:    []string{"box-b:/srv/repos/StarProj"},
+		},
+		{
+			ID:      "beta-svc",
+			Name:    "Beta Service",
+			Aliases: []string{"Shared Name", "Unique-Beta"},
+			Dirs:    []string{"box-a:/opt/common/app"},
+		},
+		{
+			ID:      "gamma-svc",
+			Name:    "Gamma Service",
+			Aliases: []string{"shared name"},
+			Dirs:    []string{"box-b:/var/common/app"},
+		},
+		{
+			ID:   "dup-display-1",
+			Name: "重名项目（一）：甲",
+		},
+		{
+			ID:   "dup-display-2",
+			Name: "重名项目（二）：乙",
+		},
+		{
+			ID:   "parens-only",
+			Name: "（只有括号）",
+		},
+		{
+			ID:   "lead-colon",
+			Name: "：前导全角冒号",
+		},
+	}
+
+	idx1 := BuildWirePlaceIndex(baseProjects, nil, nil, nil)
+	idx1.Reconcile(nil)
+
+	cases := []struct {
+		name     string
+		raw      string
+		wantSlug string
+		wantOK   bool
+	}{
+		// Case variants
+		{name: "case_id_upper", raw: "ALPHA-PROJECT", wantSlug: "alpha-project", wantOK: true},
+		{name: "case_id_mixed", raw: "Alpha-Project", wantSlug: "alpha-project", wantOK: true},
+		{name: "case_alias_mixed", raw: "aLpHa AlIaS", wantSlug: "alpha-project", wantOK: true},
+		{name: "case_alias_upper", raw: "MY CORE", wantSlug: "alpha-project", wantOK: true},
+
+		// Consecutive spaces and tabs
+		{name: "spaces_and_tabs_name", raw: "  Alpha   \t  Project  ", wantSlug: "alpha-project", wantOK: true},
+		{name: "tabs_alias", raw: "\tAlpha\t\tAlias\t", wantSlug: "alpha-project", wantOK: true},
+		{name: "mixed_ws_alias", raw: "  My   \t\t Core  ", wantSlug: "alpha-project", wantOK: true},
+
+		// project:, projects/, scope:project: prefixes
+		{name: "prefix_project_lower", raw: "project:alpha-project", wantSlug: "alpha-project", wantOK: true},
+		{name: "prefix_project_upper_ws", raw: "PROJECT:  Alpha\tProject", wantSlug: "alpha-project", wantOK: true},
+		{name: "prefix_projects_slash_upper", raw: "projects/ALPHA-PROJECT", wantSlug: "alpha-project", wantOK: true},
+		{name: "prefix_projects_slash_tab", raw: "PROJECTS/\tAlpha   Alias", wantSlug: "alpha-project", wantOK: true},
+		{name: "prefix_nested_scope_projects", raw: "SCOPE:PROJECT:  PROJECTS/  Alpha  Project", wantSlug: "alpha-project", wantOK: true},
+
+		// Directory paths with colons (and trailing slashes / mixed case / repeated whitespace)
+		{name: "colon_dir_exact", raw: "box-a:/Users/dev/Work Space/Alpha Repo/", wantSlug: "alpha-project", wantOK: true},
+		{name: "colon_dir_upper_ws_slashes", raw: "BOX-A:/USERS/DEV/WORK   \t SPACE/ALPHA   REPO///", wantSlug: "alpha-project", wantOK: true},
+		{name: "colon_dir_other_host", raw: "other-box:/Users/dev/Work Space/Alpha Repo", wantSlug: "alpha-project", wantOK: true},
+		{name: "colon_dir_starproj_slash", raw: "box-b:/srv/repos/StarProj/", wantSlug: "cjk-display", wantOK: true},
+		{name: "colon_dir_starproj_upper", raw: "BOX-B:/SRV/REPOS/STARPROJ//", wantSlug: "cjk-display", wantOK: true},
+		{name: "colon_dir_unique_full_path_for_ambiguous_base", raw: "BOX-A:/OPT/COMMON/APP/", wantSlug: "beta-svc", wantOK: true},
+
+		// Ambiguous / poisoned colliding keys
+		{name: "ambiguous_alias_exact", raw: "Shared Name", wantSlug: "", wantOK: false},
+		{name: "ambiguous_alias_upper_tabs", raw: "  SHARED  \t  NAME  ", wantSlug: "", wantOK: false},
+		{name: "ambiguous_alias_project_prefix", raw: "project:Shared   Name", wantSlug: "", wantOK: false},
+		{name: "ambiguous_alias_projects_prefix", raw: "projects/SHARED\tNAME", wantSlug: "", wantOK: false},
+		{name: "ambiguous_dir_basename", raw: "  APP  ", wantSlug: "", wantOK: false},
+		{name: "ambiguous_dir_basename_prefix", raw: "PROJECT:APP", wantSlug: "", wantOK: false},
+		{name: "ambiguous_display_slug", raw: "  重名项目  （三）：丙  ", wantSlug: "", wantOK: false},
+
+		// Display forms handled by KBSlug / stripProjectDisplay
+		{name: "display_cjk_exact", raw: "星辰计划（内部代号）：一句话简介", wantSlug: "cjk-display", wantOK: true},
+		{name: "display_cjk_multi_parens_ws", raw: "  星辰计划  （别名A） (Alias B) ： 另一句说明  ", wantSlug: "cjk-display", wantOK: true},
+		{name: "display_cjk_project_prefix", raw: "PROJECT:  星辰计划\t(V2)（测试）：说明", wantSlug: "cjk-display", wantOK: true},
+		{name: "display_ascii_mixed_parens_colon", raw: "Alpha  Project (Main)（主力）：核心项目", wantSlug: "alpha-project", wantOK: true},
+		{name: "display_projects_prefix_parens", raw: "PROJECTS/  Alpha\t\tProject  (v1) (v2)：Summary", wantSlug: "alpha-project", wantOK: true},
+		{name: "display_beta_project_prefix", raw: "project:Beta   Service（旧名）：描述", wantSlug: "beta-svc", wantOK: true},
+		{name: "display_parens_only_fallback", raw: "  （只有括号）  ", wantSlug: "parens-only", wantOK: true},
+		{name: "display_leading_fullwidth_colon", raw: "  ：前导全角冒号  ", wantSlug: "lead-colon", wantOK: true},
+
+		// Misses
+		{name: "miss_ws", raw: "Unknown   \t Project", wantSlug: "", wantOK: false},
+		{name: "miss_prefix", raw: "project:NoSuch\tProj", wantSlug: "", wantOK: false},
+		{name: "miss_colon_dir", raw: "box-z:/tmp/unknown  dir/", wantSlug: "", wantOK: false},
+		{name: "miss_display_form", raw: "未知项目（别名）：说明", wantSlug: "", wantOK: false},
+	}
+
+	for _, tc := range cases {
+		trimmed := strings.TrimSpace(tc.raw)
+		nk := normalizeWirePlaceID(trimmed)
+		if nk == "" {
+			t.Fatalf("%s: normalizeWirePlaceID(%q) returned empty", tc.name, trimmed)
+		}
+
+		rawSlug, rawOK := idx1.lookupKBProjectRaw(trimmed)
+		normSlug, normOK := idx1.lookupKBProjectRaw(nk)
+		if rawSlug != normSlug || rawOK != normOK {
+			t.Fatalf("%s: raw vs normalized mismatch for %q -> %q: raw=(%q, %t), norm=(%q, %t)",
+				tc.name, trimmed, nk, rawSlug, rawOK, normSlug, normOK)
+		}
+		if rawSlug != tc.wantSlug || rawOK != tc.wantOK {
+			t.Fatalf("%s: lookupKBProjectRaw(%q) = (%q, %t), want (%q, %t)",
+				tc.name, trimmed, rawSlug, rawOK, tc.wantSlug, tc.wantOK)
+		}
+
+		gotSlug, gotOK := idx1.LookupKBProject(tc.raw)
+		if gotSlug != rawSlug || gotOK != rawOK {
+			t.Fatalf("%s: LookupKBProject(%q) = (%q, %t), want (%q, %t)",
+				tc.name, tc.raw, gotSlug, gotOK, rawSlug, rawOK)
+		}
+		idx1.tracker.mu.RLock()
+		recorded, recordedOK := idx1.tracker.proj[nk]
+		idx1.tracker.mu.RUnlock()
+		if !recordedOK || recorded.v != rawSlug || recorded.ok != rawOK {
+			t.Fatalf("%s: tracker.proj[%q] = (%+v, %t), want ({%q %t}, true)",
+				tc.name, nk, recorded, recordedOK, rawSlug, rawOK)
+		}
+	}
+
+	// Reconcile against an unrelated project addition must reuse ImpactVersion across all recorded normalized keys.
+	unrelProjects := append(append([]entry.KBProject(nil), baseProjects...), entry.KBProject{
+		ID:   "unrelated-proj",
+		Name: "Unrelated Project",
+	})
+	idxUnrel := BuildWirePlaceIndex(unrelProjects, nil, nil, nil)
+	if idxUnrel.Reconcile(idx1) {
+		t.Fatal("expected Reconcile with unrelated project addition to return false")
+	}
+
+	// Removing gamma-svc resolves the previously ambiguous "shared name" and "app" keys;
+	// Reconcile must detect the change via the normalized tracker keys and invalidate.
+	t.Run("disambiguating_poisoned_key_invalidates", func(t *testing.T) {
+		idxBase := BuildWirePlaceIndex(baseProjects, nil, nil, nil)
+		idxBase.Reconcile(nil)
+		if slug, ok := idxBase.LookupKBProject("  SHARED  \t  NAME  "); ok || slug != "" {
+			t.Fatalf("expected ambiguous miss on base, got (%q, %t)", slug, ok)
+		}
+		var withoutGamma []entry.KBProject
+		for _, p := range baseProjects {
+			if p.ID != "gamma-svc" {
+				withoutGamma = append(withoutGamma, p)
+			}
+		}
+		idxNext := BuildWirePlaceIndex(withoutGamma, nil, nil, nil)
+		if !idxNext.Reconcile(idxBase) {
+			t.Fatal("expected Reconcile to return true when ambiguous normalized key becomes unique")
+		}
+	})
+
+	// Adding a project matching a previously-missed display-form key must invalidate.
+	t.Run("resolving_missed_display_key_invalidates", func(t *testing.T) {
+		idxBase := BuildWirePlaceIndex(baseProjects, nil, nil, nil)
+		idxBase.Reconcile(nil)
+		if slug, ok := idxBase.LookupKBProject("  未知项目  （别名）：说明  "); ok || slug != "" {
+			t.Fatalf("expected display miss on base, got (%q, %t)", slug, ok)
+		}
+		withNew := append(append([]entry.KBProject(nil), baseProjects...), entry.KBProject{
+			ID:   "unknown-now-known",
+			Name: "未知项目",
+		})
+		idxNext := BuildWirePlaceIndex(withNew, nil, nil, nil)
+		if !idxNext.Reconcile(idxBase) {
+			t.Fatal("expected Reconcile to return true when missed display-form normalized key resolves")
+		}
+	})
 }

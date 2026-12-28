@@ -4,13 +4,37 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { resolveArkTSImport } from './support/arkts-import.mjs';
 
+globalThis.__wrSpoken = [];
+globalThis.__wrDictations = [];
+
 const stubs = new Map([
   ['@kit.AbilityKit', 'export const common = {};'],
   ['@kit.LocalizationKit', 'export const i18n = { getSystemLanguage: () => "en-US" };'],
   ['../design/Strings', 'export const tr = (k) => k;'],
   ['../platform/HubTransport', 'export class HttpFailure extends Error { constructor(status = 0, code = "failed") { super(code); this.status = status; this.code = code; this.userMessage = ""; } }'],
-  ['../platform/NativeDictation', 'export class NativeDictation { start() { return Promise.resolve(); } finish() {} cancel() {} }'],
-  ['../platform/NativeReadAloud', 'export const nativeReadAloud = { speak: () => Promise.resolve(), stop: () => Promise.resolve() };'],
+  ['../platform/NativeDictation', `
+    export class NativeDictation {
+      constructor(listener, source) {
+        this.listener = listener;
+        this.source = source;
+        this.cancelled = false;
+        this.startDeferred = Promise.withResolvers();
+        globalThis.__wrDictations.push(this);
+      }
+      start() { return this.startDeferred.promise; }
+      finish() {}
+      cancel() { this.cancelled = true; }
+    }
+  `],
+  ['../platform/NativeReadAloud', `
+    export const nativeReadAloud = {
+      speak: (_ctx, text, _title, id) => {
+        globalThis.__wrSpoken.push({ text, id });
+        return Promise.resolve(true);
+      },
+      stop: () => Promise.resolve()
+    };
+  `],
   ['./ClientModel', 'export class ClientModel {}'],
   ['./UrgentCallCenter', 'export const urgentCallCenter = { activeCall: undefined, hangUp: async () => {} };']
 ]);
@@ -181,4 +205,123 @@ test('out-of-order WeeklyReviewModel.loadReview calls do not overwrite newer sel
 
   assert.equal(store.selected?.id, 'rev-2', 'older slower loadReview must not overwrite newer selected review');
   assert.equal(store.slideIndex, 1, 'older slower loadReview must not reset slideIndex');
+});
+
+test('in-flight askOpenQuestion settling after stopWalkthrough or Hub switch does not speak aloud or overwrite new Hub detour', async () => {
+  globalThis.__wrSpoken.length = 0;
+  const store = new WeeklyReviewModel();
+
+  const hubAPostStarted = Promise.withResolvers();
+  const hubAPostGate = Promise.withResolvers();
+  const hubBPostStarted = Promise.withResolvers();
+  const hubBPostGate = Promise.withResolvers();
+
+  const hubA = {
+    ...makeClient('hub-a', async (_path, method) => {
+      if (method === 'POST') {
+        hubAPostStarted.resolve();
+        await hubAPostGate.promise;
+        return { ok: true };
+      }
+      return {};
+    }),
+    mainMachineId: 'm-a',
+    mainId: 'conv-a'
+  };
+  const hubB = {
+    ...makeClient('hub-b', async (_path, method) => {
+      if (method === 'POST') {
+        hubBPostStarted.resolve();
+        await hubBPostGate.promise;
+        return { ok: true };
+      }
+      return {};
+    }),
+    mainMachineId: 'm-b',
+    mainId: 'conv-b'
+  };
+
+  store.startWalkthrough(hubA, makeReview('rev-a', 'Hub A Review'));
+  const spokenBeforeDetour = globalThis.__wrSpoken.length;
+  const staleDetour = store.askOpenQuestion(hubA, 'What slipped on Hub A?');
+  await hubAPostStarted.promise;
+
+  // Switch to Hub B and start a new detour while Hub A detour POST is still pending.
+  store.startWalkthrough(hubB, makeReview('rev-b', 'Hub B Review'));
+  const hubBDetour = store.askOpenQuestion(hubB, 'Status on Hub B?');
+  await hubBPostStarted.promise;
+  const spokenBeforeHubASettle = globalThis.__wrSpoken.length;
+  const captionsBeforeHubASettle = store.captions.length;
+
+  hubAPostGate.resolve();
+  const staleResult = await staleDetour;
+
+  assert.equal(staleResult, '', 'stale Hub A detour must return empty after Hub switch');
+  assert.equal(store.detourPending, true, 'stale Hub A detour must not clear Hub B detourPending');
+  assert.equal(store.detourAnswer, '', 'stale Hub A detour must not write Hub B detourAnswer');
+  assert.equal(store.captions.length, captionsBeforeHubASettle, 'stale Hub A detour must not inject captions into Hub B');
+  assert.equal(
+    globalThis.__wrSpoken.length,
+    spokenBeforeHubASettle,
+    'stale Hub A detour must not trigger read-aloud after Hub switch'
+  );
+
+  // Stop walkthrough while Hub B detour is in flight; Hub B settlement must also stay silent.
+  await store.stopWalkthrough();
+  assert.equal(store.detourPending, false);
+  const spokenAfterStop = globalThis.__wrSpoken.length;
+  const captionsAfterStop = store.captions.length;
+
+  hubBPostGate.resolve();
+  const stoppedResult = await hubBDetour;
+  assert.equal(stoppedResult, '', 'detour settling after stopWalkthrough must return empty');
+  assert.equal(store.detourAnswer, '', 'detour settling after stopWalkthrough must not populate detourAnswer');
+  assert.equal(store.captions.length, captionsAfterStop, 'detour settling after stopWalkthrough must not append captions');
+  assert.equal(
+    globalThis.__wrSpoken.length,
+    spokenAfterStop,
+    'detour settling after stopWalkthrough must not speak aloud'
+  );
+  assert.ok(spokenBeforeDetour >= 1);
+});
+
+test('stale NativeDictation callbacks and start rejection after stopWalkthrough/restart do not fire commands or clear active listening', async () => {
+  globalThis.__wrSpoken.length = 0;
+  globalThis.__wrDictations.length = 0;
+  const store = new WeeklyReviewModel();
+
+  const hub = makeClient('hub-a', async () => ({}));
+  store.bind(hub, {});
+  store.startWalkthrough(hub, makeReview('rev-a', 'Weekly Review'));
+  store.startVoiceCommandListen(hub);
+  assert.equal(store.voiceListening, true);
+  assert.equal(globalThis.__wrDictations.length, 1);
+  const run1 = globalThis.__wrDictations[0];
+
+  // Stop walkthrough, start a fresh walkthrough and a fresh dictation run2.
+  await store.stopWalkthrough();
+  store.startWalkthrough(hub, makeReview('rev-a', 'Weekly Review'));
+  store.startVoiceCommandListen(hub);
+  assert.equal(store.voiceListening, true);
+  assert.equal(globalThis.__wrDictations.length, 2);
+  const run2 = globalThis.__wrDictations[1];
+
+  const spokenBeforeStale = globalThis.__wrSpoken.length;
+
+  // Stale run1 emits late completed("next") and late start rejection.
+  run1.listener.completed('next');
+  run1.startDeferred.reject(new Error('cancelled'));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(store.slideIndex, 0, 'stale dictation completed callback must not advance slide');
+  assert.equal(store.voiceListening, true, 'stale dictation callback/rejection must not clear active run2 voiceListening');
+  assert.equal(globalThis.__wrSpoken.length, spokenBeforeStale, 'stale dictation callback must not speak a slide');
+
+  // Active run2 still works and cleans up properly.
+  run2.startDeferred.resolve();
+  run2.listener.preview('checking');
+  assert.equal(store.voicePreview, 'checking');
+  await store.stopWalkthrough();
+  assert.equal(store.voiceListening, false);
 });

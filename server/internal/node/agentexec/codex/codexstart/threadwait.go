@@ -34,7 +34,10 @@ type threadWaitPorts struct {
 
 	Now          func() time.Time
 	EvalSymlinks func(path string) (string, error)
-	PaneIsCodex  func(ctx context.Context, pane string) bool
+	// SameDir reports whether two cwd values identify the same directory. The node
+	// supplies the OS-backed implementation so this core remains injectable.
+	SameDir     func(left, right string) bool
+	PaneIsCodex func(ctx context.Context, pane string) bool
 
 	// SignInError is the coded refusal returned when the pane shows sign-in.
 	SignInError error
@@ -59,7 +62,8 @@ type rollout struct {
 
 // WaitThread polls rollouts and the pane screen until the launch's own thread
 // is claimed, the screen reports a terminal failure/sign-in, or the budget
-// expires. It is the faithful move of node waitCodexThread.
+// expires. Cwd matches use the raw and symlink-resolved strings first, then the
+// injected directory identity port. It is the faithful move of node waitCodexThread.
 func WaitThread(ctx context.Context, pane, cwd, prompt string, began time.Time, p ThreadWaitPorts) (string, error) {
 	now := p.Now
 	if now == nil {
@@ -78,7 +82,7 @@ func WaitThread(ctx context.Context, pane, cwd, prompt string, began time.Time, 
 		scanBy := now().Add(p.HomeBudget())
 		for _, home := range p.Homes(pane) {
 			for _, r := range p.Rollouts(home, scanBy) {
-				if (r.Cwd != cwd && r.Cwd != resolved) || r.Mtime.Before(began.Add(-time.Second)) {
+				if r.Mtime.Before(began.Add(-time.Second)) || !sameCwd(r.Cwd, cwd, resolved, p.SameDir) {
 					continue
 				}
 				// A thread begun by this launch (not one resumed in the same
@@ -129,4 +133,11 @@ func WaitThread(ctx context.Context, pane, cwd, prompt string, began time.Time, 
 		return "", p.StallError(message)
 	}
 	return "", fmt.Errorf("%s", message)
+}
+
+func sameCwd(candidate, requested, resolved string, sameDir func(left, right string) bool) bool {
+	if candidate == requested || candidate == resolved {
+		return true
+	}
+	return sameDir != nil && (sameDir(candidate, requested) || sameDir(candidate, resolved))
 }

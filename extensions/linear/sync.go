@@ -1152,6 +1152,17 @@ func (c *syncRun) added(ctx context.Context, list []todoRow, fresh []syncIssue) 
 	titles := map[string]int{}
 	for _, row := range list {
 		if _, linked := byTodo[row.ID]; !linked && row.ownersIdea(c.st.Since, c.st.Checklist) && row.side().Title != "" && !c.ours(row) {
+			if row.source == sourceTask && len(c.st.Links) > 0 { // the task list leaves out the notes a lookalike is told by
+				full, err := c.s.hub.Get(ctx, row.ID)
+				if err != nil {
+					titles[row.side().Title]++ // still one of two with this title, whatever it is
+					if err := c.stepOver(err); err != nil {
+						return err
+					}
+					continue
+				}
+				row = full
+			}
 			if c.lookalike(row) {
 				alike[row.ID] = row.side().Title
 				continue

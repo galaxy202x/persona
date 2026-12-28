@@ -487,7 +487,10 @@ export class InboxAutomationModel {
         '',
         (): boolean => this.currentSubmit(model, subSeq)
       );
-      if (!this.currentSubmit(model, subSeq)) return '';
+      if (!this.currentSubmit(model, subSeq)) {
+        this.abandonSubmitIfActive(subSeq);
+        return '';
+      }
       const parsed = parseInboxAutomationReceipt(receipt, 'post');
       if (parsed.kind === 'pending') {
         this.approvalStatus = 'pending';
@@ -514,17 +517,32 @@ export class InboxAutomationModel {
       return 'failed';
     } catch (_) {
       if (subSeq === this.submitSerial) {
+        this.clearPoll();
         this.pendingApprovalId = '';
         this.pendingSent = null;
         if (this.matchesOwner(model)) {
           this.error = 'failed';
           this.approvalStatus = 'failed';
+        } else if (this.approvalStatus === 'pending') {
+          this.approvalStatus = '';
         }
         this.submitting = false;
         this.reconciling = false;
       }
       return 'failed';
     }
+  }
+
+  private abandonSubmitIfActive(subSeq: number): void {
+    if (subSeq !== this.submitSerial) return;
+    this.clearPoll();
+    this.pendingApprovalId = '';
+    this.pendingSent = null;
+    if (this.approvalStatus === 'pending') {
+      this.approvalStatus = '';
+    }
+    this.submitting = false;
+    this.reconciling = false;
   }
 
   private failApprovalTimeout(): void {
@@ -539,7 +557,10 @@ export class InboxAutomationModel {
 
   private schedulePoll(model: ClientModel, subSeq: number, approvalId: string, deadline: number): void {
     this.clearPoll();
-    if (!this.currentSubmit(model, subSeq)) return;
+    if (!this.currentSubmit(model, subSeq)) {
+      this.abandonSubmitIfActive(subSeq);
+      return;
+    }
     if (Date.now() > deadline) {
       this.failApprovalTimeout();
       return;
@@ -551,7 +572,10 @@ export class InboxAutomationModel {
   }
 
   private async pollOnce(model: ClientModel, subSeq: number, approvalId: string, deadline: number): Promise<void> {
-    if (!this.currentSubmit(model, subSeq)) return;
+    if (!this.currentSubmit(model, subSeq)) {
+      this.abandonSubmitIfActive(subSeq);
+      return;
+    }
     if (Date.now() > deadline) {
       this.failApprovalTimeout();
       return;
@@ -564,7 +588,10 @@ export class InboxAutomationModel {
         '',
         (): boolean => this.currentSubmit(model, subSeq)
       );
-      if (!this.currentSubmit(model, subSeq)) return;
+      if (!this.currentSubmit(model, subSeq)) {
+        this.abandonSubmitIfActive(subSeq);
+        return;
+      }
       if (Date.now() > deadline) {
         this.failApprovalTimeout();
         return;
@@ -595,10 +622,7 @@ export class InboxAutomationModel {
       this.submitting = false;
     } catch (err) {
       if (!this.currentSubmit(model, subSeq)) {
-        if (subSeq === this.submitSerial) {
-          this.submitting = false;
-          this.reconciling = false;
-        }
+        this.abandonSubmitIfActive(subSeq);
         return;
       }
       if (err instanceof HttpFailure && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {

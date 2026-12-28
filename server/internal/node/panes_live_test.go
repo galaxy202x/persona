@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -24,7 +25,7 @@ func TestLivePanes(t *testing.T) {
 		t.Skip("PERSONA_LIVE_PANES=1 opens and closes one tab in herdr")
 	}
 	client := herdr.New()
-	n := &Node{hosts: herdrHosts(client), agents: map[string]host.Agent{}, state: newState()}
+	n := &Node{hosts: herdrHosts(client), panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: newState()}
 	ctx := context.Background()
 
 	list, err := n.listPanes(ctx)

@@ -24,8 +24,9 @@ registerHooks({
 const bootstrap = await import('../entry/src/main/ets/models/ClientBootstrap.ets');
 const routeState = await import('../entry/src/main/ets/core/ShellRouteState.ts');
 
-test('ClientBootstrap executes Phase 1 store open sequentially then fans out all 5 Phase 2 I/O tasks in one parallel wave', async () => {
+test('ClientBootstrap executes Phase 1 store open sequentially, fans out critical Phase 2 reads, and defers non-critical work', async () => {
   const events = [];
+  const deferred = [];
   let inFlight = 0;
   let maxConcurrent = 0;
   const gates = [];
@@ -48,6 +49,9 @@ test('ClientBootstrap executes Phase 1 store open sequentially then fans out all
   };
 
   let clock = 100;
+  let archiveOpened = 0;
+  let notifInited = 0;
+  let warmed = 0;
   const runPromise = bootstrap.executeColdStartStages({
     openStore: async () => {
       events.push('start:open');
@@ -57,21 +61,35 @@ test('ClientBootstrap executes Phase 1 store open sequentially then fans out all
     },
     warmBackgroundCaches: () => {
       assert.equal(openDone, true, 'warmBackgroundCaches runs after openStore');
+      warmed++;
       events.push('warm:caches');
     },
     readQuestionCardHeight: makeGate('questionCardHeight', '0.45'),
     readPreferences: makeGate('preferences', '{"appearance":2,"style":"beautiful","alerts":false,"language":"en-US"}'),
-    initializeNotifications: makeGate('notifications', undefined),
+    initializeNotifications: async () => {
+      notifInited++;
+      events.push('deferred:notifications');
+    },
     readProfiles: makeGate('profiles', '{"active":"hub-1","profiles":[]}'),
     restoreCleanup: makeGate('restoreCleanup', undefined),
+    openArchiveStore: async () => {
+      archiveOpened++;
+      events.push('deferred:archiveStore');
+    },
+    scheduleDeferred: (task, delayMs, taskName) => {
+      deferred.push({ task, delayMs, taskName });
+    },
     nowMs: () => clock
   });
 
-  // Allow microtasks to enter Phase 2 and start all 5 concurrent tasks before releasing any gate.
+  // Allow microtasks to enter Phase 2 and start all 4 critical concurrent tasks before releasing any gate.
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(gates.length, 5, 'all 5 Phase 2 tasks must start concurrently before any settles');
-  assert.equal(maxConcurrent, 5, 'Phase 2 peak concurrency must be 5');
-  assert.deepEqual(events.slice(0, 3), ['start:open', 'end:open', 'warm:caches']);
+  assert.equal(gates.length, 4, 'all 4 critical Phase 2 tasks must start concurrently before any settles');
+  assert.equal(maxConcurrent, 4, 'Phase 2 critical peak concurrency must be 4');
+  assert.deepEqual(events.slice(0, 2), ['start:open', 'end:open']);
+  assert.equal(warmed, 0, 'warmBackgroundCaches must not contend with critical Phase 2 reads');
+  assert.equal(archiveOpened, 0, 'openArchiveStore must not block critical Phase 2');
+  assert.equal(notifInited, 0, 'initializeNotifications must not block critical Phase 2');
 
   clock += 18;
   for (const release of gates) release();
@@ -83,6 +101,19 @@ test('ClientBootstrap executes Phase 1 store open sequentially then fans out all
   assert.equal(res.openMs, 12);
   assert.equal(res.parallelStageMs, 18);
   assert.deepEqual(res.failedTasks, []);
+  assert.deepEqual(
+    deferred.map((item) => [item.taskName, item.delayMs]),
+    [
+      ['notifications', bootstrap.DEFERRED_NOTIFICATIONS_DELAY_MS],
+      ['warmBackgroundCaches', bootstrap.DEFERRED_BACKGROUND_CACHE_DELAY_MS],
+      ['archiveStore', bootstrap.DEFERRED_ARCHIVE_OPEN_DELAY_MS]
+    ]
+  );
+  for (const item of deferred) item.task();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifInited, 1);
+  assert.equal(warmed, 1);
+  assert.equal(archiveOpened, 1);
 });
 
 test('ClientBootstrap parallel stage cuts simulated I/O wait time vs sequential sum and propagates openStore failure', async () => {
@@ -92,12 +123,14 @@ test('ClientBootstrap parallel stage cuts simulated I/O wait time vs sequential 
     openStore: () => delay(15, undefined),
     readQuestionCardHeight: () => delay(40, '0.5'),
     readPreferences: () => delay(40, '{}'),
-    initializeNotifications: () => delay(40, undefined),
+    initializeNotifications: () => delay(400, undefined),
     readProfiles: () => delay(40, '{"profiles":[]}'),
-    restoreCleanup: () => delay(40, undefined)
+    restoreCleanup: () => delay(40, undefined),
+    openArchiveStore: () => delay(500, undefined),
+    scheduleDeferred: () => {}
   });
   const elapsed = Date.now() - t0;
-  // Sequential would be >= 15 + 200 = 215ms; parallel stage should finish around ~55ms (well below 150ms).
+  // Critical path is 15ms + max(40ms) = ~55ms even when deferred tasks take 400-500ms.
   assert.ok(elapsed < 160, `expected parallel bootstrap < 160ms, got ${elapsed}ms`);
   assert.ok(res.parallelStageMs >= 30 && res.parallelStageMs < 140, `unexpected parallelStageMs=${res.parallelStageMs}`);
 
@@ -109,7 +142,8 @@ test('ClientBootstrap parallel stage cuts simulated I/O wait time vs sequential 
       readPreferences: async () => { phase2Started = true; return ''; },
       initializeNotifications: async () => { phase2Started = true; },
       readProfiles: async () => { phase2Started = true; return ''; },
-      restoreCleanup: async () => { phase2Started = true; }
+      restoreCleanup: async () => { phase2Started = true; },
+      scheduleDeferred: () => { phase2Started = true; }
     }),
     /rdb_open_failed/
   );
@@ -117,18 +151,23 @@ test('ClientBootstrap parallel stage cuts simulated I/O wait time vs sequential 
 });
 
 test('ClientBootstrap tolerates individual Phase 2 task rejections with exact fallback defaults and records failedTasks metrics', async () => {
+  const partialDeferred = [];
   const partial = await bootstrap.executeColdStartStages({
     openStore: async () => {},
     readQuestionCardHeight: async () => { throw new Error('height_read_err'); },
     readPreferences: async () => '{"appearance":1,"language":"zh-CN"}',
     initializeNotifications: async () => { throw new Error('notif_init_err'); },
     readProfiles: async () => '{"active":"h2","profiles":[{"id":"h2","name":"Hub 2","baseUrl":"https://h2.local"}]}',
-    restoreCleanup: async () => { throw new Error('cleanup_corrupt'); }
+    restoreCleanup: async () => { throw new Error('cleanup_corrupt'); },
+    openArchiveStore: async () => { throw new Error('archive_err'); },
+    scheduleDeferred: (task) => partialDeferred.push(task)
   });
   assert.equal(partial.questionCardHeight, '');
   assert.equal(partial.preferencesRaw, '{"appearance":1,"language":"zh-CN"}');
   assert.ok(partial.profilesRaw.includes('"h2"'));
-  assert.deepEqual(partial.failedTasks, ['questionCardHeight', 'notifications', 'restoreCleanup']);
+  assert.deepEqual(partial.failedTasks, ['questionCardHeight', 'restoreCleanup']);
+  for (const task of partialDeferred) task();
+  await new Promise((r) => setImmediate(r));
 
   const allFailed = await bootstrap.executeColdStartStages({
     openStore: async () => {},
@@ -136,12 +175,13 @@ test('ClientBootstrap tolerates individual Phase 2 task rejections with exact fa
     readPreferences: async () => { throw new Error('e2'); },
     initializeNotifications: async () => { throw new Error('e3'); },
     readProfiles: async () => { throw new Error('e4'); },
-    restoreCleanup: async () => { throw new Error('e5'); }
+    restoreCleanup: async () => { throw new Error('e5'); },
+    scheduleDeferred: () => {}
   });
   assert.equal(allFailed.questionCardHeight, '');
   assert.equal(allFailed.preferencesRaw, '');
   assert.equal(allFailed.profilesRaw, '');
-  assert.deepEqual(allFailed.failedTasks, ['questionCardHeight', 'preferences', 'notifications', 'profiles', 'restoreCleanup']);
+  assert.deepEqual(allFailed.failedTasks, ['questionCardHeight', 'preferences', 'profiles', 'restoreCleanup']);
 
   const empty = bootstrap.emptyColdStartMetrics();
   assert.deepEqual(empty, { openMs: 0, parallelStageMs: 0, profileSelectMs: 0, totalMs: 0, failedTasks: [] });
@@ -207,7 +247,7 @@ test('ShellRouteState pure transitions cover overlays, sheets, viewport insets, 
   assert.equal(routeState.isCompactPairingSheet('connect', false), true);
   assert.equal(routeState.isCompactPairingSheet('connect', true), false);
   assert.equal(routeState.usesCustomSheetHeader('connect', false), true);
-  assert.equal(routeState.usesCustomSheetHeader('connect', true), false);
+  assert.equal(routeState.usesCustomSheetHeader('connect', true), true);
   assert.equal(routeState.usesCustomSheetHeader('newagent', true), true);
   assert.equal(routeState.usesCustomSheetHeader('tour', true), true);
   assert.equal(routeState.resolveSheetTitleKey('tour'), 'hub_tour_title');

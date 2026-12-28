@@ -73,6 +73,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         result = { configOptions: optionsOf(params.sessionId) }
         break
       case 'session/set_config_option':
+        if (process.env.FAKE_OPENCODE_FAIL_CONFIG && existsSync(process.env.FAKE_OPENCODE_FAIL_CONFIG)) {
+          write({ id, error: { code: -32603, message: 'fake session/set_config_option failure' } })
+          return
+        }
         sessions.get(params.sessionId)[params.configId] = params.value
         result = { configOptions: optionsOf(params.sessionId) }; break
       case 'session/prompt': {

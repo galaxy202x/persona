@@ -263,9 +263,9 @@ func (r *relayStock) Admit(change func(*relayState), must bool) error {
 func (s *Service) admitDeploymentWake(ctx context.Context, cfg Settings, to, key string, msg relayMsg) (bool, error) {
 	failures := relayRecord[time.Time]{&s.relays.st, func(st *relayState) *map[string]time.Time { return &st.DeploymentFailures }}
 	admitted, err := relay.EnqueueNoted(ctx, relay.NewReceiver(&s.relays.mu, relayReceiver{s: s, to: to, now: msg.At}), failures,
-		func(seen map[string]time.Time) (next map[string]time.Time, _ relayMsg, ok bool) {
+		func(seen map[string]time.Time, _ []relayMsg) (next map[string]time.Time, _ relayMsg, enqueue, ok bool) {
 			next, msg.OnceID, ok = deploymentwake.Admit(seen, key, msg.At)
-			return next, msg, ok
+			return next, msg, true, ok
 		})
 	if admitted {
 		s.publish(ctx)

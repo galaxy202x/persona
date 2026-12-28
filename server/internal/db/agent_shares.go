@@ -49,15 +49,15 @@ func (t *ShareTx) PutObject(id, kind, actor string, expires time.Time, v any) er
 	if len(raw) > 16<<20 {
 		return errors.New("sharing object limit")
 	}
+	if _, err = t.tx.Exec(t.ctx, `DELETE FROM agent_share_objects WHERE expires_at<=now()`); err != nil {
+		return err
+	}
 	var bytes int64
 	if err := t.tx.QueryRow(t.ctx, `SELECT COALESCE(sum(octet_length(body::text)),0) FROM agent_share_objects WHERE actor=$1 AND id<>$2`, actor, id).Scan(&bytes); err != nil {
 		return err
 	}
 	if bytes+int64(len(raw)) > 64<<20 {
 		return errors.New("sharing object limit")
-	}
-	if _, err = t.tx.Exec(t.ctx, `DELETE FROM agent_share_objects WHERE expires_at<=now()`); err != nil {
-		return err
 	}
 	var count int
 	if err = t.tx.QueryRow(t.ctx, `SELECT count(*) FROM agent_share_objects WHERE actor=$1 AND kind=$2 AND id<>$3`, actor, kind, id).Scan(&count); err != nil {
@@ -66,8 +66,14 @@ func (t *ShareTx) PutObject(id, kind, actor string, expires time.Time, v any) er
 	if count >= 256 {
 		return errors.New("sharing object limit")
 	}
-	_, err = t.tx.Exec(t.ctx, `INSERT INTO agent_share_objects(id,kind,actor,expires_at,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET expires_at=EXCLUDED.expires_at,body=EXCLUDED.body`, id, kind, actor, expires, raw)
-	return err
+	tag, err := t.tx.Exec(t.ctx, `INSERT INTO agent_share_objects(id,kind,actor,expires_at,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET expires_at=EXCLUDED.expires_at,body=EXCLUDED.body WHERE agent_share_objects.actor=EXCLUDED.actor AND agent_share_objects.kind=EXCLUDED.kind`, id, kind, actor, expires, raw)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("sharing object conflict")
+	}
+	return nil
 }
 func scanShare(row pgx.Row) (ShareRow, error) {
 	var r ShareRow

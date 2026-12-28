@@ -282,6 +282,7 @@ describe("a decision in the Needs you tray", () => {
     ["agent_unknown", () => t("assistant-tasks.plan_permission_agent_unknown", { launcher: "cc-wrap" }), "assistant-decisionrow.execution_agent_unknown_next"],
     ["agent_settings", () => t("assistant-decisionrow.execution_agent_settings"), "assistant-decisionrow.execution_new_task_next"],
     ["computer_offline", () => t("assistant-tasks.plan_permission_offline", { name: "demo" }), "assistant-decisionrow.execution_offline_next"],
+    ["launch_failed", () => t("assistant-tasks.plan_permission_launch_failed", { name: "demo" }), "assistant-decisionrow.execution_launch_failed_next"],
     ["target_unresolved", () => t("assistant-tasks.plan_permission_target"), "assistant-decisionrow.execution_target_next"],
     ["card_outdated", () => t("assistant-decisionrow.execution_outdated"), "assistant-decisionrow.execution_outdated_next"],
   ] as const)("says why an unverified offer is blocked and what to do: %s", async (cause, why, next) => {

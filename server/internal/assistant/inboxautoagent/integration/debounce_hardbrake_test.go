@@ -9,6 +9,20 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestInboxTwinMachineNotification(t *testing.T) {
+	cfg := assistantwire.InboxAgentConfig{Machine: "original"}
+	inboxautoagent.ApplyTwinChanged(&cfg, assistantwire.InboxTwinChanged{})
+	if cfg.Machine != "original" {
+		t.Fatal("legacy notification cleared the machine")
+	}
+	for _, machine := range []string{"desk", ""} {
+		inboxautoagent.ApplyTwinChanged(&cfg, assistantwire.InboxTwinChanged{Machine: &machine})
+		if cfg.Machine != machine {
+			t.Fatalf("machine = %q, want %q", cfg.Machine, machine)
+		}
+	}
+}
+
 func TestDirectAndGroupChatDebounceLogic(t *testing.T) {
 	if !inboxautoagent.IsDirectChatItem("dm", false, false, false, false, false, false) {
 		t.Fatal("kind=dm should be a direct chat")

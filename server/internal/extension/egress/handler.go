@@ -78,50 +78,11 @@ func (p *Proxy) handler(fixed string) http.Handler {
 			http.Error(w, "persona: invalid host or port", http.StatusBadRequest)
 			return
 		}
-		hub, local := host == HubHost, host == LocalHost
 		connect := r.Method == http.MethodConnect || r.URL.Scheme == "https"
-		var allowed, configured bool
-		loopbackDial := "127.0.0.1"
-		switch {
-		case hub:
-			allowed = rule.Hub
-		case local:
-			if rule.Loopback() && !p.ownPort(port) && !p.hubPort(port) {
-				allowed = true
-			} else if lip, ok := rule.loopbackTarget(port, connect); ok && !p.ownPort(port) && !p.hubPort(port) {
-				allowed, loopbackDial = true, lip
-			}
-		default:
-			allowed = Matches(host, rule.Hosts)
-			selfBlocked := false
-			if allowed && (IsLoopbackHost(host) || isSelfIP(host)) {
-				if p.ownPort(port) {
-					allowed, local, selfBlocked = false, true, true
-				} else if p.hubPort(port) {
-					allowed, selfBlocked = false, true
-				}
-			}
-			if !allowed && !selfBlocked && rule.target(host, port, connect) {
-				if IsLoopbackHost(host) {
-					if !p.ownPort(port) && !p.hubPort(port) {
-						allowed, local = true, true
-						if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-							loopbackDial = "::1"
-						}
-					}
-				} else {
-					allowed, configured = true, true
-				}
-			}
-			// A host the owner allowed is reached the way a settings address is (dialConfigured): never this machine
-			// by name, and each answer of its name checked (#5697).
-			if !allowed && !selfBlocked && rule.owned(host, port) && !IsLoopbackHost(host) {
-				allowed, configured = true, true
-			}
-		}
-		p.count(ext, host, allowed)
-		if !allowed {
-			if local && p.ownPort(port) && (rule.Loopback() || isSelfIP(host)) {
+		route := decideHostRoute(rule, host, port, connect, p.ownPort, p.hubPort)
+		p.count(ext, host, route.allowed)
+		if !route.allowed {
+			if route.local && p.ownPort(port) && (rule.Loopback() || isSelfIP(host)) {
 				p.logf("extension %s: refused %s:%s (the proxy itself)", ext, host, port)
 				http.Error(w, fmt.Sprintf("persona: %s:%s is this proxy", host, port), http.StatusForbidden)
 				return
@@ -136,11 +97,11 @@ func (p *Proxy) handler(fixed string) http.Handler {
 			var c net.Conn
 			var err error
 			switch {
-			case hub:
+			case route.hub:
 				c, err = p.dial(ctx, "tcp", p.HubAddr)
-			case local:
-				c, err = p.dial(ctx, "tcp", net.JoinHostPort(loopbackDial, port))
-			case configured:
+			case route.local:
+				c, err = p.dial(ctx, "tcp", net.JoinHostPort(route.loopbackDial, port))
+			case route.configured:
 				if broker {
 					c, err = p.runtimeDial(ctx, host, port, true)
 				} else {
@@ -164,6 +125,72 @@ func (p *Proxy) handler(fixed string) http.Handler {
 		}
 		p.forward(w, r, ext, dial)
 	})
+}
+
+type hostRoute struct {
+	allowed      bool
+	hub          bool
+	local        bool
+	configured   bool
+	loopbackDial string
+}
+
+func loopbackDialIP(host string) string {
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return "::1"
+	}
+	return "127.0.0.1"
+}
+
+// decideHostRoute authorizes a canonical host:port against rule and selects its
+// dial path. Explicitly allowed loopback hosts (LocalHost, localhost, 127.0.0.1,
+// ::1) always dial the host loopback directly so localhost never fails DNS/SSRF
+// loopback checks and literal loopback traffic never leaks to an upstream proxy.
+func decideHostRoute(rule Rule, host, port string, connect bool, isOwnPort, isHubPort func(string) bool) hostRoute {
+	route := hostRoute{
+		hub:          host == HubHost,
+		local:        host == LocalHost,
+		loopbackDial: "127.0.0.1",
+	}
+	switch {
+	case route.hub:
+		route.allowed = rule.Hub
+	case route.local:
+		if rule.Loopback() && !isOwnPort(port) && !isHubPort(port) {
+			route.allowed = true
+		} else if lip, ok := rule.loopbackTarget(port, connect); ok && !isOwnPort(port) && !isHubPort(port) {
+			route.allowed, route.loopbackDial = true, lip
+		}
+	default:
+		route.allowed = Matches(host, rule.Hosts)
+		selfBlocked := false
+		if route.allowed && (IsLoopbackHost(host) || isSelfIP(host)) {
+			if isOwnPort(port) {
+				route.allowed, route.local, selfBlocked = false, true, true
+			} else if isHubPort(port) {
+				route.allowed, selfBlocked = false, true
+			} else if IsLoopbackHost(host) {
+				route.local = true
+				route.loopbackDial = loopbackDialIP(host)
+			}
+		}
+		if !route.allowed && !selfBlocked && rule.target(host, port, connect) {
+			if IsLoopbackHost(host) {
+				if !isOwnPort(port) && !isHubPort(port) {
+					route.allowed, route.local = true, true
+					route.loopbackDial = loopbackDialIP(host)
+				}
+			} else {
+				route.allowed, route.configured = true, true
+			}
+		}
+		// A host the owner allowed is reached the way a settings address is (dialConfigured): never this machine
+		// by name, and each answer of its name checked (#5697).
+		if !route.allowed && !selfBlocked && rule.owned(host, port) && !IsLoopbackHost(host) {
+			route.allowed, route.configured = true, true
+		}
+	}
+	return route
 }
 
 // farHost is the Host header a request for hostport goes on with: the hub's address for HubHost, the loopback (with

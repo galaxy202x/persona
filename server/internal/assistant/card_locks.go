@@ -21,12 +21,19 @@ type cardLock struct {
 }
 
 // acquire takes card id's lock, waiting for whoever holds it.
-func (c *cardLocks) acquire(id string) {
+func (c *cardLocks) acquire(id string) { c.take(id, true) }
+
+// A non-waiting action must not queue behind a previous delivery of the same answer.
+func (c *cardLocks) take(id string, wait bool) bool {
 	c.mu.Lock()
 	if c.m == nil {
 		c.m = map[string]*cardLock{}
 	}
 	l := c.m[id]
+	if l != nil && !wait {
+		c.mu.Unlock()
+		return false
+	}
 	if l == nil {
 		l = &cardLock{}
 		c.m[id] = l
@@ -34,6 +41,7 @@ func (c *cardLocks) acquire(id string) {
 	l.n++
 	c.mu.Unlock()
 	l.mu.Lock()
+	return true
 }
 
 // release lets card id's lock go (taken with acquire), forgetting it when nobody else holds or waits on it.

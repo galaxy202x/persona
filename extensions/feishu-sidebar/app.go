@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -29,6 +31,9 @@ func newApp() *app { return &app{} }
 
 // init reads the settings. hub_url comes only from the configuration; there is no hub-provided fallback.
 func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
+	if in == nil {
+		return nil, &ext.Error{Code: "invalid", Message: "init parameters required"}
+	}
 	var cfg Config
 	if err := in.Config(&cfg); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
@@ -41,37 +46,39 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 	return nil, nil
 }
 
-func (a *app) snapshot() (hubURL, defaultPath string) {
+func (a *app) snapshot() (hubURL, defaultPath, locale string) {
 	a.mu.RLock()
 	hubURL = a.hubURL
 	p := strings.TrimSpace(a.cfg.Path)
+	locale = a.locale
 	a.mu.RUnlock()
 	if p == "" {
 		p = "/"
 	}
-	return hubURL, p
+	return hubURL, p, locale
 }
 
 // defaultPath is the path the page opens with: the setting, or the site root.
 func (a *app) defaultPath() string {
-	_, p := a.snapshot()
+	_, p, _ := a.snapshot()
 	return p
 }
 
-// status answers connector.status from memory: the address is set or not, and whether it can be one.
+// status answers connector.status from memory: the address is set or not, and whether it and the default path are valid.
 func (a *app) status() map[string]any {
-	a.mu.RLock()
-	locale := a.locale
-	a.mu.RUnlock()
+	hubURL, defPath, locale := a.snapshot()
 	tr := textsFor(locale)
-	hubURL, _ := a.snapshot()
 	if hubURL == "" {
 		return map[string]any{"state": "not_configured", "error": tr.statusNoHubErr,
 			"guide": []string{tr.statusNoHubGuide}}
 	}
-	if _, err := normalizeBase(hubURL); err != nil {
+	if _, _, err := buildLinkFor(hubURL, defPath); err != nil {
+		guide := tr.statusBadHubGuide
+		if errors.Is(err, errBadPath) {
+			guide = tr.pageBadConfigHint
+		}
 		return map[string]any{"state": "error", "error": tr.formatLinkError(err),
-			"guide": []string{tr.statusBadHubGuide}}
+			"guide": []string{guide}}
 	}
 	return map[string]any{"state": "ok", "account": tr.statusAccount}
 }
@@ -83,8 +90,8 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		Name         string          `json:"name"`
 		Args         json.RawMessage `json:"args"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &p); err != nil {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &p); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
 		}
 	}

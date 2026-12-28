@@ -25,19 +25,36 @@ export struct PhoneChatPickBar {
   @Require @Param state:PhoneChatForward;
   @Local working:boolean=false;
   @Local private env: NativeEnvironment = nativeEnvironment;
+  private mounted:boolean=false;
+  private copySeq:number=0;
+
+  aboutToAppear():void { this.mounted=true; }
+  aboutToDisappear():void { this.mounted=false; this.copySeq++; this.working=false; }
+  @Monitor('source','source.profile','state','state.picking','state.choosing','state.include')
+  pickContextChanged():void {
+    this.copySeq++;
+    this.working=false;
+  }
+
   private async copy(exportImage:boolean):Promise<void> {
-    if(this.working||!this.state.isPicking(this.source)||!this.state.picked.length)return;
+    if(!this.mounted||this.working||!this.state.isPicking(this.source)||!this.state.picked.length)return;
+    const seq=++this.copySeq;
+    const source=this.source,state=this.state,include=state.include;
+    const scope=source.scope(),generation=source.connectionGeneration();
+    const ids=state.selected(source).map(m=>m.itemId).join('\n');
+    const valid=():boolean=>this.mounted && seq===this.copySeq && this.source===source && this.state===state &&
+      source.owns(generation,scope) && state.isPicking(source) && !state.choosing && state.include===include &&
+      state.selected(source).map(m=>m.itemId).join('\n')===ids;
     this.working=true;
-    const source=this.source,ids=this.state.selected(source).map(m=>m.itemId).join('\n');
-    const valid=():boolean=>this.state.isPicking(source) && !this.state.choosing && this.state.selected(source).map(m=>m.itemId).join('\n')===ids;
     try{
-      const done=await this.state.complete(source,exportImage,valid,true);
+      const done=await state.complete(source,exportImage,valid,true);
       if(!valid())return;
       if(exportImage)await shareForwardImages(this.getUIContext().getHostContext() as common.UIAbilityContext,done,valid);
       else await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,
         done.refs.map((r:Record<string,Object>)=>Wire.text(r,'author')+tr('chat_forward_byline')+'\n'+Wire.text(r,'text')).join('\n\n')));
-      if(valid())this.state.end();
-    }catch(e){if(valid())this.state.error=(e as Error).message||'failed';}finally{this.working=false;}
+      if(valid())state.end();
+    }catch(e){if(valid())state.error=(e as Error).message||'failed';}
+    finally{if(seq===this.copySeq)this.working=false;}
   }
   @Builder action(label:string,mark:Resource,id:string,run:()=>void) {
     Column({space:4}){
@@ -84,6 +101,7 @@ export struct PhoneChatPickBar {
           }.padding({left:8,right:8}).constraintSize({minHeight:Tokens.controlCompact}).backgroundColor(this.state.include ? Colors.accentWell : Color.Transparent)
             .border({width:this.state.include ? 0 : .5,color:Colors.divider,radius:24})
             .accessibilityText(tr('chat_forward_questions')).accessibilitySelected(this.state.include)
+            .enabled(!this.working)
             .onClick(()=>this.state.setInclude(this.source,!this.state.include)).id('chat.pickQuestions')
           }
         }.layoutWeight(1).justifyContent(FlexAlign.End)
@@ -114,6 +132,28 @@ export struct PhoneChatForwardPicker {
   @Local editingSearch:boolean=false;
   @Local compactSheet:boolean=false;
   @Local private env: NativeEnvironment = nativeEnvironment;
+  private mounted:boolean=false;
+  private actionSeq:number=0;
+  private localBusy:boolean=false;
+  private busyState?:PhoneChatForward=undefined;
+
+  private clearOwnedBusy():void {
+    const owned=this.busyState;
+    if(owned){this.busyState=undefined;owned.busy=false;}
+  }
+  aboutToAppear():void { this.mounted=true; }
+  aboutToDisappear():void {
+    this.mounted=false;
+    this.actionSeq++;
+    this.localBusy=false;
+    this.clearOwnedBusy();
+  }
+  @Monitor('source','source.profile','state','state.choosing')
+  pickerContextChanged():void {
+    this.actionSeq++;
+    this.localBusy=false;
+    this.clearOwnedBusy();
+  }
   private measureSheet(area:Area):void {
     const window=this.getUIContext().px2vp(nativeEnvironment.windowHeightPx);
     // Sheets report positions in their own native window. Use their height only when the keyboard is absent.
@@ -135,13 +175,40 @@ export struct PhoneChatForwardPicker {
     return machine ? machine+' · '+time : time;
   }
   @Computed get groups():ForwardSection[] {return this.state.sections(this.source);}
-  private async pick(row:ResourceRow):Promise<void>{if(await this.state.choose(this.source,row))this.onTarget(row);}
-  private async newAgent():Promise<void>{if(await this.state.chooseNewAgent(this.source))this.onNewAgent();}
+  private async pick(row:ResourceRow):Promise<void>{
+    if(!this.mounted||this.localBusy||this.state.busy)return;
+    const seq=++this.actionSeq,source=this.source,state=this.state;
+    const scope=source.scope(),generation=source.connectionGeneration();
+    this.localBusy=true;
+    try{
+      if(await state.choose(source,row) && this.mounted && seq===this.actionSeq && this.source===source && this.state===state && source.owns(generation,scope))this.onTarget(row);
+    }catch(_){}finally{if(seq===this.actionSeq)this.localBusy=false;}
+  }
+  private async newAgent():Promise<void>{
+    if(!this.mounted||this.localBusy||this.state.busy)return;
+    const seq=++this.actionSeq,source=this.source,state=this.state;
+    const scope=source.scope(),generation=source.connectionGeneration();
+    this.localBusy=true;
+    try{
+      if(await state.chooseNewAgent(source) && this.mounted && seq===this.actionSeq && this.source===source && this.state===state && source.owns(generation,scope))this.onNewAgent();
+    }catch(_){}finally{if(seq===this.actionSeq)this.localBusy=false;}
+  }
   private async share():Promise<void> {
-    if(this.state.busy)return;
-    const source=this.source,valid=():boolean=>this.state.isChoosing(source);this.state.busy=true;
-    try {const done=await this.state.complete(source,true,valid,true);if(valid())await shareForwardImages(this.getUIContext().getHostContext() as common.UIAbilityContext,done,valid);}
-    catch(e){if(valid())this.state.error=(e as Error).message || 'failed';}finally{if(valid())this.state.busy=false;}
+    if(!this.mounted||this.localBusy||this.state.busy||!this.state.isChoosing(this.source))return;
+    const seq=++this.actionSeq,source=this.source,state=this.state;
+    const scope=source.scope(),generation=source.connectionGeneration();
+    const valid=():boolean=>this.mounted && seq===this.actionSeq && this.source===source && this.state===state && source.owns(generation,scope) && state.isChoosing(source);
+    this.localBusy=true;
+    this.busyState=state;
+    state.busy=true;
+    try {const done=await state.complete(source,true,valid,true);if(valid())await shareForwardImages(this.getUIContext().getHostContext() as common.UIAbilityContext,done,valid);}
+    catch(e){if(valid())state.error=(e as Error).message || 'failed';}
+    finally{
+      if(seq===this.actionSeq){
+        this.localBusy=false;
+        this.clearOwnedBusy();
+      }
+    }
   }
   @Builder option(title:string,detail:string,icon:Resource,id:string,run:()=>void) {
     Row({space:12}){

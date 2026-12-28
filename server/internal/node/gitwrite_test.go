@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -76,7 +77,7 @@ func TestGitStageAndCommit(t *testing.T) {
 	}
 }
 
-func stagedPaths(st *GitStatus) []string {
+func stagedPaths(st *gitops.GitStatus) []string {
 	var out []string
 	for _, f := range st.Files {
 		if f.Index != "." && f.Index != "?" {
@@ -254,7 +255,7 @@ func TestGitBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
-	for _, b := range out["branches"].([]GitBranch) {
+	for _, b := range out["branches"].([]gitops.GitBranch) {
 		name := b.Name
 		if b.Current {
 			name += "*"

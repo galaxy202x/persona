@@ -164,7 +164,7 @@ cannot stream (Orca, #19324), and more).
 | --- | --- |
 | Session recognition | Prefer a session ID supplied by the host; otherwise scan claude / codex process environments, find the pane via each host's `PaneEnv()`, then read `sessions/<pid>.json` (Codex uses thread names, TRAE CLI uses an owner file). `personad hook` reads pane variables for every host |
 | State detection | Use host-reported state when available; otherwise infer from the screen (as for TRAE CLI), keep corrections such as `codexTurnOver`, then let the hub map to unified states (`docs/protocol/agent-states.md`) |
-| Pre-send checks | If the host reads colored screens: full draft / gray-text detection and extra Enter (`checkPane`, `ensureSubmitted`); plain text only (`host.PlainScreen`): dialogs, and drafts where the host hands back the input box (Orca, where the box probe tells Claude's grey suggestion from a draft before a message or one of Persona's own slash commands, and Clear and Send clears a one-row draft, #19340) |
+| Pre-send checks | If the host reads colored screens: full draft / gray-text detection and extra Enter (`checkPane`, `claude.Confirm`); plain text only (`host.PlainScreen`): dialogs, and drafts where the host hands back the input box (Orca, where the box probe tells Claude's grey suggestion from a draft before a message or one of Persona's own slash commands, and Clear and Send clears a one-row draft, #19340) |
 | Capability reporting | Each session carries what its host and runtime can do, and the terminal browser gets each host's `abilities` (#17053); the apps hide what is not offered |
 
 Space ids carry no host kind, so a session's row names its host (`space_kind`), and a space rename goes to the enabled host that lists it

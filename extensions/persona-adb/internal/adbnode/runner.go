@@ -104,6 +104,49 @@ func ctxErrorResult(ctx context.Context, err error) adbwire.Result {
 	return adbwire.Result{OK: false, ExitCode: -1, Error: "canceled", Message: "adb command canceled"}
 }
 
+func redactPathText(s, path, replacement string) string {
+	if s == "" || path == "" || path == "." || path == string(filepath.Separator) {
+		return s
+	}
+	return strings.ReplaceAll(s, path, replacement)
+}
+
+// redactHostText removes node host paths from error text before it leaves the
+// node: the resolved adb binary, the user's home directory, and any extra
+// caller-supplied absolute paths.
+func (r *Runner) redactHostText(s, bin string, extra ...string) string {
+	if s == "" {
+		return s
+	}
+	if bin != "" {
+		base := filepath.Base(bin)
+		if base == "." || base == string(filepath.Separator) || base == "" {
+			base = "adb"
+		}
+		s = redactPathText(s, bin, base)
+	}
+	for _, p := range extra {
+		if p == "" || p == "." || p == string(filepath.Separator) {
+			continue
+		}
+		base := filepath.Base(p)
+		if base == "." || base == string(filepath.Separator) || base == "" {
+			base = "path"
+		}
+		s = redactPathText(s, p, base)
+	}
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		s = redactPathText(s, home, "~")
+	}
+	return s
+}
+
+func (r *Runner) redactResultHostText(res *adbwire.Result, bin string, extra ...string) {
+	res.Stdout = r.redactHostText(res.Stdout, bin, extra...)
+	res.Stderr = r.redactHostText(res.Stderr, bin, extra...)
+	res.Message = r.redactHostText(res.Message, bin, extra...)
+}
+
 func validateOptionalSerial(serial string) (string, error) {
 	if strings.TrimSpace(serial) == "" {
 		return "", nil
@@ -170,6 +213,10 @@ func isExecutableFile(p string) bool {
 
 // run executes one adb invocation and maps the result to the wire shape.
 func (r *Runner) run(ctx context.Context, timeoutS int, maxOut int, args ...string) adbwire.Result {
+	return r.runWithRedactions(ctx, timeoutS, maxOut, nil, args...)
+}
+
+func (r *Runner) runWithRedactions(ctx context.Context, timeoutS, maxOut int, extraPaths []string, args ...string) adbwire.Result {
 	if err := ctx.Err(); err != nil {
 		return ctxErrorResult(ctx, err)
 	}
@@ -222,6 +269,7 @@ func (r *Runner) run(ctx context.Context, timeoutS int, maxOut int, args ...stri
 			res.Error = "canceled"
 			res.Message = "adb command canceled"
 		}
+		r.redactResultHostText(&res, bin, extraPaths...)
 		return res
 	}
 	if runErr != nil {
@@ -234,14 +282,18 @@ func (r *Runner) run(ctx context.Context, timeoutS int, maxOut int, args ...stri
 		res.OK = false
 		if isMissingExec(runErr) {
 			res.Error = "adb_missing"
+			res.Message = "adb executable not found"
 		} else {
 			res.Error = "exit_nonzero"
+			if res.Stderr != "" {
+				res.Message = strings.TrimSpace(firstLines(res.Stderr, 3))
+			} else if exitErr != nil {
+				res.Message = fmt.Sprintf("adb exited with status %d", res.ExitCode)
+			} else {
+				res.Message = "adb command failed"
+			}
 		}
-		if res.Stderr == "" {
-			res.Message = runErr.Error()
-		} else {
-			res.Message = strings.TrimSpace(firstLines(res.Stderr, 3))
-		}
+		r.redactResultHostText(&res, bin, extraPaths...)
 		return res
 	}
 	res.OK = true
@@ -415,18 +467,22 @@ func (r *Runner) Screenshot(ctx context.Context, serial string) adbwire.Result {
 	}
 	if runErr != nil {
 		code := "exit_nonzero"
+		msg := strings.TrimSpace(stderr.String())
 		if isMissingExec(runErr) {
 			code = "adb_missing"
+			msg = "adb executable not found"
+		} else if msg == "" {
+			if ec := exitCode(runErr); ec >= 0 {
+				msg = fmt.Sprintf("adb exited with status %d", ec)
+			} else {
+				msg = "adb command failed"
+			}
 		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = runErr.Error()
-		}
-		return adbwire.Result{OK: false, ExitCode: exitCode(runErr), Error: code, Message: msg}
+		return adbwire.Result{OK: false, ExitCode: exitCode(runErr), Error: code, Message: r.redactHostText(msg, bin)}
 	}
 	data := stdout.Bytes()
 	if len(data) < 8 || !bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
-		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_png", Message: "screencap did not return a PNG; device may be locked or unsupported", Stderr: stderr.String()}
+		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_png", Message: "screencap did not return a PNG; device may be locked or unsupported", Stderr: r.redactHostText(stderr.String(), bin)}
 	}
 	return adbwire.Result{
 		OK:       true,
@@ -524,9 +580,14 @@ func (r *Runner) Install(ctx context.Context, serial, apkPath string, reinstall 
 	if !filepath.IsAbs(p) {
 		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "install path must be an absolute path on the node"}
 	}
+	p = filepath.Clean(p)
 	fi, err := os.Lstat(p)
 	if err != nil {
-		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "install path not accessible: " + err.Error()}
+		msg := "install path is not accessible"
+		if errors.Is(err, os.ErrNotExist) {
+			msg = "install path does not exist"
+		}
+		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: msg}
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "install path must not be a symlink"}
@@ -534,15 +595,36 @@ func (r *Runner) Install(ctx context.Context, serial, apkPath string, reinstall 
 	if !fi.Mode().IsRegular() {
 		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "install path must be a regular file"}
 	}
+	apkFile, err := openInstallFileNoFollow(p)
+	if err != nil {
+		msg := "install path is not accessible"
+		if errors.Is(err, os.ErrNotExist) {
+			msg = "install path does not exist"
+		}
+		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: msg}
+	}
+	fstat, err := apkFile.Stat()
+	if err != nil {
+		_ = apkFile.Close()
+		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "install path is not accessible"}
+	}
+	if !fstat.Mode().IsRegular() {
+		_ = apkFile.Close()
+		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "install path must be a regular file"}
+	}
+	if err := apkFile.Close(); err != nil {
+		return adbwire.Result{OK: false, ExitCode: -1, Error: "bad_args", Message: "install path is not accessible"}
+	}
 	args := []string{"install"}
 	if reinstall {
 		args = append(args, "-r")
 	}
-	args = append(args, filepath.Clean(p))
+	args = append(args, p)
 	if timeoutS <= 0 {
 		timeoutS = MaxTimeoutSeconds
 	}
-	return r.run(ctx, timeoutS, 8192, targetArgs(cleanSerial, args...)...)
+	res := r.runWithRedactions(ctx, timeoutS, 8192, []string{p}, targetArgs(cleanSerial, args...)...)
+	return res
 }
 
 // Disconnect executes host-side `adb disconnect [host:port]` directly without

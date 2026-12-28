@@ -26,14 +26,15 @@ export struct SshSettingsPage {
   @Local error: string = '';
   private mounted: boolean = false;
   private visit: number = 0;
+  private opSeq: number = 0;
 
-  aboutToAppear(): void { this.mounted = true; this.visit++; this.restore(); }
-  aboutToDisappear(): void { this.mounted = false; this.clearSecrets(); this.visit++; }
+  aboutToAppear(): void { this.mounted = true; this.visit++; this.opSeq++; this.restore(); }
+  aboutToDisappear(): void { this.mounted = false; this.clearSecrets(); this.visit++; this.opSeq++; this.busy = false; }
   @Monitor('active') visibilityChanged(): void {
-    this.visit++; this.clearSecrets(); if (this.active && this.mounted) this.restore();
+    this.visit++; this.opSeq++; this.clearSecrets(); this.busy = false; if (this.active && this.mounted) this.restore();
   }
-  @Monitor('tunnel.loaded') loadedChanged(): void {
-    this.visit++; this.clearSecrets(); if (this.active && this.mounted) this.restore();
+  @Monitor('tunnel', 'tunnel.loaded') loadedChanged(): void {
+    this.visit++; this.opSeq++; this.clearSecrets(); this.busy = false; if (this.active && this.mounted) this.restore();
   }
   private clearSecrets(): void { this.privateKey = ''; this.passphrase = ''; }
   private restore(): void {
@@ -53,17 +54,17 @@ export struct SshSettingsPage {
   private alwaysChanged(value: boolean): void {
     this.always = value;
     const old = this.tunnel.configuration;
-    if (this.busy || !old.enabled || old.sshHost !== this.sshHost.trim() || old.sshPort !== Number(this.sshPort) ||
+    if (!this.mounted || !this.active || !this.tunnel.loaded || this.busy || !old.enabled || old.sshHost !== this.sshHost.trim() || old.sshPort !== Number(this.sshPort) ||
       old.username !== this.username.trim() || old.hostKey !== this.hostKey.trim() || this.privateKey || this.passphrase) return;
     const kept = old.destination(this.tunnel.profileAddress()), next = old.copy(); this.applySettings(next);
     const draft = next.destination(this.tunnel.profileAddress());
     if (next.routePolicy === old.routePolicy || kept.host !== draft.host || kept.port !== draft.port) return;
-    this.save(next,this.visit,this.tunnel);
+    void this.save(next, this.visit, this.tunnel);
   }
   private current(visit: number, tunnel: SshTunnel): boolean { return this.mounted && this.active && this.visit === visit && this.tunnel === tunnel; }
   private confirmSave(): void {
     if (this.busy || !this.tunnel.loaded || !this.mounted || !this.active) return;
-    const visit = this.visit, tunnel = this.tunnel;
+    const visit = this.visit, tunnel = this.tunnel, opSeq = this.opSeq;
     const config = tunnel.configuration.copy(); config.enabled = true; config.sshHost = this.sshHost.trim();
     config.sshPort = Number(this.sshPort); config.username = this.username.trim(); config.hostKey = this.hostKey.trim();
     this.applySettings(config);
@@ -72,23 +73,38 @@ export struct SshSettingsPage {
       message: tr('ssh_verify_message') + '\n\n' + config.sshHost + ':' + String(config.sshPort) + '\n' + config.hostKey,
       primaryButton: { value: tr('cancel'), action: (): void => {} },
       secondaryButton: { value: tr('ssh_verified_enable'), action: (): void => {
-        if (this.current(visit, tunnel)) this.save(config, visit, tunnel);
+        if (
+          this.current(visit, tunnel) &&
+          opSeq === this.opSeq &&
+          !this.busy &&
+          tunnel.loaded &&
+          this.sshHost.trim() === config.sshHost &&
+          Number(this.sshPort) === config.sshPort &&
+          this.username.trim() === config.username &&
+          this.hostKey.trim() === config.hostKey
+        ) {
+          void this.save(config, visit, tunnel);
+        }
       } }
     });
   }
   private async save(config: SshConfiguration, visit: number, tunnel: SshTunnel): Promise<void> {
+    if (this.busy || !tunnel.loaded || !this.current(visit, tunnel)) return;
+    const op = ++this.opSeq;
     const key = this.privateKey, phrase = this.passphrase; this.clearSecrets(); this.busy = true; this.error = '';
     try {
-      await tunnel.save(config, key, phrase, true, (): boolean => this.current(visit, tunnel));
-      if (this.current(visit, tunnel)) this.onSaved();
-    } catch (error) { if (this.current(visit, tunnel)) this.error = (error as Error).message; }
-    finally { if (this.current(visit, tunnel)) this.busy = false; }
+      await tunnel.save(config, key, phrase, true, (): boolean => this.current(visit, tunnel) && op === this.opSeq);
+      if (this.current(visit, tunnel) && op === this.opSeq) this.onSaved();
+    } catch (error) { if (this.current(visit, tunnel) && op === this.opSeq) this.error = (error as Error).message; }
+    finally { if (op === this.opSeq) this.busy = false; }
   }
   private async disable(): Promise<void> {
-    const visit = this.visit, tunnel = this.tunnel; this.busy = true; this.error = ''; this.clearSecrets();
-    try { await tunnel.disable(); if (this.current(visit, tunnel)) this.onSaved(); }
-    catch (_) { if (this.current(visit, tunnel)) this.error = 'ssh_storage_failed'; }
-    finally { if (this.current(visit, tunnel)) this.busy = false; }
+    if (this.busy || !this.tunnel.loaded || !this.mounted || !this.active) return;
+    const visit = this.visit, tunnel = this.tunnel, op = ++this.opSeq;
+    this.busy = true; this.error = ''; this.clearSecrets();
+    try { await tunnel.disable(); if (this.current(visit, tunnel) && op === this.opSeq) this.onSaved(); }
+    catch (_) { if (this.current(visit, tunnel) && op === this.opSeq) this.error = 'ssh_storage_failed'; }
+    finally { if (op === this.opSeq) this.busy = false; }
   }
   private status(): string {
     if (!this.tunnel.loaded) return this.tunnel.error || 'ssh_loading';

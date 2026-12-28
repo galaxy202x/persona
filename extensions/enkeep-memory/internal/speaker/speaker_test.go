@@ -19,6 +19,17 @@ func lines(ls ...string) []norm.Line {
 
 var owner = OwnerOf(wire.KBOwner{Name: "user-a", Aliases: []string{"ua"}, Handles: []wire.KBHandle{{Kind: "email", Value: "me@example.com"}}}, nil)
 
+func TestUnverifiedSpeakerRemainsUnresolved(t *testing.T) {
+	u := Unit{Source: "persona", Lines: lines("10:00 " + voice.UnverifiedSpeaker + ": synthetic channel note")}
+	r := Resolve(u, owner)
+	if r.Who[1] != "" || r.Why[1] != WhyNone {
+		t.Fatalf("unverified speaker attribution: who=%q why=%q, want unresolved", r.Who[1], r.Why[1])
+	}
+	if auth := r.Authority[1]; auth != "" {
+		t.Fatalf("unverified speaker authority = %q, want empty (not owner and not automated/other)", auth)
+	}
+}
+
 func TestGroupUniqueSelfAndSameName(t *testing.T) {
 	u := Unit{Entity: "chats", Source: "lark", Kind: "group", Members: []Person{
 		{ID: "lark-1", Name: "person-b"}, {ID: "lark-2", Name: "person-c"}, {ID: "lark-3", Name: "person-c"},

@@ -3,6 +3,8 @@
 package agyprocs
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,4 +27,25 @@ func TestWriteFindsACommand(t *testing.T) {
 		return err == nil && runs && otherErr == nil && otherRuns && allErr == nil && started &&
 			slices.Equal(l.Commands[id], []int64{own.at}) && slices.Contains(l.Commands[""], other.at)
 	})
+}
+
+// An agy in a terminal has the lock of the conversation it is at open; one that Persona drives has none.
+func TestHoldsPresence(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "presence")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"notes.lock": false, one + ".db": false, one + ".lock": true} {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := holdsPresence(os.Getpid()); got != want {
+			t.Errorf("with %s open: %v", name, got)
+		}
+		_ = f.Close()
+	}
+	if holdsPresence(os.Getpid()) {
+		t.Error("a lock that was let go of still counts")
+	}
 }

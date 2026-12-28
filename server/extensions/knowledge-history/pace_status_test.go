@@ -32,7 +32,7 @@ func TestHistoryPaceStatusIndependentRecovery(t *testing.T) {
 				if st.LastSlow == nil || st.LastSlow.Args["ms"] != latest {
 					t.Fatalf("source slowdown = %+v, want %s ms", st.LastSlow, latest)
 				}
-				out, err := ht.driver.Call(context.Background(), "kb_history_status", nil)
+				out, err := ht.driver.control.Call(context.Background(), "kb_history_status", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -92,7 +92,7 @@ func TestHistoryPaceStatusIndependentRecovery(t *testing.T) {
 
 func TestHistoryPaceStatusMissingTracks(t *testing.T) {
 	ht := newHistoryTest(t, &fakeHistory{})
-	tools := ht.driver
+	tools := ht.driver.control
 	status := func() string {
 		return tools.historyStatusText(context.Background(), testLanguage{}, ht.e, ht.cfg, testSource)
 	}

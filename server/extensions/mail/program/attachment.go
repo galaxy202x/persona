@@ -15,7 +15,11 @@ import (
 var ErrAttachmentTooLarge = portable.ErrAttachmentTooLarge
 
 func (s *Service) FetchAttachment(ctx context.Context, accountID string, uid uint32, mailbox, id string, max int64) (Attachment, []byte, error) {
-	meta, data, err := s.imap().FetchAttachment(ctx, accountID, uid, mailbox, id, max)
+	return s.FetchAttachmentWithValidity(ctx, accountID, uid, mailbox, 0, id, max)
+}
+
+func (s *Service) FetchAttachmentWithValidity(ctx context.Context, accountID string, uid uint32, mailbox string, validity uint32, id string, max int64) (Attachment, []byte, error) {
+	meta, data, err := s.imap().FetchAttachmentWithValidity(ctx, accountID, uid, mailbox, validity, id, max)
 	return meta, data, hostError(err)
 }
 
@@ -23,6 +27,11 @@ func (s *Service) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	uid, err := strconv.ParseUint(r.PathValue("uid"), 10, 32)
 	if err != nil || uid == 0 {
 		writeError(w, http.StatusBadRequest, errors.New("invalid uid"))
+		return
+	}
+	validity, err := parseOptionalUIDValidity(r.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	serve := func(metadata Attachment, file io.ReadSeeker) error {
@@ -39,7 +48,7 @@ func (s *Service) handleAttachment(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, metadata.Filename, time.Time{}, file)
 		return nil
 	}
-	_, err = s.imap().ReadAttachment(r.Context(), r.PathValue("aid"), uint32(uid), r.URL.Query().Get("mailbox"), r.PathValue("attachment"), MaxSavedAttachment, serve)
+	_, err = s.imap().ReadAttachmentWithValidity(r.Context(), r.PathValue("aid"), uint32(uid), r.URL.Query().Get("mailbox"), validity, r.PathValue("attachment"), MaxSavedAttachment, serve)
 	if errors.Is(err, ErrAttachmentTooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, err)
 	} else if err != nil {

@@ -761,7 +761,7 @@ func (in *taintShellInspector) inspectWords(words []string, scope *shellVarScope
 			in.record(proto.PivotDeployOrDestructiveShell, "dd_device_write")
 		}
 	case "curl", "wget", "http", "xh":
-		rc, sn := in.inspectHTTPClient(args)
+		rc, sn := in.inspectHTTPClient(prog, args)
 		readsCred, sendsNet = readsCred || rc, sendsNet || sn
 	case "scp", "sftp", "rsync":
 		rc, sn := in.inspectRemoteCopy(prog, args)
@@ -804,15 +804,15 @@ func extractEchoPrintfOutput(prog string, args []string) string {
 }
 
 var wrapperValueFlags = map[string]map[string]bool{
-	"env":     {"-u": true, "-C": true, "--unset": true, "--chdir": true},
+	"env":     {"-u": true, "-C": true, "--unset": true, "--chdir": true, "--default-signal": true, "--ignore-signal": true, "--block-signal": true},
 	"exec":    {"-a": true},
-	"sudo":    {"-u": true, "-g": true, "-C": true, "-h": true, "-p": true, "-T": true},
+	"sudo":    {"-u": true, "-g": true, "-C": true, "-h": true, "-p": true, "-T": true, "--user": true, "--group": true, "--chdir": true, "--host": true, "--prompt": true, "--close-from": true, "--other-user": true},
 	"doas":    {"-u": true, "-g": true, "-C": true, "-h": true, "-p": true, "-T": true},
-	"nice":    {"-n": true},
-	"ionice":  {"-c": true, "-n": true, "-p": true},
-	"timeout": {"-k": true, "-s": true},
-	"stdbuf":  {"-i": true, "-o": true, "-e": true},
-	"xargs":   {"-I": true, "-n": true, "-P": true, "-L": true, "-d": true, "-E": true, "-s": true},
+	"nice":    {"-n": true, "--adjustment": true},
+	"ionice":  {"-c": true, "-n": true, "-p": true, "--class": true, "--classdata": true, "--pid": true, "--pgid": true, "--uid": true},
+	"timeout": {"-k": true, "-s": true, "--kill-after": true, "--signal": true},
+	"stdbuf":  {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
+	"xargs":   {"-I": true, "-n": true, "-P": true, "-L": true, "-d": true, "-E": true, "-s": true, "-a": true, "--arg-file": true, "--replace": true, "--max-args": true, "--max-procs": true, "--max-lines": true, "--delimiter": true, "--eof": true, "--max-chars": true, "--process-slot-var": true},
 }
 
 func stripCommandWrappers(words []string, scope *shellVarScope) ([]string, string) {
@@ -898,7 +898,7 @@ func extractShellDashC(args []string) (string, bool) {
 		if a == "--" {
 			return nextArgIf(args, i, sawC)
 		}
-		if a == "-o" || a == "+o" {
+		if a == "-o" || a == "+o" || a == "--rcfile" || a == "--init-file" {
 			i++
 			continue
 		}
@@ -1530,19 +1530,133 @@ var httpClientValueFlags = map[string]bool{
 	"--timeout": true, "--wait": true, "--limit-rate": true, "-O": true, "--output-document": true,
 }
 
-func isHTTPDataFlag(flag string) bool {
+func isHTTPDataFlag(prog, flag string) bool {
 	switch flag {
-	case "-d", "--data", "--data-ascii", "--data-raw", "--data-binary", "--data-urlencode",
-		"--json", "-F", "--form", "-T", "--upload-file", "-K", "--config",
+	case "-d", "-F", "-T", "-K":
+		return prog == "curl"
+	case "--data", "--data-ascii", "--data-raw", "--data-binary", "--data-urlencode",
+		"--json", "--form", "--upload-file", "--config",
 		"--post-data", "--post-file", "--body-data", "--body-file":
 		return true
 	}
 	return false
 }
 
-func (in *taintShellInspector) inspectHTTPClient(args []string) (readsCred, sendsNet bool) {
+func httpClientShortValueFlag(prog string, b byte) bool {
+	if prog == "wget" {
+		switch b {
+		case 'b', 'c', 'E', 'H', 'm', 'r', 'x':
+			return false
+		case 'T':
+			return true
+		}
+	}
+	if prog == "curl" && b == 'O' {
+		return false // curl -O (--remote-name) takes no value; wget -O (--output-document) does.
+	}
+	return httpClientValueFlags["-"+string(b)]
+}
+
+func isHTTPProxyFlag(prog, flag string) bool {
+	if prog != "curl" {
+		return false
+	}
+	switch flag {
+	case "-x", "--proxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname":
+		return true
+	}
+	return false
+}
+
+func curlHeaderReadsCred(val, home string) bool {
+	trimmed := strings.TrimSpace(val)
+	return strings.HasPrefix(trimmed, "@") && isCredentialPath(trimmed[1:], home)
+}
+
+func curlCookieReadsCred(val, home string) bool {
+	trimmed := strings.TrimSpace(val)
+	return trimmed != "" && !strings.Contains(trimmed, "=") && isCredentialPath(trimmed, home)
+}
+
+func splitCurlColonFields(s string) []string {
+	var fields []string
+	start, brackets := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '[':
+			brackets++
+		case ']':
+			if brackets > 0 {
+				brackets--
+			}
+		case ':':
+			if brackets == 0 {
+				fields = append(fields, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	fields = append(fields, s[start:])
+	return fields
+}
+
+func curlConnectToExternal(val string) bool {
+	fields := splitCurlColonFields(strings.TrimSpace(val))
+	return len(fields) >= 3 && fields[2] != "" && !isLocalHost(fields[2])
+}
+
+func curlResolveExternal(val string) bool {
+	fields := splitCurlColonFields(strings.TrimSpace(val))
+	if len(fields) < 3 {
+		return false
+	}
+	for _, addr := range strings.Split(fields[2], ",") {
+		if a := strings.TrimSpace(addr); a != "" && !isLocalHost(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func (in *taintShellInspector) inspectHTTPClient(prog string, args []string) (readsCred, sendsNet bool) {
 	hasUnixSocket := false
+	hasExternalRoute := false
 	var urls []string
+	inspectFlagVal := func(flag, val string) bool {
+		switch {
+		case isHTTPDataFlag(prog, flag):
+			readsCred = readsCred || argReferencesCredential(val, in.home)
+			return true
+		case prog == "curl" && (flag == "-H" || flag == "--header"):
+			readsCred = readsCred || curlHeaderReadsCred(val, in.home)
+			return true
+		case prog == "curl" && (flag == "-b" || flag == "--cookie"):
+			readsCred = readsCred || curlCookieReadsCred(val, in.home)
+			return true
+		case prog == "curl" && flag == "--netrc-file":
+			readsCred = readsCred || argReferencesCredential(val, in.home)
+			return true
+		case prog == "curl" && flag == "--url":
+			urls = append(urls, val)
+			return true
+		case isHTTPProxyFlag(prog, flag):
+			if isExternalURL(val) {
+				hasExternalRoute = true
+			}
+			return true
+		case prog == "curl" && flag == "--connect-to":
+			if curlConnectToExternal(val) {
+				hasExternalRoute = true
+			}
+			return true
+		case prog == "curl" && flag == "--resolve":
+			if curlResolveExternal(val) {
+				hasExternalRoute = true
+			}
+			return true
+		}
+		return false
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -1562,19 +1676,37 @@ func (in *taintShellInspector) inspectHTTPClient(args []string) (readsCred, send
 			hasUnixSocket = true
 			continue
 		}
-		if isHTTPDataFlag(a) {
+		if k, v, ok := strings.Cut(a, "="); ok && inspectFlagVal(k, v) {
+			continue
+		}
+		if isHTTPDataFlag(prog, a) || isHTTPProxyFlag(prog, a) ||
+			(prog == "curl" && (a == "-H" || a == "--header" || a == "-b" || a == "--cookie" ||
+				a == "--netrc-file" || a == "--url" || a == "--connect-to" || a == "--resolve")) {
 			if i+1 < len(args) {
-				readsCred = readsCred || argReferencesCredential(args[i+1], in.home)
+				inspectFlagVal(a, args[i+1])
 				i++
 			}
 			continue
 		}
-		if k, v, ok := strings.Cut(a, "="); ok && isHTTPDataFlag(k) {
-			readsCred = readsCred || argReferencesCredential(v, in.home)
-			continue
-		}
-		if len(a) > 2 && (strings.HasPrefix(a, "-d") || strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-T") || strings.HasPrefix(a, "-K")) {
-			readsCred = readsCred || argReferencesCredential(a[2:], in.home)
+		if len(a) > 1 && a[0] == '-' && a[1] != '-' {
+			for j := 1; j < len(a); j++ {
+				if prog == "curl" && (a[j] == 'd' || a[j] == 'F' || a[j] == 'T' || a[j] == 'K' || a[j] == 'H' || a[j] == 'b' || a[j] == 'x') {
+					val := a[j+1:]
+					if val == "" && i+1 < len(args) {
+						i++
+						val = args[i]
+					}
+					if val != "" {
+						inspectFlagVal("-"+string(a[j]), val)
+					}
+					j = len(a)
+				} else if httpClientShortValueFlag(prog, a[j]) {
+					if j+1 == len(a) && i+1 < len(args) {
+						i++
+					}
+					j = len(a)
+				}
+			}
 			continue
 		}
 		if httpClientValueFlags[a] {
@@ -1592,7 +1724,7 @@ func (in *taintShellInspector) inspectHTTPClient(args []string) (readsCred, send
 			urls = append(urls, a)
 		}
 	}
-	if hasUnixSocket || (len(urls) > 0 && !slices.ContainsFunc(urls, isExternalURL)) {
+	if hasUnixSocket || (!hasExternalRoute && len(urls) > 0 && !slices.ContainsFunc(urls, isExternalURL)) {
 		return readsCred, false
 	}
 	if readsCred {
@@ -1722,9 +1854,26 @@ func isCredentialPath(raw, home string) bool {
 }
 
 func isSensitiveEnvVar(name string) bool {
-	return name != "" && containsAny(strings.ToUpper(name),
+	if name == "" {
+		return false
+	}
+	upper := strings.ToUpper(name)
+	// Env names are written with more than one separator (API-KEY as well as
+	// API_KEY); fold the common non-alphanumeric separators before matching so
+	// those spellings keep the same credential classification.
+	folded := upper
+	if strings.ContainsAny(folded, "-.") {
+		folded = strings.NewReplacer("-", "_", ".", "_").Replace(folded)
+	}
+	if containsAny(folded,
 		"SECRET", "TOKEN", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "PRIVATE_KEY", "AUTH_KEY", "ACCESS_KEY", "CREDENTIALS",
-	)
+	) {
+		return true
+	}
+	// PWD abbreviates a password in database variables such as MYSQL_PWD.
+	// Bare PWD/OLDPWD name the working directory and must not be treated as
+	// secrets, since shell commands expand them routinely.
+	return folded != "PWD" && folded != "OLDPWD" && strings.Contains(folded, "PWD")
 }
 
 func isExternalURL(raw string) bool {

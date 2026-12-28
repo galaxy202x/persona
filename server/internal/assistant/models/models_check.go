@@ -3,6 +3,7 @@ package models
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -17,6 +18,29 @@ import (
 )
 
 const LauncherCheckTimeout = 100 * time.Second
+
+func (c *Component) CheckModelGroup(ctx context.Context, id string, v json.RawMessage, machine string) ([]byte, error) {
+	providerID, err := ModelGroupProviderValue(v)
+	if err != nil {
+		return nil, err
+	}
+	providers := c.ModelProviders(ctx)
+	p, err := c.ModelPurpose(ctx, id, providers)
+	if err != nil {
+		return nil, err
+	}
+	provider, err := ModelGroupProviderChoice(p, providers, providerID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, LauncherCheckTimeout)
+	defer cancel()
+	machine, check, err := c.CheckModelProvider(ctx, provider, machine, "model_run")
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"key": ModelKey(id), "provider": providerID, "machine": machine, "check": check, "api_warning": c.BindingAPIWarning(ctx, p.Kind, assistantwire.ModelBinding{Provider: providerID, Model: provider.Model})})
+}
 
 var errNoLauncherCheckMachine = errors.New("no machine to test on")
 

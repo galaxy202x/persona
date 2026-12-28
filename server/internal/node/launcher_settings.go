@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -477,24 +478,6 @@ func readModelSettingsKey(path string) ([]byte, error) {
 // that does gets the hooks as a plugin (hooksplugin.go), and nothing of the launcher's is replaced, a function's
 // --settings too, which no merge can see.
 
-// pluginWorktreeCwd identifies a working directory below the node's disposable plugin root. The scope helpers
-// resolve symlinks on both sides so a link out of the root keeps the user's normal startup behavior.
-func (n *Node) pluginWorktreeCwd(cwd string) bool {
-	return n.pluginWorktreeStartCwd(cwd) != ""
-}
-
-func (n *Node) pluginWorktreeStartCwd(cwd string) string {
-	if cwd == "" {
-		return ""
-	}
-	cwd = realPath(cwd)
-	rel, err := filepath.Rel(realPath(n.pluginWorktreesDir()), cwd)
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
-		return ""
-	}
-	return cwd
-}
-
 func (n *Node) pluginWorktreesDir() string {
 	root := n.dir
 	if root == "" {
@@ -575,7 +558,7 @@ func claudeMdExcludes(s map[string]any) []string {
 // claudeSettings is the --settings a Claude Code launch passes. cwd is where Claude runs and resolves an alias's
 // relative settings path. Settings for a plugin worktree have their own filenames.
 func (n *Node) claudeSettings(ctx context.Context, launcher, ours, cwd string, configDir ...string) string {
-	return n.mergeClaudeStartSettings(ctx, launcher, ours, cwd, n.pluginWorktreeStartCwd(cwd), configDir...)
+	return n.mergeClaudeStartSettings(ctx, launcher, ours, cwd, claude.PluginWorktreeStartCwd(cwd, n.pluginWorktreesDir()), configDir...)
 }
 
 func (n *Node) mergeClaudeStartSettings(ctx context.Context, launcher, ours, cwd, worktreeCwd string, configDir ...string) string {

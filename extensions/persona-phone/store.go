@@ -112,21 +112,54 @@ func openWriteStore(dir string) (*writeStore, error) {
 			return nil, errors.New("invalid Persona Phone write receipt")
 		}
 	}
+	if len(s.entries) > maxReceiptEntries {
+		return nil, errors.New("invalid Persona Phone write receipt: receipt history exceeds capacity")
+	}
 	return s, nil
 }
 
+// preWriteErr marks an error raised before any remote phone-control action was
+// dispatched, allowing commitWithReplay to roll back the pending receipt
+// instead of permanently blocking the request_id.
+type preWriteErr struct{ err error }
+
+func (e preWriteErr) Error() string { return e.err.Error() }
+func (e preWriteErr) Unwrap() error { return e.err }
+
+func asPreWriteErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return preWriteErr{err: err}
+}
+
+func runWriteAction(fn func() (string, error)) (text string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			text = ""
+			err = fmt.Errorf("internal panic during write action: %v", r)
+		}
+	}()
+	return fn()
+}
+
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {
+	text, _, err := s.commitWithReplay(id, key, fn)
+	return text, err
+}
+
+func (s *writeStore) commitWithReplay(id, key string, fn func() (string, error)) (string, bool, error) {
 	if s == nil {
-		return "", errors.New("Persona Phone write store is unavailable")
+		return "", false, errors.New("Persona Phone write store is unavailable")
 	}
 	if len(id) == 0 || len(id) > maxReceiptKeyLen {
-		return "", fmt.Errorf("%w: write receipt key must be nonempty and at most %d bytes", errInvalidArgument, maxReceiptKeyLen)
+		return "", false, fmt.Errorf("%w: write receipt key must be nonempty and at most %d bytes", errInvalidArgument, maxReceiptKeyLen)
 	}
 	if key == "" {
-		return "", fmt.Errorf("%w: write receipt parameters key is required", errInvalidArgument)
+		return "", false, fmt.Errorf("%w: write receipt parameters key is required", errInvalidArgument)
 	}
 	if fn == nil {
-		return "", errors.New("Persona Phone write action callback is missing")
+		return "", false, errors.New("Persona Phone write action callback is missing")
 	}
 
 	// Phase 1: check idempotency and persist pending receipt under lock, then
@@ -139,50 +172,56 @@ func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, 
 	if old, ok := s.entries[id]; ok {
 		s.mu.Unlock()
 		if old.Key != key {
-			return "", errors.New("request_id was already used for different Persona Phone parameters")
+			return "", false, errors.New("request_id was already used for different Persona Phone parameters")
 		}
 		if old.Status == "done" {
-			return old.Text, nil
+			return old.Text, true, nil
 		}
-		return "", errors.New("the previous Persona Phone action has an unknown outcome; inspect task status before retrying")
+		return "", false, errors.New("the previous Persona Phone action has an unknown outcome; inspect task status before retrying")
 	}
 	if len(s.entries) >= maxReceiptEntries {
 		s.mu.Unlock()
-		return "", errors.New("Persona Phone write receipt history is full; preserve it before more actions")
+		return "", false, errors.New("Persona Phone write receipt history is full; preserve it before more actions")
 	}
 	pending := writeReceipt{Key: key, Status: "pending", StartedAt: time.Now().UTC()}
 	s.entries[id] = pending
 	if err := s.write(); err != nil {
 		delete(s.entries, id)
 		s.mu.Unlock()
-		return "", err
+		return "", false, err
 	}
 	s.mu.Unlock()
 
-	// Phase 2: execute the write action without holding the store mutex.
-	text, err := fn()
+	// Phase 2: execute the write action without holding the store mutex,
+	// recovering any panic so the pending receipt remains durable.
+	text, err := runWriteAction(fn)
 
 	// Phase 3: reconcile receipt state and keep in-memory state consistent with
 	// what was durably persisted.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
-		if isDefiniteRefusal(err) {
+		var pre preWriteErr
+		if errors.As(err, &pre) || isDefiniteRefusal(err) {
+			unwrapped := err
+			if pre.err != nil {
+				unwrapped = pre.err
+			}
 			delete(s.entries, id)
 			if werr := s.write(); werr != nil {
 				s.entries[id] = pending
-				return "", fmt.Errorf("Persona Phone action refused but receipt rollback failed: %w", err)
+				return "", false, fmt.Errorf("Persona Phone action refused but receipt rollback failed: %w", unwrapped)
 			}
-			return "", err
+			return "", false, unwrapped
 		}
-		return "", fmt.Errorf("Persona Phone action outcome is unknown; inspect task status before retrying: %w", err)
+		return "", false, fmt.Errorf("Persona Phone action outcome is unknown; inspect task status before retrying: %w", err)
 	}
 	s.entries[id] = writeReceipt{Key: key, Status: "done", StartedAt: pending.StartedAt, Text: text}
 	if err := s.write(); err != nil {
 		s.entries[id] = pending
-		return "", fmt.Errorf("the Persona Phone action may have completed; inspect task status before retrying: %w", err)
+		return "", false, fmt.Errorf("the Persona Phone action may have completed; inspect task status before retrying: %w", err)
 	}
-	return text, nil
+	return text, false, nil
 }
 
 func isDefiniteRefusal(err error) bool {

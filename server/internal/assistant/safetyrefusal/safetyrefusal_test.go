@@ -153,6 +153,13 @@ func TestBlocksAutoRetry(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "gemini_prohibited_content_guidelines_turn_error",
+			session: func() proto.Session {
+				return proto.Session{Status: proto.StatusDone, TurnError: "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry."}
+			},
+			want: true,
+		},
+		{
 			name: "ordinary_reply_quoting_refusal_wording_without_turn_error",
 			session: func() proto.Session {
 				return proto.Session{

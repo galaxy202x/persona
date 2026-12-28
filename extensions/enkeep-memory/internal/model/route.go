@@ -338,7 +338,12 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 			// Never retry a content-policy refusal on another candidate model or via hub hold wait.
 			return rt.finishUnanswered(ctx, began, r, est, size, allAttempts, nil, Response{}, false, note, nil, "stop_reason refusal")
 		}
-		resp := response(r, out.ModelCompleteResult)
+		resp, err := checkedResponse(r, out.ModelCompleteResult)
+		if err != nil {
+			problem := SplitReason(SplitCauseUnreadable, err)
+			ans.Reason, ans.Code, ans.Message = ReasonFormat, wire.ModelErrorCodeInvalidOutput, problem
+			return rt.finishUnanswered(ctx, began, r, est, size, append(iterAttempts, ans), nil, Response{}, false, note, err, problem)
+		}
 		if resp.Model == "" {
 			resp.Model = ans.Model
 		}
@@ -387,7 +392,7 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 		}
 		attempts = []Attempt{{Model: m, Reason: reason(e.Code, e.Message), Code: e.Code, Message: cut(e.Message, 160), Secs: secs}}
 		held, _ = pausedOf(e.Code, e.Message, e.Data, rt.now())
-		if e.Code == wire.ModelErrorCodeInvalidOutput {
+		if e.Code == wire.ModelErrorCodeInvalidOutput && !r.RequireValidOutput {
 			if resp, ok := fromInvalidOutput(e.Data); ok {
 				resp.Model = cmpOr(resp.Model, m)
 				keptResp, hasKeptResp = resp, true
@@ -404,7 +409,7 @@ func (rt *Route) complete(ctx context.Context, r Request, call func(context.Cont
 //  1. Any candidate refused (in any order, even when another candidate was held with model_paused) -> record attempts
 //     and stats and return *RefusalError immediately (never enter waitHeld or retry the chain).
 //  2. Any candidate held by the hub (model_paused, with no refusal anywhere in the chain) -> wait/retry the whole chain (*PausedError).
-//  3. Single-candidate valid JSON object reply (with no refusal anywhere in the chain) -> hand to the step's checks.
+//  3. If the step allows partial answers, a single-candidate JSON object goes to the step's checks.
 //  4. Every candidate not offered -> fail explicitly with ErrUnavailable (never silently fall back to hub purpose).
 //  5. Record attempts and stats; only format/not_offered failures (no refusal) -> *UnreadableOutputError (never silently fall back to hub purpose).
 //  6. Last candidate unavailable/not_offered (with no refusal) -> ErrUnavailable.
@@ -446,7 +451,7 @@ func (rt *Route) finishUnanswered(
 		return Response{}, fmt.Errorf("%w: no configured model offered (%s)", ErrUnavailable, fallbackMsg)
 	}
 	rt.done(ctx, began, r, est, size, attempts, "", false, note)
-	if onlyFormatOrNotOffered(attempts) {
+	if onlyOutputFailuresOrNotOffered(attempts, r.RequireValidOutput) {
 		return Response{}, newUnreadableOutputError(attempts, fallbackMsg)
 	}
 	// Classify per-attempt status before ReasonNotOffered fallback: any 429 stops immediately,
@@ -502,19 +507,24 @@ func every(attempts []Attempt, reason string) bool {
 	return len(attempts) > 0
 }
 
-// onlyFormatOrNotOffered: every candidate either did not match the schema or was not offered, and one did not match.
-func onlyFormatOrNotOffered(attempts []Attempt) bool {
-	format := false
+// onlyOutputFailuresOrNotOffered requires at least one output failure.
+func onlyOutputFailuresOrNotOffered(attempts []Attempt, includeEmpty bool) bool {
+	output := false
 	for _, a := range attempts {
 		switch a.Reason {
 		case ReasonFormat:
-			format = true
+			output = true
+		case ReasonEmpty:
+			if !includeEmpty {
+				return false
+			}
+			output = true
 		case ReasonNotOffered:
 		default:
 			return false
 		}
 	}
-	return format
+	return output
 }
 
 func hasAttemptReason(attempts []Attempt, want string) bool {
@@ -861,7 +871,7 @@ func (s *Stats) add(c Call) {
 				}
 				d.RefusedFallbacks[c.Step]++
 			}
-		} else if c.Step != "" && c.Answered == "" && onlyFormatOrNotOffered(c.Attempts) {
+		} else if c.Step != "" && c.Answered == "" && onlyOutputFailuresOrNotOffered(c.Attempts, true) {
 			if d.Unreadable == nil {
 				d.Unreadable = map[string]int{}
 			}

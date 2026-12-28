@@ -1,5 +1,7 @@
 package persona.feature.assistant.settings
 
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -42,6 +44,9 @@ import persona.core.contracts.api.ToolSurfaceStatus
 import persona.core.contracts.api.ToolVisibilityPolicies
 import persona.core.contracts.api.ToolVisibilityRole
 import persona.core.contracts.api.ToolVisibilityRule
+import persona.core.designsystem.R as DesignSystemR
+import persona.core.hub.HubError
+import persona.core.hub.HubFailure
 import persona.feature.assistant.R
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -312,5 +317,444 @@ class SkillsCapabilitiesStateTest {
         assertEquals(CapabilityPinMode.DEFAULT, clearPin.pin.mode)
         assertNotNull(controller.state.value.mcpServers)
         assertFalse(controller.state.value.busyKey != null)
+    }
+
+    // ------------------------------------------------------------------ generation fences
+
+    private fun usageReport(scene: CapabilityScene, eagerBytes: Int): CapabilityUsage =
+        CapabilityUsage(
+            window = CapabilityWindow.DAYS_7,
+            scene = scene,
+            loadingScene = scene,
+            eagerContextBytes = eagerBytes,
+            recommendedBudgetBytes = 16384,
+        )
+
+    private fun toolEntry(name: String = "todo_list"): CapabilityUsageEntry = CapabilityUsageEntry(
+        name = name,
+        kind = CapabilityUsageKind.TOOL,
+        source = CapabilitySource.PERSONA,
+        effectiveState = CapabilityLoadingState.FOLDED,
+        defaultState = CapabilityLoadingState.FOLDED,
+    )
+
+    private val pinnedTool = CapabilityPin(
+        kind = CapabilityUsageKind.TOOL,
+        name = "todo_list",
+        scene = CapabilityPinScene.MAIN,
+        mode = CapabilityPinMode.PINNED,
+    )
+
+    /** Starts one gated usage load (call #2); the first load and the write's refresh return [freshBytes]. */
+    private fun gatedUsageApi(
+        pins: List<CapabilityPin>,
+        freshBytes: Int = 1111,
+    ): Pair<SkillsCapabilitiesController, CompletableDeferred<CapabilityUsage>> {
+        val gate = CompletableDeferred<CapabilityUsage>()
+        var calls = 0
+        val api = FakeCapabilitiesApi().apply {
+            usageHandler = { _, _ ->
+                if (++calls == 2) gate.await() else usageReport(CapabilityScene.MAIN, freshBytes)
+            }
+            pinningHandler = { CapabilityPinning(pins) }
+            updatePinHandler = { CapabilityPinning(pins) }
+        }
+        return SkillsCapabilitiesController(api, "assistant") to gate
+    }
+
+    /** In-flight usage and MCP reads that stay suspended until the test releases their gates. */
+    private data class FencedReads(
+        val controller: SkillsCapabilitiesController,
+        val api: FakeCapabilitiesApi,
+        val usageGate: CompletableDeferred<CapabilityUsage>,
+        val mcpGate: CompletableDeferred<ManagedMcpServers>,
+    )
+
+    private fun fencedReads(): FencedReads {
+        val usageGate = CompletableDeferred<CapabilityUsage>()
+        val mcpGate = CompletableDeferred<ManagedMcpServers>()
+        val api = FakeCapabilitiesApi().apply {
+            usageHandler = { _, _ -> usageGate.await() }
+            mcpHandler = { mcpGate.await() }
+        }
+        return FencedReads(SkillsCapabilitiesController(api, "assistant"), api, usageGate, mcpGate)
+    }
+
+    private val failedMcpUpdate = McpServerUpdate(
+        name = "docs",
+        source = McpServerSource.CUSTOM,
+        enabled = McpServerEnablement.ENABLED,
+    )
+
+    @Test fun staleToolSurfaceReadReturningAfterModeWriteDoesNotOverwrite() = runTest {
+        val initial = ToolSurfaceStatus(ToolSurfaceMode.LEGACY, ToolSurfaceMode.LEGACY, ToolSurfaceSource.DEFAULT)
+        val stale = initial.copy(configuredMode = ToolSurfaceMode.LEGACY, effectiveMode = ToolSurfaceMode.LEGACY)
+        val gate = CompletableDeferred<ToolSurfaceStatus>()
+        var calls = 0
+        val api = FakeCapabilitiesApi().apply {
+            surfaceHandler = { if (++calls == 1) initial else gate.await() }
+        }
+        val controller = SkillsCapabilitiesController(api, "assistant")
+        controller.loadToolSurface()
+        assertEquals(ToolSurfaceMode.LEGACY, controller.state.value.toolSurface?.configuredMode)
+
+        val staleRead = async { controller.loadToolSurface() }
+        runCurrent()
+        assertTrue(controller.state.value.surfaceLoading)
+
+        controller.setToolSurfaceMode(ToolSurfaceMode.COMPACT)
+        assertEquals(ToolSurfaceMode.COMPACT, controller.state.value.toolSurface?.configuredMode)
+
+        gate.complete(stale)
+        staleRead.await()
+        assertEquals(ToolSurfaceMode.COMPACT, controller.state.value.toolSurface?.configuredMode)
+        assertFalse(controller.state.value.surfaceLoading)
+    }
+
+    @Test fun staleMcpReadReturningAfterServerSaveDoesNotOverwrite() = runTest {
+        val old = ManagedMcpServers()
+        val gate = CompletableDeferred<ManagedMcpServers>()
+        var calls = 0
+        val saved = ManagedMcpServer(
+            name = "docs",
+            source = McpServerSource.CUSTOM,
+            transport = McpTransport.STDIO,
+            command = "npx",
+        )
+        val api = FakeCapabilitiesApi().apply {
+            mcpHandler = { if (++calls == 1) old else gate.await() }
+            updateMcpHandler = { ManagedMcpServers(servers = listOf(saved)) }
+        }
+        val controller = SkillsCapabilitiesController(api, "assistant")
+        controller.loadMcpServers()
+        assertTrue(controller.state.value.mcpServers?.servers.isNullOrEmpty())
+
+        val staleRead = async { controller.loadMcpServers() }
+        runCurrent()
+        controller.saveMcpServer(
+            McpServerUpdate(
+                name = "docs",
+                source = McpServerSource.CUSTOM,
+                enabled = McpServerEnablement.ENABLED,
+            ),
+        )
+        assertEquals(listOf("docs"), controller.state.value.mcpServers?.servers?.map { it.name })
+
+        gate.complete(old)
+        staleRead.await()
+        assertEquals(listOf("docs"), controller.state.value.mcpServers?.servers?.map { it.name })
+        assertFalse(controller.state.value.mcpLoading)
+    }
+
+    @Test fun staleUsageReadAfterPinWriteDoesNotOverwriteNewPins() = runTest {
+        val (controller, gate) = gatedUsageApi(listOf(pinnedTool))
+        controller.loadUsage()
+        val staleRead = async { controller.loadUsage() }
+        runCurrent()
+
+        controller.setToolPin(toolEntry(), CapabilityPinMode.PINNED)
+        assertEquals(listOf(pinnedTool), controller.state.value.overrides)
+
+        gate.complete(usageReport(CapabilityScene.MAIN, 9999))
+        staleRead.await()
+        assertEquals(1111, controller.state.value.usage?.eagerContextBytes)
+        assertEquals(listOf(pinnedTool), controller.state.value.overrides)
+    }
+
+    @Test fun staleUsageReadAfterVisibilityWriteDoesNotOverwrite() = runTest {
+        val (controller, gate) = gatedUsageApi(listOf(pinnedTool))
+        controller.loadUsage()
+        val staleRead = async { controller.loadUsage() }
+        runCurrent()
+
+        controller.toggleToolVisibility("search_web", enabled = false)
+
+        gate.complete(usageReport(CapabilityScene.MAIN, 9999))
+        staleRead.await()
+        assertEquals(1111, controller.state.value.usage?.eagerContextBytes)
+        assertEquals(listOf(pinnedTool), controller.state.value.overrides)
+    }
+
+    @Test fun staleUsageReadAfterResetDoesNotOverwrite() = runTest {
+        val (controller, gate) = gatedUsageApi(emptyList())
+        controller.loadUsage()
+        val staleRead = async { controller.loadUsage() }
+        runCurrent()
+
+        controller.resetAllPins()
+
+        gate.complete(usageReport(CapabilityScene.MAIN, 9999))
+        staleRead.await()
+        assertEquals(1111, controller.state.value.usage?.eagerContextBytes)
+        assertTrue(controller.state.value.overrides.isEmpty())
+    }
+
+    @Test fun failedPinWriteWhileUsageReadInFlightClearsLoadingAfterStaleRead() = runTest {
+        val fenced = fencedReads()
+        fenced.api.updatePinHandler = { throw syntheticHttp500() }
+        val staleUsage = async { fenced.controller.loadUsage() }
+        runCurrent()
+        assertTrue(fenced.controller.state.value.usageLoading)
+
+        fenced.controller.setToolPin(toolEntry(), CapabilityPinMode.PINNED)
+
+        // The write fails without a refresh, so it must clear the spinner itself before the stale read returns.
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+
+        fenced.usageGate.complete(usageReport(CapabilityScene.MAIN, 9999))
+        staleUsage.await()
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+    }
+
+    @Test fun failedVisibilityWriteWhileUsageReadInFlightClearsLoadingAfterStaleRead() = runTest {
+        val fenced = fencedReads()
+        fenced.api.updateVisibilityHandler = { throw syntheticHttp500() }
+        val staleUsage = async { fenced.controller.loadUsage() }
+        runCurrent()
+        assertTrue(fenced.controller.state.value.usageLoading)
+
+        fenced.controller.toggleToolVisibility("search_web", enabled = false)
+
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+
+        fenced.usageGate.complete(usageReport(CapabilityScene.MAIN, 9999))
+        staleUsage.await()
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+    }
+
+    @Test fun failedResetWhileUsageAndMcpReadsInFlightClearsBothLoadingsAfterStaleReads() = runTest {
+        val fenced = fencedReads()
+        fenced.api.updatePinHandler = { throw syntheticHttp500() }
+        val staleUsage = async { fenced.controller.loadUsage() }
+        val staleMcp = async { fenced.controller.loadMcpServers() }
+        runCurrent()
+        assertTrue(fenced.controller.state.value.usageLoading)
+        assertTrue(fenced.controller.state.value.mcpLoading)
+
+        fenced.controller.resetAllPins()
+
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertFalse(fenced.controller.state.value.mcpLoading)
+        assertFalse(fenced.controller.state.value.resetting)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+
+        fenced.usageGate.complete(usageReport(CapabilityScene.MAIN, 9999))
+        fenced.mcpGate.complete(ManagedMcpServers())
+        staleUsage.await()
+        staleMcp.await()
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertFalse(fenced.controller.state.value.mcpLoading)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+    }
+
+    @Test fun failedMcpSaveWhileUsageAndMcpReadsInFlightClearsBothLoadingsAfterStaleReads() = runTest {
+        val fenced = fencedReads()
+        fenced.api.updateMcpHandler = { throw syntheticHttp500() }
+        val staleUsage = async { fenced.controller.loadUsage() }
+        val staleMcp = async { fenced.controller.loadMcpServers() }
+        runCurrent()
+        assertTrue(fenced.controller.state.value.usageLoading)
+        assertTrue(fenced.controller.state.value.mcpLoading)
+
+        assertEquals("", fenced.controller.saveMcpServer(failedMcpUpdate))
+
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertFalse(fenced.controller.state.value.mcpLoading)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+
+        fenced.usageGate.complete(usageReport(CapabilityScene.MAIN, 9999))
+        fenced.mcpGate.complete(ManagedMcpServers())
+        staleUsage.await()
+        staleMcp.await()
+        assertFalse(fenced.controller.state.value.usageLoading)
+        assertFalse(fenced.controller.state.value.mcpLoading)
+        assertTrue(fenced.controller.state.value.notice?.error == true)
+    }
+
+    // ------------------------------------------------------------------ plain-language failures
+
+    private fun syntheticHttp500(): HubFailure =
+        HubFailure(HubError.Server, message = "HTTP 500", status = 500)
+
+    /** Asserts a write notice never shows a raw HTTP code or English transport wording. */
+    private fun assertHumanWriteNotice(
+        notice: SettingsNotice?,
+        hubWords: String?,
+        expectUnreachable: Boolean,
+    ) {
+        requireNotNull(notice)
+        assertTrue(notice.error)
+        when {
+            hubWords != null -> {
+                assertEquals(R.string.assistant_settings_plain, notice.text.id)
+                assertEquals(hubWords, notice.text.args.single())
+            }
+            expectUnreachable -> assertEquals(
+                DesignSystemR.string.designsystem_reason_unreachable,
+                notice.text.id,
+            )
+            else -> {
+                assertFalse(
+                    "synthetic HTTP text leaked: ${notice.text.args.joinToString()}",
+                    notice.text.id == R.string.assistant_settings_plain,
+                )
+                assertFalse(notice.text.args.any { it is String && it.startsWith("HTTP ") })
+            }
+        }
+    }
+
+    @Test fun readFailuresHideSyntheticHttpAndTransportButKeepHubWords() = runTest {
+        val hubWords = "Another device changed this setting"
+        data class Channel(
+            val name: String,
+            val load: suspend SkillsCapabilitiesController.() -> Unit,
+            val errorOf: (SkillsCapabilitiesUiState) -> String?,
+        )
+        val channels = listOf(
+            Channel("usage", { loadUsage() }, { it.usageError }),
+            Channel("surface", { loadToolSurface() }, { it.surfaceError }),
+            Channel("mcp", { loadMcpServers() }, { it.mcpError }),
+        )
+        val technicalFailures = listOf(
+            "http500" to syntheticHttp500(),
+            "timeout" to HubFailure(HubError.Timeout, message = "Timeout"),
+            "dns" to UnknownHostException("Unable to resolve host \"hub.invalid\""),
+            "socket" to SocketTimeoutException("timeout"),
+        )
+        for (channel in channels) {
+            for ((label, failure) in technicalFailures) {
+                val api = FakeCapabilitiesApi()
+                when (channel.name) {
+                    "usage" -> api.usageHandler = { _, _ -> throw failure }
+                    "surface" -> api.surfaceHandler = { throw failure }
+                    "mcp" -> api.mcpHandler = { throw failure }
+                }
+                val controller = SkillsCapabilitiesController(api, "assistant")
+                channel.load(controller)
+                assertEquals(
+                    "${channel.name}/$label must render the localized blank fallback",
+                    "",
+                    channel.errorOf(controller.state.value),
+                )
+            }
+
+            val api = FakeCapabilitiesApi()
+            val hubConflict = HubFailure(HubError.Server, message = hubWords, status = 409)
+            when (channel.name) {
+                "usage" -> api.usageHandler = { _, _ -> throw hubConflict }
+                "surface" -> api.surfaceHandler = { throw hubConflict }
+                "mcp" -> api.mcpHandler = { throw hubConflict }
+            }
+            val controller = SkillsCapabilitiesController(api, "assistant")
+            channel.load(controller)
+            assertEquals(hubWords, channel.errorOf(controller.state.value))
+        }
+    }
+
+    @Test fun writeFailuresReplaceHttpAndTransportButKeepHubWords() = runTest {
+        val hubWords = "Another device changed this setting"
+        data class WriteChannel(
+            val name: String,
+            val api: (Throwable) -> FakeCapabilitiesApi,
+            val loadFirst: suspend SkillsCapabilitiesController.() -> Unit,
+            val write: suspend SkillsCapabilitiesController.() -> Unit,
+        )
+        val initialSurface = ToolSurfaceStatus(
+            ToolSurfaceMode.LEGACY,
+            ToolSurfaceMode.LEGACY,
+            ToolSurfaceSource.DEFAULT,
+        )
+        val mcpUpdate = McpServerUpdate(
+            name = "docs",
+            source = McpServerSource.CUSTOM,
+            enabled = McpServerEnablement.ENABLED,
+        )
+        val channels = listOf(
+            WriteChannel(
+                "surface",
+                { failure ->
+                    FakeCapabilitiesApi().apply {
+                        surfaceHandler = { initialSurface }
+                        updateSurfaceHandler = { _, _ -> throw failure }
+                    }
+                },
+                { loadToolSurface() },
+                { setToolSurfaceMode(ToolSurfaceMode.COMPACT) },
+            ),
+            WriteChannel(
+                "pin",
+                { failure -> FakeCapabilitiesApi().apply { updatePinHandler = { throw failure } } },
+                {},
+                { setToolPin(toolEntry(), CapabilityPinMode.PINNED) },
+            ),
+            WriteChannel(
+                "visibility",
+                { failure -> FakeCapabilitiesApi().apply { updateVisibilityHandler = { throw failure } } },
+                {},
+                { toggleToolVisibility("search_web", enabled = false) },
+            ),
+            WriteChannel(
+                "reset",
+                { failure -> FakeCapabilitiesApi().apply { updatePinHandler = { throw failure } } },
+                {},
+                { resetAllPins() },
+            ),
+            WriteChannel(
+                "mcp",
+                { failure -> FakeCapabilitiesApi().apply { updateMcpHandler = { throw failure } } },
+                {},
+                { saveMcpServer(mcpUpdate) },
+            ),
+        )
+        val cases = listOf(
+            Triple(syntheticHttp500(), null, false),
+            Triple(HubFailure(HubError.Timeout, message = "Timeout"), null, true),
+            Triple(UnknownHostException("Unable to resolve host \"hub.invalid\""), null, true),
+            Triple(SocketTimeoutException("timeout"), null, true),
+            Triple(HubFailure(HubError.Server, message = hubWords, status = 409), hubWords, false),
+        )
+        for (channel in channels) {
+            for ((failure, words, unreachable) in cases) {
+                val controller = SkillsCapabilitiesController(channel.api(failure), "assistant")
+                channel.loadFirst(controller)
+                channel.write(controller)
+                assertHumanWriteNotice(controller.state.value.notice, words, unreachable)
+            }
+        }
+    }
+
+    @Test fun mcpSaveFailureReturnedStringUsesBlankFallbackOrHubWords() = runTest {
+        val hubWords = "Another device changed this setting"
+        val update = McpServerUpdate(
+            name = "docs",
+            source = McpServerSource.CUSTOM,
+            enabled = McpServerEnablement.ENABLED,
+        )
+
+        val http500 = SkillsCapabilitiesController(
+            FakeCapabilitiesApi().apply { updateMcpHandler = { throw syntheticHttp500() } },
+            "assistant",
+        )
+        assertEquals("", http500.saveMcpServer(update))
+
+        val dns = SkillsCapabilitiesController(
+            FakeCapabilitiesApi().apply {
+                updateMcpHandler = { throw UnknownHostException("Unable to resolve host \"hub.invalid\"") }
+            },
+            "assistant",
+        )
+        assertEquals("", dns.saveMcpServer(update))
+
+        val refused = SkillsCapabilitiesController(
+            FakeCapabilitiesApi().apply {
+                updateMcpHandler = { throw HubFailure(HubError.Server, message = hubWords, status = 409) }
+            },
+            "assistant",
+        )
+        assertEquals(hubWords, refused.saveMcpServer(update))
     }
 }

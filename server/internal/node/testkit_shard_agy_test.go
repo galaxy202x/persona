@@ -137,7 +137,7 @@ func cycleModes(t *testing.T, f *fakeHerdr, pane, from string) {
 	}
 	f.setScreen(pane, screens[order[at]])
 	f.after(func(c herdrCall) {
-		if !isKeys("shift+tab")(c) || str(c.Params["pane_id"]) != pane {
+		if c.String() != shiftTab(pane) {
 			return
 		}
 		mu.Lock()

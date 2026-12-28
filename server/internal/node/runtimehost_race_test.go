@@ -332,7 +332,7 @@ func TestRuntimeHostHelloReplyPrecedesConcurrentHubEventsOnWire(t *testing.T) {
 				serveDone := make(chan struct{})
 				go func() {
 					defer close(serveDone)
-					rh.serveConn(ctx, srvConn, "", "")
+					rh.serveConn(ctx, srvConn, "")
 				}()
 
 				type wireMsg struct {

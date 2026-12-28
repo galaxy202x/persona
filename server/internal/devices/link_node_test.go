@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,6 +25,11 @@ import (
 // to n, as persona-link connects the node's socket for every stream, its bytes forwarded both ways until either ends.
 func (n *residentNode) overLink(t *testing.T, d *Devices, machine string) func(*testLinkClient, string) {
 	t.Helper()
+	return testNodeOverLink(t, d, machine, n.dial)
+}
+
+func testNodeOverLink(t *testing.T, d *Devices, machine string, dial func(context.Context) (net.Conn, error)) func(*testLinkClient, string) {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -35,7 +41,7 @@ func (n *residentNode) overLink(t *testing.T, d *Devices, machine string) func(*
 	t.Cleanup(srv.Close)
 	return func(_ *testLinkClient, id string) {
 		ctx := context.Background()
-		node, err := n.dial(ctx)
+		node, err := dial(ctx)
 		if err != nil {
 			return
 		}

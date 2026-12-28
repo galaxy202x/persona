@@ -20,6 +20,7 @@ import {
   sourceOfAutoConversation
 } from '../core/AutoConversations';
 import { phoneWhenText } from '../core/PhoneDate';
+import { ArrayDataSource } from '../models/ArrayDataSource';
 import { AllChatActions, ChatActionTarget, FilingUndo, UndoOutcome } from '../models/AllChatActions';
 import { assistantChatState, sidebarConversationTitle, SidebarTaskHistory } from '../models/AssistantRecentChats';
 import { ClientModel } from '../models/ClientModel';
@@ -52,12 +53,38 @@ export struct AutoConversationsSheet {
   private archiveUndoEntry: FilingUndo | undefined = undefined;
   private archiveUndoAction: (() => void) | undefined = undefined;
   private clockTimer: number = -1;
+  private itemsDataSource: ArrayDataSource<BoundAutoConversation> = new ArrayDataSource<BoundAutoConversation>();
+  private mounted: boolean = false;
+  private scopeEpoch: number = 0;
 
   @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
 
+  private itemRenderKey(item: BoundAutoConversation): string {
+    return item.row.key() + ':' + (item.updated_at || '') + ':' + String(this.isPinnedConversation(item.row)) + ':' +
+      String(this.isBusy(item.row)) + ':' + String(this.canMutate(item.row));
+  }
+
+  private syncItemsDataSource(forceNotify: boolean = false): void {
+    this.itemsDataSource.replaceAll(this.visibleItems, (item: BoundAutoConversation) => this.itemRenderKey(item), forceNotify);
+  }
+
+  @Monitor('visibleItems')
+  private onVisibleItemsChanged(): void {
+    this.syncItemsDataSource(false);
+  }
+
+  @Monitor('busyKeys', 'actions.pending', 'model.sidebarConfig')
+  private onItemRenderStateChanged(): void {
+    this.syncItemsDataSource(false);
+  }
+
   aboutToAppear(): void {
+    this.mounted = true;
+    this.scopeEpoch++;
     this.filter = this.initialFilter;
     this.actions.bind(this.model);
+    this.syncItemsDataSource(false);
+    if (this.clockTimer !== -1) clearInterval(this.clockTimer);
     this.clockTimer = setInterval(() => { this.clock = Date.now(); }, 60000);
     if (this.history) {
       this.history.refresh(this.model, true).catch(() => undefined);
@@ -65,6 +92,9 @@ export struct AutoConversationsSheet {
   }
 
   aboutToDisappear(): void {
+    this.mounted = false;
+    this.scopeEpoch++;
+    this.busyKeys = [];
     if (this.clockTimer !== -1) {
       clearInterval(this.clockTimer);
       this.clockTimer = -1;
@@ -73,11 +103,13 @@ export struct AutoConversationsSheet {
     this.clearArchiveUndoToast();
   }
 
-  @Monitor('model', 'model.profile', 'model.connectionGeneration')
+  @Monitor('model', 'model.profile')
   onModelReset(): void {
+    this.scopeEpoch++;
     this.filter = 'all';
     this.busyKeys = [];
     this.clearArchiveUndoToast();
+    if (!this.mounted) return;
     this.actions.bind(this.model);
     if (this.history) {
       this.history.refresh(this.model, true).catch(() => undefined);
@@ -101,6 +133,7 @@ export struct AutoConversationsSheet {
 
   @Monitor('model.connected', 'model.conversations', 'model.sidebarConfig', 'model.features')
   onConversationsUpdated(): void {
+    if (!this.mounted) return;
     this.actions.bind(this.model);
     if (this.history) {
       this.history.refresh(this.model, true).catch(() => undefined);
@@ -198,9 +231,10 @@ export struct AutoConversationsSheet {
   }
 
   private async runChatAction(action: () => Promise<boolean>): Promise<void> {
-    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope();
+    if (!this.mounted) return;
+    const owner = this.model, generation = owner.connectionGeneration(), scope = owner.scope(), epoch = this.scopeEpoch;
     const ok = await action();
-    if (owner !== this.model || !owner.owns(generation, scope)) return;
+    if (!this.mounted || epoch !== this.scopeEpoch || owner !== this.model || !owner.owns(generation, scope)) return;
     if (ok && this.actions.notice && !this.actions.failure) {
       Haptics.success();
       toastCenter.success(tr(this.actions.notice));
@@ -211,11 +245,12 @@ export struct AutoConversationsSheet {
   }
 
   private confirmArchiveRow(row: ResourceRow): void {
-    if (!this.canMutate(row) || this.isBusy(row)) return;
+    if (!this.mounted || !this.canMutate(row) || this.isBusy(row)) return;
     void this.archiveRow(row);
   }
 
   private async archiveRow(row: ResourceRow): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const sid = this.rowSessionId(row);
     if (!this.canMutate(row) || !sid) return;
@@ -228,20 +263,22 @@ export struct AutoConversationsSheet {
     }
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const epoch = this.scopeEpoch;
     this.busyKeys = this.busyKeys.concat([busyKey]);
     try {
       const undoEntry = await this.actions.archive(this.targetOf(row));
-      if (owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!this.mounted || epoch !== this.scopeEpoch || owner !== this.model || !owner.owns(generation, scope)) return;
       if (this.actions.failure && this.actions.notice) {
         Haptics.error();
         toastCenter.error(this.actions.notice === 'from_hub' ? this.actions.detail : trError(this.actions.notice));
       } else if (undoEntry) {
         if (this.actions.undo !== undoEntry || this.actions.notice !== 'phone_chat_archived') return;
         Haptics.success();
+        this.clearArchiveUndoToast();
         const undoAction = (): void => {
-          if (owner !== this.model || !owner.owns(generation, scope)) return;
+          if (!this.mounted || epoch !== this.scopeEpoch || owner !== this.model || !owner.owns(generation, scope)) return;
           this.actions.undoEntry(undoEntry).then((outcome: UndoOutcome) => {
-            if (owner !== this.model || !owner.owns(generation, scope)) return;
+            if (!this.mounted || epoch !== this.scopeEpoch || owner !== this.model || !owner.owns(generation, scope)) return;
             if (!outcome.current) return;
             if (outcome.succeeded) {
               Haptics.success();
@@ -251,7 +288,7 @@ export struct AutoConversationsSheet {
               toastCenter.error(this.actions.notice === 'from_hub' ? this.actions.detail : trError(this.actions.notice));
             }
           }).catch(() => {
-            if (owner === this.model && owner.owns(generation, scope)) {
+            if (this.mounted && epoch === this.scopeEpoch && owner === this.model && owner.owns(generation, scope)) {
               Haptics.error();
               toastCenter.error(trError('failed'));
             }
@@ -265,7 +302,9 @@ export struct AutoConversationsSheet {
         toastCenter.success(tr('phone_chat_archived'));
       }
     } finally {
-      this.busyKeys = this.busyKeys.filter((entry: string) => entry !== busyKey);
+      if (this.mounted) {
+        this.busyKeys = this.busyKeys.filter((entry: string) => entry !== busyKey);
+      }
     }
   }
 
@@ -456,7 +495,7 @@ export struct AutoConversationsSheet {
           .id('auto.chats.empty')
         } else {
           List({ space: Tokens.spaceS }) {
-            ForEach(this.visibleItems, (item: BoundAutoConversation) => {
+            LazyForEach(this.itemsDataSource, (item: BoundAutoConversation) => {
               if (this.canMutate(item.row)) {
                 ListItem() {
                   this.chatCard(item)
@@ -467,9 +506,9 @@ export struct AutoConversationsSheet {
                   this.chatCard(item)
                 }
               }
-            }, (item: BoundAutoConversation) =>
-              item.row.key() + ':' + (item.updated_at || '') + ':' + String(this.isPinnedConversation(item.row)) + ':' + String(this.isBusy(item.row)) + ':' + String(this.canMutate(item.row)))
+            }, (item: BoundAutoConversation) => this.itemRenderKey(item))
           }
+          .cachedCount(6)
           .width('100%')
           .layoutWeight(1)
           .scrollBar(BarState.Auto)

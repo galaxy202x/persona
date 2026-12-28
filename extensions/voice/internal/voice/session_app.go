@@ -105,7 +105,7 @@ func (c *conversation) readApp() {
 				c.owe(c.gate.user, owedTyped, false) // the model owes it an answer (nudge.go); a held one, once it is sent
 			}
 			c.mu.Unlock()
-			if !held && !c.sendUp(-1, w.text(text)) {
+			if !held && !c.sendUp(-1, typedFrames(w, text)...) {
 				c.failCode(codeTextNotSent, i18n.T(c.language(), "voice-session.text_not_sent"), false)
 			}
 		case "audio_capabilities":

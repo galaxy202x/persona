@@ -610,6 +610,9 @@ func (b *sessionBridge) handleJustMeMark(w http.ResponseWriter, r *http.Request)
 	b.mu.Lock()
 	if b.closed || g.isRevoked() {
 		b.mu.Unlock()
+		// The caller never receives a 200 or mark_id, so it cannot send or roll back;
+		// undo the newly installed backend mark immediately.
+		rollback()
 		writeDomainBridgeError(w, http.StatusUnauthorized, "unauthorized", "instance grant was revoked")
 		return
 	}

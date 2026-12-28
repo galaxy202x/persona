@@ -230,7 +230,7 @@ class Catalog:
     def builders(self):
         """Symbols used for lexical lookup only. Coverage keeps all three roles."""
         return {path: set().union(*roles.values()) for path, roles in self.roles.items()
-                if native_source(path) or discovery.loom_screen(path)}
+                if native_source(path)}
 
     @property
     def native_paths(self):

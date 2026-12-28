@@ -9,7 +9,7 @@
     { "name": "batch_action_merge", "value": "合并" },
     { "name": "batch_action_reopen", "value": "重新打开" },
     { "name": "batch_action_reschedule", "value": "改期" },
-    { "name": "batch_confirm_archive_agents_message", "value": "所选会话将被关闭并移出当前活跃列表。" },
+    { "name": "batch_confirm_archive_agents_message", "value": "所选会话将移入归档，之后可以恢复。" },
     { "name": "batch_confirm_archive_agents_title", "value": "归档 {count} 个智能体？" },
     { "name": "batch_confirm_archive_chats_message", "value": "归档后仍可在“已归档对话”中随时恢复。" },
     { "name": "batch_confirm_archive_chats_title", "value": "归档 {count} 条对话？" },

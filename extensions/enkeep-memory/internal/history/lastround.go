@@ -31,6 +31,9 @@ type LastRoundSummary struct {
 	Processed               int    `json:"processed"`
 	Replayed                int    `json:"replayed"`
 	ModelCalls              int    `json:"model_calls"`
+	Scanned                 int    `json:"scanned,omitempty"`
+	Archived                int    `json:"archived,omitempty"`
+	PendingOutput           int    `json:"pending_output,omitempty"`
 	Committed               int    `json:"committed"`
 	ErrorCount              int    `json:"error_count"`
 }

@@ -43,22 +43,60 @@ export struct SavedPromptsSheet {
   @Local private draftText: string = '';
   @Local private editorTriedSave: boolean = false;
   @Local private saving: boolean = false;
+  @Local private savingTemplateIds: string[] = [];
 
   private searchController: TextInputController = new TextInputController();
   private mounted: boolean = false;
+  private scopeEpoch: number = 0;
+  private refreshSeq: number = 0;
+  private saveSeq: number = 0;
+  private boundScopeKey: string = '';
+
+  private scopeKey(): string {
+    return JSON.stringify([this.model.scope(), this.model.demo]);
+  }
+
+  private resetScopeState(): void {
+    this.scopeEpoch++;
+    this.refreshSeq++;
+    this.saveSeq++;
+    this.pullRefreshing = false;
+    this.saving = false;
+    this.savingTemplateIds = [];
+    this.editing = false;
+    this.editingId = '';
+    this.draftName = '';
+    this.draftText = '';
+    this.editorTriedSave = false;
+  }
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.boundScopeKey = this.scopeKey();
     this.store.configure(this.model);
     void this.store.refresh(this.model);
   }
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.scopeEpoch++;
+    this.refreshSeq++;
+    this.saveSeq++;
+    this.pullRefreshing = false;
+    this.saving = false;
+    this.savingTemplateIds = [];
   }
 
   @Monitor('model', 'model.connected', 'model.demo', 'model.profile')
   onModelChanged(): void {
+    const nextKey = this.scopeKey();
+    if (nextKey !== this.boundScopeKey) {
+      this.boundScopeKey = nextKey;
+      this.resetScopeState();
+    }
+    if (!this.mounted) {
+      return;
+    }
     this.store.configure(this.model);
   }
 
@@ -95,17 +133,22 @@ export struct SavedPromptsSheet {
   }
 
   private async handlePullRefresh(): Promise<void> {
+    if (!this.mounted) return;
+    const owner = this.model;
+    const store = this.store;
+    const seq = ++this.refreshSeq;
     this.pullRefreshing = true;
     try {
-      await this.store.refresh(this.model);
+      await store.refresh(owner);
     } finally {
-      if (this.mounted) {
+      if (seq === this.refreshSeq) {
         this.pullRefreshing = false;
       }
     }
   }
 
   private openEditor(prompt?: SavedPrompt): void {
+    if (!this.mounted) return;
     this.searchController.stopEditing();
     this.store.error = '';
     this.editorTriedSave = false;
@@ -126,21 +169,37 @@ export struct SavedPromptsSheet {
   }
 
   private async submitEditor(): Promise<void> {
-    if (this.saving) return;
+    if (!this.mounted || this.saving) return;
     this.editorTriedSave = true;
     if (!this.nameValidation.valid || !this.textValidation.valid) {
       Haptics.error();
       return;
     }
+    const owner = this.model;
+    const store = this.store;
+    const epoch = this.scopeEpoch;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const editingId = this.editingId;
+    const draftName = this.draftName;
+    const draftText = this.draftText;
+    const seq = ++this.saveSeq;
     this.saving = true;
     try {
-      const ok = await this.store.save(
-        this.model,
-        this.editingId || undefined,
-        this.draftName,
-        this.draftText
+      const ok = await store.save(
+        owner,
+        editingId || undefined,
+        draftName,
+        draftText
       );
-      if (ok && this.mounted) {
+      if (
+        ok &&
+        this.mounted &&
+        seq === this.saveSeq &&
+        epoch === this.scopeEpoch &&
+        owner === this.model &&
+        owner.owns(generation, scope)
+      ) {
         this.editing = false;
         this.editingId = '';
         this.draftName = '';
@@ -148,7 +207,7 @@ export struct SavedPromptsSheet {
         this.editorTriedSave = false;
       }
     } finally {
-      if (this.mounted) {
+      if (seq === this.saveSeq) {
         this.saving = false;
       }
     }
@@ -163,16 +222,42 @@ export struct SavedPromptsSheet {
   }
 
   private async saveTemplateCopy(tpl: SavedPromptTemplate): Promise<void> {
-    const uniqueName = nextUniqueSavedPromptName(tpl.name, this.store.prompts);
-    const ok = await this.store.save(this.model, undefined, uniqueName, tr(tpl.textKey));
-    if (!ok && this.mounted) {
-      toastCenter.error(
-        this.store.error || tr('saved_prompts_save_failed').replace('{error}', tr('failed'))
-      );
+    if (!this.mounted || this.savingTemplateIds.includes(tpl.id)) return;
+    const owner = this.model;
+    const store = this.store;
+    const epoch = this.scopeEpoch;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    this.savingTemplateIds = this.savingTemplateIds.concat([tpl.id]);
+    try {
+      const uniqueName = nextUniqueSavedPromptName(tpl.name, store.promptsFor(owner));
+      const ok = await store.save(owner, undefined, uniqueName, tr(tpl.textKey));
+      if (
+        !ok &&
+        this.mounted &&
+        epoch === this.scopeEpoch &&
+        owner === this.model &&
+        owner.owns(generation, scope)
+      ) {
+        toastCenter.error(
+          store.error || tr('saved_prompts_save_failed').replace('{error}', tr('failed'))
+        );
+      }
+    } finally {
+      if (epoch === this.scopeEpoch) {
+        this.savingTemplateIds = this.savingTemplateIds.filter((id: string) => id !== tpl.id);
+      }
     }
   }
 
   private confirmDelete(prompt: SavedPrompt): void {
+    if (!this.mounted) return;
+    const owner = this.model;
+    const store = this.store;
+    const epoch = this.scopeEpoch;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const targetId = prompt.id;
     Haptics.attention();
     this.getUIContext().showAlertDialog({
       title: tr('saved_prompts_delete_title').replace('{name}', prompt.name),
@@ -185,7 +270,15 @@ export struct SavedPromptsSheet {
         value: tr('delete'),
         fontColor: Colors.danger,
         action: () => {
-          void this.store.remove(this.model, prompt.id);
+          if (
+            !this.mounted ||
+            epoch !== this.scopeEpoch ||
+            owner !== this.model ||
+            !owner.owns(generation, scope)
+          ) {
+            return;
+          }
+          void store.remove(owner, targetId);
         }
       }
     });
@@ -474,6 +567,7 @@ export struct SavedPromptsSheet {
           .fontColor(Colors.link)
           .backgroundColor(Colors.control)
           .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
+          .enabled(!this.savingTemplateIds.includes(tpl.id))
           .onClick(() => { void this.saveTemplateCopy(tpl); })
           .id('saved_prompts.template.save.' + tpl.id)
       }

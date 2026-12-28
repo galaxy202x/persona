@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,6 +44,14 @@ func TestStreamHelperProcess(t *testing.T) {
 		os.Exit(0)
 	case "silent":
 		os.Exit(0)
+	case "partial_hang":
+		_, _ = os.Stdout.WriteString("screen_recording: granted\n")
+		if ready := os.Getenv("PERSONA_STREAM_HELPER_READY_FILE"); ready != "" {
+			_ = os.WriteFile(ready, []byte("ok"), 0o600)
+		}
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, os.Interrupt)
+		<-stop
 	}
 	conn, err := net.Dial("tcp", flag("--connect"))
 	if err != nil {
@@ -172,5 +182,70 @@ func TestServiceWiresTheStreamHelperWhereItIsSupported(t *testing.T) {
 	swap(t, &streamHelperSupported, func() bool { return true })
 	if s := New(nil); s.screenStart == nil {
 		t.Fatal("supported: the stream helper starter is wired")
+	}
+}
+
+func TestStreamPreflightCacheDoesNotCacheUnknownOrCanceled(t *testing.T) {
+	var calls atomic.Int32
+	c := &streamPreflightCache{ttl: time.Minute}
+	swap(t, &streamPreflightForTest, func(ctx context.Context, _ string) streamPreflightAnswer {
+		n := calls.Add(1)
+		if ctx.Err() != nil || n <= 2 {
+			return streamPreflightAnswer{permission: "unknown", codecs: []string{"h264"}}
+		}
+		return streamPreflightAnswer{permission: "granted", codecs: []string{"hevc", "h264"}}
+	})
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := c.get(canceled, "persona-screen"); got.permission != "unknown" {
+		t.Fatalf("canceled preflight = %+v, want unknown", got)
+	}
+	if got := c.get(context.Background(), "persona-screen"); got.permission != "unknown" {
+		t.Fatalf("transient failure preflight = %+v, want unknown", got)
+	}
+	got := c.get(context.Background(), "persona-screen")
+	if got.permission != "granted" || len(got.codecs) != 2 || got.codecs[0] != "hevc" {
+		t.Fatalf("recovery preflight = %+v, want granted with [hevc h264] (unknown poisoned cache)", got)
+	}
+	// Confirmed answer is cached on subsequent calls.
+	again := c.get(context.Background(), "persona-screen")
+	if again.permission != "granted" || len(again.codecs) != 2 || calls.Load() != 3 {
+		t.Fatalf("cached follow-up = %+v (calls=%d), want cached granted with 3 calls", again, calls.Load())
+	}
+}
+
+func TestRunStreamPreflightIgnoresPartialStdoutOnCancel(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	fakeStreamHelper(t, "partial_hang", "PERSONA_STREAM_HELPER_READY_FILE="+ready)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan streamPreflightAnswer, 1)
+	go func() {
+		done <- runStreamPreflight(ctx, "persona-screen")
+	}()
+
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+waitReady:
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			cancel()
+			break waitReady
+		}
+		select {
+		case <-deadline.C:
+			cancel()
+			t.Fatal("partial_hang helper did not become ready in time")
+		case <-tick.C:
+		}
+	}
+
+	got := <-done
+	if got.permission != "unknown" {
+		t.Fatalf("canceled partial preflight returned permission=%q codecs=%v, want unknown", got.permission, got.codecs)
 	}
 }

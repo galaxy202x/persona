@@ -11,6 +11,10 @@ nonisolated enum ChatFold: Sendable {
 /// Platform-specific presentation, not a user preference.
 nonisolated struct ChatLayout: Equatable, Sendable {
     let on: Bool
+    var reading = false
+    /// The flipped stack, its geometry checks and adjoining work slices share this gap.
+    var rowSpacing: CGFloat { reading ? Theme.Space.xl : ChatView.rowSpacing }
+    var workBridge: CGFloat { rowSpacing / 2 }
     let fold: ChatFold = .lines
     let lines: Int = ChatLayoutSettings.defaultLines
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -85,15 +86,20 @@ func isWordByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
 }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 func isSecretStop(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '"' || b == '\'' || b == ')' || b == ']'
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '"' || b == '\'' || b == ')' || b == ']' || b == ';' || b == ','
 }
 
 // redactHeaderValue scans the original error bytes for an ASCII case-insensitive
-// authorization header keyword and replaces only the secret value span. It never
-// lowercases the whole string and reuses offsets into the original bytes, which
-// keeps multi-byte runes such as U+023A (whose lowercase form changes byte length)
-// from shifting slices or leaking.
+// authorization header keyword and replaces only the secret value span, including
+// quoted credential values and optional scheme prefixes. It never lowercases the
+// whole string and reuses offsets into the original bytes, which keeps multi-byte
+// runes such as U+023A (whose lowercase form changes byte length) from shifting
+// slices or leaking.
 func redactHeaderValue(text, keyword string, header bool) string {
 	var b strings.Builder
 	for i := 0; i < len(text); {
@@ -101,28 +107,48 @@ func redactHeaderValue(text, keyword string, header bool) string {
 		if !prevWord && asciiWordAt(text, i, keyword) {
 			j := i + len(keyword)
 			k := j
-			if header {
+			for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+				k++
+			}
+			sawColon := false
+			if k < len(text) && text[k] == ':' {
+				sawColon = true
+				k++
 				for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
 					k++
-				}
-				if k < len(text) && text[k] == ':' {
-					k++
-					for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
-						k++
-					}
-				}
-			} else {
-				for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
-					k++
-				}
-				if k < len(text) && text[k] == ':' {
-					k++
-					for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
-						k++
-					}
 				}
 			}
-			if k > j {
+			if k > j && (!header || sawColon) {
+				if header && (keyword == "authorization" || keyword == "proxy-authorization") {
+					// Skip optional scheme token (e.g. Bearer, Basic, Digest) followed by whitespace.
+					sEnd := k
+					for sEnd < len(text) && isASCIIAlpha(text[sEnd]) {
+						sEnd++
+					}
+					if sEnd > k && sEnd < len(text) && (text[sEnd] == ' ' || text[sEnd] == '\t') {
+						afterWS := sEnd
+						for afterWS < len(text) && (text[afterWS] == ' ' || text[afterWS] == '\t') {
+							afterWS++
+						}
+						if afterWS < len(text) && text[afterWS] != '\r' && text[afterWS] != '\n' && text[afterWS] != ';' && text[afterWS] != ',' {
+							k = afterWS
+						}
+					}
+				}
+				if k < len(text) && (text[k] == '"' || text[k] == '\'') {
+					quote := text[k]
+					end := k + 1
+					for end < len(text) && text[end] != quote && text[end] != '\r' && text[end] != '\n' {
+						end++
+					}
+					if end < len(text) && text[end] == quote {
+						end++
+					}
+					b.WriteString(text[i:k])
+					b.WriteString("[REDACTED]")
+					i = end
+					continue
+				}
 				end := k
 				for end < len(text) && !isSecretStop(text[end]) {
 					end++
@@ -167,27 +193,87 @@ func redactURLUserInfo(text string) string {
 	return b.String()
 }
 
-func redactSecrets(text, token string) string {
-	if token != "" {
-		text = strings.ReplaceAll(text, token, "[REDACTED]")
-		if escaped := url.QueryEscape(token); escaped != token {
-			text = strings.ReplaceAll(text, escaped, "[REDACTED]")
-		}
+func addSecretVariants(dst map[string]struct{}, s string) {
+	if s == "" {
+		return
 	}
-	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
-		raw := strings.TrimSpace(os.Getenv(envKey))
-		if raw == "" {
-			continue
+	dst[s] = struct{}{}
+	if q := url.QueryEscape(s); q != "" {
+		dst[q] = struct{}{}
+	}
+	if p := url.PathEscape(s); p != "" {
+		dst[p] = struct{}{}
+	}
+}
+
+func collectProxyURLSecrets(dst map[string]struct{}, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.User == nil {
+		return
+	}
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		rest := raw[idx+3:]
+		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+			rest = rest[:end]
 		}
-		if u, err := url.Parse(raw); err == nil && u != nil && u.User != nil {
-			if pass, ok := u.User.Password(); ok && pass != "" {
-				text = strings.ReplaceAll(text, pass, "[REDACTED]")
-				if escaped := url.QueryEscape(pass); escaped != pass {
-					text = strings.ReplaceAll(text, escaped, "[REDACTED]")
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			if rawAuthUI := rest[:at]; rawAuthUI != "" {
+				dst[rawAuthUI] = struct{}{}
+				if uPart, pPart, ok := strings.Cut(rawAuthUI, ":"); ok {
+					if uPart != "" {
+						dst[uPart] = struct{}{}
+					}
+					if pPart != "" {
+						dst[pPart] = struct{}{}
+					}
 				}
 			}
 		}
 	}
+	if rawUI := u.User.String(); rawUI != "" {
+		dst[rawUI] = struct{}{}
+		if uPart, pPart, ok := strings.Cut(rawUI, ":"); ok {
+			if uPart != "" {
+				dst[uPart] = struct{}{}
+			}
+			if pPart != "" {
+				dst[pPart] = struct{}{}
+			}
+		}
+	}
+	addSecretVariants(dst, u.User.Username())
+	if pass, ok := u.User.Password(); ok {
+		addSecretVariants(dst, pass)
+	}
+}
+
+func redactSecrets(text, token string) string {
+	secretSet := map[string]struct{}{}
+	addSecretVariants(secretSet, token)
+	for _, envKey := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		collectProxyURLSecrets(secretSet, os.Getenv(envKey))
+	}
+	if len(secretSet) > 0 {
+		secrets := make([]string, 0, len(secretSet))
+		for s := range secretSet {
+			secrets = append(secrets, s)
+		}
+		sort.Slice(secrets, func(i, j int) bool {
+			if len(secrets[i]) != len(secrets[j]) {
+				return len(secrets[i]) > len(secrets[j])
+			}
+			return secrets[i] < secrets[j]
+		})
+		for _, s := range secrets {
+			text = strings.ReplaceAll(text, s, "[REDACTED]")
+		}
+	}
+	text = redactHeaderValue(text, "proxy-authorization", true)
+	text = redactHeaderValue(text, "authorization", true)
 	text = redactHeaderValue(text, "x-api-key", true)
 	text = redactHeaderValue(text, "bearer", false)
 	text = redactHeaderValue(text, "basic", false)
@@ -261,9 +347,14 @@ func (c *client) doRequest(ctx context.Context, method, path string, query url.V
 	httpClient := c.http
 	if httpClient == nil {
 		httpClient = ext.NewSafeHTTPClient(20 * time.Second)
+	} else {
+		httpClient = ext.CloneNoRedirectClient(httpClient)
 	}
 	res, err := httpClient.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return sanitizeTransportError(ctx, err, c.token)
 	}
 	defer res.Body.Close()

@@ -748,7 +748,7 @@ test('the computer filter shows the live or remembered name while its roster loa
 test('several directory updates during a drag apply once when scrolling settles',()=>{
   const start=source.indexOf('  catalogChanged(): void {');
   const method=block(start,'catalogChanged');
-  const Page=new Function('return '+stripTypeScriptTypes('class Page {'+method+methodCode('finishListScroll')+'}'))();
+  const Page=new Function('return '+stripTypeScriptTypes('class Page {'+method+methodCode('checkSessionEnd')+methodCode('finishListScroll')+'}'))();
   let updates=0,decisions=0,bindings=0;
   const v=Object.assign(new Page(),{active:true,listMoving:true,workspace:{update(){updates++;},selectExternal(){}},
     reloadDecisions(){decisions++;},syncRowBindings(){bindings++;}});

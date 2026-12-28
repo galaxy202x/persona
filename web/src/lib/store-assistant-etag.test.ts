@@ -76,7 +76,7 @@ describe("the early assistant read", () => {
 
     await expect(refreshAssistant()).resolves.toBe(true);
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      "/api/v1/assistant?startup=1",
+      "/api/v1/assistant?startup=1&view=main-route",
       `/api/v1/sessions/hub/early/items?${PAGE}`,
     ]);
     expect(getState().assistant).toEqual(earlyProfile);

@@ -62,7 +62,11 @@ func (b *feishuBot) deliverHandoff(ctx context.Context, d *cardDelivery, id stri
 	}
 	replyTo := nonEmpty(d.Card.RootMessageID, nonEmpty(d.ReplyTo, id))
 	mid, err := b.replyText(ctx, d.Card.ChatID, replyTo, d.Card.ThreadID != "", text)
-	if err != nil || strings.TrimSpace(mid) == "" || ctx.Err() != nil {
+	mid = strings.TrimSpace(mid)
+	if err != nil || mid == "" {
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		reason := classifyHandoffError(err)
 		if err == nil {
 			reason = "missing_ack"

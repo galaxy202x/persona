@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +33,8 @@ const (
 	modeTruncatedEmpty    unreadableReplyMode = "truncated_empty"
 	modeTruncatedFragment unreadableReplyMode = "truncated_fragment"
 	modeValidJSONBadType  unreadableReplyMode = "valid_json_bad_type"
+	modeSchemaMismatch    unreadableReplyMode = "missing_required_fields"
+	modeTruncatedJSON     unreadableReplyMode = "valid_json_truncated"
 )
 
 func makeUnreadableHub(rt *model.Route, decide func(step, userText string, models []string) (mode unreadableReplyMode, replyJSON string)) model.Hub {
@@ -56,6 +60,7 @@ func makeUnreadableHub(rt *model.Route, decide func(step, userText string, model
 				data, _ := json.Marshal(wire.ModelInvalidOutput{
 					Problem: "the reply has no JSON value (the reply was cut off at max_tokens)",
 					Text:    "",
+					Usage:   wire.ModelUsage{OutputTokens: 16384},
 				})
 				return &ext.Error{
 					Code:    wire.ModelErrorCodeInvalidOutput,
@@ -72,6 +77,12 @@ func makeUnreadableHub(rt *model.Route, decide func(step, userText string, model
 					Message: "model.complete: the reply has no JSON value (the reply was cut off at max_tokens)",
 					Data:    data,
 				}
+			case modeSchemaMismatch:
+				data, _ := json.Marshal(wire.ModelInvalidOutput{
+					Problem: "$.summary: required",
+					Text:    `{"observations":[]}`,
+				})
+				return &ext.Error{Code: wire.ModelErrorCodeInvalidOutput, Message: "reply did not match json_schema", Data: data}
 			case modeValidJSONBadType:
 				data, _ := json.Marshal(wire.ModelInvalidOutput{
 					Problem: "$.observations: expected array",
@@ -87,6 +98,10 @@ func makeUnreadableHub(rt *model.Route, decide func(step, userText string, model
 			if len(p.Models) > 0 {
 				cand = p.Models[0]
 			}
+			stop := "end_turn"
+			if mode == modeTruncatedJSON {
+				stop = "max_tokens"
+			}
 			res := struct {
 				wire.ModelCompleteResult
 				Candidate string `json:"candidate,omitempty"`
@@ -95,7 +110,7 @@ func makeUnreadableHub(rt *model.Route, decide func(step, userText string, model
 					Text:       replyJSON,
 					JSON:       json.RawMessage(replyJSON),
 					Model:      cand,
-					StopReason: "end_turn",
+					StopReason: stop,
 				},
 				Candidate: cand,
 			}
@@ -124,11 +139,16 @@ func makeSyntheticOrchardChat(id, name string, dayBase time.Time) (wire.KBEntry,
 		wire.KBDetail{Kind: "chats", ID: id, Meta: meta}
 }
 
-// TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover verifies that truncated empty text,
-// non-JSON truncated fragments, and valid JSON objects with mismatched field types all trigger
-// binary split in daily digestion, never write Done for unreadable leaves, keep refusal counters
-// untouched, record content-free unreadable entries, render a separate report section, and
-// recover only the skipped leaf on a subsequent forced rerun.
+type extractionTestCollector struct{}
+
+func (extractionTestCollector) Begin(*store.State, string) {}
+
+func (extractionTestCollector) End(st *store.State, day string, _ int) {
+	st.Cursors["synthetic-source"] = day
+}
+
+// TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover tests bounded shrinking,
+// checkpoint recovery across a restart, and idempotent completion.
 func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 	const day = "2026-06-02"
 	const leafMarker = "SYNTH_RYE_TRUNC_14"
@@ -137,6 +157,8 @@ func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 		modeTruncatedEmpty,
 		modeTruncatedFragment,
 		modeValidJSONBadType,
+		modeSchemaMismatch,
+		modeTruncatedJSON,
 	}
 
 	for _, mode := range modes {
@@ -178,11 +200,12 @@ func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 
 			allowLeaf := false
 			var mu sync.Mutex
-			var rerunLines [][]int
+			var sentLines [][]int
+			const empty = `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
 
 			hub := makeUnreadableHub(rt, func(step, userText string, _ []string) (unreadableReplyMode, string) {
 				if step != "daily" {
-					return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+					return "", empty
 				}
 				var in schema.DailyInput
 				_ = json.Unmarshal([]byte(userText), &in)
@@ -192,13 +215,11 @@ func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 				}
 				mu.Lock()
 				recovering := allowLeaf
-				if recovering {
-					rerunLines = append(rerunLines, ns)
-				}
+				sentLines = append(sentLines, ns)
 				mu.Unlock()
 				if strings.Contains(userText, leafMarker) {
-					if !recovering {
-						return mode, ""
+					if !recovering || len(ns) > 4 {
+						return mode, empty
 					}
 					outObj := schema.DailyOutput{
 						Observations: []schema.Observation{{
@@ -215,7 +236,7 @@ func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 					rb, _ := json.Marshal(outObj)
 					return "", string(rb)
 				}
-				return "", `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`
+				return "", empty
 			})
 
 			cfg := Defaults()
@@ -228,55 +249,80 @@ func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 
 			c := &Curator{
 				Src:     kb,
+				Collect: extractionTestCollector{},
 				Model:   hub,
 				St:      st,
 				Cfg:     cfg,
 				Loc:     time.UTC,
 				Now:     func() time.Time { return now },
 				Live:    &Live{},
-				Workers: 1,
+				Workers: 2,
 			}
 
 			run, err := c.RunDaily(context.Background(), day, false)
+			if run != nil || !errors.Is(err, model.ErrUnreadableOutput) {
+				t.Fatalf("RunDaily = %v, %v, want a pending unreadable unit", run, err)
+			}
+			var batchSizes []int
+			for _, lines := range sentLines {
+				batchSizes = append(batchSizes, len(lines))
+			}
+			if !slices.Equal(batchSizes, []int{16, 8, 8, 4, 4}) {
+				t.Fatalf("requests = %v, want each shrinking batch attempted once", batchSizes)
+			}
+			probe := ReadDailyProbe(dir)
+			if len(probe.Days) != 1 || !probe.Days[0].Pending || probe.Days[0].Done != 0 ||
+				slices.Contains(probe.Days[0].CompletedStages, DailyStageS2) {
+				t.Fatalf("failed unit advanced the checkpoint: %+v", probe.Days)
+			}
+			wantProgress := DailyDigestProgress{ModelAttempts: 5, VisitedUnits: 1, SavedParts: 2, PendingParts: 1}
+			if got := probe.Days[0].Digest; got == nil || *got != wantProgress {
+				t.Fatalf("digest progress = %+v, want %+v", got, wantProgress)
+			}
+			st, err = store.Open(dir)
 			if err != nil {
-				t.Fatalf("RunDaily returned error (day stuck): %v", err)
+				t.Fatal(err)
 			}
-			if run.Counts["digest_errors"] != 0 || run.Counts["answer_unparsed"] != 0 {
-				t.Fatalf("unexpected error/unparsed counts: %v", run.Counts)
+			c.St = st
+			if st.S.Cursors["synthetic-source"] != "" || slices.Contains(st.S.ActiveDays, day) || len(st.S.Runs) != 0 {
+				t.Fatal("failed day advanced its cursor or was saved as complete")
 			}
-			if run.Counts["daily_refused"] != 0 || run.Counts["daily_refused_skipped"] != 0 || run.Counts["daily_refused_lines"] != 0 {
-				t.Fatalf("unreadable reply polluted refusal counts: %v", run.Counts)
+			if err := st.RangeDone(func(d *store.Done) error {
+				t.Errorf("uncommitted Done record %+v", d)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
-			if run.Counts["digested"] != 2 {
-				t.Fatalf("digested = %d, want 2 (1-8 and 9-12)", run.Counts["digested"])
-			}
-			if run.Counts["daily_split_calls"] != 5 {
-				t.Fatalf("daily_split_calls = %d, want 5 (1-16, 1-8, 9-16, 9-12, 13-16)", run.Counts["daily_split_calls"])
-			}
-
-			// Verify 3 unreadable records: 1-16 split, 9-16 split, 13-16 skipped, all with cause="unreadable" and zero message text.
-			if len(run.Refusals) != 3 {
-				t.Fatalf("len(run.Refusals) = %d, want 3: %+v", len(run.Refusals), run.Refusals)
-			}
-			wantRanges := [][2]int{{1, 16}, {9, 16}, {13, 16}}
-			wantOutcomes := []string{store.RefusalSplit, store.RefusalSplit, store.RefusalSkipped}
-			for i, r := range run.Refusals {
-				if r.From != wantRanges[i][0] || r.To != wantRanges[i][1] || r.Outcome != wantOutcomes[i] {
-					t.Fatalf("Refusals[%d] = (%d-%d %s), want (%d-%d %s)", i, r.From, r.To, r.Outcome, wantRanges[i][0], wantRanges[i][1], wantOutcomes[i])
-				}
-				if strings.Contains(r.Reason, leafMarker) || strings.Contains(r.Reason, "酸面团") {
-					t.Fatalf("unreadable record leaked message text: %+v", r)
-				}
-				m := refusalToMap(t, r)
-				if m["cause"] != "unreadable" {
-					t.Fatalf("Refusals[%d] JSON cause = %v, want %q", i, m["cause"], "unreadable")
-				}
+			raw, err := os.ReadDir(filepath.Join(dir, "raw"))
+			if err != nil || len(raw) != 2 {
+				t.Fatalf("staged raw answers = %v, %v, want only the two valid parts", raw, err)
 			}
 
-			// Verify Done records exist ONLY for 1-8 and 9-12, NEVER for 13-16 or 1-16.
+			// Resume the existing checkpoint. Failed parents still split, and valid siblings are read from raw.
+			mu.Lock()
+			allowLeaf = true
+			sentLines = nil
+			mu.Unlock()
+			resumed, err := c.RunDaily(context.Background(), day, false)
+			if err != nil {
+				t.Fatalf("resume daily: %v", err)
+			}
+			if got := st.S.Cursors["synthetic-source"]; got != day {
+				t.Fatalf("successful retry left cursor at %q", got)
+			}
+			if len(sentLines) != 3 || !slices.Equal(sentLines[2], []int{13, 14, 15, 16}) {
+				t.Fatalf("resume requests = %v, want failed parents and the recovered leaf", sentLines)
+			}
+			if resumed.Counts["digest_raw_reused"] != 2 || resumed.Counts["digested"] != 3 {
+				t.Fatalf("resume counts = %v", resumed.Counts)
+			}
+			again, err := c.RunDaily(context.Background(), day, false)
+			if err != nil || again.Counts["digested"] != 0 || again.Counts["digest_unchanged"] != 3 {
+				t.Fatalf("repeated run counted saved parts again: %v, %v", again, err)
+			}
 			var doneParts []string
-			if err := c.St.RangeDone(func(d *store.Done) error {
-				if d != nil && d.Step == "daily" && d.Day == day {
+			if err := st.RangeDone(func(d *store.Done) error {
+				if d.Step == "daily" && d.Day == day {
 					doneParts = append(doneParts, d.Part)
 				}
 				return nil
@@ -284,40 +330,8 @@ func TestDailyUnreadableRepliesNeverMarkedDoneSplitAndRecover(t *testing.T) {
 				t.Fatal(err)
 			}
 			slices.Sort(doneParts)
-			if !slices.Equal(doneParts, []string{"1-8", "9-12"}) {
-				t.Fatalf("daily Done parts = %v, want [1-8 9-12] (unreadable leaf 13-16 must not be marked Done)", doneParts)
-			}
-
-			// Report must separate unreadable from refusals.
-			if !strings.Contains(run.Report, "## 回复截断或不可解析") {
-				t.Fatalf("report missing unreadable section:\n%s", run.Report)
-			}
-			if !strings.Contains(run.Report, "跳过 1 批（摘要没读 4 行）") {
-				t.Fatalf("report missing unreadable skipped summary:\n%s", run.Report)
-			}
-			if strings.Contains(run.Report, "## 模型拒答") {
-				t.Fatalf("report wrongly showed refusal section for unreadable-only run:\n%s", run.Report)
-			}
-
-			// Forced rerun recovers ONLY leaf 13-16 (1 call); siblings 1-8 and 9-12 replay with 0 calls.
-			mu.Lock()
-			allowLeaf = true
-			mu.Unlock()
-			if _, err := c.QueueRerun(day, day, "2026-06-03", true); err != nil {
-				t.Fatalf("QueueRerun force: %v", err)
-			}
-			rerun, err := c.RunDaily(context.Background(), day, false)
-			if err != nil {
-				t.Fatalf("forced rerun RunDaily: %v", err)
-			}
-			mu.Lock()
-			gotRerun := slices.Clone(rerunLines)
-			mu.Unlock()
-			if len(gotRerun) != 1 || !slices.Equal(gotRerun[0], []int{13, 14, 15, 16}) {
-				t.Fatalf("forced rerun calls = %v, want single call [[13 14 15 16]]", gotRerun)
-			}
-			if rerun.Counts["digest_replayed"] != 2 || rerun.Counts["digested"] != 1 {
-				t.Fatalf("forced rerun counts = %v, want digest_replayed=2 digested=1", rerun.Counts)
+			if !slices.Equal(doneParts, []string{"1-8", "13-16", "9-12"}) {
+				t.Fatalf("done parts = %v, want all three valid leaves exactly once", doneParts)
 			}
 		})
 	}

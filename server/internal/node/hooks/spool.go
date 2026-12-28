@@ -45,11 +45,12 @@ func SpoolPath() string { return filepath.Join(identity.HomeDir(), SpoolFile) }
 
 // spoolEntry is one thing taken in standby. ID goes with it to the manager (spool_id), which drops a repeat.
 type spoolEntry struct {
-	ID      string             `json:"id"`
-	At      time.Time          `json:"at"`
-	Kind    string             `json:"kind"` // "hook" or "notify"
-	Request nodeclient.Request `json:"request"`
-	Tries   int                `json:"tries,omitempty"` // replays that failed
+	ID             string             `json:"id"`
+	At             time.Time          `json:"at"`
+	Kind           string             `json:"kind"` // "hook" or "notify"
+	Request        nodeclient.Request `json:"request"`
+	SharedWorkflow string             `json:"shared_workflow,omitempty"` // the task of the shared workspace at command time
+	Tries          int                `json:"tries,omitempty"`           // replays that failed
 }
 
 // spool is the file of entries. Only the resident node's process uses it (Attach): its standby writes it and its

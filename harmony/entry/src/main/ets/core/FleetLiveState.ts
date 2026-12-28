@@ -5,6 +5,7 @@
  * is verified in host unit tests.
  */
 import { conflictingCardUris, parseCardUri, validCardId } from './CardRoutes.ts';
+import type { SessionRouteOwner } from './SessionRouteOwner.ts';
 export { buildCardUri } from './CardRoutes.ts';
 import { countdownMs, elapsedSinceMs } from './WidgetSnapshot.ts';
 import { requiresLockRedaction } from './LockScreenLiveFormState.ts';
@@ -30,6 +31,7 @@ export interface FleetItemProgress {
 }
 
 export interface FleetItem {
+  readonly owner?: SessionRouteOwner;
   id: string;
   title: string;
   place: string;
@@ -60,6 +62,7 @@ export interface FleetLiveState extends LivePrivacy {
 }
 
 export interface FleetSessionSummary {
+  readonly owner?: SessionRouteOwner;
   machine: string;
   session: string;
   title: string;
@@ -160,6 +163,7 @@ export interface MeetingLiveStrings {
 export type SwarmLivePhase = 'active' | 'waiting' | 'done' | 'none';
 
 export interface SwarmLiveState extends LivePrivacy {
+  readonly owner?: SessionRouteOwner;
   phase: SwarmLivePhase;
   swarmId: string;
   title: string;
@@ -211,6 +215,7 @@ export interface OverviewLiveMeetingSource {
 }
 
 export interface SwarmSessionLiveInput {
+  readonly owner?: SessionRouteOwner;
   readonly machine: string;
   readonly session: string;
   readonly swarmId: string;
@@ -302,7 +307,7 @@ export function fleetItemProgressPercent(item: FleetItem): number {
 }
 
 /** Lenient decoder matching Swift `FleetState.init(from:)` and Go `hub.FleetState`. */
-export function decodeFleetState(raw: Record<string, Object>, lockDetails: boolean): FleetLiveState {
+export function decodeFleetState(raw: Record<string, Object>, lockDetails: boolean, owner?: SessionRouteOwner): FleetLiveState {
   const source = readObject(raw, 'fleet') || raw;
   const locked = requiresLockRedaction(raw) || requiresLockRedaction(source);
   lockDetails = lockDetails && !locked;
@@ -330,6 +335,7 @@ export function decodeFleetState(raw: Record<string, Object>, lockDetails: boole
       ? { done: Math.max(0, Math.floor(readNumber(progressRaw, 'done', 0))), started: Math.floor(readNumber(progressRaw, 'started', 0)) }
       : undefined;
     items.push({
+      owner: owner,
       id: id,
       title: readString(item, 'title'),
       place: readString(item, 'place'),
@@ -381,6 +387,7 @@ export function deriveFleetFromSessions(sessions: FleetSessionSummary[], lockDet
       const kind: FleetItemKind = s.interactionKind === 'permission' || s.interactionKind === 'plan' || s.interactionKind === 'question'
         ? s.interactionKind as FleetItemKind : 'screen';
       needs.push({
+        owner: s.owner,
         id: id,
         title: s.title,
         place: s.place,
@@ -398,6 +405,7 @@ export function deriveFleetFromSessions(sessions: FleetSessionSummary[], lockDet
         ? { done: Math.min(Math.max(0, s.progressDone), s.progressStarted), started: s.progressStarted }
         : undefined;
       working.push({
+        owner: s.owner,
         id: id,
         title: s.title,
         place: s.place,
@@ -410,6 +418,7 @@ export function deriveFleetFromSessions(sessions: FleetSessionSummary[], lockDet
       });
     } else if (s.state === 'unread') {
       unread.push({
+        owner: s.owner,
         id: id,
         title: s.title,
         place: s.place,
@@ -470,6 +479,8 @@ export function fleetFingerprint(state: FleetLiveState): string {
     details: state.details,
     items: state.items.map((item) => ({
       id: item.id,
+      profile: item.owner?.profile,
+      manager: item.owner?.manager,
       title: state.details ? item.title : '',
       place: state.details ? item.place : '',
       kind: item.kind,
@@ -1542,6 +1553,7 @@ export function deriveSwarmLiveStateFromSessions(
   const single = activeList.length === 1;
   return {
     phase: workingSum > 0 ? 'active' : 'waiting',
+    owner: single ? primary.owner : undefined,
     swarmId: primary.swarmId,
     title: primary.title,
     machine: single ? primary.machine : '',

@@ -176,36 +176,6 @@ func TestAgentCardsToOwnerFailsTowardTheExistingRoute(t *testing.T) {
 	}
 }
 
-func TestAgentCardSupervisionOfCompatibility(t *testing.T) {
-	on, off := true, false
-	cases := []struct {
-		name      string
-		in        Settings
-		wantScope string
-		wantOwner bool
-	}{
-		{"zero defaults to main_only", Settings{}, agentCardSupervisionMainOnly, false},
-		{"legacy false defaults to main_only", Settings{AgentCardsToOwner: &off}, agentCardSupervisionMainOnly, false},
-		{"legacy true resolves to off", Settings{AgentCardsToOwner: &on}, agentCardSupervisionOff, true},
-		{"explicit main_only wins over legacy true", Settings{AgentCardSupervision: agentCardSupervisionMainOnly, AgentCardsToOwner: &on}, agentCardSupervisionMainOnly, false},
-		{"explicit supervised wins over legacy true", Settings{AgentCardSupervision: agentCardSupervisionSupervised, AgentCardsToOwner: &on}, agentCardSupervisionSupervised, false},
-		{"explicit all wins over legacy true", Settings{AgentCardSupervision: agentCardSupervisionAll, AgentCardsToOwner: &on}, agentCardSupervisionAll, false},
-		{"explicit off wins over legacy false", Settings{AgentCardSupervision: agentCardSupervisionOff, AgentCardsToOwner: &off}, agentCardSupervisionOff, true},
-		{"unknown scope falls back to legacy true", Settings{AgentCardSupervision: "sometimes", AgentCardsToOwner: &on}, agentCardSupervisionOff, true},
-		{"unknown scope falls back to main_only", Settings{AgentCardSupervision: "sometimes"}, agentCardSupervisionMainOnly, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := agentCardSupervisionOf(tc.in); got != tc.wantScope {
-				t.Fatalf("agentCardSupervisionOf = %q, want %q", got, tc.wantScope)
-			}
-			if got := agentCardsToOwnerOf(tc.in); got != tc.wantOwner {
-				t.Fatalf("agentCardsToOwnerOf = %v, want %v", got, tc.wantOwner)
-			}
-		})
-	}
-}
-
 // The default main_only scope limits supervisor routing for undispatched Agents (#22285).
 func TestAgentCardSupervisionDefaultMainOnly(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
@@ -336,6 +306,39 @@ func TestAgentCardSupervisionDefaultMainOnly(t *testing.T) {
 	}
 }
 
+// A quiet task pushes nothing of its Agents but a shared Codex's plan: once, for the main conversation. The supervisor is told either way.
+func TestQuietTaskPushesOnlyASharedCodexPlan(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	e.todo.Quiet, e.agents[0].PendingInteractions = true, 1
+	putTodo(e.s, e.todo)
+	e.listed("mac", e.agents...)
+	e.s.fleet.rep.mu.Lock()
+	e.s.fleet.rep.quiet = map[[2]string]bool{{"mac", "worker-1"}: true} // as a snapshot has it
+	e.s.fleet.rep.mu.Unlock()
+	card := func(id, kind, tool, plan string) proto.Interaction {
+		ix := askQuestion(id, "worker-1")
+		ix.Agent, ix.Kind, ix.ToolName, ix.Plan, ix.SessionTitle, ix.Questions = "codex", kind, tool, plan, "Worker", map[bool][]proto.Question{false: ix.Questions}[kind == proto.IxPlan]
+		return ix
+	}
+	plan, question, muted := card("ix_0a1b2c3d4e5f6071", proto.IxPlan, "ExitPlanMode", "1. Read the notes"), card("codex-quiet", proto.IxQuestion, "request_user_input", ""),
+		card("ix_1a1b2c3d4e5f6071", proto.IxPlan, "ExitPlanMode", "1. Sort the pages")
+	rang := func(id string) []Notification {
+		return slices.DeleteFunc(e.f.pushed(), func(p Notification) bool { return p.CardID != id })
+	}
+	e.raise(plan)
+	waitFor(t, "the plan is pushed", func() bool { return len(rang(plan.ID)) == 1 })
+	told, at := e.noticeWith("lead1", "Read the notes"), time.Now().Truncate(time.Second)
+	setMutes(e.s, Pins{Sessions: []string{"mac/worker-1"}})
+	waitFor(t, "the next second", func() bool { return time.Now().After(at.Add(time.Second)) }) // a task's notices are one a second
+	e.raise(question)
+	e.raise(muted)
+	if got := rang(plan.ID); !strings.Contains(told, "a push of your own") || e.noticeWith("lead1", "Sort the pages") == "" || len(got) != 1 || len(e.f.pushed()) != 1 ||
+		got[0].Interaction != nil || got[0].DeviceID != "server" || got[0].SessionID != "conv1" ||
+		!strings.Contains(got[0].Body, e.todo.Title) || strings.Contains(string(mustJSON(got)), "Read the notes") {
+		t.Fatalf("pushed for the plan %+v, for the question %+v, for the muted plan %+v", got, rang(question.ID), rang(muted.ID))
+	}
+}
+
 func TestNativeCodexChildCardFollowsDirectionTask(t *testing.T) {
 	e := newRouteEnv(t, newOrphanPlanFleetMem(), true)
 	cardSupervisionScope(t, e.s, "") // the production default
@@ -348,7 +351,7 @@ func TestNativeCodexChildCardFollowsDirectionTask(t *testing.T) {
 	}
 	answer := func(caller string, ix proto.Interaction, session string) error {
 		_, err := runJSON(t, e.s, caller, "interaction_answer", map[string]any{"machine": ix.MachineID, "session_id": session,
-			"interaction_id": ix.ID, "allow": true, "reason": "This is within the task scope."})
+			"interaction_id": ix.ID, "allow": true, "answers": map[string]string{"用哪个分支？": "main"}, "reason": "This is within the task scope."})
 		return err
 	}
 	ix := askPermission("ix_native_child_approval", child.SessionID)
@@ -370,10 +373,7 @@ func TestNativeCodexChildCardFollowsDirectionTask(t *testing.T) {
 	early := ix
 	early.ID, early.SessionID = "codex-early-child", "0190abcd-0002-7000-8000-000000000002"
 	raiseNative := func(ix proto.Interaction, direct ...bool) <-chan []byte {
-		parentID := parent.SessionID
-		if len(direct) > 0 && direct[0] {
-			parentID = ""
-		}
+		parentID := map[bool]string{false: parent.SessionID}[len(direct) > 0 && direct[0]]
 		payload := mustJSON(map[string]any{"interaction": ix, "codex_parent_session_id": parentID, "codex_supervisor_answers": parentID == ""})
 		reply := make(chan []byte, 1)
 		e.raiseWG.Go(func() {
@@ -445,6 +445,10 @@ func TestNativeCodexChildCardFollowsDirectionTask(t *testing.T) {
 	}
 	t.Run("request_user_input", func(t *testing.T) { assertOwner(t, choice) })
 	t.Run("confirmPlan", func(t *testing.T) { assertOwner(t, plan) })
+	direct, directPlan := choice, plan
+	direct.ID, direct.SessionID, directPlan.ID, directPlan.SessionID = "codex-direct-choice", parent.SessionID, "ix_0a1b2c3d4e5f6071", parent.SessionID
+	t.Run("direct_task/request_user_input", func(t *testing.T) { assertOwner(t, direct) })
+	t.Run("direct_task/confirmPlan", func(t *testing.T) { assertOwner(t, directPlan) })
 	mustDo(t, e.s.patchPlanTask(t.Context(), task.PlanID, 0, func(pt *PlanTask) { pt.Readonly = true }))
 	if res, decided, err := e.s.capabilityDecide(t.Context(), plan, new(bool)); err != nil || !decided || res.Approve == nil || *res.Approve {
 		t.Fatalf("read-only child plan must be denied by policy: %+v, decided=%v, err=%v", res, decided, err)

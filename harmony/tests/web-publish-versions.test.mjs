@@ -55,9 +55,9 @@ async function mount() {
     picker: {DocumentSelectOptions: class {}, DocumentViewPicker: class { async select() {
       return state.pick ? state.pick() : [state.uri];
     }}},
-    fileIo: {OpenMode: {}, openSync: () => ({fd: 1}), statSync: () => ({size: state.size ?? file.length}),
-      readSync: (_,dest) => { new Uint8Array(dest).set(file);return state.read ?? file.length; },
-      closeSync: () => { state.closes++; }},
+    fileIo: {OpenMode: {}, open: async () => ({fd: 1}), stat: async () => ({size: state.size ?? file.length}),
+      read: async (_,dest) => { new Uint8Array(dest).set(file);return state.read ?? file.length; },
+      close: async () => { state.closes++; }},
     nativeEnvironment: {leaveTextInput() {}}, Haptics: {error() {}, success() {}, selection() {}},
     toastCenter: {error: text => state.errors.push(text), success: text => state.successes.push(text)}};
   const Page = new Function(...Object.keys(scope), 'return ' + compile('class Page {' + methods + '}'))(...Object.values(scope));
@@ -328,11 +328,12 @@ test('stale confirmations and reentered uploads cannot write on the new connecti
   page.model.generation++;
   state.dialog.secondaryButton.action();
   assert.equal(state.calls.length,1);
-  const next=await mount();const gate=Promise.withResolvers();
-  next.state.upload=()=>gate.promise;
+  const next=await mount();const started=Promise.withResolvers();const gate=Promise.withResolvers();
+  next.state.upload=()=>{started.resolve();return gate.promise;};
   next.page.startUpload(next.page.artifacts[0]);
   const first=next.page.uploadLocalBundle();
   await next.page.uploadLocalBundle();
+  await started.promise;
   assert.equal(next.state.calls.length,1);
   next.page.model.viewerRole='answer_only';gate.resolve({draft:pending,preview_url:preview});
   await first;assert.equal(next.page.activeDraft,undefined);

@@ -204,7 +204,12 @@ export class ConfidentialVault {
     await this.writeSecretRaw(hubId, generated);
     if ((this.removeEpochs.get(key) || 0) !== remEpoch) {
       if ((this.lastWriteSeqs.get(key) || 0) === myWriteSeq) {
-        try { await removeScopedAssetSecret(RAG_VAULT_PREFIX, key); } catch (_) {}
+        try {
+          await removeScopedAssetSecret(RAG_VAULT_PREFIX, key);
+        } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('wave21:confidential_vault_rollback_failed', typeof code === 'number' ? code : 0);
+        }
       }
       return '';
     }
@@ -223,7 +228,12 @@ export class ConfidentialVault {
     await this.writeSecretRaw(hubId, generated);
     if (clean && (this.removeEpochs.get(clean) || 0) !== remEpoch) {
       if ((this.lastWriteSeqs.get(clean) || 0) === myWriteSeq) {
-        try { await removeScopedAssetSecret(RAG_VAULT_PREFIX, clean); } catch (_) {}
+        try {
+          await removeScopedAssetSecret(RAG_VAULT_PREFIX, clean);
+        } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('wave21:confidential_vault_rotate_rollback_failed', typeof code === 'number' ? code : 0);
+        }
       }
       throw new Error('scope_retired');
     }

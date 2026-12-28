@@ -57,11 +57,18 @@ func (a *app) snapshot() (*client, hubNotifier, *writeStore) {
 }
 
 func (a *app) record(err error) {
-	if errors.Is(err, context.Canceled) {
+	a.recordFor(nil, err)
+}
+
+func (a *app) recordFor(cl *client, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errNotFound) {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if cl != nil && a.client != cl {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {

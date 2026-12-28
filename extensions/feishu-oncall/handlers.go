@@ -55,14 +55,49 @@ type extensionApp struct {
 	disableConsumers  bool
 	customBotLarkAPI  larkAPIFn
 
-	mu             sync.Mutex
-	hub            *ext.Hub
-	startedAt      time.Time
-	readAt         map[string]int64
-	sentClientIDs  map[string]map[string]any
-	doneRequestIDs map[string]wire.MCPToolCallResult
-	lastDigest     string
-	lastBadge      string
+	mu               sync.Mutex
+	hub              *ext.Hub
+	startedAt        time.Time
+	readAt           map[string]int64
+	sentClientIDs    map[string]map[string]any
+	sentClientOrder  []string
+	doneRequestIDs   map[string]wire.MCPToolCallResult
+	doneRequestOrder []string
+	inflightRequests map[string]*mcpInflight
+	lastDigest       string
+	lastBadge        string
+}
+
+const maxIdempotencyEntries = 1024
+
+type mcpInflight struct {
+	done   chan struct{}
+	result wire.MCPToolCallResult
+	err    error
+}
+
+func (a *extensionApp) rememberDoneRequestLocked(key string, res wire.MCPToolCallResult) {
+	if _, exists := a.doneRequestIDs[key]; !exists {
+		a.doneRequestOrder = append(a.doneRequestOrder, key)
+	}
+	a.doneRequestIDs[key] = res
+	for len(a.doneRequestOrder) > maxIdempotencyEntries {
+		old := a.doneRequestOrder[0]
+		a.doneRequestOrder = a.doneRequestOrder[1:]
+		delete(a.doneRequestIDs, old)
+	}
+}
+
+func (a *extensionApp) rememberSentClientLocked(key string, out map[string]any) {
+	if _, exists := a.sentClientIDs[key]; !exists {
+		a.sentClientOrder = append(a.sentClientOrder, key)
+	}
+	a.sentClientIDs[key] = out
+	for len(a.sentClientOrder) > maxIdempotencyEntries {
+		old := a.sentClientOrder[0]
+		a.sentClientOrder = a.sentClientOrder[1:]
+		delete(a.sentClientIDs, old)
+	}
 }
 
 func newExtensionApp(name string) *extensionApp {
@@ -658,7 +693,7 @@ func (a *extensionApp) agentSourceHandler() ext.Handler {
 			}
 			if req.ClientID != "" {
 				a.mu.Lock()
-				a.sentClientIDs[req.SessionKey+"\x00"+req.ClientID] = out
+				a.rememberSentClientLocked(req.SessionKey+"\x00"+req.ClientID, out)
 				a.mu.Unlock()
 			}
 			go a.notifyChanged(resp.CaseID)
@@ -1217,12 +1252,40 @@ func (a *extensionApp) mcpDo(ctx context.Context, req wire.MCPToolDoParams) (wir
 		return wire.MCPToolCallResult{}, &ext.Error{Code: "denied", Message: "a hub-approved request ID is required"}
 	}
 	a.mu.Lock()
-	prev, ok := a.doneRequestIDs[reqKey]
-	a.mu.Unlock()
-	if ok {
+	if prev, ok := a.doneRequestIDs[reqKey]; ok {
+		a.mu.Unlock()
 		return prev, nil
 	}
+	if flight := a.inflightRequests[reqKey]; flight != nil {
+		a.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.result, flight.err
+		case <-ctx.Done():
+			return wire.MCPToolCallResult{}, &ext.Error{Code: "canceled", Message: ctx.Err().Error()}
+		}
+	}
+	if a.inflightRequests == nil {
+		a.inflightRequests = map[string]*mcpInflight{}
+	}
+	flight := &mcpInflight{done: make(chan struct{})}
+	a.inflightRequests[reqKey] = flight
+	a.mu.Unlock()
 
+	res, err := a.mcpDoOnce(ctx, req)
+
+	a.mu.Lock()
+	delete(a.inflightRequests, reqKey)
+	if err == nil {
+		a.rememberDoneRequestLocked(reqKey, res)
+	}
+	flight.result, flight.err = res, err
+	close(flight.done)
+	a.mu.Unlock()
+	return res, err
+}
+
+func (a *extensionApp) mcpDoOnce(ctx context.Context, req wire.MCPToolDoParams) (wire.MCPToolCallResult, error) {
 	if req.Contribution == "feishuoncall_policy_update" {
 		var args policyUpdateReq
 		if len(req.Args) > 0 {
@@ -1245,11 +1308,6 @@ func (a *extensionApp) mcpDo(ctx context.Context, req wire.MCPToolDoParams) (wir
 			return wire.MCPToolCallResult{}, &ext.Error{Code: "failed", Message: err.Error()}
 		}
 		res := wire.MCPToolCallResult{Text: string(rawOut)}
-		if reqKey != "" {
-			a.mu.Lock()
-			a.doneRequestIDs[reqKey] = res
-			a.mu.Unlock()
-		}
 		go a.notifyChanged()
 		return res, nil
 	}
@@ -1447,11 +1505,6 @@ func (a *extensionApp) mcpDo(ctx context.Context, req wire.MCPToolDoParams) (wir
 		return wire.MCPToolCallResult{}, ext.NoContribution(string(req.Contribution))
 	}
 
-	if reqKey != "" {
-		a.mu.Lock()
-		a.doneRequestIDs[reqKey] = res
-		a.mu.Unlock()
-	}
 	return res, nil
 }
 

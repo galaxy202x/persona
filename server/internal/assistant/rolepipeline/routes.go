@@ -28,6 +28,7 @@ const cancelKeyBytes = 4096
 // operations with its Service; the route bodies stay in this component.
 type RouteHost interface {
 	HandleTodoAndTask(todoRoute, taskRoute string, fn http.HandlerFunc)
+	HandleTask(pattern string, fn http.HandlerFunc)
 	Handle(pattern string, fn http.HandlerFunc)
 	FullRole(r *http.Request) bool
 	Enabled(ctx context.Context) bool
@@ -83,6 +84,13 @@ func RegisterRoutes(s RouteHost, sanitizeDevice func(string) string) {
 	}
 	handle := func(todo, task string, handler http.HandlerFunc) {
 		s.HandleTodoAndTask(todo, task, func(w http.ResponseWriter, r *http.Request) {
+			ctx := i18n.With(r.Context(), i18n.FromRequest(r))
+			ctx = context.WithValue(ctx, taskRouteKey{}, assistantwire.IsTaskItemRoute(r.Pattern))
+			handler(w, r.WithContext(ctx))
+		})
+	}
+	handleTask := func(task string, handler http.HandlerFunc) {
+		s.HandleTask(task, func(w http.ResponseWriter, r *http.Request) {
 			ctx := i18n.With(r.Context(), i18n.FromRequest(r))
 			ctx = context.WithValue(ctx, taskRouteKey{}, assistantwire.IsTaskItemRoute(r.Pattern))
 			handler(w, r.WithContext(ctx))
@@ -190,7 +198,7 @@ func RegisterRoutes(s RouteHost, sanitizeDevice func(string) string) {
 		}
 		writePipelineResponse(w, r, s, assistantwire.RolePipelineResponse{Pipeline: p}, now)
 	})
-	handle(assistantwire.RouteTodoRolePipelineReceipt, assistantwire.RouteTaskRolePipelineReceipt, func(w http.ResponseWriter, r *http.Request) {
+	handleTask(assistantwire.RouteTaskRolePipelineReceipt, func(w http.ResponseWriter, r *http.Request) {
 		if !s.FullRole(r) {
 			forbidden(w, r)
 			return

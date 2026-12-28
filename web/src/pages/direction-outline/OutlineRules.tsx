@@ -37,6 +37,7 @@ export function OutlineRules({ client, manager, direction, directions = [], onDo
   const [subject, setSubject] = useState(true);
   const [state, setState] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const seq = useRef(0);
+  const savingRef = useRef(false);
 
   const show = (c: OutlinePromptConfig) => {
     setConfig(c);
@@ -48,13 +49,20 @@ export function OutlineRules({ client, manager, direction, directions = [], onDo
   // dropped, so it never fills the form of the scope now shown.
   useEffect(() => {
     const mine = ++seq.current;
+    savingRef.current = false;
     setConfig(null);
     setState("idle");
     client.prompt(scope, manager).then((c) => mine === seq.current && show(c), () => mine === seq.current && setState("failed"));
+    return () => {
+      seq.current++;
+      savingRef.current = false;
+    };
   }, [client, scope, manager]);
 
   const write = async (work: () => Promise<OutlinePromptConfig>) => {
+    if (savingRef.current) return;
     const mine = ++seq.current;
+    savingRef.current = true;
     setState("saving");
     try {
       const c = await work();
@@ -63,6 +71,8 @@ export function OutlineRules({ client, manager, direction, directions = [], onDo
       setState("saved");
     } catch {
       if (mine === seq.current) setState("failed");
+    } finally {
+      if (mine === seq.current) savingRef.current = false;
     }
   };
   const saving = state === "saving";

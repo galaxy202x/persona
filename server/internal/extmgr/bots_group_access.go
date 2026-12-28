@@ -562,11 +562,8 @@ func (h *Manager) fillRequestNames(ctx context.Context, reqs []assistantwire.Fei
 		if name == "" {
 			looked++
 			nctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			got, err := api.UserName(nctx, string(reqs[i].OpenID))
+			name = h.bots.names.ResolveWithLog(nctx, api, string(reqs[i].OpenID), func() time.Time { h.bots.mu.Lock(); defer h.bots.mu.Unlock(); return h.bots.clock() }, h.logf, func() string { return "" })
 			cancel()
-			if err == nil {
-				name = got
-			}
 		}
 		reqs[i].Name = name
 	}

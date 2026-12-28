@@ -3,7 +3,7 @@
 // default (0 = no automatic folding, matching lib/sidebar-display.ts and lib/sidebar-recent.ts).
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import type { SidebarDirectionEntry } from "./direction-conversations";
-import type { LeaderCounts } from "./direction-names";
+import { visibleSectionCounts, type LeaderCounts } from "./direction-names";
 import { taskAgents, type DirectionTree } from "./direction-tree";
 import type { FoldedCounts } from "./folded-counts";
 import { activityOf, backgroundWaiting } from "./format";
@@ -168,6 +168,21 @@ export function partitionVisibleDirections<T extends { id: string }>(
     return { visible: [...head, activeOverflow], hidden, hasOverflow: hidden.length > 0 };
   }
   return { visible: head, hidden: tail, hasOverflow: tail.length > 0 };
+}
+
+/** The Persona chats section header's tally over only the rendered visible direction rows (U8-P2-2): overflow-hidden
+ *  directions are excluded from the visible section header while keeping their canonical owner-surface count and their
+ *  separate overflow tally. */
+export function visibleDirectionSectionCounts(
+  counts: ReadonlyMap<string, LeaderCounts>,
+  directions: readonly { id: string }[],
+  maxVisible: number,
+  expanded: boolean,
+  activeId: string | undefined,
+  visibleRecentIds: readonly string[] = [],
+): LeaderCounts {
+  const visible = partitionVisibleDirections(directions, maxVisible, expanded, activeId).visible;
+  return visibleSectionCounts(counts, visible.map((direction) => direction.id), visibleRecentIds);
 }
 
 /** Compact folded state tally across a set of directions, matching the sidebar's priority order. */

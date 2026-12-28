@@ -14,10 +14,8 @@ var wantHistoryTools = []string{"kb_history_plan", "kb_history_status", "kb_hist
 // has it off, Tools reports the declared names on the same switch, and providing twice panics.
 func TestProvide(t *testing.T) {
 	savedPort := port
-	savedTools := tools
-	t.Cleanup(func() { port = savedPort; tools = savedTools })
-	port = moduleswitch.NewPort[func(Host) Layer]("knowledgeuihosttest")
-	tools = nil
+	t.Cleanup(func() { port = savedPort })
+	port = moduleswitch.NewPort[func(Host) (Controls, Runner)]("knowledgeuihosttest")
 	var on moduleswitch.Set
 	if InBuild(on) {
 		t.Fatal("in the build without a module")
@@ -25,11 +23,11 @@ func TestProvide(t *testing.T) {
 	if got := Tools(on); got != nil {
 		t.Fatalf("Tools without a provider: %v, want nil", got)
 	}
-	if _, ok := New(on, nil); ok {
+	if c, r := New(on, nil); c != nil || r != nil {
 		t.Fatal("a layer without a module")
 	}
 	made := 0
-	Provide(ModuleID, func(Host) Layer { made++; return nil }, wantHistoryTools...)
+	Provide(ModuleID, func(Host) (Controls, Runner) { made++; return nil, nil })
 	if got := Tools(on); !slices.Equal(got, wantHistoryTools) {
 		t.Fatalf("Tools with the module on: %v, want %v", got, wantHistoryTools)
 	}
@@ -39,14 +37,15 @@ func TestProvide(t *testing.T) {
 	if Tools(on)[0] != wantHistoryTools[0] {
 		t.Fatal("Tools returned the package's slice, not a clone")
 	}
-	if _, ok := New(on, nil); !ok || made != 1 || !InBuild(on) {
+	New(on, nil)
+	if made != 1 || !InBuild(on) {
 		t.Fatalf("made %d", made)
 	}
 	off := moduleswitch.Off(ModuleID)
 	if got := Tools(off); got != nil {
 		t.Fatalf("Tools with the module switched off: %v, want nil", got)
 	}
-	if _, ok := New(off, nil); ok || made != 1 || InBuild(off) {
+	if c, r := New(off, nil); c != nil || r != nil || made != 1 || InBuild(off) {
 		t.Fatalf("made %d", made)
 	}
 	defer func() {
@@ -54,5 +53,5 @@ func TestProvide(t *testing.T) {
 			t.Fatal("provided twice without a panic")
 		}
 	}()
-	Provide(ModuleID, func(Host) Layer { return nil }, wantHistoryTools...)
+	Provide(ModuleID, func(Host) (Controls, Runner) { return nil, nil })
 }

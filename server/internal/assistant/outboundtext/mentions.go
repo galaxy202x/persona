@@ -264,6 +264,23 @@ func isAllOutboundMentionLabel(label string) bool {
 	return false
 }
 
+// HasAllMention reports whether the prepared message mentions everyone (structured/inline "all"
+// binding or localized @all/@everyone/@所有人 label).
+func (m Message) HasAllMention() bool {
+	for _, b := range m.Bindings {
+		if b.IsAll || strings.EqualFold(strings.TrimSpace(b.UserID), "all") || isAllOutboundMentionLabel(b.Token) {
+			return true
+		}
+	}
+	for _, label := range m.MentionLabels {
+		trimmed := strings.ToLower(strings.TrimLeft(strings.TrimSpace(label), "@"))
+		if isAllOutboundMentionLabel(trimmed) || strings.HasSuffix(trimmed, "(all)") {
+			return true
+		}
+	}
+	return false
+}
+
 func xmlEscapeOutboundMention(name string) string {
 	return outboundXMLEscaper.Replace(name)
 }

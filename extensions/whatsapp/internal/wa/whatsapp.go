@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -797,11 +798,47 @@ func (c *Conn) stamp(t time.Time) string {
 }
 
 var (
-	scrubURLUserinfoRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s/@]+)@`)
-	scrubURLQueryRe    = regexp.MustCompile(`(https?://[^\s?#]+)\?[^\s#"'` + "`" + `]+`)
-	scrubBearerRe      = regexp.MustCompile(`(?i)\b(bearer)\s+[^\s,;"]+`)
-	scrubSecretKVRe    = regexp.MustCompile(`(?i)\b(authorization|api[_-]?key|token|secret|password|passwd)\b(\s*[:=]\s*)[^\s,;"]+`)
+	scrubURLQueryRe = regexp.MustCompile(`(https?://[^\s?#]+)\?[^\s#"'` + "`" + `]+`)
+	scrubAuthRe     = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s,;"]+`)
+	scrubSecretKVRe = regexp.MustCompile(`(?i)\b(proxy-authorization|authorization|api[_-]?key|token|secret|password|passwd)\b(\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s,;"]+`)
 )
+
+func isURLAuthorityStop(b byte) bool {
+	switch b {
+	case '/', '?', '#', '\\', ' ', '\t', '\r', '\n', '"', '\'', ')', ']':
+		return true
+	}
+	return false
+}
+
+// scrubURLUserinfo redacts the userinfo segment (up to the last '@' inside the
+// URL authority) so passwords containing '@' cannot leak their suffix.
+func scrubURLUserinfo(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if i+3 <= len(s) && s[i:i+3] == "://" {
+			start := i + 3
+			j := start
+			for j < len(s) && !isURLAuthorityStop(s[j]) {
+				j++
+			}
+			authority := s[start:j]
+			if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+				b.WriteString(s[i:start])
+				b.WriteString("[redacted]@")
+				i = start + at + 1
+				continue
+			}
+			b.WriteString(s[i:j])
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
 
 func scrubError(err error) string {
 	if err == nil {
@@ -811,9 +848,9 @@ func scrubError(err error) string {
 }
 
 func scrubErrorText(msg string) string {
-	msg = scrubURLUserinfoRe.ReplaceAllString(msg, "${1}[redacted]@")
+	msg = scrubURLUserinfo(msg)
 	msg = scrubURLQueryRe.ReplaceAllString(msg, "${1}?[redacted]")
-	msg = scrubBearerRe.ReplaceAllString(msg, "${1} [redacted]")
+	msg = scrubAuthRe.ReplaceAllString(msg, "${1} [redacted]")
 	msg = scrubSecretKVRe.ReplaceAllString(msg, "${1}${2}[redacted]")
 	msg = sanitizeSingleLine(msg)
 	return clipRunes(msg, 240)

@@ -34,6 +34,9 @@ registerHooks({
       if (specifier === '../core/RewindEdit') {
         return { url: new URL('../core/RewindEdit.ts', context.parentURL).href, shortCircuit: true };
       }
+      if (specifier === '../core/RewindPoints') {
+        return { url: new URL('../core/RewindPoints.ts', context.parentURL).href, shortCircuit: true };
+      }
       if (specifier === './Wire') {
         return { url: new URL('./Wire.ets', context.parentURL).href, shortCircuit: true };
       }
@@ -429,7 +432,6 @@ test('Compatibility withSourceContext serializes workspace and context XML attrs
       branch: 'main',
       text: 'Workspace: ReleaseDesk\nComputer: My Mac',
     }),
-    ['persona_contracts_v1'],
   );
   assert.equal(
     wsXml.split('\n')[0],
@@ -445,7 +447,6 @@ test('Compatibility withSourceContext serializes workspace and context XML attrs
       url: 'persona://session/demo-mac/s1',
       text: 'Another session: Audit (Claude)</persona-context>',
     }),
-    ['persona_contracts_v1'],
   );
   assert.ok(ctxXml.startsWith('<persona-context kind="context" title="Audit" url="persona://session/demo-mac/s1">\n'));
   assert.ok(ctxXml.includes('&lt;/persona-context>'));
@@ -453,7 +454,6 @@ test('Compatibility withSourceContext serializes workspace and context XML attrs
   const todoXml = withSourceContext(
     'Open todo',
     JSON.stringify({ kind: 'todo', id: 't1', title: 'Checklist' }),
-    ['persona_contracts_v1'],
   );
   assert.ok(todoXml.startsWith('<persona-context kind="todo" title="Checklist">{"kind":"todo"'));
 });

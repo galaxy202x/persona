@@ -129,7 +129,7 @@ func newLiveActivities(h *Hub) *liveActivities {
 			return h.cfg.Notify.liveMetrics()
 		},
 		UserLang:      h.userLang,
-		IsMember:      h.isMember,
+		IsMember:      h.peerComponent().IsMember,
 		DRQuarantined: h.drQuarantined,
 		PhoneOpen:     h.phoneOpen,
 		DesktopOnline: func() bool {

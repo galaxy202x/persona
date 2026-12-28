@@ -40,6 +40,7 @@ func isRule(line string) bool {
 type box struct {
 	plain, raw []string
 	clipped    bool // only the bottom rule is on screen (a draft taller than the pane)
+	colorless  bool // neither the rows nor the rules around them have a color
 }
 
 func inputBox(screen string) *box {
@@ -62,7 +63,7 @@ func inputBox(screen string) *box {
 	if start < 0 {
 		return &box{clipped: true}
 	}
-	return &box{plain: plain[start+1 : end], raw: raw[start+1 : end]}
+	return &box{plain: plain[start+1 : end], raw: raw[start+1 : end], colorless: colorless(strings.Join(raw[start:end+1], "\n"))}
 }
 
 // AboveInputBox is the screen's rows above Claude Code's input box, as plain text (every row when no box is on
@@ -311,6 +312,9 @@ type Input struct {
 	// Suggestion is the next message Claude proposes after a turn (grey in an otherwise empty box: Tab takes it,
 	// Enter sends it); rows it wraps onto are joined with a space. Not the new-session tip (`Try "…"`).
 	Suggestion string
+	// Colorless: the box and its rules are drawn without any color or dim (Claude Code under NO_COLOR, or a read that
+	// lost them), so Draft cannot tell a suggestion from typed text.
+	Colorless bool
 }
 
 // ClaudeInput reads the live input box. ansi is the same screen read with colors ("" when it could not be read):
@@ -320,7 +324,7 @@ func ClaudeInput(ansi string) Input {
 	if b == nil {
 		return Input{}
 	}
-	in := Input{Box: true}
+	in := Input{Box: true, Colorless: b.colorless}
 	if b.clipped {
 		in.Draft = true
 		return in
@@ -643,26 +647,42 @@ func NoticeOnly(plain string) bool {
 	if ParseDialog(plain) != nil { // options it can read: a choice, whatever its footer says
 		return false
 	}
-	lines := strings.Split(strings.ReplaceAll(plain, "\r", ""), "\n")
+	lines := dialogLines(plain)
 	foot := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(lines[i]); t != "" {
-			if noticeFooterRE.MatchString(t) {
-				foot = i
-			}
+	// Use the same four nonblank rows as hasDialogFooter: a bottom status row does not hide the notice, while an older
+	// footer outside that window is conversation, not the live dialog.
+	for i, seen := len(lines)-1, 0; i >= 0 && seen < 4; i-- {
+		if strings.TrimSpace(lines[i]) == "" {
+			continue
+		}
+		seen++
+		if isHistory(lines[i]) {
+			break
+		}
+		if noticeFooterRE.MatchString(strings.TrimSpace(lines[i])) {
+			foot = i
 			break
 		}
 	}
 	if foot < 0 {
 		return false
 	}
+	choice := func(line string) bool {
+		t := strings.TrimSpace(line)
+		return selectedRE.MatchString(line) || numberedRE.MatchString(line) || cursorRE.MatchString(line) ||
+			boxRE.MatchString(t) || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, "»")
+	}
 	for i := foot - 1; i >= 0 && i >= foot-DialogLines; i-- {
 		if isHistory(lines[i]) {
 			break
 		}
-		t := strings.TrimSpace(lines[i])
-		if selectedRE.MatchString(lines[i]) || numberedRE.MatchString(lines[i]) || cursorRE.MatchString(lines[i]) ||
-			boxRE.MatchString(t) || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, "»") {
+		if choice(lines[i]) {
+			return false
+		}
+	}
+	// Rows below the notice are new to this reader: reject any option or another dialog's key hints there too.
+	for _, line := range lines[foot+1:] {
+		if choice(line) || footerRE.MatchString(line) || angleNumberedFooterRE.MatchString(line) {
 			return false
 		}
 	}

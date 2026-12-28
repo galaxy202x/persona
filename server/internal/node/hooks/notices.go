@@ -69,8 +69,8 @@ type notice struct {
 	sp    *Spool
 	entry spoolEntry
 	call  func(context.Context) (nodeclient.NotifyReply, error)
-	allow func(kind string, req nodeclient.Request) bool // false: the user stopped what it is about (Replay.Allows)
-	away  chan struct{}                                  // closed when the manager first cannot take it now
+	allow func(spoolEntry) bool // false: the user stopped what it is about (Replay.allows)
+	away  chan struct{}         // closed when the manager first cannot take it now
 	done  chan nodeclient.NotifyReply
 
 	mu                  sync.Mutex
@@ -88,10 +88,11 @@ func (o *Observer) Notify(ctx context.Context, peer link, sp *Spool, req nodecli
 	if hc := hookCallOf(ctx); hc != nil {
 		e.Request = hc.sent // as it came: the replay resolves its pane again
 	}
-	if r.paneSession != nil {
-		e.Request.SessionID = r.paneSession(req.Pane) // a stop may close the pane before the next try
+	if r.noticeOwner != nil {
+		// A stop can close the pane and a restart can lose the shared task.
+		e.Request.SessionID, e.SharedWorkflow = r.noticeOwner(req.Pane)
 	}
-	n := &notice{sp: sp, entry: e, allow: r.Allows, away: make(chan struct{}), done: make(chan nodeclient.NotifyReply, 1),
+	n := &notice{sp: sp, entry: e, allow: r.allows, away: make(chan struct{}), done: make(chan nodeclient.NotifyReply, 1),
 		call: func(ctx context.Context) (nodeclient.NotifyReply, error) { return r.notifyCall(ctx, req, e.ID) }}
 	own, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	o.noticeStarted()
@@ -165,7 +166,7 @@ func (n *notice) giveUp(cancel context.CancelFunc, why error) nodeclient.NotifyR
 // So is, of one the command was told is kept, a failure on this side, and a refusal, SpoolTriesMost times in all.
 func (n *notice) handOver(ctx context.Context, peer link) nodeclient.NotifyReply {
 	for tries, i := 0, 0; ; i++ {
-		if i > 0 && !ended(peer, nil) && !n.allow("notify", n.entry.Request) { // after the end, the next connection's replay asks
+		if i > 0 && !ended(peer, nil) && !n.allow(n.entry) { // after the end, the next connection's replay asks
 			return n.stopped()
 		}
 		rep, err := n.call(context.WithValue(ctx, liveKey{}, i))

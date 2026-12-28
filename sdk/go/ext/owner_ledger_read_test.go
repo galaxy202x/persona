@@ -369,3 +369,123 @@ func TestReadOwnerLedgerWithHubHTTPClientConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOwnerLedgerN1ExtensionRoute403FallbackAndDegradation(t *testing.T) {
+	unregistered403Body := `{"error":"this extension was not granted this part of the hub's API","code":"permission_denied"}`
+	missingScope403Body := `{"error":"this extension was not granted this part of the hub's API","code":"permission_denied","scope":"todos.read"}`
+
+	t.Run("tasks unregistered 403 falls back to legacy todos", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/tasks":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, unregistered403Body)
+			case "/api/v1/todos":
+				_, _ = io.WriteString(w, `{"todos":[{"id":"legacy_1","title":"From N-1 hub"}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c, err := NewHubHTTPClient(srv.URL, "pext_fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ReadOwnerLedger(context.Background(), OwnerLedgerSource{
+			Tasks:    c.ListTasks,
+			Personal: c.ListPersonalTodoItems,
+			Todos:    c.ListTodos,
+		}, OwnerLedgerOptions{LegacyFallback: true})
+		if err != nil {
+			t.Fatalf("ReadOwnerLedger on N-1 403 tasks route failed: %v", err)
+		}
+		if res.Dual || res.Legacy == nil || len(res.Rows) != 1 || res.Rows[0].ID != "legacy_1" {
+			t.Fatalf("unexpected fallback result: %+v", res)
+		}
+	})
+
+	t.Run("personal-todos unregistered 403 degrades to tasks-only", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/tasks":
+				w.Header().Set(TaskOwnerRowsHeader, "1")
+				_, _ = io.WriteString(w, `{"tasks":[{"id":"task_1","title":"Core task"}],"counts":{"open":1}}`)
+			case "/api/v1/modules/personal-todos/items":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, unregistered403Body)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c, err := NewHubHTTPClient(srv.URL, "pext_fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ReadOwnerLedger(context.Background(), OwnerLedgerSource{
+			Tasks:    c.ListTasks,
+			Personal: c.ListPersonalTodoItems,
+			Todos:    c.ListTodos,
+		}, OwnerLedgerOptions{LegacyFallback: true})
+		if err != nil {
+			t.Fatalf("ReadOwnerLedger on N-1 403 personal route failed: %v", err)
+		}
+		if !res.Dual || res.Legacy != nil || len(res.Rows) != 1 || res.Rows[0].ID != "task_1" {
+			t.Fatalf("unexpected tasks-only degradation result: %+v", res)
+		}
+	})
+
+	t.Run("missing todos.read scope 403 does not fall back or degrade", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			failPath string
+		}{
+			{"tasks missing scope", "/api/v1/tasks"},
+			{"personal missing scope", "/api/v1/modules/personal-todos/items"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				todosCalled := false
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == tc.failPath {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, missingScope403Body)
+						return
+					}
+					switch r.URL.Path {
+					case "/api/v1/tasks":
+						w.Header().Set(TaskOwnerRowsHeader, "1")
+						_, _ = io.WriteString(w, `{"tasks":[{"id":"task_1","title":"Core task"}],"counts":{"open":1}}`)
+					case "/api/v1/todos":
+						todosCalled = true
+						_, _ = io.WriteString(w, `{"todos":[]}`)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer srv.Close()
+
+				c, err := NewHubHTTPClient(srv.URL, "pext_fixture")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = ReadOwnerLedger(context.Background(), OwnerLedgerSource{
+					Tasks:    c.ListTasks,
+					Personal: c.ListPersonalTodoItems,
+					Todos:    c.ListTodos,
+				}, OwnerLedgerOptions{LegacyFallback: true})
+				var httpErr *HubHTTPError
+				if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
+					t.Fatalf("expected 403 HubHTTPError, got %v", err)
+				}
+				if todosCalled {
+					t.Fatal("missing-scope 403 must not fall back to /api/v1/todos")
+				}
+			})
+		}
+	})
+}

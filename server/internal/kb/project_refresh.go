@@ -102,6 +102,8 @@ func deferred(ctx context.Context, err error) bool {
 }
 
 type projectDigest struct {
+	metadataOnly bool
+
 	Summary    string          `json:"summary"`
 	OneLine    string          `json:"one_line"`
 	Goal       string          `json:"goal"`
@@ -114,8 +116,8 @@ type projectDigest struct {
 	Keywords   []string        `json:"keywords"`
 }
 
-// RefreshProjects rewrites the summaries of projects with news, at most max model calls per run, failed ones included
-// (they cost a call as much as the others; a project gone meanwhile costs none); it returns how many it rewrote. A project whose rewrite failed waits like a chat
+// RefreshProjects updates projects with news, including summaries when enabled. It returns the number refreshed
+// and makes at most max model calls, including failures. A project whose rewrite failed waits like a chat
 // whose compression failed (retryWait), so a model that keeps failing (2026-11-08: a model name the endpoint did not
 // serve, 404 every two minutes) does not cost a call and a log line every round. A project rewritten less than the
 // pacing's project_cooldown ago waits too, still dirty, so the news it gets meanwhile is one rewrite at the end of the
@@ -193,7 +195,7 @@ func projectSummaryLimit(kind string) int {
 	return 1500 * 12 / 10
 }
 
-// refreshProjectCall rewrites p's summary; called: the model was asked (not for a project gone meanwhile).
+// refreshProjectCall extracts project fields and optionally rewrites the summary. It reports whether it called the model.
 func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called bool, err error) {
 	e.Store.lockArchive()
 	_, settleErr := e.Store.settleLogLocked(p.Slug)
@@ -206,7 +208,11 @@ func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called boo
 		return false, nil
 	}
 	p = current
+	if err := validateSummaryPolicy(p.SummaryPolicy); err != nil {
+		return false, err
+	}
 	owner := e.knowledgeOwner()
+	owner.ProjectMetadataOnly = p.SummaryPolicy == summaryOff
 	in := e.projectInput(p)
 	in.Language = owner.Language
 	in.systemPrompt = prompts.RenderKBProject(owner)
@@ -215,7 +221,7 @@ func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called boo
 		return false, e.commitProject(p, in, projectDigest{})
 	}
 	prepared := projectPromptView(in.KBProjectInput)
-	var d projectDigest
+	d := projectDigest{metadataOnly: owner.ProjectMetadataOnly}
 	cctx, cancel := context.WithTimeout(ctx, projectRefreshTimeout)
 	defer cancel()
 	if err := jsonMaxNoThinking(cctx, e.modelFor("kb.project"), in.systemPrompt, prompts.RenderKBProjectInput(prepared), 8000, &d); err != nil {

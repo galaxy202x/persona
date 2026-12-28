@@ -10,7 +10,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -197,19 +199,112 @@ type httpEmbedder struct {
 func (e *httpEmbedder) ID() string               { return "endpoint|" + e.url + "|" + e.model }
 func (e *httpEmbedder) band() (float64, float64) { return 0.35, 0.75 }
 
+var (
+	sacAuthHeaderRe  = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|x-api-key|api-key)(\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|[^\s"';,&}]+)`)
+	sacBearerBasicRe = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)("[^"]*"|'[^']*'|[^\s"';,&}]+)`)
+)
+
+type redactedHTTPError struct {
+	msg string
+	err error
+}
+
+func (e *redactedHTTPError) Error() string { return e.msg }
+func (e *redactedHTTPError) Unwrap() error { return e.err }
+
+func isHTTPAuthorityEnd(b byte) bool {
+	switch b {
+	case '/', '?', '#', '\\', ' ', '\t', '\r', '\n', '"', '\'', ')', ']':
+		return true
+	default:
+		return false
+	}
+}
+
+func redactURLUserInfo(text string) string {
+	if !strings.Contains(text, "://") {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if i+3 <= len(text) && text[i:i+3] == "://" {
+			start := i + 3
+			stop := start
+			for stop < len(text) && !isHTTPAuthorityEnd(text[stop]) {
+				stop++
+			}
+			if at := strings.LastIndexByte(text[start:stop], '@'); at >= 0 {
+				b.WriteString("://[REDACTED]@")
+				i = start + at + 1
+				continue
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+func redactHTTPText(text string, secrets ...string) string {
+	out := redactURLUserInfo(text)
+	for _, envName := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		if raw := strings.TrimSpace(os.Getenv(envName)); raw != "" {
+			if u, err := url.Parse(raw); err == nil && u.User != nil {
+				if user := u.User.Username(); user != "" {
+					secrets = append(secrets, user)
+				}
+				if pw, ok := u.User.Password(); ok && pw != "" {
+					secrets = append(secrets, pw)
+				}
+			}
+		}
+	}
+	for _, s := range secrets {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, s, "[REDACTED]")
+		if esc := url.QueryEscape(s); esc != "" && esc != s {
+			out = strings.ReplaceAll(out, esc, "[REDACTED]")
+		}
+		if pesc := url.PathEscape(s); pesc != "" && pesc != s {
+			out = strings.ReplaceAll(out, pesc, "[REDACTED]")
+		}
+	}
+	out = sacAuthHeaderRe.ReplaceAllString(out, "$1$2[REDACTED]")
+	out = sacBearerBasicRe.ReplaceAllString(out, "$1$2[REDACTED]")
+	return out
+}
+
+func wrapRedactedHTTPError(prefix string, err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	msg := redactHTTPText(err.Error(), secrets...)
+	if prefix != "" {
+		msg = prefix + ": " + msg
+	}
+	return &redactedHTTPError{msg: msg, err: err}
+}
+
 func (e *httpEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	body, _ := json.Marshal(map[string]any{"model": e.model, "input": texts})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url+"/embeddings", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, wrapRedactedHTTPError("embedding endpoint", err, e.key)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if e.key != "" {
 		req.Header.Set("Authorization", "Bearer "+e.key)
 	}
-	resp, err := e.client.Do(req)
+	resp, err := ext.CloneNoRedirectClient(e.client).Do(req)
 	if err != nil {
-		return nil, err
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, wrapRedactedHTTPError("embedding endpoint", err, e.key)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -217,7 +312,7 @@ func (e *httpEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, 
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbedBody+1))
 	if err != nil {
-		return nil, err
+		return nil, wrapRedactedHTTPError("embedding endpoint", err, e.key)
 	}
 	if int64(len(raw)) > maxEmbedBody {
 		return nil, fmt.Errorf("embedding endpoint: response too large (>%d bytes)", maxEmbedBody)
@@ -229,7 +324,7 @@ func (e *httpEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, 
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("embedding endpoint: %w", err)
+		return nil, wrapRedactedHTTPError("embedding endpoint", err, e.key)
 	}
 	if len(out.Data) != len(texts) {
 		return nil, errors.New("embedding endpoint: wrong number of vectors")

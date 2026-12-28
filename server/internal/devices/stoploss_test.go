@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"pgregory.net/rapid"
 )
 
 // slowWriter paces raw writes on a net.Conn so BulkLane saturation backs up the writer queue
@@ -611,4 +612,356 @@ func TestStopLossHeldStartsScopedDrainNoHOLStarvationAndStoreErrorNoSpin(t *test
 	if delta := store.attempts.Load() - beforeAttempts; delta > 2 {
 		t.Fatalf("heldStartRun tight-spun on SettleHeldOperation error: attempts=%d", delta)
 	}
+}
+
+func TestStopLossFallbackSeqCapabilityNegotiation(t *testing.T) {
+	d := newTestDevices(t)
+	var snapMu sync.Mutex
+	currentSnap := proto.StopLossSnapshot{Revision: 6, FallbackSeq: 1}
+	d.opts.StopLossSnapshot = func(_ context.Context) (proto.StopLossSnapshot, error) {
+		snapMu.Lock()
+		defer snapMu.Unlock()
+		return currentSnap, nil
+	}
+
+	var mu sync.Mutex
+	received := map[string][]proto.StopLossSnapshot{}
+	peers := map[string]*rpc.Peer{}
+
+	connectNode := func(id string, caps []string) {
+		t.Helper()
+		m := newMachine(d, MachineConfig{ID: id, Name: id, Kind: "ssh"})
+		m.dialNode = func(ctx context.Context) (net.Conn, error) {
+			mgrSide, nodeSide := net.Pipe()
+			p := rpc.New("node", nodeSide)
+			p.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
+			p.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+				switch method {
+				case "node.info":
+					return proto.NodeInfo{Hostname: id, OS: "linux", Arch: "amd64", Home: "/home/me", Version: "test", Protocol: nodeproto.Version, Capabilities: caps}, nil
+				case nodeproto.MethodStopLossSync:
+					var req proto.StopLossSyncParams
+					_ = json.Unmarshal(params, &req)
+					mu.Lock()
+					received[id] = append(received[id], req.Snapshot)
+					mu.Unlock()
+					return proto.StopLossSyncResult{AppliedRevision: req.Snapshot.Revision}, nil
+				default:
+					return map[string]any{}, nil
+				}
+			}
+			mu.Lock()
+			peers[id] = p
+			mu.Unlock()
+			go func() {
+				_ = p.Serve(ctx, nodeSide)
+				_ = nodeSide.Close()
+			}()
+			return mgrSide, nil
+		}
+		d.addEntry(m)
+		runMachine(t, m)
+	}
+
+	// Older stoploss_sync_v1-only node vs newer node announcing StopLossFallbackSeq.
+	connectNode("node-v1", []string{nodeproto.Sessions, nodeproto.NodeLanes, nodeproto.StopLossSync})
+	connectNode("node-v2", []string{nodeproto.Sessions, nodeproto.NodeLanes, nodeproto.StopLossSync, nodeproto.StopLossFallbackSeq})
+
+	eventually(t, 5*time.Second, "both nodes connected", func() bool {
+		return len(d.ConnectedNodeIDs()) == 2
+	})
+
+	mu.Lock()
+	p1, p2 := peers["node-v1"], peers["node-v2"]
+	mu.Unlock()
+	var res1, res2 struct {
+		StopLoss *proto.StopLossSnapshot `json:"stop_loss"`
+	}
+	if err := p1.Call(context.Background(), "state.load", map[string]any{}, &res1); err == nil {
+		t.Fatal("older stoploss_sync_v1-only node must fail closed on state.load when only a partial fallback snapshot is available")
+	}
+	if err := p2.Call(context.Background(), "state.load", map[string]any{}, &res2); err != nil {
+		t.Fatalf("node announcing StopLossFallbackSeq failed state.load on partial fallback: %v", err)
+	}
+	if res2.StopLoss == nil || res2.StopLoss.Revision != 6 || res2.StopLoss.FallbackSeq != 1 {
+		t.Fatalf("node-v2 state.load stop_loss = %+v, want rev 6 seq 1", res2.StopLoss)
+	}
+
+	// Partial fallback broadcasts (FallbackSeq > 0) target ONLY nodes announcing StopLossFallbackSeq.
+	_, synced := d.BroadcastStopLoss(context.Background(), proto.StopLossSnapshot{Revision: 6, FallbackSeq: 1})
+	if synced != 1 {
+		t.Fatalf("partial fallback BroadcastStopLoss synced=%d, want 1 (only node-v2)", synced)
+	}
+	_, synced = d.BroadcastStopLoss(context.Background(), proto.StopLossSnapshot{Revision: 6, FallbackSeq: 2})
+	if synced != 1 {
+		t.Fatalf("corrected partial fallback BroadcastStopLoss synced=%d, want 1 (only node-v2)", synced)
+	}
+
+	// Authoritative heal (FallbackSeq == 0) reaches BOTH older v1 and newer v2 nodes.
+	_, synced = d.BroadcastStopLoss(context.Background(), proto.StopLossSnapshot{Revision: 6, FallbackSeq: 0})
+	if synced != 2 {
+		t.Fatalf("authoritative BroadcastStopLoss synced=%d, want 2 (both node-v1 and node-v2)", synced)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received["node-v1"]) != 1 || received["node-v1"][0].FallbackSeq != 0 || received["node-v1"][0].Revision != 6 {
+		t.Fatalf("node-v1 received %+v, want only authoritative rev 6", received["node-v1"])
+	}
+	if len(received["node-v2"]) != 3 || received["node-v2"][0].FallbackSeq != 1 || received["node-v2"][1].FallbackSeq != 2 || received["node-v2"][2].FallbackSeq != 0 {
+		t.Fatalf("node-v2 received %+v, want seq 1, seq 2, then authoritative 0", received["node-v2"])
+	}
+}
+
+func TestStopLossStateLoadDowngradeDoesNotTrustStaleMachineInfo(t *testing.T) {
+	d := newTestDevices(t)
+	d.opts.StopLossSnapshot = func(_ context.Context) (proto.StopLossSnapshot, error) {
+		return proto.StopLossSnapshot{Revision: 6, FallbackSeq: 1}, nil
+	}
+
+	// Simulate stale m.info left over from an earlier fallback-capable connection before downgrade.
+	m := newMachine(d, MachineConfig{ID: "mac-downgrade", Name: "Downgrade", Kind: "ssh"})
+	m.info = proto.NodeInfo{
+		Hostname:     "mac-downgrade",
+		Version:      "v2",
+		Protocol:     nodeproto.Version,
+		Capabilities: []string{nodeproto.Sessions, nodeproto.NodeLanes, nodeproto.StopLossSync, nodeproto.StopLossFallbackSeq},
+	}
+
+	infoEntered := make(chan struct{})
+	releaseInfo := make(chan struct{})
+	preHandshakeErr := make(chan error, 1)
+	var peerMu sync.Mutex
+	var nodePeer *rpc.Peer
+	var dialed atomic.Int32
+
+	m.dialNode = func(ctx context.Context) (net.Conn, error) {
+		if dialed.Add(1) > 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		mgrSide, nodeSide := net.Pipe()
+		p := rpc.New("node", nodeSide)
+		p.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
+		p.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			if method == "node.info" {
+				close(infoEntered)
+				<-releaseInfo
+				// Downgraded peer announces only stoploss_sync_v1, NOT stoploss_fallback_seq_v1.
+				return proto.NodeInfo{
+					Hostname:     "mac-downgrade",
+					OS:           "linux",
+					Arch:         "amd64",
+					Home:         "/home/me",
+					Version:      "v1",
+					Protocol:     nodeproto.Version,
+					Capabilities: []string{nodeproto.Sessions, nodeproto.NodeLanes, nodeproto.StopLossSync},
+				}, nil
+			}
+			return map[string]any{}, nil
+		}
+		peerMu.Lock()
+		nodePeer = p
+		peerMu.Unlock()
+		go func() {
+			_ = p.Serve(ctx, nodeSide)
+			_ = nodeSide.Close()
+		}()
+		go func() {
+			<-infoEntered
+			var res struct {
+				StopLoss *proto.StopLossSnapshot `json:"stop_loss"`
+			}
+			preHandshakeErr <- p.Call(ctx, "state.load", map[string]any{}, &res)
+		}()
+		return mgrSide, nil
+	}
+	d.addEntry(m)
+	runMachine(t, m)
+
+	// state.load arriving before node.info completes MUST fail closed despite stale m.info carrying StopLossFallbackSeq.
+	if err := <-preHandshakeErr; err == nil {
+		close(releaseInfo)
+		t.Fatal("pre-handshake state.load trusted stale m.info and served partial fallback snapshot")
+	}
+	close(releaseInfo)
+
+	eventually(t, 5*time.Second, "downgraded node connected", func() bool {
+		return len(d.ConnectedNodeIDs()) == 1
+	})
+	peerMu.Lock()
+	p := nodePeer
+	peerMu.Unlock()
+	var res struct {
+		StopLoss *proto.StopLossSnapshot `json:"stop_loss"`
+	}
+	if err := p.Call(context.Background(), "state.load", map[string]any{}, &res); err == nil {
+		t.Fatal("post-handshake downgraded v1 node still received partial fallback on state.load")
+	}
+}
+
+func TestStopLossResumeSkipsPartialForV1AndDeliversToV2(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		caps        []string
+		fallbackSeq int64
+		wantSync    bool
+	}{
+		{"v1_skips_partial", []string{nodeproto.Sessions, nodeproto.StopLossSync}, 2, false},
+		{"v1_accepts_authoritative", []string{nodeproto.Sessions, nodeproto.StopLossSync}, 0, true},
+		{"v2_accepts_partial", []string{nodeproto.Sessions, nodeproto.StopLossSync, nodeproto.StopLossFallbackSeq}, 2, true},
+		{"v2_accepts_authoritative", []string{nodeproto.Sessions, nodeproto.StopLossSync, nodeproto.StopLossFallbackSeq}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTestDevices(t)
+			d.opts.StopLossSnapshot = func(_ context.Context) (proto.StopLossSnapshot, error) {
+				return proto.StopLossSnapshot{Revision: 7, FallbackSeq: tc.fallbackSeq}, nil
+			}
+			var gotMu sync.Mutex
+			var got []proto.StopLossSnapshot
+			m := newMachine(d, MachineConfig{ID: "mac-res", Name: "Res", Kind: "ssh"})
+			m.dialNode = func(ctx context.Context) (net.Conn, error) {
+				mgrSide, nodeSide := net.Pipe()
+				p := rpc.New("node", nodeSide)
+				p.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
+				p.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+					switch method {
+					case "node.info":
+						return proto.NodeInfo{Hostname: "mac-res", OS: "linux", Arch: "amd64", Home: "/home/me", Version: "test", Protocol: nodeproto.Version, Capabilities: tc.caps}, nil
+					case nodeproto.MethodStopLossSync:
+						var req proto.StopLossSyncParams
+						_ = json.Unmarshal(params, &req)
+						gotMu.Lock()
+						got = append(got, req.Snapshot)
+						gotMu.Unlock()
+						return proto.StopLossSyncResult{AppliedRevision: req.Snapshot.Revision}, nil
+					default:
+						return map[string]any{}, nil
+					}
+				}
+				go func() {
+					_ = p.Serve(ctx, nodeSide)
+					_ = nodeSide.Close()
+				}()
+				return mgrSide, nil
+			}
+			d.addEntry(m)
+			runMachine(t, m)
+			eventually(t, 5*time.Second, "node connected", func() bool {
+				return len(d.ConnectedNodeIDs()) == 1
+			})
+
+			m.mu.Lock()
+			c := &nodeConn{ctx: context.Background(), peer: m.peer, info: m.info}
+			infoCopy := m.info
+			c.negotiatedInfo.Store(&infoCopy)
+			m.mu.Unlock()
+			m.syncStopLossOnResume(c)
+			d.workers.Wait()
+
+			gotMu.Lock()
+			count := len(got)
+			gotMu.Unlock()
+			if tc.wantSync && count != 1 {
+				t.Fatalf("syncStopLossOnResume delivered %d snapshots, want 1", count)
+			}
+			if !tc.wantSync && count != 0 {
+				t.Fatalf("syncStopLossOnResume delivered %d partial snapshots to v1 node, want 0", count)
+			}
+		})
+	}
+}
+
+func TestStopLossDeliveryGateRapid(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		hasInfo := rapid.Bool().Draw(rt, "has_info")
+		hasSync := rapid.Bool().Draw(rt, "has_sync")
+		hasFallback := rapid.Bool().Draw(rt, "has_fallback")
+		partial := rapid.Bool().Draw(rt, "partial")
+
+		var info *proto.NodeInfo
+		if hasInfo {
+			var caps []string
+			if hasSync {
+				caps = append(caps, nodeproto.StopLossSync)
+			}
+			if hasFallback {
+				caps = append(caps, nodeproto.StopLossFallbackSeq)
+			}
+			info = &proto.NodeInfo{Version: "test", Protocol: nodeproto.Version, Capabilities: caps}
+		}
+
+		push := shouldPushStopLossSnapshot(info, partial)
+		load := allowStateLoadStopLossSnapshot(info, partial)
+
+		// 1. Incomplete negotiation (info == nil) never receives any partial snapshot or push sync.
+		if info == nil {
+			if push || (partial && load) {
+				rt.Fatalf("incomplete negotiation allowed delivery: push=%v load=%v partial=%v", push, load, partial)
+			}
+		}
+		// 2. Older stoploss_sync_v1-only peers never receive partial fallback snapshots on ANY channel.
+		if info != nil && hasSync && !hasFallback && partial {
+			if push || load {
+				rt.Fatalf("v1-only peer allowed partial delivery: push=%v load=%v", push, load)
+			}
+		}
+		// 3. Legacy peers without stoploss_sync_v1 never receive broadcast/resume pushes and are never blocked on state.load.
+		if info != nil && !hasSync {
+			if push || !load {
+				rt.Fatalf("legacy non-stoploss peer gate mismatch: push=%v load=%v", push, load)
+			}
+		}
+		// 4. Fully capable peers (StopLossSync + StopLossFallbackSeq) accept both partial and authoritative snapshots everywhere.
+		if info != nil && hasSync && hasFallback {
+			if !push || !load {
+				rt.Fatalf("v2 peer refused delivery: push=%v load=%v partial=%v", push, load, partial)
+			}
+		}
+		// 6. Simulated end-to-end fence convergence: a v1 fence (which ignores FallbackSeq) fed only snapshots admitted
+		// by the gate converges to the authoritative heal without ever being pinned by a partial same-revision snapshot.
+		baseRev := rapid.Int64Range(1, 5).Draw(rt, "base_rev")
+		nextRev := baseRev + rapid.Int64Range(1, 3).Draw(rt, "rev_delta")
+		partial1 := proto.StopLossSnapshot{
+			Revision:    nextRev,
+			FallbackSeq: 1,
+			Directives: []proto.StopLossDirective{{
+				ID: "sl-2", Scope: proto.StopLossScopeMachine, Target: "box", Action: proto.StopLossActionDrain, State: proto.StopLossStateActive, Revision: nextRev,
+			}},
+		}
+		partial2 := proto.StopLossSnapshot{
+			Revision:    nextRev,
+			FallbackSeq: 2,
+			Directives: []proto.StopLossDirective{
+				{ID: "sl-1", Scope: proto.StopLossScopeMachine, Target: "box", Action: proto.StopLossActionCancel, State: proto.StopLossStateActive, Revision: baseRev + 1},
+				{ID: "sl-2", Scope: proto.StopLossScopeMachine, Target: "box", Action: proto.StopLossActionDrain, State: proto.StopLossStateActive, Revision: nextRev},
+			},
+		}
+		authHeal := proto.StopLossSnapshot{
+			Revision:    nextRev,
+			FallbackSeq: 0,
+			Directives:  partial2.Directives,
+		}
+
+		if info != nil && hasSync {
+			f := stoploss.NewFence()
+			f.ApplySnapshot(proto.StopLossSnapshot{Revision: baseRev})
+			deliver := func(s proto.StopLossSnapshot) {
+				if !shouldPushStopLossSnapshot(info, s.FallbackSeq > 0) {
+					return
+				}
+				if !hasFallback {
+					// Simulate an older v1 node stripping unknown fallback_seq field.
+					s.FallbackSeq = 0
+				}
+				f.ApplySnapshot(s)
+			}
+			deliver(partial1)
+			deliver(partial2)
+			deliver(authHeal)
+			if _, cancel := f.CancelsActive(stoploss.NewTarget().WithMachine("box")); !cancel {
+				rt.Fatalf("node (hasFallback=%v) failed to converge to authoritative heal at rev %d: %+v", hasFallback, nextRev, f.Snapshot())
+			}
+		}
+	})
 }

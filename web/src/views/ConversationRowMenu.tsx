@@ -758,25 +758,26 @@ function conversationGroupItems(
   return [];
 }
 
-export function conversationGroupMenuItems(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): MenuItem[] {
-  const menu = sidebarGroupMenu(source, anchor);
+export function conversationGroupMenuItems(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement, pinned = false): MenuItem[] {
+  const menu = sidebarGroupMenu(source, anchor, pinned);
   return conversationGroupItems(menu, false, () => Boolean(source.action && groupWriteCurrent(source.action)));
 }
 
-function sidebarGroupMenu(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): ConversationRowMenuBodyProps["groupMenu"] {
+function sidebarGroupMenu(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement, pinned = false): ConversationRowMenuBodyProps["groupMenu"] {
   const { chat, onChoose, edit, read } = source;
   if (!source.action) {
     // The structural role decides group membership independently of the hold text shown above: a pinned or scheduled
-    // task row has no group, so Remove from group stays hidden even when a loading/changed hold is displayed.
-    const structural = source.structuralHold === "pinned" || source.structuralHold === "task"
-      || source.hold === "pinned" || source.hold === "task";
+    // task row has no tag group, so Remove from group stays hidden even when a loading/changed hold is displayed.
+    const structural = pinned || source.structuralHold === "task" || source.hold === "task";
     const group = structural ? "" : groupOf(chat.tags, source.groups);
     return { groups: source.groups, group, blocked: groupHoldText(source.hold), choose: () => {} };
   }
   const { action } = source;
   return {
     groups: action.expected,
-    group: groupOf(chat.tags, action.expected),
+    // A pinned chat lives in Pinned rather than any tag group, so Remove from group stays hidden
+    // and every custom group in Move to group is directly selectable.
+    group: pinned ? "" : groupOf(chat.tags, action.expected),
     choose: choice => {
       onChoose?.();
       if (choice.kind === "new") {
@@ -987,8 +988,8 @@ export function ConversationRowMenu({ s, main, leader, pinned, builtIn, anchor, 
   const recentOrderItems = useOrderItems(s, order);
   const pinnedOrderItems = useLeaderOrderItems(s, leader, main, builtIn, leaderOrder, () => depsRef.current?.saveLeaderOrder ?? saveLeaderOrder);
   const orderItems = recentOrderItems.length ? recentOrderItems : pinnedOrderItems;
-  const groupMenu = groupSource ? sidebarGroupMenu(groupSource, anchor)
-    : groups && onGroup ? { groups, group: group ?? "", choose: onGroup } : undefined;
+  const groupMenu = groupSource ? sidebarGroupMenu(groupSource, anchor, effectivePinned)
+    : groups && onGroup ? { groups, group: effectivePinned ? "" : (group ?? ""), choose: onGroup } : undefined;
   const renderBody = (canDelete: boolean, mainCaps: MainCapabilities) => (
     <ConversationRowMenuBody
       s={s}

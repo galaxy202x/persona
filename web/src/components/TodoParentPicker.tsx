@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import {
   buildReorganizeRequest,
@@ -39,10 +39,46 @@ export function TodoParentPicker({
   onClose: () => void;
 }) {
   const normalizedCurrent = currentParentId?.trim() ?? "";
-  const [selectedValue, setSelectedValue] = useState(normalizedCurrent);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [submittingAction, setSubmittingAction] = useState<"apply" | "promote" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState(() => ({
+    todoId,
+    selectedValue: normalizedCurrent,
+    searchQuery: "",
+  }));
+  const [submitState, setSubmitState] = useState<{
+    todoId: string;
+    action: "apply" | "promote" | null;
+    error: string | null;
+  }>({ todoId, action: null, error: null });
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      submittingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current += 1;
+    submittingRef.current = false;
+    setDraft({
+      todoId,
+      selectedValue: normalizedCurrent,
+      searchQuery: "",
+    });
+    setSubmitState({ todoId, action: null, error: null });
+    // Reset only when switching to a different to-do; prop refreshes on the same to-do preserve the user's draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [todoId]);
+
+  const currentDraft =
+    draft.todoId === todoId ? draft : { todoId, selectedValue: normalizedCurrent, searchQuery: "" };
+  const submittingAction = submitState.todoId === todoId ? submitState.action : null;
+  const error = submitState.todoId === todoId ? submitState.error : null;
   const submitting = submittingAction !== null;
 
   const options = useMemo(() => {
@@ -58,6 +94,17 @@ export function TodoParentPicker({
     }
     return list;
   }, [todos, todoId, normalizedCurrent, currentParentTitle]);
+
+  const optionIds = useMemo(() => new Set(options.map((item) => item.id)), [options]);
+  const selectedMissing = Boolean(currentDraft.selectedValue && !optionIds.has(currentDraft.selectedValue));
+  const selectedValue = selectedMissing ? normalizedCurrent : currentDraft.selectedValue;
+  const searchQuery = currentDraft.searchQuery;
+
+  useEffect(() => {
+    if (selectedMissing) {
+      setDraft((prev) => (prev.todoId === todoId ? { ...prev, selectedValue: normalizedCurrent } : prev));
+    }
+  }, [selectedMissing, todoId, normalizedCurrent]);
 
   const filteredOptions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -95,16 +142,24 @@ export function TodoParentPicker({
   }, [normalizedCurrent, todoId]);
 
   const submitRequest = async (req: TodoReorganizeRequest | null, action: "apply" | "promote") => {
-    if (!req || submitting) return;
-    setSubmittingAction(action);
-    setError(null);
+    if (!req || submittingRef.current) return;
+    const epoch = epochRef.current;
+    submittingRef.current = true;
+    setSubmitState({ todoId, action, error: null });
     try {
       await onApply(req);
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!mountedRef.current || epochRef.current !== epoch) return;
+      setSubmitState({ todoId, action: null, error: e instanceof Error ? e.message : String(e) });
     } finally {
-      setSubmittingAction(null);
+      if (epochRef.current === epoch) {
+        submittingRef.current = false;
+        if (mountedRef.current) {
+          setSubmitState((prev) => (prev.todoId === todoId ? { ...prev, action: null } : prev));
+        }
+      }
     }
   };
 
@@ -124,7 +179,7 @@ export function TodoParentPicker({
             data-testid="todo-detail-parent-search"
             aria-label={t("todos.detail_parent_search_aria")}
             placeholder={t("todos.detail_parent_search_placeholder")}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => setDraft({ ...currentDraft, searchQuery: e.target.value })}
             className="h-7 w-full min-w-0 rounded-control border border-line bg-inset px-2 text-xs text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           />
           <select
@@ -133,8 +188,9 @@ export function TodoParentPicker({
             value={selectedValue}
             disabled={submitting}
             onChange={(e) => {
-              setSelectedValue(e.target.value);
-              setError(null);
+              const val = e.target.value;
+              setDraft({ ...currentDraft, selectedValue: val });
+              setSubmitState((prev) => (prev.todoId === todoId ? { ...prev, error: null } : prev));
             }}
             className="h-8 w-full min-w-0 rounded-control border border-line bg-inset px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           >

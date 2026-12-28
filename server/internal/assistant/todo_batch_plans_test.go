@@ -273,9 +273,7 @@ func TestTodoListBatchStorelessKeepsTheSameShape(t *testing.T) {
 	}
 
 	// A plan missing from memory is tolerated, exactly as errPlanNotFound was per row.
-	s.tasks.mu.Lock()
-	delete(s.tasks.plans, "plan_gate000007")
-	s.tasks.mu.Unlock()
+	s = batchPlansService(t, nil, "plan_gate000007")
 	if _, err := s.listedTodos(context.Background(), false); err != nil {
 		t.Fatalf("a missing in-memory plan failed the list: %v", err)
 	}

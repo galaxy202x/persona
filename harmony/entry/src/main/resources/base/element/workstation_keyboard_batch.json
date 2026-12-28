@@ -9,7 +9,7 @@
     { "name": "batch_action_merge", "value": "Merge" },
     { "name": "batch_action_reopen", "value": "Reopen" },
     { "name": "batch_action_reschedule", "value": "Reschedule" },
-    { "name": "batch_confirm_archive_agents_message", "value": "Selected sessions will be closed and moved out of the active list." },
+    { "name": "batch_confirm_archive_agents_message", "value": "Selected sessions will move to the archive. You can restore them later." },
     { "name": "batch_confirm_archive_agents_title", "value": "Archive {count} agents?" },
     { "name": "batch_confirm_archive_chats_message", "value": "You can still restore archived conversations from Archived Chats later." },
     { "name": "batch_confirm_archive_chats_title", "value": "Archive {count} chats?" },

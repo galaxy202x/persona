@@ -37,6 +37,35 @@ export struct KBConfirmedFactsCard {
   @Local private baseline: string = '';
   @Local private conflict: boolean = false;
   @Local private saving: boolean = false;
+  private mounted: boolean = true;
+  private opSeq: number = 0;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.saving = false;
+    this.opSeq++;
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.saving = false;
+    this.editorOpen = false;
+    this.opSeq++;
+  }
+
+  @Monitor('workspace.selected')
+  onSelectionChanged(): void {
+    this.opSeq++;
+    this.saving = false;
+    this.editorOpen = false;
+    this.conflict = false;
+    this.draftText = '';
+    this.baseline = '';
+  }
+
+  private selectedIdentity(): string {
+    return this.workspace.selected.path + ':' + this.workspace.selected.id;
+  }
 
   @Computed get pinnedText(): string {
     return kbFactsText(this.workspace.detail);
@@ -57,31 +86,47 @@ export struct KBConfirmedFactsCard {
   }
 
   private async saveDraft(): Promise<void> {
-    if (this.saving || !this.dirty) return;
+    if (!this.mounted || this.saving || !this.dirty) return;
+    const seq = ++this.opSeq;
+    const targetKey = this.selectedIdentity();
     this.saving = true;
-    const ok = await this.workspace.saveFacts(this.draftText.trim(), this.baseline);
-    this.saving = false;
-    if (ok) {
-      this.conflict = false;
-      this.editorOpen = false;
-      Haptics.success();
-    } else if (this.workspace.error === 'phone_facts_changed') {
-      this.baseline = this.pinnedText;
-      this.conflict = true;
+    try {
+      const ok = await this.workspace.saveFacts(this.draftText.trim(), this.baseline);
+      if (!this.mounted || seq !== this.opSeq || this.selectedIdentity() !== targetKey) return;
+      if (ok) {
+        this.conflict = false;
+        this.editorOpen = false;
+        Haptics.success();
+      } else if (this.workspace.error === 'phone_facts_changed') {
+        this.baseline = this.pinnedText;
+        this.conflict = true;
+      }
+    } catch (_) {
+      // Surface failure via workspace state without wedging saving.
+    } finally {
+      if (seq === this.opSeq) this.saving = false;
     }
   }
 
   private async deleteAllFacts(): Promise<void> {
-    if (this.saving || !this.baseline) return;
+    if (!this.mounted || this.saving || !this.baseline) return;
+    const seq = ++this.opSeq;
+    const targetKey = this.selectedIdentity();
     this.saving = true;
-    const ok = await this.workspace.saveFacts('', this.baseline);
-    this.saving = false;
-    if (ok) {
-      this.editorOpen = false;
-      Haptics.success();
-    } else if (this.workspace.error === 'phone_facts_changed') {
-      this.baseline = this.pinnedText;
-      this.conflict = true;
+    try {
+      const ok = await this.workspace.saveFacts('', this.baseline);
+      if (!this.mounted || seq !== this.opSeq || this.selectedIdentity() !== targetKey) return;
+      if (ok) {
+        this.editorOpen = false;
+        Haptics.success();
+      } else if (this.workspace.error === 'phone_facts_changed') {
+        this.baseline = this.pinnedText;
+        this.conflict = true;
+      }
+    } catch (_) {
+      // Surface failure via workspace state without wedging saving.
+    } finally {
+      if (seq === this.opSeq) this.saving = false;
     }
   }
 
@@ -188,7 +233,11 @@ export struct KBConfirmedFactsCard {
           .bindSheet($$this.editorOpen, this.editorSheetBuilder(), {
             height: SheetSize.LARGE,
             showClose: false,
-            backgroundColor: Colors.sheetBackground
+            backgroundColor: Colors.sheetBackground,
+            onDisappear: () => {
+              this.editorOpen = false;
+              this.conflict = false;
+            }
           })
       }.width('100%').alignItems(HorizontalAlign.Start).id('kb.facts.section')
     }
@@ -208,6 +257,35 @@ export struct KBCorrectionsSection {
   @Local private lockLists: boolean = false;
   @Local private unlinkSheetOpen: boolean = false;
   @Local private busy: boolean = false;
+  private mounted: boolean = true;
+  private opSeq: number = 0;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.busy = false;
+    this.opSeq++;
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.busy = false;
+    this.unlinkSheetOpen = false;
+    this.pendingUnlink = undefined;
+    this.opSeq++;
+  }
+
+  @Monitor('workspace.selected')
+  onSelectionChanged(): void {
+    this.opSeq++;
+    this.busy = false;
+    this.unlinkSheetOpen = false;
+    this.pendingUnlink = undefined;
+    this.lockLists = false;
+  }
+
+  private selectedIdentity(): string {
+    return this.workspace.selected.path + ':' + this.workspace.selected.id;
+  }
 
   @Computed get removableLinks(): KBRelationship[] {
     const out: KBRelationship[] = [];
@@ -235,31 +313,59 @@ export struct KBCorrectionsSection {
 
   private async confirmUnlink(): Promise<void> {
     const rel = this.pendingUnlink;
-    if (!rel || this.busy) return;
+    if (!this.mounted || !rel || this.busy) return;
+    const seq = ++this.opSeq;
+    const targetKey = this.selectedIdentity();
     this.busy = true;
-    const ok = await this.workspace.removeLink(rel, this.lockLists);
-    this.busy = false;
-    if (ok) {
-      this.unlinkSheetOpen = false;
-      this.pendingUnlink = undefined;
-      Haptics.success();
+    try {
+      const ok = await this.workspace.removeLink(rel, this.lockLists);
+      if (!this.mounted || seq !== this.opSeq || this.selectedIdentity() !== targetKey) return;
+      if (ok) {
+        if (this.pendingUnlink === rel) {
+          this.unlinkSheetOpen = false;
+          this.pendingUnlink = undefined;
+        }
+        Haptics.success();
+      }
+    } catch (_) {
+      // Surface failure via workspace state without wedging busy.
+    } finally {
+      if (seq === this.opSeq) this.busy = false;
     }
   }
 
   private async allowRemovedRow(row: KBRemovedLinkRow): Promise<void> {
-    if (this.busy) return;
+    if (!this.mounted || this.busy) return;
+    const seq = ++this.opSeq;
+    const targetKey = this.selectedIdentity();
     this.busy = true;
-    const ok = await this.workspace.allowLinkRelationship(row.relationship);
-    this.busy = false;
-    if (ok) Haptics.success();
+    try {
+      const ok = await this.workspace.allowLinkRelationship(row.relationship);
+      if (ok && this.mounted && seq === this.opSeq && this.selectedIdentity() === targetKey) {
+        Haptics.success();
+      }
+    } catch (_) {
+      // Surface failure via workspace state without wedging busy.
+    } finally {
+      if (seq === this.opSeq) this.busy = false;
+    }
   }
 
   private async removeAlias(alias: string): Promise<void> {
-    if (this.busy || !alias) return;
+    if (!this.mounted || this.busy || !alias) return;
+    const seq = ++this.opSeq;
+    const targetKey = this.selectedIdentity();
     this.busy = true;
-    const ok = await this.workspace.removeAliases([alias], false);
-    this.busy = false;
-    if (ok) Haptics.success();
+    try {
+      const ok = await this.workspace.removeAliases([alias], false);
+      if (ok && this.mounted && seq === this.opSeq && this.selectedIdentity() === targetKey) {
+        Haptics.success();
+      }
+    } catch (_) {
+      // Surface failure via workspace state without wedging busy.
+    } finally {
+      if (seq === this.opSeq) this.busy = false;
+    }
   }
 
   @Builder unlinkSheetBuilder() {
@@ -416,7 +522,11 @@ export struct KBCorrectionsSection {
         .bindSheet($$this.unlinkSheetOpen, this.unlinkSheetBuilder(), {
           height: SheetSize.MEDIUM,
           showClose: false,
-          backgroundColor: Colors.sheetBackground
+          backgroundColor: Colors.sheetBackground,
+          onDisappear: () => {
+            this.unlinkSheetOpen = false;
+            this.pendingUnlink = undefined;
+          }
         })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -432,24 +542,48 @@ export struct KBTrashSheet {
   @Event onClose: () => void = () => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private conflictMessage: string = '';
+  @Local private restoring: boolean = false;
+  private mounted: boolean = true;
+  private opSeq: number = 0;
 
   aboutToAppear(): void {
+    this.mounted = true;
+    this.restoring = false;
+    this.opSeq++;
     this.conflictMessage = '';
     void this.workspace.loadTrash();
   }
 
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.restoring = false;
+    this.opSeq++;
+  }
+
   private async restoreItem(entry: KBTrashEntry): Promise<void> {
+    if (!this.mounted || this.restoring) return;
+    const seq = ++this.opSeq;
+    this.restoring = true;
     this.conflictMessage = '';
-    const outcome = await this.workspace.restoreTrashedProject(entry.id);
-    if (outcome.conflict) {
-      this.conflictMessage = tr('kb_project_restore_conflict').replace('{slug}', entry.slug || entry.id);
-      Haptics.error();
-    } else if (outcome.restored) {
-      Haptics.success();
-      toastCenter.success(tr('kb_project_restored_toast').replace('{name}', entry.name || entry.slug));
-      this.onRestored(outcome.restored);
-    } else if (outcome.error) {
-      toastCenter.error(trError(outcome.error));
+    try {
+      const outcome = await this.workspace.restoreTrashedProject(entry.id);
+      if (!this.mounted || seq !== this.opSeq) return;
+      if (outcome.conflict) {
+        this.conflictMessage = tr('kb_project_restore_conflict').replace('{slug}', entry.slug || entry.id);
+        Haptics.error();
+      } else if (outcome.restored) {
+        Haptics.success();
+        toastCenter.success(tr('kb_project_restored_toast').replace('{name}', entry.name || entry.slug));
+        this.onRestored(outcome.restored);
+      } else if (outcome.error) {
+        toastCenter.error(trError(outcome.error));
+      }
+    } catch (err) {
+      if (this.mounted && seq === this.opSeq) {
+        toastCenter.error(trError(err instanceof Error ? err.message : 'failed'));
+      }
+    } finally {
+      if (seq === this.opSeq) this.restoring = false;
     }
   }
 
@@ -504,7 +638,7 @@ export struct KBTrashSheet {
                     .fontColor(Colors.secondary)
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                 Button(tr('kb_trash_restore')).attributeModifier(ButtonStyles.secondary)
-                  .enabled(!this.workspace.busy)
+                  .enabled(!this.workspace.busy && !this.restoring)
                   .onClick(() => { void this.restoreItem(item); })
                   .id('kb.trash.restore.' + item.id)
               }

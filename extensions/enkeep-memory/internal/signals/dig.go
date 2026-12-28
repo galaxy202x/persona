@@ -476,7 +476,7 @@ type minedAnswer struct {
 // ask reads the dig's stretch (the only unfolded read) and asks what it teaches. Safe to run concurrently.
 func ask(ctx context.Context, o *Options, s *session, h hit, rec *entry.Dig, multiple ...bool) minedAnswer {
 	cache := len(multiple) > 0 && multiple[0]
-	items, err := o.Hub.Items(ctx, s.Machine, s.ID, hubapi.ItemsQuery{From: rec.FromSeq, Through: rec.ThruSeq})
+	items, err := o.Hub.Items(hubapi.WithItemsOrigin(ctx, s.origin), s.Machine, s.ID, hubapi.ItemsQuery{From: rec.FromSeq, Through: rec.ThruSeq})
 	if err != nil {
 		return minedAnswer{err: fmt.Errorf("read failed: %w", err)}
 	}

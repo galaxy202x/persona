@@ -123,6 +123,27 @@ describe("telling the hub", () => {
     h.emit("hello", {}); // a second socket is a second client of the hub
     expect(h.sent).toHaveLength(2);
   });
+
+  it("re-subscribes after the last panel stops while disconnected and the socket reconnects before reopen", () => {
+    const h = harness();
+    const w1 = h.live.watch(opts, () => {});
+    expect(h.sent).toHaveLength(1);
+    expect(h.live.told).toBe(1);
+
+    // Socket drops and the last panel unmounts before reconnect.
+    h.st.open = false;
+    w1.stop();
+    expect(h.live.active).toBe(0);
+    expect(h.live.told).toBe(0);
+
+    // Socket reconnects (hello fires while no panels are watching), then the same panel reopens.
+    h.st.open = true;
+    h.emit("hello", {});
+    const w2 = h.live.watch(opts, () => {});
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1]).toEqual({ type: "fs_watch", machine_id: "m1", cwd: "/w", paths: ["/w", "/w/src"], git: true });
+    w2.stop();
+  });
 });
 
 describe("refreshing", () => {

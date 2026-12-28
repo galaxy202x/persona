@@ -4,7 +4,7 @@
     <string name="chat_queue_relayed_note_deferred">随下一轮消息或按时送达</string>
     <string name="chat_queue_deliver_now">立即投递</string>
     <string name="chat_queue_deliver_now_busy">正在入队…</string>
-    <string name="chat_queue_deliver_now_description">将其他对话留存的待送达消息立即加入送达队列</string>
+    <string name="chat_queue_deliver_now_description">将其他对话暂存的消息立即加入送达队列</string>
     <plurals name="chat_queue_deliver_queued">
         <item quantity="other">已将 %1$d 条消息加入送达队列，等待 Persona 服务器送达。</item>
     </plurals>

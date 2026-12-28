@@ -26,13 +26,12 @@ func (s *Driver) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
 	lease, _ := readLease(data)
 	stop, stopped := readStop(e)
 	sel := e.Selection()
-	d := historyDriver{data: data}
 	out := make([]bgjobwire.JobSnapshot, 0, len(cfg.Sources))
 	for _, src := range cfg.Sources {
 		if ctx.Err() != nil {
 			return nil
 		}
-		why, p := d.historyBlock(src, nil, e, sel)
+		why, p := historyBlock(data, src, nil, e, sel)
 		st := status[src.Name]
 		// Without connector metadata historyBlock only proves that the listed
 		// chats finished. A terminal observation stops the watcher permanently.

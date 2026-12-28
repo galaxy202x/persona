@@ -60,13 +60,13 @@ interface ArchivePayload {
   tooLarge: boolean;
 }
 
-function readArchiveBase64(uri: string, maxBytes: number): ArchivePayload {
+async function readArchiveBase64(uri: string, maxBytes: number): Promise<ArchivePayload> {
   const decoded = decodeURIComponent(uri);
   const parts = decoded.split(/[\\/]/);
   const name = parts[parts.length - 1] || 'skill.zip';
-  const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+  const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
   try {
-    const stat = fileIo.statSync(file.fd);
+    const stat = await fileIo.stat(file.fd);
     if (stat.size <= 0) {
       throw new Error('chat_attachment_file_read_failed');
     }
@@ -74,13 +74,13 @@ function readArchiveBase64(uri: string, maxBytes: number): ArchivePayload {
       return { base64: '', name, tooLarge: true };
     }
     const buf = new ArrayBuffer(stat.size);
-    const read = fileIo.readSync(file.fd, buf);
+    const read = await fileIo.read(file.fd, buf);
     const slice = read === stat.size ? buf : buf.slice(0, read);
     const base64 = new util.Base64Helper().encodeToStringSync(new Uint8Array(slice));
     return { base64, name, tooLarge: false };
   } finally {
     try {
-      fileIo.closeSync(file);
+      await fileIo.close(file);
     } catch (_) {}
   }
 }
@@ -960,9 +960,20 @@ export struct SkillsSettingsPage {
 
   private mounted: boolean = false;
   private loadSeq: number = 0;
+  private importSeq: number = 0;
+  private lastImportOwnerKey: string = '';
+
+  private importOwnerKey(): string {
+    const scope = this.model.scope();
+    const pid = this.model.profile.id;
+    const hid = this.model.profile.hubId;
+    const mgr = this.activeManager();
+    return `${scope.length}:${scope}|${pid.length}:${pid}|${hid.length}:${hid}|${mgr.length}:${mgr}|${this.model.demo ? '1' : '0'}`;
+  }
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.lastImportOwnerKey = this.importOwnerKey();
     this.ensureDefaultMachine();
     void this.loadAll();
   }
@@ -971,10 +982,22 @@ export struct SkillsSettingsPage {
     this.mounted = false;
     this.pendingImportArchiveBase64 = '';
     this.loadSeq++;
+    this.importSeq++;
+    this.importBusy = false;
   }
 
   @Monitor('model', 'model.connected', 'model.demo', 'model.profile', 'model.rosterDefaultId', 'model.machines')
   onModelChanged(): void {
+    const nextOwnerKey = this.importOwnerKey();
+    if (nextOwnerKey !== this.lastImportOwnerKey) {
+      this.lastImportOwnerKey = nextOwnerKey;
+      this.importSeq++;
+      this.importBusy = false;
+      this.pendingImportArchiveBase64 = '';
+      this.pickedArchiveName = '';
+      this.importResult = undefined;
+      this.importError = '';
+    }
     this.ensureDefaultMachine();
     void this.loadAll();
   }
@@ -1094,7 +1117,33 @@ export struct SkillsSettingsPage {
   }
 
   private async pickAndPreviewZip(): Promise<void> {
-    if (this.importBusy || !this.model.connected || this.model.demo) return;
+    if (!this.mounted || this.importBusy || !this.model.connected || this.model.demo) return;
+    const owner = this.model;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const profileId = owner.profile.id;
+    const hubId = owner.profile.hubId;
+    const manager = this.activeManager();
+    let repo: HubRepository;
+    try {
+      repo = owner.repo();
+    } catch (_) {
+      return;
+    }
+    const importToken = ++this.importSeq;
+    const current = (): boolean => {
+      if (!this.mounted || importToken !== this.importSeq || this.model !== owner || !owner.connected || owner.demo) {
+        return false;
+      }
+      if (!owner.owns(generation, scope)) return false;
+      if (owner.profile.id !== profileId || owner.profile.hubId !== hubId) return false;
+      if (this.activeManager() !== manager) return false;
+      try {
+        return owner.repo() === repo;
+      } catch (_) {
+        return false;
+      }
+    };
     this.importError = '';
     const selectOptions = new picker.DocumentSelectOptions();
     selectOptions.maxSelectNumber = 1;
@@ -1102,17 +1151,19 @@ export struct SkillsSettingsPage {
     try {
       uris = await new picker.DocumentViewPicker().select(selectOptions);
     } catch (err) {
-      this.importError = trError(err instanceof Error ? err.message : String(err));
+      if (current()) this.importError = trError(err instanceof Error ? err.message : String(err));
       return;
     }
-    if (!uris || uris.length === 0) return;
+    if (!current() || !uris || uris.length === 0) return;
     let payload: ArchivePayload;
     try {
-      payload = readArchiveBase64(uris[0], MAX_SKILL_IMPORT_ZIP_BYTES);
+      payload = await readArchiveBase64(uris[0], MAX_SKILL_IMPORT_ZIP_BYTES);
     } catch (err) {
+      if (!current()) return;
       this.importError = trError(err instanceof Error ? err.message : String(err));
       return;
     }
+    if (!current()) return;
     if (payload.tooLarge) {
       this.importError = tr('skills_import_too_large');
       return;
@@ -1122,56 +1173,84 @@ export struct SkillsSettingsPage {
     this.importResult = undefined;
     this.importBusy = true;
     try {
+      if (!current()) return;
       const body = buildSkillImportPreviewPayload(payload.base64);
-      const res = await this.model.repo().call(
+      const res = await repo.call(
         '/api/v1/skills/import',
         'POST',
         body,
         '',
-        undefined,
+        current,
         false,
         undefined,
         false,
         undefined,
-        managerHeader(this.activeManager())
+        managerHeader(manager)
       );
-      if (!this.mounted) return;
+      if (!current()) return;
       this.importResult = parseSharedSkillImportResult(res);
     } catch (err) {
-      if (!this.mounted) return;
+      if (!current()) return;
       this.pendingImportArchiveBase64 = '';
       this.importError = trError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (this.mounted) this.importBusy = false;
+      if (this.mounted && importToken === this.importSeq) this.importBusy = false;
     }
   }
 
   private async runImportOp(op: 'install' | 'cancel' | 'undo'): Promise<void> {
     const res = this.importResult;
-    if (!res || !res.reference || this.importBusy || !this.model.connected || this.model.demo) return;
+    if (!this.mounted || !res || !res.reference || this.importBusy || !this.model.connected || this.model.demo) return;
     if (op === 'install' && !this.pendingImportArchiveBase64) {
       this.importError = trError('skill_import_changed');
       return;
     }
+    const owner = this.model;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const profileId = owner.profile.id;
+    const hubId = owner.profile.hubId;
+    const manager = this.activeManager();
+    const archiveBase64 = this.pendingImportArchiveBase64;
+    let repo: HubRepository;
+    try {
+      repo = owner.repo();
+    } catch (_) {
+      return;
+    }
+    const importToken = ++this.importSeq;
+    const current = (): boolean => {
+      if (!this.mounted || importToken !== this.importSeq || this.model !== owner || !owner.connected || owner.demo) {
+        return false;
+      }
+      if (!owner.owns(generation, scope)) return false;
+      if (owner.profile.id !== profileId || owner.profile.hubId !== hubId) return false;
+      if (this.activeManager() !== manager) return false;
+      try {
+        return owner.repo() === repo;
+      } catch (_) {
+        return false;
+      }
+    };
     this.importBusy = true;
     this.importError = '';
     try {
       const body = op === 'install'
-        ? buildSkillImportInstallPayload(res.reference, this.pendingImportArchiveBase64, res.environment)
+        ? buildSkillImportInstallPayload(res.reference, archiveBase64, res.environment)
         : buildSkillImportRefOpPayload(op, res.reference, res.environment);
-      const raw = await this.model.repo().call(
+      const raw = await repo.call(
         '/api/v1/skills/import',
         'POST',
         body,
         '',
-        undefined,
+        current,
         false,
         undefined,
         false,
         undefined,
-        managerHeader(this.activeManager())
+        managerHeader(manager)
       );
-      if (!this.mounted) return;
+      if (!current()) return;
       const parsed = parseSharedSkillImportResult(raw);
       if (op === 'cancel') {
         this.pendingImportArchiveBase64 = '';
@@ -1191,10 +1270,10 @@ export struct SkillsSettingsPage {
         await this.loadAll();
       }
     } catch (err) {
-      if (!this.mounted) return;
+      if (!current()) return;
       this.importError = trError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (this.mounted) this.importBusy = false;
+      if (this.mounted && importToken === this.importSeq) this.importBusy = false;
     }
   }
 

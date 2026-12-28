@@ -71,7 +71,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	}
 	c, hub, receipts := a.snapshot()
 	if c == nil || !c.configured() {
-		return nil, asPreWriteErr(errNotConfigured)
+		return nil, errNotConfigured
 	}
 	if receipts == nil {
 		// Never substitute a throwaway store: it would silently break per-request-id
@@ -81,7 +81,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	fav := *in.Favorite
 	keyData, _ := json.Marshal(in)
 	key := name + ":" + string(keyData)
-	text, replayed, err := receipts.commitCtx(ctx, requestID, key, func() (string, error) {
+	text, _, err := receipts.commitCtx(ctx, requestID, key, func() (string, error) {
 		// Detach the leader's cancellation so it cannot abort the in-flight write
 		// and kill merged waiters; bound the write itself instead. The timer is
 		// created only inside the leader's function, never on non-leader paths.
@@ -90,16 +90,17 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := c.favorite(writeCtx, in.AssetID, fav); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("Updated Immich asset %s; favorite: %v", in.AssetID, fav), nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !replayed {
+		// Bind success side effects to the single remote write itself so a
+		// canceled leader never drops status sync or UI invalidation; merged
+		// waiters and done-cache replays never execute this closure.
 		a.record(c, nil)
 		if hub != nil {
 			_ = hub.Invalidate(pageUI)
 		}
+		return fmt.Sprintf("Updated Immich asset %s; favorite: %v", in.AssetID, fav), nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{"text": text}, nil
 }

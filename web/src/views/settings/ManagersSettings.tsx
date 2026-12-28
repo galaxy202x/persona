@@ -1,12 +1,12 @@
 // Settings › Managers (docs/assistant/managers.md, docs/web/web.md"Settings"): the hub's managers (each a whole assistant) — where each runs,
 // online or when it last synced, the default; one's details with Rename / Set as default / Install elsewhere / Delete; New manager gives a
 // one-time install code (and the install commands when the hub has them). The list follows the hub's `managers` pushes.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatList, t } from "../../i18n";
 import { isAbort } from "../../lib/api";
 import { ago } from "../../lib/format";
 import {
-  listManagers, statusLine, unsupported, type BotConflict, type InstallCode, type Manager, type Tone,
+  listManagers, statusLine, unsupported, type BotConflict, type Manager, type Tone,
 } from "../../lib/managers";
 import {
   deleteBlocked, deleteManager, hideManager, makeDefault, managerError, NAME_MAX, renameManager, renewCode, validName, whereText,
@@ -39,17 +39,33 @@ export function ManagersSettings({
   const [shown, setShown] = useState<ShownCode | null>(null);
   const now = useNow(15_000);
   const machines = useStore((s) => s.machines);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
 
-  const load = useCallback(
-    () =>
-      listManagers()
-        .then((r) => (setList(r.managers ?? []), setConflicts(r.bot_conflicts ?? []), setError("")))
-        .catch((e) => (unsupported(e) ? setOld(true) : setError(managerError(e)))),
-    [],
-  );
+  const load = useCallback(() => {
+    const seq = ++loadSeqRef.current;
+    return listManagers()
+      .then((r) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        setList(r.managers ?? []);
+        setConflicts(r.bot_conflicts ?? []);
+        setError("");
+      })
+      .catch((e) => {
+        if (!mountedRef.current || loadSeqRef.current !== seq) return;
+        if (unsupported(e)) setOld(true);
+        else setError(managerError(e));
+      });
+  }, []);
   useEffect(() => {
+    mountedRef.current = true;
     void load();
-    return onHubEvent("managers", () => void load());
+    const off = onHubEvent("managers", () => void load());
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      off();
+    };
   }, [load]);
 
   if (old) {
@@ -101,7 +117,11 @@ export function ManagersSettings({
         m={current}
         onClose={() => setOpen(null)}
         onChanged={() => void load()}
-        onCode={(code, id) => current && (setOpen(null), setShown({ id: id ?? current.id, name: current.name, code, fresh: !!current.installing }), void load())}
+        onCode={(nextShown, sameDialog) => {
+          if (sameDialog) setOpen(null);
+          setShown(nextShown);
+          void load();
+        }}
       />
       <NewManager
         open={creating}
@@ -165,15 +185,46 @@ function PushSwitch({ id }: { id: string }) {
  *  hide it while it is the default or has a computer, so the switch cannot turn off then; it can always turn on. */
 function SwitcherSwitch({ m, ownMachines, onChanged }: { m: Manager; ownMachines: number; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+  }, [m.id]);
   const inUse = !!m.default || ownMachines > 0;
   const on = !m.hide;
   const save = (next: boolean) => {
+    if (busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     hideManager(m.id, !next)
-      .then(onChanged, (e) => {
-        if (!isAbort(e)) toast(t("settings-managers.in_switcher_failed", { error: managerError(e) }), "error");
-      })
-      .finally(() => setBusy(false));
+      .then(
+        () => {
+          if (mountedRef.current && epochRef.current === epoch) onChanged();
+        },
+        (e) => {
+          if (mountedRef.current && epochRef.current === epoch && !isAbort(e)) {
+            toast(t("settings-managers.in_switcher_failed", { error: managerError(e) }), "error");
+          }
+        },
+      )
+      .finally(() => {
+        if (epochRef.current === epoch) {
+          busyRef.current = false;
+          if (mountedRef.current) setBusy(false);
+        }
+      });
   };
   return (
     <div className="flex flex-col gap-1.5">
@@ -191,13 +242,27 @@ function SwitcherSwitch({ m, ownMachines, onChanged }: { m: Manager; ownMachines
 
 type Step = "view" | "rename" | "move" | "delete";
 
-function ManagerDetail({ m, onClose, onChanged, onCode }: { m: Manager | null; onClose: () => void; onChanged: () => void; onCode: (c: InstallCode, id?: string) => void }) {
+function ManagerDetail({ m, onClose, onChanged, onCode }: { m: Manager | null; onClose: () => void; onChanged: () => void; onCode: (shown: ShownCode, sameDialog: boolean) => void }) {
   const [step, setStep] = useState<Step>("view");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
   const id = m?.id;
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
     setStep("view");
     setError("");
   }, [id]);
@@ -209,16 +274,24 @@ function ManagerDetail({ m, onClose, onChanged, onCode }: { m: Manager | null; o
   if (!shownM) return null;
 
   const run = async (work: () => Promise<unknown>, after?: () => void) => {
+    if (busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       await work();
+      if (!mountedRef.current) return;
       onChanged();
-      (after ?? (() => setStep("view")))();
+      if (epochRef.current === epoch) (after ?? (() => setStep("view")))();
     } catch (e) {
+      if (!mountedRef.current || epochRef.current !== epoch) return;
       setError(managerError(e));
     } finally {
-      setBusy(false);
+      if (epochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   const installing = !!shownM.installing;
@@ -226,7 +299,18 @@ function ManagerDetail({ m, onClose, onChanged, onCode }: { m: Manager | null; o
   const blocked = deleteBlocked(shownM);
   const status = statusLine(shownM);
   const where = whereText(shownM, machines);
-  const code = () => run(() => renewCode(shownM.id, shownM.name, installing).then((r) => onCode(r.code, r.id)));
+  const code = () => {
+    const epoch = epochRef.current;
+    const targetId = shownM.id;
+    const targetName = shownM.name;
+    const targetFresh = installing;
+    return run(() =>
+      renewCode(targetId, targetName, targetFresh).then((r) => {
+        if (!mountedRef.current) return;
+        onCode({ id: r.id ?? targetId, name: targetName, code: r.code, fresh: targetFresh }, epochRef.current === epoch);
+      }),
+    );
+  };
 
   let body: React.ReactNode;
   let footer: React.ReactNode;

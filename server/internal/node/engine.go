@@ -311,18 +311,18 @@ func (n *Node) syncExtraEngineHostsLocked(on bool) (changed bool, terms map[stri
 }
 
 // detachHostViews forgets the removed hosts' agents, layouts and terminal streams. A refresh still asking those
-// hosts drops its answer (n.engEpoch).
+// hosts drops its answer (n.hostBook.Epoch()).
 func (n *Node) detachHostViews(kinds []string) map[string]*termStream {
 	gone := func(pane string) bool { return slices.Contains(kinds, host.ParsePane(pane).Kind) }
 	resolved := n.resolveCodexRows(nil)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.engEpoch++
+	n.hostBook.RemoveHosts(kinds)
 	n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
 	terms := map[string]*termStream{}
 	for id, s := range n.terms {
 		pane, isPane := strings.CutPrefix(id, panePrefix)
-		if a, ok := n.agents[id]; !isPane && ok {
+		if a, ok := n.panes.AgentOK(id); !isPane && ok {
 			pane = a.PaneID
 		}
 		if pane != "" && gone(pane) {
@@ -330,25 +330,12 @@ func (n *Node) detachHostViews(kinds []string) map[string]*termStream {
 			delete(n.terms, id)
 		}
 	}
-	for _, kind := range kinds {
-		delete(n.hostAgents, kind)
-		delete(n.hostAgyRaw, kind)
-		delete(n.layouts, kind)
-		delete(n.hostLayoutSeq, kind)
-		delete(n.hostAgentsSeq, kind)
-	}
 	for pane := range n.agyCleared {
 		if gone(pane) {
 			delete(n.agyCleared, pane)
 		}
 	}
-	n.onAgentsList = maps.Clone(n.onAgentsList) // a list being built still reads the old one
-	for id, a := range n.agents {
-		if gone(a.PaneID) {
-			delete(n.agents, id)
-			delete(n.onAgentsList, id)
-		}
-	}
+	n.panes.RemoveKindAgents(kinds)
 	n.revokeExitedReadonlyReportsLocked(resolved)
 	return terms
 }
@@ -357,7 +344,7 @@ func (n *Node) detachHostViews(kinds []string) map[string]*termStream {
 // new engine's starts, and a fresh session list goes to the hub once built (in the background: the reply does not wait
 // for it). The engine in use already: nothing happens.
 //
-// Switches take turns (n.eng.use). A refresh running meanwhile drops its result (n.engEpoch), and every terminal
+// Switches take turns (n.eng.use). A refresh running meanwhile drops its result (n.hostBook.Epoch()), and every terminal
 // stream of the old engine ends with terminal.end, so the phone does not hold one of its panes.
 func (n *Node) useEngine(ctx context.Context, engine string) error {
 	if _, ok := proto.EngineNames[engine]; !ok {
@@ -405,12 +392,13 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	n.resetSignals()
 	n.eng.name, n.eng.set = engine, &c
 	n.mu.Lock()
-	n.engEpoch++
+	n.hostBook.SwitchAllHosts()
 	gen := n.outsideListGen.Add(1) // a list begun before the switch is not published after it
-	n.agentsGen++
-	n.hostAgents, n.hostAgyRaw, n.hostLayoutSeq, n.hostAgentsSeq, n.layouts, n.agents, n.panePIDs, n.codexPanePIDs, n.lastList = nil, nil, nil, nil, nil, map[string]host.Agent{}, map[string]panePID{}, nil, ""
+	n.panes.ClearRows()
+	n.panePIDs = map[string]panePID{}
+	n.codexPanePIDs, n.lastList = nil, ""
 	n.revokeExitedReadonlyReportsLocked(readonlyreport.CodexSessions{}) // no row is left to resolve
-	n.processSessions, n.lastPanes, n.onAgentsList, n.agyBound, n.agyReports, n.agyCleared = nil, nil, nil, nil, nil, nil
+	n.processSessions, n.agyBound, n.agyReports, n.agyCleared = nil, nil, nil, nil
 	n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
 	terms := n.terms
 	n.terms = nil

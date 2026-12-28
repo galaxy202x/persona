@@ -6,7 +6,7 @@ import { initI18n } from "../i18n";
 import { setToken } from "../lib/api";
 import type { Session } from "../lib/types";
 import { loadMarkdown } from "../ui/MarkdownOnDemand";
-import { SharesClient } from "./client";
+import { ShareError, SharesClient } from "./client";
 import { SharingModel } from "./model";
 import SharingDialog, { formatTimeRange, PlainMessage, selectedCount, sharingError } from "./SharingDialog";
 import type { ShareMetadata } from "./types";
@@ -249,6 +249,170 @@ describe("sharing uses the frozen HTTP contract", () => {
     await model.issueLink("bad-path");
     expect(model.state.error).toBe("invalid_response");
     expect(model.state.shares.find((s) => s.share_id === "bad-path")?.public_url).toBeUndefined();
+    model.dispose();
+  });
+
+  it("ignores stale morePreview completions and errors after options change and a new preview starts", async () => {
+    const expires = now();
+    let previewCount = 0;
+    const pageRequests: { previewId: string; resolve: (p: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const client = {
+      targetKind: "agent" as const,
+      valid: () => true,
+      dispose: () => {},
+      site: async () => ({ origin: "https://share.example.test", source: "settings", ready: true, http: false, private_network: false, can_edit: true }),
+      list: async () => ({ shares: [] }),
+      catalog: async () => ({
+        can_share: true, reason: null, can_include_future: false,
+        snapshot_id: "snap-1", snapshot_version: "v1", expires_at: expires, complete: true,
+        messages: [{ message_id: "m2", role: "user" as const, text: "hi", selectable: true }], next_cursor: null,
+      }),
+      preview: async () => {
+        previewCount++;
+        return {
+          preview_id: `prev-${previewCount}`, expires_at: expires, policy_version: 1,
+          selected_count: 2, omitted_count: 0,
+          messages: [{ message_id: `m-new-${previewCount}`, role: "user" as const, text: "latest" }],
+          next_cursor: `cur-${previewCount}`,
+        };
+      },
+      previewPage: (previewId: string) => new Promise((resolve, reject) => { pageRequests.push({ previewId, resolve, reject }); }),
+    };
+    const model = new SharingModel(client as unknown as SharesClient, () => {});
+    await model.open();
+    await model.preview();
+
+    const staleMore = model.morePreview();
+    expect(model.state.loadingOlderPreview).toBe(true);
+    expect(pageRequests).toHaveLength(1);
+
+    // User changes policy options, invalidating prev-1, generates prev-2, and starts loading older messages on prev-2.
+    model.change({ showTools: true });
+    await model.preview();
+    const freshMore = model.morePreview();
+    expect(model.state.loadingOlderPreview).toBe(true);
+    expect(pageRequests).toHaveLength(2);
+
+    // Stale prev-1 pagination rejects; it must not clear prev-2's loading flag or set an error on prev-2.
+    pageRequests[0]!.reject(new ShareError("expired"));
+    await staleMore;
+    expect(model.state.loadingOlderPreview).toBe(true);
+    expect(model.state.error).toBeNull();
+
+    pageRequests[1]!.resolve({
+      preview_id: "prev-2", expires_at: expires, policy_version: 1,
+      selected_count: 2, omitted_count: 0,
+      messages: [{ message_id: "m-old-2", role: "user", text: "older" }],
+      next_cursor: null,
+    });
+    await freshMore;
+    expect(model.state.loadingOlderPreview).toBe(false);
+    expect(model.state.error).toBeNull();
+    expect(model.state.preview?.messages.map((m) => m.message_id)).toEqual(["m-old-2", "m-new-2"]);
+    model.dispose();
+  });
+
+  it("resets loadingMoreSealed and fences stale sealed pagination when switching shares", async () => {
+    const shareA = share({ share_id: "share-a" });
+    const shareB = share({ share_id: "share-b" });
+    const pendingPages: { id: string; resolve: (p: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const client = {
+      targetKind: "agent" as const,
+      valid: () => true,
+      dispose: () => {},
+      get: async (id: string) => ({ share: id === "share-a" ? shareA : shareB, can_widen: false, reason: null }),
+      messages: (id: string, cursor?: string) => {
+        if (!cursor) {
+          return Promise.resolve({
+            revision: 1, content_version: 1,
+            messages: [{ message_id: `${id}-m1`, role: "user" as const, text: "first" }],
+            next_cursor: `${id}-cur-2`,
+          });
+        }
+        return new Promise((resolve, reject) => { pendingPages.push({ id, resolve, reject }); });
+      },
+    };
+    const model = new SharingModel(client as unknown as SharesClient, () => {});
+    await model.edit("share-a");
+    const staleMore = model.moreSealed();
+    expect(model.state.loadingMoreSealed).toBe(true);
+
+    // Leaving Share A clears loadingMoreSealed so Share B can paginate immediately.
+    model.closeEdit();
+    expect(model.state.loadingMoreSealed).toBe(false);
+
+    await model.edit("share-b");
+    const freshMore = model.moreSealed();
+    expect(model.state.loadingMoreSealed).toBe(true);
+    expect(pendingPages).toHaveLength(2);
+
+    pendingPages[0]!.reject(new ShareError("failure"));
+    await staleMore;
+    expect(model.state.loadingMoreSealed).toBe(true);
+    expect(model.state.error).toBeNull();
+
+    pendingPages[1]!.resolve({
+      revision: 1, content_version: 1,
+      messages: [{ message_id: "share-b-m2", role: "assistant", text: "second" }],
+      next_cursor: null,
+    });
+    await freshMore;
+    expect(model.state.loadingMoreSealed).toBe(false);
+    expect(model.state.error).toBeNull();
+    expect(model.state.sealed?.messages.map((m) => m.message_id)).toEqual(["share-b-m1", "share-b-m2"]);
+    model.dispose();
+  });
+
+  it("resets loadingMoreCatalog and fences stale catalog pagination across refreshCatalog", async () => {
+    const expires = now();
+    let snapSeq = 0;
+    const pendingPages: { snapshotId: string; resolve: (p: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const client = {
+      targetKind: "agent" as const,
+      valid: () => true,
+      dispose: () => {},
+      site: async () => ({ origin: "https://share.example.test", source: "settings", ready: true, http: false, private_network: false, can_edit: true }),
+      list: async () => ({ shares: [] }),
+      catalog: (snapshotId?: string, cursor?: string) => {
+        if (!cursor) {
+          snapSeq++;
+          return Promise.resolve({
+            can_share: true, reason: null, can_include_future: false,
+            snapshot_id: `snap-${snapSeq}`, snapshot_version: "v1", expires_at: expires, complete: true,
+            messages: [{ message_id: `s${snapSeq}-m1`, role: "user" as const, text: "one", selectable: true }],
+            next_cursor: `cur-${snapSeq}`,
+          });
+        }
+        return new Promise((resolve, reject) => { pendingPages.push({ snapshotId: snapshotId!, resolve, reject }); });
+      },
+    };
+    const model = new SharingModel(client as unknown as SharesClient, () => {});
+    await model.open();
+    const staleMore = model.moreCatalog();
+    expect(model.state.loadingMoreCatalog).toBe(true);
+
+    await model.refreshCatalog();
+    expect(model.state.loadingMoreCatalog).toBe(false);
+
+    const freshMore = model.moreCatalog();
+    expect(model.state.loadingMoreCatalog).toBe(true);
+    expect(pendingPages).toHaveLength(2);
+
+    pendingPages[0]!.reject(new ShareError("revision_conflict"));
+    await staleMore;
+    expect(model.state.loadingMoreCatalog).toBe(true);
+    expect(model.state.error).toBeNull();
+
+    pendingPages[1]!.resolve({
+      can_share: true, reason: null, can_include_future: false,
+      snapshot_id: "snap-2", snapshot_version: "v1", expires_at: expires, complete: true,
+      messages: [{ message_id: "s2-m2", role: "assistant", text: "two", selectable: true }],
+      next_cursor: null,
+    });
+    await freshMore;
+    expect(model.state.loadingMoreCatalog).toBe(false);
+    expect(model.state.error).toBeNull();
+    expect(model.state.catalog?.messages.map((m) => m.message_id)).toEqual(["s2-m1", "s2-m2"]);
     model.dispose();
   });
 

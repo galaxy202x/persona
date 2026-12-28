@@ -192,6 +192,156 @@ final class InboxBulkTests: XCTestCase {
                        "Undo brings back what moved, in batches too")
     }
 
+    func testRetryUsesOnlyEligiblePickedOrVisibleItems() throws {
+        var failed = try item("a")
+        failed.handling = .init(state: "failed")
+        var other = failed
+        other.manager = "other"
+        var legacy = try item("b")
+        legacy.agent = .init(state: "failed")
+        var fallback = try item("c")
+        fallback.now = "failed"
+        var waiting = legacy
+        waiting.handling = .init(state: "waiting")
+        var closed = failed
+        closed.doneAt = Date()
+        var suggested = failed
+        suggested.suggestion = .init(version: 1, kind: "reply", text: "Draft")
+        var busy = failed
+        busy.agent = .init(state: "running")
+        var queued = failed
+        queued.agent = .init(state: "queued")
+        let excluded = [waiting, closed, suggested, busy, queued, try item("d")]
+        XCTAssertTrue([failed, legacy, fallback].allSatisfy(InboxBulk.isRetryable))
+        XCTAssertFalse(excluded.contains(where: InboxBulk.isRetryable))
+        let visible = excluded + [failed, failed, legacy, fallback]
+        XCTAssertEqual(InboxBulk.retryTargets(visible: visible, selected: [], hasSelection: false), [failed, legacy, fallback])
+        XCTAssertEqual(InboxBulk.retryTargets(visible: visible, selected: [other, failed, busy], hasSelection: true), [other, failed])
+        XCTAssertTrue(InboxBulk.retryTargets(visible: visible, selected: excluded, hasSelection: true).isEmpty)
+        XCTAssertTrue(InboxBulk.retryTargets(visible: visible, selected: [], hasSelection: true).isEmpty)
+        XCTAssertEqual(InboxBulk.confirmFrom, 10)
+    }
+
+    @MainActor
+    func testSelectionCountsMatchRetryTargetsAcrossFoldsAndRefreshes() throws {
+        var first = try item("first")
+        first.handling = .init(state: "failed")
+        var mail = try item("mail")
+        mail.source = "mail"
+        mail.now = "failed"
+        var collapsed = try item("collapsed")
+        collapsed.tier = "noise"
+        collapsed.agent = .init(state: "failed")
+        var closed = try item("closed", done: true)
+        closed.handling = .init(state: "failed")
+        var suggested = try item("suggested")
+        suggested.handling = .init(state: "failed")
+        suggested.suggestion = .init(version: 1, kind: "reply", text: "Draft")
+        var busy = try item("busy")
+        busy.handling = .init(state: "failed")
+        busy.agent = .init(state: "running")
+        let items = [first, mail, collapsed, closed, suggested, busy]
+        let memo = InboxProjectionMemo()
+        let filter = InboxProjection.Filter(selectionGrouping: "")
+        let projection = memo(items, filter: filter, revision: 1)
+        var state = InboxProjection.Visibility(choice: .all, folds: InboxFolds(), groupFoldsJSON: "", hasAgents: false)
+        XCTAssertEqual(projection.retryableOpenKeys, [first.key, mail.key, collapsed.key])
+        func check(_ visible: [InboxItem], picked: Set<String> = []) {
+            let selected = projection.openItems.filter { picked.contains($0.key) }
+            let targets = InboxBulk.retryTargets(visible: visible, selected: selected, hasSelection: !picked.isEmpty)
+            let summary = projection.selection(picked, state: state)
+            XCTAssertEqual(summary.retryCount, targets.count)
+            XCTAssertEqual(summary.count, selected.count)
+            XCTAssertEqual(summary.canMerge, InboxStore.canMerge(selected))
+            XCTAssertEqual(summary.all, !visible.isEmpty && visible.allSatisfy { picked.contains($0.key) })
+            XCTAssertEqual(summary.hasVisible, !visible.isEmpty)
+        }
+        check([first, mail, suggested, busy])
+        state.groupFoldsJSON = #"{"|action|lark":false}"#
+        check([mail])
+        check([mail], picked: [first.key, collapsed.key, mail.key])
+        check([mail], picked: [closed.key, suggested.key, busy.key])
+        let channel = memo(items, filter: .init(selectionGrouping: "channel"), revision: 1)
+        XCTAssertEqual(channel.selection([], state: state).retryCount, 2)
+        var byChannel = state
+        byChannel.groupFoldsJSON = #"{"|action|ch:lark:first":false}"#
+        XCTAssertEqual(channel.selection([], state: byChannel).retryCount, 1)
+        let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+        var today = first
+        today.updatedAt = day
+        let timed = memo([today, mail], filter: .init(selectionGrouping: "time", groupingDay: day), revision: 2)
+        var byTime = state
+        byTime.groupFoldsJSON = #"{"|action|today":false}"#
+        XCTAssertEqual(timed.selection([], state: byTime).retryCount, 1)
+        state.folds.toggle("action")
+        check([])
+        state.choice = .action
+        check([mail])
+        state.choice = .noise
+        check([collapsed])
+        state.choice = .done
+        check([])
+        state.choice = .action
+        let single = memo(items, filter: .init(query: "first", selectionGrouping: ""), revision: 1)
+        XCTAssertEqual(single.selection([], state: state).retryCount, 1)
+        state.hasAgents = true
+        XCTAssertEqual(single.selection([], state: state).retryCount, 0)
+        state.groupFoldsJSON = ""
+        XCTAssertEqual(single.selection([], state: state).retryCount, 1)
+        first.handling = .init(state: "waiting")
+        let refreshed = memo([first], filter: .init(query: "first", selectionGrouping: ""), revision: 2)
+        XCTAssertEqual(refreshed.selection([], state: state).retryCount, 0)
+    }
+
+    func testRetryPayloadAndResult() async throws {
+        let hub = FakeHub()
+        let path = "/api/v1/inbox/bulk"
+        hub.on("POST", path, json: #"{"action":"retry","changed":null,"unchanged":["a"],"skipped":[{"id":"b","reason":"stale"}],"failed":["c"]}"#)
+        let items = try [item("a"), item("b"), item("c")]
+        let reply = try await hub.client.manager("other").retryFailedInbox(items)
+        let request = try XCTUnwrap(hub.sent("POST", path).first)
+        XCTAssertEqual(request.headers["X-Persona-Manager"], "other")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.body)) as? [String: Any])
+        XCTAssertEqual(body.count, 2)
+        XCTAssertEqual(body["action"] as? String, "retry")
+        XCTAssertEqual(body["ids"] as? [String], items.map(\.id))
+        XCTAssertTrue(reply.changed.isEmpty)
+        XCTAssertEqual(reply.unchanged, ["a"])
+        XCTAssertEqual(reply.skipped.map(\.id), ["b"])
+        XCTAssertEqual(reply.failed, ["c"])
+        XCTAssertNil(reply.undo)
+    }
+
+    func testRetryBatchesAndPartialFailure() async throws {
+        let many = try (0..<1003).map { try item("row\($0)") }
+        var other = many[0]
+        other.manager = "other"
+        var sizes: [Int] = []
+        let summary = try await InboxBulk.retry(many + [other]) { manager, items in
+            sizes.append(items.count)
+            if manager == "other" { throw APIError(status: 503, message: "offline") }
+            if items.count == 1000 { return InboxBulkReply(changed: items) }
+            var reply = InboxBulkReply(unchanged: [items[0].id], skipped: [.init(id: items[1].id, reason: "stale")])
+            reply.failed = [items[2].id]
+            return reply
+        }
+        XCTAssertEqual(sizes, [1000, 3, 1])
+        XCTAssertEqual([summary.queued, summary.unchanged, summary.skipped, summary.failed], [1000, 1, 1, 2])
+        XCTAssertEqual(summary.failure, "offline")
+        XCTAssertEqual(summary.message, "已排队重试：1000 · 未变更：1 · 已跳过：1 · 失败：2。部分请求失败：offline")
+    }
+
+    func testRetryDoesNotFallBackToFilingOnOlderHubs() async throws {
+        do {
+            _ = try await InboxBulk.retry([item("failed")]) { _, _ in
+                throw APIError(status: 404, message: "Unavailable")
+            }
+            XCTFail("Expected the failed request to be reported")
+        } catch let failure as APIError {
+            XCTAssertEqual(failure.status, 404)
+        }
+    }
+
     func testConfirmsFromTen() {
         XCTAssertFalse(InboxBulk.needsConfirm(9))
         XCTAssertTrue(InboxBulk.needsConfirm(10))

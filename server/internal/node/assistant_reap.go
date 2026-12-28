@@ -47,7 +47,8 @@ func (n *Node) assistantInterrupt(id string) error {
 }
 
 func (n *Node) assistantInterruptAt(id string, hubAt time.Time) error {
-	at := cmp.Or(n.state.stopped(id, proto.StopUser), time.Now().UnixNano())
+	at, _ := n.state.stopped(id, proto.StopUser)
+	at = cmp.Or(at, time.Now().UnixNano())
 	if err := tuisubmit.StopInputsAtHub(n.tuiInputPath(id), time.Unix(0, at), hubAt); err != nil {
 		return err
 	}
@@ -83,26 +84,7 @@ func (n *Node) assistantInterruptAt(id string, hubAt time.Time) error {
 
 func (c *codexConn) finishInterrupt(err error) {
 	p := c.p
-	p.commitTasks(c.n, func(n *Node, current, kept bool) bool {
-		p.taskStopPending.Store(false)
-		if !current && !kept && (n.processes.Session(p.id) != nil || n.assistantState.recoveryClosed) {
-			return false
-		}
-		p.turnInterrupted = true
-		p.forgetTaskInventoryLocked()
-		if err != nil {
-			if kept {
-				keepLaunch(&n.keeper().launches, p) // for its replacement
-				n.keeper().sessions.Delete(p.id)
-			} else if current {
-				n.takeAssistantLocked(p.id)
-			}
-		}
-		if _, known := n.state.get(p.id); n.keeper() != nil && (kept || !known) {
-			n.keeper().rememberTaskStopLocked(p)
-		}
-		return !kept || err != nil
-	})
+	c.n.commitAssistantTasks(p, interruptedTurn{failed: err != nil})
 	if err != nil {
 		p.ownerOr(c.n).retireAuthority(true, p, false) // inventory locks released; identity-gated forget (#33387)
 		p.stop()
@@ -172,7 +154,7 @@ func (n *Node) retireAuthority(ok bool, p *assistantProc, keepRecovery bool) { /
 // have exited and their runners are done (stopAndWait). Each process leads its own group, so nothing else takes them down
 // with the node: a node the manager killed left them running beside the processes the next node started for the same
 // conversations, the old ones refused the assistant's tools by that node (mcpSession) and their background tasks reported
-// lost while still running (#4259). What they were running is still remembered (commitTasks), so the next node tells each.
+// lost while still running (#4259). What they were running is still remembered (commitAssistantTasks), so the next node tells each.
 func (n *Node) stopAtConnectionEnd(ids []string, spare *assistantProc) {
 	seen := map[*assistantProc]bool{}
 	var procs []*assistantProc
@@ -311,10 +293,6 @@ func (p *assistantProc) idleCompactable() bool {
 	return nodeassistant.IdleCompactable(p, assistantIdleCompact)
 }
 
-func (n *Node) idleReleaseCompactionSuppressed(id string) bool {
-	return nodeassistant.IdleReleaseCompactionSuppressed(w122Deps{n: n}, id)
-}
-
 // compactIdle sends /compact to an idle process before releasing it and reports it as session maintenance.
 func (n *Node) compactIdle(p *assistantProc) {
 	nodeassistant.CompactIdle(w122Deps{n: n}, p)
@@ -331,16 +309,6 @@ func (n *Node) reapAssistants(ctx context.Context) {
 // (idleCompactable) and lets the other idle ones go (reapable).
 func (n *Node) sweepAssistants() {
 	nodeassistant.SweepAssistants(w122Deps{n: n})
-}
-
-// reapIdleProcess releases one reapable process if no operation holds assistantLife, p is still registered for id,
-// and p has not become active again since sweepAssistants inspected it.
-func (n *Node) reapIdleProcess(id string, p *assistantProc) {
-	nodeassistant.ReapIdleProcess(w122Deps{n: n}, id, p)
-}
-
-func (n *Node) reapIdleHeld(id string, p *assistantProc, skipped bool) {
-	nodeassistant.ReapIdleHeld(w122Deps{n: n}, id, p, skipped)
 }
 
 // ---- W12-2 adapters merged from assistant_w12_2_reap_forward.go ----
@@ -362,7 +330,6 @@ func (p *assistantProc) W122Busy() bool                  { return p.busy }
 func (p *assistantProc) W122TurnError() string           { return p.turnError }
 func (p *assistantProc) W122TurnErrorKind() string       { return p.turnErrorKind }
 func (p *assistantProc) W122LastActive() time.Time       { return p.lastActive }
-func (p *assistantProc) W122Compacting() bool            { return p.compacting }
 func (p *assistantProc) W122Manual() bool                { return p.manual }
 func (p *assistantProc) W122ControlsLen() int            { return len(p.controls) }
 func (p *assistantProc) W122Lifecycle() bool             { return p.lifecycle }
@@ -583,3 +550,5 @@ func (d w122Deps) IdleCompactDefault() int    { return assistantIdleCompact }
 func (d w122Deps) InputKeep() time.Duration   { return nodeassistant.InputKeep }
 func (d w122Deps) IdleTimeout() time.Duration { return assistantIdleTimeout }
 func (d w122Deps) TaskMaxIdle() time.Duration { return assistantTaskMaxIdle }
+
+func (p *assistantProc) W122Compacting() (bool, bool) { return p.compacting, p.tui }

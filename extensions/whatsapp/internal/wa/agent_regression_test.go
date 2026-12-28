@@ -624,8 +624,11 @@ func TestAgentSweepWaitsForRealServerStatesAndSettlesMerges(t *testing.T) {
 			json.RawMessage(`{"machine_id":"` + run.MachineID + `","session_id":"` + run.SessionID + `","status":"done","state":"unread"}`),
 		}
 		fh.rawItemsBySession[run.SessionID] = rawSettledAnswer("REQ1", "已经派给另一台电脑处理。")
-		fh.rawTodos = []json.RawMessage{
-			json.RawMessage(`{"id":"todo_1","title":"x","done_at":null,"origin":"` + run.SessionID + `","supervision":{"supervisor":"` + run.SessionID + `","state":"working"}}`),
+		fh.tasks = []map[string]any{
+			{"id": "todo_1", "title": "x", "done_at": nil, "origin": run.SessionID, "supervisor": run.SessionID},
+		}
+		fh.taskDetails["todo_1"] = map[string]any{
+			"supervision": map[string]any{"supervisor": run.SessionID, "state": "working"},
 		}
 		fh.mu.Unlock()
 		*now = now.Add(time.Minute)
@@ -850,8 +853,21 @@ func TestAgentDelegatedResultWithInjectedTaskReportReachesChat(t *testing.T) {
 			}
 			setTodo := func(doneJSON string) {
 				fh.mu.Lock()
-				fh.rawTodos = []json.RawMessage{
-					json.RawMessage(fmt.Sprintf(`{"id":"todo_1","title":"查天气","done_at":%s,"origin":%q,"supervision":{"supervisor":%q,"state":"working"}}`, doneJSON, run.SessionID, run.SessionID)),
+				row := map[string]any{
+					"id":         "todo_1",
+					"title":      "查天气",
+					"origin":     run.SessionID,
+					"supervisor": run.SessionID,
+				}
+				if doneJSON != "null" {
+					var at string
+					if err := json.Unmarshal([]byte(doneJSON), &at); err == nil {
+						row["done_at"] = at
+					}
+				}
+				fh.tasks = []map[string]any{row}
+				fh.taskDetails["todo_1"] = map[string]any{
+					"supervision": map[string]any{"supervisor": run.SessionID, "state": "working"},
 				}
 				fh.mu.Unlock()
 			}

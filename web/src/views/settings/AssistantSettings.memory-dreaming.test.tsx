@@ -11,7 +11,7 @@ vi.mock("../../lib/managers", () => ({
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], patchAssistant: vi.fn(), refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
@@ -147,4 +147,45 @@ it("is found by the settings search", async () => {
   const { searchSettings } = await import("./search");
   const { groups } = searchSettings("Consolidate preferences");
   expect(groups.some((g) => g.anchor === "memory-dreaming")).toBe(true);
+});
+
+it("persists memory_turn_display and patches live assistant store immediately", async () => {
+  const { patchAssistant } = await import("../../lib/store");
+  vi.mocked(patchAssistant).mockClear();
+  let turnDisplay: boolean | undefined = false;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("?")[0];
+    const manager = new Headers(init?.headers).get("X-Persona-Manager")!;
+    if (path.endsWith("/assistant")) {
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        writes.push({ manager, body });
+        if (typeof body.memory_turn_display === "boolean") turnDisplay = body.memory_turn_display;
+      }
+      return json({
+        manager,
+        notes: "",
+        memory_dreaming: false,
+        ...(turnDisplay === undefined ? {} : { memory_turn_display: turnDisplay }),
+      });
+    }
+    if (path.endsWith("/tasks")) return json({ tasks: [] });
+    if (path.endsWith("/memory")) return json({ files: [] });
+    throw new Error(`Unexpected path: ${path}`);
+  }));
+
+  await render();
+  const sw = () => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-assistantsettings.memory_turn_display")}"]`);
+  expect(sw()!.getAttribute("aria-checked")).toBe("false");
+
+  await click(sw()!);
+  expect(writes.at(-1)).toEqual({ manager: "assistant", body: { memory_turn_display: true } });
+  expect(sw()!.getAttribute("aria-checked")).toBe("true");
+  expect(patchAssistant).toHaveBeenCalledWith({ memory_turn_display: true });
+
+  // Reloading remounts with the persisted value.
+  act(() => root.unmount());
+  root = createRoot(host);
+  await render();
+  expect(sw()!.getAttribute("aria-checked")).toBe("true");
 });

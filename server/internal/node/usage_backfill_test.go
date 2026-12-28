@@ -22,14 +22,14 @@ import (
 )
 
 // Compressed .jsonl.zst rollouts must produce identical token counts, models, directories, head timestamps, and fork
-// deduplication to uncompressed .jsonl rollouts across live metering, weekly backfill, and directory re-split.
+// deduplication to uncompressed .jsonl rollouts across live metering and weekly backfill.
 func TestUsageZstPlaintextEquivalence(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	now := time.Now().UTC().Truncate(time.Hour)
 	day1, day2, recent := now.Add(-10*24*time.Hour), now.Add(-4*24*time.Hour), now.Add(-2*time.Hour)
 	type snapshot struct {
-		firstTimes              []time.Time
-		backfill, resplit, live []proto.UsageBucket
+		firstTimes     []time.Time
+		backfill, live []proto.UsageBucket
 	}
 	run := func(compressed bool) snapshot {
 		n, home := testNode(t)
@@ -46,17 +46,12 @@ func TestUsageZstPlaintextEquivalence(t *testing.T) {
 		var bf []proto.UsageBucket
 		for start := usageledger.Start(files, nil, since); start.Before(before); {
 			end := zsttest.MinTime(start.Add(usageledger.BackfillSlice), before)
-			got, err := n.usageScanHorizon(context.Background(), files, nil, start, end, before, lim, 3600)
+			got, err := n.usageScanHorizon(context.Background(), files, nil, start, end, before, lim)
 			if err != nil {
 				t.Fatal(err)
 			}
 			bf = append(bf, got...)
 			start = end
-		}
-		resplitSince, resplitBefore := now.Add(-7*24*time.Hour).Truncate(usageledger.ResplitStep), before.Truncate(usageledger.ResplitStep)
-		rs, err := n.usageScanHorizon(context.Background(), n.backfillFiles(context.Background(), resplitSince, lim), nil, resplitSince, resplitBefore, resplitBefore, lim, int64(usageledger.ResplitStep/time.Second))
-		if err != nil {
-			t.Fatal(err)
 		}
 		m := usageledger.NewLiveMeter()
 		m.FileDir = n.usageFileDirs(false)
@@ -69,11 +64,11 @@ func TestUsageZstPlaintextEquivalence(t *testing.T) {
 			live = append(live, b.UsageBucket)
 		}
 		zsttest.SortBuckets(live)
-		return snapshot{firsts, bf, rs, live}
+		return snapshot{firsts, bf, live}
 	}
 	plain, zst := run(false), run(true)
-	if len(plain.backfill) == 0 || len(plain.resplit) == 0 || len(plain.live) == 0 {
-		t.Fatalf("empty baseline: backfill=%d resplit=%d live=%d", len(plain.backfill), len(plain.resplit), len(plain.live))
+	if len(plain.backfill) == 0 || len(plain.live) == 0 {
+		t.Fatalf("empty baseline: backfill=%d live=%d", len(plain.backfill), len(plain.live))
 	}
 	if !reflect.DeepEqual(plain, zst) {
 		t.Fatalf("plain vs zst mismatch:\nplain=%+v\nzst  =%+v", plain, zst)
@@ -162,7 +157,7 @@ func TestUsageBackfillZstSinglePassNoCrossWeekRedecoding(t *testing.T) {
 	dirsSeen := map[string]int{}
 	for start := w1; start.Before(horizon); {
 		end := zsttest.MinTime(start.Add(usageledger.BackfillSlice), horizon)
-		buckets, err := n.usageScanHorizon(context.Background(), files, nil, start, end, horizon, lim, 3600)
+		buckets, err := n.usageScanHorizon(context.Background(), files, nil, start, end, horizon, lim)
 		if err != nil {
 			t.Fatal(err)
 		}

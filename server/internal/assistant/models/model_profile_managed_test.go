@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestModelProfileSaveEventRecordsActualWebDiffNotLiveDrift(t *testing.T) {
@@ -153,6 +157,124 @@ func TestLauncherRemovalRequiresReplayableInverse(t *testing.T) {
 			edit, err := s.PrepareModelProfileEdit(ctx, "work", false, nil, map[string]*LauncherModels{"other": nil, "gw": tc.patch})
 			if err != nil || edit.Guard().ReversibleOK() {
 				t.Fatalf("expected owner confirmation: %+v %v", edit, err)
+			}
+		})
+	}
+}
+
+func TestLauncherPatchAndRestoreProperties(t *testing.T) {
+	s, _, st := managedProfileServiceM8(t)
+	ctx := t.Context()
+	rapid.Check(t, func(rt *rapid.T) {
+		generate := func(prefix string) LauncherModels {
+			var m LauncherModels
+			for _, f := range LauncherModelFields(&m, nil) {
+				if !rapid.Bool().Draw(rt, prefix+f.Name) {
+					continue
+				}
+				values := []string{"", "small", "vendor/large"}
+				switch f.Name {
+				case "model":
+					values = values[1:]
+				case "effort":
+					values = []string{"", "low", "high"}
+				}
+				*f.Set = ProfileValue(rapid.SampledFrom(values).Draw(rt, prefix+f.Name+" value"))
+			}
+			return m
+		}
+		before := ModelProfile{ID: "work", Name: "Work"}
+		old := generate("before ")
+		if old != (LauncherModels{}) && rapid.Bool().Draw(rt, "existing") {
+			before.Launchers = map[string]LauncherModels{"gw": old}
+		}
+		storeProfiles(t, st, before)
+		next := generate("patch ")
+		raw, err := json.Marshal(next)
+		if err != nil {
+			rt.Fatal(err)
+		}
+		want := &next
+		if rapid.Bool().Draw(rt, "remove") {
+			raw, want = json.RawMessage("null"), nil
+		}
+		patch, err := ParseManagedLauncher(raw)
+		if err != nil || !reflect.DeepEqual(patch, want) {
+			rt.Fatalf("decode %s: %+v %v", raw, patch, err)
+		}
+		edit, err := s.PrepareModelProfileEdit(ctx, before.ID, false, nil, map[string]*LauncherModels{"gw": patch})
+		if err != nil {
+			rt.Fatal(err)
+		}
+		if !edit.Guard().ReversibleOK() {
+			if edit.Guard().DecisionClass() != proto.DecisionInPerson {
+				rt.Fatal("an unrepeatable edit must require the owner")
+			}
+			return
+		}
+		if len(edit.Changed()) == 0 {
+			return
+		}
+		args := settings.ProfileBindingsRestoreArgs(before.ID, edit.Changed(), before)
+		var undo struct {
+			Value struct {
+				Launchers map[string]json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(args, &undo); err != nil {
+			rt.Fatal(err)
+		}
+		inverse, err := ParseManagedLauncher(undo.Value.Launchers["gw"])
+		if err != nil {
+			rt.Fatalf("invalid restore %s: %v", args, err)
+		}
+		storeProfiles(t, st, edit.After())
+		restored, err := s.PrepareModelProfileEdit(ctx, before.ID, false, nil, map[string]*LauncherModels{"gw": inverse})
+		if err != nil || !reflect.DeepEqual(restored.After().Launchers, before.Launchers) {
+			rt.Fatalf("restore %s failed to reconstruct the saved fields: %v", args, err)
+		}
+	})
+}
+
+func TestLauncherPatchRejectsMalformedFields(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		field := rapid.SampledFrom(LauncherModelFields(&LauncherModels{}, nil)).Draw(rt, "field")
+		value := rapid.SampledFrom([]string{"false", "1", "[]", "{}"}).Draw(rt, "value")
+		raw := json.RawMessage(`{"` + field.Name + `":` + value + `}`)
+		if _, err := ParseManagedLauncher(raw); err == nil {
+			rt.Fatalf("accepted %s", raw)
+		}
+	})
+}
+
+func TestModelProfileCaptureRequiresReplayableLaunchers(t *testing.T) {
+	for _, name := range []string{"gw", "retired"} {
+		t.Run(name, func(t *testing.T) {
+			s, _, st := managedProfileServiceM8(t)
+			ctx := t.Context()
+			if err := st.PutSetting(ctx, ModelRecordKey("assistant"), ModelRecord{Binding: assistantwire.ModelBinding{Provider: "launcher.gw"}}); err != nil {
+				t.Fatal(err)
+			}
+			storeProfiles(t, st, ModelProfile{ID: "work", Name: "Work", Launchers: map[string]LauncherModels{
+				name: {Model: ProfileValue("saved")},
+			}})
+			edit, err := s.PrepareModelProfileEdit(ctx, "work", true, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, kept := edit.After().Launchers[name]
+			if name == "gw" && (!kept || got.SmallModel == nil || got.Effort == nil) || name == "retired" && kept {
+				t.Fatalf("unexpected captured override: %+v, kept=%t", got, kept)
+			}
+			if guard := edit.Guard(); guard.DecisionClass() != proto.DecisionInPerson || guard.ReversibleOK() {
+				t.Errorf("capture must require the owner: %+v", guard)
+			}
+			if name == "retired" {
+				// Restoring the missing launcher changes only the inverse, not the captured target.
+				putLaunchers(t, s, s.StoredLaunchers(ctx)[0], StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: name, Model: "saved"}})
+				if err := s.ApplyModelProfileEdit(ctx, edit); !errors.Is(err, ErrModelProfileConflict) {
+					t.Fatalf("restore eligibility changed after preview: %v", err)
+				}
 			}
 		})
 	}

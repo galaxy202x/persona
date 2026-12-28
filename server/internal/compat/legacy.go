@@ -32,30 +32,29 @@ func FormerEveningRoutine3() string {
 }
 
 const (
-	Feature             = nodeproto.PersonaContracts
-	StateDir            = ".jarvis"
-	MCPServer           = "jarvis"
-	SettingsTool        = "jarvis_settings"
-	VoiceTool           = "ask_jarvis"
-	RuntimeProtocol     = "jarvis-runtime.v1"
-	NodeUpgrade         = "jarvis-node"
-	PushInfo            = "jarvis push v1"
-	GrantAAD            = "jarvis relay grant v1"
-	ActivityAttributes  = "JarvisActivityAttributes"
-	WakeField           = "jarvis_wake"
-	StartedField        = "started_by_jarvis"
-	DiscoveryService    = "_jarvis-hub._tcp"
-	HubService          = "jarvisd"
-	HubSocket           = "jarvisd.socket"
-	HubLabel            = "com.jarvis.hub"
-	NodeLabel           = "com.jarvis.node"
-	PortProbeAgent      = "jarvis-ports"
-	ResidentNodePattern = "([j]arvisd|[p]ersonad|[p]ersona-node) node --attach"
-	DBContainer         = "jarvis-postgres"
-	DBVolume            = "jarvis-pgdata"
-	DBName              = "jarvis"
-	DaemonBinary        = "jarvisd"
-	ConnectorBinary     = "jarvis-link"
+	Feature            = nodeproto.PersonaContracts
+	StateDir           = ".jarvis"
+	MCPServer          = "jarvis"
+	SettingsTool       = "jarvis_settings"
+	VoiceTool          = "ask_jarvis"
+	RuntimeProtocol    = "jarvis-runtime.v1"
+	NodeUpgrade        = "jarvis-node"
+	PushInfo           = "jarvis push v1"
+	GrantAAD           = "jarvis relay grant v1"
+	ActivityAttributes = "JarvisActivityAttributes"
+	WakeField          = "jarvis_wake"
+	StartedField       = "started_by_jarvis"
+	DiscoveryService   = "_jarvis-hub._tcp"
+	HubService         = "jarvisd"
+	HubSocket          = "jarvisd.socket"
+	HubLabel           = "com.jarvis.hub"
+	NodeLabel          = "com.jarvis.node"
+	PortProbeAgent     = "jarvis-ports"
+	DBContainer        = "jarvis-postgres"
+	DBVolume           = "jarvis-pgdata"
+	DBName             = "jarvis"
+	DaemonBinary       = "jarvisd"
+	ConnectorBinary    = "jarvis-link"
 	// ProductName is the product's name before the cutover, as the prompts of the time wrote it into the
 	// conversations' own text. Only for reading such text back (prompts.ParseRelaySource); never product copy.
 	ProductName = "Jarvis"
@@ -261,9 +260,6 @@ func LegacyContextTags(s string) string {
 	}
 	return out.String()
 }
-func AssistantSuffixes() []string {
-	return []string{"--persona-assistant", "--jarvis-assistant", "--persona-health", "--jarvis-health"}
-}
 func IsAssistantTranscript(path string) bool {
 	return strings.Contains(path, "-jarvis-assistant") || strings.Contains(path, "-persona-assistant")
 }
@@ -277,7 +273,6 @@ func LegacyBotCommand(cmd string) string {
 }
 func LegacyManagerUnit(id string) string  { return "jarvis-manager-" + id + ".service" }
 func LegacyManagerLabel(id string) string { return "com.jarvis.manager." + id }
-func LegacyHubDNS(id string) string       { return id + ".jarvis.invalid" }
 func Looks(name string) string {
 	switch name {
 	case "jarvis":

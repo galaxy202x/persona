@@ -636,7 +636,11 @@ func TestCardAndGenerationStateMachineSeededProperty(t *testing.T) {
 		evictions            int
 	)
 
-	seeds := [][2]uint64{{11, 1001}, {22, 2002}, {33, 3003}}
+	seeds := [][2]uint64{
+		{11, 1001}, {22, 2002}, {33, 3003}, {44, 4004}, {55, 5005}, {66, 6006},
+		{77, 7007}, {88, 8008}, {99, 9009}, {110, 11011}, {121, 12012}, {132, 13013},
+		{143, 14014}, {154, 15015}, {165, 16016}, {176, 17017},
+	}
 	for _, seed := range seeds {
 		rng := rand.New(rand.NewPCG(seed[0], seed[1]))
 		f := apitest.New(t)

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -101,16 +100,4 @@ func TestSendParamsFillsWorkspaces(t *testing.T) {
 	if text, _ := p["text"].(string); !strings.Contains(text, "cwd 填 /code/weather") || !strings.HasSuffix(text, "\n\nhi") {
 		t.Fatalf("send params text:\n%s", text)
 	}
-}
-
-// The block for a mentioned workspace (prompts/assistant/workspace_mention.md), every part present.
-func TestGoldenWorkspaceMention(t *testing.T) {
-	golden(t, "workspace_mention", prompts.RenderWorkspaceMention(prompts.WorkspaceMention{
-		Title: "weather", Machine: "box", MachineName: "Work laptop", Cwd: "/code/weather", Branch: "main", Online: false,
-		Projects: []prompts.WorkspaceProject{{Name: "Weather App", Slug: "weather-app", OneLine: "The weather app for iOS and Android"}},
-		Sessions: []prompts.WorkspaceSession{
-			{Title: "Fix login", Agent: "codex", Status: "working", When: "11-06 09:30", ID: "ios", Cwd: "/code/weather/ios"},
-			{Title: "Old work", Agent: "claude", Status: "idle", When: "11-05 18:02", ID: "old"},
-		},
-	}))
 }

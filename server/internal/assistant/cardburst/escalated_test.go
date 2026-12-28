@@ -67,3 +67,13 @@ func TestEscalateAndDecisionPushLevels(t *testing.T) {
 		t.Fatalf("RestoreEscalated = ids:%+v fps:%+v", gotIDs, gotFPs)
 	}
 }
+
+func TestMarkFingerprintMakesTheMap(t *testing.T) {
+	var fps map[string]time.Time
+	first, second := time.Unix(1, 0), time.Unix(2, 0)
+	MarkFingerprint(&fps, "a", first)
+	MarkFingerprint(&fps, "b", second)
+	if len(fps) != 2 || !fps["a"].Equal(first) || !fps["b"].Equal(second) {
+		t.Fatalf("fingerprints = %v", fps)
+	}
+}

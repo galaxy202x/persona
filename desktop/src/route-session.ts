@@ -26,6 +26,14 @@ export async function confirmRouteSession(
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", event => event.preventDefault());
   contents.on("will-redirect", event => event.preventDefault());
+  const sameMainFrame = (frame: unknown): boolean => {
+    if (probe.isDestroyed() || (typeof contents.isDestroyed === "function" && contents.isDestroyed())) return false;
+    try {
+      return frame === contents.mainFrame;
+    } catch {
+      return false;
+    }
+  };
   let observing = false;
   try {
     return await new Promise<boolean>(resolve => {
@@ -35,12 +43,29 @@ export async function confirmRouteSession(
         ended = true;
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);
+        contents.removeListener("render-process-gone", abort);
+        contents.removeListener("destroyed", abort);
+        contents.removeListener("did-fail-load", onFailLoad);
         resolve(verified);
       };
       const abort = () => finish(false);
+      const onFailLoad = (...args: unknown[]) => {
+        if (args[4] === true) abort();
+      };
       const timer = setTimeout(abort, SESSION_PROBE_MS);
+      timer.unref?.();
       signal.addEventListener("abort", abort, { once: true });
-      void applyPin(probe, target).then(() => {
+      contents.once("render-process-gone", abort);
+      contents.once("destroyed", abort);
+      contents.on("did-fail-load", onFailLoad);
+      let pin: Promise<void>;
+      try {
+        pin = Promise.resolve(applyPin(probe, target));
+      } catch {
+        abort();
+        return;
+      }
+      void pin.then(() => {
         if (ended) return;
         session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
         session.setPermissionCheckHandler(() => false);
@@ -50,7 +75,7 @@ export async function confirmRouteSession(
           callback({ cancel: !read || !(inHub(target, details.url) || isHubSocket(details.url)) });
         });
         requests.onHeadersReceived((details, callback) => {
-          const verified = !ended && details.webContentsId === contentsID && details.frame === contents.mainFrame &&
+          const verified = !ended && details.webContentsId === contentsID && sameMainFrame(details.frame) &&
             details.initiatorOrigin === target.url.origin && details.resourceType === "webSocket" &&
             isHubSocket(details.url) && details.statusCode === 101;
           // The hub authenticates before upgrading. Stop the provisional socket before it runs the app session.
@@ -61,10 +86,13 @@ export async function confirmRouteSession(
       }).catch(abort);
     });
   } finally {
-    if (!probe.isDestroyed()) probe.destroy();
-    if (observing) {
-      requests.onBeforeSendHeaders(null);
-      requests.onHeadersReceived(null);
+    try {
+      if (observing) {
+        requests.onBeforeSendHeaders(null);
+        requests.onHeadersReceived(null);
+      }
+    } finally {
+      if (!probe.isDestroyed()) probe.destroy();
     }
   }
 }

@@ -1270,17 +1270,12 @@ func (a *cdxState) Get(id string) (codexdesktop.DesktopPending, bool) {
 	return codexdesktop.NewDesktopPending(v.DesktopPendingModel, v.DesktopPendingEffort), true
 }
 
-func (a *cdxState) Update(id string, fn func(*codexdesktop.DesktopPending) bool) {
+// ConfirmSettings clears the pending model/effort pair after the window read
+// it back, only while the record still holds the pair the driver read before
+// applying the settings; a newer selection wins over a late confirmation.
+func (a *cdxState) ConfirmSettings(id, model, effort string) {
 	if a.s == nil {
 		return
 	}
-	a.s.update(id, func(v *sessionState) bool {
-		p := codexdesktop.NewDesktopPending(v.DesktopPendingModel, v.DesktopPendingEffort)
-		if !fn(&p) {
-			return false
-		}
-		v.DesktopPendingModel = p.DesktopPendingModel()
-		v.DesktopPendingEffort = p.DesktopPendingEffort()
-		return true
-	})
+	a.s.confirmDesktopPending(id, model, effort)
 }

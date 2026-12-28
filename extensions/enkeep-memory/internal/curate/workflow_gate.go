@@ -9,10 +9,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/relay"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
 )
 
 // normalizeWorkflowObservation trims and bounds the optional process structure.
@@ -95,17 +94,26 @@ func applyWorkflowFallbacks(o *schema.Observation) {
 }
 
 // directUserWorkflowLines returns the user's own non-agreement lines that were
-// typed directly rather than relayed by an assistant or a dispatch template.
+// typed directly rather than relayed by an assistant, unverified channel turn,
+// or dispatch template.
 func directUserWorkflowLines(w *verify.Window, own []obsEvidence) []obsEvidence {
+	return directUserWorkflowLinesForUnit(nil, w, own)
+}
+
+func directUserWorkflowLinesForUnit(u *Unit, w *verify.Window, own []obsEvidence) []obsEvidence {
+	if u != nil && (isRecordingUnit(u) || entry.IsAssistantNote(unitOrigin(u.Ref)) || strings.TrimSpace(u.SelfOff) != "") {
+		return nil
+	}
 	out := make([]obsEvidence, 0, len(own))
 	for _, x := range own {
-		if x.who != entry.WhoSelf || x.Role != voice.RoleUser || voice.Agreement(x.Quote) {
-			continue
-		}
-		if w != nil {
-			if line, ok := w.All[x.N]; ok && strings.HasPrefix(line.Body, relay.RelayedMark) {
+		if u != nil && len(u.WhoAuthority) > 0 {
+			switch u.WhoAuthority[x.N] {
+			case entry.AuthReportedByOther, entry.AuthAIInferred, entry.AuthAutomatedDispatch:
 				continue
 			}
+		}
+		if _, ok := isDirectSelfUserLine(w, x); !ok {
+			continue
 		}
 		out = append(out, x)
 	}
@@ -146,10 +154,17 @@ func userLaidOutSequence(quote string) bool {
 // rejected is_software_spec and the dispatched/meta-dev/scheduled session
 // classes. Assistant and relayed lines are neither anchor nor grounding.
 func codingAgentWorkflowAllowed(w *verify.Window, own []obsEvidence, o schema.Observation) bool {
+	return codingAgentWorkflowAllowedForUnit(nil, nil, w, own, o)
+}
+
+func codingAgentWorkflowAllowedForUnit(st *store.State, u *Unit, w *verify.Window, own []obsEvidence, o schema.Observation) bool {
 	if o.IsSoftwareSpec || strings.EqualFold(strings.TrimSpace(o.Reach), "one_off") {
 		return false
 	}
-	direct := directUserWorkflowLines(w, own)
+	if unitHintAutomated(st, u) {
+		return false
+	}
+	direct := directUserWorkflowLinesForUnit(u, w, own)
 	anchored := false
 	quotes := make([]string, 0, len(direct))
 	for _, x := range direct {
@@ -222,10 +237,14 @@ func withWorkflowStimulus(own, all []obsEvidence) []obsEvidence {
 // or the assistant's lines are cited as stimulus, at least one user line must be
 // a real modification, decision or correction rather than a bare agreement.
 func hasSubstantiveWorkflowRuling(w *verify.Window, own []obsEvidence, o schema.Observation) bool {
-	if hasDirectUserCorrection(w, own, o) {
+	return hasSubstantiveWorkflowRulingForUnit(nil, nil, w, own, o)
+}
+
+func hasSubstantiveWorkflowRulingForUnit(st *store.State, u *Unit, w *verify.Window, own []obsEvidence, o schema.Observation) bool {
+	if hasDirectUserCorrectionForUnit(st, u, w, own, o) {
 		return true
 	}
-	for _, x := range directUserWorkflowLines(w, own) {
+	for _, x := range directUserWorkflowLinesForUnit(u, w, own) {
 		if !generic(x.Quote) {
 			return true
 		}

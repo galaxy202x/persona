@@ -270,7 +270,7 @@ func (h *Hub) startConversationOnce() http.HandlerFunc {
 		r = withManager(withHumanStart(r), id) // a person's own app: its first message is theirs (secret_handoff.go)
 		if legacyAppOwner(r.Context()) {
 			r = r.WithContext(assistantwire.WithReplyInput(r.Context()))
-		} else if !h.isMember() && personSent(r.Context()) {
+		} else if !h.peerComponent().IsMember() && personSent(r.Context()) {
 			if caller, tokenHash, ok := h.admitOwnerDevice(r); ok {
 				proof := h.mintTurnStartProof(id, tokenHash, caller)
 				defer h.deleteTurnStartProof(proof)
@@ -281,8 +281,8 @@ func (h *Hub) startConversationOnce() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		defer turnDone()
-		r = r.WithContext(rpc.WithAfterDispatched(r.Context(), turnDone))
+		r, finish := clientop.WithStartTurn(r, turnDone)
+		defer finish()
 		h.bus.mu.Lock()
 		c := h.bus.current[id]
 		if c == nil || c.replaced {
@@ -311,7 +311,7 @@ func (h *Hub) startPlanRelayed() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !h.isMember() && personSent(r.Context()) && !legacyAppOwner(r.Context()) {
+		if !h.peerComponent().IsMember() && personSent(r.Context()) && !legacyAppOwner(r.Context()) {
 			if planID := strings.TrimSpace(r.PathValue("id")); planID != "" {
 				if caller, tokenHash, ok := h.admitOwnerDevice(r); ok {
 					proof := h.mintPlanStartProof(id, planID, tokenHash, caller)
@@ -360,7 +360,7 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	}
 	// The address the apps are told the hub's links start with (hello.go): the managers write theirs from it (#36081).
 	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
-	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember() || h.drQuarantined(), DRQuarantine: h.drQuarantined()}
+	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.peerComponent().IsMember() || h.drQuarantined(), DRQuarantine: h.drQuarantined()}
 	out.Assistant.Machines = h.machineIDs()
 	out.PersonaView, out.HTMLViews = true, true // for a manager from before #5509, which still reads them
 	if !h.assistant.skipTaskDelay.Load() {

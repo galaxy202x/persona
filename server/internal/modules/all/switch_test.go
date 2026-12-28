@@ -20,6 +20,13 @@ func TestEverySeamFollowsTheSwitch(t *testing.T) {
 	// node program (builtin_program_modules.go). Ownership is a fact, not a seam:
 	// it must be registered in every build, trimmed ones included, so extmgr finds
 	// the owner and gates the program on its presence and switch (#35274).
+	// extension.SetRetiredBuiltinManifests is the frozen data list for the
+	// skipped-release row backfill (#45504). It is also a fact present in every
+	// build, including persona_core_only (the restored row is the orphan a trimmed
+	// build owns), and fills no runtime port, so it is not a switch seam.
 	switchtest.Check(t, ".", slices.Concat(wantModules, wantStandards),
-		[]string{"kernel.Provide", "collabport.Provide", "builtinext.RegisterBuiltinProgramModule"}, nil)
+		[]string{
+			"kernel.Provide", "collabport.Provide", "builtinext.RegisterBuiltinProgramModule",
+			"extension.SetRetiredBuiltinManifests",
+		}, nil)
 }

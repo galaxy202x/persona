@@ -49,7 +49,6 @@ type okrStore struct {
 	records            modapi.RecordsPort
 	directions         okrDirectionReader
 	directionLister    okrDirectionLister
-	delivery           mergeDeliveryPort
 	schedules          modapi.OwnedScheduleReader
 	owned              modapi.SchedulePort
 	lead               modapi.WorkspaceLeadAuthority
@@ -62,14 +61,6 @@ type okrStore struct {
 // collection reconciler can retire bindings whose tenure ended.
 type okrDirectionLister interface {
 	Directions(context.Context) ([]modapi.WorkspaceDirection, error)
-}
-
-// mergeDeliveryPort is the narrow manager-scoped delivery adapter the event
-// path consumes: a fresh post-commit proof read plus authoritative lineage.
-// The root workspace config port satisfies it structurally; the frozen
-// WorkspaceConfigPort contract does not grow with this event feature.
-type mergeDeliveryPort interface {
-	ConfirmWorkspaceMerge(context.Context, modapi.WorkspaceTaskID, modapi.WorkspaceMergeProof) (modapi.WorkspaceMergeDelivery, bool, error)
 }
 
 func newOKRStore(records modapi.RecordsPort) *okrStore {
@@ -867,6 +858,9 @@ func (s *okrStore) prepareCycleSave(ctx context.Context, in okrwire.CycleSaveReq
 			return okrCyclePreparation{}, okrInvalidf("metric %s belongs to another direction", metrics[i].ID)
 		}
 		metrics[i].DirectionID = okrwire.DirectionID(direction)
+		// Budget judgements were removed; old budget values remain readable in stored cycles but are not carried
+		// into a newly saved cycle.
+		metrics[i].BudgetLimit = nil
 		if err := metrics[i].Validate(); err != nil {
 			return okrCyclePreparation{}, okrInvalidf("%v", err)
 		}
@@ -923,6 +917,18 @@ func (s *okrStore) prepareCycleSave(ctx context.Context, in okrwire.CycleSaveReq
 		}
 	}
 
+	// Omitted key_results preserve the stored judgments; an explicit empty list clears them.
+	keyResults := []okrwire.KeyResult{}
+	if provided := in.NormalizeKeyResults(); provided != nil {
+		keyResults = *provided
+	} else if existingRecord != nil && existing.KeyResults != nil {
+		keyResults = existing.KeyResults
+	}
+	// Kept results are checked too: this save replaces the metrics they may refer to.
+	if err := okrwire.ValidateKeyResults(keyResults, metricIDs); err != nil {
+		return okrCyclePreparation{}, okrInvalidf("%v", err)
+	}
+
 	if now.IsZero() {
 		now = s.now()
 	}
@@ -930,6 +936,7 @@ func (s *okrStore) prepareCycleSave(ctx context.Context, in okrwire.CycleSaveReq
 	cycle.Revision = expected + 1
 	snapshot := okrwire.CycleSnapshot{
 		Cycle:       cycle,
+		KeyResults:  keyResults,
 		Metrics:     metrics,
 		Series:      series,
 		Measurement: measurement,
@@ -953,11 +960,7 @@ func (s *okrStore) prepareCycleSave(ctx context.Context, in okrwire.CycleSaveReq
 	if err != nil {
 		return okrCyclePreparation{}, err
 	}
-	changes, err := s.loadChanges(ctx, direction, tenure, string(cycle.ID))
-	if err != nil {
-		return okrCyclePreparation{}, err
-	}
-	states, err := s.reconcileAll(snapshot, observations, changes, now)
+	states, err := s.reconcileAll(snapshot, observations, now)
 	if err != nil {
 		return okrCyclePreparation{}, err
 	}

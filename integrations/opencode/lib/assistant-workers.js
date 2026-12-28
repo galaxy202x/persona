@@ -66,6 +66,7 @@ export function createAssistantWorkers({
       const oldest = [...workers].filter(available).sort((a, b) => a.usedAt - b.usedAt)[0]
       if (!oldest) throw new RpcError('All assistant execution processes are busy; try again shortly', 'busy')
       await retire(oldest, 'capacity')
+      if (stopped) throw new RpcError('OpenCode companion is stopping', 'runtime_away')
     }
     const worker = {
       acp: null,
@@ -78,6 +79,10 @@ export function createAssistantWorkers({
     }
     workers.add(worker)
     try { worker.acp = await create(worker, seed) } catch (err) { workers.delete(worker); throw err }
+    if (stopped) {
+      await retire(worker, 'stopping').catch(() => {})
+      throw new RpcError('OpenCode companion is stopping', 'runtime_away')
+    }
     return worker
   }
   function bind(worker, session) {
@@ -109,7 +114,11 @@ export function createAssistantWorkers({
     release(worker) { worker.leases = Math.max(0, worker.leases - 1); worker.usedAt = now() },
     discard: (worker) => serial(() => retire(worker, 'discard')),
     reap: () => serial(async () => {
-      for (const worker of workers) if (available(worker) && now() - worker.usedAt >= idleMs) await retire(worker, 'idle')
+      if (stopped) return
+      for (const worker of [...workers]) {
+        if (stopped) return
+        if (available(worker) && now() - worker.usedAt >= idleMs) await retire(worker, 'idle')
+      }
     }),
     stop() {
       stopped = true

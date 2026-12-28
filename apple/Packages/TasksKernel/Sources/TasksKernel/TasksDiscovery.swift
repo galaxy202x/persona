@@ -61,30 +61,6 @@ public struct TaskManagerRoster: Decodable, Sendable {
     }
 }
 
-/// The manager-scoped Labs preference from GET /api/v1/assistant.
-public struct TaskKernelSettings: Decodable, Sendable {
-    public enum Experiment: Equatable, Sendable {
-        case unsupported
-        case disabled
-        case enabled
-    }
-
-    public let experiment: Experiment
-
-    private enum CodingKeys: String, CodingKey {
-        case tasksKernel = "tasks_kernel"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        switch try container.decodeIfPresent(Bool.self, forKey: .tasksKernel) {
-        case true?: self.experiment = .enabled
-        case false?: self.experiment = .disabled
-        case nil: self.experiment = .unsupported
-        }
-    }
-}
-
 /// Resolves active routes from the live roster and the Hub hello's features.
 public struct TasksDiscovery: Sendable {
     public let helloFeatures: Set<String>?

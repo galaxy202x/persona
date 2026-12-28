@@ -1,10 +1,12 @@
 import { common, wantConstant } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
+import type { BusinessError } from '@kit.BasicServicesKit';
 import { dataSharePredicates } from '@kit.ArkData';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import type { ClientModel } from './ClientModel';
+import { DraftForwardImage } from './ChatDraftStore';
 import type { HubRepository } from './HubRepository';
 import { HttpFailure } from '../platform/HubTransport';
 import { LocalStore } from '../platform/LocalStore';
@@ -36,6 +38,11 @@ const PICTURE_BODY_ROOM: number = 1024 * 1024;
 const TEXT_LIMIT: number = 100000;
 const COPY_CHUNK_BYTES: number = 256 * 1024;
 const STORE_NAME: string = 'chat-attachments.db';
+
+interface DraftCommitGuard {
+  preparedId: string;
+  cancelled: () => boolean;
+}
 
 interface CopiedFile {
   size: number;
@@ -78,6 +85,9 @@ export class ChatAttachment {
   @Trace sliceCount: number = 0;
   // A nonzero limit marks a measured badge, rather than the full-resolution estimate.
   sliceMaxSide: number = 0;
+  // The producer and its transaction retain this same placeholder across view detachment.
+  preparationCancelled: boolean = false;
+  queueReceiptId: string = '';
 }
 
 export class ChatImagePayload {
@@ -129,10 +139,12 @@ class AttachmentOperation {
   pairingRevision: number;
   target: string;
   openRevision: number;
+  forgetEpoch: number;
   constructor(model: ClientModel, context: common.UIAbilityContext, row: ResourceRow,
-    modelTarget: string, scope: string, generation: number, target: string, openRevision: number) {
+    modelTarget: string, scope: string, generation: number, target: string, openRevision: number, forgetEpoch: number) {
     this.model = model; this.context = context; this.row = row; this.modelTarget = modelTarget;
     this.scope = scope; this.generation = generation; this.target = target; this.openRevision = openRevision;
+    this.forgetEpoch = forgetEpoch;
     this.pairingRevision = model.pairingRevision();
   }
 }
@@ -141,6 +153,8 @@ class AttachmentOperation {
 export class ChatAttachments {
   private static transactions: Map<string, Promise<void>> = new Map();
   private static instances: Set<ChatAttachments> = new Set();
+  private static forgetEpochs: Map<string, number> = new Map();
+  private static forgetEpoch(target: string): number { return ChatAttachments.forgetEpochs.get(target) || 0; }
   static async forgetHub(context: common.UIAbilityContext, hub: string): Promise<void> {
     const storage = new LocalStore(STORE_NAME), paths: string[] = [];
     const directory = context.filesDir + '/chat-attachments/';
@@ -155,9 +169,45 @@ export class ChatAttachments {
         }
       }
       await storage.purgeHub(hub);
-      for (const path of paths) { try { fileIo.unlinkSync(path); } catch (_) {} }
+      for (const path of paths) { try { await fileIo.unlink(path); } catch (_) {} }
     } finally { await storage.close(); }
   }
+  /** Retire pickers first, then serialize deletion behind already-issued writes for this exact chat. */
+  static async forgetChat(context: common.UIAbilityContext, hub: string, manager: string, machine: string, session: string): Promise<void> {
+    if (!hub || !machine || !session) return;
+    const target = JSON.stringify([hub, manager, machine, session]);
+    ChatAttachments.forgetEpochs.set(target, ChatAttachments.forgetEpoch(target) + 1);
+    for (const instance of Array.from(ChatAttachments.instances)) {
+      if (instance.target === target && !instance.demoMode) {
+        for (const item of instance.attachments) {
+          if (item.status === ATTACHMENT_STATUS_PREPARING) item.preparationCancelled = true;
+        }
+        await instance.close();
+      }
+    }
+    const holder = new ChatAttachments();
+    holder.storageDirectory = holder.ownedDirectory(context);
+    try {
+      const db = await holder.openStorage(context);
+      await holder.withDraftLock(target, async (): Promise<void> => {
+        const key = holder.key(target), epoch = db.revision(key);
+        const raw = await db.get(key);
+        if (!raw) return;
+        const record = Wire.parse(raw);
+        if (Wire.text(record, 'target') !== target) throw new Error('chat_attachment_storage_unavailable');
+        for (const item of Wire.rows(record, 'attachments')) {
+          const path = Wire.text(item, 'localPath');
+          if (!holder.ownedPath(path)) continue;
+          try { await fileIo.unlink(path); }
+          catch (error) {
+            if ((error as BusinessError).code !== 13900002) throw error as Error;
+          }
+        }
+        await db.remove(key, epoch);
+      });
+    } finally { await holder.storage?.close(); }
+  }
+
   static allowHub(hub: string): void { new LocalStore(STORE_NAME).allowHub(hub); }
   /** Repair an acknowledged selection even after its conversation component has been destroyed. */
   static suppressStoredSnapshot(raw: string, target: string): AttachmentSendSnapshot {
@@ -190,9 +240,17 @@ export class ChatAttachments {
   }
 
   @Trace attachments: ChatAttachment[] = [];
-  @Trace busy: boolean = false;
+  @Trace private attachmentBusy: boolean = false;
+  @Trace private attachmentError: string = '';
+  @Trace private queueRetryReceipts: string[] = [];
   @Trace picking: boolean = false;
-  @Trace errorKey: string = '';
+  @Trace queueRecoveryPending: boolean = false;
+  private queueReceiptOwners: Map<string, string> = new Map();
+  private heldQueueImages: ChatAttachment[] = [];
+  private queueHoldRevision: number = 0;
+  private queueRecoveryReadFailed: boolean = false;
+  private openReleasedReceipts: Set<string> | undefined = undefined;
+  private openHeldReceipts: Set<string> | undefined = undefined;
   private model: ClientModel | undefined;
   private context: common.UIAbilityContext | undefined;
   private row: ResourceRow | undefined;
@@ -210,8 +268,20 @@ export class ChatAttachments {
   private storage: LocalStore | undefined;
   private storageOpening: Promise<LocalStore> | undefined;
   private pendingStorageWrites: Map<string, Promise<void>> = new Map();
-  private cancelledPreparingIds: Set<string> = new Set();
   private pasteQueue: Promise<boolean> = Promise.resolve(true);
+
+  // A take-back may complete in a different editor. Its retry state and the
+  // attachment task (including send cleanup) can both own the same error key.
+  get busy(): boolean { return this.attachmentBusy || this.queueRetryReceipts.length > 0; }
+  set busy(value: boolean) { this.attachmentBusy = value; }
+  get errorKey(): string {
+    return this.queueRetryReceipts.length > 0 ? 'chat_attachment_storage_unavailable' : this.attachmentError;
+  }
+  set errorKey(value: string) { this.attachmentError = value; }
+
+  markQueueRecoveryFailed(): void {
+    this.queueRetryReceipts = this.heldQueueImages.map((item: ChatAttachment) => item.queueReceiptId);
+  }
 
   hasPreparing(): boolean {
     return this.attachments.some((item: ChatAttachment) => item.status === ATTACHMENT_STATUS_PREPARING);
@@ -230,29 +300,93 @@ export class ChatAttachments {
   }
 
   private consumePreparingCancelled(id: string): boolean {
-    if (!id) return false;
-    const cancelled = this.cancelledPreparingIds.delete(id);
-    if (cancelled) {
-      this.attachments = this.attachments.filter((item: ChatAttachment) => item.id !== id);
-    }
-    return cancelled;
+    return !this.attachments.some((item: ChatAttachment) =>
+      item.id === id && item.status === ATTACHMENT_STATUS_PREPARING && !item.preparationCancelled);
   }
 
   private dropPreparingPlaceholder(id: string): void {
     if (!id) return;
-    this.cancelledPreparingIds.delete(id);
     this.attachments = this.attachments.filter(
       (item: ChatAttachment) => !(item.id === id && item.status === ATTACHMENT_STATUS_PREPARING)
     );
   }
 
   private mergeWithRemainingPreparing(savedAttachments: ChatAttachment[]): ChatAttachment[] {
+    if (!this.hasPreparing()) return savedAttachments;
+    const savedIds = new Set<string>(savedAttachments.map((item: ChatAttachment) => item.id));
     const remainingPreparing = this.attachments.filter((item: ChatAttachment) =>
-      item.status === ATTACHMENT_STATUS_PREPARING &&
-      !this.cancelledPreparingIds.has(item.id) &&
-      !savedAttachments.some((saved: ChatAttachment) => saved.id === item.id)
-    );
+      item.status === ATTACHMENT_STATUS_PREPARING && !item.preparationCancelled && !savedIds.has(item.id));
     return remainingPreparing.length > 0 ? savedAttachments.concat(remainingPreparing) : savedAttachments;
+  }
+
+  /** Hold photos outside the sendable projection until their text transaction retires the receipt. */
+  private static publishSelection(instance: ChatAttachments, saved: ChatAttachment[]): void {
+    const held: ChatAttachment[] = [], visible: ChatAttachment[] = [];
+    for (const item of saved) {
+      if (item.queueReceiptId && (instance.queueRecoveryReadFailed || instance.queueReceiptOwners.has(item.queueReceiptId))) {
+        held.push(item);
+      } else {
+        visible.push(item);
+      }
+    }
+    instance.heldQueueImages = held;
+    instance.queueRecoveryPending = instance.queueRecoveryReadFailed || held.length > 0;
+    instance.attachments = instance.mergeWithRemainingPreparing(visible);
+  }
+
+  private refreshQueueProjection(): void {
+    const selected = this.attachments.filter((item: ChatAttachment) => item.status !== ATTACHMENT_STATUS_PREPARING);
+    ChatAttachments.publishSelection(this, selected.concat(this.heldQueueImages));
+  }
+
+  private resetQueueRecovery(): void {
+    this.queueHoldRevision++;
+    this.queueReceiptOwners.clear();
+    this.queueRetryReceipts = [];
+    this.heldQueueImages = [];
+    this.queueRecoveryReadFailed = false;
+    this.queueRecoveryPending = false;
+    this.openReleasedReceipts = undefined;
+    this.openHeldReceipts = undefined;
+  }
+
+  holdQueuedImages(images: DraftForwardImage[]): void {
+    if (!this.opened || !images.length) return;
+    for (const instance of ChatAttachments.instances) {
+      if (!instance.opened || instance.target !== this.target) continue;
+      instance.queueHoldRevision++;
+      for (const photo of images) {
+        instance.queueReceiptOwners.set(photo.id, this.modelTarget);
+        if (instance.modelTarget === this.modelTarget) {
+          instance.openHeldReceipts?.add(photo.id);
+          instance.openReleasedReceipts?.delete(photo.id);
+        }
+      }
+      instance.refreshQueueProjection();
+    }
+  }
+
+  // The originating view may already have detached or changed target while saving the text.
+  releaseQueuedImages(images: DraftForwardImage[], modelTarget: string = this.modelTarget): void {
+    if (!modelTarget || !images.length) return;
+    for (const instance of ChatAttachments.instances) {
+      if (!instance.opened) continue;
+      let changed = false;
+      for (const photo of images) {
+        if (instance.modelTarget === modelTarget) {
+          instance.openReleasedReceipts?.add(photo.id);
+          instance.openHeldReceipts?.delete(photo.id);
+        }
+        if (instance.queueReceiptOwners.get(photo.id) !== modelTarget) continue;
+        instance.queueReceiptOwners.delete(photo.id);
+        changed = true;
+      }
+      if (changed || instance.modelTarget === modelTarget) instance.queueHoldRevision++;
+      if (changed) {
+        instance.queueRetryReceipts = instance.queueRetryReceipts.filter((id: string) => instance.queueReceiptOwners.has(id));
+        instance.refreshQueueProjection();
+      }
+    }
   }
 
   private key(target: string): string { return 'attachments:' + target; }
@@ -281,11 +415,6 @@ export class ChatAttachments {
     await this.detachCurrent();
     if (requestRevision !== this.openRequestRevision || (admit && !admit())) return;
     this.openRevision++;
-    for (let i = 0; i < this.attachments.length; i++) {
-      if (this.attachments[i].status === ATTACHMENT_STATUS_PREPARING) {
-        this.cancelledPreparingIds.add(this.attachments[i].id);
-      }
-    }
     this.attachments = [];
     this.selectionRevision = 0;
     this.target = '';
@@ -313,6 +442,11 @@ export class ChatAttachments {
     this.target = JSON.stringify([hubId, managerId, row.machine, row.session || row.id]);
     this.storageDirectory = this.ownedDirectory(context);
     this.opened = true;
+    // A second editor can bind while the first is still decoding a queued photo.
+    for (const peer of ChatAttachments.instances) {
+      if (!peer.opened || peer.target !== this.target) continue;
+      for (const entry of peer.queueReceiptOwners) this.queueReceiptOwners.set(entry[0], entry[1]);
+    }
     ChatAttachments.instances.add(this);
     this.restoring = true;
     this.busy = true;
@@ -327,27 +461,58 @@ export class ChatAttachments {
     }
     // A restore belongs to its original view and connection, unlike a picker already in progress.
     const current = (): boolean => this.current(operation) && (!admit || admit());
+    // Fail closed until both attachment metadata and the take-back journal have been read cleanly.
+    this.queueRecoveryReadFailed = true;
+    this.queueRecoveryPending = true;
     try {
       const storage = await this.openStorage(context);
       if (!current()) return;
-      this.ensureStorageDirectory();
-      await this.waitForPendingWrite(operation.target);
-      await ChatAttachments.transactions.get(operation.target);
+      await this.ensureStorageDirectory();
       if (!current()) return;
-      const saved = await storage.get(this.key(operation.target));
+      let draft = new AttachmentDraft();
+      await this.withDraftLock(operation.target, async (): Promise<void> => {
+        if (!current()) return;
+        draft = await this.decodeDraft(await storage.get(this.key(operation.target)), operation.target);
+        if (!current() || !draft.attachments.some((item: ChatAttachment) => !!item.queueReceiptId)) return;
+        const held = new Set<string>();
+        for (const entry of this.queueReceiptOwners) {
+          if (entry[1] === operation.modelTarget) held.add(entry[0]);
+        }
+        const released = new Set<string>();
+        this.openReleasedReceipts = released;
+        this.openHeldReceipts = held;
+        let pending: string[] = [];
+        try {
+          pending = await model.queueDraftStore().pendingTakeBackImageIds(operation.scope, operation.modelTarget);
+        } finally {
+          if (this.openReleasedReceipts === released) this.openReleasedReceipts = undefined;
+          if (this.openHeldReceipts === held) this.openHeldReceipts = undefined;
+        }
+        if (!current()) return;
+        const staleReceipts: string[] = [];
+        for (const entry of this.queueReceiptOwners) {
+          if (entry[1] === operation.modelTarget) staleReceipts.push(entry[0]);
+        }
+        for (const id of staleReceipts) this.queueReceiptOwners.delete(id);
+        for (const id of pending) {
+          if (!released.has(id)) this.queueReceiptOwners.set(id, operation.modelTarget);
+        }
+        for (const id of held) {
+          this.queueReceiptOwners.set(id, operation.modelTarget);
+        }
+      });
       if (!current()) return;
-      const draft = this.decodeDraft(saved, operation.target);
+      this.queueRecoveryReadFailed = false;
       this.selectionRevision = draft.selectionRevision;
       const recovered = draft.attachments.map((item: ChatAttachment) => {
         if (item.status === 'uploading' || (item.kind === 'file' && item.status === 'ready' && !item.remotePath)) item.status = 'unknown';
         return item;
       });
-      this.attachments = recovered;
+      ChatAttachments.publishSelection(this, recovered);
       if (recovered.some((item: ChatAttachment) => item.status === 'unknown')) {
-        const saved = await this.changeDraft(operation.target, storage, (latest: AttachmentDraft): void => {
+        await this.changeDraft(operation.target, storage, (latest: AttachmentDraft): void => {
           latest.attachments.forEach((item: ChatAttachment) => { if (item.status === 'uploading' || item.kind === 'file' && item.status === 'ready' && !item.remotePath) item.status = 'unknown'; });
-        }, current);
-        if (current()) this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
+        }, current, undefined, operation.forgetEpoch);
       }
       if (!current()) return;
       this.restoring = false;
@@ -365,6 +530,7 @@ export class ChatAttachments {
   openDemo(model: ClientModel, context: common.UIAbilityContext, row: ResourceRow): void {
     this.openRequestRevision++;
     this.resetDemoState();
+    this.resetQueueRecovery();
     this.opened = false;
     ChatAttachments.instances.delete(this);
     this.restoring = false;
@@ -389,16 +555,18 @@ export class ChatAttachments {
   /** A pending Demo send must not discard a later annotation or its cache file. */
   clearDemo(submitted: AttachmentRevision[]): void {
     if (!this.demoMode) return;
+    const directory = this.demoDirectory;
     this.attachments = this.attachments.filter((item: ChatAttachment): boolean => {
       if (!submitted.some((entry: AttachmentRevision) => entry.id === item.id && entry.revision === item.revision)) return true;
-      this.removeDemoCopy(item.localPath);
+      void this.removeDemoCopy(item.localPath, directory);
       return false;
     });
   }
 
   private resetDemoState(): void {
     if (this.demoMode) {
-      for (const item of this.attachments) this.removeDemoCopy(item.localPath);
+      const directory = this.demoDirectory;
+      for (const item of this.attachments) void this.removeDemoCopy(item.localPath, directory);
       this.attachments = [];
     }
     this.demoMode = false;
@@ -414,6 +582,7 @@ export class ChatAttachments {
   private async detachCurrent(): Promise<void> {
     // Invalidate every picker/upload operation before yielding to storage I/O.
     this.resetDemoState();
+    this.resetQueueRecovery();
     this.opened = false;
     ChatAttachments.instances.delete(this);
     this.restoring = false;
@@ -421,7 +590,6 @@ export class ChatAttachments {
     this.busy = false;
     this.picking = false;
     this.attachments = [];
-    this.cancelledPreparingIds.clear();
     this.errorKey = '';
     this.model = undefined;
     this.context = undefined;
@@ -497,35 +665,27 @@ export class ChatAttachments {
         const item = new ChatAttachment();
         item.id = placeholder.id; item.kind = 'image'; item.name = this.cleanName(asset.displayName || placeholder.name || 'image');
         item.localPath = this.pathFor(item.id, item.name); stagedPath = item.localPath;
-        const copied = this.copyIntoSandbox(asset.uri, item.localPath, MAX_IMAGE_BYTES);
+        const copied = await this.copyIntoSandbox(asset.uri, item.localPath, MAX_IMAGE_BYTES);
+        if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
+          await this.removeOwnedCopy(item.localPath); stagedPath = '';
+          if (!this.current(operation)) return;
+          continue;
+        }
         item.size = copied.size;
         item.previewUri = fileUri.getUriFromPath(item.localPath);
         const info = await this.inspectImage(item.localPath);
         if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
-          this.removeOwnedCopy(item.localPath); stagedPath = '';
+          await this.removeOwnedCopy(item.localPath); stagedPath = '';
           if (!this.current(operation)) return;
           continue;
         }
         item.mime = info.mime; item.width = info.width; item.height = info.height;
         item.sliceCount = estimateLongImageSliceCount(info.width, info.height, operation.model.imageLimits(operation.row).maxSide);
-        item.revision = ++this.selectionRevision;
-        const storage = await this.openStorage(operation.context);
-        if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
-          this.removeOwnedCopy(item.localPath); stagedPath = '';
-          if (!this.current(operation)) return;
-          continue;
-        }
-        const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
-          item.revision = Math.max(draft.selectionRevision + 1, item.revision); draft.selectionRevision = item.revision;
-          draft.attachments = draft.attachments.concat([item]);
-        });
+        if (!await this.commitPreparation(operation, item, placeholder)) await this.removeOwnedCopy(item.localPath);
         stagedPath = '';
-        if (!this.current(operation)) return;
-        this.selectionRevision = saved.selectionRevision;
-        this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
       }
     } catch (error) {
-      if (stagedPath) this.removeOwnedCopy(stagedPath);
+      if (stagedPath) await this.removeOwnedCopy(stagedPath);
       if (this.current(operation)) this.errorKey = this.errorKeyFor(error, 'chat_attachment_pick_failed');
     } finally {
       for (let i = 0; i < pendingBatchIds.length; i++) this.dropPreparingPlaceholder(pendingBatchIds[i]);
@@ -551,17 +711,19 @@ export class ChatAttachments {
       if (!uri || !this.current(operation)) return;
       const item = new ChatAttachment(); item.id = util.generateRandomUUID(); item.kind = 'image'; item.name = original.name;
       item.localPath = this.pathFor(item.id, item.name); staged = item.localPath;
-      item.size = this.copyIntoSandbox(uri, staged, MAX_IMAGE_BYTES).size; item.previewUri = fileUri.getUriFromPath(staged);
+      item.size = (await this.copyIntoSandbox(uri, staged, MAX_IMAGE_BYTES)).size;
+      if (!this.current(operation)) return;
+      item.previewUri = fileUri.getUriFromPath(staged);
       const info = await this.inspectImage(staged); if (!this.current(operation)) return;
       item.mime = info.mime; item.width = info.width; item.height = info.height;
       item.sliceCount = estimateLongImageSliceCount(info.width, info.height, operation.model.imageLimits(operation.row).maxSide);
       const storage = await this.openStorage(operation.context); if (!this.current(operation)) return;
-      const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+      await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
         item.revision = draft.selectionRevision + 1; draft.selectionRevision = item.revision; draft.attachments.push(item);
-      });
-      staged = ''; if (this.current(operation)) { this.selectionRevision = saved.selectionRevision; this.attachments = saved.attachments; }
+      }, undefined, undefined, operation.forgetEpoch);
+      staged = '';
     } catch (error) { if (this.current(operation)) this.errorKey = this.errorKeyFor(error, 'preview_unavailable'); }
-    finally { if (staged) this.removeOwnedCopy(staged); if (this.current(operation)) { this.busy = false; this.picking = false; } }
+    finally { if (staged) await this.removeOwnedCopy(staged); if (this.current(operation)) { this.busy = false; this.picking = false; } }
   }
 
   /** Edit a received image into a new draft attachment bound to its captured chat owner. */
@@ -614,7 +776,7 @@ export class ChatAttachments {
       const sourceID = util.generateRandomUUID();
       const sourceName = mime === 'image/png' ? 'received.png' : 'received.jpg';
       stagedSource = this.pathFor(sourceID, sourceName);
-      this.writeOwnedBytes(data, stagedSource, MAX_IMAGE_BYTES);
+      await this.writeOwnedBytes(data, stagedSource, MAX_IMAGE_BYTES);
       if (!initialOwnerCurrent()) return;
       const sourceInfo = await this.inspectImage(stagedSource);
       if (!initialOwnerCurrent()) return;
@@ -637,7 +799,7 @@ export class ChatAttachments {
 
       const resultID = util.generateRandomUUID();
       stagedResult = this.pathFor(resultID, 'received.bin');
-      this.copyIntoSandbox(editedUri, stagedResult, MAX_IMAGE_BYTES);
+      await this.copyIntoSandbox(editedUri, stagedResult, MAX_IMAGE_BYTES);
       if (!ownerCurrent()) return;
       const resultInfo = await this.inspectImage(stagedResult);
       if (!ownerCurrent()) return;
@@ -647,29 +809,27 @@ export class ChatAttachments {
       item.name = resultInfo.mime === 'image/png' ? 'image.png' : 'image.jpg';
       item.localPath = this.pathFor(item.id, item.name);
       stagedAttachment = item.localPath;
-      item.size = this.copyIntoSandbox(stagedResult, stagedAttachment, MAX_IMAGE_BYTES).size;
+      item.size = (await this.copyIntoSandbox(stagedResult, stagedAttachment, MAX_IMAGE_BYTES)).size;
+      if (!ownerCurrent()) return;
       item.previewUri = fileUri.getUriFromPath(item.localPath);
       item.mime = resultInfo.mime;
       item.width = resultInfo.width;
       item.height = resultInfo.height;
       item.sliceCount = estimateLongImageSliceCount(resultInfo.width, resultInfo.height, operation.model.imageLimits(operation.row).maxSide);
       if (!ownerCurrent()) return;
-      const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+      await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
         item.revision = draft.selectionRevision + 1;
         draft.selectionRevision = item.revision;
         draft.attachments = draft.attachments.concat([item]);
-      }, ownerCurrent);
+      }, ownerCurrent, undefined, operation.forgetEpoch);
       stagedAttachment = '';
-      if (!ownerCurrent()) return;
-      this.selectionRevision = saved.selectionRevision;
-      this.attachments = saved.attachments;
     } catch (error) {
       if (ownerCurrent()) this.errorKey = this.errorKeyFor(error as Object, 'preview_unavailable');
     } finally {
       editorPending = false;
-      if (stagedSource) this.removeOwnedCopy(stagedSource);
-      if (stagedResult) this.removeOwnedCopy(stagedResult);
-      if (stagedAttachment) this.removeOwnedCopy(stagedAttachment);
+      if (stagedSource) await this.removeOwnedCopy(stagedSource);
+      if (stagedResult) await this.removeOwnedCopy(stagedResult);
+      if (stagedAttachment) await this.removeOwnedCopy(stagedAttachment);
       if (this.current(operation)) { this.busy = false; this.picking = false; }
     }
   }
@@ -698,31 +858,28 @@ export class ChatAttachments {
       if (!this.current(operation)) return;
       for (const uri of uris) {
         if (!this.current(operation)) return;
-        const info = fileIo.statSync(uri);
-        if (info.size <= 0) throw new Error('chat_attachment_file_read_failed');
-        if (info.size > MAX_FILE_BYTES) throw new Error('chat_attachment_file_too_large');
         const item = new ChatAttachment();
         item.id = util.generateRandomUUID(); item.kind = 'file'; item.name = this.pickedName(uri);
         item.mime = attachmentMimeType(item.name);
         item.localPath = this.pathFor(item.id, item.name); stagedPath = item.localPath;
-        const copied = this.copyIntoSandbox(uri, item.localPath, MAX_FILE_BYTES);
+        const copied = await this.copyIntoSandbox(uri, item.localPath, MAX_FILE_BYTES);
+        if (!this.current(operation)) { await this.removeOwnedCopy(item.localPath); stagedPath = ''; return; }
         item.size = copied.size;
         item.previewUri = '';
         item.status = 'selected';
         item.revision = ++this.selectionRevision;
         const storage = await this.openStorage(operation.context);
-        if (!this.current(operation)) { this.removeOwnedCopy(item.localPath); stagedPath = ''; return; }
-        const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+        if (!this.current(operation)) { await this.removeOwnedCopy(item.localPath); stagedPath = ''; return; }
+        await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
           if (this.fileSlots(draft.attachments) === 0) throw new Error('chat_attachment_limit_reached');
           item.revision = Math.max(draft.selectionRevision + 1, item.revision); draft.selectionRevision = item.revision;
           draft.attachments = draft.attachments.concat([item]);
-        });
+        }, undefined, undefined, operation.forgetEpoch);
         stagedPath = '';
         if (!this.current(operation)) return;
-        this.selectionRevision = saved.selectionRevision; this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
       }
     } catch (error) {
-      if (stagedPath) this.removeOwnedCopy(stagedPath);
+      if (stagedPath) await this.removeOwnedCopy(stagedPath);
       if (this.current(operation)) this.errorKey = this.errorKeyFor(error, 'chat_attachment_pick_failed');
     } finally { if (this.current(operation)) { this.busy = false; this.picking = false; } }
   }
@@ -749,7 +906,12 @@ export class ChatAttachments {
         const id = placeholder.id;
         const localPath = this.pathFor(id, name);
         stagedPath = localPath;
-        const copied = this.copyIntoSandbox(uri, localPath, MAX_IMAGE_BYTES);
+        const copied = await this.copyIntoSandbox(uri, localPath, MAX_IMAGE_BYTES);
+        if (!current() || this.consumePreparingCancelled(placeholder.id)) {
+          await this.removeOwnedCopy(localPath); stagedPath = '';
+          if (!current()) return addedCount;
+          continue;
+        }
         const item = new ChatAttachment();
         item.id = id;
         item.name = name;
@@ -771,31 +933,19 @@ export class ChatAttachments {
           item.previewUri = '';
         }
         if (!current() || this.consumePreparingCancelled(placeholder.id)) {
-          this.removeOwnedCopy(item.localPath); stagedPath = '';
+          await this.removeOwnedCopy(item.localPath); stagedPath = '';
           if (!current()) return addedCount;
           continue;
         }
-        const storage = await this.openStorage(operation.context);
-        if (!current() || this.consumePreparingCancelled(placeholder.id)) {
-          this.removeOwnedCopy(item.localPath); stagedPath = '';
-          if (!current()) return addedCount;
-          continue;
-        }
-        const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
-          if (item.kind === 'file' && this.fileSlots(draft.attachments) === 0) throw new Error('chat_attachment_limit_reached');
-          item.revision = Math.max(draft.selectionRevision + 1, ++this.selectionRevision);
-          draft.selectionRevision = item.revision;
-          draft.attachments = draft.attachments.concat([item]);
-        }, admit);
+        const added = await this.commitPreparation(operation, item, placeholder, admit);
+        if (!added) await this.removeOwnedCopy(item.localPath);
         stagedPath = '';
         if (!current()) return addedCount;
-        this.selectionRevision = saved.selectionRevision;
-        this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
-        addedCount++;
+        if (added) addedCount++;
       }
       return addedCount;
     } catch (error) {
-      if (stagedPath) this.removeOwnedCopy(stagedPath);
+      if (stagedPath) await this.removeOwnedCopy(stagedPath);
       if (current()) this.errorKey = this.errorKeyFor(error, 'chat_attachment_pick_failed');
       return addedCount;
     } finally {
@@ -810,16 +960,20 @@ export class ChatAttachments {
       (item: ChatAttachment) => item.id === id && item.status === ATTACHMENT_STATUS_PREPARING
     );
     if (preparingItem) {
-      this.cancelledPreparingIds.add(id);
+      preparingItem.preparationCancelled = true;
       this.attachments = this.attachments.filter((item: ChatAttachment) => item.id !== id);
+      // Drop the owned bytes before acknowledging cancellation. If a metadata write is
+      // already under way, even process death before its rollback must leave no payload.
+      if (preparingItem.localPath) await this.removeOwnedCopy(preparingItem.localPath);
       return;
     }
+    if (this.queueRecoveryPending) return;
     if (this.demoMode) {
       if (this.busy) return;
       const removed = this.attachments.find((item: ChatAttachment) => item.id === id);
       if (!removed) return;
       this.attachments = this.attachments.filter((item: ChatAttachment) => item.id !== removed.id);
-      this.removeDemoCopy(removed.localPath);
+      await this.removeDemoCopy(removed.localPath);
       this.errorKey = '';
       return;
     }
@@ -830,14 +984,97 @@ export class ChatAttachments {
     this.busy = true;
     try {
       const storage = await this.openStorage(operation.context);
-      const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+      await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
         draft.attachments = draft.attachments.filter((item: ChatAttachment) => item.id !== removed.id || item.revision !== removed.revision);
-      });
-      if (this.current(operation)) this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
-      this.removeOwnedCopy(removed.localPath);
+      }, undefined, undefined, operation.forgetEpoch);
+      await this.removeOwnedCopy(removed.localPath);
       if (this.current(operation)) this.errorKey = '';
     } catch (_) { if (this.current(operation)) this.errorKey = 'chat_attachment_storage_unavailable'; }
     finally { if (this.current(operation)) this.busy = false; }
+  }
+
+  private async stageImage(operation: AttachmentOperation, data: ArrayBuffer, id: string, name: string,
+    localPath: string): Promise<ChatAttachment> {
+    const item = new ChatAttachment();
+    item.id = id;
+    item.kind = 'image';
+    item.name = name;
+    item.localPath = localPath;
+    item.size = await this.writeOwnedBytes(data, localPath, MAX_IMAGE_BYTES);
+    const info = await this.inspectImage(localPath);
+    item.previewUri = fileUri.getUriFromPath(localPath);
+    item.mime = info.mime;
+    item.width = info.width;
+    item.height = info.height;
+    item.sliceCount = estimateLongImageSliceCount(info.width, info.height, operation.model.imageLimits(operation.row).maxSide);
+    return item;
+  }
+
+  async restoreQueuedImage(base64: string, mime: string, receiptId: string, admit: () => boolean): Promise<boolean> {
+    return this.restoreQueuedImages([new DraftForwardImage(receiptId, mime, base64, '')], admit);
+  }
+
+  /** Stage a whole withdrawn row privately. Publish all its photos together and only once per target. */
+  async restoreQueuedImages(images: DraftForwardImage[], admit: () => boolean): Promise<boolean> {
+    const operation = this.capture();
+    if (!operation || this.busy || this.restoring || this.demoMode || operation.model.demo || !admit() ||
+      !this.current(operation)) return false;
+    const current = (): boolean => this.current(operation) && operation.model.pairingRevision() === operation.pairingRevision && admit();
+    const receipts = new Set<string>();
+    const existing = new Set<string>(this.attachments.concat(this.heldQueueImages)
+      .map((item: ChatAttachment) => item.queueReceiptId));
+    const missing: DraftForwardImage[] = [];
+    for (const photo of images) {
+      if (!photo.data || photo.data.length > 4 * Math.ceil(MAX_IMAGE_BYTES / 3) ||
+        (photo.mime !== 'image/png' && photo.mime !== 'image/jpeg') || receipts.has(photo.id) ||
+        !/^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/.test(photo.id)) return false;
+      receipts.add(photo.id);
+      if (!existing.has(photo.id)) missing.push(new DraftForwardImage(photo.id, photo.mime, photo.data, ''));
+    }
+    if (!missing.length) return true;
+    this.busy = true;
+    this.errorKey = '';
+    const stagedPaths = new Set<string>();
+    const staged: ChatAttachment[] = [];
+    try {
+      for (const photo of missing) {
+        const bytes = await new util.Base64Helper().decode(photo.data);
+        if (!current() || !bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) return false;
+        const data = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? bytes.buffer as ArrayBuffer : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const id = util.generateRandomUUID(), name = photo.mime === 'image/png' ? 'queued.png' : 'queued.jpg';
+        const path = this.pathFor(id, name);
+        stagedPaths.add(path);
+        const item = await this.stageImage(operation, data, id, name, path);
+        if (!current() || item.mime !== photo.mime) return false;
+        item.queueReceiptId = photo.id;
+        staged.push(item);
+      }
+      const storage = await this.openStorage(operation.context);
+      const guard: DraftCommitGuard = { preparedId: '', cancelled: (): boolean => !current() };
+      const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+        const present = new Set<string>(draft.attachments.map((item: ChatAttachment) => item.queueReceiptId));
+        for (const item of staged) {
+          if (present.has(item.queueReceiptId)) continue;
+          item.revision = ++draft.selectionRevision;
+          draft.attachments.push(item);
+          present.add(item.queueReceiptId);
+        }
+        // A sibling may have removed an already recovered photo during decoding.
+        for (const receipt of receipts) if (!present.has(receipt)) throw new Error('chat_attachment_selection_changed');
+      }, current, guard, operation.forgetEpoch);
+      for (const item of saved.attachments) {
+        stagedPaths.delete(item.localPath);
+        receipts.delete(item.queueReceiptId);
+      }
+      return !receipts.size && current();
+    } catch (error) {
+      if (current()) this.errorKey = this.errorKeyFor(error as Object, 'chat_attachment_storage_unavailable');
+      return false;
+    } finally {
+      for (const path of stagedPaths) await this.removeOwnedCopy(path);
+      if (this.current(operation)) this.busy = false;
+    }
   }
 
   /** Attach or replace an image attachment from rendered annotation bytes (supports live and Demo modes). */
@@ -888,10 +1125,15 @@ export class ChatAttachments {
         const id = activePreparingId || util.generateRandomUUID();
         const localPath = this.demoDirectory + '/' + id + '.' + attachmentExtension(clean);
         stagedPath = localPath;
-        const size = this.writeBytesToDirectory(data, localPath, this.demoDirectory, MAX_IMAGE_BYTES);
+        const size = await this.writeBytesToDirectory(data, localPath, this.demoDirectory, MAX_IMAGE_BYTES);
+        if (!current() || (activePreparingId && this.consumePreparingCancelled(activePreparingId))) {
+          await this.removeDemoCopy(localPath, directory);
+          stagedPath = '';
+          return undefined;
+        }
         const info = await this.inspectImage(localPath);
         if (!current() || (activePreparingId && this.consumePreparingCancelled(activePreparingId))) {
-          this.removeDemoCopy(localPath, directory);
+          await this.removeDemoCopy(localPath, directory);
           stagedPath = '';
           return undefined;
         }
@@ -916,7 +1158,7 @@ export class ChatAttachments {
             const next = this.attachments.slice();
             next[idx] = item;
             this.attachments = next;
-            this.removeDemoCopy(oldPath);
+            await this.removeDemoCopy(oldPath, directory);
             return item;
           }
         }
@@ -932,7 +1174,7 @@ export class ChatAttachments {
         this.attachments = this.attachments.concat([item]);
         return item;
       } catch (error) {
-        if (stagedPath) this.removeDemoCopy(stagedPath, directory);
+        if (stagedPath) await this.removeDemoCopy(stagedPath, directory);
         if (current()) this.errorKey = this.errorKeyFor(error as Object, 'chat_attachment_image_unsupported');
         return undefined;
       } finally {
@@ -956,23 +1198,16 @@ export class ChatAttachments {
       const id = activePreparingId || util.generateRandomUUID();
       const localPath = this.pathFor(id, clean);
       stagedPath = localPath;
-      const size = this.writeOwnedBytes(data, localPath, MAX_IMAGE_BYTES);
-      const info = await this.inspectImage(localPath);
+      const item = await this.stageImage(operation, data, id, clean, localPath);
       if (!this.current(operation) || !admit() || (activePreparingId && this.consumePreparingCancelled(activePreparingId))) return undefined;
-      const item = new ChatAttachment();
-      item.id = id;
-      item.kind = 'image';
-      item.name = clean;
-      item.localPath = localPath;
-      item.previewUri = fileUri.getUriFromPath(localPath);
-      item.mime = info.mime;
-      item.width = info.width;
-      item.height = info.height;
-      item.sliceCount = estimateLongImageSliceCount(info.width, info.height, operation.model.imageLimits(operation.row).maxSide);
-      item.size = size;
-      item.status = 'selected';
+      if (activePreparingId) {
+        const placeholder = this.attachments.find((entry: ChatAttachment) => entry.id === activePreparingId);
+        if (!placeholder || !await this.commitPreparation(operation, item, placeholder, admit)) return undefined;
+        stagedPath = '';
+        return this.current(operation) && admit() ? item : undefined;
+      }
       const storage = await this.openStorage(operation.context);
-      if (!this.current(operation) || !admit() || (activePreparingId && this.consumePreparingCancelled(activePreparingId))) return undefined;
+      if (!this.current(operation) || !admit()) return undefined;
       const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
         if (replaceId) {
           const idx = draft.attachments.findIndex((entry: ChatAttachment) => entry.id === replaceId);
@@ -988,30 +1223,28 @@ export class ChatAttachments {
         item.revision = Math.max(draft.selectionRevision + 1, ++this.selectionRevision);
         draft.selectionRevision = item.revision;
         draft.attachments = draft.attachments.concat([item]);
-      }, admit);
+      }, admit, undefined, operation.forgetEpoch);
       stagedPath = '';
-      if (replacedOldPath) this.removeOwnedCopy(replacedOldPath);
+      if (replacedOldPath) await this.removeOwnedCopy(replacedOldPath);
       if (!this.current(operation) || !admit()) return undefined;
-      this.selectionRevision = saved.selectionRevision;
-      this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
       return saved.attachments.find((entry: ChatAttachment) => entry.id === item.id) || item;
     } catch (error) {
       if (this.current(operation) && admit()) this.errorKey = this.errorKeyFor(error as Object, 'chat_attachment_image_unsupported');
       return undefined;
     } finally {
       if (activePreparingId) this.dropPreparingPlaceholder(activePreparingId);
-      if (stagedPath) this.removeOwnedCopy(stagedPath);
+      if (stagedPath) await this.removeOwnedCopy(stagedPath);
       if (this.current(operation)) this.busy = false;
     }
   }
 
   /** The annotation editor redraws one whole image. Never hand it a split, even a one-slice prefix (#35218). */
-  readAttachmentBytes(id: string): ArrayBuffer | undefined {
+  async readAttachmentBytes(id: string): Promise<ArrayBuffer | undefined> {
     const item = this.attachments.find((entry: ChatAttachment) => entry.id === id);
     if (!item || !item.localPath || item.sliceCount > 0) return undefined;
     if (!this.ownedPath(item.localPath) && !this.demoOwnedPath(item.localPath)) return undefined;
     try {
-      return this.readSandboxFile(item.localPath, MAX_IMAGE_BYTES);
+      return await this.readSandboxFile(item.localPath, MAX_IMAGE_BYTES);
     } catch (_) {
       return undefined;
     }
@@ -1020,7 +1253,8 @@ export class ChatAttachments {
   /** Prepare images and upload files for this exact target. Uploads are explicit and never auto-retried if uncertain. */
   async prepareSend(text: string, admit?: () => boolean): Promise<PreparedAttachmentSend> {
     const operation = this.capture();
-    if (!operation || this.busy || admit && !admit()) throw new Error('chat_attachment_target_unavailable');
+    if (this.queueRecoveryPending) throw new Error('chat_attachment_storage_unavailable');
+    if (!operation || this.busy || this.hasPreparing() || admit && !admit()) throw new Error('chat_attachment_target_unavailable');
     if (!operation.model.canSend()) throw new Error('chat_attachment_offline');
     const repository = operation.model.repo();
     this.busy = true;
@@ -1030,7 +1264,9 @@ export class ChatAttachments {
       if (this.byteLength(text) > TEXT_LIMIT) throw new Error('chat_attachment_request_too_large');
       const storage = await this.openStorage(operation.context);
       const storageEpoch = storage.revision(this.key(operation.target));
-      const latest = await this.changeDraft(operation.target, storage, (_draft: AttachmentDraft): void => {});
+      const latest = await this.changeDraft(operation.target, storage, (_draft: AttachmentDraft): void => {},
+        undefined, undefined, operation.forgetEpoch);
+      if (this.queueRecoveryPending) throw new Error('chat_attachment_storage_unavailable');
       if (!this.connected(operation, repository) || selected.length !== latest.attachments.length ||
         !selected.every((item: AttachmentRevision) => latest.attachments.some((saved: ChatAttachment) => saved.id === item.id && saved.revision === item.revision))) {
         throw new Error('chat_attachment_selection_changed');
@@ -1045,6 +1281,7 @@ export class ChatAttachments {
       let base64Room = limits.requestBytes - PICTURE_BODY_ROOM;
       let countOverflow = false, sizeOverflow = false;
       const requireCurrent = (): void => {
+        if (this.queueRecoveryPending) throw new Error('chat_attachment_storage_unavailable');
         if (admit && !admit()) throw new Error('chat_attachment_target_unavailable');
         if (!this.connected(operation, repository) || !storage.accepts(this.key(operation.target), storageEpoch)) {
           throw new Error('scope_changed');
@@ -1175,7 +1412,7 @@ export class ChatAttachments {
     }
     try {
       const removed: ChatAttachment[] = [];
-      const saved = await this.changeDraft(snapshot.target, storage, (draft: AttachmentDraft): void => {
+      await this.changeDraft(snapshot.target, storage, (draft: AttachmentDraft): void => {
         draft.attachments = draft.attachments.filter((item: ChatAttachment) => {
           const exact = snapshot.attachments.some((captured: AttachmentRevision) => captured.id === item.id && captured.revision === item.revision);
           if (exact) removed.push(item);
@@ -1183,10 +1420,7 @@ export class ChatAttachments {
         });
       }, valid);
       if (!valid()) return false;
-      const keep = saved.attachments;
-      const currentTarget = this.opened && this.target === snapshot.target;
-      if (currentTarget) this.attachments = keep;
-      for (const item of removed) this.removeOwnedCopy(item.localPath);
+      for (const item of removed) await this.removeOwnedCopy(item.localPath);
       for (const instance of ChatAttachments.instances) if (instance.opened && instance.target === snapshot.target) { instance.errorKey = ''; instance.busy = false; }
       return true;
     } catch (_) {
@@ -1199,12 +1433,13 @@ export class ChatAttachments {
   private capture(): AttachmentOperation | undefined {
     if (!this.opened || !this.model || !this.context || !this.row || !this.target) return undefined;
     return new AttachmentOperation(this.model, this.context, this.row, this.modelTarget, this.scope,
-      this.model.connectionGeneration(), this.target, this.openRevision);
+      this.model.connectionGeneration(), this.target, this.openRevision, ChatAttachments.forgetEpoch(this.target));
   }
 
   private current(operation: AttachmentOperation): boolean {
     return this.opened && this.openRevision === operation.openRevision && this.model === operation.model &&
-      this.target === operation.target && operation.model.scope() === operation.scope &&
+      this.target === operation.target && ChatAttachments.forgetEpoch(operation.target) === operation.forgetEpoch &&
+      operation.model.scope() === operation.scope &&
       operation.model.target() === operation.modelTarget && operation.model.target(operation.row) === operation.modelTarget;
   }
 
@@ -1222,13 +1457,13 @@ export class ChatAttachments {
     try { return operation.model.repo() === repository; } catch (_) { return false; }
   }
 
-  private ensureDirectory(directory: string): void {
-    try { fileIo.statSync(directory); }
-    catch (_) { fileIo.mkdirSync(directory, true); }
+  private async ensureDirectory(directory: string): Promise<void> {
+    try { await fileIo.stat(directory); }
+    catch (_) { await fileIo.mkdir(directory, true); }
   }
 
-  private ensureStorageDirectory(): void {
-    this.ensureDirectory(this.storageDirectory);
+  private async ensureStorageDirectory(): Promise<void> {
+    await this.ensureDirectory(this.storageDirectory);
   }
 
   private pathFor(id: string, name: string): string { return this.storageDirectory + '/' + id + '.' + attachmentExtension(name); }
@@ -1241,101 +1476,124 @@ export class ChatAttachments {
     return !!directory && path.startsWith(directory + '/') && isAttachmentCopyName(path.substring(directory.length + 1));
   }
 
-  private removeOwnedCopy(path: string): void {
+  private async removeOwnedCopy(path: string): Promise<void> {
     if (!this.ownedPath(path)) return;
-    try { fileIo.unlinkSync(path); } catch (_) { /* An already removed attachment copy is safe. */ }
+    try { await fileIo.unlink(path); } catch (_) { /* An already removed attachment copy is safe. */ }
   }
 
-  private removeDemoCopy(path: string, directory: string = this.demoDirectory): void {
+  private async removeDemoCopy(path: string, directory: string = this.demoDirectory): Promise<void> {
     if (!this.demoOwnedPath(path, directory)) return;
-    try { fileIo.unlinkSync(path); } catch (_) { /* An already removed demo attachment copy is safe. */ }
+    try { await fileIo.unlink(path); } catch (_) { /* An already removed demo attachment copy is safe. */ }
   }
 
-  private writeBytesToDirectory(data: ArrayBuffer, destination: string, directory: string, limit: number): number {
+  private async writeBytesToDirectory(data: ArrayBuffer, destination: string, directory: string, limit: number): Promise<number> {
     if (!directory || !destination.startsWith(directory + '/') || !isAttachmentCopyName(destination.substring(directory.length + 1)) || !data.byteLength) {
       throw new Error('chat_attachment_file_read_failed');
     }
     if (data.byteLength > limit) throw new Error('chat_attachment_image_too_large');
-    this.ensureDirectory(directory);
+    await this.ensureDirectory(directory);
     let outputFd = -1;
     try {
-      const output = fileIo.openSync(destination, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      const output = await fileIo.open(destination, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
       outputFd = output.fd;
       let offset = 0;
       while (offset < data.byteLength) {
         const length = Math.min(COPY_CHUNK_BYTES, data.byteLength - offset);
         const chunk = data.slice(offset, offset + length);
-        const written = fileIo.writeSync(outputFd, chunk, { length: length });
+        const written = await fileIo.write(outputFd, chunk, { length: length });
         if (written !== length) throw new Error('chat_attachment_file_read_failed');
         offset += length;
       }
       return offset;
     } catch (error) {
-      try { fileIo.unlinkSync(destination); } catch (_) {}
+      try { await fileIo.unlink(destination); } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('cleanup:attach_unlink', typeof code === 'number' ? code : 0);
+      }
       throw this.asError(error as Object, 'chat_attachment_file_read_failed');
-    } finally { if (outputFd >= 0) fileIo.closeSync(outputFd); }
+    } finally {
+      if (outputFd >= 0) {
+        try { await fileIo.close(outputFd); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:attach_write_close', typeof code === 'number' ? code : 0);
+        }
+      }
+    }
   }
 
-  private writeOwnedBytes(data: ArrayBuffer, destination: string, limit: number): number {
+  private async writeOwnedBytes(data: ArrayBuffer, destination: string, limit: number): Promise<number> {
     if (!this.ownedPath(destination) || !data.byteLength) throw new Error('chat_attachment_file_read_failed');
     return this.writeBytesToDirectory(data, destination, this.storageDirectory, limit);
   }
 
-  private copyIntoSandbox(source: string, destination: string, limit: number): CopiedFile {
-    const info = fileIo.statSync(source);
-    if (!Number.isSafeInteger(info.size) || info.size <= 0) throw new Error('chat_attachment_file_read_failed');
-    if (info.size > limit) throw new Error(limit === MAX_FILE_BYTES ? 'chat_attachment_file_too_large' : 'chat_attachment_image_too_large');
-    this.ensureStorageDirectory();
-    const input = fileIo.openSync(source, fileIo.OpenMode.READ_ONLY);
+  private async copyIntoSandbox(source: string, destination: string, limit: number): Promise<CopiedFile> {
+    const input = await fileIo.open(source, fileIo.OpenMode.READ_ONLY);
     let outputFd: number = -1;
     try {
-      const output = fileIo.openSync(destination, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      const info = await fileIo.stat(input.fd);
+      if (!Number.isSafeInteger(info.size) || info.size <= 0) throw new Error('chat_attachment_file_read_failed');
+      if (info.size > limit) throw new Error(limit === MAX_FILE_BYTES ? 'chat_attachment_file_too_large' : 'chat_attachment_image_too_large');
+      await this.ensureStorageDirectory();
+      const output = await fileIo.open(destination, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
       outputFd = output.fd;
       let copied = 0;
       while (copied < info.size) {
         const length = Math.min(COPY_CHUNK_BYTES, info.size - copied);
         const chunk = new ArrayBuffer(length);
-        const read = fileIo.readSync(input.fd, chunk, { length: length });
+        const read = await fileIo.read(input.fd, chunk, { length: length });
         if (read <= 0 || read > length) throw new Error('chat_attachment_file_read_failed');
         const data = read === length ? chunk : chunk.slice(0, read);
-        const written = fileIo.writeSync(outputFd, data, { length: read });
+        const written = await fileIo.write(outputFd, data, { length: read });
         if (written !== read) throw new Error('chat_attachment_file_read_failed');
         copied += read;
       }
       if (copied !== info.size) throw new Error('chat_attachment_file_read_failed');
       return { size: copied };
     } catch (error) {
-      this.removeOwnedCopy(destination);
+      if (outputFd >= 0) await this.removeOwnedCopy(destination);
       throw this.asError(error, 'chat_attachment_file_read_failed');
     } finally {
-      if (outputFd >= 0) fileIo.closeSync(outputFd);
-      fileIo.closeSync(input.fd);
+      if (outputFd >= 0) {
+        try { await fileIo.close(outputFd); } catch (err) {
+          const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+          console.warn('cleanup:attach_copy_out_close', typeof code === 'number' ? code : 0);
+        }
+      }
+      try { await fileIo.close(input.fd); } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('cleanup:attach_copy_in_close', typeof code === 'number' ? code : 0);
+      }
     }
   }
 
-  private readOwnedFile(path: string, limit: number): ArrayBuffer {
+  private async readOwnedFile(path: string, limit: number): Promise<ArrayBuffer> {
     if (!this.ownedPath(path)) throw new Error('chat_attachment_file_read_failed');
     return this.readSandboxFile(path, limit);
   }
 
-  private readSandboxFile(path: string, limit: number): ArrayBuffer {
-    const stat = fileIo.statSync(path);
-    if (!Number.isSafeInteger(stat.size) || stat.size <= 0) throw new Error('chat_attachment_file_read_failed');
-    if (stat.size > limit) throw new Error('chat_attachment_file_too_large');
-    const file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+  private async readSandboxFile(path: string, limit: number): Promise<ArrayBuffer> {
+    const file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY);
     try {
+      const stat = await fileIo.stat(file.fd);
+      if (!Number.isSafeInteger(stat.size) || stat.size <= 0) throw new Error('chat_attachment_file_read_failed');
+      if (stat.size > limit) throw new Error('chat_attachment_file_too_large');
       const data = new ArrayBuffer(stat.size);
       let offset = 0;
       while (offset < stat.size) {
         const chunk = new ArrayBuffer(Math.min(COPY_CHUNK_BYTES, stat.size - offset));
-        const read = fileIo.readSync(file.fd, chunk, { length: chunk.byteLength });
+        const read = await fileIo.read(file.fd, chunk, { length: chunk.byteLength });
         if (read <= 0) throw new Error('chat_attachment_file_read_failed');
         new Uint8Array(data, offset, read).set(new Uint8Array(chunk, 0, read));
         offset += read;
       }
       if (offset !== stat.size) throw new Error('chat_attachment_file_read_failed');
       return data;
-    } finally { fileIo.closeSync(file.fd); }
+    } finally {
+      try { await fileIo.close(file.fd); } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('cleanup:attach_read_close', typeof code === 'number' ? code : 0);
+      }
+    }
   }
 
   private static validImageSize(size: image.Size): boolean {
@@ -1367,7 +1625,8 @@ export class ChatAttachments {
     const valid = (): boolean => (!admit || admit()) && this.connected(operation, repository);
     if (!valid()) throw new Error('chat_attachment_offline');
     const limit = item.kind === 'image' ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
-    const bytes = this.readOwnedFile(item.localPath, limit);
+    const bytes = await this.readOwnedFile(item.localPath, limit);
+    if (!valid()) throw new Error('chat_attachment_offline');
     const uploading = this.copyAttachment(item); uploading.status = 'uploading';
     await this.replaceItemAndSave(operation, uploading);
     let receipt: Record<string, Object>;
@@ -1417,7 +1676,8 @@ export class ChatAttachments {
     requireCurrent: () => void): Promise<EncodedAttachmentImage | undefined> {
     // prepareSend just inspected this sandbox copy. No native handle is needed for a direct read.
     if (Math.max(item.width, item.height) <= limits.maxSide && item.size <= limits.imageBytes) {
-      const data = this.readOwnedFile(item.localPath, limits.imageBytes);
+      const data = await this.readOwnedFile(item.localPath, limits.imageBytes);
+      requireCurrent();
       return { mime: item.mime, data: data };
     }
     return ChatAttachments.encodeSource(image.createImageSource(item.localPath), item.mime,
@@ -1610,6 +1870,7 @@ export class ChatAttachments {
     copy.remoteName = item.remoteName; copy.overflowReason = item.overflowReason; copy.revision = item.revision;
     copy.sliceCount = item.sliceCount;
     copy.sliceMaxSide = item.sliceMaxSide;
+    copy.queueReceiptId = item.queueReceiptId;
     return copy;
   }
 
@@ -1622,7 +1883,7 @@ export class ChatAttachments {
       if (!found) throw new Error('chat_attachment_selection_changed');
       if (found.status !== 'selected' && found.status !== 'failed') throw new Error('chat_attachment_selection_changed');
       draft.attachments = draft.attachments.map((item: ChatAttachment) => item.id === replacement.id && item.revision === replacement.revision ? replacement : item);
-    });
+    }, undefined, undefined, operation.forgetEpoch);
     // changeDraft has published the marker to the views that still own it. The caller now either uploads or settles it.
   }
 
@@ -1642,42 +1903,78 @@ export class ChatAttachments {
       if (!draft.attachments.some((item: ChatAttachment) => item.id === replacement.id && item.revision === replacement.revision))
         throw new Error('chat_attachment_selection_changed');
       draft.attachments = draft.attachments.map((item: ChatAttachment) => item.id === replacement.id && item.revision === replacement.revision ? replacement : item);
-    }, valid);
+    }, valid, undefined, operation.forgetEpoch);
   }
 
-  private async changeDraft(target: string, storage: LocalStore, change: (draft: AttachmentDraft) => void, admit: () => boolean = (): boolean => true): Promise<AttachmentDraft> {
-    const epoch = storage.revision(this.key(target));
-    const valid = (): boolean => admit() && storage.accepts(this.key(target), epoch);
-    let result = new AttachmentDraft();
+  /** Serialize restores and mutations across every editor of one persistent target. */
+  private async withDraftLock(target: string, task: () => Promise<void>): Promise<void> {
     const previous = ChatAttachments.transactions.get(target) || Promise.resolve();
-    const work = previous.catch(() => {}).then(async (): Promise<void> => {
-      if (!valid()) throw new Error('scope_changed');
+    const work = previous.then(async (): Promise<void> => {
       await this.waitForPendingWrite(target);
-      result = this.decodeDraft(await storage.get(this.key(target)), target);
+      await task();
+    });
+    // The task's caller observes its failure. The next owner only needs a settled turn.
+    const tail = work.catch((): void => { /* Errors propagate through work below. */ });
+    ChatAttachments.transactions.set(target, tail);
+    try { await work; } finally { if (ChatAttachments.transactions.get(target) === tail) ChatAttachments.transactions.delete(target); }
+  }
+
+  private async commitPreparation(operation: AttachmentOperation, item: ChatAttachment, placeholder: ChatAttachment,
+    admit: () => boolean = (): boolean => true): Promise<boolean> {
+    const storage = await this.openStorage(operation.context);
+    if (!this.current(operation) || !admit() || placeholder.preparationCancelled ||
+      placeholder.id !== item.id || placeholder.status !== ATTACHMENT_STATUS_PREPARING) return false;
+    placeholder.localPath = item.localPath;
+    const guard: DraftCommitGuard = { preparedId: placeholder.id, cancelled: (): boolean => placeholder.preparationCancelled };
+    const selectionRevision = this.selectionRevision;
+    await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+      if (item.kind === 'file' && this.fileSlots(draft.attachments) === 0) throw new Error('chat_attachment_limit_reached');
+      item.revision = Math.max(draft.selectionRevision, selectionRevision) + 1;
+      draft.selectionRevision = item.revision;
+      draft.attachments.push(item);
+    }, admit, guard, operation.forgetEpoch);
+    return !placeholder.preparationCancelled && ChatAttachments.forgetEpoch(operation.target) === operation.forgetEpoch;
+  }
+
+  private async changeDraft(target: string, storage: LocalStore, change: (draft: AttachmentDraft) => void,
+    admit: () => boolean = (): boolean => true, guard?: DraftCommitGuard,
+    expectedForgetEpoch: number = ChatAttachments.forgetEpoch(target)): Promise<AttachmentDraft> {
+    const epoch = storage.revision(this.key(target));
+    const notForgotten = (): boolean => ChatAttachments.forgetEpoch(target) === expectedForgetEpoch;
+    const admitted = (): boolean => admit() && notForgotten();
+    const valid = (): boolean => admitted() && storage.accepts(this.key(target), epoch);
+    let result = new AttachmentDraft();
+    await this.withDraftLock(target, async (): Promise<void> => {
+      if (!valid()) throw new Error('scope_changed');
+      const original = await storage.get(this.key(target));
+      result = await this.decodeDraft(original, target);
+      if (guard?.cancelled()) return;
       if (!valid()) throw new Error('scope_changed');
       change(result);
-      await this.saveDraft(target, result.selectionRevision, result.attachments, storage, epoch, admit);
-      if (!storage.accepts(this.key(target), epoch)) throw new Error('scope_changed');
-      if (admit()) {
+      await this.saveDraft(target, result.selectionRevision, result.attachments, storage, epoch, admitted, guard?.preparedId);
+      if (!notForgotten() || !storage.accepts(this.key(target), epoch)) throw new Error('scope_changed');
+      if (guard?.cancelled()) {
+        // No other target mutation can interleave between the write and this rollback.
+        // Cancellation still owns this cleanup after its view or paste route has gone.
+        await this.queueDraftWrite(target, original, storage, epoch, notForgotten);
+        result = await this.decodeDraft(original, target);
+        return;
+      }
+      if (admitted()) {
         for (const instance of ChatAttachments.instances) {
           const owner = instance.capture();
-          if (instance.target === target && owner && instance.current(owner)) {
+          if (instance.target === target && owner && (!instance.restoring || instance === this) && instance.current(owner)) {
             instance.selectionRevision = result.selectionRevision;
-            instance.attachments = instance.mergeWithRemainingPreparing(
-              result.attachments.map((item: ChatAttachment) => instance.copyAttachment(item))
-            );
+            ChatAttachments.publishSelection(instance, result.attachments.map((item: ChatAttachment) => instance.copyAttachment(item)));
           }
         }
       }
     });
-    const tail = work.catch(() => {});
-    ChatAttachments.transactions.set(target, tail);
-    try { await work; } finally { if (ChatAttachments.transactions.get(target) === tail) ChatAttachments.transactions.delete(target); }
     return result;
   }
 
   private async saveDraft(target: string, revision: number, attachments: ChatAttachment[], storage: LocalStore, epoch: number,
-    admit: () => boolean = (): boolean => true): Promise<void> {
+    admit: () => boolean = (): boolean => true, preparedId: string = ''): Promise<void> {
     let raw = '';
     if (attachments.length > 0) {
       const rows = attachments.map((item: ChatAttachment): Object => {
@@ -1685,6 +1982,7 @@ export class ChatAttachments {
           ['id', 'kind', 'name', 'localPath', 'previewUri', 'mime', 'size', 'width', 'height', 'status', 'remotePath', 'remoteName', 'overflowReason', 'revision'],
           [item.id, item.kind, item.name, item.localPath, item.previewUri, item.mime, item.size, item.width, item.height,
             item.status, item.remotePath, item.remoteName, item.overflowReason, item.revision]);
+        if (item.queueReceiptId) row['queue_receipt_id'] = item.queueReceiptId;
         if (item.sliceMaxSide > 0) {
           row['sliceCount'] = item.sliceCount;
           row['sliceMaxSide'] = item.sliceMaxSide;
@@ -1692,6 +1990,7 @@ export class ChatAttachments {
         return row;
       });
       const record = Wire.payload(['target', 'selectionRevision', 'attachments'], [target, revision, rows]);
+      if (preparedId) record['prepared_id'] = preparedId;
       raw = JSON.stringify(record);
       if (raw.length > Wire.maxBytes) throw new Error('chat_attachment_limit_reached');
     }
@@ -1754,7 +2053,7 @@ export class ChatAttachments {
     return task;
   }
 
-  private decodeDraft(raw: string, target: string): AttachmentDraft {
+  private async decodeDraft(raw: string, target: string): Promise<AttachmentDraft> {
     const draft = new AttachmentDraft(); draft.target = target;
     if (!raw) return draft;
     const data = Wire.parse(raw);
@@ -1762,6 +2061,7 @@ export class ChatAttachments {
     draft.selectionRevision = Wire.number(data, 'selectionRevision');
     draft.attachments = Wire.rows(data, 'attachments').map((value: Record<string, Object>) => {
       const item = new ChatAttachment();
+      item.queueReceiptId = Wire.text(value, 'queue_receipt_id');
       item.id = Wire.text(value, 'id'); item.kind = Wire.text(value, 'kind'); item.name = Wire.text(value, 'name');
       item.localPath = Wire.text(value, 'localPath'); item.previewUri = Wire.text(value, 'previewUri');
       item.mime = Wire.text(value, 'mime'); item.size = Wire.number(value, 'size'); item.width = Wire.number(value, 'width');
@@ -1784,6 +2084,18 @@ export class ChatAttachments {
       if (!['selected', 'uploading', 'ready', 'unknown', 'failed'].includes(item.status)) item.status = 'unknown';
       return item;
     });
+    // One preparation can be between its initial write and the cancellation rollback.
+    // Never resurrect that row after an interrupted cleanup. Transient I/O failures
+    // still fail the read rather than being interpreted as consent to erase a draft.
+    const preparedId = Wire.text(data, 'prepared_id');
+    const prepared = preparedId ? draft.attachments.find((item: ChatAttachment) => item.id === preparedId) : undefined;
+    if (prepared) {
+      try { await fileIo.stat(prepared.localPath); }
+      catch (error) {
+        if ((error as BusinessError).code !== 13900002) throw new Error('chat_attachment_storage_unavailable');
+        draft.attachments = draft.attachments.filter((item: ChatAttachment) => item.id !== preparedId);
+      }
+    }
     if (draft.attachments.filter((item: ChatAttachment) => item.kind === 'file').length > MAX_FILES)
       throw new Error('chat_attachment_storage_unavailable');
     return draft;

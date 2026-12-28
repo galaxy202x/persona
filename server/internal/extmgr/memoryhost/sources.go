@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extmgr/memoryrpc"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -65,6 +66,13 @@ type memoryChangedEvent struct {
 	DataGeneration uint64 `json:"data_generation,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 }
+
+const (
+	memoryChangedAccepted  = "accepted"
+	memoryChangedDuplicate = "duplicate"
+	memoryChangedStale     = "stale"
+	memoryChangedInvalid   = "invalid"
+)
 
 type memorySourceKey struct {
 	extension    string
@@ -175,19 +183,20 @@ func (t *Tracker) DropExtension(ids ...string) {
 	t.dropMethods(ids...)
 }
 
-func (t *Tracker) markChanged(hp Runtime, epoch, procGen uint64, keys []memorySourceKey, dataGen uint64, current func() bool) bool {
+func (t *Tracker) markChanged(hp Runtime, epoch, procGen uint64, keys []memorySourceKey, dataGen uint64, current func() bool) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !current() {
-		return false
+		return memoryChangedStale
 	}
-	changed := false
+	changed, stale := false, false
 	for _, key := range keys {
 		prev := t.entries[key]
 		st := t.sourceState(key, hp, procGen, epoch)
 		restarted := prev != nil && prev != st
 		if dataGen > 0 {
 			if dataGen <= st.lastGen {
+				stale = stale || dataGen < st.lastGen
 				continue
 			}
 			st.lastGen = dataGen
@@ -204,8 +213,12 @@ func (t *Tracker) markChanged(hp Runtime, epoch, procGen uint64, keys []memorySo
 	if changed {
 		t.invalidateScenes()
 		t.targetedPending = true
+		return memoryChangedAccepted
 	}
-	return changed
+	if stale {
+		return memoryChangedStale
+	}
+	return memoryChangedDuplicate
 }
 
 func (t *Tracker) markProcessUp(hp Runtime, keys []memorySourceKey) bool {
@@ -395,17 +408,20 @@ func (h *Service) MemorySourcesGeneration() uint64 {
 // values per process instance, invalidates only the affected source(s), and notifies downstream caches to refresh.
 func (ps *Sources) Changed(hp Runtime, p *extension.Extension, params json.RawMessage) {
 	if ps == nil || hp == nil || p == nil {
+		telemetry.MemoryChanged(memoryChangedInvalid)
 		return
 	}
 	id := p.Record.ID
 	live, epoch := ps.registry.SnapshotExactWithSettingsEpoch(id)
 	if live == nil || epoch&1 != 0 || ps.lookup(id) != hp || !memoryRuntimeEpoch(hp, epoch) {
+		ps.reportChanged(id, "", 0, "", memoryChangedStale, false, false)
 		return
 	}
 	if !extension.DeclaresMemorySources(p) {
 		if hp.MemorySignals().warned.CompareAndSwap(false, true) {
 			ps.logf("plugin %s: memory.changed ignored: extension does not declare memory_sources", id)
 		}
+		ps.reportChanged(id, "", 0, "", memoryChangedInvalid, false, false)
 		return
 	}
 	var ev memoryChangedEvent
@@ -414,6 +430,7 @@ func (ps *Sources) Changed(hp Runtime, p *extension.Extension, params json.RawMe
 			if hp.MemorySignals().warned.CompareAndSwap(false, true) {
 				ps.logf("plugin %s: memory.changed ignored: malformed params: %v", id, err)
 			}
+			ps.reportChanged(id, "", 0, "", memoryChangedInvalid, false, false)
 			return
 		}
 	}
@@ -432,16 +449,28 @@ func (ps *Sources) Changed(hp Runtime, p *extension.Extension, params json.RawMe
 		if contrib != "" && hp.MemorySignals().warned.CompareAndSwap(false, true) {
 			ps.logf("plugin %s: memory.changed ignored: unknown or disabled contribution %q", id, contrib)
 		}
+		ps.reportChanged(id, contrib, ev.DataGeneration, ev.Reason, memoryChangedInvalid, false, false)
 		return
 	}
 	gen := ps.tracker.procGeneration(hp)
-	if !ps.tracker.markChanged(hp, epoch, gen, keys, ev.DataGeneration, func() bool {
+	result := ps.tracker.markChanged(hp, epoch, gen, keys, ev.DataGeneration, func() bool {
 		return ps.memorySourceCurrent(id, hp, epoch, gen)
-	}) {
-		return
-	}
-	if ps.notify != nil {
+	})
+	changed := result == memoryChangedAccepted
+	notified := false
+	if changed && ps.notify != nil {
 		ps.notify()
+		notified = true
+	}
+	ps.reportChanged(id, contrib, ev.DataGeneration, ev.Reason, result, changed, notified)
+}
+
+// reportChanged logs only the bounded contribution and reason fields and sends the low-cardinality result metric.
+func (ps *Sources) reportChanged(id, contribution string, dataGeneration uint64, reason, result string, changed, notified bool) {
+	telemetry.MemoryChanged(result)
+	if ps.logf != nil {
+		ps.logf("plugin %s: memory.changed %s contribution=%q data_generation=%d reason=%q changed=%t notified=%t",
+			id, result, contribution, dataGeneration, reason, changed, notified)
 	}
 }
 

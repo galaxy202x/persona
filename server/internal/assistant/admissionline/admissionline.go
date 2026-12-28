@@ -288,13 +288,29 @@ func SharedLimit(violation *i18n.Message) bool {
 		violation.Key == "assistant-tasks.admission_direction_full")
 }
 
+// ResourceLockBusyKey is the admission refusal key when an exclusive host-scoped resource_lock is held.
+const ResourceLockBusyKey = "assistant-tasks.admission_resource_lock_busy"
+
+// IsMemoryPressureRefusal reports whether key is a memory or swap pressure refusal eligible for active idle reclamation.
+func IsMemoryPressureRefusal(key string) bool {
+	switch key {
+	case "assistant-tasks.admission_memory",
+		"assistant-tasks.admission_memory_reserve",
+		"assistant-tasks.admission_host_memory",
+		"assistant-tasks.admission_swap",
+		"assistant-tasks.admission_swap_memory":
+		return true
+	}
+	return false
+}
+
 // ResourceRefusal reports whether key is a machine resource line whose reading can change while
 // the task waits, so the queue may re-evaluate it before the normal retry time.
 func ResourceRefusal(key string) bool {
 	switch key {
 	case "assistant-tasks.admission_memory", "assistant-tasks.admission_memory_reserve", "assistant-tasks.admission_host_memory", "assistant-tasks.admission_slots",
 		"assistant-tasks.admission_swap", "assistant-tasks.admission_swap_memory",
-		"assistant-tasks.admission_load", FreeDiskKey, FreeDiskUnknownKey:
+		"assistant-tasks.admission_load", FreeDiskKey, FreeDiskUnknownKey, ResourceLockBusyKey:
 		return true
 	}
 	return false

@@ -318,8 +318,8 @@ func (n *Node) attachSessionRoutes(rows []proto.Session, agents map[string]host.
 // sorted by session ID. Runs purely in memory with no disk I/O or subprocesses.
 func (n *Node) doctorSessionRoutesList() []doctorSessionRoutes {
 	n.mu.Lock()
-	agents := make(map[string]host.Agent, len(n.agents))
-	for id, a := range n.agents {
+	agents := make(map[string]host.Agent, n.panes.AgentCount())
+	for id, a := range n.panes.Agents() {
 		agents[id] = a
 	}
 	n.mu.Unlock()

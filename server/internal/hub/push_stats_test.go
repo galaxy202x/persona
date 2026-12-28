@@ -56,8 +56,7 @@ func TestPushGradingSwitchReadableByNotifyExtension(t *testing.T) {
 	}
 }
 
-// The neutral switch alias and the legacy route share one handler: GET/PUT parity, extension authorization and the
-// original single storage key are pinned together so the alias cannot drift or introduce a persistence migration.
+// Both routes share GET/PUT semantics, permissions, base setting and rollback mirror.
 func TestPushGradingRouteAliasMatchesLegacy(t *testing.T) {
 	h, _ := gradingHub(t)
 	if err := h.push.setPushGrading(context.Background(), true); err != nil {
@@ -108,8 +107,10 @@ func TestPushGradingRouteAliasMatchesLegacy(t *testing.T) {
 	store := h.push.store.(*gradingStore)
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if len(store.vals) != 1 || string(store.vals[gradingSwitchSettingKey]) != "true" {
-		t.Fatalf("stored settings = %#v, want only the original grading switch key set to true", store.vals)
+	var base pushGradingConfig
+	if err := json.Unmarshal(store.vals[pushGradingBaseSettingKey], &base); err != nil || !base.Enabled.Value ||
+		len(store.vals) != 2 || string(store.vals[gradingSwitchMirrorKey]) != "true" {
+		t.Fatalf("stored settings = %s, want grading enabled and mirrored, err=%v", store.vals, err)
 	}
 }
 

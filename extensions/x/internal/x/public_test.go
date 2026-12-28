@@ -82,3 +82,77 @@ func TestPublicAccountsToolsAndBudget(t *testing.T) {
 		t.Fatal("search exceeded budget")
 	}
 }
+
+func TestSearchAPIDateBounds(t *testing.T) {
+	now := time.Date(2026, 12, 18, 1, 0, 0, 0, time.UTC)
+	var gotStart, gotEnd string
+	var hasEnd bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		gotStart = q.Get("start_time")
+		gotEnd = q.Get("end_time")
+		hasEnd = q.Has("end_time")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[],"meta":{"result_count":0}}`)
+	}))
+	defer server.Close()
+
+	cases := []struct {
+		name      string
+		now       time.Time
+		args      string
+		wantStart string
+		wantEnd   string
+		wantHasTo bool
+	}{
+		{
+			name:      "single past day sets next-day exclusive end_time",
+			now:       now,
+			args:      `{"query":"hello","from":"2026-12-17","to":"2026-12-17"}`,
+			wantStart: "2026-12-17T00:00:00Z",
+			wantEnd:   "2026-12-18T00:00:00Z",
+			wantHasTo: true,
+		},
+		{
+			name:      "multi-day past range includes entire to date",
+			now:       now,
+			args:      `{"query":"hello","from":"2026-12-15","to":"2026-12-16"}`,
+			wantStart: "2026-12-15T00:00:00Z",
+			wantEnd:   "2026-12-17T00:00:00Z",
+			wantHasTo: true,
+		},
+		{
+			name:      "to equals today omits end_time instead of sending future timestamp",
+			now:       now,
+			args:      `{"query":"hello","from":"2026-12-17","to":"2026-12-18"}`,
+			wantStart: "2026-12-17T00:00:00Z",
+			wantEnd:   "",
+			wantHasTo: false,
+		},
+		{
+			name:      "to ending within 10s of now omits end_time",
+			now:       time.Date(2026, 12, 18, 0, 0, 5, 0, time.UTC),
+			args:      `{"query":"hello","from":"2026-12-17","to":"2026-12-17"}`,
+			wantStart: "2026-12-17T00:00:00Z",
+			wantEnd:   "",
+			wantHasTo: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotStart, gotEnd, hasEnd = "", "", false
+			c := New(Settings{}, Options{Base: server.URL, DataDir: t.TempDir(), Now: func() time.Time { return tc.now }})
+			c.keys = Keys{AuthMode: "bearer", BearerToken: "synthetic-bearer"}
+			if _, err := c.Call(context.Background(), "x_search", json.RawMessage(tc.args)); err != nil {
+				t.Fatalf("x_search failed: %v", err)
+			}
+			if gotStart != tc.wantStart {
+				t.Errorf("start_time = %q, want %q", gotStart, tc.wantStart)
+			}
+			if hasEnd != tc.wantHasTo || gotEnd != tc.wantEnd {
+				t.Errorf("end_time = %q (present=%v), want %q (present=%v)", gotEnd, hasEnd, tc.wantEnd, tc.wantHasTo)
+			}
+		})
+	}
+}

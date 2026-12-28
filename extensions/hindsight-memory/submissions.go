@@ -40,16 +40,35 @@ func (b *bank) pollSubmission(ctx context.Context, saved savedReceipt) (receipt,
 	}
 	b.release()
 	op, err := b.client.operationStatus(ctx, b.path, r.ProviderOperation)
+	pruned := false
+	if missing(err) {
+		op = providerOperation{ID: r.ProviderOperation, Status: "not_found"}
+		err = nil
+	}
 	if err != nil {
 		return r, nil
 	}
-	if op.Status != "completed" && op.Status != "failed" {
-		return r, nil
-	}
-	if op.Status == "completed" {
+	switch op.Status {
+	case "not_found":
+		// A pruned terminal operation no longer reports whether it committed.
+		// Verify the document: a matching readback completes it, while a missing
+		// or mismatched document fails so the host can submit new work.
+		pruned = true
+		if _, err := b.readDocument(ctx, d); err != nil {
+			if err != errConflict {
+				return r, nil
+			}
+			op.Status = "failed"
+		} else {
+			op.Status = "completed"
+		}
+	case "completed":
 		if _, err := b.readDocument(ctx, d); err != nil {
 			return r, nil
 		}
+	case "failed":
+	default:
+		return r, nil
 	}
 	err = b.update(ctx, func() error {
 		current := b.state.Receipts[r.OperationID].Result
@@ -66,7 +85,11 @@ func (b *bank) pollSubmission(ctx context.Context, saved savedReceipt) (receipt,
 			live.Uncommitted = false
 			r.Status = "complete"
 			r.Pending = nil
-			r.Verified = []string{"operation_completed", "document_readback"}
+			if pruned {
+				r.Verified = []string{"operation_absent", "document_readback"}
+			} else {
+				r.Verified = []string{"operation_completed", "document_readback"}
+			}
 			saved.Result = r
 			b.state.Receipts[r.OperationID] = saved
 		}

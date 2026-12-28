@@ -168,13 +168,25 @@ func cached(dir, sum string) (file, name string) {
 	if dir == "" || sum == "" {
 		return "", ""
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, strings.ToLower(sum)+"-*"))
-	if len(matches) == 0 {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return "", ""
 	}
-	now := time.Now()
-	_ = os.Chtimes(matches[0], now, now) // recently used
-	return matches[0], strings.TrimPrefix(filepath.Base(matches[0]), strings.ToLower(sum)+"-")
+	prefix := strings.ToLower(sum) + "-"
+	for _, e := range entries {
+		ename := e.Name()
+		if !strings.HasPrefix(ename, prefix) || strings.HasSuffix(ename, ".part") {
+			continue
+		}
+		if fi, err := e.Info(); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		full := filepath.Join(dir, ename)
+		now := time.Now()
+		_ = os.Chtimes(full, now, now) // recently used
+		return full, strings.TrimPrefix(ename, prefix)
+	}
+	return "", ""
 }
 
 // keep puts a checked download into the cache (a link when it can, else a copy) and trims the cache.

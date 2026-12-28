@@ -119,12 +119,15 @@ export struct HTMLFileView {
     return blocked;
   }
 
-  private handleLoadIntercept(reqUrl: string, isMainFrame: boolean): boolean {
+  private handleLoadIntercept(reqUrl: string, isMainFrame: boolean, isGesture: boolean = false): boolean {
     if (isMainFrame && this.allowBlankLoad && isSandboxInitialLoadUrl(reqUrl)) {
       return false;
     }
-    const lower = reqUrl.toLowerCase();
-    if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('persona://')) {
+    if (!isMainFrame || !isGesture) {
+      return true;
+    }
+    const lower = reqUrl.trim().toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
       this.onOpenLink(reqUrl);
       return true;
     }
@@ -202,7 +205,11 @@ export struct HTMLFileView {
               this.loadDocument();
             })
             .onLoadIntercept((event): boolean => {
-              return this.handleLoadIntercept(event.data.getRequestUrl(), event.data.isMainFrame());
+              return this.handleLoadIntercept(
+                event.data.getRequestUrl(),
+                event.data.isMainFrame(),
+                event.data.isRequestGesture()
+              );
             })
             .onPageEnd((event): void => {
               const url = (event?.url || '').trim().toLowerCase();

@@ -228,6 +228,8 @@ export struct ComposerTalkFloatingBubble {
 export struct ComposerTalkCapsuleButton {
   @Require @Param owner: string;
   @Param draft: string = '';
+  @Event draftRevision: () => string = () => '';
+  @Event reviewOnRelease: () => boolean = () => true;
   @Param queued: boolean = false;
   @Param active: boolean = true;
   @Param demo: boolean = false;
@@ -250,265 +252,82 @@ export struct ComposerTalkCapsuleButton {
 
   @Local private phase: TalkCapsulePhase = 'idle';
   @Local private zone: TalkReleaseZone = 'release-send';
-  @Local private heard: string = '';
   @Local private transcribing: boolean = false;
-  @Local private pulseStep: number = 0;
   @Local private env: NativeEnvironment = nativeEnvironment;
 
-  private readonly machine: TalkCapsuleStateMachine = new TalkCapsuleStateMachine();
-  private dictation: NativeDictation | undefined;
-  private pulseTimer: number = -1;
-  private startX: number = 0;
-  private startY: number = 0;
-  private holdingTouch: boolean = false;
-  private activeRunId: number = 0;
-  private heldOwner: string = '';
+  private readonly hold: ComposerFieldHoldCatcher = new ComposerFieldHoldCatcher();
 
   @Monitor('owner', 'active')
   ownerOrActiveChanged(): void {
-    if (this.heldOwner && this.owner !== this.heldOwner) {
-      this.cancelSilently();
-      return;
-    }
-    if (!this.active) {
-      this.abandonInternal();
-    }
+    if (!this.active || !this.hold.owns(this.owner)) this.hold.cancel(this.callbacks());
   }
 
   aboutToDisappear(): void {
-    this.stopPulse();
-    this.abandonInternal();
+    this.hold.cancel(this.callbacks());
   }
 
-  private startPulse(): void {
-    this.stopPulse();
-    this.pulseTimer = setInterval(() => {
-      this.pulseStep = (this.pulseStep + 1) % 6;
-      this.publishState();
-    }, 220);
-  }
-
-  private stopPulse(): void {
-    if (this.pulseTimer !== -1) {
-      clearInterval(this.pulseTimer);
-      this.pulseTimer = -1;
-    }
-  }
-
-  private publishState(): void {
-    const visible = this.machine.isActive() || this.transcribing;
-    this.phase = this.machine.phase;
-    this.zone = this.machine.zone;
-    this.heard = this.machine.heard;
-    this.onStateChange(visible, this.phase, this.zone, this.heard, this.transcribing, this.pulseStep);
-  }
-
-  private cancelSilently(): void {
-    this.holdingTouch = false;
-    this.transcribing = false;
-    this.heldOwner = '';
-    this.stopPulse();
-    const run = this.dictation;
-    this.dictation = undefined;
-    this.machine.cancelActive();
-    run?.cancel();
-    this.publishState();
-  }
-
-  private abandonInternal(): void {
-    if (!this.machine.isActive() && !this.holdingTouch && !this.transcribing) return;
-    this.holdingTouch = false;
-    this.transcribing = false;
-    this.stopPulse();
-    const run = this.dictation;
-    this.dictation = undefined;
-    const owner = this.heldOwner || this.owner;
-    this.heldOwner = '';
-    const preserved = this.machine.abandonHold(this.heard, Tokens.maxMessage);
-    run?.cancel();
-    this.publishState();
-    if (preserved !== this.draft) {
-      this.onAbandonText(preserved, owner);
-    }
-  }
-
-  private beginHold(x: number, y: number): void {
-    if (!this.active || this.holdingTouch || this.transcribing) return;
-    if (this.demo) {
-      Haptics.error();
-      toastCenter.info(tr('talk_capsule_demo_unavailable'));
-      return;
-    }
-    const selectedLanguage = this.chooseLanguage() || this.language;
-    if (selectedLanguage === 'keyboard') {
-      toastCenter.info(tr('phone_dictation_keyboard_language'));
-      this.onSwitchKeyboard();
-      return;
-    }
-    const language = selectedLanguage === 'default' ? i18n.System.getSystemLanguage() : selectedLanguage;
-    const context = this.getUIContext().getHostContext();
-    if (!context) {
-      this.machine.beginHold(this.draft, false, 'phone_dictation_unavailable');
-      toastCenter.info(tr('phone_dictation_unavailable'));
-      this.machine.clearUnavailable();
-      return;
-    }
-    if (!this.machine.beginHold(this.draft, true)) return;
-
-    this.holdingTouch = true;
-    this.startX = x;
-    this.startY = y;
-    this.transcribing = false;
-    const runId = this.machine.runId;
-    this.activeRunId = runId;
-    const owner = this.owner;
-    this.heldOwner = owner;
-    Haptics.tap();
-    this.startPulse();
-    this.publishState();
-
-    const valid = (): boolean => this.active && this.owner === owner && this.heldOwner === owner && this.activeRunId === runId;
-    const listener: DictationListener = {
-      listening: (): void => {},
-      preview: (text: string): void => {
-        if (!valid()) return;
-        this.machine.updatePreview(text, runId);
-        this.publishState();
+  private callbacks(): ComposerFieldHoldCallbacks {
+    return {
+      owner: (): string => this.owner,
+      draft: (): string => this.draft,
+      draftRevision: (): string => this.draftRevision(),
+      reviewOnRelease: (): boolean => this.reviewOnRelease(),
+      active: (): boolean => this.active,
+      demo: (): boolean => this.demo,
+      language: (): string => this.language,
+      chooseLanguage: (): string => this.chooseLanguage(),
+      hostContext: (): Object | undefined => this.getUIContext().getHostContext(),
+      onStateChange: (visible: boolean, phase: TalkCapsulePhase, zone: TalkReleaseZone, heard: string,
+        transcribing: boolean, pulse: number): void => {
+        this.phase = phase;
+        this.zone = zone;
+        this.transcribing = transcribing;
+        this.onStateChange(visible, phase, zone, heard, transcribing, pulse);
       },
-      completed: (text: string): void => {
-        if (!valid()) return;
-        this.stopPulse();
-        this.dictation = undefined;
-        this.heldOwner = '';
-        if (this.transcribing) {
-          this.transcribing = false;
-          const outcome = this.machine.releaseHold(text, Tokens.maxMessage);
-          this.publishState();
-          this.applyReleaseOutcome(outcome, owner);
-        } else {
-          const preserved = this.machine.abandonHold(text, Tokens.maxMessage);
-          this.holdingTouch = false;
-          this.publishState();
-          if (preserved !== this.draft) this.onAbandonText(preserved, owner);
-        }
-      },
-      failed: (key: string): void => {
-        if (!valid()) return;
-        this.stopPulse();
-        this.dictation = undefined;
-        this.heldOwner = '';
-        const wasTranscribing = this.transcribing;
-        this.holdingTouch = false;
-        this.transcribing = false;
-        if (wasTranscribing && this.machine.heard.trim()) {
-          const outcome = this.machine.releaseHold(this.machine.heard, Tokens.maxMessage);
-          this.publishState();
-          this.applyReleaseOutcome(outcome, owner);
-          return;
-        }
-        this.machine.failHold(key);
-        this.publishState();
-        toastCenter.error(tr(key || 'phone_dictation_unavailable'));
-        this.machine.clearUnavailable();
-      },
-      cancelled: (): void => {
-        if (this.activeRunId === runId) {
-          this.stopPulse();
-          this.holdingTouch = false;
-          this.transcribing = false;
-          this.heldOwner = '';
-          this.dictation = undefined;
-          this.machine.cancelActive();
-          this.publishState();
-        }
+      onSendText: (text: string, owner: string): void => this.onSendText(text, owner),
+      onEditText: (text: string, owner: string): void => this.onEditText(text, owner),
+      onAbandonText: (text: string, owner: string): void => this.onAbandonText(text, owner),
+      onSwitchKeyboard: (): void => this.onSwitchKeyboard(),
+      prepareHubDictation: (): (() => HubDictationSocket | undefined) => {
+        const hubFactory = this.prepareHubDictation();
+        return hubFactory;
       }
     };
-    const hubFactory = this.prepareHubDictation();
-    const run = new NativeDictation(listener, owner, hubFactory);
-    this.dictation = run;
-    run.start(context, language);
   }
 
-  private moveHold(x: number, y: number): void {
-    if (!this.holdingTouch || !this.machine.isActive()) return;
-    const prevZone = this.machine.zone;
-    const nextZone = this.machine.moveHold(x - this.startX, y - this.startY);
-    if (nextZone !== prevZone) {
-      Haptics.selection();
-    }
-    this.publishState();
-  }
-
-  private endHold(): void {
-    if (!this.holdingTouch) return;
-    this.holdingTouch = false;
-    const zone = this.machine.zone;
-    const owner = this.heldOwner || this.owner;
-    Haptics.tap();
-    if (zone === 'slide-up-cancel') {
-      this.stopPulse();
-      this.heldOwner = '';
-      const run = this.dictation;
-      this.dictation = undefined;
-      this.machine.releaseHold('');
-      run?.cancel();
-      this.publishState();
-      return;
-    }
-    if (!this.dictation) {
-      this.stopPulse();
-      this.heldOwner = '';
-      const outcome = this.machine.releaseHold(this.machine.heard, Tokens.maxMessage);
-      this.publishState();
-      this.applyReleaseOutcome(outcome, owner);
-      return;
-    }
-    this.transcribing = true;
-    this.publishState();
-    this.dictation.finish();
-  }
-
-  private applyReleaseOutcome(outcome: TalkReleaseOutcome, owner: string): void {
-    if (outcome.empty) {
-      toastCenter.info(tr('talk_capsule_hold_hint'));
-      return;
-    }
-    if (outcome.action === 'cancel') return;
-    if (outcome.action === 'edit') {
-      this.onEditText(outcome.text, owner);
-    } else {
-      this.onSendText(outcome.text, owner);
-    }
+  private hasHold(): boolean {
+    return this.phase === 'holding' || this.phase === 'canceling' || this.phase === 'edit_on_release';
   }
 
   private capsuleTitle(): string {
     if (this.transcribing) return tr('talk_capsule_transcribing');
-    if (this.machine.isActive()) {
+    if (this.hasHold()) {
       if (this.zone === 'slide-up-cancel') return tr('talk_capsule_release_cancel');
       if (this.zone === 'slide-up-right-edit') return tr('talk_capsule_release_edit');
+      if (this.draft.length > 0 || this.reviewOnRelease()) return tr('talk_capsule_release_edit');
       return tr(this.queued ? 'talk_capsule_release_queue' : 'talk_capsule_release_send');
     }
     return tr(this.queued ? 'talk_capsule_hold_queue' : 'talk_capsule_hold_hint');
   }
 
   private capsuleFill(): ResourceColor {
-    if (this.zone === 'slide-up-cancel' && this.machine.isActive()) return Colors.dangerWash;
-    if (this.zone === 'slide-up-right-edit' && this.machine.isActive()) return Colors.aiWash;
-    if (this.machine.isActive()) return this.queued ? Colors.control : Colors.selection;
+    if (this.zone === 'slide-up-cancel' && this.hasHold()) return Colors.dangerWash;
+    if (this.zone === 'slide-up-right-edit' && this.hasHold()) return Colors.aiWash;
+    if (this.hasHold()) return this.queued ? Colors.control : Colors.selection;
     return Colors.control;
   }
 
   private capsuleInk(): ResourceColor {
-    if (this.zone === 'slide-up-cancel' && this.machine.isActive()) return Colors.danger;
-    if (this.zone === 'slide-up-right-edit' && this.machine.isActive()) return Colors.ai;
+    if (this.zone === 'slide-up-cancel' && this.hasHold()) return Colors.danger;
+    if (this.zone === 'slide-up-right-edit' && this.hasHold()) return Colors.ai;
     return Colors.ink;
   }
 
   build() {
     Row({ space: Tokens.spaceXs }) {
-      SymbolGlyph(this.zone === 'slide-up-cancel' && this.machine.isActive()
+      SymbolGlyph(this.zone === 'slide-up-cancel' && this.hasHold()
         ? $r('sys.symbol.xmark')
-        : this.zone === 'slide-up-right-edit' && this.machine.isActive()
+        : this.zone === 'slide-up-right-edit' && this.hasHold()
           ? Symbols.edit
           : $r('sys.symbol.mic'))
         .fontSize(this.env.isCompactSlab ? '16vp' : '17vp')
@@ -535,8 +354,8 @@ export struct ComposerTalkCapsuleButton {
     .backgroundColor(this.capsuleFill())
     .borderRadius(Tokens.radiusCapsule)
     .border({
-      width: this.machine.isActive() ? PhoneStyle.surfaceEdgeWidth(1) : 0,
-      color: this.machine.isActive()
+      width: this.hasHold() ? PhoneStyle.surfaceEdgeWidth(1) : 0,
+      color: this.hasHold()
         ? (this.queued && this.zone === 'release-send' ? Colors.secondary : this.capsuleInk())
         : Color.Transparent,
       radius: Tokens.radiusCapsule
@@ -544,18 +363,19 @@ export struct ComposerTalkCapsuleButton {
     .accessibilityText(this.capsuleTitle())
     .accessibilityDescription(tr('talk_capsule_hold_hint'))
     .onTouch((event: TouchEvent) => {
-      if (!this.active) return;
-      const t = event.touches[0];
-      if (!t) return;
-      if (event.type === TouchType.Down) {
-        this.beginHold(t.windowX, t.windowY);
-      } else if (event.type === TouchType.Move) {
-        this.moveHold(t.windowX, t.windowY);
-      } else if (event.type === TouchType.Up) {
-        this.endHold();
-      } else if (event.type === TouchType.Cancel) {
-        this.abandonInternal();
+      const cb = this.callbacks();
+      if (!this.active || event.type === TouchType.Cancel || event.touches.length > 1) {
+        this.hold.cancel(cb);
+        return;
       }
+      const t = event.changedTouches?.[0] ?? event.touches[0];
+      if (!t || !Number.isFinite(t.windowX) || !Number.isFinite(t.windowY)) {
+        this.hold.cancel(cb);
+        return;
+      }
+      if (event.type === TouchType.Down) this.hold.begin(t.windowX, t.windowY, cb);
+      else if (event.type === TouchType.Move) this.hold.move(t.windowX, t.windowY, cb);
+      else if (event.type === TouchType.Up) this.hold.end(t.windowX, t.windowY, cb);
     })
     .id('composer.talk.capsule')
   }
@@ -564,6 +384,8 @@ export struct ComposerTalkCapsuleButton {
 export interface ComposerFieldHoldCallbacks {
   owner: () => string;
   draft: () => string;
+  draftRevision: () => string;
+  reviewOnRelease: () => boolean;
   active: () => boolean;
   demo: () => boolean;
   language: () => string;
@@ -584,11 +406,7 @@ export interface ComposerFieldHoldCallbacks {
   prepareHubDictation?: () => (() => HubDictationSocket | undefined);
 }
 
-/**
- * Direct long-press hold-to-talk controller for the collapsed composer bar (`ComposerFieldHoldCatcher` parity).
- * Pressing and holding on the collapsed text bar transitions smoothly into the floating talk capsule overlay
- * without toggling persistent capsule mode first.
- */
+/** One capture session shared by the explicit capsule and collapsed composer. */
 export class ComposerFieldHoldCatcher {
   private readonly machine: TalkCapsuleStateMachine = new TalkCapsuleStateMachine();
   private dictation: NativeDictation | undefined = undefined;
@@ -596,29 +414,39 @@ export class ComposerFieldHoldCatcher {
   private pulseStep: number = 0;
   private startX: number = 0;
   private startY: number = 0;
-  private holding: boolean = false;
   private transcribing: boolean = false;
   private activeRunId: number = 0;
   private heldOwner: string = '';
+  private heldRevision: string = '';
+  private reviewOnReleaseLatched: boolean = false;
 
-  isActive(): boolean {
-    return this.holding || this.transcribing || this.machine.isActive();
+  isActive(): boolean { return this.activeRunId !== 0; }
+
+  owns(owner: string): boolean { return this.isActive() && this.heldOwner === owner; }
+
+  private current(cb: ComposerFieldHoldCallbacks): boolean {
+    return this.owns(cb.owner()) && this.heldRevision === cb.draftRevision() && this.machine.draft === cb.draft();
   }
 
-  private stopPulse(): void {
-    if (this.pulseTimer !== -1) {
-      clearInterval(this.pulseTimer);
-      this.pulseTimer = -1;
-    }
+  // Release the resource owned by this run even if the target may no longer accept its result.
+  private retire(): void {
+    if (this.pulseTimer !== -1) clearInterval(this.pulseTimer);
+    this.pulseTimer = -1;
+    this.pulseStep = 0;
+    this.activeRunId = 0;
+    this.transcribing = false;
+    this.dictation = undefined;
+    this.heldOwner = '';
+    this.heldRevision = '';
+    this.reviewOnReleaseLatched = false;
   }
 
   private publish(cb: ComposerFieldHoldCallbacks): void {
-    const visible = this.machine.isActive() || this.transcribing;
-    cb.onStateChange(visible, this.machine.phase, this.machine.zone, this.machine.heard, this.transcribing, this.pulseStep);
+    cb.onStateChange(this.isActive(), this.machine.phase, this.machine.zone, this.machine.heard, this.transcribing, this.pulseStep);
   }
 
   begin(x: number, y: number, cb: ComposerFieldHoldCallbacks): boolean {
-    if (!cb.active() || this.holding || this.transcribing) return false;
+    if (!cb.active() || this.isActive()) return false;
     if (cb.demo()) {
       Haptics.error();
       toastCenter.info(tr('talk_capsule_demo_unavailable'));
@@ -638,76 +466,73 @@ export class ComposerFieldHoldCatcher {
     }
     if (!this.machine.beginHold(cb.draft(), true)) return false;
 
-    this.holding = true;
     this.startX = x;
     this.startY = y;
-    this.transcribing = false;
+    this.reviewOnReleaseLatched = false;
+    const hadDraft = this.machine.draft.length > 0 || cb.reviewOnRelease();
     const runId = this.machine.runId;
     this.activeRunId = runId;
     const owner = cb.owner();
     this.heldOwner = owner;
+    this.heldRevision = cb.draftRevision();
     Haptics.tap();
-    this.stopPulse();
     this.pulseTimer = setInterval(() => {
+      if (this.activeRunId !== runId) return;
+      if (!cb.active() || !this.current(cb)) {
+        this.cancel(cb);
+        return;
+      }
       this.pulseStep = (this.pulseStep + 1) % 6;
       this.publish(cb);
     }, 220);
     this.publish(cb);
 
-    const valid = (): boolean => cb.active() && cb.owner() === owner && this.heldOwner === owner && this.activeRunId === runId;
+    const settle = (): boolean => {
+      if (this.activeRunId !== runId) return false;
+      const valid = cb.active() && this.current(cb);
+      this.retire();
+      if (!valid) {
+        this.machine.cancelActive();
+        this.publish(cb);
+      }
+      return valid;
+    };
     const listener: DictationListener = {
       listening: (): void => {},
       preview: (text: string): void => {
-        if (!valid()) return;
+        if (this.activeRunId !== runId || !cb.active() || !this.current(cb)) return;
         this.machine.updatePreview(text, runId);
         this.publish(cb);
       },
-      completed: (text: string): void => {
-        if (!valid()) return;
-        this.stopPulse();
-        this.dictation = undefined;
-        this.heldOwner = '';
-        if (this.transcribing) {
-          this.transcribing = false;
-          const outcome = this.machine.releaseHold(text, Tokens.maxMessage);
+      completed: (text: string, reviewOnly?: boolean): void => {
+        const released = this.transcribing;
+        const reviewAtRelease = this.reviewOnReleaseLatched;
+        if (!settle()) return;
+        if (released) {
+          // Recovered speech and existing text stay editable. Only a final transcript
+          // for the original empty draft is eligible for release-to-send.
+          const review = reviewOnly === true || hadDraft || reviewAtRelease || cb.reviewOnRelease() || !text.trim();
+          const outcome = this.machine.releaseHold(text, Tokens.maxMessage, review);
           this.publish(cb);
           this.applyOutcome(outcome, owner, cb);
         } else {
           const preserved = this.machine.abandonHold(text, Tokens.maxMessage);
-          this.holding = false;
           this.publish(cb);
           if (preserved !== cb.draft()) cb.onAbandonText(preserved, owner);
         }
       },
       failed: (key: string): void => {
-        if (!valid()) return;
-        this.stopPulse();
-        this.dictation = undefined;
-        this.heldOwner = '';
-        const wasTranscribing = this.transcribing;
-        this.holding = false;
-        this.transcribing = false;
-        if (wasTranscribing && this.machine.heard.trim()) {
-          const outcome = this.machine.releaseHold(this.machine.heard, Tokens.maxMessage);
-          this.publish(cb);
-          this.applyOutcome(outcome, owner, cb);
-          return;
-        }
+        if (!settle()) return;
         this.machine.failHold(key);
         this.publish(cb);
         toastCenter.error(tr(key || 'phone_dictation_unavailable'));
         this.machine.clearUnavailable();
       },
       cancelled: (): void => {
-        if (this.activeRunId === runId) {
-          this.stopPulse();
-          this.holding = false;
-          this.transcribing = false;
-          this.heldOwner = '';
-          this.dictation = undefined;
-          this.machine.cancelActive();
-          this.publish(cb);
-        }
+        if (this.activeRunId !== runId) return;
+        this.retire();
+        this.machine.cancelActive();
+        this.publish(cb);
       }
     };
     const hubFactory = cb.prepareHubDictation ? cb.prepareHubDictation() : undefined;
@@ -718,37 +543,23 @@ export class ComposerFieldHoldCatcher {
   }
 
   move(x: number, y: number, cb: ComposerFieldHoldCallbacks): void {
-    if (!this.holding || !this.machine.isActive()) return;
+    if (!this.isActive() || this.transcribing) return;
     const prevZone = this.machine.zone;
     const nextZone = this.machine.moveHold(x - this.startX, y - this.startY);
     if (nextZone !== prevZone) Haptics.selection();
     this.publish(cb);
   }
 
-  end(cb: ComposerFieldHoldCallbacks): void {
-    if (!this.holding) return;
-    this.holding = false;
-    const zone = this.machine.zone;
-    const owner = this.heldOwner || cb.owner();
+  end(x: number, y: number, cb: ComposerFieldHoldCallbacks): void {
+    if (!this.isActive() || this.transcribing) return;
+    // The final up event can cross either boundary without an intervening move.
+    const zone = this.machine.moveHold(x - this.startX, y - this.startY);
     Haptics.tap();
-    if (zone === 'slide-up-cancel') {
-      this.stopPulse();
-      this.heldOwner = '';
-      const run = this.dictation;
-      this.dictation = undefined;
-      this.machine.releaseHold('');
-      run?.cancel();
-      this.publish(cb);
+    if (!this.dictation || !this.current(cb) || !cb.active() || zone === 'slide-up-cancel') {
+      this.cancel(cb);
       return;
     }
-    if (!this.dictation) {
-      this.stopPulse();
-      this.heldOwner = '';
-      const outcome = this.machine.releaseHold(this.machine.heard, Tokens.maxMessage);
-      this.publish(cb);
-      this.applyOutcome(outcome, owner, cb);
-      return;
-    }
+    this.reviewOnReleaseLatched = this.reviewOnReleaseLatched || cb.reviewOnRelease();
     this.transcribing = true;
     this.publish(cb);
     this.dictation.finish();
@@ -756,22 +567,23 @@ export class ComposerFieldHoldCatcher {
 
   cancel(cb?: ComposerFieldHoldCallbacks): void {
     if (!this.isActive()) return;
-    this.holding = false;
-    this.transcribing = false;
-    this.stopPulse();
+    const owner = this.heldOwner;
+    const preserve = cb && cb.active() && this.current(cb);
     const run = this.dictation;
-    this.dictation = undefined;
-    const owner = this.heldOwner || (cb ? cb.owner() : '');
-    this.heldOwner = '';
+    this.retire();
     const preserved = this.machine.abandonHold(this.machine.heard, Tokens.maxMessage);
     run?.cancel();
     if (cb) {
       this.publish(cb);
-      if (preserved !== cb.draft()) cb.onAbandonText(preserved, owner);
+      if (preserve && preserved !== cb.draft()) cb.onAbandonText(preserved, owner);
     }
   }
 
   private applyOutcome(outcome: TalkReleaseOutcome, owner: string, cb: ComposerFieldHoldCallbacks): void {
+    if (outcome.tooLong) {
+      toastCenter.error(tr('chat_attachment_text_too_large'));
+      return;
+    }
     if (outcome.empty) {
       toastCenter.info(tr('talk_capsule_hold_hint'));
       return;
@@ -781,7 +593,6 @@ export class ComposerFieldHoldCatcher {
     else cb.onSendText(outcome.text, owner);
   }
 }
-
 /**
  * Coordinates the collapsed unfocused composer whole-field tap vs 220ms hold-to-transcribe gesture (`#25814`),
  * driving visual pressed feedback, slop detection, and delegation into `ComposerFieldHoldCatcher`.
@@ -817,9 +628,14 @@ export class CollapsedFieldHoldController {
     catcher: ComposerFieldHoldCatcher,
     makeCallbacks: () => ComposerFieldHoldCallbacks
   ): void {
-    const touch = event.touches?.[0] ?? event.changedTouches?.[0];
-    const x = touch ? touch.windowX : this.touchX;
-    const y = touch ? touch.windowY : this.touchY;
+    const touch = event.changedTouches?.[0] ?? event.touches[0];
+    if (event.type === TouchType.Cancel || event.touches.length > 1 || !touch ||
+      !Number.isFinite(touch.windowX) || !Number.isFinite(touch.windowY)) {
+      this.cancel(setPressed, catcher, makeCallbacks(), true);
+      return;
+    }
+    const x = touch.windowX;
+    const y = touch.windowY;
     if (event.type === TouchType.Down) {
       if (!enabled()) return;
       this.clearTimer();
@@ -827,9 +643,12 @@ export class CollapsedFieldHoldController {
       this.touchY = y;
       this.press.begin(x, y);
       setPressed(this.press.pressedLook);
+      const initial = makeCallbacks();
+      const owner = initial.owner(), revision = initial.draftRevision();
       this.timer = setTimeout(() => {
         this.timer = -1;
-        if (!enabled()) {
+        const cb = makeCallbacks();
+        if (!enabled() || cb.owner() !== owner || cb.draftRevision() !== revision) {
           setPressed(false);
           this.press.reset();
           return;
@@ -837,8 +656,7 @@ export class CollapsedFieldHoldController {
         if (this.press.hold(this.touchX, this.touchY)) {
           setPressed(false);
           onStopEditing();
-          Haptics.tap();
-          catcher.begin(this.touchX, this.touchY, makeCallbacks());
+          catcher.begin(this.touchX, this.touchY, cb);
         } else {
           setPressed(this.press.pressedLook);
         }
@@ -864,12 +682,9 @@ export class CollapsedFieldHoldController {
       if (outcome.kind === 'tap' && enabled()) {
         onTapFocus();
       } else if (outcome.kind === 'release') {
-        catcher.end(makeCallbacks());
+        catcher.end(x, y, makeCallbacks());
       }
       return;
-    }
-    if (event.type === TouchType.Cancel) {
-      this.cancel(setPressed, catcher, makeCallbacks(), true);
     }
   }
 }

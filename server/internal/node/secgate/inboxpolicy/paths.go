@@ -239,33 +239,44 @@ func PatternCheck(pat string) (prefix string, denied bool) {
 		return "", true
 	}
 	norm := strings.ReplaceAll(pat, `\`, "/")
-	// Reject any ".." path segment anywhere in a glob pattern (e.g. "../secret.key", "*/../../secret.key", "{../a,b}").
+	// Reject any ".." or 2-char wildcard/brace parent-dir segment (e.g. "../secret.key",
+	// ".?/.ssh/*", "??/secret.key", ".{.,a}/secret.key", "{../a,b}").
 	for _, piece := range strings.FieldsFunc(norm, func(r rune) bool { return r == '/' || r == '{' || r == '}' || r == ',' }) {
-		if piece == ".." || strings.TrimSpace(piece) == ".." {
+		if isParentDirPiece(piece) {
 			return "", true
 		}
 	}
-	// Reject character classes [...] containing "/" or before a "/" that could match "." (e.g. "[.][.]/secret.key").
+	for _, seg := range strings.Split(norm, "/") {
+		if segmentCanMatchParentDir(strings.TrimSpace(seg)) {
+			return "", true
+		}
+	}
+	// Reject character classes [...] that can match "/" or, before a "/", can match "."
+	// (including literal-first "]", ASCII ranges like [--0], and POSIX classes like [[:punct:]]).
 	for i := 0; i < len(norm); i++ {
 		if norm[i] != '[' {
 			continue
 		}
-		end := strings.IndexByte(norm[i+1:], ']')
-		if end < 0 {
-			if strings.ContainsAny(norm[i:], "./") {
+		closeIdx, malformed := scanCharClass(norm, i)
+		if malformed {
+			return "", true
+		}
+		if closeIdx < 0 {
+			tail := norm[i+1:]
+			if charClassBodyCanMatch(tail, '/') || charClassBodyCanMatch(tail, '.') {
 				return "", true
 			}
 			break
 		}
-		body := norm[i+1 : i+1+end]
-		after := norm[i+2+end:]
-		if strings.Contains(body, "/") {
+		body := norm[i+1 : closeIdx]
+		after := norm[closeIdx+1:]
+		if charClassBodyCanMatch(body, '/') {
 			return "", true
 		}
-		if strings.Contains(after, "/") && (strings.Contains(body, ".") || strings.HasPrefix(body, "^") || strings.HasPrefix(body, "!")) {
+		if strings.Contains(after, "/") && (strings.HasPrefix(body, "^") || strings.HasPrefix(body, "!") || charClassBodyCanMatch(body, '.')) {
 			return "", true
 		}
-		i = i + 1 + end
+		i = closeIdx
 	}
 	// Reject brace expansions {...} containing path separators, "~", or ".." (e.g. "{/Users/.../secret.key,*.md}"),
 	// while preserving safe extension braces such as "**/*.{ts,tsx}".
@@ -306,6 +317,148 @@ func PatternCheck(pat string) (prefix string, denied bool) {
 		return head, false
 	}
 	return pat, false
+}
+
+func isParentDirPiece(piece string) bool {
+	p := strings.TrimSpace(piece)
+	return len(p) == 2 && (p[0] == '.' || p[0] == '?') && (p[1] == '.' || p[1] == '?')
+}
+
+// segmentCanMatchParentDir reports whether a single "/"-separated glob segment (possibly
+// containing nested brace expansions) can expand to a 2-character parent-directory match
+// ("..", ".?", "?.", or "??"). It tracks reachable lengths {0, 1, 2} of pure [.?] strings
+// in a 3-bit mask; '*' can consume zero or more dots. Nested braces evaluate in linear
+// time without combinatorial blowup.
+func segmentCanMatchParentDir(seg string) bool {
+	if seg == "" || !strings.ContainsAny(seg, ".?") {
+		return false
+	}
+	pos := 0
+	mask, bad := evalBraceDotMask(seg, &pos, 1<<0, 0, false)
+	if bad || pos != len(seg) {
+		return true // fail closed on unbalanced or deeply nested braces carrying '.' or '?'
+	}
+	return mask&(1<<2) != 0
+}
+
+func evalBraceDotMask(s string, pos *int, mask uint8, depth int, inBrace bool) (uint8, bool) {
+	if depth > 16 {
+		return 0, true
+	}
+	cur := mask
+	for *pos < len(s) {
+		ch := s[*pos]
+		if inBrace && (ch == ',' || ch == '}') {
+			return cur, false
+		}
+		if ch == '}' {
+			return 0, true
+		}
+		if ch == '{' {
+			*pos++
+			var combined uint8
+			for {
+				branch, bad := evalBraceDotMask(s, pos, cur, depth+1, true)
+				if bad {
+					return 0, true
+				}
+				combined |= branch
+				if *pos >= len(s) {
+					return 0, true
+				}
+				if s[*pos] == ',' {
+					*pos++
+					continue
+				}
+				if s[*pos] == '}' {
+					*pos++
+					break
+				}
+				return 0, true
+			}
+			cur = combined
+			continue
+		}
+		*pos++
+		if ch == '*' {
+			cur = (cur | cur<<1 | cur<<2) & 0b111
+		} else if ch == '.' || ch == '?' {
+			cur = (cur << 1) & 0b111
+		} else {
+			cur = 0
+		}
+	}
+	if inBrace {
+		return 0, true
+	}
+	return cur, false
+}
+
+// scanCharClass locates the closing ']' for the character class starting at norm[openIdx] == '['.
+// It honors POSIX leading '^'/'!' negation, a literal ']' immediately after '[' / '[^' / '[!',
+// and nested POSIX classes like [:punct:].
+func scanCharClass(norm string, openIdx int) (closeIdx int, malformed bool) {
+	j := openIdx + 1
+	if j < len(norm) && (norm[j] == '^' || norm[j] == '!') {
+		j++
+	}
+	if j < len(norm) && norm[j] == ']' {
+		j++
+	}
+	for j < len(norm) {
+		if norm[j] == '[' && j+1 < len(norm) && norm[j+1] == ':' {
+			end := strings.Index(norm[j+2:], ":]")
+			if end < 0 {
+				return -1, true
+			}
+			j += 2 + end + 2
+			continue
+		}
+		if norm[j] == ']' {
+			return j, false
+		}
+		j++
+	}
+	return -1, false
+}
+
+// charClassBodyCanMatch reports whether the members of a glob character class body (excluding
+// negation handling) can match target ('.' or '/') via a literal byte, an ASCII range lo-hi,
+// or a POSIX named class [:name:].
+func charClassBodyCanMatch(body string, target byte) bool {
+	if strings.HasPrefix(body, "^") || strings.HasPrefix(body, "!") {
+		body = body[1:]
+	}
+	for k := 0; k < len(body); {
+		if body[k] == '[' && k+1 < len(body) && body[k+1] == ':' {
+			end := strings.Index(body[k+2:], ":]")
+			if end < 0 {
+				return true
+			}
+			name := body[k+2 : k+2+end]
+			switch name {
+			case "alnum", "alpha", "blank", "cntrl", "digit", "lower", "space", "upper", "word", "xdigit":
+			default:
+				return true
+			}
+			k += 2 + end + 2
+			continue
+		}
+		lo := body[k]
+		if k+2 < len(body) && body[k+1] == '-' && !(body[k+2] == '[' && k+3 < len(body) && body[k+3] == ':') {
+			hi := body[k+2]
+			if lo <= target && target <= hi {
+				return true
+			}
+			k += 3
+			continue
+		}
+		if lo == target {
+			return true
+		}
+		k++
+	}
+	return false
 }
 
 // OriginalAndResolved includes a missing path's physical form too: EvalSymlinks resolves its

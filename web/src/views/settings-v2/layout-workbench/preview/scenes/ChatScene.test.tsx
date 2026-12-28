@@ -456,3 +456,92 @@ it("keeps all task-tray capsules visible in ChatScene even when a saved limit is
   }
   await initI18n("zh-Hans");
 });
+
+it("renders core/message.turn-memory at its configured vertical position in ChatScene preview (pinned, hidden, and ghost)", async () => {
+  const { initI18n } = await import("../../../../../i18n");
+  await initI18n("en");
+  const scope = uIPlacementScope("web:regular");
+  const regionId = uIPlacementRegionID("core/message.process-blocks");
+  const binding = { hosts: ["web"] };
+  const buildSource = (visibility: "pinned" | "hidden", orderOverride?: readonly string[]): PublicPlacements => {
+    const baseline: UIPlacementBucket[] = [{
+      scope,
+      region_id: regionId,
+      entries: [
+        { id: uIPlacementID("core/message.background-activity"), binding, visibility: "hidden" },
+        { id: uIPlacementID("core/message.turn-memory"), binding, visibility },
+        { id: uIPlacementID("core/message.thinking-block"), binding, visibility: "pinned" },
+        { id: uIPlacementID("core/message.work-steps"), binding, visibility: "pinned" },
+        { id: uIPlacementID("core/message.answer-body"), binding, visibility: "pinned" },
+        { id: uIPlacementID("core/message.turn-sources"), binding, visibility: "pinned" },
+        { id: uIPlacementID("core/message.turn-changes"), binding, visibility: "pinned" },
+      ],
+    }];
+    const overrides: UIPlacementBucket[] = orderOverride ? [{
+      scope,
+      region_id: regionId,
+      order: orderOverride.map(uIPlacementID),
+    }] : [];
+    return {
+      layout: {
+        owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("owner") },
+        revision: uIPlacementRevision(`rev-turn-memory-${visibility}`),
+        baseline,
+        overrides,
+      },
+      recommendation: { digest: "catalog", baseline },
+    };
+  };
+  const renderScene = (source: PublicPlacements, showHidden: boolean) => {
+    const { regionsById } = withNavigationPreferences(createWorkbenchProjection(source)(scope, "regular"), [], false);
+    const scene = document.createElement("div");
+    scene.innerHTML = renderToStaticMarkup(
+      <ChatScene
+        formFactor="regular"
+        chatLogicalWidth={820}
+        regionsById={regionsById}
+        activeRegionId={regionId}
+        focusedItemId={null}
+        showHidden={showHidden}
+        onSelectZone={vi.fn()}
+        onSelectItem={vi.fn()}
+      />,
+    );
+    return scene.querySelector<HTMLElement>('[data-testid="uil-preview-process-blocks"]')!;
+  };
+
+  const reordered = [
+    "core/message.answer-body",
+    "core/message.turn-memory",
+    "core/message.thinking-block",
+    "core/message.work-steps",
+    "core/message.turn-sources",
+    "core/message.turn-changes",
+  ];
+
+  // 1. Pinned + reordered via real layout projection (no precomputed effective): renders once after answer-body and before thinking-block.
+  const pinnedBlocks = renderScene(buildSource("pinned", reordered), false);
+  const answerEl = pinnedBlocks.querySelector<HTMLElement>('[data-ui-placement="core/message.answer-body"]')!;
+  const memoryEl = pinnedBlocks.querySelector<HTMLElement>('[data-ui-placement="core/message.turn-memory"]')!;
+  const thinkingEl = pinnedBlocks.querySelector<HTMLElement>('[data-ui-placement="core/message.thinking-block"]')!;
+  expect(pinnedBlocks.querySelectorAll('[data-ui-placement="core/message.turn-memory"]')).toHaveLength(1);
+  expect(pinnedBlocks.dataset.processBlockOrder).toBe(reordered.join(","));
+  expect(Boolean(answerEl.compareDocumentPosition(memoryEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  expect(Boolean(memoryEl.compareDocumentPosition(thinkingEl) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+  // 2. Hidden + order-only override: omitted when showHidden=false, rendered as ghost at the reordered slot when showHidden=true.
+  const hiddenSource = buildSource("hidden", reordered);
+  const hiddenBlocks = renderScene(hiddenSource, false);
+  expect(hiddenBlocks.querySelectorAll('[data-ui-placement="core/message.turn-memory"]')).toHaveLength(0);
+
+  const ghostBlocks = renderScene(hiddenSource, true);
+  const ghostAnswer = ghostBlocks.querySelector<HTMLElement>('[data-ui-placement="core/message.answer-body"]')!;
+  const ghostMemory = ghostBlocks.querySelector<HTMLElement>('[data-ui-placement="core/message.turn-memory"]')!;
+  const ghostThinking = ghostBlocks.querySelector<HTMLElement>('[data-ui-placement="core/message.thinking-block"]')!;
+  expect(ghostBlocks.querySelectorAll('[data-ui-placement="core/message.turn-memory"]')).toHaveLength(1);
+  expect(ghostMemory.dataset.uiGhost).toBe("true");
+  expect(Boolean(ghostAnswer.compareDocumentPosition(ghostMemory) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  expect(Boolean(ghostMemory.compareDocumentPosition(ghostThinking) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+  await initI18n("zh-Hans");
+});

@@ -180,17 +180,20 @@ export class NotchIsland {
       const action = LIVE_ACTIONS.find(a => a === value);
       if (!own(event) || !action) return;
       const rows = this.liveRows();
+      let target: string | undefined;
       if (action === "answer" || action === "decline") {
-        if (this.live.ring) this.onLive(action, this.live.ring.id);
-        return;
+        if (!this.live.ring) return;
+        target = this.live.ring.id;
+      } else {
+        if (action === "open" && kind !== undefined && !rows.some(row => row.kind === kind)) return;
+        if (LIVE[action].island !== "row" && !rows.some(r => r.buttons.some(b => b.action === action))) return; // not offered now
+        if (action === "open" && typeof kind === "string") target = kind;
       }
-      if (action === "open" && kind !== undefined && !rows.some(row => row.kind === kind)) return;
-      if (LIVE[action].island !== "row" && !rows.some(r => r.buttons.some(b => b.action === action))) return; // not offered now
       if (this.closing) clearTimeout(this.closing);
       this.closing = undefined;
       this.open = false;
       this.render();
-      this.onLive(action, action === "open" && typeof kind === "string" ? kind : undefined);
+      this.onLive(action, target);
     });
     ipcMain.on("island:open", (event, value: unknown) => {
       if (!own(event) || typeof value !== "string") return;

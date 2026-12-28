@@ -170,6 +170,10 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 	if a.Machine == "" || a.Cwd == "" || a.Prompt == "" {
 		return "", errors.New("machine, cwd and prompt are required; nothing was started")
 	}
+	normToolEnv, err := proto.SanitizeToolEnv(a.ToolEnv)
+	if err != nil {
+		return "", fmt.Errorf("tool_env: %v; nothing was started", err)
+	}
 	if strings.EqualFold(a.Machine, "auto") {
 		from, ok := s.machineByName(ctx, machine)
 		if !ok {
@@ -181,14 +185,10 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		if err := s.normalizePlacementConstraints(ctx, &task); err != nil {
 			return "", fmt.Errorf("placement_constraints: %v; nothing was started", err)
 		}
-		workload := []string(nil)
-		if task.PlacementConstraints != nil {
-			workload = []string{task.PlacementConstraints.Workload}
-		}
 		suitable := func(alt Device) bool {
 			return s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
 		}
-		alt, ok := s.recommendMachine(placementrank.WithManifestConstraints(ctx, task.PlacementConstraints), machine, suitable, workload...)
+		alt, ok := s.recommendMachine(placementrank.WithManifestConstraints(ctx, task.PlacementConstraints), machine, suitable, placementrank.TaskWorkload(task.PlacementConstraints))
 		if !ok {
 			return "", errors.New("no available computer can take this task with its directory and launcher; nothing was started")
 		}
@@ -268,6 +268,9 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 	title := localTabName(a.Prompt)
 	params := map[string]any{"cwd": a.Cwd, "tab_name": title, "title": title, "title_placeholder": true,
 		"prompt": s.withCloseoutBrief(sctx, am.ID, prompts.RenderDispatchTask(from), false)}
+	if len(normToolEnv) > 0 {
+		params["tool_env"] = maps.Clone(normToolEnv)
+	}
 	if resolved.Runtime == "" && launch.Resolved != nil {
 		resolved = *launch.Resolved
 	}

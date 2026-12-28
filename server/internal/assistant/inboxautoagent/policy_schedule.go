@@ -59,6 +59,9 @@ func ApplyTwinChanged(cfg *assistantwire.InboxAgentConfig, change assistantwire.
 		return
 	}
 	cfg.Enabled = change.Enabled
+	if change.Machine != nil {
+		cfg.Machine = *change.Machine
+	}
 	cfg.AutoStartAgent = change.AutoStartAgent
 	if change.AutoStartDelaySeconds != nil {
 		sec := *change.AutoStartDelaySeconds

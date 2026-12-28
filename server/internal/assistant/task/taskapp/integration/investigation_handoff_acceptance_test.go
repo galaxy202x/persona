@@ -392,15 +392,8 @@ func TestInvestigationHandoffCancelBlockedAndViewSurfacesCloseGuard(t *testing.T
 			TodoID: "todo_target", Supervisor: "conv1", State: "pending_review",
 		})
 		code, body := fx.httpJSON(http.MethodPost, "/api/v1/todos/todo_target/merge", map[string]any{"source_id": "todo_receiver"})
-		var reply struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
-		}
-		if err := json.Unmarshal(body, &reply); err != nil {
-			t.Fatal(err)
-		}
-		if code != http.StatusConflict || reply.Code != "outside_decision_pending" {
-			t.Fatalf("expected 409 outside_decision_pending from merge, got %d %s", code, body)
+		if code != http.StatusNotFound {
+			t.Fatalf("retired merge route should be 404, got %d %s", code, body)
 		}
 	})
 

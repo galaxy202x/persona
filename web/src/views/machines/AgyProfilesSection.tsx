@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { crossAccount, deleteAgyProfile, patchAgyProfile, type AgyPoolMode, type AgyProfilesResponse, type AgyProfileView } from "../../lib/agy-profiles";
 import { agyBindings } from "../../lib/agy-account-group";
 import { useAgyProfiles } from "../../lib/use-agy-profiles";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { Button, Dialog, Switch, toast } from "../../ui/atoms";
 import { AgyProfileWizard } from "./AgyProfileWizard";
 import { DisclosureSection } from "../../ui/DisclosureSection";
@@ -12,19 +12,41 @@ export function AgyProfilesSection({ mid, heading, online = true, machineName = 
   mid: string; heading: ReactNode; online?: boolean; machineName?: string; onCount?: (count?: number) => void;
   launcherSummary?: ReactNode;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([mid, owner]);
   const { data, error, loading, saving, retry, mutate, setData } = useAgyProfiles(mid, online);
   const busy = saving || !online || !data || Boolean(error || loading);
-  const [dialogMid, setDialogMid] = useState(mid);
+  const [dialogScope, setDialogScope] = useState(scopeKey);
   const [login, setLogin] = useState<AgyProfileView | true>();
   const [remove, setRemove] = useState<AgyProfileView>();
   const [confirm, setConfirm] = useState<AgyPoolMode>();
 
-  if (dialogMid !== mid) {
-    setDialogMid(mid);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scopeKey);
+
+  if (dialogScope !== scopeKey) {
+    setDialogScope(scopeKey);
     setLogin(undefined);
     setRemove(undefined);
     setConfirm(undefined);
   }
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+    }
+  }, [scopeKey]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+
   useEffect(() => {
     if (!online) {
       setLogin(undefined);
@@ -45,10 +67,15 @@ export function AgyProfilesSection({ mid, heading, online = true, machineName = 
   );
 
   async function save(update: () => Promise<AgyProfilesResponse>) {
+    if (!mountedRef.current || busy) return false;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
     try {
       return await mutate(update);
     } catch (error) {
-      toast(errorText(error), "error");
+      if (mountedRef.current && scopeEpochRef.current === epoch && credentialOwner() === targetOwner) {
+        toast(errorText(error), "error");
+      }
       return false;
     }
   }
@@ -56,6 +83,27 @@ export function AgyProfilesSection({ mid, heading, online = true, machineName = 
   function setMode(next: AgyPoolMode) {
     return save(() => patchAgyProfile(mid, { pool_mode: next, ...(crossAccount(next) ? { confirm_non_isolated: true } : {}) }));
   }
+
+  const confirmCrossAccount = async (target: AgyPoolMode) => {
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    if (await setMode(target)) {
+      if (mountedRef.current && scopeEpochRef.current === epoch && credentialOwner() === targetOwner) {
+        setConfirm((cur) => (cur === target ? undefined : cur));
+      }
+    }
+  };
+
+  const confirmRemove = async (target: AgyProfileView) => {
+    if (!target.id) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    if (await save(() => deleteAgyProfile(mid, target.id!))) {
+      if (mountedRef.current && scopeEpochRef.current === epoch && credentialOwner() === targetOwner) {
+        setRemove((cur) => (cur?.id === target.id ? undefined : cur));
+      }
+    }
+  };
 
   return (
     <section aria-labelledby="agy-profiles-heading" className="space-y-3">
@@ -81,15 +129,13 @@ export function AgyProfilesSection({ mid, heading, online = true, machineName = 
           if (crossAccount(next)) setConfirm(next);
           else void setMode(next);
         }} />}
-      {online && login && <AgyProfileWizard key={mid} mid={mid} machineName={machineName} initialProfile={login === true ? undefined : login} onChange={setData} onClose={() => setLogin(undefined)} />}
+      {online && login && <AgyProfileWizard key={`${mid}:${owner}`} mid={mid} machineName={machineName} initialProfile={login === true ? undefined : login} onChange={setData} onClose={() => setLogin(undefined)} />}
       {online && confirm && (
         <Dialog open title={t("agy-profiles.cross_account_title")} onClose={() => { if (!busy) setConfirm(undefined); }}>
           <p className="text-meta text-orange">{t("agy-profiles.cross_account_warning")}</p>
           <div className="mt-3 flex justify-end gap-2">
             <Button onClick={() => setConfirm(undefined)} disabled={busy}>{t("agy-profiles.cancel")}</Button>
-            <Button tone="primary" data-cross-confirm busy={busy} onClick={async () => {
-              if (await setMode(confirm)) setConfirm(undefined);
-            }}>{t("agy-profiles.cross_account_confirm")}</Button>
+            <Button tone="primary" data-cross-confirm busy={busy} disabled={busy} onClick={() => void confirmCrossAccount(confirm)}>{t("agy-profiles.cross_account_confirm")}</Button>
           </div>
         </Dialog>
       )}
@@ -98,9 +144,7 @@ export function AgyProfilesSection({ mid, heading, online = true, machineName = 
           <p className="text-meta text-ink-2">{t("agy-profiles.remove_confirm", { id: remove.id })}</p>
           <div className="mt-3 flex justify-end gap-2">
             <Button onClick={() => setRemove(undefined)} disabled={busy}>{t("agy-profiles.cancel")}</Button>
-            <Button tone="danger" data-remove-confirm busy={busy} onClick={async () => {
-              if (remove.id && await save(() => deleteAgyProfile(mid, remove.id!))) setRemove(undefined);
-            }}>{t("agy-profiles.remove")}</Button>
+            <Button tone="danger" data-remove-confirm busy={busy} disabled={busy} onClick={() => void confirmRemove(remove)}>{t("agy-profiles.remove")}</Button>
           </div>
         </Dialog>
       )}

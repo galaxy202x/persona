@@ -26,7 +26,8 @@ export function useHeaderConversationGroups(profile: AssistantInfo | null, sessi
     ? profile.conversations.find(c => c.session_id === session.session_id && c.machine_id === session.machine_id && groupable(profile, c))
     : undefined;
   const tags = chat && (preview.tags.get(chat.session_id) ?? chat.tags);
-  const group = tags && (preview.groups ?? conversationGroups(profile)).find(g => tags.includes(g.tag));
+  const pinnedNow = Boolean(chat && profile && !preview.unpinnedIds?.has(chat.session_id) && isConversationPinned(profile, chat.session_id));
+  const group = !pinnedNow && tags && (preview.groups ?? conversationGroups(profile)).find(g => tags.includes(g.tag));
   const available = !!chat && groupProfileCurrent(profile) && !preview.profile;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const pinned = !!anchor && anchor === buttonRef.current;
@@ -45,7 +46,7 @@ export function useHeaderConversationGroups(profile: AssistantInfo | null, sessi
     && s.chat.machine_id === chat.machine_id && groupWriteCurrent(s.action);
   const bound = source && source.anchor === anchor && current(source) ? source : undefined;
   const menu = picker.useModule(!!bound);
-  const children = bound && menu?.headerGroupItems({ action: bound.action, chat: bound.chat, edit: setEditor }, bound.anchor);
+  const children = bound && menu?.headerGroupItems({ action: bound.action, chat: bound.chat, edit: setEditor }, bound.anchor, pinnedNow);
   useLayoutEffect(() => {
     if (pinned && (!available || !anchor.isConnected || (source?.anchor === anchor && !bound))) close();
     if (editor && !current(editor)) setEditor(undefined);

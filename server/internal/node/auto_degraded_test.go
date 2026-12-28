@@ -9,6 +9,46 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// A Cursor runtime modes readback applies model and effort independently: a
+// model-only report clears the effort, an effort-only report keeps the model.
+func TestCursorPartialSelection(t *testing.T) {
+	n, _ := runtimeNode(t)
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["name"], hello["launcher"], hello["agent"] = "cursor-cli", "Cursor CLI", "cursor", cursorAgent
+	hello["caps"].(map[string]any)["modes"] = true
+	hello["caps"].(map[string]any)["model"] = true
+	host := dialRuntime(t, n, hello)
+	id := "cursor-rt-partial"
+	n.state.put(id, sessionState{Launcher: cursorAgent, Cwd: "/tmp/proj", AppMode: proto.ModeDefault, Model: "m1", ModelEffort: "high"})
+	host.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.modes" {
+			return map[string]any{"model": "m2"}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	conn := n.runtimes.ready()[0]
+	call := func(params map[string]any) {
+		b, _ := json.Marshal(params)
+		if _, err, handled := n.runtimeHandle(t.Context(), conn, "session.modes", b); !handled || err != nil {
+			t.Fatalf("runtimeHandle session.modes = handled=%v err=%v", handled, err)
+		}
+	}
+	call(map[string]any{"session_id": id, "model": "m2"})
+	if st, ok := n.state.get(id); !ok || st.Model != "m2" || st.ModelEffort != "" {
+		t.Fatalf("model-only readback = %+v ok=%v", st, ok)
+	}
+	host.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.modes" {
+			return map[string]any{"effort": "low"}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	call(map[string]any{"session_id": id, "effort": "low"})
+	if st, ok := n.state.get(id); !ok || st.Model != "m2" || st.ModelEffort != "low" {
+		t.Fatalf("effort-only readback = %+v ok=%v", st, ok)
+	}
+}
+
 func TestAutoDegradedEndToEnd(t *testing.T) {
 	t.Run("assistant start auto degraded vs native bypass and mode clear", func(t *testing.T) {
 		n, hub := runtimeNode(t)

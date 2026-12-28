@@ -285,8 +285,7 @@ func upgradeFromRelease(t *testing.T, release fstest.MapFS, legacy bool) {
 	if got := records(t, manager); !slices.Equal(got, want) {
 		t.Fatalf("migrations recorded after the upgrade:\n%v\nwant all of this build's:\n%v", got, want)
 	}
-	// No table may lose a row. One may gain rows the upgrade itself writes (today's build notes in hub_settings since when
-	// it mirrors its keys for an older build, syncOlderHub); every row the release had is checked field by field below.
+	// The upgrade may add rows. Check every original row field by field below.
 	after := rowCounts(t, manager, releaseTables)
 	for table, n := range before {
 		if after[table] < n {

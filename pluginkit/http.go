@@ -29,6 +29,9 @@ func Socket() string {
 
 // ServeHTTP serves h on the unix socket path until ctx ends (a stale socket file from a crash is replaced).
 func ServeHTTP(ctx context.Context, path string, h http.Handler) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	_ = os.Remove(path)
 	ln, err := listenUnix(path)
 	if err != nil {
@@ -36,13 +39,24 @@ func ServeHTTP(ctx context.Context, path string, h http.Handler) error {
 	}
 	_ = os.Chmod(path, 0o600)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
+	serveDone := make(chan struct{})
+	shutdownDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
+		defer close(shutdownDone)
+		select {
+		case <-ctx.Done():
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(sctx); err != nil {
+				_ = srv.Close()
+			}
+		case <-serveDone:
+		}
 	}()
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err = srv.Serve(ln)
+	close(serveDone)
+	<-shutdownDone
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

@@ -570,4 +570,101 @@ describe("Lark daily sync section", () => {
     expect(text()).not.toContain(t("settings-larksync.add_missing_scopes"));
     expect(text()).not.toContain(t("settings-larksync.approval_degraded"));
   });
+
+  it("drops late mutations from a previous manager and closes open add flows when client switches", async () => {
+    const clientB: ScopedAssistantClient = { managerId: "home", key: "home-sync", adminUrl: vi.fn(), settingsUrl: vi.fn(), read: vi.fn(), request: vi.fn(), subscribe: () => () => {} };
+    const viewB = view({
+      accounts: [{ id: "feishu:t9:ou_9", label: "Home account" }],
+      bots: [{ bot_id: "primary", label: "", role: "chat_and_sync", tier: "full_with_im", primary: true, has_secret: true }],
+      bindings: [binding({ key: "primary~h1", bot_id: "primary", account_id: "feishu:t9:ou_9" })],
+    });
+    let resolveRunA!: (v: LarkSyncView) => void;
+    api.runSyncBinding.mockImplementation(() => new Promise<LarkSyncView>((resolve) => { resolveRunA = resolve; }));
+
+    await draw();
+    expect(text()).toContain("Work account");
+
+    // Start a sync-now mutation on manager A and open the add-account flow.
+    await act(async () => rowOf("primary~a1").querySelector<HTMLButtonElement>("button:not([role])")!.click());
+    await click(t("settings-larksync.add"));
+    expect(button(t("settings-larksync.create_bot"))).toBeDefined();
+    expect(resolveRunA).toBeTypeOf("function");
+
+    // Switch to manager B while manager A's runSyncBinding is still in flight.
+    api.syncView.mockResolvedValue(viewB);
+    await act(async () => root.render(<LarkSyncSection appID="cli_y" client={clientB} />));
+    expect(text()).toContain("Home account");
+    expect(text()).not.toContain("Work account");
+    expect(button(t("settings-larksync.create_bot"))).toBeUndefined();
+
+    // Late resolution from manager A must not overwrite manager B's view.
+    await act(async () => {
+      resolveRunA(view({ bindings: [binding({ running: true }), view().bindings[1]] }));
+      await Promise.resolve();
+    });
+    expect(text()).toContain("Home account");
+    expect(text()).not.toContain("Work account");
+  });
+
+  it("prevents duplicate bot creation on rapid double-click and ignores late resolution after cancel", async () => {
+    let resolveCreate!: (r: { bot_id: string; prompt: unknown }) => void;
+    api.createSyncBot.mockImplementation(() => new Promise((resolve) => { resolveCreate = resolve; }));
+
+    await draw();
+    await click(t("settings-larksync.add"));
+    const createBtn = button(t("settings-larksync.create_bot"))!;
+    act(() => {
+      createBtn.click();
+      createBtn.click();
+    });
+    expect(api.createSyncBot).toHaveBeenCalledTimes(1);
+
+    // Unmount ChooseStep (e.g. manager switch or cancel) before createSyncBot settles: late resolution must not reopen RegisterStep.
+    const clientB: ScopedAssistantClient = { managerId: "home", key: "home-sync", adminUrl: vi.fn(), settingsUrl: vi.fn(), read: vi.fn(), request: vi.fn(), subscribe: () => () => {} };
+    api.syncView.mockResolvedValue(view({ accounts: [{ id: "feishu:t9:ou_9", label: "Home account" }], bindings: [binding({ key: "primary~h1", account_id: "feishu:t9:ou_9" })] }));
+    await act(async () => root.render(<LarkSyncSection appID="cli_y" client={clientB} />));
+
+    await act(async () => {
+      resolveCreate({ bot_id: "s9", prompt: { step: "register", kind: "qr", interval: 5, qr: { size: 2, rows: ["10", "01"] } } });
+      await Promise.resolve();
+    });
+    expect(text()).not.toContain(t("settings-larksync.step_create"));
+  });
+
+  it("prevents duplicate sync-now mutations on rapid double-click before re-render", async () => {
+    let resolveRun!: (v: LarkSyncView) => void;
+    api.runSyncBinding.mockImplementation(() => new Promise<LarkSyncView>((resolve) => { resolveRun = resolve; }));
+
+    await draw();
+    const runBtn = rowOf("primary~a1").querySelector<HTMLButtonElement>("button:not([role])")!;
+    act(() => {
+      runBtn.click();
+      runBtn.click();
+    });
+    expect(api.runSyncBinding).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRun(view({ bindings: [binding({ running: true }), view().bindings[1]] }));
+      await Promise.resolve();
+    });
+    expect(rowOf("primary~a1").textContent).toContain(t("settings-larksync.health_running"));
+  });
+
+  it("ignores stale syncView rejection after a newer read returned null", async () => {
+    let rejectFirst!: (err: unknown) => void;
+    api.syncView
+      .mockImplementationOnce(() => new Promise<LarkSyncView | null>((_, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce(null);
+
+    await act(async () => root.render(<LarkSyncSection appID="cli_1" client={client} />));
+    await act(async () => root.render(<LarkSyncSection appID="cli_2" client={client} />));
+    expect(host.innerHTML).toBe("");
+
+    await act(async () => {
+      rejectFirst(new Error("stale read error"));
+      await Promise.resolve();
+    });
+    expect(host.innerHTML).toBe("");
+    expect(text()).not.toContain("stale read error");
+  });
 });

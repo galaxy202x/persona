@@ -28,7 +28,7 @@ func (a *app) page() ext.Page {
 				return nil, fmt.Errorf("unknown page action %q", r.Action)
 			}
 			a.mu.Lock()
-			machine, nodes := a.machine, a.nodes
+			gen, machine, nodes := a.configGen, a.machine, a.nodes
 			a.mu.Unlock()
 			if machine != "" && nodes != nil {
 				// Check again is the explicit authorization action for the current resident node process, not a
@@ -40,19 +40,19 @@ func (a *app) page() ext.Page {
 					}
 					switch res.State {
 					case authStateAuthorized:
-						a.record(nil)
+						a.recordFor(gen, nil)
 						if err := a.forgetMeta(); err != nil {
 							return nil, err
 						}
 						return &wire.ActionResult{View: a.view(withInteractive(ctx), r)}, nil
 					case authStateAwaitingApproval, authStateCold, authStateLocked, authStateAbsent:
 						if res.Code != "" {
-							_ = a.record(&ext.Error{Code: res.Code, Message: res.Message})
+							_ = a.recordFor(gen, &ext.Error{Code: res.Code, Message: res.Message})
 						}
 						return &wire.ActionResult{View: a.authorizationView(r, res)}, nil
 					}
 				} else {
-					_ = a.record(err)
+					_ = a.recordFor(gen, err)
 				}
 				// Transport/offline or an unexpected node answer: render the usual diagnosis without prompting
 				// through an ordinary metadata read.
@@ -294,12 +294,13 @@ func (a *app) opReady(ctx context.Context, machine string, nodes nodeCaller) err
 	if machine == "" || nodes == nil {
 		return nil
 	}
+	gen := a.currentGen()
 	st, err := nodeAPI{call: nodes, machine: machine}.opStatus(ctx)
 	if err != nil {
-		return a.record(err)
+		return a.recordFor(gen, err)
 	}
 	if !st.Installed {
-		return a.record(&ext.Error{Code: codeMissing, Message: "op (the 1Password CLI) is not installed on that computer"})
+		return a.recordFor(gen, &ext.Error{Code: codeMissing, Message: "op (the 1Password CLI) is not installed on that computer"})
 	}
 	return nil
 }

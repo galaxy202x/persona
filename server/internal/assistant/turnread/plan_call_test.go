@@ -110,3 +110,57 @@ func TestPlanCallFinishedRequiresTheMatchingToolResult(t *testing.T) {
 		t.Fatal("an ended, rejected call must not leave an approval card")
 	}
 }
+
+// Parallel calls of one message are written one by one, some after the first call's card is up. They do not show that the
+// agent moved on; the call's own result or a later message does.
+func TestPermissionWithoutIDIgnoresItsOwnMessage(t *testing.T) {
+	at := time.Now()
+	input := json.RawMessage(`{"file_path":"/tmp/example.txt","old_string":"a","new_string":"b"}`)
+	ix := proto.Interaction{Kind: proto.IxPermission, ToolName: "Edit", ToolInput: input, CreatedAt: at}
+	call := proto.Item{ID: "call#0", Seq: 10, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
+		ToolName: "Edit", ToolUseID: "edit-call", ToolInput: input, AssistantRound: "round-1"}
+	noRound := call
+	noRound.AssistantRound = ""
+	later := func(seq int, round, kind string) proto.Item {
+		it := proto.Item{ID: "later", Seq: seq, TS: at.Add(time.Duration(seq) * time.Second), Role: "assistant", Kind: kind, AssistantRound: round}
+		if kind == proto.KindToolUse {
+			it.ToolName, it.ToolUseID = "Bash", "later-call"
+		} else {
+			it.Text = "Moving on."
+		}
+		return it
+	}
+	result := func(id string) proto.Item {
+		return proto.Item{ID: "result#0", Seq: 14, TS: at.Add(time.Minute), Role: "user", Kind: proto.KindToolResult, ToolUseID: id, Text: "ok"}
+	}
+	for _, tc := range []struct {
+		name  string
+		items []proto.Item
+		want  bool
+	}{
+		{"later calls of the same message", []proto.Item{call, later(11, "round-1", proto.KindToolUse), later(12, "round-1", proto.KindToolUse)}, false},
+		{"later text of the same message", []proto.Item{call, later(11, "round-1", proto.KindText)}, false},
+		{"a parallel call's result", []proto.Item{call, later(11, "round-1", proto.KindToolUse), result("later-call")}, false},
+		{"a call of a later message", []proto.Item{call, later(11, "round-1", proto.KindToolUse), later(12, "round-2", proto.KindToolUse)}, true},
+		{"text of a later message", []proto.Item{call, later(12, "round-2", proto.KindText)}, true},
+		{"its own result", []proto.Item{call, later(11, "round-1", proto.KindToolUse), result("edit-call")}, true},
+		{"its own result without rounds", []proto.Item{noRound, result("edit-call")}, true},
+		{"the call has no round", []proto.Item{noRound, later(12, "round-2", proto.KindToolUse)}, false},
+		{"the later item has no round", []proto.Item{call, later(12, "", proto.KindToolUse)}, false},
+		{"thinking has no round", []proto.Item{call, later(12, "", proto.KindThinking)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PlanCallFinished(ix, tc.items); got != tc.want {
+				t.Fatalf("finished = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPermissionCallIsNeverGuessed(t *testing.T) {
+	at := time.Now()
+	// A plan's call and result right before and after the card: a plan without an id takes them, a permission does not.
+	if PlanCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", CreatedAt: at}, planItems(at)) {
+		t.Fatal("a permission card without its tool call's id was ended by another call's result")
+	}
+}

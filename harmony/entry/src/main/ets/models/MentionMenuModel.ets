@@ -140,6 +140,7 @@ export class MentionMenuModel {
   private dirCache: Map<string, MentionFsEntry[] | null> = new Map();
   private workspacesCache: Map<string, MentionWorkspaceItem[]> = new Map();
   private workspacesLoadingKeys: Set<string> = new Set();
+  private workspacesCacheEpoch: number = 0;
   private fsDebounceTimer: number = -1;
   private fsRequestEpoch: number = 0;
   private debounceMs: number = FS_DEBOUNCE_MS;
@@ -165,14 +166,18 @@ export class MentionMenuModel {
     const scope = model.scope();
     const gen = model.connectionGeneration();
     const target = model.target();
-    if (
+    const hubChanged =
       this.model !== model ||
       this.ownerScope !== scope ||
-      this.ownerGeneration !== gen ||
-      this.ownerTarget !== target
-    ) {
+      this.ownerGeneration !== gen;
+    if (hubChanged || this.ownerTarget !== target) {
       this.close();
       this.dirCache.clear();
+      if (hubChanged) {
+        this.workspacesCacheEpoch++;
+        this.workspacesCache.clear();
+        this.workspacesLoadingKeys.clear();
+      }
     }
   }
 
@@ -352,6 +357,7 @@ export class MentionMenuModel {
   resetAllCaches(): void {
     this.close();
     this.dirCache.clear();
+    this.workspacesCacheEpoch++;
     this.workspacesCache.clear();
     this.workspacesLoadingKeys.clear();
   }
@@ -407,21 +413,27 @@ export class MentionMenuModel {
       return { action: 'context', nextDraft: next.text, nextCaret: next.caret, addedContext: true };
     }
 
-    const stripped = replaceMentionToken(currentDraft, token, '');
-    this.close();
-
     if (row.kind === 'workspace' && row.workspace) {
+      if (currentDraft.slice(token.start, token.end) !== '@' + token.query) return { action: 'none' };
+      const stripped = replaceMentionToken(currentDraft, token, '');
+      this.close();
       const payload = buildWorkspaceMentionContext(row.workspace, model.machineName(row.workspace.machineId), contextLabels);
       const added = await model.addMentionContext(payload);
-      return { action: 'context', nextDraft: stripped.text, nextCaret: stripped.caret, addedContext: added };
+      if (!added || !model.owns(gen, scope) || model.target() !== target) return { action: 'none' };
+      return { action: 'context', nextDraft: stripped.text, nextCaret: stripped.caret, addedContext: true };
     }
 
     if (row.kind === 'session' && row.session) {
+      if (currentDraft.slice(token.start, token.end) !== '@' + token.query) return { action: 'none' };
+      const stripped = replaceMentionToken(currentDraft, token, '');
+      this.close();
       const payload = buildSessionMentionContext(row.session, contextLabels);
       const added = await model.addMentionContext(payload);
-      return { action: 'context', nextDraft: stripped.text, nextCaret: stripped.caret, addedContext: added };
+      if (!added || !model.owns(gen, scope) || model.target() !== target) return { action: 'none' };
+      return { action: 'context', nextDraft: stripped.text, nextCaret: stripped.caret, addedContext: true };
     }
 
+    this.close();
     return { action: 'none' };
   }
 
@@ -491,7 +503,11 @@ export class MentionMenuModel {
       } finally {
         if (this.epoch === epoch && this.fsRequestEpoch === reqEpoch) {
           this.loading = false;
-          this.recompute();
+          if (!this.open || this.model !== model || !model.owns(gen, scope) || model.target() !== target) {
+            this.close();
+          } else {
+            this.recompute();
+          }
         }
       }
     };
@@ -509,6 +525,7 @@ export class MentionMenuModel {
   private async ensureWorkspaces(model: ClientModel, scope: string, gen: number): Promise<void> {
     const key = this.hubWorkspaceKey(scope, gen);
     if (this.workspacesCache.has(key) || this.workspacesLoadingKeys.has(key)) return;
+    const cacheEpoch = this.workspacesCacheEpoch;
     this.workspacesLoadingKeys.add(key);
     try {
       const reply = await model.repo().call(
@@ -516,17 +533,19 @@ export class MentionMenuModel {
         'GET',
         {},
         '',
-        (): boolean => model.owns(gen, scope),
+        (): boolean => cacheEpoch === this.workspacesCacheEpoch && model.owns(gen, scope),
       );
-      if (!model.owns(gen, scope)) return;
+      if (cacheEpoch !== this.workspacesCacheEpoch || !model.owns(gen, scope)) return;
       this.workspacesCache.set(key, parseWorkspaces(reply));
-      if (this.open && this.model === model && this.ownerScope === scope && this.ownerGeneration === gen) {
-        this.recompute();
-      }
     } catch (_) {
       // Workspaces unavailable; files & sessions remain usable.
     } finally {
-      this.workspacesLoadingKeys.delete(key);
+      if (cacheEpoch === this.workspacesCacheEpoch) {
+        this.workspacesLoadingKeys.delete(key);
+        if (this.open && this.model === model && this.ownerScope === scope && this.ownerGeneration === gen) {
+          this.recompute();
+        }
+      }
     }
   }
 

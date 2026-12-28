@@ -26,21 +26,46 @@ const SLOP = 5;
 
 /** What a row dropped into another group does: the sidebar moves the chat (lib/conversation-groups-save.ts). */
 export type GroupDrop = (group: string) => void;
+/** What a pinned row reordered inside Pinned does: persists the new visible Pinned order (lib/leader-order-save.ts). */
+export type PinReorder = (order: string[]) => void;
 
 const TARGET = "[data-arrange-row], [data-group-row], [data-arrange-group-head], [data-arrange-group]";
 const AGENTS_DROP = "[data-sidebar-agents-dropzone]";
 const groupAround = (el: HTMLElement) => el.closest<HTMLElement>("[data-arrange-group]")?.dataset.arrangeGroup;
 const rowId = (row: HTMLElement) => row.dataset.arrangeRow ?? row.dataset.groupRow;
+const pinItemOf = (el: Element | null) => el?.closest<HTMLElement>("[data-direction-drag-item]") ?? null;
+
+function reorderIds(ids: readonly string[], fromId: string, targetId: string, after: boolean): string[] {
+  const next = [...ids];
+  const fromIndex = next.indexOf(fromId);
+  const targetIndex = next.indexOf(targetId);
+  if (fromIndex < 0 || targetIndex < 0 || fromIndex === targetIndex) return next;
+  next.splice(fromIndex, 1);
+  const nextTargetIndex = next.indexOf(targetId);
+  next.splice(after ? nextTargetIndex + 1 : nextTargetIndex, 0, fromId);
+  return next;
+}
 
 /** Where a release would put the row: into a group (its capsule is marked, or the row under the pointer where the order
- *  counts), or beside the row `to` of its own group. */
-interface Landing { el: HTMLElement; mark: "into" | "before" | "after"; group?: string; to?: string }
+ *  counts), beside a pinned item inside Pinned (`pinTo`), or beside the row `to` of its own group. */
+interface Landing { el: HTMLElement; mark: "into" | "before" | "after"; group?: string; to?: string; pinTo?: string }
 
 /** `at`: where the pointer is by now, for a press that was there before this module (hold-arrange-trigger.ts). */
-export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent, rows: () => readonly Session[], onGroup?: GroupDrop, at?: PointerEvent) {
+export function armHold(
+  list: HTMLElement,
+  row: HTMLElement,
+  down: PointerEvent,
+  rows: () => readonly Session[],
+  onGroup?: GroupDrop,
+  at?: PointerEvent,
+  onPinReorder?: PinReorder,
+) {
   const id = rowId(row);
   if (!id) return;
   const from = groupAround(row) ?? "";
+  const sourcePinItem = pinItemOf(row);
+  const sourcePinId = sourcePinItem?.dataset.directionDragItem;
+  const pinContainer = sourcePinItem?.parentElement ?? null;
   let lifted = false;
   let held = false; // lifted by the hold: the order can change too
   let cancelled = false;
@@ -64,7 +89,17 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
     const ids = rows().map((c) => c.session_id);
     return ids.indexOf(id) < ids.indexOf(to) ? "after" : "before";
   };
-  const landing = (hit: Element | null): Landing | null => {
+  const landing = (hit: Element | null, clientY: number): Landing | null => {
+    if (onPinReorder && sourcePinId && pinContainer) {
+      const targetPin = pinItemOf(hit);
+      const targetId = targetPin?.dataset.directionDragItem;
+      if (targetPin && targetId && targetPin.parentElement === pinContainer) {
+        if (targetId === sourcePinId) return null;
+        const box = targetPin.getBoundingClientRect();
+        const after = clientY > box.top + box.height / 2;
+        return { el: targetPin, mark: after ? "after" : "before", pinTo: targetId };
+      }
+    }
     const at = hit?.closest<HTMLElement>(TARGET);
     if (!at || at === row || !list.contains(at)) return null;
     const to = held && row.dataset.arrangeRow ? at.dataset.arrangeRow : undefined;
@@ -110,7 +145,7 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
     if (e.pointerId !== down.pointerId) return;
     if (!lifted) {
       if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) <= SLOP) return;
-      if (!onGroup) return end();
+      if (!onGroup && !(onPinReorder && sourcePinId)) return end();
       window.clearTimeout(timer);
       lift();
     }
@@ -124,7 +159,7 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
       return;
     }
     markAgents(null);
-    mark(landing(hit));
+    mark(landing(hit, e.clientY));
   }
   function up(e: PointerEvent) {
     if (e.pointerId !== down.pointerId) return;
@@ -149,6 +184,15 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
       if (aimed?.group !== undefined) void import("../../lib/conversation-groups-save").then((m) => m.sayGroupHold("changed"));
       return;
     }
+    // Same-section Pinned reorder: keep existing visible IDs in order and persist via onPinReorder.
+    if (landed.pinTo && sourcePinId && pinContainer && onPinReorder) {
+      const currentIds = [...pinContainer.children]
+        .map((child) => (child as HTMLElement).dataset?.directionDragItem)
+        .filter((item): item is string => Boolean(item));
+      const next = reorderIds(currentIds, sourcePinId, landed.pinTo, landed.mark === "after");
+      if (next.some((item, idx) => item !== currentIds[idx])) onPinReorder(next);
+      return;
+    }
     // Crossing groups is one conditional operation, never a second unconditional chat-order write.
     if (landed.group !== undefined) return onGroup?.(landed.group);
     if (landed.to && landed.to !== moved && row.dataset.arrangeRow) void moveConversation(rows(), moved, landed.to);
@@ -164,9 +208,11 @@ export function armHold(list: HTMLElement, row: HTMLElement, down: PointerEvent,
     cancelled = true;
     settle();
   }
-  // a row is a link: while held, the browser's own drag of it never starts
+  // A row (or its draggable wrapper) must not start a browser-native drag while hold-arrange owns the pointer;
+  // stop propagation too so ancestor onDragStart handlers never enter a native drag state that has no dragend.
   function noDrag(e: DragEvent) {
     e.preventDefault();
+    e.stopPropagation();
   }
   window.addEventListener("pointermove", move, capture);
   window.addEventListener("pointerup", up, capture);

@@ -20,12 +20,15 @@ const connectorID = "nextcloud"
 const pageUI = "files"
 
 type app struct {
-	mu       sync.RWMutex
-	client   *client
-	hub      hubNotifier
-	receipts *writeStore
-	lastOK   time.Time
-	lastErr  error
+	noteDrafts  []*noteDraft
+	reviewClock func() time.Time
+	noteGate    chan struct{}
+	mu          sync.RWMutex
+	client      *client
+	hub         hubNotifier
+	receipts    *writeStore
+	lastOK      time.Time
+	lastErr     error
 }
 
 type hubNotifier interface{ Invalidate(string) error }
@@ -40,6 +43,30 @@ type connectorTextResponse struct {
 
 func newApp() *app { return &app{client: newClient("", "", ""), receipts: newWriteStore("")} }
 
+func toHubNotifier(hub *ext.Hub) hubNotifier {
+	if hub == nil {
+		return nil
+	}
+	return hub
+}
+
+func closeClientIdle(c *client) {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
+
+func (a *app) clearCredentials() {
+	a.mu.Lock()
+	old := a.client
+	a.dropNoteLocked("")
+	a.client = newClient("", "", "")
+	a.hub = nil
+	a.lastOK, a.lastErr = time.Time{}, nil
+	a.mu.Unlock()
+	closeClientIdle(old)
+}
+
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	if in == nil {
 		return nil, errors.New("missing init parameters")
@@ -49,35 +76,48 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	if cfgTrimmed := bytes.TrimSpace(in.InitializeParams.Config); len(cfgTrimmed) > 0 && !bytes.Equal(cfgTrimmed, []byte("null")) {
 		if err := checkStrictJSONObject(cfgTrimmed, maxArgsBytes, true); err != nil {
+			a.clearCredentials()
 			return nil, errors.New("invalid Nextcloud configuration")
 		}
 		if err := checkTopLevelKeyCase(cfgTrimmed, false, "instance_url"); err != nil {
+			a.clearCredentials()
 			return nil, errors.New("invalid Nextcloud configuration")
 		}
 	}
 	if err := in.Config(&cfg); err != nil {
+		a.clearCredentials()
 		return nil, err
 	}
 	store, err := openWriteStore(in.Info().DataDir)
 	if err != nil {
+		a.clearCredentials()
 		return nil, err
 	}
+	notifier := toHubNotifier(hub)
 	if strings.TrimSpace(cfg.InstanceURL) == "" && strings.TrimSpace(in.Secrets["username"]) == "" && strings.TrimSpace(in.Secrets["app_password"]) == "" {
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.client, a.hub, a.receipts = newClient("", "", ""), hub, store
+		old := a.client
+		a.dropNoteLocked("")
+		a.client, a.hub, a.receipts = newClient("", "", ""), notifier, store
 		a.lastOK, a.lastErr = time.Time{}, nil
+		a.mu.Unlock()
+		closeClientIdle(old)
 		return nil, nil
 	}
 	base, err := instanceURL(cfg.InstanceURL)
 	if err != nil {
+		a.clearCredentials()
 		return nil, err
 	}
+	next := newClient(base, in.Secrets["username"], in.Secrets["app_password"])
+	next.locale = in.Hub.Locale
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.client, a.hub, a.receipts = newClient(base, in.Secrets["username"], in.Secrets["app_password"]), hub, store
-	a.client.locale = in.Hub.Locale
+	old := a.client
+	a.dropNoteLocked("")
+	a.client, a.hub, a.receipts = next, notifier, store
 	a.lastOK, a.lastErr = time.Time{}, nil
+	a.mu.Unlock()
+	closeClientIdle(old)
 	return nil, nil
 }
 
@@ -147,11 +187,13 @@ func isServiceHealthError(err error) bool {
 	return errors.Is(err, errToken) || errors.Is(err, errRateLimited) || errors.Is(err, errUnavailable) || errors.Is(err, errServer)
 }
 
+func affectsConnectionHealth(err error) bool {
+	return err == nil || !errors.Is(err, context.Canceled) && isServiceHealthError(err)
+}
+
 func (a *app) record(err error) {
-	if err != nil {
-		if errors.Is(err, context.Canceled) || !isServiceHealthError(err) {
-			return
-		}
+	if !affectsConnectionHealth(err) {
+		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -206,12 +248,17 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		Args         json.RawMessage `json:"args"`
 		RequestID    string          `json:"request_id"`
 	}
-	if len(raw) > maxConnectorParamBytes {
+	limit := maxConnectorParamBytes
+	noteWrite := method == "actions.describe" || method == "actions.do"
+	if method == "tools.call" || noteWrite {
+		limit = maxNoteInputBytes + (16 << 10)
+	}
+	if len(raw) > limit {
 		return nil, &ext.Error{Code: "invalid", Message: "connector parameters exceed limit"}
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-		if err := checkStrictJSONObject(trimmed, maxConnectorParamBytes, true); err != nil {
+		if err := checkStrictJSONObject(trimmed, limit, true); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "invalid connector parameters"}
 		}
 		if err := checkTopLevelKeyCase(trimmed, false, "contribution", "name", "args", "request_id"); err != nil {
@@ -220,6 +267,10 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		if err := json.Unmarshal(trimmed, &in); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "invalid connector parameters"}
 		}
+	}
+	largeNote := method == "tools.call" && in.Name == prepareNoteTool || noteWrite && in.Name == createNoteAction
+	if len(raw) > maxConnectorParamBytes && (!largeNote || len(raw)-len(in.Args) > 16<<10) {
+		return nil, &ext.Error{Code: "invalid", Message: "connector parameters exceed limit"}
 	}
 	if in.Contribution != "" && in.Contribution != connectorID {
 		return nil, ext.NoContribution(in.Contribution)
@@ -240,14 +291,14 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "actions.list":
 		return connectorToolsResponse{Tools: actionTools}, nil
 	case "actions.describe":
-		return describeAction(in.Name, in.Args)
+		return a.describeConnectorNote(in.Name, in.Args)
 	case "actions.do":
 		if err := validRequestID(in.RequestID); err != nil {
 			return nil, errors.New("actions.do needs a nonempty request_id of at most 128 characters")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		return a.doAction(ctx, in.RequestID, in.Name, in.Args)
+		return a.commitConnectorNote(ctx, in.RequestID, in.Name, in.Args)
 	}
 	return nil, ext.UnknownMethod("connector." + method)
 }

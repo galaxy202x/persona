@@ -59,6 +59,7 @@ export class WorkSessionList {
   private pending?: Promise<void>;
   private controller?: AbortController;
   private refreshQueued = false;
+  private moreQueued = false;
   private failed: Action = "load";
   private cursor?: string;
   private revision?: string;
@@ -86,6 +87,8 @@ export class WorkSessionList {
     this.controller = undefined;
     this.pending = undefined;
     this.refreshQueued = false;
+    this.moreQueued = false;
+    if (this.snapshot.loading) this.publish({ loading: false });
   }
 
   private publish(patch: Partial<Snapshot>) {
@@ -94,27 +97,45 @@ export class WorkSessionList {
   }
 
   private run(action: Action): Promise<void> {
-    if (this.pending) return this.pending;
+    if (this.pending) {
+      if (action === "more") this.moreQueued = true;
+      return this.pending;
+    }
     const controller = this.controller = new AbortController();
     const { signal } = controller;
     return this.pending = Promise.resolve().then(async () => {
       if (signal.aborted) return;
       this.publish({ loading: true, error: null });
       try {
-        do {
-          this.refreshQueued = false;
-          this.failed = action;
-          const depth = action === "more" ? this.depth + PAGE_SIZE : this.depth;
+        let step: Action = action;
+        let targetDepth = step === "more" ? this.depth + PAGE_SIZE : this.depth;
+        for (;;) {
+          if (signal.aborted) return;
+          this.failed = step;
           try {
-            if (action === "more" && this.cursor) await this.append(this.cursor, signal);
-            else await this.readPrefix(depth, signal);
+            if (step === "more" && this.cursor) await this.append(this.cursor, signal);
+            else await this.readPrefix(targetDepth, signal);
           } catch (error) {
             if (!expired(error) || signal.aborted) throw error;
-            await this.readPrefix(depth, signal);
+            await this.readPrefix(targetDepth, signal);
           }
-          if (!signal.aborted) this.depth = depth;
-          action = "load";
-        } while (!signal.aborted && this.refreshQueued);
+          if (signal.aborted) return;
+          this.depth = targetDepth;
+          if (this.refreshQueued) {
+            const expand = this.moreQueued && Boolean(this.cursor);
+            this.refreshQueued = false;
+            this.moreQueued = false;
+            step = "load";
+            targetDepth = expand ? this.depth + PAGE_SIZE : this.depth;
+          } else if (this.moreQueued) {
+            this.moreQueued = false;
+            if (!this.cursor) break;
+            step = "more";
+            targetDepth = this.depth + PAGE_SIZE;
+          } else {
+            break;
+          }
+        }
       } catch (error) {
         if (signal.aborted) return;
         this.publish({ error: errorText(error) });
@@ -123,6 +144,8 @@ export class WorkSessionList {
         if (!signal.aborted) {
           this.pending = undefined;
           this.controller = undefined;
+          this.refreshQueued = false;
+          this.moreQueued = false;
           this.publish({ loading: false });
         }
       }

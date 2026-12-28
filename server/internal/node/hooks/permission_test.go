@@ -203,8 +203,10 @@ func TestDecidePermissionOrder(t *testing.T) {
 		{"refused with a receipt", permissionAnswers{res: proto.Resolution{Allow: new(false), ReceiptMessage: "receipt", Message: "message"}, answered: true}, terminal + ask, DenyPermission("receipt"), nil},
 		{"refused with a message", permissionAnswers{res: proto.Resolution{Allow: new(false), Message: "message"}, answered: true}, terminal + ask, DenyPermission("message"), nil},
 		{"approved once", permissionAnswers{res: yes, answered: true}, terminal + ask + approved, AllowPermission(), nil},
-		{"always", permissionAnswers{res: always, answered: true}, terminal + ask + "tainted?, " + approved, AllowPermissionForSession("Bash"), nil},
-		{"always, tainted meanwhile", permissionAnswers{res: always, answered: true, later: permissionFacts{tainted: true}}, terminal + ask + "tainted?, " + approved, AllowPermission(), nil},
+		{"always", permissionAnswers{res: always, answered: true}, terminal + ask + mayHold + approved, AllowPermissionForSession("Bash"), nil},
+		{"always, tainted meanwhile", permissionAnswers{res: always, answered: true, later: permissionFacts{tainted: true}}, terminal + ask + "guest?, visitor?, assistant?, tainted?, " + approved, AllowPermission(), nil},
+		{"always, visitor", permissionAnswers{res: always, answered: true, now: permissionFacts{visitor: true}, later: permissionFacts{visitor: true}}, terminal + ask + "guest?, visitor?, " + approved, AllowPermission(), nil},
+		{"always, read-only", permissionAnswers{res: always, answered: true, now: permissionFacts{readOnly: true}, later: permissionFacts{readOnly: true}}, terminal + ask + mayHold + approved, AllowPermission(), nil},
 		{"always, of a guest", permissionAnswers{res: always, answered: true, now: permissionFacts{guest: true}}, terminal + ask + approved, AllowPermission(), nil},
 		{"always, of an assistant", permissionAnswers{res: always, answered: true, now: ofAny}, assistant + askAlways + "plan mode, receipt ix_card [tool:Bash] ", AllowPermission(), nil},
 		{"an Inbox conversation's Bash has no always", permissionAnswers{res: yes, answered: true, now: ofInbox},
@@ -251,16 +253,23 @@ func TestPermissionDecision(t *testing.T) {
 // permissionModel is the order written a second time, as what each step adds to the notes and whether it ends the call.
 func permissionModel(a permissionAnswers) (decision string, err error, asked []string) {
 	did := func(steps ...string) { asked = append(asked, steps...) }
-	// holds asks the facts that take a session's grants away, up to the first that is so.
-	holds := func(f permissionFacts) bool {
+	// holdsSession asks the same live facts without clearing fold grants.
+	holdsSession := func(f permissionFacts) bool {
 		for _, fact := range []struct {
 			name string
 			is   bool
 		}{{"guest?", f.guest}, {"visitor?", f.visitor}, {"assistant?", f.assistant}, {"tainted?", f.tainted}, {"read-only?", f.readOnly}} {
 			if did(fact.name); fact.is {
-				did("clear grants")
 				return false
 			}
+		}
+		return true
+	}
+	// holds asks the facts that take a session's grants away, up to the first that is so.
+	holds := func(f permissionFacts) bool {
+		if !holdsSession(f) {
+			did("clear grants")
+			return false
 		}
 		return true
 	}
@@ -328,7 +337,7 @@ func permissionModel(a permissionAnswers) (decision string, err error, asked []s
 			did("grant " + a.inner)
 		}
 		if !a.folded {
-			if did("tainted?"); !a.later.tainted {
+			if holdsSession(a.later) {
 				decision = "allow for the session " + cmp.Or(a.tool, "Bash")
 			}
 		}

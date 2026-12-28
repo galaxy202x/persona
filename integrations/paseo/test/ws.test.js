@@ -334,3 +334,141 @@ test('send returns false without throwing on unwritable or throwing sockets, and
   sock.emit('close')
   assert.equal(timers[0].cleared, true, 'socket close must clear the fallback destroy timer')
 })
+
+test('end does not leak a destroy timer when socket.end synchronously emits close, and finish releases buffered frames', (t) => {
+  const timers = []
+  const origSetTimeout = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === 1000) {
+      const handle = { fn, cleared: false, unref() { return this } }
+      timers.push(handle)
+      return handle
+    }
+    return origSetTimeout(fn, ms, ...args)
+  })
+
+  const sock = fakeSocket()
+  sock.end = () => {
+    sock.destroyed = true
+    sock.emit('close')
+  }
+  const ws = new WsClient(sock)
+  // Feed a partial fragmented frame so rx and parts hold buffered data before close.
+  sock.emit('data', frame(0x1, Buffer.from('partial-chunk'), { fin: false }))
+  sock.emit('data', Buffer.from([0x80, 10, 0x61])) // incomplete continuation frame in rx
+  assert.ok(ws.parts.length > 0 && ws.size > 0 && ws.rx.length > 0)
+
+  ws.close(1000, 'bye')
+  assert.equal(timers.length, 0, 'synchronous close during socket.end must not arm a leaked endTimer')
+  assert.equal(ws.parts.length, 0, 'finish must release accumulated fragment buffers')
+  assert.equal(ws.size, 0, 'finish must reset accumulated fragment size')
+  assert.equal(ws.rx.length, 0, 'finish must release unread rx buffer chunks')
+})
+
+test('dialWebSocket detaches handshake listeners on failure and fails cleanly when socket.write throws', async (t) => {
+  const { createServer: createTcpServer } = await import('node:net')
+  const tcp = createTcpServer((srv) => {
+    srv.once('data', () => {
+      // Hold connection open past timeoutMs, then write 101 after timeout already failed the dial.
+      setTimeout(() => {
+        try { srv.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n') } catch {}
+        srv.destroy()
+      }, 60).unref()
+    })
+  })
+  await new Promise((r) => tcp.listen(0, '127.0.0.1', r))
+  t.after(() => tcp.close())
+
+  // Track socket created during dial by watching prototype listeners via Socket.prototype.on? No: verify directly
+  // via a minimal socket hook on a unit-level dialWebSocket test using a custom Socket.prototype.write throw,
+  // and verify timeout removes onData listener before late bytes arrive.
+  const { Socket } = await import('node:net')
+  const origWrite = Socket.prototype.write
+  t.mock.method(Socket.prototype, 'write', function writeHook(...args) {
+    if (typeof args[0] === 'string' && args[0].includes('GET /throw-write ')) {
+      throw new Error('sync write boom')
+    }
+    return origWrite.apply(this, args)
+  })
+  await assert.rejects(
+    dialWebSocket({ port: tcp.address().port, path: '/throw-write', timeoutMs: 200 }),
+    /sync write boom/,
+  )
+
+  const seenSockets = []
+  const origDestroy = Socket.prototype.destroy
+  t.mock.method(Socket.prototype, 'destroy', function destroyHook(...args) {
+    seenSockets.push(this)
+    return origDestroy.apply(this, args)
+  })
+  await assert.rejects(
+    dialWebSocket({ port: tcp.address().port, path: '/timeout-test', timeoutMs: 20 }),
+    /timed out/,
+  )
+  assert.ok(seenSockets.length >= 1)
+  assert.equal(seenSockets.at(-1).listenerCount('data'), 0, 'fail() must detach onData listener')
+})
+
+test('seeded WsClient lifecycle interleavings emit close once without leaking endTimer or buffers', (t) => {
+  const activeTimers = new Set()
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === 1000) {
+      const handle = { fn, unref() { return this } }
+      activeTimers.add(handle)
+      return handle
+    }
+    return origSetTimeout(fn, ms, ...args)
+  })
+  t.mock.method(globalThis, 'clearTimeout', (handle) => {
+    if (activeTimers.delete(handle)) return
+    return origClearTimeout(handle)
+  })
+
+  function nextRand(state) {
+    state.v ^= state.v << 13
+    state.v ^= state.v >>> 17
+    state.v ^= state.v << 5
+    return (state.v >>> 0)
+  }
+
+  for (let seed = 1; seed <= 120; seed++) {
+    activeTimers.clear()
+    const rng = { v: seed }
+    const syncClose = (nextRand(rng) % 2) === 0
+    const sock = fakeSocket()
+    sock.end = () => {
+      if (syncClose && !sock.destroyed) {
+        sock.destroyed = true
+        sock.emit('close')
+      }
+    }
+    const ws = new WsClient(sock, (nextRand(rng) % 2) ? frame(0x1, Buffer.from('rest-msg')) : undefined)
+    let closeCount = 0
+    ws.on('close', () => { closeCount++ })
+    ws.on('error', () => {})
+
+    const ops = [
+      () => sock.emit('data', frame(0x1, Buffer.from('hello'))),
+      () => sock.emit('data', frame(0x1, Buffer.from('frag'), { fin: false })),
+      () => sock.emit('data', frame(0x8, Buffer.from([0x03, 0xe8]))),
+      () => ws.send('outbound'),
+      () => ws.close(1000, 'client'),
+      () => sock.emit('close'),
+      () => sock.emit('error', new Error('reset')),
+    ]
+    for (let step = 0; step < 7; step++) {
+      ops[nextRand(rng) % ops.length]()
+    }
+    ws.close(1000, 'cleanup')
+    if (!ws.socketClosed) {
+      sock.destroyed = true
+      sock.emit('close')
+    }
+    assert.equal(closeCount, 1, `seed ${seed}: close must fire once`)
+    assert.equal(activeTimers.size, 0, `seed ${seed}: endTimer must never leak after socket close`)
+    assert.equal(ws.parts.length, 0, `seed ${seed}: parts must be cleared`)
+    assert.equal(ws.rx.length, 0, `seed ${seed}: rx must be cleared`)
+  }
+})

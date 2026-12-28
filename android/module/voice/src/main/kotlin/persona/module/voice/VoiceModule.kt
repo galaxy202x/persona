@@ -43,8 +43,7 @@ object VoiceModule : PersonaModule {
         private fun api(): VoiceExtensions {
             if (!hub.isCurrent()) throw CancellationException("Pairing changed")
             val address = hub.address() ?: throw persona.core.hub.HubFailure(persona.core.hub.HubError.NoNetwork)
-            return HttpVoiceExtensions(address, hub.token, hub.http, hub::isCurrent,
-                legacy = { "extensions" !in hub.features.value })
+            return HttpVoiceExtensions(address, hub.token, hub.http, hub::isCurrent)
         }
         override suspend fun voiceExtension() = api().voiceExtension()
         override suspend fun info(extensionId: String, manager: String?) = api().info(extensionId, manager)

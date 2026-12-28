@@ -32,10 +32,10 @@ class HttpExtensionWebBundleTest {
 
     private fun json(text: String) = MockResponse().setHeader("Content-Type", "application/json; charset=utf-8").setBody(text)
 
-    @Test fun discoveryOptsInOnlyOnCapableModernConnections() = runBlocking {
+    @Test fun discoveryOptsInOnlyOnCapableConnections() = runBlocking {
         ProtocolCompatibilityMockServer().use { server ->
-            for ((capable, legacy) in listOf(true to false, false to false, true to true)) {
-                val management = HttpExtensionManagement({ _, _, _, _ -> error("unexpected route") }, legacy = legacy,
+            for (capable in listOf(true, false)) {
+                val management = HttpExtensionManagement({ _, _, _, _ -> error("unexpected route") },
                     webBundleCapable = capable, discover = { path, headers ->
                         val request = Request.Builder().url(server.url(path))
                         headers.forEach { (key, value) -> request.header(key, value) }
@@ -44,9 +44,9 @@ class HttpExtensionWebBundleTest {
                 server.enqueue(json("""{"ui":[]}"""))
                 management.uiPlaces("nav_page")
                 val request = server.takeRequest()
-                assertEquals(if (legacy) "/api/v1/plugins/-/ui?placement=nav_page" else "/api/v1/extensions/-/ui?placement=nav_page", request.path)
+                assertEquals("/api/v1/extensions/-/ui?placement=nav_page", request.path)
                 assertEquals("android", request.getHeader("X-Persona-UI-Platform"))
-                assertEquals(if (capable && !legacy) "web_bundle" else null, request.getHeader("X-Persona-UI-Capabilities"))
+                assertEquals(if (capable) "web_bundle" else null, request.getHeader("X-Persona-UI-Capabilities"))
             }
         }
     }

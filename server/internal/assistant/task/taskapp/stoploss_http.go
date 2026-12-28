@@ -413,8 +413,13 @@ func ApplyStopLossEffects(
 }
 
 // SweepExpiredStopLoss transitions expired directives in ctrl, broadcasts the updated snapshot over
-// ControlLane, and wakes drain-deferred held messages/starts whenever at least one directive expired.
+// ControlLane, and wakes drain-deferred held messages/starts whenever at least one directive expired
+// or a pending fallback recovery became authoritative.
 func SweepExpiredStopLoss(ctx context.Context, ctrl *stoploss.Controller, devs any, observeErr func(error)) int64 {
+	return sweepExpiredStopLoss(ctx, ctrl, devs, observeErr, nil)
+}
+
+func sweepExpiredStopLoss(ctx context.Context, ctrl *stoploss.Controller, devs any, observeErr func(error), afterExpire func()) int64 {
 	if ctrl == nil {
 		return 0
 	}
@@ -425,8 +430,15 @@ func SweepExpiredStopLoss(ctx context.Context, ctrl *stoploss.Controller, devs a
 		}
 		return 0
 	}
-	if n <= 0 {
+	if afterExpire != nil {
+		afterExpire()
+	}
+	healedSnap, healed := ctrl.ConsumeHealBroadcast()
+	if n <= 0 && !healed {
 		return 0
+	}
+	if healed {
+		snap = healedSnap
 	}
 	if bc, ok := devs.(interface {
 		BroadcastStopLoss(context.Context, proto.StopLossSnapshot) (int, int)

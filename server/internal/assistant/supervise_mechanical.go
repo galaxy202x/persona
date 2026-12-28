@@ -22,7 +22,7 @@ func (s *Service) screenMechanicalSignals(ctx context.Context, list []superviseS
 		return true
 	})
 	if len(quiet) > 0 {
-		s.turnsTold(ctx, quiet)
+		s.turnsOutdated(ctx, quiet) // nobody got them: a judgment put back raises its stop again (task_turns.go)
 		s.ackSupervisePending(quiet)
 		s.logf("supervise: %d routine signal(s) suppressed by task state or recent owner input", len(quiet))
 	}

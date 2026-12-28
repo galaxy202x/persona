@@ -201,9 +201,10 @@ func TestTaskDispatchPreparesWorkspaceOnNode(t *testing.T) {
 			}
 			if tc.occupied {
 				owner, err := h.s.createTodo(ctx, "Current writer", "", "other-chat", "")
-				if err != nil || !h.s.preclaimWorkspace(ctx, "box", "/code/app", owner.ID) {
-					t.Fatal("occupy source", err)
+				if err != nil {
+					t.Fatal(err)
 				}
+				reserveTestWorkspace(t, h.s, "/code/app", owner.ID, false)
 			}
 			task := map[string]any{"title": "Prepare an isolated task", "prompt": "Complete the task", "machine": "box",
 				"cwd": "/code/app", "permission": "bypassPermissions"}

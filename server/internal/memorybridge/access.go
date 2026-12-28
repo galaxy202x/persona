@@ -93,11 +93,11 @@ func effectiveDomain(space, domain string) (string, bool) {
 	}
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	if domain == "" {
-		switch space {
+		switch spaceNorm := strings.ToLower(strings.TrimSpace(space)); spaceNorm {
 		case "":
 			domain = "general"
 		case "life", "health":
-			domain = space
+			domain = spaceNorm
 		default:
 			domain = "work"
 		}

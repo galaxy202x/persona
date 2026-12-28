@@ -64,6 +64,13 @@ it("shows a failed first read with Retry, as before", async () => {
   expect(host.textContent).toContain("#old");
 });
 
+it("strips a trailing HTTP status tail from a failed detail read", async () => {
+  render();
+  await json(reads()[0], { user_message: "Entry could not be loaded." }, 500);
+  expect(host.textContent).toContain("Entry could not be loaded.");
+  expect(host.textContent).not.toContain("HTTP 500");
+});
+
 it("keeps the detail but shows a failed read after saving tags, and Retry reads it again without saving again", async () => {
   render();
   await json(reads()[0], entry(["old"]));

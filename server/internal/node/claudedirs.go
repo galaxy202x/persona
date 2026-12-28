@@ -210,7 +210,7 @@ func (n *Node) needsFreshClaudeDirScan(snapshot claudeDirsSnapshot, resolve func
 	if !snapshot.scanComplete {
 		return false
 	}
-	live := n.newClaudeLiveIndex(snapshot.byPID)
+	live := mcpcatalog.NewLiveIndex(snapshot.byPID, n.expandClaudeDir)
 	for _, candidate := range snapshot.candidates {
 		onlyAutomatic := len(candidate.sources) > 0
 		for source := range candidate.sources {
@@ -263,7 +263,7 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 	seen := make(map[string]bool)
 	expired := map[string][]string{}
 	own := n.lazyOwnPersona()
-	live := n.newClaudeLiveIndex(snapshot.byPID)
+	live := mcpcatalog.NewLiveIndex(snapshot.byPID, n.expandClaudeDir)
 	for i, candidate := range snapshot.candidates {
 		dir := candidate.dir
 		real, err := memoResolve(dir)
@@ -294,7 +294,7 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 // deliberately conservative: a root another source names, an explicit root, a live root, a non-temporary root, or a
 // scan that could not be completed all keep it. Only a completed scan with no live claude using it proves it expired.
 func (n *Node) expiredTemporaryClaudeDir(dir, real string, sources map[string]bool, explicit []string,
-	explicitKnown bool, live *claudeLiveIndex, scanComplete bool) bool {
+	explicitKnown bool, live *mcpcatalog.LiveIndex, scanComplete bool) bool {
 	return claude.ExpiredTemporaryDir(
 		dir, real, sources, explicit, explicitKnown,
 		n.claudeDirTemporary(dir, real), live.Live(dir, real), scanComplete,
@@ -309,12 +309,6 @@ func (n *Node) claudeDirExplicit(dir, real string, explicit []string) bool {
 func (n *Node) claudeDirTemporary(dir, real string) bool {
 	return usageTempDir(filepath.Clean(n.expandClaudeDir(dir))) ||
 		(real != "" && usageTempDir(filepath.Clean(real)))
-}
-
-type claudeLiveIndex = mcpcatalog.LiveIndex
-
-func (n *Node) newClaudeLiveIndex(byPID map[int]string) *claudeLiveIndex {
-	return mcpcatalog.NewLiveIndex(byPID, n.expandClaudeDir)
 }
 
 // projectDirs: the projects directory of each config directory. Two config directories may share one through a
@@ -630,7 +624,7 @@ func (n *Node) claudeSessionSearchDirsUncached() []string {
 	own := n.lazyOwnPersona()
 	dirs := make([]string, 0, len(snapshot.candidates))
 	seen := make(map[string]bool, len(snapshot.candidates))
-	live := n.newClaudeLiveIndex(snapshot.byPID)
+	live := mcpcatalog.NewLiveIndex(snapshot.byPID, n.expandClaudeDir)
 	var defaultReal string
 	for i, c := range snapshot.candidates {
 		if c.dir == "" {
@@ -1013,8 +1007,6 @@ func (n *Node) sessionRun(id string) (claudeRun, bool) {
 // The regex builder lives in node/agentexec/claude; the node keeps the symbol for its callers.
 func envVarRe(name string) *regexp.Regexp { return claude.EnvVarRe(name) }
 
-func claudeEnvFlag(value string) bool { return mcpcatalog.EnvFlag(value) }
-
 // parseProcEnv is the node symbol the scan and white-box tests call; the parser core lives in node/agentexec/claude.
 func parseProcEnv(env string) procEnv { return claude.ParseProcEnv(env) }
 
@@ -1068,8 +1060,8 @@ func scanClaudeProcessesCheckedMode(fresh bool) (map[int]procEnv, bool) {
 			if !argsHasPrintFlag(argv) {
 				pe.SessionID = argvSessionID(argv)
 			}
-			if s := claudeSettingsFlag(argv); s != "" {
-				pe.Settings = resolveProcSettingsPath(s, procCwd(pid))
+			if s := mcpcatalog.SettingsFlag(argv); s != "" {
+				pe.Settings = mcpcatalog.ResolveProcSettingsPath(s, procCwd(pid))
 			}
 			out[pid] = pe
 		}
@@ -1104,7 +1096,7 @@ func parsePSEnvChecked(s string) (map[int]procEnv, bool) {
 	out, complete := claude.ParsePSEnvChecked(s)
 	for pid, pe := range out {
 		if pe.Settings != "" {
-			pe.Settings = resolveProcSettingsPath(pe.Settings, procCwd(pid))
+			pe.Settings = mcpcatalog.ResolveProcSettingsPath(pe.Settings, procCwd(pid))
 			out[pid] = pe
 		}
 	}
@@ -1115,10 +1107,6 @@ func parsePSEnvChecked(s string) (map[int]procEnv, bool) {
 // lives in the node/agentexec/claude core; the node keeps the symbol as a thin wrapper because process scans across
 // platform files call it.
 func isClaudeCmd(argv []string) bool { return claude.IsClaudeCmd(argv) }
-
-func claudeSettingsFlag(argv []string) string { return mcpcatalog.SettingsFlag(argv) }
-
-func psSettingsFlag(line string) string { return mcpcatalog.PSSettingsFlag(line) }
 
 // procCwd returns the live process's working directory on Linux via /proc/<pid>/cwd, or "" when unavailable.
 func procCwd(pid int) string {
@@ -1132,12 +1120,8 @@ func procCwd(pid int) string {
 	return cwd
 }
 
-func resolveProcSettingsPath(path, cwd string) string {
-	return mcpcatalog.ResolveProcSettingsPath(path, cwd)
-}
-
 func resolveSessionSettingsPath(path, cwd, home string) string {
-	resolved := resolveProcSettingsPath(path, cwd)
+	resolved := mcpcatalog.ResolveProcSettingsPath(path, cwd)
 	if resolved == "" {
 		return ""
 	}

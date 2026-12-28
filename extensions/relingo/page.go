@@ -86,7 +86,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		store.setMode(arg)
 		st.Word = ""
 	case "word":
-		if lem, _, ok := lexicon.lookup(arg, false); ok {
+		if lem, _, ok := lookupForView(store.snapshot(), arg); ok {
 			st.Word = lem
 		}
 	case "save":

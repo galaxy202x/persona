@@ -73,7 +73,9 @@ type handoverBook struct {
 	M       map[string]Handover
 	Pending map[string]Handover
 	// Replying: by hand-over, when a reply being sent now named it, in memory.
-	Replying map[string]time.Time
+	Replying   map[string]time.Time
+	replySeq   uint64
+	replyClaim map[string]uint64
 
 	deps atomic.Pointer[bookDeps]
 }
@@ -364,10 +366,19 @@ func (b *HandoverBook) ToAnswer(from, to string,
 		if b.Replying == nil {
 			b.Replying = map[string]time.Time{}
 		}
+		if b.replyClaim == nil {
+			b.replyClaim = map[string]uint64{}
+		}
+		b.replySeq++
+		claim := b.replySeq
 		b.Replying[e.ID] = now
+		b.replyClaim[e.ID] = claim
 		return e.ID, func() {
 			b.Mu.Lock()
-			delete(b.Replying, e.ID)
+			if b.replyClaim[e.ID] == claim {
+				delete(b.Replying, e.ID)
+				delete(b.replyClaim, e.ID)
+			}
 			b.Mu.Unlock()
 		}
 	}

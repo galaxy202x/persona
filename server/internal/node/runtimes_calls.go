@@ -471,7 +471,7 @@ func (n *Node) runtimeSessionLocallyHeld(id string) bool {
 func (n *Node) agyHasRawPaneAttribution(conversation string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, a := range n.agents {
+	for _, a := range n.panes.Agents() {
 		if a.PaneID == "" {
 			continue
 		}
@@ -482,7 +482,7 @@ func (n *Node) agyHasRawPaneAttribution(conversation string) bool {
 			return true
 		}
 	}
-	for _, agents := range n.hostAgents {
+	for _, agents := range n.hostBook.AllAgents() {
 		for _, a := range agents {
 			if a.PaneID != "" && n.agyHerdrReportedLocked(a) == conversation {
 				return true
@@ -1082,7 +1082,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				gp.releaseSession(p.SessionID)
 			}
 			if ctx.Value(runtimeRetireCloseKey{}) == nil {
-				_ = n.runtimeStopCause(ctx, h, p.SessionID, proto.StopUser, false)
+				_, _ = n.runtimeStopCause(ctx, h, p.SessionID, proto.StopUser, false)
 			}
 			n.publishSessionsSoon()
 			if tok := closeAnswer.RetirementToken; tok != "" {
@@ -1348,13 +1348,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err == nil && h.agent() == cursorAgent && (p.Model != "" || p.Effort != "") && n.state != nil {
 			effModel, effEffort := strings.TrimSpace(resModel), strings.TrimSpace(resEffort)
 			if effModel != "" || effEffort != "" {
-				n.state.update(p.SessionID, func(st *sessionState) bool {
-					nextModel, nextEffort, changed := runtimeextras.CursorModelEffortPatch(st.Model, st.ModelEffort, effModel, effEffort)
-					if changed {
-						st.Model, st.ModelEffort = nextModel, nextEffort
-					}
-					return changed
-				})
+				n.state.recordCursorModelEffort(p.SessionID, effModel, effEffort)
 			}
 		}
 		if err != nil {

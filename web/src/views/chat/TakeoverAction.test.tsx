@@ -331,4 +331,128 @@ describe("TakeoverAction interactions", () => {
     render(genericDriver);
     expect(host.querySelectorAll("button")).toHaveLength(0);
   });
+
+  it("isolates Codex takeover state across session switches and drops late prepare/continue completions", async () => {
+    let resolvePrepare!: (value: unknown) => void;
+    state.api.mockImplementation(() => new Promise((resolve) => { resolvePrepare = resolve; }));
+
+    const sessionA: Session = { ...baseSession, session_id: "thread-a", capabilities: { takeover: { running: false, can_resume: true } } };
+    const sessionB: Session = { ...baseSession, session_id: "thread-b", capabilities: { takeover: { running: true, can_resume: true } } };
+
+    render(sessionA);
+    act(() => button(host, t("chat-takeover.takeover")).click());
+    expect(state.api).toHaveBeenCalledTimes(1);
+
+    // Switch to session B while session A's GET is still in flight.
+    render(sessionB);
+
+    // Session A's GET resolves as exited; it must not auto-POST takeover or open a dialog on session B.
+    await act(async () => { resolvePrepare(plan({ running: false, app_owned: false })); });
+    await flush();
+    expect(state.api).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Open a confirmation dialog on session B, then switch back to session A; session B's dialog must close.
+    state.api.mockResolvedValueOnce(plan({ running: true, can_resume: true, token: "token-b" }));
+    await act(async () => button(host, t("chat-takeover.takeover")).click());
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    render(sessionA);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("deduplicates rapid double-clicks on Codex Continue and Confirm Take Over", async () => {
+    let resolveContinue!: (value: unknown) => void;
+    state.api.mockImplementation(() => new Promise((resolve) => { resolveContinue = resolve; }));
+
+    render();
+    const contBtn = button(host, t("chat-takeover.takeover_new"));
+    act(() => {
+      contBtn.click();
+      contBtn.click();
+    });
+    expect(state.api).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveContinue(plan()); });
+    await flush();
+    expect(state.launch).toHaveBeenCalledTimes(1);
+
+    state.api.mockReset();
+    let resolveCommit!: (value: unknown) => void;
+    state.api
+      .mockResolvedValueOnce(plan({ running: true, can_resume: true, token: "tok-once" }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCommit = resolve; }));
+
+    await act(async () => button(host, t("chat-takeover.takeover")).click());
+    await flush();
+    const confirmBtn = button(document.body, t("chat-takeover.takeover_confirm"));
+    act(() => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(state.api).toHaveBeenCalledTimes(2);
+    await act(async () => { resolveCommit({ session: baseSession }); });
+    await flush();
+  });
+
+  it("isolates Claude takeover state across session switches and drops late fork navigation", async () => {
+    let resolveFork!: (value: unknown) => void;
+    state.api.mockImplementation(() => new Promise((resolve) => { resolveFork = resolve; }));
+    state.refresh.mockResolvedValue(undefined);
+
+    const claudeA = { ...claudeSession(true, false), session_id: "claude-a" };
+    const claudeB = { ...claudeSession(true, true), session_id: "claude-b" };
+
+    render(claudeA);
+    act(() => button(host, t("chat-claude-takeover.fork")).click());
+    expect(state.api).toHaveBeenCalledTimes(1);
+
+    // Switch to claude-b before claude-a's fork finishes.
+    render(claudeB);
+    await act(async () => { resolveFork({ session_id: "claude-a-branch" }); });
+    await flush();
+    expect(state.navigate).not.toHaveBeenCalled();
+
+    // Open Claude takeover dialog on claude-b, then switch to claude-a; dialog must close.
+    state.api.mockResolvedValueOnce({ running: true, can_resume: true, token: "claude-tok" });
+    await act(async () => button(host, t("chat-takeover.takeover")).click());
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    render(claudeA);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("deduplicates rapid double-clicks on Claude Fork and Confirm Take Over", async () => {
+    let resolveFork!: (value: unknown) => void;
+    state.api.mockImplementation(() => new Promise((resolve) => { resolveFork = resolve; }));
+    state.refresh.mockResolvedValue(undefined);
+
+    render(claudeSession(true, false));
+    const forkBtn = button(host, t("chat-claude-takeover.fork"));
+    act(() => {
+      forkBtn.click();
+      forkBtn.click();
+    });
+    expect(state.api).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveFork({ session_id: "claude-branch" }); });
+    await flush();
+
+    state.api.mockReset();
+    let resolveCommit!: (value: unknown) => void;
+    const s = claudeSession(true, true);
+    state.api
+      .mockResolvedValueOnce({ running: true, can_resume: true, token: "tok-claude" })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCommit = resolve; }));
+
+    render(s);
+    await act(async () => button(host, t("chat-takeover.takeover")).click());
+    await flush();
+    const confirmBtn = button(document.body, t("chat-takeover.takeover_confirm"));
+    act(() => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(state.api).toHaveBeenCalledTimes(2);
+    await act(async () => { resolveCommit({ session: s }); });
+    await flush();
+  });
 });

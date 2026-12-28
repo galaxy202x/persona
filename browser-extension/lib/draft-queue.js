@@ -46,7 +46,7 @@
             attempt = prepared.attempt;
           }
           const result = await request({ type: "persona.submitComment", attempt, retry });
-          if (result?.ok || result && !retry && !result.preserveOpId) attempt = null;
+          if (result?.ok || (result && (result.preserveOpId === false || (!retry && !result.preserveOpId)))) attempt = null;
           return result || { ok: false, error: text("errorSendUncertain") };
         } finally { sending = false; }
       },

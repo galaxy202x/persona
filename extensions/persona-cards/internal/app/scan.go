@@ -536,6 +536,7 @@ func group(ctx context.Context, s state, scrub *clean.Scrubber, items []weigh.It
 			style = append(style, it)
 		}
 	}
+	sort.SliceStable(style, func(i, j int) bool { return style[i].Date < style[j].Date })
 	if len(style) > maxGroupItems {
 		style = style[len(style)-maxGroupItems:] // the newest
 	}
@@ -637,7 +638,7 @@ func draftToOwner(ctx context.Context, s state, scrub *clean.Scrubber, items []w
 	if err != nil {
 		return nil, usage, err
 	}
-	out := weigh.Decide(groups, weigh.DefaultPolicy(now))
+	out := weigh.Decide(groups, weigh.DefaultPolicy(now.In(s.tz)))
 	d := &cards.Draft{Key: cards.ToOwner, Name: cards.NameOf(cards.ToOwner, s.lang), Lang: string(s.lang), Source: "from_history",
 		DefaultUse: cards.DefaultUseOf(cards.ToOwner), Examples: examples, At: now}
 	for _, r := range out.Rules {

@@ -4,7 +4,7 @@
 // - Bulk organize & auto-retitle preview/apply (POST /reorganize, POST /retitle)
 // - Active write-scope conflicts (GET /write-conflicts)
 // - Read-only merge train snapshot (GET /mergetrain)
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { credentialOwner, errorText } from "../../lib/api";
 import { safeWebURL } from "../../lib/format";
@@ -157,9 +157,16 @@ export function WorkspaceDecisionsPanel({
   onMutated: () => void;
   onCountChange?: (count: number) => void;
 }) {
-  const [data, setData] = useState<WorkspaceDecisionGroups | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
+  const scope = `${owner}\0${manager ?? ""}`;
+  const [fetchState, setFetchState] = useState<{
+    scope: string;
+    data: WorkspaceDecisionGroups | null;
+    loading: boolean;
+    error: unknown;
+  }>({ scope, data: null, loading: true, error: null });
+  const data = fetchState.scope === scope ? fetchState.data : null;
+  const loading = fetchState.scope === scope ? fetchState.loading : true;
+  const error = fetchState.scope === scope ? fetchState.error : null;
   const [reloadTick, setReloadTick] = useState(0);
 
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -168,33 +175,47 @@ export function WorkspaceDecisionsPanel({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<WorkspaceDecisionReceipt | null>(null);
+  const scopeEpochRef = useRef(0);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    submittingRef.current = false;
     setSelectedIds(new Set());
     setBatchOption("");
     setBatchReply("");
+    setSubmitting(false);
     setSubmitError(null);
     setReceipt(null);
-  }, [owner, manager]);
+    return () => {
+      scopeEpochRef.current += 1;
+      submittingRef.current = false;
+    };
+  }, [scope]);
 
   useEffect(() => {
     const ac = new AbortController();
-    setLoading((prev) => prev || !data);
-    setError(null);
+    setFetchState((prev) =>
+      prev.scope === scope
+        ? { ...prev, loading: prev.loading || !prev.data, error: null }
+        : { scope, data: null, loading: true, error: null },
+    );
     fetchWorkspaceDecisionGroups({ manager, signal: ac.signal, owner })
       .then((next) => {
         if (ac.signal.aborted || credentialOwner() !== owner) return;
-        setData(next);
-        setLoading(false);
+        setFetchState({ scope, data: next, loading: false, error: null });
       })
       .catch((err) => {
         if (ac.signal.aborted || credentialOwner() !== owner) return;
-        setError(err);
-        setLoading(false);
+        setFetchState((prev) => ({
+          scope,
+          data: prev.scope === scope ? prev.data : null,
+          loading: false,
+          error: err,
+        }));
       });
     return () => ac.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, manager, refreshTick, reloadTick]);
+  }, [scope, owner, manager, refreshTick, reloadTick]);
 
   const scopedData = useMemo(
     () => (data ? filterDecisionGroupsByTasks(data, scopedTaskIds) : null),
@@ -271,16 +292,21 @@ export function WorkspaceDecisionsPanel({
   };
 
   const submitAnswers = async (answers: WorkspaceDecisionAnswer[]) => {
-    if (!canWrite || submitting || answers.length === 0) return;
+    if (!canWrite || submittingRef.current || answers.length === 0) return;
     if (answers.length > WORKSPACE_DECISION_BATCH_LIMIT) {
       setSubmitError(t("task-workspace.decisions_batch_limit", { limit: WORKSPACE_DECISION_BATCH_LIMIT }));
       return;
     }
+    const epoch = scopeEpochRef.current;
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
       const res = await submitWorkspaceDecisionBatch({ items: answers }, { manager, owner });
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) {
+        if (credentialOwner() === owner) onMutated();
+        return;
+      }
       setReceipt(res);
       setBatchOption("");
       setBatchReply("");
@@ -295,10 +321,13 @@ export function WorkspaceDecisionsPanel({
       setReloadTick((n) => n + 1);
       onMutated();
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) return;
       setSubmitError(errorText(err));
     } finally {
-      setSubmitting(false);
+      if (scopeEpochRef.current === epoch) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -666,18 +695,31 @@ export function WorkspaceMaintenancePanel({
   const [retitleError, setRetitleError] = useState<string | null>(null);
   const [retitlePreview, setRetitlePreview] = useState<WorkspaceRetitleResult | null>(null);
   const [retitleApplied, setRetitleApplied] = useState<WorkspaceRetitleResult | null>(null);
+  const scopeEpochRef = useRef(0);
+  const reorgBusyRef = useRef(false);
+  const retitleBusyRef = useRef(false);
 
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    reorgBusyRef.current = false;
+    retitleBusyRef.current = false;
     setSelectedIds(new Set());
     setParentMode("keep");
     setParentTarget("");
     setDirectionMode("keep");
     setDirectionTarget("");
+    setReorgBusy(false);
     setReorgError(null);
     setReorgResult(null);
+    setRetitleBusy(false);
     setRetitleError(null);
     setRetitlePreview(null);
     setRetitleApplied(null);
+    return () => {
+      scopeEpochRef.current += 1;
+      reorgBusyRef.current = false;
+      retitleBusyRef.current = false;
+    };
   }, [owner, manager]);
 
   const filteredTasks = useMemo(() => {
@@ -714,11 +756,13 @@ export function WorkspaceMaintenancePanel({
   }, [canWrite, selectedIds.size, parentMode, parentTarget, directionMode, directionTarget]);
 
   const handleApplyReorganize = async () => {
-    if (!canApplyReorg || reorgBusy) return;
+    if (!canApplyReorg || reorgBusyRef.current) return;
     if (parentMode === "set" && selectedIds.has(parentTarget.trim())) {
       setReorgError(t("task-workspace.reorganize_self_parent_error"));
       return;
     }
+    const epoch = scopeEpochRef.current;
+    reorgBusyRef.current = true;
     setReorgBusy(true);
     setReorgError(null);
     try {
@@ -736,52 +780,71 @@ export function WorkspaceMaintenancePanel({
         },
         { manager, owner },
       );
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) {
+        if (credentialOwner() === owner) onMutated();
+        return;
+      }
       setReorgResult(res);
       setSelectedIds(new Set());
       toast(t("task-workspace.reorganize_applied", { count: res.updated.length }), "ok");
       onMutated();
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) return;
       setReorgError(errorText(err));
     } finally {
-      setReorgBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        reorgBusyRef.current = false;
+        setReorgBusy(false);
+      }
     }
   };
 
   const handlePreviewRetitle = async () => {
-    if (!canWrite || retitleBusy) return;
+    if (!canWrite || retitleBusyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    retitleBusyRef.current = true;
     setRetitleBusy(true);
     setRetitleError(null);
     setRetitleApplied(null);
     try {
       const res = await retitleWorkspaceTasks(true, { manager, owner });
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) return;
       setRetitlePreview(res);
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) return;
       setRetitleError(errorText(err));
     } finally {
-      setRetitleBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        retitleBusyRef.current = false;
+        setRetitleBusy(false);
+      }
     }
   };
 
   const handleApplyRetitle = async () => {
-    if (!canWrite || retitleBusy) return;
+    if (!canWrite || retitleBusyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    retitleBusyRef.current = true;
     setRetitleBusy(true);
     setRetitleError(null);
     try {
       const res = await retitleWorkspaceTasks(false, { manager, owner });
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) {
+        if (credentialOwner() === owner) onMutated();
+        return;
+      }
       setRetitlePreview(null);
       setRetitleApplied(res);
       toast(t("task-workspace.retitle_applied", { count: res.todos.length }), "ok");
       onMutated();
     } catch (err) {
-      if (credentialOwner() !== owner) return;
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) return;
       setRetitleError(errorText(err));
     } finally {
-      setRetitleBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        retitleBusyRef.current = false;
+        setRetitleBusy(false);
+      }
     }
   };
 
@@ -1273,29 +1336,41 @@ export function WorkspaceMergeTrainPanel({
   onSelectTask: (id: string, manager?: string) => void;
   onCountChange?: (count: number) => void;
 }) {
-  const [snapshot, setSnapshot] = useState<WorkspaceMergeTrainSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
+  const scope = `${owner}\0${manager ?? ""}`;
+  const [fetchState, setFetchState] = useState<{
+    scope: string;
+    snapshot: WorkspaceMergeTrainSnapshot | null;
+    loading: boolean;
+    error: unknown;
+  }>({ scope, snapshot: null, loading: true, error: null });
+  const snapshot = fetchState.scope === scope ? fetchState.snapshot : null;
+  const loading = fetchState.scope === scope ? fetchState.loading : true;
+  const error = fetchState.scope === scope ? fetchState.error : null;
   const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     const ac = new AbortController();
-    setLoading((prev) => prev || !snapshot);
-    setError(null);
+    setFetchState((prev) =>
+      prev.scope === scope
+        ? { ...prev, loading: prev.loading || !prev.snapshot, error: null }
+        : { scope, snapshot: null, loading: true, error: null },
+    );
     fetchWorkspaceMergeTrain({ manager, signal: ac.signal, owner })
       .then((next) => {
         if (ac.signal.aborted || credentialOwner() !== owner) return;
-        setSnapshot(next);
-        setLoading(false);
+        setFetchState({ scope, snapshot: next, loading: false, error: null });
       })
       .catch((err) => {
         if (ac.signal.aborted || credentialOwner() !== owner) return;
-        setError(err);
-        setLoading(false);
+        setFetchState((prev) => ({
+          scope,
+          snapshot: prev.scope === scope ? prev.snapshot : null,
+          loading: false,
+          error: err,
+        }));
       });
     return () => ac.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, manager, refreshTick, reloadTick]);
+  }, [scope, owner, manager, refreshTick, reloadTick]);
 
   const scopedSnapshot = useMemo(
     () => (snapshot ? filterMergeTrainByTasks(snapshot, scopedTaskIds) : null),

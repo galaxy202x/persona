@@ -1,0 +1,151 @@
+{
+  "manifest_version": 1,
+  "id": "direction-workspace",
+  "name": "Direction workspace",
+  "description": "Keep a brief, decisions and selected files for each direction. Review suggestions and choose what to share.",
+  "tags": [
+    "Planning",
+    "Decisions",
+    "Handoffs"
+  ],
+  "version": "0.1.0",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona/blob/main/docs/extensions/direction-workspace.md",
+  "icon": "assets/icon.png",
+  "engines": {
+    "extension_protocol": 1,
+    "persona": ">=202612141557"
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/direction-workspace-linux-amd64",
+      "linux-arm64": "bin/direction-workspace-linux-arm64",
+      "darwin-amd64": "bin/direction-workspace-darwin-amd64",
+      "darwin-arm64": "bin/direction-workspace-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "activation_events": [
+    "on_call"
+  ],
+  "permissions": {},
+  "contributes": {
+    "ui": [
+      {
+        "id": "workspace",
+        "title": "Direction workspace",
+        "placement": "extension_page"
+      }
+    ],
+    "mcp_tools": [
+      {
+        "id": "directionworkspace_handoff_brief",
+        "description": "Read only the handoff selected for the supplied worker scope and grant.",
+        "access": "read",
+        "agents": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "workspace_id": {
+              "type": "string"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "grant",
+            "scope"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "id": "directionworkspace_project_projection",
+        "description": "Read the approved project brief for the supplied project, binding revision and grant.",
+        "access": "read",
+        "agents": false,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "workspace_id": {
+              "type": "string"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "project_id": {
+              "type": "string"
+            },
+            "binding_revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "grant",
+            "project_id",
+            "binding_revision"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "id": "directionworkspace_submit_candidate",
+        "description": "Submit a private suggestion for review with a worker grant. Decisions require a reason. Artifacts require a source and date (YYYY-MM-DD).",
+        "access": "write",
+        "agents": false,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "workspace_id": {
+              "type": "string"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "decision",
+                "artifact"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id",
+            "grant",
+            "scope",
+            "id",
+            "kind",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

@@ -287,16 +287,16 @@ func (d *DB) LogicalConversations(ctx context.Context) ([]LogicalConversation, e
 	return out, nil
 }
 
-// LogicalSweepNeeded reports whether any conversation has an unfinished switch, undelivered input, or a segment
-// waiting to close. The periodic sweep uses it to avoid reading every conversation (and its segment history) when
-// there is nothing to advance. Each branch has a partial index; the union stops at the first pending row.
+// LogicalSweepNeeded reports whether any conversation has an actionable switch (preparing, prepared, or in_doubt),
+// undelivered input, or a segment waiting to close. Idle activated switches (phase 'active') awaiting their first
+// message have no work until input arrives, so excluding them avoids unnecessary full-fleet scans.
 func (d *DB) LogicalSweepNeeded(ctx context.Context) (bool, error) {
 	if d.sets&ManagerSet == 0 {
 		return false, nil
 	}
 	var needed bool
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM conversation_switches WHERE phase IN ('preparing', 'prepared', 'active', 'in_doubt')
+		SELECT 1 FROM conversation_switches WHERE phase IN ('preparing', 'prepared', 'in_doubt')
 		UNION ALL
 		SELECT 1 FROM conversation_inputs WHERE state IN ('queued', 'sending', 'in_doubt')
 		UNION ALL

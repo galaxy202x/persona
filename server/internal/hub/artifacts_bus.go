@@ -147,7 +147,7 @@ func (h *Hub) forwardArtifactBusRPC(ctx context.Context, c *busConn, method stri
 		ManagerID: c.managerID(),
 		Params:    raw,
 	}
-	if err := h.peerComponent().MeshCall(ctx, h.centerID(), meshMethodArtifactsBus, req, out); err != nil {
+	if err := h.peerComponent().MeshCall(ctx, h.peerComponent().CenterID(), meshMethodArtifactsBus, req, out); err != nil {
 		var re *rpc.Error
 		if errors.As(err, &re) && isArtifactRPCErrorCode(re.Code) {
 			return re
@@ -158,10 +158,10 @@ func (h *Hub) forwardArtifactBusRPC(ctx context.Context, c *busConn, method stri
 }
 
 func (h *Hub) verifyArtifactMeshMember(from string) error {
-	if !h.isCenter() || from == "" || from == h.hubID() {
+	if !h.peerComponent().IsCenter() || from == "" || from == h.hubID() {
 		return errArtifactBusUnavailable()
 	}
-	rec := h.recordOf(from)
+	rec := h.peerComponent().RecordOf(from)
 	if rec == nil || rec.Center != h.hubID() {
 		return &rpc.Error{Code: "forbidden", Message: "sender is not authorized for web publishing relay"}
 	}
@@ -277,10 +277,10 @@ func (h *Hub) meshHandleArtifactsBus(ctx context.Context, from string, params js
 }
 
 func (h *Hub) relayMemberArtifactCardRaise(managerID string, ix proto.Interaction) {
-	if !h.isMember() || managerID == "" || ix.ID == "" {
+	if !h.peerComponent().IsMember() || managerID == "" || ix.ID == "" {
 		return
 	}
-	centerID := h.centerID()
+	centerID := h.peerComponent().CenterID()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -292,10 +292,10 @@ func (h *Hub) relayMemberArtifactCardRaise(managerID string, ix proto.Interactio
 }
 
 func (h *Hub) relayMemberArtifactCardResolve(managerID, interactionID string, createdAt time.Time) {
-	if !h.isMember() || managerID == "" || interactionID == "" {
+	if !h.peerComponent().IsMember() || managerID == "" || interactionID == "" {
 		return
 	}
-	centerID := h.centerID()
+	centerID := h.peerComponent().CenterID()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -385,7 +385,7 @@ func (h *Hub) clearRelayedArtifactCard(storedManager, interactionID string, crea
 }
 
 func (h *Hub) meshHandleArtifactsDraftSettled(_ context.Context, from string, params json.RawMessage) (any, error) {
-	if !h.isMember() || from == "" || from != h.centerID() {
+	if !h.peerComponent().IsMember() || from == "" || from != h.peerComponent().CenterID() {
 		return nil, &rpc.Error{Code: "forbidden", Message: "unauthorized draft settlement"}
 	}
 	var req meshArtifactDraftSettled
@@ -400,7 +400,7 @@ func (h *Hub) busArtifactsConfig(ctx context.Context, c *busConn, _ buswire.None
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactBusConfig{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactBusConfig
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsConfig.Name, buswire.None{}, &out); err != nil {
 			return assistantwire.ArtifactBusConfig{}, err
@@ -433,7 +433,7 @@ func (h *Hub) busArtifactsBlobsHas(ctx context.Context, c *busConn, p assistantw
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactBlobsHasResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactBlobsHasResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsBlobsHas.Name, p, &out); err != nil {
 			return assistantwire.ArtifactBlobsHasResult{}, err
@@ -477,7 +477,7 @@ func (h *Hub) busArtifactsBlobPut(ctx context.Context, c *busConn, p assistantwi
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactBlobPutResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactBlobPutResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsBlobPut.Name, p, &out); err != nil {
 			return assistantwire.ArtifactBlobPutResult{}, err
@@ -516,7 +516,7 @@ func (h *Hub) busArtifactsDraftSubmit(ctx context.Context, c *busConn, p assista
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactDraftSubmitResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		p.SourceMachineName, p.SourceSessionTitle = h.resolveArtifactOriginDisplay(
 			strings.TrimSpace(string(p.MachineID)),
 			strings.TrimSpace(string(p.ConversationID)),
@@ -556,7 +556,7 @@ func (h *Hub) busArtifactsDraftBindCard(ctx context.Context, c *busConn, p assis
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return buswire.None{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out buswire.None
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsDraftBindCard.Name, p, &out); err != nil {
 			return buswire.None{}, err
@@ -599,7 +599,7 @@ func (h *Hub) busArtifactsDraftWithdraw(ctx context.Context, c *busConn, p assis
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactDraftWithdrawResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactDraftWithdrawResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsDraftWithdraw.Name, p, &out); err != nil {
 			return assistantwire.ArtifactDraftWithdrawResult{}, err
@@ -650,7 +650,7 @@ func (h *Hub) busArtifactsUnpublish(ctx context.Context, c *busConn, p assistant
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactUnpublishResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactUnpublishResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsUnpublish.Name, p, &out); err != nil {
 			return assistantwire.ArtifactUnpublishResult{}, err
@@ -703,7 +703,7 @@ func (h *Hub) busArtifactsConversationList(ctx context.Context, c *busConn, p as
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactConversationListResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactConversationListResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsConversationList.Name, p, &out); err != nil {
 			return assistantwire.ArtifactConversationListResult{}, err

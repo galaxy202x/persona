@@ -131,9 +131,22 @@ export function PersonalTodoBoardView({
   // Column header menu state
   const colMenu = useMenu();
   const [colMenuTarget, setColMenuTarget] = useState<PersonalTodoSectionColumn | null>(null);
+  const colMenuCloseRef = useRef(colMenu.close);
+  colMenuCloseRef.current = colMenu.close;
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
 
   // Reset transient editing states when switching managers.
   useEffect(() => {
+    scopeEpochRef.current += 1;
     setDraggingId(null);
     setDragOverKey(null);
     draggingIdRef.current = null;
@@ -144,6 +157,9 @@ export function PersonalTodoBoardView({
     setRenameDraft("");
     setRenameError("");
     setRenameBusy(false);
+    renameCancelledRef.current = false;
+    renameCommittedRef.current = false;
+    colMenuCloseRef.current();
     setColMenuTarget(null);
   }, [manager]);
 
@@ -273,15 +289,19 @@ export function PersonalTodoBoardView({
       requestAnimationFrame(() => renameInputRef.current?.focus());
       return;
     }
+    const epoch = scopeEpochRef.current;
     renameCommittedRef.current = true;
     setRenameBusy(true);
     setRenameError("");
     try {
       await onRenameSection(oldName, check.value);
     } finally {
-      setRenameBusy(false);
-      setRenamingSection(null);
-      setRenameDraft("");
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        renameCommittedRef.current = false;
+        setRenameBusy(false);
+        setRenamingSection(null);
+        setRenameDraft("");
+      }
     }
   };
 
@@ -459,6 +479,7 @@ export function PersonalTodoBoardView({
                   sectionLabel={col.label}
                   variant="board"
                   testIdPrefix="board-col"
+                  scopeKey={manager}
                   onCreate={onCreateTodo}
                 />
               </div>

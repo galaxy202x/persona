@@ -362,7 +362,7 @@ func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
 		},
 	}
 	hubHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/sessions" {
+		if r.Method != http.MethodGet {
 			http.NotFound(w, r)
 			return
 		}
@@ -370,15 +370,36 @@ func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		sessionQueries.Add(1)
-		mid := r.URL.Query().Get("machine_id")
-		sid := r.URL.Query().Get("session_id")
-		var list []hubSession
-		if s, ok := sessionsByKey[mid+"/"+sid]; ok {
-			list = append(list, s)
+		switch r.URL.Path {
+		case "/api/v1/sessions":
+			sessionQueries.Add(1)
+			mid := r.URL.Query().Get("machine_id")
+			sid := r.URL.Query().Get("session_id")
+			var list []hubSession
+			if s, ok := sessionsByKey[mid+"/"+sid]; ok {
+				list = append(list, s)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": list})
+		case "/api/v1/inbox/msg_99":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":      "msg_99",
+				"source":  "Lark",
+				"title":   "Release window",
+				"summary": "Asking when RC ships",
+				"status":  "action",
+				"tier":    "action",
+				"suggestion": map[string]any{
+					"version":  1,
+					"kind":     "reply",
+					"text":     "RC ships Thursday 8pm.",
+					"handback": false,
+				},
+			})
+		default:
+			http.NotFound(w, r)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"sessions": list})
 	}))
 	defer hubHTTP.Close()
 
@@ -495,12 +516,10 @@ func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
 	}
 
 	if _, err := a.proposer.HandleEvent(context.Background(), "inbox.changed", json.RawMessage(`{
-		"item_id": "msg_99",
+		"id": "msg_99",
 		"source": "Lark",
-		"title": "Release window",
-		"summary": "Asking when RC ships",
-		"draft": "RC ships Thursday 8pm.",
-		"needs_you": true
+		"kind": "chat",
+		"title": "Release window"
 	}`)); err != nil {
 		t.Fatalf("HandleEvent inbox.changed: %v", err)
 	}

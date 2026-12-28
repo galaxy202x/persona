@@ -160,6 +160,7 @@ func buildFullSyntheticState() *State {
 		AuthoritativeReadEpochs: map[string]uint64{"chats/garden-club@2026-11-28": 2},
 		SessionBackfillVersion:  1,
 		ProvenanceCacheVersion:  1,
+		DomainRelabelVersion:    1,
 	}
 }
 

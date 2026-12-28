@@ -104,14 +104,15 @@ func SameHost(a, b Host) bool {
 }
 
 // SameInventory requires the complete set of hosts and the original sequence
-// of every observation. The caller holds the node's discovery lock.
-func (r *Registry) SameInventory(targets []Host, sequences []uint64, current map[string]uint64) bool {
+// of every observation. seqOf reads the current sequence of a kind without
+// handing out the sequence map. The caller holds the node's discovery lock.
+func (r *Registry) SameInventory(targets []Host, sequences []uint64, seqOf func(kind string) uint64) bool {
 	all := r.All()
 	if len(all) != len(targets) || len(sequences) != len(targets) {
 		return false
 	}
 	for i, h := range targets {
-		if h == nil || current[h.Kind()] != sequences[i] || !slices.ContainsFunc(all, func(a Host) bool { return SameHost(a, h) }) {
+		if h == nil || seqOf(h.Kind()) != sequences[i] || !slices.ContainsFunc(all, func(a Host) bool { return SameHost(a, h) }) {
 			return false
 		}
 		for _, earlier := range targets[:i] {

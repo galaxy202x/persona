@@ -489,3 +489,27 @@ describe("useTranscript notLive recovery and reload", () => {
     expect(tr.liveUpdatedAfterPage).toBe(false);
   });
 });
+
+it("reconciles a degraded main first page promptly without clearing its warning early", async () => {
+  function Main() {
+    tr = useTranscript("m1", "restart", { onFirstItemsRead: () => {} });
+    return null;
+  }
+  let attempts = 0;
+  apiHandler = async (path) => {
+    if (!path.includes("after_seq=")) return { items: [item(41)], to_seq: 41, history: "warm", fallback: true, partial: true } as ItemsPage;
+    expect(path).toContain("after_seq=41");
+    attempts++;
+    return { items: [], to_seq: 41, history: "warm", fallback: attempts === 1, partial: attempts === 1 } as ItemsPage;
+  };
+  await act(async () => root.render(<Main />));
+  await act(async () => void vi.advanceTimersByTimeAsync(100));
+  expect(attempts).toBe(1);
+  expect(tr.notLive).toBe(true);
+  await act(async () => void vi.advanceTimersByTimeAsync(500));
+  expect(attempts).toBe(1);
+  await act(async () => void vi.advanceTimersByTimeAsync(1100));
+  expect(attempts).toBe(2);
+  expect(tr.notLive).toBe(false);
+  expect(tr.items.map(i => i.seq)).toEqual([41]);
+});

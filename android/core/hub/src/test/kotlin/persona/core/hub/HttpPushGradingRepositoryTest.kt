@@ -47,12 +47,12 @@ class HttpPushGradingRepositoryTest {
             )
 
             assertEquals(true, repo.pushGradingEnabled())
-            assertEquals("/api/v1/push/ln-mode", server.takeRequest().path)
+            assertEquals("/api/v1/push/grading", server.takeRequest().path)
 
             assertEquals(false, repo.setPushGradingEnabled(false))
             val put = server.takeRequest()
             assertEquals("PUT", put.method)
-            assertEquals("/api/v1/push/ln-mode", put.path)
+            assertEquals("/api/v1/push/grading", put.path)
             assertEquals(false, ContractJsonCodec.parseToJsonElement(put.body.readUtf8()).jsonObject.getValue("enabled").jsonPrimitive.boolean)
 
             assertNull(repo.pushGradingEnabled())

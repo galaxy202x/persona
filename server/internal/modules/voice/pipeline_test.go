@@ -974,3 +974,245 @@ func TestPipelinePendingToolSettlement(t *testing.T) {
 		t.Fatalf("turn 2 did not settle pending tool call before user message: %+v", msgs2)
 	}
 }
+
+// Interrupting an in-flight streaming reply with typed text must keep the partial assistant reply
+// before the interrupting user message (never leaving the next Chat Completions request ending
+// with role "assistant") and must emit pipeline.interrupted before the next turn's reply start.
+func TestPipelineInterruptPreservesHistoryOrder(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []pipelineChatRequest
+	)
+	turn1Canceled := make(chan struct{})
+	chatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pipelineChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		requests = append(requests, req)
+		turn := len(requests)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if turn == 1 {
+			writeSSEData(w, flusher, map[string]any{
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+					"role":    "assistant",
+					"content": "Quantum computing uses qubits",
+				}}},
+			})
+			<-r.Context().Done()
+			close(turn1Canceled)
+			return
+		}
+		writeSSEData(w, flusher, map[string]any{
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+				"role":    "assistant",
+				"content": "It is noon.",
+			}}},
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(chatSrv.Close)
+
+	p := &Provider{ID: "pipe", Dialect: DialectPipeline, URL: chatSrv.URL + "/v1", STTURL: chatSrv.URL + "/v1/audio/transcriptions"}
+	w := pipelineWire{}
+	up, err := newPipelineLink(context.Background(), p, "local-llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := writeJSON(ctx, up, w.start(session{Model: "local-llm", Instructions: "sys", InputRate: 16000, TextOnly: true})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := up.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeJSON(ctx, up, w.text("Explain quantum computing")); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until turn 1 has streamed its partial delta before interrupting.
+	for {
+		_, raw, err := up.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawDelta bool
+		for _, e := range w.decode(raw) {
+			if e.kind == evAssistant && e.text == "Quantum computing uses qubits" {
+				sawDelta = true
+			}
+		}
+		if sawDelta {
+			break
+		}
+	}
+
+	if err := writeJSON(ctx, up, w.text("Actually, what time is it?")); err != nil {
+		t.Fatal(err)
+	}
+	<-turn1Canceled
+
+	var sawInterrupt, sawTurn2Start bool
+	var got2 string
+	for {
+		_, raw, err := up.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, e := range w.decode(raw) {
+			switch e.kind {
+			case evInterrupted:
+				if sawTurn2Start {
+					t.Fatal("pipeline.interrupted arrived after turn 2 reply start")
+				}
+				sawInterrupt = true
+			case evReply:
+				if e.id == "pipe-2" {
+					if !sawInterrupt {
+						t.Fatal("turn 2 reply start arrived before pipeline.interrupted")
+					}
+					sawTurn2Start = true
+				}
+			case evAssistant:
+				got2 += e.text
+			case evTurnEnd:
+				if e.id == "pipe-2" {
+					done = true
+				}
+			}
+		}
+		if done {
+			break
+		}
+	}
+	if got2 != "It is noon." {
+		t.Fatalf("turn 2 text = %q, want It is noon.", got2)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(requests))
+	}
+	msgs := requests[1].Messages
+	if len(msgs) != 4 ||
+		msgs[0].Role != "system" ||
+		msgs[1].Role != "user" || msgs[1].Content != "Explain quantum computing" ||
+		msgs[2].Role != "assistant" || msgs[2].Content != "Quantum computing uses qubits" ||
+		msgs[3].Role != "user" || msgs[3].Content != "Actually, what time is it?" {
+		t.Fatalf("turn 2 messages out of order: %+v", msgs)
+	}
+}
+
+// When a queued say arrives while turn 1 is still streaming to completion, turn 1's assistant reply
+// must be recorded before the queued user message so turn 2 does not end with role "assistant".
+func TestPipelineConcurrentSayPreservesHistoryOrder(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []pipelineChatRequest
+	)
+	turn1Delta := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	chatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pipelineChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		requests = append(requests, req)
+		turn := len(requests)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if turn == 1 {
+			writeSSEData(w, flusher, map[string]any{
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+					"role":    "assistant",
+					"content": "Answer to Q1.",
+				}}},
+			})
+			close(turn1Delta)
+			<-releaseTurn1
+		} else {
+			writeSSEData(w, flusher, map[string]any{
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+					"role":    "assistant",
+					"content": "Noted the build.",
+				}}},
+			})
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(chatSrv.Close)
+
+	p := &Provider{ID: "pipe", Dialect: DialectPipeline, URL: chatSrv.URL + "/v1", STTURL: chatSrv.URL + "/v1/audio/transcriptions"}
+	w := pipelineWire{}
+	up, err := newPipelineLink(context.Background(), p, "local-llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := writeJSON(ctx, up, w.start(session{Model: "local-llm", Instructions: "sys", InputRate: 16000, TextOnly: true})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := up.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeJSON(ctx, up, w.text("First question")); err != nil {
+		t.Fatal(err)
+	}
+	<-turn1Delta
+	for _, f := range w.say("Build finished.", "") {
+		if err := writeJSON(ctx, up, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(releaseTurn1)
+
+	for {
+		_, raw, err := up.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, e := range w.decode(raw) {
+			if e.kind == evTurnEnd && e.id == "pipe-2" {
+				done = true
+			}
+		}
+		if done {
+			break
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(requests))
+	}
+	msgs := requests[1].Messages
+	if len(msgs) != 4 ||
+		msgs[0].Role != "system" ||
+		msgs[1].Role != "user" || msgs[1].Content != "First question" ||
+		msgs[2].Role != "assistant" || msgs[2].Content != "Answer to Q1." ||
+		msgs[3].Role != "user" || msgs[3].Content != "Build finished." {
+		t.Fatalf("turn 2 messages out of order: %+v", msgs)
+	}
+}

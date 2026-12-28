@@ -4,6 +4,7 @@ package node
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -380,12 +381,12 @@ func TestAgyClearedUnverifiedFreshEvictionDropHostKindsAndBackToBack(t *testing.
 	// Removing the host cleans up its cleared entries and pre-enrichment raw snapshots.
 	n.mu.Lock()
 	n.addAgyClearedLocked(agyTestPane, agyTestID)
-	n.hostAgyRaw = map[string]map[string]string{host.Herdr: {agyTestPane: agyTestID}}
+	n.hostBook.AcceptAnswer(host.Herdr, 1, nil, map[string]string{agyTestPane: agyTestID})
 	n.mu.Unlock()
 	n.detachHostViews([]string{host.Herdr})
 	n.mu.Lock()
 	_, stillCleared = n.agyCleared[agyTestPane]
-	_, stillRaw := n.hostAgyRaw[host.Herdr]
+	stillRaw := len(slices.Collect(n.hostBook.AgyRawForPane(agyTestPane))) > 0
 	n.mu.Unlock()
 	if stillCleared || stillRaw {
 		t.Fatalf("removed host kept agyCleared=%v hostAgyRaw=%v", stillCleared, stillRaw)
@@ -401,11 +402,10 @@ func TestAgyClearedRound2EdgeCases(t *testing.T) {
 		n.agyBound = map[string]agyPaneBinding{agyTestPane: {conversation: freshID, verified: true}}
 		n.agyReports = map[string]agyHookReport{agyTestPane: {conversation: freshID, at: time.Now()}}
 		// Newer refresh already updated hostAgents/hostAgyRaw to freshID, while an older merge carries oldConv.
-		n.hostAgents = map[string][]host.Agent{host.Herdr: {{
+		n.hostBook.AcceptAnswer(host.Herdr, 1, []host.Agent{{
 			Agent: agyAgent, PaneID: agyTestPane, Cwd: home, AgentStatus: proto.StatusIdle,
 			AgentSession: &host.AgentSession{Source: "herdr:antigravity_cli", Agent: agyAgent, Kind: "id", Value: freshID},
-		}}}
-		n.hostAgyRaw = map[string]map[string]string{host.Herdr: {agyTestPane: freshID}}
+		}}, map[string]string{agyTestPane: freshID})
 		n.mu.Unlock()
 
 		staleAgents := []host.Agent{{
@@ -488,7 +488,7 @@ func TestAgyClearedRound2EdgeCases(t *testing.T) {
 		n.addAgyClearedLocked(clearPaneID, conv1)
 		n.agyReports = map[string]agyHookReport{clearPaneID: {conversation: conv2, at: time.Now()}}
 		n.agyBound = map[string]agyPaneBinding{clearPaneID: {conversation: conv2, verified: true}}
-		n.hostAgyRaw = map[string]map[string]string{host.Herdr: {clearPaneID: conv1}}
+		n.hostBook.AcceptAnswer(host.Herdr, 1, nil, map[string]string{clearPaneID: conv1})
 		n.mu.Unlock()
 
 		f.reply("session.snapshot", snapshot(nil, nil, []any{agyAgentRow(proto.StatusIdle, clearPaneID, "w1:t1", "w1", cwd, conv1)}, nil))

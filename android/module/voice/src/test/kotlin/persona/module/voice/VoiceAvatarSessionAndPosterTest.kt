@@ -90,7 +90,6 @@ class VoiceAvatarSessionAndPosterTest {
                 baseUrl = server.url("/").toString(),
                 token = "tok",
                 client = OkHttpClient(),
-                legacy = { false },
                 defaultManager = { "assistant" },
             )
 

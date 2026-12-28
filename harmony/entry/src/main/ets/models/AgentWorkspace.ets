@@ -5,8 +5,11 @@ import { AgentViewCard, agentViews, displayView, rowView, viewPhase, viewStatusK
 import type { ClientModel } from './ClientModel';
 import { SessionRelations, sessionRelations, unavailableSessionSources } from './SessionRelations';
 import { ResourceRow, Wire } from './Wire';
+import { canArchiveSessionRecord } from './SessionArchive';
+import { agentWorktreeEngineKind } from '../core/AgentWorktree';
 import type { AgentListAdapter } from '../core/AgentListAdapter';
 import { sessionCapabilities } from '../core/Domain';
+import { OperationSlot, OperationTicket } from '../core/OperationSlot';
 import type { AgentListInput, AgentListRow, AgentListPreferences, CoreAgentListGroup, CoreAgentListProjection } from '../core/AgentListProjection';
 import { WorkingPeerOrder } from '../core/WorkingPeerOrder';
 import { CoreAgentListAdapter } from '../core/AgentListAdapter';
@@ -61,23 +64,58 @@ export const agentGroupingLabels: Record<string,string> = {
 };
 
 interface AgentRepository {
-  call(path: string, method?: string, body?: Record<string, Object>, operationId?: string, admit?: () => boolean): Promise<Record<string, Object>>;
+  call(path: string, method?: string, body?: Record<string, Object>, operationId?: string, admit?: () => boolean,
+    completedAsAck?: boolean, acknowledged?: (reply: Record<string, Object>) => boolean): Promise<Record<string, Object>>;
 }
 
 interface AgentOwnerSnapshot {
   root: ClientModel;
   rootScope: string;
   rootGeneration: number;
+  rootPairing: number;
   revision: number;
   client: ClientModel;
   repo: AgentRepository;
   generation: number;
+  pairing: number;
   scope: string;
   viewScope: string;
   manager: string;
   rowKey: string;
+  rowGroup: string;
   rowTarget: string;
   actionEpoch: number;
+  writing?: boolean;
+}
+
+export interface AgentEndIntent {
+  readonly root: ClientModel;
+  readonly owner: ClientModel;
+  readonly row: ResourceRow;
+  readonly action: 'close' | 'delete';
+  readonly machine: string;
+  readonly cwd: string;
+  readonly engine: string;
+  readonly current: (afterEnd: boolean) => boolean;
+  readonly release: () => void;
+}
+
+interface AgentArchiveTarget {
+  readonly snapshot: AgentOwnerSnapshot;
+  readonly machine: string;
+  readonly session: string;
+  readonly path: string;
+}
+
+export interface AgentArchiveBatch {
+  readonly count: number;
+  readonly run: () => Promise<AgentArchiveReceipt>;
+}
+
+interface AgentArchiveReceipt {
+  readonly count: number;
+  readonly error: string;
+  readonly undo?: AgentArchiveBatch;
 }
 
 export class WorkspaceSideFold {
@@ -230,6 +268,7 @@ export class AgentWorkspace {
   @Trace loading: boolean = false;
   @Trace busy: boolean = false;
   @Trace error: string = '';
+  @Trace sessionEndSignal: number = 0;
   @Trace terminalCloseOffers: Map<string, OccupiedTerminalOffer> = new Map();
   @Trace lastCloseMessage: string = '';
   @Trace pinsSpaces: string[] = [];
@@ -256,9 +295,48 @@ export class AgentWorkspace {
   private viewScope: string = '';
   private revision: number = 0;
   private actionEpoch: number = 0;
+  private readonly operation = new OperationSlot((busy: boolean): void => { this.busy = busy; });
+  private operationOwner?: AgentOwnerSnapshot;
+  private batchOwnerCheck?: () => void;
+  private endListener?: () => void;
+  private readonly preferenceReads: Map<string, AgentOwnerSnapshot> = new Map();
+
+  private beginAction(snapshot: AgentOwnerSnapshot): OperationTicket {
+    this.operationOwner = snapshot;
+    this.batchOwnerCheck = undefined;
+    snapshot.writing = true;
+    return this.operation.begin();
+  }
+
+  private finishAction(ticket: OperationTicket): void {
+    if (!this.operation.owns(ticket)) return;
+    this.operationOwner = undefined;
+    this.batchOwnerCheck = undefined;
+    this.operation.finish(ticket);
+  }
+
+  private beginBatchAction(check: () => void): OperationTicket {
+    this.operationOwner = undefined;
+    this.batchOwnerCheck = check;
+    return this.operation.begin();
+  }
+
+  private finishBatchAction(ticket: OperationTicket, check: () => void): void {
+    if (this.batchOwnerCheck === check) this.batchOwnerCheck = undefined;
+    if (!this.operation.owns(ticket)) return;
+    this.operationOwner = undefined;
+    this.operation.finish(ticket);
+  }
+
   revokeRowActions(): void {
     this.actionEpoch++;
-    this.busy = false;
+    this.operationOwner = undefined;
+    const check = this.batchOwnerCheck;
+    this.batchOwnerCheck = undefined;
+    this.operation.invalidate();
+    check?.();
+    this.endListener?.();
+    this.sessionEndSignal++;
     this.terminalCloseOffers = new Map();
     this.lastCloseMessage = '';
   }
@@ -552,7 +630,9 @@ export class AgentWorkspace {
     const revision = ++this.revision;
     this.client = client; this.scope = client.scope(); this.owner = client.profile.manager;
     this.viewScope = JSON.stringify([this.scope, this.owner]);
-    this.openingView = true; this.loading = true; this.busy = false; this.error = '';
+    this.revokeRowActions();
+    this.preferenceReads.clear();
+    this.openingView = true; this.loading = true; this.error = '';
     this.workingOrder = undefined; this.expandedFamilies = new Set<string>(); this.searchFamilyHits = undefined; this.relations = new SessionRelations([]);
     this.externalSelection = undefined; this.groups = []; this.sourceRows = []; this.latestSourceRows = []; this.projectRows = undefined; this.historyRows = []; this.historyLoaded = false; this.frozenGroups = undefined;
     this.supervisorQueue = undefined;
@@ -617,8 +697,8 @@ export class AgentWorkspace {
     this.filterCounts = {}; this.unpinnedRows = []; this.unreadShownRows = []; this.agentIntroducedUnreadCount = 0; this.filterKept = []; this.keptSeenCount = 0; this.resetVisitSeen();
     this.revision++; this.openingView = false; this.client = undefined; this.groups = []; this.sourceRows = []; this.latestSourceRows = []; this.historyRows = []; this.historyLoaded = false;
     this.frozenGroups = undefined; this.readingDetail = false;
-    this.terminalCloseOffers = new Map();
-    this.lastCloseMessage = '';
+    this.revokeRowActions();
+    this.preferenceReads.clear();
     if (this.persistTimer !== -1) clearTimeout(this.persistTimer);
     this.persistTimer = -1;
   }
@@ -629,6 +709,13 @@ export class AgentWorkspace {
       this.open(client, readingDetail).catch(() => undefined);
       return;
     }
+    const operationOwner = this.operationOwner;
+    if (operationOwner && (!this.ownerActive(operationOwner) || !client.directoryOwners().includes(operationOwner.client))) {
+      this.revokeRowActions();
+    }
+    this.batchOwnerCheck?.();
+    this.endListener?.();
+    this.sessionEndSignal++;
     const nextKeep = client.keepSeenUnread === true;
     if (nextKeep !== this.keepSeenUnread) {
       this.keepSeenUnread = nextKeep;
@@ -834,7 +921,7 @@ export class AgentWorkspace {
     if (!path) return false;
     const snapshot = this.captureRow(row, path);
     if (!snapshot || this.blocked(snapshot, path)) return false;
-    this.busy = true;
+    const ticket = this.beginAction(snapshot);
     this.error = '';
     try {
       await snapshot.repo.call(path, 'POST', buildUnreadPromoteBody(promoted), '', (): boolean => this.active(snapshot));
@@ -848,7 +935,7 @@ export class AgentWorkspace {
       if (this.active(snapshot)) this.fail(failure as Error);
       return false;
     } finally {
-      if (this.ownerActive(snapshot)) this.busy = false;
+      this.finishAction(ticket);
     }
   }
 
@@ -982,6 +1069,8 @@ export class AgentWorkspace {
 
   actionTicket(row: ResourceRow): () => boolean { const snapshot = this.captureRow(row, this.sessionPath(row)); return (): boolean => !!snapshot && this.active(snapshot); }
   forgetHub(group: string): void {
+    this.revokeRowActions();
+    this.preferenceReads.clear();
     this.historyRequest++; this.loading = false;
     const keep = (row: ResourceRow): boolean => row.group !== group;
     this.latestSourceRows = this.latestSourceRows.filter(keep); this.historyRows = this.historyRows.filter(keep);
@@ -1031,14 +1120,14 @@ export class AgentWorkspace {
   }
 
   canClose(row: ResourceRow): boolean {
-    if (!this.canMutateSession(row)) return false;
+    if (!this.canMutateSession(row) || this.ownerFor(row)?.viewerRole !== 'full') return false;
     const data = row.data(), source = Wire.text(data, 'source_kind'), capabilities = Wire.object(data, 'capabilities');
     if (Wire.has(capabilities, 'close')) return Wire.bool(capabilities, 'close');
     return !source || Wire.bool(capabilities, 'terminal');
   }
 
   canDelete(row: ResourceRow): boolean {
-    if (!this.canMutateSession(row) || this.history) return false;
+    if (!this.canMutateSession(row) || this.ownerFor(row)?.viewerRole !== 'full') return false;
     if (this.client?.canDeleteSessionRow) return this.client.canDeleteSessionRow(row);
     const data = row.data();
     return !Wire.bool(data, 'assistant') && !Wire.bool(data, 'starting') &&
@@ -1091,7 +1180,7 @@ export class AgentWorkspace {
     const targetKeys = this.pinKeyCandidates(row);
     if (!targetKeys.length) return false;
     const visibleSets = this.ownerPinnedRows(row).map((r: ResourceRow) => this.pinKeyCandidates(r));
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
       const current = await snapshot.repo.call(path);
       if (!this.active(snapshot)) return false;
@@ -1111,7 +1200,7 @@ export class AgentWorkspace {
       if (this.active(snapshot)) this.fail(failure as Error);
       return false;
     } finally {
-      if (this.ownerActive(snapshot)) this.busy = false;
+      this.finishAction(ticket);
     }
   }
 
@@ -1122,7 +1211,7 @@ export class AgentWorkspace {
     if (!snapshot || this.blocked(snapshot, '/api/v1/mutes')) return false;
     if (space) return this.changePreference('mutes', key, true, row);
     if (this.busy) return false;
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
       const current = await snapshot.repo.call('/api/v1/mutes');
       if (!this.active(snapshot) || !this.rowBelongs(row)) return false;
@@ -1139,7 +1228,7 @@ export class AgentWorkspace {
       if (!this.ownerActive(snapshot)) return false;
       this.applyMutes(spaces, nextSessions, nextAllowed, snapshot.client); return true;
     } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
-    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    finally { this.finishAction(ticket); }
   }
 
   async rename(row: ResourceRow, title: string, tabName: string): Promise<boolean> {
@@ -1152,14 +1241,243 @@ export class AgentWorkspace {
     if (!keys.length) return false;
     const path = this.sessionPath(row) + '/rename', snapshot = this.captureRow(row, path);
     if (!snapshot || this.blocked(snapshot, path) || this.busy) return false;
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
       await snapshot.repo.call(path, 'POST', Wire.payload(keys, values), '', (): boolean => this.active(snapshot));
       if (!this.ownerActive(snapshot)) return false;
       await this.refreshAfterMutation(snapshot);
       return this.ownerActive(snapshot);
     } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
-    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    finally { this.finishAction(ticket); }
+  }
+
+  private archiveAllowed(owner: ClientModel): boolean {
+    return owner.connected && owner.viewerRole === 'full' && owner.features.includes('agent_session_archives');
+  }
+
+  archiveAvailable(): boolean {
+    return !!this.client && !this.history &&
+      this.shownOwners(this.client).some((owner: ClientModel) => this.archiveAllowed(owner));
+  }
+
+  private archiveCandidate(row: ResourceRow, owner: ClientModel): boolean {
+    return !this.history && row.kind === 'session' && !!this.sessionKey(row) &&
+      this.archiveAllowed(owner) && canArchiveSessionRecord(row);
+  }
+
+  canArchive(row: ResourceRow): boolean {
+    const owner = this.ownerFor(row);
+    return !!owner && this.archiveCandidate(row, owner) && !owner.operationBlocked(this.sessionPath(row) + '/archive');
+  }
+
+  // Capture the owning Hub before opening confirmation. A restore uses the receipt
+  // even though the archived row has already left the active roster.
+  prepareArchiveBatch(rows: ResourceRow[]): AgentArchiveBatch {
+    const targets: AgentArchiveTarget[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const key = rowKey(row);
+      if (seen.has(key) || !this.canArchive(row)) continue;
+      const path = this.sessionPath(row);
+      const snapshot = this.captureRow(row, path + '/archive');
+      if (!snapshot) continue;
+      seen.add(key);
+      targets.push({ snapshot: snapshot, machine: rowMachine(row), session: rowSession(row), path: path });
+    }
+    return this.archiveCommand(targets, true);
+  }
+
+  private archiveCommand(targets: AgentArchiveTarget[], archived: boolean): AgentArchiveBatch {
+    let submitted = false;
+    const run = async (): Promise<AgentArchiveReceipt> => {
+      if (submitted || this.busy) return { count: 0, error: 'pending_action' };
+      submitted = true;
+      return this.commitArchive(targets, archived);
+    };
+    return { count: targets.length, run: run };
+  }
+
+  private archiveOwnerCurrent(snapshot: AgentOwnerSnapshot): boolean {
+    return this.ownerActive(snapshot) && snapshot.root.directoryOwners().includes(snapshot.client);
+  }
+
+  private scopeOwnerRow(row: ResourceRow, expectedGroup: string): ResourceRow {
+    if (row.group === expectedGroup) return row;
+    return row.copy(expectedGroup, row.state);
+  }
+
+  private liveOwnerRow(snapshot: AgentOwnerSnapshot): ResourceRow | undefined {
+    const owner = snapshot.client;
+    const expectedGroup = snapshot.rowGroup;
+    return owner.sessions.find((row: ResourceRow) => {
+      if (row.group && expectedGroup && row.group !== expectedGroup) return false;
+      return rowKey(this.scopeOwnerRow(row, expectedGroup)) === snapshot.rowKey;
+    });
+  }
+
+  private liveRosterRow(snapshot: AgentOwnerSnapshot): ResourceRow | undefined {
+    const root = snapshot.root;
+    if (root.directoryReady) {
+      return root.directorySessions.find((row: ResourceRow) => rowKey(row) === snapshot.rowKey);
+    }
+    return snapshot.client.sessions.find((row: ResourceRow) => rowKey(row) === snapshot.rowKey);
+  }
+
+  private archiveAdmitted(snapshot: AgentOwnerSnapshot, archived: boolean): boolean {
+    if (!this.archiveOwnerCurrent(snapshot) || !this.archiveAllowed(snapshot.client)) return false;
+    if (!archived) return true;
+    // Scrolling or project-scoped lists defer rendered rows. Recheck live Hub rosters
+    // directly rather than letting cached projectRows mask newly active work.
+    const current = this.liveRosterRow(snapshot);
+    if (!current || !this.active(snapshot) || this.ownerFor(current) !== snapshot.client ||
+        !this.archiveCandidate(current, snapshot.client)) return false;
+    const direct = this.liveOwnerRow(snapshot);
+    if (direct && !this.archiveCandidate(direct, snapshot.client)) return false;
+    return true;
+  }
+
+  private async commitArchive(targets: AgentArchiveTarget[], archived: boolean): Promise<AgentArchiveReceipt> {
+    const first = targets.find((target: AgentArchiveTarget) => this.archiveOwnerCurrent(target.snapshot));
+    if (!first) return { count: 0, error: '' };
+    let activeTarget: AgentArchiveTarget | undefined = undefined;
+    let abortActive: (() => void) | undefined = undefined;
+    let ticket: OperationTicket | undefined = undefined;
+    const checkBatch = (): void => {
+      if (activeTarget && !this.archiveOwnerCurrent(activeTarget.snapshot)) {
+        abortActive?.();
+      }
+      if (ticket && !targets.some((item: AgentArchiveTarget) => this.archiveOwnerCurrent(item.snapshot))) {
+        this.finishBatchAction(ticket, checkBatch);
+      }
+    };
+    ticket = this.beginBatchAction(checkBatch);
+    const activeTicket = ticket;
+    const acknowledged = (reply: Record<string, Object>): boolean => reply['ok'] === true;
+    const accepted: AgentArchiveTarget[] = [];
+    const refresh = new Map<ClientModel, AgentOwnerSnapshot>();
+    let error = '';
+    this.error = '';
+    try {
+      for (const target of targets) {
+        if (!this.operation.owns(activeTicket)) break;
+        const snapshot = target.snapshot;
+        const owner = snapshot.client;
+        const path = target.path + (archived ? '/archive' : '/unarchive');
+        const admit = (): boolean => this.operation.owns(activeTicket) && this.archiveAdmitted(snapshot, archived);
+        if (!admit()) { error = error || 'request_updated'; continue; }
+        if (owner.operationBlocked(path)) { error = error || 'pending_action'; continue; }
+        activeTarget = target;
+        let lost = false;
+        const call = snapshot.repo.call(path, 'POST', Wire.payload([], []), '', admit, false, acknowledged);
+        call.catch((): void => {});
+        try {
+          const reply = await new Promise<Record<string, Object>>((resolve, reject) => {
+            let settled = false;
+            abortActive = (): void => {
+              if (settled) return;
+              settled = true;
+              lost = true;
+              reject(new Error('request_updated'));
+            };
+            call.then(
+              (value: Record<string, Object>): void => { if (!settled) { settled = true; resolve(value); } },
+              (err: Object): void => { if (!settled) { settled = true; reject(err as Error); } }
+            );
+          });
+          if (!this.operation.owns(activeTicket)) break;
+          if (!this.archiveOwnerCurrent(snapshot)) { error = error || 'request_updated'; continue; }
+          if (!acknowledged(reply)) { error = error || 'result_unknown'; continue; }
+          accepted.push(target);
+          refresh.set(owner, snapshot);
+          // The optimistic setter keys by machine/session only. A merged directory
+          // can contain that pair twice, so let its owning snapshot reconcile it.
+          if (owner.directoryOwners().length === 1) owner.setConversationArchived(target.machine, target.session, archived);
+        } catch (failure) {
+          if (!this.operation.owns(activeTicket)) break;
+          if (lost || !this.archiveOwnerCurrent(snapshot)) {
+            error = error || 'request_updated';
+            continue;
+          }
+          this.fail(failure as Error);
+          error = error || this.error;
+        } finally {
+          activeTarget = undefined;
+          abortActive = undefined;
+        }
+      }
+      const liveAccepted = accepted.filter((target: AgentArchiveTarget) => this.archiveOwnerCurrent(target.snapshot));
+      refresh.forEach((snapshot: AgentOwnerSnapshot) => {
+        if (this.archiveOwnerCurrent(snapshot)) void this.refreshAfterMutation(snapshot);
+      });
+      if (!this.operation.owns(activeTicket) && !liveAccepted.length) return { count: 0, error: '' };
+      if (archived && liveAccepted.length) {
+        return { count: liveAccepted.length, error: error, undo: this.archiveCommand(liveAccepted, false) };
+      }
+      return { count: liveAccepted.length, error: error };
+    } finally {
+      activeTarget = undefined;
+      abortActive = undefined;
+      this.finishBatchAction(activeTicket, checkBatch);
+    }
+  }
+
+  private endIdentity(row: ResourceRow): string {
+    const data = row.readData();
+    return JSON.stringify([rowKey(row), row.title, row.path, data['title'], data['worktree'], data['cwd'], data['branch'],
+      data['repo_root'], data['space_id'], data['space_kind'], data['host'], data['source_kind'], data['source_instance_id']]);
+  }
+
+  private endRevision(row: ResourceRow): string {
+    const data = row.readData();
+    return JSON.stringify([this.endIdentity(row), row.state, data['updated_at'], data['rev'], data['revision'],
+      data['version'], data['pane_id'], data['status'], Wire.bool(data, 'starting'), data['read_only'], data['capabilities']]);
+  }
+
+  private isExpectedPostCloseRow(live: ResourceRow, identity: string): boolean {
+    if (this.endIdentity(live) !== identity) return false;
+    const data = live.readData();
+    if (Wire.bool(data, 'starting')) return false;
+    if (Wire.text(data, 'pane_id')) return false;
+    const status = Wire.text(data, 'status');
+    const state = live.state || Wire.text(data, 'state');
+    return ['done', 'closed', 'offline'].includes(status) && ['done', 'closed', 'offline', 'idle'].includes(state);
+  }
+
+  // Keep the original row revision and authority throughout preview, terminal close,
+  // optional checkout cleanup and any retry. Never resolve a new owner from a stale sheet.
+  prepareSessionEnd(row: ResourceRow, action: 'close' | 'delete', changed: () => void): AgentEndIntent | undefined {
+    const path = this.sessionPath(row) + (action === 'close' ? '/close' : '');
+    const snapshot = this.captureRow(row, path);
+    if (!snapshot || this.busy) return undefined;
+    const owner = snapshot.client, root = snapshot.root, machine = rowMachine(row);
+    const original = row.copy(row.group, row.state), identity = this.endIdentity(row), revision = this.endRevision(row);
+    const data = original.readData(), pairing = this.pairingOf(owner), forgotten = root.forgottenEpoch;
+    const rowValid = (candidate: ResourceRow, afterEnd: boolean): boolean => {
+      if (this.endRevision(candidate) === revision) return true;
+      return afterEnd && action === 'close' && this.isExpectedPostCloseRow(candidate, identity);
+    };
+    const current = (afterEnd: boolean): boolean => {
+      if (!this.ownerActive(snapshot) || this.history || owner.viewerRole !== 'full' ||
+          !root.directoryOwners().includes(owner) || root.forgottenEpoch !== forgotten || this.pairingOf(owner) !== pairing ||
+          root.directoryOwnerFor(original) !== owner || this.endRevision(original) !== revision) return false;
+      if (!this.sessionHostTrusted(owner, original)) return false;
+      const live = this.liveRosterRow(snapshot);
+      if (live && (owner !== root.directoryOwnerFor(live) || !rowValid(live, afterEnd))) return false;
+      // Always inspect the owning Hub's direct roster too (for both root and secondary Hubs),
+      // including when directorySessions has dropped the row after close.
+      const direct = this.liveOwnerRow(snapshot);
+      if (direct) {
+        const scopedDirect = this.scopeOwnerRow(direct, snapshot.rowGroup);
+        if (owner !== root.directoryOwnerFor(scopedDirect) || !rowValid(scopedDirect, afterEnd)) return false;
+      }
+      if (!live) return afterEnd;
+      return afterEnd || (this.active(snapshot) && (action === 'close' ? this.canClose(live) : this.canDelete(live)));
+    };
+    if (!current(false)) return undefined;
+    this.endListener = changed;
+    return { root: root, owner: owner, row: original, action: action, machine: machine,
+      cwd: Wire.text(data, 'worktree') || original.path || Wire.text(data, 'cwd'), engine: agentWorktreeEngineKind(data),
+      current: current, release: (): void => { if (this.endListener === changed) this.endListener = undefined; } };
   }
 
   terminalCloseOfferFor(row: ResourceRow): OccupiedTerminalOffer | undefined {
@@ -1178,16 +1496,24 @@ export class AgentWorkspace {
     return this.lastCloseMessage;
   }
 
-  async close(row: ResourceRow, terminalToken: string = ''): Promise<boolean> {
-    if (!this.canClose(row)) return false;
+  async close(row: ResourceRow, terminalToken: string = '', confirm?: () => boolean): Promise<boolean> {
+    if (!this.canClose(row) || (confirm && !confirm())) return false;
     this.dropTerminalCloseOffer(row);
     this.lastCloseMessage = '';
     const path = this.sessionPath(row) + '/close', snapshot = this.captureRow(row, path);
     if (!snapshot || this.blocked(snapshot, path) || this.busy) return false;
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
       const body = buildSessionCloseBody(terminalToken);
-      await snapshot.repo.call(path, 'POST', body, '', (): boolean => this.active(snapshot));
+      const acknowledged = (reply: Record<string, Object>): boolean => {
+        if (Wire.has(reply, 'ok')) return reply['ok'] === true;
+        const session = Wire.object(reply, 'session'), machine = Wire.text(session, 'machine_id');
+        return Wire.text(session, 'session_id') === rowSession(row) && (!machine || machine === rowMachine(row)) &&
+          ['done', 'closed', 'offline'].includes(Wire.text(session, 'status') || Wire.text(session, 'state'));
+      };
+      const reply = await snapshot.repo.call(path, 'POST', body, '',
+        (): boolean => this.active(snapshot) && (!confirm || confirm()), false, acknowledged);
+      if (!acknowledged(reply)) throw new Error('result_unknown');
       if (!this.ownerActive(snapshot)) return false;
       await this.refreshAfterMutation(snapshot);
       return this.ownerActive(snapshot);
@@ -1206,7 +1532,7 @@ export class AgentWorkspace {
         }
       }
       return false;
-    } finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    } finally { this.finishAction(ticket); }
   }
 
   closeSpaceTargetForRow(row: ResourceRow): CloseSpaceTarget | null {
@@ -1276,7 +1602,7 @@ export class AgentWorkspace {
     if (!snapshot) throw new Error('offline');
     const path = '/api/v1/machines/' + segment(target.machineId) + '/spaces/close';
     if (this.blocked(snapshot, path)) throw new Error('pending_action');
-    this.busy = true;
+    const ticket = this.beginAction(snapshot);
     this.error = '';
     try {
       const raw = await snapshot.repo.call(path, 'POST', buildCloseSpaceConfirmRequest(token), '', (): boolean => this.ownerActive(snapshot));
@@ -1290,7 +1616,7 @@ export class AgentWorkspace {
       const code = Wire.text(errObj, 'code', Wire.text(errObj, 'message'));
       throw new Error(describeCloseSpaceError(status, code, error instanceof Error ? error.message : 'failed'));
     } finally {
-      if (this.ownerActive(snapshot)) this.busy = false;
+      this.finishAction(ticket);
     }
   }
 
@@ -1303,7 +1629,7 @@ export class AgentWorkspace {
     if (!snapshot) throw new Error('offline');
     const path = '/api/v1/machines/' + segment(target.machineId) + '/spaces/close';
     if (this.blocked(snapshot, path)) throw new Error('pending_action');
-    this.busy = true;
+    const ticket = this.beginAction(snapshot);
     this.error = '';
     try {
       const raw = await snapshot.repo.call(path, 'POST', buildCloseSpaceUndoRequest(undoToken), '', (): boolean => this.ownerActive(snapshot));
@@ -1317,22 +1643,26 @@ export class AgentWorkspace {
       const code = Wire.text(errObj, 'code', Wire.text(errObj, 'message'));
       throw new Error(describeCloseSpaceError(status, code, error instanceof Error ? error.message : 'failed'));
     } finally {
-      if (this.ownerActive(snapshot)) this.busy = false;
+      this.finishAction(ticket);
     }
   }
 
-  async delete(row: ResourceRow): Promise<boolean> {
-    if (!this.canDelete(row)) return false;
+  async delete(row: ResourceRow, confirm?: () => boolean): Promise<boolean> {
+    if (!this.canDelete(row) || (confirm && !confirm())) return false;
     const path = this.sessionPath(row), snapshot = this.captureRow(row, path);
     if (!snapshot || this.blocked(snapshot, path) || this.busy) return false;
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
-      await snapshot.repo.call(path, 'DELETE', Wire.payload([], []), '', (): boolean => this.active(snapshot));
+      const acknowledged = (reply: Record<string, Object>): boolean =>
+        Wire.has(reply, 'ok') ? reply['ok'] === true : reply['deleted'] === true;
+      const reply = await snapshot.repo.call(path, 'DELETE', Wire.payload([], []), '',
+        (): boolean => this.active(snapshot) && (!confirm || confirm()), false, acknowledged);
+      if (!acknowledged(reply)) throw new Error('result_unknown');
       if (!this.ownerActive(snapshot)) return false;
       await this.refreshAfterMutation(snapshot);
       return this.ownerActive(snapshot);
     } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
-    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    finally { this.finishAction(ticket); }
   }
 
   async markSeen(row: ResourceRow): Promise<boolean> {
@@ -1341,7 +1671,7 @@ export class AgentWorkspace {
     if (!snapshot || this.blocked(snapshot, path)) return false;
     const id = coreRowId(row), key = rowKey(row), place = this.rowUnseenPlace(row);
     const observedAt = Wire.text(row.readData(), 'updated_at');
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
       const result = await snapshot.repo.call(path, 'POST', buildHttpSeenBody(observedAt, true), '', (): boolean => this.active(snapshot));
       if (!this.ownerActive(snapshot)) return false;
@@ -1366,7 +1696,7 @@ export class AgentWorkspace {
       this.patchState(row, 'idle');
       return true;
     } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
-    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    finally { this.finishAction(ticket); }
   }
 
   /** Interrupt from the list (iOS AgentsMenus): a running or waiting turn whose source lets the owner stop it. */
@@ -1382,14 +1712,14 @@ export class AgentWorkspace {
     if (!this.canInterrupt(row) || this.busy) return false;
     const path = this.sessionPath(row) + '/interrupt', snapshot = this.captureRow(row, path);
     if (!snapshot || this.blocked(snapshot, path)) return false;
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
       await snapshot.repo.call(path, 'POST', Wire.payload([], []), '', (): boolean => this.active(snapshot));
       if (!this.ownerActive(snapshot)) return false;
       await this.refreshAfterMutation(snapshot);
       return this.ownerActive(snapshot);
     } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
-    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    finally { this.finishAction(ticket); }
   }
 
   /**
@@ -1422,7 +1752,16 @@ export class AgentWorkspace {
       }
     });
     if (!jobs.length) return 0;
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(jobs[0].snapshot);
+    try {
+      return await this.commitSeen(jobs);
+    } finally {
+      this.finishAction(ticket);
+    }
+  }
+
+  private async commitSeen(jobs: SeenJob[]): Promise<number> {
+    this.error = '';
     this.filterKept = [];
     const restore = this.markSeenLocally(new Set<string>(jobs.map((job: SeenJob) => job.key)));
     const outcomes: SeenJobOutcome[] = [];
@@ -1466,7 +1805,6 @@ export class AgentWorkspace {
     superseded.forEach((k: string) => toRestore.add(k));
     if (toRestore.size) restore(toRestore);
     if (first) this.fail(first);
-    if (current) this.busy = false;
     if (refreshSnapshot) this.refreshAfterMutation(refreshSnapshot).catch(() => {});
     return current - toRestore.size;
   }
@@ -1545,11 +1883,19 @@ export class AgentWorkspace {
 
   private canMutateSession(row: ResourceRow): boolean {
     if (!this.client || this.history || !this.rowBelongs(row) || this.readOnly(row)) return false;
-    const owner = this.ownerFor(row); if (!owner || !owner.connected) return false;
+    const owner = this.ownerFor(row);
+    return !!owner && owner.connected && this.sessionHostTrusted(owner, row);
+  }
+
+  private sessionHostTrusted(owner: ClientModel, row: ResourceRow): boolean {
     const machine = owner.machines.find((item: ResourceRow) => item.id === rowMachine(row) && item.manager === row.manager);
     if (!machine) return false;
     const trust = Wire.text(machine.data(), 'trust');
     return ['', 'confirmed', 'personal', 'work'].includes(trust);
+  }
+
+  private pairingOf(client: ClientModel): number {
+    return typeof client.pairingRevision === 'function' ? client.pairingRevision() : 0;
   }
 
   private ownerFor(row: ResourceRow): ClientModel | undefined { return this.client?.directoryOwnerFor(row); }
@@ -1558,9 +1904,9 @@ export class AgentWorkspace {
     if (!root || !client.connected || root.scope() !== this.scope) return undefined;
     try {
       const repo = client.repo() as AgentRepository;
-      return { root: root, rootScope: root.scope(), rootGeneration: root.connectionGeneration(), revision: this.revision,
-        client: client, repo: repo, generation: client.connectionGeneration(), scope: client.scope(),
-        viewScope: this.viewScope, manager: client.profile.manager, rowKey: '', rowTarget: '', actionEpoch: this.actionEpoch };
+      return { root: root, rootScope: root.scope(), rootGeneration: root.connectionGeneration(), rootPairing: this.pairingOf(root),
+        revision: this.revision, client: client, repo: repo, generation: client.connectionGeneration(), pairing: this.pairingOf(client),
+        scope: client.scope(), viewScope: this.viewScope, manager: client.profile.manager, rowKey: '', rowGroup: '', rowTarget: '', actionEpoch: this.actionEpoch };
     } catch (_) { return undefined; }
   }
   private captureRow(row: ResourceRow, path: string): AgentOwnerSnapshot | undefined {
@@ -1568,7 +1914,7 @@ export class AgentWorkspace {
     if (!client || !this.rowBelongs(row)) return undefined;
     const snapshot = this.capture(client); if (!snapshot) return undefined;
     if (client.operationBlocked(path)) { this.error = 'pending_action'; return undefined; }
-    snapshot.rowKey = rowKey(row); snapshot.rowTarget = client.target(row); return snapshot;
+    snapshot.rowKey = rowKey(row); snapshot.rowGroup = row.group; snapshot.rowTarget = client.target(row); return snapshot;
   }
   private active(snapshot: AgentOwnerSnapshot): boolean {
     if (!this.ownerActive(snapshot)) return false;
@@ -1579,9 +1925,10 @@ export class AgentWorkspace {
     return true;
   }
   private ownerActive(snapshot: AgentOwnerSnapshot): boolean {
-    if (snapshot.rowKey && snapshot.actionEpoch !== this.actionEpoch) return false;
+    if ((snapshot.rowKey || snapshot.writing) && snapshot.actionEpoch !== this.actionEpoch) return false;
     if (this.client !== snapshot.root || this.revision !== snapshot.revision || this.viewScope !== snapshot.viewScope ||
       !snapshot.root.owns(snapshot.rootGeneration, snapshot.rootScope) || !snapshot.client.owns(snapshot.generation, snapshot.scope) ||
+      this.pairingOf(snapshot.root) !== snapshot.rootPairing || this.pairingOf(snapshot.client) !== snapshot.pairing ||
       !snapshot.client.connected || snapshot.client.profile.manager !== snapshot.manager) return false;
     try { return snapshot.client.repo() === snapshot.repo; } catch (_) { return false; }
   }
@@ -1596,7 +1943,8 @@ export class AgentWorkspace {
     const owners = new Set<ClientModel>(client.directoryOwners());
     for (const owner of owners) {
       if (!this.loadCurrent(client, revision)) return;
-      const snapshot = this.capture(owner); if (snapshot) { try { await this.refreshPreferences(snapshot); } catch (failure) { if (this.ownerActive(snapshot)) this.fail(failure as Error); } }
+      const snapshot = this.capture(owner);
+      if (snapshot) await Promise.all([this.refreshPreference(snapshot, 'pins'), this.refreshPreference(snapshot, 'mutes')]);
     }
   }
   private findSourceRow(key: string): ResourceRow | undefined { return this.sourceRows.find((row: ResourceRow) => rowKey(row) === key); }
@@ -1611,21 +1959,30 @@ export class AgentWorkspace {
     return this.client === client && this.revision === revision && this.scope === client.scope() && this.owner === client.profile.manager;
   }
 
-  private async refreshPreferences(snapshot: AgentOwnerSnapshot): Promise<void> {
-    const pins = await snapshot.repo.call('/api/v1/pins');
-    if (!this.ownerActive(snapshot)) return;
-    const mutes = await snapshot.repo.call('/api/v1/mutes');
-    if (!this.ownerActive(snapshot)) return;
-    this.applyPins(stringsFrom(pins, 'spaces'), stringsFrom(pins, 'sessions'), snapshot.client);
-    this.applyMutes(stringsFrom(mutes, 'spaces'), stringsFrom(mutes, 'sessions'), stringsFrom(mutes, 'allowed', true), snapshot.client);
-    this.rebuild();
+  // A refresh supersedes only the prior read of this owner's document. A successful
+  // write retires even a read that started while the write was in flight.
+  private async refreshPreference(snapshot: AgentOwnerSnapshot, kind: string): Promise<void> {
+    const key = kind + ':' + snapshot.scope;
+    this.preferenceReads.set(key, snapshot);
+    const current = (): boolean => this.preferenceReads.get(key) === snapshot && this.ownerActive(snapshot);
+    try {
+      const data = await snapshot.repo.call('/api/v1/' + kind);
+      if (!current()) return;
+      const spaces = stringsFrom(data, 'spaces'), sessions = stringsFrom(data, 'sessions');
+      if (kind === 'pins') this.applyPins(spaces, sessions, snapshot.client);
+      else this.applyMutes(spaces, sessions, stringsFrom(data, 'allowed', true), snapshot.client);
+    } catch (failure) {
+      if (current()) this.fail(failure as Error);
+    } finally {
+      if (this.preferenceReads.get(key) === snapshot) this.preferenceReads.delete(key);
+    }
   }
 
   private async changePreference(kind: string, key: string, space: boolean, row: ResourceRow): Promise<boolean> {
     if (!this.client || this.busy) return false;
     const path = '/api/v1/' + kind, snapshot = this.captureRow(row, path);
     if (!snapshot || this.blocked(snapshot, path)) return false;
-    this.busy = true; this.error = '';
+    const ticket = this.beginAction(snapshot); this.error = '';
     try {
       const current = await snapshot.repo.call(path);
       if (!this.active(snapshot)) return false;
@@ -1653,15 +2010,17 @@ export class AgentWorkspace {
       if (!this.ownerActive(snapshot)) return false;
       this.applyMutes(nextSpaces, nextSessions, nextAllowed, snapshot.client); return true;
     } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
-    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    finally { this.finishAction(ticket); }
   }
 
   private applyPins(spaces: string[], sessions: string[], owner: ClientModel): void {
+    this.preferenceReads.delete('pins:' + owner.scope());
     const preferences = this.preferences.get(owner.scope()) || new AgentPreferences(); preferences.pinsSpaces = spaces.slice(); preferences.pinsSessions = sessions.slice();
     this.preferences = new Map(this.preferences).set(owner.scope(), preferences);
     if (owner === this.client) { this.pinsSpaces = spaces.slice(); this.pinsSessions = sessions.slice(); } this.rebuild();
   }
   private applyMutes(spaces: string[], sessions: string[], allowed: string[], owner: ClientModel): void {
+    this.preferenceReads.delete('mutes:' + owner.scope());
     const preferences = this.preferences.get(owner.scope()) || new AgentPreferences(); preferences.mutesSpaces = spaces.slice(); preferences.mutesSessions = sessions.slice(); preferences.mutesAllowed = allowed.slice();
     this.preferences = new Map(this.preferences).set(owner.scope(), preferences);
     if (owner === this.client) { this.mutesSpaces = spaces.slice(); this.mutesSessions = sessions.slice(); this.mutesAllowed = allowed.slice(); } this.rebuild();

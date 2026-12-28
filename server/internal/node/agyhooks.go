@@ -152,15 +152,9 @@ func (n *Node) hooksOrchDeps() agy.HooksOrchDeps {
 	d.Unlock = n.mu.Unlock
 	d.AgentTerms = func(pane string) string { return n.agentTerms[pane] }
 	d.TabMarkID = func(pane string) string { return n.herdrTabMarks[pane].id }
-	d.HostAgents = func() map[string][]host.Agent { return n.hostAgents }
+	d.HostAgents = n.hostBook.AllAgents
 	d.PersonaTabLocked = n.personaTabLocked
-	d.LayoutPanes = func() []host.Agent {
-		var out []host.Agent
-		for _, l := range n.layouts {
-			out = append(out, l.panes...)
-		}
-		return out
-	}
+	d.LayoutPanes = n.hostBook.AllLayoutPanes
 	d.PaneLive = func(ctx context.Context, pane string) (*host.Agent, bool) {
 		if n.hosts == nil {
 			return nil, false

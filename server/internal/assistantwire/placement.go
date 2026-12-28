@@ -74,6 +74,7 @@ type PlacementConstraints struct {
 	RequiredRepoOrigin       string   `json:"required_repo_origin,omitempty"`
 	RequiredEgressClass      string   `json:"required_egress_class,omitempty"`
 	RequiredSkillFingerprint string   `json:"required_skill_fingerprint,omitempty"`
+	ResourceLock             string   `json:"resource_lock,omitempty"`
 }
 
 // PlacementPendingTask is the sanitized scheduling view of one task awaiting machine assignment.
@@ -209,6 +210,7 @@ type PlacementRecommendRequest struct {
 	RequiredRepoOrigin       string   `json:"required_repo_origin,omitempty"`
 	RequiredEgressClass      string   `json:"required_egress_class,omitempty"`
 	RequiredSkillFingerprint string   `json:"required_skill_fingerprint,omitempty"`
+	ResourceLock             string   `json:"resource_lock,omitempty"`
 }
 
 // PlacementRecommendResponse is the ranked, read-only recommendation answer. AutoMachineID is empty when no computer

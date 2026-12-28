@@ -132,10 +132,49 @@ describe("Settings › Hub update source", () => {
     expect(updateCard().querySelector('[data-update-guidance="neutral"]')).not.toBeNull();
     expect(updateCard().textContent).toContain("Running a newer Web development build");
     expect(updateCard().textContent).toContain("Downgrades aren't supported to protect database and state compatibility.");
-    expect(updateCard().textContent).toContain("Keep this source selected to update automatically or manually once a newer official release is published.");
+    expect(updateCard().textContent).toContain(source === "beta"
+      ? "GitHub Releases"
+      : "Keep this source selected to update automatically or manually once a newer official release is published.");
     expect(updateCard().textContent).not.toContain("Up to date");
     expect(button("Update Persona server")).toBeUndefined();
     expect(button("Check for updates")?.disabled).toBe(false);
+  });
+
+  it.each([
+    { build: 0, source_behind: undefined },
+    { build: latest.build, source_behind: undefined },
+    { build: latest.build + 1, source_behind: true },
+    { build: latest.build + 1, source_behind: undefined },
+  ])("explains Beta promotion after checking build $build with source_behind=$source_behind", async ({ build, source_behind }) => {
+    const selected = { source: "beta", version: "0.28.0-beta.1", build } as const;
+    await mount(status({ ...selected, last_check: undefined, latest: undefined }));
+    expect(updateCard().textContent).not.toContain("GitHub Releases");
+    checked = status({ ...selected, source_behind, latest: { ...latest, version: "0.25.0-beta.3" } });
+    await act(async () => button("Check for updates")!.click());
+
+    const text = updateCard().textContent;
+    expect(text).toContain("0.25.0-beta.3");
+    expect(text).toContain("promoted");
+    expect(text).toContain("GitHub Releases");
+    expect(text).not.toContain("Up to date");
+    expect(text).not.toContain("Set update.url");
+    expect(button("Update Persona server")).toBeUndefined();
+    expect(button("Check for updates")?.disabled).toBe(false);
+  });
+
+  it.each(["en", "ja", "zh-Hans"])("localizes the Beta feed explanation in %s", async lang => {
+    await initI18n(lang);
+    await mount(status({ source: "beta", version: latest.version, build: latest.build }));
+    const text = updateCard().querySelector("[data-update-guidance]")?.textContent;
+    expect(text).toContain("Beta");
+    expect(text).toContain("GitHub Releases");
+    expect(text).not.toContain("settings-hubsettings.");
+  });
+
+  it("keeps the install offer for a promoted Beta", async () => {
+    await mount(status({ source: "beta", latest: { ...latest, newer: true } }));
+    expect(updateCard().textContent).not.toContain("GitHub Releases");
+    expect(button("Update Persona server")).toBeDefined();
   });
 
   it("auto-checks read-only after switching update source and displays the target channel status immediately", async () => {

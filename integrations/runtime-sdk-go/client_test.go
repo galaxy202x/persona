@@ -1947,3 +1947,83 @@ func TestClientExplicitSocketPathStaysFixed(t *testing.T) {
 		}
 	}
 }
+
+func TestClientOnHubCanCallNodeOnRuntimeHubEvent(t *testing.T) {
+	ctx := testCtx(t)
+	hubDown := false
+	node := startFakeNode(t, fakeNodeOptions{
+		HubConnected: &hubDown,
+		OnRequest: func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			if method == "echo.ping" {
+				var req pingRequest
+				if err := json.Unmarshal(params, &req); err != nil {
+					return nil, err
+				}
+				return pingResult{Echo: req.Value}, nil
+			}
+			return nil, NewRPCError(ErrCodeUnsupported, method, nil)
+		},
+	})
+
+	initialDone := make(chan struct{}, 1)
+	type callOutcome struct {
+		echo string
+		err  error
+	}
+	reconnectCall := make(chan callOutcome, 1)
+
+	var client *Client
+	var err error
+	client, err = NewClient(Config{
+		Runtime:    "onhub-call-no-deadlock",
+		SocketPath: node.socketPath,
+		OnHub: func(connected bool) {
+			if !connected {
+				select {
+				case initialDone <- struct{}{}:
+				default:
+				}
+				return
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			defer cancel()
+			var res pingResult
+			callErr := client.Call(callCtx, "echo.ping", pingRequest{Value: "hub-up"}, &res)
+			reconnectCall <- callOutcome{echo: res.Echo, err: callErr}
+		},
+		BaseRetry: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	select {
+	case <-initialDone:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for initial OnHub(false)")
+	}
+
+	hubUp := true
+	if err := node.NotifyClient(EventRuntimeHub, RuntimeHubEvent{Connected: &hubUp}); err != nil {
+		t.Fatalf("NotifyClient(runtime.hub): %v", err)
+	}
+
+	select {
+	case out := <-reconnectCall:
+		if out.err != nil {
+			t.Fatalf("Client.Call inside OnHub(true) failed (readLoop deadlock): %v", out.err)
+		}
+		if out.echo != "hub-up" {
+			t.Fatalf("Client.Call echo = %q, want hub-up", out.echo)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for OnHub(true) callback to complete")
+	}
+}

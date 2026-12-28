@@ -66,6 +66,11 @@ func TestLeadAuthorityGateRejectsEveryUnauthorizedCall(t *testing.T) {
 		args any
 	}{
 		{"workspace_okr_cycle_save", okrCycleRequest("dir-1", "tenure-1", "cycle-1", "active")},
+		{"workspace_okr_key_result_update", okrwire.KeyResultUpdateRequest{
+			DirectionID: "dir-1", TenureID: "tenure-1", CycleID: "cycle-1",
+			KeyResultID: "kr-1", ExpectedRevision: 1,
+			Status: keyResultStatusPtr(okrwire.KeyResultMet),
+		}},
 		{"workspace_okr_observation_record", okrObservationRequest("dir-1", "tenure-1", "cycle-1", "idem", "head", 1, 100)},
 		{"workspace_okr_artifact_ingest", okrwire.ArtifactIngestRequest{DirectionID: "dir-1", TenureID: "tenure-1", CycleID: "cycle-1"}},
 		{"workspace_okr_controls_set", okrwire.ControlsPatch{DirectionID: "dir-1", TenureID: "tenure-1"}},

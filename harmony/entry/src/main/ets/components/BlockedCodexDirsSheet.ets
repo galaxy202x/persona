@@ -53,13 +53,35 @@ export struct BlockedCodexDirsSheet {
   private loadSeq: number = 0;
   private saveSeq: number = 0;
   private mounted: boolean = false;
+  private boundOwnerScope: string = '';
 
   @Computed get isCompact(): boolean {
     return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth);
   }
 
+  private emptyState(): BlockedCodexDirsState {
+    return {
+      machineId: '',
+      dirs: [],
+      blocked: [],
+      home: '',
+      live: true
+    };
+  }
+
+  private resetTargetState(): void {
+    this.loadSeq++;
+    this.saveSeq++;
+    this.patternDraft = '';
+    this.error = '';
+    this.loading = false;
+    this.saving = false;
+    this.state = this.emptyState();
+  }
+
   aboutToAppear(): void {
     this.mounted = true;
+    this.boundOwnerScope = this.ownerClient().scope();
     void this.loadDirs();
   }
 
@@ -73,12 +95,22 @@ export struct BlockedCodexDirsSheet {
 
   @Monitor('machineId')
   machineChanged(): void {
-    this.loadSeq++;
-    this.saveSeq++;
-    this.patternDraft = '';
-    this.error = '';
-    this.saving = false;
+    this.resetTargetState();
     void this.loadDirs();
+  }
+
+  @Monitor('model', 'model.profile', 'model.connected')
+  ownerContextChanged(): void {
+    if (!this.mounted) return;
+    const owner = this.ownerClient();
+    const nextScope = owner.scope();
+    if (nextScope !== this.boundOwnerScope) {
+      this.resetTargetState();
+      this.boundOwnerScope = nextScope;
+      void this.loadDirs();
+    } else if ((owner.connected || owner.demo) && !this.loading && this.state.machineId !== this.machineId) {
+      void this.loadDirs();
+    }
   }
 
   private defaultLegacyHome(): string {
@@ -115,29 +147,51 @@ export struct BlockedCodexDirsSheet {
     const seq = ++this.loadSeq;
     const targetMid = this.machineId;
     const owner = this.ownerClient();
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    this.boundOwnerScope = scope;
     if (!owner.connected && !owner.demo) {
+      this.loading = false;
       this.error = 'codex_dirs_unavailable';
       return;
     }
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      seq === this.loadSeq &&
+      targetMid === this.machineId &&
+      owner.owns(generation, scope) &&
+      (owner.connected || owner.demo);
     this.loading = true;
     this.error = '';
     try {
-      const resp = await owner.repo().call(codexDirsGetPath(targetMid));
-      if (!this.mounted || seq !== this.loadSeq || targetMid !== this.machineId) return;
+      const resp = await owner.repo().call(codexDirsGetPath(targetMid), 'GET', {}, '', isCurrent);
+      if (!isCurrent()) return;
       this.state = parseBlockedCodexDirsState(targetMid, resp as Object as JsonObject);
     } catch (e) {
-      if (!this.mounted || seq !== this.loadSeq || targetMid !== this.machineId) return;
+      if (!this.mounted || seq !== this.loadSeq || targetMid !== this.machineId || !owner.owns(generation, scope)) return;
       this.error = this.extractError(e as Object);
     } finally {
-      if (this.mounted && seq === this.loadSeq) this.loading = false;
+      if (seq === this.loadSeq) this.loading = false;
     }
   }
 
   private async saveBlocked(nextPatterns: string[], removedPatterns: string[] = []): Promise<boolean> {
-    if (!this.machineId || !this.canEdit || this.saving || !this.mounted) return false;
-    const seq = ++this.saveSeq;
+    if (!this.machineId || !this.canEdit || this.saving || this.loading || this.state.machineId !== this.machineId || !this.mounted) return false;
     const targetMid = this.machineId;
     const owner = this.ownerClient();
+    if (!owner.connected && !owner.demo) {
+      this.error = 'codex_dirs_unavailable';
+      return false;
+    }
+    const seq = ++this.saveSeq;
+    const generation = owner.connectionGeneration();
+    const scope = owner.scope();
+    const admit = (): boolean =>
+      this.mounted &&
+      seq === this.saveSeq &&
+      targetMid === this.machineId &&
+      owner.owns(generation, scope) &&
+      (owner.connected || owner.demo);
     this.saving = true;
     this.error = '';
     try {
@@ -146,9 +200,12 @@ export struct BlockedCodexDirsSheet {
         codexDirsBlockedPutPath(targetMid),
         'PUT',
         body,
-        util.generateRandomUUID()
+        util.generateRandomUUID(),
+        admit
       );
-      if (!this.mounted || seq !== this.saveSeq || targetMid !== this.machineId) return false;
+      if (!this.mounted || seq !== this.saveSeq || targetMid !== this.machineId || !owner.owns(generation, scope)) return false;
+      this.loadSeq++;
+      this.loading = false;
       this.state = parseBlockedCodexDirsState(targetMid, resp as Object as JsonObject);
       if (removedPatterns.length > 0) {
         toastCenter.success(tr('codex_dirs_rules_updated'));
@@ -158,7 +215,7 @@ export struct BlockedCodexDirsSheet {
       this.onUpdated();
       return true;
     } catch (e) {
-      if (!this.mounted || seq !== this.saveSeq || targetMid !== this.machineId) return false;
+      if (!this.mounted || seq !== this.saveSeq || targetMid !== this.machineId || !owner.owns(generation, scope)) return false;
       this.error = this.extractError(e as Object);
       return false;
     } finally {
@@ -167,7 +224,7 @@ export struct BlockedCodexDirsSheet {
   }
 
   private handleToggleEntry(entry: CodexDirEntry): void {
-    if (!this.canEdit || entry.isDefault || this.saving || !this.mounted) return;
+    if (!this.canEdit || entry.isDefault || this.saving || this.loading || this.state.machineId !== this.machineId || !this.mounted) return;
     Haptics.selection();
     const res = toggleCodexDirBlocked(
       this.state.blocked,
@@ -184,14 +241,14 @@ export struct BlockedCodexDirsSheet {
   }
 
   private handleRemovePattern(pattern: string): void {
-    if (!this.canEdit || this.saving || !this.mounted) return;
+    if (!this.canEdit || this.saving || this.loading || this.state.machineId !== this.machineId || !this.mounted) return;
     Haptics.tap();
     const next = this.state.blocked.filter((p: string) => p !== pattern);
     void this.saveBlocked(next, [pattern]);
   }
 
   private handleAddPattern(): void {
-    if (!this.canEdit || this.saving || !this.mounted) return;
+    if (!this.canEdit || this.saving || this.loading || this.state.machineId !== this.machineId || !this.mounted) return;
     const check = validateCodexDirPatternInput(
       this.patternDraft,
       this.state.blocked,
@@ -377,7 +434,7 @@ export struct BlockedCodexDirsSheet {
                           .minFontScale(Tokens.typeMinScale('buttonSecondary'))
                           .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                           .constraintSize({ minHeight: Tokens.touch })
-                          .enabled(!this.saving)
+                          .enabled(!this.saving && !this.loading && this.state.machineId === this.machineId)
                           .onClick(() => this.handleToggleEntry(entry))
                           .id('codex_dirs.row.toggle.' + String(idx))
                       } else if (entry.blocked) {
@@ -450,7 +507,7 @@ export struct BlockedCodexDirsSheet {
                   .minFontScale(Tokens.typeMinScale('buttonPrimary'))
                   .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
                   .constraintSize({ minHeight: Tokens.touch })
-                  .enabled(!this.saving && !!this.patternDraft.trim() && !this.draftProblem())
+                  .enabled(!this.saving && !this.loading && this.state.machineId === this.machineId && !!this.patternDraft.trim() && !this.draftProblem())
                   .onClick(() => this.handleAddPattern())
                   .id('codex_dirs.add_button')
               }
@@ -519,7 +576,7 @@ export struct BlockedCodexDirsSheet {
                       .height(Tokens.touch)
                       .backgroundColor(Color.Transparent)
                       .accessibilityText(tr('remove') + ' ' + rule.pattern)
-                      .enabled(!this.saving)
+                      .enabled(!this.saving && !this.loading && this.state.machineId === this.machineId)
                       .onClick(() => this.handleRemovePattern(rule.pattern))
                       .id('codex_dirs.rule.remove.' + String(idx))
                     }

@@ -68,7 +68,7 @@ test('a manager switch and a reconnect discard superseded reads, a foreign manag
 });
 test('todo order, active and reverse links, scope, manual/automatic buckets and the fold rules follow the visible sessions',()=>{
   const urgent=session('u',{status:'blocked',state:undefined}), working=session('w',{state:'working'}),reverse=session('x',{todo:{id:'due'}}),
-    manual=session('m',{space_kind:'herdr',started_by_jarvis:false}),automatic=session('a',{space_kind:'herdr',started_by_jarvis:true}),
+    manual=session('m',{space_kind:'herdr',started_by_persona:false}),automatic=session('a',{space_kind:'herdr',started_by_persona:true}),
     foreign=session('u',{state:'unread'},'remote'),other=session('o',{state:'offline'}),old=session('old',{state:'unread'});
   const todos=[task('late',[linked('w')],{due_date:'2030-05-01'}),task('urgent',[linked('u',{dismissed_at:'yesterday'}),linked('old',{released_at:'yesterday'})]),
     task('due',[linked('w')],{due_date:'2029-03-01'}),task('closed',[linked('old')],{done_at:'2026-11-21'})];

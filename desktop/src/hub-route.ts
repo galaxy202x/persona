@@ -705,6 +705,7 @@ export class HubRouteController {
     this.current = next;
     this.previousChallenge = undefined;
     this.activeFailurePending = false;
+    this.lastFailoverAt = -Infinity;
     this.inFlight?.abort();
     this.syncTimer();
   }
@@ -733,6 +734,7 @@ export class HubRouteController {
     this.network = network;
     this.networkRecheckPending = true;
     this.previousChallenge = undefined;
+    this.lastFailoverAt = -Infinity;
     this.inFlight?.abort();
   }
 

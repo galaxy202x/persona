@@ -5,7 +5,7 @@
 // A few sites are listed in place; more fold behind one summary row that opens the whole list here, with a search, an
 // order and checkboxes (#5821, docs/design/DESIGN_SYSTEM.md ("Long lists on a detail page")).
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, enc, errorText, pastHub } from "../../lib/api";
+import { api, enc, errorText, isAbort, pastHub } from "../../lib/api";
 import { parseCookies, picked, siteExpired, siteList, sitesOf, siteSummary, SITES_IN_PLACE, type CookieSite, type CookieSiteNow, type SiteOrder } from "../../lib/cookies";
 import { Button, Collapse, cx, Dialog, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -52,19 +52,81 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
   const orderMenu = useMenu();
   const input = useRef<HTMLInputElement>(null);
   const orderAt = useRef<HTMLSpanElement>(null);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const dataEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const getCtrlRef = useRef<AbortController | null>(null);
+  const closeMenusRef = useRef(() => {});
+  closeMenusRef.current = () => {
+    rowMenu.close();
+    orderMenu.close();
+  };
   const path = `/machines/${enc(mid)}/browser/cookies`;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      dataEpochRef.current += 1;
+      busyRef.current = false;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    dataEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setFile(null);
+    setTicked(new Set());
+    setClearing(null);
+    setOpen(false);
+    setQuery("");
+    setOrder("name");
+    setChosen(new Set());
+    setMenuSite("");
+    closeMenusRef.current();
+  }, [mid]);
+
+  useEffect(() => {
+    if (!online) {
+      setFile(null);
+      setTicked(new Set());
+      setClearing(null);
+      closeMenusRef.current();
+    }
+  }, [online]);
+
+  useEffect(() => {
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
     setSites(null);
     setError("");
     if (!online) return;
-    let live = true;
+    const ctrl = new AbortController();
+    getCtrlRef.current = ctrl;
+    const epoch = scopeEpochRef.current;
+    const dataEpoch = ++dataEpochRef.current;
     // the hub gives the Mac's browser 2 min 15 s (extmgr/browser_cookies.go)
-    api<Answer>(path, { timeout: pastHub(135_000) })
-      .then((a) => live && setSites(a.sites))
-      .catch((e) => live && setError(errorText(e)));
+    api<Answer>(path, { signal: ctrl.signal, timeout: pastHub(135_000) })
+      .then((a) => {
+        if (!mountedRef.current || ctrl.signal.aborted || scopeEpochRef.current !== epoch || dataEpochRef.current !== dataEpoch) return;
+        setSites(a.sites);
+      })
+      .catch((e) => {
+        if (!mountedRef.current || ctrl.signal.aborted || isAbort(e) || scopeEpochRef.current !== epoch || dataEpochRef.current !== dataEpoch) return;
+        setError(errorText(e));
+      })
+      .finally(() => {
+        if (getCtrlRef.current === ctrl) getCtrlRef.current = null;
+      });
     return () => {
-      live = false;
+      ctrl.abort();
+      if (getCtrlRef.current === ctrl) getCtrlRef.current = null;
     };
   }, [path, online, tries]);
 
@@ -76,43 +138,73 @@ export function BrowserLogins({ mid, online }: { mid: string; online: boolean })
   const pick = async (f: File | undefined) => {
     if (!f) return;
     if (input.current) input.current.value = ""; // the same file can be picked again
+    const epoch = scopeEpochRef.current;
     try {
       const parsed = parseCookies(await f.text());
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       setFile({ name: f.name, sites: sitesOf(parsed.cookies), bad: parsed.bad });
       setTicked(new Set());
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       toast(errorText(e), "error");
     }
   };
 
   const importTicked = async () => {
-    if (!file) return;
+    if (!file || busyRef.current || !online) return;
     const cookies = picked(file.sites, ticked);
+    const epoch = scopeEpochRef.current;
+    const targetPath = path;
+    busyRef.current = true;
     setBusy(true);
     try {
-      const a = await api<Answer>(path, { method: "POST", json: { cookies } });
+      const a = await api<Answer>(targetPath, { method: "POST", json: { cookies } });
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+      dataEpochRef.current += 1;
+      setError("");
       setSites(a.sites);
       setFile(null); // the file's contents are gone from the page once sent
       toast(a.skipped ? text("imported_skipped", { count: a.imported ?? 0, skipped: a.skipped }) : text("imported", { count: a.imported ?? 0 }), "ok");
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       toast(text("import_failed", { error: errorText(e) }), "error");
     } finally {
-      setBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
   const clear = async (list: string[]) => {
+    if (busyRef.current || !online) return;
+    const epoch = scopeEpochRef.current;
+    const targetPath = path;
+    busyRef.current = true;
     setBusy(true);
     try {
-      const a = await api<Answer>(`${path}?${list.map((s) => `site=${enc(s)}`).join("&")}`, { method: "DELETE" });
+      const a = await api<Answer>(`${targetPath}?${list.map((s) => `site=${enc(s)}`).join("&")}`, { method: "DELETE" });
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+      dataEpochRef.current += 1;
+      setError("");
       setSites(a.sites);
       setChosen((c) => new Set([...c].filter((d) => !list.includes(d) && a.sites.some((s) => s.domain === d))));
       toast(text("cleared", { count: a.removed ?? 0 }), "ok");
     } catch (e) {
+      if (!mountedRef.current || scopeEpochRef.current !== epoch) return;
       toast(text("clear_failed", { error: errorText(e) }), "error");
     } finally {
-      setBusy(false);
-      setClearing(null);
+      if (scopeEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) {
+          setBusy(false);
+          setClearing(null);
+        }
+      }
     }
   };
 

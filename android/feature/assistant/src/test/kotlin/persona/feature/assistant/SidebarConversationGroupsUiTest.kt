@@ -32,6 +32,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +58,8 @@ import persona.core.contracts.api.ConversationGroupConflictException
 import persona.core.contracts.api.ConversationGroupNotFoundException
 import persona.core.contracts.api.ConversationGroupUnconfirmedException
 import persona.core.contracts.api.ConversationGroupsSetting
+import persona.core.contracts.api.ConversationPin
+import persona.core.contracts.api.ConversationPinReceipt
 import persona.core.contracts.api.ConversationTagFilters
 import persona.core.contracts.api.LeaderCounts
 import persona.core.contracts.api.Run
@@ -572,6 +575,467 @@ class SidebarConversationGroupsUiTest {
         assertEquals(otherManagerSnap, controller.applyPreview(otherManagerSnap))
     }
 
+    @Test fun pinnedChatMenuOpensNewGroupAndMoveToGroupDirectlyWithoutDoubleDisplay() {
+        val base = sampleSnapshot()
+        val pinnedChat = Session(
+            machineId = "hub",
+            sessionId = "pin-1",
+            title = "Weekly sync",
+            status = "idle",
+            updatedAt = Instant.now().minusSeconds(45).toString(),
+        )
+        val snap = base.copy(
+            conversations = base.conversations + pinnedChat,
+            conversationPins = listOf(ConversationPin("pin-1", "hub")),
+            conversationPinsSupported = true,
+            conversationPinsOrthogonal = true,
+        )
+        val projected = orthogonalConversationGroups(snap, "", words)
+        val moves = mutableListOf<Triple<String, String, String?>>()
+        val actions = SidebarGroupActions(
+            onMoveChat = { chat, dest, color -> moves += Triple(chat.sessionId, dest, color) },
+        )
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides AppStyleStore(context), LocalHomeDrawer provides true) {
+                PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                    Box(Modifier.width(360.dp).height(900.dp).background(PersonaTheme.palette.background)) {
+                        AssistantDrawer(
+                            query = "",
+                            onQuery = {},
+                            groups = projected,
+                            active = SessionKey("hub", "main"),
+                            hasMain = true,
+                            onEnd = null,
+                            onMain = {},
+                            onOpen = {},
+                            onInfo = {},
+                            onNew = {},
+                            onSettings = {},
+                            onPin = {},
+                            groupActions = actions,
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Pinned chat appears once (in Pinned) and offers New group… + Move to group directly (not Remove from group).
+        rule.onAllNodesWithText("Weekly sync").assertCountEquals(1)
+        rule.onNodeWithText("Weekly sync").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onNodeWithText("New group…").assertIsDisplayed()
+        rule.onNodeWithText("Move to group").assertIsDisplayed()
+        rule.onAllNodesWithText("Remove from group").assertCountEquals(0)
+
+        // Move pinned chat directly into Reading.
+        rule.onNodeWithText("Move to group").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("move-to-group-option-Reading").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(Triple("pin-1", "Reading", null)), moves)
+
+        // Create a brand new group directly from the pinned chat.
+        rule.onNodeWithText("Weekly sync").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onNodeWithText("New group…").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Focus")
+        rule.onNodeWithTag("conversation-group-editor-submit").performClick()
+        rule.waitForIdle()
+        assertEquals("pin-1", moves.last().first)
+        assertEquals("Focus", moves.last().second)
+    }
+
+    @Test fun optimisticSingleSlotTransitionsBetweenPinnedAndCustomGroupAndFailureRollback() {
+        val base = sampleSnapshot()
+        val pinnedChat = Session(
+            machineId = "hub",
+            sessionId = "pin-1",
+            title = "Weekly sync",
+            status = "idle",
+            updatedAt = Instant.now().minusSeconds(45).toString(),
+        )
+        val initial = base.copy(
+            conversations = base.conversations + pinnedChat,
+            conversationPins = listOf(ConversationPin("pin-1", "hub")),
+            conversationPinsSupported = true,
+            conversationPinsOrthogonal = true,
+        )
+        val repo = FakeGroupRepository(initial)
+        var moveGate: CompletableDeferred<Unit>? = null
+        var failMove: Exception? = null
+        var pinGate: CompletableDeferred<Unit>? = null
+        var failPin: Exception? = null
+        val api = object : FakeGroupManagement() {
+            override suspend fun setConversationGroup(
+                session: SessionKey,
+                group: String,
+                color: String?,
+                expected: List<ConversationGroup>?,
+            ): ConversationGroupAnswer {
+                moveGate?.await()
+                failMove?.let {
+                    failMove = null
+                    throw it
+                }
+                val live = repo.assistant.value
+                val nextTags = persona.core.domain.movedConversationGroupTags(
+                    live.conversations.first { it.key == session }.tags,
+                    expected.orEmpty(),
+                    group,
+                ).orEmpty()
+                val nextPins = if (group.isNotBlank()) {
+                    live.conversationPins.filterNot { it.conversationId == session.sessionId }
+                } else {
+                    live.conversationPins
+                }
+                repo.stageRemoteSnapshot(
+                    live.copy(
+                        conversationPins = nextPins,
+                        conversations = live.conversations.map { if (it.key == session) it.copy(tags = nextTags) else it },
+                    ),
+                )
+                return ConversationGroupAnswer(ok = true, changed = true)
+            }
+
+            override suspend fun pinConversation(session: SessionKey): ConversationPinReceipt {
+                pinGate?.await()
+                failPin?.let {
+                    failPin = null
+                    throw it
+                }
+                val live = repo.assistant.value
+                val expected = persona.core.domain.effectiveConversationGroups(
+                    live.conversationGroups, live.conversationTagFilters, live.conversationGroupsConditional,
+                )
+                val nextTags = persona.core.domain.movedConversationGroupTags(
+                    live.conversations.first { it.key == session }.tags,
+                    expected,
+                    "",
+                ).orEmpty()
+                val nextPins = listOf(ConversationPin(session.sessionId, session.machineId)) +
+                    live.conversationPins.filterNot { it.conversationId == session.sessionId }
+                repo.stageRemoteSnapshot(
+                    live.copy(
+                        conversationPins = nextPins,
+                        conversations = live.conversations.map { if (it.key == session) it.copy(tags = nextTags) else it },
+                    ),
+                )
+                return ConversationPinReceipt(session.sessionId, pinned = true, changed = true)
+            }
+        }
+        lateinit var controller: SidebarConversationGroupController
+        lateinit var mutations: AssistantConversationMutations
+        val failures = mutableListOf<String>()
+
+        rule.setContent {
+            val scope = rememberCoroutineScope()
+            val toast = rememberToastState()
+            val resources = LocalResources.current
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                controller = rememberSidebarConversationGroupController(
+                    management = api,
+                    repository = repo,
+                    scope = scope,
+                    resources = resources,
+                    haptics = {},
+                    feedback = null,
+                    toast = toast,
+                    onFailure = { failures += it },
+                )
+                mutations = androidx.compose.runtime.remember(api, repo, scope, resources, toast) {
+                    AssistantConversationMutations(
+                        management = api,
+                        repository = repo,
+                        scope = scope,
+                        haptics = {},
+                        feedback = null,
+                        toast = toast,
+                        resources = resources,
+                    )
+                }
+                Box(Modifier.width(360.dp).height(200.dp)) {
+                    JToastHost(toast)
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // 1. Pinned -> custom group: while write is in flight, optimistic preview removes pin-1 from Pinned and puts it in Reading (single slot).
+        val firstMoveGate = CompletableDeferred<Unit>()
+        moveGate = firstMoveGate
+        failMove = IllegalStateException("offline")
+        rule.runOnIdle { controller.moveChatToGroup(pinnedChat, "Reading") }
+        rule.waitUntil(5_000) { controller.busy }
+        val inFlightMove = orthogonalConversationGroups(controller.applyPreview(repo.assistant.value), "", words)
+        assertFalse(inFlightMove.pinned.any { it.sessionId == "pin-1" })
+        assertTrue(inFlightMove.sidebarGroups.first { it.group.tag == "Reading" }.items.any { it.sessionId == "pin-1" })
+        // Failure rolls back completely back to Pinned.
+        firstMoveGate.complete(Unit)
+        rule.waitUntil(5_000) { !controller.busy }
+        val rolledBackMove = orthogonalConversationGroups(controller.applyPreview(repo.assistant.value), "", words)
+        assertTrue(rolledBackMove.pinned.any { it.sessionId == "pin-1" })
+        assertFalse(rolledBackMove.sidebarGroups.first { it.group.tag == "Reading" }.items.any { it.sessionId == "pin-1" })
+
+        // Succeeding Pinned -> Reading keeps pin-1 only in Reading after refresh.
+        moveGate = null
+        rule.runOnIdle { controller.moveChatToGroup(pinnedChat, "Reading") }
+        rule.waitUntil(5_000) { !controller.busy && repo.assistant.value.conversationPins.none { it.conversationId == "pin-1" } }
+        val afterMove = orthogonalConversationGroups(controller.applyPreview(repo.assistant.value), "", words)
+        assertFalse(afterMove.pinned.any { it.sessionId == "pin-1" })
+        assertTrue(afterMove.sidebarGroups.first { it.group.tag == "Reading" }.items.any { it.sessionId == "pin-1" })
+
+        // 2. Custom group -> Pinned: while pin write is in flight, optimistic state clears c2's group tag and moves it to Pinned.
+        val groupedChat = repo.assistant.value.conversations.first { it.sessionId == "c2" }
+        val firstPinGate = CompletableDeferred<Unit>()
+        pinGate = firstPinGate
+        failPin = IllegalStateException("offline")
+        rule.runOnIdle { mutations.togglePin(groupedChat, currentlyPinned = false, currentPins = repo.assistant.value.conversationPins) }
+        rule.waitUntil(5_000) { repo.assistant.value.conversationPins.any { it.conversationId == "c2" } }
+        val inFlightPinSnap = mutations.applyPreview(repo.assistant.value)
+        val inFlightPin = orthogonalConversationGroups(inFlightPinSnap, "", words)
+        assertTrue(inFlightPin.pinned.any { it.sessionId == "c2" })
+        assertFalse(inFlightPin.sidebarGroups.any { s -> s.items.any { it.sessionId == "c2" } })
+        // Failure rolls back both pins and group tag cleanly.
+        firstPinGate.complete(Unit)
+        rule.waitUntil(5_000) { repo.assistant.value.conversationPins.none { it.conversationId == "c2" } }
+        rule.waitForIdle()
+        val rolledBackPin = orthogonalConversationGroups(mutations.applyPreview(repo.assistant.value), "", words)
+        assertFalse(rolledBackPin.pinned.any { it.sessionId == "c2" })
+        assertTrue(rolledBackPin.sidebarGroups.first { it.group.tag == "Planning" }.items.any { it.sessionId == "c2" })
+
+        // Succeeding custom group -> Pinned lands c2 only in Pinned and strips its Planning tag while preserving loose tag "budget".
+        pinGate = null
+        rule.runOnIdle { mutations.togglePin(groupedChat, currentlyPinned = false, currentPins = repo.assistant.value.conversationPins) }
+        rule.waitUntil(5_000) {
+            repo.assistant.value.conversationPins.any { it.conversationId == "c2" } &&
+                repo.assistant.value.conversations.first { it.sessionId == "c2" }.tags == listOf("budget")
+        }
+        val afterPin = orthogonalConversationGroups(mutations.applyPreview(repo.assistant.value), "", words)
+        assertTrue(afterPin.pinned.any { it.sessionId == "c2" })
+        assertFalse(afterPin.sidebarGroups.any { s -> s.items.any { it.sessionId == "c2" } })
+    }
+
+    @Test fun dragDropTargetsSupportPinnedToGroupAndGroupToPinnedTransitions() {
+        val spans = listOf(
+            ConversationRowSpan("arrange-pinned-header", top = 0, size = 40),
+            ConversationRowSpan("arrange:p1", top = 40, size = 56),
+            ConversationRowSpan("arrange-group-head:Planning", top = 96, size = 48),
+            ConversationRowSpan("arrange:c1", top = 144, size = 56),
+            ConversationRowSpan("arrange-ungrouped-head", top = 200, size = 44),
+            ConversationRowSpan("arrange:c4", top = 244, size = 56),
+        )
+        val targets = mapOf(
+            "arrange-pinned-header" to CONVERSATION_DRAG_PINNED_TARGET,
+            "arrange:p1" to CONVERSATION_DRAG_PINNED_TARGET,
+            "arrange-group-head:Planning" to "Planning",
+            "arrange:c1" to "Planning",
+            "arrange-ungrouped-head" to "",
+            "arrange:c4" to "",
+        )
+        // Dragging a pinned chat over Planning resolves to "Planning".
+        assertEquals(
+            "Planning",
+            conversationGroupDropTarget(spans, targets, "arrange:p1", draggedCenterY = 120f, currentGroup = CONVERSATION_DRAG_PINNED_TARGET),
+        )
+        // Dragging a pinned chat over Recent resolves to "" (unpin to Recent).
+        assertEquals(
+            "",
+            conversationGroupDropTarget(spans, targets, "arrange:p1", draggedCenterY = 220f, currentGroup = CONVERSATION_DRAG_PINNED_TARGET),
+        )
+        // Dragging a grouped chat over Pinned resolves to CONVERSATION_DRAG_PINNED_TARGET.
+        assertEquals(
+            CONVERSATION_DRAG_PINNED_TARGET,
+            conversationGroupDropTarget(spans, targets, "arrange:c1", draggedCenterY = 20f, currentGroup = "Planning"),
+        )
+        // Dragging a pinned chat over Pinned itself returns null.
+        assertNull(
+            conversationGroupDropTarget(spans, targets, "arrange:p1", draggedCenterY = 20f, currentGroup = CONVERSATION_DRAG_PINNED_TARGET),
+        )
+    }
+
+    @Test fun searchResultsKeepGroupDefinitionsAndActionsForGroupedAndPinnedChats() {
+        val base = sampleSnapshot()
+        val pinnedChat = Session(
+            machineId = "hub",
+            sessionId = "pin-1",
+            title = "Kyoto pinned",
+            status = "idle",
+            updatedAt = Instant.now().minusSeconds(45).toString(),
+        )
+        val snap = base.copy(
+            conversations = base.conversations + pinnedChat,
+            conversationPins = listOf(ConversationPin("pin-1", "hub")),
+            conversationPinsSupported = true,
+            conversationPinsOrthogonal = true,
+        )
+        val orthogonalSearch = orthogonalConversationGroups(snap, "Kyoto", words)
+        assertTrue(orthogonalSearch.sidebarGroups.isEmpty())
+        assertEquals(listOf("Planning", "Reading", "Ideas"), orthogonalSearch.groupDefinitions.map { it.tag })
+        assertTrue("c1" in orthogonalSearch.groupedIds)
+        assertFalse("pin-1" in orthogonalSearch.groupedIds)
+
+        val legacySearch = conversationGroups(snap.copy(conversationPinsOrthogonal = false), "Kyoto", words)
+        assertTrue(legacySearch.sidebarGroups.isEmpty())
+        assertEquals(listOf("Planning", "Reading", "Ideas"), legacySearch.groupDefinitions.map { it.tag })
+        assertTrue("c1" in legacySearch.groupedIds)
+
+        val groupedMatch = snap.conversations.first { it.sessionId == "c1" }
+        val moves = mutableListOf<Triple<String, String, String?>>()
+        val actions = SidebarGroupActions(
+            onMoveChat = { chat, dest, color -> moves += Triple(chat.sessionId, dest, color) },
+        )
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides AppStyleStore(context), LocalHomeDrawer provides true) {
+                PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                    Box(Modifier.width(360.dp).height(900.dp).background(PersonaTheme.palette.background)) {
+                        AssistantDrawer(
+                            query = "Kyoto",
+                            onQuery = {},
+                            groups = orthogonalSearch,
+                            active = SessionKey("hub", "main"),
+                            hasMain = true,
+                            onEnd = null,
+                            onMain = {},
+                            onOpen = {},
+                            onInfo = {},
+                            onNew = {},
+                            onSettings = {},
+                            onPin = {},
+                            found = listOf(FoundChat(groupedMatch, null), FoundChat(pinnedChat, null)),
+                            groupActions = actions,
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Grouped search result exposes Move to group and Remove from group.
+        rule.onNodeWithText("Kyoto itinerary").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onNodeWithText("New group…").assertIsDisplayed()
+        rule.onNodeWithText("Move to group").assertIsDisplayed()
+        rule.onNodeWithText("Remove from group").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(Triple("c1", "", null)), moves)
+
+        // Pinned search result exposes Move to group directly (and no Remove from group).
+        rule.onNodeWithText("Kyoto pinned").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onNodeWithText("New group…").assertIsDisplayed()
+        rule.onAllNodesWithText("Remove from group").assertCountEquals(0)
+        rule.onNodeWithText("Move to group").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("move-to-group-option-Reading").performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("pin-1", "Reading", null), moves.last())
+    }
+
+    @Test fun pinnedToGroupMoveRetriesOnceOnStalePinRefreshAndConvergesOnLegacyHub() {
+        val base = sampleSnapshot()
+        val pinnedChat = Session(
+            machineId = "hub",
+            sessionId = "pin-1",
+            title = "Weekly sync",
+            status = "idle",
+            updatedAt = Instant.now().minusSeconds(45).toString(),
+        )
+        val initial = base.copy(
+            conversations = base.conversations + pinnedChat,
+            conversationPins = listOf(ConversationPin("pin-1", "hub")),
+            conversationPinsSupported = true,
+            conversationPinsOrthogonal = true,
+        )
+        val repo = FakeGroupRepository(initial)
+        var refreshCount = 0
+        var dropPinOnSecondRefresh = true
+        var pendingUpdatedSnapshot: AssistantSnapshot? = null
+        val api = object : FakeGroupManagement() {
+            override suspend fun setConversationGroup(
+                session: SessionKey,
+                group: String,
+                color: String?,
+                expected: List<ConversationGroup>?,
+            ): ConversationGroupAnswer {
+                val live = repo.assistant.value
+                val nextTags = persona.core.domain.movedConversationGroupTags(
+                    live.conversations.first { it.key == session }.tags,
+                    expected.orEmpty(),
+                    group,
+                ).orEmpty()
+                val taggedOnly = live.copy(
+                    conversations = live.conversations.map { if (it.key == session) it.copy(tags = nextTags) else it },
+                )
+                pendingUpdatedSnapshot = taggedOnly
+                // First refresh sees updated tags with a stale pin still present.
+                repo.stageRemoteSnapshot(taggedOnly)
+                return ConversationGroupAnswer(ok = true, changed = true)
+            }
+        }
+        repo.onRefresh = {
+            refreshCount++
+            val updated = pendingUpdatedSnapshot
+            if (dropPinOnSecondRefresh && refreshCount == 2 && updated != null) {
+                repo.stageRemoteSnapshot(updated.copy(conversationPins = emptyList()))
+            }
+        }
+        lateinit var controller: SidebarConversationGroupController
+        val failures = mutableListOf<String>()
+
+        rule.setContent {
+            val scope = rememberCoroutineScope()
+            val toast = rememberToastState()
+            val resources = LocalResources.current
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                controller = rememberSidebarConversationGroupController(
+                    management = api,
+                    repository = repo,
+                    scope = scope,
+                    resources = resources,
+                    haptics = {},
+                    feedback = null,
+                    toast = toast,
+                    onFailure = { failures += it },
+                )
+                Box(Modifier.width(360.dp).height(200.dp)) {
+                    JToastHost(toast)
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Case A: stale pin on first refresh triggers one follow-up refresh that observes the atomic unpin.
+        rule.runOnIdle { controller.moveChatToGroup(pinnedChat, "Reading") }
+        rule.waitUntil(5_000) { !controller.busy && refreshCount == 2 }
+        rule.waitForIdle()
+        assertEquals(2, refreshCount)
+        assertTrue(failures.isEmpty())
+        assertTrue(repo.assistant.value.conversationPins.none { it.conversationId == "pin-1" })
+        assertNull(controller.previewPins)
+
+        // Case B: older hub that keeps the pin still converges after the bounded follow-up refresh without false error.
+        val pinnedChat2 = pinnedChat.copy(sessionId = "pin-2", title = "Legacy pin")
+        val legacySnap = initial.copy(
+            conversations = initial.conversations + pinnedChat2,
+            conversationPins = listOf(ConversationPin("pin-2", "hub")),
+        )
+        repo.stageRemoteSnapshot(legacySnap)
+        kotlinx.coroutines.runBlocking { repo.refresh() }
+        refreshCount = 0
+        dropPinOnSecondRefresh = false
+        rule.runOnIdle { controller.moveChatToGroup(pinnedChat2, "Reading") }
+        rule.waitUntil(5_000) { !controller.busy && refreshCount == 2 }
+        rule.waitForIdle()
+        assertEquals(2, refreshCount)
+        assertTrue(failures.isEmpty())
+        assertEquals(listOf("Reading"), repo.assistant.value.conversations.first { it.sessionId == "pin-2" }.tags)
+        assertNull(controller.previewPins)
+    }
+
     @Test fun dragDropTargetAndIntraGroupDragWorkWithInterleavedFlatOrder() {
         val spans = listOf(
             ConversationRowSpan("arrange-group-head:Planning", top = 0, size = 48),
@@ -798,6 +1262,9 @@ class SidebarConversationGroupsUiTest {
         override suspend fun updateConversationGroups(value: ConversationGroupsSetting) {
             directUpdateCalls++
             state.value = state.value.copy(conversationGroups = value)
+        }
+        override suspend fun conversationPinsUpdater(): suspend (List<ConversationPin>) -> Unit = { pins ->
+            state.value = state.value.copy(conversationPins = pins)
         }
         fun stageRemoteGroups(groups: List<ConversationGroup>) {
             remote = remote.copy(conversationGroups = ConversationGroupsSetting(groups, supported = true))

@@ -15,28 +15,18 @@ func resolveWall(wall time.Time, loc *time.Location) (time.Time, error) {
 	}
 	var result time.Time
 	found := false
-	first, limit := wall.Add(-26*time.Hour), wall.Add(26*time.Hour)
-	for n := 0; first.Before(limit); n++ {
-		if n >= 12 {
-			return time.Time{}, errBusyClock
-		}
-		local := first.In(loc)
-		_, offset := local.Zone()
-		_, until := local.ZoneBounds()
-		if until.IsZero() || until.After(limit) {
-			until = limit
-		}
-		if !until.After(first) {
-			return time.Time{}, errBusyClock
-		}
+	err := zoneSegments(wall.Add(-26*time.Hour), wall.Add(26*time.Hour), loc, func(segment interval, offset int64) error {
 		at := wall.Add(-time.Duration(offset) * time.Second)
-		if !at.Before(first) && at.Before(until) {
+		if at.Unix() >= segment.start && at.Unix() < segment.end {
 			if found {
-				return time.Time{}, errBusyClock
+				return errBusyClock
 			}
 			found, result = true, at.UTC()
 		}
-		first = until
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, err
 	}
 	if !found {
 		return time.Time{}, errBusyClock
@@ -79,6 +69,10 @@ func (r *busyReader) point(p busyProperty, utcOnly bool) (calendarPoint, error) 
 	if err != nil || wall.Year() < 1 || wall.Year() >= 9999 || wall.Format(layout) != text {
 		return none, errBusyFormat
 	}
+	if day {
+		// Preserve a civil DATE as such. It does not imply 00:00.
+		return calendarPoint{wall: wall, day: true}, nil
+	}
 	loc := r.home
 	if utc {
 		loc = time.UTC
@@ -99,7 +93,7 @@ func (r *busyReader) point(p busyProperty, utcOnly bool) (calendarPoint, error) 
 	if err != nil {
 		return none, err
 	}
-	return calendarPoint{wall: wall, at: at, loc: loc, day: day, floating: !day && !utc && zone == ""}, nil
+	return calendarPoint{wall: wall, at: at, loc: loc, floating: !utc && zone == ""}, nil
 }
 
 // RFC 5545 treats weeks and days as calendar units followed by elapsed
@@ -169,6 +163,9 @@ func durationEnd(start calendarPoint, value string) (time.Time, error) {
 	if days*86400+seconds > 366*86400 {
 		return none, errBusyLimit
 	}
+	if start.day {
+		return start.wall.AddDate(0, 0, days), nil
+	}
 	end := start.at
 	if days > 0 {
 		var err error
@@ -217,7 +214,11 @@ func (r *busyReader) event(c busyComponent) error {
 		if last.day != start.day {
 			return errBusyFormat
 		}
-		end = last.at
+		if start.day {
+			end = last.wall
+		} else {
+			end = last.at
+		}
 		floating = floating || last.floating
 	case f["DURATION"].key != "":
 		end, err = durationEnd(start, f["DURATION"].value)
@@ -234,11 +235,11 @@ func (r *busyReader) event(c busyComponent) error {
 	if err != nil {
 		return err
 	}
+	if start.day {
+		return r.includeDates(start.wall, end)
+	}
 	if !end.After(start.at) {
 		return errBusyFormat
-	}
-	if start.day {
-		r.result.AllDay++
 	}
 	if floating {
 		r.result.Floating++

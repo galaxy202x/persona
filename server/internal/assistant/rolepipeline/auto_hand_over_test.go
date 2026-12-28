@@ -179,6 +179,7 @@ func TestWhenAStageIsNotHandedOver(t *testing.T) {
 		"waits":           {facts: TaskFacts{Waiting: true}, later: true},
 		"owner decides":   {facts: TaskFacts{DecisionOpen: true}, later: true},
 		"owner holds it":  {facts: TaskFacts{OwnerHeld: true}, later: true},
+		"owner checks it": {facts: TaskFacts{UserCheck: true}, later: true},
 		"start failed":    {facts: TaskFacts{StartFailed: true}, later: true},
 		"closed":          {facts: TaskFacts{Closed: true}, later: true},
 		"no supervisor":   {facts: TaskFacts{SupervisorSession: "-"}, later: true},

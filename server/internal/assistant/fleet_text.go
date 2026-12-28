@@ -41,8 +41,8 @@ func (s *Service) startFailureText(ctx context.Context, machine, launcher string
 		if problem, ok := managedworkspace.BareWorktreeInUse(err); ok {
 			name := s.machineName(machine)
 			if problem.Path != "" {
-				if owner, ownerPath := s.taskWorkspaceOccupant(ctx, machine, problem.Path, "", false); owner != nil {
-					return "task_workspace_worktree_in_use: " + managedworkspace.WorktreeInUseReason(s.lang(ctx), owner.ID, owner.Title, name, problem.Path, ownerPath, s.taskDirKey(ctx, machine))
+				if id, title, ownerPath := s.WorkspaceOccupant(ctx, machine, problem.Path, "", false); id != "" {
+					return "task_workspace_worktree_in_use: " + managedworkspace.WorktreeInUseReason(s.lang(ctx), id, title, name, problem.Path, ownerPath, s.taskDirKey(ctx, machine))
 				}
 			}
 			return "task_workspace_worktree_in_use: " + managedworkspace.WorktreeInUseFallbackReason(s.lang(ctx), name, problem.Path)

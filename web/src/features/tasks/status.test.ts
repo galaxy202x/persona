@@ -35,6 +35,7 @@ describe("task status words (#24266)", () => {
     expect(taskStatusLabel({ phase: "needs_you", needs: { kind: "tool" } })).toBe("Needs you: approve an action");
     expect(taskStatusLabel({ phase: "needs_you", needs: { kind: "secret" } })).toBe("Needs you: enter a password or key");
     expect(taskStatusLabel({ phase: "needs_you", needs: { kind: "form" } })).toBe("Needs you: fill in a form");
+    expect(taskStatusLabel({ phase: "needs_you", needs: { kind: "terminal" } })).toBe("Needs you: approve or answer in its terminal");
 
     expect(taskStatusLabel({ phase: "needs_you" })).toBe("Needs you");
     expect(taskStatusLabel({ phase: "needs_you", needs: { kind: "future_kind" as "plan" } })).toBe("Needs you");

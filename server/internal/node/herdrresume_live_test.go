@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 )
 
@@ -115,7 +116,7 @@ func TestLiveHerdrResumesThroughTheLauncher(t *testing.T) {
 	n.panes = boundPanes(nil)
 	for _, a := range agents {
 		a.id = newUUID()
-		line := n.agentCommand(withHerdrAgent("claude", n.claudeCommandLine(a.spec, "--session-id "+a.id, shellQuote)), shellQuote, herdrPaneShell())
+		line := n.agentCommand(withHerdrAgent("claude", termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, a.spec, "--session-id "+a.id, shellQuote)), shellQuote, herdrPaneShell())
 		t.Logf("LIVE start %s in %s: %s", a.name, a.pane, line)
 		if err := c.PaneRun(ctx, a.pane, line); err != nil {
 			t.Fatal(err)

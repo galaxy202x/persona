@@ -13,11 +13,11 @@ import (
 
 // RegisterRoutes keeps full-credential binding and proposal actions on the same owner-only surface.
 func RegisterRoutes(handle func(string, http.HandlerFunc), r *Reconciler, full FullCredentials, record RecordDecisionFunc, closeOwner CloseOwnerFunc) {
-	handle(assistantwire.RouteTodoReconcileConfirm, ConfirmHandler(r.store, full, record, closeOwner))
-	handle(assistantwire.RouteTodoReconcileDismiss, DismissHandler(r.store, full))
-	handle(assistantwire.RouteTodoConditionRead, r.conditionHandler(full, "read"))
-	handle(assistantwire.RouteTodoConditionWrite, r.conditionHandler(full, "write"))
-	handle(assistantwire.RouteTodoConditionEvaluate, r.conditionHandler(full, "evaluate"))
+	handle(assistantwire.RouteTaskReconcileConfirm, ConfirmHandler(r.store, full, record, closeOwner))
+	handle(assistantwire.RouteTaskReconcileDismiss, DismissHandler(r.store, full))
+	handle(assistantwire.RouteTaskConditionRead, r.conditionHandler(full, "read"))
+	handle(assistantwire.RouteTaskConditionWrite, r.conditionHandler(full, "write"))
+	handle(assistantwire.RouteTaskConditionEvaluate, r.conditionHandler(full, "evaluate"))
 }
 
 func (r *Reconciler) conditionHandler(full FullCredentials, action string) http.HandlerFunc {

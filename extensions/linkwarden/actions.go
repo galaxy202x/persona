@@ -55,7 +55,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	c, hub, receipts := a.snapshot()
-	if c == nil {
+	if c == nil || c.base == "" || c.token == "" {
 		return nil, errors.New("Linkwarden is not configured")
 	}
 	// syncAfterWrite runs inside the detached write leader, after the remote

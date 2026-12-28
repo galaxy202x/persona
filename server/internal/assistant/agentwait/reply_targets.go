@@ -10,19 +10,15 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/turnerr"
 )
 
-// ReplyTurnOutcome maps a settled turn's error markers to the reply-wake outcome.
-func ReplyTurnOutcome(turnErr, kind string) string {
+func replyTurnOutcome(sess proto.Session) string {
+	turnErr, kind := turnerr.LatestTurnError(sess)
 	if turnErr != "" || kind != "" {
 		return "interrupted"
 	}
 	return "replied"
-}
-
-// ReplyTurnOutcomeFunc adapts the manager's latest-error reader to a reply outcome callback.
-func ReplyTurnOutcomeFunc(latest func(proto.Session) (string, string)) func(proto.Session) string {
-	return func(sess proto.Session) string { return ReplyTurnOutcome(latest(sess)) }
 }
 
 // ReplyWakeTarget is the structured target snapshot persisted on an agent_send reply wake.
@@ -74,7 +70,7 @@ func formatReplyWakeTarget(t ReplyWakeTarget) string {
 }
 
 // UnreadTargets filters a persisted reply batch using the same handled timestamps as live reads.
-func (b *HandledBook) UnreadTargets(supervisor string, signalAt time.Time, targets []ReplyWakeTarget) []ReplyWakeTarget {
+func (b *handledBook) UnreadTargets(supervisor string, signalAt time.Time, targets []ReplyWakeTarget) []ReplyWakeTarget {
 	unread := make([]ReplyWakeTarget, 0, len(targets))
 	for _, t := range targets {
 		if !b.TargetHandled(supervisor, t.machineID, t.sessionID, signalAt, t.sentAt, t.settledAt) {

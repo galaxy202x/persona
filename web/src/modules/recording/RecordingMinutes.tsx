@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { formatSpan, type KBDetail, type MinutesAction, type MinutesPoint } from "../../lib/kb";
@@ -17,6 +17,11 @@ import { PhotoCite, type MeetingPhotos } from "./RecordingPhotos";
 import { decodeSpeakers, type DetailSpeakers } from "./speakers";
 
 export type RecordingAuth = { token: string; tokenOwner: string; headers: Record<string, string> };
+
+function recordingAuthScopeKey(auth: RecordingAuth): string {
+  const headers = Object.entries(auth.headers).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify([auth.tokenOwner, auth.token, headers]);
+}
 
 type Props = {
   detail: KBDetail;
@@ -107,7 +112,8 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
     );
   };
   const referencesSection = references.length > 0 ? <MinutesReferencesSection references={references} artifacts={artifacts} onJump={onJump} /> : null;
-  const actions = (level: 3 | 4) => <ActionItems key={`${detail.id}:${minutes?.version}`} level={level} title={t("recording.minutes_actions")} actions={minutes?.actions} disabled={disabled} time={(_at, action) => cite(action)} onAdd={(ids) => void run(ids)} />;
+  const authScope = recordingAuthScopeKey(auth);
+  const actions = (level: 3 | 4) => <ActionItems key={`${detail.id}:${minutes?.version}:${authScope}`} level={level} title={t("recording.minutes_actions")} actions={minutes?.actions} disabled={disabled} time={(_at, action) => cite(action)} onAdd={(ids) => void run(ids)} />;
   const points = (title: string, items?: MinutesPoint[], itemId?: (index: number) => string) => items?.length ? (
     <div className="px-4 py-3.5">
       <h4 className="mb-2 text-meta font-semibold text-ink">{title}</h4>
@@ -205,20 +211,35 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
   poll?: () => Promise<boolean>;
   onSaved: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [needsRefresh, setNeedsRefresh] = useState(false);
+  const scopeKey = JSON.stringify([id, recordingAuthScopeKey(auth)]);
+  const [reqState, setReqState] = useState<{ scope: string; busy: boolean; needsRefresh: boolean }>({
+    scope: scopeKey,
+    busy: false,
+    needsRefresh: false,
+  });
+  const busy = reqState.scope === scopeKey ? reqState.busy : false;
+  const needsRefresh = reqState.scope === scopeKey ? reqState.needsRefresh : false;
   const inFlight = useRef(false);
   const polling = useRef(false);
   const scopeSeq = useRef(0);
   const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      scopeSeq.current += 1;
+    };
+  }, []);
+  useLayoutEffect(() => {
     scopeSeq.current += 1;
     inFlight.current = false;
     polling.current = false;
-    setBusy(false);
-    setNeedsRefresh(false);
-  }, [id]);
+    setReqState((prev) =>
+      prev.scope === scopeKey && !prev.busy && !prev.needsRefresh
+        ? prev
+        : { scope: scopeKey, busy: false, needsRefresh: false },
+    );
+  }, [scopeKey]);
   const validFor = (seq: number) => alive.current && scopeSeq.current === seq && current();
 
   // One read at a time, whichever poll started it: a switch between the two (a recap turning pending) waits for the
@@ -247,11 +268,16 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
   }, [pending, open, poll, readOnce]);
 
   // A successful write (or stale-version rejection) must be read back before another mutation is allowed.
-  const readback = async (seq: number) => {
-    setNeedsRefresh(true);
+  const readback = async (seq: number, targetScope: string) => {
+    if (!validFor(seq)) return;
+    setReqState((prev) => ({
+      scope: targetScope,
+      busy: prev.scope === targetScope ? prev.busy : true,
+      needsRefresh: true,
+    }));
     try {
       if (await refresh() && validFor(seq)) {
-        setNeedsRefresh(false);
+        setReqState((prev) => (prev.scope === targetScope ? { ...prev, needsRefresh: false } : prev));
         onSaved();
       }
     } catch (err) {
@@ -262,9 +288,15 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
   // `writes`: the actions to confirm, recording by recording, in order; null asks for this recording's minutes (recap).
   const send = async (writes: ConfirmedActions[] | null, refreshOnly: boolean) => {
     const seq = scopeSeq.current;
+    const targetScope = scopeKey;
+    const requestAuth = auth;
     if (inFlight.current || !validFor(seq) || (needsRefresh && !refreshOnly) || writes?.length === 0) return;
     inFlight.current = true;
-    setBusy(true);
+    setReqState((prev) => ({
+      scope: targetScope,
+      busy: true,
+      needsRefresh: prev.scope === targetScope ? prev.needsRefresh : false,
+    }));
     try {
       if (!refreshOnly) {
         // A write that took effect (or found a newer version) is read back even when a later one fails.
@@ -274,7 +306,7 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
           if (!validFor(seq)) return;
           try {
             await api(write ? `/recordings/${enc(write.id)}/minutes/todos` : `/recordings/${enc(id)}/minutes`, {
-              method: "POST", ...auth,
+              method: "POST", ...requestAuth,
               ...(write ? { json: { version: write.version!, actions: write.actions } } : {}),
             });
             changed = true;
@@ -286,15 +318,17 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
           }
         }
         if (failure && !changed) throw failure.err;
-        if (validFor(seq)) await readback(seq);
+        if (validFor(seq)) await readback(seq, targetScope);
         if (failure) throw failure.err;
-      } else if (validFor(seq)) await readback(seq);
+      } else if (validFor(seq)) await readback(seq, targetScope);
     } catch (err) {
       if (validFor(seq)) toast(t(recap ? "recording.recap_request_failed" : "recording.minutes_request_failed", { error: errorText(err) }), "error");
     } finally {
       if (scopeSeq.current === seq) {
         inFlight.current = false;
-        if (alive.current) setBusy(false);
+        if (alive.current) {
+          setReqState((prev) => (prev.scope === targetScope ? { ...prev, busy: false } : prev));
+        }
       }
     }
   };
@@ -308,14 +342,33 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
 /** Until when a trimmed recording's minutes (or recap) stay: the assistant's minutes_days in effect, when its hub says;
  *  nothing is asked of a whole recording. */
 export function useMinutesDays(trimmedAt: string | undefined, auth: RecordingAuth, current: () => boolean): unknown {
-  const [minutesDays, setMinutesDays] = useState<unknown>();
+  const scopeKey = trimmedAt ? JSON.stringify([trimmedAt, recordingAuthScopeKey(auth)]) : "";
+  const [state, setState] = useState<{ scope: string; days: unknown }>({ scope: scopeKey, days: undefined });
+  const authRef = useRef(auth);
+  authRef.current = auth;
+  const currentRef = useRef(current);
+  currentRef.current = current;
   useEffect(() => {
-    if (!trimmedAt) return;
+    setState((prev) => (prev.scope === scopeKey ? prev : { scope: scopeKey, days: undefined }));
+    if (!scopeKey) return;
     let live = true;
-    api<{ minutes_days?: unknown }>("/assistant", auth).then((a) => { if (live && current()) setMinutesDays(a.minutes_days); }, () => {});
-    return () => { live = false; };
-  }, [trimmedAt, auth, current]);
-  return minutesDays;
+    const ac = new AbortController();
+    const requestAuth = authRef.current;
+    const targetScope = scopeKey;
+    api<{ minutes_days?: unknown }>("/assistant", { ...requestAuth, signal: ac.signal, dedupe: false }).then(
+      (a) => {
+        if (live && !ac.signal.aborted && currentRef.current()) {
+          setState({ scope: targetScope, days: a.minutes_days });
+        }
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+      ac.abort();
+    };
+  }, [scopeKey]);
+  return state.scope === scopeKey ? state.days : undefined;
 }
 
 /** The clock time an item cites, jumping to the transcript line said then; disabled when there is no such line (the

@@ -1,4 +1,5 @@
-import { dirName, resolveRef } from "./files";
+import { dirName } from "./files";
+import { resolveRef } from "./machine-refs";
 import { previewDocument, sandboxFor, type PreviewPolicy } from "./html-preview";
 import { htmlFileViewPath, isHtmlFilePath } from "./machine-route";
 

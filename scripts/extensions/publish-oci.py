@@ -13,10 +13,12 @@ import os
 import posixpath
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog
@@ -594,6 +596,85 @@ def reuse_version(registry, entry, platform="any"):
     return package_descriptor(m["id"], ref, layer["digest"].removeprefix("sha256:"), layer["size"], platform)
 
 
+class BuiltPackage(NamedTuple):
+    platform: str
+    path: pathlib.Path
+    digest: str
+    size: int
+
+
+def local_package_bytes(path):
+    """Read one regular build output, bounded before allocating its contents."""
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("package output must be a regular file")
+        if before.st_size <= 0 or before.st_size > PACKAGE_MOST:
+            raise ValueError("package output outside compressed byte limit")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not os.path.samestat(before, opened) or opened.st_size != before.st_size:
+                raise ValueError("package output changed while opening")
+            data = handle.read(opened.st_size)
+            if len(data) != opened.st_size or handle.read(1):
+                raise ValueError("package output changed while reading")
+            return data
+    except OSError:
+        raise ValueError("could not read local package output") from None
+
+
+def inspect_built_package(entry, platform):
+    """Retain a compact receipt for each archive so only one needs to be resident."""
+    m = entry["manifest"]
+    path = catalog.ROOT / "dist" / oci.filename(m["id"], m["version"], platform)
+    archive = local_package_bytes(path)
+    check_entry_archive(archive, entry, strict=True, platform=platform)
+    return BuiltPackage(platform, path, oci.digest(archive), len(archive))
+
+
+def compatible_package_refs(registry, m, builds, previous):
+    """Finish all read-only checks before attempting the first missing platform."""
+    platforms = catalog.package_platforms(m) or ["any"]
+    if [build.platform for build in builds] != platforms or len(builds) != len(previous):
+        raise ValueError("incomplete rebuilt package set")
+    for build, old in zip(builds, previous):
+        if old is not None and (catalog.package_platform(old) != build.platform or
+                                old["sha256"] != build.digest[7:] or old["size"] != build.size):
+            raise ValueError("existing platform differs from rebuild, bump version before publishing")
+
+    # A build can take minutes. A tag missing at the start may already
+    # exist by now. Check every platform before writing one of its peers.
+    refs = []
+    for build, old in zip(builds, previous):
+        obj = oci.manifest(m["id"], m["version"], build.digest, build.size, build.platform)
+        tag = oci.version_tag(m["version"], build.platform)
+        ref = registry.existing(obj, tag)
+        if old is not None and (not ref or oci.package_url(m["id"], ref) != old["url"]):
+            raise ValueError("existing platform changed during package build")
+        refs.append(ref)
+    return refs
+
+
+def push_checked_package(registry, m, build):
+    archive = local_package_bytes(build.path)
+    if len(archive) != build.size or oci.digest(archive) != build.digest:
+        raise ValueError("package output changed after verification")
+    # Keep the registry's own pre-upload and pre-tag checks. The workflow
+    # also serializes publishers because separate tags are not one transaction.
+    return registry.push_once(m["id"], m["version"], archive, build.platform)
+
+
+def publish_package_set(registry, m, builds, previous):
+    refs = compatible_package_refs(registry, m, builds, previous)
+    packages = []
+    for build, ref in zip(builds, refs):
+        if ref is None:
+            ref = push_checked_package(registry, m, build)
+        packages.append(package_descriptor(m["id"], ref, build.digest[7:], build.size, build.platform))
+    return packages
+
+
 def safe_failure_detail(error):
     # Subprocess diagnostics and registry responses must not leak credentials; callers record only
     # a bounded, generic message for external failures.
@@ -684,8 +765,8 @@ def push(args):
                     stage = "verify"
                     platforms = catalog.package_platforms(m) or ["any"]
                     packages = [reuse_version(registry, entry, platform) for platform in platforms]
-                    # An incomplete set is built again as a whole: push_once keeps the packages already there and
-                    # refuses other bytes, so one version never mixes programs built from different sources.
+                    # Rebuild an incomplete set together and check all
+                    # prior packages before filling any gaps.
                     if None in packages:
                         stage = "package"
                         env = {k: v for k, v in os.environ.items() if k not in (
@@ -695,19 +776,13 @@ def push(args):
                         try:
                             subprocess.run([str(catalog.ROOT / "scripts/extensions/package.sh"), extension_id],
                                            check=True, timeout=900, env=env)
-                            archives = {platform: (catalog.ROOT / "dist" / oci.filename(
-                                m["id"], m["version"], platform)).read_bytes() for platform in platforms}
-                            for platform, archive in archives.items():
-                                check_entry_archive(archive, entry, strict=True, platform=platform)
+                            builds = [inspect_built_package(entry, platform) for platform in platforms]
                         except (subprocess.SubprocessError, OSError, ValueError) as error:
                             raise ValueError("package build or archive verification failed: "
                                              + safe_failure_detail(error)) from None
                         stage = "push"
                         try:
-                            packages = [package_descriptor(
-                                m["id"], registry.push_once(m["id"], m["version"], archive, platform),
-                                oci.digest(archive)[7:], len(archive), platform)
-                                for platform, archive in archives.items()]
+                            packages = publish_package_set(registry, m, builds, packages)
                         except (ValueError, OSError) as error:
                             raise ValueError("OCI push failed: " + safe_failure_detail(error)) from None
                     entry["packages"] = packages

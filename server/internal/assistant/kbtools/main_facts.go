@@ -233,6 +233,7 @@ func semanticMainFacts(ctx context.Context, e *kb.Engine, reader memorySearchRea
 		if credentialText(text) || privateFactText(text) || kb.AutomatedStatus(text) {
 			continue
 		}
+		shared := true
 		if entry.AllSources(func(src string) bool {
 			if kb.SearchPathMatches(src, "", true) {
 				if _, _, exists := e.EntitySensitivityFromRel(src); !exists {
@@ -242,10 +243,17 @@ func semanticMainFacts(ctx context.Context, e *kb.Engine, reader memorySearchRea
 			if !searchSourceMatches(src, "", "", true) || !visibleRecallEntry(ctx, e, src, text, &chats) {
 				return false
 			}
+			// visibleRecallEntry checks the live document grant and revision
+			// for shared coordinates. Mixed evidence is never wholly shared.
+			kind, _, retained := retainedSourceEntity(src)
+			shared = shared && retained && kind == kb.KindDoc && strings.HasPrefix(src, "shared:")
 			stamp, valid := checks.verify(e, src, text)
 			entry = entry.AtObservation(stamp)
 			return valid
 		}) {
+			if shared {
+				entry = entry.WithVerifiedWorkerShare()
+			}
 			out = append(out, entry)
 			if len(out) == memoryapp.FactCandidates {
 				break

@@ -2,11 +2,14 @@
 decoders, and credentials restored from the hub's store. It needs what the program downloads on first start, from the
 data directory of an installed extension or a run of its own:
   LARKX_UPSTREAM=<its larkagentx-… directory> LARKX_DEPS=<its deps-… directory> python3 tests/test_real.py"""
+import asyncio
+import gzip
 import json
 import os
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -284,6 +287,31 @@ class OwnerReactionsTest(unittest.TestCase):
         norm2 = normalize({"msg_id": "9002", "chat_id": "6001", "chat_type": 2, "is_no_trace_removed": True},
                           lambda *_: "")
         self.assertTrue(norm2["deleted"])
+
+
+class _WsClient:
+    """The client surface RealBackend's long-connection loop uses, recording ACKs, API pulls and dispatch order."""
+
+    def __init__(self, responses=None, thread_chats=None, order=None):
+        self.acks = []
+        self.calls = []
+        self.responses = dict(responses or {})
+        self.thread_chats = dict(thread_chats or {})
+        self.order = order if order is not None else []
+
+    async def send_ack(self, ws, sid):
+        self.acks.append(sid)
+        self.order.append(("ack", sid))
+
+    def api(self, name, payload):
+        self.calls.append((name, payload))
+        result = self.responses.get(name)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def is_thread_chat(self, chat):
+        return bool(self.thread_chats.get(chat, False))
 
 
 @unittest.skipUnless(UPSTREAM and DEPS, "needs LARKX_UPSTREAM and LARKX_DEPS")
@@ -1605,6 +1633,204 @@ class RealTest(unittest.TestCase):
         self.assertEqual(edit_req.msgId, 70001)
         self.assertEqual(edit_req.type, 2)
         self.assertGreater(len(edit_req.content.richText.markdownIds), 0)
+
+    def ws_backend(self):
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._auth = mock.Mock(user_id="7001")
+        backend._extract_key = self.media.extract_resource_key
+        backend._lark = self.larkx
+        return backend
+
+    def ws_handle(self, backend, raw, client, delivered=None):
+        delivered = [] if delivered is None else delivered
+
+        async def received(message):
+            delivered.append(message)
+
+        asyncio.run(backend._handle_ws_raw(raw, object(), client, received, self.P, self.full_lark))
+        return delivered
+
+    def ws_frame(self, packet, encoding="gzip"):
+        frame = self.P.Frame()
+        frame.payloadType = "pb"
+        if encoding not in (None, "gzip-magic"):
+            frame.payloadEncoding = encoding
+        raw = packet.SerializeToString()
+        if encoding in ("gzip", "gzip-magic"):
+            frame.payload = gzip.compress(raw)
+        elif encoding in ("deflate", "zlib"):
+            frame.payload = zlib.compress(raw)
+        else:
+            frame.payload = raw
+        return frame.SerializeToString()
+
+    def ws_packet(self, cmd, payload, sid=None):
+        packet = self.P.Packet()
+        packet.cmd = cmd
+        packet.payload = payload
+        if sid is not None:
+            packet.sid = sid
+        return packet
+
+    def ws_message(self, msg_id, text, *, chat_id="6001", chat_type=2, position=1, from_id="7002", from_type=1):
+        message = self.P.entities.Message()
+        message.id, message.fromId, message.chatId = msg_id, from_id, chat_id
+        message.type, message.chatType = 4, chat_type
+        message.createTime, message.position, message.fromType = 1793000000, position, from_type
+        message.content = self.text(text)
+        return message
+
+    def ws_full_message(self, msg_id, text, *, chat_id="6001", chat_type=2, position=1, from_id="7002", from_type=1):
+        message = self.full_lark.entities.Message()
+        message.id, message.fromId, message.chatId = msg_id, from_id, chat_id
+        message.type, message.chatType = 4, chat_type
+        message.createTime, message.position, message.fromType = 1793000000, position, from_type
+        message.content = self.text(text)
+        return message
+
+    def test_ws_gzip_push_messages_wire_decode_ack_and_metadata(self):
+        backend = self.ws_backend()
+        push = self.P.PushMessagesRequest()
+        message = self.ws_message("m1", "/ai hello")
+        message.isRemoved = True
+        message.isNoTraceRemoved = True
+        message.atOutChatterIds.append("all")
+        push.messages["k1"].CopyFrom(message)
+        push.messagesAtMe["m1"] = True
+        packet = self.ws_packet(6, push.SerializeToString(), sid="sid-6")
+        frame = self.ws_frame(packet, "gzip")
+        client = _WsClient()
+        delivered = self.ws_handle(backend, frame, client)
+        self.assertEqual(client.acks, ["sid-6"])
+        self.assertEqual(len(delivered), 1)
+        got = delivered[0]
+        self.assertEqual((got["id"], got["text"], got["sender_type"]), ("m1", "/ai hello", "user"))
+        self.assertTrue(got["at_me"])
+        self.assertTrue(got["at_all"])
+        self.assertTrue(got["recalled"])
+        self.assertTrue(got["deleted"])
+
+        # lark_all's extended Message fields (atUserIdList, createTimeMs, fromType, topic root) over the wire.
+        thread_push = self.full_lark.messages.PushMessagesRequest()
+        thread = thread_push.messages["k2"]
+        thread.id, thread.fromId, thread.chatId = "m2", "7003", "6002"
+        thread.type, thread.chatType, thread.fromType = 4, 2, 2
+        thread.createTime, thread.createTimeMs, thread.position = 123, 1793000002000, 5
+        thread.atUserIdList.append(7001)
+        thread.isRemoved = True
+        thread.isNoTraceRemoved = True
+        thread.content = self.text("thread root")
+        packet2 = self.ws_packet(6, thread_push.SerializeToString())
+        client2 = _WsClient(thread_chats={"6002": True})
+        delivered2 = self.ws_handle(backend, self.ws_frame(packet2, "gzip-magic"), client2)
+        got2 = delivered2[0]
+        self.assertEqual((got2["id"], got2["sender_type"]), ("m2", "bot"))
+        self.assertTrue(got2["at_me"])
+        self.assertAlmostEqual(got2["at"], 1793000002.0)
+        self.assertTrue(got2["in_topic"])
+        self.assertEqual((got2["root"], got2["topic_id"]), ("m2", "m2"))
+        self.assertEqual(client2.acks, [])
+
+    def test_ws_gzip_post_rich_text_roundtrip_with_real_decoders(self):
+        P = self.P
+        content = P.PostContent(title="周报")
+        rich = content.richText
+        long_text = "这是一段很长的发布检查说明。" * 150
+        rich.elementIds.extend(["p0", "p1", "code", "quote", "md"])
+        rich.elements.dictionary["p0"].tag = 3
+        rich.elements.dictionary["p0"].property = P.TextProperty(content="/ai 检查发布状态").SerializeToString()
+        rich.elements.dictionary["p1"].tag = 3
+        rich.elements.dictionary["p1"].property = P.TextProperty(content=long_text).SerializeToString()
+        rich.elements.dictionary["code"].tag = 31
+        rich.elements.dictionary["code"].property = P.TextProperty(content="def check():\n    return 'ok'").SerializeToString()
+        rich.elements.dictionary["quote"].tag = 29
+        rich.elements.dictionary["quote"].property = P.TextProperty(content="引用块内容").SerializeToString()
+        rich.elements.dictionary["md"].tag = 49
+        rich.elements.dictionary["md"].property = self.full_lark.entities.RichTextElement.MarkdownProperty(
+            content="**重点**").SerializeToString()
+        message = self.P.entities.Message()
+        message.id, message.fromId, message.chatId = "m_post", "7002", "6001"
+        message.type, message.chatType, message.position = 2, 2, 1
+        message.createTime = 1793000000
+        message.content = content.SerializeToString()
+        push = self.P.PushMessagesRequest()
+        push.messages["k"].CopyFrom(message)
+        delivered = self.ws_handle(
+            self.ws_backend(), self.ws_frame(self.ws_packet(6, push.SerializeToString())), _WsClient())
+        got = delivered[0]
+        self.assertEqual((got["id"], got["type"]), ("m_post", "POST"))
+        self.assertGreater(len(got["text"]), 2000)
+        self.assertTrue(got["text"].startswith("[富文本] 周报\n/ai 检查发布状态"))
+        self.assertIn("```", got["markdown"])
+        self.assertIn("> 引用块内容", got["markdown"])
+
+    def test_ws_frame_encodings_with_real_frame(self):
+        backend = self.ws_backend()
+        push = self.P.PushMessagesRequest()
+        push.messages["k"].CopyFrom(self.ws_message("m-enc", "encoded"))
+        packet = self.ws_packet(6, push.SerializeToString())
+        for encoding in ("gzip", "gzip-magic", "deflate", "zlib", "pb", "identity"):
+            with self.subTest(encoding=encoding):
+                delivered = self.ws_handle(backend, self.ws_frame(packet, encoding), _WsClient())
+                self.assertEqual([m["id"] for m in delivered], ["m-enc"])
+        json_frame = self.P.Frame()
+        json_frame.payloadEncoding = "json"
+        json_frame.payload = b'{"sid": "no-ack", "cmd": 6}'
+        client = _WsClient()
+        self.assertEqual(self.ws_handle(backend, json_frame.SerializeToString(), client), [])
+        self.assertEqual(client.acks, [])
+
+    def test_ws_cmd6000_pull_packets_by_sids_wire_format(self):
+        from protobuf_to_dict import protobuf_to_dict
+        backend = self.ws_backend()
+        inner = self.full_lark.improto.Packet(sid="2")
+        inner.compactedSids.extend([3, 2, 1, 1])
+        response = self.full_lark.improto.PullPacketsBySidsResponse()
+        for sid, msg_id in (("1", "m-sid-1"), ("2", "m-sid-2"), ("3", "m-sid-3")):
+            push = self.full_lark.messages.PushMessagesRequest()
+            push.messages["k"].CopyFrom(self.ws_full_message(msg_id, "from " + sid))
+            response.packets[sid].sid = sid
+            response.packets[sid].cmd = 6
+            response.packets[sid].payload = push.SerializeToString()
+        client = _WsClient({"improto.PullPacketsBySidsRequest": protobuf_to_dict(response)})
+        delivered = self.ws_handle(
+            backend,
+            self.ws_frame(self.ws_packet(6000, inner.SerializeToString(), sid="outer")),
+            client,
+        )
+        self.assertEqual(client.acks, ["outer"])
+        self.assertEqual(client.calls, [("improto.PullPacketsBySidsRequest", {"sids": ["2", "3", "1"]})])
+        self.assertEqual([m["id"] for m in delivered], ["m-sid-2", "m-sid-3", "m-sid-1"])
+
+    def test_ws_cmd134_batch_copy_wire_format_and_position_sort(self):
+        from protobuf_to_dict import protobuf_to_dict
+        backend = self.ws_backend()
+        batch = self.full_lark.messages.PushBatchCopyMessages()
+        batch.messageIds.extend([101, 102, 102, 103])
+        last = batch.lastMessage
+        last.id, last.fromId, last.chatId = "102", "7002", "6001"
+        last.type, last.chatType, last.position = 4, 2, 30
+        last.createTime, last.content = 1793000010, self.text("last")
+        response = self.full_lark.messages.PullMessagesByIdsResponse()
+        first = response.messages["101"]
+        first.id, first.fromId, first.chatId = "101", "7002", "6001"
+        first.type, first.chatType, first.position, first.createTime = 4, 2, 10, 1793000001
+        first.content = self.text("first")
+        third = response.messages["103"]
+        third.id, third.fromId, third.channelId = "103", "7002", "6002"
+        third.type, third.chatType, third.position, third.createTime = 4, 2, 20, 1793000002
+        third.content = self.text("third")
+        client = _WsClient(
+            {"messages.PullMessagesByIdsRequest": protobuf_to_dict(response)},
+            thread_chats={"6002": True},
+        )
+        delivered = self.ws_handle(backend, self.ws_frame(self.ws_packet(134, batch.SerializeToString())), client)
+        self.assertEqual(client.calls, [("messages.PullMessagesByIdsRequest", {"messageIds": ["101", "103"]})])
+        self.assertEqual([m["id"] for m in delivered], ["101", "103", "102"])
+        self.assertEqual([m["position"] for m in delivered], [10, 20, 30])
+        self.assertEqual([m["chat"] for m in delivered], ["6001", "6002", "6001"])
+        self.assertTrue(delivered[1]["in_topic"])
+        self.assertEqual((delivered[1]["root"], delivered[1]["topic_id"]), ("103", "103"))
 
 
 if __name__ == "__main__":

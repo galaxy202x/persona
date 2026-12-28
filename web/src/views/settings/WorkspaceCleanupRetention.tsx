@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { api, ApiError, errorText, isAbort, pastHub } from "../../lib/api";
+import { api, ApiError, credentialOwner, errorText, isAbort, pastHub, subscribeCredentialOwner } from "../../lib/api";
 import { bytesBin } from "../../lib/machine-detail";
 import { machinePath } from "../../lib/machine-route";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
@@ -137,40 +137,73 @@ export function WorkspaceCleanupRetentionRow({
   const isCustom = !isPresetWorkspaceCleanupRetention(resolved);
   const showPolicies = typeof reclaimOnPRMerged === "boolean" || typeof reclaimOnArchive === "boolean";
 
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = JSON.stringify([manager ?? "", owner]);
+  const [renderedScope, setRenderedScope] = useState(scope);
   const [summary, setSummary] = useState<WorkspaceReclaimSummaryReport | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState<"unsupported" | "error" | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [cleanBusy, setCleanBusy] = useState(false);
 
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scope);
+  const cleanBusyRef = useRef(false);
   const summaryCtrlRef = useRef<AbortController | null>(null);
   const cleanCtrlRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    summaryCtrlRef.current?.abort();
-    summaryCtrlRef.current = null;
-    cleanCtrlRef.current?.abort();
-    cleanCtrlRef.current = null;
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
     setSummary(null);
     setSummaryLoading(false);
     setSummaryError(null);
     setConfirmOpen(false);
     setCleanBusy(false);
-  }, [manager]);
+  }
 
-  useEffect(() => () => {
-    summaryCtrlRef.current?.abort();
-    cleanCtrlRef.current?.abort();
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      cleanBusyRef.current = false;
+      summaryCtrlRef.current?.abort();
+      summaryCtrlRef.current = null;
+      cleanCtrlRef.current?.abort();
+      cleanCtrlRef.current = null;
+    }
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      cleanBusyRef.current = false;
+      summaryCtrlRef.current?.abort();
+      summaryCtrlRef.current = null;
+      cleanCtrlRef.current?.abort();
+      cleanCtrlRef.current = null;
+    };
   }, []);
 
   const scopedHeaders = manager ? { [MANAGER_HEADER]: manager } : undefined;
 
-  const loadSummary = useCallback(async (refresh: boolean) => {
+  const loadSummary = useCallback(async (refresh: boolean, allowDuringClean = false) => {
+    if (!mountedRef.current || (!allowDuringClean && cleanBusyRef.current)) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
     summaryCtrlRef.current?.abort();
     const ctrl = new AbortController();
     summaryCtrlRef.current = ctrl;
     setSummaryLoading(true);
     setSummaryError(null);
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ctrl.signal.aborted &&
+      summaryCtrlRef.current === ctrl &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     try {
       const path = refresh
         ? "/assistant/workspace-reclaim/summary?refresh=1"
@@ -180,10 +213,10 @@ export function WorkspaceCleanupRetentionRow({
         signal: ctrl.signal,
         timeout: pastHub(30_000),
       });
-      if (summaryCtrlRef.current !== ctrl) return;
+      if (!isCurrent()) return;
       setSummary(normalizeSummary(raw));
     } catch (e) {
-      if (isAbort(e) || summaryCtrlRef.current !== ctrl) return;
+      if (isAbort(e) || !isCurrent()) return;
       if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
         setSummaryError("unsupported");
       } else {
@@ -192,16 +225,30 @@ export function WorkspaceCleanupRetentionRow({
     } finally {
       if (summaryCtrlRef.current === ctrl) {
         summaryCtrlRef.current = null;
-        setSummaryLoading(false);
+        if (mountedRef.current && scopeEpochRef.current === epoch) {
+          setSummaryLoading(false);
+        }
       }
     }
-  }, [manager]);
+  }, [manager, owner]);
 
   const runClean = useCallback(async () => {
-    cleanCtrlRef.current?.abort();
+    if (!mountedRef.current || cleanBusyRef.current) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    cleanBusyRef.current = true;
+    summaryCtrlRef.current?.abort();
+    summaryCtrlRef.current = null;
+    setSummaryLoading(false);
     const ctrl = new AbortController();
     cleanCtrlRef.current = ctrl;
     setCleanBusy(true);
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ctrl.signal.aborted &&
+      cleanCtrlRef.current === ctrl &&
+      scopeEpochRef.current === epoch &&
+      credentialOwner() === targetOwner;
     try {
       const res = await api<WorkspaceReclaimRunReport>("/assistant/workspace-reclaim/run", {
         method: "POST",
@@ -210,7 +257,7 @@ export function WorkspaceCleanupRetentionRow({
         signal: ctrl.signal,
         timeout: pastHub(120_000),
       });
-      if (cleanCtrlRef.current !== ctrl) return;
+      if (!isCurrent()) return;
       setConfirmOpen(false);
       const removed = res?.removed_count ?? 0;
       const skipped = res?.skipped_count ?? 0;
@@ -233,17 +280,20 @@ export function WorkspaceCleanupRetentionRow({
             : doneText,
         );
       }
-      void loadSummary(true);
+      void loadSummary(true, true);
     } catch (e) {
-      if (isAbort(e) || cleanCtrlRef.current !== ctrl) return;
+      if (isAbort(e) || !isCurrent()) return;
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       if (cleanCtrlRef.current === ctrl) {
         cleanCtrlRef.current = null;
-        setCleanBusy(false);
+        if (mountedRef.current && scopeEpochRef.current === epoch) {
+          cleanBusyRef.current = false;
+          setCleanBusy(false);
+        }
       }
     }
-  }, [manager, loadSummary]);
+  }, [manager, owner, loadSummary]);
 
   const storageMachineId = (() => {
     if (summary) {

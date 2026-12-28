@@ -259,12 +259,10 @@ func TestPlanCardCarriesTheBrief(t *testing.T) {
 	if got, isErr := tool(t, s, "task_plan", args); isErr || !strings.Contains(got, "nothing has started") {
 		t.Fatalf("task_plan: %s", got)
 	}
-	s.tasks.mu.Lock()
 	var plan *TaskPlan
-	for _, p := range s.tasks.plans {
+	for _, p := range s.queueCandidatePlans(t.Context()) {
 		plan = p
 	}
-	s.tasks.mu.Unlock()
 	if plan == nil || plan.State != planOpen || plan.Tasks[0].Brief == nil {
 		t.Fatalf("plan = %+v", plan)
 	}

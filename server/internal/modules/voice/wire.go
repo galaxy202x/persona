@@ -64,6 +64,16 @@ func (s session) common(sess map[string]any) {
 // heardWire: the upstream can be told the text the user heard of a reply cut while TTS spoke it (pipeline, #33179).
 type heardWire interface{ heard(reply, text string) any }
 
+// typedWire is implemented by dialects where a typed user turn needs more than text(s) to trigger a reply.
+type typedWire interface{ typed(s string) []any }
+
+func typedFrames(w wire, s string) []any {
+	if tw, ok := w.(typedWire); ok {
+		return tw.typed(s)
+	}
+	return []any{w.text(s)}
+}
+
 // session is what a conversation starts the service with.
 type session struct {
 	Model, Voice, Instructions string
@@ -573,15 +583,10 @@ func (realtimeWire) audio(pcm []byte) any {
 }
 
 func (realtimeWire) text(s string) any {
-	return map[string]any{
-		"type": "conversation.item.create",
-		"item": map[string]any{
-			"type":    "message",
-			"role":    "user",
-			"content": inputContent(clipRunes(s, commentaryRunes)),
-		},
-	}
+	return map[string]any{"type": "conversation.item.create", "item": map[string]any{"type": "message", "role": "user", "content": inputContent(clipRunes(s, commentaryRunes))}}
 }
+
+func (w realtimeWire) typed(s string) []any { return w.say(s, "") }
 
 func (w realtimeWire) say(s, _ string) []any {
 	return []any{w.text(s), map[string]any{"type": "response.create"}}
@@ -589,14 +594,7 @@ func (w realtimeWire) say(s, _ string) []any {
 
 func (w realtimeWire) reply(delegation, s string, final bool, _ string) []any {
 	if delegation != "" {
-		item := map[string]any{
-			"type": "conversation.item.create",
-			"item": map[string]any{
-				"type":    "function_call_output",
-				"call_id": delegation,
-				"output":  clipRunes(s, commentaryRunes),
-			},
-		}
+		item := map[string]any{"type": "conversation.item.create", "item": map[string]any{"type": "function_call_output", "call_id": delegation, "output": clipRunes(s, commentaryRunes)}}
 		if final {
 			return []any{item, map[string]any{"type": "response.create"}}
 		}

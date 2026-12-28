@@ -15,17 +15,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/streams"
 )
 
 func BenchmarkPeerMemberForward(b *testing.B) {
 	h := &Hub{cfg: &Config{}, store: newMeshStore()}
 	h.public.id = "member"
-	h.peerComponent().SetRunningGroup(true, meshGroup{Center: "center"})
-	l := &peerLink{H: h, HubID: "center", Ctx: context.Background()}
+	h.peerComponent().SetRunningGroup(true, federation.Group{Center: "center"})
+	l := &federation.Link{H: h.peerComponent(), HubID: "center", Ctx: context.Background()}
 	h.setupPeerHTTP(l)
 	h.peerComponent().SetLink("center", l)
-	h.mesh.view.Store(newTopologyView("member", map[string]*topologyViewHub{"center": {Next: "center", Reachable: true}}))
+	h.mesh.view.Store(federation.NewTopologyView("member", map[string]*federation.ViewHub{"center": {Next: "center", Reachable: true}}))
 	l.Proxy.Transport = registrationTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ready"))}, nil
 	})
@@ -51,8 +52,8 @@ func TestPeerForwardHonorsIncomingNeighbor(t *testing.T) {
 		return nil, nil
 	})
 	h.peerComponent().SetLink("neighbor", out)
-	h.mesh.view.Store(newTopologyView("member", map[string]*topologyViewHub{"primary": {Next: "neighbor", Reachable: true}}))
-	h.peerComponent().SetGroupState(meshGroup{Center: "primary"})
+	h.mesh.view.Store(federation.NewTopologyView("member", map[string]*federation.ViewHub{"primary": {Next: "neighbor", Reachable: true}}))
+	h.peerComponent().SetGroupState(federation.Group{Center: "primary"})
 	old := historyLink(h, "neighbor", "neighbor", "current")
 	for _, upgrade := range []bool{false, true} {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/example", nil)
@@ -66,7 +67,7 @@ func TestPeerForwardHonorsIncomingNeighbor(t *testing.T) {
 			t.Fatalf("loop status %d, upgrade %v", w.Code, upgrade)
 		}
 	}
-	if _, err := h.meshRelay(t.Context(), old, meshRelayReq{To: "primary", TTL: meshTTL}); !errors.Is(err, errHubUnreachable) {
+	if _, err := h.peerComponent().MeshRelay(t.Context(), old, federation.RelayReq{To: "primary", TTL: federation.MeshTTL}); !errors.Is(err, federation.ErrHubUnreachable) {
 		t.Fatalf("RPC back edge: %v", err)
 	}
 	for _, ttl := range []string{"0", "9", "999999999999999999999"} {
@@ -107,7 +108,7 @@ func TestPeerTLSRequestClosesPendingHandshake(t *testing.T) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ln.Addr().String(), nil)
 	meshNoError(t, err)
-	client := h.peerClient("example")
+	client := h.peerComponent().PeerClient("example")
 	defer client.CloseIdleConnections()
 	request := make(chan error, 1)
 	go func() {
@@ -151,14 +152,14 @@ func TestMeshWorkersStopWithTheirGeneration(t *testing.T) {
 		s := &historyHandoverStore{meshStore: newMeshStore()}
 		h := historyHub("a", s)
 		h.peerComponent().SetContext(t.Context())
-		h.peerComponent().SetGroupState(meshGroup{Center: "other"})
-		h.mesh.view.Store(newTopologyView("a", map[string]*topologyViewHub{"other": {Reachable: true, Next: "other"}}))
+		h.peerComponent().SetGroupState(federation.Group{Center: "other"})
+		h.mesh.view.Store(federation.NewTopologyView("a", map[string]*federation.ViewHub{"other": {Reachable: true, Next: "other"}}))
 		h.handOverCredentials()
 		synctest.Wait()
 		if s.attempts != 1 || h.mesh.handoverRetry == nil {
 			t.Fatal("failed handover did not schedule one retry")
 		}
-		h.stopPeerLinks()
+		h.peerComponent().StopPeerLinks()
 		synctest.Sleep(2 * credsHandoverRetryEvery)
 		if s.attempts != 1 || h.mesh.handoverRetry != nil {
 			t.Fatal("handover retried after shutdown")
@@ -167,15 +168,15 @@ func TestMeshWorkersStopWithTheirGeneration(t *testing.T) {
 		h.peerComponent().SetContext(t.Context())
 		winner := historyLink(h, "other", "a", "current")
 		h.peerComponent().SetLink("other", winner)
-		first, _ := h.pairedWith("other")
-		h.startPairedDialer(first)
+		first, _ := h.peerComponent().PairedWith("other")
+		h.peerComponent().StartPairedDialer(first)
 		old := h.peerComponent().Dialer("other")
 		p := first
 		p.CredentialID = "replacement"
 		h.peerComponent().SetPeer(p)
-		h.startPairedDialer(p)
+		h.peerComponent().StartPairedDialer(p)
 		current := h.peerComponent().Dialer("other")
-		h.startPairedDialer(first) // an earlier committed readback arrived late
+		h.peerComponent().StartPairedDialer(first) // an earlier committed readback arrived late
 		<-old.Done
 		if current == old || h.peerComponent().Dialer("other") != current {
 			t.Fatal("old dialer removed its successor")
@@ -208,7 +209,7 @@ func TestPeerFallbackRespondsAcrossPrimaryChange(t *testing.T) {
 				h.memberForward(http.NotFoundHandler()).ServeHTTP(w, r)
 			}()
 			receiveWithin(t, entered, time.Second, "forward to primary")
-			h.dropProxiedApps()
+			h.peerComponent().DropProxied()
 			receiveWithin(t, ended, time.Second, "fallback for connected client")
 			requireThat(t, w.Code >= 400 && json.Valid(w.Body.Bytes()), "fallback returned %d %q", w.Code, w.Body)
 		})

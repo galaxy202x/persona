@@ -373,19 +373,22 @@ func (a *app) syncAll(ctx context.Context, callTimeout time.Duration) bool {
 		byID[m.ID] = m
 	}
 
+	candidates := make([]string, 0, len(selected))
+	for _, id := range selected {
+		if info, hasInfo := byID[id]; hasInfo && !info.Online {
+			continue
+		}
+		candidates = append(candidates, id)
+	}
+
 	gap := a.pressureSyncGap(ctx)
 	changed := false
-	attempted := 0
 
-	for _, id := range selected {
+	for idx, id := range candidates {
 		if ctx.Err() != nil {
 			break
 		}
-		info, hasInfo := byID[id]
-		if hasInfo && !info.Online {
-			continue
-		}
-		if attempted > 0 && gap > 0 {
+		if idx > 0 && gap > 0 {
 			timer := time.NewTimer(gap)
 			select {
 			case <-ctx.Done():
@@ -394,9 +397,23 @@ func (a *app) syncAll(ctx context.Context, callTimeout time.Duration) bool {
 			case <-timer.C:
 			}
 		}
-		attempted++
 
-		cctx, cancel := context.WithTimeout(ctx, callTimeout)
+		perCall := callTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			left := len(candidates) - idx
+			if left > 1 {
+				share := remaining / time.Duration(left)
+				if share > 0 && share < perCall {
+					perCall = share
+				}
+			}
+		}
+
+		cctx, cancel := context.WithTimeout(ctx, perCall)
 		var snap Snapshot
 		err := nodes.Call(cctx, id, "vitals.sync", nodeSyncParams{Timezone: zone}, &snap)
 		cancel()
@@ -404,24 +421,33 @@ func (a *app) syncAll(ctx context.Context, callTimeout time.Duration) bool {
 			continue
 		}
 
+		info, hasInfo := byID[id]
 		name := id
 		if hasInfo && strings.TrimSpace(info.Name) != "" {
 			name = strings.TrimSpace(info.Name)
 		}
 
 		a.mu.Lock()
+		if !slices.Contains(a.cfg.Machines, id) {
+			a.mu.Unlock()
+			continue
+		}
 		if a.state == nil {
 			a.state = newHubState()
 		}
+		curNow := a.now()
+		_, curZone := resolveLocationAt(a.cfg.Timezone, curNow)
+		curDir := a.dir
 		a.state.Machines[id] = machineRecord{
 			ID:       id,
 			Name:     name,
-			SyncedAt: a.now().UTC(),
+			SyncedAt: curNow.UTC(),
 			Snapshot: snap,
 		}
-		pruneHubState(a.state, a.cfg.Machines, a.now(), zone)
-		_ = saveHubState(dir, a.state)
-		a.lastSyncAt = a.now()
+		pruneHubState(a.state, a.cfg.Machines, curNow, curZone)
+		_ = saveHubState(curDir, a.state)
+		a.lastSyncAt = curNow
+		dir = curDir
 		a.mu.Unlock()
 		changed = true
 	}
@@ -461,9 +487,12 @@ func (a *app) mergedSnapshot(ctx context.Context) Snapshot {
 	selected := slices.Clone(a.cfg.Machines)
 	tz := a.cfg.Timezone
 	now := a.now()
-	records := make(map[string]machineRecord, len(a.state.Machines))
-	for k, v := range a.state.Machines {
-		records[k] = v
+	records := map[string]machineRecord{}
+	if a.state != nil {
+		records = make(map[string]machineRecord, len(a.state.Machines))
+		for k, v := range a.state.Machines {
+			records[k] = v
+		}
 	}
 	a.mu.Unlock()
 
@@ -522,10 +551,11 @@ func mergeMachineSnapshots(
 			}
 		}
 		ms.Partial = rec.Snapshot.Partial
-		ms.Errors = rec.Snapshot.Errors
+		recErrors := max(rec.Snapshot.Errors, int64(0))
+		ms.Errors = recErrors
 		machines = append(machines, ms)
 
-		totalErrors += rec.Snapshot.Errors
+		totalErrors += recErrors
 		if rec.Snapshot.Partial {
 			anyPartial = true
 		}
@@ -534,7 +564,9 @@ func mergeMachineSnapshots(
 			if s.Runtime == "" {
 				continue
 			}
-			sourceFiles[s.Runtime] += s.Files
+			if s.Files > 0 {
+				sourceFiles[s.Runtime] += s.Files
+			}
 			if s.LastAt != "" {
 				if t, err := time.Parse(time.RFC3339, s.LastAt); err == nil {
 					if t.After(sourceLatest[s.Runtime]) {
@@ -545,7 +577,7 @@ func mergeMachineSnapshots(
 		}
 
 		for _, row := range rec.Snapshot.Rows {
-			if row.Date < cutoff || row.Date > today {
+			if !isValidYMD(row.Date) || row.Date < cutoff || row.Date > today || !row.Counters.Valid() {
 				continue
 			}
 			k := aggKey{
@@ -640,9 +672,19 @@ func pruneHubState(st *hubState, selected []string, now time.Time, tzName string
 			delete(st.Machines, id)
 			continue
 		}
-		filtered := rec.Snapshot.Rows[:0]
+		needsFilter := false
 		for _, row := range rec.Snapshot.Rows {
-			if row.Date >= cutoff && row.Date <= today {
+			if !isValidYMD(row.Date) || row.Date < cutoff || row.Date > today {
+				needsFilter = true
+				break
+			}
+		}
+		if !needsFilter {
+			continue
+		}
+		filtered := make([]AggRow, 0, len(rec.Snapshot.Rows))
+		for _, row := range rec.Snapshot.Rows {
+			if isValidYMD(row.Date) && row.Date >= cutoff && row.Date <= today {
 				filtered = append(filtered, row)
 			}
 		}

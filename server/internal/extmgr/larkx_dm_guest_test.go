@@ -3,237 +3,237 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
+	"github.com/nwverse/persona/server/internal/extmgr/larkxdm"
+	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
-	"time"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/extmgr/larkxdm"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func larkxDMTestMessage(id, sender, trigger string) json.RawMessage {
-	owner := false
-	raw, _ := json.Marshal(map[string]any{
-		"id": id, "text": "hello", "chat_id": "oc_dm", "chat_kind": "direct", "owner": owner,
-		"guest": map[string]any{"version": 1, "sender_id": sender, "chat_id": "oc_dm", "trigger": trigger, "request_id": id},
-	})
+func guestMsg(id string, owner *bool, guest any) json.RawMessage {
+	m := map[string]any{"id": id, "text": "hi", "chat_id": "c", "chat_kind": "direct"}
+	if owner != nil {
+		m["owner"] = *owner
+	}
+	if guest != nil {
+		m["guest"] = guest
+	}
+	raw, _ := json.Marshal(m)
 	return raw
 }
-
-func larkxDMTestWorld(t *testing.T, mode string) *channelWorld {
+func guestDesc(id string) map[string]any {
+	return map[string]any{"version": 1, "sender_id": "u_guest", "chat_id": "c", "trigger": "agent", "request_id": id}
+}
+func registerChannel(t *testing.T, w *channelWorld, extID, channelID, schema string, config any) {
+	t.Helper()
+	raw, _ := json.Marshal([]channel.Item{{ID: channelID, Kind: channel.KindIM,
+		Capabilities: channel.Capabilities{Format: channel.FormatPlain, MaxText: 4000, Asks: channel.AsksText}}})
+	m := &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: extID, Version: "1",
+		Engines: extension.Engines{ExtensionProtocol: extension.Protocol}, ActivationEvents: []string{extension.OnStartup},
+		Configuration: json.RawMessage(schema), Contributes: map[string]json.RawMessage{"channel": raw}}
+	if err := w.h.extensions.reg.AddBuiltin(m, t.TempDir(), true); err != nil {
+		t.Fatal(err)
+	}
+	if config != nil {
+		cfg, _ := json.Marshal(config)
+		if err := w.h.extensions.reg.SetConfig(context.Background(), extID, cfg, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func larkxGuestWorld(t *testing.T) (*channelWorld, *larkxdm.Service) {
 	t.Helper()
 	w := newChannelWorld(t)
-	w.h.guestDM = &larkxdm.Service{}
-	reg := extension.NewRegistry(t.TempDir(), nil, nil, 0)
-	manifest := &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: "larkx", Name: "larkx", Version: "1.0.0",
-		Engines: extension.Engines{ExtensionProtocol: extension.Protocol}, ActivationEvents: []string{extension.OnStartup},
-		Configuration: json.RawMessage(`{"type":"object","properties":{
-			"guest_dm_plain":{"type":"boolean"},"guest_dm_enabled":{"type":"boolean"},"guest_dm_mode":{"type":"string"},
-			"guest_dm_allowed_senders":{"type":"array","items":{"type":"string"}}}}`)}
-	if err := reg.AddBuiltin(manifest, t.TempDir(), true); err != nil {
-		t.Fatal(err)
-	}
-	config, _ := json.Marshal(map[string]any{"guest_dm_enabled": true, "guest_dm_mode": mode,
-		"guest_dm_allowed_senders": []string{"u_guest"}})
-	if err := reg.SetConfig(context.Background(), "larkx", config, "test"); err != nil {
-		t.Fatal(err)
-	}
-	w.h.extensions.reg = reg
-	return w
+	dm := &larkxdm.Service{}
+	w.h.guestDM = guestdm.NewRegistry(map[string]guestdm.Policy{"larkx": dm})
+	registerChannel(t, w, "larkx", "larkx", `{"type":"object","properties":{"guest_dm_enabled":{"type":"boolean"},
+		"guest_dm_mode":{"type":"string"},"guest_dm_allowed_senders":{"type":"array","items":{"type":"string"}}}}`,
+		map[string]any{"guest_dm_enabled": true, "guest_dm_mode": "shadow", "guest_dm_allowed_senders": []string{"u_guest"}})
+	return w, dm
 }
-
-func TestLarkxDMReceiveForwardsOnlyAdmittedGuest(t *testing.T) {
-	w := larkxDMTestWorld(t, "shadow")
-	raw := larkxDMTestMessage("om_1", "u_guest", "agent")
-	handled, err := w.h.receiveLarkxDM(context.Background(), raw)
-	if !handled || err != nil {
-		t.Fatalf("receive handled=%v err=%v", handled, err)
-	}
-	got := w.a.got(assistantwire.MethodLarkxDMGuest)
-	if len(got) != 1 {
-		t.Fatalf("larkx.guest calls=%d", len(got))
-	}
-	var turn assistantwire.LarkxDMGuestTurn
-	if err := json.Unmarshal(got[0], &turn); err != nil || turn.RequestID != "om_1" || turn.Mode != "shadow" {
-		t.Fatalf("turn=%+v err=%v", turn, err)
-	}
-	if len(w.a.got(assistantwire.MethodChannelReceive)) != 0 {
-		t.Fatal("visitor entered the owner channel receive path")
-	}
-	if _, err := w.h.receiveLarkxDM(context.Background(), raw); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.h.receiveLarkxDM(context.Background(), larkxDMTestMessage("om_2", "u_stranger", "agent")); err != nil {
-		t.Fatal(err)
-	}
-	if len(w.a.got(assistantwire.MethodLarkxDMGuest)) != 1 {
-		t.Fatal("duplicate or stranger started another guest turn")
-	}
+func larkxEntry(t *testing.T, w *channelWorld, msg json.RawMessage) error {
+	t.Helper()
+	env, _ := json.Marshal(map[string]any{"contribution": "larkx", "message": msg})
+	_, err := w.h.extensionChannelCall("larkx", channel.MReceive, env)
+	return err
 }
-
-// A busy assistant refusal is retried with the same id; the failed hand-over consumes no quota.
-func TestLarkxDMGuestBusyIsRetriedNotDropped(t *testing.T) {
-	w := larkxDMTestWorld(t, "auto")
-	busy := true
-	w.a.on(assistantwire.MethodLarkxDMGuest, func(json.RawMessage) (any, error) {
-		if busy {
-			return nil, &rpc.Error{Code: assistantwire.CodeGuestBusy, Message: "the previous question is still being answered"}
-		}
-		return map[string]any{}, nil
-	})
-	raw := larkxDMTestMessage("om_q", "u_guest", "mention")
-	w.st.takeAudit()
-	if _, err := w.h.receiveLarkxDM(context.Background(), raw); err == nil {
-		t.Fatal("a busy refusal must fail so the extension retries")
-	}
-	var reasons []string
+func ownerCalls(w *channelWorld) int { return len(w.a.got(assistantwire.MethodChannelReceive)) }
+func auditSource(w *channelWorld, want string) string {
 	for _, row := range w.st.takeAudit() {
-		reasons = append(reasons, row.Action+":"+fmt.Sprint(row.Detail["reason"]))
+		if strings.Contains(row.Action, want) {
+			return row.ID
+		}
 	}
-	if !slices.Contains(reasons, "larkx_dm_failed:guest_busy") {
-		t.Fatalf("audit = %v, want larkx_dm_failed:guest_busy", reasons)
-	}
-	busy = false
-	if _, err := w.h.receiveLarkxDM(context.Background(), raw); err != nil {
-		t.Fatalf("retry of the same id: %v", err)
-	}
-	if n := len(w.a.got(assistantwire.MethodLarkxDMGuest)); n != 2 {
-		t.Fatalf("assistant calls=%d, want the retry delivered", n)
-	}
-	if got := w.h.guestDM.(*larkxdm.Service).HourlyCount("u_guest/oc_dm"); got != 1 {
-		t.Fatalf("hourly count=%d, want only the accepted attempt", got)
-	}
-	if _, err := w.h.receiveLarkxDM(context.Background(), raw); err != nil {
+	return ""
+}
+func TestLarkxGuestEntryWiring(t *testing.T) {
+	w, _ := larkxGuestWorld(t)
+	if err := larkxEntry(t, w, guestMsg("om_1", ptr(false), guestDesc("om_1"))); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(w.a.got(assistantwire.MethodLarkxDMGuest)); n != 2 {
-		t.Fatalf("accepted id handed over again: %d", n)
+	if err := larkxEntry(t, w, guestMsg("om_1", ptr(false), guestDesc("om_1"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := larkxEntry(t, w, guestMsg("om_2", ptr(false), map[string]any{"version": 1, "sender_id": "u_stranger", "chat_id": "c", "trigger": "agent", "request_id": "om_2"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(w.a.got(assistantwire.MethodLarkxDMGuest)); got != 1 {
+		t.Fatalf("guest turns=%d, want 1 (duplicate/stranger must not start another)", got)
+	}
+	if ownerCalls(w) != 0 {
+		t.Fatalf("owner path calls=%d", ownerCalls(w))
+	}
+	if source := auditSource(w, "larkx_dm_triggered"); source != "larkx" {
+		t.Fatalf("audit source=%q, want larkx", source)
+	}
+
+	w.h.guestDM = guestdm.NewRegistry(map[string]guestdm.Policy{"larkx": &larkxdm.Service{}})
+	assertRestartCallback(t, w, "larkx", "om_1", "guest_dm_enabled")
+}
+func ptr(b bool) *bool { return &b }
+func TestGuestEntryIdentityTable(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		name      string
+		owner     *bool
+		guest     any
+		wantOwner int
+	}{
+		{"owner true", &yes, nil, 1},
+		{"owner false no guest", &no, nil, 0}, {"guest no owner", nil, guestDesc("m"), 0},
+		{"owner true with guest", &yes, guestDesc("m"), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, _ := larkxGuestWorld(t)
+			before := ownerCalls(w)
+			err := larkxEntry(t, w, guestMsg("m", tc.owner, tc.guest))
+			if got := ownerCalls(w) - before; got != tc.wantOwner {
+				t.Fatalf("owner calls=%d want %d err=%v", got, tc.wantOwner, err)
+			}
+			if tc.wantOwner == 0 && err == nil {
+				t.Fatal("identity must be rejected")
+			}
+		})
 	}
 }
 
-// The assistant's reason why a visitor's conversation was not started reaches the extension as it was written, under
-// its code, and the audit names it; the failed hand-over consumes no quota and the same request may be handed over again.
-func TestLarkxDMGuestStartRefusalReachesTheExtension(t *testing.T) {
-	w := larkxDMTestWorld(t, "auto")
-	w.a.on(assistantwire.MethodLarkxDMGuest, func(json.RawMessage) (any, error) {
-		return nil, &rpc.Error{Code: "guest_start_refused", Message: "I can’t start a conversation for you right now."}
-	})
-	w.st.takeAudit()
-	_, err := w.h.receiveLarkxDM(context.Background(), larkxDMTestMessage("om_r", "u_guest", "agent"))
-	var refusal *rpc.Error
-	if !errors.As(err, &refusal) || refusal.Code != "guest_start_refused" || refusal.Message != "I can’t start a conversation for you right now." {
-		t.Fatalf("the extension is told %v", err)
-	}
-	var reasons []string
-	for _, row := range w.st.takeAudit() {
-		reasons = append(reasons, row.Action+":"+fmt.Sprint(row.Detail["reason"]))
-	}
-	if !slices.Contains(reasons, "larkx_dm_failed:guest_start_refused") {
-		t.Fatalf("audit = %v, want larkx_dm_failed:guest_start_refused", reasons)
-	}
-	if got := w.h.guestDM.(*larkxdm.Service).HourlyCount("u_guest/oc_dm"); got != 0 {
-		t.Fatalf("hourly count=%d, want none for the refused attempt", got)
-	}
+type recordingGuestPolicy struct {
+	mu     sync.Mutex
+	calls  int
+	host   guestdm.Host
+	source map[string]string
 }
 
-// A deterministic plain Go error returned by an in-process assistant handler must not trigger a
-// 20-second retry storm spawning duplicate orphan guest sessions or be masked as errAssistantOffline.
-func TestLarkxDMGuestDeterministicErrorDoesNotRetryStorm(t *testing.T) {
-	w := larkxDMTestWorld(t, "auto")
-	withAssistantWaits(t, 10*time.Millisecond, 10*time.Millisecond)
-	var calls atomic.Int32
-	w.a.on(assistantwire.MethodLarkxDMGuest, func(json.RawMessage) (any, error) {
-		calls.Add(1)
-		return nil, errors.New("guest session id changed")
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	_, err := w.h.receiveLarkxDM(ctx, larkxDMTestMessage("om_det_err", "u_guest", "agent"))
-	if err == nil || !strings.Contains(err.Error(), "guest session id changed") {
-		t.Fatalf("err = %v, want deterministic error preserved", err)
+func (p *recordingGuestPolicy) Receive(_ context.Context, h guestdm.Host, id string, raw json.RawMessage) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	p.host = h
+	var m struct {
+		ID string `json:"id"`
 	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("larkx.guest attempts = %d, want 1 (must not retry deterministic failure)", got)
+	_ = json.Unmarshal(raw, &m)
+	if m.ID != "" {
+		p.source[m.ID] = id
 	}
+	return true, nil
 }
-
-// An in-flight timeout on larkx.guest must not blind-retry because the node may already have started
-// a guest session; only undelivered errors (offline/not-sent/try_again) may retry within budget.
-func TestLarkxDMGuestTimeoutDoesNotBlindRetry(t *testing.T) {
-	h := newTestManager(t)
-	withAssistantWaits(t, 10*time.Millisecond, 10*time.Millisecond)
-	var calls atomic.Int32
-	h.opts.Assistant = func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
-		calls.Add(1)
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-
-	err := h.callAssistantWaitingCtx(context.Background(), assistantwire.MethodLarkxDMGuest,
-		assistantwire.LarkxDMGuestTurn{RequestID: "om_timeout"}, nil,
-		time.Now().Add(400*time.Millisecond), 50*time.Millisecond)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("larkx.guest attempts = %d, want 1 (must not blind-retry in-doubt start)", got)
-	}
+func (p *recordingGuestPolicy) RequestSource(id string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.source[id]
+	return c, ok
 }
-
-// Undelivered errors (assistant offline / try_again / not-sent) still retry for larkx.guest within deadline.
-func TestLarkxDMGuestRetriesUndeliveredErrors(t *testing.T) {
-	h := newTestManager(t)
-	withAssistantWaits(t, 10*time.Millisecond, 10*time.Millisecond)
-	var calls atomic.Int32
-	h.opts.Assistant = func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
-		if calls.Add(1) == 1 {
-			return nil, &rpc.Error{Code: assistantwire.CodeTryAgain, Message: "starting"}
+func TestGuestSecondChannelSourceAndReply(t *testing.T) {
+	w := newChannelWorld(t)
+	policy := &recordingGuestPolicy{source: map[string]string{}}
+	registerChannel(t, w, "fakex", "fakexchat", `{"type":"object","properties":{"note":{"type":"string"}}}`,
+		map[string]any{"note": "fakex-config"})
+	w.h.guestDM = guestdm.NewRegistry(map[string]guestdm.Policy{"fakexchat": policy})
+	env, _ := json.Marshal(map[string]any{"contribution": "fakexchat",
+		"message": guestMsg("om_x", ptr(false), map[string]any{"version": 2, "sender_id": "u", "chat_id": "c", "trigger": "mention", "request_id": "om_x"})})
+	if _, err := w.h.extensionChannelCall("fakex", channel.MReceive, env); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(policy.host.ConfigRaw()), "fakex-config") {
+		t.Fatalf("config=%s", policy.host.ConfigRaw())
+	}
+	sp := channel.SendParams{Ref: "r", Text: "a", ReplyTo: "om_x"}
+	if _, err := w.h.channelSendPiece(context.Background(), "otherchat", sp, proto.ToneCardRef{}); err == nil {
+		t.Fatal("reply to another channel must be refused while the source is known")
+	}
+	w.h.guestDM = guestdm.NewRegistry(map[string]guestdm.Policy{"fakexchat": &recordingGuestPolicy{source: map[string]string{}}})
+	assertRestartCallback(t, w, "fakexchat", "om_x", "fakex-config")
+}
+func TestGuestIdentityNeverReachesOwnerRapid(t *testing.T) {
+	ids := []string{"chat", "larkx", "fakexchat", "other-chat_2", "x"}
+	w := newChannelWorld(t)
+	policy := &recordingGuestPolicy{source: map[string]string{}}
+	registerChannel(t, w, "ext-0", ids[0], `{"type":"object","properties":{}}`, nil)
+	policies := map[string]guestdm.Policy{ids[0]: policy}
+	for i, id := range ids[1:] {
+		registerChannel(t, w, fmt.Sprintf("ext-%d", i+1), id, `{"type":"object","properties":{}}`, nil)
+		policies[id] = policy
+	}
+	w.h.guestDM = guestdm.NewRegistry(policies)
+	env, _ := json.Marshal(map[string]any{"contribution": "examplechat", "message": guestMsg("np", ptr(false), guestDesc("np"))})
+	if _, err := w.h.extensionChannelCall("example-chat", channel.MReceive, env); err == nil {
+		t.Fatal("guest without policy must be rejected")
+	}
+	if ownerCalls(w) != 0 {
+		t.Fatalf("owner path calls=%d", ownerCalls(w))
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		ownerState := rapid.SampledFrom([]int{0, 1, 2}).Draw(rt, "owner")
+		guestState := rapid.SampledFrom([]int{0, 1, 2, 3}).Draw(rt, "guest")
+		owner := []*bool{nil, ptr(true), ptr(false)}[ownerState]
+		guest := []any{nil, nil, guestDesc("m"), "bad"}[guestState]
+		id := rapid.SampledFrom(ids).Draw(rt, "channel")
+		before := ownerCalls(w)
+		env, _ := json.Marshal(map[string]any{"contribution": id, "message": guestMsg("m", owner, guest)})
+		_, _ = w.h.extensionChannelCall(fmt.Sprintf("ext-%d", slices.Index(ids, id)), channel.MReceive, env)
+		got := ownerCalls(w) - before
+		if (guestState >= 2 || ownerState == 2) && got != 0 {
+			rt.Fatalf("owner path %d calls: owner=%d guest=%d channel=%q", got, ownerState, guestState, id)
 		}
-		return json.RawMessage(`{}`), nil
-	}
-
-	err := h.callAssistantWaitingCtx(context.Background(), assistantwire.MethodLarkxDMGuest,
-		assistantwire.LarkxDMGuestTurn{RequestID: "om_retry_ok"}, nil,
-		time.Now().Add(400*time.Millisecond), 100*time.Millisecond)
+	})
+}
+func assertRestartCallback(t *testing.T, w *channelWorld, want, id, marker string) {
+	t.Helper()
+	host, err := w.h.guestHostForRequest(id)
 	if err != nil {
-		t.Fatalf("err = %v, want nil after try_again retry", err)
+		t.Fatalf("resolve host: %v", err)
 	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("larkx.guest attempts = %d, want 2", got)
+	if host.channelID != want || !strings.Contains(string(host.ConfigRaw()), marker) {
+		t.Fatalf("host=%q config=%s", host.channelID, host.ConfigRaw())
 	}
-}
-
-func TestGuestTopicMissStaysLocal(t *testing.T) {
-	w := larkxDMTestWorld(t, "auto")
-	cfg := json.RawMessage(`{"guest_dm_enabled":true,"guest_dm_mode":"auto","guest_dm_plain":true,"guest_dm_allowed_senders":["u_guest"]}`)
-	if err := w.h.extensions.reg.SetConfig(t.Context(), "larkx", cfg, "test"); err != nil {
+	guestdm.Audit(host, assistantwire.LarkxDMGuestAudit{Request: assistantwire.LarkxDMRequestID(id), Action: "sent"})
+	if got := auditSource(w, "dm_sent"); got != want {
+		t.Fatalf("audit source=%q want %q", got, want)
+	}
+	sent := ""
+	base := w.h.channels.call
+	w.h.channels.call = func(ctx context.Context, cid, method string, params, out any) error {
+		if method == channel.MSend {
+			sent = cid
+		}
+		return base(ctx, cid, method, params, out)
+	}
+	if err := host.SendWorkspaceAnswer(context.Background(), "c", id, "text"); err != nil {
 		t.Fatal(err)
 	}
-	w.a.on(assistantwire.MethodGuardedGuest, func(json.RawMessage) (any, error) {
-		return nil, &rpc.Error{Code: assistantwire.CodeGuestIgnored, Message: "topic_miss"}
-	})
-	raw := json.RawMessage(strings.Replace(string(larkxDMTestMessage("om_request", "u_guest", "plain")), `"version":1`, `"version":2`, 1))
-	for range 2 {
-		_, err := w.h.receiveLarkxDM(t.Context(), raw)
-		var re *rpc.Error
-		if !errors.As(err, &re) || re.Code != assistantwire.CodeGuestIgnored {
-			t.Fatalf("unexpected response: %v", err)
-		}
+	if _, err := w.h.channelSendPiece(context.Background(), "", channel.SendParams{Ref: "r", Text: "a", ReplyTo: id}, proto.ToneCardRef{}); err != nil {
+		t.Fatal(err)
 	}
-	if len(w.a.got(assistantwire.MethodGuardedGuest)) != 1 || len(w.a.got(assistantwire.MethodChannelReceive))+len(w.a.got(assistantwire.MethodLarkxDMGuest)) != 0 {
-		t.Fatal("unguarded or repeated call")
+	if sent != want {
+		t.Fatalf("sent on %q want %q", sent, want)
 	}
-	for _, row := range w.st.takeAudit() {
-		if row.Action == "larkx_dm_ignored" && row.Detail["reason"] == "topic_miss" {
-			return
-		}
-	}
-	t.Fatal("missing local audit")
 }

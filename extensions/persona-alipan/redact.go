@@ -173,6 +173,10 @@ var secretKeywords = []string{
 	"security_token",
 	"ossaccesskeyid",
 	"oss_access_key_id",
+	"x-oss-signature",
+	"x-oss-security-token",
+	"x-oss-credential",
+	"x-oss-access-key-id",
 	// QR login session tokens appear as short query/form keys.
 	"t",
 	"ck",
@@ -298,6 +302,26 @@ func redactBearerScheme(text string) string {
 	return b.String()
 }
 
+// xmlSecretPattern matches OSS/XML error fields whose values carry credentials.
+var xmlSecretPattern = regexp.MustCompile(`(?i)<(OSSAccessKeyId|AccessKeyId|AccessKeySecret|Signature|SignatureProvided|SecurityToken|Credential)([^>]*)>([^<]*)</`)
+
+// redactXMLSecrets masks credential values inside XML error responses while
+// preserving the surrounding tag names.
+func redactXMLSecrets(text string) string {
+	if !strings.Contains(text, "<") {
+		return text
+	}
+	return xmlSecretPattern.ReplaceAllStringFunc(text, func(m string) string {
+		loc := xmlSecretPattern.FindStringSubmatchIndex(m)
+		if loc == nil {
+			return m
+		}
+		tag := m[loc[2]:loc[3]]
+		attrs := m[loc[4]:loc[5]]
+		return "<" + tag + attrs + ">" + redactionMask + "</"
+	})
+}
+
 // redactOutput removes credential material from text. known holds tokens this
 // process currently owns and are removed verbatim (and URL-escaped).
 func redactOutput(text string, known ...string) string {
@@ -320,6 +344,7 @@ func redactOutput(text string, known ...string) string {
 	}
 	text = redactAssignedValues(text)
 	text = redactBearerScheme(text)
+	text = redactXMLSecrets(text)
 	text = passwordPattern.ReplaceAllString(text, "${1}"+redactionMask)
 	return text
 }

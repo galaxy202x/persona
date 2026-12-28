@@ -4,6 +4,7 @@ import { PhoneStyle } from '../design/PhoneStyle';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
+import type { ComputerScreen } from '../models/ComputerScreen';
 import { ComputerScreenPipCoordinator, computerScreenPip } from '../models/ComputerScreenPip';
 import { ResourceRow } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
@@ -35,31 +36,44 @@ export struct ComputerScreenPipOverlay {
   private pollTimer: number = -1;
   private lastRevision: number = -1;
   private rendering: boolean = false;
+  private mounted: boolean = true;
+  private renderSeq: number = 0;
+  private boundScreen: ComputerScreen | undefined = undefined;
 
   aboutToAppear(): void {
     if (this.pip.active) {
+      this.mounted = true;
       this.startSyncLoop();
       this.syncNow();
+    } else {
+      this.mounted = true;
     }
   }
 
   aboutToDisappear(): void {
+    this.mounted = false;
+    this.renderSeq++;
+    this.rendering = false;
+    this.boundScreen = undefined;
+    this.lastRevision = -1;
     this.stopSyncLoop();
     this.livePreview = undefined;
     this.presenter.clear();
   }
 
-  @Monitor('pip.active')
+  @Monitor('pip.active', 'pip.row')
   onPipActiveChanged(): void {
+    this.renderSeq++;
+    this.rendering = false;
+    this.livePreview = undefined;
+    this.lastRevision = -1;
+    this.boundScreen = undefined;
+    this.presenter.clear();
     if (this.pip.active) {
-      this.livePreview = undefined;
-      this.lastRevision = -1;
       this.startSyncLoop();
       this.syncNow();
     } else {
       this.stopSyncLoop();
-      this.livePreview = undefined;
-      this.presenter.clear();
     }
   }
 
@@ -73,12 +87,20 @@ export struct ComputerScreenPipOverlay {
       this.pip.close();
       return;
     }
+    if (this.boundScreen !== screen) {
+      this.boundScreen = screen;
+      this.renderSeq = (this.renderSeq || 0) + 1;
+      this.rendering = false;
+      this.livePreview = undefined;
+      this.lastRevision = -1;
+      this.presenter?.clear();
+    }
     if (screen.phase !== this.pip.phase) {
       this.pip.syncFrame(this.livePreview);
     }
     if (screen.isLive() && screen.hasFrame && screen.frameRevision !== this.lastRevision && !this.rendering) {
       this.lastRevision = screen.frameRevision;
-      void this.renderThumbnail();
+      void this.renderThumbnail(screen, this.renderSeq);
     }
   }
 
@@ -96,21 +118,24 @@ export struct ComputerScreenPipOverlay {
     }
   }
 
-  private async renderThumbnail(): Promise<void> {
+  private async renderThumbnail(expectedScreen: ComputerScreen, seq: number): Promise<void> {
     const screen = this.pip.dockedScreen();
+    if (!this.mounted || !this.pip.active || screen !== expectedScreen || seq !== this.renderSeq) return;
     const source = screen?.presentationSource();
     if (!source) return;
     this.rendering = true;
     try {
       const next = await this.presenter.update(source, 2);
-      if (next && this.pip.active) {
+      if (next && this.mounted && this.pip.active && this.pip.dockedScreen() === expectedScreen && seq === this.renderSeq) {
         this.livePreview = next;
         this.pip.syncFrame(next);
       }
     } catch (_) {
       // Keep last valid preview frame if thumbnail decode fails transiently.
     } finally {
-      this.rendering = false;
+      if (seq === this.renderSeq) {
+        this.rendering = false;
+      }
     }
   }
 

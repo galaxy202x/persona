@@ -486,10 +486,6 @@ func (s *okrStore) ingestArtifactWithAdmission(
 				}
 			}
 		}
-		changes, err := s.loadChanges(ctx, direction, tenure, cycleID)
-		if err != nil {
-			return okrwire.ArtifactIngestResult{}, err
-		}
 		allObservations := append([]okrwire.Observation(nil), existing...)
 		for _, reading := range readings {
 			allObservations = append(allObservations, reading.observation)
@@ -505,7 +501,7 @@ func (s *okrStore) ingestArtifactWithAdmission(
 			if err != nil {
 				return okrwire.ArtifactIngestResult{}, err
 			}
-			state, err := s.reconcileSeries(snapshot, series, allObservations, changes, now)
+			state, err := s.reconcileSeries(snapshot, series, allObservations, now)
 			if err != nil {
 				return okrwire.ArtifactIngestResult{}, err
 			}
@@ -517,7 +513,6 @@ func (s *okrStore) ingestArtifactWithAdmission(
 				ObservationID:  reading.observation.ID,
 				SeriesID:       reading.seriesID,
 				Reconciliation: state.Reconciliation,
-				Noise:          state.Noise,
 			})
 		}
 		result := okrwire.ArtifactIngestResult{ArtifactID: in.ArtifactID, Results: results}

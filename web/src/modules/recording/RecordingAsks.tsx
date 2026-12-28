@@ -3,7 +3,7 @@
 // is the phone's (tap to ask); the web only reads `GET /api/v1/recordings/{id}/live`.
 import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { api, ApiError, enc, errorText } from "../../lib/api";
+import { api, ApiError, enc, errorText, isAbort } from "../../lib/api";
 import { formatSpan, isKind, type KBDetail, type RecordingAsk, type RecordingLive } from "../../lib/kb";
 import { recordingClock, type RecordingView } from "./recording-view";
 import { href, onLinkClick, type Route } from "../../lib/router";
@@ -24,58 +24,79 @@ type Props = {
   current: () => boolean;
 };
 
+function asksScopeKey(id: string, auth: Props["auth"]): string {
+  const headers = Object.entries(auth.headers).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify([id, auth.tokenOwner, auth.token, headers]);
+}
+
 export function RecordingAsks({ detail, rec, auth, current }: Props) {
   const heading = useId();
   const hubAttends = useStore((s) => s.features.includes(MEETING_ATTENDANCE_FEATURE));
   // Turning attending off mid-meeting keeps its asks, so a meeting on a hub that attends is read even without a role.
   const wanted = !!rec.attendance || (hubAttends && detail.meta?.kind === "meeting");
-  const [state, setState] = useState<{ id: string; live: RecordingLive | null; gone: boolean; error: string }>({
-    id: detail.id,
+  const scopeKey = asksScopeKey(detail.id, auth);
+  const [state, setState] = useState<{ scope: string; live: RecordingLive | null; gone: boolean; error: string }>({
+    scope: scopeKey,
     live: null,
     gone: false,
     error: "",
   });
-  const live = state.id === detail.id ? state.live : null;
-  const gone = state.id === detail.id ? state.gone : false;
-  const error = state.id === detail.id ? state.error : "";
+  const live = state.scope === scopeKey ? state.live : null;
+  const gone = state.scope === scopeKey ? state.gone : false;
+  const error = state.scope === scopeKey ? state.error : "";
   const request = useRef(auth);
   request.current = auth;
+  const seqRef = useRef(0);
 
   useEffect(() => {
-    setState((prev) => (prev.id === detail.id ? prev : { id: detail.id, live: null, gone: false, error: "" }));
+    setState((prev) => (prev.scope === scopeKey ? prev : { scope: scopeKey, live: null, gone: false, error: "" }));
     if (!wanted || gone) return;
-    let alive = true, reading = false;
+    let alive = true;
+    let activeController: AbortController | null = null;
     const targetId = detail.id;
+    const targetScope = scopeKey;
+    const requestAuth = request.current;
     const read = () => {
-      if (reading || !current()) return;
-      reading = true;
-      api<RecordingLive>(`/recordings/${enc(targetId)}/live`, request.current)
+      if (activeController || !current()) return;
+      const seq = ++seqRef.current;
+      const ac = new AbortController();
+      activeController = ac;
+      const isValid = () => alive && !ac.signal.aborted && seqRef.current === seq && current();
+      api<RecordingLive>(`/recordings/${enc(targetId)}/live`, { ...requestAuth, signal: ac.signal, dedupe: false })
         .then((r) => {
-          if (alive && current()) {
-            setState({ id: targetId, live: r, gone: false, error: "" });
+          if (isValid()) {
+            setState({ scope: targetScope, live: r, gone: false, error: "" });
           }
         })
         .catch((err) => {
-          if (!alive || !current()) return;
+          if (!isValid() || isAbort(err)) return;
           // No route (an older hub or manager), no upload, or deleted: there is nothing to show, and nothing to say about it.
           if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
-            setState({ id: targetId, live: null, gone: true, error: "" });
+            setState({ scope: targetScope, live: null, gone: true, error: "" });
           } else {
             setState((prev) => ({
-              id: targetId,
-              live: prev.id === targetId ? prev.live : null,
+              scope: targetScope,
+              live: prev.scope === targetScope ? prev.live : null,
               gone: false,
               error: errorText(err),
             }));
           }
         })
-        .finally(() => { reading = false; });
+        .finally(() => {
+          if (activeController === ac) activeController = null;
+        });
+    };
+    const cleanup = () => {
+      alive = false;
+      seqRef.current += 1;
+      activeController?.abort();
+      activeController = null;
     };
     // A finished recording's questions no longer change: one read.
-    if (!rec.partial) { read(); return () => { alive = false; }; }
+    if (!rec.partial) { read(); return cleanup; }
     const stop = visiblePoll(read, LIVE_POLL_MS, documentPage);
-    return () => { alive = false; stop(); };
-  }, [wanted, gone, rec.partial, detail.id, current]);
+    return () => { cleanup(); stop(); };
+  }, [wanted, gone, rec.partial, detail.id, scopeKey, current]);
 
   const asks = live?.asks ?? [];
   if (!wanted || gone || (!rec.attendance && !asks.length)) return null;

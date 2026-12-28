@@ -541,6 +541,108 @@ class MainWatchTests(unittest.TestCase):
             timeout=90,
         )
 
+    def test_existing_pr_matches_exact_issue_number_and_handles_null_body(self):
+        prs = [
+            {"number": 900, "body": None},
+            {"number": 901, "body": "Fixes #123\n\nUnrelated longer issue number."},
+            {"number": 902, "body": "Closes #120\n\nAnother prefix collision."},
+        ]
+        with mock.patch.object(self.watch, "open_prs", return_value=prs):
+            self.assertIsNone(self.watch.existing_pr(12))
+            self.assertEqual(self.watch.existing_pr(123)["number"], 901)
+            self.assertEqual(self.watch.existing_pr(120)["number"], 902)
+
+        with mock.patch.object(self.watch, "open_prs", return_value=[{"number": 903, "body": "fixes #12\n"}]):
+            self.assertEqual(self.watch.existing_pr(12)["number"], 903)
+
+    def test_claim_conflict_clears_superseded_claims_on_takeover_before_mine(self):
+        branch = "fix/123-main-" + self.head[:12] + "-abc"
+        # Worker A claims, Worker B takes over and then abandons; the issue is free when we claim.
+        comments = [
+            {"id": "1", "createdAt": "2026-01-01T00:00:00Z", "body": "Claim: a\nAgent: yes (other-a / fix/123-a)",
+             "author": {"login": "worker-a"}},
+            {"id": "2", "createdAt": "2026-01-01T01:00:00Z", "body": "Take over: b\nAgent: yes (other-b / fix/123-b)",
+             "author": {"login": "worker-b"}},
+            {"id": "3", "createdAt": "2026-01-01T02:00:00Z", "body": "Abandon: done",
+             "author": {"login": "worker-b"}},
+            {"id": "4", "createdAt": "2026-01-01T03:00:00Z", "body": "Claim: mine\nAgent: yes (test-machine / " + branch + ")",
+             "author": {"login": "me"}},
+        ]
+        self.assertFalse(self.watch.issue_claimed({"comments": comments[:-1]}))
+        with mock.patch("main_watch.gh_json", return_value={"comments": comments}):
+            self.assertFalse(self.watch.claim_conflict(123, branch))
+
+        # A takeover posted *after* our claim must not erase an earlier live claim that beat us.
+        post_mine_takeover = [
+            {"id": "1", "createdAt": "2026-01-01T00:00:00Z", "body": "Claim: a\nAgent: yes (other-a / fix/123-a)",
+             "author": {"login": "worker-a"}},
+            {"id": "2", "createdAt": "2026-01-01T01:00:00Z", "body": "Claim: mine\nAgent: yes (test-machine / " + branch + ")",
+             "author": {"login": "me"}},
+            {"id": "3", "createdAt": "2026-01-01T02:00:00Z", "body": "Take over: b\nAgent: yes (other-b / fix/123-b)",
+             "author": {"login": "worker-b"}},
+        ]
+        with mock.patch("main_watch.gh_json", return_value={"comments": post_mine_takeover}):
+            self.assertTrue(self.watch.claim_conflict(123, branch))
+
+    def test_claim_conflict_agrees_with_issue_claimed_under_seeded_sequences(self):
+        import random
+        from datetime import datetime, timedelta, timezone
+
+        rng = random.Random(20261228)
+        branch = "fix/123-main-" + self.head[:12] + "-seed"
+        actors = [("worker-a", "other-a"), ("worker-b", "other-b"), ("me", "test-machine")]
+        for _ in range(120):
+            base_time = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+            comments = []
+            # Maintain a single-owner sequential history (no concurrent races before our claim).
+            owner = None
+            t = base_time
+            for step in range(rng.randint(1, 8)):
+                t += timedelta(hours=rng.choice([1, 2, 12, 30]))
+                ts = t.isoformat().replace("+00:00", "Z")
+                if owner is None:
+                    login, machine = rng.choice(actors)
+                    comments.append({
+                        "id": str(step + 1),
+                        "createdAt": ts,
+                        "body": f"Claim: work\nAgent: yes ({machine} / fix/123-s{step})",
+                        "author": {"login": login},
+                    })
+                    owner = (login, machine)
+                else:
+                    action = rng.choice(["progress", "abandon", "takeover"])
+                    if action == "progress":
+                        comments.append({"id": str(step + 1), "createdAt": ts, "body": "Progress: tick",
+                                         "author": {"login": owner[0]}})
+                    elif action == "abandon":
+                        comments.append({"id": str(step + 1), "createdAt": ts, "body": "Abandon: done",
+                                         "author": {"login": owner[0]}})
+                        owner = None
+                    else:
+                        login, machine = rng.choice(actors)
+                        comments.append({
+                            "id": str(step + 1),
+                            "createdAt": ts,
+                            "body": f"Take over: work\nAgent: yes ({machine} / fix/123-t{step})",
+                            "author": {"login": login},
+                        })
+                        owner = (login, machine)
+            t += timedelta(hours=1)
+            mine_ts = t.isoformat().replace("+00:00", "Z")
+            mine = {
+                "id": "999",
+                "createdAt": mine_ts,
+                "body": f"Claim: mine\nAgent: yes (test-machine / {branch})",
+                "author": {"login": "me"},
+            }
+            with mock.patch("main_watch.datetime") as fake_dt:
+                fake_dt.now.return_value = t
+                fake_dt.fromisoformat.side_effect = datetime.fromisoformat
+                claimed_before = self.watch.issue_claimed({"comments": comments})
+            with mock.patch("main_watch.gh_json", return_value={"comments": [*comments, mine]}):
+                conflict = self.watch.claim_conflict(123, branch)
+            self.assertEqual(conflict, claimed_before, f"history={comments}")
+
     def test_protected_check_or_existing_test_change_cannot_fake_green(self):
         self.assertFalse(main_watch.allowed_repair_path("scripts/ci/guards.sh", False))
         self.assertFalse(main_watch.allowed_repair_path("docs/SUPER_RULES.md", False))

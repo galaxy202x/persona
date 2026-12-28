@@ -27,15 +27,6 @@ export const summaryCount = (card: AssistantView | undefined): number => {
 /** Whether the summary still needs the owner's look: the hub's `needs_look`, never worked out here. */
 export const summaryIsNew = (card: AssistantView | undefined): boolean => card?.view.needs_look === true;
 
-/** What the summary says under its title: the text of its leading section keyed `status` (its update time), "" without
- *  one. The hub's words. */
-export function summaryStatus(card: AssistantView | undefined): string {
-  const first = card?.view.sections?.[0];
-  if (first?.key !== "status") return "";
-  for (const it of first.items ?? []) if (it?.type === "text" && typeof it.text === "string" && it.text) return it.text;
-  return "";
-}
-
 const OPEN_EVENT = "persona:summary-open";
 
 /** Asks the conversation's capsule row to open the Summary tray (the transcript's summary line). */

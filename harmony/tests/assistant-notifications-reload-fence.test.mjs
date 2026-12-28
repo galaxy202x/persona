@@ -90,7 +90,7 @@ test('AssistantNotificationsStore.load queues pendingReload when called while an
       }
       return { notifications: [makeNotif('n-new', 'Fresh notification after reconnect')] };
     }
-    if (path.includes('/ln-mode')) return { enabled: false };
+    if (path.includes('/grading')) return { enabled: false };
     if (path.includes('/interactions')) return { interactions: [] };
     return {};
   });
@@ -128,7 +128,7 @@ test('AssistantNotificationsStore.setVisible(true) queues pendingReload when an 
       }
       return { notifications: [makeNotif('n-2', 'Fresh on visible')] };
     }
-    if (path.includes('/ln-mode')) return { enabled: false };
+    if (path.includes('/grading')) return { enabled: false };
     if (path.includes('/interactions')) return { interactions: [] };
     return {};
   });
@@ -179,7 +179,7 @@ test('disabling push-grading during runLoad() prevents stale intercepts from fla
       }
       return { notifications: [] };
     }
-    if (path.includes('/ln-mode')) {
+    if (path.includes('/grading')) {
       return { enabled: serverLnEnabled };
     }
     if (path.includes('/intercepts')) {

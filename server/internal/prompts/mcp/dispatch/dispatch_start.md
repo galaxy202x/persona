@@ -65,9 +65,11 @@ Give `worktree.branch` when the work needs a branch and checkout of its own on t
         "required_clis": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
         "required_repo_origin": {"type": "string"},
         "required_egress_class": {"type": "string"},
-        "required_skill_fingerprint": {"type": "string"}
+        "required_skill_fingerprint": {"type": "string"},
+        "resource_lock": {"type": "string"}
       }
     },
+    "tool_env": {"type": "object", "additionalProperties": {"type": "string"}},
     "message_id": {
       "type": "string",
       "description": "A unique ID for this launch. Reuse it if you retry the same launch."

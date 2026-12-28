@@ -28,9 +28,11 @@ export struct PhoneAlarmsSettings {
   private store:preferences.Preferences|undefined;
   private visible:boolean=false;
   private serial:number=0;
+  private opSerial:number=0;
   private expiryTimer:number=-1;
   private listened:boolean=false;
   private listening:boolean=false;
+  private wantWatch:boolean=false;
   private events:(states:reminderAgentManager.ReminderState[])=>void=()=>{this.refresh();};
 
   aboutToAppear():void {
@@ -38,25 +40,32 @@ export struct PhoneAlarmsSettings {
     if (this.context) {try {this.store=preferences.getPreferencesSync(this.context,{name:'persona_phone_alarms'});} catch (_) {}}
     this.visible=true;this.refresh();
   }
-  aboutToDisappear():void {this.visible=false;this.serial++;this.unwatch();}
+  aboutToDisappear():void {this.visible=false;this.serial++;this.opSerial++;this.busy=false;this.unwatch();}
   @Monitor('active','changes.revision') changed():void {
     if (this.active && this.visible) this.refresh();
-    else {this.serial++;this.unwatch();}
+    else {this.serial++;this.opSerial++;this.busy=false;this.unwatch();}
   }
   private live(serial:number):boolean {return this.visible && this.active && this.serial===serial;}
   private unwatch():void {
+    this.wantWatch=false;
     if (this.expiryTimer!==-1) clearTimeout(this.expiryTimer);
     this.expiryTimer=-1;
     if (this.listened) {this.listened=false;reminderAgentManager.unsubscribeReminderState(this.events).catch(()=>undefined);}
   }
   private async watch():Promise<void> {
+    this.wantWatch=true;
     if (this.listened || this.listening) return;
     this.listening=true;
     try {
       await reminderAgentManager.subscribeReminderState(this.events);
-      if (this.visible && this.active && this.permission==='granted') this.listened=true;
+      if (this.wantWatch && this.visible && this.active && this.permission==='granted') this.listened=true;
       else await reminderAgentManager.unsubscribeReminderState(this.events);
-    } catch (_) {} finally { this.listening=false; }
+    } catch (_) {} finally {
+      this.listening=false;
+      if (!this.listened && this.wantWatch && this.visible && this.active && this.permission==='granted') {
+        void this.watch();
+      }
+    }
   }
   private async refresh():Promise<void> {
     if (!this.active || !this.visible) return;
@@ -73,13 +82,14 @@ export struct PhoneAlarmsSettings {
       const rows=await nativeAlarmRows();if (!this.live(serial)) return;
       this.timers=rows.filter((row:PhoneAlarm)=>row.kind==='timer');
       this.alarms=rows.filter((row:PhoneAlarm)=>row.kind==='alarm');
-      this.watch();
+      void this.watch();
       if (rows.length) this.expiryTimer=setTimeout(()=>{if(this.live(serial))this.refresh();},5000);
     } catch (_) {if(this.live(serial))this.error='notifications_unavailable';}
   }
   private async authorize():Promise<void> {
     const ctx=this.context;
     if (!ctx || this.busy || !this.active || !this.visible) return;
+    const op=++this.opSerial;
     this.busy=true;
     try {
       if (this.permission==='denied') await notificationManager.openNotificationSettingsWithResult(ctx);
@@ -89,23 +99,34 @@ export struct PhoneAlarmsSettings {
         await notificationManager.requestEnableNotification(ctx);
       }
     } catch (_) {} finally {
-      this.busy=false;this.features.context();this.refresh();
+      if (op===this.opSerial) this.busy=false;
+      if (this.visible && this.active) {this.features.context();void this.refresh();}
     }
   }
   private confirmDelete(row:PhoneAlarm):void {
     if (this.busy || !this.visible || !this.active) return;
+    const serial=this.serial;
+    const rowId=row.identity();
     this.getUIContext().showAlertDialog({title:row.label,message:tr(row.kind==='timer' ? 'phone_delete_timer_note' : 'phone_delete_alarm_note'),
       primaryButton:{value:tr('cancel'),action:()=>{}},secondaryButton:{value:tr(row.kind==='timer' ? 'phone_delete_timer':'phone_delete_alarm'),
-        action:()=>{this.remove(row);}}});
+        action:()=>{
+          if (!this.live(serial) || this.busy) return;
+          if (!this.timers.some((item:PhoneAlarm)=>item.identity()===rowId) &&
+              !this.alarms.some((item:PhoneAlarm)=>item.identity()===rowId)) return;
+          void this.remove(row,serial);
+        }}});
   }
-  private async remove(row:PhoneAlarm):Promise<void> {
+  private async remove(row:PhoneAlarm,expectedSerial?:number):Promise<void> {
     if (this.busy || !this.active || !this.visible) return;
+    const serial=this.serial;
+    if (expectedSerial!==undefined && expectedSerial!==serial) return;
+    const op=++this.opSerial;
     this.busy=true;
     try {
-      await cancelNativeAlarm(row,()=>this.active && this.visible && this.permission==='granted');
-      await this.refresh();
-    } catch (_) {if(this.visible && this.active)this.error='phone_alarm_changed';}
-    finally {this.busy=false;}
+      await cancelNativeAlarm(row,()=>this.live(serial) && op===this.opSerial && this.permission==='granted');
+      if (this.live(serial) && op===this.opSerial) await this.refresh();
+    } catch (_) {if(this.live(serial) && op===this.opSerial)this.error='phone_alarm_changed';}
+    finally {if (op===this.opSerial) this.busy=false;}
   }
   private systemLanguageTag():string {
     try { return i18n.System.getSystemLanguage() || 'en'; } catch (_) { return 'en'; }

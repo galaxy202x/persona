@@ -401,6 +401,9 @@
   "admission_disk_exempt": "no line (exempt)",
   "admission_dedicated_none": "shared (any task)",
   "admission_runtime_busy_wait": "Longest wait for a busy Agent runtime, in minutes",
+  "admission_slow_candidate_backoff": "Slow-candidate placement backoff",
+  "admission_slow_candidate_backoff_off": "off (probe timeout {probe_ms} ms, cooldown {cooldown_s}s, max candidates {max_candidates})",
+  "admission_slow_candidate_backoff_on": "on (probe timeout {probe_ms} ms, cooldown {cooldown_s}s, max candidates {max_candidates})",
   "admission_machine_memory": "Free memory an Agent’s start needs, {machine}",
   "admission_machine_session_memory": "Estimated memory reserved for one coding session, {machine}",
   "admission_machine_working": "Agents working at once, {machine}",
@@ -574,7 +577,7 @@
   "title_outbound_doc_brief_mode": "Proposal decision brief",
   "change_outbound_doc_brief_mode": "“Proposal decision brief”: {before} → {after}",
   "title_outbound_user_confirm": "Ask before each message sent as you",
-  "change_outbound_user_confirm_off": "Stop asking before each message sent as you. With Full autonomy on, one message or reply whose full text can be shown goes out without a card, and each one is recorded. Scripts, commands that cannot be read in full, mentions of everyone, comments, mail and every other outward action still ask you.",
+  "change_outbound_user_confirm_off": "Stop asking before each message sent as you. With Full autonomy on, one message or reply sent via a gated command whose full text can be shown—or a message_send with a unique enabled personal sender—goes out without a card, and each one is recorded. Scripts, commands that cannot be read in full, mentions of everyone, ambiguous senders, comments, mail and every other outward action still ask you.",
   "change_outbound_user_confirm_on": "Ask you before each message sent as you.",
   "title_hide_dispatched_agents": "Show dispatched Agents only under their conversations",
   "change_hide_dispatched_agents": "“Show dispatched Agents only under their conversations”: {before} → {after}. Conversation-dispatched Agents stay attached under their owning conversations and tasks, and are hidden from the Agents list when enabled; standalone manually opened Agents are unchanged.",
@@ -919,5 +922,6 @@
   "title_spending_cap": "API spending cap",
   "change_spending_cap": "API spending cap: {before} → {after}",
   "title_workflow_budget": "Workflow budget policy",
-  "change_workflow_budget": "Workflow budget policy: {before} → {after}"
+  "change_workflow_budget": "Workflow budget policy: {before} → {after}",
+  "change_module_registered": "“{title}”: {before} → {after}"
 }

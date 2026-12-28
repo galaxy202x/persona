@@ -110,6 +110,15 @@ func (h *hubClient) call(ctx context.Context, method, path string, in, out any) 
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			return context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			return context.DeadlineExceeded
+		}
 		return errors.New("暂时连不上提醒服务")
 	}
 	defer resp.Body.Close()
@@ -132,7 +141,7 @@ func (h *hubClient) notify(ctx context.Context, n notice) (delivery, error) {
 	return d, err
 }
 
-// lowDistraction returns the cached ln-mode value and refreshes it after three minutes. Callers must not
+// lowDistraction returns the cached push grading value and refreshes it after three minutes. Callers must not
 // hold app.mu. A caller that arrives during a refresh sees unknown at once instead of waiting for it.
 func (h *hubClient) lowDistraction(ctx context.Context, now time.Time) *bool {
 	if !h.can() {
@@ -151,7 +160,7 @@ func (h *hubClient) lowDistraction(ctx context.Context, now time.Time) *bool {
 		Enabled *bool `json:"enabled"`
 	}
 	var ln *bool
-	if h.call(ctx, http.MethodGet, "/api/v1/push/ln-mode", nil, &out) == nil {
+	if h.call(ctx, http.MethodGet, "/api/v1/push/grading", nil, &out) == nil {
 		ln = out.Enabled
 	}
 	h.lnMu.Lock()
@@ -218,10 +227,16 @@ func (a *app) tick(ctx context.Context, now time.Time) error {
 		return a.update(fresh, func(s *state) { s.Pending = prev })
 	}
 	d, err := a.hub.notify(ctx, a.s.Pending.Notice)
+	if err != nil && (errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled))) {
+		return context.Canceled
+	}
 	if err != nil {
 		log.Printf("喝水提醒发送失败：%v", err)
 	} else if !d.Sent {
 		log.Printf("喝水提醒没有送达：%s", d.Reason)
+	}
+	if err != nil && retryable(err) && a.s.Pending.Attempts < 3 {
+		return nil
 	}
 	return a.update(now, func(s *state) {
 		if err != nil && retryable(err) && s.Pending.Attempts < 3 {

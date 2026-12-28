@@ -92,7 +92,6 @@ type meetingCall struct {
 	continuous      bool                           // always-listening full-duplex online meeting (no Talk gate or silence feeder)
 	wakeNames       []string                       // additional wake names from start.wake_names (e.g. bot display name)
 	artifacts       []prompts.VoiceMeetingArtifact // shared documents/links captured in the meeting so far
-	artifactsGen    uint64                         // monotonic counter incremented on live meeting_context updates (guards refreshSnapshot)
 	ctxMu           sync.Mutex                     // serializes mid-session meeting_context sends outside conversation.mu
 	toldUp          upLink                         // upstream session that received toldArtifacts
 	toldIn          prompts.VoiceInstructions      // base instructions snapshot used for toldUp (for instructionsUpdater rebuilds)
@@ -404,7 +403,6 @@ func (c *conversation) meetingContextFrame(arts []prompts.VoiceMeetingArtifact) 
 		return
 	}
 	m.artifacts = cleaned
-	m.artifactsGen++
 	c.meetingContextTellLocked()
 	c.mu.Unlock()
 

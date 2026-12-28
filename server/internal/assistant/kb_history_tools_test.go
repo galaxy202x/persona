@@ -14,10 +14,15 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+func activeHistory(ctx context.Context) (context.Context, context.CancelFunc, extmgr.Installation, bool) {
+	return ctx, func() {}, extmgr.Installation{}, true
+}
 
 // historyToolService is an assistant whose hub offers the connector "chat" with history and the given chats.
 func historyToolService(t *testing.T, cfg *assistantwire.KBHistory, chats []connectorwire.HistoryChat) (*Service, *fakeHub, string) {
@@ -32,6 +37,7 @@ func historyToolService(t *testing.T, cfg *assistantwire.KBHistory, chats []conn
 	})
 	dir := t.TempDir()
 	s := kbServiceOn(t, f, newKBStore(), dir, nil)
+	s.knowledge.BindHistory(activeHistory)
 	return s, f, kbEng(t, s).Store.Dir
 }
 
@@ -85,10 +91,8 @@ func TestHistoryStopNotification(t *testing.T) {
 	}
 }
 
-// The tools: listing makes the plan (nothing approved, nothing run) grouped by what the selection reads; set changes
-// the selection's per-item settings by id or exact name, all or nothing; resume approves with what is read then and
-// clears a stop (slow keeps the slowest pace two hours); a change that reads more takes the approval back, one that
-// reads less does not; stop writes STOP, status says where it is.
+// Listing is read-only. Resume approves the visible scope and clears STOP.
+// A wider selection revokes that approval.
 func TestHistoryTools(t *testing.T) {
 	needsKnowledgeUIModule(t)
 	f := false
@@ -302,8 +306,7 @@ func TestHistoryToolsOff(t *testing.T) {
 	}
 }
 
-// While the selection cannot be read (and never was since a restart), the tools neither list by it, approve by it nor
-// change it: they say to try again, and the plan and the document stay as they are.
+// Even a warm daily cache cannot authorize a history operation while the store is down.
 func TestHistoryToolsWaitForTheSelection(t *testing.T) {
 	needsKnowledgeUIModule(t)
 	f := false
@@ -318,18 +321,24 @@ func TestHistoryToolsWaitForTheSelection(t *testing.T) {
 	})
 	st := newKBStore()
 	s := kbServiceOn(t, fh, st, t.TempDir(), nil)
+	s.knowledge.BindHistory(activeHistory)
 	data := kbEng(t, s).Store.Dir
 	l := s.lang(context.Background())
 	runHistoryTool(t, s, "kb_history_plan", `{}`)
+	storedSelection(t, s)
 	st.mu.Lock()
 	st.down = true
 	st.mu.Unlock()
-	s.knowledge.ForgetSelection()
 	want := i18n.T(l, "assistant-kb_history.selection_unavailable")
-	for _, call := range [][2]string{{"kb_history_resume", `{"source":"chat"}`}, {"kb_history_plan", `{"source":"chat"}`},
-		{"kb_history_plan", `{"source":"chat","set":[{"chat":"g1","read":true,"store":true}]}`}} {
-		if out := runHistoryTool(t, s, call[0], call[1]); out != want {
-			t.Fatalf("%s %s: %s", call[0], call[1], out)
+	for attempt := range 2 {
+		if attempt == 1 {
+			s.knowledge.ForgetSelection()
+		}
+		for _, call := range [][2]string{{"kb_history_resume", `{"source":"chat"}`}, {"kb_history_plan", `{"source":"chat"}`},
+			{"kb_history_plan", `{"source":"chat","set":[{"chat":"g1","read":true,"store":true}]}`}} {
+			if out := runHistoryTool(t, s, call[0], call[1]); out != want {
+				t.Fatalf("%s %s: %s", call[0], call[1], out)
+			}
 		}
 	}
 	if p, ok, _ := loadHistoryPlanErr(t, data, "chat"); !ok || p.ApprovedAt != nil {
@@ -340,10 +349,7 @@ func TestHistoryToolsWaitForTheSelection(t *testing.T) {
 	}
 }
 
-// A source that waits for the search index (needs_search_index, the default) waits until the knowledge base has
-// one: status and resume say so until it is built (by the index lane, the component's kb_lanes.go:
-// TestKBIndexLaneRunsWhenThereIsSomethingToDo there), and no longer afterwards. Without it, or with an index that
-// failed a check, the import would write into an archive search cannot keep up with.
+// The configured index gate holds until the index lane succeeds.
 func TestHistoryWaitsForTheSearchIndexTheLaneBuilds(t *testing.T) {
 	needsKnowledgeUIModule(t)
 	cfg := &assistantwire.KBHistory{Enabled: true, Sources: []assistantwire.KBHistorySource{{Name: "chat"}}}

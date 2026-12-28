@@ -2,7 +2,7 @@ import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { lazy, Suspense, useId, useMemo } from "react";
 import { replaceContextBlocks } from "../../lib/compatibility";
 import { injectedOf } from "../../lib/injected";
-import { inboxForwardFallback, isRelayContext, sourceLabel } from "../../lib/message-source";
+import { inboxForwardFallback, RELAY_BODY, sourceLabel } from "../../lib/message-source";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { parseUserText } from "../../lib/turns";
 import type { UserMessage } from "../../lib/turns";
@@ -31,6 +31,12 @@ import { LazyFileCards } from "./LazyFileCards";
 import { Thumb } from "./Steps";
 import { ContextGroup } from "./ContextGroup";
 import { hasSystemEventSummary } from "./system-event-summary";
+
+/** Only the verified relay control envelope is omitted; selected/knowledge contexts remain inspectable. */
+export function isRelayContext(context: { kind: string; title?: string; text: string }): boolean {
+  const body = RELAY_BODY.exec(context.text.trim());
+  return context.kind === "context" && /^来自对话「.*」$/u.test(context.title ?? "") && Boolean(body && body[1] === body[5]); // i18n-ignore: canonical relay title
+}
 
 export type SourceProps = {
   msg: UserMessage;

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -104,6 +105,38 @@ func (s Swap) Guard(w settings.ProfileEdit) error {
 }
 
 type Pending map[string]handoffRecord
+
+// CommitHandoffSwap persists profile, updated directions, optional archive, and optional pending handoff in one guarded write.
+func CommitHandoffSwap[P any, D any](
+	ctx context.Context,
+	w settings.ProfileEdit,
+	profile P,
+	directionsKey string,
+	filed archive.Edit,
+	swap Swap,
+	newID string,
+	prepare func(nextDirs map[string]*D) error,
+) error {
+	var nextDirs map[string]*D
+	if err := w.ReadGuarded(ctx, directionsKey, &nextDirs); err != nil {
+		return err
+	}
+	if nextDirs == nil {
+		nextDirs = map[string]*D{}
+	}
+	if err := prepare(nextDirs); err != nil {
+		return err
+	}
+	updates := map[string]any{settings.ProfileKey: profile, directionsKey: nextDirs}
+	return filed.Save(updates, func(rows map[string]any) error {
+		return swap.Save(ctx, w, newID, func(pending Pending) error {
+			if pending != nil {
+				rows[DirectionHandoffsKey] = pending
+			}
+			return w.Put(ctx, rows)
+		})
+	})
+}
 
 // Save serializes the pending book with consumption only during the guarded write.
 func (s Swap) Save(ctx context.Context, w settings.ProfileEdit, id string, commit func(Pending) error) error {

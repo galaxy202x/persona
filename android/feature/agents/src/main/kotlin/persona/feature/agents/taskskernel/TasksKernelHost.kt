@@ -300,6 +300,7 @@ fun TasksKernelCoreDetailHost(
 fun TasksKernelPersonalListHost(
     navigator: Navigator,
     dependenciesOverride: AgentsDependencies? = null,
+    openCalendar: Boolean = false,
 ) {
     val dependencies = rememberAgentsDependencies(dependenciesOverride)
     val hubFeatures by dependencies.hubFeatures().collectAsStateWithLifecycle()
@@ -360,6 +361,7 @@ fun TasksKernelPersonalListHost(
     val personalController = rememberPersonalController(routeState.managerId, personalApi)
     PersonalTodosScreen(
         controller = personalController,
+        openCalendar = openCalendar,
         canDelegateToCore = routeState.canWriteCore,
         onOpenTodo = { id -> navigator.navigate(PersonalTodoDetailRoute(routeState.managerId.raw, id.raw)) },
         onOpenCoreTasks = { navigator.navigate(CoreTasksRoute) },

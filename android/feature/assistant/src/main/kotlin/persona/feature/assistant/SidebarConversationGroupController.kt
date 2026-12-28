@@ -27,6 +27,7 @@ import persona.core.contracts.api.ConversationGroupConflictException
 import persona.core.contracts.api.ConversationGroupNotFoundException
 import persona.core.contracts.api.ConversationGroupUnconfirmedException
 import persona.core.contracts.api.ConversationGroupsSetting
+import persona.core.contracts.api.ConversationPin
 import persona.core.designsystem.AppFeedback
 import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackNotice
@@ -75,18 +76,24 @@ internal class SidebarConversationGroupController(
     var previewTags: Map<SessionKey, List<String>> by mutableStateOf(emptyMap())
         private set
 
+    /** Optimistic ordered pins while a pinned-to-group move is in flight; null when unchanged. */
+    var previewPins: List<ConversationPin>? by mutableStateOf(null)
+        private set
+
     var busy: Boolean by mutableStateOf(false)
         private set
 
-    /** Applies any in-flight optimistic group list and chat tag overrides onto [snapshot] for its owning manager only. */
+    /** Applies any in-flight optimistic group list, chat tag, and pin overrides onto [snapshot] for its owning manager only. */
     fun applyPreview(snapshot: AssistantSnapshot): AssistantSnapshot {
         if (previewManagerId != snapshot.managerId) return snapshot
         val nextGroups = previewGroups
         val nextTags = previewTags
-        if (nextGroups == null && nextTags.isEmpty()) return snapshot
+        val nextPins = previewPins
+        if (nextGroups == null && nextTags.isEmpty() && nextPins == null) return snapshot
         return snapshot.copy(
             conversationGroups = nextGroups?.let { ConversationGroupsSetting(it, supported = true) }
                 ?: snapshot.conversationGroups,
+            conversationPins = nextPins ?: snapshot.conversationPins,
             conversations = if (nextTags.isEmpty()) {
                 snapshot.conversations
             } else {
@@ -101,6 +108,7 @@ internal class SidebarConversationGroupController(
         previewManagerId = null
         previewGroups = null
         previewTags = emptyMap()
+        previewPins = null
     }
 
     private fun currentExpected(snapshot: AssistantSnapshot): List<ConversationGroup> =
@@ -224,10 +232,27 @@ internal class SidebarConversationGroupController(
                 val chosenColor = color?.takeIf(String::isNotBlank) ?: nextConversationGroupColor(expected)
                 val optimisticGroups = if (isNew) expected + ConversationGroup(target, chosenColor) else expected
                 val expectedTagMap = mapOf(liveSession.key to nextTags)
+                // Moving a pinned chat into a custom group atomically unpins it on the hub (#45539); mirror that
+                // single-slot transition in the optimistic preview so it never appears in Pinned and the group at once.
+                val wasPinned = target.isNotEmpty() && live.conversationPins.any { rawPin ->
+                    val pin = rawPin.normalized() ?: return@any false
+                    pin.conversationId == liveSession.sessionId &&
+                        (pin.machineId.isEmpty() || liveSession.machineId.isBlank() || pin.machineId == liveSession.machineId)
+                }
+                val optimisticPins = if (wasPinned) {
+                    live.conversationPins.filterNot { rawPin ->
+                        val pin = rawPin.normalized() ?: return@filterNot false
+                        pin.conversationId == liveSession.sessionId &&
+                            (pin.machineId.isEmpty() || liveSession.machineId.isBlank() || pin.machineId == liveSession.machineId)
+                    }
+                } else {
+                    null
+                }
                 busy = true
                 previewManagerId = originManagerId
                 if (isNew) previewGroups = optimisticGroups
                 previewTags = expectedTagMap
+                previewPins = optimisticPins
                 var failure: Exception? = null
                 var mayHaveCommitted = false
                 try {
@@ -245,13 +270,39 @@ internal class SidebarConversationGroupController(
                         failure = error
                         mayHaveCommitted = error is ConversationGroupUnconfirmedException
                     }
-                    val refreshed = refreshAuthoritative()
-                    val confirmed = mayHaveCommitted && refreshed && matchesConfirmed(
+                    var refreshed = refreshAuthoritative()
+                    val pinMatches: (AssistantSnapshot) -> Boolean = { after ->
+                        !wasPinned || after.conversationPins.none { rawPin ->
+                            val pin = rawPin.normalized() ?: return@none false
+                            pin.conversationId == liveSession.sessionId &&
+                                (pin.machineId.isEmpty() || liveSession.machineId.isBlank() || pin.machineId == liveSession.machineId)
+                        }
+                    }
+                    var confirmed = mayHaveCommitted && refreshed && matchesConfirmed(
                         originManagerId = originManagerId,
                         expectedGroups = optimisticGroups,
                         requireExplicitList = isNew,
                         expectedTags = expectedTagMap,
+                        extraCheck = pinMatches,
                     )
+                    // If a pinned-to-group move updated tags/groups but the first refresh caught a stale pin view,
+                    // do one bounded follow-up refresh before clearing preview; if an older hub keeps the pin intact,
+                    // still treat the confirmed group/tag write as converged without hanging or reporting a false failure.
+                    if (!confirmed && mayHaveCommitted && refreshed && wasPinned && matchesConfirmed(
+                            originManagerId = originManagerId,
+                            expectedGroups = optimisticGroups,
+                            requireExplicitList = isNew,
+                            expectedTags = expectedTagMap,
+                        )
+                    ) {
+                        refreshed = refreshAuthoritative()
+                        confirmed = refreshed && matchesConfirmed(
+                            originManagerId = originManagerId,
+                            expectedGroups = optimisticGroups,
+                            requireExplicitList = isNew,
+                            expectedTags = expectedTagMap,
+                        )
+                    }
                     if (!confirmed) {
                         if (failure != null && !mayHaveCommitted) {
                             reportError(failure, isMove = true)

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"runtime"
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
@@ -13,6 +15,235 @@ import (
 	gomessage "github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
 )
+
+// MaxMessageBytes caps the raw RFC 822 size GetMessage will buffer into memory.
+// It fits a maximum-sized attachment (25 MiB decoded, ~34.2 MiB base64) plus
+// headers and body while preventing unbounded allocations from oversized mail.
+const MaxMessageBytes = 50 << 20
+
+// ErrMessageTooLarge reports a message rejected for exceeding the size cap.
+var ErrMessageTooLarge = errors.New("message too large")
+
+// ErrUIDValidityChanged reports that a mailbox's UIDVALIDITY no longer matches
+// the caller-supplied generation, so cached UIDs may refer to different mail.
+var ErrUIDValidityChanged = errors.New("mail: mailbox was renumbered")
+
+// ErrUnexpectedFetchResponse reports an IMAP metadata probe that returned
+// unexpected literal data exceeding the probe safety bound.
+var ErrUnexpectedFetchResponse = errors.New("mail: unexpected literal in message size probe")
+
+// UIDValidityError describes an operation refused because the selected
+// mailbox's UIDVALIDITY did not match the caller's expected value.
+type UIDValidityError struct {
+	Mailbox  string
+	Expected uint32
+	Actual   uint32
+}
+
+func (e *UIDValidityError) Error() string {
+	if e.Expected != 0 || e.Actual != 0 {
+		return fmt.Sprintf("%s (expected uid_validity %d, got %d)", ErrUIDValidityChanged, e.Expected, e.Actual)
+	}
+	return ErrUIDValidityChanged.Error()
+}
+
+func (e *UIDValidityError) Unwrap() error { return ErrUIDValidityChanged }
+
+func (*UIDValidityError) Code() string { return "mail_uid_validity_changed" }
+
+func (*UIDValidityError) HTTPStatus() int { return http.StatusConflict }
+
+// MessageTooLargeError describes a message rejected for exceeding a byte limit.
+type MessageTooLargeError struct {
+	Size  int64 // reported or observed byte size; 0 when unknown
+	Limit int64
+}
+
+func (e *MessageTooLargeError) Error() string {
+	if e.Size > 0 {
+		return fmt.Sprintf("%s: %d bytes, the limit is %d", ErrMessageTooLarge, e.Size, e.Limit)
+	}
+	return fmt.Sprintf("%s: exceeds limit of %d bytes", ErrMessageTooLarge, e.Limit)
+}
+
+func (e *MessageTooLargeError) Unwrap() error { return ErrMessageTooLarge }
+
+func (*MessageTooLargeError) Code() string { return "mail_message_too_large" }
+
+func (*MessageTooLargeError) HTTPStatus() int { return http.StatusRequestEntityTooLarge }
+
+func (s *IMAP) maxMessageBytes() int64 {
+	if s.limits.MaxMessageBytes > 0 {
+		return s.limits.MaxMessageBytes
+	}
+	return MaxMessageBytes
+}
+
+// drainLiteralUntilErr reads and discards lit in small chunks so go-imap's
+// reader unblocks from <-done. It yields before each read so a concurrent
+// c.Close() closes the underlying socket promptly. It returns true when lit
+// ended before reaching its declared size (either a non-EOF error or an early
+// io.EOF from a peer disconnect), meaning io.LimitedReader still has N > 0 and
+// callers must wait for c.Close() directly without calling msg.Next()/fetch.Close().
+func drainLiteralUntilErr(lit io.Reader, alreadyRead int64) bool {
+	if lit == nil {
+		return false
+	}
+	lr, hasSize := lit.(imap.LiteralReader)
+	consumed := alreadyRead
+	var scratch [4096]byte
+	for {
+		runtime.Gosched()
+		n, err := lit.Read(scratch[:])
+		consumed += int64(n)
+		if err != nil {
+			if err != io.EOF {
+				return true
+			}
+			return hasSize && consumed < lr.Size()
+		}
+	}
+}
+
+// abortFetch evicts and closes c while unblocking go-imap's reader from any
+// open literal so the connection is discarded promptly without deadlocking or
+// reading an unbounded stream. When a literal ends prematurely (non-EOF error
+// or early EOF with remaining LimitedReader bytes), it waits for c.Close()
+// directly without calling fetch.Close(), avoiding concurrent bufio.Reader
+// access from FetchMessageData.discard().
+func (s *IMAP) abortFetch(accountID string, c *imapclient.Client, fetch *imapclient.FetchCommand, msg *imapclient.FetchMessageData, activeLit io.Reader, activeConsumed int64) {
+	s.host.UpdateSession(accountID, func(entry *Session) {
+		if entry.client == c {
+			*entry = Session{}
+		}
+	})
+	started := make(chan struct{})
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		close(started)
+		_ = c.Close()
+	}()
+	<-started
+	runtime.Gosched()
+	if drainLiteralUntilErr(activeLit, activeConsumed) {
+		<-closed
+		<-c.Closed()
+		return
+	}
+	if msg == nil && fetch != nil {
+		msg = fetch.Next()
+	}
+	for ; msg != nil; msg = fetch.Next() {
+		for item := msg.Next(); item != nil; item = msg.Next() {
+			var lit io.Reader
+			switch item := item.(type) {
+			case imapclient.FetchItemDataBodySection:
+				lit = item.Literal
+			case imapclient.FetchItemDataBinarySection:
+				lit = item.Literal
+			}
+			if drainLiteralUntilErr(lit, 0) {
+				<-closed
+				<-c.Closed()
+				return
+			}
+		}
+	}
+	<-closed
+	<-c.Closed()
+}
+
+// readBoundedLiteral reads up to limit bytes from lit in fixed chunks without
+// pre-allocating based on an untrusted literal size. It returns consumed bytes,
+// exceeded=true when the literal declares or streams more than limit bytes, or
+// err!=nil on a transport error or truncated literal (early EOF before Size()).
+func readBoundedLiteral(lit io.Reader, limit int64) ([]byte, int64, bool, error) {
+	if limit < 0 {
+		return nil, 0, true, nil
+	}
+	lr, hasSize := lit.(imap.LiteralReader)
+	if hasSize && lr.Size() > limit {
+		return nil, 0, true, nil
+	}
+	var out bytes.Buffer
+	var consumed int64
+	buf := make([]byte, 32<<10)
+	for {
+		want := int64(len(buf))
+		left := limit - consumed + 1
+		if want > left {
+			want = left
+		}
+		n, err := lit.Read(buf[:int(want)])
+		if n > 0 {
+			consumed += int64(n)
+			if consumed > limit {
+				return nil, consumed, true, nil
+			}
+			out.Write(buf[:n])
+		}
+		if err == io.EOF {
+			if hasSize && consumed < lr.Size() {
+				return nil, consumed, false, io.ErrUnexpectedEOF
+			}
+			return out.Bytes(), consumed, false, nil
+		}
+		if err != nil {
+			return nil, consumed, false, err
+		}
+	}
+}
+
+// readCappedAndDrainLiteral retains up to keepLimit bytes and drains at most
+// drainLimit total bytes from lit. It returns exceeded=true if the literal
+// declares or streams more than drainLimit bytes, or err!=nil on a transport
+// error or truncated literal (early EOF before Size()).
+func readCappedAndDrainLiteral(lit io.Reader, keepLimit, drainLimit int64) ([]byte, int64, bool, error) {
+	if drainLimit < 0 {
+		return nil, 0, true, nil
+	}
+	if keepLimit < 0 {
+		keepLimit = 0
+	}
+	if keepLimit > drainLimit {
+		keepLimit = drainLimit
+	}
+	lr, hasSize := lit.(imap.LiteralReader)
+	if hasSize && lr.Size() > drainLimit {
+		return nil, 0, true, nil
+	}
+	var out bytes.Buffer
+	var consumed int64
+	var buf [4096]byte
+	for {
+		want := int64(len(buf))
+		left := drainLimit - consumed + 1
+		if want > left {
+			want = left
+		}
+		n, err := lit.Read(buf[:int(want)])
+		if n > 0 {
+			consumed += int64(n)
+			if consumed > drainLimit {
+				return nil, consumed, true, nil
+			}
+			if keepLeft := keepLimit - int64(out.Len()); keepLeft > 0 {
+				take := min(int64(n), keepLeft)
+				out.Write(buf[:int(take)])
+			}
+		}
+		if err == io.EOF {
+			if hasSize && consumed < lr.Size() {
+				return nil, consumed, false, io.ErrUnexpectedEOF
+			}
+			return out.Bytes(), consumed, false, nil
+		}
+		if err != nil {
+			return nil, consumed, false, err
+		}
+	}
+}
 
 // GetMessage fetches one full message. It never marks the message as seen.
 func (s *IMAP) GetMessage(ctx context.Context, accountID string, uid uint32, mailbox string, validity uint32) (*MailMessage, error) {
@@ -26,6 +257,7 @@ func (s *IMAP) GetMessage(ctx context.Context, accountID string, uid uint32, mai
 	if mailbox == "" {
 		mailbox = "INBOX"
 	}
+	maxBytes := s.maxMessageBytes()
 	var out *MailMessage
 	err = s.withConn(ctx, a, "read "+mailbox, func(c *imapclient.Client) error {
 		out = nil
@@ -34,31 +266,192 @@ func (s *IMAP) GetMessage(ctx context.Context, accountID string, uid uint32, mai
 			return FailedAt("select "+mailbox, err)
 		}
 		if validity != 0 && sel.UIDValidity != validity {
-			return FailedAt("select "+mailbox, errors.New("mail: mailbox was renumbered"))
+			return FailedAt("select "+mailbox, &UIDValidityError{Mailbox: mailbox, Expected: validity, Actual: sel.UIDValidity})
 		}
-		msgs, err := c.Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{
-			UID:          true,
-			Envelope:     true,
-			Flags:        true,
-			InternalDate: true,
-			RFC822Size:   true,
-			BodySection:  []*imap.FetchItemBodySection{{Peek: true}},
-		}).Collect()
+
+		// Phase 1: check existence and RFC822.SIZE before requesting BODY.PEEK[]
+		// so honest servers never transmit an oversized body and the cached
+		// session stays clean for subsequent operations.
+		reportedSize, found, err := s.fetchMessageSize(a.ID.String(), c, imap.UID(uid), maxBytes)
 		if err != nil {
-			return FailedAt("fetch", err)
+			return err
 		}
-		for _, m := range msgs {
-			if m.UID == imap.UID(uid) {
-				out = MessageFrom(a, mailbox, m)
-				return nil
-			}
+		if !found {
+			return fmt.Errorf("message %d not found in %s", uid, mailbox)
 		}
-		return fmt.Errorf("message %d not found in %s", uid, mailbox)
+		if reportedSize > maxBytes {
+			return &MessageTooLargeError{Size: reportedSize, Limit: maxBytes}
+		}
+
+		// Phase 2: stream the full message with a hard byte bound in case the
+		// server omitted or under-reported RFC822.SIZE.
+		matched, err := s.fetchMessageBounded(a.ID.String(), c, imap.UID(uid), maxBytes)
+		if err != nil {
+			return err
+		}
+		if matched == nil {
+			return fmt.Errorf("message %d not found in %s", uid, mailbox)
+		}
+		out = MessageFrom(a, mailbox, matched)
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// fetchMessageSize runs a lightweight metadata FETCH (UID + RFC822.SIZE) and
+// defends against unexpected large literals from adversarial servers.
+func (s *IMAP) fetchMessageSize(accountID string, c *imapclient.Client, uid imap.UID, maxBytes int64) (int64, bool, error) {
+	const maxUnexpectedLiteral = 4 << 10
+	fetch := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{
+		UID:        true,
+		RFC822Size: true,
+	})
+	var (
+		found          bool
+		reportedSize   int64
+		unexpectedLeft = int64(maxUnexpectedLiteral)
+	)
+	drainUnexpected := func(msg *imapclient.FetchMessageData, lit imap.LiteralReader, gotUID imap.UID, size int64) error {
+		if lit == nil {
+			return nil
+		}
+		_, consumed, exceeded, rerr := readCappedAndDrainLiteral(lit, 0, unexpectedLeft)
+		if rerr != nil {
+			<-c.Closed()
+			return FailedAt("fetch", rerr)
+		}
+		if exceeded {
+			s.abortFetch(accountID, c, fetch, msg, lit, consumed)
+			if gotUID == uid && size > maxBytes {
+				return &MessageTooLargeError{Size: size, Limit: maxBytes}
+			}
+			if found && reportedSize > maxBytes {
+				return &MessageTooLargeError{Size: reportedSize, Limit: maxBytes}
+			}
+			return FailedAt("fetch", ErrUnexpectedFetchResponse)
+		}
+		unexpectedLeft -= consumed
+		return nil
+	}
+	for msg := fetch.Next(); msg != nil; msg = fetch.Next() {
+		var (
+			gotUID imap.UID
+			size   int64
+		)
+		for item := msg.Next(); item != nil; item = msg.Next() {
+			switch item := item.(type) {
+			case imapclient.FetchItemDataUID:
+				gotUID = item.UID
+			case imapclient.FetchItemDataRFC822Size:
+				size = item.Size
+			case imapclient.FetchItemDataBodySection:
+				if err := drainUnexpected(msg, item.Literal, gotUID, size); err != nil {
+					return 0, false, err
+				}
+			case imapclient.FetchItemDataBinarySection:
+				if err := drainUnexpected(msg, item.Literal, gotUID, size); err != nil {
+					return 0, false, err
+				}
+			}
+		}
+		if gotUID == uid {
+			found = true
+			reportedSize = size
+		}
+	}
+	if err := fetch.Close(); err != nil {
+		return 0, false, FailedAt("fetch", err)
+	}
+	return reportedSize, found, nil
+}
+
+// fetchMessageBounded streams one message with FetchCommand.Next() and aborts
+// immediately—evicting and closing c—if RFC822.SIZE or streamed literal bytes
+// exceed maxBytes.
+func (s *IMAP) fetchMessageBounded(accountID string, c *imapclient.Client, uid imap.UID, maxBytes int64) (*imapclient.FetchMessageBuffer, error) {
+	fetch := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{
+		UID:          true,
+		Envelope:     true,
+		Flags:        true,
+		InternalDate: true,
+		RFC822Size:   true,
+		BodySection:  []*imap.FetchItemBodySection{{Peek: true}},
+	})
+	remaining := maxBytes
+	var matched *imapclient.FetchMessageBuffer
+	for msg := fetch.Next(); msg != nil; msg = fetch.Next() {
+		buf := &imapclient.FetchMessageBuffer{SeqNum: msg.SeqNum}
+		for item := msg.Next(); item != nil; item = msg.Next() {
+			switch item := item.(type) {
+			case imapclient.FetchItemDataUID:
+				buf.UID = item.UID
+			case imapclient.FetchItemDataFlags:
+				buf.Flags = item.Flags
+			case imapclient.FetchItemDataEnvelope:
+				buf.Envelope = item.Envelope
+			case imapclient.FetchItemDataInternalDate:
+				buf.InternalDate = item.Time
+			case imapclient.FetchItemDataRFC822Size:
+				buf.RFC822Size = item.Size
+				if item.Size > maxBytes {
+					s.abortFetch(accountID, c, fetch, msg, nil, 0)
+					return nil, &MessageTooLargeError{Size: item.Size, Limit: maxBytes}
+				}
+			case imapclient.FetchItemDataBodySection:
+				var data []byte
+				if item.Literal != nil {
+					var consumed int64
+					var exceeded bool
+					var rerr error
+					data, consumed, exceeded, rerr = readBoundedLiteral(item.Literal, remaining)
+					if rerr != nil {
+						<-c.Closed()
+						return nil, FailedAt("fetch", rerr)
+					}
+					if exceeded {
+						var size int64
+						if s := item.Literal.Size(); s > maxBytes {
+							size = s
+						}
+						s.abortFetch(accountID, c, fetch, msg, item.Literal, consumed)
+						return nil, &MessageTooLargeError{Size: size, Limit: maxBytes}
+					}
+					remaining -= int64(len(data))
+				}
+				buf.BodySection = append(buf.BodySection, imapclient.FetchBodySectionBuffer{
+					Section: item.Section,
+					Bytes:   data,
+				})
+			case imapclient.FetchItemDataBinarySection:
+				if item.Literal != nil {
+					_, consumed, exceeded, rerr := readCappedAndDrainLiteral(item.Literal, 0, remaining)
+					if rerr != nil {
+						<-c.Closed()
+						return nil, FailedAt("fetch", rerr)
+					}
+					if exceeded {
+						var size int64
+						if s := item.Literal.Size(); s > maxBytes {
+							size = s
+						}
+						s.abortFetch(accountID, c, fetch, msg, item.Literal, consumed)
+						return nil, &MessageTooLargeError{Size: size, Limit: maxBytes}
+					}
+					remaining -= consumed
+				}
+			}
+		}
+		if buf.UID == uid && matched == nil {
+			matched = buf
+		}
+	}
+	if err := fetch.Close(); err != nil {
+		return nil, FailedAt("fetch", err)
+	}
+	return matched, nil
 }
 
 // SeenFlags says, for each of uids still in mailbox, whether it is seen; a UID the mailbox no longer has (moved,
@@ -328,8 +721,12 @@ func (s *IMAP) SetFlags(ctx context.Context, accountID string, uid uint32, req S
 		mailbox = "INBOX"
 	}
 	return s.withConn(ctx, a, "set flags "+mailbox, func(c *imapclient.Client) error {
-		if _, err := c.Select(mailbox, nil).Wait(); err != nil {
+		sel, err := c.Select(mailbox, nil).Wait()
+		if err != nil {
 			return FailedAt("select "+mailbox, err)
+		}
+		if req.UIDValidity != 0 && sel.UIDValidity != req.UIDValidity {
+			return FailedAt("select "+mailbox, &UIDValidityError{Mailbox: mailbox, Expected: req.UIDValidity, Actual: sel.UIDValidity})
 		}
 		set := imap.UIDSetNum(imap.UID(uid))
 		if req.Seen != nil {

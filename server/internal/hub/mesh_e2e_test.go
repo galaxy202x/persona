@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -135,7 +137,7 @@ func (f *meshNode) dialer(h *Hub) func(context.Context) (net.Conn, error) {
 			if method == devicewire.MethodPortDial { // a forwarded port: a stream to 127.0.0.1:port
 				var p devicewire.PortDial
 				_ = json.Unmarshal(params, &p)
-				c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", itoa(p.Port)))
+				c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p.Port)))
 				if err != nil {
 					return nil, err
 				}
@@ -397,7 +399,7 @@ func (mh *testHub) stop() {
 	if mh.mgr != nil {
 		mh.mgr.stop()
 	}
-	mh.h.stopPeerLinks()
+	mh.h.peerComponent().StopPeerLinks()
 	mh.cancel()
 	mh.srv.CloseClientConnections()
 	mh.srv.Close()
@@ -410,13 +412,13 @@ func pairHubs(t *testing.T, a, b *testHub) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	code, err := b.h.newPeerCode(ctx)
+	code, err := b.h.peerComponent().NewPeerCode(ctx)
 	meshNoError(t, err)
-	if _, err := a.h.joinPeer(ctx, code.Code); err != nil {
+	if _, err := a.h.peerComponent().JoinPeer(ctx, code.Code); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 	eventually(t, 20*time.Second, "the link between "+a.h.cfg.Name+" and "+b.h.cfg.Name, func() bool {
-		return a.h.peerLinkTo(b.id()) != nil && b.h.peerLinkTo(a.id()) != nil
+		return a.h.peerComponent().PeerLinkTo(b.id()) != nil && b.h.peerComponent().PeerLinkTo(a.id()) != nil
 	})
 }
 
@@ -622,21 +624,21 @@ func TestMeshDuplicateLink(t *testing.T) {
 	a := startTestHub(t, hubA, "家里", nil, nil)
 	b := startTestHub(t, hubB, "Office", nil, nil)
 	pairHubs(t, a, b)
-	kept := a.h.peerLinkTo(hubB)
+	kept := a.h.peerComponent().PeerLinkTo(hubB)
 	meshEqual(t, "preferred dialer", kept.Dialer, hubA)
-	row, _ := b.h.pairedWith(hubA)
+	row, _ := b.h.peerComponent().PairedWith(hubA)
 	token, err := b.h.openKey(row.Token)
 	meshNoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, addr, err := b.h.dialPeer(ctx, row.FP, token, b.h.peerEndpoints(hubA))
+	conn, addr, err := b.h.peerComponent().DialPeer(ctx, row.FP, token, b.h.peerComponent().PeerEndpoints(hubA))
 	meshNoError(t, err)
 	// Refused by either side: B itself (its link is A's), or A closing it (4011) before or after the hellos.
-	if err = b.h.runPeerLink(ctx, conn, hubA, hubB, addr, ""); err == nil {
+	if err = b.h.peerComponent().RunPeerLink(ctx, conn, hubA, hubB, addr, ""); err == nil {
 		t.Fatal("the second link was served")
 	}
 	time.Sleep(200 * time.Millisecond)
-	if a.h.peerLinkTo(hubB) != kept || b.h.peerLinkTo(hubA) == nil || b.h.peerLinkTo(hubA).Dialer != hubA {
+	if a.h.peerComponent().PeerLinkTo(hubB) != kept || b.h.peerComponent().PeerLinkTo(hubA) == nil || b.h.peerComponent().PeerLinkTo(hubA).Dialer != hubA {
 		t.Fatal("the link the smaller hub_id dialed did not stay")
 	}
 }
@@ -647,23 +649,23 @@ func TestMeshPairingCode(t *testing.T) {
 	b := startTestHub(t, hubB, "Office", nil, nil)
 	c := startTestHub(t, hubC, "Lab", nil, nil)
 	ctx := context.Background()
-	code, err := b.h.newPeerCode(ctx)
+	code, err := b.h.peerComponent().NewPeerCode(ctx)
 	meshNoError(t, err)
-	if !strings.HasPrefix(code.Code, "persona://peer?") || time.Until(code.ExpiresAt) > peerCodeLife || time.Until(code.ExpiresAt) < peerCodeLife-time.Minute {
+	if !strings.HasPrefix(code.Code, "persona://peer?") || time.Until(code.ExpiresAt) > federation.PeerCodeLife || time.Until(code.ExpiresAt) < federation.PeerCodeLife-time.Minute {
 		t.Fatalf("code %+v", code)
 	}
-	if _, err := a.h.joinPeer(ctx, code.Code); err != nil {
+	if _, err := a.h.peerComponent().JoinPeer(ctx, code.Code); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.h.joinPeer(ctx, code.Code); err == nil {
+	if _, err := c.h.peerComponent().JoinPeer(ctx, code.Code); err == nil {
 		t.Fatal("a used code paired a second hub")
 	}
-	if _, err := b.h.joinPeer(ctx, code.Code); err == nil {
+	if _, err := b.h.peerComponent().JoinPeer(ctx, code.Code); err == nil {
 		t.Fatal("a hub paired with itself")
 	}
 	// The credential C issued for B before trying is revoked again.
 	c.requirePeerCredentialsRevoked(t)
-	expired, _ := b.h.newPeerCode(ctx)
+	expired, _ := b.h.peerComponent().NewPeerCode(ctx)
 	b.store.mu.Lock()
 	for k := range b.store.codes {
 		if !b.store.usedCodes[k] {
@@ -671,11 +673,11 @@ func TestMeshPairingCode(t *testing.T) {
 		}
 	}
 	b.store.mu.Unlock()
-	if _, err := c.h.joinPeer(ctx, expired.Code); err == nil {
+	if _, err := c.h.peerComponent().JoinPeer(ctx, expired.Code); err == nil {
 		t.Fatal("an expired code paired")
 	}
 	// A peer's credential opens the link and nothing else (on the center, which answers the API).
-	row, _ := a.h.pairedWith(hubB)
+	row, _ := a.h.peerComponent().PairedWith(hubB)
 	peerTok, _ := a.h.openKey(row.Token) // the credential B issued to A
 	if code, _ := b.do(t, "GET", "/api/v1/machines", peerTok, ""); code != 403 {
 		t.Fatalf("a peer credential on the API: %d", code)
@@ -687,7 +689,7 @@ func TestJoinPeerRollbackOnPersistOrSealFailure(t *testing.T) {
 		t.Run(fault+" failure revokes issued credential and keeps mesh group", func(t *testing.T) {
 			a := startTestHub(t, hubA, "Home", nil, nil)
 			b := startTestHub(t, hubB, "Office", nil, nil)
-			group := a.h.group()
+			group := a.h.peerComponent().Group()
 			if fault == "SavePeer" {
 				a.store.mu.Lock()
 				a.store.savePeerErr = errors.New("save peer failed")
@@ -695,14 +697,14 @@ func TestJoinPeerRollbackOnPersistOrSealFailure(t *testing.T) {
 			} else {
 				meshNoError(t, os.Mkdir(filepath.Join(a.h.cfg.dir, "secret.key"), 0o700))
 			}
-			code, err := b.h.newPeerCode(t.Context())
+			code, err := b.h.peerComponent().NewPeerCode(t.Context())
 			meshNoError(t, err)
-			if _, err := a.h.joinPeer(t.Context(), code.Code); err == nil {
+			if _, err := a.h.peerComponent().JoinPeer(t.Context(), code.Code); err == nil {
 				t.Fatal("join succeeded")
 			}
 			a.requirePeerCredentialsRevoked(t)
-			meshEqual(t, "group after failed join", a.h.group(), group)
-			if _, paired := a.h.pairedWith(hubB); paired {
+			meshEqual(t, "group after failed join", a.h.peerComponent().Group(), group)
+			if _, paired := a.h.peerComponent().PairedWith(hubB); paired {
 				t.Fatal("failed join left peer in memory")
 			}
 		})

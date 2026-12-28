@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -401,4 +402,74 @@ func TestConcurrentInitAndReadsAreRaceFree(t *testing.T) {
 	}()
 
 	wg.Wait()
+}
+
+type staticErrorTransport struct{ err error }
+
+func (tr staticErrorTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, tr.err
+}
+
+func TestTransportRedactionCancelStatusAndTokenValidation(t *testing.T) {
+	t.Run("transport errors redact proxy credentials and bearer token", func(t *testing.T) {
+		a := newApp()
+		const secretTok = "graft_tok_super_secret_98765"
+		const proxyPass = "proxy_secret_pw_12345"
+		a.client = newClient("https://graft.example.com", secretTok)
+		a.client.http.Transport = staticErrorTransport{
+			err: fmt.Errorf(`proxyconnect tcp: dial tcp: proxy https://proxyuser:%s@proxy.example.com:8080 refused (Authorization: Bearer %s)`, proxyPass, secretTok),
+		}
+
+		_, err := a.callTool(t.Context(), "graft_radar", json.RawMessage(`{"owner":"acme","repo":"app"}`))
+		if err == nil {
+			t.Fatal("expected transport error")
+		}
+		statusErr, _ := a.status()["error"].(string)
+		for _, text := range []string{err.Error(), statusErr} {
+			for _, leaked := range []string{secretTok, proxyPass, "proxyuser:"} {
+				if strings.Contains(text, leaked) {
+					t.Fatalf("leaked credential %q in %q", leaked, text)
+				}
+			}
+		}
+	})
+
+	t.Run("canceled read preserves context.Canceled and does not poison status", func(t *testing.T) {
+		f := newFakeGraft(t)
+		a := f.app(t)
+		if _, err := a.callTool(t.Context(), "graft_radar", json.RawMessage(`{"owner":"acme","repo":"app"}`)); err != nil {
+			t.Fatalf("initial read failed: %v", err)
+		}
+		if st := a.status(); st["state"] != "ok" {
+			t.Fatalf("initial status = %v, want ok", st)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := a.callTool(ctx, "graft_radar", json.RawMessage(`{"owner":"acme","repo":"app"}`))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled read err = %v, want errors.Is(context.Canceled)", err)
+		}
+		if st := a.status(); st["state"] != "ok" || st["error"] != nil {
+			t.Fatalf("canceled read poisoned status: %v", st)
+		}
+	})
+
+	t.Run("control characters in token are rejected without hitting network", func(t *testing.T) {
+		hits := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits++
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
+
+		c := newClient(srv.URL, "bad\r\ntoken")
+		_, err := c.radar(t.Context(), "acme", "app")
+		if !errors.Is(err, errToken) {
+			t.Fatalf("control-char token err = %v, want errToken", err)
+		}
+		if hits != 0 {
+			t.Fatalf("expected 0 HTTP hits for malformed token, got %d", hits)
+		}
+	})
 }

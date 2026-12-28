@@ -10,13 +10,19 @@ import PersonaWire
 /// excluded from backups.
 nonisolated protocol HealthSampleStoring: Sendable {
     func load(_ name: String) async -> HealthSampleSnapshot?
+    func loadForRefresh(_ name: String) async throws -> HealthSampleSnapshot?
     @discardableResult
     func save(_ snapshot: HealthSampleSnapshot) async -> Bool
     func remove(_ name: String) async
 }
 
+extension HealthSampleStoring {
+    nonisolated func loadForRefresh(_ name: String) async throws -> HealthSampleSnapshot? { await load(name) }
+}
+
 actor HealthSampleStore: HealthSampleStoring {
     static let shared = HealthSampleStore()
+    private static let log = Logger(subsystem: "persona", category: "health-snapshot")
 
     let directory: URL
     private let files = FileManager.default
@@ -28,11 +34,29 @@ actor HealthSampleStore: HealthSampleStoring {
     /// Names come from `HealthCatalog` (lowercase letters, digits and `_`), never from the caller directly.
     private func file(_ name: String) -> URL { directory.appending(path: "\(name).json") }
 
-    func load(_ name: String) -> HealthSampleSnapshot? {
-        guard let data = files.contents(atPath: file(name).path) else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(HealthSampleSnapshot.self, from: data)
+    func load(_ name: String) async -> HealthSampleSnapshot? {
+        do {
+            return try await loadForRefresh(name)
+        } catch {
+            return nil // Already diagnosed. A locked read can only use a readable snapshot.
+        }
+    }
+
+    func loadForRefresh(_ name: String) async throws -> HealthSampleSnapshot? {
+        do {
+            let data = try Data(contentsOf: file(name))
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(HealthSampleSnapshot.self, from: data)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil // Not watched yet.
+        } catch is DecodingError {
+            Self.log.error("Could not decode the sample snapshot")
+        } catch {
+            Self.log.error("Could not read the sample snapshot")
+            throw error // A transient read failure must not overwrite a good snapshot.
+        }
+        return nil
     }
 
     @discardableResult
@@ -53,13 +77,104 @@ actor HealthSampleStore: HealthSampleStoring {
             try url.setResourceValues(excluded)
             return true
         } catch {
-            // A missing snapshot only makes a locked call say device_locked; never fail a read over it.
+            Self.log.error("Could not save the sample snapshot")
             return false
         }
     }
 
     func remove(_ name: String) {
-        try? files.removeItem(at: file(name))
+        do {
+            try files.removeItem(at: file(name))
+        } catch CocoaError.fileNoSuchFile {
+            return
+        } catch {
+            Self.log.error("Could not remove the sample snapshot")
+        }
+    }
+}
+
+/// A wake arriving after the current query started may describe newer changes. Run one trailing
+/// pass for all callers waiting on that query, and let each caller await its own pass's result.
+@MainActor
+final class HealthSampleRefreshQueue {
+    /// Each caller owns one wait. Cancelling the caller ends its stream, just like expiring its lease.
+    @MainActor struct Waiter {
+        fileprivate let stream: AsyncStream<Bool>
+        fileprivate let withdraw: @MainActor () -> Void
+
+        func cancel() { withdraw() }
+
+        var value: Bool {
+            get async {
+                defer { withdraw() }
+                guard !Task.isCancelled else { return false }
+                for await result in stream { return !Task.isCancelled && result }
+                return false
+            }
+        }
+    }
+
+    @MainActor private final class Pass {
+        let work: @MainActor () async -> Bool
+        var waiters: [UUID: AsyncStream<Bool>.Continuation] = [:]
+        var task: Task<Void, Never>?
+
+        init(work: @escaping @MainActor () async -> Bool) { self.work = work }
+
+        func finish(_ result: Bool) {
+            for waiter in waiters.values {
+                waiter.yield(result)
+                waiter.finish()
+            }
+            waiters.removeAll()
+            task = nil
+        }
+    }
+
+    private var active: [UInt64: Pass] = [:]
+    private var queued: [UInt64: Pass] = [:]
+
+    func enqueue(_ generation: UInt64, work: @escaping @MainActor () async -> Bool) -> Waiter {
+        let pass = queued[generation] ?? Pass(work: work)
+        let id = UUID()
+        let pair = AsyncStream<Bool>.makeStream()
+        pass.waiters[id] = pair.continuation
+        if active[generation] == nil {
+            start(pass, generation: generation)
+        } else {
+            // No task exists until promotion. Dropping the last waiter removes the queued pass immediately.
+            queued[generation] = pass
+        }
+        return Waiter(stream: pair.stream) { [weak self, weak pass] in
+            guard let self, let pass, let waiter = pass.waiters.removeValue(forKey: id) else { return }
+            waiter.finish()
+            guard pass.waiters.isEmpty else { return }
+            if self.queued[generation] === pass { self.queued[generation] = nil }
+            // Keep an active pass in place until its query stops, so a new wake cannot race its writes.
+            pass.task?.cancel()
+        }
+    }
+
+    private func start(_ pass: Pass, generation: UInt64) {
+        active[generation] = pass
+        pass.task = Task { @MainActor in
+            var success = false
+            if !Task.isCancelled { success = await pass.work() }
+            guard self.active[generation] === pass else { return }
+            self.active[generation] = nil
+            pass.finish(success && !Task.isCancelled)
+            if let next = self.queued.removeValue(forKey: generation) {
+                self.start(next, generation: generation)
+            }
+        }
+    }
+
+    func cancel(_ generation: UInt64) {
+        queued.removeValue(forKey: generation)?.finish(false)
+        if let pass = active.removeValue(forKey: generation) {
+            pass.task?.cancel()
+            pass.finish(false)
+        }
     }
 }
 
@@ -83,6 +198,9 @@ final class HealthSampleWatcher {
     private let store: any HealthSampleStoring
     private let defaults: UserDefaults
     private let isHealthDataAvailable: () -> Bool
+    private let isUnlocked: @MainActor () -> Bool
+    typealias PageReader = @MainActor (HealthCatalog.Entry, Date, Data?, Int, HKHealthStore) async throws -> HealthRecords.Page
+    private let readPage: PageReader
     private let deliveryCoordinator: HealthBackgroundDeliveryCoordinator
     private let pendingStore: HealthPendingRefreshStore
     private var observers: [String: HKObserverQuery] = [:]
@@ -90,7 +208,7 @@ final class HealthSampleWatcher {
     private var observerGenerations: [String: UInt64] = [:]
     private var nextGeneration: UInt64 = 0
     private var deliveryTask: Task<Void, Never>?
-    private var running: Set<String> = []
+    private let refreshes = HealthSampleRefreshQueue()
     private var lastForeground: Date?
     /// HealthKit turned background delivery down for at least one type although the build has it.
     private(set) var backgroundRefused = false
@@ -112,7 +230,11 @@ final class HealthSampleWatcher {
         isLoaded: @escaping () -> Bool = { true },
         isHealthDataAvailable: @escaping () -> Bool = { HKHealthStore.isHealthDataAvailable() },
         deliveryCoordinator: HealthBackgroundDeliveryCoordinator = .shared,
-        pendingStore: HealthPendingRefreshStore = .shared
+        pendingStore: HealthPendingRefreshStore = .shared,
+        isUnlocked: @escaping @MainActor () -> Bool = { HealthDataLock.isProtectedDataAvailable() },
+        readPage: @escaping PageReader = { entry, start, anchor, limit, health in
+            try await HealthRecords.readPage(entry: entry, start: start, end: nil, anchor: anchor, limit: limit, store: health)
+        }
     ) {
         self.isLoaded = isLoaded
         self.store = store
@@ -121,6 +243,8 @@ final class HealthSampleWatcher {
         self.isHealthDataAvailable = isHealthDataAvailable
         self.deliveryCoordinator = deliveryCoordinator
         self.pendingStore = pendingStore
+        self.isUnlocked = isUnlocked
+        self.readPage = readPage
     }
 
     nonisolated static func subscriberID(for name: String) -> String {
@@ -152,29 +276,36 @@ final class HealthSampleWatcher {
         var list = watched
         if stop {
             list.removeAll(where: names.contains)
-            for name in names {
-                stopObserving(name)
-                await store.remove(name)
-            }
+            // Publish the stop before suspending so a concurrent cold catch-up cannot register the type again.
+            defaults.set(list, forKey: Self.watchedKey)
+            for name in names { stopObserving(name) }
+            await pendingStore.clear(sampleTypes: names)
+            for name in names where !watched.contains(name) { await store.remove(name) }
         } else {
             for name in names where !list.contains(name) && list.count < Self.maximumTypes { list.append(name) }
-        }
-        defaults.set(list, forKey: Self.watchedKey)
-        if !stop {
-            for name in names where list.contains(name) {
+            defaults.set(list, forKey: Self.watchedKey)
+            for name in names where watched.contains(name) {
                 observe(name)
                 await catchUp(name)
             }
         }
-        return list
+        return watched
     }
 
     /// When Persona comes to the front: catch every watched type up (throttled).
     func foreground(now: Date = Date()) async {
-        guard isLoaded() else { return }
+        guard isLoaded(), isUnlocked() else { return }
         if let lastForeground, now.timeIntervalSince(lastForeground) < Self.foregroundInterval { return }
         lastForeground = now
-        for name in watched { await catchUp(name, now: now) }
+        var complete = true
+        for name in watched {
+            guard !Task.isCancelled, isLoaded(), isUnlocked() else {
+                complete = false
+                break
+            }
+            if !(await catchUp(name, now: now)) { complete = false }
+        }
+        if !complete, lastForeground == now { lastForeground = nil }
     }
 
     private func observe(_ name: String) {
@@ -188,10 +319,10 @@ final class HealthSampleWatcher {
             // HealthKit retries a wake whose completion is never called, so it is called whatever the catch-up did.
             let query = HKObserverQuery(sampleType: type, predicate: nil) { @Sendable [weak self] _, completion, failure in
                 let done = HealthWakeDone(completion)
-                if let failure { Self.log.error("health observer failed: \(failure.localizedDescription, privacy: .public)") }
+                if failure != nil { Self.log.error("Health observer query failed") }
                 Task { @MainActor in
                     defer { done.call() }
-                    guard let self else { return }
+                    guard let self, self.observerGenerations[name] == generation else { return }
                     await self.handleObserverWake(name: name)
                 }
             }
@@ -260,7 +391,9 @@ final class HealthSampleWatcher {
 
     private func stopObserving(_ name: String) {
         guard activeTypes.remove(name) != nil else { return }
-        observerGenerations.removeValue(forKey: name)
+        if let generation = observerGenerations.removeValue(forKey: name) {
+            refreshes.cancel(generation)
+        }
         if activeTypes.isEmpty { backgroundRefused = false }
         if let query = observers.removeValue(forKey: name) {
             health.stop(query)
@@ -281,31 +414,62 @@ final class HealthSampleWatcher {
     /// cannot be read then, and the previous snapshot stays as it is.
     @discardableResult
     func catchUp(_ name: String, now: Date = Date()) async -> Bool {
-        guard isLoaded(), HealthDataLock.isProtectedDataAvailable(), !running.contains(name),
-              let entry = HealthCatalog.entry(named: name),
-              HealthCatalog.objectType(entry) is HKSampleType else { return false }
-        running.insert(name)
-        defer { running.remove(name) }
-        let previous = await store.load(name)
+        guard !Task.isCancelled, isLoaded(), isUnlocked() else { return false }
+        // A pending wake can restore eligibility from disk before launch calls start() a second time.
+        if observerGenerations[name] == nil {
+            guard watched.contains(name), isHealthDataAvailable() else { return false }
+            observe(name)
+        }
+        guard let generation = observerGenerations[name], let entry = HealthCatalog.entry(named: name) else { return false }
+        let waiter = refreshes.enqueue(generation) {
+            await self.refresh(entry, generation: generation, now: now)
+        }
+        let lease = BackgroundTaskLease.begin(named: "health-sample-refresh") { waiter.cancel() }
+        defer { lease.end() }
+        return await waiter.value
+    }
+
+    private func refresh(_ entry: HealthCatalog.Entry, generation: UInt64, now: Date) async -> Bool {
+        let name = entry.name
+        @MainActor func eligible() -> Bool {
+            !Task.isCancelled && isLoaded() && observerGenerations[name] == generation && isUnlocked()
+        }
+        guard eligible() else { return false }
+        let previous: HealthSampleSnapshot?
+        do {
+            previous = try await store.loadForRefresh(name)
+        } catch {
+            return false
+        }
         let keepAfter = now.addingTimeInterval(-Double(HealthSampleSnapshot.keepDays) * 86400)
         var anchor = previous?.anchor
-        var samples = previous?.samples ?? []
+        // A fresh baseline replaces the previous window, including rows deleted since the last read.
+        var samples: [HealthStoredSample] = anchor == nil ? [] : (previous?.samples ?? [])
         let pageSize = 500
-        for _ in 0..<10 {
-            guard isLoaded() else { return false }
+        for index in 0..<10 {
+            guard eligible() else { return false }
             let page: HealthRecords.Page
             do {
-                page = try await HealthRecords.readPage(entry: entry, start: keepAfter, end: nil, anchor: anchor,
-                                                        limit: pageSize, store: health)
+                page = try await readPage(entry, keepAfter, anchor, pageSize, health)
+            } catch is CancellationError {
+                return false
+            } catch let failure as ToolFailure where failure.kind == .invalidArgument && anchor != nil && index == 0 {
+                // Only the watcher owns this cursor. External callers must explicitly restart their own windows.
+                Self.log.error("Invalid stored sample anchor. Rebuilding the snapshot.")
+                anchor = nil
+                samples = []
+                continue
             } catch {
-                return false // locked meanwhile or not allowed: keep the previous snapshot and anchor
+                Self.log.error("Sample refresh query failed. Retaining the previous snapshot.")
+                return false
             }
             samples = HealthSampleSnapshot.merged(samples, added: page.samples, deleted: Set(page.deleted), keepAfter: keepAfter)
-            anchor = page.anchor ?? anchor
+            anchor = page.anchor
             if !page.mayHaveMore(limit: pageSize) { break }
         }
-        guard isLoaded() else { return false }
-        return await store.save(HealthSampleSnapshot(name: name, asOf: now, anchor: anchor, samples: samples))
+        guard eligible() else { return false }
+        let snapshot = HealthSampleSnapshot(name: name, asOf: now, anchor: anchor, samples: samples)
+        return await store.save(snapshot)
     }
 }
 

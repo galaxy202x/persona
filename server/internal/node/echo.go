@@ -86,11 +86,6 @@ func (r *echoRecord) foundIn(in string) bool {
 }
 
 const (
-	// echoTextLen: what a record keeps of the text; all retained words participate in matching.
-	echoTextLen = echomatch.TextLen
-	// echoPrefix: the minimum shared prefix for a clipped record or page (the page cuts long texts,
-	// Claude Code turns pictures into chips). Every available word must agree; shorter sends match in full.
-	echoPrefix = echomatch.Prefix
 	// echoWithin: a line written later than this after the send is not its copy (Codex writes a message sent mid-turn
 	// when the turn ends); the record stops being looked for.
 	echoWithin = 2 * time.Hour
@@ -126,11 +121,11 @@ func (r *echoRecord) clip() {
 	if original == "" {
 		original = r.Literal // a record restored from session.echoes has already clipped Text
 	}
-	r.Text = echoClip(r.Text)
+	r.Text = echomatch.Clip(r.Text)
 	r.Literal = ""
 	if r.Images == 0 && r.Text == "" {
 		if original = strings.TrimSpace(original); original != "" {
-			r.Literal = echoCap(original)
+			r.Literal = echomatch.Cap(original)
 		}
 	}
 }
@@ -387,7 +382,7 @@ func (l *echoLog) match(id, in string, items []proto.Item) []echoRecord {
 }
 
 func (l *echoLog) matchIfOwned(id string, serial int, gen uint64, in string, items []proto.Item, allow func() bool) []echoRecord {
-	lines := echoLines(items)
+	lines := echomatch.Lines(items, peerSender)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if runtimeextras.ScopeStale(id, l.minGen) || (serial > 0 && gen < l.minGen[serial]) || (allow != nil && !allow()) {
@@ -429,7 +424,7 @@ func (l *echoLog) matchIfOwned(id string, serial int, gen uint64, in string, ite
 					continue
 				}
 				if r.Line != "" && (in != echoInRuntime || !r.foundIn(in) ||
-					slices.ContainsFunc(lines, func(other echoLine) bool { return other.Key() == r.Line })) {
+					slices.ContainsFunc(lines, func(other echomatch.Line) bool { return other.Key() == r.Line })) {
 					continue
 				}
 				r.Line, r.In, r.Parts, r.Withdrawn = ln.Key(), in, nil, time.Time{}
@@ -532,26 +527,16 @@ func (l *echoLog) tagReadOnlyOwned(id string, serial int, gen uint64, in string,
 	return echomatch.ApplyReadOnlySources(items, byClientMsgID)
 }
 
-type echoLine = echomatch.Line
-
-func echoLineKey(id string) string            { return echomatch.LineKey(id) }
-func echoLines(items []proto.Item) []echoLine { return echomatch.Lines(items, peerSender) }
-func echoCap(s string) string                 { return echomatch.Cap(s) }
-func echoClip(s string) string                { return echomatch.Clip(s) }
-func stripEchoDecorations(s string) string    { return echomatch.StripDecorations(s) }
-func echoWords(s string) []rune               { return echomatch.Words(s) }
-
-func (r *echoRecord) matchSend() echomatch.Send {
-	return echomatch.NewSend(r.Text, r.Literal, r.Images)
-}
+func stripEchoDecorations(s string) string { return echomatch.StripDecorations(s) }
+func echoWords(s string) []rune            { return echomatch.Words(s) }
 
 func echoFits(r *echoRecord, line []proto.Item) bool {
-	return echomatch.Fits(r.matchSend(), line, inertControls)
+	return echomatch.Fits(echomatch.NewSend(r.Text, r.Literal, r.Images), line, inertControls)
 }
 
 // mayBe: ln was written after r was typed, within the time its copy can come (from echoSlack before the send to
 // echoWithin after it).
-func (r *echoRecord) mayBe(ln echoLine) bool {
+func (r *echoRecord) mayBe(ln echomatch.Line) bool {
 	if ln.Seq() <= r.AfterSeq || ln.Seq() <= r.scanned {
 		return false
 	}
@@ -566,7 +551,7 @@ type echoSpan struct {
 
 // echoSpans splits ln into the copies of several sends: first, then the sends after it in the order sent that are still
 // expected and can be in ln.
-func echoSpans(ln echoLine, first *echoRecord, later []*echoRecord) []echoSpan {
+func echoSpans(ln echomatch.Line, first *echoRecord, later []*echoRecord) []echoSpan {
 	if len(ln.Items()) < 2 || len(ln.Items()) > echomatch.SpanItems {
 		return nil
 	}
@@ -584,7 +569,7 @@ func echoSpans(ln echoLine, first *echoRecord, later []*echoRecord) []echoSpan {
 	}
 	sends := make([]echomatch.Send, len(recs))
 	for i, r := range recs {
-		sends[i] = r.matchSend()
+		sends[i] = echomatch.NewSend(r.Text, r.Literal, r.Images)
 	}
 	idRuns := echomatch.SplitSpans(ln.Items(), sends, inertControls)
 	if len(idRuns) < 2 {

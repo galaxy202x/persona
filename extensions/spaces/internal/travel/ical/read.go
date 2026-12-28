@@ -369,7 +369,13 @@ func (c *component) event(index int, method, floating string, locs locations) Ev
 	place, valid := unescape(v("LOCATION"))
 	e.Place = strings.TrimSpace(place)
 	if !valid || utf8.RuneCountInString(e.Place) > 2000 {
-		c.reject(InvalidLocation)
+		if e.Canceled {
+			// A cancellation does not write a location, so a malformed one
+			// must not drop the cancellation itself.
+			e.Place = ""
+		} else {
+			c.reject(InvalidLocation)
+		}
 	}
 	if !e.Canceled && c.problem == "" {
 		period, problem := readPeriod(c.fields, floating, locs)

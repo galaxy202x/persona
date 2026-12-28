@@ -28,7 +28,10 @@ struct LiveFormCardPage {
       if (host?.resourceManager) {
         Strings.bind(host.resourceManager);
       }
-    } catch (_) {}
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('cleanup:liveform_strings', typeof code === 'number' ? code : 0);
+    }
     try {
       const storage = this.getUIContext().getSharedLocalStorage();
       const raw = storage ? storage.get<string>('liveFormParamsJson') : '';
@@ -51,7 +54,16 @@ struct LiveFormCardPage {
       action: 'ohos.want.action.viewData',
       uri: uri
     };
-    host.startAbilityByLiveForm(want).catch(() => {});
+    if (typeof host.startAbilityByLiveForm !== 'function') return;
+    try {
+      host.startAbilityByLiveForm(want).catch((err: Object) => {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('cleanup:liveform_launch_async', typeof code === 'number' ? code : 0);
+      });
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('cleanup:liveform_launch', typeof code === 'number' ? code : 0);
+    }
   }
 
   @Builder statusBadge(label: string, tint: ResourceColor, bg: ResourceColor) {

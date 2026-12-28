@@ -305,7 +305,7 @@ func loadColdSessionsChecked(st *State) (archived []*SessionRecord, restored []s
 // readColdHeader reads and checks the first line of a text index.
 func readColdHeader(path string) (coldHeader, string, bool) {
 	var h coldHeader
-	f, err := os.Open(path)
+	f, err := openRegularFile(path)
 	if err != nil {
 		return h, "", false
 	}
@@ -340,7 +340,7 @@ func headerPath(h coldHeader) string {
 }
 
 func parseColdFile(path, textDir string, mod time.Time) *SessionRecord {
-	f, err := os.Open(path)
+	f, err := openRegularFile(path)
 	if err != nil {
 		return nil
 	}
@@ -434,7 +434,7 @@ func findArchivedSession(st *State, entryID string) *SessionRecord {
 	}
 	for _, dir := range activeColdTextDirs(st) {
 		path := filepath.Join(dir, entryID+".jsonl")
-		fi, err := os.Stat(path)
+		fi, err := os.Lstat(path)
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}

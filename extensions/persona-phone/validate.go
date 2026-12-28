@@ -72,6 +72,63 @@ func hasControlChar(s string) bool {
 	return false
 }
 
+// forEachIdentifierToken visits every lowercased ASCII identifier token in raw,
+// splitting on non-alphanumeric characters, camelCase boundaries and letter/digit
+// transitions. It stops and returns true when fn returns true.
+func forEachIdentifierToken(raw string, fn func(lowerToken string) bool) bool {
+	isLetter := func(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+	isDigit := func(b byte) bool { return b >= '0' && b <= '9' }
+	isUpper := func(b byte) bool { return b >= 'A' && b <= 'Z' }
+	isLower := func(b byte) bool { return b >= 'a' && b <= 'z' }
+	var token []byte
+	flush := func() bool {
+		if len(token) == 0 {
+			return false
+		}
+		lowerToken := strings.ToLower(string(token))
+		token = token[:0]
+		return fn(lowerToken)
+	}
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if !isLetter(b) && !isDigit(b) {
+			if flush() {
+				return true
+			}
+			continue
+		}
+		if len(token) > 0 {
+			prev := raw[i-1]
+			nextLower := i+1 < len(raw) && isLower(raw[i+1])
+			split := (isLower(prev) && isUpper(b)) ||
+				(isUpper(prev) && isUpper(b) && nextLower) ||
+				(isLetter(prev) != isLetter(b))
+			if split {
+				if flush() {
+					return true
+				}
+			}
+		}
+		token = append(token, b)
+	}
+	return flush()
+}
+
+// containsIdentifierWord reports whether raw contains word as a standalone ASCII
+// identifier word, splitting on non-alphanumeric characters, camelCase boundaries
+// and letter/digit transitions. It matches "etPinCode", "otp_input", "PIN码" and
+// "输入otp" for "pin"/"otp" while leaving unrelated words such as "hotpot" or
+// "slotPicker" alone.
+func containsIdentifierWord(raw, word string) bool {
+	if word == "" {
+		return false
+	}
+	lowerWord := strings.ToLower(word)
+	return forEachIdentifierToken(raw, func(lowerToken string) bool {
+		return lowerToken == lowerWord
+	})
+}
+
 func validDeviceSelector(raw string) (string, error) {
 	sel := strings.TrimSpace(raw)
 	if len([]rune(sel)) > maxDeviceSel {

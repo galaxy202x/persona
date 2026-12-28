@@ -297,9 +297,7 @@ func TestWritableTaskPlanNeedsNoExplicitPermission(t *testing.T) {
 			t.Fatalf("%s, read-only: %v", self, err)
 		}
 	}
-	s.tasks.mu.Lock()
-	got := len(s.tasks.plans)
-	s.tasks.mu.Unlock()
+	got := len(s.queueCandidatePlans(t.Context()))
 	if got != 14 {
 		t.Fatalf("plans saved: %d", got)
 	}

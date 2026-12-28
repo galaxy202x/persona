@@ -76,7 +76,8 @@ func handOvers(p *assistantwire.RolePipeline, supervisor string) (made bool, to 
 // operation, so it is claimed once, tried again after a restart and taken back by the owner's own retry. When that is
 // refused too, the stage stays with the owner, who knows of it. The hand-over holds for the supervisor the task has:
 // another one is told in turn, and with none that can be told the stage waits for the owner again. It leaves alone a task
-// that cannot be read, is closed, waits, or has the owner's decision or hold open; a later pass looks again.
+// that cannot be read, is closed, waits, has the owner's decision or hold open, or is with the owner for their check
+// after the supervisor accepted it; a later pass looks again.
 func handOverNotStarted(ctx context.Context, host RecoverHost, todoID string, p *assistantwire.RolePipeline, now time.Time) error {
 	supervisor := host.Supervisor(ctx, todoID)
 	made, to := handOvers(p, supervisor)
@@ -88,7 +89,7 @@ func handOverNotStarted(ctx context.Context, host RecoverHost, todoID string, p 
 		return nil
 	}
 	facts := host.TaskFacts(ctx, todoID)
-	if factsBlockAuto(facts) {
+	if factsBlockReminder(facts) {
 		return nil
 	}
 	if supervisor == "" {

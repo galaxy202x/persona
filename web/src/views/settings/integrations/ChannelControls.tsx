@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../../i18n";
-import { errorText } from "../../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../../lib/api";
 import {
   bindTitle, canBind, channelStateText, channelTone, forgetChannels, isBound, isPolled, targetText,
   type Channel, type ChannelPrompt, type ChannelTarget, type ChannelTargetOverride, type ChannelTone,
@@ -81,14 +81,65 @@ export function ChannelBindingBlock({ ctl, hideUnbind = false, hideHeader = fals
   hideUnbind?: boolean;
   hideHeader?: boolean;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([ctl.resourceKey ?? "", owner]);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [unbinding, setUnbinding] = useState(false);
-  const d = ctl.detail;
-  useEffect(() => {
+  const [unbindPending, setUnbindPending] = useState(false);
+
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const activeScopeRef = useRef(scopeKey);
+  const unbindBusyRef = useRef(false);
+
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
     setUnbinding(false);
-  }, [ctl.resourceKey]);
+    setUnbindPending(false);
+  }
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      unbindBusyRef.current = false;
+    }
+  }, [scopeKey]);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      unbindBusyRef.current = false;
+    };
+  }, []);
+
+  const d = ctl.detail;
   if (!d) return null;
   const editable = !d.read_only && d.source !== "market";
   if (!editable) return null;
+  const unbindBusy = unbindPending || ctl.busy === "unbind";
+
+  const confirmUnbind = async () => {
+    if (!mountedRef.current || unbindBusyRef.current || (!!ctl.busy && ctl.busy !== "unbind")) return;
+    const epoch = scopeEpochRef.current;
+    const targetOwner = owner;
+    unbindBusyRef.current = true;
+    setUnbindPending(true);
+    try {
+      const ok = await ctl.unbind();
+      if (!ok) return;
+      if (!mountedRef.current || scopeEpochRef.current !== epoch || credentialOwner() !== targetOwner) return;
+      setUnbinding(false);
+      toast(t("settings-channels.unbound"), "ok");
+    } finally {
+      if (scopeEpochRef.current === epoch) {
+        unbindBusyRef.current = false;
+        if (mountedRef.current) setUnbindPending(false);
+      }
+    }
+  };
 
   return (
     <>
@@ -103,7 +154,7 @@ export function ChannelBindingBlock({ ctl, hideUnbind = false, hideHeader = fals
           </Row>
           {!hideUnbind && (
             <div className="px-4 py-2.5">
-              <Button tone="quiet" icon="logout" onClick={() => setUnbinding(true)} disabled={!!ctl.busy} className="-ml-2 text-red">
+              <Button tone="quiet" icon="logout" onClick={() => setUnbinding(true)} disabled={!!ctl.busy || unbindPending} className="-ml-2 text-red">
                 {t("settings-channels.unbind")}
               </Button>
             </div>
@@ -113,22 +164,16 @@ export function ChannelBindingBlock({ ctl, hideUnbind = false, hideHeader = fals
       {!hideUnbind && (
         <Dialog
           open={unbinding}
-          onClose={() => setUnbinding(false)}
+          onClose={() => { if (!unbindBusyRef.current && ctl.busy !== "unbind") setUnbinding(false); }}
           title={t("settings-channels.unbind_title", { name: d.name })}
           footer={
             <>
-              <Button tone="quiet" onClick={() => setUnbinding(false)}>{t("common.cancel")}</Button>
+              <Button tone="quiet" disabled={unbindBusy} onClick={() => setUnbinding(false)}>{t("common.cancel")}</Button>
               <Button
                 tone="danger"
-                busy={ctl.busy === "unbind"}
-                disabled={!!ctl.busy && ctl.busy !== "unbind"}
-                onClick={() =>
-                  void ctl.unbind().then((ok) => {
-                    if (!ok) return;
-                    setUnbinding(false);
-                    toast(t("settings-channels.unbound"), "ok");
-                  })
-                }
+                busy={unbindBusy}
+                disabled={unbindPending || (!!ctl.busy && ctl.busy !== "unbind")}
+                onClick={() => void confirmUnbind()}
               >
                 {t("settings-channels.unbind")}
               </Button>
@@ -148,11 +193,15 @@ export function ChannelTargetControls({ ctl, onSettings, embedded = false }: {
   onSettings?: (url: string) => void;
   embedded?: boolean;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([ctl.resourceKey ?? "", owner]);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [picking, setPicking] = useState(false);
-  const d = ctl.detail;
-  useEffect(() => {
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
     setPicking(false);
-  }, [ctl.resourceKey]);
+  }
+  const d = ctl.detail;
   if (!d) return null;
 
   const editable = !d.read_only && d.source !== "market";
@@ -257,59 +306,132 @@ export function BindSteps({ c, bind, onDone, title, footer: startFooter, startLa
   startLabel?: string;
   autoStart?: boolean;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = JSON.stringify([c.name, c.bind ?? "", owner]);
+  const [renderedScope, setRenderedScope] = useState(scope);
   const [prompt, setPrompt] = useState<ChannelPrompt | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+
   const live = useRef(true);
-  const started = useRef(false);
-  const attempt = useRef(0);
-  useEffect(() => {
+  const scopeEpochRef = useRef(0);
+  const cancelEpochRef = useRef(0);
+  const flowEpochRef = useRef(0);
+  const stepSeqRef = useRef(0);
+  const activeScopeRef = useRef(scope);
+  const busyRef = useRef(false);
+  const currentPromptRef = useRef<ChannelPrompt | null>(null);
+  const bindRef = useRef(bind);
+  const onDoneRef = useRef(onDone);
+  const startedScopeRef = useRef<string | null>(null);
+
+  if (renderedScope !== scope) {
+    setRenderedScope(scope);
+    setPrompt(null);
+    setValues({});
+    setBusy(false);
+  }
+
+  useLayoutEffect(() => {
+    bindRef.current = bind;
+    onDoneRef.current = onDone;
+  });
+
+  useLayoutEffect(() => {
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      flowEpochRef.current += 1;
+      stepSeqRef.current += 1;
+      busyRef.current = false;
+      currentPromptRef.current = null;
+      startedScopeRef.current = null;
+    }
+  }, [scope]);
+
+  useLayoutEffect(() => {
     live.current = true;
     return () => {
       live.current = false;
-      attempt.current++;
+      flowEpochRef.current += 1;
+      stepSeqRef.current += 1;
+      busyRef.current = false;
+      currentPromptRef.current = null;
     };
   }, []);
 
   const cancel = useCallback(() => {
-    attempt.current++;
+    cancelEpochRef.current += 1;
+    flowEpochRef.current += 1;
+    stepSeqRef.current += 1;
+    busyRef.current = false;
+    currentPromptRef.current = null;
     setPrompt(null);
     setValues({});
     setBusy(false);
   }, []);
 
-  /** True when binding is done. */
+  /** True when binding is done (or superseded/cancelled so polling should stop). */
   const send = useCallback(async (step: string, vals: Record<string, string>, quiet = false): Promise<boolean> => {
-    const run = quiet ? attempt.current : ++attempt.current;
-    if (!quiet) setBusy(true);
+    if (!live.current || busyRef.current) return false;
+    const scopeEpoch = scopeEpochRef.current;
+    const cancelEpoch = cancelEpochRef.current;
+    const flowEpoch = flowEpochRef.current;
+    const seq = ++stepSeqRef.current;
+    const targetOwner = owner;
+    const targetName = c.name;
+    if (!quiet) {
+      busyRef.current = true;
+      setBusy(true);
+    }
+    const isLiveCurrent = () =>
+      live.current &&
+      scopeEpochRef.current === scopeEpoch &&
+      flowEpochRef.current === flowEpoch &&
+      stepSeqRef.current === seq &&
+      credentialOwner() === targetOwner;
+    const isSameScopeNotCancelled = () =>
+      scopeEpochRef.current === scopeEpoch &&
+      cancelEpochRef.current === cancelEpoch &&
+      credentialOwner() === targetOwner;
     try {
-      const p = await bind(step, vals);
-      if (!live.current || run !== attempt.current) return false;
+      const p = await bindRef.current(step, vals);
       if (p.done) {
-        setPrompt(null);
-        setValues({});
-        forgetChannels();
-        toast(p.account ? t("settings-channels.bound_account_toast", { account: p.account }) : t("settings-channels.bound_channel_toast", { name: c.name }), "ok");
-        await onDone();
+        if (isLiveCurrent()) {
+          currentPromptRef.current = null;
+          setPrompt(null);
+          setValues({});
+          forgetChannels();
+          toast(p.account ? t("settings-channels.bound_account_toast", { account: p.account }) : t("settings-channels.bound_channel_toast", { name: targetName }), "ok");
+          await onDoneRef.current();
+          return true;
+        }
+        if (!live.current && isSameScopeNotCancelled()) {
+          forgetChannels();
+          void onDoneRef.current();
+        }
         return true;
       }
-      setPrompt((cur) => {
-        if (p.step !== cur?.step) setValues({});
-        return p;
-      });
+      if (!isLiveCurrent()) return true;
+      if (p.step !== currentPromptRef.current?.step) setValues({});
+      currentPromptRef.current = p;
+      setPrompt(p);
     } catch (e) {
-      if (live.current && run === attempt.current && !quiet) toast(errorText(e), "error");
+      if (isLiveCurrent() && !quiet) toast(errorText(e), "error");
     } finally {
-      if (!quiet && live.current && run === attempt.current) setBusy(false);
+      if (!quiet && live.current && scopeEpochRef.current === scopeEpoch && flowEpochRef.current === flowEpoch && stepSeqRef.current === seq) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
     return false;
-  }, [bind, c.name, onDone]);
+  }, [c.name, owner]);
 
   useEffect(() => {
-    if (!autoStart || started.current) return;
-    started.current = true;
+    if (!autoStart || startedScopeRef.current === scope) return;
+    startedScopeRef.current = scope;
     void send("", {});
-  }, [autoStart, send]);
+  }, [autoStart, scope, send]);
 
   // A QR code or a code on screen: ask again every interval until it is scanned / sent.
   useStepPolling(isPolled(prompt) ? prompt : null, (step) => send(step, {}, true), 3);

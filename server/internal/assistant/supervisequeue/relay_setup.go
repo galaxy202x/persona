@@ -155,7 +155,7 @@ func PermanentRPCError(err error) (code string, permanent bool) {
 		// session it knows, nor a strict runtime session) with this plain text and no code, current and older nodes
 		// alike (#33164). Without a code the class is "not now", which retried every relayRetryGap forever. It is not
 		// proof on the first answer that the conversation is gone (an Antigravity companion id can be missing from the
-		// node's rows for a while, stopErrSaysSessionGone), so it takes the capped backoff rather than FailureGone.
+		// node's rows for a while, taskapp.StopErrSaysSessionGone), so it takes the capped backoff rather than FailureGone.
 		return "session_invalid", true
 	}
 	msg := strings.ToLower(err.Error())

@@ -8,13 +8,13 @@ import (
 	"context"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/meetingsessionwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// Channel is the visitor-DM channel contribution id, shared with the extension-manager port.
-const Channel = guestdm.Channel
+// Channel is this visitor component's own channel contribution id. The manager
+// root selects policies by the call's contribution and never reads this value.
+const Channel = "larkx"
 
 // GuestLedger is the narrow guest-record surface the DM component needs; the assistant root adapts its
 // meetingsession service to it.

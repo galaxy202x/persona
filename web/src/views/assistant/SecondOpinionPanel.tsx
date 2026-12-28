@@ -1,7 +1,7 @@
 // Lazy-loaded Second Opinion panel for TaskPlan and Decision cards.
 // Enforces anti-rubber-stamp design: no green approve badges, neutral no_blocking_found state
 // with expandable uncovered_scope, and immediate stale warning when content_hash diverges.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import type { TaskPlan } from "../../lib/feed";
@@ -77,38 +77,53 @@ export default function SecondOpinionPanel({
   const [opinion, setOpinion] = useState<SecondOpinionResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [currentHash, setCurrentHash] = useState("");
+  const [currentHash, setCurrentHash] = useState<{ key: string; value: string }>({ key: "", value: "" });
   const [showUncovered, setShowUncovered] = useState(true);
   const reqSeq = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const loadingRef = useRef(false);
+  const mountedRef = useRef(true);
 
+  const effectiveManager = manager ?? decision?.todo.manager ?? "";
   const targetKey = kind === "plan"
-    ? `plan:${plan?.id ?? ""}`
-    : `decision:${decision?.todo.id ?? ""}:${decision?.ask?.asked_at ?? ""}`;
+    ? `plan:${plan?.id ?? ""}:${effectiveManager}`
+    : `decision:${decision?.todo.id ?? ""}:${decision?.ask?.asked_at ?? ""}:${effectiveManager}`;
 
   const normalizedTasks = useMemo(
     () => (draftTasks ? planDraftTasks(draftTasks) : plan ? planDraftTasks(plan.tasks) : undefined),
     [draftTasks, plan],
   );
 
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      reqSeq.current += 1;
+      loadingRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
     const compute = async () => {
       if (kind === "plan" && plan && normalizedTasks) {
         const h = await planContentHash(plan.id, normalizedTasks);
-        if (active) setCurrentHash(h);
+        if (active && mountedRef.current) setCurrentHash({ key: targetKey, value: h });
       } else if (kind === "decision" && decision) {
         const h = await decisionContentHash(decision.todo.id, decision.todo.title, decision.ask);
-        if (active) setCurrentHash(h);
+        if (active && mountedRef.current) setCurrentHash({ key: targetKey, value: h });
       }
     };
     void compute();
     return () => {
       active = false;
     };
-  }, [kind, plan, normalizedTasks, decision]);
+  }, [targetKey, kind, plan, normalizedTasks, decision]);
 
   const runReview = useCallback(async (forceRefresh: boolean) => {
+    if (!mountedRef.current || loadingRef.current) return;
     const req = kind === "plan" && plan
       ? {
         kind: "plan" as const,
@@ -128,25 +143,27 @@ export default function SecondOpinionPanel({
     const controller = new AbortController();
     abortRef.current = controller;
     const seq = ++reqSeq.current;
+    loadingRef.current = true;
     setLoading(true);
     setError(null);
     try {
-      const res = await requestSecondOpinion(req, manager ?? decision?.todo.manager, controller.signal);
-      if (seq !== reqSeq.current || controller.signal.aborted) return;
+      const res = await requestSecondOpinion(req, effectiveManager || undefined, controller.signal);
+      if (!mountedRef.current || seq !== reqSeq.current || controller.signal.aborted) return;
       setOpinion(res);
       setShowUncovered(res.outcome === "no_blocking_found");
     } catch (e) {
-      if (seq !== reqSeq.current || controller.signal.aborted) return;
+      if (!mountedRef.current || seq !== reqSeq.current || controller.signal.aborted) return;
       setError(formatError(e));
     } finally {
       if (seq === reqSeq.current) {
-        setLoading(false);
+        loadingRef.current = false;
+        if (mountedRef.current) setLoading(false);
       }
     }
-  }, [kind, plan, draftTasks, decision, manager]);
+  }, [kind, plan, draftTasks, decision, effectiveManager]);
 
   const runReviewRef = useRef(runReview);
-  useEffect(() => {
+  useLayoutEffect(() => {
     runReviewRef.current = runReview;
   });
 
@@ -154,10 +171,10 @@ export default function SecondOpinionPanel({
     abortRef.current?.abort();
     abortRef.current = null;
     reqSeq.current += 1;
+    loadingRef.current = false;
     setOpinion(null);
     setError(null);
     setLoading(false);
-    setCurrentHash("");
     setShowUncovered(true);
     if (autoRun) {
       void runReviewRef.current(false);
@@ -166,10 +183,12 @@ export default function SecondOpinionPanel({
       abortRef.current?.abort();
       abortRef.current = null;
       reqSeq.current += 1;
+      loadingRef.current = false;
     };
   }, [targetKey, autoRun]);
 
-  const stale = Boolean(opinion && currentHash && opinion.content_hash !== currentHash);
+  const activeHash = currentHash.key === targetKey ? currentHash.value : "";
+  const stale = Boolean(opinion && activeHash && opinion.content_hash !== activeHash);
   const uncovered = opinion?.uncovered_scope ?? [];
   const findings = opinion?.findings ?? [];
 

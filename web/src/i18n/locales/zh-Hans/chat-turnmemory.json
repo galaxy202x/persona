@@ -2,7 +2,6 @@
   "capsule_other": "已参考 {count} 条记忆",
   "region_label": "本轮参考记忆",
   "source_local_kb": "本地知识库",
-  "source_hindsight": "Hindsight",
   "source_project_shared": "项目共享",
   "source_memory": "记忆"
 }

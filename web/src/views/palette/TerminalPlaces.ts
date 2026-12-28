@@ -4,7 +4,8 @@
 // its idle chunk.
 import { t } from "../../i18n";
 import { machineWithHub } from "../../lib/mesh";
-import type { MachinePanes, PaletteCommand, PlaceInput } from "../../lib/palette";
+import type { PaletteCommand, PlaceInput } from "../../lib/palette";
+import type { MachinePanes } from "../../lib/palette-search";
 import type { Route } from "../../lib/router";
 import type { Machine } from "../../lib/types";
 import { placeWords } from "./PlaceWords";

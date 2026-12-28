@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { IncomingCall } from "./IncomingCall";
 
 const hub = vi.hoisted(() => ({ handlers: [] as ((m: Record<string, unknown>) => void)[], calls: [] as [string, unknown][], answer: null as unknown, view: {} as Record<string, unknown> }));
@@ -50,6 +50,14 @@ beforeEach(() => {
   hub.calls = [];
   hub.answer = null;
   hub.view = { id: "call_1", title: "云账单扣费失控", state: "ringing", machine_id: "server", conversation_id: "conv_1" };
+  vi.mocked(api).mockImplementation(async (path: string, init?: { method?: string; json?: unknown }) => {
+    hub.calls.push([path, init?.json]);
+    if (init?.method === "POST") {
+      if (hub.answer) throw hub.answer;
+      return {};
+    }
+    return hub.view;
+  });
   asked.voice = [];
   asked.went = [];
   notes.posted = [];
@@ -185,6 +193,106 @@ describe("the incoming call", () => {
         await vi.advanceTimersByTimeAsync(2_000);
       });
       expect(fallbacks).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deduplicates rapid double-clicks on Answer before React re-renders", async () => {
+    let resolveAnswer!: () => void;
+    const microFlush = async () => {
+      for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+    };
+    act(() => root.render(<IncomingCall id="call_1" onGone={gone} />));
+    await microFlush();
+
+    vi.mocked(api).mockImplementation(async (path: string, init?: { method?: string; json?: unknown }) => {
+      hub.calls.push([path, init?.json]);
+      if (init?.method === "POST") {
+        await new Promise<void>((r) => { resolveAnswer = r; });
+        return {};
+      }
+      return hub.view;
+    });
+
+    const answerBtn = host.querySelector<HTMLButtonElement>('[data-testid="incoming-call-answer"]')!;
+    act(() => {
+      answerBtn.click();
+      answerBtn.click();
+    });
+    const postCalls = hub.calls.filter(([p, body]) => p === "/assistant/calls/call_1/state" && (body as { state?: string })?.state === "answered");
+    expect(postCalls).toHaveLength(1);
+
+    await act(async () => { resolveAnswer(); });
+    await microFlush();
+    expect(asked.went).toHaveLength(1);
+    expect(asked.voice).toHaveLength(1);
+  });
+
+  it("drops a late answer settlement if the call is unmounted or replaced while answering", async () => {
+    let resolveAnswer!: () => void;
+    const microFlush = async () => {
+      for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+    };
+    vi.mocked(api).mockImplementation(async (path: string, init?: { method?: string; json?: unknown }) => {
+      hub.calls.push([path, init?.json]);
+      if (init?.method === "POST") {
+        await new Promise<void>((r) => { resolveAnswer = r; });
+        return {};
+      }
+      if (path.endsWith("/call_2")) {
+        return { id: "call_2", title: "Second call", state: "ringing", machine_id: "server", conversation_id: "conv_2" };
+      }
+      return hub.view;
+    });
+
+    act(() => root.render(<IncomingCall id="call_1" onGone={gone} />));
+    await microFlush();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="incoming-call-answer"]')!.click());
+
+    // Switch to call_2 before call_1's answer POST resolves.
+    act(() => root.render(<IncomingCall id="call_2" onGone={gone} />));
+    await microFlush();
+    expect(card()?.textContent).toContain("Second call");
+
+    await act(async () => { resolveAnswer(); });
+    await microFlush();
+    expect(asked.went).toEqual([]);
+    expect(asked.voice).toEqual([]);
+    expect(gone).not.toHaveBeenCalled();
+  });
+
+  it("resets stale call state and elsewhere phase when switching to a new call id", async () => {
+    vi.useFakeTimers();
+    try {
+      const microFlush = async () => {
+        for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+      };
+      let resolveCall2!: (v: unknown) => void;
+      vi.mocked(api).mockImplementation(async (path: string) => {
+        if (path.endsWith("/call_2")) return new Promise((resolve) => { resolveCall2 = resolve; });
+        return hub.view;
+      });
+
+      act(() => root.render(<IncomingCall id="call_1" onGone={gone} />));
+      await microFlush();
+      tell("answered");
+      expect(card()?.getAttribute("data-phase")).toBe("elsewhere");
+
+      // Switch to call_2 while call_1 was in the 2 s "elsewhere" phase.
+      act(() => root.render(<IncomingCall id="call_2" onGone={gone} />));
+      expect(card()).toBeNull();
+
+      await act(async () => {
+        resolveCall2({ id: "call_2", title: "Second call", state: "ringing", machine_id: "server", conversation_id: "conv_2" });
+      });
+      await microFlush();
+      expect(card()?.getAttribute("data-phase")).toBe("ringing");
+      expect(card()?.textContent).toContain("Second call");
+
+      // Advancing past ELSEWHERE_MS must not dismiss call_2.
+      act(() => vi.advanceTimersByTime(2_500));
+      expect(gone).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

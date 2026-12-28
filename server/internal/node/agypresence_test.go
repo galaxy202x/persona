@@ -77,11 +77,8 @@ func TestHerdrCoreAgyTerminal(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	id := otherSession(a)
 	n.mu.Lock()
-	n.agents[id] = a
-	if n.hostAgents == nil {
-		n.hostAgents = map[string][]host.Agent{}
-	}
-	n.hostAgents[host.HerdrCore] = []host.Agent{a}
+	seedLiveAgentLocked(n, id, a)
+	n.hostBook.AcceptAnswer(host.HerdrCore, 1, []host.Agent{a}, nil)
 	n.mu.Unlock()
 	if got := n.agyConversation(id, a.PaneID); got != agyTestID {
 		t.Fatalf("herdr-core pane conversation %q, want %q", got, agyTestID)
@@ -111,6 +108,22 @@ func TestAgyCompanionRowCallsGoToItsPane(t *testing.T) {
 	}
 	if pane, _, held := n.agyOpenCall("session.items", acpRow); held || pane != "" {
 		t.Fatal("a read of the companion's row was taken from the companion")
+	}
+}
+
+// A message addressed to one conversation is refused, with nothing typed, when the pane has another one open.
+func TestAgyPaneSendRefusesAnotherConversationsEcho(t *testing.T) {
+	n, f, home := herdrNode(t)
+	seedAgents(t, n, f, agyTestAgent(agyTestPane, home, agyTestID))
+	stubAgyNativePrompt(t, n, f, agyTestPane, agyTestID)
+	a, ok := n.agent(agyTestRow)
+	if !ok {
+		t.Fatal("pane agent missing")
+	}
+	_, err, handled := n.workAgentCalls(context.Background(), "session.send", agyTestRow, a, json.RawMessage(`{"text":"hello"}`),
+		paneMessage{Text: "hello", EchoSession: agyAgent + "-" + agyOtherTestID})
+	if !handled || refusalCode(err) != proto.CodeStaleRoute || len(f.trace("agent.prompt")) != 0 {
+		t.Fatalf("handled=%v err=%v prompts=%v", handled, err, f.trace("agent.prompt"))
 	}
 }
 

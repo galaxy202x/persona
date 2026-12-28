@@ -219,7 +219,7 @@ func runListenE2E(t *testing.T, url, keyFile, model string, listen bool, call e2
 	var logBuf bytes.Buffer
 	var logMu sync.Mutex
 	hub := agentHub(t)
-	cfg := Config{Providers: []Provider{{ID: "e2e", URL: url, Dialect: DialectLive, KeyFile: keyFile, Models: []string{model},
+	cfg := Config{Providers: []Provider{{ID: "e2e", URL: url, Dialect: DialectLive, Key: keyFile, Models: []string{model},
 		InputRate: 24000, Tools: new(true)}}}
 	withAvatar(&cfg)
 	cfg.AvatarListen, cfg.AvatarListenModels = listen, []string{model}

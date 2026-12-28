@@ -795,4 +795,398 @@ describe("ReviewsPage Review Center Workspace", () => {
     expect(contexts[0].text).not.toContain("这条已解决不应打包");
     expect(storedPageDraft(draftKey)).toContain("2");
   });
+
+  it("drops out-of-order listReviewShares, blocks duplicate handoff-all submits, and aborts handoff navigation when switching reviews mid-flight", async () => {
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      const promise = new Promise<T>((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+    const makeSummary = (id: string, title: string, unread = 1) => ({
+      id,
+      token_preview: `${id}…tok`,
+      title,
+      source_machine: "m1",
+      source_session: `sess_${id}`,
+      source_item_id: `/docs/${id}.md`,
+      has_passcode: false,
+      locked: false,
+      status: "active" as const,
+      expires_at: null,
+      revoked_at: null,
+      created_at: "2026-12-07T01:00:00Z",
+      updated_at: "2026-12-07T01:00:00Z",
+      comment_count: 1,
+      unread_comment_count: unread,
+      open_comment_count: 1,
+      resolved_comment_count: 0,
+      asset_count: 0,
+    });
+    const commentFor = (id: string) => ({
+      id: `cmt_${id}`,
+      parent_id: null,
+      section_key: "sec-1",
+      section_label: "一、原则",
+      author_name: "Reviewer",
+      author_role: "reviewer" as const,
+      visibility: "public" as const,
+      resolution_status: "open" as const,
+      body: `Fix ${id}`,
+      created_at: "2026-12-07T01:01:00Z",
+    });
+
+    const listGates = [deferred<Response>(), deferred<Response>()];
+    const handoffPatchGate = deferred<Response>();
+    let listCalls = 0;
+    let handoffPatches = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = new URL(String(input), "http://localhost");
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (u.pathname === "/api/v1/review-shares" && method === "GET") {
+          const idx = listCalls++;
+          if (idx < listGates.length) return listGates[idx]!.promise;
+          return Promise.resolve(jsonResp({ reviews: [makeSummary("rev_a", "Fresh Title A"), makeSummary("rev_b", "Title B")] }));
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_a" && method === "GET") {
+          return Promise.resolve(jsonResp({
+            review: { ...makeSummary("rev_a", "Fresh Title A"), markdown: "# A" },
+            assets: [],
+            invites: [],
+            section_titles: { "sec-1": "一、原则" },
+            comments: [commentFor("rev_a")],
+            events: [],
+          }));
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_b" && method === "GET") {
+          return Promise.resolve(jsonResp({
+            review: { ...makeSummary("rev_b", "Title B"), markdown: "# B" },
+            assets: [],
+            invites: [],
+            section_titles: { "sec-1": "一、原则" },
+            comments: [commentFor("rev_b")],
+            events: [],
+          }));
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_a/comments/cmt_rev_a/resolution" && method === "PATCH") {
+          handoffPatches++;
+          return handoffPatchGate.promise;
+        }
+        if (u.pathname.endsWith("/seen") && method === "POST") {
+          return Promise.resolve(jsonResp({}, 500));
+        }
+        return Promise.resolve(jsonResp({}));
+      }),
+    );
+
+    const draftKeyA = "m1/sess_rev_a";
+    storeDraft(draftKeyA, "");
+    for (const ctx of getContexts(draftKeyA)) removeContext(draftKeyA, ctx.id);
+
+    await act(async () => root.render(<ReviewsPage selectedId="rev_a" onToggleSidebar={() => {}} />));
+    await waitFor(() => host.textContent?.includes(t("review-sharing.handoff_all_to_ai", { count: 1 })) ?? false);
+
+    // Double-click handoff-all synchronously: must issue only 1 PATCH.
+    const batchBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === t("review-sharing.handoff_all_to_ai", { count: 1 }),
+    )!;
+    await act(async () => {
+      batchBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      batchBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(handoffPatches).toBe(1);
+
+    // Switch to rev_b while rev_a's handoff PATCH is still pending.
+    await act(async () => root.render(<ReviewsPage selectedId="rev_b" onToggleSidebar={() => {}} />));
+    await waitFor(() => host.textContent?.includes("Fix rev_b") ?? false);
+
+    // Resolve rev_a's PATCH late (triggers a second loadList call): must NOT write rev_a's draft/context or navigate away!
+    await act(async () =>
+      handoffPatchGate.resolve(
+        jsonResp({
+          comment: { ...commentFor("rev_a"), resolution_status: "in_progress" },
+          event: { id: "ev_a", snapshot_id: "rev_a", comment_id: "cmt_rev_a", actor_role: "owner", actor_name: "作者", event_kind: "handoff_session", created_at: "2026-12-07T01:05:00Z" },
+        }),
+      ),
+    );
+    await flush();
+
+    expect(getContexts(draftKeyA)).toHaveLength(0);
+    expect(storedPageDraft(draftKeyA)).toBe("");
+
+    // Resolve newer list (listGates[1]) BEFORE older list (listGates[0]): older list must NOT overwrite newer title!
+    await act(async () =>
+      listGates[1]!.resolve(jsonResp({ reviews: [makeSummary("rev_a", "Newer List Title"), makeSummary("rev_b", "Title B")] })),
+    );
+    await flush();
+    expect(host.textContent).toContain("Newer List Title");
+
+    await act(async () =>
+      listGates[0]!.resolve(jsonResp({ reviews: [makeSummary("rev_a", "Stale List Title"), makeSummary("rev_b", "Title B")] })),
+    );
+    await flush();
+    expect(host.textContent).toContain("Newer List Title");
+    expect(host.textContent).not.toContain("Stale List Title");
+  });
+
+  it("preserves list sequence, handoff/digest duplicate guards, and review-switch fencing across seeded interleavings", async () => {
+    const mulberry32 = (seed: number) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let value = state;
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+        return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const reviewIds = ["rev_1", "rev_2", "rev_3"] as const;
+    const makeSummary = (id: string, ver: number) => ({
+      id,
+      token_preview: `${id}…t`,
+      title: `Doc-${id}-v${ver}`,
+      source_machine: "m1",
+      source_session: `sess_${id}`,
+      source_item_id: `/docs/${id}.md`,
+      has_passcode: false,
+      locked: false,
+      status: "active" as const,
+      expires_at: null,
+      revoked_at: null,
+      created_at: "2026-12-07T01:00:00Z",
+      updated_at: "2026-12-07T01:00:00Z",
+      comment_count: 1,
+      unread_comment_count: 1,
+      open_comment_count: 1,
+      resolved_comment_count: 0,
+      asset_count: 0,
+    });
+    const commentFor = (id: string) => ({
+      id: `cmt_${id}`,
+      parent_id: null,
+      section_key: "sec-1",
+      section_label: "一、原则",
+      author_name: "Reviewer",
+      author_role: "reviewer" as const,
+      visibility: "public" as const,
+      resolution_status: "open" as const,
+      body: `Body-${id}`,
+      created_at: "2026-12-07T01:01:00Z",
+    });
+
+    const hits = {
+      switchDuringPendingHandoff: 0,
+      abaSwitch: 0,
+      staleHandoffNavigationBlocked: 0,
+      duplicateHandoffBlocked: 0,
+      outOfOrderListDropped: 0,
+      currentHandoffSucceeded: 0,
+      unmountSettledSafely: 0,
+    };
+
+    for (let seed = 1; seed <= 12; seed++) {
+      const rng = mulberry32(seed * 7919);
+
+      type OpKind = "list" | "detail" | "handoff";
+      interface PendingOp {
+        kind: OpKind;
+        reviewId?: string;
+        epoch: number;
+        ver: number;
+        resolve: (r: Response) => void;
+      }
+
+      const pending: PendingOp[] = [];
+      let currentId: string = reviewIds[seed % reviewIds.length]!;
+      let prevId = "";
+      let epoch = 1;
+      let listVer = 0;
+      let appliedListVer = 0;
+      let mounted = true;
+      let handoffPatchesInEpoch = 0;
+
+      for (const id of reviewIds) {
+        const key = `m1/sess_${id}`;
+        storeDraft(key, "");
+        for (const ctx of getContexts(key)) removeContext(key, ctx.id);
+      }
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const u = new URL(String(input), "http://localhost");
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (u.pathname === "/api/v1/review-shares" && method === "GET") {
+            const ver = ++listVer;
+            return new Promise<Response>((resolve) => {
+              pending.push({ kind: "list", epoch, ver, resolve });
+            });
+          }
+          const detailMatch = u.pathname.match(/^\/api\/v1\/review-shares\/([^/]+)$/);
+          if (detailMatch && method === "GET") {
+            return new Promise<Response>((resolve) => {
+              pending.push({ kind: "detail", reviewId: detailMatch[1], epoch, ver: 1, resolve });
+            });
+          }
+          const patchMatch = u.pathname.match(/^\/api\/v1\/review-shares\/([^/]+)\/comments\/[^/]+\/resolution$/);
+          if (patchMatch && method === "PATCH") {
+            if (patchMatch[1] === currentId) handoffPatchesInEpoch++;
+            return new Promise<Response>((resolve) => {
+              pending.push({ kind: "handoff", reviewId: patchMatch[1], epoch, ver: 1, resolve });
+            });
+          }
+          if (u.pathname.endsWith("/seen") && method === "POST") {
+            return Promise.resolve(jsonResp({}, 500));
+          }
+          return Promise.resolve(jsonResp({}));
+        }),
+      );
+
+      const settle = async (idx: number) => {
+        const [op] = pending.splice(idx, 1);
+        if (!op) return;
+        const stale = !mounted || op.epoch !== epoch;
+
+        if (op.kind === "list") {
+          const isLatestList = mounted && op.ver === listVer;
+          await act(async () =>
+            op.resolve(jsonResp({ reviews: reviewIds.map((id) => makeSummary(id, op.ver)) })),
+          );
+          await flush();
+          if (!mounted) {
+            hits.unmountSettledSafely++;
+            return;
+          }
+          const asideText = host.querySelector("aside")?.textContent ?? "";
+          if (isLatestList) {
+            appliedListVer = op.ver;
+            expect(asideText).toContain(`Doc-rev_1-v${op.ver}`);
+          } else {
+            hits.outOfOrderListDropped++;
+            if (appliedListVer > 0) {
+              expect(asideText).toContain(`Doc-rev_1-v${appliedListVer}`);
+            }
+            expect(asideText).not.toContain(`Doc-rev_1-v${op.ver}`);
+          }
+        } else if (op.kind === "detail") {
+          const id = op.reviewId!;
+          await act(async () =>
+            op.resolve(
+              jsonResp({
+                review: { ...makeSummary(id, 1), markdown: `# ${id}` },
+                assets: [],
+                invites: [],
+                section_titles: { "sec-1": "一、原则" },
+                comments: [commentFor(id)],
+                events: [],
+              }),
+            ),
+          );
+          await flush();
+          if (!mounted) hits.unmountSettledSafely++;
+        } else if (op.kind === "handoff") {
+          const id = op.reviewId!;
+          const draftKey = `m1/sess_${id}`;
+          storeDraft(draftKey, "");
+          for (const ctx of getContexts(draftKey)) removeContext(draftKey, ctx.id);
+          await act(async () =>
+            op.resolve(
+              jsonResp({
+                comment: { ...commentFor(id), resolution_status: "in_progress" },
+                event: { id: `ev_${id}`, snapshot_id: id, comment_id: `cmt_${id}`, actor_role: "owner", actor_name: "作者", event_kind: "handoff_session", created_at: "2026-12-07T01:05:00Z" },
+              }),
+            ),
+          );
+          await flush();
+          if (stale) {
+            expect(getContexts(draftKey).length, `seed=${seed}: stale handoff wrote context`).toBe(0);
+            expect(storedPageDraft(draftKey), `seed=${seed}: stale handoff wrote draft`).toBe("");
+            if (!mounted) hits.unmountSettledSafely++;
+            else hits.staleHandoffNavigationBlocked++;
+          } else {
+            expect(getContexts(draftKey).length).toBe(1);
+            expect(storedPageDraft(draftKey)).not.toBe("");
+            hits.currentHandoffSucceeded++;
+          }
+        }
+      };
+
+      const ensureDetailLoaded = async () => {
+        const idx = pending.findIndex((p) => p.epoch === epoch && p.kind === "detail");
+        if (idx >= 0) await settle(idx);
+      };
+
+      await act(async () => root.render(<ReviewsPage selectedId={currentId} onToggleSidebar={() => {}} />));
+      await flush();
+      await ensureDetailLoaded();
+
+      for (let step = 0; step < 8; step++) {
+        const roll = rng();
+        if (roll < 0.38) {
+          await ensureDetailLoaded();
+          const btn = [...host.querySelectorAll("button")].find(
+            (b) => b.textContent?.trim() === t("review-sharing.handoff_all_to_ai", { count: 1 }),
+          );
+          if (btn && !pending.some((p) => p.epoch === epoch && p.kind === "handoff")) {
+            const before = handoffPatchesInEpoch;
+            await act(async () => {
+              btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              btn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+            });
+            expect(handoffPatchesInEpoch).toBe(before + 1);
+            hits.duplicateHandoffBlocked++;
+          }
+        } else if (roll < 0.72) {
+          if (pending.some((p) => p.epoch === epoch && p.kind === "handoff")) hits.switchDuringPendingHandoff++;
+          const others = reviewIds.filter((id) => id !== currentId);
+          const nextId = prevId && prevId !== currentId && rng() < 0.5 ? prevId : others[Math.floor(rng() * others.length)]!;
+          if (nextId === prevId) hits.abaSwitch++;
+          prevId = currentId;
+          currentId = nextId;
+          epoch++;
+          handoffPatchesInEpoch = 0;
+          await act(async () => root.render(<ReviewsPage selectedId={currentId} onToggleSidebar={() => {}} />));
+          await flush();
+        } else if (pending.length > 0) {
+          // Prefer settling newest list before oldest when >=2 lists exist
+          const lists = pending.map((op, i) => ({ op, i })).filter((x) => x.op.kind === "list").sort((a, b) => b.op.ver - a.op.ver);
+          if (lists.length >= 2 && rng() < 0.7) {
+            await settle(lists[0]!.i);
+            const olderIdx = pending.findIndex((p) => p.kind === "list" && p.ver < listVer);
+            if (olderIdx >= 0) await settle(olderIdx);
+          } else {
+            const staleIdx = pending.findIndex((p) => p.epoch !== epoch && p.kind === "handoff");
+            const idx = staleIdx >= 0 && rng() < 0.7 ? staleIdx : Math.floor(rng() * pending.length);
+            await settle(idx);
+          }
+        }
+      }
+
+      if (seed % 3 === 0 && pending.length > 0) {
+        mounted = false;
+        act(() => root.unmount());
+        while (pending.length > 0) await settle(0);
+      } else {
+        while (pending.length > 0) {
+          const lists = pending.map((op, i) => ({ op, i })).filter((x) => x.op.kind === "list").sort((a, b) => b.op.ver - a.op.ver);
+          if (lists.length >= 2) await settle(lists[0]!.i);
+          else await settle(0);
+        }
+        mounted = false;
+        act(() => root.unmount());
+      }
+      root = createRoot(host);
+    }
+
+    expect(hits.duplicateHandoffBlocked).toBeGreaterThanOrEqual(5);
+    expect(hits.switchDuringPendingHandoff).toBeGreaterThanOrEqual(3);
+    expect(hits.abaSwitch).toBeGreaterThanOrEqual(3);
+    expect(hits.staleHandoffNavigationBlocked).toBeGreaterThanOrEqual(3);
+    expect(hits.outOfOrderListDropped).toBeGreaterThanOrEqual(2);
+    expect(hits.currentHandoffSucceeded).toBeGreaterThanOrEqual(1);
+    expect(hits.unmountSettledSafely).toBeGreaterThanOrEqual(2);
+  });
 });

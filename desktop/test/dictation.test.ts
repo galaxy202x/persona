@@ -11,7 +11,8 @@ import { DesktopDictation, dictationHelperPath } from "../src/dictation.js";
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough(); stdout = new PassThrough(); stderr = new PassThrough(); killed = false;
-  kill() { this.killed = true; return true; }
+  signals: (NodeJS.Signals | number | undefined)[] = [];
+  kill(signal?: NodeJS.Signals | number) { this.killed = true; this.signals.push(signal); return true; }
   emitEvent(event: object) { this.stdout.write(JSON.stringify(event) + "\n"); }
 }
 test("helper events, exclusivity, stop and cleanup", () => {
@@ -339,6 +340,102 @@ test("bounded state-machine interleavings preserve single-terminal and crash-vs-
   assert.ok(stopDoneTerminals >= 5, `expected >=5 stop/exit-0 terminals, got ${stopDoneTerminals}`);
   assert.ok(explicitTerminals >= 10, `expected >=10 explicit terminals, got ${explicitTerminals}`);
   assert.ok(cancelledSessions >= 5, `expected >=5 cancelled sessions, got ${cancelledSessions}`);
+});
+
+test("terminal done/error events escalate hung helpers from SIGTERM to SIGKILL and skip SIGKILL after clean exit", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const children: FakeChild[] = [];
+  const events: object[] = [];
+  const controller = new DesktopDictation(
+    e => events.push(e),
+    "helper",
+    () => {
+      const c = new FakeChild();
+      children.push(c);
+      return c as unknown as ChildProcessWithoutNullStreams;
+    },
+    () => true,
+  );
+
+  // 1. Helper emits "done" then hangs ignoring SIGTERM -> must escalate to SIGKILL.
+  assert.equal(controller.start("en-US"), true);
+  const hungDone = children[0]!;
+  hungDone.emitEvent({ type: "done", text: "finished" });
+  assert.deepEqual(hungDone.signals, [undefined]);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(hungDone.signals, [undefined, "SIGKILL"]);
+
+  // 2. Helper emits "error" and exits cleanly on SIGTERM -> must NOT send SIGKILL.
+  assert.equal(controller.start("en-US"), true);
+  const cleanErr = children[1]!;
+  cleanErr.emitEvent({ type: "error", code: "audio-capture" });
+  assert.deepEqual(cleanErr.signals, [undefined]);
+  cleanErr.emit("exit", 0, "SIGTERM");
+  t.mock.timers.tick(2000);
+  assert.deepEqual(cleanErr.signals, [undefined]);
+
+  // 3. Spawned child emitting "error" event must be terminated rather than orphaned.
+  assert.equal(controller.start("en-US"), true);
+  const errored = children[2]!;
+  errored.emit("error", new Error("pipe broken"));
+  assert.equal(errored.killed, true);
+  assert.deepEqual(errored.signals, ["SIGKILL"]);
+});
+
+test("seeded interleavings: every retired dictation helper either exits cleanly or receives SIGKILL with no lingering listeners", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (let seed = 1; seed <= 40; seed++) {
+    let state = (seed * 2654435761) >>> 0;
+    const rand = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state;
+    };
+    const tracked: { child: FakeChild; exited: boolean }[] = [];
+    const controller = new DesktopDictation(
+      () => {},
+      "helper",
+      () => {
+        const child = new FakeChild();
+        tracked.push({ child, exited: false });
+        return child as unknown as ChildProcessWithoutNullStreams;
+      },
+      () => true,
+    );
+
+    for (let step = 0; step < 10; step++) {
+      const op = rand() % 7;
+      const latest = tracked.at(-1);
+      if (op === 0) {
+        controller.start("en-US");
+      } else if (op === 1 && latest) {
+        latest.child.emitEvent({ type: "done", text: `d-${step}` });
+      } else if (op === 2 && latest) {
+        latest.child.emitEvent({ type: "error", code: "failed" });
+      } else if (op === 3 && latest) {
+        latest.child.emit("error", new Error("io"));
+      } else if (op === 4) {
+        controller.stop();
+      } else if (op === 5) {
+        controller.cancel();
+      } else if (op === 6 && latest && !latest.exited) {
+        latest.exited = true;
+        latest.child.emit("exit", 0, null);
+      }
+      if ((rand() & 1) === 1) t.mock.timers.tick(500);
+    }
+    controller.cancel();
+    t.mock.timers.tick(3000);
+
+    for (const item of tracked) {
+      if (!item.exited) {
+        assert.equal(
+          item.child.signals.includes("SIGKILL"),
+          true,
+          `seed=${seed}: non-exited helper must eventually receive SIGKILL, saw ${JSON.stringify(item.child.signals)}`,
+        );
+      }
+    }
+  }
 });
 
 const hasSwift = process.platform === "darwin" && spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status === 0;

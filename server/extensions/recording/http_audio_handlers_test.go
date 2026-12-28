@@ -769,4 +769,219 @@ func TestAudioSocketRefusalsAreFatalFrames(t *testing.T) {
 	}
 }
 
+func dialAudioWSWithOptions(t *testing.T, srv *httptest.Server, id string, opts *websocket.DialOptions) *audioWSClient {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/recordings/"+id+"/audio", opts)
+	if err != nil {
+		t.Fatalf("dial audio socket: %v (resp=%v)", err, resp)
+	}
+	t.Cleanup(func() { _ = c.CloseNow() })
+	return &audioWSClient{t: t, c: c}
+}
+
+func withAudioKeepaliveTimings(t *testing.T, pingEvery, pingWait, silentMost time.Duration) {
+	t.Helper()
+	oldEvery, oldWait, oldSilent := audioPingEvery, audioPingWait, audioSilentMost
+	audioPingEvery = pingEvery
+	audioPingWait = pingWait
+	audioSilentMost = silentMost
+	t.Cleanup(func() {
+		audioPingEvery = oldEvery
+		audioPingWait = oldWait
+		audioSilentMost = oldSilent
+	})
+}
+
+func TestAudioSocketKeepalivePingPongAndSilentClosure(t *testing.T) {
+	t.Run("pong keeps idle phone alive past silent timeout", func(t *testing.T) {
+		withAudioKeepaliveTimings(t, 20*time.Millisecond, 15*time.Millisecond, 55*time.Millisecond)
+		docs := audioRecordMeta(audioTestID, docwriter.KindMeeting, 0)
+		app, _ := newAudioApp(t, docs)
+		srv := startAudioServer(t, app)
+
+		pings := make(chan struct{}, 16)
+		p := dialAudioWSWithOptions(t, srv, audioTestID, &websocket.DialOptions{
+			OnPingReceived: func(context.Context, []byte) bool {
+				select {
+				case pings <- struct{}{}:
+				default:
+				}
+				return true
+			},
+		})
+		p.writeText(`{"type":"start","at":0}`)
+		_, raw := p.readRaw()
+		if !strings.Contains(string(raw), `"type":"ready"`) {
+			t.Fatalf("ready = %s", raw)
+		}
+
+		// Background reader lets coder/websocket consume server Pings and answer with Pongs.
+		readCtx, cancelRead := context.WithCancel(context.Background())
+		defer cancelRead()
+		type readDone struct {
+			frames []string
+			status websocket.StatusCode
+			err    error
+		}
+		doneCh := make(chan readDone, 1)
+		go func() {
+			var frames []string
+			for {
+				typ, msg, err := p.c.Read(readCtx)
+				if err != nil {
+					doneCh <- readDone{frames: frames, status: websocket.CloseStatus(err), err: err}
+					return
+				}
+				if typ == websocket.MessageText {
+					frames = append(frames, string(msg))
+				}
+			}
+		}()
+
+		// 4 server pings at 20ms interval exceed the 55ms audioSilentMost window.
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		for seen := 0; seen < 4; seen++ {
+			select {
+			case res := <-doneCh:
+				t.Fatalf("idle responsive phone closed prematurely after %d pings: status=%v err=%v", seen, res.status, res.err)
+			case <-pings:
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for server ping #%d", seen+1)
+			}
+		}
+
+		p.writeText(`{"type":"end","at":1}`)
+		select {
+		case res := <-doneCh:
+			if res.status != websocket.StatusNormalClosure || len(res.frames) != 1 || res.frames[0] != `{"at":1,"type":"ack"}` {
+				t.Fatalf("end after idle keepalive: status=%v frames=%v err=%v", res.status, res.frames, res.err)
+			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for normal close after end")
+		}
+	})
+
+	t.Run("client ping keeps idle phone alive", func(t *testing.T) {
+		withAudioKeepaliveTimings(t, 60*time.Millisecond, 15*time.Millisecond, 55*time.Millisecond)
+		docs := audioRecordMeta(audioTestID, docwriter.KindMeeting, 0)
+		app, _ := newAudioApp(t, docs)
+		srv := startAudioServer(t, app)
+
+		// Drop server-initiated pongs so liveness relies strictly on client Pings
+		// refreshing the server's OnPingReceived timestamp.
+		p := dialAudioWSWithOptions(t, srv, audioTestID, &websocket.DialOptions{
+			OnPingReceived: func(context.Context, []byte) bool { return false },
+		})
+		p.writeText(`{"type":"start","at":0}`)
+		_, raw := p.readRaw()
+		if !strings.Contains(string(raw), `"type":"ready"`) {
+			t.Fatalf("ready = %s", raw)
+		}
+
+		readCtx, cancelRead := context.WithCancel(context.Background())
+		defer cancelRead()
+		type readDone struct {
+			frames []string
+			status websocket.StatusCode
+			err    error
+		}
+		doneCh := make(chan readDone, 1)
+		go func() {
+			var frames []string
+			for {
+				typ, msg, err := p.c.Read(readCtx)
+				if err != nil {
+					doneCh <- readDone{frames: frames, status: websocket.CloseStatus(err), err: err}
+					return
+				}
+				if typ == websocket.MessageText {
+					frames = append(frames, string(msg))
+				}
+			}
+		}()
+
+		tick := time.NewTicker(15 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		for sent := 0; sent < 6; sent++ {
+			select {
+			case res := <-doneCh:
+				t.Fatalf("socket closed despite client pings (#%d): status=%v err=%v", sent, res.status, res.err)
+			case <-tick.C:
+				pingCtx, cancelPing := context.WithTimeout(context.Background(), time.Second)
+				err := p.c.Ping(pingCtx)
+				cancelPing()
+				if err != nil {
+					t.Fatalf("client ping #%d failed: %v", sent+1, err)
+				}
+			case <-deadline.C:
+				t.Fatalf("timed out sending client ping #%d", sent+1)
+			}
+		}
+
+		p.writeText(`{"type":"end","at":2}`)
+		select {
+		case res := <-doneCh:
+			if res.status != websocket.StatusNormalClosure || len(res.frames) != 1 || res.frames[0] != `{"at":2,"type":"ack"}` {
+				t.Fatalf("end after client ping keepalive: status=%v frames=%v err=%v", res.status, res.frames, res.err)
+			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for normal close after end")
+		}
+	})
+
+	t.Run("unresponsive silent peer closes after silent timeout", func(t *testing.T) {
+		withAudioKeepaliveTimings(t, 20*time.Millisecond, 15*time.Millisecond, 55*time.Millisecond)
+		docs := audioRecordMeta(audioTestID, docwriter.KindMeeting, 0)
+		app, _ := newAudioApp(t, docs)
+		srv := startAudioServer(t, app)
+
+		// Peer never replies to server Pings and sends no frames after start.
+		p := dialAudioWSWithOptions(t, srv, audioTestID, &websocket.DialOptions{
+			OnPingReceived: func(context.Context, []byte) bool { return false },
+		})
+		p.writeText(`{"type":"start","at":0}`)
+		_, raw := p.readRaw()
+		if !strings.Contains(string(raw), `"type":"ready"`) {
+			t.Fatalf("ready = %s", raw)
+		}
+
+		closed := make(chan error, 1)
+		readCtx, cancelRead := context.WithTimeout(context.Background(), time.Second)
+		defer cancelRead()
+		go func() {
+			_, _, err := p.c.Read(readCtx)
+			closed <- err
+		}()
+
+		err := <-closed
+		if err == nil || readCtx.Err() != nil {
+			t.Fatalf("unresponsive silent peer was not closed by server before timeout: readErr=%v ctxErr=%v", err, readCtx.Err())
+		}
+
+		// Server must also detach the dead phone socket from app.phones.
+		deadline := time.NewTimer(time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			app.phoneMu.Lock()
+			_, attached := app.phones[audioTestID]
+			app.phoneMu.Unlock()
+			if !attached {
+				break
+			}
+			select {
+			case <-tick.C:
+			case <-deadline.C:
+				t.Fatal("silent phone socket remained attached in app.phones after closure")
+			}
+		}
+	})
+}
+
 var _ = os.Getenv

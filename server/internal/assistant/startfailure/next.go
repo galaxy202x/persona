@@ -1,5 +1,15 @@
 package startfailure
 
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/repositorywire"
+)
+
 // StartingAgain is why a to-do whose Agent is starting is left alone by a new plan and by task_retry alike.
 const StartingAgain = "its agent is starting again already (a Retry, or a new agent on it): wait for how that start ends"
 
@@ -33,6 +43,70 @@ func PlanRefusal(inFlight, gated, keyed, reconnect, remedied, queued bool, retri
 func NextStep(inFlight, gated, keyed, reconnect, remedied, queued bool, retries, most int) (retry, wait bool) {
 	inLine := remedied && queued && !reconnect
 	open := keyed || reconnect || inLine || remedied && retries < most
-	wait = open && (inFlight || inLine)
+	wait = inFlight || inLine
 	return open && !wait && !gated, wait
+}
+
+// ReuseStartPendingReason returns why an existing pending or in-flight launch blocks another plan from taking
+// over the same to-do, or "" when no active start blocks it.
+func ReuseStartPendingReason(requestPending, wsQueuePending, placementPending, reusing bool, heldWhy string, inFlight bool) string {
+	switch {
+	case requestPending:
+		return "an approved start for this request piece is already waiting or its launch is unconfirmed"
+	case wsQueuePending:
+		return "a start for this to-do is already queued for its workspace"
+	case placementPending:
+		return "a start for this to-do is already queued for automatic machine placement"
+	case reusing:
+		return "another plan is starting an agent on it"
+	case heldWhy != "":
+		return heldWhy
+	case inFlight:
+		return StartingAgain
+	default:
+		return ""
+	}
+}
+
+// AutomaticFailureText formats an automatic plan-start refusal in lang.
+func AutomaticFailureText(lang i18n.Lang, err error, unstartable, overlap, invalid bool) string {
+	var message *i18n.Message
+	switch {
+	case unstartable:
+		return err.Error()
+	case overlap:
+		return i18n.T(lang, "assistant-tasks.automatic_start_overlap")
+	case errors.Is(err, context.DeadlineExceeded):
+		return i18n.T(lang, "assistant-tasks.automatic_start_timeout")
+	case errors.As(err, &message) && len(message.Args) == 0:
+		return message.Text(lang)
+	case invalid:
+		return i18n.T(lang, "assistant-tasks.automatic_start_invalid")
+	default:
+		return i18n.T(lang, "assistant-tasks.automatic_start_unavailable")
+	}
+}
+
+// WithDefaultLauncher ensures args carries launcher when args["launcher"] is empty.
+func WithDefaultLauncher(args map[string]string, launcher string) map[string]string {
+	if args["launcher"] != "" {
+		return args
+	}
+	if args == nil {
+		args = map[string]string{}
+	}
+	args["launcher"] = launcher
+	return args
+}
+
+// PlanStartTimeout computes the start deadline including workspace preparation for multi-repo backends.
+func PlanStartTimeout(base time.Duration, resolvedRepos, containerRepos int, hasResolved, hasBackendOp bool) time.Duration {
+	repositories := max(resolvedRepos, containerRepos)
+	if repositories == 0 && !hasResolved && hasBackendOp {
+		repositories = repositorywire.MaxTaskRepositories
+	}
+	if repositories == 0 {
+		return base
+	}
+	return base + assistantwire.BackendWorkspacePrepareTimeout(repositories) + 2*assistantwire.BackendWorkspaceRPCTimeout
 }

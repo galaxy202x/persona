@@ -39,13 +39,46 @@ export struct StarredMessagesSheet {
   @Local private unavailableIds: string[] = [];
   @Local private failedCheckIds: string[] = [];
   @Local private env: NativeEnvironment = nativeEnvironment;
+  private mounted: boolean = false;
+  private reading: boolean = false;
+  private checkSeq: number = 0;
+  private boundScope: string = '';
 
   aboutToAppear(): void {
+    this.mounted = true;
+    this.boundScope = this.model.scope();
+    this.reading = true;
     this.store.startReading(this.model);
   }
 
   aboutToDisappear(): void {
-    this.store.stopReading();
+    this.mounted = false;
+    this.checkSeq++;
+    this.checkingId = '';
+    this.expandedIds = [];
+    this.unavailableIds = [];
+    this.failedCheckIds = [];
+    if (this.reading) {
+      this.reading = false;
+      this.store.stopReading();
+    }
+  }
+
+  @Monitor('model', 'model.profile', 'model.connected', 'model.demo', 'model.features')
+  ownerChanged(): void {
+    if (!this.mounted) return;
+    const nextScope = this.model.scope();
+    const scopeSwitched = nextScope !== this.boundScope;
+    this.boundScope = nextScope;
+    this.checkSeq++;
+    this.checkingId = '';
+    if (scopeSwitched) {
+      this.query = '';
+      this.expandedIds = [];
+      this.unavailableIds = [];
+      this.failedCheckIds = [];
+    }
+    this.store.configure(this.model);
   }
 
   @Computed get matches(): StarredSnapshot[] {
@@ -104,11 +137,21 @@ export struct StarredMessagesSheet {
   }
 
   private async openOriginal(star: StarredSnapshot): Promise<void> {
-    if (this.checkingId === star.id) return;
+    if (!this.mounted || this.checkingId === star.id) return;
+    const ownerModel = this.model;
+    const scope = ownerModel.scope();
+    const generation = ownerModel.connectionGeneration();
+    const seq = ++this.checkSeq;
     this.checkingId = star.id;
     this.failedCheckIds = this.failedCheckIds.filter((id: string) => id !== star.id);
+    const stillOwned = (): boolean =>
+      this.mounted &&
+      seq === this.checkSeq &&
+      this.model === ownerModel &&
+      ownerModel.owns(generation, scope);
     try {
-      const result = await this.store.verifyOriginal(this.model, star);
+      const result = await this.store.verifyOriginal(ownerModel, star);
+      if (!stillOwned()) return;
       if (result === 'verified') {
         Haptics.tap();
         this.onOpenOriginal(star);
@@ -121,8 +164,12 @@ export struct StarredMessagesSheet {
           this.failedCheckIds = this.failedCheckIds.concat([star.id]);
         }
       }
+    } catch (_) {
+      if (stillOwned() && !this.failedCheckIds.includes(star.id)) {
+        this.failedCheckIds = this.failedCheckIds.concat([star.id]);
+      }
     } finally {
-      if (this.checkingId === star.id) this.checkingId = '';
+      if (seq === this.checkSeq) this.checkingId = '';
     }
   }
 

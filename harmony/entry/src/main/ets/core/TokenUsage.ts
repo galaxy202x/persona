@@ -1000,14 +1000,20 @@ export function todayTokensFromUsageDays(raw: Object | null | undefined, nowMs: 
   return total;
 }
 
-function metricsTodayTotal(usageObj: Record<string, Object> | null): number {
-  if (!usageObj) return 0;
-  const rawToday = usageObj['today'];
-  if (typeof rawToday === 'number' && Number.isFinite(rawToday) && rawToday >= 0) {
-    return Math.trunc(rawToday);
+/** UsageCard.today is the hub's day, including both cache counters. Absence is distinct from an idle day. */
+export function metricsTodayTotal(usageObj: Record<string, Object> | null, legacy?: Object): number | null {
+  const raw = usageObj?.['today'] ?? usageObj?.['tokens'] ?? legacy;
+  const today = asObject(raw);
+  if (today) {
+    const reported = ['in', 'out', 'cache_write', 'cache_read', 'input', 'output', 'cacheWrite', 'cacheRead']
+      .some((key: string): boolean => {
+        const value = today[key];
+        return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+      });
+    return reported ? parseUsageTokens(today).total : null;
   }
-  const today = asObject(rawToday);
-  return today ? parseUsageTokens(today).total : 0;
+  const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
 }
 
 /**
@@ -1016,14 +1022,15 @@ function metricsTodayTotal(usageObj: Record<string, Object> | null): number {
 export function todayTokensFromMetrics(raw: Object | null | undefined): number {
   const root = asObject(raw);
   if (!root) return 0;
-  const machines = Array.isArray(root['machines']) ? (root['machines'] as Object[]) : [];
-  let sum = 0;
+  const machines = Array.isArray(root['machines']) ? (root['machines'] as Object[])
+    : Array.isArray(root['cards']) ? (root['cards'] as Object[]) : [];
+  let sum: number | null = null;
   for (const item of machines) {
     const rec = asObject(item);
-    sum += metricsTodayTotal(asObject(rec?.['usage']));
+    const today = metricsTodayTotal(asObject(rec?.['usage']), rec?.['today_tokens']);
+    if (today !== null) sum = (sum ?? 0) + today;
   }
-  if (sum > 0) return sum;
-  return metricsTodayTotal(asObject(root['usage']));
+  return sum ?? metricsTodayTotal(asObject(root['usage'])) ?? 0;
 }
 
 /** Adaptive days range: 140 (20w) on compact phones, 364 (1y, capped to 371) on wide foldables/tablets. */
@@ -1352,7 +1359,7 @@ export interface ResourcesTodaySummary {
  */
 export function evaluateResourcesTodaySummary(
   hours: UsageHoursResponse | null | undefined,
-  machinesTodayFallback: number = 0
+  machinesTodayFallback: number | null = null
 ): ResourcesTodaySummary {
   if (hours && hours.pace) {
     const pace = hours.pace;
@@ -1387,7 +1394,7 @@ export function evaluateResourcesTodaySummary(
       daysWindow: 0
     };
   }
-  if (Number.isFinite(machinesTodayFallback) && machinesTodayFallback > 0) {
+  if (machinesTodayFallback !== null && Number.isFinite(machinesTodayFallback) && machinesTodayFallback >= 0) {
     return {
       todayTokens: Math.max(0, Math.round(machinesTodayFallback)),
       source: 'machines',
@@ -1400,7 +1407,7 @@ export function evaluateResourcesTodaySummary(
   }
   return {
     todayTokens: 0,
-    source: hours ? 'hours' : 'none',
+    source: 'none',
     aheadPercent: null,
     usualByNow: 0,
     usualDay: 0,

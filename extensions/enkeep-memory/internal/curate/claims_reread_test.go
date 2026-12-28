@@ -3,6 +3,7 @@ package curate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -949,17 +950,13 @@ func TestClaimsPartialRefusalRestoresPreRoundGroupsAndCheckpointResume(t *testin
 
 		c.beginDailyClaimsReread(day, "daily/21", "rules/5", "daily-partial-1")
 		runPartial := &store.Run{ID: "daily-partial-1", Counts: map[string]int{}}
-		skippedBefore := countDailySkipped(runPartial.Refusals)
-		if err := c.batch("daily", u, dec, "", 0, runPartial, func(d triage.Decision, part string) error {
+		err := c.batch("daily", u, dec, "", 0, runPartial, func(d triage.Decision, part string) error {
 			return c.digest(context.Background(), partialModel, b, u, d, part, owner, nil, runPartial)
-		}); err != nil {
-			t.Fatalf("partial unreadable batch returned error: %v", err)
+		})
+		if !errors.Is(err, model.ErrUnreadableOutput) || runPartial.Counts["daily_unreadable_pending"] == 0 {
+			t.Fatalf("partial unreadable batch = %v, counts = %+v, want pending work", err, runPartial.Counts)
 		}
-		hadRefusal := countDailySkipped(runPartial.Refusals) > skippedBefore
-		if !hadRefusal {
-			t.Fatalf("expected partial skipped count > 0, got %+v", runPartial.Refusals)
-		}
-		c.finishUnitClaimsReread(unitRef, day, hadRefusal)
+		c.finishUnitClaimsReread(unitRef, day, true)
 
 		// Pre-round Pantry group on id2 (Part 2's entry) MUST be restored with zero net loss!
 		got2 := c.St.S.Entries[id2]

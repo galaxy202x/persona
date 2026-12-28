@@ -2,6 +2,7 @@ package usagesource
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -24,21 +25,57 @@ import (
 // It is the body of Persona's own GET /api/v1/usage/windows: a hub can feed another. window_minutes may be left out when
 // the label ("5h", "7d", "45m") says it.
 type genericAccount struct {
-	ID        string          `json:"id"`
-	Provider  string          `json:"provider"`
-	Name      string          `json:"name"`
-	Plan      string          `json:"plan"`
-	SampledAt *time.Time      `json:"sampled_at"`
-	Stale     bool            `json:"stale"`
-	Windows   []genericWindow `json:"windows"`
+	ID           string          `json:"id"`
+	Provider     string          `json:"provider"`
+	Name         string          `json:"name"`
+	AccountLabel json.RawMessage `json:"account_label"`
+	Plan         string          `json:"plan"`
+	SampledAt    *time.Time      `json:"sampled_at"`
+	Stale        bool            `json:"stale"`
+	Windows      []genericWindow `json:"windows"`
+	// Optional fields from a hub's public answer. Keep accepting generic
+	// sources that use other shapes for these fields.
+	Local         json.RawMessage `json:"local"`
+	StaleAt       json.RawMessage `json:"stale_at"`
+	Problem       json.RawMessage `json:"problem"`
+	Balance       json.RawMessage `json:"balance"`
+	ReadingSource json.RawMessage `json:"reading_source"`
 }
 
 type genericWindow struct {
-	Label         string     `json:"label"`
-	WindowMinutes int        `json:"window_minutes"`
-	UsedPercent   *float64   `json:"used_percent"`
-	ResetsAt      *time.Time `json:"resets_at"`
-	Model         string     `json:"model"`
+	Label          string          `json:"label"`
+	WindowMinutes  int             `json:"window_minutes"`
+	UsedPercent    *float64        `json:"used_percent"`
+	ResetsAt       *time.Time      `json:"resets_at"`
+	Model          string          `json:"model"`
+	Group          json.RawMessage `json:"group"`
+	Exclusive      json.RawMessage `json:"exclusive"`
+	ProtectPercent json.RawMessage `json:"protect_percent"`
+}
+
+// A hub carries a public account label separately from the title. Forward it
+// only for display. A gateway-local ID alone is never a link to a local account.
+func (a genericAccount) forwarded(kept int) *proto.ForwardedUsage {
+	var label string
+	if len(a.AccountLabel) > 0 {
+		_ = json.Unmarshal(a.AccountLabel, &label)
+	}
+	f := &proto.ForwardedUsage{AccountLabel: clip(strings.TrimSpace(label), 128)}
+	if string(a.Local) == "true" && a.ID != "" && a.SampledAt != nil && !a.SampledAt.IsZero() &&
+		a.Balance == nil && a.Problem == nil && a.ReadingSource == nil && kept == len(a.Windows) &&
+		(a.StaleAt == nil || json.Unmarshal(a.StaleAt, &f.StaleAt) == nil) {
+		f.ID = proto.UsageRowID(a.ID)
+		for _, w := range a.Windows {
+			if w.Group != nil || w.Exclusive != nil || w.ProtectPercent != nil {
+				f.ID = ""
+				break
+			}
+		}
+	}
+	if f.ID == "" && f.AccountLabel == "" {
+		return nil
+	}
+	return f
 }
 
 func fetchGeneric(ctx context.Context, c *client, now time.Time) (Result, error) {
@@ -105,7 +142,7 @@ func fetchGeneric(ctx context.Context, c *client, now time.Time) (Result, error)
 			name = provider
 		}
 		acct := proto.UsageAccount{Provider: provider, Name: name, Plan: clip(strings.TrimSpace(a.Plan), 40), Windows: list,
-			SampledAt: sampled, Stale: a.Stale, Ref: a.ID}
+			SampledAt: sampled, Stale: a.Stale, Ref: a.ID, Forwarded: a.forwarded(len(list))}
 		res.Accounts = append(res.Accounts, acct)
 		res.Seen.Accounts++
 		res.Seen.Windows += len(list)

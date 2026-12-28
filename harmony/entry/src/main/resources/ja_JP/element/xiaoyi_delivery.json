@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "xiaoyi_delivery_waiting",
+      "value": "メッセージを一時保存しました。配信状況は Persona で確認できます。"
+    },
+    {
+      "name": "xiaoyi_delivery_failed",
+      "value": "メッセージを届けられませんでした。Persona で詳細を確認してください。"
+    },
+    {
+      "name": "xiaoyi_delivery_pending",
+      "value": "Persona がメッセージを処理中です。会話で配信状況を確認してください。"
+    },
+    {
+      "name": "xiaoyi_delivery_unknown",
+      "value": "配信を確認できません。再送する前に Persona で会話を確認してください。"
+    },
+    {
+      "name": "xiaoyi_delivery_answer_pending",
+      "value": "返信はまだ完了していません。Persona で続きを確認してください。"
+    },
+    {
+      "name": "xiaoyi_delivery_draft",
+      "value": "Persona を開くと、このメモを下書きに追加できます。まだ送信されていません。"
+    },
+    {
+      "name": "xiaoyi_draft_too_long",
+      "value": "メモが長すぎてリンクで下書きに移せません。短くするか、Persona に全文を貼り付けてください。送信されていません。"
+    }
+  ]
+}

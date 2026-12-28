@@ -79,8 +79,8 @@ func TestOmpStartResumeAliasesTheFallback(t *testing.T) {
 	n, _, _, _ := piHerdrNode(t)
 	id := "01c00000-0000-7000-8000-000000000004"
 	n.mu.Lock()
-	n.agents[id] = host.Agent{Agent: ompAgent, PaneID: "w1:p11", AgentStatus: proto.StatusIdle}
-	n.idAlias = map[string]paneAlias{"omp-w1-p11": {id: id, pane: "w1:p11"}}
+	seedLiveAgentLocked(n, id, host.Agent{Agent: ompAgent, PaneID: "w1:p11", AgentStatus: proto.StatusIdle})
+	seedAliasLocked(n, "omp-w1-p11", id, "w1:p11")
 	n.mu.Unlock()
 	res, err := request(t, n, "session.start", map[string]any{"cwd": n.home, "launcher": "omp", "resume_session_id": "omp-w1-p11"})
 	if err != nil {

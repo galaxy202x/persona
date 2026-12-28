@@ -167,7 +167,7 @@ func TestHistoryPlanBackDaysPreservesMessages(t *testing.T) {
 	})
 	ht.plan(true, nil)
 
-	tools := ht.driver
+	tools := ht.driver.control
 	out, err := tools.Call(context.Background(), "kb_history_plan", []byte(`{"source":"chat","back_days":7}`))
 	if err != nil {
 		t.Fatalf("kb_history_plan back_days call: %v", err)

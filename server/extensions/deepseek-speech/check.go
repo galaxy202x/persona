@@ -148,6 +148,27 @@ func (b *board) record(print, service string, err error, latency time.Duration, 
 	b.put(print, service, st)
 }
 
+// recordIfCurrent stores an outcome only while print is still the active
+// configuration generation, preventing late results from an earlier generation
+// from overwriting memory or status.json.
+func (b *board) recordIfCurrent(print, service string, err error, latency time.Duration, source string) {
+	st := &serviceState{At: time.Now().UTC(), OK: err == nil, Latency: latency.Milliseconds(), Source: source}
+	if err != nil {
+		st.Kind = kindOf(err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.print != print {
+		return
+	}
+	if service == serviceASR {
+		b.asr = st
+	} else {
+		b.tts = st
+	}
+	b.save(print, map[string]*serviceState{serviceASR: b.asr, serviceTTS: b.tts})
+}
+
 func (b *board) put(print, service string, st *serviceState) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -167,6 +188,16 @@ func (b *board) save(print string, states map[string]*serviceState) {
 	if b.path == "" {
 		return
 	}
+	// Refuse a symlinked or missing directory so the temp file and rename
+	// cannot be redirected outside the private data directory.
+	dir := filepath.Dir(b.path)
+	if di, err := os.Lstat(dir); err != nil || di.Mode()&os.ModeSymlink != 0 || !di.Mode().IsDir() {
+		return
+	}
+	// Never replace an existing symlink with a rename: fail closed instead.
+	if fi, err := os.Lstat(b.path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return
+	}
 	var kept struct {
 		Print string        `json:"print"`
 		ASR   *serviceState `json:"asr,omitempty"`
@@ -174,6 +205,9 @@ func (b *board) save(print string, states map[string]*serviceState) {
 	}
 	if raw, err := readStatusFile(b.path); err == nil {
 		_ = json.Unmarshal(raw, &kept)
+	} else {
+		// Refuse to merge over or replace an unsafe or oversized existing file.
+		return
 	}
 	if kept.Print != print {
 		kept.ASR, kept.TTS = nil, nil
@@ -186,12 +220,6 @@ func (b *board) save(print string, states map[string]*serviceState) {
 		kept.TTS = st
 	}
 	raw, _ := json.Marshal(kept)
-	// Refuse a symlinked or missing directory so the temp file and rename
-	// cannot be redirected outside the private data directory.
-	dir := filepath.Dir(b.path)
-	if di, err := os.Lstat(dir); err != nil || di.Mode()&os.ModeSymlink != 0 || !di.Mode().IsDir() {
-		return
-	}
 	// A random O_EXCL temp file in the private data directory avoids following
 	// a planted symlink at a fixed ".tmp" path (symlink/TOCTOU hardening).
 	tmp, err := os.CreateTemp(dir, ".status-*.tmp")
@@ -255,10 +283,10 @@ func (pl *Plugin) checkSettings(ctx context.Context, f settingsForm, key string,
 		return wire.SettingsCheckResult{Ok: true}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, checkMost)
+	pctx, cancel := context.WithTimeout(ctx, checkMost)
 	defer cancel()
-	lat, err := probeTTS(ctx, client, key, f.voice())
-	if err == nil || print == pl.board.currentPrint() {
+	lat, err := probeTTS(pctx, client, key, f.voice())
+	if !errors.Is(ctx.Err(), context.Canceled) && (err == nil || print == pl.board.currentPrint()) {
 		if err == nil && sameKey && asr != nil && print != pl.board.currentPrint() {
 			pl.board.put(print, serviceASR, asr)
 		}
@@ -354,26 +382,37 @@ func (pl *Plugin) stateRow(l string, key, service string, st *serviceState) wire
 func (pl *Plugin) statusAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
 	l := pl.uiLang(r)
 	snap := pl.snapshot()
+	print := fingerprint(snap.key, snap.form)
 	if r.Action != "test" || strings.TrimSpace(snap.key) == "" {
 		return &wire.ActionResult{View: pl.statusView(l)}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	now := time.Now()
 	pl.board.mu.Lock()
-	recent := time.Since(pl.board.last) < testInterval
+	recent := now.Sub(pl.board.last) < testInterval
+	prevLast := pl.board.last
 	if !recent {
-		pl.board.last = time.Now()
+		pl.board.last = now
 	}
 	pl.board.mu.Unlock()
 	if recent {
 		return &wire.ActionResult{View: pl.statusView(l)}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, checkMost)
+	pctx, cancel := context.WithTimeout(ctx, checkMost)
 	defer cancel()
-	lat, err := probeTTS(ctx, snap.client, snap.key, snap.form.voice())
+	lat, err := probeTTS(pctx, snap.client, snap.key, snap.form.voice())
+	if errors.Is(ctx.Err(), context.Canceled) {
+		pl.board.mu.Lock()
+		if pl.board.last.Equal(now) {
+			pl.board.last = prevLast
+		}
+		pl.board.mu.Unlock()
+		return nil, ctx.Err()
+	}
 	n := pl.tests.Add(1)
-	pl.board.set(serviceTTS, err, lat, sourceTest)
+	pl.board.recordIfCurrent(print, serviceTTS, err, lat, sourceTest)
 	pl.logf("test %d: synthesis %s", n, outcomeOf(pl.redactError(err), lat))
 
 	toast := message(l, "toast_ok")

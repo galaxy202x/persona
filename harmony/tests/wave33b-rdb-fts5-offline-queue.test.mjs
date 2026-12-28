@@ -287,6 +287,9 @@ registerHooks({
           export const deviceLook = { async forgetHub() {} };
           export class ChatAttachments { static allowHub() {} static async forgetHub() {} static suppressStoredSnapshot() {} static async commitStoredSnapshot() {} }
           export function clearImagePreviews() {}
+          export function getCachedVersionCode() { return 1000000; }
+          export function getCachedBundleInfo() { return { name: 'com.persona.test', versionName: '1.0.0', versionCode: 1000000 }; }
+          export function isDebugBundle() { return false; }
           export const nativeNotifications = { async initialize() {}, async clear() {}, features() { return ['elicitation']; }, receive() {} };
           export const nativeLiveView = { async initialize() {}, async receiveFleetEvent() {}, async syncFromModel() {}, async stopNow() {}, setForeground() {} };
           export function clearWidgetSnapshot() {}
@@ -1465,5 +1468,92 @@ test('OfflineOutboxQueue bounded seeded state-machine model preserves retirement
       }
       assert.equal(retiredWrites, 0, `seed ${seed} step ${step}: storage mutated while scope was retired`);
     }
+  }
+});
+
+test('ClientMessagingController settles cleanly without rejecting when forgetting a Hub during offline drain or Send Now', async () => {
+  const sqliteDb = new DatabaseSync(':memory:');
+  setIndexedArchiveRdbFactoryForTest(async () => createSqliteAdapter(sqliteDb));
+  const model = createClient();
+  await model.initialize({});
+  try {
+    const setupHub = (hubId) => {
+      const profile = new HubProfile(hubId, 'Hub ' + hubId, `https://${hubId}.example.com/`);
+      profile.hubId = hubId;
+      profile.manager = 'mgr1';
+      model.profile = profile;
+      model.profiles = [profile];
+      const convRow = ResourceRow.from({
+        id: 'chat1',
+        session_id: 'chat1',
+        machine_id: 'mac1',
+        title: 'Main Chat',
+        assistant: true,
+        capabilities: { read: true, send: true }
+      }, 'conversation');
+      convRow.group = hubId;
+      convRow.manager = 'mgr1';
+      model.conversations = [convRow];
+      model.selected = convRow;
+      model.decisionReadyTarget = model.target();
+      model.operationState = '';
+      return profile;
+    };
+
+    // 1. Forgetting the Hub while drainAutoSendOfflineQueue has a send in flight must not reject with scope_retired.
+    setupHub('hubDrainForget');
+    model.connected = false;
+    assert.equal(await model.queueOfflineMessage('Auto send before forget', true), true);
+
+    let releaseDrainSend;
+    let drainSendStarted;
+    const drainSendEntered = new Promise((resolve) => { drainSendStarted = resolve; });
+    model.repository = {
+      sessionListRevision: 'r1',
+      async call() { return { interactions: [] }; },
+      async send() {
+        drainSendStarted();
+        await new Promise((resolve) => { releaseDrainSend = resolve; });
+        return { ok: true };
+      },
+      close() {}
+    };
+    model.connected = true;
+
+    const drainPromise = model.drainAutoSendOfflineQueue();
+    await drainSendEntered;
+    await model.forgetProfile('hubDrainForget');
+    releaseDrainSend();
+    await assert.doesNotReject(drainPromise, 'drainAutoSendOfflineQueue must not throw scope_retired after forgetProfile');
+
+    // 2. Forgetting the Hub while sendOfflineQueueItemNow has a send in flight must resolve cleanly (no rejection).
+    setupHub('hubManualForget');
+    model.connected = false;
+    assert.equal(await model.queueOfflineMessage('Manual send before forget', false), true);
+    const manualItemId = model.offlineQueueItems[0].id;
+
+    let releaseManualSend;
+    let manualSendStarted;
+    const manualSendEntered = new Promise((resolve) => { manualSendStarted = resolve; });
+    model.repository = {
+      sessionListRevision: 'r1',
+      async call() { return { interactions: [] }; },
+      async send() {
+        manualSendStarted();
+        await new Promise((resolve) => { releaseManualSend = resolve; });
+        return { ok: true };
+      },
+      close() {}
+    };
+    model.connected = true;
+
+    const manualPromise = model.sendOfflineQueueItemNow(manualItemId);
+    await manualSendEntered;
+    await model.forgetProfile('hubManualForget');
+    releaseManualSend();
+    await assert.doesNotReject(manualPromise, 'sendOfflineQueueItemNow must not throw scope_retired after forgetProfile');
+  } finally {
+    setIndexedArchiveRdbFactoryForTest(undefined);
+    await model.shutdown();
   }
 });

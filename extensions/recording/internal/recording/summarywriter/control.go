@@ -220,6 +220,7 @@ func (s *Service) SetDayRecapTodos(ctx context.Context, id string, version int, 
 			return kbdoc.Commit{}, err
 		}
 		metaChanged := false
+		docChanged := false
 		for _, a := range confirmed {
 			if a.TodoID == "" {
 				continue
@@ -233,10 +234,13 @@ func (s *Service) SetDayRecapTodos(ctx context.Context, id string, version int, 
 			for i := range doc.Actions {
 				if doc.Actions[i].ID == a.ID && doc.Actions[i].TodoID != a.TodoID {
 					doc.Actions[i].TodoID = a.TodoID
+					docChanged = true
 				}
 			}
 		}
-		docChanged := applyKeepRecapTodos(&doc, cur)
+		if applyKeepRecapTodos(&doc, cur) {
+			docChanged = true
+		}
 		out = doc
 		if !docChanged && !metaChanged {
 			return kbdoc.Commit{}, errRecapTodosNoop

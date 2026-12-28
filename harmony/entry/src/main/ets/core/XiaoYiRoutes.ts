@@ -1,6 +1,7 @@
 /** Pure deep-link route parsing and building for XiaoYi, Intents Kit, A2A cards, and Share handoff. */
 
 import { conflictingCardUris, isCardUri, parseCardUri } from './CardRoutes.ts';
+import { utf8Bytes } from './TranscriptCache.ts';
 
 export type XiaoYiDestination =
   | 'assistant'
@@ -373,6 +374,21 @@ export function buildXiaoYiRouteUri(route: XiaoYiRoute): string {
     }
   }
   return built;
+}
+
+/** Draft text is the payload, unlike an optional preview on a navigation link. */
+export function checkedXiaoYiDraftUri(profile: string, manager: string, text: string): string {
+  if (!text || utf8Bytes(text) > MAX_URI_LENGTH || (manager && !profile)) return '';
+  const draft = createXiaoYiRoute('share');
+  draft.profile = profile;
+  draft.manager = manager;
+  draft.text = text;
+  const encoded = buildXiaoYiRouteUri(draft);
+  if (utf8Bytes(encoded) > MAX_URI_LENGTH) return '';
+  const parsed = parseXiaoYiUri(encoded);
+  if (!parsed || parsed.dest !== 'share' || parsed.profile !== profile || parsed.manager !== manager ||
+    parsed.text !== text || parsed.autoStart || utf8Bytes(JSON.stringify(parsed)) > MAX_URI_LENGTH) return '';
+  return encoded;
 }
 
 /** Format incoming shared content into a readable unsent draft without auto-sending. */

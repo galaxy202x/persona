@@ -1,0 +1,23 @@
+{
+  "name": "方針ワークスペース",
+  "description": "方針ごとに概要、決定事項、選んだファイルを整理します。提案を確認し、共有する内容を選べます。",
+  "tags": [
+    "計画",
+    "決定事項",
+    "引き継ぎ"
+  ],
+  "ui": {
+    "workspace": "方針ワークスペース"
+  },
+  "mcp_tools": {
+    "directionworkspace_handoff_brief": {
+      "description": "許可された作業範囲の引き継ぎ概要を読み取ります。"
+    },
+    "directionworkspace_project_projection": {
+      "description": "指定したプロジェクトと紐付けの版で共有が許可された概要を読み取ります。"
+    },
+    "directionworkspace_submit_candidate": {
+      "description": "作業の権限で提案を確認用に提出します。決定事項には理由、成果物には出典と日付（YYYY-MM-DD）が必要です。"
+    }
+  }
+}

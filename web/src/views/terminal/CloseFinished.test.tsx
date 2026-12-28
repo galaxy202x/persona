@@ -116,4 +116,66 @@ describe("Close finished terminals", () => {
     expect(dialog()).toBeNull();
     expect(toasts[1].tone).toBe("error");
   });
+
+  it("ignores rapid double-clicks on start and confirm before React re-renders", async () => {
+    let resolvePreview!: (res: Response) => void;
+    let resolveClose!: (res: Response) => void;
+    const fetch = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => { resolvePreview = r; }))
+      .mockImplementationOnce(() => new Promise<Response>((r) => { resolveClose = r; }));
+    vi.stubGlobal("fetch", fetch);
+
+    act(() => {
+      const startBtn = document.querySelector("[data-start]") as HTMLButtonElement;
+      startBtn.click();
+      startBtn.click();
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    resolvePreview(new Response(JSON.stringify({ closed: [{ pane: "w1:p2", session_id: "stopped-1" }], kept: [], preview: true }), { status: 200 }));
+    await flush();
+    expect(dialog()).not.toBeNull();
+
+    act(() => {
+      const confirmBtn = button(t("terminal-terminalpage.close_finished_confirm"));
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    resolveClose(new Response(JSON.stringify({ closed: [{ pane: "w1:p2", session_id: "stopped-1" }], kept: [] }), { status: 200 }));
+    await flush();
+    expect(toasts).toEqual([{ text: t("terminal-terminalpage.closed_finished", { count: 1 }), tone: "ok" }]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses toast and reload when preview or close settles after unmount", async () => {
+    let resolvePreview!: (res: Response) => void;
+    const fetch = vi.fn().mockImplementationOnce(() => new Promise<Response>((r) => { resolvePreview = r; }));
+    vi.stubGlobal("fetch", fetch);
+
+    act(() => (document.querySelector("[data-start]") as HTMLButtonElement).click());
+    act(() => root.unmount());
+    resolvePreview(new Response(JSON.stringify({ closed: [], kept: [], preview: true }), { status: 200 }));
+    await flush();
+    expect(toasts).toEqual([]);
+    expect(reload).not.toHaveBeenCalled();
+
+    // Also verify closeFinished settlement after unmount.
+    let resolveClose!: (res: Response) => void;
+    const fetch2 = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ closed: [{ pane: "w1:p2", session_id: "stopped-1" }], kept: [], preview: true }), { status: 200 }))
+      .mockImplementationOnce(() => new Promise<Response>((r) => { resolveClose = r; }));
+    vi.stubGlobal("fetch", fetch2);
+    root = createRoot(el);
+    act(() => root.render(<Harness />));
+    act(() => (document.querySelector("[data-start]") as HTMLButtonElement).click());
+    await flush();
+    act(() => button(t("terminal-terminalpage.close_finished_confirm")).click());
+    act(() => root.unmount());
+    resolveClose(new Response(JSON.stringify({ closed: [{ pane: "w1:p2", session_id: "stopped-1" }], kept: [] }), { status: 200 }));
+    await flush();
+    expect(toasts).toEqual([]);
+    expect(reload).not.toHaveBeenCalled();
+  });
 });

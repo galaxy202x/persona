@@ -223,8 +223,8 @@ func (r *Runner) SetEnabled(enabled bool) {
 	if !enabled {
 		clear(r.generations)
 	}
-	r.mu.Unlock()
 	r.guard.SetEnabled(enabled)
+	r.mu.Unlock()
 	if enabled {
 		r.Wake()
 	}
@@ -282,17 +282,10 @@ func (r *Runner) EnableExtension(ext contract.ModuleExtensionID) (contract.Gener
 		r.mu.Unlock()
 		return 0, ErrRunnerDisabled
 	}
-	r.mu.Unlock()
-
 	gen, err := r.guard.Enable(ext, PermissionDispatch)
 	if err != nil {
-		return 0, err
-	}
-	r.mu.Lock()
-	if !r.enabled {
 		r.mu.Unlock()
-		r.guard.Disable(ext)
-		return 0, ErrRunnerDisabled
+		return 0, err
 	}
 	r.generations[ext] = gen
 	r.mu.Unlock()
@@ -305,8 +298,8 @@ func (r *Runner) EnableExtension(ext contract.ModuleExtensionID) (contract.Gener
 func (r *Runner) DisableExtension(ext contract.ModuleExtensionID) {
 	r.mu.Lock()
 	delete(r.generations, ext)
-	r.mu.Unlock()
 	r.guard.Disable(ext)
+	r.mu.Unlock()
 }
 
 // RemoveExtension disables ext and clears its declared queue dispatch policies.
@@ -314,8 +307,8 @@ func (r *Runner) RemoveExtension(ext contract.ModuleExtensionID) {
 	r.mu.Lock()
 	delete(r.generations, ext)
 	delete(r.queues, ext)
-	r.mu.Unlock()
 	r.guard.Disable(ext)
+	r.mu.Unlock()
 }
 
 // FencePreviousRuns freezes any leased jobs for ext owned by a prior dead run

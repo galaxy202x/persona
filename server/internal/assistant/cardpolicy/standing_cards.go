@@ -145,9 +145,17 @@ func StandingRequestSubmatch(question string) []string {
 	return standingRequest.FindStringSubmatch(question)
 }
 
+// CodexObserverCard reports whether ix is a card of a Codex that runs on a shared app-server. Its node passes on what
+// the owner said and nothing that was decided for them, so nothing may answer it for them either: shown as answered here,
+// it would leave Codex waiting. Shared requests use codex- IDs, while confirmPlan uses a stable ix_ ID.
+func CodexObserverCard(ix proto.Interaction) bool {
+	return ix.Agent == "codex" && (strings.HasPrefix(ix.ID, "codex-") ||
+		ix.Kind == proto.IxPlan && ix.ToolName == "ExitPlanMode" && strings.HasPrefix(ix.ID, "ix_"))
+}
+
 // StandingCardCandidate reports whether ix is a plain question or plan eligible for standing-authorization evaluation.
 func StandingCardCandidate(ix proto.Interaction) bool {
-	if ix.Kind != proto.IxQuestion && ix.Kind != proto.IxPlan {
+	if ix.Kind != proto.IxQuestion && ix.Kind != proto.IxPlan || CodexObserverCard(ix) {
 		return false
 	}
 	if ix.Kind == proto.IxQuestion && (len(ix.Questions) == 0 || ix.ToolName == "ask_user" || proto.HasDuplicateQuestionText(ix.Questions)) {

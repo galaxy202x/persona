@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -224,5 +225,20 @@ func TestOnDemandAgyProviderWaitsUntilSessionUsesIt(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Equal(asked, []string{pushed.Name, entry.Name}) {
 		t.Fatalf("expected on-demand pull for %s after sentinel, got %v", entry.Name, asked)
+	}
+}
+
+// A managed row that declares an alias resolves to the family the alias belongs to.
+func TestResolveLauncherPlanCanonicalizesManagedAlias(t *testing.T) {
+	n, _ := testNode(t)
+	r := &agentexec.Registry{}
+	if err := agentexec.RegisterBuiltins(r); err != nil {
+		t.Fatal(err)
+	}
+	n.SetDriverRegistry(r)
+	n.setManaged([]proto.ManagedLauncher{{Name: "my-codex", Agent: "codex-cli", BaseURL: "https://example.invalid"}})
+	plan, err := n.resolveLauncherPlan(context.Background(), proto.Launcher{Name: "my-codex"}, agentexec.HealthProbe)
+	if err != nil || plan.Adapter.Family != agentexec.FamilyCodex {
+		t.Fatalf("family=%q err=%v", plan.Adapter.Family, err)
 	}
 }

@@ -69,11 +69,16 @@ type handoffBook struct {
 	loaded   bool
 	records  map[string]*handoffRecord
 	deciding map[string]string // decision id → handoff id
+	busy     map[string]bool   // handoff ids with an in-flight tool or decision transition
 }
 
 func (t *turns) handoffs() *handoffBook {
 	if t.handoff == nil {
-		t.handoff = &handoffBook{records: map[string]*handoffRecord{}, deciding: map[string]string{}}
+		t.handoff = &handoffBook{
+			records:  map[string]*handoffRecord{},
+			deciding: map[string]string{},
+			busy:     map[string]bool{},
+		}
 	}
 	return t.handoff
 }
@@ -148,18 +153,9 @@ func (l *Layer) HandoffToolCall(ctx context.Context, handoff, name string, args 
 	}
 	text := strings.TrimSpace(in.Text)
 	s := l.chat()
-	r := s.handoffGet(handoff)
-	switch {
-	case r == nil || r.State == handoffStateClosed || r.State == handoffStatePosted || time.Now().After(r.ExpiresAt):
-		return proto.TextResult("this request is closed; end your turn", true)
-	case r.State == handoffStateWaiting:
-		return proto.TextResult("this request is closed; end your turn", true)
-	case text == "":
-		return proto.TextResult("bot_group_reply needs a text", true)
-	}
-	limit := handoffReplyMax(r.Confirm)
-	if utf8.RuneCountInString(text) > limit {
-		return proto.TextResult("the reply is over "+strconv.Itoa(limit)+" characters; shorten it and call bot_group_reply once more", true)
+	r, errMsg := s.handoffClaimTool(handoff, text, time.Now())
+	if errMsg != "" {
+		return proto.TextResult(errMsg, true)
 	}
 	posted := s.handoffCompose(ctx, r, text)
 	if !r.Confirm {
@@ -169,7 +165,7 @@ func (l *Layer) HandoffToolCall(ctx context.Context, handoff, name string, args 
 			return proto.TextResult("the reply could not be posted; end your turn", true)
 		}
 		s.observeBotGroupReply("handoff", text)
-		s.handoffSetState(r.ID, handoffStatePosted, "")
+		s.handoffMarkPosted(r.ID)
 		return proto.TextResult("posted", false)
 	}
 	if err := s.handoffRaise(ctx, r, posted); err != nil {
@@ -219,15 +215,22 @@ func (s core) handoffRaise(ctx context.Context, r *handoffRecord, draft string) 
 	if err != nil {
 		return err
 	}
-	return s.handoffHold(r.ID, draft, post, decision)
+	return s.handoffHold(ctx, r.ID, draft, post, decision)
 }
 
 // HandoffDecided is the owner answering the confirmation. The post label posts the stored draft; anything else,
 // including a typed answer, declines.
 func (l *Layer) HandoffDecided(ctx context.Context, handoff, option string) {
 	s := l.chat()
-	r := s.handoffGet(handoff)
-	if r == nil || r.State != handoffStateWaiting {
+	r, expiredDecision, ok := s.handoffClaimDecision(handoff, time.Now())
+	if !ok {
+		return
+	}
+	if r == nil {
+		if expiredDecision != "" {
+			s.h.WithdrawHandoffDecision(ctx, expiredDecision)
+		}
+		s.notifyHandoffEnd(handoff, "expired")
 		return
 	}
 	if option != "" && option == r.PostLabel {
@@ -236,7 +239,7 @@ func (l *Layer) HandoffDecided(ctx context.Context, handoff, option string) {
 			s.handoffFail(r.ID, "failed")
 			return
 		}
-		s.handoffSetState(r.ID, handoffStatePosted, "")
+		s.handoffMarkPosted(r.ID)
 		return
 	}
 	s.handoffFail(r.ID, "declined")
@@ -247,26 +250,36 @@ func (l *Layer) HandoffDecided(ctx context.Context, handoff, option string) {
 // owner is not asked twice. A decision answered after the restart comes through HandoffDecided.
 func (l *Layer) HandoffTick(ctx context.Context) {
 	s := l.chat()
-	now := time.Now()
-	for _, r := range s.handoffDue(now) {
-		if r.DecisionID != "" {
-			s.h.WithdrawHandoffDecision(ctx, r.DecisionID)
+	for _, item := range s.handoffClaimDue(time.Now()) {
+		if item.decisionID != "" {
+			s.h.WithdrawHandoffDecision(ctx, item.decisionID)
 		}
-		outcome := "expired"
-		if r.State == "accepted" {
-			outcome = "no_reply"
-		}
-		s.handoffFail(r.ID, outcome)
+		s.notifyHandoffEnd(item.id, item.outcome)
 	}
 }
 
 // handoffFail ends a handoff and tells the manager, which frees the source.
 func (s core) handoffFail(id, outcome string) {
-	r := s.handoffGet(id)
-	if r == nil || r.State == handoffStateClosed || r.State == handoffStatePosted {
+	b := s.t.handoffs()
+	b.mu.Lock()
+	if err := s.handoffLoad(context.Background()); err != nil {
+		delete(b.busy, id)
+		b.mu.Unlock()
 		return
 	}
-	s.handoffSetState(id, handoffStateClosed, outcome)
+	delete(b.busy, id)
+	r := b.records[id]
+	if r == nil || r.State == handoffStateClosed || r.State == handoffStatePosted {
+		b.mu.Unlock()
+		return
+	}
+	r.State = handoffStateClosed
+	_ = s.handoffSave(context.Background())
+	b.mu.Unlock()
+	s.notifyHandoffEnd(id, outcome)
+}
+
+func (s core) notifyHandoffEnd(id, outcome string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := s.appCall(ctx, assistantwire.FeishuHandoffEnd, map[string]any{"handoff": id, "outcome": outcome}, nil); err != nil {
@@ -394,42 +407,130 @@ func (s core) handoffBind(id, machine, session string) {
 	}
 }
 
-func (s core) handoffSetState(id, state, _ string) {
+func (s core) handoffClaimTool(id, text string, now time.Time) (*handoffRecord, string) {
 	b := s.t.handoffs()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if r := b.records[id]; r != nil {
-		r.State = state
+	if err := s.handoffLoad(context.Background()); err != nil {
+		return nil, "this request is closed; end your turn"
+	}
+	r := b.records[id]
+	switch {
+	case r == nil || r.State == handoffStateClosed || r.State == handoffStatePosted || r.State == handoffStateWaiting:
+		return nil, "this request is closed; end your turn"
+	case !r.ExpiresAt.IsZero() && now.After(r.ExpiresAt):
+		return nil, "this request is closed; end your turn"
+	case b.busy[id]:
+		return nil, "this request is closed; end your turn"
+	case text == "":
+		return nil, "bot_group_reply needs a text"
+	}
+	limit := handoffReplyMax(r.Confirm)
+	if utf8.RuneCountInString(text) > limit {
+		return nil, "the reply is over " + strconv.Itoa(limit) + " characters; shorten it and call bot_group_reply once more"
+	}
+	if b.busy == nil {
+		b.busy = map[string]bool{}
+	}
+	b.busy[id] = true
+	cp := *r
+	return &cp, ""
+}
+
+func (s core) handoffClaimDecision(id string, now time.Time) (r *handoffRecord, expiredDecision string, ok bool) {
+	b := s.t.handoffs()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := s.handoffLoad(context.Background()); err != nil {
+		return nil, "", false
+	}
+	rec := b.records[id]
+	if rec == nil || rec.State != handoffStateWaiting || b.busy[id] {
+		return nil, "", false
+	}
+	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
+		rec.State = handoffStateClosed
+		decID := rec.DecisionID
+		_ = s.handoffSave(context.Background())
+		return nil, decID, true
+	}
+	if b.busy == nil {
+		b.busy = map[string]bool{}
+	}
+	b.busy[id] = true
+	cp := *rec
+	return &cp, "", true
+}
+
+func (s core) handoffMarkPosted(id string) {
+	b := s.t.handoffs()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.busy, id)
+	if r := b.records[id]; r != nil && r.State != handoffStateClosed && r.State != handoffStatePosted {
+		r.State = handoffStatePosted
 		_ = s.handoffSave(context.Background())
 	}
 }
 
-func (s core) handoffHold(id, draft, postLabel, decision string) error {
+func (s core) handoffHold(ctx context.Context, id, draft, postLabel, decision string) error {
 	b := s.t.handoffs()
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	delete(b.busy, id)
 	r := b.records[id]
-	if r == nil {
+	if r == nil || r.State == handoffStateClosed || r.State == handoffStatePosted || r.State == handoffStateWaiting {
+		b.mu.Unlock()
+		if decision != "" {
+			s.h.WithdrawHandoffDecision(ctx, decision)
+		}
 		return errors.New("handoff gone")
+	}
+	if !r.ExpiresAt.IsZero() && time.Now().After(r.ExpiresAt) {
+		r.State = handoffStateClosed
+		_ = s.handoffSave(context.Background())
+		b.mu.Unlock()
+		if decision != "" {
+			s.h.WithdrawHandoffDecision(ctx, decision)
+		}
+		s.notifyHandoffEnd(id, "expired")
+		return errors.New("handoff expired")
 	}
 	r.Draft, r.PostLabel, r.DecisionID, r.State = draft, postLabel, decision, handoffStateWaiting
 	b.deciding[decision] = id
-	return s.handoffSave(context.Background())
+	err := s.handoffSave(context.Background())
+	b.mu.Unlock()
+	return err
 }
 
-func (s core) handoffDue(now time.Time) []*handoffRecord {
+type expiredHandoff struct {
+	id         string
+	decisionID string
+	outcome    string
+}
+
+func (s core) handoffClaimDue(now time.Time) []expiredHandoff {
 	b := s.t.handoffs()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := s.handoffLoad(context.Background()); err != nil {
 		return nil
 	}
-	var out []*handoffRecord
+	var out []expiredHandoff
 	for _, r := range b.records {
-		if r.State != handoffStateClosed && r.State != handoffStatePosted && !r.ExpiresAt.IsZero() && now.After(r.ExpiresAt) {
-			cp := *r
-			out = append(out, &cp)
+		if r.State == handoffStateClosed || r.State == handoffStatePosted || b.busy[r.ID] {
+			continue
 		}
+		if !r.ExpiresAt.IsZero() && now.After(r.ExpiresAt) {
+			outcome := "expired"
+			if r.State == "accepted" {
+				outcome = "no_reply"
+			}
+			r.State = handoffStateClosed
+			out = append(out, expiredHandoff{id: r.ID, decisionID: r.DecisionID, outcome: outcome})
+		}
+	}
+	if len(out) > 0 {
+		_ = s.handoffSave(context.Background())
 	}
 	return out
 }

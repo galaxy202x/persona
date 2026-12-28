@@ -623,3 +623,70 @@ func TestOKRGuidanceHTTPAndMCPPaths(t *testing.T) {
 		t.Fatalf("MCP rollover = %s, err %v", text, err)
 	}
 }
+
+func TestGuidanceReplayedRolloverLeavesNextCycleProposalUntouched(t *testing.T) {
+	store, _, _ := newGuidanceStore(t)
+	ctx := t.Context()
+	okrAuthorize(t, store, "dir-1", "tenure-1")
+	if _, err := store.saveCycle(ctx, okrCycleRequest("dir-1", "tenure-1", "cycle-1", okrwire.CycleStatusActive)); err != nil {
+		t.Fatal(err)
+	}
+
+	cycle2 := okrCycleRequest("", "tenure-1", "cycle-2", okrwire.CycleStatusDraft)
+	rolloverReq := okrwire.RolloverRequest{
+		DirectionID:      "dir-1",
+		TenureID:         "tenure-1",
+		CycleID:          "cycle-1",
+		ExpectedRevision: 1,
+		Action:           okrwire.RolloverArchiveAndStartNext,
+		NextCycle:        &okrwire.CycleInput{Cycle: cycle2.Cycle, Metrics: cycle2.Metrics, Series: cycle2.Series},
+	}
+	first, err := store.rollover(ctx, rolloverReq)
+	if err != nil {
+		t.Fatalf("initial rollover: %v", err)
+	}
+	if first.Replayed || first.Next == nil || first.Next.Cycle.ID != "cycle-2" {
+		t.Fatalf("initial rollover = %+v", first)
+	}
+
+	// Later, while cycle-2 is active, propose a next cycle (cycle-3).
+	nextProposal := guidanceProposal("dir-1", "tenure-1", "fp-next-cycle-3")
+	nextProposal.Kind = okrwire.ProposalNextCycle
+	nextProposal.Cycle.ID = "cycle-3"
+	proposed := mustProposeGuidance(t, store, nextProposal)
+	before, _, err := store.guidanceRecord(ctx, "dir-1", "tenure-1")
+	if err != nil {
+		t.Fatalf("guidance before replay: %v", err)
+	}
+	if before.Proposal == nil || before.Proposal.ID != proposed.Proposal.ID || before.Proposal.Status != okrwire.ProposalProposed {
+		t.Fatalf("guidance before replay = %+v", before)
+	}
+
+	// Replaying the already-applied cycle-1 -> cycle-2 rollover must be read-only
+	// and must not accept or mutate cycle-2's pending ProposalNextCycle.
+	replayed, err := store.rollover(ctx, rolloverReq)
+	if err != nil {
+		t.Fatalf("replayed rollover: %v", err)
+	}
+	if !replayed.Replayed || replayed.Archived == nil || replayed.Archived.Cycle.ID != "cycle-1" ||
+		replayed.Next == nil || replayed.Next.Cycle.ID != "cycle-2" {
+		t.Fatalf("replayed rollover = %+v", replayed)
+	}
+
+	after, _, err := store.guidanceRecord(ctx, "dir-1", "tenure-1")
+	if err != nil {
+		t.Fatalf("guidance after replay: %v", err)
+	}
+	if after.Revision != before.Revision {
+		t.Fatalf("guidance revision mutated by replayed rollover: got %d, want %d", after.Revision, before.Revision)
+	}
+	if after.State != before.State {
+		t.Fatalf("guidance state mutated by replayed rollover: got %s, want %s", after.State, before.State)
+	}
+	if after.Proposal == nil || after.Proposal.Status != okrwire.ProposalProposed {
+		t.Fatalf("pending ProposalNextCycle mutated by replayed rollover: %+v", after.Proposal)
+	}
+	if after.Proposal.AcceptedCycleID != "" {
+		t.Fatalf("pending ProposalNextCycle received AcceptedCycleID=%q from replayed rollover", after.Proposal.AcceptedCycleID)
+	}
+}

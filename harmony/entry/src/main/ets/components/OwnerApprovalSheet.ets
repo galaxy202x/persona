@@ -42,12 +42,14 @@ export struct OwnerApprovalSheet {
   private saveSeq: number = 0;
   private lastScope: string = '';
   private lastSavedPhrases: string[] = [];
+  private pendingSwitchRollback: OwnerApprovalConfig | undefined = undefined;
 
   aboutToAppear(): void {
     this.mounted = true;
     this.saving = false;
     this.phrasesDirty = false;
     this.lastSavedPhrases = [];
+    this.pendingSwitchRollback = undefined;
     this.lastScope = this.model.scope();
     void this.loadSettings();
   }
@@ -56,20 +58,30 @@ export struct OwnerApprovalSheet {
     this.mounted = false;
     this.revision++;
     this.saveSeq++;
+    this.loading = false;
+    this.saving = false;
+    this.pendingSwitchRollback = undefined;
   }
 
   @Monitor('model', 'model.connected', 'model.profile')
   onModelChanged(): void {
     const scope = this.model.scope();
+    this.revision++;
     this.saveSeq++;
+    this.loading = false;
     this.saving = false;
     if (scope !== this.lastScope) {
       this.lastScope = scope;
+      this.supported = true;
       this.config = undefined;
+      this.pendingSwitchRollback = undefined;
       this.phrasesDirty = false;
       this.lastSavedPhrases = [];
       this.phraseText = '';
       this.failureMessage = '';
+    } else if (this.pendingSwitchRollback) {
+      this.config = this.pendingSwitchRollback;
+      this.pendingSwitchRollback = undefined;
     }
     void this.loadSettings();
   }
@@ -109,16 +121,18 @@ export struct OwnerApprovalSheet {
     this.loading = true;
     this.failureMessage = '';
     try {
-      const res = await owner.repo().call(assistantSettingsPath());
+      const res = await owner.repo().call(assistantSettingsPath(), 'GET', undefined, '', current);
       if (!current()) return;
       const parsed = parseOwnerApprovalConfig(res);
       if (!parsed.supported) {
         this.supported = false;
         this.config = undefined;
+        this.pendingSwitchRollback = undefined;
         return;
       }
       this.supported = true;
       this.config = parsed;
+      this.pendingSwitchRollback = undefined;
       this.lastSavedPhrases = parsed.owner_reply_approval_phrases.slice();
       this.phraseText = reconcileApprovalPhraseDraft(this.phraseText, this.phrasesDirty, this.lastSavedPhrases);
     } catch (err) {
@@ -129,19 +143,29 @@ export struct OwnerApprovalSheet {
     }
   }
 
+  private rollbackOptimisticSwitchIfActive(owner: ClientModel, scope: string, before: OwnerApprovalConfig): void {
+    if (this.mounted && owner === this.model && owner.scope() === scope && this.pendingSwitchRollback === before) {
+      this.config = before;
+      this.pendingSwitchRollback = undefined;
+    }
+  }
+
   private async saveSwitch(field: 'reply' | 'persistent', on: boolean): Promise<void> {
     const owner = this.model;
     const before = this.config;
-    if (this.saving || !before || !before.supported) return;
+    if (!this.mounted || this.saving || !before || !before.supported || (!owner.connected && !owner.demo)) return;
     const currentValue = field === 'reply' ? before.owner_reply_approval : before.persistent_owner_action_cards;
     if (currentValue === on) return;
 
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    this.revision++;
+    this.loading = false;
     const seq = ++this.saveSeq;
     const admit = (): boolean => this.mounted && seq === this.saveSeq && owner === this.model && owner.owns(generation, scope);
     this.saving = true;
     this.failureMessage = '';
+    this.pendingSwitchRollback = before;
     this.config = {
       supported: true,
       manager: before.manager,
@@ -158,23 +182,34 @@ export struct OwnerApprovalSheet {
         '',
         admit
       );
-      if (!admit()) return;
+      if (!admit()) {
+        this.rollbackOptimisticSwitchIfActive(owner, scope, before);
+        return;
+      }
       const answered = parseOwnerApprovalConfig(answeredRaw);
       if (!verifyOwnerApprovalSwitchResponse(answered, before.manager, field, on)) {
         throw new Error('owner_approval_not_confirmed');
       }
-      const persistedRaw = await owner.repo().call(assistantSettingsPath());
-      if (!admit()) return;
+      const persistedRaw = await owner.repo().call(assistantSettingsPath(), 'GET', undefined, '', admit);
+      if (!admit()) {
+        this.rollbackOptimisticSwitchIfActive(owner, scope, before);
+        return;
+      }
       const persisted = parseOwnerApprovalConfig(persistedRaw);
       if (!verifyOwnerApprovalSwitchResponse(persisted, before.manager, field, on)) {
         throw new Error('owner_approval_not_confirmed');
       }
+      this.pendingSwitchRollback = undefined;
       this.config = persisted;
       this.lastSavedPhrases = persisted.owner_reply_approval_phrases.slice();
       this.phraseText = reconcileApprovalPhraseDraft(this.phraseText, this.phrasesDirty, this.lastSavedPhrases);
       Haptics.success();
     } catch (err) {
-      if (!admit()) return;
+      if (!admit()) {
+        this.rollbackOptimisticSwitchIfActive(owner, scope, before);
+        return;
+      }
+      this.pendingSwitchRollback = undefined;
       this.config = before;
       this.failureMessage = trError((err as Error).message || 'failed');
       Haptics.error();
@@ -187,7 +222,7 @@ export struct OwnerApprovalSheet {
   private async savePhrases(): Promise<void> {
     const owner = this.model;
     const before = this.config;
-    if (this.saving || !before || !before.supported) return;
+    if (!this.mounted || this.saving || !before || !before.supported || (!owner.connected && !owner.demo)) return;
     const wanted = this.parsedPhrases;
     const check = validateApprovalPhrases(wanted);
     if (!check.valid) {
@@ -198,6 +233,8 @@ export struct OwnerApprovalSheet {
 
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    this.revision++;
+    this.loading = false;
     const seq = ++this.saveSeq;
     const admit = (): boolean => this.mounted && seq === this.saveSeq && owner === this.model && owner.owns(generation, scope);
     this.saving = true;
@@ -216,7 +253,7 @@ export struct OwnerApprovalSheet {
       if (!verifyOwnerApprovalPhrasesResponse(answered, before.manager, check.phrases)) {
         throw new Error('owner_approval_phrases_not_confirmed');
       }
-      const persistedRaw = await owner.repo().call(assistantSettingsPath());
+      const persistedRaw = await owner.repo().call(assistantSettingsPath(), 'GET', undefined, '', admit);
       if (!admit()) return;
       const persisted = parseOwnerApprovalConfig(persistedRaw);
       if (!verifyOwnerApprovalPhrasesResponse(persisted, before.manager, check.phrases)) {

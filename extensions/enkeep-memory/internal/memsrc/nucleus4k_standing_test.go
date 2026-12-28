@@ -22,7 +22,7 @@ func TestNucleus4KSegmentBudgetsAndGenericAdmission(t *testing.T) {
 			Bucket:        BucketProfile,
 			BasicIdentity: true,
 			Facet:         string(entry.Persona),
-			Domain:        WireDomainWork, // Core identity is allowed even when tagged work.
+			Domain:        WireDomainGeneral,
 			Score:         90 - i,
 			Days:          10,
 			Last:          "2026-12-10",

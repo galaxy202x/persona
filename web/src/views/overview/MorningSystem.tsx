@@ -76,15 +76,15 @@ export function Computers({ machines, offlineText }: { machines: Machine[]; offl
           [t("overview-morning.disk"), pct(l?.disk_used, l?.disk_total)],
         ] as const;
         return (
-          <a key={m.id} href={href(to)} onClick={(e) => onLinkClick(e, to)} className="block border-t border-line py-2.5 hover:bg-hover">
-            <div className="flex items-center gap-3">
-              <span aria-hidden className={cx("size-2 shrink-0 rounded-full", m.online ? "bg-green" : "bg-line-strong")} />
-              <span className={cx("min-w-0", m.online ? "w-24 shrink-0" : "flex-1")}>
-                <span className={cx("block truncate text-card-title font-medium", m.online ? "text-ink" : "text-ink-3")}>{machineWithHub(m.id, machines)}</span>
-                {m.online && <span className="block truncate text-submeta text-ink-3">{t("overview-morning.cpu_day")}</span>}
-              </span>
+          <a key={m.id} href={href(to)} onClick={(e) => onLinkClick(e, to)} data-computer-row={m.id} className="block border-t border-line py-2.5 hover:bg-hover">
+            <div className={cx("flex gap-3", m.online ? "items-center" : "items-start")}>
+              <span aria-hidden className={cx("size-2 shrink-0 rounded-full", m.online ? "bg-green" : "mt-1 bg-line-strong")} />
               {m.online ? (
                 <>
+                  <span className="min-w-0 w-24 shrink-0" title={machineWithHub(m.id, machines)}>
+                    <span className="block truncate text-card-title font-medium text-ink">{machineWithHub(m.id, machines)}</span>
+                    <span className="block truncate text-submeta text-ink-3">{t("overview-morning.cpu_day")}</span>
+                  </span>
                   <DayLine points={(day[m.id] ?? []).map((p) => p.cpu)} alarm={(l?.cpu ?? 0) >= 90} />
                   <span className="flex w-20 shrink-0 flex-col">
                     {values.map(([label, v]) => (
@@ -96,7 +96,10 @@ export function Computers({ machines, offlineText }: { machines: Machine[]; offl
                   </span>
                 </>
               ) : (
-                <span className="shrink-0 truncate text-tree-row text-ink-3">{offlineText(m)}</span>
+                <div className="min-w-0 flex-1">
+                  <span data-computer-name className="block break-words text-card-title font-medium text-ink-3">{machineWithHub(m.id, machines)}</span>
+                  <span data-computer-offline className="mt-0.5 block min-w-0 whitespace-normal break-words text-tree-row text-ink-3">{offlineText(m)}</span>
+                </div>
               )}
             </div>
             {m.online && isMachineLive(lr) && lr && (

@@ -3,7 +3,6 @@ package voice
 import (
 	"context"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -74,16 +73,19 @@ func (e TTSEndpoint) SendLanguage() bool { return !e.noLanguage }
 // Key is the optional Bearer token sent to the TTS endpoint (empty when unset).
 func (e TTSEndpoint) Key() string { return e.key }
 
-// HasTTS reports whether a valid streaming TTS endpoint is configured.
-func (c *Config) HasTTS() bool { return c != nil && c.TTS().Configured() }
-
-// TTSFor returns the streaming TTS endpoint a call on provider p uses: p's own TTS settings when it declares a
-// tts_url, authenticated with p's own credential (Key, KeyFile or KeyCommand, as its upstream uses; or the internal
-// ttsCredential when code set one for this provider); none when the provider's external_tts is false (the upstream
-// speaks with its own audio, as Volcengine does); otherwise the global Config TTS endpoint (TTS). The zero
-// TTSEndpoint means the call keeps the upstream's audio.
+// TTSFor returns the streaming TTS endpoint a call on provider p uses: its own TTS settings (parseSettings attaches
+// the selected tts_services entry at startup), authenticated with the entry's credential (ttsCredential); none when
+// the provider's external_tts is false (the upstream speaks its own audio, as Volcengine does) or no TTS entry was
+// selected.
 func (c *Config) TTSFor(ctx context.Context, p *Provider) (TTSEndpoint, error) {
+	if p != nil && p.ExternalTTS != nil && !*p.ExternalTTS {
+		// The upstream speaks with its own audio (Volcengine): never replace it with external TTS.
+		return TTSEndpoint{}, nil
+	}
 	if p != nil {
+		if p.ttsEndpoint.speechURL != "" {
+			return p.ttsEndpoint, nil
+		}
 		if strings.TrimSpace(p.TTSURL) != "" {
 			key := p.ttsCredential
 			if key == "" {
@@ -96,26 +98,8 @@ func (c *Config) TTSFor(ctx context.Context, p *Provider) (TTSEndpoint, error) {
 			ep, _ := resolveTTS(p.TTSURL, p.TTSModel, p.TTSDefaultVoice, p.TTSSampleRate, nil, key, p.TTSFormat)
 			return ep, nil
 		}
-		if p.ExternalTTS != nil && !*p.ExternalTTS {
-			return TTSEndpoint{}, nil
-		}
 	}
-	return c.TTS(), nil
-}
-
-// TTS returns the resolved streaming TTS endpoint, or the zero TTSEndpoint when TTS is not configured.
-func (c *Config) TTS() TTSEndpoint {
-	if c == nil {
-		return TTSEndpoint{}
-	}
-	if c.tts.Configured() {
-		return c.tts
-	}
-	if strings.TrimSpace(c.TTSURL) == "" {
-		return TTSEndpoint{}
-	}
-	ep, _ := resolveTTS(c.TTSURL, c.TTSModel, c.TTSDefaultVoice, c.TTSSampleRate, c.TTSSendLanguage, c.TTSKey, c.TTSFormat)
-	return ep
+	return TTSEndpoint{}, nil
 }
 
 // DeriveTTSURLs resolves a configured tts_url (an http/https base URL or a full .../v1/audio/speech URL)
@@ -231,38 +215,4 @@ func resolveTTS(rawURL, rawModel, rawDefaultVoice string, sampleRate int, sendLa
 		noLanguage:   noLanguage,
 		key:          key,
 	}, warnings
-}
-
-// validateTTS normalizes and validates the TTS fields on c. Bad values record warnings and are cleared; a bad tts_url
-// disables TTS with WarnTTSURL and never stops the extension.
-func (c *Config) validateTTS() {
-	c.TTSURL = strings.TrimSpace(c.TTSURL)
-	c.TTSModel = strings.TrimSpace(c.TTSModel)
-	c.TTSDefaultVoice = strings.TrimSpace(c.TTSDefaultVoice)
-	c.TTSKey = strings.TrimSpace(c.TTSKey)
-
-	format, formatOK := normalizeSpeechFormat(c.TTSFormat)
-	if !formatOK {
-		c.Warnings = append(c.Warnings, WarnTTSFormat)
-	}
-	c.TTSFormat = format
-
-	ep, warnings := resolveTTS(c.TTSURL, c.TTSModel, c.TTSDefaultVoice, c.TTSSampleRate, c.TTSSendLanguage, c.TTSKey, c.TTSFormat)
-	c.Warnings = append(c.Warnings, warnings...)
-	if slices.Contains(warnings, WarnTTSModel) {
-		c.TTSModel = ""
-	}
-	if slices.Contains(warnings, WarnTTSDefaultVoice) {
-		c.TTSDefaultVoice = ""
-	}
-	if slices.Contains(warnings, WarnTTSSampleRate) {
-		c.TTSSampleRate = 0
-	}
-	if !ep.Configured() {
-		c.TTSURL = ""
-		c.TTSKey = ""
-		c.tts = TTSEndpoint{}
-		return
-	}
-	c.tts = ep
 }

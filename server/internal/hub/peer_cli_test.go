@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 func silentHub(t *testing.T) string {
@@ -117,8 +118,8 @@ func TestPeerListAndAdminSplitFoldedAndDerived(t *testing.T) {
 	h := newTestHub(t)
 	h.peerComponent().SetPeer(db.Peer{HubID: "hub-m", Name: "Member"})
 	h.peerComponent().SetPeer(db.Peer{HubID: "hub-f", Name: "Folded"})
-	h.peerComponent().SetRecord("hub-m", &hubRecord{HubID: "hub-m", Name: "Member", Machines: []recMachine{{ID: "shared"}, {ID: "relayed"}}}, time.Time{})
-	h.peerComponent().SetRecord("hub-f", &hubRecord{HubID: "hub-f", Name: "Folded", Machines: []recMachine{{ID: "only-direct"}}}, time.Time{})
+	h.peerComponent().SetRecord("hub-m", &federation.Record{HubID: "hub-m", Name: "Member", Machines: []federation.RecMachine{{ID: "shared"}, {ID: "relayed"}}}, time.Time{})
+	h.peerComponent().SetRecord("hub-f", &federation.Record{HubID: "hub-f", Name: "Folded", Machines: []federation.RecMachine{{ID: "only-direct"}}}, time.Time{})
 	direct := newMachine(h, MachineConfig{ID: "shared", Kind: "link"})
 	direct.paths = []devicewire.PathInfo{{Via: "link", HubID: "center", ID: "shared", OK: true, Active: true}, {Via: viaHub, HubID: "hub-m", ID: "shared", OK: true}, {Via: viaHub, HubID: "hub-f", ID: "only-direct", OK: true}}
 	derived := newMachine(h, MachineConfig{ID: "relayed", Kind: viaHub})
@@ -130,7 +131,7 @@ func TestPeerListAndAdminSplitFoldedAndDerived(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/peers", nil))
 	var resp struct {
-		Peers []peerItem `json:"peers"`
+		Peers []federation.PeerItem `json:"peers"`
 	}
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || len(resp.Peers) != 2 ||
 		resp.Peers[0].Machines != 1 || resp.Peers[0].MachinesDirect != 1 || resp.Peers[0].MachinesRelayed != 0 ||

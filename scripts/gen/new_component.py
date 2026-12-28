@@ -38,7 +38,6 @@ The root ratchet counts the wire file and the Service field this adds (TestAssis
 wires a component moves at least as much out of the root, or carries a row granted in #7891.
 """
 import argparse
-import difflib
 import os
 from pathlib import Path
 import re
@@ -337,17 +336,31 @@ def formatted(files):
     return out
 
 
-def collapsed(text):
-    """text with the padding gofmt aligns a trailing comment with collapsed to one space: that padding follows the
-    widest of a line's neighbours, so it says nothing about the line itself."""
-    return re.sub(r" {2,}//", " //", text)
+def _line_key(line):
+    return re.sub(r"\s+", " ", line.strip())
 
 
 def inserted(was, now):
-    """The lines now has that was did not, collapsed: what the report shows of an edited file, as the file reads after
-    it, without counting a neighbour gofmt only realigned."""
-    diff = difflib.unified_diff(collapsed(was).splitlines(), collapsed(now).splitlines(), n=0, lineterm="")
-    return [line[1:] for line in diff if line.startswith("+") and not line.startswith("+++")]
+    """The lines now has that was did not, in file order and with their exact post-gofmt text.
+
+    gofmt realigns the type column of neighbouring struct fields when a longer field is added; that changes spaces
+    but not the line itself. Compare whitespace-normalized lines so such a neighbour is not reported as an addition.
+    """
+    remaining = {}
+    for line in was.splitlines():
+        key = _line_key(line)
+        if key:
+            remaining[key] = remaining.get(key, 0) + 1
+    added = []
+    for line in now.splitlines():
+        key = _line_key(line)
+        if not key:
+            continue
+        if remaining.get(key, 0) > 0:
+            remaining[key] -= 1
+        else:
+            added.append(line)
+    return added
 
 
 def parser():

@@ -1,6 +1,7 @@
 package program
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -39,6 +40,12 @@ func textResult(text string, failed bool) toolResult {
 func (s *Service) Call(ctx context.Context, name string, args json.RawMessage, approve func(ctx context.Context, summary string, input json.RawMessage) bool) toolResult {
 	switch name {
 	case ToolAccounts:
+		if len(bytes.TrimSpace(args)) > 0 {
+			var req struct{}
+			if err := portable.DecodeStrictJSON(args, &req, true); err != nil {
+				return textResult("invalid arguments: "+err.Error(), true)
+			}
+		}
 		accounts, err := s.ListAccounts()
 		if err != nil {
 			return textResult(err.Error(), true)
@@ -56,7 +63,7 @@ func (s *Service) Call(ctx context.Context, name string, args json.RawMessage, a
 		var req struct {
 			AccountID string `json:"account_id"`
 		}
-		if err := json.Unmarshal(args, &req); err != nil || strings.TrimSpace(req.AccountID) == "" {
+		if err := portable.DecodeStrictJSON(args, &req, true); err != nil || strings.TrimSpace(req.AccountID) == "" {
 			return textResult("account_id is required", true)
 		}
 		boxes, err := s.Mailboxes(ctx, req.AccountID)
@@ -111,13 +118,14 @@ func (s *Service) Call(ctx context.Context, name string, args json.RawMessage, a
 
 	case ToolRead:
 		var req struct {
-			AccountID string `json:"account_id"`
-			UID       uint32 `json:"uid"`
-			Mailbox   string `json:"mailbox"`
-			Part      string `json:"part"`
-			Offset    int    `json:"offset"`
+			AccountID   string `json:"account_id"`
+			UID         uint32 `json:"uid"`
+			Mailbox     string `json:"mailbox"`
+			UIDValidity uint32 `json:"uid_validity"`
+			Part        string `json:"part"`
+			Offset      int    `json:"offset"`
 		}
-		if err := json.Unmarshal(args, &req); err != nil {
+		if err := portable.DecodeStrictJSON(args, &req, true); err != nil {
 			return textResult("invalid arguments: "+err.Error(), true)
 		}
 		if req.UID == 0 || strings.TrimSpace(req.AccountID) == "" {
@@ -126,7 +134,7 @@ func (s *Service) Call(ctx context.Context, name string, args json.RawMessage, a
 		if req.Part != "" && req.Part != "text" && req.Part != "html" {
 			return textResult("part must be text or html", true)
 		}
-		msg, err := s.GetMessage(ctx, req.AccountID, req.UID, req.Mailbox)
+		msg, err := s.GetMessageWithValidity(ctx, req.AccountID, req.UID, req.Mailbox, req.UIDValidity)
 		if err != nil {
 			return textResult(toolError(ctx, err), true)
 		}
@@ -156,6 +164,20 @@ func toolError(ctx context.Context, err error) string {
 	if errors.As(err, &unreachable) {
 		return i18n.Localize(unreachable, i18n.From(ctx))
 	}
+	var tooLarge *MessageTooLargeError
+	if errors.As(err, &tooLarge) {
+		return i18n.Localize(localizedMessageTooLarge{tooLarge}, i18n.From(ctx))
+	}
+	if errors.Is(err, ErrMessageTooLarge) {
+		return i18n.Localize(localizedMessageTooLarge{&MessageTooLargeError{Limit: portable.MaxMessageBytes}}, i18n.From(ctx))
+	}
+	if errors.Is(err, ErrAttachmentTooLarge) {
+		return i18n.Localize(localizedAttachmentTooLarge{err}, i18n.From(ctx))
+	}
+	var validity *UIDValidityError
+	if errors.As(err, &validity) {
+		return validity.Code() + ": " + validity.Error()
+	}
 	return err.Error()
 }
 
@@ -171,7 +193,7 @@ func (s *Service) search(ctx context.Context, args json.RawMessage) (*ListResult
 		Limit     int    `json:"limit"`
 		BeforeUID uint32 `json:"before_uid"`
 	}
-	if err := json.Unmarshal(args, &req); err != nil {
+	if err := portable.DecodeStrictJSON(args, &req, true); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
 	if req.Limit == 0 {

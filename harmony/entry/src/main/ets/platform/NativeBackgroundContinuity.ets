@@ -1,6 +1,7 @@
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { avSession } from '@kit.AVSessionKit';
-import { bundleManager, wantAgent } from '@kit.AbilityKit';
+import { wantAgent } from '@kit.AbilityKit';
+import { getCachedBundleName } from './BundleInfoCache';
 import type { common } from '@kit.AbilityKit';
 import { resetContinuationReader } from '../core/ContinuationState';
 import type { WantAgent } from '@ohos.wantAgent';
@@ -240,9 +241,10 @@ export class NativeBackgroundContinuity {
 
   private async buildWantAgent(): Promise<WantAgent | undefined> {
     try {
-      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      const bundleName = getCachedBundleName();
+      if (!bundleName) return undefined;
       return await wantAgent.getWantAgent({
-        wants: [{ bundleName: info.name, abilityName: 'EntryAbility' }],
+        wants: [{ bundleName: bundleName, abilityName: 'EntryAbility' }],
         actionType: wantAgent.OperationType.START_ABILITY,
         requestCode: 7101,
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]

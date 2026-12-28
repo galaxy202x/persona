@@ -12,7 +12,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -25,73 +24,12 @@ import (
 // clipboardKey is the settings key holding map[machineID]bool: the machines the user turned clipboard sharing on for.
 const clipboardKey = "machine_clipboard"
 
-// clipboardSwitches caches clipboardKey, loaded on first use (machine lists read it on every report).
-type clipboardSwitches struct {
-	mu       sync.Mutex
-	loadedAt time.Time // zero: never loaded
-	failedAt time.Time
-	on       map[string]bool
-}
-
-// clipboardFresh is how long a load of the switches is trusted: another manager process on the same settings (a
-// blue-green switch) may have turned one off, and an off switch must not stay on here for long.
-const clipboardFresh = 10 * time.Second
-
-// clipboardOn is whether the user turned clipboard sharing on for machine; off when never set, and off while the
-// settings cannot be read (it fails closed).
 func (d *Devices) clipboardOn(machine string) bool {
-	c := &d.clipboard
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Since(c.loadedAt) >= clipboardFresh && (c.failedAt.IsZero() || time.Since(c.failedAt) >= engineRetry) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := d.loadClipboardLocked(ctx); err != nil {
-			d.logf("clipboard switches: %v (retried in %s)", err, engineRetry)
-			c.failedAt, c.on = time.Now(), nil // fails closed
-		}
-	}
-	return c.on[machine]
+	return d.switchOn(&d.clipboard, clipboardKey, "clipboard", machine)
 }
 
-func (d *Devices) loadClipboardLocked(ctx context.Context) error {
-	c := &d.clipboard
-	on := map[string]bool{}
-	if d.opts.Store != nil {
-		if _, err := d.opts.Store.Setting(ctx, clipboardKey, &on); err != nil {
-			return err
-		}
-	}
-	c.on, c.loadedAt, c.failedAt = on, time.Now(), time.Time{}
-	return nil
-}
-
-// setClipboardOn stores the switch of machine: read, changed and written under the lock, so two switches flipped at
-// once both stay.
 func (d *Devices) setClipboardOn(ctx context.Context, machine string, on bool) error {
-	if d.opts.Store == nil {
-		return i18n.Err("devices-api.no_store")
-	}
-	c := &d.clipboard
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := d.loadClipboardLocked(ctx); err != nil {
-		return err
-	}
-	next := make(map[string]bool, len(c.on)+1)
-	for id, v := range c.on {
-		next[id] = v
-	}
-	if on {
-		next[machine] = true
-	} else {
-		delete(next, machine)
-	}
-	if err := d.opts.Store.PutSetting(ctx, clipboardKey, next); err != nil {
-		return err
-	}
-	c.on = next
-	return nil
+	return d.setSwitch(ctx, &d.clipboard, clipboardKey, machine, on)
 }
 
 // clipboardSupportLocked is what the node said it can do (m.mu held): an older node cannot share at all; a machine

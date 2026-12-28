@@ -355,6 +355,24 @@ func TestSOTACatalogChargesAndAdvertisesOneDefinitionPerName(t *testing.T) {
 	}
 }
 
+// Exercise the lookup from the actual turn, not a separate example request.
+func reviewLookup(t *testing.T, mine bool) json.RawMessage {
+	t.Helper()
+	s := prompts.Snapshot{Asked: []prompts.SnapshotAsked{{TodoID: "todo_fixture", Mine: mine, NeedsRecheck: true}}}
+	var text string
+	if mine {
+		text = prompts.RenderSnapshot(s)
+	} else {
+		text = prompts.RenderSnapshotDirect(s, "English")
+	}
+	_, after, ok := strings.Cut(text, "persona_tools_search with ")
+	var query json.RawMessage
+	if !ok || !strings.Contains(after, "persona_tool_call") || json.NewDecoder(strings.NewReader(after)).Decode(&query) != nil {
+		t.Fatalf("missing question tool lookup in %q", text)
+	}
+	return query
+}
+
 func TestSOTAFoldedTodoReview(t *testing.T) {
 	t.Setenv("PERSONA_ASSISTANT", "1")
 	for _, scene := range []toolfold.Scene{toolfold.SceneMain, toolfold.SceneLeader} {
@@ -383,19 +401,24 @@ func TestSOTAFoldedTodoReview(t *testing.T) {
 						t.Fatalf("startup advertised %s", name)
 					}
 				}
-				search := foldSearchRoute(ctx, json.RawMessage(`{"names":["todo_get","todo_update","todo_list","todo_create"]}`), false)
-				text, failed := foldResultText(t, search.answer)
-				var result struct{ Tools []foldNodeTool }
-				if failed || json.Unmarshal([]byte(text), &result) != nil {
-					t.Fatalf("review discovery: %s", text)
-				}
-				if restricted {
-					if len(result.Tools) != 0 {
-						t.Fatalf("unexpected tools: %s", text)
+				for _, query := range []json.RawMessage{
+					json.RawMessage(`{"names":["todo_get","todo_update","todo_list","todo_create"]}`),
+					reviewLookup(t, true), reviewLookup(t, false),
+				} {
+					search := foldSearchRoute(ctx, query, false)
+					text, failed := foldResultText(t, search.answer)
+					var result struct{ Tools []foldNodeTool }
+					if failed || json.Unmarshal([]byte(text), &result) != nil {
+						t.Fatalf("review discovery: %s", text)
 					}
-				} else if len(result.Tools) != 2 || result.Tools[0].Name != "todo_get" || result.Tools[1].Name != "todo_update" ||
-					!strings.Contains(text, `"ask_valid"`) || !strings.Contains(text, `"ask_unknown"`) {
-					t.Errorf("missing review tools or arguments: %s", text)
+					if restricted {
+						if len(result.Tools) != 0 {
+							t.Fatalf("unexpected tools: %s", text)
+						}
+					} else if len(result.Tools) != 2 || result.Tools[0].Name != "todo_get" || result.Tools[1].Name != "todo_update" ||
+						!strings.Contains(text, `"ask_valid"`) || !strings.Contains(text, `"ask_unknown"`) || !strings.Contains(text, `"ask_superseded"`) {
+						t.Errorf("missing review tools or arguments: %s", text)
+					}
 				}
 				for _, name := range []string{"todo_get", "todo_update"} {
 					args := map[string]string{"id": "todo_fixture"}

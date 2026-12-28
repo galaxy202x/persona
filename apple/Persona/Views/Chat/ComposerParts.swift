@@ -170,7 +170,23 @@ final class ComposerAttachments {
 /// could keep them; kept by `AppModel.starterDraft(_:)` per page (the assistant's, Health's).
 @MainActor @Observable
 final class StarterDraft {
-    var text = ""
+    @ObservationIgnored var didEdit: ((String) -> Void)?
+    @ObservationIgnored private var edited = false
+    @ObservationIgnored private var restoring = false
+    var text = "" {
+        didSet {
+            guard text != oldValue, !restoring, let didEdit else { return }
+            edited = true
+            didEdit(text)
+        }
+    }
+
+    func restore(_ value: String, for generation: Int) {
+        guard self.generation == generation, !edited else { return }
+        restoring = true
+        text = value
+        restoring = false
+    }
     var quotes: [ContextRef] = []
     let held = ComposerAttachments()
     /// One more for each message sent: a file still uploading for one that went puts its path in no later message.

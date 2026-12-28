@@ -95,7 +95,7 @@ export function useHeldPushes() {
     abort.current = controller;
     setLoading(true);
     try {
-      const mode = await api<unknown>("/push/ln-mode", { signal: controller.signal });
+      const mode = await api<unknown>("/push/grading", { signal: controller.signal });
       if (controller.signal.aborted || !mounted.current || id !== latest.current || owner !== credentialOwner()) return;
       const on = lnModeEnabled(mode);
       setEnabled(on);
@@ -111,7 +111,7 @@ export function useHeldPushes() {
     } catch (error) {
       if (controller.signal.aborted || !mounted.current || id !== latest.current || owner !== credentialOwner()) return;
       setFailed(true);
-      // A missing route is an older hub: it has no ln-mode entry to show.
+      // A missing route is an older hub: it has no push grading entry to show.
       if (typeof error === "object" && error !== null && "status" in error && (error.status === 404 || error.status === 405)) setEnabled(false);
     } finally {
       if (!controller.signal.aborted && mounted.current && id === latest.current && owner === credentialOwner()) setLoading(false);

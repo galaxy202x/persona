@@ -186,6 +186,8 @@ func TestStaleTurnPredicatesAndProbeClassification(t *testing.T) {
 }
 
 type fakeCodexThreadDeps struct {
+	method string
+	params any
 	mu     sync.Mutex
 	thread string
 	turnID string
@@ -198,11 +200,39 @@ func (d *fakeCodexThreadDeps) ConnUnlock() { d.mu.Unlock() }
 func (d *fakeCodexThreadDeps) ThreadAndTurn() (string, string) {
 	return d.thread, d.turnID
 }
-func (d *fakeCodexThreadDeps) Call(_ context.Context, _ string, _ any, out any) error {
+func (d *fakeCodexThreadDeps) Call(_ context.Context, method string, params any, out any) error {
+	d.method, d.params = method, params
 	if d.err != nil {
 		return d.err
 	}
 	return json.Unmarshal(d.reply, out)
+}
+
+func TestCodexThreadInProgressReadsStatusWithoutHistory(t *testing.T) {
+	for _, status := range []string{"active", "idle"} {
+		t.Run(status, func(t *testing.T) {
+			d := &fakeCodexThreadDeps{
+				thread: "thread-1",
+				turnID: "turn-1",
+				reply:  json.RawMessage(`{"thread":{"id":"thread-1","status":{"type":"` + status + `"},"turns":[]}}`),
+			}
+			active, err := CodexThreadInProgress(d, context.Background())
+			if err != nil || active != (status == "active") {
+				t.Fatalf("active=%v err=%v", active, err)
+			}
+			raw, err := json.Marshal(d.params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var params map[string]any
+			if err := json.Unmarshal(raw, &params); err != nil {
+				t.Fatal(err)
+			}
+			if d.method != "thread/read" || params["threadId"] != d.thread || params["includeTurns"] != false {
+				t.Fatalf("expected status-only thread/read, got %s %s", d.method, raw)
+			}
+		})
+	}
 }
 
 func TestCodexThreadInProgressLegacyReplies(t *testing.T) {

@@ -15,13 +15,20 @@ export function preloadHoldArrange() {
 }
 
 /** The list's pointerdown: arms the hold on the row pressed. `rows` gives the order the list is drawn from; `prepareGroup`
- *  binds a cross-group drop to this press, before the list or the login can change. */
-export function holdArrangeDown(e: React.PointerEvent<HTMLElement>, rows: () => readonly Session[], prepareGroup?: (id: string) => ((group: string) => void) | undefined) {
+ *  binds a cross-group drop to this press, before the list or the login can change; `onPinReorder` saves a same-section
+ *  Pinned reorder when the row sits inside `[data-direction-drag-item]`. */
+export function holdArrangeDown(
+  e: React.PointerEvent<HTMLElement>,
+  rows: () => readonly Session[],
+  prepareGroup?: (id: string) => ((group: string) => void) | undefined,
+  onPinReorder?: (order: string[]) => void,
+) {
   if (e.button !== 0 || (e.pointerType !== "mouse" && e.pointerType !== "pen") || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
   const row = (e.target as Element).closest<HTMLElement>("[data-arrange-row], [data-group-row]");
   if (!row || !e.currentTarget.contains(row)) return;
   const list = e.currentTarget, group = prepareGroup?.((row.dataset.arrangeRow ?? row.dataset.groupRow)!);
-  const arm = (m: HoldArrange, at?: PointerEvent) => m.armHold(list, row, e.nativeEvent, rows, group, at);
+  const arm = (m: HoldArrange, at?: PointerEvent) =>
+    onPinReorder ? m.armHold(list, row, e.nativeEvent, rows, group, at, onPinReorder) : m.armHold(list, row, e.nativeEvent, rows, group, at);
   if (loaded) return arm(loaded);
   // The drag comes with the pointer over the list (preloadHoldArrange). Pressed before it is in, the press waits for it
   // and goes on from where the pointer is; let go first, or with the drag never in, it stays a click (#39595).

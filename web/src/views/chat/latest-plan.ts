@@ -3,6 +3,7 @@
 // the pill themselves (PlanCard.tsx) load on demand.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState, type RefObject } from "react";
 import { onDemand } from "../../lib/on-demand";
+import { isCompaction } from "../../lib/compaction";
 import type { Segment } from "../../lib/turns";
 import type { PlanInfo } from "../../lib/types";
 import { hubPlan, hubPlanList, isPlanOfTwo, isTaskStep, stepPlan, type PlanList, type Todo } from "../../lib/work-groups";
@@ -101,9 +102,48 @@ function segmentStartMs(seg: Segment): number {
   return raw ? Date.parse(raw) : NaN;
 }
 
-function activeDuringFollowUp(plan: LatestPlan, working: boolean, segs?: Segment[], pendingOwner = false, blockResurrect = false): LatestPlan {
+function planStepHasBoundary(step: Segment["steps"][number]): boolean {
+  if (step.kind === "tool") return Boolean(step.use.before_compact || step.use.retired_segment || step.result?.before_compact || step.result?.retired_segment);
+  return Boolean(step.item.before_compact || step.item.retired_segment);
+}
+
+function stepIsCompaction(step: Segment["steps"][number]): boolean {
+  return step.kind === "notice" && isCompaction(step.item);
+}
+
+function stepTimestamp(step: Segment["steps"][number]): number {
+  if (step.kind === "tool") return Date.parse(step.result?.ts ?? step.use.ts ?? "");
+  return Date.parse(step.item.ts ?? "");
+}
+
+function segmentHasLaterBoundary(seg: Segment, plannedAt: number, inclusive = false): boolean {
+  const segmentMs = segmentStartMs(seg);
+  const segmentAfterPlan = inclusive ? isNotBeforePlanTime(segmentMs, plannedAt) : isPostPlanTime(segmentMs, plannedAt);
+  if ((seg.user?.beforeCompact || seg.user?.retiredSegment) &&
+    segmentAfterPlan) {
+    return true;
+  }
+  return seg.steps.some((step) => {
+    if (!stepIsCompaction(step)) return false;
+    const at = stepTimestamp(step);
+    return inclusive ? isNotBeforePlanTime(at, plannedAt) : isPostPlanTime(at, plannedAt);
+  });
+}
+
+function activeDuringFollowUp(
+  plan: LatestPlan,
+  working: boolean,
+  segs?: Segment[],
+  pendingOwner = false,
+  blockResurrect = false,
+  sessionPlanAt = NaN,
+): LatestPlan {
   if (blockResurrect || !working || !plan.superseded || plan.done >= plan.total) return plan;
-  if (!pendingOwner && segs?.length && isSupervisionSegment(segs[segs.length - 1])) return plan;
+  if (!pendingOwner && segs?.length && isSupervisionSegment(segs[segs.length - 1])) {
+    const tailMs = segmentStartMs(segs[segs.length - 1]);
+    const oldSupervision = Number.isFinite(sessionPlanAt) && Number.isFinite(tailMs) && tailMs < sessionPlanAt;
+    if (!oldSupervision) return plan;
+  }
   if (plan.todos.some((todo) => todo.status === "in_progress") || plan.done > 0) {
     return { ...plan, superseded: false };
   }
@@ -111,38 +151,114 @@ function activeDuringFollowUp(plan: LatestPlan, working: boolean, segs?: Segment
 }
 
 function segmentHasPlanStep(seg: Segment, stepId: string): boolean {
-  return seg.steps.some((st) => st.id === stepId);
+  return seg.steps.some((st) => {
+    return planStepMatches(st, stepId);
+  });
+}
+
+function planStepMatches(step: Segment["steps"][number], planId: string): boolean {
+  return step.id === planId || Boolean(
+    step.kind === "fold" && step.item.fold?.tasks?.some((task) => task.source_item_id === planId),
+  );
+}
+
+function planAnchorAt(segs: Segment[] | undefined, planId: string): string | undefined {
+  for (const seg of segs ?? []) {
+    for (const step of seg.steps) {
+      if (!planStepMatches(step, planId)) continue;
+      if (step.kind === "tool") return step.result?.ts ?? step.use.ts;
+      if (step.kind === "fold") return step.item.fold?.until ?? step.item.ts;
+      if (step.kind === "notice") return step.item.ts;
+    }
+  }
+  return undefined;
 }
 
 function isPostPlanTime(segMs: number, plannedAt: number): boolean {
   return !Number.isFinite(plannedAt) || !Number.isFinite(segMs) || segMs > plannedAt;
 }
 
-function sessionTailStatus(segs: Segment[] | undefined, planAt: string | undefined, anchorStepId?: string) {
-  const plannedAt = planAt ? Date.parse(planAt) : NaN;
+function isNotBeforePlanTime(segMs: number, plannedAt: number): boolean {
+  return !Number.isFinite(plannedAt) || !Number.isFinite(segMs) || segMs >= plannedAt;
+}
+
+function sessionTailStatus(
+  segs: Segment[] | undefined,
+  planAt: string | undefined,
+  anchorStepId?: string,
+  trustAnchorOrder = false,
+) {
   const anchorIdx = anchorStepId && segs ? segs.findIndex((seg) => segmentHasPlanStep(seg, anchorStepId)) : -1;
+  const anchorStepIdx = anchorIdx >= 0 && anchorStepId
+    ? segs![anchorIdx].steps.findIndex((step) => planStepMatches(step, anchorStepId))
+    : -1;
+  const anchorSegMs = anchorIdx >= 0 ? segmentStartMs(segs![anchorIdx]) : NaN;
+  const plannedAt = planAt
+    ? Date.parse(planAt)
+    : trustAnchorOrder ? anchorSegMs : NaN;
+  const anchorFound = anchorIdx >= 0 && anchorStepIdx >= 0;
   let turnCount = 0;
   let tailHasLaterRound = false;
   let tailBlocksResurrection = false;
-  for (let i = anchorIdx + 1; i < (segs?.length ?? 0); i++) {
+  const trustAnchor = trustAnchorOrder;
+  if (anchorFound) {
+    const anchorSeg = segs![anchorIdx];
+    const anchorStep = anchorSeg.steps[anchorStepIdx];
+    const compactionBeforeAnchor = anchorSeg.steps
+      .slice(0, anchorStepIdx)
+      .some(stepIsCompaction);
+    const compactionAfterAnchorSteps = anchorSeg.steps.slice(anchorStepIdx + 1);
+    if (trustAnchor) {
+      const userMarkedBeforeCompact = Boolean(anchorSeg.user?.beforeCompact) && !compactionBeforeAnchor;
+      if (
+        compactionAfterAnchorSteps.some(stepIsCompaction) || userMarkedBeforeCompact ||
+        Boolean(anchorSeg.user?.retiredSegment) || planStepHasBoundary(anchorStep)
+      ) {
+        tailHasLaterRound = true;
+        tailBlocksResurrection = true;
+      }
+    } else {
+      const compactionAfterAnchor = compactionAfterAnchorSteps.some((step) => {
+        if (!stepIsCompaction(step)) return false;
+        return isNotBeforePlanTime(stepTimestamp(step), plannedAt);
+      });
+      const userMarkedBeforeCompact = Boolean(anchorSeg.user?.beforeCompact) && !compactionBeforeAnchor;
+      const segmentBoundaryAfterPlan = isNotBeforePlanTime(anchorSegMs, plannedAt);
+      const userBoundaryBlocks = (userMarkedBeforeCompact || Boolean(anchorSeg.user?.retiredSegment)) && segmentBoundaryAfterPlan;
+      const stepBoundaryBlocks = planStepHasBoundary(anchorStep) && isNotBeforePlanTime(stepTimestamp(anchorStep), plannedAt);
+      if (compactionAfterAnchor || userBoundaryBlocks || stepBoundaryBlocks) {
+        tailHasLaterRound = true;
+        tailBlocksResurrection = true;
+      }
+    }
+  }
+  for (let i = Math.max(anchorIdx + 1, 0); i < (segs?.length ?? 0); i++) {
+    if (anchorFound && i === anchorIdx) continue;
     const seg = segs![i];
     const segMs = segmentStartMs(seg);
     const knownOrder = Number.isFinite(plannedAt) && Number.isFinite(segMs);
     const afterPlan = knownOrder && segMs > plannedAt;
-    if (startsTurn(seg)) {
-      if (isPostPlanTime(segMs, plannedAt)) {
-        turnCount++;
-        tailHasLaterRound = true;
-        if (turnCount >= 2 || (afterPlan && segMs - plannedAt > 6 * 3600_000)) {
-          tailBlocksResurrection = true;
-        }
+    const placeholderAnchorOrderBlocks = anchorFound && !trustAnchor &&
+      !(Number.isFinite(plannedAt) && Number.isFinite(segMs) && segMs < plannedAt);
+    const anchorOrderBlocks = trustAnchor || placeholderAnchorOrderBlocks;
+    const anchorAfterPlan = anchorFound ? anchorOrderBlocks : isPostPlanTime(segMs, plannedAt);
+    if (segmentHasLaterBoundary(seg, plannedAt, anchorFound && !trustAnchor)) {
+      tailHasLaterRound = true;
+      tailBlocksResurrection = true;
+      continue;
+    }
+    if (startsTurn(seg) && anchorAfterPlan) {
+      turnCount++;
+      tailHasLaterRound = true;
+      if (turnCount >= 2 || (afterPlan && segMs - plannedAt > 6 * 3600_000)) {
+        tailBlocksResurrection = true;
       }
       continue;
     }
-    if (isSupervisionSegment(seg) && isPostPlanTime(segMs, plannedAt)) {
+    if (isSupervisionSegment(seg) && anchorAfterPlan) {
       tailHasLaterRound = true;
       tailBlocksResurrection = true;
-    } else if (isSourcedLaterRound(seg) && afterPlan) {
+    } else if (isSourcedLaterRound(seg) && (anchorFound ? anchorOrderBlocks : afterPlan)) {
       tailHasLaterRound = true;
       tailBlocksResurrection = true;
     }
@@ -163,7 +279,22 @@ export function withSessionPlan(
 ): LatestPlan | undefined {
   const working = Boolean(opts?.working);
   const pendingOwner = Boolean(opts?.pendingOwner);
-  if (plan && !plan.session) return activeDuringFollowUp(plan, working, opts?.segs, pendingOwner);
+  if (plan && !plan.session) {
+    const { tailBlocksResurrection } = sessionTailStatus(
+      opts?.segs,
+      planAnchorAt(opts?.segs, plan.id),
+      plan.id,
+      true,
+    );
+    if (!tailBlocksResurrection && !plan.superseded) return plan;
+    return activeDuringFollowUp(
+      { ...plan, superseded: plan.superseded || tailBlocksResurrection },
+      working,
+      opts?.segs,
+      pendingOwner,
+      tailBlocksResurrection,
+    );
+  }
   if (!plan) {
     if (!info || !opts || !(opts.hasMore || working)) return undefined;
     if (opts.segs && hasPlanCallInSegments(opts.segs)) return undefined;
@@ -182,8 +313,16 @@ export function withSessionPlan(
   const todos = sessionPlanTodos(info);
   const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
   if (!isPlanOfTwo(list)) return undefined;
-  const { tailBlocksResurrection } = sessionTailStatus(opts?.segs, info.at, plan.id);
-  return activeDuringFollowUp({ ...plan, ...list, superseded: plan.superseded || tailBlocksResurrection }, working, opts?.segs, pendingOwner, tailBlocksResurrection);
+  const plannedAt = info.at ? Date.parse(info.at) : NaN;
+  const { tailBlocksResurrection } = sessionTailStatus(opts?.segs, info.at, plan.id, false);
+  return activeDuringFollowUp(
+    { ...plan, ...list, superseded: plan.superseded || tailBlocksResurrection },
+    working,
+    opts?.segs,
+    pendingOwner,
+    tailBlocksResurrection,
+    plannedAt,
+  );
 }
 
 /** A message the user wrote starts a turn of their own; what Persona typed in, another session sent, a supervision round

@@ -6,6 +6,8 @@ import (
 	"log"
 	"testing"
 	"testing/synctest"
+
+	"github.com/coder/websocket"
 )
 
 // The realtime dialect's session.update is the GA shape a Realtime endpoint takes (#4011): type realtime, the formats
@@ -144,4 +146,88 @@ func responseCreateWaitsForTheReplyUnderWay(t *testing.T) {
 	if got := types(); len(got) != 5 || got[4] != "response.create" {
 		t.Fatalf("with no reply under way: %v", got)
 	}
+}
+
+// Typing text on an OpenAI Realtime call must send response.create after conversation.item.create
+// when idle, and defer response.create via createOwed until evTurnEnd when a reply is active.
+func TestRealtimeTypedTextRequestsResponse(t *testing.T) {
+	openRealtimeCall := func(t *testing.T) (*fakeUpstream, *websocket.Conn, *app, *conversation) {
+		t.Helper()
+		connCh := make(chan *websocket.Conn, 1)
+		up := newFakeUpstream(t, func(u *fakeUpstream, conn *websocket.Conn, frame map[string]any) {
+			if frame["type"] == "session.update" {
+				select {
+				case connCh <- conn:
+				default:
+				}
+				u.send(conn, map[string]any{"type": "session.updated", "session": map[string]any{}})
+			}
+		})
+		cfg := Config{Providers: []Provider{{ID: "rt", Dialect: DialectRealtime, URL: up.url(), Models: []string{"m1"}, Tools: new(false)}}}
+		pl := testPlugin(t, cfg, agentHub(t).server(t))
+		a := dialApp(t, pl, boundStart("a1", nil))
+		a.until(ofType("ready"))
+		up.nextMatch("session.update", func(f map[string]any) bool { return f["type"] == "session.update" })
+		var call *conversation
+		pl.open.Range(func(key, _ any) bool {
+			call = key.(*conversation)
+			return false
+		})
+		if call == nil {
+			t.Fatal("call was not registered")
+		}
+		return up, <-connCh, a, call
+	}
+
+	t.Run("idle_call_sends_response_create_after_item_create", func(t *testing.T) {
+		up, _, a, _ := openRealtimeCall(t)
+		a.send(map[string]any{"type": "text", "text": "first typed line"})
+		a.send(map[string]any{"type": "text", "text": "second typed line"})
+
+		f1 := <-up.frames
+		if f1["type"] != "conversation.item.create" {
+			t.Fatalf("frame 1 = %v, want conversation.item.create", f1["type"])
+		}
+		f2 := <-up.frames
+		if f2["type"] != "response.create" {
+			t.Fatalf("frame 2 = %v, want response.create after first typed conversation.item.create", f2["type"])
+		}
+		f3 := <-up.frames
+		if f3["type"] != "conversation.item.create" {
+			t.Fatalf("frame 3 = %v, want conversation.item.create", f3["type"])
+		}
+		f4 := <-up.frames
+		if f4["type"] != "response.create" {
+			t.Fatalf("frame 4 = %v, want response.create after second typed conversation.item.create", f4["type"])
+		}
+	})
+
+	t.Run("active_reply_defers_response_create_until_turn_end", func(t *testing.T) {
+		up, conn, a, call := openRealtimeCall(t)
+		up.send(conn, map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_active"}})
+		waitFor(t, "replying state active", func() bool {
+			call.mu.Lock()
+			defer call.mu.Unlock()
+			return call.replying
+		})
+
+		a.send(map[string]any{"type": "text", "text": "queued during reply"})
+		up.nextMatch("conversation.item.create", func(f map[string]any) bool {
+			return f["type"] == "conversation.item.create"
+		})
+		call.mu.Lock()
+		owed := call.createOwed
+		call.mu.Unlock()
+		if !owed {
+			t.Fatal("expected createOwed=true while a reply is active")
+		}
+		if got := up.count(func(f map[string]any) bool { return f["type"] == "response.create" }); got != 0 {
+			t.Fatalf("response.create sent while reply active: count=%d", got)
+		}
+
+		up.send(conn, map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_active"}})
+		up.nextMatch("deferred response.create", func(f map[string]any) bool {
+			return f["type"] == "response.create"
+		})
+	})
 }

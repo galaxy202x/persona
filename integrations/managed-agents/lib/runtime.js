@@ -171,22 +171,28 @@ export function createManagedAgentsRuntime(o = {}) {
   }
 
   async function reloadConfig() {
-    if (o.config) return
+    if (o.config || stopped) return
     let st
     try {
       st = await stat(configPath, { bigint: true })
     } catch {
       st = undefined
     }
+    if (stopped) return
     const stamp = st ? `${st.ino}:${st.mtimeNs}:${st.size}` : 'none'
     if (stamp === configStamp) return
-    configStamp = stamp
     try {
-      applyConfig(await loadConfig(configPath, { log: say }))
+      const loaded = await loadConfig(configPath, { log: say })
+      if (stopped) return
+      configStamp = stamp
+      applyConfig(loaded)
       say(`config: ${config.profiles.length} profile(s) from ${configPath}`)
       if (loopsRunning && !stopped) void refreshList().catch((err) => say(err.message))
     } catch (err) {
-      say(`config: ${err.message}`)
+      if (!stopped) {
+        configStamp = stamp
+        say(`config: ${err.message}`)
+      }
     }
   }
 
@@ -856,8 +862,10 @@ export function createManagedAgentsRuntime(o = {}) {
       loopsRunning = false
       rtStarted = false
       await loadState()
+      if (stopped) return undefined
       if (o.config) applyConfig(o.config)
       else await reloadConfig()
+      if (stopped) return undefined
       startupReconcile = true
       try {
         await refreshList().catch((err) => say(err.message))

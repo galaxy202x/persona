@@ -20,9 +20,7 @@ type threadPoster struct {
 }
 
 func (s *Service) threadOf(id string) *TodoThread {
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	if t, ok := s.todos.todos[id]; ok && t.Thread != nil {
+	if t, ok := s.todos.resident(id); ok && t.Thread != nil {
 		th := *t.Thread
 		return &th
 	}
@@ -39,6 +37,7 @@ func (s *Service) insertDecision(ctx context.Context, st todoStore, row db.TodoD
 }
 
 func (s *Service) decisionInserted(ctx context.Context, row db.TodoDecisionRow) {
+	s.bridgeTodoDecision(ctx, bridgeEventTodoDecisionCreated, row)
 	s.todoDecisionEvent(row)
 	if row.Source == db.DecisionManual {
 		s.askTodoDecided(context.WithoutCancel(ctx), row)
@@ -142,9 +141,8 @@ func (s *Service) threadAgentAsks(ix proto.Interaction) {
 func threadName(s string) string { return threadguard.AgentName(s) }
 
 func (s *Service) activeTodoOf(machine, session string) string {
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	return s.todos.activeBySession[[2]string{machine, session}]
+	id, _ := s.todos.activeTodoForSession(machine, session)
+	return id
 }
 
 func (p *threadPoster) clock() time.Time {

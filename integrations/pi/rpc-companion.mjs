@@ -12,7 +12,7 @@
 // environment variable references and provider headers of its selected
 // provider, and switching providers retires and rebuilds the worker.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createPiRpcCompanion, defaultDataDir } from './lib/rpc/index.js'
@@ -163,10 +163,18 @@ export async function buildCliConfig(args, fileConfig = {}) {
   }
 }
 
+function isDirectEntry(argv1, moduleUrl) {
+  if (!argv1) return false
+  if (pathToFileURL(argv1).href === moduleUrl) return true
+  try {
+    return pathToFileURL(realpathSync(argv1)).href === moduleUrl
+  } catch {
+    return false
+  }
+}
+
 export async function main(argv = process.argv, options = {}) {
-  const invokedDirectly = process.argv[1]
-    ? pathToFileURL(process.argv[1]).href === import.meta.url
-    : false
+  const invokedDirectly = isDirectEntry(process.argv[1], import.meta.url)
   // A real CLI daemon must stay alive even while the runtime socket is absent
   // and the SDK's reconnect timers are unref'd. Programmatic callers (tests)
   // default to a detached timer so importing/calling main() never pins the loop.
@@ -190,18 +198,26 @@ export async function main(argv = process.argv, options = {}) {
     keepAliveTimer.unref()
   }
 
-  const clearKeepAlive = () => clearInterval(keepAliveTimer)
+  let shuttingDown = false
+  const onSigint = () => void shutdown('SIGINT')
+  const onSigterm = () => void shutdown('SIGTERM')
+
+  const cleanupProcessHooks = () => {
+    clearInterval(keepAliveTimer)
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+  }
+
   const originalStop = companion.stop.bind(companion)
   companion.stop = async (...stopArgs) => {
-    clearKeepAlive()
+    cleanupProcessHooks()
     return await originalStop(...stopArgs)
   }
 
-  let shuttingDown = false
   const shutdown = async (signal) => {
     if (shuttingDown) return
     shuttingDown = true
-    clearKeepAlive()
+    cleanupProcessHooks()
     config.log?.(`received ${signal}, shutting down`)
     try {
       await companion.stop()
@@ -209,17 +225,13 @@ export async function main(argv = process.argv, options = {}) {
       process.exit(0)
     }
   }
-  process.on('SIGINT', () => void shutdown('SIGINT'))
-  process.on('SIGTERM', () => void shutdown('SIGTERM'))
+  process.on('SIGINT', onSigint)
+  process.on('SIGTERM', onSigterm)
 
   return companion
 }
 
-const invokedDirectly = process.argv[1]
-  ? pathToFileURL(process.argv[1]).href === import.meta.url
-  : false
-
-if (invokedDirectly) {
+if (isDirectEntry(process.argv[1], import.meta.url)) {
   main().catch((err) => {
     console.error('[pi-rpc-companion] fatal:', err?.stack || err)
     process.exit(1)

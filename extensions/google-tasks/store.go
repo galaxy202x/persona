@@ -176,6 +176,7 @@ type inflightWrite struct {
 	text     string
 	err      error
 	panicked bool
+	panicVal any
 }
 
 type writeStore struct {
@@ -390,12 +391,45 @@ func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func(
 	s.inflight[id] = flight
 	s.mu.Unlock()
 
-	return s.runInflight(id, pending, flight, fn)
+	go s.runInflight(id, pending, flight, fn)
+	return s.waitLeader(ctx, flight)
 }
 
-func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflightWrite, fn func() (string, error)) (string, bool, error) {
+func (s *writeStore) waitLeader(ctx context.Context, flight *inflightWrite) (string, bool, error) {
+	result := func() (string, bool, error) {
+		if flight.panicked {
+			if flight.panicVal != nil {
+				panic(flight.panicVal)
+			}
+			return "", true, errInflightAborted
+		}
+		return flight.text, true, flight.err
+	}
+	select {
+	case <-flight.done:
+		return result()
+	default:
+	}
+	select {
+	case <-flight.done:
+		return result()
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflightWrite, fn func() (string, error)) {
 	panicked := true
 	defer func() {
+		if r := recover(); r != nil {
+			s.mu.Lock()
+			flight.panicked = true
+			flight.panicVal = r
+			delete(s.inflight, id)
+			close(flight.done)
+			s.mu.Unlock()
+			return
+		}
 		if panicked {
 			s.mu.Lock()
 			flight.panicked = true
@@ -415,7 +449,7 @@ func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflig
 		flight.err = outErr
 		delete(s.inflight, id)
 		close(flight.done)
-		return "", true, outErr
+		return
 	}
 	storedText := clipReceiptText(text)
 	finishedAt := s.nowTime()
@@ -427,12 +461,11 @@ func (s *writeStore) runInflight(id string, pending writeReceipt, flight *inflig
 		flight.err = outErr
 		delete(s.inflight, id)
 		close(flight.done)
-		return "", true, outErr
+		return
 	}
 	flight.text = storedText
 	delete(s.inflight, id)
 	close(flight.done)
-	return storedText, true, nil
 }
 
 func (s *writeStore) write() error {

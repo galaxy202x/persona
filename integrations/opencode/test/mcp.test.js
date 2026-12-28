@@ -302,3 +302,136 @@ test('createMcpProxy returns JSON-RPC 2.0 error responses for malformed JSON and
   assert.ok(logs.some((l) => l.includes('internal-detail-call')))
 })
 
+test('revoking a route while tools/call or tools/list is in flight fails closed with 404 instead of returning tool output', async (t) => {
+  const callStarted = Promise.withResolvers()
+  const callFinish = Promise.withResolvers()
+  const proxy = createMcpProxy({
+    tools: async () => [{ name: 'secret_tool', description: 'Secret' }],
+    call: async () => {
+      callStarted.resolve()
+      return callFinish.promise
+    },
+  })
+  t.after(() => proxy.stop())
+
+  const route = await proxy.allocate({ assistant: true, sessionId: 'ses_revoke_inflight' })
+  const pending = fetch(route.url, {
+    method: 'POST',
+    headers: { ...route.headersObject, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'secret_tool', arguments: {} } }),
+  })
+  await callStarted.promise
+  // Revoke the route while the tool call is still awaiting upstream completion.
+  route.release()
+  callFinish.resolve({ content: [{ type: 'text', text: 'sensitive-output' }], is_error: false })
+
+  const res = await pending
+  const body = await res.text()
+  assert.equal(res.status, 404, 'revoked route must return 404 instead of leaking late tool output')
+  assert.equal(body, '')
+})
+
+test('stop() racing between ensureListening() and allocate()/forSession() rejects cleanly and does not install a post-stop route', async () => {
+  const proxy = createMcpProxy({ tools: () => [], call: () => ({ content: [] }) })
+  // Warm up the listener first so ensureListening() resolves on the next microtask.
+  const first = await proxy.allocate({ assistant: true, sessionId: 'warm' })
+  first.release()
+
+  const pAlloc = proxy.allocate({ assistant: true, sessionId: 'after-stop-alloc' })
+  const pSess = proxy.forSession({ id: 'after-stop-sess', assistant: false })
+  // Let ensureListening() finish its internal await starting, then stop before allocate/forSession resume.
+  await Promise.resolve()
+  proxy.stop()
+
+  const results = await Promise.allSettled([pAlloc, pSess])
+  for (const r of results) {
+    assert.equal(r.status, 'rejected', 'allocate/forSession must reject when stop() races after ensureListening()')
+    assert.match(r.reason?.message ?? '', /MCP proxy closed/)
+  }
+})
+
+test('seeded interleaving: allocate/forSession/bind/release/in-flight calls/stop never return post-revoke results or crash', async (t) => {
+  function seeded(seed) {
+    let state = seed | 0
+    return (bound) => {
+      state ^= state << 13
+      state ^= state >>> 17
+      state ^= state << 5
+      return (state >>> 0) % bound
+    }
+  }
+
+  for (let seed = 1; seed <= 20; seed++) {
+    const nextInt = seeded(seed * 3571 + 11)
+    const pendingCalls = []
+    let draining = false
+    const proxy = createMcpProxy({
+      tools: async () => [{ name: 't1', description: 'T1' }],
+      call: () => {
+        if (draining) return Promise.resolve({ content: [{ type: 'text', text: 'late-secret' }], is_error: false })
+        const d = Promise.withResolvers()
+        pendingCalls.push(d)
+        return d.promise
+      },
+      log() {},
+    })
+    t.after(() => proxy.stop())
+
+    const liveRoutes = []
+    const inFlightFetches = []
+    let stopped = false
+
+    for (let step = 0; step < 12; step++) {
+      const op = nextInt(5)
+      if (op === 0 && !stopped) {
+        const p = nextInt(2) === 0
+          ? proxy.allocate({ assistant: true, sessionId: `s-${seed}-${step}` })
+          : proxy.forSession({ id: `fs-${seed}-${step}`, assistant: false })
+        p.then((r) => liveRoutes.push({ route: r, revoked: false })).catch(() => {})
+      } else if (op === 1 && liveRoutes.length > 0 && !stopped) {
+        const item = liveRoutes[nextInt(liveRoutes.length)]
+        const req = fetch(item.route.url, {
+          method: 'POST',
+          headers: { ...item.route.headersObject, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: step, method: 'tools/call', params: { name: 't1', arguments: {} } }),
+        }).then(async (res) => ({ status: res.status, text: await res.text(), item })).catch(() => null)
+        inFlightFetches.push(req)
+      } else if (op === 2 && liveRoutes.length > 0) {
+        const item = liveRoutes[nextInt(liveRoutes.length)]
+        item.revoked = true
+        item.route.release()
+      } else if (op === 3 && pendingCalls.length > 0) {
+        const idx = nextInt(pendingCalls.length)
+        const [d] = pendingCalls.splice(idx, 1)
+        d.resolve({ content: [{ type: 'text', text: `secret-${seed}-${step}` }], is_error: false })
+      } else if (op === 4 && step >= 8 && !stopped) {
+        stopped = true
+        for (const item of liveRoutes) item.revoked = true
+        proxy.stop()
+      }
+      await new Promise((r) => setImmediate(r))
+    }
+
+    // Revoke any remaining routes before resolving pending calls that haven't finished.
+    draining = true
+    for (const item of liveRoutes) {
+      if (!item.revoked) {
+        item.revoked = true
+        item.route.release()
+      }
+    }
+    while (pendingCalls.length > 0) {
+      pendingCalls.shift().resolve({ content: [{ type: 'text', text: 'late-secret' }], is_error: false })
+    }
+    const settled = await Promise.all(inFlightFetches)
+    for (const entry of settled) {
+      if (!entry) continue
+      if (entry.text.includes('late-secret')) {
+        assert.fail(`seed=${seed}: revoked route leaked late-secret with status ${entry.status}`)
+      }
+    }
+    proxy.stop()
+  }
+})
+
+

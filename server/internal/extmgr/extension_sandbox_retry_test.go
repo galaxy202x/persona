@@ -308,6 +308,15 @@ func TestAdoptedPackageCannotStart(t *testing.T) {
 		if n := s.Last[standardID]; err != nil || n.Kind != upgradeFailed || !strings.Contains(n.Detail, refused.Why) {
 			t.Errorf("transient %v: note %+v, %v", first.Transient, n, err)
 		}
+		u := h.extensionUpgrades()
+		// The installed build is exactly the failed one: later looks must not mistake it for an upgrade and drop the note.
+		for range 2 {
+			u.upgrade(ctx)
+			s, err = u.settingsForTest(ctx)
+			if n := s.Last[standardID]; err != nil || n.Kind != upgradeFailed || !strings.Contains(n.Detail, refused.Why) {
+				t.Fatalf("transient %v: note dropped after another look: %+v, %v", first.Transient, n, err)
+			}
+		}
 		th := hubOf(h)
 		th.mu.Lock()
 		if told := fmt.Sprint(th.pushes); strings.Contains(told, "kind:upgraded") {
@@ -319,6 +328,37 @@ func TestAdoptedPackageCannotStart(t *testing.T) {
 		}
 		if _, err := os.Stat(kept); err != nil {
 			t.Error(err)
+		}
+		// The cut-short probe branch retries in the background; let it settle before replacing the runtime, as
+		// watchUpgrade does, so its applyOver cannot race the injected process.
+		if hp := h.extensions.get(standardID); hp != nil {
+			h.extensions.afterSandboxRetry(ctx, reg.SnapshotExact(standardID), hp)
+		}
+		// Once that same build is observed running, the failure note is stale.
+		proc := host.Start(ctx, host.Spec{
+			ID: standardID, Name: standardID, Command: selfExecutable(),
+			Args: []string{"run-fixture", "9.9.9"}, RPC: true, Startup: true, CleanEnv: true,
+		})
+		t.Cleanup(proc.Stop)
+		h.extensions.mu.Lock()
+		h.extensions.byID[standardID] = &hubExtension{id: standardID, proc: proc}
+		h.extensions.mu.Unlock()
+		waitLong(t, "the adopted build to run", func() bool {
+			state, _ := proc.Status()
+			return state == host.StateRunning
+		})
+		u.upgrade(ctx)
+		if s, err = u.settingsForTest(ctx); err != nil || s.Last[standardID].Kind != "" {
+			t.Fatalf("transient %v: a running version kept the failure note: %+v, %v", first.Transient, s.Last[standardID], err)
+		}
+		// A note naming a version the owner no longer has installed is stale as well.
+		_ = u.change(ctx, func(st *extensionUpgradeSettings) {
+			st.note(standardID, ExtensionUpgradeNote{Kind: upgradeFailed, To: "9.9.9", Detail: refused.Why})
+		})
+		h.extensions.reg.GetExact(standardID).Record.Version = "10.0.0"
+		u.upgrade(ctx)
+		if s, err = u.settingsForTest(ctx); err != nil || s.Last[standardID].Kind != "" {
+			t.Fatalf("transient %v: another installed version kept the failure note: %+v, %v", first.Transient, s.Last[standardID], err)
 		}
 	}
 }

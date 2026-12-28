@@ -288,16 +288,15 @@ func TestInternalAcceptedReviewDisposition(t *testing.T) {
 			}
 			cur.Supervision.Round = tc.round
 			s.todos.mu.Unlock()
-			if tc.missingPlan {
-				s.tasks.mu.Lock()
-				for _, plan := range s.tasks.plans {
+			if tc.missingPlan || tc.continued {
+				for _, plan := range s.queueCandidatePlans(ctx) {
 					for i := range plan.Tasks {
 						if plan.Tasks[i].TodoID == todo.ID {
 							plan.Tasks[i].TodoID = ""
 						}
 					}
+					mustSaveTestPlan(t, s, plan)
 				}
-				s.tasks.mu.Unlock()
 			}
 			if !tc.missingPlan {
 				now := time.Now().UTC()
@@ -307,18 +306,6 @@ func TestInternalAcceptedReviewDisposition(t *testing.T) {
 					t.Fatal(err)
 				}
 				if tc.continued {
-					s.tasks.mu.Lock()
-					for id, plan := range s.tasks.plans {
-						if id == planID {
-							continue
-						}
-						for i := range plan.Tasks {
-							if plan.Tasks[i].TodoID == todo.ID {
-								plan.Tasks[i].TodoID = ""
-							}
-						}
-					}
-					s.tasks.mu.Unlock()
 					s.todos.mu.Lock()
 					s.todos.todos[todo.ID].PlanID = "plan_historical_" + todo.ID
 					s.todos.mu.Unlock()

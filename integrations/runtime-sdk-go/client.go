@@ -711,12 +711,13 @@ func (c *Client) serveConnection(ctx context.Context, conn net.Conn) (time.Durat
 			c.hubReady = true
 			if !c.hubDraining {
 				c.hubDraining = true
+				c.wg.Add(1)
 				drain = true
 			}
 		}
 		c.mu.Unlock()
 		if drain {
-			c.drainHubCallbacks()
+			go c.drainHubCallbacks()
 		}
 	}
 
@@ -759,6 +760,7 @@ func (c *Client) clearPeer(p *peer) {
 }
 
 func (c *Client) drainHubCallbacks() {
+	defer c.wg.Done()
 	for {
 		c.mu.Lock()
 		if c.closed || !c.hubReady || len(c.hubPending) == 0 {
@@ -831,7 +833,7 @@ func (c *Client) handleEvent(src *peer, event string, params json.RawMessage) {
 			}
 			var drain bool
 			c.mu.Lock()
-			if c.activePeer == src {
+			if !c.closed && c.activePeer == src {
 				if !c.ready {
 					v := connected
 					c.pendingHub = &v
@@ -845,6 +847,7 @@ func (c *Client) handleEvent(src *peer, event string, params json.RawMessage) {
 						c.hubPending = append(c.hubPending, connected)
 						if c.hubReady && !c.hubDraining {
 							c.hubDraining = true
+							c.wg.Add(1)
 							drain = true
 						}
 					}
@@ -852,7 +855,7 @@ func (c *Client) handleEvent(src *peer, event string, params json.RawMessage) {
 			}
 			c.mu.Unlock()
 			if drain {
-				c.drainHubCallbacks()
+				go c.drainHubCallbacks()
 			}
 		}
 	case EventRuntimeKeep:

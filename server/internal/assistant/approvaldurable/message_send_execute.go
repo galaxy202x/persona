@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -290,7 +291,10 @@ func (f messageSendFlow) Apply(p MessageSendPort,
 		fail(err)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 	}
-	autonomousSend := !meta.NeedsPrivacyReview && meta.Identity == "bot" && proto.AutonomousAllowed(outboundvoice.MessageSendAutonomousInteraction(meta.NeedsPrivacyReview, meta.PrepOptions, meta.DefaultSender), res, time.Now())
+	allowUserAutonomous := !settings.OutboundUserConfirm(applyCtx, p.Store()) && !prepared.HasAllMention()
+	identityAllowed := meta.Identity == "bot" || (allowUserAutonomous && meta.Identity == "user")
+	autonomousSend := !meta.NeedsPrivacyReview && identityAllowed &&
+		proto.AutonomousAllowedWithUserSender(outboundvoice.MessageSendAutonomousInteraction(meta.NeedsPrivacyReview, meta.PrepOptions, meta.DefaultSender), res, time.Now(), allowUserAutonomous)
 	if (!res.UserAllowed() && !autonomousSend) || (meta.NeedsPrivacyReview && res.Remembered) {
 		err := errors.New("the owner did not approve: nothing was sent.")
 		fail(err)
@@ -309,7 +313,7 @@ func (f messageSendFlow) Apply(p MessageSendPort,
 		fail(vErr)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, vErr)
 	}
-	chosen, optErr := outboundvoice.ResolveMessageSendOptionForApproval(meta.PrepOptions, res.SelectedSender, meta.DefaultSender, autonomousSend, ErrInvalidSenderSelection)
+	chosen, optErr := outboundvoice.ResolveMessageSendOptionForApprovalWithUserSender(meta.PrepOptions, res.SelectedSender, meta.DefaultSender, autonomousSend, allowUserAutonomous, ErrInvalidSenderSelection)
 	if optErr != nil {
 		fail(optErr)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, optErr)

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -27,7 +28,7 @@ type sharingHost struct{ h *Hub }
 var _ publicshare.Host = sharingHost{}
 
 func (a sharingHost) HubID() string           { return a.h.hubID() }
-func (a sharingHost) IsMember() bool          { return a.h.isMember() }
+func (a sharingHost) IsMember() bool          { return a.h.peerComponent().IsMember() }
 func (a sharingHost) Logf(f string, x ...any) { a.h.logf(f, x...) }
 func (a sharingHost) RequestLang(r *http.Request) i18n.Lang {
 	return a.h.requestLang(r)
@@ -146,7 +147,7 @@ func (h *Hub) retireShareMachine(ctx context.Context, id string) error {
 func (a sharingHost) gatewayDeps() httpauth.ShareGatewayDeps {
 	h := a.h
 	return httpauth.ShareGatewayDeps{
-		HubID: h.hubID, IsMember: h.isMember, RequestLang: h.requestLang, Logf: h.logf,
+		HubID: h.hubID, IsMember: h.peerComponent().IsMember, RequestLang: h.requestLang, Logf: h.logf,
 		Principal: func(ctx context.Context) (string, string, string, bool) {
 			p, ok := ctx.Value(principalKey{}).(principal)
 			return p.ID, p.Role, p.Kind, ok
@@ -350,16 +351,16 @@ func (a sharingHost) MeshCenterHubs() []publicshare.HubRecordView {
 	}
 	return out
 }
-func (a sharingHost) CenterID() string { return a.h.centerID() }
+func (a sharingHost) CenterID() string { return a.h.peerComponent().CenterID() }
 func (a sharingHost) Record(id string) publicshare.HubRecordView {
-	if r := a.h.recordOf(id); r != nil {
+	if r := a.h.peerComponent().RecordOf(id); r != nil {
 		return hubRecordView{r}
 	}
 	return nil
 }
 func (a sharingHost) TLSPin() (int, string)                    { return a.h.tlsPin() }
 func (a sharingHost) PushConfigNow()                           { a.h.pushDevicesConfigNow() }
-func (a sharingHost) MeshTouch()                               { a.h.meshTouch() }
+func (a sharingHost) MeshTouch()                               { a.h.peerComponent().MeshTouch() }
 func (a sharingHost) MemberRefuses(w http.ResponseWriter) bool { return a.h.memberRefuses(w) }
 func (a sharingHost) MemberForward(next http.Handler) http.Handler {
 	return a.h.memberForward(next)
@@ -397,7 +398,7 @@ func (v adminMachineView) ID() string   { return v.m.ID }
 func (v adminMachineView) Name() string { return v.m.Name }
 func (v adminMachineView) Online() bool { return v.m.Online }
 
-type hubRecordView struct{ r *hubRecord }
+type hubRecordView struct{ r *federation.Record }
 
 func (v hubRecordView) HubID() string          { return v.r.HubID }
 func (v hubRecordView) Center() string         { return v.r.Center }

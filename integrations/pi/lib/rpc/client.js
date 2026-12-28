@@ -106,6 +106,7 @@ class PiRpcClient extends EventEmitter {
     this.detached = false
 
     this._startPromise = null
+    this._spawning = null
     this._stopPromise = null
     this._exitResolve = null
     this._exitPromise = new Promise((resolve) => {
@@ -134,43 +135,75 @@ class PiRpcClient extends EventEmitter {
   }
 
   async _start() {
+    if (this.stopRequested || this.exitHandled) {
+      throw new PiRpcError('Pi RPC client is closed', 'closed')
+    }
     let child
     let useProcessGroup = false
-    if (this.spawnFn) {
-      child = await this.spawnFn(this.spawnSpec ?? {})
-    } else {
-      const spec = this.spawnSpec ?? {}
-      const command = spec.command
-      if (!command) throw new PiRpcError('spawnSpec.command is required', 'invalid_spawn_spec')
-      const args = Array.isArray(spec.args) ? spec.args : []
-      const { command: _c, args: _a, cwd, env, detached, stdio, ...rest } = spec
-      useProcessGroup = process.platform !== 'win32' && detached !== false
-      child = spawn(command, args, {
-        cwd,
-        // An explicit spec.env is authoritative (the sandbox builder supplies
-        // a cleaned allowlist); merging process.env would leak secrets back in.
-        // Only fall back to the parent environment when none was provided.
-        env: env !== undefined ? env : process.env,
-        stdio: stdio ?? ['pipe', 'pipe', 'pipe'],
-        detached: useProcessGroup,
-        ...rest,
-      })
+    const spawnPhase = (async () => {
+      if (this.spawnFn) {
+        child = await this.spawnFn(this.spawnSpec ?? {})
+      } else {
+        const spec = this.spawnSpec ?? {}
+        const command = spec.command
+        if (!command) throw new PiRpcError('spawnSpec.command is required', 'invalid_spawn_spec')
+        const args = Array.isArray(spec.args) ? spec.args : []
+        const { command: _c, args: _a, cwd, env, detached, stdio, ...rest } = spec
+        useProcessGroup = process.platform !== 'win32' && detached !== false
+        child = spawn(command, args, {
+          cwd,
+          // An explicit spec.env is authoritative (the sandbox builder supplies
+          // a cleaned allowlist); merging process.env would leak secrets back in.
+          // Only fall back to the parent environment when none was provided.
+          env: env !== undefined ? env : process.env,
+          stdio: stdio ?? ['pipe', 'pipe', 'pipe'],
+          detached: useProcessGroup,
+          ...rest,
+        })
+      }
+      if (!child || typeof child !== 'object') {
+        throw new PiRpcError('spawnFn did not return a child process', 'invalid_spawn')
+      }
+      this.child = child
+      this.detached = child.detached === true || useProcessGroup
+      this._attachChild(child)
+    })()
+    this._spawning = spawnPhase
+    try {
+      await spawnPhase
+    } finally {
+      if (this._spawning === spawnPhase) this._spawning = null
     }
-    if (!child || typeof child !== 'object') {
-      throw new PiRpcError('spawnFn did not return a child process', 'invalid_spawn')
-    }
-    this.child = child
-    this.detached = child.detached === true || useProcessGroup
 
-    this._attachChild(child)
+    const cleanupGraceMs =
+      typeof this.requestTimeoutMs === 'number' && Number.isFinite(this.requestTimeoutMs) && this.requestTimeoutMs > 0
+        ? Math.min(3000, this.requestTimeoutMs)
+        : 3000
+
+    if (this.stopRequested || this.exitHandled) {
+      await this.stop(cleanupGraceMs).catch(() => {})
+      throw new PiRpcError('Pi RPC client is closed', 'closed')
+    }
+
     this.alive = true
 
-    const state = await this.command('get_state', {}, { timeoutMs: this.requestTimeoutMs })
-    this.state = state ?? null
-    if (state && typeof state === 'object' && state.sessionFile) {
-      this.sessionFile = state.sessionFile
+    try {
+      const state = await this.command('get_state', {}, { timeoutMs: this.requestTimeoutMs })
+      if (this.stopRequested || this.exitHandled) {
+        await this.stop(cleanupGraceMs).catch(() => {})
+        throw new PiRpcError('Pi RPC client is closed', 'closed')
+      }
+      this.state = state ?? null
+      if (state && typeof state === 'object' && state.sessionFile) {
+        this.sessionFile = state.sessionFile
+      }
+      return state
+    } catch (err) {
+      if (!this.exitHandled) {
+        await this.stop(cleanupGraceMs).catch(() => {})
+      }
+      throw err
     }
-    return state
   }
 
   _attachChild(child) {
@@ -579,6 +612,21 @@ class PiRpcClient extends EventEmitter {
   }
 
   async _stopSequence(graceMs) {
+    if (this._spawning) {
+      await this._spawning.catch(() => {})
+    }
+    if (!this.child) {
+      this.alive = false
+      this.running = false
+      this.compacting = false
+      if (!this.exitHandled) {
+        this.exitHandled = true
+        this._resolveSettle()
+        this._exitResolve?.({ code: null, signal: null })
+      }
+      return
+    }
+
     try {
       this.child?.stdin?.end?.()
     } catch (err) {

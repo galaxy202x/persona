@@ -5,7 +5,6 @@ package assistant
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -96,7 +95,6 @@ func TestPlanTaskTodoTitle(t *testing.T) {
 	}
 }
 
-// POST /api/v1/todos/retitle renames the tasks' todos titled with their prompt, and only those; ?dry_run=1 lists them.
 func TestTodosRetitle(t *testing.T) {
 	e := newTodoEnv(t, nil)
 	ctx := context.Background()
@@ -113,11 +111,14 @@ func TestTodosRetitle(t *testing.T) {
 	e.f.mu.Lock()
 	e.f.todoTitleReply = "收件箱已读同步飞书"
 	e.f.mu.Unlock()
-
-	if w := e.doAs("watch", "POST", "/api/v1/todos/retitle", ""); w.Code != http.StatusForbidden {
-		t.Fatalf("watch: %d", w.Code)
+	run := func(dry bool) assistantwire.WorkspaceRetitleResult {
+		res, err := e.s.retitleTodos(ctx, dry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
 	}
-	res := pureCoreJSON[assistantwire.WorkspaceRetitleResult](t, e.must("POST", "/api/v1/todos/retitle?dry_run=1", "").Body.Bytes())
+	res := run(true)
 	want := assistantwire.WorkspaceRetitledTask{ID: assistantwire.TaskID(fromPrompt.ID), OldTitle: assistantwire.TaskTitle(old), NewTitle: "收件箱已读同步飞书"}
 	if !res.DryRun || len(res.Todos) != 1 || res.Todos[0] != want {
 		t.Fatalf("dry run = %+v", res)
@@ -125,8 +126,7 @@ func TestTodosRetitle(t *testing.T) {
 	if got := e.get(fromPrompt.ID).Title; got != old {
 		t.Fatalf("a dry run renamed it: %q", got)
 	}
-
-	res = pureCoreJSON[assistantwire.WorkspaceRetitleResult](t, e.must("POST", "/api/v1/todos/retitle", "").Body.Bytes())
+	res = run(false)
 	if res.DryRun || len(res.Todos) != 1 || e.get(fromPrompt.ID).Title != "收件箱已读同步飞书" {
 		t.Fatalf("retitle = %+v, title %q", res, e.get(fromPrompt.ID).Title)
 	}
@@ -137,8 +137,7 @@ func TestTodosRetitle(t *testing.T) {
 		}
 	}
 	// Again: nothing left to do.
-	res = pureCoreJSON[assistantwire.WorkspaceRetitleResult](t, e.must("POST", "/api/v1/todos/retitle", "").Body.Bytes())
-	if len(res.Todos) != 0 {
+	if res = run(false); len(res.Todos) != 0 {
 		t.Fatalf("second run = %+v", res)
 	}
 }

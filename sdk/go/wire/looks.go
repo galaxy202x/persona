@@ -403,11 +403,15 @@ func svgToken(t xml.StartElement) xml.StartElement {
 }
 
 // cleanAttrs keeps the attributes that only draw: no on* handlers, no namespaced ones but xlink:href, hrefs and
-// url()s only to the same document.
+// url()s only to the same document. Emitted attribute names are deduplicated so rewriting xlink:href or stripping
+// xml:* prefixes never produces duplicate XML attributes; unprefixed attributes take precedence over namespaced forms.
 func cleanAttrs(attrs []xml.Attr) []xml.Attr {
 	var out []xml.Attr
+	seen := make(map[string]int, len(attrs))
+	fromNS := make(map[string]bool, len(attrs))
 	for _, a := range attrs {
 		name := strings.ToLower(a.Name.Local)
+		local := a.Name.Local
 		switch {
 		case strings.HasPrefix(name, "on"):
 			continue
@@ -420,17 +424,27 @@ func cleanAttrs(attrs []xml.Attr) []xml.Attr {
 			if !isSameDocumentFragment(a.Value) {
 				continue
 			}
-			out = append(out, xml.Attr{Name: xml.Name{Local: "href"}, Value: a.Value})
-			continue
+			local = "href"
 		case a.Name.Space != "" && a.Name.Space != "http://www.w3.org/XML/1998/namespace":
 			continue
 		case name == "base":
 			continue
+		default:
+			if !sameDocumentURLs(a.Value, name == "style") {
+				continue
+			}
 		}
-		if !sameDocumentURLs(a.Value, name == "style") {
+		isNS := a.Name.Space != ""
+		if idx, exists := seen[local]; exists {
+			if fromNS[local] && !isNS {
+				out[idx].Value = a.Value
+				fromNS[local] = false
+			}
 			continue
 		}
-		out = append(out, xml.Attr{Name: xml.Name{Local: a.Name.Local}, Value: a.Value})
+		seen[local] = len(out)
+		fromNS[local] = isNS
+		out = append(out, xml.Attr{Name: xml.Name{Local: local}, Value: a.Value})
 	}
 	return out
 }

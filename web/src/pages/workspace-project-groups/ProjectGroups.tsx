@@ -35,24 +35,45 @@ export function ProjectGroups(props: Props) {
   const [newName, setNewName] = useState("");
   const [rename, setRename] = useState<string>();
   const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState<"loading" | "writing" | undefined>("loading");
+  const [busy, setBusy] = useState<"loading" | "writing" | undefined>(enabled ? "loading" : undefined);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const pending = useRef<AbortController>(null);
   const initialized = useRef(false);
+  const mounted = useRef(true);
+  const scopeEpoch = useRef(0);
+  const targetKey = `${props.target.manager}\0${props.target.machineId}\0${props.target.workspaceId}`;
+  const lastTargetKey = useRef(targetKey);
   const live = useRef(props);
   live.current = props;
 
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      scopeEpoch.current += 1;
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, []);
+
   const request = useCallback(async (write?: { change: GroupChange; revision: ProjectGroupsResult["revision"] }) => {
-    if (pending.current || !live.current.enabled || !live.current.isCurrent()) return;
+    if (pending.current) return;
+    if (!mounted.current || !live.current.enabled || !live.current.isCurrent()) {
+      if (mounted.current) setBusy(undefined);
+      return;
+    }
+    const epoch = scopeEpoch.current;
+    const targetSnapshot = live.current.target;
     const controller = new AbortController();
     pending.current = controller;
-    const current = () => !controller.signal.aborted && live.current.enabled && live.current.isCurrent();
+    const current = () =>
+      mounted.current && scopeEpoch.current === epoch && !controller.signal.aborted && live.current.enabled && live.current.isCurrent();
     setBusy(write ? "writing" : "loading");
     setSaved(false);
     setConfirm(false);
     try {
-      const result = await requestGroups(live.current.target, write
+      const result = await requestGroups(targetSnapshot, write
         ? { ...write.change, revision: write.revision } : { op: "list" }, controller.signal, current);
       if (!current()) return;
       setCatalog(result);
@@ -81,14 +102,41 @@ export function ProjectGroups(props: Props) {
     } finally {
       if (pending.current === controller) {
         pending.current = null;
-        setBusy(undefined);
+        if (mounted.current && scopeEpoch.current === epoch) setBusy(undefined);
       }
     }
   }, []);
   useEffect(() => {
-    if (enabled) void request();
-    return () => { pending.current?.abort(); pending.current = null; };
-  }, [enabled, request]);
+    scopeEpoch.current += 1;
+    pending.current?.abort();
+    pending.current = null;
+    if (lastTargetKey.current !== targetKey) {
+      lastTargetKey.current = targetKey;
+      initialized.current = false;
+      setCatalog(undefined);
+      setMode("move");
+      setProjectId("");
+      setGroupId("");
+      setDestination("");
+      setParent("");
+      setNewName("");
+      setRename(undefined);
+      setConfirm(false);
+      setError("");
+      setSaved(false);
+    }
+    if (!enabled) {
+      setBusy(undefined);
+      setConfirm(false);
+    } else {
+      void request();
+    }
+    return () => {
+      scopeEpoch.current += 1;
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [enabled, targetKey, request]);
 
   const groups = catalog?.groups ?? [];
   const projects = catalog?.projects ?? [];
@@ -119,15 +167,17 @@ export function ProjectGroups(props: Props) {
     if (mode === "delete" && !confirm) { setConfirm(true); return; }
     if (change && catalog) void request({ change, revision: catalog.revision });
   };
+  const confirmActive = enabled && confirm;
+  const writingActive = enabled && busy === "writing";
   const cancel = () => {
-    if (busy === "writing") return;
-    if (confirm) setConfirm(false);
+    if (writingActive) return;
+    if (confirmActive) setConfirm(false);
     else onClose();
   };
   const count = t("worktree-actions.group_count", { count: group?.project_count ?? 0 });
-  return <Dialog open title={t(confirm ? "worktree-actions.group_confirm" : "worktree-actions.group_title")} onClose={cancel}
+  return <Dialog open title={t(confirmActive ? "worktree-actions.group_confirm" : "worktree-actions.group_title")} onClose={cancel}
     footer={<>
-      <Button tone="quiet" onClick={cancel} disabled={busy === "writing"}>{t(confirm ? "worktree-actions.cancel" : "worktree-actions.close")}</Button>
+      <Button tone="quiet" onClick={cancel} disabled={writingActive}>{t(confirmActive ? "worktree-actions.cancel" : "worktree-actions.close")}</Button>
       {enabled && (error
         ? <Button onClick={() => void request()} busy={Boolean(busy)}>{t("worktree-actions.group_refresh")}</Button>
         : <Button onClick={submit} tone={mode === "delete" ? "danger" : "primary"} busy={busy === "writing"} disabled={!change}>

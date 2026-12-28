@@ -659,6 +659,11 @@ func (s *server) init(init Init) (Manifest, error) {
 	s.c = c
 	id := c.ID()
 	s.cid.Store(&id)
+	// A scope change (for example a downgraded token) hides or restores write
+	// actions; wake the hub's refresh so the approval gate follows it.
+	if h, ok := c.(interface{ SetScopeChangedHook(func()) }); ok {
+		h.SetScopeChangedHook(func() { s.notifyChanged(connector.ScopeInbox) })
+	}
 	if r, ok := c.(connector.Runner); ok {
 		go r.Run(s.ctx)
 	}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/dingtalk/internal/dingtalk/api"
@@ -47,6 +48,9 @@ var sendRetryWait = time.Second
 // whose robot it is. The owner's message counts as seen only once the hub took it: when the hub fails, it is neither
 // marked seen nor settled, so DingTalk delivers it again.
 func (b *Bot) handle(ctx context.Context, c *api.Client, gen uint64, m api.Message) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if m.ConversationType != api.ConversationSingle {
 		return true
 	}
@@ -113,18 +117,27 @@ func (b *Bot) markSeenLocked(id string) {
 // forward hands the owner's message to the hub and says whether the hub took it. When it did not, the owner hears so
 // once per message (DingTalk delivers it again, and it is tried again then).
 func (b *Bot) forward(ctx context.Context, c *api.Client, gen uint64, m api.Message) bool {
-	alive := func() bool { return b.isGenOwner(gen, m.SenderStaffID) }
-	if !alive() {
+	if ctx.Err() != nil {
+		return false
+	}
+	alive := func() bool { return ctx.Err() == nil && b.isGenOwner(gen, m.SenderStaffID) }
+	if !b.isGenOwner(gen, m.SenderStaffID) {
 		return true
 	}
 	msg := b.composeWithGuard(ctx, c, m, alive)
-	if !alive() {
+	if ctx.Err() != nil {
+		return false
+	}
+	if !b.isGenOwner(gen, m.SenderStaffID) {
 		return true
 	}
 	if empty(msg) || b.opt.Hub == nil {
 		return true
 	}
 	if err := b.opt.Hub.Receive(ctx, msg); err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
 		log.Printf("dingtalk: handing a message to the hub: %v", err)
 		b.mu.Lock()
 		if gen != b.sessionGen || b.st.ClientID == "" {
@@ -295,7 +308,7 @@ func (b *Bot) composeWithGuard(ctx context.Context, c *api.Client, m api.Message
 	var text strings.Builder
 	left := int64(blobsMost) // bytes of pictures and files still allowed
 	for _, p := range m.Parts() {
-		if alive != nil && !alive() {
+		if ctx.Err() != nil || (alive != nil && !alive()) {
 			return wire.ChannelMessage{}
 		}
 		switch p.Kind {
@@ -312,6 +325,9 @@ func (b *Bot) composeWithGuard(ctx context.Context, c *api.Client, m api.Message
 				continue
 			}
 			data, err := download(ctx, c, p.DownloadCode, most)
+			if ctx.Err() != nil || (alive != nil && !alive()) {
+				return wire.ChannelMessage{}
+			}
 			switch {
 			case errors.Is(err, api.ErrTooLarge) && most < imageMost:
 				out.Unsupported = append(out.Unsupported, tooMuch)
@@ -341,6 +357,9 @@ func (b *Bot) composeWithGuard(ctx context.Context, c *api.Client, m api.Message
 				continue
 			}
 			data, err := download(ctx, c, p.DownloadCode, most)
+			if ctx.Err() != nil || (alive != nil && !alive()) {
+				return wire.ChannelMessage{}
+			}
 			switch {
 			case errors.Is(err, api.ErrTooLarge) && most < fileMost:
 				out.Unsupported = append(out.Unsupported, fileLabel(name)+"（"+tooMuch+"）") // i18n-ignore: what the assistant reads
@@ -361,6 +380,9 @@ func (b *Bot) composeWithGuard(ctx context.Context, c *api.Client, m api.Message
 		default:
 			out.Unsupported = append(out.Unsupported, "一条暂不支持的钉钉消息") // i18n-ignore: what the assistant reads
 		}
+	}
+	if ctx.Err() != nil || (alive != nil && !alive()) {
+		return wire.ChannelMessage{}
 	}
 	out.Text = strings.TrimSpace(text.String())
 	fitFrame(&out)
@@ -414,15 +436,16 @@ func fileMime(name string, data []byte) string {
 
 func sanitizeFileName(raw string) string {
 	s := path.Base(strings.ReplaceAll(raw, "\\", "/"))
+	s = strings.ToValidUTF8(s, "")
 	var b strings.Builder
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
 			continue
 		}
 		b.WriteRune(r)
 	}
 	s = strings.TrimSpace(b.String())
-	if s == "" || s == "." || s == ".." {
+	if s == "" || s == "/" || strings.Trim(s, ".") == "" {
 		return ""
 	}
 	return s

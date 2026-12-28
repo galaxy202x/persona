@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import {
   clearRoleIconOverride,
@@ -33,15 +33,30 @@ export default function RoleIconOverridesPanel() {
   const [error, setError] = useState<string | null>(null);
   const [busySlot, setBusySlot] = useState<RoleIconSlot | null>(null);
   const inputs = useRef<Partial<Record<RoleIconSlot, HTMLInputElement | null>>>({});
+  const mountedRef = useRef(true);
+  const opSeqRef = useRef(0);
+  const busySlotRef = useRef<RoleIconSlot | null>(null);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opSeqRef.current += 1;
+      busySlotRef.current = null;
+    };
+  }, []);
 
   const customCount = ROLE_ICON_SLOTS.filter((slot) => Boolean(overrides[slot])).length;
 
   const onFileSelected = async (slot: RoleIconSlot, file: File | undefined) => {
-    if (!file) return;
+    if (!file || !mountedRef.current || busySlotRef.current !== null) return;
+    const seq = ++opSeqRef.current;
+    busySlotRef.current = slot;
     setError(null);
     setBusySlot(slot);
     try {
       const encoded = await encodeRoleIconFile(file);
+      if (!mountedRef.current || opSeqRef.current !== seq) return;
       if (!encoded.ok) {
         setError(errorMessage(encoded.reason));
         return;
@@ -51,8 +66,29 @@ export default function RoleIconOverridesPanel() {
         setError(errorMessage(saved.reason));
       }
     } finally {
+      if (opSeqRef.current === seq) {
+        busySlotRef.current = null;
+        if (mountedRef.current) setBusySlot(null);
+      }
+    }
+  };
+
+  const resetAll = () => {
+    opSeqRef.current += 1;
+    busySlotRef.current = null;
+    setBusySlot(null);
+    setError(null);
+    resetAllRoleIconOverrides();
+  };
+
+  const resetSlot = (slot: RoleIconSlot) => {
+    if (busySlotRef.current === slot) {
+      opSeqRef.current += 1;
+      busySlotRef.current = null;
       setBusySlot(null);
     }
+    setError(null);
+    clearRoleIconOverride(slot);
   };
 
   return (
@@ -67,10 +103,7 @@ export default function RoleIconOverridesPanel() {
             tone="quiet"
             size="sm"
             data-role-icon-reset-all
-            onClick={() => {
-              setError(null);
-              resetAllRoleIconOverrides();
-            }}
+            onClick={resetAll}
           >
             {t("settings-labs.rpg_role_custom_reset_all")}
           </Button>
@@ -111,7 +144,7 @@ export default function RoleIconOverridesPanel() {
                 tone="secondary"
                 size="sm"
                 busy={busySlot === slot}
-                disabled={busySlot !== null && busySlot !== slot}
+                disabled={busySlot !== null}
                 data-role-icon-upload={slot}
                 onClick={() => inputs.current[slot]?.click()}
               >
@@ -122,10 +155,7 @@ export default function RoleIconOverridesPanel() {
                   tone="quiet"
                   size="sm"
                   data-role-icon-reset={slot}
-                  onClick={() => {
-                    setError(null);
-                    clearRoleIconOverride(slot);
-                  }}
+                  onClick={() => resetSlot(slot)}
                 >
                   {t("settings-labs.rpg_role_custom_reset")}
                 </Button>

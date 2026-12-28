@@ -349,13 +349,10 @@ func TestAChannelWithButtons(t *testing.T) {
 	}
 }
 
-// Until the manifest declares asks: buttons, the bot asks Telegram for nothing new and draws no buttons.
+// In text mode (a channel that declares asks: text) the bot asks Telegram for nothing new and draws no buttons.
 func TestTextChannelIsUnchanged(t *testing.T) {
-	if Channel().Capabilities.Asks != "text" {
-		t.Skip("the channel declares buttons")
-	}
 	url, calls := tapping(t)
-	h, p, bind := hosted(t, "text", func(o *Options) { o.BaseURL = url })
+	h, p, bind := hosted(t, "text", func(o *Options) { o.Buttons = false; o.BaseURL = url })
 	bind()
 	deadline := time.Now().Add(10 * time.Second)
 	for len(h.Received()) == 0 && time.Now().Before(deadline) {

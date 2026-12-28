@@ -122,8 +122,8 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 	pane := created.Pane.String()
 	// Exclude existing sessions when the normal scan has to infer a Codex rollout.
 	n.mu.Lock()
-	existing := make(map[string]bool, len(n.agents))
-	for id := range n.agents {
+	existing := make(map[string]bool, n.panes.AgentCount())
+	for id := range n.panes.Agents() {
 		existing[id] = true
 	}
 	n.mu.Unlock()
@@ -184,7 +184,7 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 		n.mu.Lock()
 		var id string
 		var agent host.Agent
-		for candidate, a := range n.agents {
+		for candidate, a := range n.panes.Agents() {
 			if a.PaneID == pane && a.Agent == kind && candidate != "" &&
 				((resume == "" && !existing[candidate]) || candidate == resume) {
 				id, agent = candidate, a
@@ -211,7 +211,7 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 				st.Cwd = keepSpaceCwd(previous.Cwd, st.Cwd)
 			}
 		}
-		n.putAgentState(ctx, launch, id, st)
+		id = n.putAgentState(ctx, launch, id, st)
 		if effort != "" {
 			n.noteModes(id, "", effort)
 		}
@@ -234,7 +234,7 @@ func (n *Node) canReclaimTimedOutStartPane(ctx context.Context, pane, kind, resu
 	if _, kept := n.keptStarts[pane]; kept {
 		return false
 	}
-	for candidate, a := range n.agents {
+	for candidate, a := range n.panes.Agents() {
 		if a.PaneID == pane && candidate != "" &&
 			((resume == "" && !existing[candidate]) || candidate == resume) {
 			return false

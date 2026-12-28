@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 type user struct {
 	ID       int64  `json:"id"`
 	Username string `json:"username"`
@@ -24,6 +26,23 @@ type mergeRequest struct {
 	References     struct {
 		Full string `json:"full"`
 	} `json:"references"`
+	SHA             string     `json:"sha"`
+	MergeCommitSHA  string     `json:"merge_commit_sha"`
+	SquashCommitSHA string     `json:"squash_commit_sha"`
+	MergedAt        *time.Time `json:"merged_at"`
+	Draft           *bool      `json:"draft"`
+	WorkInProgress  *bool      `json:"work_in_progress"`
+}
+
+type issue struct {
+	IID   int64  `json:"iid"`
+	Title string `json:"title"`
+	State string `json:"state"`
+}
+
+type projectInfo struct {
+	ID                int64  `json:"id"`
+	PathWithNamespace string `json:"path_with_namespace"`
 }
 
 type note struct {

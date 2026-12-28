@@ -13,6 +13,7 @@ import (
 // Holder manages the in-memory snapshot and atomic persistence of ledger-state.json.
 // Snapshot reads never block on writes: mutations operate on a clone, persist atomically, and swap in.
 type Holder struct {
+	opMu   sync.Mutex // outermost cross-store serialization lock for retirement/undo/restore page ops
 	mu     sync.Mutex
 	dir    string
 	diskFP store.FileFingerprint
@@ -21,6 +22,23 @@ type Holder struct {
 		sync.RWMutex
 		s *State
 	}
+}
+
+// LockOps acquires the outermost operation lock for cross-store (ledger + portrait) retirement,
+// restore, and undo transactions. Never call while holding Store.Lock(), Holder.mu, or portraitIOMu.
+func (h *Holder) LockOps() {
+	if h == nil {
+		return
+	}
+	h.opMu.Lock()
+}
+
+// UnlockOps releases the outermost cross-store operation lock acquired by LockOps.
+func (h *Holder) UnlockOps() {
+	if h == nil {
+		return
+	}
+	h.opMu.Unlock()
 }
 
 func parseStateBytes(raw []byte) (*State, error) {

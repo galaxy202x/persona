@@ -232,7 +232,7 @@ interface RedactionRule {
 const SECRET_REDACTION_RULES: readonly RedactionRule[] = [
   {
     category: 'private_key',
-    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,8192}?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]{0,8192}?-----END [A-Z0-9 ]*PRIVATE KEY-----|[^\r\n]*(?:\r?\n(?:[ \t]*[A-Za-z0-9+/=]{4,}[ \t]*(?=\r?\n|$)|(?:Proc-Type|DEK-Info):[^\r\n]*))*)/g,
     replace: (): string => '[REDACTED:private_key]'
   },
   {
@@ -247,12 +247,12 @@ const SECRET_REDACTION_RULES: readonly RedactionRule[] = [
   },
   {
     category: 'url_credential',
-    pattern: /(https?:\/\/)([^:\s/@]{1,64}):([^@\s/]{1,128})@/gi,
+    pattern: /([a-z][a-z0-9+.-]{1,20}:\/\/)([^:\s/@?#]{0,64}):([^@\s/?#]{1,128})@/gi,
     replace: (_m: string, scheme: string, user: string): string => `${scheme}${user}:[REDACTED:url_credential]@`
   },
   {
     category: 'secret_assignment',
-    pattern: /\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*([:=])\s*(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|([^\s'"\r\n,;]{4,}))/gi,
+    pattern: /\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret))["']?\s*([:=])\s*(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|([^\s'"\r\n,;]{4,}))/gi,
     replace: (match: string, ...groups: string[]): string => {
       const name = groups[0] || '';
       const sep = groups[1] || '';

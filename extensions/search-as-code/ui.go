@@ -1360,7 +1360,11 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			}
 
 		case "search":
-			p.Query = strings.TrimSpace(r.Values["q"])
+			q := strings.TrimSpace(r.Values["q"])
+			if err := checkExternalSearchInput("", q); err != nil {
+				return err
+			}
+			p.Query = q
 			p.RecipeID = ""
 			p.Tab = "results"
 			prog, err := CompileProgram(CompileInput{Query: p.Query, Scope: cmp.Or(p.Scope, st.DefaultScope)})
@@ -1396,6 +1400,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 
 		case "run-code":
 			code := strings.TrimSpace(r.Values["custom_code"])
+			if err := checkExternalSearchInput(code, ""); err != nil {
+				return err
+			}
 			prog, err := CompileProgram(CompileInput{Code: code, Scope: cmp.Or(p.Scope, st.DefaultScope)})
 			if err != nil {
 				return err
@@ -1430,6 +1437,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 
 		case "pivot-query":
 			q := strings.TrimSpace(r.Values["q"])
+			if err := checkExternalSearchInput("", q); err != nil {
+				return err
+			}
 			p.Mode = modeHome
 			p.HitID = ""
 			p.Query = q

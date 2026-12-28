@@ -759,11 +759,8 @@ func TestConversationSendUrgentPriorityAndInterject(t *testing.T) {
 	}
 	// Opt-in: urgent jumps the queue, but without the owner's quote it does not cut into the owner's turn.
 	setSettings(t, s, func(v *Settings) { v.UrgentRelay = true })
-	if out, err := s.toolConversationSend(ctx, "conv1", json.RawMessage(`{"id":"conv2","text":"on-p0","priority":"p0"}`)); err != nil || !strings.Contains(out, "queued") {
-		t.Fatalf("on-p0 send: out=%q err=%v", out, err)
-	}
-	if sent := f.sentTo("conv2"); sent != 0 {
-		t.Fatalf("an unquoted p0 went into the owner's turn: sent=%d", sent)
+	if out, err := s.toolConversationSend(ctx, "conv1", json.RawMessage(`{"id":"conv2","text":"on-p0","priority":"p0"}`)); err != nil || !strings.Contains(out, "queued") || f.sentTo("conv2") != 0 {
+		t.Fatalf("an unquoted p0 must wait for the owner's turn: out=%q err=%v sent=%d", out, err, f.sentTo("conv2"))
 	}
 	// The owner's round runs and ends: the p0 goes in first, ahead of the older default-off message.
 	ownerRound := func(status string) {
@@ -788,12 +785,15 @@ func TestConversationSendUrgentPriorityAndInterject(t *testing.T) {
 	if got := f.sentTexts("conv2")[0]; !strings.Contains(got, "on-p0") || !strings.Contains(got, "p0") {
 		t.Fatalf("first delivered = %q, want on-p0 with priority banner", got)
 	}
-	// Opt-in interrupt from main reuses native preemption on a busy target.
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusWorking, Title: "Worker"})
+	// Opt-in interrupt from main reuses native preemption on a busy target. Supervision that is not confirmed yet is only
+	// looked up after the turn, so an interrupt that waited for it could never end a turn that hangs. It stays queued.
+	ownerRound(proto.StatusWorking)
+	for _, head := range []relayMsg{{Text: "tried", TriedAt: time.Now()}, {Text: "doubted", DoubtedAt: time.Now()}, {Text: "withdrawn", Withdrawn: true}} {
+		head.From, head.Tool, head.At = superviseTool, superviseTool, time.Now()
+		s.queueRelay("conv2", head)
+	}
 	out, err := s.toolConversationSend(ctx, "conv1", json.RawMessage(`{"id":"conv2","text":"stop and answer","priority":"urgent","interrupt":true}`))
-	if err != nil || !strings.Contains(out, "interjecting") {
+	if err != nil || !strings.Contains(out, "interjecting") || s.queuedFor("conv2") < 3 {
 		t.Fatalf("main urgent interrupt: out=%q err=%v", out, err)
 	}
 	if p := f.lastSend(t); p["interject_background"] != true || !strings.Contains(p["text"].(string), "stop and answer") {

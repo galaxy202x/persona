@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +31,7 @@ import (
 // boundary behavior quickly; production uses 8 MiB (well under the 1 GiB max).
 var nativePartSize int64 = 1024 * 1024 * 8 // 8 MiB parts
 const rapidHashPrefix = 1024 * 1024        // SHA-1 of first 1 MiB used as pre_hash
+const maxUploadParts = 10000
 
 type uploadPartInfo struct {
 	PartNumber int    `json:"part_number"`
@@ -80,6 +83,22 @@ func (c *webClient) uploadFile(ctx context.Context, driveID, parentID, localPath
 	}
 	defer f.Close()
 	size := st.Size()
+	if nativePartSize <= 0 {
+		return nil, fmt.Errorf("invalid upload part size %d", nativePartSize)
+	}
+	if size < 0 {
+		return nil, fmt.Errorf("invalid upload size %d", size)
+	}
+	partCount64 := size / nativePartSize
+	if size%nativePartSize != 0 {
+		partCount64++
+	}
+	if partCount64 == 0 {
+		partCount64 = 1
+	}
+	if partCount64 > maxUploadParts {
+		return nil, fmt.Errorf("file too large for multipart upload: %d bytes needs %d parts (limit %d)", size, partCount64, maxUploadParts)
+	}
 	if driveID == "" {
 		rec, err := c.token(ctx)
 		if err != nil {
@@ -93,10 +112,7 @@ func (c *webClient) uploadFile(ctx context.Context, driveID, parentID, localPath
 		return nil, err
 	}
 
-	partCount := int((size + nativePartSize - 1) / nativePartSize)
-	if partCount == 0 {
-		partCount = 1
-	}
+	partCount := int(partCount64)
 	parts := make([]uploadPartInfo, 0, partCount)
 	for i := 1; i <= partCount; i++ {
 		parts = append(parts, uploadPartInfo{PartNumber: i})
@@ -168,6 +184,26 @@ func (c *webClient) uploadFile(ctx context.Context, driveID, parentID, localPath
 // canonical string and OSS rejects the PUT with 403 SignatureDoesNotMatch
 // (verified against a live account). With a *bytes.Reader and no header set,
 // Go sends no Content-Type at all, which matches the signature.
+func redactUploadTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	clean := *ue
+	if u, perr := url.Parse(ue.URL); perr == nil {
+		u.RawQuery = ""
+		u.Fragment = ""
+		u.User = nil
+		clean.URL = u.String()
+	} else {
+		clean.URL = redactOutput(ue.URL)
+	}
+	return &clean
+}
+
 func (c *webClient) putPart(ctx context.Context, uploadURL string, data []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(data))
 	if err != nil {
@@ -176,7 +212,7 @@ func (c *webClient) putPart(ctx context.Context, uploadURL string, data []byte) 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		closeResponseOnError(resp, err)
-		return err
+		return redactUploadTransportError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 && resp.StatusCode != 201 {

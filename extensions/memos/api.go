@@ -26,8 +26,8 @@ var (
 )
 
 type client struct {
-	base, token string
-	http        *http.Client
+	base, token, locale string
+	http                *http.Client
 }
 
 type createMemoBody struct {

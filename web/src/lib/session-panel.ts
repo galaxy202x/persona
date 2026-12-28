@@ -22,8 +22,13 @@ import { modelQuotaReason } from "./quota";
 import { currentModelRow, defaultRunsName, modelLabel, pendingEngine, pillModel, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
 import { effortTitle } from "./session-actions";
 import { engineSwitchable } from "./session-model-more";
-import { speedId, speedOptions, speedTier } from "./session-speed";
+import { speedId, speedOptions } from "./session-speed";
 import type { Launcher, Session } from "./types";
+
+function speedTier(s: Session, speed: string): string | undefined {
+  if (!speedOptions(s).some((choice) => choice.id === speed)) return undefined;
+  return s.service_tiers?.find((tier) => speedId(tier.id) === speed)?.id ?? "default";
+}
 
 /** The efforts a row's slider offers. Antigravity lists one model per thinking level, so its rows have none (a pick
  *  takes the variant's own); the model a thread runs takes the thread's own levels (a Codex thread says them); an ID

@@ -53,8 +53,11 @@ struct SettingsView: View {
                 legacySettingsList
                 #endif
             }
+            #if os(iOS)
             .environment(\.settingsActivePage, activePage)
             .environment(\.settingsSelectPage) { activePage = $0 }
+            .modifier(PhoneSettingsPage())
+            #endif
             .onChange(of: model.assistantManagerID) {
                 model.settingsPath = NavigationPath()
                 activePage = nil
@@ -502,6 +505,7 @@ enum SettingsPage: Hashable {
     case meetingTapes
     /// Settings › Session Triage (docs/assistant/agent-work.md「Switches」).
     case triage
+    case inboxTwin(manager: String? = nil)
     /// Assistant Profile › Standing Authorizations (#7002): the go-aheads Persona answers for the owner, each revocable.
     case standingAuthorizations
     /// Assistant Profile › Agent Follow-Up (#7005): how Persona starts and follows up the work it hands out.
@@ -602,7 +606,13 @@ private struct SettingsDestinations: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .navigationDestination(for: SettingsPage.self) { detailPage(destination($0)) }
+            .navigationDestination(for: SettingsPage.self) { page in
+                #if os(iOS)
+                detailPage(destination(page).modifier(PhoneSettingsPage(destination: page)))
+                #else
+                detailPage(destination(page))
+                #endif
+            }
             #if os(iOS) && canImport(PersonaIntegrations)
             .navigationDestination(for: IntegrationDetailRoute.self) { route in
                 detailPage(IntegrationDetailDestinationView(route: route))
@@ -690,6 +700,7 @@ private struct SettingsDestinations: ViewModifier {
         case .storage: StorageView()
         case .translation: TranslationSettingsView()
         case .triage: TriageSettingsView()
+        case .inboxTwin(let manager): InboxTwinSettingsView(manager: manager)
         case .standingAuthorizations: StandingAuthorizationsView()
         case .agentFollowUp: AgentFollowUpView()
         case .modelConfiguration: ModelConfigurationView()
@@ -1866,9 +1877,48 @@ struct MachinesSettingsRow: View {
     }
 }
 
+/// The native links and switches keep their own disclosure indicator, value and interaction.
+/// Reserve one column for the mark, not a tile. Align the separator to the first word at any text size.
+struct PhoneSettingsLabel<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    let symbol: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(spacing: Theme.Space.m) {
+            ThemedIcon(Theme.Icon.outline(symbol), fitted: true)
+                .symbolRenderingMode(.monochrome)
+                .scaledFrame(width: Theme.Size.iconS, height: Theme.Size.iconS)
+                .scaledFrame(width: Theme.Size.iconL)
+                .foregroundStyle(Theme.PhoneChats.ink(scheme))
+                .accessibilityHidden(true)
+            content
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+        .padding(.vertical, Theme.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+    }
+}
+
+/// The title uses the phone shell's text step. Values and footnotes stay at the secondary level.
+struct PhoneSettingsTitle: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(Theme.Font.body)
+            .dynamicTypeSize(...Theme.interfaceLargestTypeSize)
+            .shellScaled()
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// A row of Settings' list: the system's label, with what it is set to on the right; in the BeautifulUI style its list
 /// row (a tinted tile, the name, the value) at the height the other styles' rows have.
 struct SettingsRow: View {
+    @Environment(\.phoneSettings) private var phoneSettings
     enum ValueLook { case plain, code, oneLine, digits }
     var title: String
     var symbol: String
@@ -1881,7 +1931,22 @@ struct SettingsRow: View {
     var iconURL: String? = nil
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI {
+        if phoneSettings, brand == nil, iconURL == nil {
+            PhoneSettingsLabel(symbol: symbol) {
+                if let value, !value.isEmpty {
+                    BesideOrUnder(gap: Theme.Space.s) {
+                        PhoneSettingsTitle(title: title)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        valueText(value)
+                            .font(Theme.Font.secondary)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                } else {
+                    PhoneSettingsTitle(title: title)
+                }
+            }
+        } else if AppStyle.current.usesBeautifulUI {
             BUIListRow(title, value: value.flatMap { $0.isEmpty ? nil : $0 }) {
                 if let iconURL, ExtensionImageCache.url(iconURL) != nil {
                     ExtensionLogo(url: iconURL, side: Theme.Size.iconL)
@@ -1889,17 +1954,21 @@ struct SettingsRow: View {
             }
         } else if let value {
             LabeledContent {
-                switch look {
-                case .plain: Text(value)
-                case .code: Text(value).font(Theme.Font.body.monospaced())
-                case .oneLine: Text(value).lineLimit(1)
-                case .digits: Text(value).monospacedDigit()
-                }
+                valueText(value)
             } label: {
                 Label(title, systemImage: symbol)
             }
         } else {
             Label(title, systemImage: symbol)
+        }
+    }
+
+    @ViewBuilder private func valueText(_ value: String) -> some View {
+        switch look {
+        case .plain: Text(value)
+        case .code: Text(value).font(Theme.Font.body.monospaced())
+        case .oneLine: Text(value).lineLimit(1)
+        case .digits: Text(value).monospacedDigit()
         }
     }
 }
@@ -1909,6 +1978,7 @@ struct SettingsRow: View {
 /// rows and the rows that open a page start with the same mark. `tint` is the tile's, `iconColor` the bare symbol's in the
 /// other styles (nil leaves it the list's).
 struct SettingsSwitchRow: View {
+    @Environment(\.phoneSettings) private var phoneSettings
     var title: String
     var detail: String? = nil
     var symbol: String
@@ -1925,7 +1995,7 @@ struct SettingsSwitchRow: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI {
+        if !phoneSettings, AppStyle.current.usesBeautifulUI {
             BUIListRow(title, detail: detail, detailLines: .max,
                        marks: stage.map { [BUIPill($0.text, tone: $0.inDevelopment ? .orange : .accent)] } ?? [],
                        markSymbol: ownChoiceLabel == nil ? nil : Theme.Icon.user, markLabel: ownChoiceLabel) {
@@ -1936,18 +2006,33 @@ struct SettingsSwitchRow: View {
             .accessibilityElement(children: .contain)
         } else {
             Toggle(isOn: $isOn) {
-                Label {
-                    if let detail {
-                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                            Text(title).lineLimit(titleLines)
+                if phoneSettings {
+                    PhoneSettingsLabel(symbol: symbol) {
+                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                            PhoneSettingsTitle(title: title)
                             if stage != nil || ownChoiceLabel != nil { marks }
-                            Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary)
+                            if let detail {
+                                Text(detail)
+                                    .font(Theme.Font.secondary)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                    } else {
-                        Text(title).lineLimit(titleLines)
                     }
-                } icon: {
-                    if let iconColor { ThemedIcon(symbol).foregroundStyle(iconColor) } else { ThemedIcon(symbol) }
+                } else {
+                    Label {
+                        if let detail {
+                            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                                Text(title).lineLimit(titleLines)
+                                if stage != nil || ownChoiceLabel != nil { marks }
+                                Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text(title).lineLimit(titleLines)
+                        }
+                    } icon: {
+                        if let iconColor { ThemedIcon(symbol).foregroundStyle(iconColor) } else { ThemedIcon(symbol) }
+                    }
                 }
             }
             .accessibilityIdentifier(accessibilityID ?? "")
@@ -2053,11 +2138,22 @@ struct SettingsListLink<Value: Hashable, Label: View>: View {
 
 /// A section's title in Settings: the list's own; in the BeautifulUI style its heading.
 struct SettingsHeading: View {
+    @Environment(\.phoneSettings) private var phoneSettings
     var text: String
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI { BUISectionHeading(text).textCase(nil) } else { Text(text) }
+        if phoneSettings {
+            Text(text)
+                .font(Theme.Font.secondaryMedium)
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+                .accessibilityAddTraits(.isHeader)
+        } else if AppStyle.current.usesBeautifulUI {
+            BUISectionHeading(text).textCase(nil)
+        } else {
+            Text(text)
+        }
     }
 }
 
@@ -2071,6 +2167,8 @@ struct SettingsButtonLook: ViewModifier {
 extension EnvironmentValues {
     /// Settings is a sheet of its own (the iPad's, docs/apple/ios.md「iPad」): its × closes it, as over the shell.
     @Entry var settingsSheet = false
+    /// Opted in by the Chats-first settings list and its category pages only.
+    @Entry var phoneSettings = false
 }
 
 /// Applies Settings' `.pageSearchable` with `.automatic` placement under vertical side bars (iPhone Duo) to prevent

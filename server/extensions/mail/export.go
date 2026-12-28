@@ -30,7 +30,7 @@ func EncodeTransfer(a MailAccount) ([]byte, error) {
 // by the receiving manager. Never include input bytes in a parse error.
 func DecodeTransfer(data []byte) (*MailAccount, error) {
 	var e exportedAccount
-	if err := json.Unmarshal(data, &e); err != nil {
+	if err := DecodeStrictJSON(data, &e, true); err != nil {
 		return nil, errors.New("mail: the account to import is not valid JSON") // not err: it could quote the secrets
 	}
 	a := e.MailAccount

@@ -62,7 +62,7 @@ func TestBackendWorkspaceReplacementInspection(t *testing.T) {
 			t.Fatalf("inspection accepted a checkout with a cached live owner: %+v", got)
 		}
 		n.mu.Lock()
-		n.agents = nil
+		seedLiveAgentsLocked(n, nil)
 		n.mu.Unlock()
 		engine.err = errors.New("inventory unavailable")
 		if got := workspaceCall(t, n, "inspect", req); got.Error == nil || got.IdleChecked {

@@ -28,8 +28,8 @@ func sentRows(rows int) []proto.Session {
 	return list
 }
 
-// A node with no session, or none its scope keeps, lists null, not [], as it always did: the manager takes [] from a
-// sessions.list as its list emptied and null as no list given (devices.go).
+// A node with no session, or none its scope keeps, sends null, not [], in sessions.changed, as it always did: the
+// manager takes both as a complete empty list, and only a missing member as no list given (devicewire.SessionsListReply).
 func TestSessionListOfNoneSendsNull(t *testing.T) {
 	for _, rows := range []int{0, 5} {
 		n := runtimeListNode(t, rows)

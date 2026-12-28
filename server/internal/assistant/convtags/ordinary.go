@@ -50,16 +50,28 @@ func (e Editor[P]) ReplaceTags(ctx context.Context, machine, id string, tags []s
 		}
 	}
 	changed := !slices.Equal(before, next)
+	prevProfile := p.profile
+	prevRecords := maps.Clone(p.records)
 	var records Records
 	if changed {
 		records = p.records
 		records.put(machine, id, next, by)
 	}
+	var tr ResidentTransition
+	if changed {
+		tr, err = e.host.SyncResidents(ctx, &p.profile, groups, groups, prevRecords, records, []string{id})
+		if err != nil {
+			return false, err
+		}
+	}
 	// With no writes, the compare still checks that these tags and the groups used to normalize them coexisted.
-	if err := e.commit(ctx, p, false, records); err != nil {
+	if err := e.commit(ctx, p, tr.ProfileChanged(), records); err != nil {
 		return false, err
 	}
-	if changed {
+	if tr.ProfileChanged() {
+		e.host.ResidentsChanged(ctx, prevProfile, p.profile, tr)
+		e.host.GroupsChanged(ctx)
+	} else if changed {
 		e.host.Publish(ctx)
 	}
 	return changed, nil

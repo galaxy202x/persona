@@ -2,7 +2,7 @@
 // (iOS LarkChatView and friends): card buttons (LarkCardButton), @ in a group (LarkMentions), read receipts of my
 // messages (LarkReadReceipts), reactions (LarkReactionsMoments), profile cards (LarkPeople), drafts per chat
 // (LarkDrafts), and the chat's pictures for the viewer. The pure parts are tested without a DOM; the hub calls are thin.
-import { api, ApiError, enc, getToken } from "./api";
+import { api, ApiError, credentialOwner, enc, getToken, onCredentialChange } from "./api";
 import { safeWebURL } from "./format";
 import { safeApiPath } from "./safe-media-url";
 import { comparePosition, mergeMessages, type LarkMessage, type LarkPage, type LarkPart } from "./inbox";
@@ -322,20 +322,26 @@ export interface EmojiCatalog {
   groups: { title: string; keys: string[] }[];
 }
 
-// by manager ("": the default's): each manager reads its own Lark (docs/assistant/managers.md "Clients")
+// by credential owner and manager ("": the default's): each manager reads its own Lark (docs/assistant/managers.md "Clients")
 const catalogs = new Map<string, Promise<EmojiCatalog>>();
 const quicks = new Map<string, Promise<string[]>>();
 
-/** Once per page and manager; a failure is asked again next time. */
+onCredentialChange(() => {
+  catalogs.clear();
+  quicks.clear();
+});
+
+/** Once per credential and manager; a failure is asked again next time. */
 function readOnce<T>(cache: Map<string, Promise<T>>, manager: string | undefined, read: () => Promise<T>): Promise<T> {
-  const key = manager ?? "";
+  const key = `${credentialOwner()}\0${manager ?? ""}`;
   let p = cache.get(key);
   if (!p) {
-    p = read().catch((e) => {
-      cache.delete(key);
+    const created = read().catch((e) => {
+      if (cache.get(key) === created) cache.delete(key);
       throw e;
     });
-    cache.set(key, p);
+    p = created;
+    cache.set(key, created);
   }
   return p;
 }

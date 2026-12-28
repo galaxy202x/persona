@@ -3018,3 +3018,53 @@ test('the processes sessions run in are told when they change, and again to a no
   await until('ready after a stop', () => rt.ready)
   assert.equal(n.last('runtime.session_pids'), undefined, 'none run after a stop')
 })
+
+for (const retryMs of [undefined, 750]) {
+  test(`local socket replacement after a hello respects ${retryMs ?? 'bounded fast'} retry`,
+    { skip: process.platform === 'win32', timeout: 5000 }, async t => {
+      const node = await startFakeNode(t)
+      const hello = Promise.withResolvers()
+      const closed = Promise.withResolvers()
+      let socket, attempts = 0, now = 0
+      t.mock.method(performance, 'now', () => now)
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const rt = createRuntime(minimal(), {
+        runtime: 'toy', socketPath: node.path, retryMs, refreshMs: 0, onHello: hello.resolve,
+        log(line) { if (line.includes('node connection closed')) closed.resolve() },
+        connect(path) {
+          attempts++
+          if (attempts === 1) return (socket = createConnection(path))
+          if (attempts === 2) throw Object.assign(new Error('replacing socket'), { code: 'ENOENT' })
+          const refused = new EventEmitter()
+          queueMicrotask(() => {
+            refused.emit('error', Object.assign(new Error('not listening'), { code: 'ECONNREFUSED' }))
+            refused.emit('close')
+          })
+          return refused
+        },
+      })
+      t.after(() => rt.stop())
+      await rt.start()
+      await hello.promise
+      socket.destroy()
+      await closed.promise
+      const step = retryMs ?? 100
+      for (let n = 1; n <= 3; n++) {
+        now += step
+        t.mock.timers.tick(step - 1)
+        assert.equal(attempts, n)
+        t.mock.timers.tick(1)
+        await Promise.resolve()
+        assert.equal(attempts, n + 1)
+      }
+      now += 5000
+      t.mock.timers.tick(step)
+      await Promise.resolve()
+      assert.equal(attempts, 5)
+      t.mock.timers.tick(step - 1)
+      assert.equal(attempts, 5, 'ordinary backoff resumes')
+      await rt.stop()
+      t.mock.timers.tick(10_000)
+      assert.equal(attempts, 5, 'stop cancels reconnect')
+    })
+}

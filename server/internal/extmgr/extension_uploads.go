@@ -73,6 +73,7 @@ type pendingUpload struct {
 	dir                     string // the extension's upload directory
 	created                 time.Time
 	writing                 bool
+	canceled                bool
 }
 
 func (u *pendingUpload) part() string { return filepath.Join(u.dir, u.id+".part") }
@@ -95,7 +96,7 @@ func (s *uploads) clock() time.Time {
 func (s *uploads) sweepLocked() {
 	cut := s.clock().Add(-uploadExpiry)
 	for id, u := range s.m {
-		if u.created.Before(cut) && !u.writing {
+		if !u.created.After(cut) && !u.writing {
 			_ = os.Remove(u.part())
 			delete(s.m, id)
 		}
@@ -224,9 +225,10 @@ func cleanStaleUploads(dir string, cut time.Time, pending map[string]*pendingUpl
 func (h *Manager) putChunk(id, uid string, offset int64, body io.Reader) (int64, error) {
 	s := &h.uploads
 	s.mu.Lock()
+	s.sweepLocked()
 	u := s.m[uid]
 	switch {
-	case u == nil || u.extension != id:
+	case u == nil || u.extension != id || u.canceled:
 		s.mu.Unlock()
 		return 0, uploadRefused(http.StatusNotFound, "not_found", "no such upload")
 	case u.writing:
@@ -243,6 +245,11 @@ func (h *Manager) putChunk(id, uid string, offset int64, body io.Reader) (int64,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u.writing = false
+	if u.canceled || !u.created.After(s.clock().Add(-uploadExpiry)) {
+		_ = os.Remove(u.part())
+		delete(s.m, uid)
+		return 0, uploadRefused(http.StatusNotFound, "not_found", "no such upload")
+	}
 	if err != nil {
 		return u.received, err
 	}
@@ -276,9 +283,14 @@ func (h *Manager) cancelUpload(id, uid string) bool {
 	s := &h.uploads
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.sweepLocked()
 	u := s.m[uid]
-	if u == nil || u.extension != id || u.writing {
+	if u == nil || u.extension != id || u.canceled {
 		return false
+	}
+	if u.writing {
+		u.canceled = true
+		return true
 	}
 	_ = os.Remove(u.part())
 	delete(s.m, uid)
@@ -298,10 +310,11 @@ func (h *Manager) claimUploads(id string, item extension.UIItem, ids []string) (
 	}
 	s := &h.uploads
 	s.mu.Lock()
+	s.sweepLocked()
 	var taken []*pendingUpload
 	for i, uid := range ids {
 		u := s.m[uid]
-		if u == nil || u.extension != id || u.ui != item.ID || slices.Contains(ids[:i], uid) {
+		if u == nil || u.extension != id || u.ui != item.ID || u.canceled || slices.Contains(ids[:i], uid) {
 			s.mu.Unlock()
 			return nil, nil, uploadRefused(http.StatusNotFound, "not_found", "no such upload")
 		}

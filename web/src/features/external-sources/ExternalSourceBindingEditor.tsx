@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { needFullInbox, useInbox } from "../../lib/inbox";
 import { defaultManager } from "../../lib/manager-choice";
 import { refreshTodos, useStore } from "../../lib/store";
@@ -26,12 +26,38 @@ export interface ExternalSourceBindingEditorProps {
 }
 
 export function ExternalSourceBindingEditor({ manager, binding, target, source, onClose, onSaved }: ExternalSourceBindingEditorProps) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [openedOwner] = useState(owner);
+  const retired = owner !== openedOwner;
+  const retiredClosedRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!retired || retiredClosedRef.current) return;
+    retiredClosedRef.current = true;
+    onClose();
+  }, [retired, onClose]);
+
+  const editScope = JSON.stringify([
+    owner,
+    manager,
+    binding?.id ?? "",
+    target?.target_kind ?? "",
+    target?.target_id ?? "",
+    source ? refKey(source.ref) : "",
+  ]);
+  const [formScope, setFormScope] = useState(editScope);
   const [reference, setReference] = useState(() => referenceDraft(binding?.external_ref ?? source?.ref));
   const [policy, setPolicy] = useState(() => policyDraft(binding?.policy));
   const initial = binding ?? target;
   const [kind, setKind] = useState<TargetKind>(initial?.target_kind ?? "direction");
   const [targetId, setTargetId] = useState(initial?.target_id ?? "");
-  const { busy, error, write } = useExternalWrite();
+  if (formScope !== editScope) {
+    setFormScope(editScope);
+    setReference(referenceDraft(binding?.external_ref ?? source?.ref));
+    setPolicy(policyDraft(binding?.policy));
+    setKind(initial?.target_kind ?? "direction");
+    setTargetId(initial?.target_id ?? "");
+  }
+  const { busy, error, write } = useExternalWrite(editScope);
 
   useEffect(needFullInbox, []);
   const inboxItems = useInbox((state) => state.items);
@@ -47,7 +73,8 @@ export function ExternalSourceBindingEditor({ manager, binding, target, source, 
     return [...choices.values()];
   }, [inboxItems, manager, source]);
 
-  const directions = useExternalRead(useCallback((signal: AbortSignal) => readExternalDirections(manager, signal), [manager]));
+  const readDirections = useCallback((signal: AbortSignal) => readExternalDirections(manager, signal), [manager]);
+  const directions = useExternalRead(retired ? null : readDirections);
   const todos = useStore((state) => state.todos);
   const todosLoaded = useStore((state) => state.todosLoaded);
   const todosError = useStore((state) => state.todosError);
@@ -75,7 +102,7 @@ export function ExternalSourceBindingEditor({ manager, binding, target, source, 
     ]);
     return { baseline, lookup, savedEffective };
   }, [manager, refJSON, boundRef, bindingId, needsSavedInterval]);
-  const preview = useExternalRead(refJSON ? readReference : null);
+  const preview = useExternalRead(!retired && refJSON ? readReference : null);
   const checkedRef = preview.data?.baseline.external_ref;
   const baseline = preview.data?.baseline;
   const withSavedInterval = preview.data?.savedEffective;
@@ -89,11 +116,11 @@ export function ExternalSourceBindingEditor({ manager, binding, target, source, 
   const duplicate = matches?.some((match) => match.source === "explicit" && match.binding_id !== binding?.id);
   const projected = matches?.some((match) => match.source === "repository_link");
   const savedPolicy = policyInput(policy);
-  const canSave = !busy && savedPolicy && targetId && checkedRef && !duplicate;
+  const canSave = !retired && !busy && savedPolicy && targetId && checkedRef && !duplicate;
   const close = () => { if (!busy) onClose(); };
 
   const save = () => {
-    if (!canSave) return;
+    if (retired || !canSave || credentialOwner() !== owner) return;
     void write(
       () => saveExternalBinding(manager, {
         external_ref: checkedRef, target_kind: kind, target_id: targetId, policy: savedPolicy,
@@ -107,7 +134,7 @@ export function ExternalSourceBindingEditor({ manager, binding, target, source, 
   };
 
   return (
-    <Dialog open title={t(binding ? "external-sources.edit_binding" : "external-sources.add_binding")} onClose={close} footer={<>
+    <Dialog open={!retired} title={t(binding ? "external-sources.edit_binding" : "external-sources.add_binding")} onClose={close} footer={<>
       <Button tone="quiet" disabled={busy} className="min-h-11" onClick={close}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy} disabled={!canSave} className="min-h-11" onClick={save}>{t("common.save")}</Button>
     </>}>

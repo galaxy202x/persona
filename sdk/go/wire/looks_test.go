@@ -2,9 +2,11 @@ package wire
 
 import (
 	"bytes"
+	"encoding/xml"
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -473,5 +475,90 @@ func TestCleanSVGAndReadLookFileConcurrent(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Fatal(err)
+	}
+}
+
+func TestCleanSVGDeduplicatesHrefAndXMLNamespaceAttrs(t *testing.T) {
+	tests := []struct {
+		name        string
+		svg         string
+		wantContain []string
+		wantAbsent  []string
+	}{
+		{
+			name: "use with href and xlink:href produces well-formed idempotent SVG",
+			svg: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 16 16">` +
+				`<defs><circle id="dot" r="4"/></defs><use href="#dot" xlink:href="#dot"/></svg>`,
+			wantContain: []string{`href="#dot"`},
+		},
+		{
+			name: "unprefixed href takes precedence over xlink:href regardless of order",
+			svg: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 16 16">` +
+				`<defs><circle id="primary" r="4"/><rect id="fallback" width="2" height="2"/></defs>` +
+				`<use xlink:href="#fallback" href="#primary"/></svg>`,
+			wantContain: []string{`href="#primary"`},
+			wantAbsent:  []string{`href="#fallback"`},
+		},
+		{
+			name: "id and xml:id deduplicated with unprefixed precedence",
+			svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">` +
+				`<defs><circle xml:id="legacy" id="primary" r="4"/></defs><use href="#primary"/></svg>`,
+			wantContain: []string{`id="primary"`},
+			wantAbsent:  []string{`id="legacy"`},
+		},
+		{
+			name:        "lang and xml:lang deduplicated",
+			svg:         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><text lang="en" xml:lang="fr">hi</text></svg>`,
+			wantContain: []string{`lang="en"`},
+			wantAbsent:  []string{`lang="fr"`},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := CleanSVG([]byte(tc.svg))
+			if err != nil {
+				t.Fatalf("CleanSVG failed: %v", err)
+			}
+			// XML 1.0 unique-attribute well-formedness (strictly enforced by browsers
+			// and CoreSVG; Go's encoding/xml accepts duplicate attributes when decoding).
+			dec := xml.NewDecoder(bytes.NewReader(out))
+			for {
+				tok, derr := dec.Token()
+				if derr == io.EOF {
+					break
+				}
+				if derr != nil {
+					t.Fatalf("CleanSVG output failed XML parse (%v): %s", derr, out)
+				}
+				if se, ok := tok.(xml.StartElement); ok {
+					seen := make(map[string]struct{}, len(se.Attr))
+					for _, a := range se.Attr {
+						if _, dup := seen[a.Name.Local]; dup {
+							t.Fatalf("duplicate attribute %q on <%s>: %s", a.Name.Local, se.Name.Local, out)
+						}
+						seen[a.Name.Local] = struct{}{}
+					}
+				}
+			}
+			again, err := CleanSVG(out)
+			if err != nil {
+				t.Fatalf("CleanSVG produced invalid XML (%v): %s", err, out)
+			}
+			if !bytes.Equal(again, out) {
+				t.Fatalf("CleanSVG not idempotent:\nfirst:  %s\nsecond: %s", out, again)
+			}
+			s := string(out)
+			for _, want := range tc.wantContain {
+				if !strings.Contains(s, want) {
+					t.Fatalf("output missing %q: %s", want, s)
+				}
+			}
+			for _, bad := range tc.wantAbsent {
+				if strings.Contains(s, bad) {
+					t.Fatalf("output should not contain %q: %s", bad, s)
+				}
+			}
+		})
 	}
 }

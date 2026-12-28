@@ -23,6 +23,11 @@
   "saving": "Saving…",
   "saved": "Saved",
   "save_error": "Couldn’t save these settings. {error}",
-  "unconfirmed": "The Persona server did not confirm every change.",
-  "wrong_assistant": "The Persona server didn’t confirm the selected assistant."
+  "unconfirmed": "The Persona server did not confirm every change. Unconfirmed edits were kept so you can review or retry.",
+  "wrong_assistant": "The Persona server didn’t confirm the selected assistant.",
+  "read_only": "This session is read-only. Sign in with full access to change these settings.",
+  "draft_recovered": "Unsaved auto-compaction edits were restored for this assistant. Nothing has been saved yet.",
+  "draft_continue": "Continue editing",
+  "draft_discard": "Discard draft",
+  "draft_labs_notice": "You have unsaved auto-compaction edits for this assistant. Switching this option keeps them without saving."
 }

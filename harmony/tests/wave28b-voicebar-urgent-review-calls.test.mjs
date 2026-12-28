@@ -386,6 +386,10 @@ test('UrgentCallStateMachine enforces mandatory confirm read-back gate across EN
   assert.equal(confirmed.kind, 'resolved');
   assert.equal(confirmed.resolvedCardId, 'ix_perm_1');
   assert.deepEqual(confirmed.resolution, { allow: true });
+  assert.equal(sm.card.id, 'ix_perm_1');
+  assert.equal(sm.outcome, '', 'do not report an outcome before the Hub receipt');
+  assert.equal(sm.settleTurn(confirmed, 'delivered'), true);
+  assert.equal(sm.settleTurn(confirmed, 'delivered'), false, 'commit each receipt once');
   assert.equal(sm.card, undefined);
 
   const report = sm.end(43000, 'You');

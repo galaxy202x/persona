@@ -149,7 +149,9 @@ func cursorACPIsReadonlyInternalReportTool(toolName string) bool {
 // cursorACPReadOnlyBash proves that a Bash command is strictly local and read-only.
 // It reuses inboxLocalReadOnlyBash directly and also permits two benign shell idioms
 // that Cursor models routinely chain with read-only checks: `cd <path-within-cwd>`
-// and literal-only `echo`/`printf` (no expansions, no file-writing redirects).
+// and literal-only `echo`/`printf` (no expansions, no printf -v variable writes, and
+// no file-writing redirects). Working-directory changes are tracked structurally over
+// the AST so commands are validated against every directory they can actually run in.
 func cursorACPReadOnlyBash(cmd, cwd, home string) bool {
 	if localBashReadOnly(home, cmd, cwd, cwd) {
 		return true
@@ -162,8 +164,7 @@ func cursorACPReadOnlyBash(cmd, cwd, home string) bool {
 		return false
 	}
 	astSafe := true
-	var calls []*syntax.CallExpr
-	pipedCalls := make(map[*syntax.CallExpr]bool)
+	callCount := 0
 	syntax.Walk(tree, func(node syntax.Node) bool {
 		if !astSafe || node == nil {
 			return false
@@ -196,17 +197,12 @@ func cursorACPReadOnlyBash(cmd, cwd, home string) bool {
 				astSafe = false
 				return false
 			}
-			if (x.Op == syntax.Pipe || x.Op == syntax.PipeAll) && x.Y != nil {
-				if c, ok := x.Y.Cmd.(*syntax.CallExpr); ok {
-					pipedCalls[c] = true
-				}
-			}
 		case *syntax.CallExpr:
 			if len(x.Assigns) != 0 || len(x.Args) == 0 {
 				astSafe = false
 				return false
 			}
-			calls = append(calls, x)
+			callCount++
 		case *syntax.Redirect:
 		default:
 			astSafe = false
@@ -214,44 +210,166 @@ func cursorACPReadOnlyBash(cmd, cwd, home string) bool {
 		}
 		return astSafe
 	})
-	if !astSafe || len(calls) == 0 || len(calls) > inboxReadOnlyMaxCmds {
+	if !astSafe || callCount == 0 || callCount > inboxReadOnlyMaxCmds {
 		return false
 	}
 
-	effCwd := cwd
-	for _, call := range calls {
-		words, ok := literalOnlyWords(call.Args)
-		if !ok || len(words) == 0 {
+	possibleCwds := []string{cwd}
+	for _, stmt := range tree.Stmts {
+		okCwds, errCwds, ok := cursorACPCheckReadOnlyCmd(stmt.Cmd, possibleCwds, cwd, home, false, false)
+		if !ok {
 			return false
 		}
+		possibleCwds, ok = mergeCursorCwds(okCwds, errCwds)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+const cursorACPMaxTrackedCwds = 8
+
+func mergeCursorCwds(a, b []string) ([]string, bool) {
+	out := make([]string, 0, len(a)+len(b))
+	add := func(dir string) bool {
+		for _, existing := range out {
+			if existing == dir {
+				return true
+			}
+		}
+		if len(out) >= cursorACPMaxTrackedCwds {
+			return false
+		}
+		out = append(out, dir)
+		return true
+	}
+	for _, d := range a {
+		if !add(d) {
+			return nil, false
+		}
+	}
+	for _, d := range b {
+		if !add(d) {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// cursorACPCheckReadOnlyCmd evaluates cmd against all possible runtime working
+// directories in inCwds and returns the sets of possible directories when cmd
+// succeeds (okCwds) or fails (errCwds). Pipelines run in subshells so `cd` is
+// rejected inside them; `&&`/`||` and sequential statements propagate both
+// success and failure directory sets so fallback/subsequent commands are checked
+// against every directory they can actually execute in.
+func cursorACPCheckReadOnlyCmd(cmd syntax.Command, inCwds []string, cwd, home string, inPipe, piped bool) (okCwds, errCwds []string, ok bool) {
+	switch x := cmd.(type) {
+	case *syntax.BinaryCmd:
+		if x.X == nil || x.Y == nil || x.X.Cmd == nil || x.Y.Cmd == nil {
+			return nil, nil, false
+		}
+		switch x.Op {
+		case syntax.Pipe, syntax.PipeAll:
+			if _, _, ok := cursorACPCheckReadOnlyCmd(x.X.Cmd, inCwds, cwd, home, true, false); !ok {
+				return nil, nil, false
+			}
+			if _, _, ok := cursorACPCheckReadOnlyCmd(x.Y.Cmd, inCwds, cwd, home, true, true); !ok {
+				return nil, nil, false
+			}
+			return inCwds, inCwds, true
+		case syntax.AndStmt:
+			xOk, xErr, ok := cursorACPCheckReadOnlyCmd(x.X.Cmd, inCwds, cwd, home, inPipe, false)
+			if !ok {
+				return nil, nil, false
+			}
+			yOk, yErr, ok := cursorACPCheckReadOnlyCmd(x.Y.Cmd, xOk, cwd, home, inPipe, false)
+			if !ok {
+				return nil, nil, false
+			}
+			errOut, ok := mergeCursorCwds(xErr, yErr)
+			if !ok {
+				return nil, nil, false
+			}
+			return yOk, errOut, true
+		case syntax.OrStmt:
+			xOk, xErr, ok := cursorACPCheckReadOnlyCmd(x.X.Cmd, inCwds, cwd, home, inPipe, false)
+			if !ok {
+				return nil, nil, false
+			}
+			yOk, yErr, ok := cursorACPCheckReadOnlyCmd(x.Y.Cmd, xErr, cwd, home, inPipe, false)
+			if !ok {
+				return nil, nil, false
+			}
+			okOut, ok := mergeCursorCwds(xOk, yOk)
+			if !ok {
+				return nil, nil, false
+			}
+			return okOut, yErr, true
+		default:
+			return nil, nil, false
+		}
+	case *syntax.CallExpr:
+		words, ok := literalOnlyWords(x.Args)
+		if !ok || len(words) == 0 {
+			return nil, nil, false
+		}
+		wrappedTimeout := false
 		if words[0] == "timeout" {
 			if len(words) < 3 || !timeoutArg.MatchString(words[1]) {
-				return false
+				return nil, nil, false
 			}
+			wrappedTimeout = true
 			words = words[2:]
 		}
 		switch words[0] {
 		case "cd":
-			if len(words) != 2 || strings.TrimSpace(cwd) == "" {
-				return false
+			// Reject timeout-wrapped cd, cd in a pipeline subshell, special/flag operands
+			// (`-` -> $OLDPWD, `--`/`-L`/`-P`/`-e` -> $HOME), and non-directory targets.
+			if wrappedTimeout || inPipe || len(words) != 2 || strings.TrimSpace(cwd) == "" || words[1] == "" || strings.HasPrefix(words[1], "-") {
+				return nil, nil, false
 			}
-			target, ok := resolveCursorWorkspacePath(words[1], effCwd, home)
-			if !ok || !pathWithinCanonicalDir(target, cwd) || identity.InSpace(target) {
-				return false
+			var targets []string
+			for _, dir := range inCwds {
+				target, ok := resolveCursorWorkspacePath(words[1], dir, home)
+				if !ok || !pathWithinCanonicalDir(target, cwd) || identity.InSpace(target) {
+					return nil, nil, false
+				}
+				if !pathAllowed(home, target, cwd, false) {
+					return nil, nil, false
+				}
+				fi, err := os.Stat(target)
+				if err != nil || !fi.IsDir() {
+					return nil, nil, false
+				}
+				var mergedOK bool
+				targets, mergedOK = mergeCursorCwds(targets, []string{target})
+				if !mergedOK {
+					return nil, nil, false
+				}
 			}
-			if !pathAllowed(home, target, cwd, false) {
-				return false
-			}
-			effCwd = target
-		case "echo", "printf":
+			return targets, inCwds, true
+		case "echo":
 			// All arguments are already proven literal-only with no expansions or write redirects.
-		default:
-			if !localCommandAllowed(home, words[0], words[1:], effCwd, pipedCalls[call]) {
-				return false
+			return inCwds, inCwds, true
+		case "printf":
+			// Reject printf options (notably Bash builtin `printf -v VAR ...`, which assigns
+			// shell variables such as PATH, HOME, or CDPATH without an AST Assign node).
+			if len(words) >= 2 && strings.HasPrefix(words[1], "-") && words[1] != "--" {
+				return nil, nil, false
 			}
+			return inCwds, inCwds, true
+		default:
+			for _, dir := range inCwds {
+				if !localCommandAllowed(home, words[0], words[1:], dir, piped) {
+					return nil, nil, false
+				}
+			}
+			return inCwds, inCwds, true
 		}
+	default:
+		return nil, nil, false
 	}
-	return true
 }
 
 func cursorACPExtractBashCommand(toolInput json.RawMessage) string {

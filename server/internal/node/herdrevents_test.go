@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 )
 
 // Pure Subscriptions / Watch urgency and NextChange white-box tests moved to
@@ -17,14 +18,14 @@ import (
 // resubscribe, hostDue, backoff and refresh tests.
 
 func TestPanesChangedResubscribes(t *testing.T) {
-	n := &Node{agents: map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, events: newHerdrEvents()}
+	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), events: newHerdrEvents()}
 	cancelled := 0
 	n.events.SetSubscription("w1:p1", func() { cancelled++ })
 	n.panesChanged()
 	if cancelled != 0 {
 		t.Fatal("same panes must keep the subscription")
 	}
-	n.agents["s2"] = host.Agent{PaneID: "w2:p1"}
+	seedLiveAgentLocked(n, "s2", host.Agent{PaneID: "w2:p1"})
 	n.panesChanged()
 	if cancelled != 1 || !n.events.Resubbed() || n.events.Panes() != "w1:p1 w2:p1" {
 		t.Fatalf("cancelled %d resubbed %v panes %q", cancelled, n.events.Resubbed(), n.events.Panes())
@@ -34,7 +35,7 @@ func TestPanesChangedResubscribes(t *testing.T) {
 func TestHostDue(t *testing.T) {
 	herdrSig, coreSig := newWatcherSignals(), newWatcherSignals()
 	n := &Node{
-		agents:  map[string]host.Agent{"s1": {Agent: "claude", PaneID: "w1:p1"}},
+		panes:   panes.PaneBookWithRows(map[string]host.Agent{"s1": {Agent: "claude", PaneID: "w1:p1"}}, nil),
 		hostSig: map[string]*watcherSignals{host.Herdr: herdrSig, host.HerdrCore: coreSig},
 	}
 	now := time.Now()
@@ -54,7 +55,7 @@ func TestHostDue(t *testing.T) {
 		t.Fatal("only the kicked host is due")
 	}
 	// a compatible CLI state lives in the title spinner, which sends no event: its own host stays due, the other one not.
-	n.agents["t1"] = host.Agent{Agent: traexAgent, PaneID: "herdr-core:t9"}
+	seedLiveAgentLocked(n, "t1", host.Agent{Agent: traexAgent, PaneID: "herdr-core:t9"})
 	if n.hostDue(host.Herdr, now, false) {
 		t.Fatal("TRAE CLI in herdr-core must not make herdr poll")
 	}

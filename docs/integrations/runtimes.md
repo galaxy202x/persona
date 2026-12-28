@@ -1266,8 +1266,14 @@ Antigravity does not correct a status when the process that worked on the conver
   wrote to it last was there then, so it is dead when every `agy` that lives now, whoever runs it, started more than five
   seconds later (nearer than that, the clocks of files and processes cannot tell). That takes two looks ten seconds apart
   with nothing written between them or in the minute before, and nobody taking the conversation up. An older `agy` that
-  still runs, or processes that cannot be read, leave the row as it is. Open files are no evidence: `agy` closes a
-  conversation's database while a command runs. A subagent runs in its parent's `agy`, so with a parent that was cut it is
+  still runs, or processes that cannot be read, leave the row as it is, with one exception: an `agy` in a terminal locks
+  `presence/<id>.lock` for the conversation it has open and leaves the file behind, so on Linux one that holds such a lock
+  does not count for a conversation when neither it nor a parent of it has that file (`hadTerminal`, `oldest_unplaced`).
+  Its parents are those that its row, its `raw_summary` or a parent's transcript name. When its root is not known, or no
+  parent is known though it is not its own root, a terminal may have had one, and every `agy` counts.
+  Otherwise one terminal left open for days would keep every conversation that died since at work. An open database is
+  no evidence: `agy` closes it while a command runs. An empty `-wal` is no write: SQLite makes one for whoever only
+  reads, and Persona reads all the time. A subagent runs in its parent's `agy`, so with a parent that was cut it is
   settled once it was quiet for a minute, unless something was written to it since (`settleSubagents`). An `agy` on
   another computer or in another container that writes to the same data directory is not seen. So a conversation without an
   owner is judged only when its data is on this system's own disk, links followed (`onOwnDisk`): in a container on its own

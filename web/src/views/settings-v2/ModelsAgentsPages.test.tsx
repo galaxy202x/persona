@@ -26,10 +26,13 @@ vi.hoisted(() => {
 });
 
 import { initI18n } from "../../i18n";
+import { setToken } from "../../lib/api";
 import { clearExecutionCatalogCache } from "../../lib/execution";
 import { loadPages } from "../../lib/lazy-page";
 import { writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
+import { readCompactionDraft, resetCompactionDraftsForTest } from "../../lib/settings/compaction-drafts";
+import { writeCompactionSingleEditorLab } from "../../lib/settings/compaction-single-editor-lab";
 import { getState, reset } from "../../lib/store";
 import { resetWorkspaceBoardSettingForTest } from "../../lib/workspace-board-setting";
 import { AgentsPage } from "./AgentsPage";
@@ -164,7 +167,7 @@ function stubApiFetch(opts?: {
         if (opts?.failEngine) return json({ error: "read failed" }, 500);
         return json({ settings: [{ key: "model", title: "Default model", detail: "Model used by new sessions", type: "string", value: "claude-sonnet-4-5" }] });
       }
-      if (url.includes("/claude-live-replies")) {
+      if (url.includes("/live-replies")) {
         return json({ on: true });
       }
       if (url.includes("/claude-dirs")) {
@@ -219,6 +222,9 @@ afterEach(async () => {
   act(() => root.unmount());
   appShell.remove();
   reset();
+  setToken("");
+  resetCompactionDraftsForTest();
+  sessionStorage.clear();
   localStorage.clear();
   writeSettingsScrollMode(false);
   writeSettingsFocusMode(false);
@@ -426,6 +432,343 @@ describe("ModelsPageV2", () => {
     expect(host.querySelector("[data-settings-page-title]")?.textContent).toBe("Models");
     expect(host.querySelector("[data-sv2-models-page]")).not.toBeNull();
     expect(host.querySelector('[data-models-page="uses"]')).not.toBeNull();
+  });
+
+  it("removes the duplicate compaction card and skips /assistant reads in ModelsPageV2 when single-editor trial is on", async () => {
+    localStorage.setItem("persona.labs.compaction_single_editor", "1");
+    const requestedUrls: string[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        requestedUrls.push(String(input));
+        return baseFetch(input, init);
+      }),
+    );
+
+    installMockObservers(840);
+    history.replaceState(null, "", "/settings?tab=models");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush(12);
+
+    expect(host.querySelector("[data-settings-page-title]")?.textContent).toBe("Models");
+    expect(host.querySelector("[data-sv2-models-page]")).not.toBeNull();
+    expect(host.querySelector("[data-sv2-models-compaction]")).toBeNull();
+    expect(host.querySelector('[data-settings-group="auto-compaction"]')).toBeNull();
+    // Must not issue the standalone GET /assistant call from ModelsAutoCompactInner.
+    expect(requestedUrls.some((url) => /\/assistant(?:\?|$)/.test(url))).toBe(false);
+
+    const toc = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="rail"] button')].map(
+      (b) => b.textContent?.trim() ?? "",
+    );
+    expect(toc).not.toContain("Context Compaction");
+
+    // All three Models sub-views keep compaction absent and TOC clean while trial is ON.
+    const radios = [...host.querySelectorAll<HTMLButtonElement>('[data-models-page] > [role="radiogroup"] [role="radio"]')];
+    await act(async () => radios[1].click());
+    await flush(10);
+    expect(host.querySelector("[data-sv2-models-compaction]")).toBeNull();
+    expect([...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="rail"] button')].map((b) => b.textContent?.trim())).not.toContain("Context Compaction");
+    await act(async () => radios[2].click());
+    await flush(10);
+    expect(host.querySelector("[data-sv2-models-compaction]")).toBeNull();
+    expect([...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="rail"] button')].map((b) => b.textContent?.trim())).not.toContain("Context Compaction");
+
+    // Live rollback (ON -> OFF) restores the previous Models Context Compaction card.
+    await act(async () => {
+      writeCompactionSingleEditorLab(false);
+    });
+    await flush(10);
+    expect(host.querySelector("[data-sv2-models-compaction]")).not.toBeNull();
+  });
+
+  it("enforces readOnlySession and preserves fields on partial replies in ModelsPageV2 while trial is off", async () => {
+    const puts: Record<string, unknown>[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "PUT" && /\/assistant(?:\?|$)/.test(url)) {
+          puts.push(JSON.parse(String(init.body)));
+          // Partial reply omitting idle_release_minutes must not disable the field.
+          return json({ manager: "default" });
+        }
+        return baseFetch(input, init);
+      }),
+    );
+
+    Object.assign(getState(), { readOnlySession: true });
+    await act(async () => {
+      root.render(
+        <ModelsPageV2 requested="connections" manager="default" linkedManager="default" purpose={null} onNavigate={vi.fn()} />,
+      );
+    });
+    await flush();
+    await expandGroup("auto-compaction");
+    const releaseInput = () => host.querySelector<HTMLInputElement>('[data-settings-group="idle-release"] input')!;
+    expect(releaseInput().disabled).toBe(true);
+    expect(host.querySelector('[data-settings-chapter="auto-compaction"] button[type="submit"]')).toBeNull();
+
+    // Writable session with omitted field in PUT reply keeps field editable for retry.
+    Object.assign(getState(), { readOnlySession: false });
+    await act(async () => {
+      root.render(
+        <ModelsPageV2 requested="connections" manager="default" linkedManager="default" purpose={null} onNavigate={vi.fn()} />,
+      );
+    });
+    await flush();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(releaseInput(), "28");
+      releaseInput().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-settings-chapter="auto-compaction"] button[type="submit"]')!.click();
+    });
+    await flush();
+    expect(puts).toEqual([{ idle_release_minutes: 28 }]);
+    expect(releaseInput().disabled).toBe(false);
+    expect(releaseInput().value).toBe("28");
+  });
+
+  it("routes legacy Models compaction deep links with ?manager= directly to Automation and reveals the folded row when single-editor trial is on", async () => {
+    localStorage.setItem("persona.labs.compaction_single_editor", "1");
+    const seenManagers: string[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (/\/assistant(?:\?|$)/.test(url)) {
+          const mgr = new Headers(init?.headers).get("X-Persona-Manager") ?? "default";
+          seenManagers.push(mgr);
+          return json({
+            manager: mgr,
+            main_compact_window: 400_000,
+            idle_auto_compact: true,
+            idle_auto_compact_minutes: 30,
+            idle_auto_compact_tokens: 300_000,
+            agy_idle_auto_compact: true,
+            agy_idle_auto_compact_minutes: 10,
+            agy_idle_auto_compact_tokens: 200_000,
+            idle_release_minutes: 27,
+          });
+        }
+        return baseFetch(input, init);
+      }),
+    );
+
+    history.replaceState(null, "", "/settings?tab=models&manager=work#idle-release");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await flush(12);
+
+    expect(host.querySelector("[data-settings-page-title]")?.textContent).toBe("Automation");
+    expect(host.querySelector("[data-sv2-models-page]")).toBeNull();
+    expect(seenManagers).toContain("work");
+    const group = host.querySelector<HTMLElement>('[data-settings-group="auto-compaction"]')!;
+    expect(group).not.toBeNull();
+    expect(group.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+    const releaseInput = group.querySelector<HTMLInputElement>('[data-settings-row="idle-release"] input')!;
+    expect(releaseInput.closest("[inert]")).toBeNull();
+    expect(releaseInput.valueAsNumber).toBe(27);
+  });
+
+  it("preserves #idle-release across Continuous Scroll's initial URL rewrite without ?manager= and scrolls once the lazy form mounts", async () => {
+    writeCompactionSingleEditorLab(true);
+    writeSettingsScrollMode(true);
+    let resolveAssistant!: (response: Response) => void;
+    stubApiFetch();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url.split("?")[0];
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && path.endsWith("/assistant")) {
+        return new Promise<Response>((resolve) => {
+          resolveAssistant = resolve;
+        });
+      }
+      return baseFetch(input, init);
+    }));
+
+    const scrolled: HTMLElement[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this);
+    };
+
+    try {
+      history.replaceState(null, "", "/settings?tab=models#idle-release");
+      await act(async () => {
+        root.render(
+          <Suspense fallback={null}>
+            <SettingsV2Shell onToggleSidebar={() => {}} />
+          </Suspense>,
+        );
+      });
+      await act(async () => vi.dynamicImportSettled());
+      await flush(12);
+
+      // Continuous Scroll is active and rewrites ?tab=models to ?tab=automation WITHOUT dropping #idle-release.
+      expect(host.querySelector("[data-settings-v2-stream]")).not.toBeNull();
+      expect(location.pathname + location.search + location.hash).toBe("/settings?tab=automation#idle-release");
+
+      // Once the lazy Automation compaction form arrives, the folded group expands and scrollIntoView targets #idle-release.
+      await act(async () => resolveAssistant(json({
+        manager: "assistant",
+        main_compact_window: 400_000,
+        idle_auto_compact: true,
+        idle_auto_compact_minutes: 30,
+        idle_auto_compact_tokens: 300_000,
+        agy_idle_auto_compact: true,
+        agy_idle_auto_compact_minutes: 10,
+        agy_idle_auto_compact_tokens: 200_000,
+        idle_release_minutes: 34,
+      })));
+      await flush(12);
+
+      expect(location.pathname + location.search + location.hash).toBe("/settings?tab=automation#idle-release");
+      const automationSection = host.querySelector<HTMLElement>('[data-settings-v2-stream-section="automation"]')!;
+      const group = automationSection.querySelector<HTMLElement>('[data-settings-group="auto-compaction"]')!;
+      expect(group).not.toBeNull();
+      expect(group.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+      const releaseRow = group.querySelector<HTMLElement>('[data-settings-row="idle-release"]')!;
+      expect(releaseRow.querySelector<HTMLInputElement>("input")?.valueAsNumber).toBe(34);
+      expect(scrolled).toContain(releaseRow);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+      writeSettingsScrollMode(false);
+    }
+  });
+
+  it("preserves temporary idle-toggle drafts, guards against stale saves, and remembers 403 on Models when trial is off", async () => {
+    writeCompactionSingleEditorLab(false);
+    let mode: "pending" | "forbid" = "pending";
+    let putReply!: (response: Response) => void;
+    const puts: Record<string, unknown>[] = [];
+    stubApiFetch();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url.split("?")[0];
+      if ((init?.method ?? "GET").toUpperCase() === "PUT" && path.endsWith("/assistant")) {
+        puts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (mode === "forbid") return json({ error: "forbidden", user_message: "Read-only permission" }, 403);
+        return new Promise<Response>((resolve) => {
+          putReply = resolve;
+        });
+      }
+      if ((init?.method ?? "GET").toUpperCase() === "GET" && path.endsWith("/assistant")) {
+        return json({
+          manager: "assistant",
+          main_compact_window: 400_000,
+          idle_auto_compact: false,
+          idle_auto_compact_minutes: 30,
+          idle_auto_compact_tokens: 300_000,
+          agy_idle_auto_compact: true,
+          agy_idle_auto_compact_minutes: 10,
+          agy_idle_auto_compact_tokens: 200_000,
+          idle_release_minutes: 20,
+        });
+      }
+      return baseFetch(input, init);
+    }));
+
+    const typeInput = async (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      await act(async () => {
+        setter.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await flush();
+    };
+
+    history.replaceState(null, "", "/settings?tab=models&manager=assistant");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await flush(12);
+
+    const openModelsCompaction = async () => {
+      const toggle = host.querySelector<HTMLButtonElement>('[data-sv2-models-compaction] [data-group-title] button[aria-expanded]')!;
+      if (toggle.getAttribute("aria-expanded") !== "true") {
+        await act(async () => toggle.click());
+        await flush();
+      }
+      return host.querySelector<HTMLElement>("[data-sv2-models-compaction]")!;
+    };
+
+    let card = await openModelsCompaction();
+    const idleSwitch = card.querySelector<HTMLButtonElement>('[data-settings-group="idle-auto-compact"] [role="switch"]')!;
+    const idleMinutes = card.querySelectorAll<HTMLInputElement>('[data-settings-group="idle-auto-compact"] input')[0]!;
+    // Toggle ON -> type invalid "0" -> toggle OFF -> toggle ON -> "0" survives.
+    await act(async () => idleSwitch.click());
+    await flush();
+    await typeInput(idleMinutes, "0");
+    expect(idleMinutes.getAttribute("aria-invalid")).toBe("true");
+    await act(async () => idleSwitch.click());
+    await flush();
+    await act(async () => idleSwitch.click());
+    await flush();
+    expect(idleMinutes.value).toBe("0");
+    await typeInput(idleMinutes, "30");
+    await act(async () => idleSwitch.click());
+    await flush();
+
+    // Save 28 -> leave -> return -> edit to 29 -> stale 28 arrives -> 29 survives.
+    const releaseInput = () => host.querySelector<HTMLInputElement>('[data-sv2-models-compaction] [data-settings-group="idle-release"] input')!;
+    const submitBtn = () => host.querySelector<HTMLButtonElement>('[data-sv2-models-compaction] button[type="submit"]');
+    await typeInput(releaseInput(), "28");
+    await act(async () => submitBtn()!.click());
+    await flush(3);
+    expect(puts).toHaveLength(1);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="general"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="models"]')!.click());
+    await flush(12);
+    card = await openModelsCompaction();
+    expect(submitBtn()?.disabled).toBe(true);
+    await typeInput(releaseInput(), "29");
+    await act(async () => putReply(json({ manager: "assistant", idle_release_minutes: 28 })));
+    await flush();
+    expect(releaseInput().value).toBe("29");
+    expect(readCompactionDraft("assistant")?.draft).toEqual({ idle_release_minutes: "29" });
+
+    // 403 refusal persists across leaving and returning until credential changes.
+    mode = "forbid";
+    await act(async () => submitBtn()!.click());
+    await flush();
+    expect(submitBtn()).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="general"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="models"]')!.click());
+    await flush(12);
+    await openModelsCompaction();
+    expect(submitBtn()).toBeNull();
+
+    await act(async () => setToken("models-fresh-token", "tok-m2"));
+    await flush(12);
+    await openModelsCompaction();
+    expect(submitBtn()).not.toBeNull();
   });
 });
 

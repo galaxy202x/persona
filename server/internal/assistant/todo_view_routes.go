@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
-	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -230,38 +228,6 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	return list, nil
 }
 
-// taskPlanMap answers every named id, nil when absent, using the process generation cache; values are read-only.
-// Storeless plans come from memory. An error other than errPlanNotFound fails the read, as the per-row loadPlan did.
-func (s *Service) taskPlanMap(ctx context.Context, ids []string) (map[string]*TaskPlan, error) {
-	return traytell.Map(ctx, &s.tasks.mu, ids, func(ctx context.Context, missing []string) (map[string]*TaskPlan, error) {
-		plans := make(map[string]*TaskPlan, len(missing))
-		st := s.store()
-		if st == nil {
-			for _, id := range missing {
-				plan, err := s.loadPlan(ctx, id)
-				if err != nil && !errors.Is(err, errPlanNotFound) {
-					return nil, err
-				}
-				plans[id] = plan
-			}
-			return plans, nil
-		}
-		rows, err := st.TaskPlansByID(ctx, missing)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			plans[row.ID] = planFromRow(row)
-		}
-		for _, id := range missing {
-			if _, ok := plans[id]; !ok {
-				plans[id] = nil
-			}
-		}
-		return plans, nil
-	})
-}
-
 func (s *Service) listParent(id string, history map[string]Todo) (Todo, bool) {
 	if t, ok := history[id]; ok {
 		return t, true
@@ -288,7 +254,7 @@ func (s *Service) planMapForPieces(ctx context.Context, list []listedTodo, histo
 		known[piece.PlanID] = true
 		ids = append(ids, piece.PlanID)
 	}
-	return s.taskPlanMap(ctx, ids)
+	return s.planReads().byID(ctx, ids)
 }
 
 // viewed gives every row of list its view at now and answers the list's projection.
@@ -551,7 +517,7 @@ func (s *Service) todoReconcileRoutes() {
 		_, err := s.saveTodoDecision(ctx, todoStore, decision)
 		return err
 	}
-	reconcile.RegisterRoutes(taskRoutesOf(s).HandleWave0, s.reconciler(), fullRole, record, s.ownerDoneTodo)
+	reconcile.RegisterRoutes(taskRoutesOf(s).HandleTask, s.reconciler(), fullRole, record, s.ownerDoneTodo)
 }
 
 // overviewDigestRoutes registers the Overview's manager-owned read pair and the outline's routes, and returns the

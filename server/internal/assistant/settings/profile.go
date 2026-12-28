@@ -80,3 +80,28 @@ func ZoneWritten(saved string, savedPicked *bool, zone string, picked *bool) str
 	}
 	return zone
 }
+
+// WantsMainRoute opts only an unfiltered, full-device chat preload into a route
+// hint. Older clients still get the complete startup profile.
+func WantsMainRoute(r *http.Request, full bool) bool {
+	if !full || r.Header.Get(assistantwire.ExtensionHeader) != "" {
+		return false
+	}
+	q := r.URL.Query()
+	for key, values := range q {
+		if len(values) != 1 || (key != "startup" && key != "view" && key != "manager") {
+			return false
+		}
+	}
+	return q.Get("view") == "main-route" && q.Get("startup") == "1"
+}
+
+// WriteMainRoute carries only enough information for a speculative transcript
+// read. It cannot validate or replace a full profile.
+func WriteMainRoute(w http.ResponseWriter, manager, main, machine string, folded, detached bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	apierr.WriteJSON(w, map[string]any{
+		"startup_route": true, "manager": manager, "main": main, "main_machine_id": machine,
+		"main_background_folded": folded, "main_background_to_notifications": detached,
+	})
+}

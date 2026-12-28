@@ -1,0 +1,36 @@
+area	file	symbol	meaning
+proto-preview	server/internal/proto/interaction.go	type ApprovalMessagePreview struct	canonical additive message preview type
+proto-preview-field	server/internal/proto/interaction.go	MessagePreview \*ApprovalMessagePreview	Interaction carries the additive message_preview
+proto-editable	server/internal/proto/interaction.go	EditableText string	editable outbound text field
+proto-outward	server/internal/proto/interaction.go	OutwardWrite bool	outward write card marker
+proto-requires-review	server/internal/proto/interaction.go	RequiresReview bool	manager requires full card review
+proto-sender-options	server/internal/proto/interaction.go	SenderOptions \[\]SenderOption	manager sender choices
+proto-draft-sha	server/internal/proto/interaction.go	DraftSHA256 string	frozen draft digest binding
+larkgate-preview	server/internal/node/larkgate/larkgate_message_preview.go	func LarkMessagePreviewForCalls	single static lark-cli preview builder
+larkgate-cap	server/internal/node/larkgate/larkgate_message_preview.go	LarkPreviewMaxBodyRunes\s*=\s*8000	8000-rune default preview cap
+larkgate-enabled	server/internal/node/larkgate/larkgate_message_preview.go	func LarkPreviewEnabled	inline preview switch
+larkgate-eligible	server/internal/node/larkgate/larkgate_message_preview.go	func LarkPreviewVerdictEligible	single gated call eligibility
+sender-guard-previewed	server/internal/assistant/autonomy/sender_guard.go	func isPreviewedUserMessageSend	outward sends allowed cardless only when fully previewed
+sender-guard-autonomous	server/internal/assistant/autonomy/sender_guard.go	func MessageSendSenderAllowsAutonomous	autonomous message_send bot sender gate
+autonomy-gate-outward	server/internal/assistant/autonomy/gate.go	outbound_user_identity_owner_approval_required	outward owner approval refusal reason
+collab-preview	server/internal/extmgr/collab_executor.go	MessagePreview: &proto\.ApprovalMessagePreview	collab_send canonical preview
+mcp-outward	server/internal/extmgr/mcp_tools_outward.go	func mcpOutward\(	outward MCP write classification
+mcp-outward-text	server/internal/extmgr/mcp_tools_outward.go	func mcpOutwardTextField	editable text field for outward MCP write
+outbound-gate	server/internal/assistant/outboundvoice/gate.go	func ValidateVoiceGateResolution	approved text digest and edit validation
+outbound-build-card	server/internal/assistant/outboundvoice/compose_card.go	func BuildMessageSendInteraction	prepared message_send card builder
+larkx-describe	extensions/larkx/src/larkx_persona/connector.py	def actions_describe\(	larkx confirmation summary builder
+larkx-edit-120	extensions/larkx/src/larkx_persona/connector.py	\[:120\]	larkx edit original text cut at 120
+larkx-quoted-200	extensions/larkx/src/larkx_persona/connector.py	if len\(text\) > 200	larkx reply quote cut at 200
+web-preview	web/src/views/chat/PermissionCard.tsx	function MessagePreviewBlock	web message preview block
+web-preview-truncated	web/src/views/chat/PermissionCard.tsx	data-message-preview-truncated	web truncated preview notice
+web-quick-review	web/src/lib/quick-answers.ts	export function requiresReview	web requires_review quick gate
+apple-interactive	apple/Shared/Models.swift	var requiresInteractiveApproval: Bool	apple interactive outbound approval gate
+apple-review	apple/Shared/Models.swift	var requiresFullCardReview: Bool	apple full card review floor
+apple-push-review	apple/Shared/PushCrypto.swift	static func payloadRequiresReview	apple push quick-allow review gate
+apple-can-allow	apple/Shared/OutboundSenders.swift	var canAllow: Bool	apple outbound draft allow gate
+android-blocks-quick	android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt	val Interaction\.blocksQuickAllow: Boolean	android quick-allow review gate
+android-requires-review	android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt	@SerialName\(\"requires_review\"\)	android requires_review field
+harmony-interactive	harmony/entry/src/main/ets/core/XiaoYiInteractiveCardState.ts	blockedReason: 'requires_review'	harmony inline approval review gate
+harmony-outbound	harmony/entry/src/main/ets/core/OutboundSenders.ts	if \(hasSenderOptions \|\| hasEditableText	harmony outbound allow gate
+harmony-fold	harmony/entry/src/main/ets/components/AssistantApprovalCard.ets	maxLines: 5	harmony five-line suggestion fold
+harmony-held	harmony/entry/src/main/ets/core/HeldMessage.ts	export function heldMessagePreview	harmony held message preview fold

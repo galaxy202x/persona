@@ -312,6 +312,9 @@ func (m *aggCaptureModel) Complete(_ context.Context, r model.Request) (model.Re
 	if r.Step == "triage" {
 		return model.Response{Text: `{"units":[]}`}, nil
 	}
+	if r.Step == "daily" {
+		return model.Response{Text: `{"summary":[],"facts":[],"mentions":[],"assertions":[],"observations":[]}`}, nil
+	}
 	return model.Response{Text: `{"entries":[]}`}, nil
 }
 

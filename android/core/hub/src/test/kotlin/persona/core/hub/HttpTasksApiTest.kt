@@ -51,7 +51,7 @@ class HttpTasksApiTest {
             assertEquals(true, api.lnMode().enabled)
             val rows = api.pushIntercepts().intercepts
             assertEquals(listOf("One", "Two"), rows.map { it.title ?: it.body })
-            assertEquals("/api/v1/push/ln-mode", server.takeRequest().path)
+            assertEquals("/api/v1/push/grading", server.takeRequest().path)
             assertEquals("/api/v1/push/intercepts", server.takeRequest().path)
             assertEquals("2026-11-14T01:00:00.123456789Z", rows.first().at)
         }

@@ -21,6 +21,7 @@ CATEGORY = re.compile(r"^Settings(?:Home|Entries|Navigation|View|V2|Categor)|^Ca
 
 
 def loom_screen(path):
+    """Historical helper retained for archived slot retirement ledger paths (#45641)."""
     return (path.startswith("apple/Mac/Sources/PersonaMacLoom/Screens/") and path.endswith(".loom")
             and not TEST.search(path))
 

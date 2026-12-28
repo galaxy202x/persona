@@ -111,7 +111,12 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			columnID = st.ColumnID
 		}
 		if st.BoardID > 0 {
-			board, err := a.client.board(ctx, st.BoardID)
+			c, _, _ := a.snapshot()
+			if c == nil {
+				return nil, errors.New("monday personal API token is not configured")
+			}
+			board, err := c.board(ctx, st.BoardID)
+			a.record(c, err)
 			if err != nil {
 				return nil, err
 			}
@@ -157,18 +162,21 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
-	if a.client.token == "" {
+	c, _, _ := a.snapshot()
+	if c == nil || c.token == "" {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.missingConfig}}}}}, nil
 	}
 	if st.Mode == "create" || st.Mode == "review-create" || st.Mode == "edit" || st.Mode == "review-edit" {
-		return a.editorView(ctx, r, st)
+		return a.editorViewWithClient(ctx, c, r, st)
 	}
 	if st.Mode == "detail" {
-		board, err := a.client.board(ctx, st.BoardID)
+		board, err := c.board(ctx, st.BoardID)
+		a.record(c, err)
 		if err != nil {
 			return nil, err
 		}
-		item, err := a.client.item(ctx, st.BoardID, st.ItemID)
+		item, err := c.item(ctx, st.BoardID, st.ItemID)
+		a.record(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -176,8 +184,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return detailView(r, st, board, item), nil
 	}
 	if st.Mode == "items" {
-		page, err := a.client.items(ctx, st.BoardID, st.Cursor)
-		a.record(err)
+		page, err := c.items(ctx, st.BoardID, st.Cursor)
+		a.record(c, err)
 		if err != nil {
 			return nil, err
 		}
@@ -212,8 +220,8 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.Mode != "" {
 		return nil, errors.New("invalid item view")
 	}
-	boards, err := a.client.boards(ctx)
-	a.record(err)
+	boards, err := c.boards(ctx)
+	a.record(c, err)
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +250,11 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 }
 
 func (a *app) editorView(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
+	c, _, _ := a.snapshot()
+	return a.editorViewWithClient(ctx, c, r, st)
+}
+
+func (a *app) editorViewWithClient(ctx context.Context, c *client, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
 	if st.Mode == "review-create" || st.Mode == "review-edit" {
 		action, back, summary := "confirm-create", "create", st.Name
@@ -263,7 +276,11 @@ func (a *app) editorView(ctx context.Context, r *ext.UIRequest, st pageState) (*
 	action := "review-create"
 	if st.Mode == "edit" {
 		action = "review-edit"
-		board, err := a.client.board(ctx, st.BoardID)
+		if c == nil {
+			return nil, errors.New("monday personal API token is not configured")
+		}
+		board, err := c.board(ctx, st.BoardID)
+		a.record(c, err)
 		if err != nil {
 			return nil, err
 		}

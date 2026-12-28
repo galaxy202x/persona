@@ -131,3 +131,35 @@ func TestIsMessageSendCoversOpenAPIThreadForwardAndMessageV4(t *testing.T) {
 		}
 	}
 }
+
+func TestIsMessageSendCoversCLIBatchPositionalAndUrgentRoutes(t *testing.T) {
+	g := Classifier{}
+	for _, tc := range []struct {
+		path         string
+		wantSend     bool
+		wantBoundary int
+	}{
+		{"/im/batch_messages/create", true, BoundaryOutbound},
+		{"/im/messages/om_123/merge_forward", true, BoundaryOutbound},
+		{"/im/messages/om_123/urgent", true, BoundaryOutbound},
+		{"/im/messages/om_123/urgent_app", true, BoundaryOutbound},
+		{"/im/messages/om_123/urgent_phone", true, BoundaryOutbound},
+		{"/im/messages/om_123/urgent_sms", true, BoundaryOutbound},
+		{"/im/threads/omt_123/forward", true, BoundaryOutbound},
+		{"/im/+messages-urgent", true, BoundaryOutbound},
+		{"/im/batch_messages/read_user", false, BoundaryOrdinary},
+		{"/im/batch_messages/get_progress", false, BoundaryOrdinary},
+		{"/im/batch_messages/delete", false, BoundaryDeletion},
+	} {
+		if got := g.IsMessageSend("CLI", tc.path); got != tc.wantSend {
+			t.Errorf("IsMessageSend(CLI, %q) = %v, want %v", tc.path, got, tc.wantSend)
+		}
+		if got := g.IsOutboundEmit("CLI", tc.path); got != tc.wantSend {
+			t.Errorf("IsOutboundEmit(CLI, %q) = %v, want %v", tc.path, got, tc.wantSend)
+		}
+		_, boundary, _ := g.ClassifyAction("CLI", tc.path)
+		if boundary != tc.wantBoundary {
+			t.Errorf("ClassifyAction(CLI, %q) boundary = %d, want %d", tc.path, boundary, tc.wantBoundary)
+		}
+	}
+}

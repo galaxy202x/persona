@@ -114,6 +114,7 @@ type Limiter struct {
 	lastPersistAt      time.Time
 	persistTimer       *time.Timer
 	persistTimerGen    uint64
+	timerInterval      time.Duration
 	persistClosed      bool
 	leaseLost          error
 	leaseRetry         windowRetry
@@ -204,6 +205,9 @@ func (l *Limiter) SetPolicy(p assistantwire.SpendingCapPolicy) error {
 	}
 	l.updatedAt = now
 	l.publishBreakerLocked()
+	if !dailyChanged && !monthlyChanged {
+		l.scheduleTrailingPersistLocked(now, false)
+	}
 	l.mu.Unlock()
 	if dailyChanged || monthlyChanged {
 		l.maybePersist(context.Background(), true)

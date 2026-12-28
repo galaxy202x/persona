@@ -53,7 +53,9 @@ func (s *service) call(ctx context.Context, p wire.MCPToolCallParams) (wire.MCPT
 	name := string(p.Contribution)
 	var result any
 	var err error
-	if name == busyTool {
+	if name == individualTool || name == individualCalendarTool {
+		result, err = calculateIndividuals(ctx, name, p.Args, s.now())
+	} else if name == busyTool {
 		result, err = convertBusy(ctx, p.Args)
 	} else if name == seriesTool || name == seriesCalendarTool {
 		result, err = calculateSeries(ctx, name, p.Args, s.now())
@@ -65,7 +67,7 @@ func (s *service) call(ctx context.Context, p wire.MCPToolCallParams) (wire.MCPT
 			return wire.MCPToolCallResult{}, ctx.Err()
 		}
 		code := "invalid_params"
-		if errors.Is(err, errSelection) || errors.Is(err, errSeriesSelection) {
+		if errors.Is(err, errSelection) || errors.Is(err, errSeriesSelection) || errors.Is(err, errIndividualSelection) {
 			code = "conflict"
 		}
 		message := s.labels[err.Error()]
@@ -90,7 +92,7 @@ func program(now func() time.Time) ext.Program {
 	return ext.Program{
 		ID: about.ID, Version: about.Version, Manifest: manifest, Init: svc.init,
 		Namespaces: map[string]ext.Handler{
-			ext.MCPToolsNamespace: ext.Methods{"call": ext.Method(svc.call)}.For(findTool, checkTool, calendarTool, seriesTool, seriesCalendarTool, busyTool),
+			ext.MCPToolsNamespace: ext.Methods{"call": ext.Method(svc.call)}.For(findTool, checkTool, calendarTool, seriesTool, seriesCalendarTool, busyTool, individualTool, individualCalendarTool),
 		},
 	}
 }

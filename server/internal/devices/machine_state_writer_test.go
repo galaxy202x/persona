@@ -582,3 +582,43 @@ func TestOnStatePutPreservesRouterMetadata(t *testing.T) {
 		t.Fatalf("state.put -> state.load lost router metadata: ok=%v state=%+v", ok, got)
 	}
 }
+
+func TestStateWriterShutdownFallbackFencesStaleVersionedPuts(t *testing.T) {
+	st := &syncNodeStateStore{memStore: newMemStore()}
+	d := New(Options{Hub: &fakeHost{}, Store: st, Logf: func(string, ...any) {}})
+	m := newMachine(d, MachineConfig{ID: "box-shutdown-fence", Name: "Fence", Kind: "ssh"})
+	m.ctx, m.stop = context.WithCancel(context.Background())
+
+	// Persist newer versioned state while the writer is live.
+	m.onStatePutForEpoch(2, json.RawMessage(`{"session_id":"s1","version":5,"conn_epoch":1,"state":{"launcher":"claude","cwd":"/v5"}}`))
+	m.awaitQueuedStates(t.Context())
+
+	// Stop the machine so nodeStateWriter drains and seals (w.exited = true).
+	m.stop()
+	d.workers.Wait()
+
+	// Late stale puts arriving on the shutdown fallback path must be fenced instead of overwriting /v5.
+	m.onStatePutForEpoch(2, json.RawMessage(`{"session_id":"s1","version":4,"conn_epoch":1,"state":{"launcher":"claude","cwd":"/stale-v4"}}`))
+	m.onStatePutForEpoch(1, json.RawMessage(`{"session_id":"s1","version":99,"conn_epoch":1,"state":{"launcher":"claude","cwd":"/stale-epoch"}}`))
+
+	sessions, err := st.NodeSessions(t.Context(), "box-shutdown-fence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sessions["s1"].Cwd; got != "/v5" {
+		t.Fatalf("stale shutdown fallback overwrote committed state: cwd=%q, want /v5", got)
+	}
+
+	// A genuinely newer put during the shutdown window must still persist via the inline fallback
+	// and advance the version fence so subsequent older puts are rejected too.
+	m.onStatePutForEpoch(2, json.RawMessage(`{"session_id":"s1","version":6,"conn_epoch":1,"state":{"launcher":"claude","cwd":"/fresh-v6"}}`))
+	m.onStatePutForEpoch(2, json.RawMessage(`{"session_id":"s1","version":5,"conn_epoch":1,"state":{"launcher":"claude","cwd":"/stale-v5-after-v6"}}`))
+
+	sessions, err = st.NodeSessions(t.Context(), "box-shutdown-fence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sessions["s1"].Cwd; got != "/fresh-v6" {
+		t.Fatalf("post-seal newer/stale sequence produced cwd=%q, want /fresh-v6", got)
+	}
+}

@@ -319,7 +319,7 @@ func TestCursorACPBridgeLiveEventsAndLoadingGuard(t *testing.T) {
 	}
 
 	// Worker exit clears session.live with nil so clients never get stuck.
-	b.onProcExit(s, nil)
+	b.onProcExit(s, nil, nil)
 	pollCursorACPCondition(t, time.Second, 5*time.Millisecond, func() bool {
 		es := getEvts()
 		return len(es) >= 5 && es[len(es)-1].Live == nil

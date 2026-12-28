@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -559,17 +560,11 @@ func (e *routeEnv) lastShown(id string) proto.Interaction {
 // noticeWith waits for a message into conversation to that says want, and answers it.
 func (e *routeEnv) noticeWith(to, want string) string {
 	e.t.Helper()
-	var got string
-	waitFor(e.t, to+" told "+want, func() bool {
-		for _, n := range e.f.noticesTo(to) {
-			if strings.Contains(n, want) {
-				got = n
-				return true
-			}
-		}
-		return false
-	})
-	return got
+	var told []string
+	has := func(n string) bool { return strings.Contains(n, want) }
+	defer func() { e.t.Logf("%s was told (%d): %q", to, len(told), told) }() // also when the wait below fails
+	waitFor(e.t, to+" told "+want, func() bool { told = e.f.noticesTo(to); return slices.ContainsFunc(told, has) })
+	return told[slices.IndexFunc(told, has)]
 }
 
 // settleService waits until s's supervision messages due have gone out. Taking the digest lock for each observation

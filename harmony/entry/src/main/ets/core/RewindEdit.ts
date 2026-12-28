@@ -1,6 +1,10 @@
+import { utf8Bytes } from './TranscriptCache.ts';
 import type { JsonObject, JsonValue, TranscriptItem } from './Domain';
 import { DRIVER_FAMILY_CLAUDE, parseDriverDescriptor, resolveDriver } from './DriverDescriptor.ts';
 import type { DriverDescriptorWire } from './DriverDescriptor.ts';
+
+export { InPlaceEditJournal } from './InPlaceEditIntent.ts';
+export type { EditIntent } from './InPlaceEditIntent.ts';
 
 export type ViewerRole = 'full' | 'read_only' | 'answer_only';
 export type EditActionLabel = 'edit' | 'edit_as_new' | 'none';
@@ -27,6 +31,7 @@ export interface RewindCapabilities {
   readonly rewind?: boolean | null;
   readonly rewindCode?: boolean | null;
   readonly editInPlace?: boolean;
+  readonly rewindAnyPoint?: boolean;
 }
 
 export interface RewindEligibilitySession {
@@ -751,6 +756,38 @@ export function isNonUserTranscriptItem(item: TranscriptItem): boolean {
   return false;
 }
 
+/** Match the manager's anchorMatchesActiveTail and IsRewindSnapshotUserItem.
+ * Appending an ordinary prompt need not change the opaque history string.
+ * A tool result or an attributed task message does not start an owner turn. */
+function ownerPrompt(item: TranscriptItem): boolean {
+  return item.kind === 'text' && !isNonUserTranscriptItem(item) &&
+    (item['task'] === undefined || item['task'] === null) &&
+    (item['source'] === undefined || item['source'] === null);
+}
+
+export function matchesEditTail(items: readonly TranscriptItem[], anchor: string): boolean {
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (anchor && items[i].id === anchor) return true;
+    if (ownerPrompt(items[i])) return false;
+  }
+  return !anchor;
+}
+
+/** Validate the entire active suffix once, regardless of the number of branch summaries. */
+export function currentEditBranches(items: readonly TranscriptItem[], branches: TailBranchSummary[]): TailBranchSummary[] {
+  if (!branches.length || !branches.some((branch: TailBranchSummary): boolean => branch.kind === 'edit')) return branches;
+  const suffix = new Set<string>();
+  let atOrigin = true;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].id) suffix.add(items[i].id);
+    if (ownerPrompt(items[i])) { atOrigin = false; break; }
+  }
+  if (atOrigin) suffix.add('');
+  const active = branches.filter((branch: TailBranchSummary): boolean =>
+    branch.kind !== 'edit' || suffix.has(branch.anchor_item_id));
+  return active.length === branches.length ? branches : active;
+}
+
 /** Counts subsequent turns and folded/background non-user turns after a target user message. */
 export function countLaterTurns(items: readonly TranscriptItem[], targetItemId: string, entryOf: (id: string) => string | undefined): RewindTurnCounts {
   const targetEntry = entryOf(targetItemId);
@@ -801,4 +838,23 @@ export function splitEditablePrefix(rawText: string, displayedText: string): { r
     };
   }
   return { prefix: '', editable: rawText };
+}
+
+// The limit for the replacement is the same as the normal composer, including the
+// hidden quote/forward prefix. Never rewind if we cannot submit its replacement.
+export function editMessageFits(text: string): boolean {
+  return text.length <= 100000 && (text.length * 3 <= 100000 || utf8Bytes(text) <= 100000);
+}
+
+/**
+ * A preview may have a clipped body, or the Hub can shorten only a quote and
+ * leave the visible question intact. In both cases the two slices must come
+ * from the very same full record, never from a mixture of preview and full.
+ */
+export function hydratedEditSource(full: string, prefix: string, visible: string, bytes: number): {
+  readonly prefix: string; readonly editable: string
+} | undefined {
+  if (bytes <= 0 || utf8Bytes(full) !== bytes) return undefined;
+  const shown = full.startsWith(prefix) ? full.slice(prefix.length) : visible;
+  return splitEditablePrefix(full, shown);
 }

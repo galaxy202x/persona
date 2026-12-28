@@ -9,6 +9,10 @@ public nonisolated extension U7 {
         public var entries: [ProjectedEntry]
         /// Every feed card of the conversation (causal and legacy).
         public var cards: [FeedCard]
+        public var earliest: Timestamp?
+        public var inputTimes: [String: Timestamp]? = nil
+        public var processEnds: [String: Timestamp] = [:]
+        public var processRecords: Set<String> = []
         public var transcriptItems: [Item]
         public var settled: Bool
         public var error: Bool
@@ -19,12 +23,20 @@ public nonisolated extension U7 {
         public var earlierHistoryPending: Bool?
         /// False while a frozen or leading-slice-only rendering shows less than the authoritative live transcript.
         public var transcriptAuthoritative: Bool
+        /// Causal cards first observed through a live WebSocket push; a full-list projection keeps their live-only
+        /// provenance so a rebuilt timeline does not mistake them for loaded pre-clear rows.
+        public var liveCardIDs: Set<String>
+        /// Complete cached feed state cards (including cards hidden from the drawn feed, such as receipts or
+        /// silent-round activity). When present, the causal sync state is rebuilt from these cards while the
+        /// projection output still renders only `cards`; nil falls back to `cards`.
+        public var stateCards: [FeedCard]?
 
         public init(
             entries: [ProjectedEntry] = [], cards: [FeedCard] = [], transcriptItems: [Item] = [],
             settled: Bool = false, error: Bool = false,
             hasMore: Bool = false, clearFloorOverride: Int64? = nil, beforeClear: Bool = false,
-            earlierHistoryPending: Bool? = nil, transcriptAuthoritative: Bool = true
+            earlierHistoryPending: Bool? = nil, transcriptAuthoritative: Bool = true,
+            liveCardIDs: Set<String> = [], stateCards: [FeedCard]? = nil
         ) {
             self.entries = entries
             self.cards = cards
@@ -36,13 +48,15 @@ public nonisolated extension U7 {
             self.beforeClear = beforeClear
             self.earlierHistoryPending = earlierHistoryPending
             self.transcriptAuthoritative = transcriptAuthoritative
+            self.liveCardIDs = liveCardIDs
+            self.stateCards = stateCards
         }
     }
 
     struct LiveProjection: Sendable {
         public var causalActive: Bool
         public var order: [String]
-        /// Active causal cards held (anchor missing) plus deferred branch-rewind cards; never rendered inline.
+        /// Explicit anchors awaiting resolution, including those deferred by a rewind.
         public var held: [String]
         public var deferred: [String]
         public var resolved: Set<String>
@@ -64,10 +78,17 @@ public nonisolated extension U7 {
         /// Local mirror of the persisted feed clear fence (`clear_epoch` / `clear_before_seq`).
         private(set) public var feedClearFence: U7.FeedClearFence?
         private var clearFenceProvisional = false
+        public var hasConfirmedFeedClearFence: Bool { feedClearFence != nil && !clearFenceProvisional }
         private var causalGeneration: Int64 = 1
         private var causalHighWaterEpoch: Int64 = 0
         private var causalHighWaterSeq: Int64 = 0
         private var causalEpochMaxSeq: [Int64: Int64] = [:]
+        /// Highest causal epoch observed from a loaded or projected snapshot. Loaded rows report the hub's causal
+        /// epoch before an arriving clear (including rewinds the client had not observed), while live WebSocket
+        /// arrivals ahead of the local generation may be out-of-order post-clear cards of the boundary itself.
+        private var causalLoadedEpoch: Int64 = 0
+        /// Causal card ids first observed through a live WebSocket push; re-projecting those cards keeps their provenance.
+        private var liveObservedCardIDs: Set<String> = []
         private var lastClearFloorAtNs: Int64?
         private var lastClearWireSeq: Int64?
         private enum ClearBoundaryPending: Equatable {
@@ -96,6 +117,8 @@ public nonisolated extension U7 {
         public var rewindContext: U7.RewindContext? { state.rewind }
         public var deferredCardIDs: [String] { state.deferredIDs() }
         public var retiredCardIDs: Set<String> { state.rewind?.retiredCardIDs ?? [] }
+        /// Causal card ids first observed through a live WebSocket push and not yet confirmed by an authoritative load.
+        public var liveOnlyCardIDs: Set<String> { liveObservedCardIDs }
         public var transcriptItems: [Item] { state.transcript.values }
 
         private func bumpVersion() {
@@ -209,9 +232,12 @@ public nonisolated extension U7 {
 
         // MARK: Feed clear fence
 
-        /// Whether one causal card passes the active feed clear fence. Default reads use this before projection.
+        /// Stamped cards use the feed fence. Only cards without a feed clock use the clear time.
         public func cardSurvivesFeedClearFence(_ card: U7.FeedCard) -> Bool {
-            U7.cardSurvivesClearFence(card, feedClearFence)
+            if U7.positive(card.causalEpoch) == nil, U7.positive(card.causalSeq) == nil, let lastClearFloorAtNs {
+                return card.timestamp.key.valueNs > Int128(lastClearFloorAtNs)
+            }
+            return U7.cardSurvivesClearFence(card, feedClearFence)
         }
 
         /// Whether one card is retired by the active branch-rewind context.
@@ -245,13 +271,20 @@ public nonisolated extension U7 {
             for (id, card) in state.deferred.entries where !U7.cardSurvivesClearFence(card, fence) {
                 state.deferred[id] = nil
                 settledFallbackIDs.remove(id)
+                dropped.insert(id)
             }
+            liveObservedCardIDs.subtract(dropped)
         }
 
         private func advanceFeedClearFence() {
             let observedEpoch = causalHighWaterEpoch
             let generation = causalGeneration
-            let clearEpoch = max(2, generation + 1, observedEpoch)
+            // The hub advances causal_epoch by one on every committed clear. Loaded snapshot rows report the
+            // pre-clear epoch (including any rewind the client had not observed), so the new clear generation must
+            // move past them; a live arrival ahead of a synced generation is instead the out-of-order post-clear card
+            // of this boundary and keeps its epoch. `observedBefore` covers every epoch below the new clear epoch.
+            let preClearEpoch = max(generation, causalLoadedEpoch)
+            let clearEpoch = max(2, preClearEpoch + 1)
             var observedBefore: Int64 = 0
             if causalHighWaterEpoch > 0 || causalHighWaterSeq > 0 {
                 if clearEpoch > observedEpoch {
@@ -272,10 +305,12 @@ public nonisolated extension U7 {
             pruneFencedCards()
         }
 
-        private func finalizeProvisionalFeedClearFence(_ cards: [U7.FeedCard]) {
+        private func finalizeProvisionalFeedClearFence(_ cards: [U7.FeedCard], liveCardIDs: Set<String>) {
             guard clearFenceProvisional, let fence = feedClearFence, fence.clearEpoch > 0 else { return }
             var minEpoch: Int64?
+            var maxEpoch: Int64?
             for card in cards where U7.cardSurvivesClearFence(card, fence) {
+                guard !liveCardIDs.contains(card.id), !liveObservedCardIDs.contains(card.id) else { continue }
                 let epoch = U7.positive(card.causalEpoch) ?? 0
                 if epoch < fence.clearEpoch { continue }
                 if let current = minEpoch {
@@ -283,13 +318,16 @@ public nonisolated extension U7 {
                 } else {
                     minEpoch = epoch
                 }
+                maxEpoch = max(maxEpoch ?? epoch, epoch)
             }
             guard let minEpoch else { return }
             if minEpoch > fence.clearEpoch {
                 feedClearFence = U7.FeedClearFence(clearEpoch: minEpoch, clearBeforeSeq: fence.clearBeforeSeq)
-                causalGeneration = max(causalGeneration, minEpoch)
                 pruneFencedCards()
             }
+            // A higher epoch in the first post-clear batch (for example a post-rewind replacement row) means the
+            // hub causal epoch already advanced beyond the inferred clear generation; align it for the next clear.
+            causalGeneration = max(causalGeneration, maxEpoch ?? minEpoch)
             clearFenceProvisional = false
         }
 
@@ -314,6 +352,7 @@ public nonisolated extension U7 {
             state.beforeClear = false
             state.hubCausal = explicitCausalHint ?? false
             settledFallbackIDs.removeAll()
+            liveObservedCardIDs.removeAll()
             lastProjectionSignature = nil
             bumpVersion()
         }
@@ -327,14 +366,29 @@ public nonisolated extension U7 {
         }
 
         /// Sync the conversation's current feed cards (full list). Returns whether causal ordering is active.
+        /// `liveCardIDs` marks the individual cards that arrived through a live WebSocket push instead of a loaded
+        /// or projected snapshot; `confirmedLoadedIDs` names cards an authoritative HTTP feed load returned, which
+        /// promotes a previously live-only card so it no longer masks its loaded causal epoch.
         @discardableResult
-        public func syncFeed(_ cards: [FeedCard]) -> Bool {
+        public func syncFeed(
+            _ cards: [FeedCard], liveCardIDs: Set<String> = [], confirmedLoadedIDs: Set<String> = []
+        ) -> Bool {
             let causalCards = cards.filter(\.hasCausalFields)
-            finalizeProvisionalFeedClearFence(causalCards)
+            removeUnanchoredFallbacks(cards)
+            if !confirmedLoadedIDs.isEmpty {
+                liveObservedCardIDs.subtract(confirmedLoadedIDs)
+            }
+            finalizeProvisionalFeedClearFence(causalCards, liveCardIDs: liveCardIDs)
             let survivingCards = causalCards.filter { U7.cardSurvivesClearFence($0, feedClearFence) }
             for card in survivingCards {
                 noteObservedEpoch(card)
                 recordFeedCausalHighWater(card)
+                if liveCardIDs.contains(card.id) {
+                    liveObservedCardIDs.insert(card.id)
+                } else if !liveObservedCardIDs.contains(card.id), let epoch = U7.positive(card.causalEpoch),
+                          epoch > causalLoadedEpoch {
+                    causalLoadedEpoch = epoch
+                }
             }
             let causalActive = explicitCausalHint ?? (!causalCards.isEmpty || state.rewind != nil)
             state.hubCausal = causalActive
@@ -378,6 +432,12 @@ public nonisolated extension U7 {
             return true
         }
 
+        /// Convenience sync where every card in the list shares one provenance.
+        @discardableResult
+        public func syncFeed(_ cards: [FeedCard], live: Bool) -> Bool {
+            syncFeed(cards, liveCardIDs: live ? Set(cards.map(\.id)) : [])
+        }
+
         // MARK: Transcript synchronization and branch rewind
 
         /// Sync the currently loaded transcript snapshot. While a rewind context is active and before-clear is false
@@ -394,31 +454,20 @@ public nonisolated extension U7 {
             let changed = current != incoming
             let pendingChanged = state.rewind != nil && earlierHistoryPending != nil
                 && earlierHistoryPending != state.rewind?.earlierHistoryPending
-            if changed, allowsRemoteRewind, !beforeClear, !state.beforeClear, !state.transcript.isEmpty {
-                let previousItems = state.transcript.values
-                let previousOrder = state.transcript.keys
-                let incomingIDs = Set(incoming.keys)
-                let removedIDs = previousOrder.filter { !incomingIDs.contains($0) }
-                var indexByID: [String: Int] = [:]
-                for (index, id) in previousOrder.enumerated() { indexByID[id] = index }
-                let lastRetained = previousOrder.lastIndex { incomingIDs.contains($0) } ?? -1
-                let removedTail = !removedIDs.isEmpty
-                    && removedIDs.allSatisfy { (indexByID[$0] ?? -1) > lastRetained }
-                if removedTail {
-                    let evidence = U7.rewindEvidence(previous: previousItems, current: filtered)
-                    let pending = earlierHistoryPending ?? state.rewind?.earlierHistoryPending ?? false
-                    _ = applyRewind(
-                        toTurn: evidence.toTurn, replacement: U7.Replacement(),
-                        earlierHistoryPending: pending, rewriteEpoch: nil, evidence: evidence
-                    )
-                    state.scopeSwitch(
-                        reason: "remount", items: items, beforeClear: false,
-                        earlierHistoryPending: pending
-                    )
-                    if let context = state.rewind { onRemoteRewind?(context) }
-                    bumpVersion()
-                    return true
-                }
+            if changed, allowsRemoteRewind, !beforeClear, !state.beforeClear, !state.transcript.isEmpty,
+               let evidence = U7.remoteRewindEvidence(previous: state.transcript.values, current: filtered) {
+                let pending = earlierHistoryPending ?? state.rewind?.earlierHistoryPending ?? false
+                _ = applyRewind(
+                    toTurn: evidence.toTurn, replacement: U7.Replacement(),
+                    earlierHistoryPending: pending, rewriteEpoch: nil, evidence: evidence
+                )
+                state.scopeSwitch(
+                    reason: "remount", items: items, beforeClear: false,
+                    earlierHistoryPending: pending
+                )
+                if let context = state.rewind { onRemoteRewind?(context) }
+                bumpVersion()
+                return true
             }
             if changed || state.beforeClear != beforeClear || pendingChanged {
                 state.scopeSwitch(
@@ -451,12 +500,14 @@ public nonisolated extension U7 {
             )
             for card in replacement.cards { noteObservedEpoch(card) }
             let replacementIDs = Set(replacement.cards.map(\.id))
+            let liveIDs = Set(state.received.keys).union(state.deferred.keys)
             if let rewind = state.rewind {
                 settledFallbackIDs.subtract(replacementIDs)
                 settledFallbackIDs.subtract(rewind.retiredCardIDs)
-                let liveIDs = Set(state.received.keys).union(state.deferred.keys)
                 settledFallbackIDs.formIntersection(liveIDs)
             }
+            // Retired cards leave the surviving live window, so their live-only provenance must not linger.
+            liveObservedCardIDs.formIntersection(liveIDs)
             causalGeneration = max(previousGeneration + 1, causalHighWaterEpoch, observedCausalEpoch)
             if feedClearFence != nil { clearFenceProvisional = false }
             for card in replacement.cards { recordFeedCausalHighWater(card) }
@@ -483,6 +534,81 @@ public nonisolated extension U7 {
 
         // MARK: Projection
 
+        private func removeUnanchoredFallbacks(_ cards: [FeedCard]) {
+            guard !settledFallbackIDs.isEmpty else { return }
+            let previousCount = settledFallbackIDs.count
+            for card in cards where U7.nonEmpty(card.afterItemID) == nil {
+                settledFallbackIDs.remove(card.id)
+            }
+            if previousCount != settledFallbackIDs.count { bumpVersion() }
+        }
+
+        private func chronologicalCardIsVisible(_ card: FeedCard, beforeClear: Bool, cutoff: Int128) -> Bool {
+            guard card.timestamp.key.valueNs >= cutoff else { return false }
+            if beforeClear { return true }
+            guard cardSurvivesFeedClearFence(card), !cardIsRetiredByActiveRewind(card) else { return false }
+            return !card.hasCausalFields || state.received.contains(card.id)
+        }
+
+        private func weave(_ order: [String], input: LiveProjectInput, anchors: [FeedCard]) -> [String] {
+            let cutoff = input.earliest?.key.valueNs ?? 0
+            var byID: [String: FeedCard] = [:]
+            for card in input.cards where U7.nonEmpty(card.afterItemID) == nil {
+                guard chronologicalCardIsVisible(card, beforeClear: input.beforeClear, cutoff: cutoff) else { continue }
+                byID[card.id] = card
+            }
+            guard !byID.isEmpty else { return order }
+            let cards = byID.values.sorted { U7.compareTime(idA: $0.id, $0.timestamp, idB: $1.id, $1.timestamp) < 0 }
+            var inputs = input.inputTimes ?? [:]
+            if input.inputTimes == nil {
+                for entry in input.entries where entry.role == .user { inputs[entry.id] = entry.timestamp }
+            }
+            var anchored: [String: Timestamp] = [:]
+            for card in anchors { anchored[card.id] = card.timestamp }
+            var bounds: [String: Int128] = [:]
+            var upcoming: Int128?
+            for id in order.reversed() {
+                if let stamp = inputs[id], stamp.key.bucket == 0 { upcoming = stamp.key.valueNs }
+                if anchored[id] != nil { bounds[id] = upcoming }
+            }
+            var result: [String] = []
+            result.reserveCapacity(order.count + cards.count)
+            var next = 0
+            var processCursor = 0
+            for id in order {
+                if let stamp = anchored[id] {
+                    while next < cards.count {
+                        let card = cards[next]
+                        guard card.timestamp.key.bucket == 0, card.timestamp.key.valueNs < (bounds[id] ?? .max),
+                              U7.compareTime(idA: card.id, card.timestamp, idB: id, stamp) < 0 else { break }
+                        result.append(card.id)
+                        next += 1
+                    }
+                } else if let stamp = inputs[id] {
+                    while next < cards.count, cards[next].timestamp.key.bucket == 0,
+                          cards[next].timestamp.key.valueNs < stamp.key.valueNs {
+                        result.append(cards[next].id)
+                        next += 1
+                    }
+                } else if let end = input.processEnds[id] {
+                    processCursor = max(processCursor, next)
+                    while processCursor < cards.count, cards[processCursor].timestamp.key.bucket == 0,
+                          cards[processCursor].timestamp.key.valueNs < end.key.valueNs {
+                        if input.processRecords.contains(cards[processCursor].id) {
+                            while next <= processCursor {
+                                result.append(cards[next].id)
+                                next += 1
+                            }
+                        }
+                        processCursor += 1
+                    }
+                }
+                result.append(id)
+            }
+            result.append(contentsOf: cards[next...].map(\.id))
+            return result
+        }
+
         private struct ResolutionResult {
             var activeCards: [FeedCard]
             var resolved: Set<String>
@@ -503,24 +629,15 @@ public nonisolated extension U7 {
                 }
                 return clearFloor <= 0 || target.causalSeq >= clearFloor
             }
-            let settleEnabled = settledFlag || errorFlag
             let settleMissingAnchor = errorFlag || (settledFlag && !hasMore)
             var resolved = Set<String>()
             var settled = Set<String>()
             for card in activeCards {
-                let anchorID = U7.nonEmpty(card.afterItemID)
+                guard let anchorID = U7.nonEmpty(card.afterItemID) else { continue }
                 let persisted = priorSettled.contains(card.id) && !replacementIDs.contains(card.id)
-                if let anchorID {
-                    if anchorIndex[anchorID] != nil {
-                        resolved.insert(card.id)
-                        continue
-                    }
-                    if persisted {
-                        settled.insert(card.id)
-                    } else if allAnchorIndex[anchorID] == nil && settleMissingAnchor {
-                        settled.insert(card.id)
-                    }
-                } else if persisted || settleEnabled {
+                if anchorIndex[anchorID] != nil {
+                    resolved.insert(card.id)
+                } else if persisted || (allAnchorIndex[anchorID] == nil && settleMissingAnchor) {
                     settled.insert(card.id)
                 }
             }
@@ -554,8 +671,7 @@ public nonisolated extension U7 {
             bumpVersion()
         }
 
-        /// Project the rendered chat lines and feed cards under the single U7 ordering key. When causal fields are
-        /// absent (legacy hub) `causalActive` is false and no anchor is fabricated.
+        /// Resolve explicit anchors first, then weave chronological cards without changing transcript order.
         public func project(_ input: LiveProjectInput) -> U7.LiveProjection {
             if !input.beforeClear {
                 applyClearFloorOverride(input.clearFloorOverride)
@@ -565,16 +681,23 @@ public nonisolated extension U7 {
                 earlierHistoryPending: input.earlierHistoryPending ?? input.hasMore,
                 allowsRemoteRewind: input.transcriptAuthoritative
             )
-            let causalCards = input.cards.filter(\.hasCausalFields)
+            let anchoredCards = input.cards.filter { U7.nonEmpty($0.afterItemID) != nil }
             let causalActive: Bool
             if input.beforeClear {
-                causalActive = explicitCausalHint ?? (state.hubCausal || !causalCards.isEmpty || state.rewind != nil)
+                removeUnanchoredFallbacks(input.cards)
+                causalActive = explicitCausalHint ?? (state.hubCausal || input.cards.contains(where: \.hasCausalFields) || state.rewind != nil)
             } else {
-                causalActive = syncFeed(input.cards)
+                causalActive = syncFeed(
+                    input.stateCards ?? input.cards, liveCardIDs: input.liveCardIDs
+                )
             }
             if !causalActive {
+                let cutoff = input.earliest?.key.valueNs ?? 0
+                let visibleCards = input.cards.filter {
+                    $0.timestamp.key.valueNs >= cutoff && (input.beforeClear || cardSurvivesFeedClearFence($0))
+                }
                 let projection = U7.projectEntries(U7.ProjectInput(
-                    hubCausal: false, transcript: input.entries, cards: input.cards,
+                    hubCausal: false, transcript: input.entries, cards: visibleCards,
                     clearFloor: input.clearFloorOverride ?? 0
                 ))
                 return U7.LiveProjection(
@@ -587,13 +710,13 @@ public nonisolated extension U7 {
                 // Pre-clear history view: project its items and anchored cards without clipping against the active
                 // default clear floor or branch rewind, and without mutating the active transcript/resolution state.
                 let resolvedResult = resolveCards(
-                    allCausalCards: causalCards, entries: input.entries, clearFloor: 0,
+                    allCausalCards: anchoredCards, entries: input.entries, clearFloor: 0,
                     priorSettled: settledFallbackIDs, replacementIDs: [], settledFlag: input.settled,
                     errorFlag: input.error, hasMore: input.hasMore
                 )
                 let activeIDs = Set(resolvedResult.activeCards.map(\.id))
                 persistSettledFallback(
-                    allCausalCards: causalCards, activeCardIDs: activeIDs,
+                    allCausalCards: anchoredCards, activeCardIDs: activeIDs,
                     resolved: resolvedResult.resolved, settled: resolvedResult.settled,
                     replacementIDs: [], retiredIDs: [], rewindActive: false
                 )
@@ -606,16 +729,17 @@ public nonisolated extension U7 {
                     resolved: resolvedResult.resolved, settled: resolvedResult.settled, held: projection.held
                 )
                 return U7.LiveProjection(
-                    causalActive: true, order: projection.order, held: projection.held, deferred: [],
+                    causalActive: true, order: weave(projection.order, input: input, anchors: resolvedResult.activeCards),
+                    held: projection.held, deferred: [],
                     resolved: resolvedResult.resolved, settled: resolvedResult.settled,
                     clipped: projection.clipped, effectiveCausalSeq: projection.effectiveCausalSeq
                 )
             }
             let floor = state.clearFloor
             let deferredIDs = Set(state.deferred.keys)
-            let activeCausalCards = causalCards.filter {
+            let activeCausalCards = anchoredCards.filter {
                 state.received.contains($0.id) && !deferredIDs.contains($0.id)
-                    && U7.cardSurvivesClearFence($0, feedClearFence)
+                    && cardSurvivesFeedClearFence($0)
             }
             let replacementIDs = Set(state.rewind?.replacementCards.map(\.id) ?? [])
             let resolvedResult = resolveCards(
@@ -625,7 +749,7 @@ public nonisolated extension U7 {
             )
             let activeIDs = Set(resolvedResult.activeCards.map(\.id))
             persistSettledFallback(
-                allCausalCards: activeCausalCards, activeCardIDs: activeIDs,
+                allCausalCards: anchoredCards, activeCardIDs: activeIDs,
                 resolved: resolvedResult.resolved, settled: resolvedResult.settled,
                 replacementIDs: replacementIDs, retiredIDs: state.rewind?.retiredCardIDs ?? [],
                 rewindActive: state.rewind != nil
@@ -638,11 +762,13 @@ public nonisolated extension U7 {
                 resolved: resolvedResult.resolved, settled: resolvedResult.settled
             ))
             var held = Set(projection.held)
-            held.formUnion(deferredIDs.filter { id in causalCards.contains { $0.id == id } })
+            let drawnCardIDs = Set(input.cards.map(\.id))
+            held.formUnion(anchoredCards.map(\.id).filter { deferredIDs.contains($0) })
             let heldSorted = held.sorted()
             recordProjection(resolved: resolvedResult.resolved, settled: resolvedResult.settled, held: heldSorted)
             return U7.LiveProjection(
-                causalActive: true, order: projection.order, held: heldSorted, deferred: deferredIDs.sorted(),
+                causalActive: true, order: weave(projection.order, input: input, anchors: resolvedResult.activeCards),
+                held: heldSorted, deferred: deferredIDs.filter(drawnCardIDs.contains).sorted(),
                 resolved: resolvedResult.resolved, settled: resolvedResult.settled,
                 clipped: projection.clipped, effectiveCausalSeq: projection.effectiveCausalSeq
             )

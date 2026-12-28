@@ -13,7 +13,7 @@
   "manager_compatibility_next_step": "Start a Manager that supports the recorded database generation, or restore a compatible database before starting this Manager.",
   "stop_standalone_writers": "Stop this Manager and its supervisors. Preserve the install journal, current programs, and this manifest before changing the installation.",
   "retire_standalone_attempt": "After verifying the restore, move attempt.json, any legacy recovery.json, and the Manager's .manager-update-active.json, if present, out of their live locations. Preserve them with the recovery evidence. Start the restored Manager and check that it serves the restored data.",
-  "check_journal": "A controlled upgrade needs attention. Check the local record at {path}.",
+  "check_journal": "The previous update hasn't finished. Check the local record at {path}.",
   "check_config": "The Persona server configuration could not be read.",
   "check_database_address": "The Hub configuration has no database address.",
   "check_declaration": "The candidate's database compatibility declaration could not be checked.",

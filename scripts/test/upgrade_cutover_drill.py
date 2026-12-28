@@ -84,7 +84,9 @@ class DrillError(Exception):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--scenario", choices=("all", *SCENARIOS, "history", *CLIENT_FLOORS), default="all",
-                        help="history builds all stable tags since v0.16.0 and the bridge. client-compat is opt-in: requires v0.16.0, npm ci in web/ and Chromium (CHROME_BIN); "
+                        help="history builds the v0.16.0, v0.17.0 and v0.18.0 stable tags and the bridge release built from this checkout. "
+                             "Check a release from v0.19.0 onward one at a time with --scenario normal --from-bin <release binary>. "
+                             "client-compat is opt-in: requires v0.16.0, npm ci in web/ and Chromium (CHROME_BIN); "
                              "waits for the real 15-minute confirmation expiry and Watchdog rollback. "
                              "client-protocol-3 is opt-in: raises the client minimum from 2 to 3, with the same npm and Chromium needs")
     parser.add_argument("--from-bin", type=Path, help="trusted predecessor personad release binary")
@@ -1552,6 +1554,27 @@ class Lab:
         require(status["t"] == "status" and status["pid"] > 0, "local serving Edge")
         return status
 
+    def node_past_size_limit(self):
+        """Nodes before v0.23.0 refuse a program over 256 MiB: do the one manual upgrade that their card asks for."""
+        def outcome():
+            row = next((m for m in self.api("/api/v1/machines")["machines"] if m["id"] == "drill-node"), {})
+            if "node_update_bootstrap_size_cliff" in (row.get("deploy_error") or ""):
+                return "refused"
+            return row.get("online") and row.get("node_version") == self.new["version"] and "updated"
+
+        if wait("resident Node update or its size refusal", outcome) == "updated":
+            return
+        release = re.match(r"v?(\d+)\.(\d+)\.", self.old["version"])
+        # Synthetic predecessors built from this checkout are v0.0.x, not legacy releases.
+        check(release and (0, 1) <= tuple(map(int, release.groups())) < (0, 23)
+              and (self.root / self.candidate).stat().st_size > 256 << 20 and digest(self.node_bin) == digest(self.root / self.previous),
+              "a Node before v0.23.0 kept its program and its card asks for one manual upgrade")
+        stop_process(self.node_process)
+        staged = self.node_bin.with_name("personad.new")
+        copy_program(self.root / self.candidate, staged)
+        staged.replace(self.node_bin)  # a local relay may still run the old program
+        self.start_node()
+
     def hot_upgrade(self):
         before = self.edge_status()
         self.check_release()
@@ -1567,6 +1590,7 @@ class Lab:
             time.sleep(0.1)
         else:
             raise DrillError("hot upgrade did not switch")
+        self.node_past_size_limit()
         self.connected(self.new, self.new)
         self.no_backup()
         for database in DATABASES:

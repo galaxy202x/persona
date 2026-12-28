@@ -194,6 +194,8 @@ func (host settingsHost) UpdateModuleValue(ctx context.Context, key string, assi
 	return err
 }
 
+func (host settingsHost) SettingsChanged(ctx context.Context) { host.s.settingsChanged(ctx) }
+
 func unavailableModuleSetting(key string) error { return settings.UnavailableModuleSetting(key) }
 
 // briefingWaits are the wait rules of the routine facts' module for the settings v; false when no module gives the

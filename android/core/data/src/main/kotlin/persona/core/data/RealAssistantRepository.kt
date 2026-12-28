@@ -143,7 +143,6 @@ class RealAssistantRepository(
                 JsonCodec.decodeFromJsonElement<ConversationGroupsSetting>(it)
             } ?: ConversationGroupsSetting.Unsupported,
             conversationGroupsConditional = data.strictBooleanOrNull("conversation_groups_conditional") == true,
-            tasksKernel = data.strictBooleanOrNull("tasks_kernel"),
             timelineHighlights = data.strictBooleanOrNull("timeline_highlights"),
             agentsHighlights = data.strictBooleanOrNull("agents_highlights"),
             visualAnswersDensity = (data["visual_answers_density"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
@@ -690,7 +689,6 @@ class RealAssistantRepository(
             val snapshot = if (isSelected) base else cached[key] ?: return@withLock
             val nextLeaders = config.leaders.ifEmpty { snapshot.leaders }
             val updated = snapshot.copy(
-                tasksKernel = config.tasksKernel,
                 timelineHighlights = config.timelineHighlights,
                 agentsHighlights = config.agentsHighlights,
                 visualAnswersDensity = config.visualAnswersDensity ?: snapshot.visualAnswersDensity,
@@ -787,7 +785,6 @@ class RealAssistantRepository(
                 conversationPinsSupported = fresh.conversationPinsSupported,
                 conversationPinsOrthogonal = fresh.conversationPinsOrthogonal,
                 collaborationRoles = fresh.collaborationRoles,
-                tasksKernel = fresh.tasksKernel,
                 timelineHighlights = if ("timeline_highlights" in data) fresh.timelineHighlights else base.timelineHighlights,
                 agentsHighlights = if ("agents_highlights" in data) fresh.agentsHighlights else base.agentsHighlights,
                 visualAnswersDensity = if ("visual_answers_density" in data) fresh.visualAnswersDensity else base.visualAnswersDensity,
@@ -1085,7 +1082,6 @@ class RealAssistantRepository(
                                 conversationPinsSupported = if (newerSettings) base.conversationPinsSupported else fresh.conversationPinsSupported,
                                 conversationPinsOrthogonal = effectiveOrthogonal,
                                 collaborationRoles = if (newerSettings) base.collaborationRoles else fresh.collaborationRoles,
-                                tasksKernel = if (newerSettings) base.tasksKernel else fresh.tasksKernel,
                                 timelineHighlights = if (newerSettings) base.timelineHighlights else fresh.timelineHighlights,
                                 agentsHighlights = if (newerSettings) base.agentsHighlights else fresh.agentsHighlights,
                                 visualAnswersDensity = if (newerSettings) base.visualAnswersDensity else fresh.visualAnswersDensity,
@@ -1212,7 +1208,6 @@ class RealAssistantRepository(
                 put("main", snapshot.mainSession?.sessionId.orEmpty())
                 put("conversations", JsonArray(snapshot.conversations.map { JsonCodec.encodeToJsonElement(it) }))
                 snapshot.backgroundSupervisor?.let { put("background_supervisor", it) }
-                snapshot.tasksKernel?.let { put("tasks_kernel", it) }
                 snapshot.timelineHighlights?.let { put("timeline_highlights", it) }
                 snapshot.agentsHighlights?.let { put("agents_highlights", it) }
             }, snapshot))

@@ -84,6 +84,11 @@ describe("Hand to Agent on the task page", () => {
     expect(host.querySelector('[data-testid="handover-dialog"]')?.getAttribute("data-kind")).toBe("task");
   });
 
+  it("offers cancellation in place of completion only for a received investigation finding", async () => {
+    await render({ close_guard: { code: "investigation_handoff_open" } });
+    expect(actions().querySelector('[data-testid="task-toggle-done"]')?.textContent).toBe(t("tasks-core.cancel_follow_up"));
+  });
+
   it("keeps Open Agent while an Agent works on it", async () => {
     await render({ phase: "working", agents: [{ machine_id: "m1", session_id: "s1", linked_at: "2026-12-05T00:00:00Z" }] });
     expect(handOver()).toBeNull();

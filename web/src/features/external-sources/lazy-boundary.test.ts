@@ -31,6 +31,7 @@ it("keeps the binding API and both feature panels off the startup static imports
   const startup = new Set([...staticSources("main.tsx"), ...staticSources("App.tsx")]);
   for (const module of [
     "api.ts",
+    "direction-fence.ts",
     "ExternalSourceBindingEditor.tsx",
     "ExternalSourceConnections.tsx",
     "ExternalSourceSettings.tsx",

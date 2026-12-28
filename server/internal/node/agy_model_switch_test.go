@@ -598,7 +598,7 @@ func TestAgyPaneBypassRefusalAndStateAlignment(t *testing.T) {
 				t.Fatalf("request %v: err = %v, want %s", req, err, proto.CodeModesUnsupported)
 			}
 		}
-		if calls := f.trace("agent.prompt", "pane.send_keys", "pane.send_input"); len(calls) != 0 {
+		if calls := f.trace("agent.prompt", "pane.send_keys", "pane.send_input", "pane.send_text"); len(calls) != 0 {
 			t.Fatalf("bypassPermissions refusal still interacted with pane: %v", calls)
 		}
 		row := byID(listSessions(t, n))[agyTestRow]
@@ -639,7 +639,7 @@ func TestAgyPaneBypassRefusalAndStateAlignment(t *testing.T) {
 		screenText := agySwitchIdleScreen
 		f.setScreens(agyTestPane, screenText, screenText)
 		f.after(func(c herdrCall) {
-			if c.Method == "pane.send_keys" {
+			if c.String() == shiftTab(agyTestPane) {
 				if screenText == agySwitchIdleScreen {
 					screenText = planScreen
 				} else {

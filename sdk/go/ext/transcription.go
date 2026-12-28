@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -15,6 +16,10 @@ import (
 
 // TranscriptionChunkMost is the most PCM one TranscriptionAudio carries (8 seconds).
 const TranscriptionChunkMost = 256 << 10
+
+// transcriptionCancelTimeout bounds Transcribe's best-effort cleanup cancel RPC
+// so a stalled hub cannot hang the caller forever. A variable for tests.
+var transcriptionCancelTimeout = 5 * time.Second
 
 // TranscriptionStart opens a job.
 func (h *Hub) TranscriptionStart(ctx context.Context, p wire.TranscriptionStartParams) (wire.TranscriptionStartResult, error) {
@@ -51,14 +56,20 @@ func Transcribe(ctx context.Context, h *Hub, pcm []byte, p wire.TranscriptionSta
 	for len(pcm) > 0 {
 		n := min(len(pcm), TranscriptionChunkMost)
 		if err := h.TranscriptionAudio(ctx, start.Job, pcm[:n]); err != nil {
-			_ = h.TranscriptionCancel(context.WithoutCancel(ctx), start.Job)
+			cancelTranscription(ctx, h, start.Job)
 			return wire.TranscriptionFinishResult{}, err
 		}
 		pcm = pcm[n:]
 	}
 	out, err := h.TranscriptionFinish(ctx, start.Job)
 	if err != nil {
-		_ = h.TranscriptionCancel(context.WithoutCancel(ctx), start.Job)
+		cancelTranscription(ctx, h, start.Job)
 	}
 	return out, err
+}
+
+func cancelTranscription(ctx context.Context, h *Hub, job string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), transcriptionCancelTimeout)
+	defer cancel()
+	_ = h.TranscriptionCancel(cctx, job)
 }

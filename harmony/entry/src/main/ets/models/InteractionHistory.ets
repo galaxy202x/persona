@@ -37,19 +37,25 @@ export class ReanswerSession {
   readonly answer: DelegatedAnswer;
   private readonly owner: ClientModel;
   private readonly target: string;
+  private readonly generation: number;
+  private readonly scope: string;
   @Trace busy: boolean = false;
   @Trace error: string = '';
 
   constructor(model: ClientModel, answer: DelegatedAnswer) {
     this.owner = model;
     this.target = model.target();
+    this.generation = model.connectionGeneration();
+    this.scope = model.scope();
     this.answer = answer;
   }
 
   matches(model: ClientModel): boolean {
     const row = this.owner.selected;
-    return model === this.owner && this.owner.target() === this.target && row.machine === this.answer.machineId &&
-      sessionId(row) === this.answer.sessionId && (!this.answer.group || this.answer.group === this.owner.profile.id) &&
+    return model === this.owner && (this.owner.connected || this.owner.demo) &&
+      this.owner.owns(this.generation, this.scope) && this.owner.target() === this.target &&
+      row.machine === this.answer.machineId && sessionId(row) === this.answer.sessionId &&
+      (!this.answer.group || this.answer.group === this.owner.profile.id) &&
       (!this.answer.manager || this.answer.manager === (row.manager || this.owner.profile.manager));
   }
 
@@ -57,12 +63,20 @@ export class ReanswerSession {
     if (this.busy || !current() || !this.matches(this.owner)) return false;
     this.busy = true;
     this.error = '';
-    const error = await this.owner.reanswerDelegated(this.answer, changes);
-    if (!current() || !this.matches(this.owner)) return false;
-    if (!error) return true;
-    this.busy = false;
-    this.error = error;
-    return false;
+    try {
+      const error = await this.owner.reanswerDelegated(this.answer, changes);
+      if (!current() || !this.matches(this.owner)) return false;
+      if (!error) return true;
+      this.busy = false;
+      this.error = error;
+      return false;
+    } catch (_) {
+      if (current() && this.matches(this.owner)) {
+        this.busy = false;
+        this.error = 'failed';
+      }
+      return false;
+    }
   }
 }
 
@@ -206,9 +220,13 @@ export class InteractionHistoryModel {
   private async load(model: ClientModel, repository: HubRepository, run: number): Promise<void> {
     const path = '/api/v1/interactions/history?machine_id=' + encodeURIComponent(this.machine) +
       '&session_id=' + encodeURIComponent(this.session) + '&limit=100&manager=' + encodeURIComponent(this.owner);
+    const admit = (): boolean => this.current(model, repository, run);
     try {
-      const data = await repository.call(path);
-      if (!this.current(model, repository, run)) return;
+      const data = await repository.call(path, 'GET', {}, '', admit);
+      if (!this.current(model, repository, run)) {
+        if (run === this.run) this.needsRefresh = true;
+        return;
+      }
       if (!Array.isArray(data['interactions'])) throw new Error('history_data_invalid');
       const rows: InteractionHistoryEntry[] = [];
       Wire.rows(data, 'interactions').slice(0, 100).forEach((record: Record<string, Object>) => {
@@ -247,8 +265,9 @@ export class InteractionHistoryModel {
       this.rows = rows; this.loaded = true; this.needsRefresh = false; this.error = '';
     } catch (_) {
       if (this.current(model, repository, run)) { this.error = 'failed'; this.loaded = false; this.needsRefresh = true; }
+      else if (run === this.run) { this.needsRefresh = true; }
     } finally {
-      if (this.current(model, repository, run)) this.loading = false;
+      if (run === this.run) this.loading = false;
     }
   }
 }

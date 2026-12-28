@@ -61,18 +61,19 @@ func (r *Reader) Read(path string) (proto.LiveToolState, error) {
 		*r = Reader{}
 		// Start at the latest actual turn start. In particular, completed/mirrored
 		// calls in previous turns must never reappear on reconnect.
+		found := false
 		end := BackwardLinesAt(f, 0, st.Size(), MaxLine, func(line []byte, at int64) bool {
 			if bytes.Contains(line, []byte(`"task_started"`)) {
 				var m Record
 				if json.Unmarshal(line, &m) == nil && m.typ == "event_msg" && m.payload.typ == "task_started" {
-					r.open = true
+					found = true
 					r.offset = at
 					return false
 				}
 			}
 			return true
 		})
-		if !r.open {
+		if !found {
 			r.offset = end
 		}
 	}
@@ -215,6 +216,8 @@ type recordPayload struct {
 	processID   string
 	callID      string
 	turnID      string
+	arguments   json.RawMessage
+	input       json.RawMessage
 	item        Item
 	completions []recordCompletion
 }
@@ -242,9 +245,11 @@ type recordWire struct {
 	Type      string
 	Payload   struct {
 		Type, Namespace, Name, Status string
-		ProcessID                     string `json:"process_id"`
-		CallID                        string `json:"call_id"`
-		TurnID                        string `json:"turn_id"`
+		ProcessID                     string          `json:"process_id"`
+		CallID                        string          `json:"call_id"`
+		TurnID                        string          `json:"turn_id"`
+		Arguments                     json.RawMessage `json:"arguments"`
+		Input                         json.RawMessage `json:"input"`
 		Item                          Item
 		Completions                   []struct {
 			Item Item
@@ -267,6 +272,8 @@ func (m *Record) UnmarshalJSON(data []byte) error {
 		processID: w.Payload.ProcessID,
 		callID:    w.Payload.CallID,
 		turnID:    w.Payload.TurnID,
+		arguments: w.Payload.Arguments,
+		input:     w.Payload.Input,
 		item:      w.Payload.Item,
 	}
 	if len(w.Payload.Completions) > 0 {
@@ -277,6 +284,69 @@ func (m *Record) UnmarshalJSON(data []byte) error {
 	}
 	m.payload = p
 	return nil
+}
+
+func (r *Reader) sameTurn(turnID string) bool {
+	return turnID == "" || r.turn == "" || turnID == r.turn
+}
+
+func unwrapCallArgs(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			inner := bytes.TrimSpace([]byte(s))
+			if len(inner) > 0 && inner[0] == '{' && json.Valid(inner) {
+				return json.RawMessage(inner)
+			}
+		}
+		return nil
+	}
+	if trimmed[0] == '{' {
+		return trimmed
+	}
+	return nil
+}
+
+func validLiveName(name string) bool {
+	return len(name) > 0 && len(name) <= 256 && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+func canonicalFunctionCallName(namespace, name string, raw json.RawMessage) string {
+	args := unwrapCallArgs(raw)
+	outer := name
+	canonical := name
+	if namespace != "" {
+		outer = namespace + "." + name
+		if strings.HasPrefix(namespace, "mcp__") {
+			if inner, _, ok := compat.FoldInnerCall(namespace+"__"+name, args); ok {
+				canonical = namespace + "." + inner
+			} else {
+				canonical = compat.FoldCanonicalName(outer, args)
+			}
+		} else {
+			canonical = compat.FoldCanonicalName(outer, args)
+		}
+	} else {
+		canonical = compat.FoldCanonicalName(outer, args)
+	}
+	if !validLiveName(canonical) {
+		return outer
+	}
+	return canonical
+}
+
+func isFoldMetaName(name string) bool {
+	if compat.IsFoldMetaTool(name) {
+		return true
+	}
+	if ns, tool, ok := strings.Cut(name, "."); ok && strings.HasPrefix(ns, "mcp__") {
+		return compat.IsFoldMetaTool(ns + "__" + tool)
+	}
+	return false
 }
 
 func (r *Reader) Apply(line []byte) {
@@ -292,7 +362,7 @@ func (r *Reader) Apply(line []byte) {
 	p := m.payload
 	// A new model response supersedes a retry diagnostic. Local tool completions
 	// and token-count telemetry can still arrive while a stream is disconnected.
-	if m.modelProgress() {
+	if m.modelProgress() && (m.typ != "event_msg" || r.sameTurn(p.turnID)) {
 		if at, err := time.Parse(time.RFC3339Nano, m.timestamp); err == nil && at.After(r.lastModelActivity) {
 			r.lastModelActivity = at
 		}
@@ -311,12 +381,12 @@ func (r *Reader) Apply(line []byte) {
 			}
 			r.turn, r.open = p.turnID, true
 		case "task_complete", "turn_aborted", "turn_rolled_back":
-			if p.turnID == "" || r.turn == "" || p.turnID == r.turn {
+			if r.sameTurn(p.turnID) {
 				r.clearActivity()
 				r.turn, r.open = "", false
 			}
 		case "exec_command_begin", "exec_command_end":
-			if p.turnID != "" && r.turn != "" && p.turnID != r.turn {
+			if !r.sameTurn(p.turnID) {
 				return
 			}
 			item := Item{id: p.callID, processID: p.processID, typ: "CommandExecution", status: p.status}
@@ -327,13 +397,20 @@ func (r *Reader) Apply(line []byte) {
 				r.complete(item)
 			}
 		case "agent_reasoning_delta", "agent_reasoning_raw_content_delta":
-			if r.open {
+			if r.open && r.sameTurn(p.turnID) {
 				r.thinking = true
 			}
+		case "agent_message_delta":
+			if r.sameTurn(p.turnID) {
+				r.thinking, r.reasoningID = false, ""
+			}
 		case "item_started":
+			if !r.sameTurn(p.turnID) {
+				return
+			}
 			switch p.item.typ {
 			case "ContextCompaction", "contextCompaction", "context_compaction":
-				if r.open && (p.turnID == "" || r.turn == "" || p.turnID == r.turn) {
+				if r.open {
 					r.compacting, r.compactionID = true, p.item.id
 					r.thinking, r.reasoningID = false, ""
 				}
@@ -348,6 +425,9 @@ func (r *Reader) Apply(line []byte) {
 				r.start(p.item.id, p.item.LiveName())
 			}
 		case "item_completed":
+			if !r.sameTurn(p.turnID) {
+				return
+			}
 			r.complete(p.item)
 		}
 	case "history_mutation":
@@ -362,11 +442,11 @@ func (r *Reader) Apply(line []byte) {
 			if p.name == "" {
 				return
 			}
-			name := p.name
-			if p.namespace != "" {
-				name = p.namespace + "." + name
+			raw := p.arguments
+			if p.typ == "custom_tool_call" && len(bytes.TrimSpace(p.input)) > 0 {
+				raw = p.input
 			}
-			r.start(p.callID, name)
+			r.start(p.callID, canonicalFunctionCallName(p.namespace, p.name, raw))
 		case "function_call_output", "custom_tool_call_output":
 			if bytes.Contains(line, []byte("session_id")) {
 				for _, tool := range r.active {
@@ -390,8 +470,11 @@ func (i Item) LiveName() string {
 			name := "mcp__" + i.server + "__" + i.tool
 			// Folded-call display (#23568): a folded meta-call's live row must show the real inner
 			// tool (from its {name, arguments} envelope), not persona_tool_call.
-			// Malformed or absent arguments fall back to the qualified meta name.
-			return compat.FoldCanonicalName(name, i.arguments)
+			// Malformed, absent, or unusable inner names fall back to the qualified meta name.
+			if canonical := compat.FoldCanonicalName(name, unwrapCallArgs(i.arguments)); validLiveName(canonical) {
+				return canonical
+			}
+			return name
 		}
 	case "FileChange":
 		return "Edit"
@@ -528,12 +611,15 @@ func Title(labels []string) string {
 }
 
 func (r *Reader) start(id, name string) {
-	if !r.open || len(id) == 0 || len(id) > 512 || len(name) == 0 || len(name) > 256 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	if !r.open || len(id) == 0 || len(id) > 512 || !validLiveName(name) {
 		return
 	}
 	r.thinking, r.reasoningID = false, ""
-	for _, t := range r.active {
-		if t.ID == id {
+	for i := range r.active {
+		if r.active[i].ID == id {
+			if isFoldMetaName(r.active[i].Name) && !isFoldMetaName(name) {
+				r.active[i].Name = name
+			}
 			return
 		}
 	}

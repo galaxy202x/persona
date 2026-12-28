@@ -392,4 +392,56 @@ describe("assistant-conversation-pins mutations and Manager scoping", () => {
     expect(getState().assistant?.leaders).toEqual([]);
     expect(treeRefreshes).toBeGreaterThanOrEqual(1);
   });
+
+  it("optimistically clears sidebar group tags when pinning a grouped chat, preserves ordinary tags, and rolls back on error (#45539)", async () => {
+    const groupedChat = chat("grp-1", { tags: ["work", "urgent"] });
+    const seed = () => {
+      getState().assistant = {
+        machine_id: "mac-1",
+        manager: "assistant",
+        main: "main-1",
+        conversation_pins_supported: true,
+        conversation_pins_orthogonal: true,
+        conversation_groups: [{ tag: "work", color: "blue" }],
+        leaders: ["grp-1"],
+        pinned_conversations: [],
+        conversations: [groupedChat],
+      } as unknown as AssistantInfo;
+    };
+    seed();
+
+    let inFlightTags: string[] | undefined;
+    let fail = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/assistant/conversations/grp-1/pin") && init?.method === "POST") {
+        inFlightTags = getState().assistant?.conversations.find((c) => c.session_id === "grp-1")?.tags;
+        if (fail) {
+          return new Response(JSON.stringify({ error: "conflict" }), { status: 409, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ conversation_id: "grp-1", pinned: true, changed: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/v1/assistant")) {
+        return new Response(JSON.stringify(getState().assistant), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+
+    // Failure path: optimistically strips group tag "work" while keeping ordinary tag "urgent", then rolls back on 409.
+    await expect(setConversationPinned(groupedChat, true)).rejects.toBeInstanceOf(ApiError);
+    expect(inFlightTags).toEqual(["urgent"]);
+    expect(getState().assistant?.conversations.find((c) => c.session_id === "grp-1")?.tags).toEqual(["work", "urgent"]);
+    expect(getState().assistant?.pinned_conversations).toEqual([]);
+    expect(getState().assistant?.leaders).toEqual(["grp-1"]);
+
+    // Success path: strips group tag, keeps ordinary tag, adds pin, and keeps grp-1 continuously in leaders.
+    fail = false;
+    await setConversationPinned(groupedChat, true);
+    expect(getState().assistant?.conversations.find((c) => c.session_id === "grp-1")?.tags).toEqual(["urgent"]);
+    expect(getState().assistant?.pinned_conversations).toEqual([{ conversation_id: "grp-1", machine_id: "hub" }]);
+    expect(getState().assistant?.leaders).toEqual(["grp-1"]);
+  });
 });

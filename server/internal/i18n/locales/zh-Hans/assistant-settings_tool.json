@@ -401,6 +401,9 @@
   "admission_disk_exempt": "不设线（已豁免）",
   "admission_dedicated_none": "共享（任意任务）",
   "admission_runtime_busy_wait": "等待繁忙 Agent 运行时的最长时间（分钟）",
+  "admission_slow_candidate_backoff": "慢候选选机退避与冷却",
+  "admission_slow_candidate_backoff_off": "关闭（单机探测限时 {probe_ms} 毫秒，冷却 {cooldown_s} 秒，最多探测 {max_candidates} 台）",
+  "admission_slow_candidate_backoff_on": "开启（单机探测限时 {probe_ms} 毫秒，冷却 {cooldown_s} 秒，最多探测 {max_candidates} 台）",
   "admission_machine_memory": "启动 Agent 需要的可用内存，{machine}",
   "admission_machine_session_memory": "每个编码会话预计预留的内存，{machine}",
   "admission_machine_working": "同时工作的 Agent 数，{machine}",
@@ -574,7 +577,7 @@
   "title_outbound_doc_brief_mode": "方案文档决策摘要",
   "change_outbound_doc_brief_mode": "「方案文档决策摘要」：{before} → {after}",
   "title_outbound_user_confirm": "以你的身份发消息前先问你",
-  "change_outbound_user_confirm_off": "以后以你的身份发消息，不再每条都先问你。全权代办开着时，能看到完整内容的单条消息或回复会直接发出，每条都有记录。脚本、看不全内容的命令、@所有人、评论、邮件和其他对外操作照旧先问你。",
+  "change_outbound_user_confirm_off": "以后以你的身份发消息，不再每条都先问你。全权代办开着时，能看到完整内容的单条命令发送/回复，或存在唯一可用本人发送身份的 message_send 会直接发出，每条都有记录。脚本、看不全内容的命令、@所有人、发送身份不明确、评论、邮件和其他对外操作照旧先问你。",
   "change_outbound_user_confirm_on": "以后每条以你的身份发的消息，都先问你。",
   "title_hide_dispatched_agents": "仅在对话下显示派发的 Agent",
   "change_hide_dispatched_agents": "「仅在对话下显示派发的 Agent」：{before} → {after}。开启后，由对话派发的 Agent 只附着在所属对话与任务下，不再出现在 Agent 列表中；手动打开的独立 Agent 不受影响。",
@@ -919,5 +922,6 @@
   "title_spending_cap": "API 费用上限",
   "change_spending_cap": "API 费用上限：{before} → {after}",
   "title_workflow_budget": "工作流预算策略",
-  "change_workflow_budget": "工作流预算策略：{before} → {after}"
+  "change_workflow_budget": "工作流预算策略：{before} → {after}",
+  "change_module_registered": "“{title}”：{before} → {after}"
 }

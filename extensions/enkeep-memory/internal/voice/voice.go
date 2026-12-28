@@ -24,6 +24,9 @@ const (
 	Ghost = "我·代写"
 	// AI is the assistant's side of a Persona conversation.
 	AI = "助手"
+	// UnverifiedSpeaker marks a human-role turn whose sender cannot be established: it is neither
+	// verified as the owner nor proven to be another person or an automated sender.
+	UnverifiedSpeaker = "来源待核"
 )
 
 // ghostMarks are the traces agents leave in text they write for a person. Case is ignored.

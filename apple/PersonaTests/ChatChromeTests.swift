@@ -63,4 +63,24 @@ import Testing
         #expect(half.moving)
         #expect(half.collapse == 30)
     }
+
+    /// On the open iPhone Duo upright the header's bar shares the status bar's row (`StatusBarRow`): folded, nothing of it
+    /// is under the safe area's top, and the page leaves it no room. Without a lift the slim bar keeps its height.
+    @Test func besideTheStatusBarTheFoldedHeaderTakesNoRoom() {
+        let plain = chrome()
+        plain.fold(to: plain.maxCollapse)
+        #expect(plain.shownHeight == ChatChrome.compactHeight && plain.settledHeight == ChatChrome.compactHeight)
+
+        let lifted = ChatChrome()
+        lifted.lift = 58
+        lifted.height = 48 // the second row, under the clock
+        #expect(lifted.shownHeight == 48)
+        #expect(lifted.maxCollapse == 48)
+        lifted.fold(to: lifted.maxCollapse)
+        #expect(lifted.shownHeight == 0 && lifted.settledHeight == 0)
+
+        let one = ChatChrome()
+        one.lift = 58 // one row only: nothing is left to fold
+        #expect(one.maxCollapse == 0 && one.shownHeight == 0)
+    }
 }

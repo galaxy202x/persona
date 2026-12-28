@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -81,8 +82,12 @@ func rewriteOwnerInput(params json.RawMessage, owner bool) (json.RawMessage, err
 }
 
 func carriesContentTaint(method string) bool {
+	method = devicewire.SessionPolicyMethod(method)
 	return devicewire.IsSessionStart(method) || method == "session.send" || method == "session.send_once" ||
-		method == "session.a2a.send" || method == "session.a2a.wake" || method == "assistant.send"
+		method == "session.a2a.send" || method == "session.a2a.wake" ||
+		method == assistantwire.DeviceAssistantSend ||
+		method == assistantwire.DeviceAssistantAnswerAgain ||
+		method == assistantwire.DeviceAssistantResumeTurn
 }
 
 // sanitizeContentTaintParams strips forged content_taint / clear_content_taint fields case-insensitively

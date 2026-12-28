@@ -1,6 +1,7 @@
 package logicalhistory
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -41,12 +42,17 @@ func FullProjection() Projection { return Projection{full: true} }
 
 // Begin selects the event clock and callback destination. Direct callers
 // outside the queue still schedule callbacks through the ordinary FIFO.
-func (p Projection) Begin(enqueue func(func())) (time.Time, func(func()), bool) {
+func (p Projection) Begin(enqueue func(func())) (time.Time, func(func())) {
 	if p.after == nil {
-		return time.Now(), enqueue, false
+		return time.Now(), enqueue
 	}
-	return p.at, p.after, true
+	return p.at, p.after
 }
+
+// waitingRows is how many session rows the lists of one machine may hold together while they wait. A row is about
+// 1.5 KB before its text, so a machine keeps about 12 MB here, as much as its own event queue may hold
+// (internal/devices).
+const waitingRows = 8 << 10
 
 type orderedTask struct {
 	run     func()
@@ -55,7 +61,8 @@ type orderedTask struct {
 }
 
 // The same lock orders every admission and the empty-to-running transition.
-// No producer waits for a channel slot. Only the worker removes tasks.
+// No producer waits for a slot. Only the worker removes tasks, except for a
+// list that a newer one of its machine replaces (put, makeRoomLocked).
 type eventQueue struct {
 	mu      sync.Mutex
 	running bool
@@ -81,10 +88,30 @@ func (q *eventQueue) put(task orderedTask) {
 			}
 		}
 	}
+	if task.list != nil {
+		q.makeRoomLocked(task.list)
+	}
 	q.pending = append(q.pending, task)
 	if !q.running {
 		q.running = true
 		go q.drain()
+	}
+}
+
+// makeRoomLocked keeps the lists waiting for list's machine within waitingRows, whatever comes between them: past it,
+// the newest one waiting gives its place to list. The older ones stay, so a turn's start or end goes unseen only when
+// the same session changes back before the worker takes another list of this machine. The machine's event queue
+// (internal/devices) gives whole lists up the same way when it is full, and the supervision sweep takes up a turn that
+// ended unheard.
+func (q *eventQueue) makeRoomLocked(list *sessionListEvent) {
+	rows, newest := len(list.list), -1
+	for i := range q.pending {
+		if waiting := q.pending[i].list; waiting != nil && waiting.machine == list.machine {
+			rows, newest = rows+len(waiting.list), i
+		}
+	}
+	if rows > waitingRows && newest >= 0 {
+		q.pending = slices.Delete(q.pending, newest, newest+1)
 	}
 }
 

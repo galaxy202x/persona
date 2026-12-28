@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -95,5 +96,35 @@ func TestCheckHostLauncher(t *testing.T) {
 		if tc.refused != (err != nil) || tc.refused && (!strings.Contains(err.Error(), "runs only the Antigravity CLI") || !strings.Contains(err.Error(), "launcher claude")) {
 			t.Fatalf("host %q, agent %q: %v", tc.host, tc.agent, err)
 		}
+	}
+}
+
+// A named host replaces a default it cannot run on purpose, so placement judges the companion's launcher that starts,
+// not the replaced default: that one failing here must not cost the task the computer (#45309).
+func TestPlacementJudgesTheLauncherANamedHostRuns(t *testing.T) {
+	for name, space := range map[string]*assistantwire.LaunchDefaultsInput{"agent.new": nil, "space default": {Launcher: "claude"}} {
+		t.Run(name, func(t *testing.T) {
+			c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: proto.HostAgy, BuiltinCompanion: true})
+			h.settings.collaborationRoles = false
+			ctx, deflt := t.Context(), "claude"
+			if space != nil {
+				deflt = "codex"
+			}
+			if err := c.SaveModelRecord(ctx, "agent.new", 0, assistantwire.ModelBinding{Provider: "launcher." + deflt}); err != nil {
+				t.Fatal(err)
+			}
+			c.health.Loaded = true
+			c.health.Recs = map[string]*LauncherHealth{HealthKey("box", "claude"): {Machine: "box", Launcher: "claude", State: HealthFailing,
+				Kind: ErrKindUsageLimit, Error: "usage limit reached", CheckedAt: time.Now()}}
+			req := LaunchResolveReq{Draft: assistantwire.LaunchDraftInput{Workdir: "/code/app", Host: proto.HostAgy}, DraftFn: launchadapt.DraftFromTaskPlan,
+				SpaceDefaults: space, TaskDispatch: true}
+			resolved, model, err := c.TaskStartCompatibilityModel(ctx, req, "box")
+			if err != nil || resolved != "agy" {
+				t.Fatalf("resolved %q, error %v; want the companion's agy", resolved, err)
+			}
+			if got, _, missing := c.PlacementLauncherTarget(ctx, req, "box", resolved, model, true); got != "agy" || missing {
+				t.Fatalf("placement judges %q, missing %v; want agy", got, missing)
+			}
+		})
 	}
 }

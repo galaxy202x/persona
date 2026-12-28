@@ -6,7 +6,7 @@ import { PersonaSectionLabel, PersonaSheetHeader, PersonaStatusPill } from '../d
 import { PhoneStyle } from '../design/PhoneStyle';
 import { Symbols } from '../design/Symbols';
 import { formatCount } from '../core/LocalePluralize';
-import { tr } from '../design/Strings';
+import { tr, trError } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
 import {
   adaptiveHeatmapWeeksForWidth,
@@ -142,6 +142,13 @@ export struct TokenUsageSheet {
     return typeof rec['status'] === 'number' && rec['status'] === 404;
   }
 
+  private errorKey(err: Object): string {
+    if (err instanceof HttpFailure && err.code === 'assistant_offline') return 'assistant_offline';
+    const rec = err as Record<string, Object>;
+    if (typeof rec['code'] === 'string' && rec['code'] === 'assistant_offline') return 'assistant_offline';
+    return 'failed';
+  }
+
   private async loadAll(): Promise<void> {
     const serial = ++this.loadSerial;
     const owner = this.model;
@@ -215,7 +222,7 @@ export struct TokenUsageSheet {
         this.unsupported = true;
         this.loadError = '';
       } else {
-        this.loadError = 'failed';
+        this.loadError = this.errorKey(err as Object);
       }
     }
   }
@@ -253,9 +260,9 @@ export struct TokenUsageSheet {
       } else {
         this.detailError = 'failed';
       }
-    } catch (_) {
+    } catch (err) {
       if (serial !== this.detailSerial || !owner.owns(generation, scope)) return;
-      this.detailError = 'failed';
+      this.detailError = this.errorKey(err as Object);
     } finally {
       if (serial === this.detailSerial) {
         this.detailLoading = false;
@@ -1234,7 +1241,7 @@ export struct TokenUsageSheet {
           .justifyContent(FlexAlign.Center)
           .padding(Tokens.spaceXl)
       } else if (this.detailError && !this.projectDetail) {
-        Text(tr(this.detailError))
+        Text(trError(this.detailError))
           .fontSize(Tokens.typeSize('secondary', this.isCompact))
           .minFontScale(Tokens.typeMinScale('secondary'))
           .maxFontScale(Tokens.typeMaxScale('secondary'))
@@ -1591,7 +1598,7 @@ export struct TokenUsageSheet {
           .id('token.usage.unsupported')
         } else if (this.loadError && !this.daysData) {
           Column({ space: Tokens.spaceM }) {
-            Text(tr(this.loadError))
+            Text(trError(this.loadError))
               .fontSize(Tokens.typeSize('secondary', this.isCompact))
               .minFontScale(Tokens.typeMinScale('secondary'))
               .maxFontScale(Tokens.typeMaxScale('secondary'))

@@ -262,11 +262,11 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		}
 		page, err := cl.page(ctx, st.PageID)
 		if err != nil {
-			a.record(err)
+			a.recordFor(cl, err)
 			return nil, err
 		}
 		lines, err := readBlocksWithClient(ctx, cl, st.PageID, 0)
-		a.record(err)
+		a.recordFor(cl, err)
 		if err != nil {
 			return nil, err
 		}
@@ -274,7 +274,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return detailView(r, clean, page, lines), nil
 	}
 	page, err := cl.search(ctx, st.Query, st.Cursor)
-	a.record(err)
+	a.recordFor(cl, err)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +382,7 @@ func detailView(r *ext.UIRequest, st pageState, page notionPage, lines []string)
 func (a *app) createView(ctx context.Context, r *ext.UIRequest, st pageState, cl *client) (*wire.View, error) {
 	t := textsFor(r.Locale)
 	pages, err := cl.search(ctx, "", "")
-	a.record(err)
+	a.recordFor(cl, err)
 	if err != nil {
 		return nil, err
 	}

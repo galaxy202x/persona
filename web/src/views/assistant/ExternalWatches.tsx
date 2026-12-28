@@ -1,6 +1,6 @@
 // Everyday plain-language watch list inside /routines (docs/design/DESIGN_SYSTEM.md "Watching for you", #21594).
 // Stays inside the lazy Routines chunk so FIRST_SCREEN_BUDGET adds zero bytes.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { recordPlacementUse, type UIPlacementUsageSurface } from "../../lib/ui-placement-activation";
 import { api, ApiError, enc } from "../../lib/api";
@@ -96,9 +96,58 @@ export function ExternalWatchesSection({
     [publicPlacements, formFactor],
   );
   const seq = useRef(0);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const busyIdsRef = useRef(new Set<string>());
+  const deletingBusyRef = useRef(false);
+  const currentRef = useRef(current);
+
+  useLayoutEffect(() => {
+    currentRef.current = current;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      seq.current += 1;
+      busyIdsRef.current.clear();
+      deletingBusyRef.current = false;
+      userLoads.current = 0;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    seq.current += 1;
+    busyIdsRef.current.clear();
+    deletingBusyRef.current = false;
+    userLoads.current = 0;
+    setSnapshot((cacheAllowed ? watchViews.read(viewKey) : undefined) ?? null);
+    setUnsupported(false);
+    setError("");
+    setRetrying(false);
+    setBusyIds({});
+    setDeleting(null);
+    setWatchMenu(null);
+    return () => {
+      scopeEpochRef.current += 1;
+      seq.current += 1;
+      busyIdsRef.current.clear();
+      deletingBusyRef.current = false;
+      userLoads.current = 0;
+    };
+  }, [viewKey, originManager, cacheAllowed]);
+
+  const scopeCurrent = useCallback(
+    (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch && currentRef.current(),
+    [],
+  );
 
   const load = useCallback((options?: { user?: boolean }) => {
-    if (!current()) return;
+    const epoch = scopeEpochRef.current;
+    if (!scopeCurrent(epoch)) return;
     // Only an explicit Retry click owns the busy control; background reloads keep the button usable so a newer
     // read can supersede an in-flight one under the existing sequence fence.
     const user = options?.user === true;
@@ -110,7 +159,7 @@ export function ExternalWatchesSection({
     const mine = ++seq.current;
     const request = api<ExternalWatchListResponse>("/assistant/watches", readOptions).then(
       (reply) => {
-        if (mine !== seq.current || !current()) return;
+        if (mine !== seq.current || !scopeCurrent(epoch)) return;
         const watches = Array.isArray(reply.watches) ? reply.watches : [];
         const next: WatchesSnapshot = { watches, counts: computeWatchCounts(watches, reply.counts) };
         if (cacheAllowed) watchViews.keep(viewKey, next);
@@ -119,7 +168,7 @@ export function ExternalWatchesSection({
         setError("");
       },
       (err) => {
-        if (mine !== seq.current || !current()) return;
+        if (mine !== seq.current || !scopeCurrent(epoch)) return;
         if (err instanceof ApiError && err.status === 404) {
           setUnsupported(true);
           setError("");
@@ -130,12 +179,14 @@ export function ExternalWatchesSection({
     );
     if (user) {
       void request.finally(() => {
-        userLoads.current -= 1;
-        if (current()) setRetrying(false);
+        if (scopeEpochRef.current === epoch) {
+          userLoads.current = Math.max(0, userLoads.current - 1);
+          if (mountedRef.current) setRetrying(userLoads.current > 0);
+        }
       });
     }
     return request;
-  }, [cacheAllowed, current, readOptions, viewKey]);
+  }, [cacheAllowed, readOptions, scopeCurrent, viewKey]);
 
   useEffect(() => {
     void load();
@@ -160,21 +211,23 @@ export function ExternalWatchesSection({
     };
   }, [load, originManager]);
 
-  const applyConfirmed = useCallback((update: (watches: ExternalWatchView[]) => ExternalWatchView[]) => {
-    if (!current()) return;
+  const applyConfirmed = useCallback((epoch: number, update: (watches: ExternalWatchView[]) => ExternalWatchView[]) => {
+    if (!scopeCurrent(epoch)) return;
     setSnapshot((prev) => {
       const nextWatches = update(prev?.watches ?? []);
       const next: WatchesSnapshot = { watches: nextWatches, counts: computeWatchCounts(nextWatches) };
       if (cacheAllowed) watchViews.keep(viewKey, next);
       return next;
     });
-  }, [cacheAllowed, current, viewKey]);
+  }, [cacheAllowed, scopeCurrent, viewKey]);
 
   const toggleStatus = async (watch: ExternalWatchView) => {
-    if (!current() || busyIds[watch.id]) return;
+    const epoch = scopeEpochRef.current;
+    if (!scopeCurrent(epoch) || busyIdsRef.current.has(watch.id) || deletingBusyRef.current) return;
     const pausing = watch.status === "active";
     const nextStatus: ExternalWatchStatus = pausing ? "paused" : "active";
     const previous = watch;
+    busyIdsRef.current.add(watch.id);
     setBusyIds((prev) => ({ ...prev, [watch.id]: true }));
     setSnapshot((prev) => {
       if (!prev) return prev;
@@ -189,13 +242,13 @@ export function ExternalWatchesSection({
         method: "POST",
         json: {},
       });
-      if (!current()) return;
+      if (!scopeCurrent(epoch)) return;
       if (reply.watch?.id === watch.id) {
-        applyConfirmed((list) => list.map((item) => (item.id === watch.id ? reply.watch : item)));
+        applyConfirmed(epoch, (list) => list.map((item) => (item.id === watch.id ? reply.watch : item)));
       }
       toast(t(pausing ? "assistant-watches.paused_toast" : "assistant-watches.resumed_toast", { title: watch.title }), "ok");
     } catch (err) {
-      if (!current()) return;
+      if (!scopeCurrent(epoch)) return;
       setSnapshot((prev) => {
         if (!prev) return prev;
         const watches = prev.watches.map((item) => (item.id === watch.id ? previous : item));
@@ -208,19 +261,24 @@ export function ExternalWatchesSection({
       }
       void load();
     } finally {
-      if (current()) {
-        setBusyIds((prev) => {
-          const next = { ...prev };
-          delete next[watch.id];
-          return next;
-        });
+      if (scopeEpochRef.current === epoch) {
+        busyIdsRef.current.delete(watch.id);
+        if (mountedRef.current) {
+          setBusyIds((prev) => {
+            const next = { ...prev };
+            delete next[watch.id];
+            return next;
+          });
+        }
       }
     }
   };
 
   const confirmDelete = async () => {
-    if (!deleting || deleting.busy || !current()) return;
+    const epoch = scopeEpochRef.current;
+    if (!deleting || deleting.busy || deletingBusyRef.current || busyIdsRef.current.has(deleting.watch.id) || !scopeCurrent(epoch)) return;
     const { watch: target, surface } = deleting;
+    deletingBusyRef.current = true;
     recordPlacementUse(formFactor, "core/schedules.automation-toolbar", SCHEDULES_REMOVE_WATCH, surface);
     setDeleting({ watch: target, surface, busy: true, error: "" });
     seq.current++;
@@ -229,13 +287,15 @@ export function ExternalWatchesSection({
         ...readOptions,
         method: "DELETE",
       });
-      if (!current()) return;
-      applyConfirmed((list) => list.filter((item) => item.id !== target.id));
+      if (!scopeCurrent(epoch)) return;
+      applyConfirmed(epoch, (list) => list.filter((item) => item.id !== target.id));
       setDeleting(null);
       toast(t("assistant-watches.deleted", { title: target.title }), "ok");
     } catch (err) {
-      if (!current()) return;
+      if (!scopeCurrent(epoch)) return;
       setDeleting({ watch: target, surface, busy: false, error: plainErrorText(err) });
+    } finally {
+      if (scopeEpochRef.current === epoch) deletingBusyRef.current = false;
     }
   };
 
@@ -400,7 +460,7 @@ export function ExternalWatchesSection({
 
       <Dialog
         open={!!deleting}
-        onClose={() => { if (!deleting?.busy) setDeleting(null); }}
+        onClose={() => { if (!deletingBusyRef.current && !deleting?.busy) setDeleting(null); }}
         title={t("assistant-watches.delete_title")}
         footer={
           <>
@@ -417,6 +477,7 @@ export function ExternalWatchesSection({
               className="min-h-11 whitespace-nowrap"
               tone="danger"
               busy={deleting?.busy}
+              disabled={deleting?.busy}
               onClick={() => void confirmDelete()}
             >
               {t("assistant-watches.delete_confirm")}

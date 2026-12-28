@@ -73,10 +73,12 @@ func civilDate(at time.Time) time.Time {
 
 // Keep the offsets in the stored timestamps. Reinterpreting saved data in
 // today's home zone could move a review to the following day or ISO year.
+// A midnight spring-forward gap starts the civil day at 01:00 local instead
+// of 00:00, so the first instant may be the 01:00 hour boundary.
 func savedWindow(data reviewData) (weekWindow, bool) {
 	from, fromErr := time.Parse(time.RFC3339, data.From)
 	to, toErr := time.Parse(time.RFC3339, data.To)
-	if fromErr != nil || toErr != nil || !to.After(from) || from.Hour() != 0 || from.Minute() != 0 ||
+	if fromErr != nil || toErr != nil || !to.After(from) || from.Hour() > 1 || from.Minute() != 0 ||
 		from.Second() != 0 || from.Nanosecond() != 0 || to.Second() != 0 || to.Nanosecond() != 0 {
 		return weekWindow{}, false
 	}

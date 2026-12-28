@@ -15,11 +15,13 @@ vi.hoisted(() => {
     removeEventListener() {},
   })) as typeof window.matchMedia;
 });
+const toastMock = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (original) => ({
   ...(await original<typeof import("../../ui/atoms")>()),
-  toast: vi.fn(),
+  toast: toastMock,
 }));
 import { initI18n, t } from "../../i18n";
+import { createPrng } from "../../test/mbt-engine";
 import { setCsrf, setTransport } from "../api";
 import { adminCatalog } from "../catalog";
 import { share } from "../store";
@@ -139,6 +141,7 @@ function jsonResponse(body: unknown, status = 200) {
 
 beforeEach(async () => {
   await initI18n("en", adminCatalog);
+  toastMock.mockClear();
   setCsrf("csrf-admin-1");
   share({ mesh: { role: "center", peers: [] } as never });
   host = document.createElement("div");
@@ -411,5 +414,329 @@ describe("Admin PublishedPages", () => {
     // Admin must never render any link or data-inspection button
     expect(host.querySelector('[data-action="open-state"]')).toBeNull();
     expect(host.innerHTML).not.toContain("/state");
+  });
+
+  it("blocks duplicate pause/resume/revoke/permanent-delete submits and suppresses post-unmount side effects", async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const clickSync = (el: HTMLElement) => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    };
+    const typeReason = (val: string) => {
+      const inputEl = document.body.querySelector<HTMLInputElement | HTMLTextAreaElement>('[role="dialog"] input, [role="dialog"] textarea')!;
+      const proto = inputEl instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(inputEl, val);
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    let state = structuredClone(SAMPLE_LIST);
+    let pauseCalls = 0;
+    let resumeCalls = 0;
+    let revokeCalls = 0;
+    let deleteCalls = 0;
+    let getCalls = 0;
+    const pauseGate = deferred<Response>();
+    const resumeGate = deferred<Response>();
+    const revokeGate = deferred<Response>();
+    const deleteGate = deferred<Response>();
+
+    setTransport((url, init) => {
+      const method = (init.method ?? "GET").toUpperCase();
+      const body = typeof init.body === "string" && init.body ? JSON.parse(init.body) : undefined;
+      if (url === "/api/v1/admin/artifacts" && method === "GET") {
+        getCalls++;
+        return jsonResponse(state);
+      }
+      if (url === "/api/v1/admin/artifacts/pause" && method === "PUT") {
+        if (body?.paused) {
+          pauseCalls++;
+          return pauseGate.promise;
+        }
+        resumeCalls++;
+        return resumeGate.promise;
+      }
+      if (url === "/api/v1/admin/artifacts/art_2/revoke" && method === "POST") {
+        revokeCalls++;
+        return revokeGate.promise;
+      }
+      if (url === "/api/v1/admin/artifacts/art_3/permanent-delete" && method === "POST") {
+        deleteCalls++;
+        return deleteGate.promise;
+      }
+      return jsonResponse({});
+    });
+
+    act(() => root.render(<PublishedPages />));
+    await flush();
+
+    // 1. Synchronous double-click on Confirm Pause must issue only one PUT /pause.
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="open-pause"]')!.click());
+    await flush();
+    const confirmPause = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-pause"]')!;
+    await act(async () => {
+      clickSync(confirmPause);
+      clickSync(confirmPause);
+    });
+    expect(pauseCalls).toBe(1);
+    await act(async () => pauseGate.resolve(new Response(JSON.stringify({ paused: true, pause_reason: "", pause_updated_at: "2026-12-06T20:00:00Z" }), { status: 200 })));
+    await flush();
+
+    // 2. Synchronous double-click on Resume must issue only one PUT /pause.
+    const resumeBtn = host.querySelector<HTMLButtonElement>('[data-action="resume-publishing"]')!;
+    await act(async () => {
+      clickSync(resumeBtn);
+      clickSync(resumeBtn);
+    });
+    expect(resumeCalls).toBe(1);
+    await act(async () => resumeGate.resolve(new Response(JSON.stringify({ paused: false, pause_reason: "", pause_updated_at: "2026-12-06T20:01:00Z" }), { status: 200 })));
+    await flush();
+
+    // 3. Synchronous double-click on Force Offline confirm must issue only one POST /revoke.
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="force-offline"][data-artifact-id="art_2"]')!.click());
+    await flush();
+    act(() => typeReason("Security audit"));
+    await flush();
+    const confirmRevoke = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-force-offline"]')!;
+    await act(async () => {
+      clickSync(confirmRevoke);
+      clickSync(confirmRevoke);
+    });
+    expect(revokeCalls).toBe(1);
+    await act(async () => revokeGate.resolve(new Response(JSON.stringify({ artifact_id: "art_2", status: "revoked", revision: 3, reason: "Security audit" }), { status: 200 })));
+    await flush();
+
+    // 4. Synchronous form submit + button click on Permanent Delete must issue only one POST /permanent-delete.
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="permanent-delete"][data-artifact-id="art_3"]')!.click());
+    await flush();
+    act(() => typeReason("Cleanup"));
+    await flush();
+    const form = document.body.querySelector<HTMLFormElement>('[role="dialog"] form')!;
+    const confirmDelete = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-permanent-delete"]')!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      clickSync(confirmDelete);
+    });
+    expect(deleteCalls).toBe(1);
+
+    // 5. Unmount while permanent delete is in flight and reject with 409: must NOT emit toast or reload.
+    toastMock.mockClear();
+    const getsBeforeUnmount = getCalls;
+    act(() => root.unmount());
+    await act(async () => deleteGate.resolve(new Response(JSON.stringify({ code: "revision_conflict", error: "stale revision" }), { status: 409 })));
+    await flush();
+    expect(toastMock).not.toHaveBeenCalled();
+    expect(getCalls).toBe(getsBeforeUnmount);
+  });
+
+  it("maintains single-flight kill-switch, revoke, and permanent-delete fencing across seeded interleavings", async () => {
+    const clickSync = (el: HTMLElement) => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    };
+    const typeReason = (val: string) => {
+      const inputEl = document.body.querySelector<HTMLInputElement | HTMLTextAreaElement>('[role="dialog"] input, [role="dialog"] textarea')!;
+      const proto = inputEl instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(inputEl, val);
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const hits = {
+      duplicatePauseBlocked: 0,
+      duplicateResumeBlocked: 0,
+      duplicateRevokeBlocked: 0,
+      duplicateDeleteBlocked: 0,
+      closeBlockedDuringFlight: 0,
+      unmountSettledSafely: 0,
+    };
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = createPrng(seed * 6133);
+      const state = structuredClone(SAMPLE_LIST);
+      state.artifacts.push({
+        ...SAMPLE_LIST.artifacts[2]!,
+        artifact_id: "art_4",
+        title: "Second Revoked Site",
+      });
+
+      interface PendingOp {
+        kind: "pause" | "resume" | "revoke" | "delete";
+        id?: string;
+        resolve: (r: Response) => void;
+        reject: (e: unknown) => void;
+      }
+
+      const pending: PendingOp[] = [];
+      let mounted = true;
+      let pauseWrites = 0;
+      let resumeWrites = 0;
+      let revokeWrites = 0;
+      let deleteWrites = 0;
+
+      setTransport((url, init) => {
+        const method = (init.method ?? "GET").toUpperCase();
+        const body = typeof init.body === "string" && init.body ? JSON.parse(init.body) : undefined;
+        if (url === "/api/v1/admin/artifacts" && method === "GET") return jsonResponse(state);
+        if (url === "/api/v1/admin/artifacts/pause" && method === "PUT") {
+          const isPause = Boolean(body?.paused);
+          if (isPause) pauseWrites++;
+          else resumeWrites++;
+          return new Promise<Response>((resolve, reject) => {
+            pending.push({ kind: isPause ? "pause" : "resume", resolve, reject });
+          });
+        }
+        const revokeMatch = /^\/api\/v1\/admin\/artifacts\/([^/]+)\/revoke$/.exec(url);
+        if (revokeMatch && method === "POST") {
+          revokeWrites++;
+          return new Promise<Response>((resolve, reject) => {
+            pending.push({ kind: "revoke", id: revokeMatch[1], resolve, reject });
+          });
+        }
+        const deleteMatch = /^\/api\/v1\/admin\/artifacts\/([^/]+)\/permanent-delete$/.exec(url);
+        if (deleteMatch && method === "POST") {
+          deleteWrites++;
+          return new Promise<Response>((resolve, reject) => {
+            pending.push({ kind: "delete", id: deleteMatch[1], resolve, reject });
+          });
+        }
+        return jsonResponse({});
+      });
+
+      act(() => root.render(<PublishedPages />));
+      await flush();
+
+      const settle = async (idx: number) => {
+        const [item] = pending.splice(idx, 1);
+        if (!item) return;
+        const fail = rng.bool(0.35);
+        toastMock.mockClear();
+        await act(async () => {
+          if (fail) {
+            if (item.kind === "delete" && rng.bool(0.5)) {
+              item.resolve(new Response(JSON.stringify({ code: "revision_conflict", error: "conflict" }), { status: 409 }));
+            } else {
+              item.reject(new Error(`${item.kind} fail`));
+            }
+          } else if (item.kind === "pause" || item.kind === "resume") {
+            state.paused = item.kind === "pause";
+            item.resolve(new Response(JSON.stringify({ paused: state.paused, pause_reason: "", pause_updated_at: "2026-12-06T20:00:00Z" }), { status: 200 }));
+          } else if (item.kind === "revoke") {
+            item.resolve(new Response(JSON.stringify({ artifact_id: item.id, status: "revoked", revision: 9, reason: "audit" }), { status: 200 }));
+          } else {
+            item.resolve(new Response(JSON.stringify({ artifact_id: item.id, deleted: true }), { status: 200 }));
+          }
+        });
+        await flush();
+        if (!mounted) {
+          expect(toastMock, `seed=${seed}: unmounted ${item.kind} emitted toast`).not.toHaveBeenCalled();
+          hits.unmountSettledSafely++;
+        }
+      };
+
+      for (let step = 0; step < 12; step++) {
+        if (seed % 2 === 0 && step >= 4 && pending.length > 0) break;
+        const roll = rng.next();
+        const hasDialog = document.body.querySelector('[role="dialog"]') !== null;
+        const hasPausePending = pending.some((p) => p.kind === "pause" || p.kind === "resume");
+        const hasRevokePending = pending.some((p) => p.kind === "revoke");
+        const hasDeletePending = pending.some((p) => p.kind === "delete");
+
+        if (hasDialog && pending.length === 0) {
+          const cancel = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === t("common.cancel"));
+          if (cancel) {
+            act(() => cancel.click());
+            await flush();
+          }
+          continue;
+        }
+
+        if (!hasDialog && roll < 0.3 && !hasPausePending) {
+          const openPause = host.querySelector<HTMLButtonElement>('[data-action="open-pause"]');
+          const resumeBtn = host.querySelector<HTMLButtonElement>('[data-action="resume-publishing"]');
+          if (openPause) {
+            act(() => openPause.click());
+            await flush();
+            const confirm = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-pause"]')!;
+            const cancel = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === t("common.cancel"))!;
+            const before = pauseWrites;
+            await act(async () => {
+              clickSync(confirm);
+              clickSync(confirm);
+              clickSync(cancel);
+            });
+            expect(pauseWrites).toBe(before + 1);
+            expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+            hits.duplicatePauseBlocked++;
+            hits.closeBlockedDuringFlight++;
+          } else if (resumeBtn) {
+            const before = resumeWrites;
+            await act(async () => {
+              clickSync(resumeBtn);
+              clickSync(resumeBtn);
+            });
+            expect(resumeWrites).toBe(before + 1);
+            hits.duplicateResumeBlocked++;
+          }
+        } else if (!hasDialog && roll < 0.55 && !hasRevokePending) {
+          const revokeBtns = [...host.querySelectorAll<HTMLButtonElement>('[data-action="force-offline"]')];
+          if (revokeBtns.length > 0) {
+            act(() => rng.pick(revokeBtns).click());
+            await flush();
+            act(() => typeReason("Audit action"));
+            await flush();
+            const confirm = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-force-offline"]')!;
+            const before = revokeWrites;
+            await act(async () => {
+              clickSync(confirm);
+              clickSync(confirm);
+            });
+            expect(revokeWrites).toBe(before + 1);
+            hits.duplicateRevokeBlocked++;
+          }
+        } else if (!hasDialog && roll < 0.8 && !hasDeletePending) {
+          const deleteBtns = [...host.querySelectorAll<HTMLButtonElement>('[data-action="permanent-delete"]')];
+          if (deleteBtns.length > 0) {
+            act(() => rng.pick(deleteBtns).click());
+            await flush();
+            act(() => typeReason("Retention purge"));
+            await flush();
+            const confirm = document.body.querySelector<HTMLButtonElement>('[data-action="confirm-permanent-delete"]')!;
+            const form = document.body.querySelector<HTMLFormElement>('[role="dialog"] form')!;
+            const before = deleteWrites;
+            await act(async () => {
+              form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+              clickSync(confirm);
+            });
+            expect(deleteWrites).toBe(before + 1);
+            hits.duplicateDeleteBlocked++;
+          }
+        } else if (pending.length > 0) {
+          await settle(rng.int(pending.length));
+        }
+      }
+
+      if (seed % 2 === 0 && pending.length > 0) {
+        mounted = false;
+        act(() => root.unmount());
+        while (pending.length > 0) await settle(0);
+      } else {
+        while (pending.length > 0) await settle(0);
+        mounted = false;
+        act(() => root.unmount());
+      }
+      root = createRoot(host);
+    }
+
+    expect(hits.duplicatePauseBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.duplicateResumeBlocked).toBeGreaterThanOrEqual(2);
+    expect(hits.duplicateRevokeBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.duplicateDeleteBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.closeBlockedDuringFlight).toBeGreaterThanOrEqual(4);
+    expect(hits.unmountSettledSafely).toBeGreaterThanOrEqual(2);
   });
 });

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,5 +49,31 @@ func TestModelRoutingsForTodoReturnsNewestBounded(t *testing.T) {
 	}
 	if nilRows, err := d.ModelRoutingsForTodo(ctx, "", 20); err != nil || nilRows != nil {
 		t.Fatalf("empty todo must short-circuit, got %+v err=%v", nilRows, err)
+	}
+}
+
+func TestModelRoutingSamplesUseTaskIndex(t *testing.T) {
+	ctx := t.Context()
+	d := open(t)
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Make a task lookup selective even in an otherwise empty test database.
+	if _, err := tx.Exec(ctx, `INSERT INTO model_routing (at,todo_id,plan_id,task_index,session_id,profile_id,active,tier,candidate,of,launcher,model,effort,reason,detail)
+    SELECT now(),'task-'||i,'',0,'','p',true,'dev',0,1,'','','','','{}' FROM generate_series(1,2048) i`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "ANALYZE model_routing"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	var plan []byte
+	if err := tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+modelRoutingSamplesSQL, "dev", now.AddDate(0, 0, -14), now, 2000, DoneByReview).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(plan), "model_routing_todo") {
+		t.Fatal("per-round lookup cannot use the partial task index")
 	}
 }

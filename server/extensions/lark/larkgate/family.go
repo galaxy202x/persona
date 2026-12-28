@@ -48,16 +48,16 @@ func (g Classifier) CommandFamily(method, path string) string {
 // --data, --text and --json) never participate, so a send cannot hide inside a parameter or a body. Matching is
 // intentionally broad on the im domain; an ambiguous name fails closed and stays behind confirmation.
 var messageSendCLIPatterns = []func(string) bool{
-	// Shortcut form: `im +messages-send`, `im +messages-reply`, `im +send-dm`, ...
-	routePattern(`^CLI /im/\+[^/]*(?:send|reply|forward)[^/]*(?:/|$)`),
-	// Generated resource form: `im messages create|reply|send|forward|merge_forward|urgent`. The urgent action has
-	// identity-specific suffixes (`urgent_app`, `urgent_phone`, `urgent_sms`), so allow one `_<verb>` suffix.
-	routePattern(`^CLI /im/messages/(?:create|reply|send|forward|merge_forward)(?:/|$)`),
+	// Shortcut form: `im +messages-send`, `im +messages-reply`, `im +send-dm`, `im +messages-urgent`, ...
+	routePattern(`^CLI /im/\+[^/]*(?:send|reply|forward|urgent)[^/]*(?:/|$)`),
+	// Generated resource form: `im messages create|reply|send|forward|merge_forward|urgent`, `im batch_messages create|send`.
+	// The urgent action has identity-specific suffixes (`urgent_app`, `urgent_phone`, `urgent_sms`), so allow one `_<verb>` suffix.
+	routePattern(`^CLI /im/(?:messages|batch_messages)/(?:create|reply|send|forward|merge_forward)(?:/|$)`),
 	routePattern(`^CLI /im/messages/urgent(?:[_-][a-z]+)?(?:/|$)`),
-	// A message id as a positional segment followed by an action: `im messages <id> reply`.
-	routePattern(`^CLI /im/messages/[^/]+/(?:reply|forward|send)(?:/|$)`),
-	// Thread forwarding and any `<resource>/<send|reply|forward>` action under im.
-	routePattern(`^CLI /im/threads/forward(?:/|$)`),
+	// A message id as a positional segment followed by an action: `im messages <id> reply|forward|send|merge_forward|urgent*`.
+	routePattern(`^CLI /im/messages/[^/]+/(?:reply|forward|send|merge_forward|urgent(?:[_-][a-z]+)?)(?:/|$)`),
+	// Thread forwarding (with or without a positional thread id) and any `<resource>/<send|reply|forward>` action under im.
+	routePattern(`^CLI /im/threads/(?:[^/]+/)?forward(?:/|$)`),
 	routePattern(`^CLI /im/[^/]+/(?:send|reply|forward)(?:/|$)`),
 }
 

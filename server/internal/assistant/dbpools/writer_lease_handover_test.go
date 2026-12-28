@@ -1540,3 +1540,188 @@ func TestHandoverRestoreFailureAbortsProbationAndPreservesTakeBackReplayPostgres
 		}
 	})
 }
+
+type stubHandoverStore struct {
+	mu              sync.Mutex
+	lease           *db.ManagerWriterLease
+	takeBackFn      func(holder, takebackToken string, ttl time.Duration) (*db.ManagerWriterLease, error)
+	releaseCalled   atomic.Int32
+	overlayDisabled atomic.Int32
+}
+
+func (s *stubHandoverStore) AcquireManagerWriterLease(_ context.Context, holder string, _ time.Duration) (*db.ManagerWriterLease, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := &db.ManagerWriterLease{Holder: holder, Token: "tok-1", Epoch: 1}
+	s.lease = l
+	cp := *l
+	return &cp, nil
+}
+
+func (s *stubHandoverStore) RenewManagerWriterLease(_ context.Context, _ *db.ManagerWriterLease, _ time.Duration) error {
+	return nil
+}
+
+func (s *stubHandoverStore) ReclaimManagerWriterLease(_ context.Context, _ *db.ManagerWriterLease, _ time.Duration) error {
+	return nil
+}
+
+func (s *stubHandoverStore) ReleaseManagerWriterLease(_ context.Context, _ *db.ManagerWriterLease) error {
+	s.releaseCalled.Add(1)
+	return nil
+}
+
+func (s *stubHandoverStore) SetWriterLease(lease *db.ManagerWriterLease) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lease == nil {
+		s.lease = nil
+		return
+	}
+	cp := *lease
+	s.lease = &cp
+}
+
+func (s *stubHandoverStore) WriterLease() *db.ManagerWriterLease {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lease == nil {
+		return nil
+	}
+	cp := *s.lease
+	return &cp
+}
+
+func (s *stubHandoverStore) HandoverManagerWriterLease(_ context.Context, _ *db.ManagerWriterLease, _, _ string, _ time.Duration) error {
+	return nil
+}
+
+func (s *stubHandoverStore) AdoptManagerWriterLease(_ context.Context, _, _ string, _ time.Duration) (*db.ManagerWriterLease, error) {
+	return nil, errors.New("unused")
+}
+
+func (s *stubHandoverStore) ConfirmManagerWriterLease(_ context.Context, _ *db.ManagerWriterLease, _ []db.SettingOverlayOp) error {
+	return nil
+}
+
+func (s *stubHandoverStore) TakeBackManagerWriterLease(_ context.Context, holder, takebackToken string, ttl time.Duration) (*db.ManagerWriterLease, error) {
+	s.mu.Lock()
+	fn := s.takeBackFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(holder, takebackToken, ttl)
+	}
+	return &db.ManagerWriterLease{Holder: holder, Token: "tok-tb", Epoch: 2}, nil
+}
+
+func (s *stubHandoverStore) EnableProbationOverlay(...string) {}
+func (s *stubHandoverStore) DisableProbationOverlay()         { s.overlayDisabled.Add(1) }
+func (s *stubHandoverStore) ProbationOverlayEnabled() bool    { return false }
+
+func TestHandoverControllerHandleAbortPreservesStateOnFailure(t *testing.T) {
+	t.Run("transient_takeback_error_preserves_prepared_for_retry", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		st := &stubHandoverStore{}
+		sess, err := StartWriterLeaseSession(ctx, st, "parent-abort-retry", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.StopAndRelease()
+
+		coord := NewHandoverCoordinator(st, sess, nil, "parent-abort-retry", 5*time.Second).
+			WithForceEnabled(true).
+			WithSnapshotHooks(func(context.Context, string, string) (int64, error) { return 7, nil }, nil)
+		ctrl := NewHandoverController(coord)
+
+		prepRep, err := ctrl.HandlePrepare(ctx, assistantwire.ManagerHandoverPrepareRequest{Reason: "hub_update"})
+		if err != nil || !prepRep.OK || !ctrl.Prepared() {
+			t.Fatalf("HandlePrepare = %+v err=%v prepared=%v", prepRep, err, ctrl.Prepared())
+		}
+
+		// First abort hits a transient DB error.
+		transientErr := errors.New("connection reset by peer")
+		st.mu.Lock()
+		st.takeBackFn = func(string, string, time.Duration) (*db.ManagerWriterLease, error) {
+			return nil, transientErr
+		}
+		st.mu.Unlock()
+
+		_, err = ctrl.HandleAbort(ctx, assistantwire.ManagerHandoverAbortRequest{Generation: 7, Reason: "switch_failed"})
+		if !errors.Is(err, transientErr) {
+			t.Fatalf("first HandleAbort err = %v, want %v", err, transientErr)
+		}
+		if !ctrl.Prepared() {
+			t.Fatal("HandleAbort wiped prepared state after transient TakeBack failure; retry is impossible")
+		}
+		if !sess.skipRelease.Load() {
+			t.Fatal("HandleAbort cleared skipRelease despite failed TakeBack")
+		}
+
+		// Retry after DB recovers must reclaim the lease and reopen the parent.
+		st.mu.Lock()
+		st.takeBackFn = func(holder, _ string, _ time.Duration) (*db.ManagerWriterLease, error) {
+			return &db.ManagerWriterLease{Holder: holder, Token: "tok-reclaimed", Epoch: 2}, nil
+		}
+		st.mu.Unlock()
+
+		abortRep, err := ctrl.HandleAbort(ctx, assistantwire.ManagerHandoverAbortRequest{Generation: 7, Reason: "switch_failed_retry"})
+		if err != nil || !abortRep.OK || abortRep.Epoch != 2 {
+			t.Fatalf("retry HandleAbort = %+v err=%v, want OK=true Epoch=2", abortRep, err)
+		}
+		if ctrl.Prepared() {
+			t.Fatal("HandleAbort left prepared set after successful TakeBack")
+		}
+		if sess.skipRelease.Load() {
+			t.Fatal("HandleAbort left skipRelease=true after successful TakeBack")
+		}
+	})
+
+	t.Run("lease_lost_keeps_skip_release_on_shutdown", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		st := &stubHandoverStore{}
+		var lost atomic.Int32
+		sess, err := StartWriterLeaseSession(ctx, st, "parent-abort-lost", 5*time.Second, 20*time.Millisecond, time.Second, func() {
+			lost.Add(1)
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		coord := NewHandoverCoordinator(st, sess, nil, "parent-abort-lost", 5*time.Second).
+			WithForceEnabled(true).
+			WithSnapshotHooks(func(context.Context, string, string) (int64, error) { return 8, nil }, nil)
+		ctrl := NewHandoverController(coord)
+
+		if _, err := ctrl.HandlePrepare(ctx, assistantwire.ManagerHandoverPrepareRequest{Reason: "hub_update"}); err != nil {
+			t.Fatalf("HandlePrepare: %v", err)
+		}
+
+		// Successor already confirmed before abort arrived: TakeBack reports ErrWriterLeaseLost.
+		st.mu.Lock()
+		st.takeBackFn = func(string, string, time.Duration) (*db.ManagerWriterLease, error) {
+			return nil, db.ErrWriterLeaseLost
+		}
+		st.mu.Unlock()
+
+		_, err = ctrl.HandleAbort(ctx, assistantwire.ManagerHandoverAbortRequest{Generation: 8, Reason: "switch_timeout"})
+		if !errors.Is(err, db.ErrWriterLeaseLost) {
+			t.Fatalf("HandleAbort err = %v, want ErrWriterLeaseLost", err)
+		}
+		if ctrl.Prepared() {
+			t.Fatal("HandleAbort kept prepared state after ErrWriterLeaseLost")
+		}
+		if !sess.skipRelease.Load() {
+			t.Fatal("HandleAbort cleared skipRelease after ErrWriterLeaseLost")
+		}
+		if lost.Load() != 1 {
+			t.Fatalf("onLost calls = %d, want 1", lost.Load())
+		}
+
+		sess.StopAndRelease()
+		if st.releaseCalled.Load() != 0 {
+			t.Fatalf("StopAndRelease called ReleaseManagerWriterLease %d time(s) after superseded handover", st.releaseCalled.Load())
+		}
+	})
+}

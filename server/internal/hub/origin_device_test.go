@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -29,7 +30,7 @@ func TestOriginDeviceIDFromPrincipal(t *testing.T) {
 		{"pairing code", principal{ID: "pair_deadbeef", Role: roleFull, PairHash: "hash"}, ""},
 		{"extension token", principal{ID: "extension:sample", Role: roleExtension, Extension: "sample"}, ""},
 		{"machine link", principal{ID: "dev_link1", Role: roleLink}, ""},
-		{"peer token", principal{ID: "dev_peer1", Role: rolePeer}, ""},
+		{"peer token", principal{ID: "dev_peer1", Role: federation.RolePeer}, ""},
 		{"read-only session", principal{ID: "dev_ro1", Role: roleReadOnly}, ""},
 		{"admin session", principal{ID: "admin", Role: "admin"}, ""},
 	}

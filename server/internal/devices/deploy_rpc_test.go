@@ -43,6 +43,8 @@ type updatingNode struct {
 	incomplete          bool
 	background          bool
 	sessions            []proto.Session // when set, what sessions.list answers
+	nullSessions        bool            // answer {"sessions":null}, as nodes up to v0.24 do for an empty inventory
+	omitSessions        bool            // answer without a sessions member: the list is unknown
 	updateBusy          *bool           // with sessions: the node's update_busy (nil leaves it out)
 	installErr          error
 	commitDelay         time.Duration // how long commit takes before it answers (a scanned first self-check)
@@ -65,6 +67,20 @@ func (n *updatingNode) handle(_ context.Context, method string, params json.RawM
 		}
 		if n.sessionErr != nil {
 			return nil, n.sessionErr
+		}
+		if n.omitSessions {
+			reply := map[string]any{}
+			if n.updateBusy != nil {
+				reply["update_busy"] = *n.updateBusy
+			}
+			return reply, nil
+		}
+		if n.nullSessions {
+			reply := map[string]any{"sessions": nil}
+			if n.updateBusy != nil {
+				reply["update_busy"] = *n.updateBusy
+			}
+			return reply, nil
 		}
 		if n.sessions != nil {
 			if n.updateBusy != nil {
@@ -722,6 +738,38 @@ func TestIncompleteListNeverPermitsUpdate(t *testing.T) {
 		n.mu.Unlock()
 		if busy, err := m.nodeUpdateBusy(t.Context(), false); busy || err != nil {
 			t.Errorf("fresh, empty response did not recover: %t %v", busy, err)
+		}
+	}
+}
+
+func TestExplicitNullSessionListIsCompleteEmptyInventory(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		_, m, n, _ := linkedDeployFixture(t, kindLink)
+		m.mu.Lock()
+		m.info.Capabilities = append(m.info.Capabilities, nodeproto.NodeUpdateIdle)
+		m.mu.Unlock()
+		n.mu.Lock()
+		if omit {
+			n.omitSessions = true // a reply without the member is still unknown
+		} else {
+			n.nullSessions = true // nodes through v0.24 encode an empty list as null
+			n.updateBusy = new(false)
+		}
+		n.mu.Unlock()
+		if omit {
+			if busy, err := m.nodeUpdateBusy(t.Context(), false); err != nil || !busy {
+				t.Errorf("missing sessions member must keep the update busy: busy=%v err=%v", busy, err)
+			}
+			if holders, err := m.stdioRestartHolders(t.Context()); err != nil || !holders.busy() {
+				t.Errorf("missing sessions member must hold the restart: %+v err=%v", holders, err)
+			}
+			continue
+		}
+		if busy, err := m.nodeUpdateBusy(t.Context(), false); err != nil || busy {
+			t.Errorf("explicit null empty list must not hold the legacy commit: busy=%v err=%v", busy, err)
+		}
+		if holders, err := m.stdioRestartHolders(t.Context()); err != nil || holders.busy() {
+			t.Errorf("explicit null empty list must not hold the restart: %+v err=%v", holders, err)
 		}
 	}
 }

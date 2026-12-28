@@ -120,4 +120,67 @@ func TestGuardAsideImages(t *testing.T) {
 			t.Fatalf("got %d %v, want 501 inbox_handoff_images_unsupported", w.Code, out)
 		}
 	})
+
+	t.Run("legacy manager rejects image-bearing decision reply with 501 and delivered none", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/todos/t1/asks/todo:decision@now/answer", bytes.NewBufferString(withImg))
+		w := httptest.NewRecorder()
+		if httpauth.GuardDecisionReplyImages(w, r, false) {
+			t.Fatal("expected refusal")
+		}
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if w.Code != http.StatusNotImplemented || out["code"] != "decision_reply_images_unsupported" || out["delivered"] != "none" {
+			t.Fatalf("got %d %v, want 501 decision_reply_images_unsupported with delivered=none", w.Code, out)
+		}
+	})
+
+	t.Run("legacy manager passes image-less decision reply and restores body", func(t *testing.T) {
+		payload := `{"text":"go ahead"}`
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/todos/t1/asks/todo:decision@now/answer", bytes.NewBufferString(payload))
+		w := httptest.NewRecorder()
+		if !httpauth.GuardDecisionReplyImages(w, r, false) {
+			t.Fatalf("expected allow, got %d %s", w.Code, w.Body.String())
+		}
+		got, err := io.ReadAll(r.Body)
+		if err != nil || string(got) != payload {
+			t.Fatalf("restored body = %q (err=%v), want %q", got, err, payload)
+		}
+	})
+
+	t.Run("legacy manager rejects non-array images with 400 and delivered none", func(t *testing.T) {
+		for _, payload := range []string{`{"text":"ok","images":{"mime":"image/png"}}`, `{"text":"ok","images":"oops"}`, `{"text":"ok","images":42}`} {
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/todos/t1/asks/todo:decision@now/answer", bytes.NewBufferString(payload))
+			w := httptest.NewRecorder()
+			if httpauth.GuardDecisionReplyImages(w, r, false) {
+				t.Fatalf("expected 400 refusal for %s", payload)
+			}
+			var out map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &out)
+			if w.Code != http.StatusBadRequest || out["delivered"] != "none" {
+				t.Fatalf("payload %s: got %d %v, want 400 with delivered=none", payload, w.Code, out)
+			}
+		}
+	})
+
+	t.Run("legacy manager passes null or empty images and restores body", func(t *testing.T) {
+		for _, payload := range []string{`{"text":"ok","images":null}`, `{"text":"ok","images":[]}`} {
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/todos/t1/asks/todo:decision@now/answer", bytes.NewBufferString(payload))
+			w := httptest.NewRecorder()
+			if !httpauth.GuardDecisionReplyImages(w, r, false) {
+				t.Fatalf("expected allow for %s, got %d %s", payload, w.Code, w.Body.String())
+			}
+			got, err := io.ReadAll(r.Body)
+			if err != nil || string(got) != payload {
+				t.Fatalf("restored body = %q (err=%v), want %q", got, err, payload)
+			}
+		}
+	})
+
+	t.Run("capable manager passes image-bearing decision reply", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/todos/t1/asks/todo:decision@now/answer", bytes.NewBufferString(withImg))
+		w := httptest.NewRecorder()
+		if !httpauth.GuardDecisionReplyImages(w, r, true) {
+			t.Fatalf("expected allow, got %d %s", w.Code, w.Body.String())
+		}
+	})
 }

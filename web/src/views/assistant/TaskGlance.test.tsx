@@ -34,6 +34,39 @@ function makeGlance(who: GlanceWho, state: TaskGlance["state"] = "prerequisite")
   };
 }
 
+function renderCard(due: TaskGlance["due"]) {
+  const glance: TaskGlance = {
+    ...makeGlance({ runtime: "Claude Code", more: 0 }),
+    due,
+    checks: { met: 0, total: 5 },
+  };
+  act(() => root.render(<TaskGlanceCard glance={glance} />));
+}
+
+describe("task deadline chips", () => {
+  it.each([
+    ["zh-Hans", "原截止 12月28日 03:58", "下次复查 12月28日 20:00"],
+    ["en", "Originally due Dec 28, 03:58", "Next check Dec 28, 20:00"],
+    ["ja", "元の期限 12月28日 03:58", "次回確認 12月28日 20:00"],
+  ])("keeps long %s deadline and recheck chips inside the card", async (lang, original, recheck) => {
+    await initI18n(lang);
+    renderCard({
+      over: false,
+      held: true,
+      text: original,
+      recheck,
+      originalText: "Overdue by 8 hours",
+    });
+    const card = host.querySelector<HTMLElement>('[data-testid="task-glance"]')!;
+    const due = host.querySelector<HTMLElement>('[data-testid="task-glance-due"]')!;
+    expect(card).toBeTruthy();
+    expect(due.className).toContain("min-w-0");
+    expect(due.className).toContain("max-w-full");
+    expect(due.textContent).toContain(original);
+    expect(due.textContent).toContain(recheck);
+  });
+});
+
 describe("TaskGlanceCard planned execution summary (#42252)", () => {
   it.each([
     ["zh-Hans", "将由 @dev · Codex · GPT-5.4 (Medium) 来做", "原计划由 @dev · Codex · GPT-5.4 (Medium) 来做"],

@@ -13,10 +13,13 @@ import {
   applyPinChangeToSidebarConfig,
   conversationPinsSupported,
   effectiveConversationPins,
+  isConversationGrouped,
   isConversationPinned,
   mapConversationPinErrorCode,
-  matchesConversationPin
+  matchesConversationPin,
+  stripConversationGroupTags
 } from '../core/ConversationPins';
+import { withConversationTags } from '../models/ConversationMembership';
 import type { ChatActionEntry } from './SessionReviewMenu';
 import { deviceLookInterfaceTint, deviceLookSelectedFilterInk, deviceLookSurface, usesSystemStyleColors } from '../core/DeviceLook';
 import { phoneInterfaceStyleID } from '../core/PhoneInterfaceStyle';
@@ -70,7 +73,12 @@ export function canDeleteConversationRecord(
   const isBgSupervisor = (!!bgSupervisor && sid === bgSupervisor) ||
     Wire.text(data, 'role') === 'background_supervisor' || Wire.bool(data, 'background_supervisor');
   const isDirLead = leaders.includes(sid) || Wire.bool(data, 'direction_lead') || Wire.text(data, 'role') === 'direction_lead';
-  const isPinned = matchesConversationPin(effectiveConversationPins(cfg), sid, row.machine);
+  const isArchived = Wire.bool(data, 'archived');
+  const rowTags = Wire.strings(data, 'tags');
+  // Archived chats keep their stored tags, so only unarchived chats belong to an active sidebar group.
+  const isGrouped = !isArchived && isConversationGrouped(cfg, rowTags);
+  const groupedIds = isGrouped ? new Set<string>([sid]) : undefined;
+  const isPinned = matchesConversationPin(effectiveConversationPins(cfg, groupedIds), sid, row.machine);
   const rawQueued = data['queued'];
   const hasQueued = (Array.isArray(rawQueued) && (rawQueued as Object[]).length > 0) ||
     Wire.number(data, 'queued', 0) > 0 || Wire.bool(data, 'queued');
@@ -84,6 +92,8 @@ export function canDeleteConversationRecord(
     isBackgroundSupervisor: isBgSupervisor,
     isDirectionLead: isDirLead,
     isPinned,
+    isGrouped,
+    archived: isArchived,
     state: row.state || Wire.text(data, 'state'),
     status: Wire.text(data, 'status'),
     busy: extraBusy,
@@ -128,7 +138,21 @@ function runSelectedConversationAction(
   if (!owner.owns(generation, scope)) return;
   execute().then(() => {
     if (!owner.owns(generation, scope)) return;
-    owner.sidebarConfig = JSON.stringify(applyLocal(Wire.parse(owner.sidebarConfig)));
+    const currentCfg = Wire.parse(owner.sidebarConfig);
+    const nextCfg = applyLocal(currentCfg);
+    owner.sidebarConfig = JSON.stringify(nextCfg);
+    const targetSid = (row.session || row.id || '').trim();
+    if (pinRoute && targetSid && isConversationPinned(nextCfg, targetSid)) {
+      let changed = false;
+      const updatedRows = owner.conversations.map((item: ResourceRow): ResourceRow => {
+        if ((item.session || item.id) !== targetSid || item.machine !== row.machine) return item;
+        const nextTags = stripConversationGroupTags(nextCfg, Wire.strings(item.readData(), 'tags'));
+        const updated = withConversationTags(item, nextTags);
+        if (updated !== item) changed = true;
+        return updated;
+      });
+      if (changed) owner.conversations = updatedRows;
+    }
     Haptics.success();
     toastCenter.success(tr(successKey));
     owner.refreshAssistantSettings().catch(() => {});
@@ -166,7 +190,7 @@ export function buildWave40ChatActions(
     const manager = (row.manager || owner.profile.manager || owner.rosterDefaultId || '').trim();
     const isExternal = Wire.bool(selectedData, 'external');
     const pinsOk = conversationPinsSupported(cfg);
-    const isPin = isConversationPinned(cfg, sid);
+    const isPin = isConversationPinned(cfg, sid, Wire.strings(selectedData, 'tags'));
     const admit = (): boolean => owner.owns(generation, scope);
     if (pinsOk && !isExternal) {
       sheets.push({

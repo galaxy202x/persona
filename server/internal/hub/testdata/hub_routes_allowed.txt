@@ -146,7 +146,7 @@ GET {devicewire.DevelopmentPackagesPath}/{commit}/{version}/{file}
 GET {devicewire.RelayPath}
 GET {link.Path}
 GET {link.StreamPath}
-GET {peerPath}
+GET {federation.PeerPath}
 GET /i/{code}
 GET /i/{code}/docker
 PATCH /api/v1/looks/uploads/{id} # the hub keeps the looks: personas/ is its own directory (look_uploads.go)
@@ -288,7 +288,7 @@ POST /api/v1/sessions/{mid}/{sid}/rewind
 POST /api/v1/sessions/{mid}/{sid}/screen/before
 POST /api/v1/sessions/{mid}/{sid}/seen
 POST {bus.JoinPath}
-POST {peerPairPath}
+POST {federation.PeerPairPath}
 PUT /api/v1/admin/hub
 PUT /api/v1/admin/machines/{id}
 PUT /api/v1/admin/network/access

@@ -1,9 +1,7 @@
 package hub
 
 import (
-	"context"
 	"net/http"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -137,7 +135,6 @@ func (h *Hub) meetingSpeakersFeatures() []string {
 // defaultManagerNames: the default manager (the one the recordings' routes go to) is connected and named capability
 // in its hello.
 func (h *Hub) defaultManagerNames(capability string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	return h.archiveManagerHas(h.defaultOwner(ctx), capability) == http.StatusOK
+	id, _, _, _ := h.defaultManagerFeaturesState()
+	return h.archiveManagerHas(id, capability) == http.StatusOK
 }

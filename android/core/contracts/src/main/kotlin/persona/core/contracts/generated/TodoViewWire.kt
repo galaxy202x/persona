@@ -394,8 +394,9 @@ data class TodoRunRef(
 
 /**
  * What an ask wants from the owner. The to-do's own asks: decision, verify (Check the result), retry (a start that
- * failed), signin, steps_proposed, duplicate. A run's asks: question, plan, tool (an approval), secret, form. Open: a
- * newer hub may send other values.
+ * failed), signin, steps_proposed, duplicate. A run's asks: question, plan, tool (an approval), secret, form,
+ * terminal (it waits, no card can be answered here and it did not say what it asks: its terminal does). Open: a newer
+ * hub may send other values.
  */
 object OwnerAskKind {
     const val DECISION = "decision"
@@ -409,7 +410,8 @@ object OwnerAskKind {
     const val TOOL = "tool"
     const val SECRET = "secret"
     const val FORM = "form"
-    val ALL = listOf("decision", "verify", "retry", "signin", "steps_proposed", "duplicate", "question", "plan", "tool", "secret", "form")
+    const val TERMINAL = "terminal"
+    val ALL = listOf("decision", "verify", "retry", "signin", "steps_proposed", "duplicate", "question", "plan", "tool", "secret", "form", "terminal")
 }
 
 /**
@@ -452,11 +454,11 @@ object OwnerAskLockscreen {
 
 /**
  * Why a decision card's offer whose reason is unverified could not be verified, so the card can say what to do:
- * agent_unknown, computer_offline and target_unresolved as on a plan's row (PlanUnverifiedCause); agent_settings, the
- * agent's own settings decide its permission, so there is no mode Persona could grant; card_outdated, the task's
- * conversation or folder is no longer the one the card was raised for. Closed: a client decodes a value a newer hub
- * sends as unknown and shows its generic sentence. A value this app does not know decodes to Unknown with the raw
- * value, and encodes back as it came.
+ * agent_unknown, computer_offline, launch_failed and target_unresolved as on a plan's row (PlanUnverifiedCause);
+ * agent_settings, the agent's own settings decide its permission, so there is no mode Persona could grant;
+ * card_outdated, the task's conversation or folder is no longer the one the card was raised for. Closed: a client
+ * decodes a value a newer hub sends as unknown and shows its generic sentence. A value this app does not know decodes
+ * to Unknown with the raw value, and encodes back as it came.
  */
 @Serializable(with = OfferUnverifiedCauseSerializer::class)
 sealed interface OfferUnverifiedCause {
@@ -465,6 +467,7 @@ sealed interface OfferUnverifiedCause {
     data object AgentUnknown : OfferUnverifiedCause { override val raw: String = "agent_unknown" }
     data object AgentSettings : OfferUnverifiedCause { override val raw: String = "agent_settings" }
     data object ComputerOffline : OfferUnverifiedCause { override val raw: String = "computer_offline" }
+    data object LaunchFailed : OfferUnverifiedCause { override val raw: String = "launch_failed" }
     data object TargetUnresolved : OfferUnverifiedCause { override val raw: String = "target_unresolved" }
     data object CardOutdated : OfferUnverifiedCause { override val raw: String = "card_outdated" }
 
@@ -472,12 +475,13 @@ sealed interface OfferUnverifiedCause {
     data class Unknown(override val raw: String) : OfferUnverifiedCause
 
     companion object {
-        val ALL: List<OfferUnverifiedCause> = listOf(OfferUnverifiedCause.AgentUnknown, OfferUnverifiedCause.AgentSettings, OfferUnverifiedCause.ComputerOffline, OfferUnverifiedCause.TargetUnresolved, OfferUnverifiedCause.CardOutdated)
+        val ALL: List<OfferUnverifiedCause> = listOf(OfferUnverifiedCause.AgentUnknown, OfferUnverifiedCause.AgentSettings, OfferUnverifiedCause.ComputerOffline, OfferUnverifiedCause.LaunchFailed, OfferUnverifiedCause.TargetUnresolved, OfferUnverifiedCause.CardOutdated)
 
         fun of(raw: String): OfferUnverifiedCause = when (raw) {
             "agent_unknown" -> OfferUnverifiedCause.AgentUnknown
             "agent_settings" -> OfferUnverifiedCause.AgentSettings
             "computer_offline" -> OfferUnverifiedCause.ComputerOffline
+            "launch_failed" -> OfferUnverifiedCause.LaunchFailed
             "target_unresolved" -> OfferUnverifiedCause.TargetUnresolved
             "card_outdated" -> OfferUnverifiedCause.CardOutdated
             else -> OfferUnverifiedCause.Unknown(raw)
@@ -1227,10 +1231,30 @@ object TodoAskAnswerOutcome {
 }
 
 /**
+ * One image attached to the owner's custom decision reply (TodoAskAnswer.images): base64-encoded image bytes and
+ * their declared MIME type, validated by the manager before persistence and delivery.
+ */
+@Serializable
+data class TodoAskAnswerImage(
+    /**
+     * Declared MIME type of the image (image/png, image/jpeg, image/webp or image/gif).
+     */
+    val mime: String = "",
+    /**
+     * Standard base64-encoded image bytes.
+     */
+    val data: String = "",
+    /**
+     * Optional filename supplied by the client for display and fallback notes.
+     */
+    val name: String? = null,
+)
+
+/**
  * The body of POST /api/v1/todos/{id}/asks/{ask}/answer (#10465), the answer to one of the to-do's own asks, named by
- * its view's ask id: at most one of option, response, text and outcome. None is the ask's one action: a failed start
- * started again, a conclusion that says the work cannot be done acknowledged. A run's ask is answered at its card,
- * not here. The operation's id is the X-Persona-Op-Id header, never the body.
+ * its view's ask id: at most one of option, response, text/images (custom reply) and outcome. None is the ask's one
+ * action: a failed start started again, a conclusion that says the work cannot be done acknowledged. A run's ask is
+ * answered at its card, not here. The operation's id is the X-Persona-Op-Id header, never the body.
  */
 @Serializable
 data class TodoAskAnswer(
@@ -1257,8 +1281,13 @@ data class TodoAskAnswer(
      */
     val text: String? = null,
     /**
-     * With a text answer and collaboration roles enabled, the runtime explicitly requested for a new worker if the
-     * existing session cannot continue. Does not switch a live or resumed session.
+     * Optional images attached to a custom decision reply (alone or with text; mutually exclusive with option,
+     * response and outcome). Requires the decision_reply_images capability.
+     */
+    val images: List<TodoAskAnswerImage>? = null,
+    /**
+     * With a custom reply (text and/or images) and collaboration roles enabled, the runtime explicitly requested for
+     * a new worker if the existing session cannot continue. Does not switch a live or resumed session.
      */
     @SerialName("successor_runtime") val successorRuntime: String? = null,
     val outcome: String? = null,

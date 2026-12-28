@@ -119,12 +119,14 @@ func newPlugin(form settingsForm, key string, lang string, logger *log.Logger) *
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
+	trimmed := strings.TrimSpace(key)
 	return &Plugin{
 		form:   form,
-		key:    strings.TrimSpace(key),
+		key:    trimmed,
 		lang:   language(lang, "en"),
 		logger: logger,
 		client: newAPIClient(),
+		board:  board{print: fingerprint(trimmed, form)},
 	}
 }
 

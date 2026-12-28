@@ -302,6 +302,39 @@
       }
     },
     {
+      "name": "provenance and revision fields, and a concern note (#34278)",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskList",
+        "value": {
+          "tasks": [
+            {
+              "manager": "assistant",
+              "id": "task-provenance",
+              "title": "Draft the release notes",
+              "phase": "idle",
+              "updated_at": "2026-01-12T10:00:00Z",
+              "direction_id": "conversation-1",
+              "state_revision": 7,
+              "owner_requested": true,
+              "inbox_item": "inbox-1",
+              "split_from": "task-source",
+              "merged_into": "task-target"
+            },
+            {
+              "manager": "assistant",
+              "id": "task-concern",
+              "title": "Keep an eye on the release",
+              "phase": "idle",
+              "updated_at": "2026-01-12T09:00:00Z",
+              "kind": "concern"
+            }
+          ],
+          "counts": {"open": 2, "closed": 0, "needs_you": 0}
+        }
+      }
+    },
+    {
       "name": "priorities cover the closed high/normal/low set and omit the default (#34745)",
       "schema": "task-core",
       "expected": {

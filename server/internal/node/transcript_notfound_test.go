@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -34,7 +35,7 @@ func notFoundReason(err error) string {
 func TestReadsOfAnUnknownSessionAreNotFound(t *testing.T) {
 	home := t.TempDir()
 	n := &Node{home: home, paths: map[string]string{}, files: map[string]*transcript.File{},
-		agents: map[string]host.Agent{}, state: &stateFile{Sessions: map[string]sessionState{}}}
+		panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}}}
 	const unknown = "99999999-2222-3333-4444-555555555555"
 	const words = "transcript for session " + unknown + " not found"
 	for _, method := range []string{"session.items", "session.item", "session.image", "session.visualization"} {

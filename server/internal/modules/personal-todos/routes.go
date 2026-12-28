@@ -1,6 +1,7 @@
 package personaltodos
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,6 +144,11 @@ func (s service) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s service) fromSource(w http.ResponseWriter, r *http.Request) {
+	scope, ok := sourceScope(r)
+	if !ok {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
 	if s.source == nil {
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
@@ -149,11 +156,6 @@ func (s service) fromSource(w http.ResponseWriter, r *http.Request) {
 	var in assistantwire.SourceTodoRequest
 	if err := decodeBody(w, r, &in); err != nil {
 		writeDecodeError(w, err)
-		return
-	}
-	scope, ok := sourceScope(r)
-	if !ok {
-		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return
 	}
 	reply, err := s.source.CreateFromSource(r.Context(), scope, in)
@@ -164,28 +166,72 @@ func (s service) fromSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, reply)
 }
 
+// singleExtensionHeader mirrors assistantwire.SingleRoleHeader across canonical
+// and non-canonical keys, failing closed on duplicate, empty, comma-joined,
+// whitespace-containing, or control-character values.
+func singleExtensionHeader(r *http.Request) (value string, present, valid bool) {
+	total := 0
+	var raw string
+	for k, vals := range r.Header {
+		if !strings.EqualFold(k, assistantwire.ExtensionHeader) {
+			continue
+		}
+		total += len(vals)
+		if total > 1 {
+			return "", true, false
+		}
+		if len(vals) == 1 {
+			raw = vals[0]
+		}
+	}
+	if total == 0 {
+		return "", false, true
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", true, false
+	}
+	for _, ch := range trimmed {
+		if ch <= 0x20 || ch == 0x7f || ch == ',' {
+			return "", true, false
+		}
+	}
+	return trimmed, true, true
+}
+
 // sourceScope derives idempotency scope only from the authenticated role and extension identity.
 func sourceScope(r *http.Request) (string, bool) {
 	role, present, valid := assistantwire.SingleRoleHeader(r)
 	if !valid {
 		return "", false
 	}
+	extension, extPresent, extValid := singleExtensionHeader(r)
+	if !extValid {
+		return "", false
+	}
 	if !present || role == "full" {
+		if extPresent {
+			return "", false
+		}
 		return "owner", true
 	}
-	extension := strings.TrimSpace(r.Header.Get(assistantwire.ExtensionHeader))
-	if role != "extension" || extension == "" {
+	if role != "extension" || !extPresent || extension == "" {
 		return "", false
 	}
 	return "extension:" + extension, true
 }
 
 func (s service) edit(w http.ResponseWriter, r *http.Request) {
-	var in modapi.PersonalTodoEdit
-	if err := decodeBody(w, r, &in); err != nil {
+	var patch struct {
+		modapi.PersonalTodoEdit
+		Version expectedVersionInput `json:"expected_version"`
+	}
+	if err := decodeBody(w, r, &patch); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
+	in := patch.PersonalTodoEdit
+	in.ExpectedVersion = patch.Version.value
 	ctx := r.Context()
 	if role, _, valid := assistantwire.SingleRoleHeader(r); valid && role == "extension" {
 		ctx = modapi.WithPersonalTodoExtensionScope(ctx)
@@ -305,6 +351,29 @@ func (s service) fail(w http.ResponseWriter, err error) {
 		s.logf("personal to-dos request: %v", err)
 	}
 	http.Error(w, http.StatusText(status), status)
+}
+
+type expectedVersionInput struct {
+	value *int64
+	seen  bool
+}
+
+// UnmarshalJSON rejects duplicate keys, explicit null, negative zero, and non-integer values.
+func (v *expectedVersionInput) UnmarshalJSON(raw []byte) error {
+	if v.seen {
+		return modapi.ErrPersonalTodoInvalid
+	}
+	v.seen = true
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] < '0' || trimmed[0] > '9' {
+		return modapi.ErrPersonalTodoInvalid
+	}
+	version, err := strconv.ParseInt(string(trimmed), 10, 64)
+	if err != nil {
+		return modapi.ErrPersonalTodoInvalid
+	}
+	v.value = &version
+	return nil
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, out any) error {

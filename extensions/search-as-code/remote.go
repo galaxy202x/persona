@@ -47,6 +47,10 @@ const (
 	maxKeyLen = 24
 )
 
+// maxMachineCacheBytes bounds one computer's synced index file read into memory. It covers the worst case of
+// maxCachedSessions sessions with maxCachedTurns clipped turns; a larger or non-regular file is ignored.
+var maxMachineCacheBytes = int64(256 << 20)
+
 // Machine statuses of a cross-computer search.
 const (
 	machineLocal       = "local"       // the hub's own computer
@@ -634,7 +638,7 @@ func (f *fleet) searchOne(ctx context.Context, st *State, prog SearchProgram, no
 		cp.Machine, cp.MachineName = t.ID, t.Name
 		sessions[i] = &cp
 	}
-	res := executeSessions(&State{semHints: hints[t.ID], semActive: hints != nil}, sessions, statsOf(sessions), prog, now)
+	res := executeSessionsContext(ctx, &State{semHints: hints[t.ID], semActive: hints != nil}, sessions, statsOf(sessions), prog, now)
 	tagHits(res.Hits, t, true)
 	p.res, p.run.Status, p.run.SyncedAt = res, machineCached, c.SyncedAt
 	p.run.Note = note + "，搜的是同步过的副本"
@@ -893,7 +897,7 @@ func (f *fleet) loadCache(machine string) *machineCache {
 	if f.dir == "" || machine == "" {
 		return nil
 	}
-	raw, err := os.ReadFile(f.cachePath(machine))
+	raw, err := readRegularFileBounded(f.cachePath(machine), maxMachineCacheBytes)
 	if err != nil {
 		return nil
 	}
@@ -912,28 +916,14 @@ func (f *fleet) saveCache(c *machineCache) error {
 		return errors.New("no data directory")
 	}
 	path := f.cachePath(c.MachineID)
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return withoutPath(err)
 	}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	_, err = tmp.Write(raw)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return writeFileAtomic(path, raw, 0o600)
 }
 
 // syncAll brings the synced index of every picked computer that is online up to date (one sync at a time).

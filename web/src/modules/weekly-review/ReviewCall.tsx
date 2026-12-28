@@ -6,7 +6,7 @@
 // (`POST …/calls/{id}/state` `ended` with its seconds and transcript). Then the review shows as it is.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, t } from "../../i18n";
-import { api } from "../../lib/api";
+import { api, credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { onHubEvent } from "../../lib/store";
@@ -28,6 +28,9 @@ function clock(seconds: number): string {
 }
 
 export function ReviewCall({ review, call, manager, onToggleSidebar }: { review: WeeklyReview; call: Call; manager?: string; onToggleSidebar?: () => void }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [callOwner] = useState(owner);
+  const retired = owner !== callOwner;
   const muted = useRef(false);
   const [mutedShown, setMuted] = useState(false);
   const [session] = useState(() => {
@@ -52,6 +55,7 @@ export function ReviewCall({ review, call, manager, onToggleSidebar }: { review:
     over.current = true;
     walk.end();
     voice.close();
+    if (credentialOwner() !== callOwner) return;
     const length = Math.round((Date.now() - call.answeredAt) / 1000);
     void api(`/assistant/calls/${encodeURIComponent(call.id)}/state`, {
       headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
@@ -60,14 +64,18 @@ export function ReviewCall({ review, call, manager, onToggleSidebar }: { review:
     forgetReviewCall(call.id);
   };
 
+  useEffect(() => {
+    if (retired) endCall.current();
+  }, [retired]);
+
   const mounted = useRef(false);
   const started = useRef(false);
   useEffect(() => {
     mounted.current = true;
-    if (!started.current) {
+    if (!started.current && credentialOwner() === callOwner) {
       started.current = true;
       const finishRun = () => {
-        if (!mounted.current || over.current || timingOut.current) return;
+        if (!mounted.current || over.current || timingOut.current || credentialOwner() !== callOwner) return;
         endCall.current();
         navigate(backToReview);
       };
@@ -75,43 +83,49 @@ export function ReviewCall({ review, call, manager, onToggleSidebar }: { review:
     }
     return () => {
       mounted.current = false;
+      if (credentialOwner() !== callOwner) {
+        endCall.current();
+        return;
+      }
       // leaving the page hangs up; development's StrictMode mounts the page again at once, which keeps the call
       setTimeout(() => {
         if (!mounted.current) endCall.current();
       }, 0);
     };
-  }, [walk, backToReview]);
+  }, [walk, backToReview, callOwner]);
 
   // the owner's ten minutes: Persona says the time is up, then hangs up
   const timeUp = seconds >= call.maxSeconds;
   useEffect(() => {
-    if (!timeUp || over.current || timingOut.current || walk.ended) return;
+    if (retired || !timeUp || over.current || timingOut.current || walk.ended || credentialOwner() !== callOwner) return;
     timingOut.current = true;
     walk.end();
     const finishTimeUp = () => {
-      if (!mounted.current || over.current) return;
+      if (!mounted.current || over.current || credentialOwner() !== callOwner) return;
       endCall.current();
       navigate(backToReview);
     };
     void voice.say(t("weekly-review.call_time_up")).then(finishTimeUp, finishTimeUp);
-  }, [timeUp, walk, voice, backToReview]);
+  }, [retired, timeUp, walk, voice, backToReview, callOwner]);
 
   // another of the owner's devices asked this call to end (the calls going on now, #21320): it hangs up at once
   useEffect(
     () =>
       onHubEvent("live_calls", (m) => {
-        if (!Array.isArray(m.end) || !m.end.includes(call.id) || over.current) return;
+        if (!Array.isArray(m.end) || !m.end.includes(call.id) || over.current || credentialOwner() !== callOwner) return;
         endCall.current();
         toast(t("weekly-review.call_ended_elsewhere"));
         navigate(backToReview);
       }),
-    [call.id, backToReview],
+    [call.id, backToReview, callOwner],
   );
 
   const hangUp = () => {
+    const sameOwner = credentialOwner() === callOwner;
     endCall.current();
-    navigate(backToReview);
+    if (sameOwner) navigate(backToReview);
   };
+  if (retired) return null;
   const said = [...walk.lines].reverse().find((l) => l.who === "persona")?.text ?? "";
   void snapshot;
   const bar = (

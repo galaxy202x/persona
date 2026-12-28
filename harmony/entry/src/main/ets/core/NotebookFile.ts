@@ -145,6 +145,68 @@ const URL_ATTR_NAMES: readonly string[] = [
   'xlink:href'
 ];
 
+const SAFE_NOTEBOOK_DATA_IMAGE_RE: RegExp =
+  /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon)[;,]/;
+
+function isHtmlAsciiSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+function findNotebookTagEnd(html: string, start: number): number {
+  const len = html.length;
+  let i = start + 1;
+  while (i < len && isHtmlAsciiSpace(html.charCodeAt(i))) i++;
+  if (i < len && html[i] === '/') {
+    i++;
+    while (i < len && isHtmlAsciiSpace(html.charCodeAt(i))) i++;
+  }
+  while (i < len && !isHtmlAsciiSpace(html.charCodeAt(i)) && html[i] !== '>' && html[i] !== '/') {
+    i++;
+  }
+  while (i < len) {
+    while (i < len && isHtmlAsciiSpace(html.charCodeAt(i))) i++;
+    if (i >= len) return -1;
+    if (html[i] === '>') return i;
+    if (html[i] === '/') {
+      i++;
+      continue;
+    }
+    while (
+      i < len &&
+      !isHtmlAsciiSpace(html.charCodeAt(i)) &&
+      html[i] !== '=' &&
+      html[i] !== '>' &&
+      html[i] !== '/'
+    ) {
+      i++;
+    }
+    while (i < len && isHtmlAsciiSpace(html.charCodeAt(i))) i++;
+    if (i < len && html[i] === '=') {
+      i++;
+      while (i < len && isHtmlAsciiSpace(html.charCodeAt(i))) i++;
+      if (i < len && (html[i] === '"' || html[i] === "'")) {
+        const quote = html[i];
+        i++;
+        while (i < len && html[i] !== quote) i++;
+        if (i >= len) return -1;
+        i++;
+      } else {
+        while (i < len && !isHtmlAsciiSpace(html.charCodeAt(i)) && html[i] !== '>') i++;
+      }
+    }
+  }
+  return -1;
+}
+
+function findNotebookClosingTagEnd(html: string, from: number, lowerTag: string): number {
+  const closeRe = new RegExp('<\\s*\\/\\s*' + lowerTag + '(?=[\\s/>]|$)', 'gi');
+  closeRe.lastIndex = from;
+  const match = closeRe.exec(html);
+  if (!match) return html.length;
+  const closeEnd = findNotebookTagEnd(html, match.index);
+  return closeEnd >= 0 ? closeEnd + 1 : html.length;
+}
+
 function isUnsafeNotebookAttrUrl(rawValue: string): boolean {
   const decoded = rawValue
     .replace(/&#x([0-9a-f]+);?/gi, (_m: string, hex: string): string => {
@@ -154,16 +216,19 @@ function isUnsafeNotebookAttrUrl(rawValue: string): boolean {
     .replace(/&#(\d+);?/g, (_m: string, dec: string): string => {
       const cp = parseInt(dec, 10);
       return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-    });
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n');
   const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
   if (compact.startsWith('javascript:') || compact.startsWith('vbscript:')) return true;
-  if (compact.startsWith('data:') && !compact.startsWith('data:image/')) return true;
+  if (compact.startsWith('data:') && !SAFE_NOTEBOOK_DATA_IMAGE_RE.test(compact)) return true;
   return false;
 }
 
-function sanitizeNotebookOpeningTag(tag: string, tagName: string): string {
+function sanitizeNotebookOpeningTag(tag: string, tagName: string, nameEndOffset: number): string {
   const selfClosing = /\/\s*>$/.test(tag);
-  const innerStart = 1 + tagName.length;
+  const innerStart = nameEndOffset;
   const innerEnd = selfClosing ? tag.lastIndexOf('/') : tag.length - 1;
   if (innerStart >= innerEnd) return tag;
   const attrSource = tag.slice(innerStart, innerEnd);
@@ -221,21 +286,56 @@ function sanitizeNotebookOpeningTag(tag: string, tagName: string): string {
 function sanitizeNotebookHtmlBody(html: string): string {
   let current = html || '';
   for (let pass = 0; pass < 3; pass++) {
-    const next = current
-      .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-      .replace(/<(script|iframe|object)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/\1\b[^>]*>|$)/gi, '')
-      .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, (tag: string): string => {
-        const closingMatch = /^<\s*\/\s*([a-zA-Z][a-zA-Z0-9:-]*)\b/.exec(tag);
-        if (closingMatch) {
+    let next = '';
+    let i = 0;
+    const len = current.length;
+    while (i < len) {
+      const lt = current.indexOf('<', i);
+      if (lt < 0) {
+        next += current.slice(i);
+        break;
+      }
+      next += current.slice(i, lt);
+      if (current.startsWith('<!--', lt)) {
+        const commentEnd = current.indexOf('-->', lt + 4);
+        i = commentEnd >= 0 ? commentEnd + 3 : len;
+        continue;
+      }
+      const head = current.slice(lt, lt + 128);
+      const closingMatch = /^<\s*\/\s*([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>]|$)/.exec(head);
+      if (closingMatch) {
+        const tagEnd = findNotebookTagEnd(current, lt);
+        if (tagEnd >= 0) {
           const lower = closingMatch[1].toLowerCase();
-          return STRIPPED_NOTEBOOK_TAGS.includes(lower) ? '' : tag;
+          if (!STRIPPED_NOTEBOOK_TAGS.includes(lower)) {
+            next += current.slice(lt, tagEnd + 1);
+          }
+          i = tagEnd + 1;
+          continue;
         }
-        const openMatch = /^<\s*([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>]|$)/.exec(tag);
-        if (!openMatch) return tag;
-        const name = openMatch[1];
-        if (STRIPPED_NOTEBOOK_TAGS.includes(name.toLowerCase())) return '';
-        return sanitizeNotebookOpeningTag(tag, name);
-      });
+      }
+      const openMatch = /^<\s*([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>]|$)/.exec(head);
+      if (openMatch) {
+        const tagEnd = findNotebookTagEnd(current, lt);
+        if (tagEnd >= 0) {
+          const name = openMatch[1];
+          const lower = name.toLowerCase();
+          if (lower === 'script' || lower === 'iframe' || lower === 'object') {
+            i = findNotebookClosingTagEnd(current, tagEnd + 1, lower);
+            continue;
+          }
+          if (STRIPPED_NOTEBOOK_TAGS.includes(lower)) {
+            i = tagEnd + 1;
+            continue;
+          }
+          next += sanitizeNotebookOpeningTag(current.slice(lt, tagEnd + 1), name, openMatch[0].length);
+          i = tagEnd + 1;
+          continue;
+        }
+      }
+      next += '<';
+      i = lt + 1;
+    }
     if (next === current) break;
     current = next;
   }
@@ -243,13 +343,62 @@ function sanitizeNotebookHtmlBody(html: string): string {
 }
 
 export function stripNotebookHtmlToText(html: string): string {
-  let s = html
-    .replace(/<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/style\b[^>]*>|$)/gi, '')
-    .replace(/<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/script\b[^>]*>|$)/gi, '')
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-  s = s.replace(/<br\s*\/?>|<\/(p|div|tr|h[1-6]|li)\b[^>]*>/gi, '\n');
-  s = s.replace(/<\/t[dh]\b[^>]*>/gi, '\t');
-  s = s.replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, '');
+  let s = '';
+  let i = 0;
+  const len = html.length;
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      s += html.slice(i);
+      break;
+    }
+    s += html.slice(i, lt);
+    if (html.startsWith('<!--', lt)) {
+      const commentEnd = html.indexOf('-->', lt + 4);
+      i = commentEnd >= 0 ? commentEnd + 3 : len;
+      continue;
+    }
+    const head = html.slice(lt, lt + 128);
+    const closingMatch = /^<\s*\/\s*([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>]|$)/.exec(head);
+    if (closingMatch) {
+      const tagEnd = findNotebookTagEnd(html, lt);
+      if (tagEnd >= 0) {
+        const lower = closingMatch[1].toLowerCase();
+        if (/^(?:p|div|tr|h[1-6]|li)$/.test(lower)) {
+          s += '\n';
+        } else if (lower === 'td' || lower === 'th') {
+          s += '\t';
+        }
+        i = tagEnd + 1;
+        continue;
+      }
+    }
+    const openMatch = /^<\s*([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/>]|$)/.exec(head);
+    if (openMatch) {
+      const tagEnd = findNotebookTagEnd(html, lt);
+      if (tagEnd >= 0) {
+        const lower = openMatch[1].toLowerCase();
+        if (lower === 'style' || lower === 'script') {
+          i = findNotebookClosingTagEnd(html, tagEnd + 1, lower);
+          continue;
+        }
+        if (lower === 'br') {
+          s += '\n';
+        }
+        i = tagEnd + 1;
+        continue;
+      }
+    }
+    if (lt + 1 < len && (html[lt + 1] === '!' || html[lt + 1] === '?')) {
+      const declEnd = html.indexOf('>', lt + 2);
+      if (declEnd >= 0) {
+        i = declEnd + 1;
+        continue;
+      }
+    }
+    s += '<';
+    i = lt + 1;
+  }
   s = s
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')

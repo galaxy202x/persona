@@ -27,9 +27,10 @@ type UserUpdate struct {
 	RetireMemory []memoryRetire `json:"retire_memory,omitempty"`
 	// ExpectedPinned guards a recording correction; omission keeps the original unconditional update.
 	ExpectedPinned *string `json:"expected_pinned,omitempty"`
-	// ProjectMode and SourceURLs are the owner's project settings. An empty SourceURLs list clears the pointers.
-	ProjectMode *string  `json:"project_mode,omitempty"`
-	SourceURLs  []string `json:"source_urls,omitempty"`
+	// ProjectMode, SummaryPolicy and SourceURLs are the owner's project settings. An empty SourceURLs list clears the pointers.
+	ProjectMode   *string  `json:"project_mode,omitempty"`
+	SummaryPolicy *string  `json:"summary_policy,omitempty"`
+	SourceURLs    []string `json:"source_urls,omitempty"`
 	// Parent (projects): the project to sit under, by slug or name; "" moves it to the top level. Milestones replaces
 	// its milestone flags; Milestone adds, changes or removes one (project_tree.go). Each locks what it sets.
 	Parent     *string        `json:"parent,omitempty"`
@@ -86,6 +87,14 @@ func (e *Engine) applyUser(kind, id string, u UserUpdate, retain bool) (string, 
 	}
 	if e.Store.ReadOnly() {
 		return "", ErrReadOnly
+	}
+	if u.SummaryPolicy != nil {
+		if u.NotOwner {
+			return "", fmt.Errorf("%w: only the owner can set summary_policy", ErrInvalidProjectSource)
+		}
+		if err := validateSummaryPolicy(*u.SummaryPolicy); err != nil {
+			return "", err
+		}
 	}
 	if u.Refresh && u.NotOwner {
 		return "", ErrNotOwner
@@ -154,8 +163,8 @@ func (e *Engine) applyUserLocked(kind, id string, u UserUpdate) (string, error) 
 	if kind != KindProject {
 		return "", errors.New("unmerge applies to projects")
 	}
-	if u.ProjectMode != nil || u.SourceURLs != nil {
-		return "", fmt.Errorf("%w: set project_mode or source_urls separately from unmerge", ErrInvalidProjectSource)
+	if u.ProjectMode != nil || u.SummaryPolicy != nil || u.SourceURLs != nil {
+		return "", fmt.Errorf("%w: set project_mode, summary_policy or source_urls separately from unmerge", ErrInvalidProjectSource)
 	}
 	if u.hasTreeEdit() {
 		return "", &TreeError{Code: CodeParentWithMerge}

@@ -387,7 +387,7 @@ only the prompt and the answer travel.
 - **To-do titles on a launcher wait longer** (#13443): the title `todo.title` gives a to-do a task opens is asked for
   in the background (`docs/assistant/todos.md`, "To-do titles"), within 15 s on an API connection and 50 s on a
   launcher, inside that naming's one minute: agy runs that answered took 12 to 48 s in the issue's logs, so 15 s cut
-  off runs that would have answered. `POST /api/v1/todos/retitle`, which its caller waits for, keeps 15 s.
+  off runs that would have answered. `POST /api/v1/modules/task-workspace/retitle`, which its caller waits for, keeps 15 s.
 - **Background dispatch similarity checks on a launcher wait longer** (#34497): the overlap check (`inbox.judge`,
   operation `dispatch_reuse`) resolves once and keeps 18 s on direct API connections and on synchronous foreground
   callers (`task_plan`, `agent_start`, and plan Start) so interactive requests stay within client timeouts; background

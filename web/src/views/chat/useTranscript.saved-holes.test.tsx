@@ -811,3 +811,53 @@ it("a step the reader opened goes with the rows it belonged to, and its fold com
   await act(async () => listener!.items!({ history: "h", items: page, from_seq: 129, to_seq: 146, has_more: true } as never));
   expect(ids()).toBe(row(page));
 });
+
+it("pages back from the rewrite when a known gap precedes the overlap", async () => {
+  await import("../../lib/transcript-reconcile");
+  await open();
+  await until(() => calls.length === 1);
+  await answer(newest(1, 2));
+  await act(async () => listener!.items!({ ...newest(5), committed_to_seq: 51 } as never));
+  await until(() => ids().includes("q5"));
+  await act(async () => listener!.items!({ ...newest(5, 6), history: "h2" } as never));
+  expect(await older()).toContain("before_seq=50");
+  await answer({ ...newest(3, 4), history: "h2" });
+  expect(ids()).toContain(names(3, 4, 5, 6));
+});
+
+it("keeps earlier turns on an empty refresh with a concurrent push", async () => {
+  await open();
+  await until(() => calls.length === 1);
+  await answer(newest(1, 2));
+  act(() => { void shown.refresh!(); });
+  await push(3);
+  await answer({ history: "h", items: [], to_seq: 21, has_more: false });
+  expect(ids()).toBe(names(1, 2, 3));
+  await until(() => calls.length === 1);
+  await fail();
+  expect((await savesOnly(ids())).hasMore).toBe(true);
+});
+
+it("never saves replaced rows when a second rewrite fails before paint", async () => {
+  await open();
+  await until(() => calls.length === 1);
+  await answer(newest(1, 2));
+  await act(async () => {
+    listener!.items!({ ...newest(7, 8), history: "h2" } as never);
+    listener!.items!({ history: "h3", items: [], from_seq: 1, to_seq: 1 } as never);
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+    calls.pop()!.reject(new Error("offline"));
+  });
+  await act(async () => listener!.items!({ history: "h2", items: turns(9), from_seq: 81, to_seq: 91 } as never));
+  expect(ids()).toBe(names(7, 8, 9));
+  await savesOnly(ids());
+});
+
+it.each([0, 1])("records whether the first push starts at the beginning (from %i)", async (from) => {
+  await open();
+  await until(() => calls.length === 1);
+  await answer({ history: "h", items: [], to_seq: 0, has_more: false });
+  await act(async () => listener!.items!({ history: "h", items: [item("answer", from + 1)], from_seq: from, to_seq: from + 1 } as never));
+  expect((await savesOnly("answer")).hasMore).toBe(from > 0);
+  expect(shown.hasMore).toBe(from > 0);
+});

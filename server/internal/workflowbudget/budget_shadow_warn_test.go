@@ -2,6 +2,7 @@ package workflowbudget
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 type shadowWarnTestClock struct {
@@ -30,43 +32,39 @@ func (c *shadowWarnTestClock) Advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
+func observeShadow(ctrl *Controller, wf assistantwire.WorkflowID, dim Dimension) {
+	ctrl.afterMutation(ModeShadow, db.WorkflowBudgetResult{
+		Snapshot:          assistantwire.WorkflowBudgetSnapshot{WorkflowID: wf, ShadowBreachCount: 10},
+		BreachedDimension: assistantwire.BudgetDimension(dim.String()), ShadowBreached: dim != DimNone,
+	}, reservationDimensions)
+}
+
 func TestLogShadowBreachCoalescesByWorkflowAndDimension(t *testing.T) {
 	clock := &shadowWarnTestClock{now: time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)}
 	var logs bytes.Buffer
 	ctrl := NewController(nil, WithMode(ModeShadow), WithClock(clock.Now))
 	ctrl.log = slog.New(slog.NewTextHandler(&logs, nil))
-
-	emit := func(workflow assistantwire.WorkflowID, dim Dimension) {
-		ctrl.afterMutation(ModeShadow, assistantwire.WorkflowBudgetSnapshot{WorkflowID: workflow}, dim, true, false)
+	for _, step := range []time.Duration{0, time.Minute, 9 * time.Minute, 24 * time.Hour, -time.Hour} {
+		clock.Advance(step)
+		observeShadow(ctrl, "wf-1", DimTokens)
 	}
-
-	emit("wf-1", DimTokens)
-	emit("wf-1", DimTokens)
-	clock.Advance(shadowWarnCooldown - time.Second)
-	emit("wf-1", DimTokens)
 	if got := strings.Count(logs.String(), "workflow budget shadow breach"); got != 1 {
-		t.Fatalf("cooldown log count = %d, want 1; logs=%q", got, logs.String())
+		t.Fatalf("continuous breach emitted %d warnings, want 1: %s", got, &logs)
 	}
-
-	clock.Advance(time.Second)
-	emit("wf-1", DimTokens)
-	if got := strings.Count(logs.String(), "workflow budget shadow breach"); got != 2 {
-		t.Fatalf("post-cooldown log count = %d, want 2; logs=%q", got, logs.String())
+	observeShadow(ctrl, "wf-1", DimNone)
+	observeShadow(ctrl, "wf-1", DimNone)
+	if strings.Count(logs.String(), "workflow_id=wf-1 dimension=tokens suppressed=4 reason=recovered\n") != 1 {
+		t.Fatalf("want one recovery summary excluding the first observation: %s", &logs)
 	}
-	if !strings.Contains(logs.String(), "suppressed=2") {
-		t.Fatalf("post-cooldown warning lacks suppressed count: %q", logs.String())
-	}
-
-	emit("wf-1", DimCostUSD)
-	emit("wf-2", DimTokens)
-	if got := strings.Count(logs.String(), "workflow budget shadow breach"); got != 4 {
-		t.Fatalf("independent key log count = %d, want 4; logs=%q", got, logs.String())
+	observeShadow(ctrl, "wf-1", DimTokens)
+	if strings.Count(logs.String(), "workflow budget shadow breach") != 2 {
+		t.Fatalf("missing immediate warning after recovery: %s", &logs)
 	}
 }
 
 func TestLogShadowBreachMapRemainsBoundedUnderConcurrency(t *testing.T) {
 	clock := &shadowWarnTestClock{now: time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)}
-	ctrl := NewController(nil, WithClock(clock.Now))
+	ctrl := NewController(nil, WithMode(ModeShadow), WithClock(clock.Now))
 	ctrl.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	const workers = 32
@@ -78,7 +76,7 @@ func TestLogShadowBreachMapRemainsBoundedUnderConcurrency(t *testing.T) {
 			defer wg.Done()
 			for entry := range entriesPerWorker {
 				workflow := assistantwire.WorkflowID("wf-" + strconv.Itoa(worker*entriesPerWorker+entry))
-				ctrl.logShadowBreach(workflow, DimTokens)
+				observeShadow(ctrl, workflow, DimTokens)
 			}
 		}(worker)
 	}
@@ -94,14 +92,15 @@ func TestLogShadowBreachMapRemainsBoundedUnderConcurrency(t *testing.T) {
 
 func TestLogShadowBreachMapEvictsOldestEntry(t *testing.T) {
 	clock := &shadowWarnTestClock{now: time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)}
-	ctrl := NewController(nil, WithClock(clock.Now))
-	ctrl.log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctrl := NewController(nil, WithMode(ModeShadow), WithClock(clock.Now))
+	var logs bytes.Buffer
+	ctrl.log = slog.New(slog.NewTextHandler(&logs, nil))
 
 	for i := range maxShadowWarnEntries {
-		ctrl.logShadowBreach(assistantwire.WorkflowID("wf-"+strconv.Itoa(i)), DimTokens)
+		observeShadow(ctrl, assistantwire.WorkflowID("wf-"+strconv.Itoa(i)), DimTokens)
 	}
 	first := shadowWarnKey{workflow: assistantwire.WorkflowID("wf-0"), dimension: DimTokens}
-	ctrl.logShadowBreach(assistantwire.WorkflowID("wf-new"), DimTokens)
+	observeShadow(ctrl, assistantwire.WorkflowID("wf-new"), DimTokens)
 
 	ctrl.mu.Lock()
 	_, stillPresent := ctrl.shadowWarnings[first]
@@ -115,18 +114,163 @@ func TestLogShadowBreachMapEvictsOldestEntry(t *testing.T) {
 	}
 }
 
-func TestLogShadowBreachBackwardClockDoesNotSuppress(t *testing.T) {
-	clock := &shadowWarnTestClock{now: time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)}
+func TestShadowWarningsIndependentWindowsAndFlush(t *testing.T) {
 	var logs bytes.Buffer
-	ctrl := NewController(nil, WithMode(ModeShadow), WithClock(clock.Now))
+	ctrl := NewController(nil, WithMode(ModeShadow))
 	ctrl.log = slog.New(slog.NewTextHandler(&logs, nil))
+	for range 2 {
+		observeShadow(ctrl, "a", DimTokens)
+		observeShadow(ctrl, "a", DimCostUSD)
+		observeShadow(ctrl, "b", DimTokens)
+	}
+	observeShadow(ctrl, "a", DimCostUSD)
+	observeShadow(ctrl, "a", DimNone)
+	if strings.Contains(logs.String(), "workflow_id=b dimension=tokens suppressed") {
+		t.Fatalf("recovery crossed workflows: %s", &logs)
+	}
+	observeShadow(ctrl, "b", DimTokens)
+	observeShadow(ctrl, "b", DimTokens)
+	ctrl.FlushShadowWarnings()
+	ctrl.FlushShadowWarnings()
+	observeShadow(ctrl, "b", DimTokens)
+	observeShadow(ctrl, "b", DimNone)
+	for _, want := range []string{
+		"workflow_id=a dimension=tokens suppressed=1 reason=recovered",
+		"workflow_id=a dimension=cost_usd suppressed=2 reason=recovered",
+		"workflow_id=b dimension=tokens suppressed=3 reason=flush",
+		"workflow_id=b dimension=tokens suppressed=1 reason=recovered",
+	} {
+		if strings.Count(logs.String(), want) != 1 {
+			t.Errorf("want one %q: %s", want, &logs)
+		}
+	}
+	if strings.Count(logs.String(), "level=WARN") != 3 || strings.Count(logs.String(), "level=INFO") != 4 {
+		t.Fatalf("unexpected warning or summary: %s", &logs)
+	}
+}
 
-	ctrl.logShadowBreach("wf-back", DimTokens)
-	// Step wall clock backward by 1 hour: warning must not be suppressed for 1h+10m.
-	clock.Advance(-time.Hour)
-	ctrl.logShadowBreach("wf-back", DimTokens)
-	if got := strings.Count(logs.String(), "workflow budget shadow breach"); got != 2 {
-		t.Fatalf("post-backward-clock log count = %d, want 2; logs=%q", got, logs.String())
+func TestShadowWarningsConcurrentFlushCountsEachRepeatOnce(t *testing.T) {
+	var logs bytes.Buffer
+	ctrl := NewController(nil, WithMode(ModeShadow))
+	ctrl.log = slog.New(slog.NewTextHandler(&logs, nil))
+	const workers, repeats = 32, 100
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for range repeats {
+				observeShadow(ctrl, "wf", DimTokens)
+			}
+			ctrl.FlushShadowWarnings()
+		})
+	}
+	wg.Wait()
+	ctrl.FlushShadowWarnings()
+	total := 0
+	for field := range strings.FieldsSeq(logs.String()) {
+		if raw, ok := strings.CutPrefix(field, "suppressed="); ok {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				t.Fatalf("bad suppressed count %q", raw)
+			}
+			total += n
+		}
+	}
+	if strings.Count(logs.String(), "level=WARN") != 1 || total != workers*repeats-1 {
+		t.Fatalf("want one warning and %d suppressions, got %d: %s", workers*repeats-1, total, &logs)
+	}
+}
+
+func TestShadowWarningsCloseOnModeExitAndCompletion(t *testing.T) {
+	var logs bytes.Buffer
+	ctrl := NewController(nil, WithMode(ModeShadow))
+	ctrl.log = slog.New(slog.NewTextHandler(&logs, nil))
+	for range 2 {
+		observeShadow(ctrl, "wf", DimTokens)
+	}
+	ctrl.SetMode(ModeShadow)
+	observeShadow(ctrl, "wf", DimTokens)
+	ctrl.SetMode(ModeEnforce)
+	observeShadow(ctrl, "wf", DimTokens) // Late result while shadow mode is disabled.
+	ctrl.SetMode(ModeShadow)
+	for range 2 {
+		observeShadow(ctrl, "wf", DimDepth)
+	}
+	if err := ctrl.SetPolicy(assistantwire.WorkflowBudgetPolicy{Mode: assistantwire.BudgetModeOff}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SetMode(ModeShadow)
+	for range 2 {
+		observeShadow(ctrl, "wf", DimAttempts)
+	}
+	ctrl.afterMutation(ModeShadow, db.WorkflowBudgetResult{Snapshot: assistantwire.WorkflowBudgetSnapshot{
+		WorkflowID: "wf", State: assistantwire.BudgetStateCompleted,
+	}}, nil)
+	if strings.Count(logs.String(), "level=WARN") != 3 || len(ctrl.shadowWarnings) != 0 ||
+		!strings.Contains(logs.String(), "dimension=tokens suppressed=2 reason=mode_change") ||
+		!strings.Contains(logs.String(), "dimension=depth suppressed=1 reason=mode_change") ||
+		!strings.Contains(logs.String(), "dimension=attempts suppressed=1 reason=completed") {
+		t.Fatalf("unexpected mode change or completion logs: %s", &logs)
+	}
+}
+
+type shadowStore struct {
+	Store
+	result db.WorkflowBudgetResult
+}
+
+func (s *shadowStore) ReserveWorkflowBudget(context.Context, db.WorkflowBudgetReserveParams) (db.WorkflowBudgetResult, error) {
+	return s.result, nil
+}
+
+func (s *shadowStore) RecordWorkflowUsage(context.Context, db.WorkflowUsageParams) (db.WorkflowBudgetResult, error) {
+	return s.result, nil
+}
+
+func (s *shadowStore) ResumeWorkflowBudget(context.Context, assistantwire.WorkflowID, assistantwire.WorkflowBudgetResumeRequest) (assistantwire.WorkflowBudgetSnapshot, bool, error) {
+	return s.result.Snapshot, true, nil
+}
+
+func TestShadowWarningsOnlyRecoverEvaluatedDimensions(t *testing.T) {
+	var logs bytes.Buffer
+	store := &shadowStore{}
+	ctrl := NewController(store, WithMode(ModeShadow))
+	ctrl.log = slog.New(slog.NewTextHandler(&logs, nil))
+	sc := TodoScope("root", "", "", 0)
+	s := assistantwire.WorkflowBudgetSnapshot{WorkflowID: sc.WorkflowID(), ShadowBreachCount: 9, Revision: 10}
+	for _, dim := range []Dimension{DimAttempts, DimTokens} {
+		store.result = db.WorkflowBudgetResult{Allowed: true, ShadowBreached: true, BreachedDimension: assistantwire.BudgetDimension(dim.String()), Snapshot: s}
+		for range 2 {
+			got, err := ctrl.Reserve(t.Context(), NewReservation(sc, 0, 1, 0))
+			if err != nil || !got.Allowed() || !got.ShadowBreached() || got.Dimension() != dim || got.Snapshot().DTO() != s {
+				t.Fatalf("reserve changed result: %+v, %v", got, err)
+			}
+		}
+	}
+	// A pure release applies no usage. A stale success cannot clear a newer breach either.
+	store.result = db.WorkflowBudgetResult{Allowed: true, Snapshot: s}
+	if _, err := ctrl.RecordModelUsage(t.Context(), sc, NewUsageDelta(0, 0, 0, 0, 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	store.result.Snapshot.Revision--
+	if _, err := ctrl.Reserve(t.Context(), NewReservation(sc, 0, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctrl.shadowWarnings) != 2 {
+		t.Fatalf("premature recovery: %s", &logs)
+	}
+	store.result.Snapshot.Revision = 11
+	store.result.AppliedTokens = 1
+	if _, err := ctrl.RecordModelUsage(t.Context(), sc, NewUsageDelta(1, 0, 0, 0, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctrl.shadowWarnings) != 1 || !strings.Contains(logs.String(), "dimension=tokens suppressed=1 reason=recovered") {
+		t.Fatalf("usage must leave attempts alone: %s", &logs)
+	}
+	if _, ok, err := ctrl.Resume(t.Context(), sc.WorkflowID(), assistantwire.WorkflowBudgetResumeRequest{}); !ok || err != nil {
+		t.Fatalf("resume: found=%v err=%v", ok, err)
+	}
+	if len(ctrl.shadowWarnings) != 0 || !strings.Contains(logs.String(), "dimension=attempts suppressed=1 reason=resumed") || ctrl.Digest().PendingCount() != 0 {
+		t.Fatalf("unexpected resume or digest: %s", &logs)
 	}
 }
 

@@ -97,20 +97,20 @@ func startArtifactMeshPair(t *testing.T, centerStore *db.DB, centerArtifacts *Ar
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	code, err := center.h.newPeerCode(ctx)
+	code, err := center.h.peerComponent().NewPeerCode(ctx)
 	meshNoError(t, err)
-	if _, err := member.h.joinPeer(ctx, code.Code); err != nil {
+	if _, err := member.h.peerComponent().JoinPeer(ctx, code.Code); err != nil {
 		t.Fatalf("joinPeer: %v", err)
 	}
 	eventually(t, 15*time.Second, "two-hub mesh link and records", func() bool {
-		if member.h.centerID() != centerID || !member.h.isMember() || !center.h.isCenter() {
+		if member.h.peerComponent().CenterID() != centerID || !member.h.peerComponent().IsMember() || !center.h.peerComponent().IsCenter() {
 			return false
 		}
-		if member.h.peerLinkTo(centerID) == nil || center.h.peerLinkTo(memberID) == nil {
+		if member.h.peerComponent().PeerLinkTo(centerID) == nil || center.h.peerComponent().PeerLinkTo(memberID) == nil {
 			return false
 		}
-		cRec := member.h.recordOf(centerID)
-		mRec := center.h.recordOf(memberID)
+		cRec := member.h.peerComponent().RecordOf(centerID)
+		mRec := center.h.peerComponent().RecordOf(memberID)
 		if cRec == nil || mRec == nil || mRec.Center != centerID {
 			return false
 		}

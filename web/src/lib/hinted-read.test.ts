@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, noteClientCompatRefusal, resetClientCompatRefusal } from "./api";
+import { api, ApiError, noteClientCompatRefusal, resetClientCompatRefusal, setToken } from "./api";
 import { followHinted, HINT_WINDOW_MS } from "./hinted-read";
 
 const hub = vi.hoisted(() => ({ handlers: new Set<{ event: string; fn: () => void }>() }));
@@ -47,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   offs.splice(0).forEach((off) => off());
+  setToken("");
   resetClientCompatRefusal();
   setShown(true);
   hub.handlers.clear();
@@ -174,5 +175,83 @@ describe("followHinted", () => {
     expect(reads()).toBe(1);
     await wait(60_000);
     expect(reads()).toBe(1);
+  });
+
+  it("does not schedule an orphaned retry timer when the last follower unsubscribes inside the error callback", async () => {
+    vi.mocked(api).mockImplementationOnce(() => Promise.reject(new Error("offline")));
+    let stop!: () => void;
+    const errors: unknown[] = [];
+    stop = followHinted<{ version: number }>(
+      "sessions_list",
+      "/sessions?counts=1",
+      () => {},
+      (e) => {
+        errors.push(e);
+        stop();
+      },
+    );
+    offs.push(stop);
+    await wait(0);
+    expect(errors).toHaveLength(1);
+    expect(reads()).toBe(1);
+    await wait(60_000);
+    expect(reads()).toBe(1);
+  });
+
+  it("cancels a pending throttled hint timer while hidden and refreshes once shown again", async () => {
+    const a = follow();
+    await wait(100);
+    expect(reads()).toBe(1);
+    // Hint inside the 2s window arms a deferred read timer.
+    change();
+    expect(reads()).toBe(1);
+    // Hiding the tab before the window expires must cancel that background read.
+    setShown(false);
+    await wait(10 * HINT_WINDOW_MS);
+    expect(reads()).toBe(1);
+    // Returning to the tab triggers the deferred refresh.
+    setShown(true);
+    await wait(100);
+    expect(reads()).toBe(2);
+    expect(a.values.at(-1)).toBe(version);
+  });
+
+  it("drops cached values and fences in-flight reads when credentials change", async () => {
+    setToken("acct-a");
+    let resolveA!: (v: { version: number }) => void;
+    vi.mocked(api).mockImplementationOnce((_path, init) => {
+      signals.push(init?.signal ?? undefined);
+      return Promise.resolve({ version: 101 }) as ReturnType<typeof api>;
+    });
+    const a = follow();
+    await wait(0);
+    expect(a.values).toEqual([101]);
+
+    // Start a second read under Account A that resolves late (even ignoring AbortSignal).
+    vi.mocked(api).mockImplementationOnce((_path, init) => {
+      signals.push(init?.signal ?? undefined);
+      return new Promise((resolve) => { resolveA = resolve; }) as ReturnType<typeof api>;
+    });
+    await wait(HINT_WINDOW_MS);
+    change();
+    expect(reads()).toBe(2);
+
+    // Switch to Account B while Account A's read is still in flight.
+    vi.mocked(api).mockImplementationOnce((_path, init) => {
+      signals.push(init?.signal ?? undefined);
+      return Promise.resolve({ version: 202 }) as ReturnType<typeof api>;
+    });
+    setToken("acct-b");
+    expect(signals[1]?.aborted).toBe(true);
+
+    // A follower joining right after the switch must not receive Account A's cached value (101).
+    const lateJoiner = follow();
+    expect(lateJoiner.values).toEqual([]);
+
+    // Late resolution from Account A must be ignored; Account B's read delivers 202.
+    resolveA({ version: 199 });
+    await wait(0);
+    expect(a.values).toEqual([101, 202]);
+    expect(lateJoiner.values).toEqual([202]);
   });
 });

@@ -132,9 +132,5 @@ func stocktakeSummary(locale string, receipt ops.StocktakeReceipt) (string, erro
 		lines = append(lines, fmt.Sprintf("• %q (%s) · %s → %s%s", row.Name, row.ID, previous, row.Count.String(), unit))
 	}
 	lines = append(lines, model.MealText(locale, "stocktake_effect"))
-	text := strings.Join(lines, "\n")
-	if utf8.RuneCountInString(text) > maxDescribeRunes {
-		return "", model.Conflict(model.MealProblem("stocktake_long"))
-	}
-	return text, nil
+	return visibleApproval(strings.Join(lines, "\n"), "stocktake_long")
 }

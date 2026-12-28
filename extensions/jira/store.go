@@ -45,6 +45,8 @@ type inflightWrite struct {
 	closed    bool
 	text      string
 	err       error
+	panicked  bool
+	panicVal  any
 }
 
 func (w *inflightWrite) closeLocked(text string, err error) {
@@ -218,6 +220,17 @@ func (s *writeStore) abortInflight(id string, own *inflightWrite, err error) {
 	own.closeLocked("", err)
 }
 
+func (s *writeStore) abortInflightPanic(id string, own *inflightWrite, panicVal any, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight[id] == own {
+		delete(s.inflight, id)
+	}
+	own.panicked = true
+	own.panicVal = panicVal
+	own.closeLocked("", err)
+}
+
 func (s *writeStore) completeInflight(id string, own *inflightWrite, pending writeReceipt, text string) (string, error) {
 	text = clipText(text, maxReceiptTextRunes)
 	s.mu.Lock()
@@ -267,13 +280,64 @@ func waitInflight(ctx context.Context, w *inflightWrite) (string, bool, error) {
 	}
 }
 
+func waitLeader(ctx context.Context, w *inflightWrite) (string, bool, error) {
+	select {
+	case <-w.done:
+		if w.panicked {
+			panic(w.panicVal)
+		}
+		return w.text, false, w.err
+	default:
+	}
+	if ctx == nil {
+		<-w.done
+		if w.panicked {
+			panic(w.panicVal)
+		}
+		return w.text, false, w.err
+	}
+	select {
+	case <-w.done:
+		if w.panicked {
+			panic(w.panicVal)
+		}
+		return w.text, false, w.err
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+}
+
+func (s *writeStore) runInflight(id string, own *inflightWrite, pending writeReceipt, fn func() (string, error)) {
+	settled := false
+	defer func() {
+		if r := recover(); r != nil {
+			s.abortInflightPanic(id, own, r, errors.New("Jira change outcome is unknown; inspect it before retrying"))
+			settled = true
+		} else if !settled {
+			s.abortInflight(id, own, errors.New("Jira change outcome is unknown; inspect it before retrying"))
+		}
+	}()
+
+	result, fnErr := fn()
+	if fnErr != nil {
+		wrapped := fmt.Errorf("Jira change outcome is unknown; inspect it before retrying: %w", fnErr)
+		s.abortInflight(id, own, wrapped)
+		settled = true
+		return
+	}
+
+	_, _ = s.completeInflight(id, own, pending, result)
+	settled = true
+}
+
 // commitWithKeys runs a two-phase idempotent write protocol:
 //  1. Offline check/join under s.mu (replays done, joins in-flight same-id writes,
 //     rejects parameter conflicts and persisted pending receipts without I/O).
 //  2. Optional read-only preflight outside s.mu.
 //  3. Atomic pending reservation on disk and in-flight registration under s.mu.
-//  4. Remote write fn() outside s.mu (distinct request_ids run concurrently) with
-//     panic-safe in-flight cleanup.
+//  4. Detached remote write fn() in a background goroutine outside s.mu (distinct
+//     request_ids run concurrently) with panic-safe in-flight cleanup so canceling
+//     the leader returns ctx.Err() promptly without stranding live waiters.
 //  5. Atomic transition from pending to done on disk + memory (rolling back to
 //     pending on persist error) and release of in-flight waiters under s.mu.
 func (s *writeStore) commitWithKeys(
@@ -322,24 +386,8 @@ func (s *writeStore) commitWithKeys(
 		return waitInflight(ctx, active)
 	}
 
-	settled := false
-	defer func() {
-		if !settled {
-			s.abortInflight(id, own, errors.New("Jira change outcome is unknown; inspect it before retrying"))
-		}
-	}()
-
-	result, fnErr := fn()
-	if fnErr != nil {
-		wrapped := fmt.Errorf("Jira change outcome is unknown; inspect it before retrying: %w", fnErr)
-		s.abortInflight(id, own, wrapped)
-		settled = true
-		return "", false, wrapped
-	}
-
-	saved, completeErr := s.completeInflight(id, own, pending, result)
-	settled = true
-	return saved, false, completeErr
+	go s.runInflight(id, own, pending, fn)
+	return waitLeader(ctx, own)
 }
 
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {

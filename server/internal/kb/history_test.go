@@ -593,3 +593,45 @@ func TestHistoryStateNeedsSource(t *testing.T) {
 		t.Fatal("a state without its source was written")
 	}
 }
+
+func TestHistoryStateCacheIsolationAndInvalidation(t *testing.T) {
+	s, _, _ := histStore(t)
+	const id = "source-chat"
+	input := HistoryState{Source: "source", Cursor: "first", Positions: &PositionState{Dropped: []int64{7}},
+		Filter: &AnchorFilterState{Ring: []SourceMessage{{Media: []string{"file"}}}}}
+	if err := s.PutHistoryState(id, input); err != nil {
+		t.Fatal(err)
+	}
+	before := s.meta.misses.Load()
+	for range 3 {
+		state, ok, err := s.HistoryState(id)
+		if err != nil || !ok || state.Positions.Dropped[0] != 7 || state.Filter.Ring[0].Media[0] != "file" {
+			t.Fatalf("checkpoint lost isolation: %+v, %v", state, err)
+		}
+		state.Positions.Dropped[0] = 8
+		state.Filter.Ring[0].Media[0] = "changed"
+	}
+	if n := s.meta.misses.Load() - before; n != 1 {
+		t.Fatalf("decoded %d times for one version", n)
+	}
+	input.Cursor = "next"
+	if err := s.PutHistoryState(id, input); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := s.HistoryState(id); err != nil || !ok || got.Cursor != "next" {
+		t.Fatal("write did not invalidate the checkpoint")
+	}
+	path := s.historyStatePath(id)
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.HistoryState(id); ok || err == nil {
+		t.Fatal("corrupt checkpoint served from cache")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.HistoryState(id); ok || err != nil {
+		t.Fatal("removed checkpoint served from cache")
+	}
+}

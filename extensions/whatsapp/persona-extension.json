@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "whatsapp",
   "name": "WhatsApp",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "icon": "assets/icon.png",
   "description": "用你自己的 WhatsApp 账号（多设备协议，纯 Go 实现，支持 HTTPS_PROXY / ALL_PROXY）：支持二维码扫码和手机号 8 位配对码登录，默认静默在线、本地实时索引与全文检索、按需向主设备回填历史、收件箱（私聊未读、群 @我 / 回复我，支持收件箱直接回复）、知识库归档、App 内会话页、助手工具以及可选的 /agent 模式（在任意会话里发 /agent 或 @自己 交给助手，支持短命令分流、模型别名、自动降级重试与受信任发送人规则，以本人身份引用回复并附带 AI 代答标识）。发消息、回复、表态和标为已读都先在手机上确认。登录设备状态与密钥加密存在 hub 的数据库里，不以明文落盘在扩展目录。",
   "publisher": "nwverse",

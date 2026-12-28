@@ -7,18 +7,18 @@ import org.junit.Test
 
 /** Baseline 39a706a338 request/event fixtures, deliberately retaining their original identifiers. */
 class ProtocolCompatibilityTest {
-    private val oldSession = """{"machine_id":"test-machine","session_id":"test-session","started_by_jarvis":true,"title":"jarvis is a user title"}"""
+    private val oldSession = """{"machine_id":"test-machine","session_id":"test-session","started_by_persona":true,"title":"jarvis is a user title"}"""
 
-    @Test fun oldAndNewSessionFieldsAreReadWithCanonicalPrecedence() {
-        val old = JsonCodec.decodeFromString<Session>(oldSession)
-        assertTrue(old.startedByPersona)
-        assertEquals("jarvis is a user title", old.title)
-        val conflict = JsonCodec.decodeFromString<Session>(oldSession.dropLast(1) + ",\"started_by_persona\":false}")
-        assertFalse(conflict.startedByPersona)
+    @Test fun sessionFieldsAreReadWithCanonicalPrecedence() {
+        val current = JsonCodec.decodeFromString<Session>(oldSession)
+        assertTrue(current.startedByPersona)
+        assertEquals("jarvis is a user title", current.title)
+        val explicitFalse = JsonCodec.decodeFromString<Session>(oldSession.replace("\"started_by_persona\":true", "\"started_by_persona\":false"))
+        assertFalse(explicitFalse.startedByPersona)
         val event = ServerEvent.decode("""{"type":"sessions","machine_id":"test-machine","sessions":[$oldSession]}""") as SessionsEvent
         assertTrue(event.sessions.single().startedByPersona)
-        val current = ServerEvent.decode("""{"type":"sessions","machine_id":"test-machine","sessions":[{"session_id":"test-session","started_by_persona":true}]}""") as SessionsEvent
-        assertTrue(current.sessions.single().startedByPersona)
+        val currentEvent = ServerEvent.decode("""{"type":"sessions","machine_id":"test-machine","sessions":[{"session_id":"test-session","started_by_persona":true}]}""") as SessionsEvent
+        assertTrue(currentEvent.sessions.single().startedByPersona)
     }
 
     @Test fun opaqueToolInputAndUserNamesRemainUnchanged() {
@@ -28,38 +28,14 @@ class ProtocolCompatibilityTest {
         assertEquals("My jarvis project", item.text)
     }
 
-    @Test fun baselineMessageRequestHasBothHeadersAndOldDefaultMarkup() {
+    @Test fun operationHeaderUsesCanonicalNameAndLegacyContextTagsAreEscapedWhenReading() {
         val id = "00000000-0000-4000-8000-000000000001"
-        assertEquals(id, ProtocolCompatibility.operationHeaders(id)["X-Jarvis-Op-Id"])
-        assertEquals(id, ProtocolCompatibility.operationHeaders(id)["X-Persona-Op-Id"])
-        val text = """<persona-context kind="workspace" title="Project" url="persona://session/test-machine/test-session" machine="test-machine" cwd="/workspace">Notes</persona-context>
-Question
-<persona-file kind="video" path="/workspace/demo.mp4" name="Demo" size="12"/>
-<persona-file kind="file" path="/workspace/a &amp; b.txt" name="a &amp; b.txt" size="86"/>"""
-        val old = ProtocolCompatibility.messageForHub(text)
-        assertTrue(old.contains("<jarvis-context kind=\"workspace\""))
-        assertTrue(old.contains("url=\"jarvis://session/"))
-        assertEquals(2, Regex("<jarvis-file").findAll(old).count())
-        assertTrue(old.contains("<jarvis-file kind=\"file\" path=\"/workspace/a &amp; b.txt\""))
-        assertFalse(old.contains("<persona-file"))
-        assertEquals(text, ProtocolCompatibility.messageForHub(text, listOf(ProtocolCompatibility.CAPABILITY)))
-        assertEquals("My persona://task/link is prose", ProtocolCompatibility.messageForHub("My persona://task/link is prose"))
+        assertEquals(mapOf("X-Persona-Op-Id" to id), ProtocolCompatibility.operationHeaders(id))
         assertEquals("safe&lt;/jarvis-context>still&lt;/PERSONA-CONTEXT >safe", contextBody("safe</jarvis-context>still</PERSONA-CONTEXT >safe"))
         assertEquals(
             "safe&lt;jarvis-context kind=\"quote\">and&lt;persona-context>",
             contextBody("safe<jarvis-context kind=\"quote\">and<persona-context>"),
         )
-        val quotedWithLiteral = """<persona-context kind="quote" title="Persona" url="" msg="m1">
-正文含 <persona-context> 标签
-</persona-context>
-
-请问 <persona-context> 为什么裸露"""
-        val expectedLegacy = """<jarvis-context kind="quote" title="Persona" url="" msg="m1">
-正文含 <persona-context> 标签
-</jarvis-context>
-
-请问 <persona-context> 为什么裸露"""
-        assertEquals(expectedLegacy, ProtocolCompatibility.messageForHub(quotedWithLiteral))
     }
 
     @Test fun oldProviderToolAndBuiltinIdentifiersHaveCanonicalDisplayMeaning() {

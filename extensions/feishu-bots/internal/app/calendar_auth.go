@@ -173,15 +173,23 @@ func (s *Service) PollCalendarAuthOnce(ctx context.Context, botID string) (store
 		auth.Status = store.CalAuthStatusFailed
 		auth.LastError = "机器人缺少可用 App ID / App Secret，无法完成日历授权。"
 		auth.DeviceCode = ""
-		saved, _ := st.SaveCalendarAuth(auth)
+		saved := auth
+		if exists {
+			saved, _ = st.SaveCalendarAuth(auth)
+		}
 		s.stopCalAuthPoller(botID)
-		return saved.Redacted(), true, nil
+		return saved.Redacted(), exists, nil
 	}
 
+	expectedAppID := strings.TrimSpace(cfg.AppID)
 	res, err := s.getUserOAuth().PollDeviceAuth(ctx, auth.Region, cfg.AppID, cfg.AppSecret, auth.DeviceCode)
 	if err != nil {
 		if ctx.Err() != nil {
 			return auth.Redacted(), true, ctx.Err()
+		}
+		if _, stillExists := st.GetBot(botID); !stillExists {
+			s.stopCalAuthPoller(botID)
+			return store.PendingCalendarAuth{}, false, nil
 		}
 		auth.LastError = "日历授权轮询网络异常：" + err.Error()
 		saved, _ := st.SaveCalendarAuth(auth)
@@ -190,11 +198,19 @@ func (s *Service) PollCalendarAuthOnce(ctx context.Context, botID string) (store
 
 	switch res.Status {
 	case feishu.DeviceAuthDone:
-		cfg.Meeting.CalendarUserToken = res.Token.AccessToken
-		cfg.Meeting.CalendarRefreshToken = res.Token.RefreshToken
-		cfg.Meeting.CalendarTokenExpiresAt = res.Token.ExpiresAt.UTC()
-		cfg.Meeting.CalendarAuthError = ""
-		if _, err := st.UpsertBot(cfg); err != nil {
+		if _, err := st.UpdateBotCalendarToken(botID, expectedAppID, res.Token.AccessToken, res.Token.RefreshToken, true, res.Token.ExpiresAt); err != nil {
+			if errors.Is(err, store.ErrBotNotFound) {
+				s.stopCalAuthPoller(botID)
+				return store.PendingCalendarAuth{}, false, nil
+			}
+			if errors.Is(err, store.ErrBotAppChanged) {
+				auth.Status = store.CalAuthStatusFailed
+				auth.LastError = "机器人绑定的飞书应用已变更，请重新发起一键授权飞书日历。"
+				auth.DeviceCode = ""
+				saved, _ := st.SaveCalendarAuth(auth)
+				s.stopCalAuthPoller(botID)
+				return saved.Redacted(), true, nil
+			}
 			auth.LastError = "保存日历令牌失败：" + err.Error()
 			saved, _ := st.SaveCalendarAuth(auth)
 			return saved.Redacted(), true, err
@@ -213,6 +229,10 @@ func (s *Service) PollCalendarAuthOnce(ctx context.Context, botID string) (store
 		return saved.Redacted(), true, nil
 
 	case feishu.DeviceAuthPending:
+		if _, stillExists := st.GetBot(botID); !stillExists {
+			s.stopCalAuthPoller(botID)
+			return store.PendingCalendarAuth{}, false, nil
+		}
 		if auth.LastError != "" {
 			auth.LastError = ""
 			saved, _ := st.SaveCalendarAuth(auth)
@@ -221,6 +241,10 @@ func (s *Service) PollCalendarAuthOnce(ctx context.Context, botID string) (store
 		return auth.Redacted(), true, nil
 
 	case feishu.DeviceAuthSlowDown:
+		if _, stillExists := st.GetBot(botID); !stillExists {
+			s.stopCalAuthPoller(botID)
+			return store.PendingCalendarAuth{}, false, nil
+		}
 		if auth.IntervalSec <= 0 {
 			auth.IntervalSec = defaultCalAuthInterval
 		}
@@ -230,6 +254,10 @@ func (s *Service) PollCalendarAuthOnce(ctx context.Context, botID string) (store
 		return saved.Redacted(), true, nil
 
 	case feishu.DeviceAuthExpired:
+		if _, stillExists := st.GetBot(botID); !stillExists {
+			s.stopCalAuthPoller(botID)
+			return store.PendingCalendarAuth{}, false, nil
+		}
 		auth.Status = store.CalAuthStatusExpired
 		auth.LastError = "飞书侧日历授权码已过期，请重新发起一键授权。"
 		auth.DeviceCode = ""
@@ -238,6 +266,10 @@ func (s *Service) PollCalendarAuthOnce(ctx context.Context, botID string) (store
 		return saved.Redacted(), true, nil
 
 	case feishu.DeviceAuthDenied:
+		if _, stillExists := st.GetBot(botID); !stillExists {
+			s.stopCalAuthPoller(botID)
+			return store.PendingCalendarAuth{}, false, nil
+		}
 		auth.Status = store.CalAuthStatusDenied
 		auth.LastError = "已在飞书端拒绝日历授权，如需自动入会请重新发起。"
 		auth.DeviceCode = ""
@@ -246,6 +278,10 @@ func (s *Service) PollCalendarAuthOnce(ctx context.Context, botID string) (store
 		return saved.Redacted(), true, nil
 
 	default:
+		if _, stillExists := st.GetBot(botID); !stillExists {
+			s.stopCalAuthPoller(botID)
+			return store.PendingCalendarAuth{}, false, nil
+		}
 		auth.Status = store.CalAuthStatusFailed
 		auth.LastError = firstNonEmpty(res.ErrorText, "飞书日历授权失败，请确认应用已开通日历只读用户权限后重试。")
 		auth.DeviceCode = ""
@@ -305,17 +341,13 @@ func (s *Service) refreshBotCalendarToken(ctx context.Context, bot store.BotConf
 	}
 	defer release()
 
-	latest := bot
-	st, _, _ := s.snapshotDeps()
-	if st != nil {
-		if cur, ok := st.GetBot(bot.ID); ok {
-			latest = cur
-		}
-	}
-	if strings.TrimSpace(latest.AppID) == "" || strings.TrimSpace(latest.AppSecret) == "" || strings.TrimSpace(latest.Meeting.CalendarRefreshToken) == "" {
+	// The meeting manager re-reads the latest bot config under its per-bot refresh
+	// lock and fences the store update with this exact refresh token, so the token
+	// used for the exchange must be the one passed in.
+	if strings.TrimSpace(bot.AppID) == "" || strings.TrimSpace(bot.AppSecret) == "" || strings.TrimSpace(bot.Meeting.CalendarRefreshToken) == "" {
 		return feishu.UserOAuthToken{}, errors.New("missing app credentials or calendar refresh_token")
 	}
-	return s.getUserOAuth().RefreshUserToken(ctx, latest.Domain, latest.AppID, latest.AppSecret, latest.Meeting.CalendarRefreshToken)
+	return s.getUserOAuth().RefreshUserToken(ctx, bot.Domain, bot.AppID, bot.AppSecret, bot.Meeting.CalendarRefreshToken)
 }
 
 // resumePendingCalendarAuths restarts background pollers for unexpired pending calendar OAuth flows on startup.

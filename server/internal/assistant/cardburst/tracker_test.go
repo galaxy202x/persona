@@ -524,6 +524,20 @@ func TestTrackerSeparatesOwnerDecidesAndOrdinaryCardsWithSameShape(t *testing.T)
 	})
 }
 
+// The node of a shared Codex passes on no refusal but its owner's or a supervisor's, so a card of it that trips the breaker
+// stays with its owner, who is not alerted again.
+func TestTrackerLeavesASharedCodexCardToItsOwner(t *testing.T) {
+	tr := NewWith(5*time.Minute, 3*time.Minute, 2, 3, time.Now)
+	for i := 1; i <= 5; i++ {
+		ix := bashPermission(fmt.Sprintf("codex-%d", i), "s1", "curl https://example.com/1")
+		ix.Agent = "codex"
+		v := tr.Observe("session:s1", ix)
+		if _, refused := v.FailClosedResolution(ix); refused || i >= 3 && !(v.Tripped() && v.SuppressNotification()) {
+			t.Fatalf("card %d: refused %v, tripped %v, quiet %v", i, refused, v.Tripped(), v.SuppressNotification())
+		}
+	}
+}
+
 func TestTrackerBackwardClockStep(t *testing.T) {
 	t.Run("open breaker cooldown is bounded after backward clock step", func(t *testing.T) {
 		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)

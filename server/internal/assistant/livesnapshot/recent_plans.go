@@ -284,23 +284,6 @@ func ShowProgressReport(st, reviewState, reviewUserCheck, taskStateSeenOpen, kin
 	return kind != upReportProgress || lastText == "" || !resultReady || progressNewer
 }
 
-// TrackInFlight increments counter[id].
-func TrackInFlight(counter *map[string]int, id string) {
-	if *counter == nil {
-		*counter = map[string]int{}
-	}
-	(*counter)[id]++
-}
-
-// ReleaseInFlight decrements counter[id] and deletes the entry when it reaches zero.
-func ReleaseInFlight(counter map[string]int, id string) {
-	if counter[id] <= 1 {
-		delete(counter, id)
-	} else {
-		counter[id]--
-	}
-}
-
 // PartOfParent returns the normalized parent todo ID for snapshot rollup, or "" when invalid.
 func PartOfParent(id, partOf string, isAsk, isOutside bool) string {
 	parent := strings.TrimSpace(partOf)

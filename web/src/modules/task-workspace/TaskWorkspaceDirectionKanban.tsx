@@ -19,7 +19,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createTask, getCachedTaskDetail, type TaskCreateRetry, type TaskSummary } from "../../features/tasks";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText } from "../../lib/api";
 import { composing } from "../../lib/send-history";
 import { useStore } from "../../lib/store";
 import type { RolePipelineSummary } from "../../lib/task-core-wire";
@@ -36,6 +36,11 @@ import type { MenuItem } from "../../ui/menu-model";
 import { When } from "../../ui/When";
 import { TaskDetailView } from "../../views/tasks/TaskDetailView";
 import { reorganizeWorkspaceTasks, type WorkspaceFilterOption } from "./api";
+import {
+  directionGroupDotStyle,
+  directionGroupHueVar,
+  type DirectionGroupMeta,
+} from "./direction-group-color";
 import { TaskStatusIndicator } from "./TaskStatusMark";
 import type { HydratedTaskMeta } from "./useTaskTitleHydration";
 import {
@@ -495,6 +500,7 @@ export interface TaskWorkspaceDirectionKanbanProps {
   directionByTask: ReadonlyMap<string, { id: string; label: string }>;
   directionOptions: readonly WorkspaceFilterOption[];
   directionLabelById?: ReadonlyMap<string, string>;
+  directionGroupById?: ReadonlyMap<string, DirectionGroupMeta>;
   resolveTitle: (id: string) => string;
   showEmptyDirections?: boolean;
   nestingMode?: DirectionKanbanNestingMode;
@@ -515,6 +521,7 @@ export function TaskWorkspaceDirectionKanban({
   directionByTask,
   directionOptions,
   directionLabelById,
+  directionGroupById,
   resolveTitle,
   showEmptyDirections = false,
   nestingMode = "auto",
@@ -550,12 +557,29 @@ export function TaskWorkspaceDirectionKanban({
   } | null>(null);
 
   const inFlightMovesRef = useRef<Set<string>>(new Set());
+  const inFlightTargetsRef = useRef<Map<string, string>>(new Map());
+  const moveSeqRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const addSubmittingRef = useRef(false);
   const draggingIdRef = useRef<string | null>(null);
   const lanesRef = useRef<HTMLDivElement>(null);
   const addInputRef = useRef<HTMLInputElement>(null);
   const addRetry = useRef<TaskCreateRetry>({});
   const drawerPanelRef = useRef<HTMLElement>(null);
   const drawerCloseBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      addSubmittingRef.current = false;
+      inFlightMovesRef.current.clear();
+      inFlightTargetsRef.current.clear();
+      moveSeqRef.current.clear();
+    };
+  }, []);
 
   // Reconcile optimistic entries once a fresh authoritative board projection arrives.
   useEffect(() => {
@@ -587,13 +611,23 @@ export function TaskWorkspaceDirectionKanban({
 
   // Reset transient UI when owner or manager changes.
   useEffect(() => {
+    scopeEpochRef.current += 1;
+    addSubmittingRef.current = false;
+    setAddSubmitting(false);
     setOptimisticMoves({});
     setOptimisticCreated([]);
+    setDraggingId(null);
+    setDragOverKey(null);
+    draggingIdRef.current = null;
+    setMoveMenuTarget(null);
     setDrawerTask(null);
     setAddingColKey(null);
     setAddDraft("");
     setExpandedSubtasks({});
     inFlightMovesRef.current.clear();
+    inFlightTargetsRef.current.clear();
+    moveSeqRef.current.clear();
+    addRetry.current = {};
   }, [owner, manager]);
 
   // Move focus into the Quick-Peek Drawer when it opens and close on Escape unless an inner control handles it.
@@ -726,6 +760,7 @@ export function TaskWorkspaceDirectionKanban({
   const moveTaskToDirection = useCallback(
     async (taskId: string, targetDirectionId: string) => {
       if (!canWrite) return;
+      if (inFlightTargetsRef.current.get(taskId) === targetDirectionId) return;
       const currentCard = cardById.get(taskId);
       const currentUmbrella = umbrellaById.get(taskId);
       const currentDirId =
@@ -735,14 +770,21 @@ export function TaskWorkspaceDirectionKanban({
         "";
       if (currentDirId === targetDirectionId) return;
 
+      const epoch = scopeEpochRef.current;
+      const reqOwner = owner;
       const convergedSubtasks = currentCard?.activeSubtasks ?? [];
       const descendantIds = collectSubtreeDescendantIds(board, optimisticCreated, taskId, convergedSubtasks);
       const includeChildren = descendantIds.length > 0;
       const affectedIds = [taskId, ...descendantIds];
       const prevOptimistic: Record<string, string | undefined> = {};
+      const seqById = new Map<string, number>();
       for (const id of affectedIds) {
         prevOptimistic[id] = optimisticMoves[id];
+        const nextSeq = (moveSeqRef.current.get(id) ?? 0) + 1;
+        moveSeqRef.current.set(id, nextSeq);
+        seqById.set(id, nextSeq);
         inFlightMovesRef.current.add(id);
+        inFlightTargetsRef.current.set(id, targetDirectionId);
       }
 
       setOptimisticMoves((prev) => {
@@ -758,35 +800,54 @@ export function TaskWorkspaceDirectionKanban({
             direction_id: targetDirectionId,
             ...(includeChildren ? { include_children: true } : {}),
           },
-          { manager, owner },
+          { manager, owner: reqOwner },
         );
-        for (const id of affectedIds) inFlightMovesRef.current.delete(id);
+        if (!mountedRef.current || scopeEpochRef.current !== epoch || credentialOwner() !== reqOwner) return;
+        for (const id of affectedIds) {
+          if (moveSeqRef.current.get(id) === seqById.get(id)) {
+            inFlightMovesRef.current.delete(id);
+            inFlightTargetsRef.current.delete(id);
+          }
+        }
         if (result.updated.length > 0) {
           setOptimisticMoves((prev) => {
             const next = { ...prev };
             for (const item of result.updated) {
               if (!item.id) continue;
+              const expectedSeq = seqById.get(item.id);
+              if (expectedSeq !== undefined && moveSeqRef.current.get(item.id) !== expectedSeq) continue;
               next[item.id] = item.direction_id ?? targetDirectionId;
             }
             return next;
           });
         }
-        toast(
-          t("task-workspace.kanban_moved", { direction: directionNameFor(targetDirectionId) }),
-          "ok",
-        );
-        onRefresh();
+        if (moveSeqRef.current.get(taskId) === seqById.get(taskId)) {
+          toast(
+            t("task-workspace.kanban_moved", { direction: directionNameFor(targetDirectionId) }),
+            "ok",
+          );
+          onRefresh();
+        }
       } catch (err) {
-        for (const id of affectedIds) inFlightMovesRef.current.delete(id);
-        setOptimisticMoves((prev) => {
-          const next = { ...prev };
-          for (const id of affectedIds) {
-            if (prevOptimistic[id] !== undefined) next[id] = prevOptimistic[id]!;
-            else delete next[id];
-          }
-          return next;
-        });
-        toast(t("task-workspace.kanban_move_failed", { error: errorText(err) }), "error");
+        if (!mountedRef.current || scopeEpochRef.current !== epoch || credentialOwner() !== reqOwner) return;
+        const currentIds = affectedIds.filter((id) => moveSeqRef.current.get(id) === seqById.get(id));
+        for (const id of currentIds) {
+          inFlightMovesRef.current.delete(id);
+          inFlightTargetsRef.current.delete(id);
+        }
+        if (currentIds.length > 0) {
+          setOptimisticMoves((prev) => {
+            const next = { ...prev };
+            for (const id of currentIds) {
+              if (prevOptimistic[id] !== undefined) next[id] = prevOptimistic[id]!;
+              else delete next[id];
+            }
+            return next;
+          });
+        }
+        if (moveSeqRef.current.get(taskId) === seqById.get(taskId)) {
+          toast(t("task-workspace.kanban_move_failed", { error: errorText(err) }), "error");
+        }
       }
     },
     [
@@ -817,7 +878,12 @@ export function TaskWorkspaceDirectionKanban({
 
   const submitInlineCreate = async (col: DirectionKanbanColumnModel) => {
     const title = addDraft.trim();
-    if (!title || addSubmitting || !canWrite) return;
+    if (!title || addSubmittingRef.current || !canWrite) return;
+    const epoch = scopeEpochRef.current;
+    const reqOwner = owner;
+    const isCurrent = () =>
+      mountedRef.current && scopeEpochRef.current === epoch && credentialOwner() === reqOwner;
+    addSubmittingRef.current = true;
     setAddSubmitting(true);
     try {
       const reply = await createTask({ title }, manager, undefined, addRetry.current);
@@ -825,17 +891,21 @@ export function TaskWorkspaceDirectionKanban({
       const createdMgr = reply.task.manager || manager;
 
       let assignFailed = false;
-      if (col.directionId) {
+      if (col.directionId && credentialOwner() === reqOwner) {
         try {
           await reorganizeWorkspaceTasks(
             { ids: [createdId], direction_id: col.directionId },
-            { manager: createdMgr, owner },
+            { manager: createdMgr, owner: reqOwner },
           );
         } catch (err) {
           assignFailed = true;
-          toast(t("task-workspace.kanban_assign_failed", { error: errorText(err) }), "error");
+          if (isCurrent()) {
+            toast(t("task-workspace.kanban_assign_failed", { error: errorText(err) }), "error");
+          }
         }
       }
+
+      if (!isCurrent()) return;
 
       const assignedDirId = assignFailed ? "" : col.directionId;
       setOptimisticCreated((prev) => [
@@ -859,14 +929,23 @@ export function TaskWorkspaceDirectionKanban({
       if (!assignFailed) {
         toast(t("task-workspace.kanban_quick_created", { title: reply.task.title || title }), "ok", {
           label: t("task-workspace.kanban_view_details"),
-          run: () => setDrawerTask({ id: createdId, manager: createdMgr }),
+          run: () => {
+            if (isCurrent()) setDrawerTask({ id: createdId, manager: createdMgr });
+          },
         });
       }
-      requestAnimationFrame(() => addInputRef.current?.focus());
+      requestAnimationFrame(() => {
+        if (isCurrent()) addInputRef.current?.focus();
+      });
     } catch (err) {
-      toast(t("task-workspace.kanban_create_failed", { error: errorText(err) }), "error");
+      if (isCurrent()) {
+        toast(t("task-workspace.kanban_create_failed", { error: errorText(err) }), "error");
+      }
     } finally {
-      setAddSubmitting(false);
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        addSubmittingRef.current = false;
+        setAddSubmitting(false);
+      }
     }
   };
 
@@ -970,6 +1049,7 @@ export function TaskWorkspaceDirectionKanban({
           {visibleColumns.map((col) => {
             const isDropTarget = dragOverKey === col.key;
             const isAdding = addingColKey === col.key;
+            const colGroup = !col.uncategorized ? directionGroupById?.get(col.directionId) : undefined;
             const addButtonLabel = col.uncategorized
               ? t("task-workspace.kanban_quick_add")
               : t("task-workspace.kanban_add_to_direction");
@@ -981,8 +1061,11 @@ export function TaskWorkspaceDirectionKanban({
                 data-testid="tw-kanban-column"
                 data-direction-id={col.directionId}
                 data-uncategorized={col.uncategorized ? "true" : "false"}
+                data-group-color={colGroup?.color}
+                data-group-tag={colGroup?.tag}
                 data-flattened={col.umbrellaParent ? "true" : "false"}
                 data-drop-target={isDropTarget ? "true" : "false"}
+                style={colGroup ? directionGroupHueVar(colGroup.color) : undefined}
                 aria-label={col.label}
                 onDragOver={(e) => handleColumnDragOver(e, col.key)}
                 onDragLeave={(e) => handleColumnDragLeave(e, col.key)}
@@ -990,19 +1073,35 @@ export function TaskWorkspaceDirectionKanban({
               >
                 <header className="tw-kanban-col-header">
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <Icon
-                      name={col.uncategorized ? "inbox" : "target"}
-                      size={13}
-                      stroke={2}
-                      className="shrink-0 text-ink-3"
-                    />
+                    {colGroup ? (
+                      <span
+                        className="tw-group-dot"
+                        data-testid="tw-kanban-col-group-dot"
+                        data-group-color={colGroup.color}
+                        data-group-tag={colGroup.tag}
+                        title={colGroup.tag}
+                        aria-hidden="true"
+                        style={directionGroupDotStyle(colGroup.color)}
+                      />
+                    ) : (
+                      <Icon
+                        name={col.uncategorized ? "inbox" : "target"}
+                        size={13}
+                        stroke={2}
+                        className="shrink-0 text-ink-3"
+                      />
+                    )}
                     {col.uncategorized ? (
                       <h3 className="truncate text-label font-semibold text-ink">{col.label}</h3>
                     ) : (
                       <button
                         type="button"
                         className="tw-kanban-col-title"
-                        title={t("task-workspace.open_direction_workspace", { direction: col.label })}
+                        title={
+                          colGroup
+                            ? `${t("task-workspace.open_direction_workspace", { direction: col.label })} · ${colGroup.tag}`
+                            : t("task-workspace.open_direction_workspace", { direction: col.label })
+                        }
                         onClick={() => onSelectDirection(col.directionId)}
                       >
                         <span className="truncate">{col.label}</span>

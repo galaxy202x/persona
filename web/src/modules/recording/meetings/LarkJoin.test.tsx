@@ -574,4 +574,71 @@ describe("a join that failed", () => {
     expect(q('[data-testid="lark-message"]')?.textContent).toBe(t("recording.meet_lark_failed"));
     expect(q('[data-testid="lark-retry"]')).not.toBeNull();
   });
+
+  it("deduplicates rapid Enable permissions clicks and suppresses toasts after unmount", async () => {
+    const release = hold("POST /bots/feishu/meetings/configure");
+    await fail({ state: "failed", reason: "no_permission", retryable: true, action: "enable_permissions" });
+    const btn = q<HTMLButtonElement>('[data-testid="lark-permissions"]')!;
+    // Rapid synchronous double-click before React re-renders disabled/busy state.
+    await act(async () => {
+      btn.click();
+      btn.click();
+    });
+    expect(hub.calls.filter((c) => c.method === "POST" && c.path === "/bots/feishu/meetings/configure")).toHaveLength(1);
+    // Unmount before the request settles; late response must not fire a toast.
+    act(() => root.unmount());
+    await release({ ok: true, configured: true, published: true });
+    expect(toasts).toEqual([]);
+  });
+});
+
+describe("calendar grant and upcoming read races", () => {
+  it("does not let an in-flight upcoming read revert a freshly granted link or clobber a newer read on error", async () => {
+    let callIdx = 0;
+    const resolvers: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    hub.routes.set("GET /meetings/lark/upcoming", () => new Promise((resolve, reject) => {
+      callIdx++;
+      resolvers.push({ resolve, reject });
+    }));
+    answer("POST /meetings/lark/calendar-grant", { link: "https://accounts.example.com/authorize?code=FRESH" });
+
+    await open();
+    expect(callIdx).toBe(1);
+    // First read finishes with needs_grant.
+    await act(async () => resolvers[0].resolve({ calendar: "needs_grant", events: [] }));
+    expect(q('[data-testid="lark-calendar"]')?.getAttribute("data-state")).toBe("needs_grant");
+
+    // Visibility refresh starts a quiet read (#2) while user clicks Allow.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(callIdx).toBe(2);
+
+    await click('[data-testid="lark-grant-allow"]');
+    await flush();
+    expect(q('[data-testid="lark-calendar"]')?.getAttribute("data-state")).toBe("grant_pending");
+    expect(q<HTMLAnchorElement>('a[data-testid="lark-grant-open"]')?.getAttribute("href")).toBe("https://accounts.example.com/authorize?code=FRESH");
+
+    // In-flight pre-grant read (#2) resolves with old grant_pending: false; must not revert grant_pending!
+    await act(async () => resolvers[1].resolve({ calendar: "needs_grant", events: [], grant_pending: false }));
+    expect(q('[data-testid="lark-calendar"]')?.getAttribute("data-state")).toBe("grant_pending");
+    expect(q<HTMLAnchorElement>('a[data-testid="lark-grant-open"]')?.getAttribute("href")).toBe("https://accounts.example.com/authorize?code=FRESH");
+  });
+
+  it("deduplicates rapid Allow clicks and suppresses grant failure toasts after unmount", async () => {
+    answer("GET /meetings/lark/upcoming", { calendar: "needs_grant", events: [] });
+    const releaseGrant = hold("POST /meetings/lark/calendar-grant");
+    await open();
+
+    const btn = q<HTMLButtonElement>('[data-testid="lark-grant-allow"]')!;
+    await act(async () => {
+      btn.click();
+      btn.click();
+    });
+    expect(hub.calls.filter((c) => c.method === "POST" && c.path === "/meetings/lark/calendar-grant")).toHaveLength(1);
+
+    // Unmount before grant fails; late error must not surface a toast.
+    act(() => root.unmount());
+    await releaseGrant(new Error("network lost"));
+    expect(toasts).toEqual([]);
+  });
 });

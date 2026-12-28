@@ -199,10 +199,13 @@ func TestPipelineBargeInAfterTheReplyKeepsOnlyItsPlayedSentence(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err := Merge(Sources{Form: json.RawMessage(fmt.Sprintf(`{"dialect": "pipeline", "url": %q, "default_model": "local-llm",
-		"stt_url": %q, "tts_url": %q, "tts_default_voice": "af_heart"}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL))})
+	raw := json.RawMessage(fmt.Sprintf(`{"services":[{"_id":"key","kind":"pipeline","url":%q,"default_model":"local-llm"}],
+		"stt_services":[{"_id":"stt_key","url":%q}],
+		"tts_services":[{"_id":"tts_key","url":%q,"voice":"af_heart"}]}`,
+		chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL))
+	cfg, err := parseSettings(raw, map[string]string{"key": "k", "stt_key": "sk", "tts_key": "tk"})
 	if err != nil {
-		t.Fatalf("Merge: %v", err)
+		t.Fatalf("parseSettings: %v", err)
 	}
 	a := dialApp(t, testPlugin(t, cfg, hub.server(t)), boundStart("a1", map[string]any{"voice": "af_heart"}))
 	a.until(ofType("ready"))

@@ -6766,7 +6766,7 @@
     },
     {
       "name": "phone_inbox_search",
-      "value": "Search Titles, Senders, and Content"
+      "value": "Search inbox"
     },
     {
       "name": "phone_inbox_waiting_agents",
@@ -10142,7 +10142,7 @@
     },
     {
       "name": "composer_queue_arrives_next",
-      "value": "Arrives with next message"
+      "value": "Held quietly for your next message"
     },
     {
       "name": "starred_messages",
@@ -14637,6 +14637,14 @@
       "value": "Start the task when the computer reconnects, or tap “{edit}” to choose another one."
     },
     {
+      "name": "perm_launch_failed",
+      "value": "Couldn’t verify this task’s launch settings on {name}."
+    },
+    {
+      "name": "perm_launch_failed_next",
+      "value": "Tap “{edit}” to adjust the computer, model, or launch settings, or tell Persona what to change."
+    },
+    {
       "name": "perm_target_unresolved",
       "value": "Persona couldn’t determine which computer, folder or app this task needs."
     },
@@ -14963,6 +14971,30 @@
     {
       "name": "timeline_scope_web_regular",
       "value": "Web Desktop"
+    },
+    {
+      "name": "assistant_offline",
+      "value": "The assistant is offline. Try again shortly."
+    },
+    {
+      "name": "shell_empty_assistant_hint",
+      "value": "Open a conversation from the sidebar to get started."
+    },
+    {
+      "name": "shell_empty_agents_hint",
+      "value": "Choose an agent session or project from the sidebar."
+    },
+    {
+      "name": "shell_empty_offline_hint",
+      "value": "Waiting to reconnect to your Hub."
+    },
+    {
+      "name": "chat_wide_width",
+      "value": "Wide Width"
+    },
+    {
+      "name": "chat_standard_width",
+      "value": "Standard Width"
     }
   ]
 }

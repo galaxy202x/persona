@@ -21,13 +21,7 @@ import (
 // startRequest posts a new conversation's start (its first message), with op as X-Persona-Op-Id when set.
 func startRequest(t *testing.T, ctx context.Context, handler http.Handler, token, op string) (int, map[string]any) {
 	t.Helper()
-	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://hub.example.com/api/v1/assistant/conversations",
-		strings.NewReader(`{"prompt":"Plan a weekend trip.","main":true}`))
-	r.RemoteAddr = "127.0.0.1:12345"
-	r.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
-	if op != "" {
-		r.Header.Set("X-Persona-Op-Id", op)
-	}
+	r := clientoptest.StartRequest(ctx, token, op)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	var out map[string]any
@@ -68,6 +62,9 @@ func TestAssistantStartReceipt(t *testing.T) {
 		if r.Path != "/api/v1/assistant/conversations" {
 			return assistantwire.HTTPResponse{Status: 404, Body: []byte(`{}`)}, nil
 		}
+		if keyed := http.Header(r.Header).Get("X-Persona-Op-Id") != ""; r.WaitForStartReceipt != keyed {
+			t.Errorf("relay wait=%v for keyed=%v", r.WaitForStartReceipt, keyed)
+		}
 		n := starts.Add(1)
 		if n == 1 {
 			arrived <- struct{}{}
@@ -84,10 +81,7 @@ func TestAssistantStartReceipt(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://hub.example.com/api/v1/assistant/conversations",
-			strings.NewReader(`{"prompt":"Plan a weekend trip.","main":true}`))
-		r.RemoteAddr = "127.0.0.1:12345"
-		r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "X-Persona-Op-Id": {op}}
+		r := clientoptest.StartRequest(ctx, h.cfg.Token, op)
 		mux.ServeHTTP(httptest.NewRecorder(), r)
 	}()
 	<-arrived

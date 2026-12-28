@@ -161,6 +161,7 @@ func TestRecoverRouteRegisteredForTodoAndTask(t *testing.T) {
 		mux.HandleFunc(task, fn)
 	}
 	h.HandleFn = func(pattern string, fn http.HandlerFunc) { mux.HandleFunc(pattern, fn) }
+	h.HandleTaskFn = func(pattern string, fn http.HandlerFunc) { mux.HandleFunc(pattern, fn) }
 	h.FullRoleFn = func(*http.Request) bool { return true }
 	h.EnabledFn = func(context.Context) bool { return true }
 	h.LoadFn = func(context.Context, string) (*assistantwire.RolePipeline, error) { return fixture.load() }

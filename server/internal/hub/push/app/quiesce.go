@@ -173,7 +173,6 @@ type HoldApply func(ctx context.Context, device string, asOf time.Time, hold tim
 type DeferredHolds struct {
 	replayMu      sync.Mutex
 	mu            sync.Mutex
-	replaying     bool
 	claimDeferred bool
 	queued        []deferredHold
 	epochs        EpochFence
@@ -211,28 +210,49 @@ func (h *DeferredHolds) ApplyOrDefer(
 	held := gate.Held(ctx)
 	h.mu.Lock()
 	epoch := h.epochs.Current(device)
-	needDrain := len(h.queued) > 0 || h.replaying
 	h.mu.Unlock()
 
 	incoming := deferredHold{device: device, epoch: epoch, asOf: asOf, hold: hold}
-	if needDrain && !h.drainBeforeIncoming(gate, held, incoming, apply) {
-		return
-	}
-	release, ok := gate.AcquireOrDefer(ctx, func() {
+	enqueue := func() {
 		h.mu.Lock()
 		if h.epochs.Matches(incoming.device, incoming.epoch) {
 			h.queued = append(h.queued, incoming)
 		}
 		h.mu.Unlock()
-	})
-	if !ok {
+	}
+
+	h.replayMu.Lock()
+	for {
+		if !h.drainLocked(gate, held, apply) {
+			// Writes paused mid-drain. Enqueue incoming atomically under quiesce.mu
+			// if still paused; if writes already resumed, loop to drain and apply.
+			release, ok := gate.AcquireOrDefer(ctx, enqueue)
+			if !ok {
+				h.replayMu.Unlock()
+				return
+			}
+			release()
+			continue
+		}
+		release, ok := gate.AcquireOrDefer(ctx, enqueue)
+		if !ok {
+			h.replayMu.Unlock()
+			return
+		}
+		if !h.epochMatches(device, epoch) {
+			h.replayMu.Unlock()
+			release()
+			return
+		}
+		// Release replayMu before the caller's apply. apply may re-enter
+		// DeferredHolds (an update that lifts a hold reaches ApplyOrDefer), and
+		// replayMu is not reentrant. The drain and write-gate admission above
+		// keep queued holds ahead of this write.
+		h.replayMu.Unlock()
+		defer release()
+		apply(ctx, device, asOf, hold)
 		return
 	}
-	defer release()
-	if !h.epochMatches(device, epoch) {
-		return
-	}
-	apply(ctx, device, asOf, hold)
 }
 
 // RunClaim drains any deferred holds and acquires a quiesce write turn before
@@ -250,13 +270,15 @@ func (h *DeferredHolds) RunClaim(
 		}
 		return true
 	}
-	for !h.drain(gate, apply) {
+	h.replayMu.Lock()
+	for !h.drainLocked(gate, false, apply) {
 		release, ok := gate.AcquireOrDefer(context.Background(), func() {
 			h.mu.Lock()
 			h.claimDeferred = true
 			h.mu.Unlock()
 		})
 		if !ok {
+			h.replayMu.Unlock()
 			return false
 		}
 		release()
@@ -267,8 +289,12 @@ func (h *DeferredHolds) RunClaim(
 		h.mu.Unlock()
 	})
 	if !ok {
+		h.replayMu.Unlock()
 		return false
 	}
+	// Release replayMu before claim: the claim can re-enter DeferredHolds, and
+	// replayMu is not reentrant. The queue was already drained above.
+	h.replayMu.Unlock()
 	defer release()
 	if claim != nil {
 		claim()
@@ -333,20 +359,6 @@ func (h *DeferredHolds) epochMatches(device string, epoch uint64) bool {
 	return h.epochs.Matches(device, epoch)
 }
 
-func (h *DeferredHolds) drainBeforeIncoming(gate WriteGate, held bool, incoming deferredHold, apply HoldApply) bool {
-	h.replayMu.Lock()
-	defer h.replayMu.Unlock()
-	if !h.drainLocked(gate, held, apply) {
-		h.mu.Lock()
-		if h.epochs.Matches(incoming.device, incoming.epoch) {
-			h.queued = append(h.queued, incoming)
-		}
-		h.mu.Unlock()
-		return false
-	}
-	return true
-}
-
 func (h *DeferredHolds) drain(gate WriteGate, apply HoldApply) bool {
 	h.replayMu.Lock()
 	defer h.replayMu.Unlock()
@@ -354,18 +366,6 @@ func (h *DeferredHolds) drain(gate WriteGate, apply HoldApply) bool {
 }
 
 func (h *DeferredHolds) drainLocked(gate WriteGate, held bool, apply HoldApply) bool {
-	h.mu.Lock()
-	if len(h.queued) == 0 {
-		h.mu.Unlock()
-		return true
-	}
-	h.replaying = true
-	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		h.replaying = false
-		h.mu.Unlock()
-	}()
 	for {
 		h.mu.Lock()
 		if len(h.queued) == 0 {

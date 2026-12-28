@@ -141,10 +141,6 @@ func layoutOf(ctx context.Context, c *herdr.Client, session string) (*host.Layou
 	return classic.LayoutOf(ctx, c, session)
 }
 
-func newHerdrSessions(own *herdr.Client, logf func(format string, args ...any)) *herdrSessions {
-	return classic.NewSessions(own, logf)
-}
-
 // ownPane is a pane a hook, a CLI or a runtime sent — written as the default
 // server sees it — as this node's herdr host writes it.
 func (n *Node) ownPane(pane string) string {

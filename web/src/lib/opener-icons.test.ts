@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "./api";
+import { EXTENSIONS_CHANGED } from "./extension-prompts";
 import type { HubExtension } from "./extensions";
-import { openerIcon } from "./opener-icons";
+import { forgetOpenerIcons, openerIcon, useOpenerIcon } from "./opener-icons";
+import { getState, reset as resetStore } from "./store";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The installed extensions as the hub's merged list stamps them (docs/protocol/protocol.md "Per-manager routing").
 const icon = (id: string, version = "1.0.0") => `/api/v1/extensions/${id}/-/icon?v=${version}`;
@@ -51,5 +58,98 @@ describe("the icon of the extension that opened a conversation (#10358)", () => 
     expect(pick("removed")).toBeUndefined();
     expect(pick("only-m2", "assistant")).toBeUndefined();
     expect(openerIcon([{ id: "bad", icon_url: "/api/v1/extensions/bad/-/icon?v=1&token=x" }], "bad", undefined, undefined, "assistant", "assistant")).toBeUndefined();
+  });
+});
+
+describe("opener-icons store lifecycle", () => {
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
+
+  afterEach(() => {
+    forgetOpenerIcons();
+    resetStore();
+    setToken("");
+    vi.unstubAllGlobals();
+  });
+
+  it("clears cached icons, fences in-flight reads, and reloads on credential change", async () => {
+    setToken("token-a");
+    Object.assign(getState(), { features: ["extensions"] });
+    const extA = { id: "bridge", name: "Account A Bridge", manager: "assistant", icon_url: icon("bridge", "1.0.0") };
+    const extB = { id: "bridge", name: "Account B Bridge", manager: "assistant", icon_url: icon("bridge", "2.0.0") };
+    let resolveStaleA!: (r: Response) => void;
+    let callsA = 0;
+    vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      if (auth === "Bearer token-a") {
+        callsA++;
+        if (callsA === 1) return Promise.resolve(Response.json({ extensions: [extA] }));
+        return new Promise<Response>((resolve) => { resolveStaleA = resolve; });
+      }
+      return Promise.resolve(Response.json({ extensions: [extB] }));
+    }));
+
+    let shown: ReturnType<typeof useOpenerIcon>;
+    function Probe() {
+      shown = useOpenerIcon("bridge", "assistant");
+      return null;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      act(() => root.render(createElement(Probe)));
+      await act(flush);
+      expect(shown?.name).toBe("Account A Bridge");
+
+      // Trigger a slow refresh under Account A, then switch credentials to Account B before it settles.
+      window.dispatchEvent(new Event(EXTENSIONS_CHANGED));
+      await act(flush);
+
+      act(() => setToken("token-b"));
+      await act(flush);
+      expect(shown?.name).toBe("Account B Bridge");
+
+      // Late Account A response must not overwrite Account B's icon list.
+      resolveStaleA(Response.json({ extensions: [{ ...extA, name: "Stale A" }] }));
+      await act(flush);
+      expect(shown?.name).toBe("Account B Bridge");
+    } finally {
+      resolveStaleA?.(Response.json({ extensions: [] }));
+      await act(flush);
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("clears cached icons when reconnecting to a hub that does not advertise extensions", async () => {
+    setToken("token-a");
+    Object.assign(getState(), { features: ["extensions"] });
+    const extA = { id: "bridge", name: "Hub A Bridge", manager: "assistant", icon_url: icon("bridge", "1.0.0") };
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(Response.json({ extensions: [extA] }))));
+
+    let shown: ReturnType<typeof useOpenerIcon>;
+    function Probe() {
+      shown = useOpenerIcon("bridge", "assistant");
+      return null;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      act(() => root.render(createElement(Probe)));
+      await act(flush);
+      expect(shown?.name).toBe("Hub A Bridge");
+
+      // Hub without extensions feature announces features and triggers extensions-changed/refresh.
+      Object.assign(getState(), { features: ["sessions_list"] });
+      act(() => { window.dispatchEvent(new Event(EXTENSIONS_CHANGED)); });
+      await act(flush);
+      expect(shown).toBeUndefined();
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
   });
 });

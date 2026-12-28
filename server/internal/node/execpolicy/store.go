@@ -12,13 +12,15 @@ import (
 )
 
 // PolicyStore publishes complete snapshots. No RPC, process or connection is
-// retained. A late fetch cannot overwrite a newer policy or an invalidation.
+// retained beyond an active refresh flight. A late fetch cannot overwrite a
+// newer policy or an invalidation.
 type PolicyStore struct {
 	mu         sync.Mutex
 	current    Snapshot
 	tried      time.Time
 	launches   Launches
 	taintPivot *TaintPivotTracker
+	flights    map[refreshKey]*refreshFlight
 }
 
 // TaintPivot returns the PolicyStore's lazily initialized TaintPivotTracker.
@@ -51,11 +53,14 @@ func (s *PolicyStore) Snapshot() Snapshot {
 
 func (p Snapshot) Config() proto.AssistantLark { return cloneConfig(p.cfg) }
 func (p Snapshot) Verified() bool              { return !p.at.IsZero() && !p.invalid }
-func (p Snapshot) Invalid() bool               { return p.invalid }
-func (p Snapshot) FetchedAt() time.Time        { return p.at }
-func (p Snapshot) Generation() uint64          { return p.generation }
-func (p Snapshot) Sequence() int64             { return p.sequence }
-func (p Snapshot) Seeded() bool                { return p.seed.active }
+func (p Snapshot) Fresh(maxAge time.Duration) bool {
+	return maxAge > 0 && p.Verified() && refreshNow().Sub(p.at) < maxAge
+}
+func (p Snapshot) Invalid() bool        { return p.invalid }
+func (p Snapshot) FetchedAt() time.Time { return p.at }
+func (p Snapshot) Generation() uint64   { return p.generation }
+func (p Snapshot) Sequence() int64      { return p.sequence }
+func (p Snapshot) Seeded() bool         { return p.seed.active }
 func (p Snapshot) Boundary() (proto.AssistantWriteBoundary, int64, bool) {
 	return cloneBoundary(p.cfg.WriteBoundary), p.writeGeneration, p.Verified()
 }
@@ -73,14 +78,19 @@ func (s *PolicyStore) BeginRefresh(now time.Time, interval time.Duration) bool {
 func (s *PolicyStore) Publish(previous Snapshot, cfg proto.AssistantLark, now time.Time) (next Snapshot, profileChanged, committed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.publishLocked(previous, cfg, now)
+}
+
+func (s *PolicyStore) publishLocked(previous Snapshot, cfg proto.AssistantLark, now time.Time) (next Snapshot, profileChanged, committed bool) {
 	old := s.current
 	if previous.generation != old.generation || previous.sequence != old.sequence {
 		return old, false, false
 	}
 	// A newer manager may send a policy this node cannot validate. Keep
 	// existing gate rules, but never use its unverified allowlist.
-	if len(cfg.Policy.ReadOnlyCLIPrefixes) > 0 && cfg.Policy.Validate() != nil {
+	if (len(cfg.Policy.ReadOnlyCLIPrefixes) > 0 || len(cfg.Policy.ReadOnlyCLIRules) > 0) && cfg.Policy.Validate() != nil {
 		cfg.Policy.ReadOnlyCLIPrefixes = nil
+		cfg.Policy.ReadOnlyCLIRules = nil
 	}
 	profileChanged = !old.cfg.WriteBoundary.Equal(cfg.WriteBoundary) || old.invalid && !cfg.WriteBoundary.IsZero() || old.seed.active
 	next = Snapshot{cfg: cloneConfig(cfg), at: now, fetched: !now.IsZero(), sequence: writeRecordSequence.Add(1), writeGeneration: old.writeGeneration, generation: old.generation}
@@ -93,6 +103,7 @@ func (s *PolicyStore) Publish(previous Snapshot, cfg proto.AssistantLark, now ti
 	}
 	s.current = next
 	s.tried = time.Time{}
+	clear(s.flights)
 	return next, profileChanged, true
 }
 
@@ -108,6 +119,7 @@ func (s *PolicyStore) invalidate() {
 	p.at, s.tried = time.Time{}, time.Time{}
 	p.invalid = p.fetched || !p.seed.active
 	p.generation = uint64(writeRecordSequence.Add(1))
+	clear(s.flights)
 }
 
 // Handover preserves protection and command recognition, never allow rules.

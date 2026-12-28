@@ -95,6 +95,8 @@ export interface MenuItem {
   note?: boolean;
   /** A group's small title over the rows after it ("Typed before"), not a choice: the keys and the pointer pass over it. */
   heading?: boolean;
+  /** A passive section heading immediately before this choice. */
+  section?: { label: string; lead: ReactNode };
   /** The label is a value typed by hand (a model ID): drawn monospaced, as the field it came from. */
   mono?: boolean;
 }

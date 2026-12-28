@@ -201,3 +201,48 @@ test('foldNotebookOutputLines normalizes CRLF endings and guards fractional or n
   assert.equal(nan.folded, true);
   assert.equal(nan.text.split('\n').length, NOTEBOOK_FOLDED_LINES);
 });
+
+test('buildNotebookHtmlSnippet and stripNotebookHtmlToText block unquoted-quote tag bypasses, named URL entities, and SVG data URLs', () => {
+  const bodyOf = (html) => {
+    const snippet = buildNotebookHtmlSnippet(html, false);
+    const bodyStart = snippet.indexOf('<body>') + '<body>'.length;
+    const bodyEnd = snippet.lastIndexOf('</body>');
+    return snippet.slice(bodyStart, bodyEnd);
+  };
+
+  // Single unmatched quotes in unquoted attributes must not bypass tag or block matching
+  const scriptBody = bodyOf('<script a=1">alert(1)</script><p>Safe</p>');
+  assert.equal(/<script\b/i.test(scriptBody), false, 'script with unmatched quote in unquoted attr must be stripped');
+  assert.equal(scriptBody.includes('alert(1)'), false, 'script body must be stripped');
+  assert.equal(scriptBody.includes('<p>Safe</p>'), true);
+
+  const iframeBody = bodyOf('<iframe a=1" src=https://evil.example/frame>frame_body</iframe><p>Safe</p>');
+  assert.equal(/<iframe\b/i.test(iframeBody), false, 'iframe with unmatched quote in unquoted attr must be stripped');
+  assert.equal(iframeBody.includes('frame_body'), false, 'iframe body must be stripped');
+
+  const metaBody = bodyOf('<meta a=1" http-equiv=refresh content=0;url=https://evil.example><p>Safe</p>');
+  assert.equal(/<meta\b/i.test(metaBody), false, 'meta with unmatched quote in unquoted attr must be stripped');
+
+  const imgBody = bodyOf('<img alt=x" onerror=alert(1) src=data:image/png;base64,AA==>');
+  assert.equal(/\bonerror\s*=/i.test(imgBody), false, 'onerror after unmatched quote must be stripped');
+  assert.equal(imgBody.includes('data:image/png;base64,AA=='), true, 'safe PNG data URL must remain');
+
+  const adjacentQuoteBody = bodyOf('<img alt="a"b" onerror=alert(2) src="data:image/webp;base64,AA==">');
+  assert.equal(/\bonerror\s*=/i.test(adjacentQuoteBody), false, 'onerror after adjacent quote attr must be stripped');
+  assert.equal(adjacentQuoteBody.includes('data:image/webp;base64,AA=='), true, 'safe WebP data URL must remain');
+
+  // Named HTML character references in URL attributes and active SVG data URLs must be stripped
+  const entityBody = bodyOf([
+    '<a href="javascript&colon;alert(3)">NamedColon</a>',
+    '<a href="java&Tab;script&NewLine;&colon;alert(4)">NamedTab</a>',
+    '<img src="data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoNSk+">',
+    '<img src="data:image/svg+xml,<svg onload=alert(6)>">'
+  ].join(''));
+  assert.equal(/javascript/i.test(entityBody), false, 'named-entity obfuscated javascript: href must be stripped');
+  assert.equal(/data:image\/svg\+xml/i.test(entityBody), false, 'data:image/svg+xml URLs must be stripped');
+
+  // stripNotebookHtmlToText must handle unmatched quotes inside unquoted attributes on style, script, and regular tags
+  assert.equal(stripNotebookHtmlToText('<style a=1">.secret-css{display:none}</style><p>Clean</p>'), 'Clean');
+  assert.equal(stripNotebookHtmlToText('<script a=1">window.__leaked = 1;</script><p>Clean</p>'), 'Clean');
+  assert.equal(stripNotebookHtmlToText('<img alt=x" onerror=alert(1)><p>Clean</p>'), 'Clean');
+});

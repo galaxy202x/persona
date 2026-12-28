@@ -105,7 +105,7 @@ func (n *Node) unrecordedSwitch(id string) *proto.PendingSwitch { return n.switc
 
 // putPendingSwitch sets session id's pending switch (nil: none) where it is kept, and tells the hub.
 func (n *Node) putPendingSwitch(id string, ps *proto.PendingSwitch) {
-	if n.state.setPendingSwitch(id, ps) {
+	if n.state.queueSwitch(id, ps) {
 		n.switches().setPending(id, nil)
 	} else {
 		n.switches().setPending(id, ps)
@@ -643,10 +643,7 @@ func (n *Node) retargetStopped(ctx context.Context, id, launcher, from, model st
 			return refusal(proto.CodeSwitchPickModel, fmt.Sprintf("what launcher %s runs by default cannot be seen: pick one of its models", launcher), nil)
 		}
 	}
-	n.state.update(id, func(v *sessionState) bool {
-		v.Launcher, v.Model, v.ModelFingerprint, v.PendingSwitch = launcher, model, "", nil
-		return true
-	})
+	n.state.retargetStoppedLauncher(id, launcher, model)
 	n.notifySessions()
 	n.logf("session %s: not running; its Resume now uses launcher %s (model %q), not %s", id, launcher, model, own)
 	return nil
@@ -1025,7 +1022,7 @@ func switchStartCtx(ctx context.Context, a host.Agent, h host.Host, ref host.Pan
 // start's new record still has the one it was carried over with), and the model picked on the old launcher, which the
 // list showed until a reply.
 func (n *Node) switched(id string, ps proto.PendingSwitch) {
-	n.state.setPendingSwitch(id, nil)
+	n.state.queueSwitch(id, nil)
 	n.switches().setPending(id, nil)
 	n.noteSwitchedModel(id, ps)
 	n.notifySessions()

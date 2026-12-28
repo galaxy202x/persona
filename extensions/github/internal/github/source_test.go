@@ -110,3 +110,41 @@ func TestChoosingASource(t *testing.T) {
 		t.Fatalf("device without a token: %+v", st)
 	}
 }
+
+func TestScopeChangedHookNotifiesOnlyWhenWriteChanges(t *testing.T) {
+	var scopes string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("X-OAuth-Scopes", scopes)
+		_, _ = w.Write([]byte(`{"login":"example-user","id":1}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c := New(Config{Auth: AuthConfig{FromMachine: "mac"}}, "Mac", func(context.Context, string) (string, error) {
+		return "token", nil
+	})
+	c.api = srv.URL
+	notifications := 0
+	c.SetScopeChangedHook(func() { notifications++ })
+	ctx := context.Background()
+
+	scopes = "repo"
+	c.check(ctx)
+	if notifications != 0 {
+		t.Fatalf("initial writable scope notified %d times", notifications)
+	}
+
+	scopes = "read:org"
+	c.check(ctx)
+	if notifications != 1 {
+		t.Fatalf("write downgrade notified %d times, want 1", notifications)
+	}
+
+	c.check(ctx)
+	if notifications != 1 {
+		t.Fatalf("unchanged read-only scope notified %d times, want 1", notifications)
+	}
+}

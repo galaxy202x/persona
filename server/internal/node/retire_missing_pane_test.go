@@ -63,7 +63,7 @@ func missingPaneNode(t *testing.T) (*Node, *missingPaneHost, host.Agent) {
 	n.hosts = host.NewRegistry(h)
 	provenanceHerdr(n)
 	n.state.put(sidA, sessionState{Launcher: "cc", Pane: a.PaneID})
-	n.agents[sidA] = a
+	seedLiveAgentLocked(n, sidA, a)
 	return n, h, a
 }
 

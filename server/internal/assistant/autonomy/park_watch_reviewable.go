@@ -38,6 +38,9 @@ var parkWatchQueries = map[string]parkWatchQuery{
 // command (no pipeline, shell syntax or quoted argument) that is a listed program's read-only subcommand with only its
 // listed options. Commands that need no approval at all, or are refused outright, are not reviewable.
 func ParkWatchReviewable(command string) bool {
+	if strings.ContainsAny(command, "'\"") {
+		return false
+	}
 	if risk, _ := ClassifyParkWatchCommand(command); risk != "high" {
 		return false
 	}
@@ -70,6 +73,42 @@ func ParkWatchReviewable(command string) bool {
 	for _, word := range rest {
 		if strings.HasPrefix(word, "-") && !slices.Contains(q.options, strings.SplitN(word, "=", 2)[0]) {
 			return false
+		}
+	}
+	switch words[0] {
+	case "gh":
+		isRunList := len(words) >= 3 && words[1] == "run" && words[2] == "list"
+		for _, arg := range rest {
+			if !isRunList && (arg == "-w" || strings.HasPrefix(arg, "-w=")) {
+				return false
+			}
+		}
+		if !shellread.GitHubQuery(words[1:]) {
+			return false
+		}
+	case "git":
+		if len(words) >= 2 && words[1] == "ls-remote" {
+			for _, arg := range rest {
+				if strings.HasPrefix(arg, "-") {
+					continue
+				}
+				if strings.ContainsAny(arg, ":/") && !parkWatchHTTPSGitRemote(arg) {
+					return false
+				}
+				break
+			}
+		}
+	case "kubectl":
+		for _, arg := range rest {
+			lower := strings.ToLower(arg)
+			if strings.Contains(lower, "secret") || strings.Contains(lower, "template") || strings.Contains(lower, "file") || strings.Contains(arg, "..") {
+				return false
+			}
+			for _, part := range strings.FieldsFunc(lower, func(r rune) bool { return strings.ContainsRune(",./=:", r) }) {
+				if strings.TrimSpace(part) == "sec" {
+					return false
+				}
+			}
 		}
 	}
 	return true

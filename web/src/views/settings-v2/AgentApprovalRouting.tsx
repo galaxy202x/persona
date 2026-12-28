@@ -1,6 +1,7 @@
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { type api } from "../../lib/api";
+import { credentialOwner, subscribeCredentialOwner, type api } from "../../lib/api";
+import { chosenManager } from "../../lib/manager-choice";
 import { toast } from "../../ui/atoms";
 import { Group, Row, settingsFieldClass } from "../settings/SettingsParts";
 import { plainErrorText } from "./plain-error-text";
@@ -30,28 +31,79 @@ export function AgentApprovalRouting({ info, manager, scopedApi, onSaved }: {
   scopedApi: typeof api;
   onSaved: (patch: AgentRoutingProfile) => void;
 }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([manager, owner]);
+  const followsGlobalPick = new URLSearchParams(location.search).get("manager") !== manager;
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [busy, setBusy] = useState(false);
   const hintId = useId();
+
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
+    setBusy(false);
+  }
+  const activeBusy = renderedScope === scopeKey ? busy : false;
+
+  const mountedRef = useRef(false);
+  const prevScopeRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const busyRef = useRef(false);
+  const onSavedRef = useRef(onSaved);
+  useLayoutEffect(() => {
+    onSavedRef.current = onSaved;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      scopeEpochRef.current++;
+      busyRef.current = false;
+    }
+  }, [scopeKey]);
+
   const scope = scopeOf(info);
   if (scope === undefined) return null;
   const modern = typeof info.agent_card_supervision === "string";
   const choices = modern ? scopes : legacyScopes;
   const known = choices.includes(scope);
-  const disabled = busy || info.manager !== manager;
+  const disabled = activeBusy || info.manager !== manager;
   const save = async (next: string) => {
-    if (disabled || next === scope || !choices.includes(next)) return;
+    const saveOwner = credentialOwner();
+    if (busyRef.current || disabled || next === scope || !choices.includes(next) || saveOwner !== owner) return;
+    const saveEpoch = scopeEpochRef.current;
+    const saveManager = manager;
+    const saveFollowsGlobalPick = followsGlobalPick;
+    busyRef.current = true;
+    const sameScope = () =>
+      scopeEpochRef.current === saveEpoch
+      && credentialOwner() === saveOwner
+      && (!saveFollowsGlobalPick || !chosenManager() || chosenManager() === saveManager);
+    const stillMountedInScope = () => mountedRef.current && sameScope();
     setBusy(true);
     try {
       const json = modern ? { agent_card_supervision: next } : { agent_cards_to_owner: next === "off" };
       const r = await scopedApi<Profile>("/assistant", { method: "PUT", json });
-      if (r.manager !== manager || scopeOf(r) !== next) {
+      if (!sameScope()) return;
+      if (r.manager !== saveManager || scopeOf(r) !== next) {
         throw new Error(t("settings-agent-approval-routing.unconfirmed"));
       }
-      onSaved({ agent_card_supervision: r.agent_card_supervision, agent_cards_to_owner: r.agent_cards_to_owner });
+      onSavedRef.current({ agent_card_supervision: r.agent_card_supervision, agent_cards_to_owner: r.agent_cards_to_owner });
     } catch (error) {
-      toast(t("settings-assistantsettings.save_failed", { error: plainErrorText(error) }), "error");
+      if (stillMountedInScope()) {
+        toast(t("settings-assistantsettings.save_failed", { error: plainErrorText(error) }), "error");
+      }
     } finally {
-      setBusy(false);
+      if (scopeEpochRef.current === saveEpoch && credentialOwner() === saveOwner) {
+        busyRef.current = false;
+      }
+      if (stillMountedInScope()) setBusy(false);
     }
   };
 

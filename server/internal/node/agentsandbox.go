@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -484,7 +485,7 @@ func codexSandboxConfig(text string) (codexConfig, bool) {
 		if m == nil {
 			continue
 		}
-		v, _ := tomlScalar(m[2])
+		v, _ := codexmodel.TomlScalar(m[2])
 		s, _ := v.(string)
 		switch {
 		case top && m[1] == "sandbox_mode":
@@ -502,7 +503,7 @@ func codexSandboxConfig(text string) (codexConfig, bool) {
 
 // tomlWord is a -c value: a TOML string, or the word as it is.
 func tomlWord(v string) string {
-	if s, ok := tomlScalar(v); ok {
+	if s, ok := codexmodel.TomlScalar(v); ok {
 		if str, ok := s.(string); ok {
 			return str
 		}

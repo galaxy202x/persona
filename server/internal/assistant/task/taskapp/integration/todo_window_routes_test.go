@@ -321,3 +321,23 @@ func TestTodoWindowClosedRequestPieceStaysCold(t *testing.T) {
 		t.Fatal("the list left the request resident")
 	}
 }
+
+func TestTodoWindowClosedQuestionsStayColdOnList(t *testing.T) {
+	st := newWindowStore(t)
+	now := time.Now().UTC().Add(-time.Hour)
+	var asks []map[string]any
+	for _, id := range []string{"todo_ask_first", "todo_ask_second", "todo_ask_third"} {
+		st.closed(t, id)
+		asks = append(asks, map[string]any{"todo_id": id, "interaction_id": "question_" + id, "machine_id": "server", "session_id": "main0001", "questions": []string{"Review the result?"}, "asked_at": now})
+	}
+	mustSeedSetting(t, st.PutSetting(t.Context(), "assistant.ask_todos", asks))
+	svc := newStopGateService(t, newStopGateHub(t), st, nil, nil)
+	body := windowHTTP(t, svc, "full", http.MethodGet, "/api/v1/tasks?filter=active&include=owner_rows&limit=200&cards=waiting", "", 200)
+	if n := st.groups.Load(); n != 0 || strings.Contains(body, "Review the result?") {
+		t.Fatalf("active list promoted %d task groups or exposed a closed question", n)
+	}
+	detail := windowHTTP(t, svc, "full", http.MethodGet, "/api/v1/tasks/todo_ask_first/rounds", "", 200)
+	if !strings.Contains(detail, "Verified sample") || st.groups.Load() == 0 {
+		t.Fatal("explicit history did not load the closed review")
+	}
+}

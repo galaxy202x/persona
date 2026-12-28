@@ -129,7 +129,10 @@ class WidgetSharedStoreController {
         await pref.put(CLEAR_PENDING, '0');
       }
       if (current()) await pref.flush();
-    } catch (_) {}
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('wave21:widget_mirror_write_failed', typeof code === 'number' ? code : 0);
+    }
   }
 
   // A failed WAL clear must not let a cold form redisplay the previous owner's snapshot.
@@ -245,7 +248,10 @@ class WidgetSharedStoreController {
         if (suppressed && isSnapshotKey(keys[i])) continue;
         out[keys[i]] = boundedValue(pref.getSync(keys[i], '') as string, prefsMirrorName);
       }
-    } catch (_) {}
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('wave21:widget_mirror_read_failed', typeof code === 'number' ? code : 0);
+    }
     return out;
   }
 
@@ -363,7 +369,10 @@ class WidgetSharedStoreController {
           if (suppressed && isSnapshotKey(readKeys[i])) continue;
           current[readKeys[i]] = boundedValue(pref.getSync(readKeys[i], '') as string, prefsMirrorName);
         }
-      } catch (_) {}
+      } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('wave21:widget_mirror_update_read_failed', typeof code === 'number' ? code : 0);
+      }
       if (!currentWrite()) throw new Error('widget_write_superseded');
       const mutation = mutator(current);
       checkWrites(mutation.writes, prefsMirrorName);

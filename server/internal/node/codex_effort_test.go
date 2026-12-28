@@ -195,8 +195,8 @@ func TestCodexEffortRefusedOffTheAppServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	n.agents[codexID] = host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle}
-	n.agents[traexID] = host.Agent{Agent: traexAgent, PaneID: "w1:p2", AgentStatus: proto.StatusIdle}
+	seedLiveAgentLocked(n, codexID, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
+	seedLiveAgentLocked(n, traexID, host.Agent{Agent: traexAgent, PaneID: "w1:p2", AgentStatus: proto.StatusIdle})
 	n.mu.Unlock()
 	for _, id := range []string{codexID, traexID} {
 		_, err := request(t, n, "session.modes", map[string]any{"session_id": id, "effort": "high"})

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -121,7 +123,7 @@ func (m *MeetingConfig) Validate() error {
 	m.ExcludeKeywords = cleanStringList(m.ExcludeKeywords)
 	m.WakeKeywords = cleanStringList(m.WakeKeywords)
 	m.AckReaction = strings.TrimSpace(m.AckReaction)
-	if len(m.AckReaction) > 64 {
+	if utf8.RuneCountInString(m.AckReaction) > 64 {
 		return fmt.Errorf("meeting_ack_reaction exceeds 64 characters")
 	}
 	m.CalendarUserToken = strings.TrimSpace(m.CalendarUserToken)
@@ -141,13 +143,13 @@ func (m *MeetingConfig) Validate() error {
 	if m.QACooldownSec < 0 || m.QACooldownSec > MaxMeetingQACooldownSec {
 		return fmt.Errorf("invalid meeting_qa_cooldown_sec %d: want 0..%d", m.QACooldownSec, MaxMeetingQACooldownSec)
 	}
-	if len(m.Space) > 64 || hasControlChar(m.Space) {
+	if utf8.RuneCountInString(m.Space) > 64 || hasControlChar(m.Space) {
 		return fmt.Errorf("invalid meeting_space %q", m.Space)
 	}
-	if len(m.Launcher) > 64 || hasControlChar(m.Launcher) {
+	if utf8.RuneCountInString(m.Launcher) > 64 || hasControlChar(m.Launcher) {
 		return fmt.Errorf("invalid meeting_launcher %q", m.Launcher)
 	}
-	if len(m.Model) > 128 || hasControlOrSpace(m.Model) {
+	if utf8.RuneCountInString(m.Model) > 128 || hasControlOrSpace(m.Model) {
 		return fmt.Errorf("invalid meeting_model %q", m.Model)
 	}
 	if m.Effort == "default" {
@@ -464,17 +466,27 @@ type PendingRegistration struct {
 	ConfigureNote     string    `json:"configure_note,omitempty"`
 	AppID             string    `json:"app_id,omitempty"`
 	AppSecret         string    `json:"app_secret,omitempty"`
+	BaseAppID         *string   `json:"base_app_id,omitempty"`
 	OwnerOpenID       string    `json:"owner_open_id,omitempty"`
 	EnableGroupAllMsg bool      `json:"enable_group_all_msg,omitempty"`
 	EnableMeeting     bool      `json:"enable_meeting,omitempty"`
 	EnableCalendar    bool      `json:"enable_calendar,omitempty"`
+	LifecycleID       string    `json:"lifecycle_id,omitempty"`
 	CreatedAt         time.Time `json:"created_at,omitzero"`
 	UpdatedAt         time.Time `json:"updated_at,omitzero"`
 }
 
+func clonePendingRegistration(r PendingRegistration) PendingRegistration {
+	if r.BaseAppID != nil {
+		v := *r.BaseAppID
+		r.BaseAppID = &v
+	}
+	return r
+}
+
 // Redacted returns a copy of PendingRegistration with all secret credentials removed.
 func (r PendingRegistration) Redacted() PendingRegistration {
-	cp := r
+	cp := clonePendingRegistration(r)
 	cp.DeviceCode = ""
 	cp.AppSecret = ""
 	return cp
@@ -566,15 +578,15 @@ func (p *PluginSettings) Validate() error {
 	}
 
 	p.DefaultSpace = strings.TrimSpace(p.DefaultSpace)
-	if len(p.DefaultSpace) > 64 || hasControlChar(p.DefaultSpace) {
+	if utf8.RuneCountInString(p.DefaultSpace) > 64 || hasControlChar(p.DefaultSpace) {
 		return fmt.Errorf("invalid default_space %q", p.DefaultSpace)
 	}
 	p.DefaultLauncher = strings.TrimSpace(p.DefaultLauncher)
-	if len(p.DefaultLauncher) > 64 || hasControlChar(p.DefaultLauncher) {
+	if utf8.RuneCountInString(p.DefaultLauncher) > 64 || hasControlChar(p.DefaultLauncher) {
 		return fmt.Errorf("invalid default_launcher %q", p.DefaultLauncher)
 	}
 	p.DefaultMachineID = strings.TrimSpace(p.DefaultMachineID)
-	if len(p.DefaultMachineID) > 64 || hasControlChar(p.DefaultMachineID) {
+	if utf8.RuneCountInString(p.DefaultMachineID) > 64 || hasControlChar(p.DefaultMachineID) {
 		return fmt.Errorf("invalid default_machine_id %q", p.DefaultMachineID)
 	}
 	p.DefaultMeetingTitleKeywords = cleanStringList(p.DefaultMeetingTitleKeywords)
@@ -654,22 +666,22 @@ func Open(dir string) (*Store, error) {
 		return nil, errors.New("store: data dir is required")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return nil, wrapStorePathError("prepare data directory", err)
 	}
 	s := &Store{
 		path: filepath.Join(dir, "state.json"),
 		data: emptyState(),
 	}
-	raw, err := os.ReadFile(s.path)
+	raw, err := readRegularFile(s.path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return s, nil
 		}
-		return nil, err
+		return nil, wrapStorePathError("read state.json", err)
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &s.data); err != nil {
-			return nil, fmt.Errorf("store: decode %s: %w", s.path, err)
+			return nil, fmt.Errorf("store: decode state.json: %w", err)
 		}
 		ensureMaps(&s.data)
 	}
@@ -725,11 +737,10 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
+	if err := writeAtomicFile(s.path, raw); err != nil {
+		return wrapStorePathError("write state.json", err)
 	}
-	return os.Rename(tmp, s.path)
+	return nil
 }
 
 // GetSettings returns the extension-wide default settings with fallback values applied.
@@ -811,18 +822,29 @@ func (s *Store) UpsertBot(b BotConfig) (BotConfig, error) {
 	defer s.mu.Unlock()
 	b = cloneBotConfig(b)
 	b.ID = strings.TrimSpace(b.ID)
+	appIDChanged := false
 	if prev, ok := s.data.Bots[b.ID]; ok {
-		if strings.TrimSpace(b.AppSecret) == "" {
-			b.AppSecret = prev.AppSecret
-		}
-		if strings.TrimSpace(b.Meeting.CalendarUserToken) == "" {
-			b.Meeting.CalendarUserToken = prev.Meeting.CalendarUserToken
-		}
-		if strings.TrimSpace(b.Meeting.CalendarRefreshToken) == "" {
-			b.Meeting.CalendarRefreshToken = prev.Meeting.CalendarRefreshToken
-		}
-		if b.Meeting.CalendarTokenExpiresAt.IsZero() && strings.TrimSpace(b.Meeting.CalendarUserToken) == prev.Meeting.CalendarUserToken {
-			b.Meeting.CalendarTokenExpiresAt = prev.Meeting.CalendarTokenExpiresAt
+		targetAppID := strings.TrimSpace(b.AppID)
+		appIDChanged = targetAppID != "" && targetAppID != strings.TrimSpace(prev.AppID)
+		if appIDChanged {
+			// Credentials and calendar OAuth state belong to the previous Feishu app.
+			b.Meeting.CalendarUserToken = ""
+			b.Meeting.CalendarRefreshToken = ""
+			b.Meeting.CalendarTokenExpiresAt = time.Time{}
+			b.Meeting.CalendarAuthError = ""
+		} else {
+			if strings.TrimSpace(b.AppSecret) == "" {
+				b.AppSecret = prev.AppSecret
+			}
+			if strings.TrimSpace(b.Meeting.CalendarUserToken) == "" {
+				b.Meeting.CalendarUserToken = prev.Meeting.CalendarUserToken
+			}
+			if strings.TrimSpace(b.Meeting.CalendarRefreshToken) == "" {
+				b.Meeting.CalendarRefreshToken = prev.Meeting.CalendarRefreshToken
+			}
+			if b.Meeting.CalendarTokenExpiresAt.IsZero() && strings.TrimSpace(b.Meeting.CalendarUserToken) == prev.Meeting.CalendarUserToken {
+				b.Meeting.CalendarTokenExpiresAt = prev.Meeting.CalendarTokenExpiresAt
+			}
 		}
 		if b.Rules == nil {
 			b.Rules = append([]TriggerRule(nil), prev.Rules...)
@@ -833,17 +855,245 @@ func (s *Store) UpsertBot(b BotConfig) (BotConfig, error) {
 	}
 	b.UpdatedAt = time.Now().UTC()
 	prev, hadPrev := s.data.Bots[b.ID]
+	prevCalAuth, hadCalAuth := s.data.PendingCalendarAuths[b.ID]
 	s.data.Bots[b.ID] = b
+	if appIDChanged {
+		delete(s.data.PendingCalendarAuths, b.ID)
+	}
 	if err := s.saveLocked(); err != nil {
 		if hadPrev {
 			s.data.Bots[b.ID] = prev
 		} else {
 			delete(s.data.Bots, b.ID)
 		}
+		if hadCalAuth {
+			s.data.PendingCalendarAuths[b.ID] = prevCalAuth
+		}
 		return BotConfig{}, err
 	}
 	if s.secretErrs != nil && !IsSealed(b.AppSecret) && !IsSealed(b.Meeting.CalendarUserToken) && !IsSealed(b.Meeting.CalendarRefreshToken) {
 		delete(s.secretErrs, b.ID)
+	}
+	return cloneBotConfig(b), nil
+}
+
+var (
+	// ErrBotNotFound reports that the target bot no longer exists in the store.
+	ErrBotNotFound = errors.New("bot not found")
+	// ErrBotAppChanged reports that the target bot was rebound to a different Feishu AppID.
+	ErrBotAppChanged = errors.New("bot app credentials changed")
+	// ErrCalendarAuthChanged reports that the stored calendar refresh token changed or was cleared.
+	ErrCalendarAuthChanged = errors.New("calendar auth changed")
+	// ErrRegistrationStale reports that a pending registration was removed, replaced,
+	// or belongs to a bot that was deleted or recreated.
+	ErrRegistrationStale = errors.New("registration is no longer current")
+)
+
+// UpdateBotCalendarToken atomically updates only the calendar OAuth fields on an existing bot,
+// preserving concurrent edits to other settings and refusing to resurrect a deleted bot or
+// apply a token obtained for a different AppID.
+func (s *Store) UpdateBotCalendarToken(botID, expectedAppID, accessToken, refreshToken string, replaceEmptyRefresh bool, expiresAt time.Time) (BotConfig, error) {
+	return s.updateBotCalendarToken(botID, expectedAppID, nil, accessToken, refreshToken, replaceEmptyRefresh, expiresAt)
+}
+
+// UpdateBotCalendarTokenIfRefresh updates calendar tokens only when the stored refresh token
+// still matches expectedRefreshToken, fencing stale refreshes against ClearCalendarAuth or a
+// concurrent re-authorization.
+func (s *Store) UpdateBotCalendarTokenIfRefresh(botID, expectedAppID, expectedRefreshToken, accessToken, refreshToken string, expiresAt time.Time) (BotConfig, error) {
+	return s.updateBotCalendarToken(botID, expectedAppID, &expectedRefreshToken, accessToken, refreshToken, false, expiresAt)
+}
+
+func (s *Store) updateBotCalendarToken(botID, expectedAppID string, expectedRefresh *string, accessToken, refreshToken string, replaceEmptyRefresh bool, expiresAt time.Time) (BotConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(botID)
+	prev, ok := s.data.Bots[id]
+	if !ok {
+		return BotConfig{}, fmt.Errorf("%w: %q", ErrBotNotFound, id)
+	}
+	if exp := strings.TrimSpace(expectedAppID); exp != "" && strings.TrimSpace(prev.AppID) != exp {
+		return BotConfig{}, fmt.Errorf("%w: bot %q", ErrBotAppChanged, id)
+	}
+	if expectedRefresh != nil && strings.TrimSpace(prev.Meeting.CalendarRefreshToken) != strings.TrimSpace(*expectedRefresh) {
+		return BotConfig{}, fmt.Errorf("%w: bot %q", ErrCalendarAuthChanged, id)
+	}
+	b := cloneBotConfig(prev)
+	b.Meeting.CalendarUserToken = strings.TrimSpace(accessToken)
+	if rt := strings.TrimSpace(refreshToken); rt != "" || replaceEmptyRefresh {
+		b.Meeting.CalendarRefreshToken = rt
+	}
+	b.Meeting.CalendarTokenExpiresAt = expiresAt.UTC()
+	b.Meeting.CalendarAuthError = ""
+	if err := b.Meeting.Validate(); err != nil {
+		return BotConfig{}, err
+	}
+	b.UpdatedAt = time.Now().UTC()
+	s.data.Bots[id] = b
+	if err := s.saveLocked(); err != nil {
+		s.data.Bots[id] = prev
+		return BotConfig{}, err
+	}
+	if s.secretErrs != nil && !IsSealed(b.AppSecret) && !IsSealed(b.Meeting.CalendarUserToken) && !IsSealed(b.Meeting.CalendarRefreshToken) {
+		delete(s.secretErrs, id)
+	}
+	return cloneBotConfig(b), nil
+}
+
+// ApplyRegistrationCredentials atomically binds one-click registration credentials to an
+// existing bot, refusing to resurrect a deleted bot or overwrite a concurrent AppID rebind.
+// expectedBaseAppID is nil for legacy pending registrations created before the fence existed.
+// It also requires a current pending registration carrying the same credentials so a late
+// poll result cannot apply to a bot recreated under the same ID.
+func (s *Store) ApplyRegistrationCredentials(botID string, expectedBaseAppID *string, appID, appSecret, ownerOpenID, domain string, acceptInvites bool) (BotConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(botID)
+	cur, ok := s.data.PendingRegistrations[id]
+	if !ok ||
+		strings.TrimSpace(cur.AppID) != strings.TrimSpace(appID) ||
+		strings.TrimSpace(cur.AppSecret) != strings.TrimSpace(appSecret) ||
+		!sameOptionalString(cur.BaseAppID, expectedBaseAppID) {
+		return BotConfig{}, fmt.Errorf("%w: registration for %q was removed or replaced", ErrRegistrationStale, id)
+	}
+	return s.applyRegistrationCredentialsLocked(id, expectedBaseAppID, appID, appSecret, ownerOpenID, domain, acceptInvites)
+}
+
+// ApplyRegistrationCredentialsFor binds credentials only while reg is still the current
+// pending registration for an existing bot. domain must already be normalized by the caller.
+func (s *Store) ApplyRegistrationCredentialsFor(reg PendingRegistration, domain string) (BotConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.requireCurrentRegistrationLocked(reg); err != nil {
+		return BotConfig{}, err
+	}
+	return s.applyRegistrationCredentialsLocked(
+		strings.TrimSpace(reg.BotID),
+		reg.BaseAppID,
+		reg.AppID,
+		reg.AppSecret,
+		reg.OwnerOpenID,
+		domain,
+		reg.EnableMeeting,
+	)
+}
+
+func sameOptionalString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return strings.TrimSpace(*a) == strings.TrimSpace(*b)
+}
+
+func (s *Store) requireCurrentRegistrationLocked(reg PendingRegistration) error {
+	id := strings.TrimSpace(reg.BotID)
+	if _, ok := s.data.Bots[id]; !ok {
+		return fmt.Errorf("%w: bot %q was removed", ErrRegistrationStale, id)
+	}
+	cur, ok := s.data.PendingRegistrations[id]
+	if !ok ||
+		reg.CreatedAt.IsZero() ||
+		!cur.CreatedAt.Equal(reg.CreatedAt) ||
+		cur.LifecycleID != reg.LifecycleID {
+		return fmt.Errorf("%w: registration for %q was removed or replaced", ErrRegistrationStale, id)
+	}
+	return nil
+}
+
+func (s *Store) applyRegistrationCredentialsLocked(botID string, expectedBaseAppID *string, appID, appSecret, ownerOpenID, domain string, acceptInvites bool) (BotConfig, error) {
+	id := strings.TrimSpace(botID)
+	prev, ok := s.data.Bots[id]
+	if !ok {
+		return BotConfig{}, fmt.Errorf("%w: %q", ErrBotNotFound, id)
+	}
+	if expectedBaseAppID != nil {
+		curApp := strings.TrimSpace(prev.AppID)
+		targetApp := strings.TrimSpace(appID)
+		alreadyApplied := curApp == targetApp && strings.TrimSpace(prev.AppSecret) == strings.TrimSpace(appSecret)
+		if curApp != strings.TrimSpace(*expectedBaseAppID) && !alreadyApplied {
+			return BotConfig{}, fmt.Errorf("%w: bot %q", ErrBotAppChanged, id)
+		}
+	}
+	b := cloneBotConfig(prev)
+	appIDChanged := strings.TrimSpace(prev.AppID) != strings.TrimSpace(appID)
+	b.AppID = strings.TrimSpace(appID)
+	b.AppSecret = strings.TrimSpace(appSecret)
+	if appIDChanged {
+		b.Meeting.CalendarUserToken = ""
+		b.Meeting.CalendarRefreshToken = ""
+		b.Meeting.CalendarTokenExpiresAt = time.Time{}
+		b.Meeting.CalendarAuthError = ""
+	}
+	if d := strings.TrimSpace(domain); d != "" {
+		b.Domain = d
+	}
+	if strings.TrimSpace(b.OwnerOpenID) == "" && strings.TrimSpace(ownerOpenID) != "" {
+		b.OwnerOpenID = strings.TrimSpace(ownerOpenID)
+	}
+	b.Enabled = true
+	if acceptInvites && !b.Meeting.AcceptInvites {
+		b.Meeting.AcceptInvites = true
+	}
+	if err := b.Validate(); err != nil {
+		return BotConfig{}, err
+	}
+	b.UpdatedAt = time.Now().UTC()
+	prevCalAuth, hadCalAuth := s.data.PendingCalendarAuths[id]
+	s.data.Bots[id] = b
+	if appIDChanged {
+		delete(s.data.PendingCalendarAuths, id)
+	}
+	if err := s.saveLocked(); err != nil {
+		s.data.Bots[id] = prev
+		if hadCalAuth {
+			s.data.PendingCalendarAuths[id] = prevCalAuth
+		}
+		return BotConfig{}, err
+	}
+	if s.secretErrs != nil && !IsSealed(b.AppSecret) && !IsSealed(b.Meeting.CalendarUserToken) && !IsSealed(b.Meeting.CalendarRefreshToken) {
+		delete(s.secretErrs, id)
+	}
+	return cloneBotConfig(b), nil
+}
+
+// FailBotCalendarAuth atomically clears expired/revoked calendar tokens and records authErr
+// on an existing bot matching expectedAppID without overwriting concurrent bot edits.
+func (s *Store) FailBotCalendarAuth(botID, expectedAppID, authErr string) (BotConfig, error) {
+	return s.failBotCalendarAuth(botID, expectedAppID, nil, authErr)
+}
+
+// FailBotCalendarAuthIfRefresh clears dead calendar tokens only when the stored refresh
+// token still matches expectedRefreshToken.
+func (s *Store) FailBotCalendarAuthIfRefresh(botID, expectedAppID, expectedRefreshToken, authErr string) (BotConfig, error) {
+	return s.failBotCalendarAuth(botID, expectedAppID, &expectedRefreshToken, authErr)
+}
+
+func (s *Store) failBotCalendarAuth(botID, expectedAppID string, expectedRefresh *string, authErr string) (BotConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(botID)
+	prev, ok := s.data.Bots[id]
+	if !ok {
+		return BotConfig{}, fmt.Errorf("%w: %q", ErrBotNotFound, id)
+	}
+	if exp := strings.TrimSpace(expectedAppID); exp != "" && strings.TrimSpace(prev.AppID) != exp {
+		return BotConfig{}, fmt.Errorf("%w: bot %q", ErrBotAppChanged, id)
+	}
+	if expectedRefresh != nil && strings.TrimSpace(prev.Meeting.CalendarRefreshToken) != strings.TrimSpace(*expectedRefresh) {
+		return BotConfig{}, fmt.Errorf("%w: bot %q", ErrCalendarAuthChanged, id)
+	}
+	b := cloneBotConfig(prev)
+	b.Meeting.CalendarUserToken = ""
+	b.Meeting.CalendarRefreshToken = ""
+	b.Meeting.CalendarTokenExpiresAt = time.Time{}
+	b.Meeting.CalendarAuthError = strings.TrimSpace(authErr)
+	b.UpdatedAt = time.Now().UTC()
+	s.data.Bots[id] = b
+	if err := s.saveLocked(); err != nil {
+		s.data.Bots[id] = prev
+		return BotConfig{}, err
+	}
+	if s.secretErrs != nil && !IsSealed(b.AppSecret) {
+		delete(s.secretErrs, id)
 	}
 	return cloneBotConfig(b), nil
 }
@@ -1024,7 +1274,16 @@ func (s *Store) SaveSession(b SessionBinding) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b.LastMessage = time.Now().UTC()
-	s.data.Sessions[b.BotID+"::"+b.RouteKey] = b
+	key := b.BotID + "::" + b.RouteKey
+	prev, hadPrev := s.data.Sessions[key]
+	var prevAll map[string]SessionBinding
+	if len(s.data.Sessions) >= 2000 {
+		prevAll = make(map[string]SessionBinding, len(s.data.Sessions))
+		for k, v := range s.data.Sessions {
+			prevAll[k] = v
+		}
+	}
+	s.data.Sessions[key] = b
 	// Bound total stored routes to 2000.
 	if len(s.data.Sessions) > 2000 {
 		type kv struct {
@@ -1040,15 +1299,33 @@ func (s *Store) SaveSession(b SessionBinding) error {
 			delete(s.data.Sessions, item.k)
 		}
 	}
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if prevAll != nil {
+			s.data.Sessions = prevAll
+		} else if hadPrev {
+			s.data.Sessions[key] = prev
+		} else {
+			delete(s.data.Sessions, key)
+		}
+		return err
+	}
+	return nil
 }
 
 // DeleteSession clears one thread/chat route (used by /clear or /new).
 func (s *Store) DeleteSession(botID, routeKey string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.data.Sessions, botID+"::"+routeKey)
-	return s.saveLocked()
+	key := botID + "::" + routeKey
+	prev, hadPrev := s.data.Sessions[key]
+	delete(s.data.Sessions, key)
+	if err := s.saveLocked(); err != nil {
+		if hadPrev {
+			s.data.Sessions[key] = prev
+		}
+		return err
+	}
+	return nil
 }
 
 // AddShadowBrief records an L1 silent research brief (bounded to 500 newest entries).
@@ -1061,11 +1338,16 @@ func (s *Store) AddShadowBrief(brief ShadowBrief) error {
 	if brief.CreatedAt.IsZero() {
 		brief.CreatedAt = time.Now().UTC()
 	}
+	prev := s.data.ShadowBriefs
 	s.data.ShadowBriefs = append(s.data.ShadowBriefs, brief)
 	if len(s.data.ShadowBriefs) > 500 {
 		s.data.ShadowBriefs = s.data.ShadowBriefs[len(s.data.ShadowBriefs)-500:]
 	}
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.data.ShadowBriefs = prev
+		return err
+	}
+	return nil
 }
 
 // RecallShadowBriefs performs 3-layer recall (exact message/root -> same thread -> recent chat within 30m).
@@ -1113,11 +1395,29 @@ func (s *Store) SaveConfirm(c PendingConfirm) (PendingConfirm, error) {
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = time.Now().UTC()
 	}
+	prev, hadPrev := s.data.PendingConfirms[c.ID]
+	var prevAll map[string]PendingConfirm
+	if len(s.data.PendingConfirms) >= maxPendingCardEntries {
+		prevAll = make(map[string]PendingConfirm, len(s.data.PendingConfirms))
+		for k, v := range s.data.PendingConfirms {
+			prevAll[k] = v
+		}
+	}
 	s.data.PendingConfirms[c.ID] = c
 	if len(s.data.PendingConfirms) > maxPendingCardEntries {
 		prunePendingConfirmsLocked(s.data.PendingConfirms, maxPendingCardEntries)
 	}
-	return c, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if prevAll != nil {
+			s.data.PendingConfirms = prevAll
+		} else if hadPrev {
+			s.data.PendingConfirms[c.ID] = prev
+		} else {
+			delete(s.data.PendingConfirms, c.ID)
+		}
+		return PendingConfirm{}, err
+	}
+	return c, nil
 }
 
 func prunePendingConfirmsLocked(m map[string]PendingConfirm, capSize int) {
@@ -1180,10 +1480,28 @@ func (s *Store) IsPermitted(botID, chatID, senderOpenID string) bool {
 }
 
 // GrantPermit permanently approves a user or an entire chat on botID.
+func clonePermitGrant(g PermitGrant) PermitGrant {
+	cp := PermitGrant{}
+	if g.AllowedUsers != nil {
+		cp.AllowedUsers = make(map[string]bool, len(g.AllowedUsers))
+		for k, v := range g.AllowedUsers {
+			cp.AllowedUsers[k] = v
+		}
+	}
+	if g.AllowedChats != nil {
+		cp.AllowedChats = make(map[string]bool, len(g.AllowedChats))
+		for k, v := range g.AllowedChats {
+			cp.AllowedChats[k] = v
+		}
+	}
+	return cp
+}
+
 func (s *Store) GrantPermit(botID, chatID, userOpenID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	g := s.data.Permits[botID]
+	prev, hadPrev := s.data.Permits[botID]
+	g := clonePermitGrant(prev)
 	if chatID != "" {
 		if g.AllowedChats == nil {
 			g.AllowedChats = map[string]bool{}
@@ -1197,7 +1515,15 @@ func (s *Store) GrantPermit(botID, chatID, userOpenID string) error {
 		g.AllowedUsers[userOpenID] = true
 	}
 	s.data.Permits[botID] = g
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if hadPrev {
+			s.data.Permits[botID] = prev
+		} else {
+			delete(s.data.Permits, botID)
+		}
+		return err
+	}
+	return nil
 }
 
 // SavePendingPermit stores a pending non-owner request for owner DM approval (bounded to maxPendingCardEntries).
@@ -1213,11 +1539,29 @@ func (s *Store) SavePendingPermit(p PendingPermit) (PendingPermit, error) {
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = time.Now().UTC()
 	}
+	prev, hadPrev := s.data.PendingPermits[p.ID]
+	var prevAll map[string]PendingPermit
+	if len(s.data.PendingPermits) >= maxPendingCardEntries {
+		prevAll = make(map[string]PendingPermit, len(s.data.PendingPermits))
+		for k, v := range s.data.PendingPermits {
+			prevAll[k] = v
+		}
+	}
 	s.data.PendingPermits[p.ID] = p
 	if len(s.data.PendingPermits) > maxPendingCardEntries {
 		prunePendingPermitsLocked(s.data.PendingPermits, maxPendingCardEntries)
 	}
-	return p, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if prevAll != nil {
+			s.data.PendingPermits = prevAll
+		} else if hadPrev {
+			s.data.PendingPermits[p.ID] = prev
+		} else {
+			delete(s.data.PendingPermits, p.ID)
+		}
+		return PendingPermit{}, err
+	}
+	return p, nil
 }
 
 func prunePendingPermitsLocked(m map[string]PendingPermit, capSize int) {
@@ -1277,12 +1621,13 @@ func (s *Store) ClaimPendingPermitForBot(botID, id, nextStatus string) (PendingP
 func (s *Store) MarkChatsSeen(botID string, chatIDs []string) ([]string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	seen := s.data.SeenChats[botID]
-	initial := len(seen) == 0
-	if seen == nil {
-		seen = map[string]bool{}
-		s.data.SeenChats[botID] = seen
+	prev := s.data.SeenChats[botID]
+	initial := len(prev) == 0
+	seen := make(map[string]bool, len(prev)+len(chatIDs))
+	for cid, v := range prev {
+		seen[cid] = v
 	}
+	s.data.SeenChats[botID] = seen
 	var newly []string
 	for _, cid := range chatIDs {
 		if cid == "" {
@@ -1295,7 +1640,15 @@ func (s *Store) MarkChatsSeen(botID string, chatIDs []string) ([]string, bool, e
 			}
 		}
 	}
-	return newly, initial, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if prev == nil {
+			delete(s.data.SeenChats, botID)
+		} else {
+			s.data.SeenChats[botID] = prev
+		}
+		return nil, initial, err
+	}
+	return newly, initial, nil
 }
 
 // SaveMeeting appends or updates a meeting record (keeping the latest 100) and
@@ -1460,25 +1813,30 @@ func (s *Store) RecordExternalMeetingEvent(key string, now time.Time, retention 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.data.ExternalEvents == nil {
-		s.data.ExternalEvents = map[string]time.Time{}
+	prevEvents := make(map[string]time.Time, len(s.data.ExternalEvents))
+	for k, at := range s.data.ExternalEvents {
+		prevEvents[k] = at
+	}
+	events := make(map[string]time.Time, len(prevEvents)+1)
+	for k, at := range prevEvents {
+		events[k] = at
 	}
 	if retention > 0 {
 		cutoff := now.Add(-retention)
-		for k, at := range s.data.ExternalEvents {
+		for k, at := range events {
 			if !at.After(cutoff) {
-				delete(s.data.ExternalEvents, k)
+				delete(events, k)
 			}
 		}
 	}
-	s.data.ExternalEvents[key] = now
-	if maxEntries > 0 && len(s.data.ExternalEvents) > maxEntries {
+	events[key] = now
+	if maxEntries > 0 && len(events) > maxEntries {
 		type kv struct {
 			k string
 			t time.Time
 		}
-		all := make([]kv, 0, len(s.data.ExternalEvents))
-		for k, t := range s.data.ExternalEvents {
+		all := make([]kv, 0, len(events))
+		for k, t := range events {
 			all = append(all, kv{k: k, t: t})
 		}
 		sort.Slice(all, func(i, j int) bool {
@@ -1488,10 +1846,15 @@ func (s *Store) RecordExternalMeetingEvent(key string, now time.Time, retention 
 			return all[i].t.Before(all[j].t)
 		})
 		for _, item := range all[:len(all)-maxEntries] {
-			delete(s.data.ExternalEvents, item.k)
+			delete(events, item.k)
 		}
 	}
-	return s.saveLocked()
+	s.data.ExternalEvents = events
+	if err := s.saveLocked(); err != nil {
+		s.data.ExternalEvents = prevEvents
+		return err
+	}
+	return nil
 }
 
 // SaveRegistration persists a PendingRegistration keyed by bot_id.
@@ -1499,6 +1862,39 @@ func (s *Store) RecordExternalMeetingEvent(key string, now time.Time, retention 
 func (s *Store) SaveRegistration(reg PendingRegistration) (PendingRegistration, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveRegistrationLocked(reg)
+}
+
+// SaveRegistrationForBot persists a new registration only while the bot still exists with
+// the same UpdatedAt snapshot captured before the registration began.
+func (s *Store) SaveRegistrationForBot(reg PendingRegistration, expectedBotUpdatedAt time.Time) (PendingRegistration, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(reg.BotID)
+	bot, ok := s.data.Bots[id]
+	if !ok {
+		return PendingRegistration{}, fmt.Errorf("%w: bot %q was removed", ErrRegistrationStale, id)
+	}
+	if !bot.UpdatedAt.Equal(expectedBotUpdatedAt) {
+		return PendingRegistration{}, fmt.Errorf("%w: bot %q changed", ErrRegistrationStale, id)
+	}
+	return s.saveRegistrationLocked(reg)
+}
+
+// SaveRegistrationIfCurrent updates a pending registration only while the bot and the same
+// registration lifecycle (CreatedAt) are still present, so late poll results cannot recreate
+// deleted registrations or write to a bot recreated under the same ID.
+func (s *Store) SaveRegistrationIfCurrent(reg PendingRegistration) (PendingRegistration, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.requireCurrentRegistrationLocked(reg); err != nil {
+		return PendingRegistration{}, err
+	}
+	return s.saveRegistrationLocked(reg)
+}
+
+func (s *Store) saveRegistrationLocked(reg PendingRegistration) (PendingRegistration, error) {
+	reg = clonePendingRegistration(reg)
 	reg.BotID = strings.TrimSpace(reg.BotID)
 	if !validID.MatchString(reg.BotID) {
 		return PendingRegistration{}, fmt.Errorf("invalid bot_id %q", reg.BotID)
@@ -1510,15 +1906,18 @@ func (s *Store) SaveRegistration(reg PendingRegistration) (PendingRegistration, 
 		reg.Status = RegStatusPending
 	}
 	now := time.Now().UTC()
+	prev, hadPrev := s.data.PendingRegistrations[reg.BotID]
 	if reg.CreatedAt.IsZero() {
-		if prev, ok := s.data.PendingRegistrations[reg.BotID]; ok && !prev.CreatedAt.IsZero() {
+		if hadPrev && !prev.CreatedAt.IsZero() {
 			reg.CreatedAt = prev.CreatedAt
 		} else {
 			reg.CreatedAt = now
 		}
 	}
+	if reg.LifecycleID == "" && hadPrev {
+		reg.LifecycleID = prev.LifecycleID
+	}
 	reg.UpdatedAt = now
-	prev, hadPrev := s.data.PendingRegistrations[reg.BotID]
 	s.data.PendingRegistrations[reg.BotID] = reg
 	if err := s.saveLocked(); err != nil {
 		if hadPrev {
@@ -1531,7 +1930,7 @@ func (s *Store) SaveRegistration(reg PendingRegistration) (PendingRegistration, 
 	if s.regSecretErrs != nil && !IsSealed(reg.DeviceCode) && !IsSealed(reg.AppSecret) {
 		delete(s.regSecretErrs, reg.BotID)
 	}
-	return reg, nil
+	return clonePendingRegistration(reg), nil
 }
 
 // GetRegistration returns the stored registration state for botID, if any.
@@ -1539,7 +1938,7 @@ func (s *Store) GetRegistration(botID string) (PendingRegistration, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	r, ok := s.data.PendingRegistrations[strings.TrimSpace(botID)]
-	return r, ok
+	return clonePendingRegistration(r), ok
 }
 
 // ListRegistrations returns all stored registration records sorted by BotID.
@@ -1548,7 +1947,7 @@ func (s *Store) ListRegistrations() []PendingRegistration {
 	defer s.mu.RUnlock()
 	out := make([]PendingRegistration, 0, len(s.data.PendingRegistrations))
 	for _, r := range s.data.PendingRegistrations {
-		out = append(out, r)
+		out = append(out, clonePendingRegistration(r))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].BotID < out[j].BotID })
 	return out

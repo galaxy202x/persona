@@ -18,7 +18,6 @@ import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.HubScope
 import persona.core.contracts.JsonCodec
-import persona.core.contracts.ProtocolCompatibility
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.domain.AttachedFile
@@ -179,7 +178,9 @@ class ChatComposerStateTest {
         val nested = AttachedFile("file", "/up/quoted.txt", "quoted.txt", 10).toXml()
         val own = AttachedFile("file", "/up/own.txt", "own.txt", 20).toXml()
         val canonical = "Review\n\n<persona-context kind=\"quote\">\n$nested\n<attached_images>\n/up/quoted.jpg\n</attached_images>\n</persona-context>\n\n$own"
-        val legacy = ProtocolCompatibility.messageForHub(canonical)
+        val legacy = canonical.replace("persona-context", "jarvis-context")
+            .replace("persona-file", "jarvis-file")
+            .replace("persona://", "jarvis://")
         assertNotEquals(canonical, legacy)
         for (raw in listOf(canonical, legacy)) {
             val edited = ChatComposerState().apply { editMessage(raw) }

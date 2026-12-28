@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coder/websocket"
 )
@@ -68,7 +69,13 @@ const (
 	maxCombinedBytes     = 16 << 20
 	maxPartialTotalBytes = 32 << 20
 	maxPartialMessages   = 64
-	maxConcurrentFrames  = 64
+	maxConcurrentFrames  = 8
+
+	maxActivityItemsPerPayload  = 512
+	maxActivityMentionsPerItem  = 64
+	maxActivityPayloadBytes     = responseLimit
+	maxMeetingEventPayloadBytes = 1 << 20
+	maxActivityJSONDepth        = 64
 )
 
 // NewConn creates a long-connection runner for api.
@@ -264,10 +271,7 @@ func (c *Conn) runOnce(ctx context.Context) error {
 	ws, resp, err := websocket.Dial(dctx, u.String(), &websocket.DialOptions{HTTPClient: c.api.http})
 	dcancel()
 	if err != nil {
-		if resp != nil && resp.Header.Get("Handshake-Status") != "" {
-			return fmt.Errorf("handshake %s %s", resp.Header.Get("Handshake-Status"), resp.Header.Get("Handshake-Msg"))
-		}
-		return fmt.Errorf("dial: %w", err)
+		return sanitizeDialError(err, resp)
 	}
 	defer func() {
 		c.mu.Lock()
@@ -582,6 +586,9 @@ type MeetingEndedEvent struct {
 // It uses a dynamic map decoder so unexpected numeric/object field types (e.g. user_type: 1)
 // can never fail JSON unmarshaling.
 func ParseMeetingInvitedEvent(raw []byte) (MeetingInvitedEvent, error) {
+	if len(raw) > maxMeetingEventPayloadBytes {
+		return MeetingInvitedEvent{}, fmt.Errorf("feishu meeting invite payload exceeds %d bytes", maxMeetingEventPayloadBytes)
+	}
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return MeetingInvitedEvent{}, err
@@ -633,6 +640,9 @@ func ParseMeetingInvitedEvent(raw []byte) (MeetingInvitedEvent, error) {
 
 // ParseMeetingEndedEvent decodes vc.bot.meeting_ended_v1 across flat and nested layouts.
 func ParseMeetingEndedEvent(raw []byte) (MeetingEndedEvent, error) {
+	if len(raw) > maxMeetingEventPayloadBytes {
+		return MeetingEndedEvent{}, fmt.Errorf("feishu meeting ended payload exceeds %d bytes", maxMeetingEventPayloadBytes)
+	}
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return MeetingEndedEvent{}, err
@@ -790,12 +800,12 @@ type activityMentionRaw struct {
 }
 
 type activityMessageRaw struct {
-	MessageID   string               `json:"message_id"`
-	MessageType string               `json:"message_type"`
-	MsgType     string               `json:"msg_type"`
-	Text        string               `json:"text"`
-	Content     string               `json:"content"`
-	Mentions    []activityMentionRaw `json:"mentions"`
+	MessageID   string          `json:"message_id"`
+	MessageType string          `json:"message_type"`
+	MsgType     string          `json:"msg_type"`
+	Text        string          `json:"text"`
+	Content     string          `json:"content"`
+	Mentions    boundedMentions `json:"mentions"`
 }
 
 type activityTranscriptItemRaw struct {
@@ -807,19 +817,127 @@ type activityTranscriptItemRaw struct {
 }
 
 type activityChatItemRaw struct {
-	Sender      *activityUser        `json:"sender"`
-	Operator    *activityUser        `json:"operator"`
-	Text        string               `json:"text"`
-	Content     string               `json:"content"`
-	Time        json.RawMessage      `json:"time"`
-	TimeMs      json.RawMessage      `json:"time_ms"`
-	CreateTime  json.RawMessage      `json:"create_time"`
-	MsgID       string               `json:"msg_id"`
-	MessageID   string               `json:"message_id"`
-	ItemID      string               `json:"item_id"`
-	MessageType json.RawMessage      `json:"message_type"`
-	MsgType     json.RawMessage      `json:"msg_type"`
-	Mentions    []activityMentionRaw `json:"mentions"`
+	Sender      *activityUser   `json:"sender"`
+	Operator    *activityUser   `json:"operator"`
+	Text        string          `json:"text"`
+	Content     string          `json:"content"`
+	Time        json.RawMessage `json:"time"`
+	TimeMs      json.RawMessage `json:"time_ms"`
+	CreateTime  json.RawMessage `json:"create_time"`
+	MsgID       string          `json:"msg_id"`
+	MessageID   string          `json:"message_id"`
+	ItemID      string          `json:"item_id"`
+	MessageType json.RawMessage `json:"message_type"`
+	MsgType     json.RawMessage `json:"msg_type"`
+	Mentions    boundedMentions `json:"mentions"`
+}
+
+type boundedTranscriptItems []activityTranscriptItemRaw
+
+func (b *boundedTranscriptItems) UnmarshalJSON(data []byte) error {
+	*b = nil
+	return decodeBoundedJSONArray(data, maxActivityItemsPerPayload, func(dec *json.Decoder) error {
+		var item activityTranscriptItemRaw
+		if err := dec.Decode(&item); err != nil {
+			return err
+		}
+		*b = append(*b, item)
+		return nil
+	})
+}
+
+type boundedChatItems []activityChatItemRaw
+
+func (b *boundedChatItems) UnmarshalJSON(data []byte) error {
+	*b = nil
+	return decodeBoundedJSONArray(data, maxActivityItemsPerPayload, func(dec *json.Decoder) error {
+		var item activityChatItemRaw
+		if err := dec.Decode(&item); err != nil {
+			return err
+		}
+		*b = append(*b, item)
+		return nil
+	})
+}
+
+type boundedMentions []activityMentionRaw
+
+func (b *boundedMentions) UnmarshalJSON(data []byte) error {
+	*b = nil
+	return decodeBoundedJSONArray(data, maxActivityMentionsPerItem, func(dec *json.Decoder) error {
+		var item activityMentionRaw
+		if err := dec.Decode(&item); err != nil {
+			return err
+		}
+		*b = append(*b, item)
+		return nil
+	})
+}
+
+func decodeBoundedJSONArray(data []byte, max int, decodeOne func(*json.Decoder) error) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('[') {
+		return fmt.Errorf("expected JSON array")
+	}
+	count := 0
+	for dec.More() {
+		if count < max {
+			if err := decodeOne(dec); err != nil {
+				return err
+			}
+			count++
+			continue
+		}
+		if err := skipBoundedJSONValue(dec, 1); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
+}
+
+func skipBoundedJSONValue(dec *json.Decoder, depth int) error {
+	if depth > maxActivityJSONDepth {
+		return fmt.Errorf("JSON nesting exceeds maximum depth")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		for dec.More() {
+			if _, err := dec.Token(); err != nil {
+				return err
+			}
+			if err := skipBoundedJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	case '[':
+		for dec.More() {
+			if err := skipBoundedJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	default:
+		return fmt.Errorf("unexpected JSON delimiter")
+	}
 }
 
 type activityPayloadRaw struct {
@@ -857,19 +975,22 @@ type activityPayloadRaw struct {
 		ID        string `json:"id"`
 		MeetingID string `json:"meeting_id"`
 	} `json:"meeting"`
-	Message                *activityMessageRaw         `json:"message"`
-	ChatMessage            *activityMessageRaw         `json:"chat_message"`
-	Caption                *activityMessageRaw         `json:"caption"`
-	Mentions               []activityMentionRaw        `json:"mentions"`
-	TranscriptReceivedItem []activityTranscriptItemRaw `json:"transcript_received_items"`
-	ChatReceivedItems      []activityChatItemRaw       `json:"chat_received_items"`
-	Payload                *activityPayloadRaw         `json:"payload"`
+	Message                *activityMessageRaw    `json:"message"`
+	ChatMessage            *activityMessageRaw    `json:"chat_message"`
+	Caption                *activityMessageRaw    `json:"caption"`
+	Mentions               boundedMentions        `json:"mentions"`
+	TranscriptReceivedItem boundedTranscriptItems `json:"transcript_received_items"`
+	ChatReceivedItems      boundedChatItems       `json:"chat_received_items"`
+	Payload                *activityPayloadRaw    `json:"payload"`
 }
 
 // ParseMeetingActivityEvents decodes a vc.bot.meeting_activity_v1 push event (or a raw
 // bots/events entry) into one or more normalized MeetingActivityEvent records, supporting
 // both Feishu's batched transcript_received_items/chat_received_items arrays and flat layouts.
 func ParseMeetingActivityEvents(headerEventID string, raw []byte) ([]MeetingActivityEvent, error) {
+	if len(raw) > maxActivityPayloadBytes {
+		return nil, fmt.Errorf("feishu meeting activity payload exceeds %d bytes", maxActivityPayloadBytes)
+	}
 	var body activityPayloadRaw
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
@@ -913,11 +1034,16 @@ func normalizeActivityPayload(headerEventID, defaultMeetingID, source string, bo
 		baseEventID := firstNonEmptyStr(body.EventID, sub.EventID, body.ID, sub.ID, headerEventID)
 		baseTS := parseFlexibleTimestamp(body.TimeMs, body.CreateTime, body.Time, body.Timestamp, sub.TimeMs, sub.CreateTime, sub.Time, sub.Timestamp)
 
+		remaining := maxActivityItemsPerPayload
 		for idx, it := range transcripts {
+			if remaining <= 0 {
+				break
+			}
 			text := strings.TrimSpace(it.Text)
 			if text == "" {
 				continue
 			}
+			remaining--
 			evID := strings.TrimSpace(it.SentenceID)
 			if evID == "" && baseEventID != "" {
 				evID = fmt.Sprintf("%s:tr:%d", baseEventID, idx)
@@ -944,6 +1070,9 @@ func normalizeActivityPayload(headerEventID, defaultMeetingID, source string, bo
 		}
 
 		for idx, it := range chats {
+			if remaining <= 0 {
+				break
+			}
 			msgType := strings.ToLower(firstNonEmptyStr(rawJSONString(it.MessageType), rawJSONString(it.MsgType)))
 			if msgType == "reaction" {
 				continue
@@ -953,6 +1082,7 @@ func normalizeActivityPayload(headerEventID, defaultMeetingID, source string, bo
 			if text == "" {
 				continue
 			}
+			remaining--
 			evID := firstNonEmptyStr(it.MsgID, it.MessageID, it.ItemID)
 			if evID == "" && baseEventID != "" {
 				evID = fmt.Sprintf("%s:ch:%d", baseEventID, idx)
@@ -967,8 +1097,11 @@ func normalizeActivityPayload(headerEventID, defaultMeetingID, source string, bo
 			if ts.IsZero() {
 				ts = baseTS
 			}
-			mentions := make([]MeetingMention, 0, len(it.Mentions))
+			mentions := make([]MeetingMention, 0, min(len(it.Mentions), maxActivityMentionsPerItem))
 			for _, m := range it.Mentions {
+				if len(mentions) >= maxActivityMentionsPerItem {
+					break
+				}
 				oid := firstNonEmptyStr(m.OpenID, extractRawOpenID(m.ID))
 				if strings.TrimSpace(m.Key) == "" && strings.TrimSpace(m.Name) == "" && oid == "" {
 					continue
@@ -1067,8 +1200,25 @@ func normalizeActivityPayload(headerEventID, defaultMeetingID, source string, bo
 	)
 	text := normalizeActivityText(msgType, rawText)
 
-	var rawMentions []activityMentionRaw
-	for _, list := range [][]activityMentionRaw{
+	mentions := make([]MeetingMention, 0, maxActivityMentionsPerItem)
+	addMentions := func(list boundedMentions) bool {
+		for _, m := range list {
+			if len(mentions) >= maxActivityMentionsPerItem {
+				return false
+			}
+			oid := firstNonEmptyStr(m.OpenID, extractRawOpenID(m.ID))
+			if strings.TrimSpace(m.Key) == "" && strings.TrimSpace(m.Name) == "" && oid == "" {
+				continue
+			}
+			mentions = append(mentions, MeetingMention{
+				Key:    strings.TrimSpace(m.Key),
+				Name:   strings.TrimSpace(m.Name),
+				OpenID: oid,
+			})
+		}
+		return true
+	}
+	for _, list := range []boundedMentions{
 		body.Mentions,
 		sub.Mentions,
 		msgMentionsOf(body.ChatMessage),
@@ -1076,19 +1226,9 @@ func normalizeActivityPayload(headerEventID, defaultMeetingID, source string, bo
 		msgMentionsOf(sub.ChatMessage),
 		msgMentionsOf(sub.Message),
 	} {
-		rawMentions = append(rawMentions, list...)
-	}
-	mentions := make([]MeetingMention, 0, len(rawMentions))
-	for _, m := range rawMentions {
-		oid := firstNonEmptyStr(m.OpenID, extractRawOpenID(m.ID))
-		if strings.TrimSpace(m.Key) == "" && strings.TrimSpace(m.Name) == "" && oid == "" {
-			continue
+		if !addMentions(list) {
+			break
 		}
-		mentions = append(mentions, MeetingMention{
-			Key:    strings.TrimSpace(m.Key),
-			Name:   strings.TrimSpace(m.Name),
-			OpenID: oid,
-		})
 	}
 
 	hasChatObj := body.ChatMessage != nil || body.Message != nil || sub.ChatMessage != nil || sub.Message != nil
@@ -1130,28 +1270,79 @@ func rawJSONString(raw json.RawMessage) string {
 
 // IsEndedMeetingStatus reports whether a bots/events meeting status unambiguously means ended.
 func IsEndedMeetingStatus(status string) bool {
-	s := strings.ToLower(strings.TrimSpace(status))
-	if s == "" {
+	trimmed := strings.TrimSpace(status)
+	if trimmed == "" {
 		return false
 	}
-	if s == "3" {
+	if trimmed == "3" {
 		return true
 	}
-	for _, live := range []string{"ongoing", "start", "in_meeting", "in meeting", "active", "join"} {
-		if strings.Contains(s, live) {
+	tokens := statusTokens(trimmed)
+	for i, tok := range tokens {
+		switch tok {
+		case "ongoing", "start", "started", "starting", "active", "join", "joining", "joined",
+			"calling", "ringing", "live", "running", "pending":
 			return false
+		case "in":
+			if i+1 < len(tokens) && tokens[i+1] == "meeting" {
+				return false
+			}
 		}
 	}
-	for _, ended := range []string{"ended", "finished", "finish", "closed", "meeting_end", "meeting_over"} {
-		if strings.Contains(s, ended) {
-			return true
+	for i, tok := range tokens {
+		switch tok {
+		case "ended", "finished", "finish", "over", "closed", "end":
+			if !isNegatedEndedToken(tokens, i) {
+				return true
+			}
 		}
-	}
-	switch s {
-	case "end", "over":
-		return true
 	}
 	return false
+}
+
+func isNegatedEndedToken(tokens []string, idx int) bool {
+	if idx <= 0 {
+		return false
+	}
+	switch tokens[idx-1] {
+	case "not", "no", "never", "non":
+		return true
+	case "yet":
+		return idx >= 2 && tokens[idx-2] == "not"
+	}
+	return false
+}
+
+func statusTokens(s string) []string {
+	runes := []rune(s)
+	var out []string
+	start := -1
+	flush := func(end int) {
+		if start >= 0 && start < end {
+			out = append(out, strings.ToLower(string(runes[start:end])))
+		}
+		start = -1
+	}
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush(i)
+			continue
+		}
+		if start < 0 {
+			start = i
+			continue
+		}
+		prev := runes[i-1]
+		isBoundary := (unicode.IsLower(prev) && unicode.IsUpper(r)) ||
+			(unicode.IsUpper(prev) && unicode.IsUpper(r) && i+1 < len(runes) && unicode.IsLower(runes[i+1])) ||
+			(unicode.IsDigit(prev) != unicode.IsDigit(r))
+		if isBoundary {
+			flush(i)
+			start = i
+		}
+	}
+	flush(len(runes))
+	return out
 }
 
 // ParseMeetingActivityEvent decodes a vc.bot.meeting_activity_v1 push event payload
@@ -1312,7 +1503,7 @@ func msgTypeOf(m *activityMessageRaw) string {
 	return firstNonEmptyStr(m.MessageType, m.MsgType)
 }
 
-func msgMentionsOf(m *activityMessageRaw) []activityMentionRaw {
+func msgMentionsOf(m *activityMessageRaw) boundedMentions {
 	if m == nil {
 		return nil
 	}

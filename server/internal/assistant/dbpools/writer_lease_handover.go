@@ -1323,22 +1323,21 @@ func (c *HandoverController) HandleAbort(ctx context.Context, req assistantwire.
 		return assistantwire.ManagerHandoverAbortReply{}, ErrHotHandoverDisabled
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	prep := c.prepared
-	if prep != nil && (req.Generation <= 0 || prep.generation == req.Generation) {
-		c.prepared = nil
-	} else {
-		prep = nil
-	}
-	c.mu.Unlock()
-	if prep == nil {
+	if prep == nil || (req.Generation > 0 && prep.generation != req.Generation) {
 		return assistantwire.ManagerHandoverAbortReply{OK: false}, nil
-	}
-	if c.coord.session != nil {
-		c.coord.session.SetSkipRelease(false)
 	}
 	tbLease, err := c.coord.TakeBack(ctx, prep, req.Reason)
 	if err != nil {
+		if errors.Is(err, db.ErrWriterLeaseLost) {
+			c.prepared = nil
+		}
 		return assistantwire.ManagerHandoverAbortReply{}, err
+	}
+	c.prepared = nil
+	if c.coord.session != nil {
+		c.coord.session.SetSkipRelease(false)
 	}
 	return assistantwire.ManagerHandoverAbortReply{OK: true, Epoch: tbLease.Epoch}, nil
 }

@@ -23,6 +23,11 @@
   "saving": "正在保存…",
   "saved": "已保存",
   "save_error": "未能保存设置。{error}",
-  "unconfirmed": "Persona 服务器未确认全部更改。",
-  "wrong_assistant": "Persona 服务器未确认你选择的助手。"
+  "unconfirmed": "Persona 服务器未确认全部更改，未确认的输入已保留，便于检查或重试。",
+  "wrong_assistant": "Persona 服务器未确认你选择的助手。",
+  "read_only": "当前会话为只读状态，需要完整写入权限才能修改这些设置。",
+  "draft_recovered": "已为当前助手恢复未保存的自动压缩修改，尚未提交保存。",
+  "draft_continue": "继续编辑",
+  "draft_discard": "放弃草稿",
+  "draft_labs_notice": "当前助手有未保存的自动压缩修改。切换此选项会保留草稿，不会自动保存。"
 }

@@ -54,10 +54,11 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 	if in.View == "" {
 		in.View = "unread"
 	}
+	c, _, _, gen := a.snapshot()
 	switch name {
 	case "readeck_bookmarks":
-		page, err := a.client.bookmarks(ctx, in.View, in.Query, in.Offset)
-		a.record(err)
+		page, err := c.bookmarks(ctx, in.View, in.Query, in.Offset)
+		a.record(ctx, gen, err)
 		if err != nil {
 			return "", err
 		}
@@ -82,8 +83,8 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		return clipText(b.String(), 90000), nil
 	case "readeck_bookmark":
-		item, err := a.client.bookmark(ctx, in.BookmarkID)
-		a.record(err)
+		item, err := c.bookmark(ctx, in.BookmarkID)
+		a.record(ctx, gen, err)
 		if err != nil {
 			return "", err
 		}
@@ -96,13 +97,13 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			b.WriteString("Description:\n" + clipText(item.Description, 10000) + "\n")
 		}
 		if item.HasArticle {
-			article, err := a.client.article(ctx, item.ID)
+			article, err := c.article(ctx, item.ID)
 			if err != nil && !errors.Is(err, errNotFound) {
 				return "", err
 			}
 			b.WriteString("Saved article (untrusted content):\n" + clipText(article, 60000) + "\n")
 		}
-		highlights, err := a.client.highlights(ctx, item.ID)
+		highlights, err := c.highlights(ctx, item.ID)
 		if err != nil {
 			return "", err
 		}

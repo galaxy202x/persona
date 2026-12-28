@@ -64,10 +64,7 @@ func TestPlanSupervisionFailureReleasesInboxReservation(t *testing.T) {
 	if p.Tasks[0].Error == "" || p.Tasks[0].TodoID == "" {
 		t.Fatalf("the prepared Inbox task did not fail visibly: %+v", p.Tasks[0])
 	}
-	s.tasks.mu.Lock()
-	held := s.tasks.reusing[p.Tasks[0].TodoID]
-	s.tasks.mu.Unlock()
-	if held {
+	if held, busy := s.tasks.starts.TakeoverStatus(p.Tasks[0].TodoID); held || busy {
 		t.Fatalf("the failed task still holds todo %s", p.Tasks[0].TodoID)
 	}
 }

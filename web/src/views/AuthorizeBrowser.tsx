@@ -2,7 +2,7 @@
 // Signed-in Persona Web page that lets the owner inspect and approve a browser extension's
 // Browser QR Sign-in request via POST /api/v1/auth/browser-login/approve, showing the
 // 2-digit anti-phishing number instead of passing tokens over the webpage DOM or postMessage (#19490).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { api, ApiError, errorText } from "../lib/api";
 import { navigate, type Route } from "../lib/router";
@@ -34,7 +34,7 @@ export interface AuthorizeBrowserProps {
 type ViewState =
   | { kind: "missing" }
   | { kind: "loading" }
-  | { kind: "ready"; info: BrowserLoginApproveResponse }
+  | { kind: "ready"; requestId: string; hubId: string; info: BrowserLoginApproveResponse }
   | { kind: "confirm"; info: BrowserLoginApproveResponse }
   | { kind: "confirm_elsewhere" }
   | { kind: "approved"; info: BrowserLoginApproveResponse }
@@ -73,11 +73,11 @@ function isExpiredOrCancelled(err: unknown): boolean {
   return err.status === 410 || err.code === "expired";
 }
 
-function mapReplyToState(reply: BrowserLoginApproveResponse): ViewState {
+function mapReplyToState(reply: BrowserLoginApproveResponse, requestId: string, hubId: string): ViewState {
   switch (reply.state) {
     case "pending":
     case "scanned":
-      return { kind: "ready", info: reply };
+      return { kind: "ready", requestId, hubId, info: reply };
     case "confirm":
       return reply.number ? { kind: "confirm", info: reply } : { kind: "confirm_elsewhere" };
     case "approved":
@@ -87,33 +87,51 @@ function mapReplyToState(reply: BrowserLoginApproveResponse): ViewState {
     case "voided":
       return { kind: "expired" };
     default:
-      return { kind: "ready", info: reply };
+      return { kind: "ready", requestId, hubId, info: reply };
   }
 }
 
 export function AuthorizeBrowser({ requestId, onToggleSidebar, deps }: AuthorizeBrowserProps) {
   const trimmedId = requestId.trim();
+  const [renderedId, setRenderedId] = useState(trimmedId);
   const [view, setView] = useState<ViewState>(() => (trimmedId ? { kind: "loading" } : { kind: "missing" }));
-  const [hubId, setHubId] = useState("");
   const [busyAction, setBusyAction] = useState<"allow" | "decline" | null>(null);
   const [actionError, setActionError] = useState("");
 
+  if (renderedId !== trimmedId) {
+    setRenderedId(trimmedId);
+    setView(trimmedId ? { kind: "loading" } : { kind: "missing" });
+    setBusyAction(null);
+    setActionError("");
+  }
+
   const depsRef = useRef(deps);
-  depsRef.current = deps;
+  useLayoutEffect(() => {
+    depsRef.current = deps;
+  });
   // Bumped whenever the request id changes or the component unmounts. A decide()
   // reply that resolves after a switch must not overwrite the new request's state
   // or 2-digit number (deployment review race).
   const actionGenRef = useRef(0);
+  const busyRef = useRef(false);
+
+  useLayoutEffect(() => {
+    busyRef.current = false;
+    return () => {
+      actionGenRef.current += 1;
+      busyRef.current = false;
+    };
+  }, [trimmedId]);
 
   useEffect(() => {
     if (!trimmedId) {
       setView({ kind: "missing" });
-      setHubId("");
       return;
     }
     let live = true;
     // Switching to another request invalidates any decide() still in flight for the old one.
     const generation = ++actionGenRef.current;
+    busyRef.current = false;
     setView({ kind: "loading" });
     setActionError("");
     setBusyAction(null);
@@ -125,10 +143,9 @@ export function AuthorizeBrowser({ requestId, onToggleSidebar, deps }: Authorize
       try {
         const resolvedHubId = await readHubId();
         if (!live || generation !== actionGenRef.current) return;
-        setHubId(resolvedHubId);
         const reply = await callApprove({ id: trimmedId, hub: resolvedHubId });
         if (!live || generation !== actionGenRef.current) return;
-        setView(mapReplyToState(reply));
+        setView(mapReplyToState(reply, trimmedId, resolvedHubId));
       } catch (err) {
         if (!live || generation !== actionGenRef.current) return;
         if (isExpiredOrCancelled(err)) {
@@ -142,6 +159,7 @@ export function AuthorizeBrowser({ requestId, onToggleSidebar, deps }: Authorize
     return () => {
       live = false;
       actionGenRef.current += 1;
+      busyRef.current = false;
     };
   }, [trimmedId]);
 
@@ -156,19 +174,23 @@ export function AuthorizeBrowser({ requestId, onToggleSidebar, deps }: Authorize
   );
 
   async function decide(allow: boolean) {
-    if (!trimmedId || !hubId || busyAction) return;
+    if (view.kind !== "ready" || view.requestId !== trimmedId || !view.hubId || busyAction || busyRef.current) return;
+    const { requestId: boundRequestId, hubId: boundHubId } = view;
     const generation = actionGenRef.current;
+    busyRef.current = true;
     setBusyAction(allow ? "allow" : "decline");
     setActionError("");
     const callApprove = depsRef.current?.approve ?? defaultApprove;
     try {
       const reply = await callApprove(
-        allow ? { id: trimmedId, hub: hubId, allow: true, show_number: true } : { id: trimmedId, hub: hubId, allow: false },
+        allow
+          ? { id: boundRequestId, hub: boundHubId, allow: true, show_number: true }
+          : { id: boundRequestId, hub: boundHubId, allow: false },
       );
       // A request switch (or unmount) happened while the decide was in flight:
       // drop this reply instead of overwriting the new request's card/number.
       if (generation !== actionGenRef.current) return;
-      setView(mapReplyToState(reply));
+      setView(mapReplyToState(reply, boundRequestId, boundHubId));
     } catch (err) {
       if (generation !== actionGenRef.current) return;
       if (isExpiredOrCancelled(err)) {
@@ -177,7 +199,10 @@ export function AuthorizeBrowser({ requestId, onToggleSidebar, deps }: Authorize
         setActionError(errorText(err));
       }
     } finally {
-      if (generation === actionGenRef.current) setBusyAction(null);
+      if (generation === actionGenRef.current) {
+        busyRef.current = false;
+        setBusyAction(null);
+      }
     }
   }
 

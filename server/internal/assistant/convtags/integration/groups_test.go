@@ -77,7 +77,7 @@ func TestConversationGroupsAtomicNoOpAndRefusals(t *testing.T) {
 	st := new(g.Store)
 	s := atomicManager(t, st)
 	v, _ := json.Marshal(map[string]any{"tags": g.FullTags})
-	new(g.Trace).Edit(t, s, "PUT", g.Tags, string(v), 200, true)
+	new(g.Trace).Do(t, s, "PUT", g.Tags, string(v), 200)
 	before := g.Pair(t, st)
 	for _, e := range g.NoOpAndInvalid() {
 		e.Refused(t, s)
@@ -252,6 +252,10 @@ func TestConversationGroupsAtomicRejectDeletionAfterCapturedRead(t *testing.T) {
 	for _, tags := range []bool{true, false} {
 		st := new(g.Store)
 		s := atomicManager(t, st)
+		if tags {
+			// Ungroup g.Other first so the racing ordinary-tag write stays a tag-only CAS.
+			new(g.Trace).Edit(t, s, "PUT", g.Move, `{"group":"","expected_conversation_groups":`+g.Planning+`}`, 200, true)
+		}
 		g.DeletionWins(t, st, s, "mac", tags)
 	}
 }
@@ -263,6 +267,9 @@ func TestConversationGroupsAtomicDeleteCleanupRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := new(g.Store)
 			other := atomicManager(t, st)
+			// Grouped conversations are delete-protected; ungroup g.Other (leaving its ordinary tag "keep")
+			// before exercising DELETE tag cleanup retry.
+			new(g.Trace).Edit(t, other, "PUT", g.Move, `{"group":"","expected_conversation_groups":`+g.Planning+`}`, 200, true)
 			n := g.Inventory("mac", g.Main, g.Other)
 			deleting := manager(st, n, n.Fleet())
 			attempt := g.FailCleanup(t, st, deleting, other, "mac", tc.sibling)

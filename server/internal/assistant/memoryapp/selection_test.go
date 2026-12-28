@@ -161,6 +161,7 @@ func TestMemoryProvenanceTailSpendsBudget(t *testing.T) {
 	entries := []proto.AssistantEntry{{ID: "memory-extension:qa-tail", Text: "qa body", Where: where,
 		Scope: proto.AssistantEntryScope{Executor: "any", Personal: true}}}
 	f := standingMain
+	f.role = RoleHandOffRules
 	f.memoryCheck, f.memoryMain, f.memoryRole, f.memoryLang = true, true, "main", "en"
 	f.memoryPlace = CurrentPlace(SystemPersona, "", "", "qa-main")
 	f.extensionStanding = 20

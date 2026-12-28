@@ -1,0 +1,23 @@
+<resources>
+    <string name="assistant_morning_computers">Computers</string>
+    <string name="assistant_morning_tokens">Tokens today</string>
+    <string name="assistant_morning_knowledge">Knowledge base</string>
+    <string name="assistant_morning_calendar">Calendar</string>
+    <string name="assistant_morning_online">online</string>
+    <string name="assistant_morning_ratio">%1$d/%2$d</string>
+    <string name="assistant_morning_resources">CPU %1$s · Mem %2$s</string>
+    <string name="assistant_morning_offline">%1$s offline</string>
+    <string name="assistant_morning_no_computers">No computers yet</string>
+    <string name="assistant_morning_missing">—</string>
+    <string name="assistant_morning_requests">Requests today · %1$d</string>
+    <string name="assistant_morning_entries">total</string>
+    <string name="assistant_morning_knowledge_details">Docs %1$d · Projects %2$d</string>
+    <string name="assistant_morning_counting">Counting entries…</string>
+    <string name="assistant_morning_now">Now</string>
+    <string name="assistant_morning_nothing_upcoming">No upcoming events</string>
+    <string name="assistant_morning_all_day">All day</string>
+    <string name="assistant_morning_agenda">Today</string>
+    <string name="assistant_morning_free">Nothing scheduled today.</string>
+    <string name="assistant_morning_failed">Some information couldn’t be updated.</string>
+    <string name="assistant_morning_loading">Checking today’s schedule…</string>
+</resources>

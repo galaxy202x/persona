@@ -123,6 +123,12 @@ func (p *Peer) Lose(err error) bool {
 	return rs != nil && p.lose(err, gen)
 }
 
+// LoseTransport retires only the generation observed by a probe. A stale
+// probe is already handled and must leave the replacement transport alone.
+func (p *Peer) LoseTransport(epoch uint64, err error) bool {
+	return p.lose(err, epoch)
+}
+
 // ResumeRequest is an rpc.resume read as the first line of a new transport (ParseResume).
 type ResumeRequest struct {
 	ID    MessageID

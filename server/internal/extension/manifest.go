@@ -245,9 +245,68 @@ func Parse(data []byte) (*Manifest, error) {
 	return parseManifest(data, admitPackage)
 }
 
+// ParseStored reads the manifest of an extension that is already installed: like Parse, but keys withdrawn since it was
+// installed are dropped instead of refused.
+func ParseStored(data []byte) (*Manifest, error) {
+	return parseManifest(data, restorePackage)
+}
+
+// withdrawnNodeAgentRuntimes is the node.permissions.agent_runtimes permission withdrawn by #35417: a runtime on
+// a computer connects directly to that computer's runtime.sock, as DSH, Kiro and OpenCode do. New manifests that
+// still declare it are refused; the key is removed only while reading manifests already stored by v0.26/v0.27, so
+// an installed row keeps loading. The field itself never comes back on the struct or the schema.
+const withdrawnNodeAgentRuntimes = "agent_runtimes"
+
+// prepareNodePermissions handles the withdrawn key before strict decoding. A manifest whose node section is not a
+// JSON object is left for the strict decoder to report.
+func prepareNodePermissions(data []byte, installed bool) ([]byte, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil {
+		return data, nil
+	}
+	nodeRaw, ok := root["node"]
+	if !ok {
+		return data, nil
+	}
+	var node map[string]json.RawMessage
+	if err := json.Unmarshal(nodeRaw, &node); err != nil {
+		return data, nil
+	}
+	permsRaw, ok := node["permissions"]
+	if !ok {
+		return data, nil
+	}
+	var perms map[string]json.RawMessage
+	if err := json.Unmarshal(permsRaw, &perms); err != nil {
+		return data, nil
+	}
+	if _, present := perms[withdrawnNodeAgentRuntimes]; !present {
+		return data, nil
+	}
+	if !installed {
+		return nil, fmt.Errorf("node.permissions.%s is no longer supported: the program connects directly to the computer's runtime.sock", withdrawnNodeAgentRuntimes)
+	}
+	delete(perms, withdrawnNodeAgentRuntimes)
+	permsOut, err := json.Marshal(perms)
+	if err != nil {
+		return nil, err
+	}
+	node["permissions"] = permsOut
+	nodeOut, err := json.Marshal(node)
+	if err != nil {
+		return nil, err
+	}
+	root["node"] = nodeOut
+	return json.Marshal(root)
+}
+
 func parseManifest(data []byte, installed bool) (*Manifest, error) {
 	if len(data) > ManifestMost {
 		return nil, fmt.Errorf("%s: %d bytes, more than %d", ManifestFile, len(data), ManifestMost)
+	}
+	data, err := prepareNodePermissions(data, installed)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ManifestFile, err)
 	}
 	var m Manifest
 	if err := strict(data, &m); err != nil {

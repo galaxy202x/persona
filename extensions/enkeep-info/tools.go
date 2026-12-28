@@ -134,10 +134,11 @@ type searchArgs struct {
 }
 
 func decode(raw json.RawMessage, out any) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = json.RawMessage(`{}`)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed = json.RawMessage(`{}`)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		// Do not echo the decoder's field name or value: model-supplied JSON is untrusted too.
@@ -228,13 +229,13 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		page, err := c.spaces(ctx, limit, cursor)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
 		for _, item := range page.Items {
 			if !validOpaqueID(item.ID) {
-				a.record(errInvalidResponse)
+				a.recordFor(c, errInvalidResponse)
 				return "", errInvalidResponse
 			}
 		}
@@ -267,13 +268,13 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		page, err := c.sessions(ctx, sessionQuery{
 			SpaceID: spaceID, UpdatedSince: since, Cursor: cursor, Limit: limit,
 		})
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
 		for _, item := range page.Items {
 			if !validOpaqueID(item.ID) || !validOpaqueID(item.SpaceID) {
-				a.record(errInvalidResponse)
+				a.recordFor(c, errInvalidResponse)
 				return "", errInvalidResponse
 			}
 		}
@@ -296,14 +297,14 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		page, err := c.sessionMessages(ctx, in.SessionID, limit, before)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
 		visible := make([]message, 0, len(page.Items))
 		for _, item := range page.Items {
 			if !validOpaqueID(item.ID) || item.AttachmentCount < 0 {
-				a.record(errInvalidResponse)
+				a.recordFor(c, errInvalidResponse)
 				return "", errInvalidResponse
 			}
 			if item.Role != "user" && item.Role != "assistant" {
@@ -340,7 +341,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		page, err := c.search(ctx, searchQuery{
 			Query: query, SpaceID: spaceID, SessionID: sessionID, Limit: limit,
 		})
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -348,7 +349,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		for _, item := range page.Items {
 			if !validOpaqueID(item.MessageID) || !validOpaqueID(item.SessionID) ||
 				!validOpaqueID(item.SpaceID) {
-				a.record(errInvalidResponse)
+				a.recordFor(c, errInvalidResponse)
 				return "", errInvalidResponse
 			}
 			if item.Role != "user" && item.Role != "assistant" {

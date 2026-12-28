@@ -127,3 +127,29 @@ func TestRegistryDescriptorsConcurrentReads(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestBuiltinDescriptorFacts(t *testing.T) {
+	r := &agentexec.Registry{}
+	if err := agentexec.RegisterBuiltins(r); err != nil {
+		t.Fatal(err)
+	}
+	own := func(family string) bool {
+		return agentexec.DescriptorFact(r, family, func(d agentexec.DriverDescriptor) bool { return d.Uses.OwnService })
+	}
+	repair := func(family string) bool {
+		return agentexec.DescriptorFact(r, family, func(d agentexec.DriverDescriptor) bool { return d.Uses.LauncherRepair })
+	}
+	if !own("claude") || !own("codex") {
+		t.Fatal("claude/codex own-service fact")
+	}
+	if own("agy") || own("cursor") || own("pi") || own("omp") || own("traex") {
+		t.Fatal("other families must not declare own-service")
+	}
+	if !repair("claude") || repair("codex") {
+		t.Fatal("only claude declares launcher repair")
+	}
+	// Nil registry falls back to the built-in table.
+	if !agentexec.DescriptorFact(nil, "claude", func(d agentexec.DriverDescriptor) bool { return d.Uses.OwnService }) {
+		t.Fatal("nil registry fallback")
+	}
+}

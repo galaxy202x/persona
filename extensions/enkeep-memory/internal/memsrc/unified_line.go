@@ -733,6 +733,30 @@ func ledgerItemPoles(ps []entry.LedgerPole) []exitline.Pole {
 	return out
 }
 
+// nucleus4KStandingLedgerBody keeps short full text (<=260B) verbatim, uses
+// untruncated CompactText for longer rules, and otherwise preserves full text.
+func nucleus4KStandingLedgerBody(r entry.ResidentLedgerItem) string {
+	if full := strings.TrimSpace(r.Text); full != "" && len(full) <= 260 {
+		return full
+	}
+	if ct := strings.TrimSpace(r.CompactText); ct != "" && !strings.HasSuffix(ct, "…") && !strings.HasSuffix(ct, "...") {
+		return ct
+	}
+	return r.CanonicalText()
+}
+
+func formatNucleus4KCompactStandingLine(it exitline.Item) string {
+	body := strings.TrimSpace(it.Body)
+	if body == "" {
+		return ""
+	}
+	out := it.Prefix + body
+	if exc := strings.TrimSpace(it.Exception); exc != "" && !strings.Contains(body, exc) {
+		out += "（例外：" + exc + "）"
+	}
+	return out
+}
+
 func portraitClaimToExitItem(st *store.State, id, lane, prefix string, cl entry.PortraitExportClaim, evidenceIDs []string, ctx settle.ClaimsContext) exitline.Item {
 	return portraitClaimToExitItemWithSource(st, id, lane, prefix, cl, evidenceIDs, ctx, nil)
 }
@@ -1867,7 +1891,7 @@ func mergeUnifiedCandidates(
 	}
 	effProfile := effectiveStandingProfile(effOpts)
 	isAppProfile := effProfile == StandingProfileApplicability || effProfile == StandingProfileNucleus4K
-	stripNucleusScope := effProfile == StandingProfileNucleus4K && effOpts.WireApplicabilityActive && uOpts.Session == nil
+	stripNucleusScope := effProfile == StandingProfileNucleus4K && uOpts.Session == nil
 	if isAppProfile && effOpts.WireApplicabilityActive && uOpts.Session == nil {
 		uOpts.SuppressUnstatedTail = true
 	}
@@ -1948,7 +1972,12 @@ func mergeUnifiedCandidates(
 		logHardLineProtectedTrimmed(r)
 		lineText := r.Text
 		if stripNucleusScope {
-			lineText = exitline.StripStandingScopeParens(lineText, r.Prefix+r.Body)
+			if orig, ok := itemsByKey[pk]; ok && orig.IsSynthesizedCarrier &&
+				(orig.Lane == BucketContract || orig.Lane == BucketHot || orig.Lane == BucketGuardrail) {
+				lineText = formatNucleus4KCompactStandingLine(orig)
+			} else {
+				lineText = exitline.StripStandingScopeParens(lineText, r.Prefix+r.Body)
+			}
 		}
 		emittedText[pk] = lineText
 		emittedIdentity[pk] = r.Identity

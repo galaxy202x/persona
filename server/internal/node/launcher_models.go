@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -755,7 +756,7 @@ func traexModelList(out []byte) ([]proto.AgentModel, error) {
 
 // discoverAgyModels waits for the catalog command to exit so a failed discovery cannot cache a partial list.
 func discoverAgyModels(ctx context.Context, cmd *exec.Cmd, name string) ([]proto.AgentModel, error) {
-	models, windows, err := agy.DiscoverModels(ctx, cmd, name, true, dropShellStartupNoise, catalogErrorDetail, transcriptindex.ParseAgyModelWindow)
+	models, windows, err := agy.DiscoverModels(ctx, cmd, name, true, modelpool.DropShellStartupNoise, catalogErrorDetail, transcriptindex.ParseAgyModelWindow)
 	if err != nil {
 		return nil, err
 	}

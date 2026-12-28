@@ -261,22 +261,32 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	if err := b.ensureCreated(ctx); err != nil {
 		return b.pending("bank_create"), nil
 	}
+	// Revalidate the persisted intent under the ledger lock and keep the lock
+	// across the submission. A concurrent purge or reconcile must not abandon
+	// the intent while the provider write is in flight and then let the late
+	// request recreate a deleted document.
+	if err := b.acquire(ctx); err != nil {
+		return receipt{}, err
+	}
+	if r, replay, err := b.previous(key, fingerprint, p.Scope, p.Visibility); replay || err != nil {
+		b.release()
+		return r, err
+	}
 	in := b.state.Intent
-	if in == nil || in.Document == nil || in.DocumentID != id {
+	if in == nil || in.Kind != "retain" {
+		b.release()
+		return receipt{}, errBusy
+	}
+	if in.Document == nil || in.DocumentID != id || in.ProviderID == "" {
+		b.release()
 		return receipt{}, stateError()
 	}
 	if !in.Submitting {
-		if err := b.update(ctx, func() error {
-			in := b.state.Intent
-			if in == nil || in.Kind != "retain" || in.ID != key || in.Fingerprint != fingerprint {
-				return errBusy
-			}
-			in.Submitting = true
-			return b.save()
-		}); err != nil {
+		in.Submitting = true
+		if err := b.save(); err != nil {
+			b.release()
 			return receipt{}, err
 		}
-		in = b.state.Intent
 	}
 	d = *in.Document
 	item := map[string]any{"content": p.Content, "document_id": id, "update_mode": "replace", "metadata": d.metadata(), "tags": d.tags(), "observation_scopes": "combined"}
@@ -297,6 +307,7 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	// Persist one UUID per attempt so a lost acknowledgement can be retried
 	// idempotently and a confirmed failure can be submitted as new work.
 	err = b.client.request(ctx, http.MethodPost, b.path+"/memories", map[string]any{"items": []any{item}, "async": true, "operation_id": in.ProviderID}, &submitted)
+	b.release()
 	if err != nil || !submitted.Success || submitted.BankID != b.id || submitted.OperationID != in.ProviderID || len(submitted.OperationIDs) > 1 {
 		return b.pending("retain_submission"), nil
 	}

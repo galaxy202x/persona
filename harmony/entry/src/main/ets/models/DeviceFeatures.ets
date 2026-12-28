@@ -1,4 +1,5 @@
-import { common, abilityAccessCtrl, bundleManager, Permissions } from '@kit.AbilityKit';
+import { common, abilityAccessCtrl, Permissions } from '@kit.AbilityKit';
+import { getCachedBundleInfo } from '../platform/BundleInfoCache';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { audio } from '@kit.AudioKit';
@@ -1887,7 +1888,10 @@ export class DeviceFeatures {
       if (state === abilityAccessCtrl.PermissionStatus.GRANTED) return 'granted';
       if (state === abilityAccessCtrl.PermissionStatus.NOT_DETERMINED) return 'not_determined';
       if (state === abilityAccessCtrl.PermissionStatus.DENIED || state === abilityAccessCtrl.PermissionStatus.RESTRICTED) return 'denied';
-    } catch (_) { }
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('wave21:permission_status_query_failed', typeof code === 'number' ? code : 0);
+    }
     return 'invalid';
   }
 
@@ -2075,7 +2079,10 @@ export class DeviceFeatures {
         const store = await preferences.getPreferences(context, 'persona.device-features');
         store.putSync(key, value);
         await store.flush();
-      } catch (_) {}
+      } catch (err) {
+        const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+        console.warn('wave21:voice_pref_persist_failed', typeof code === 'number' ? code : 0);
+      }
     }
   }
 
@@ -2495,7 +2502,7 @@ export class DeviceFeatures {
   }
 
   private async deviceInfo(): Promise<DeviceResult> {
-    const bundle = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+    const bundle = getCachedBundleInfo(true);
     let storageFree: number | undefined;
     let storageTotal: number | undefined;
     try { storageFree = await storageStatistics.getFreeSize(); } catch (_) { }
@@ -2514,10 +2521,10 @@ export class DeviceFeatures {
       batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.FULL ? 'full' :
       batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.DISABLE ? 'unplugged' : 'unknown';
     const profileUrl = this.model?.profile?.baseUrl || '';
-    const appInfo = bundle.appInfo;
+    const appInfo = bundle?.appInfo;
     const isDebug = appInfo ? !!appInfo.debug : false;
     const diagnostics = buildDeviceDiagnostics({
-      bundleId: bundle.name || 'com.example.persona.harmony',
+      bundleId: bundle?.name || 'com.example.persona.harmony',
       configuration: isDebug ? 'debug' : 'release',
       hubUrl: profileUrl,
       hubVersion: '',
@@ -2532,7 +2539,7 @@ export class DeviceFeatures {
       deviceInfo.productModel || deviceInfo.softwareModel || '', deviceInfo.productModelAlias || deviceInfo.productModel || '',
       deviceInfo.osFullName || 'HarmonyOS', deviceInfo.osFullName, batteryInfo.batterySOC, charging, storageFree || 0, storageTotal || 0,
       network, systemDateTime.getTimezoneSync(), -new Date().getTimezoneOffset() * 60, i18n.getSystemLocale(),
-      bundle.versionName || '', String(bundle.versionCode), isDebug ? 'debug' : 'release',
+      bundle?.versionName || '', bundle ? String(bundle.versionCode) : '', isDebug ? 'debug' : 'release',
       diagnostics.build, diagnostics.runtime
     ]);
     return jsonResult(payload);
@@ -2565,7 +2572,10 @@ export class DeviceFeatures {
     try {
       owner.transport.send(JSON.stringify(Wire.payload(['type', 'call_id', 'content', 'is_error'],
         ['tool_result', callId, result.content, result.is_error])));
-    } catch (_) { }
+    } catch (err) {
+      const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+      console.warn('wave21:device_tool_result_send_failed', typeof code === 'number' ? code : 0);
+    }
   }
 
   private remember(key: string, owner: CallOwner, result: DeviceResult): void {

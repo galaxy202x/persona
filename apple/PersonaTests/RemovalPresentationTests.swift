@@ -256,6 +256,37 @@ struct RemovalPresentationTests {
         #expect(!f.model.canDeleteAssistantConversation(leader))
     }
 
+    @Test func groupedConversationsAreProtectedUntilRemovedFromGroupWhileLooseTagsRemainDeletable() async throws {
+        let f = try fixture()
+        f.model.link("")?.received(HubHello(features: [RemovalRules.conversationFeature]))
+        let groupedStateJSON = #"""
+        {"machine_id":"box","main":"main","background_supervisor":"bg","launcher":"claude","cwd":"/work",
+         "leaders":[],"conversation_pins_supported":true,"conversation_pins_orthogonal":true,
+         "pinned_conversations":[],
+         "conversation_groups":[{"tag":"travel","color":"blue"}],
+         "conversation_groups_conditional":true,
+         "conversations":[],"timezone_picked":true}
+        """#
+        f.hub.on("GET", "/api/v1/assistant", json: groupedStateJSON)
+        await f.model.refreshAssistant()
+
+        let inGroup = try row("grp-1", fields: #","title":"Trip Chat","tags":["travel"]"#)
+        let looseOnly = try row("loose-1", fields: #","title":"Loose Chat","tags":["misc"]"#)
+        let archivedInGroup = try row("arch-1", fields: #","title":"Archived","archived":true,"tags":["travel"]"#)
+
+        #expect(!f.model.canDeleteAssistantConversation(inGroup))
+        #expect(f.model.canDeleteAssistantConversation(looseOnly))
+        #expect(f.model.canDeleteAssistantConversation(archivedInGroup))
+
+        // Removing from the custom sidebar group restores deletion eligibility.
+        f.hub.on("PUT", "/api/v1/assistant/conversations/grp-1/group", json: #"{"ok":true,"changed":true}"#)
+        f.model.applySessions([inGroup.machineRef: [inGroup]])
+        let moved = await f.model.moveConversationToGroup(inGroup, group: "")
+        #expect(moved == true)
+        let refreshed = try #require(f.model.assistantConversations.first(where: { $0.sessionID == "grp-1" }))
+        #expect(f.model.canDeleteAssistantConversation(refreshed))
+    }
+
     @Test func conversationDeleteConfirmsAfterDialogDismissAndFallsBackToRoutedMain() async throws {
         let f = try fixture()
         f.model.link("")?.received(HubHello(features: [RemovalRules.conversationFeature]))

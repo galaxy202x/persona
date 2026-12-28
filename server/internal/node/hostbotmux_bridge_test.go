@@ -194,7 +194,7 @@ func bmxBridgeNode(t *testing.T) (*Node, *bmxStubHost, *fakeHerdr, string) {
 	n, fh, home := herdrNode(t)
 	stub := &bmxStubHost{}
 	n.hosts = host.NewRegistry(stub)
-	withSubmitGrace(t, time.Millisecond)
+	n.claudeTiming.Grace = time.Millisecond
 	return n, stub, fh, home
 }
 
@@ -412,7 +412,8 @@ func TestHostRemovalDuringAListBuild(t *testing.T) {
 				n.hosts.Set(stub)
 				n.eng.botmux = nil
 				n.mu.Lock()
-				n.agents, n.onAgentsList = map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)}, held
+				seedLiveAgentsLocked(n, map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)})
+				setAgentsListMarkerLocked(n, sidA, true)
 				n.mu.Unlock()
 				started, done := make(chan struct{}), make(chan struct{})
 				go func() { close(started); n.sessionList(t.Context(), false); close(done) }()
@@ -420,8 +421,8 @@ func TestHostRemovalDuringAListBuild(t *testing.T) {
 				remove(n)
 				<-done
 			}
-			if !held[sidA] || n.onAgentsList[sidA] {
-				t.Fatalf("the map a build held was edited (%v), or the row stayed listed (%v)", held, n.onAgentsList)
+			if !held[sidA] || n.panes.OnAgentsList(sidA) {
+				t.Fatalf("the map a build held was edited (%v), or the row stayed listed (%v)", held, n.panes.OnAgentsList(sidA))
 			}
 		})
 	}

@@ -868,6 +868,8 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
 - After approving a plan in `herdr`, the `PermissionRequest` hook may not exit promptly, and `interaction.cancel` may not reach hub (2026-11-01: the transcript already had a successful `ExitPlanMode` tool_result, session working, phone still needs_you). On sessions / revs changes, hub reads bounded transcript pages for pending plans and ends them using the matching tool_use_id's tool_result. For old hooks without an id, accept only a unique ExitPlanMode call within 30 seconds before creation, with a result no earlier than card creation. Ambiguous matches, offline nodes, "working" alone, or model text never clear it. A 30-second timer covers lost events; per-card rate limiting and single-flight avoid duplicate disk reads.
   Cleanup only removes stale cards, broadcasts `interaction_resolved`, and records dismissed history; it doesn't fabricate phone approval, permission mode, or answers. A still-waiting hook receives only Dismiss, not allow. New plans, questions / tool permissions aren't affected by old plan results. Regressions: `assistant/fleet_cards_test.go` (missing tool_use_id, cross-page matching, local deny / interrupt, fake approval text, old/new card races, App push and persistence).
 - Tool permissions have the same issue (#3563): answering the terminal permission dialog doesn't end PermissionRequest, leaving the phone card until timeout. Permission cards likewise end from the tool_use_id's tool_result, but require an exact id (don't guess for id-less cards); don't collect phone-answered (claimed) cards, to avoid rewriting resolved as dismissed.
+- Parallel tool calls of one Claude message are written one by one, some after the first call's permission card is up (#45661). They do not show that the agent moved on.
+  A card without a `tool_use_id` ends on its call's own result, or on an item of a later message (`assistant_round`); with a round missing, only the result counts.
 - TRAE startup, identity and history are separate checks (#7559). A new task can work while SQLite-only history remains unreadable.
   Test both retained rollouts and paginated-only history; exclude existing thread IDs before a fresh start, and do not preallocate a Claude ID.
   An Orca workspace can merely contain a terminal that changed directory: derive the TRAE session cwd from its metadata and preserve the real container separately.
@@ -950,7 +952,7 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   the model saw the picture but had no file to copy or resize. A line starting with a word (`path: <path>`) stays text, so the node adds one per path for Claude (`keepImagePaths`).
   The apps take only block lines starting with `/` or `~` as photos; reading `path:` lines as photos would show each picture twice next to the transcript's image item.
   The `path:` lines and the block's tags make a message with words more than the two line breaks Claude shows inline (2.1.316 folds a paste with more into `[Pasted text #n +k lines]`, or one over 800 characters),
-  so its box shows `[Image #1][Pasted text #2 +3 lines]`: the stuck-prompt check (`ensureSubmitted`) takes that placeholder after image chips as the message (`pastePlaceholder`, `longPaste`).
+  so its box shows `[Image #1][Pasted text #2 +3 lines]`: the stuck-prompt check (`claude.Confirm`) takes that placeholder after image chips as the message (`pastePlaceholder`, `longPaste`).
 - Startup submission needs the same placeholder recognition as ordinary sends (#4794, Claude Code 2.1.322):
   `stillPrompted` removes `[Image #n]` and `[Pasted text #n +k lines]`; a chip-only draft has no visible words left,
   so using it alone both skips recovery Enter and reports the owned draft as someone else's. Use `pendingPrompt`
@@ -973,7 +975,7 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   after readiness waits before re-pasting. The normal and swallowed-Enter real tests must both record exactly
   one image prompt.
 - An image message once remained unsent in Claude's input box (2026-10-31, Claude Code 2.1.206: `[Image #1]` and text in the box, Agent `done`, Enter on the computer sent it).
-  Forty-two later attempts in a separate herdr session (small PNG, 1.8 MB JPEG, saturated CPU) didn't reproduce it; cause unknown. On 11-01 a phone photo did it again. node fallback (`ensureSubmitted`): 2 seconds after sending,
+  Forty-two later attempts in a separate herdr session (small PNG, 1.8 MB JPEG, saturated CPU) didn't reproduce it; cause unknown. On 11-01 a phone photo did it again. node fallback (`claude.Confirm`): 2 seconds after sending,
   read the input box once; if it's still the just-sent text (strip `[Image #n]` / `[Pasted text #n]`, compare the first few words), press Enter once more. If empty or different, press nothing.
   Use only that post-wait read: the first version read immediately and gave up on a mismatch, which missed the 11-01 case (right after pasting the box may not yet contain this text).
 - Codex app-server integration (2026-11-02): Unix sockets carry WebSocket, not JSON-lines; external stdio has no second attach port. Directory discovery doesn't resume; control goes only to the original loaded owner. Unknown / cancelled requests must not send error / decline, which could consume the desktop approval callback. `serverRequest/resolved` withdraws cards as dismissed without fabricating approval; deduplicate using generation and typed request ID together. Generic server errors after send admission aren't "definitely not sent" and must not auto-retry; old outbox operation ids don't expire after one day (`docs/integrations/codex-app-server.md`).
@@ -1256,6 +1258,16 @@ arbitrary hooks or rewrite an existing profile; the extension still owns the pol
 A synthetic real-Claude check on 2.1.322 also rejected a plausible but wrong event attribution: storing an `ssh` command in
 a variable and expanding it as the command did not emit `PermissionRequest` in bypass mode and the command ran. Do not infer
 the prompt's command from elapsed time; capture the hook event or use a known bypass-immune call.
+
+## A box whose text survives ctrl+k ctrl+u may hold Claude's suggestion (2026-12-28, #46483)
+
+Under `NO_COLOR` Claude Code draws its suggested next message exactly like typed text, so the color check called it a
+draft and refused every message. Clear and Send could not help: `ctrl+k` `ctrl+u` empty a draft but do nothing to a
+suggestion, and the refusal offered the same clear again. Don't answer a new look of the suggestion with only another
+color rule. When colors say nothing, or a clear changes nothing, ask the box (`node/boxprobe.go`): a typed character
+replaces a suggestion and joins a draft. Ask only for a message someone sends: a restart that retries in the background would
+keep typing into a box its owner may be using. Forget a remembered draft after clearing it, since a suggestion taken with Tab
+and then cleared comes back with the same words.
 
 ## `--setting-sources project` still reads `~/.claude` as the home's project files (2026-11-12, #5786)
 
@@ -3137,7 +3149,7 @@ published idle row. Include that change in the session list key even when no rec
 - **herdr's blocked status lags the screen.** After an interrupt's Esc closed the picker, the next instruction passed
   the node's screen check and was then refused by herdr's `agent.prompt` as `agent_blocked`. When the host refuses a
   Claude prompt as blocked and the screen shows no dialog, read the screen again and retry for a few seconds
-  (`promptPastStaleBlock`). A dialog that appears meanwhile refuses the send as that dialog, and nothing is typed.
+  (`claude.Type`). A dialog that appears meanwhile refuses the send as that dialog, and nothing is typed.
 - To see the real picker, start `claude` in a throwaway `tmux` session in an empty directory and type `/effort`. Its
   footer changes between versions (2.1.325: `←/→ to adjust · Enter to confirm · s for this session only · Esc to
   cancel`), so recognise it by the `Effort` heading and the `←/→ … adjust … Esc … cancel` footer, not by the keys in

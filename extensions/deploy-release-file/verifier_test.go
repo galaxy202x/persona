@@ -510,7 +510,11 @@ func TestContextCancellationPropagation(t *testing.T) {
 	}
 
 	prog := Program(v)
-	initCfg := json.RawMessage(`{"ledger_path":"` + filepath.Join(t.TempDir(), "other.json") + `"}`)
+	initCfgRaw, err := json.Marshal(config{LedgerPath: filepath.Join(t.TempDir(), "other.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initCfg := json.RawMessage(initCfgRaw)
 	if _, err := prog.Init(canceledCtx, &ext.Init{InitializeParams: wire.InitializeParams{Config: initCfg}}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Init with canceled ctx got err=%v, want context.Canceled", err)
 	}
@@ -563,6 +567,14 @@ func TestRPCStrictDecodingInitConfigAndManifestParity(t *testing.T) {
 	})
 
 	t.Run("Init rejects malformed, ambiguous, oversized, and bad-path config without mutating state", func(t *testing.T) {
+		quotedPath, err := json.Marshal(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quotedTraversal, err := json.Marshal(dir + "/../releases.json")
+		if err != nil {
+			t.Fatal(err)
+		}
 		badConfigs := []struct {
 			name string
 			raw  json.RawMessage
@@ -572,10 +584,10 @@ func TestRPCStrictDecodingInitConfigAndManifestParity(t *testing.T) {
 			{"scalar config", json.RawMessage(`"path"`)},
 			{"non-string ledger_path", json.RawMessage(`{"ledger_path":123}`)},
 			{"null ledger_path", json.RawMessage(`{"ledger_path":null}`)},
-			{"duplicate ledger_path", json.RawMessage(`{"ledger_path":"` + path + `","ledger_path":"` + path + `"}`)},
-			{"case-folded Ledger_Path", json.RawMessage(`{"Ledger_Path":"` + path + `"}`)},
+			{"duplicate ledger_path", json.RawMessage(`{"ledger_path":` + string(quotedPath) + `,"ledger_path":` + string(quotedPath) + `}`)},
+			{"case-folded Ledger_Path", json.RawMessage(`{"Ledger_Path":` + string(quotedPath) + `}`)},
 			{"relative ledger_path", json.RawMessage(`{"ledger_path":"../releases.json"}`)},
-			{"traversal ledger_path", json.RawMessage(`{"ledger_path":"` + dir + `/../releases.json"}`)},
+			{"traversal ledger_path", json.RawMessage(`{"ledger_path":` + string(quotedTraversal) + `}`)},
 			{"oversized config", json.RawMessage(`{"pad":"` + strings.Repeat("x", maxConfigBytes+1) + `"}`)},
 		}
 		for _, tc := range badConfigs {
@@ -671,7 +683,11 @@ func TestRPCStrictDecodingInitConfigAndManifestParity(t *testing.T) {
 		if _, _, err := decodeDeployCheckParams(context.Background(), json.RawMessage(`{"contribution":"release-file","environment":"prod","repository":"gitlab.com/acme/svc","commit":"`+shaA+`"}{"extra":1}`)); err == nil {
 			t.Fatal("decodeDeployCheckParams must reject trailing JSON data")
 		}
-		if _, _, err := decodeConfig(context.Background(), json.RawMessage(`{"ledger_path":"`+path+`"}{"extra":1}`)); err == nil {
+		cfgRaw, err := json.Marshal(config{LedgerPath: path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := decodeConfig(context.Background(), json.RawMessage(string(cfgRaw)+`{"extra":1}`)); err == nil {
 			t.Fatal("decodeConfig must reject trailing JSON data")
 		}
 	})

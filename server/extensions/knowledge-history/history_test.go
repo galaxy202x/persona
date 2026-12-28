@@ -256,6 +256,10 @@ func (ht *historyTest) item(id, mode string) {
 
 const testSource = "chat"
 
+func testDriver(h Host, instance string) *Driver {
+	return NewDriver(h, NewControls(h, instance))
+}
+
 func newHistoryTest(t *testing.T, src *fakeHistory) *historyTest {
 	t.Helper()
 	data := filepath.Join(t.TempDir(), "data")
@@ -270,7 +274,7 @@ func newHistoryTest(t *testing.T, src *fakeHistory) *historyTest {
 	f := false
 	ht := &historyTest{t: t, src: src, clock: clock, data: data, e: &testAssets{dir: data, chats: map[string]*testChat{}},
 		cfg: &history.KBHistory{Enabled: true, Sources: []history.KBHistorySource{{Name: testSource, Profile: "standard", NeedsSearchIndex: &f, PageLimit: 10}}}}
-	ht.driver = NewDriver(testHost{src, ht}, "test-1")
+	ht.driver = testDriver(testHost{src, ht}, "test-1")
 	ht.d = ht.driver.newRun(data)
 	ht.d.now, ht.d.sleep = clock.Now, clock.Sleep
 	ht.d.rng = mrand.New(mrand.NewPCG(1, 2))
@@ -1098,7 +1102,7 @@ func TestHistoryOneRequestInFlight(t *testing.T) {
 	go func() {
 		defer close(done)
 		<-tool
-		if _, err := ht.driver.ListChats(t.Context(), ht.data, testSource); err != nil {
+		if _, err := ht.driver.control.ListChats(t.Context(), ht.data, testSource); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -1275,7 +1279,7 @@ func TestHistoryToolCallRejectsMalformedOrWrongTypedArgs(t *testing.T) {
 	}
 
 	// Wrong type for slow ("true" instead of true) must return an error without removing STOP or approving.
-	if _, err := ht.driver.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","slow":"true"}`)); err == nil {
+	if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","slow":"true"}`)); err == nil {
 		t.Fatal("kb_history_resume accepted string slow without error")
 	}
 	if _, stopped := readStop(ht.e); !stopped {
@@ -1284,14 +1288,14 @@ func TestHistoryToolCallRejectsMalformedOrWrongTypedArgs(t *testing.T) {
 	if p, _, _ := ht.e.LoadPlan(testSource); p == nil || p.ApprovedAt() != nil {
 		t.Fatal("invalid kb_history_resume approved plan")
 	}
-	if _, err := ht.driver.Call(context.Background(), "kb_history_status", []byte(`{bad json`)); err == nil {
+	if _, err := ht.driver.control.Call(context.Background(), "kb_history_status", []byte(`{bad json`)); err == nil {
 		t.Fatal("kb_history_status accepted malformed JSON")
 	}
-	if _, err := ht.driver.Call(context.Background(), "kb_history_stop", []byte(`{"reason":123}`)); err == nil {
+	if _, err := ht.driver.control.Call(context.Background(), "kb_history_stop", []byte(`{"reason":123}`)); err == nil {
 		t.Fatal("kb_history_stop accepted non-string reason")
 	}
 	// Empty / nil args remain valid for parameterless tool calls.
-	if out, err := ht.driver.Call(context.Background(), "kb_history_status", nil); err != nil || out == "" {
+	if out, err := ht.driver.control.Call(context.Background(), "kb_history_status", nil); err != nil || out == "" {
 		t.Fatalf("kb_history_status(nil) = %q, %v", out, err)
 	}
 }

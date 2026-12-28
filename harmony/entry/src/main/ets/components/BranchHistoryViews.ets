@@ -9,9 +9,12 @@ import { PhoneStyle } from '../design/PhoneStyle';
 import { tr, trError } from '../design/Strings';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
+import { RewindPointModel } from '../models/RewindPointModel';
 import { SessionRevision } from '../models/SessionRevision';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { RewindPointSheet } from './rewind/RewindPointSheet';
+import { RewindStuckTurn } from './RewindStuckTurn';
 
 function formatBranchTimestamp(raw: string | undefined, nowMs: number = Date.now()): string {
   const trimmed = (raw || '').trim();
@@ -296,41 +299,55 @@ export struct RewoundTailRow {
   @Require @Param count: number;
   @Param enabledState: boolean = true;
   @Param rowId: string = 'chat.branch.tail_disclosure';
+  @Param stuckRewindItemId: string = '';
   @Event onOpen: () => void = () => {};
+  @Event onRewindStuckTurn: (itemId: string) => void = (_itemId: string): void => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
 
   build() {
-    Row() {
-      Button({ type: ButtonType.Capsule }) {
-        Row({ space: Tokens.spaceXs }) {
-          SymbolGlyph(IconActions.symbol('back'))
-            .fontSize('13vp')
-            .fontColor([Colors.secondary])
-          Text(tr('branch_rewound_tail').replace('{count}', String(this.count)))
-            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-            .minFontScale(Tokens.typeMinScale('caption'))
-            .maxFontScale(Tokens.typeMaxScale('caption'))
-            .fontColor(Colors.secondary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+    Column() {
+      if (this.count > 0) {
+        Row() {
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: Tokens.spaceXs }) {
+              SymbolGlyph(IconActions.symbol('back'))
+                .fontSize('13vp')
+                .fontColor([Colors.secondary])
+              Text(tr('branch_rewound_tail').replace('{count}', String(this.count)))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+          .constraintSize({ minHeight: Tokens.controlCompact })
+          .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
+          .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+          .backgroundColor(Colors.control)
+          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.divider, radius: Tokens.radiusCapsule })
+          .enabled(this.enabledState)
+          .onClick(() => {
+            Haptics.tap();
+            this.onOpen();
+          })
+          .id(this.rowId)
         }
-        .alignItems(VerticalAlign.Center)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: Tokens.spaceS, bottom: Tokens.spaceS })
       }
-      .constraintSize({ minHeight: Tokens.controlCompact })
-      .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
-      .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
-      .backgroundColor(Colors.control)
-      .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.divider, radius: Tokens.radiusCapsule })
-      .enabled(this.enabledState)
-      .onClick(() => {
-        Haptics.tap();
-        this.onOpen();
-      })
-      .id(this.rowId)
+      if (this.stuckRewindItemId.length > 0) {
+        RewindStuckTurn({
+          itemId: this.stuckRewindItemId,
+          enabledState: this.enabledState,
+          onRecover: (itemId: string): void => this.onRewindStuckTurn(itemId),
+        })
+      }
     }
     .width('100%')
-    .justifyContent(FlexAlign.Center)
-    .padding({ top: Tokens.spaceS, bottom: Tokens.spaceS })
   }
 }
 
@@ -339,6 +356,11 @@ export struct BranchHistorySheet {
   @Require @Param revisions: SessionRevision;
   @Param group: BranchGroupMeta | undefined = undefined;
   @Param tailBranches: readonly TailBranchSummary[] = [];
+  @Param rewindOnly: boolean = false;
+  @Param rewindPoint: RewindPointModel | undefined = undefined;
+  @Param personaName: string = '';
+  @Event onRewindDone: (finished: RewindPointModel) => void = (_finished: RewindPointModel): void => {};
+  @Event onRewindBranch: (itemId: string) => void = (_itemId: string): void => {};
   @Event onClose: () => void = () => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
 
@@ -359,7 +381,18 @@ export struct BranchHistorySheet {
   }
 
   build() {
-    Column({ space: 0 }) {
+    if (this.rewindOnly) {
+      if (this.rewindPoint) {
+        RewindPointSheet({
+          model: this.rewindPoint,
+          personaName: this.personaName,
+          onDone: (finished: RewindPointModel): void => this.onRewindDone(finished),
+          onBranch: (itemId: string): void => this.onRewindBranch(itemId),
+          onClose: (): void => this.onClose(),
+        })
+      }
+    } else {
+      Column({ space: 0 }) {
       PersonaSheetHeader({
         title: tr('branch_history_picker_title'),
         closeIdentity: 'chat.branch.sheet.close',
@@ -458,10 +491,11 @@ export struct BranchHistorySheet {
       .layoutWeight(1)
       .cachedCount(5)
       .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceXl })
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Colors.sheetBackground)
+      .id('chat.branch.sheet')
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(Colors.sheetBackground)
-    .id('chat.branch.sheet')
   }
 }

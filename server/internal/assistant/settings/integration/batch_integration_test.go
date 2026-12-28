@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	publishingtest "github.com/nwverse/persona/server/internal/assistant/webpublishadapt/integration"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -204,40 +204,24 @@ func (st *durableBatchMemStore) MarkResolvedInteractionOutcome(context.Context, 
 	return nil
 }
 
-func newBatchService(t *testing.T, hub *batchTestHub, store assistant.Store) *assistant.Service {
+// newBatchService takes the modules off at startup, as the manager does. Without them a store whose opt-in modules are
+// off reports restart_required from the first read.
+func newBatchService(t *testing.T, hub *batchTestHub, store assistant.Store, off ...string) *assistant.Service {
 	t.Helper()
 	return assistant.New(assistant.Options{
-		Hub:     hub,
-		Store:   func() assistant.Store { return store },
-		Modules: []modapi.Module{},
-		Logf:    safeBatchLogf(t),
+		Hub:        hub,
+		Store:      func() assistant.Store { return store },
+		Modules:    []modapi.Module{},
+		ModulesOff: off,
+		Logf:       safeBatchLogf(t),
 	})
 }
 
-// safeBatchLogf returns the Service logger for a batch fixture. Background timers outlive the test: the direction-tree
-// settle timer (about a second, direction_tree.go) can fire after the test function and its cleanups have finished, and
-// its error path logs through the Service Logf. Calling t.Logf then panics the whole binary ("Log in goroutine after …
-// has completed", #28919). While the test is running every line goes to t.Logf unchanged; once it has ended, late lines
-// go to the standard logger instead, so a real background error stays visible rather than being dropped. The mutex
-// serializes the flag with the logger, so a line in flight cannot call t.Logf after testing marks the test done.
+// safeBatchLogf returns the Service logger for a batch fixture: the direction-tree settle timer (about a second,
+// direction_tree.go) can fire after the test and its cleanups have finished.
 func safeBatchLogf(t *testing.T) func(format string, args ...any) {
 	t.Helper()
-	var mu sync.Mutex
-	ended := false
-	t.Cleanup(func() {
-		mu.Lock()
-		ended = true
-		mu.Unlock()
-	})
-	return func(format string, args ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !ended {
-			t.Logf(format, args...)
-			return
-		}
-		log.Print("assistant background log after " + t.Name() + " ended: " + fmt.Sprintf(format, args...))
-	}
+	return publishingtest.Logf(t)
 }
 
 func callSettingsTool(ctx context.Context, s *assistant.Service, sessionID string, payload any) proto.ToolResult {

@@ -139,21 +139,35 @@ const moduleMap = new Map([
     export const util = {
       TextEncoder: class {
         encodeInto(str) { return new TextEncoder().encode(str); }
+      },
+      TextDecoder: {
+        create() {
+          return {
+            decodeToString(view) { return new TextDecoder('utf-8', { fatal: true }).decode(view); }
+          };
+        }
       }
     };
   `],
+  ['@kit.BasicServicesKit', 'export class BusinessError extends Error {}'],
   ['@kit.CoreFileKit', `
     const s = globalThis.__w76;
     export class BackupExtensionAbility {}
     export class BundleVersion {}
     export const fileIo = {
-      OpenMode: { CREATE: 1, READ_WRITE: 2, TRUNC: 4 },
-      openSync(path, _mode) {
+      OpenMode: { READ_ONLY: 0, CREATE: 1, READ_WRITE: 2, TRUNC: 4 },
+      async open(path, mode) {
+        if (mode === 0) {
+          if (!s.fsFiles.has(path)) throw Object.assign(new Error('ENOENT'), { code: 13900002 });
+          const fd = s.fsOpenSeq++;
+          s.fsOpenMap.set(fd, { path, readOnly: true });
+          return { fd };
+        }
         const fd = s.fsOpenSeq++;
         s.fsOpenMap.set(fd, { path, chunks: [] });
         return { fd };
       },
-      writeSync(fd, content) {
+      async write(fd, content) {
         const h = s.fsOpenMap.get(fd);
         if (!h) throw new Error('bad_fd');
         const bytes = content instanceof ArrayBuffer
@@ -166,35 +180,44 @@ const moduleMap = new Map([
         h.chunks.push(bytes.slice(0, take));
         return take;
       },
-      fsyncSync(_fd) {
+      async fsync(_fd) {
         if (s.fsFsyncErr) throw new Error('fsync_failed');
       },
-      closeSync(file) {
-        const h = s.fsOpenMap.get(file.fd);
+      async close(file) {
+        const fd = typeof file === 'number' ? file : file.fd;
+        const h = s.fsOpenMap.get(fd);
         if (h) {
-          const total = h.chunks.reduce((acc, c) => acc + c.byteLength, 0);
-          const merged = new Uint8Array(total);
-          let off = 0;
-          for (const c of h.chunks) { merged.set(c, off); off += c.byteLength; }
-          s.fsFiles.set(h.path, new TextDecoder().decode(merged));
-          s.fsOpenMap.delete(file.fd);
+          if (!h.readOnly) {
+            const total = h.chunks.reduce((acc, c) => acc + c.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const c of h.chunks) { merged.set(c, off); off += c.byteLength; }
+            s.fsFiles.set(h.path, new TextDecoder().decode(merged));
+          }
+          s.fsOpenMap.delete(fd);
         }
       },
-      renameSync(src, dst) {
+      async rename(src, dst) {
         if (!s.fsFiles.has(src)) throw new Error('ENOENT');
         s.fsFiles.set(dst, s.fsFiles.get(src));
         s.fsFiles.delete(src);
       },
-      accessSync(path) { return s.fsFiles.has(path); },
-      statSync(path) {
-        if (!s.fsFiles.has(path)) throw new Error('ENOENT');
+      async access(path) { return s.fsFiles.has(path); },
+      async stat(file) {
+        const path = typeof file === 'string' ? file : s.fsOpenMap.get(file)?.path;
+        if (!path || !s.fsFiles.has(path)) throw new Error('ENOENT');
         return { size: Buffer.byteLength(s.fsFiles.get(path), 'utf8') };
       },
-      readTextSync(path) {
-        if (!s.fsFiles.has(path)) throw new Error('ENOENT');
-        return s.fsFiles.get(path);
+      async read(fd, buf) {
+        const h = s.fsOpenMap.get(fd);
+        if (!h || !s.fsFiles.has(h.path)) throw new Error('ENOENT');
+        const bytes = new TextEncoder().encode(s.fsFiles.get(h.path));
+        const view = new Uint8Array(buf);
+        const len = Math.min(bytes.byteLength, view.byteLength);
+        view.set(bytes.subarray(0, len));
+        return len;
       },
-      unlinkSync(path) { s.fsFiles.delete(path); }
+      async unlink(path) { s.fsFiles.delete(path); }
     };
   `],
   ['@kit.ArkData', `
@@ -431,6 +454,8 @@ const {
 } = await import('../entry/src/main/ets/core/BackupMigrationPolicy.ts');
 const { default: EntryBackupAbility } =
   await import('../entry/src/main/ets/entrybackupability/EntryBackupAbility.ets');
+const { resetBundleInfoCacheForTest } =
+  await import('../entry/src/main/ets/platform/BundleInfoCache.ts');
 const {
   MAX_DAILY_ACTIVE_MINUTES,
   MAX_DAILY_CALORIES_KCAL,
@@ -500,7 +525,7 @@ function withFakeTimers(startMs, fn) {
 }
 
 function resetW76() {
-  w76.bundleVersionCode = 100;
+  resetBundleInfoCacheForTest();
   w76.bundleVersionCode = 100;
   w76.bundleInfoErr = null;
   w76.bundleInfoOverride = undefined;
@@ -1456,6 +1481,7 @@ test('BackupMigrationPolicy & EntryBackupAbility verify config, real versionCode
 
   // Finite short write (16 bytes/call) reconstructs multibyte manifest accurately (Astra P3-R2-03)
   w76.bundleVersionCode = 150;
+  resetBundleInfoCacheForTest();
   w76.prefStores.set('persona_dictation', new Map([['choice', 'auto'], ['lastLocale', '中文-简体']]));
   w76.prefStores.set('persona_health_kit_sync', new Map([['opt_in', true]]));
   w76.fsWriteLimit = 16;
@@ -1494,6 +1520,7 @@ test('BackupMigrationPolicy & EntryBackupAbility verify config, real versionCode
     () => { w76.bundleInfoErr = null; w76.bundleInfoOverride = { name: 'com.example.persona.harmony', versionCode: -1 }; }
   ]) {
     setup();
+    resetBundleInfoCacheForTest();
     const expRes = JSON.parse(await backupAbility.onBackupEx(''))[0];
     assert.equal(expRes.errorCode, '-1');
     assert.equal(expRes.errorInfo, 'installed_version_unavailable');
@@ -1509,10 +1536,12 @@ test('BackupMigrationPolicy & EntryBackupAbility verify config, real versionCode
 
   // Downgrade guard rejects restore when installed version (100) < manifest version (150)
   w76.bundleVersionCode = 100;
+  resetBundleInfoCacheForTest();
   assert.equal(JSON.parse(await backupAbility.onRestoreEx({ code: 100 }, ''))[0].errorInfo, 'newer_app_version');
 
   // Successful restore round trip into fresh preferences
   w76.bundleVersionCode = 150;
+  resetBundleInfoCacheForTest();
   w76.prefStores.clear();
   assert.equal(JSON.parse(await backupAbility.onRestoreEx({ code: 150 }, ''))[0].errorCode, '0');
   assert.equal(w76.prefStores.get('persona_dictation')?.get('lastLocale'), '中文-简体');

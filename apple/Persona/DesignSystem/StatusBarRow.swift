@@ -46,6 +46,22 @@ struct BesideStatusBar: ViewModifier {
     func body(content: Content) -> some View { content.offset(y: -row.lift) }
 }
 
+/// The margins of a bar's row: clear of the status bar where they share a row, `least` elsewhere.
+struct StatusBarRowMargins: ViewModifier {
+    let least: CGFloat
+    @Environment(\.statusBarRow) private var row
+    func body(content: Content) -> some View {
+        content.padding(.leading, max(least, row.leading)).padding(.trailing, max(least, row.trailing))
+    }
+}
+
+/// The first of a bar's rows, at least as tall as the status bar's row is deep: the next one starts under the clock, never
+/// beside it at the page's full width.
+struct StatusBarRowHeight: ViewModifier {
+    @Environment(\.statusBarRow) private var row
+    func body(content: Content) -> some View { content.frame(minHeight: row.lift, alignment: .top) }
+}
+
 /// The room a conversation leaves under the bar besides the bar's own (`assistantTopExtra`), less what the bar moved up.
 struct TopExtraBesideStatusBar: ViewModifier {
     let extra: CGFloat

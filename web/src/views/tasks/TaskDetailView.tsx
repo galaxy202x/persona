@@ -74,6 +74,7 @@ import type { MenuItem } from "../../ui/menu-model";
 import { RepositoryMark } from "../../ui/RepositoryMark";
 import { TodoStageBar } from "../TodoStageBar";
 import "./task-detail.css";
+import { cancelFollowUp } from "../../lib/owner-cancel";
 import { AgentCommunicationScopes } from "../settings/AgentCommunicationScopes";
 import {
   acceptTask,
@@ -1094,6 +1095,14 @@ export function TaskDetailView({
     if (!task || !canWrite) return;
     const nextDone = !isTerminalTaskPhase(task.phase);
     void runAction("done", async () => {
+      if (nextDone && task.close_guard?.code === "investigation_handoff_open") {
+        if (await cancelFollowUp(task, "POST", targetManager)) {
+          toast(t("task-story.event_cancelled"), "ok");
+          onMutated?.();
+          reload();
+        }
+        return;
+      }
       const reply = await editTask(task.id, { done: nextDone }, targetManager);
       applyTaskWrittenToCache(reply.task);
       // closed while its Agent still runs something (#25811): say what, with View and Undo
@@ -1135,7 +1144,9 @@ export function TaskDetailView({
   const confirmDelete = () => {
     if (!task || !canWrite) return;
     void runAction("delete", async () => {
-      await deleteTask(task.id, targetManager);
+      if (task.close_guard?.code === "investigation_handoff_open") {
+        if (!await cancelFollowUp(task, "DELETE", targetManager)) return;
+      } else await deleteTask(task.id, targetManager);
       removeTaskFromCache(targetManager, task.id);
       setDeleteDialogOpen(false);
       toast(t("tasks-core.deleted"), "ok");
@@ -2116,7 +2127,7 @@ export function TaskDetailView({
               onClick={toggleDone}
               className="whitespace-nowrap"
             >
-              {t("tasks-core.action_complete")}
+              {t(task.close_guard?.code === "investigation_handoff_open" ? "tasks-core.cancel_follow_up" : "tasks-core.action_complete")}
             </Button>
           )}
         </>
@@ -2148,7 +2159,7 @@ export function TaskDetailView({
             onClick={toggleDone}
             className="whitespace-nowrap"
           >
-            {t("tasks-core.action_complete")}
+            {t(task.close_guard?.code === "investigation_handoff_open" ? "tasks-core.cancel_follow_up" : "tasks-core.action_complete")}
           </Button>
         </>
       ) : canWrite ? (

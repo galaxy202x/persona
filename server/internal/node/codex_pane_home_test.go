@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testhome"
 )
@@ -35,7 +36,7 @@ func TestHerdrWaitsForPaneHomeForDuplicateThreadOrTitle(t *testing.T) {
 	for _, reported := range []*host.AgentSession{nil, {Kind: "id", Value: remoteRaw}} {
 		a.AgentSession = reported
 		n.setAgentsAt([]host.Agent{a}, 0, nil)
-		if len(n.agents) != 0 {
+		if n.panes.AgentCount() != 0 {
 			t.Fatal("ambiguous title or raw UUID acquired a live owner")
 		}
 	}
@@ -315,8 +316,8 @@ func TestCodexPaneIdentitySupersedesTimedOutReadAfterCooldown(t *testing.T) {
 }
 
 func TestHerdrFollowsCodexInPlaceRewriteAndLegacyHookBinary(t *testing.T) {
-	if !codexHookBinary("/opt/bin/"+compat.DaemonBinary) || !codexHookBinary("/opt/bin/"+compat.NodeUpgrade+".exe") {
-		t.Fatal("codexHookBinary rejected legacy daemon or node binary")
+	if !codexhooks.Binary("/opt/bin/"+compat.DaemonBinary) || !codexhooks.Binary("/opt/bin/"+compat.NodeUpgrade+".exe") {
+		t.Fatal("codexhooks.Binary rejected legacy daemon or node binary")
 	}
 	n, childID := remoteTestNode(t), "f8000000-0000-4000-8000-000000000002"
 	writeThread(t, n.home, remoteRaw, n.home, "original")
@@ -337,7 +338,7 @@ func TestHerdrFollowsCodexInPlaceRewriteAndLegacyHookBinary(t *testing.T) {
 	n.codices.byPane, n.codices.byPanePID = map[string]string{a.PaneID: home}, map[string]int{a.PaneID: os.Getpid()}
 	n.setAgentsAt([]host.Agent{a}, 0, nil)
 	if _, ok := n.agent(childID); !ok {
-		t.Fatalf("pane did not follow rewrite to %s; agents=%v", childID, n.agents)
+		t.Fatalf("pane did not follow rewrite to %s; agents=%v", childID, n.panes.AgentsSnapshot())
 	}
 }
 

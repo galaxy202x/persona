@@ -28,12 +28,13 @@ const (
 
 // repoMirrorFlight is an in-flight ensure operation shared by coalesced callers for one repo_id.
 type repoMirrorFlight struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	request repository.MirrorEnsureRequest
-	waiters int
-	info    repository.MirrorInfo
-	err     error
+	done     chan struct{}
+	cancel   context.CancelFunc
+	request  repository.MirrorEnsureRequest
+	waiters  int
+	canceled bool
+	info     repository.MirrorInfo
+	err      error
 }
 
 // mirrorManager holds per-node single-flight and per-repo coordination for ~/.persona/repos/.
@@ -169,6 +170,9 @@ func (n *Service) ensureRepoMirror(ctx context.Context, req repository.MirrorEns
 
 	m := &n.state.mirrors
 	for {
+		if err := ctx.Err(); err != nil {
+			return repository.MirrorInfo{}, err
+		}
 		m.mu.Lock()
 		if remDone, removing := m.removing[repoID]; removing {
 			m.mu.Unlock()
@@ -180,8 +184,9 @@ func (n *Service) ensureRepoMirror(ctx context.Context, req repository.MirrorEns
 			}
 		}
 		if f, exists := m.flights[repoID]; exists {
-			// Share only a result for the same source and freshness request.
-			if req.Identity != f.request.Identity || req.CloneURL != f.request.CloneURL ||
+			// Share only a live flight for the same source and freshness request.
+			// Never coalesce a live caller onto a flight already canceled after its last waiter left.
+			if f.canceled || req.Identity != f.request.Identity || req.CloneURL != f.request.CloneURL ||
 				req.Force && !f.request.Force || ttlSeconds < f.request.TTLSeconds && !f.request.Force {
 				done := f.done
 				m.mu.Unlock()
@@ -213,14 +218,22 @@ func (n *Service) ensureRepoMirror(ctx context.Context, req repository.MirrorEns
 		m.mu.Unlock()
 
 		go func() {
-			defer cancel()
-			info, runErr := n.runRepoMirrorEnsure(flightCtx, req, time.Duration(ttlSeconds)*time.Second)
-			m.mu.Lock()
-			f.info = info
-			f.err = runErr
-			delete(m.flights, repoID)
-			close(f.done)
-			m.mu.Unlock()
+			var (
+				info   repository.MirrorInfo
+				runErr error
+			)
+			defer func() {
+				cancel()
+				m.mu.Lock()
+				f.info = info
+				f.err = runErr
+				if m.flights[repoID] == f {
+					delete(m.flights, repoID)
+				}
+				close(f.done)
+				m.mu.Unlock()
+			}()
+			info, runErr = n.runRepoMirrorEnsure(flightCtx, req, time.Duration(ttlSeconds)*time.Second)
 		}()
 
 		return waitRepoMirrorFlight(ctx, m, f, false)
@@ -238,7 +251,8 @@ func waitRepoMirrorFlight(ctx context.Context, m *mirrorManager, f *repoMirrorFl
 	case <-ctx.Done():
 		m.mu.Lock()
 		f.waiters--
-		if f.waiters <= 0 {
+		if f.waiters <= 0 && !f.canceled {
+			f.canceled = true
 			f.cancel()
 		}
 		m.mu.Unlock()

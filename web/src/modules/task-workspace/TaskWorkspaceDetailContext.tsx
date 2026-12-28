@@ -93,9 +93,17 @@ export function TaskWorkspaceDetailContext({
   const [quickAddBusy, setQuickAddBusy] = useState(false);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
   const quickAddRetry = useRef<TaskCreateRetry>({});
+  const scopeEpochRef = useRef(0);
+  const quickAddBusyRef = useRef(false);
+  const quickAddRefreshAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const ac = new AbortController();
+    scopeEpochRef.current += 1;
+    quickAddRefreshAbortRef.current?.abort();
+    quickAddRefreshAbortRef.current = null;
+    quickAddBusyRef.current = false;
+    quickAddRetry.current = {};
     const snap = getCachedWorkspaceSnapshot(owner, manager);
     setBoard(snap?.board ?? null);
     setDirections(snap?.directions ?? []);
@@ -105,6 +113,7 @@ export function TaskWorkspaceDetailContext({
     setTool(null);
     setQuickAddOpen(false);
     setQuickAddTitle("");
+    setQuickAddBusy(false);
 
     if (!snap?.board) {
       fetchWorkspaceBoard({ manager, signal: ac.signal, owner })
@@ -141,7 +150,13 @@ export function TaskWorkspaceDetailContext({
         }
       });
 
-    return () => ac.abort();
+    return () => {
+      scopeEpochRef.current += 1;
+      ac.abort();
+      quickAddRefreshAbortRef.current?.abort();
+      quickAddRefreshAbortRef.current = null;
+      quickAddBusyRef.current = false;
+    };
   }, [taskId, manager, owner]);
 
   const context = useMemo(
@@ -361,18 +376,28 @@ export function TaskWorkspaceDetailContext({
 
   const submitQuickAddSubtask = async () => {
     const title = quickAddTitle.trim();
-    if (!title || quickAddBusy || !canWrite) return;
+    if (!title || quickAddBusyRef.current || !canWrite) return;
+    const epoch = scopeEpochRef.current;
+    quickAddBusyRef.current = true;
     setQuickAddBusy(true);
     try {
       const created = await createTask({ title }, manager, undefined, quickAddRetry.current);
+      if (credentialOwner() !== owner) return;
       const childId = created.task.id;
       const childMgr = created.task.manager || manager;
 
       try {
         await setWorkspaceTaskParent(childId, taskId, { manager: childMgr, owner });
       } catch (err) {
-        toast(t("task-workspace.subtask_quick_link_failed", { error: errorText(err) }), "error");
-        onMutated();
+        if (scopeEpochRef.current === epoch && credentialOwner() === owner) {
+          toast(t("task-workspace.subtask_quick_link_failed", { error: errorText(err) }), "error");
+        }
+        if (credentialOwner() === owner) onMutated();
+        return;
+      }
+
+      if (scopeEpochRef.current !== epoch || credentialOwner() !== owner) {
+        if (credentialOwner() === owner) onMutated();
         return;
       }
 
@@ -412,17 +437,29 @@ export function TaskWorkspaceDetailContext({
       onMutated();
 
       // Re-fetch authoritative hierarchy in the background.
-      fetchWorkspaceHierarchy(taskId, { manager, owner })
+      quickAddRefreshAbortRef.current?.abort();
+      const refreshAc = new AbortController();
+      quickAddRefreshAbortRef.current = refreshAc;
+      fetchWorkspaceHierarchy(taskId, { manager, signal: refreshAc.signal, owner })
         .then((fresh) => {
-          if (credentialOwner() === owner) setHierarchy(fresh);
+          if (!refreshAc.signal.aborted && scopeEpochRef.current === epoch && credentialOwner() === owner) {
+            setHierarchy(fresh);
+          }
         })
         .catch(() => {});
 
-      requestAnimationFrame(() => quickAddInputRef.current?.focus());
+      requestAnimationFrame(() => {
+        if (scopeEpochRef.current === epoch) quickAddInputRef.current?.focus();
+      });
     } catch (err) {
-      toast(t("task-workspace.subtask_quick_create_failed", { error: errorText(err) }), "error");
+      if (scopeEpochRef.current === epoch && credentialOwner() === owner) {
+        toast(t("task-workspace.subtask_quick_create_failed", { error: errorText(err) }), "error");
+      }
     } finally {
-      setQuickAddBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        quickAddBusyRef.current = false;
+        setQuickAddBusy(false);
+      }
     }
   };
 

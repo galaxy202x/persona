@@ -72,7 +72,7 @@ func (n *Node) paneHostAnswered(pane string) bool {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	_, answered := n.hostAgents[kind]
+	answered := n.hostBook.HostAnswered(kind)
 	return answered
 }
 

@@ -20,6 +20,9 @@ import (
 )
 
 func (s *Service) handleMCPTools(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if len(raw) > maxMCPParamsBytes {
+		return nil, invalidToolArg(fmt.Sprintf("request exceeds maximum size %d bytes", maxMCPParamsBytes))
+	}
 	switch method {
 	case "call":
 		var req wire.MCPToolCallParams
@@ -165,7 +168,14 @@ func decodeStrictJSON(raw json.RawMessage, dst any, allowEmpty bool) error {
 		}
 		return &ext.Error{Code: "invalid", Message: "arguments object is required"}
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	canonical, err := canonicalizeJSONArgs(trimmed)
+	if err != nil {
+		if errors.Is(err, errJSONTrailing) {
+			return &ext.Error{Code: "invalid", Message: "arguments must contain a single JSON object"}
+		}
+		return &ext.Error{Code: "invalid", Message: err.Error()}
+	}
+	dec := json.NewDecoder(bytes.NewReader(canonical))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return &ext.Error{Code: "invalid", Message: err.Error()}
@@ -184,10 +194,10 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 		if err := decodeStrictJSON(args, &in, false); err != nil {
 			return wire.MCPToolDescribeResult{}, err
 		}
-		botID := strings.TrimSpace(in.BotID)
-		if botID == "" {
-			return wire.MCPToolDescribeResult{}, &ext.Error{Code: "invalid", Message: "bot_id is required"}
+		if err := validateUpsertBotInput(&in); err != nil {
+			return wire.MCPToolDescribeResult{}, err
 		}
+		botID := strings.TrimSpace(in.BotID)
 		label := botID
 		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
 			label = strings.TrimSpace(*in.Name)
@@ -201,10 +211,10 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 		if err := decodeStrictJSON(args, &in, false); err != nil {
 			return wire.MCPToolDescribeResult{}, err
 		}
-		botID := strings.TrimSpace(in.BotID)
-		if botID == "" {
-			return wire.MCPToolDescribeResult{}, &ext.Error{Code: "invalid", Message: "bot_id is required"}
+		if err := validateDeleteBotInput(&in); err != nil {
+			return wire.MCPToolDescribeResult{}, err
 		}
+		botID := strings.TrimSpace(in.BotID)
 		return wire.MCPToolDescribeResult{
 			Summary: fmt.Sprintf("Stop and delete Feishu bot %q along with its stored credentials and routes.", botID),
 		}, nil
@@ -214,11 +224,11 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 		if err := decodeStrictJSON(args, &in, false); err != nil {
 			return wire.MCPToolDescribeResult{}, err
 		}
+		if err := validateSetRuleInput(&in); err != nil {
+			return wire.MCPToolDescribeResult{}, err
+		}
 		botID := strings.TrimSpace(in.BotID)
 		ruleID := strings.TrimSpace(in.RuleID)
-		if botID == "" || ruleID == "" {
-			return wire.MCPToolDescribeResult{}, &ext.Error{Code: "invalid", Message: "bot_id and rule_id are required"}
-		}
 		if in.Delete {
 			return wire.MCPToolDescribeResult{
 				Summary: fmt.Sprintf("Delete proactive rule %q from Feishu bot %q.", ruleID, botID),
@@ -233,10 +243,10 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 		if err := decodeStrictJSON(args, &in, false); err != nil {
 			return wire.MCPToolDescribeResult{}, err
 		}
-		botID := strings.TrimSpace(in.BotID)
-		if botID == "" {
-			return wire.MCPToolDescribeResult{}, &ext.Error{Code: "invalid", Message: "bot_id is required"}
+		if err := validateJoinMeetingInput(&in); err != nil {
+			return wire.MCPToolDescribeResult{}, err
 		}
+		botID := strings.TrimSpace(in.BotID)
 		if strings.TrimSpace(in.LeaveMeetingID) != "" {
 			return wire.MCPToolDescribeResult{
 				Summary: fmt.Sprintf("Have Feishu bot %q leave meeting %s.", botID, in.LeaveMeetingID),
@@ -264,10 +274,10 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 		if err := decodeStrictJSON(args, &in, false); err != nil {
 			return wire.MCPToolDescribeResult{}, err
 		}
-		botID := strings.TrimSpace(in.BotID)
-		if botID == "" {
-			return wire.MCPToolDescribeResult{}, &ext.Error{Code: "invalid", Message: "bot_id is required"}
+		if err := validateRegisterStartInput(&in); err != nil {
+			return wire.MCPToolDescribeResult{}, err
 		}
+		botID := strings.TrimSpace(in.BotID)
 		label := botID
 		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
 			label = strings.TrimSpace(*in.Name)
@@ -289,16 +299,20 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 	}
 }
 
-func requestKey(name string, args json.RawMessage) string {
-	var canonical any
-	normalized := args
-	if json.Unmarshal(args, &canonical) == nil {
-		if b, err := json.Marshal(canonical); err == nil {
-			normalized = b
+func requestKey(name string, args json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(args)
+	if len(trimmed) == 0 {
+		return "", invalidToolArg("arguments object is required")
+	}
+	normalized, err := canonicalizeJSONArgs(trimmed)
+	if err != nil {
+		if errors.Is(err, errJSONTrailing) {
+			return "", invalidToolArg("arguments must contain a single JSON object")
 		}
+		return "", invalidToolArg(err.Error())
 	}
 	sum := sha256.Sum256(append([]byte(name+"\x00"), normalized...))
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // doWriteTool executes an approved write once per request_id.
@@ -306,7 +320,10 @@ func requestKey(name string, args json.RawMessage) string {
 // when arguments differ). Receipts are recorded ONLY after successful execution with
 // bounded FIFO eviction; a failed attempt is never marked completed.
 func (s *Service) doWriteTool(ctx context.Context, name string, args json.RawMessage, reqID string) (wire.MCPToolCallResult, error) {
-	key := requestKey(name, args)
+	key, keyErr := requestKey(name, args)
+	if keyErr != nil {
+		return wire.MCPToolCallResult{}, keyErr
+	}
 
 	s.mu.Lock()
 	if prev, ok := s.receipts[reqID]; ok {
@@ -413,6 +430,9 @@ func (s *Service) toolList(args json.RawMessage) (wire.MCPToolCallResult, error)
 	if err := decodeStrictJSON(args, &in, true); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
+	if err := validateListInput(&in); err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
 	in.BotID = strings.TrimSpace(in.BotID)
 	type regSummary struct {
 		Status          string `json:"status"`
@@ -427,19 +447,21 @@ func (s *Service) toolList(args json.RawMessage) (wire.MCPToolCallResult, error)
 		LastError       string `json:"last_error,omitempty"`
 	}
 	type meetingStatusSummary struct {
-		AutoJoin            bool   `json:"auto_join"`
-		AcceptInvites       bool   `json:"accept_invites"`
-		MeetingLauncherURL  string `json:"meeting_launcher_url,omitempty"`
-		HasCalendarAuth     bool   `json:"has_calendar_auth"`
-		HasCalendarRefresh  bool   `json:"has_calendar_refresh"`
-		CalendarAuthStatus  string `json:"calendar_auth_status"`
-		CalendarTokenExpiry string `json:"calendar_token_expires_at,omitempty"`
-		CalendarAuthError   string `json:"calendar_auth_error,omitempty"`
-		PendingAuthURL      string `json:"pending_calendar_auth_url,omitempty"`
-		PendingAuthCode     string `json:"pending_calendar_auth_code,omitempty"`
-		LastScanAt          string `json:"last_scan_at,omitempty"`
-		LastScanStatus      string `json:"last_scan_status,omitempty"`
-		LastScanDetail      string `json:"last_scan_detail,omitempty"`
+		AutoJoin            bool                  `json:"auto_join"`
+		AcceptInvites       bool                  `json:"accept_invites"`
+		ActiveMeetingsCount int                   `json:"active_meetings_count,omitempty"`
+		ActiveMeetings      []store.MeetingRecord `json:"active_meetings,omitempty"`
+		MeetingLauncherURL  string                `json:"meeting_launcher_url,omitempty"`
+		HasCalendarAuth     bool                  `json:"has_calendar_auth"`
+		HasCalendarRefresh  bool                  `json:"has_calendar_refresh"`
+		CalendarAuthStatus  string                `json:"calendar_auth_status"`
+		CalendarTokenExpiry string                `json:"calendar_token_expires_at,omitempty"`
+		CalendarAuthError   string                `json:"calendar_auth_error,omitempty"`
+		PendingAuthURL      string                `json:"pending_calendar_auth_url,omitempty"`
+		PendingAuthCode     string                `json:"pending_calendar_auth_code,omitempty"`
+		LastScanAt          string                `json:"last_scan_at,omitempty"`
+		LastScanStatus      string                `json:"last_scan_status,omitempty"`
+		LastScanDetail      string                `json:"last_scan_detail,omitempty"`
 	}
 	type botRow struct {
 		store.BotConfig
@@ -479,6 +501,10 @@ func (s *Service) toolList(args json.RawMessage) (wire.MCPToolCallResult, error)
 			ms.PendingAuthCode = redAuth.UserCode
 		}
 		if mgr != nil {
+			if activeMts := mgr.ActiveMeetings(b.ID); len(activeMts) > 0 {
+				ms.ActiveMeetingsCount = len(activeMts)
+				ms.ActiveMeetings = activeMts
+			}
 			if scanSt, ok := mgr.LastScanStatus(b.ID); ok {
 				if !scanSt.LastScanAt.IsZero() {
 					ms.LastScanAt = scanSt.LastScanAt.UTC().Format("2006-01-02T15:04:05Z")
@@ -544,6 +570,9 @@ func publicMeetingRecord(m store.MeetingRecord) store.MeetingRecord {
 	if pub.EndReason != "" {
 		pub.EndReason = proactive.SanitizeOutbound(pub.EndReason)
 	}
+	if pub.Summary != "" {
+		pub.Summary = proactive.SanitizeOutbound(pub.Summary)
+	}
 	return pub
 }
 
@@ -556,8 +585,12 @@ func (s *Service) toolUpsertBot(args json.RawMessage) (wire.MCPToolCallResult, e
 	if err := decodeStrictJSON(args, &in, false); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
+	if err := validateUpsertBotInput(&in); err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
 	botID := strings.TrimSpace(in.BotID)
-	cfg, exists := st.GetBot(botID)
+	oldCfg, exists := st.GetBot(botID)
+	cfg := oldCfg
 	if !exists {
 		cfg = st.GetSettings().NewBotConfig(botID, true)
 	}
@@ -647,6 +680,10 @@ func (s *Service) toolUpsertBot(args json.RawMessage) (wire.MCPToolCallResult, e
 	if err != nil {
 		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
+	if !saved.Enabled || (exists && (strings.TrimSpace(oldCfg.AppID) != strings.TrimSpace(saved.AppID) ||
+		strings.TrimSpace(oldCfg.Domain) != strings.TrimSpace(saved.Domain))) {
+		s.stopBotMeetings(saved.ID)
+	}
 	s.syncAllRunners()
 	type upsertOut struct {
 		OK  bool            `json:"ok"`
@@ -664,16 +701,17 @@ func (s *Service) toolDeleteBot(args json.RawMessage) (wire.MCPToolCallResult, e
 	if err := decodeStrictJSON(args, &in, false); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
-	botID := strings.TrimSpace(in.BotID)
-	if botID == "" {
-		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: "bot_id is required"}
+	if err := validateDeleteBotInput(&in); err != nil {
+		return wire.MCPToolCallResult{}, err
 	}
+	botID := strings.TrimSpace(in.BotID)
 	deleted, err := st.DeleteBot(botID)
 	if err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
 	s.stopRegistrationPoller(botID)
 	s.stopCalAuthPoller(botID)
+	s.stopBotMeetings(botID)
 	s.syncAllRunners()
 	type deleteOut struct {
 		OK      bool   `json:"ok"`
@@ -690,6 +728,9 @@ func (s *Service) toolSetRule(args json.RawMessage) (wire.MCPToolCallResult, err
 	}
 	var in setRuleToolInput
 	if err := decodeStrictJSON(args, &in, false); err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
+	if err := validateSetRuleInput(&in); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
 	enabled := true
@@ -733,6 +774,9 @@ func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (wi
 	if err := decodeStrictJSON(args, &in, false); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
+	if err := validateJoinMeetingInput(&in); err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
 	cfg, ok := st.GetBot(strings.TrimSpace(in.BotID))
 	if !ok {
 		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: fmt.Sprintf("bot %q not found", in.BotID)}
@@ -753,10 +797,12 @@ func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (wi
 		for _, m := range rawMeetings {
 			meetings = append(meetings, publicMeetingRecord(m))
 		}
+		activeMeetings := mgr.ActiveMeetings(cfg.ID)
 		type listMeetingsOut struct {
-			Meetings []store.MeetingRecord `json:"meetings"`
+			ActiveMeetings []store.MeetingRecord `json:"active_meetings,omitempty"`
+			Meetings       []store.MeetingRecord `json:"meetings"`
 		}
-		return mcpJSON(listMeetingsOut{Meetings: meetings})
+		return mcpJSON(listMeetingsOut{ActiveMeetings: activeMeetings, Meetings: meetings})
 	}
 	summaryChatID := strings.TrimSpace(in.SummaryChatID)
 	if summaryChatID != "" && !feishu.ValidChatID(summaryChatID) {
@@ -788,10 +834,10 @@ func (s *Service) toolRegisterStart(ctx context.Context, args json.RawMessage) (
 	if err := decodeStrictJSON(args, &in, false); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
-	botID := strings.TrimSpace(in.BotID)
-	if botID == "" {
-		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: "bot_id is required"}
+	if err := validateRegisterStartInput(&in); err != nil {
+		return wire.MCPToolCallResult{}, err
 	}
+	botID := strings.TrimSpace(in.BotID)
 
 	cfg, exists := st.GetBot(botID)
 	if !exists {
@@ -891,10 +937,10 @@ func (s *Service) toolRegisterStatus(ctx context.Context, args json.RawMessage) 
 	if err := decodeStrictJSON(args, &in, false); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
-	botID := strings.TrimSpace(in.BotID)
-	if botID == "" {
-		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: "bot_id is required"}
+	if err := validateRegisterStatusInput(&in); err != nil {
+		return wire.MCPToolCallResult{}, err
 	}
+	botID := strings.TrimSpace(in.BotID)
 
 	var (
 		reg store.PendingRegistration
@@ -977,6 +1023,9 @@ func (s *Service) toolMeetingTranscript(args json.RawMessage) (wire.MCPToolCallR
 	}
 	var in meetingTranscriptToolInput
 	if err := decodeStrictJSON(args, &in, true); err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
+	if err := validateMeetingTranscriptInput(&in); err != nil {
 		return wire.MCPToolCallResult{}, err
 	}
 

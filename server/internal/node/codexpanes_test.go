@@ -64,13 +64,13 @@ func TestCodexPanesAreFoundByTheThreadInTheirTitle(t *testing.T) {
 		t.Fatal("the unnamed pane needs its own waiting row")
 	}
 	want := map[string]string{"w:p5": oldThread, "w:p2": newThread, "w:p3": longName, "w:p1": wait.ID()}
-	for id, a := range n.agents {
+	for id, a := range n.panes.Agents() {
 		if want[a.PaneID] != id {
 			t.Errorf("pane %s shows %s, want %s", a.PaneID, id, want[a.PaneID])
 		}
 	}
-	if len(n.agents) != len(want) {
-		t.Fatalf("%d panes mapped, want %d: %v", len(n.agents), len(want), n.agents)
+	if n.panes.AgentCount() != len(want) {
+		t.Fatalf("%d panes mapped, want %d: %v", n.panes.AgentCount(), len(want), n.panes.AgentsSnapshot())
 	}
 	// A named pane that cannot be identified must not acquire another thread from this directory.
 	if id := n.codexSession(pane("w:p9", "Unknown title | repo", proto.StatusBlocked), nil); id != "" {

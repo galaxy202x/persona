@@ -32,7 +32,7 @@ import { currentRoster, resetRoster, setRoster } from "../../lib/managers";
 import { resetTodosV2StateForTest } from "../../lib/settings/task-attention";
 import { writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
-import { patchAssistant, reset as resetStore } from "../../lib/store";
+import { getState, reset as resetStore } from "../../lib/store";
 import { SettingsV2Shell } from "../settings-v2/SettingsV2Shell";
 import { TaskAttentionSettingsCard } from "./TaskAttentionSettingsCard";
 
@@ -285,7 +285,7 @@ describe("TaskAttentionSettingsCard and Settings integration", () => {
       }),
     );
 
-    act(() => patchAssistant({ manager: "assistant", tasks_kernel: true }));
+    act(() => { getState().features = ["tasks_contracts_v1"]; });
 
     history.replaceState(null, "", "/settings?tab=integrations&integration=builtin_module%3Apersonal-todos");
     await act(async () => {

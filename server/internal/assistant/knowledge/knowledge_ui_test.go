@@ -12,23 +12,26 @@ import (
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 )
 
-// toolUI is the knowledge-history module's layer answering its tools with the tool's name.
-type toolUI struct{ knowledgeuihost.Layer }
+// This caller has user controls only, with no execution capability.
+type toolUI struct{ knowledgeuihost.Controls }
 
 func (toolUI) Call(_ context.Context, name string, _ json.RawMessage) (string, error) {
 	return "ran " + name, nil
 }
 
-// Without the module's layer its tools are unknown; with it, they are the layer's.
-func TestHistoryToolIsTheLayers(t *testing.T) {
+// User tools require a live installation and never touch a runner.
+func TestHistoryToolHasNoRunner(t *testing.T) {
 	ctx := context.Background()
 	c := newKBService(t, newFakeHub())
 	if _, err := c.HistoryTool(ctx, "kb_history_status", json.RawMessage(`{}`)); err == nil || err.Error() != "unknown tool kb_history_status" {
 		t.Fatalf("without the module: %v", err)
 	}
-	c.ui = toolUI{}
-	if out, err := c.HistoryTool(ctx, "kb_history_status", json.RawMessage(`{}`)); err != nil || out != "ran kb_history_status" {
-		t.Fatalf("with the module: %q, %v", out, err)
+	c.controls = toolUI{}
+	c.BindHistory(activeHistory)
+	for _, name := range []string{"kb_history_plan", "kb_history_resume", "kb_history_stop", "kb_history_status"} {
+		if out, err := c.HistoryTool(ctx, name, json.RawMessage(`{}`)); err != nil || out != "ran "+name {
+			t.Fatalf("with the module: %q, %v", out, err)
+		}
 	}
 }
 
@@ -132,5 +135,13 @@ func TestUIHostPressureReportsForegroundPoolAndActivity(t *testing.T) {
 	_, _, _, _, active = (knowledgeUIHost{c}).HostPressure(t.Context())
 	if active != 0 {
 		t.Fatalf("after foreground release active = %d, want 0", active)
+	}
+}
+
+func TestMissingInstallationCannotAuthorizeHistory(t *testing.T) {
+	h := newKBCheckpointHarness(t)
+	h.s.controls = toolUI{}
+	if h.s.HistoryAvailable(t.Context()) {
+		t.Fatal("an unbound control granted access")
 	}
 }

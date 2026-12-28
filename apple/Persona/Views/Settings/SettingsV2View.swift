@@ -2,8 +2,86 @@
 import BeautifulUI
 import SwiftUI
 
+/// Only the list and its immediate destinations in the Chats-first sheet. In particular, don't
+/// restyle another use of a Settings row or a form pushed by one of these pages.
+struct PhoneSettingsPage: ViewModifier {
+    @Environment(\.shell) private var shell
+    @Environment(\.colorScheme) private var scheme
+    @ScaledMetric private var homeHeight = Theme.Size.box60
+    @ScaledMetric private var detailHeight = Theme.Size.box58
+    private let destination: SettingsPage?
+
+    init(destination: SettingsPage? = nil) {
+        self.destination = destination
+    }
+
+    private var applies: Bool {
+        guard shell?.phoneChats == true else { return false }
+        switch destination {
+        case nil, .v2Category, .appearance, .agents, .assistant, .inboxTwin, .integrations, .models, .notifications, .about:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func body(content: Content) -> some View {
+        if applies {
+            content
+                .environment(\.phoneSettings, true)
+                .navigationBarTitleDisplayMode(.inline)
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(.custom(Theme.Space.section))
+                .environment(\.defaultMinListRowHeight, max(Theme.Size.tapTarget, destination == nil ? homeHeight : detailHeight))
+                .scrollContentBackground(.hidden)
+                .background(Theme.PhoneChats.canvas(scheme))
+        } else {
+            content
+        }
+    }
+}
+
+/// Give the system group one thin outline. Only the outside rows draw the ends; List still owns
+/// the row separators, disclosure indicators, highlights, hit testing and accessibility order.
+struct PhoneSettingsGroupRow: ViewModifier {
+    @Environment(\.phoneSettings) private var phoneSettings
+    @Environment(\.colorScheme) private var scheme
+    var first: Bool
+    var last: Bool
+
+    func body(content: Content) -> some View {
+        if phoneSettings {
+            content
+                .listRowInsets(EdgeInsets(top: .zero, leading: Theme.Space.l, bottom: .zero, trailing: Theme.Space.l))
+                .listRowSeparatorTint(Theme.PhoneChats.edge(scheme))
+                .listRowBackground(outline)
+        } else {
+            content
+        }
+    }
+
+    private var outline: some View {
+        let radius = Theme.PhoneChats.cardRadius
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return shape.fill(Theme.PhoneChats.paper(scheme))
+            .overlay { shape.strokeBorder(Theme.PhoneChats.edge(scheme), lineWidth: Theme.Size.hairline) }
+            .padding(.top, first ? .zero : -radius)
+            .padding(.bottom, last ? .zero : -radius)
+            .clipped()
+    }
+}
+
+@MainActor private func phoneLabsAndAbout(for model: AppModel) -> [SettingsEntry] {
+    let entries = SettingsV2Registry.entries(in: .labs, for: model)
+    return [SettingsPage.labs, .about].compactMap { page in
+        guard page != .labs || model.isPaired else { return nil }
+        return entries.first { $0.page == page }
+    }
+}
+
 /// Settings v2's home inside the shared Settings navigation, with search across its native destinations.
 struct SettingsV2Home: View {
+    @Environment(\.phoneSettings) private var phoneSettings
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var search: String
@@ -31,12 +109,30 @@ struct SettingsV2Home: View {
         )
     }
 
+    private struct HomeSection: Identifiable {
+        let group: SettingsV2Registry.Group
+        let categories: [SettingsV2Registry.Category]
+        let entries: [SettingsEntry]
+        var id: SettingsV2Registry.Group { group }
+    }
+
+    private func homeSections(modified: Set<SettingsV2Registry.Category>) -> [HomeSection] {
+        let sections = SettingsV2Registry.sections(modifiedOnly: modifiedOnly, modified: modified)
+        return sections.compactMap { section in
+            let split = phoneSettings && section.categories.contains(.labs)
+            let categories = split ? section.categories.filter { $0 != .labs } : section.categories
+            let entries = split ? phoneLabsAndAbout(for: model).filter { !modifiedOnly || $0.page == .labs } : []
+            guard !categories.isEmpty || !entries.isEmpty else { return nil }
+            return HomeSection(group: section.group, categories: categories, entries: entries)
+        }
+    }
+
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("SettingsV2Home")
         #endif
         let modified = SettingsV2Registry.modifiedCategories(state: model.assistantConfig, device: devicePreferences)
-        let sections = SettingsV2Registry.sections(modifiedOnly: modifiedOnly, modified: modified)
+        let sections = trimmedSearch.isEmpty ? homeSections(modified: modified) : []
         let currentAssistant = model.managerRoster?.isMulti == true ? model.currentAssistant : nil
         let quotaRequest = trimmedSearch.isEmpty && !modifiedOnly ? LauncherQuotaSummary.Request(model) : nil
 
@@ -67,6 +163,14 @@ struct SettingsV2Home: View {
                         Group {
                             ForEach(section.categories) { category in
                                 categoryRow(category, modified: modified.contains(category))
+                                    .modifier(PhoneSettingsGroupRow(first: category == section.categories.first,
+                                                                    last: section.entries.isEmpty && category == section.categories.last))
+                            }
+                            ForEach(section.entries) { entry in
+                                entryRow(entry, modified: modified)
+                                    .accessibilityIdentifier(entry.rowID)
+                                    .modifier(PhoneSettingsGroupRow(first: section.categories.isEmpty && entry.id == section.entries.first?.id,
+                                                                    last: entry.id == section.entries.last?.id))
                             }
                         }
                         .bareListRow()
@@ -76,7 +180,7 @@ struct SettingsV2Home: View {
                     }
                 }
             } else {
-                searchResultsSections(modified: modified)
+                searchResultsSections(visibleSearchResults, modified: modified)
             }
         }
         .accessibilityIdentifier("settings-v2-list")
@@ -92,12 +196,17 @@ struct SettingsV2Home: View {
             searchResults = SettingsV2Registry.search(search, for: model)
         }
         .onChange(of: [model.hubFeatures, model.hub?.currentFeatures ?? []]) {
-            if !trimmedSearch.isEmpty {
-                searchResults = SettingsV2Registry.search(search, for: model)
-            }
+            refreshActiveSearch()
         }
-        .pageToolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+        .onChange(of: phoneSettings ? [model.isPaired, model.isDemo] : []) {
+            refreshActiveSearch()
+        }
+        .pageToolbar { filter }
+    }
+
+    private var filter: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            SettingsHomeToolbar {
                 Button {
                     withAnimation(reduceMotion ? nil : Theme.Motion.state) {
                         modifiedOnly.toggle()
@@ -110,8 +219,25 @@ struct SettingsV2Home: View {
                 .accessibilityLabel(String(localized: "Modified only [Settings V2]"))
                 .accessibilityAddTraits(modifiedOnly ? .isSelected : [])
                 .accessibilityIdentifier("settings-v2-modified-filter")
+            } info: {
+                info
             }
         }
+    }
+
+    private var info: some View {
+        LayoutMore {
+            Section {
+                SettingsListLink(value: SettingsPage.about) {
+                    Label("About", systemImage: Theme.Icon.info)
+                }
+                .accessibilityIdentifier("settings-v2-info-about")
+            } header: {
+                Text(verbatim: "Persona \(AppVersion.current.version)")
+            }
+        }
+        .accessibilityLabel(Text("About"))
+        .accessibilityIdentifier("settings-v2-info")
     }
 
     @ViewBuilder private func modifiedFilterSection(isEmpty: Bool) -> some View {
@@ -184,7 +310,7 @@ struct SettingsV2Home: View {
         Section {
             AssistantSwitcherHeader(
                 manager: manager,
-                nameFont: Theme.Font.labelStrong,
+                nameFont: phoneSettings ? Theme.Font.bodyStrong : Theme.Font.labelStrong,
                 showsSwitchLabel: true,
                 identityStyle: .settings(
                     title: String(localized: "\(manager.name)'s Settings"),
@@ -202,22 +328,51 @@ struct SettingsV2Home: View {
             if category == .devices, !model.isDemo {
                 SettingsV2HubRow(category: category, modified: modified)
             } else {
-                SettingsV2CategoryRowLabel(
-                    title: category.title(in: model),
-                    symbol: category.symbol,
-                    tint: Theme.accent,
-                    modified: modified
-                ) {
-                    EmptyView()
-                }
-                .accessibilityValue(modified ? String(localized: "Modified [Settings V2]") : "")
+                homeLabel(category.title(in: model), symbol: category.symbol, modified: modified)
             }
         }
         .settingsListRow(target)
         .accessibilityIdentifier("settings-v2-category-" + category.id)
     }
 
-    @ViewBuilder private func searchResultsSections(modified: Set<SettingsV2Registry.Category>) -> some View {
+    private func homeLabel(_ title: String, symbol: String, modified: Bool) -> some View {
+        SettingsV2CategoryRowLabel(title: title, symbol: symbol, tint: Theme.accent, modified: modified) {
+            EmptyView()
+        }
+        .accessibilityValue(modified ? String(localized: "Modified [Settings V2]") : "")
+    }
+
+    private func entryRow(_ entry: SettingsEntry, modified: Set<SettingsV2Registry.Category>,
+                          searchCategory: SettingsV2Registry.Category? = nil) -> some View {
+        SettingsListLink(value: entry.page) {
+            if let searchCategory, !phoneSettings || searchCategory != .labs {
+                SettingsRow(title: entry.title, symbol: entry.symbol, tint: Theme.accent,
+                            value: searchCategory.title(in: model), look: .oneLine)
+            } else {
+                homeLabel(entry.title, symbol: entry.symbol, modified: entry.page == .labs && modified.contains(.labs))
+            }
+        }
+        .settingsListRow(entry.page)
+    }
+
+    private func refreshActiveSearch() {
+        guard !trimmedSearch.isEmpty else { return }
+        searchResults = SettingsV2Registry.search(search, for: model)
+    }
+
+    private var visibleSearchResults: SettingsV2Registry.SearchResults {
+        guard phoneSettings else { return searchResults }
+        let visible = phoneLabsAndAbout(for: model)
+        return .init(
+            categories: searchResults.categories.filter { $0 != .labs },
+            entries: searchResults.entries.filter { result in
+                result.category != .labs || visible.contains { $0.id == result.id }
+            }
+        )
+    }
+
+    @ViewBuilder private func searchResultsSections(_ searchResults: SettingsV2Registry.SearchResults,
+                                                   modified: Set<SettingsV2Registry.Category>) -> some View {
         if !searchResults.categories.isEmpty {
             Section {
                 Group {
@@ -242,6 +397,8 @@ struct SettingsV2Home: View {
                         }
                         .settingsListRow(target)
                         .accessibilityIdentifier("settings-v2-search-category-" + category.id)
+                        .modifier(PhoneSettingsGroupRow(first: category == searchResults.categories.first,
+                                                        last: category == searchResults.categories.last))
                     }
                 }
                 .bareListRow()
@@ -254,17 +411,10 @@ struct SettingsV2Home: View {
             Section {
                 Group {
                     ForEach(searchResults.entries) { result in
-                        SettingsListLink(value: result.entry.page) {
-                            SettingsRow(
-                                title: result.entry.title,
-                                symbol: result.entry.symbol,
-                                tint: Theme.accent,
-                                value: result.category.title(in: model),
-                                look: .oneLine
-                            )
-                        }
-                        .settingsListRow(result.entry.page)
-                        .accessibilityIdentifier("settings-v2-search-" + result.id)
+                        entryRow(result.entry, modified: modified, searchCategory: result.category)
+                            .accessibilityIdentifier("settings-v2-search-" + result.id)
+                            .modifier(PhoneSettingsGroupRow(first: result.id == searchResults.entries.first?.id,
+                                                            last: result.id == searchResults.entries.last?.id))
                     }
                 }
                 .bareListRow()
@@ -284,13 +434,35 @@ struct SettingsV2Home: View {
     }
 }
 
+/// Keep the original filter on its own outside the phone trial.
+private struct SettingsHomeToolbar<Filter: View, Info: View>: View {
+    @Environment(\.phoneSettings) private var phoneSettings
+    @ViewBuilder let filter: () -> Filter
+    @ViewBuilder let info: () -> Info
+
+    var body: some View {
+        if phoneSettings {
+            HStack(spacing: Theme.Space.xs) {
+                filter().tapTargetFrame().contentShape(.rect)
+                info().tapTargetFrame().contentShape(.rect)
+            }
+            .accessibilityElement(children: .contain)
+        } else {
+            filter()
+        }
+    }
+}
+
 /// Focused native destination for a multi-entry Settings v2 category, reusing existing `SettingsEntryRow` widgets.
 struct SettingsV2CategoryView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.phoneSettings) private var phoneSettings
     let category: SettingsV2Registry.Category
 
     var body: some View {
-        let entries = SettingsV2Registry.entries(in: category, for: model)
+        let entries = phoneSettings && category == .labs
+            ? phoneLabsAndAbout(for: model)
+            : SettingsV2Registry.entries(in: category, for: model)
         let currentAssistant = category.assistantScoped && model.managerRoster?.isMulti == true ? model.currentAssistant : nil
 
         List {
@@ -298,7 +470,7 @@ struct SettingsV2CategoryView: View {
                 Section {
                     AssistantSwitcherHeader(
                         manager: manager,
-                        nameFont: Theme.Font.labelStrong,
+                        nameFont: phoneSettings ? Theme.Font.bodyStrong : Theme.Font.labelStrong,
                         showsSwitchLabel: true,
                         identityStyle: .settings(
                             title: String(localized: "\(manager.name)'s Settings"),
@@ -320,6 +492,8 @@ struct SettingsV2CategoryView: View {
                 Group {
                     ForEach(entries) { entry in
                         SettingsEntryRow(entry: entry)
+                            .modifier(PhoneSettingsGroupRow(first: entry.id == entries.first?.id,
+                                                            last: entry.id == entries.last?.id))
                     }
                 }
                 .bareListRow()
@@ -330,7 +504,7 @@ struct SettingsV2CategoryView: View {
         .detailTitle(category.title(in: model))
         // Devices & Persona Server, the longest category name, was cut short as a large title in English and Japanese on
         // an iPhone; the standard title fits it whole.
-        .navigationBarTitleDisplayMode(category == .devices ? .inline : .automatic)
+        .navigationBarTitleDisplayMode(phoneSettings || category == .devices ? .inline : .automatic)
     }
 }
 
@@ -342,6 +516,7 @@ struct SettingsV2AssistantPage: View {
 /// Hub category row reading hub update & connection status narrowly (P5) so hub state updates redraw only this row.
 private struct SettingsV2HubRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.phoneSettings) private var phoneSettings
     let category: SettingsV2Registry.Category
     let modified: Bool
 
@@ -353,7 +528,14 @@ private struct SettingsV2HubRow: View {
             tint: Theme.accent,
             modified: modified
         ) {
-            badgeView(badge)
+            if phoneSettings {
+                Text(badge.text)
+                    .font(Theme.Font.secondary)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings-v2-hub-badge")
+            } else {
+                badgeView(badge)
+            }
         }
         .accessibilityValue(accessibilityValue(for: badge))
     }
@@ -391,6 +573,7 @@ private struct SettingsV2HubRow: View {
 
 /// Native Settings v2 category row label adapting cleanly between standard styles and BeautifulUI via `StyleSpec.current`.
 private struct SettingsV2CategoryRowLabel<Trailing: View>: View {
+    @Environment(\.phoneSettings) private var phoneSettings
     let title: String
     let symbol: String
     let tint: Color
@@ -398,7 +581,16 @@ private struct SettingsV2CategoryRowLabel<Trailing: View>: View {
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        if StyleSpec.current.components == .beautiful {
+        if phoneSettings {
+            PhoneSettingsLabel(symbol: symbol) {
+                BesideOrUnder(gap: Theme.Space.s) {
+                    PhoneSettingsTitle(title: title)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    trailingContent
+                }
+            }
+            .foregroundStyle(Theme.primaryText)
+        } else if StyleSpec.current.components == .beautiful {
             BUIListRow(title) {
                 IconTile(symbol, tint: tint)
             } trailing: {

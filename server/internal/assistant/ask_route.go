@@ -55,6 +55,7 @@ type askRoute struct {
 	deliveryFailedAt time.Time // current rung's relay could not be queued; equal to held, so a new rung clears it
 	inTurn           time.Time // held when this rung was shown the card in its turn (cardShownInTurn): heldAsks leaves it out
 	wakeInFlight     bool      // true while an A2A assistant wake carrying this card in-turn is in flight
+	unattended       bool      // an unattended permission stays held through expiry unless its reviewer fails
 	standaloneUntil  time.Time // when a permission with no open to-do becomes answerable in the app
 	// A card that runs past its last rung goes back to its task's supervisor (reminded) and stays there (parked) until
 	reminded, parked bool
@@ -1314,6 +1315,10 @@ func (s *Service) answeredApproval(ctx context.Context, todo, self string, ix pr
 		return false, err
 	}
 	s.workEvent(ix.MachineID, ix.SessionID, "ask_supervisor_answered", map[string]any{"by": self, "todo": todo, "card": ix.ID, "kind": ix.Kind, "allow": allow})
+	// Routine permission grants are recorded in the work event audit trail, not todo_decisions.
+	if ix.Kind == proto.IxPermission {
+		return sent, nil
+	}
 	st := s.todoDB()
 	if st == nil || todo == "" {
 		return sent, nil
@@ -1343,6 +1348,10 @@ func (s *Service) answeredScreen(ctx context.Context, todo, self string, ix prot
 		return err
 	}
 	s.workEvent(ix.MachineID, ix.SessionID, "ask_supervisor_answered", map[string]any{"by": self, "todo": todo, "card": ix.ID, "kind": ix.Kind, "option": o.Key})
+	// Only actual agent option questions on screen belong in todo_decisions; permission/trust/command dialogs do not.
+	if !(ownercard.TerminalQuestion(ix) && ownercard.AgentQuestionForOwner(ix)) {
+		return nil
+	}
 	st := s.todoDB()
 	if st == nil || todo == "" {
 		return nil

@@ -272,7 +272,7 @@ func (c *Component) kbOpenLocked(ctx context.Context, set assistantwire.KBSettin
 			return nil, err
 		}
 		e := &kb.Engine{Store: st, Logf: c.host.Logf, TextDays: set.TextDays, AttachmentDays: set.AttachmentDays, TrashDays: set.TrashDays, SelectDays: set.SelectDays, AttachmentDaysBySource: set.AttachmentDaysBySource, RecordingDaysFunc: c.host.RecordingTextDaysNow, AudioDaysFunc: c.host.RecordingAudioDaysNow, MinutesDaysFunc: c.host.MinutesDaysNow, ExtraDirs: kbReadDirs(set.ExtraDirs), LexiconDir: c.kb.dir, AliasExpand: set.AliasExpand,
-			Selection: c.kbSelectionNow, TopicsOn: c.host.TopicsNow}
+			Selection: c.kbSelectionNow, ConsentSelection: c.historySelection, TopicsOn: c.host.TopicsNow}
 		e.ArchiveFence = c.archiveFence()
 		k.cur.Store(&Opened{eng: e, set: set})
 		return e, nil
@@ -312,7 +312,7 @@ func (c *Component) kbOpenLocked(ctx context.Context, set assistantwire.KBSettin
 	// Retries: the steps' backoffs carry over to the engine after this one (the hub's settings changed; #4247).
 	e := &kb.Engine{Store: k.store, Retries: &k.retries, Model: kbCounted("kb", c.kbModel("kb")), ModelFor: func(id string) kb.Model { return kbCounted(id, c.kbModel(id)) },
 		Owner: c.host.Owner(ctx), Logf: c.host.Logf, TextDays: set.TextDays, AttachmentDays: set.AttachmentDays, TrashDays: set.TrashDays, SelectDays: set.SelectDays, AttachmentDaysBySource: set.AttachmentDaysBySource, HandleKey: k.key, Index: c.kbIndexEntity, Unindex: c.kbUnindex, RecordingDaysFunc: c.host.RecordingTextDaysNow, AudioDaysFunc: c.host.RecordingAudioDaysNow, MinutesDaysFunc: c.host.MinutesDaysNow, TranscriptionReady: c.host.TranscriptionReadyCached, EarlierMeetingsInAnswers: true, Changed: c.kbChanged, MineObserved: c.kbObserveOwner,
-		Selection: c.kbSelectionNow, TopicsOn: c.host.TopicsNow, AliasExpand: set.AliasExpand, LexiconDir: c.kb.dir,
+		Selection: c.kbSelectionNow, ConsentSelection: c.historySelection, TopicsOn: c.host.TopicsNow, AliasExpand: set.AliasExpand, LexiconDir: c.kb.dir,
 		ProjectsExistingOnly: func() bool { return set.ProjectsExistingOnly },
 		Pacing:               c.kbPacingNow, // how often the steps may rewrite (kb_pacing.go)
 		// All-day recordings: the recap time from the evening routine's; their names and the day's

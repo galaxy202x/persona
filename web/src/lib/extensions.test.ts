@@ -278,19 +278,19 @@ describe("扩展的接口", () => {
       "DELETE /api/v1/extensions/a%20b/-/implied-events?entry_lists=1&object_lists=1",
     ]);
   });
-  it("calls a hub from before #1844 on its old routes, and reads its old keys", async () => {
+  it("uses the new routes and keys even when only the old plugin feature bits are advertised", async () => {
     hub.features = ["plugins", "plugin_manager"];
     const calls: string[] = [];
     vi.stubGlobal("localStorage", { getItem: () => "t", setItem: () => {}, removeItem: () => {} });
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       calls.push(`${init.method ?? "GET"} ${url}`);
-      if (url.endsWith("/plugins")) return new Response(JSON.stringify({ plugins: [extension("running")], can_install: true }));
-      return new Response(JSON.stringify({ id: "a", name: "x", kind: "k", status: "running", ui: [{ plugin: "a", plugin_name: "A", id: "usage", title: "用量", placement: "plugin_page" }] }));
+      if (url.endsWith("/extensions")) return new Response(JSON.stringify({ extensions: [extension("running")], can_install: true }));
+      return new Response(JSON.stringify({ id: "a", name: "x", kind: "k", status: "running", ui: [{ extension: "a", extension_name: "A", id: "usage", title: "用量", placement: "plugin_page" }] }));
     });
     expect((await listExtensions()).map((p) => p.status)).toEqual(["running"]);
     const d = await extensionDetail("a");
     expect(d.ui).toEqual([{ extension: "a", extension_name: "A", id: "usage", title: "用量", placement: "plugin_page" }]);
-    expect(calls).toEqual(["GET /api/v1/plugins", "GET /api/v1/plugins/a/-/?entry_lists=1&object_lists=1"]);
+    expect(calls).toEqual(["GET /api/v1/extensions", "GET /api/v1/extensions/a/-/?entry_lists=1&object_lists=1"]);
   });
   it("refreshes the extension's places after a secret is set or cleared, not after a refused one", async () => {
     // A secret change restarts the extension (registry SetSecret / DeleteSecret), so its sidebar entries, cards and

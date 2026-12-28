@@ -85,7 +85,11 @@ func parseLine(raw string, today model.Day) (Line, string, string) {
 		l.Expires = string(d)
 		s = s[:m[0]] + " " + s[m[1]:]
 	} else if m := monthDay.FindStringSubmatchIndex(s); m != nil {
-		d, ok := dayOf(string(today)[:4], s[m[2]:m[3]], s[m[4]:m[5]])
+		year := ""
+		if len(today) >= 4 {
+			year = string(today)[:4]
+		}
+		d, ok := dayOf(year, s[m[2]:m[3]], s[m[4]:m[5]])
 		if !ok {
 			return l, "", "日期「" + strings.TrimSpace(s[m[0]:m[1]]) + "」不对"
 		}

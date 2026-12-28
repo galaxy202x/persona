@@ -137,6 +137,9 @@ func writeStartScriptContent(dir, cmd, prelude string, shells ...string) (string
 // typedStart's done removes the start file if the shell has not read it yet; call done once the start is over. The
 // typedStart itself stays available after done for preserving its script as failure evidence (#21297).
 func (n *Node) runAgentCommand(ctx context.Context, launch host.Launcher, created *host.Created, ws, anchor, cmd string, shells ...string) (*typedStart, error) {
+	if env := startToolEnvFrom(ctx); len(env) > 0 {
+		cmd = withToolEnvCommand(cmd, env, localShellQuote, shells...)
+	}
 	t, err := n.typeStart(ctx, launch, created, ws, anchor, cmd, shells...)
 	if err != nil {
 		return t, err

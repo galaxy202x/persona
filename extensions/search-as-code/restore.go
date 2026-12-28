@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -48,7 +47,7 @@ func findDisklessly() (string, error) {
 		if fi, err := os.Stat(b); err == nil && !fi.IsDir() {
 			return b, nil
 		}
-		return "", fmt.Errorf("DISKLESSLY_BIN=%s 不存在", b)
+		return "", errors.New("DISKLESSLY_BIN 指向的文件不存在")
 	}
 	if p, err := exec.LookPath("disklessly"); err == nil {
 		return p, nil
@@ -93,22 +92,24 @@ func lockRestore(lockDir, entryID string) (unlock func(), err error) {
 		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return nil, withoutPath(err)
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "restore-"+entryID+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, withoutPath(err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errRestoreBusy
-		}
-		return nil, err
+	locked, err := tryLockFileExclusive(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, withoutPath(err)
+	}
+	if !locked {
+		_ = f.Close()
+		return nil, errRestoreBusy
 	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
+		_ = unlockFile(f)
+		_ = f.Close()
 	}, nil
 }
 
@@ -150,10 +151,9 @@ func restoreArchived(ctx context.Context, st *State, entryID, lockDir string) (*
 		key = strings.ToUpper(key)
 		return strings.HasPrefix(key, "PERSONA_") || strings.HasPrefix(key, "JARVIS_")
 	})
-	// The CLI may be a wrapper script: on timeout kill its whole process group, and stop waiting for pipes
-	// that a stray grandchild still holds once restoreKillGrace has passed.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	// The CLI may be a wrapper script: on timeout kill its whole process group where the platform has them, and stop
+	// waiting for pipes that a stray grandchild still holds once restoreKillGrace has passed.
+	prepareRestoreProcess(cmd)
 	cmd.WaitDelay = restoreKillGrace
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -188,16 +188,43 @@ func restoreArchived(ctx context.Context, st *State, entryID, lockDir string) (*
 			Resume:    resumeCommand(rec.Harness, sid),
 		}, nil
 	case parsed && reply.Error != nil && reply.Error.Message != "":
-		return nil, fmt.Errorf("恢复失败：%s", reply.Error.Message)
+		return nil, fmt.Errorf("恢复失败：%s", redactRestorePaths(reply.Error.Message, bin))
 	case runErr != nil:
 		msg := strings.TrimSpace(stderr.String())
 		if r := []rune(msg); len(r) > 300 {
 			msg = string(r[len(r)-300:])
 		}
-		return nil, fmt.Errorf("恢复失败：%v %s", runErr, msg)
+		return nil, fmt.Errorf("恢复失败：%s %s", restoreErrorText(runErr, bin), redactRestorePaths(msg, bin))
 	default:
 		return nil, errors.New("恢复失败：disklessly 没有返回可识别的结果")
 	}
+}
+
+// redactRestorePaths removes the restore binary's full path and the user's home directory from an error message.
+func redactRestorePaths(msg string, extra ...string) string {
+	for _, p := range extra {
+		if p != "" {
+			msg = strings.ReplaceAll(msg, p, filepath.Base(p))
+		}
+	}
+	for _, home := range homeDirs() {
+		if home != "" {
+			msg = strings.ReplaceAll(msg, home, "~")
+		}
+	}
+	return msg
+}
+
+// restoreErrorText formats a CLI start or exit error without host paths.
+func restoreErrorText(err error, extra ...string) string {
+	if err == nil {
+		return ""
+	}
+	var ee *exec.Error
+	if errors.As(err, &ee) && ee.Err != nil {
+		err = ee.Err
+	}
+	return redactRestorePaths(withoutPath(err).Error(), extra...)
 }
 
 // restoreConfirm is the question asked before restoring an archived session.

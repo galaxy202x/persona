@@ -1,9 +1,23 @@
 package program
 
 import (
+	"fmt"
+	"math"
 	"net/http"
 
+	portable "github.com/nwverse/persona/server/extensions/mail"
 	"github.com/nwverse/persona/server/extensions/mail/program/internal/i18n"
+)
+
+var (
+	ErrMessageTooLarge         = portable.ErrMessageTooLarge
+	ErrUIDValidityChanged      = portable.ErrUIDValidityChanged
+	ErrUnexpectedFetchResponse = portable.ErrUnexpectedFetchResponse
+)
+
+type (
+	MessageTooLargeError = portable.MessageTooLargeError
+	UIDValidityError     = portable.UIDValidityError
 )
 
 // UnknownAccountError names an account that is no longer connected to this manager. It keeps the expected
@@ -52,3 +66,59 @@ func (*UnreachableError) Text(l i18n.Lang) string { return i18n.T(l, "mail-error
 func (e *UnreachableError) Unwrap() error { return e.err }
 func (*UnreachableError) Code() string    { return "mail_unreachable" }
 func (*UnreachableError) HTTPStatus() int { return http.StatusBadGateway }
+
+type localizedMessageTooLarge struct {
+	err *MessageTooLargeError
+}
+
+func (e localizedMessageTooLarge) Error() string { return e.Text(i18n.En) }
+
+func (e localizedMessageTooLarge) Text(l i18n.Lang) string {
+	limit := e.err.Limit
+	if limit <= 0 {
+		limit = portable.MaxMessageBytes
+	}
+	if e.err.Size > 0 {
+		return i18n.T(l, "mail-errors.message_too_large_sized", i18n.Args{
+			"size":  formatByteSize(e.err.Size),
+			"limit": formatByteSize(limit),
+		})
+	}
+	return i18n.T(l, "mail-errors.message_too_large", i18n.Args{
+		"limit": formatByteSize(limit),
+	})
+}
+
+func (e localizedMessageTooLarge) Unwrap() error { return e.err }
+
+type localizedAttachmentTooLarge struct {
+	err error
+}
+
+func (e localizedAttachmentTooLarge) Error() string { return e.Text(i18n.En) }
+
+func (e localizedAttachmentTooLarge) Text(l i18n.Lang) string {
+	return i18n.T(l, "mail-errors.attachment_too_large")
+}
+
+func (e localizedAttachmentTooLarge) Unwrap() error { return e.err }
+
+func formatByteSize(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	switch {
+	case n >= 1<<20 && n%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", n>>20)
+	case n >= 1<<20:
+		tenths := math.Ceil(float64(n) / (1 << 20) * 10)
+		return fmt.Sprintf("%.1f MiB", tenths/10)
+	case n >= 1<<10 && n%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", n>>10)
+	case n >= 1<<10:
+		tenths := math.Ceil(float64(n) / (1 << 10) * 10)
+		return fmt.Sprintf("%.1f KiB", tenths/10)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}

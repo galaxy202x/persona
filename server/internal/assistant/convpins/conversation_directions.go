@@ -202,11 +202,12 @@ func ResolveCompactRole(
 }
 
 // ActiveConversationIDs builds the ordered, deduplicated list of active non-main business lines
-// for snapshots and briefings: baseIDs first (e.g. legacy leaders / active supervisors), then
+// for snapshots and briefings: baseIDs first (e.g. resident leaders / active supervisors), then
 // pinned non-main conversations, then non-main conversations that currently own open supervised
 // tasks. Main, background supervisor, leader-agent refs ("machine/session"), hidden conversations,
 // and archived/ineligible entries (when filter returns false) are excluded. maxExtra > 0 bounds
-// how many non-base pinned/active conversations are appended.
+// how many non-base pinned/active conversations are appended, and caps baseIDs at
+// SnapshotActiveConversationCap when baseIDs exceeds SnapshotActiveConversationCap so snapshots stay bounded.
 func ActiveConversationIDs(
 	main, background string,
 	baseIDs []string,
@@ -224,10 +225,17 @@ func ActiveConversationIDs(
 		seen[background] = true
 	}
 	out := make([]string, 0, len(baseIDs)+len(pins))
+	baseCap := SnapshotActiveConversationCap
+	if maxExtra > baseCap {
+		baseCap = maxExtra
+	}
 	for _, id := range baseIDs {
 		id = strings.TrimSpace(id)
 		if seen[id] || hidden[id] {
 			continue
+		}
+		if maxExtra > 0 && len(out) >= baseCap {
+			break
 		}
 		seen[id] = true
 		out = append(out, id)

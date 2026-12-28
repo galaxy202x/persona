@@ -33,8 +33,8 @@ func orcaSend(t *testing.T, n *Node, extra map[string]any) error {
 // submitted, as before the probe.
 func TestOrcaSendOverClaudesSuggestion(t *testing.T) {
 	fastBoxProbe(t)
-	withSubmitGrace(t, 20*time.Millisecond)
 	n, o, _ := orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", "", nil)
 	if err := orcaSend(t, n, nil); err != nil {
 		t.Fatal(err)
@@ -47,6 +47,7 @@ func TestOrcaSendOverClaudesSuggestion(t *testing.T) {
 	}
 	// An empty box is not probed: one read, then the paste.
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "", "", nil)
 	if err := orcaSend(t, n, nil); err != nil {
 		t.Fatal(err)
@@ -105,9 +106,9 @@ func TestOrcaSendRefusesADraft(t *testing.T) {
 // ctrl+k ctrl+u, the box probed once more (Claude's suggestion is back), and only then the message goes in.
 func TestOrcaSendClearsTheDraftItWasToldTo(t *testing.T) {
 	fastBoxProbe(t)
-	withSubmitGrace(t, 20*time.Millisecond)
 	const draft = "fix the flaky test"
 	n, o, _ := orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", draft, nil)
 	if refusalCode(orcaSend(t, n, nil)) != screen.InputDraft {
 		t.Fatal("the draft was not refused")
@@ -125,6 +126,7 @@ func TestOrcaSendClearsTheDraftItWasToldTo(t *testing.T) {
 	}
 	// No suggestion comes back: the empty box is enough.
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "", draft, nil)
 	if err := orcaSend(t, n, map[string]any{"clear_draft": draft}); err != nil {
 		t.Fatalf("clear and send: %v", err)
@@ -134,6 +136,7 @@ func TestOrcaSendClearsTheDraftItWasToldTo(t *testing.T) {
 	}
 	// The box holds something other than the draft the user saw: refused with what is there now, nothing cleared.
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", draft+" and the docs", nil)
 	err := orcaSend(t, n, map[string]any{"clear_draft": draft})
 	if code, data := refusalOf(t, err); code != screen.InputDraft || data["draft"] != draft+" and the docs" {
@@ -144,6 +147,7 @@ func TestOrcaSendClearsTheDraftItWasToldTo(t *testing.T) {
 	}
 	// A draft of two rows is never cleared (ctrl+u would take only the last): refused, untouched.
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", "line one\nline two", nil)
 	if refusalCode(orcaSend(t, n, map[string]any{"clear_draft": "line one\nline two"})) != screen.InputDraft {
 		t.Fatal("a draft of two rows was not refused")
@@ -154,6 +158,7 @@ func TestOrcaSendClearsTheDraftItWasToldTo(t *testing.T) {
 	// Claude's suggestion after all (the person cleared the draft and the suggestion reads the same): sent, nothing
 	// cleared.
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, draft, "", nil)
 	if err := orcaSend(t, n, map[string]any{"clear_draft": draft}); err != nil {
 		t.Fatalf("suggestion: %v", err)
@@ -163,6 +168,7 @@ func TestOrcaSendClearsTheDraftItWasToldTo(t *testing.T) {
 	}
 	// The clear does not take (the box ignores the keys): refused as unclear, nothing sent.
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", draft, nil)
 	o.Handle("terminal.read", func(map[string]any) any {
 		var w []string
@@ -187,8 +193,8 @@ func TestOrcaSendClearsTheDraftItWasToldTo(t *testing.T) {
 // without their process is not probed: the message goes in as before the probe.
 func TestOrcaSendWhenTheProbeCannotTell(t *testing.T) {
 	fastBoxProbe(t)
-	withSubmitGrace(t, 20*time.Millisecond)
 	n, o, _ := orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	o.Handle("terminal.read", func(map[string]any) any { return orcaRead(orcaClaudeScreen(orcaManualFooter), "fix it") })
 	err := orcaSend(t, n, nil)
 	if code, data := refusalOf(t, err); code != screen.InputDraft || data["draft"] != "fix it" || data["clearable"] != nil ||
@@ -200,6 +206,7 @@ func TestOrcaSendWhenTheProbeCannotTell(t *testing.T) {
 	}
 
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", "", nil)
 	o.SetAgentStatus("term_1", true, "permission")
 	if code, _ := refusalOf(t, orcaSend(t, n, nil)); code != screen.DialogOpen {
@@ -210,6 +217,7 @@ func TestOrcaSendWhenTheProbeCannotTell(t *testing.T) {
 	}
 
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	term := orcaTerm("term_1", "tab1", "leaf1", "claude")
 	delete(term, "incarnationId")
 	o.SetTerminals(term)
@@ -230,12 +238,12 @@ func TestOrcaSendWhenTheProbeCannotTell(t *testing.T) {
 // a draft refuses it with nothing but the probe typed (before, /rename went in after the draft and both were sent).
 func TestOrcaRenameChecksTheBox(t *testing.T) {
 	fastBoxProbe(t)
-	withSubmitGrace(t, 20*time.Millisecond)
 	rename := func(n *Node) error {
 		_, err := request(t, n, "session.rename", map[string]any{"session_id": sidA, "title": "fix the build"})
 		return err
 	}
 	n, o, _ := orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", "", nil)
 	if err := rename(n); err != nil {
 		t.Fatal(err)
@@ -244,6 +252,7 @@ func TestOrcaRenameChecksTheBox(t *testing.T) {
 		t.Fatalf("typed %q", w)
 	}
 	n, o, _ = orcaSession(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	orcaBoxReads(o, "run the tests", "fix the flaky test", nil)
 	err := rename(n)
 	if code, data := refusalOf(t, err); code != screen.InputDraft || data["draft"] != "fix the flaky test" {

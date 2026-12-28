@@ -59,6 +59,10 @@ export function createBridgeIpcServer({ socketDir, handlers = {}, log, maxLineBy
   // Minimal observability for integration verification: authenticated method counts.
   const stats = { methodCalls: {} }
   let server = null
+  let startPromise = null
+  let closePromise = null
+  let lifecycleGen = 0
+  let cancelPendingStart = null
 
   function ensurePrivateDir() {
     // Fail closed: a private directory is the boundary that keeps other local
@@ -304,67 +308,124 @@ export function createBridgeIpcServer({ socketDir, handlers = {}, log, maxLineBy
   }
 
   function start() {
-    if (server) return Promise.resolve(socketPath)
-    try {
-      ensurePrivateDir()
-    } catch (err) {
-      const wrapped = new Error(`bridge ipc private directory is not usable: ${err?.message ?? err}`)
-      wrapped.code = 'insecure_socket_dir'
-      logger.error?.(wrapped.message, err)
-      return Promise.reject(wrapped)
-    }
-    try {
-      statSync(socketPath)
-      rmSync(socketPath, { force: true })
-    } catch {
-      // socket path does not exist yet
-    }
-    return new Promise((resolve, reject) => {
-      const srv = createServer(createConnection)
-      server = srv
-      let settled = false
-      const fail = (err) => {
-        if (settled) return
-        settled = true
-        // Never leave a listening server, socket file, or issued tokens behind
-        // when startup fails.
-        tokens.clear()
-        sessionTokens.clear()
-        server = null
-        try {
-          srv.close()
-        } catch {
-          // ignore
-        }
-        try {
-          rmSync(socketPath, { force: true })
-        } catch {
-          // ignore
-        }
-        reject(err)
+    if (startPromise) return startPromise
+    if (server && !closePromise) return Promise.resolve(socketPath)
+    const myGen = ++lifecycleGen
+    const waitClose = closePromise
+    let pending = null
+    pending = (async () => {
+      if (waitClose) await waitClose
+      if (myGen !== lifecycleGen) throw new Error('bridge_server_closed')
+      try {
+        ensurePrivateDir()
+      } catch (err) {
+        const wrapped = new Error(`bridge ipc private directory is not usable: ${err?.message ?? err}`)
+        wrapped.code = 'insecure_socket_dir'
+        logger.error?.(wrapped.message, err)
+        throw wrapped
       }
-      srv.on('error', (err) => {
-        logger.error?.('bridge ipc server error', err)
-        fail(err)
-      })
-      srv.listen(socketPath, () => {
-        try {
-          chmodSync(socketPath, 0o600)
-        } catch (err) {
-          logger.error?.('could not tighten socket permissions; refusing to start', err)
-          fail(err instanceof Error ? err : new Error(String(err)))
-          return
+      try {
+        statSync(socketPath)
+        rmSync(socketPath, { force: true })
+      } catch {
+        // socket path does not exist yet
+      }
+      return await new Promise((resolve, reject) => {
+        const srv = createServer(createConnection)
+        server = srv
+        let settled = false
+        const fail = (err) => {
+          if (settled) return
+          settled = true
+          if (cancelPendingStart === cancel) cancelPendingStart = null
+          if (startPromise === pending) startPromise = null
+          // Never leave a listening server, socket file, or issued tokens behind
+          // when startup fails.
+          const ownsServer = server === srv
+          if (ownsServer) server = null
+          if (myGen === lifecycleGen) {
+            tokens.clear()
+            sessionTokens.clear()
+          }
+          if (ownsServer) {
+            try {
+              srv.close()
+            } catch {
+              // ignore
+            }
+            try {
+              rmSync(socketPath, { force: true })
+            } catch {
+              // ignore
+            }
+          }
+          reject(err)
         }
-        settled = true
-        resolve(socketPath)
+        const cancel = (err) => fail(err)
+        cancelPendingStart = cancel
+        srv.on('error', (err) => {
+          logger.error?.('bridge ipc server error', err)
+          fail(err)
+        })
+        srv.listen(socketPath, () => {
+          if (settled || myGen !== lifecycleGen) {
+            if (server === srv) server = null
+            try {
+              srv.close()
+            } catch {
+              // ignore
+            }
+            if (myGen === lifecycleGen) {
+              try {
+                rmSync(socketPath, { force: true })
+              } catch {
+                // ignore
+              }
+            }
+            if (!settled) fail(new Error('bridge_server_closed'))
+            return
+          }
+          try {
+            chmodSync(socketPath, 0o600)
+          } catch (err) {
+            logger.error?.('could not tighten socket permissions; refusing to start', err)
+            fail(err instanceof Error ? err : new Error(String(err)))
+            return
+          }
+          settled = true
+          if (cancelPendingStart === cancel) cancelPendingStart = null
+          if (startPromise === pending) startPromise = null
+          resolve(socketPath)
+        })
       })
+    })().finally(() => {
+      if (startPromise === pending) startPromise = null
     })
+    startPromise = pending
+    return pending
   }
 
   function close() {
-    if (!server) return Promise.resolve()
-    return new Promise((resolve) => {
-      abortInflightAuth(() => true, new Error('bridge_server_closed'))
+    ++lifecycleGen
+    const abortStart = cancelPendingStart
+    cancelPendingStart = null
+    startPromise = null
+    const active = server
+    server = null
+    tokens.clear()
+    sessionTokens.clear()
+    abortInflightAuth(() => true, new Error('bridge_server_closed'))
+    if (abortStart) abortStart(new Error('bridge_server_closed'))
+    if (closePromise) return closePromise
+    if (!active) {
+      try {
+        rmSync(socketPath, { force: true })
+      } catch {
+        // ignore
+      }
+      return Promise.resolve()
+    }
+    const closing = new Promise((resolve) => {
       for (const socket of sockets) {
         try {
           socket.destroy()
@@ -372,16 +433,26 @@ export function createBridgeIpcServer({ socketDir, handlers = {}, log, maxLineBy
           // ignore
         }
       }
-      server.close(() => {
+      let finished = false
+      const done = () => {
+        if (finished) return
+        finished = true
         try {
           rmSync(socketPath, { force: true })
         } catch {
           // ignore
         }
-        server = null
+        if (closePromise === closing) closePromise = null
         resolve()
-      })
+      }
+      try {
+        active.close(done)
+      } catch {
+        done()
+      }
     })
+    closePromise = closing
+    return closing
   }
 
   return {

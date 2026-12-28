@@ -152,7 +152,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	id := createdTodo.Todo.ID
-	base := "/api/v1/todos/" + id + "/backend-workspace"
+	base := "/api/v1/tasks/" + id + "/backend-workspace"
 	input := fmt.Sprintf(`{"operation_id":"op_example","machine_id":"box","layout":"root","selected_repo_ids":[%q]}`, catalog.ID)
 	if w = placeDo(s, "read", "POST", base+"/prepare", input); w.Code != 403 {
 		t.Fatal("readonly created resources", w.Code, w.Body)
@@ -399,7 +399,7 @@ func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
 			f.sessions[machine] = append(f.sessions[machine], row)
 			return map[string]any{"session": row}, nil
 		}
-		url := "/api/v1/todos/" + id + "/backend-workspace/start"
+		url := "/api/v1/tasks/" + id + "/backend-workspace/start"
 		body := `{"start_id":"start_example","operation_id":"op_manual","host":"herdr"}`
 		if denied := placeDo(restarted, "read", "POST", url, body); denied.Code != 403 {
 			t.Fatal(denied.Code)

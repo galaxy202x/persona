@@ -27,7 +27,10 @@ export struct WebPublishPreview {
     this.timer = setTimeout(() => this.unavailable(), 12000);
   }
 
-  aboutToDisappear(): void { this.stopWaiting(); }
+  aboutToDisappear(): void {
+    this.stopWaiting();
+    try { this.controller.stop(); } catch (_) {}
+  }
 
   build() {
     Stack() {
@@ -40,7 +43,7 @@ export struct WebPublishPreview {
           .javaScriptAccess(false).fileAccess(false).domStorageAccess(false).databaseAccess(false)
           .geolocationAccess(false).multiWindowAccess(false).allowWindowOpenMethod(false)
           .onPermissionRequest((event) => event.request.deny())
-          .onLoadIntercept((event): boolean => event.data.isMainFrame() && event.data.getRequestUrl() !== this.address)
+          .onLoadIntercept((event): boolean => !event.data.isMainFrame() || event.data.getRequestUrl() !== this.address)
           .onSslErrorEventReceive((event) => { event.handler.handleCancel(); this.unavailable(); })
           .onErrorReceive((event) => { if (event.request.isMainFrame()) this.unavailable(); })
           .onHttpErrorReceive((event) => { if (event.request.isMainFrame()) this.unavailable(); })

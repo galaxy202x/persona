@@ -612,7 +612,7 @@ func (n *Node) waitCodexThread(ctx context.Context, pane, cwd, prompt string, be
 		SkipUpdateKeys: codexask.SkipUpdateKeys,
 		Sleep:          sleepCtx,
 		Now:            time.Now,
-		EvalSymlinks:   filepath.EvalSymlinks,
+		EvalSymlinks:   filepath.EvalSymlinks, SameDir: sameDir,
 		PaneIsCodex: func(ctx context.Context, pane string) bool {
 			agent, err := n.paneAgent(ctx, pane)
 			return err == nil && agent != nil && agent.Agent == "codex"
@@ -642,9 +642,7 @@ func (n *Node) leafFirstMessageRollouts(home string, by time.Time) []codexstart.
 // an approval's command above its "Yes, proceed" may say trust too.
 func codexTrustKeys(text string) []string { return codexstart.TrustKeys(text) }
 
-// codexNotLoggedIn is the refusal of a start that met Codex's sign-in screen (codexstart.SignInScreen). Its code is what the
-// hub words in the user's language and counts as the launcher's sign-in (launcher health's auth), never as a stalled
-// start.
+// codexNotLoggedIn is the refusal of a start that met Codex's sign-in screen (codexstart.SignInScreen). Its code is what the hub words in the user's language and counts as the launcher's sign-in (launcher health's auth), never as a stalled start.
 func codexNotLoggedIn() error {
 	return refusal(proto.CodeCodexNotLoggedIn, i18n.T(i18n.Default, "node-codex-start.not_logged_in"), nil)
 }

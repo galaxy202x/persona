@@ -30,7 +30,6 @@ type (
 	CyclePhase          = okrwire.CyclePhase
 	CycleStatus         = okrwire.CycleStatus
 	MetricDirection     = okrwire.MetricDirection
-	NoisePolicy         = okrwire.NoisePolicy
 	RatioScope          = okrwire.RatioScope
 	MetricSpec          = okrwire.MetricSpec
 	SeriesRole          = okrwire.SeriesRole
@@ -38,20 +37,13 @@ type (
 	ObservationQuality  = okrwire.ObservationQuality
 	RatioSnapshot       = okrwire.RatioSnapshot
 	Observation         = okrwire.Observation
-	AttributionState    = okrwire.AttributionState
-	Change              = okrwire.Change
-	AttributionEntry    = okrwire.AttributionEntry
+	TrendEntry          = okrwire.TrendEntry
 	MeasurementTrust    = okrwire.MeasurementTrust
 	TargetStatus        = okrwire.TargetStatus
-	BudgetStatus        = okrwire.BudgetStatus
-	BudgetAnomalyState  = okrwire.BudgetAnomalyState
-	ChangeSignificance  = okrwire.ChangeSignificance
-	AttributionStatus   = okrwire.AttributionStatus
 	Reconciliation      = okrwire.Reconciliation
 	BreakpointReason    = okrwire.BreakpointReason
 	Breakpoint          = okrwire.Breakpoint
 	DefinitionMigration = okrwire.DefinitionMigration
-	NoiseReport         = okrwire.NoiseReport
 	IsolatedGroup       = okrwire.IsolatedGroup
 	Result              = okrwire.Result
 
@@ -107,10 +99,6 @@ const (
 	QualitySuspect     = okrwire.QualitySuspect
 	QualityInvalid     = okrwire.QualityInvalid
 
-	StateVerifiedSelf     = okrwire.StateVerifiedSelf
-	StateVerifiedExternal = okrwire.StateVerifiedExternal
-	StateUnverified       = okrwire.StateUnverified
-
 	MeasurementMissing           = okrwire.MeasurementMissing
 	MeasurementTrusted           = okrwire.MeasurementTrusted
 	MeasurementProvisional       = okrwire.MeasurementProvisional
@@ -124,36 +112,9 @@ const (
 	TargetNotAchieved   = okrwire.TargetNotAchieved
 	TargetIncomparable  = okrwire.TargetIncomparable
 
-	BudgetNotConfigured = okrwire.BudgetNotConfigured
-	BudgetUnknown       = okrwire.BudgetUnknown
-	BudgetWithin        = okrwire.BudgetWithin
-	BudgetExceeded      = okrwire.BudgetExceeded
-
-	BudgetAnomalyNotConfigured      = okrwire.BudgetAnomalyNotConfigured
-	BudgetAnomalyUnknown            = okrwire.BudgetAnomalyUnknown
-	BudgetAnomalyNone               = okrwire.BudgetAnomalyNone
-	BudgetAnomalyPendingRetest      = okrwire.BudgetAnomalyPendingRetest
-	BudgetAnomalyPersistentExceeded = okrwire.BudgetAnomalyPersistentExceeded
-
-	SignificanceObserving       = okrwire.SignificanceObserving
-	SignificanceNormalJitter    = okrwire.SignificanceNormalJitter
-	SignificancePendingRetest   = okrwire.SignificancePendingRetest
-	SignificanceConfirmedChange = okrwire.SignificanceConfirmedChange
-	SignificanceNoChange        = okrwire.SignificanceNoChange
-	SignificanceIncomparable    = okrwire.SignificanceIncomparable
-
-	AttributionNone       = okrwire.AttributionNone
-	AttributionSelf       = okrwire.AttributionSelf
-	AttributionExternal   = okrwire.AttributionExternal
-	AttributionMixed      = okrwire.AttributionMixed
-	AttributionUnverified = okrwire.AttributionUnverified
-
-	BreakpointMissingSamples          = okrwire.BreakpointMissingSamples
-	BreakpointMissingIntermediate     = okrwire.BreakpointMissingIntermediate
-	BreakpointUntrustedObservation    = okrwire.BreakpointUntrustedObservation
-	BreakpointDefinitionMigration     = okrwire.BreakpointDefinitionMigration
-	BreakpointBranchReferenceConflict = okrwire.BreakpointBranchReferenceConflict
-	BreakpointRatioSnapshotMissing    = okrwire.BreakpointRatioSnapshotMissing
+	BreakpointMissingSamples       = okrwire.BreakpointMissingSamples
+	BreakpointUntrustedObservation = okrwire.BreakpointUntrustedObservation
+	BreakpointDefinitionMigration  = okrwire.BreakpointDefinitionMigration
 
 	GuidanceSilentObserving = okrwire.GuidanceSilentObserving
 	GuidanceDraftReady      = okrwire.GuidanceDraftReady

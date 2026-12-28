@@ -249,7 +249,7 @@ func TestRateNonRunningTransitionAndResume(t *testing.T) {
 					f.snapshots = nil
 					f.j.ConsecutiveProbeErr = 2
 				}
-				if err := m.poll(t.Context(), f, f.j, f.snapshots, now, false, nil); err != nil {
+				if err := m.poll(t.Context(), f, f.j, f, f.snapshots, now, false, nil); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -123,12 +123,10 @@ func (w *nodeStateWriter) enqueue(session string, state db.NodeSession) bool {
 // enqueueVersioned enqueues state if its (mgrEpoch, clientEpoch, clientVer) is not older than
 // the last accepted versioned put for session. N-1 callers omit clientEpoch/clientVer (0) and
 // remain accepted; equal versions on the same epoch remain accepted for idempotent reconnect resync.
+// The monotonic fence still runs and advances after the writer seals/exits so late shutdown-fallback
+// puts cannot overwrite newer committed state.
 func (w *nodeStateWriter) enqueueVersioned(session string, state db.NodeSession, mgrEpoch, clientEpoch, clientVer uint64) (owned, accepted bool) {
 	w.mu.Lock()
-	if w.exited {
-		w.mu.Unlock()
-		return false, false
-	}
 	prev, has := w.clientVer[session]
 	if has {
 		effMgr := mgrEpoch
@@ -139,8 +137,9 @@ func (w *nodeStateWriter) enqueueVersioned(session string, state db.NodeSession,
 			(effMgr == prev.mgrEpoch && ((clientEpoch > 0 && prev.clientEpoch > 0 && clientEpoch < prev.clientEpoch) ||
 				(clientEpoch == prev.clientEpoch && clientVer > 0 && clientVer < prev.clientVer)))
 		if stale {
+			owned = !w.exited
 			w.mu.Unlock()
-			return true, false
+			return owned, false
 		}
 	}
 	w.seq++
@@ -160,6 +159,10 @@ func (w *nodeStateWriter) enqueueVersioned(session string, state db.NodeSession,
 			w.pruneClientVersionsLocked(next.mgrEpoch)
 		}
 		w.clientVer[session] = next
+	}
+	if w.exited {
+		w.mu.Unlock()
+		return false, true
 	}
 	if p := w.pending[session]; p != nil {
 		mergePendingNodeState(&state, p.state)
@@ -508,7 +511,8 @@ func (m *Machine) persistNodeStateVersioned(session string, state db.NodeSession
 			w.run()
 		}()
 	})
-	if owned, _ := m.stateWriter.enqueueVersioned(session, state, mgrEpoch, clientEpoch, clientVer); owned {
+	owned, accepted := m.stateWriter.enqueueVersioned(session, state, mgrEpoch, clientEpoch, clientVer)
+	if owned || !accepted {
 		return
 	}
 	// The writer sealed/exited in the Machine-stop window. Keep this admitted last put instead of dropping it

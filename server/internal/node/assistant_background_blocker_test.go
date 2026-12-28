@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -50,7 +51,7 @@ func TestBusyRefusalDistinguishesBackgroundTasksTurnAndCompacting(t *testing.T) 
 	t.Run("background_tasks_only", func(t *testing.T) {
 		p := &assistantProc{
 			tasks: []string{longDesc, "tail server logs"},
-			taskDetails: []assistantBackgroundTask{
+			taskDetails: []proto.BackgroundTask{
 				{ID: "t1", Kind: proto.BackgroundTaskKindShell, Description: longDesc, StartedAt: started},
 				{ID: "t2", Kind: proto.BackgroundTaskKindMonitor, Description: "tail server logs", StartedAt: started.Add(5 * time.Minute)},
 			},
@@ -65,7 +66,7 @@ func TestBusyRefusalDistinguishesBackgroundTasksTurnAndCompacting(t *testing.T) 
 			if payload.BackgroundTasksCount != 2 || len(payload.BackgroundTasks) != 2 {
 				t.Fatalf("lang=%s tasks=%+v count=%d, want 2", lang, payload.BackgroundTasks, payload.BackgroundTasksCount)
 			}
-			if utf8.RuneCountInString(payload.BackgroundTasks[0].Description) > maxBlockingTaskDescRunes {
+			if utf8.RuneCountInString(payload.BackgroundTasks[0].Description) > subagentlife.BlockingDescRunes {
 				t.Fatalf("description not truncated: len=%d %q", utf8.RuneCountInString(payload.BackgroundTasks[0].Description), payload.BackgroundTasks[0].Description)
 			}
 			if !strings.HasSuffix(payload.BackgroundTasks[0].Description, "…") {

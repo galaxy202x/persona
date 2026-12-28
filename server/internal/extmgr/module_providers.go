@@ -136,6 +136,15 @@ func (h *Manager) signedMarketSpec(ctx context.Context) func(string) (string, bo
 	}
 }
 
+// installedOfficialPackage checks the signer recorded at installation against the official market's pins.
+// The installed record keeps its verified signer across catalog refreshes.
+func (h *Manager) installedOfficialPackage(ctx context.Context, rec extension.Record) bool {
+	return officialPackage(rec, func(id string) (string, bool) {
+		market, ok := h.moduleMarket(ctx, id)
+		return market.Spec, ok && market.ID == id
+	})
+}
+
 // An attached program retains its package's provenance. Callers handing
 // over credentials must separately require a local runtime.
 func officialPackage(rec extension.Record, specOf func(id string) (string, bool)) bool {

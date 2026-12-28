@@ -383,6 +383,8 @@ func (s *Service) AwaitOwner(ctx context.Context, ownerOpenID string, done func(
 	if !s.available() || s.getUserAuth() == nil || strings.TrimSpace(ownerOpenID) == "" {
 		return false
 	}
+	s.ownerBegin.Lock()
+	defer s.ownerBegin.Unlock()
 	_, ok := s.joinOwnerAsk(ctx, ownerOpenID, [][]string{{MeetingScope}}, done, 0)
 	return ok
 }
@@ -447,17 +449,21 @@ func (s *Service) joinOwnerAsk(ctx context.Context, ownerOpenID string, sets [][
 	}
 	s.ownerMu.Lock()
 	a := s.ownerAsk
-	if a == nil || a.owner != ownerOpenID || a.link != link {
-		a = &ownerAsk{link: link, owner: ownerOpenID, scopes: slices.Clone(askedScopes(p)), started: p.AuthStartedAt, expires: p.AuthExpiresAt, waiters: map[int]ownerWaiter{}}
+	if a != nil && a.owner == ownerOpenID && coversScopeSet(a.scopes, sets) && now.Add(left).Before(a.expires) {
 		id := s.addOwnerWaiterLocked(ctx, a, done)
-		s.startOwnerPollLocked(a, app, code, time.Duration(max(p.AuthInterval, registerInterval))*time.Second)
 		s.ownerMu.Unlock()
-		s.host.Logf("lark sync: polling the owner's meeting authorization again")
 		s.watchOwnerWaiter(ctx, a, id)
 		return a.link, true
 	}
+	if a != nil && !a.started.Before(p.AuthStartedAt) {
+		s.ownerMu.Unlock()
+		return "", false
+	}
+	a = &ownerAsk{link: link, owner: ownerOpenID, scopes: slices.Clone(askedScopes(p)), started: p.AuthStartedAt, expires: p.AuthExpiresAt, waiters: map[int]ownerWaiter{}}
 	id := s.addOwnerWaiterLocked(ctx, a, done)
+	s.startOwnerPollLocked(a, app, code, time.Duration(max(p.AuthInterval, registerInterval))*time.Second)
 	s.ownerMu.Unlock()
+	s.host.Logf("lark sync: polling the owner's meeting authorization again")
 	s.watchOwnerWaiter(ctx, a, id)
 	return a.link, true
 }

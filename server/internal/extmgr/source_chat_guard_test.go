@@ -6,12 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// putChannelAnchor seeds the persisted channel anchor the guard reads.
 func putChannelAnchor(t *testing.T, ms *memStore, machine, session, chatID string, previous ...map[string]any) {
 	t.Helper()
-	key := machine + "/" + session
 	entry := map[string]any{
 		"contribution": "larkx",
 		"chat_id":      chatID,
@@ -21,7 +23,7 @@ func putChannelAnchor(t *testing.T, ms *memStore, machine, session, chatID strin
 	if len(previous) > 0 {
 		entry["previous"] = previous
 	}
-	state := map[string]any{"channel_anchor": map[string]any{key: entry}}
+	state := map[string]any{"channel_anchor": map[string]any{machine + "/" + session: entry}}
 	if err := ms.PutSetting(context.Background(), channelsStateKey, state); err != nil {
 		t.Fatal(err)
 	}
@@ -35,124 +37,7 @@ func resultText(res proto.ToolResult) string {
 	return b.String()
 }
 
-func TestSourceChatSendRefusalBlocksSameChat(t *testing.T) {
-	ms := newMemStore()
-	putChannelAnchor(t, ms, "box", "sess-lark", "chat-779")
-	h := &Manager{store: ms}
-
-	// Bare larkx_send to the source chat is refused with the model instruction.
-	res, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-lark"},
-		"larkx_send", json.RawMessage(`{"chat":"chat-779","text":"hi"}`))
-	if !blocked || !res.IsError {
-		t.Fatalf("same-chat send = blocked=%v res=%+v, want error refusal", blocked, res)
-	}
-	if got := resultText(res); !strings.Contains(got, "自动发回该会话") {
-		t.Fatalf("refusal missing the exact instruction: %q", got)
-	}
-
-	// The folded wire form the AGY runtime actually sends is recognized too.
-	res, blocked = h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-lark"},
-		"persona_tool_call", json.RawMessage(`{"name":"larkx_send","arguments":{"chat":"chat-779"}}`))
-	if !blocked || !res.IsError {
-		t.Fatalf("folded same-chat send = blocked=%v res=%+v", blocked, res)
-	}
-
-	// A different chat is left to the normal gate.
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-lark"},
-		"larkx_send", json.RawMessage(`{"chat":"chat-other"}`)); blocked {
-		t.Fatal("send to another chat must not be blocked")
-	}
-
-	// Another session without an anchor is untouched.
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-other"},
-		"larkx_send", json.RawMessage(`{"chat":"chat-779"}`)); blocked {
-		t.Fatal("unrelated session must not be blocked")
-	}
-}
-
-func TestSourceChatSendRefusalBlocksDMByPeer(t *testing.T) {
-	ms := newMemStore()
-	putChannelAnchor(t, ms, "box", "sess-dm", "dm-chat")
-	h := &Manager{
-		store: ms,
-		larkxPeerUser: func(_ context.Context, chatID string) (string, bool, error) {
-			if chatID == "dm-chat" {
-				return "peer-9", true, nil
-			}
-			return "", false, nil
-		},
-	}
-
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-dm"},
-		"larkx_send_dm", json.RawMessage(`{"user":"peer-9"}`)); !blocked {
-		t.Fatal("larkx_send_dm to the source peer must be blocked")
-	}
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-dm"},
-		"larkx_send_dm", json.RawMessage(`{"user":"peer-other"}`)); blocked {
-		t.Fatal("larkx_send_dm to another person must not be blocked")
-	}
-}
-
-func TestSourceChatSendRefusalIgnoresPreviousDestinations(t *testing.T) {
-	ms := newMemStore()
-	// The conversation was re-targeted from chat-old to chat-new; chat-old lives
-	// only in Previous. A manual send to the old chat is a genuine cross-chat
-	// send and must keep the normal approval gate, while the current source is
-	// still protected.
-	putChannelAnchor(t, ms, "box", "sess-retarget", "chat-new",
-		map[string]any{"contribution": "larkx", "chat_id": "chat-old", "reply_to": "msg-old", "sequence": 1})
-	h := &Manager{store: ms}
-
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-retarget"},
-		"larkx_send", json.RawMessage(`{"chat":"chat-old"}`)); blocked {
-		t.Fatal("send to a Previous destination must not be hard-refused")
-	}
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-retarget"},
-		"larkx_send", json.RawMessage(`{"chat":"chat-new"}`)); !blocked {
-		t.Fatal("send to the current anchor chat must still be refused")
-	}
-}
-
-func TestSourceChatSendRefusalGroupSourceDoesNotResolveDMPeer(t *testing.T) {
-	ms := newMemStore()
-	putChannelAnchor(t, ms, "box", "sess-group", "group-chat")
-	h := &Manager{
-		store: ms,
-		// A group chat's inbox "sender" is the latest author, not a DM peer. The
-		// concrete resolver only returns peers for kind='dm' items; simulate
-		// that by returning not-found for the group chat.
-		larkxPeerUser: func(_ context.Context, chatID string) (string, bool, error) {
-			if chatID == "group-chat" {
-				return "", false, nil
-			}
-			return "peer-9", true, nil
-		},
-	}
-	// Without a proven DM peer, larkx_send_dm fails open to the approval gate
-	// rather than guessing that a group member is the source peer.
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-group"},
-		"larkx_send_dm", json.RawMessage(`{"user":"group-author"}`)); blocked {
-		t.Fatal("group source must not match larkx_send_dm against a chat author")
-	}
-	// The same group chat still blocks larkx_send by chat id.
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-group"},
-		"larkx_send", json.RawMessage(`{"chat":"group-chat"}`)); !blocked {
-		t.Fatal("same-group larkx_send must still be refused")
-	}
-}
-
-func TestSourceChatSendRefusalFailsOpenWithoutPeerMapping(t *testing.T) {
-	ms := newMemStore()
-	putChannelAnchor(t, ms, "box", "sess-dm2", "dm-chat")
-	h := &Manager{store: ms} // no peer resolver and a non-*db.DB store
-	// An unresolved DM peer cannot be proven equal: leave it to the approval gate.
-	if _, blocked := h.sourceChatSendRefusal(context.Background(), asker{machine: "box", session: "sess-dm2"},
-		"larkx_send_dm", json.RawMessage(`{"user":"peer-9"}`)); blocked {
-		t.Fatal("unresolved DM peer must fail open")
-	}
-}
-
-func TestCallConnectorGuardNeverOpensCard(t *testing.T) {
+func TestCallConnectorGuardNeverOpensCardForText(t *testing.T) {
 	ms := newMemStore()
 	putChannelAnchor(t, ms, "box", "sess-card", "chat-card")
 	cards := 0
@@ -171,5 +56,102 @@ func TestCallConnectorGuardNeverOpensCard(t *testing.T) {
 	}
 	if cards != 0 {
 		t.Fatalf("a phone approval was requested %d times despite the hard refusal", cards)
+	}
+	if got := resultText(res); !strings.Contains(got, "只传") && !strings.Contains(got, "image") {
+		t.Fatalf("refusal must explain the media-only path: %q", got)
+	}
+}
+
+type larkxMediaTestConnector struct {
+	doArgs []json.RawMessage
+}
+
+func (*larkxMediaTestConnector) ID() string   { return "larkx" }
+func (*larkxMediaTestConnector) Name() string { return "LarkX" }
+func (*larkxMediaTestConnector) Manifest() connector.Manifest {
+	return connector.Manifest{
+		Capabilities:  []connector.Capability{connector.CapStatus, connector.CapActions},
+		ConfirmAlways: []string{"larkx_*"},
+	}
+}
+func (*larkxMediaTestConnector) Status(context.Context) connector.Status {
+	return connector.Status{State: connector.StateOK}
+}
+func (*larkxMediaTestConnector) Actions() []proto.Tool {
+	return []proto.Tool{{Name: "larkx_send"}, {Name: "larkx_send_dm"}}
+}
+func (*larkxMediaTestConnector) Describe(_ context.Context, name string, _ json.RawMessage) (connector.Action, string, error) {
+	return connector.Action{Name: name, Visible: "chat"}, "send", nil
+}
+func (c *larkxMediaTestConnector) Do(_ context.Context, _ string, args json.RawMessage) (string, error) {
+	c.doArgs = append(c.doArgs, args)
+	return "ok", nil
+}
+
+// A textless media send passes the duplicate guard, backfills the source topic,
+// and still goes through the normal prepared phone confirmation; approval
+// applies the exact backfilled payload hash.
+func TestCallConnectorGuardAllowsMediaAndOpensCard(t *testing.T) {
+	h := newTestManager(t)
+	ms := newMemStore()
+	putChannelAnchor(t, ms, "box", "sess-card-media", "chat-card")
+	h.store = ms
+	h.connectors = h.newConnectors(nil)
+	larkx := &larkxMediaTestConnector{}
+	if err := h.addConnector(larkx); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedIX proto.Interaction
+	var capturedOp approval.Operation
+	prepared := 0
+	h.opts.AskPrepared = func(_ context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error) {
+		prepared++
+		capturedIX, capturedOp = ix, op
+		return approval.Outcome{Clarifying: true, Text: approval.WaitingText}, nil
+	}
+	h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+		t.Fatal("Ask must not run when AskPrepared is wired")
+		return proto.Resolution{}, nil
+	}
+
+	res := h.callConnector(context.Background(), asker{machine: "box", session: "sess-card-media"},
+		"persona_tool_call", json.RawMessage(`{"name":"larkx_send","arguments":{"chat":"chat-card","image":"/tmp/a.png"}}`))
+	if res.IsError {
+		t.Fatalf("clarifying result expected, got error %+v", res)
+	}
+	if prepared != 1 {
+		t.Fatalf("media-only send must reach the normal confirmation, prepared=%d", prepared)
+	}
+	if capturedIX.ToolName != "larkx_send" {
+		t.Fatalf("fold envelope must resolve to the inner tool, got %q", capturedIX.ToolName)
+	}
+	var input struct {
+		ReplyTo string `json:"reply_to"`
+		Image   string `json:"image"`
+	}
+	if err := json.Unmarshal(capturedIX.ToolInput, &input); err != nil {
+		t.Fatalf("card input not JSON: %v (%s)", err, capturedIX.ToolInput)
+	}
+	if input.ReplyTo != "msg-1" || input.Image != "/tmp/a.png" {
+		t.Fatalf("card input must carry image and source reply_to, got %s", capturedIX.ToolInput)
+	}
+
+	allow := true
+	if _, err := capturedOp.Apply(context.Background(), proto.Resolution{Allow: &allow}); err != nil {
+		t.Fatalf("approved media send must apply, got %v", err)
+	}
+	if len(larkx.doArgs) != 1 {
+		t.Fatalf("Do calls = %d, want 1", len(larkx.doArgs))
+	}
+	var sent struct {
+		ReplyTo string `json:"reply_to"`
+		Image   string `json:"image"`
+	}
+	if err := json.Unmarshal(larkx.doArgs[0], &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.ReplyTo != "msg-1" || sent.Image != "/tmp/a.png" {
+		t.Fatalf("connector received %s", larkx.doArgs[0])
 	}
 }

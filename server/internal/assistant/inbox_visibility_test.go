@@ -599,7 +599,7 @@ func TestInboxVisibilityAgentStartFreshVisibility(t *testing.T) {
 			fresh.Agent.ReadProfile = tc.readProfile
 			setInboxConfigQueue(h, fresh)
 			before := len(conversationStarts(h.f))
-			_, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, tc.prompt, record.ReplyPolicyContentVersion(it), "review12-turn")
+			_, _, err := h.Service.startInboxAgentAuthorized(context.Background(), cfg, it, tc.prompt, record.ReplyPolicyContentVersion(it), "review12-turn", h.Service.settings(t.Context()).MachineID)
 			if tc.allow {
 				if starts := conversationStarts(h.f); err != nil || len(starts) != before+1 || !strings.Contains(starts[len(starts)-1]["text"].(string), tc.prompt) {
 					t.Fatalf("positive control: err=%v starts=%+v", err, starts)

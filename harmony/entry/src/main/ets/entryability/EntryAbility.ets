@@ -18,11 +18,13 @@ import { rpc } from '@kit.IPCKit';
 import { window } from '@kit.ArkUI';
 import { Strings, tr } from '../design/Strings';
 import { ClientModel, client } from '../models/ClientModel';
+import { NavigationContext } from '../models/NavigationContext';
 import { TranscriptModel } from '../models/TranscriptModel';
 import { nativeNotifications, NOTIFICATION_ACTION } from '../platform/NativeNotifications';
 import { LIVE_VIEW_ACTION, nativeLiveView } from '../platform/NativeLiveView';
 import { LIVE_VIEW_BACKGROUND_GRACE_MS, parseLiveViewOpenRoute } from '../core/FleetLiveState';
 import { Wire } from '../models/Wire';
+import { sessionRouteOwner } from '../core/SessionRouteOwner';
 import { AgentViewCore } from '../models/AgentViews';
 import { clearAgentListSortCaches, nativeAgentViews } from '../core/AgentListAdapter';
 import {
@@ -120,8 +122,8 @@ export default class EntryAbility extends UIAbility {
   private consumingShareHandoff: boolean = false;
   private shareLeaseTimer: number = -1;
   private pendingShareHandoffRecheck: boolean = false;
-  private drainingWidgetToggles: boolean = false;
-  private reconcilingBackgroundFlag: boolean = false;
+  private drainingWidgetOwner: string = '';
+  private reconcilingOwner: string = '';
   private pushInvalidationCoordinator: PushInvalidationCoordinator = new PushInvalidationCoordinator();
   private lastColdStartMs: number = 0;
   private unsubscribeNet: (() => void) | undefined;
@@ -275,7 +277,19 @@ export default class EntryAbility extends UIAbility {
     nativeDesktopStatusBar.initialize(this.context).catch(() => {});
     nativeHomeShortcuts.loadRecentChats(this.context).catch(() => {});
     phoneTextSize.attach(this.context);
-    nativeTemplateStore.load(this.context);
+    if (typeof nativeTemplateStore.loadAsync === 'function') {
+      nativeTemplateStore.loadAsync(this.context).catch(() => {});
+    } else {
+      nativeTemplateStore.load(this.context);
+    }
+    if (typeof client.archiveStore?.bindContext === 'function') {
+      client.archiveStore.bindContext(this.context);
+    }
+    if (typeof NavigationContext.setTransitionWindowHandler === 'function') {
+      NavigationContext.setTransitionWindowHandler((idleMs: number): void => {
+        perf.harmonyPerfMonitor.beginWindow(idleMs);
+      });
+    }
     nativeHandPreference.attach(this.context).catch(() => {});
     try {
       this.callee.on('refreshWidget', (_data: rpc.MessageSequence): rpc.Parcelable => {
@@ -348,22 +362,37 @@ export default class EntryAbility extends UIAbility {
     if (checkHandoff || this.pendingShareHandoffToken) this.consumeShareHandoffOnResume();
   }
   private reconcileBackgroundWorkOnResume(): void {
-    if (!client.ready) return;
-    if (client.connected && !this.reconcilingBackgroundFlag) {
-      this.reconcilingBackgroundFlag = true;
+    if (this.destroyed || this.mockWindow || !client.ready) return;
+    const owner = (): string => JSON.stringify([
+      this.lifecycle,
+      typeof client.connectionGeneration === 'function' ? client.connectionGeneration() : 0,
+      client.profile?.id || '',
+      client.profile?.manager || '',
+      client.demo
+    ]);
+    const captured = owner();
+    if (client.connected && !client.demo && this.reconcilingOwner !== captured) {
+      this.reconcilingOwner = captured;
+      const current = (): boolean => !this.destroyed && !this.mockWindow && client.ready && client.connected &&
+        this.reconcilingOwner === captured && owner() === captured;
       nativeWorkScheduler.peekReconcileNeededOnResume(this.context).then(async (flag): Promise<void> => {
-        if (flag && flag.pendingCount > 0 && client.ready && client.connected) {
+        if (flag && flag.pendingCount > 0 && current()) {
           await client.reconcileWrites();
-          await nativeWorkScheduler.clearReconcileNeededOnResume(this.context);
+          if (current()) await nativeWorkScheduler.clearReconcileNeededOnResume(this.context, flag, current);
         }
-      }).catch(() => {}).finally((): void => {
-        this.reconcilingBackgroundFlag = false;
+      }).catch((error: Error): void => {
+        // An unacknowledged flag is retried on the next resume.
+        if (current() && typeof client.reportError === 'function') client.reportError(error);
+      }).finally((): void => {
+        if (this.reconcilingOwner === captured) this.reconcilingOwner = '';
       });
     }
-    if ((client.connected || client.demo) && !this.drainingWidgetToggles) {
-      this.drainingWidgetToggles = true;
-      drainPendingWidgetTodoToggles(this.context, client).catch(() => {}).finally((): void => {
-        this.drainingWidgetToggles = false;
+    if ((client.connected || client.demo) && this.drainingWidgetOwner !== captured) {
+      this.drainingWidgetOwner = captured;
+      drainPendingWidgetTodoToggles(this.context, client).catch((error: Error): void => {
+        if (!this.destroyed && owner() === captured && typeof client.reportError === 'function') client.reportError(error);
+      }).finally((): void => {
+        if (this.drainingWidgetOwner === captured) this.drainingWidgetOwner = '';
       });
     }
   }
@@ -413,8 +442,12 @@ export default class EntryAbility extends UIAbility {
       }
       this.shareGeneration++;
       // Legacy shortcuts also go through the shared card alias checks in parseHomeLaunchWant.
-      const cachedRecents = readCachedRecentChatShortcutsSync(this.context);
+      // Only read cached recent shortcuts synchronously when the incoming Want is actually an
+      // OPEN_CHAT shortcut missing explicit machine/session routing; skip disk IPC on normal launch.
       const rawShortcutAction = Wire.text(params, 'personaShortcutAction') || (want.action || '');
+      const needsCachedRecents = rawShortcutAction === SHORTCUT_ACTION_OPEN_CHAT &&
+        (!Wire.text(params, 'machine') || !Wire.text(params, 'session'));
+      const cachedRecents = needsCachedRecents ? readCachedRecentChatShortcutsSync(this.context) : [];
       if (
         rawShortcutAction === SHORTCUT_ACTION_OPEN_CHAT &&
         !Wire.text(params, 'machine') &&
@@ -687,21 +720,33 @@ export default class EntryAbility extends UIAbility {
     let working = 0;
     let unread = 0;
     let topTitle = '';
+    let topProfile = '';
     let topManager = '';
     let topMachine = '';
     let topSession = '';
+    const profileId = model.profile?.id || '';
+    const profileManager = model.profile?.manager || '';
     for (const row of rows) {
       if (row.kind !== 'session') continue;
-      const data = row.data();
+      const data = row.readData();
       if (Wire.bool(data, 'archived') || Wire.bool(data, 'assistant') || Wire.bool(data, 'hidden_by_directory')) continue;
       const rawState = row.state || Wire.text(data, 'status');
       if (Wire.bool(data, 'needs_you') || rawState === 'needs_you' || rawState === 'blocked') {
         needsYou++;
         if (!topTitle) {
           topTitle = row.title || Wire.text(data, 'title') || row.id;
-          topManager = row.manager || model.profile?.manager || '';
-          topMachine = row.machine;
-          topSession = row.session || row.id;
+          const target = sessionRouteOwner(
+            row.group,
+            row.manager || Wire.text(data, 'manager', Wire.text(data, 'manager_id')),
+            profileId,
+            profileManager
+          );
+          topProfile = target.profile;
+          topManager = target.manager;
+          if (target.profile === profileId || target.manager) {
+            topMachine = row.machine;
+            topSession = row.session || row.id;
+          }
         }
       } else if (Wire.bool(data, 'working') || rawState === 'working' || rawState === 'running') {
         working++;
@@ -710,13 +755,14 @@ export default class EntryAbility extends UIAbility {
       }
     }
     nativeFloatWindow.updatePulseSummary({
-      hubId: model.profile?.id || (model.demo ? 'demo' : ''),
+      hubId: profileId || (model.demo ? 'demo' : ''),
       scope: typeof model.scope === 'function' ? model.scope() : '',
       connected: model.connected || model.demo,
       needsYou: needsYou,
       working: working,
       unread: unread,
       topPendingTitle: topTitle,
+      topPendingProfile: topProfile,
       topPendingManager: topManager,
       topPendingMachine: topMachine,
       topPendingSession: topSession
@@ -733,16 +779,28 @@ export default class EntryAbility extends UIAbility {
       const rows = client.directoryReady && client.directorySessions.length ? client.directorySessions : client.sessions;
       const urgent = rows.find((row) => {
         if (row.kind !== 'session') return false;
-        const data = row.data();
+        const data = row.readData();
         if (Wire.bool(data, 'archived') || Wire.bool(data, 'assistant') || Wire.bool(data, 'hidden_by_directory')) return false;
         const rawState = row.state || Wire.text(data, 'status');
         return Wire.bool(data, 'needs_you') || rawState === 'needs_you' || rawState === 'blocked';
       });
       if (urgent && urgent.machine) {
-        const owner = client.directoryOwnerFor(urgent) || client;
+        const urgentData = urgent.readData();
+        const profileId = client.profile?.id || '';
+        const profileManager = client.profile?.manager || '';
+        const owner = sessionRouteOwner(
+          urgent.group,
+          urgent.manager || Wire.text(urgentData, 'manager', Wire.text(urgentData, 'manager_id')),
+          profileId,
+          profileManager
+        );
+        if (owner.profile !== profileId && !owner.manager) {
+          client.openXiaoYiRoute(JSON.stringify(Wire.payload(['dest'], ['agents'])));
+          return;
+        }
         this.pendingNotification = Wire.payload(
           ['profile', 'manager', 'machine', 'session'],
-          [owner.profile.id || client.profile.id, owner.profile.manager || client.profile.manager, urgent.machine, urgent.session || urgent.id]
+          [owner.profile, owner.manager, urgent.machine, urgent.session || urgent.id]
         );
         this.dispatchNotification();
       } else {
@@ -856,7 +914,8 @@ export default class EntryAbility extends UIAbility {
     if (!message.profile || !client.profile?.id || message.profile !== client.profile.id) {
       return;
     }
-    if (message.manager && client.profile?.manager && message.manager !== client.profile.manager) {
+    const activeManager = client.profile?.manager || '';
+    if (message.manager && message.manager !== activeManager) {
       return;
     }
     if (message.fleet) {
@@ -900,6 +959,7 @@ export default class EntryAbility extends UIAbility {
     );
   }
   onWindowStageDestroy(): void {
+    NavigationContext.flushPendingSaves();
     this.contentLoadToken++;
     try { perf.harmonyPerfMonitor.markContentLoading(); } catch (_) {}
     this.stage = undefined;
@@ -921,7 +981,11 @@ export default class EntryAbility extends UIAbility {
     nativeHarmonyShare.resume();
   }
   onBackground(): void {
+    NavigationContext.flushPendingSaves();
     try { perf.harmonyPerfMonitor.onBackground(); } catch (_) {}
+    if (typeof activeRecordingsStore.setForeground === 'function') {
+      activeRecordingsStore.setForeground(false);
+    }
     nativeEnvironment.foreground = false;
     if (this.mockWindow) return;
     try { harmonyNetworkTelemetry.onBackground(); } catch (_) {}
@@ -952,6 +1016,9 @@ export default class EntryAbility extends UIAbility {
   }
   onForeground(): void {
     try { perf.harmonyPerfMonitor.onForeground(this.stage); } catch (_) {}
+    if (typeof activeRecordingsStore.setForeground === 'function') {
+      activeRecordingsStore.setForeground(true);
+    }
     nativeEnvironment.foreground = true;
     if (this.mockWindow) return;
     try { harmonyNetworkTelemetry.onForeground(); } catch (_) {}
@@ -976,6 +1043,10 @@ export default class EntryAbility extends UIAbility {
     deviceFeatures.foreground().catch(() => {});
   }
   onDestroy(): void {
+    NavigationContext.flushPendingSaves();
+    if (typeof NavigationContext.setTransitionWindowHandler === 'function') {
+      NavigationContext.setTransitionWindowHandler(undefined);
+    }
     try { perf.harmonyPerfMonitor.dispose(); } catch (_) {}
     this.destroyed = true;
     if (this.mockWindow) this.closeMockWindow();

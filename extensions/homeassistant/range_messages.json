@@ -1,0 +1,20 @@
+{
+  "en": {
+    "scope": "This report uses recorded states until the next update. Range limits are inclusive. Only measured time contributes to the average.",
+    "gaps": "Some time is unknown. Missing coverage cannot establish a reading or an appliance state.",
+    "joint": "On and off describe reported appliance states. Overlap alone cannot establish cause or energy use.",
+    "hold": "Readings older than the requested hold time count as unknown until the next reported update."
+  },
+  "zh-Hans": {
+    "scope": "每条记录持续到下次更新。上下限本身算在范围内，平均值只按有效读数覆盖的时间计算。",
+    "gaps": "部分时段的数据未知。缺少记录时无法确定传感器读数或电器状态。",
+    "joint": "开关状态来自电器记录。仅凭时间重合无法判断因果关系或耗电量。",
+    "hold": "读数超过指定的有效时长后，在下次记录前按未知处理。"
+  },
+  "ja": {
+    "scope": "記録された状態は次の更新まで続くものとします。上下限を範囲に含め、有効な測定時間だけで平均を計算します。",
+    "gaps": "一部の時間帯は不明です。記録がない場合、センサーの値や機器の状態を判断できません。",
+    "joint": "オンとオフは機器が報告した状態です。時間の重なりだけでは因果関係や消費電力は分かりません。",
+    "hold": "指定された有効時間を過ぎた測定値は、次の更新まで不明として扱います。"
+  }
+}

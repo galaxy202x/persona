@@ -1,26 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  appCommands,
-  closePalette,
-  commandKeys,
-  contextCommands,
-  filterCommands,
-  getPalette,
-  IDLE_PANES,
-  inboxHits,
-  orderGroups,
-  palettePlaces,
-  placeHits,
-  type PlaceInput,
-  openPalette,
-  parseQuery,
-  registerContextCommands,
-  setPaletteQuery,
-  terminalHits,
-  togglePalette,
-  type MachinePanes,
-  type PaletteCommand,
-} from "./palette";
+import { appCommands, closePalette, commandKeys, contextCommands, filterCommands, getPalette, palettePlaces, type PlaceInput, openPalette, parseQuery, registerContextCommands, setPaletteQuery, togglePalette, type PaletteCommand } from "./palette";
+import { IDLE_PANES, inboxHits, orderGroups, placeHits, terminalHits, type MachinePanes } from "./palette-search";
 import { bindingsOf } from "./shortcuts";
 import { SCOPE_LABEL, SHORTCUTS } from "./shortcut-catalog";
 import { buildTerminalTree, type PanesResponse } from "./terminals";

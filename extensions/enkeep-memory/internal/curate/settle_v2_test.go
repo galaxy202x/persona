@@ -703,11 +703,26 @@ func TestFastFactCorrectionGuards(t *testing.T) {
 		{"c4 derived assistant row", "career.level", "synth-level-n", []entry.Evidence{
 			wp14Evidence(entry.SrcAssistant, "chats/suite-b-ai", "2026-12-05", 1, "", "assistant",
 				func(ev *entry.Evidence) { ev.Authority = entry.AuthAIInferred })}, 0},
-		{"c2 with chg qualifies", "career.level", "synth-level-n", []entry.Evidence{
-			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-chg", "2026-12-05", 2, func(ev *entry.Evidence) { ev.Chg = true })}, 1},
-		{"c1 direct correction qualifies", "career.level", "synth-level-o", []entry.Evidence{
-			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-c1", "2026-12-05", 3,
-				func(ev *entry.Evidence) { ev.Authority = entry.AuthDirectSelfCorrection })}, 1},
+		{"c2 with chg but empty quote fails closed", "career.level", "synth-level-n", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-chg-empty", "2026-12-05", 2, func(ev *entry.Evidence) { ev.Chg = true })}, 0},
+		{"c2 with chg and plain quote fails closed", "career.level", "synth-level-n", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-chg-plain", "2026-12-05", 2, func(ev *entry.Evidence) {
+				ev.Chg = true
+				ev.Quote = "Prefer dry cedar crates for bulb storage."
+			})}, 0},
+		{"c1 with empty quote fails closed", "career.level", "synth-level-o", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-c1-empty", "2026-12-05", 3,
+				func(ev *entry.Evidence) { ev.Authority = entry.AuthDirectSelfCorrection })}, 0},
+		{"c2 with chg and fact-change quote qualifies", "career.level", "synth-level-n", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-chg", "2026-12-05", 2, func(ev *entry.Evidence) {
+				ev.Chg = true
+				ev.Quote = "我的职级现在是 synth-level-n"
+			})}, 1},
+		{"c1 direct correction with verifiable cue qualifies", "career.level", "synth-level-o", []entry.Evidence{
+			wp14R1SelfRow(entry.SrcChat, "chats/suite-b-c1", "2026-12-05", 3, func(ev *entry.Evidence) {
+				ev.Authority = entry.AuthDirectSelfCorrection
+				ev.Quote = "不是 synth-level-m，改成 synth-level-o"
+			})}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -762,8 +777,10 @@ func TestFastCorrectionModeGate(t *testing.T) {
 	const now = "2026-12-05T08:00:00Z"
 	base := wp14R1BaseState()
 	staged := wp14R1StagedSlot("e-suite-b-gate-new", "career.level", "synth-level-n",
-		wp14R1SelfRow(entry.SrcChat, "chats/suite-b-gate", "2026-12-05", 1,
-			func(ev *entry.Evidence) { ev.Chg = true }))
+		wp14R1SelfRow(entry.SrcChat, "chats/suite-b-gate", "2026-12-05", 1, func(ev *entry.Evidence) {
+			ev.Chg = true
+			ev.Quote = "我的职级改为 synth-level-n"
+		}))
 
 	cShadow, _ := newCurator(t, nil, "review")
 	cShadow.Cfg.SettleV2 = SettleV2Shadow

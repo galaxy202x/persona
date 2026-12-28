@@ -13,7 +13,8 @@ import type { AssistantView } from "../../lib/extension-wire";
 import { loadFeed, type FeedItem } from "../../lib/feed";
 import { loadPages } from "../../lib/lazy-page";
 import { reset } from "../../lib/store";
-import { openedSummary, requestSummaryTray, summaryCard, summaryCount, summaryIsNew, summaryStatus } from "../../lib/summary-card";
+import { openedSummary, requestSummaryTray, summaryCard, summaryCount, summaryIsNew } from "../../lib/summary-card";
+import { summaryStatus } from "../shell/overlays/AssistantTrayContents";
 import { AssistantActionBar, FeedLineView } from "./Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

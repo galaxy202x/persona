@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -95,7 +94,7 @@ func newReturnBench(t *testing.T, device string, capture *recordingwire.MeetingC
 	b := &returnBench{store: store, host: &returnHost{notify: assistantwire.NotifyResult{OK: true, Devices: &devices}}}
 	ports := &Ports{knowledge: c5eKnowledge{engine: &kb.Engine{Store: store}}}
 	runtime := NewRecordingRuntime(true, WriterCandidate, ports)
-	ports = ports.WithC5c2Assistant(b.host).WithRoomHost(moduleswitch.Set{},
+	ports = ports.WithC5c2Assistant(b.host).WithRoomHost(
 		func(context.Context) i18n.Lang { return i18n.En }, nil, func() *RecordingRuntime { return runtime })
 	b.capture, b.backend = runtime.Capture(), &c5c2Backend{ports: ports}
 	return b

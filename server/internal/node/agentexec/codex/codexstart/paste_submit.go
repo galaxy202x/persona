@@ -3,9 +3,11 @@ package codexstart
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -16,9 +18,27 @@ const PasteShowMax = 30 * time.Second
 // boxTailRows is how many rows a box must show of a message's end for boxEndShown.
 const boxTailRows = 8
 
-// PasteShowWait computes how long PasteSubmit waits for the composer to display text.
-func PasteShowWait(text string, base, perRune time.Duration) time.Duration {
-	return min(base+time.Duration(len([]rune(text)))*perRune, PasteShowMax)
+// PasteTiming is how a send pastes into Codex's box. The zero value leaves the paste and its Enter to the host's prompt.
+// It is an alias of an unexported struct, as the ports below.
+type PasteTiming = pasteTiming
+
+type pasteTiming struct {
+	// Waits: the send pastes and presses Enter itself, once the box shows the paste. Only where a terminal hands a
+	// program a paste as key presses (Windows' ConPTY); elsewhere it delivers the paste whole.
+	Waits bool
+	// ShowBase is how long the box may take to show a paste, and PerRune the time added for each character of it.
+	ShowBase, PerRune time.Duration
+}
+
+// DefaultPasteTiming is this system's: Windows took about 0.8 ms a character to show a paste of 800 (Orca 1.4.287,
+// Codex 0.164); twice that keeps room for a busier machine.
+func DefaultPasteTiming() PasteTiming {
+	return PasteTiming{Waits: runtime.GOOS == "windows", ShowBase: 2 * time.Second, PerRune: 2 * time.Millisecond}
+}
+
+// ShowWait is how long PasteSubmit waits for the composer to display text.
+func (t pasteTiming) ShowWait(text string) time.Duration {
+	return min(t.ShowBase+time.Duration(len([]rune(text)))*t.PerRune, PasteShowMax)
 }
 
 // PasteSubmitPorts are the node-owned terminal/clock boundaries PasteSubmit needs.
@@ -153,6 +173,23 @@ func TypeAndSubmit(ctx context.Context, pane, text string, shows func(draft, pas
 		p.OnError(pane, err)
 	}
 	return p.Uncertain(err)
+}
+
+// SubmitQuestionReply submits an answer after the caller has checked the composer.
+// Herdr Core only supports whole prompts; an ambiguous prompt must never be retried
+// with separate paste or Enter operations. Other hosts keep their checked paste.
+func SubmitQuestionReply(ctx context.Context, pane, text string,
+	typeReply func(context.Context, string, string, func(string, string) bool) error,
+	prompt func(context.Context, string, string) error,
+	refusal, uncertain func(error) error) error {
+	if host.ParsePane(pane).Kind != host.HerdrCore {
+		return typeReply(ctx, pane, text, BoxShows)
+	}
+	err := prompt(ctx, pane, text)
+	if refused := refusal(err); refused != nil {
+		return refused
+	}
+	return uncertain(err)
 }
 
 // ConfirmSubmittedPorts are the node-owned terminal/clock boundaries ConfirmSubmitted needs.

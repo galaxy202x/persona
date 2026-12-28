@@ -184,7 +184,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		// task-workspace, task, todo, voice
 		"workspace_decisions_batch", "workspace_directions", "workspace_hierarchy_set",
 		"workspace_merge", "workspace_okr_artifact_ingest", "workspace_okr_controls_set", "workspace_okr_cycle_rollover", "workspace_okr_cycle_save",
-		"workspace_okr_guidance_propose", "workspace_okr_observation_record", "workspace_okr_proposal_decide",
+		"workspace_okr_guidance_propose", "workspace_okr_key_result_update", "workspace_okr_observation_record", "workspace_okr_proposal_decide",
 		"workspace_reorganize", "workspace_retitle", "workspace_split",
 		"task_complete", "task_create", "task_decisions", "task_delete", "task_reopen", "task_update",
 		"concern_report", "todo_complete", "todo_create", "todo_decision_add",

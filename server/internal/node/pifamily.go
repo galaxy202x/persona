@@ -78,7 +78,7 @@ func (n *Node) ompFallbackPanes() []familyPane {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var out []familyPane
-	for id, a := range n.agents {
+	for id, a := range n.panes.Agents() {
 		if a.PaneID == "" || a.Agent != ompAgent || validID(id) {
 			continue // a real session: its row is the session's, not the pane's
 		}
@@ -92,21 +92,18 @@ func (n *Node) ompFallbackPanes() []familyPane {
 // host has reported its pane: without one the pane's fallback id (omp-w1-p2) is returned instead.
 var piFamilyIDGrace = 8 * time.Second
 
-// paneAlias is a fallback row id (omp-w1-p2) and the pane it is the row of.
-type paneAlias struct{ id, pane string }
-
 // resolveAlias turns a fallback row id a client opened (or sent to) into the session its pane turned out to run.
 func (n *Node) resolveAlias(id string) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if a, ok := n.idAlias[id]; ok {
-		return a.id
+	if resolved, ok := n.panes.Alias(id); ok {
+		return resolved
 	}
 	return id
 }
 
 // resolveSessionAlias extends resolveAlias for gone agy pane placeholder rows (agy-<workspace>-<pane>): once the pane
-// is no longer live in n.agents, reads/sends/watch/info resolve via n.agyShown to the companion's agy-<conversation>
+// is no longer a live row, reads/sends/watch/info resolve via n.agyShown to the companion's agy-<conversation>
 // row. Close/retire/stop stay on the gone pane id so they never archive the companion conversation by accident.
 func (n *Node) resolveSessionAlias(method, id string) string {
 	if resolved := n.resolveAlias(id); resolved != id {
@@ -121,7 +118,7 @@ func (n *Node) resolveSessionAlias(method, id string) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if _, live := n.agents[id]; live {
+	if _, live := n.panes.AgentOK(id); live {
 		return id
 	}
 	if shown, ok := n.agyShown[id]; ok && shown.Conversation() != "" {

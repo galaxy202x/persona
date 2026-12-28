@@ -1,7 +1,7 @@
 // "Published pages": tokenless hub-admin overview, global kill switch (pause/resume),
 // and audited force-offline controls for published static sites (docs/server/web-publishing.md).
 // Hub administrators intentionally never see published URLs, raw tokens, or token hashes.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { Button, Dialog, cx, toast } from "../../ui/atoms";
 import { SearchField } from "../../ui/SearchField";
@@ -66,6 +66,20 @@ export function PublishedPages() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
+  const mountedRef = useRef(true);
+  const pauseBusyRef = useRef(false);
+  const revokeBusyRef = useRef(false);
+  const deleteBusyRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pauseBusyRef.current = false;
+      revokeBusyRef.current = false;
+      deleteBusyRef.current = false;
+    };
+  }, []);
+
   const refused = load.error instanceof AdminError && load.error.code === "member_hub";
   const member = refused || mesh?.role === "member";
   const data = load.data;
@@ -96,47 +110,58 @@ export function PublishedPages() {
   }, [items, statusFilter, query]);
 
   const handleConfirmPause = async () => {
+    if (pauseBusyRef.current || !mountedRef.current) return;
+    pauseBusyRef.current = true;
     setPauseBusy(true);
     setPauseError("");
     try {
       const res = await setAdminArtifactsPause(true, pauseReason.trim());
+      if (!mountedRef.current) return;
       load.set((cur) => (cur ? { ...cur, paused: res.paused, pause_reason: res.pause_reason, pause_updated_at: res.pause_updated_at } : cur));
       setPauseOpen(false);
       setPauseReason("");
       toast(t("admin-pages-published.paused_toast"), "ok");
     } catch (e) {
-      setPauseError(errorText(e));
+      if (mountedRef.current) setPauseError(errorText(e));
     } finally {
-      setPauseBusy(false);
+      pauseBusyRef.current = false;
+      if (mountedRef.current) setPauseBusy(false);
     }
   };
 
   const handleResume = async () => {
+    if (pauseBusyRef.current || !mountedRef.current) return;
+    pauseBusyRef.current = true;
     setPauseBusy(true);
     try {
       const res = await setAdminArtifactsPause(false, "");
+      if (!mountedRef.current) return;
       load.set((cur) => (cur ? { ...cur, paused: res.paused, pause_reason: res.pause_reason, pause_updated_at: res.pause_updated_at } : cur));
       toast(t("admin-pages-published.resumed_toast"), "ok");
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current) toast(errorText(e), "error");
     } finally {
-      setPauseBusy(false);
+      pauseBusyRef.current = false;
+      if (mountedRef.current) setPauseBusy(false);
     }
   };
 
   const handleConfirmRevoke = async () => {
-    if (!revoking || !revokeReason.trim()) return;
+    if (revokeBusyRef.current || !mountedRef.current || !revoking || !revokeReason.trim()) return;
+    revokeBusyRef.current = true;
+    const targetId = revoking.artifact_id;
     setRevokeBusy(true);
     setRevokeError("");
     try {
-      const res = await revokeAdminArtifact(revoking.artifact_id, revokeReason.trim());
+      const res = await revokeAdminArtifact(targetId, revokeReason.trim());
+      if (!mountedRef.current) return;
       const now = new Date().toISOString();
       load.set((cur) => {
         if (!cur) return cur;
         return {
           ...cur,
           artifacts: cur.artifacts.map((a) =>
-            a.artifact_id === revoking.artifact_id
+            a.artifact_id === targetId
               ? {
                 ...a,
                 status: "revoked",
@@ -154,22 +179,26 @@ export function PublishedPages() {
       setRevokeReason("");
       toast(t("admin-pages-published.revoked_toast"), "ok");
     } catch (e) {
-      setRevokeError(errorText(e));
+      if (mountedRef.current) setRevokeError(errorText(e));
     } finally {
-      setRevokeBusy(false);
+      revokeBusyRef.current = false;
+      if (mountedRef.current) setRevokeBusy(false);
     }
   };
 
   const handleConfirmPermanentDelete = async () => {
     const trimmed = deleteReason.trim();
-    if (!deleting || !trimmed || deleteBusy) return;
+    if (deleteBusyRef.current || !mountedRef.current || !deleting || !trimmed || deleteBusy) return;
+    deleteBusyRef.current = true;
+    const deletedId = deleting.artifact_id;
+    const deletedRevision = deleting.revision;
+    const deletedStateBytes = deleting.state_bytes ?? 0;
+    const deletedStateKeys = deleting.state_key_count ?? 0;
     setDeleteBusy(true);
     setDeleteError("");
     try {
-      await permanentDeleteAdminArtifact(deleting.artifact_id, deleting.revision, trimmed);
-      const deletedId = deleting.artifact_id;
-      const deletedStateBytes = deleting.state_bytes ?? 0;
-      const deletedStateKeys = deleting.state_key_count ?? 0;
+      await permanentDeleteAdminArtifact(deletedId, deletedRevision, trimmed);
+      if (!mountedRef.current) return;
       load.set((cur) => {
         if (!cur) return cur;
         return {
@@ -183,6 +212,7 @@ export function PublishedPages() {
       setDeleteReason("");
       toast(t("admin-pages-published.permanent_deleted_toast"), "ok");
     } catch (e) {
+      if (!mountedRef.current) return;
       const msg = e instanceof AdminError && e.code === "revision_conflict" ? e.message : errorText(e);
       setDeleteError(msg);
       toast(msg, "error");
@@ -191,7 +221,8 @@ export function PublishedPages() {
         void load.reload();
       }
     } finally {
-      setDeleteBusy(false);
+      deleteBusyRef.current = false;
+      if (mountedRef.current) setDeleteBusy(false);
     }
   };
 
@@ -458,10 +489,10 @@ export function PublishedPages() {
         open={pauseOpen}
         title={t("admin-pages-published.pause_dialog_title")}
         width={480}
-        onClose={() => !pauseBusy && setPauseOpen(false)}
+        onClose={() => !pauseBusy && !pauseBusyRef.current && setPauseOpen(false)}
         footer={
           <>
-            <Button tone="quiet" disabled={pauseBusy} onClick={() => setPauseOpen(false)}>
+            <Button tone="quiet" disabled={pauseBusy} onClick={() => !pauseBusyRef.current && setPauseOpen(false)}>
               {t("common.cancel")}
             </Button>
             <Button
@@ -494,10 +525,10 @@ export function PublishedPages() {
         open={revoking !== null}
         title={t("admin-pages-published.revoke_dialog_title")}
         width={480}
-        onClose={() => !revokeBusy && setRevoking(null)}
+        onClose={() => !revokeBusy && !revokeBusyRef.current && setRevoking(null)}
         footer={
           <>
-            <Button tone="quiet" disabled={revokeBusy} onClick={() => setRevoking(null)}>
+            <Button tone="quiet" disabled={revokeBusy} onClick={() => !revokeBusyRef.current && setRevoking(null)}>
               {t("common.cancel")}
             </Button>
             <Button
@@ -535,10 +566,10 @@ export function PublishedPages() {
         open={deleting !== null}
         title={t("admin-pages-published.permanent_delete_dialog_title")}
         width={480}
-        onClose={() => !deleteBusy && setDeleting(null)}
+        onClose={() => !deleteBusy && !deleteBusyRef.current && setDeleting(null)}
         footer={
           <>
-            <Button tone="quiet" disabled={deleteBusy} onClick={() => setDeleting(null)}>
+            <Button tone="quiet" disabled={deleteBusy} onClick={() => !deleteBusyRef.current && setDeleting(null)}>
               {t("common.cancel")}
             </Button>
             <Button

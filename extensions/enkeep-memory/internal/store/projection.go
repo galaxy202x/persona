@@ -489,6 +489,7 @@ func proposalSummary(p *Proposal) *Proposal {
 	cp := *p
 	cp.Change = nil
 	cp.Detail = ""
+	cp.LastEvidenceAt = max(p.LastEvidenceAt, EvidenceDay(p.Evidence))
 	cp.Evidence = nil
 	cp.ApplyLog = ""
 	return &cp
@@ -513,9 +514,11 @@ func (s *Store) MutateEntry(id string) *entry.Entry {
 	s.HydrateEntryFullLocked(id)
 	e = s.S.Entries[id]
 	if s.publishedGen == 0 || e.Gen() > s.publishedGen {
+		e.ClearFullTextPrivacyHints()
 		return e
 	}
 	cp := e.Clone()
+	cp.ClearFullTextPrivacyHints()
 	cp.SetGen(s.publishedGen + 1)
 	s.S.Entries[id] = cp
 	s.propagateEntryLazyPtrLocked(id, e, cp)
@@ -529,6 +532,7 @@ func (s *Store) PutNewEntry(e *entry.Entry) {
 		return
 	}
 	s.deleteEntryLazyKeysLocked(e.ID)
+	e.ClearFullTextPrivacyHints()
 	if s.publishedGen > 0 {
 		e.SetGen(s.publishedGen + 1)
 	}
@@ -689,6 +693,8 @@ func (s *State) ReadProjection(now time.Time) *State {
 		AuthoritativeReadEpochs: maps.Clone(s.AuthoritativeReadEpochs),
 		SessionBackfillVersion:  s.SessionBackfillVersion,
 		ProvenanceCacheVersion:  s.ProvenanceCacheVersion,
+		DomainRelabelVersion:    s.DomainRelabelVersion,
+		privacyIdx:              s.privacyIdx,
 		Readings:                slices.Clone(s.Readings),
 		Exits:                   CloneExits(s.Exits),
 		Contacts:                s.Contacts,

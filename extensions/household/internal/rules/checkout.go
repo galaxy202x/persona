@@ -145,9 +145,17 @@ func PlanCheckout(h *model.Home, today model.Day, inputs []Delivery) (Checkout, 
 	if err := ValidateDeliveries(inputs); err != nil {
 		return none, err
 	}
-	buys := map[string]model.Buy{}
+	// Sizing an approval may also inspect smaller batches. Keep the
+	// index proportional to the selected lines, not the purchase history.
+	wanted := make(map[string]bool, len(inputs))
+	for _, line := range inputs {
+		wanted[line.ID] = true
+	}
+	buys := make(map[string]model.Buy, len(inputs))
 	for _, b := range h.Buys {
-		buys[b.ID] = b
+		if wanted[b.ID] {
+			buys[b.ID] = b
+		}
 	}
 	totals := map[string]Quantity{}
 	var original []model.Buy

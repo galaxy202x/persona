@@ -242,6 +242,15 @@ func TestStopLossSyncOptionalAndControlLane(t *testing.T) {
 			t.Fatalf("ControlLane lacks %q", name)
 		}
 	}
+	if StopLossFallbackSeq != "stoploss_fallback_seq_v1" {
+		t.Fatalf("StopLossFallbackSeq = %q, want stoploss_fallback_seq_v1", StopLossFallbackSeq)
+	}
+	if !slices.Contains(Announced, StopLossFallbackSeq) {
+		t.Fatalf("Announced lacks %q", StopLossFallbackSeq)
+	}
+	if slices.Contains(Required, StopLossFallbackSeq) {
+		t.Fatalf("%q must be optional, never in Required", StopLossFallbackSeq)
+	}
 }
 
 func TestNodeUpdateGzipCapabilityAnnouncedAndOptional(t *testing.T) {

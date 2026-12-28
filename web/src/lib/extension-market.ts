@@ -162,14 +162,11 @@ export interface MarketPreview {
 
 // ── the hub ─────────────────────────────────────────────
 
-/** The hub's market routes: /extensions/-, or /plugins/- on a hub from before #1844. */
+/** The hub's market routes under /extensions/-. */
 const M = () => `${extRoot()}/-`;
 
-/** A market as either kind of hub sends it: how many extensions under `extensions` (or `plugins`). */
-export const marketView = (m: Market & { plugins?: number }): Market => {
-  const { plugins, ...rest } = m;
-  return { ...rest, ...(m.official ? { name: officialMarketName() } : {}), extensions: m.extensions ?? plugins ?? 0 };
-};
+/** A market's extension count as the hub sends it; official markets get the localized name. */
+export const marketView = (m: Market): Market => (m.official ? { ...m, name: officialMarketName() } : m);
 
 /** The official market is Official extensions in the page's language (#5017), whatever its index (or an older hub) calls it. */
 export const officialMarketName = () => t("lib-extension-market.official_name");
@@ -198,8 +195,8 @@ export function getCatalog(q?: string, market?: string, refresh?: boolean, manag
   return (client ? client.request<Catalog>(path, undefined, undefined, timeout)
     : api<Catalog>(path, { timeout, headers: stampedHeaders(manager) })).then(catalogOf);
 }
-/** A catalog as either kind of hub sends it (the list under `extensions`, or `plugins`). */
-export const catalogOf = (c: Catalog & { plugins?: CatalogItem[] }): Catalog => {
+/** The catalog list under `extensions`. */
+export const catalogOf = (c: Catalog): Catalog => {
   const markets = (c.markets ?? []).map(marketView);
   const official = new Set(markets.filter((m) => m.official).map((m) => m.id));
   const extensions = listOf<CatalogItem>(c).map((it) => (official.has(it.market) ? { ...it, market_name: officialMarketName() } : it));
@@ -210,9 +207,9 @@ export const catalogOf = (c: Catalog & { plugins?: CatalogItem[] }): Catalog => 
     ...(c.edition ? { edition: c.edition } : {}),
   };
 };
-/** Both keys: a hub from before #1844 reads `plugin`, a newer one `extension` (or `plugin`). */
+/** Previews a market entry by its extension id. */
 export const previewFromMarket = (market: string, extension: string, manager?: string) =>
-  api<MarketPreview>(`${M()}/catalog/preview`, { method: "POST", json: { market, extension, plugin: extension }, headers: stampedHeaders(manager) });
+  api<MarketPreview>(`${M()}/catalog/preview`, { method: "POST", json: { market, extension }, headers: stampedHeaders(manager) });
 export const installPreview = (pv: MarketPreview, manager?: string) =>
   api<HubExtensionDetail>(`${M()}/install`, { method: "POST", json: previewConsent(pv), headers: stampedHeaders(manager) }).then(changed);
 export const upgradePreview = (id: string, pv: MarketPreview, manager?: string) =>

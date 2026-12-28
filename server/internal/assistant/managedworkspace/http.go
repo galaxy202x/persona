@@ -115,10 +115,11 @@ func (c Component) SaveNamingPlanHandler(readIntent func(http.ResponseWriter, *h
 }
 
 // RegisterRoutes connects the existing Core workspace endpoints to their lifecycle component.
-func (c Component) RegisterRoutes(handle func(string, http.HandlerFunc), readBody func(http.ResponseWriter, *http.Request, any) bool,
+// handle installs the storage routes and taskHandle the workspace routes of one task.
+func (c Component) RegisterRoutes(handle func(string, http.HandlerFunc), taskHandle func(string, http.HandlerFunc), readBody func(http.ResponseWriter, *http.Request, any) bool,
 	readIntent func(http.ResponseWriter, *http.Request) (NamingRequest, bool), writeError func(http.ResponseWriter, error), mirrors storageMirrors) {
 	c.registerStorageRoutes(handle, mirrors)
-	handle("GET /api/v1/todos/{id}/backend-workspace", func(w http.ResponseWriter, r *http.Request) {
+	taskHandle(assistantwire.RouteTaskBackendWorkspace, func(w http.ResponseWriter, r *http.Request) {
 		record, err := c.TaskWorkspace(r.Context(), r.PathValue("id"), "")
 		if err != nil {
 			writeError(w, err)
@@ -126,7 +127,7 @@ func (c Component) RegisterRoutes(handle func(string, http.HandlerFunc), readBod
 		}
 		apierr.WriteJSON(w, map[string]any{"workspace": record})
 	})
-	handle("GET /api/v1/todos/{id}/backend-workspace/operations/{operation_id}", func(w http.ResponseWriter, r *http.Request) {
+	taskHandle(assistantwire.RouteTaskBackendWorkspaceOperation, func(w http.ResponseWriter, r *http.Request) {
 		view, err := c.Inspect(r.Context(), r.PathValue("id"), r.PathValue("operation_id"))
 		if err != nil {
 			writeError(w, err)
@@ -134,7 +135,7 @@ func (c Component) RegisterRoutes(handle func(string, http.HandlerFunc), readBod
 		}
 		apierr.WriteJSON(w, view)
 	})
-	handle(assistantwire.RouteBackendWorkspacePrepare, func(w http.ResponseWriter, r *http.Request) {
+	taskHandle(assistantwire.RouteTaskBackendWorkspacePrepare, func(w http.ResponseWriter, r *http.Request) {
 		intent, ok := readIntent(w, r)
 		if !ok {
 			return
@@ -147,8 +148,11 @@ func (c Component) RegisterRoutes(handle func(string, http.HandlerFunc), readBod
 		}
 		apierr.WriteJSON(w, record)
 	})
-	for _, action := range []string{"cancel", "cleanup"} {
-		handle("POST /api/v1/todos/{id}/backend-workspace/"+action, func(w http.ResponseWriter, r *http.Request) {
+	for action, route := range map[string]string{
+		"cancel":  assistantwire.RouteTaskBackendWorkspaceCancel,
+		"cleanup": assistantwire.RouteTaskBackendWorkspaceCleanup,
+	} {
+		taskHandle(route, func(w http.ResponseWriter, r *http.Request) {
 			var in struct {
 				OperationID  string `json:"operation_id"`
 				Force        bool   `json:"force,omitempty"`

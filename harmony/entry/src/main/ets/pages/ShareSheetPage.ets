@@ -61,9 +61,11 @@ struct ShareSheetPage {
   private userEditedDraft: boolean = false;
   private withdrawalToken: string = '';
   private lastProgrammaticDraft: string = '';
+  private terminating: boolean = false;
 
   aboutToAppear(): void {
     this.alive = true;
+    this.terminating = false;
     try {
       const host = this.getUIContext().getHostContext() as common.UIExtensionContext | undefined;
       this.hostContext = host;
@@ -75,21 +77,23 @@ struct ShareSheetPage {
       }
     } catch (_) {}
 
-    const storage = this.getUIContext().getSharedLocalStorage();
-    if (storage) {
-      this.session = storage.get<UIExtensionContentSession>('shareSession');
-      this.bridge = storage.get<ShareLaunchBridge>('shareLaunchBridge');
-      const initialJson = this.bridge?.payloadJson || storage.get<string>('sharePayloadJson') || '';
-      if (initialJson) {
-        this.applyPayloadJson(initialJson);
+    try {
+      const storage = this.getUIContext().getSharedLocalStorage();
+      if (storage) {
+        this.session = storage.get<UIExtensionContentSession>('shareSession');
+        this.bridge = storage.get<ShareLaunchBridge>('shareLaunchBridge');
+        const initialJson = this.bridge?.payloadJson || storage.get<string>('sharePayloadJson') || '';
+        if (initialJson) {
+          this.applyPayloadJson(initialJson);
+        }
+        if (this.bridge) {
+          this.bridge.subscribe((updatedJson: string): void => {
+            if (!this.alive) return;
+            this.applyPayloadJson(updatedJson);
+          });
+        }
       }
-      if (this.bridge) {
-        this.bridge.subscribe((updatedJson: string): void => {
-          if (!this.alive) return;
-          this.applyPayloadJson(updatedJson);
-        });
-      }
-    }
+    } catch (_) {}
 
     if (this.hostContext) {
       loadShareTargetsFromLocalStore(this.hostContext).then((targets: ShareTargetOption[]): void => {
@@ -123,6 +127,12 @@ struct ShareSheetPage {
     this.bridge?.unsubscribe();
     this.bridge = undefined;
     this.session = undefined;
+    const pendingToken = this.withdrawalToken;
+    const host = this.hostContext;
+    if (pendingToken && host) {
+      this.withdrawalToken = '';
+      cancelShareHandoff(host, pendingToken).catch((): void => {});
+    }
   }
 
   private applyPayloadJson(rawJson: string): void {
@@ -203,6 +213,11 @@ struct ShareSheetPage {
           this.statusMessage = tr('share_ext_ocr_done_no_text');
         }
       }
+    } catch (_) {
+      if (this.alive && seq === this.preFillSeq && runOcr) {
+        this.statusMessage = tr('share_ext_ocr_done_no_text');
+        this.statusIsWarning = true;
+      }
     } finally {
       if (this.alive && seq === this.preFillSeq) this.extracting = false;
     }
@@ -275,9 +290,7 @@ struct ShareSheetPage {
     return target.profileId ? tr('share_ext_target_assistant_sub') : tr('share_ext_target_stage_sub');
   }
 
-  private terminateSession(completed: boolean): void {
-    const sess = this.session;
-    if (!sess) return;
+  private finishTerminateSession(sess: UIExtensionContentSession, completed: boolean): void {
     let code = completed ? 1 : 0;
     try {
       if (canIUse('SystemCapability.Collaboration.SystemShare')) {
@@ -291,6 +304,27 @@ struct ShareSheetPage {
     } catch (_) {
       try { sess.terminateSelf().catch((): void => {}); } catch (_) {}
     }
+  }
+
+  private terminateSession(completed: boolean): void {
+    if (this.terminating) return;
+    const sess = this.session;
+    if (!sess) return;
+    this.terminating = true;
+    const pendingToken = this.withdrawalToken;
+    const host = this.hostContext;
+    if (!completed && pendingToken && host) {
+      this.withdrawalToken = '';
+      cancelShareHandoff(host, pendingToken)
+        .then((outcome: string): void => {
+          this.finishTerminateSession(sess, outcome === 'delivered');
+        })
+        .catch((): void => {
+          this.finishTerminateSession(sess, false);
+        });
+      return;
+    }
+    this.finishTerminateSession(sess, completed);
   }
 
   private async withdrawLaunch(host: common.UIExtensionContext, token: string): Promise<boolean> {
@@ -382,6 +416,11 @@ struct ShareSheetPage {
 
     try {
       await this.openPersonaWithStagedHandoff();
+    } catch (_) {
+      if (this.alive) {
+        this.statusMessage = tr('share_ext_stage_failed');
+        this.statusIsWarning = true;
+      }
     } finally {
       if (this.alive) this.submitting = false;
     }

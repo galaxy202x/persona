@@ -242,7 +242,7 @@ func TestBypassAcrossPIDNamespaces(t *testing.T) {
 		})
 		f.setScreen("w1:p1", "────────────\n❯ \n────────────\n? for shortcuts\n")
 		f.after(func(c herdrCall) {
-			if isKeys("shift+tab")(c) && str(c.Params["pane_id"]) == "w1:p1" {
+			if c.String() == shiftTab("w1:p1") {
 				f.setScreen("w1:p1", "────────────\n❯ \n────────────\n⏵⏵ bypass permissions on (shift+tab to cycle)\n")
 			}
 		})

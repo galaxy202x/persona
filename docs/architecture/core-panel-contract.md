@@ -210,7 +210,7 @@ carries a top-level `manager`; the built-in assistant's broadcasts omit it (`ser
 | Mark restored | `PUT /api/v1/todos/{id}/restored` | Changes the restored mark. This registered Core mutation is not called by the current default web. | `server/internal/assistant/todo_marks.go` |
 | Move to someday | `PUT /api/v1/todos/{id}/someday` | Sets the someday mark for legacy clients. | `server/internal/assistant/todo_marks.go` |
 | Clear someday | `DELETE /api/v1/todos/{id}/someday` | Clears the someday mark for legacy clients. | `server/internal/assistant/todo_marks.go` |
-| Retitle a batch | `POST /api/v1/todos/retitle` | Applies the batch retitle operation. This registered Core mutation is not called by the current default web. | `server/internal/assistant/todo_titles.go` |
+| Retitle a batch | `POST /api/v1/modules/task-workspace/retitle` | Applies the batch retitle operation. This registered Core mutation is not called by the current default web. | `server/internal/assistant/todo_titles.go` |
 | Import reminders | `POST /api/v1/todos/import/reminders` | Runs the reminders import. This registered Core mutation is not called by the current default web. | `server/internal/assistant/todo_imports.go` |
 
 ### Stable page cursor

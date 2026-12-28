@@ -50,8 +50,8 @@ func TestEngineHostsOfHerdrAreHerdrOnly(t *testing.T) {
 // A node on herdr (the default) makes no herdr-core call while it lists, polls, watches, sends, reads and presses keys,
 // even with a herdr-core running at the socket it would use.
 func TestEngineHerdrMakesNoHerdrCoreCall(t *testing.T) {
-	withSubmitGrace(t, 20*time.Millisecond)
 	n, f, home := herdrNode(t)
+	n.claudeTiming.Grace = 20 * time.Millisecond
 	hc := newFakeHC(t)
 	t.Setenv("HC_SOCKET", hc.sock)
 	writeClaudePID(t, home, 4242, sidB)

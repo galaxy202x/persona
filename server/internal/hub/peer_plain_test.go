@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"net"
 	"net/netip"
 	"slices"
@@ -19,11 +20,11 @@ func TestMeshPlaintextLink(t *testing.T) {
 	a := startTestHubOpts(t, hubA, "家里", newMeshStore(), "", nil, nil, testHubOpts{plain: true, plainAllow: allow})
 	b := startTestHubOpts(t, hubB, "Office", newMeshStore(), "", nil, nil, testHubOpts{plain: true, plainAllow: allow})
 	pairHubs(t, a, b)
-	l := a.h.peerLinkTo(hubB)
+	l := a.h.peerComponent().PeerLinkTo(hubB)
 	if l == nil {
 		t.Fatal("no link")
 	}
-	row, _ := a.h.pairedWith(hubB)
+	row, _ := a.h.peerComponent().PairedWith(hubB)
 	if row.FP != "" || len(row.Endpoints) == 0 || !isPlainEndpoint(row.Endpoints[0]) {
 		t.Fatalf("pairing kept %+v", row)
 	}
@@ -47,16 +48,16 @@ func TestMeshPlaintextNotAllowed(t *testing.T) {
 	off := startTestHub(t, hubC, "Lab", nil, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	code, err := b.h.newPeerCode(ctx)
+	code, err := b.h.peerComponent().NewPeerCode(ctx)
 	meshNoError(t, err)
 	for _, mh := range []*testHub{elsewhere, off} {
-		if _, err := mh.h.joinPeer(ctx, code.Code); !errors.Is(err, errPlainNotAllowed) {
+		if _, err := mh.h.peerComponent().JoinPeer(ctx, code.Code); !errors.Is(err, federation.ErrPlainNotAllowed) {
 			t.Fatalf("%s joined a plaintext hub: %v", mh.h.cfg.Name, err)
 		}
 	}
 	// The code still works for a hub that may use it.
 	ok := startTestHubOpts(t, hubC[:len(hubC)-1]+"4", "Allowed", newMeshStore(), "", nil, nil, testHubOpts{plainAllow: []string{"127.0.0.0/8"}})
-	if _, err := ok.h.joinPeer(ctx, code.Code); err != nil {
+	if _, err := ok.h.peerComponent().JoinPeer(ctx, code.Code); err != nil {
 		t.Fatalf("an allowed hub with TLS could not join over plaintext: %v", err)
 	}
 }
@@ -64,7 +65,7 @@ func TestMeshPlaintextNotAllowed(t *testing.T) {
 // A hub with neither TLS nor plaintext links cannot make a code.
 func TestMeshPlaintextOffNeedsTLS(t *testing.T) {
 	h := startTestHubOpts(t, hubA, "家里", newMeshStore(), "", nil, nil, testHubOpts{plain: true})
-	if _, err := h.h.newPeerCode(context.Background()); !errors.Is(err, errNoTLS) {
+	if _, err := h.h.peerComponent().NewPeerCode(context.Background()); !errors.Is(err, federation.ErrNoTLS) {
 		t.Fatalf("code without TLS: %v", err)
 	}
 }
@@ -77,11 +78,11 @@ func TestPlainPeerRequest(t *testing.T) {
 	gw := netip.MustParseAddr("192.0.2.9")
 	h.admin.gateways = func() []netip.Addr { return []netip.Addr{gw} }
 	for _, tc := range []networkAccessCase{
-		{"allowed link", "GET", peerPath, "198.51.100.7:1", false, 401, ""}, // past the gate: the credential is wrong
-		{"allowed pairing", "POST", peerPairPath, "198.51.100.7:1", false, 401, ""},
+		{"allowed link", "GET", federation.PeerPath, "198.51.100.7:1", false, 401, ""}, // past the gate: the credential is wrong
+		{"allowed pairing", "POST", federation.PeerPairPath, "198.51.100.7:1", false, 401, ""},
 		{"other path", "GET", "/api/v1/machines", "198.51.100.7:1", false, 403, "tls_required"},
-		{"not listed", "GET", peerPath, "203.0.113.5:1", false, 403, "tls_required"},
-		{"gateway", "POST", peerPairPath, "192.0.2.9:1", false, 403, "tls_required"},
+		{"not listed", "GET", federation.PeerPath, "203.0.113.5:1", false, 403, "tls_required"},
+		{"gateway", "POST", federation.PeerPairPath, "192.0.2.9:1", false, 403, "tls_required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := securityRequest(h.routes(), tc.method, tc.path, "invalid", "{}", tc.remote, tc.tls)
@@ -99,7 +100,7 @@ func TestPlainPeerRequest(t *testing.T) {
 }
 
 func TestPlainEndpointsRankAndDial(t *testing.T) {
-	got := rankEndpoints([]string{"http://[2001:db8::5]:18660/", "https://hub.example.com:18662", "http://hub.example.com:18660",
+	got := federation.RankEndpoints([]string{"http://[2001:db8::5]:18660/", "https://hub.example.com:18662", "http://hub.example.com:18660",
 		"https://[2001:db8::5]:18662", "ftp://x", "http://[2001:db8::5]:18660"})
 	want := []string{"https://[2001:db8::5]:18662", "https://hub.example.com:18662", "http://[2001:db8::5]:18660", "http://hub.example.com:18660"}
 	if !slices.Equal(got, want) {
@@ -118,11 +119,11 @@ func TestPlainEndpointsRankAndDial(t *testing.T) {
 			t.Fatalf("allowed %v: dialable %q, want %q", tc.allow, dialable, tc.dialable)
 		}
 	}
-	if _, err := h.plainPeerDial(context.Background(), nil, "tcp", "[2001:db8::5]:18660"); !errors.Is(err, errPlainNotAllowed) {
+	if _, err := h.plainPeerDial(context.Background(), nil, "tcp", "[2001:db8::5]:18660"); !errors.Is(err, federation.ErrPlainNotAllowed) {
 		t.Fatalf("dialed an address not allowed: %v", err)
 	}
-	meshEqual(t, "plaintext WebSocket", peerWSURL("http://192.0.2.1:18660", peerPath), "ws://192.0.2.1:18660/api/v1/peer")
-	meshEqual(t, "TLS WebSocket", peerWSURL("https://192.0.2.1:18662", peerPath), "wss://192.0.2.1:18662/api/v1/peer")
+	meshEqual(t, "plaintext WebSocket", federation.PeerWSURL("http://192.0.2.1:18660", federation.PeerPath), "ws://192.0.2.1:18660/api/v1/peer")
+	meshEqual(t, "TLS WebSocket", federation.PeerWSURL("https://192.0.2.1:18662", federation.PeerPath), "wss://192.0.2.1:18662/api/v1/peer")
 	h.cfg.Mesh.Plaintext.Advertise = []string{"http://hub.example.com:18660/", "https://hub.example.com", "http://u@x:1", "http://x:1/path"}
 	if e := h.plainEndpoints(); !slices.Equal(e, []string{"http://hub.example.com:18660"}) {
 		t.Fatalf("advertised %q", e)
@@ -185,7 +186,7 @@ func TestPlainPeerDialByName(t *testing.T) {
 	d := &net.Dialer{Timeout: 2 * time.Second}
 	ctx := context.Background()
 	h.cfg.Mesh.Plaintext.Allow = []string{"192.0.2.0/24"}
-	if _, err := h.plainPeerDial(ctx, d, "tcp", "localhost:"+port); !errors.Is(err, errPlainNotAllowed) {
+	if _, err := h.plainPeerDial(ctx, d, "tcp", "localhost:"+port); !errors.Is(err, federation.ErrPlainNotAllowed) {
 		t.Fatalf("dialed a name resolving outside the list: %v", err)
 	}
 	h.cfg.Mesh.Plaintext.Allow = []string{"localhost"}
@@ -194,7 +195,7 @@ func TestPlainPeerDialByName(t *testing.T) {
 		t.Fatalf("a listed name: %v", err)
 	}
 	c.Close()
-	if _, err := h.plainPeerDial(ctx, d, "tcp", "127.0.0.1:"+port); !errors.Is(err, errPlainNotAllowed) {
+	if _, err := h.plainPeerDial(ctx, d, "tcp", "127.0.0.1:"+port); !errors.Is(err, federation.ErrPlainNotAllowed) {
 		t.Fatalf("a name rule allowed its address: %v", err)
 	}
 }

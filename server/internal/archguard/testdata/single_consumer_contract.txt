@@ -1,0 +1,7 @@
+# Public extension contracts that currently have a single production domain.
+# They are frozen like public_contract.txt: rows may only be removed once a second
+# independent domain registers them in two_domain.txt. Additions fail the guard.
+sdk/go/ext/memory.go sdk:ext.Program.WithScopedMemory
+sdk/go/ext/memory.go rpc:hub.memory.forget
+sdk/go/ext/memory.go rpc:hub.memory.receipt
+sdk/go/ext/memory.go rpc:hub.memory.retain

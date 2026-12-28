@@ -80,6 +80,7 @@ class CountTests(unittest.TestCase):
     def test_token_files_and_tests_are_not_counted(self):
         self.assertFalse(tokens.covers("web/src/styles.css"))
         self.assertFalse(tokens.covers("web/src/ui/look.ts"))
+        self.assertFalse(tokens.covers("web/src/lib/mermaid-theme.ts"))
         self.assertFalse(tokens.covers("web/src/views/App.test.tsx"))
         self.assertTrue(tokens.covers("web/src/views/App.tsx"))
         self.assertTrue(tokens.covers("web/src/views/app.css"))

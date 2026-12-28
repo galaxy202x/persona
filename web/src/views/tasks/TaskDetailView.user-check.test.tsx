@@ -453,3 +453,41 @@ describe("TaskDetailView pane visibility for user_check tasks (#41235)", () => {
     expect(q("pane-chat")?.getAttribute("data-session")).toBe("m1/s2");
   });
 });
+
+it.each(["cancel", "timeout"])("releases a stalled verification return on %s", async (action) => {
+  const detail = makeUserCheckDetail("todo_slow");
+  let signal: AbortSignal | null | undefined;
+  const onMutated = vi.fn();
+  stubTaskFetch({ todo_slow: detail }, (url, init) => {
+    if (!url.pathname.endsWith("/route")) return;
+    signal = init?.signal;
+    return new Promise<Response>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    });
+  });
+  await render(<TaskDetailView taskId="todo_slow" manager="assistant" canWrite onMutated={onMutated} />);
+  const openReturn = () => askCardButton(t("criterion-review.acceptance_return_short"))!.click();
+  await act(async () => openReturn());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const button = (label: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+  await act(async () => setTextarea(dialog.querySelector("textarea")!, "Add sources"));
+  vi.useFakeTimers();
+  try {
+    await act(async () => button(t("criterion-review.acceptance_return_short")).click());
+    expect(askCardButton(t("tasks-core.ask_accept"))?.disabled).toBe(true);
+    if (action === "cancel") {
+      await act(async () => button(t("common.cancel")).click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      await act(async () => openReturn());
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(dialog.textContent).toContain(t("lib-api.computer_timeout"));
+    }
+    expect(signal?.aborted).toBe(true);
+    expect(document.querySelector("textarea")?.value).toBe("Add sources");
+    expect(askCardButton(t("tasks-core.ask_accept"))?.disabled).toBe(false);
+    expect(onMutated).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

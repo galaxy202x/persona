@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -45,10 +46,14 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 	if err := decode(raw, &in); err != nil {
 		return "", err
 	}
+	c, _, _ := a.snapshot()
+	if c == nil {
+		return "", errors.New("monday personal API token is not configured")
+	}
 	switch name {
 	case "monday_boards":
-		items, err := a.client.boards(ctx)
-		a.record(err)
+		items, err := c.boards(ctx)
+		a.record(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -61,8 +66,8 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		return clipText(b.String(), 90000), nil
 	case "monday_items":
-		page, err := a.client.items(ctx, in.BoardID, in.Cursor)
-		a.record(err)
+		page, err := c.items(ctx, in.BoardID, in.Cursor)
+		a.record(c, err)
 		if err != nil {
 			return "", err
 		}
@@ -78,8 +83,8 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		return clipText(b.String(), 90000), nil
 	case "monday_board":
-		item, err := a.client.board(ctx, in.BoardID)
-		a.record(err)
+		item, err := c.board(ctx, in.BoardID)
+		a.record(c, err)
 		if err != nil {
 			return "", err
 		}

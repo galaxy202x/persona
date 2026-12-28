@@ -55,6 +55,24 @@ type TaskListRow struct {
 	// both for extension-role tokens.
 	EffectiveDirectionID   string `json:"effective_direction_id,omitempty"`
 	EffectiveDirectionName string `json:"effective_direction_name,omitempty"`
+	// DirectionID is the task's explicit direction membership, as opposed to the
+	// resolved EffectiveDirectionID. It is sent to extensions on the same terms as
+	// the legacy /todos route.
+	DirectionID string `json:"direction_id,omitempty"`
+	// StateRevision is the monotonic server-owned revision; pass it as
+	// ExpectedVersion on UpdateTask for optimistic concurrency. Zero is omitted.
+	StateRevision int64 `json:"state_revision,omitempty"`
+	// OwnerRequested reports that the hub verified the owner asked for the task.
+	OwnerRequested bool `json:"owner_requested,omitempty"`
+	// Kind is the stored to-do kind; "concern" marks a main-conversation concern
+	// note, which is not a request to sync.
+	Kind string `json:"kind,omitempty"`
+	// InboxItem is the Inbox row the task was made from, or empty.
+	InboxItem string `json:"inbox_item,omitempty"`
+	// SplitFrom / MergedInto name related tasks. The hub omits an id naming a task
+	// the caller cannot see, matching the legacy /todos route.
+	SplitFrom  string `json:"split_from,omitempty"`
+	MergedInto string `json:"merged_into,omitempty"`
 	// AskPending reports an open ask awaiting the owner.
 	AskPending bool `json:"ask_pending,omitempty"`
 }
@@ -178,16 +196,23 @@ type CreateTaskRequest struct {
 // "" (or After to an empty slice) to clear that field; set ClearResponsible to
 // true to send `"responsible": null`.
 type UpdateTaskRequest struct {
-	Title            *string                    `json:"title,omitempty"`
-	Notes            *string                    `json:"notes,omitempty"`
-	Done             *bool                      `json:"done,omitempty"`
-	Project          *string                    `json:"project,omitempty"`
-	PartOf           *string                    `json:"part_of,omitempty"`
-	After            *[]string                  `json:"after,omitempty"`
-	DueAt            *string                    `json:"due_at,omitempty"`
-	Priority         *string                    `json:"priority,omitempty"`
-	Audience         *string                    `json:"audience,omitempty"`
-	DirectionID      *string                    `json:"direction_id,omitempty"`
+	Title       *string   `json:"title,omitempty"`
+	Notes       *string   `json:"notes,omitempty"`
+	Done        *bool     `json:"done,omitempty"`
+	Project     *string   `json:"project,omitempty"`
+	PartOf      *string   `json:"part_of,omitempty"`
+	After       *[]string `json:"after,omitempty"`
+	DueAt       *string   `json:"due_at,omitempty"`
+	Priority    *string   `json:"priority,omitempty"`
+	Audience    *string   `json:"audience,omitempty"`
+	DirectionID *string   `json:"direction_id,omitempty"`
+	// ItemType sets the explicit classification ("personal" or "task"). The
+	// shared PATCH handler accepts it on the tasks route; setting "personal"
+	// keeps a checklist item from being pulled into Agent work.
+	ItemType *string `json:"item_type,omitempty"`
+	// ExpectedVersion is the StateRevision read from the task or list row. A
+	// mismatch answers 409 version_conflict.
+	ExpectedVersion  *int64                     `json:"expected_version,omitempty"`
 	Responsible      *wire.TodoEventResponsible `json:"responsible,omitempty"`
 	ClearResponsible bool                       `json:"-"`
 }

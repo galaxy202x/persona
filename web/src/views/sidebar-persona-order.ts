@@ -158,7 +158,9 @@ export function personaChatOrder(o: {
     externalOf: directionExternal,
   });
   // Resolve pinned conversations before Recent's automatic-task filter, manual order window, and Recent cap.
-  const pinned = resolveSidebarPinnedConversations({
+  // Exclude chats optimistically moving out of Pinned into a sidebar tag group so they never render in both sections.
+  const unpinnedPreview = o.preview.unpinnedIds;
+  const resolvedPinned = resolveSidebarPinnedConversations({
     pins: a?.pinned_conversations,
     main: a?.main,
     backgroundSupervisor: a?.background_supervisor,
@@ -166,6 +168,9 @@ export function personaChatOrder(o: {
     conversations: o.conversations,
     orthogonal,
   });
+  const pinned = unpinnedPreview && unpinnedPreview.size > 0
+    ? resolvedPinned.filter((c) => !unpinnedPreview.has(c.session_id))
+    : resolvedPinned;
   // Only pins actually presented in the combined section this turn deduplicate downstream navigation sections.
   // If the user hid `core/navigation.conversation-pinned-section`, pinned chats fall back cleanly to their normal groups/Recent.
   const displayedPins = showPinnedSection ? pinned : NO_SESSIONS;

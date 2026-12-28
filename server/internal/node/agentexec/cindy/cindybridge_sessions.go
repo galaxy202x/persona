@@ -2,8 +2,10 @@ package cindy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -15,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentjson"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agentutil"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // cindyModes maps Cindy's permission_mode values to Persona's (Claude Code's).
@@ -138,22 +141,43 @@ func parseCindyTime(raw json.RawMessage, fallbackMs int64) (time.Time, int64) {
 	return now, now.UnixMilli()
 }
 
+func cindySessionCWD(r cindyDBRow) string {
+	return cmp.Or(strings.TrimSpace(r.WorktreePath), strings.TrimSpace(r.WorkingDir), strings.TrimSpace(r.ProjectDir))
+}
+
+func cindySessionTitle(title, cwd string) string {
+	title = strings.TrimSpace(title)
+	if title == "" || title == "New Maker" {
+		if cwd != "" {
+			return agentutil.FirstNonEmpty(filepath.Base(cwd), "Cindy")
+		}
+		return "Cindy"
+	}
+	return title
+}
+
+func cindyResumedTranscript(agent, sdkSessionID, resume string) string {
+	if agent != "claude" {
+		return ""
+	}
+	if sdk := strings.TrimSpace(sdkSessionID); validID(sdk) {
+		return sdk
+	}
+	if r := strings.TrimSpace(resume); validID(r) {
+		return r
+	}
+	return ""
+}
+
 func mapCindySessionRow(r cindyDBRow, isRunning, isBlocked bool, aliases map[string]string) (agentjson.Object, string) {
 	sid, transcript := cindyPersonaSessionID(r)
 	if sid == "" {
 		return nil, ""
 	}
 	agent := cindyAgentName(r.AgentKind)
-	cwd := agentutil.FirstNonEmpty(strings.TrimSpace(r.WorktreePath), strings.TrimSpace(r.WorkingDir), strings.TrimSpace(r.ProjectDir))
+	cwd := cindySessionCWD(r)
 	spaceDir := agentutil.FirstNonEmpty(strings.TrimSpace(r.ProjectDir), strings.TrimSpace(r.WorkingDir), strings.TrimSpace(r.WorktreePath))
-	title := strings.TrimSpace(r.Title)
-	if title == "" || title == "New Maker" {
-		if cwd != "" {
-			title = filepath.Base(cwd)
-		} else {
-			title = "Cindy"
-		}
-	}
+	title := cindySessionTitle(r.Title, cwd)
 	status := proto.StatusIdle
 	switch {
 	case isBlocked:
@@ -226,13 +250,21 @@ func (b *cindyBridge) sessionItems(ctx context.Context, cindyID string, limit in
 		}
 		if err := b.postJSON(ctx, "/api/sessions/messages", agentjson.Object{"sessionId": cindyID, "limit": 500}, &wrapped); err == nil {
 			msgs = wrapped.Messages
-		} else {
-			_ = b.postJSON(ctx, "/api/messages/list", agentjson.Object{"sessionId": cindyID, "limit": 500}, &msgs)
+		} else if ctx.Err() != nil {
+			return nil, err
+		} else if err2 := b.postJSON(ctx, "/api/messages/list", agentjson.Object{"sessionId": cindyID, "limit": 500}, &msgs); err2 != nil {
+			return nil, errors.Join(err, err2)
 		}
 		toSeq = len(msgs)
 	} else if b.ep != nil && b.ep.DBPath != "" {
 		fromSQLite = true
-		msgs, toSeq, rewound, hasMore, _ = readCindySQLiteMessages(ctx, b.ep.DBPath, cindyID, limit, beforeSeq)
+		var err error
+		msgs, toSeq, rewound, hasMore, err = readCindySQLiteMessages(ctx, b.ep.DBPath, cindyID, limit, beforeSeq)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		return nil, &rpc.Error{Code: "runtime_away", Message: "Cindy is not running"}
 	}
 	items := make([]proto.Item, 0, len(msgs))
 	for i, m := range msgs {
@@ -362,8 +394,11 @@ func readCindySQLiteMessages(ctx context.Context, dbPath, sessionID string, limi
 	if limit <= 0 || limit > 200 {
 		limit = 200
 	}
+	if strings.ContainsAny(sessionID, "'\"\x00") {
+		return nil, 0, 0, false, errors.New("invalid Cindy session id")
+	}
 	sqlite, err := exec.LookPath("sqlite3")
-	if err != nil || strings.ContainsAny(sessionID, "'\"\x00") {
+	if err != nil {
 		return nil, 0, 0, false, err
 	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)

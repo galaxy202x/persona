@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"pgregory.net/rapid"
 )
 
 type fakePackageWriter struct {
@@ -608,4 +609,135 @@ func TestValidPackageDrainReceiptMutationTarget(t *testing.T) {
 			t.Fatalf("receipt %+v = %t, want %t", tc.result, got, tc.want)
 		}
 	}
+}
+
+func TestPackageSwapDrainStatusUnsupportedAfterDrainResumesAndDoesNotBypass(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		manifest *extension.Manifest
+	}{
+		{"inferred_writer", drainConnectorManifest(t, "inbox")},
+		{"explicit_writer", explicitDrainManifest(t, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := packageWriterExtension("writer", tc.manifest)
+			w := &fakePackageWriter{}
+			w.drain = func(_ context.Context, params extension.DrainParams) (extension.DrainResult, bool, error) {
+				if params.Action == extension.DrainActionDrain {
+					return extension.DrainResult{Drained: false, Committing: true}, true, nil
+				}
+				// Status poll reports unsupported (e.g. partial implementation or dropped RPC readiness).
+				return extension.DrainResult{}, false, nil
+			}
+			ps := newPackageDrainHarness(t, map[string]*fakePackageWriter{"writer": w}, nil)
+			_, err := ps.preparePackageSwap(t.Context(), []packageSwapTarget{{id: "writer", installed: p}})
+			if !errors.Is(err, errPackageDrainUnsupported) {
+				t.Fatalf("error = %v, want errPackageDrainUnsupported", err)
+			}
+			drain, resume, stop := w.counts()
+			if drain != 2 || resume != 1 || stop != 0 {
+				t.Fatalf("drain=%d resume=%d stop=%d, want 2/1/0", drain, resume, stop)
+			}
+		})
+	}
+
+	t.Run("generation_change_with_unsupported_fails_closed_for_inferred_writer", func(t *testing.T) {
+		p := packageWriterExtension("writer", drainConnectorManifest(t, "archive"))
+		w := &fakePackageWriter{}
+		w.drain = func(_ context.Context, params extension.DrainParams) (extension.DrainResult, bool, error) {
+			if params.Action == extension.DrainActionDrain {
+				return extension.DrainResult{Drained: false, Committing: true}, true, nil
+			}
+			// Process restarted between drain and status, making host.Proc.Drain return !supported.
+			w.generation.Add(1)
+			return extension.DrainResult{}, false, nil
+		}
+		ps := newPackageDrainHarness(t, map[string]*fakePackageWriter{"writer": w}, nil)
+		_, err := ps.preparePackageSwap(t.Context(), []packageSwapTarget{{id: "writer", installed: p}})
+		if !errors.Is(err, errPackageDrainGeneration) {
+			t.Fatalf("error = %v, want errPackageDrainGeneration", err)
+		}
+		_, resume, stop := w.counts()
+		if resume != 0 || stop != 0 {
+			t.Fatalf("resume=%d stop=%d, want 0/0", resume, stop)
+		}
+	})
+}
+
+func TestRapidDrainPackageWriterPreservesTouchedAndGeneration(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		type step struct {
+			supported     bool
+			drained       bool
+			safeToCutover bool
+			committing    bool
+			bumpGen       bool
+			fail          bool
+		}
+		nSteps := rapid.IntRange(1, 5).Draw(rt, "nSteps")
+		steps := make([]step, nSteps)
+		for i := range steps {
+			steps[i] = step{
+				supported:     rapid.Bool().Draw(rt, fmt.Sprintf("sup_%d", i)),
+				drained:       rapid.Bool().Draw(rt, fmt.Sprintf("dr_%d", i)),
+				safeToCutover: rapid.Bool().Draw(rt, fmt.Sprintf("safe_%d", i)),
+				committing:    rapid.Bool().Draw(rt, fmt.Sprintf("com_%d", i)),
+				bumpGen:       rapid.Bool().Draw(rt, fmt.Sprintf("gen_%d", i)),
+				fail:          rapid.Bool().Draw(rt, fmt.Sprintf("fail_%d", i)),
+			}
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		w := &fakePackageWriter{}
+		w.generation.Store(7)
+		idx := 0
+		sawSupported := false
+		sawGenBump := false
+		w.drain = func(_ context.Context, _ extension.DrainParams) (extension.DrainResult, bool, error) {
+			if idx >= len(steps) {
+				cancel()
+				return extension.DrainResult{}, true, ctx.Err()
+			}
+			st := steps[idx]
+			idx++
+			if st.supported {
+				sawSupported = true
+			}
+			if st.bumpGen {
+				w.generation.Add(1)
+				sawGenBump = true
+			}
+			var err error
+			if st.fail {
+				err = errors.New("rpc failure")
+			}
+			return extension.DrainResult{
+				Drained:       st.drained,
+				SafeToCutover: st.safeToCutover,
+				Committing:    st.committing,
+			}, st.supported, err
+		}
+
+		res, touched, gen, err := drainPackageWriter(ctx, w, 0)
+		if gen != 7 {
+			rt.Fatalf("generation = %d, want 7", gen)
+		}
+		if sawSupported && !touched {
+			rt.Fatalf("touched = false after supported drain call (err=%v, steps=%+v)", err, steps[:idx])
+		}
+		if !sawSupported && touched {
+			rt.Fatalf("touched = true without any supported drain call (steps=%+v)", steps[:idx])
+		}
+		if err == nil {
+			if !touched || !validPackageDrainReceipt(res) || sawGenBump {
+				rt.Fatalf("nil error without valid receipt: res=%+v touched=%t sawGenBump=%t", res, touched, sawGenBump)
+			}
+		} else if idx > 0 && !steps[idx-1].fail && !steps[idx-1].supported && sawGenBump {
+			if !errors.Is(err, errPackageDrainGeneration) {
+				rt.Fatalf("unsupported after generation bump returned %v, want errPackageDrainGeneration", err)
+			}
+		}
+	})
 }

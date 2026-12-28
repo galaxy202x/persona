@@ -51,7 +51,8 @@ func CodexThreadInProgress(d CodexThreadDeps, ctx context.Context) (bool, error)
 		return false, errors.New("no Codex thread to read")
 	}
 	var reply codexThreadReadReply
-	if err := d.Call(ctx, "thread/read", codexThreadReadParams{ThreadID: thread, IncludeTurns: true}, &reply); err != nil {
+	// Full history can exceed the runner stdout line limit and stop a live app-server.
+	if err := d.Call(ctx, "thread/read", codexThreadReadParams{ThreadID: thread, IncludeTurns: false}, &reply); err != nil {
 		return false, err
 	}
 	if reply.Thread.ID != thread || reply.Thread.Turns == nil {

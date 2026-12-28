@@ -57,8 +57,10 @@ func TestAutoReviewSkipsUnattributedCheckout(t *testing.T) {
 		task.Workspace.Existing = "/code/app"
 		task.WorkspaceResolved.Path = "/code/app"
 	})
-	s.releaseWorkspaceClaimsOnly(todo.ID)
-	failSupervisionIf(t, !s.preclaimWorkspace(t.Context(), "box", "/code/app", todo.ID), "could not claim the main checkout for the fixture")
+	s.tasks.workspaces.Release(todo.ID)
+	if id, _, _ := s.tasks.workspaces.Reserve(t.Context(), s, "box", "/code/app", todo.ID, false); id != "" {
+		t.Fatalf("could not claim the main checkout for the fixture")
+	}
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", WorkspaceCwd: "/code/app",
 		RepoRoot: "/projects/app", Worktree: "/code/app", Status: proto.StatusIdle})
 	s.superviseJudged(t.Context(), todo, time.Now(), taskDoneCheck{Verdict: verdictDone, Reason: "Work reported complete"}, nil)
@@ -181,8 +183,12 @@ func bindExistingReviewTree(t *testing.T, s *Service, todo Todo, claim bool) {
 		p.WorkspaceInferred = false
 		p.WorkspaceResolved = &TaskWorkspaceResolved{Machine: "box", Path: reviewWork}
 	})
-	s.releaseWorkspaceClaimsOnly(todo.ID)
-	failSupervisionIf(t, claim && !s.preclaimWorkspace(t.Context(), "box", reviewWork, todo.ID), "could not claim the existing worktree")
+	s.tasks.workspaces.Release(todo.ID)
+	if claim {
+		if id, _, _ := s.tasks.workspaces.Reserve(t.Context(), s, "box", reviewWork, todo.ID, false); id != "" {
+			t.Fatal("could not claim the existing worktree")
+		}
+	}
 }
 
 func parkReviewTask(t *testing.T, s *Service, todo Todo, evidence *ParkEvidence) {
@@ -260,7 +266,7 @@ func TestAutoReviewRechecksBeforeRework(t *testing.T) {
 				worker.Cwd, worker.WorkspaceCwd, worker.Worktree = "/wt/app/replacement", "/wt/app/replacement", "/wt/app/replacement"
 				f.setSessions("box", worker)
 			case "claim lost":
-				s.releaseWorkspaceClaimsOnly(todo.ID)
+				s.tasks.workspaces.Release(todo.ID)
 			case "loop started":
 				worker.Loop = &proto.LoopInfo{Kind: "wakeup", NextAt: time.Now().Add(time.Hour)}
 				f.setSessions("box", worker)

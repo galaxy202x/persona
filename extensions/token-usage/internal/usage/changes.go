@@ -21,13 +21,18 @@ const (
 	maxChangeNameBytes = 512
 )
 
-// ChangeQuery compares complete reporting dates. Nil means all names, while
-// an explicit empty launcher selects only sessions started in the terminal.
+// ChangeQuery compares complete reporting dates.
 type ChangeQuery struct {
-	Days     int     `json:"days"`
-	Dim      string  `json:"dim"`
-	Metric   string  `json:"metric"`
-	N        int     `json:"n"`
+	Days   int    `json:"days"`
+	Dim    string `json:"dim"`
+	Metric string `json:"metric"`
+	N      int    `json:"n"`
+	ExactFilter
+}
+
+// ExactFilter matches stored names. Nil means all names, while an explicit
+// empty launcher selects only sessions started in the terminal.
+type ExactFilter struct {
 	Model    *string `json:"model,omitempty"`
 	Machine  *string `json:"machine,omitempty"`
 	Launcher *string `json:"launcher,omitempty"`
@@ -51,6 +56,10 @@ func (q ChangeQuery) Validate() error {
 	if q.N < 1 || q.N > MaxChangeLimit {
 		return errors.New("n must be between 1 and 20")
 	}
+	return q.ExactFilter.Validate()
+}
+
+func (q ExactFilter) Validate() error {
 	for _, field := range []struct {
 		value      *string
 		allowEmpty bool
@@ -68,7 +77,7 @@ func (q ChangeQuery) Validate() error {
 	return nil
 }
 
-func (q ChangeQuery) matches(machine string, b store.Bucket) bool {
+func (q ExactFilter) keeps(machine string, b store.Bucket) bool {
 	return (q.Machine == nil || *q.Machine == machine) &&
 		(q.Model == nil || *q.Model == b.Model) &&
 		(q.Launcher == nil || *q.Launcher == b.Launcher)
@@ -286,7 +295,7 @@ func Compare(st *store.State, now time.Time, loc *time.Location, q ChangeQuery) 
 			continue
 		}
 		for _, bucket := range day.Buckets {
-			if !q.matches(day.Machine, bucket) {
+			if !q.keeps(day.Machine, bucket) {
 				continue
 			}
 			name := q.group(day.Machine, bucket)

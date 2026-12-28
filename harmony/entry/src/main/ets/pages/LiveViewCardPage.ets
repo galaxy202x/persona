@@ -14,7 +14,7 @@ function readStorageString(storage: LocalStorage | undefined, key: string, fallb
 struct LiveViewCardPage {
   @Local mode: string = 'fleet';
   @Local phase: string = 'working';
-  @Local title: string = 'Persona';
+  @Local title: string = '';
   @Local subtitle: string = '';
   @Local needsYou: string = '0';
   @Local working: string = '0';
@@ -39,7 +39,7 @@ struct LiveViewCardPage {
       const storage = this.getUIContext().getSharedLocalStorage();
       this.mode = readStorageString(storage, 'mode', 'fleet');
       this.phase = readStorageString(storage, 'phase', 'working');
-      this.title = readStorageString(storage, 'title', 'Persona');
+      this.title = readStorageString(storage, 'title', '');
       this.subtitle = readStorageString(storage, 'subtitle', '');
       this.needsYou = readStorageString(storage, 'needsYou', '0');
       this.working = readStorageString(storage, 'working', '0');

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,6 +39,45 @@ func (rs Records) put(machine, id string, tags []string, by string) {
 		return
 	}
 	rs[id] = &record{MachineID: machine, Tags: slices.Clone(tags), At: time.Now().UTC(), By: by}
+}
+
+// TagsOf returns a copy of id's tags from rs (nil when id has no record).
+func (rs Records) TagsOf(id string) []string {
+	if rs == nil || rs[id] == nil {
+		return nil
+	}
+	return slices.Clone(rs[id].Tags)
+}
+
+// MachineOf returns the recorded machine ID for id, or "" when absent.
+func (rs Records) MachineOf(id string) string {
+	if rs == nil || rs[id] == nil {
+		return ""
+	}
+	return rs[id].MachineID
+}
+
+// StripGroups removes every sidebar group tag in groups from id's record in rs (preserving ordinary filter tags)
+// and deletes id's entry when no tags remain. It reports whether rs changed.
+func (rs Records) StripGroups(id string, groups []assistantwire.ConversationGroup, by string) bool {
+	if rs == nil || rs[id] == nil {
+		return false
+	}
+	next, removed := StripGroups(rs[id].Tags, groups)
+	if !removed {
+		return false
+	}
+	rs.put(rs[id].MachineID, id, next, by)
+	return true
+}
+
+// ReplaceCommitted updates the local book cache after an external multi-key CAS (such as pin) committed records.
+// Caller must hold the profile write lock before calling ReplaceCommitted.
+func (b *Book[P]) ReplaceCommitted(records Records) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.replaceLocked(records)
+	b.pending = nil
 }
 
 // Book is the local last-published copy. A nil map is cold; a loaded empty book is non-nil.

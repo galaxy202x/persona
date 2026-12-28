@@ -128,21 +128,13 @@ export struct ComposerAttachmentLauncher {
   @BuilderParam menu: () => void;
 
   build() {
-    if (this.bindLongPress) {
-      Button({ type: ButtonType.Circle }) { this.glyph() }
-        .attributeModifier(ButtonStyles.quiet).width(this.actionSize).height(this.actionSize).padding(0)
-        .responseRegion(ButtonStyles.touchRegion(this.actionSize)).accessibilityText(this.label)
-        .enabled(this.launcherEnabled).onClick(this.onOpen).id('chat.attach')
-        .bindMenu(this.attachmentShown, this.menu, this.attachmentOptions)
-        .parallelGesture(LongPressGesture().onAction(() => this.onLongPress()))
-        .bindContextMenu(this.actionsShown, this.menu, this.actionsOptions)
-    } else {
-      Button({ type: ButtonType.Circle }) { this.glyph() }
-        .attributeModifier(ButtonStyles.quiet).width(this.actionSize).height(this.actionSize).padding(0)
-        .responseRegion(ButtonStyles.touchRegion(this.actionSize)).accessibilityText(this.label)
-        .enabled(this.launcherEnabled).onClick(this.onOpen).id('chat.attach')
-        .bindMenu(this.attachmentShown, this.menu, this.attachmentOptions)
-    }
+    Button({ type: ButtonType.Circle }) { this.glyph() }
+      .attributeModifier(ButtonStyles.quiet).width(this.actionSize).height(this.actionSize).padding(0)
+      .responseRegion(ButtonStyles.touchRegion(this.actionSize)).accessibilityText(this.label)
+      .enabled(this.launcherEnabled).onClick(this.onOpen).id('chat.attach')
+      .bindMenu(this.attachmentShown, this.menu, this.attachmentOptions)
+      .parallelGesture(LongPressGesture().onAction(() => { if (this.bindLongPress) this.onLongPress(); }))
+      .bindContextMenu(this.bindLongPress && this.actionsShown, this.menu, this.actionsOptions)
   }
 }
 

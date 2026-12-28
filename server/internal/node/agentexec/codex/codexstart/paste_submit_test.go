@@ -75,11 +75,12 @@ func TestCodexBoxShows(t *testing.T) {
 }
 
 func TestPasteShowWaitCapsAtMax(t *testing.T) {
-	if got := codexstart.PasteShowWait("hello", 2*time.Second, 2*time.Millisecond); got != 2*time.Second+10*time.Millisecond {
+	timing := codexstart.DefaultPasteTiming()
+	if got := timing.ShowWait("hello"); got != 2*time.Second+10*time.Millisecond {
 		t.Fatalf("short wait = %v", got)
 	}
 	huge := strings.Repeat("a", 50000)
-	if got := codexstart.PasteShowWait(huge, 2*time.Second, 2*time.Millisecond); got != codexstart.PasteShowMax {
+	if got := timing.ShowWait(huge); got != codexstart.PasteShowMax {
 		t.Fatalf("capped wait = %v, want %v", got, codexstart.PasteShowMax)
 	}
 }

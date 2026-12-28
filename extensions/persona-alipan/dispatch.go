@@ -244,9 +244,9 @@ func resultError(v any) string {
 func auditTarget(name string, a toolArgs) string {
 	switch name {
 	case "personaalipan_ls", "personaalipan_mkdir", "personaalipan_share_create":
-		return clip(a.Path, 200)
+		return a.Path
 	case "personaalipan_upload":
-		return clip(a.LocalPath+" -> "+a.RemoteDir, 200)
+		return a.LocalPath + " -> " + a.RemoteDir
 	default:
 		return ""
 	}
@@ -318,11 +318,11 @@ func (a *app) loginPoll(ctx context.Context, args toolArgs) (any, error) {
 }
 
 func (a *app) openLoginStart(ctx context.Context) (any, error) {
-	sess := a.snapshot().openLogin
-	if sess == nil {
+	rt := a.snapshot()
+	if rt.openLogin == nil {
 		return map[string]any{"ok": false, "status": "not_initialized"}, nil
 	}
-	out, err := sess.start(ctx, a.dataDir)
+	out, err := rt.openLogin.start(ctx, rt.dataDir)
 	if err != nil {
 		return nil, err
 	}

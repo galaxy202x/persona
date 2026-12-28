@@ -738,6 +738,90 @@ func TestResolveLaunchInitializesRuntimeCatalog(t *testing.T) {
 	}
 }
 
+func TestLoadChannelModelsNormalizesClaudeAliasesConsistently(t *testing.T) {
+	c, h, _ := modelService(t)
+	h.answerNode(assistantwire.DeviceLaunchersModels, func(string, json.RawMessage) (any, error) {
+		return proto.LauncherModels{
+			Agent: "claude",
+			Models: []proto.AgentModel{
+				{ID: "opus", Name: "Opus 5.5", Resolved: "claude-opus-5-5", Efforts: []string{"low", "high", "xhigh"}},
+				{ID: "sonnet", Name: "Sonnet 5.5", Resolved: "claude-sonnet-5-5"},
+			},
+		}, nil
+	})
+	d := ExecDecl{
+		Channels: map[string]proto.ChannelSupply{
+			proto.NativeChannel("claude"): {Name: proto.NativeChannel("claude"), Kind: proto.ChannelNative, Runtime: "claude"},
+		},
+		Aliases: []ExecAlias{{Name: "claude", Spec: proto.ExecutionSpec{Runtime: "claude", Channel: proto.NativeChannel("claude")}}},
+	}
+	if !c.loadChannelModels(t.Context(), &d, "server", "claude", proto.NativeChannel("claude"), "") {
+		t.Fatal("expected loadChannelModels to succeed")
+	}
+	if target, conflict := d.modelAlias("server", "claude", "opus"); conflict || target != "claude-opus-5-5" {
+		t.Fatalf("modelAlias(opus) = (%q, %v), want (claude-opus-5-5, false)", target, conflict)
+	}
+	models := d.machineChannels["server"][proto.NativeChannel("claude")].Models
+	if len(models) == 0 || models[0].Canonical != "claude-opus-5-5" {
+		t.Fatalf("hydrated models = %+v, want canonical claude-opus-5-5", models)
+	}
+}
+
+func TestHydrateExecDeclTargetFiltersByExplicitRuntimeAndSkipsSignedOut(t *testing.T) {
+	launchers := []proto.Launcher{
+		{Name: "claude", Agent: "claude", Source: "builtin"},
+		{Name: "codex", Agent: "codex", Source: "builtin"},
+		{Name: "cursor", Agent: "cursor", Source: "builtin"},
+	}
+	c, h := newRoleLaunchComponent(t, launchers[2])
+	var probed []string
+	h.HandleCalls(func(_ context.Context, _, method string, params any) (any, error) {
+		switch method {
+		case assistantwire.DeviceLaunchersList:
+			return map[string]any{"launchers": launchers}, nil
+		case assistantwire.DeviceLaunchersModels:
+			var in struct {
+				Name string `json:"name"`
+			}
+			if raw, err := json.Marshal(params); err == nil {
+				_ = json.Unmarshal(raw, &in)
+			}
+			probed = append(probed, in.Name)
+			if in.Name == "claude" {
+				return proto.LauncherModels{
+					Agent:  "claude",
+					Models: []proto.AgentModel{{ID: "opus", Resolved: "claude-opus-5-5", Efforts: []string{"low", "high", "xhigh"}}},
+				}, nil
+			}
+			return nil, errors.New("unrelated launcher should not be probed")
+		}
+		return nil, assistantwire.ErrNoDevice
+	})
+	ctx := t.Context()
+	wire, _, err := c.ResolveLaunch(ctx, LaunchResolveReq{
+		DraftFn:      launchadapt.DraftFromTaskPlan,
+		TaskDispatch: true,
+		Draft: assistantwire.LaunchDraftInput{
+			Machine:    "box",
+			Runtime:    "claude",
+			Model:      "opus",
+			Effort:     "xhigh",
+			Capability: "full",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ResolveLaunch(runtime=claude, model=opus): %v", err)
+	}
+	if wire.Runtime != "claude" || wire.Model != "claude-opus-5-5" || wire.Effort != "xhigh" {
+		t.Fatalf("resolved = %+v, want claude / claude-opus-5-5 / xhigh", wire)
+	}
+	for _, name := range probed {
+		if name != "claude" {
+			t.Fatalf("probed unrelated launcher %q when runtime=claude was explicit (all=%v)", name, probed)
+		}
+	}
+}
+
 func TestOrderedRoleReadonlyFallback(t *testing.T) {
 	c, h := newRoleLaunchComponent(t,
 		proto.Launcher{Name: "agy-first", Agent: "agy", Source: "zshrc"},

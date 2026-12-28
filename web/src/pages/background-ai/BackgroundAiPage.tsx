@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 
 // 能力注册表先放在前端，下一步收敛为服务端注册表与聚合接口。
 
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
-import { api, credentialOwner, errorText } from "../../lib/api";
+import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { modelSummary, switchModelPurpose, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
 import { draftFor, modelPatch, providersFor, resetPatch, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
 import { MANAGER_HEADER, useShownManager } from "../../lib/manager-choice";
@@ -296,6 +296,7 @@ type LoadState = {
 
 export function BackgroundAiPage() {
   const manager = useShownManager();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const [state, setState] = useState<LoadState>({ loading: true, error: "", profileLoaded: false, purposes: new Map(), providers: [], profile: {} });
   const [switchBusy, setSwitchBusy] = useState<Set<string>>(new Set());
   const [switchErrors, setSwitchErrors] = useState<Record<string, string>>({});
@@ -308,6 +309,8 @@ export function BackgroundAiPage() {
   const managerRef = useRef(manager);
   managerRef.current = manager;
   const contextEpochRef = useRef(0);
+  const switchInFlightRef = useRef(new Set<string>());
+  const modelInFlightRef = useRef(new Set<string>());
 
   useEffect(() => {
     mounted.current = true;
@@ -318,13 +321,17 @@ export function BackgroundAiPage() {
     const ac = new AbortController();
     const epoch = ++contextEpochRef.current;
     const targetManager = manager;
-    const startOwner = credentialOwner();
+    const startOwner = owner;
     const headers = targetManager ? { [MANAGER_HEADER]: targetManager } : undefined;
     let alive = true;
     let assistantJson = true;
+    switchInFlightRef.current.clear();
+    modelInFlightRef.current.clear();
     setState({ loading: true, error: "", profileLoaded: false, purposes: new Map(), providers: [], profile: {} });
     setSwitchBusy(new Set());
     setSwitchErrors({});
+    setModelBusy(new Set());
+    setModelErrors({});
     (async () => {
       try {
         const [mc, as] = await Promise.all([
@@ -361,10 +368,11 @@ export function BackgroundAiPage() {
       }
     })();
     return () => { alive = false; ac.abort(); };
-  }, [manager]);
+  }, [manager, owner]);
 
   useEffect(() => {
     const ac = new AbortController();
+    const startOwner = owner;
     let alive = true;
     if (!manager) {
       setModules(null);
@@ -376,14 +384,14 @@ export function BackgroundAiPage() {
     setModulesLoading(true);
     setModuleLoadError("");
     getAssistantModules(manager, { signal: ac.signal, dedupe: false })
-      .then((view) => { if (alive) setModules(view); })
+      .then((view) => { if (alive && !ac.signal.aborted && credentialOwner() === startOwner) setModules(view); })
       .catch((err) => {
-        if (!alive || ac.signal.aborted) return;
+        if (!alive || ac.signal.aborted || credentialOwner() !== startOwner) return;
         if (!isAssistantModulesUnsupported(err)) setModuleLoadError(errorText(err) || t("background-ai.error_read_failed"));
       })
-      .finally(() => { if (alive) setModulesLoading(false); });
+      .finally(() => { if (alive && !ac.signal.aborted && credentialOwner() === startOwner) setModulesLoading(false); });
     return () => { alive = false; ac.abort(); };
-  }, [manager]);
+  }, [manager, owner]);
 
   const totalCalls7d = useMemo(() => {
     const seen = new Set<string>();
@@ -411,7 +419,7 @@ export function BackgroundAiPage() {
   };
 
   const saveSetting = async (cap: Cap, key: string | undefined, next: boolean | string | number): Promise<boolean> => {
-    if (!key || !PROFILE_SWITCH_KEYS.has(key) || !state.profileLoaded || switchBusy.has(cap.id)) return false;
+    if (!key || !PROFILE_SWITCH_KEYS.has(key) || !state.profileLoaded || switchBusy.has(cap.id) || switchInFlightRef.current.has(cap.id)) return false;
     const startEpoch = contextEpochRef.current;
     const targetManager = manager;
     const startOwner = credentialOwner();
@@ -432,6 +440,7 @@ export function BackgroundAiPage() {
           ? { auto_supervision_messages: next !== "off" }
           : { [key]: next };
 
+    switchInFlightRef.current.add(cap.id);
     setBusy(setSwitchBusy, cap.id, true);
     setSwitchErrors((errors) => ({ ...errors, [cap.id]: "" }));
     try {
@@ -479,46 +488,67 @@ export function BackgroundAiPage() {
       if (isCurrentContext()) setSwitchErrors((errors) => ({ ...errors, [cap.id]: errorText(err) || t("background-ai.error_save_failed") }));
       return false;
     } finally {
-      if (isCurrentContext()) setBusy(setSwitchBusy, cap.id, false);
+      if (isCurrentContext()) {
+        switchInFlightRef.current.delete(cap.id);
+        setBusy(setSwitchBusy, cap.id, false);
+      }
     }
   };
 
   const saveMaster = async (cap: Cap, p: ModelPurpose, on: boolean) => {
-    if (switchBusy.has(cap.id)) return;
+    if (switchBusy.has(cap.id) || switchInFlightRef.current.has(cap.id)) return;
     const startEpoch = contextEpochRef.current;
+    const targetManager = manager;
     const startOwner = credentialOwner();
-    const isCurrentContext = () => mounted.current && contextEpochRef.current === startEpoch && managerRef.current === manager && credentialOwner() === startOwner;
+    const isCurrentContext = () => mounted.current && contextEpochRef.current === startEpoch && managerRef.current === targetManager && credentialOwner() === startOwner;
+    switchInFlightRef.current.add(cap.id);
     setBusy(setSwitchBusy, cap.id, true);
     setSwitchErrors((errors) => ({ ...errors, [cap.id]: "" }));
     try {
-      const { purpose } = await switchModelPurpose(p, !on, manager || undefined);
+      const { purpose } = await switchModelPurpose(p, !on, targetManager || undefined);
       if (!isCurrentContext()) return;
-      noteTranslationOff(manager, purpose.disabled === true);
+      noteTranslationOff(targetManager, purpose.disabled === true);
       setState((current) => ({ ...current, purposes: new Map(current.purposes).set(purpose.id, { ...current.purposes.get(purpose.id), ...purpose, disabled: purpose.disabled === true }) }));
     } catch (err) {
       if (isCurrentContext()) setSwitchErrors((errors) => ({ ...errors, [cap.id]: errorText(err) || t("background-ai.error_save_failed") }));
     } finally {
-      if (isCurrentContext()) setBusy(setSwitchBusy, cap.id, false);
+      if (isCurrentContext()) {
+        switchInFlightRef.current.delete(cap.id);
+        setBusy(setSwitchBusy, cap.id, false);
+      }
     }
   };
 
   const saveRecording = async (on: boolean) => {
     const cardId = "meeting_minutes";
-    if (!modules || switchBusy.has(cardId)) return;
+    if (!modules || !manager || switchBusy.has(cardId) || switchInFlightRef.current.has(cardId)) return;
+    const startEpoch = contextEpochRef.current;
+    const targetManager = manager;
+    const startOwner = credentialOwner();
+    const isCurrentContext = () => mounted.current && contextEpochRef.current === startEpoch && managerRef.current === targetManager && credentialOwner() === startOwner;
+    switchInFlightRef.current.add(cardId);
     setBusy(setSwitchBusy, cardId, true);
     setSwitchErrors((errors) => ({ ...errors, [cardId]: "" }));
     try {
-      const view = await setAssistantModuleState(manager, "recording", on ? "enabled" : "disabled");
-      if (mounted.current) setModules(view);
+      const view = await setAssistantModuleState(targetManager, "recording", on ? "enabled" : "disabled");
+      if (isCurrentContext()) setModules(view);
     } catch (err) {
-      if (mounted.current) setSwitchErrors((errors) => ({ ...errors, [cardId]: errorText(err) || t("background-ai.error_save_failed") }));
+      if (isCurrentContext()) setSwitchErrors((errors) => ({ ...errors, [cardId]: errorText(err) || t("background-ai.error_save_failed") }));
     } finally {
-      if (mounted.current) setBusy(setSwitchBusy, cardId, false);
+      if (isCurrentContext()) {
+        switchInFlightRef.current.delete(cardId);
+        setBusy(setSwitchBusy, cardId, false);
+      }
     }
   };
 
   const saveModel = async (p: ModelPurpose, pick: { provider: string; model: string } | null) => {
-    if (modelBusy.has(p.id) || !Number.isFinite(p.revision)) return;
+    if (modelBusy.has(p.id) || modelInFlightRef.current.has(p.id) || !Number.isFinite(p.revision)) return;
+    const startEpoch = contextEpochRef.current;
+    const targetManager = manager;
+    const startOwner = credentialOwner();
+    const isCurrentContext = () => mounted.current && contextEpochRef.current === startEpoch && managerRef.current === targetManager && credentialOwner() === startOwner;
+    modelInFlightRef.current.add(p.id);
     setBusy(setModelBusy, p.id, true);
     setModelErrors((errors) => ({ ...errors, [p.id]: "" }));
     try {
@@ -532,8 +562,8 @@ export function BackgroundAiPage() {
             orchestrator: pick.provider === draft.provider ? draft.orchestrator : undefined,
           })
         : resetPatch(p, draft.runtime, draft.config_dir);
-      const result = await saveModelPurpose(p, patch);
-      if (mounted.current) {
+      const result = await saveModelPurpose(p, patch, targetManager || undefined);
+      if (isCurrentContext()) {
         setState((current) => {
           const purposes = new Map(current.purposes);
           purposes.set(result.purpose.id, result.purpose);
@@ -541,9 +571,12 @@ export function BackgroundAiPage() {
         });
       }
     } catch (err) {
-      if (mounted.current) setModelErrors((errors) => ({ ...errors, [p.id]: errorText(err) || t("background-ai.error_save_failed") }));
+      if (isCurrentContext()) setModelErrors((errors) => ({ ...errors, [p.id]: errorText(err) || t("background-ai.error_save_failed") }));
     } finally {
-      if (mounted.current) setBusy(setModelBusy, p.id, false);
+      if (isCurrentContext()) {
+        modelInFlightRef.current.delete(p.id);
+        setBusy(setModelBusy, p.id, false);
+      }
     }
   };
 

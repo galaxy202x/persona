@@ -59,7 +59,7 @@ export function grid(count: number, column: number, widest = PICTURES_W, gap = P
   return make(3, tile, Math.min(count, MOST_SHOWN));
 }
 
-import { isMachineRef } from "./files";
+import { isMachineRef } from "./machine-refs";
 import { isWebImage } from "./reply-images";
 
 export interface ReplyPicture {

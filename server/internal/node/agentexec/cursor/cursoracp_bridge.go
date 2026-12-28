@@ -915,7 +915,7 @@ func (b *cursorACPBridge) handleStart(ctx context.Context, params json.RawMessag
 		func(rctx context.Context, method string, raw json.RawMessage) (any, *acpRPCError) {
 			return b.handleACPRequest(rctx, s, method, raw)
 		},
-		func(exitErr error) { b.onProcExit(s, exitErr) },
+		func(exiting *cursorACPProc, exitErr error) { b.onProcExit(s, exiting, exitErr) },
 	)
 	if err != nil {
 		return nil, mapCursorACPError(err)
@@ -2028,7 +2028,7 @@ func (b *cursorACPBridge) ensureLoaded(ctx context.Context, s *cursorACPSession)
 		func(rctx context.Context, method string, raw json.RawMessage) (any, *acpRPCError) {
 			return b.handleACPRequest(rctx, s, method, raw)
 		},
-		func(exitErr error) { b.onProcExit(s, exitErr) },
+		func(exiting *cursorACPProc, exitErr error) { b.onProcExit(s, exiting, exitErr) },
 	)
 	if err != nil {
 		lock.Release()
@@ -2742,6 +2742,7 @@ func (b *cursorACPBridge) runTurnLoop(baseCtx context.Context, s *cursorACPSessi
 		if len(s.queued) > 0 {
 			cur = s.queued[0]
 			s.queued = s.queued[1:]
+			s.status = proto.StatusWorking
 			s.rev++
 			s.updatedAt = time.Now().UTC()
 			s.mu.Unlock()
@@ -3669,9 +3670,9 @@ func (s *cursorACPSession) stopWorker() int {
 	return rootPID
 }
 
-func (b *cursorACPBridge) onProcExit(s *cursorACPSession, _ error) {
+func (b *cursorACPBridge) onProcExit(s *cursorACPSession, proc *cursorACPProc, _ error) {
 	s.mu.Lock()
-	if s.detaching {
+	if s.detaching || (proc != nil && s.proc != proc) {
 		s.mu.Unlock()
 		return
 	}
@@ -3690,11 +3691,11 @@ func (b *cursorACPBridge) onProcExit(s *cursorACPSession, _ error) {
 		flushed = s.flushAllLocked(false)
 	}
 	history := s.historyTokenLocked()
+	// runTurnLoop (and explicit stopWorker) owns s.busy and active-turn status
+	// until s.queued finishes draining; clearing s.busy here would let a second
+	// runTurnLoop or idle reclaim race with queued follow-ups after a crash.
 	wasBusy := s.busy
-	if s.busy {
-		s.busy = false
-	}
-	if s.status == proto.StatusWorking || s.status == proto.StatusBlocked {
+	if !s.busy && (s.status == proto.StatusWorking || s.status == proto.StatusBlocked) {
 		s.status = proto.StatusIdle
 	}
 	live := s.live

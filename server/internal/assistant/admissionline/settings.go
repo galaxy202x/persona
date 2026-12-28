@@ -1,7 +1,10 @@
 package admissionline
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -42,6 +45,13 @@ const (
 	DefaultDirectionCap = 0
 	// DefaultRuntimeBusyWaitMinutes bounds a busy-runtime wait when the setting names none.
 	DefaultRuntimeBusyWaitMinutes = 60
+
+	// DefaultSlowCandidateProbeTimeoutMS is the default per-candidate read-only probe timeout in ms.
+	DefaultSlowCandidateProbeTimeoutMS = 2500
+	// DefaultSlowCandidateCooldownSeconds is the default per-(task, machine) cooldown duration in seconds.
+	DefaultSlowCandidateCooldownSeconds = 45
+	// DefaultSlowCandidateMaxCandidates is the default per-pass candidate cap when enabled.
+	DefaultSlowCandidateMaxCandidates = 32
 )
 
 // Limits is one resolved set of machine admission lines. Its fields stay unexported so the value is built and read
@@ -407,6 +417,51 @@ func validateExternalSignals(signals map[string]assistantwire.ExternalSignalConf
 	return nil
 }
 
+// DecodeAdmissionSettings decodes an AdmissionSettings JSON document while preserving outer-object
+// backward compatibility and strictly rejecting unknown fields inside slow_candidate_backoff.
+func DecodeAdmissionSettings(raw json.RawMessage) (assistantwire.AdmissionSettings, error) {
+	var in assistantwire.AdmissionSettings
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return assistantwire.AdmissionSettings{}, err
+	}
+	var probe struct {
+		SlowCandidateBackoff json.RawMessage `json:"slow_candidate_backoff"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return assistantwire.AdmissionSettings{}, err
+	}
+	trimmed := bytes.TrimSpace(probe.SlowCandidateBackoff)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		var strict assistantwire.SlowCandidateBackoffConfig
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&strict); err != nil {
+			return assistantwire.AdmissionSettings{}, fmt.Errorf("slow_candidate_backoff: %w", err)
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
+			return assistantwire.AdmissionSettings{}, fmt.Errorf("slow_candidate_backoff: unexpected trailing data")
+		}
+		in.SlowCandidateBackoff = &strict
+	}
+	return in, nil
+}
+
+func validateSlowCandidateBackoff(cfg *assistantwire.SlowCandidateBackoffConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if cfg.ProbeTimeoutMS < 0 || cfg.ProbeTimeoutMS > 8000 {
+		return fmt.Errorf("slow_candidate_backoff.probe_timeout_ms must be between 0 and 8000")
+	}
+	if cfg.CooldownSeconds < 0 || cfg.CooldownSeconds > 600 {
+		return fmt.Errorf("slow_candidate_backoff.cooldown_seconds must be between 0 and 600")
+	}
+	if cfg.MaxCandidates < 0 || cfg.MaxCandidates > 32 {
+		return fmt.Errorf("slow_candidate_backoff.max_candidates must be between 0 and 32")
+	}
+	return nil
+}
+
 // ValidateSettings rejects negative direction_cap and other explicitly non-positive lines rather than letting the
 // positiveOr* fallbacks silently ignore them, keeps every map key non-empty so a setting cannot carry dead entries,
 // and validates every time window (schedule.go).
@@ -415,6 +470,9 @@ func ValidateSettings(cfg assistantwire.AdmissionSettings) error {
 		return err
 	}
 	if err := validateExternalSignals(cfg.ExternalSignals); err != nil {
+		return err
+	}
+	if err := validateSlowCandidateBackoff(cfg.SlowCandidateBackoff); err != nil {
 		return err
 	}
 	bad := func(field string) error { return fmt.Errorf("%s must be a positive number when set", field) }

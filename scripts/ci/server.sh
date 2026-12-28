@@ -10,7 +10,7 @@ case "$lane" in all|compile|build|node|managers|other|core-node|core-managers|co
 GOFLAGS=$(sh scripts/test/go_trimpath.sh)
 export GOFLAGS
 
-# The first-stage compile precheck: formatting, production compilation/vet and the Windows cross-build/vet. The
+# The first-stage compile precheck: formatting, build/vet for the current Go target and windows/amd64. The
 # function is shared by compile, build and all so the two lanes cannot drift. `compile` exits before Postgres and the
 # test shards; it is NOT a substitute for `build`'s build-tag, tunnel, core-only, module-omission, schema/SDK and
 # sample-extension steps, or for any test, privacy, guard or ratchet acceptance (docs/operations/testing.md).
@@ -31,8 +31,8 @@ fi
 if [ "$lane" = compile ]; then exit 0; fi
 
 if [ "$lane" = all ] || [ "$lane" = build ]; then
-  # The release's tags (server/build-tags.txt, server/internal/buildtags): the programs build with them on Linux and
-  # macOS, and the tunnel works with the tailscale.com subset they leave.
+  # Build release-tagged programs for the current Go target and darwin/arm64. The tunnel tests exercise
+  # the tailscale.com subset selected by server/build-tags.txt.
   ci_run 'Server programs with build-tags.txt' 600 bash -c 'cd server && t="$(cat build-tags.txt)" && go build -tags "$t" ./cmd/... && GOOS=darwin GOARCH=arm64 go build -tags "$t" ./cmd/...'
   ci_run 'Tunnel tests with build-tags.txt' 300 bash -c 'cd server && go test -tags "$(cat build-tags.txt)" -count=1 -timeout=4m ./internal/buildtags/... ./internal/tunnel/...'
   # The core alone runs (#13978): a persona_core_only hub and manager start against a disposable Postgres, the manager
@@ -67,9 +67,8 @@ if [ "$lane" = build ]; then exit 0; fi
 # release does keep GOFLAGS. docs/operations/testing.md, "Test binaries without debug information".
 TEST_GOFLAGS=$(sh scripts/test/go_trimpath.sh --test)
 
-# Persona Core without its feature modules, one group of steps per lane so that no hosted job outgrows its 20 minutes
-# (the build lane alone ran them all and was cancelled at the limit; two lanes were still too few: core-node reached
-# 20 minutes with three of them): four shards carry one or two each. `all` runs every group.
+# Spread the module-omission checks across node, core-node and managers. The hosted matrix gives managers
+# and core-managers 60 minutes each and the other jobs 20 minutes each. Local `all` runs every group.
 # Each step runs only what nothing else runs (#14412): `go build -tags persona_without_<id> ./...` and the module list
 # tests per tag, then the guard tests once, are 'Builds without each module' (build lane), and every package's tests
 # with persona_core_only are the core-node, core-managers and core-other lanes'. A step's own tag round recompiled
@@ -142,8 +141,8 @@ if [ "$lane" = all ] || [ "$lane" = core-other ]; then
   ci_run 'Core-only install from packages' 900 python3 scripts/ci/core-install.py --timeout 840
 fi
 
-# CI_SERVER_TESTS=0 (CI's routine dispatch, .github/workflows/server-test.yml's build job): the lane's checks above, without
-# Postgres or a test shard. Any other value, or none, runs the lane in full.
+# With tests disabled, core-other stops here before its test fixture and Go shard. The build lane exits earlier.
+# The smoke and install checks above still start their own disposable Postgres instances.
 if [ "${CI_SERVER_TESTS:-1}" = 0 ]; then exit 0; fi
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/persona-ci-db.XXXXXX")"

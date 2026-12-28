@@ -99,7 +99,7 @@ enum SettingsV2Registry {
                  .assistantProfile(.memory), .assistantProfile(.notes), .assistantProfile(.prompts),
                  .assistantProfile(.places): self = .assistant
             case .assistantProfile(.routines), .assistantProfile(.runs), .assistantProfile(.taskTrust),
-                 .assistantProfile(.watches), .triage, .agentFollowUp, .standingAuthorizations,
+                 .assistantProfile(.watches), .triage, .inboxTwin, .agentFollowUp, .standingAuthorizations,
                  .sent, .defaultPermissions: self = .automation
             case .models, .modelConfiguration: self = .models
             case .agents, .templates, .claude, .codex, .agy, .repositories: self = .agents
@@ -274,6 +274,8 @@ enum SettingsV2Registry {
 
     /// Native subpages that v2 links directly. The legacy home and its search keep their existing catalog.
     private static let directEntries: [SettingsEntry] = [
+        .init(id: "inbox-twin", title: String(localized: "Inbox AI Twin"), symbol: Theme.Icon.inbox,
+              group: .assistant, page: .inboxTwin(), aliases: String(localized: "AI twin computer"), shown: .pairedExtensionManager),
         .init(id: "memory", title: String(localized: "Memory [Assistant Profile View 7a6335]"), symbol: Theme.Icon.memory,
               group: .assistant, page: .assistantProfile(.memory), aliases: ""),
         .init(id: "about-me", title: String(localized: "About Me"), symbol: Theme.Icon.person,

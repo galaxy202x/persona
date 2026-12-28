@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -329,7 +330,8 @@ func (s *Service) reportTaskHandoff(ctx context.Context, machine, session string
 			text += "\n" + item
 		}
 	}
-	changed, err := s.finishTaskHandoff(ctx, origin.ID, p.Handoff.ID, outcome, clip(text, 3000), now)
+	changed, err := s.finishTaskHandoff(ctx, origin.ID, p.Handoff.ID, outcome,
+		agentdelivery.BoundDiagnosticExcerpt(text, p.Handoff.ArtifactRef, "handoff report", agentdelivery.DefaultDiagnosticExcerptBytes), now)
 	if err != nil {
 		return "", err
 	}
@@ -425,6 +427,7 @@ func (s *Service) handoffResultsTold(ctx context.Context, signals []superviseSig
 func handoffResultDetail(h *taskHandoff) string {
 	return prompts.RenderTodoHandoffResult(prompts.TodoHandoffResult{
 		Todo: h.Target.TodoID, Title: h.Target.Title, Head: h.Head, ArtifactRef: h.ArtifactRef,
-		Check: h.Target.Check, Result: h.Result, Detail: h.Detail,
+		Check: h.Target.Check, Result: h.Result,
+		Detail: agentdelivery.BoundDiagnosticExcerpt(h.Detail, h.ArtifactRef, "handoff detail", agentdelivery.DefaultDiagnosticExcerptBytes),
 	})
 }

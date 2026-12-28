@@ -14,17 +14,17 @@ import type {
   LocalStorageSummary
 } from '../core/LocalStorageBuckets';
 
-function entrySizeSync(targetPath: string, depth: number = 0): number {
+async function entrySizeAsync(targetPath: string, depth: number = 0): Promise<number> {
   if (!targetPath || depth > 12) return 0;
   try {
-    const st = fileIo.statSync(targetPath);
+    const st = await fileIo.stat(targetPath);
     if (!st.isDirectory()) {
       return Math.max(0, Number(st.size) || 0);
     }
     let total = 0;
-    const names = fileIo.listFileSync(targetPath);
+    const names = await fileIo.listFile(targetPath);
     for (const name of names) {
-      total += entrySizeSync(targetPath + '/' + name, depth + 1);
+      total += await entrySizeAsync(targetPath + '/' + name, depth + 1);
     }
     return total;
   } catch (_) {
@@ -32,37 +32,37 @@ function entrySizeSync(targetPath: string, depth: number = 0): number {
   }
 }
 
-function listDirSafe(dir: string): string[] {
+async function listDirSafe(dir: string): Promise<string[]> {
   if (!dir) return [];
   try {
-    if (!fileIo.accessSync(dir)) return [];
-    return fileIo.listFileSync(dir);
+    if (!(await fileIo.access(dir))) return [];
+    return await fileIo.listFile(dir);
   } catch (_) {
     return [];
   }
 }
 
-function removeEntryRecursive(targetPath: string, depth: number = 0): void {
+async function removeEntryRecursive(targetPath: string, depth: number = 0): Promise<void> {
   if (!targetPath || depth > 12) return;
   try {
-    const st = fileIo.statSync(targetPath);
+    const st = await fileIo.stat(targetPath);
     if (st.isDirectory()) {
-      const names = fileIo.listFileSync(targetPath);
+      const names = await fileIo.listFile(targetPath);
       for (const name of names) {
-        removeEntryRecursive(targetPath + '/' + name, depth + 1);
+        await removeEntryRecursive(targetPath + '/' + name, depth + 1);
       }
-      fileIo.rmdirSync(targetPath);
+      await fileIo.rmdir(targetPath);
     } else {
-      fileIo.unlinkSync(targetPath);
+      await fileIo.unlink(targetPath);
     }
   } catch (_) {
-    try { fileIo.unlinkSync(targetPath); } catch (_e) { /* ignore */ }
+    try { await fileIo.unlink(targetPath); } catch (_e) { /* ignore */ }
   }
 }
 
-function clearDirectoryContents(dir: string): void {
-  for (const name of listDirSafe(dir)) {
-    removeEntryRecursive(dir + '/' + name);
+async function clearDirectoryContents(dir: string): Promise<void> {
+  for (const name of await listDirSafe(dir)) {
+    await removeEntryRecursive(dir + '/' + name);
   }
 }
 
@@ -77,18 +77,18 @@ export async function scanLocalStorage(context: common.Context | undefined): Pro
 
   if (context) {
     const cacheDir = context.cacheDir || '';
-    for (const name of listDirSafe(cacheDir)) {
+    for (const name of await listDirSafe(cacheDir)) {
       const kind = classifyLocalCacheEntry(name);
-      addLocalStorageCount(scanned, kind, entrySizeSync(cacheDir + '/' + name));
+      addLocalStorageCount(scanned, kind, await entrySizeAsync(cacheDir + '/' + name));
     }
     const tempDir = context.tempDir || '';
-    for (const name of listDirSafe(tempDir)) {
+    for (const name of await listDirSafe(tempDir)) {
       const kind = classifyLocalTempEntry(name);
-      addLocalStorageCount(scanned, kind, entrySizeSync(tempDir + '/' + name));
+      addLocalStorageCount(scanned, kind, await entrySizeAsync(tempDir + '/' + name));
     }
     const filesDir = context.filesDir || '';
     if (filesDir) {
-      addLocalStorageCount(scanned, 'appData', entrySizeSync(filesDir));
+      addLocalStorageCount(scanned, 'appData', await entrySizeAsync(filesDir));
     }
   }
 
@@ -115,27 +115,27 @@ export async function clearLocalStorageBucket(
 ): Promise<boolean> {
   if (!context || kind === 'appData') return false;
   const cacheDir = context.cacheDir || '';
-  for (const name of listDirSafe(cacheDir)) {
+  for (const name of await listDirSafe(cacheDir)) {
     if (classifyLocalCacheEntry(name) === kind) {
       const target = cacheDir + '/' + name;
       if (kind === 'other') {
-        removeEntryRecursive(target);
+        await removeEntryRecursive(target);
       } else {
         try {
-          const st = fileIo.statSync(target);
-          if (st.isDirectory()) clearDirectoryContents(target);
-          else fileIo.unlinkSync(target);
+          const st = await fileIo.stat(target);
+          if (st.isDirectory()) await clearDirectoryContents(target);
+          else await fileIo.unlink(target);
         } catch (_) {
-          removeEntryRecursive(target);
+          await removeEntryRecursive(target);
         }
       }
     }
   }
   if (kind === 'feishuMedia' || kind === 'other') {
     const tempDir = context.tempDir || '';
-    for (const name of listDirSafe(tempDir)) {
+    for (const name of await listDirSafe(tempDir)) {
       if (classifyLocalTempEntry(name) === kind) {
-        removeEntryRecursive(tempDir + '/' + name);
+        await removeEntryRecursive(tempDir + '/' + name);
       }
     }
   }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // The apps' Sentry SDK envelopes (docs/protocol/protocol.md "Sentry SDK envelopes"): an app (the web app, the iPhone
@@ -163,12 +164,7 @@ func filterEnvelope(body []byte) ([]byte, int, error) {
 		return nil, 0, ErrBadEnvelope
 	}
 	line, rest := cutLine(body)
-	var header map[string]json.RawMessage
-	if json.Unmarshal(line, &header) != nil || header == nil {
-		return nil, 0, ErrBadEnvelope
-	}
-	delete(header, "dsn")
-	head, err := json.Marshal(header)
+	head, err := parseEnvelopeHeader(line)
 	if err != nil {
 		return nil, 0, ErrBadEnvelope
 	}
@@ -182,16 +178,13 @@ func filterEnvelope(body []byte) ([]byte, int, error) {
 		if seen++; seen > EnvelopeItemsMost {
 			return nil, 0, ErrBadEnvelope
 		}
-		var item struct {
-			Type   string `json:"type"`
-			Length *int   `json:"length"`
-		}
-		if json.Unmarshal(itemLine, &item) != nil || item.Type == "" {
+		itemType, itemLength, err := parseItemHeader(itemLine)
+		if err != nil {
 			return nil, 0, ErrBadEnvelope
 		}
 		var payload []byte
-		if item.Length != nil {
-			n := *item.Length
+		if itemLength != nil {
+			n := *itemLength
 			if n < 0 || n > len(rest) {
 				return nil, 0, ErrBadEnvelope
 			}
@@ -205,16 +198,150 @@ func filterEnvelope(body []byte) ([]byte, int, error) {
 		} else {
 			payload, rest = cutLine(rest)
 		}
-		if !sdkItems[item.Type] {
+		if !sdkItems[itemType] {
 			continue
 		}
-		out = append(out, itemLine...)
+		out = append(out, bytes.TrimSpace(itemLine)...)
 		out = append(out, '\n')
 		out = append(out, payload...)
 		out = append(out, '\n')
 		kept++
 	}
 	return out, kept, nil
+}
+
+// parseEnvelopeHeader strictly decodes the top-level envelope header JSON object, rejecting
+// duplicate keys, case-variant "dsn" keys, invalid UTF-8, and trailing tokens, then strips "dsn".
+func parseEnvelopeHeader(line []byte) ([]byte, error) {
+	if !utf8.Valid(line) {
+		return nil, ErrBadEnvelope
+	}
+	dec := json.NewDecoder(bytes.NewReader(line))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, ErrBadEnvelope
+	}
+	header := make(map[string]json.RawMessage)
+	sawDSN := false
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			return nil, ErrBadEnvelope
+		}
+		k, ok := ktok.(string)
+		if !ok {
+			return nil, ErrBadEnvelope
+		}
+		if strings.EqualFold(k, "dsn") {
+			if k != "dsn" || sawDSN {
+				return nil, ErrBadEnvelope
+			}
+			sawDSN = true
+		} else if _, dup := header[k]; dup {
+			return nil, ErrBadEnvelope
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, ErrBadEnvelope
+		}
+		if k != "dsn" {
+			header[k] = raw
+		}
+	}
+	tok, err = dec.Token()
+	if err != nil || tok != json.Delim('}') {
+		return nil, ErrBadEnvelope
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, ErrBadEnvelope
+	}
+	head, err := json.Marshal(header)
+	if err != nil {
+		return nil, ErrBadEnvelope
+	}
+	return head, nil
+}
+
+// parseItemHeader strictly decodes a top-level Sentry item header JSON object with exact-case
+// "type" and "length" fields, rejecting duplicate keys, case-variant reserved keys (which could
+// split parsing between Go and a strict downstream Sentry backend), invalid UTF-8, non-integer
+// lengths, and trailing tokens.
+func parseItemHeader(line []byte) (string, *int, error) {
+	if !utf8.Valid(line) {
+		return "", nil, ErrBadEnvelope
+	}
+	dec := json.NewDecoder(bytes.NewReader(line))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return "", nil, ErrBadEnvelope
+	}
+	seen := make(map[string]struct{})
+	var itemType string
+	var length *int
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			return "", nil, ErrBadEnvelope
+		}
+		k, ok := ktok.(string)
+		if !ok {
+			return "", nil, ErrBadEnvelope
+		}
+		if _, dup := seen[k]; dup {
+			return "", nil, ErrBadEnvelope
+		}
+		seen[k] = struct{}{}
+		if (strings.EqualFold(k, "type") && k != "type") || (strings.EqualFold(k, "length") && k != "length") {
+			return "", nil, ErrBadEnvelope
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return "", nil, ErrBadEnvelope
+		}
+		switch k {
+		case "type":
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 || trimmed[0] != '"' {
+				return "", nil, ErrBadEnvelope
+			}
+			if err := json.Unmarshal(trimmed, &itemType); err != nil || itemType == "" {
+				return "", nil, ErrBadEnvelope
+			}
+		case "length":
+			trimmed := bytes.TrimSpace(raw)
+			if !bytes.Equal(trimmed, []byte("null")) {
+				n, ok := parseNonNegativeInt(trimmed)
+				if !ok {
+					return "", nil, ErrBadEnvelope
+				}
+				length = &n
+			}
+		}
+	}
+	tok, err = dec.Token()
+	if err != nil || tok != json.Delim('}') {
+		return "", nil, ErrBadEnvelope
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "", nil, ErrBadEnvelope
+	}
+	if itemType == "" {
+		return "", nil, ErrBadEnvelope
+	}
+	return itemType, length, nil
+}
+
+func parseNonNegativeInt(raw []byte) (int, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(string(raw))
+	return n, err == nil && n >= 0
 }
 
 // cutLine is b up to its first newline, and what follows the newline.

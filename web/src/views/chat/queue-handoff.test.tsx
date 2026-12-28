@@ -478,9 +478,12 @@ describe("withWaitingInputs", () => {
       .toEqual([["typed", "T"], ["here", "A"], ["elsewhere", "B"], ["next", "N"]]);
   });
 
-  it("adds nothing already drawn or taken back, and leaves other conversations alone", () => {
+  it("marks a local row named by the server's waiting list as queued and adds nothing already drawn or taken back", () => {
     const own = [typed, here];
-    expect(withWaitingInputs(own, waiting, new Set(["here", "elsewhere"]))).toBe(own);
+    const marked = withWaitingInputs(own, waiting, new Set(["here", "elsewhere"]));
+    expect(marked.map((p) => [p.id, p.raw, "queued" in p ? p.queued : undefined])).toEqual([["typed", "T", undefined], ["here", "A", true]]);
+    expect("queued" in here).toBe(false);
+    expect(withWaitingInputs(own, [{ client_msg_id: "elsewhere", text: "B" }], new Set(["here", "elsewhere"]))).toBe(own);
     expect(withWaitingInputs(own, undefined, new Set())).toBe(own);
   });
 });

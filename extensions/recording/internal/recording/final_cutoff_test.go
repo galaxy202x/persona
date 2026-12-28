@@ -154,13 +154,14 @@ func TestAPassWithoutTriesLeftOpensNoJob(t *testing.T) {
 	}
 }
 
-// changed tells the program that recording id changed, as the host does after a write, a deletion or a trim.
+// changed tells the program that recording id changed, as the host does after a write, a deletion or a trim. The host
+// delivers event.kb.changed, which the SDK routes to Namespaces["event"] with the full event name as method.
 func changed(t *testing.T, app *runtimeApp, id string) {
 	t.Helper()
 	p := ProgramWithManifest(nil)
 	p.HTTP.(*recordingGateway).app.Store(app)
 	raw, _ := json.Marshal(wire.KBChangedEvent{Kind: "recordings", ID: id, What: "metadata"})
-	if _, err := p.Namespaces["kb"](t.Context(), "changed", raw); err != nil {
+	if _, err := p.Namespaces["event"](t.Context(), "kb.changed", raw); err != nil {
 		t.Fatal(err)
 	}
 }

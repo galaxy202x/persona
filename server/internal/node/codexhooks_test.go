@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -63,7 +64,7 @@ func TestCodexHooksListTrustDoctor(t *testing.T) {
 			if err := os.MkdirAll(home, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := installCodexHooks(path, "personad codex-hook"); err != nil {
+			if _, err := codexhooks.InstallHooks(path, "personad codex-hook"); err != nil {
 				t.Fatal(err)
 			}
 			f := &remoteFixture{home: home, response: func(method string, params map[string]any) (any, bool) {
@@ -174,14 +175,14 @@ func TestCodexHooksDoctorChecksEveryHome(t *testing.T) {
 	if err := os.MkdirAll(n.codexHome(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installCodexHooks(filepath.Join(n.codexHome(), "hooks.json"), "personad codex-hook"); err != nil {
+	if _, err := codexhooks.InstallHooks(filepath.Join(n.codexHome(), "hooks.json"), "personad codex-hook"); err != nil {
 		t.Fatal(err)
 	}
 	c, ok := n.codexHooksCheckIn(context.Background(), "en")
 	if !ok || c.Status != DoctorWarn || len(c.Items) != 1 || !strings.Contains(c.Items[0], other) {
 		t.Fatalf("missing home: %+v", c)
 	}
-	if _, err := installCodexHooks(filepath.Join(other, "hooks.json"), "personad codex-hook"); err != nil {
+	if _, err := codexhooks.InstallHooks(filepath.Join(other, "hooks.json"), "personad codex-hook"); err != nil {
 		t.Fatal(err)
 	}
 	if c, ok := n.codexHooksCheckIn(context.Background(), "en"); !ok || c.Status != DoctorOK {
@@ -233,7 +234,7 @@ func TestCodexHooksDoctorReadsResidentNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(e.n.codexHome(), "hooks.json")
-	if _, err := installCodexHooks(path, "personad codex-hook"); err != nil {
+	if _, err := codexhooks.InstallHooks(path, "personad codex-hook"); err != nil {
 		t.Fatal(err)
 	}
 	e.listenNode(t, e.opts.NodeSock)
@@ -262,7 +263,7 @@ func TestCodexHookReportsTurnsWithoutRebindingToSubagents(t *testing.T) {
 	}
 	const pane = "w1:p1"
 	a := host.Agent{Agent: "codex", PaneID: pane, ForegroundPID: 42}
-	report := codexHookReport{SessionID: remoteRaw, Cwd: n.home, TranscriptPath: path, ParentPID: 42}
+	report := codexhooks.Report{SessionID: remoteRaw, Cwd: n.home, TranscriptPath: path, ParentPID: 42}
 	send := func(event string) {
 		t.Helper()
 		report.Event = event
@@ -317,7 +318,7 @@ func TestCodexHookReportsTurnsWithoutRebindingToSubagents(t *testing.T) {
 	} {
 		rp := filepath.Join(home, "sessions", "2026", "01", "01", "rollout-"+src.id+".jsonl")
 		writeFile(t, rp, src.meta+"\n")
-		body, _ := json.Marshal(codexHookReport{Event: "UserPromptSubmit", SessionID: src.id, Cwd: n.home, TranscriptPath: rp, ParentPID: 42})
+		body, _ := json.Marshal(codexhooks.Report{Event: "UserPromptSubmit", SessionID: src.id, Cwd: n.home, TranscriptPath: rp, ParentPID: 42})
 		if n.handleCodexHook(sockRequest{Pane: pane, Input: body}) {
 			t.Fatalf("guardian/exec hook %s was accepted", src.id)
 		}

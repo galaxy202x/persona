@@ -1,4 +1,4 @@
-// Settings › Notifications › Low-distraction mode (#8157): the hub's push grading switch (GET / PUT /push/ln-mode,
+// Settings › Notifications › Low-distraction mode (#8157): the hub's push grading switch (GET / PUT /push/grading,
 // docs/server/server.md "Push grading"). Unlike the rows above it, it is the hub's, so it holds for every device of the
 // owner; persona_settings `notifications.low_distraction` changes the same switch after the owner approves a card. The
 // group is always drawn, so a settings search for it always lands (search.ts): while the hub has not answered it shows
@@ -37,7 +37,7 @@ export function LowDistractionSettings() {
     setBusy(false);
     setHeldOpen(false);
     setState("loading");
-    api<unknown>("/push/ln-mode", { signal: controller.signal }).then(
+    api<unknown>("/push/grading", { signal: controller.signal }).then(
       (r) => {
         if (id !== latest.current) return;
         const on = lnModeEnabled(r);
@@ -68,7 +68,7 @@ export function LowDistractionSettings() {
     setState({ on });
     setPushGrading(on);
     try {
-      const r = await api<unknown>("/push/ln-mode", { method: "PUT", json: { enabled: on } });
+      const r = await api<unknown>("/push/grading", { method: "PUT", json: { enabled: on } });
       if (id === latest.current) {
         const next = lnModeEnabled(r);
         setState({ on: next });

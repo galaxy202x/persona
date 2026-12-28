@@ -192,6 +192,7 @@ nonisolated enum TasksKernelFormat {
         case .tool: return String(localized: "Approve action [Tasks Kernel]")
         case .secret: return String(localized: "Password or key [Tasks Kernel]")
         case .form: return String(localized: "Fill in form [Tasks Kernel]")
+        case .terminal: return String(localized: "Answer in its terminal [Tasks Kernel]")
         case .unknown: return nil
         }
     }

@@ -16,12 +16,9 @@ import (
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 )
 
-// LoadUI binds the existing assistant tools and selection routes to the
-// trusted driver once. The active installation is resolved per operation.
+// LoadUI binds the optional controls and execution once, before the loops start.
 func (c *Component) LoadUI() {
-	if ui, ok := knowledgeuihost.New(c.host.ModuleSwitch(), knowledgeUIHost{c}); ok {
-		c.ui = ui
-	}
+	c.controls, c.runner = knowledgeuihost.New(c.host.ModuleSwitch(), knowledgeUIHost{c})
 }
 
 // HistoryTool keeps the original tool wire and the host's owner checks.
@@ -31,7 +28,7 @@ func (c *Component) HistoryTool(ctx context.Context, name string, args json.RawM
 		return "", errors.New("unknown tool " + name)
 	}
 	defer done()
-	return c.ui.Call(ctx, name, args)
+	return c.controls.Call(ctx, name, args)
 }
 
 // knowledgeUIHost is the component as the module reaches it (knowledgeuihost.Host).
@@ -213,11 +210,17 @@ func (c *Component) hostPressureForeground() pressurewire.Foreground {
 		DBLockNotAvailableTotal: lockRefused}
 }
 func (c *Component) JobWakes() <-chan string { return c.kb.history.jobWake }
+func (c *Component) JobIdentity() (string, string) {
+	return knowledgeuihost.SupervisedJobKind, knowledgeuihost.SupervisedJobTarget
+}
+func (c *Component) JobTitle(source string) string {
+	return knowledgeuihost.SupervisedJobTitle(source)
+}
 func (c *Component) JobSnapshots(ctx context.Context) []bgjobwire.JobSnapshot {
 	ctx, done, _, ok := c.historyRun(ctx)
 	if !ok {
 		return []bgjobwire.JobSnapshot{{State: bgjobwire.StateUnavailable}}
 	}
 	defer done()
-	return c.ui.JobSnapshots(ctx)
+	return c.runner.JobSnapshots(ctx)
 }

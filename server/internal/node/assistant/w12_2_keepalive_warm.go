@@ -117,7 +117,7 @@ type Proc interface {
 
 	// Fields read by the reap decisions; all are called while p.mu is held.
 	W122LastActive() time.Time
-	W122Compacting() bool
+	W122Compacting() (running, interactive bool)
 	W122Manual() bool
 	W122ControlsLen() int
 	W122Written() []WrittenInput

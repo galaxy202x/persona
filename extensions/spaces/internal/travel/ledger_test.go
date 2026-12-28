@@ -309,8 +309,9 @@ func TestReusingTheFieldsAfterRemovingTheLastGroup(t *testing.T) {
 // and reconstructs the signed balances after every operation. Old previews
 // must fail after each successful update, even after storage round trips.
 func TestRepaymentHistoryStateModel(t *testing.T) {
-	var recorded, voided, retired, stale bool
-	for seed := uint64(0); seed < 8; seed++ {
+	coverage := map[string]int{}
+	for seed := uint64(0); seed < 12; seed++ {
+		seedCoverage := map[string]int{}
 		rng := rand.New(rand.NewPCG(42547, seed))
 		f := makeTrip(t, "UTC")
 		plan := f.add(t, "plan", "Stay", map[string]any{"cost": 300.0})
@@ -338,14 +339,16 @@ func TestRepaymentHistoryStateModel(t *testing.T) {
 				if !errors.Is(err, settle.ErrPayment) {
 					t.Fatal(seed, step, err)
 				}
-				retired = true
+				coverage["retired"]++
+				seedCoverage["retired"]++
 				continue
 			}
 			if toVoid != 0 {
 				rec := &book[toVoid-1]
 				rec.removed = true
 				posted[rec.from] -= rec.n
-				voided = true
+				coverage["voided"]++
+				seedCoverage["voided"]++
 			} else {
 				var amount int
 				fmt.Sscan(change.Repayment.Amount, &amount)
@@ -357,7 +360,8 @@ func TestRepaymentHistoryStateModel(t *testing.T) {
 				}
 				book = append(book, receipt{index, amount, false})
 				posted[index] += amount
-				recorded = true
+				coverage["recorded"]++
+				seedCoverage["recorded"]++
 			}
 			if err != nil {
 				t.Fatal(seed, step, err)
@@ -369,7 +373,8 @@ func TestRepaymentHistoryStateModel(t *testing.T) {
 			if _, err := f.open(t).ApplyCosts(change, p.Token, fixed); !errors.Is(err, ErrStale) {
 				t.Fatal(err)
 			}
-			stale = true
+			coverage["stale"]++
+			seedCoverage["stale"]++
 			if step%5 == 0 {
 				var reloaded kernel.Base
 				if err := json.Unmarshal([]byte(mustEncodeLedger(t, f.b)), &reloaded); err != nil {
@@ -393,10 +398,18 @@ func TestRepaymentHistoryStateModel(t *testing.T) {
 				}
 			}
 		}
+		for _, event := range []string{"recorded", "stale"} {
+			if seedCoverage[event] == 0 {
+				t.Fatalf("seed %d did not exercise %s", seed, event)
+			}
+		}
 	}
-	if !recorded || !voided || !retired || !stale {
-		t.Fatal("insufficient coverage")
+	for _, event := range []string{"recorded", "voided", "retired", "stale"} {
+		if coverage[event] == 0 {
+			t.Fatalf("insufficient coverage: %v", coverage)
+		}
 	}
+	t.Logf("coverage %v", coverage)
 }
 
 func TestHiddenFieldAndPublicSpace(t *testing.T) {

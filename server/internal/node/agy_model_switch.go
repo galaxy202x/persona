@@ -121,8 +121,8 @@ func (n *Node) switchOrchDeps() agy.SwitchOrchDeps {
 	d.Agents = func() []host.Agent {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		out := make([]host.Agent, 0, len(n.agents))
-		for _, a := range n.agents {
+		out := make([]host.Agent, 0, n.panes.AgentCount())
+		for _, a := range n.panes.Agents() {
 			out = append(out, a)
 		}
 		return out

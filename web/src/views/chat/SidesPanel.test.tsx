@@ -164,4 +164,49 @@ describe("Side question tabs", () => {
     expect(getComposerImages("mac/side-err-2")[0]).toMatchObject({ mime: "image/png", data: img.data });
     setComposerImages("mac/side-err-2", []);
   });
+  it("falls back quietly when a kept saved side is missing once loaded", async () => {
+    const onClose = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify({ sessions: [side("chat", { title: "Side chat" })], remove: [], has_more: false, total: 1, revision: "r1" }), { headers: { "Content-Type": "application/json" } }),
+    ));
+    function KeptHarness() {
+      const panel = usePanel();
+      return <SidesPanel mid="mac" sid="review" side={panel?.kind === "sides" ? panel.side : undefined} kept={panel?.kind === "sides" ? panel.kept : undefined} onClose={onClose} />;
+    }
+    act(() => {
+      applyCompleteSessions([row("review")], [], { loaded: true, features: ["sessions_list", "sessions_hierarchy"] });
+      openPanel({ kind: "sides", mid: "mac", sid: "review", side: "gone", kept: true });
+      root.render(<KeptHarness />);
+    });
+    for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(getPanel()).toMatchObject({ kind: "sides", side: "chat" });
+    expect(host.querySelector("[data-side-chat]")?.getAttribute("data-side-chat")).toBe("chat");
+  });
+  it("closes quietly when a kept saved side is missing and no sides remain", async () => {
+    const onClose = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify({ sessions: [], remove: [], has_more: false, total: 0, revision: "r1" }), { headers: { "Content-Type": "application/json" } }),
+    ));
+    act(() => {
+      applyCompleteSessions([row("review")], [], { loaded: true, features: ["sessions_list", "sessions_hierarchy"] });
+      root.render(<SidesPanel mid="mac" sid="review" side="gone" kept onClose={onClose} />);
+    });
+    for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+  it("falls back quietly when a kept draft id is missing", () => {
+    const onClose = vi.fn();
+    function KeptHarness() {
+      const panel = usePanel();
+      return <SidesPanel mid="mac" sid="review" side={panel?.kind === "sides" ? panel.side : undefined} kept={panel?.kind === "sides" ? panel.kept : undefined} onClose={onClose} />;
+    }
+    act(() => {
+      openPanel({ kind: "sides", mid: "mac", sid: "review", side: "draft:stale", kept: true });
+      root.render(<KeptHarness />);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(getPanel()).toMatchObject({ kind: "sides", side: "btw" });
+    expect(host.querySelector("[data-side-chat]")?.getAttribute("data-side-chat")).toBe("btw");
+  });
 });

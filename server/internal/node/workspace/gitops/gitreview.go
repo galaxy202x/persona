@@ -80,7 +80,7 @@ func (n *Service) GitReview(ctx context.Context, p proto.GitReviewRequest) (*pro
 	}
 	alone := len(p.Paths) > 0
 	liveCheckpoint := (p.Scope == proto.ReviewTurn || p.Scope == proto.ReviewSession) && p.Live
-	files, err := n.reviewFiles(ctx, root, base, target, liveCheckpoint, spec)
+	files, suppressed, err := n.reviewFiles(ctx, root, base, target, liveCheckpoint, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (n *Service) GitReview(ctx context.Context, p proto.GitReviewRequest) (*pro
 	if alone {
 		page = reviewAlone
 	}
-	if err := n.reviewHunks(ctx, root, base, target, spec, files, &page); err != nil {
+	if err := n.reviewHunks(ctx, root, base, target, spec, suppressed, files, &page); err != nil {
 		return nil, err
 	}
 	for i := range files {
@@ -509,7 +509,7 @@ func reviewSpec(paths []string) ([]string, error) {
 
 // reviewFiles lists the files that changed (git's raw diff and its line counts) and, when target is empty, the new
 // files in the working tree, in path order, with the ones file.read refuses marked Refused.
-func (n *Service) reviewFiles(ctx context.Context, root, base, target string, liveTurn bool, spec []string) ([]proto.GitReviewFile, error) {
+func (n *Service) reviewFiles(ctx context.Context, root, base, target string, liveTurn bool, spec []string) ([]proto.GitReviewFile, []string, error) {
 	revs := []string{base}
 	if target != "" {
 		revs = append(revs, target)
@@ -519,7 +519,7 @@ func (n *Service) reviewFiles(ctx context.Context, root, base, target string, li
 	rawArgs = append(rawArgs, spec...)
 	raw, err := git(ctx, root, rawArgs...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	files := parseRawDiff(raw)
 	counts := map[string][2]int{}
@@ -541,17 +541,17 @@ func (n *Service) reviewFiles(ctx context.Context, root, base, target string, li
 			}
 		}
 	}
+	var suppressed []string
 	if liveTurn {
-		var err error
-		files, err = n.keepLiveUntracked(ctx, root, base, files, seen)
+		files, suppressed, err = n.keepLiveUntracked(ctx, root, base, files, seen)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if target == "" {
 		o, err := git(ctx, root, append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, spec...)...)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, p := range strings.Split(o, "\x00") {
 			// a folder: another repository inside this one, whose files are its own
@@ -577,14 +577,14 @@ func (n *Service) reviewFiles(ctx context.Context, root, base, target string, li
 		}
 	}
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return files, nil
+	return files, suppressed, nil
 }
 
 // keepLiveUntracked fixes the one asymmetry of a live checkpoint diff: a file the checkpoint captured while it was
 // untracked in the index is reported deleted when the next turn's working tree still has it. If the disk still has the
 // same blob, it is no change; otherwise it is a new untracked file. The path stays in seen so the later untracked scan
 // does not add it twice.
-func (n *Service) keepLiveUntracked(ctx context.Context, root, base string, files []proto.GitReviewFile, seen map[string]bool) ([]proto.GitReviewFile, error) {
+func (n *Service) keepLiveUntracked(ctx context.Context, root, base string, files []proto.GitReviewFile, seen map[string]bool) ([]proto.GitReviewFile, []string, error) {
 	candidates := make([]int, 0)
 	for i := range files {
 		if files[i].Status == "deleted" && !files[i].Untracked && !files[i].Refused {
@@ -592,16 +592,17 @@ func (n *Service) keepLiveUntracked(ctx context.Context, root, base string, file
 		}
 	}
 	if len(candidates) == 0 {
-		return files, nil
+		return files, nil, nil
 	}
 	trackedOut, err := git(ctx, root, "ls-files", "-z", "--cached")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tracked := map[string]bool{}
 	for _, p := range splitNul(trackedOut) {
 		tracked[p] = true
 	}
+	var suppressed []string
 	out := files[:0]
 	for i := range files {
 		f := files[i]
@@ -610,14 +611,14 @@ func (n *Service) keepLiveUntracked(ctx context.Context, root, base string, file
 			if st, err := os.Lstat(filepath.Join(root, filepath.FromSlash(f.Path))); err == nil && !st.IsDir() {
 				same, err := sameWorkingBlob(ctx, root, base, f.Path, st)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
+				suppressed = append(suppressed, f.Path)
+				seen[f.Path] = true
 				if same {
-					seen[f.Path] = true
 					keep = false
 				} else {
 					f.Status, f.Untracked, f.Added, f.Deleted, f.Hunks, f.Big = "added", true, 0, 0, nil, false
-					seen[f.Path] = true
 				}
 			}
 		}
@@ -625,7 +626,7 @@ func (n *Service) keepLiveUntracked(ctx context.Context, root, base string, file
 			out = append(out, f)
 		}
 	}
-	return out, nil
+	return out, suppressed, nil
 }
 
 func sameWorkingBlob(ctx context.Context, root, base, path string, st os.FileInfo) (bool, error) {
@@ -758,20 +759,27 @@ type reviewBudget struct {
 	fileBytes, fileLines int
 }
 
-// reviewHunks reads the patch of the files Git knows (all but the refused ones) into their hunks. The patch has them
-// in the raw diff's order, a "diff --git" section each; a file over its share, and every file once the page is full,
-// comes without them (Big).
-func (n *Service) reviewHunks(ctx context.Context, root, base, target string, spec []string, files []proto.GitReviewFile, page *reviewBudget) error {
-	var order []*proto.GitReviewFile // the files the patch has, in its order
+// reviewHunks matches patch sections by header because Git can reorder files or emit unexpected sections.
+func (n *Service) reviewHunks(ctx context.Context, root, base, target string, spec, suppressed []string, files []proto.GitReviewFile, page *reviewBudget) error {
+	var order []*proto.GitReviewFile
 	var exclude []string
+	excluded := make(map[string]bool)
+	excludePath := func(p string) {
+		if p != "" && !excluded[p] {
+			excluded[p] = true
+			exclude = append(exclude, ":(top,exclude,literal)"+p)
+		}
+	}
+	for _, p := range suppressed {
+		excludePath(p)
+	}
 	for i := range files {
 		f := &files[i]
 		switch {
 		case f.Refused:
-			for _, p := range []string{f.Path, f.OldPath} {
-				if p != "" && !f.Untracked {
-					exclude = append(exclude, ":(top,exclude,literal)"+p)
-				}
+			if !f.Untracked {
+				excludePath(f.Path)
+				excludePath(f.OldPath)
 			}
 		case !f.Untracked:
 			order = append(order, f)
@@ -780,8 +788,6 @@ func (n *Service) reviewHunks(ctx context.Context, root, base, target string, sp
 	if len(order) == 0 {
 		return nil
 	}
-	// the patch lists them as the raw diff did (by the new path, renames paired)
-	sort.SliceStable(order, func(i, j int) bool { return order[i].Path < order[j].Path })
 	if len(spec) > 0 {
 		exclude = append(spec, exclude...)
 	}
@@ -803,38 +809,191 @@ func (n *Service) reviewHunks(ctx context.Context, root, base, target string, sp
 		return err
 	}
 	defer func() {
-		cancel() // the rest of a patch over the page is not read
+		cancel() // the rest of a patch over the page or past the listed files is not read
 		_ = cmd.Wait()
 	}()
-	r := bufio.NewReaderSize(stdout, 64<<10)
-	at := -1
+	parseReviewPatch(stdout, order, page)
+	return nil
+}
+
+const maxPendingHeaderLines = 32
+
+type diffCandidate struct {
+	file         *proto.GitReviewFile
+	renameAsAdd  bool
+	continuation bool
+}
+
+func buildReviewHeaderIndex(order []*proto.GitReviewFile) map[string][]diffCandidate {
+	byHeader := make(map[string][]diffCandidate, len(order))
+	for _, f := range order {
+		h := diffHeaderLine(f.OldPath, f.Path)
+		byHeader[h] = append(byHeader[h], diffCandidate{file: f})
+	}
+	for _, f := range order {
+		if f.OldPath != "" {
+			// Exclusions can cause Git to show a rename as an addition.
+			if h := diffHeaderLine(f.Path, f.Path); h != diffHeaderLine(f.OldPath, f.Path) {
+				byHeader[h] = append(byHeader[h], diffCandidate{file: f, renameAsAdd: true})
+			}
+		}
+	}
+	return byHeader
+}
+
+// ambiguousDiffHeader reports whether an unquoted "diff --git a/<old> b/<new>" line contains " b/" more than once,
+// so distinct old/new path pairs (including unlisted files) can produce the exact same header.
+func ambiguousDiffHeader(line string) bool {
+	return strings.HasPrefix(line, "diff --git a/") && strings.Count(line, " b/") > 1
+}
+
+// parseReviewPatch distributes a Git patch stream into order's files until the page budget fills, EOF, or a new
+// non-continuation section begins after every file in order has been seen.
+func parseReviewPatch(src io.Reader, order []*proto.GitReviewFile, page *reviewBudget) {
+	if len(order) == 0 {
+		return
+	}
+	byHeader := buildReviewHeaderIndex(order)
+	r := bufio.NewReaderSize(src, 64<<10)
+	seen := make(map[*proto.GitReviewFile]bool, len(order))
 	var cur *proto.GitReviewFile
-	var bytes, lines int
+	var curHeader string
+	var curSections int
+	var pending []diffCandidate
+	var pendingLines []string
+	var constrained, sawRenameOrCopy, sawModeChange bool
+	var bytes, lines, contBytes, contLines int
 	inHunk := false
+
+	flush := func() {
+		if cur != nil {
+			if cur.Big {
+				cur.Hunks = nil
+			}
+		} else if len(pending) > 0 && sawModeChange && !sawRenameOrCopy {
+			inPlace := keepCandidates(pending, func(c diffCandidate) bool {
+				return !c.renameAsAdd && c.file.OldPath == "" && c.file.Added == 0 && c.file.Deleted == 0 && !c.file.Binary
+			})
+			if len(inPlace) == 1 {
+				f := inPlace[0].file
+				seen[f] = true
+				for _, pl := range pendingLines {
+					if !page.line(f, pl, &inHunk, &bytes, &lines) {
+						break
+					}
+				}
+				if f.Big {
+					f.Hunks = nil
+				}
+			}
+		}
+		cur, curHeader, curSections = nil, "", 0
+		pending = nil
+		pendingLines = pendingLines[:0]
+		constrained, sawRenameOrCopy, sawModeChange = false, false, false
+		inHunk, bytes, lines, contBytes, contLines = false, 0, 0, 0, 0
+	}
+
 	for {
 		line, err := r.ReadString('\n')
 		if line == "" && err != nil {
 			break
 		}
 		line = strings.TrimSuffix(line, "\n")
-		if strings.HasPrefix(line, "diff --git ") && cur != nil && cur.Status == "type_changed" && headerNames(line, cur.Path) {
-			// a type change (file to symlink or back) comes as a deletion and then a creation of the same path: the
-			// second section is the same file's, and its share keeps counting both
-			inHunk = false
-		} else if strings.HasPrefix(line, "diff --git ") {
-			if cur != nil && cur.Big {
-				cur.Hunks = nil
-			}
-			at++
-			inHunk, bytes, lines = false, 0, 0
-			if at >= len(order) || !headerNames(line, order[at].Path) {
-				// not the file expected (it changed between the two commands): the rest are asked for on their own
-				for _, f := range order[min(at, len(order)):] {
-					f.Big, f.Hunks = !f.Binary, nil
+		if strings.HasPrefix(line, "diff --git ") {
+			if cur != nil && cur.Status == "type_changed" && curSections == 1 && line == curHeader {
+				// Confirm the next section is the creation half of the same type change before sharing its file budget,
+				// because a listed type change that became a deletion before diff generation can be followed by a
+				// colliding rename with the exact same header.
+				if cur.Big {
+					cur.Hunks = nil
 				}
-				return nil
+				contFile := cur
+				savedBytes, savedLines := bytes, lines
+				cur, curSections = nil, 0
+				inHunk, bytes, lines = false, 0, 0
+				contBytes, contLines = savedBytes, savedLines
+				pendingLines = pendingLines[:0]
+				constrained, sawRenameOrCopy, sawModeChange = false, false, false
+				pending = append([]diffCandidate{{file: contFile, renameAsAdd: true, continuation: true}},
+					keepCandidates(byHeader[line], func(c diffCandidate) bool { return !seen[c.file] })...)
+				if err != nil {
+					break
+				}
+				continue
 			}
-			cur = order[at]
+			flush()
+			if len(seen) == len(order) {
+				break
+			}
+			cands := byHeader[line]
+			if len(cands) == 1 && !ambiguousDiffHeader(line) {
+				if f := cands[0].file; !seen[f] {
+					cur, curHeader, curSections = f, line, 1
+					seen[f] = true
+				}
+			} else if len(cands) > 0 {
+				unseen := keepCandidates(cands, func(c diffCandidate) bool { return !seen[c.file] })
+				if len(unseen) > 0 {
+					curHeader = line
+					pending = unseen
+				}
+			}
+		} else if len(pending) > 0 {
+			if hunkHead.MatchString(line) || len(pendingLines) >= maxPendingHeaderLines {
+				pending = nil
+				pendingLines = pendingLines[:0]
+				constrained, sawRenameOrCopy, sawModeChange = false, false, false
+				contBytes, contLines = 0, 0
+				if len(seen) == len(order) {
+					break
+				}
+			} else {
+				pendingLines = append(pendingLines, line)
+				var identifies, renameOrCopy, modeChange bool
+				pending, identifies, renameOrCopy, modeChange = filterDiffCandidates(pending, line)
+				if identifies {
+					constrained = true
+				}
+				if renameOrCopy {
+					sawRenameOrCopy = true
+				}
+				if modeChange {
+					sawModeChange = true
+				}
+				if len(pending) == 0 {
+					pendingLines = pendingLines[:0]
+					constrained, sawRenameOrCopy, sawModeChange = false, false, false
+					contBytes, contLines = 0, 0
+					if len(seen) == len(order) {
+						break
+					}
+				} else if len(pending) == 1 && constrained {
+					cand := pending[0]
+					cur = cand.file
+					if cand.continuation {
+						curSections = 2
+						bytes, lines = contBytes, contLines
+					} else {
+						curSections = 1
+						seen[cur] = true
+					}
+					pending = nil
+					constrained, sawRenameOrCopy, sawModeChange = false, false, false
+					contBytes, contLines = 0, 0
+					full := false
+					for _, pl := range pendingLines {
+						if !page.line(cur, pl, &inHunk, &bytes, &lines) {
+							full = true
+							break
+						}
+					}
+					pendingLines = pendingLines[:0]
+					if full {
+						break
+					}
+				}
+			}
 		} else if cur != nil {
 			if !page.line(cur, line, &inHunk, &bytes, &lines) {
 				break // the page is full
@@ -844,16 +1003,118 @@ func (n *Service) reviewHunks(ctx context.Context, root, base, target string, sp
 			break
 		}
 	}
-	if cur != nil && cur.Big {
-		cur.Hunks = nil
-	}
-	// the files after the one the page ended in are asked for on their own
-	for _, f := range order[max(at+1, 0):] {
-		if !f.Binary && f.Added+f.Deleted > 0 {
+	flush()
+	for _, f := range order {
+		if !seen[f] && !f.Binary && f.Added+f.Deleted > 0 {
 			f.Big = true
 		}
 	}
-	return nil
+}
+
+func keepCandidates(cands []diffCandidate, keep func(diffCandidate) bool) []diffCandidate {
+	var out []diffCandidate
+	for _, c := range cands {
+		if keep(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func filterDiffCandidates(pending []diffCandidate, line string) (next []diffCandidate, identifies, renameOrCopy, modeChange bool) {
+	switch {
+	case strings.HasPrefix(line, "rename from "):
+		v := strings.TrimPrefix(line, "rename from ")
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return !c.renameAsAdd && c.file.OldPath != "" && c.file.Status != "copied" && v == diffHeaderPart("", c.file.OldPath)
+		}), true, true, false
+	case strings.HasPrefix(line, "rename to "):
+		v := strings.TrimPrefix(line, "rename to ")
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return !c.renameAsAdd && c.file.OldPath != "" && c.file.Status != "copied" && v == diffHeaderPart("", c.file.Path)
+		}), true, true, false
+	case strings.HasPrefix(line, "copy from "):
+		v := strings.TrimPrefix(line, "copy from ")
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return !c.renameAsAdd && c.file.OldPath != "" && c.file.Status != "renamed" && v == diffHeaderPart("", c.file.OldPath)
+		}), true, true, false
+	case strings.HasPrefix(line, "copy to "):
+		v := strings.TrimPrefix(line, "copy to ")
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return !c.renameAsAdd && c.file.OldPath != "" && c.file.Status != "renamed" && v == diffHeaderPart("", c.file.Path)
+		}), true, true, false
+	case strings.HasPrefix(line, "new file mode "):
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return c.renameAsAdd || (c.file.OldPath == "" && (c.file.Status == "" || c.file.Status == "added" || c.file.Status == "type_changed"))
+		}), true, false, false
+	case strings.HasPrefix(line, "deleted file mode "):
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return !c.renameAsAdd && c.file.OldPath == "" && (c.file.Status == "" || c.file.Status == "deleted" || c.file.Status == "type_changed")
+		}), true, false, false
+	case strings.HasPrefix(line, "old mode "), strings.HasPrefix(line, "new mode "):
+		return pending, false, false, true
+	case strings.HasPrefix(line, "--- "):
+		v := strings.TrimSuffix(strings.TrimPrefix(line, "--- "), "\t")
+		if v == "/dev/null" {
+			return keepCandidates(pending, func(c diffCandidate) bool {
+				return c.renameAsAdd || (c.file.OldPath == "" && (c.file.Status == "" || c.file.Status == "added" || c.file.Status == "type_changed"))
+			}), true, false, false
+		}
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			if c.renameAsAdd || c.file.Status == "added" {
+				return false
+			}
+			oldPath := c.file.OldPath
+			if oldPath == "" {
+				oldPath = c.file.Path
+			}
+			return v == diffHeaderPart("a/", oldPath)
+		}), true, false, false
+	case strings.HasPrefix(line, "+++ "):
+		v := strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\t")
+		if v == "/dev/null" {
+			return keepCandidates(pending, func(c diffCandidate) bool {
+				return !c.renameAsAdd && c.file.OldPath == "" && (c.file.Status == "" || c.file.Status == "deleted" || c.file.Status == "type_changed")
+			}), true, false, false
+		}
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return c.file.Status != "deleted" && v == diffHeaderPart("b/", c.file.Path)
+		}), true, false, false
+	case strings.HasPrefix(line, "Binary files ") && strings.HasSuffix(line, " differ"):
+		rest := strings.TrimSuffix(strings.TrimPrefix(line, "Binary files "), " differ")
+		return keepCandidates(pending, func(c diffCandidate) bool {
+			return matchBinaryDiffPair(c, rest)
+		}), true, false, false
+	default:
+		return pending, false, false, false
+	}
+}
+
+func matchBinaryDiffPair(c diffCandidate, rest string) bool {
+	newPart := diffHeaderPart("b/", c.file.Path)
+	if c.renameAsAdd {
+		return rest == "/dev/null and "+newPart
+	}
+	oldPath := c.file.OldPath
+	if oldPath == "" {
+		oldPath = c.file.Path
+	}
+	oldPart := diffHeaderPart("a/", oldPath)
+	if c.file.OldPath != "" {
+		return rest == oldPart+" and "+newPart
+	}
+	switch c.file.Status {
+	case "added":
+		return rest == "/dev/null and "+newPart
+	case "deleted":
+		return rest == oldPart+" and /dev/null"
+	case "modified":
+		return rest == oldPart+" and "+newPart
+	default:
+		return rest == oldPart+" and "+newPart ||
+			rest == "/dev/null and "+newPart ||
+			rest == oldPart+" and /dev/null"
+	}
 }
 
 // line takes one line of a file's section of the patch: its header lines (the blob ids, binary), a hunk's head, or a
@@ -914,9 +1175,18 @@ func hunkStart(start, count string) int {
 	return s
 }
 
-// headerNames says whether a "diff --git a/… b/…" line is the file at path (its new side), quoted or not.
-func headerNames(line, path string) bool {
-	return strings.HasSuffix(line, " b/"+path) || strings.HasSuffix(line, ` "b/`+gitQuote(path)+`"`)
+func diffHeaderLine(oldPath, newPath string) string {
+	if oldPath == "" {
+		oldPath = newPath
+	}
+	return "diff --git " + diffHeaderPart("a/", oldPath) + " " + diffHeaderPart("b/", newPath)
+}
+
+func diffHeaderPart(prefix, p string) string {
+	if q := gitQuote(p); q != p {
+		return `"` + prefix + q + `"`
+	}
+	return prefix + p
 }
 
 // gitQuote is how Git writes a path with odd characters in a header (core.quotepath off: bytes over 0x7f as they are).

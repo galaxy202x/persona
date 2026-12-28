@@ -13,12 +13,11 @@ import (
 
 func firstPlanTask(t *testing.T, s *Service) PlanTask {
 	t.Helper()
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	if len(s.tasks.plans) != 1 {
-		t.Fatalf("plans = %d, want 1", len(s.tasks.plans))
+	plans := s.queueCandidatePlans(t.Context())
+	if len(plans) != 1 {
+		t.Fatalf("plans = %d, want 1", len(plans))
 	}
-	for _, p := range s.tasks.plans {
+	for _, p := range plans {
 		if len(p.Tasks) != 1 {
 			t.Fatalf("plan tasks = %d, want 1", len(p.Tasks))
 		}
@@ -71,8 +70,8 @@ func TestTaskPlanAutomaticEstimateSource(t *testing.T) {
 			!strings.Contains(got, "expect_minutes") {
 			t.Fatalf("negative estimate: %s, error=%v", got, isErr)
 		}
-		if len(s.tasks.plans) != 0 {
-			t.Fatalf("a plan was created for an invalid estimate: %d", len(s.tasks.plans))
+		if plans := s.queueCandidatePlans(t.Context()); len(plans) != 0 {
+			t.Fatalf("a plan was created for an invalid estimate: %d", len(plans))
 		}
 	})
 }

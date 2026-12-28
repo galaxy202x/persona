@@ -1,0 +1,3612 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "message_send_short_full_preview_web",
+      "description": "A short message_send card on Web shows the full canonical preview body, target, sender and mentions before in-card approval.",
+      "contract": [
+        "U1-V1",
+        "U1-V3",
+        "U1-V4",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 120,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": "Ship the release on Friday.",
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [
+          "Alice"
+        ],
+        "sender_options": [
+          {
+            "key": "larkcli:bot",
+            "label": "Persona Bot",
+            "identity": "bot"
+          }
+        ],
+        "default_sender": "larkcli:bot",
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "8139b90360a69884028fa645b6e6f527e2d361ddf138bec94f1667146879400c",
+          "approved_text_sha256": "8139b90360a69884028fa645b6e6f527e2d361ddf138bec94f1667146879400c"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "web/src/views/chat/PermissionCard.tsx:434",
+        "web/src/views/chat/PermissionCard.tsx:459",
+        "server/internal/proto/interaction.go:410",
+        "server/internal/assistant/outboundvoice/compose_card.go:885"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-SERVER-MESSAGE-SEND-NO-PREVIEW",
+          "why": "BuildMessageSendInteraction carries summary and editable_text without a message_preview.",
+          "source": [
+            "server/internal/assistant/outboundvoice/compose_card.go:885",
+            "server/internal/assistant/outboundvoice/compose_card.go:905"
+          ],
+          "replace": {
+            "target_visible": false,
+            "mentions_visible": false
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U1-V3-APPLE-NO-PREVIEW",
+          "why": "Apple decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "apple/Shared/Models.swift:5114"
+          ],
+          "replace": {
+            "target_visible": false
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V3-ANDROID-NO-PREVIEW",
+          "why": "Android Interaction decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt:1764"
+          ],
+          "replace": {
+            "target_visible": false
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U1-V3-HARMONY-NO-PREVIEW",
+          "why": "Harmony InteractionDecision decodes sender and editable fields but no message_preview.",
+          "source": [
+            "harmony/entry/src/main/ets/models/InteractionDecision.ets:313"
+          ],
+          "replace": {
+            "target_visible": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "Ship the release on Friday.",
+        "submitted_text": "Ship the release on Friday.",
+        "applied_body": "Ship the release on Friday.",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": true,
+        "mentions_visible": true,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "message_send_long_folded_expand_before_allow",
+      "description": "A long folded message preview on Web cannot be approved until the explicit one-step expand has shown the full body.",
+      "contract": [
+        "U1-V1",
+        "U1-V2"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 900,
+        "body_lines": 8,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to #release",
+        "target": {
+          "name": "#release",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "approve"
+        },
+        {
+          "type": "expand"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "5ce80e40691c83651993d341ce69c9d0def9a4695254eca4cf92f1e0ba568554",
+          "approved_text_sha256": "5ce80e40691c83651993d341ce69c9d0def9a4695254eca4cf92f1e0ba568554"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "web/src/views/chat/PermissionCard.tsx:450",
+        "web/src/views/chat/CardDetails.tsx:80",
+        "web/src/views/chat/CardDetails.tsx:115"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-SERVER-MESSAGE-SEND-NO-PREVIEW",
+          "why": "BuildMessageSendInteraction carries summary and editable_text without a message_preview.",
+          "source": [
+            "server/internal/assistant/outboundvoice/compose_card.go:885",
+            "server/internal/assistant/outboundvoice/compose_card.go:905"
+          ],
+          "replace": {
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U1-V3-APPLE-NO-PREVIEW",
+          "why": "Apple decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "apple/Shared/Models.swift:5114"
+          ],
+          "replace": {
+            "shown_full_body": false
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V3-ANDROID-NO-PREVIEW",
+          "why": "Android Interaction decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt:1764"
+          ],
+          "replace": {
+            "shown_full_body": false
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U1-V3-HARMONY-NO-PREVIEW",
+          "why": "Harmony InteractionDecision decodes sender and editable fields but no message_preview.",
+          "source": [
+            "harmony/entry/src/main/ets/models/InteractionDecision.ets:313"
+          ],
+          "replace": {
+            "shown_full_body": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": true,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "body:message_send:900",
+        "submitted_text": "body:message_send:900",
+        "applied_body": "body:message_send:900",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "approve",
+            "reason": "full_body_unseen"
+          }
+        ]
+      }
+    },
+    {
+      "name": "message_send_editable_edited_revision_matches",
+      "description": "An edited editable_text is submitted and applied verbatim with a matching approved hash and card revision.",
+      "contract": [
+        "U1-V3",
+        "U1-V4"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 200,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": "Draft line one",
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r2"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "edit",
+          "text": "Draft line one edited"
+        },
+        {
+          "type": "submit",
+          "revision": "r2",
+          "edited_text": "Draft line one edited",
+          "draft_sha256": "b81b6056e8558566f23b085249df2f51cb4dfc07bd59d8fdfee5599a6e1b20ab",
+          "approved_text_sha256": "1c188203144daf290d399b406abc3cef0dd63571ec11caea1faed459beb6a711"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/outboundvoice/gate.go:351",
+        "server/internal/assistant/outboundvoice/gate.go:378",
+        "server/internal/proto/interaction.go:702",
+        "server/internal/assistant/outboundvoice/compose_card.go:909"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "Draft line one edited",
+        "submitted_text": "Draft line one edited",
+        "applied_body": "Draft line one edited",
+        "applied_text_source": "edited",
+        "hash_bound": true,
+        "revision": "r2",
+        "submitted_revision": "r2",
+        "applied_revision": "r2",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "message_send_outward_requires_review_quick_denied",
+      "description": "An outward requires_review card denies quick Allow on the Android agents list and records no decision.",
+      "contract": [
+        "U1-V2",
+        "U1-V3"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "agents_list",
+        "client": "android",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": true,
+        "body_runes": 120,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "web/src/lib/quick-answers.ts:15",
+        "web/src/lib/quick-answers.ts:62",
+        "android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt:74",
+        "apple/Shared/Models.swift:4929"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-SERVER-Message-Send-Requires-Review",
+          "why": "BuildMessageSendInteraction does not set manager requires_review on the prepared message_send card.",
+          "source": [
+            "server/internal/assistant/outboundvoice/compose_card.go:885",
+            "server/internal/assistant/outboundvoice/compose_card.go:905"
+          ],
+          "replace": {
+            "requires_review": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:120",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "requires_review"
+          }
+        ]
+      }
+    },
+    {
+      "name": "larkx_send_full_summary_card_most_boundary",
+      "description": "A larkx_send body at the 8000-rune preview cap boundary is complete with no truncation notice and full review before approval.",
+      "contract": [
+        "U1-V1",
+        "U1-V3",
+        "U1-V4",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "larkx_send",
+        "surface": "feishu_card",
+        "client": "server",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 8000,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to Release chat",
+        "target": {
+          "name": "Release chat",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [
+          "Bob"
+        ],
+        "sender_options": [
+          {
+            "key": "larkcli:bot",
+            "label": "Persona Bot",
+            "identity": "bot"
+          }
+        ],
+        "default_sender": "larkcli:bot",
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "476e1e78369eddfad1c41bd5617e818e1c21c043fa81b500896bff8ba2d62275",
+          "approved_text_sha256": "476e1e78369eddfad1c41bd5617e818e1c21c043fa81b500896bff8ba2d62275"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "extensions/larkx/src/larkx_persona/connector.py:3113",
+        "extensions/larkx/src/larkx_persona/connector.py:3136",
+        "extensions/larkx/src/larkx_persona/connector.py:3156"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-LARKX-SUMMARY-ONLY-8000",
+          "why": "The baseline larkx extension emits a plain summary string only; PR 3 unifies it to the 8000-rune canonical preview boundary.",
+          "source": [
+            "extensions/larkx/src/larkx_persona/connector.py:3156",
+            "extensions/larkx/src/larkx_persona/connector.py:3166"
+          ],
+          "replace": {
+            "preview_source": "summary"
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "body:larkx_send:8000",
+        "submitted_text": "body:larkx_send:8000",
+        "applied_body": "body:larkx_send:8000",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": true,
+        "mentions_visible": true,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "larkx_send_over_card_most_truncated_notice",
+      "description": "A larkx_send body over the 8000-rune card boundary is marked truncated with reason, original runes and a notice, and quick Allow is denied.",
+      "contract": [
+        "U1-V2",
+        "U1-V5"
+      ],
+      "initial": {
+        "channel": "larkx_send",
+        "surface": "feishu_card",
+        "client": "server",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 8001,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "truncated",
+        "truncation": {
+          "reason": "preview_cap",
+          "original_runes": 8001
+        },
+        "editable_text": null,
+        "summary": "Send to Release chat",
+        "target": {
+          "name": "Release chat",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "extensions/larkx/src/larkx_persona/connector.py:3156",
+        "extensions/larkx/src/larkx_persona/connector.py:3166"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V5-LARKX-SUMMARY-ONLY-OVER-8000",
+          "why": "The baseline larkx extension emits a plain summary string only with no structured truncation metadata; PR 3 unifies it to the 8000-rune preview boundary.",
+          "source": [
+            "extensions/larkx/src/larkx_persona/connector.py:3156",
+            "extensions/larkx/src/larkx_persona/connector.py:3166"
+          ],
+          "replace": {
+            "truncation": null,
+            "truncation_notice": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:larkx_send:8001",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "truncated",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": {
+          "reason": "preview_cap",
+          "original_runes": 8001
+        },
+        "truncation_notice": true,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_truncated"
+          }
+        ]
+      }
+    },
+    {
+      "name": "larkx_edit_original_120_truncated_marked",
+      "description": "A larkx_edit card whose original text is cut at 120 runes carries explicit truncation metadata and blocks quick Allow.",
+      "contract": [
+        "U1-V2",
+        "U1-V5"
+      ],
+      "initial": {
+        "channel": "larkx_edit",
+        "surface": "feishu_card",
+        "client": "server",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 180,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "truncated",
+        "truncation": {
+          "reason": "card_cap",
+          "original_runes": 180
+        },
+        "editable_text": "Updated status note",
+        "summary": "Edit an own message",
+        "target": null,
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "extensions/larkx/src/larkx_persona/connector.py:3120",
+        "extensions/larkx/src/larkx_persona/connector.py:3121"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V5-LARKX-EDIT-ORIGINAL-120",
+          "why": "The larkx_edit summary cuts the original text at 120 characters without truncation metadata.",
+          "source": [
+            "extensions/larkx/src/larkx_persona/connector.py:3120",
+            "extensions/larkx/src/larkx_persona/connector.py:3121"
+          ],
+          "replace": {
+            "truncation": null,
+            "truncation_notice": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "Updated status note",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "truncated",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": {
+          "reason": "card_cap",
+          "original_runes": 180
+        },
+        "truncation_notice": true,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_truncated"
+          }
+        ]
+      }
+    },
+    {
+      "name": "larkx_edit_reply_quoted_200_truncated_marked",
+      "description": "A larkx_edit reply whose quoted message is cut at 200 runes keeps the truncation mark and blocks quick Allow.",
+      "contract": [
+        "U1-V2",
+        "U1-V5",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "larkx_edit",
+        "surface": "feishu_card",
+        "client": "server",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 260,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "truncated",
+        "truncation": {
+          "reason": "card_cap",
+          "original_runes": 260
+        },
+        "editable_text": "Updated reply",
+        "summary": "Edit an own reply",
+        "target": null,
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": {
+          "sender": "Ops",
+          "text": "Original long quoted message"
+        },
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "extensions/larkx/src/larkx_persona/connector.py:3203",
+        "extensions/larkx/src/larkx_persona/connector.py:3209",
+        "extensions/larkx/src/larkx_persona/connector.py:3210"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V5-LARKX-REPLY-QUOTED-200",
+          "why": "The larkx quote line cuts the quoted text at 200 characters with an ellipsis but no structured truncation metadata.",
+          "source": [
+            "extensions/larkx/src/larkx_persona/connector.py:3209",
+            "extensions/larkx/src/larkx_persona/connector.py:3210"
+          ],
+          "replace": {
+            "truncation": null,
+            "truncation_notice": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "Updated reply",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "truncated",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": {
+          "reason": "card_cap",
+          "original_runes": 260
+        },
+        "truncation_notice": true,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": true,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_truncated"
+          }
+        ]
+      }
+    },
+    {
+      "name": "larkx_send_dm_target_and_sender_visible",
+      "description": "A larkx_send_dm card shows the DM target and sender options and forbids silent default quick Allow.",
+      "contract": [
+        "U1-V2",
+        "U1-V3",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "larkx_send_dm",
+        "surface": "feishu_card",
+        "client": "server",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 300,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send DM to Alice",
+        "target": {
+          "name": "Alice",
+          "id": "ou_alice",
+          "kind": "dm"
+        },
+        "mentions": [],
+        "sender_options": [
+          {
+            "key": "larkx:user",
+            "label": "Me (user)",
+            "identity": "user"
+          },
+          {
+            "key": "larkcli:bot",
+            "label": "Persona Bot",
+            "identity": "bot"
+          }
+        ],
+        "default_sender": "larkx:user",
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        },
+        {
+          "type": "view"
+        }
+      ],
+      "source": [
+        "extensions/larkx/src/larkx_persona/connector.py:3148",
+        "server/internal/assistant/autonomy/sender_guard.go:22",
+        "server/internal/proto/interaction.go:443"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-SERVER-LARKX-SUMMARY-ONLY",
+          "why": "The larkx extension returns a plain summary string instead of a canonical message_preview.",
+          "source": [
+            "extensions/larkx/src/larkx_persona/connector.py:3156"
+          ],
+          "replace": {
+            "preview_source": "summary"
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:larkx_send_dm:300",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": true,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "sender_options"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mail_send_body_and_attachments_preview_required",
+      "description": "A mail_send card with no message_preview and no editable_text requires requires_review and fail-closed refuses quick_allow, view and approve without ever showing or approving a body.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V3",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "mail_send",
+        "surface": "inbox_draft",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": true,
+        "body_runes": 800,
+        "body_lines": 4,
+        "fold_lines": 6,
+        "preview_state": "absent",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Mail Finance",
+        "target": {
+          "name": "Finance",
+          "id": "finance@example.com",
+          "kind": null
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [
+          "report.pdf",
+          "budget.xlsx"
+        ],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        },
+        {
+          "type": "view"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/extmgr/connectors.go:169",
+        "server/internal/extmgr/connectors.go:191",
+        "server/internal/mailwire/service.go:75",
+        "server/internal/visiblewrite/registry.go:61"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-MAIL-NO-REQUIRES-REVIEW",
+          "why": "The mail_send approval card path builds Summary from SendSummary and sets OutwardWrite without setting requires_review=true.",
+          "source": [
+            "server/internal/extmgr/connectors.go:189",
+            "server/internal/extmgr/connectors.go:191",
+            "server/internal/extmgr/connectors.go:193",
+            "server/internal/mailwire/service.go:75"
+          ],
+          "replace": {
+            "requires_review": false
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V2-ANDROID-MAIL-QUICK-ALLOW",
+          "why": "Android blocksQuickAllow stays false when requires_review is absent and mail_send has no fields or sender options.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt:74"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U1-V2-APPLE-MAIL-QUICK-ALLOW",
+          "why": "Apple permissionPresentation offers quick Allow when requires_review is false and the mail card has no interactive outbound fields.",
+          "source": [
+            "apple/Shared/Models.swift:4917",
+            "apple/Shared/Models.swift:4929"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:mail_send:800",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "absent",
+        "preview_source": "summary",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "view",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "approve",
+            "reason": "full_body_unseen"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mcp_outward_500_summary_cap_blocks_quick_allow",
+      "description": "An mcp_outward card whose describe text exceeds the 500-rune summary cap carries truncation metadata and blocks quick Allow.",
+      "contract": [
+        "U1-V2",
+        "U1-V5"
+      ],
+      "initial": {
+        "channel": "mcp_outward",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 501,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "truncated",
+        "truncation": {
+          "reason": "summary_cap",
+          "original_runes": 501
+        },
+        "editable_text": "Outward write text",
+        "summary": "Outward MCP write",
+        "target": {
+          "name": "External channel",
+          "id": "ext_1",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "server/internal/extmgr/assistant_tools_write.go:45",
+        "server/internal/extmgr/assistant_tools_write.go:99",
+        "server/internal/extmgr/assistant_tools_write.go:100",
+        "server/internal/extmgr/assistant_tools_write.go:123",
+        "server/internal/extmgr/mcp_tools_outward.go:479"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V5-MCP-SUMMARY-CAP-500",
+          "why": "The MCP write card cuts describe.Summary at 500 runes into Summary without setting MessagePreview or structured truncation metadata; outward editable_text comes from mcp_tools_outward.go.",
+          "source": [
+            "server/internal/extmgr/assistant_tools_write.go:99",
+            "server/internal/extmgr/assistant_tools_write.go:100",
+            "server/internal/extmgr/assistant_tools_write.go:123",
+            "server/internal/extmgr/mcp_tools_outward.go:479"
+          ],
+          "replace": {
+            "truncation": null,
+            "truncation_notice": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "Outward write text",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "truncated",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": {
+          "reason": "summary_cap",
+          "original_runes": 501
+        },
+        "truncation_notice": true,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_truncated"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mcp_outward_editable_full_preview",
+      "description": "An mcp_outward editable preview accepts an edited body bound to the submitted hash and applies it verbatim.",
+      "contract": [
+        "U1-V1",
+        "U1-V3",
+        "U1-V4"
+      ],
+      "initial": {
+        "channel": "mcp_outward",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 300,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": "Deploy summary",
+        "summary": "Outward MCP write",
+        "target": {
+          "name": "External channel",
+          "id": "ext_1",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "edit",
+          "text": "Deploy summary (edited)"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "edited_text": "Deploy summary (edited)",
+          "draft_sha256": "63ee15cffebc9c0f31c1a5b56decd9eee94b6d266c2721a02e186ec44222ae46",
+          "approved_text_sha256": "d67f38ed4520ea7a4fde96f4f54615400f7d4518695cdfb00e97ff07b43af31f"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/extmgr/mcp_tools_outward.go:57",
+        "server/internal/extmgr/mcp_tools_outward.go:77",
+        "server/internal/extmgr/mcp_tools_outward.go:479"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "Deploy summary (edited)",
+        "submitted_text": "Deploy summary (edited)",
+        "applied_body": "Deploy summary (edited)",
+        "applied_text_source": "edited",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "collab_send_body_only_in_preview_all_clients",
+      "description": "A collab_send preview carries the complete body and target, and every client shows them with the body before approval.",
+      "contract": [
+        "U1-V1",
+        "U1-V3",
+        "U1-V4",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "collab_send",
+        "surface": "spacepro",
+        "client": "android",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 300,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send collab turn",
+        "target": {
+          "name": "Team room",
+          "id": "conv_team",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "f26932f631ec913deac1ce3ce63213a78080459757d750c41632179d6fe53f76",
+          "approved_text_sha256": "f26932f631ec913deac1ce3ce63213a78080459757d750c41632179d6fe53f76"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/extmgr/collab_executor.go:128",
+        "web/src/views/chat/PermissionCard.tsx:435"
+      ],
+      "known_differences": [
+        {
+          "client": "apple",
+          "decision": "U1-V3-APPLE-NO-PREVIEW",
+          "why": "Apple decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "apple/Shared/Models.swift:5114"
+          ],
+          "replace": {
+            "target_visible": false,
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V3-ANDROID-NO-PREVIEW",
+          "why": "Android Interaction decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt:1764"
+          ],
+          "replace": {
+            "target_visible": false,
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U1-V3-HARMONY-NO-PREVIEW",
+          "why": "Harmony InteractionDecision decodes sender and editable fields but no message_preview.",
+          "source": [
+            "harmony/entry/src/main/ets/models/InteractionDecision.ets:313"
+          ],
+          "replace": {
+            "target_visible": false,
+            "preview_source": "summary"
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "body:collab_send:300",
+        "submitted_text": "body:collab_send:300",
+        "applied_body": "body:collab_send:300",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "larkcli_single_static_call_preview_full",
+      "description": "A single static lark-cli send call yields a full node message_preview with target and mentions shown before approval.",
+      "contract": [
+        "U1-V1",
+        "U1-V3",
+        "U1-V4",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "larkcli",
+        "surface": "agents_list",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 300,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send lark-cli message",
+        "target": {
+          "name": "Launch group",
+          "id": "oc_launch",
+          "kind": "group"
+        },
+        "mentions": [
+          "Alice"
+        ],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "1fd711ca84d14f53d063943b78462cb5f7406e78b2c834aebedaf767cbaf53e5",
+          "approved_text_sha256": "1fd711ca84d14f53d063943b78462cb5f7406e78b2c834aebedaf767cbaf53e5"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/node/larkgate/larkgate_message_preview.go:35",
+        "server/internal/node/larkgate/larkgate_message_preview.go:62",
+        "server/internal/node/larkgate.go:460"
+      ],
+      "known_differences": [
+        {
+          "client": "apple",
+          "decision": "U1-V3-APPLE-NO-PREVIEW",
+          "why": "Apple decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "apple/Shared/Models.swift:5114"
+          ],
+          "replace": {
+            "target_visible": false,
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V3-ANDROID-NO-PREVIEW",
+          "why": "Android Interaction decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt:1764"
+          ],
+          "replace": {
+            "target_visible": false,
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U1-V3-HARMONY-NO-PREVIEW",
+          "why": "Harmony InteractionDecision decodes sender and editable fields but no message_preview.",
+          "source": [
+            "harmony/entry/src/main/ets/models/InteractionDecision.ets:313"
+          ],
+          "replace": {
+            "target_visible": false,
+            "preview_source": "summary"
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "body:larkcli:300",
+        "submitted_text": "body:larkcli:300",
+        "applied_body": "body:larkcli:300",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": true,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "larkcli_multi_call_no_preview_requires_review",
+      "description": "A multi-call lark-cli command has no preview and outward cards require requires_review, blocking quick Allow.",
+      "contract": [
+        "U1-V2",
+        "U1-V3"
+      ],
+      "initial": {
+        "channel": "larkcli",
+        "surface": "agents_list",
+        "client": "web",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": true,
+        "body_runes": 300,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "absent",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Run two lark-cli calls",
+        "target": {
+          "name": "Launch group",
+          "id": "oc_launch",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "server/internal/node/larkgate/larkgate_message_preview.go:62",
+        "server/internal/node/larkgate.go:381",
+        "server/internal/node/larkgate.go:460"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-LARKCLI-MULTI-NO-REQUIRES-REVIEW",
+          "why": "The larkgate card path leaves requires_review false when no preview is produced for a multi-call command.",
+          "source": [
+            "server/internal/node/larkgate.go:381",
+            "server/internal/node/larkgate.go:460"
+          ],
+          "replace": {
+            "requires_review": false
+          }
+        },
+        {
+          "client": "web",
+          "decision": "U1-V2-WEB-QUICK-ALLOW-NO-REVIEW-FLOOR",
+          "why": "Web quick Answers offer Allow when requires_review is absent and no fields or sender options are present.",
+          "source": [
+            "web/src/lib/quick-answers.ts:25"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U1-V2-APPLE-QUICK-ALLOW-NO-REVIEW-FLOOR",
+          "why": "Apple permissionPresentation offers quick Allow when requires_review is false and the card is not interactive.",
+          "source": [
+            "apple/Shared/Models.swift:4917"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V2-ANDROID-QUICK-ALLOW-NO-REVIEW-FLOOR",
+          "why": "Android blocksQuickAllow stays false when requires_review is false and no sender options or fields exist.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt:74"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:larkcli:300",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "absent",
+        "preview_source": "summary",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_absent"
+          }
+        ]
+      }
+    },
+    {
+      "name": "larkcli_inline_preview_off_requires_review",
+      "description": "With inline preview disabled a lark-cli outward card has no preview and requires requires_review instead of quick Allow.",
+      "contract": [
+        "U1-V2",
+        "U1-V3",
+        "U1-V7"
+      ],
+      "initial": {
+        "channel": "larkcli",
+        "surface": "agents_list",
+        "client": "web",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": true,
+        "body_runes": 300,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "absent",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send lark-cli message",
+        "target": {
+          "name": "Launch group",
+          "id": "oc_launch",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "server/internal/node/larkgate/larkgate_message_preview.go:41",
+        "server/internal/node/larkgate/larkgate_message_preview.go:62",
+        "server/internal/node/larkgate.go:381"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-LARKCLI-INLINE-OFF-NO-REQUIRES-REVIEW",
+          "why": "LarkPreviewEnabled being off makes LarkMessagePreviewForCalls return nil without setting requires_review.",
+          "source": [
+            "server/internal/node/larkgate/larkgate_message_preview.go:41",
+            "server/internal/node/larkgate.go:381"
+          ],
+          "replace": {
+            "requires_review": false
+          }
+        },
+        {
+          "client": "web",
+          "decision": "U1-V2-WEB-QUICK-ALLOW-INLINE-PREVIEW-OFF",
+          "why": "Web quick Answers offer Allow when requires_review is absent and the card has no field or sender gate.",
+          "source": [
+            "web/src/lib/quick-answers.ts:25"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U1-V2-APPLE-QUICK-ALLOW-INLINE-PREVIEW-OFF",
+          "why": "Apple permissionPresentation offers quick Allow when requires_review is false and the card is not interactive.",
+          "source": [
+            "apple/Shared/Models.swift:4917"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V2-ANDROID-QUICK-ALLOW-INLINE-PREVIEW-OFF",
+          "why": "Android blocksQuickAllow stays false when requires_review is false and no fields or sender options exist.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt:74"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:larkcli:300",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "absent",
+        "preview_source": "summary",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_absent"
+          }
+        ]
+      }
+    },
+    {
+      "name": "feishu_bot_2500_summary_cap_blocks_allow",
+      "description": "A Feishu bot card whose summary exceeds the 2500-rune clip shows the truncation notice and blocks quick Allow.",
+      "contract": [
+        "U1-V2",
+        "U1-V5",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feishu_card",
+        "client": "server",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 3000,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "truncated",
+        "truncation": {
+          "reason": "summary_cap",
+          "original_runes": 3000
+        },
+        "editable_text": null,
+        "summary": "Send Feishu bot card",
+        "target": {
+          "name": "Release chat",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [
+          {
+            "key": "larkcli:bot",
+            "label": "Persona Bot",
+            "identity": "bot"
+          }
+        ],
+        "default_sender": "larkcli:bot",
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "server/internal/modules/lark/ask_cards.go:175",
+        "server/internal/modules/lark/chat.go:60",
+        "sdk/go/textfmt/clip.go:9"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V5-FEISHU-ASK-CARDS-2500",
+          "why": "The Feishu ask card clips Interaction.Summary at 2500 runes through textfmt.Clip with no message_preview or structured truncation metadata.",
+          "source": [
+            "server/internal/modules/lark/ask_cards.go:175",
+            "server/internal/modules/lark/chat.go:60",
+            "sdk/go/textfmt/clip.go:9"
+          ],
+          "replace": {
+            "truncation": null,
+            "truncation_notice": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:3000",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "truncated",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": {
+          "reason": "summary_cap",
+          "original_runes": 3000
+        },
+        "truncation_notice": true,
+        "target_visible": true,
+        "sender_visible": true,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_truncated"
+          }
+        ]
+      }
+    },
+    {
+      "name": "feishu_bot_editable_1000_degrade_note",
+      "description": "A 1000-rune editable Feishu bot draft degraded to no message_preview still shows its full editable body and applies an edited body.",
+      "contract": [
+        "U1-V1",
+        "U1-V3",
+        "U1-V4"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feishu_card",
+        "client": "server",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 1000,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "absent",
+        "truncation": null,
+        "editable_text": "Draft note",
+        "summary": "Send Feishu bot note",
+        "target": {
+          "name": "Release chat",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "edit",
+          "text": "Draft note (edited)"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "edited_text": "Draft note (edited)",
+          "draft_sha256": "58d2ae1a4ba3d0cb781b751d4fddbb50f4a83a90f1b96de34c79c41c007b7cf5",
+          "approved_text_sha256": "f514da63be9303582a04ad171cbf6b0b1ac3b171347ebc7a4409e4ddbc0839b2"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/outboundvoice/compose_card.go:905",
+        "server/internal/assistant/outboundvoice/gate.go:239",
+        "harmony/entry/src/main/ets/core/OutboundSenders.ts:343"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "Draft note (edited)",
+        "submitted_text": "Draft note (edited)",
+        "applied_body": "Draft note (edited)",
+        "applied_text_source": "edited",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "absent",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "android_blocks_quick_allow_outward_editable_preview",
+      "description": "Android must block quick Allow on an outward editable preview list row and keep the decision pending.",
+      "contract": [
+        "U1-V1",
+        "U1-V2"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "agents_list",
+        "client": "android",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 400,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": "Draft update for the team",
+        "summary": "Send to team",
+        "target": {
+          "name": "Team",
+          "id": "oc_team",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt:74",
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentRequests.kt:162",
+        "android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt:1820"
+      ],
+      "known_differences": [
+        {
+          "client": "android",
+          "decision": "U1-V2-ANDROID-OUTWARD-EDITABLE-QUICK-ALLOW",
+          "why": "Android blocksQuickAllow omits outward_write and editable_text, so the row still offers quick Allow.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/answer/RequestPresentation.kt:74",
+            "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentRequests.kt:162"
+          ],
+          "replace": {
+            "quick_allow_offered": true
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "Draft update for the team",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "outward"
+          }
+        ]
+      }
+    },
+    {
+      "name": "apple_requires_interactive_outward_missing_field",
+      "description": "An outward card with no preview and no editable_text requires requires_review and fail-closed refuses quick_allow, view and approve without ever showing or approving a body.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V3"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "apple",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": true,
+        "body_runes": 400,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "absent",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        },
+        {
+          "type": "view"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "apple/Shared/Models.swift:4917",
+        "apple/Shared/Models.swift:4929",
+        "apple/Shared/Models.swift:5114"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:400",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "absent",
+        "preview_source": "summary",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "view",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "approve",
+            "reason": "full_body_unseen"
+          }
+        ]
+      }
+    },
+    {
+      "name": "tray_inbox_draft_requires_full_confirm",
+      "description": "A folded tray inbox draft refuses direct Send until an explicit full-body confirmation dialog has confirmed the body.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V5"
+      ],
+      "initial": {
+        "channel": "larkx_send",
+        "surface": "tray",
+        "client": "apple",
+        "entry": "direct",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 450,
+        "body_lines": 3,
+        "fold_lines": 2,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Draft for Release chat",
+        "target": {
+          "name": "Release chat",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "0411b081caa2e2e66e16e78010b47438c4db9f895775ab960ffc6030a6b1fee0",
+          "approved_text_sha256": "0411b081caa2e2e66e16e78010b47438c4db9f895775ab960ffc6030a6b1fee0"
+        },
+        {
+          "type": "direct_send"
+        },
+        {
+          "type": "confirm_full_body"
+        },
+        {
+          "type": "direct_send"
+        }
+      ],
+      "source": [
+        "web/src/lib/assistant-entries.ts:240",
+        "server/internal/assistant/autonomy/sender_guard.go:199",
+        "server/internal/assistant/autonomy/gate.go:563"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V3-SERVER-LARKX-SUMMARY-ONLY",
+          "why": "The larkx extension returns a plain summary string instead of a canonical message_preview.",
+          "source": [
+            "extensions/larkx/src/larkx_persona/connector.py:3156"
+          ],
+          "replace": {
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U1-V3-APPLE-NO-PREVIEW",
+          "why": "Apple decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "apple/Shared/Models.swift:5114"
+          ],
+          "replace": {
+            "preview_source": "summary"
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": true,
+        "decision": "approve",
+        "decision_entry": "direct",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "body:larkx_send:450",
+        "submitted_text": "body:larkx_send:450",
+        "applied_body": "body:larkx_send:450",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "direct_send",
+            "reason": "full_body_unseen"
+          }
+        ]
+      }
+    },
+    {
+      "name": "inbox_draft_card_expand_or_confirm_before_send",
+      "description": "A folded inbox draft card on Web expands its full preview body before in-card approval and applies it verbatim.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V4"
+      ],
+      "initial": {
+        "channel": "mail_send",
+        "surface": "inbox_draft",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 900,
+        "body_lines": 8,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Draft reply",
+        "target": {
+          "name": "Support",
+          "id": "support@example.com",
+          "kind": null
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "expand"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "7a76d039d8e7b6620c664783ae49df0a6401b1638e19d3c65bad9f36b9e95f24",
+          "approved_text_sha256": "7a76d039d8e7b6620c664783ae49df0a6401b1638e19d3c65bad9f36b9e95f24"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "web/src/views/chat/PermissionCard.tsx:459",
+        "web/src/views/chat/CardDetails.tsx:115",
+        "server/internal/assistant/outboundvoice/compose_card.go:885"
+      ],
+      "known_differences": [
+        {
+          "client": "apple",
+          "decision": "U1-V3-APPLE-NO-PREVIEW",
+          "why": "Apple decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "apple/Shared/Models.swift:5114"
+          ],
+          "replace": {
+            "shown_full_body": false,
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V3-ANDROID-NO-PREVIEW",
+          "why": "Android Interaction decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt:1764"
+          ],
+          "replace": {
+            "shown_full_body": false,
+            "preview_source": "summary"
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U1-V3-HARMONY-NO-PREVIEW",
+          "why": "Harmony InteractionDecision decodes sender and editable fields but no message_preview.",
+          "source": [
+            "harmony/entry/src/main/ets/models/InteractionDecision.ets:313"
+          ],
+          "replace": {
+            "shown_full_body": false,
+            "preview_source": "summary"
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": true,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "body:mail_send:900",
+        "submitted_text": "body:mail_send:900",
+        "applied_body": "body:mail_send:900",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    },
+    {
+      "name": "harmony_suggestion_five_line_fold_requires_full",
+      "description": "A Harmony inbox suggestion folded at five lines denies quick Allow until it has been expanded to the full body.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "larkx_send",
+        "surface": "inbox_suggestion",
+        "client": "harmony",
+        "entry": "quick",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 600,
+        "body_lines": 6,
+        "fold_lines": 5,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Suggested reply",
+        "target": {
+          "name": "Release chat",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        },
+        {
+          "type": "expand"
+        },
+        {
+          "type": "quick_allow"
+        }
+      ],
+      "source": [
+        "harmony/entry/src/main/ets/components/AssistantApprovalCard.ets:1018",
+        "harmony/entry/src/main/ets/core/HeldMessage.ts:123",
+        "harmony/entry/src/main/ets/components/HeldMessageCard.ets:99"
+      ],
+      "known_differences": [
+        {
+          "client": "harmony",
+          "decision": "U1-V3-HARMONY-NO-PREVIEW",
+          "why": "Harmony InteractionDecision decodes sender and editable fields but no message_preview.",
+          "source": [
+            "harmony/entry/src/main/ets/models/InteractionDecision.ets:313"
+          ],
+          "replace": {
+            "preview_source": "summary",
+            "target_visible": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": true,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:larkx_send:600",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": true,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "body_folded"
+          },
+          {
+            "action": "quick_allow",
+            "reason": "outward"
+          }
+        ]
+      }
+    },
+    {
+      "name": "truncated_preview_blocks_no_card_and_autonomous_send",
+      "description": "A truncated preview blocks no-card send and autonomous approval while an explicit card review still shows the metadata and approves.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V3",
+        "U1-V5"
+      ],
+      "initial": {
+        "channel": "larkx_send",
+        "surface": "notification",
+        "client": "apple",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 1200,
+        "body_lines": 3,
+        "fold_lines": 6,
+        "preview_state": "truncated",
+        "truncation": {
+          "reason": "transport_cap",
+          "original_runes": 1200
+        },
+        "editable_text": null,
+        "summary": "Send notification message",
+        "target": {
+          "name": "Release chat",
+          "id": "oc_release",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "off",
+        "autonomous": true,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "no_card_send"
+        },
+        {
+          "type": "autonomous_approve"
+        },
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "5248d22f32c08681ca879cd7ac4eafa9993ac2d5177e1689b4468e8d13c1aa8d",
+          "approved_text_sha256": "5248d22f32c08681ca879cd7ac4eafa9993ac2d5177e1689b4468e8d13c1aa8d"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/proto/interaction.go:213",
+        "server/internal/assistant/autonomy/sender_guard.go:231",
+        "server/internal/assistant/autonomy/gate.go:562"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U1-V5-LARKX-NO-TRUNCATION-METADATA",
+          "why": "ApprovalMessagePreview carries only truncated without truncation_reason or original_runes, and the baseline larkx path returns a plain summary.",
+          "source": [
+            "server/internal/proto/interaction.go:213",
+            "server/internal/node/larkgate/larkgate_message_preview.go:129",
+            "extensions/larkx/src/larkx_persona/connector.py:3156"
+          ],
+          "replace": {
+            "truncation": null,
+            "truncation_notice": false
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U1-V3-APPLE-NO-PREVIEW",
+          "why": "Apple decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "apple/Shared/Models.swift:5114"
+          ],
+          "replace": {
+            "preview_source": "summary",
+            "target_visible": false
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U1-V3-ANDROID-NO-PREVIEW",
+          "why": "Android Interaction decodes no message_preview field and shows only summary/tool input.",
+          "source": [
+            "android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt:1764"
+          ],
+          "replace": {
+            "preview_source": "summary",
+            "target_visible": false
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U1-V3-HARMONY-NO-PREVIEW",
+          "why": "Harmony InteractionDecision decodes sender and editable fields but no message_preview.",
+          "source": [
+            "harmony/entry/src/main/ets/models/InteractionDecision.ets:313"
+          ],
+          "replace": {
+            "preview_source": "summary",
+            "target_visible": false
+          }
+        }
+      ],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "body:larkx_send:1200",
+        "submitted_text": "body:larkx_send:1200",
+        "applied_body": "body:larkx_send:1200",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": "r1",
+        "preview_state": "truncated",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": {
+          "reason": "transport_cap",
+          "original_runes": 1200
+        },
+        "truncation_notice": true,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "no_card_send",
+            "reason": "preview_truncated"
+          },
+          {
+            "action": "autonomous_approve",
+            "reason": "preview_truncated"
+          }
+        ]
+      }
+    },
+    {
+      "name": "blank_editable_text_absent_refuses_preview",
+      "description": "A blank editable_text with no message_preview is treated as a missing preview: preview_source stays summary, view, expand and approve refuse fail-closed, and the review floor holds.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V3"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": true,
+        "body_runes": 120,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "absent",
+        "truncation": null,
+        "editable_text": "",
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        },
+        {
+          "type": "view"
+        },
+        {
+          "type": "expand"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "docs/review/ux-invariants.md:59",
+        "server/internal/proto/interaction.go:438",
+        "web/src/views/chat/PermissionCard.tsx:103",
+        "server/internal/assistant/outboundvoice/gate.go:379"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:120",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "absent",
+        "preview_source": "summary",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "view",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "expand",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "approve",
+            "reason": "full_body_unseen"
+          }
+        ]
+      }
+    },
+    {
+      "name": "whitespace_editable_text_degrade_forces_review",
+      "description": "A whitespace-only editable_text does not count as a preview; degrading a full preview to absent forces requires_review=true and refuses view and approve fail-closed.",
+      "contract": [
+        "U1-V1",
+        "U1-V2",
+        "U1-V3"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 120,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": "   ",
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "degrade_preview"
+        },
+        {
+          "type": "view"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "docs/review/ux-invariants.md:59",
+        "server/internal/proto/interaction.go:438",
+        "web/src/views/chat/PermissionCard.tsx:103",
+        "server/internal/assistant/outboundvoice/gate.go:379"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:120",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "absent",
+        "preview_source": "summary",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "view",
+            "reason": "preview_absent"
+          },
+          {
+            "action": "approve",
+            "reason": "full_body_unseen"
+          }
+        ]
+      }
+    },
+    {
+      "name": "outward_channel_without_outward_flag_degrade_review_floor",
+      "description": "A message_send card with outward_write=false is still an outward card by channel; quick Allow is refused as outward and degrade_preview forces requires_review=true.",
+      "contract": [
+        "U1-V2",
+        "U1-V3"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "quick",
+        "outward_write": false,
+        "requires_review": false,
+        "body_runes": 120,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "quick_allow"
+        },
+        {
+          "type": "degrade_preview"
+        },
+        {
+          "type": "view"
+        }
+      ],
+      "source": [
+        "docs/review/ux-invariants.md:59",
+        "docs/review/ux-invariants.md:61",
+        "server/internal/assistant/autonomy/sender_guard.go:232",
+        "server/internal/proto/interaction.go:451"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": false,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:120",
+        "submitted_text": null,
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": null,
+        "applied_revision": null,
+        "preview_state": "absent",
+        "preview_source": "summary",
+        "requires_review": true,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": false,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "quick_allow",
+            "reason": "outward"
+          },
+          {
+            "action": "view",
+            "reason": "preview_absent"
+          }
+        ]
+      }
+    },
+    {
+      "name": "edited_stale_and_missing_approved_digest_refused",
+      "description": "After an edit, a stale approved_text_sha256 and a missing approved_text_sha256 both refuse approval fail-closed; the original draft_sha256 plus the edited approved_text_sha256 approve with hash_bound=true.",
+      "contract": [
+        "U1-V3",
+        "U1-V4"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 200,
+        "body_lines": 2,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": "Draft line one",
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r2"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "edit",
+          "text": "Draft line one edited"
+        },
+        {
+          "type": "submit",
+          "revision": "r2",
+          "edited_text": "Draft line one edited",
+          "draft_sha256": "b81b6056e8558566f23b085249df2f51cb4dfc07bd59d8fdfee5599a6e1b20ab",
+          "approved_text_sha256": "b81b6056e8558566f23b085249df2f51cb4dfc07bd59d8fdfee5599a6e1b20ab"
+        },
+        {
+          "type": "approve"
+        },
+        {
+          "type": "submit",
+          "revision": "r2",
+          "edited_text": "Draft line one edited",
+          "draft_sha256": "b81b6056e8558566f23b085249df2f51cb4dfc07bd59d8fdfee5599a6e1b20ab"
+        },
+        {
+          "type": "approve"
+        },
+        {
+          "type": "submit",
+          "revision": "r2",
+          "edited_text": "Draft line one edited",
+          "draft_sha256": "b81b6056e8558566f23b085249df2f51cb4dfc07bd59d8fdfee5599a6e1b20ab",
+          "approved_text_sha256": "1c188203144daf290d399b406abc3cef0dd63571ec11caea1faed459beb6a711"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/outboundvoice/gate.go:378",
+        "server/internal/assistant/outboundvoice/gate.go:383",
+        "server/internal/proto/interaction.go:712",
+        "web/src/views/chat/PermissionCard.tsx:102",
+        "web/src/views/chat/PermissionCard.tsx:105"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "Draft line one edited",
+        "submitted_text": "Draft line one edited",
+        "applied_body": "Draft line one edited",
+        "applied_text_source": "edited",
+        "hash_bound": true,
+        "revision": "r2",
+        "submitted_revision": "r2",
+        "applied_revision": "r2",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "approve",
+            "reason": "approved_hash_mismatch"
+          },
+          {
+            "action": "approve",
+            "reason": "approved_hash_missing"
+          }
+        ]
+      }
+    },
+    {
+      "name": "everyone_mention_cjk_labels_block_no_card_and_autonomous",
+      "description": "CJK everyone-mention labels (\u6240\u6709\u4eba, \u5168\u4f53\u6210\u5458, \u5168\u54e1) block no-card send and autonomous approval even with a full preview shown and safe sender options.",
+      "contract": [
+        "U1-V2",
+        "U1-V3",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 120,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [
+          "\u6240\u6709\u4eba",
+          "\u5168\u4f53\u6210\u5458",
+          "\u5168\u54e1"
+        ],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "off",
+        "autonomous": true,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "e01b4db51447cb0f527fe9c129fdeb6ec056d2e642b5823ad7358b6a3910b07a",
+          "approved_text_sha256": "e01b4db51447cb0f527fe9c129fdeb6ec056d2e642b5823ad7358b6a3910b07a"
+        },
+        {
+          "type": "no_card_send"
+        },
+        {
+          "type": "autonomous_approve"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/autonomy/sender_guard.go:224",
+        "server/internal/assistant/autonomy/sender_guard.go:243",
+        "server/internal/assistant/autonomy/sender_guard.go:247"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:120",
+        "submitted_text": "body:message_send:120",
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": null,
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": true,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": true,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "no_card_send",
+            "reason": "mentions_everyone"
+          },
+          {
+            "action": "autonomous_approve",
+            "reason": "mentions_everyone"
+          }
+        ]
+      }
+    },
+    {
+      "name": "everyone_mention_ellipsis_label_blocks_no_card_and_autonomous",
+      "description": "An ellipsis-truncated mention label (Alice followed by U+2026) blocks no-card send and autonomous approval.",
+      "contract": [
+        "U1-V2",
+        "U1-V3",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 120,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [
+          "Alice\u2026"
+        ],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "off",
+        "autonomous": true,
+        "revision": "r1"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "e01b4db51447cb0f527fe9c129fdeb6ec056d2e642b5823ad7358b6a3910b07a",
+          "approved_text_sha256": "e01b4db51447cb0f527fe9c129fdeb6ec056d2e642b5823ad7358b6a3910b07a"
+        },
+        {
+          "type": "no_card_send"
+        },
+        {
+          "type": "autonomous_approve"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/autonomy/sender_guard.go:242",
+        "server/internal/assistant/autonomy/sender_guard.go:250"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "body:message_send:120",
+        "submitted_text": "body:message_send:120",
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": null,
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": true,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": true,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "no_card_send",
+            "reason": "mentions_everyone"
+          },
+          {
+            "action": "autonomous_approve",
+            "reason": "mentions_everyone"
+          }
+        ]
+      }
+    },
+    {
+      "name": "everyone_mention_body_tag_blocks_no_card_and_autonomous",
+      "description": "A raw <at user_id=\"all\">Everyone</at> mention tag in the canonical body text blocks no-card send and autonomous approval.",
+      "contract": [
+        "U1-V2",
+        "U1-V3",
+        "U1-V6"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 31,
+        "body_lines": 1,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": null,
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [
+          "Alice"
+        ],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "off",
+        "autonomous": true,
+        "revision": "r1",
+        "body_text": "<at user_id=\"all\">Everyone</at>"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r1",
+          "draft_sha256": "806e949a34c9c638e77f408daf0393bca36937303f14af6364b2f5cd204a9d73",
+          "approved_text_sha256": "806e949a34c9c638e77f408daf0393bca36937303f14af6364b2f5cd204a9d73"
+        },
+        {
+          "type": "no_card_send"
+        },
+        {
+          "type": "autonomous_approve"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/autonomy/sender_guard.go:224",
+        "server/internal/assistant/autonomy/sender_guard.go:242",
+        "server/internal/assistant/autonomy/sender_guard.go:243"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "none",
+        "decision_entry": "none",
+        "send_mode": "none",
+        "decisions_recorded": 0,
+        "displayed_text": "<at user_id=\"all\">Everyone</at>",
+        "submitted_text": "<at user_id=\"all\">Everyone</at>",
+        "applied_body": null,
+        "applied_text_source": "none",
+        "hash_bound": null,
+        "revision": "r1",
+        "submitted_revision": "r1",
+        "applied_revision": null,
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": true,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": true,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": [
+          {
+            "action": "no_card_send",
+            "reason": "mentions_everyone"
+          },
+          {
+            "action": "autonomous_approve",
+            "reason": "mentions_everyone"
+          }
+        ]
+      }
+    },
+    {
+      "name": "crlf_bare_cr_draft_lf_normalized_digest_approves",
+      "description": "A draft containing CRLF and bare CR line endings is submitted with LF-normalized draft_sha256 and approved_text_sha256 digests and approves successfully.",
+      "contract": [
+        "U1-V1",
+        "U1-V3",
+        "U1-V4"
+      ],
+      "initial": {
+        "channel": "message_send",
+        "surface": "feed_message",
+        "client": "web",
+        "entry": "card",
+        "outward_write": true,
+        "requires_review": false,
+        "body_runes": 46,
+        "body_lines": 3,
+        "fold_lines": 6,
+        "preview_state": "full",
+        "truncation": null,
+        "editable_text": "Draft line one\r\nDraft line two\rDraft line three",
+        "summary": "Send to Ops room",
+        "target": {
+          "name": "Ops room",
+          "id": "oc_ops",
+          "kind": "group"
+        },
+        "mentions": [],
+        "sender_options": [],
+        "default_sender": null,
+        "attachments": [],
+        "reply_preview": null,
+        "outbound_user_confirm": "on",
+        "autonomous": false,
+        "revision": "r2"
+      },
+      "events": [
+        {
+          "type": "view"
+        },
+        {
+          "type": "submit",
+          "revision": "r2",
+          "draft_sha256": "53ceb9a25bf126020aef3787dae45294b128ff024d6c32f77b95c2b712999426",
+          "approved_text_sha256": "53ceb9a25bf126020aef3787dae45294b128ff024d6c32f77b95c2b712999426"
+        },
+        {
+          "type": "approve"
+        }
+      ],
+      "source": [
+        "server/internal/proto/editable_text.go:27",
+        "web/src/lib/sha256.ts:33",
+        "server/internal/assistant/outboundvoice/gate.go:378"
+      ],
+      "known_differences": [],
+      "expected": {
+        "shown_full_body": true,
+        "expanded": false,
+        "confirmed_full_body": false,
+        "decision": "approve",
+        "decision_entry": "card",
+        "send_mode": "card",
+        "decisions_recorded": 1,
+        "displayed_text": "Draft line one\r\nDraft line two\rDraft line three",
+        "submitted_text": "Draft line one\r\nDraft line two\rDraft line three",
+        "applied_body": "Draft line one\r\nDraft line two\rDraft line three",
+        "applied_text_source": "original",
+        "hash_bound": true,
+        "revision": "r2",
+        "submitted_revision": "r2",
+        "applied_revision": "r2",
+        "preview_state": "full",
+        "preview_source": "canonical",
+        "requires_review": false,
+        "truncation": null,
+        "truncation_notice": false,
+        "target_visible": true,
+        "sender_visible": false,
+        "mentions_visible": false,
+        "attachments_visible": false,
+        "reply_visible": false,
+        "quick_allow_offered": false,
+        "direct_send_offered": false,
+        "no_card_send_allowed": false,
+        "autonomous_allowed": false,
+        "refusals": []
+      }
+    }
+  ]
+}

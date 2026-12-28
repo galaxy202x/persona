@@ -1,6 +1,7 @@
 {
   "assistant_required": "使用此更名扩展已有的模型或知识归属前，请更新助手。现有设置会保留。",
   "invalid": "扩展身份变更无效。",
+  "recording_off": "请先在设置里打开录音，再安装这个扩展。",
   "no_builtin_rollback": "此版本的 Persona 不包含可恢复的内建扩展。",
   "no_rollback": "没有可以回到的上一个版本",
   "rollback_digest_mismatch": "上一版本 {version} 的文件在安装后发生了变化，Persona 无法安全回滚。当前版本保持不变。",

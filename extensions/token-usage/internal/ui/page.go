@@ -148,7 +148,7 @@ func (a *App) renderState(ctx context.Context, ps pageState, tr *texts) (*wire.V
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, errors.New(tr.usageReadErr)
 	}
 	if ps.Tab == tabOverview {
 		if ga, ok := a.hub.GatewayAccounts(ctx); ok {
@@ -216,7 +216,7 @@ func (a *App) Act(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, er
 		return &wire.ActionResult{View: v, Toast: tr.toastSaved}, nil
 	case "budget-delete":
 		if err := a.bf.Delete(r.Values["span"], r.Values["model"]); err != nil {
-			return &wire.ActionResult{Toast: err.Error()}, nil
+			return &wire.ActionResult{Toast: tr.budgetsWriteErr}, nil
 		}
 		ps.Tab = tabBudget
 		v, err := a.renderState(ctx, ps, tr)
@@ -444,7 +444,7 @@ func trendChart(r usage.Range, tr *texts) wire.Component {
 			if from == "" {
 				from = d.Date
 			}
-			sum += d.Total()
+			sum = satAddInt64(sum, d.Total())
 			if (i+1)%7 == 0 {
 				flush(d.Date)
 			}
@@ -469,14 +469,14 @@ func ranking(title, dim string, shares []usage.Share, tr *texts) wire.Section {
 	}
 	var total int64
 	for _, s := range shares {
-		total += s.Total()
+		total = satAddInt64(total, s.Total())
 	}
 	shown := shares
 	var rest int64
 	if len(shares) > topN {
 		shown = shares[:topN]
 		for _, s := range shares[topN:] {
-			rest += s.Total()
+			rest = satAddInt64(rest, s.Total())
 		}
 	}
 	rows := make([]wire.Component, 0, len(shown)+1)
@@ -569,15 +569,24 @@ func segmented(action, name, value string, choices []wire.Choice) wire.Component
 // csvHeader is the CSV's first line.
 var csvHeader = []string{"日期", "电脑", "模型", "启动方式", "输入", "缓存写入", "缓存读取", "输出", "请求次数"}
 
+// dateRange derives the inclusive calendar-date window in UTC so midnight DST transitions cannot shift a boundary.
+func dateRange(now time.Time, days int, loc *time.Location) (from, to string) {
+	y, m, d := now.In(loc).Date()
+	end := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	return end.AddDate(0, 0, -(days - 1)).Format(time.DateOnly), end.Format(time.DateOnly)
+}
+
 // csvRows is the detail's range and filters as CSV records, one per day, machine, model and launcher, oldest first.
 func csvRows(st *store.State, ps pageState, now time.Time, loc *time.Location, tr *texts) [][]string {
-	from := now.In(loc).AddDate(0, 0, -(ps.days() - 1)).Format("2006-01-02")
-	to := now.In(loc).Format("2006-01-02")
+	from, to := dateRange(now, ps.days(), loc)
 	f := usage.Filter{Machine: ps.Machine, Model: ps.Model, Launcher: ps.Launcher}
 	type key struct{ date, machine, model, launcher string }
 	sums := map[key]*store.Bucket{}
 	for _, d := range st.Days {
-		if d.Date < from || d.Date > to {
+		if len(d.Date) != len(time.DateOnly) || d.Date < from || d.Date > to {
+			continue
+		}
+		if _, err := time.Parse(time.DateOnly, d.Date); err != nil {
 			continue
 		}
 		for _, b := range d.Buckets {
@@ -590,11 +599,11 @@ func csvRows(st *store.State, ps pageState, now time.Time, loc *time.Location, t
 				s = &store.Bucket{}
 				sums[k] = s
 			}
-			s.Input += b.Input
-			s.CacheWrite += b.CacheWrite
-			s.CacheRead += b.CacheRead
-			s.Output += b.Output
-			s.Requests += b.Requests
+			s.Input = satAddInt64(s.Input, b.Input)
+			s.CacheWrite = satAddInt64(s.CacheWrite, b.CacheWrite)
+			s.CacheRead = satAddInt64(s.CacheRead, b.CacheRead)
+			s.Output = satAddInt64(s.Output, b.Output)
+			s.Requests = satAddInt(s.Requests, b.Requests)
 		}
 	}
 	keys := make([]key, 0, len(sums))
@@ -650,8 +659,7 @@ func csvText(records [][]string, header []string) (text string, shown int) {
 // answers with a view, a toast, a link, a page or lines (wire.ActionResult), so the text is on the page to copy.
 func (a *App) csvSection(st *store.State, ps pageState, now time.Time, loc *time.Location, tr *texts) wire.Section {
 	records := csvRows(st, ps, now, loc, tr)
-	from := now.In(loc).AddDate(0, 0, -(ps.days() - 1)).Format("2006-01-02")
-	to := now.In(loc).Format("2006-01-02")
+	from, to := dateRange(now, ps.days(), loc)
 	text, shown := csvText(records, tr.csvHeader)
 	intro := fmt.Sprintf(tr.csvIntro, ps.days(), len(records))
 	if len(records) == 0 {
@@ -675,7 +683,7 @@ func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Lo
 	statuses, err := a.bf.Statuses(st, now, loc)
 	items := []wire.Component{}
 	if err != nil {
-		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipRunes(tr.budgetsReadErr+err.Error(), wire.StringMost)})
+		items = append(items, wire.Component{Type: wire.ComponentText, Text: tr.budgetsReadErr})
 	} else if len(statuses) == 0 {
 		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "money", Title: tr.noBudgetsTitle,
 			Detail: tr.noBudgetsDetail})
@@ -735,11 +743,13 @@ func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Lo
 	return []wire.Section{{Title: tr.currentBudgets, Items: items}, {Title: tr.addOrEdit, Items: form}}
 }
 
+var errLimitNotInt = errors.New("limit must be an integer")
+
 // setBudget reads the form and stores the budget.
 func (a *App) setBudget(values map[string]string, fallbackSpan string, tr *texts) error {
 	limit, err := strconv.ParseInt(strings.TrimSpace(values["limit"]), 10, 64)
 	if err != nil {
-		return errors.New(tr.errLimitInt)
+		return errLimitNotInt
 	}
 	span := values["span"]
 	if span == "" {
@@ -768,7 +778,9 @@ func gateways(ga hub.GatewayAccounts, tr *texts) wire.Section {
 		window := "—"
 		if len(ac.Windows) > 0 && ac.Windows[0].UsedRatio != nil {
 			if r := *ac.Windows[0].UsedRatio; !math.IsNaN(r) && !math.IsInf(r, 0) {
-				window = fmt.Sprintf("%.0f%%", r*100)
+				if pct := r * 100; !math.IsInf(pct, 0) {
+					window = fmt.Sprintf("%.0f%%", pct)
+				}
 			}
 		}
 		rows = append(rows, []string{clipRunes(ac.Provider, 120), clipRunes(ac.Name, 120), clipRunes(ac.Status, 120), window})

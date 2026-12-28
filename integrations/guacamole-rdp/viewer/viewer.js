@@ -111,10 +111,22 @@ function end(message, mayRetry = canConnect) {
   }
   if (session) {
     const previous = session;
-    session = undefined;
     clearTimeout(previous.timer);
+    if (previous.controlling) {
+      try { previous.keyboard.reset(); } catch {}
+      try { releasePointer(previous); } catch {}
+    }
+    previous.controlling = false;
+    previous.pointer = null;
+    previous.client.onerror = null;
+    previous.client.onstatechange = null;
+    previous.tunnel.onerror = null;
+    previous.tunnel.onstatechange = null;
+    previous.display.onresize = null;
+    previous.keyboard.onkeydown = null;
+    previous.keyboard.onkeyup = null;
+    session = undefined;
     previous.view.remove();
-    previous.keyboard.reset();
     try {
       previous.client.disconnect();
     } catch {
@@ -147,6 +159,7 @@ function bindInput(current) {
   const mouse = new clientLibrary.Mouse(view);
   mouse.onEach(["mousedown", "mousemove", "mouseup"], sendPointer);
   mouse.on("mouseout", () => {
+    if (session !== current) return;
     if (current.controlling) releasePointer(current);
     display.showCursor(false);
   });
@@ -167,7 +180,7 @@ function bindInput(current) {
     releasePointer(current);
   });
   view.addEventListener("keydown", (event) => {
-    if (!current.controlling || !(event.key === "Escape" && event.altKey && event.shiftKey)) return;
+    if (session !== current || !current.controlling || !(event.key === "Escape" && event.altKey && event.shiftKey)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     setControl(current, false);
@@ -303,7 +316,10 @@ async function start() {
 control.addEventListener("click", () => {
   if (session?.live) setControl(session, !session.controlling);
 });
-disconnect.addEventListener("click", () => end(text.disconnected));
+disconnect.addEventListener("click", () => {
+  resumeAfterHistory = false;
+  end(text.disconnected);
+});
 reconnect.addEventListener("click", start);
 window.addEventListener("blur", () => {
   if (session?.controlling) setControl(session, false);
@@ -316,7 +332,10 @@ window.addEventListener("pagehide", () => {
   if (resumeAfterHistory) end(text.disconnected);
 });
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted && resumeAfterHistory) start();
+  if (event.persisted && resumeAfterHistory) {
+    resumeAfterHistory = false;
+    start();
+  }
 });
 new ResizeObserver(() => {
   if (!session) return;

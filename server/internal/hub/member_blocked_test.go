@@ -205,7 +205,7 @@ func TestCenterSaysWhenItRefusedAProof(t *testing.T) {
 	w := httptest.NewRecorder()
 	f.h.servePeerHTTP(w, r)
 	requireCode(t, w, http.StatusForbidden, "extension_token_local_only")
-	if v := w.Header().Get(hdrPeerAuth); v != peerAuthRefused {
+	if v := w.Header().Get(federation.PeerAuthHeader); v != federation.PeerAuthRefused {
 		t.Fatalf("verdict %q", v)
 	}
 }
@@ -216,7 +216,7 @@ func TestCodeWriterLooksPastInformationalAnswers(t *testing.T) {
 	refusals := 0
 	cw := &codeWriter{ResponseWriter: rec, onRefused: func() bool { refusals++; return false }}
 	cw.WriteHeader(http.StatusEarlyHints)
-	cw.Header().Set(hdrPeerAuth, peerAuthRefused)
+	cw.Header().Set(federation.PeerAuthHeader, federation.PeerAuthRefused)
 	cw.WriteHeader(http.StatusUnauthorized)
 	if refusals != 1 || cw.code != http.StatusUnauthorized {
 		t.Fatalf("refusals %d, code %d", refusals, cw.code)

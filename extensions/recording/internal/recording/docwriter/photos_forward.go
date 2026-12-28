@@ -2,6 +2,7 @@ package docwriter
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/materialalgo"
 	"github.com/nwverse/persona/sdk/go/kbdoc"
@@ -115,6 +116,12 @@ func (s *Service) PhotoNote(ctx context.Context, id string, n int, text string) 
 	return err
 }
 
+// legacyPhotoAssetID is the Core-reserved logical asset id for pre-cutover
+// meeting photos stored under attachments/p<n>.*.
+func legacyPhotoAssetID(n int) kbdoc.AssetID {
+	return kbdoc.AssetID("photo-" + strconv.Itoa(n))
+}
+
 // PhotoImage returns the stored image bytes and MIME type of photo n.
 func (s *Service) PhotoImage(ctx context.Context, id string, n int) (string, []byte, error) {
 	did, err := domainID(id)
@@ -129,14 +136,29 @@ func (s *Service) PhotoImage(ctx context.Context, id string, n int) (string, []b
 		if p.N != n {
 			continue
 		}
-		chunk, err := s.store.GetAsset(ctx, did, photoAssetID(p.ID), 0, maxPhotoAssetRead)
+		var (
+			chunk kbdoc.AssetChunk
+			err   error
+		)
+		if p.ID != "" {
+			chunk, err = s.store.GetAsset(ctx, did, photoAssetID(p.ID), 0, maxPhotoAssetRead)
+		}
+		if (p.ID == "" || isNotFound(err)) && p.N > 0 {
+			chunk, err = s.store.GetAsset(ctx, did, legacyPhotoAssetID(p.N), 0, maxPhotoAssetRead)
+		} else if p.ID == "" {
+			return "", nil, ErrPhotoNotFound
+		}
 		if err != nil {
 			if isNotFound(err) {
 				return "", nil, ErrPhotoNotFound
 			}
 			return "", nil, err
 		}
-		return string(p.Mime), chunk.Data, nil
+		mime := string(p.Mime)
+		if mime == "" {
+			mime = chunk.Ref.MIME
+		}
+		return mime, chunk.Data, nil
 	}
 	if materialalgo.RefIndex(book.Deleted, n) >= 0 {
 		return "", nil, ErrPhotoNotFound

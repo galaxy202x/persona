@@ -99,10 +99,18 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		if st.Mode != "" {
 			return nil, errors.New("cannot paginate outside the issue list")
 		}
-		if st.Offset+50 > maxViewOffset {
+		nextOffset := st.Offset + 50
+		if rawOffset := strings.TrimSpace(r.Values["offset"]); rawOffset != "" {
+			parsed, err := strconv.Atoi(rawOffset)
+			if err != nil || parsed <= st.Offset || parsed > maxViewOffset {
+				return nil, errors.New("invalid pagination offset")
+			}
+			nextOffset = parsed
+		}
+		if nextOffset > maxViewOffset {
 			return nil, errors.New("pagination offset exceeds view limit")
 		}
-		st.Offset += 50
+		st.Offset = nextOffset
 	case "detail":
 		id, err := parseID(r.Values["id"])
 		if err != nil {
@@ -164,6 +172,11 @@ func (a *app) collectIssues(ctx context.Context, offset int) ([]issue, bool, boo
 }
 
 func collectIssuesWithClient(ctx context.Context, c *client, offset int) ([]issue, bool, bool, int, error) {
+	items, _, canLoadMore, capped, totalCount, err := collectIssuesPage(ctx, c, offset)
+	return items, canLoadMore, capped, totalCount, err
+}
+
+func collectIssuesPage(ctx context.Context, c *client, offset int) ([]issue, int, bool, bool, int, error) {
 	if offset < 0 {
 		offset = 0
 	}
@@ -176,11 +189,12 @@ func collectIssuesWithClient(ctx context.Context, c *client, offset int) ([]issu
 	totalCount := 0
 	fetched := 0
 	hitCap := false
-	for pos := 0; pos <= offset && len(out) < maxViewRecords && fetched < maxCollectPages; pos += 50 {
+	nextOffset := 0
+	for pos := 0; pos <= offset && len(out) < maxViewRecords && fetched < maxCollectPages; {
 		fetched++
 		page, err := c.issues(ctx, pos)
 		if err != nil {
-			return nil, false, false, 0, err
+			return nil, 0, false, false, 0, err
 		}
 		if page.TotalCount > totalCount {
 			totalCount = page.TotalCount
@@ -200,14 +214,20 @@ func collectIssuesWithClient(ctx context.Context, c *client, offset int) ([]issu
 			seen[item.ID] = true
 			out = append(out, item)
 		}
-		more = page.Offset+len(page.Issues) < page.TotalCount
+		step := page.Offset + len(page.Issues)
+		if step <= pos {
+			step = pos + len(page.Issues)
+		}
+		nextOffset = step
+		more = step < page.TotalCount
 		if !more {
 			break
 		}
+		pos = step
 	}
-	canLoadMore := more && len(out) < maxViewRecords && fetched < maxCollectPages && offset+50 <= maxViewOffset
-	capped := !canLoadMore && (more || hitCap || totalCount > len(out)) && (len(out) >= maxViewRecords || fetched >= maxCollectPages || hitCap)
-	return out, canLoadMore, capped, totalCount, nil
+	canLoadMore := more && len(out) < maxViewRecords && fetched < maxCollectPages && nextOffset > offset && nextOffset <= maxViewOffset
+	capped := !canLoadMore && (more || hitCap || totalCount > len(out)) && (len(out) >= maxViewRecords || fetched >= maxCollectPages || hitCap || nextOffset > maxViewOffset)
+	return out, nextOffset, canLoadMore, capped, totalCount, nil
 }
 
 func truncationNotice(shown, total int, withTotal, withoutTotal string) string {
@@ -296,7 +316,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.Mode != "" {
 		return nil, errors.New("invalid issue view")
 	}
-	issues, more, capped, totalCount, err := collectIssuesWithClient(ctx, c, st.Offset)
+	issues, nextOffset, more, capped, totalCount, err := collectIssuesPage(ctx, c, st.Offset)
 	a.record(gen, err)
 	if err != nil {
 		return nil, err
@@ -320,7 +340,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.noIssues})
 	}
 	if more {
-		section.More = &wire.More{Title: t.more, Action: wire.Action{ID: "more"}}
+		section.More = &wire.More{Title: t.more, Action: wire.Action{ID: "more", Values: map[string]string{"offset": strconv.Itoa(nextOffset)}}}
 	}
 	actionItems := []wire.Component{}
 	if capped {

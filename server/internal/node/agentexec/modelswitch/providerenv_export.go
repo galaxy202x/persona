@@ -20,6 +20,7 @@ var LauncherProxyVars = launcherProxyVars
 var LegacyEnvClear = legacyEnvClear
 var ManagedBaseURL = managedBaseURL
 var MatchesManagedDefault = matchesManagedDefault
+var ModelEffortDefaultsFor = modelEffortDefaultsFor
 
 const MaxOutputEnv = maxOutputEnv
 

@@ -16,19 +16,12 @@ export function thumbnailCachePath(context: common.UIAbilityContext, hub: string
   return context.cacheDir + '/message-images/' + encodeURIComponent(hub) + '/thumb-' + name + '.img';
 }
 
-export function readThumbnail(path: string): ArrayBuffer | undefined {
+export async function readThumbnail(path: string): Promise<ArrayBuffer | undefined> {
   if (!path) return undefined;
-  let file: fileIo.File | undefined;
-  try {
-    file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-    const size = fileIo.statSync(file.fd).size;
-    if (size <= 0 || size > thumbnailByteLimit) return undefined;
-    const bytes = new ArrayBuffer(size);
-    return fileIo.readSync(file.fd, bytes) === size ? bytes : undefined;
-  } catch (_) { return undefined; } finally { if (file) fileIo.closeSync(file.fd); }
+  return readDisplayThumbnail(path);
 }
 
-// Scrolling uses asynchronous I/O. The small synchronous reader is for an explicit open in the viewer.
+// Scrolling and viewer opens both use asynchronous I/O.
 export async function readDisplayThumbnail(path: string): Promise<ArrayBuffer | undefined> {
   let file: fileIo.File | undefined;
   try {

@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/machineremove"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -154,18 +155,18 @@ func TestCompromisedNodeRevocationHubGuards(t *testing.T) {
 
 	// 1. [P0 #1 Bug B + Pass 2 P2] Relayed spoofed hubRecord must NOT sync, while direct duplicate from Center DOES sync.
 	h.public.id = "hub-member"
-	h.peerComponent().ResetFixture(true, meshGroup{Center: "hub-center", Term: 5},
+	h.peerComponent().ResetFixture(true, federation.Group{Center: "hub-center", Term: 5},
 		map[string]db.Peer{"hub-rogue": {HubID: "hub-rogue"}, "hub-center": {HubID: "hub-center"}}, nil, nil)
-	rogue, centerPeer := &peerLink{HubID: "hub-rogue", Ctx: t.Context()}, &peerLink{HubID: "hub-center", Ctx: t.Context()}
+	rogue, centerPeer := &federation.Link{HubID: "hub-rogue", Ctx: t.Context()}, &federation.Link{HubID: "hub-center", Ctx: t.Context()}
 	h.peerComponent().SetLink("hub-rogue", rogue)
-	triRec := &hubRecord{HubID: "hub-center", Center: "hub-center", Term: 5, Epoch: 99, Rev: 1, RevokedSync: true, RevokedMachines: []wireids.MachineID{"rev-link", "rev-ssh", "rev-tri"}}
-	h.meshRecord(rogue, triRec)
-	if h.recordOf("hub-center") == nil || h.isMachineRevoked("rev-tri", "") || !h.isMachineRevoked("rev-link", "") {
+	triRec := &federation.Record{HubID: "hub-center", Center: "hub-center", Term: 5, Epoch: 99, Rev: 1, RevokedSync: true, RevokedMachines: []wireids.MachineID{"rev-link", "rev-ssh", "rev-tri"}}
+	h.peerComponent().MeshRecord(rogue, triRec)
+	if h.peerComponent().RecordOf("hub-center") == nil || h.isMachineRevoked("rev-tri", "") || !h.isMachineRevoked("rev-link", "") {
 		t.Fatal("relayed hubRecord failed to record or unexpectedly synced revocations")
 	}
 	h.peerComponent().SetLink("hub-rogue", nil)
 	h.peerComponent().SetLink("hub-center", centerPeer)
-	h.meshRecord(centerPeer, triRec)
+	h.peerComponent().MeshRecord(centerPeer, triRec)
 	eventually(t, 3*time.Second, "direct duplicate Center hubRecord syncs rev-tri", func() bool { return h.isMachineRevoked("rev-tri", "") })
 	h.peerComponent().SetRunning(false)
 

@@ -12,14 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 func (s *Service) loadRecording() {
-	enabled := meetingbook.RecordingInBuild(s.moduleSwitch)
-	runtime, err := meetingbook.NewConfiguredRecordingRuntime(context.Background(), enabled, s.currentStore(), s.recordingPorts())
+	runtime, err := meetingbook.NewConfiguredRecordingRuntime(context.Background(), s.moduleSwitch.On("recording"), meetingbook.RecordingCompiled(), s.currentStore(), s.recordingPorts())
 	s.backgroundComponents.recordingRuntime = runtime
 	if err != nil {
 		if s.logf != nil {
@@ -59,7 +57,7 @@ func (s *Service) enterRecordingWriter(w http.ResponseWriter, r *http.Request) (
 }
 
 func withRecording(caps []string, svc *Service) []string {
-	on := meetingbook.RecordingInBuild(moduleswitch.Set{})
+	on := meetingbook.RecordingCompiled()
 	if svc != nil {
 		on = svc.recordingOn()
 	}
@@ -145,7 +143,7 @@ func (s *Service) recordingPorts() *meetingbook.Ports {
 		ReadTurn: func(ctx context.Context, r *channel.Run) (channel.Reading, error) {
 			return channel.ReadTurn(ctx, s.transcript(r), r)
 		}, RoomOf: host.RoomOf, GuestOf: host.GuestOf, RoomHost: host,
-	}, ports)).WithRoomHost(s.moduleSwitch, s.lang, s.actionTodo, s.RecordingRuntime)
+	}, ports)).WithRoomHost(s.lang, s.actionTodo, s.RecordingRuntime)
 }
 
 func (s *Service) RecordingBridge() any        { return s.recordingPorts() }

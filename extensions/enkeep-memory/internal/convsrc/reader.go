@@ -55,11 +55,11 @@ var errListIncomplete = errors.New("conversation list incomplete")
 // refused, conversation_deleted, or not_found). Aliases kbsrc.ErrReadRefused so callers can match either.
 var ErrReadRefused = kbsrc.ErrReadRefused
 
-// Origins of a conversation opened directly by the user: in the app, with a channel's /new, or from a space
-// extension (space-conversations). Spawned supervisor conversations and space-tagged interactive task conversations
-// (such as health workout debriefs) are additionally admitted when they contain genuine human RoleUser turns,
-// filtering out pure automated relays and task templates.
-var userOrigins = []string{"user", "channel", "extension"}
+// Origins of a conversation opened directly by the user: in the app or with a channel's /new.
+// Extension-opened conversations ("extension") are excluded because extension scripts/prompts are not direct owner chat.
+// Spawned supervisor conversations and space-tagged interactive task conversations (such as health workout debriefs)
+// are additionally admitted when they contain genuine human RoleUser turns, filtering out pure automated relays and task templates.
+var userOrigins = []string{"user", "channel"}
 
 // UserOrigin says whether a conversation of this origin was opened directly by the user.
 func UserOrigin(origin string) bool { return slices.Contains(userOrigins, origin) }
@@ -435,22 +435,50 @@ func (h Hub) SessionPlaces(ctx context.Context, ids []string) ([]SessionPlace, e
 	return out, nil
 }
 
+// SessionRoots returns the aliases the Hub explicitly resolved in this batch.
+func (h Hub) SessionRoots(ctx context.Context, ids []string) (map[string]string, error) {
+	places, err := h.SessionPlaces(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	roots := make(map[string]string)
+	for _, place := range places {
+		if place.Found && place.LogicalID != "" && place.LogicalID != place.ID {
+			roots[place.ID] = place.LogicalID
+		}
+	}
+	return roots, nil
+}
+
 // maxPages bounds one conversation-day's reading: a page can be empty after a long stretch of tool work, so the
 // loop follows next_seq, but never forever.
 const maxPages = 200
+
+type hubMessage struct {
+	wire.AssistantMessage
+	Origin     string `json:"origin,omitempty"`
+	SenderKind string `json:"sender_kind,omitempty"`
+}
+
+type hubMessagesResult struct {
+	Messages []hubMessage `json:"messages"`
+	NextSeq  *int         `json:"next_seq,omitempty"`
+}
 
 func (h Hub) Messages(ctx context.Context, id string, since, until time.Time) ([]Turn, error) {
 	p := wire.AssistantMessagesParams{ID: id, Since: since.UTC().Format(time.RFC3339), Limit: 500}
 	if !until.IsZero() {
 		p.Until = until.UTC().Format(time.RFC3339)
 	}
-	var msgs []wire.AssistantMessage
+	var msgs []hubMessage
 	for i := 0; i < maxPages; i++ {
 		if err := kbsrc.CheckYield(ctx); err != nil {
 			return nil, err
 		}
-		r, err := kbsrc.RunRPC(ctx, "assistant.messages", false, func(c context.Context) (wire.AssistantMessagesResult, error) {
-			return h.H.AssistantMessages(c, p)
+		r, err := kbsrc.RunRPC(ctx, "assistant.messages", false, func(c context.Context) (hubMessagesResult, error) {
+			var res hubMessagesResult
+			cerr := h.H.Call(c, "assistant.messages", p, &res)
+			return res, cerr
 		})
 		if err != nil {
 			return nil, mapMessageErr(err)
@@ -462,7 +490,7 @@ func (h Hub) Messages(ctx context.Context, id string, since, until time.Time) ([
 		next := *r.NextSeq
 		p.AfterSeq = &next
 	}
-	return fromMessages(msgs), nil
+	return fromHubMessages(msgs), nil
 }
 
 // mapMessageErr maps per-conversation assistant.messages RPC errors while preserving the underlying
@@ -504,6 +532,14 @@ func mapErr(err error) error {
 // cleaned (the hub has already removed context blocks and Persona's own notices; what it may have missed is removed
 // here too) and pasted material cut, the assistant's consecutive replies joined into one and kept head and tail.
 func fromMessages(msgs []wire.AssistantMessage) []Turn {
+	hm := make([]hubMessage, len(msgs))
+	for i, m := range msgs {
+		hm[i].AssistantMessage = m
+	}
+	return fromHubMessages(hm)
+}
+
+func fromHubMessages(msgs []hubMessage) []Turn {
 	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Seq < msgs[j].Seq })
 	var out []Turn
 	var reply []string
@@ -519,7 +555,7 @@ func fromMessages(msgs []wire.AssistantMessage) []Turn {
 		case wire.AssistantRoleUser:
 			flush()
 			if text, ok := cleanUser(m.Text); ok && !isAutomatedTurn(text) {
-				out = append(out, Turn{At: m.At, User: true, Text: text})
+				out = append(out, Turn{At: m.At, User: true, Text: text, Origin: m.Origin, SenderKind: m.SenderKind})
 			}
 		case wire.AssistantRoleAssistant:
 			if t := strings.TrimSpace(m.Text); t != "" {

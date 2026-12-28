@@ -24,6 +24,9 @@ const answer = async (match: (r: Request) => boolean, value: unknown, status = 2
 const get = (path: string) => (r: Request) => (r.init?.method ?? "GET") === "GET" && r.url.endsWith(path);
 const put = (path: string) => (r: Request) => r.init?.method === "PUT" && r.url.endsWith(path);
 const body = (r: Request) => JSON.parse(String(r.init.body));
+const flushRequests = async () => {
+  for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
+};
 
 const p = (id: string, name: string, extra: Partial<TreeEntry> = {}): TreeEntry => ({ kind: "projects", id, name, relevance: 0, extra: "short · active", ...extra });
 const items = [
@@ -122,6 +125,129 @@ describe("the project tree view", () => {
     });
     await act(async () => form.requestSubmit());
     expect(body(requests.find(put("/kb/projects/garden-app"))!)).toEqual({ milestone: { title: "Launch", target: "", state: "open" } });
+  });
+
+  it("locks milestone save and remove while in flight and sends one PUT per rapid double click", async () => {
+    await openTree();
+    await act(async () => node("garden-app").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await answer(get("/kb/projects/garden-app"), { detail: { kind: "projects", id: "garden-app", path: "", log: [] }, tree: { ancestors: [], children: [], milestones: [], depth: 1 } });
+    const home = host.querySelector('aside [data-project-home="garden-app"]')!;
+    const add = [...home.querySelectorAll("button")].find((b) => b.textContent === "Add")!;
+    await act(async () => add.click());
+    const form = home.querySelector("[data-milestone-form]") as HTMLFormElement;
+    const title = form.querySelector("#ms-title") as HTMLInputElement;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(title, "Launch");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const save = [...form.querySelectorAll("button")].find((b) => b.textContent === "Save") as HTMLButtonElement;
+    await act(async () => {
+      form.requestSubmit();
+      form.requestSubmit();
+      save.click();
+    });
+    expect(requests.filter(put("/kb/projects/garden-app"))).toHaveLength(1);
+    expect(save.disabled).toBe(true);
+    expect(save.getAttribute("aria-busy")).toBe("true");
+
+    // Removing an existing milestone is guarded the same way.
+    await act(async () => node("seeds").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await answer(get("/kb/projects/seeds"), { detail: { kind: "projects", id: "seeds", path: "", log: [] }, tree: { ancestors: [], children: [], milestones: [{ id: "m1", title: "Beta out", target: "2026-12-15", state: "open" }], depth: 2 } });
+    const seedsHome = host.querySelector('aside [data-project-home="seeds"]')!;
+    const row = [...seedsHome.querySelectorAll("button")].find((b) => b.textContent?.includes("Beta out"))!;
+    await act(async () => row.click());
+    const removeForm = seedsHome.querySelector("[data-milestone-form]") as HTMLFormElement;
+    const remove = [...removeForm.querySelectorAll("button")].find((b) => b.textContent === "Remove") as HTMLButtonElement;
+    await act(async () => {
+      remove.click();
+      remove.click();
+    });
+    expect(requests.filter(put("/kb/projects/seeds"))).toHaveLength(1);
+    expect(remove.disabled).toBe(true);
+  });
+
+  it("keeps the milestone lock after closing and reopening the narrow-screen sheet", async () => {
+    await openTree();
+    await act(async () => node("garden-app").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await answer(get("/kb/projects/garden-app"), { detail: { kind: "projects", id: "garden-app", path: "", log: [] }, tree: { ancestors: [], children: [], milestones: [], depth: 1 } });
+    const sheet = host.querySelector("[data-tree-sheet]")!;
+    expect(sheet).toBeTruthy();
+    const add = [...sheet.querySelectorAll("button")].find((b) => b.textContent === "Add")!;
+    await act(async () => add.click());
+    const form = sheet.querySelector("[data-milestone-form]") as HTMLFormElement;
+    const title = form.querySelector("#ms-title") as HTMLInputElement;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(title, "Launch");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      form.requestSubmit();
+      form.requestSubmit();
+    });
+    expect(requests.filter(put("/kb/projects/garden-app"))).toHaveLength(1);
+    expect([...form.querySelectorAll("button")].find((b) => b.textContent === "Save")?.getAttribute("aria-busy")).toBe("true");
+
+    // Close the sheet (unmounts its panel) and reopen it while the save is still in flight.
+    const close = sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
+    await act(async () => close.click());
+    expect(host.querySelector("[data-tree-sheet]")).toBeNull();
+    await act(async () => node("garden-app").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await answer(get("/kb/projects/garden-app"), { detail: { kind: "projects", id: "garden-app", path: "", log: [] }, tree: { ancestors: [], children: [], milestones: [], depth: 1 } });
+    const reopened = host.querySelector("[data-tree-sheet]")!;
+    const addAgain = [...reopened.querySelectorAll("button")].find((b) => b.textContent === "Add")!;
+    await act(async () => addAgain.click());
+    const reopenedForm = reopened.querySelector("[data-milestone-form]") as HTMLFormElement;
+    const saveAgain = [...reopenedForm.querySelectorAll("button")].find((b) => b.textContent === "Save") as HTMLButtonElement;
+    expect(saveAgain.disabled).toBe(true);
+    expect(saveAgain.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("does not let an old project's milestone success close another project's draft editor", async () => {
+    await openTree();
+    await act(async () => node("garden-app").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await answer(get("/kb/projects/garden-app"), { detail: { kind: "projects", id: "garden-app", path: "", log: [] }, tree: { ancestors: [], children: [], milestones: [], depth: 1 } });
+    const garden = host.querySelector('aside [data-project-home="garden-app"]')!;
+    await act(async () => [...garden.querySelectorAll("button")].find((b) => b.textContent === "Add")!.click());
+    const oldForm = garden.querySelector("[data-milestone-form]") as HTMLFormElement;
+    const oldTitle = oldForm.querySelector("#ms-title") as HTMLInputElement;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(oldTitle, "Old");
+      oldTitle.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => oldForm.requestSubmit());
+    expect(requests.filter(put("/kb/projects/garden-app"))).toHaveLength(1);
+
+    // Switch to another project and start a draft while the old save is still pending.
+    await act(async () => node("seeds").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await answer(get("/kb/projects/seeds"), { detail: { kind: "projects", id: "seeds", path: "", log: [] }, tree: { ancestors: [], children: [], milestones: [], depth: 2 } });
+    const seeds = host.querySelector('aside [data-project-home="seeds"]')!;
+    await act(async () => [...seeds.querySelectorAll("button")].find((b) => b.textContent === "Add")!.click());
+    const draftForm = seeds.querySelector("[data-milestone-form]") as HTMLFormElement;
+    const draftTitle = draftForm.querySelector("#ms-title") as HTMLInputElement;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(draftTitle, "New draft");
+      draftTitle.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await answer(put("/kb/projects/garden-app"), { id: "garden-app", undo: { milestones: [] } });
+    await flushRequests();
+    const stillThere = host.querySelector('aside [data-project-home="seeds"] [data-milestone-form]') as HTMLFormElement | null;
+    expect(stillThere).not.toBeNull();
+    expect((stillThere!.querySelector("#ms-title") as HTMLInputElement).value).toBe("New draft");
+  });
+
+  it("strips a trailing HTTP status tail from a failed project move toast", async () => {
+    await openTree();
+    await act(async () => node("docs-site").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 })));
+    await act(async () => ([...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent?.includes("Move to…")) as HTMLElement).click());
+    await act(async () => ([...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent?.includes("Seeds")) as HTMLElement).click());
+    await answer(put("/kb/projects/docs-site"), { user_message: "That parent could not be saved." }, 500);
+    expect(document.body.textContent).toContain("That parent could not be saved.");
+    expect(document.body.textContent).not.toContain("HTTP 500");
   });
 
   it("drags a project onto another: invalid targets dim with the reason, the drop moves it", async () => {

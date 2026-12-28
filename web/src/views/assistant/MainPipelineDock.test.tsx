@@ -20,7 +20,11 @@ import PipelineLaunchReceipt from "./PipelineLaunchReceipt";
 import { PlanCardView } from "./AssistantPlanCard";
 import { AssistantTrayContents } from "../shell/overlays/AssistantTrayContents";
 import { getFeedState, type TaskPlan } from "../../lib/feed";
-import type { AssistantEntries } from "../../lib/assistant-entries";
+import { assistantEntries, directUserInteraction, type AssistantEntries } from "../../lib/assistant-entries";
+import { directUserWaiting, directWaitingCount } from "../../lib/direct-waiting";
+import { rolePipelineDockOwnsCount, rolePipelineHasLiveDirectAsk } from "../../lib/role-pipeline-attention";
+import { makeSessionLookup } from "../../lib/todos";
+import type { Interaction } from "../../lib/types";
 import { taskSummaryToTodo } from "../../lib/todo-domain-wire";
 import { taskID, taskManagerID, type TaskSummary } from "../../lib/task-core-wire";
 
@@ -598,7 +602,7 @@ describe("Blind-spot fixes", () => {
       );
     });
     await act(async () => { await Promise.resolve(); });
-    expect(host.querySelector("[data-pipeline-pulse]")?.textContent).toBe("2 条流水线 · 1 项需你处理");
+    expect(host.querySelector("[data-pipeline-pulse]")?.textContent).toBe(t("role-pipeline.pulse", { count: 2 }));
     expect(host.querySelector('[data-task-slot="c-normal"]')).not.toBeNull();
     expect(host.querySelector('[data-task-slot="c-pipe"]')).not.toBeNull();
   });
@@ -865,8 +869,9 @@ describe("Unified attention, visibility and ordinary-conversation pipeline capsu
     renderDock({ mode: "capsule" });
     const capsule = host.querySelector("[data-pipeline-dock-capsule]");
     expect(capsule?.getAttribute("data-pipeline-dock-count")).toBe("2");
-    expect(capsule?.getAttribute("data-pipeline-dock-needs")).toBe("1");
-    expect(host.querySelector("[data-pipeline-dock-label]")?.textContent).toContain("1 项待处理");
+    expect(capsule?.getAttribute("data-pipeline-dock-needs")).toBe("0");
+    expect(host.querySelector("[data-pipeline-dock-label]")?.textContent).toContain(t("role-pipeline.dock_multi_auto", { count: 1 }));
+    expect(host.querySelector("[data-pipeline-dock-label]")?.textContent).not.toContain(t("role-pipeline.dock_multi_needs", { count: 1 }));
 
     renderDock({ mode: "panel", open: true });
     const items = [...host.querySelectorAll<HTMLElement>("[data-pipeline-dock-item]")];
@@ -906,5 +911,112 @@ describe("Unified attention, visibility and ordinary-conversation pipeline capsu
     expect(toggle).not.toBeNull();
     act(() => toggle!.click());
     expect(card.querySelector("[data-pipeline-technical-detail]")?.textContent).toContain("/usr/local/bin/check");
+  });
+});
+
+describe("Dock-owned cardless pipeline with a live direct ask", () => {
+  const pipelineTodo = () => makeTodo("t-dock-live", "Dock pipeline", makeSummary({
+    state: "needs_user", effective_state: "needs_user", attention_state: "owner_action_required",
+    owner_action_required: true, visible_in_dock: true, current: 1,
+  }), { agents: [{ machine_id: "m1", session_id: "s1", linked_at: "2026-12-21T08:00:00Z" }] } as Partial<Todo>);
+  const liveAsk: Interaction = {
+    id: "ix-dock-live", machine_id: "m1", session_id: "s1", kind: "question", created_at: "2026-12-21T08:01:00Z",
+  };
+
+  it("keeps tray=1, dock=0, total=1 with a live direct ask and tray=0, dock=1, total=1 without one", () => {
+    const todo = pipelineTodo();
+    const projection = (interactions: Interaction[]) => {
+      const entries = assistantEntries({
+        conversation: "conv-main", conversationMachine: "hub", main: "conv-main", todos: [todo], sessions: [],
+        interactions, plans: {}, feed: [], deferred: {}, lookup: makeSessionLookup([]), now: Date.parse("2026-12-21T08:05:00Z"),
+      });
+      const waiting = directUserWaiting(entries.needsYou, {});
+      const tray = directWaitingCount(waiting, []);
+      const dock = rolePipelineDockOwnsCount(todo, rolePipelineHasLiveDirectAsk(todo, interactions, directUserInteraction)) ? 1 : 0;
+      return { tray, dock, total: tray + dock };
+    };
+    expect(projection([liveAsk])).toEqual({ tray: 1, dock: 0, total: 1 });
+    expect(projection([])).toEqual({ tray: 0, dock: 1, total: 1 });
+  });
+
+  it("reports dock needs 0 while a live direct ask owns the tray count", () => {
+    const todo = pipelineTodo();
+    Object.assign(getState(), { todos: [todo], interactions: [liveAsk] });
+    renderDock();
+    expect(host.querySelector("[data-pipeline-dock-capsule]")?.getAttribute("data-pipeline-dock-needs")).toBe("0");
+    Object.assign(getState(), { interactions: [] });
+    renderDock();
+    expect(host.querySelector("[data-pipeline-dock-capsule]")?.getAttribute("data-pipeline-dock-needs")).toBe("1");
+  });
+
+  it("keeps the tray pipeline pulse needs at 0 while a live direct ask owns the count", async () => {
+    const todo = pipelineTodo();
+    const entries: AssistantEntries = {
+      needsYou: [], verify: [], running: [], runningRoots: new Map(), shelved: [], parked: [], review: [], finished: [],
+    };
+    const renderTray = async () => {
+      await act(async () => {
+        root.render(
+          <AssistantTrayContents
+            tray="running" id="tray-dock-live" label="Running" count={1}
+            openTodos={() => {}} close={() => {}} conversation="conv-main"
+            entries={entries} waiting={[]} directWaiting needsCount={0} ownAsks={[]}
+            openRows={new Set()} toggleRow={() => {}} openOwn={() => {}}
+            showShelved={false} toggleShelved={() => {}}
+          />,
+        );
+      });
+      await act(async () => { await Promise.resolve(); });
+    };
+    Object.assign(getState(), { todos: [todo], interactions: [liveAsk] });
+    await renderTray();
+    expect(host.querySelector("[data-pipeline-pulse]")?.getAttribute("data-pipeline-needs")).toBe("0");
+    Object.assign(getState(), { interactions: [] });
+    await renderTray();
+    expect(host.querySelector("[data-pipeline-pulse]")?.getAttribute("data-pipeline-needs")).toBe("1");
+  });
+});
+
+describe("Task-projected no-home pipeline counts on the tray only", () => {
+  const projectedTodo = (extra: Partial<Todo>): Todo => makeTodo("t-dock-projected", "Projected pipeline", makeSummary({
+    state: "needs_user", effective_state: "needs_user", attention_state: "owner_action_required",
+    owner_action_required: true, visible_in_dock: true, current: 1,
+  }), extra);
+  const projections: [string, Partial<Todo>][] = [
+    ["core decision", { phase: "needs_you", needs: { kind: "decision" } }],
+    ["core retry", { phase: "needs_you", needs: { kind: "retry" } }],
+    ["needs-you view", { view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 } }],
+    ["decision ask", { ask: { outcome: "decide", verdict: "Choose", asked_at: "2026-12-21T08:00:00Z" } }],
+    ["owner delivery", { phase: "pending_review", supervision: { supervisor: "", state: "user_check" }, delivery: { state: "pr", unblock: "user", gate: "Merge" } }],
+  ];
+
+  it.each(projections)("keeps %s off the dock count and tray pulse", async (_name, extra) => {
+    const todo = projectedTodo(extra);
+    const entries = assistantEntries({
+      conversation: "conv-main", conversationMachine: "hub", main: "conv-main", todos: [todo], sessions: [],
+      interactions: [], plans: {}, feed: [], deferred: {}, lookup: makeSessionLookup([]), now: Date.parse("2026-12-21T08:05:00Z"),
+    });
+    const waiting = directUserWaiting(entries.needsYou, {});
+    const tray = directWaitingCount(waiting, []);
+    const dock = rolePipelineDockOwnsCount(todo, rolePipelineHasLiveDirectAsk(todo, [], directUserInteraction)) ? 1 : 0;
+    expect({ tray, dock, total: tray + dock }).toEqual({ tray: 1, dock: 0, total: 1 });
+
+    Object.assign(getState(), { todos: [todo], interactions: [] });
+    renderDock();
+    expect(host.querySelector("[data-pipeline-dock-capsule]")?.getAttribute("data-pipeline-dock-needs")).toBe("0");
+
+    await act(async () => {
+      root.render(
+        <AssistantTrayContents
+          tray="running" id="tray-dock-projected" label="Running" count={waiting.length}
+          openTodos={() => {}} close={() => {}} conversation="conv-main"
+          entries={entries} waiting={waiting} directWaiting needsCount={waiting.length} ownAsks={[]}
+          openRows={new Set()} toggleRow={() => {}} openOwn={() => {}}
+          showShelved={false} toggleShelved={() => {}}
+        />,
+      );
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(host.querySelector("[data-pipeline-pulse]")?.getAttribute("data-pipeline-needs")).toBe("0");
   });
 });

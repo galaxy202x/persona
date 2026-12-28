@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/host"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -1015,16 +1016,16 @@ func TestVisitorUnisolatedStartPathsMarkNewSession(t *testing.T) {
 		checkMarked(t, n, id, nil)
 		// A command of its is told by the terminal it runs in, as another terminal's is not.
 		f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"foreground_processes": []any{map[string]any{"pid": 990002, "name": "codex"}}}})
-		if got, unsure := n.visitorIn([]int{990003, 990002, 990001}, 0, 0); got != id || len(unsure) > 0 {
+		if got, unsure := nodeassistant.W122GuestVisitorIn(w122GuestDeps{n: n}, []int{990003, 990002, 990001}, 0, 0); got != id || len(unsure) > 0 {
 			t.Errorf("a command in the visitor's terminal is %q's (%q), want %q", got, unsure, id)
 		}
 		n.mu.Lock()
-		n.agents, n.lastPanes = map[string]host.Agent{}, nil // as right after the node started again
+		n.panes.ClearRows() // as right after the node started again
 		n.mu.Unlock()
-		if got, _ := n.visitorIn([]int{990003, 990002, 990001}, 0, 0); got != id {
+		if got, _ := nodeassistant.W122GuestVisitorIn(w122GuestDeps{n: n}, []int{990003, 990002, 990001}, 0, 0); got != id {
 			t.Errorf("before the terminals were listed, a command in the visitor's is %q's, want %q", got, id)
 		}
-		if got, unsure := n.visitorIn([]int{990005, 990004, 990001}, 0, 0); got != "" || len(unsure) > 0 {
+		if got, unsure := nodeassistant.W122GuestVisitorIn(w122GuestDeps{n: n}, []int{990005, 990004, 990001}, 0, 0); got != "" || len(unsure) > 0 {
 			t.Errorf("a command in another terminal is %q's (%q)", got, unsure)
 		}
 	})

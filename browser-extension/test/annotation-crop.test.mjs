@@ -1286,3 +1286,96 @@ test("annotation submit recovers from unexpected sender rejection, missing toast
   await h.flushMicrotasks();
   assert.equal(composerB.isConnected, false);
 });
+
+test("Add to drafts awaits an in-flight screenshot capture instead of aborting it and guards SPA navigation", async () => {
+  const h = createCaptureConcurrencyHarness();
+  const added = [];
+  const origAdd = h.world.PersonaDrafts.add;
+  let nextAddError = "";
+  h.world.PersonaDrafts.add = (data, anchor, image) => {
+    if (nextAddError) return nextAddError;
+    added.push({ data, anchor, images: image?.() || [] });
+    return origAdd(data, anchor, image);
+  };
+
+  const el = h.makeTarget("el-quick-draft", { x: 20, y: 30, width: 120, height: 40 });
+  assert.equal(h.world.__personaStartAnnotation(), true);
+  h.clickTarget(el);
+
+  const composer = h.getShadow().querySelector(".composer");
+  const ta = composer.querySelector("textarea");
+  const addBtn = composer.querySelector(".draft");
+  const sendBtn = composer.querySelector(".send");
+  const cancelBtn = composer.querySelector(".cancel");
+  ta.value = "capture me";
+
+  // Click Add to drafts BEFORE the 60ms capture delay + screenshot RPC finishes.
+  addBtn.dispatch("click", { isTrusted: true });
+  assert.equal(added.length, 0, "draft must wait for in-flight screenshot capture before committing");
+  assert.equal(composer.isConnected, true, "composer must stay mounted until capture completes");
+  assert.equal(addBtn.disabled, true, "Add to drafts button must lock while awaiting screenshot");
+  assert.equal(sendBtn.disabled, true);
+  assert.equal(cancelBtn.disabled, true);
+
+  // Duplicate click while awaiting must be ignored.
+  addBtn.dispatch("click", { isTrusted: true });
+
+  // Complete capture delay + screenshot RPC.
+  h.delayTimers[0].fired = true;
+  h.delayTimers[0].fn();
+  await h.flushMicrotasks();
+  assert.equal(h.pendingRpcs.length, 1, "capture must not be aborted before persona.captureScreenshot runs");
+  h.pendingRpcs[0].settled = true;
+  h.pendingRpcs[0].cb({ ok: true, dataUrl: "data:image/png;base64,FULL" });
+  await h.flushMicrotasks();
+
+  assert.equal(added.length, 1, "draft must be added once capture finishes");
+  assert.equal(added[0].data.comment, "capture me");
+  assert.deepEqual(JSON.parse(JSON.stringify(added[0].images)), [{ mime: "image/jpeg", data: "AA" }], "draft must keep the cropped screenshot");
+  assert.equal(composer.isConnected, false, "annotation mode must close after draft is added");
+
+  // Case 2: If drafts.add returns a budget error after capture finishes, controls must unlock and show error.
+  nextAddError = "errorBatchBudget";
+  assert.equal(h.world.__personaStartAnnotation(), true);
+  h.clickTarget(el);
+  const composer2 = h.getShadow().querySelector(".composer");
+  const addBtn2 = composer2.querySelector(".draft");
+  const sendBtn2 = composer2.querySelector(".send");
+  const cancelBtn2 = composer2.querySelector(".cancel");
+  const ta2 = composer2.querySelector("textarea");
+  const err2 = composer2.querySelector(".err");
+  addBtn2.dispatch("click", { isTrusted: true });
+  h.delayTimers[1].fired = true;
+  h.delayTimers[1].fn();
+  await h.flushMicrotasks();
+  h.pendingRpcs[1].settled = true;
+  h.pendingRpcs[1].cb({ ok: true, dataUrl: "data:image/png;base64,FULL" });
+  await h.flushMicrotasks();
+  assert.equal(composer2.isConnected, true);
+  assert.equal(err2.hidden, false);
+  assert.equal(err2.textContent, "errorBatchBudget");
+  assert.equal(addBtn2.disabled, false);
+  assert.equal(sendBtn2.disabled, false);
+  assert.equal(cancelBtn2.disabled, false);
+  assert.equal(ta2.disabled, false);
+  h.world.__personaStopAnnotation();
+
+  // Case 3: SPA navigation while Add to drafts awaits capture must abort adding the draft and keep textarea readable.
+  nextAddError = "";
+  assert.equal(h.world.__personaStartAnnotation(), true);
+  h.clickTarget(el);
+  const composer3 = h.getShadow().querySelector(".composer");
+  const addBtn3 = composer3.querySelector(".draft");
+  const ta3 = composer3.querySelector("textarea");
+  const err3 = composer3.querySelector(".err");
+  ta3.value = "unsaved draft note";
+  addBtn3.dispatch("click", { isTrusted: true });
+  h.location.href = "https://example.com/page-b";
+  h.delayTimers[2].fired = true;
+  h.delayTimers[2].fn();
+  await h.flushMicrotasks();
+  assert.equal(added.length, 1, "must not add stale draft after SPA navigation");
+  assert.equal(ta3.disabled, false, "textarea must unlock so user can copy note");
+  assert.equal(err3.hidden, false);
+  h.world.__personaStopAnnotation();
+});

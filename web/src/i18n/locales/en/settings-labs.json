@@ -336,5 +336,10 @@
   "workflow_preview_off": "Off: one line with a count and a square per agent.",
   "workflow_preview_on": "On: a bar for each phase and one for the whole run.",
   "workflow_preview_before": "Before",
-  "workflow_preview_after": "After"
+  "workflow_preview_after": "After",
+  "area_compaction_single_editor": "Auto-compaction",
+  "compaction_single_editor_title": "Manage auto-compaction only in Automation",
+  "compaction_single_editor_hint": "Off by default. Keeps auto-compaction and idle release settings only in Automation, removes the duplicate settings from Models, and routes old compaction links and search results to Automation.",
+  "compaction_single_editor_activation": "Takes effect immediately in this browser across Settings.",
+  "compaction_single_editor_rollback": "Turn it off anytime to restore the previous Models card, links, and search results. Unsaved edits and saved settings are kept."
 }

@@ -69,8 +69,10 @@ func ParseTS(value any) int64 {
 	}
 }
 
+const maxTimestampMs = 253402300799999 // 9999-12-31T23:59:59.999Z
+
 func floatToMillis(n float64) int64 {
-	if math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 {
+	if math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 || n >= 0x1p63 || n > float64(maxTimestampMs) {
 		return 0
 	}
 	if n >= 1e11 {
@@ -122,13 +124,16 @@ func StrictInt(value any) (int64, bool) {
 		if i, err := v.Int64(); err == nil {
 			return i, true
 		}
+		if !strings.ContainsAny(string(v), ".eE") {
+			return 0, false
+		}
 		f, err := v.Float64()
-		if err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f {
+		if err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= -0x1p53 && f <= 0x1p53 && math.Trunc(f) == f {
 			return int64(f), true
 		}
 		return 0, false
 	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < -0x1p63 || v >= 0x1p63 || math.Trunc(v) != v {
 			return 0, false
 		}
 		return int64(v), true
@@ -182,6 +187,18 @@ func boolToInt64(b bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+func validCounter(v int64) bool {
+	return v >= 0 && v <= MaxCounterVal
+}
+
+func isValidYMD(s string) bool {
+	if len(s) != 10 {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", s)
+	return err == nil
 }
 
 var (
@@ -269,20 +286,30 @@ func offsetLocation(s string) (*time.Location, string, bool) {
 	hours, minutes := 0, 0
 	switch len(digits) {
 	case 2: // HH
-		if _, err := fmt.Sscanf(digits, "%02d", &hours); err != nil {
+		if !isAllASCIIDigits(digits) {
 			return nil, "", false
 		}
+		h, err := strconv.Atoi(digits)
+		if err != nil {
+			return nil, "", false
+		}
+		hours = h
 	case 4: // HHMM
-		if _, err := fmt.Sscanf(digits, "%02d%02d", &hours, &minutes); err != nil {
+		if !isAllASCIIDigits(digits) {
 			return nil, "", false
 		}
+		h, err1 := strconv.Atoi(digits[:2])
+		m, err2 := strconv.Atoi(digits[2:])
+		if err1 != nil || err2 != nil {
+			return nil, "", false
+		}
+		hours, minutes = h, m
 	case 5: // HH:MM
-		parts := strings.Split(digits, ":")
-		if len(parts) != 2 || len(parts[0]) != 2 || len(parts[1]) != 2 {
+		if digits[2] != ':' || !isAllASCIIDigits(digits[:2]) || !isAllASCIIDigits(digits[3:]) {
 			return nil, "", false
 		}
-		h, err1 := strconv.Atoi(parts[0])
-		m, err2 := strconv.Atoi(parts[1])
+		h, err1 := strconv.Atoi(digits[:2])
+		m, err2 := strconv.Atoi(digits[3:])
 		if err1 != nil || err2 != nil {
 			return nil, "", false
 		}
@@ -290,7 +317,7 @@ func offsetLocation(s string) (*time.Location, string, bool) {
 	default:
 		return nil, "", false
 	}
-	if hours > 23 || minutes > 59 {
+	if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 {
 		return nil, "", false
 	}
 	offset := sign * (hours*3600 + minutes*60)
@@ -308,16 +335,26 @@ func canonicalOffsetName(offsetSeconds int) string {
 }
 
 func detectLocalIANAName() string {
-	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" && !strings.HasPrefix(tz, ":") {
-		if _, err := time.LoadLocation(tz); err == nil && !strings.EqualFold(tz, "Local") {
-			return tz
+	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
+		candidate := tz
+		if strings.HasPrefix(tz, ":") {
+			candidate = tz[1:]
+			if _, after, ok := strings.Cut(candidate, "zoneinfo/"); ok {
+				candidate = after
+			}
 		}
+		if candidate != "" && !strings.EqualFold(candidate, "Local") {
+			if _, err := time.LoadLocation(candidate); err == nil {
+				return candidate
+			}
+		}
+		return ""
 	}
 	if name := time.Local.String(); name != "" && name != "Local" {
 		return name
 	}
 	if target, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
-		if _, after, ok := strings.Cut(target, "zoneinfo/"); ok && after != "" {
+		if _, after, ok := strings.Cut(target, "zoneinfo/"); ok && after != "" && !strings.EqualFold(after, "Local") {
 			if _, err := time.LoadLocation(after); err == nil {
 				return after
 			}

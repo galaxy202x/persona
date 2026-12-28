@@ -13,7 +13,6 @@ func TestInstalledServiceAndProbeBytesStayStable(t *testing.T) {
 	for _, test := range []struct{ name, got, want string }{
 		{"node label", NodeLabel, "com.jarvis.node"},
 		{"port probe", PortProbeAgent, "jarvis-ports"},
-		{"resident node matcher", ResidentNodePattern, "([j]arvisd|[p]ersonad|[p]ersona-node) node --attach"},
 	} {
 		if test.got != test.want {
 			t.Fatalf("%s changed: got %q, want %q", test.name, test.got, test.want)

@@ -1,57 +1,90 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { loadAgyProfiles, type AgyProfilesResponse } from "./agy-profiles";
-import { errorText } from "./api";
+import { credentialOwner, errorText, subscribeCredentialOwner } from "./api";
 
 export function useAgyProfiles(mid: string, online: boolean) {
-  const [revision, retry] = useReducer(value => value + 1, 0);
-  const activeMid = useRef(mid);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = JSON.stringify([mid, owner]);
+  const [revision, retry] = useReducer((value) => value + 1, 0);
+  const activeScope = useRef(scope);
   const read = useRef(0);
   const write = useRef(0);
-  const [savingMid, setSavingMid] = useState<string>();
-  const [snapshot, setSnapshot] = useState<{ mid: string; data?: AgyProfilesResponse; error?: string; loading?: boolean }>();
-  useEffect(() => {
-    activeMid.current = mid;
-    setSavingMid(undefined);
+  const savingScopeRef = useRef<string | null>(null);
+  const [savingScope, setSavingScope] = useState<string>();
+  const [snapshot, setSnapshot] = useState<{ scope: string; data?: AgyProfilesResponse; error?: string; loading?: boolean }>();
+
+  useLayoutEffect(() => {
+    activeScope.current = scope;
+    savingScopeRef.current = null;
+    setSavingScope(undefined);
     return () => {
-      activeMid.current = "";
+      activeScope.current = "";
+      read.current++;
       write.current++;
+      savingScopeRef.current = null;
     };
-  }, [mid]);
+  }, [scope]);
+
   const setData = useCallback((data: AgyProfilesResponse) => {
-    if (mid !== activeMid.current) return;
+    if (activeScope.current !== scope || credentialOwner() !== owner) return;
     read.current++;
     write.current++;
-    setSnapshot({ mid, data });
-    setSavingMid(undefined);
+    savingScopeRef.current = null;
+    setSnapshot({ scope, data });
+    setSavingScope(undefined);
     retry();
-  }, [mid]);
+  }, [owner, scope]);
+
   const mutate = async (update: () => Promise<AgyProfilesResponse>) => {
+    if (!mid || activeScope.current !== scope || savingScopeRef.current === scope || credentialOwner() !== owner) {
+      return false;
+    }
     const sequence = ++write.current;
     read.current++;
-    setSavingMid(mid);
+    savingScopeRef.current = scope;
+    setSavingScope(scope);
+    const isCurrent = () =>
+      sequence === write.current &&
+      activeScope.current === scope &&
+      credentialOwner() === owner;
     try {
       const data = await update();
-      if (sequence !== write.current || mid !== activeMid.current) return false;
+      if (!isCurrent()) return false;
       setData(data);
       return true;
     } catch (error) {
-      if (sequence !== write.current || mid !== activeMid.current) return false;
+      if (!isCurrent()) return false;
       throw error;
     } finally {
-      if (sequence === write.current && mid === activeMid.current) setSavingMid(undefined);
+      if (savingScopeRef.current === scope && sequence === write.current) {
+        savingScopeRef.current = null;
+      }
+      if (sequence === write.current && activeScope.current === scope) {
+        setSavingScope(undefined);
+      }
     }
   };
+
   useEffect(() => {
     if (!mid || !online) return;
     const sequence = ++read.current;
+    const targetOwner = owner;
     const controller = new AbortController();
-    setSnapshot(previous => ({ mid, loading: true, data: previous?.mid === mid ? previous.data : undefined }));
-    void loadAgyProfiles(mid, controller.signal).then(data => {
-      if (!controller.signal.aborted && sequence === read.current) setSnapshot({ mid, data });
-    }, error => {
-      if (!controller.signal.aborted && sequence === read.current) setSnapshot(previous => ({ mid, data: previous?.mid === mid ? previous.data : undefined, error: errorText(error) }));
-    });
+    setSnapshot((previous) => ({ scope, loading: true, data: previous?.scope === scope ? previous.data : undefined }));
+    void loadAgyProfiles(mid, controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted && sequence === read.current && activeScope.current === scope && credentialOwner() === targetOwner) {
+          setSnapshot({ scope, data });
+        }
+      },
+      (error) => {
+        if (!controller.signal.aborted && sequence === read.current && activeScope.current === scope && credentialOwner() === targetOwner) {
+          setSnapshot((previous) => ({ scope, data: previous?.scope === scope ? previous.data : undefined, error: errorText(error) }));
+        }
+      },
+    );
     return () => controller.abort();
-  }, [mid, online, revision]);
-  return { ...(snapshot?.mid === mid ? snapshot : undefined), saving: savingMid === mid, retry, mutate, setData };
+  }, [mid, online, owner, scope, revision]);
+
+  return { ...(snapshot?.scope === scope ? snapshot : undefined), saving: savingScope === scope, retry, mutate, setData };
 }

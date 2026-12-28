@@ -81,6 +81,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	}
 	nextClient := newClient(base, token)
 	a.mu.Lock()
+	oldClient := a.client
 	a.client = nextClient
 	a.gen++
 	a.lastOK = time.Time{}
@@ -92,6 +93,9 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		a.hub = nil
 	}
 	a.mu.Unlock()
+	if oldClient != nil && oldClient.http != nil {
+		oldClient.http.CloseIdleConnections()
+	}
 	return nil, nil
 }
 

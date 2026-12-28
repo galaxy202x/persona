@@ -2119,7 +2119,7 @@ func TestEntryReflection_HealthPhraseNeverLeaks(t *testing.T) {
 		"Chances": true, "Sessions": true, "Seed": true, "User": true,
 		"Pinned": true, "Deleted": true, "Verdicts": true, "Export": true,
 		"Leverage": true, "GuardrailExempt": true, "MemberSummary": true,
-		"Claims": true, "gen": true,
+		"Claims": true, "gen": true, "privacyHints": true,
 	}
 
 	phrases := []string{

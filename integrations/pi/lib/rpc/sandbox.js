@@ -78,8 +78,7 @@ function piPackageFromDir(packageDir) {
 
 function piPackageDirFromBin(binPath) {
   let current = dirname(binPath)
-  const root = dirname(current)
-  while (current !== root) {
+  while (true) {
     const packageJson = join(current, 'package.json')
     if (existsSync(packageJson) && current.endsWith(join('@earendil-works', 'pi-coding-agent'))) {
       return current
@@ -334,12 +333,41 @@ export function resolveTmpSubdirectoryBind(spawnCwd, tmpDir = '/tmp') {
 export function redactSpawnSpec(spec) {
   if (spec === null || typeof spec !== 'object') return spec
 
-  const env = {}
   const secretValues = []
-  for (const [key, value] of Object.entries(spec.env ?? {})) {
+  const envEntries = Object.entries(spec.env ?? {})
+  for (const [key, value] of envEntries) {
     if (isSensitiveEnvName(key) && typeof value === 'string' && value.length > 0) {
       secretValues.push(value)
+    }
+  }
+
+  const redactedArgIndices = new Set()
+  if (Array.isArray(spec.args)) {
+    for (let i = 0; i < spec.args.length; i += 1) {
+      // Legacy form: --setenv SENSITIVE_NAME VALUE
+      if (spec.args[i] === '--setenv' && i + 2 < spec.args.length) {
+        const name = spec.args[i + 1]
+        if (typeof name === 'string' && isSensitiveEnvName(name)) {
+          const val = spec.args[i + 2]
+          if (typeof val === 'string' && val.length > 0) secretValues.push(val)
+          redactedArgIndices.add(i + 2)
+        }
+      }
+    }
+  }
+
+  const uniqueSecrets = [...new Set(secretValues)].sort((a, b) => b.length - a.length)
+  const secretRe = uniqueSecrets.length > 0
+    ? new RegExp(uniqueSecrets.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
+    : null
+  const scrub = (text) => (secretRe ? text.replace(secretRe, () => REDACTED_VALUE) : text)
+
+  const env = {}
+  for (const [key, value] of envEntries) {
+    if (isSensitiveEnvName(key) && typeof value === 'string' && value.length > 0) {
       env[key] = REDACTED_VALUE
+    } else if (typeof value === 'string' && value.length > 0) {
+      env[key] = scrub(value)
     } else {
       env[key] = value
     }
@@ -347,30 +375,10 @@ export function redactSpawnSpec(spec) {
 
   let args = spec.args
   if (Array.isArray(spec.args)) {
-    args = spec.args.slice()
-    for (let i = 0; i < args.length; i += 1) {
-      const token = args[i]
-      if (typeof token !== 'string') continue
-
-      // Legacy form: --setenv SENSITIVE_NAME VALUE
-      if (token === '--setenv' && i + 2 < args.length) {
-        const name = args[i + 1]
-        if (typeof name === 'string' && isSensitiveEnvName(name)) {
-          if (typeof args[i + 2] === 'string' && args[i + 2].length > 0) {
-            secretValues.push(args[i + 2])
-          }
-          args[i + 2] = REDACTED_VALUE
-        }
-      }
-
-      let redacted = token
-      for (const secret of secretValues) {
-        if (secret && redacted.includes(secret)) {
-          redacted = redacted.split(secret).join(REDACTED_VALUE)
-        }
-      }
-      if (redacted !== token) args[i] = redacted
-    }
+    args = spec.args.map((token, i) => {
+      if (redactedArgIndices.has(i)) return REDACTED_VALUE
+      return typeof token === 'string' ? scrub(token) : token
+    })
   }
 
   return { ...spec, env, args }

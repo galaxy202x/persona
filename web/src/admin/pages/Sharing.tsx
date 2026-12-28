@@ -1,6 +1,6 @@
 // "Sharing": manage trusted sharing owner identities (devices, attributed sessions, tokenless sharing links)
 // and explicitly claim legacy or delegated Agent sessions after inspecting their sealed preview.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ago } from "../../lib/format";
 import { Button, Dialog, cx, toast, useNow } from "../../ui/atoms";
@@ -226,22 +226,22 @@ export function Sharing() {
         open={creatingOwner && !member}
         defaultName={subjects.length === 0 ? t("admin-pages-sharing.default_owner_name") : ""}
         onClose={() => setCreatingOwner(false)}
-        onCreated={(created) => {
+        onCreated={(created, sameDialog) => {
           handleSubjectCreated(created);
-          setCreatingOwner(false);
+          if (sameDialog) setCreatingOwner(false);
         }}
       />
 
       <RenameOwnerDialog
         subject={member ? null : renamingOwner}
         onClose={() => setRenamingOwner(null)}
-        onConflict={() => {
-          setRenamingOwner(null);
+        onConflict={(sameDialog) => {
+          if (sameDialog) setRenamingOwner(null);
           overviewLoad.reload();
         }}
-        onRenamed={(updated) => {
+        onRenamed={(updated, sameDialog) => {
           handleSubjectRenamed(updated);
-          setRenamingOwner(null);
+          if (sameDialog) setRenamingOwner(null);
         }}
       />
 
@@ -253,12 +253,12 @@ export function Sharing() {
           setBindingManager(null);
           setCreatingOwner(true);
         }}
-        onConflict={() => {
-          setBindingManager(null);
+        onConflict={(sameDialog) => {
+          if (sameDialog) setBindingManager(null);
           overviewLoad.reload();
         }}
-        onBound={() => {
-          setBindingManager(null);
+        onBound={(sameDialog) => {
+          if (sameDialog) setBindingManager(null);
           overviewLoad.reload();
         }}
       />
@@ -266,12 +266,12 @@ export function Sharing() {
       <UnbindManagerDialog
         manager={member ? null : unbindingManager}
         onClose={() => setUnbindingManager(null)}
-        onConflict={() => {
-          setUnbindingManager(null);
+        onConflict={(sameDialog) => {
+          if (sameDialog) setUnbindingManager(null);
           overviewLoad.reload();
         }}
-        onUnbound={() => {
-          setUnbindingManager(null);
+        onUnbound={(sameDialog) => {
+          if (sameDialog) setUnbindingManager(null);
           overviewLoad.reload();
         }}
       />
@@ -279,11 +279,11 @@ export function Sharing() {
       <RevokeShareDialog
         target={member ? null : revokingShare}
         onClose={() => setRevokingShare(null)}
-        onConflict={() => {
-          setRevokingShare(null);
+        onConflict={(sameDialog) => {
+          if (sameDialog) setRevokingShare(null);
           overviewLoad.reload();
         }}
-        onRevoked={(shareId, revision) => {
+        onRevoked={(shareId, revision, sameDialog) => {
           overviewLoad.set((cur) => {
             if (!cur) return cur;
             return {
@@ -294,7 +294,7 @@ export function Sharing() {
               })),
             };
           });
-          setRevokingShare(null);
+          if (sameDialog) setRevokingShare(null);
           overviewLoad.reload();
         }}
       />
@@ -778,14 +778,31 @@ function CreateOwnerDialog({
   open: boolean;
   defaultName: string;
   onClose: () => void;
-  onCreated: (s: OwnerSubject) => void;
+  onCreated: (s: OwnerSubject, sameDialog: boolean) => void;
 }) {
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current++;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current++;
+    busyRef.current = false;
+    if (!open) {
+      setBusy(false);
+      return;
+    }
     setLabel(defaultName);
     setError("");
     setBusy(false);
@@ -793,19 +810,26 @@ function CreateOwnerDialog({
 
   const trimmed = label.trim();
   const submit = async () => {
-    if (!trimmed || busy) return;
+    if (!trimmed || busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const created = await createOwnerSubject(trimmed, CREATE_OWNER_REASON);
+      if (!mountedRef.current) return;
       toast(t("admin-pages-sharing.owner_created_toast", { name: created.label }), "ok");
-      onCreated(created);
+      onCreated(created, epoch === epochRef.current);
     } catch (e) {
+      if (!mountedRef.current || epoch !== epochRef.current) return;
       const msg = errorText(e);
       setError(msg);
       toast(msg, "error");
     } finally {
-      setBusy(false);
+      if (epoch === epochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -858,15 +882,32 @@ function RenameOwnerDialog({
 }: {
   subject: AdminOwnerSubjectDetail | null;
   onClose: () => void;
-  onConflict: () => void;
-  onRenamed: (s: OwnerSubject) => void;
+  onConflict: (sameDialog: boolean) => void;
+  onRenamed: (s: OwnerSubject, sameDialog: boolean) => void;
 }) {
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
 
   useEffect(() => {
-    if (!subject) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current++;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current++;
+    busyRef.current = false;
+    if (!subject) {
+      setBusy(false);
+      return;
+    }
     setLabel(subject.label);
     setError("");
     setBusy(false);
@@ -876,22 +917,32 @@ function RenameOwnerDialog({
   const changed = Boolean(subject && trimmed && trimmed !== subject.label);
 
   const submit = async () => {
-    if (!subject || !changed || busy) return;
+    if (!subject || !changed || busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const updated = await renameOwnerSubject(subject.owner_subject, trimmed, subject.revision, RENAME_OWNER_REASON);
+      if (!mountedRef.current) return;
       toast(t("admin-pages-sharing.owner_renamed_toast", { name: updated.label }), "ok");
-      onRenamed(updated);
+      onRenamed(updated, epoch === epochRef.current);
     } catch (e) {
-      const msg = errorText(e);
-      setError(msg);
-      toast(msg, "error");
+      if (!mountedRef.current) return;
+      const sameDialog = epoch === epochRef.current;
+      if (sameDialog) {
+        const msg = errorText(e);
+        setError(msg);
+        toast(msg, "error");
+      }
       if (e instanceof AdminError && e.status === 409) {
-        onConflict();
+        onConflict(sameDialog);
       }
     } finally {
-      setBusy(false);
+      if (epoch === epochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -948,39 +999,68 @@ function BindManagerDialog({
   subjects: AdminOwnerSubjectDetail[];
   onClose: () => void;
   onCreateOwner: () => void;
-  onConflict: () => void;
-  onBound: () => void;
+  onConflict: (sameDialog: boolean) => void;
+  onBound: (sameDialog: boolean) => void;
 }) {
   const [selectedOwner, setSelectedOwner] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
+  const subjectsRef = useRef(subjects);
+  subjectsRef.current = subjects;
 
   useEffect(() => {
-    if (!manager) return;
-    setSelectedOwner(manager.owner_subject ?? subjects[0]?.owner_subject ?? "");
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current++;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current++;
+    busyRef.current = false;
+    if (!manager) {
+      setBusy(false);
+      return;
+    }
+    setSelectedOwner(manager.owner_subject ?? subjectsRef.current[0]?.owner_subject ?? "");
     setReason("");
     setError("");
     setBusy(false);
-  }, [manager, subjects]);
+  }, [manager]);
 
   const canSubmit = Boolean(manager && selectedOwner && reason.trim().length <= 1000 && !busy);
   const submit = async () => {
-    if (!manager || !canSubmit) return;
+    if (!manager || !canSubmit || busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       await bindManagerOwner(manager.id, selectedOwner, manager.binding_revision, reason.trim() || BIND_MANAGER_REASON);
-      const ownerName = subjects.find((s) => s.owner_subject === selectedOwner)?.label ?? "";
+      if (!mountedRef.current) return;
+      const ownerName = subjectsRef.current.find((s) => s.owner_subject === selectedOwner)?.label ?? "";
       toast(t("admin-pages-sharing.manager_bound_toast", { name: manager.name || manager.id, owner: ownerName }), "ok");
-      onBound();
+      onBound(epoch === epochRef.current);
     } catch (e) {
-      const msg = errorText(e);
-      setError(msg);
-      toast(msg, "error");
-      if (e instanceof AdminError && e.status === 409) onConflict();
+      if (!mountedRef.current) return;
+      const sameDialog = epoch === epochRef.current;
+      if (sameDialog) {
+        const msg = errorText(e);
+        setError(msg);
+        toast(msg, "error");
+      }
+      if (e instanceof AdminError && e.status === 409) onConflict(sameDialog);
     } finally {
-      setBusy(false);
+      if (epoch === epochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -1058,35 +1138,62 @@ function UnbindManagerDialog({
 }: {
   manager: AdminOwnerManager | null;
   onClose: () => void;
-  onConflict: () => void;
-  onUnbound: () => void;
+  onConflict: (sameDialog: boolean) => void;
+  onUnbound: (sameDialog: boolean) => void;
 }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
 
   useEffect(() => {
-    if (!manager) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current++;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current++;
+    busyRef.current = false;
+    if (!manager) {
+      setBusy(false);
+      return;
+    }
     setReason("");
     setError("");
     setBusy(false);
   }, [manager]);
 
   const submit = async () => {
-    if (!manager || busy || reason.trim().length > 1000) return;
+    if (!manager || busyRef.current || reason.trim().length > 1000) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       await unbindManagerOwner(manager.id, manager.binding_revision, reason.trim() || UNBIND_MANAGER_REASON);
+      if (!mountedRef.current) return;
       toast(t("admin-pages-sharing.manager_unbound_toast", { name: manager.name || manager.id }), "ok");
-      onUnbound();
+      onUnbound(epoch === epochRef.current);
     } catch (e) {
-      const msg = errorText(e);
-      setError(msg);
-      toast(msg, "error");
-      if (e instanceof AdminError && e.status === 409) onConflict();
+      if (!mountedRef.current) return;
+      const sameDialog = epoch === epochRef.current;
+      if (sameDialog) {
+        const msg = errorText(e);
+        setError(msg);
+        toast(msg, "error");
+      }
+      if (e instanceof AdminError && e.status === 409) onConflict(sameDialog);
     } finally {
-      setBusy(false);
+      if (epoch === epochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -1131,15 +1238,32 @@ function RevokeShareDialog({
 }: {
   target: { share: AdminOwnerShare; ownerLabel: string } | null;
   onClose: () => void;
-  onConflict: () => void;
-  onRevoked: (shareId: string, revision: number) => void;
+  onConflict: (sameDialog: boolean) => void;
+  onRevoked: (shareId: string, revision: number, sameDialog: boolean) => void;
 }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
+  const busyRef = useRef(false);
 
   useEffect(() => {
-    if (!target) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current++;
+      busyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    epochRef.current++;
+    busyRef.current = false;
+    if (!target) {
+      setBusy(false);
+      return;
+    }
     setReason("");
     setError("");
     setBusy(false);
@@ -1149,7 +1273,9 @@ function RevokeShareDialog({
   const canSubmit = Boolean(target && trimmed.length > 0 && trimmed.length <= 1000 && !busy);
 
   const submit = async () => {
-    if (!target || !canSubmit) return;
+    if (!target || !canSubmit || busyRef.current) return;
+    const epoch = epochRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     const { share } = target;
@@ -1159,15 +1285,23 @@ function RevokeShareDialog({
         expected_revision: share.revision ?? 1,
         reason: trimmed,
       });
+      if (!mountedRef.current) return;
       toast(t("admin-pages-sharing.share_revoked_toast", { title: sessionDisplayTitle(share.session_title) }), "ok");
-      onRevoked(res.share_id, res.revision);
+      onRevoked(res.share_id, res.revision, epoch === epochRef.current);
     } catch (e) {
-      const msg = errorText(e);
-      setError(msg);
-      toast(msg, "error");
-      if (e instanceof AdminError && e.status === 409) onConflict();
+      if (!mountedRef.current) return;
+      const sameDialog = epoch === epochRef.current;
+      if (sameDialog) {
+        const msg = errorText(e);
+        setError(msg);
+        toast(msg, "error");
+      }
+      if (e instanceof AdminError && e.status === 409) onConflict(sameDialog);
     } finally {
-      setBusy(false);
+      if (epoch === epochRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -1391,7 +1525,7 @@ function ClaimTab({
         subjects={subjects}
         onClose={() => setInspecting(null)}
         onSubjectCreated={onSubjectCreated}
-        onClaimed={(claimedSession, owner) => {
+        onClaimed={(claimedSession, owner, sameDialog) => {
           sessionsLoad.set((cur) => {
             if (!cur) return cur;
             return {
@@ -1411,7 +1545,7 @@ function ClaimTab({
               ),
             };
           });
-          setInspecting(null);
+          if (sameDialog) setInspecting(null);
           onSessionClaimed();
         }}
         onConflictRefresh={() => {
@@ -1539,7 +1673,7 @@ function InspectAndClaimDialog({
   subjects: AdminOwnerSubjectDetail[];
   onClose: () => void;
   onSubjectCreated: (s: OwnerSubject) => void;
-  onClaimed: (session: AdminSessionRow, owner: OwnerSubject) => void;
+  onClaimed: (session: AdminSessionRow, owner: OwnerSubject, sameDialog: boolean) => void;
   onConflictRefresh: () => void;
 }) {
   const [inspection, setInspection] = useState<OwnershipInspection | null>(null);
@@ -1550,28 +1684,49 @@ function InspectAndClaimDialog({
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [devConfirmOpened, setDevConfirmOpened] = useState(false);
+  const mountedRef = useRef(true);
+  const inspectSeqRef = useRef(0);
+  const epochRef = useRef(0);
+  const submittingRef = useRef(false);
 
   const now = useNow(1000, Boolean(session && inspection));
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inspectSeqRef.current++;
+      epochRef.current++;
+      submittingRef.current = false;
+    };
+  }, []);
+
   const runInspection = useCallback(async (target: AdminSessionRow) => {
+    const seq = ++inspectSeqRef.current;
     setLoading(true);
     setError(null);
     setInspection(null);
     setConfirming(false);
     try {
       const res = await inspectSessionOwnership(target.machine_id, target.session_id);
+      if (seq !== inspectSeqRef.current || !mountedRef.current) return;
       setInspection(res);
     } catch (e) {
+      if (seq !== inspectSeqRef.current || !mountedRef.current) return;
       setError(toClaimError(e));
     } finally {
-      setLoading(false);
+      if (seq === inspectSeqRef.current && mountedRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    inspectSeqRef.current++;
+    epochRef.current++;
+    submittingRef.current = false;
     if (!session) {
       setInspection(null);
       setError(null);
+      setLoading(false);
       setConfirming(false);
       setSubmitting(false);
       setDevConfirmOpened(false);
@@ -1623,19 +1778,24 @@ function InspectAndClaimDialog({
   );
 
   const submitClaim = async () => {
-    if (!session || !inspection || !canContinue) return;
+    if (!session || !inspection || !canContinue || submittingRef.current) return;
+    const epoch = epochRef.current;
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
       let targetOwner: OwnerSubject;
       if (creating) {
         const created = await createOwnerSubject(trimmedNewLabel, CREATE_OWNER_REASON);
+        if (!mountedRef.current) return;
         onSubjectCreated(created);
+        if (epoch !== epochRef.current) return;
         setSelection(created.owner_subject);
         targetOwner = created;
       } else {
         const match = subjects.find((s) => s.owner_subject === selection);
         if (!match) {
+          submittingRef.current = false;
           setSubmitting(false);
           return;
         }
@@ -1650,6 +1810,8 @@ function InspectAndClaimDialog({
         confirmed: true,
         reason: ATTRIBUTE_SESSION_REASON,
       });
+      if (!mountedRef.current) return;
+      const sameDialog = epoch === epochRef.current;
       toast(
         t("admin-pages-sharing.claimed_toast", {
           title: sessionDisplayTitle(session.title),
@@ -1657,18 +1819,25 @@ function InspectAndClaimDialog({
         }),
         "ok",
       );
-      setConfirming(false);
-      onClaimed(session, targetOwner);
+      if (sameDialog) setConfirming(false);
+      onClaimed(session, targetOwner, sameDialog);
     } catch (e) {
-      const nextErr = toClaimError(e);
-      setConfirming(false);
-      setError(nextErr);
-      toast(claimErrorNotice(nextErr).title, "error");
+      if (!mountedRef.current) return;
+      const sameDialog = epoch === epochRef.current;
+      if (sameDialog) {
+        const nextErr = toClaimError(e);
+        setConfirming(false);
+        setError(nextErr);
+        toast(claimErrorNotice(nextErr).title, "error");
+      }
       if (e instanceof AdminError && e.code === "ownership_conflict") {
         onConflictRefresh();
       }
     } finally {
-      setSubmitting(false);
+      if (epoch === epochRef.current) {
+        submittingRef.current = false;
+        if (mountedRef.current) setSubmitting(false);
+      }
     }
   };
 

@@ -2,8 +2,8 @@
 // own reader (lib/pptx.ts), and anything else, or either when it fails, as a PDF the machine's LibreOffice writes
 // (file/convert). The rendered pages go into a frame with no scripts and no network (srcdoc, empty sandbox, CSP):
 // a document is someone else's content, and nothing in it may run as this page or call out.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, ApiError, enc, errorText, fileDownloadURL, isAbort, pastHub } from "../../lib/api";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api, ApiError, credentialOwner, enc, errorText, fileDownloadURL, isAbort, pastHub, subscribeCredentialOwner } from "../../lib/api";
 import { signURL } from "../../lib/url-sign";
 import { extOf } from "../../lib/files";
 import { OFFICE_RENDERED } from "../../lib/file-links";
@@ -33,40 +33,56 @@ type State =
   | { kind: "error"; title: string; detail: string; convertible: boolean; missing?: boolean };
 
 export function OfficeView({ mid, cwd, file, onDownload }: ModuleFilePreviewProps) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const ext = extOf(file.name);
   const renderable = OFFICE_RENDERED.includes(ext) && typeof file.text !== "string";
   const iwork = IWORK.includes(ext) && typeof file.text !== "string";
   const defaultWant = renderable ? "render" : iwork ? "preview" : "pdf";
-  const fileKey = `${mid}\0${cwd ?? ""}\0${file.path}\0${file.name}\0${defaultWant}`;
-  const [state, setState] = useState<State>({ kind: "loading", label: t("office.opening") });
+  const fileKey = `${owner}\0${mid}\0${cwd ?? ""}\0${file.path}\0${file.name}\0${defaultWant}`;
   const [wantState, setWantState] = useState<{ key: string; want: "render" | "preview" | "pdf" }>({ key: fileKey, want: defaultWant });
   const want = wantState.key === fileKey ? wantState.want : defaultWant;
   const setWant = (next: "render" | "preview" | "pdf") => setWantState({ key: fileKey, want: next });
+  const loadKey = `${fileKey}\0${want}`;
+  const loadingState = (): State => ({
+    kind: "loading",
+    label: want === "preview"
+      ? t("office.reading_preview")
+      : want === "render"
+        ? t("office.opening_size", { size: bytes(file.size) })
+        : t("office.converting"),
+  });
+  const [scopedState, setScopedState] = useState<{ key: string; value: State }>(() => ({ key: loadKey, value: loadingState() }));
+  const state = scopedState.key === loadKey ? scopedState.value : loadingState();
 
   useEffect(() => {
     const ac = new AbortController();
+    const requestOwner = owner;
+    const isCurrent = () => !ac.signal.aborted && credentialOwner() === requestOwner;
     const fail = (title: string, e: unknown, convertible: boolean) =>
-      !isAbort(e) && !ac.signal.aborted && setState({ kind: "error", title, detail: errorText(e), convertible, missing: e instanceof ApiError && e.code === "no_converter" });
+      !isAbort(e) && isCurrent() && setScopedState({
+        key: loadKey,
+        value: { kind: "error", title, detail: errorText(e), convertible, missing: e instanceof ApiError && e.code === "no_converter" },
+      });
     if (want === "preview") {
       // iWork documents carry a preview Apple's apps wrote: a PDF of every page, or a picture of the first
       let url = "";
-      setState({ kind: "loading", label: t("office.reading_preview") });
+      setScopedState({ key: loadKey, value: { kind: "loading", label: t("office.reading_preview") } });
       readZipEntry(rangeReader(mid, file, cwd, ac.signal), file.size, IWORK_PREVIEWS, DOCUMENT_BYTES, ac.signal)
         .then((got) => {
-          if (ac.signal.aborted) return;
+          if (!isCurrent()) return;
           if (!got) return setWantState({ key: fileKey, want: "pdf" });
           const pdf = got.name.toLowerCase().endsWith(".pdf");
           url = URL.createObjectURL(new Blob([got.data as Uint8Array<ArrayBuffer>], { type: pdf ? "application/pdf" : got.name.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg" }));
-          setState({ kind: "preview", url, pdf });
+          setScopedState({ key: loadKey, value: { kind: "preview", url, pdf } });
         })
-        .catch((e) => (isAbort(e) || ac.signal.aborted ? undefined : setWantState({ key: fileKey, want: "pdf" })));
+        .catch((e) => (isAbort(e) || !isCurrent() ? undefined : setWantState({ key: fileKey, want: "pdf" })));
       return () => {
         ac.abort();
         if (url) URL.revokeObjectURL(url);
       };
     }
     if (want === "render") {
-      setState({ kind: "loading", label: t("office.opening_size", { size: bytes(file.size) }) });
+      setScopedState({ key: loadKey, value: { kind: "loading", label: t("office.opening_size", { size: bytes(file.size) }) } });
       (async () => {
         if (file.size > OFFICE_INPUT_BYTES) throw new Error(t("office.too_large", { size: bytes(file.size) }));
         const data = await fileBytes(mid, file, cwd, ac.signal, OFFICE_INPUT_BYTES);
@@ -75,22 +91,23 @@ export function OfficeView({ mid, cwd, file, onDownload }: ModuleFilePreviewProp
         const onPartial = () => { partial = true; };
         const doc = ext.startsWith("ppt") || ext === "potx" ? await renderPptx(data, ac.signal, onPartial) : await renderDocx(await prepareDocumentArchive(data, ac.signal, onPartial), ac.signal, onPartial);
         doc.partial = partial;
-        if (!ac.signal.aborted) setState({ kind: "rendered", doc });
+        if (isCurrent()) setScopedState({ key: loadKey, value: { kind: "rendered", doc } });
       })().catch((e) => fail(t("office.render_failed"), e instanceof DocumentPreviewLimit ? t("office.preview_limit") : e, true));
     } else {
-      setState({ kind: "loading", label: t("office.converting") });
+      setScopedState({ key: loadKey, value: { kind: "loading", label: t("office.converting") } });
       // the hub gives the machine's LibreOffice 2 minutes (hub/download.go)
       api<{ path: string }>(`/machines/${enc(mid)}/file/convert?path=${enc(file.path)}&cwd=${enc(cwd ?? "")}&to=pdf`, { signal: ac.signal, timeout: pastHub(120_000) })
         .then(async (r) => {
+          if (!isCurrent()) return;
           const signed = await signURL(fileDownloadURL(mid, r.path, "", { inline: true }), { signal: ac.signal });
-          if (ac.signal.aborted) return;
+          if (!isCurrent()) return;
           if (!signed) throw new Error(t("office.convert_failed"));
-          setState({ kind: "pdf", url: signed });
+          setScopedState({ key: loadKey, value: { kind: "pdf", url: signed } });
         })
         .catch((e) => fail(t("office.convert_failed"), e, false));
     }
     return () => ac.abort();
-  }, [mid, cwd, file, ext, want, fileKey]);
+  }, [mid, cwd, file, ext, want, fileKey, loadKey, owner]);
 
   const bar = (left: React.ReactNode, right?: React.ReactNode) => (
     <div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-line px-3 py-1 text-submeta whitespace-nowrap text-ink-3 tabular-nums">

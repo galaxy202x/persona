@@ -155,11 +155,11 @@ func TestRecoverTaskStartsUsesWorkspaceBudgetAndKeepsLiveStart(t *testing.T) {
 	if err := s.savePlan(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	claim, ok := s.claimTaskStart(live.TodoID)
+	claim, ok := s.tasks.starts.Claim(live.TodoID)
 	if !ok {
 		t.Fatal("could not claim the live start")
 	}
-	t.Cleanup(func() { s.endTaskStart(live.TodoID, claim, proto.Session{}) })
+	t.Cleanup(func() { s.tasks.starts.Finish(claim, proto.Session{}, false) })
 
 	if err := s.recoverTaskStarts(ctx, before); err != nil {
 		t.Fatal(err)

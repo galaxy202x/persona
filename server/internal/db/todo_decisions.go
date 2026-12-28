@@ -178,7 +178,51 @@ func (d *DB) InsertTodoDecision(ctx context.Context, r TodoDecisionRow) (bool, e
 	return inserted && err == nil, err
 }
 
-// CommitTodoDecisionAnswer commits a decision and the corresponding answered card together.
+type commitDecisionAnswerPayload struct {
+	AskedAt    time.Time `json:"asked_at"`
+	AcceptedAt time.Time `json:"accepted_at"`
+	Chosen     string    `json:"chosen"`
+	Receipt    struct {
+		Choice      string `json:"choice"`
+		Answer      string `json:"answer"`
+		RelayText   string `json:"relay_text"`
+		ImageCount  int    `json:"image_count"`
+		ImageDigest string `json:"image_digest"`
+		Delivery    string `json:"delivery"`
+	} `json:"answer_receipt"`
+}
+
+func validateDecisionAnswerCommit(row TodoDecisionRow, updated []byte, imgAskKey string, imgCount int) (commitDecisionAnswerPayload, error) {
+	var next commitDecisionAnswerPayload
+	if json.Unmarshal(updated, &next) != nil || next.AskedAt.IsZero() || next.AcceptedAt.IsZero() ||
+		row.AskID != decisionAskPrefix+next.AskedAt.UTC().Format(time.RFC3339Nano) || row.Choice == "" ||
+		next.Chosen != row.Choice || next.Receipt.Choice != row.Choice || next.Receipt.Delivery != "pending" {
+		return commitDecisionAnswerPayload{}, ErrTodoStateConflict
+	}
+	if next.Receipt.ImageCount < 0 {
+		return commitDecisionAnswerPayload{}, ErrTodoStateConflict
+	}
+	if next.Receipt.ImageCount > 0 {
+		if next.Receipt.Answer != "" || next.Receipt.ImageDigest == "" ||
+			imgCount != next.Receipt.ImageCount || imgAskKey != "reply:"+next.AskedAt.UTC().Format(time.RFC3339Nano) {
+			return commitDecisionAnswerPayload{}, ErrTodoStateConflict
+		}
+		return next, nil
+	}
+	if next.Receipt.ImageDigest != "" || imgCount > 0 {
+		return commitDecisionAnswerPayload{}, ErrTodoStateConflict
+	}
+	payload := next.Receipt.Answer
+	if payload == "" {
+		payload = strings.TrimSpace(next.Receipt.RelayText)
+	}
+	if payload != row.Choice || next.Receipt.RelayText == "" {
+		return commitDecisionAnswerPayload{}, ErrTodoStateConflict
+	}
+	return next, nil
+}
+
+// CommitTodoDecisionAnswer commits a decision, any ctx-bound reply images, and the corresponding answered card together.
 // Lock the task before the acceptance book, as in ReadTodoReconcileProtectionTx. Edit only
 // this task's entry and retain the settings writer lease check.
 func (d *DB) CommitTodoDecisionAnswer(ctx context.Context, row TodoDecisionRow, answer any) (TodoDecisionRow, bool, error) {
@@ -187,28 +231,10 @@ func (d *DB) CommitTodoDecisionAnswer(ctx context.Context, row TodoDecisionRow, 
 	if err != nil {
 		return row, false, err
 	}
-	var next struct {
-		AskedAt    time.Time `json:"asked_at"`
-		AcceptedAt time.Time `json:"accepted_at"`
-		Chosen     string    `json:"chosen"`
-		Receipt    struct {
-			Choice    string `json:"choice"`
-			Answer    string `json:"answer"`
-			RelayText string `json:"relay_text"`
-			Delivery  string `json:"delivery"`
-		} `json:"answer_receipt"`
-	}
-	if json.Unmarshal(updated, &next) != nil || next.AskedAt.IsZero() || next.AcceptedAt.IsZero() ||
-		row.AskID != decisionAskPrefix+next.AskedAt.UTC().Format(time.RFC3339Nano) || row.Choice == "" ||
-		next.Chosen != row.Choice || next.Receipt.Choice != row.Choice || next.Receipt.Delivery != "pending" {
-		return row, false, ErrTodoStateConflict
-	}
-	payload := next.Receipt.Answer
-	if payload == "" {
-		payload = strings.TrimSpace(next.Receipt.RelayText)
-	}
-	if payload != row.Choice || next.Receipt.RelayText == "" {
-		return row, false, ErrTodoStateConflict
+	imgAskKey, replyImgs, hasReplyImgs := decisionReplyImagesCommit(ctx)
+	next, err := validateDecisionAnswerCommit(row, updated, imgAskKey, len(replyImgs))
+	if err != nil {
+		return row, false, err
 	}
 	saved := row
 	var inserted bool
@@ -259,6 +285,11 @@ func (d *DB) CommitTodoDecisionAnswer(ctx context.Context, row TodoDecisionRow, 
 		if json.Unmarshal(raw, &cur) != nil || !cur.AskedAt.Equal(next.AskedAt) ||
 			!cur.AcceptedAt.IsZero() || len(cur.Receipt) != 0 {
 			return ErrTodoStateConflict
+		}
+		if hasReplyImgs {
+			if err := replaceDecisionImagesTx(ctx, tx, row.TodoID, imgAskKey, replyImgs); err != nil {
+				return err
+			}
 		}
 		return settingmap.ReplaceEntry(ctx, tx, key, row.TodoID, updated)
 	})

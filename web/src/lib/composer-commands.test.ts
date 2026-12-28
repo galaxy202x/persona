@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { agentCommands, canClearTerminalSession, canUseGoalCommand, hasSlashSkillQuery, paneClaude, rankCommands, rankSlashSkills, SESSION_CLEAR_FEATURE, SLASH_LIMIT } from "./composer-commands";
+import { agentCommands, canClearTerminalSession, canUseGoalCommand, hasSlashSkillQuery, paneClaude, rankCommands, SESSION_CLEAR_FEATURE, SLASH_LIMIT } from "./composer-commands";
+import { rankSlashSkills } from "./slash-skill-rank";
 import { AGENT_COMMANDS } from "./composer-default-commands";
 import { t } from "../i18n";
 import { WORKFLOWS_COMMAND } from "./background-panel";

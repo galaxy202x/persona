@@ -31,15 +31,25 @@ type HTTP struct {
 	// Paging is no longer set by hand: Interactions always asks with since / before and tells an older hub (which
 	// ignores them) by the cards it answers. Kept so callers that set it still compile.
 	Paging bool
-	// Call is the extension's RPC to the hub (ext.Hub.Call), for what is not an HTTP route: assistant.memory.
+	// Call is the extension's RPC to the hub (ext.Hub.Call), for methods with no HTTP route.
 	// Nil: those sources are missing.
 	Call func(ctx context.Context, method string, params, out any) error
+	// LookupRoots uses assistant.session_places when the Hub advertises it.
+	LookupRoots  func(context.Context, []string) (map[string]string, error)
+	ItemsBackoff *ItemsBackoff
 	// Bytes counts the response bytes read, by route kind (sessions, items, interactions, todos, decisions, about);
 	// the sources card shows how much was read.
 	mu    sync.Mutex
 	bytes map[string]int
 
 	spaces map[string]string // machine/session → its assistant space, as the last Sessions listed
+}
+
+func (h *HTTP) SessionRoots(ctx context.Context, ids []string) (map[string]string, error) {
+	if h.LookupRoots == nil {
+		return nil, nil
+	}
+	return h.LookupRoots(ctx, ids)
 }
 
 // FromInit uses the grant as a pair. Only older hosts without a grant use the environment.
@@ -500,6 +510,12 @@ func (h *HTTP) Items(ctx context.Context, machine, session string, q ItemsQuery)
 
 // ItemsPaged reads a session's items and reports whether pagination hit the page cap while more items remained.
 func (h *HTTP) ItemsPaged(ctx context.Context, machine, session string, q ItemsQuery) (ItemsPage, error) {
+	ref := machine + "/" + session
+	origin, _ := ctx.Value(itemsOriginKey{}).(ItemsOrigin)
+	before, err := h.ItemsBackoff.check(ref, origin)
+	if err != nil {
+		return ItemsPage{}, err
+	}
 	v := url.Values{}
 	if q.Fold {
 		v.Set("fold_work", "1")
@@ -520,7 +536,8 @@ func (h *HTTP) ItemsPaged(ctx context.Context, machine, session string, q ItemsQ
 		v.Set("limit", strconv.Itoa(q.Limit))
 	}
 	path := "/api/v1/sessions/" + url.PathEscape(machine) + "/" + url.PathEscape(session) + "/items"
-	return h.items(ctx, path, v, q)
+	p, err := h.items(ctx, path, v, q)
+	return p, h.ItemsBackoff.record(ref, origin, before, err)
 }
 
 func (h *HTTP) items(ctx context.Context, path string, v url.Values, q ItemsQuery) (ItemsPage, error) {

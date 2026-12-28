@@ -10,9 +10,8 @@ for their respective modules. All three use schema-generated records from `Perso
 - Read `GET /api/v1/managers` with `CoreTasksClient.roster()`. Feed that roster and the Hub hello's `features` into
   `TasksDiscovery`. For a named manager, its online state and `tasks_contracts_v1` / `tasks_write_routes_v1` flags are
   authoritative. The fleet scope uses all online managers and falls back to the Hub's fleet flags before the roster arrives.
-- The Labs preference comes from `CoreTasksClient.settings(for:)`. An omitted `tasks_kernel` means unsupported. An
-  enabled preference and active routes are separate facts. `setExperiment(enabled:for:)` sends the server's
-  `{ "tasks_kernel": true | false }` shape. The current Assistant write endpoint has no CAS field for this preference.
+- The retired `tasks_kernel` profile switch is no longer read or written; Core Tasks availability is decided solely from
+  the advertised contract and write-route capabilities.
 - From the optional library, `discovery.personalTodos(for:)` uses the selected manager's `module_features` marker
   `modules` and flag `module.personal-todos`. The hello can supply the default manager's flags when its own publication
   is missing. `.unannounced` keeps missing discovery distinct from an explicit opt-out.

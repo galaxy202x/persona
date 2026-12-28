@@ -264,7 +264,7 @@ export struct HealthToday {
     }.width('100%').enabled(this.model.demo || !this.intake.busy).id('health.intake.today')
   }
   @Builder feedback() {
-    if (this.intake.notice || this.intake.error) Row({space:8}) {
+    if (this.intake.data && (this.intake.notice || this.intake.error)) Row({space:8}) {
       Text(tr(this.intake.error || this.intake.notice))
         .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
@@ -274,20 +274,16 @@ export struct HealthToday {
         .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
         .constraintSize({minHeight:Tokens.controlBar})
         .onClick(() => { Haptics.tap(); this.intake.act(this.intake.actionId); }).id('health.intake.feedback.action')
-      else if (this.intake.error && !this.intake.data && this.intake.supported) Button(tr('retry')).buttonStyle(ButtonStyleMode.TEXTUAL)
-        .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
-        .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
-        .constraintSize({minHeight:Tokens.controlBar})
-        .onClick(() => { Haptics.tap(); this.intake.refresh(); }).id('health.intake.retry')
     }.width('100%').padding({left:14,right:10,top:8,bottom:8}).backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
       .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(this.env.dark),radius:PhoneStyle.cardRadius})
       .shadow(PhoneStyle.cardElevation(this.env.dark)).animation(Motion.state(this.env.reduceMotion)).id('health.intake.feedback')
-    if (this.intake.refreshError) Row({space:8}) {
-      Text(tr(this.intake.refreshError))
+    if (this.intake.readError) Row({space:8}) {
+      Text(tr(this.intake.readError))
         .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
-        .fontColor(Colors.secondary).layoutWeight(1)
-      Button(tr('retry')).buttonStyle(ButtonStyleMode.TEXTUAL)
+        .fontColor(this.intake.data ? Colors.secondary : Colors.danger).layoutWeight(1)
+      if (this.intake.supported) Button(tr('retry')).buttonStyle(ButtonStyleMode.TEXTUAL)
+        .enabled(!this.intake.loading && !this.intake.busy && this.intake.available && this.model.connected)
         .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
         .constraintSize({minHeight:Tokens.controlBar})
@@ -321,7 +317,10 @@ export struct HealthToday {
       } else if (this.intake.data) {
         this.totals()
       }
-      this.feedback()
+      if (!this.model.demo && this.model.connected && this.model.features.includes('health_intake') &&
+        (this.intake.available || this.resolving)) {
+        this.feedback()
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
       .bindSheet($$this.detail,this.detailPage(),{height:SheetSize.LARGE,dragBar:true,showClose:false,onDisappear:() => {this.detail=false;this.detailClient=undefined;if(this.mounted)this.intake.refresh();}})
   }

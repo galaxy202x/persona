@@ -44,6 +44,10 @@ func (h *History) JobSnapshots(context.Context) []bgjobwire.JobSnapshot {
 	return append([]bgjobwire.JobSnapshot(nil), h.snaps...)
 }
 func (h *History) JobWakes() <-chan string { return h.wakes }
+func (h *History) JobIdentity() (string, string) {
+	return "builtin", "kb_history"
+}
+func (h *History) JobTitle(key string) string { return "History source " + key }
 
 func WriterLease(t *testing.T, database *db.DB) {
 	ctx := t.Context()
@@ -172,7 +176,7 @@ FROM supervised_jobs WHERE id=$1`, jobID, waitKey).Scan(&notified, &pending, &de
 		return notified && pending == 0 && delivered == 1
 	})
 
-	due, err := database.DueSupervisedJobs(ctx, time.Now().Add(time.Hour), "")
+	due, err := database.DueSupervisedJobs(ctx, time.Now().Add(time.Hour), "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

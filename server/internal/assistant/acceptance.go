@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/acceptfeedback"
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -201,7 +202,8 @@ type acceptBook struct {
 	outside map[string]*outsideDecision // by outside decision id
 	unsent  directionwake.Said          // the pushes that did not go out, as logged
 	// replaced keeps the answers that are still on their way when their round ends.
-	replaced agentdelivery.Replaced
+	replaced    agentdelivery.Replaced
+	replyImages taskapp.ReplyImageCache
 }
 
 // loadAcceptLocked reads persisted asks once; failed reads stay unloaded so a later write cannot replace stored cards.

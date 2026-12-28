@@ -187,21 +187,28 @@ func ApplyResponseHeaders(hdr http.Header, frameAncestors string) {
 }
 
 // StripCSPFrameAncestors removes every frame-ancestors directive from a Content-Security-Policy
-// value while preserving the other directives verbatim.
+// header value (including comma-separated multi-policy values per W3C CSP3) while preserving all
+// other directives and policies verbatim.
 func StripCSPFrameAncestors(policy string) string {
-	var kept []string
-	for _, directive := range strings.Split(policy, ";") {
-		trimmed := strings.TrimSpace(directive)
-		if trimmed == "" {
-			continue
+	var policies []string
+	for _, rawPolicy := range strings.Split(policy, ",") {
+		var kept []string
+		for _, directive := range strings.Split(rawPolicy, ";") {
+			trimmed := strings.TrimSpace(directive)
+			if trimmed == "" {
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
+				continue
+			}
+			kept = append(kept, trimmed)
 		}
-		fields := strings.Fields(trimmed)
-		if len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
-			continue
+		if len(kept) > 0 {
+			policies = append(policies, strings.Join(kept, "; "))
 		}
-		kept = append(kept, trimmed)
 	}
-	return strings.Join(kept, "; ")
+	return strings.Join(policies, ", ")
 }
 
 // WantsHTML reports whether the request is a top-level/iframe navigation or otherwise accepts

@@ -296,4 +296,27 @@ describe("RewindPicker", () => {
     await click(button(t("chat-rewind-list.rewind")));
     expect(asked).toMatchObject([{ itemId: "sup#0", text: "" }]);
   });
+
+  it("blocks same-tick back/close while rewind is already submitted and ignores stale onRewind after unmount", async () => {
+    let resolveRewind!: () => void;
+    const onRewind = vi.fn(() => new Promise<void>((r) => { resolveRewind = r; }));
+    const onClose = vi.fn();
+    await show(dialog({ start: "sup#0", onRewind, onClose }));
+
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-testid="rewind-confirm"]')!;
+    const backBtn = document.querySelector<HTMLButtonElement>('[data-testid="rewind-choose"]')!;
+    // Same-tick click on Rewind followed immediately by Choose another turn must keep confirmation mounted.
+    act(() => {
+      confirmBtn.click();
+      backBtn.click();
+    });
+    expect(onRewind).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-rewind-confirm]")).not.toBeNull();
+
+    // Unmount before onRewind settles: late resolution must NOT invoke onClose.
+    act(() => root.unmount());
+    await act(async () => { resolveRewind(); });
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

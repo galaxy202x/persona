@@ -40,6 +40,17 @@ struct UIPlacementsReleasedParityTests {
     /// - `core/agents.directory-search` on iOS: `ChatsView.swift:525,1089` calls `directoryLayout.shows(.search)`
     ///   (default `native: .pinned`) and `choice(.search) != .hidden`, showing search pinned when unadopted even
     ///   though `AgentDirectoryPlacement.search.defaultVisibility` is `.hidden`.
+    /// - `core/files.archive-entry-download` on iOS: `FileViewer.body`'s `.pageToolbar` offers the archive-entry
+    ///   download as a primary `ToolbarItem` whenever `layout.shows(.archiveEntryDownload)` is true (default
+    ///   `native: .pinned`); `FileViewer.menu` only adds "Save to Files" when the choice is `.more`.
+    /// - `core/agents.row-seen`, `row-rename`, `row-pin` and `row-close` on iOS: `AgentActionLayout.init` keeps
+    ///   `.markSeen`, `.rename` and `.pin` in the native `topIDs` set and `.close` as the trailing destructive `last`
+    ///   item (unless explicitly placed `.more`), so the row menu shows them pinned while every other action's
+    ///   `defaultVisibility` stays `.more`. `row-delete` stays `.more` because `.close` is offered at the top level.
+    /// - `core/inbox.selection-actions` on compact iPhone: `InboxView.phoneToolbar` only shows the Select button when
+    ///   the choice is `.pinned`; with no override it is instead supplied by `moreMenu(selection: true)`, whose native
+    ///   location is `.more`. Regular width uses `ordinaryToolbar`, where `shows(.selectionActions)` defaults to
+    ///   `.pinned`, which is why only `@ios:compact` is overridden here.
     private static let viewNativeVisibilityOverrides: [String: [String: UIPlacementVisibility]] = [
         "core/message.footer@ios:compact": [
             "core/message.translate": .pinned,
@@ -54,6 +65,27 @@ struct UIPlacementsReleasedParityTests {
         ],
         "core/agents.directory-actions@ios:regular": [
             "core/agents.directory-search": .pinned,
+        ],
+        "core/files.preview-toolbar@ios:compact": [
+            "core/files.archive-entry-download": .pinned,
+        ],
+        "core/files.preview-toolbar@ios:regular": [
+            "core/files.archive-entry-download": .pinned,
+        ],
+        "core/agents.row-menu@ios:compact": [
+            "core/agents.row-seen": .pinned,
+            "core/agents.row-rename": .pinned,
+            "core/agents.row-pin": .pinned,
+            "core/agents.row-close": .pinned,
+        ],
+        "core/agents.row-menu@ios:regular": [
+            "core/agents.row-seen": .pinned,
+            "core/agents.row-rename": .pinned,
+            "core/agents.row-pin": .pinned,
+            "core/agents.row-close": .pinned,
+        ],
+        "core/inbox.list-toolbar@ios:compact": [
+            "core/inbox.selection-actions": .more,
         ],
     ]
 

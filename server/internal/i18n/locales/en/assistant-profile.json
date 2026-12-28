@@ -34,7 +34,6 @@
   "bad_orchestration_policy": "Task orchestration policy must be guided or autonomous.",
   "bad_permission_tier": "Permission tier must be default, acceptEdits, auto, or bypassPermissions.",
   "full_access_confirmation_required": "Enabling full access (bypassPermissions) requires explicit owner confirmation (confirm_autonomous: true).",
-  "model_led_bundle_retired": "The model_led recommended bundle was retired with the model_led tier. Its behaviour is part of Autonomous now; enable Autonomous via an owner confirmation card or in App/Web Settings if you want it.",
   "autonomous_confirmation_required": "Enabling autonomous mode requires explicit owner confirmation (confirm_autonomous: true).",
   "bad_max_rework_rounds": "max_rework_rounds must be a whole number from 1 to {max}.",
   "bad_autopull_idle_directions": "autopull_idle_directions must be true or false.",

@@ -35,7 +35,7 @@ func TestConditionPostgresRoutesConcurrentCrossingAndRestart(t *testing.T) {
 		mux.ServeHTTP(w, q)
 		return w
 	}
-	if w := request("PUT", "/api/v1/todos/"+id+"/condition", string(payload)); w.Code != 200 {
+	if w := request("PUT", "/api/v1/tasks/"+id+"/condition", string(payload)); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	second := newReconciler(f.two, config{Now: func() time.Time { return now }})
@@ -59,10 +59,10 @@ func TestConditionPostgresRoutesConcurrentCrossingAndRestart(t *testing.T) {
 	}
 	p := proposed[0]
 	decision := `{"proposal_id":"` + string(p.ID) + `"}`
-	if w := request("POST", "/api/v1/todos/"+id+"/reconcile/confirm", decision); w.Code != 409 {
+	if w := request("POST", "/api/v1/tasks/"+id+"/reconcile/confirm", decision); w.Code != 409 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := request("POST", "/api/v1/todos/"+id+"/reconcile/dismiss", decision); w.Code != 200 {
+	if w := request("POST", "/api/v1/tasks/"+id+"/reconcile/dismiss", decision); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if _, err := second.EvaluateCondition(ctx, id); err != nil {

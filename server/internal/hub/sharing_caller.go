@@ -41,7 +41,7 @@ func withVerifiedClarification(ctx context.Context, text string) context.Context
 func (h *Hub) humanSubmissionDeps() httpauth.HumanSubmissionDeps {
 	return httpauth.HumanSubmissionDeps{
 		HubID:    h.hubID,
-		IsMember: h.isMember,
+		IsMember: h.peerComponent().IsMember,
 		HasStore: func() bool { return h.store != nil },
 		Principal: func(ctx context.Context) (string, string, bool) {
 			p, ok := ctx.Value(principalKey{}).(principal)

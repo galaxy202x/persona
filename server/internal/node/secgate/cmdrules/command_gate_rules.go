@@ -1101,7 +1101,7 @@ func (cr *compiledCommandGateRule) invocationMatchesAllowExecAndPrefix(call cust
 func (cr *compiledCommandGateRule) matchTighteningExecAndPrefix(req commandGateRuleRequest, inv customRuleASTSummary, pathCache map[bareExecLookupKey]string) criterionOutcome {
 	best := criterionNoMatch
 	for _, call := range inv.calls {
-		m := cr.invocationMatchesTighteningExecAndPrefix(call, req.cwd, pathCache)
+		m := cr.invocationMatchesTighteningExecAndPrefix(call, req.cwd, req.home, pathCache)
 		if m.matched && !m.conservative {
 			return criterionExact
 		}
@@ -1121,7 +1121,7 @@ func (cr *compiledCommandGateRule) matchTighteningExecAndPrefix(req commandGateR
 	return criterionNoMatch
 }
 
-func (cr *compiledCommandGateRule) invocationMatchesTighteningExecAndPrefix(call customRuleInvocation, cwd string, pathCache map[bareExecLookupKey]string) criterionOutcome {
+func (cr *compiledCommandGateRule) invocationMatchesTighteningExecAndPrefix(call customRuleInvocation, cwd, home string, pathCache map[bareExecLookupKey]string) criterionOutcome {
 	rule := cr.rule
 	words := call.tightWords
 	dyn := call.tightDynamic
@@ -1170,14 +1170,14 @@ func (cr *compiledCommandGateRule) invocationMatchesTighteningExecAndPrefix(call
 	if len(cr.execTargets) > 0 {
 		execMatched = false
 		for _, want := range cr.execTargets {
-			if executableTokenMatchesTightening(words[0], cwd, want, call.tightPathEnv, pathCache) {
+			if executableTokenMatchesTightening(words[0], cwd, home, want, call.tightPathEnv, pathCache) {
 				execMatched = true
 				break
 			}
 		}
 	}
 	if len(rule.Prefix) > 0 && execMatched {
-		execMatched = executableTokenMatchesTightening(words[0], cwd, rule.Prefix[0], call.tightPathEnv, pathCache)
+		execMatched = executableTokenMatchesTightening(words[0], cwd, home, rule.Prefix[0], call.tightPathEnv, pathCache)
 	}
 	if !execMatched {
 		// If a bare command runs under a dynamically modified PATH that cannot be statically resolved,
@@ -1304,7 +1304,7 @@ func executableTokenMatchesAllow(argv0, cwd, want string) bool {
 // executableTokenMatchesTightening compares argv0 against a deny/confirm rule's executable/prefix[0]
 // defensively so path-qualified rules (e.g. "/bin/rm") also catch normal PATH invocations ("rm",
 // "/usr/bin/rm", "./rm") and symlink aliases (both path-qualified and bare names resolved via PATH).
-func executableTokenMatchesTightening(argv0, cwd, want, pathEnv string, pathCache map[bareExecLookupKey]string) bool {
+func executableTokenMatchesTightening(argv0, cwd, home, want, pathEnv string, pathCache map[bareExecLookupKey]string) bool {
 	if argv0 == "" || want == "" {
 		return false
 	}
@@ -1317,15 +1317,13 @@ func executableTokenMatchesTightening(argv0, cwd, want, pathEnv string, pathCach
 		if filepath.Clean(argv0) == cleanWant {
 			return true
 		}
-		if cwd != "" && !filepath.IsAbs(argv0) && filepath.IsAbs(cleanWant) {
-			if filepath.Clean(filepath.Join(cwd, argv0)) == cleanWant {
-				return true
-			}
+		if resolved := resolveExplicitFilePathWithHome(argv0, cwd, home); resolved != "" && resolved == cleanWant {
+			return true
 		}
 	}
 	var resolvedArgv string
 	if strings.Contains(argv0, "/") {
-		resolvedArgv = resolvePathThroughExistingAncestors(resolveExplicitFilePath(argv0, cwd))
+		resolvedArgv = resolvePathThroughExistingAncestors(resolveExplicitFilePathWithHome(argv0, cwd, home))
 	} else {
 		resolvedArgv = resolveBareExecViaPath(argv0, pathEnv, cwd, pathCache)
 	}
@@ -1387,20 +1385,21 @@ func pathGlobMatchesAllow(pattern string, req commandGateRuleRequest, inv custom
 	for _, call := range inv.calls {
 		// If cwd is outside pattern, every invocation must explicitly execute a path/script inside pattern.
 		if !cwdInside {
-			target := allowScriptPathOf(call, req.cwd)
+			target := allowScriptPathOf(call, req.cwd, req.home)
 			if target == "" || !strictPathMatchesGlob(pattern, target) {
 				return false
 			}
 		}
-		// Check executable path if it contains a slash.
-		if len(call.words) > 0 && strings.Contains(call.words[0], "/") {
-			execPath := resolveExplicitFilePath(call.words[0], req.cwd)
+		// Check executable path if it contains a slash or shell tilde expansion.
+		if len(call.words) > 0 && (strings.Contains(call.words[0], "/") || strings.HasPrefix(call.words[0], "~")) {
+			execPath := resolveExplicitFilePathWithHome(call.words[0], req.cwd, req.home)
 			if execPath == "" || !strictPathMatchesGlob(pattern, execPath) {
 				return false
 			}
 		}
 		// Check every argument (including bare non-option arguments resolved against cwd, so a bare
-		// symlink like `/allowed/secret -> /prod/secret` in `cat secret` or `node script.js` cannot escape).
+		// symlink like `/allowed/secret -> /prod/secret` in `cat secret` or `node script.js` cannot escape,
+		// and shell tilde expansions like `~`, `~/...`, or `~user/...` never bypass the glob).
 		for i := 1; i < len(call.words); i++ {
 			if call.dynamic[i] {
 				return false
@@ -1411,15 +1410,18 @@ func pathGlobMatchesAllow(pattern string, req commandGateRuleRequest, inv custom
 			}
 			if strings.HasPrefix(w, "-") {
 				if _, after, ok := strings.Cut(w, "="); ok && after != "" && !strings.Contains(after, "://") {
-					cand := resolveExplicitFilePath(after, req.cwd)
-					if cand != "" && cand != "/dev/null" && !strictPathMatchesGlob(pattern, cand) {
+					cand := resolveExplicitFilePathWithHome(after, req.cwd, req.home)
+					if cand == "" || (cand != "/dev/null" && !strictPathMatchesGlob(pattern, cand)) {
 						return false
 					}
 				}
 				continue
 			}
-			cand := resolveExplicitFilePath(w, req.cwd)
-			if cand == "" || cand == "/dev/null" {
+			cand := resolveExplicitFilePathWithHome(w, req.cwd, req.home)
+			if cand == "" {
+				return false
+			}
+			if cand == "/dev/null" {
 				continue
 			}
 			if !strictPathMatchesGlob(pattern, cand) {
@@ -1435,18 +1437,22 @@ func pathGlobMatchesTightening(pattern string, req commandGateRuleRequest, inv c
 		return criterionExact
 	}
 	conservative := false
-	// Inspect every file redirection target (literal, relative, symlinked, dangling symlink, or dynamic).
+	// Inspect every file redirection target (literal, relative, tilde-expanded, symlinked, dangling symlink, or dynamic).
 	for _, rd := range inv.redirs {
 		if !rd.tightDynamic {
-			if candidate := shellcmd.ShellPath(rd.tightTarget, resolveExplicitFilePath(rd.tightTarget, req.cwd)); candidate != "" && loosePathMatchesGlob(pattern, candidate) {
+			if isUnresolvableTilde(rd.tightTarget, req.home) {
+				conservative = true
+				continue
+			}
+			if candidate := shellcmd.ShellPath(rd.tightTarget, resolveExplicitFilePathWithHome(rd.tightTarget, req.cwd, req.home)); candidate != "" && loosePathMatchesGlob(pattern, candidate) {
 				return criterionExact
 			}
 			continue
 		}
-		// Dynamic redirection target: if static prefix itself already enters pattern (e.g. `/prod/"$FILE"`),
+		// Dynamic redirection target: if static prefix itself already enters pattern (e.g. `/prod/"$FILE"` or `~/prod/"$FILE"`),
 		// treat as exact match; otherwise conservatively require confirmation so `"$OUT"` never silently bypasses.
 		if rd.tightStaticPrefix != "" {
-			if prefCand := shellcmd.ShellPath(rd.tightStaticPrefix, resolveExplicitFilePath(rd.tightStaticPrefix, req.cwd)); prefCand != "" {
+			if prefCand := shellcmd.ShellPath(rd.tightStaticPrefix, resolveExplicitFilePathWithHome(rd.tightStaticPrefix, req.cwd, req.home)); prefCand != "" {
 				if loosePathMatchesGlob(pattern, prefCand) || loosePathMatchesGlob(pattern, filepath.Join(prefCand, "__dynamic__")) {
 					return criterionExact
 				}
@@ -1457,11 +1463,15 @@ func pathGlobMatchesTightening(pattern string, req commandGateRuleRequest, inv c
 	for _, call := range inv.calls {
 		for i, w := range call.tightWords {
 			if !call.tightDynamic[i] {
-				if candidate := resolvePathCandidate(w, req.cwd); candidate != "" && loosePathMatchesGlob(pattern, candidate) {
+				if isUnresolvableTilde(w, req.home) {
+					conservative = true
+					continue
+				}
+				if candidate := resolvePathCandidateWithHome(w, req.cwd, req.home); candidate != "" && loosePathMatchesGlob(pattern, candidate) {
 					return criterionExact
 				}
 				// Also check bare non-option filenames resolved against cwd when a symlink points into pattern.
-				if i > 0 && w != "" && !strings.HasPrefix(w, "-") && !strings.Contains(w, "/") && !strings.Contains(w, "://") && req.cwd != "" {
+				if i > 0 && w != "" && !strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "~") && !strings.Contains(w, "/") && !strings.Contains(w, "://") && req.cwd != "" {
 					bare := filepath.Clean(filepath.Join(req.cwd, w))
 					if loosePathMatchesGlob(pattern, bare) {
 						return criterionExact
@@ -1472,7 +1482,7 @@ func pathGlobMatchesTightening(pattern string, req commandGateRuleRequest, inv c
 			// Dynamic argument: check static prefix first, then decide if it can be provably excluded.
 			sp := call.tightStaticPrefix[i]
 			if sp != "" {
-				if prefCand := resolvePathCandidate(sp, req.cwd); prefCand != "" {
+				if prefCand := resolvePathCandidateWithHome(sp, req.cwd, req.home); prefCand != "" {
 					if loosePathMatchesGlob(pattern, prefCand) || loosePathMatchesGlob(pattern, filepath.Join(prefCand, "__dynamic__")) {
 						return criterionExact
 					}
@@ -1486,7 +1496,11 @@ func pathGlobMatchesTightening(pattern string, req commandGateRuleRequest, inv c
 	if !inv.astOK {
 		for _, field := range strings.Fields(req.rawCommand) {
 			trimmed := strings.Trim(field, `"'(),;<>`)
-			if candidate := resolvePathCandidate(trimmed, req.cwd); candidate != "" && loosePathMatchesGlob(pattern, candidate) {
+			if isUnresolvableTilde(trimmed, req.home) {
+				conservative = true
+				continue
+			}
+			if candidate := resolvePathCandidateWithHome(trimmed, req.cwd, req.home); candidate != "" && loosePathMatchesGlob(pattern, candidate) {
 				return criterionExact
 			}
 		}
@@ -1627,16 +1641,16 @@ func resolvePathWithDanglingSymlinks(target string) (string, bool) {
 	return writeboundary.ResolveCommandGatePath(target, realPath)
 }
 
-func allowScriptPathOf(call customRuleInvocation, cwd string) string {
+func allowScriptPathOf(call customRuleInvocation, cwd, home string) string {
 	if len(call.words) == 0 {
 		return ""
 	}
-	if strings.Contains(call.words[0], "/") {
-		return resolveExplicitFilePath(call.words[0], cwd)
+	if strings.Contains(call.words[0], "/") || strings.HasPrefix(call.words[0], "~") {
+		return resolveExplicitFilePathWithHome(call.words[0], cwd, home)
 	}
 	if scriptInterpreters[filepath.Base(call.words[0])] && len(call.words) >= 2 &&
 		!call.dynamic[1] && !strings.HasPrefix(call.words[1], "-") && call.words[1] != "" {
-		return resolveExplicitFilePath(call.words[1], cwd)
+		return resolveExplicitFilePathWithHome(call.words[1], cwd, home)
 	}
 	return ""
 }
@@ -1704,21 +1718,50 @@ func isRestrictedAllowRedirSystemOrHomePath(p, home string) bool {
 	return false
 }
 
+func resolveHomeDir(home string) string {
+	if home != "" {
+		return home
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// isUnresolvableTilde reports whether word (or a `--flag=value` RHS) begins with a shell tilde
+// expansion that cannot be statically resolved to the current user's home directory (~otheruser,
+// ~+, ~-, or ~/... with an unknown home).
+func isUnresolvableTilde(word, home string) bool {
+	if strings.HasPrefix(word, "-") {
+		_, after, ok := strings.Cut(word, "=")
+		if !ok {
+			return false
+		}
+		word = after
+	}
+	if !strings.HasPrefix(word, "~") {
+		return false
+	}
+	if word == "~" || strings.HasPrefix(word, "~/") {
+		return resolveHomeDir(home) == ""
+	}
+	return true
+}
+
 func resolveExplicitFilePathWithHome(word, cwd, home string) string {
 	if word == "" || strings.Contains(word, "://") {
 		return ""
 	}
-	if word == "~" || strings.HasPrefix(word, "~/") {
-		h := home
-		if h == "" {
-			h, _ = os.UserHomeDir()
+	if strings.HasPrefix(word, "~") {
+		if word != "~" && !strings.HasPrefix(word, "~/") {
+			return ""
 		}
-		if h != "" {
-			if word == "~" {
-				word = h
-			} else {
-				word = filepath.Join(h, strings.TrimPrefix(word, "~/"))
-			}
+		h := resolveHomeDir(home)
+		if h == "" {
+			return ""
+		}
+		if word == "~" {
+			word = h
+		} else {
+			word = filepath.Join(h, strings.TrimPrefix(word, "~/"))
 		}
 	}
 	return resolveExplicitFilePath(word, cwd)
@@ -1737,27 +1780,24 @@ func resolveExplicitFilePath(word, cwd string) string {
 	return filepath.Clean(word)
 }
 
-func resolvePathCandidate(word, cwd string) string {
-	if word == "" || !strings.Contains(word, "/") {
-		return ""
-	}
-	if strings.Contains(word, "://") {
+func resolvePathCandidateWithHome(word, cwd, home string) string {
+	if word == "" || strings.Contains(word, "://") {
 		return ""
 	}
 	if strings.HasPrefix(word, "-") {
-		if _, after, ok := strings.Cut(word, "="); ok && strings.Contains(after, "/") {
-			word = after
-		} else {
+		_, after, ok := strings.Cut(word, "=")
+		if !ok || after == "" || strings.Contains(after, "://") {
 			return ""
 		}
+		word = after
 	}
-	if filepath.IsAbs(word) {
-		return filepath.Clean(word)
+	if strings.HasPrefix(word, "~") {
+		return resolveExplicitFilePathWithHome(word, cwd, home)
 	}
-	if cwd != "" {
-		return filepath.Clean(filepath.Join(cwd, word))
+	if !strings.Contains(word, "/") {
+		return ""
 	}
-	return filepath.Clean(word)
+	return resolveExplicitFilePath(word, cwd)
 }
 
 func commandTouchesGatedConnector(cfg proto.AssistantLark, v larkgate.LarkVerdict, rawCommand, analysisCommand string, gateWriteFound bool) bool {

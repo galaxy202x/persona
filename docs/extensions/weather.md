@@ -1,5 +1,95 @@
 # Weather
 
+## Review weather along an itinerary
+
+Ask Assistant “Check the weather during my two stops. Can I move the
+walk by up to an hour and still leave 45 minutes to get to the station?”
+The itinerary review checks each destination at the time you plan to be
+there. Weather between stops and the time needed to travel are not
+estimated. Confirm actual transfers, transport and reservations separately.
+
+Use `weather_itinerary` with the stops in travel order. Replace these
+example times with dates in the forecast and the points with the actual
+locations. The second stop stays fixed because it has no flexibility.
+
+```json
+{
+  "stops": [
+    {
+      "label": "Walk",
+      "latitude": 52.52,
+      "longitude": 13.41,
+      "start": "2028-03-06T10:00:00+01:00",
+      "end": "2028-03-06T11:15:00+01:00",
+      "flex_minutes": 60
+    },
+    {
+      "label": "Station",
+      "latitude": 52.525,
+      "longitude": 13.369,
+      "start": "2028-03-06T12:30:00+01:00",
+      "end": "2028-03-06T13:00:00+01:00",
+      "transfer_minutes": 45
+    }
+  ],
+  "max_precipitation_percent": 40,
+  "mode": "closest"
+}
+```
+
+### Locations and time
+
+- Use 1–12 non-overlapping stops in up to six locations. Give either an
+  explicit coordinate pair or a `city` for each. A saved city with known
+  coordinates needs no lookup. Other names go through the
+  [Open-Meteo geocoder](https://open-meteo.com/en/docs/geocoding-api).
+  Multiple distinct results produce candidate places. Choose the correct
+  point and repeat the request. The tool never picks the first ambiguous
+  result or assumes the default city for a missing stop.
+- Use timestamps with a UTC offset or Z, seconds 00. Each stop can last
+  up to 12 elapsed hours. Durations and transfers are compared using real
+  instants. After a successful forecast read the stop is shown in the
+  returned local time zone. The original offset need not be that zone's.
+- Keep a fixed time by omitting `flex_minutes`. Otherwise allow up to
+  180 minutes earlier or later in 15-minute increments. Both endpoints
+  must remain on their respective original dates in the destination's
+  time zone. A stop that has already started cannot be moved.
+- From the second stop onward, the default minimum transfer is the full
+  gap in the original itinerary. You can supply a different minimum of
+  0–1,440 minutes when you know the actual requirement. It cannot exceed
+  the gap already present. No allowance is guessed from geography.
+
+### Read the alternatives
+
+Start with the original forecast and reasons for each stop. The units,
+hour boundaries and preference thresholds follow the
+[single-city comparison](#compare-times-for-an-outing). A proposed
+sequence must have complete data for every stop, meet every preference
+and leave enough time between consecutive stops.
+
+`closest` minimizes total absolute movement, then the number of changed
+stops. `drier` first minimizes the sum of the stops' peak hourly
+precipitation percentages, then the sum of their peak gusts. The other
+mode's criteria break ties, then the earlier sequence wins. The sums
+are used for ordering only. They are neither a trip-wide probability
+nor evidence that a route is safe. This tool does not issue warnings.
+
+When a complete sequence cannot be found, `first_blocked_stop` identifies
+the first break. A `transfer_conflict` compares the earliest reachable
+finish at the preceding stop with the latest matching start at the next.
+A negative gap means the intervals overlap. `shortfall_minutes` includes
+both that overlap and the required transfer. Other statuses distinguish
+an unavailable source, already started stop, insufficient samples and
+preferences that could not be met. Review the remaining stop forecasts
+separately. No partial sequence is offered as a plan.
+
+Only public city queries and coordinates go to Open-Meteo. Keep private
+activity names in `label`. The itinerary, stop times, labels, preferences
+and transfer limits stay local to the extension. Repeated forecast points
+share one read during the review. Cached forecasts can be reused for ten
+minutes. `read_at` is the retrieval time and `as_of` is the comparison
+time after all reads. The tool never edits a trip or books an activity.
+
 ## Compare times for an outing
 
 Ask Assistant “Which two-hour stretch looks drier for a walk over the next

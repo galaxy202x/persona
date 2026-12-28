@@ -117,7 +117,7 @@ func (h *Hub) uploadLook(ctx context.Context, req lookupload.UploadRequest) (loo
 	}
 	h.logf("look %s uploaded (%s)", id, plan.Name())
 	h.broadcast(map[string]any{"type": "personas"})
-	h.meshTouch()
+	h.peerComponent().MeshTouch()
 
 	looks := h.looks()
 	var view lookView
@@ -198,7 +198,7 @@ func (h *Hub) patchUploadedLook(ctx context.Context, id string, req lookupload.P
 	}
 	h.logf("look %s updated (%s)", id, nextName)
 	h.broadcast(personasChangedEvent{Type: "personas"})
-	h.meshTouch()
+	h.peerComponent().MeshTouch()
 
 	looks := h.looks()
 	for _, v := range looks {
@@ -252,7 +252,7 @@ func (h *Hub) deleteUploadedLook(ctx context.Context, id string) (lookCurrent, e
 	}
 	h.logf("look %s deleted", id)
 	h.broadcast(map[string]any{"type": "personas"})
-	h.meshTouch()
+	h.peerComponent().MeshTouch()
 
 	looks := h.looks()
 	chosen, err := h.lookChoice(ctx)

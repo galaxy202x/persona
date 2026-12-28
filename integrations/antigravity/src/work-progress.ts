@@ -184,7 +184,8 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     for (const file of [db, `${db}-wal`, generated(id, "logs", "transcript.jsonl"), generated(id, "logs", "transcript_full.jsonl")]) {
       try {
         const stat = statSync(file);
-        if (!requireContent || stat.size > 0) latest = Math.max(latest, stat.mtimeMs);
+        // Whoever only reads a database makes an empty -wal beside it, and Persona reads all the time: that is no write.
+        if (stat.size > 0 || !requireContent && !file.endsWith("-wal")) latest = Math.max(latest, stat.mtimeMs);
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException;
         if (code !== "ENOENT" && code !== "ENOTDIR") return -1;

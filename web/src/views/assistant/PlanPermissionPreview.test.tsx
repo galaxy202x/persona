@@ -8,8 +8,8 @@ import { loadPages } from "../../lib/lazy-page";
 import type { PlanUnverifiedCause } from "../../lib/plan-permissions-wire";
 import { getState } from "../../lib/store";
 
-const { previewPlanPermissions, startPlan } = vi.hoisted(() => ({ previewPlanPermissions: vi.fn(), startPlan: vi.fn() }));
-vi.mock("../../lib/feed-actions", async (original) => ({ ...await original<typeof import("../../lib/feed-actions")>(), previewPlanPermissions, startPlan }));
+const { previewPlanPermissions, startPlan, dismissPlan } = vi.hoisted(() => ({ previewPlanPermissions: vi.fn(), startPlan: vi.fn(), dismissPlan: vi.fn() }));
+vi.mock("../../lib/feed-actions", async (original) => ({ ...await original<typeof import("../../lib/feed-actions")>(), previewPlanPermissions, startPlan, dismissPlan }));
 
 const { PlanCard } = await import("./Tasks");
 beforeAll(() => loadPages(), 60_000);
@@ -50,6 +50,7 @@ const clickStart = async () => act(async () => primary()?.click());
 beforeEach(() => {
   previewPlanPermissions.mockReset();
   startPlan.mockReset();
+  dismissPlan.mockReset().mockResolvedValue(undefined);
   Object.assign(getState(), {
     features: ["permissions.task-plan-preview"], machines: [{ id: "mac", name: "Mac" }, { id: "linux", name: "Linux" }],
   });
@@ -103,6 +104,21 @@ describe("confirmed permissions for plan launch", () => {
     expect(host.querySelector("[data-plan-permission-blocked]")?.textContent).toContain("Linux");
     expect(primary()).toBeNull();
     expect(startPlan).not.toHaveBeenCalled();
+  });
+
+  it("lets the owner skip blocked tasks even when they already reference a to-do", async () => {
+    previewPlanPermissions.mockResolvedValue({ permissions: [makePreview(), mixed.permissions[1]], ready_count: 0, blocked_count: 1 });
+    const partial = { ...plan, state: "started" as const, tasks: [
+      { ...plan.tasks[0], todo_id: "running" }, { ...plan.tasks[1], todo_id: "external", permission_deferred: true },
+    ] };
+    await render(partial);
+    const dismiss = host.querySelector<HTMLButtonElement>('[data-testid="plan-dismiss"]');
+    expect(dismiss?.textContent).toContain("1");
+    await act(async () => dismiss!.click());
+    expect(dismissPlan).toHaveBeenCalledExactlyOnceWith(partial);
+    expect(startPlan).not.toHaveBeenCalled();
+    await render({ ...partial, tasks: [partial.tasks[0], { ...partial.tasks[1], permission_deferred: false, skipped: true }] });
+    expect(host.querySelector('[data-testid="plan-dismiss"]')).toBeNull();
   });
 
   it("starts the remaining deferred task from the original card with its new confirmation", async () => {
@@ -222,5 +238,38 @@ describe("why an unverified row can't start", () => {
     const [newer] = notes();
     expect(newer).toContain("无法在 Mac 上确认所选权限");
     expect(newer).toContain("点「调整启动设置」选好电脑");
+  });
+
+  it("shows launch_failed with its diagnostic detail instead of target_unresolved copy", async () => {
+    previewPlanPermissions.mockResolvedValue({
+      permissions: [
+        makePreview({
+          requested: "bypassPermissions",
+          reason: "unverified",
+          unverified_cause: "launch_failed",
+          unverified_detail: "Launch settings drifted from preflight choices.",
+          machine: "mac",
+          revision: "v-launch-1",
+        }),
+        makePreview({
+          requested: "bypassPermissions",
+          reason: "unverified",
+          unverified_cause: "launch_failed",
+          machine: "linux",
+          revision: "v-launch-2",
+        }),
+      ],
+      ready_count: 0,
+      blocked_count: 2,
+    });
+    await render(plan);
+    const [withDetail, withoutDetail] = notes();
+    expect(withDetail).toContain("无法在 Mac 上完成这项任务的启动前检查");
+    expect(withDetail).toContain("Launch settings drifted from preflight choices.");
+    expect(withDetail).toContain("点「调整启动设置」调整电脑、模型或启动设置");
+    expect(withDetail).not.toContain("没法提前定下这项任务要用的电脑、文件夹或启动器");
+    expect(host.querySelectorAll("[data-plan-permission-detail]")).toHaveLength(1);
+    expect(withoutDetail).toContain("无法在 Linux 上完成这项任务的启动前检查");
+    expect(withoutDetail).not.toContain("没法提前定下这项任务要用的电脑、文件夹或启动器");
   });
 });

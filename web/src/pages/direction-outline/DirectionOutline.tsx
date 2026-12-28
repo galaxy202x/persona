@@ -135,6 +135,7 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
   const opSeq = useRef(0);
   const structureOp = useRef(0);
   const draftSeq = useRef(0);
+  const clearReadBusy = useRef(false);
   const alive = useRef(true);
   const sectionRef = useRef<HTMLElement>(null);
   const focusHandle = useRef<string | null>(null);
@@ -161,28 +162,31 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
     const mine = ++seq.current;
     try {
       const next = await client.list({ direction: scope, groupBy: effectiveGroupBy, view }, manager);
-      if (mine !== seq.current) return;
+      if (!alive.current || mine !== seq.current) return;
       setRead({ manager, query: outlineQueryKey(scope, effectiveGroupBy, view, manager), answer: next });
       setFailed(false);
       onCountsRef.current?.(next.counts);
     } catch {
-      if (mine === seq.current) setFailed(true);
+      if (alive.current && mine === seq.current) setFailed(true);
     }
   }, [client, scope, effectiveGroupBy, view, manager]);
-  // Work that finishes later (a change, an Undo's end) reads with the query on screen then, never the one it began on.
+  // Work that finishes later (a change, an Undo's end) reads with the query on screen then, never the one it began on,
+  // and only while the component is still mounted under the same manager generation.
   const latestReload = useRef(reload);
   latestReload.current = reload;
-  const refresh = () => latestReload.current();
+  const refreshFor = (gen: number) => (alive.current && gen === managerGen.current ? latestReload.current() : Promise.resolve());
 
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      seq.current++;
     };
   }, []);
 
   useEffect(() => {
     managerGen.current++;
+    clearReadBusy.current = false;
   }, [manager]);
 
   useEffect(() => {
@@ -258,13 +262,14 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
   };
 
   const offerUndo = (node: OutlineNode, acked: boolean) => {
+    const gen = managerGen.current;
     setUndos((m) => new Map(m).set(node.id, { node, acked }));
     const prev = timers.current.get(node.id);
     if (prev) clearTimeout(prev);
     timers.current.set(node.id, setTimeout(() => {
       dropUndo(node.id);
       // read once the clear has landed, so a slow one is not drawn back as still there
-      void serial(node.id, refresh);
+      void serial(node.id, () => refreshFor(gen));
     }, OUTLINE_UNDO_MS));
   };
 
@@ -279,16 +284,17 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
       if (!alive.current || gen !== managerGen.current) return;
       undoLocal?.();
       setChangeFailed(true);
-      void serial(key, refresh);
+      void serial(key, () => refreshFor(gen));
     }
   };
 
   const toggleRead = (node: OutlineNode) => {
+    const gen = managerGen.current;
     const latest = claim(node.id);
     patch(node.id, { read: !node.read });
     return run(() => serial(node.id, async () => {
       await client.ack(node.id, !node.read, manager);
-      await refresh();
+      await refreshFor(gen);
     }), () => latest() && patch(node.id, { read: node.read }), node.id);
   };
 
@@ -306,20 +312,23 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
   };
 
   const undo = (u: Undo) => {
+    const gen = managerGen.current;
     dropUndo(u.node.id);
     // after the clear (and its read) it undoes: put back first, then unread
     return run(() => serial(u.node.id, async () => {
       await client.restore(u.node.id, manager);
       if (u.acked) await client.ack(u.node.id, false, manager);
-      await refresh();
+      await refreshFor(gen);
     }), undefined, u.node.id);
   };
 
-  const restore = (node: OutlineNode) =>
-    run(() => serial(node.id, async () => {
+  const restore = (node: OutlineNode) => {
+    const gen = managerGen.current;
+    return run(() => serial(node.id, async () => {
       await client.restore(node.id, manager);
-      await refresh();
+      await refreshFor(gen);
     }), undefined, node.id);
+  };
 
   const rename = (node: OutlineNode, title: string) => {
     const next = title.trim();
@@ -329,31 +338,40 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
     return run(() => serial(node.id, () => client.edit(node.id, { title: next }, manager)), () => latest() && patch(node.id, { title: node.title }), node.id);
   };
 
-  const clearRead = () =>
-    run(async () => {
-      await client.clearRead(scope, manager);
-      await refresh();
+  const clearRead = () => {
+    if (clearReadBusy.current) return Promise.resolve();
+    const gen = managerGen.current;
+    clearReadBusy.current = true;
+    return run(async () => {
+      try {
+        await client.clearRead(scope, manager);
+      } finally {
+        if (gen === managerGen.current) clearReadBusy.current = false;
+      }
+      await refreshFor(gen);
     });
+  };
 
   /** A change of the tree's shape: drawn at once, sent after the ones before it, and the outline read again once it is
    *  the last one. Refused, the tree drawn before it comes back unless a later one has drawn over it since. */
-  const structural = (draw: (s: OutlineSection[]) => OutlineSection[], work: (latest: () => boolean) => Promise<unknown>) => {
+  const structural = (draw: (s: OutlineSection[]) => OutlineSection[], work: (latest: () => boolean, gen: number) => Promise<unknown>) => {
+    const gen = managerGen.current;
     const op = ++structureOp.current;
     const latest = () => structureOp.current === op;
     const before = answer?.sections;
     // the query the tree on screen answers (New group may be switching to All: then not the one on screen any more)
     const startedQuery = read?.query;
     setSections(draw);
-    return run(() => serial(STRUCTURE, () => work(latest)), () => {
+    return run(() => serial(STRUCTURE, () => work(latest, gen)), () => {
       // another view, scope or grouping since: its own read is drawn, and only the authoritative read corrects it
       if (latest() && queryKeyRef.current === startedQuery && before) setSections(() => before);
     });
   };
 
   const sendPlan = (plan: OutlineMovePlan) =>
-    structural(() => plan.sections, async (latest) => {
+    structural(() => plan.sections, async (latest, gen) => {
       for (const step of plan.steps) await client.edit(step.id, step.edit, manager);
-      if (latest()) await refresh();
+      if (latest()) await refreshFor(gen);
     });
 
   // "+ New outline": the row moves into a new group of its own direction, named after it (renamed in place later).
@@ -366,7 +384,7 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
     return structural((s) => {
       const drawn = withOutlineGroup(s, id, draftGroup(draft, directionId, title));
       return planOutlineMove(drawn, id, { kind: "into", target: draft })?.sections ?? drawn;
-    }, async (latest) => {
+    }, async (latest, gen) => {
       const group = await client.add({ directionId, kind: "group", title }, manager);
       try {
         await client.edit(id, { parentId: group.id, sortOrder: 0 }, manager);
@@ -379,7 +397,7 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
           const now = await client.list({ direction: directionId, view: "all", groupBy: "direction" }, manager).catch(() => null);
           const made = now && locateOutlineNode(now.sections, group.id);
           if (now && locateOutlineNode(now.sections, id)?.parent?.id === group.id) {
-            if (latest()) await refresh();
+            if (latest()) await refreshFor(gen);
             return;
           }
           if (!made || made.node.children.length > 0) throw e;
@@ -387,7 +405,7 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
         await client.clear(group.id, manager).catch(() => {});
         throw e;
       }
-      if (latest()) await refresh();
+      if (latest()) await refreshFor(gen);
     });
   };
 
@@ -398,9 +416,9 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
     // an empty group shows in All (and Cleared) only
     if (view !== "all") setView("all");
     const draft = `${DRAFT_PREFIX}${++draftSeq.current}`;
-    return structural((s) => addOutlineGroup(s, draftGroup(draft, directionId, name)), async (latest) => {
+    return structural((s) => addOutlineGroup(s, draftGroup(draft, directionId, name)), async (latest, gen) => {
       await client.add({ directionId, kind: "group", title: name }, manager);
-      if (latest()) await refresh();
+      if (latest()) await refreshFor(gen);
     });
   };
 
@@ -411,7 +429,7 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
   const merge = (source: string, target: string) => {
     const plan = answer && planOutlineMerge(answer.sections, source, target);
     if (!plan) return;
-    return structural(() => plan.sections, async (latest) => {
+    return structural(() => plan.sections, async (latest, gen) => {
       // All leaves out a child holding only cleared rows and a cleared row itself: they move too before source is
       // cleared, or clearing it would take them along. Cleared is read before any edit, so a failed read changes
       // nothing; a failed move leaves source in place, and the outline is read.
@@ -421,7 +439,7 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
       for (const step of plan.steps) await client.edit(step.id, step.edit, manager);
       for (const step of rest) await client.edit(step.id, step.edit, manager);
       await client.clear(source, manager);
-      if (latest()) await refresh();
+      if (latest()) await refreshFor(gen);
     });
   };
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestCorrectionsCodecRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip events = %d, want %d", len(again), len(events))
 	}
 	for i := range events {
-		if events[i] != again[i] {
+		if !reflect.DeepEqual(events[i], again[i]) {
 			t.Errorf("round-trip event %d mismatch:\n first=%+v\n again=%+v", i, events[i], again[i])
 		}
 	}
@@ -186,5 +187,63 @@ func TestCoordinateTombstoneKey(t *testing.T) {
 	d := Settle(Input{Slot: slot, AsOf: "2026-12-05", Records: []Record{rec}, Corrections: []CorrectionEvent{tomb}})
 	if !hasDropped(d, "coord-rec", DropTombstone) {
 		t.Fatalf("coordinate tombstone must drop the record: %+v", d.Dropped)
+	}
+}
+
+// TestCorrectionMultiValueFPsRoundTripAndUntombstone verifies JSONL round-trip
+// of ValueFPs, canonical AllValueFPs deduplication/ordering, multi-target
+// tombstoning, and multi-target untombstoning.
+func TestCorrectionMultiValueFPsRoundTripAndUntombstone(t *testing.T) {
+	slot := "self|career.level"
+	fpA := Fingerprint(slot, "synth-a")
+	fpB := Fingerprint(slot, "synth-b")
+	ev := CorrectionEvent{
+		ID:       "corr-multi-1",
+		At:       "2026-12-20T08:00:00Z",
+		Type:     CorrectionCorrect,
+		Slot:     slot,
+		ValueFP:  fpB,
+		ValueFPs: []string{fpA, fpB, fpA, " "},
+		NewValue: "synth-c",
+		Quote:    "不是 synth-a 或 synth-b，改成 synth-c",
+		By:       CorrectionByUser,
+		Ref:      CorrectionRef{Source: entry.SrcChat, Ref: "chats/synth-m", Day: "2026-12-20", N: 4},
+	}
+	if got := ev.AllValueFPs(); len(got) != 2 || got[0] != fpB || got[1] != fpA {
+		t.Fatalf("AllValueFPs = %v, want [%s %s]", got, fpB, fpA)
+	}
+	var buf bytes.Buffer
+	if err := EncodeCorrection(&buf, ev); err != nil {
+		t.Fatalf("EncodeCorrection: %v", err)
+	}
+	decoded, issues := DecodeCorrections(&buf)
+	if len(issues) != 0 || len(decoded) != 1 {
+		t.Fatalf("DecodeCorrections: len=%d issues=%+v", len(decoded), issues)
+	}
+	if !reflect.DeepEqual(decoded[0], ev) {
+		t.Fatalf("round-trip mismatch:\ngot  %+v\nwant %+v", decoded[0], ev)
+	}
+	recs := []Record{
+		{ID: "r-a", Slot: slot, Value: "synth-a", Kind: entry.KindState, Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/a", Day: "2026-10-01", N: 1, Who: entry.WhoSelf, Role: "user"}}},
+		{ID: "r-b", Slot: slot, Value: "synth-b", Kind: entry.KindState, Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/b", Day: "2026-11-01", N: 1, Who: entry.WhoSelf, Role: "user"}}},
+		{ID: "r-c", Slot: slot, Value: "synth-c", Kind: entry.KindState, Evs: []entry.Evidence{{Source: entry.SrcChat, Ref: "chats/synth-m", Day: "2026-12-20", N: 4, Who: entry.WhoSelf, Role: "user", Chg: true}}},
+	}
+	dec := Settle(Input{Slot: slot, AsOf: "2026-12-20", Records: recs, Corrections: decoded})
+	if !hasDropped(dec, "r-a", DropTombstone) || !hasDropped(dec, "r-b", DropTombstone) {
+		t.Fatalf("expected both r-a and r-b tombstoned, got %+v", dec.Dropped)
+	}
+	untomb := CorrectionEvent{
+		ID:       "corr-untomb-multi",
+		At:       "2026-12-21T08:00:00Z",
+		Type:     CorrectionUntombstone,
+		Slot:     slot,
+		ValueFP:  fpB,
+		ValueFPs: []string{fpA, fpB},
+		By:       CorrectionByUser,
+		Ref:      CorrectionRef{Source: entry.SrcChat, Ref: "chats/synth-u", Day: "2026-12-21", N: 1},
+	}
+	decRevived := Settle(Input{Slot: slot, AsOf: "2026-12-21", Records: recs[:2], Corrections: []CorrectionEvent{decoded[0], untomb}})
+	if hasDropped(decRevived, "r-a", DropTombstone) || hasDropped(decRevived, "r-b", DropTombstone) {
+		t.Fatalf("multi-target untombstone must clear both fps, got dropped=%+v", decRevived.Dropped)
 	}
 }

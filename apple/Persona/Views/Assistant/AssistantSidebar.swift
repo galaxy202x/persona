@@ -29,6 +29,8 @@ import PersonaNavigationSchedules
     @ObservationIgnored var inPlace = false {
         didSet { if inPlace != oldValue { applyToUIKit() } }
     }
+    @ObservationIgnored var history = false
+    @ObservationIgnored var reduceMotion = false
     @ObservationIgnored var dragStart: CGFloat = 0
     /// The tab bar fades out as the sidebar comes out (it would sit over the sidebar's bottom row and repeat its Settings).
     /// Faded, not hidden: hiding it changes the page's safe area, and the whole conversation was laid out again on the
@@ -60,7 +62,13 @@ import PersonaNavigationSchedules
             tabBar.accessibilityElementsHidden = progress > 0
         }
         if let sidebarView {
-            if inPlace {
+            if history {
+                // Only the glass and its contents move. The transcript and its content offset remain stationary.
+                let distance = reduceMotion ? 0 : (1 - progress) * Theme.PhoneChats.historyLead
+                sidebarView.transform = CGAffineTransform(translationX: -distance, y: 0)
+                sidebarView.alpha = progress
+                sidebarView.accessibilityViewIsModal = progress > 0
+            } else if inPlace {
                 // Over the page, which stays (iPhone Duo's side bars): in from the leading edge, under the finger.
                 sidebarView.transform = CGAffineTransform(translationX: -(1 - progress) * width, y: 0)
             } else {
@@ -69,14 +77,16 @@ import PersonaNavigationSchedules
                 sidebarView.transform = CGAffineTransform(translationX: 0, y: (1 - progress) * Theme.Motion.drawerLift)
             }
             let hidden = progress == 0 && !settling
-            if inPlace {
-                // Opaque all the way in: inside `settle` the alpha would fade in with the slide and show the page through.
-                UIView.performWithoutAnimation { sidebarView.alpha = hidden ? 0 : 1 }
-            } else {
-                sidebarView.alpha = hidden ? 0 : 1
+            if !history {
+                if inPlace {
+                    // Opaque throughout the slide. The history layer, in contrast, fades over a fixed page.
+                    UIView.performWithoutAnimation { sidebarView.alpha = hidden ? 0 : 1 }
+                } else {
+                    sidebarView.alpha = hidden ? 0 : 1
+                }
             }
             sidebarView.isHidden = hidden
-            sidebarView.accessibilityElementsHidden = hidden
+            sidebarView.accessibilityElementsHidden = hidden || progress == 0
         }
     }
 
@@ -125,6 +135,11 @@ import PersonaNavigationSchedules
         #if DEBUG
         ShellTrace.shared.note("drawer \(target == 0 ? "close" : "open")")
         #endif
+        if history && reduceMotion {
+            settling = false
+            UIView.performWithoutAnimation { progress = target }
+            return
+        }
         // The same spring for the tab bar and the sidebar (UIKit) as for the page (SwiftUI).
         settling = true
         UIView.animate(motion) {
@@ -171,6 +186,8 @@ struct AssistantDrawerLayout<Sidebar: View, Page: View>: View {
     /// The Sidebar layout on a phone (#6332): what the sidebar opens is the page stack's first page, with no back, and a
     /// drag on it opens the drawer as on the root (`DrawerPan.firstPages`).
     var firstPages = false
+    var history = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewBuilder var sidebar: Sidebar
     var page: Page
     /// iPhone Duo's bars down the side (the shell's `shellRailEdge`): the page stays and the sidebar comes over it.
@@ -178,17 +195,24 @@ struct AssistantDrawerLayout<Sidebar: View, Page: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            let width = min(geo.size.width * 0.82, 380)
-            let inPlace = railEdge != nil
+            let width = history ? geo.size.width : min(geo.size.width * 0.82, 380)
+            let inPlace = railEdge != nil || history
+            let travel = history ? width * Theme.PhoneChats.historyTravel : width
             ZStack(alignment: .leading) {
                 DrawerSidebarHost(drawer: drawer, content: sidebar.padding(.bottom, drawer.screenBottom)
-                    .background { if inPlace { DrawerSidebarGround(backdrop: backdrop) } })
+                    .background { if inPlace && !history { DrawerSidebarGround(backdrop: backdrop) } })
                     .frame(width: width)
                     // Down under the faded tab bar, to the screen's own edge.
                     .ignoresSafeArea(.container, edges: .bottom)
                     .zIndex(inPlace ? 1 : 0)
-                page
-                    .modifier(DrawerPageMotion(drawer: drawer, width: width, inPlace: inPlace))
+                if history {
+                    page
+                        .allowsHitTesting(!drawer.isOut)
+                        .accessibilityHidden(drawer.isOut)
+                        .overlay { HistoryVeil(drawer: drawer) }
+                } else {
+                    page.modifier(DrawerPageMotion(drawer: drawer, width: width, inPlace: inPlace))
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
             .background { backdrop.ignoresSafeArea() }
@@ -197,12 +221,29 @@ struct AssistantDrawerLayout<Sidebar: View, Page: View>: View {
             #endif
             .background { DrawerTabBarProbe(drawer: drawer) }
             .onAppear {
-                drawer.width = width
+                drawer.width = travel
                 drawer.inPlace = inPlace
+                drawer.history = history
+                drawer.reduceMotion = reduceMotion
             }
-            .onChange(of: width) { drawer.width = width }
+            .onChange(of: travel) { drawer.width = travel }
+            .onChange(of: history) { drawer.history = history }
+            .onChange(of: reduceMotion) { drawer.reduceMotion = reduceMotion }
             .onChange(of: inPlace) { drawer.inPlace = inPlace }
         }
+    }
+}
+
+/// Only the material follows every drag update, never the transcript or the list of conversations.
+private struct HistoryVeil: View {
+    let drawer: AssistantDrawer
+
+    var body: some View {
+        PhoneHistoryGlass()
+            .ignoresSafeArea()
+            .opacity(drawer.progress)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -387,7 +428,9 @@ private struct DrawerSidebarHost<Content: View>: UIViewControllerRepresentable {
         if drawer.sidebarView !== c.host.view { drawer.sidebarView = c.host.view }
     }
 
-    private var root: AnyView { AnyView(content.accessibilityIdentifier("assistant-sidebar")) }
+    private var root: AnyView {
+        AnyView(content.accessibilityElement(children: .contain).accessibilityIdentifier("assistant-sidebar"))
+    }
 }
 
 /// The page pushed aside: a card with rounded corners, a shadow and (dark mode) an edge line, dimmed; a tap on
@@ -509,8 +552,11 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
             #endif
             if drawer.isOpen {
                 mode = .drawer
-                // A conversation in the sidebar swipes left to Archive: from its row the drag is the row's.
-                if dx < 0, abs(dx) > abs(dy), Self.onSwipeRow(at: start, in: view) { return refused("a row's swipe") }
+                // A full-screen history row owns both revealing and closing its native swipe action.
+                // Other drawers only yield the leftward reveal, as before.
+                if (dx < 0 || drawer.history), abs(dx) > abs(dy), Self.onSwipeRow(at: start, in: view) {
+                    return refused("a row's swipe")
+                }
                 return AssistantDrawer.takes(dx: dx, dy: dy, isOpen: true) ? true : refused("direction")
             }
             // Within 45° of horizontal: steeper is the page's own scrolling.
@@ -807,11 +853,14 @@ struct AssistantSidebar: View {
     @Environment(\.shell) private var shell
     #if os(iOS)
     @Environment(\.duoRegularWindow) private var duoRegularWindow
+    @Environment(\.duoExpandedSafeBottom) private var duoExpandedSafeBottom
     /// True only when rendered as a regular-width sidebar column (unfolded Duo / iPad); strictly false on compact
     /// phone drawers and Duo outer folded cover screens so compact keeps `origin/main` verbatim.
     private var isDuoRegularSidebar: Bool { duoRegularWindow && drawer == nil }
+    private var duoLandscapeSafeBottom: CGFloat? { isDuoRegularSidebar ? duoExpandedSafeBottom : nil }
     #else
     private var isDuoRegularSidebar: Bool { false }
+    private var duoLandscapeSafeBottom: CGFloat? { nil }
     #endif
     var current: SessionKey?
     var open: (SessionKey) -> Void
@@ -904,7 +953,9 @@ struct AssistantSidebar: View {
         #endif
         // Each part erased (#36129): unoptimized, `body` kept a slot for every part's whole type, whichever it shows.
         switch part {
-        case .whole: whole
+        case .whole:
+            if shell?.phoneChats == true { history.stackSegment() }
+            else { whole }
         #if os(iOS)
         case .header: unifiedHeader.stackSegment()
         case .main: unifiedMain.stackSegment()
@@ -935,6 +986,167 @@ struct AssistantSidebar: View {
         guard filings.shows(model) else { return ui.feed.filings(.init()) }
         return ui.feed.filings(.init(chats: filings.filedChats, moving: Set(filings.pending.keys)))
     }
+
+    /// The phone trial uses the same conversation actions, search owner and presenters. Nothing here picks a
+    /// destination: the main row is a conversation, and pinned chats are ordinary chats in a different order.
+    private var history: some View {
+        let out = drawer?.isOut == true
+        let all = shownConversations
+        let main = model.assistantMain
+        return VStack(spacing: Theme.Space.s) {
+            HStack(spacing: Theme.Space.xs) {
+                mainButton(main.flatMap { model.session($0) }, key: main, selected: current == main && main != nil, drawsShade: false)
+                if let openSettings {
+                    footButton(Theme.Icon.settings, label: String(localized: "Settings"), id: "sidebar-settings", action: openSettings)
+                }
+                Button { drawer?.close() } label: { ShellCircleLabel(symbol: Theme.Icon.close) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close Sidebar")
+                    .accessibilityIdentifier("assistant-drawer-close")
+            }
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.top, Theme.Space.s)
+            .shellTopBarScaled()
+            List {
+                Group {
+                    if model.showsAssistantSwitcher, let manager = model.currentAssistant {
+                        AssistantSwitcherHeader(manager: manager, nameFont: Theme.Font.bodyStrong, openSettings: showSettings)
+                            .padding(.horizontal, Theme.Space.m)
+                    }
+                    if model.isMultiHub {
+                        HubSwitcher(compact: true, fitsWidth: true).tapTargetHeight().padding(.horizontal, Theme.Space.m)
+                    }
+                    if ui.query.isEmpty {
+                        historyRows(all).stackSegment()
+                        viewAllChatsRow
+                    } else {
+                        results(searchRows(all).filter { $0.session.key != main && $0.session.sessionID != model.assistantConfig?.backgroundSupervisor },
+                                inHistory: true)
+                            .stackSegment()
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: Theme.Space.l, bottom: 0, trailing: Theme.Space.l))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            .listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, 0)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            shellFooter
+        }
+        .modifier(AssistantSidebarPresenters(ui: ui, open: open))
+        .modifier(AskChatSearch(ui: ui))
+        .task(id: AssistantTaskChatsStore.readKey(out: out, group: model.hub?.group, manager: model.assistantManagerID,
+                                                  conversations: all.count)) { if out { await taskChats.refresh(model.api) } }
+        .onChange(of: out) { _, visible in
+            if !visible { ui.resetSearch(); searching = false }
+        }
+        .onChange(of: model.conversationOrderScope) { ui.resetSearch(); searching = false }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { drawer?.close() }
+    }
+
+    @ViewBuilder private func historyRows(_ all: [Session]) -> some View {
+        let rows = AssistantSidebarGroups.history(all, main: model.assistantMain, pins: model.pinnedConversationIDs,
+                                                   background: model.assistantConfig?.backgroundSupervisor,
+                                                   order: model.conversationOrder, tasks: taskChats.known(on: model.api),
+                                                   includeTasks: model.recentTaskChats)
+        if !rows.pinned.isEmpty {
+            historyHeading(Text("Pinned [Conversation Pins]"))
+            ForEach(rows.pinned) { row($0, historySection: .pinned) }
+        }
+        if !rows.recent.isEmpty {
+            historyHeading(Text("Chats [Phone Chat History]"))
+                .padding(.top, rows.pinned.isEmpty ? Theme.Space.flush : Theme.Space.section)
+            ForEach(rows.recent) { row($0, historySection: .chats) }
+        }
+    }
+
+    private func historyHeading(_ title: Text) -> some View {
+        title.font(Theme.Font.bodyStrong)
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, Theme.Space.m)
+            .padding(.vertical, Theme.Sidebar.rowPadding)
+            .scaledFrame(maxWidth: .infinity, minHeight: Theme.Sidebar.row, alignment: .leading)
+            .padding(.bottom, Theme.Space.xs)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// A phone history result keeps the same pin semantics as its row, even when found by search.
+    /// A row never changes the meaning of an already exposed swipe.
+    private enum HistorySection { case pinned, chats }
+
+    private func commandTarget(_ row: Session, in section: HistorySection?) -> (@MainActor () -> Session?)? {
+        guard let section else { return { row } } // Regular sidebar only.
+        #if os(iOS)
+        return historyTarget(row, section: section)
+        #else
+        return nil
+        #endif
+    }
+
+    /// A stale menu must not recreate a removed destination or move a newly regrouped conversation.
+    private func historyGroupRequest(_ row: Session, current: @escaping @MainActor () -> Session?) -> ConversationGroupRequest {
+        let groups = model.sidebarConversationGroups
+        let membership = model.sidebarGroupTag(for: row).map(ExactText.init)
+        return ConversationGroupRequest { [weak model, taskChats] in
+            guard let model, let latest = current(), !model.isConversationGroupWritePending,
+                  model.canEditConversationGroup(latest, tasks: taskChats.known(on: model.api)),
+                  model.sidebarConversationGroups == groups,
+                  model.sidebarGroupTag(for: latest).map(ExactText.init) == membership else { return nil }
+            return latest
+        }
+    }
+
+    #if os(iOS)
+    private func historyTarget(_ row: Session, section: HistorySection) -> (@MainActor () -> Session?)? {
+        guard let scope = model.phoneChats.scope, let hub = model.hub, let shell,
+              Self.canManageHistory(row, section: section, on: hub, in: scope, model: model, shell: shell) else { return nil }
+        let key = row.key
+        let generation = hub.live.generation
+        let query = ui.query
+        let current: @MainActor () -> Session? = { [weak model, weak shell, weak ui, weak hub] in
+            guard let model, let shell, let hub, model.hub === hub, hub.live.generation == generation, ui?.query == query,
+                  let latest = model.latest(key), latest.key == key, latest.sourceInstanceID == row.sourceInstanceID,
+                  latest.startedAt == row.startedAt, latest.sourceThreadID == row.sourceThreadID,
+                  Self.canManageHistory(latest, section: section, on: hub, in: scope, model: model, shell: shell) else { return nil }
+            return latest
+        }
+        return current() == nil ? nil : current
+    }
+
+    private static func canManageHistory(_ row: Session, section: HistorySection, on hub: HubLink, in scope: PhoneChatResume.Scope,
+                                         model: AppModel, shell: ShellState) -> Bool {
+        let id = row.sessionID
+        guard shell.phoneChats, model.usesPhoneChats, model.phoneChats.scope == scope,
+              model.phoneChatScope == scope, hub.group == scope.group, row.key.group == scope.group,
+              !model.rostersKept.contains(scope.group), model.assistantConfig != nil,
+              model.connection.networkUp, model.connection.shown == .online, hub.live.state == .connected, !hub.live.stalled,
+              !hub.isAwaitingHello, hub.surfaceCapabilitiesConfig == hub.config, !hub.hello.readOnly,
+              row.assistant, row.canSend, !row.unlisted, !row.inSpace, !row.isAsideChat,
+              row.archived != true, row.deleted != true, !model.isDeletedConversation(row.key),
+              !id.isEmpty, row.key != model.assistantMain, id != model.assistantConfig?.main, !model.isBackgroundSupervisor(id),
+              !model.isConversationPinPending(id), !model.isConversationGroupWritePending else { return false }
+        switch section {
+        case .pinned:
+            guard model.conversationPinsSupported, model.isConversationPinned(id) else { return false }
+        case .chats:
+            // An optimistic unpin can move a row here before the server has accepted it. A hub without
+            // pin support still supports archiving an ordinary conversation.
+            guard !model.isConversationPinned(id) else { return false }
+        }
+        let openedFor = model.assistantItemManagers[row.key]
+        guard let roster = model.managerRoster else {
+            return model.managerRosterUnsupported.contains(scope.group) && model.assistantManagerID == nil
+                && row.manager == nil && openedFor == nil
+        }
+        guard let current = model.currentAssistant, current.online, !current.id.isEmpty else { return false }
+        return current.id == scope.assistant && current.id == (row.manager ?? roster.defaultID)
+            && (openedFor == nil || openedFor == current.id)
+    }
+    #endif
 
     @ViewBuilder private var whole: some View {
         let out = drawer?.isOut ?? true
@@ -1226,7 +1438,7 @@ struct AssistantSidebar: View {
                 duoGridMoreMenu(knowledgeInGrid: showsKnowledgeInGrid)
             }
             .padding(.horizontal, Theme.Space.xxs)
-            .padding(.top, Theme.Space.xxs)
+            .padding(.top, Theme.Space.xs)
             .padding(.bottom, Theme.Space.s)
             Divider()
                 .padding(.horizontal, Theme.Space.s)
@@ -1246,28 +1458,21 @@ struct AssistantSidebar: View {
             action()
         } label: {
             VStack(spacing: Theme.Space.xxs) {
-                ZStack(alignment: .topTrailing) {
-                    Theme.Icon.image(symbol)
-                        .resizable()
-                        .scaledToFit()
-                        .fontWeight(.regular)
-                        .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .scaledFrame(width: Theme.Size.iconXS, height: Theme.Size.iconXS)
-                        .padding(.horizontal, Theme.Space.xs)
-                        .padding(.top, Theme.Space.xxs)
-                    if let badge, badge > 0 {
-                        Text("\(badge)")
-                            .font(Theme.Font.labelStrong)
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.accent)
-                            .padding(.horizontal, Theme.Space.xs)
-                            .padding(.vertical, Theme.Space.xxs)
-                            .scaledFrame(minWidth: Theme.Size.badge)
-                            .background(Theme.accentTint, in: Capsule())
-                            .overlay(Capsule().stroke(UnifiedSidebar.columnColor, lineWidth: Theme.Size.lineMedium))
-                            .offset(x: Theme.Space.s, y: -Theme.Space.xs)
+                Theme.Icon.image(symbol)
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.regular)
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .scaledFrame(width: Theme.Size.iconXS, height: Theme.Size.iconXS)
+                    .scaledFrame(width: Theme.Size.well, height: Theme.Size.iconL, alignment: .bottom)
+                    .overlay(alignment: .topTrailing) {
+                        if let badge, badge > 0 {
+                            TabBarCount(count: badge, ring: UnifiedSidebar.columnColor)
+                                .tabBarBadgeSpot()
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
-                }
                 Text(title)
                     .font(selected ? Theme.Font.labelMedium : Theme.Font.label)
                     .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.75))
@@ -1275,7 +1480,8 @@ struct AssistantSidebar: View {
                     .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, Theme.Space.xs)
+            .padding(.top, Theme.Space.s)
+            .padding(.bottom, Theme.Space.xs)
             .scaledFrame(minHeight: Theme.Sidebar.row)
             .background {
                 if selected {
@@ -1302,7 +1508,7 @@ struct AssistantSidebar: View {
             if let onMachines {
                 Button { onMachines() } label: { Label(String(localized: "Resources"), systemImage: Theme.Icon.machines) }
             }
-            if let openHealth, hasHealth, showsEntry("health") {
+            if let openHealth, hasHealth, showsHealth() {
                 Button { openHealth() } label: { Label(String(localized: "Health"), systemImage: Theme.Icon.health) }
             }
             if let openStarred, StarredStore.shared.count != nil, showsEntry("starred") {
@@ -1522,8 +1728,6 @@ enum AssistantSidebarPart {
     var pickedSettings = false
     /// Whether the inline folded More pages section is expanded in the sidebar.
     var morePagesOpen = false
-    /// Conversation tag groups collapsed by the user in the sidebar.
-    var foldedTagGroups: Set<ExactText> = []
     /// Where the Sidebar layout's list rows start in its column (the list's own margin and the rows' inset), measured on
     /// the Pages heading: its head and the main conversation start there too, so the marks of the head, the main row and
     /// the places stand on one line (#4206). nil until the list is laid out. Written only through `placeRows(at:)`.
@@ -1549,6 +1753,9 @@ enum AssistantSidebarPart {
     #endif
     var ending: Session?
     var renaming: Session?
+    var creatingGroupFor: ConversationGroupRequest?
+    /// Conversation tag groups collapsed by the user in the sidebar (shared across iOS and visionOS).
+    var foldedTagGroups: Set<ExactText> = []
     var showArchived = false
     /// The conversation picked in Archived, Auto conversations or Search: opened when its sheet has gone.
     var picked: SessionKey?
@@ -1600,13 +1807,62 @@ private struct AskChatSearch: ViewModifier {
     }
 }
 
-/// Instant Pin / Unpin context-menu items shared by `AssistantSidebar` and `AutoConversationsView` (#44826).
-/// Callers guard against main chat, background supervisor, and outside directions.
-/// On legacy hubs without conversation pins support, falls back to instant pin/unpin via legacy direction lead
-/// endpoints so older hubs remain usable without extra role-management dialogs.
+/// Commands for a conversation row. Resolve a live target at the point of use, including after
+/// the archive task starts. An expired menu must never fall back to a different conversation.
+@MainActor enum ConversationCommand {
+    case rename(Binding<Session?>, current: @MainActor () -> Session?)
+    case archive(AppModel, role: ButtonRole? = nil, current: @MainActor () -> Session?)
+
+    var target: Session? {
+        switch self {
+        case .rename(_, let current), .archive(_, _, let current): current()
+        }
+    }
+}
+
+extension AssistantSidebar {
+    /// The conversation row owns these native menu rows even when the phone header presents them.
+    @ViewBuilder static func row(for command: ConversationCommand) -> some View {
+        switch command {
+        case .rename(let renaming, _):
+            Button("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit) {
+                if let current = command.target { renaming.wrappedValue = current }
+            }
+        case .archive(let model, let role, _):
+            Button("Archive", systemImage: Theme.Icon.archive, role: role) {
+                Task {
+                    guard let current = command.target else { return }
+                    await model.archiveConversation(current.key, true)
+                }
+            }
+        }
+    }
+}
+
+/// The same Pin / Unpin actions serve the sidebar, All Chats and the opt-in phone header.
+/// Ordinary menus keep the legacy direction fallback. A phone request is for a specific pin operation only:
+/// a stale swipe must never turn into Pin or a change of direction ownership.
 struct ConversationRoleMenuItems: View {
     @Environment(AppModel.self) private var model
     let session: Session
+    var request: PinRequest? = nil
+
+    struct PinRequest {
+        let wasPinned: Bool
+        var unpinID = "conversation-menu-unpin"
+        let current: @MainActor () -> Session?
+    }
+
+    private var target: Session? {
+        guard let request else { return session }
+        guard let latest = request.current(), latest.key == session.key,
+              model.conversationPinsSupported, !model.isConversationGroupWritePending,
+              !model.isConversationPinPending(latest.sessionID),
+              model.isConversationPinned(latest.sessionID) == request.wasPinned,
+              request.wasPinned || model.conversationPinsOrthogonal || !model.assistantLeaders.contains(latest.sessionID)
+        else { return nil }
+        return latest
+    }
 
     /// Pure decision rule for whether a conversation row offers `Pin` or `Unpin` and which hub endpoint runs.
     nonisolated enum Action: Equatable, Sendable {
@@ -1642,14 +1898,20 @@ struct ConversationRoleMenuItems: View {
             pinsSupported: model.conversationPinsSupported,
             orthogonal: model.conversationPinsOrthogonal
         )
-        if isPinned {
+        if request != nil && (target == nil || action == .legacyUnpin || action == .legacyPin) {
+            // A phone action is tied to a specific pin state, never to a direction transition.
+            EmptyView()
+        } else if isPinned {
             Button {
-                Task { await model.unpinConversation(session.sessionID) }
+                Task {
+                    guard let target else { return }
+                    await model.unpinConversation(target.sessionID)
+                }
             } label: {
                 Label("Unpin [Conversation Pins]", systemImage: Theme.Icon.unpin)
             }
             .disabled(pending)
-            .accessibilityIdentifier("conversation-menu-unpin")
+            .accessibilityIdentifier(request?.unpinID ?? "conversation-menu-unpin")
         } else if action == .legacyUnpin {
             Button {
                 Task { await model.setDirectionLead(session.sessionID, false) }
@@ -1660,7 +1922,10 @@ struct ConversationRoleMenuItems: View {
             .accessibilityIdentifier("conversation-menu-unpin")
         } else if action == .pin {
             Button {
-                Task { await model.pinConversation(session.sessionID, machineID: session.machineID) }
+                Task {
+                    guard let target else { return }
+                    await model.pinConversation(target.sessionID, machineID: target.machineID)
+                }
             } label: {
                 Label("Pin [Conversation Pins]", systemImage: Theme.Icon.pin)
             }
@@ -1692,6 +1957,7 @@ struct AssistantSidebarPresenters: ViewModifier {
         .confirmClose(Bindable(ui).ending)
         .confirmPermanentDelete(ui.deleting)
         .renameSessionAlert(Bindable(ui).renaming)
+        .newConversationGroupAlert(Bindable(ui).creatingGroupFor)
         // Tasks over the drawer: a conversation picked in one opens once its sheet is gone, so the sheet's dismissal and
         // the drawer's closing never run together (docs/design/sidebar-navigation.md).
         .sheet(item: Bindable(ui).autoList, onDismiss: openPicked) { route in
@@ -1994,7 +2260,7 @@ extension AssistantSidebar {
 
     #if os(iOS) && canImport(PersonaNavigationSchedules)
     @ViewBuilder private func shellSyncedPages(openInbox: @escaping () -> Void, onMachines: @escaping () -> Void) -> some View {
-        let extensionPlaces = onOpenExtension == nil ? [] : ExtensionSlots.shared.pages
+        let extensionPlaces = sidebarExtensionPlaces
         let extensionByID = Dictionary(extensionPlaces.map { (SidebarNavigationCatalog.extensionID(for: $0), $0) }, uniquingKeysWith: { first, _ in first })
         let available = SidebarNavigationCatalog.availablePages(
             hasMessages: openMessages != nil,
@@ -2123,6 +2389,14 @@ extension AssistantSidebar {
         #endif
     }
 
+    /// Extension places this sidebar exposes: all of them when it can open extension routes, otherwise only the
+    /// official Health home slot backing the merged Health row.
+    private var sidebarExtensionPlaces: [ExtensionUIPlace] {
+        if onOpenExtension != nil { return ExtensionSlots.shared.pages }
+        guard openHealth != nil, hasHealth else { return [] }
+        return ExtensionSlots.shared.pages.filter { HealthPlaceRouteResolver.isHealthExtensionHomeSlot($0) }
+    }
+
     /// Fixed rows and the compact drawer live outside the editable page catalog.
     private func showsEntry(_ key: String) -> Bool {
         #if os(iOS) && canImport(PersonaNavigationSchedules)
@@ -2130,8 +2404,24 @@ extension AssistantSidebar {
         return SidebarNavigationCatalog.showsEntry(
             key,
             omitting: nav.snapshot.sidebarOmitted,
-            enabling: nav.effectiveSidebarEnabled(features: model.hubFeatures)
+            enabling: nav.effectiveSidebarEnabled(features: model.hubFeatures),
+            healthExtensionBacked: SidebarNavigationCatalog.hasHealthExtensionHomeSlot(in: sidebarExtensionPlaces),
+            arrangement: nav.confirmedArrangement
         )
+        #else
+        true
+        #endif
+    }
+
+    /// Whether a fixed Health row is offered, honoring extension-backed defaults and explicit hidden placements.
+    private func showsHealth() -> Bool {
+        #if os(iOS) && canImport(PersonaNavigationSchedules)
+        guard showsEntry("health") else { return false }
+        let nav = SidebarNavigationController.shared
+        if SidebarNavigationCatalog.hasHealthExtensionHomeSlot(in: sidebarExtensionPlaces) {
+            return SidebarNavigationCatalog.healthExtensionVisibility(in: nav.confirmedArrangement) != .hidden
+        }
+        return nav.confirmedArrangement.visibility(of: SidebarNavigationCatalog.health) != .hidden
         #else
         true
         #endif
@@ -2149,7 +2439,7 @@ extension AssistantSidebar {
                 action(String(localized: "Scheduled Tasks"), Theme.Icon.schedule, run: openRoutines)
             }
             if showsEntry("kb") { action(String(localized: "Knowledge"), Theme.Icon.knowledge, run: openKnowledge) }
-            if let openHealth, hasHealth, showsEntry("health") { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", run: openHealth) }
+            if let openHealth, hasHealth, showsHealth() { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", run: openHealth) }
             extensionRows
         }
     }
@@ -2387,7 +2677,7 @@ extension AssistantSidebar {
             if let pick { pick() } else if let key { open(key) } else { newConversation() }
         } label: {
             HStack(spacing: Theme.Sidebar.gap) {
-                if treeCounts != nil {
+                if treeCounts != nil || shell?.phoneChats == true {
                     PersonaAvatar(size: Theme.Sidebar.glyph)
                         .overlay { if running { WorkingArc(size: Theme.Sidebar.glyphColumn) } }
                         .scaledFrame(width: Theme.Sidebar.glyphColumn)
@@ -2398,8 +2688,9 @@ extension AssistantSidebar {
                         .scaledFrame(width: Theme.Sidebar.glyph, height: Theme.Sidebar.glyph)
                         .scaledFrame(width: Theme.Sidebar.glyphColumn)
                 }
-                Text("Main Chat").font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
+                Text("Main Chat").font(shell?.phoneChats == true ? Theme.Font.heading : Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
                     .layoutPriority(treeCounts == nil ? 0 : 1)
+                if shell?.phoneChats == true, selected { ThemedIcon(Theme.Icon.done).foregroundStyle(Theme.accent) }
                 Spacer(minLength: 0)
                 if let treeCounts, let counts {
                     SidebarConversationAttention(counts: treeCounts, label: counts)
@@ -2604,7 +2895,7 @@ extension AssistantSidebar {
         let filed = shownFilings
         let chats = AssistantSidebarGroups.chats(all, model: model, tasks: taskChats.known(on: model.api), open: attentionOpen,
                                                  filedChats: filed.chats, keeps: filed.moving.union(current.map { [$0] } ?? []),
-                                                 includeGroups: isDuoRegularSidebar)
+                                                 includeGroups: true)
         let directions = chats.directions
         if !directions.isEmpty {
             let directionIDs = directions.map(\.id)
@@ -2668,9 +2959,9 @@ extension AssistantSidebar {
         }
         // Pinned conversations sit directly after Main (orthogonal mode) or after Directions (legacy mode), hidden when empty (#31269, #32533).
         pinnedSection(chats.pinned, outside: chats.pinnedOutside, tree: tree).stackSegment()
-        // Colored conversation tag groups (aligned with Web `SidebarTagGroups.tsx`), expanded regular width only.
-        if isDuoRegularSidebar, !chats.groups.isEmpty {
-            tagGroupsSection(chats.groups).stackSegment()
+        // Colored conversation tag groups (`ConversationGroups`, aligned with Web `SidebarTagGroups.tsx`, #45539).
+        if !chats.groups.isEmpty {
+            tagGroupsSection(chats.groups, tree: tree).stackSegment()
         }
         let sections = chats.sections
         // A segment of its own (#28975): unoptimized, every slot of the list's chain above holds a copy of what is here,
@@ -2695,7 +2986,7 @@ extension AssistantSidebar {
     }
 
     /// Renders colored collapsible conversation tag groups (`ConversationGroups`, aligned with Web `SidebarTagGroups.tsx`).
-    @ViewBuilder private func tagGroupsSection(_ groups: [ConversationGroups.Section]) -> some View {
+    @ViewBuilder private func tagGroupsSection(_ groups: [ConversationGroups.Section], tree: DirectionTree?) -> some View {
         ForEach(groups) { section in
             let folded = ui.foldedTagGroups.contains(section.id)
             let tint = Self.tagGroupColor(section.group.color)
@@ -2731,7 +3022,7 @@ extension AssistantSidebar {
             .accessibilityIdentifier("sidebar-tag-group-\(section.group.tag)")
             if !folded {
                 ForEach(section.sessions) { session in
-                    row(session, named: nil, drawsShade: true)
+                    conversationRow(session, tree: tree)
                 }
             }
         }
@@ -2854,7 +3145,7 @@ extension AssistantSidebar {
         return AssistantSearchMerge.rows(local: local, answer: answer, known: all + model.archivedConversations)
     }
 
-    @ViewBuilder private func results(_ hits: [AssistantSearchMerge.Row]) -> some View {
+    @ViewBuilder private func results(_ hits: [AssistantSearchMerge.Row], inHistory: Bool = false) -> some View {
         if hits.isEmpty {
             VStack(spacing: Theme.Space.sm) {
                 ThemedIcon(Theme.Icon.search).font(Theme.Font.title).foregroundStyle(.tertiary)
@@ -2870,7 +3161,11 @@ extension AssistantSidebar {
                     .padding(.horizontal, Theme.Space.m)
                     .accessibilityIdentifier("sidebar-search-partial")
             }
-            ForEach(hits) { r in row(r.session, named: model.directionNames[r.session.sessionID], said: r.hit) }
+            ForEach(hits) { r in
+                let id = r.session.sessionID
+                let section: HistorySection? = inHistory ? (model.isConversationPinned(id) ? .pinned : .chats) : nil
+                row(r.session, named: model.directionNames[id], said: r.hit, historySection: section)
+            }
         }
     }
 
@@ -3073,12 +3368,20 @@ extension AssistantSidebar {
     /// `leaderOrder`: the visible pinned direction ids (#26887): its menu moves it up and down among Directions.
     private func row(_ s: Session, named: String? = nil, drawsShade: Bool = true, said: AssistantSearchAnswer.Hit? = nil,
                      among: [String]? = nil, leaderOrder: [String]? = nil,
-                     conversationNode: DirectionTree.Direction? = nil) -> some View {
+                     conversationNode: DirectionTree.Direction? = nil, historySection: HistorySection? = nil) -> some View {
         let selected = s.key == current
         let isMain = s.key == model.assistantMain
         // The main conversation and the hub's built-in background supervisor (#5083) stay: no Archive, Pin or End.
         let builtIn = model.isBackgroundSupervisor(s.sessionID)
         let kept = isMain || builtIn
+        // Both entry points use the same captured target. A request that has gone stale never
+        // falls back to the session the row happened to represent when the gesture began.
+        let target = kept && historySection != nil ? nil : commandTarget(s, in: historySection)
+        let archive = Group {
+            if !kept, let target {
+                Self.row(for: .archive(model, current: target))
+            }
+        }
         let title = isMain ? String(localized: "Main Chat") : named ?? (s.title.isEmpty || s.title == "Claude Code" ? String(localized: "New Chat [Quick Actions ea4b29]") : s.title)
         let preview = s.lastText.map { Fmt.plain($0).replacingOccurrences(of: "\n", with: " ") } ?? ""
         let isDirection = model.assistantLeaders.contains(s.sessionID)
@@ -3167,11 +3470,14 @@ extension AssistantSidebar {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(isMain ? "sidebar-main" : "sidebar-conversation")
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            if !kept {
-                Button { Task { await model.archiveConversation(s.key, true) } } label: {
-                    Label("Archive", systemImage: Theme.Icon.archive)
+            // The section owns the swipe. A pin that cannot be changed must never expose Archive.
+            if historySection == .pinned {
+                if let target {
+                    let request = ConversationRoleMenuItems.PinRequest(wasPinned: true, unpinID: "sidebar-history-unpin", current: target)
+                    ConversationRoleMenuItems(session: s, request: request).tint(Theme.accent)
                 }
-                .tint(Theme.accent)
+            } else {
+                archive.tint(Theme.accent)
             }
         }
         .background { if !kept { SwipeRowMark() } } // the drawer leaves a drag to the left on it to the row
@@ -3182,13 +3488,30 @@ extension AssistantSidebar {
             }
             if isMain { MainConversationMenu(key: s.key) } // Compact context, New Main Chat… (#1762)
             if !kept {
-                ConversationRoleMenuItems(session: s)
-            }
-            if !isMain {
-                Button { ui.renaming = s } label: { Label("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit) }
-                if !builtIn {
-                    Button { Task { await model.archiveConversation(s.key, true) } } label: { Label("Archive", systemImage: Theme.Icon.archive) }
+                if let historySection {
+                    // A stale menu must not silently switch to the regular sidebar's legacy action.
+                    if let target {
+                        let request = ConversationRoleMenuItems.PinRequest(wasPinned: historySection == .pinned, current: target)
+                        ConversationRoleMenuItems(session: s, request: request)
+                    }
+                } else {
+                    ConversationRoleMenuItems(session: s)
                 }
+                if let target {
+                    let request: ConversationGroupRequest? = historySection == nil ? nil : historyGroupRequest(s, current: target)
+                    ConversationGroupMenuItems(session: s, tasks: taskChats.known(on: model.api), historyRequest: request) {
+                        ui.creatingGroupFor = $0
+                    }
+                }
+            }
+            if !isMain, let target {
+                if historySection == nil || s.canRename {
+                    Self.row(for: .rename(Bindable(ui).renaming, current: {
+                        guard let current = target(), historySection == nil || current.canRename else { return nil }
+                        return current
+                    }))
+                }
+                archive
             }
             if !kept, let among { ConversationOrderMenu(id: s.sessionID, shown: among) }
             if !kept, let leaderOrder { LeaderOrderMenu(id: s.sessionID, shown: leaderOrder) }
@@ -3353,7 +3676,7 @@ extension AssistantSidebar {
         }
         .font(Theme.Font.secondary)
         .padding(.leading, Theme.Space.s)
-        .background(Theme.Fill.well, in: .capsule)
+        .background(shell?.phoneChats == true ? Color.clear : Theme.Fill.well, in: .capsule)
     }
 
     /// Persona's face and name with where it runs (a tap: its profile), Settings on the right (the tab bar is hidden while
@@ -3379,7 +3702,7 @@ extension AssistantSidebar {
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, isDuoRegularSidebar ? Theme.Space.l : Theme.Space.xl)
-            .scaledFrame(height: isDuoRegularSidebar ? Theme.Size.avatar : Theme.Size.avatarL)
+            .scaledFrame(height: isDuoRegularSidebar ? Theme.Size.tapTarget : Theme.Size.avatarL)
             .background(Theme.accent, in: .capsule)
             .contentShape(.capsule)
     }
@@ -3390,7 +3713,7 @@ extension AssistantSidebar {
             ThemedIcon(symbol)
                 .font(Theme.Font.heading)
                 .foregroundStyle(ink)
-                .tapTargetFrame(drawn: Theme.Size.avatarL)
+                .tapTargetFrame(drawn: isDuoRegularSidebar ? Theme.Size.tapTarget : Theme.Size.avatarL)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
@@ -3423,7 +3746,12 @@ extension AssistantSidebar {
             .accessibilityIdentifier("sidebar-new")
             .layoutPriority(1) // offered the row's room before the spacer, so the name shows wherever it fits
             Spacer(minLength: Theme.Space.s)
-            if part == .footer, let openSettings {
+            if shell?.phoneChats == true {
+                drawerSearch
+                    .frame(minWidth: Theme.Size.box120)
+                    .padding(.horizontal, Theme.Space.s)
+                    .surface(in: .capsule)
+            } else if part == .footer, let openSettings {
                 // The Sidebar layout's foot (#4206, the owner): Search and Settings in one Liquid Glass capsule.
                 // Search is the column's one entry in the bottom thumb zone, over Persona's chats and Agents.
                 HStack(spacing: Theme.Space.flush) {
@@ -3450,7 +3778,11 @@ extension AssistantSidebar {
             }
         }
         .padding(.horizontal, isDuoRegularSidebar ? Theme.Space.m : Theme.Space.xl)
-        .padding(.vertical, isDuoRegularSidebar ? Theme.Space.s : Theme.Space.m)
+        .padding(.top, isDuoRegularSidebar ? Theme.Space.s : Theme.Space.m)
+        .padding(.bottom, DuoExpandedBottomLayout.sidebarFooterBottomPadding(
+            duoLandscapeSafeBottom: duoLandscapeSafeBottom,
+            isDuoRegularSidebar: isDuoRegularSidebar
+        ))
     }
 }
 
@@ -3767,6 +4099,22 @@ nonisolated enum AssistantSidebarGroups {
                  order: order, recentLimit: recentLimit).recent
     }
 
+    /// No direction or task hierarchy in Chats. Keep the user's order and the existing scheduled-chat policy;
+    /// an unanswered request always stays reachable, whatever opened its conversation.
+    static func history(_ all: [Session], main: SessionKey?, pins: [String], background: String?, order: [String],
+                        tasks: AssistantTaskChats, includeTasks: Bool) -> (pinned: [Session], recent: [Session]) {
+        let eligible = all.filter {
+            $0.key != main && $0.sessionID != background && $0.archived != true && $0.deleted != true && !$0.unlisted
+                && ($0.listedInAgents != true || $0.state == .needsYou)
+        }
+        let fixed = pinned(eligible, pinnedIDs: pins, leaders: [], main: main, background: background)
+        let used = Set(fixed.map(\.key))
+        let rest = eligible.filter {
+            !used.contains($0.key) && (includeTasks || $0.state == .needsYou || AutoConversations.source(of: $0, tasks: tasks) != .task)
+        }
+        return (fixed, ConversationOrder.sorted(rest, by: order))
+    }
+
     /// Recent's list before any limit: the chats `recent` describes, in the user's order, then by time.
     static func ordered(_ sessions: [Session], leaders: [String], pinned: [String] = [], main: SessionKey?, background: String?, tasks: AssistantTaskChats = .none,
                         withTasks: Bool = false, order: [String] = []) -> [Session] {
@@ -3881,7 +4229,7 @@ nonisolated enum AssistantSidebarGroups {
                       assistantMachine: model.assistantConfig?.machineID, open: open)
         f.recentLimit = recentLimit(placement: model.hub?.sidebarShellPlacements.sidebar?.limit)
         if includeGroups {
-            f.groups = model.assistantConfig?.sidebarGroups ?? []
+            f.groups = model.sidebarConversationGroups
         }
         f.running = Set(homes.lazy.filter(\.running).map(\.id))
         if f.orthogonal, let treeLeaders = model.directionTree?.leaders {

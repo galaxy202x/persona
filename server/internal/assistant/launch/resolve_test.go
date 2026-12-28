@@ -692,6 +692,75 @@ func TestResolveLegacyLauncherAliasAndSameExplicitChoices(t *testing.T) {
 	}
 }
 
+func TestSameExplicitChoicesAllowsClaudeTierAliasResolution(t *testing.T) {
+	claudeFacts := func(known bool) launch.LaunchFacts {
+		rt := domaintest.Ok(t, launch.NewRuntimeDeclBuilder(mustRuntime(t, "claude")).
+			WithProtocols(launch.NewProtocolList([]launch.Protocol{mustProtocol(t, "anthropic_messages")}), launch.ManagedYes()).
+			WithEfforts(launch.EffortWireCLIFlag(), launch.NewEffortList([]launch.Effort{launch.EffortLow(), launch.EffortHigh()})).
+			WithCapabilities(launch.NewModelFamilyList([]launch.ModelFamily{launch.ModelFamilyClaude()}), launch.FastSpeedUnsupported(), launch.ReadonlyEnforced()).
+			Build())
+		ch := domaintest.Ok(t, launch.NewChannelDeclBuilder(mustChannel(t, "native:claude"), launch.ChannelKindNative(), launch.ModelPolicyPassthrough()).
+			WithRuntime(mustRuntime(t, "claude")).
+			Build())
+		var pair launch.MachinePairOffer
+		if known {
+			offer := domaintest.Ok(t, launch.NewModelOfferBuilder(mustModelID(t, "claude-opus-5-5")).
+				WithFamily(launch.ModelFamilyClaude()).
+				WithAliases(launch.NewModelQueryList([]launch.ModelQuery{mustQuery(t, "opus")})).
+				Build())
+			pair = domaintest.Ok(t, launch.NewMachinePairOffer(mustRuntime(t, "claude"), mustChannel(t, "native:claude"), launch.CatalogStateKnown(), launch.NewModelOfferList([]launch.ModelOffer{offer})))
+		} else {
+			pair = domaintest.Ok(t, launch.NewMachinePairOffer(mustRuntime(t, "claude"), mustChannel(t, "native:claude"), launch.CatalogStateUnknown(), launch.NewModelOfferList(nil))).
+				WithRuntimeAliases(launch.NewModelQueryList([]launch.ModelQuery{mustQuery(t, "opus")}))
+		}
+		mf := domaintest.Ok(t, launch.NewMachineFactBuilder(mustMachine(t, "alpha"), launch.MachineStatusOnline(), launch.ReadinessKnown()).
+			WithDisplayName(mustLabel(t, "Alpha")).
+			WithInventory(
+				launch.NewRuntimeNameList([]launch.RuntimeName{mustRuntime(t, "claude")}),
+				launch.NewChannelNameList([]launch.ChannelName{mustChannel(t, "native:claude")}),
+				launch.NewChannelNameList(nil),
+			).
+			WithPairOffers(launch.NewMachinePairOfferList([]launch.MachinePairOffer{pair})).
+			Build())
+		emptyDefaults := domaintest.Ok(t, launch.NewDefaultsLayerBuilder().Build())
+		caller := domaintest.Ok(t, launch.NewCallerAuthority(launch.CapabilityFull(), opt.None[agentref.Ref](), launch.OutboundAllowed(), launch.PromptReadonlyDenied()))
+		return domaintest.Ok(t, launch.NewLaunchFactsBuilder().
+			WithDeclarations(
+				launch.NewRuntimeDeclList([]launch.RuntimeDecl{rt}),
+				launch.NewChannelDeclList([]launch.ChannelDecl{ch}),
+				launch.NewLauncherBindingList(nil),
+			).
+			WithMachines(launch.NewMachineFactList([]launch.MachineFact{mf})).
+			WithPresets(launch.NewPresetDeclList(nil)).
+			WithDefaults(emptyDefaults, emptyDefaults).
+			WithCaller(caller).
+			Build())
+	}
+	draftOpus := domaintest.Ok(t, launch.NewLaunchDraftBuilder().
+		WithPlacement(launch.NewPlacementMachine(mustMachine(t, "alpha"))).
+		WithExecution(domaintest.Ok(t, launch.NewExecutionDraftBuilder().
+			WithRuntime(mustRuntime(t, "claude")).
+			WithModel(mustQuery(t, "opus")).
+			Build())).
+		Build())
+	unresolved := domaintest.Ok(t, launch.Resolve(draftOpus, claudeFacts(false)))
+	resolved := domaintest.Ok(t, launch.Resolve(draftOpus, claudeFacts(true)))
+	if !unresolved.SameExplicitChoices(resolved) || !resolved.SameExplicitChoices(unresolved) {
+		t.Fatalf("expected SameExplicitChoices=true between alias opus and resolved claude-opus-5-5")
+	}
+	draftSonnet := domaintest.Ok(t, launch.NewLaunchDraftBuilder().
+		WithPlacement(launch.NewPlacementMachine(mustMachine(t, "alpha"))).
+		WithExecution(domaintest.Ok(t, launch.NewExecutionDraftBuilder().
+			WithRuntime(mustRuntime(t, "claude")).
+			WithModel(mustQuery(t, "claude-sonnet-5-5")).
+			Build())).
+		Build())
+	sonnet := domaintest.Ok(t, launch.Resolve(draftSonnet, claudeFacts(false)))
+	if unresolved.SameExplicitChoices(sonnet) || resolved.SameExplicitChoices(sonnet) {
+		t.Fatalf("expected SameExplicitChoices=false when tier changes from opus to sonnet")
+	}
+}
+
 func TestResolveReadonlyCapabilityFiltersSelectBestPair(t *testing.T) {
 	// Scenario: no model/space default runtime/channel; user asks for gemini-4-neon in readonly mode.
 	// agy+native:agy is native (rank 0) for gemini-4-neon, but agy cannot enforce readonly.

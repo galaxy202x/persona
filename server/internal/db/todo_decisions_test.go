@@ -58,6 +58,107 @@ func TestCommitTodoDecisionAnswer(t *testing.T) {
 	}
 }
 
+func TestValidateDecisionAnswerCommitWithImages(t *testing.T) {
+	at := time.Date(2026, 12, 28, 12, 0, 0, 123456000, time.UTC)
+	key := decisionAskPrefix + at.Format(time.RFC3339Nano)
+	askKey := "reply:" + at.Format(time.RFC3339Nano)
+
+	marshal := func(t *testing.T, v any) []byte {
+		t.Helper()
+		b, err := marshalSettingJSONB("assistant.acceptance", v)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		return b
+	}
+
+	t.Run("accepts image-only reply with empty relay_text and digest", func(t *testing.T) {
+		row := TodoDecisionRow{ID: "d-img", TodoID: "t1", AskID: key, Choice: "[1 image]", Source: DecisionManual, CreatedAt: at}
+		raw := marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "[1 image]",
+			"answer_receipt": map[string]any{
+				"choice": "[1 image]", "answer": "", "relay_text": "", "image_count": 1, "image_digest": "abc123", "delivery": "pending",
+			},
+		})
+		if _, err := validateDecisionAnswerCommit(row, raw, askKey, 1); err != nil {
+			t.Fatalf("expected valid image-only commit, got %v", err)
+		}
+	})
+
+	t.Run("accepts text+image reply where choice has image tag", func(t *testing.T) {
+		row := TodoDecisionRow{ID: "d-mix", TodoID: "t1", AskID: key, Choice: "Use blue header [2 images]", Source: DecisionManual, CreatedAt: at}
+		raw := marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "Use blue header [2 images]",
+			"answer_receipt": map[string]any{
+				"choice": "Use blue header [2 images]", "answer": "", "relay_text": "Use blue header", "image_count": 2, "image_digest": "def456", "delivery": "pending",
+			},
+		})
+		if _, err := validateDecisionAnswerCommit(row, raw, askKey, 2); err != nil {
+			t.Fatalf("expected valid text+image commit, got %v", err)
+		}
+	})
+
+	t.Run("rejects image reply missing digest or with non-empty option answer", func(t *testing.T) {
+		row := TodoDecisionRow{ID: "d-bad", TodoID: "t1", AskID: key, Choice: "[1 image]", Source: DecisionManual, CreatedAt: at}
+		noDigest := marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "[1 image]",
+			"answer_receipt": map[string]any{
+				"choice": "[1 image]", "answer": "", "relay_text": "", "image_count": 1, "image_digest": "", "delivery": "pending",
+			},
+		})
+		if _, err := validateDecisionAnswerCommit(row, noDigest, askKey, 1); !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("missing digest: got %v, want ErrTodoStateConflict", err)
+		}
+		withOption := marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "[1 image]",
+			"answer_receipt": map[string]any{
+				"choice": "[1 image]", "answer": "Option A", "relay_text": "", "image_count": 1, "image_digest": "abc123", "delivery": "pending",
+			},
+		})
+		if _, err := validateDecisionAnswerCommit(row, withOption, askKey, 1); !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("option+images: got %v, want ErrTodoStateConflict", err)
+		}
+		if _, err := validateDecisionAnswerCommit(row, marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "[1 image]",
+			"answer_receipt": map[string]any{
+				"choice": "[1 image]", "answer": "", "relay_text": "", "image_count": 1, "image_digest": "abc123", "delivery": "pending",
+			},
+		}), askKey, 2); !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("mismatched ctx image count: got %v, want ErrTodoStateConflict", err)
+		}
+		if _, err := validateDecisionAnswerCommit(row, marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "[1 image]",
+			"answer_receipt": map[string]any{
+				"choice": "[1 image]", "answer": "", "relay_text": "", "image_count": 1, "image_digest": "abc123", "delivery": "pending",
+			},
+		}), "", 0); !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("missing ctx reply images when image_count > 0: got %v, want ErrTodoStateConflict", err)
+		}
+	})
+
+	t.Run("keeps image-less validation strict", func(t *testing.T) {
+		row := TodoDecisionRow{ID: "d-plain", TodoID: "t1", AskID: key, Choice: "A", Source: DecisionManual, CreatedAt: at}
+		emptyRelay := marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "A",
+			"answer_receipt": map[string]any{
+				"choice": "A", "answer": "", "relay_text": "", "delivery": "pending",
+			},
+		})
+		if _, err := validateDecisionAnswerCommit(row, emptyRelay, "", 0); !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("image-less empty relay: got %v, want ErrTodoStateConflict", err)
+		}
+		strayDigest := marshal(t, map[string]any{
+			"asked_at": at, "accepted_at": at, "chosen": "A",
+			"answer_receipt": map[string]any{
+				"choice": "A", "answer": "A", "relay_text": "Selected A", "image_digest": "stray", "delivery": "pending",
+			},
+		})
+		if _, err := validateDecisionAnswerCommit(row, strayDigest, "", 0); !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("stray digest without image_count: got %v, want ErrTodoStateConflict", err)
+		}
+	})
+}
+
 func TestTodoDecisions(t *testing.T) {
 	d := open(t)
 	ctx := context.Background()

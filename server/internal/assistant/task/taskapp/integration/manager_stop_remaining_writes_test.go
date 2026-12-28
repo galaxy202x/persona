@@ -874,7 +874,7 @@ func TestManagerStopGatesExternalParkPRStatusClaim(t *testing.T) {
 	waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
 
 	postStopClaimWrites.Store(0)
-	code, body := resumeHTTPJSON(t, s1, http.MethodPost, "/api/v1/todos/"+todoID+"/evidence/refresh", map[string]any{"url": prURL})
+	code, body := resumeHTTPJSON(t, s1, http.MethodPost, "/api/v1/tasks/"+todoID+"/evidence/refresh", map[string]any{"url": prURL})
 	s1.Close()
 
 	if code != http.StatusServiceUnavailable {

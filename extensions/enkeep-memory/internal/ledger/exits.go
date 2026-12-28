@@ -58,7 +58,7 @@ func (s *State) keepResidentExportRuleWith(r *LedgerRule, st *store.State, asOf 
 	if r == nil || r.MergedInto != "" || strings.TrimSpace(r.EffectiveText()) == "" {
 		return false
 	}
-	if s.IsRuleTombstoned(r) {
+	if isRuleTombstonedWith(s, r, batch) {
 		return false
 	}
 	recallTier1 := RecallTier1Enabled()
@@ -66,6 +66,9 @@ func (s *State) keepResidentExportRuleWith(r *LedgerRule, st *store.State, asOf 
 		recallTier1 = batch.recallTier1
 	}
 	if !recallTier1 {
+		if isSupersededByLiveRuleWith(s, st, r.ID, batch) {
+			return false
+		}
 		if r.Status.StandingEligible() {
 			return true
 		}
@@ -213,12 +216,29 @@ func toResidentItemWithBatch(s *State, st *store.State, r *LedgerRule, asOfDay s
 	// diagnostics stay internal. Automatic-hard failures carry their exact shared reason; tombstone
 	// removals are reported separately by the carrier pre-filter as excluded/ledger_tombstoned.
 	switch standingDisqualifiedReason {
-	case entry.ExitReasonAutoHardSafetyBlocked, entry.ExitReasonAutoHardNoUserQuote:
+	case entry.ExitReasonAutoHardSafetyBlocked, entry.ExitReasonAutoHardNoUserQuote, entry.ExitReasonSupersededByAuthority:
 	default:
 		standingDisqualifiedReason = ""
 	}
 	hotEligible := s.hotSlotEligibleWith(r, st, asOfDay, pol, preserveCoreProfile, batch)
 
+	var privLookup entry.PrivacyLookup
+	var privExp map[string]string
+	var privRV int
+	if st != nil {
+		privRV = st.DomainRelabelVersion
+		if idx := st.PrivacyIndex(); !idx.Empty() {
+			privLookup, privExp = idx.Lookup, idx.Explicit
+		}
+	}
+	privTier, _ := ComputeRulePrivacyTier(r, privLookup, privRV, privExp)
+	demotedByConflict := isSupersededByLiveRuleWith(s, st, r.ID, batch)
+	var supersedesID string
+	var supersedesIDs []string
+	if r.MergedInto == "" && r.Status.Live() && !demotedByConflict && !isRuleTombstonedWith(s, r, batch) && ruleCanExertSupersessionWith(r, st, batch) {
+		supersedesID = r.PrimarySupersededRuleID()
+		supersedesIDs = r.AllSupersededRuleIDs()
+	}
 	item := entry.ResidentLedgerItem{
 		ID:                         r.ID,
 		Kind:                       string(r.Kind),
@@ -243,13 +263,16 @@ func toResidentItemWithBatch(s *State, st *store.State, r *LedgerRule, asOfDay s
 		LastEvidenceAt:             r.LastEvidenceAt,
 		LastViolationAt:            r.LastViolationAt,
 		UserEdited:                 r.UserEdited,
+		PrivacyTier:                privTier,
 		StandingDisqualified:       standingDisqualified,
 		StandingDisqualifiedReason: standingDisqualifiedReason,
+		ReopenStandingQualified:    demotedByConflict && standingDisqualifiedReason == entry.ExitReasonSupersededByAuthority,
 		HotSlotEligible:            hotEligible,
 		RankScore:                  rankScoreWith(s, r, st, asOfDay, batch),
 		PermissionPolarity:         effectivePermissionPolarityWith(r, st, batch),
-		SupersedesRuleID:           r.SupersedesRuleID,
-		DemotedByConflict:          isSupersededByLiveRuleWith(s, r.ID, batch),
+		SupersedesRuleID:           supersedesID,
+		SupersedesRuleIDs:          supersedesIDs,
+		DemotedByConflict:          demotedByConflict,
 		MemoryClassV06:             string(ruleMemoryClassV06With(r, st, preserveCoreProfile, batch)),
 	}
 	recallTier1 := RecallTier1Enabled()

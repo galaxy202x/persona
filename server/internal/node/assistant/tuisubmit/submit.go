@@ -33,6 +33,31 @@ func WithStrict(strict bool) Option {
 // WithRead supplies the pane screen reader.
 func WithRead(read screenReader) Option { return func(o *options) { o.read = read } }
 
+// WithClaudeScreen uses the same screen for both readiness and confirmation.
+func WithClaudeScreen(read screenReader) Option {
+	return func(o *options) {
+		o.read = read
+		o.refusal = func(ctx context.Context) (string, error) {
+			_, ansi, err := read(ctx)
+			if err != nil {
+				return "", err
+			}
+			code, in := screen.CheckClaude(ansi)
+			if protected, ok := ctx.Value(preserveDraftKey{}).(*bool); ok && *protected {
+				// A failed command can still be in the box. Neither it nor a
+				// replacement draft belongs to the next message's Enter retry.
+				if code == screen.InputDraft || code == "" && !in.Box {
+					return "waiting for an empty input box", nil
+				}
+				if code == "" {
+					*protected = false
+				}
+			}
+			return code, nil
+		}
+	}
+}
+
 // WithRefusal supplies screen.CheckClaude's code for the pre-paste wait.
 func WithRefusal(refusal refusalFn) Option { return func(o *options) { o.refusal = refusal } }
 

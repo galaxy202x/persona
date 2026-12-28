@@ -708,27 +708,6 @@ func TestCodexProcessKnowsItsHerdrSession(t *testing.T) {
 	}
 }
 
-// The named sessions are asked about only from the default server at its usual socket.
-func TestNamedSessionsOnlyBesideTheDefaultServer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no named sessions on Windows")
-	}
-	cfg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfg)
-	def := filepath.Join(cfg, "herdr", "herdr.sock")
-	if newHerdrSessions(&herdr.Client{Bin: "herdr", Socket: def}, nil) == nil {
-		t.Error("the default server drives the named sessions")
-	}
-	for _, c := range []*herdr.Client{
-		{Bin: "herdr", Socket: filepath.Join(cfg, "herdr", "sessions", "persona-1a2b3c4d", "herdr.sock"), Session: "persona-1a2b3c4d"},
-		{Bin: "herdr", Socket: "/tmp/elsewhere.sock"},
-	} {
-		if newHerdrSessions(c, nil) != nil {
-			t.Errorf("%+v drives named sessions", c)
-		}
-	}
-}
-
 // A session that starts after the list was taken is found when one of its ids comes in; a stopped one is dropped.
 func TestNamedSessionsFollowHerdr(t *testing.T) {
 	own, bld := newFakeHerdr(t), newFakeHerdr(t)

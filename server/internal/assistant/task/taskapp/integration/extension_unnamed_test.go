@@ -349,7 +349,9 @@ func apartRecords(t *testing.T, svc *assistant.Service, hub apartHub, hide bool)
 	rows["covered"], _ = work("Left to another task")
 	tool("covered by another", "task_review", map[string]any{"todo_id": rows["covered"], "verdict": "parked", "covered_by_todo_id": open, "reason": "The other task carries the rest."})
 	rows["merged"] = create("Merged into another")
-	owner("a merge", http.MethodPost, "/api/v1/todos/"+open+"/merge", map[string]any{"source_id": rows["merged"]})
+	if code, raw := resumeHTTPJSON(t, svc, http.MethodPost, "/api/v1/todos/"+open+"/merge", map[string]any{"source_id": rows["merged"]}); code != http.StatusNotFound {
+		t.Errorf("retired merge route should be 404: %d %s", code, raw)
+	}
 
 	// A request whose pieces wait for each other's accepted result.
 	root := create("A request in pieces")

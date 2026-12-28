@@ -35,51 +35,76 @@ func (b *Bot) handleMessage(ctx context.Context, c *Client, creds credentials, m
 	b.handleMessageInSession(ctx, c, gen, creds, m)
 }
 
-func (b *Bot) handleMessageInSession(ctx context.Context, c *Client, gen uint64, creds credentials, m Message) {
-	if ctx.Err() != nil || m.Chat.Type != "private" || m.From == nil {
-		return
+func (b *Bot) handleMessageInSession(ctx context.Context, c *Client, gen uint64, creds credentials, m Message) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if m.Chat.Type != "private" || m.From == nil {
+		return b.isCurrentSession(gen, &creds)
 	}
 	b.mu.Lock()
 	if b.sessionGen != gen || !sameCreds(b.st.Creds, &creds) {
 		b.mu.Unlock()
-		return
+		return false
 	}
 	// Check owner before recording Seen/LastEvent: Telegram message_ids are per-chat,
 	// so recording a stranger's MessageID would collide with and drop owner messages.
 	if m.From.ID != creds.OwnerID || m.Chat.ID != creds.ChatID {
 		b.mu.Unlock()
 		b.strangerInSession(ctx, c, gen, creds, m)
-		return
+		return ctx.Err() == nil && b.isCurrentSession(gen, &creds)
 	}
 	if slices.Contains(b.st.Seen, m.MessageID) {
 		b.mu.Unlock()
-		return
+		return true
 	}
-	b.st.Seen = append(b.st.Seen, m.MessageID)
-	if len(b.st.Seen) > maxSeen {
-		b.st.Seen = b.st.Seen[len(b.st.Seen)-maxSeen:]
-	}
-	b.status.LastEvent = b.opt.Now()
 	b.mu.Unlock()
-	if err := b.persistState(ctx, gen); err != nil && ctx.Err() == nil {
-		log.Printf("telegram-bot: save secret: %v", err)
-	}
 
 	msg := b.compose(ctx, c, m)
-	if emptyMessage(msg) || ctx.Err() != nil || !b.isCurrentSession(gen, &creds) {
-		return
+	if ctx.Err() != nil || !b.isCurrentSession(gen, &creds) {
+		return false
+	}
+	if emptyMessage(msg) {
+		return b.markSeen(ctx, gen, creds, m.MessageID)
 	}
 	if b.opt.Hub == nil {
 		log.Printf("telegram-bot: no hub to deliver message")
-		return
+		return b.markSeen(ctx, gen, creds, m.MessageID)
 	}
 	if err := b.opt.Hub.Receive(ctx, msg); err != nil {
 		if ctx.Err() != nil || !b.isCurrentSession(gen, &creds) {
-			return
+			return false
 		}
 		log.Printf("telegram-bot: deliver to hub: %v", err)
+		if !b.markSeen(ctx, gen, creds, m.MessageID) {
+			return false
+		}
 		_, _ = c.SendMessage(ctx, m.Chat.ID, t(b.lang(), "chat.hub_error"), m.MessageID)
+		return true
 	}
+	return b.markSeen(ctx, gen, creds, m.MessageID)
+}
+
+func (b *Bot) markSeen(ctx context.Context, gen uint64, creds credentials, msgID int64) bool {
+	b.mu.Lock()
+	if b.sessionGen != gen || !sameCreds(b.st.Creds, &creds) {
+		b.mu.Unlock()
+		return false
+	}
+	if !slices.Contains(b.st.Seen, msgID) {
+		b.st.Seen = append(b.st.Seen, msgID)
+		if len(b.st.Seen) > maxSeen {
+			b.st.Seen = b.st.Seen[len(b.st.Seen)-maxSeen:]
+		}
+	}
+	b.status.LastEvent = b.opt.Now()
+	b.mu.Unlock()
+	saveCtx, cancel := detachedSaveContext(ctx)
+	defer cancel()
+	if err := b.persistState(saveCtx, gen); err != nil && saveCtx.Err() == nil {
+		log.Printf("telegram-bot: save secret: %v", err)
+	}
+	return true
 }
 
 func (b *Bot) strangerInSession(ctx context.Context, c *Client, gen uint64, creds credentials, m Message) {
@@ -131,11 +156,16 @@ func (b *Bot) compose(ctx context.Context, c *Client, m Message) wire.ChannelMes
 		}
 		out.Quote = q
 	}
+	if ctx.Err() != nil {
+		return wire.ChannelMessage{}
+	}
 	if len(m.Photo) > 0 && len(out.Images) < imagesMost {
 		best := pickBestPhoto(m.Photo, maxImageBytes)
 		if best != nil {
 			if blob, ok := b.downloadBlob(ctx, c, best.FileID, "photo.jpg", "image/jpeg", maxImageBytes); ok {
 				out.Images = append(out.Images, blob)
+			} else if ctx.Err() != nil {
+				return wire.ChannelMessage{}
 			} else {
 				out.Unsupported = append(out.Unsupported, "photo")
 			}
@@ -143,24 +173,34 @@ func (b *Bot) compose(ctx context.Context, c *Client, m Message) wire.ChannelMes
 			out.Unsupported = append(out.Unsupported, "photo")
 		}
 	}
+	if ctx.Err() != nil {
+		return wire.ChannelMessage{}
+	}
 	if m.Document != nil && len(out.Files) < filesMost {
 		name := sanitizeFileName(m.Document.FileName, "attachment")
 		if strings.HasPrefix(m.Document.MimeType, "image/") && len(out.Images) < imagesMost &&
 			(m.Document.FileSize == 0 || m.Document.FileSize <= maxImageBytes) {
 			if blob, ok := b.downloadBlob(ctx, c, m.Document.FileID, name, m.Document.MimeType, maxImageBytes); ok {
 				out.Images = append(out.Images, blob)
+			} else if ctx.Err() != nil {
+				return wire.ChannelMessage{}
 			} else {
 				out.Unsupported = append(out.Unsupported, "image")
 			}
 		} else if m.Document.FileSize == 0 || m.Document.FileSize <= maxFileBytes {
 			if blob, ok := b.downloadBlob(ctx, c, m.Document.FileID, name, m.Document.MimeType, maxFileBytes); ok {
 				out.Files = append(out.Files, blob)
+			} else if ctx.Err() != nil {
+				return wire.ChannelMessage{}
 			} else {
 				out.Unsupported = append(out.Unsupported, "file")
 			}
 		} else {
 			out.Unsupported = append(out.Unsupported, "file")
 		}
+	}
+	if ctx.Err() != nil {
+		return wire.ChannelMessage{}
 	}
 	if len(m.Voice) > 0 {
 		out.Unsupported = append(out.Unsupported, "voice")
@@ -301,6 +341,9 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 		return wire.ChannelSendResult{}, errNoButtons
 	}
 	for i, part := range parts {
+		if err := ctx.Err(); err != nil {
+			return wire.ChannelSendResult{}, err
+		}
 		if b.sendGeneration() != gen {
 			return wire.ChannelSendResult{}, errRebound
 		}
@@ -318,6 +361,12 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 			if b.sendGeneration() != gen {
 				return wire.ChannelSendResult{}, errRebound
 			}
+			if cerr := ctx.Err(); cerr != nil {
+				return wire.ChannelSendResult{}, cerr
+			}
+			if errors.Is(serr, context.Canceled) || errors.Is(serr, context.DeadlineExceeded) {
+				return wire.ChannelSendResult{}, serr
+			}
 			if keyboard != nil && i == 0 && notSent(serr) {
 				return wire.ChannelSendResult{}, errNoButtons
 			}
@@ -327,6 +376,9 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 	}
 	failedImages := 0
 	for _, img := range p.Images {
+		if err := ctx.Err(); err != nil {
+			return wire.ChannelSendResult{}, err
+		}
 		if b.sendGeneration() != gen {
 			return wire.ChannelSendResult{}, errRebound
 		}
@@ -338,13 +390,22 @@ func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) 
 		id, serr := c.SendPhoto(ctx, creds.ChatID, img.Name, img.Mime, raw, replyTo)
 		if serr != nil {
 			log.Printf("telegram-bot: send photo failed: %v", serr)
+			if b.sendGeneration() != gen {
+				return wire.ChannelSendResult{}, errRebound
+			}
+			if cerr := ctx.Err(); cerr != nil {
+				return wire.ChannelSendResult{}, cerr
+			}
+			if errors.Is(serr, context.Canceled) || errors.Is(serr, context.DeadlineExceeded) {
+				return wire.ChannelSendResult{}, serr
+			}
 			failedImages++
 			continue
 		}
 		lastMsgID = id
 		replyTo = 0
 	}
-	if failedImages > 0 && b.sendGeneration() == gen {
+	if failedImages > 0 && ctx.Err() == nil && b.sendGeneration() == gen {
 		_, _ = c.SendMessage(ctx, creds.ChatID, t(b.lang(), "chat.images_not_sent", "count", strconv.Itoa(failedImages)), 0)
 	}
 	if lastMsgID > 0 {

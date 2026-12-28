@@ -146,6 +146,32 @@ export struct AgentSharingSheet {
   private sameDestination: () => boolean = (): boolean => false;
   private reqSeq: number = 0;
   private previewSeq: number = 0;
+  private busySeq: number = 0;
+  private previewLoadMoreSeq: number = 0;
+  private editLoadMoreSeq: number = 0;
+  private issueLinkSeq: number = 0;
+  private previewScrollTimer: number = -1;
+
+  private clearPreviewScrollTimer(): void {
+    if (this.previewScrollTimer >= 0) {
+      clearTimeout(this.previewScrollTimer);
+      this.previewScrollTimer = -1;
+    }
+  }
+
+  private resetTransientLocks(): void {
+    this.busySeq++;
+    this.previewSeq++;
+    this.previewLoadMoreSeq++;
+    this.editLoadMoreSeq++;
+    this.issueLinkSeq++;
+    this.busy = false;
+    this.previewBusy = false;
+    this.previewLoadingMore = false;
+    this.editLoadingMore = false;
+    this.issuingLinkShareId = '';
+    this.clearPreviewScrollTimer();
+  }
 
   private isAssistantMode(): boolean {
     return this.sessionRow.kind === 'conversation';
@@ -191,6 +217,8 @@ export struct AgentSharingSheet {
     this.mounted = false;
     this.sameDestination = (): boolean => false;
     this.reqSeq++;
+    this.resetTransientLocks();
+    this.siteSaving = false;
     this.previewSheetOpen = false;
     this.shares = [];
     this.createdId = '';
@@ -263,10 +291,8 @@ export struct AgentSharingSheet {
 
   private async loadInitial(): Promise<void> {
     this.reqSeq++;
-    this.busy = false;
+    this.resetTransientLocks();
     this.siteSaving = false;
-    this.issuingLinkShareId = '';
-    this.previewBusy = false;
     this.previewSheetOpen = false;
     this.preview = undefined;
     this.catalog = undefined;
@@ -286,19 +312,25 @@ export struct AgentSharingSheet {
     }
     const fresh = this.shareReadGuard();
     this.phase = 'loading';
-    const repo = this.model.repo(), headers = this.shareHeaders();
-    const result = await readShareOpening(this.targetKind(), this.machineId(), this.sessionId(),
-      (path: string, site: boolean): Promise<Record<string, Object>> => repo.call(path, 'GET', {}, '', fresh,
-        false, undefined, false, undefined, site ? sharingSiteHeaders() : headers));
-    if (!fresh()) return;
-    this.catalog = result.catalog;
-    this.shares = result.shares;
-    this.site = result.site;
-    this.missing = result.missing;
-    if (!this.missing.length && this.catalog?.can_share && !this.activeLinks().length) {
-      this.resetFormForCreate();
-    } else {
+    try {
+      const repo = this.model.repo(), headers = this.shareHeaders();
+      const result = await readShareOpening(this.targetKind(), this.machineId(), this.sessionId(),
+        (path: string, site: boolean): Promise<Record<string, Object>> => repo.call(path, 'GET', {}, '', fresh,
+          false, undefined, false, undefined, site ? sharingSiteHeaders() : headers));
+      if (!fresh()) return;
+      this.catalog = result.catalog;
+      this.shares = result.shares;
+      this.site = result.site;
+      this.missing = result.missing;
+      if (!this.missing.length && this.catalog?.can_share && !this.activeLinks().length) {
+        this.resetFormForCreate();
+      } else {
+        this.phase = 'list';
+      }
+    } catch (_) {
+      if (!fresh()) return;
       this.phase = 'list';
+      this.errorCode = 'unknown';
     }
   }
 
@@ -325,6 +357,7 @@ export struct AgentSharingSheet {
   private resetFormForCreate(): void {
     this.errorCode = '';
     this.reqSeq++;
+    this.resetTransientLocks();
     this.preview = undefined;
     this.freshPreviewRequired = false;
     this.previewSheetOpen = false;
@@ -352,6 +385,7 @@ export struct AgentSharingSheet {
     if (this.busy || this.siteSaving || !this.inScope() || this.isAssistantMode() ||
       !this.catalog?.can_claim || this.catalog.reason !== 'ownership_unbound') return;
     const current = this.shareReadGuard();
+    const actionSeq = ++this.busySeq;
     this.busy = true;
     this.errorCode = '';
     try {
@@ -366,7 +400,7 @@ export struct AgentSharingSheet {
       this.errorCode = mapShareHttpCode(err as Object, false);
       Haptics.error();
     } finally {
-      if (current()) this.busy = false;
+      if (actionSeq === this.busySeq) this.busy = false;
     }
   }
 
@@ -520,7 +554,7 @@ export struct AgentSharingSheet {
         'POST',
         body,
         '',
-        undefined,
+        fresh,
         false,
         undefined,
         false,
@@ -530,22 +564,27 @@ export struct AgentSharingSheet {
       if (!fresh()) return;
       this.preview = parseSharePreview(raw);
       this.freshPreviewRequired = false;
-      setTimeout(() => {
+      this.clearPreviewScrollTimer();
+      const handle = setTimeout(() => {
+        this.previewScrollTimer = -1;
+        if (!fresh() || !this.previewSheetOpen) return;
         try { this.previewScroller.scrollEdge(Edge.Bottom); } catch (_) {}
       }, 60);
+      this.previewScrollTimer = typeof handle === 'number' ? handle : -1;
     } catch (err) {
       if (!fresh()) return;
       this.errorCode = mapShareHttpCode(err as Object, this.isAssistantMode());
     } finally {
-      if (current()) this.previewBusy = false;
+      if (seq === this.previewSeq) this.previewBusy = false;
     }
   }
 
   private async loadOlderPreviewPage(): Promise<void> {
     if (!this.preview || !this.preview.next_cursor || this.previewLoadingMore) return;
     const current = this.shareReadGuard();
+    const moreSeq = ++this.previewLoadMoreSeq;
     const previous = this.preview;
-    const fresh = (): boolean => current() && previous === this.preview;
+    const fresh = (): boolean => current() && moreSeq === this.previewLoadMoreSeq && previous === this.preview;
     this.previewLoadingMore = true;
     try {
       const raw = await this.model.repo().call(
@@ -561,7 +600,7 @@ export struct AgentSharingSheet {
         'GET',
         {},
         '',
-        undefined,
+        fresh,
         false,
         undefined,
         false,
@@ -576,15 +615,16 @@ export struct AgentSharingSheet {
       if (!fresh()) return;
       this.errorCode = mapShareHttpCode(err as Object, this.isAssistantMode());
     } finally {
-      this.previewLoadingMore = false;
+      if (moreSeq === this.previewLoadMoreSeq) this.previewLoadingMore = false;
     }
   }
 
   private async loadMoreCatalog(): Promise<void> {
     if (!this.catalog || !this.catalog.next_cursor || this.busy) return;
     const current = this.shareReadGuard();
+    const actionSeq = ++this.busySeq;
     const previous = this.catalog;
-    const fresh = (): boolean => current() && previous === this.catalog;
+    const fresh = (): boolean => current() && actionSeq === this.busySeq && previous === this.catalog;
     this.busy = true;
     try {
       const raw = await this.model.repo().call(
@@ -592,7 +632,7 @@ export struct AgentSharingSheet {
         'GET',
         {},
         '',
-        undefined,
+        fresh,
         false,
         undefined,
         false,
@@ -607,13 +647,14 @@ export struct AgentSharingSheet {
       if (!fresh()) return;
       this.errorCode = mapShareHttpCode(err as Object, this.isAssistantMode());
     } finally {
-      this.busy = false;
+      if (actionSeq === this.busySeq) this.busy = false;
     }
   }
 
   private async createShareLink(): Promise<void> {
     if (!this.catalog || !this.canCreateNow()) return;
     const current = this.shareReadGuard();
+    const actionSeq = ++this.busySeq;
     this.busy = true;
     this.errorCode = '';
     try {
@@ -674,12 +715,13 @@ export struct AgentSharingSheet {
         this.previewSheetOpen = false;
       }
     } finally {
-      if (current()) this.busy = false;
+      if (actionSeq === this.busySeq) this.busy = false;
     }
   }
 
   private async openEditShare(item: ShareMetadata): Promise<void> {
     if (this.busy || this.siteSaving || !this.inScope() || item.status !== 'active') return;
+    this.resetTransientLocks();
     this.editingShare = item;
     this.editingDetail = undefined;
     this.editingAgentLabel = '';
@@ -713,7 +755,7 @@ export struct AgentSharingSheet {
         'GET',
         {},
         '',
-        undefined,
+        fresh,
         false,
         undefined,
         false,
@@ -739,7 +781,7 @@ export struct AgentSharingSheet {
         'GET',
         {},
         '',
-        undefined,
+        fresh,
         false,
         undefined,
         false,
@@ -761,8 +803,9 @@ export struct AgentSharingSheet {
   private async loadMoreEditMessages(): Promise<void> {
     if (!this.editingShare || !this.editingNextCursor || this.editLoadingMore) return;
     const current = this.shareReadGuard();
+    const moreSeq = ++this.editLoadMoreSeq;
     const target = this.editingShare;
-    const fresh = (): boolean => current() && this.phase === 'edit' && this.editingShare?.share_id === target.share_id;
+    const fresh = (): boolean => current() && moreSeq === this.editLoadMoreSeq && this.phase === 'edit' && this.editingShare?.share_id === target.share_id;
     this.editLoadingMore = true;
     try {
       const raw = await this.model.repo().call(
@@ -770,7 +813,7 @@ export struct AgentSharingSheet {
         'GET',
         {},
         '',
-        undefined,
+        fresh,
         false,
         undefined,
         false,
@@ -792,7 +835,7 @@ export struct AgentSharingSheet {
       if (!fresh()) return;
       this.errorCode = mapShareHttpCode(err as Object, this.isAssistantMode());
     } finally {
-      this.editLoadingMore = false;
+      if (moreSeq === this.editLoadMoreSeq) this.editLoadingMore = false;
     }
   }
 
@@ -800,6 +843,7 @@ export struct AgentSharingSheet {
     const share = this.editingShare;
     if (!share || !this.canSaveEditedNow()) return;
     const current = this.shareReadGuard();
+    const actionSeq = ++this.busySeq;
     this.busy = true;
     this.errorCode = '';
     try {
@@ -856,13 +900,15 @@ export struct AgentSharingSheet {
         this.previewSheetOpen = false;
       }
     } finally {
-      if (current()) this.busy = false;
+      if (actionSeq === this.busySeq) this.busy = false;
     }
   }
 
   private async issueCopyableLink(share: ShareMetadata): Promise<void> {
     if (this.busy || this.issuingLinkShareId || !this.inScope() || share.status !== 'active') return;
     const current = this.shareReadGuard();
+    const linkSeq = ++this.issueLinkSeq;
+    const fresh = (): boolean => current() && linkSeq === this.issueLinkSeq;
     this.issuingLinkShareId = share.share_id;
     this.errorCode = '';
     try {
@@ -871,14 +917,14 @@ export struct AgentSharingSheet {
         'POST',
         {},
         util.generateRandomUUID(),
-        current,
+        fresh,
         false,
         undefined,
         false,
         undefined,
         this.shareHeaders()
       );
-      if (!current()) return;
+      if (!fresh()) return;
       const issued = parseShareIssueLinkResponse(raw);
       if (issued.share.share_id !== share.share_id || !copyableShareUrl(issued.public_url, issued.share.status)) {
         this.errorCode = 'invalid_response';
@@ -892,7 +938,7 @@ export struct AgentSharingSheet {
       this.copyableReadyShareId = share.share_id;
       Haptics.success();
     } catch (err) {
-      if (!current()) return;
+      if (!fresh()) return;
       if (isMissingShareEndpointError(err as Object)) {
         // Older Hub without `POST .../{id}/link` degrades quietly without an error banner.
         this.linkRecoveryUnsupported = true;
@@ -901,7 +947,7 @@ export struct AgentSharingSheet {
         this.errorCode = mapShareHttpCode(err as Object, this.isAssistantMode());
       }
     } finally {
-      if (current()) this.issuingLinkShareId = '';
+      if (linkSeq === this.issueLinkSeq) this.issuingLinkShareId = '';
     }
   }
 
@@ -922,6 +968,7 @@ export struct AgentSharingSheet {
   private async revokeShare(share: ShareMetadata): Promise<void> {
     if (this.busy || this.issuingLinkShareId || share.status !== 'active' || !this.inScope()) return;
     const current = this.shareReadGuard();
+    const actionSeq = ++this.busySeq;
     this.busy = true;
     try {
       await this.model.repo().call(
@@ -945,7 +992,7 @@ export struct AgentSharingSheet {
       Haptics.error();
       this.errorCode = mapShareHttpCode(err as Object, this.isAssistantMode());
     } finally {
-      if (current()) this.busy = false;
+      if (actionSeq === this.busySeq) this.busy = false;
     }
   }
 
@@ -1050,6 +1097,10 @@ export struct AgentSharingSheet {
 
   private invalidateSanitizedPreview(): void {
     this.previewSeq++;
+    this.previewLoadMoreSeq++;
+    this.previewBusy = false;
+    this.previewLoadingMore = false;
+    this.clearPreviewScrollTimer();
     this.preview = undefined;
   }
 
@@ -1066,6 +1117,10 @@ export struct AgentSharingSheet {
     // Removals use sealed message IDs and are excluded from preview policy. Ignore late reads,
     // but keep any existing preview requirement intact until a policy change or a new preview.
     this.previewSeq++;
+    this.previewLoadMoreSeq++;
+    this.previewBusy = false;
+    this.previewLoadingMore = false;
+    this.clearPreviewScrollTimer();
     if (this.editingRemovedIds.includes(messageId)) {
       this.editingRemovedIds = this.editingRemovedIds.filter((id: string) => id !== messageId);
     } else {

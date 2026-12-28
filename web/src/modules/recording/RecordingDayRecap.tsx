@@ -167,7 +167,14 @@ export function RecordingDayRecap({ detail, rec, auth, current, refresh, onSaved
             </ol>
           </div>
         ))}
-        <ActionItems title={t("recording.recap_actions")} actions={actions} disabled={disabled} time={(at, action) => time(action.source)(at)} onAdd={add} />
+        <ActionItems
+          key={parts.map((p) => `${p.detail.id}:${p.detail.recap?.version ?? ""}`).join("|")}
+          title={t("recording.recap_actions")}
+          actions={actions}
+          disabled={disabled}
+          time={(at, action) => time(action.source)(at)}
+          onAdd={add}
+        />
       </Card>}
     </section>
   );
@@ -189,66 +196,114 @@ async function settled(own: Promise<boolean>, parts: Promise<void>): Promise<boo
  *  Answers after the page's route, credential or assistant changed, or after a newer read began, are dropped: the
  *  page's requests are cancelled when it goes, and a late 401 is not the current page's to act on. */
 function useDayParts(detail: KBDetail, rec: RecordingView, auth: RecordingAuth, current: () => boolean) {
-  const [others, setOthers] = useState<KBDetail[]>([]);
-  const [search, setSearch] = useState<"searching" | "found" | "failed">("searching");
-  const shown = useRef<KBDetail[]>([]);
-  const generation = useRef(0);
-  const alive = useRef(true);
-  const lifetime = useRef<AbortController | null>(null);
-  useEffect(() => {
-    alive.current = true;
-    const page = new AbortController();
-    lifetime.current = page;
-    return () => { alive.current = false; page.abort(); };
-  }, []);
   const own = detail.id;
   const day = rec.allDay?.day ?? "";
   const start = Date.parse(rec.startedAt ?? "");
   // Without its day or start a recording has no parts to find.
   const searchable = !!day && Number.isFinite(start);
+  const authKey = `${auth.tokenOwner}\0${JSON.stringify(auth.headers)}`;
+  const scopeKey = `${authKey}\0${own}\0${day}\0${Number.isFinite(start) ? start : ""}`;
+
+  const [othersState, setOthersState] = useState<{ scope: string; list: KBDetail[] }>({ scope: scopeKey, list: [] });
+  const [searchState, setSearchState] = useState<{ scope: string; state: "searching" | "found" | "failed" }>({ scope: scopeKey, state: "searching" });
+  const shown = useRef<{ scope: string; list: KBDetail[] }>({ scope: scopeKey, list: [] });
+  const generation = useRef(0);
+  const alive = useRef(true);
+  const scopeAbort = useRef<AbortController | null>(null);
+  const activeScope = useRef(scopeKey);
+  activeScope.current = scopeKey;
+  const authRef = useRef(auth);
+  authRef.current = auth;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      generation.current += 1;
+      scopeAbort.current?.abort();
+      scopeAbort.current = null;
+    };
+  }, []);
+
   const sameDay = useCallback((kind: unknown, d: unknown, startedAt: unknown) =>
     kind === "day" && d === day && typeof startedAt === "string" && Date.parse(startedAt) === start, [day, start]);
-  const latest = useCallback((n: number) => alive.current && current() && n === generation.current, [current]);
-  const options = useCallback((n: number) => ({ ...auth, signal: lifetime.current?.signal, isAuthContextCurrent: () => latest(n) }), [auth, latest]);
+  const latest = useCallback(
+    (n: number, forScope: string) => alive.current && currentRef.current() && n === generation.current && activeScope.current === forScope,
+    [],
+  );
+  const options = useCallback(
+    (n: number, forScope: string, signal?: AbortSignal) => ({
+      ...authRef.current,
+      signal: signal ?? scopeAbort.current?.signal,
+      isAuthContextCurrent: () => latest(n, forScope),
+    }),
+    [latest],
+  );
 
-  const read = useCallback(async (ids: string[], n: number) => {
-    const read = await Promise.allSettled(ids.map((id) => api<KBDetailResponse>(`/kb/recordings/${enc(id)}`, options(n)).then((r) => r.detail, (err) => {
+  const read = useCallback(async (ids: string[], n: number, forScope: string, signal?: AbortSignal) => {
+    const readResults = await Promise.allSettled(ids.map((id) => api<KBDetailResponse>(`/kb/recordings/${enc(id)}`, options(n, forScope, signal)).then((r) => r.detail, (err) => {
       if (err instanceof ApiError && err.status === 404) return null; // deleted since: the day goes on without it
       throw err;
     })));
-    if (!latest(n)) return;
+    if (!latest(n, forScope)) return;
     // A part read is shown as it is now; one that failed as it was shown, if it was.
-    const parts = read.flatMap((r, i) => {
-      if (r.status === "rejected") return shown.current.filter((d) => d.id === ids[i]);
+    const prevShown = shown.current.scope === forScope ? shown.current.list : [];
+    const parts = readResults.flatMap((r, i) => {
+      if (r.status === "rejected") return prevShown.filter((d) => d.id === ids[i]);
       const d = r.value;
       return d && d.kind === "recordings" && d.id !== own && sameDay(d.meta?.kind, d.meta?.day, d.meta?.started_at) ? [{ ...d, segments: null }] : [];
     });
-    shown.current = parts;
-    setOthers(parts);
-    const failure = read.find((r) => r.status === "rejected");
+    shown.current = { scope: forScope, list: parts };
+    setOthersState({ scope: forScope, list: parts });
+    const failure = readResults.find((r) => r.status === "rejected");
     if (failure) throw failure.reason;
   }, [own, sameDay, latest, options]);
 
-  const discover = useCallback(async () => {
+  const discoverWithSignal = useCallback(async (signal?: AbortSignal) => {
     if (!searchable) return;
+    const forScope = scopeKey;
     const n = ++generation.current;
     try {
-      const list = await api<{ recordings?: { id?: unknown; kind?: unknown; day?: unknown; started_at?: unknown }[] | null }>("/recordings", options(n));
-      if (!latest(n)) return;
+      const list = await api<{ recordings?: { id?: unknown; kind?: unknown; day?: unknown; started_at?: unknown }[] | null }>("/recordings", options(n, forScope, signal));
+      if (!latest(n, forScope)) return;
       const ids = (list.recordings ?? []).filter((r) => typeof r?.id === "string" && r.id !== own && sameDay(r.kind, r.day, r.started_at)).map((r) => r.id as string);
-      await read(ids, n);
-      if (latest(n)) setSearch("found");
+      await read(ids, n, forScope, signal);
+      if (latest(n, forScope)) setSearchState({ scope: forScope, state: "found" });
     } catch (err) {
-      if (latest(n)) setSearch("failed");
+      if (latest(n, forScope)) setSearchState({ scope: forScope, state: "failed" });
       throw err;
     }
-  }, [searchable, own, sameDay, latest, options, read]);
+  }, [searchable, scopeKey, own, sameDay, latest, options, read]);
+
+  const discover = useCallback(() => discoverWithSignal(), [discoverWithSignal]);
 
   const reread = useCallback(async () => {
-    if (shown.current.length) await read(shown.current.map((d) => d.id), ++generation.current);
-  }, [read]);
+    const forScope = scopeKey;
+    const currentShown = shown.current.scope === forScope ? shown.current.list : [];
+    if (currentShown.length) await read(currentShown.map((d) => d.id), ++generation.current, forScope);
+  }, [scopeKey, read]);
 
-  useEffect(() => { void discover().catch(() => {}); }, [discover]);
+  useEffect(() => {
+    const ac = new AbortController();
+    scopeAbort.current?.abort();
+    scopeAbort.current = ac;
+    generation.current += 1;
+    shown.current = { scope: scopeKey, list: [] };
+    setOthersState({ scope: scopeKey, list: [] });
+    setSearchState({ scope: scopeKey, state: "searching" });
+    void discoverWithSignal(ac.signal).catch(() => {});
+    return () => {
+      generation.current += 1;
+      ac.abort();
+      if (scopeAbort.current === ac) scopeAbort.current = null;
+    };
+  }, [scopeKey, discoverWithSignal]);
+
+  const others = useMemo(() => (othersState.scope === scopeKey ? othersState.list : []), [othersState, scopeKey]);
+  const search = searchState.scope === scopeKey ? searchState.state : "searching";
+
   const views = useMemo(() => others.map((d): DayPartView => {
     const view = recordingView(d.kind, d.meta, null)!;
     return { detail: d, rec: view, part: view.allDay?.part ?? 1, own: false };

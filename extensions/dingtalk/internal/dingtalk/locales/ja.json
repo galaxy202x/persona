@@ -29,6 +29,7 @@
   "login.creds_hint": "DingTalk の開発者コンソールで社内アプリを作成し、ロボット機能を追加して受信方式に Stream モードを選び、公開してください。その後、アプリの Client ID と Client Secret を入力します。",
   "login.creds_missing": "Client ID と Client Secret の両方を入力してください",
   "login.creds_refused": "DingTalk がこの認証情報を受け付けませんでした：{error}",
+  "login.changed": "認証情報を確認している間に連携が変更されました。もう一度お試しください。",
   "login.pair_expired": "ペアリングコードの有効期限が切れました。連携をやり直してください",
   "login.pair_hint": "10 分以内に、DingTalk の 1 対 1 のチャットでこのコードをロボットに送ってください。コードを送った人だけがロボットを使えます。"
 }

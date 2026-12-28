@@ -237,6 +237,20 @@ describe("WebApp manifest and spatial styles", () => {
     expect(stylesText).toContain("--xr-back: 18;");
     expect(stylesText).toContain("--xr-back: 36;");
   });
+
+  it("gates translucent sidebar chrome on data-spatial-ready and keeps group headings transparent in XR mode", () => {
+    // Plain PICO Browser tabs (html.is-spatial without data-spatial-ready="true") must not strip
+    // shell/sidebar chrome to transparent while sticky group headings remain opaque --canvas boxes.
+    expect(stylesText).not.toMatch(/:is\(html\.is-spatial,\s*html\[data-spatial="true"\]\)\s*\[data-app-shell\]\s*\{[^}]*background\s*:\s*transparent/);
+    expect(stylesText).not.toMatch(/:is\(html\.is-spatial,\s*html\[data-spatial="true"\]\)\s*:is\(\[data-sidebar-root\],\s*\[data-sidebar-rail\]\)\s*\{[^}]*background\s*:\s*transparent/);
+    expect(stylesText).toContain('html[data-spatial-ready="true"] [data-app-shell] :is([data-sidebar-root], [data-sidebar-rail], [data-sidebar-sticky])');
+    expect(stylesText).toContain('html[data-spatial-ready="true"] .sidebar-group-heading');
+    expect(stylesText).toContain("--sidebar-group-bg: transparent;");
+    expect(stylesText).toContain('html[data-spatial-ready="true"]:not(.dark) [data-sidebar-column]');
+    expect(stylesText).toContain('html.dark[data-spatial-ready="true"] [data-sidebar-column]');
+    expect(spatialCssText).toContain('html[data-spatial-ready="true"] :is([data-sidebar-root], [data-side-panel])');
+    expect(spatialCssText).toContain('html[data-spatial-ready="true"] [data-sidebar-rail]');
+  });
 });
 
 describe("SpatialBridge", () => {

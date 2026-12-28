@@ -1,14 +1,17 @@
 package extension
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -137,3 +140,116 @@ func TestGitMarketWithoutGit(t *testing.T) {
 }
 
 func (m *Market) fetchErr() error { _, _, err := m.Fetch(context.Background()); return err }
+
+// TestGitMarketConcurrentFetchAndDownload mirrors the production marketplace path where
+// concurrent icon downloads (distinct packages), previews, and catalog refreshes each
+// build a *Market pointing at the same git checkout directory.
+func TestGitMarketConcurrentFetchAndDownload(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	work, bare := t.TempDir(), filepath.Join(t.TempDir(), "plugins.git")
+	run(t, work, "init", "-q", "-b", "main")
+
+	const pkgCount = 4
+	payloads := make([][]byte, pkgCount)
+	pkgs := make([]*MarketPackage, pkgCount)
+	writeRepo := func(version string) {
+		entries := make([]any, 0, pkgCount)
+		for i := range pkgCount {
+			payload := fmt.Appendf(nil, "package-%d-version-%s", i, version)
+			sum := sha256.Sum256(payload)
+			rel := fmt.Sprintf("packages/ext-%d.tar.gz", i)
+			payloads[i] = payload
+			pkgs[i] = &MarketPackage{URL: rel, SHA256: hex.EncodeToString(sum[:])}
+			var manifest map[string]any
+			_ = json.Unmarshal([]byte(exampleManifest), &manifest)
+			manifest["id"] = fmt.Sprintf("notes-%d", i)
+			manifest["version"] = version
+			entries = append(entries, map[string]any{
+				"manifest": manifest,
+				"packages": []any{map[string]any{"url": rel, "sha256": pkgs[i].SHA256}},
+			})
+			_ = os.MkdirAll(filepath.Join(work, "packages"), 0o755)
+			if err := os.WriteFile(filepath.Join(work, rel), payload, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ix, _ := json.Marshal(map[string]any{"market_version": 1, "name": "Team plugins", "plugins": entries})
+		if err := os.WriteFile(filepath.Join(work, IndexFile), ix, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, work, "add", "-A")
+		run(t, work, "commit", "-q", "-m", version)
+	}
+	writeRepo("1.0.0")
+	run(t, t.TempDir(), "clone", "-q", "--bare", work, bare)
+
+	newMarket := func(dir string) *Market {
+		return &Market{Spec: MarketSpec{Kind: "git", URL: bare}, Dir: dir, allowLocal: true}
+	}
+
+	runConcurrent := func(t *testing.T, dir, wantVersion string) {
+		t.Helper()
+		const fetchers = 4
+		total := fetchers + pkgCount
+		start := make(chan struct{})
+		errs := make(chan error, total)
+		var wg sync.WaitGroup
+		for i := range fetchers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				ix, _, err := newMarket(dir).Fetch(context.Background())
+				if err != nil {
+					errs <- fmt.Errorf("fetch %d: %w", idx, err)
+					return
+				}
+				if len(ix.Extensions) != pkgCount || ix.Extensions[0].Parsed.Version != wantVersion {
+					errs <- fmt.Errorf("fetch %d: unexpected catalog (%d entries)", idx, len(ix.Extensions))
+				}
+			}(i)
+		}
+		for i := range pkgCount {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				file, _, err := newMarket(dir).Download(context.Background(), pkgs[idx], t.TempDir())
+				if err != nil {
+					errs <- fmt.Errorf("download %d: %w", idx, err)
+					return
+				}
+				got, err := os.ReadFile(file)
+				if err != nil {
+					errs <- fmt.Errorf("read downloaded %d: %w", idx, err)
+					return
+				}
+				if !bytes.Equal(got, payloads[idx]) {
+					errs <- fmt.Errorf("download %d: payload mismatch", idx)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Error(err)
+		}
+	}
+
+	t.Run("cold_clone", func(t *testing.T) {
+		runConcurrent(t, t.TempDir(), "1.0.0")
+	})
+
+	t.Run("warm_fetch_and_download", func(t *testing.T) {
+		dir := t.TempDir()
+		if _, _, err := newMarket(dir).Fetch(context.Background()); err != nil {
+			t.Fatalf("seed clone: %v", err)
+		}
+		writeRepo("1.1.0")
+		run(t, work, "push", "-q", bare, "main")
+		runConcurrent(t, dir, "1.1.0")
+	})
+}

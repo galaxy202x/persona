@@ -11,8 +11,9 @@ import { hasKey, t } from "../../i18n";
 import { MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { resetRoster } from "../../lib/managers";
 import { getState, reset as resetStore } from "../../lib/store";
+import { createPrng } from "../../test/mbt-engine";
 import type { FeatureChannel, FeatureDecision } from "../../lib/types";
-import { BROWSER_FEATURES, FEATURE_CHANNELS, WEB_FEATURES } from "./FeatureChannel";
+import { BROWSER_FEATURES, FEATURE_CHANNELS, FeatureChannelChoice, useFeatureMarks, useFeatureChannels, WEB_FEATURES } from "./FeatureChannel";
 import { LabsSettings } from "./Labs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -178,5 +179,299 @@ describe("the labs the web shows", () => {
 
   it("name the browser's own labs as the registry scopes them", () => {
     expect([...BROWSER_FEATURES].sort()).toEqual(web.filter((f) => f.scope === "device").map((f) => f.id).sort());
+  });
+});
+
+describe("FeatureChannel concurrency and scope fencing", () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  const clickSync = (el: HTMLElement) => {
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  };
+
+  it("blocks duplicate channel switch and mark writes, resets confirm dialog on manager switch, and sequences linked reads", async () => {
+    setRosterDefault("assistant");
+    const putGate1 = deferred<Response>();
+    const putGate2 = deferred<Response>();
+    let putCalls = 0;
+
+    const makeView = (manager: string, channel: FeatureChannel) => ({
+      manager,
+      feature_channel: channel,
+      features: FEATURES,
+      feature_channel_changes: CHANGES,
+      review_report: true,
+      main_context_menu: true,
+    });
+
+    const linkedGet1 = deferred<Response>();
+    let linkedGets = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const mgr = new Headers(init?.headers).get(MANAGER_HEADER) ?? "assistant";
+      if (url.endsWith("/api/v1/assistant") && init?.method === "PUT") {
+        putCalls++;
+        puts.push({ ...JSON.parse(String(init.body)), manager: mgr });
+        return putCalls === 1 ? putGate1.promise : putGate2.promise;
+      }
+      if (url.endsWith("/api/v1/assistant") && mgr === "linked-mgr") {
+        linkedGets++;
+        return linkedGet1.promise;
+      }
+      return Response.json(makeView(mgr, mgr === "mgr-b" ? "beta" : "stable"));
+    });
+
+    Object.assign(getState(), {
+      features: [FEATURE_CHANNELS],
+      labsSeen: undefined,
+      assistant: { machine_id: "m", conversations: [], ...makeView("assistant", "stable") },
+    });
+
+    // 1. ChannelConfirm double-click + same-tick Cancel + manager switch clearing target.
+    function Host({ manager }: { manager: string }) {
+      const marks = useFeatureMarks(manager);
+      const reviewMark = marks?.("review-report", "review_report");
+      const menuMark = marks?.("assistant-main-context-menu", "main_context_menu");
+      return (
+        <div>
+          <FeatureChannelChoice manager={manager} />
+          <div data-mark="review">{reviewMark?.details}{reviewMark?.notice}</div>
+          <div data-mark="menu">{menuMark?.details}{menuMark?.notice}</div>
+        </div>
+      );
+    }
+
+    await act(async () => root.render(<Host manager="assistant" />));
+    await settle();
+
+    await click(radio(t("settings-labs.channel_beta")));
+    expect(document.querySelector('[data-feature-channel-confirm="beta"]')).not.toBeNull();
+    const confirmBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("settings-labs.channel_confirm_switch"))!;
+    const cancelBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("common.cancel"))!;
+
+    await act(async () => {
+      clickSync(confirmBtn);
+      clickSync(confirmBtn);
+      clickSync(cancelBtn);
+    });
+    expect(putCalls).toBe(1);
+    expect(document.querySelector('[data-feature-channel-confirm="beta"]')).not.toBeNull();
+
+    // Switch manager while confirm dialog is open: dialog must close and stale failure must NOT leak.
+    await act(async () => root.render(<Host manager="mgr-b" />));
+    await settle();
+    expect(document.querySelector("[data-feature-channel-confirm]")).toBeNull();
+    await act(async () => putGate1.reject(new Error("late mgr-a channel fail")));
+    await settle();
+
+    // 2. useFeatureMarks synchronous double-click across two feature rows must issue only 1 PUT.
+    const reviewResetBtn = host.querySelector<HTMLButtonElement>('[data-mark="review"] [data-testid="feature-default"]')!;
+    const menuResetBtn = host.querySelector<HTMLButtonElement>('[data-mark="menu"] [data-testid="feature-default"]')!;
+    await act(async () => {
+      clickSync(reviewResetBtn);
+      clickSync(reviewResetBtn);
+      clickSync(menuResetBtn);
+    });
+    expect(putCalls).toBe(2);
+
+    // Switch back to assistant while mgr-b mark PUT is in flight, then reject mgr-b PUT:
+    // mgr-b's error must NOT render inside assistant's review row!
+    await act(async () => root.render(<Host manager="assistant" />));
+    await settle();
+    await act(async () => putGate2.reject(new Error("late mgr-b override fail")));
+    await settle();
+    expect(host.querySelector('[data-mark="review"] [role="alert"]')).toBeNull();
+
+    // 3. Linked manager read settles cleanly when current.
+    function LinkedProbe() {
+      const ch = useFeatureChannels("linked-mgr");
+      return <div data-linked-channel={ch?.channel ?? "none"} />;
+    }
+    await act(async () => root.render(<LinkedProbe />));
+    await settle();
+    expect(linkedGets).toBe(1);
+    await act(async () => linkedGet1.resolve(Response.json(makeView("linked-mgr", "dev"))));
+    await settle();
+    expect(host.querySelector("[data-linked-channel]")?.getAttribute("data-linked-channel")).toBe("dev");
+  });
+
+  it("preserves single-flight channel/mark writes and manager isolation across seeded interleavings", async () => {
+    setRosterDefault("assistant");
+    const clickSync = (el: HTMLElement) => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    };
+    const managers = ["assistant", "mgr-b"] as const;
+
+    const hits = {
+      duplicateChannelConfirmBlocked: 0,
+      closeBlockedDuringConfirm: 0,
+      duplicateMarkWriteBlocked: 0,
+      managerSwitchDuringConfirm: 0,
+      managerSwitchDuringMark: 0,
+      staleErrorSuppressed: 0,
+      unmountSettledSafely: 0,
+    };
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = createPrng(seed * 9137);
+      const makeView = (manager: string) => ({
+        manager,
+        feature_channel: "stable" as FeatureChannel,
+        features: FEATURES,
+        feature_channel_changes: CHANGES,
+        review_report: true,
+        main_context_menu: true,
+      });
+
+      interface PendingPut {
+        kind: "channel" | "mark";
+        manager: string;
+        epoch: number;
+        resolve: (r: Response) => void;
+        reject: (e: unknown) => void;
+      }
+
+      const pending: PendingPut[] = [];
+      let mounted = true;
+      let activeMgr: string = "assistant";
+      let epoch = 0;
+      let channelPutsInEpoch = 0;
+      let markPutsInEpoch = 0;
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const mgr = new Headers(init?.headers).get(MANAGER_HEADER) ?? activeMgr;
+        if (url.endsWith("/api/v1/assistant") && init?.method === "PUT") {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          const kind = "feature_channel" in body ? "channel" : "mark";
+          if (kind === "channel") channelPutsInEpoch++;
+          else markPutsInEpoch++;
+          return new Promise<Response>((resolve, reject) => {
+            pending.push({ kind, manager: mgr, epoch, resolve, reject });
+          });
+        }
+        return Response.json(makeView(mgr));
+      });
+
+      Object.assign(getState(), {
+        features: [FEATURE_CHANNELS],
+        labsSeen: undefined,
+        assistant: { machine_id: "m", conversations: [], ...makeView("assistant") },
+      });
+
+      function Host({ manager }: { manager: string }) {
+        const marks = useFeatureMarks(manager);
+        const reviewMark = marks?.("review-report", "review_report");
+        const menuMark = marks?.("assistant-main-context-menu", "main_context_menu");
+        return (
+          <div>
+            <FeatureChannelChoice manager={manager} />
+            <div data-mark="review">{reviewMark?.details}{reviewMark?.notice}</div>
+            <div data-mark="menu">{menuMark?.details}{menuMark?.notice}</div>
+          </div>
+        );
+      }
+
+      await act(async () => root.render(<Host manager={activeMgr} />));
+      await settle();
+
+      const settlePut = async (idx: number) => {
+        const [item] = pending.splice(idx, 1);
+        if (!item) return;
+        const stale = !mounted || item.epoch !== epoch || item.manager !== activeMgr;
+        const fail = rng.bool(0.5);
+        await act(async () => {
+          if (fail) item.reject(new Error(`fail-${item.kind}-${item.manager}`));
+          else item.resolve(Response.json(makeView(item.manager)));
+        });
+        await settle();
+
+        if (!mounted) {
+          hits.unmountSettledSafely++;
+        } else if (stale && fail) {
+          expect(host.querySelector('[data-mark="review"] [role="alert"]'), `seed=${seed}: stale mark error leaked`).toBeNull();
+          expect(host.querySelector('[data-mark="menu"] [role="alert"]'), `seed=${seed}: stale mark error leaked`).toBeNull();
+          hits.staleErrorSuppressed++;
+        }
+      };
+
+      for (let step = 0; step < 14; step++) {
+        if (seed % 2 === 0 && step >= 6 && pending.length > 0) break;
+        const roll = rng.next();
+        const hasChannelPending = pending.some((p) => p.kind === "channel" && p.epoch === epoch);
+        const hasMarkPending = pending.some((p) => p.kind === "mark" && p.epoch === epoch);
+        const hasConfirmDialog = document.querySelector("[data-feature-channel-confirm]") !== null;
+
+        if (!hasConfirmDialog && !hasChannelPending && roll < 0.35 && choice()) {
+          await click(radio(t("settings-labs.channel_beta")));
+          const confirmBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("settings-labs.channel_confirm_switch"));
+          const cancelBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("common.cancel"));
+          if (confirmBtn && cancelBtn) {
+            const before = channelPutsInEpoch;
+            await act(async () => {
+              clickSync(confirmBtn);
+              clickSync(confirmBtn);
+              clickSync(cancelBtn);
+            });
+            expect(channelPutsInEpoch).toBe(before + 1);
+            expect(document.querySelector("[data-feature-channel-confirm]")).not.toBeNull();
+            hits.duplicateChannelConfirmBlocked++;
+            hits.closeBlockedDuringConfirm++;
+          }
+        } else if (!hasMarkPending && roll < 0.65) {
+          const b1 = host.querySelector<HTMLButtonElement>('[data-mark="review"] [data-testid="feature-default"]');
+          const b2 = host.querySelector<HTMLButtonElement>('[data-mark="menu"] [data-testid="feature-default"]');
+          if (b1 && b2) {
+            const before = markPutsInEpoch;
+            await act(async () => {
+              clickSync(b1);
+              clickSync(b1);
+              clickSync(b2);
+            });
+            expect(markPutsInEpoch).toBe(before + 1);
+            hits.duplicateMarkWriteBlocked++;
+          }
+        } else if (roll < 0.85) {
+          if (hasChannelPending) hits.managerSwitchDuringConfirm++;
+          if (hasMarkPending) hits.managerSwitchDuringMark++;
+          activeMgr = managers.find((m) => m !== activeMgr)!;
+          epoch++;
+          channelPutsInEpoch = 0;
+          markPutsInEpoch = 0;
+          await act(async () => root.render(<Host manager={activeMgr} />));
+          await settle();
+          expect(document.querySelector("[data-feature-channel-confirm]")).toBeNull();
+        } else if (pending.length > 0) {
+          const staleIdx = pending.findIndex((p) => p.epoch !== epoch);
+          await settlePut(staleIdx >= 0 && rng.bool(0.7) ? staleIdx : rng.int(pending.length));
+        }
+      }
+
+      if (pending.length > 0) {
+        mounted = false;
+        act(() => root.unmount());
+        while (pending.length > 0) await settlePut(0);
+      } else {
+        mounted = false;
+        act(() => root.unmount());
+      }
+      root = createRoot(host);
+    }
+
+    expect(hits.duplicateChannelConfirmBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.closeBlockedDuringConfirm).toBeGreaterThanOrEqual(4);
+    expect(hits.duplicateMarkWriteBlocked).toBeGreaterThanOrEqual(6);
+    expect(hits.managerSwitchDuringConfirm + hits.managerSwitchDuringMark).toBeGreaterThanOrEqual(4);
+    expect(hits.staleErrorSuppressed).toBeGreaterThanOrEqual(2);
+    expect(hits.unmountSettledSafely).toBeGreaterThanOrEqual(3);
   });
 });

@@ -326,30 +326,145 @@ export interface ContinuationReader {
   restore: (scroll: ContinuationScroll) => boolean;
 }
 
+interface StagedPostureScroll {
+  readonly target: ContinuationTarget;
+  readonly scroll: ContinuationScroll;
+  readonly until: number;
+}
+
 // The ability snapshots synchronously. Keep only the active reader, never a transcript or draft.
 let reader: ContinuationReader | undefined;
 let pendingScroll: ContinuationScroll | undefined;
 let pendingTarget: ContinuationTarget | undefined;
 let pendingUntil = 0;
+const posturePendingScrolls: Map<string, StagedPostureScroll> = new Map();
+
+function postureScrollKey(target: ContinuationTarget): string {
+  return JSON.stringify([target.demoMode ? 1 : 0, target.profileScope, target.managerId, target.routeKind, target.machineId, target.sessionId]);
+}
+
+function pruneExpiredPostureScrolls(now: number): void {
+  const expired: string[] = [];
+  posturePendingScrolls.forEach((entry: StagedPostureScroll, key: string): void => {
+    if (now >= entry.until) expired.push(key);
+  });
+  for (let i = 0; i < expired.length; i++) {
+    posturePendingScrolls.delete(expired[i]);
+  }
+}
+
+function retryPostureScroll(): void {
+  if (posturePendingScrolls.size === 0) return;
+  pruneExpiredPostureScrolls(Date.now());
+  if (!reader) return;
+  const key = postureScrollKey(reader.target);
+  const entry = posturePendingScrolls.get(key);
+  if (!entry) return;
+  if (reader.restore(entry.scroll)) {
+    posturePendingScrolls.delete(key);
+  }
+}
 
 export function resetContinuationReader(): void {
   reader = undefined;
   pendingScroll = undefined;
   pendingTarget = undefined;
+  posturePendingScrolls.clear();
 }
 
 export function retryContinuationScroll(): void {
-  if (!pendingScroll || !pendingTarget) return;
-  if (Date.now() < pendingUntil &&
-    (!reader || !sameTarget(reader.target, pendingTarget) || !reader.restore(pendingScroll))) return;
-  pendingScroll = undefined;
-  pendingTarget = undefined;
+  let restoredRemote = false;
+  if (pendingScroll && pendingTarget) {
+    const expired = Date.now() >= pendingUntil;
+    const currentReader = reader;
+    const matched = !expired && !!currentReader && sameTarget(currentReader.target, pendingTarget);
+    if (expired || (matched && currentReader && currentReader.restore(pendingScroll))) {
+      if (matched) {
+        restoredRemote = true;
+        posturePendingScrolls.delete(postureScrollKey(pendingTarget));
+      }
+      pendingScroll = undefined;
+      pendingTarget = undefined;
+    }
+  }
+  if (!restoredRemote) {
+    retryPostureScroll();
+  }
 }
 
 export function bindContinuationReader(next: ContinuationReader): () => void {
   reader = next;
   retryContinuationScroll();
   return (): void => { if (reader === next) reader = undefined; };
+}
+
+export function readContinuationScroll(target: ContinuationTarget): ContinuationScroll | undefined {
+  if (!reader || !isChat(target) || !sameTarget(reader.target, target)) return undefined;
+  return cleanScroll(reader.read());
+}
+
+export function stageContinuationScroll(target: ContinuationTarget, scroll?: ContinuationScroll, ttlMs: number = 15000): boolean {
+  const clean = cleanScroll(scroll);
+  if (!clean || !isChat(target)) return false;
+  const span = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.floor(ttlMs) : 15000;
+  const key = postureScrollKey(target);
+  if (reader && sameTarget(reader.target, target) && reader.restore(clean)) {
+    posturePendingScrolls.delete(key);
+    return true;
+  }
+  const now = Date.now();
+  pruneExpiredPostureScrolls(now);
+  posturePendingScrolls.delete(key);
+  if (posturePendingScrolls.size >= 16) {
+    const oldest = posturePendingScrolls.keys().next().value;
+    if (oldest !== undefined) posturePendingScrolls.delete(oldest);
+  }
+  posturePendingScrolls.set(key, {
+    target: {
+      profileScope: target.profileScope,
+      managerId: target.managerId,
+      demoMode: target.demoMode,
+      routeKind: target.routeKind,
+      machineId: target.machineId,
+      sessionId: target.sessionId
+    },
+    scroll: clean,
+    until: now + span
+  });
+  return false;
+}
+
+export interface PostureScrollCapture {
+  readonly target: ContinuationTarget;
+  readonly scroll?: ContinuationScroll;
+}
+
+export class PostureScrollContinuity {
+  private saved: PostureScrollCapture | undefined = undefined;
+
+  capture(target: ContinuationTarget | undefined): [string, number] {
+    if (!target || !isChat(target)) {
+      this.saved = undefined;
+      return ['', 0];
+    }
+    const live = readContinuationScroll(target);
+    this.saved = { target, scroll: live };
+    return live ? [live.id, Math.abs(live.offset)] : ['', 0];
+  }
+
+  consume(expectedScope: ContinuationScope): PostureScrollCapture | undefined {
+    const current = this.saved;
+    this.saved = undefined;
+    if (!current || !sameScope(current.target, expectedScope)) return undefined;
+    if (current.scroll && !current.scroll.atEnd && current.scroll.id) {
+      stageContinuationScroll(current.target, current.scroll);
+    }
+    return current;
+  }
+
+  clear(): void {
+    this.saved = undefined;
+  }
 }
 
 // Called only after the route dispatcher has found the exact row on the current hub.
@@ -361,6 +476,7 @@ export function restoreContinuationScroll(state?: ContinuationState): void {
   pendingTarget = { profileScope: state.profileScope, managerId: state.managerId, demoMode: state.demoMode,
     machineId: state.machineId, sessionId: state.sessionId, routeKind: state.routeKind };
   pendingUntil = state.expiresAtMs;
+  posturePendingScrolls.delete(postureScrollKey(pendingTarget));
   retryContinuationScroll();
 }
 

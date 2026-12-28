@@ -109,6 +109,13 @@ func (s *writeStore) commit(ctx context.Context, id, key string, fn func() (stri
 // duplicate ids join the same flight. The lock is held only for state changes,
 // never across the external write.
 func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func() (string, error)) (string, bool, error) {
+	return s.commitWithPreflight(ctx, id, key, nil, fn)
+}
+
+// commitWithPreflight resolves replays, mismatches, and unknown outcomes before
+// running preflight, and executes preflight outside s.mu without persisting a
+// pending receipt if preflight fails.
+func (s *writeStore) commitWithPreflight(ctx context.Context, id, key string, preflight func() error, fn func() (string, error)) (string, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -116,25 +123,42 @@ func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func(
 		return "", false, errors.New("monday write operation is missing")
 	}
 
-	s.mu.Lock()
-	if s.entries == nil {
-		s.entries = map[string]writeReceipt{}
-	}
-	if s.inflight == nil {
-		s.inflight = map[string]*inflightWrite{}
+	checkExistingLocked := func() (flight *inflightWrite, text string, handled bool, err error) {
+		if s.entries == nil {
+			s.entries = map[string]writeReceipt{}
+		}
+		if s.inflight == nil {
+			s.inflight = map[string]*inflightWrite{}
+		}
+		if fl, ok := s.inflight[id]; ok {
+			if fl.key != key {
+				return nil, "", true, errors.New("request_id was already used for different monday parameters")
+			}
+			hook := s.onInflightWait
+			if hook != nil {
+				hook(id)
+			}
+			return fl, "", true, nil
+		}
+		if old, ok := s.entries[id]; ok {
+			if old.Key != key {
+				return nil, "", true, errors.New("request_id was already used for different monday parameters")
+			}
+			if old.Status == "done" {
+				return nil, old.Text, true, nil
+			}
+			return nil, "", true, errors.New("the previous monday change has an unknown outcome; inspect it before retrying")
+		}
+		if len(s.entries) >= 256 {
+			return nil, "", true, errors.New("monday write receipt history is full; preserve it before more changes")
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, "", true, err
+		}
+		return nil, "", false, nil
 	}
 
-	if flight, ok := s.inflight[id]; ok {
-		if flight.key != key {
-			s.mu.Unlock()
-			return "", false, errors.New("request_id was already used for different monday parameters")
-		}
-		hook := s.onInflightWait
-		if hook != nil {
-			hook(id)
-		}
-		s.mu.Unlock()
-
+	waitFlight := func(flight *inflightWrite) (string, bool, error) {
 		select {
 		case <-flight.done:
 			if flight.panicked {
@@ -146,19 +170,29 @@ func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func(
 		}
 	}
 
-	if old, ok := s.entries[id]; ok {
+	if preflight != nil {
+		s.mu.Lock()
+		flight, text, handled, err := checkExistingLocked()
 		s.mu.Unlock()
-		if old.Key != key {
-			return "", false, errors.New("request_id was already used for different monday parameters")
+		if handled {
+			if flight != nil {
+				return waitFlight(flight)
+			}
+			return text, false, err
 		}
-		if old.Status == "done" {
-			return old.Text, false, nil
+		if err := preflight(); err != nil {
+			return "", false, err
 		}
-		return "", false, errors.New("the previous monday change has an unknown outcome; inspect it before retrying")
 	}
-	if len(s.entries) >= 256 {
+
+	s.mu.Lock()
+	flight, text, handled, err := checkExistingLocked()
+	if handled {
 		s.mu.Unlock()
-		return "", false, errors.New("monday write receipt history is full; preserve it before more changes")
+		if flight != nil {
+			return waitFlight(flight)
+		}
+		return text, false, err
 	}
 
 	pending := writeReceipt{Key: key, Status: "pending", StartedAt: time.Now().UTC()}
@@ -169,11 +203,11 @@ func (s *writeStore) commitContext(ctx context.Context, id, key string, fn func(
 		return "", false, err
 	}
 
-	flight := &inflightWrite{key: key, done: make(chan struct{})}
-	s.inflight[id] = flight
+	newFlight := &inflightWrite{key: key, done: make(chan struct{})}
+	s.inflight[id] = newFlight
 	s.mu.Unlock()
 
-	text, err := s.runInflight(id, pending, flight, fn)
+	text, err = s.runInflight(id, pending, newFlight, fn)
 	return text, true, err
 }
 

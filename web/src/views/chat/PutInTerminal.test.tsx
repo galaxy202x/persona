@@ -268,4 +268,82 @@ describe("pressed", () => {
     expect(env.posts).toEqual([]);
     expect(notice.textContent).toContain(t("chat-putinterminal.too_long"));
   });
+
+  it("deduplicates rapid double-clicks on Put in terminal before React re-renders", async () => {
+    let resolvePost!: (value: unknown) => void;
+    env.post = () => new Promise((resolve) => { resolvePost = resolve; });
+    await draw(agentChat, "npm test\n");
+
+    const btn = button()!;
+    act(() => {
+      btn.click();
+      btn.click();
+    });
+    await settle();
+    expect(env.posts).toHaveLength(1);
+
+    await act(async () => { resolvePost({ terminal: "pane:w9:p7" }); });
+    await settle();
+    expect(env.routes).toHaveLength(1);
+  });
+
+  it("deduplicates rapid double-clicks on Retry after a failed openTab", async () => {
+    env.post = async () => { throw new Error("network down"); };
+    await draw(agentChat, "npm test\n");
+    await press();
+    expect(env.posts).toHaveLength(1);
+
+    let resolveRetry!: (value: unknown) => void;
+    env.post = () => new Promise((resolve) => { resolveRetry = resolve; });
+    const retryBtn = [...notice.querySelectorAll("button")].find((b) => b.textContent === t("terminal-shellpage.retry"))!;
+    act(() => {
+      retryBtn.click();
+      retryBtn.click();
+    });
+    await settle();
+    expect(env.posts).toHaveLength(2);
+
+    await act(async () => { resolveRetry({ terminal: "pane:w9:p7" }); });
+    await settle();
+    expect(env.routes).toHaveLength(1);
+  });
+
+  it("clears the PRESS_WAIT_MS timeout once readListings settles", async () => {
+    vi.useFakeTimers();
+    try {
+      env.panes = { a: home([]), b: home([]) };
+      await draw(assistantChat, "npm test\n");
+      const timersBefore = vi.getTimerCount();
+      await press();
+      expect(vi.getTimerCount()).toBe(timersBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hijack navigation if the route changes while readListings is in flight", async () => {
+    history.replaceState(null, "", "/sessions/a/s1");
+    env.panes = { a: home([{ pane: "w9:p2", terminal: "pane:w9:p2", tab_id: "w9:t2", workspace_id: "w9", foreground: "zsh" }]), b: home([], false) };
+    localStorage.setItem("persona.terminal.home", JSON.stringify({ order: ["a"], pane: { a: "pane:w9:p2" } }));
+    const now = Date.now();
+    await draw(assistantChat, "echo hi\n");
+
+    let resolveRefresh!: (value: unknown) => void;
+    const { api } = await import("../../lib/api");
+    vi.mocked(api).mockImplementationOnce(async () => new Promise((resolve) => { resolveRefresh = resolve; }));
+
+    const later = vi.spyOn(Date, "now").mockReturnValue(now + 10_000);
+    try {
+      act(() => button()!.click());
+      await settle();
+      // User navigates elsewhere while readListings is still waiting.
+      history.replaceState(null, "", "/inbox");
+      await act(async () => { resolveRefresh(env.panes.a); });
+      await settle();
+      expect(env.routes).toEqual([]);
+    } finally {
+      later.mockRestore();
+      history.replaceState(null, "", "/");
+    }
+  });
 });

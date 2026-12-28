@@ -245,9 +245,7 @@ func (s *Service) custodyPlaces(ctx context.Context, conversations map[string]bo
 }
 
 func (s *Service) supervisors(ctx context.Context) supervisionstore.Directory {
-	return s.supervisorsWith(s.settings(ctx))
-}
-func (s *Service) supervisorsWith(cfg Settings) supervisionstore.Directory {
+	cfg := s.settings(ctx)
 	return supervisionstore.Open(s.store(), cfg.Main, cfg.BackgroundSupervisor, func(ctx context.Context, id string) bool {
 		origin, guest := s.conversationAgyRestriction(ctx, id)
 		_, _, external, err := s.externalAgentOriginOf(ctx, "", id)

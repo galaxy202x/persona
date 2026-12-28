@@ -285,6 +285,50 @@ func TestSameExplicitChoicesAllowsSameRuntimeStandIn(t *testing.T) {
 	}
 }
 
+func TestSameExplicitChoicesClaudeTierAliases(t *testing.T) {
+	base := assistantwire.ResolvedLaunchWire{
+		Runtime: "claude",
+		Channel: "native:claude",
+		Model:   "opus",
+		Sources: assistantwire.LaunchSourcesWire{Runtime: "explicit", Model: "explicit"},
+	}
+	concrete := base
+	concrete.Model = "claude-opus-5-5"
+	concrete.WireModel = "claude-opus-5-5"
+	if !base.SameExplicitChoices(concrete) || !concrete.SameExplicitChoices(base) {
+		t.Fatalf("expected opus alias and claude-opus-5-5 to match symmetrically")
+	}
+
+	base1M := base
+	base1M.Model, base1M.WireModel = "opus[1m]", "opus[1m]"
+	concrete1M := concrete
+	concrete1M.WireModel = "claude-opus-5-5[1m]"
+	if !base1M.SameExplicitChoices(concrete1M) || !concrete1M.SameExplicitChoices(base1M) {
+		t.Fatalf("expected opus[1m] and claude-opus-5-5[1m] to match")
+	}
+	if base1M.SameExplicitChoices(concrete) || concrete.SameExplicitChoices(base1M) {
+		t.Fatalf("expected [1m] window marker mismatch to be rejected")
+	}
+
+	sonnet := base
+	sonnet.Model, sonnet.WireModel = "claude-sonnet-5-5", "claude-sonnet-5-5"
+	if base.SameExplicitChoices(sonnet) || sonnet.SameExplicitChoices(base) {
+		t.Fatalf("expected cross-tier opus vs sonnet drift to be rejected")
+	}
+
+	newerOpus := concrete
+	newerOpus.Model, newerOpus.WireModel = "claude-opus-5-6", "claude-opus-5-6"
+	if !concrete.SameExplicitChoicesForModel(newerOpus, "opus") {
+		t.Fatalf("expected alias query 'opus' to allow refreshing between concrete opus models")
+	}
+	if concrete.SameExplicitChoicesForModel(newerOpus, "claude-opus-5-5") {
+		t.Fatalf("expected concrete model query to reject drift to a different opus version")
+	}
+	if concrete.SameExplicitChoicesForModel(sonnet, "opus") {
+		t.Fatalf("expected alias query 'opus' to reject cross-tier drift to sonnet")
+	}
+}
+
 func TestNoModeAndWorkRuntimeEffortPoliciesInBuildLaunchFacts(t *testing.T) {
 	baseFacts := func(host string, deferExplicit bool) assistantwire.LaunchFactsSnapshot {
 		return assistantwire.LaunchFactsSnapshot{

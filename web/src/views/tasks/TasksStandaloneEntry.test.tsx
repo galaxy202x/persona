@@ -54,7 +54,7 @@ import { resetDirectionTree, type DirectionTree } from "../../lib/direction-tree
 import { writeSidebarDerivedNav } from "../../lib/labs";
 import { resetManagerChoice, settleRosterDefault } from "../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../lib/managers";
-import { routePath, useRoute } from "../../lib/router";
+import { navigate, routePath, useRoute } from "../../lib/router";
 import { applyCompleteSessions, getState, refresh, reset, subscribe } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { Sidebar } from "../shell/navigation/Sidebar";
@@ -291,8 +291,7 @@ beforeEach(() => {
           Response.json({
             machine_id: "hub",
             main: "main",
-            tasks_kernel: true,
-            leaders: ["lead-a"],
+                leaders: ["lead-a"],
             conversations: [conversation("main", "Persona"), conversation("lead-a", "Product")],
           }),
         );
@@ -350,7 +349,6 @@ async function mountApp(onToggleSidebar?: () => void) {
         manager: "assistant",
         machine_id: "hub",
         main: "main",
-        tasks_kernel: true,
         leaders: ["lead-a"],
         conversations: [conversation("main", "Persona"), conversation("lead-a", "Product")],
         task_detail_tabs: false,
@@ -366,26 +364,37 @@ async function mountApp(onToggleSidebar?: () => void) {
 
 const directionToggle = () =>
   host.querySelector<HTMLButtonElement>('[data-direction="lead-a"] button[aria-expanded]')!;
-const directionTaskLink = (id: string) =>
-  [...host.querySelectorAll<HTMLAnchorElement>('[data-direction="lead-a"] a')].find(
-    (a) => a.getAttribute("href") === `/todos?id=${id}&standalone=1`,
-  )!;
+const directionAgentLink = (sid: string) =>
+  host.querySelector<HTMLAnchorElement>(`[data-direction="lead-a"] [data-conversation-agent][href="/s/mac/${sid}"]`)!;
+const openStandaloneTask = async (id: string) => {
+  await act(async () => {
+    navigate({ name: "todos", id, standalone: true });
+  });
+  await flush();
+};
 const topTasksNavLink = () =>
   host.querySelector<HTMLAnchorElement>('[data-testid="global-sidebar"] a[href="/tasks"]')!;
 
-describe("conversation sidebar task entry vs standalone Tasks entry", () => {
-  it("opens only task detail + Agent session from a direction task row (no list column, workspace, splitter, or rail toggle) and keeps standalone Tasks intact", async () => {
+describe("conversation sidebar sub-Agent entry vs standalone Tasks entry", () => {
+  it("opens sub-Agents directly from a direction disclosure while standalone task routes hide the list column and keep standalone Tasks intact", async () => {
     mockDetailHostWidth();
     registerWorkspaceModule();
     await mountApp();
 
-    // Expand direction under Persona chats and click a specific task row.
+    // Expanding a direction under Persona chats exposes sub-Agents directly (no /todos?id=... links).
     act(() => directionToggle().click());
     await flush();
-    const askLink = directionTaskLink("t-ask");
-    expect(askLink).not.toBeNull();
-    act(() => askLink.click());
+    expect(host.querySelector('[data-direction="lead-a"] a[href^="/todos?id="]')).toBeNull();
+    const s1Link = directionAgentLink("s1");
+    expect(s1Link).not.toBeNull();
+    act(() => s1Link.click());
     await flush();
+    expect(location.pathname).toBe("/s/mac/s1");
+    await moveHistory(() => history.back());
+    expect(location.pathname + location.search).toBe("/persona/lead-a");
+
+    // Navigating to a standalone task entry opens only task detail + Agent session (no list column, workspace, splitter, or rail toggle).
+    await openStandaloneTask("t-ask");
 
     // Canonical URL preserves standalone=1 and skips the entire middle list column (workspace & basic).
     expect(location.pathname + location.search).toBe("/tasks/t-ask?standalone=1");
@@ -414,9 +423,8 @@ describe("conversation sidebar task entry vs standalone Tasks entry", () => {
     expect(standaloneSplitter.getAttribute("aria-valuemax")).toBe("796");
     expect(readTasksRailCollapsed()).toBe(false);
 
-    // Switching to another task from the direction keeps standalone single-task layout.
-    act(() => directionTaskLink("t-run").click());
-    await flush();
+    // Switching to another standalone task keeps standalone single-task layout.
+    await openStandaloneTask("t-run");
     expect(location.pathname + location.search).toBe("/tasks/t-run?standalone=1");
     expect(host.querySelector('[data-testid="task-detail-view"]')?.getAttribute("data-task-id")).toBe("t-run");
     expect(host.querySelector('[data-testid="pane-chat"]')?.getAttribute("data-session")).toBe("mac/s2");
@@ -458,10 +466,9 @@ describe("conversation sidebar task entry vs standalone Tasks entry", () => {
     expect(host.querySelector('[data-testid="pane-chat"]')?.getAttribute("data-session")).toBe("mac/s1");
     expect(host.querySelector('.tasks-panes > [role="separator"]')?.getAttribute("aria-valuemax")).toBe("512");
 
-    // Re-clicking the same task from the conversation sidebar switches to standalone (hiding the list)
-    // and re-measures back to the full 1156px room; Back restores the full Tasks list + detail view.
-    act(() => directionTaskLink("t-ask").click());
-    await flush();
+    // Re-opening the same task in standalone mode hides the list and re-measures back to the full 1156px room;
+    // Back restores the full Tasks list + detail view.
+    await openStandaloneTask("t-ask");
     expect(location.pathname + location.search).toBe("/tasks/t-ask?standalone=1");
     expect(host.querySelector('[data-testid="mock-workspace-board"]')).toBeNull();
     expect(host.querySelector('[data-testid="tasks-toggle-rail"]')).toBeNull();

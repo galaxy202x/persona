@@ -100,7 +100,7 @@ func runCheckoutPreview(e env, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return rules.PlanCheckout(model.Load(space(e.b), e.loc), e.today(), in.Lines)
+	return previewDelivery(model.Load(space(e.b), e.loc), e.today(), in.Lines, e.locale)
 }
 
 func runCheckout(e env, raw json.RawMessage) (any, error) {
@@ -112,6 +112,10 @@ func runCheckout(e env, raw json.RawMessage) (any, error) {
 }
 
 func checkoutSummary(locale string, p rules.Checkout) (string, error) {
+	return visibleApproval(checkoutText(locale, p), "checkout_long")
+}
+
+func checkoutText(locale string, p rules.Checkout) string {
 	tr := func(key string, values ...string) string { return model.MealText(locale, key, values...) }
 	lines := []string{tr("checkout_approve", "{date}", string(p.Date), "{count}", strconv.Itoa(len(p.Lines)))}
 	amount := func(number, unit string) string {
@@ -155,9 +159,5 @@ func checkoutSummary(locale string, p rules.Checkout) (string, error) {
 		}
 		lines = append(lines, row)
 	}
-	text := strings.Join(lines, "\n")
-	if utf8.RuneCountInString(text) > maxDescribeRunes {
-		return "", model.Conflict(model.MealProblem("checkout_long"))
-	}
-	return text, nil
+	return strings.Join(lines, "\n")
 }

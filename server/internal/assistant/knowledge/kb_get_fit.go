@@ -268,6 +268,14 @@ type kbGetFitInfo struct {
 	omittedEnd   int
 }
 
+// fitProjectHistory charges the first-page prefix separately so the head/tail
+// split cannot cut it. Pagination offsets stay relative to the historical body
+// even if the publication changes or is withdrawn between pages.
+func fitProjectHistory(prefix, history, path string, budget int) string {
+	body, _ := fitKBGetAtLimit(history, path, budget-len(prefix), 0)
+	return FitKBGet(prefix+body, path)
+}
+
 func fitKBGetBoundedInfo(out, path string, maxBytes, offset int) (string, kbGetFitInfo) {
 	return fitKBGetAtLimit(out, path, effectiveKBGetMaxBytes(maxBytes), offset)
 }

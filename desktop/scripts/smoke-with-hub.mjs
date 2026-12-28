@@ -85,6 +85,32 @@ async function startHub(env, attempt = 1) {
   };
 }
 
+async function runElectron(directory, profile, env) {
+  // Without a display server Chromium's headless platform still lays out and paints the page.
+  const headless = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+  const args = ["--no-sandbox", "--disable-gpu", ...(headless ? ["--ozone-platform=headless"] : []), `--user-data-dir=${profile}`, join(desktop, "scripts", "e2e-main.mjs"), "--desktop-e2e"];
+  await mkdir(directory, { recursive: true });
+  const child = spawn(electron, args, {
+    cwd: desktop,
+    env: { ...env, PERSONA_DESKTOP_E2E: directory },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  child.once("error", error => { log += String(error); });
+  child.stdout.on("data", data => { log += data; });
+  child.stderr.on("data", data => { log += data; });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 180_000);
+  const exit = await new Promise(done => child.once("close", (code, signal) => done({ code, signal })));
+  clearTimeout(timer);
+  log = log.replaceAll(profile, "<temporary profile>").replaceAll(env.PERSONA_DESKTOP_E2E_TOKEN, "<run token>");
+  if (env.PERSONA_DESKTOP_E2E_OTHER_TOKEN) log = log.replaceAll(env.PERSONA_DESKTOP_E2E_OTHER_TOKEN, "<second run token>");
+  await writeFile(join(directory, "electron.log"), log, "utf8");
+  let result;
+  try { result = JSON.parse(await readFile(join(directory, "result.json"), "utf8")); } catch { result = { ok: false, error: "No result was written", steps: [] }; }
+  if (exit.code !== 0) result = { ...result, ok: false, error: result.error ?? `Electron exited with ${JSON.stringify(exit)}` };
+  return { ...result, exit, headless };
+}
+
 async function scenario(name, { prefix, token, starting }) {
   const directory = join(output, name);
   let hub, other, gateway, otherGateway, result, profile;
@@ -99,54 +125,60 @@ async function scenario(name, { prefix, token, starting }) {
     if (started.error) throw started.error;
     hub = started.hub;
     gateway = await startGateway({ dist, mockPort: hub.port, prefix });
-    if (name === "hub-change" || name === "hub-prefix-parent") {
+    if (name === "hub-change" || name === "hub-prefix-parent" || name === "multi-hub") {
       // A second hub proves that Continue replaces both the live window and its partition. The prefix-parent case
       // deliberately shares the origin: /old/ is inside /, but it is not the same hub session.
       const token = `jp_${randomBytes(18).toString("hex")}`;
-      other = await startHub({ MOCK_PAIR_TOKEN: token, MOCK_PAIR_GRACE: "30", MOCK_DESKTOPS: "1" });
+      other = await startHub({ MOCK_PAIR_TOKEN: token, MOCK_PAIR_GRACE: "30", MOCK_DESKTOPS: "1", ...(name === "multi-hub" ? { MOCK_MANAGERS: "1" } : {}) });
       other.token = token;
       otherGateway = await startGateway({ dist, mockPort: other.port, prefix: "" });
     }
     const direct = `http://127.0.0.1:${hub.port}/api/v1`;
     if ((await fetch(`${direct}/sessions`, { signal: AbortSignal.timeout(3000) })).status !== 401) throw new Error("The synthetic hub answers without a credential");
-    // The pairing code opens the hub until the page trades it: pick the waiting card the session screenshot shows.
-    const pending = await (await fetch(`${direct}/interactions`, {
-      headers: { Authorization: `Bearer ${token}`, "X-Persona-Client": "desktop-smoke/1",
-        "X-Persona-Client-Protocol": "3", "X-Persona-Min-Hub-Protocol": "1" },
-      signal: AbortSignal.timeout(5000),
-    })).json();
+    const headers = { Authorization: `Bearer ${token}`, "X-Persona-Client": "desktop-smoke/1",
+      "X-Persona-Client-Protocol": "3", "X-Persona-Min-Hub-Protocol": "1" };
+    // These are synthetic inputs from the Hub, read before the page trades the temporary pairing code.
+    const pending = await (await fetch(`${direct}/interactions`, { headers, signal: AbortSignal.timeout(5000) })).json();
     const card = (Array.isArray(pending) ? pending : pending.interactions ?? []).find(ix => ix.session_id && (ix.kind === "permission" || ix.kind === "question"));
-    // Without a display server (a Linux build machine) Chromium's headless platform still lays out and paints the page.
-    const headless = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
-    const args = ["--no-sandbox", "--disable-gpu", ...(headless ? ["--ozone-platform=headless"] : []), `--user-data-dir=${profile}`, join(desktop, "scripts", "e2e-main.mjs"), "--desktop-e2e"];
-    const child = spawn(electron, args, {
-      cwd: desktop,
-      env: {
-        ...process.env, PERSONA_HOME: personaHome, PERSONA_HUB_URL: gateway.url, PERSONA_DESKTOP_DISABLE_UPDATE: "1", PERSONA_DESKTOP_E2E: directory,
-        PERSONA_DESKTOP_E2E_SCENARIO: name, PERSONA_DESKTOP_E2E_MOCK: `http://127.0.0.1:${hub.port}`, PERSONA_DESKTOP_E2E_TOKEN: token,
-        ...(other && otherGateway ? {
-          PERSONA_DESKTOP_E2E_OTHER_MOCK: `http://127.0.0.1:${other.port}`,
-          PERSONA_DESKTOP_E2E_OTHER_HUB_URL: otherGateway.url,
-          PERSONA_DESKTOP_E2E_OTHER_TOKEN: other.token,
-        } : {}),
-        PERSONA_DESKTOP_E2E_CARD: JSON.stringify(card ? { id: card.id, kind: card.kind, machine_id: card.machine_id, session_id: card.session_id } : null),
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let log = "";
-    child.stdout.on("data", data => { log += data; });
-    child.stderr.on("data", data => { log += data; });
-    const timer = setTimeout(() => child.kill("SIGKILL"), 180_000);
-    const exit = await new Promise(done => child.once("close", (code, signal) => done({ code, signal })));
-    clearTimeout(timer);
-    await writeFile(join(directory, "electron.log"), log.replaceAll(profile, "<temporary profile>").replaceAll(token, "<run token>").replaceAll(other?.token ?? "no-second-pairing-code", "<second run token>"), "utf8");
-    try { result = JSON.parse(await readFile(join(directory, "result.json"), "utf8")); } catch { result = { ok: false, error: "No result was written", steps: [] }; }
-    if (exit.code !== 0) result = { ...result, ok: false, error: result.error ?? `Electron exited with ${JSON.stringify(exit)}`, exit };
-    else result = { ...result, exit };
+    let roster;
+    if (name === "multi-hub") {
+      const response = await fetch(`${direct}/managers`, { headers, signal: AbortSignal.timeout(5000) });
+      if (!response.ok) throw new Error(`The synthetic roster answered ${response.status}`);
+      roster = await response.json();
+    }
+    const env = {
+      ...process.env, PERSONA_HOME: personaHome, PERSONA_HUB_URL: gateway.url, PERSONA_DESKTOP_DISABLE_UPDATE: "1",
+      PERSONA_DESKTOP_E2E_SCENARIO: name, PERSONA_DESKTOP_E2E_RESTART: "0", PERSONA_DESKTOP_E2E_MOCK: `http://127.0.0.1:${hub.port}`, PERSONA_DESKTOP_E2E_TOKEN: token,
+      PERSONA_DESKTOP_E2E_HUB_URL: gateway.url,
+      ...(other && otherGateway ? {
+        PERSONA_DESKTOP_E2E_OTHER_MOCK: `http://127.0.0.1:${other.port}`,
+        PERSONA_DESKTOP_E2E_OTHER_HUB_URL: otherGateway.url,
+        PERSONA_DESKTOP_E2E_OTHER_TOKEN: other.token,
+      } : {}),
+      PERSONA_DESKTOP_E2E_CARD: JSON.stringify(card ? { id: card.id, kind: card.kind, machine_id: card.machine_id, session_id: card.session_id } : null),
+      PERSONA_DESKTOP_E2E_ROSTER: JSON.stringify(roster ?? null),
+    };
+    result = await runElectron(directory, profile, env);
+    if (name === "multi-hub" && result.ok) {
+      // A new Electron process restores the same private profile. No command-line Hub or pairing link is passed.
+      delete env.PERSONA_HUB_URL;
+      env.PERSONA_DESKTOP_E2E_RESTART = "1";
+      const restarted = await runElectron(join(directory, "restart"), profile, env);
+      result = {
+        ...result, ok: restarted.ok, error: restarted.error,
+        steps: [...result.steps, ...restarted.steps],
+        screenshots: [...result.screenshots, ...(restarted.screenshots ?? []).map(shot => ({ ...shot, name: `restart/${shot.name}` }))],
+        restart: restarted,
+      };
+    }
     const outside = gateway.outside();
     if (prefix && outside.length) result = { ...result, ok: false, error: result.error ?? `Requests left the prefix: ${outside.slice(0, 5).join(", ")}` };
-    result = { ...result, outsidePrefix: outside, otherLocalRequests: gateway.strangers(), headless, hubStartMs: hub.startMs, hubStartAttempts: hub.attempts };
-    if (!result.ok) console.error(`${name}: ${result.error}\n${log.slice(-3000)}\n${hub.log().slice(-1500)}`);
+    result = { ...result, outsidePrefix: outside, otherLocalRequests: gateway.strangers(), hubStartMs: hub.startMs, hubStartAttempts: hub.attempts };
+    if (!result.ok) {
+      const logPath = result.restart ? join(directory, "restart", "electron.log") : join(directory, "electron.log");
+      const log = await readFile(logPath, "utf8");
+      console.error(`${name}: ${result.error}\n${log.slice(-3000)}\n${hub.log().slice(-1500)}`);
+    }
   } catch (error) {
     result = { ok: false, error: error instanceof Error ? error.message : String(error), steps: [] };
     console.error(`${name}: ${result.error}`);
@@ -176,7 +208,7 @@ try {
   // The third scenario owns another hub origin for its explicit signed-in Continue action.
   // Both hubs start now, each with a temporary pairing code as `personad hub pair` makes (the page trades it for its
   // own device credential): on a hosted macOS runner a hub started after the first Electron run took over 30 s.
-  plans = [["root", "", { MOCK_DESKTOPS: "1" }], ["subpath", PREFIX, {}], ["hub-change", "", { MOCK_DESKTOPS: "1" }], ["hub-prefix-parent", PREFIX, { MOCK_DESKTOPS: "1" }]].map(([name, prefix, hubEnv]) => {
+  plans = [["root", "", { MOCK_DESKTOPS: "1" }], ["subpath", PREFIX, {}], ["hub-change", "", { MOCK_DESKTOPS: "1" }], ["hub-prefix-parent", PREFIX, { MOCK_DESKTOPS: "1" }], ["multi-hub", "", {}]].map(([name, prefix, hubEnv]) => {
     const token = `jp_${randomBytes(18).toString("hex")}`;
     const starting = startHub({ MOCK_PAIR_TOKEN: token, MOCK_PAIR_GRACE: "2", ...hubEnv }).then(hub => ({ hub }), error => ({ error }));
     return { name, prefix, token, starting };

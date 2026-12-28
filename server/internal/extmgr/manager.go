@@ -128,8 +128,7 @@ type Options struct {
 	// AssistantEvent tells the assistant an event the hub used to send it (feishu.owner).
 	AssistantEvent func(event string, params json.RawMessage)
 	WorkspaceTurns func() WorkspaceTurns
-	// GuestDM is the neutral one-to-one visitor-DM service. The composition root
-	// injects the concrete extmgr/larkxdm service; nil uses a fail-closed nop.
+	// GuestDM is the host-assembled visitor policy registry.
 	GuestDM      guestdm.Service
 	ScopedReview scopedReviewer
 	// AssistantSocket serves the assistant's WebSocket routes (assistantwire.SocketRoutes: a meeting's audio socket),
@@ -364,9 +363,7 @@ type Manager struct {
 	collabLark collabLark
 	channels   channelsHub
 	chans      struct{ in inbound }
-	// guestDM is the domain-neutral visitor-DM port. The composition root
-	// injects the concrete extmgr/larkxdm service; the fail-closed nop keeps
-	// managers assembled without that component (tests, relayed managers) safe.
+	// guestDM is the host-assembled visitor policy registry.
 	guestDM guestdm.Service
 	// clarificationProofs are one-time owner-question attestations issued after
 	// a fresh channel action, never reusable approval capabilities.
@@ -465,7 +462,7 @@ func New(opts Options) *Manager {
 	opts.Modules = moduleswitch.Set{}
 	guestDM := opts.GuestDM
 	if guestDM == nil {
-		guestDM = guestdm.NopService{}
+		guestDM = guestdm.NewRegistry(nil)
 	}
 	h := &Manager{opts: opts, cfg: cfg, version: opts.Build.Version, build: opts.Build, store: opts.Store,
 		logger: log.New(logWriter(opts.Logf), "", 0), guestDM: guestDM}

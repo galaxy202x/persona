@@ -27,8 +27,9 @@ func managedClaudeFingerprint(l proto.ManagedLauncher) string {
 	clear := envClearFor(l)
 	slices.Sort(clear)
 	effort := launcherDefaultEffort(l)
+	modelEfforts := modelswitch.ModelEffortDefaultsFor(l)
 	var noEffort []string
-	if effort != "" {
+	if effort != "" || len(modelEfforts) > 0 {
 		noEffort = noEffortModels(l)
 		slices.Sort(noEffort)
 	}
@@ -37,13 +38,15 @@ func managedClaudeFingerprint(l proto.ManagedLauncher) string {
 		Settings                   map[string]string
 		OutputLimits               map[string]int
 		Model, Effort              string
+		ModelDefaultEfforts        modelswitch.ModelEffortDefaults `json:",omitempty"`
 		MergeNoProxy               bool
 		DisableOneMillionSuffix    bool   `json:",omitempty"`
 		Local                      bool   `json:",omitempty"`
 		Program                    string `json:",omitempty"`
 	}{
 		Env: managedEnv(l), Clear: slices.Compact(clear), Args: append([]string(nil), l.Args...), NoEffort: noEffort,
-		Settings: managedSettingsEnv(l), OutputLimits: outputLimits(l), Model: l.Model, Effort: effort, MergeNoProxy: mergesNoProxy(l),
+		Settings: managedSettingsEnv(l), OutputLimits: outputLimits(l), Model: l.Model, Effort: effort,
+		ModelDefaultEfforts: modelEfforts, MergeNoProxy: mergesNoProxy(l),
 		DisableOneMillionSuffix: l.DisableOneMillionSuffix, Local: l.Local, Program: l.Program,
 	})
 	return fmt.Sprintf("%x", sha256.Sum256(data))

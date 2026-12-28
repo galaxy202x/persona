@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -96,7 +97,7 @@ func TestClaudeStatusOverTheHost(t *testing.T) {
 func TestAgentCarriesClaudeStatus(t *testing.T) {
 	id := "00000099-0000-4000-8000-000000000000"
 	n := &Node{paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{},
-		agents: map[string]host.Agent{id: {Agent: "claude", AgentStatus: proto.StatusDone, RawTitle: "◓ fix"}}}
+		panes: panes.PaneBookWithRows(map[string]host.Agent{id: {Agent: "claude", AgentStatus: proto.StatusDone, RawTitle: "◓ fix"}}, nil)}
 	if a, ok := n.agent(id); !ok || a.AgentStatus != proto.StatusWorking {
 		t.Fatalf("agent: %+v %v, want working", a, ok)
 	}

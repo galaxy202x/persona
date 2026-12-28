@@ -19,14 +19,17 @@ export function recordAssistant(sm, params, previous = assistantState(sm)) {
   if (typeof sm.appendCustomEntry !== 'function') throw new RpcError('Update pi to enable assistant sessions', 'assistant_supervision_runtime')
   const isolated = params.guest_policy !== undefined || params.guest_token !== undefined ||
     params.origin === 'inbox' || params.inbox_policy !== undefined
-  const memoryDir = isolated || params.assistant === false ? '' :
+  const memoryDir = isolated || params.assistant === false || params.memory_dir === null ? '' :
     typeof params.memory_dir === 'string' ? params.memory_dir : previous?.memoryDir || ''
   const instructions = typeof params.memory_instructions === 'string' ? params.memory_instructions :
     memoryDir === previous?.memoryDir ? previous?.memoryInstructions : ''
+  const context = typeof params.context === 'string'
+    ? params.context
+    : (isolated || params.assistant === false || params.context === null ? '' : previous?.context || '')
   const next = {
     mode,
     policy: typeof params.supervision_instructions === 'string' ? params.supervision_instructions : previous?.policy || '',
-    context: typeof params.context === 'string' ? params.context : previous?.context || '',
+    context,
     memoryDir,
     memoryInstructions: memoryDir && instructions || '',
     closed: previous?.closed === true || params.closed === true,

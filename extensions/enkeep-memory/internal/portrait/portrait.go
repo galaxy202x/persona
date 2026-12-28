@@ -65,8 +65,9 @@ const (
 	ConfidenceMedium = "medium"
 
 	// Limits per dimension.
-	MaxClaimsPerDim   = 16
-	MaxQuotesPerClaim = 3
+	MaxClaimsPerDim        = 16
+	MaxQuotesPerClaim      = 3
+	MaxUndoneRetirementOps = 128
 )
 
 // GeneralDims lists the five general (non-sensitive, non-guardrail) portrait dimensions in canonical display order.
@@ -233,6 +234,15 @@ type PortraitClaim struct {
 	UpdatedAt       string          `json:"updated_at"`
 	// LedgerRef links this claim to its backing ledger rule ID (omitempty for 0.5.4 compatibility).
 	LedgerRef string `json:"ledger_ref,omitempty"`
+	// Revision is a monotonic per-claim mutation counter bumped on explicit confirm/reject/edit/undo.
+	Revision uint64 `json:"revision,omitempty"`
+}
+
+func ComputeClaimPrivacyTier(c PortraitClaim, lookup, ruleLookup entry.PrivacyLookup, relabelVer int, explicit map[string]string) (entry.PrivacyTier, string) {
+	exempt := c.GuardrailExempt && entry.CanExemptGuardrailTexts(c.Shown(), c.Text)
+	own, ownReason := entry.ClassifyOwnMeta("", c.Dimension, c.OriginSpace, c.Categories, explicit, exempt, relabelVer, c.Shown(), c.Text)
+	t, reason, _ := entry.ResolveDerivedTier(own, ownReason, entry.DerivedStrict, c.EvidenceIDs, c.ID, c.LedgerRef, lookup, ruleLookup)
+	return t, reason
 }
 
 // Shown returns the user's edited wording when set, otherwise Text.
@@ -272,6 +282,10 @@ type Portrait struct {
 	// v0.6 shared lineage rejection tombstones & collateral hit observability (omitempty; ignored by 0.5.4 readers).
 	RejectedLineages         []entry.LineageTombstone `json:"rejected_lineages,omitempty"`
 	TombstoneCollateralCount int                      `json:"tombstone_collateral_count,omitempty"`
+
+	// UndoneRetirementOps records bounded per-operation portrait undo receipts so Phase 2/3 retries
+	// after a ledger finalization failure remain strictly idempotent across restarts (omitempty).
+	UndoneRetirementOps []PortraitUndoRecord `json:"undone_retirement_ops,omitempty"`
 
 	// DeterministicBasisHash is the BasisHash of the deterministic build last merged into a model portrait by
 	// PreserveModel (omitempty; ignored by older readers).
@@ -473,6 +487,7 @@ func (p *Portrait) ConfirmClaim(id, now string) bool {
 				if now != "" {
 					cl.UpdatedAt = now
 				}
+				cl.Revision++
 				if wasRejected {
 					p.RemoveLineageTombstone(ClaimLedgerRef(*cl), ClaimBaseEvidenceIDs(*cl), cl.Shown())
 				}
@@ -510,6 +525,7 @@ func (p *Portrait) RejectClaim(id, now string) bool {
 	if now != "" {
 		target.UpdatedAt = now
 	}
+	target.Revision++
 	ts := entry.LineageTombstone{
 		LedgerRef:       ClaimLedgerRef(*target),
 		EvidenceIDs:     ClaimBaseEvidenceIDs(*target),
@@ -531,6 +547,7 @@ func (p *Portrait) RejectClaim(id, now string) bool {
 				if now != "" {
 					cl.UpdatedAt = now
 				}
+				cl.Revision++
 			}
 		}
 	}
@@ -559,6 +576,7 @@ func (p *Portrait) EditClaim(id, newText, now string) bool {
 				cl.SourceKind = SourceUserEdited
 				cl.Confidence = ConfidenceHigh
 				cl.UpdatedAt = now
+				cl.Revision++
 				if wasRejected {
 					p.RemoveLineageTombstone(ClaimLedgerRef(*cl), ClaimBaseEvidenceIDs(*cl), oldShown)
 				}
@@ -708,8 +726,12 @@ func (p *Portrait) AddLineageTombstone(ts entry.LineageTombstone) bool {
 	}
 	for i := range p.RejectedLineages {
 		cur := p.RejectedLineages[i]
-		// Preserve distinct explicit LedgerRef origins separately so collateral-rejection accounting stays exact.
+		// Preserve distinct explicit LedgerRef origins and distinct operation IDs separately so
+		// collateral-rejection accounting and operation-scoped undo stay exact.
 		if cur.LedgerRef != "" && c.LedgerRef != "" && cur.LedgerRef != c.LedgerRef {
+			continue
+		}
+		if (cur.OperationID != "" || c.OperationID != "") && cur.OperationID != c.OperationID {
 			continue
 		}
 		overlap := cur.MatchesLineage(c.LedgerRef, c.EvidenceIDs) ||
@@ -750,7 +772,8 @@ func (p *Portrait) MergeTombstones(list []entry.LineageTombstone) {
 	}
 }
 
-// RemoveLineageTombstone deletes tombstones matching ledgerRef, evidenceIDs, or text (explicit user restore only).
+// RemoveLineageTombstone deletes tombstones targeting ledgerRef (or untargeted tombstones
+// matching evidenceIDs/text) without deleting tombstones explicitly owned by another rule.
 func (p *Portrait) RemoveLineageTombstone(ledgerRef string, evidenceIDs []string, text string) int {
 	if p == nil || len(p.RejectedLineages) == 0 {
 		return 0
@@ -762,19 +785,60 @@ func (p *Portrait) RemoveLineageTombstone(ledgerRef string, evidenceIDs []string
 	}
 	fp := norm.Q(text)
 	removed := 0
-	out := p.RejectedLineages[:0]
+	out := make([]entry.LineageTombstone, 0, len(p.RejectedLineages))
+	var preserved []entry.LineageTombstone
 	for _, ts := range p.RejectedLineages {
-		hit := ts.MatchesLineage(ref, baseIDs) || (fp != "" && ts.TextFingerprint != "" && ts.TextFingerprint == fp)
-		if hit {
-			removed++
+		tsRef := strings.TrimSpace(ts.LedgerRef)
+		if tsRef != "" {
+			if ref != "" && tsRef == ref {
+				removed++
+				continue
+			}
+			// Never delete a tombstone explicitly owned by a different rule via shared evidence.
+			if len(baseIDs) > 0 && len(ts.EvidenceIDs) > 0 {
+				narrowed := subtractPortraitIDs(ts.EvidenceIDs, baseIDs)
+				if !slices.Equal(narrowed, ts.EvidenceIDs) {
+					ts.EvidenceIDs = narrowed
+					removed++
+				}
+			}
+			out = append(out, ts)
 			continue
 		}
-		out = append(out, ts)
+		hit := ts.MatchesLineage(ref, baseIDs) || (fp != "" && ts.TextFingerprint != "" && ts.TextFingerprint == fp)
+		if !hit {
+			out = append(out, ts)
+			continue
+		}
+		removed++
+		remainingEv := subtractPortraitIDs(ts.EvidenceIDs, baseIDs)
+		if len(remainingEv) > 0 && (fp == "" || ts.TextFingerprint != fp) {
+			kept := ts
+			kept.EvidenceIDs = remainingEv
+			if !kept.Empty() {
+				out = append(out, kept)
+			}
+		}
+		for _, cl := range p.otherRejectedClaimsSharingEvidence(ref, baseIDs, fp) {
+			clRef := ClaimLedgerRef(cl)
+			preserved = append(preserved, entry.LineageTombstone{
+				LedgerRef:       clRef,
+				EvidenceIDs:     subtractPortraitIDs(ClaimBaseEvidenceIDs(cl), baseIDs),
+				TextFingerprint: norm.Q(cl.Shown()),
+				MarkedBy:        ts.MarkedBy,
+				MarkedAt:        ts.MarkedAt,
+				Reason:          ts.Reason,
+				OperationID:     ts.OperationID,
+			})
+		}
 	}
 	if len(out) == 0 {
 		p.RejectedLineages = nil
 	} else {
 		p.RejectedLineages = out
+	}
+	for _, ts := range preserved {
+		p.AddLineageTombstone(ts)
 	}
 	return removed
 }
@@ -838,6 +902,7 @@ func (p *Portrait) RejectByLineage(ledgerRef string, evidenceIDs []string, text,
 			if at != "" {
 				cl.UpdatedAt = at
 			}
+			cl.Revision++
 			// Enrich same-origin tombstone with this claim's full backing L0 IDs so reworded rebuilds never resurrect,
 			// while avoiding transitive expansion across distinct LedgerRef origins (preserves collateral-rejection isolation).
 			clRef := ClaimLedgerRef(*cl)
@@ -977,6 +1042,7 @@ func (p *Portrait) ConfirmAllHighConfidenceSelfStatements(now string) int {
 				if now != "" {
 					cl.UpdatedAt = now
 				}
+				cl.Revision++
 				n++
 			}
 		}

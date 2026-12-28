@@ -128,7 +128,7 @@ final class SplitListTests: XCTestCase {
 
     /// The page starts where the column ends, not under it (the column laid over a dimmed page, #4206).
     @MainActor private func assertBesideThePage(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let face = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["assistant-menu", "persona-avatar"])).firstMatch
+        let face = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", ["assistant-menu", "persona-avatar"])).firstMatch
         guard face.waitForExistence(timeout: 5) else { return XCTFail("no face on Persona's page", file: file, line: line) }
         XCTAssertGreaterThan(face.frame.minX, listWidth(app) - 1, "the page is under the column", file: file, line: line)
     }

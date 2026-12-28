@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"errors"
+
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 
@@ -42,5 +44,8 @@ func (a *App) Card(r *ext.UIRequest) (*wire.View, error) {
 		}
 		return nil
 	})
-	return view, err
+	if err != nil {
+		return nil, errors.New(tr.usageReadErr)
+	}
+	return view, nil
 }

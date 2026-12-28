@@ -3,6 +3,8 @@ package botcodec
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,6 +19,24 @@ const (
 	CodeChatRateLimited = 230020
 	// CodeMessageBeingSent is Feishu's transient send/reply code indicating the message is still being sent.
 	CodeMessageBeingSent = 230049
+
+	wsMinReconnectIntervalSec = 5
+	wsMaxReconnectIntervalSec = 600
+	wsMaxReconnectNonceSec    = 60
+	maxDurationSeconds        = math.MaxInt64 / int64(time.Second)
+
+	// WSMinReconnectInterval is the minimum clamped server-supplied WebSocket reconnect interval.
+	WSMinReconnectInterval = wsMinReconnectIntervalSec * time.Second
+	// WSMaxReconnectInterval is the maximum clamped server-supplied WebSocket reconnect interval.
+	WSMaxReconnectInterval = wsMaxReconnectIntervalSec * time.Second
+	// WSMaxReconnectNonce is the maximum clamped server-supplied WebSocket reconnect jitter window.
+	WSMaxReconnectNonce = wsMaxReconnectNonceSec * time.Second
+	// WSAuthRejectionCooldown is the bounded cooldown applied when /callback/ws/endpoint rejects credentials.
+	WSAuthRejectionCooldown = 10 * time.Minute
+	// WSMaxRetryAfterWait caps HTTP 429 Retry-After / X-Ogw-Ratelimit-Reset waits on /callback/ws/endpoint.
+	WSMaxRetryAfterWait = 10 * time.Minute
+	// WSMaxReconnectDelay is the hard upper bound for WSReconnectDelay.
+	WSMaxReconnectDelay = WSMaxReconnectInterval + WSMaxReconnectNonce
 )
 
 // RetryWait is the least wait before an answer is tried again. A throttled answer (HTTP 429, or code 99991400 on the
@@ -26,8 +46,8 @@ const (
 func RetryWait(h http.Header, status, code int, chatLimitWindow time.Duration) time.Duration {
 	after := RetryAfterDelay(h.Get("Retry-After"))
 	if status == http.StatusTooManyRequests || code == CodeRateLimited {
-		if secs, err := strconv.Atoi(strings.TrimSpace(h.Get("X-Ogw-Ratelimit-Reset"))); err == nil && secs > 0 {
-			after = max(after, time.Duration(secs)*time.Second)
+		if d, ok := parseDeltaSeconds(h.Get("X-Ogw-Ratelimit-Reset")); ok && d > 0 {
+			after = max(after, d)
 		}
 	}
 	if code == CodeChatRateLimited && chatLimitWindow > 0 {
@@ -44,8 +64,8 @@ func RetryAfterDelay(v string) time.Duration {
 // RetryAfterDelayAt parses a standard Retry-After header relative to now.
 func RetryAfterDelayAt(v string, now time.Time) time.Duration {
 	v = strings.TrimSpace(v)
-	if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
-		return time.Duration(secs) * time.Second
+	if d, ok := parseDeltaSeconds(v); ok {
+		return d
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		if d := t.Sub(now); d > 0 {
@@ -53,6 +73,91 @@ func RetryAfterDelayAt(v string, now time.Time) time.Duration {
 		}
 	}
 	return 0
+}
+
+func parseDeltaSeconds(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(v, "-") {
+			return time.Duration(math.MaxInt64), true
+		}
+		return 0, false
+	}
+	if secs <= 0 {
+		return 0, true
+	}
+	if secs >= maxDurationSeconds {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(secs) * time.Second, true
+}
+
+// WSEndpointAuthRejected reports whether code from /callback/ws/endpoint indicates an authentication or
+// credential rejection that should trigger a bounded long cooldown instead of tight retry loops.
+func WSEndpointAuthRejected(code int) bool {
+	switch code {
+	case 1000040345, 10003, 10014, 99991660, 99991665:
+		return true
+	default:
+		return false
+	}
+}
+
+// ClampWSReconnectPolicy validates and bounds server-supplied ClientConfig.ReconnectInterval and
+// ClientConfig.ReconnectNonce seconds before converting to time.Duration so extreme integers cannot
+// overflow duration arithmetic. Non-positive values return 0 (unset).
+func ClampWSReconnectPolicy(intervalSec, nonceSec int) (interval, nonce time.Duration) {
+	if intervalSec > 0 {
+		clamped := min(max(intervalSec, wsMinReconnectIntervalSec), wsMaxReconnectIntervalSec)
+		interval = time.Duration(clamped) * time.Second
+	}
+	if nonceSec > 0 {
+		clamped := min(nonceSec, wsMaxReconnectNonceSec)
+		nonce = time.Duration(clamped) * time.Second
+	}
+	return interval, nonce
+}
+
+// WSReconnectDelay computes a bounded, non-negative reconnect delay for /callback/ws/endpoint failures
+// and disconnects by combining local exponential backoff, server-supplied ReconnectInterval/ReconnectNonce,
+// HTTP 429 Retry-After / X-Ogw-Ratelimit-Reset waits, and the long cooldown for endpoint auth rejections.
+// randN, when non-nil, returns a random value in [0, n) for jitter; nil disables jitter.
+func WSReconnectDelay(localBackoff, serverInterval, serverNonce, retryAfter time.Duration, code int, randN func(int64) int64) time.Duration {
+	base := clampDuration(localBackoff, 0, WSMaxReconnectInterval)
+	base = max(base, clampDuration(serverInterval, 0, WSMaxReconnectInterval))
+	base = max(base, clampDuration(retryAfter, 0, WSMaxRetryAfterWait))
+	if WSEndpointAuthRejected(code) {
+		base = max(base, WSAuthRejectionCooldown)
+	}
+	jitterWindow := clampDuration(serverNonce, 0, WSMaxReconnectNonce)
+	if serverInterval <= 0 && jitterWindow <= 0 {
+		jitterWindow = time.Second
+	}
+	var jitter time.Duration
+	if randN != nil && jitterWindow > 0 {
+		j := randN(int64(jitterWindow))
+		if j < 0 {
+			j = 0
+		} else if j >= int64(jitterWindow) {
+			j = int64(jitterWindow) - 1
+		}
+		jitter = time.Duration(j)
+	}
+	return min(base+jitter, WSMaxReconnectDelay)
+}
+
+func clampDuration(d, lo, hi time.Duration) time.Duration {
+	if d < lo {
+		return lo
+	}
+	if d > hi {
+		return hi
+	}
+	return d
 }
 
 // SafeTopLevelKeys extracts up to 12 sorted top-level JSON object key names (never values), keeping only safe

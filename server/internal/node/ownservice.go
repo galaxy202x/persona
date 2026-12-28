@@ -2,12 +2,12 @@ package node
 
 import (
 	"context"
-	"errors"
-	"os/exec"
 	"runtime"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -31,8 +31,6 @@ var ownServiceCache struct {
 var (
 	ownServiceFresh = 10 * time.Minute
 	ownServiceRetry = time.Minute
-	// codexLoginTimeout bounds `codex login status` in the login shell.
-	codexLoginTimeout = 15 * time.Second
 )
 
 // ownService is what agent's harness has of its own here (cached).
@@ -64,18 +62,26 @@ func (n *Node) ownService(ctx context.Context, agent string) proto.OwnServiceSta
 func (n *Node) findOwnService(ctx context.Context, agent string) proto.OwnServiceState {
 	st := proto.OwnServiceState{Agent: agent}
 	if agent == "" {
+		// Legacy empty agent means the plain Claude harness; the name heuristic
+		// is not used here because this is an explicit family query, not a name.
 		st.Agent, agent = "claude", "claude"
 	}
-	switch agent {
-	case "claude", "codex":
-	default:
-		return st // not known for this harness
+	family, err := n.familyForDeclaration(agent, "")
+	if err != nil {
+		// An explicit family this build does not recognize keeps the historical
+		// "not known" answer rather than guessing Claude.
+		return st
 	}
-	if list, err := n.launchers(ctx); err == nil && ownLauncher(list, agent) {
+	if !agentexec.DescriptorFact(n.driverRegistry, string(family), func(d agentexec.DriverDescriptor) bool {
+		return d.Uses.OwnService
+	}) {
+		return st // the descriptor declares no local own-service probe for this harness
+	}
+	if list, err := n.launchers(ctx); err == nil && ownLauncher(list, string(family)) {
 		st.Known, st.Own, st.Via = true, true, "launcher"
 		return st
 	}
-	if agent == "claude" {
+	if family == agentexec.FamilyClaude {
 		auth, err := n.claudeAuthStatus(ctx, "claude")
 		switch {
 		case err != nil:
@@ -89,8 +95,14 @@ func (n *Node) findOwnService(ctx context.Context, agent string) proto.OwnServic
 		}
 		return st
 	}
-	st, _ = codexLoginStatusDetail(ctx, st)
+	st, _ = codex.LoginStatusDetail(ctx, st, runtime.GOOS, runLoginShellScript)
 	return st
+}
+
+// runLoginShellScript runs one fixed shell script through the node login shell
+// via the existing one-shot command runner.
+func runLoginShellScript(ctx context.Context, script string) error {
+	return oneShot(loginShell(ctx, script)).Run()
 }
 
 // ownLauncher: the list has a launcher of agent's that the user defined (a function, an alias or a wrapper script),
@@ -109,28 +121,4 @@ func ownLauncher(list []proto.Launcher, agent string) bool {
 		}
 	}
 	return false
-}
-
-// codexLoginStatusDetail runs `codex login status` in the login shell: exit 0 is a login (ChatGPT or API key), another
-// exit says none; no codex there (exit 3, missing) is none either, which launcher checks tell from "not logged in".
-func codexLoginStatusDetail(ctx context.Context, st proto.OwnServiceState) (out proto.OwnServiceState, missing bool) {
-	cctx, cancel := context.WithTimeout(ctx, codexLoginTimeout)
-	defer cancel()
-	script := "command -v codex >/dev/null 2>&1 || exit 3; codex login status </dev/null"
-	if runtime.GOOS == "windows" {
-		script = "if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { exit 3 }; & 'codex' login status"
-	}
-	err := oneShot(loginShell(cctx, script)).Run()
-	if cctx.Err() != nil {
-		return st, false // timed out: not known
-	}
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-		st.Known, st.Own, st.Via = true, true, "login"
-	case errors.As(err, &ee):
-		st.Known = true // not signed in, or no codex
-		missing = ee.ExitCode() == 3
-	}
-	return st, missing
 }

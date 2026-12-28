@@ -33,6 +33,20 @@ func newClient(token string) *client {
 	}}
 }
 
+func (c *client) close() {
+	if c == nil || c.http == nil {
+		return
+	}
+	c.http.CloseIdleConnections()
+}
+
+func isContextCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+}
+
 func (c *client) get(ctx context.Context, path string, query url.Values, out any) error {
 	if c.token == "" {
 		return errors.New("Lunch Money API token is not configured")
@@ -48,11 +62,17 @@ func (c *client) get(ctx context.Context, path string, query url.Values, out any
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if isContextCanceled(ctx, err) {
+			return context.Canceled
+		}
 		return fmt.Errorf("%w: %v", errUnavailable, err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil {
+		if isContextCanceled(ctx, err) {
+			return context.Canceled
+		}
 		return errUnavailable
 	}
 	if len(data) > 4<<20 {

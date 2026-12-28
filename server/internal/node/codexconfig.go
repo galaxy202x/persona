@@ -126,7 +126,7 @@ func (n *Node) setCodexSetting(key string, value any) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	text := tomlSet(string(b), key, value)
+	text := codexmodel.TomlSet(string(b), key, value)
 	return writeConfigFile(path, []byte(text), 0o600)
 }
 
@@ -175,9 +175,3 @@ func tomlTopLevel(text string) map[string]any {
 	}
 	return out
 }
-
-func tomlScalar(raw string) (any, bool) { return codexmodel.TomlScalar(raw) }
-
-func tomlValue(v any) string { return codexmodel.TomlValue(v) }
-
-func tomlSet(text, key string, value any) string { return codexmodel.TomlSet(text, key, value) }

@@ -60,11 +60,15 @@ type StopLossDirective struct {
 }
 
 // StopLossSnapshot is the authoritative monotonic snapshot of active stop-loss directives.
+// FallbackSeq is 0 for authoritative store snapshots and a positive monotonic sequence for
+// non-authoritative fallback snapshots, allowing same-revision merged fallback corrections
+// and authoritative heals to supersede earlier partial fallbacks without weakening stale rejection.
 type StopLossSnapshot struct {
-	Revision   int64               `json:"revision"`
-	MachineID  wireids.MachineID   `json:"machine_id,omitempty"`
-	Directives []StopLossDirective `json:"directives,omitempty"`
-	SyncedAt   time.Time           `json:"synced_at,omitzero"`
+	Revision    int64               `json:"revision"`
+	FallbackSeq int64               `json:"fallback_seq,omitempty"`
+	MachineID   wireids.MachineID   `json:"machine_id,omitempty"`
+	Directives  []StopLossDirective `json:"directives,omitempty"`
+	SyncedAt    time.Time           `json:"synced_at,omitzero"`
 }
 
 // StopLossSyncParams is the ControlLane payload for MethodStopLossSync and EventStopLossSync.

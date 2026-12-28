@@ -182,7 +182,7 @@ test("a late settings reply cannot re-enable injection after all page tools are 
   assert.equal(p.hosts.size, 0);
 });
 
-async function popoverPage(data = {}) {
+async function popoverPage(data = {}, options = {}) {
   const docHandlers = new Map(), messages = [], requests = [];
   const listeners = {
     addEventListener(type, fn) {
@@ -268,6 +268,7 @@ async function popoverPage(data = {}) {
   };
   let changed;
   let preparePending = null;
+  let disablePending = null;
   const world = vm.createContext({
     ...listeners,
     document,
@@ -302,6 +303,12 @@ async function popoverPage(data = {}) {
           if (msg.type === "persona.getSettings") return readState(area).then(callback);
           if (msg.type === "persona.getCommandBindings") return callback?.({ ok: true, commands: [] });
           if (msg.type === "persona.disableOnSite") {
+            if (options.throwOnDisableSite) throw new Error("Extension context invalidated");
+            if (options.deferDisableSite) {
+              disablePending = Promise.withResolvers();
+              disablePending.promise.then(res => callback?.(res));
+              return;
+            }
             return callback?.({ ok: true, mode: "blacklist", rulesText: "article.example.com" });
           }
           if (msg.type === "persona.prepareComment") {
@@ -320,10 +327,12 @@ async function popoverPage(data = {}) {
   await new Promise(setImmediate);
   return {
     requests,
+    world,
+    hosts,
     popover() { return created.find(el => el.className === "popover"); },
-    open() {
+    open(msg = { type: "persona.commentSelection" }) {
       let result;
-      for (const listener of messages) listener({ type: "persona.commentSelection" }, { id: "test" }, res => { result = res; });
+      for (const listener of messages) listener(msg, { id: "test" }, res => { result = res; });
       return result;
     },
     async set(key, value) {
@@ -333,6 +342,7 @@ async function popoverPage(data = {}) {
       await new Promise(setImmediate);
     },
     resolvePrepare(value) { preparePending?.resolve(value); },
+    resolveDisableSite(value) { disablePending?.resolve(value); },
   };
 }
 
@@ -395,4 +405,190 @@ test("selection comment popover ignores IME composition Escape and Cmd+Enter", a
   commentInput.dispatch("keydown", { isTrusted: true, isComposing: false, key: "Escape", preventDefault() { prevented = true; } });
   assert.equal(popover.hidden, true);
   assert.equal(prevented, true);
+});
+
+test("in-flight comment send blocks pick-element dismissal and popover re-open, and recovers from unexpected send errors", async () => {
+  const p = await popoverPage({
+    "persona.annotateEnabled": true,
+    "persona.contextMenusEnabled": true,
+  });
+  assert.equal(p.open().ok, true);
+  const popover = p.popover();
+  const pickBtn = popover.querySelector(".pick-element-btn");
+  const sendBtn = popover.querySelector(".send-btn");
+  const cancelBtn = popover.querySelector(".cancel-btn");
+  const commentInput = popover.querySelector(".comment-input");
+  const errorBox = popover.querySelector(".error-box");
+
+  commentInput.value = "do not lose me";
+  sendBtn.dispatch("click", { isTrusted: true });
+
+  // Header pick-element button must be disabled and ignore clicks while sending.
+  assert.equal(pickBtn.disabled, true, "pick-element-btn must be disabled while comment send is in flight");
+  pickBtn.dispatch("click", { isTrusted: true });
+  assert.equal(popover.hidden, false, "pick-element-btn must not close popover while sending");
+  assert.equal([...p.hosts].some(el => el.id === "persona-annotation-host"), false, "pick-element-btn must not launch annotation mode while sending");
+
+  // Incoming popup/menu popover-open messages must not clobber an in-flight send.
+  const fromPopup = p.open({ type: "persona.commentSelection" });
+  assert.equal(fromPopup.ok, false);
+  assert.equal(fromPopup.reason, "busy");
+  const fromMenu = p.open({ type: "persona.openPopover", selectionText: "Other quote" });
+  assert.equal(fromMenu.ok, false);
+  assert.equal(fromMenu.reason, "busy");
+  assert.equal(commentInput.value, "do not lose me", "re-open messages must not wipe comment input mid-send");
+
+  // After a failed send settles, pick-element-btn re-enables.
+  p.resolvePrepare({ ok: false, error: "Temporary failure" });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(pickBtn.disabled, false, "pick-element-btn must re-enable after send settles");
+
+  // An unexpected rejection inside submitComment must recover UI controls rather than wedging sending=true.
+  const origDest = p.world.PersonaDrafts.destination;
+  p.world.PersonaDrafts.destination = () => { throw new Error("unexpected runtime error"); };
+  try {
+    sendBtn.dispatch("click", { isTrusted: true });
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+  } finally {
+    p.world.PersonaDrafts.destination = origDest;
+  }
+  assert.equal(sendBtn.disabled, false, "sendBtn must recover after unexpected send error");
+  assert.equal(cancelBtn.disabled, false, "cancelBtn must recover after unexpected send error");
+  assert.equal(pickBtn.disabled, false, "pickBtn must recover after unexpected send error");
+  assert.equal(errorBox.hidden, false);
+  assert.equal(errorBox.textContent, "unexpected runtime error");
+});
+
+test("in-flight site-disable blocks concurrent send, draft, pick, dismiss, and re-open, and restores locked retry state on failure", async () => {
+  const p = await popoverPage(
+    { "persona.annotateEnabled": true, "persona.contextMenusEnabled": true },
+    { deferDisableSite: true },
+  );
+  assert.equal(p.open().ok, true);
+  const popover = p.popover();
+  const disableBtn = popover.querySelector(".site-disable-btn");
+  const sendBtn = popover.querySelector(".send-btn");
+  const cancelBtn = popover.querySelector(".cancel-btn");
+  const pickBtn = popover.querySelector(".pick-element-btn");
+  const draftBtn = popover.querySelector(".draft-btn");
+  const commentInput = popover.querySelector(".comment-input");
+
+  // Trigger an in-flight site-disable request.
+  disableBtn.dispatch("click", { isTrusted: true });
+  assert.equal(p.requests.filter(r => r.type === "persona.disableOnSite").length, 1);
+  assert.equal(sendBtn.disabled, true, "sendBtn must be disabled while site-disable is in flight");
+  assert.equal(cancelBtn.disabled, true, "cancelBtn must be disabled while site-disable is in flight");
+  assert.equal(pickBtn.disabled, true, "pickBtn must be disabled while site-disable is in flight");
+  assert.equal(draftBtn.disabled, true, "draftBtn must be disabled while site-disable is in flight");
+  assert.equal(commentInput.disabled, true, "commentInput must be disabled while site-disable is in flight");
+
+  // Concurrent send click, Cmd+Enter, Escape, and re-open must all be ignored/rejected.
+  sendBtn.dispatch("click", { isTrusted: true });
+  commentInput.dispatch("keydown", { isTrusted: true, metaKey: true, key: "Enter" });
+  commentInput.dispatch("keydown", { isTrusted: true, key: "Escape" });
+  assert.equal(p.requests.filter(r => r.type === "persona.prepareComment").length, 0,
+    "must not start a comment send while site-disable is in flight");
+  assert.equal(popover.hidden, false, "must not dismiss popover while site-disable is in flight");
+  assert.equal(p.open({ type: "persona.commentSelection" }).reason, "busy");
+
+  // If site-disable fails, controls restore cleanly so the user can still send or dismiss.
+  p.resolveDisableSite({ ok: false });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(popover.hidden, false);
+  assert.equal(disableBtn.disabled, false);
+  assert.equal(sendBtn.disabled, false);
+  assert.equal(cancelBtn.disabled, false);
+  assert.equal(pickBtn.disabled, false);
+  assert.equal(draftBtn.disabled, false);
+  assert.equal(commentInput.disabled, false);
+
+  // If sendMessage throws synchronously (extension context invalidated), recover without unhandled rejection.
+  let unhandled;
+  const onUnhandled = (reason) => { unhandled = reason; };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const p2 = await popoverPage({}, { throwOnDisableSite: true });
+    assert.equal(p2.open().ok, true);
+    const pop2 = p2.popover();
+    pop2.querySelector(".site-disable-btn").dispatch("click", { isTrusted: true });
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+    assert.equal(unhandled, undefined, "synchronous sendMessage throw must not leak unhandledRejection");
+    assert.equal(pop2.querySelector(".send-btn").disabled, false);
+    assert.equal(pop2.querySelector(".site-disable-btn").disabled, false);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("seeded interleaving: site-disable and comment send remain mutually exclusive and preserve retry locks", async () => {
+  for (let seed = 1; seed <= 32; seed++) {
+    let state = (seed * 2654435761) >>> 0;
+    const rand = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state;
+    };
+    const p = await popoverPage(
+      { "persona.annotateEnabled": true, "persona.contextMenusEnabled": true },
+      { deferDisableSite: true },
+    );
+    assert.equal(p.open().ok, true);
+    const popover = p.popover();
+    const disableBtn = popover.querySelector(".site-disable-btn");
+    const sendBtn = popover.querySelector(".send-btn");
+    const commentInput = popover.querySelector(".comment-input");
+
+    let sendInFlight = false;
+    let disableInFlight = false;
+    let sendsStarted = 0;
+    let disablesStarted = 0;
+
+    for (let step = 0; step < 12; step++) {
+      if (popover.hidden) {
+        await p.set("persona.urlRulesList", "");
+        assert.equal(p.open().ok, true);
+      }
+      const op = rand() % 5;
+      if (op === 0) {
+        disableBtn.dispatch("click", { isTrusted: true });
+        const nowDisables = p.requests.filter(r => r.type === "persona.disableOnSite").length;
+        if (nowDisables > disablesStarted) {
+          assert.equal(sendInFlight, false, `seed=${seed} step=${step}: disable started while send in flight`);
+          disablesStarted = nowDisables;
+          disableInFlight = true;
+        }
+      } else if (op === 1) {
+        if ((rand() & 1) === 0) sendBtn.dispatch("click", { isTrusted: true });
+        else commentInput.dispatch("keydown", { isTrusted: true, metaKey: true, key: "Enter" });
+        const nowSends = p.requests.filter(r => r.type === "persona.prepareComment").length;
+        if (nowSends > sendsStarted) {
+          assert.equal(disableInFlight, false, `seed=${seed} step=${step}: send started while disable in flight`);
+          sendsStarted = nowSends;
+          sendInFlight = true;
+        }
+      } else if (op === 2 && disableInFlight) {
+        const ok = (rand() % 3) === 0;
+        p.resolveDisableSite(ok ? { ok: true, mode: "blacklist", rulesText: "article.example.com" } : { ok: false });
+        disableInFlight = false;
+        await new Promise(setImmediate);
+        await new Promise(setImmediate);
+      } else if (op === 3 && sendInFlight) {
+        p.resolvePrepare({ ok: false, error: "Temporary failure" });
+        sendInFlight = false;
+        await new Promise(setImmediate);
+        await new Promise(setImmediate);
+      } else if (op === 4) {
+        commentInput.dispatch("keydown", { isTrusted: true, key: "Escape" });
+        if (sendInFlight || disableInFlight) {
+          assert.equal(popover.hidden, false, `seed=${seed} step=${step}: Escape dismissed busy popover`);
+        }
+      }
+    }
+    if (disableInFlight) p.resolveDisableSite({ ok: false });
+    if (sendInFlight) p.resolvePrepare({ ok: false, error: "done" });
+    await new Promise(setImmediate);
+  }
 });

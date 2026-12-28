@@ -712,7 +712,7 @@ struct ChatsView: View {
         #endif
         spaceAt = spaceAt.filter { $0.key < p.count }
         // Back at the list: next launch starts here. Not the Persona tab's page (#4206): its path is Persona's.
-        if p.isEmpty, !agentsRootInFront, !leaving, takesAgents { AppModel.rememberChat(nil); model.chatSwitched = [:] }
+        if p.isEmpty, !agentsRootInFront, !leaving, takesAgents { model.rememberAgentVisit(nil); model.chatSwitched = [:] }
     }
 
     /// The sidebar picked another root, or none (`listColumnFollowing`).
@@ -726,7 +726,7 @@ struct ChatsView: View {
         }
         #endif
         // Back at the conversation or a place: no Agent's page in front, the next launch starts at the conversation.
-        if path.isEmpty, !agentsRootInFront, !leaving, takesAgents { AppModel.rememberChat(nil); model.chatSwitched = [:] }
+        if path.isEmpty, !agentsRootInFront, !leaving, takesAgents { model.rememberAgentVisit(nil); model.chatSwitched = [:] }
     }
 
     /// An explicit Agents-tab selection asked for the list (`AppModel.agentsListReveal`, `listColumnFollowing`).
@@ -785,13 +785,13 @@ struct ChatsView: View {
         // Not over a personal agent's conversation asked for (#4519): that one is what the app came up for.
         if takesAgents, path.isEmpty, model.openChat == nil, model.openPersonalAgent == nil, model.selectedTab == .chats,
            (!rootsMode || unified?.root == .conversation),
-           let v = AppModel.rememberedChat {
+           let v = model.agentVisit {
             let request = model.agentsNavigationRevision
             DispatchQueue.main.async {
                 if path.isEmpty, model.openChat == nil, model.openPersonalAgent == nil,
                    model.selectedTab == .chats, (!rootsMode || unified?.root == .conversation),
                    model.agentsNavigationRevision == request,
-                   AppModel.rememberedChat == v, !leaving {
+                   model.agentVisit == v, !leaving {
                     model.openChat = SessionKey(path: v)
                 }
             }
@@ -991,7 +991,7 @@ struct ChatsView: View {
     /// and a rebuilt list or the next launch would bring that chat back over this conversation.
     private func pushOpenPersonalAgent() {
         guard let session = model.openPersonalAgent, !leaving else { return }
-        AppModel.rememberChat(nil)
+        model.rememberAgentVisit(nil)
         spaceAt = [:]
         if rootsMode, let unified {
             // The Bots page is the root (#8359), the conversation pushed on it: its ‹ goes back to that list.
@@ -2297,7 +2297,7 @@ private struct AgentsList: View {
         path = NavigationPath()
         #endif
         openedWorkspace = workspace.key
-        AppModel.rememberChat(nil)
+        model.rememberAgentVisit(nil)
     }
 
     private func openWorktree(_ worktree: RepoTree.Worktree) {

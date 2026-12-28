@@ -34,22 +34,44 @@ export struct AlwaysGrantsSection {
   @Local private loading: boolean = false;
   @Local private revokingHash: string = '';
   @Local private restartNeeded: boolean = false;
+  private mounted: boolean = false;
   private loadRevision: number = 0;
+  private revokeRevision: number = 0;
   private pendingConfirmKey: string = '';
 
   aboutToAppear(): void {
+    this.mounted = true;
     void this.loadGrants();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.loadRevision++;
+    this.revokeRevision++;
+    this.pendingConfirmKey = '';
+    this.loading = false;
+    this.revokingHash = '';
   }
 
   @Monitor('model', 'model.connected', 'model.profile', 'conversationId')
   onContextChanged(): void {
+    if (!this.mounted) {
+      this.loadRevision++;
+      this.revokeRevision++;
+      this.pendingConfirmKey = '';
+      this.loading = false;
+      this.revokingHash = '';
+      return;
+    }
     void this.loadGrants();
   }
 
   private async loadGrants(): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const convId = (this.conversationId || '').trim();
     const rev = ++this.loadRevision;
+    this.revokeRevision++;
     this.grants = undefined;
     this.revokingHash = '';
     this.pendingConfirmKey = '';
@@ -62,17 +84,23 @@ export struct AlwaysGrantsSection {
     }
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      rev === this.loadRevision &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      convId === (this.conversationId || '').trim();
     this.restartNeeded = notResetConversations.includes(restartScopeKey(scope, convId));
     this.loading = true;
     try {
-      const res = await owner.repo().call(alwaysGrantsPath(convId));
-      if (rev !== this.loadRevision || owner !== this.model || !owner.owns(generation, scope) || convId !== this.conversationId) {
+      const res = await owner.repo().call(alwaysGrantsPath(convId), 'GET', {}, '', isCurrent);
+      if (!isCurrent()) {
         return;
       }
       this.grants = parseAlwaysGrantsResponse(res);
       this.error = '';
     } catch (err) {
-      if (rev !== this.loadRevision || owner !== this.model || !owner.owns(generation, scope) || convId !== this.conversationId) {
+      if (!isCurrent()) {
         return;
       }
       const errRecord = err as Object as Record<string, Object>;
@@ -86,20 +114,22 @@ export struct AlwaysGrantsSection {
         this.error = trError((err as Error).message || 'failed');
       }
     } finally {
-      if (rev === this.loadRevision && owner === this.model && owner.owns(generation, scope)) {
+      if (rev === this.loadRevision) {
         this.loading = false;
       }
     }
   }
 
   private confirmRevoke(grant: AlwaysGrant): void {
-    if (this.revokingHash) return;
+    if (!this.mounted || !this.model.connected || this.revokingHash) return;
     const owner = this.model;
     const convId = (this.conversationId || '').trim();
     if (!convId) return;
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
-    const confirmKey = JSON.stringify([scope, generation, convId, grant.key_hash]);
+    const loadRev = this.loadRevision;
+    const revokeRev = this.revokeRevision;
+    const confirmKey = JSON.stringify([scope, generation, loadRev, revokeRev, convId, grant.key_hash]);
     this.pendingConfirmKey = confirmKey;
     const name = grant.tool_name || tr('always_grant_unnamed');
     this.getUIContext().showAlertDialog({
@@ -118,7 +148,10 @@ export struct AlwaysGrantsSection {
         fontColor: Colors.danger,
         action: () => {
           if (
+            !this.mounted ||
             this.pendingConfirmKey !== confirmKey ||
+            loadRev !== this.loadRevision ||
+            revokeRev !== this.revokeRevision ||
             owner !== this.model ||
             !owner.owns(generation, scope) ||
             convId !== (this.conversationId || '').trim()
@@ -133,6 +166,7 @@ export struct AlwaysGrantsSection {
   }
 
   private async revoke(grant: AlwaysGrant, expectedConvId: string): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const convId = (this.conversationId || '').trim();
     if (!owner.connected || !convId || convId !== expectedConvId || !grant.key_hash || this.revokingHash) return;
@@ -143,6 +177,15 @@ export struct AlwaysGrantsSection {
     }
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
+    const loadRev = this.loadRevision;
+    const revokeRev = ++this.revokeRevision;
+    const isCurrent = (): boolean =>
+      this.mounted &&
+      revokeRev === this.revokeRevision &&
+      loadRev === this.loadRevision &&
+      owner === this.model &&
+      owner.owns(generation, scope) &&
+      convId === (this.conversationId || '').trim();
     this.revokingHash = grant.key_hash;
     this.error = '';
     try {
@@ -151,9 +194,9 @@ export struct AlwaysGrantsSection {
         'DELETE',
         {},
         '',
-        () => owner === this.model && owner.owns(generation, scope) && convId === (this.conversationId || '').trim()
+        isCurrent
       );
-      if (owner !== this.model || !owner.owns(generation, scope) || convId !== (this.conversationId || '').trim()) return;
+      if (!isCurrent()) return;
       const outcome = parseAlwaysRevokeResponse(res);
       this.grants = (this.grants || []).filter((item: AlwaysGrant) => item.key_hash !== grant.key_hash);
       Haptics.success();
@@ -166,14 +209,14 @@ export struct AlwaysGrantsSection {
         this.restartNeeded = true;
       }
     } catch (err) {
-      if (owner === this.model && owner.owns(generation, scope) && convId === (this.conversationId || '').trim()) {
+      if (isCurrent()) {
         Haptics.error();
         const message = trError((err as Error).message || 'failed');
         this.error = message;
         toastCenter.error(message);
       }
     } finally {
-      if (this.revokingHash === grant.key_hash) {
+      if (revokeRev === this.revokeRevision && this.revokingHash === grant.key_hash) {
         this.revokingHash = '';
       }
     }

@@ -298,6 +298,7 @@
   "sensitive_card_title": "Content needs a closer look",
   "sensitive_card_tag": "Sensitive",
   "sensitive_card_notice": "This content contains sensitive information and cannot be shown in Lark. Open Persona or the app to view it.",
+  "sensitive_redacted_note": "Sensitive details were automatically masked for Lark delivery. Open Persona to view the original.",
   "sender_section_title": "Send as",
   "sender_default_tag": "Default",
   "sender_unavailable_tag": "Unavailable",

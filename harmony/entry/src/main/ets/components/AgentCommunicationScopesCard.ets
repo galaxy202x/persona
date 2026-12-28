@@ -78,6 +78,8 @@ export struct AgentCommunicationScopesCard {
   private mounted: boolean = false;
   private scopeEpoch: number = 0;
   private loadSeq: number = 0;
+  private toggleSeq: number = 0;
+  private revokeSeq: number = 0;
   private pollTimer: number = -1;
   private pollStartedMs: number = 0;
   private pollSeq: number = 0;
@@ -101,6 +103,8 @@ export struct AgentCommunicationScopesCard {
   private resetScope(): void {
     this.scopeEpoch++;
     this.loadSeq++;
+    this.toggleSeq++;
+    this.revokeSeq++;
     this.stopPolling();
     this.expanded = false;
     this.grants = [];
@@ -224,10 +228,17 @@ export struct AgentCommunicationScopesCard {
         ? tr(this.errorKeyForKind(kind))
         : (info.code ? trError(info.code) : tr('failed'));
     } finally {
-      if (valid()) {
+      if (this.mounted && seq === this.loadSeq) {
         this.loading = false;
       }
     }
+  }
+
+  private abandonPendingPoll(mySeq: number): void {
+    if (mySeq !== this.pollSeq) return;
+    this.stopPolling();
+    this.pendingApprovalId = '';
+    this.toggleNotice = '';
   }
 
   private startPolling(approvalId: string): void {
@@ -235,12 +246,16 @@ export struct AgentCommunicationScopesCard {
     if (!clean || !this.mounted) return;
     this.stopPolling();
     const mySeq = this.pollSeq;
+    const guard = this.scopeGuard();
     this.pollStartedMs = Date.now();
-    this.scheduleNextPoll(clean, mySeq);
+    this.scheduleNextPoll(clean, mySeq, guard);
   }
 
-  private scheduleNextPoll(approvalId: string, mySeq: number): void {
-    if (!this.mounted || mySeq !== this.pollSeq) return;
+  private scheduleNextPoll(approvalId: string, mySeq: number, guard: () => boolean): void {
+    if (!this.mounted || mySeq !== this.pollSeq || !guard()) {
+      this.abandonPendingPoll(mySeq);
+      return;
+    }
     if (Date.now() - this.pollStartedMs > AGENT_COMM_POLL_TIMEOUT_MS) {
       this.pendingApprovalId = '';
       this.toggleNotice = tr('agent_comm_declined_notice');
@@ -248,15 +263,17 @@ export struct AgentCommunicationScopesCard {
     }
     this.pollTimer = setTimeout(() => {
       this.pollTimer = -1;
-      void this.pollApprovalOnce(approvalId, mySeq);
+      void this.pollApprovalOnce(approvalId, mySeq, guard);
     }, AGENT_COMM_POLL_INTERVAL_MS);
   }
 
-  private async pollApprovalOnce(approvalId: string, mySeq: number): Promise<void> {
-    if (!this.mounted || mySeq !== this.pollSeq || !this.model.connected || this.model.demo) return;
+  private async pollApprovalOnce(approvalId: string, mySeq: number, guard: () => boolean): Promise<void> {
+    const stillPolling = (): boolean => this.mounted && mySeq === this.pollSeq && guard();
+    if (!stillPolling()) {
+      this.abandonPendingPoll(mySeq);
+      return;
+    }
     const owner = this.model;
-    const generation = owner.connectionGeneration();
-    const scope = owner.scope();
     const headers = agentCommunicationHeaders(this.activeManager());
     try {
       const res = await owner.repo().call(
@@ -264,17 +281,20 @@ export struct AgentCommunicationScopesCard {
         'GET',
         undefined,
         '',
-        undefined,
+        stillPolling,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (!this.mounted || mySeq !== this.pollSeq || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!stillPolling()) {
+        this.abandonPendingPoll(mySeq);
+        return;
+      }
       const status = parseOutboundApprovalPollResponse(res);
       if (status === 'pending') {
-        this.scheduleNextPoll(approvalId, mySeq);
+        this.scheduleNextPoll(approvalId, mySeq, guard);
         return;
       }
       this.stopPolling();
@@ -289,7 +309,10 @@ export struct AgentCommunicationScopesCard {
       }
       await this.reloadAll();
     } catch (err) {
-      if (!this.mounted || mySeq !== this.pollSeq || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!stillPolling()) {
+        this.abandonPendingPoll(mySeq);
+        return;
+      }
       const info = httpErrorCode(err as Object);
       if (info.status === 404 || info.status === 403 || info.status === 401) {
         this.stopPolling();
@@ -303,7 +326,7 @@ export struct AgentCommunicationScopesCard {
         await this.reloadAll();
         return;
       }
-      this.scheduleNextPoll(approvalId, mySeq);
+      this.scheduleNextPoll(approvalId, mySeq, guard);
     }
   }
 
@@ -317,7 +340,9 @@ export struct AgentCommunicationScopesCard {
       return;
     }
     const owner = this.model;
-    const current = this.scopeGuard();
+    const seq = ++this.toggleSeq;
+    const baseCurrent = this.scopeGuard();
+    const current = (): boolean => seq === this.toggleSeq && baseCurrent();
     const headers = agentCommunicationHeaders(this.activeManager());
     this.toggleSubmitting = true;
     this.toggleError = '';
@@ -354,7 +379,7 @@ export struct AgentCommunicationScopesCard {
         ? tr(this.errorKeyForKind(kind))
         : (info.code ? trError(info.code) : tr('failed'));
     } finally {
-      if (current()) {
+      if (this.mounted && seq === this.toggleSeq) {
         this.toggleSubmitting = false;
       }
     }
@@ -396,7 +421,9 @@ export struct AgentCommunicationScopesCard {
   private async performRevokeGrant(grantId: string): Promise<void> {
     if (!grantId || this.revokingId || !this.model.connected || this.model.demo) return;
     const owner = this.model;
-    const current = this.scopeGuard();
+    const seq = ++this.revokeSeq;
+    const baseCurrent = this.scopeGuard();
+    const current = (): boolean => seq === this.revokeSeq && baseCurrent();
     const headers = agentCommunicationHeaders(this.activeManager());
     this.revokingId = grantId;
     this.revokeError = '';
@@ -437,7 +464,7 @@ export struct AgentCommunicationScopesCard {
           : (info.code ? trError(info.code) : tr('failed'));
       }
     } finally {
-      if (current()) {
+      if (this.mounted && seq === this.revokeSeq) {
         this.revokingId = '';
       }
     }

@@ -258,9 +258,53 @@ func Envelope(d DSN, ev map[string]any) ([]byte, error) {
 }
 
 // errLimited: Sentry said to wait (429, or a rate limit header); until is when to try again.
-type errLimited struct{ until time.Time }
+// accepted is true when Sentry accepted this envelope (2xx) while advising backoff for subsequent ones.
+type errLimited struct {
+	until    time.Time
+	accepted bool
+}
 
 func (e errLimited) Error() string { return "rate limited until " + e.until.Format(time.RFC3339) }
+
+func redactTransportError(ctx context.Context, err error, pubKey string) error {
+	msg := scrubURLUserinfo(err.Error())
+	if pubKey != "" {
+		msg = strings.ReplaceAll(msg, pubKey, "[redacted]")
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", msg, ctx.Err())
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s: %w", msg, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w", msg, context.DeadlineExceeded)
+	}
+	return errors.New(msg)
+}
+
+func scrubURLUserinfo(text string) string {
+	var b strings.Builder
+	rest := text
+	for {
+		idx := strings.Index(rest, "://")
+		if idx < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		b.WriteString(rest[:idx+3])
+		rest = rest[idx+3:]
+		end := strings.IndexAny(rest, "/?# \t\r\n\"'")
+		authority := rest
+		if end >= 0 {
+			authority = rest[:end]
+		}
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			b.WriteString("[redacted]@")
+			rest = rest[at+1:]
+		}
+	}
+}
 
 // Send posts one envelope.
 func Send(ctx context.Context, c *http.Client, d DSN, client string, envelope []byte, now time.Time) error {
@@ -273,18 +317,21 @@ func Send(ctx context.Context, c *http.Client, d DSN, client string, envelope []
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.EnvelopeURL(), bytes.NewReader(envelope))
 	if err != nil {
-		return err
+		return redactTransportError(ctx, err, d.PublicKey)
 	}
 	req.Header.Set("Content-Type", "application/x-sentry-envelope")
 	req.Header.Set("X-Sentry-Auth", fmt.Sprintf("Sentry sentry_version=7, sentry_client=%s, sentry_key=%s", client, d.PublicKey))
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return redactTransportError(ctx, err, d.PublicKey)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	if until, ok := limitedUntil(resp, now); ok {
-		return errLimited{until}
+		return errLimited{until: until, accepted: resp.StatusCode/100 == 2}
 	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("status %d", resp.StatusCode)

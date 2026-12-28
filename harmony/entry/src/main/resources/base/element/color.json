@@ -222,7 +222,7 @@
     },
     {
       "name": "persona_sheet_control",
-      "value": "#F3F3F8"
+      "value": "#E6E6ED"
     },
     {
       "name": "phone_project_search_field",
@@ -835,6 +835,14 @@
     {
       "name": "persona_skeleton_shimmer",
       "value": "#A6FFFFFF"
+    },
+    {
+      "name": "persona_tab_bar_badge",
+      "value": "#D93025"
+    },
+    {
+      "name": "persona_tab_bar_badge_ink",
+      "value": "#FFFFFF"
     }
   ]
 }

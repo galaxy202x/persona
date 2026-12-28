@@ -25,8 +25,8 @@ type Activity interface {
 	// CheckAssistantIdle asks the built-in assistant's own computers, right before the update stops it.
 	CheckAssistantIdle() error
 	OnlineNodes() []string
-	// Offline lists which of ids are not connected, without those no longer in the configuration.
-	Offline(ids []string) []string
+	// NodeConnection is how a computer is connected now; false when it is no longer in the configuration.
+	NodeConnection(id string) (NodeConnection, bool)
 }
 
 // Writers are what writes to the hub's data. Nothing here is called with the updater's lock held.

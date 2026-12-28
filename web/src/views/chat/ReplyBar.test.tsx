@@ -95,6 +95,7 @@ describe("the reply bar", () => {
     expect(labels()).toEqual(["复制消息", "开启新会话", "翻译", "更多消息操作"]);
     expect(bar().lastElementChild?.tagName).toBe("TIME");
     expect(bar().querySelector("time")?.textContent).toBe("刚刚");
+    expect(bar().classList.contains("select-none")).toBe(true);
     for (const control of bar().querySelectorAll("button, time")) {
       expect(control.closest(".opacity-0, .pointer-events-none")).toBeNull();
     }
@@ -516,8 +517,10 @@ describe("the reply's model, named once", () => {
   it("the switch and the warning stay under a priced reply: the card does not say them", async () => {
     await answer({ answered: ANSWERED, picked: "claude-sonnet-5-5", off: true }, OPUS_TURN);
     expect(label()?.dataset.replyModel).toBe("off");
+    expect(label()?.classList.contains("select-none")).toBe(true);
     await answer({ answered: ANSWERED, switched: "claude-opus-5-5" }, OPUS_TURN);
     expect(label()?.dataset.replyModel).toBe("switched");
+    expect(label()?.classList.contains("select-none")).toBe(true);
   });
 
   it("the label waits while the prices are asked, and stays on a reply without a card", async () => {

@@ -23,7 +23,7 @@ const (
 // inBatches calls call with d's lines, splitting unreadable responses into smaller batches and skipping
 // refused batches without retrying. part names the batch ("" for all of d's lines; "12-40" for lines 12
 // to 40) so that the batches' results do not overwrite each other. The error is call's other errors (the
-// model unavailable, the context ended); a refusal or unreadable output is not one.
+// model unavailable, the context ended, or an unreadable daily leaf needing a later pass).
 func (c *Curator) inBatches(step string, u *Unit, d triage.Decision, run *store.Run, call func(d triage.Decision, part string) error) error {
 	return c.batch(step, u, d, "", 0, run, call)
 }
@@ -41,6 +41,7 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 	refusalsBefore := len(run.Refusals)
 	batchCallSucceeded := false
 	var first400 error
+	var pendingOutput error
 	non400Skip := false
 	calls, err := model.SplitOn(lines, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: maxDepth}, func(ns []int) error {
 		pd, p := d, part
@@ -67,6 +68,14 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 			run.Counts[step+"_refused"]++
 		}
 		if outcome == model.SplitOutcomeSkipped {
+			if step == "daily" && cause == model.SplitCauseUnreadable {
+				if pendingOutput == nil {
+					pendingOutput = ferr
+				}
+				run.Counts["daily_unreadable_pending"]++
+				c.logf("%s %s %s lines %d-%d awaiting retry: %s", step, u.Ref, u.Day, r.From, r.To, r.Reason)
+				return
+			}
 			var ie *model.InputError
 			if errors.As(ferr, &ie) && (ie.StatusCode == 400 || ie.StatusCode == 0) {
 				if first400 == nil {
@@ -101,7 +110,10 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 		run.Counts[step+"_split_calls"] += calls
 		c.logf("%s %s %s split tree: calls=%d refused=%d unreadable=%d", step, u.Ref, u.Day, calls, refusedInTree, unreadableInTree)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return pendingOutput
 }
 
 func (c *Curator) batchFailure(step string, u *Unit, lines []int, cause string, err error) store.Refusal {

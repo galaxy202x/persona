@@ -2,8 +2,9 @@
 // core/ModuleKBDetail.tsx): Rename and Hand to Agent beside "Ask Persona", the latest hand-off first, then its facts,
 // private mark, minutes (or an all-day recording's recap), live view, conversation, asks and photos after the entry's
 // own facts, and its transcript after the code directories. docs/assistant/meeting-minutes.md, docs/assistant/day-recap.md.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ModuleKBDetailProps } from "../../core/module-host";
+import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { sessionTitle } from "../../lib/format";
 import { conversationRoute } from "../../lib/inbox";
 import { dayTitle, formatAt } from "../../lib/kb";
@@ -32,10 +33,12 @@ import { RecordingArtifacts, useRecordingArtifacts } from "./RecordingArtifacts"
 import { namedBy, RecordingRenameDialog } from "./RecordingRename";
 
 export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, current, manager, reload, onSaved, onOpen, scroller, children }: ModuleKBDetailProps) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const detailScope = JSON.stringify([id, manager ?? "", auth.tokenOwner ?? owner]);
   const [renaming, setRenaming] = useState(false);
   // Hand to Agent (#8852): open, with the failed hand-off tried again when it came from its row.
   const [handing, setHanding] = useState<{ again?: MeetingHandoff } | null>(null);
-  // Speakers (#17675): naming dialog and delete confirmation, closed whenever the opened recording changes.
+  // Speakers (#17675): naming dialog and delete confirmation, closed whenever the opened recording/scope changes.
   const [namingSpeakers, setNamingSpeakers] = useState(false);
   const [deletingSpeakers, setDeletingSpeakers] = useState(false);
   const [highlighted, setHighlighted] = useState("");
@@ -46,7 +49,9 @@ export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, cu
     setHanding(null);
     setNamingSpeakers(false);
     setDeletingSpeakers(false);
-  }, [id]);
+    clearTimeout(highlightTimer.current);
+    setHighlighted("");
+  }, [detailScope]);
 
   const jumpToTranscript = (lineId: string) => {
     const line = document.getElementById(lineId);
@@ -72,7 +77,7 @@ export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, cu
   const speakersCtrl = useRecordingSpeakers(d, auth, current, manager, reloadDetail);
   // Hand to Agent (#8852): a meeting or note that is over and has something to hand, for someone with an Agent to take
   // it; its latest hand-off shows at the top of the page whether or not another can be made now.
-  const handoff = useRecordingHandoff(d?.meta, !!d && !!rec && !rec.allDay && !meetingRunning(d.meta, meeting.room) && hasMaterial(d), id);
+  const handoff = useRecordingHandoff(d?.meta, !!d && !!rec && !rec.allDay && !meetingRunning(d.meta, meeting.room) && hasMaterial(d), id, detailScope);
   const canHand = handoff.agents.length > 0;
 
   return children({

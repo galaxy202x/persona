@@ -8,12 +8,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
@@ -233,7 +231,6 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			return err
 		}
 	}
-	selectionText := text
 	if opts.SwitchNow {
 		// The assistant's agent_switch (#5973): the switch it picked goes with this message now, or nothing does
 		// (launcher_switch.go switchNowRefusal). Anything but a running Claude Code agent with that switch waiting is
@@ -243,11 +240,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		}
 		opts.ApplySwitch = true
 	}
-	sendCodex := func() error {
-		return telemetry.NodeSendOf(ctx).Via("codex_app").Handed(n.sendCodexInput(ctx, id, text, images, codexInputOptions{steer: opts.Steer}))
-	}
+	msg := agentexec.Delivery{Text: text, Images: images}
 	if route, ok := sessionRouteFrom(ctx); ok && route.Kind == proto.SessionRouteAppServer {
-		return sendCodex()
+		return n.sendToCodexApp(ctx, id, msg, opts.Steer)
 	}
 	if handled, err := n.sendCreatedCodexApp(ctx, id, text, images, opts.Steer); handled {
 		return telemetry.NodeSendOf(ctx).Via("codex_app").Handed(err)
@@ -257,7 +252,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			if n.codexResumable(ctx, id) { // nothing runs it: a stopped agent takes no messages (stopped.go, #4754)
 				return n.stoppedRefusal(id)
 			}
-			return sendCodex()
+			return n.sendToCodexApp(ctx, id, msg, opts.Steer)
 		}
 	}
 	selected, err := n.sessionSelectedSkills(ctx, id, text)
@@ -290,93 +285,17 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	if err != nil {
 		ctx = n.withResumeHost(ctx, id)
 	}
+	if rpcCode(err) == codeRouteUnavailable {
+		return err // the leased pane is not this session's: no resume, no new terminal
+	}
 	if err != nil && (n.codexPath(id) != "" || n.traexPath(id) != "") {
 		return n.stoppedRefusal(id) // a stopped Codex or TRAE CLI takes no messages (stopped.go, #4754)
 	}
-	kind := "claude"
-	if err == nil {
-		if a, ok := n.agent(id); ok && a.Agent != "" {
-			kind = a.Agent
-		}
-		// The switch the user picked, which their own message carries out (launcher_switch.go, engine_switch.go), read
-		// once for the turn. One kept with the record waits for the hub's copy of it after a node restart.
-		var ps *proto.PendingSwitch
-		if opts.ApplySwitch && (kind == "claude" || kind == "codex") {
-			_ = n.state.loaded(ctx)
-			ps = n.pendingSwitch(id)
-		}
-		if ps != nil && ps.Agent != "" {
-			// The user's own message carries out the switch to the other engine they picked (engine_switch.go): the
-			// agent is quit and the other engine started in the same terminal with the message behind a handoff, before
-			// a Codex's app-server would take the message. While the agent is busy the message goes to it as always and
-			// the switch waits; a failed switch is dropped with nothing typed.
-			if handled, err := n.applyEngineSwitch(ctx, id, pane, kind, *ps, text, images, opts); handled {
-				return telemetry.NodeSendOf(ctx).Via("terminal").Handed(err)
-			}
-		}
-		if kind == "codex" {
-			// On the default terminal route a modern Codex still runs its thread on the shared
-			// app-server daemon (codex_daemon.go). While a turn is active, steer there or
-			// use thread/queue/add so session.send answers {queued:true} at once and the
-			// projected queue renders the row + Send now; typing it into the TUI would block the
-			// echo until turn end (#21867 real-UI acceptance). An idle session keeps the terminal
-			// path below, and a route whose pane lease is gone stays route_unavailable (#18551).
-			useQueue, derr := n.codexTerminalQueueDispatch(ctx, id, kind)
-			if derr != nil {
-				return derr
-			}
-			if useQueue {
-				return sendCodex()
-			}
-		}
-		if route, ok := sessionRouteFrom(ctx); (!ok || route.Kind != proto.SessionRouteTerminal) && kind == "codex" && n.codexJoined(id) {
-			// On its app-server (codex_daemon.go): a turn or a steer, nothing typed — a draft in its box stays as it is.
-			return sendCodex()
-		}
-		if kind == "claude" && ps != nil && ps.Agent == "" {
-			n.leaveLimitQuestion(ctx, id, pane) // the switch moves it off its usage limit: Claude Code's question about it goes
-		}
-		if h, _ := n.hosts.Pane(pane); h != nil && !drivesScreen(h) {
-			opts.Steer = false // botmux queues it as a turn of its own: no Escape to press, no screen to read (#36072)
-		}
-		if opts.Steer || (kind == "claude" && host.ParsePane(pane).Kind == host.Tmux && ownerDeliveryOf(ctx) != nil) {
-			// Never press Escape or send an outside owner's go-ahead into an unseen dialog (#5965).
-			opts.readBox = true
-		}
-		opts.lockedSession = id
-		if err := n.checkPaneFor(ctx, pane, kind, opts); err != nil {
-			if opts.SwitchNow {
-				n.dropSwitchNow(id, err) // a draft or a dialog: nothing typed, and no switch left waiting for the user
-			}
-			return err
-		}
-		if opts.Steer {
-			if err := n.steerPane(ctx, id, pane, kind); err != nil {
-				return err
-			}
-		}
-		switched := false
-		if kind == "claude" && ps != nil && ps.Agent == "" { // one to the other engine waits, above
-			// The user's own message carries out the switch to another launcher they picked (launcher_switch.go): the
-			// agent is quit and resumed there, in the same terminal, and the message goes to it. While the agent is busy
-			// the message goes on the launcher it runs on and the switch waits; a failed switch is dropped with nothing
-			// typed. The assistant's (switch_now) is refused then instead, and dropped.
-			if pane, switched, err = n.applySwitch(ctx, id, pane, *ps, opts.SwitchNow); err != nil {
-				return err
-			}
-		}
-		if kind == "claude" && !switched && !opts.SwitchNow {
-			if switched, err = n.refreshManagedLauncher(ctx, id, pane); err != nil {
-				return err
-			}
-		}
-		// A restarted Claude may have come up behind a dialog: the text would answer it.
-		if switched {
-			if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
-				return err
-			}
-		}
-	} else {
+	m := paneSend{n: n, id: id, kind: "claude", msg: msg, opts: opts}
+	if len(selected) > 0 {
+		m.skills = selectedSkillInstructions(selected)
+	}
+	if err != nil {
 		if opts.SwitchNow { // gone since switchNowReady: nothing below would carry the switch out
 			return n.switchNowDropped(id, refusal(proto.CodeSwitchUnsupported, fmt.Sprintf("session %s is not running in one of Persona's terminals: there is no agent to switch (%v)", id, err), nil))
 		}
@@ -421,130 +340,139 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			return err
 		}
 		n.forkStarted(id)
-		pane = s.PaneID
 		// start returns early when Claude comes up blocked (a dialog of its own): the text would answer it.
-		if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
+		if err := n.checkPaneFor(ctx, s.PaneID, "claude", sendOpts{}); err != nil {
 			return err
 		}
+		return claudeSend{m}.deliver(ctx, s.PaneID)
 	}
-	// A first send after reconnect must see the recorded pick. A busy Claude
-	// still gets the message through its own input queue.
-	if n.modelQueuePane(id, pane, kind) && n.state.loaded(ctx) == nil {
-		if modelErr := n.applyQueuedModelLocked(ctx, id); modelErr != nil {
-			// A command whose delivery was uncertain may still be in the box.
-			if err := n.checkPaneFor(ctx, pane, kind, sendOpts{readBox: true}); err != nil {
-				return err
-			}
-		}
-		if err := n.terminalEdits().PermissionBarrier(ctx, id); err != nil {
-			return err
-		}
+	if a, ok := n.agent(id); ok && a.Agent != "" {
+		m.kind = a.Agent
 	}
-	if kind == "claude" {
-		// A queued ultracode switch goes in before this message while Claude rests; at work, the message joins Claude's
-		// own queue and the switch waits for the turn to end (ultracode.go). Whatever becomes of the switch (its
-		// ultracode_note says), the message is sent: only a command that may still sit in the input box is not typed
-		// over.
-		if typed, err := n.applyUltracode(ctx, id, pane); typed && err != nil {
-			if err := n.ultracodeBoxClear(ctx, pane); err != nil {
-				return err
-			}
-		}
+	switch m.kind { // the one place that asks whose pane it is: from here the owner sends
+	case "claude":
+		return claudeSend{m}.send(ctx, pane)
+	case "codex":
+		return codexSend{paneSend: m, waitsForPaste: n.codexPaste.Waits}.send(ctx, pane)
+	case traexAgent: // Codex's terminal, without its app-server and its switch
+		return codexSend{paneSend: m}.deliver(ctx, pane)
 	}
-	// A switch to Claude Code whose first message a dialog held back (engine_switch.go): its handoff goes in front of
-	// this message, whoever sends it, and is cleared once the message is in. One the session got a message since (typed
-	// at the computer, or one sent with it whose arrival was not confirmed) or that it works without is dropped instead:
-	// put in front again, it would come twice or after the conversation went on.
-	var handoff *pendingHandoff
-	if kind == "claude" {
-		if st, ok := n.state.get(id); ok && st.PendingHandoff != nil {
-			handoff = st.PendingHandoff
-			if a, _ := n.agent(id); a.AgentStatus == proto.StatusWorking || n.promptedSince(id, handoff.At) {
-				n.logf("session %s: its pending handoff is dropped: the session got a message since", id)
-				n.dropHandoff(id, handoff)
-				handoff = nil
-			} else {
-				text = handoff.message(text)
-			}
-		}
+	return m.send(ctx, pane)
+}
+
+// sendToCodexApp hands the message to the app-server that runs the thread: a turn, or a steer of the running one.
+func (n *Node) sendToCodexApp(ctx context.Context, id string, msg agentexec.Delivery, steer bool) error {
+	return telemetry.NodeSendOf(ctx).Via("codex_app").Handed(n.sendCodexInput(ctx, id, msg.Text, msg.Images, codexInputOptions{steer: steer}))
+}
+
+// paneSend is one message on its way into the pane of an agent, a kind, after the admission every message shares.
+type paneSend struct {
+	n        *Node
+	id, kind string
+	msg      agentexec.Delivery // the message as it was sent
+	skills   string             // the instructions of the skills it names, "" for none
+	opts     sendOpts
+}
+
+// send puts the message into the pane of an agent with no steps of its own: the host's prompt takes it or refuses.
+func (p paneSend) send(ctx context.Context, pane string) error {
+	n := p.n
+	if err := n.enterPane(ctx, p.id, pane, p.kind, p.opts); err != nil {
+		return err
 	}
-	if len(selected) > 0 {
-		// Recheck after pane readiness work; do not carry a selection across a changed environment.
-		if _, err := n.sessionSelectedSkills(ctx, id, selectionText); err != nil {
-			return err
-		}
-		text = selectedSkillInstructions(selected) + "\n\n" + text
-	}
-	paths, err := n.saveImages(images)
+	text, err := n.withSkillsAndImages(ctx, p.id, p.msg.Text, p.msg, p.skills)
 	if err != nil {
 		return err
 	}
+	telemetry.NodeSendOf(ctx).Via("terminal").Mark("preflight_done", true)
+	if err := n.promptFailed(p.id, pane, n.prompt(ctx, pane, text)); err != nil {
+		return err
+	}
+	n.promptTyped(ctx, p.id, pane, text, false)
+	return nil
+}
+
+// engineSwitchFirst reads the switch the user picked, which their own message carries out (launcher_switch.go,
+// engine_switch.go), once for the turn. One kept with the record waits for the hub's copy of it after a node restart.
+// A switch to the other engine is carried out here: the agent in pane, a kind, is quit and the other engine started in
+// the same terminal with the message behind a handoff, before a Codex's app-server would take the message; handled says
+// the message went that way, or was refused with nothing typed. While the agent is busy the message goes to it as always
+// and the switch waits; a failed switch is dropped with nothing typed. ps is a switch to another launcher of the same
+// engine, nil when none waits.
+func (n *Node) engineSwitchFirst(ctx context.Context, id, pane, kind string, msg agentexec.Delivery, opts sendOpts) (ps *proto.PendingSwitch, handled bool, err error) {
+	if !opts.ApplySwitch {
+		return nil, false, nil
+	}
+	_ = n.state.loaded(ctx)
+	ps = n.pendingSwitch(id)
+	if ps == nil || ps.Agent == "" {
+		return ps, false, nil
+	}
+	if handled, err = n.applyEngineSwitch(ctx, id, pane, kind, *ps, msg.Text, msg.Images, opts); handled {
+		err = telemetry.NodeSendOf(ctx).Via("terminal").Handed(err)
+	}
+	return nil, handled, err
+}
+
+// enterPane checks that pane takes a message for its agent, a kind, and interrupts the running turn first for a message
+// that steers.
+func (n *Node) enterPane(ctx context.Context, id, pane, kind string, opts sendOpts) error {
+	if h, _ := n.hosts.Pane(pane); h != nil && !drivesScreen(h) {
+		opts.Steer = false // botmux queues it as a turn of its own: no Escape to press, no screen to read (#36072)
+	}
+	if opts.Steer {
+		opts.readBox = true // never press Escape into an unseen dialog (#5965)
+	}
+	opts.lockedSession = id
+	if err := n.checkPaneFor(ctx, pane, kind, opts); err != nil {
+		if opts.SwitchNow {
+			n.dropSwitchNow(id, err) // a draft or a dialog: nothing typed, and no switch left waiting for the user
+		}
+		return err
+	}
+	if opts.Steer {
+		return n.steerPane(ctx, id, pane, kind)
+	}
+	return nil
+}
+
+// withSkillsAndImages is text as it goes into a terminal: behind the instructions of the skills msg names (skills, ""
+// for none), before the pictures of msg, saved here, and with no control character a host's paste would act on.
+func (n *Node) withSkillsAndImages(ctx context.Context, id, text string, msg agentexec.Delivery, skills string) (string, error) {
+	if skills != "" {
+		// Recheck after pane readiness work; do not carry a selection across a changed environment.
+		if _, err := n.sessionSelectedSkills(ctx, id, msg.Text); err != nil {
+			return "", err
+		}
+		text = skills + "\n\n" + text
+	}
+	paths, err := n.saveImages(msg.Images)
+	if err != nil {
+		return "", err
+	}
 	if len(paths) > 0 {
 		// In a tag so it never mixes with what the user typed; the phone shows these as thumbnails.
-		text = n.attachSavedImages(text, paths, images)
+		text = n.attachSavedImages(text, paths, msg.Images)
 	}
-	text = inertControls(text) // as the host pastes it (hostPrompt): the box and the transcript are matched against it
-	var watch *promptWatch
-	if kind == "claude" {
-		text = claude.EscapeMessageText(keepImagePaths(text))
-		watch = n.watchPrompt(id, text) // where the transcript ends before the typing: what comes after may be this (sendsafe_submit.go)
-	}
-	telemetry.NodeSendOf(ctx).Via("terminal").Mark("preflight_done", true)
-	typedAt := time.Now()
-	if kind == "codex" && codexWaitsForPaste() && host.ParsePane(pane).Kind != host.Botmux {
-		// On Windows the paste reaches Codex as key presses and a timed Enter can land among them: Enter only once the
-		// box shows the whole message (codex_windows_send.go, #19710).
-		err = n.codexPasteSubmit(ctx, pane, text)
-	} else {
-		err = n.prompt(ctx, pane, text)
-		if hostSaysBlocked(err) && kind == "claude" {
-			// The host's blocked can lag a screen that shows no dialog (effort_picker.go). A dialog seen meanwhile is
-			// refused as that dialog: nothing typed.
-			if err = n.promptPastStaleBlock(ctx, pane, text, err); rpcCode(err) == screen.DialogOpen {
-				log.Printf("send %s: the host refused it, nothing typed: %v", id, err)
-				return err
-			}
-		}
-		if errors.Is(err, host.ErrAgentBlocked) && (kind == "codex" || kind == traexAgent) {
-			// herdr refuses to prompt a Codex with an async question open; its box (checked above) takes the message.
-			err = n.codexType(ctx, pane, text, func(draft, pasted string) bool {
-				return stillPrompted(draft, pasted) || codexask.Pasted(draft, pasted, codexstart.FirstPromptShown)
-			})
-		}
-	}
+	return inertControls(text), nil // as the host pastes it (hostPrompt): the box and the transcript are matched against it
+}
+
+// promptFailed is what a prompt to pane that failed with err answers, nil when it did not fail: the refusal when the host
+// typed nothing, else that the message may have arrived. A pane found without its agent is reconciled first.
+func (n *Node) promptFailed(id, pane string, err error) error {
 	n.reconcilePromptFailure(pane, err)
 	if r := deliveryRefusal(err); r != nil {
 		log.Printf("send %s: the host refused it, nothing typed: %v", id, err) // which check refused, in its words
 		return r
 	}
-	if err == nil {
-		if (kind == "codex" || kind == traexAgent) && host.ParsePane(pane).Kind != host.Botmux {
-			if err := n.codexSubmitted(ctx, pane); err != nil {
-				return err
-			}
-		}
-		n.execution().Input().Typed(pane, text)
-		// a Claude's send runs on to the look at the transcript below (#36087)
-		telemetry.NodeSendOf(ctx).Wrote(kind == "claude")
-		n.lostFirst.clear(id) // the message the start could not deliver went in now, or another one
-		if kind == "claude" {
-			confirmed, err := n.afterPrompt(ctx, id, pane, text, typedAt, watch) // sendsafe_submit.go
-			if owner := ownerDeliveryOf(ctx); owner != nil && host.ParsePane(pane).Kind == host.Tmux {
-				if err == nil && !confirmed {
-					err = uncertain(errors.New("消息已经打进电脑上的 tmux，但会话记录里没有看到它：先在电脑上看一眼再决定要不要重发。"))
-				}
-				if err == nil {
-					owner.as, owner.reason = deliveredUserInput, "" // typed and confirmed in the outside Claude's tmux pane (#5965)
-				}
-			}
-			if handoff != nil && err == nil {
-				n.dropHandoff(id, handoff) // in with this message (not when that is not known: promptedSince tells then)
-			}
-			telemetry.NodeSendOf(ctx).Confirmed(confirmed, err)
-			return err
-		}
-	}
 	return uncertain(err)
+}
+
+// promptTyped registers text as the message now in pane. followed: the send runs on to look for it (#36087).
+func (n *Node) promptTyped(ctx context.Context, id, pane, text string, followed bool) {
+	n.execution().Input().Typed(pane, text)
+	telemetry.NodeSendOf(ctx).Wrote(followed)
+	n.lostFirst.clear(id) // the message the start could not deliver went in now, or another one
 }
 
 func (n *Node) refreshFinishedHerdrPane(pane string) { n.refreshPaneAfterExit(pane, true) }

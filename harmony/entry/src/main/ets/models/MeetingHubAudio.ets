@@ -247,9 +247,16 @@ export class MeetingHubAudio {
   }
   private async open(io:MeetingAudioIO,n:number,network:string):Promise<void> {
     const serial=++this.socketEpoch;this.reading=false;this.connecting=true;this.phase=this.ackSeconds>0 ? 'reconnecting' : 'connecting';
+    let retryNow=false;
     try{
-      if(!await io.authorize()){if(this.owned(io,n)&&serial===this.socketEpoch)this.fail('provider_changed');return;}
-      if(!this.owned(io,n)||serial!==this.socketEpoch||io.network()!==network)return;
+      if(!await io.authorize()){
+        if(this.io===io&&this.epoch===n&&!io.current())this.withdraw();
+        else if(this.owned(io,n)&&serial===this.socketEpoch)this.fail('provider_changed');
+        return;
+      }
+      if(this.io===io&&this.epoch===n&&!io.current()){this.withdraw();return;}
+      if(!this.owned(io,n)||serial!==this.socketEpoch)return;
+      if(io.network()!==network){retryNow=true;return;}
       const pipe=io.pipe(network);this.socket=pipe;this.networkKey=network;this.ready=false;this.endedOnWire=false;
       this.feed.attachFeed(serial);this.publishFeed();
       let established=false;
@@ -260,18 +267,31 @@ export class MeetingHubAudio {
         this.disconnect(io,n,serial);
       });
       established=true;
-      if(!this.route(io,n,serial))return;
+      if(!this.route(io,n,serial)){
+        const stillCurrent=serial===this.socketEpoch;
+        if(this.socket===pipe)this.dropSocket();
+        if(this.io===io&&this.epoch===n&&!io.current())this.withdraw();
+        else if(stillCurrent&&this.owned(io,n))retryNow=true;
+        return;
+      }
       this.nextAuth=Date.now()+15000;
       if(!this.writeFrame('start',Wire.payload(['at','timeline'],[Math.max(0,this.total-ringSamples)/rate,io.timeline()])))throw new Error('socket_closed');
       if(this.speakingAt>=0)this.writeFrame('speaking',Wire.payload(['at','on','text'],[this.speakingAt,true,this.speakingText]));
     }catch(error){
+      if(this.io===io&&this.epoch===n&&!io.current()){this.withdraw();return;}
       if(this.owned(io,n)&&this.socketEpoch===serial){
         const code=(error as Error).message||'';
         if(code==='audio_network_unverified'){this.dropSocket();this.connecting=false;this.phase='waiting_network';this.problem=code;this.later(3000);return;}
         if ([401,403,404,410].includes(Wire.number(error as Object as Fields,'status'))) this.fail('audio_forbidden');
         else this.disconnect(io,n,serial);
       }
-    }finally{if(this.epoch===n && this.socketEpoch===serial){this.connecting=false;if(this.ready)this.pump();}}
+    }finally{
+      if(this.epoch===n && (this.socketEpoch===serial || retryNow)){
+        this.connecting=false;
+        if(retryNow)this.tick();
+        else if(this.ready)this.pump();
+      }
+    }
   }
   private disconnect(io:MeetingAudioIO,n:number,s:number):void {
     if(!this.owned(io,n)||this.socketEpoch!==s)return;
@@ -409,7 +429,7 @@ export class MeetingHubAudio {
     const admit=():boolean=>this.owned(io,n) && io.network()===key;
     if(!admit())return;
     if(key.startsWith('wifi:') || !io.uploadGap){
-      if(s!==this.socketEpoch)return;
+      if(s!==this.socketEpoch || this.socket || this.connecting)return;
       // RCP cannot bind an HTTP request to an unmetered path. The official audio socket also accepts earlier ranges.
       this.restoreOnly=true;this.endedOnWire=false;await this.open(io,n,key);return;
     }

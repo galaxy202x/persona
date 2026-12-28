@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -49,7 +50,7 @@ func TestSessionListIdleClaudeSharesListPass(t *testing.T) {
 	usageTempRootsAre(t, home)
 	n := &Node{
 		home: home, dir: t.TempDir(), files: map[string]*transcript.File{}, paths: map[string]string{},
-		pathsAt: map[string]time.Time{}, agents: map[string]host.Agent{},
+		pathsAt: map[string]time.Time{}, panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil),
 		metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}, panePIDs: map[string]panePID{},
 		modes: map[string]sessionModes{}, driving: map[string]bool{}, cdirs: newClaudeDirs(),
 		hooks: newHookTurns(), runtimes: newRuntimeRegistry(), state: &stateFile{Sessions: map[string]sessionState{}},
@@ -64,7 +65,7 @@ func TestSessionListIdleClaudeSharesListPass(t *testing.T) {
 		}
 		roots, byPID[2000+i] = append(roots, r), r
 		sid := "11111111-1111-4111-8111-00000000000" + strconv.Itoa(i)
-		n.agents[sid] = host.Agent{PaneID: "herdr:p" + strconv.Itoa(i), Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: r}
+		seedLiveAgentLocked(n, sid, host.Agent{PaneID: "herdr:p" + strconv.Itoa(i), Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: r})
 	}
 	n.cdirs.mu.Lock()
 	n.cdirs.found, n.cdirs.byPID, n.cdirs.scanned, n.cdirs.scanComplete = roots, byPID, time.Now(), true

@@ -7,7 +7,7 @@
     <string name="assistant_overview_greeting_afternoon">Good afternoon</string>
     <string name="assistant_overview_greeting_evening">Good evening</string>
     <string name="assistant_overview_headline_quiet">All calm — nothing needs your attention</string>
-    <string name="assistant_overview_summary_separator">, </string>
+    <string name="assistant_overview_summary_separator">", "</string>
     <plurals name="assistant_overview_summary_needs_you">
         <item quantity="one">%1$d needs you</item>
         <item quantity="other">%1$d need you</item>

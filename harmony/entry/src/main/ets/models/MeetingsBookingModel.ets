@@ -17,7 +17,6 @@ import {
   filterEventsForReadyProviders,
   indexBookingsById,
   indexBookingsByOccurrence,
-  isCompatibleOccurrenceBooking,
   isMeetingsJoinSupported,
   isStrictRfc3339Timestamp,
   MEETINGS_BOOKINGS_PATH,
@@ -55,43 +54,67 @@ import {
   type MeetingSkipIntent,
   type MeetingsUpcomingView
 } from '../core/MeetingsBooking';
+import {
+  addBoundedRefutedJoinId,
+  applyBookingToEventsList,
+  applyJoinStateToBookingsList,
+  applyJoinStateToEventsList,
+  applySkipResultToBookingsList,
+  buildEventsByOccurrenceIndex,
+  canReleaseUncertainJoinOnExplicitRefresh as canReleaseUncertainJoinHelper,
+  canRepairBookingPasscodeInMap,
+  computeEvictionKeysForMapLimit,
+  computeNextUpcomingCursorDecision,
+  computeProviderDiff,
+  findAffirmativeBookingMatchInMap,
+  findProviderStatusInList,
+  hasAffirmativeOccurrenceJoinInMaps,
+  hasCompetingBookingForActiveJoin,
+  hasTerminalEventForTargetKey,
+  isInvalidSkipBookingAck,
+  isLiveRequestedBookingJoinInMap,
+  isPendingBookingReconcileConfirmed as isPendingBookingReconcileConfirmedHelper,
+  isProviderCalendarReadyInList,
+  isRefutedJoinIdInMap,
+  isUpcomingWindowCoveringOccurrence as isUpcomingWindowCoveringOccurrenceHelper,
+  MEETINGS_MAX_REFUTED_JOIN_IDS_PER_OCCURRENCE,
+  MEETINGS_MAX_TRACKED_OCCURRENCES,
+  MEETINGS_MAX_UPCOMING_EVENTS_PER_PAGE,
+  MEETINGS_MAX_UPCOMING_PAGES,
+  MEETINGS_RETAINED_GRANT_LINK_TTL_MS,
+  needsSkipSeriesTargetedRevisit as needsSkipSeriesTargetedRevisitHelper,
+  normalizedOccurrenceKey as normalizeOccurrenceKeyHelper,
+  promoteJoinedBookingsForActiveJoin,
+  promoteJoinedEventsForTargetKey,
+  removeRefutedJoinId,
+  resolveOccurrenceDisplayMetaFromMaps,
+  resolveOriginTargetForRecoveredJoin as resolveOriginTargetForRecoveredJoinHelper,
+  resolvePendingJoinReconcile as resolvePendingJoinReconcileHelper,
+  resolveValidatedJoinUpdate as resolveValidatedJoinUpdateHelper,
+  sanitizeProvidersForNewerGrants,
+  upsertBookingInList,
+  type AffirmativeBookingMatch,
+  type ConfirmedJoinMatch,
+  type JoinDisplayMeta,
+  type LastJoinTarget,
+  type ObservedAffirmativeEntry,
+  type ObservedAffirmativeSource,
+  type PendingBookingReconcile,
+  type PendingUncertainJoin,
+  type RetainedGrantLinkEntry,
+  type UpcomingCursorDecision
+} from '../core/MeetingsBookingHelpers';
 import type { ClientModel } from './ClientModel';
+import { MeetingWaitStore, type MeetingWaitHandle, type MeetingWaitSnapshot } from './MeetingWaitStore';
 
-interface LastJoinTarget {
-  readonly provider: string;
-  readonly eventId: string;
-  readonly input: string;
-  readonly start?: string;
-  readonly end?: string;
-  readonly pageFrom?: string;
-  readonly displayLabel?: string;
-  readonly isPrivate?: boolean;
-}
-
-interface JoinDisplayMeta {
-  readonly label: string;
-  readonly isPrivate: boolean;
+interface JoinCardIdentity {
+  readonly ownerKey: string;
+  readonly attemptId: number;
 }
 
 interface OccurrenceBookingTarget {
   readonly provider: string;
   readonly eventId: string;
-}
-
-interface PendingUncertainJoin {
-  readonly provider: string;
-  readonly eventId: string;
-  readonly start: string;
-  readonly end: string;
-  readonly pageFrom: string;
-}
-
-interface ConfirmedJoinMatch {
-  readonly state: 'requested' | 'waiting' | 'joined';
-  readonly provider: string;
-  readonly eventId: string;
-  readonly joinId: string;
-  readonly joinIdMatchesState: boolean;
 }
 
 interface PendingJoinedDetail {
@@ -106,36 +129,9 @@ interface PendingJoinedDetail {
 
 type MeetingsErrorLane = '' | 'refresh' | 'loadMore' | 'grant' | 'join' | 'poll' | 'booking';
 
-type PendingBookingReconcileOp = 'create' | 'repair' | 'cancel' | 'skip_rule' | 'skip_series';
-
-type ObservedAffirmativeSource = 'confirmed' | 'requested' | 'event';
-
-interface ObservedAffirmativeEntry {
-  readonly joinId: string;
-  readonly obsSeq: number;
-  readonly source: ObservedAffirmativeSource;
-}
-
-interface AffirmativeBookingMatch {
-  readonly joinId: string;
-  readonly confirmed: boolean;
-}
-
 interface RevisitProvidersApplyResult {
   readonly changed: boolean;
   readonly becameReady: boolean;
-}
-
-interface UpcomingCursorDecision {
-  readonly nextUntil: string;
-  readonly truncated: boolean;
-}
-
-interface RetainedGrantLinkEntry {
-  readonly link: string;
-  readonly obtainedAtMs: number;
-  readonly postRefreshValidated: boolean;
-  readonly postVersion: number;
 }
 
 interface MeetingsRefreshOptions {
@@ -145,27 +141,13 @@ interface MeetingsRefreshOptions {
   readonly forceHydratePendingDetail: boolean;
 }
 
-interface PendingBookingReconcile {
-  readonly op: PendingBookingReconcileOp;
-  readonly provider: string;
-  readonly bookingId: string;
-  readonly eventId: string;
-  readonly repeat: MeetingBookingRepeatValue;
-  readonly source: MeetingBookingSourceValue | '';
-  readonly hadLoadedSnapshot: boolean;
-  readonly priorBookingSources: Map<string, MeetingBookingSourceValue>;
-  readonly start: string;
-  readonly end: string;
-  readonly pageFrom: string;
-}
-
 @ObservedV2
 export class MeetingsBookingModel {
-  static readonly MAX_UPCOMING_PAGES: number = 8;
-  private static readonly MAX_UPCOMING_EVENTS_PER_PAGE: number = 300;
-  private static readonly MAX_TRACKED_OCCURRENCES: number = 500;
-  private static readonly MAX_REFUTED_JOIN_IDS_PER_OCCURRENCE: number = 16;
-  private static readonly RETAINED_GRANT_LINK_TTL_MS: number = 15 * 60 * 1000;
+  static readonly MAX_UPCOMING_PAGES: number = MEETINGS_MAX_UPCOMING_PAGES;
+  private static readonly MAX_UPCOMING_EVENTS_PER_PAGE: number = MEETINGS_MAX_UPCOMING_EVENTS_PER_PAGE;
+  private static readonly MAX_TRACKED_OCCURRENCES: number = MEETINGS_MAX_TRACKED_OCCURRENCES;
+  private static readonly MAX_REFUTED_JOIN_IDS_PER_OCCURRENCE: number = MEETINGS_MAX_REFUTED_JOIN_IDS_PER_OCCURRENCE;
+  private static readonly RETAINED_GRANT_LINK_TTL_MS: number = MEETINGS_RETAINED_GRANT_LINK_TTL_MS;
   @Trace hiddenByError: boolean = false;
   @Trace providers: MeetingProviderView[] = [];
   @Trace events: MeetingOccurrenceView[] = [];
@@ -190,6 +172,10 @@ export class MeetingsBookingModel {
   // or a current committed non-reconciling explicit refresh() with valid /upcoming and /bookings.
   @Trace joinUnconfirmedNotice: boolean = false;
   @Trace cancellingJoin: boolean = false;
+  @Trace waitRecovery: 'idle' | 'checking' | 'unconfirmed' = 'idle';
+  @Trace waitStorageFailed: boolean = false;
+  private waitStore: MeetingWaitStore | undefined;
+  private activeJoinWaitRev: number | undefined;
   @Trace activeJoin: MeetingJoinView | null = null;
   @Trace activeJoinLabel: string = '';
   @Trace activeJoinPrivate: boolean = false;
@@ -215,6 +201,8 @@ export class MeetingsBookingModel {
   private activePollPromise: Promise<MeetingJoinView | null> | null = null;
   private activePollKey: string = '';
   private activePollSeq: number = 0;
+  private activePollExplicitRepair: boolean = false;
+  private readonly joinCardIdentities: WeakMap<MeetingJoinView, JoinCardIdentity> = new WeakMap();
   private joinDetailSerial: number = 0;
   private activeJoinConfirmedSeq: number = 0;
   private authEpoch: number = 0;
@@ -249,12 +237,7 @@ export class MeetingsBookingModel {
     void this.collectionRevision;
     if (this.cachedEventsRef !== this.events) {
       this.cachedEventsRef = this.events;
-      const index: Map<string, MeetingOccurrenceView> = new Map<string, MeetingOccurrenceView>();
-      for (let i = 0; i < this.events.length; i += 1) {
-        const ev = this.events[i];
-        index.set(meetingOccurrenceKey(ev.provider, ev.eventId), ev);
-      }
-      this.cachedEventsByOcc = index;
+      this.cachedEventsByOcc = buildEventsByOccurrenceIndex(this.events);
     }
     return this.cachedEventsByOcc;
   }
@@ -363,7 +346,7 @@ export class MeetingsBookingModel {
   }
 
   canStartJoin(): boolean {
-    return !this.isJoinBusy() && !this.joinReconcileRequired && this.activeJoin?.state !== 'waiting';
+    return this.waitRecovery === 'idle' && !this.isJoinBusy() && !this.joinReconcileRequired && this.activeJoin?.state !== 'waiting';
   }
 
   private hasAffirmativeOccurrenceJoin(
@@ -372,37 +355,19 @@ export class MeetingsBookingModel {
     checkEvents: boolean,
     checkBookings: boolean
   ): boolean {
-    const cleanProvider = (provider || '').trim();
-    const cleanEventId = (eventId || '').trim();
-    if (!cleanProvider || !cleanEventId) return false;
-    const key = meetingOccurrenceKey(cleanProvider, cleanEventId);
-    if (checkEvents) {
-      const ev = this.eventsByOccurrenceMap().get(key);
-      if (ev && (ev.joinState === 'waiting' || ev.joinState === 'joined')) {
-        return true;
-      }
-    }
-    if (checkBookings) {
-      const bks = this.bookingsByOccurrenceMap().get(key);
-      if (bks) {
-        for (let i = 0; i < bks.length; i += 1) {
-          const next = bks[i].next;
-          if (next !== null &&
-            (next.joinState === 'waiting' || next.joinState === 'joined' ||
-              this.isLiveRequestedBookingJoin(cleanProvider, cleanEventId, next))) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
+    return hasAffirmativeOccurrenceJoinInMaps(
+      provider,
+      eventId,
+      checkEvents,
+      checkBookings,
+      this.eventsByOccurrenceMap(),
+      this.bookingsByOccurrenceMap(),
+      this.refutedJoinIds
+    );
   }
 
   private normalizedOccurrenceKey(provider: string, eventId: string): string {
-    const cleanProvider = (provider || '').trim();
-    const cleanEventId = (eventId || '').trim();
-    if (!cleanProvider || !cleanEventId) return '';
-    return meetingOccurrenceKey(cleanProvider, cleanEventId);
+    return normalizeOccurrenceKeyHelper(provider, eventId);
   }
 
   private getOccurrenceJoinRevision(key: string): number {
@@ -434,14 +399,7 @@ export class MeetingsBookingModel {
   private enforceMapLimit<V>(map: Map<string, V>, maxSize: number): void {
     if (map.size <= maxSize) return;
     // Only rebuilt on overflow (> maxSize); keeping up to 5 protected keys above maxSize is bounded and intentional.
-    const protectedKeys = this.protectedOccurrenceKeys();
-    const toDelete: string[] = [];
-    const overflow = map.size - maxSize;
-    map.forEach((_v: V, key: string) => {
-      if (toDelete.length < overflow && !protectedKeys.has(key)) {
-        toDelete.push(key);
-      }
-    });
+    const toDelete = computeEvictionKeysForMapLimit(Array.from(map.keys()), maxSize, this.protectedOccurrenceKeys());
     for (let i = 0; i < toDelete.length; i += 1) {
       map.delete(toDelete[i]);
     }
@@ -484,24 +442,13 @@ export class MeetingsBookingModel {
 
   private recordRefutedJoinId(provider: string, eventId: string, joinId: string): void {
     const key = this.normalizedOccurrenceKey(provider, eventId);
-    const cleanJoinId = joinId.trim();
-    if (key === '' || cleanJoinId === '') return;
-    const existing = this.refutedJoinIds.get(key);
-    const refutedList: string[] = [];
-    if (existing !== undefined) {
-      existing.forEach((id: string) => {
-        if (id !== cleanJoinId) {
-          refutedList.push(id);
-        }
-      });
-    }
-    refutedList.push(cleanJoinId);
-    // Bounded to the 16 most recent IDs per occurrence; oldest-entry eviction is accepted to bound memory.
-    const maxPerOcc = MeetingsBookingModel.MAX_REFUTED_JOIN_IDS_PER_OCCURRENCE;
-    const boundedList = refutedList.length > maxPerOcc
-      ? refutedList.slice(refutedList.length - maxPerOcc)
-      : refutedList;
-    const refutedSet: Set<string> = new Set<string>(boundedList);
+    if (key === '') return;
+    const refutedSet = addBoundedRefutedJoinId(
+      this.refutedJoinIds.get(key),
+      joinId,
+      MeetingsBookingModel.MAX_REFUTED_JOIN_IDS_PER_OCCURRENCE
+    );
+    if (refutedSet === null) return;
     this.refutedJoinIds.delete(key);
     this.refutedJoinIds.set(key, refutedSet);
     this.enforceMapLimit(this.refutedJoinIds, MeetingsBookingModel.MAX_TRACKED_OCCURRENCES);
@@ -513,21 +460,13 @@ export class MeetingsBookingModel {
   }
 
   private clearRefutedJoinIdByKey(key: string, joinId: string): void {
-    const cleanJoinId = joinId.trim();
-    if (key === '' || cleanJoinId === '') return;
-    const existing = this.refutedJoinIds.get(key);
-    if (existing === undefined || !existing.has(cleanJoinId)) return;
-    const kept: string[] = [];
-    existing.forEach((id: string) => {
-      if (id !== cleanJoinId) {
-        kept.push(id);
-      }
-    });
-    if (kept.length === 0) {
+    if (key === '') return;
+    const result = removeRefutedJoinId(this.refutedJoinIds.get(key), joinId);
+    if (!result.changed) return;
+    if (result.next === null) {
       this.refutedJoinIds.delete(key);
     } else {
-      const nextSet: Set<string> = new Set<string>(kept);
-      this.refutedJoinIds.set(key, nextSet);
+      this.refutedJoinIds.set(key, result.next);
     }
     this.refutedJoinRevision += 1;
   }
@@ -537,17 +476,11 @@ export class MeetingsBookingModel {
     eventId: string,
     next: MeetingBookingOccurrenceView
   ): boolean {
-    return next.joinState === '' &&
-      next.joinId !== '' &&
-      !this.isRefutedJoinId(provider, eventId, next.joinId);
+    return isLiveRequestedBookingJoinInMap(this.refutedJoinIds, provider, eventId, next);
   }
 
   private isRefutedJoinId(provider: string, eventId: string, joinId: string): boolean {
-    const key = this.normalizedOccurrenceKey(provider, eventId);
-    const cleanJoinId = joinId.trim();
-    if (key === '' || cleanJoinId === '') return false;
-    const existing = this.refutedJoinIds.get(key);
-    return existing !== undefined && existing.has(cleanJoinId);
+    return isRefutedJoinIdInMap(this.refutedJoinIds, provider, eventId, joinId);
   }
 
   effectiveBookingJoinStatusKey(booking: MeetingBookingView): string {
@@ -889,45 +822,15 @@ export class MeetingsBookingModel {
     excludeJoinId: string = '',
     confirmedOnly: boolean = false
   ): AffirmativeBookingMatch | null {
-    const key = this.normalizedOccurrenceKey(provider, eventId);
-    if (key === '') return null;
-    const bks = this.bookingsByOccurrenceMap().get(key);
-    if (!bks) return null;
-    let sawConfirmed = false;
-    let confirmedJoinId = '';
-    let sawRequested = false;
-    let requestedJoinId = '';
     const activeJoinId = excludeJoinId !== '' ? excludeJoinId : (this.activeJoin?.joinId || '');
-    for (let i = 0; i < bks.length; i += 1) {
-      const next = bks[i].next;
-      if (next === null) continue;
-      if (next.joinState === 'waiting' || next.joinState === 'joined') {
-        sawConfirmed = true;
-        if (next.joinId !== '') {
-          if (activeJoinId !== '' && next.joinId !== activeJoinId) {
-            return { joinId: next.joinId, confirmed: true };
-          }
-          // Confirmed keeps the first matching ID (stable primary match); requested below keeps the last non-active ID.
-          if (confirmedJoinId === '') {
-            confirmedJoinId = next.joinId;
-          }
-        }
-      } else if (!confirmedOnly && this.isLiveRequestedBookingJoin(provider, eventId, next)) {
-        sawRequested = true;
-        if (activeJoinId !== '' && next.joinId !== activeJoinId) {
-          requestedJoinId = next.joinId;
-        } else if (requestedJoinId === '') {
-          requestedJoinId = next.joinId;
-        }
-      }
-    }
-    if (sawConfirmed) {
-      return { joinId: confirmedJoinId, confirmed: true };
-    }
-    if (!confirmedOnly && sawRequested) {
-      return { joinId: requestedJoinId, confirmed: false };
-    }
-    return null;
+    return findAffirmativeBookingMatchInMap(
+      provider,
+      eventId,
+      this.bookingsByOccurrenceMap(),
+      this.refutedJoinIds,
+      activeJoinId,
+      confirmedOnly
+    );
   }
 
   canStartOccurrenceJoin(provider: string, eventId: string): boolean {
@@ -1079,7 +982,256 @@ export class MeetingsBookingModel {
   }
 
   private scopeOwnerKey(model: ClientModel): string {
-    return String(model.connectionGeneration()) + '|' + model.scope();
+    return JSON.stringify([model.connectionGeneration(), model.scope(), model.profile?.hubId || '',
+      model.pairingRevision?.() || 0, model.pairingStorageGeneration?.()]);
+  }
+
+  private stampActiveJoinCard(join: MeetingJoinView | null): void {
+    if (!join) return;
+    this.joinCardIdentities.set(join, { ownerKey: this.ownerKey, attemptId: this.activeJoinAttemptId });
+  }
+
+  private setActiveJoin(join: MeetingJoinView | null, bumpAttempt: boolean = false): void {
+    this.activeJoin = join;
+    if (!join || join.state !== 'waiting') this.activeJoinWaitRev = undefined;
+    if (bumpAttempt) this.activeJoinAttemptId += 1;
+    this.stampActiveJoinCard(join);
+  }
+
+  private fillJoinedRecordingId(candidate: MeetingJoinView | null, joinId: string): void {
+    if (candidate === null || candidate.state !== 'joined' || candidate.recordingId === '' ||
+      this.activeJoin === null || this.activeJoin.joinId !== joinId ||
+      this.activeJoin.state !== 'joined' || this.activeJoin.recordingId !== '') {
+      return;
+    }
+    this.setActiveJoin({
+      provider: this.activeJoin.provider || candidate.provider,
+      joinId: this.activeJoin.joinId,
+      state: 'joined',
+      recordingId: candidate.recordingId,
+      reason: this.activeJoin.reason,
+      message: this.activeJoin.message,
+      giveUpAt: this.activeJoin.giveUpAt,
+      retryable: false,
+      action: 'none'
+    });
+    if (this.pendingJoinedDetail !== null && this.pendingJoinedDetail.joinId === joinId) {
+      this.pendingJoinedDetail = null;
+    }
+    this.dataRevision += 1;
+  }
+
+  private clearSupersededWaitingJoin(nextRecovery: 'idle' | 'unconfirmed' = 'unconfirmed'): void {
+    // A peer settled this wait or a newer receipt now owns the slot. The
+    // old GET cannot recreate its card, clear the new wait or enable POST.
+    this.activeJoin = null; this.activeJoinWaitRev = undefined;
+    this.activeJoinLabel = ''; this.activeJoinPrivate = false; this.activeJoinCancelLate = false;
+    this.activeJoinConfirmedSeq = 0; this.activeJoinOriginTarget = null; this.activeJoinEventTarget = null;
+    this.pendingJoinedDetail = null; this.setLastJoinTarget(null);
+    this.activeJoinAttemptId += 1; this.waitStorageFailed = false;
+    this.waitRecovery = nextRecovery; this.dataRevision += 1;
+  }
+
+  private isWaitRevisionStale(model: ClientModel, expectedWaitRev?: number): boolean {
+    if (expectedWaitRev === undefined) return false;
+    const liveRev = MeetingWaitStore.revisionFor(model, this.waitStore);
+    return liveRev !== undefined && liveRev !== expectedWaitRev;
+  }
+
+  ownsJoinCard(model: ClientModel, rendered: MeetingJoinView): boolean {
+    const live = this.activeJoin;
+    const currentOwner = this.scopeOwnerKey(model);
+    if (!this.isAvailable(model) || this.suspended || this.ownerKey !== currentOwner || live === null || live.joinId === '') {
+      return false;
+    }
+    const card = this.joinCardIdentities.get(rendered);
+    if (!card || card.ownerKey !== currentOwner || card.attemptId !== this.activeJoinAttemptId) {
+      return false;
+    }
+    return live.joinId === rendered.joinId && live.provider === rendered.provider &&
+      live.state === rendered.state && live.recordingId === rendered.recordingId;
+  }
+
+  private recordJoinState(
+    provider: string,
+    joinId: string,
+    waiting: boolean,
+    expectedWaitRev?: number,
+    model?: ClientModel
+  ): void {
+    const store = this.waitStore || (model ? MeetingWaitStore.capture(model) : undefined);
+    if (!store || !joinId) return;
+    if (waiting && !this.waitStore) this.waitStore = store;
+    this.waitStorageFailed = false;
+    const update = waiting
+      ? store.remember({ provider: provider, joinId: joinId }, expectedWaitRev)
+      : store.settle({ provider: provider, joinId: joinId });
+    void update.catch((error: Object): void => {
+      if (this.waitStore !== store) return;
+      const msg = error instanceof Error ? error.message : '';
+      if (waiting && (msg === 'request_updated' || msg === 'scope_retired')) {
+        if (this.activeJoin?.joinId === joinId && this.activeJoin.provider === provider && this.activeJoin.state === 'waiting') {
+          this.clearSupersededWaitingJoin();
+        }
+        return;
+      }
+      this.waitStorageFailed = true;
+    });
+  }
+
+  private async repairWaitingJoin(status: MeetingJoinView, explicit: boolean, current: () => boolean): Promise<boolean> {
+    const store = this.waitStore;
+    if (!store || status.state !== 'waiting') return true;
+    const deadline = status.giveUpAt || this.activeJoin?.giveUpAt || '';
+    const expires = deadline ? parseStrictRfc3339Ms(deadline) : Number.POSITIVE_INFINITY;
+    const live = (): boolean => current() && this.waitStore === store && !this.suspended;
+    if (!(expires > Date.now())) return live();
+    try {
+      const result = await store.repair({ provider: status.provider, joinId: status.joinId }, explicit,
+        (): boolean => live() && expires > Date.now());
+      if (!live()) return false;
+      if (result === 'replaced' && !(expires > Date.now())) return true;
+      this.waitStorageFailed = result === 'pending';
+      if (result === 'replaced') {
+        this.clearSupersededWaitingJoin();
+        return false;
+      }
+    } catch (error) {
+      if (!live()) return false;
+      const msg = error instanceof Error ? error.message : '';
+      if (msg === 'request_updated' || msg === 'scope_retired') {
+        this.clearSupersededWaitingJoin();
+        return false;
+      }
+      this.waitStorageFailed = true;
+    }
+    return live();
+  }
+
+  // Calendar and booking lists cannot establish the result of a manual join. A failed
+  // lookup keeps submission blocked and the existing Refresh action retries only the GET.
+  private async restoreWaitingJoin(model: ClientModel, explicit: boolean): Promise<void> {
+    if (explicit && !this.suspended && this.waitStorageFailed && this.activeJoin?.state === 'waiting') {
+      await this.pollActiveJoin(model, true);
+      return;
+    }
+    if (this.suspended || !this.isAvailable(model) || this.activeJoin || this.hasPendingOrWaitingJoin() ||
+      this.waitRecovery === 'checking' || (this.waitStore && (this.waitRecovery !== 'unconfirmed' || !explicit))) return;
+    const store = MeetingWaitStore.capture(model);
+    if (!store) return;
+    this.waitStore = store;
+    this.waitRecovery = 'checking';
+    this.waitStorageFailed = false;
+    const owner = this.ownerKey, auth = this.authEpoch, serial = this.joinSerial;
+    const gen = model.connectionGeneration(), scope = model.scope();
+    const current = (): boolean => this.waitStore === store && this.authEpoch === auth && this.joinSerial === serial &&
+      model.owns(gen, scope) && this.isAvailable(model) && !this.suspended &&
+      owner === this.scopeOwnerKey(model) && this.ownerKey === owner;
+    const settleAfterRevisionDrift = async (): Promise<void> => {
+      let after: MeetingWaitHandle | null = null;
+      try {
+        after = await store.read();
+      } catch (_) {
+        if (current()) {
+          this.waitStorageFailed = true;
+          this.waitRecovery = 'unconfirmed';
+        }
+        return;
+      }
+      if (!current() || this.activeJoin !== null) return;
+      this.waitStorageFailed = after ? store.needsRepair(after) : false;
+      this.waitRecovery = after ? 'unconfirmed' : 'idle';
+    };
+    try {
+      const initial = await store.readSnapshot();
+      if (!current() || this.activeJoin !== null) return;
+      const saved = initial.handle;
+      const revBefore = initial.revision;
+      if (!saved) {
+        this.waitRecovery = 'idle';
+        return;
+      }
+      if (store.receiptRevision() !== revBefore) {
+        await settleAfterRevisionDrift();
+        return;
+      }
+      this.waitStorageFailed = store.needsRepair(saved);
+      try {
+        const response = await model.repo().call(meetingsJoinPollPath(saved.joinId), 'GET', undefined, '', current);
+        if (!current() || this.activeJoin !== null) return;
+        const status = parseAuthoritativeMeetingJoin(response, saved.joinId, saved.provider);
+        if (!status) {
+          this.waitRecovery = 'unconfirmed';
+          return;
+        }
+        // A second window may have stopped this wait or started another one
+        // while the status read was in flight. Do not revive the old card.
+        let latestSnapshot: MeetingWaitSnapshot;
+        try {
+          latestSnapshot = await store.readSnapshot();
+        } catch (_) {
+          if (current()) {
+            this.waitStorageFailed = true;
+            this.waitRecovery = 'unconfirmed';
+          }
+          return;
+        }
+        if (!current() || this.activeJoin !== null) return;
+        const latest = latestSnapshot.handle;
+        if (!latest || latest.joinId !== saved.joinId || latest.provider !== saved.provider) {
+          this.waitRecovery = latest ? 'unconfirmed' : 'idle';
+          return;
+        }
+        if (latestSnapshot.revision !== revBefore || store.receiptRevision() !== revBefore) {
+          await settleAfterRevisionDrift();
+          return;
+        }
+        if (this.waitStorageFailed && status.state === 'waiting') {
+          const canRestore = (): boolean => current() && this.activeJoin === null && store.receiptRevision() === revBefore;
+          const repaired = await this.repairWaitingJoin(status, explicit, canRestore);
+          if (!repaired || !canRestore()) {
+            if (current() && this.activeJoin === null && store.receiptRevision() !== revBefore) {
+              await settleAfterRevisionDrift();
+            } else if (current() && this.activeJoin === null && this.waitRecovery === 'checking') {
+              this.waitRecovery = 'unconfirmed';
+            }
+            return;
+          }
+        }
+        if (!current() || this.activeJoin !== null) return;
+        if (store.receiptRevision() !== revBefore) {
+          await settleAfterRevisionDrift();
+          return;
+        }
+        this.activeJoinLabel = '';
+        this.activeJoinPrivate = false;
+        this.activeJoinCancelLate = false;
+        this.activeJoinOriginTarget = null;
+        this.activeJoinEventTarget = null;
+        this.setLastJoinTarget(null);
+        this.activeJoinWaitRev = status.state === 'waiting' ? revBefore : undefined;
+        this.setActiveJoin(status, true);
+        this.activeJoinConfirmedSeq = status.state === 'joined' ? ++this.joinDetailSerial : 0;
+        if (status.state !== 'waiting') this.recordJoinState(saved.provider, saved.joinId, false, undefined, model);
+        this.waitRecovery = 'idle';
+        this.dataRevision += 1;
+      } catch (error) {
+        if (!current()) return;
+        if (error instanceof HttpFailure && error.status === 404 &&
+          decodeMeetingsErrorCode(error.code || '') === 'not_found') {
+          this.recordJoinState(saved.provider, saved.joinId, false, undefined, model);
+          this.waitRecovery = 'idle';
+          return;
+        }
+        this.waitRecovery = 'unconfirmed';
+        this.handleHttpError(error as Object, 'poll');
+      }
+    } catch (_) {
+      if (current()) {
+        this.waitStorageFailed = true;
+        this.waitRecovery = 'unconfirmed';
+      }
+    }
   }
 
   private ownsCachedState(model: ClientModel): boolean {
@@ -1102,6 +1254,10 @@ export class MeetingsBookingModel {
   }
 
   reset(): void {
+    this.waitStore = undefined;
+    this.waitStorageFailed = false;
+    this.waitRecovery = 'idle';
+    this.activeJoinWaitRev = undefined;
     this.refreshSerial += 1;
     this.loadMoreSerial += 1;
     this.joinSerial += 1;
@@ -1111,6 +1267,7 @@ export class MeetingsBookingModel {
     this.joinDetailSerial += 1;
     this.activePollPromise = null;
     this.activePollKey = '';
+    this.activePollExplicitRepair = false;
     this.authEpoch += 1;
     this.joinTransitionRevision += 1;
     this.bookingsStaleRevision += 1;
@@ -1190,92 +1347,21 @@ export class MeetingsBookingModel {
     joinId: string,
     nextState: MeetingJoinStateValue | ''
   ): boolean {
-    const cleanJoinId = joinId.trim();
-    if ((!cleanJoinId && (!target || !target.eventId)) || this.bookings.length === 0) return false;
-    let changed = false;
-    const updated: MeetingBookingView[] = [];
-    for (let i = 0; i < this.bookings.length; i += 1) {
-      const b = this.bookings[i];
-      const next = b.next;
-      const matchesJoinId = cleanJoinId !== '' && next !== null && next.joinId === cleanJoinId;
-      const matchesTarget = target !== null && target.eventId !== '' && next !== null &&
-        b.provider === target.provider && next.eventId === target.eventId &&
-        (next.joinId === '' || (cleanJoinId !== '' && next.joinId === cleanJoinId));
-      if (next !== null && (matchesJoinId || matchesTarget)) {
-        // Never regress an authoritative joined booking row back to waiting.
-        if (nextState === 'waiting' && next.joinState === 'joined') {
-          updated.push(b);
-          continue;
-        }
-        const nextJoinId = nextState === '' ? '' : (cleanJoinId || next.joinId);
-        if (next.joinState !== nextState || next.joinId !== nextJoinId) {
-          changed = true;
-          updated.push({
-            id: b.id,
-            provider: b.provider,
-            repeat: b.repeat,
-            source: b.source,
-            rule: b.rule,
-            title: b.title,
-            isPrivate: b.isPrivate,
-            meetingDisplay: b.meetingDisplay,
-            createdAt: b.createdAt,
-            next: {
-              eventId: next.eventId,
-              start: next.start,
-              end: next.end,
-              joinId: nextJoinId,
-              joinState: nextState
-            },
-            overlaps: b.overlaps,
-            overlapFirst: b.overlapFirst,
-            passcodeUnreadable: b.passcodeUnreadable
-          });
-          continue;
-        }
-      }
-      updated.push(b);
-    }
-    if (changed) {
+    const updated = applyJoinStateToBookingsList(this.bookings, target, joinId, nextState);
+    if (updated !== null) {
       this.bookings = updated;
+      return true;
     }
-    return changed;
+    return false;
   }
 
   private applyJoinStateToEvents(target: LastJoinTarget | null, nextState: MeetingJoinStateValue | ''): boolean {
-    if (!target || !target.eventId || this.events.length === 0) return false;
-    let changed = false;
-    const updated: MeetingOccurrenceView[] = [];
-    for (let i = 0; i < this.events.length; i += 1) {
-      const ev = this.events[i];
-      if (ev.provider === target.provider && ev.eventId === target.eventId && ev.joinState !== nextState) {
-        changed = true;
-        updated.push({
-          provider: ev.provider,
-          eventId: ev.eventId,
-          title: ev.title,
-          start: ev.start,
-          end: ev.end,
-          meetingDisplay: ev.meetingDisplay,
-          isOrganizer: ev.isOrganizer,
-          organizerName: ev.organizerName,
-          inProgress: ev.inProgress,
-          isPrivate: ev.isPrivate,
-          repeating: ev.repeating,
-          bookingId: ev.bookingId,
-          bookingRepeat: ev.bookingRepeat,
-          overlaps: ev.overlaps,
-          overlapFirst: ev.overlapFirst,
-          joinState: nextState
-        });
-      } else {
-        updated.push(ev);
-      }
-    }
-    if (changed) {
+    const updated = applyJoinStateToEventsList(this.events, target, nextState);
+    if (updated !== null) {
       this.events = updated;
+      return true;
     }
-    return changed;
+    return false;
   }
 
   /**
@@ -1284,6 +1370,12 @@ export class MeetingsBookingModel {
    * or in-flight booking mutation lock intact until settled.
    */
   suspendForHide(): boolean {
+    // A concurrent booking write can keep this model alive on hide. Retire a
+    // half-read lookup so the next visible lifecycle can resolve it afresh.
+    if (this.waitRecovery === 'checking') {
+      this.waitStore = undefined;
+      this.waitRecovery = 'idle';
+    }
     this.refreshSerial += 1;
     this.loadMoreSerial += 1;
     this.grantSerial += 1;
@@ -1291,6 +1383,7 @@ export class MeetingsBookingModel {
     this.joinDetailSerial += 1;
     this.activePollPromise = null;
     this.activePollKey = '';
+    this.activePollExplicitRepair = false;
     this.loading = false;
     this.loadingMore = false;
     this.lastGrantLink = '';
@@ -1322,6 +1415,7 @@ export class MeetingsBookingModel {
       this.submittingJoin = false;
       this.cancellingJoin = false;
       this.activeJoin = null;
+      this.activeJoinWaitRev = undefined;
       this.activeJoinLabel = '';
       this.activeJoinPrivate = false;
       this.activeJoinConfirmedSeq = 0;
@@ -1373,6 +1467,10 @@ export class MeetingsBookingModel {
       if (error.status === 403 || shouldHideMeetingsForError(code)) {
         const effectiveCode: MeetingsErrorCodeValue = shouldHideMeetingsForError(code) ? code : 'forbidden';
         this.hiddenByError = true;
+        this.waitStore = undefined;
+        this.waitStorageFailed = false;
+        this.waitRecovery = 'idle';
+        this.activeJoinWaitRev = undefined;
         this.authEpoch += 1;
         this.refreshSerial += 1;
         this.loadMoreSerial += 1;
@@ -1381,6 +1479,7 @@ export class MeetingsBookingModel {
         this.pollSerial += 1;
         this.activePollPromise = null;
         this.activePollKey = '';
+        this.activePollExplicitRepair = false;
         this.bookingSerial += 1;
         this.loading = false;
         this.loadingMore = false;
@@ -1449,14 +1548,7 @@ export class MeetingsBookingModel {
   }
 
   private findProviderStatus(provider: string): MeetingProviderView | null {
-    const clean = (provider || '').trim();
-    if (!clean) return null;
-    for (let i = 0; i < this.providers.length; i += 1) {
-      if (this.providers[i].provider === clean) {
-        return this.providers[i];
-      }
-    }
-    return null;
+    return findProviderStatusInList(this.providers, provider);
   }
 
   isProviderNeedsGrant(provider: string): boolean {
@@ -1544,24 +1636,7 @@ export class MeetingsBookingModel {
     providers: readonly MeetingProviderView[],
     dispatchGrantVer: number
   ): MeetingProviderView[] {
-    const out: MeetingProviderView[] = [];
-    for (let i = 0; i < providers.length; i += 1) {
-      const p = providers[i];
-      if (p.calendar === 'needs_grant' && p.grantLink !== '') {
-        const existing = this.retainedGrantLinksByProvider.get(p.provider);
-        if (existing !== undefined && existing.postVersion > dispatchGrantVer) {
-          out.push({
-            provider: p.provider,
-            calendar: p.calendar,
-            grantPending: p.grantPending,
-            grantLink: ''
-          });
-          continue;
-        }
-      }
-      out.push(p);
-    }
-    return out;
+    return sanitizeProvidersForNewerGrants(providers, this.retainedGrantLinksByProvider, dispatchGrantVer);
   }
 
   private applyValidatedRevisitProviders(
@@ -1577,34 +1652,9 @@ export class MeetingsBookingModel {
     }
     this.providerPublishedSeq = readSeq;
     const sanitized = this.sanitizeProvidersAgainstNewerGrants(providers, dispatchGrantVer);
-    // `MeetingProviderView` (`MeetingsBooking.ts:48-53`) has exactly these 4 fields.
-    const prevReady: Set<string> = new Set<string>();
-    for (let i = 0; i < this.providers.length; i += 1) {
-      if (this.providers[i].calendar === 'ready') {
-        prevReady.add(this.providers[i].provider);
-      }
-    }
-    let becameReady = false;
-    for (let i = 0; i < sanitized.length; i += 1) {
-      if (sanitized[i].calendar === 'ready' && !prevReady.has(sanitized[i].provider)) {
-        becameReady = true;
-        break;
-      }
-    }
-    let providersChanged = this.providers.length !== sanitized.length || !this.providersSnapshotCurrent;
-    if (!providersChanged) {
-      for (let i = 0; i < sanitized.length; i += 1) {
-        const prev = this.providers[i];
-        const next = sanitized[i];
-        if (prev.provider !== next.provider ||
-          prev.calendar !== next.calendar ||
-          prev.grantPending !== next.grantPending ||
-          prev.grantLink !== next.grantLink) {
-          providersChanged = true;
-          break;
-        }
-      }
-    }
+    const diff = computeProviderDiff(this.providers, sanitized, this.providersSnapshotCurrent);
+    const becameReady = diff.becameReady;
+    const providersChanged = diff.providersChanged;
     this.providers = sanitized;
     this.providersSnapshotCurrent = true;
     this.providersSnapshotObtainedAtMs = Date.now();
@@ -1650,57 +1700,18 @@ export class MeetingsBookingModel {
     prevCursor: string,
     isFirstPage: boolean
   ): UpcomingCursorDecision {
-    const horizonIso = upcoming.until.trim();
-    const horizonMs = parseStrictRfc3339Ms(horizonIso);
-    const prevMs = parseStrictRfc3339Ms(prevCursor);
-    if (upcoming.events.length < MeetingsBookingModel.MAX_UPCOMING_EVENTS_PER_PAGE) {
-      if (isFirstPage) {
-        return { nextUntil: isStrictRfc3339Timestamp(horizonIso) ? horizonIso : '', truncated: false };
-      }
-      const advanced = Number.isFinite(prevMs) && Number.isFinite(horizonMs) && horizonMs > prevMs;
-      return {
-        nextUntil: (advanced && this.upcomingPages < MeetingsBookingModel.MAX_UPCOMING_PAGES) ? horizonIso : '',
-        truncated: false
-      };
-    }
-    // Saturated page (`>= 300`): upstream sets `until` to the pre-truncation horizon, so paginate
-    // from the last returned occurrence start (relying on inclusive-`from` deduplication at `maxStart`)
-    // instead of skipping the rest of the window.
-    let minStartMs = Number.POSITIVE_INFINITY;
-    let maxStartMs = Number.NEGATIVE_INFINITY;
-    let maxStartIso = '';
-    for (let i = 0; i < upcoming.events.length; i += 1) {
-      const startIso = upcoming.events[i].start.trim();
-      const startMs = parseStrictRfc3339Ms(startIso);
-      if (!Number.isFinite(startMs)) continue;
-      if (startMs < minStartMs) {
-        minStartMs = startMs;
-      }
-      if (startMs >= maxStartMs) {
-        maxStartMs = startMs;
-        maxStartIso = startIso;
-      }
-    }
-    const hasSpan = Number.isFinite(minStartMs) && Number.isFinite(maxStartMs) && maxStartIso !== '' && minStartMs < maxStartMs;
-    const beforeHorizon = !Number.isFinite(horizonMs) || maxStartMs < horizonMs;
-    if (isFirstPage) {
-      return (hasSpan && beforeHorizon)
-        ? { nextUntil: maxStartIso, truncated: false }
-        : { nextUntil: '', truncated: true };
-    }
-    const advancedPastPrev = Number.isFinite(prevMs) && Number.isFinite(maxStartMs) && maxStartMs > prevMs;
-    return (hasSpan && beforeHorizon && advancedPastPrev && this.upcomingPages < MeetingsBookingModel.MAX_UPCOMING_PAGES)
-      ? { nextUntil: maxStartIso, truncated: false }
-      : { nextUntil: '', truncated: true };
+    return computeNextUpcomingCursorDecision(
+      upcoming,
+      prevCursor,
+      isFirstPage,
+      this.upcomingPages,
+      MeetingsBookingModel.MAX_UPCOMING_PAGES,
+      MeetingsBookingModel.MAX_UPCOMING_EVENTS_PER_PAGE
+    );
   }
 
   private isProviderCalendarReady(providers: readonly MeetingProviderView[], provider: string): boolean {
-    for (let i = 0; i < providers.length; i += 1) {
-      if (providers[i].provider === provider) {
-        return providers[i].calendar === 'ready';
-      }
-    }
-    return false;
+    return isProviderCalendarReadyInList(providers, provider);
   }
 
   private isUpcomingWindowCoveringOccurrence(
@@ -1712,40 +1723,16 @@ export class MeetingsBookingModel {
     pageFrom: string,
     windowFromMs: number | null
   ): boolean {
-    if (!upcoming || !this.isProviderCalendarReady(upcoming.providers, provider)) {
-      return false;
-    }
-    for (let i = 0; i < upcoming.events.length; i += 1) {
-      const ev = upcoming.events[i];
-      if (ev.provider === provider && ev.eventId === eventId) {
-        return true;
-      }
-    }
-    if (upcoming.events.length >= MeetingsBookingModel.MAX_UPCOMING_EVENTS_PER_PAGE) {
-      return false;
-    }
-    const untilMs = parseStrictRfc3339Ms(upcoming.until);
-    const startMs = parseStrictRfc3339Ms(start);
-    const endMs = parseStrictRfc3339Ms(end);
-    if (Number.isFinite(startMs) && Number.isFinite(untilMs)) {
-      if (startMs >= untilMs) {
-        return false;
-      }
-      if (windowFromMs !== null && Number.isFinite(endMs) && endMs <= windowFromMs) {
-        return false;
-      }
-      return true;
-    }
-    if (pageFrom !== '' && windowFromMs === null) {
-      return false;
-    }
-    // Unknown occurrence timestamp is only covered when explicitly revisiting the occurrence's exact page.
-    const pf = (pageFrom || '').trim();
-    if (pf === '' || windowFromMs === null) {
-      return false;
-    }
-    const pfMs = parseStrictRfc3339Ms(pf);
-    return Number.isFinite(pfMs) && pfMs === windowFromMs;
+    return isUpcomingWindowCoveringOccurrenceHelper(
+      upcoming,
+      provider,
+      eventId,
+      start,
+      end,
+      pageFrom,
+      windowFromMs,
+      MeetingsBookingModel.MAX_UPCOMING_EVENTS_PER_PAGE
+    );
   }
 
   private isUpcomingWindowCoveringPending(
@@ -1765,22 +1752,12 @@ export class MeetingsBookingModel {
   }
 
   private resolveOccurrenceDisplayMeta(provider: string, eventId: string): JoinDisplayMeta {
-    const cleanProvider = (provider || '').trim();
-    const cleanEventId = (eventId || '').trim();
-    if (!cleanProvider || !cleanEventId) {
-      return { label: '', isPrivate: false };
-    }
-    const key = meetingOccurrenceKey(cleanProvider, cleanEventId);
-    const ev = this.eventsByOccurrenceMap().get(key);
-    if (ev) {
-      return { label: safeMeetingJoinDisplayLabel(ev.title, ev.meetingDisplay, ev.isPrivate), isPrivate: ev.isPrivate };
-    }
-    const bks = this.bookingsByOccurrenceMap().get(key);
-    if (bks && bks.length > 0) {
-      const b = bks[0];
-      return { label: safeMeetingJoinDisplayLabel(b.title, b.meetingDisplay, b.isPrivate), isPrivate: b.isPrivate };
-    }
-    return { label: '', isPrivate: false };
+    return resolveOccurrenceDisplayMetaFromMaps(
+      provider,
+      eventId,
+      this.eventsByOccurrenceMap(),
+      this.bookingsByOccurrenceMap()
+    );
   }
 
   private invalidateRetryTargetFromEvents(
@@ -1850,21 +1827,7 @@ export class MeetingsBookingModel {
     updated: MeetingJoinView,
     prevJoin: MeetingJoinView | null
   ): MeetingJoinView {
-    if (prevJoin !== null && prevJoin.joinId === updated.joinId && prevJoin.state === 'joined' && updated.state === 'joined') {
-      // Only recordingId is monotonic across joined detail responses; take reason/message/giveUpAt directly from the latest server payload.
-      return {
-        provider: updated.provider || prevJoin.provider,
-        joinId: updated.joinId,
-        state: 'joined',
-        recordingId: updated.recordingId || prevJoin.recordingId,
-        reason: updated.reason,
-        message: updated.message,
-        giveUpAt: updated.giveUpAt,
-        retryable: false,
-        action: 'none'
-      };
-    }
-    return updated;
+    return resolveValidatedJoinUpdateHelper(updated, prevJoin);
   }
 
   private retainJoinReconcile(
@@ -1893,7 +1856,7 @@ export class MeetingsBookingModel {
     preserveError: boolean,
     covered: boolean
   ): boolean {
-    return !preserveError && (pending.eventId === '' || covered);
+    return canReleaseUncertainJoinHelper(pending, preserveError, covered);
   }
 
   private releaseOrRetainJoinReconcile(
@@ -1980,68 +1943,20 @@ export class MeetingsBookingModel {
     nextLabel: string,
     nextPrivate: boolean
   ): LastJoinTarget | null {
-    if (eventId !== '') {
-      const candidates: readonly (LastJoinTarget | null)[] = [this.activeJoinOriginTarget, this.lastJoinTarget];
-      let matchedOrigin: LastJoinTarget | null = null;
-      for (let i = 0; i < candidates.length; i += 1) {
-        const c = candidates[i];
-        if (c !== null && c.provider === resolvedProvider && c.eventId === eventId) {
-          matchedOrigin = c;
-          break;
-        }
-      }
-      const key = this.normalizedOccurrenceKey(resolvedProvider, eventId);
-      const ev = key !== '' ? this.eventsByOccurrenceMap().get(key) : undefined;
-      // Pick one consistent (start, end) tuple source rather than mixing fields across rescheduled snapshots.
-      let tupleStart = '';
-      let tupleEnd = '';
-      if (start !== '' && end !== '') {
-        tupleStart = start;
-        tupleEnd = end;
-      } else if (matchedOrigin !== null && (matchedOrigin.start || '') !== '' && (matchedOrigin.end || '') !== '') {
-        tupleStart = matchedOrigin.start || '';
-        tupleEnd = matchedOrigin.end || '';
-      } else if (ev && ev.start !== '' && ev.end !== '') {
-        tupleStart = ev.start;
-        tupleEnd = ev.end;
-      } else if (start !== '') {
-        tupleStart = start;
-        tupleEnd = end;
-      } else if (matchedOrigin !== null && (matchedOrigin.start || '') !== '') {
-        tupleStart = matchedOrigin.start || '';
-        tupleEnd = matchedOrigin.end || '';
-      } else if (ev && ev.start !== '') {
-        tupleStart = ev.start;
-        tupleEnd = ev.end;
-      }
-      return {
-        provider: resolvedProvider,
-        eventId: eventId,
-        input: '',
-        start: tupleStart,
-        end: tupleEnd,
-        pageFrom: pageFrom || (matchedOrigin ? (matchedOrigin.pageFrom || '') : '') || (key !== '' ? (this.occurrencePageFrom.get(key) || '') : ''),
-        displayLabel: nextLabel,
-        isPrivate: nextPrivate
-      };
-    }
-    if (sameJoin) {
-      const candidates: readonly (LastJoinTarget | null)[] = [this.activeJoinOriginTarget, this.lastJoinTarget];
-      for (let i = 0; i < candidates.length; i += 1) {
-        const c = candidates[i];
-        if (c !== null && c.provider === resolvedProvider && c.eventId === '' && c.input !== '') {
-          const mergedPrivate = c.isPrivate === true || nextPrivate;
-          return {
-            provider: resolvedProvider,
-            eventId: '',
-            input: c.input,
-            displayLabel: mergedPrivate ? '' : (c.displayLabel || nextLabel),
-            isPrivate: mergedPrivate
-          };
-        }
-      }
-    }
-    return null;
+    return resolveOriginTargetForRecoveredJoinHelper(
+      sameJoin,
+      resolvedProvider,
+      eventId,
+      start,
+      end,
+      pageFrom,
+      nextLabel,
+      nextPrivate,
+      this.activeJoinOriginTarget,
+      this.lastJoinTarget,
+      this.eventsByOccurrenceMap(),
+      this.occurrencePageFrom
+    );
   }
 
   private settleCurrentJoinNotFound(
@@ -2051,6 +1966,7 @@ export class MeetingsBookingModel {
     eventId: string,
     source: 'poll' | 'cancel' | 'hydrate'
   ): void {
+    this.recordJoinState(provider, joinId, false, undefined, model);
     const clearJoinLane = source === 'cancel';
     const clearNotice = source === 'cancel';
     const triggerRefresh = source !== 'hydrate';
@@ -2123,7 +2039,9 @@ export class MeetingsBookingModel {
     eventId: string,
     start: string = '',
     end: string = '',
-    pageFrom: string = ''
+    pageFrom: string = '',
+    model?: ClientModel,
+    expectedWaitRev?: number
   ): void {
     const resolvedProvider = recovered.provider || provider;
     const meta = this.resolveOccurrenceDisplayMeta(resolvedProvider, eventId);
@@ -2158,6 +2076,11 @@ export class MeetingsBookingModel {
     const occTarget: LastJoinTarget | null = eventId !== '' ? originTarget : null;
     this.settleAndPropagateJoinTransition(occTarget, recovered.joinId, recovered.state);
     this.activeJoinAttemptId += 1;
+    this.stampActiveJoinCard(recovered);
+    this.recordJoinState(resolvedProvider, recovered.joinId, recovered.state === 'waiting', expectedWaitRev, model);
+    this.activeJoinWaitRev = recovered.state === 'waiting'
+      ? (expectedWaitRev !== undefined ? expectedWaitRev : this.waitStore?.receiptRevision())
+      : undefined;
     this.dataRevision += 1;
   }
 
@@ -2167,43 +2090,9 @@ export class MeetingsBookingModel {
     }
     const activeJoinId = this.activeJoin.joinId;
     const activeProvider = this.activeJoin.provider;
-    if (updateBookings && activeJoinId !== '' && this.bookings.length > 0) {
-      let bkChanged = false;
-      const nextBookings: MeetingBookingView[] = [];
-      for (let i = 0; i < this.bookings.length; i += 1) {
-        const b = this.bookings[i];
-        const next = b.next;
-        if (next !== null &&
-          b.provider === activeProvider &&
-          next.joinId === activeJoinId &&
-          (next.joinState === 'waiting' || next.joinState === '')) {
-          bkChanged = true;
-          nextBookings.push({
-            id: b.id,
-            provider: b.provider,
-            repeat: b.repeat,
-            source: b.source,
-            rule: b.rule,
-            title: b.title,
-            isPrivate: b.isPrivate,
-            meetingDisplay: b.meetingDisplay,
-            createdAt: b.createdAt,
-            next: {
-              eventId: next.eventId,
-              start: next.start,
-              end: next.end,
-              joinId: next.joinId,
-              joinState: 'joined'
-            },
-            overlaps: b.overlaps,
-            overlapFirst: b.overlapFirst,
-            passcodeUnreadable: b.passcodeUnreadable
-          });
-        } else {
-          nextBookings.push(b);
-        }
-      }
-      if (bkChanged) {
+    if (updateBookings) {
+      const nextBookings = promoteJoinedBookingsForActiveJoin(this.bookings, activeProvider, activeJoinId);
+      if (nextBookings !== null) {
         this.bookings = nextBookings;
       }
     }
@@ -2221,81 +2110,40 @@ export class MeetingsBookingModel {
       }
       // Competing-booking early-return guard (read-only scan; does NOT mutate this.events):
       // skip updating this.events or clearing an ID-less card if any booking row has a distinct unrefuted join for targetKey.
-      for (let i = 0; i < this.bookings.length; i += 1) {
-        const b = this.bookings[i];
-        const next = b.next;
-        if (next !== null &&
-          next.eventId !== '' &&
-          this.normalizedOccurrenceKey(b.provider, next.eventId) === targetKey &&
-          next.joinId !== '' &&
-          next.joinId !== activeJoinId &&
-          !this.isRefutedJoinId(b.provider, next.eventId, next.joinId) &&
-          (activeJoinId === ''
-            ? (next.joinState === 'waiting' || next.joinState === 'failed' || next.joinState === 'cancelled')
-            : (next.joinState === 'waiting' || next.joinState === 'joined' || next.joinState === ''))) {
-          return;
-        }
+      if (hasCompetingBookingForActiveJoin(this.bookings, targetKey, activeJoinId, this.refutedJoinIds)) {
+        return;
       }
-      if (activeJoinId === '' && !this.cancellingJoin) {
-        for (let i = 0; i < this.events.length; i += 1) {
-          const ev = this.events[i];
-          if (this.normalizedOccurrenceKey(ev.provider, ev.eventId) === targetKey &&
-            (ev.joinState === 'failed' || ev.joinState === 'cancelled')) {
-            // Explicit terminal occurrence evidence clears a read-only ID-less joined card.
-            this.activeJoin = null;
-            this.activeJoinLabel = '';
-            this.activeJoinPrivate = false;
-            this.activeJoinCancelLate = false;
-            this.activeJoinOriginTarget = null;
-            this.activeJoinEventTarget = null;
-            this.activeJoinConfirmedSeq = 0;
-            if (this.pendingJoinedDetail !== null &&
-              this.normalizedOccurrenceKey(this.pendingJoinedDetail.provider, this.pendingJoinedDetail.eventId) === targetKey) {
-              this.pendingJoinedDetail = null;
-            }
-            this.activeJoinAttemptId += 1;
-            return;
-          }
+      if (activeJoinId === '' && !this.cancellingJoin && hasTerminalEventForTargetKey(this.events, targetKey)) {
+        // Explicit terminal occurrence evidence clears a read-only ID-less joined card.
+        this.activeJoin = null;
+        this.activeJoinLabel = '';
+        this.activeJoinPrivate = false;
+        this.activeJoinCancelLate = false;
+        this.activeJoinOriginTarget = null;
+        this.activeJoinEventTarget = null;
+        this.activeJoinConfirmedSeq = 0;
+        if (this.pendingJoinedDetail !== null &&
+          this.normalizedOccurrenceKey(this.pendingJoinedDetail.provider, this.pendingJoinedDetail.eventId) === targetKey) {
+          this.pendingJoinedDetail = null;
         }
+        this.activeJoinAttemptId += 1;
+        return;
       }
-      let evChanged = false;
-      const nextEvents: MeetingOccurrenceView[] = [];
-      for (let i = 0; i < this.events.length; i += 1) {
-        const ev = this.events[i];
-        if (this.normalizedOccurrenceKey(ev.provider, ev.eventId) === targetKey &&
-          (ev.joinState === 'waiting' || ev.joinState === '')) {
-          evChanged = true;
-          nextEvents.push({
-            provider: ev.provider,
-            eventId: ev.eventId,
-            title: ev.title,
-            start: ev.start,
-            end: ev.end,
-            meetingDisplay: ev.meetingDisplay,
-            isOrganizer: ev.isOrganizer,
-            organizerName: ev.organizerName,
-            inProgress: ev.inProgress,
-            isPrivate: ev.isPrivate,
-            repeating: ev.repeating,
-            bookingId: ev.bookingId,
-            bookingRepeat: ev.bookingRepeat,
-            overlaps: ev.overlaps,
-            overlapFirst: ev.overlapFirst,
-            joinState: 'joined'
-          });
-        } else {
-          nextEvents.push(ev);
-        }
-      }
-      if (evChanged) {
+      const nextEvents = promoteJoinedEventsForTargetKey(this.events, targetKey);
+      if (nextEvents !== null) {
         this.events = nextEvents;
       }
     }
   }
 
-  private clearMatchingActiveJoinOnNotFound(joinId: string, occKey: string): void {
+  private clearMatchingActiveJoinOnNotFound(joinId: string, occKey: string, provider: string = '', model?: ClientModel): void {
+    const settledProvider = provider || (this.activeJoin?.joinId === joinId ? this.activeJoin.provider : '');
+    if (settledProvider !== '' && joinId !== '') {
+      this.recordJoinState(settledProvider, joinId, false, undefined, model);
+    }
     if (this.activeJoin !== null && this.activeJoin.joinId === joinId) {
       this.activeJoin = null;
+      this.activeJoinWaitRev = undefined;
       this.activeJoinLabel = '';
       this.activeJoinPrivate = false;
       this.activeJoinConfirmedSeq = 0;
@@ -2338,12 +2186,15 @@ export class MeetingsBookingModel {
     joinId: string,
     start: string,
     end: string,
-    pageFrom: string
+    pageFrom: string,
+    model?: ClientModel,
+    expectedWaitRev?: number
   ): void {
     if (joinId === '' ||
       (this.activeJoin !== null && (this.activeJoin.state === 'waiting' || this.activeJoin.state === 'joined'))) {
       return;
     }
+    if (model && this.isWaitRevisionStale(model, expectedWaitRev)) return;
     const meta = this.resolveOccurrenceDisplayMeta(provider, eventId);
     const originTarget = this.resolveOriginTargetForRecoveredJoin(
       true,
@@ -2361,23 +2212,18 @@ export class MeetingsBookingModel {
     this.activeJoinOriginTarget = originTarget;
     this.activeJoinEventTarget = eventId !== '' ? originTarget : null;
     this.setLastJoinTarget(originTarget);
-    this.activeJoin = {
-      provider: provider,
-      joinId: joinId,
-      state: 'waiting',
-      recordingId: '',
-      reason: '',
-      message: '',
-      giveUpAt: '',
-      retryable: false,
-      action: 'none'
-    };
-    this.activeJoinAttemptId += 1;
+    this.setActiveJoin({
+      provider: provider, joinId: joinId, state: 'waiting', recordingId: '',
+      reason: '', message: '', giveUpAt: '', retryable: false, action: 'none'
+    }, true);
+    this.recordJoinState(provider, joinId, true, expectedWaitRev, model);
+    this.activeJoinWaitRev = expectedWaitRev !== undefined ? expectedWaitRev : this.waitStore?.receiptRevision();
     this.dataRevision += 1;
   }
 
-  private installMinimalJoinedView(detail: PendingJoinedDetail): void {
+  private installMinimalJoinedView(detail: PendingJoinedDetail, model?: ClientModel): void {
     if (!detail.joinIdMatchesState || detail.joinId === '' || this.activeJoin !== null) return;
+    this.recordJoinState(detail.provider, detail.joinId, false, undefined, model);
     const meta = this.resolveOccurrenceDisplayMeta(detail.provider, detail.eventId);
     this.activeJoinLabel = meta.label;
     this.activeJoinPrivate = meta.isPrivate;
@@ -2394,18 +2240,10 @@ export class MeetingsBookingModel {
       )
       : null;
     this.activeJoinConfirmedSeq = Math.max(this.activeJoinConfirmedSeq, this.joinDetailSerial);
-    this.activeJoin = {
-      provider: detail.provider,
-      joinId: detail.joinId,
-      state: 'joined',
-      recordingId: '',
-      reason: '',
-      message: '',
-      giveUpAt: '',
-      retryable: false,
-      action: 'none'
-    };
-    this.activeJoinAttemptId += 1;
+    this.setActiveJoin({
+      provider: detail.provider, joinId: detail.joinId, state: 'joined', recordingId: '',
+      reason: '', message: '', giveUpAt: '', retryable: false, action: 'none'
+    }, true);
     this.dataRevision += 1;
   }
 
@@ -2438,17 +2276,11 @@ export class MeetingsBookingModel {
     const nextLabel = meta.label || (meta.isPrivate ? '' : this.activeJoinLabel);
     const nextPrivate = meta.isPrivate || (meta.label === '' && this.activeJoinPrivate);
     const recordingId = this.activeJoin.recordingId;
-    this.activeJoin = {
-      provider: activeProvider,
-      joinId: activeJoinId,
-      state: 'joined',
-      recordingId: recordingId,
-      reason: '',
-      message: '',
-      giveUpAt: '',
-      retryable: false,
-      action: 'none'
-    };
+    this.recordJoinState(activeProvider, activeJoinId, false);
+    this.setActiveJoin({
+      provider: activeProvider, joinId: activeJoinId, state: 'joined', recordingId: recordingId,
+      reason: '', message: '', giveUpAt: '', retryable: false, action: 'none'
+    });
     this.activeJoinLabel = nextLabel;
     this.activeJoinPrivate = nextPrivate;
     const nextMatchesEvent = eventId !== '' &&
@@ -2472,6 +2304,7 @@ export class MeetingsBookingModel {
     this.activeJoinConfirmedSeq = ++this.joinDetailSerial;
     this.activePollPromise = null;
     this.activePollKey = '';
+    this.activePollExplicitRepair = false;
     if (eventId !== '') {
       this.bumpOccurrenceJoinRevision(activeProvider, eventId);
       this.setObservedAffirmativeOccurrence(activeProvider, eventId, activeJoinId);
@@ -2535,30 +2368,8 @@ export class MeetingsBookingModel {
         return;
       }
       if (superseded || this.submittingJoin) {
-        if (!this.submittingJoin &&
-          !this.cancellingJoin &&
-          recovered !== null &&
-          recovered.state === 'joined' &&
-          recovered.recordingId !== '' &&
-          this.activeJoin !== null &&
-          this.activeJoin.joinId === detail.joinId &&
-          this.activeJoin.state === 'joined' &&
-          this.activeJoin.recordingId === '') {
-          this.activeJoin = {
-            provider: this.activeJoin.provider || recovered.provider,
-            joinId: this.activeJoin.joinId,
-            state: 'joined',
-            recordingId: recovered.recordingId,
-            reason: this.activeJoin.reason,
-            message: this.activeJoin.message,
-            giveUpAt: this.activeJoin.giveUpAt,
-            retryable: false,
-            action: 'none'
-          };
-          if (this.pendingJoinedDetail !== null && this.pendingJoinedDetail.joinId === detail.joinId) {
-            this.pendingJoinedDetail = null;
-          }
-          this.dataRevision += 1;
+        if (!this.submittingJoin && !this.cancellingJoin) {
+          this.fillJoinedRecordingId(recovered, detail.joinId);
         }
         return;
       }
@@ -2570,14 +2381,14 @@ export class MeetingsBookingModel {
       }
       if (!recovered) {
         this.pendingJoinedDetail = detail;
-        this.installMinimalJoinedView(detail);
+        this.installMinimalJoinedView(detail, model);
         return;
       }
       if (recovered.state === 'joined') {
         const validated = this.resolveValidatedJoinUpdate(recovered, this.activeJoin);
         this.applyRecoveredOccurrenceJoin(
           validated, detail.provider, detail.eventId,
-          detail.start || '', detail.end || '', detail.pageFrom || ''
+          detail.start || '', detail.end || '', detail.pageFrom || '', model
         );
         this.activeJoinConfirmedSeq = Math.max(this.activeJoinConfirmedSeq, detailSeq);
         this.pendingJoinedDetail = null;
@@ -2587,12 +2398,12 @@ export class MeetingsBookingModel {
         this.activeJoinConfirmedSeq = 0;
         this.applyRecoveredOccurrenceJoin(
           recovered, detail.provider, detail.eventId,
-          detail.start || '', detail.end || '', detail.pageFrom || ''
+          detail.start || '', detail.end || '', detail.pageFrom || '', model
         );
       } else if (recovered.state === 'waiting' && detail.joinIdMatchesState) {
         // Impossible backward lag (joined -> waiting): retain minimal joined view and pending detail for retry.
         this.pendingJoinedDetail = detail;
-        this.installMinimalJoinedView(detail);
+        this.installMinimalJoinedView(detail, model);
       } else if ((recovered.state === 'cancelled' || recovered.state === 'failed') && !detail.joinIdMatchesState) {
         // Uncorrelated candidate join ID is definitively terminal: refute it and clean matching requested-only
         // evidence without clearing independent event-level or confirmed joined observations.
@@ -2610,7 +2421,7 @@ export class MeetingsBookingModel {
           this.dataRevision += 1;
         }
         if (detail.joinId.trim() !== '') {
-          this.clearMatchingActiveJoinOnNotFound(detail.joinId, occKey);
+          this.clearMatchingActiveJoinOnNotFound(detail.joinId, occKey, detail.provider, model);
         }
         this.pendingJoinedDetail = detail.eventId !== ''
           ? {
@@ -2667,6 +2478,9 @@ export class MeetingsBookingModel {
             this.settleCurrentJoinNotFound(model, detail.joinId, detail.provider, detail.eventId, 'hydrate');
           } else if (this.activeJoin === null) {
             // Intentionally skip joinTransitionRevision bump: no active join is displayed while settling an orphaned detail GET.
+            if (detail.joinId.trim() !== '') {
+              this.recordJoinState(detail.provider, detail.joinId, false, undefined, model);
+            }
             this.pendingJoinedDetail = null;
             this.activeJoinConfirmedSeq = 0;
             const fallbackTarget: LastJoinTarget | null = detail.eventId !== ''
@@ -2694,7 +2508,7 @@ export class MeetingsBookingModel {
             this.bookingsSnapshotCurrent = false;
           }
           if (detail.joinId.trim() !== '') {
-            this.clearMatchingActiveJoinOnNotFound(detail.joinId, occKey);
+            this.clearMatchingActiveJoinOnNotFound(detail.joinId, occKey, detail.provider, model);
           }
           this.pendingJoinedDetail = detail.eventId !== ''
             ? {
@@ -2711,7 +2525,7 @@ export class MeetingsBookingModel {
       } else {
         // Transient join-detail failure does not re-latch the mutation barrier; keep target for retry.
         this.pendingJoinedDetail = detail;
-        this.installMinimalJoinedView(detail);
+        this.installMinimalJoinedView(detail, model);
       }
     }
   }
@@ -2721,81 +2535,7 @@ export class MeetingsBookingModel {
     upcomingEvents: readonly MeetingOccurrenceView[],
     committedBookings: readonly MeetingBookingView[]
   ): ConfirmedJoinMatch | null {
-    if (!pendingJoin.eventId) {
-      // Typed joins carry no occurrence identity on the wire; never infer confirmation from unrelated state.
-      return null;
-    }
-    let hasJoinedBooking = false;
-    let joinedJoinId = '';
-    let hasWaitingBooking = false;
-    let waitingJoinId = '';
-    let requestedJoinId = '';
-    for (let i = 0; i < committedBookings.length; i += 1) {
-      const b = committedBookings[i];
-      if (b.provider === pendingJoin.provider && b.next !== null && b.next.eventId === pendingJoin.eventId) {
-        if (requestedJoinId === '' && this.isLiveRequestedBookingJoin(pendingJoin.provider, pendingJoin.eventId, b.next)) {
-          requestedJoinId = b.next.joinId;
-        }
-        if (b.next.joinState === 'joined') {
-          hasJoinedBooking = true;
-          if (b.next.joinId !== '' && joinedJoinId === '') {
-            joinedJoinId = b.next.joinId;
-          }
-          if (joinedJoinId !== '') {
-            break;
-          }
-        } else if (b.next.joinState === 'waiting') {
-          hasWaitingBooking = true;
-          if (b.next.joinId !== '' && waitingJoinId === '') {
-            waitingJoinId = b.next.joinId;
-          }
-        }
-      }
-    }
-    let eventState: 'waiting' | 'joined' | '' = '';
-    let eventTerminal = false;
-    for (let i = 0; i < upcomingEvents.length; i += 1) {
-      const ev = upcomingEvents[i];
-      if (ev.provider === pendingJoin.provider && ev.eventId === pendingJoin.eventId) {
-        if (ev.joinState === 'joined') {
-          eventState = 'joined';
-          break;
-        }
-        if (ev.joinState === 'waiting') {
-          eventState = 'waiting';
-        } else if (ev.joinState === 'failed' || ev.joinState === 'cancelled') {
-          eventTerminal = true;
-        }
-      }
-    }
-    if (hasJoinedBooking || eventState === 'joined') {
-      return {
-        state: 'joined',
-        provider: pendingJoin.provider,
-        eventId: pendingJoin.eventId,
-        joinId: joinedJoinId || waitingJoinId || requestedJoinId,
-        joinIdMatchesState: joinedJoinId !== ''
-      };
-    }
-    if (hasWaitingBooking || eventState === 'waiting') {
-      return {
-        state: 'waiting',
-        provider: pendingJoin.provider,
-        eventId: pendingJoin.eventId,
-        joinId: waitingJoinId || requestedJoinId,
-        joinIdMatchesState: waitingJoinId !== ''
-      };
-    }
-    if (requestedJoinId !== '' && !eventTerminal) {
-      return {
-        state: 'requested',
-        provider: pendingJoin.provider,
-        eventId: pendingJoin.eventId,
-        joinId: requestedJoinId,
-        joinIdMatchesState: true
-      };
-    }
-    return null;
+    return resolvePendingJoinReconcileHelper(pendingJoin, upcomingEvents, committedBookings, this.refutedJoinIds);
   }
 
   private isPendingBookingReconcileConfirmed(
@@ -2803,100 +2543,7 @@ export class MeetingsBookingModel {
     upcomingEvents: readonly MeetingOccurrenceView[],
     committedBookings: readonly MeetingBookingView[]
   ): boolean {
-    if (pending.op === 'cancel' || pending.op === 'skip_rule') {
-      for (let i = 0; i < committedBookings.length; i += 1) {
-        if (committedBookings[i].id === pending.bookingId) {
-          return false;
-        }
-      }
-      return true;
-    }
-    if (pending.op === 'repair') {
-      if (!pending.bookingId) {
-        return false;
-      }
-      for (let i = 0; i < committedBookings.length; i += 1) {
-        const b = committedBookings[i];
-        if (b.id === pending.bookingId) {
-          return b.provider === pending.provider &&
-            b.repeat === pending.repeat &&
-            b.source !== 'rule' &&
-            !b.passcodeUnreadable &&
-            (b.repeat !== 'once' || (b.next !== null && b.next.eventId === pending.eventId));
-        }
-      }
-      return false;
-    }
-    if (pending.op === 'skip_series') {
-      let currentBooking: MeetingBookingView | null = null;
-      for (let i = 0; i < committedBookings.length; i += 1) {
-        if (committedBookings[i].id === pending.bookingId) {
-          currentBooking = committedBookings[i];
-          break;
-        }
-      }
-      if (!currentBooking) {
-        return true;
-      }
-      if (currentBooking.repeat !== 'series' ||
-        (pending.provider !== '' && currentBooking.provider !== pending.provider) ||
-        (pending.source !== '' && currentBooking.source !== pending.source)) {
-        return false;
-      }
-      if (!pending.eventId) {
-        return false;
-      }
-      if (currentBooking.next !== null && currentBooking.next.eventId === pending.eventId) {
-        return false;
-      }
-      const targetProvider = pending.provider || currentBooking.provider;
-      for (let i = 0; i < upcomingEvents.length; i += 1) {
-        const ev = upcomingEvents[i];
-        if (ev.provider === targetProvider && ev.eventId === pending.eventId) {
-          // Go `/upcoming` keeps skipped occurrences with `booking_id: ""` (`service.go:497-521`, `bookings.go:626-666`);
-          // another booking's ID (including a separate one-off covering this occurrence) does not prove this series
-          // recorded the skip, so recovery conservatively surfaces `booking_unconfirmed`.
-          return ev.bookingId === '';
-        }
-      }
-      // Without affirmative occurrence evidence, neither a changed next.eventId nor a temporarily null next proves the skip.
-      return false;
-    }
-    if (pending.eventId !== '') {
-      if (!pending.hadLoadedSnapshot) {
-        return false;
-      }
-      let matchedEvent: MeetingOccurrenceView | null = null;
-      for (let i = 0; i < upcomingEvents.length; i += 1) {
-        const ev = upcomingEvents[i];
-        if (ev.provider === pending.provider && ev.eventId === pending.eventId) {
-          if (ev.bookingId !== '' && (ev.bookingRepeat === '' || ev.bookingRepeat === pending.repeat)) {
-            matchedEvent = ev;
-          }
-          break;
-        }
-      }
-      for (let i = 0; i < committedBookings.length; i += 1) {
-        const b = committedBookings[i];
-        if (b.provider !== pending.provider || b.repeat !== pending.repeat || b.source !== 'owner') continue;
-        if (b.repeat === 'once' && b.next !== null && b.next.eventId !== '' && b.next.eventId !== pending.eventId) {
-          continue;
-        }
-        const priorSource = pending.priorBookingSources.get(b.id);
-        if (priorSource !== undefined && priorSource !== 'rule') {
-          continue;
-        }
-        if (matchedEvent !== null && matchedEvent.bookingId === b.id && isCompatibleOccurrenceBooking(matchedEvent, b)) {
-          return true;
-        }
-        if (b.next !== null && b.next.eventId === pending.eventId) return true;
-      }
-      return false;
-    }
-    // Typed bookings carry no client correlation ID or comparable server-parsed meeting key on the wire,
-    // so recovery releases `reconcileRequired` cleanly while surfacing `'booking_unconfirmed'` instead
-    // of risking false confirmation from an unrelated same-start booking or pre-load submission.
-    return false;
+    return isPendingBookingReconcileConfirmedHelper(pending, upcomingEvents, committedBookings);
   }
 
   private needsSkipSeriesTargetedRevisit(
@@ -2904,40 +2551,12 @@ export class MeetingsBookingModel {
     upcoming: MeetingsUpcomingView | null,
     committedBookings: readonly MeetingBookingView[]
   ): string {
-    if (pending.op !== 'skip_series' || pending.eventId === '' || upcoming === null) {
-      return '';
-    }
-    let currentBooking: MeetingBookingView | null = null;
-    for (let i = 0; i < committedBookings.length; i += 1) {
-      if (committedBookings[i].id === pending.bookingId) {
-        currentBooking = committedBookings[i];
-        break;
-      }
-    }
-    if (!currentBooking ||
-      currentBooking.repeat !== 'series' ||
-      (pending.provider !== '' && currentBooking.provider !== pending.provider) ||
-      (pending.source !== '' && currentBooking.source !== pending.source) ||
-      (currentBooking.next !== null && currentBooking.next.eventId === pending.eventId)) {
-      return '';
-    }
-    const targetProvider = pending.provider || currentBooking.provider;
-    if (!this.isProviderCalendarReady(upcoming.providers, targetProvider)) {
-      return '';
-    }
-    for (let i = 0; i < upcoming.events.length; i += 1) {
-      if (upcoming.events[i].provider === targetProvider && upcoming.events[i].eventId === pending.eventId) {
-        return '';
-      }
-    }
-    if (this.isUpcomingWindowCoveringOccurrence(
-      upcoming, targetProvider, pending.eventId, pending.start, pending.end, pending.pageFrom, null
-    )) {
-      return '';
-    }
-    if (isStrictRfc3339Timestamp(pending.pageFrom)) return pending.pageFrom;
-    if (isStrictRfc3339Timestamp(pending.start)) return pending.start;
-    return '';
+    return needsSkipSeriesTargetedRevisitHelper(
+      pending,
+      upcoming,
+      committedBookings,
+      MeetingsBookingModel.MAX_UPCOMING_EVENTS_PER_PAGE
+    );
   }
 
   async refresh(
@@ -2946,12 +2565,15 @@ export class MeetingsBookingModel {
     preserveError: boolean = false,
     acknowledgeUnconfirmedNotice: boolean = !preserveError
   ): Promise<void> {
-    await this.refreshInternal(model, days, {
+    const collections = this.refreshInternal(model, days, {
       preserveError: preserveError,
       acknowledgeUnconfirmedNotice: acknowledgeUnconfirmedNotice,
       isReadyFollowUp: false,
       forceHydratePendingDetail: false
     });
+    const recovery = this.restoreWaitingJoin(model, acknowledgeUnconfirmedNotice);
+    await collections;
+    await recovery;
   }
 
   private async refreshInternal(
@@ -2972,6 +2594,7 @@ export class MeetingsBookingModel {
       this.reset();
     }
     this.ownerKey = nextOwner;
+    const startWaitRev = MeetingWaitStore.revisionFor(model, this.waitStore);
 
     this.loadMoreSerial += 1;
     this.loadingMore = false;
@@ -3428,18 +3051,10 @@ export class MeetingsBookingModel {
               false, match.provider, match.eventId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom, nextLabel, nextPrivate
             );
             this.activeJoinEventTarget = null;
-            this.activeJoin = {
-              provider: match.provider,
-              joinId: '',
-              state: 'joined',
-              recordingId: '',
-              reason: '',
-              message: '',
-              giveUpAt: '',
-              retryable: false,
-              action: 'none'
-            };
-            this.activeJoinAttemptId += 1;
+            this.setActiveJoin({
+              provider: match.provider, joinId: '', state: 'joined', recordingId: '',
+              reason: '', message: '', giveUpAt: '', retryable: false, action: 'none'
+            }, true);
           }
           if (this.errorOwnerLane === 'join' && this.lastErrorCode === 'join_unconfirmed') {
             this.clearLaneError('join');
@@ -3479,30 +3094,8 @@ export class MeetingsBookingModel {
                   (match.state === 'requested' && coveredForRelease);
                 if (isSuperseded || predatesConfirmedJoined || this.submittingJoin || this.cancellingJoin) {
                   // Superseded or pre-confirmation detail reads may only fill an empty recordingId on the same confirmed joined ID.
-                  if (!this.submittingJoin &&
-                    !this.cancellingJoin &&
-                    recovered !== null &&
-                    recovered.state === 'joined' &&
-                    recovered.recordingId !== '' &&
-                    this.activeJoin !== null &&
-                    this.activeJoin.joinId === match.joinId &&
-                    this.activeJoin.state === 'joined' &&
-                    this.activeJoin.recordingId === '') {
-                    this.activeJoin = {
-                      provider: this.activeJoin.provider || recovered.provider,
-                      joinId: this.activeJoin.joinId,
-                      state: 'joined',
-                      recordingId: recovered.recordingId,
-                      reason: this.activeJoin.reason,
-                      message: this.activeJoin.message,
-                      giveUpAt: this.activeJoin.giveUpAt,
-                      retryable: false,
-                      action: 'none'
-                    };
-                    if (this.pendingJoinedDetail !== null && this.pendingJoinedDetail.joinId === match.joinId) {
-                      this.pendingJoinedDetail = null;
-                    }
-                    this.dataRevision += 1;
+                  if (!this.submittingJoin && !this.cancellingJoin) {
+                    this.fillJoinedRecordingId(recovered, match.joinId);
                   }
                   if (this.joinReconcileRequired && this.pendingUncertainJoin === pendingJoin) {
                     this.retainJoinReconcile(pendingJoin, pendingProviderUnavailable, pendingCalendarSaturated, pendingCalendarUnavailable, false);
@@ -3511,25 +3104,30 @@ export class MeetingsBookingModel {
                     }
                   }
                 } else if (recovered && (recovered.state === 'waiting' || recovered.state === 'joined' || conclusiveTerminalMatch)) {
-                  this.joinReconcileRequired = false;
-                  this.joinReconcileProviderUnavailable = false;
-                  this.joinReconcileCalendarSaturated = false;
-                  this.joinReconcileCalendarUnavailable = false;
-                  this.joinReconcileBookingsUnavailable = false;
-                  this.joinReconcileDetailUnavailable = false;
-                  this.joinUnconfirmedNotice = false;
-                  this.pendingUncertainJoin = null;
-                  if (this.errorOwnerLane === 'join' && this.lastErrorCode === 'join_unconfirmed') {
-                    this.clearLaneError('join');
-                  }
-                  this.applyRecoveredOccurrenceJoin(recovered, match.provider, match.eventId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom);
-                  if (recovered.state === 'joined') {
-                    this.activeJoinConfirmedSeq = Math.max(this.activeJoinConfirmedSeq, detailSeq);
-                    if (recovered.recordingId !== '' && this.pendingJoinedDetail !== null && this.pendingJoinedDetail.joinId === match.joinId) {
-                      this.pendingJoinedDetail = null;
+                  if (recovered.state === 'waiting' && this.isWaitRevisionStale(model, startWaitRev)) {
+                    this.retainJoinReconcile(pendingJoin, pendingProviderUnavailable, pendingCalendarSaturated, pendingCalendarUnavailable, false);
+                    this.dataRevision += 1;
+                  } else {
+                    this.joinReconcileRequired = false;
+                    this.joinReconcileProviderUnavailable = false;
+                    this.joinReconcileCalendarSaturated = false;
+                    this.joinReconcileCalendarUnavailable = false;
+                    this.joinReconcileBookingsUnavailable = false;
+                    this.joinReconcileDetailUnavailable = false;
+                    this.joinUnconfirmedNotice = false;
+                    this.pendingUncertainJoin = null;
+                    if (this.errorOwnerLane === 'join' && this.lastErrorCode === 'join_unconfirmed') {
+                      this.clearLaneError('join');
                     }
-                  } else if (recovered.state === 'failed' || recovered.state === 'cancelled') {
-                    this.activeJoinConfirmedSeq = 0;
+                    this.applyRecoveredOccurrenceJoin(recovered, match.provider, match.eventId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom, model, startWaitRev);
+                    if (recovered.state === 'joined') {
+                      this.activeJoinConfirmedSeq = Math.max(this.activeJoinConfirmedSeq, detailSeq);
+                      if (recovered.recordingId !== '' && this.pendingJoinedDetail !== null && this.pendingJoinedDetail.joinId === match.joinId) {
+                        this.pendingJoinedDetail = null;
+                      }
+                    } else if (recovered.state === 'failed' || recovered.state === 'cancelled') {
+                      this.activeJoinConfirmedSeq = 0;
+                    }
                   }
                 } else if (recovered) {
                   // Uncorrelated requested-only candidate ID returned failed/cancelled while occurrence is waiting
@@ -3553,7 +3151,7 @@ export class MeetingsBookingModel {
                 } else {
                   // Malformed detail response: restore minimal waiting controls when confirmed, or unlock requested-only on deliberate refresh.
                   if (isConfirmedWaitingMatch) {
-                    this.installMinimalWaitingView(match.provider, match.eventId, match.joinId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom);
+                    this.installMinimalWaitingView(match.provider, match.eventId, match.joinId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom, model, startWaitRev);
                   }
                   const detailOutageUnlock = match.state === 'requested' && (!preserveError || this.joinReconcileDetailUnavailable);
                   this.retainJoinReconcile(pendingJoin, pendingProviderUnavailable, pendingCalendarSaturated, pendingCalendarUnavailable, detailOutageUnlock);
@@ -3614,13 +3212,13 @@ export class MeetingsBookingModel {
                       if (stored !== undefined && stored.joinId === match.joinId) {
                         this.observedAffirmativeOccurrences.delete(occKey);
                       }
-                      this.clearMatchingActiveJoinOnNotFound(match.joinId, occKey);
+                      this.clearMatchingActiveJoinOnNotFound(match.joinId, occKey, match.provider, model);
                       this.bookingsSnapshotCurrent = false;
                       this.releaseOrRetainJoinReconcile(pendingJoin, preserveError, coveredForRelease, pendingProviderUnavailable, pendingCalendarSaturated, pendingCalendarUnavailable);
                     }
                   } else {
                     if (isConfirmedWaitingMatch) {
-                      this.installMinimalWaitingView(match.provider, match.eventId, match.joinId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom);
+                      this.installMinimalWaitingView(match.provider, match.eventId, match.joinId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom, model, startWaitRev);
                     }
                     const detailOutageUnlock = match.state === 'requested' && (!preserveError || this.joinReconcileDetailUnavailable);
                     this.retainJoinReconcile(pendingJoin, pendingProviderUnavailable, pendingCalendarSaturated, pendingCalendarUnavailable, detailOutageUnlock);
@@ -3636,7 +3234,7 @@ export class MeetingsBookingModel {
             }
           } else {
             if (isConfirmedWaitingMatch) {
-              this.installMinimalWaitingView(match.provider, match.eventId, match.joinId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom);
+              this.installMinimalWaitingView(match.provider, match.eventId, match.joinId, pendingJoin.start, pendingJoin.end, pendingJoin.pageFrom, model, startWaitRev);
             }
             const detailOutageUnlock = match.state === 'requested' && (!preserveError || this.joinReconcileDetailUnavailable);
             this.retainJoinReconcile(pendingJoin, pendingProviderUnavailable, pendingCalendarSaturated, pendingCalendarUnavailable, detailOutageUnlock);
@@ -4194,12 +3792,15 @@ export class MeetingsBookingModel {
     const submitDetailSeq = ++this.joinDetailSerial;
     this.activePollPromise = null;
     this.activePollKey = '';
+    this.activePollExplicitRepair = false;
     const joinSeq = ++this.joinSerial;
     const startObsSeq = this.affirmativeObsSeq;
     const gen = model.connectionGeneration();
     const scope = model.scope();
     const auth = this.authEpoch;
-    const current = (): boolean => this.joinSerial === joinSeq && this.authEpoch === auth && model.owns(gen, scope);
+    const owner = this.ownerKey;
+    const current = (): boolean => this.joinSerial === joinSeq && this.authEpoch === auth && model.owns(gen, scope) &&
+      owner === this.scopeOwnerKey(model) && this.isAvailable(model);
     this.submittingJoin = true;
     // Clear both displayed join state and retry target atomically before launching a new join attempt.
     this.activeJoin = null;
@@ -4216,14 +3817,33 @@ export class MeetingsBookingModel {
     this.clearLaneError('join');
     this.clearLaneError('poll');
     try {
-      const res = await model.repo().call(MEETINGS_JOIN_PATH, 'POST', body, '', current);
+      const post = async (): Promise<MeetingJoinView | null> => {
+        if (!current()) return null;
+        const res = await model.repo().call(MEETINGS_JOIN_PATH, 'POST', body, '', current);
+        return parseAuthoritativeMeetingJoin(res, '', target.provider);
+      };
+      const store = this.waitStore || MeetingWaitStore.capture(model);
+      this.waitStore = store;
+      let join: MeetingJoinView | null;
+      if (store) {
+        const result = await store.submit(post);
+        if (!current()) return null;
+        this.waitStorageFailed = result.storageFailed;
+        if (result.blocked) {
+          this.waitRecovery = 'unconfirmed';
+          return null;
+        }
+        join = result.join;
+      } else {
+        join = await post();
+      }
       if (!current()) return null;
-      const join = parseAuthoritativeMeetingJoin(res, '', target.provider);
       if (!join) {
         this.beginUncertainJoinReconciliation(model, target);
         return null;
       }
       this.activeJoin = join;
+      this.activeJoinWaitRev = join.state === 'waiting' ? store?.receiptRevision() : undefined;
       this.activeJoinLabel = target.displayLabel || '';
       this.activeJoinPrivate = target.isPrivate === true;
       this.activeJoinConfirmedSeq = join.state === 'joined' ? submitDetailSeq : 0;
@@ -4259,6 +3879,7 @@ export class MeetingsBookingModel {
       const competingPropagated = this.settleAndPropagateJoinTransition(target, join.joinId, join.state, startObsSeq);
       this.joinTransitionRevision += 1;
       this.activeJoinAttemptId += 1;
+      this.stampActiveJoinCard(join);
       this.dataRevision += 1;
       // `hasConfirmedCompetingJoinId` is a strict subset of `hasCompetingObservedAffirmativeJoin`,
       // so `confirmedCompetingId === true` always implies `competingPropagated === true`.
@@ -4286,18 +3907,28 @@ export class MeetingsBookingModel {
     }
   }
 
-  async pollActiveJoin(model: ClientModel): Promise<MeetingJoinView | null> {
+  async pollActiveJoin(model: ClientModel, explicit: boolean = true): Promise<MeetingJoinView | null> {
     if (!this.ownsCachedState(model) || !this.isAvailable(model) || this.isJoinBusy()) return null;
     const joinId = this.activeJoin?.joinId || '';
     const path = meetingsJoinPollPath(joinId);
     if (!path) return null;
     const pollKey = this.ownerKey + '|' + String(this.activeJoinAttemptId) + '|' + joinId;
     if (this.activePollPromise !== null && this.activePollKey === pollKey) {
-      return await this.activePollPromise;
+      if (explicit && this.waitStorageFailed) {
+        this.activePollExplicitRepair = true;
+      }
+      const existingResult = await this.activePollPromise;
+      if (explicit && this.waitStorageFailed && this.activeJoin?.state === 'waiting' &&
+        this.activeJoin.joinId === joinId && this.ownsCachedState(model) && this.isAvailable(model) && !this.isJoinBusy()) {
+        return await this.pollActiveJoin(model, true);
+      }
+      return existingResult;
     }
+    this.activePollExplicitRepair = explicit;
     const joinSeq = this.joinSerial;
     const pollSeq = ++this.pollSerial;
     this.activePollSeq = pollSeq;
+    const owner = this.ownerKey;
     const gen = model.connectionGeneration();
     const scope = model.scope();
     const auth = this.authEpoch;
@@ -4305,10 +3936,14 @@ export class MeetingsBookingModel {
       this.joinSerial === joinSeq &&
       this.pollSerial === pollSeq &&
       this.authEpoch === auth &&
+      owner === this.scopeOwnerKey(model) && this.isAvailable(model) &&
       this.activeJoin?.joinId === joinId &&
       model.owns(gen, scope);
     const expectedProvider = this.activeJoin?.provider || '';
     const detailSeq = ++this.joinDetailSerial;
+    const waitStore = this.waitStore || MeetingWaitStore.capture(model);
+    const startWaitRev = waitStore ? waitStore.receiptRevision() : undefined;
+    const expectedWaitRev = this.activeJoinWaitRev !== undefined ? this.activeJoinWaitRev : startWaitRev;
     const run = async (): Promise<MeetingJoinView | null> => {
       try {
         const res = await model.repo().call(path, 'GET', undefined, '', current);
@@ -4319,29 +3954,7 @@ export class MeetingsBookingModel {
         const updated = parseAuthoritativeMeetingJoin(res, joinId, expectedProvider);
         if (isSuperseded || predatesConfirmedJoined) {
           // Superseded or pre-confirmation polls may only fill an empty recordingId on the same confirmed joined ID.
-          if (updated !== null &&
-            updated.state === 'joined' &&
-            updated.recordingId !== '' &&
-            this.activeJoin !== null &&
-            this.activeJoin.joinId === joinId &&
-            this.activeJoin.state === 'joined' &&
-            this.activeJoin.recordingId === '') {
-            this.activeJoin = {
-              provider: this.activeJoin.provider || updated.provider,
-              joinId: this.activeJoin.joinId,
-              state: 'joined',
-              recordingId: updated.recordingId,
-              reason: this.activeJoin.reason,
-              message: this.activeJoin.message,
-              giveUpAt: this.activeJoin.giveUpAt,
-              retryable: false,
-              action: 'none'
-            };
-            if (this.pendingJoinedDetail !== null && this.pendingJoinedDetail.joinId === joinId) {
-              this.pendingJoinedDetail = null;
-            }
-            this.dataRevision += 1;
-          }
+          this.fillJoinedRecordingId(updated, joinId);
           return this.activeJoin;
         }
         if (!updated) {
@@ -4349,15 +3962,50 @@ export class MeetingsBookingModel {
           this.dataRevision += 1;
           return this.activeJoin;
         }
-        if (liveState === 'joined' && updated.state === 'waiting') {
-          // Reject impossible backward joined -> waiting lag via handleHttpError so other lanes' errors stay intact.
+        if (liveState !== 'waiting' && updated.state === 'waiting') {
+          // A stale waiting reply must not regress a terminal decision for this id.
           this.handleHttpError(new Error('contradictory_join_poll'), 'poll');
           this.dataRevision += 1;
           return this.activeJoin;
         }
         const validated = this.resolveValidatedJoinUpdate(updated, this.activeJoin);
+        if (validated.state === 'waiting' && this.waitStorageFailed) {
+          const stillWaiting = (): boolean => current() && this.joinDetailSerial === detailSeq &&
+            this.activeJoin?.state === 'waiting' && this.activeJoin.provider === expectedProvider;
+          const allowExplicitRepair = explicit || this.activePollExplicitRepair;
+          if (!await this.repairWaitingJoin(validated, allowExplicitRepair, stillWaiting)) return null;
+          if (!stillWaiting()) return null;
+        } else if (validated.state === 'waiting' && waitStore && expectedWaitRev !== undefined &&
+          waitStore.receiptRevision() !== expectedWaitRev) {
+          // A peer cancelled or replaced this healthy wait while the GET was in flight; re-read the slot.
+          let after: MeetingWaitSnapshot;
+          try { after = await waitStore.readSnapshot(); } catch (_) {
+            if (current() && this.joinDetailSerial === detailSeq) { this.clearSupersededWaitingJoin('unconfirmed'); this.waitStorageFailed = true; }
+            return null;
+          }
+          if (!current() || this.joinDetailSerial !== detailSeq || this.activeJoin?.state !== 'waiting') return null;
+          if (!after.handle && waitStore.receiptRevision() === after.revision) { this.clearSupersededWaitingJoin('idle'); return null; }
+          this.clearSupersededWaitingJoin('unconfirmed');
+          if (after.handle) {
+            this.waitStorageFailed = waitStore.needsRepair(after.handle);
+            if (!this.suspended && this.isAvailable(model) && owner === this.scopeOwnerKey(model) && model.owns(gen, scope)) {
+              await this.restoreWaitingJoin(model, true);
+            }
+          }
+          return this.activeJoin;
+        }
+        if (!current()) return null;
+        const postLiveState = this.activeJoin?.state || '';
+        if (this.joinDetailSerial !== detailSeq ||
+          (postLiveState === 'joined' && detailSeq < this.activeJoinConfirmedSeq) ||
+          (postLiveState !== 'waiting' && validated.state === 'waiting')) {
+          return this.activeJoin;
+        }
         this.clearLaneError('poll');
         this.activeJoin = validated;
+        if (validated.state !== 'waiting') this.activeJoinWaitRev = undefined;
+        this.stampActiveJoinCard(validated);
+        if (validated.state !== 'waiting') this.recordJoinState(expectedProvider, joinId, false, undefined, model);
         if (validated.state !== 'joined') {
           this.activeJoinCancelLate = false;
         }
@@ -4423,6 +4071,7 @@ export class MeetingsBookingModel {
         if (this.activePollSeq === pollSeq) {
           this.activePollPromise = null;
           this.activePollKey = '';
+          this.activePollExplicitRepair = false;
         }
       }
     };
@@ -4432,7 +4081,8 @@ export class MeetingsBookingModel {
     return await p;
   }
 
-  async cancelActiveJoin(model: ClientModel): Promise<boolean> {
+  async cancelActiveJoin(model: ClientModel, rendered?: MeetingJoinView): Promise<boolean> {
+    if (rendered && !this.ownsJoinCard(model, rendered)) return false;
     if (!this.ownsCachedState(model) || !this.isAvailable(model) || this.isJoinBusy()) return false;
     if (this.activeJoin?.state !== 'waiting') return false;
     const joinId = this.activeJoin?.joinId || '';
@@ -4442,8 +4092,10 @@ export class MeetingsBookingModel {
     const cancelSeq = ++this.joinDetailSerial;
     this.activePollPromise = null;
     this.activePollKey = '';
+    this.activePollExplicitRepair = false;
     const joinSeq = ++this.joinSerial;
     const cancelAttemptId = this.activeJoinAttemptId;
+    const owner = this.ownerKey;
     const gen = model.connectionGeneration();
     const scope = model.scope();
     const auth = this.authEpoch;
@@ -4452,6 +4104,7 @@ export class MeetingsBookingModel {
       this.authEpoch === auth &&
       this.activeJoin?.joinId === joinId &&
       this.activeJoinAttemptId === cancelAttemptId &&
+      owner === this.scopeOwnerKey(model) && this.isAvailable(model) &&
       model.owns(gen, scope);
     const expectedProvider = this.activeJoin?.provider || '';
     this.cancellingJoin = true;
@@ -4468,6 +4121,10 @@ export class MeetingsBookingModel {
       }
       const validated = this.resolveValidatedJoinUpdate(updated, this.activeJoin);
       this.activeJoin = validated;
+      if (validated.state !== 'waiting') {
+        this.activeJoinWaitRev = undefined;
+        this.recordJoinState(expectedProvider, joinId, false, undefined, model);
+      }
       this.activeJoinCancelLate = validated.state === 'joined';
       this.activeJoinConfirmedSeq = validated.state === 'joined' ? Math.max(this.activeJoinConfirmedSeq, cancelSeq) : 0;
       this.pendingJoinedDetail = null;
@@ -4485,6 +4142,7 @@ export class MeetingsBookingModel {
         this.activeJoinEventTarget = null;
       }
       if (validated.state === 'waiting') {
+        this.stampActiveJoinCard(validated);
         this.setLaneError('join', 'unavailable', '');
         this.dataRevision += 1;
         return false;
@@ -4495,6 +4153,7 @@ export class MeetingsBookingModel {
       const competingCancel = this.settleAndPropagateJoinTransition(eventTarget, joinId, validated.state);
       this.joinTransitionRevision += 1;
       this.activeJoinAttemptId += 1;
+      this.stampActiveJoinCard(validated);
       this.dataRevision += 1;
       if (!this.suspended && (this.events.length > 0 || this.loading || competingCancel)) {
         void this.refresh(model, 14, true);
@@ -4525,20 +4184,7 @@ export class MeetingsBookingModel {
   }
 
   private upsertBookingLocally(booking: MeetingBookingView): void {
-    const updated: MeetingBookingView[] = [];
-    let replaced = false;
-    for (let i = 0; i < this.bookings.length; i += 1) {
-      if (this.bookings[i].id === booking.id) {
-        updated.push(booking);
-        replaced = true;
-      } else {
-        updated.push(this.bookings[i]);
-      }
-    }
-    if (!replaced) {
-      updated.push(booking);
-    }
-    this.bookings = updated;
+    this.bookings = upsertBookingInList(this.bookings, booking);
   }
 
   private applyBookingToEvents(
@@ -4547,61 +4193,15 @@ export class MeetingsBookingModel {
     bookingId: string,
     repeat: MeetingBookingRepeatValue
   ): void {
-    if (!provider || !eventId || this.events.length === 0) return;
-    let changed = false;
-    const updated: MeetingOccurrenceView[] = [];
-    for (let i = 0; i < this.events.length; i += 1) {
-      const ev = this.events[i];
-      if (ev.provider === provider && ev.eventId === eventId) {
-        changed = true;
-        updated.push({
-          provider: ev.provider,
-          eventId: ev.eventId,
-          title: ev.title,
-          start: ev.start,
-          end: ev.end,
-          meetingDisplay: ev.meetingDisplay,
-          isOrganizer: ev.isOrganizer,
-          organizerName: ev.organizerName,
-          inProgress: ev.inProgress,
-          isPrivate: ev.isPrivate,
-          repeating: ev.repeating,
-          bookingId: bookingId,
-          bookingRepeat: repeat,
-          overlaps: ev.overlaps,
-          overlapFirst: ev.overlapFirst,
-          joinState: ev.joinState
-        });
-      } else {
-        updated.push(ev);
-      }
-    }
-    if (changed) {
+    const updated = applyBookingToEventsList(this.events, provider, eventId, bookingId, repeat);
+    if (updated !== null) {
       this.events = updated;
     }
   }
 
   private applySkipResultLocally(bookingId: string, updatedBooking: MeetingBookingView): void {
-    // Only a one-off rule booking terminates on skip (`source === 'rule' && repeat === 'once' && next === null`).
-    const remove = updatedBooking.source === 'rule' && updatedBooking.repeat === 'once' && updatedBooking.next === null;
-    const nextList: MeetingBookingView[] = [];
-    let changed = false;
-    for (let i = 0; i < this.bookings.length; i += 1) {
-      const b = this.bookings[i];
-      if (b.id === bookingId) {
-        changed = true;
-        if (!remove) {
-          nextList.push(updatedBooking);
-        }
-      } else {
-        nextList.push(b);
-      }
-    }
-    if (!changed && !remove) {
-      nextList.push(updatedBooking);
-      changed = true;
-    }
-    if (changed) {
+    const nextList = applySkipResultToBookingsList(this.bookings, bookingId, updatedBooking);
+    if (nextList !== null) {
       this.bookings = nextList;
     }
   }
@@ -4884,19 +4484,13 @@ export class MeetingsBookingModel {
     renderedEventId: string
   ): boolean {
     if (!this.canMutateBookings() || !this.bookingsSnapshotCurrent || this.loading) return false;
-    const cleanId = bookingId.trim();
-    const cleanProvider = renderedProvider.trim();
-    const cleanEventId = renderedEventId.trim();
-    if (!cleanId || !cleanProvider || !cleanEventId) return false;
-    const matched = this.bookingsByIdMap().get(cleanId) || null;
-    return matched !== null &&
-      matched.passcodeUnreadable &&
-      matched.source !== 'rule' &&
-      matched.provider === cleanProvider &&
-      matched.repeat === renderedRepeat &&
-      matched.next !== null &&
-      matched.next.eventId !== '' &&
-      matched.next.eventId === cleanEventId;
+    return canRepairBookingPasscodeInMap(
+      bookingId,
+      renderedProvider,
+      renderedRepeat,
+      renderedEventId,
+      this.bookingsByIdMap()
+    );
   }
 
   async repairCalendarBookingPasscode(
@@ -5241,19 +4835,7 @@ export class MeetingsBookingModel {
       const res = await model.repo().call(path, 'POST', body, '', current);
       if (!current()) return null;
       const updated = parseAuthoritativeMeetingBooking(res, cleanId, expectedProvider);
-      const retainedSkippedOccurrence =
-        updated !== null &&
-        updated.repeat === 'series' &&
-        effectiveEventId !== '' &&
-        updated.next !== null &&
-        updated.next.eventId === effectiveEventId;
-      const invalidSkip = !updated ||
-        retainedSkippedOccurrence ||
-        (updated.repeat !== 'series' && updated.source !== 'rule') ||
-        (updated.source === 'rule' && updated.repeat === 'once' && updated.next !== null) ||
-        (cachedSource !== '' && updated.source !== cachedSource) ||
-        (cachedRepeat !== '' && updated.repeat !== cachedRepeat);
-      if (invalidSkip) {
+      if (updated === null || isInvalidSkipBookingAck(updated, effectiveEventId, cachedSource, cachedRepeat)) {
         this.handleMalformedBookingAck(model, pendingReconcile);
         return null;
       }

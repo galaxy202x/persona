@@ -669,7 +669,7 @@ func (s *rapidConcurrentStore) AcquireManagerBackgroundLease(_ context.Context, 
 	return &db.ManagerBackgroundLease{Name: name, Holder: holder}, nil
 }
 
-func (s *rapidConcurrentStore) RenewManagerBackgroundLease(context.Context, *db.ManagerBackgroundLease, time.Duration) error {
+func (s *rapidConcurrentStore) CheckManagerBackgroundLease(context.Context, *db.ManagerBackgroundLease, time.Duration) error {
 	return nil
 }
 

@@ -66,7 +66,7 @@ func TestFeedPaginationCursorRoundtrip(t *testing.T) {
 func TestFeedWithoutSinceIsBoundedUnlessTheClientClipsIt(t *testing.T) {
 	s, _ := newTaskService(t)
 	old := time.Now().UTC().Add(-2 * feedwindow.Recent)
-	s.tasks.plans["plan-open"] = &TaskPlan{ID: "plan-open", Conversation: "window-chat", State: planOpen, CreatedAt: old, UpdatedAt: old}
+	mustSaveTestPlan(t, s, &TaskPlan{ID: "plan-open", Conversation: "window-chat", State: planOpen, CreatedAt: old, UpdatedAt: old})
 	s.tasks.feed["window-chat"] = []FeedItem{{ID: "a-open-plan", Conversation: "window-chat", At: old, Kind: feedPlan, Ref: "plan-open"},
 		{ID: "b-old-answer", Conversation: "window-chat", At: old, Kind: feedAnswered}, {ID: "c-recent", Conversation: "window-chat", At: old.Add(feedwindow.Recent + time.Hour), Kind: feedAnswered}}
 	for header, want := range map[string]int{"": 2, feedwindow.Feature: 3} {

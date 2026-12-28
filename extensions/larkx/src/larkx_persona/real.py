@@ -765,6 +765,136 @@ def drop_others(data_dir, prefix, keep):
             shutil.rmtree(path, ignore_errors=True)
 
 
+# Long-connection frames: Feishu compresses Frame.payload (payloadEncoding=gzip, or gzip magic with no encoding) and can
+# send JSON control frames. Decompression is bounded so a small frame cannot expand without limit.
+WS_FRAME_MOST = 16 << 20
+WS_WARNING_WINDOW = 600
+_GZIP_MAGIC = b"\x1f\x8b"
+
+
+def _inflate_bounded(data, wbits, most=WS_FRAME_MOST):
+    """Decompress one zlib/gzip stream, refusing output larger than most bytes."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise ValueError("ws frame payload is not bytes")
+    decoder = zlib.decompressobj(wbits)
+    out = decoder.decompress(bytes(data), most + 1)
+    if len(out) > most:
+        raise ValueError("ws frame payload exceeds limit")
+    while decoder.unconsumed_tail and not decoder.eof:
+        room = most + 1 - len(out)
+        if room <= 0:
+            raise ValueError("ws frame payload exceeds limit")
+        chunk = decoder.decompress(decoder.unconsumed_tail, room)
+        if not chunk:
+            break
+        out += chunk
+        if len(out) > most:
+            raise ValueError("ws frame payload exceeds limit")
+    if not decoder.eof:
+        raise ValueError("truncated compressed frame")
+    rest = decoder.flush()
+    if len(out) + len(rest) > most:
+        raise ValueError("ws frame payload exceeds limit")
+    return out + rest
+
+
+def _decode_frame_payload(payload, encoding, *, most=None):
+    """The Frame.payload bytes to parse, or None when the frame is JSON and must be skipped. Never returns the input
+    for an unknown encoding: raising lets the caller count one bad frame without printing its bytes."""
+    if most is None:
+        most = WS_FRAME_MOST
+    payload = bytes(payload or b"")
+    enc = str(encoding or "").strip().lower()
+    if enc == "json":
+        return None
+    if enc == "gzip":
+        return _inflate_bounded(payload, 16 + zlib.MAX_WBITS, most)
+    if enc == "":
+        if payload[:2] == _GZIP_MAGIC:
+            return _inflate_bounded(payload, 16 + zlib.MAX_WBITS, most)
+        return payload
+    if enc in ("deflate", "zlib"):
+        return _inflate_bounded(payload, zlib.MAX_WBITS, most)
+    if enc in ("identity", "pb"):
+        return payload
+    raise ValueError("unknown ws frame payload encoding")
+
+
+def _proto_value(value, name, default=None):
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+def _message_dict(value):
+    """A wire Message (or an API dictionary) as the camelCase dictionary _decode_raw_message reads."""
+    if isinstance(value, dict):
+        return value
+    if value is None:
+        return {}
+    out = {}
+    for name in ("id", "type", "fromId", "fromType", "createTime", "createTimeMs", "content", "rootId",
+                 "parentId", "chatId", "channelId", "cid", "position", "threadId", "isRemoved",
+                 "isNoTraceRemoved", "isDeleted", "chatType"):
+        if hasattr(value, name):
+            out[name] = getattr(value, name)
+    for name in ("atOutChatterIds", "atUserIdList"):
+        if hasattr(value, name):
+            out[name] = list(getattr(value, name) or [])
+    return out
+
+
+def _unique_ids(values):
+    out, seen = [], set()
+    for value in values or ():
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
+def _packets_by_sid(response):
+    packets = response.get("packets") if isinstance(response, dict) else getattr(response, "packets", None)
+    if packets is None:
+        return {}
+    out = {}
+    if hasattr(packets, "items"):
+        for key, value in packets.items():
+            out[str(key)] = value
+            sid = str(_proto_value(value, "sid", "") or "")
+            if sid and sid not in out:
+                out[sid] = value
+        return out
+    if isinstance(packets, (list, tuple)):
+        for index, value in enumerate(packets):
+            sid = str(_proto_value(value, "sid", "") or index)
+            out.setdefault(sid, value)
+    return out
+
+
+def _pulled_messages(response):
+    raw = response.get("messages") if isinstance(response, dict) else getattr(response, "messages", None)
+    if raw is None:
+        return []
+    items = []
+    if hasattr(raw, "items"):
+        for key, value in raw.items():
+            v = _message_dict(value)
+            if not v.get("id") and key not in (None, ""):
+                v = dict(v, id=str(key))
+            items.append(v)
+        return items
+    if isinstance(raw, (list, tuple)):
+        for value in raw:
+            if value is not None:
+                items.append(_message_dict(value))
+    return items
+
+
 class RealBackend:
     Expired = Expired
 
@@ -778,6 +908,9 @@ class RealBackend:
         self._save = None
         self._extract_key = None
         self._lark = None
+        self._clock = time.monotonic
+        self._ws_warning_start = None
+        self._ws_warning_counts = {}
 
     def hook_locale(self):
         """Return (region, locale) for command hook payloads without network calls."""
@@ -924,8 +1057,8 @@ class RealBackend:
         """Holds the long connection until stop, reconnecting with a growing wait."""
         wait = 1
 
-        async def received(msg):
-            await asyncio.to_thread(on_message, normalize(msg, self._extract_key))
+        async def received(message):
+            await asyncio.to_thread(on_message, message)
 
         while not stop.is_set():
             client, began = self._client, time.time()
@@ -945,18 +1078,266 @@ class RealBackend:
             stop.wait(wait)
             wait = min(wait * 2, BACKOFF_MOST)
 
-    @staticmethod
-    def _run(client, received, stop):
+    def _run(self, client, received, stop):
         async def until_stopped():
-            task = asyncio.ensure_future(client.connect_websocket(received))
-            while not task.done():
-                if stop.is_set():
+            task = asyncio.ensure_future(self._receive_ws(client, received, stop))
+            try:
+                while not task.done():
+                    if stop.is_set():
+                        break
+                    await asyncio.sleep(0.2)
+                if not task.done():
                     task.cancel()
-                    return
-                await asyncio.sleep(1)
-            task.result()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    if not stop.is_set() and not task.cancelled():
+                        raise
+            finally:
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
 
         asyncio.run(until_stopped())
+
+    async def _receive_ws(self, client, received, stop):
+        import websockets
+        from larkx.proto import lark_all_pb2 as L
+        from larkx.proto import proto_pb2 as P
+
+        url = client.build_ws_url()
+        async with websockets.connect(url) as ws:
+            heartbeat = asyncio.create_task(client.heartbeat_loop(ws))
+            try:
+                async for raw in ws:
+                    if stop.is_set():
+                        break
+                    await self._handle_ws_raw(raw, ws, client, received, P, L)
+            finally:
+                heartbeat.cancel()
+                try:
+                    await heartbeat
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+
+    def _auth_expired(self, error):
+        cls = getattr(self._lark, "AuthExpired", None)
+        if isinstance(cls, type) and isinstance(error, cls):
+            return True
+        return type(error).__name__ == "AuthExpired"
+
+    def _warn_ws(self, stage, error):
+        """Rate-limited, metadata-only warnings: stage, exception class and counts, never frame bytes or message data."""
+        key = (stage, type(error).__name__)
+        now = self._clock()
+        if self._ws_warning_start is None or now - self._ws_warning_start >= WS_WARNING_WINDOW:
+            if self._ws_warning_start is not None and self._ws_warning_counts:
+                counts = self._ws_warning_counts
+                total = sum(counts.values())
+                parts = " ".join("stage=%s error=%s count=%d" % (stage_name, error_name, count)
+                                 for (stage_name, error_name), count in sorted(counts.items()))
+                print("larkx: ws frame errors window=%ds total=%d %s" % (WS_WARNING_WINDOW, total, parts),
+                      file=sys.stderr, flush=True)
+            self._ws_warning_start = now
+            self._ws_warning_counts = {key: 1}
+            print("larkx: ws frame error stage=%s error=%s count=1" % key, file=sys.stderr, flush=True)
+        else:
+            counts = self._ws_warning_counts
+            counts[key] = counts.get(key, 0) + 1
+
+    async def _handle_ws_raw(self, raw, ws, client, received, P, L):
+        try:
+            frame = P.Frame()
+            frame.ParseFromString(raw)
+            encoding = getattr(frame, "payloadEncoding", "") or ""
+            payload = getattr(frame, "payload", b"") or b""
+        except Exception as error:
+            if self._auth_expired(error):
+                raise
+            self._warn_ws("frame", error)
+            return
+        try:
+            decoded = _decode_frame_payload(payload, encoding)
+        except Exception as error:
+            if self._auth_expired(error):
+                raise
+            self._warn_ws("decode", error)
+            return
+        if decoded is None:
+            return
+        try:
+            packet = P.Packet()
+            packet.ParseFromString(decoded)
+        except Exception as error:
+            if self._auth_expired(error):
+                raise
+            self._warn_ws("packet", error)
+            return
+        sid = getattr(packet, "sid", "") or ""
+        if sid:
+            try:
+                await client.send_ack(ws, sid)
+            except Exception as error:
+                if self._auth_expired(error):
+                    raise
+                self._warn_ws("ack", error)
+                return
+        try:
+            cmd = int(getattr(packet, "cmd", 0) or 0)
+        except (TypeError, ValueError):
+            return
+        payload = getattr(packet, "payload", b"") or b""
+        try:
+            if cmd == 6:
+                await self._handle_push_messages(payload, client, received, L)
+            elif cmd == 6000:
+                await self._handle_push_sid(payload, client, received, L)
+            elif cmd == 134:
+                await self._handle_batch_copy(payload, client, received, L)
+        except Exception as error:
+            if self._auth_expired(error):
+                raise
+            stage = {6: "push_messages", 6000: "push_sid", 134: "batch_copy"}[cmd]
+            self._warn_ws(stage, error)
+
+    async def _emit_live(self, norm, received):
+        try:
+            await received(norm)
+        except Exception as error:
+            if self._auth_expired(error):
+                raise
+            self._warn_ws("dispatch", error)
+
+    async def _handle_push_messages(self, payload, client, received, L):
+        request = L.messages.PushMessagesRequest()
+        request.ParseFromString(payload)
+        at_me_map = getattr(request, "messagesAtMe", None)
+        if at_me_map is None:
+            at_me_map = {}
+        messages = getattr(request, "messages", None)
+        if messages is None:
+            messages = {}
+        for key, msg in list(messages.items()):
+            try:
+                v = _message_dict(msg)
+                msg_id = str(v.get("id") or "")
+                at_me = bool(at_me_map.get(key) or at_me_map.get(str(key)) or at_me_map.get(msg_id))
+                norm = await asyncio.to_thread(self._decode_live_message, v, client, at_me=at_me)
+                await self._emit_live(norm, received)
+            except Exception as error:
+                if self._auth_expired(error):
+                    raise
+                self._warn_ws("message", error)
+
+    async def _handle_push_sid(self, payload, client, received, L):
+        inner = L.improto.Packet()
+        inner.ParseFromString(payload)
+        sids = _unique_ids([getattr(inner, "sid", "")] + list(getattr(inner, "compactedSids", []) or []))
+        if not sids:
+            return
+        try:
+            response = await asyncio.to_thread(client.api, "improto.PullPacketsBySidsRequest", {"sids": sids})
+        except Exception as error:
+            if self._auth_expired(error):
+                raise
+            self._warn_ws("push_sid_pull", error)
+            return
+        packets = _packets_by_sid(response)
+        ordered, seen = [], set()
+        for sid in sids:
+            if sid in packets and sid not in seen:
+                seen.add(sid)
+                ordered.append(packets[sid])
+        for sid, packet in packets.items():
+            if sid not in seen:
+                seen.add(sid)
+                ordered.append(packet)
+        for packet in ordered:
+            try:
+                if int(_proto_value(packet, "cmd", 0) or 0) != 6:
+                    continue
+                body = _proto_value(packet, "payload", b"") or b""
+                await self._handle_push_messages(body, client, received, L)
+            except Exception as error:
+                if self._auth_expired(error):
+                    raise
+                self._warn_ws("push_sid_packet", error)
+
+    async def _handle_batch_copy(self, payload, client, received, L):
+        batch = L.messages.PushBatchCopyMessages()
+        batch.ParseFromString(payload)
+        ids = _unique_ids(list(getattr(batch, "messageIds", []) or []))
+        last = None
+        has_last = False
+        if hasattr(batch, "HasField"):
+            try:
+                has_last = batch.HasField("lastMessage")
+            except Exception:
+                has_last = False
+        if not has_last and getattr(batch, "lastMessage", None) is not None and not hasattr(batch, "HasField"):
+            has_last = True
+        if has_last:
+            last = _message_dict(getattr(batch, "lastMessage", None))
+            if not any(last.get(key) for key in ("id", "chatId", "channelId", "content")):
+                last = None
+        last_id = str(last.get("id") or "") if last else ""
+        missing = [message_id for message_id in ids if message_id != last_id]
+        pulled = []
+        if missing:
+            try:
+                response = await asyncio.to_thread(
+                    client.api, "messages.PullMessagesByIdsRequest", {"messageIds": missing})
+            except Exception as error:
+                if self._auth_expired(error):
+                    raise
+                self._warn_ws("batch_copy_pull", error)
+                response = None
+            pulled = _pulled_messages(response)
+        raw_items = ([last] if last is not None else []) + pulled
+        decoded, seen_ids = [], set()
+        for v in raw_items:
+            try:
+                message_id = str(v.get("id") or "")
+                if message_id and message_id in seen_ids:
+                    continue
+                norm = await asyncio.to_thread(self._decode_live_message, v, client)
+                if message_id:
+                    seen_ids.add(message_id)
+                decoded.append(norm)
+            except Exception as error:
+                if self._auth_expired(error):
+                    raise
+                self._warn_ws("batch_copy_message", error)
+        decoded.sort(key=lambda item: int(item.get("position") or 0))
+        for norm in decoded:
+            await self._emit_live(norm, received)
+
+    @staticmethod
+    def _thread_chat_for(client, v):
+        try:
+            chat_type, msg_type = v.get("chatType", 0), v.get("type", 0)
+            if isinstance(chat_type, bool) or isinstance(msg_type, bool):
+                return False
+            chat_type = int(chat_type) if isinstance(chat_type, (int, float)) or str(chat_type).isdigit() else 0
+            msg_type = int(msg_type) if isinstance(msg_type, (int, float)) or str(msg_type).isdigit() else 0
+            if chat_type != 2 or msg_type == 6 or v.get("rootId"):
+                return False
+            chat = str(v.get("chatId") or v.get("channelId") or "")
+            if not chat or not hasattr(client, "is_thread_chat"):
+                return False
+            return bool(client.is_thread_chat(chat))
+        except Exception:
+            return False
+
+    def _decode_live_message(self, v, client, *, at_me=None):
+        chat = str(v.get("chatId") or v.get("channelId") or "")
+        thread_chat = self._thread_chat_for(client, v)
+        return self._decode_raw_message(v, chat, thread_chat, at_me=at_me)
 
     def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None, plain=False):
         # Keep LarkAgentX's single-TEXT fast path when there are neither explicit mentions nor Markdown formatting,
@@ -1240,7 +1621,7 @@ class RealBackend:
                 raise RateLimitedError("upstream rate limited", retry_ms) from e
             raise
 
-    def _decode_raw_message(self, v, chat, thread_chat, *, pos_fallback=0):
+    def _decode_raw_message(self, v, chat, thread_chat, *, pos_fallback=0, at_me=None):
         from larkx.proto import decoders
         message_type = decoders.enum_to_int(v.get("type", 0))
         chat_type = decoders.enum_to_int(v.get("chatType", 0))
@@ -1255,7 +1636,9 @@ class RealBackend:
                 s = str(item or "").strip()
                 if s and s != "0":
                     at_ids.add(s)
-        at_me = bool(me and me in at_ids)
+        at_me_flag = bool(me and me in at_ids)
+        if at_me is not None:
+            at_me_flag = at_me_flag or bool(at_me)
         at_all = any(x.lower() in ("all", "ou_all") for x in at_ids)
         created = v.get("createTimeMs") or v.get("createTime")
         norm = normalize({
@@ -1264,7 +1647,7 @@ class RealBackend:
             "from_id": v.get("fromId"), "from_type": v.get("fromType"),
             "chat_id": str(v.get("chatId") or v.get("channelId") or chat),
             "chat_type": chat_type, "scope": scope, "anchor": anchor,
-            "at_me": at_me, "at_all": at_all, "is_removed": bool(v.get("isRemoved")),
+            "at_me": at_me_flag, "at_all": at_all, "is_removed": bool(v.get("isRemoved")),
             "is_deleted": bool(v.get("isDeleted") or v.get("isNoTraceRemoved")),
             "root_id": root_id, "parent_id": v.get("parentId") or "",
             "position": v.get("position") or pos_fallback,

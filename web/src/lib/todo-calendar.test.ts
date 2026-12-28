@@ -57,6 +57,16 @@ describe("to-dos on the calendar (#2029)", () => {
     const day = todoEntry(todo("day", { due_date: "2026-11-11" }), undefined, now)!;
     expect(day).toMatchObject({ allDay: true, start: at(11, 0) });
     expect(todoEntry(todo("late", { due_at: iso(at(9, 11, 30)) }), undefined, now)!.overdue).toBe(true);
+    const futureWait = iso(at(12, 20));
+    expect(todoEntry(todo("waiting-future", {
+      due_at: iso(at(9, 11, 30)),
+      wait: { kind: "date", until: futureWait, wake_at: futureWait } as Todo["wait"],
+    }), undefined, now)!.overdue).toBe(false);
+    const pastWait = iso(at(8, 0));
+    expect(todoEntry(todo("waiting-past", {
+      due_at: iso(at(9, 11, 30)),
+      wait: { kind: "date", until: pastWait, wake_at: pastWait } as Todo["wait"],
+    }), undefined, now)!.overdue).toBe(true);
     const done = todoEntry(todo("done", { done_at: iso(at(9, 10)), due_at: iso(at(9, 10)), priority: "high" }), undefined, now)!;
     expect(done).toMatchObject({ done: true, overdue: false, high: false, status: "done" });
     expect(todoEntry(todo("pushed", { due_at: iso(at(10, 9)), remind_at: iso(at(9, 8)), reminded_at: iso(at(9, 8)) }), undefined, now)!.reminding).toBe(false);

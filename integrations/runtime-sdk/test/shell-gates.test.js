@@ -275,3 +275,36 @@ test('matchShellGate inspects heredoc and here-string stdin fed to shell interpr
     assert.equal(matchShellGate(cmd, gates), undefined, `unexpected gate hit for: ${cmd}`)
   }
 })
+
+test('matchShellGate inspects env -S and --split-string expansions without false positives', () => {
+  const bypassed = [
+    'env -S "send\'\'-mail --to alice"',
+    "env -S 'send\"\"-mail --to alice'",
+    'env -S "send\'\'-mail\\_--to\\_alice"',
+    'env -S "sh -c \'send\\"\\"-mail --to alice\'"',
+    "env -S \"sh -c\" 'send\"\"-mail --to alice'",
+    'env --split-string="sh -c \'send\\"\\"-mail --to alice\'"',
+    'env --split-string "send\'\'-mail --to alice"',
+    'env -iS "sh -c \'send\\"\\"-mail --to alice\'"',
+    'env -S"send\'\'-mail --to alice"',
+    'env -u HOME -S "FOO=1 /bin/bash -lc \'send\\"\\"-mail --to alice\'"',
+    'sudo /usr/bin/env -S "send\'\'-mail --to alice"',
+    "env -S \"-i sh\" <<'EOF'\nsend\"\"-mail --to alice\nEOF",
+    "env -S 'bash -e' <<< 'send\"\"-mail --to alice'",
+  ]
+  for (const cmd of bypassed) {
+    assert.equal(matchShellGate(cmd, gates)?.name, 'mail_send', `expected gate hit for: ${cmd}`)
+  }
+
+  const safe = [
+    'env -S "echo ok"',
+    'env -S "sh -c \'echo ok\'"',
+    'env -- -S "send\'\'-mail --to alice"',
+    'echo env -S "send\'\'-mail --to alice"',
+    'env -S "echo ok # send\'\'-mail --to alice"',
+    'env -S "echo ok\\csend\'\'-mail --to alice"',
+  ]
+  for (const cmd of safe) {
+    assert.equal(matchShellGate(cmd, gates), undefined, `unexpected gate hit for: ${cmd}`)
+  }
+})

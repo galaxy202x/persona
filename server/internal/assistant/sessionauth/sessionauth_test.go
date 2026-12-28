@@ -1,11 +1,13 @@
 package sessionauth_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -306,4 +308,85 @@ func TestIsAssistantSessionExcludesSubagentsAndUnownedAgentIntroduced(t *testing
 			t.Errorf("%s: expected IsAssistantSession = true", tc.name)
 		}
 	}
+}
+
+func TestStartsOutwardPendingAndContextIsolation(t *testing.T) {
+	trustedCtx := requestrole.WithTrustedStartContext(context.Background())
+	plainCtx := context.Background()
+
+	trustedCases := []struct {
+		name    string
+		catalog sessionauth.StartCatalog
+	}{
+		{"owner main", sessionauth.NewStartCatalog("", "user", true, false)},
+		{"owner space", sessionauth.NewStartCatalog("work", "user", true, false)},
+		{"trusted channel topic", sessionauth.NewStartCatalog("", "channel", false, false)},
+		{"supervisor task", sessionauth.NewStartCatalog("work", "task", false, false)},
+		{"spawned", sessionauth.NewStartCatalog("", "spawned", false, false)},
+		{"aside", sessionauth.NewStartCatalog("", "aside", false, false)},
+		{"weekly review", sessionauth.NewStartCatalog("", "weekly_review", false, false)},
+	}
+	for _, tc := range trustedCases {
+		t.Run("trusted/"+tc.name, func(t *testing.T) {
+			var starts sessionauth.Starts
+			end := starts.Begin("mac", "sess-1", tc.catalog)
+			defer end()
+			if starts.OutwardPending("mac", "sess-1") {
+				t.Fatalf("trusted exact start %s must not be outward", tc.name)
+			}
+			if starts.OutwardPending("mac", "runtime-chosen") {
+				t.Fatalf("sole trusted start %s must allow runtime-chosen session", tc.name)
+			}
+			if starts.OutwardPendingForContext(trustedCtx, "mac", "sess-1") {
+				t.Fatalf("trusted memory context for %s must not be outward", tc.name)
+			}
+			if !starts.OutwardPendingForContext(plainCtx, "mac", "sess-1") {
+				t.Fatalf("plain tool context during start %s must remain fail-closed", tc.name)
+			}
+		})
+	}
+
+	untrustedCases := []struct {
+		name    string
+		catalog sessionauth.StartCatalog
+	}{
+		{"inbox twin", sessionauth.NewStartCatalog("", "inbox", false, true)},
+		{"lark agent", sessionauth.NewStartCatalog("", "lark_agent", false, true)},
+		{"extension opened", sessionauth.NewStartCatalog("", "extension", false, true)},
+		{"visitor flag", sessionauth.NewStartCatalog("", "user", false, true)},
+		{"unknown empty origin", sessionauth.NewStartCatalog("", "", false, false)},
+		{"meeting room", sessionauth.NewStartCatalog("", sessionauth.OriginMeeting, false, false)},
+		{"subagent", sessionauth.NewStartCatalog("", "subagent", false, false)},
+	}
+	for _, tc := range untrustedCases {
+		t.Run("untrusted/"+tc.name, func(t *testing.T) {
+			var starts sessionauth.Starts
+			end := starts.Begin("mac", "sess-u", tc.catalog)
+			defer end()
+			if !starts.OutwardPending("mac", "sess-u") {
+				t.Fatalf("untrusted start %s must fail closed", tc.name)
+			}
+			if !starts.OutwardPendingForContext(trustedCtx, "mac", "sess-u") {
+				t.Fatalf("trusted memory context for untrusted start %s must fail closed", tc.name)
+			}
+		})
+	}
+
+	t.Run("concurrent owner and visitor", func(t *testing.T) {
+		var starts sessionauth.Starts
+		endOwner := starts.Begin("mac", "owner-sess", sessionauth.NewStartCatalog("work", "user", true, false))
+		defer endOwner()
+		endVisitor := starts.Begin("mac", "visitor-sess", sessionauth.NewStartCatalog("", "user", false, true))
+		defer endVisitor()
+
+		if starts.OutwardPendingForContext(trustedCtx, "mac", "owner-sess") {
+			t.Fatal("exact preassigned owner session must not be blocked by concurrent visitor start")
+		}
+		if !starts.OutwardPendingForContext(trustedCtx, "mac", "visitor-sess") {
+			t.Fatal("exact visitor session must fail closed")
+		}
+		if !starts.OutwardPendingForContext(trustedCtx, "mac", "unknown-runtime-id") {
+			t.Fatal("unmatched session while a visitor start is in flight must fail closed")
+		}
+	})
 }

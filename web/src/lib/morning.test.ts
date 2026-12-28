@@ -240,6 +240,31 @@ describe("followRows (2026-12-01 feedback: what to follow up this morning, not a
     expect(ids(got)).toEqual(["waiting-overdue", "working-due-today", "follow-no-due"]);
   });
 
+  it("does not let a future wait read as overdue, while keeping the original due day visible", () => {
+    const until = new Date(2027, 0, 1, 20).toISOString();
+    const got = followRows([
+      row("waiting-future", "waiting", { due_date: "2026-11-28", wait: { kind: "date", until, wake_at: until } }),
+      row("waiting-external", "waiting", { due_date: "2026-11-28", wait: { kind: "external_event" } }),
+    ], now);
+    const byId = Object.fromEntries(got.rows.map((r) => [r.todo.id, r]));
+    expect(byId["waiting-future"]).toMatchObject({ due: "overdue", waitHeld: true, waitUntil: Date.parse(until) });
+    expect(byId["waiting-external"]).toMatchObject({ due: "overdue", waitHeld: true });
+    expect(got.moreOverdue).toEqual([]);
+  });
+
+  it("still treats an expired wait and a deadline without a wait as overdue", () => {
+    const until = new Date(2026, 10, 28, 10).toISOString();
+    const got = followRows([
+      row("wait-expired", "waiting", { due_date: "2026-11-28", wait: { kind: "date", until, wake_at: until } }),
+      row("owner-deadline", "follow_up", { due_date: "2026-11-28", owner_requested: true }),
+    ], now);
+    const byId = Object.fromEntries(got.rows.map((r) => [r.todo.id, r]));
+    expect(byId["wait-expired"]).toMatchObject({ due: "overdue" });
+    expect(byId["wait-expired"]).not.toHaveProperty("waitHeld");
+    expect(byId["owner-deadline"]).toMatchObject({ due: "overdue" });
+    expect(byId["owner-deadline"]).not.toHaveProperty("waitHeld");
+  });
+
   it("counts a to-do overdue for more than a week apart, taking no place, and puts the latest overdue first", () => {
     const got = followRows([
       row("nov-15", "not_started", { due_date: "2026-11-15" }), // 16 days late

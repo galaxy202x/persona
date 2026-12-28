@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 // The usage windows and the usage sources page are the manager's (internal/devices, docs/server/usage-windows.md); the hub
@@ -68,7 +69,7 @@ func TestUsageRoutesReachTheManager(t *testing.T) {
 	app := &adminClient{t: t, h: srv.Config.Handler, remote: "127.0.0.1:1", header: http.Header{"Authorization": {"Bearer " + h.cfg.Token}, assistantwire.AdminHeader: {"1"}}}
 	for _, route := range []string{"/api/v1/usage/windows", "/api/v1/usage/directions?range=8h"} {
 		path, query, _ := strings.Cut(route, "?")
-		for _, role := range []string{roleFull, roleAnswer, roleLink, roleLinkPair, rolePeer, rolePeerPair} {
+		for _, role := range []string{roleFull, roleAnswer, roleLink, roleLinkPair, federation.RolePeer, federation.RolePeerPair} {
 			if allowed(principal{Role: role}, http.MethodGet, path) != (role == roleFull) {
 				t.Errorf("%s access to %s", role, path)
 			}

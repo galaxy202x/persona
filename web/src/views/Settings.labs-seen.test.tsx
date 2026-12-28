@@ -34,7 +34,7 @@ class Socket {
 const manager = "assistant";
 const happyView: AssistantInfo = {
   manager, machine_id: "example", conversations: [],
-  tasks_kernel: false, timeline_highlights: false, switch_reference_handoff: false, collaboration_roles: false, agents_highlights: false, focused_directions: null, task_detail_tabs: null, rpg_role_icons: null, main_context_menu: null, hide_leader_view_bar: null, labs_seen: [],
+  timeline_highlights: false, switch_reference_handoff: false, collaboration_roles: false, agents_highlights: false, focused_directions: null, task_detail_tabs: null, rpg_role_icons: null, main_context_menu: null, hide_leader_view_bar: null, labs_seen: [],
   verify_drawer: null, review_report: null, sidebar_keep_place: null, code_projects: null,
   sidebar_derived_click_popover: null,
   kb_topic_tree: null, side_workspace: null, session_insights: null, selection_menu: null,

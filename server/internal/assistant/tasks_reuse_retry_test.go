@@ -487,3 +487,51 @@ func TestSuperviseTickSeesPlanUpdatedByExpiredRemedy(t *testing.T) {
 		}
 	})
 }
+
+func TestPlanReadsDecodeOncePerGeneration(t *testing.T) {
+	ctx := t.Context()
+	s := &Service{tasks: newTasksState()}
+	now := time.Now().UTC()
+	p := TaskPlan{ID: "plan", State: planStarted, CreatedAt: now, UpdatedAt: now,
+		Tasks: []PlanTask{{TodoID: "todo", Title: "First"}}}
+	if err := s.savePlan(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+	reads := s.planReads()
+	var decoded [3]int
+	path := 0
+	reads.decode = func(row db.TaskPlanRow) *TaskPlan {
+		decoded[path]++
+		return planFromRow(row)
+	}
+	check := func(title string, want int) {
+		t.Helper()
+		path = 0
+		list, err := reads.byID(ctx, []string{"plan", "missing"})
+		if err != nil || len(list) != 2 || list["missing"] != nil || list["plan"].Tasks[0].Title != title {
+			t.Fatalf("list %v, %v", list, err)
+		}
+		path = 1
+		history, err := reads.recent(ctx)
+		if err != nil || len(history) != 1 || history[0].Tasks[0].Title != title {
+			t.Fatalf("history %v, %v", history, err)
+		}
+		path = 2
+		bound, err := reads.bindings(ctx, []string{"todo"})
+		if err != nil || len(bound["todo"]) != 1 || bound["todo"][0].Tasks[0].Title != title {
+			t.Fatalf("bindings %v, %v", bound, err)
+		}
+		if decoded != [3]int{want, want, want} {
+			t.Fatalf("list, history, bindings decode counts %v, want %d each", decoded, want)
+		}
+	}
+	check("First", 1)
+	check("First", 1)
+	p.Tasks[0].Title = "Second"
+	row := p.storedRow()
+	if changed, err := reads.book.Move(ctx, reads.store, &row, planStarted, &now); err != nil || !changed {
+		t.Fatalf("move %v, %v", changed, err)
+	}
+	check("Second", 2)
+	check("Second", 2)
+}

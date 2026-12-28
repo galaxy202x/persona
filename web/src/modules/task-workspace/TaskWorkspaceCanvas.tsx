@@ -19,6 +19,12 @@ import type {
   WorkspaceFilterOption,
   WorkspaceWriteConflict,
 } from "./api";
+import {
+  directionGroupCapsuleStyle,
+  directionGroupDotStyle,
+  directionGroupHueVar,
+  type DirectionGroupMeta,
+} from "./direction-group-color";
 import { TaskStatusIndicator } from "./TaskStatusMark";
 import { DirectionOkrSlot } from "./direction-okr/DirectionOkrSlot";
 import {
@@ -116,6 +122,7 @@ export interface TaskWorkspaceCanvasProps {
   hydratedTitles: Readonly<Record<string, HydratedTaskMeta>>;
   directionByTask: ReadonlyMap<string, { id: string; label: string }>;
   directionLabelById?: ReadonlyMap<string, string>;
+  directionGroupById?: ReadonlyMap<string, DirectionGroupMeta>;
   directionOptions: readonly WorkspaceFilterOption[];
   workspaceTaskOptions: readonly WorkspaceTaskOption[];
   resolveTitle: (id: string) => string;
@@ -157,6 +164,7 @@ export function TaskWorkspaceCanvas({
   hydratedTitles,
   directionByTask,
   directionLabelById,
+  directionGroupById,
   directionOptions,
   workspaceTaskOptions,
   resolveTitle,
@@ -311,11 +319,26 @@ export function TaskWorkspaceCanvas({
               </nav>
             )}
             <div className="flex min-w-0 items-center gap-2">
-              <Icon
-                name={isDirectionScoped ? "target" : "layers"}
-                size={16}
-                className="shrink-0 text-ink-2"
-              />
+              {isDirectionScoped && directionGroupById?.get(directionFilter) ? (() => {
+                const scopedGroup = directionGroupById.get(directionFilter)!;
+                return (
+                  <span
+                    className="tw-group-dot tw-group-dot-lg"
+                    data-testid="tw-canvas-direction-group-dot"
+                    data-group-color={scopedGroup.color}
+                    data-group-tag={scopedGroup.tag}
+                    title={scopedGroup.tag}
+                    aria-hidden="true"
+                    style={directionGroupDotStyle(scopedGroup.color)}
+                  />
+                );
+              })() : (
+                <Icon
+                  name={isDirectionScoped ? "target" : "layers"}
+                  size={16}
+                  className="shrink-0 text-ink-2"
+                />
+              )}
               <h2 className="truncate text-base font-semibold tracking-[-0.01em] text-ink" data-testid="tw-canvas-title">
                 {scopeTitle}
               </h2>
@@ -457,6 +480,7 @@ export function TaskWorkspaceCanvas({
               directionByTask={directionByTask}
               directionOptions={directionOptions}
               directionLabelById={directionLabelById}
+              directionGroupById={directionGroupById}
               resolveTitle={resolveTitle}
               showEmptyDirections={showEmptyDirections}
               nestingMode={kanbanNestingMode}
@@ -590,17 +614,33 @@ export function TaskWorkspaceCanvas({
                       const id = dg.direction_id!.trim();
                       const label = dg.label?.trim() || id;
                       const activeCount = dg.counts.needs_you + dg.counts.in_progress + dg.counts.pending_review + dg.counts.waiting;
+                      const dirGroup = directionGroupById?.get(id);
                       return (
                         <button
                           key={id}
                           type="button"
                           className="tw-direction-card"
                           data-testid={`tw-overview-dir-${id}`}
+                          data-group-color={dirGroup?.color}
+                          data-group-tag={dirGroup?.tag}
+                          style={dirGroup ? directionGroupHueVar(dirGroup.color) : undefined}
                           onClick={() => onSelectDirection(id)}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-ink">
-                              <Icon name="target" size={13} className="shrink-0 text-ink-3" />
+                              {dirGroup ? (
+                                <span
+                                  className="tw-group-dot"
+                                  data-testid="tw-overview-dir-group-dot"
+                                  data-group-color={dirGroup.color}
+                                  data-group-tag={dirGroup.tag}
+                                  title={dirGroup.tag}
+                                  aria-hidden="true"
+                                  style={directionGroupDotStyle(dirGroup.color)}
+                                />
+                              ) : (
+                                <Icon name="target" size={13} className="shrink-0 text-ink-3" />
+                              )}
                               <span className="truncate">{label}</span>
                             </span>
                             <Icon name="chevronRight" size={13} className="shrink-0 text-ink-3" />
@@ -667,12 +707,31 @@ export function TaskWorkspaceCanvas({
                               {parentTitle}
                             </span>
                           )}
-                          {dir && (
-                            <Tag className="tw-tag-fit gap-1">
-                              <Icon name="target" size={10} className="shrink-0 text-ink-3" />
-                              <span className="truncate">{dir.label}</span>
-                            </Tag>
-                          )}
+                          {dir && (() => {
+                            const dirGroup = directionGroupById?.get(dir.id);
+                            return dirGroup ? (
+                              <span
+                                className="tw-direction-group-pill tw-direction-group-pill-overview"
+                                data-testid="tw-overview-task-direction"
+                                data-group-color={dirGroup.color}
+                                data-group-tag={dirGroup.tag}
+                                style={directionGroupCapsuleStyle(dirGroup.color)}
+                                title={`${dir.label} · ${dirGroup.tag}`}
+                              >
+                                <span
+                                  className="tw-group-dot"
+                                  aria-hidden="true"
+                                  style={directionGroupDotStyle(dirGroup.color)}
+                                />
+                                <span className="min-w-0 truncate">{dir.label}</span>
+                              </span>
+                            ) : (
+                              <Tag className="tw-tag-fit gap-1">
+                                <Icon name="target" size={10} className="shrink-0 text-ink-3" />
+                                <span className="truncate">{dir.label}</span>
+                              </Tag>
+                            );
+                          })()}
                           <span className="shrink-0 text-submeta text-ink-3 whitespace-nowrap">
                             {bucketLabel(bucketKey)}
                           </span>

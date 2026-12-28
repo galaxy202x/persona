@@ -204,13 +204,19 @@ func ChooseDefaultSender(options []assistantwire.InboxOutboundOption, preferredC
 // ChooseMessageSendDefaultSender selects the initial DefaultSender for a message_send approval card
 // without auto-promoting to personal identity or bot_invite, picking cross-target options, or dropping reply_to.
 func ChooseMessageSendDefaultSender(options []assistantwire.InboxOutboundOption, channel, target, replyTo, sourceAccount, preferredIdentity string) proto.SenderKey {
-	if len(options) == 0 || sourceAccount != "" {
+	return ChooseMessageSendDefaultSenderWithUserFallback(options, channel, target, replyTo, sourceAccount, preferredIdentity, false)
+}
+
+// ChooseMessageSendDefaultSenderWithUserFallback behaves like ChooseMessageSendDefaultSender, and when
+// allowUserFallback is true (for example when the owner opted into autonomous user sends by turning
+// assistant.outbound_user_confirm off) deterministically selects a unique enabled personal ("user") sender
+// when no enabled bot option is available and the choice is unambiguous (never picking bot_invite, never
+// picking across multiple enabled user accounts, never dropping reply_to, and honoring sourceAccount when set).
+func ChooseMessageSendDefaultSenderWithUserFallback(options []assistantwire.InboxOutboundOption, channel, target, replyTo, sourceAccount, preferredIdentity string, allowUserFallback bool) proto.SenderKey {
+	if len(options) == 0 {
 		return ""
 	}
-	if channel != "larkcli" && !ValidMessageChat(target) {
-		return ""
-	}
-	eligible := func(opt assistantwire.InboxOutboundOption) bool {
+	eligible := func(opt assistantwire.InboxOutboundOption, allowDisabled bool) bool {
 		if IsBotInviteOption(opt) {
 			return false
 		}
@@ -220,24 +226,118 @@ func ChooseMessageSendDefaultSender(options []assistantwire.InboxOutboundOption,
 		if replyTo != "" && !OptionSupportsNativeReply(opt, target, replyTo) {
 			return false
 		}
-		if opt.Disabled && (!ValidMessageChat(target) || opt.Connector != channel) {
+		if opt.Disabled && (!allowDisabled || !ValidMessageChat(target) || opt.Connector != channel) {
 			return false
 		}
 		return true
 	}
-	for _, opt := range options {
-		if eligible(opt) && opt.Connector == channel && opt.OptionKey == preferredIdentity && string(opt.Identity) == preferredIdentity {
-			return opt.Key
+	if sourceAccount == "" && (channel == "larkcli" || ValidMessageChat(target)) {
+		for _, opt := range options {
+			if eligible(opt, true) && opt.Connector == channel && opt.OptionKey == preferredIdentity && string(opt.Identity) == preferredIdentity {
+				if !allowUserFallback || !opt.Disabled {
+					return opt.Key
+				}
+			}
+		}
+		if preferredIdentity == "bot" {
+			for _, opt := range options {
+				if eligible(opt, true) && opt.Identity == connectorwire.OutboundIdentityBot {
+					if !allowUserFallback || !opt.Disabled {
+						return opt.Key
+					}
+				}
+			}
 		}
 	}
+	if !allowUserFallback {
+		return ""
+	}
+	// Deterministic personal-identity fallback when outbound_user_confirm=false:
+	// never override an enabled bot when preferredIdentity == "bot", and only pick
+	// a personal ("user") option when exactly one eligible enabled user option matches.
+	// When sourceAccount is explicitly set, both bot and user selection are strictly
+	// scoped to that account (and fail closed on multi-bot / cross-connector ambiguity).
+	pickUniqueByConn := func(candidates []assistantwire.InboxOutboundOption) proto.SenderKey {
+		if len(candidates) == 1 {
+			return candidates[0].Key
+		}
+		if len(candidates) > 1 {
+			var sameConn []assistantwire.InboxOutboundOption
+			for _, opt := range candidates {
+				if opt.Connector == channel {
+					sameConn = append(sameConn, opt)
+				}
+			}
+			if len(sameConn) == 1 {
+				return sameConn[0].Key
+			}
+		}
+		return ""
+	}
 	if preferredIdentity == "bot" {
+		var enabledBots []assistantwire.InboxOutboundOption
 		for _, opt := range options {
-			if eligible(opt) && opt.Identity == connectorwire.OutboundIdentityBot {
+			if !eligible(opt, false) || opt.Identity != connectorwire.OutboundIdentityBot {
+				continue
+			}
+			if sourceAccount != "" && (!OptionMatchesSourceAccount(opt.OptionKey, sourceAccount) || (channel != "" && opt.Connector != channel)) {
+				continue
+			}
+			enabledBots = append(enabledBots, opt)
+		}
+		if len(enabledBots) > 0 {
+			return pickUniqueByConn(enabledBots)
+		}
+	}
+	var enabledUsers []assistantwire.InboxOutboundOption
+	for _, opt := range options {
+		if !eligible(opt, false) || opt.Identity != connectorwire.OutboundIdentityUser {
+			continue
+		}
+		if sourceAccount != "" && (!OptionMatchesSourceAccount(opt.OptionKey, sourceAccount) || (channel != "" && opt.Connector != channel)) {
+			continue
+		}
+		enabledUsers = append(enabledUsers, opt)
+	}
+	if key := pickUniqueByConn(enabledUsers); key != "" {
+		return key
+	}
+	// If no enabled user fallback was unambiguous, preserve the disabled preferred option on a card.
+	if sourceAccount == "" && (channel == "larkcli" || ValidMessageChat(target)) {
+		for _, opt := range options {
+			if eligible(opt, true) && opt.Connector == channel && opt.OptionKey == preferredIdentity && string(opt.Identity) == preferredIdentity {
 				return opt.Key
+			}
+		}
+		if preferredIdentity == "bot" {
+			for _, opt := range options {
+				if eligible(opt, true) && opt.Identity == connectorwire.OutboundIdentityBot {
+					return opt.Key
+				}
 			}
 		}
 	}
 	return ""
+}
+
+// ResolveMessageSendAutoSend re-evaluates whether a prepared message_send draft is eligible for
+// cardless autonomous delivery after optional chat-title/reply-preview lookups. If fallback personal
+// sender selection was used initially but the live user-auto policy no longer allows it, it reverts
+// defaultSender to the strict non-fallback selection before reporting eligibility.
+func ResolveMessageSendAutoSend(
+	options []assistantwire.InboxOutboundOption,
+	protoOpts []proto.SenderOption,
+	channel, target, replyTo, sourceAccount, identity string,
+	defaultSender proto.SenderKey,
+	hasGrant, usedUserFallback, allowUserAuto, callerAllowed bool,
+	senderAllows func(identity string, opts []proto.SenderOption, sender proto.SenderKey, allowUser bool) bool,
+) (proto.SenderKey, bool) {
+	if !allowUserAuto && usedUserFallback {
+		defaultSender = ChooseMessageSendDefaultSender(options, channel, target, replyTo, sourceAccount, identity)
+	}
+	eligible := !hasGrant && !IsGroupBotKey(defaultSender) && callerAllowed &&
+		senderAllows(identity, protoOpts, defaultSender, allowUserAuto)
+	return defaultSender, eligible
 }
 
 const maxChatTitleRunes = 120

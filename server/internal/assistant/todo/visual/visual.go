@@ -65,7 +65,7 @@ func validate(in Input) (wire.View, json.RawMessage, string, error) {
 	return view, json.RawMessage(in.View), summary, nil
 }
 
-// Put is the internal Agent helper behind PUT /todos/{id}/visual. It validates the native UI v14
+// Put is the internal Agent helper behind PUT /api/v1/tasks/{id}/visual. It validates the native UI v14
 // JSON, classifies sensitivity fail-closed, requires the text fallback, and upserts only todo_visuals.
 func Put(ctx context.Context, store Store, todoID string, in Input, now time.Time, observed ...time.Time) (*assistantwire.TodoAdaptiveVisual, error) {
 	view, raw, summary, err := validate(in)

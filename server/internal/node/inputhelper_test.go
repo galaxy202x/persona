@@ -52,8 +52,8 @@ const (
 	testInputKindScroll    = 1
 )
 
-// record builds one 16-byte pixel-scroll record with the same wire layout the module parser decodes.
-func record(kind, phase, momentum uint8, dy, dx float32) []byte {
+// scrollRecord builds one 16-byte pixel-scroll record with the same wire layout the module parser decodes.
+func scrollRecord(kind, phase, momentum uint8, dy, dx float32) []byte {
 	b := []byte{testInputRecordType, testInputRecordVersion, kind, phase, momentum, 0, 0, 0}
 	b = binary.BigEndian.AppendUint32(b, math.Float32bits(dy))
 	return binary.BigEndian.AppendUint32(b, math.Float32bits(dx))
@@ -184,14 +184,14 @@ func helloNow(s *inputSession) {
 func TestHelloStartsPersonaInputAndRecordsReachIt(t *testing.T) {
 	w := newInputWorld(t, "granted")
 	s := &inputSession{inputs: w.inputs, pair: "K"}
-	first := record(testInputKindScroll, 1, 0, -3, 0)
+	first := scrollRecord(testInputKindScroll, 1, 0, -3, 0)
 	if s.Scroll(first) {
 		t.Fatal("a record before hello went to no helper and must fall back")
 	}
 	s.Hello()
 	eventually(t, "the helper takes records", func() bool { return s.Scroll(first) })
 	s.Hello() // again: nothing more
-	second := record(testInputKindScroll, 2, 0, -4.5, 1)
+	second := scrollRecord(testInputKindScroll, 2, 0, -4.5, 1)
 	if !s.Scroll(second) {
 		t.Fatal("the second record was not taken")
 	}
@@ -235,7 +235,7 @@ func TestWithoutThePermissionHelloAsksOncePerVersion(t *testing.T) {
 	if got := strings.Join(w.asks()[0], " "); got != inputHelperName+" --request-permission" {
 		t.Fatalf("launched %q", got)
 	}
-	if s.Scroll(record(testInputKindScroll, 2, 0, 1, 0)) {
+	if s.Scroll(scrollRecord(testInputKindScroll, 2, 0, 1, 0)) {
 		t.Fatal("a record was taken without the permission")
 	}
 	if st := screenInputStatus(ctx); st == nil || !st.Asked {
@@ -277,7 +277,7 @@ func TestPersonaInputOnlyForASignedInStreamAndWithinItsCount(t *testing.T) {
 	if n := w.starts.Load(); n != 1 {
 		t.Fatalf("started %d times, want once", n)
 	}
-	if s.Scroll(record(testInputKindScroll, 2, 0, 1, 0)) || w.inputs.count() != 0 {
+	if s.Scroll(scrollRecord(testInputKindScroll, 2, 0, 1, 0)) || w.inputs.count() != 0 {
 		t.Fatalf("a helper that said missing took a record, or still counts (%d)", w.inputs.count())
 	}
 	before := preflights.Load()
@@ -434,7 +434,7 @@ func TestScreenInputsWrapRoutesThroughTheInputWrapPort(t *testing.T) {
 		t.Fatalf("sink = %#v, want the pair's *inputSession", gotSink)
 	}
 	// The sink implements the port and drives the same lifecycle the parser calls.
-	if gotSink.Scroll(record(testInputKindScroll, 1, 0, -7, 0)) {
+	if gotSink.Scroll(scrollRecord(testInputKindScroll, 1, 0, -7, 0)) {
 		t.Fatal("a record before hello must not be queued")
 	}
 	gotSink.Hello()

@@ -47,14 +47,24 @@ export function projectMemoryPath(project: string): string {
   return `/kb/projects/${enc(project)}/memory`;
 }
 
+export interface ProjectMemoryListOptions {
+  /** Bypass an older in-flight GET's coalescing: an authoritative re-read after a write or a stale record. */
+  fresh?: boolean;
+}
+
 /** GET /api/v1/kb/projects/{id}/memory: effective records, newest first. */
 export function getProjectMemory(
   project: string,
   auth: ProjectMemoryAuth,
   signal?: AbortSignal,
+  options?: ProjectMemoryListOptions,
 ): Promise<ProjectMemoryList> {
   const path = projectMemoryPath(project);
-  return api<ProjectMemoryList>(path, signal ? { ...auth, signal } : auth);
+  return api<ProjectMemoryList>(path, {
+    ...auth,
+    ...(signal ? { signal } : {}),
+    ...(options?.fresh ? { dedupe: false } : {}),
+  });
 }
 
 /**

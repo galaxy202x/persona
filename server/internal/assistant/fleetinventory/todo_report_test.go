@@ -55,3 +55,31 @@ func TestTodoReportBuilder(t *testing.T) {
 		t.Errorf("sessions by computer and id: %v", rows)
 	}
 }
+
+func TestTaskSpaceRootsAndReportSessions(t *testing.T) {
+	for _, only := range []string{"", "worker"} {
+		roots := fleetinventory.NewTaskSpaceRoots("box", only)
+		roots.Record("box", "worker", "worker", "child", "old", true)
+		roots.Record("box", "worker", "worker", "child", "open", false)
+		roots.Record("box", "worker", "leader", "closed", "", true)
+		roots.Record("other", "worker", "leader", "foreign", "", false)
+		roots.Record("box", "worker", "review", "review", "", false)
+		roots.Record("box", "leader", "leader", "closed", "", true)
+		if got := roots.Root("worker"); got != "open" {
+			t.Fatalf("worker root = %q", got)
+		}
+		if (roots.Root("leader") == "closed") != (only == "") {
+			t.Fatalf("unexpected resume scope for %q", only)
+		}
+	}
+	rows := fleetinventory.IndexReportSessions(map[string][]proto.Session{
+		"left":  {{SessionID: "same", Title: "first"}},
+		"right": {{SessionID: "same", Title: "second"}},
+	})
+	if row, ok := rows.Lookup("right", "same"); !ok || row.Title != "second" || row.MachineID != "right" {
+		t.Fatal("report lookup crossed machine boundaries")
+	}
+	if _, ok := rows.Lookup("unknown", "same"); ok {
+		t.Fatal("unknown machine matched")
+	}
+}

@@ -34,6 +34,66 @@ type boundaryDRHost struct {
 	rememberedMu    sync.Mutex
 	remembered      map[string]string
 	rememberHistory []string
+
+	// Voice fallback Host knobs (the Host methods are generic; tests script them).
+	voiceAdmit        func(http.ResponseWriter, *http.Request, *PeerIdentity, bool, func()) (*http.Request, bool, bool)
+	voiceList         []json.RawMessage
+	voiceLocal        func(http.ResponseWriter, *http.Request)
+	voiceManagerKnown func(*http.Request) bool
+}
+
+func (h *boundaryDRHost) AdmitFallback(w http.ResponseWriter, r *http.Request, verified *PeerIdentity, unreachable bool, replay func()) (*http.Request, bool, bool) {
+	if h.voiceAdmit != nil {
+		return h.voiceAdmit(w, r, verified, unreachable, replay)
+	}
+	return r, true, false
+}
+
+func (h *boundaryDRHost) ServeLocalRequest(w http.ResponseWriter, r *http.Request, next http.Handler, local, _ bool) {
+	if r.URL.Path == "/api/v1/extensions" || r.URL.Path == "/api/v1/plugins" {
+		if h.voiceLocal != nil {
+			h.voiceLocal(w, r)
+			return
+		}
+		key := "extensions"
+		if r.URL.Path == "/api/v1/plugins" {
+			key = "plugins"
+		}
+		b, _ := json.Marshal(map[string][]json.RawMessage{key: h.voiceList})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(b)
+		return
+	}
+	if local && next != nil {
+		next.ServeHTTP(w, r)
+		return
+	}
+	if h.voiceLocal != nil {
+		h.voiceLocal(w, r)
+		return
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+func (h *boundaryDRHost) ServeLocalAPI(w http.ResponseWriter, r *http.Request) {
+	if h.voiceLocal != nil {
+		h.voiceLocal(w, r)
+		return
+	}
+	key := "extensions"
+	if r.URL.Path == "/api/v1/plugins" {
+		key = "plugins"
+	}
+	b, _ := json.Marshal(map[string][]json.RawMessage{key: h.voiceList})
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(b)
+}
+
+func (h *boundaryDRHost) ManagerKnownForRequest(r *http.Request) bool {
+	if h.voiceManagerKnown != nil {
+		return h.voiceManagerKnown(r)
+	}
+	return true
 }
 
 func newBoundaryDRHost(id, inst string, st *recordingElectionStore, rs RecordStore) *boundaryDRHost {
@@ -490,16 +550,9 @@ func TestVoiceFallbackBodyHandlingAndCloserLifecycle(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		deps := VoiceFallbackDeps{
-			MeshTTLOf: func(context.Context) int { return meshTTL },
-			AdmitFallback: func(_ http.ResponseWriter, r *http.Request, _ *PeerIdentity, _ bool, _ func()) (*http.Request, bool, bool) {
-				return r, true, false
-			},
-			LocalRunningVoiceItems: func(context.Context, *http.Request, string, string) ([]json.RawMessage, []string) {
-				return []json.RawMessage{json.RawMessage(`{"id":"voice","kind":"voice","status":"running"}`)}, []string{"voice"}
-			},
-			StripUnknownLocalManager: func(r *http.Request) *http.Request { return r },
-		}
+		member := voiceMember(t, srv)
+		host := member.Host.(*boundaryDRHost)
+		host.voiceList = []json.RawMessage{json.RawMessage(`{"id":"voice","kind":"voice","status":"running"}`)}
 
 		next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			localCalled = true
@@ -511,7 +564,7 @@ func TestVoiceFallbackBodyHandlingAndCloserLifecycle(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/voice/info", nil)
 		req.Header.Set("Authorization", "Bearer tok-1")
 		rec := httptest.NewRecorder()
-		voiceMember(t, srv).ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), next, "voice", "info", deps)
+		member.ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), next, "voice", "info")
 
 		if !localCalled || rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"local"`) {
 			t.Fatalf("truncated primary /info did not fall back locally: localCalled=%t status=%d body=%q", localCalled, rec.Code, rec.Body.String())
@@ -535,18 +588,16 @@ func TestVoiceFallbackBodyHandlingAndCloserLifecycle(t *testing.T) {
 		defer srv.Close()
 
 		sawUnreachable := false
-		deps := VoiceFallbackDeps{
-			MeshTTLOf: func(context.Context) int { return meshTTL },
-			AdmitFallback: func(_ http.ResponseWriter, _ *http.Request, _ *PeerIdentity, unreachable bool, replay func()) (*http.Request, bool, bool) {
-				sawUnreachable = unreachable
-				replay()
-				return nil, false, false
-			},
+		member := voiceMember(t, srv)
+		member.Host.(*boundaryDRHost).voiceAdmit = func(_ http.ResponseWriter, _ *http.Request, _ *PeerIdentity, unreachable bool, replay func()) (*http.Request, bool, bool) {
+			sawUnreachable = unreachable
+			replay()
+			return nil, false, false
 		}
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/voice/models", nil)
 		rec := httptest.NewRecorder()
-		voiceMember(t, srv).ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), http.NotFoundHandler(), "voice", "models", deps)
+		member.ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), http.NotFoundHandler(), "voice", "models")
 
 		if !sawUnreachable {
 			t.Fatalf("truncated 503 stream was not treated as transport error (unreachable=%t, status=%d body=%q)", sawUnreachable, rec.Code, rec.Body.String())
@@ -575,21 +626,13 @@ func TestVoiceFallbackBodyHandlingAndCloserLifecycle(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 
-		deps := VoiceFallbackDeps{
-			MeshTTLOf: func(context.Context) int { return meshTTL },
-			AdmitFallback: func(_ http.ResponseWriter, r *http.Request, _ *PeerIdentity, _ bool, _ func()) (*http.Request, bool, bool) {
-				return r, true, false
-			},
-			LocalRunningVoiceItems: func(context.Context, *http.Request, string, string) ([]json.RawMessage, []string) {
-				return []json.RawMessage{json.RawMessage(`{"id":"voice","kind":"voice","status":"running"}`)}, []string{"voice"}
-			},
-			StripUnknownLocalManager: func(r *http.Request) *http.Request { return r },
-		}
+		member := voiceMember(t, srv)
+		member.Host.(*boundaryDRHost).voiceList = []json.RawMessage{json.RawMessage(`{"id":"voice","kind":"voice","status":"running"}`)}
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/voice/speak", strings.NewReader(oversized))
 		req.Header.Set("Authorization", "Bearer tok-1")
 		rec := httptest.NewRecorder()
-		voiceMember(t, srv).ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), next, "voice", "speak", deps)
+		member.ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), next, "voice", "speak")
 
 		if rec.Code != http.StatusServiceUnavailable || localCalls != 0 {
 			t.Fatalf("oversized consumed /speak produced status=%d localCalls=%d body=%q, want 503 replay with 0 local calls",
@@ -606,21 +649,14 @@ func TestVoiceFallbackBodyHandlingAndCloserLifecycle(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 
-		deps := VoiceFallbackDeps{
-			AdmitFallback: func(_ http.ResponseWriter, r *http.Request, _ *PeerIdentity, _ bool, _ func()) (*http.Request, bool, bool) {
-				return r, true, false
-			},
-			LocalRunningVoiceItems: func(context.Context, *http.Request, string, string) ([]json.RawMessage, []string) {
-				return []json.RawMessage{json.RawMessage(`{"id":"voice","kind":"voice","status":"running"}`)}, []string{"voice"}
-			},
-			StripUnknownLocalManager: func(r *http.Request) *http.Request { return r },
-		}
+		member := voiceMember(t, nil)
+		member.Host.(*boundaryDRHost).voiceList = []json.RawMessage{json.RawMessage(`{"id":"voice","kind":"voice","status":"running"}`)}
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/voice/speak", io.NopCloser(strings.NewReader(oversized)))
 		req.ContentLength = -1 // chunked request body
 		req.Header.Set("Authorization", "Bearer tok-1")
 		rec := httptest.NewRecorder()
-		voiceMember(t, nil).ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), next, "voice", "speak", deps)
+		member.ServeMemberVoiceRoute(rec, req, req.Clone(req.Context()), next, "voice", "speak")
 
 		if rec.Code != http.StatusOK || gotLocalBody != oversized {
 			t.Fatalf("chunked oversized /speak with unreachable center lost body bytes: status=%d gotLen=%d wantLen=%d",

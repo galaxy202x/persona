@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -169,5 +171,60 @@ func TestHardeningBadBodyDoesNotPoisonCacheAndCapsRetryAfter(t *testing.T) {
 	_, _ = s.fetch(ctx, "/hot.rss")
 	if left := time.Until(s.paused); left > time.Hour+5*time.Second {
 		t.Fatalf("Retry-After was not capped: paused for %v", left)
+	}
+}
+
+func TestHardeningFetchCancelsWhileWaitingOnGate(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	defer unblock()
+
+	s := newSite(srv.URL)
+	s.http = srv.Client()
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := s.fetch(t.Context(), "/hot.rss")
+		firstDone <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first fetch never reached server")
+	}
+
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := s.fetch(ctx2, "/latest.rss")
+		secondDone <- err
+	}()
+	cancel2()
+
+	select {
+	case err := <-secondDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("second fetch err = %v, want context.Canceled", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("second fetch remained blocked on site.gate after context cancellation")
+	}
+
+	unblock()
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first fetch failed: %v", err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -38,7 +39,7 @@ func TestSessionItemsFoldWork(t *testing.T) {
 	}
 	const sid = "s1"
 	n := &Node{home: t.TempDir(), paths: map[string]string{}, files: map[string]*transcript.File{sid: transcript.NewFile(path)},
-		agents: map[string]host.Agent{}, state: &stateFile{Sessions: map[string]sessionState{}}}
+		panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}}}
 	call := func(params string) (res struct {
 		Items   []proto.Item `json:"items"`
 		More    bool         `json:"more"`

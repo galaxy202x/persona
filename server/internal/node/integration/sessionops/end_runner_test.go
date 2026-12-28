@@ -14,11 +14,17 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
-// fakeClaude signs in, starts, and answers no message, so its turn runs until it is stopped. It notes
-// each start in ~/starts: its profile, its directory, its arguments and its settings.
-const fakeClaude = `#!/bin/sh
-case " $* " in *" auth status "*) echo '{"loggedIn":true}'; exit 0 ;; *" --version "*) echo '2.1.353 (Claude Code)'; exit 0 ;; esac
-{ printf '%s %s' "$CLAUDE_CONFIG_DIR" "$PWD"; printf ' [%s]' "$@"; for a; do [ ! -f "$a" ] || cat "$a"; done; printf '\n==\n'; } >> "$HOME/starts"
+// fakeClaudeStart is how every fake Claude begins: it signs in and notes each start in ~/starts: its profile, its
+// directory, its arguments and its settings. The node also runs Claude to read the account's usage, soon after it
+// connects. That is no conversation's start, so it is not noted. A note is one write: two starts at once stay apart.
+const fakeClaudeStart = `#!/bin/sh
+case " $* " in *" auth status "*) echo '{"loggedIn":true}'; exit 0 ;; *" --version "*) echo '2.1.353 (Claude Code)'; exit 0 ;; *" --no-session-persistence "*) exit 1 ;; esac
+note=$(printf '%s %s' "$CLAUDE_CONFIG_DIR" "$PWD"; printf ' [%s]' "$@"; for a; do [ ! -f "$a" ] || cat "$a"; done)
+printf '%s\n==\n' "$note" >> "$HOME/starts"
+`
+
+// fakeClaude answers no message, so its turn runs until it is stopped.
+const fakeClaude = fakeClaudeStart + `
 echo '{"type":"system","subtype":"init"}'
 while read -r line; do :; done
 `

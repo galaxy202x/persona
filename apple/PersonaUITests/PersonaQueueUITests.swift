@@ -124,7 +124,7 @@ final class PersonaQueueUITests: XCTestCase {
         fold.tap()
         let relayed = app.buttons.matching(identifier: "queue-item").element(boundBy: 2)
         XCTAssertTrue(relayed.waitForExistence(timeout: 5), "the fold row did not open:\n\(app.debugDescription)")
-        XCTAssertTrue(relayed.label.contains("随下一轮消息送达"), relayed.debugDescription)
+        XCTAssertTrue(relayed.label.contains("未自动唤醒，你下次发消息时带上"), relayed.debugDescription)
         XCTAssertTrue(relayed.label.contains("来自 早报 · 周三"), relayed.debugDescription)
         XCTAssertTrue(relayed.label.contains("会议纪要整理好了"), relayed.debugDescription)
         XCTAssertFalse(relayed.label.contains("不唤醒"), relayed.debugDescription)

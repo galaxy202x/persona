@@ -191,6 +191,25 @@ func parkWatchAtom(s string) bool {
 	return ParkWatchMatch(`[a-zA-Z0-9_./:@%+~-]+`, s) && !strings.HasPrefix(s, "-")
 }
 
+func parkWatchSafeCatPath(raw string) bool {
+	cleaned := path.Clean(raw)
+	if cleaned == "/dev/stdin" || cleaned == "dev/stdin" || strings.HasSuffix(cleaned, "/dev/stdin") {
+		return false
+	}
+	if cleaned == "/proc" || cleaned == "proc" || strings.HasPrefix(cleaned, "/proc/") || strings.HasPrefix(cleaned, "proc/") || strings.Contains(cleaned, "/proc/") {
+		return false
+	}
+	if cleaned == "/dev/fd" || cleaned == "dev/fd" || strings.HasPrefix(cleaned, "/dev/fd/") || strings.HasPrefix(cleaned, "dev/fd/") || strings.Contains(cleaned, "/dev/fd/") {
+		return false
+	}
+	return true
+}
+
+func parkWatchHTTPSGitRemote(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
 func parkWatchRead(w []string) bool {
 	if len(w) == 0 {
 		return false
@@ -199,7 +218,7 @@ func parkWatchRead(w []string) bool {
 	case "test":
 		return len(w) == 3 && w[1] == "-e" && parkWatchAtom(w[2])
 	case "cat":
-		return len(w) == 2 && parkWatchAtom(w[1]) && w[1] != "/dev/stdin" && !strings.HasPrefix(w[1], "/proc/") && !strings.HasPrefix(w[1], "/dev/fd/")
+		return len(w) == 2 && parkWatchAtom(w[1]) && parkWatchSafeCatPath(w[1])
 	case "stat":
 		return len(w) == 2 && parkWatchAtom(w[1])
 	case "pgrep":
@@ -224,11 +243,7 @@ func parkWatchRead(w []string) bool {
 			for len(args) > 0 && (args[0] == "--heads" || args[0] == "--tags" || args[0] == "--refs" || args[0] == "--exit-code") {
 				args = args[1:]
 			}
-			if len(args) == 0 {
-				return false
-			}
-			u, err := url.Parse(args[0])
-			if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			if len(args) == 0 || !parkWatchHTTPSGitRemote(args[0]) {
 				return false
 			}
 			for _, ref := range args[1:] {

@@ -36,8 +36,6 @@ func (p repoPort) GitDir(cwd string) (string, error) { return cwd, nil }
 
 func (p repoPort) SessionCwd(string) string { return "" }
 
-func (p repoPort) Lock(string) func() { return func() {} }
-
 func (p repoPort) WorktreeBase(root string) string {
 	if p.rootBase {
 		return filepath.Join(filepath.Dir(p.base), filepath.Base(filepath.Clean(root)), "forks")

@@ -15,7 +15,7 @@ function fixture(cache = new Map()) {
   const Component = new Function('image','loadMessageImage','messageImageGalleryWindow','readDisplayThumbnail','readThumbnail','writeThumbnail','thumbnailByteLimit', stripTypeScriptTypes(body + '\n}') + '; return TranscriptImage;')(
     image, () => { const gate = deferred(); loads.push(gate); return gate.promise; },
     (entries, selectedIndex) => ({entries,selectedIndex,signature: JSON.stringify(entries.map(e=>e.key))}),
-    async key => cache.get(key), key => cache.get(key), (key,data) => cache.set(key,data), 192*1024);
+    async key => cache.get(key), async key => cache.get(key), (key,data) => cache.set(key,data), 192*1024);
   const component = new Component();
   const client = { profile: {id:'hub',hubId:'hub'},connected:true,generation:1,
     target:()=> 'chat',scope:()=> 'scope',isChat:()=>true,connectionGeneration(){return this.generation;},owns(generation,scope){return this.generation===generation && scope==='scope';} };

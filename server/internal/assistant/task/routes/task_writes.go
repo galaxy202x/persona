@@ -21,15 +21,7 @@ func (c *Component) HandleTodoAndTask(todo, task string, fn http.HandlerFunc) {
 	c.HandleTask(task, fn)
 }
 
-// HandleWave0S2 is the narrow handle callback for components that register a set of routes through
-// func(string, http.HandlerFunc) (managedworkspace, reconcile): it installs pattern on its legacy /todos path exactly
-// as the root's handle does, and when Wave 0 S2 maps the pattern to a /tasks twin it installs the same handler there
-// through HandleTask (the Task visibility and kernel wrappers). Unmapped patterns keep one legacy registration.
-func (c *Component) HandleWave0S2(pattern string, fn http.HandlerFunc) {
-	c.handleWave0(assistantwire.Wave0S2TaskTwin, pattern, fn)
-}
-
-// HandleWave0S1 is the Wave 0 S1 counterpart: it maps the fourteen S1 legacy patterns to their /tasks twins. It lets
+// HandleWave0S1 installs a legacy /todos pattern and, when Wave0S1TaskTwin names it, its /tasks twin. It lets
 // root registration sites stay equal-line replacements without importing assistantwire for the new constants (#34278).
 func (c *Component) HandleWave0S1(pattern string, fn http.HandlerFunc) {
 	c.handleWave0(assistantwire.Wave0S1TaskTwin, pattern, fn)
@@ -39,19 +31,6 @@ func (c *Component) HandleWave0S1(pattern string, fn http.HandlerFunc) {
 // it, at the /tasks/{id}/thread twin. The root thread registration stays an equal-line replacement (#34278).
 func (c *Component) HandleWave0Thread(pattern string, fn http.HandlerFunc) {
 	c.handleWave0(assistantwire.Wave0ThreadTaskTwin, pattern, fn)
-}
-
-// HandleWave0 consults both Wave 0 twin maps. The shared reconcile registrar emits S2 condition routes and S1
-// reconcile action routes, so one callback covers both batches.
-func (c *Component) HandleWave0(pattern string, fn http.HandlerFunc) {
-	c.host.Handle(pattern, fn)
-	if task, ok := assistantwire.Wave0S2TaskTwin[pattern]; ok {
-		c.HandleTask(task, fn)
-		return
-	}
-	if task, ok := assistantwire.Wave0S1TaskTwin[pattern]; ok {
-		c.HandleTask(task, fn)
-	}
 }
 
 func (c *Component) handleWave0(twins map[string]string, pattern string, fn http.HandlerFunc) {
@@ -189,5 +168,5 @@ func Capabilities() []string {
 	return []string{assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes,
 		assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskInbox, assistantwire.CapabilityTaskSearch,
 		assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskConversationFilter,
-		assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2}
+		assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2, assistantwire.CapabilityTaskKernelReady}
 }

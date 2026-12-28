@@ -73,31 +73,46 @@ function main() {
     log,
   })
 
-  void companion.start()
   const alive = setInterval(() => {}, 1 << 30)
   log('started opencode ACP companion for Persona')
 
   let stopping = false
-  function shutdown() {
+  function shutdown(exitCode = 0) {
     if (stopping) return
     stopping = true
     clearInterval(alive)
-    void companion.stop().finally(() => process.exit(0))
+    let code = exitCode
+    void Promise.resolve()
+      .then(() => companion.stop())
+      .catch((err) => {
+        log(`stop failed: ${err?.message || err}`)
+        code = 1
+      })
+      .finally(() => process.exit(code))
   }
 
   for (const sig of ['SIGTERM', 'SIGINT']) {
-    process.on(sig, shutdown)
+    process.on(sig, () => shutdown(0))
   }
 
   if (opts.parentStdin && !process.stdin.isTTY) {
-    process.stdin.on('end', shutdown)
-    process.stdin.on('close', shutdown)
-    process.stdin.on('error', shutdown)
+    const onStdinClosed = () => shutdown(0)
+    process.stdin.on('end', onStdinClosed)
+    process.stdin.on('close', onStdinClosed)
+    process.stdin.on('error', onStdinClosed)
     process.stdin.resume()
     if (process.stdin.readableEnded || process.stdin.destroyed) {
-      shutdown()
+      shutdown(0)
     }
   }
+
+  void Promise.resolve()
+    .then(() => companion.start())
+    .catch((err) => {
+      if (stopping) return
+      log(`start failed: ${err?.message || err}`)
+      shutdown(1)
+    })
 }
 
 // Node loads the entry module by its real path, so compare real paths: through a symlinked home or package directory

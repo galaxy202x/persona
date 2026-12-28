@@ -1,10 +1,10 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -29,9 +29,6 @@ import (
 // reentrant, so the route never holds it around one: the first answer anywhere wins. Unlike the conversation route,
 // it names no conversation, so a to-do no conversation opened is answered too. The hub keeps an operation receipt for
 // it (hub/todo_receipts.go): an answer asked again after its reply was lost gets the first reply back.
-
-// maxTodoAnswerBody bounds an answer's body: words of decisionTextMax runes, each escaped as a surrogate pair at most.
-const maxTodoAnswerBody = 64 << 10
 
 // The ask ids of a to-do's own asks, as todo/projection forms them (spec/fixtures/todo-view/README.md "asks").
 const (
@@ -94,12 +91,8 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		ctx = withoutCompositeOneShot(ctx)
 	}
 	var in assistantwire.TodoAskAnswer
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTodoAnswerBody)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-		writeTypedNothing(w, http.StatusBadRequest, "", err)
-		return
-	}
-	if err := taskapp.CheckTodoAnswer(in, ownerResponses, decisionTextMax); err != nil {
-		writeTypedNothing(w, http.StatusBadRequest, "", err)
+	var ok bool
+	if ctx, ok = taskapp.DecodeTodoAskAnswer(ctx, w, r, &in, ownerResponses, decisionTextMax); !ok {
 		return
 	}
 	id, askID := r.PathValue("id"), r.PathValue("ask")
@@ -120,7 +113,6 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		writeTypedNothing(w, http.StatusNotFound, "ask_not_found", err)
 		return
 	}
-	var ok bool
 	if ctx, ok = permconfirm.ParseRouteExecution(ctx, in.ExecutionMode, in.ExecutionRevision,
 		in.Option == "" || ask.kind != assistantwire.OwnerAskKindDecision || isAskTodo(ask.todo) || !ownerFindingDropRequest(r),
 		func() { writeTypedNothing(w, http.StatusBadRequest, "", errDecisionOption) }); !ok {
@@ -128,7 +120,7 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.SuccessorRuntime != "" {
 		runtime := strings.ToLower(strings.TrimSpace(in.SuccessorRuntime))
-		if in.Text == "" || ask.kind == assistantwire.OwnerAskKindRetry || !s.collaborationRolesEnabled(ctx) || r.Header.Get(ExtensionHeader) != "" {
+		if (in.Text == "" && len(in.Images) == 0) || ask.kind == assistantwire.OwnerAskKindRetry || !s.collaborationRolesEnabled(ctx) || r.Header.Get(ExtensionHeader) != "" {
 			writeTypedNothing(w, http.StatusBadRequest, "", errors.New("successor_runtime requires a text answer and collaboration roles"))
 			return
 		}
@@ -201,12 +193,9 @@ func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwi
 	if isAskTodo(ask.todo) {
 		return s.answerExpiredQuestionAsk(ctx, ask, in, out)
 	}
-	if in.Option != "" || in.Text != "" {
-		choice := in.Option
-		if choice == "" {
-			choice = in.Text
-		}
-		if result, found, err := s.replayDecisionAnswer(ctx, ask.todo, ask.round, choice); found {
+	if in.Option != "" || in.Text != "" || len(in.Images) > 0 {
+		choice := cmp.Or(in.Option, taskapp.DecisionReplyChoice(in.Text, len(in.Images), decisionTextMax, s.botLang(ctx)))
+		if result, found, err := s.replayDecisionAnswer(ctx, ask.todo, ask.round, choice, in.Text); found {
 			if err != nil {
 				return err
 			}
@@ -253,13 +242,13 @@ func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwi
 			out.Outcome, out.Receipt = assistantwire.TodoAskOutcomeDeclined, review.DismissalID
 		}
 		return nil
-	case !decision && (in.Option != "" || in.Response != "" || in.Text != ""):
+	case !decision && (in.Option != "" || in.Response != "" || in.Text != "" || len(in.Images) > 0):
 		return errAnswerNotForThis // a conclusion that says it cannot be done is acknowledged, or declined
 	case in.Option != "":
 		result, err = s.chooseOption(withOwnerDecisionAnswer(ctx), ask.todo, ask.round, in.Option)
 	case in.Response != "":
 		result.taken, err = s.ownerCannotAnswer(ctx, ask.todo, ask.round, in.Response)
-	case in.Text != "":
+	case in.Text != "" || len(in.Images) > 0:
 		result, err = s.answerDecisionText(withOwnerDecisionAnswer(ctx), ask.todo, ask.round, in.Text)
 	case decision:
 		return errAnswerNeeded // a decision has no one action: its recommendation is an option like the others
@@ -351,7 +340,7 @@ func (s *Service) answerRetry(ctx context.Context, ask ownAsk, in assistantwire.
 	switch {
 	case in.Outcome == answerDecline || in.Outcome == answerUndo:
 		return errNotDeclinable
-	case in.Option != "" || in.Response != "" || in.Text != "":
+	case in.Option != "" || in.Response != "" || in.Text != "" || len(in.Images) > 0:
 		return errAnswerNotForThis
 	}
 	at, _ := time.Parse(timeKeyLayout, ask.round) // ownAskOf checked it

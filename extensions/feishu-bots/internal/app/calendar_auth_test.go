@@ -452,3 +452,161 @@ func TestMeetingAutoJoinDefaultsSidebarToggleCalendarOAuthAndMCP(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func setupCalendarPollTestService(t *testing.T, onTokenPoll func()) (*Service, *store.Store) {
+	t.Helper()
+	accountsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == feishu.DeviceAuthPath {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_code":               "cal_dev_code_1",
+				"user_code":                 "CAL-1111",
+				"verification_uri_complete": "https://accounts.feishu.cn/oauth/v1/device?user_code=CAL-1111",
+				"expires_in":                600,
+				"interval":                  3600,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(accountsSrv.Close)
+
+	openSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == feishu.UserOAuthTokenPath {
+			if onTokenPoll != nil {
+				onTokenPoll()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":               0,
+				"access_token":       "cal_access_fresh",
+				"refresh_token":      "cal_refresh_fresh",
+				"expires_in":         7200,
+				"refresh_expires_in": 2592000,
+				"scope":              "offline_access calendar:calendar:readonly",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(openSrv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	svc := New("0.1.7", nil).
+		WithUserOAuth(feishu.NewUserOAuthClient().WithHosts(accountsSrv.URL, openSrv.URL))
+	prog := svc.Program()
+	if _, err := prog.Init(ctx, &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Extension: &wire.ExtensionInfo{ID: ExtensionID, Version: "0.1.7", DataDir: t.TempDir()},
+			Secrets:   map[string]string{store.SecretKeyName: testRegHexKey},
+		},
+	}, nil); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+	if _, err := svc.store.UpsertBot(store.BotConfig{
+		ID:        "meet-bot",
+		Name:      "Initial Name",
+		Enabled:   true,
+		Domain:    "feishu",
+		AppID:     "cli_old_app",
+		AppSecret: "sec_old_app",
+		Meeting:   store.MeetingConfig{AutoJoin: false},
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if _, err := svc.StartCalendarAuth(ctx, "meet-bot"); err != nil {
+		t.Fatalf("StartCalendarAuth: %v", err)
+	}
+	svc.stopCalAuthPoller("meet-bot")
+	return svc, svc.store
+}
+
+func TestPollCalendarAuthPreservesConcurrentBotEdits(t *testing.T) {
+	var svc *Service
+	var st *store.Store
+	svc, st = setupCalendarPollTestService(t, func() {
+		cur, ok := st.GetBot("meet-bot")
+		if !ok {
+			t.Errorf("bot missing during poll")
+			return
+		}
+		cur.Name = "Updated Name"
+		cur.SystemPrompt = "Updated Prompt"
+		cur.Meeting.AutoJoin = true
+		if _, err := st.UpsertBot(cur); err != nil {
+			t.Errorf("concurrent UpsertBot failed: %v", err)
+		}
+	})
+
+	auth, ok, err := svc.PollCalendarAuthOnce(context.Background(), "meet-bot")
+	if err != nil || !ok || auth.Status != store.CalAuthStatusCompleted {
+		t.Fatalf("PollCalendarAuthOnce = (%+v, %v, %v), want completed", auth, ok, err)
+	}
+	got, exists := st.GetBot("meet-bot")
+	if !exists {
+		t.Fatal("expected bot to exist")
+	}
+	if got.Meeting.CalendarUserToken != "cal_access_fresh" || got.Meeting.CalendarRefreshToken != "cal_refresh_fresh" {
+		t.Fatalf("calendar tokens not applied: %+v", got.Meeting)
+	}
+	if got.Name != "Updated Name" || got.SystemPrompt != "Updated Prompt" || !got.Meeting.AutoJoin {
+		t.Fatalf("concurrent bot edits were overwritten by stale calendar poll: name=%q prompt=%q auto_join=%v",
+			got.Name, got.SystemPrompt, got.Meeting.AutoJoin)
+	}
+}
+
+func TestPollCalendarAuthDoesNotResurrectDeletedBot(t *testing.T) {
+	var svc *Service
+	var st *store.Store
+	svc, st = setupCalendarPollTestService(t, func() {
+		if _, err := st.DeleteBot("meet-bot"); err != nil {
+			t.Errorf("concurrent DeleteBot failed: %v", err)
+		}
+	})
+
+	_, _, err := svc.PollCalendarAuthOnce(context.Background(), "meet-bot")
+	if err != nil {
+		t.Fatalf("PollCalendarAuthOnce returned unexpected error: %v", err)
+	}
+	if _, exists := st.GetBot("meet-bot"); exists {
+		t.Fatal("deleted bot was resurrected by stale PollCalendarAuthOnce")
+	}
+	if _, exists := st.GetCalendarAuth("meet-bot"); exists {
+		t.Fatal("orphan pending calendar auth record recreated for deleted bot")
+	}
+}
+
+func TestPollCalendarAuthRejectsTokenWhenAppIDChanged(t *testing.T) {
+	var svc *Service
+	var st *store.Store
+	svc, st = setupCalendarPollTestService(t, func() {
+		cur, ok := st.GetBot("meet-bot")
+		if !ok {
+			t.Errorf("bot missing during poll")
+			return
+		}
+		cur.AppID = "cli_new_app"
+		cur.AppSecret = "sec_new_app"
+		if _, err := st.UpsertBot(cur); err != nil {
+			t.Errorf("concurrent app rebind failed: %v", err)
+		}
+	})
+
+	auth, ok, err := svc.PollCalendarAuthOnce(context.Background(), "meet-bot")
+	if err != nil || !ok {
+		t.Fatalf("PollCalendarAuthOnce = (%+v, %v, %v)", auth, ok, err)
+	}
+	if auth.Status != store.CalAuthStatusFailed {
+		t.Fatalf("expected failed calendar auth status after AppID changed mid-poll, got %q", auth.Status)
+	}
+	got, exists := st.GetBot("meet-bot")
+	if !exists {
+		t.Fatal("expected bot to exist")
+	}
+	if got.AppID != "cli_new_app" {
+		t.Fatalf("bot AppID reverted to %q, want cli_new_app", got.AppID)
+	}
+	if got.Meeting.HasCalendarAuth() {
+		t.Fatalf("stale old-app calendar token was applied onto rebound bot: %+v", got.Meeting)
+	}
+}

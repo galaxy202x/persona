@@ -322,9 +322,11 @@ go server/internal/assistant/healthtell core
 go server/internal/assistant/histguard core
 go server/internal/assistant/histguard/integration core
 go server/internal/assistant/hometerm core
+go server/internal/assistant/inbox/bulkretry core
 go server/internal/assistant/inbox/ledger core
 go server/internal/assistant/inbox/ledger/internal/door core
 go server/internal/assistant/inbox/ledger/ledgertest core
+go server/internal/assistant/inbox/placement core
 go server/internal/assistant/inbox/record core
 go server/internal/assistant/inboxage core
 go server/internal/assistant/inboxfollow core
@@ -803,6 +805,7 @@ go server/internal/extmgr/memoryrpc core
 go server/internal/extmgr/nodecallback core
 go server/internal/extmgr/owneraction core
 go server/internal/extmgr/procdrain core
+go server/internal/extmgr/settingspatch core
 go server/internal/extmgr/sourcesubs core
 go server/internal/extmgr/storage core
 go server/internal/extmgr/xcall core
@@ -832,6 +835,7 @@ go server/internal/hub/federation/integration core
 go server/internal/hub/federation/tunneltest core
 go server/internal/hub/files/archivehttp core
 go server/internal/hub/files/archivehttp/archivetest core
+go server/internal/hub/files/downloadtest core
 go server/internal/hub/files/servemime core
 go server/internal/hub/httpauth core
 go server/internal/hub/httpauth/healthstatus core
@@ -955,6 +959,7 @@ go server/internal/node/agentexec/agy/usagedir core
 go server/internal/node/agentexec/cindy core
 go server/internal/node/agentexec/claude core
 go server/internal/node/agentexec/claude/desktop core
+go server/internal/node/agentexec/claude/inputbox core
 go server/internal/node/agentexec/claude/peer core
 go server/internal/node/agentexec/codex core
 go server/internal/node/agentexec/codex/appdb core
@@ -1033,6 +1038,8 @@ go server/internal/node/hooks/readonlyguard core
 go server/internal/node/hooks/reportindex core
 go server/internal/node/hubwatch core
 go server/internal/node/imessageport core
+go server/internal/node/integration/policyrefresh core
+go server/internal/node/integration/runtime core
 go server/internal/node/integration/sessionops core
 go server/internal/node/iphoneport core
 go server/internal/node/larkgate core
@@ -1066,7 +1073,6 @@ go server/internal/node/resident core
 go server/internal/node/resumesignintest core
 go server/internal/node/rewindtest core
 go server/internal/node/runtimeextras core
-go server/internal/node/runtimerelay core
 go server/internal/node/screenport core
 go server/internal/node/secgate core
 go server/internal/node/secgate/cmdrules core
@@ -1249,7 +1255,6 @@ apple apple/AboutVersionAccessibilityHost core
 apple apple/AboutVersionAccessibilityUITests core
 apple apple/IslandPeer core
 apple apple/LiveActivity core
-apple apple/Mac core
 apple apple/Modules core
 apple apple/Modules/Health health
 apple apple/Modules/ScreenShare screen-share

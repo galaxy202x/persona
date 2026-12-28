@@ -86,6 +86,7 @@ export class PaseoClient extends EventEmitter {
     this.epoch++
     this.lastError = ''
     clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
     this.clearTimers?.()
     this.clearTimers = undefined
     const ws = this.ws
@@ -96,24 +97,33 @@ export class PaseoClient extends EventEmitter {
 
   async connect() {
     if (this.stopped) return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
     const gen = ++this.epoch
     this.lastError = ''
     const { target, owner, listen, running } = daemonTarget(this.home)
     // The private endpoint first, as Paseo's own CLI: a daemon with a password lets this user in there without it.
     const to = owner ?? target
     if (!to) {
-      return this.again(running ? `Paseo in ${this.home} is starting (no address in its paseo.pid yet)` : `Paseo is not running (no paseo.pid in ${this.home})`, running)
+      return this.again(running ? `Paseo in ${this.home} is starting (no address in its paseo.pid yet)` : `Paseo is not running (no paseo.pid in ${this.home})`, running, gen)
     }
     let ws
     try {
       ws = await this.dial({ ...to, path: '/ws', timeoutMs: 10_000 })
     } catch (err) {
       if (this.stopped || gen !== this.epoch) return
-      return this.again(`Paseo at ${owner?.socketPath ?? listen}: ${err.message}`, running)
+      return this.again(`Paseo at ${owner?.socketPath ?? listen}: ${err.message}`, running, gen)
     }
     if (this.stopped || gen !== this.epoch) {
       ws.close(1000, 'bye')
       return
+    }
+    if (this.ws) {
+      this.clearTimers?.()
+      this.clearTimers = undefined
+      const prev = this.ws
+      this.ws = undefined
+      prev.close(1000, 'replaced')
     }
     this.ws = ws
     let heard = Date.now()
@@ -133,6 +143,7 @@ export class PaseoClient extends EventEmitter {
       const what = `${code}${reason ? ` ${reason}` : ''}`
       this.drop(new PaseoError('Paseo 的连接断了', 'disconnected'))
       if (was) this.emit('disconnected', what)
+      if (this.stopped || gen !== this.epoch) return
       if (code === 4401 || code === 4003) this.lastError ||= `Paseo refused the connection (${code} ${reason})`
       const refused = code === 4401 || code === 4003 || code === 4002
       // Who ended it: the bridge (no answer to its pings, no server_info, its setup failed, a frame it refused), Paseo
@@ -140,7 +151,7 @@ export class PaseoClient extends EventEmitter {
       // killed.
       const ended = ws.local ? `the bridge closed the connection (${what})`
         : code === 1006 ? 'the connection to Paseo dropped (1006)' : `Paseo closed the connection (${what})`
-      this.again(this.lastError || ended, !refused && daemonTarget(this.home).running)
+      this.again(this.lastError || ended, !refused && daemonTarget(this.home).running, gen)
     }
     if (ws.closed) {
       onClose(ws.code ?? 1006, ws.reason ?? '')
@@ -163,7 +174,10 @@ export class PaseoClient extends EventEmitter {
         ws.close(4000, 'keepalive timeout')
         return
       }
-      if (this.connected) ws.send('{"type":"ping"}')
+      if (this.connected && ws.send('{"type":"ping"}') === false && this.ws === ws) {
+        ws.close(1006, 'ping send failed')
+        if (this.ws === ws) onClose(ws.code ?? 1006, ws.reason ?? '')
+      }
     }, this.pingEvery)
     pinger.unref?.()
     ws.on('message', (text) => {
@@ -214,12 +228,16 @@ export class PaseoClient extends EventEmitter {
    * Connect again later: soon while the home has a paseo.pid (Paseo restarting: back in seconds), backing off to
    * retryMax while it has none (Paseo not running).
    */
-  again(why, soon = false) {
-    if (this.stopped) return
+  again(why, soon = false, gen = this.epoch) {
+    if (this.stopped || gen !== this.epoch) return
     if (why !== this.lastLogged) this.log(`paseo: ${why}; trying again`)
     this.lastLogged = why
     clearTimeout(this.retryTimer)
-    this.retryTimer = setTimeout(() => void this.connect(), soon ? this.retryMin : this.retry)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      if (this.stopped || gen !== this.epoch) return
+      void this.connect()
+    }, soon ? this.retryMin : this.retry)
     this.retryTimer.unref?.()
     this.retry = soon ? this.retryMin : Math.min(this.retry * 2, this.retryMax)
   }

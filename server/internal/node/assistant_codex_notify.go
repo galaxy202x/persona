@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"time"
@@ -23,7 +24,7 @@ func (c *codexConn) readWithLimit(r io.Reader, maxLine int) {
 		}
 		c.receive(m)
 	})
-	stopUnreadAssistant(c.p.ownerOr(c.n).logger, c.p, "codex "+c.key, err) // the exit goroutine in spawnCodex cleans up
+	nodeassistant.StopUnreadAssistant(c.p.ownerOr(c.n).logger, "codex "+c.key, err, w123StartProc{c.p}) // the exit goroutine in spawnCodex cleans up
 }
 
 func (c *codexConn) receive(m codexMessage) {
@@ -152,12 +153,12 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		p.busy = true
 		p.lastActive = time.Now()
 		p.mu.Unlock()
-		n.clearAssistantExitError(p.id)
+		n.clearExitErrorBy(p)
 		if resumed {
 			n.notifySessions()
 		}
 		if had {
-			n.emitDelta(p.id, "")
+			n.emitLive(p, "")
 		}
 	case "item/started":
 		if ev.ItemType() == "fileChange" {
@@ -175,7 +176,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		p.lastActive = time.Now()
 		p.mu.Unlock()
 		if had {
-			n.emitDelta(p.id, "")
+			n.emitLive(p, "")
 		}
 	case "item/agentMessage/delta":
 		if ev.Delta() != "" {
@@ -186,7 +187,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		p.lastActive = time.Now()
 		p.mu.Unlock()
 		if text != "" {
-			n.emitDelta(p.id, text)
+			n.emitLive(p, text)
 		}
 	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
 		if ev.Delta() != "" {
@@ -195,7 +196,9 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	case "thread/tokenUsage/updated":
 		c.noteRequest(ev.InputTokens(), ev.ContextWindow(), c.turnModel())
 	case "thread/compacted":
-		c.compacted()
+		if !n.successorCompacts(p) {
+			c.compacted()
+		}
 	case "item/completed":
 		c.mu.Lock()
 		delete(c.files, ev.ItemID())
@@ -204,11 +207,14 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		if ev.ItemType() == "commandExecution" {
 			c.requestTaskSync()
 		}
-		if ev.ItemType() == "contextCompaction" {
+		if ev.ItemType() == "contextCompaction" && !n.successorCompacts(p) {
 			c.compacted()
 		}
 		if ev.ItemType() == "agentMessage" {
-			n.emitDelta(p.id, ev.ItemText()) // until the item arrives from the rollout
+			p.mu.Lock()
+			p.deltaSent = cmp.Or(ev.ItemText(), p.deltaSent)
+			p.mu.Unlock()
+			n.emitLive(p, ev.ItemText()) // until the item arrives from the rollout
 		}
 		if f, err := n.file(p.id); err == nil {
 			n.refresh(p.id, f)
@@ -258,14 +264,14 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		manual := p.manual
 		p.manual, p.compacting = false, false
 		p.mu.Unlock()
-		n.clearAssistantExitError(p.id)
-		if manual { // the turn the compaction ran in ended before its item came: done, unless it failed
+		n.clearExitErrorBy(p)
+		if manual && !n.successorCompacts(p) { // the turn the compaction ran in ended before its item came: done, unless it failed
 			n.compactionEnded(p.id, snippet(failure))
 		}
 		if f, err := n.file(p.id); err == nil {
 			n.refresh(p.id, f)
 		}
-		n.emitDelta(p.id, "")
+		n.emitLive(p, "")
 		if !recovering {
 			n.notifySessions()
 			if p.retiring.Load() {

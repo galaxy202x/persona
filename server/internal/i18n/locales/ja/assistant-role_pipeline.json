@@ -19,6 +19,7 @@
   "reason_closed": "パイプラインは終了しました。",
   "reason_archived": "パイプラインはアーカイブされました。",
   "reason_task_waiting": "パイプラインの続行前に、タスクは別のステップを待っています。",
+  "reason_user_check": "スーパーバイザーが作業を承認しました。パイプラインはあなたの確認を待っています。",
   "reason_handoff_pending": "パイプラインは次のステージへ引き渡し中です。",
   "err_revision_conflict": "読み込み後にパイプラインが変更されました。更新してから再試行してください。",
   "err_action_not_allowed": "現在のパイプライン状態ではこの操作を実行できません。",

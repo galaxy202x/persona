@@ -25,9 +25,27 @@ export struct ApprovalQuestion {
   @Local private env: NativeEnvironment = nativeEnvironment;
   private attemptText: string = '';
   private attemptId: string = '';
+  private mounted: boolean = false;
+  private sendSeq: number = 0;
 
-  @Monitor('request.id')
+  aboutToAppear(): void {
+    this.mounted = true;
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.sendSeq++;
+    this.sending = false;
+    this.open = false;
+    this.text = '';
+    this.attemptText = '';
+    this.attemptId = '';
+  }
+
+  @Monitor('request', 'request.id', 'model', 'model.profile')
   requestChanged(): void {
+    this.sendSeq++;
+    this.sending = false;
     this.open = false;
     this.text = '';
     this.attemptText = '';
@@ -35,28 +53,37 @@ export struct ApprovalQuestion {
   }
 
   private async ask(): Promise<void> {
-    if (this.sending || this.busy || !approvalQuestionReady(this.text)) return;
+    if (!this.mounted || this.sending || this.busy || !approvalQuestionReady(this.text)) return;
     const question = this.text;
     if (this.attemptText !== question || !this.attemptId) {
       this.attemptText = question;
       this.attemptId = util.generateRandomUUID().toLowerCase();
     }
-    const owner = this.model, id = this.request.id;
+    const owner = this.model, id = this.request.id, raw = this.request.raw;
+    const scope = owner.scope(), generation = owner.connectionGeneration();
+    const seq = ++this.sendSeq;
+    const stillOwned = (): boolean =>
+      this.mounted &&
+      seq === this.sendSeq &&
+      this.model === owner &&
+      owner.owns(generation, scope) &&
+      this.request.id === id &&
+      this.request.raw === raw;
     this.sending = true;
     try {
       await owner.askAboutApproval(this.request, question, this.attemptId);
-      if (this.request.id !== id) return;
+      if (!stillOwned()) return;
       this.text = '';
       this.attemptText = '';
       this.attemptId = '';
       this.open = false;
       this.toast(tr('approval_question_sent'));
     } catch (e) {
-      if (this.request.id !== id) return;
+      if (!stillOwned()) return;
       const reason = e instanceof Error ? trError(e.message) : tr('failed');
       this.toast(tr('approval_question_failed').replace('{error}', reason));
     } finally {
-      this.sending = false;
+      if (seq === this.sendSeq) this.sending = false;
     }
   }
 

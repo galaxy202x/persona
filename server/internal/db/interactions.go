@@ -706,14 +706,17 @@ func (d *DB) InteractionRecord(ctx context.Context, id string) (*InteractionReco
 // The startup statements of ExpireStaleInteractions. Both must stay answerable from the interactions_pending
 // partial index (migration 0393); TestPendingInteractionsIndexed checks the plans of these exact constants.
 const (
-	resumableAtStartupSQL = `((payload->>'resumable')::boolean IS TRUE OR
-        (kind='question' AND payload->>'agent'='codex' AND payload->>'tool_name'='request_user_input_async' AND payload ? 'native_question_indices'))
+	nativeQuestionSQL     = `(kind='question' AND payload->>'agent'='codex' AND payload->>'tool_name'='request_user_input_async' AND payload ? 'native_question_indices')`
+	expiredQuestionSQL    = nativeQuestionSQL + ` AND (payload->>'expires_at')::timestamptz <= now()`
+	resumableAtStartupSQL = `((payload->>'resumable')::boolean IS TRUE OR ` + nativeQuestionSQL + `)
 		AND ((payload->>'expires_at')::timestamptz > now()
 			OR ((payload->>'owner_proposal')::boolean IS TRUE AND (payload->>'no_expiry')::boolean IS TRUE))`
 	resumablePendingSQL = `SELECT payload FROM interactions WHERE status = 'pending' AND ` + resumableAtStartupSQL
 	startupPendingSQL   = `SELECT id, CASE WHEN ` + resumableAtStartupSQL + ` THEN payload END
 		FROM interactions WHERE status = 'pending'`
-	cancelPendingSQL = `UPDATE interactions SET status = 'cancelled', resolved_at = now(), ended_by = 'cleared'
+	cancelPendingSQL = `UPDATE interactions SET resolved_at = now(),
+			status = CASE WHEN ` + expiredQuestionSQL + ` THEN 'expired' ELSE 'cancelled' END,
+			ended_by = CASE WHEN ` + expiredQuestionSQL + ` THEN 'expired' ELSE 'cleared' END
 		WHERE status = 'pending' AND id = ANY($1) AND (` + resumableAtStartupSQL + `) IS NOT TRUE
 		AND id NOT IN (SELECT interaction_id FROM session_work WHERE interaction_id <> '')
 		AND id NOT IN (SELECT protected.id FROM settings,
@@ -740,10 +743,10 @@ func (d *DB) ResumableInteractions(ctx context.Context) ([]proto.Interaction, er
 	})
 }
 
-// ExpireStaleInteractions marks interactions left pending by a previous hub process cancelled, and returns the
+// ExpireStaleInteractions expires overdue native questions, cancels other stale cards and returns the
 // resumable ones not yet expired instead: their hooks reconnect and claim them again. The manager's cards about a
 // turn (session_work's interaction_id) and loop cards in the manager's settings stay pending too. The manager restores
-// them under the same id and ends cards it no longer needs. cancelled carries the
+// them under the same id and ends cards it no longer needs. cancelled carries all the
 // payloads it marked: the apps may still show them (#4568), and their occurrence
 // timestamps prevent a delayed withdrawal from ending a reused interaction ID.
 func (d *DB) ExpireStaleInteractions(ctx context.Context) (kept []proto.Interaction, cancelled []proto.Interaction, err error) {

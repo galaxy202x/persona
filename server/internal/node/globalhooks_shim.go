@@ -28,9 +28,6 @@ import (
 // it is one variable, and a machine that already has another tool's folder in it (in the settings `env` block, which
 // is where such tools put it) would need that tool's value edited.
 
-// globalHookFlag is the argument that makes `personad hook` report only; it is also what marks an entry as Persona's.
-const globalHookFlag = nodeclient.GlobalHookFlag
-
 // globalHookTimeout is how long Claude Code lets a report-only hook run (seconds); the hook itself gives up sooner.
 const globalHookTimeout = 10
 
@@ -62,12 +59,14 @@ var globalHookEvents = []struct{ Event, Matcher string }{
 }
 
 // globalHookCommand is the command of every entry: the node's own binary in report-only mode.
-func globalHookCommand(bin string) string { return shellQuote(bin) + " hook " + globalHookFlag }
+func globalHookCommand(bin string) string {
+	return shellQuote(bin) + " hook " + nodeclient.GlobalHookFlag
+}
 
 // isGlobalHookCommand says whether a hook command is one of Persona's report-only entries.
 func isGlobalHookCommand(cmd string) bool {
 	f := strings.Fields(cmd)
-	return len(f) >= 3 && f[len(f)-2] == "hook" && f[len(f)-1] == globalHookFlag
+	return len(f) >= 3 && f[len(f)-2] == "hook" && f[len(f)-1] == nodeclient.GlobalHookFlag
 }
 
 // applyGlobalHooks makes the machine's user Claude config directories match the hub's word: on installs the entries,
@@ -117,8 +116,8 @@ func (n *Node) applyGlobalHooks(on bool) {
 // order and values; only the layout is normalised (one indent unit, taken from the file) because the file is written
 // back through a JSON encoder. A copy of the old file is kept first. A file that is not a JSON object is left alone.
 func installGlobalHooks(path, cmd string) (bool, error) {
-	return editSettings(path, true, func(top *jsonObject) (bool, error) {
-		hooks, err := hooksMember(top, true)
+	return codexhooks.EditSettings(path, true, func(top *codexhooks.JSONObject) (bool, error) {
+		hooks, err := codexhooks.HooksMember(top, true)
 		if err != nil {
 			return false, err
 		}
@@ -134,21 +133,21 @@ func installGlobalHooks(path, cmd string) (bool, error) {
 				if g.Event != e.Event {
 					continue
 				}
-				b, err := marshalPlain(hookGroup{Matcher: g.Matcher, Hooks: []hookEntry{{Type: "command", Command: cmd, Timeout: globalHookTimeout, Async: true}}})
+				b, err := codexhooks.MarshalPlain(hookGroup{Matcher: g.Matcher, Hooks: []hookEntry{{Type: "command", Command: cmd, Timeout: globalHookTimeout, Async: true}}})
 				if err != nil {
 					return false, err
 				}
 				want = append(want, b)
 			}
-			groups, err := hooks.groups(e.Event)
+			groups, err := hooks.Groups(e.Event)
 			if err != nil {
 				return false, err
 			}
 			rest, owned, stripped := splitOwned(groups)
-			if !stripped && sameGroups(owned, want) {
+			if !stripped && codexhooks.SameGroups(owned, want) {
 				continue // already as it should be: leave the file's layout alone too
 			}
-			hooks.set(e.Event, append(rest, want...))
+			hooks.Set(e.Event, append(rest, want...))
 			changed = true
 		}
 		if changed {
@@ -163,14 +162,14 @@ func installGlobalHooks(path, cmd string) (bool, error) {
 // uninstallGlobalHooks removes the entries Persona added and returns whether it did; a file without them is not
 // rewritten. Events and the "hooks" key that end up empty because of it go too.
 func uninstallGlobalHooks(path string) (bool, error) {
-	return editSettings(path, false, func(top *jsonObject) (bool, error) {
-		hooks, err := hooksMember(top, false)
+	return codexhooks.EditSettings(path, false, func(top *codexhooks.JSONObject) (bool, error) {
+		hooks, err := codexhooks.HooksMember(top, false)
 		if err != nil || hooks == nil {
 			return false, err
 		}
 		changed := false
-		for _, m := range append(jsonObject(nil), *hooks...) {
-			groups, err := hooks.groups(m.Key)
+		for _, m := range append([]codexhooks.Member(nil), *hooks...) {
+			groups, err := hooks.Groups(m.Key)
 			if err != nil {
 				continue // an event written in a shape that is not a list is not ours
 			}
@@ -180,16 +179,16 @@ func uninstallGlobalHooks(path string) (bool, error) {
 			}
 			changed = true
 			if len(rest) == 0 {
-				hooks.remove(m.Key)
+				hooks.Remove(m.Key)
 			} else {
-				hooks.set(m.Key, rest)
+				hooks.Set(m.Key, rest)
 			}
 		}
 		if !changed {
 			return false, nil
 		}
 		if len(*hooks) == 0 {
-			top.remove("hooks")
+			top.Remove("hooks")
 			return true, nil
 		}
 		return true, setHooksMember(top, hooks)
@@ -217,11 +216,11 @@ func splitOwned(groups []json.RawMessage) (rest, owned []json.RawMessage, stripp
 // stripGroup takes Persona's hooks out of one matcher group: mine is how many it had, kept the group without them
 // (nil when nothing else was in it). ok is false for a group that does not look like one.
 func stripGroup(g json.RawMessage) (kept json.RawMessage, mine int, ok bool) {
-	var obj jsonObject
+	var obj codexhooks.JSONObject
 	if json.Unmarshal(g, &obj) != nil {
 		return nil, 0, false
 	}
-	raw, found := obj.get("hooks")
+	raw, found := obj.Get("hooks")
 	if !found {
 		return nil, 0, true
 	}
@@ -246,85 +245,23 @@ func stripGroup(g json.RawMessage) (kept json.RawMessage, mine int, ok bool) {
 	if len(left) == 0 {
 		return nil, mine, true
 	}
-	b, err := marshalPlain(left)
+	b, err := codexhooks.MarshalPlain(left)
 	if err != nil {
 		return nil, 0, false
 	}
-	obj.set("hooks", json.RawMessage(b))
-	out, err := marshalPlain(obj)
+	obj.Set("hooks", json.RawMessage(b))
+	out, err := codexhooks.MarshalPlain(obj)
 	if err != nil {
 		return nil, 0, false
 	}
 	return out, mine, true
 }
 
-// The ordered JSON object, settings-file edit/indent/encoding machinery and
-// group comparison live in agentexec/codex/codexhooks. The node writers
-// (global/claude, cursor, agy and the desktop MCP settings) keep using the
-// historical unexported names, so jsonObject is a node-defined slice with thin
-// delegating methods; jsonMember is a direct alias. A plain type alias to
-// codexhooks.JSONObject could not expose the leaf's exported methods under the
-// lowercase names the untouched call sites use (#33387, Wave 4).
-
-type jsonMember = codexhooks.Member
-
-type jsonObject codexhooks.JSONObject
-
-func (o *jsonObject) UnmarshalJSON(b []byte) error {
-	return (*codexhooks.JSONObject)(o).UnmarshalJSON(b)
-}
-
-func (o jsonObject) MarshalJSON() ([]byte, error) {
-	return codexhooks.JSONObject(o).MarshalJSON()
-}
-
-func (o jsonObject) get(key string) (json.RawMessage, bool) {
-	return codexhooks.JSONObject(o).Get(key)
-}
-
-func (o *jsonObject) set(key string, val any) {
-	(*codexhooks.JSONObject)(o).Set(key, val)
-}
-
-func (o *jsonObject) remove(key string) {
-	(*codexhooks.JSONObject)(o).Remove(key)
-}
-
-func (o jsonObject) groups(event string) ([]json.RawMessage, error) {
-	return codexhooks.JSONObject(o).Groups(event)
-}
-
-// sameGroups says whether two lists of groups are the same JSON, whatever their whitespace.
-func sameGroups(a, b []json.RawMessage) bool { return codexhooks.SameGroups(a, b) }
-
-// editSettings reads the settings file at path and writes it back through the
-// codexhooks ordered-JSON editor.
-func editSettings(path string, create bool, edit func(top *jsonObject) (bool, error)) (bool, error) {
-	return codexhooks.EditSettings(path, create, func(top *codexhooks.JSONObject) (bool, error) {
-		return edit((*jsonObject)(top))
-	})
-}
-
-// indentOf is the file's own indent unit; retained as the node name for callers.
-func indentOf(b []byte) string { return codexhooks.IndentOf(b) }
-
-// marshalPlain encodes without HTML escaping, as the settings writers require.
-func marshalPlain(v any) ([]byte, error) { return codexhooks.MarshalPlain(v) }
-
-// hooksMember is the settings' "hooks" object.
-func hooksMember(top *jsonObject, create bool) (*jsonObject, error) {
-	hooks, err := codexhooks.HooksMember((*codexhooks.JSONObject)(top), create)
-	if err != nil || hooks == nil {
-		return nil, err
-	}
-	return (*jsonObject)(hooks), nil
-}
-
-func setHooksMember(top *jsonObject, hooks *jsonObject) error {
-	b, err := marshalPlain(hooks)
+func setHooksMember(top *codexhooks.JSONObject, hooks *codexhooks.JSONObject) error {
+	b, err := codexhooks.MarshalPlain(hooks)
 	if err != nil {
 		return err
 	}
-	top.set("hooks", json.RawMessage(b))
+	top.Set("hooks", json.RawMessage(b))
 	return nil
 }

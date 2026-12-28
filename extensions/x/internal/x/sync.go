@@ -462,24 +462,26 @@ func (c *Connector) syncList(ctx context.Context, k Keys, id string, gen int) er
 		var page tweetsPage
 		err := c.api.get(ctx, k, "/2/lists/"+id+"/tweets", q, &page)
 		c.mu.Lock()
-		c.reserved -= held
-		c.mu.Unlock()
 		if err != nil {
+			c.settleLocked(held, 0)
+			c.mu.Unlock()
 			return err
 		}
-		stop := false
-		if !c.apply(gen, func() {
-			c.spendLocked(page.resources())
-			for i, t := range page.Data {
-				if p, ok := c.posts[t.ID]; (ok && !p.Ref) || t.CreatedAt.Before(cutoff) {
-					page.Data, stop = page.Data[:i], true
-					break
-				}
-			}
-			c.ingestLocked(page, FeedLists)
-		}) {
+		if gen != c.gen {
+			c.reserved -= held
+			c.mu.Unlock()
 			return errSignedOut
 		}
+		c.settleLocked(held, page.resources())
+		stop := false
+		for i, t := range page.Data {
+			if p, ok := c.posts[t.ID]; (ok && !p.Ref) || t.CreatedAt.Before(cutoff) {
+				page.Data, stop = page.Data[:i], true
+				break
+			}
+		}
+		c.ingestLocked(page, FeedLists)
+		c.mu.Unlock()
 		if token = page.Meta.NextToken; stop || token == "" || len(page.Data) == 0 {
 			return nil
 		}

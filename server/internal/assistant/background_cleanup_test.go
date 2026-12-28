@@ -178,9 +178,9 @@ func (s *delayedBackgroundStore) Setting(ctx context.Context, key string, out an
 	return s.DB.Setting(ctx, key, out)
 }
 
-func (s *delayedBackgroundStore) AddWorkEvent(ctx context.Context, e db.WorkEvent) error {
+func (s *delayedBackgroundStore) AddWorkEvents(ctx context.Context, events []db.WorkEvent) error {
 	<-s.release
-	return s.DB.AddWorkEvent(ctx, e)
+	return s.DB.AddWorkEvents(ctx, events)
 }
 
 // acceptedSendStore pauses an accepted send record while it reads the conversation roles. The test can then stop new

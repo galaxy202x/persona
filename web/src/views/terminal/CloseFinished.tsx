@@ -2,7 +2,7 @@
 // Agents left stay until the user closes them. Per computer: what it would close now (a preview that closes nothing),
 // a confirmation listing them (the destructive rung of DESIGN_SYSTEM.md 4.4: the verb again in red, and Cancel), then
 // exactly the confirmed panes, a toast with how many went, and the list read again.
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { sessionTitle } from "../../lib/format";
@@ -17,35 +17,62 @@ type State = { mid: string; result?: CloseFinishedResult; busy: boolean } | null
 /** `spacesOf`: a computer's tree as the page shows it (the rows' titles); `reload`: read that computer's panes again. */
 export function useCloseFinished({ spacesOf, reload }: { spacesOf: (mid: string) => readonly TermSpace[]; reload: (mid: string) => void }) {
   const [state, setState] = useState<State>(null);
+  const stateRef = useRef<State>(null);
+  const reloadRef = useRef(reload);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  useLayoutEffect(() => {
+    stateRef.current = state;
+    reloadRef.current = reload;
+  });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      busyRef.current = false;
+    };
+  }, []);
   const start = async (mid: string) => {
-    if (state) return;
+    if (!mountedRef.current || busyRef.current || stateRef.current) return;
+    busyRef.current = true;
     setState({ mid, busy: true });
     try {
       const result = await previewFinished(mid);
+      if (!mountedRef.current) return;
       if (!result.closed.length) {
         setState(null);
         toast(t("terminal-terminalpage.finished_none"));
-        reload(mid);
+        reloadRef.current(mid);
         return;
       }
       setState({ mid, result, busy: false });
     } catch (e) {
+      if (!mountedRef.current) return;
       setState(null);
       toast(t("terminal-terminalpage.close_finished_failed", { error: errorText(e) }), "error");
+    } finally {
+      busyRef.current = false;
     }
   };
   const confirm = async () => {
-    if (!state?.result || state.busy) return;
-    const { mid, result } = state;
+    const cur = stateRef.current;
+    if (!mountedRef.current || busyRef.current || !cur?.result || cur.busy) return;
+    busyRef.current = true;
+    const { mid, result } = cur;
     setState({ mid, result, busy: true });
     try {
       const done = await closeFinished(mid, result.closed.map((c) => c.pane));
+      if (!mountedRef.current) return;
       toast(t("terminal-terminalpage.closed_finished", { count: done.closed.length }), "ok");
     } catch (e) {
+      if (!mountedRef.current) return;
       toast(t("terminal-terminalpage.close_finished_failed", { error: errorText(e) }), "error");
     } finally {
-      setState(null);
-      reload(mid);
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setState(null);
+        reloadRef.current(mid);
+      }
     }
   };
   const rows = state?.result ? state.result.closed.map((c) => ({ key: c.pane, label: finishedLabel(spacesOf(state.mid), c.pane, c.session_id, state.mid) })) : [];

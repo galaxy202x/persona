@@ -177,11 +177,11 @@ describe("Settings > Claude Code, two saves at once", () => {
 });
 
 describe("Settings > Claude Code, live replies (#1309)", () => {
-  const liveGet = () => calls.filter((c) => c.method === "GET" && c.path.endsWith("/claude-live-replies"));
+  const liveGet = () => calls.filter((c) => c.method === "GET" && c.path.endsWith("/live-replies"));
 
   it("has the live replies switch for the shown computer under Claude Code only", async () => {
     await loaded();
-    expect(liveGet().map((c) => c.path)).toEqual(["/machines/m-1/claude-live-replies"]);
+    expect(liveGet().map((c) => c.path)).toEqual(["/machines/m-1/live-replies"]);
     await answer(liveGet()[0], { on: true });
     expect(sw(t("settings-livereplies.label")).getAttribute("aria-checked")).toBe("true");
 

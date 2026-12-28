@@ -13,7 +13,7 @@
 // reorder keeps its new order on screen until then. Its own chunk: drawn only while something is queued
 // (QueueStrip.tsx loads it).
 import { COMPOSER_INPUT, focusComposerInput } from "../../../lib/dock-focus";
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { api, ApiError, enc, errorText, fileDownloadURL, fileThumbURL, sessionPath } from "../../../lib/api";
 import { activityOf } from "../../../lib/format";
 import { agentLabel } from "../../../lib/mentions";
@@ -21,7 +21,7 @@ import { useMessageFeedback, type SendFeedback } from "../../../lib/message-send
 import { inSendOrder, outboxKey } from "../../../lib/outbox";
 import { keepAllBut, moved, movedTo, parseQueued, queuedMarks, queuedQuotes, type QueuedParts } from "../../../lib/queue";
 import { relayedFrom } from "../../../lib/queue-relayed";
-import { useStore } from "../../../lib/store";
+import { getState, subscribe, useStore } from "../../../lib/store";
 import type { DraftQuote } from "../../../lib/drafts";
 import type { BackgroundTask, Session } from "../../../lib/types";
 import { hasFinePointer } from "../../../lib/viewport";
@@ -113,6 +113,11 @@ const HOLD_MS = 4000;
 /** How long a keyboard reorder's handle takes the focus back when its row is drawn again (the agent re-queues them). */
 const REFOCUS_MS = 5000;
 const DELIVER_RELAYS = Symbol("deliver relays");
+/** Default connection offline state for a panel whose `offline` prop is undefined; a controlled panel uses a fixed
+ *  snapshot and a no-op subscription so it touches no default store singleton. */
+const subscribeOffline = () => () => {};
+const offlineNow = () => getState().conn === "offline";
+const neverOffline = () => false;
 
 interface Row extends LocalEntry {
   /** Its place in the hub's queue, or -1 until the local send is projected. */
@@ -297,11 +302,19 @@ function QueuePanelBody({
   // While the stale queue snapshot still contains rows already echoed, visible positions do not match full queue
   // indexes. Reordering by those indexes could move the wrong entry; wait for the snapshot to catch up.
   const echoHidden = shown.length < allShown.length;
-  // Codex supports steering even during POST (#21867). Headless Claude can acknowledge the write
-  // before command_lifecycle reports its queue. Send now checks for waiting messages itself (#4342).
-  const canSend = (row: Row) => !row.unconfirmed && !sentNow.has(row.id) && (
-    row.i >= 0 || row.queued || session.agent === "codex" ||
-    (row.posting === false && persona !== undefined && !runtimeSource && session.agent === "claude")
+  // Codex supports steering even during POST (#21867). Other rows need positive queue evidence: a projected server
+  // index, an explicit queue receipt, or a client id named by the server's waiting list (queue_withdraw). An
+  // unanswered receipt is not evidence: the node also omits `queued` when the agent became idle and took the message
+  // as a new turn, so opening Send now on a stale working snapshot would offer a fake action.
+  const controlledOffline = offline !== undefined;
+  const storeOffline = useSyncExternalStore(
+    controlledOffline ? subscribeOffline : subscribe,
+    controlledOffline ? neverOffline : offlineNow,
+    controlledOffline ? neverOffline : offlineNow,
+  );
+  const isOffline = offline ?? storeOffline;
+  const canSend = (row: Row) => !row.unconfirmed && !sentNow.has(row.id) && !isEchoedRow(row) && !isOffline && (
+    row.i >= 0 || row.queued === true || session.agent === "codex"
   );
   const nextInput = shown.find(canSend);
   const waiting = visibleOptimistic.filter((p) => !p.queued && !sentNow.has(p.id));

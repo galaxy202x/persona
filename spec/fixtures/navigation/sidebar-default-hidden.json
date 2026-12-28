@@ -55,7 +55,7 @@
     },
     {
       "name": "explicit_opt_in_builtin_and_settings_respects_order_and_groups",
-      "description": "显式通过 sidebar_enabled 开启的内置页（含 settings）按既有 pages 排序与 shown/more 归属展示，扩展页仍由 sidebar_omitted 控制隐藏。记录显式把 settings 放在 pages.hidden（More）：Web 自 #45073 起将 settings 列入默认置顶，安卓/苹果/鸿蒙的置顶集合仍为空，各端据此得到一致的 More 归属。",
+      "description": "显式通过 sidebar_enabled 开启的内置页（含 settings）按既有 pages 排序与 shown/more 归属展示，扩展页仍由 sidebar_omitted 控制隐藏。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/sidebar.go#EditSidebarEnabled; web/src/lib/sidebar-pages.ts#arrangeSections",
       "input": {
         "catalog": [
@@ -69,7 +69,7 @@
           "pages": {
             "order": ["kb", "home", "settings", "p:notes/index"],
             "shown": ["kb"],
-            "hidden": ["home", "settings"]
+            "hidden": ["home"]
           },
           "sidebar_enabled": ["kb", "home", "settings"],
           "sidebar_omitted": ["p:notes/index"]

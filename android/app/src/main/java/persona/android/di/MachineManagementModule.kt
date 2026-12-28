@@ -307,10 +307,8 @@ object MachineManagementModule {
         // #13402: the per-extension alert category list drives the Android notification channels; the guard
         // ExtensionAlertCategoriesWiringTest pins this override so the interface's null default cannot ship dead.
         override suspend fun notificationCategories() = api().notificationCategories()
-        // A hub without the `extensions` feature (before #1844, or no hello yet) answers under /api/v1/plugins only;
-        // a newer one under both.
         private fun api(webBundleCapable: Boolean = false) = runtime.connection().let {
-            HttpExtensionManagement(it, available, legacy = "extensions" !in it.serverFeatures.value, webBundleCapable = webBundleCapable)
+            HttpExtensionManagement(it, available, webBundleCapable = webBundleCapable)
         }
         private val updates = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         // Installs in steps (docs/protocol/protocol.md "Extension install, upgrade and uninstall progress"): the hub's pushes, and
@@ -407,8 +405,7 @@ object MachineManagementModule {
                 val data = runtime.scopedData.value ?: return null
                 return try {
                     val connection = runtime.connectionFor(data)
-                    HttpExtensionManagement(connection, extensions.available,
-                        legacy = "extensions" !in connection.serverFeatures.value).forExtensionNotification(record)
+                    HttpExtensionManagement(connection, extensions.available).forExtensionNotification(record)
                 } catch (_: CancellationException) {
                     null
                 }
@@ -439,12 +436,10 @@ object MachineManagementModule {
                 runtime.groups.value.firstOrNull { it.id == key.connectionId }
                     ?.connectionOrNull
                     ?.let { connection ->
-                        // Same legacy-base rule as the selected-hub facade: a hello without the extensions feature
-                        // answers only under /api/v1/plugins; notificationCategories() maps 404/failure to null.
+                        // notificationCategories() maps 404/failure to null.
                         HttpExtensionManagement(
                             connection,
                             flowOf(true),
-                            legacy = "extensions" !in connection.serverFeatures.value,
                         ).notificationCategories()
                     }
         }

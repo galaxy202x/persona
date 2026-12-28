@@ -146,9 +146,15 @@ export class InboxSourcesGraph {
   @Trace sourceOptions: InboxSourceChoiceEntry[] = [];
   @Trace storedSources: InboxStoredSourcesState = new InboxStoredSourcesState(false, true, true);
   private revision: number = 0;
+  private optionsRevision: number = 0;
+  private scopeEpoch: number = 0;
+  private boundScope: string = '';
 
   clear():void {
+    this.scopeEpoch++;
     this.revision++;
+    this.optionsRevision++;
+    this.boundScope='';
     this.data={};
     this.selected='';
     this.filter='all';
@@ -156,6 +162,20 @@ export class InboxSourcesGraph {
     this.error='';
     this.sourceOptions=[];
     this.storedSources = new InboxStoredSourcesState(false, true, true);
+  }
+  private syncScope(scope: string): void {
+    if (this.boundScope && this.boundScope !== scope) {
+      this.scopeEpoch++;
+      this.revision++;
+      this.optionsRevision++;
+      this.data = {};
+      this.selected = '';
+      this.loading = false;
+      this.error = '';
+      this.sourceOptions = [];
+      this.storedSources = new InboxStoredSourcesState(false, true, true);
+    }
+    this.boundScope = scope;
   }
   sources():Record<string,Object>[] { return Wire.rows(this.data,'sources'); }
   item(kind:string,id:string):Record<string,Object> {
@@ -181,14 +201,20 @@ export class InboxSourcesGraph {
     return groups.filter((group:InboxSourceGroup)=>group.sources.length>0);
   }
   async load(model:ClientModel):Promise<void> {
-    const revision=++this.revision, generation=model.connectionGeneration(),scope=model.scope();
-    const current=():boolean=>revision===this.revision && model.owns(generation,scope);
+    const scope=model.scope();
+    this.syncScope(scope);
+    const scopeEpoch=this.scopeEpoch, revision=++this.revision, generation=model.connectionGeneration();
+    const current=():boolean=>scopeEpoch===this.scopeEpoch && revision===this.revision && model.connected && model.owns(generation,scope);
     this.error='';
-    if (!model.connected || !model.features.includes('inbox_sources_graph')) { this.error='extension_ui_offline';return; }
+    if (!model.connected || !model.features.includes('inbox_sources_graph')) {
+      this.loading=false;
+      this.error='extension_ui_offline';
+      return;
+    }
     this.loading=true;
     try {
       const manager=model.profile.manager, suffix=manager ? '&manager='+segment(manager) : '';
-      const next=await model.repo().call('/api/v1/subscriptions/-/graph?ui_version='+String(HARMONY_VIEW_UI_VERSION)+suffix);
+      const next=await model.repo().call('/api/v1/subscriptions/-/graph?ui_version='+String(HARMONY_VIEW_UI_VERSION)+suffix, 'GET', {}, '', current);
       if (!current()) return;
       this.data=next;
       if (Wire.has(next, 'stored_sources')) {
@@ -197,19 +223,24 @@ export class InboxSourcesGraph {
       if (this.selected && !this.sources().some((source:Record<string,Object>)=>Wire.text(source,'id')===this.selected)) this.selected='';
     } catch (failure) {
       if (current() && !Object.keys(this.data).length) this.error='failed';
-    } finally { if (current()) this.loading=false; }
+    } finally {
+      if (scopeEpoch===this.scopeEpoch && revision===this.revision) this.loading=false;
+    }
   }
 
   async loadSourceOptions(model: ClientModel): Promise<InboxSourceChoiceEntry[]> {
-    const revision = this.revision;
-    const generation = model.connectionGeneration();
     const scope = model.scope();
-    const current = (): boolean => revision === this.revision && model.owns(generation, scope);
+    this.syncScope(scope);
+    const scopeEpoch = this.scopeEpoch;
+    const optRevision = ++this.optionsRevision;
+    const generation = model.connectionGeneration();
+    const current = (): boolean =>
+      scopeEpoch === this.scopeEpoch && optRevision === this.optionsRevision && model.connected && model.owns(generation, scope);
     if (!model.connected) return [];
     try {
       const manager = model.profile.manager;
       const suffix = manager ? '?manager=' + segment(manager) : '';
-      const raw = await model.repo().call(INBOX_SOURCE_OPTIONS_ENDPOINT + suffix);
+      const raw = await model.repo().call(INBOX_SOURCE_OPTIONS_ENDPOINT + suffix, 'GET', {}, '', current);
       if (!current()) return [];
       const parsed = parseInboxSourceChoiceEntries(raw);
       this.sourceOptions = parsed;

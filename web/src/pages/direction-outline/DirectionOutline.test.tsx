@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { DOUBLE_PRESS_MS } from "../../lib/click-intent";
-import { parseOutlineAnswer, type OutlineAnswer, type OutlineClient, type OutlineQuery } from "../../lib/overview-outline";
+import { parseOutlineAnswer, parseOutlineNode, type OutlineAnswer, type OutlineClient, type OutlineNode, type OutlineQuery } from "../../lib/overview-outline";
 import { DirectionOutline, OUTLINE_UNDO_MS, type DirectionOutlineProps } from "./DirectionOutline";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -357,5 +357,325 @@ describe("DirectionOutline", () => {
     await render({ client: f.client, manager: "m3" });
     expect(f.queries.length).toBe(reads + 1);
     expect(f.client.list).toHaveBeenLastCalledWith(expect.anything(), "m3");
+  });
+
+  it("drops in-flight list onCounts after unmount and fences post-write refreshes across manager switches and unmount", async () => {
+    const onCounts = vi.fn();
+    const listResolvers: Array<(a: OutlineAnswer) => void> = [];
+    const f = fakeClient(answer([leaf("a", { read: true })]));
+    f.client.list = vi.fn(() => new Promise<OutlineAnswer>((resolve) => { listResolvers.push(resolve); }));
+    await render({ client: f.client, manager: "m1", onCounts });
+    expect(listResolvers).toHaveLength(1);
+
+    // Unmount before list settles: late response must not fire onCounts.
+    act(() => root.unmount());
+    await act(async () => { listResolvers[0](answer([leaf("a", { read: true })])); });
+    expect(onCounts).not.toHaveBeenCalled();
+
+    // Remount under m1, start clearRead (also rapid double-click) and ack, then switch to m2.
+    root = createRoot(host);
+    listResolvers.length = 0;
+    let resolveAck!: () => void;
+    let resolveClearRead!: () => void;
+    f.client.list = vi.fn(async (_q, m) => answer([leaf(m === "m2" ? "b" : "a", { read: true })]));
+    f.client.ack = vi.fn(() => new Promise<OutlineNode>((resolve) => { resolveAck = () => resolve(parseOutlineNode(leaf("a"))); }));
+    f.client.clearRead = vi.fn(() => new Promise<number>((resolve) => { resolveClearRead = () => resolve(1); }));
+
+    await render({ client: f.client, manager: "m1", onCounts });
+    const clearBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === "Clear all read")!;
+    await act(async () => {
+      clearBtn.click();
+      clearBtn.click();
+    });
+    expect(f.client.clearRead).toHaveBeenCalledTimes(1);
+
+    const checkBtn = q('[data-outline-node="a"] [data-outline-check]')!;
+    await act(async () => { checkBtn.click(); });
+    await act(async () => { vi.advanceTimersByTime(DOUBLE_PRESS_MS); });
+    expect(f.client.ack).toHaveBeenCalledTimes(1);
+
+    // Switch manager to m2 while m1's ack and clearRead are still in flight.
+    await render({ client: f.client, manager: "m2", onCounts });
+    const listCountAfterSwitch = (f.client.list as ReturnType<typeof vi.fn>).mock.calls.length;
+
+    // Superseded m1 writes settle: must not trigger extra refreshes on m2.
+    await act(async () => {
+      resolveAck();
+      resolveClearRead();
+    });
+    expect((f.client.list as ReturnType<typeof vi.fn>).mock.calls.length).toBe(listCountAfterSwitch);
+  });
+
+  it("preserves manager-generation and unmount fencing across bounded deterministic seeded interleavings", async () => {
+    const { runMbtAsync } = await import("../../test/mbt-engine");
+
+    type Deferred<T = unknown> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void };
+    const mkDeferred = <T = unknown>(): Deferred<T> => {
+      let resolve!: (v: T) => void;
+      let reject!: (e: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+
+    type PendingOp =
+      | { id: number; kind: "list"; seq: number; manager: "m1" | "m2"; deferred: Deferred<OutlineAnswer> }
+      | { id: number; kind: "ack"; gen: number; manager: "m1" | "m2"; deferred: Deferred<OutlineNode> }
+      | { id: number; kind: "clear_read"; gen: number; manager: "m1" | "m2"; deferred: Deferred<number> };
+
+    type Action =
+      | { kind: "switch_manager"; manager: "m1" | "m2" }
+      | { kind: "click_ack" }
+      | { kind: "click_clear_read" }
+      | { kind: "unmount" }
+      | { kind: "settle"; id: number; outcome: "ok" | "error" | "not_found" };
+
+    interface ModelState {
+      mounted: boolean;
+      manager: "m1" | "m2";
+      managerGen: number;
+      listSeq: number;
+      clearReadInFlight: boolean;
+      readyForManager: boolean;
+      countsCalls: number;
+      nextId: number;
+      pending: PendingOp[];
+    }
+
+    const cov = {
+      staleListAfterSwitchDropped: 0,
+      staleListAfterUnmountDropped: 0,
+      staleAckAfterSwitchNoRefresh: 0,
+      staleClearReadAfterSwitchNoRefresh: 0,
+      staleWriteAfterUnmountNoRefresh: 0,
+      duplicateClearReadSuppressed: 0,
+      staleError404Dropped: 0,
+    };
+
+    const runSeed = async (seed: number, steps: number) => {
+      const rawLists: Array<{ manager: string; deferred: Deferred<OutlineAnswer> }> = [];
+      const rawAcks: Array<{ manager: string; deferred: Deferred<OutlineNode> }> = [];
+      const rawClearReads: Array<{ manager: string; deferred: Deferred<number> }> = [];
+      const queuedAckGens: number[] = [];
+      let countsCalls = 0;
+
+      const onCounts = () => { countsCalls++; };
+      const client = {
+        list: vi.fn((_q: unknown, m?: string) => {
+          const d = mkDeferred<OutlineAnswer>();
+          rawLists.push({ manager: m ?? "", deferred: d });
+          return d.promise;
+        }),
+        ack: vi.fn((_id: string, _on: boolean, m?: string) => {
+          const d = mkDeferred<OutlineNode>();
+          rawAcks.push({ manager: m ?? "", deferred: d });
+          return d.promise;
+        }),
+        clearRead: vi.fn((_scope?: string, m?: string) => {
+          const d = mkDeferred<number>();
+          rawClearReads.push({ manager: m ?? "", deferred: d });
+          return d.promise;
+        }),
+        add: vi.fn(),
+        edit: vi.fn(),
+        clear: vi.fn(),
+        restore: vi.fn(),
+        prompt: vi.fn(),
+        putPrompt: vi.fn(),
+        resetPrompt: vi.fn(),
+      } as unknown as OutlineClient;
+
+      const model: import("../../test/mbt-engine").AsyncMbtModel<ModelState, Action, { countsCalls: number; extraLists: number; extraClearReads: number }> = {
+        name: "direction-outline-manager-unmount-fence",
+        async initial() {
+          rawLists.length = 0;
+          rawAcks.length = 0;
+          rawClearReads.length = 0;
+          queuedAckGens.length = 0;
+          countsCalls = 0;
+          act(() => root.unmount());
+          root = createRoot(host);
+          await render({ client, manager: "m1", onCounts });
+          const first = rawLists.shift()!;
+          return {
+            mounted: true,
+            manager: "m1",
+            managerGen: 1,
+            listSeq: 1,
+            clearReadInFlight: false,
+            readyForManager: false,
+            countsCalls: 0,
+            nextId: 2,
+            pending: [{ id: 1, kind: "list", seq: 1, manager: "m1", deferred: first.deferred }],
+          };
+        },
+        actions(s, rng) {
+          const list: Action[] = [];
+          if (s.mounted) {
+            list.push({ kind: "switch_manager", manager: s.manager === "m1" ? "m2" : "m1" });
+            if (s.readyForManager) {
+              list.push({ kind: "click_ack" });
+              list.push({ kind: "click_clear_read" });
+              if (s.clearReadInFlight) list.push({ kind: "click_clear_read" });
+            }
+            if (s.pending.length > 0 && rng.bool(0.2)) list.push({ kind: "unmount" });
+          }
+          for (const op of s.pending) {
+            list.push({ kind: "settle", id: op.id, outcome: rng.pick(["ok", "ok", "error", "not_found"] as const) });
+          }
+          return list;
+        },
+        async step(prev, action) {
+          const s: ModelState = {
+            ...prev,
+            pending: [...prev.pending],
+          };
+
+          if (action.kind === "switch_manager" && s.mounted) {
+            s.manager = action.manager;
+            s.managerGen++;
+            s.listSeq++;
+            s.readyForManager = false;
+            s.clearReadInFlight = false;
+            await render({ client, manager: action.manager, onCounts });
+            const nextList = rawLists.shift();
+            if (!nextList || nextList.manager !== action.manager) throw new Error(`expected list for ${action.manager}`);
+            s.pending.push({ id: s.nextId++, kind: "list", seq: s.listSeq, manager: action.manager, deferred: nextList.deferred });
+          } else if (action.kind === "click_ack" && s.mounted && s.readyForManager) {
+            const btn = host.querySelector<HTMLElement>(`[data-outline-node="row-${s.manager}"] [data-outline-check]`);
+            if (btn) {
+              queuedAckGens.push(s.managerGen);
+              await act(async () => { btn.click(); });
+              await act(async () => { vi.advanceTimersByTime(DOUBLE_PRESS_MS); });
+              // Only the first queued ack on this node starts immediately; subsequent ones wait in serial().
+              if (rawAcks.length > 0) {
+                const raw = rawAcks.shift()!;
+                const ackGen = queuedAckGens.shift()!;
+                s.pending.push({ id: s.nextId++, kind: "ack", gen: ackGen, manager: raw.manager as "m1" | "m2", deferred: raw.deferred });
+              }
+            }
+          } else if (action.kind === "click_clear_read" && s.mounted && s.readyForManager) {
+            const btn = [...host.querySelectorAll("button")].find((b) => b.textContent === "Clear all read");
+            if (btn && !btn.disabled) {
+              if (s.clearReadInFlight) {
+                cov.duplicateClearReadSuppressed++;
+                await act(async () => { btn.click(); });
+              } else {
+                s.clearReadInFlight = true;
+                await act(async () => { btn.click(); });
+                const raw = rawClearReads.shift();
+                if (!raw) throw new Error("expected clearRead call");
+                s.pending.push({ id: s.nextId++, kind: "clear_read", gen: s.managerGen, manager: s.manager, deferred: raw.deferred });
+              }
+            }
+          } else if (action.kind === "unmount" && s.mounted) {
+            s.mounted = false;
+            s.listSeq++;
+            act(() => root.unmount());
+          } else if (action.kind === "settle") {
+            const idx = s.pending.findIndex((p) => p.id === action.id);
+            const op = s.pending.splice(idx, 1)[0]!;
+            if (op.kind === "list") {
+              const live = s.mounted && op.seq === s.listSeq;
+              if (!live) {
+                if (!s.mounted) cov.staleListAfterUnmountDropped++;
+                else cov.staleListAfterSwitchDropped++;
+              }
+              if (action.outcome === "ok") {
+                const ans = answer([leaf(`row-${op.manager}`, { read: true })]);
+                await act(async () => { op.deferred.resolve(ans); });
+                if (live) {
+                  s.readyForManager = true;
+                  s.countsCalls++;
+                }
+              } else {
+                if (!live && action.outcome === "not_found") cov.staleError404Dropped++;
+                await act(async () => { op.deferred.reject(new Error(action.outcome)); });
+              }
+            } else if (op.kind === "ack") {
+              const live = s.mounted && op.gen === s.managerGen;
+              if (!live) {
+                if (!s.mounted) cov.staleWriteAfterUnmountNoRefresh++;
+                else cov.staleAckAfterSwitchNoRefresh++;
+              }
+              if (action.outcome === "ok") {
+                await act(async () => { op.deferred.resolve(parseOutlineNode(leaf(`row-${op.manager}`))); });
+              } else {
+                if (!live && action.outcome === "not_found") cov.staleError404Dropped++;
+                await act(async () => { op.deferred.reject(new Error(action.outcome)); });
+              }
+              // Drain any queued serial ack or live refresh emitted by this settlement.
+              while (rawAcks.length > 0) {
+                const nextAck = rawAcks.shift()!;
+                const ackGen = queuedAckGens.shift()!;
+                s.pending.push({ id: s.nextId++, kind: "ack", gen: ackGen, manager: nextAck.manager as "m1" | "m2", deferred: nextAck.deferred });
+              }
+              if (live) {
+                while (rawLists.length > 0) {
+                  const nextList = rawLists.shift()!;
+                  s.listSeq++;
+                  s.pending.push({ id: s.nextId++, kind: "list", seq: s.listSeq, manager: nextList.manager as "m1" | "m2", deferred: nextList.deferred });
+                }
+              }
+            } else if (op.kind === "clear_read") {
+              const live = s.mounted && op.gen === s.managerGen;
+              if (!live) {
+                if (!s.mounted) cov.staleWriteAfterUnmountNoRefresh++;
+                else cov.staleClearReadAfterSwitchNoRefresh++;
+              }
+              if (live) s.clearReadInFlight = false;
+              if (action.outcome === "ok") {
+                await act(async () => { op.deferred.resolve(1); });
+              } else {
+                if (!live && action.outcome === "not_found") cov.staleError404Dropped++;
+                await act(async () => { op.deferred.reject(new Error(action.outcome)); });
+              }
+              if (live) {
+                while (rawLists.length > 0) {
+                  const nextList = rawLists.shift()!;
+                  s.listSeq++;
+                  s.pending.push({ id: s.nextId++, kind: "list", seq: s.listSeq, manager: nextList.manager as "m1" | "m2", deferred: nextList.deferred });
+                }
+              }
+            }
+          }
+
+          return {
+            state: s,
+            observed: {
+              countsCalls,
+              extraLists: rawLists.length,
+              extraClearReads: rawClearReads.length,
+            },
+          };
+        },
+        invariants({ stateAfter, observed }) {
+          const errs: string[] = [];
+          if (observed.extraLists !== 0) errs.push(`spurious list() calls after switch/unmount: ${observed.extraLists}`);
+          if (observed.extraClearReads !== 0) errs.push(`duplicate clearRead() calls: ${observed.extraClearReads}`);
+          if (observed.countsCalls !== stateAfter.countsCalls) {
+            errs.push(`onCounts calls ${observed.countsCalls} != expected ${stateAfter.countsCalls}`);
+          }
+          return errs;
+        },
+      };
+
+      return runMbtAsync(model, seed, { steps });
+    };
+
+    for (let seed = 6001; seed <= 6040; seed++) {
+      const res = await runSeed(seed, 35);
+      if (!res.ok) {
+        const trace = res.steps.map((st) => `${st.index}: ${JSON.stringify(st.action)}`).join("\n");
+        expect.fail(`seed ${seed} failed at step ${res.violation?.stepIndex}: ${res.violation?.message}\n${trace}`);
+      }
+    }
+
+    expect(cov.staleListAfterSwitchDropped).toBeGreaterThan(0);
+    expect(cov.staleListAfterUnmountDropped).toBeGreaterThan(0);
+    expect(cov.staleAckAfterSwitchNoRefresh).toBeGreaterThan(0);
+    expect(cov.staleClearReadAfterSwitchNoRefresh).toBeGreaterThan(0);
+    expect(cov.staleWriteAfterUnmountNoRefresh).toBeGreaterThan(0);
+    expect(cov.duplicateClearReadSuppressed).toBeGreaterThan(0);
+    expect(cov.staleError404Dropped).toBeGreaterThan(0);
   });
 });

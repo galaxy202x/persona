@@ -53,6 +53,16 @@ export class LocalStore {
     if (!/^[a-zA-Z0-9_-]+\.db$/.test(name) || name.length > 96) throw new Error('invalid_store_name');
     this.name = name;
   }
+  // All handles on this database share the same in-memory epoch table.
+  storageOwner(): Object {
+    let epochs = LocalStore.epochs.get(this.name);
+    if (!epochs) { epochs = new Map<string, number>(); LocalStore.epochs.set(this.name, epochs); }
+    return epochs;
+  }
+  // Unlike the purge epochs, this identity expires when the last handle closes.
+  storageSession(requireOpenHandle: boolean = false): Object | undefined {
+    return requireOpenHandle && !this.store ? undefined : LocalStore.openStores.get(this.name);
+  }
   private pendingWrites(): Promise<void> { return LocalStore.writes.get(this.name) || Promise.resolve(); }
   private queue(action: () => Promise<void>): Promise<void> {
     const write = this.pendingWrites().then(action); LocalStore.writes.set(this.name, write.catch(() => {})); return write;
@@ -232,7 +242,7 @@ export class LocalStore {
       } catch(error) { await store.rollBack();throw error as Error; }
     });
   }
-  async remove(key: string, expectedEpoch: number = this.keyEpoch(key), expectedValue?: string): Promise<void> {
+  async remove(key: string, expectedEpoch: number = this.keyEpoch(key), expectedValue?: string, current?: () => boolean): Promise<void> {
     if (!this.store) {
       if (key.startsWith('transcript:') && expectedValue === undefined) {
         feedMemoryCacheFor(this as Object).delete(key.slice('transcript:'.length));
@@ -242,7 +252,7 @@ export class LocalStore {
     if (key === 'profiles') {
       const expected = new Map<string, string>();
       if (expectedValue !== undefined) expected.set(key, expectedValue);
-      return this.updateRecords(key, expectedEpoch, new Map<string, string>(), [key], (): boolean => true, expected);
+      return this.updateRecords(key, expectedEpoch, new Map<string, string>(), [key], current || ((): boolean => true), expected);
     }
     const store = this.store, epoch = expectedEpoch;
     await this.queue(async () => {
@@ -252,6 +262,7 @@ export class LocalStore {
         }
         return;
       }
+      if (current && !current()) return;
       if (expectedValue === undefined) {
         await store.executeSql('DELETE FROM client_state WHERE key = ?', [key]);
         if (key.startsWith('transcript:')) {

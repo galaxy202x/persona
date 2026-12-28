@@ -151,7 +151,12 @@ func (b *feishuBot) deliverRun(ctx context.Context, caseID, runID string) {
 		finish("uncertain", "missing_progress_message", "", "")
 		return
 	}
-	if b.verifyDestination(ctx, d.Card.ChatID, d.Card.ThreadID, d.target, d.ReplyTo, d.Card.RootMessageID) != nil {
+	if err := b.verifyDestination(ctx, d.Card.ChatID, d.Card.ThreadID, d.target, d.ReplyTo, d.Card.RootMessageID); err != nil {
+		var transient *transientDestinationError
+		if errors.As(err, &transient) {
+			finish("pending", classifyHandoffError(transient.cause), "", "")
+			return
+		}
 		finish("failed", "destination_unavailable", "", "")
 		return
 	}
@@ -187,10 +192,10 @@ func (b *feishuBot) deliverRun(ctx context.Context, caseID, runID string) {
 		id, err = b.replyCard(ctx, d.Card.ChatID, d.ReplyTo, d.Card.ThreadID != "", card)
 		id = strings.TrimSpace(id)
 	}
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
 	if err != nil || id == "" {
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		reason := classifyHandoffError(err)
 		if err == nil {
 			reason = "missing_message_id"
@@ -206,7 +211,7 @@ func (b *feishuBot) deliverRun(ctx context.Context, caseID, runID string) {
 	if len(h.Matched) > 0 {
 		handoff = "pending"
 	}
-	if finish("sent", "", id, handoff) && handoff != "" {
+	if finish("sent", "", id, handoff) && handoff != "" && ctx.Err() == nil {
 		b.deliverHandoff(ctx, d, id, h.Matched)
 	}
 }

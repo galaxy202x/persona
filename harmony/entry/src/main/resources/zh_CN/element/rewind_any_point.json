@@ -1,0 +1,224 @@
+{
+  "string": [
+    {
+      "name": "rewind_point_not_stopped",
+      "value": "正在运行的这一轮没能及时停下，还没有回退，可以再试一次。"
+    },
+    {
+      "name": "rewind_point_confirm_title",
+      "value": "回退到这之前？"
+    },
+    {
+      "name": "rewind_point_list_title",
+      "value": "回退这段对话"
+    },
+    {
+      "name": "rewind_point_list_hint",
+      "value": "选择一轮，回到它之前。"
+    },
+    {
+      "name": "rewind_point_checking",
+      "value": "正在查看会移除哪些内容…"
+    },
+    {
+      "name": "rewind_point_changed_rechecked",
+      "value": "打开期间对话有变化，已经重新核对。"
+    },
+    {
+      "name": "rewind_point_mismatch_hint",
+      "value": "对话在此期间有变化，请重新查看后再回退。"
+    },
+    {
+      "name": "rewind_point_lead_message",
+      "value": "对话会回到这条消息之前。"
+    },
+    {
+      "name": "rewind_point_lead_reply",
+      "value": "对话会回到这条回复之前。"
+    },
+    {
+      "name": "rewind_point_lead_moved",
+      "value": "这一处不能直接截断，所以会再往前一点，回到下面这处之前。"
+    },
+    {
+      "name": "rewind_point_whole_turn",
+      "value": "回退整轮（{source}）"
+    },
+    {
+      "name": "rewind_point_choose_another",
+      "value": "选择其他轮次"
+    },
+    {
+      "name": "rewind_point_check_again",
+      "value": "重新查看"
+    },
+    {
+      "name": "rewind_point_action",
+      "value": "回退"
+    },
+    {
+      "name": "rewind_point_stop_and_rewind",
+      "value": "停止并回退"
+    },
+    {
+      "name": "rewind_point_stuck_turn",
+      "value": "回退到这一轮之前"
+    },
+    {
+      "name": "rewind_point_picture_or_file",
+      "value": "图片或文件"
+    },
+    {
+      "name": "rewind_point_source_you",
+      "value": "你"
+    },
+    {
+      "name": "rewind_point_source_supervision",
+      "value": "任务督办"
+    },
+    {
+      "name": "rewind_point_source_conversation",
+      "value": "其他对话"
+    },
+    {
+      "name": "rewind_point_source_scheduled",
+      "value": "定时任务"
+    },
+    {
+      "name": "rewind_point_source_background",
+      "value": "后台工作"
+    },
+    {
+      "name": "rewind_point_source_other",
+      "value": "自动消息"
+    },
+    {
+      "name": "rewind_point_removes_mid_0",
+      "value": "会移除这一轮余下的内容。"
+    },
+    {
+      "name": "rewind_point_removes_mid_1",
+      "value": "会移除这一轮余下的内容和之后的 1 轮。"
+    },
+    {
+      "name": "rewind_point_removes_mid_many",
+      "value": "会移除这一轮余下的内容和之后的 {count} 轮。"
+    },
+    {
+      "name": "rewind_point_removes_1",
+      "value": "会移除包含这一轮在内的 1 轮。"
+    },
+    {
+      "name": "rewind_point_removes_many",
+      "value": "会移除包含这一轮在内的 {count} 轮。"
+    },
+    {
+      "name": "rewind_point_first_message",
+      "value": "不会留下任何内容，对话从头开始。"
+    },
+    {
+      "name": "rewind_point_includes_supervision_1",
+      "value": "其中有 1 条任务督办消息。"
+    },
+    {
+      "name": "rewind_point_includes_supervision_many",
+      "value": "其中有 {count} 条任务督办消息。"
+    },
+    {
+      "name": "rewind_point_includes_relayed_1",
+      "value": "其中有 1 条其他对话转来的消息。"
+    },
+    {
+      "name": "rewind_point_includes_relayed_many",
+      "value": "其中有 {count} 条其他对话转来的消息。"
+    },
+    {
+      "name": "rewind_point_told_again",
+      "value": "不会按原样重新发送。仍需处理的任务会简短再提一次，其他对话会看到消息已被回退。"
+    },
+    {
+      "name": "rewind_point_not_sent_again",
+      "value": "已送达的消息不会再发一次。"
+    },
+    {
+      "name": "rewind_point_not_undone",
+      "value": "已经做过的事不会撤销：发出的消息、任务决定和文件改动都会保留。"
+    },
+    {
+      "name": "rewind_point_working_stops",
+      "value": "{name}正在工作，会先停下来。"
+    },
+    {
+      "name": "rewind_point_waiting_1",
+      "value": "还在排队的 1 条消息会保留，回退后再发送。"
+    },
+    {
+      "name": "rewind_point_waiting_many",
+      "value": "还在排队的 {count} 条消息会保留，回退后再发送。"
+    },
+    {
+      "name": "rewind_point_blocked_before_compact",
+      "value": "在一次总结之前，不能回退"
+    },
+    {
+      "name": "rewind_point_blocked_before_compact_no_branch",
+      "value": "在一次总结之前，不能回退。可以新开一段对话。"
+    },
+    {
+      "name": "rewind_point_blocked_retired_segment",
+      "value": "在这段对话更换模型或电脑之前，不能回退。可以新开一段对话。"
+    },
+    {
+      "name": "rewind_point_blocked_not_yours",
+      "value": "这段对话只能回退你自己的消息，请选择更早的一条。"
+    },
+    {
+      "name": "rewind_point_blocked_switching",
+      "value": "暂时无法回退：正在切换"
+    },
+    {
+      "name": "rewind_point_blocked_offline",
+      "value": "暂时无法回退：未运行"
+    },
+    {
+      "name": "rewind_point_blocked_needs_you",
+      "value": "暂时无法回退：需要处理"
+    },
+    {
+      "name": "rewind_point_blocked_working",
+      "value": "暂时无法回退：正在工作"
+    },
+    {
+      "name": "rewind_point_blocked_queued",
+      "value": "暂时无法回退：有排队消息"
+    },
+    {
+      "name": "rewind_point_blocked_unsupported",
+      "value": "这段对话不能回退"
+    },
+    {
+      "name": "rewind_point_branch_from_here",
+      "value": "从这里分支到新对话"
+    },
+    {
+      "name": "rewind_point_load_earlier",
+      "value": "加载更早的内容"
+    },
+    {
+      "name": "rewind_point_load_earlier_failed",
+      "value": "没能加载更早的内容：{error}"
+    },
+    {
+      "name": "rewind_point_loading_turns",
+      "value": "正在加载…"
+    },
+    {
+      "name": "rewind_point_empty",
+      "value": "还没有可以回退的内容。"
+    },
+    {
+      "name": "rewind_point_stop_badge",
+      "value": "先停止"
+    }
+  ]
+}

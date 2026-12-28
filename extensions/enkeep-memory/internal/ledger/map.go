@@ -329,8 +329,9 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		}
 		byID := map[string]*entry.Entry{}
 		in := mapInput{Language: lang}
+		sup := s.SupersededRuleSet()
 		for _, r := range s.Sorted(func(r *LedgerRule) bool {
-			return r.MergedInto == "" && r.Status.Live()
+			return r.MergedInto == "" && r.Status.Live() && !sup[r.ID] && !s.IsRuleTombstoned(r)
 		}) {
 			if len(in.Existing) >= defaultMapExistingCap {
 				break
@@ -350,7 +351,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		}
 		for _, e := range batch {
 			byID[e.ID] = e
-			isViol := e.Facet == entry.Interaction && strings.EqualFold(e.Type, "correction")
+			isViol := e.Facet == entry.Interaction && strings.EqualFold(e.Type, "correction") && !entry.IsAssistantNote(e.Origin)
 			in.Candidates = append(in.Candidates, mapCandidateEntry{
 				ID:          e.ID,
 				Facet:       string(e.Facet),
@@ -785,8 +786,9 @@ func hasPendingAutoPromotions(st *store.State, s *State, asOf string, pol Policy
 	if s == nil || !pol.IsActive() || len(s.Rules) == 0 {
 		return false
 	}
+	sup := s.SupersededRuleSet()
 	for _, r := range s.Rules {
-		if r == nil || r.MergedInto != "" || r.Status != StatusProposed {
+		if r == nil || r.MergedInto != "" || r.Status != StatusProposed || sup[r.ID] {
 			continue
 		}
 		if ok, _, _ := s.MeetsSchemeA(r, st, asOf); ok {
@@ -1074,7 +1076,7 @@ func mapSignature(cands []*entry.Entry, s *State) string {
 		fmt.Fprintf(h, "c:%s@%s\n", e.ID, e.Updated)
 	}
 	for _, r := range s.Sorted(func(r *LedgerRule) bool { return r.MergedInto == "" && r.Status.Live() }) {
-		fmt.Fprintf(h, "r:%s|%s|%s|%d|%d\n", r.ID, r.Status, r.CompactText, r.EvidenceCount, r.ViolationCount)
+		fmt.Fprintf(h, "r:%s|%s|%s|%d|%d|%s\n", r.ID, r.Status, r.CompactText, r.EvidenceCount, r.ViolationCount, strings.Join(r.AllSupersededRuleIDs(), ","))
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
@@ -1308,38 +1310,39 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 		origin = OriginCorroboratedClue
 		userConfirmed = false
 	}
-	day := dayPrefix(e.Last)
-	scene := ""
-	quote := ""
+	wantViolationRow := NormalizeRel(rel) == RelViolation ||
+		(NormalizeRel(rel) == "" && entry.IsWorkMethodFacet(e.Facet) && strings.EqualFold(e.Type, "correction"))
 	var latestEv entry.Evidence
-	foundLatestEv := false
-	evs := st.EntryEvidence(e)
-	for i := len(evs) - 1; i >= 0; i-- {
-		ev := evs[i]
-		if !foundLatestEv && entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
-			latestEv = ev
-			foundLatestEv = true
-		}
-		if day == "" && ev.Day != "" {
-			day = dayPrefix(ev.Day)
-		}
-		if quote == "" {
-			if q := st.QuoteOf(ev); strings.TrimSpace(q) != "" {
-				quote = q
-			}
-		}
-		if scene == "" && ev.Ref != "" {
-			scene = ev.Ref
+	var quote string
+	if wantViolationRow {
+		latestEv, quote, _ = SelectObservationEvidence(st, e, "", "")
+	} else {
+		var matched bool
+		latestEv, quote, matched = SelectObservationEvidence(st, e, "", dayPrefix(e.Last))
+		if !matched {
+			latestEv, quote, _ = SelectObservationEvidence(st, e, "", "")
 		}
 	}
-	if !foundLatestEv && len(evs) > 0 {
-		latestEv = evs[len(evs)-1]
+	day := dayPrefix(e.Last)
+	if day == "" {
+		day = dayPrefix(latestEv.Day)
 	}
+	datelessMultiRow := st.EntryEvidenceCount(e) > 1 && dayPrefix(latestEv.Day) == "" && dayPrefix(e.Last) != ""
+	scene := strings.TrimSpace(latestEv.Ref)
 	if exception == "" {
 		exception = e.Exception
 	}
 	isViolation := entry.IsWorkMethodFacet(e.Facet) &&
-		strings.EqualFold(e.Type, "correction")
+		strings.EqualFold(e.Type, "correction") &&
+		!entry.IsAssistantNote(e.Origin) &&
+		!strings.EqualFold(strings.TrimSpace(latestEv.Era), entry.EraHistory) &&
+		!strings.EqualFold(strings.TrimSpace(string(latestEv.Ch)), string(entry.ChannelASR)) &&
+		strings.TrimSpace(latestEv.Source) != entry.SrcRecording &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(latestEv.Ref)), "recordings/") &&
+		!latestEv.SessionClass.IsUntrusted() &&
+		!entry.IsNonOwnerOrUnverifiedSpeaker(latestEv.Speaker) &&
+		!latestEv.Reported &&
+		(strings.TrimSpace(quote) == "" || !entry.IsRelayedOrNonDirectQuote(quote))
 	obs := ObservationEvent{
 		EntryID:            e.ID,
 		LedgerRef:          e.LedgerRef,
@@ -1363,6 +1366,12 @@ func buildEventFromEntry(st *store.State, e *entry.Entry, kind RuleKind, scope, 
 		IsViolation:        isViolation,
 		UserConfirmed:      userConfirmed,
 		Source:             latestEv.Source,
+		EvidenceRef:        latestEv.Ref,
+		EvidenceDay:        dayPrefix(latestEv.Day),
+		EvidenceUnmatched:  datelessMultiRow,
+		Speaker:            latestEv.Speaker,
+		Era:                latestEv.Era,
+		Ch:                 latestEv.Ch,
 		SessionClass:       latestEv.SessionClass,
 		Authority:          latestEv.Authority,
 		Role:               latestEv.Role,

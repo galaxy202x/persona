@@ -161,4 +161,106 @@ struct TokenCalendarTests {
             #expect(AgentKind(usageAgent: id)?.name == name, "\(id)")
         }
     }
+
+    // MARK: Layout & Geometry Safety
+
+    /// An initial or empty hour grid must never propose a negative frame height (previously -2pt when rows == 0),
+    /// and degenerate widths must keep finite positive cell sizes and safe tap hit-testing.
+    @Test func hourGridHeightNeverNegative() {
+        #expect(UsageHourLayout.gridHeight(rows: UsageHourLayout().dates.count) == 0)
+        #expect(UsageHourLayout.gridHeight(rows: 0) == 0)
+        #expect(UsageHourLayout.gridHeight(rows: -1) == 0)
+        #expect(UsageHourLayout.gridHeight(rows: -100) == 0)
+        #expect(UsageHourLayout.gridHeight(rows: 1) == Theme.Heat.hourHeight)
+        #expect(UsageHourLayout.gridHeight(rows: 7) == 7 * Theme.Heat.hourHeight + 6 * Theme.Heat.hourGap)
+
+        #expect(UsageHourLayout.cellWidth(room: 0) == 1)
+        #expect(UsageHourLayout.cellWidth(room: -20) == 1)
+        #expect(UsageHourLayout.cellWidth(room: .nan) == 1)
+        #expect(UsageHourLayout.cellWidth(room: .infinity) == 1)
+        #expect(UsageHourLayout.cellWidth(room: 300) > 1)
+
+        let emptyGrid = HeatGrid(levels: [], rows: 0, cell: CGSize(width: 10, height: Theme.Heat.hourHeight), gap: Theme.Heat.hourGap)
+        #expect(emptyGrid.cell(at: .zero) == nil)
+    }
+
+    /// Quantized width measurement ignores sub-point jitter and degenerate values so geometry callbacks cannot
+    /// form layout <-> state feedback loops across outer/unfolded width transitions.
+    @Test func geometryQuantizationPreventsSubpointFeedback() {
+        #expect(UsageGridGeometry.quantizedWidth(0) == 0)
+        #expect(UsageGridGeometry.quantizedWidth(-10) == 0)
+        #expect(UsageGridGeometry.quantizedWidth(.nan) == 0)
+        #expect(UsageGridGeometry.quantizedWidth(.infinity) == 0)
+        #expect(UsageGridGeometry.quantizedWidth(301.1) == 301)
+        #expect(UsageGridGeometry.quantizedWidth(301.99) == 301)
+
+        #expect(!UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: 301.0))
+        #expect(!UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: 301.49))
+        #expect(!UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: 301.99))
+        #expect(UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: 302.0))
+        #expect(UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: 300.0))
+        #expect(!UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: 0))
+        #expect(!UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: -5))
+        #expect(!UsageGridGeometry.shouldUpdateWidth(current: 301, proposed: .nan))
+
+        #expect(TokenCalendarLayout.weeks(width: 301.0) == TokenCalendarLayout.weeks(width: 301.9))
+        #expect(TokenCalendarLayout.weeks(width: 0) == Theme.Heat.minWeeks)
+        #expect(TokenCalendarLayout.weeks(width: -50) == Theme.Heat.minWeeks)
+        #expect(TokenCalendarLayout.weeks(width: .nan) == Theme.Heat.minWeeks)
+        #expect(TokenCalendarLayout.weeks(width: .infinity) == Theme.Heat.minWeeks)
+    }
+
+    /// Long breakdown lists (computers, agents, project groups) cap initial render at 6 rows until expanded.
+    @Test func truncatesLongUsageBreakdownsUntilExpanded() {
+        let empty = UsageListSlice([Int](), expanded: false)
+        #expect(empty.visible.isEmpty && empty.totalCount == 0 && !empty.canExpand)
+
+        let six = UsageListSlice(Array(1...6), expanded: false)
+        #expect(six.visible == Array(1...6) && six.totalCount == 6 && !six.canExpand)
+
+        let collapsed = UsageListSlice(Array(1...10), expanded: false)
+        #expect(collapsed.visible == Array(1...6) && collapsed.totalCount == 10 && collapsed.canExpand)
+
+        let expanded = UsageListSlice(Array(1...10), expanded: true)
+        #expect(expanded.visible == Array(1...10) && expanded.totalCount == 10 && expanded.canExpand)
+
+        let clampedLimit = UsageListSlice(Array(1...3), limit: -2, expanded: false)
+        #expect(clampedLimit.visible.isEmpty && clampedLimit.canExpand && clampedLimit.totalCount == 3)
+
+        #expect(!UsageBreakdownLayout.usesLazyList(count: 0))
+        #expect(!UsageBreakdownLayout.usesLazyList(count: 6))
+        #expect(UsageBreakdownLayout.usesLazyList(count: 7))
+        #expect(UsageBreakdownLayout.usesLazyList(count: 50))
+    }
+
+    /// Usage endpoints decode off the main actor through `getDecodedOffMain` and still populate `TokenUsageModel`.
+    @Test func decodesUsageEndpointsOffMainActor() async throws {
+        nonisolated struct ThreadProbe: Decodable, Sendable {
+            let decodedOnMainThread: Bool
+            init(from decoder: Decoder) throws {
+                _ = try decoder.singleValueContainer().decode([String: Bool].self)
+                decodedOnMainThread = Thread.isMainThread
+            }
+        }
+
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/test/probe", json: #"{"ok":true}"#)
+        hub.on("GET", "/api/v1/usage/days", json: #"{"usage":{"zone":"UTC","stored":true,"days":[{"date":"2026-11-17","out":12}]}}"#)
+        hub.on("GET", "/api/v1/usage/hours", json: #"{"usage":{"zone":"UTC","stored":true,"hours":[{"t":0,"date":"2026-11-17","hour":0,"out":12}],"machines":[{"id":"m1","name":"Studio","out":12}],"agents":[{"agent":"claude","out":12}],"total":{"out":12}}}"#)
+        hub.on("GET", "/api/v1/usage/projects", json: #"{"usage":{"zone":"UTC","stored":true,"ranges":[{"days":7,"total":{"out":12},"not_split":{},"projects":[{"key":"git:github.com/acme/app","kind":"repo","group":"development","name":"acme/app","machines":1,"share":1,"tokens":{"out":12}}]}]}}"#)
+        hub.on("GET", "/api/v1/usage/projects/detail", json: #"{"usage":{"zone":"UTC","stored":true,"project":{"key":"git:github.com/acme/app","kind":"repo","group":"development","name":"acme/app","machines":1,"share":1,"tokens":{"out":12}},"ranges":[{"days":7,"total":{"out":12},"share":1,"cache_hit":0,"machines":[],"agents":[],"models":[],"launchers":[],"places":[]}],"days":[],"hours":[]}}"#)
+
+        let api = hub.client
+        let probe = try await api.getDecodedOffMain("/api/v1/test/probe", as: ThreadProbe.self)
+        #expect(!probe.decodedOnMainThread)
+
+        let usage = TokenUsageModel(api: { api })
+        await usage.loadAll(daysCount: 7)
+        #expect(usage.days?.days.count == 1)
+        #expect(usage.hours?.total.output == 12)
+        #expect(usage.projects?.ranges.first?.projects.first?.key == "git:github.com/acme/app")
+
+        let detail = try await api.usageProjectDetail("git:github.com/acme/app")
+        #expect(detail.project.name == "acme/app")
+    }
 }

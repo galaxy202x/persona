@@ -211,7 +211,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 			return nil, errors.New("invalid file path")
 		}
 		item, text, err := cl.file(ctx, cl.username, st.Path)
-		a.record(err)
+		a.noteOutcome(cl, err)
 		if err != nil {
 			return nil, err
 		}
@@ -228,7 +228,7 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.searchHint})
 	} else {
 		items, err := cl.search(ctx, cl.username, clean.Query)
-		a.record(err)
+		a.noteOutcome(cl, err)
 		if err != nil {
 			return nil, err
 		}

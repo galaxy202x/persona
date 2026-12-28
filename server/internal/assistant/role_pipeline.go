@@ -566,6 +566,7 @@ func (s *Service) rolePipelineRouteHost() rolepipeline.RouteHost {
 	h := rolepipeline.NewRouteHost()
 	h.HandleTodoAndTaskFn = s.handleTodoAndTask
 	h.HandleFn = s.handle
+	h.HandleTaskFn = s.handleTask
 	h.FullRoleFn = fullRole
 	h.EnabledFn = s.rolePipelineOn
 	h.LoadFn = s.loadRolePipeline

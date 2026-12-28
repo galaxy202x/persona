@@ -62,10 +62,8 @@ func TestTTSRealSynthesisE2E(t *testing.T) {
 	})
 
 	pl := testPlugin(t, Config{
-		Providers:       []Provider{{ID: "rt-tts-e2e", Dialect: "live", URL: up.url(), Models: []string{"m1"}, InputRate: 16000}},
-		TTSURL:          ttsURL,
-		TTSModel:        "kokoro",
-		TTSDefaultVoice: enVoice,
+		Providers: []Provider{{ID: "rt-tts-e2e", Dialect: "live", URL: up.url(), Models: []string{"m1"}, InputRate: 16000,
+			TTSURL: ttsURL, TTSModel: "kokoro", TTSDefaultVoice: enVoice}},
 	}, hub.server(t))
 	e2eMemoKey := "rt-tts-e2e\x00" + up.url()
 	trMemos.Delete(e2eMemoKey)

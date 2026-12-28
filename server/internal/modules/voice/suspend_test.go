@@ -989,3 +989,60 @@ func TestInstructionsFit(t *testing.T) {
 		t.Fatalf("%d runes: %s", n, got)
 	}
 }
+
+// Pausing on hold must stop and clear pending delegation timers so an abandoned
+// delegation from the closed session never fires startTask while paused or after wake.
+func TestPauseOnHoldClearsPendingDelegationTimers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var logs syncBuf
+		pl := &Plugin{logger: log.New(&logs, "", 0)}
+		up := &recLink{left: -1}
+		c := &conversation{
+			pl: pl, ctx: ctx, cancel: cancel, version: 2, lang: "en",
+			p: &Provider{ID: "rt", Dialect: DialectLive, Tools: new(true)}, w: liveWire{},
+			up: up, ready: true, started: true,
+			out: make(chan outFrame, 64), wake: make(chan struct{}, 1),
+			delegations: map[string]int{}, pending: map[string]*time.Timer{}, unacked: map[string]*sentWords{},
+			target: &boundTarget{MachineID: "m", SessionID: "a1", Kind: "agent", Label: "Claude Code"},
+		}
+		c.runs = newTracker(c, nil)
+		c.gate.told(time.Now(), agentSent)
+
+		c.mu.Lock()
+		c.handleLocked(c.gen, event{kind: evDelegation, id: "dlg-hold-1", text: "deploy to prod"})
+		if len(c.pending) != 1 {
+			c.mu.Unlock()
+			t.Fatalf("expected 1 pending delegation timer, got %d", len(c.pending))
+		}
+		c.mu.Unlock()
+
+		c.holdFrame(true)
+
+		c.mu.Lock()
+		pendingAfterPause := len(c.pending)
+		state := c.sus.state
+		c.mu.Unlock()
+		if state != linkPaused {
+			t.Fatalf("state after hold = %q, want %q", state, linkPaused)
+		}
+		if pendingAfterPause != 0 {
+			t.Fatalf("pending timers after hold pause = %d, want 0", pendingAfterPause)
+		}
+
+		// Advance virtual time well past toolCallWait + gateWait and verify the cancelled timer never fires.
+		<-time.After(toolCallWait + gateWait + time.Second)
+		synctest.Wait()
+
+		c.mu.Lock()
+		queued := len(c.queue)
+		c.mu.Unlock()
+		if queued != 0 {
+			t.Fatalf("orphaned delegation fired during pause and queued %d item(s)", queued)
+		}
+		if strings.Contains(logs.String(), "no function call came") {
+			t.Fatalf("orphaned delegation timer fired after hold pause:\n%s", logs.String())
+		}
+	})
+}

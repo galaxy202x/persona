@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,11 +42,19 @@ type syncWorld struct {
 	linked    map[string][]map[string]string // linked tasks of a personal item
 	outcomes  map[string]string
 	hubWrites []string
+	hubBodies []map[string]any
+	hubReads  []string
 	hubLose   bool
 	hubLoseAt string // lose every answer to a write whose path holds this
 	hubDown   bool
 	untold    map[string]bool
 	noModule  bool // the hub's optional personal to-dos module is off: none of its routes exist
+	// New-contract variants for the fallback tests.
+	oldTasks     bool // the /api/v1/tasks twin is absent pre-handler
+	versionless  bool // /tasks and the personal collection answer without state_revision
+	noLedger     bool // the retired /api/v1/todos ledger is absent pre-handler
+	personalFail int  // non-zero: the personal collection answers this status
+	tasksFail    int  // non-zero: the task list answers this status
 
 	projects   map[string]*syncProject
 	directions map[string]*fakeDirection
@@ -157,10 +167,64 @@ func (w *syncWorld) todo(id, title string, over map[string]any) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	at := w.now.Format(time.RFC3339)
-	w.todos[id] = map[string]any{"id": id, "title": title, "notes": "", "created_at": at, "updated_at": at, "done_at": nil, "item_type": "personal", "owner_requested": true}
+	w.todos[id] = map[string]any{"id": id, "title": title, "notes": "", "created_at": at, "updated_at": at, "done_at": nil, "item_type": "personal", "owner_requested": true, "state_revision": 1.0}
 	for k, v := range over {
 		w.todos[id][k] = v
 	}
+}
+
+// taskRows reports the IDs the Core Task collection lists on this hub. With the personal module
+// loaded it is the rows carrying task work; with the module off the Core list also carries the
+// checklist rows, matching the server's ListedTaskRow fallback.
+func (w *syncWorld) isTaskRow(row map[string]any) bool {
+	if s, _ := row["item_type"].(string); s == "task" {
+		return true
+	}
+	for _, key := range []string{"agents", "plan_id", "origin", "part_of", "after", "external_run", "kind"} {
+		if v, ok := row[key]; ok && v != nil {
+			if arr, isArr := v.([]any); isArr && len(arr) == 0 {
+				continue
+			}
+			if s, isStr := v.(string); isStr && s == "" {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (w *syncWorld) callsContaining(sub string) (n int) {
+	w.edit(func() {
+		for _, c := range append(append([]string{}, w.hubReads...), w.hubWrites...) {
+			if strings.Contains(c, sub) {
+				n++
+			}
+		}
+	})
+	return n
+}
+
+func (w *syncWorld) readsContaining(sub string) []string {
+	var out []string
+	w.edit(func() {
+		for _, c := range w.hubReads {
+			if strings.Contains(c, sub) {
+				out = append(out, c)
+			}
+		}
+	})
+	return out
+}
+
+func (w *syncWorld) lastWriteBody() map[string]any {
+	var body map[string]any
+	w.edit(func() {
+		if len(w.hubBodies) > 0 {
+			body = w.hubBodies[len(w.hubBodies)-1]
+		}
+	})
+	return body
 }
 
 func (w *syncWorld) edit(change func()) { w.mu.Lock(); defer w.mu.Unlock(); change() }
@@ -452,6 +516,9 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.hubWrites = append(w.hubWrites, r.Method+" "+r.URL.Path)
+		w.hubBodies = append(w.hubBodies, body)
+	} else {
+		w.hubReads = append(w.hubReads, r.Method+" "+r.URL.Path)
 	}
 	answer := func(v any) {
 		if r.Method != http.MethodGet && (w.hubLose || w.hubLoseAt != "" && strings.Contains(r.URL.Path, w.hubLoseAt)) {
@@ -461,14 +528,43 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(rw).Encode(v)
 	}
+	revisionOf := func(id string) float64 {
+		if v, ok := w.todos[id]["state_revision"].(float64); ok {
+			return v
+		}
+		return 0
+	}
 	item := func(id string) map[string]any {
 		row := w.todos[id]
-		out := map[string]any{"id": id, "title": row["title"], "created_at": row["created_at"], "updated_at": row["updated_at"]}
+		out := map[string]any{}
+		for k, v := range row {
+			out[k] = v
+		}
+		out["id"] = id
+		out["title"] = row["title"]
+		out["created_at"] = row["created_at"]
+		out["updated_at"] = row["updated_at"]
 		if l := w.linked[id]; l != nil {
 			out["linked_tasks"] = l
 		}
 		if h := row["handoffs"]; h != nil {
 			out["handoffs"] = h
+		}
+		if w.versionless {
+			delete(out, "state_revision")
+		} else {
+			out["state_revision"] = revisionOf(id)
+		}
+		return out
+	}
+	taskView := func(id string) map[string]any {
+		out := item(id)
+		out["phase"] = taskPhase(w.todos[id])
+		if se, _ := w.todos[id]["start_error"].(string); se != "" {
+			out["failed_start_superseded"] = false
+		}
+		if revisionOf(id) == 0 { // the task summary omits zero, the checklist does not
+			delete(out, "state_revision")
 		}
 		return out
 	}
@@ -482,6 +578,82 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 		path = "/api/v1/modules/personal-todos/from-source" // the core route of the same command
 	}
 	switch {
+	case r.Method == http.MethodGet && path == "/api/v1/tasks":
+		if w.oldTasks {
+			http.NotFound(rw, r) // the net/http fallback shape: no JSON object
+			return
+		}
+		if w.tasksFail != 0 {
+			fail(w.tasksFail, "synthetic")
+			return
+		}
+		untoldTask := false
+		for id, row := range w.todos {
+			if w.untold[id] && (w.noModule || w.isTaskRow(row)) {
+				untoldTask = true
+			}
+		}
+		if untoldTask {
+			fail(http.StatusServiceUnavailable, "todo_not_told_yet")
+			return
+		}
+		filter := r.URL.Query().Get("filter")
+		limit := 200
+		if v := r.URL.Query().Get("limit"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 200 {
+				limit = n
+			}
+		}
+		offset := 0
+		if c := r.URL.Query().Get("cursor"); c != "" {
+			if n, err := strconv.Atoi(c); err == nil && n >= 0 {
+				offset = n
+			}
+		}
+		matched := []map[string]any{}
+		for id, row := range w.todos {
+			if !w.noModule && !w.isTaskRow(row) {
+				continue
+			}
+			phase := taskPhase(row)
+			closed := phase == "done" || phase == "cancelled"
+			if filter == "active" && closed || filter == "closed" && !closed {
+				continue
+			}
+			view := taskView(id)
+			delete(view, "notes") // only the detail has them
+			matched = append(matched, view)
+		}
+		slices.SortFunc(matched, func(a, b map[string]any) int {
+			ta, _ := a["updated_at"].(string)
+			tb, _ := b["updated_at"].(string)
+			if ta != tb {
+				if ta > tb {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a["id"].(string), b["id"].(string))
+		})
+		next := ""
+		end := min(offset+limit, len(matched))
+		page := matched[offset:end]
+		if end < len(matched) {
+			next = strconv.Itoa(end)
+		}
+		answer(map[string]any{"tasks": page, "counts": map[string]int{"open": 0, "closed": 0}, "next_cursor": next})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/tasks/"):
+		id := strings.TrimPrefix(path, "/api/v1/tasks/")
+		row := w.todos[id]
+		if w.untold[id] {
+			fail(http.StatusServiceUnavailable, "todo_not_told_yet")
+		} else if row != nil && (w.noModule || w.isTaskRow(row)) {
+			answer(map[string]any{"task": taskView(id)})
+		} else {
+			fail(http.StatusNotFound, "task_not_found")
+		}
+	case w.noLedger && strings.HasPrefix(path, "/api/v1/todos"):
+		http.NotFound(rw, r)
 	case r.Method == http.MethodGet && path == "/api/v1/todos":
 		rows := []any{}
 		for id, row := range w.todos {
@@ -491,9 +663,19 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 		}
 		answer(map[string]any{"todos": rows, "partial": len(w.untold) > 0})
 	case r.Method == http.MethodGet && path == items:
+		if w.personalFail != 0 {
+			fail(w.personalFail, "synthetic")
+			return
+		}
+		for id, row := range w.todos {
+			if w.untold[id] && row["item_type"] == "personal" {
+				fail(http.StatusServiceUnavailable, "todo_not_told_yet")
+				return
+			}
+		}
 		rows := []any{}
 		for id, row := range w.todos {
-			if row["item_type"] == "personal" {
+			if row["item_type"] == "personal" && !w.untold[id] {
 				rows = append(rows, item(id))
 			}
 		}
@@ -510,8 +692,13 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 		d := &fakeDirection{ID: fmt.Sprintf("dir_new%d", len(w.directions)), Name: body["name"].(string), Project: body["project"].(string), External: true}
 		w.directions[d.ID] = d
 		answer(map[string]any{"leader": d})
-	case r.Method == http.MethodPatch && strings.HasPrefix(path, "/api/v1/todos/"):
-		row := w.todos[strings.TrimPrefix(path, "/api/v1/todos/")]
+	case r.Method == http.MethodPatch && (strings.HasPrefix(path, "/api/v1/todos/") || strings.HasPrefix(path, "/api/v1/tasks/")):
+		id := path[strings.LastIndex(path, "/")+1:]
+		row := w.todos[id]
+		if row == nil {
+			fail(http.StatusNotFound, "task_not_found")
+			return
+		}
 		if _, moves := body["direction_id"]; moves && w.noMove {
 			fail(http.StatusBadRequest, "invalid_request")
 			return
@@ -536,7 +723,7 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 		if kind, ok := body["item_type"]; ok {
 			row["stored_type"] = kind // the lists show a derived type where none is stored
 		}
-		answer(map[string]any{"todo": row})
+		answer(map[string]any{"todo": row, "task": row})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/todos/"):
 		id := strings.TrimPrefix(path, "/api/v1/todos/")
 		if w.untold[id] {
@@ -557,7 +744,7 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 			id = fmt.Sprintf("todo_from_%d", len(w.sources)+1)
 			w.sources[key] = id
 			at := w.now.Format(time.RFC3339)
-			w.todos[id] = map[string]any{"id": id, "title": body["title"], "notes": body["notes"], "created_at": at, "updated_at": at, "item_type": "personal"}
+			w.todos[id] = map[string]any{"id": id, "title": body["title"], "notes": body["notes"], "created_at": at, "updated_at": at, "item_type": "personal", "state_revision": 0.0}
 		}
 		answer(map[string]any{"todo_id": id, "created": !had})
 	case r.Method == http.MethodPatch && strings.HasPrefix(path, items+"/"):
@@ -583,4 +770,18 @@ func (w *syncWorld) serveHub(rw http.ResponseWriter, r *http.Request) {
 	default:
 		fail(http.StatusForbidden, "permission_denied")
 	}
+}
+
+// taskPhase mirrors the Core list projection the extension reads status from.
+func taskPhase(row map[string]any) string {
+	if row["cancelled_at"] != nil || row["done_by"] == "cancelled" {
+		return "cancelled"
+	}
+	if row["done_at"] != nil {
+		if se, _ := row["start_error"].(string); se != "" {
+			return "idle"
+		}
+		return "done"
+	}
+	return "idle"
 }

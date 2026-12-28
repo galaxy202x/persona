@@ -724,3 +724,94 @@ it("keeps a saved node adapter repository viewable, editable and unbindable whil
   await answer(removal, { manager: "assistant", receipt: "synthetic-node-undo" });
   expect(text()).toContain("No repositories bound");
 });
+
+it("resets dialogs, clears stuck busy state, and reloads when manager changes without remounting", async () => {
+  const renderUnkeyed = async (manager: string) =>
+    act(async () => root.render(<><Repositories manager={manager} owner={credentialOwner()} /><Toasts /></>));
+
+  await renderUnkeyed("assistant");
+  await click("Manage repositories");
+  await answer(pending(CATALOG), { manager: "assistant", catalog_revision: 0, repositories: [binding] });
+  await answer(pending(PROVIDERS), { manager: "assistant", providers: builtins });
+  expect(text()).toContain(binding.purpose);
+
+  // Open Bind dialog and start a save on "assistant" (leave it in flight).
+  await click("Bind repository");
+  await input("Repository URL", "https://github.com/example/pending");
+  await click("Check existence and save");
+  const inFlightSave = pending(LIST, "POST");
+  expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeTruthy();
+
+  // Switch manager prop in place (as AssistantSettings renders <Repositories manager={manager} /> without a key).
+  await renderUnkeyed("work");
+
+  // Previous manager's dialog and rows must close/clear immediately, and the new manager must fetch its own catalog.
+  expect(document.querySelector('[role="dialog"][aria-modal="true"]')).toBeNull();
+  expect(text()).not.toContain(binding.purpose);
+
+  const workCatalog = pending(CATALOG);
+  expect(workCatalog).toBeTruthy();
+  expect(new Headers(workCatalog.init.headers).get("X-Persona-Manager")).toBe("work");
+  await answer(workCatalog, { manager: "work", catalog_revision: 0, repositories: [] });
+  expect(text()).toContain("No repositories bound");
+
+  // Bind button must not remain permanently disabled from the previous manager's in-flight save.
+  expect(button("Bind repository").disabled).toBe(false);
+
+  // Late completion from the previous manager must not overwrite or toast on "work".
+  const savedBefore = text().split("Repository saved").length;
+  await answer(inFlightSave, { manager: "assistant", repository: binding });
+  expect(text()).not.toContain(binding.purpose);
+  expect(text().split("Repository saved").length).toBe(savedBefore);
+});
+
+it("prevents duplicate destructive mirror delete and sync requests on rapid double-click before re-render", async () => {
+  Object.assign(getState(), { machines: [{ id: "m-work", name: "Work Mac", online: true }] });
+  const mirrorRecord = {
+    machine_id: "m-work",
+    repo_id: binding.id,
+    enabled: true,
+    auto_sync: true,
+    manual_only: false,
+    sync_interval_minutes: 30,
+    disk_bytes: 128_000_000,
+    consecutive_failures: 0,
+  };
+
+  await render();
+  await click("Manage repositories");
+  await answer(pending(CATALOG), { manager: "assistant", catalog_revision: 0, repositories: [binding] });
+  await answer(pending(PROVIDERS), { manager: "assistant", providers: builtins });
+  await answer(pending(MIRROR_DEFAULTS), { manager: "assistant", mode: "on_demand", sync_interval_minutes: 30 });
+  await answer(pending(MIRRORS), { manager: "assistant", mirrors: [mirrorRecord] });
+
+  // Open the mirror section for repo_sample.
+  const toggleBtn = document.querySelector<HTMLButtonElement>(`[data-repository="${binding.id}"] button[aria-expanded]`)!;
+  expect(toggleBtn).toBeTruthy();
+  await act(async () => { toggleBtn.click(); });
+
+  // Rapid double-click Sync before React re-renders must issue only one sync POST.
+  const syncBtn = document.querySelector<HTMLButtonElement>('[data-mirror-sync="m-work"]')!;
+  expect(syncBtn).toBeTruthy();
+  act(() => {
+    syncBtn.click();
+    syncBtn.click();
+  });
+  const syncCalls = calls.filter((c) => c.path.includes("/sync") && c.init.method === "POST");
+  expect(syncCalls).toHaveLength(1);
+  await answer(syncCalls[0], { manager: "assistant", mirror: mirrorRecord });
+
+  // Open Delete mirror cache dialog, then rapid double-click Confirm before re-render -> only one DELETE.
+  const clearBtn = document.querySelector<HTMLButtonElement>('[data-mirror-clear="m-work"]')!;
+  expect(clearBtn).toBeTruthy();
+  await act(async () => { clearBtn.click(); });
+  const dialogBtns = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-modal="true"] button')];
+  const confirmDeleteBtn = dialogBtns[dialogBtns.length - 1]!;
+  act(() => {
+    confirmDeleteBtn.click();
+    confirmDeleteBtn.click();
+  });
+  const deleteCalls = calls.filter((c) => c.path.includes("/mirrors/") && c.init.method === "DELETE");
+  expect(deleteCalls).toHaveLength(1);
+  await answer(deleteCalls[0], { manager: "assistant", outcome: "cache_deleted", removed: true, freed_bytes: 128_000_000 });
+});

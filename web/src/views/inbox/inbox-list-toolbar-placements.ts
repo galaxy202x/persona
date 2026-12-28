@@ -112,8 +112,7 @@ export function projectInboxListToolbar(
 
   // Inbox list toolbar has no More/overflow menu on Web, so region limits never remove controls.
   const visible = rawVisible;
-  const visibleSet = new Set<InboxListToolbarEntryID>(visible);
-  const isShown = (id: InboxListToolbarEntryID) => (adoptedIds.has(id) ? visibleSet.has(id) : true);
+  const visibility = new Map(resolved.entries.map((entry) => [entry.id, entry.visibility]));
 
   const listOrder = visible.filter((id): id is InboxListControlID => LIST_CONTROL_IDS.has(id));
   for (const id of BUNDLED_LIST_ORDER) {
@@ -125,12 +124,12 @@ export function projectInboxListToolbar(
   return {
     visible,
     listOrder,
-    showFilters: isShown(INBOX_FILTERS),
-    showSearch: isShown(INBOX_SEARCH),
-    showFolders: isShown(INBOX_FOLDERS),
-    showSourceScopes: isShown(INBOX_SOURCE_SCOPES),
-    showHistory: isShown(INBOX_HISTORY),
-    showHistoryRefresh: isShown(INBOX_HISTORY_REFRESH),
-    showSelectionActions: isShown(INBOX_SELECTION_ACTIONS),
+    showFilters: (visibility.get(INBOX_FILTERS) ?? "pinned") === "pinned",
+    showSearch: (visibility.get(INBOX_SEARCH) ?? "pinned") === "pinned",
+    showFolders: (visibility.get(INBOX_FOLDERS) ?? "pinned") === "pinned",
+    showSourceScopes: (visibility.get(INBOX_SOURCE_SCOPES) ?? "pinned") === "pinned",
+    showHistory: (visibility.get(INBOX_HISTORY) ?? "pinned") === "pinned",
+    showHistoryRefresh: (visibility.get(INBOX_HISTORY_REFRESH) ?? "pinned") === "pinned",
+    showSelectionActions: (visibility.get(INBOX_SELECTION_ACTIONS) ?? "pinned") === "pinned",
   };
 }

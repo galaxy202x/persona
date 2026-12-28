@@ -50,10 +50,7 @@ func orcaCodexNode(t *testing.T, launcher string) (*Node, *orcarttest.Fake, *fak
 	o.SetTerminals(orcarttest.Terminal("term_old", "tabOld", "leafOld", "wt-proj", cwd, "refs/heads/main", "zsh", ""))
 	n.state.put(startThread, sessionState{Launcher: launcher, Cwd: cwd, Pane: "orca:tabOld:leafOld", StartedAt: time.Now().Add(-time.Hour)})
 	n.mu.Lock()
-	if n.lastPanes == nil {
-		n.lastPanes = map[string]string{}
-	}
-	n.lastPanes[startThread] = "orca:tabOld:leafOld"
+	seedLastPanesLocked(n, map[string]string{startThread: "orca:tabOld:leafOld"})
 	n.mu.Unlock()
 	return n, o, procs, cwd
 }

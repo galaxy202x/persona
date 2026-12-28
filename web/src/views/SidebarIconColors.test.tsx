@@ -78,8 +78,6 @@ afterEach(() => {
 
 describe("Monochrome (the default)", () => {
   it("draws the sidebar's page list as before: the quiet ink, the open one's ink, no style", async () => {
-    // the pages used now and then are under More explicitly (#45073 lists them by default), so the More icon checks
-    for (const key of Object.values(MENU_PAGES)) setPageShown(key, false);
     act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     // the built-in pages' rows and the extensions' alike

@@ -596,6 +596,9 @@ extension AppModel {
 
     /// Flushes any coalesced draft, quote, or comment persistence before leaving the foreground or terminating.
     func flushDraftCaches() {
+        #if os(iOS)
+        phoneChats.starterWriter.flush()
+        #endif
         draftWriter.flush()
         contextWriter.flush()
         commentWriter.flush()

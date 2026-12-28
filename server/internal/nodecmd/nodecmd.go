@@ -6,10 +6,8 @@
 package nodecmd
 
 import (
-	_ "github.com/nwverse/persona/server/internal/modules/all/node" // the modules that run on the node (Provider seams)
 	// A command started in a folder that does not answer: `tool` goes on from "/", the rest goes back to the folder
 	// (internal/startdir moves it before Go's os package would wait for the folder; settle decides once os has started).
-	_ "github.com/nwverse/persona/server/internal/startdir/settle"
 
 	"context"
 	"encoding/json"
@@ -26,7 +24,9 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/mcpserver"
+	_ "github.com/nwverse/persona/server/internal/modules/all/node" // the modules that run on the node (Provider seams)
 	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/node/machineops"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/nodeclient"
@@ -38,6 +38,7 @@ import (
 	"github.com/nwverse/persona/server/internal/procs"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 	"github.com/nwverse/persona/server/internal/scriptcli"
+	_ "github.com/nwverse/persona/server/internal/startdir/settle"
 	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/toolcli"
 	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
@@ -130,7 +131,7 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		return true, runAgy(stop, rest)
 	case nodeclient.CodexBoundaryCommand:
 		nodeclient.RunCodexBoundary(ctx, rest, os.Stdin, os.Stdout)
-	case node.CodexHookCommand:
+	case codexhooks.Command:
 		node.RunCodexHook(ctx, rest, os.Stdin, os.Getenv)
 	case "launch": // a launcher kept in Settings › Models: its settings from the local node, then claude (docs/integrations/launchers.md)
 		ticket, rest, err := launchTicket(rest) // --ticket: a hand-off's values too (node/secretenv.go)

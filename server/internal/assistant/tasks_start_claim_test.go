@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // One start at a time per to-do (#10365): since todo_id takes up a failed start, a plan waiting on one sits beside the
 // failed row's Retry and "Use <launcher> instead", and task_retry may act on the same start. A Retry, task_retry and a
-// plan taking the to-do over share one claim (claimTaskStart), so whichever comes first is the one start; the others
+// plan taking the to-do over share one claim (StartClaims.Claim), so whichever comes first is the one start; the others
 // start nothing and say so when they asked for a launcher. Machine and launcher names are placeholders.
 
 // waitingTodoIDPlan plans, from conv1, a task on to-do id that waits for the owner's Start (not read-only), and
@@ -88,7 +89,7 @@ func TestTodoIDPlanWhileARetryIsStarting(t *testing.T) {
 	if err := <-retried; err != nil {
 		t.Fatal(err)
 	}
-	if !s.taskStartOnWay(todo.ID) || todoNow(s, todo.ID).DoneAt != nil {
+	if !s.tasks.starts.TaskStartOnWay(todo.ID) || todoNow(s, todo.ID).DoneAt != nil {
 		t.Fatalf("the Retry is not on its way: %+v", todoNow(s, todo.ID))
 	}
 	// Planned while it was still a failed start, the waiting plan is refused only now, and at plan time too.
@@ -123,7 +124,7 @@ func TestRetryWhileATodoIDPlanIsStarting(t *testing.T) {
 	if p := startPlanBounded(t, s, plan); p.Tasks[0].Error != "" {
 		t.Fatalf("the plan's task: %+v", p.Tasks[0])
 	}
-	if !s.taskStartOnWay(todo.ID) {
+	if !s.tasks.starts.TaskStartOnWay(todo.ID) {
 		t.Fatal("the plan taking the to-do over does not hold its start")
 	}
 	if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
@@ -137,7 +138,7 @@ func TestRetryWhileATodoIDPlanIsStarting(t *testing.T) {
 		t.Fatalf("%d starts before the held start went on", n)
 	}
 	release()
-	waitFor(t, "the starts to end", func() bool { return s.taskStarting.Load() == 0 && !s.taskStartOnWay(todo.ID) })
+	waitFor(t, "the starts to end", func() bool { return s.taskStarting.Load() == 0 && !s.tasks.starts.TaskStartOnWay(todo.ID) })
 	if n := len(startsOf(f)); n != 2 {
 		t.Fatalf("%d starts, want the failed one and the plan's", n)
 	}
@@ -175,7 +176,7 @@ func TestToolTaskRetryWhileAnotherStartIsOnItsWay(t *testing.T) {
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MachineID = "server" })
 	todo, _ := failOnWork(t, s, f, terminalRefusal(proto.CodeLauncherMissing, "work"))
-	st, ok := s.claimTaskStart(todo.ID) // another start on its way
+	st, ok := s.tasks.starts.Claim(todo.ID) // another start on its way
 	if !ok {
 		t.Fatal("claimed already")
 	}
@@ -195,11 +196,21 @@ func TestToolTaskRetryWhileAnotherStartIsOnItsWay(t *testing.T) {
 	if text, _ := body["error"].(string); status != 409 || !strings.Contains(text, "没有改用 claude 启动") {
 		t.Fatalf("Use claude instead while a start is on its way: %d %v", status, body)
 	}
-	s.endTaskStart(todo.ID, st, proto.Session{})
+	s.tasks.starts.Finish(st, proto.Session{}, false)
 	if n := len(startsOf(f)); n != 1 {
 		t.Fatalf("%d starts", n)
 	}
 	if _, err := s.reusableTodo(ctx, "conv1", todo.ID, false); err != nil {
 		t.Fatalf("todo_id once that start ended: %v", err)
+	}
+}
+
+func TestSynchronousWorkspaceStartRefusal(t *testing.T) {
+	s, f, d := admissionHub(t)
+	busyHealthy(d)
+	f.setFailStart(&rpc.Error{Code: proto.CodeWorkspaceStartInFlight, Message: "workspace start in flight"})
+	p, todo := queuedStart(t, s, "busy")
+	if todo.DoneAt == nil || p.Tasks[0].ErrorCode != proto.CodeWorkspaceStartInFlight || s.taskStartInFlight(todo.ID) {
+		t.Fatalf("synchronous refusal left task %s in flight or unsettled: %+v", todo.ID, p.Tasks[0])
 	}
 }

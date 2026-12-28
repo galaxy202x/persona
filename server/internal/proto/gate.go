@@ -65,6 +65,12 @@ func (m CommandGateMode) Valid() bool {
 	}
 }
 
+// ReadOnlyCLIRule defines an operator-verified read-only CLI query prefix and any mandatory read-only flags.
+type ReadOnlyCLIRule struct {
+	Prefix        []string `json:"prefix"`
+	RequiredFlags []string `json:"required_flags,omitempty"`
+}
+
 // CommandGatePolicy holds opt-in, file-only operator overrides for the assistant's Bash command gate.
 // Every flag defaults to false, Mode defaults to "" (same as "default"), TrustedCLIs defaults to empty,
 // and Rules defaults to empty (strictest behavior). Hard redlines (credential paths, explicit deny/confirm
@@ -81,6 +87,8 @@ type CommandGatePolicy struct {
 	Rules []CommandGateRule `json:"rules,omitempty"`
 	// ReadOnlyCLIPrefixes lists operator-verified CLI queries for read-only dispatch.
 	ReadOnlyCLIPrefixes [][]string `json:"readonly_cli_prefixes,omitempty"`
+	// ReadOnlyCLIRules lists operator-verified CLI queries with optional required read-only flags.
+	ReadOnlyCLIRules []ReadOnlyCLIRule `json:"readonly_cli_rules,omitempty"`
 }
 
 // AssistantLark is what the assistant's machine needs to gate its skills' Feishu commands: the write gate's extra

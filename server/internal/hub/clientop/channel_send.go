@@ -9,7 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -71,28 +70,24 @@ func BeginChannelSend(ctx context.Context, store channelStore, id, machine, sess
 // Only definitive negative evidence authorizes reclaim. A transport error
 // with an unrecognized code does not establish whether the node wrote input.
 func channelOutcome(err error) string {
+	switch apierr.ClassifyDeliveryError(err) {
+	case apierr.DeliveryNotReachedTransient:
+		return ""
+	case apierr.DeliveryInDoubt:
+		return db.SendStateUnknown
+	}
 	if state := SendOutcome(err); state != "" {
 		return state
 	}
 	var re *rpc.Error
 	if errors.As(err, &re) {
-		var reply proto.SessionSendReceipt
-		if len(re.Data) != 0 && json.Unmarshal(re.Data, &reply) != nil {
-			return db.SendStateUnknown
-		}
-		if reply.OK || reply.Queued || reply.Held || reply.Waits || reply.Compact {
-			return db.SendStateUnknown
-		}
-		switch reply.Delivered {
-		case "none":
+		// The classifier has already ruled out malformed and positive receipts.
+		if parseDeliveryMeta(re).Delivered == "none" {
 			return ""
-		case "":
-			switch re.Code {
-			case proto.CodeAgentStopped, "dialog_open", "input_draft", "not_delivered", nodeproto.CodeRestarting:
-				return ""
-			}
-		default:
-			return db.SendStateUnknown
+		}
+		switch re.Code {
+		case proto.CodeAgentStopped, "dialog_open", "input_draft", "not_delivered":
+			return ""
 		}
 	}
 	if errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) || errors.Is(err, apierr.ErrOffline) {

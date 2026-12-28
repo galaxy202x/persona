@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -33,30 +34,6 @@ func TestRunnerRuntimeOfCoversExternalAdapters(t *testing.T) {
 		}
 		if _, external := rt.(externalRunner); external != (want && name != runnerRuntimeClaude) {
 			t.Errorf("runnerRuntimeOf(%q) = %T", name, rt)
-		}
-	}
-}
-
-func TestAgyCompanionStateRoundTripsAndRefusesOthers(t *testing.T) {
-	blob, err := agyCompanionState{Instance: "agy-node-1", Socket: "/run/runtime.sock", AgyBin: "/opt/agy", PackageHash: "abc"}.encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := decodeAgyCompanionState(blob)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Schema != agyCompanionStateSchema || got.Instance != "agy-node-1" || got.Socket != "/run/runtime.sock" ||
-		got.AgyBin != "/opt/agy" || got.PackageHash != "abc" {
-		t.Fatalf("decoded %+v", got)
-	}
-	for name, blob := range map[string]string{
-		"not json":       "{",
-		"another schema": `{"schema":"persona.agy-companion/v0","instance":"agy-node-1"}`,
-		"no instance":    `{"schema":"` + agyCompanionStateSchema + `"}`,
-	} {
-		if _, err := decodeAgyCompanionState([]byte(blob)); err == nil {
-			t.Errorf("%s: decoded", name)
 		}
 	}
 }
@@ -257,7 +234,7 @@ func TestAgyCompanionOutlivesTheNodeProcessAndIsTakenOver(t *testing.T) {
 	if string(e.Conv) != conv || !e.Companion || e.Runtime != agyCompanionRuntime || e.ChildPID < 2 {
 		t.Fatalf("companion entry %+v", e)
 	}
-	state, err := decodeAgyCompanionState(e.AdapterBlob)
+	state, err := agy.DecodeCompanionState(e.AdapterBlob)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +318,7 @@ func TestAgyCompanionOutlivesTheNodeProcessAndIsTakenOver(t *testing.T) {
 
 // A take over that finds no bridge to give the companion to fails, and the caller releases it.
 func TestRestoreAgyCompanionWithoutABridgeFails(t *testing.T) {
-	blob, err := agyCompanionState{Instance: "agy-node-1"}.encode()
+	blob, err := agy.CompanionState{Instance: "agy-node-1"}.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}

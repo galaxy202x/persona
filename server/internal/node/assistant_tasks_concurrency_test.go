@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 func TestCodexTaskSyncTimeoutReleasesWaiters(t *testing.T) {
@@ -27,11 +28,11 @@ func TestCodexTaskSyncTimeoutReleasesWaiters(t *testing.T) {
 		nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/list")
 		select {
 		case <-done:
-		case <-time.After(codexTaskSyncTimeout + time.Second):
+		case <-time.After(nodeassistant.TaskSyncTimeout + time.Second):
 			t.Fatal("an unanswered list left task sync blocked")
 		}
-		if elapsed := time.Since(started); elapsed != codexTaskSyncTimeout {
-			t.Fatalf("task sync finished after %s, want %s", elapsed, codexTaskSyncTimeout)
+		if elapsed := time.Since(started); elapsed != nodeassistant.TaskSyncTimeout {
+			t.Fatalf("task sync finished after %s, want %s", elapsed, nodeassistant.TaskSyncTimeout)
 		}
 		assertCodexTaskInventory(t, n, p, hub, []string{"watch CI"}, false, 1)
 		if p.tasksSyncDone != nil {
@@ -81,7 +82,7 @@ func TestPersistModesPreservesConcurrentCodexTasks(t *testing.T) {
 		close(done)
 	}()
 	waitForTaskGoroutine(t, "sync.Mutex.Lock", "node.(*Node).persistModes(")
-	n.state.updatePersistLocked(p.id, backgroundTaskState(p, want))
+	n.state.setAssistantTasksPersistLocked(p.launch(p.id), want)
 	release()
 	awaitCodexTaskSync(t, done)
 	st, exists := n.state.get(p.id)
@@ -93,6 +94,22 @@ func TestPersistModesPreservesConcurrentCodexTasks(t *testing.T) {
 		if !slices.Equal(row.Tasks, want) || row.AppMode != "plan" || !row.AppModeExplicit || row.AppEffort != "high" {
 			t.Fatalf("concurrent mode and task writes did not merge: tasks=%v mode=%q explicit=%t effort=%q",
 				row.Tasks, row.AppMode, row.AppModeExplicit, row.AppEffort)
+		}
+	}
+}
+
+// Lists reach the record in the order the process took them: a list written after a later one would bring its tasks back.
+func TestTheRecordKeepsTheListTheProcessTookLast(t *testing.T) {
+	n := assistantNode(t)
+	p, _, _, hub := installCodexTaskFixture(t, n)
+	for round := range 2000 {
+		var reports sync.WaitGroup
+		for _, raw := range []string{`[]`, `[{"description":"watch CI"}]`, `[{"description":"build"}]`} {
+			reports.Go(func() { _, _, _ = p.recordBackgroundTasksChanged(n, json.RawMessage(raw)) })
+		}
+		reports.Wait()
+		if st, _ := n.state.get(p.id); !slices.Equal(st.Tasks, p.tasks) || !slices.Equal(hub[p.id].Tasks, p.tasks) {
+			t.Fatalf("round %d: the process has %q, its record %q, the hub %q", round, p.tasks, st.Tasks, hub[p.id].Tasks)
 		}
 	}
 }
@@ -183,12 +200,12 @@ func TestCodexOrdinaryRestartWaitsAndRechecksTaskInventory(t *testing.T) {
 	t.Run("checks evidence again at detach", func(t *testing.T) {
 		n := codexTestNode(t)
 		p, conn, _, _ := installCodexTaskFixture(t, n)
-		conn.commitTaskSync(0, []string{}, nil)
-		_, revision, err := p.observedUpdateTasks()
+		nodeassistant.CommitTaskSync(w12ConnDeps(conn), 0, []string{}, nil)
+		_, revision, err := nodeassistant.ObservedUpdateTasks(w12ProcDeps(p))
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn.commitTaskSync(revision, []string{}, nil)
+		nodeassistant.CommitTaskSync(w12ConnDeps(conn), revision, []string{}, nil)
 		if n.detachAssistantForRestart(p, &revision, false) || codexTaskProcess(n, p.id) != p {
 			t.Fatal("ordinary restart accepted an obsolete empty revision")
 		}

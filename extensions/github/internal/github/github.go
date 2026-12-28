@@ -99,6 +99,9 @@ type Connector struct {
 	status    connector.Status
 	accountID int64
 	poke      chan struct{}
+	// scopeChanged, when set by the serve layer, tells the hub to refresh actions
+	// after the OAuth scopes (and thus write capability) changed.
+	scopeChanged func()
 	// authGen increments when the sign-in changes so in-flight polls/fetches from a previous account
 	// cannot resurrect tokens or repopulate caches.
 	authGen uint64
@@ -485,12 +488,18 @@ func (c *Connector) check(ctx context.Context) {
 			c.clearRateStateLocked()
 			accountChanged = true
 		}
+		wasWrite := CanWrite(c.scopes, c.scopesKnown)
 		c.scopes, c.scopesKnown = scopesOf(h)
+		writeChanged := wasWrite != CanWrite(c.scopes, c.scopesKnown)
+		hook := c.scopeChanged
 		c.status = connector.Status{State: connector.StateOK, Account: user.Login, LastSync: time.Now().UTC(), LastEvent: c.status.LastEvent}
 		c.accountID = user.ID
 		c.mu.Unlock()
 		if accountChanged {
 			c.clearAccountCaches()
+		}
+		if writeChanged && hook != nil {
+			hook()
 		}
 		return
 	}

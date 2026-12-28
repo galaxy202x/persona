@@ -21,6 +21,8 @@ type forgetter interface {
 	ForgetClientOp(ctx context.Context, id string) error
 }
 
+var _ forgetter = (*db.DB)(nil)
+
 type reopener interface {
 	ReopenClientOp(ctx context.Context, id, state string) (bool, error)
 }

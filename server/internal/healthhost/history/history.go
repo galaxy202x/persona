@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -276,29 +278,56 @@ func parseQuery(r *http.Request, samples bool) (feedQuery, bool) {
 	return q, true
 }
 
-// ownerReader accepts only a full device credential (or an in-process request without a role). Answer-only,
-// read-only, scoped and extension credentials are refused even when they hold another Health scope.
-func ownerReader(r *http.Request) bool {
-	role, present, valid := assistantwire.SingleRoleHeader(r)
-	if !valid || r.Header.Get(assistantwire.ExtensionHeader) != "" {
-		return false
+// hasExtensionHeader reports whether any non-blank extension identity header is present.
+func hasExtensionHeader(r *http.Request) bool {
+	for _, value := range r.Header.Values(assistantwire.ExtensionHeader) {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
 	}
-	return !present || role == "full"
+	return false
 }
 
-// sampleReader mirrors the archive's reader boundary: a full credential, or a scoped device/extension whose hub
-// route authorization required health.archive.read. The manager never treats this as permission for intake or
-// strength because those handlers use ownerReader and are separate route patterns.
+// ownerReader accepts only a full device credential (or an in-process request without a role). Answer-only,
+// read-only, scoped and extension credentials are refused even when they hold another Health scope, and
+// hub-relayed requests without an authenticated role header never inherit in-process trust.
+func ownerReader(r *http.Request) bool {
+	role, present, valid := assistantwire.SingleRoleHeader(r)
+	if !valid || hasExtensionHeader(r) {
+		return false
+	}
+	if !present {
+		_, relayed := assistantwire.HTTPRelayPrincipalFromContext(r.Context())
+		return !relayed
+	}
+	return role == "full"
+}
+
+// sampleReader mirrors the archive's reader boundary: a full credential, or a hub-relayed scoped device/extension
+// whose route authorization holds health.archive.read. Direct un-relayed role headers cannot assert scoped/extension
+// grants, and hub-relayed requests without a role header never inherit in-process trust.
 func sampleReader(r *http.Request) bool {
 	role, present, valid := assistantwire.SingleRoleHeader(r)
 	if !valid {
 		return false
 	}
 	if !present {
-		return r.Header.Get(assistantwire.ExtensionHeader) == ""
+		_, relayed := assistantwire.HTTPRelayPrincipalFromContext(r.Context())
+		return !relayed && !hasExtensionHeader(r)
 	}
 	switch role {
-	case "full", "scoped", "extension":
+	case "full":
+		return !hasExtensionHeader(r)
+	case "scoped", "extension":
+		principal, relayed := assistantwire.HTTPRelayPrincipalFromContext(r.Context())
+		if !relayed {
+			return false
+		}
+		if principal.ScopesKnown {
+			return slices.Contains(principal.Scopes, extwire.ScopeHealthArchiveRead)
+		}
+		// Rolling upgrade from an older hub: it performed the same exact route-scope authorization before relay
+		// without forwarding the scope inventory.
 		return true
 	default:
 		return false

@@ -149,6 +149,7 @@ func Route(ctx context.Context, p RoutePort, b Binding, v channel.View, m channe
 	}
 	if machine, session, ok := p.ThreadBinding(b); ok {
 		if dID, dName, dok := p.DeviceName(ctx, machine); dok {
+			watchContext(ctx, dID)
 			sess, ok, err := p.ThreadSessionGet(ctx, dID, session)
 			if err != nil {
 				return Target{}, err

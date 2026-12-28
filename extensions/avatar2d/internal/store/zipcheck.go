@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,9 +39,9 @@ func endRecord(data []byte) (declared uint64, cdSize uint64, cdOffset uint64, lo
 
 	// ZIP64 end-of-central-directory locator immediately before the EOCD.
 	if pos >= 20 && bytes.Equal(tail[pos-20:pos-16], []byte("PK\x06\x07")) {
-		z64 := int64(binary.LittleEndian.Uint64(tail[pos-12 : pos-4]))
-		if z64 >= 0 && z64+56 <= int64(size) {
-			r64 := data[z64 : z64+56]
+		z64u := binary.LittleEndian.Uint64(tail[pos-12 : pos-4])
+		if z64u <= uint64(size) && uint64(size)-z64u >= 56 {
+			r64 := data[z64u : z64u+56]
 			if bytes.Equal(r64[:4], []byte("PK\x06\x06")) {
 				declared = binary.LittleEndian.Uint64(r64[32:40])
 				cdSize = binary.LittleEndian.Uint64(r64[40:48])
@@ -49,7 +50,7 @@ func endRecord(data []byte) (declared uint64, cdSize uint64, cdOffset uint64, lo
 			}
 		}
 		// Data prepended to the zip: the record sits right before its locator.
-		z64 = location - 20 - 56
+		z64 := location - 20 - 56
 		if z64 >= 0 && z64+56 <= int64(size) {
 			r64 := data[z64 : z64+56]
 			if bytes.Equal(r64[:4], []byte("PK\x06\x06")) {
@@ -74,14 +75,18 @@ func (s *Store) zipIndex(data []byte) (int, error) {
 			"got": declared, "limit": s.limits.Files,
 		}))
 	}
-	start := location - int64(sizeCD)
-	if start < 0 || sizeCD < 0 || start+int64(sizeCD) > int64(len(data)) {
+	if location < 0 || sizeCD > uint64(location) {
 		return 0, refuse(problem("not_zip", nil, nil))
 	}
-	if sizeCD > uint64(s.limits.ZipIndex) {
+	if s.limits.ZipIndex < 0 || sizeCD > uint64(s.limits.ZipIndex) {
+		got := int64(min(sizeCD, uint64(math.MaxInt64)))
 		return 0, refuse(problem("zip_index_too_big", nil, map[string]any{
-			"got": sizeText(int64(sizeCD)), "limit": sizeText(s.limits.ZipIndex),
+			"got": sizeText(got), "limit": sizeText(s.limits.ZipIndex),
 		}))
+	}
+	start := location - int64(sizeCD)
+	if start+int64(sizeCD) > int64(len(data)) {
+		return 0, refuse(problem("not_zip", nil, nil))
 	}
 	cd := data[start : start+int64(sizeCD)]
 	pos := 0
@@ -180,7 +185,8 @@ func (s *Store) extract(data []byte, d string) ([]string, error) {
 	var plan []zipPlan
 	fileKeys := map[string]string{}
 	dirKeys := map[string]bool{}
-	var total int64
+	var total uint64
+	var totalOverflow bool
 	for _, f := range infos {
 		segs, code := member(f)
 		if code != "" {
@@ -203,7 +209,12 @@ func (s *Store) extract(data []byte, d string) ([]string, error) {
 			continue
 		}
 		fileKeys[key] = f.Name
-		total += int64(f.UncompressedSize64)
+		if f.UncompressedSize64 > math.MaxUint64-total {
+			total = math.MaxUint64
+			totalOverflow = true
+		} else {
+			total += f.UncompressedSize64
+		}
 		plan = append(plan, zipPlan{file: f, segs: segs, rel: strings.Join(segs, "/")})
 	}
 	for key, name := range fileKeys {
@@ -222,15 +233,19 @@ func (s *Store) extract(data []byte, d string) ([]string, error) {
 			"got": len(plan), "limit": s.limits.Files,
 		}))
 	}
-	if total > s.limits.Unpacked {
+	if s.limits.Unpacked < 0 || totalOverflow || total > uint64(s.limits.Unpacked) {
+		got := int64(min(total, uint64(math.MaxInt64)))
 		return nil, refuse(problem("unpacked_too_big", nil, map[string]any{
-			"got": sizeText(total), "limit": sizeText(s.limits.Unpacked),
+			"got": sizeText(got), "limit": sizeText(s.limits.Unpacked),
 		}))
 	}
+	totalSigned := int64(total)
 	free, err := diskFree(d)
-	if err == nil && int64(free) < total+64*MiB {
+	need := total + 64*MiB
+	if err == nil && free < need {
+		freeSigned := int64(min(free, uint64(math.MaxInt64)))
 		return nil, refuse(problem("disk_full", nil, map[string]any{
-			"need": sizeText(total + 64*MiB), "free": sizeText(int64(free)),
+			"need": sizeText(totalSigned + 64*MiB), "free": sizeText(freeSigned),
 		}))
 	}
 

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -506,7 +507,7 @@ func TestUploadHardeningEdgeCases(t *testing.T) {
 
 	// 5. Taken-meanwhile regular file returns CodeExists (not ENOTDIR) on dest=path unpack.
 	takenZip := buildZip(t, [][2]string{{"pkg/", ""}, {"pkg/a.txt", "hi"}}, nil)
-	staging, _, _, err := unpackStaging(func() string {
+	staging, _, _, err := workspace.UnpackStaging(func() string {
 		f := filepath.Join(t.TempDir(), "t.zip")
 		if err := os.WriteFile(f, takenZip, 0o600); err != nil {
 			t.Fatal(err)
@@ -518,7 +519,7 @@ func TestUploadHardeningEdgeCases(t *testing.T) {
 	}
 	defer os.RemoveAll(staging)
 	makeFile(t, filepath.Join(home, "raced"), "already-a-file")
-	if _, err := placeUnpacked(staging, home, "raced", "", n.uploadPathCheck(true)); rpcCode(err) != proto.CodeExists {
+	if _, err := workspace.PlaceUnpacked(staging, home, "raced", "", n.uploadPathCheck(true)); rpcCode(err) != proto.CodeExists {
 		t.Fatalf("taken-meanwhile regular file = %v, want %s", err, proto.CodeExists)
 	}
 
@@ -538,7 +539,7 @@ func TestUploadHardeningEdgeCases(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"top/.claude./settings.json", "top/settings.json ", "top/sub./a.txt", "top/a:b", "top/CON", "top/NUL.txt", "top/COM9/a.txt"} {
-		if _, ok := zipEntryPathForOS(bad, true); ok {
+		if _, ok := workspace.ZipEntryPathForOS(bad, true); ok {
 			t.Errorf("zipEntryPathForOS(%q, true) = ok, want false", bad)
 		}
 	}
@@ -622,14 +623,14 @@ func TestUploadHardeningEdgeCases(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(mergeTarget, "mid")); err != nil {
 			t.Fatal(err)
 		}
-		if err := verifyMergeParents(mergeTarget, filepath.Join(mergeTarget, "mid", "leaf.txt")); rpcCode(err) != proto.CodeExists {
+		if err := workspace.VerifyMergeParents(mergeTarget, filepath.Join(mergeTarget, "mid", "leaf.txt")); rpcCode(err) != proto.CodeExists {
 			t.Fatalf("verifyMergeParents with symlinked intermediate dir = %v, want %s", err, proto.CodeExists)
 		}
 		symTarget := filepath.Join(home, "sym-target")
 		if err := os.Symlink(outside, symTarget); err != nil {
 			t.Fatal(err)
 		}
-		if err := verifyMergeParents(symTarget, filepath.Join(symTarget, "leaf.txt")); rpcCode(err) != proto.CodeExists {
+		if err := workspace.VerifyMergeParents(symTarget, filepath.Join(symTarget, "leaf.txt")); rpcCode(err) != proto.CodeExists {
 			t.Fatalf("verifyMergeParents with symlinked target = %v, want %s", err, proto.CodeExists)
 		}
 	}

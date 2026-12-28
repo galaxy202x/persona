@@ -10,8 +10,13 @@ import (
 	"strings"
 )
 
-// ResolveCommandGatePath retains command_gate's original path resolution and fallback.
+// ResolveCommandGatePath resolves symlinks component-by-component before evaluating "..",
+// including through dangling links and missing suffixes, failing closed on loops and ".."
+// climbs through nonexistent directories. Relative and Windows paths retain the legacy fallback.
 func ResolveCommandGatePath(target string, fallback func(string) string) (string, bool) {
+	if runtime.GOOS != "windows" && filepath.IsAbs(target) {
+		return resolveWritePath(target)
+	}
 	const maxSymlinkHops = 40
 	cur := filepath.Clean(target)
 	for hops := 0; hops < maxSymlinkHops; hops++ {

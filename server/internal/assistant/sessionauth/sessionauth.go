@@ -5,10 +5,12 @@
 package sessionauth
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth/sessionprofile"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -61,6 +63,21 @@ func (c StartCatalog) Origin() string { return c.origin }
 func (c StartCatalog) Owner() bool    { return c.owner }
 func (c StartCatalog) Outward() bool  { return c.outward }
 
+// trustedNonOutward reports whether this start explicitly identifies an owner or trusted internal
+// origin that may read personal memory before originSet persists its convOrigin record.
+// Unknown or empty origins (including legacy room starts) fail closed.
+func (c StartCatalog) trustedNonOutward() bool {
+	if c.outward {
+		return false
+	}
+	switch c.origin {
+	case "user", "channel", "task", "spawned", "aside", "weekly_review":
+		return true
+	default:
+		return false
+	}
+}
+
 type pendingStart struct {
 	session string
 	catalog StartCatalog
@@ -95,6 +112,52 @@ func (b *Starts) Begin(machine, sessionID string, catalog StartCatalog) func() {
 // Active reports whether canonical machine currently has an in-flight manager-initiated assistant start.
 func (b *Starts) Active(machine string) bool {
 	return b.Count(machine) > 0
+}
+
+// OutwardPending reports whether an unrecorded session on canonical machine must fail closed as
+// outward while starts are in flight. Exact session matches take precedence; an unmatched session
+// fails closed whenever any in-flight start on machine is outward or lacks a trusted origin.
+func (b *Starts) OutwardPending(machine, sessionID string) bool {
+	if b == nil || machine == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	starts := b.starts[machine]
+	if len(starts) == 0 {
+		return false
+	}
+	if sessionID != "" {
+		matched := false
+		for start := range starts {
+			if start.session == sessionID {
+				matched = true
+				if !start.catalog.trustedNonOutward() {
+					return true
+				}
+			}
+		}
+		if matched {
+			return false
+		}
+	}
+	for start := range starts {
+		if !start.catalog.trustedNonOutward() {
+			return true
+		}
+	}
+	return false
+}
+
+// OutwardPendingForContext reports whether an unrecorded session on canonical machine must fail
+// closed as outward while starts are in flight. Tool calls (without requestrole.WithTrustedStartContext)
+// fail closed on any active start; personal-memory context assembly allows verified non-outward
+// starts while still failing closed on any outward, visitor, guest, or unknown-origin start.
+func (b *Starts) OutwardPendingForContext(ctx context.Context, machine, sessionID string) bool {
+	if !requestrole.TrustedStartContext(ctx) {
+		return b.Active(machine)
+	}
+	return b.OutwardPending(machine, sessionID)
 }
 
 // Count returns how many manager-initiated assistant starts are in flight on canonical machine.

@@ -1,6 +1,6 @@
 // Loaded when the transcript reaches beyond the feed tail (scrolling, search or a jump).
 import { api, ApiError, enc } from "./api";
-import { feedMetaQuery, getFeedState, type FeedPage, type FeedTail } from "./feed";
+import { feedMetaQuery, getFeedState, type FeedItem, type FeedPage, type FeedTail } from "./feed";
 import { stampedHeaders } from "./manager-choice";
 import { timeNs } from "./times";
 
@@ -8,7 +8,7 @@ export async function readEarlierFeed(conversation: string, endpoint: string, ta
   floor: bigint | undefined;
   current: () => boolean;
   revision: () => number;
-  apply: (page: FeedPage, readingAt: number) => void;
+  apply: (page: FeedPage, readingAt: number, heldItems?: readonly FeedItem[]) => void;
   refresh: (clearFloor?: string) => void;
 }): Promise<void> {
   const headers = stampedHeaders(tail.manager);
@@ -26,7 +26,8 @@ export async function readEarlierFeed(conversation: string, endpoint: string, ta
       if (page.older_cursor === cursor) return;
       tail.older = page.older_cursor;
       if (page.items?.length) tail.oldest = Date.parse(page.items[0].at);
-      deps.apply(withUnseenHistory(conversation, page), readingAt);
+      const { page: unseen, heldItems } = withUnseenHistory(conversation, page);
+      deps.apply(unseen, readingAt, heldItems);
     }
   } catch (e) {
     // The manager rejects an older cursor if a clear moved its floor while we were away.
@@ -35,18 +36,27 @@ export async function readEarlierFeed(conversation: string, endpoint: string, ta
   }
 }
 
-function withUnseenHistory(conversation: string, page: FeedPage): FeedPage {
+function withUnseenHistory(conversation: string, page: FeedPage): { page: FeedPage; heldItems: FeedItem[] } {
   const { feeds, plans, taskCards } = getFeedState();
-  const heldItems = new Set(feeds[conversation]?.map((item) => item.id));
+  const heldIds = new Set(feeds[conversation]?.map((item) => item.id));
+  const unseen: FeedItem[] = [];
+  const held: FeedItem[] = [];
+  for (const item of page.items ?? []) {
+    if (heldIds.has(item.id)) held.push(item);
+    else unseen.push(item);
+  }
   const cards = new Map(taskCards[conversation]?.map((card) => [card.id, card]));
   return {
-    ...page,
-    items: (page.items ?? []).filter((item) => !heldItems.has(item.id)),
-    plans: page.plans && Object.fromEntries(Object.entries(page.plans).filter(([id]) => !plans[id])),
-    // A historical projection can supply an unseen slot or a strictly newer version of a held one.
-    task_cards: page.task_cards?.filter((card) => {
-      const previous = cards.get(card.id);
-      return !previous || (timeNs(card.updated_at) ?? 0n) > (timeNs(previous.updated_at) ?? 0n);
-    }),
+    page: {
+      ...page,
+      items: unseen,
+      plans: page.plans && Object.fromEntries(Object.entries(page.plans).filter(([id]) => !plans[id])),
+      // A historical projection can supply an unseen slot or a strictly newer version of a held one.
+      task_cards: page.task_cards?.filter((card) => {
+        const previous = cards.get(card.id);
+        return !previous || (timeNs(card.updated_at) ?? 0n) > (timeNs(previous.updated_at) ?? 0n);
+      }),
+    },
+    heldItems: held,
   };
 }

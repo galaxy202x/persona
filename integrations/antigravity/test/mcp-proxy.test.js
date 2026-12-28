@@ -147,6 +147,70 @@ describe('MCP proxy (#7333)', { timeout: 15_000 }, () => {
     assert.equal(existsSync(receipt), false, 'the proxy never creates the receipt the companion owns')
   })
 
+  it('exits at once when its receipt is unlinked and replaced between openSync and watch', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-toctou-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    writeFileSync(receipt, '')
+    // Simulate the companion retiring the old receipt and writing a replacement
+    // right between openSync(receipt) and watch(receipt, retireIfUnlinked).
+    const replaceBeforeWatch = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const origWatch = fs.watch
+      fs.watch = (target, ...rest) => {
+        if (String(target) === ${JSON.stringify(receipt)}) {
+          fs.rmSync(target)
+          fs.writeFileSync(target, 'replacement\\n')
+        }
+        return origWatch(target, ...rest)
+      }
+      syncBuiltinESMExports()
+    `
+    const { proc } = proxied(t, null, {
+      proxyArgs: ['--receipt', receipt],
+      nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(replaceBeforeWatch)],
+    })
+    const [code] = await Promise.race([
+      once(proc, 'exit'),
+      new Promise((resolve) => setTimeout(() => resolve(['still running']), 1_500).unref()),
+    ])
+    assert.equal(code, 1, 'proxy must detect nlink === 0 immediately after watch() instead of watching replacement inode')
+    assert.equal(readFileSync(receipt, 'utf8'), 'replacement\n', 'retired proxy must not touch replacement receipt')
+  })
+
+  it('closes receipt FSWatcher during shutdown', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-watch-close-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const receipt = join(dir, 'receipt')
+    const closedFlag = join(dir, 'watcher-closed')
+    writeFileSync(receipt, '')
+    const trackWatcherClose = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const origWatch = fs.watch
+      fs.watch = (target, ...rest) => {
+        const w = origWatch(target, ...rest)
+        const origClose = w.close.bind(w)
+        w.close = () => {
+          fs.writeFileSync(${JSON.stringify(closedFlag)}, 'closed\\n')
+          return origClose()
+        }
+        return w
+      }
+      syncBuiltinESMExports()
+    `
+    const { call, proc } = proxied(t, null, {
+      proxyArgs: ['--receipt', receipt],
+      nodeArgs: ['--import', 'data:text/javascript,' + encodeURIComponent(trackWatcherClose)],
+    })
+    await call('tools/list', {})
+    const exited = once(proc, 'exit')
+    proc.stdin.end()
+    await exited
+    assert.equal(existsSync(closedFlag), true, 'shutdown() must close the receipt FSWatcher')
+  })
+
   it('keeps a fresh empty catalog and its receipt when an older compact reply arrives late', async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'persona-mcp-receipt-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))

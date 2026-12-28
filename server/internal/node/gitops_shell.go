@@ -11,12 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Minimal aliases retained solely for the root's frozen gitwrite_test.go; all other callers name gitops.* directly.
-type (
-	GitStatus = gitops.GitStatus
-	GitBranch = gitops.GitBranch
-)
-
 // gitResult is the node boundary's view of a Git write result. The orchestration keeps its own unexported result
 // DTO; the shell converts the exported fields into this wire-facing shape.
 type gitResult struct {

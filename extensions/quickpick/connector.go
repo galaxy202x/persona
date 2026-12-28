@@ -84,6 +84,10 @@ func (a *app) connectorHandler() ext.Handler {
 		"tools.call": ext.Method(func(ctx context.Context, p wire.ConnectorCallParams) (wire.ConnectorCallResult, error) {
 			switch p.Name {
 			case toolPropose:
+				_, _, proposer := a.deps()
+				if proposer == nil {
+					return wire.ConnectorCallResult{}, &ext.Error{Code: "unavailable", Message: "proposer not initialized"}
+				}
 				var in ProposeInput
 				dec := json.NewDecoder(bytes.NewReader(p.Args))
 				dec.DisallowUnknownFields()
@@ -93,17 +97,21 @@ func (a *app) connectorHandler() ext.Handler {
 				if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 					return wire.ConnectorCallResult{}, &ext.Error{Code: "invalid", Message: "invalid args: expected one JSON object"}
 				}
-				created, err := a.proposer.Propose(ctx, in)
+				created, err := proposer.Propose(ctx, in)
 				if err != nil {
-					return wire.ConnectorCallResult{}, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+					return wire.ConnectorCallResult{}, &ext.Error{Code: mapErrorCode(err), Message: userMessage(err)}
 				}
 				out, _ := json.Marshal(created)
 				return wire.ConnectorCallResult{
 					Text: fmt.Sprintf("Proposal %s added to Quick Pick deck: %s", created.ID, string(out)),
 				}, nil
 			case toolTasteSummary:
-				records := a.store.Taste()
-				_, stats, _, _ := a.store.Deck()
+				store, _, _ := a.deps()
+				if store == nil {
+					return wire.ConnectorCallResult{}, &ext.Error{Code: "unavailable", Message: "store not initialized"}
+				}
+				records := store.Taste()
+				_, stats, _, _ := store.Deck()
 				payload := struct {
 					Stats   DeckStats     `json:"stats"`
 					Records []TasteRecord `json:"records"`
@@ -131,7 +139,9 @@ func mapErrorCode(err error) string {
 		return "conflict"
 	case errors.Is(err, ErrExpired):
 		return "expired"
-	default:
+	case errors.Is(err, ErrValidation), errors.Is(err, ErrBadDecisionID):
 		return "invalid"
+	default:
+		return "internal"
 	}
 }

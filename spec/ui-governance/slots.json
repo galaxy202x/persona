@@ -258,7 +258,8 @@
       "adapter": "react",
       "binding": {
         "web/src/views/shell/chat/MessageStream.tsx": {"bindings": ["renderProcessBlocks", "renderInteractiveCards"]},
-        "web/src/views/chat/SegmentView.tsx": {"containers": ["SegmentView"], "bindings": ["Answer", "BubbleText"]},
+        "web/src/views/chat/SegmentView.tsx": {"containers": ["SegmentView"], "bindings": ["Answer", "BubbleText", "TurnMemoryInjections"]},
+        "web/src/views/chat/TurnMemoryInjections.tsx": {"bindings": ["TurnMemoryInjections"]},
         "web/src/views/shell/chat/Messages.tsx": {"bindings": ["MergedBubble", "PeerMessage", "InjectedHint"]}
       }
     },
@@ -481,7 +482,10 @@
       "surface": "conversation-row",
       "adapter": "swiftui",
       "binding": {
-        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"bindings": ["row"]},
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {
+          "builders": ["ConversationCommand"],
+          "bindings": ["row"]
+        },
         "apple/Persona/Views/Assistant/AutoConversationsView.swift": {"bindings": ["row"]}
       }
     },
@@ -490,8 +494,18 @@
       "surface": "navigation",
       "adapter": "swiftui",
       "binding": {
-        "apple/Persona/DesignSystem/ShellTabBar.swift": {"containers": ["ShellSystemTabs"]},
-        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"containers": ["topBar", "unifiedHeader"]},
+        "apple/Persona/DesignSystem/ShellTabBar.swift": {
+          "containers": ["ShellSystemTabs", "PhoneChatTabs", "PhoneBarStrip", "PhoneBarMenu"],
+          "builders": ["messagesPlacement", "showsMessages", "PhoneBarCatalog", "project", "showsBar", "active", "pinStack", "choice"],
+          "bindings": ["follow", "open", "revealDropTarget", "edit", "unpin", "confirm", "commit"]
+        },
+        "apple/Persona/Views/Shell/ShellView.swift": {"containers": ["content", "pages", "ShellMovingBar"], "builders": ["phoneChats", "tabBar", "showsMessages"]},
+        "apple/Persona/Views/Shell/MoreTab.swift": {
+          "containers": ["MoreTab", "MorePage", "MoreCard", "PhoneMorePage", "PhoneBarEditActions"],
+          "builders": ["cards", "visibleCards", "matching", "navigationButtons", "scrollableCards", "header", "footer", "badge", "adjustmentActions", "Adjustment"],
+          "bindings": ["go", "destination", "grid", "standard", "button", "cardActions", "MoreReorder", "pinAction", "unpinAction", "reorder", "canStep", "step", "remove", "history", "searchField", "searchInput", "search", "searchActive", "editing", "editButton"]
+        },
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"containers": ["topBar", "unifiedHeader", "history"], "bindings": ["historyRows"]},
         "apple/Persona/Views/Shell/UnifiedSidebar.swift": {"containers": ["UnifiedSidebarColumn"], "bindings": ["SidebarUsageStrip"]}
       }
     },
@@ -508,7 +522,22 @@
       "surface": "settings-appearance",
       "adapter": "swiftui",
       "binding": {
-        "apple/Persona/Views/Settings/AppearanceSettingsView.swift": {"containers": ["AppearanceSection"], "bindings": ["hideInlinePaste"]}
+        "apple/Persona/Views/Settings/AppearanceSettingsView.swift": {"containers": ["AppearanceSection"], "bindings": ["hideInlinePaste"]},
+        "apple/Persona/Views/Settings/LabsSettingsView.swift": {"containers": ["LabsSettingsView"], "bindings": ["phoneChatsTrial"]},
+        "apple/Persona/Views/Settings/SettingsView.swift": {"bindings": ["SettingsSwitchRow"]}
+      }
+    },
+    {
+      "client": "ios",
+      "surface": "settings-navigation",
+      "adapter": "swiftui",
+      "binding": {
+        "apple/Persona/Views/Settings/SettingsV2View.swift": {
+          "containers": ["SettingsV2Home", "SettingsHomeToolbar"],
+          "builders": ["phoneLabsAndAbout", "homeSections", "visibleSearchResults"],
+          "bindings": ["PhoneSettingsPage", "categoryRow", "entryRow", "searchResultsSections", "filter", "info"]
+        },
+        "apple/Persona/Views/Settings/SettingsView.swift": {"containers": ["SettingsDestinations"], "bindings": ["SettingsListLink"]}
       }
     },
     {
@@ -535,7 +564,7 @@
       "adapter": "swiftui",
       "binding": {
         "apple/Persona/Features/TasksKernel/CoreTaskDetailView.swift": {"containers": ["quickActionsBar", "toolbar"], "bindings": ["toolbarContent"]},
-        "apple/Persona/Features/TasksKernel/CoreTasksListView.swift": {"containers": ["pageToolbar", "toolbar"]},
+        "apple/Persona/Features/TasksKernel/CoreTasksListView.swift": {"containers": ["pageToolbar", "toolbar"], "bindings": ["taskList"]},
         "apple/Persona/Views/Todos/TodoDetailView.swift": {"containers": ["pageToolbar", "toolbar"], "bindings": ["bottomButtons"]}
       }
     },
@@ -545,9 +574,9 @@
       "adapter": "swiftui",
       "binding": {
         "apple/Persona/Views/Assistant/AssistantTopBar.swift": {
-          "containers": ["bar", "body", "classicBar", "drawerRow", "shellBar", "shellRow"],
-          "builders": ["menuItems", "sessionActions"],
-          "bindings": ["knowledgeShortcut", "menu", "namePill", "newChatShortcut", "sidebarFace"]
+          "containers": ["bar", "body", "classicBar", "phoneChatRow", "shellBar", "shellRow"],
+          "builders": ["menuItems", "sessionActions", "phoneChatActions", "availableSessionActions"],
+          "bindings": ["knowledgeShortcut", "menu", "namePill", "newChatShortcut", "sidebarFace", "moshiCenter", "moshiTrailing", "MoshiTopBarDrawerFace", "AssistantTopBarMenuView", "sessionAction", "copySessionIDMenuItem", "PhoneHeaderVisibility"]
         },
         "apple/Persona/Views/Chat/ChatView.swift": {
           "containers": ["devChrome", "headerRowOne", "sideHeader", "sideHeaderRows", "toolbar"],
@@ -580,7 +609,9 @@
       "surface": "context-menu",
       "adapter": "swiftui",
       "binding": {
-        "apple/Persona/Views/Chats/AgentActionMenu.swift": {"containers": ["AgentActionMenu"], "builders": ["items"]}
+        "apple/Persona/Views/Chats/AgentActionMenu.swift": {"containers": ["AgentActionMenu"], "builders": ["items"]},
+        "apple/Persona/Views/Assistant/MainConversationActionsView.swift": {"bindings": ["CompactContextMenuItem", "MainConversationMenu"]},
+        "apple/Persona/Views/Assistant/AssistantSidebar.swift": {"builders": ["ConversationRoleMenuItems"], "bindings": ["SidebarRowMenu"]}
       }
     },
     {
@@ -599,55 +630,16 @@
       "adapter": "swiftui",
       "binding": {
         "apple/Persona/DesignSystem/ShellComposerBar.swift": {
-          "builders": ["moreTools"],
-          "bindings": ["plus", "plusMenu"]
+          "containers": ["ComposerModesSlot", "PhoneEffortPanel"],
+          "builders": ["moreTools", "overflowTools", "showsModel", "visibility", "PhoneEffortChoice"],
+          "bindings": ["plus", "plusMenu", "ComposerModesMenu", "previewEffort", "ComposerSendSlot"]
         },
         "apple/Persona/Views/Chat/ChatView.swift": {
-          "builders": ["moduleMenuItems", "extensionPrompts", "quickCommands"],
-          "bindings": ["voiceMenuItem", "mentionMenuItem", "composerNotes"]
+          "builders": ["moduleMenuItems", "extensionPrompts", "quickCommands", "PhoneEffortSource", "phoneEffortSource", "phoneEffort"],
+          "bindings": ["voiceMenuItem", "mentionMenuItem", "composerNotes", "StarterPhoneEffort", "PhoneEffortMenu", "applyPhoneEffort"]
         },
         "apple/Persona/Views/Chat/ComposerParts.swift": {"containers": ["ComposerRow"]},
         "apple/Persona/Views/Chat/SessionReviewMenu.swift": {"containers": ["SessionReviewMenu"]}
-      }
-    },
-    {
-      "client": "macos",
-      "surface": "conversation-header",
-      "adapter": "appkit",
-      "binding": {
-        "apple/Mac/Sources/PersonaMac/MainWindow.swift": {"containers": ["openTerminalMenu"]}
-      }
-    },
-    {
-      "client": "macos",
-      "surface": "conversation-row",
-      "adapter": "loom",
-      "binding": {
-        "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom": {"bindings": ["ConversationRow"]}
-      }
-    },
-    {
-      "client": "macos",
-      "surface": "application-menu",
-      "adapter": "appkit",
-      "binding": {
-        "apple/Mac/Sources/PersonaMac/MainMenu.swift": {"containers": ["make"], "bindings": ["add"]}
-      }
-    },
-    {
-      "client": "macos",
-      "surface": "status-menu",
-      "adapter": "appkit",
-      "binding": {
-        "apple/Mac/Sources/PersonaMac/StatusMenu.swift": {"containers": ["update"], "bindings": ["add"]}
-      }
-    },
-    {
-      "client": "macos",
-      "surface": "keyboard-shortcuts",
-      "adapter": "appkit",
-      "binding": {
-        "apple/Mac/Sources/PersonaMacKit/Shortcuts.swift": {"builders": ["Shortcuts"]}
       }
     },
     {
@@ -779,7 +771,9 @@
         "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsDirectoryBar.kt": {"builders": ["agentsDirectoryBarItem"], "bindings": ["AgentsDirectoryBar"]},
         "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsBots.kt": {"builders": ["agentsBotsItems"], "bindings": ["BotRow"]},
         "android/feature/agents/src/main/kotlin/persona/feature/agents/OrcaWorktreeUi.kt": {"builders": ["menuActions"], "bindings": ["WorktreeMenuSheet", "OrcaWorktreeDialogs"]},
-        "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt": {"builders": ["AgentsListSettingsMenu"]}
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt": {"builders": ["AgentsListSettingsMenu"]},
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentHighlights.kt": {"builders": ["groupingChoices"], "bindings": ["HighlightHeading"]},
+        "android/feature/assistant/src/main/kotlin/persona/feature/assistant/overview/OverviewTiles.kt": {"bindings": ["OverviewTiles", "AgendaRow"]}
       }
     },
     {
@@ -1020,7 +1014,7 @@
         },
         "harmony/entry/src/main/ets/components/PhoneSessionHeading.ets": {"containers": ["build"], "bindings": ["compactTitle"]},
         "harmony/entry/src/main/ets/components/RemovalActions.ets": {"builders": ["buildWave40ChatActions"]},
-        "harmony/entry/src/main/ets/components/SessionReviewMenu.ets": {"bindings": ["TitleSessionActionsMenu"]},
+        "harmony/entry/src/main/ets/components/SessionReviewMenu.ets": {"bindings": ["TitleSessionActionsMenu", "SessionActionsMenu", "SessionActionsChooserList"]},
         "harmony/entry/src/main/ets/core/ConversationPlacements.ts": {"bindings": ["headerPlacements"]}
       }
     },
@@ -1252,6 +1246,16 @@
         "apple/Persona/Views/NewChat/NewChatView.swift": {"containers": ["LauncherPicker"]},
         "apple/Persona/Views/Settings/AgySchedulingSection.swift": {"containers": ["AgySchedulingSection"]}
       }
+    },
+    {
+      "client": "harmony",
+      "surface": "model-picker",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/AssistantModelSheet.ets": {
+          "containers": ["build"]
+        }
+      }
     }
   ],
   "migrations": [
@@ -1398,6 +1402,90 @@
       ],
       "reason": "U-Web PR 2 (#41609) retires the legacy built-in web/src/modules/health/ workspace trial page alongside Health.tsx in favor of the standalone extensions/health package and the permanent Core read-only history panel. HealthWorkspace.tsx has no live successor header caller, so its source is retired.",
       "issue": "#41609"
+    },
+    {
+      "path": "apple/Mac/Sources/PersonaMac/MainWindow.swift",
+      "slots": [
+        {
+          "client": "macos",
+          "surface": "conversation-header",
+          "adapter": "appkit",
+          "role": "containers",
+          "symbol": "openTerminalMenu"
+        }
+      ],
+      "reason": "The Loom-based native Mac client (apple/Mac/) is removed by user decision in #45641; the Electron desktop app (desktop/) is the sole Mac desktop client and keeps its own registered slots, so MainWindow.swift has no live successor.",
+      "issue": "#45641"
+    },
+    {
+      "path": "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom",
+      "slots": [
+        {
+          "client": "macos",
+          "surface": "conversation-row",
+          "adapter": "loom",
+          "role": "bindings",
+          "symbol": "ConversationRow"
+        }
+      ],
+      "reason": "The Loom-based native Mac client (apple/Mac/) is removed by user decision in #45641; the Electron desktop app (desktop/) is the sole Mac desktop client, so the Loom sidebar screen has no live successor.",
+      "issue": "#45641"
+    },
+    {
+      "path": "apple/Mac/Sources/PersonaMac/MainMenu.swift",
+      "slots": [
+        {
+          "client": "macos",
+          "surface": "application-menu",
+          "adapter": "appkit",
+          "role": "containers",
+          "symbol": "make"
+        },
+        {
+          "client": "macos",
+          "surface": "application-menu",
+          "adapter": "appkit",
+          "role": "bindings",
+          "symbol": "add"
+        }
+      ],
+      "reason": "The Loom-based native Mac client (apple/Mac/) is removed by user decision in #45641; the Electron desktop app (desktop/) owns the macOS application menu, so MainMenu.swift has no live successor.",
+      "issue": "#45641"
+    },
+    {
+      "path": "apple/Mac/Sources/PersonaMac/StatusMenu.swift",
+      "slots": [
+        {
+          "client": "macos",
+          "surface": "status-menu",
+          "adapter": "appkit",
+          "role": "containers",
+          "symbol": "update"
+        },
+        {
+          "client": "macos",
+          "surface": "status-menu",
+          "adapter": "appkit",
+          "role": "bindings",
+          "symbol": "add"
+        }
+      ],
+      "reason": "The Loom-based native Mac client (apple/Mac/) is removed by user decision in #45641; Electron desktop (desktop/) and Persona Link (apple/PersonaLink/) own their own status/tray menus, so StatusMenu.swift has no live successor.",
+      "issue": "#45641"
+    },
+    {
+      "path": "apple/Mac/Sources/PersonaMacKit/Shortcuts.swift",
+      "slots": [
+        {
+          "client": "macos",
+          "surface": "keyboard-shortcuts",
+          "adapter": "appkit",
+          "role": "builders",
+          "symbol": "Shortcuts"
+        }
+      ],
+      "reason": "The Loom-based native Mac client (apple/Mac/) is removed by user decision in #45641; the Electron desktop app (desktop/) handles macOS shortcuts, so Shortcuts.swift has no live successor.",
+      "issue": "#45641"
     }
   ]
 }

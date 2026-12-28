@@ -39,6 +39,9 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.SharedMotion
 import persona.core.designsystem.Tokens
 
+/** Sentinel drop target key representing the built-in Pinned sidebar slot in Arrange mode (#45539). */
+internal const val CONVERSATION_DRAG_PINNED_TARGET: String = "\u0000pinned"
+
 /** Pixel state for Arrange's drag gesture; the optimistic order and its writes live in [ConversationArranger]. */
 @Stable
 internal class ConversationDragState(
@@ -50,6 +53,7 @@ internal class ConversationDragState(
     internal var groupDropTargets: () -> Map<String, String> = { emptyMap() }
     internal var currentGroupOf: (String) -> String = { "" }
     internal var onDropIntoGroup: ((sessionId: String, targetGroup: String) -> Unit)? = null
+    internal var canDragSlot: (String) -> Boolean = { false }
     internal var edge = 0f
     internal var speed = 0f
     internal var liftSpec: AnimationSpec<Float> = SharedMotion.instant()
@@ -60,9 +64,10 @@ internal class ConversationDragState(
         private set
     var settling: String? by mutableStateOf(null)
         private set
-    /** Target group tag currently hovered while dragging a chat across groups (`""` = ungrouped/Recent; null = none). */
+    /** Target group tag currently hovered while dragging a chat across slots (`""` = Recent, [CONVERSATION_DRAG_PINNED_TARGET] = Pinned, null = none). */
     var hoveredGroupTarget: String? by mutableStateOf(null)
         private set
+    private var slotOnlyDrag = false
     private var pickedTop = 0f
     private var travel by mutableFloatStateOf(0f)
     private var direction = 0
@@ -90,7 +95,9 @@ internal class ConversationDragState(
         val item = item(id) ?: return
         val drawn = item.offset + translation(id)
         arranger.startDrag(id, activityIds())
-        if (arranger.ui.value.drag?.id != id) return
+        val inArranger = arranger.ui.value.drag?.id == id
+        if (!inArranger && !canDragSlot(id)) return
+        slotOnlyDrag = !inArranger
         settling = null
         dragging = id
         hoveredGroupTarget = null
@@ -109,12 +116,14 @@ internal class ConversationDragState(
         travel += dy
         direction = if (dy > 0f) 1 else -1
         updateGroupHover(id)
-        if (hoveredGroupTarget == null) reposition()
+        if (!slotOnlyDrag && hoveredGroupTarget == null) reposition()
     }
 
     fun stop(id: String, dropped: Boolean) {
         if (id != dragging) return
         val dropGroup = hoveredGroupTarget
+        val wasSlotOnly = slotOnlyDrag
+        slotOnlyDrag = false
         hoveredGroupTarget = null
         droppedAt = pickedTop + travel
         dragging = null
@@ -122,11 +131,11 @@ internal class ConversationDragState(
         scrolling?.cancel()
         val dropCallback = onDropIntoGroup
         if (dropped && dropGroup != null && dropGroup != currentGroupOf(id) && dropCallback != null) {
-            arranger.cancelDrag()
+            if (!wasSlotOnly) arranger.cancelDrag()
             dropCallback(id, dropGroup)
-        } else if (dropped) {
+        } else if (dropped && !wasSlotOnly) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) { arranger.endDrag(activityIds()) }
-        } else {
+        } else if (!wasSlotOnly) {
             arranger.cancelDrag()
         }
         haptics?.performHapticFeedback(HapticFeedbackType.GestureEnd)
@@ -203,19 +212,23 @@ internal class ConversationDragState(
             val seconds = ((now - last) / 1_000_000_000f).coerceAtMost(MaxFrameSeconds)
             last = now
             val id = dragging ?: return
-            val order = arranger.ui.value.drag?.order ?: return
+            val order = arranger.ui.value.drag?.order
+            if (order == null && !slotOnlyDrag) return
             val info = list.layoutInfo
             val self = item(id) ?: continue
-            val visible = rows(order)
+            val visible = if (order != null) rows(order) else emptyList()
             val top = pickedTop + travel
             val velocity = conversationEdgeScrollVelocity(
                 top = top, bottom = top + self.size, start = 0f,
                 end = (info.viewportEndOffset - info.afterContentPadding).toFloat(),
                 zone = edge, maxSpeed = speed, direction = direction,
-                groupTop = visible.firstOrNull { it.key == itemKey(order.first()) }?.offset?.toFloat(),
-                groupBottom = visible.firstOrNull { it.key == itemKey(order.last()) }?.let { (it.offset + it.size).toFloat() },
+                groupTop = if (order != null) visible.firstOrNull { it.key == itemKey(order.first()) }?.offset?.toFloat() else null,
+                groupBottom = if (order != null) visible.firstOrNull { it.key == itemKey(order.last()) }?.let { (it.offset + it.size).toFloat() } else null,
             )
-            if (velocity != 0f && list.scrollBy(velocity * seconds) != 0f) reposition()
+            if (velocity != 0f && list.scrollBy(velocity * seconds) != 0f) {
+                updateGroupHover(id)
+                if (!slotOnlyDrag && hoveredGroupTarget == null) reposition()
+            }
         }
     }
 }
@@ -370,4 +383,66 @@ internal fun conversationGroupDropTarget(
         }
     }
     return null
+}
+
+/** Wires grouped Arrange drag targets across Pinned, custom sidebar groups, and Recent (#45539). */
+internal fun bindGroupedArrangeDrag(
+    drag: ConversationDragState,
+    groupedArrange: Boolean,
+    partitioned: persona.core.domain.GroupedConversations<persona.core.contracts.Session>?,
+    arranged: List<persona.core.contracts.Session>,
+    draggablePinned: List<persona.core.contracts.Session>,
+    groups: ConversationGroups,
+    onPin: ((persona.core.contracts.Session) -> Unit)?,
+    groupActions: SidebarGroupActions?,
+) {
+    if (!groupedArrange || partitioned == null) {
+        drag.canDragSlot = { false }
+        drag.groupDropTargets = { emptyMap() }
+        drag.currentGroupOf = { "" }
+        drag.onDropIntoGroup = null
+        return
+    }
+    val sessionById = (arranged + draggablePinned).associateBy { it.sessionId }
+    val pinnedDragIds = draggablePinned.mapTo(HashSet()) { it.sessionId }
+    val canDropPinned = onPin != null && groups.conversationPinsSupported
+    val groupById = buildMap {
+        pinnedDragIds.forEach { put(it, CONVERSATION_DRAG_PINNED_TARGET) }
+        partitioned.sections.forEach { sec -> sec.items.forEach { put(it.sessionId, sec.group.tag) } }
+        partitioned.ungrouped.forEach { put(it.sessionId, "") }
+    }
+    val dropTargets = buildMap {
+        if (canDropPinned) {
+            put("arrange-pinned-header", CONVERSATION_DRAG_PINNED_TARGET)
+            groups.pinned.forEach { session ->
+                val rowKey = if (session.sessionId in pinnedDragIds) "arrange:${session.sessionId}"
+                    else "arrange-pinned-${session.key.path}"
+                put(rowKey, CONVERSATION_DRAG_PINNED_TARGET)
+            }
+        }
+        partitioned.sections.forEach { sec ->
+            put("arrange-group-head:${sec.group.tag}", sec.group.tag)
+            put("arrange-group-empty:${sec.group.tag}", sec.group.tag)
+            sec.items.forEach { put("arrange:${it.sessionId}", sec.group.tag) }
+        }
+        put("arrange-ungrouped-head", "")
+        partitioned.ungrouped.forEach { put("arrange:${it.sessionId}", "") }
+    }
+    drag.canDragSlot = { id -> id in pinnedDragIds }
+    drag.groupDropTargets = { dropTargets }
+    drag.currentGroupOf = { id -> groupById[id].orEmpty() }
+    drag.onDropIntoGroup = { sessionId, targetGroup ->
+        val droppedSession = sessionById[sessionId]
+        if (droppedSession != null && droppedSession.sessionId != groups.background) {
+            when {
+                targetGroup == CONVERSATION_DRAG_PINNED_TARGET -> {
+                    if (droppedSession.sessionId !in groups.pinnedIds) onPin?.invoke(droppedSession)
+                }
+                targetGroup.isEmpty() && droppedSession.sessionId in groups.pinnedIds -> {
+                    onPin?.invoke(droppedSession)
+                }
+                else -> groupActions?.onMoveChat?.invoke(droppedSession, targetGroup, null)
+            }
+        }
+    }
 }

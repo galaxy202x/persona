@@ -167,16 +167,12 @@ func (h *Manager) saveGuestSourceLocked(kept []botGuestSource, src botGuestSourc
 	return true
 }
 
-// guestName is the sender's display name, "" when it cannot be read. It is not cached: the cache's fallback is the
-// owner's name, which a guest must never be shown as.
+// guestName resolves a guest sender's display name via NameCache, returning "" when unreadable.
 func (h *Manager) guestName(api botport.Client, sender string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	name, err := api.UserName(ctx, sender)
-	if err != nil {
-		return ""
-	}
-	return name
+	b := &h.bots
+	return b.names.ResolveWithLog(ctx, api, sender, func() time.Time { b.mu.Lock(); defer b.mu.Unlock(); return b.clock() }, h.logf, func() string { return "" })
 }
 
 // guestConversation is the conversation key: the thread, else the root, else the message itself.

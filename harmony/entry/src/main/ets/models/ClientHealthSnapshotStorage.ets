@@ -36,4 +36,9 @@ export class ClientHealthSnapshotStorage implements HealthSnapshotBacking {
     // retired scope and epoch. Remove only that old row; never touch the replacement scope.
     if (this.ownsKey(key)) await this.store.remove(key, this.epoch);
   }
+  async keysForCleanup(prefix: string): Promise<string[]> {
+    // Allow prefix listing for the exact retired scope and epoch after current() turns false.
+    if (!this.ownsKey(prefix) || !this.store.accepts(prefix, this.epoch)) return [];
+    return await this.store.keys(prefix);
+  }
 }

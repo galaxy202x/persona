@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -1565,7 +1566,7 @@ func (n *Node) interruptCodexActiveTurn(ctx context.Context, id string) bool {
 
 func (c *codexRemote) message(m codexMessage) {
 	if len(m.ID) > 0 {
-		c.request(m)
+		c.request(m, false)
 		return
 	}
 	c.delivery.Lock()
@@ -1603,6 +1604,7 @@ func (c *codexRemote) message(m codexMessage) {
 			delete(c.asks, key)
 		}
 		c.mu.Unlock()
+		c.n.codices.kept.Settled(ev.ThreadID, key)
 		c.n.cx.settleChildApproval(c, codexApprovalRequest{thread: ev.ThreadID, id: key})
 		if a != nil && a.thread == ev.ThreadID {
 			if c.n.peer != nil {
@@ -1622,7 +1624,7 @@ func (c *codexRemote) message(m codexMessage) {
 	emit := false
 	refresh := false
 	refreshQueue := false
-	if m.Method == "turn/started" || m.Method == "thread/closed" || m.Method == "thread/archived" || m.Method == "thread/reverted" || ev.Item.Type == "userMessage" {
+	if m.Method == "turn/started" || m.Method == "thread/closed" || m.Method == "thread/archived" || m.Method == "thread/reverted" || ev.Item.Type == "userMessage" && !strings.HasPrefix(ev.Item.ClientID, prompts.RefusalID) {
 		t.plan.stop()
 		t.plan = nil
 	}

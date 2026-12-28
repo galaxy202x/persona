@@ -17,6 +17,9 @@ func hasRoster(raw json.RawMessage) bool    { return hasSaveMode(raw, "roster") 
 func hasStocktake(raw json.RawMessage) bool { return hasSaveMode(raw, "stocktake") }
 
 func hasSaveMode(raw json.RawMessage, mode string) bool {
+	if len(raw) > maxArgsBytes {
+		return false
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
 		return false
@@ -146,9 +149,5 @@ func rosterSummary(locale string, result ops.AssignedRoster) (string, error) {
 		lines = append(lines, fmt.Sprintf("• %q → %q · %s", row.Chore, row.Person, load))
 	}
 	lines = append(lines, model.MealText(locale, "roster_persists"))
-	text := strings.Join(lines, "\n")
-	if utf8.RuneCountInString(text) > maxDescribeRunes {
-		return "", model.Conflict(model.MealProblem("roster_long"))
-	}
-	return text, nil
+	return visibleApproval(strings.Join(lines, "\n"), "roster_long")
 }

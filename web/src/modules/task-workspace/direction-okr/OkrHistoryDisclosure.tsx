@@ -1,27 +1,20 @@
-// Collapsible disclosures for recent attribution changes and achieved milestones / past cycles (#39544).
-// Keeps the direction overview scannable while offering full evidence inspection on demand.
+// Collapsible measurement history, judgment milestones and past cycles.
 import { useState } from "react";
 import { t } from "../../../i18n";
 import { DisclosureChevron, DisclosurePanel } from "../../../ui/Disclosure";
 import { Icon } from "../../../ui/icons";
 import { When } from "../../../ui/When";
 import type {
-  OkrAttributionEntry,
   OkrCycleHistory,
   OkrEvidence,
   OkrMetricSpec,
+  OkrTrendEntry,
 } from "../api";
-import {
-  entrySummaryRefs,
-  extractMilestones,
-  formatOkrDelta,
-  isDeltaImprovement,
-  isDeltaRegression,
-} from "./okr-model";
+import { extractMilestones, formatOkrDelta } from "./okr-model";
 
 export interface OkrHistoryDisclosureProps {
   metric: OkrMetricSpec | null;
-  entries: readonly OkrAttributionEntry[];
+  entries: readonly OkrTrendEntry[];
   evidence: readonly OkrEvidence[];
   pastCycles: readonly OkrCycleHistory[];
   historyLoaded: boolean;
@@ -29,17 +22,6 @@ export interface OkrHistoryDisclosureProps {
   archiveLoaded: boolean;
   archiveLoading: boolean;
   onRequestHistory: () => void;
-}
-
-function stateBadgeLabel(state: OkrAttributionEntry["state"]): string {
-  switch (state) {
-    case "verified_self":
-      return t("task-workspace.okr_attr_self");
-    case "verified_external":
-      return t("task-workspace.okr_attr_external");
-    default:
-      return t("task-workspace.okr_attr_unverified");
-  }
 }
 
 export function OkrHistoryDisclosure({
@@ -83,7 +65,7 @@ export function OkrHistoryDisclosure({
         >
           <DisclosureChevron open={changesOpen} />
           <span>
-            {t("task-workspace.okr_changes_disclosure", { count: reversedEntries.length })}
+            {t("task-workspace.okr_measurements_disclosure", { count: reversedEntries.length })}
           </span>
         </button>
         <DisclosurePanel open={changesOpen}>
@@ -94,26 +76,20 @@ export function OkrHistoryDisclosure({
               <p className="text-submeta text-ink-3">{t("task-workspace.okr_changes_empty")}</p>
             ) : (
               reversedEntries.map((entry) => {
-                const tone = metric
-                  ? isDeltaImprovement(entry.delta, metric.direction)
-                    ? "good"
-                    : isDeltaRegression(entry.delta, metric.direction)
-                      ? "bad"
-                      : "neutral"
-                  : "neutral";
+                const improving =
+                  metric?.direction === "lower_is_better" ? entry.delta < 0 : entry.delta > 0;
+                const worsening =
+                  metric?.direction === "lower_is_better" ? entry.delta > 0 : entry.delta < 0;
+                const tone = improving ? "good" : worsening ? "bad" : "neutral";
                 return (
                   <div key={entry.id} className="tw-okr-change-row">
-                    <span className="tw-okr-point-tag" data-state={entry.state}>
-                      {stateBadgeLabel(entry.state)}
-                    </span>
                     <span className="min-w-0 flex-1 truncate text-submeta text-ink-2">
-                      {entrySummaryRefs(entry)}
+                      {entry.to_measured_at ? (
+                        <When at={entry.to_measured_at} />
+                      ) : (
+                        t("task-workspace.okr_measurement_without_time")
+                      )}
                     </span>
-                    {entry.reverts_entry_id && (
-                      <span className="tw-okr-ref-chip">
-                        {t("task-workspace.okr_reverts_badge")}
-                      </span>
-                    )}
                     <span
                       className="tw-okr-point-delta shrink-0 tabular-nums"
                       data-tone={tone}

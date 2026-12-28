@@ -91,6 +91,7 @@ ALTER_TABLE_HEAD_RE = re.compile(
 DO_BLOCK_RE = re.compile(r"^\s*do\b", re.IGNORECASE)
 CREATE_FUNC_RE = re.compile(r"^\s*create\s+(?:or\s+replace\s+)?(?:function|procedure)\b", re.IGNORECASE)
 INLINE_CHECK_RE = re.compile(r"\b(?:constraint\s+" + IDENT_RE + r"\s+)?check\s*\(", re.IGNORECASE)
+INLINE_UNIQUE_OR_FK_RE = re.compile(r"\b(?:unique|references|primary\s+key)\b", re.IGNORECASE)
 CHECK_IN_RE = re.compile(
     r"^\s*(?:\(\s*)*" + IDENT_RE + r"\s+in\s*\(([^)]*)\)\s*(?:\)\s*)*$",
     re.IGNORECASE | re.DOTALL,
@@ -518,15 +519,22 @@ class _ContractChecker:
             has_default = default is not None and not is_null_default(rest[default.end():])
             has_generated = re.search(r"\bgenerated\s+always\s+as\s*(?:\(|identity\b)", unquoted, re.IGNORECASE) is not None
             has_not_null = re.search(r"\bnot\s+null\b", unquoted, re.IGNORECASE) is not None
+            has_primary_key = re.search(r"\bprimary\s+key\b", unquoted, re.IGNORECASE) is not None
             table.defaults[col] = has_default or has_generated
-            if has_not_null or re.search(r"\bprimary\s+key\b", unquoted, re.IGNORECASE):
+            if has_not_null or has_primary_key:
                 table.not_null.add(col)
             if check_not_null:
                 added_cols.add((table.name, col))
-                if gap and not table.fresh and INLINE_CHECK_RE.search(unquoted):
-                    add("add_check_constraint",
-                        "ALTER TABLE {0} ADD COLUMN {1} with a CHECK can reject N-1 writes".format(table.name, col))
-            if check_not_null and has_not_null:
+                if gap and not table.fresh:
+                    if INLINE_CHECK_RE.search(unquoted):
+                        add("add_check_constraint",
+                            "ALTER TABLE {0} ADD COLUMN {1} with a CHECK can reject N-1 writes".format(table.name, col))
+                    constraint_tokens = QUOTED_IDENTIFIER_RE.sub(" ", unquoted)
+                    if INLINE_UNIQUE_OR_FK_RE.search(constraint_tokens):
+                        add("add_constraint_unique_fk_exclude",
+                            "ALTER TABLE {0} ADD COLUMN {1} with UNIQUE, REFERENCES, or PRIMARY KEY can reject N-1 writes".format(
+                                table.name, col))
+            if check_not_null and (has_not_null or has_primary_key):
                 if table.defaults[col]:
                     required_changes[table, col] = "add_not_null_no_default"
                 else:

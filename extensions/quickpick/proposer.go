@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,6 +32,33 @@ type hubSession struct {
 // sessionReader looks up live session metadata from the Persona hub after a content-free agent.changed event.
 type sessionReader interface {
 	Session(ctx context.Context, machineID, sessionID string) (*hubSession, error)
+}
+
+// hubInboxSuggestion is the current suggestion on an Inbox item as GET /api/v1/inbox/{id} lists it.
+type hubInboxSuggestion struct {
+	Version     int               `json:"version"`
+	Kind        string            `json:"kind"`
+	Text        string            `json:"text"`
+	Handback    bool              `json:"handback"`
+	TargetStale bool              `json:"target_stale"`
+	Changes     []json.RawMessage `json:"changes"`
+}
+
+// hubInboxItem is the subset of fields read from GET /api/v1/inbox/{id} under scope inbox.read.
+type hubInboxItem struct {
+	ID         string              `json:"id"`
+	Source     string              `json:"source"`
+	Title      string              `json:"title"`
+	Summary    string              `json:"summary"`
+	Status     string              `json:"status"`
+	Tier       string              `json:"tier"`
+	DoneAt     *time.Time          `json:"done_at"`
+	Suggestion *hubInboxSuggestion `json:"suggestion"`
+}
+
+// inboxReader looks up an Inbox item and its ready draft after a content-free inbox.changed event.
+type inboxReader interface {
+	InboxItem(ctx context.Context, id string) (*hubInboxItem, error)
 }
 
 type hubSessionClient struct {
@@ -66,6 +95,9 @@ func (c *hubSessionClient) Session(ctx context.Context, machineID, sessionID str
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.client.Do(req)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -88,11 +120,49 @@ func (c *hubSessionClient) Session(ctx context.Context, machineID, sessionID str
 	return nil, nil
 }
 
+// InboxItem reads one Inbox item by ID under scope inbox.read. The hub enforces extension visibility
+// boundaries on the route; any non-2xx answer is treated as no item.
+func (c *hubSessionClient) InboxItem(ctx context.Context, id string) (*hubInboxItem, error) {
+	if c == nil || c.baseURL == "" || c.token == "" {
+		return nil, nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" || id == "." || id == ".." || len(id) > 256 {
+		return nil, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/inbox/"+url.PathEscape(id), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, fmt.Errorf("GET /api/v1/inbox: HTTP %d", resp.StatusCode)
+	}
+	var out hubInboxItem
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	if out.ID != id {
+		return nil, nil
+	}
+	return &out, nil
+}
+
 // Proposer ingests proactive proposals from assistant tools, hub events, and periodic digests.
 type Proposer struct {
 	store    *Store
 	hub      *ext.Hub
 	sessions sessionReader
+	inbox    inboxReader
 	now      func() time.Time
 	onUpdate func()
 }
@@ -101,13 +171,17 @@ func NewProposer(store *Store, hub *ext.Hub, sessions sessionReader, now func() 
 	if now == nil {
 		now = time.Now
 	}
-	return &Proposer{
+	pr := &Proposer{
 		store:    store,
 		hub:      hub,
 		sessions: sessions,
 		now:      now,
 		onUpdate: onUpdate,
 	}
+	if reader, ok := sessions.(inboxReader); ok {
+		pr.inbox = reader
+	}
+	return pr
 }
 
 func (pr *Proposer) Propose(ctx context.Context, in ProposeInput) (Proposal, error) {
@@ -142,14 +216,44 @@ type agentChangedEvent struct {
 	Ended     bool   `json:"ended"`
 }
 
-// inboxChangedEvent is the subset of fields read from hub event "inbox.changed".
+// inboxChangedEvent is the content-free payload delivered by the hub for "inbox.changed".
 type inboxChangedEvent struct {
-	ItemID   string `json:"item_id"`
-	Source   string `json:"source"`
-	Title    string `json:"title"`
-	Summary  string `json:"summary"`
-	Draft    string `json:"draft"`
-	NeedsYou bool   `json:"needs_you"`
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	Kind   string `json:"kind"`
+	Title  string `json:"title"`
+}
+
+func inboxDraftReady(item *hubInboxItem) bool {
+	if item == nil || item.DoneAt != nil || item.Suggestion == nil {
+		return false
+	}
+	needsYou := item.Status == "action" || item.Status == "" && item.Tier == "action"
+	if !needsYou {
+		return false
+	}
+	s := item.Suggestion
+	if s.Handback || s.TargetStale || s.Kind != "reply" || len(s.Changes) > 0 {
+		return false
+	}
+	return strings.TrimSpace(s.Text) != ""
+}
+
+func inboxDedupePrefix(id string) string {
+	return "inbox_reply:" + id
+}
+
+func inboxDraftHash(draft string) string {
+	sum := sha256.Sum256([]byte(draft))
+	return fmt.Sprintf("%x", sum[:6])
+}
+
+func inboxDedupeKey(id string, version int, draft string) string {
+	return fmt.Sprintf("%s:v%d:%s", inboxDedupePrefix(id), version, inboxDraftHash(draft))
+}
+
+func inboxSendID(id string, version int, draft string) string {
+	return fmt.Sprintf("qp_send_%s_v%d_%s", id, version, inboxDraftHash(draft))
 }
 
 // HandleEvent reacts to subscribed hub events ("agent.changed", "inbox.changed") to create proactive cards.
@@ -200,18 +304,35 @@ func (pr *Proposer) HandleEvent(ctx context.Context, method string, raw json.Raw
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return struct{}{}, nil
 		}
-		if !ev.NeedsYou || ev.ItemID == "" || strings.TrimSpace(ev.Draft) == "" {
+		itemID := strings.TrimSpace(ev.ID)
+		if itemID == "" || pr.inbox == nil {
 			return struct{}{}, nil
 		}
+		item, err := pr.inbox.InboxItem(ctx, itemID)
+		if err != nil || item == nil || item.ID != itemID {
+			return struct{}{}, nil
+		}
+		if !inboxDraftReady(item) {
+			if pr.store != nil {
+				if expired, _ := pr.store.ExpirePendingPrefix(inboxDedupePrefix(item.ID)); expired > 0 && pr.onUpdate != nil {
+					pr.onUpdate()
+				}
+			}
+			return struct{}{}, nil
+		}
+		draft := item.Suggestion.Text
+		version := item.Suggestion.Version
+		title := nonEmpty(item.Title, nonEmpty(ev.Title, item.ID))
 		exp := now.Add(6 * time.Hour)
-		_, _ = pr.Propose(ctx, ProposeInput{
-			DedupeKey:     "inbox_reply:" + ev.ItemID,
-			Category:      CategoryInboxReply,
-			TriggerReason: "Prepared draft reply from " + nonEmpty(ev.Source, "Inbox"),
-			Title:         "Send reply: " + truncateRunes(nonEmpty(ev.Title, ev.ItemID), 28),
-			Subtitle:      truncateRunes(ev.Summary, 64),
+		_, err = pr.Propose(ctx, ProposeInput{
+			DedupeKey:       inboxDedupeKey(item.ID, version, draft),
+			SupersedePrefix: inboxDedupePrefix(item.ID),
+			Category:        CategoryInboxReply,
+			TriggerReason:   "Prepared draft reply from " + nonEmpty(nonEmpty(item.Source, ev.Source), "Inbox"),
+			Title:           "Send reply: " + truncateRunes(title, 28),
+			Subtitle:        truncateRunes(item.Summary, 64),
 			Actions: []string{
-				"Send draft: " + truncateRunes(ev.Draft, 80),
+				"Send draft: " + draft,
 			},
 			Evidence:   "Inbox item flagged as Needs you with a ready draft.",
 			RiskLevel:  RiskMedium,
@@ -219,12 +340,17 @@ func (pr *Proposer) HandleEvent(ctx context.Context, method string, raw json.Raw
 			SavedMins:  6,
 			ExecSpec: ExecSpec{
 				Tool:   "inbox.reply",
-				Target: ev.ItemID,
-				SendID: "qp_send_" + ev.ItemID,
-				Params: []ExecParam{{Key: "text", Value: ev.Draft}},
+				Target: item.ID,
+				SendID: inboxSendID(item.ID, version, draft),
+				Params: []ExecParam{{Key: "text", Value: draft}},
 			},
 			ExpiresAt: &exp,
 		})
+		if errors.Is(err, ErrCategoryCooldown) && pr.store != nil {
+			if expired, _ := pr.store.ExpirePendingPrefix(inboxDedupePrefix(item.ID)); expired > 0 && pr.onUpdate != nil {
+				pr.onUpdate()
+			}
+		}
 	}
 	return struct{}{}, nil
 }
@@ -310,6 +436,9 @@ func (pr *Proposer) SeedSampleBatch(ctx context.Context) int {
 
 // StartDigestLoop periodically refreshes expiration state and emits a digest hook when enabled.
 func (pr *Proposer) StartDigestLoop(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cfg := pr.store.Config()
 	if !cfg.DigestEnabled {
 		return

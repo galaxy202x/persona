@@ -1,5 +1,4 @@
 import { MANAGER_HEADER } from "../lib/manager-choice";
-import { CSRF_HEADERS } from "../lib/compatibility";
 import { HubUnreachableError, isNetworkFailure } from "../lib/network-failure";
 // The admin API client (docs/operations/admin.md "API"): a session cookie, not the web client's bearer token. Writes carry the
 // session's CSRF token, which lives in memory only (GET state hands it out again after a reload).
@@ -52,7 +51,7 @@ export async function adminApi<T>(path: string, method: Method = "GET", json?: u
   if (method !== "GET") {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(json ?? {});
-    if (csrf) CSRF_HEADERS.forEach(name => headers[name] = csrf);
+    if (csrf) headers["X-Persona-CSRF"] = csrf;
   }
   return answer<T>(await transport(`/api/v1/admin${path}`, { method, headers, body, credentials: "same-origin", cache: "no-store", ...(signal && { signal }) }));
 }
@@ -61,7 +60,7 @@ export async function adminApi<T>(path: string, method: Method = "GET", json?: u
 // package, docs/operations/admin.md "Extensions"). query carries what the body cannot.
 export async function adminUpload<T>(path: string, file: Blob, query: Record<string, string>, assistantId?: string): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/octet-stream", "Accept-Language": currentLanguage() };
-  if (csrf) CSRF_HEADERS.forEach(name => headers[name] = csrf);
+  if (csrf) headers["X-Persona-CSRF"] = csrf;
   if (assistantId !== undefined) headers[MANAGER_HEADER] = assistantId;
   const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v)).toString();
   return answer<T>(await transport(`/api/v1/admin${path}?${q}`, { method: "POST", headers, body: file, credentials: "same-origin", cache: "no-store" }));
@@ -200,28 +199,11 @@ export const repairConnector = (id: string, pairLink: string, address?: string) 
 
 // ── extensions (docs/operations/admin.md "Extensions"): install, upgrade, roll back, uninstall, switch ──
 
-// The routes' root: /extensions, or /plugins on a hub from before #1844 (docs/extensions/extensions.md "Naming and compatibility"). Found out once,
-// by the list: a 404 there means the older hub, and every call after uses its routes.
-type Root = "/extensions" | "/plugins";
-type ListAnswer = AdminExtensions & { plugins?: AdminExtension[] };
-let rootFound: Promise<{ root: Root; list?: ListAnswer }> | null = null;
+// The extension routes live under /extensions (docs/extensions/extensions.md "Naming and compatibility").
 
-function findRoot(): Promise<{ root: Root; list?: ListAnswer }> {
-  rootFound ??= adminApi<ListAnswer>("/extensions").then(
-    (list) => ({ root: "/extensions" as Root, list }),
-    (e) => {
-      if (e instanceof AdminError && e.status === 404) return { root: "/plugins" as Root };
-      rootFound = null; // not an answer about the routes (logged out, offline): ask again next time
-      throw e;
-    },
-  );
-  return rootFound;
-}
-
-/** The routes' root, for the calls below. */
-const extRoot = async (assistantId?: string): Promise<Root> => {
-  if (assistantId === undefined) return (await findRoot()).root;
-  await verifyExtensionRouting();
+/** The routes' root, for the calls below; a manager-scoped call first checks the manager's routing. */
+const extRoot = async (assistantId?: string): Promise<"/extensions"> => {
+  if (assistantId !== undefined) await verifyExtensionRouting();
   return "/extensions";
 };
 
@@ -241,23 +223,14 @@ function verifyExtensionRouting() {
   });
 }
 
-/** Only for tests: forget which routes the hub has. */
+/** Only for tests: forget the manager-routing probe. */
 export function resetExtensionRoot() {
-  rootFound = null;
   extensionRouting = undefined;
 }
 
 export async function getExtensions(assistantId?: string): Promise<AdminExtensions> {
-  const read = (r: ListAnswer): AdminExtensions => ({ ...r, extensions: r.extensions ?? r.plugins ?? [] });
-  if (assistantId !== undefined) return read(await adminApi<ListAnswer>(await extRoot(assistantId), "GET", undefined, assistantId));
-  const found = await findRoot();
-  // the probe's own answer serves the first call; later ones (after a change) ask again
-  if (found.list) {
-    const list = found.list;
-    rootFound = Promise.resolve({ root: found.root });
-    return read(list);
-  }
-  return read(await adminApi<ListAnswer>(found.root));
+  const read = (r: AdminExtensions): AdminExtensions => ({ ...r, extensions: r.extensions ?? [] });
+  return read(await adminApi<AdminExtensions>(await extRoot(assistantId), "GET", undefined, assistantId));
 }
 
 // previewExtension stages source (dir: / file: / https://…#sha256= / remote:) on the hub: what it may do, before anything
@@ -301,9 +274,9 @@ export const refreshMarket = async (id: string, assistantId?: string) => adminAp
 export const setMarketToken = async (id: string, token: string, assistantId?: string) => adminApi<Market>(`${await markets(assistantId)}/${enc(id)}/token`, "PUT", { token }, assistantId).then(marketView);
 export const getCatalog = async (q?: string, market?: string, refresh?: boolean, assistantId?: string) =>
   adminApi<Catalog>(`${await extRoot(assistantId)}/-/catalog${catalogQuery(q, market, refresh)}`, "GET", undefined, assistantId).then(catalogOf);
-/** Both keys: a hub from before #1844 reads `plugin`, a newer one `extension` (or `plugin`). */
+/** Previews a market entry by its extension id. */
 export const previewFromMarket = async (market: string, extension: string, assistantId?: string) =>
-  adminApi<ExtensionPreview>(`${await extRoot(assistantId)}/-/catalog/preview`, "POST", { market, extension, plugin: extension }, assistantId);
+  adminApi<ExtensionPreview>(`${await extRoot(assistantId)}/-/catalog/preview`, "POST", { market, extension }, assistantId);
 
 // ── how the extensions run (docs/extensions/extensions.md "Runtime status"): counts and logs, on a hub from #1857 on (older ones 404) ──
 

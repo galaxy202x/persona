@@ -585,6 +585,8 @@ export class NativeDesktopStatusBar {
     this.lifecycleEpoch++;
     this.projectionSeq++;
     this.hoverTipsSeq++;
+    this.initializing = undefined;
+    this.registerPromise = undefined;
     this.activeHubId = '';
     this.lastInput = undefined;
     this.projection = projectDesktopStatusBarPayload({

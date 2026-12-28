@@ -264,6 +264,7 @@ test('foreground ownership fences queued callbacks, interrupted resumes and disp
   monitor.markAbilityCreate();
   monitor.markAbilityCreate();
   monitor.markWindowStageCreate();
+  monitor.setContinuousSamplingEnabled(true);
   assert.equal(callbacks.length, 0);
   monitor.onForeground();
   monitor.onForeground();
@@ -346,6 +347,7 @@ test('cold and warm interactivity require a rendered ready frame in the current 
   t.after(() => monitor.dispose());
   monitor.markAbilityCreate();
   monitor.markWindowStageCreate();
+  monitor.setContinuousSamplingEnabled(true);
   monitor.onContentLoaded(context, false);
   monitor.onForeground(stage);
   await Promise.resolve();
@@ -392,6 +394,7 @@ test('no stage or failed render registration leaves the resume unmeasured despit
   t.after(() => monitor.dispose());
   monitor.markAbilityCreate();
   monitor.markWindowStageCreate();
+  monitor.setContinuousSamplingEnabled(true);
   monitor.onForeground();
   monitor.onContentLoaded(immediate, true);
   assert.ok(monitor.snapshot().startup.cold);
@@ -417,6 +420,7 @@ test('replaced content cannot inherit a queued ready render or late load from th
   t.after(() => monitor.dispose());
   monitor.markAbilityCreate();
   monitor.markWindowStageCreate();
+  monitor.setContinuousSamplingEnabled(true);
   monitor.onForeground();
   monitor.onContentLoaded(context, true);
   monitor.onContentLoaded(context, false);
@@ -463,6 +467,7 @@ test('a throwing uptime provider cannot synthesize cold or warm success', t => {
   t.after(() => monitor.dispose());
   monitor.markAbilityCreate();
   monitor.markWindowStageCreate();
+  monitor.setContinuousSamplingEnabled(true);
   monitor.onForeground();
   monitor.onContentLoaded(immediate, true);
   monitor.onBackground();
@@ -607,6 +612,7 @@ test('SDK guards, partial readings, cleanup on failed start and allowlisted diag
   monitor.markWindowStageCreate();
   monitor.markFirstPaint();
   monitor.markInteractive();
+  monitor.setContinuousSamplingEnabled(true);
   monitor.onForeground();
   assert.equal(stopped, 1);
   assert.ok(frame && off === frame);

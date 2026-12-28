@@ -55,6 +55,7 @@ internal/modapi
 internal/modelretry/httpstatus
 internal/modules/task-workspace/okr/okrwire
 internal/node/agentexec
+internal/node/sessionexec/record/recordwire
 internal/node/agentexec/codex/focusbox/outboxwire
 internal/node/agentexec/termhost/orcahost/orcawire
 internal/nodegraphwire

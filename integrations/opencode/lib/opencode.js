@@ -105,7 +105,7 @@ export function createOpencodeHost(deps, options = {}) {
 
   const isAssistant = (id) => assistantEnabled && assistants.has(id)
 
-  const mcpProxy = createMcpProxy({
+  const makeMcpProxy = () => createMcpProxy({
     tools: (binding) => (binding?.assistant === true ? gates.tools() : rt.tools({ assistant: false })),
     call: async (binding, name, args) => {
       const asst = binding?.assistant === true
@@ -120,6 +120,7 @@ export function createOpencodeHost(deps, options = {}) {
     },
     log,
   })
+  let mcpProxy = makeMcpProxy()
 
   const initialLaunchers = launcherName
     ? [buildLauncher({ name: launcherName, displayName, models: catalog, defaultModel: displayDefaultModel })]
@@ -371,7 +372,7 @@ export function createOpencodeHost(deps, options = {}) {
       if (u) title = snippet(visibleUserText(fromRow({ data: u.data }).text ?? ''))
     }
     const rawDir = r.directory ?? created?.directory ?? ''
-    if (assistantEnabled && rawDir && isAssistantDir(rawDir, home) && !assistants.has(r.id)) {
+    if (assistantEnabled && rawDir && isAssistantDir(rawDir, home) && !assistants.has(r.id) && !closedAssistantSessions.has(r.id)) {
       assistants.set(r.id, { cwd: rawDir, mode: 'default', memoryDir: '', activeAt: r.time_updated ?? now() })
     }
     // Preserve the original assistant directory for the chat's whole life (#2368).
@@ -779,17 +780,19 @@ export function createOpencodeHost(deps, options = {}) {
         : null
     if (!registerFn) return
     const task = (async () => {
+      const proxy = mcpProxy
+      if (!proxy) return
       let route
       try {
         // OpenCode registers MCP per directory, not per session. Freeze the first
         // owner and check ambiguity on every execution; never retarget a token.
-        route = await mcpProxy.allocate({ assistant: true, directory, sessionId })
-        if (stopped || closedAssistantSessions.has(sessionId)) {
+        route = await proxy.allocate({ assistant: true, directory, sessionId })
+        if (stopped || mcpProxy !== proxy || closedAssistantSessions.has(sessionId)) {
           route.release?.()
           return
         }
         await registerFn(route.remoteConfig)
-        if (stopped || closedAssistantSessions.has(sessionId) || mcpWiredDirs.has(directory)) {
+        if (stopped || mcpProxy !== proxy || closedAssistantSessions.has(sessionId) || mcpWiredDirs.has(directory)) {
           route.release?.()
           return
         }
@@ -925,56 +928,89 @@ export function createOpencodeHost(deps, options = {}) {
 
     onSessionId?.(id)
 
-    const s = st(id)
-    if (s.lastSeq === undefined) s.lastSeq = 0
-    s.startedByPersona = true
-    if (chosenModel) s.model = chosenModel.id
-    if (reqEffort) s.effort = reqEffort
-    if (reqMode) s.mode = reqMode
-    const createdAt = now()
-    createdSessions.set(id, {
-      id,
-      directory: cwd,
-      title: typeof info.title === 'string' ? info.title : '',
-      model: chosenModel?.id || (info.model?.providerID && info.model?.id ? `${info.model.providerID}/${info.model.id}` : info.model?.id || ''),
-      effort: reqEffort || '',
-      time_updated: createdAt,
-      startedByPersona: true,
-      assistant: isAsst,
-      mode: reqMode || (isAsst ? 'default' : ''),
-    })
-
-    if (isAsst) {
-      assistants.set(id, { cwd, mode: reqMode || 'default', memoryDir: '', activeAt: createdAt })
-      await ensureAssistantMcp(ctx, cwd, id)
-    }
-
-    // If create() ignored `model` and switchModel() is available, apply it explicitly.
-    if (chosenModel && typeof ctx.session.switchModel === 'function') {
-      const createdModel = info.model?.id
-      const createdProv = info.model?.providerID
-      if (createdModel !== chosenModel.modelID || (createdProv && createdProv !== chosenModel.providerID)) {
-        try {
-          await ctx.session.switchModel({ sessionID: id, model: modelRef })
-        } catch (err) {
-          throw new RpcError(`opencode：${err?.message ?? err}`, 'opencode')
+    const rollbackStart = () => {
+      const asst = assistants.get(id)
+      const active = sessions.get(id)
+      if (active) {
+        clearInterval(active.poll)
+        active.poll = undefined
+        for (const ac of active.blocked.values()) ac.abort()
+        active.blocked.clear()
+      }
+      sessions.delete(id)
+      createdSessions.delete(id)
+      assistants.delete(id)
+      if (isAsst || asst?.cwd) {
+        closedAssistantSessions.add(id)
+        const dir = asst?.cwd || cwd
+        const route = mcpWiredDirs.get(dir)
+        if (route?.ownerSession === id) {
+          route.release?.()
+          mcpWiredDirs.delete(dir)
         }
       }
+      listCache.at = 0
+      if (!stopped) rt.sessionsChanged(0)
     }
 
+    const createdAt = now()
     const hasInput = Boolean(
       (typeof params.prompt === 'string' && params.prompt.trim()) ||
       (Array.isArray(params.images) && params.images.some((i) => i?.data)),
     )
-    if (hasInput) {
-      await send({
-        session_id: id,
-        text: params.prompt ?? '',
-        images: params.images,
-        client_msg_id: params.client_msg_id,
+
+    try {
+      const s = st(id)
+      if (s.lastSeq === undefined) s.lastSeq = 0
+      s.startedByPersona = true
+      if (chosenModel) s.model = chosenModel.id
+      if (reqEffort) s.effort = reqEffort
+      if (reqMode) s.mode = reqMode
+      createdSessions.set(id, {
+        id,
+        directory: cwd,
+        title: typeof info.title === 'string' ? info.title : '',
+        model: chosenModel?.id || (info.model?.providerID && info.model?.id ? `${info.model.providerID}/${info.model.id}` : info.model?.id || ''),
+        effort: reqEffort || '',
+        time_updated: createdAt,
+        startedByPersona: true,
         assistant: isAsst,
-        mode: reqMode || undefined,
+        mode: reqMode || (isAsst ? 'default' : ''),
       })
+
+      if (isAsst) {
+        const memoryDir = typeof params.memory_dir === 'string' && params.memory_dir ? params.memory_dir : ''
+        assistants.set(id, { cwd, mode: reqMode || 'default', memoryDir, activeAt: createdAt })
+        await ensureAssistantMcp(ctx, cwd, id)
+      }
+
+      // If create() ignored `model` and switchModel() is available, apply it explicitly.
+      if (chosenModel && typeof ctx.session.switchModel === 'function') {
+        const createdModel = info.model?.id
+        const createdProv = info.model?.providerID
+        if (createdModel !== chosenModel.modelID || (createdProv && createdProv !== chosenModel.providerID)) {
+          try {
+            await ctx.session.switchModel({ sessionID: id, model: modelRef })
+          } catch (err) {
+            throw new RpcError(`opencode：${err?.message ?? err}`, 'opencode')
+          }
+        }
+      }
+
+      if (hasInput) {
+        await send({
+          session_id: id,
+          text: params.prompt ?? '',
+          images: params.images,
+          client_msg_id: params.client_msg_id,
+          assistant: isAsst,
+          mode: reqMode || undefined,
+          ...(isAsst ? { memory_dir: params.memory_dir, context: params.context } : {}),
+        })
+      }
+    } catch (err) {
+      rollbackStart()
+      throw err
     }
 
     listCache.at = 0
@@ -1514,17 +1550,26 @@ export function createOpencodeHost(deps, options = {}) {
     commitTimers = new Map()
     for (const s of sessions.values()) {
       clearInterval(s.poll)
+      s.poll = undefined
       for (const ac of s.blocked.values()) ac.abort()
+      s.blocked.clear()
     }
     for (const route of mcpWiredDirs.values()) route.release?.()
     mcpWiredDirs.clear()
     mcpWiringDirs.clear()
-    mcpProxy.stop()
+    mcpProxy?.stop()
+    mcpProxy = null
     rt.stop()
     try {
       db?.close()
     } catch {}
     db = undefined
+    busyFor = undefined
+    busyCol = ''
+    partsFor = undefined
+    partsPresent = false
+    jobsFor = undefined
+    jobsPresent = false
   }
 
   return {
@@ -1538,6 +1583,7 @@ export function createOpencodeHost(deps, options = {}) {
       if (!started) {
         started = true
         stopped = false
+        if (!mcpProxy) mcpProxy = makeMcpProxy()
         rt.start()
       }
       if (!primary) elect()

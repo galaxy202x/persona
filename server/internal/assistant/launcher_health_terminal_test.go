@@ -243,9 +243,7 @@ func TestTaskStartKeepsTheTerminalRefusal(t *testing.T) {
 	}
 	var p *TaskPlan
 	waitFor(t, "the plan to keep the error", func() bool {
-		s.tasks.mu.Lock()
-		defer s.tasks.mu.Unlock()
-		for _, plan := range s.tasks.plans {
+		for _, plan := range s.queueCandidatePlans(t.Context()) {
 			p = plan
 		}
 		return p != nil && p.Tasks[0].Error != ""

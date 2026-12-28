@@ -151,11 +151,18 @@ func instanceURL(raw string) (string, error) {
 }
 
 func (a *app) record(err error) {
-	if err != nil && errors.Is(err, context.Canceled) {
+	a.recordFor(nil, err)
+}
+
+func (a *app) recordFor(cli *client, err error) {
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, errNotFound)) {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if cli != nil && a.client != cli {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
 	} else {

@@ -12,6 +12,15 @@ test('only a matching held Agent receipt can acknowledge a 202 session send', ()
   assert.equal(heldReceipt202(JSON.stringify(reply),'operation'), 'held');
   for (const value of ['{}','bad',JSON.stringify({...reply,undelivered:{...reply.undelivered,id:'other'}}),JSON.stringify({state:'pending'}),
     JSON.stringify({...reply,undelivered:{...reply.undelivered,computer:''}})]) assert.equal(heldReceipt202(value,'operation'),'pending');
+  const assistantHeld = {delivered:'later', undelivered:{id:'operation', state:'waiting', text:'', at:'2026-12-28T07:50:00Z'}};
+  assert.equal(heldReceipt202(JSON.stringify(assistantHeld), 'operation', 'agent'), 'pending');
+  assert.equal(heldReceipt202(JSON.stringify(assistantHeld), 'operation', 'assistant'), 'held');
+  assert.equal(heldReceipt202(JSON.stringify({...assistantHeld, undelivered:{...assistantHeld.undelivered, state:'failed'}}), 'operation', 'assistant'), 'held');
+  for (const bad of [
+    {...assistantHeld, undelivered:{...assistantHeld.undelivered, computer:''}},
+    {...assistantHeld, undelivered:{id:'operation', state:'waiting', at:'2026-12-28T07:50:00Z'}},
+    {...assistantHeld, undelivered:{id:'operation', state:'waiting', text:'hi', at:'not-a-date'}},
+  ]) assert.equal(heldReceipt202(JSON.stringify(bad), 'operation', 'assistant'), 'pending');
   assert.equal(heldReceipt202('{"state":"unknown"}','operation'),'unknown');
 });
 test('a lost dispatched write stays unknown even after closing the connection', () => {

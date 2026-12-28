@@ -139,12 +139,12 @@ func (n *Node) agyPaneHasRawLocked(pane, conversation string) bool {
 	if n.agyReports[pane].conversation == conversation {
 		return true
 	}
-	for _, byPane := range n.hostAgyRaw {
-		if byPane[pane] == conversation {
+	for raw := range n.hostBook.AgyRawForPane(pane) {
+		if raw == conversation {
 			return true
 		}
 	}
-	for _, agents := range n.hostAgents {
+	for _, agents := range n.hostBook.AllAgents() {
 		for _, raw := range agents {
 			if raw.PaneID == pane && reportedAgyConversation(raw) == conversation {
 				return true
@@ -179,13 +179,13 @@ func (n *Node) agyReported(a host.Agent) string {
 // The row ID is pane-derived. Cwd and previously bound session IDs cannot identify
 // a native conversation, and ambiguous reports do not authorize a read or resume.
 func (n *Node) rawAgyConversationLocked(id, pane string) string {
-	a := n.agents[id]
+	a := n.panes.Agent(id)
 	conversation := n.agyReportedLocked(a)
 	if conversation == "" || a.PaneID != pane || id != otherSession(a) {
 		return ""
 	}
 	matches := 0
-	for _, agents := range n.hostAgents {
+	for _, agents := range n.hostBook.AllAgents() {
 		for _, raw := range agents {
 			reported := n.agyReportedLocked(raw)
 			if raw.PaneID == pane {
@@ -209,7 +209,7 @@ func (n *Node) rawAgyConversationLocked(id, pane string) string {
 // UUIDs so agyConversation can reconcile parent and built-in subagent reports off-lock (#32816),
 // while still rejecting missing rows, duplicate pane entries, and cross-pane contention.
 func (n *Node) rawAgyReportsLocked(id, pane string) (panebind.RawReports, bool) {
-	a := n.agents[id]
+	a := n.panes.Agent(id)
 	if a.Agent != agyAgent || a.PaneID != pane || id != otherSession(a) {
 		return panebind.RawReports{}, false
 	}
@@ -218,7 +218,7 @@ func (n *Node) rawAgyReportsLocked(id, pane string) (panebind.RawReports, bool) 
 		return panebind.RawReports{}, false
 	}
 	matches := 0
-	for _, agents := range n.hostAgents {
+	for _, agents := range n.hostBook.AllAgents() {
 		for _, raw := range agents {
 			if raw.PaneID == pane {
 				if raw.Agent != agyAgent ||
@@ -244,7 +244,7 @@ func (n *Node) rawAgyReportsLocked(id, pane string) (panebind.RawReports, bool) 
 }
 
 func (n *Node) agyConversationClaimedElsewhereLocked(pane, conversation string) bool {
-	for _, agents := range n.hostAgents {
+	for _, agents := range n.hostBook.AllAgents() {
 		for _, raw := range agents {
 			if raw.PaneID != pane && n.agyPaneClaimsLocked(raw, conversation) {
 				return true
@@ -415,12 +415,6 @@ func (n *Node) agyConversation(id, pane string) string {
 	return agy.PaneConversation(n.paneFSMDeps(), id, pane)
 }
 
-// agyNotice is a pane's history while its conversation is not known: one notice, in the node's own language like its
-// other lines (one watch serves every client of the session); the hub says it in each client's (transcript_text.go).
-func agyNotice(id string) agyHistory {
-	return agy.PaneNotice(id)
-}
-
 type agyWatch struct {
 	pane, fixedConv, history, clientHistory, conversation string
 	since                                                 int
@@ -432,10 +426,6 @@ type agyWatchBaseline struct {
 	history    string
 	stepHashes map[int][32]byte
 	fromWatch  bool
-}
-
-func agyCopyStepHashes(src map[int][32]byte, maxSeq int) map[int][32]byte {
-	return agy.PaneCopyStepHashes(src, maxSeq)
 }
 
 func (n *Node) agyWatchBaselineFor(id string) (agyWatchBaseline, bool) {
@@ -483,28 +473,12 @@ func agyLightItems(items []proto.Item) []proto.Item {
 	return agy.PaneLightItems(items)
 }
 
-func agyHistoryWithOutputFullSizes(h agyHistory, root *os.Root, items []proto.Item) {
-	agy.PaneHistoryWithOutputFullSizes(h, root, items)
-}
-
 func agyIndex(items []proto.Item, seq int) int {
 	return panebind.Index(items, seq)
 }
 
 func agyAfter(items []proto.Item, seq int) int {
 	return panebind.After(items, seq)
-}
-
-func agyHistoryAfter(h agyHistory, since int) (items []proto.Item, span transcript.Span, more bool) {
-	return agy.PaneHistoryAfter(h, since)
-}
-
-func agyUserInput(it proto.Item) bool {
-	return panebind.UserInput(it)
-}
-
-func agyHistoryToolUses(h agyHistory) map[string]proto.Item {
-	return agy.PaneHistoryToolUses(h)
 }
 
 // agyWrapPanePage assembles the node-owned untyped span payload for a typed
@@ -797,12 +771,4 @@ func (n *Node) pollAgyPane(w *watch) {
 	a.conversation = state.Conversation
 	a.file = state.File
 	a.stepHashes = state.StepHashes
-}
-
-func agyLastTurnItems(items []proto.Item) []proto.Item {
-	return agy.PaneLastTurnItems(items, itemSize)
-}
-
-func agyCanInlineInitialBind(items []proto.Item) bool {
-	return agy.PaneCanInlineInitialBind(items, itemSize)
 }

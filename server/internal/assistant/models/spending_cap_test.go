@@ -194,6 +194,15 @@ func (w *windowStoreL3) LoadSpendCapWindow(_ context.Context, win string, start 
 	return assistantwire.SpendingCapWindowUsage{}, time.Time{}, false, nil
 }
 
+func (w *windowStoreL3) UpsertSpendCapWindows(ctx context.Context, windows []assistantwire.SpendingCapWindowUsage, _ int64) error {
+	for _, u := range windows {
+		if err := w.UpsertSpendCapWindow(ctx, u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *windowStoreL3) UpsertSpendCapWindow(_ context.Context, u assistantwire.SpendingCapWindowUsage) error {
 	w.upserts.Add(1)
 	if u.Window == assistantwire.SpendingCapWindowDaily {

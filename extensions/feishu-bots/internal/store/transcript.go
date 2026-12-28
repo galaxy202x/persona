@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/pluginkit"
 )
@@ -25,6 +27,11 @@ const (
 
 	// maxTranscriptLineBytes caps a single JSONL line during scan (256 KiB).
 	maxTranscriptLineBytes = 256 * 1024
+
+	maxTranscriptSpeakerRunes = 256
+	maxTranscriptIDRunes      = 256
+	maxTranscriptMentions     = 64
+	maxTranscriptMentionRunes = 128
 )
 
 type transcriptFileStats struct {
@@ -66,6 +73,17 @@ type TranscriptPage struct {
 	Truncated bool
 }
 
+func clipTranscriptRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	if maxRunes == 1 {
+		return string(r[:1])
+	}
+	return string(r[:maxRunes-1]) + "…"
+}
+
 // ValidateMeetingRecordID ensures recordID is a safe filename stem with no path traversal.
 func ValidateMeetingRecordID(recordID string) (string, error) {
 	id := strings.TrimSpace(recordID)
@@ -79,16 +97,62 @@ func (s *Store) meetingsDir() string {
 	return filepath.Join(filepath.Dir(s.path), "meetings")
 }
 
+// openMeetingsRoot opens the meetings directory through an os.Root anchored at
+// the data directory, so directory replacement or symlink swaps cannot redirect
+// transcript reads, writes or compaction outside the data directory.
+func (s *Store) openMeetingsRoot(create bool) (*os.Root, error) {
+	dataRoot, err := os.OpenRoot(filepath.Dir(s.path))
+	if err != nil {
+		return nil, err
+	}
+	defer dataRoot.Close()
+	if fi, lerr := dataRoot.Lstat("meetings"); lerr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return nil, fmt.Errorf("%w: meetings directory is not a regular directory", pluginkit.ErrPathEscape)
+		}
+	} else if errors.Is(lerr, fs.ErrNotExist) {
+		if !create {
+			return nil, fs.ErrNotExist
+		}
+		if err := dataRoot.Mkdir("meetings", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if fi, lerr := dataRoot.Lstat("meetings"); lerr != nil {
+			return nil, lerr
+		} else if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return nil, fmt.Errorf("%w: meetings directory is not a regular directory", pluginkit.ErrPathEscape)
+		}
+	} else {
+		return nil, lerr
+	}
+	return dataRoot.OpenRoot("meetings")
+}
+
 func (s *Store) transcriptPath(recordID string) (string, error) {
 	safeID, err := ValidateMeetingRecordID(recordID)
 	if err != nil {
 		return "", err
 	}
+	meetings := s.meetingsDir()
+	if fi, lerr := os.Lstat(meetings); lerr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return "", fmt.Errorf("%w: meetings directory is not a regular directory", pluginkit.ErrPathEscape)
+		}
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return "", wrapStorePathError("stat meetings directory", lerr)
+	}
 	// JoinUnder keeps the file below the meetings directory even if the stem
 	// ever carries a separator, ".." segment, or an escaping symlink.
-	full, err := pluginkit.JoinUnder(s.meetingsDir(), safeID+".jsonl")
+	full, err := pluginkit.JoinUnder(meetings, safeID+".jsonl")
 	if err != nil {
-		return "", fmt.Errorf("store: unsafe transcript path for %q: %w", recordID, err)
+		return "", fmt.Errorf("%w: unsafe transcript path", pluginkit.ErrPathEscape)
+	}
+	if fi, lerr := os.Lstat(full); lerr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("%w: transcript path is not a regular file", pluginkit.ErrPathEscape)
+		}
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return "", wrapStorePathError("stat transcript", lerr)
 	}
 	return full, nil
 }
@@ -98,19 +162,18 @@ func (s *Store) transcriptPath(recordID string) (string, error) {
 // MaxTranscriptEntriesPerMeeting or MaxTranscriptBytesPerMeeting, the oldest entries are
 // trimmed atomically so disk usage stays strictly bounded.
 func (s *Store) AppendMeetingTranscript(recordID string, entry TranscriptEntry) error {
-	path, err := s.transcriptPath(recordID)
-	if err != nil {
-		return err
-	}
-	entry.Speaker = strings.TrimSpace(entry.Speaker)
-	entry.SpeakerOpenID = strings.TrimSpace(entry.SpeakerOpenID)
+	entry.Speaker = clipTranscriptRunes(strings.TrimSpace(entry.Speaker), maxTranscriptSpeakerRunes)
+	entry.SpeakerOpenID = clipTranscriptRunes(strings.TrimSpace(entry.SpeakerOpenID), maxTranscriptMentionRunes)
 	entry.Text = strings.TrimSpace(entry.Text)
-	entry.EventID = strings.TrimSpace(entry.EventID)
+	entry.EventID = clipTranscriptRunes(strings.TrimSpace(entry.EventID), maxTranscriptIDRunes)
 	if len(entry.Mentions) > 0 {
-		cleaned := make([]TranscriptMention, 0, len(entry.Mentions))
+		cleaned := make([]TranscriptMention, 0, min(len(entry.Mentions), maxTranscriptMentions))
 		for _, m := range entry.Mentions {
-			name := strings.TrimSpace(m.Name)
-			oid := strings.TrimSpace(m.OpenID)
+			if len(cleaned) >= maxTranscriptMentions {
+				break
+			}
+			name := clipTranscriptRunes(strings.TrimSpace(m.Name), maxTranscriptMentionRunes)
+			oid := clipTranscriptRunes(strings.TrimSpace(m.OpenID), maxTranscriptMentionRunes)
 			if name == "" || oid == "" {
 				continue
 			}
@@ -143,29 +206,47 @@ func (s *Store) AppendMeetingTranscript(recordID string, entry TranscriptEntry) 
 		}
 		line = append(line, '\n')
 	}
+	if len(line) > maxTranscriptLineBytes && len(entry.Mentions) > 0 {
+		entry.Mentions = nil
+		line, err = json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		line = append(line, '\n')
+	}
 
 	s.transcriptMu.Lock()
 	defer s.transcriptMu.Unlock()
 
-	if err := os.MkdirAll(s.meetingsDir(), 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	path, err := s.transcriptPath(recordID)
 	if err != nil {
 		return err
+	}
+	root, err := s.openMeetingsRoot(true)
+	if err != nil {
+		if errors.Is(err, pluginkit.ErrPathEscape) {
+			return err
+		}
+		return wrapStorePathError("open meetings directory", err)
+	}
+	defer root.Close()
+	name := filepath.Base(path)
+	f, err := openAppendRegularInRoot(root, name)
+	if err != nil {
+		return wrapStorePathError("open transcript", err)
 	}
 	_, werr := f.Write(line)
 	cerr := f.Close()
 	if werr != nil {
-		return werr
+		return wrapStorePathError("append transcript", werr)
 	}
 	if cerr != nil {
-		return cerr
+		return wrapStorePathError("close transcript", cerr)
 	}
-	return s.trackAndEnforceTranscriptBoundsLocked(path, int64(len(line)))
+	return s.trackAndEnforceTranscriptBoundsLocked(root, name, path, int64(len(line)))
 }
 
-func (s *Store) trackAndEnforceTranscriptBoundsLocked(path string, appendedBytes int64) error {
+func (s *Store) trackAndEnforceTranscriptBoundsLocked(root *os.Root, name, path string, appendedBytes int64) error {
 	maxLines := s.maxTranscriptLines
 	if maxLines <= 0 {
 		maxLines = MaxTranscriptEntriesPerMeeting
@@ -180,20 +261,23 @@ func (s *Store) trackAndEnforceTranscriptBoundsLocked(path string, appendedBytes
 
 	stats, ok := s.transcriptStats[path]
 	if !ok {
-		st, err := os.Stat(path)
+		st, err := root.Lstat(name)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			return err
+			return wrapStorePathError("stat transcript", err)
+		}
+		if !isRegularFileInfo(st) {
+			return wrapStorePathError("stat transcript", notRegularPathError(name))
 		}
 		if st.Size() == appendedBytes {
 			stats = transcriptFileStats{lines: 1, bytes: appendedBytes}
 		} else {
 			// Initialize counter once from disk on first append after restart.
-			rawLines, rerr := readRawJSONLLines(path)
+			rawLines, rerr := readRawJSONLLinesInRoot(root, name, maxTranscriptLineBytes, int64(maxBytes+maxBytes/10+maxTranscriptLineBytes))
 			if rerr != nil {
-				return rerr
+				return wrapStorePathError("read transcript", rerr)
 			}
 			var total int64
 			for _, l := range rawLines {
@@ -217,9 +301,9 @@ func (s *Store) trackAndEnforceTranscriptBoundsLocked(path string, appendedBytes
 		return nil
 	}
 
-	rawLines, err := readRawJSONLLines(path)
+	rawLines, err := readRawJSONLLinesInRoot(root, name, maxTranscriptLineBytes, int64(maxBytes+maxBytes/10+maxTranscriptLineBytes))
 	if err != nil {
-		return err
+		return wrapStorePathError("read transcript", err)
 	}
 	totalBytes := int64(0)
 	for _, l := range rawLines {
@@ -254,51 +338,60 @@ func (s *Store) trackAndEnforceTranscriptBoundsLocked(path string, appendedBytes
 		kept = kept[1:]
 	}
 
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, tmpName, err := openRootTempFile(root, name+".tmp", os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return wrapStorePathError("create transcript temp", err)
 	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = root.Remove(tmpName)
+		}
+	}()
 	bw := bufio.NewWriter(f)
 	for _, l := range kept {
 		if _, err := bw.Write(l); err != nil {
 			_ = f.Close()
-			_ = os.Remove(tmp)
-			return err
+			return wrapStorePathError("write transcript temp", err)
 		}
 		if err := bw.WriteByte('\n'); err != nil {
 			_ = f.Close()
-			_ = os.Remove(tmp)
-			return err
+			return wrapStorePathError("write transcript temp", err)
 		}
 	}
 	if err := bw.Flush(); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
+		return wrapStorePathError("write transcript temp", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return wrapStorePathError("sync transcript temp", err)
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
+		return wrapStorePathError("close transcript temp", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
+	if err := root.Rename(tmpName, name); err != nil {
+		return wrapStorePathError("replace transcript", err)
 	}
+	cleanup = false
+	syncDirectory(s.meetingsDir())
 	s.transcriptStats[path] = transcriptFileStats{lines: len(kept), bytes: keptBytes}
 	return nil
 }
 
-func readRawJSONLLines(path string) ([][]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
+func readBoundedJSONLLines(r io.Reader, maxLineBytes int, maxTotalBytes int64) ([][]byte, error) {
+	br := bufio.NewReaderSize(r, maxLineBytes+1)
 	var lines [][]byte
-	r := bufio.NewReader(f)
+	var total int64
 	for {
-		line, err := r.ReadBytes('\n')
+		line, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return nil, fmt.Errorf("transcript line exceeds %d bytes", maxLineBytes)
+		}
+		total += int64(len(line))
+		if maxTotalBytes > 0 && total > maxTotalBytes {
+			return nil, fmt.Errorf("transcript file exceeds %d bytes", maxTotalBytes)
+		}
 		trimmed := strings.TrimSpace(string(line))
 		if trimmed != "" {
 			lines = append(lines, []byte(trimmed))
@@ -313,6 +406,15 @@ func readRawJSONLLines(path string) ([][]byte, error) {
 	return lines, nil
 }
 
+func readRawJSONLLinesInRoot(root *os.Root, name string, maxLineBytes int, maxTotalBytes int64) ([][]byte, error) {
+	f, err := openRegularInRoot(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readBoundedJSONLLines(f, maxLineBytes, maxTotalBytes)
+}
+
 // ReadMeetingTranscript loads persisted transcript entries for recordID with optional
 // pagination (Offset/Limit) or tail slicing (Tail=true returns the latest Limit entries).
 // Missing transcript files return an empty page with no error.
@@ -322,14 +424,25 @@ func (s *Store) ReadMeetingTranscript(recordID string, q TranscriptQuery) (Trans
 		return TranscriptPage{}, err
 	}
 
-	s.transcriptMu.Lock()
-	all, err := readTranscriptFileLocked(path)
-	s.transcriptMu.Unlock()
+	root, err := s.openMeetingsRoot(false)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return TranscriptPage{}, nil
 		}
-		return TranscriptPage{}, err
+		if errors.Is(err, pluginkit.ErrPathEscape) {
+			return TranscriptPage{}, err
+		}
+		return TranscriptPage{}, wrapStorePathError("open meetings directory", err)
+	}
+	defer root.Close()
+	s.transcriptMu.Lock()
+	all, err := s.readTranscriptFileLocked(root, filepath.Base(path))
+	s.transcriptMu.Unlock()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return TranscriptPage{}, nil
+		}
+		return TranscriptPage{}, wrapStorePathError("read transcript", err)
 	}
 
 	total := len(all)
@@ -388,42 +501,51 @@ func (s *Store) LoadAllMeetingTranscript(recordID string) ([]TranscriptEntry, er
 
 // DeleteMeetingTranscript removes the transcript file for recordID if present.
 func (s *Store) DeleteMeetingTranscript(recordID string) error {
+	s.transcriptMu.Lock()
+	defer s.transcriptMu.Unlock()
 	path, err := s.transcriptPath(recordID)
 	if err != nil {
 		return err
 	}
-	s.transcriptMu.Lock()
-	defer s.transcriptMu.Unlock()
+	root, err := s.openMeetingsRoot(false)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			delete(s.transcriptStats, path)
+			return nil
+		}
+		if errors.Is(err, pluginkit.ErrPathEscape) {
+			return err
+		}
+		return wrapStorePathError("open meetings directory", err)
+	}
+	defer root.Close()
 	delete(s.transcriptStats, path)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
+	if err := root.Remove(filepath.Base(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return wrapStorePathError("delete transcript", err)
 	}
 	return nil
 }
 
-func readTranscriptFileLocked(path string) ([]TranscriptEntry, error) {
-	f, err := os.Open(path)
+func (s *Store) readTranscriptFileLocked(root *os.Root, name string) ([]TranscriptEntry, error) {
+	f, err := openRegularInRoot(root, name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	var entries []TranscriptEntry
-	r := bufio.NewReader(f)
-	for {
-		line, err := r.ReadBytes('\n')
-		trimmed := strings.TrimSpace(string(line))
-		if trimmed != "" {
-			var e TranscriptEntry
-			if jerr := json.Unmarshal([]byte(trimmed), &e); jerr == nil && strings.TrimSpace(e.Text) != "" {
-				entries = append(entries, e)
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return nil, err
+	maxBytes := s.maxTranscriptBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxTranscriptBytesPerMeeting
+	}
+	rawLines, err := readBoundedJSONLLines(f, maxTranscriptLineBytes, int64(maxBytes+maxBytes/10+maxTranscriptLineBytes))
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]TranscriptEntry, 0, len(rawLines))
+	for _, line := range rawLines {
+		var e TranscriptEntry
+		if jerr := json.Unmarshal(line, &e); jerr == nil && strings.TrimSpace(e.Text) != "" {
+			entries = append(entries, e)
 		}
 	}
 	return entries, nil

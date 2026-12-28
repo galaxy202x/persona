@@ -58,7 +58,9 @@ struct TodosInteractiveWidget {
   @LocalStorageProp('nextMeetingCountdown') nextMeetingCountdown: string = '';
 
   private hasMeeting(): boolean {
-    return this.nextMeetingPhase !== 'none';
+    return this.nextMeetingPhase === 'live' ||
+      this.nextMeetingPhase === 'starting_soon' ||
+      this.nextMeetingPhase === 'upcoming';
   }
 
   private isLarge(): boolean {
@@ -72,11 +74,21 @@ struct TodosInteractiveWidget {
     return parseCardTodos(this.todosJson, limit);
   }
 
+  private safeRouteParams(dest: string, itemId: string = ''): Record<string, Object> {
+    if (itemId) {
+      const specific = widgetRouteParams('TodosInteractiveWidget', dest, this.profileId, this.managerId, itemId);
+      if (specific['personaCardUri']) return specific;
+    }
+    const scoped = widgetRouteParams('TodosInteractiveWidget', dest, this.profileId, this.managerId);
+    if (scoped['personaCardUri']) return scoped;
+    return widgetRouteParams('TodosInteractiveWidget', dest, '', '');
+  }
+
   private openNextMeeting(): void {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: widgetRouteParams('TodosInteractiveWidget', 'meetings', this.profileId, this.managerId, this.nextMeetingId)
+      params: this.safeRouteParams('meetings', this.nextMeetingId)
     });
   }
 
@@ -95,7 +107,7 @@ struct TodosInteractiveWidget {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: widgetRouteParams('TodosInteractiveWidget', 'todos', this.profileId, this.managerId, todoId)
+      params: this.safeRouteParams('todos', todoId)
     });
   }
 
@@ -107,7 +119,7 @@ struct TodosInteractiveWidget {
     postCardAction(this, {
       action: 'router',
       abilityName: 'EntryAbility',
-      params: widgetRouteParams('TodosInteractiveWidget', 'todos', this.profileId, this.managerId)
+      params: this.safeRouteParams('todos')
     });
   }
 
@@ -281,7 +293,7 @@ struct TodosInteractiveWidget {
         Column({ space: 6 }) {
           ForEach(this.visibleRows(), (item: CardTodoRow) => {
             this.todoItemRow(item)
-          }, (item: CardTodoRow) => item.id + ':' + (item.done ? '1' : '0'))
+          }, (item: CardTodoRow) => item.id + ':' + (item.done ? '1' : '0') + ':' + (item.urgent ? '1' : '0') + ':' + item.dueLabel + ':' + item.title)
         }
         .width('100%')
         .layoutWeight(1)

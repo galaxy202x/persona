@@ -112,3 +112,72 @@ func TestImporterRestoreReplacesUserSkillAndEnforcesGuards(t *testing.T) {
 		importErrorCode(t, err, "skill_conflict")
 	}
 }
+
+func TestImporterRestoreSucceedsAfterWorkspaceSync(t *testing.T) {
+	imp, target := importFixture(t)
+	ctx := context.Background()
+
+	zipV1 := skillZIP(t,
+		zipEntry{name: "SKILL.md", body: "---\nname: synced-skill\ndescription: V1.\n---\n# V1\n"},
+		zipEntry{name: "notes.txt", body: "v1"},
+	)
+	zipV2 := skillZIP(t,
+		zipEntry{name: "SKILL.md", body: "---\nname: synced-skill\ndescription: V2.\n---\n# V2\n"},
+		zipEntry{name: "notes.txt", body: "v2"},
+	)
+
+	prev, err := imp.Import(ctx, target, ImportRequest{Op: "preview", Archive: zipV1})
+	if err != nil {
+		t.Fatalf("preview v1: %v", err)
+	}
+	if _, err := imp.Import(ctx, target, ImportRequest{Op: "install", Archive: zipV1, Reference: prev.Reference}); err != nil {
+		t.Fatalf("install v1: %v", err)
+	}
+
+	// Sync links the user's skill into both runtime skill roots, matching node/clicall.go.
+	claudeSkills := filepath.Join(target.Cwd, ".claude", "skills")
+	agentsSkills := filepath.Join(target.Cwd, ".agents", "skills")
+	if err := Sync(claudeSkills, UserDir(), Selection{}, quiet); err != nil {
+		t.Fatalf("sync .claude/skills: %v", err)
+	}
+	if err := Sync(agentsSkills, UserDir(), Selection{}, quiet); err != nil {
+		t.Fatalf("sync .agents/skills: %v", err)
+	}
+
+	// Normal preview must still reject the existing synced skill.
+	if _, err := imp.Import(ctx, target, ImportRequest{Op: "preview", Archive: zipV2}); err == nil {
+		t.Fatal("expected preview over synced skill to fail")
+	} else {
+		importErrorCode(t, err, "skill_conflict")
+	}
+
+	// Restore must replace the user's skill even when Sync has linked it into workspace skill dirs.
+	res, err := imp.Import(ctx, target, ImportRequest{Op: "restore", Archive: zipV2, ExpectedName: "synced-skill"})
+	if err != nil {
+		t.Fatalf("restore v2 after Sync: %v", err)
+	}
+	if res.Status != "installed" || res.Name != "synced-skill" {
+		t.Fatalf("unexpected restore result: %+v", res)
+	}
+	for _, dir := range []string{claudeSkills, agentsSkills} {
+		got, err := os.ReadFile(filepath.Join(dir, "synced-skill", "notes.txt"))
+		if err != nil || string(got) != "v2" {
+			t.Fatalf("%s synced-skill notes.txt = %q err=%v", dir, string(got), err)
+		}
+	}
+
+	// A workspace symlink pointing outside UserDir must still be refused as a workspace collision.
+	outsideDir := filepath.Join(t.TempDir(), "external-skill")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(claudeSkills, "external-skill")); err != nil {
+		t.Fatal(err)
+	}
+	extZip := skillZIP(t, zipEntry{name: "SKILL.md", body: "---\nname: external-skill\ndescription: External.\n---\n"})
+	if _, err := imp.Import(ctx, target, ImportRequest{Op: "restore", Archive: extZip, ExpectedName: "external-skill"}); err == nil {
+		t.Fatal("expected restore over external workspace symlink to fail")
+	} else {
+		importErrorCode(t, err, "skill_conflict")
+	}
+}

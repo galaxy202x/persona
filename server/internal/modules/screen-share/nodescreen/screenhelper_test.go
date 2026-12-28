@@ -347,6 +347,58 @@ func TestScreenPermissionIsAskedOncePerMinute(t *testing.T) {
 	}
 }
 
+func TestPermissionCacheDoesNotCacheUnknownOrCanceled(t *testing.T) {
+	t.Run("transient_unknown_not_cached", func(t *testing.T) {
+		var calls atomic.Int32
+		c := &permissionCache{ttl: time.Minute}
+		swap(t, &screenPreflight, func(ctx context.Context, _ string) string {
+			n := calls.Add(1)
+			if ctx.Err() != nil || n <= 2 {
+				return "unknown"
+			}
+			return "missing"
+		})
+
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		if got := c.get(canceled, "h"); got != "unknown" {
+			t.Fatalf("canceled call = %q, want unknown", got)
+		}
+		if got := c.get(context.Background(), "h"); got != "unknown" {
+			t.Fatalf("transient failure call = %q, want unknown", got)
+		}
+		if got := c.get(context.Background(), "h"); got != "missing" {
+			t.Fatalf("recovery call = %q, want missing (unknown was poisoned into cache)", got)
+		}
+		if got := c.get(context.Background(), "h"); got != "missing" {
+			t.Fatalf("cached follow-up = %q, want missing", got)
+		}
+		if calls.Load() != 3 {
+			t.Fatalf("preflight called %d times, want 3 (2 uncached unknown + 1 cached missing)", calls.Load())
+		}
+	})
+
+	t.Run("canceled_status_does_not_suppress_ask_permission", func(t *testing.T) {
+		n, launched := askingFor(t, "missing")
+		swap(t, &screenPreflight, func(ctx context.Context, _ string) string {
+			if ctx.Err() != nil {
+				return "unknown"
+			}
+			return "missing"
+		})
+
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		if v := screenVideoStatus(canceled); v == nil || v.Permission != "unknown" {
+			t.Fatalf("canceled status = %+v, want permission=unknown", v)
+		}
+		ask(n, "K")
+		if got := launched(); len(got) != 1 || strings.Join(got[0], " ") != screenHelperName+" --request-permission" {
+			t.Fatalf("AskPermission launched %v after canceled status, want --request-permission", got)
+		}
+	})
+}
+
 // fakeSigner signs by writing a marker into the bundle, as codesign's signature does.
 type fakeSigner struct {
 	signs atomic.Int32

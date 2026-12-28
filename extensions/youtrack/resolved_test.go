@@ -11,7 +11,7 @@ import (
 func TestIssueOutputGivesResolvedTime(t *testing.T) {
 	resolved := int64(1762710000000)
 	text := formatIssue(issue{ID: "2-42", IDReadable: "READ-42", Summary: "Closed", Updated: 1762720000000, Resolved: &resolved}, nil, false)
-	if !strings.Contains(text, "updated: 1762720000000 | resolved: 1762710000000\n") || strings.Contains(text, "0x") {
+	if !strings.Contains(text, "updated: 2025-11-09T20:26:40Z | resolved: 2025-11-09T17:40:00Z\n") || strings.Contains(text, "0x") {
 		t.Fatalf("resolved issue:\n%s", text)
 	}
 }
@@ -23,5 +23,18 @@ func TestIssueToolSaysNoneForUnresolvedIssue(t *testing.T) {
 		if err != nil || !strings.Contains(text, "resolved: none\n") || strings.Contains(text, "<nil>") {
 			t.Fatalf("%s: %v\n%s", name, err, text)
 		}
+	}
+}
+
+func TestIssueOutputHandlesInvalidTimes(t *testing.T) {
+	for _, invalid := range []int64{-1, 0, 253402300800000} {
+		text := formatIssue(issue{Updated: invalid, Resolved: &invalid}, nil, true)
+		if !strings.Contains(text, "updated: unknown | resolved: unknown\n") {
+			t.Errorf("invalid timestamp %d: %s", invalid, text)
+		}
+	}
+	text := formatIssue(issue{Updated: 1762720000123}, nil, true)
+	if !strings.Contains(text, "updated: 2025-11-09T20:26:40.123Z | resolved: none\n") {
+		t.Errorf("unresolved issue: %s", text)
 	}
 }

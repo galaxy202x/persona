@@ -6,7 +6,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { t } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { api, ApiError, setToken } from "../../lib/api";
 import { getQuotes, onDraftEvent, setQuotes, withQuoteBlock, type DraftEvent } from "../../lib/drafts";
 import type { Session } from "../../lib/types";
@@ -377,7 +377,7 @@ describe("QueuePanel row actions", () => {
   it.each(["claude", "codex"])("applies %s Send now to the right local rows through a late projection", async (agent) => {
     const single = agent === "codex";
     const entries = ["First", "Second"].map((raw) => ({
-      id: raw, raw, before: [], posting: false, queued: single ? true : undefined,
+      id: raw, raw, before: [], posting: false, queued: true,
     }));
     const draw = (queued: string[]) => render(
       <QueuePanel session={{ ...session, agent, queued }} persona={single ? undefined : "Nova"}
@@ -453,16 +453,117 @@ describe("QueuePanel row actions", () => {
     expect(calls()).toEqual([["/sessions/m/s/queue/send-now", {}]]);
   });
 
-  it("lets the Claude Assistant check its queue after a write acknowledgement and recover from a refusal", async () => {
-    const entry = { id: "write", raw: "Check the plan", posting: false };
+  it("lets the Claude Assistant check its queue from a queued receipt and recover from a refusal", async () => {
+    const entry = { id: "write", raw: "Check the plan", posting: false, queued: true };
     const onSendNow = vi.fn().mockRejectedValueOnce(new Error("Nothing queued"));
     render(<QueuePanel session={{ ...session, queued: [] }} persona="Nova" canEdit draftKey="write"
       optimistic={[entry]} onSendNow={onSendNow} onNotify={vi.fn()} />);
-    expect(host.querySelector("[data-queue-header]")?.textContent).toContain(t("chat-segmentview.processing"));
+    expect(host.querySelector("[data-queue-header]")?.textContent).toContain(t("chat-queuepanel.status"));
     click(within(0, "[data-send-now]"));
     await settle();
     expect(onSendNow).toHaveBeenCalledTimes(1);
     expect(within(0, "[data-send-now]").hasAttribute("disabled")).toBe(false);
+  });
+
+  it.each([
+    ["claude", { ...session, agent: "claude", queued: [] }],
+    ["agy", { ...session, agent: "agy", queued: [], capabilities: { send: true, queue_edit: false, queue_send_now: true } }],
+  ] as const)("offers Send now at once for a %s queued receipt and sends it now", async (_agent, target) => {
+    vi.mocked(api).mockResolvedValue({});
+    const entry = { id: "opt-queued", raw: "Check the logs", posting: false, queued: true };
+    render(<QueuePanel session={target as unknown as Session} draftKey={`qp-receipt-${_agent}`} canEdit optimistic={[entry]} />);
+    expect(rows()).toHaveLength(1);
+    expect(texts()).toEqual(["Check the logs"]);
+    const send = within(0, "[data-send-now]");
+    expect(send).not.toBeNull();
+    expect(send.textContent).toContain(t("chat-queuepanel.send_now"));
+    expect(send.hasAttribute("disabled")).toBe(false);
+    click(send);
+    await settle();
+    expect(calls()).toEqual([["/sessions/m/s/queue/send-now", {}]]);
+    expect(within(0, "[data-send-now]")).toBeNull();
+  });
+
+  it.each([
+    ["claude", { ...session, agent: "claude", queued: [] }, undefined],
+    ["agy", { ...session, agent: "agy", queued: [], capabilities: { send: true, queue_edit: false, queue_send_now: true } }, undefined],
+    ["persona-claude", { ...session, agent: "claude", queued: [] }, "Nova"],
+  ] as const)("never offers Send now for a %s follow-up with an unknown queue receipt", (_agent, target, persona) => {
+    const entry = { id: "opt-unknown", raw: "Check the logs", posting: false };
+    const sessionRow = target as unknown as Session;
+    render(<QueuePanel session={sessionRow} persona={persona as string | undefined} draftKey={`qp-unknown-${_agent}`} canEdit optimistic={[entry]} />);
+    expect(rows()).toHaveLength(1);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    // The same local send opens Send now once the server projects its queue row.
+    render(<QueuePanel session={{ ...sessionRow, queued: ["Check the logs"] }} persona={persona as string | undefined} draftKey={`qp-unknown-${_agent}`} canEdit pending={[{ ...entry, before: [] }]} optimistic={[entry]} />);
+    expect(rows()).toHaveLength(1);
+    expect(host.querySelector("[data-send-now]")).not.toBeNull();
+  });
+
+  it("keeps Send now off for a posting, offline, unsupported, runtime or non-queue follow-up", () => {
+    const entry = { id: "opt", raw: "Next", posting: false };
+    const receipt = { ...entry, queued: true };
+    const claude = { ...session, agent: "claude", queued: [] } as unknown as Session;
+    render(<QueuePanel session={claude} draftKey="qp-gate-posting" canEdit optimistic={[{ ...entry, posting: true }]} />);
+    expect(rows()).toHaveLength(1);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    expect(host.querySelector("[data-queue-header]")?.textContent).toContain(t("chat-segmentview.sending"));
+    render(<QueuePanel session={claude} draftKey="qp-gate-offline" canEdit offline optimistic={[receipt]} />);
+    expect(rows()).toHaveLength(1);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={{ ...claude, queued: ["Next"] }} draftKey="qp-gate-offline-confirmed" canEdit offline />);
+    expect(rows()).toHaveLength(1);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={claude} draftKey="qp-gate-online" canEdit offline={false} optimistic={[receipt]} />);
+    expect(host.querySelector("[data-send-now]")).not.toBeNull();
+    render(<QueuePanel session={{ ...claude, capabilities: { queue_send_now: false } }} draftKey="qp-gate-cap" canEdit optimistic={[receipt]} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    expect(host.textContent).toContain(t("chat-queuepanel.send_now_unavailable"));
+    render(<QueuePanel session={{ ...claude, capabilities: { queue_send_now: false } }} draftKey="qp-gate-cap-unknown" canEdit optimistic={[entry]} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={{ ...claude, source_kind: "runtime" } as unknown as Session} draftKey="qp-gate-runtime" canEdit optimistic={[receipt]} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={{ ...claude, agent: "cursor" } as unknown as Session} draftKey="qp-gate-other" canEdit optimistic={[receipt]} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={{ ...claude, agent: "agy" } as unknown as Session} persona="Nova" draftKey="qp-gate-persona-agy" canEdit optimistic={[entry]} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={claude} draftKey="qp-gate-refused" canEdit optimistic={[{ ...entry, queued: false }]} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+  });
+
+  it("hides an echoed optimistic follow-up at once and keeps the remaining rows actionable", () => {
+    const first = { id: "echoed", raw: "First", posting: false, queued: true };
+    const second = { id: "kept", raw: "Second", posting: false, queued: true };
+    const claude = { ...session, agent: "claude", queued: [] } as unknown as Session;
+    render(<QueuePanel session={claude} draftKey="qp-gate-echo" canEdit optimistic={[first, second]} echoedIds={new Set(["echoed"])} />);
+    expect(texts()).toEqual(["Second"]);
+    expect(within(0, "[data-send-now]")).not.toBeNull();
+    render(<QueuePanel session={claude} draftKey="qp-gate-echo-all" canEdit optimistic={[first]} echoedIds={new Set(["echoed"])} />);
+    expect(host.querySelector("[data-queue-panel]")).toBeNull();
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+  });
+
+  it("resets Send now state when the session or assistant manager changes", async () => {
+    vi.mocked(api).mockResolvedValue({});
+    const entry = { id: "shared-id", raw: "Next", posting: false, queued: true };
+    const one = { ...session, agent: "claude", queued: [], manager: "one" } as unknown as Session;
+    const two = { ...one, session_id: "s2" } as unknown as Session;
+    const otherAssistant = { ...one, manager: "two" } as unknown as Session;
+    render(<QueuePanel session={one} draftKey="qp-switch" canEdit optimistic={[entry]} />);
+    click(within(0, "[data-send-now]"));
+    await settle();
+    expect(within(0, "[data-send-now]")).toBeNull();
+    render(<QueuePanel session={two} draftKey="qp-switch" canEdit optimistic={[entry]} />);
+    expect(within(0, "[data-send-now]")).not.toBeNull();
+    click(within(0, "[data-send-now]"));
+    await settle();
+    expect(within(0, "[data-send-now]")).toBeNull();
+    render(<QueuePanel session={otherAssistant} draftKey="qp-switch" canEdit optimistic={[entry]} />);
+    expect(within(0, "[data-send-now]")).not.toBeNull();
+    expect(calls()).toEqual([
+      ["/sessions/m/s/queue/send-now", {}],
+      ["/sessions/m/s2/queue/send-now", {}],
+    ]);
   });
 
   it("keeps a pending Codex action and distinguishes sending from queued in the compact strip", () => {
@@ -751,16 +852,38 @@ describe("QueuePanel relayed group", () => {
   it("shows no-wake relays arriving with the next message in an idle chat", () => {
     const idle = { ...persona(["来自「日报」（不唤醒）：备忘"], 1), state: "idle" } as Session;
     render(<QueuePanel session={idle} draftKey="qp-rg" canEdit persona="Nova" />);
-    expect(summary().textContent).toBe("1 条静默留档来自其他对话 · 免唤醒 · 下次对话自动带入");
+    expect(summary().textContent).toBe("1 条暂存消息来自其他对话 · 未自动唤醒，你下次发消息时带上");
     expect(deliver().className).toContain("text-ink-2");
     expect(rows()).toHaveLength(0);
     click(summary());
-    expect(summary().textContent).toBe("1 条静默留档来自其他对话 · 免唤醒 · 下次对话自动带入");
+    expect(summary().textContent).toBe("1 条暂存消息来自其他对话 · 未自动唤醒，你下次发消息时带上");
     expect(within(0, "[data-queue-from]").textContent).toBe("日报");
     expect(texts()).toEqual(["备忘"]);
-    expect(rows()[0].getAttribute("aria-label")).toBe("第 1 条排队消息：来自「日报」 · 备忘 · 免唤醒 · 下次对话自动带入");
+    expect(rows()[0].getAttribute("aria-label")).toBe("第 1 条排队消息：来自「日报」 · 备忘 · 未自动唤醒，你下次发消息时带上");
     expect(rows()[0].querySelector("button")).toBeNull();
     expect(host.textContent).not.toContain("对话空闲后送达");
+  });
+
+  it("renders singular and plural quiet relay summaries clearly across locales", async () => {
+    const one = { ...persona(["来自「日报」（不唤醒）：备忘"], 1), state: "idle" } as Session;
+    const two = { ...persona(["来自「日报」（不唤醒）：备忘一", "来自「周报」（不唤醒）：备忘二"], 2), state: "idle" } as Session;
+    try {
+      await initI18n("en");
+      render(<QueuePanel session={one} draftKey="qp-rg-en-1" canEdit persona="Nova" />);
+      expect(summary().textContent).toBe("1 note from another chat · Held quietly for your next message");
+      render(<QueuePanel session={two} draftKey="qp-rg-en-2" canEdit persona="Nova" />);
+      expect(summary().textContent).toBe("2 notes from other chats · Held quietly for your next message");
+
+      await initI18n("ja");
+      render(<QueuePanel session={two} draftKey="qp-rg-ja-2" canEdit persona="Nova" />);
+      expect(summary().textContent).toBe("別の会話からの静かなメモ2件 · 自動返信せず、次のメッセージに含まれます");
+
+      await initI18n("zh-Hans");
+      render(<QueuePanel session={two} draftKey="qp-rg-zh-2" canEdit persona="Nova" />);
+      expect(summary().textContent).toBe("2 条暂存消息来自其他对话 · 未自动唤醒，你下次发消息时带上");
+    } finally {
+      await initI18n("zh-Hans");
+    }
   });
 
   it("shows deferred timing separately while keeping Deliver now available", () => {
@@ -789,7 +912,7 @@ describe("QueuePanel relayed group", () => {
     expect(summary()).not.toBeNull();
     view(waiting);
     expect(deliver()).not.toBeNull();
-    expect(summary().textContent).toContain("免唤醒 · 下次对话自动带入");
+    expect(summary().textContent).toContain("未自动唤醒，你下次发消息时带上");
     click(summary());
     expect(texts()).toEqual(["备忘"]);
   });
@@ -832,7 +955,7 @@ describe("QueuePanel relayed group", () => {
     click(deliver());
     await settle();
     expect(onNotify).toHaveBeenLastCalledWith(t("chat-queuepanel.delivery_failed"), "error");
-    expect(summary().textContent).toContain("免唤醒 · 下次对话自动带入");
+    expect(summary().textContent).toContain("未自动唤醒，你下次发消息时带上");
     expect(deliver().disabled).toBe(false);
     click(deliver());
     await settle();
@@ -872,7 +995,7 @@ describe("QueuePanel relayed group", () => {
     expect(summary().textContent).toBe("2 条消息来自其他对话");
     click(summary());
     expect(rows().map((row) => row.querySelector("[data-queue-note]")?.textContent)).toEqual([
-      "免唤醒 · 下次对话自动带入", "随下一轮消息或按时送达",
+      "未自动唤醒，你下次发消息时带上", "随下一轮消息或按时送达",
     ]);
   });
 
@@ -882,10 +1005,10 @@ describe("QueuePanel relayed group", () => {
     click(summary());
     expect(texts()).toEqual(["备忘", "帮我看下日程", "督办消息"]);
     expect(rows().map((row) => row.querySelector("[data-queue-note]")?.textContent)).toEqual([
-      "免唤醒 · 下次对话自动带入", "对话空闲后送达", "对话空闲后送达",
+      "未自动唤醒，你下次发消息时带上", "对话空闲后送达", "对话空闲后送达",
     ]);
     expect(rows().map((row) => row.getAttribute("aria-label"))).toEqual([
-      "第 1 条排队消息：来自「日报」 · 备忘 · 免唤醒 · 下次对话自动带入",
+      "第 1 条排队消息：来自「日报」 · 备忘 · 未自动唤醒，你下次发消息时带上",
       "第 2 条排队消息：来自「主对话」 · 帮我看下日程 · 对话空闲后送达",
       "第 3 条排队消息：其他对话 · 督办消息 · 对话空闲后送达",
     ]);

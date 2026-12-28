@@ -77,6 +77,7 @@ import {
   MESSAGE_PROCESS_BLOCKS_REGION,
   MESSAGE_THINKING_BLOCK,
   MESSAGE_TURN_CHANGES,
+  MESSAGE_TURN_MEMORY,
   MESSAGE_TURN_SOURCES,
   MESSAGE_WORK_STEPS,
 } from "./message-process-blocks-placements";
@@ -299,7 +300,7 @@ export function UserBubble({ msg, mid, sid, lineId, pending, sendState, dimmed, 
         {(switcher || pinned) && (
           <div className="flex items-center justify-end gap-2">
             {switcher}
-            {pinned && <span className="text-[11px] text-ink-3 tabular-nums" data-latest-time>{clock(msg.ts)}</span>}
+            {pinned && <span className="text-[11px] text-ink-3 tabular-nums select-none" data-latest-time>{clock(msg.ts)}</span>}
           </div>
         )}
         {delivery}
@@ -395,7 +396,7 @@ function ChannelSource({ clientMsgId, openedBy }: { clientMsgId?: string; opened
   const [name, setName] = useState<string>();
   if (!via && openedBy) {
     return (
-      <span data-opened-by={openedBy.origin} className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-3">
+      <span data-opened-by={openedBy.origin} className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-3 select-none">
         <OriginMark origin={openedBy.origin} size={14} decorative session={openedBy} onName={setName} />
         {openerFrom(openedBy.origin, name)}
       </span>
@@ -403,7 +404,7 @@ function ChannelSource({ clientMsgId, openedBy }: { clientMsgId?: string; opened
   }
   if (!via) return null;
   return (
-    <span className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-3">
+    <span className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-3 select-none">
       <ChannelMark c={via} size={14} />
       {t("chat-segmentview.from", { name: via.name })}
     </span>
@@ -669,7 +670,7 @@ export const SegmentView = memo(function SegmentView({
   // (and only while Settings › Agents › "Changed files after each reply" is on: off by default, lib/turn-changes-shown.ts)
   const cardOn = useTurnChangesShown();
   const memoryInjections = useStore((s) =>
-    s.assistant?.memory_turn_display !== false && !trace && seg.user && isOwnMessage(seg.user) && seg.memoryInjections?.length
+    s.assistant?.memory_turn_display === true && !trace && seg.user && isOwnMessage(seg.user) && seg.memoryInjections?.length
       ? seg.memoryInjections
       : undefined,
   );
@@ -721,6 +722,11 @@ export const SegmentView = memo(function SegmentView({
       {toolViewCount > 0 && <Suspense key="tool-views" fallback={null}><ToolViews steps={own} mid={mid} sid={sid} onContentChange={live ? setToolViewsPresent : undefined} /></Suspense>}
     </>
   );
+  const turnMemoryNode = memoryInjections && processBlocks.turnMemoryPlacement !== "hidden" ? (
+    <Suspense key="turn-memory" fallback={null}>
+      <TurnMemoryInjections memories={memoryInjections} />
+    </Suspense>
+  ) : null;
   // A message the owner did not type has no menu of its own: "Rewind to here" goes with it (RewindSlot).
   const rewindHere = rewindsHere && !approvalResult && seg.user && !isOwnMessage(seg.user) && <Suspense fallback={null}><RewindSlot msg={seg.user} trace={trace} /></Suspense>;
   const segmentBody = (
@@ -744,16 +750,14 @@ export const SegmentView = memo(function SegmentView({
           : isLoopTick(seg.user) ? <LoopTick msg={seg.user} />
           : <UserBubble msg={seg.user} mid={mid} sid={sid} lineId={resolvedLineId} turnLive={(live || seg.turnWaiting === true) && !seg.steps.length && !seg.answer} />))}
       {rewindHere}
-      {memoryInjections && (
-        <Suspense fallback={null}>
-          <TurnMemoryInjections memories={memoryInjections} />
-        </Suspense>
-      )}
       {/* the reply below came from another model than the one before it (cindy: after the message that started it) */}
       {/* a Persona conversation's upstream refusal says why on this line, its notice drawing nothing (#23233) */}
       {seg.modelChange?.refusal && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} refusal={seg.modelChange.refusal} />}
       {live && <Fragment key="before-words">{beforeWords}</Fragment>}
       {messageStream[MESSAGE_PROCESS_BLOCKS_REGION](processBlocks, extras, (blockId) => {
+        if (blockId === MESSAGE_TURN_MEMORY) {
+          return turnMemoryNode;
+        }
         if (blockId === MESSAGE_THINKING_BLOCK) {
           if (thinkingNodes.length === 0) return null;
           return <WorkNodes nodes={thinkingNodes} p={thinkingProps} live={live} />;

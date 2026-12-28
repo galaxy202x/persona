@@ -4,7 +4,8 @@ import { sessionModeAvailable, sessionModelLauncher, sessionModeSettingsPage } f
 import { supportedInterfaceLocale } from '../core/ClientLocale';
 import { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
-import { normalizeScheduleTags, sameScheduleTags, scheduleTagError } from '../core/ScheduleTags';
+import { normalizeScheduleTags, scheduleTagError } from '../core/ScheduleTags';
+import { mergeScheduleEdit, scheduleCreatePayload, scheduleEditPatch, scheduleReceiptMatches } from '../core/ScheduleEdit';
 import { extractScheduledRunRecords, resolveScheduledRunChatTarget } from '../core/ScheduledRunOutcomes';
 import type { ScheduledRunChatTarget, ScheduledRunRecord } from '../core/ScheduledRunOutcomes';
 import { HttpFailure } from '../platform/HubTransport';
@@ -60,7 +61,9 @@ interface ScheduleOwnerLease {
   manager: string;
   forgetEpoch: number;
   scope: string;
-  connectionGeneration: number;
+  originalTaskId: string;
+  createdTaskId?: string;
+  missingCreateId?: boolean;
 }
 
 export function defaultSchedulePush(repeat: string): string {
@@ -85,7 +88,8 @@ export class ScheduleDraft {
   @Trace push: string = '';
   @Trace tags: string[] = [];
   @Trace tagInput: string = '';
-  readonly originalTags: string[];
+  @Trace baseline: Record<string, Object> = {};
+  @Trace conflicts: string[] = [];
   constructor(row: Record<string, Object> = {}) {
     this.id = Wire.text(row, 'id'); this.title = Wire.text(row, 'title'); this.prompt = Wire.text(row, 'prompt');
     this.repeat = Wire.text(row, 'repeat', 'once'); this.at = Wire.text(row, 'at'); this.time = Wire.text(row, 'time');
@@ -98,8 +102,51 @@ export class ScheduleDraft {
     this.sessionId = Wire.text(row, 'session_id');
     this.permissionMode = Wire.text(row, 'permission_mode');
     this.push = this.id || row['push'] !== undefined ? Wire.text(row, 'push') : defaultSchedulePush(this.repeat);
-    this.originalTags = normalizeScheduleTags(Wire.strings(row, 'tags'));
-    this.tags = this.originalTags.slice();
+    this.tags = normalizeScheduleTags(Wire.strings(row, 'tags'));
+    this.baseline = this.fields();
+  }
+
+  // Compare the same fields the server would store. Preserve unfinished text
+  // in the editor itself, including invalid input entered during a reload.
+  fields(): Record<string, Object> {
+    const days: number[] = this.weekdays.trim() ? this.weekdays.split(',').map((value: string): number => Number(value.trim())) : [];
+    days.sort((a: number, b: number): number => a - b);
+    const fields = buildScheduleTaskPayload({
+      id: '', title: this.title, prompt: this.prompt, repeat: this.repeat, at: this.at, time: this.time,
+      weekdays: days.length === 7 && days.every((day: number, index: number): boolean => day === index + 1) ? [] : days,
+      everyMinutes: Number(this.everyMinutes), cron: this.cron, enabled: this.enabled,
+      sessionId: this.sessionId, permissionMode: this.permissionMode, includePush: true, push: this.push
+    });
+    fields['tags'] = this.pendingTags();
+    return fields;
+  }
+
+  rebase(latest: ScheduleDraft, base: Record<string, Object> = this.baseline): void {
+    const plan = mergeScheduleEdit(base, this.fields(), latest.fields());
+    this.baseline = plan.baseline;
+    this.conflicts = plan.conflicts;
+    for (const field of plan.adopt) {
+      if (field === 'title') this.title = latest.title;
+      else if (field === 'prompt') this.prompt = latest.prompt;
+      else if (field === 'repeat') this.repeat = latest.repeat;
+      else if (field === 'at') this.at = latest.at;
+      else if (field === 'time') this.time = latest.time;
+      else if (field === 'weekdays') this.weekdays = latest.weekdays;
+      else if (field === 'every_minutes') this.everyMinutes = latest.everyMinutes;
+      else if (field === 'cron') { this.cron = latest.cron; this.cronText = latest.cronText; }
+      else if (field === 'enabled') this.enabled = latest.enabled;
+      else if (field === 'session_id') this.sessionId = latest.sessionId;
+      else if (field === 'permission_mode') this.permissionMode = latest.permissionMode;
+      else if (field === 'push') this.push = latest.push;
+      else if (field === 'tags') { this.tags = latest.tags.slice(); this.tagInput = ''; }
+    }
+  }
+
+  // Include every editor field because the task wire body omits unchanged fields.
+  contentKey(): string {
+    return JSON.stringify([this.id, this.title, this.prompt, this.repeat, this.at, this.time, this.weekdays, this.everyMinutes,
+      this.cron, this.cronText, String(this.enabled), this.sessionId, this.permissionMode, this.push, this.tagInput,
+      JSON.stringify(this.tags)]);
   }
 
   // Saving includes the last typed label even if the user did not tap Add.
@@ -207,9 +254,13 @@ export class ManagementModel {
   private receiptManager: string = '';
   private receiptForgetEpoch: number = -1;
   private receiptTitle: string = '';
+  // An editor belongs to a profile and manager. Only a fresh listing authorizes
+  // a write after reconnect; a receipt may still settle the original editor.
   private scheduleDraftLease: ScheduleOwnerLease | undefined;
+  @Trace private scheduleDraftConnection: number = -1;
+  private pausedScheduleDraft: ScheduleDraft | undefined;
+  private scheduleSubmission: ScheduleDraft | undefined;
   private schedulePushTouched: boolean = false;
-  private scheduleOriginalPush: string = '';
   private connectorDetailRevision: number = 0;
   private connectorRefreshing: boolean = false;
 
@@ -224,32 +275,36 @@ export class ManagementModel {
     return model.forgottenProfile === group ? model.forgottenEpoch : 0;
   }
 
-  private captureScheduleLease(): ScheduleOwnerLease | undefined {
+  private captureScheduleLease(taskId: string): ScheduleOwnerLease | undefined {
     if (this.page !== 'schedules' || !this.group || !this.scope) return undefined;
     return { group: this.group, manager: this.owner, forgetEpoch: this.ownerForgetEpoch, scope: this.scope,
-      connectionGeneration: this.clientGeneration };
+      originalTaskId: taskId };
   }
 
   private scheduleDraftLeaseMatchesLoaded(): boolean {
     const lease = this.scheduleDraftLease;
-    return !!lease && this.page === 'schedules' && lease.group === this.group && lease.manager === this.owner &&
-      lease.forgetEpoch === this.ownerForgetEpoch && lease.scope === this.scope && lease.connectionGeneration === this.clientGeneration;
+    return !!lease && !lease.missingCreateId && this.page === 'schedules' && lease.group === this.group && lease.manager === this.owner &&
+      lease.forgetEpoch === this.ownerForgetEpoch && lease.scope === this.scope && this.scheduleDraftConnection === this.clientGeneration;
+  }
+
+  private sameScheduleOwner(model: ClientModel, lease: ScheduleOwnerLease): boolean {
+    return lease.group === model.profile.id && lease.manager === model.profile.manager &&
+      lease.forgetEpoch === this.scheduleForgetEpoch(model, lease.group) && lease.scope === model.scope();
   }
 
   private scheduleDraftCurrent(model: ClientModel): boolean {
     const lease = this.scheduleDraftLease;
     return this.scheduleDraftLeaseMatchesLoaded() && !!lease && this.active(model, this.generation, this.scope) &&
-      lease.group === model.profile.id && lease.manager === model.profile.manager &&
-      lease.forgetEpoch === this.scheduleForgetEpoch(model, lease.group) && lease.scope === model.scope() &&
-      lease.connectionGeneration === model.connectionGeneration();
+      this.sameScheduleOwner(model, lease) && this.scheduleDraftConnection === model.connectionGeneration();
   }
 
   private scheduleDraftTaskIdentityCurrent(): boolean {
     const lease = this.scheduleDraftLease, id = this.scheduleDraft.id;
+    if (!lease || (lease.originalTaskId || lease.createdTaskId || '') !== id) return false;
     if (!id) return true;
-    return !!lease && this.scheduleDraftLeaseMatchesLoaded() && this.rows.some((row: ManagementRow) => row.id === id &&
+    return this.scheduleDraftLeaseMatchesLoaded() && this.rows.filter((row: ManagementRow) => row.id === id &&
       row.group === lease.group && row.manager === lease.manager && row.forgetEpoch === lease.forgetEpoch &&
-      row.scope === lease.scope && row.connectionGeneration === lease.connectionGeneration);
+      row.scope === lease.scope && row.connectionGeneration === this.scheduleDraftConnection).length === 1;
   }
 
   private scheduleTaskRowCurrent(model: ClientModel, row: ManagementRow): boolean {
@@ -262,7 +317,8 @@ export class ManagementModel {
 
   /** Keep the native page lease through the durable journal's final dispatch boundary. */
   private async call(model: ClientModel, path: string, method: string = 'GET', body: Record<string, Object> = {},
-    operation: string = '', admit?: () => boolean, completedAsAck: boolean = false): Promise<Record<string, Object>> {
+    operation: string = '', admit?: () => boolean, completedAsAck: boolean = false,
+    acknowledged?: (result: Record<string, Object>) => boolean): Promise<Record<string, Object>> {
     const manager = (model.profile.manager || model.rosterDefaultId || '').trim();
     const language = (model.language || '').trim();
     let extraHeaders: Record<string, string> | undefined = undefined;
@@ -281,7 +337,7 @@ export class ManagementModel {
     return model.repo().call(path, method, captured, operation, (): boolean =>
       this.active(model, generation, scope) && this.page === page && this.owner === owner && model.profile.manager === owner &&
       this.selectedId === selected && this.selectedTarget === target && model.connectionGeneration() === connection && (!admit || admit()),
-      completedAsAck, undefined, false, undefined, extraHeaders);
+      completedAsAck, acknowledged, false, undefined, extraHeaders);
   }
 
   private async reloadConnectors(model: ClientModel): Promise<void> {
@@ -333,21 +389,27 @@ export class ManagementModel {
     return this.catalogPurposes.filter((row:Record<string,Object>)=>!Wire.text(row,'category_id') && Wire.text(row,'id')!=='inbox.agent');
   }
 
-  async load(page: string, model: ClientModel, purposeID: string = ''): Promise<void> {
+  async load(page: string, model: ClientModel, purposeID: string = '', visibleScheduleEditor: boolean = false): Promise<void> {
     const group = model.profile.id, owner = model.profile.manager, forgetEpoch = this.scheduleForgetEpoch(model, model.profile.id),
       scope = model.scope(), draftLease = this.scheduleDraftLease;
     const keepScheduleReceipt = page === 'schedules' && this.page === 'schedules' && this.group === group &&
       this.owner === owner && this.ownerForgetEpoch === forgetEpoch && this.scope === scope;
-    const keepScheduleDraft = page === 'schedules' && this.page === 'schedules' && this.group === group &&
-      this.owner === owner && this.ownerForgetEpoch === forgetEpoch && this.scope === scope && !!draftLease &&
-      draftLease.group === group && draftLease.manager === owner && draftLease.forgetEpoch === forgetEpoch &&
-      draftLease.scope === scope && draftLease.connectionGeneration === model.connectionGeneration();
+    const sameEditor = keepScheduleReceipt && !!draftLease && this.sameScheduleOwner(model, draftLease);
+    const reconnect = this.clientGeneration !== model.connectionGeneration();
+    const submitting = sameEditor && this.scheduleSubmission === this.scheduleDraft;
+    if (submitting && !reconnect) return;
+    // Keep a visible editor intact while its new lease is being checked. Closed
+    // editors must reselect their task; a create has no such row until its ACK.
+    if (reconnect) this.scheduleDraftConnection = -1;
+    const park = sameEditor && reconnect && !visibleScheduleEditor && !submitting && !!draftLease?.originalTaskId;
+    if (park) this.pausedScheduleDraft = this.scheduleDraft;
     if (!keepScheduleReceipt) {
+      this.pausedScheduleDraft = undefined;
       this.clearScheduleReceipt();
       this.scheduleTag = '';
     }
     this.scheduleTagOptions = [];
-    if (!keepScheduleDraft) { this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.schedulePushTouched = false; this.scheduleOriginalPush = ''; }
+    if (!sameEditor || park) { this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.schedulePushTouched = false; }
     const generation = ++this.generation;
     this.connectorDetailRevision++;
     this.clientGeneration = model.connectionGeneration();
@@ -355,7 +417,7 @@ export class ManagementModel {
     const modePage = ['session_permissions', 'session_effort', 'session_model', 'session_speed'].includes(page);
     const target = modePage ? model.target() : '';
     this.selectedTarget = target;
-    this.error = ''; this.loading = true; this.saving = false; this.rows = []; this.data = {}; this.purpose = {}; this.providers = [];
+    this.error = ''; this.loading = true; this.saving = submitting; this.rows = []; this.data = {}; this.purpose = {}; this.providers = [];
     this.catalogPurposes = []; this.providerModels = []; this.selectedId = '';
     this.modelInheritanceRevision = ''; this.modelSwitchAllSupported = false;
     this.catalogRows = []; this.catalogMarkets = []; this.preview = {}; this.operation = {}; this.extensionDetail = {}; this.extensionDetailMissing = false;
@@ -417,20 +479,16 @@ export class ManagementModel {
       } else if (page === 'schedules') {
         const result = await this.read('/api/v1/assistant/tasks', model);
         if (!this.active(model, generation, scope) || this.scheduleForgetEpoch(model, group) !== forgetEpoch) return;
-        this.data = result; this.rows = Wire.rows(result, 'tasks').map((item: Record<string, Object>) => {
-          const row = new ManagementRow(Wire.text(item, 'id'), Wire.text(item, 'title', Wire.text(item, 'id')),
-            Wire.text(item, 'next_run'), item);
-          row.group = group; row.manager = owner; row.forgetEpoch = forgetEpoch; row.scope = scope;
-          row.connectionGeneration = this.clientGeneration;
-          row.scheduleTags = normalizeScheduleTags(Wire.strings(item, 'tags'));
-          return row;
-        });
-        const tags = new Set<string>();
-        this.rows.forEach((row: ManagementRow) => row.scheduleTags.forEach((tag: string) => { tags.add(tag); }));
-        this.scheduleTagOptions = Array.from(tags);
-        if (this.scheduleTag && !tags.has(this.scheduleTag)) this.scheduleTag = '';
-        if (this.scheduleDraft.id && !this.scheduleDraftTaskIdentityCurrent()) {
-          this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.schedulePushTouched = false; this.scheduleOriginalPush = ''; this.selectedId = '';
+        this.publishScheduleTasks(result);
+        const editor = this.scheduleDraftLease;
+        if (editor && this.sameScheduleOwner(model, editor)) {
+          this.scheduleDraftConnection = this.clientGeneration;
+          if (!this.scheduleDraftTaskIdentityCurrent()) {
+            if (editor.originalTaskId && !visibleScheduleEditor && !this.saving) this.cancelSchedule();
+            else this.error = 'request_updated';
+          } else if (this.scheduleDraft.id && !submitting) {
+            this.rebaseSchedule();
+          }
         }
         try {
           const runs = await this.read('/api/v1/assistant/runs', model);
@@ -728,6 +786,80 @@ export class ManagementModel {
     }
   }
 
+  private publishScheduleTasks(result: Record<string, Object>): void {
+    this.data = result; this.rows = Wire.rows(result, 'tasks').map((item: Record<string, Object>) => {
+      const row = new ManagementRow(Wire.text(item, 'id'), Wire.text(item, 'title', Wire.text(item, 'id')),
+        Wire.text(item, 'next_run'), item);
+      row.group = this.group; row.manager = this.owner; row.forgetEpoch = this.ownerForgetEpoch; row.scope = this.scope;
+      row.connectionGeneration = this.clientGeneration;
+      row.scheduleTags = normalizeScheduleTags(Wire.strings(item, 'tags'));
+      return row;
+    });
+    const tags = new Set<string>();
+    this.rows.forEach((row: ManagementRow) => row.scheduleTags.forEach((tag: string) => { tags.add(tag); }));
+    this.scheduleTagOptions = Array.from(tags);
+    if (this.scheduleTag && !tags.has(this.scheduleTag)) this.scheduleTag = '';
+  }
+
+  // Go returns the committed task, including its new id and next run. Publish that
+  // receipt first: a later GET failure cannot turn a completed create into a retry.
+  private scheduleTaskReceipt(result: Record<string, Object>, expectedId: string): Record<string, Object> {
+    const saved = Wire.object(result, 'task'), id = Wire.text(saved, 'id');
+    if (!this.taskId(id) || (expectedId && expectedId !== id)) return {};
+    return saved;
+  }
+
+  private async writeSchedule(model: ClientModel, id: string, body: Record<string, Object>,
+    current: () => boolean): Promise<Record<string, Object>> {
+    const verify = (result: Record<string, Object>): boolean => {
+      const saved = this.scheduleTaskReceipt(result, id);
+      const repeat = Wire.text(saved, 'repeat');
+      if (!Wire.text(saved, 'id') || typeof saved['title'] !== 'string' || typeof saved['prompt'] !== 'string' ||
+        typeof saved['enabled'] !== 'boolean' || !(SCHEDULE_REPEAT_MODES as readonly string[]).includes(repeat)) return false;
+      // Verify the active rule before applying any defaults meant for a blank
+      // form. In particular, a missing interval is not an accepted 60 minutes.
+      const interval = Wire.number(saved, 'every_minutes');
+      if (repeat === 'interval' && (!Number.isSafeInteger(interval) || interval <= 0)) return false;
+      if (repeat === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(Wire.text(saved, 'time'))) return false;
+      if (repeat === 'once' && !Number.isFinite(Date.parse(Wire.text(saved, 'at')))) return false;
+      if (repeat === 'cron' && !Wire.text(saved, 'cron').trim()) return false;
+      return scheduleReceiptMatches(body, new ScheduleDraft(saved).fields());
+    };
+    const path = '/api/v1/assistant/tasks' + (id ? '/' + segment(id) : '');
+    // Validate inside the mutation journal before it can mark this task done.
+    const result = await this.call(model, path, id ? 'PUT' : 'POST', body, '', current, false, verify);
+    if (!verify(result)) throw new HttpFailure(0, 'result_unknown', true);
+    return result;
+  }
+
+  private publishScheduleReceipt(result: Record<string, Object>, expectedId: string): Record<string, Object> {
+    const saved = this.scheduleTaskReceipt(result, expectedId), id = Wire.text(saved, 'id');
+    if (!id) return {};
+    const tasks = this.rows.map((row: ManagementRow) => row.raw);
+    const index = this.rows.findIndex((row: ManagementRow) => row.id === id);
+    if (index >= 0) tasks[index] = saved;
+    else tasks.push(saved);
+    this.publishScheduleTasks(Wire.payload(['tasks'], [tasks]));
+    return saved;
+  }
+
+  private async reconcileSavedSchedule(model: ClientModel, savedId: string): Promise<void> {
+    const generation = this.generation, scope = this.scope;
+    const current = (): boolean => this.active(model, generation, scope) && !this.saving && !this.scheduleDraftLease &&
+      this.ownerForgetEpoch === this.scheduleForgetEpoch(model, this.group);
+    try {
+      const result = await this.read('/api/v1/assistant/tasks', model);
+      if (!current()) return;
+      if (savedId && !Wire.rows(result, 'tasks').some((row: Record<string, Object>) => Wire.text(row, 'id') === savedId)) {
+        this.error = 'request_updated';
+        return;
+      }
+      this.publishScheduleTasks(result);
+    } catch (error) {
+      if (current()) this.fail(error as Error);
+    }
+  }
+
   selectScheduleTag(tag: string): void {
     if (this.page === 'schedules' && (!tag || this.scheduleTagOptions.includes(tag))) this.scheduleTag = tag;
   }
@@ -740,28 +872,10 @@ export class ManagementModel {
     if (!this.scheduleTaskRowCurrent(model, row)) return false;
     const generation = this.generation, scope = this.scope, owner = model.profile.manager, id = row.id;
     if (!this.taskId(id) || this.saving) return false;
-    const draft = new ScheduleDraft(row.raw); draft.enabled = enabled;
-    const weekdays = draft.repeat === 'cron' ? [] : this.scheduleWeekdays(draft.weekdays);
-    if (weekdays === undefined) return false;
-    const body = buildScheduleTaskPayload({
-      id,
-      title: draft.title,
-      prompt: draft.prompt,
-      repeat: draft.repeat,
-      at: draft.at,
-      time: draft.time,
-      weekdays,
-      everyMinutes: draft.repeat === 'interval' ? Wire.number(row.raw, 'every_minutes') : 0,
-      cron: draft.cron,
-      enabled,
-      sessionId: draft.sessionId,
-      permissionMode: draft.permissionMode,
-      includePush: false,
-      push: ''
-    });
+    const body = Wire.payload(['enabled'], [enabled]);
     this.saving = true; this.error = '';
     try {
-      await this.call(model, '/api/v1/assistant/tasks/' + segment(id), 'PUT', body);
+      await this.writeSchedule(model, id, body, (): boolean => this.scheduleTaskRowCurrent(model, row));
       if (!this.active(model, generation, scope) || model.profile.manager !== owner || !this.scheduleTaskRowCurrent(model, row)) return false;
       this.saving = false;
       await this.load('schedules', model); return this.error === '';
@@ -771,19 +885,22 @@ export class ManagementModel {
 
   beginSchedule(row?: ManagementRow): void {
     this.error = '';
-    const lease = this.captureScheduleLease();
+    const lease = this.captureScheduleLease(row?.id || '');
     const currentRow = !row || this.rows.includes(row) && row.group === this.group && row.manager === this.owner &&
       row.forgetEpoch === this.ownerForgetEpoch && row.scope === this.scope && row.connectionGeneration === this.clientGeneration;
     if (!lease || !currentRow) {
       this.selectedId = ''; this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined;
-      this.schedulePushTouched = false; this.scheduleOriginalPush = '';
+      this.schedulePushTouched = false;
       return;
     }
     this.selectedId = row?.id || '';
-    this.scheduleDraft = new ScheduleDraft(row?.raw || {});
+    this.scheduleDraft = this.pausedScheduleDraft && row && row.id === this.pausedScheduleDraft.id
+      ? this.pausedScheduleDraft : new ScheduleDraft(row?.raw || {});
+    this.pausedScheduleDraft = undefined;
     this.scheduleDraftLease = lease;
+    this.scheduleDraftConnection = this.clientGeneration;
     this.schedulePushTouched = false;
-    this.scheduleOriginalPush = row ? Wire.text(row.raw, 'push') : '';
+    if (row) this.rebaseSchedule();
   }
 
   /** Apply a native template to the editable draft only; saving remains an explicit user action. */
@@ -796,15 +913,17 @@ export class ManagementModel {
     draft.time = template.time; draft.weekdays = template.weekdays.join(','); draft.everyMinutes = String(template.everyMinutes);
     draft.cron = template.cron || '';
     draft.push = defaultSchedulePush(template.repeat);
-    this.scheduleDraft = draft; this.schedulePushTouched = false; this.scheduleOriginalPush = ''; this.selectedId = ''; this.error = '';
+    this.scheduleDraft = draft; this.schedulePushTouched = false; this.selectedId = ''; this.error = '';
     return true;
   }
 
   /** Discard the unsubmitted native schedule draft without contacting the hub. */
   cancelSchedule(): boolean {
     if (this.page !== 'schedules' || this.saving) return false;
+    this.pausedScheduleDraft = undefined;
+    if (!this.scheduleDraftLease) return true;
     this.scheduleDraft = new ScheduleDraft(); this.scheduleDraftLease = undefined; this.schedulePushTouched = false;
-    this.scheduleOriginalPush = ''; this.selectedId = ''; this.error = '';
+    this.selectedId = ''; this.error = '';
     return true;
   }
 
@@ -846,8 +965,11 @@ export class ManagementModel {
     return new Set(days).size === days.length ? days : undefined;
   }
 
+  hasScheduleDraft(): boolean { return this.scheduleDraftLease !== undefined; }
+
   scheduleValid(): boolean {
     const draft = this.scheduleDraft;
+    if (!this.scheduleDraftLeaseMatchesLoaded() || !this.scheduleDraftTaskIdentityCurrent()) return false;
     if (draft.tagError()) return false;
     if (!draft.title.trim() || !draft.prompt.trim() || !(SCHEDULE_REPEAT_MODES as readonly string[]).includes(draft.repeat)) return false;
     if (draft.id && !this.taskId(draft.id)) return false;
@@ -861,64 +983,126 @@ export class ManagementModel {
     return draft.repeat !== 'interval' || Number.isInteger(minutes) && minutes >= 1 && minutes <= 10080;
   }
 
-  async saveSchedule(model: ClientModel): Promise<boolean> {
-    if (!this.scheduleDraftCurrent(model)) return false;
-    const generation = this.generation, scope = this.scope, lease = this.scheduleDraftLease;
-    if (!lease) return false;
-    const owner = lease.manager;
-    const draft = this.scheduleDraft, id = draft.id;
-    if (this.page !== 'schedules' || this.scope !== scope || this.owner !== owner || this.saving || !this.scheduleValid() ||
-      !this.scheduleDraftTaskIdentityCurrent() ||
-      id && !this.taskId(id)) return false;
-    if (draft.repeat === 'once' && (!draft.at.trim() || !Number.isFinite(Date.parse(draft.at)))) return false;
-    if (draft.repeat === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time)) return false;
-    if (draft.repeat === 'cron' && !validateCronExpression(draft.cron).valid) return false;
-    const weekdays = draft.repeat === 'cron' ? [] : this.scheduleWeekdays(draft.weekdays);
-    if (weekdays === undefined) return false;
-    const minutes = Number(draft.everyMinutes);
-    if (draft.repeat === 'interval' && (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080)) return false;
-    const includePush = id ? draft.push !== this.scheduleOriginalPush : draft.repeat !== 'once' || draft.push !== '';
-    const body = buildScheduleTaskPayload({
-      id,
-      title: draft.title,
-      prompt: draft.prompt,
-      repeat: draft.repeat,
-      at: draft.at,
-      time: draft.time,
-      weekdays,
-      everyMinutes: minutes,
-      cron: draft.cron,
-      enabled: draft.enabled,
-      sessionId: draft.sessionId,
-      permissionMode: draft.permissionMode,
-      includePush,
-      push: draft.push
-    });
-    const tags = draft.pendingTags();
-    // Omission preserves labels on unrelated edits, while [] is an explicit clear.
-    if (!sameScheduleTags(tags, draft.originalTags)) {
-      const latest = id ? this.rows.find((row: ManagementRow) => row.id === id) : undefined;
-      if (latest && !sameScheduleTags(latest.scheduleTags, draft.originalTags) &&
-        !sameScheduleTags(latest.scheduleTags, tags)) {
-        this.error = 'schedule_tags_changed';
-        return false;
+  private rebaseSchedule(): void {
+    const row = this.selectedScheduleRaw();
+    if (!row) return;
+    this.scheduleDraft.rebase(new ScheduleDraft(row));
+    const conflicts = this.scheduleDraft.conflicts;
+    if (conflicts.length) this.error = conflicts.includes('tags') ? 'schedule_tags_changed' : 'schedule_edit_conflict';
+  }
+
+  // A confirmation is scoped to both the entered content and the exact server
+  // values being replaced. A second read can revoke it, never renew it.
+  scheduleReviewKey(): string {
+    const row = this.selectedScheduleRaw();
+    return JSON.stringify([this.generation, this.scheduleDraft.contentKey(), this.scheduleDraft.conflicts,
+      row ? new ScheduleDraft(row).fields() : '']);
+  }
+
+  scheduleConflictPreview(label: (key: string) => string): string {
+    const raw = this.selectedScheduleRaw();
+    if (!raw || !this.scheduleDraft.conflicts.length) return '';
+    const row = new ScheduleDraft(raw);
+    const fields = row.fields();
+    const values: string[] = [];
+    for (const key of this.scheduleDraft.conflicts) {
+      if (key === 'repeat') values.push([label(row.repeat === 'cron' ? 'cron_repeat_label' : row.repeat),
+        row.time, row.weekdays, row.cron, row.repeat === 'interval' ? row.everyMinutes : '',
+        row.repeat === 'once' ? row.at : ''].filter((s: string) => !!s).join(' '));
+      else if (key === 'push') values.push(label(row.push === 'asked' ? 'schedule_push_asked' : 'schedule_push_every'));
+      else {
+        const title = key === 'prompt' ? 'task' : key === 'at' ? 'run_at' : key === 'cron' ? 'cron_repeat_label' :
+          key === 'tags' ? 'schedule_edit_tags' : key;
+        values.push(label(title) + ' · ' + (String(fields[key]) || '—'));
       }
-      body['tags'] = tags;
     }
-    const path = '/api/v1/assistant/tasks' + (id ? '/' + segment(id) : '');
-    this.saving = true; this.error = '';
+    return values.join('\n');
+  }
+
+  async saveSchedule(model: ClientModel, review: string = ''): Promise<boolean> {
+    if (!this.scheduleDraftCurrent(model) || this.saving || !this.scheduleValid()) return false;
+    const generation = this.generation, scope = this.scope, lease = this.scheduleDraftLease;
+    if (!lease || (review && review !== this.scheduleReviewKey())) return false;
+    const draft = this.scheduleDraft, id = draft.id;
+    const permitReplacement = !!review && draft.conflicts.length > 0;
+    const sameEditor = (): boolean => this.scheduleDraftLease === lease && this.scheduleDraft === draft &&
+      this.sameScheduleOwner(model, lease);
+    const current = (): boolean => sameEditor() && this.active(model, generation, scope) && this.scheduleDraftCurrent(model);
+    this.scheduleSubmission = draft; this.saving = true; this.error = '';
+    let dispatched = false;
     try {
-      await this.call(model, path, id ? 'PUT' : 'POST', body);
-      if (!this.active(model, generation, scope) || !this.scheduleDraftCurrent(model) || model.profile.manager !== owner) return false;
-      this.saving = false;
-      await this.load('schedules', model);
-      return this.error === '';
-    } catch (error) { if (this.active(model, generation, scope) && model.profile.manager === owner) this.fail(error as Error); return false; }
-    finally { if (this.active(model, generation, scope) && model.profile.manager === owner) this.saving = false; }
+      if (id) {
+        const approved = draft.contentKey();
+        const result = await this.read('/api/v1/assistant/tasks', model);
+        if (!current()) return false;
+        const changedDuringRead = draft.contentKey() !== approved;
+        this.publishScheduleTasks(result);
+        if (!this.scheduleDraftTaskIdentityCurrent()) { this.error = 'request_updated'; return false; }
+        this.rebaseSchedule();
+        if (changedDuringRead || !this.scheduleValid()) { this.error = 'request_updated'; return false; }
+        if (review && review !== this.scheduleReviewKey()) {
+          if (!this.error) this.error = 'request_updated';
+          return false;
+        }
+        if (draft.conflicts.length) {
+          if (!permitReplacement) return false;
+          draft.baseline = new ScheduleDraft(this.selectedScheduleRaw()).fields();
+          draft.conflicts = [];
+          this.error = '';
+        }
+      }
+      const fields = draft.fields();
+      const body = id ? scheduleEditPatch(draft.baseline, fields) : scheduleCreatePayload(fields);
+      const submitted = draft.contentKey();
+      if (!Object.keys(body).length) {
+        this.saving = false;
+        return this.cancelSchedule();
+      }
+      dispatched = true;
+      const result = await this.writeSchedule(model, id, body, current);
+      if (!sameEditor()) return false;
+      // A completed write belongs to the editor even if the socket has turned
+      // over. Never publish old rows or renew a write lease from that receipt.
+      const connected = current();
+      if (connected) { this.generation++; this.loading = false; }
+      this.saving = false; this.scheduleSubmission = undefined;
+      const saved = connected ? this.publishScheduleReceipt(result, id) : this.scheduleTaskReceipt(result, id);
+      const savedId = Wire.text(saved, 'id');
+      if (draft.contentKey() !== submitted) {
+        // A create successor is still an open editor, even before its first
+        // successful list read. Never park it as an existing task on reconnect.
+        if (!lease.originalTaskId) lease.createdTaskId = savedId;
+        draft.id = savedId; this.selectedId = savedId;
+        draft.rebase(new ScheduleDraft(saved), fields);
+      } else {
+        this.cancelSchedule();
+        if (connected) void this.reconcileSavedSchedule(model, savedId);
+      }
+      if (!connected) {
+        this.scheduleDraftConnection = -1;
+        if (this.active(model, this.generation, scope)) await this.load('schedules', model, '', true);
+      }
+      return true;
+    } catch (error) {
+      if (current()) this.fail(error as Error);
+      const preDispatch = error instanceof HttpFailure &&
+        (error.code === 'pending_action' || error.code === 'scope_retired' || error.code === 'storage_unavailable');
+      if (dispatched && sameEditor() && error instanceof HttpFailure && !preDispatch &&
+        (error.resultUnknown || error.resultPending)) {
+        if (!id) lease.missingCreateId = true;
+        this.scheduleDraftConnection = -1;
+      }
+      return false;
+    } finally {
+      if (this.scheduleSubmission === draft) {
+        this.scheduleSubmission = undefined;
+        if (sameEditor() || this.active(model, generation, scope)) this.saving = false;
+      }
+    }
   }
 
   schedulePushVisible(model: ClientModel): boolean {
-    return this.modelHasTaskPush(model) || this.scheduleOriginalPush === 'asked';
+    return this.modelHasTaskPush(model) || this.scheduleDraft.baseline['push'] === 'asked';
   }
 
   private modelHasTaskPush(model: ClientModel): boolean { return model.features.includes('task_push'); }

@@ -6,9 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
+
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(base, actionWriteTimeout)
+}
 
 type reviewArgs struct {
 	Project string `json:"project"`
@@ -180,38 +191,50 @@ func (a *app) executeAction(ctx context.Context, requestID, name string, raw jso
 	switch name {
 	case "gitlab_approve":
 		fn = func() (string, error) {
-			if err := c.approve(ctx, in.Project, in.IID); err != nil {
-				a.record(err)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if err := c.approve(writeCtx, in.Project, in.IID); err != nil {
+				a.recordFor(c, err)
 				return "", err
+			}
+			a.recordFor(c, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Approved MR !%d", in.IID), nil
 		}
 	case "gitlab_unapprove":
 		fn = func() (string, error) {
-			if err := c.unapprove(ctx, in.Project, in.IID); err != nil {
-				a.record(err)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if err := c.unapprove(writeCtx, in.Project, in.IID); err != nil {
+				a.recordFor(c, err)
 				return "", err
+			}
+			a.recordFor(c, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Removed approval from MR !%d", in.IID), nil
 		}
 	case "gitlab_comment":
 		fn = func() (string, error) {
-			if err := c.comment(ctx, in.Project, in.IID, body); err != nil {
-				a.record(err)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			if err := c.comment(writeCtx, in.Project, in.IID, body); err != nil {
+				a.recordFor(c, err)
 				return "", err
+			}
+			a.recordFor(c, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Commented on MR !%d", in.IID), nil
 		}
 	}
-	text, replayed, err := receipts.commitWithKeys(ctx, requestID, keyDigest, rawKey, c.ready, fn)
+	text, _, err := receipts.commitWithKeys(ctx, requestID, keyDigest, rawKey, c.ready, fn)
 	if err != nil {
 		return "", err
-	}
-	if !replayed {
-		a.record(nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
-		}
 	}
 	return text, nil
 }

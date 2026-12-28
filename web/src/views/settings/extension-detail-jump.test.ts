@@ -104,22 +104,17 @@ describe("extension-detail-jump", () => {
     expect(resolveExtensionDetailJump("mgr-alpha", "search-pack", [])).toBeNull();
   });
 
-  it("fetches installed extensions with explicit manager header and supports both new and legacy payloads", async () => {
+  it("fetches installed extensions under /extensions with the manager header even before hello", async () => {
     const headers: Array<string | null> = [];
     const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        const manager = new Headers(init?.headers).get(MANAGER_HEADER);
         urls.push(url);
-        headers.push(new Headers(init?.headers).get(MANAGER_HEADER));
-        if (url.endsWith("/extensions")) {
-          return new Response(JSON.stringify({ extensions: [{ id: "ext-new", manager: "mgr-a", enabled: true, status: "running" }] }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        return new Response(JSON.stringify({ plugins: [{ id: "ext-old", enabled: true, status: "stopped" }] }), {
+        headers.push(manager);
+        return new Response(JSON.stringify({ extensions: [{ id: `ext-${manager}`, manager, enabled: true, status: "running" }] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -130,18 +125,18 @@ describe("extension-detail-jump", () => {
     const modern = await listManagerInstalledExtensions("mgr-a");
     expect(modern).toEqual({
       managerId: "mgr-a",
-      extensions: [{ id: "ext-new", manager: "mgr-a", enabled: true, status: "running" }],
+      extensions: [{ id: "ext-mgr-a", manager: "mgr-a", enabled: true, status: "running" }],
     });
     expect(urls[0]).toMatch(/\/api\/v1\/extensions$/);
     expect(headers[0]).toBe("mgr-a");
 
     Object.assign(getState(), { features: [] });
-    const legacy = await listManagerInstalledExtensions("mgr-b");
-    expect(legacy).toEqual({
+    const beforeHello = await listManagerInstalledExtensions("mgr-b");
+    expect(beforeHello).toEqual({
       managerId: "mgr-b",
-      extensions: [{ id: "ext-old", enabled: true, status: "stopped" }],
+      extensions: [{ id: "ext-mgr-b", manager: "mgr-b", enabled: true, status: "running" }],
     });
-    expect(urls[1]).toMatch(/\/api\/v1\/plugins$/);
+    expect(urls[1]).toMatch(/\/api\/v1\/extensions$/);
     expect(headers[1]).toBe("mgr-b");
   });
 });

@@ -3,7 +3,7 @@
 // GET/POST /api/v1/modules/personal-todos/items/{id}/handoff and Persona's session transport.
 import { useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { ApiError, errorText } from "../../lib/api";
+import { ApiError, credentialOwner, errorText } from "../../lib/api";
 import { startConversation } from "../../lib/assistant-start";
 import { conversationPage } from "../../lib/conversation-page";
 import { activityOf, baseName, sessionTitle, uuid } from "../../lib/format";
@@ -158,6 +158,7 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
   const { item, manager, onItemUpdated } = job.item;
   const { target } = job;
   const askText = job.ask.trim() || personalTodoPresets()[0]!.ask;
+  const reqOwner = credentialOwner();
 
   if (target.kind === "main") {
     const kept = attempts.get(job.id);
@@ -167,6 +168,7 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
     try {
       const res = await handoffPersonalTodoToMain(item.id, text, id, manager);
       attempts.delete(job.id);
+      if (credentialOwner() !== reqOwner) return;
       adoptConversation(manager, res.session.session_id, res.session.machine_id);
       noteSent(res.session.machine_id, res.session.session_id, { text });
       void refreshAssistant().catch(() => {});
@@ -174,7 +176,7 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
       if (res.item) onItemUpdated?.(res.item);
       return;
     } catch (e) {
-      if (!mayHaveGone(e)) attempts.delete(job.id);
+      if (!mayHaveGone(e) || credentialOwner() !== reqOwner) attempts.delete(job.id);
       throw e;
     }
   }
@@ -200,6 +202,7 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
       }
     }
     outboxIds.delete(job.id);
+    if (credentialOwner() !== reqOwner) return;
     places.set(job.id, { machine_id: target.machine_id, session_id: target.session_id });
     try {
       const recorded = await recordPersonalTodoHandoff(
@@ -210,11 +213,12 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
         uuid(),
         manager,
       );
+      if (credentialOwner() !== reqOwner) return;
       if (recorded?.item) onItemUpdated?.(recorded.item);
     } catch {
       // Delivery already succeeded; recording is best-effort.
     }
-    if (target.kind === "conversation") {
+    if (target.kind === "conversation" && credentialOwner() === reqOwner) {
       void refreshAssistant().catch(() => {});
     }
     return;
@@ -229,10 +233,11 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
   try {
     started = await startConversation({ prompt: text }, ownerHeaders(manager), id);
   } catch (e) {
-    if (!mayHaveGone(e)) attempts.delete(job.id);
+    if (!mayHaveGone(e) || credentialOwner() !== reqOwner) attempts.delete(job.id);
     throw e;
   }
   attempts.delete(job.id);
+  if (credentialOwner() !== reqOwner) return;
   adoptConversation(manager, started.session.session_id, started.session.machine_id);
   noteSent(started.session.machine_id, started.session.session_id, { text });
   places.set(job.id, { machine_id: started.session.machine_id, session_id: started.session.session_id });
@@ -245,11 +250,14 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
       uuid(),
       manager,
     );
+    if (credentialOwner() !== reqOwner) return;
     if (recorded?.item) onItemUpdated?.(recorded.item);
   } catch {
     // Conversation already started; recording is best-effort.
   }
-  void refreshAssistant().catch(() => {});
+  if (credentialOwner() === reqOwner) {
+    void refreshAssistant().catch(() => {});
+  }
 }
 
 function open(job: HandOffJob<PersonalTodoHandOffPayload>): void {
@@ -317,10 +325,12 @@ export function handOffPersonalTodoToNewAgent(
   onItemUpdated?: (item: PersonalTodo) => void,
   manager?: string,
 ): void {
+  const reqOwner = credentialOwner();
   openNewAgent({
     forwards: [personalTodoHandoffContext(item)],
     prompt: ask,
     onStarted: (s) => {
+      if (credentialOwner() !== reqOwner) return;
       const title = s.title?.trim() || baseName(s.cwd);
       const target: HandOffTarget = {
         kind: "agent",
@@ -331,7 +341,7 @@ export function handOffPersonalTodoToNewAgent(
       };
       void recordPersonalTodoHandoff(item.id, s, "agent", title, uuid(), manager)
         .then((res) => {
-          if (res?.item) onItemUpdated?.(res.item);
+          if (res?.item && credentialOwner() === reqOwner) onItemUpdated?.(res.item);
         })
         .catch(() => {});
       onStarted?.(target);

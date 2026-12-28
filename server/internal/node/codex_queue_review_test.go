@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 )
 
 // queuedEntryFixture is one app-server queue entry as the fake Codex wire sends it.
@@ -24,8 +25,8 @@ func TestCodexSendNowWithoutAppServerOwnerIsUnsupported(t *testing.T) {
 	// A pane Codex with no registered codex registry/owner must be refused honestly by the
 	// sendQueuedNow codex branch rather than falling into the Claude key path.
 	n := &Node{
-		hosts:  host.NewRegistry(&bareHost{kind: host.Orca}),
-		agents: map[string]host.Agent{"cx1": {Agent: "codex", PaneID: "orca:t9:l1"}},
+		hosts: host.NewRegistry(&bareHost{kind: host.Orca}),
+		panes: panes.PaneBookWithRows(map[string]host.Agent{"cx1": {Agent: "codex", PaneID: "orca:t9:l1"}}, nil),
 	}
 	err := n.sendQueuedNow(context.Background(), "cx1")
 	if err == nil || rpcCode(err) != "send_now_unsupported" {
@@ -38,7 +39,7 @@ func TestCodexSendNowWithoutAppServerOwnerIsUnsupported(t *testing.T) {
 	}
 
 	// Unknown agents stay on the original hard refusal.
-	n2 := &Node{agents: map[string]host.Agent{"x1": {Agent: "some-other-cli"}}}
+	n2 := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"x1": {Agent: "some-other-cli"}}, nil)}
 	if err := n2.sendQueuedNow(context.Background(), "x1"); err == nil || rpcCode(err) != "send_now_unsupported" {
 		t.Fatalf("unknown agent must stay unsupported, got %v", err)
 	}

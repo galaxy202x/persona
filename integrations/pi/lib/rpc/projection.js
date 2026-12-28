@@ -14,7 +14,7 @@ export { branchItems, branchKey, entryItems, imageOf, lastText, firstText, parti
 
 const RESYNC_DELAY_MS = 40
 const VIEW_CACHE_MAX = 256
-// path -> { mtimeMs, size, view }
+// path -> { mtimeMs, ctimeMs, ino, size, view }
 const viewCache = new Map()
 
 function emptyView() {
@@ -76,16 +76,26 @@ function buildView(raw) {
 
 export function readSessionView(nativeSessionFile) {
   if (typeof nativeSessionFile !== 'string' || !nativeSessionFile) return emptyView()
+  const cacheKey = nativeSessionFile
   let st
   try {
     st = statSync(nativeSessionFile)
   } catch {
+    viewCache.delete(cacheKey)
     return emptyView()
   }
-  if (!st.isFile()) return emptyView()
-  const cacheKey = nativeSessionFile
+  if (!st.isFile()) {
+    viewCache.delete(cacheKey)
+    return emptyView()
+  }
   const cached = viewCache.get(cacheKey)
-  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+  if (
+    cached &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.ino === st.ino &&
+    cached.size === st.size
+  ) {
     // Refresh LRU position.
     viewCache.delete(cacheKey)
     viewCache.set(cacheKey, cached)
@@ -95,12 +105,22 @@ export function readSessionView(nativeSessionFile) {
   try {
     raw = readFileSync(nativeSessionFile, 'utf8')
   } catch {
+    viewCache.delete(cacheKey)
     return emptyView()
   }
-  if (!raw.trim()) return emptyView()
+  if (!raw.trim()) {
+    viewCache.delete(cacheKey)
+    return emptyView()
+  }
 
   const view = buildView(raw)
-  viewCache.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, view })
+  viewCache.set(cacheKey, {
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    ino: st.ino,
+    size: st.size,
+    view,
+  })
   if (viewCache.size > VIEW_CACHE_MAX) {
     const oldest = viewCache.keys().next().value
     viewCache.delete(oldest)
@@ -148,7 +168,7 @@ export function createProjector({ rt, getRt, store, log = () => {} } = {}) {
   const pushed = new Map() // id -> { seq, key }
   const streamBlocks = new Map() // id -> Map<contentIndex, full text>
   const revs = new Map() // id -> monotonic revision
-  const resyncTimers = new Map() // id -> Timeout
+  const activeResyncs = new Map() // id -> { timer: Timeout | null }
   const api = () => (typeof getRt === 'function' ? getRt() : rt)
 
   function viewOf(id) {
@@ -257,10 +277,10 @@ export function createProjector({ rt, getRt, store, log = () => {} } = {}) {
   }
 
   function clearResyncTimer(id) {
-    const timer = resyncTimers.get(id)
-    if (timer) {
-      clearTimeout(timer)
-      resyncTimers.delete(id)
+    const entry = activeResyncs.get(id)
+    if (entry) {
+      if (entry.timer) clearTimeout(entry.timer)
+      activeResyncs.delete(id)
     }
   }
 
@@ -323,16 +343,28 @@ export function createProjector({ rt, getRt, store, log = () => {} } = {}) {
   // Pi can emit message_end before its JSONL append hits disk; retry once
   // shortly after when the first sync observed no new entries.
   function scheduleResync(id) {
-    void sync(id).then((appended) => {
-      if (appended) return
-      if (resyncTimers.has(id)) return
-      const timer = setTimeout(() => {
-        resyncTimers.delete(id)
-        void sync(id)
-      }, RESYNC_DELAY_MS)
-      if (typeof timer.unref === 'function') timer.unref()
-      resyncTimers.set(id, timer)
-    })
+    const token = { timer: null }
+    clearResyncTimer(id)
+    activeResyncs.set(id, token)
+    void sync(id).then(
+      (appended) => {
+        if (activeResyncs.get(id) !== token) return
+        if (appended) {
+          activeResyncs.delete(id)
+          return
+        }
+        const timer = setTimeout(() => {
+          if (activeResyncs.get(id) !== token) return
+          activeResyncs.delete(id)
+          void sync(id)
+        }, RESYNC_DELAY_MS)
+        if (typeof timer.unref === 'function') timer.unref()
+        token.timer = timer
+      },
+      () => {
+        if (activeResyncs.get(id) === token) activeResyncs.delete(id)
+      },
+    )
   }
 
   function handleMessageUpdate(id, event) {

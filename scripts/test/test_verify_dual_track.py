@@ -40,6 +40,11 @@ DEFAULT_FILES = {
     "scripts/test/test_doc_sections.py": "raise SystemExit(0)\n",
     "scripts/test/test_doc_wire.py": "raise SystemExit(0)\n",
     "scripts/test/test_doc_go_paths.py": "raise SystemExit(0)\n",
+    "scripts/test/test_needs_you_u8_fixtures.py": "raise SystemExit(0)\n",
+    "scripts/test/test_chat_timeline_fixtures.py": "raise SystemExit(0)\n",
+    "scripts/test/test_counts_surfaces.py": "raise SystemExit(0)\n",
+    "scripts/test/test_counts_agreement.py": "raise SystemExit(0)\n",
+    "scripts/test/test_counterexample_fixtures.py": "raise SystemExit(0)\n",
     "scripts/hooks/sync_review_ux.py": "raise SystemExit(0)\n",
     "scripts/ci/upgrade_formal.sh": "#!/usr/bin/env bash\nexit 0\n",
     "scripts/ci/verify_formal_permconfirm.sh": "#!/usr/bin/env bash\necho stub-formal-permconfirm\nexit 0\n",
@@ -57,6 +62,10 @@ exit 0
 
 JAVA_STUB = """#!/usr/bin/env bash
 echo "Model checking completed. No error has been found"
+exit 0
+"""
+
+CARGO_STUB = """#!/usr/bin/env bash
 exit 0
 """
 
@@ -224,11 +233,23 @@ class VerifyDualTrackRunnerTests(unittest.TestCase):
     def _make_tool_stubs(self):
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir(exist_ok=True)
-        for name, body in (("go", GO_STUB), ("java", JAVA_STUB)):
+        for name, body in (("go", GO_STUB), ("java", JAVA_STUB), ("cargo", CARGO_STUB)):
             fake_exe.write(bin_dir / name, body)
         jar = self.tmp / "tla2tools.jar"
         jar.write_text("stub jar\n", encoding="utf-8")
         return bin_dir, jar
+
+    def _add_web_vitest_stub(self):
+        vitest = self._write("web/node_modules/.bin/vitest", "#!/usr/bin/env bash\nexit 0\n")
+        vitest.chmod(0o755)
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "web vitest stub")
+        return self._git("rev-parse", "HEAD").stdout.strip()
+
+    def _selected_lanes(self, out):
+        match = re.search(r"^verify_dual_track: lanes=(.*)$", out, re.M)
+        self.assertIsNotNone(match, out)
+        return match.group(1).split()
 
     def _run(self, *args, env_extra=None, tool_stubs=None):
         env = self._build_env(env_extra, tool_stubs)
@@ -574,6 +595,89 @@ class VerifyDualTrackRunnerTests(unittest.TestCase):
                 out,
                 rf"SUMMARY lane={re.escape(lane)} target=exact-pr-head sha=[0-9a-f]{{40,64}} status=PASS",
             )
+
+    def test_changed_selects_ux_contracts_for_ux_fixture_paths(self):
+        self._init_repo()
+        tool_stubs = self._make_tool_stubs()
+        base = self._add_web_vitest_stub()
+        for rel in (
+            "spec/fixtures/needs-you/u8/cases.json",
+            "spec/fixtures/chat-timeline/cases.json",
+            "spec/fixtures/counts/surfaces.json",
+            "spec/fixtures/counterexamples/u1-plan-permission-stale-revision-confirm.json",
+            "spec/fixtures/approval/approval.json",
+        ):
+            with self.subTest(path=rel):
+                try:
+                    path = self.repo / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("{}\n", encoding="utf-8")
+                    self._git("add", "-A")
+                    self._git("commit", "-q", "-m", f"change {rel}")
+                    result = self._run(
+                        "--changed",
+                        env_extra={"BASE_REF": "HEAD~1"},
+                        tool_stubs=tool_stubs,
+                    )
+                    out = self._output(result)
+                    self.assertEqual(0, result.returncode, out)
+                    lanes = self._selected_lanes(out)
+                    for lane in ("go-rapid", "rust", "web-vitals", "ux-contracts"):
+                        self.assertIn(lane, lanes, out)
+                        self.assertIn(f"SUMMARY lane={lane} target=exact-pr-head", out)
+                finally:
+                    self._git("reset", "--hard", base)
+                    self._git("clean", "-fdq")
+
+    def test_changed_selects_docs_and_ux_contracts_for_ux_invariants(self):
+        self._init_repo()
+        tool_stubs = self._make_tool_stubs()
+        base = self._git("rev-parse", "HEAD").stdout.strip()
+        path = self.repo / "docs/review/ux-invariants.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# UX invariants\n", encoding="utf-8")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "change ux invariants")
+        result = self._run("--changed", env_extra={"BASE_REF": "HEAD~1"}, tool_stubs=tool_stubs)
+        out = self._output(result)
+        self.assertEqual(0, result.returncode, out)
+        lanes = self._selected_lanes(out)
+        for lane in ("docs", "ux-contracts"):
+            self.assertIn(lane, lanes, out)
+            self.assertIn(f"SUMMARY lane={lane} target=exact-pr-head", out)
+        self._git("reset", "--hard", base)
+        self._git("clean", "-fdq")
+
+    def test_changed_selects_formal_existing_and_ux_contracts_for_ux_tla(self):
+        self._init_repo()
+        tool_stubs = self._make_tool_stubs()
+        base = self._git("rev-parse", "HEAD").stdout.strip()
+        path = self.repo / "spec/formal/ux/needs-you/NeedsYouU8.tla"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---- MODULE NeedsYouU8 ----\n", encoding="utf-8")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "change ux tla")
+        result = self._run("--changed", env_extra={"BASE_REF": "HEAD~1"}, tool_stubs=tool_stubs)
+        out = self._output(result)
+        self.assertEqual(0, result.returncode, out)
+        lanes = self._selected_lanes(out)
+        for lane in ("formal-existing", "ux-contracts"):
+            self.assertIn(lane, lanes, out)
+            self.assertIn(f"SUMMARY lane={lane} target=exact-pr-head", out)
+        self._git("reset", "--hard", base)
+        self._git("clean", "-fdq")
+
+    def test_all_fast_includes_ux_contracts(self):
+        self._init_repo()
+        tool_stubs = self._make_tool_stubs()
+        self._add_web_vitest_stub()
+        result = self._run("--all-fast", tool_stubs=tool_stubs)
+        out = self._output(result)
+        self.assertEqual(0, result.returncode, out)
+        lanes = self._selected_lanes(out)
+        for lane in ("docs", "go-rapid", "web-vitals", "ux-contracts"):
+            self.assertIn(lane, lanes, out)
+            self.assertIn(f"SUMMARY lane={lane} target=exact-pr-head", out)
 
     def test_changed_selects_docs_for_non_ascii_paths(self):
         self._init_repo()

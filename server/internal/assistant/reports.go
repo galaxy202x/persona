@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
@@ -509,7 +510,7 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 		b.mu.Unlock()
 		return nil
 	}
-	cur.Check = clearCheckEvidence(cur.Check)
+	cur.Check = deliveryverify.ClearTaskCheckEvidence(cur.Check)
 	cur.pruneDeployments()
 	if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
 		b.mu.Unlock()

@@ -35,8 +35,14 @@ func newClient(base, email, token string) *client {
 }
 
 func (c *client) get(ctx context.Context, path string, query url.Values, out any, required ...string) error {
-	if c.email == "" || c.token == "" {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if c == nil || c.base == "" || c.email == "" || c.token == "" {
 		return errors.New("Zulip API email and key are required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
@@ -49,11 +55,26 @@ func (c *client) get(ctx context.Context, path string, query url.Values, out any
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
+		}
 		return fmt.Errorf("%w: %s", errUnavailable, redactNetworkError(err.Error(), c.token))
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
+		}
 		return errUnavailable
 	}
 	if len(data) > maxResponseBytes {

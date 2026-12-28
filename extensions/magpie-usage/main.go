@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -131,6 +131,9 @@ func program() ext.Program {
 	return ext.Program{
 		ID: "magpie-usage", Version: version, Manifest: manifest,
 		Init: func(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
+			if in == nil {
+				return nil, errors.New("invalid Magpie configuration")
+			}
 			cfg := struct {
 				Local            string            `json:"local_address"`
 				Remote           string            `json:"remote_address"`
@@ -147,8 +150,8 @@ func program() ext.Program {
 				localAddr = defaultMagpieURL
 			}
 			nextBase, nextRemote, nextQuotaKey := localAddr, false, ""
-			if strings.TrimSpace(cfg.Remote) != "" {
-				nextBase, nextRemote = cfg.Remote, true
+			if remoteAddr := strings.TrimSpace(cfg.Remote); remoteAddr != "" {
+				nextBase, nextRemote = remoteAddr, true
 				nextQuotaKey = strings.TrimSpace(in.Secrets["magpie_quota_key"])
 			}
 			nextOpts := buildMapOptions(cfg.IncludeProviders, cfg.ExcludeProviders, cfg.ProviderMappings, cfg.AnonymousNames)
@@ -162,8 +165,12 @@ func program() ext.Program {
 				return nil, errors.New("cannot initialize Magpie account aliases")
 			}
 			mu.Lock()
+			connChanged := base != nextBase || remote != nextRemote || quotaKey != nextQuotaKey
 			base, remote, quotaKey, opts, secret = nextBase, nextRemote, nextQuotaKey, nextOpts, nextSecret
 			mu.Unlock()
+			if connChanged {
+				client.CloseIdleConnections()
+			}
 			return nil, nil
 		},
 		Namespaces: map[string]ext.Handler{"usage": func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
@@ -198,7 +205,12 @@ func program() ext.Program {
 func buildMapOptions(include, exclude []string, mappings []providerMapping, anonymous bool) mapOptions {
 	opts := mapOptions{anonymousNames: anonymous, personaProviders: make(map[string]string, len(mappings))}
 	for _, m := range mappings {
-		opts.personaProviders[m.Magpie] = m.Persona
+		if m.Magpie == "" {
+			continue
+		}
+		if persona := normalizeMappedProvider(m.Persona); persona != "" {
+			opts.personaProviders[m.Magpie] = persona
+		}
 	}
 	for _, raw := range include {
 		if p := normalizeProvider(raw); p != "" {
@@ -229,19 +241,68 @@ func (o mapOptions) allowProvider(provider string) bool {
 	return true
 }
 
-func fetchQuotas(ctx context.Context, client *http.Client, base string, remote bool, key string) (string, string, error) {
-	u, err := url.Parse(strings.TrimSpace(base))
+func hasControlOrSpace(s string) bool {
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func validMagpieURL(raw string) (*url.URL, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || hasControlOrSpace(raw) || strings.Contains(raw, "\\") || !utf8.ValidString(raw) {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, false
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return nil, false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, false
+		}
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		if seg == ".." {
+			return nil, false
+		}
+		unesc, err := url.PathUnescape(seg)
+		if err != nil || unesc == ".." || strings.ContainsAny(unesc, "/\\") || hasControlOrSpace(unesc) {
+			return nil, false
+		}
+	}
+	return u, true
+}
+
+func fetchQuotas(ctx context.Context, client *http.Client, base string, remote bool, key string) (string, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	u, ok := validMagpieURL(base)
+	if !ok {
 		return "", "", errors.New("invalid Magpie address")
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	ip := net.ParseIP(host)
-	loopback := host == "host.persona.internal" || host == "localhost" || strings.HasSuffix(host, ".localhost") || (ip != nil && ip.IsLoopback())
-	unspecified := ip != nil && ip.IsUnspecified()
+	addr, addrErr := netip.ParseAddr(host)
+	if strings.Contains(host, "%") || (addrErr == nil && addr.Zone() != "") {
+		return "", "", errors.New("invalid Magpie address")
+	}
+	unmapped := addr.Unmap()
+	loopback := host == "host.persona.internal" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		(addrErr == nil && unmapped.IsLoopback())
+	disallowedRemoteIP := addrErr == nil && (unmapped.IsUnspecified() ||
+		unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() ||
+		unmapped.IsInterfaceLocalMulticast() || unmapped.IsMulticast())
 	switch {
 	case !remote && loopback && (u.Scheme == "http" || u.Scheme == "https"):
 		key = "" // an optional remote key must never go to the host's local service
-	case remote && !loopback && !unspecified && u.Scheme == "https" && key != "" && !strings.ContainsAny(key, "\r\n"):
+	case remote && !loopback && !disallowedRemoteIP && u.Scheme == "https" && key != "" && !hasControlOrSpace(key):
 	case remote:
 		return "", "", errors.New("remote Magpie requires HTTPS and a dedicated quota key")
 	default:
@@ -271,6 +332,12 @@ func fetchQuotas(ctx context.Context, client *http.Client, base string, remote b
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
 		return "", "", errors.New("cannot reach Magpie for subscription usage")
 	}
 	defer resp.Body.Close()
@@ -357,6 +424,21 @@ func mapQuotas(body string, secret []byte, scope, lang string, opts mapOptions) 
 		)
 	})
 	return out, nil
+}
+
+var personaProviderRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// normalizeMappedProvider preserves already-valid Persona provider identifiers
+// verbatim and normalizes only invalid mapping values.
+func normalizeMappedProvider(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if personaProviderRE.MatchString(trimmed) {
+		return trimmed
+	}
+	return normalizeProvider(trimmed)
 }
 
 // normalizeProvider converts a Magpie provider identifier into Persona's ^[a-z0-9][a-z0-9_-]{0,31}$ contract.
@@ -515,7 +597,7 @@ func parseAccountWindows(raw []magpieWindow) []window {
 	scopeCount := make(map[string]int)
 	for _, w := range raw {
 		pw, ok := parseMagpieWindow(w)
-		if !ok || w.NotReadSince != "" {
+		if !ok || strings.TrimSpace(w.NotReadSince) != "" {
 			continue
 		}
 		items = append(items, pw)
@@ -576,7 +658,7 @@ func parseAccountWindows(raw []magpieWindow) []window {
 func hasUnreadWindow(raw []magpieWindow) bool {
 	return slices.ContainsFunc(raw, func(w magpieWindow) bool {
 		_, ok := parseMagpieWindow(w)
-		return ok && w.NotReadSince != ""
+		return ok && strings.TrimSpace(w.NotReadSince) != ""
 	})
 }
 

@@ -60,7 +60,7 @@ import Observation
         } catch {
             let e = error as? APIError
             outdated = e?.status == 409 && e?.code == "node_outdated"
-            self.error = error.settingsFailureText
+            if !error.isCancellation { self.error = error.settingsFailureText }
             phase = .machine
         }
     }
@@ -74,7 +74,7 @@ import Observation
             result = try await api.importLaunchers(machine: machine, providers: providers.map(\.name).filter(picked.contains), alias: alias)
             phase = .done
         } catch {
-            self.error = error.settingsFailureText
+            if !error.isCancellation { self.error = error.settingsFailureText }
             phase = .preview
         }
     }

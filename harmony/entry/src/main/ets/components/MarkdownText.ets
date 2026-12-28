@@ -394,6 +394,8 @@ export struct MarkdownText {
   @Event onBodyTap?: () => void;
   @Param messageInk: ResourceColor | undefined = undefined;
   @Param messageQuoteInk: ResourceColor | undefined = undefined;
+  @Param messageCodeFill: ResourceColor | undefined = undefined;
+  @Param messageLinkInk: ResourceColor | undefined = undefined;
   @Param ownWidth: number = 0;
   @Param quoteInk: boolean = false;
   @Param messageId: string = '';
@@ -858,15 +860,26 @@ export struct MarkdownText {
   private isDarkTheme(): boolean {
     return this.forceTheme === 'auto' ? this.environment.dark : this.forceTheme === 'dark';
   }
+  private resolvedForeground(): ResourceColor { return this.messageInk ?? this.foreground; }
+  private resolvedSecondary(): ResourceColor { return this.messageQuoteInk ?? this.secondary; }
+  private resolvedEmphasize(): ResourceColor { return this.messageLinkInk ?? this.emphasize; }
+  private resolvedCodeFill(): ResourceColor { return this.messageCodeFill ?? this.codeFill; }
+  private quoteBorderWidth(): Length | EdgeWidths {
+    if (this.transcript) {
+      const edge: EdgeWidths = { left: Tokens.fine };
+      return edge;
+    }
+    return Tokens.hairline;
+  }
   private effectiveInk(): ResourceColor {
     if (this.forceTheme === 'light') return Colors.exportCardLightInk;
     if (this.forceTheme === 'dark') return Colors.exportCardDarkInk;
-    return this.foreground;
+    return this.resolvedForeground();
   }
   private effectiveSecondary(): ResourceColor {
     if (this.forceTheme === 'light') return Colors.exportCardLightSecondary;
     if (this.forceTheme === 'dark') return Colors.exportCardDarkSecondary;
-    return this.secondary;
+    return this.resolvedSecondary();
   }
   private effectiveCodeCanvas(): ResourceColor {
     if (this.forceTheme === 'light') return Colors.exportCardLightBg;
@@ -936,13 +949,13 @@ export struct MarkdownText {
   private effectiveInlineCodeInk(): ResourceColor {
     if (this.forceTheme === 'light') return Colors.exportCardLightInk;
     if (this.forceTheme === 'dark') return Colors.exportCardDarkInk;
-    return this.recapProse ? Colors.inlineCodeInk : this.chatReply ? Colors.inlineCodeInk : this.secondary;
+    return this.recapProse ? Colors.inlineCodeInk : this.chatReply ? Colors.inlineCodeInk : this.resolvedSecondary();
   }
   private effectiveInlineCodeBg(): ResourceColor {
     if (this.recapProse) return Color.Transparent;
     if (this.forceTheme === 'light') return Colors.exportCardLightPress;
     if (this.forceTheme === 'dark') return Colors.exportCardDarkPress;
-    return this.chatReply ? Colors.pressOverlay : this.codeFill;
+    return this.chatReply ? Colors.pressOverlay : this.resolvedCodeFill();
   }
 
   private headingSize(level: number): number {
@@ -1472,7 +1485,7 @@ export struct MarkdownText {
   private linkedTextColor(isCode: boolean, isEntity: boolean): ResourceColor {
     if (isCode) return this.effectiveLink();
     if (this.transcript && !this.ownMessage) return isEntity ? Colors.reference : this.effectiveLink();
-    return this.emphasize;
+    return this.resolvedEmphasize();
   }
   private linkDecorationType(isCode: boolean, isEntity: boolean, strike: boolean): TextDecorationType {
     if (strike) return TextDecorationType.LineThrough;
@@ -1480,7 +1493,7 @@ export struct MarkdownText {
     return TextDecorationType.Underline;
   }
   @Computed get linkInk(): ResourceColor {
-    return this.transcript && !this.ownMessage ? Colors.reference : this.emphasize;
+    return this.transcript && !this.ownMessage ? Colors.reference : this.resolvedEmphasize();
   }
   @Builder webLink(node: MarkdownInline, mark: Resource | undefined, size: number, bold: boolean, italic: boolean, code: boolean, strike: boolean = false) {
     if (mark && this.linksEnabled) {
@@ -1496,7 +1509,7 @@ export struct MarkdownText {
     if (this.outward && outwardLinkHostSuffix(markdownInlineText(node.children), node.url)) {
       Span(outwardLinkHostSuffix(markdownInlineText(node.children), node.url))
         .fontSize(size)
-        .fontColor(this.secondary)
+        .fontColor(this.resolvedSecondary())
     }
   }
   @Builder inlineText(nodes: MarkdownInline[], size: number = Tokens.body, bold: boolean = false, alignment: TextAlign = TextAlign.Start, fillCell: boolean = false) {
@@ -1530,7 +1543,7 @@ export struct MarkdownText {
       ForEach(nodes, (node: MarkdownInline) => this.inlineNode(node, bold, false, false, '', size),
         (node: MarkdownInline, index: number) => String(index) + ':' + inlineNodeContentKey(node))
     }
-      .fontSize(size).minFontScale(Tokens.typeMinScaleFor(size)).maxFontScale(Tokens.interfaceScaleFor(size)).fontColor(this.foreground).fontWeight(bold ? FontWeight.Bold : FontWeight.Normal)
+      .fontSize(size).minFontScale(Tokens.typeMinScaleFor(size)).maxFontScale(Tokens.interfaceScaleFor(size)).fontColor(this.resolvedForeground()).fontWeight(bold ? FontWeight.Bold : FontWeight.Normal)
       .lineHeight(this.transcript ? String(Math.round(size * (size > Tokens.body ? Tokens.replyHeadingLeading : this.replyProse && size === Tokens.body ? 1.52 : Tokens.replyBodyLeading))) + 'fp' : undefined)
       .textAlign(alignment).wordBreak(WordBreak.BREAK_WORD)
       .lineBreakStrategy(this.ownMessage && this.fitContent && this.text.length < 200 && !this.longUserMessage ? LineBreakStrategy.BALANCED :
@@ -1627,9 +1640,9 @@ export struct MarkdownText {
     } else if (code) {
       Span(value).fontFamily('monospace').fontSize(Tokens.meta)
         .fontWeight(bold ? FontWeight.Bold : FontWeight.Normal).fontStyle(italic ? FontStyle.Italic : FontStyle.Normal)
-        .fontColor(url ? this.effectiveLink() : this.foreground)
-        .decoration({type: strike ? TextDecorationType.LineThrough : TextDecorationType.None, color: url ? this.effectiveLink() : this.foreground})
-        .textBackgroundStyle({ color: url ? Colors.control : this.codeFill, radius: url ? Tokens.radiusBadge : Tokens.fine })
+        .fontColor(url ? this.effectiveLink() : this.resolvedForeground())
+        .decoration({type: strike ? TextDecorationType.LineThrough : TextDecorationType.None, color: url ? this.effectiveLink() : this.resolvedForeground()})
+        .textBackgroundStyle({ color: url ? Colors.control : this.resolvedCodeFill(), radius: url ? Tokens.radiusBadge : Tokens.fine })
         .onClick(url ? () => this.onLink(url) : undefined)
     } else if (url) {
       Span(this.transcript ? markdownProseText(value) : value)
@@ -1706,16 +1719,16 @@ export struct MarkdownText {
     } else if (block.kind === 'code') {
       this.codeBlockCard(block, path || 'code')
     } else if (block.kind === 'raw') {
-      Text(block.text).fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor(this.foreground).wordBreak(WordBreak.BREAK_WORD)
+      Text(block.text).fontSize(Tokens.body).minFontScale(Tokens.typeMinScaleFor(Tokens.body)).maxFontScale(Tokens.interfaceScaleFor(Tokens.body)).fontColor(this.resolvedForeground()).wordBreak(WordBreak.BREAK_WORD)
         .copyOption(this.nativeTextSelection && !this.usesSelectionContainer() ? CopyOptions.LocalDevice : CopyOptions.None)
       .onTextSelectionChange((start: number, end: number) => { if (!this.usesSelectionContainer()) this.selectionChanged(end > start); }).onClick(this.onBodyTap).width('100%')
     } else if (block.kind === 'rule') {
-      Divider().strokeWidth(Tokens.hairline).color(this.transcript ? Colors.divider : this.secondary).width('100%')
+      Divider().strokeWidth(Tokens.hairline).color(this.transcript ? Colors.divider : this.resolvedSecondary()).width('100%')
         .margin({ top: Tokens.gap, bottom: Tokens.gap })
     } else if (block.kind === 'quote' && this.ownMessage) {
       UserPassage({ preview:markdownVisibleText(block.children), limit:2, overflow:this.clipped || this.overflows(markdownVisibleText(block.children),16,2),
         ink:this.quotedInk, actionInk:this.primaryInk, proseSize:16, identity:this.messageId + '.quote.' + path, hold:this.hold, onBodyTap:this.onBodyTap, onReveal:() => { void this.loadOriginal(); } }) {
-        MarkdownText({ text:block.children.map(b => b.source).join('\n\n'), documents:this.documents, transcript:true, agentTranscript:this.agentTranscript, quoteInk:true, outward:this.outward, linksEnabled:this.linksEnabled, messageInk:this.primaryInk, messageQuoteInk:this.quotedInk,
+        MarkdownText({ text:block.children.map(b => b.source).join('\n\n'), documents:this.documents, transcript:true, agentTranscript:this.agentTranscript, quoteInk:true, outward:this.outward, linksEnabled:this.linksEnabled, messageInk:this.primaryInk, messageQuoteInk:this.quotedInk, messageCodeFill:this.messageCodeFill, messageLinkInk:this.messageLinkInk,
           workspaceRoot:this.workspaceRoot, onOpenFile:this.onOpenFile, onLink:this.onLink, onBodyTap:this.onBodyTap })
       }
     } else if (block.kind === 'quote') {
@@ -1724,8 +1737,8 @@ export struct MarkdownText {
           (child: MarkdownBlock, index: number) => 'quote.' + String(index) + '.' + markdownBlockContentKey(child))
       }
         .padding(Tokens.inset).width('100%').alignItems(HorizontalAlign.Start)
-        .backgroundColor(this.transcript ? Color.Transparent : this.codeFill)
-        .border({ width: this.transcript ? { left: Tokens.fine } : Tokens.hairline, color: this.transcript ? Colors.divider : this.emphasize, radius: Tokens.fine })
+        .backgroundColor(this.transcript ? Color.Transparent : this.resolvedCodeFill())
+        .border({ width: this.quoteBorderWidth(), color: this.transcript ? Colors.divider : this.resolvedEmphasize(), radius: Tokens.fine })
     } else if (block.kind === 'list') {
       Column({ space: this.replyProse ? Tokens.fine : Tokens.gap }) {
         ForEach(block.items, (item: MarkdownBlock, i: number) => this.listItem(item, path + '.l' + i),
@@ -1740,7 +1753,7 @@ export struct MarkdownText {
 
   @Builder listItem(item: MarkdownBlock, path: string) {
     Row({ space: this.replyProse ? 6 : Tokens.inset }) {
-      Text(item.marker).fontSize(this.proseSize).minFontScale(Tokens.typeMinScaleFor(this.proseSize)).maxFontScale(Tokens.interfaceScaleFor(this.proseSize)).fontColor(this.secondary)
+      Text(item.marker).fontSize(this.proseSize).minFontScale(Tokens.typeMinScaleFor(this.proseSize)).maxFontScale(Tokens.interfaceScaleFor(this.proseSize)).fontColor(this.resolvedSecondary())
       Column({ space: Tokens.gap }) {
         ForEach(item.children, (child: MarkdownBlock, i: number) => this.blockView(child, path + '.i' + i),
           (child: MarkdownBlock, index: number) => 'item.' + String(index) + '.' + markdownBlockContentKey(child))
@@ -1839,10 +1852,10 @@ export struct MarkdownText {
     } else if (node.kind === 'image') {
       if (this.outward && node.url) {
         Span(outwardImageLabel(tr('outward_markdown_image'), markdownInlineText(node.children), node.url))
-          .fontColor(this.linksEnabled ? this.emphasize : (quiet ? this.effectiveSecondary() : this.effectiveInk()))
+          .fontColor(this.linksEnabled ? this.resolvedEmphasize() : (quiet ? this.effectiveSecondary() : this.effectiveInk()))
           .fontWeight(weight)
           .fontStyle(italic ? FontStyle.Italic : FontStyle.Normal)
-          .decoration({ type: strike ? TextDecorationType.LineThrough : (this.linksEnabled ? TextDecorationType.Underline : TextDecorationType.None), color: this.linksEnabled ? this.emphasize : this.effectiveInk() })
+          .decoration({ type: strike ? TextDecorationType.LineThrough : (this.linksEnabled ? TextDecorationType.Underline : TextDecorationType.None), color: this.linksEnabled ? this.resolvedEmphasize() : this.effectiveInk() })
           .onClick(() => { if (this.linksEnabled) this.onLink(node.url); })
       } else if (safeHttpUrl(node.url)) {
         Span(node.source).fontColor(quiet ? this.effectiveSecondary() : this.effectiveInk()).fontWeight(weight)
@@ -1856,10 +1869,10 @@ export struct MarkdownText {
     } else if (node.kind === 'file') {
       if (this.linksEnabled && chatFilePath(node.url, this.workspaceRoot)) {
         Span(this.displayFileLabel(node))
-          .fontColor(this.emphasize)
+          .fontColor(this.resolvedEmphasize())
           .fontWeight(weight === FontWeight.Bold || weight === 600 ? weight : FontWeight.Medium)
           .fontStyle(italic ? FontStyle.Italic : FontStyle.Normal)
-          .decoration({ type: strike ? TextDecorationType.LineThrough : (this.transcript ? TextDecorationType.None : TextDecorationType.Underline), color: this.emphasize })
+          .decoration({ type: strike ? TextDecorationType.LineThrough : (this.transcript ? TextDecorationType.None : TextDecorationType.Underline), color: this.resolvedEmphasize() })
           .onClick(() => this.onOpenFile(chatFilePath(node.url, this.workspaceRoot)))
       } else {
         Span(markdownInlineText(node.children)).fontFamily('monospace').fontSize(this.inlineCodeFontSize())

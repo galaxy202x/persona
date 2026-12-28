@@ -59,6 +59,7 @@ const STUBS = new Map([
       BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
       getBundleInfoForSelfSync: () => ({ versionCode: globalThis.rtpAppBuild ?? 1000000 })
     };
+    export function getCachedVersionCode() { return globalThis.rtpAppBuild ?? 1000000; }
     export const preferences = {
       async getPreferences() {
         return {

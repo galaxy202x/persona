@@ -728,7 +728,7 @@ struct AssistantTopBarTests {
         #expect(AssistantTopBar.usesMoshiBar(sidebarIsColumn: true))
         #expect(AssistantTopBar.usesMoshiBar(sidebarIsColumn: false))
 
-        // Pure percentage helper never prepends "left" / "还剩", while ContextUsage.label keeps its existing full wording.
+        // Pure percentage helper never prepends "left" / 「还剩」, while ContextUsage.label keeps its existing full wording.
         let usage = try #require(ContextUsage(tokens: 22_000, window: 200_000))
         #expect(usage.percentLabel == "89%")
         #expect(!usage.percentLabel.contains("还剩"))
@@ -832,6 +832,31 @@ struct AssistantTopBarTests {
         #expect(!topBarSource.contains("assistant-top-share"))
         #expect(topBarSource.contains("BarFog(solid: nil, fade: Theme.Space.l, opaqueSolid: true)"))
         #expect(AssistantTopBar.height == 58)
+
+        // Persona capsule keeps the center purely two lines (no chevron or outer Menu) and places the
+        // conversation menu in the trailing circular `•••` button aligned with the Agent capsule top bar.
+        let centerStart = try #require(topBarSource.range(of: "private func moshiCenter()"))
+        let trailingStart = try #require(topBarSource.range(of: "private func moshiTrailing(compact: Bool)"))
+        let classicStart = try #require(topBarSource.range(of: "private var compactClassicBar:"))
+        let centerBody = String(topBarSource[centerStart.lowerBound..<trailingStart.lowerBound])
+        let trailingBody = String(topBarSource[trailingStart.lowerBound..<classicStart.lowerBound])
+        #expect(!centerBody.contains("AssistantTopBarMenuView"))
+        #expect(!centerBody.contains("Theme.Icon.expand"))
+        #expect(centerBody.contains("accessibilityIdentifier(\"persona-avatar\")"))
+        #expect(trailingBody.contains("AssistantTopBarMenuView(bar: self, link: link)"))
+        #expect(trailingBody.contains("ConversationTopBarCircleLabel(symbol: Theme.Icon.more)"))
+        #expect(trailingBody.contains("accessibilityIdentifier(\"assistant-top-more\")"))
+        #expect(trailingBody.contains(".connectionDetails($showLink)"))
+
+        // Sidebar grid tiles reuse the opaque high-contrast `TabBarCount` badge instead of translucent accentTint.
+        let sidebarSource = try String(contentsOf: appleRoot.appending(path: "Persona/Views/Assistant/AssistantSidebar.swift"), encoding: .utf8)
+        let tileStart = try #require(sidebarSource.range(of: "private func duoGridTile("))
+        let tileEnd = try #require(sidebarSource.range(of: "private func duoGridMoreMenu("))
+        let tileBody = String(sidebarSource[tileStart.lowerBound..<tileEnd.lowerBound])
+        #expect(tileBody.contains("TabBarCount(count: badge, ring: UnifiedSidebar.columnColor)"))
+        #expect(tileBody.contains(".tabBarBadgeSpot()"))
+        #expect(tileBody.contains(".allowsHitTesting(false)"))
+        #expect(!tileBody.contains("Theme.accentTint"))
 
         let capsuleSource = try String(contentsOf: appleRoot.appending(path: "Persona/Views/Chat/ConversationCapsuleTopBar.swift"), encoding: .utf8)
         #expect(capsuleSource.contains("Theme.Size.avatarXL"))

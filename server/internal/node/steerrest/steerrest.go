@@ -140,7 +140,7 @@ func AtRest(status string) bool {
 // stopped by the user (or by Persona on their behalf). The interactive TUI
 // bridge translates "[Request interrupted by user]" into exactly this result,
 // which is the authoritative settlement evidence for a Claude running in the
-// bridge's private tmux pane (it is absent from n.agents) (#33624 review P1-2).
+// bridge's private tmux pane (it is absent from the committed live rows) (#33624 review P1-2).
 func InterruptedResult(result string) bool {
 	t := strings.ToLower(strings.TrimSpace(result))
 	for _, word := range []string{"interrupted by user", "request was aborted", "aborted by user", "user aborted"} {

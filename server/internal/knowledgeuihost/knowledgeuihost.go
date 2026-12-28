@@ -1,13 +1,12 @@
 // Package knowledgeuihost binds the assistant's existing tools and selection
-// routes to the trusted history driver. Only the composition root supplies
-// the driver. Consent, checkpoint reads and sent annotations remain available
+// routes to user controls independent of the scheduled importer.
+// Only the composition root supplies both. Consent, checkpoint reads and sent annotations remain available
 // in the host independently of this binding.
 package knowledgeuihost
 
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -25,15 +24,24 @@ const ModuleID = "knowledge-history"
 // until #16266: switching it off switches the import off too.
 const PagesModuleID = "knowledge-ui"
 
-// Layer is what the core asks of the knowledge history module. The consent/checkpoint projection is core-owned
-// (internal/kb/historyconsent); the module is the driver.
-type Layer interface {
-	JobSnapshots(context.Context) []bgjobwire.JobSnapshot
+// SupervisedJobIdentity is the persisted supervised_jobs identity of history
+// source lines (probe_kind/probe_target). The generic background-job watcher
+// receives it from this seam when the source is registered; it never names the
+// identity itself. Existing rows keep this exact value.
+const (
+	SupervisedJobKind   = "builtin"
+	SupervisedJobTarget = "kb_history"
+)
+
+// SupervisedJobTitle names a newly registered history source row. Existing
+// rows keep their stored title.
+func SupervisedJobTitle(source string) string { return "History source " + source }
+
+// Controls handles user requests without scheduling or reading history.
+type Controls interface {
 	// Call runs one of the history import's assistant tools (kb_history_plan, kb_history_status,
 	// kb_history_stop, kb_history_resume).
 	Call(ctx context.Context, name string, args json.RawMessage) (string, error)
-	// RunScheduled runs what the history import of the knowledge base in data can run now.
-	RunScheduled(ctx context.Context, data string, prepare func(context.Context, json.RawMessage, *[]int) error) error
 	// Chats are source's chats for the selection page (GET /api/v1/kb/selection/candidates): its plan's while the
 	// import runs or is stopped (cached), else listed by the source now (the names refreshed through the host). A
 	// chat's Source is what it is filed under ("": the connector's id).
@@ -41,6 +49,13 @@ type Layer interface {
 	// ChatsProblem says why Chats failed: "no_history" (the source offers no history now), "stopped" (the import
 	// stopped; text is why, in l) or "failed" (text is the error's code).
 	ChatsProblem(err error, l i18n.Lang) (problem, text string)
+}
+
+// Runner is the independently replaceable execution side.
+type Runner interface {
+	JobSnapshots(context.Context) []bgjobwire.JobSnapshot
+	// RunScheduled runs what the history import of the knowledge base in data can run now.
+	RunScheduled(ctx context.Context, data string, prepare func(context.Context, json.RawMessage, *[]int) error) error
 }
 
 // Host is the trusted driver's access to the assistant.
@@ -69,37 +84,30 @@ type Host interface {
 	ArchiveMedia(ctx context.Context, id, ref string) (connectorwire.Media, error)
 }
 
-var port = moduleswitch.NewPort[func(Host) Layer]("knowledgeuihost")
+var port = moduleswitch.NewPort[func(Host) (Controls, Runner)]("knowledgeuihost")
 
-// tools are the established Assistant names, reserved before a manager starts.
-var tools []string
-
-// Provide provides the module under its id: new makes its layer for one manager's host (init only; twice panics), and
-// names are the assistant tools this seam answers (Tools).
-func Provide(module string, new func(Host) Layer, names ...string) {
-	tools = slices.Clone(names)
+// Provide registers the optional binding at composition time.
+func Provide(module string, new func(Host) (Controls, Runner)) {
 	port.Provide(module, new)
 }
 
 // InBuild says whether the module is in this build and s has it on.
 func InBuild(s moduleswitch.Set) bool { return port.On(s) }
 
-// Tools are the assistant tool names the layer answers (the names Provide stored), known without making
-// one: nil when the module is not in this build (nothing provided) or s switches it off. The core appends their
-// definitions from prompts/mcp and routes calls to the layer through the knowledge component's HistoryTool.
+// Tools reserves the original owner commands before installation discovery.
+// Readiness is checked when invoked.
 func Tools(s moduleswitch.Set) []string {
 	if !port.On(s) {
 		return nil
 	}
-	return slices.Clone(tools)
+	return []string{"kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume"}
 }
 
-// New is the module's layer for h; false when the module is not in this build or s switched it off (the `modules`
-// setting the manager started with), so it is absent exactly as one built out.
-func New(s moduleswitch.Set, h Host) (Layer, bool) {
+// New returns neither entry point when omitted or switched off.
+func New(s moduleswitch.Set, h Host) (Controls, Runner) {
 	newLayer, ok := port.Get(s)
 	if !ok {
-		return nil, false
+		return nil, nil
 	}
-	return newLayer(h), true
+	return newLayer(h)
 }

@@ -246,6 +246,9 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	res, err := httpClient.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		if ctx != nil {
 			if cerr := ctx.Err(); cerr != nil {
 				return fmt.Errorf("%w: %w", errUnavailable, cerr)

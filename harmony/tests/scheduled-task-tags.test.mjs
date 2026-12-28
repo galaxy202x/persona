@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {registerHooks, stripTypeScriptTypes} from 'node:module';
 import test from 'node:test';
 import {resolveArkTSImport} from './support/arkts-import.mjs';
+import {commitSchedule} from './support/schedule-task-wire.mjs';
 
 registerHooks({
   resolve(spec, context, next) {
@@ -41,10 +42,7 @@ async function fixture(tasks = [routine('old'), routine('a', ['Work', 'daily']),
     assert.equal(admit(), true);
     state.writes.push({path, method, body});
     if (state.failWrite) throw Error('rejected');
-    if (method === 'POST') state.tasks.push({...body, id: 'new'});
-    else if (method === 'PUT') Object.assign(state.tasks.find(r => r.id === body.id), body);
-    else assert.fail(method);
-    return {task: {...body, id: body.id || 'new'}};
+    return commitSchedule(state.tasks, path, method, body);
   }
   const page = new ManagementModel();
   await page.load('schedules', model);
@@ -113,7 +111,8 @@ test('adding the first label to a legacy task and cancelling an edit preserve un
   page.changeSchedule('tagInput', '巡检');
   assert.ok(await page.saveSchedule(model));
   assert.deepEqual(state.writes[0].body.tags, ['巡检']);
-  assert.equal(state.writes[0].body.prompt, 'Draft a report');
+  assert.deepEqual(state.writes[0].body, {tags: ['巡检']});
+  assert.equal(state.tasks[0].prompt, 'Draft a report');
   assert.equal('push' in state.writes[0].body, false);
 });
 
@@ -194,7 +193,7 @@ test('an untouched draft cannot overwrite labels from a newer read; a conflictin
     if (edited) {
       assert.equal(state.writes.length,0);
       assert.equal(page.error, 'schedule_tags_changed');
-    } else assert.equal('tags' in state.writes[0].body, false);
+    } else assert.equal(state.writes.length, 0, 'a converged draft needs no PUT');
   }
 });
 

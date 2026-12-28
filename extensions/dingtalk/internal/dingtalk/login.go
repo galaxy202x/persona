@@ -41,6 +41,10 @@ func randomCode() string {
 }
 
 func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]string) (wire.ConnectorPrompt, error) {
+	// The credential check below runs outside the lock; a logout or newer binding meanwhile must win.
+	b.mu.Lock()
+	gen := b.sessionGen
+	b.mu.Unlock()
 	if err := b.load(ctx); err != nil {
 		return wire.ConnectorPrompt{}, err
 	}
@@ -59,6 +63,10 @@ func (b *Bot) LoginStep(ctx context.Context, step string, values map[string]stri
 			return credsPrompt(l, t(l, "login.creds_refused", "error", api.Redact(err))), nil
 		}
 		b.mu.Lock()
+		if b.sessionGen != gen {
+			b.mu.Unlock()
+			return credsPrompt(l, t(l, "login.changed")), nil
+		}
 		if b.st.ClientID != id {
 			b.st.Seen = nil
 		}

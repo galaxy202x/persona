@@ -1,8 +1,8 @@
 // Lazy "Added here" card on DirectionDetail (#11516, #22441, #44826): reads GET /api/v1/assistant/directions/{id},
 // displays first 5 sessions + "Show all N", standing wording, source badge, and deep links (read-only after manual direction filing retirement).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { ApiError, errorText } from "../../lib/api";
+import { ApiError, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import {
   filedSessionRoute,
   filedSessionStanding,
@@ -73,15 +73,42 @@ export function DirectionFiledSessionsCard({
   const agentSessions = useAgentSessions();
   const conversations = useStore((s) => s.assistant?.conversations ?? NO_CONVERSATIONS);
   const now = useNow(60_000);
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scope = `${owner}\0${id}\0${manager ?? ""}`;
 
-  const [detail, setDetail] = useState<DirectionDetailRead | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(undefined);
-  const [gone, setGone] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [readState, setReadState] = useState<{
+    scope: string;
+    detail: DirectionDetailRead | null;
+    loading: boolean;
+    error: unknown;
+    gone: boolean;
+  }>({ scope, detail: null, loading: true, error: undefined, gone: false });
+  const [uiState, setUiState] = useState<{ scope: string; showAll: boolean; collapsed: boolean }>({
+    scope,
+    showAll: false,
+    collapsed: false,
+  });
+
+  const detail = readState.scope === scope ? readState.detail : null;
+  const loading = readState.scope === scope ? readState.loading : true;
+  const error = readState.scope === scope ? readState.error : undefined;
+  const gone = readState.scope === scope ? readState.gone : false;
+  const showAll = uiState.scope === scope ? uiState.showAll : false;
+  const collapsed = uiState.scope === scope ? uiState.collapsed : false;
+  const setShowAll = (next: boolean | ((v: boolean) => boolean)) =>
+    setUiState((prev) => {
+      const base = prev.scope === scope ? prev : { scope, showAll: false, collapsed: false };
+      return { ...base, showAll: typeof next === "function" ? next(base.showAll) : next };
+    });
+  const setCollapsed = (next: boolean | ((v: boolean) => boolean)) =>
+    setUiState((prev) => {
+      const base = prev.scope === scope ? prev : { scope, showAll: false, collapsed: false };
+      return { ...base, collapsed: typeof next === "function" ? next(base.collapsed) : next };
+    });
 
   const seqRef = useRef(0);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const abortRef = useRef<AbortController | null>(null);
   const onDetailLoadedRef = useRef(onDetailLoaded);
   onDetailLoadedRef.current = onDetailLoaded;
@@ -93,45 +120,68 @@ export function DirectionFiledSessionsCard({
     const ac = new AbortController();
     abortRef.current = ac;
     const seq = ++seqRef.current;
-    setLoading(true);
-    setError(undefined);
-    setGone(false);
+    const requestOwner = owner;
+    const requestScope = scope;
+    setReadState((prev) =>
+      prev.scope === requestScope
+        ? { ...prev, loading: true, error: undefined }
+        : { scope: requestScope, detail: null, loading: true, error: undefined, gone: false },
+    );
     const reader = readDetail
       ? readDetail(id, ac.signal)
       : readDirectionDetail(id, { signal: ac.signal, headers });
     reader.then(
       (res) => {
-        if (seq !== seqRef.current) return;
-        setDetail(res);
-        setLoading(false);
-        setError(undefined);
+        if (
+          ac.signal.aborted ||
+          seq !== seqRef.current ||
+          scopeRef.current !== requestScope ||
+          credentialOwner() !== requestOwner
+        ) {
+          return;
+        }
+        setReadState({ scope: requestScope, detail: res, loading: false, error: undefined, gone: false });
         onDetailLoadedRef.current?.(res);
       },
       (err: unknown) => {
-        if (ac.signal.aborted || seq !== seqRef.current) return;
-        setLoading(false);
+        if (
+          ac.signal.aborted ||
+          seq !== seqRef.current ||
+          scopeRef.current !== requestScope ||
+          credentialOwner() !== requestOwner
+        ) {
+          return;
+        }
         if (err instanceof ApiError && err.status === 404 && err.code === "direction_not_found") {
-          setGone(true);
+          setReadState({ scope: requestScope, detail: null, loading: false, error: undefined, gone: true });
           return;
         }
         if (isDirectionSessionsRouteMissing(err)) {
-          setError(undefined);
+          setReadState((prev) =>
+            prev.scope === requestScope
+              ? { ...prev, loading: false, error: undefined }
+              : { scope: requestScope, detail: null, loading: false, error: undefined, gone: false },
+          );
           return;
         }
-        setError(err);
+        setReadState((prev) =>
+          prev.scope === requestScope
+            ? { ...prev, loading: false, error: err }
+            : { scope: requestScope, detail: null, loading: false, error: err, gone: false },
+        );
       },
     );
-  }, [id, headers, readDetail]);
+  }, [id, owner, scope, headers, readDetail]);
 
   useEffect(() => {
-    setDetail(null);
-    setShowAll(false);
-    setCollapsed(false);
+    setReadState({ scope, detail: null, loading: true, error: undefined, gone: false });
+    setUiState({ scope, showAll: false, collapsed: false });
     load();
     return () => {
+      seqRef.current += 1;
       abortRef.current?.abort();
     };
-  }, [load]);
+  }, [scope, load]);
 
   // Re-read on hub reconnect (hello) and after any move made in this browser that touches this direction.
   useEffect(() => {

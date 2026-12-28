@@ -98,8 +98,8 @@ export class PhoneMeetingTranscription {
       const data=await repo.call('/api/v1/assistant');if (!this.current(n)) return;
       this.apply(data);
       if (this.offered) {
-        const plugins=await repo.call(owner.features.includes('extensions') ? '/api/v1/extensions' : '/api/v1/plugins');
-        if (this.current(n)) this.choices=meetingSpeechServices(Wire.has(plugins,'extensions') ? Wire.rows(plugins,'extensions') : Wire.rows(plugins,'plugins'));
+        const catalogue=await repo.call('/api/v1/extensions');
+        if (this.current(n)) this.choices=meetingSpeechServices(Wire.rows(catalogue,'extensions'));
       }
     } catch (_) { if (this.current(n) && !this.offered) this.error='failed'; }
   }

@@ -122,8 +122,8 @@ func TestControlledHubConfirmsWhileExternalNodeIsOffline(t *testing.T) {
 		h.byID["box"] = newMachine(h, MachineConfig{ID: "box", Name: "Box", Kind: "ssh"})
 		h.bus.current = map[string]*busConn{busAssistant: {presence: busPresence{Version: h.version}}}
 		p := committedHubPending(t, h, []string{"box"})
-		if missing := (hubActivity{h}).Offline(p.Online); len(missing) != 1 {
-			t.Fatalf("offline Nodes = %v, want the sleeping Node in diagnostics", missing)
+		if n, ok := (hubActivity{h}).NodeConnection("box"); !ok || n != updateprogram.NewNodeConnection("box", kindSSH, false) {
+			t.Fatalf("connection = %+v, %t, want the sleeping Node in diagnostics", n, ok)
 		}
 		h.upd.Confirm(t.Context(), p)
 		if !h.upd.View().Confirmed {

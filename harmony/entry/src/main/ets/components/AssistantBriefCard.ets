@@ -25,6 +25,7 @@ import type { CardDeliverableLink } from '../core/CardLinks';
 import { extractBriefRowDeliverables } from '../core/CardLinks';
 import { ClientModel } from '../models/ClientModel';
 import { toastCenter } from '../models/ToastCenter';
+import { sharedMinuteTicker } from '../core/SharedMinuteTicker';
 import { ResourceRow, Wire } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
@@ -74,13 +75,16 @@ export struct AssistantBriefCard {
   @Local private verifyDrawerOpen: boolean = false;
   @Local private verifyDrawerRow: Record<string, Object> | undefined = undefined;
   private lastItemId: string = '';
-  private needsTickTimer: number = -1;
+  private stopNeedsTicker: (() => void) | undefined = undefined;
   private unsubscribeVerifyDrawer: (() => void) | undefined;
 
   aboutToAppear(): void {
     this.lastItemId = Wire.text(this.item, 'id');
     this.needsTimeNow = Date.now();
-    this.needsTickTimer = setInterval(() => { this.needsTimeNow = Date.now(); }, 60000);
+    this.stopNeedsTicker?.();
+    this.stopNeedsTicker = sharedMinuteTicker.subscribe((nowMs: number): void => {
+      this.needsTimeNow = nowMs;
+    });
     this.unsubscribeVerifyDrawer = subscribeVerifyDrawerChange((enabled: boolean) => {
       this.verifyDrawerEnabled = enabled;
     });
@@ -88,10 +92,8 @@ export struct AssistantBriefCard {
   }
 
   aboutToDisappear(): void {
-    if (this.needsTickTimer !== -1) {
-      clearInterval(this.needsTickTimer);
-      this.needsTickTimer = -1;
-    }
+    this.stopNeedsTicker?.();
+    this.stopNeedsTicker = undefined;
     if (this.unsubscribeVerifyDrawer) {
       this.unsubscribeVerifyDrawer();
       this.unsubscribeVerifyDrawer = undefined;

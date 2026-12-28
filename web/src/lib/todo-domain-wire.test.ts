@@ -8,13 +8,13 @@ import {
   moduleFeatureEnabled,
   narrowWaitingFallback,
   personalItemToTodo,
-  splitTodoPatchByDomain,
   strictClosedManagerIds,
   taskDetailEnrichmentNeeded,
   taskDetailToTodoRow,
   taskDomainBackboneEnabled,
   taskSummaryToTodo,
 } from "./todo-domain-wire";
+import { splitTodoPatchByDomain } from "./todo-patch-split";
 import { failedToStart, todoStatus } from "./todos";
 
 const summary = (over: Partial<TaskSummary> = {}): TaskSummary =>
@@ -28,12 +28,11 @@ const summary = (over: Partial<TaskSummary> = {}): TaskSummary =>
   }) as TaskSummary;
 
 describe("taskDomainBackboneEnabled", () => {
-  it("is on only with the contract feature or kernel flag", () => {
-    expect(taskDomainBackboneEnabled([], false)).toBe(false);
-    expect(taskDomainBackboneEnabled(undefined, undefined)).toBe(false);
-    expect(taskDomainBackboneEnabled(["other"], false)).toBe(false);
-    expect(taskDomainBackboneEnabled(["tasks_contracts_v1"], false)).toBe(true);
-    expect(taskDomainBackboneEnabled([], true)).toBe(true);
+  it("is on only with the contract feature", () => {
+    expect(taskDomainBackboneEnabled([])).toBe(false);
+    expect(taskDomainBackboneEnabled(undefined)).toBe(false);
+    expect(taskDomainBackboneEnabled(["other"])).toBe(false);
+    expect(taskDomainBackboneEnabled(["tasks_contracts_v1"])).toBe(true);
   });
 });
 

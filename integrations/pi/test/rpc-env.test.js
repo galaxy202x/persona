@@ -546,6 +546,30 @@ test('resolveDefaultPiCli finds pi on PATH and resolves its real package', (t) =
   assert.equal(resolveDefaultPiCli({ PATH: binDir }), cli)
 })
 
+test('resolveDefaultPiCli walks up from nested bin paths inside @earendil-works/pi-coding-agent', (t) => {
+  for (const nestedRel of [['bin', 'pi'], ['dist', 'bin', 'pi']]) {
+    const dir = withTempDir(t)
+    const pkg = join(dir, 'node_modules', '@earendil-works', 'pi-coding-agent')
+    mkdirSync(join(pkg, 'dist', 'bundle'), { recursive: true })
+    mkdirSync(join(pkg, ...nestedRel.slice(0, -1)), { recursive: true })
+    const cli = join(pkg, 'dist', 'bundle', 'cli.js')
+    writeFileSync(cli, '')
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent' }))
+    const targetBin = join(pkg, ...nestedRel)
+    writeFileSync(targetBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+    const binDir = join(dir, 'path-bin')
+    mkdirSync(binDir, { recursive: true })
+    symlinkSync(targetBin, join(binDir, 'pi'))
+
+    assert.equal(
+      resolveDefaultPiCli({ PATH: binDir }, { skipNpmGlobal: true }),
+      cli,
+      `expected nested ${nestedRel.join('/')} to resolve package CLI`,
+    )
+  }
+})
+
 test('resolveDefaultPiCli falls back to npm global root', (t) => {
   const dir = withTempDir(t)
   const npmBin = join(dir, 'npm-bin')
@@ -691,6 +715,39 @@ test('redactSpawnSpec replaces env values and argv secrets without mutating inpu
   assert.ok(!redacted.args.includes('key-value'))
   assert.equal(spec.args.includes('supersecretvalue'), true)
   assert.equal(spec.env.ALPHA_API_KEY, 'key-value')
+})
+
+test('redactSpawnSpec scrubs earlier argv/env occurrences of --setenv secrets and overlapping substrings cleanly', () => {
+  const spec = {
+    command: 'bwrap',
+    args: [
+      '--header', 'Authorization: Bearer sk-live-999',
+      '--label', 'prefix-my-secret-value-suffix',
+      '--setenv', 'LATE_API_KEY', 'sk-live-999',
+    ],
+    env: {
+      SHORT_TOKEN: 'secret',
+      LONG_API_KEY: 'my-secret-value',
+      SUB_SECRET: 'ACT',
+      HTTP_PROXY: 'http://user:sk-live-999@proxy.local:8080',
+      HOME: '/home/tester',
+    },
+  }
+  const redacted = redactSpawnSpec(spec)
+  assert.equal(redacted.args[1], `Authorization: Bearer ${REDACTED_VALUE}`,
+    'earlier argv tokens carrying a later --setenv secret must be redacted')
+  assert.equal(redacted.args[3], `prefix-${REDACTED_VALUE}-suffix`,
+    'overlapping longer secret must be redacted completely without corrupting [REDACTED]')
+  assert.equal(redacted.args[6], REDACTED_VALUE)
+  assert.equal(redacted.env.HTTP_PROXY, `http://user:${REDACTED_VALUE}@proxy.local:8080`,
+    'non-sensitive env values embedding a secret value must be redacted')
+  assert.equal(redacted.env.HOME, '/home/tester')
+  assert.equal(redacted.env.SHORT_TOKEN, REDACTED_VALUE)
+  assert.equal(redacted.env.LONG_API_KEY, REDACTED_VALUE)
+  assert.equal(redacted.env.SUB_SECRET, REDACTED_VALUE)
+  // Original input must remain untouched.
+  assert.equal(spec.args[1], 'Authorization: Bearer sk-live-999')
+  assert.equal(spec.env.HTTP_PROXY, 'http://user:sk-live-999@proxy.local:8080')
 })
 
 // ---------- sandbox: probe ----------

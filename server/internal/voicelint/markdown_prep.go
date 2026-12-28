@@ -1497,29 +1497,44 @@ func scanBareHTTPURL(s string, start int, masked []bool) (int, bool) {
 	if schemeLen == 0 {
 		return 0, false
 	}
-	n := len(s)
-	j := start + schemeLen
-	parenDepth := 0
-	for j < n && !masked[j] {
-		r, sz := utf8.DecodeRuneInString(s[j:])
-		if unicode.IsSpace(r) || r < 0x21 || r >= 0x2000 {
+	end := bareHTTPBodyEnd(s, start+schemeLen, masked)
+	if end <= start+schemeLen {
+		return 0, false
+	}
+	return end, true
+}
+
+// bareHTTPBodyEnd returns the exclusive end, or body if no link text remains.
+func bareHTTPBodyEnd(s string, body int, masked []bool) int {
+	end, depth := body, 0
+scan:
+	for end < len(s) && !masked[end] {
+		ch := s[end]
+		if ch < 0x21 {
 			break
 		}
-		if r == '<' || r == '>' || r == '"' || r == '\'' || r == '`' || r == '{' || r == '}' || r == '[' || r == ']' || r == '|' || r == '\\' || r == '^' {
-			break
-		}
-		if r == '(' {
-			parenDepth++
-		} else if r == ')' {
-			if parenDepth == 0 {
+		if ch >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(s[end:])
+			if r >= 0x2000 || unicode.IsSpace(r) {
 				break
 			}
-			parenDepth--
+			end += size
+			continue
 		}
-		j += sz
+		switch ch {
+		case '<', '>', '"', '\'', '`', '{', '}', '[', ']', '|', '\\', '^':
+			break scan
+		case '(':
+			depth++
+		case ')':
+			if depth == 0 {
+				break scan
+			}
+			depth--
+		}
+		end++
 	}
-	end := j
-	for end > start+schemeLen {
+	for end > body {
 		last := s[end-1]
 		if last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?' {
 			end--
@@ -1527,10 +1542,7 @@ func scanBareHTTPURL(s string, start int, masked []bool) (int, bool) {
 		}
 		break
 	}
-	if end <= start+schemeLen {
-		return 0, false
-	}
-	return end, true
+	return end
 }
 
 func canOpenInlineMath(s string, i int, masked []bool) bool {

@@ -1,5 +1,5 @@
 // Assistant-owned references, not checkout locations or task authorization.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { bytes, whenExact } from "../../lib/format";
 import { api, credentialOwner, errorText, getToken, HubTimeoutError, pastHub } from "../../lib/api";
@@ -46,10 +46,19 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
   owner: string;
   defaultExpanded?: boolean;
 }) {
-  const [token] = useState(getToken);
+  const [token, setTokenState] = useState(getToken);
   const alive = useRef(true);
   const locked = useRef(false);
+  const scopeKey = JSON.stringify([manager, owner]);
+  const prevScopeKeyRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const mirrorDefaultsBusyRef = useRef(false);
+  const mirrorBusyKeysRef = useRef(new Set<string>());
+  const refreshingMirrorReposRef = useRef(new Set<string>());
+  const deleteMirrorBusyRef = useRef(false);
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   const [rows, setRows] = useState<Binding[] | null>(null);
   const [supportsReferences, setSupportsReferences] = useState(false);
   const [busy, setBusy] = useState("");
@@ -118,10 +127,22 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
   const offerReference = supportsReferences && referenceAddress && (
     unknownHost || checkFailed || (sourceUnavailable && !keep) || previewed?.checkFailed || (editingReference && !identity)
   );
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      scopeEpochRef.current += 1;
+      locked.current = false;
+      mirrorDefaultsBusyRef.current = false;
+      mirrorBusyKeysRef.current.clear();
+      refreshingMirrorReposRef.current.clear();
+      deleteMirrorBusyRef.current = false;
+    };
+  }, []);
   const managerNow = useRef(manager);
   managerNow.current = manager;
   const current = () => alive.current && owner === credentialOwner() && managerNow.current === manager;
+  const isScopeCurrent = (epoch: number) => current() && scopeEpochRef.current === epoch;
   const context = { manager, owner, token, isCurrent: current };
   async function request(path: string, method: string, json?: unknown) {
     const result = await api<Reply>(`/assistant/repositories${path}`, {
@@ -162,6 +183,47 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
   };
   // The source reads an extension's address once typing pauses; a newer address or a closed dialog retires the read.
   const previewRead = useRef(0);
+  const pendingReloadRef = useRef(defaultExpanded);
+
+  useLayoutEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    providersRead.current += 1;
+    mirrorDefaultsRead.current += 1;
+    mirrorsRead.current += 1;
+    previewRead.current += 1;
+    locked.current = false;
+    mirrorDefaultsBusyRef.current = false;
+    mirrorBusyKeysRef.current.clear();
+    refreshingMirrorReposRef.current.clear();
+    deleteMirrorBusyRef.current = false;
+    setTokenState(getToken());
+    setRows(null);
+    setSupportsReferences(false);
+    setBusy("");
+    setError("");
+    setDraft(null);
+    setCheckFailed(false);
+    setReference(undefined);
+    setWorkflowOpen(false);
+    setRemoving(null);
+    setMirrorDefaults(undefined);
+    setMirrorDefaultsBusy(false);
+    setMirrorDefaultsError("");
+    setMirrors(undefined);
+    setLiveMirrors({});
+    setOpenMirrorRepos({});
+    setMirrorBusyKeys({});
+    setRefreshingMirrorRepos({});
+    setDeletingMirror(null);
+    setDeleteMirrorBusy(false);
+    setDeleteMirrorError("");
+    setProviders(undefined);
+    setPreview(undefined);
+    if (expandedRef.current) pendingReloadRef.current = true;
+  }, [scopeKey]);
+
   useEffect(() => {
     if (!previewKey) return;
     const read = ++previewRead.current;
@@ -188,21 +250,28 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
   // address typed back to one that failed reads again, rather than showing the old failure).
   const retryPreview = () => { setPreview(undefined); setRetries((n) => n + 1); };
   const dropFailedPreview = () => setPreview((value) => value?.error ? undefined : value);
-  async function run(kind: string, action: () => Promise<void>) {
+  async function run(kind: string, action: (epoch: number) => Promise<void>) {
     if (locked.current || !current()) return;
+    const epoch = scopeEpochRef.current;
     locked.current = true; setBusy(kind); setError("");
-    try { await action(); }
+    try { await action(epoch); }
     catch (e) {
-      if (current()) {
+      if (isScopeCurrent(epoch)) {
         const reading = kind === "load" || kind === "preview-reference";
         setError(e instanceof InvalidRepositoryReply ? t(reading ? "settings-repositories.load_failed" : "settings-repositories.save_unconfirmed")
           : e instanceof HubTimeoutError && !reading ? t("settings-repositories.save_unconfirmed") : errorText(e));
       }
     }
-    finally { locked.current = false; if (current()) setBusy(""); }
+    finally {
+      if (scopeEpochRef.current === epoch) {
+        locked.current = false;
+        if (current()) setBusy("");
+      }
+    }
   }
-  const load = () => run("load", async () => {
+  const load = () => run("load", async (epoch) => {
     const result = await loadRepositoryCatalog(context, true);
+    if (!isScopeCurrent(epoch)) return;
     setRows(result.repositories);
     setSupportsReferences(result.supports_repository_references === true);
   });
@@ -211,37 +280,39 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
     aliases: draft!.aliases.split(",").map((v) => v.trim()).filter(Boolean), purpose: draft!.purpose,
     ...(draft!.task_workflow === "shared_branch" ? { task_workflow: "shared_branch" as const } : {}),
   });
-  const commit = async (input: RepositorySaveInput, expected: Identity) => {
+  const commit = async (input: RepositorySaveInput, expected: Identity, epoch: number) => {
     const saved = await saveRepository(context, input, draft!.id);
+    if (!isScopeCurrent(epoch)) return;
     if (saved.provider !== expected.provider || saved.canonical_url !== expected.canonical_url) {
       throw new InvalidRepositoryReply();
     }
     setRows((values) => [...(values ?? []).filter((v) => v.id !== saved.id), saved]);
     setReference(undefined); setDraft(null); toast(t("settings-repositories.saved"), "ok");
   };
-  const save = () => run("save", async () => {
+  const save = () => run("save", async (epoch) => {
     try {
       await commit({
         ...details(), url: identity!.canonical_url, provider: identity!.provider,
         ...(editingReference ? { save_mode: "reference" } : {}),
-      }, identity!);
+      }, identity!, epoch);
     } catch (e) {
-      if (current() && repositoryVerificationFailed(e)) setCheckFailed(true);
+      if (isScopeCurrent(epoch) && repositoryVerificationFailed(e)) setCheckFailed(true);
       throw e;
     }
   });
-  const prepareReference = () => run("preview-reference", async () => {
+  const prepareReference = () => run("preview-reference", async (epoch) => {
     // A checked public or custom-source page already has a root. Keep the entered transport for custom roots.
     const url = ((publicHost || customId) && identity?.canonical_url) || draft!.url;
     const input: RepositorySaveInput = { ...details(), url, save_mode: "reference" };
     const preview = await previewRepository(context, input);
+    if (!isScopeCurrent(epoch)) return;
     setReference({ preview, input });
   });
-  const unbind = () => run("unbind", async () => {
+  const unbind = () => run("unbind", async (epoch) => {
     const target = removing!;
     const result = await request(`/${encodeURIComponent(target.id)}`, "DELETE");
     if (!result.receipt) throw new Error(t("settings-repositories.save_unconfirmed"));
-    if (!current()) return;
+    if (!isScopeCurrent(epoch)) return;
     setRows((values) => values!.filter((v) => v.id !== target.id)); setRemoving(null);
     setOpenMirrorRepos((prev) => {
       if (!prev[target.id]) return prev;
@@ -250,10 +321,11 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
       return next;
     });
     toast(t("settings-repositories.unbound"), "info", { label: t("settings-repositories.undo"), run: () => {
-      void run("restore", async () => {
+      void run("restore", async (restoreEpoch) => {
         const restored = await request(`/${encodeURIComponent(target.id)}/restore`, "POST", { receipt: result.receipt });
+        if (!isScopeCurrent(restoreEpoch)) return;
         if (!validRepositoryBinding(restored.repository, supportsReferences)) throw new InvalidRepositoryReply();
-        if (current()) setRows((values) => [...(values ?? []).filter((v) => v.id !== target.id), restored.repository!]);
+        setRows((values) => [...(values ?? []).filter((v) => v.id !== target.id), restored.repository!]);
       });
     } });
   });
@@ -267,10 +339,9 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
   };
   // The list first, the sources and mirror state beside it: the list never waits on them.
   const refresh = () => { void load(); loadProviders(); loadMirrorDefaults(); loadMirrors(); };
-  const autoLoad = useRef(defaultExpanded);
   useEffect(() => {
-    if (!autoLoad.current) return;
-    autoLoad.current = false;
+    if (!pendingReloadRef.current) return;
+    pendingReloadRef.current = false;
     refresh();
   });
 
@@ -298,33 +369,39 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
   };
 
   const updateMirrorDefaults = async (nextPolicy: RepoMirrorDefaultPolicy) => {
-    if (!mirrorDefaults || mirrorDefaultsBusy || !current()) return;
+    if (!mirrorDefaults || mirrorDefaultsBusy || mirrorDefaultsBusyRef.current || !current()) return;
     if (
       nextPolicy.mode === mirrorDefaults.mode &&
       nextPolicy.sync_interval_minutes === mirrorDefaults.sync_interval_minutes
     ) {
       return;
     }
+    const epoch = scopeEpochRef.current;
     const previous = mirrorDefaults;
+    mirrorDefaultsBusyRef.current = true;
     setMirrorDefaultsBusy(true);
     setMirrorDefaults(nextPolicy);
     try {
       const confirmed = await saveRepoMirrorDefaults(context, nextPolicy);
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       setMirrorDefaults(confirmed);
       toast(t("settings-repositories.mirror_defaults_saved"), "ok");
     } catch (e) {
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       setMirrorDefaults(previous);
       toast(t("settings-repositories.mirror_save_failed", { error: errorText(e) }), "error");
     } finally {
-      if (current()) setMirrorDefaultsBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        mirrorDefaultsBusyRef.current = false;
+        if (current()) setMirrorDefaultsBusy(false);
+      }
     }
   };
 
   const handleMirrorModeChange = async (repoId: string, machineId: string, mode: PerMachineMirrorMode, intervalMinutes: number) => {
     const key = mirrorKey(repoId, machineId);
-    if (mirrorBusyKeys[key] || !current()) return;
+    if (mirrorBusyKeys[key] || mirrorBusyKeysRef.current.has(key) || !current()) return;
+    const epoch = scopeEpochRef.current;
     const prevRecord = mirrors?.find((item) => item.repo_id === repoId && item.machine_id === machineId);
     const input = configInputForMode(mode, intervalMinutes);
     const optimistic: RepoMirrorRecord = {
@@ -343,20 +420,24 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
       next_sync_at: prevRecord?.next_sync_at,
       updated_at: prevRecord?.updated_at,
     };
+    mirrorBusyKeysRef.current.add(key);
     setMachineBusy(repoId, machineId, "config");
     upsertMirrorRecord(optimistic);
     try {
       const saved = await saveRepoMirrorConfig(context, repoId, machineId, input);
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       upsertMirrorRecord(saved);
       toast(t("settings-repositories.mirror_saved"), "ok");
     } catch (e) {
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       if (prevRecord) upsertMirrorRecord(prevRecord);
       else removeMirrorRecord(repoId, machineId);
       toast(t("settings-repositories.mirror_save_failed", { error: errorText(e) }), "error");
     } finally {
-      if (current()) setMachineBusy(repoId, machineId);
+      if (scopeEpochRef.current === epoch) {
+        mirrorBusyKeysRef.current.delete(key);
+        if (current()) setMachineBusy(repoId, machineId);
+      }
     }
   };
 
@@ -366,64 +447,80 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
 
   const handleMirrorLiveOne = async (repoId: string, machineId: string, quiet = false) => {
     const key = mirrorKey(repoId, machineId);
-    if (mirrorBusyKeys[key] || !current()) return;
+    if (mirrorBusyKeys[key] || mirrorBusyKeysRef.current.has(key) || !current()) return;
+    const epoch = scopeEpochRef.current;
+    mirrorBusyKeysRef.current.add(key);
     setMachineBusy(repoId, machineId, "live");
     try {
       const result = await loadRepoMirrorStatus(context, repoId, machineId, true);
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       if (result.configured) upsertMirrorRecord(result.mirror);
       else removeMirrorRecord(repoId, machineId);
       setLiveMirrors((prev) => ({ ...prev, [key]: result.live }));
     } catch (e) {
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       if (!quiet) toast(t("settings-repositories.mirror_live_failed", { error: errorText(e) }), "error");
     } finally {
-      if (current()) setMachineBusy(repoId, machineId);
+      if (scopeEpochRef.current === epoch) {
+        mirrorBusyKeysRef.current.delete(key);
+        if (current()) setMachineBusy(repoId, machineId);
+      }
     }
   };
 
   const handleMirrorLiveAll = async (repoId: string, entries: readonly MirrorMachineEntry[]) => {
-    if (refreshingMirrorRepos[repoId] || !current()) return;
+    if (refreshingMirrorRepos[repoId] || refreshingMirrorReposRef.current.has(repoId) || !current()) return;
     const targets = entries.filter((entry) => entry.online);
     if (targets.length === 0) return;
+    const epoch = scopeEpochRef.current;
+    refreshingMirrorReposRef.current.add(repoId);
     setRefreshingMirrorRepos((prev) => ({ ...prev, [repoId]: true }));
     let failures = 0;
     try {
       await Promise.all(
         targets.map(async (entry) => {
           const key = mirrorKey(repoId, entry.id);
-          if (mirrorBusyKeys[key]) return;
+          if (mirrorBusyKeys[key] || mirrorBusyKeysRef.current.has(key)) return;
+          mirrorBusyKeysRef.current.add(key);
           setMachineBusy(repoId, entry.id, "live");
           try {
             const result = await loadRepoMirrorStatus(context, repoId, entry.id, true);
-            if (!current()) return;
+            if (!isScopeCurrent(epoch)) return;
             if (result.configured) upsertMirrorRecord(result.mirror);
             else removeMirrorRecord(repoId, entry.id);
             setLiveMirrors((prev) => ({ ...prev, [key]: result.live }));
           } catch {
             failures++;
           } finally {
-            if (current()) setMachineBusy(repoId, entry.id);
+            if (scopeEpochRef.current === epoch) {
+              mirrorBusyKeysRef.current.delete(key);
+              if (current()) setMachineBusy(repoId, entry.id);
+            }
           }
         }),
       );
-      if (current() && failures > 0) {
+      if (isScopeCurrent(epoch) && failures > 0) {
         toast(t("settings-repositories.mirror_live_partial_failed"), "error");
       }
     } finally {
-      if (current()) {
-        setRefreshingMirrorRepos((prev) => {
-          const next = { ...prev };
-          delete next[repoId];
-          return next;
-        });
+      if (scopeEpochRef.current === epoch) {
+        refreshingMirrorReposRef.current.delete(repoId);
+        if (current()) {
+          setRefreshingMirrorRepos((prev) => {
+            const next = { ...prev };
+            delete next[repoId];
+            return next;
+          });
+        }
       }
     }
   };
 
   const handleMirrorSync = async (repoId: string, machineId: string, existing?: RepoMirrorRecord) => {
     const key = mirrorKey(repoId, machineId);
-    if (mirrorBusyKeys[key] || !current()) return;
+    if (mirrorBusyKeys[key] || mirrorBusyKeysRef.current.has(key) || !current()) return;
+    const epoch = scopeEpochRef.current;
+    mirrorBusyKeysRef.current.add(key);
     setMachineBusy(repoId, machineId, "sync");
     try {
       const needsExplicitEnable =
@@ -441,40 +538,45 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
           machineId,
           configInputForMode(enableMode, interval),
         );
-        if (!current()) return;
+        if (!isScopeCurrent(epoch)) return;
         upsertMirrorRecord(enabled);
       }
       const synced = await syncRepoMirror(context, repoId, machineId, { force: true });
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       upsertMirrorRecord(synced.mirror);
       if (synced.live) {
         setLiveMirrors((prev) => ({ ...prev, [key]: synced.live }));
       }
       toast(t("settings-repositories.mirror_synced_toast"), "ok");
     } catch (e) {
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       toast(t("settings-repositories.mirror_sync_failed_toast", { error: errorText(e) }), "error");
       void loadRepoMirrorStatus(context, repoId, machineId, false).then(
         (status) => {
-          if (!current()) return;
+          if (!isScopeCurrent(epoch)) return;
           if (status.configured) upsertMirrorRecord(status.mirror);
         },
         () => {},
       );
     } finally {
-      if (current()) setMachineBusy(repoId, machineId);
+      if (scopeEpochRef.current === epoch) {
+        mirrorBusyKeysRef.current.delete(key);
+        if (current()) setMachineBusy(repoId, machineId);
+      }
     }
   };
 
   const confirmDeleteMirror = async () => {
-    if (!deletingMirror || deleteMirrorBusy || !current()) return;
+    if (!deletingMirror || deleteMirrorBusy || deleteMirrorBusyRef.current || !current()) return;
+    const epoch = scopeEpochRef.current;
     const req = deletingMirror;
     const key = mirrorKey(req.repoId, req.machineId);
+    deleteMirrorBusyRef.current = true;
     setDeleteMirrorBusy(true);
     setDeleteMirrorError("");
     try {
       const result = await deleteRepoMirror(context, req.repoId, req.machineId, req.kind);
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       setLiveMirrors((prev) => {
         if (!(key in prev)) return prev;
         const next = { ...prev };
@@ -519,10 +621,13 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
       }
       setDeletingMirror(null);
     } catch (e) {
-      if (!current()) return;
+      if (!isScopeCurrent(epoch)) return;
       setDeleteMirrorError(errorText(e));
     } finally {
-      if (current()) setDeleteMirrorBusy(false);
+      if (scopeEpochRef.current === epoch) {
+        deleteMirrorBusyRef.current = false;
+        if (current()) setDeleteMirrorBusy(false);
+      }
     }
   };
   const showSources = !!providers && (!!sources?.length || !!rows?.some((value) => isCustomProvider(value.provider)));
@@ -743,8 +848,8 @@ export function Repositories({ manager, owner, defaultExpanded = false }: {
     <Dialog open={!!reference} onClose={() => { if (!busy) { setReference(undefined); setError(""); } }} title={t("settings-repositories.save_reference")}
       footer={<>
         <Button disabled={!!busy} onClick={() => { setReference(undefined); setError(""); }}>{t("common.cancel")}</Button>
-        <Button tone="primary" busy={busy === "save-reference"} disabled={!!busy} onClick={() => void run("save-reference", () =>
-          commit({ ...reference!.input, name: reference!.preview.name }, reference!.preview.identity))}>{t("settings-repositories.save_reference")}</Button>
+        <Button tone="primary" busy={busy === "save-reference"} disabled={!!busy} onClick={() => void run("save-reference", (epoch) =>
+          commit({ ...reference!.input, name: reference!.preview.name }, reference!.preview.identity, epoch))}>{t("settings-repositories.save_reference")}</Button>
       </>}>
       <p className="break-words text-meta font-medium text-ink">{reference?.preview.name}</p>
       <p className="break-all font-mono text-xs text-ink-2">{reference?.preview.identity.canonical_url}</p>

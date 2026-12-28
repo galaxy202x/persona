@@ -77,6 +77,9 @@ type Hello struct {
 	// Notify is hub.json's notify: the finished push's timings; HookTimeoutMS, how long a hook's card waits by default,
 	// is manager.json's hook_timeout_minutes, over the hello (the interactions and the pushes are the manager's).
 	Notify NotifyTimings `json:"notify,omitzero"`
+	// Todos is manager.json's todos section: optional switches for soft binding, multi-agent reuse, and decision bridge
+	// callbacks (todos_config.go). Omitted / nil keeps all switches off.
+	Todos *TodosConfig `json:"todos,omitempty"`
 	// SecretHandoffGate: the hub lets only a device that may approve a hand-off card say yes to one, and names it in
 	// HTTPRequest.HandoffApprover. An older hub never sends it; a manager then shows no hand-off card at all.
 	SecretHandoffGate bool `json:"secret_handoff_gate,omitempty"`
@@ -510,6 +513,10 @@ type Notification struct {
 	// carries it as `interaction_id`, and once the manager says the card is over (EventFleetResolved with it) the hub
 	// takes the push back from the devices it went to, as an interaction's (#4349). Older hubs drop it.
 	CardID string `json:"card_id,omitempty"`
+	// ForCard: CardID is a card that the manager reported, and the push goes in the place of that card's own (NotifyInput). It goes to
+	// the devices that want cards, without a sound in their quiet hours, and to none once the card is over. Older hubs drop the field:
+	// every device gets it.
+	ForCard bool `json:"for_card,omitempty"`
 	// GateClass is the server-determined decision-rights class used when push grading is off (default):
 	// decision, subscribed, urgent, or silent. Older hubs drop it; newer hubs ignore it when push grading
 	// or an owner attention mode is active.

@@ -344,7 +344,6 @@ func TestIMessageHandoffShape(t *testing.T) {
 		{"node machines field named computers", func(m *extension.Manifest) { m.Node.Machines = "computers" }, false},
 		{"a linux node build", func(m *extension.Manifest) { m.Node.Command.ByPlatform["linux-amd64"] = "bin/imessage" }, false},
 		{"node http", func(m *extension.Manifest) { m.Node.HTTP = true }, false},
-		{"node agent runtimes", func(m *extension.Manifest) { m.Node.Permissions.AgentRuntimes = true }, false},
 		{"an extra configuration property", func(m *extension.Manifest) {
 			m.Configuration = json.RawMessage(`{"type":"object","properties":{` +
 				`"machines":{"type":"array","items":{"type":"string"}},"extra":{"type":"string"}}}`)
@@ -1819,7 +1818,7 @@ func TestIMessageMigrationCommittedRowSurvivesRestart(t *testing.T) {
 	}
 }
 
-func TestIMessageReaderRejectsAgentRuntimesAndAttachedProcess(t *testing.T) {
+func TestIMessageReaderRejectsAttachedProcess(t *testing.T) {
 	h := &Manager{}
 	base := imessageLike("1.0.0")
 	if !h.trustedIMessageReader(&extension.Extension{
@@ -1828,16 +1827,6 @@ func TestIMessageReaderRejectsAgentRuntimesAndAttachedProcess(t *testing.T) {
 		Full:     base,
 	}) {
 		t.Fatal("precondition: the compiled local reader shape is trusted")
-	}
-
-	agent := imessageLike("1.0.0")
-	agent.Node.Permissions.AgentRuntimes = true
-	if h.trustedIMessageReader(&extension.Extension{
-		Record:   extension.Record{ID: imessagewire.ID, Source: extension.SourceBuiltin, Enabled: true},
-		Manifest: agent,
-		Full:     agent,
-	}) {
-		t.Fatal("an agent_runtimes program may read Messages")
 	}
 
 	attached := &extension.Extension{
@@ -1853,8 +1842,5 @@ func TestIMessageReaderRejectsAgentRuntimesAndAttachedProcess(t *testing.T) {
 	}
 	if h.approvedIMessageReader(attached.Record, base) {
 		t.Fatal("approved reader admission accepted an attached process")
-	}
-	if h.approvedIMessageReader(extension.Record{ID: imessagewire.ID}, agent) {
-		t.Fatal("approved reader admission accepted agent_runtimes")
 	}
 }

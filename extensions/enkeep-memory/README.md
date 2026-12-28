@@ -25,6 +25,22 @@ the model the user picks for it, or per call a primary model and a fallback by l
 - [Entry structure and package contracts](internal/entry/CONTRACT.md)
 - [Exits: what reaches the assistant and agents, the hub contract](docs/exits.md)
 
+## Archive old review items
+
+Both settings are off by default. In the extension settings, set `review_archive_days` to a number of calendar
+days (for example, 30) to automatically archive proposed rules and pending suggestions after that long without
+new evidence. Set it to 0 to undo. For a fixed batch, set `review_archive_through` to a date such as
+`2026-10-31`. Clear the date to undo that batch. If both are enabled, the later cutoff applies.
+
+The review lists and counts exclude items last seen on or before the cutoff. New dated evidence brings an
+item back. Replaying old evidence or opening the page does not refresh it. Old records use the first sighting
+or creation date and any dated citations. Items without a usable date stay visible. Confirmed and edited rules
+are unaffected.
+
+Archiving leaves the records intact and makes no decision on your behalf. Archived suggestions cannot be
+applied and skip the usual expiry check. On return, the existing expiry policy for previously shown suggestions
+applies again. Undo cannot reverse a separate decision, replacement or deletion.
+
 ## Offline replay and acceptance tools
 
 To judge a change to the prompts or the rules on real material without touching the hub, replay the curation on a

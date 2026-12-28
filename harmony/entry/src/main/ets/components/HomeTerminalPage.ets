@@ -80,6 +80,8 @@ export struct HomeTerminalPage {
   @Local private stagedCommand: string = '';
   private mounted: boolean = false;
   private loadSeq: number = 0;
+  private busySeq: number = 0;
+  private savedCommandsSeq: number = 0;
   private focusedInputCount: number = 0;
 
   private updateTextFocus(focused: boolean): void {
@@ -101,6 +103,11 @@ export struct HomeTerminalPage {
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.loading = false;
+    this.busy = false;
+    this.loadSeq++;
+    this.busySeq++;
+    this.savedCommandsSeq++;
     this.selectedMachineId = this.initialMachineId || '';
     void this.loadSavedCommands();
     void this.loadTerminal(true);
@@ -108,8 +115,42 @@ export struct HomeTerminalPage {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.loading = false;
+    this.busy = false;
     this.loadSeq++;
+    this.busySeq++;
+    this.savedCommandsSeq++;
     this.releaseTextFocus();
+  }
+
+  @Monitor('model', 'model.profile', 'model.connected')
+  onScopeChanged(): void {
+    this.loadSeq++;
+    this.busySeq++;
+    this.savedCommandsSeq++;
+    this.loading = false;
+    this.busy = false;
+    this.resolution = undefined;
+    this.selectedShellId = '';
+    this.errorText = '';
+    this.renameShell = undefined;
+    this.renameDraft = '';
+    this.stagedCommand = '';
+    this.savedCommands = DEFAULT_HOME_SAVED_COMMANDS.slice();
+    this.releaseTextFocus();
+    if (this.mounted) {
+      void this.loadSavedCommands();
+      void this.loadTerminal(false);
+    }
+  }
+
+  private scopeGuard(machineId: string): () => boolean {
+    const owner = this.model;
+    const gen = owner.connectionGeneration();
+    const scope = owner.scope();
+    return (): boolean =>
+      this.mounted && owner === this.model && owner.owns(gen, scope) &&
+      (!machineId || this.selectedMachineId === machineId);
   }
 
   private computers(): HomeTerminalMachine[] {
@@ -129,17 +170,24 @@ export struct HomeTerminalPage {
   }
 
   private async loadSavedCommands(): Promise<void> {
+    const owner = this.model;
+    const gen = owner.connectionGeneration();
+    const scope = owner.scope();
+    const seq = ++this.savedCommandsSeq;
+    const stillValid = (): boolean =>
+      this.mounted && owner === this.model && owner.owns(gen, scope) && seq === this.savedCommandsSeq;
     try {
-      const raw = await this.model.loadView(SAVED_COMMANDS_VIEW_KEY);
-      if (!raw || !this.mounted) return;
+      const raw = await owner.loadView(SAVED_COMMANDS_VIEW_KEY);
+      if (!raw || !stillValid()) return;
       const parsed = parseSavedCommands(JSON.parse(raw) as Object);
       if (parsed.length > 0) this.savedCommands = parsed;
     } catch (_) {
-      this.savedCommands = DEFAULT_HOME_SAVED_COMMANDS.slice();
+      if (stillValid()) this.savedCommands = DEFAULT_HOME_SAVED_COMMANDS.slice();
     }
   }
 
   private async persistSavedCommands(next: HomeTerminalSavedCommand[]): Promise<void> {
+    this.savedCommandsSeq++;
     this.savedCommands = next;
     try {
       const epoch = this.model.viewRevision(SAVED_COMMANDS_VIEW_KEY);
@@ -150,6 +198,7 @@ export struct HomeTerminalPage {
   }
 
   private async loadTerminal(autoReopenLast: boolean = false): Promise<void> {
+    if (!this.mounted) return;
     const owner = this.model;
     const seq = ++this.loadSeq;
     const gen = owner.connectionGeneration();
@@ -165,16 +214,20 @@ export struct HomeTerminalPage {
       this.selectedMachineId = computer.id;
     }
     if (!computer || !computer.online || (!owner.connected && !owner.demo)) {
+      this.loading = false;
       this.resolution = picked;
       this.errorText = '';
       return;
     }
 
+    const admit = (): boolean =>
+      this.mounted && seq === this.loadSeq && owner === this.model && owner.owns(gen, scope) &&
+      this.selectedMachineId === computer.id;
     this.loading = true;
     this.errorText = '';
     try {
-      const raw = await owner.repo().call(machinePanesPath(computer.id));
-      if (!this.mounted || seq !== this.loadSeq || !owner.owns(gen, scope)) return;
+      const raw = await owner.repo().call(machinePanesPath(computer.id), 'GET', undefined, undefined, admit);
+      if (!admit()) return;
       const resolved = resolveHomeTerminal(list, computer.id, raw, {
         features: owner.features,
         isDemo: owner.demo,
@@ -192,7 +245,7 @@ export struct HomeTerminalPage {
         await this.openHomeShell(true);
       }
     } catch (err) {
-      if (!this.mounted || seq !== this.loadSeq || !owner.owns(gen, scope)) return;
+      if (!admit()) return;
       const reasonKey = mapHomeTerminalHttpFailure(err as Object);
       this.resolution = resolveHomeTerminal(list, computer.id, undefined, {
         features: owner.features,
@@ -203,7 +256,7 @@ export struct HomeTerminalPage {
       });
       this.errorText = tr(reasonKey);
     } finally {
-      if (this.mounted && seq === this.loadSeq) this.loading = false;
+      if (seq === this.loadSeq) this.loading = false;
     }
   }
 
@@ -227,20 +280,37 @@ export struct HomeTerminalPage {
     this.onOpenSession(synthetic);
   }
 
+  private async postOpenHomeShell(
+    owner: ClientModel,
+    machineId: string,
+    reuse: boolean,
+    admit: () => boolean
+  ): Promise<string> {
+    const payload = buildHomeShellOpenRequest(reuse);
+    const body = payload.cwd
+      ? Wire.payload(['home', 'reuse', 'cwd'], [payload.home, payload.reuse, payload.cwd])
+      : Wire.payload(['home', 'reuse'], [payload.home, payload.reuse]);
+    const res = await owner.repo().call(homeShellPostPath(machineId), 'POST', body, undefined, admit);
+    if (!admit()) return '';
+    return Wire.text(res, 'pane', Wire.text(res, 'terminal', Wire.text(res, 'session_id')));
+  }
+
   private async openHomeShell(reuse: boolean, navigateOnSuccess: boolean = true): Promise<string> {
     const computer = this.resolution?.computer;
-    if (!computer || this.busy || (!this.model.connected && !this.model.demo)) return '';
+    if (!this.mounted || !computer || this.busy || (!this.model.connected && !this.model.demo)) return '';
+    const owner = this.model;
+    const machineId = computer.id;
+    const guard = this.scopeGuard(machineId);
+    const busyToken = ++this.busySeq;
+    const stillActive = (): boolean => guard() && busyToken === this.busySeq;
     this.busy = true;
     this.errorText = '';
     try {
-      const payload = buildHomeShellOpenRequest(reuse);
-      const body = payload.cwd
-        ? Wire.payload(['home', 'reuse', 'cwd'], [payload.home, payload.reuse, payload.cwd])
-        : Wire.payload(['home', 'reuse'], [payload.home, payload.reuse]);
-      const res = await this.model.repo().call(homeShellPostPath(computer.id), 'POST', body);
+      const paneId = await this.postOpenHomeShell(owner, machineId, reuse, stillActive);
+      if (!stillActive()) return '';
       Haptics.success();
-      const paneId = Wire.text(res, 'pane', Wire.text(res, 'terminal', Wire.text(res, 'session_id')));
       await this.loadTerminal(false);
+      if (!stillActive()) return '';
       if (paneId) {
         const hit = this.resolution?.space.shells.find((s: HomeTerminalShell) => s.id === paneId || s.paneId === paneId);
         if (hit) {
@@ -251,41 +321,58 @@ export struct HomeTerminalPage {
       }
       return paneId;
     } catch (err) {
-      Haptics.error();
-      const key = mapHomeTerminalHttpFailure(err as Object);
-      this.errorText = tr(key);
-      toastCenter.error(this.errorText);
+      if (stillActive()) {
+        Haptics.error();
+        const key = mapHomeTerminalHttpFailure(err as Object);
+        this.errorText = tr(key);
+        toastCenter.error(this.errorText);
+      }
       return '';
     } finally {
-      this.busy = false;
+      if (busyToken === this.busySeq) this.busy = false;
     }
   }
 
   private async sendSavedCommand(cmd: HomeTerminalSavedCommand): Promise<void> {
+    const computer = this.resolution?.computer;
+    if (!this.mounted || this.busy || !computer || !computer.online || (!this.model.connected && !this.model.demo)) return;
+    const owner = this.model;
+    const machineId = computer.id;
+    const guard = this.scopeGuard(machineId);
+    const busyToken = ++this.busySeq;
+    const stillActive = (): boolean => guard() && busyToken === this.busySeq;
+    this.busy = true;
     this.stagedCommand = cmd.command;
     Haptics.selection();
-    const computer = this.resolution?.computer;
-    if (!computer || !computer.online || (!this.model.connected && !this.model.demo)) return;
-    let target = (this.resolution?.space.shells || []).find((s: HomeTerminalShell) => s.id === this.selectedShellId) ||
-      this.resolution?.space.shells[0];
-    if (!target && this.resolution?.space.canNewTab) {
-      const openedId = await this.openHomeShell(false, false);
-      if (openedId) {
-        target = (this.resolution?.space.shells || []).find((s: HomeTerminalShell) => s.id === openedId || s.paneId === openedId) ||
-          this.resolution?.space.shells[0];
-      }
-    }
-    if (!target || !target.id) return;
     try {
-      await this.model.repo().call(
-        sessionKeysInputPath(computer.id, target.id),
+      let target = (this.resolution?.space.shells || []).find((s: HomeTerminalShell) => s.id === this.selectedShellId) ||
+        this.resolution?.space.shells[0];
+      if (!target && this.resolution?.space.canNewTab) {
+        const openedId = await this.postOpenHomeShell(owner, machineId, false, stillActive);
+        if (!stillActive()) return;
+        await this.loadTerminal(false);
+        if (!stillActive()) return;
+        if (openedId) {
+          target = (this.resolution?.space.shells || []).find((s: HomeTerminalShell) => s.id === openedId || s.paneId === openedId) ||
+            this.resolution?.space.shells[0];
+        }
+      }
+      if (!stillActive() || !target || !target.id) return;
+      await owner.repo().call(
+        sessionKeysInputPath(machineId, target.id),
         'POST',
-        buildSavedCommandKeysBody(cmd.command)
+        buildSavedCommandKeysBody(cmd.command),
+        undefined,
+        stillActive
       );
-      Haptics.success();
+      if (stillActive()) Haptics.success();
     } catch (err) {
-      Haptics.error();
-      toastCenter.error(tr(mapHomeTerminalHttpFailure(err as Object)));
+      if (stillActive()) {
+        Haptics.error();
+        toastCenter.error(tr(mapHomeTerminalHttpFailure(err as Object)));
+      }
+    } finally {
+      if (busyToken === this.busySeq) this.busy = false;
     }
   }
 
@@ -293,7 +380,8 @@ export struct HomeTerminalPage {
     const canTabClose = !!(this.resolution?.space.canCloseTab && shell.tabId);
     const canPaneClose = !!(this.resolution?.space.canClosePane && (shell.paneId || shell.id));
     const computer = this.resolution?.computer;
-    if (!computer || (!canTabClose && !canPaneClose)) return;
+    if (!this.mounted || !computer || (!canTabClose && !canPaneClose)) return;
+    const guard = this.scopeGuard(computer.id);
     if (!isPlainShellRunning(shell)) {
       void this.performCloseShell(computer.id, shell);
       return;
@@ -305,37 +393,49 @@ export struct HomeTerminalPage {
       secondaryButton: {
         value: tr('terminals_close_confirm_action'),
         fontColor: Colors.danger,
-        action: () => { void this.performCloseShell(computer.id, shell); }
+        action: () => {
+          if (!guard()) return;
+          void this.performCloseShell(computer.id, shell);
+        }
       }
     });
   }
 
   private async performCloseShell(machineId: string, shell: HomeTerminalShell): Promise<void> {
-    if (this.busy) return;
+    if (!this.mounted || this.busy || !machineId || this.selectedMachineId !== machineId || (!this.model.connected && !this.model.demo)) return;
+    const owner = this.model;
+    const guard = this.scopeGuard(machineId);
+    const busyToken = ++this.busySeq;
+    const stillActive = (): boolean => guard() && busyToken === this.busySeq;
     const useTabClose = !!(this.resolution?.space.canCloseTab && shell.tabId);
     const paneTarget = shell.paneId || shell.id;
     const hostKind = shell.kind || this.resolution?.space.hostKind || 'herdr';
     this.busy = true;
     try {
       if (useTabClose) {
-        await this.model.repo().call(
+        await owner.repo().call(
           homeTabClosePath(machineId),
           'POST',
-          buildHomeTabCloseBody(shell.tabId, hostKind)
+          buildHomeTabCloseBody(shell.tabId, hostKind),
+          undefined,
+          stillActive
         );
       } else {
-        await this.model.repo().call(machinePaneClosePath(machineId), 'POST', Wire.payload(['pane'], [paneTarget]));
+        await owner.repo().call(machinePaneClosePath(machineId), 'POST', Wire.payload(['pane'], [paneTarget]), undefined, stillActive);
       }
+      if (!stillActive()) return;
       Haptics.success();
       const currentShells = this.resolution?.space.shells || [];
       const next = nextShellAfterClosing(currentShells, shell.id, useTabClose);
       this.selectedShellId = next ? next.id : '';
       await this.loadTerminal(false);
     } catch (err) {
-      Haptics.error();
-      toastCenter.error(tr(mapHomeTerminalHttpFailure(err as Object)));
+      if (stillActive()) {
+        Haptics.error();
+        toastCenter.error(tr(mapHomeTerminalHttpFailure(err as Object)));
+      }
     } finally {
-      this.busy = false;
+      if (busyToken === this.busySeq) this.busy = false;
     }
   }
 
@@ -343,30 +443,43 @@ export struct HomeTerminalPage {
     const target = this.renameShell;
     const computer = this.resolution?.computer;
     const clean = cleanTabName(this.renameDraft);
-    if (!target || !computer || !target.tabId || !canSaveTabName(this.renameDraft, target.title) || this.busy) return;
+    if (!this.mounted || !target || !computer || !target.tabId ||
+      !canSaveTabName(this.renameDraft, target.title) || this.busy || (!this.model.connected && !this.model.demo)) return;
+    const owner = this.model;
+    const machineId = computer.id;
+    const guard = this.scopeGuard(machineId);
+    const busyToken = ++this.busySeq;
+    const stillActive = (): boolean => guard() && busyToken === this.busySeq;
     this.busy = true;
     try {
       const renameTarget: TabRenameTarget = {
-        machineId: computer.id,
+        machineId,
         host: target.kind || this.resolution?.space.hostKind || 'herdr',
         tabId: target.tabId,
         currentName: target.title
       };
-      await this.model.repo().call(
-        machineTabRenamePath(computer.id),
+      await owner.repo().call(
+        machineTabRenamePath(machineId),
         'POST',
-        buildTabRenameBody(renameTarget, clean)
+        buildTabRenameBody(renameTarget, clean),
+        undefined,
+        stillActive
       );
+      if (!stillActive()) return;
       Haptics.success();
-      this.releaseTextFocus();
-      this.renameShell = undefined;
-      this.renameDraft = '';
+      if (this.renameShell === target) {
+        this.releaseTextFocus();
+        this.renameShell = undefined;
+        this.renameDraft = '';
+      }
       await this.loadTerminal(false);
     } catch (err) {
-      Haptics.error();
-      toastCenter.error(tr(mapHomeTerminalHttpFailure(err as Object)));
+      if (stillActive()) {
+        Haptics.error();
+        toastCenter.error(tr(mapHomeTerminalHttpFailure(err as Object)));
+      }
     } finally {
-      this.busy = false;
+      if (busyToken === this.busySeq) this.busy = false;
     }
   }
 
@@ -485,6 +598,11 @@ export struct HomeTerminalPage {
                   .onClick(() => {
                     Haptics.selection();
                     this.selectedMachineId = comp.id;
+                    this.busySeq++;
+                    this.busy = false;
+                    this.releaseTextFocus();
+                    this.renameShell = undefined;
+                    this.renameDraft = '';
                     void this.loadTerminal(false);
                   })
                   .id('home_terminal.machine.' + comp.id)

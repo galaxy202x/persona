@@ -1332,6 +1332,105 @@ func TestGuidedTurnProvenanceGateAndSourcesPostgres(t *testing.T) {
 			t.Fatalf("expected 0 starts, got %+v", hub.starts())
 		}
 	})
+
+	t.Run("authoritative_turn_origin_over_2000_items_auto_starts_owner_and_blocks_patrol", func(t *testing.T) {
+		ownerOpen := proto.Item{ID: "u-open#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Merge completed PRs"}
+		patrolOpen := proto.Item{ID: "p-open#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: prompts.MessageSourceText("Run patrol", &proto.MessageSource{Kind: proto.SourcePatrol})}
+		cappedTail := make([]proto.Item, sharedelegation.HandoffTurnMost)
+		for i := range cappedTail {
+			cappedTail[i] = proto.Item{ID: fmt.Sprintf("a-%d#0", i), Seq: 100 + i, Role: "assistant", Kind: proto.KindText, Text: "step"}
+		}
+		for _, tc := range []struct {
+			name          string
+			page          proto.TurnOriginPage
+			wantAutoStart bool
+			wantStartedBy string
+			wantRequest   string
+		}{
+			{
+				name: "long_owner_turn_auto_starts",
+				page: proto.TurnOriginPage{
+					Items:      cappedTail,
+					TurnOrigin: &proto.TurnOrigin{Complete: true, Opening: &ownerOpen, UserItems: []proto.Item{ownerOpen}, BriefItems: []proto.Item{ownerOpen}},
+				},
+				wantAutoStart: true,
+				wantStartedBy: "owner",
+				wantRequest:   ownerOpen.Text,
+			},
+			{
+				name: "long_patrol_turn_waits",
+				page: proto.TurnOriginPage{
+					Items:      cappedTail,
+					TurnOrigin: &proto.TurnOrigin{Complete: true, Opening: &patrolOpen, UserItems: []proto.Item{patrolOpen}, BriefItems: []proto.Item{patrolOpen}},
+				},
+				wantAutoStart: false,
+				wantStartedBy: "routine",
+			},
+			{
+				name: "incomplete_turn_origin_waits",
+				page: proto.TurnOriginPage{
+					Items:      cappedTail,
+					TurnOrigin: &proto.TurnOrigin{Complete: false, Opening: &ownerOpen, UserItems: []proto.Item{ownerOpen}},
+				},
+				wantAutoStart: false,
+				wantStartedBy: "unknown",
+			},
+			{
+				name: "partial_page_with_turn_origin_waits",
+				page: proto.TurnOriginPage{
+					Items:      cappedTail,
+					Partial:    true,
+					TurnOrigin: &proto.TurnOrigin{Complete: true, Opening: &ownerOpen, UserItems: []proto.Item{ownerOpen}, BriefItems: []proto.Item{ownerOpen}},
+				},
+				wantAutoStart: false,
+				wantStartedBy: "unknown",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				st, database := openGuidedPgStore(t)
+				hub := newGuidedPgHub()
+				hub.itemsRawFn = func(string, string) (json.RawMessage, error) {
+					return json.Marshal(tc.page)
+				}
+				s := newGuidedPgService(t, st, hub)
+
+				res, text := callTaskPlan(t, s, "chat-1", map[string]any{
+					"title": "Long turn task", "prompt": "Edit", "machine": "box", "cwd": "/code/other", "user_requested": false,
+				})
+				if res.IsError {
+					t.Fatalf("unexpected tool error: %s", text)
+				}
+				if tc.wantAutoStart {
+					if !strings.Contains(text, cardpolicy.FleetAutonomyPlanReason) {
+						t.Fatalf("expected audited auto-start, got: %s", text)
+					}
+				} else if !strings.Contains(text, "needs the user's Start") {
+					t.Fatalf("expected Start card, got: %s", text)
+				}
+				plans, err := database.TaskPlans(t.Context(), "chat-1")
+				if err != nil || len(plans) != 1 {
+					t.Fatalf("TaskPlans: err=%v plans=%+v", err, plans)
+				}
+				var tasks []struct {
+					Brief *struct {
+						StartedBy string `json:"started_by"`
+						Request   *struct {
+							Text string `json:"text"`
+						} `json:"request"`
+					} `json:"brief"`
+				}
+				if err := json.Unmarshal(plans[0].Tasks, &tasks); err != nil || len(tasks) != 1 || tasks[0].Brief == nil {
+					t.Fatalf("unmarshal tasks brief: err=%v raw=%s", err, string(plans[0].Tasks))
+				}
+				if tasks[0].Brief.StartedBy != tc.wantStartedBy {
+					t.Fatalf("brief.started_by = %q, want %q", tasks[0].Brief.StartedBy, tc.wantStartedBy)
+				}
+				if tc.wantRequest != "" && (tasks[0].Brief.Request == nil || tasks[0].Brief.Request.Text != tc.wantRequest) {
+					t.Fatalf("brief.request = %+v, want %q", tasks[0].Brief.Request, tc.wantRequest)
+				}
+			})
+		}
+	})
 }
 
 // Item E: A 2,000-item capped patrol (and capped ordinary turn) must NOT save Tier 1 settings cardlessly;

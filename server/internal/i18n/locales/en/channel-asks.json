@@ -3,7 +3,7 @@
   "fields_in_app": "There's a step to fill in in the app before this can be approved: {summary}",
   "reason": "\nReason: {reason}",
   "permission": "Wants your approval for “{tool}”:\n{what}",
-  "reply_permission": "\n\nReply “allow” to let it do this once, or “deny” to stop it.",
+  "reply_permission": "\n\nReply “allow” to let it do this once, or “deny” to stop it. After “deny”, a colon and a reason say why, e.g. “deny: use the other file”.",
   "senders": "\n\nSend as:\n{list}",
   "plan": "The agent wrote a plan:\n\n{plan}",
   "reply_plan": "\n\nReply 1 to approve and run it on its own, 2 to approve and auto-accept file edits, or “deny” to send it back. You can also write what to change; it goes back with your note.",

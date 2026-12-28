@@ -123,14 +123,14 @@ func TestRuntimeForMarksConfirmedMissingAndVetoesLocalAgyHold(t *testing.T) {
 
 	// Twin terminal panes attributing the same conversation (alias-suppressed) still veto confirmed_missing.
 	n.mu.Lock()
-	n.agents["agy-w1-p1"] = host.Agent{
+	seedLiveAgentLocked(n, "agy-w1-p1", host.Agent{
 		Agent: agyAgent, PaneID: "w1:p1", AgentStatus: proto.StatusWorking,
 		AgentSession: &host.AgentSession{Source: panebind.PresenceSource, Agent: agyAgent, Kind: "id", Value: paneUUID},
-	}
-	n.agents["agy-w2-p2"] = host.Agent{
+	})
+	seedLiveAgentLocked(n, "agy-w2-p2", host.Agent{
 		Agent: agyAgent, PaneID: "w2:p2", AgentStatus: proto.StatusWorking,
 		AgentSession: &host.AgentSession{Source: panebind.PresenceSource, Agent: agyAgent, Kind: "id", Value: paneUUID},
-	}
+	})
 	n.mu.Unlock()
 
 	_, err = nodeCall(t, n, "session.info", map[string]any{"session_id": paneID})

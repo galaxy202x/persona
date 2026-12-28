@@ -96,5 +96,75 @@ for (const workspace of [false, true]) {
       await goTo(page, "Second chat");
       await heading(page, "Notes of the second chat");
     });
+
+    test("brings back an open side question when switching between Agents, and stays closed once dismissed", async ({ openApp }) => {
+      const agentA = {
+        machine_id: MACHINE.id,
+        session_id: "agent-a",
+        title: "Agent Alpha",
+        name: "Agent Alpha",
+        state: "idle",
+        status: "idle",
+        agent: "claude",
+        online: true,
+        cwd: FOLDER,
+        updated_at: AT,
+        children: { total: 1, sides: 1 },
+        capabilities: { send: true, interrupt: true, approve: true },
+      };
+      const agentB = {
+        ...agentA,
+        session_id: "agent-b",
+        title: "Agent Beta",
+        name: "Agent Beta",
+        children: undefined,
+      };
+      const sideA = {
+        ...agentA,
+        session_id: "side-a1",
+        title: "Saved side question",
+        name: "Saved side question",
+        folded_under: "agent-a",
+        folded_as: "side",
+        children: undefined,
+      };
+      const page = await openApp({
+        path: `/s/${MACHINE.id}/agent-a`,
+        features: ["sessions_side_fold", "session_side"],
+        storage: { "persona.labs.side_workspace": workspace ? "1" : "0" },
+        api: ({ path }) => {
+          if (path === "/sessions") return { body: { sessions: [MAIN_SESSION, agentA, agentB, sideA] } };
+          if (path === "/assistant") return { body: { machine_id: MACHINE.id, main: MAIN_ID, conversations: [MAIN_SESSION], tasks: [], memory: [] } };
+          if (path === `/sessions/${MACHINE.id}/agent-a`) return { body: { session: agentA } };
+          if (path === `/sessions/${MACHINE.id}/agent-b`) return { body: { session: agentB } };
+          if (path === `/sessions/${MACHINE.id}/side-a1`) return { body: { session: sideA } };
+          if (path === `/sessions/${MACHINE.id}/agent-a/items`) return { body: reply("agent-a", "Alpha transcript.") };
+          if (path === `/sessions/${MACHINE.id}/agent-b/items`) return { body: reply("agent-b", "Beta transcript.") };
+          if (path === `/sessions/${MACHINE.id}/side-a1/items`) return { body: reply("side-a1", "Saved side answer.") };
+          return undefined;
+        },
+      });
+
+      const sideButton = page.locator("button[data-side-sessions]").first();
+      await expect(sideButton).toBeVisible();
+      await sideButton.click();
+      await expect(panel(page)).toHaveAttribute("data-panel-kind", "sides");
+      await expect(panel(page)).toContainText("Saved side answer.");
+
+      await goTo(page, "Agent Beta");
+      await expect(panel(page)).toHaveCount(0);
+
+      await goTo(page, "Agent Alpha");
+      await expect(panel(page)).toHaveAttribute("data-panel-kind", "sides");
+      await expect(panel(page)).toContainText("Saved side answer.");
+
+      await panel(page).getByRole("button", { name: "Close panel", exact: true }).click();
+      await expect(panel(page)).toHaveCount(0);
+
+      await goTo(page, "Agent Beta");
+      await expect(panel(page)).toHaveCount(0);
+      await goTo(page, "Agent Alpha");
+      await expect(panel(page)).toHaveCount(0);
+    });
   });
 }

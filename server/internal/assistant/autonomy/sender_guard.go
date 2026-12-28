@@ -20,13 +20,25 @@ import (
 // to an enabled bot SenderOption; personal ("user") identity sends and unavailable/unselected/ambiguous
 // bot sends always fail closed to an owner approval card.
 func MessageSendSenderAllowsAutonomous(identity string, options []proto.SenderOption, defaultSender proto.SenderKey) bool {
-	if id := strings.TrimSpace(identity); id != "" && !strings.EqualFold(id, string(proto.OutboundIdentityBot)) {
-		return false
-	}
-	return senderOptionsAllowAutonomous(options, defaultSender, true) == ""
+	return MessageSendSenderAllowsAutonomousWithUser(identity, options, defaultSender, false)
 }
 
-func senderOptionsAllowAutonomous(options []proto.SenderOption, defaultSender proto.SenderKey, requireOptions bool) string {
+// MessageSendSenderAllowsAutonomousWithUser mirrors MessageSendSenderAllowsAutonomous and, when
+// allowUserSender is true (the owner explicitly turned assistant.outbound_user_confirm off), also
+// admits a configured "user" identity or a unique enabled personal ("user") SenderOption while
+// preserving fail-closed checks on unknown identities, missing/disabled/duplicate options, and bot_invite.
+func MessageSendSenderAllowsAutonomousWithUser(identity string, options []proto.SenderOption, defaultSender proto.SenderKey, allowUserSender bool) bool {
+	id := strings.TrimSpace(identity)
+	switch {
+	case id == "", strings.EqualFold(id, string(proto.OutboundIdentityBot)):
+	case allowUserSender && strings.EqualFold(id, string(proto.OutboundIdentityUser)):
+	default:
+		return false
+	}
+	return senderOptionsAllowAutonomous(options, defaultSender, true, allowUserSender) == ""
+}
+
+func senderOptionsAllowAutonomous(options []proto.SenderOption, defaultSender proto.SenderKey, requireOptions, allowUserSender bool) string {
 	if len(options) == 0 {
 		if requireOptions {
 			return "outbound_sender_unverified"
@@ -54,15 +66,18 @@ func senderOptionsAllowAutonomous(options []proto.SenderOption, defaultSender pr
 	if proto.IsBotInviteSenderKey(matched.Key) {
 		return "outbound_bot_invite_owner_approval_required"
 	}
-	if matched.Identity != proto.OutboundIdentityBot {
-		return "outbound_user_identity_owner_approval_required"
+	if matched.Identity == proto.OutboundIdentityBot {
+		return ""
 	}
-	return ""
+	if allowUserSender && matched.Identity == proto.OutboundIdentityUser {
+		return ""
+	}
+	return "outbound_user_identity_owner_approval_required"
 }
 
-func denyOutboundSender(ix proto.Interaction) string {
+func denyOutboundSender(ix proto.Interaction, allowUserSender bool) string {
 	requireOptions := strings.ToLower(canonicalInnerTool(ix.ToolName)) == "message_send"
-	return senderOptionsAllowAutonomous(ix.SenderOptions, ix.DefaultSender, requireOptions)
+	return senderOptionsAllowAutonomous(ix.SenderOptions, ix.DefaultSender, requireOptions, allowUserSender && requireOptions)
 }
 
 // isPreExecutionPersonaMessageSendPrompt reports whether ix is a non-Claude runtime's

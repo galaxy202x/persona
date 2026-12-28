@@ -3,9 +3,9 @@
 // reset), the ones that work there as alternatives, and Test again (the hub's own check of that launcher on that
 // computer; the new record shows in place). The hub has no per-computer default launcher to switch, so the way to use
 // another one is Settings › Models, which this links to.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../i18n";
-import { api, enc, errorText } from "../../lib/api";
+import { api, credentialOwner, enc, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { channelLabel } from "../../lib/execution";
 import { blockReason } from "../../lib/launcher-health";
 import { launcherBlockedReason, launcherErrorText, launcherFailing, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
@@ -37,33 +37,116 @@ function recordTitle(r: LauncherHealthRecord, list: Launcher[] | null | undefine
 }
 
 export function LauncherSection({ machine, records, onRecords, onReload }: { machine: Machine; records: readonly LauncherHealthRecord[]; onRecords: (records: LauncherHealthRecord[]) => void; onReload?: () => void }) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const scopeKey = JSON.stringify([machine.id, owner]);
   const mine = records.filter((r) => r.machine === machine.id);
   const failing = mine.filter(launcherFailing);
   const notLoggedIn = mine.filter(launcherNotLoggedIn);
+  const [renderedScope, setRenderedScope] = useState(scopeKey);
   const [list, setList] = useState<Launcher[] | null | undefined>(undefined);
   const [checking, setChecking] = useState("");
   const [checked, setChecked] = useState<Record<string, string>>({});
-  useEffect(() => {
-    let dead = false;
-    api<{ launchers?: Launcher[] }>(`/machines/${enc(machine.id)}/launchers`).then(
-      (r) => !dead && setList(r.launchers ?? []),
-      () => !dead && setList(null),
-    );
+
+  if (renderedScope !== scopeKey) {
+    setRenderedScope(scopeKey);
+    setList(undefined);
+    setChecking("");
+    setChecked({});
+  }
+  const activeList = renderedScope === scopeKey ? list : undefined;
+  const activeChecking = renderedScope === scopeKey ? checking : "";
+  const activeChecked = renderedScope === scopeKey ? checked : {};
+
+  const mountedRef = useRef(false);
+  const scopeEpochRef = useRef(0);
+  const checkingRef = useRef("");
+  const getCtrlRef = useRef<AbortController | null>(null);
+  const onRecordsRef = useRef(onRecords);
+  const onReloadRef = useRef(onReload);
+  useLayoutEffect(() => {
+    onRecordsRef.current = onRecords;
+    onReloadRef.current = onReload;
+  });
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
     return () => {
-      dead = true;
+      mountedRef.current = false;
+      scopeEpochRef.current++;
+      checkingRef.current = "";
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
     };
-  }, [machine.id]);
+  }, []);
+
+  useLayoutEffect(() => {
+    scopeEpochRef.current++;
+    checkingRef.current = "";
+    getCtrlRef.current?.abort();
+    getCtrlRef.current = null;
+    return () => {
+      scopeEpochRef.current++;
+      checkingRef.current = "";
+      getCtrlRef.current?.abort();
+      getCtrlRef.current = null;
+    };
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (credentialOwner() !== owner) return;
+    const started = scopeEpochRef.current;
+    const ac = new AbortController();
+    getCtrlRef.current = ac;
+    const current = () =>
+      !ac.signal.aborted &&
+      mountedRef.current &&
+      started === scopeEpochRef.current &&
+      credentialOwner() === owner;
+
+    api<{ launchers?: Launcher[] }>(`/machines/${enc(machine.id)}/launchers`, { signal: ac.signal })
+      .then(
+        (r) => {
+          if (current()) setList(r.launchers ?? []);
+        },
+        () => {
+          if (current()) setList(null);
+        },
+      )
+      .finally(() => {
+        if (getCtrlRef.current === ac) getCtrlRef.current = null;
+      });
+    return () => {
+      ac.abort();
+      if (getCtrlRef.current === ac) getCtrlRef.current = null;
+    };
+  }, [machine.id, owner, scopeKey]);
+
   const unavailable = new Set([...failing, ...notLoggedIn].map((r) => r.launcher));
-  const healthy = (list ?? []).filter((l) => !unavailable.has(l.name) && (!l.health || (!launcherFailing(l.health) && !launcherNotLoggedIn(l.health))));
+  const healthy = (activeList ?? []).filter((l) => !unavailable.has(l.name) && (!l.health || (!launcherFailing(l.health) && !launcherNotLoggedIn(l.health))));
 
   const testAgain = async (launcher: string) => {
+    if (checkingRef.current || !machine.online || credentialOwner() !== owner) return;
+    const started = scopeEpochRef.current;
+    const targetMachine = machine.id;
+    const targetOwner = owner;
+    const deliverRecords = onRecordsRef.current;
+    const deliverReload = onReloadRef.current;
+    const sameOwner = () => credentialOwner() === targetOwner;
+    const currentView = () => mountedRef.current && started === scopeEpochRef.current && sameOwner();
+
+    checkingRef.current = launcher;
     setChecking(launcher);
     try {
-      const r = await api<{ records?: LauncherHealthRecord[] }>(`/launchers/health/check?machine=${enc(machine.id)}&launcher=${enc(launcher)}`, { method: "POST", timeout: 180_000 });
+      const r = await api<{ records?: LauncherHealthRecord[] }>(
+        `/launchers/health/check?machine=${enc(targetMachine)}&launcher=${enc(launcher)}`,
+        { method: "POST", timeout: 180_000 },
+      );
+      if (!sameOwner()) return;
       const got = (r.records ?? []).filter((x) => x.launcher === launcher);
-      onRecords(got);
+      deliverRecords(got);
       // No record for it (#14534): the one shown may be gone or newer on the hub, so the sheet shows what it holds now.
-      if (!got.length) onReload?.();
+      if (!got.length) deliverReload?.();
+      if (!currentView()) return;
       const now = got[0];
       setChecked((c) => ({
         ...c,
@@ -76,9 +159,14 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
               : t("machines-alerts.launcher_works"),
       }));
     } catch (e) {
-      setChecked((c) => ({ ...c, [launcher]: t("machines-alerts.launcher_check_failed", { error: errorText(e) }) }));
+      if (currentView()) {
+        setChecked((c) => ({ ...c, [launcher]: t("machines-alerts.launcher_check_failed", { error: errorText(e) }) }));
+      }
     } finally {
-      setChecking("");
+      if (started === scopeEpochRef.current && sameOwner()) {
+        checkingRef.current = "";
+        if (mountedRef.current) setChecking("");
+      }
     }
   };
 
@@ -91,7 +179,7 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
             <li key={r.channel || r.launcher} className="rounded-control bg-field px-3 py-2" data-launcher={r.launcher} data-channel={r.channel} data-state={r.state}>
               <div className="flex items-center gap-2">
                 <Icon name="terminal" size={13} className={r.state === "blocked" ? "text-red" : "text-orange"} />
-                <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{recordTitle(r, list)}</span>
+                <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{recordTitle(r, activeList)}</span>
                 <span className="shrink-0 text-submeta text-ink-2">{r.state === "blocked" ? t("machines-alerts.launcher_blocked") : t("machines-alerts.launcher_failing")}</span>
               </div>
               <p className="mt-0.5 text-meta text-ink-2">{failureKind(r.kind)}</p>
@@ -114,10 +202,10 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
               </p>
               {launcherBlockedReason(r) && <p className="mt-0.5 text-submeta text-ink-3">{launcherBlockedReason(r)}</p>}
               <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                <Button size="sm" icon="retry" busy={checking === r.launcher} disabled={!!checking || !machine.online} onClick={() => void testAgain(r.launcher)} testId="test-again">
+                <Button size="sm" icon="retry" busy={activeChecking === r.launcher} disabled={!!activeChecking || !machine.online} onClick={() => void testAgain(r.launcher)} testId="test-again">
                   {t("machines-alerts.test_again")}
                 </Button>
-                {checked[r.launcher] && <span className="text-submeta text-ink-2" role="status">{checked[r.launcher]}</span>}
+                {activeChecked[r.launcher] && <span className="text-submeta text-ink-2" role="status">{activeChecked[r.launcher]}</span>}
               </div>
             </li>
           ))}
@@ -129,7 +217,7 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
               {notLoggedIn.map((r) => (
                 <li key={r.channel || r.launcher} className="rounded-control bg-field px-3 py-2" data-launcher={r.launcher} data-channel={r.channel} data-state={r.state}>
                   <div className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{recordTitle(r, list)}</span>
+                    <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{recordTitle(r, activeList)}</span>
                     <Pill size="sm">{t("machines-alerts.launcher_not_logged_in")}</Pill>
                   </div>
                   <p className="mt-0.5 text-submeta text-ink-3">{t("machines-alerts.launcher_not_logged_in_hint")}</p>
@@ -144,9 +232,9 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
       </SheetPart>
       <SheetPart part="do">
         <h4 className="mb-1 text-meta font-medium text-ink">{t("machines-alerts.launcher_alternatives")}</h4>
-        {list === undefined && <DiagnosisLoading label={t("machines-alerts.launcher_loading")} />}
-        {list === null && <p className="text-meta text-ink-3">{t("machines-alerts.launcher_list_failed")}</p>}
-        {list && (healthy.length ? (
+        {activeList === undefined && <DiagnosisLoading label={t("machines-alerts.launcher_loading")} />}
+        {activeList === null && <p className="text-meta text-ink-3">{t("machines-alerts.launcher_list_failed")}</p>}
+        {activeList && (healthy.length ? (
           <ul className="flex flex-wrap gap-1.5" data-testid="healthy-launchers">
             {healthy.map((l) => (
               <li key={l.name} className={cx("inline-flex h-6 items-center gap-1 rounded-full bg-field px-2 text-label text-ink")}>

@@ -7,9 +7,8 @@ import (
 )
 
 const RouteTodoJourney = "GET /api/v1/todos/{id}/journey"
-const RouteTodoVisual = "PUT /api/v1/todos/{id}/visual"
 
-func init() { Routes = append(Routes, RouteTodoJourney, RouteTodoVisual) }
+func init() { Routes = append(Routes, RouteTodoJourney) }
 
 // TodoJourney is the on-demand, read-only projection of one to-do's causes, progress and current next action.
 // Events contain machine-readable codes and typed parameters; clients render their own localized text.

@@ -456,6 +456,17 @@ func (d *DB) PersonalTodoDetails(ctx context.Context, ids []string) (map[string]
 	return out, rows.Err()
 }
 
+// personalTodoDetailsTx reads one pt_items row inside the caller's edit transaction.
+func personalTodoDetailsTx(ctx context.Context, tx pgx.Tx, id string) (PersonalTodoFields, bool, error) {
+	var fields PersonalTodoFields
+	err := tx.QueryRow(ctx, `SELECT section, checklist, handoffs, material_receipts FROM pt_items WHERE todo_id = $1`, id).
+		Scan(&fields.Section, &fields.Checklist, &fields.Handoffs, &fields.MaterialReceipts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PersonalTodoFields{}, false, nil
+	}
+	return fields, err == nil, err
+}
+
 // personalTodoMaterialReceiptsTx reads the evidence attached to a source to-do in the caller's transaction.
 func personalTodoMaterialReceiptsTx(ctx context.Context, tx pgx.Tx, id string) (json.RawMessage, error) {
 	var raw json.RawMessage

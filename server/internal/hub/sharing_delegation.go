@@ -103,7 +103,7 @@ func isShareClaimRoute(r *http.Request) bool { return publicshare.IsClaimRoute(r
 
 func (h *Hub) admitOwnerDevice(r *http.Request) (devicewire.Caller, string, bool) {
 	p, ok := r.Context().Value(principalKey{}).(principal)
-	if !ok || p.ID == "" || p.Role != roleFull || h.store == nil || h.isMember() {
+	if !ok || p.ID == "" || p.Role != roleFull || h.store == nil || h.peerComponent().IsMember() {
 		return devicewire.Caller{}, "", false
 	}
 	auth := r.Header.Get("Authorization")

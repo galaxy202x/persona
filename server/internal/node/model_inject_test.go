@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 )
 
 // hostileModels are what a typed model id must never turn into: more than one argument, a flag, a command run by the
@@ -64,7 +66,7 @@ func TestModelIsOneQuotedArgumentOnTheCommandLine(t *testing.T) {
 			n, _ := testNode(t)
 			n.dir = filepath.Join(home, "persona")
 			spec := claudeLaunch{Launcher: "claude", Model: m}
-			line := n.agentCommand(n.claudeCommandLine(spec, "--session-id "+startID, shellQuote), shellQuote, sh)
+			line := n.agentCommand(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, spec, "--session-id "+startID, shellQuote), shellQuote, sh)
 			if resume {
 				argv, ok := n.claudeResumeArgv(spec, startID)
 				if !ok {

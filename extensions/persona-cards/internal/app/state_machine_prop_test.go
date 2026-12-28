@@ -784,3 +784,402 @@ func TestWatermarkCommitStateMachineProperty(t *testing.T) {
 		}
 	}
 }
+
+// TestChatWatermarkCommitStateMachineProperty runs a bounded seeded property test over weekly and full-scan chat
+// watermark commits: below-threshold settings, silent chats, formal voice failures, incomplete kb.day reads, and
+// per-setting commit-map interleavings. It asserts that no unprocessed or failed day ever falls below a committed
+// watermark and enforces post-call observation coverage gates so every transition class is actually exercised.
+func TestChatWatermarkCommitStateMachineProperty(t *testing.T) {
+	const (
+		numSeeds   = 16
+		steps      = 8
+		aboveLines = 100
+		belowLines = 1
+	)
+	var (
+		totalFullScans           int
+		totalHealthyWeekly       int
+		totalBelowBlocked        int
+		totalPartialFormalOnly   int
+		totalPartialCasualOnly   int
+		totalSilentAdvanced      int
+		totalIncompleteBlocked   int
+		totalVoiceFailureBlocked int
+		totalObservedAfterCall   int
+	)
+
+	for seed := int64(1); seed <= numSeeds; seed++ {
+		rng := rand.New(rand.NewSource(5000 + seed))
+		hub := newSinceAwareHub()
+		simDay := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
+		curNow := simDay.Add(12 * time.Hour)
+		pl, s := newTestPluginWithHub(t, hub, func() time.Time { return curNow })
+		chats := []string{"chat-formal", "chat-casual", "chat-silent"}
+		lastDay := map[string]string{}
+		latestDay := map[string]string{}
+		updated := map[string]time.Time{}
+		pending := map[string]map[string]bool{"chat-formal": {}, "chat-casual": {}}
+		pendingAbove := map[string]bool{}
+		seedCounts := map[string]int{}
+		observe := func(kind string) {
+			seedCounts[kind]++
+			totalObservedAfterCall++
+		}
+		nextDay := func() string {
+			simDay = simDay.AddDate(0, 0, 1)
+			curNow = simDay.Add(12 * time.Hour)
+			return simDay.Format(time.DateOnly)
+		}
+		refreshChats := func() {
+			hub.chats = []wire.KBEntry{
+				{Kind: "chats", ID: "chat-formal", Name: "Work", Extra: "group", Source: "lark", Updated: updated["chat-formal"]},
+				{Kind: "chats", ID: "chat-casual", Name: "Friend", Extra: "dm", Source: "lark", Updated: updated["chat-casual"]},
+				{Kind: "chats", ID: "chat-silent", Name: "Quiet", Extra: "group", Source: "lark", Updated: updated["chat-silent"]},
+			}
+		}
+		addOwnerDay := func(chat, day string, count int, prefix string) {
+			hub.addChatLines(chat, day, lastDay[chat], count, prefix)
+			lastDay[chat] = day
+			latestDay[chat] = day
+			updated[chat] = simDay.Add(10 * time.Hour)
+			if count > 0 {
+				pending[chat][day] = true
+				if count >= minNewLines {
+					pendingAbove[chat] = true
+				}
+			}
+		}
+		addSilentDay := func(day string) {
+			if hub.days["chat-silent"] == nil {
+				hub.days["chat-silent"] = map[string]wire.KBDayResult{}
+			}
+			hub.days["chat-silent"][day] = wire.KBDayResult{Day: day, Prev: lastDay["chat-silent"], SentOrigin: "available",
+				Messages: []wire.KBDayMessage{{N: 1, Text: "10:00 Riley Sample: quiet " + day}}}
+			lastDay["chat-silent"] = day
+			latestDay["chat-silent"] = day
+			updated["chat-silent"] = simDay.Add(10 * time.Hour)
+		}
+		clearPending := func(chat, through string) {
+			for day := range pending[chat] {
+				if day <= through {
+					delete(pending[chat], day)
+				}
+			}
+		}
+		assertPending := func(step int) {
+			wm := loadWatermarks(s.st)
+			for chat, days := range pending {
+				for day := range days {
+					if wm.Chats[chat] >= day {
+						t.Fatalf("seed=%d step=%d: unprocessed day %s hidden by wm.Chats[%s]=%q", seed, step, day, chat, wm.Chats[chat])
+					}
+				}
+			}
+		}
+		healthyWeekly := func(step int) {
+			before := loadWatermarks(s.st)
+			formalProc := pendingAbove["chat-formal"]
+			casualProc := pendingAbove["chat-casual"]
+			if _, err := pl.findProposals(context.Background(), s); err != nil {
+				t.Fatalf("seed=%d step=%d: healthy weekly failed: %v", seed, step, err)
+			}
+			after := loadWatermarks(s.st)
+			totalHealthyWeekly++
+			observe("healthy_weekly")
+			for _, item := range []struct {
+				chat string
+				proc bool
+			}{{"chat-formal", formalProc}, {"chat-casual", casualProc}} {
+				if item.proc {
+					if after.Chats[item.chat] != latestDay[item.chat] {
+						t.Fatalf("seed=%d step=%d: processed %s watermark = %q, want latest %q", seed, step, item.chat, after.Chats[item.chat], latestDay[item.chat])
+					}
+					clearPending(item.chat, after.Chats[item.chat])
+					pendingAbove[item.chat] = false
+					observe("processed_setting")
+					continue
+				}
+				if after.Chats[item.chat] != before.Chats[item.chat] {
+					t.Fatalf("seed=%d step=%d: below-threshold %s watermark advanced %q -> %q", seed, step, item.chat, before.Chats[item.chat], after.Chats[item.chat])
+				}
+				if hub.kbDayReads[item.chat] == 0 {
+					t.Fatalf("seed=%d step=%d: below-threshold %s was never read", seed, step, item.chat)
+				}
+				totalBelowBlocked++
+				observe("below_threshold_blocked")
+			}
+			if formalProc && !casualProc {
+				totalPartialFormalOnly++
+				observe("partial_formal_only")
+			}
+			if casualProc && !formalProc {
+				totalPartialCasualOnly++
+				observe("partial_casual_only")
+			}
+			if after.Chats["chat-silent"] != latestDay["chat-silent"] {
+				t.Fatalf("seed=%d step=%d: silent chat watermark = %q, want latest %q", seed, step, after.Chats["chat-silent"], latestDay["chat-silent"])
+			}
+			if after.Chats["chat-silent"] == before.Chats["chat-silent"] {
+				t.Fatalf("seed=%d step=%d: complete silent chat did not advance (%q)", seed, step, after.Chats["chat-silent"])
+			}
+			totalSilentAdvanced++
+			observe("silent_advanced")
+		}
+
+		initDay := nextDay()
+		addOwnerDay("chat-formal", initDay, aboveLines, "init formal")
+		addOwnerDay("chat-casual", initDay, aboveLines, "init casual")
+		addSilentDay(initDay)
+		refreshChats()
+		if err := pl.runScan(context.Background(), s, &scanJob{done: make(chan struct{})}, 3, cards.Keys); err != nil {
+			t.Fatalf("seed=%d initial full scan: %v", seed, err)
+		}
+		wm0 := loadWatermarks(s.st)
+		for _, chat := range chats {
+			if wm0.Chats[chat] != initDay {
+				t.Fatalf("seed=%d initial wm.Chats[%s] = %q, want %q", seed, chat, wm0.Chats[chat], initDay)
+			}
+		}
+		for _, chat := range []string{"chat-formal", "chat-casual"} {
+			pending[chat] = map[string]bool{}
+			pendingAbove[chat] = false
+		}
+		totalSilentAdvanced++
+		observe("silent_advanced")
+		lastWM := wm0
+
+		for step := 0; step < steps; step++ {
+			scenario := (step + int(seed)) % 8
+			hub.failKBDay = map[string]bool{}
+			hub.failVoice["familiar"] = false
+			hub.failVoice["formal"] = false
+			hub.failClassifyAll = false
+			hub.failGroup = false
+			hub.kbDayReads = map[string]int{}
+			hub.kbDayFails = 0
+			hub.voiceFails = 0
+
+			switch scenario {
+			case 0, 4:
+				day := nextDay()
+				addOwnerDay("chat-formal", day, aboveLines, "full formal")
+				addOwnerDay("chat-casual", day, aboveLines, "full casual")
+				addSilentDay(day)
+				refreshChats()
+				before := loadWatermarks(s.st)
+				if err := pl.runScan(context.Background(), s, &scanJob{done: make(chan struct{})}, 3, cards.Keys); err != nil {
+					t.Fatalf("seed=%d step=%d: full scan failed: %v", seed, step, err)
+				}
+				after := loadWatermarks(s.st)
+				for _, chat := range chats {
+					if after.Chats[chat] != latestDay[chat] {
+						t.Fatalf("seed=%d step=%d: full scan wm.Chats[%s] = %q, want %q", seed, step, chat, after.Chats[chat], latestDay[chat])
+					}
+				}
+				if after.Chats["chat-silent"] == before.Chats["chat-silent"] {
+					t.Fatalf("seed=%d step=%d: full scan silent chat did not advance", seed, step)
+				}
+				totalSilentAdvanced++
+				observe("silent_advanced")
+				for _, chat := range []string{"chat-formal", "chat-casual"} {
+					pending[chat] = map[string]bool{}
+					pendingAbove[chat] = false
+				}
+				totalFullScans++
+				observe("full_scan")
+
+			case 1:
+				fa, ca := rng.Intn(2) == 0, rng.Intn(2) == 0
+				day := nextDay()
+				countF, countC := belowLines, belowLines
+				if fa {
+					countF = aboveLines
+				}
+				if ca {
+					countC = aboveLines
+				}
+				addOwnerDay("chat-formal", day, countF, "healthy formal")
+				addOwnerDay("chat-casual", day, countC, "healthy casual")
+				addSilentDay(day)
+				refreshChats()
+				healthyWeekly(step)
+
+			case 2:
+				ca := rng.Intn(2) == 0
+				day := nextDay()
+				addOwnerDay("chat-formal", day, aboveLines, "voice formal")
+				countC := belowLines
+				if ca {
+					countC = aboveLines
+				}
+				addOwnerDay("chat-casual", day, countC, "voice casual")
+				addSilentDay(day)
+				refreshChats()
+				hub.failVoice["formal"] = true
+				before := loadWatermarks(s.st)
+				if _, err := pl.findProposals(context.Background(), s); err == nil {
+					t.Fatalf("seed=%d step=%d: expected formal voice failure", seed, step)
+				}
+				if hub.voiceFails == 0 {
+					t.Fatalf("seed=%d step=%d: formal voice failure was not hit", seed, step)
+				}
+				after := loadWatermarks(s.st)
+				for _, chat := range chats {
+					if after.Chats[chat] != before.Chats[chat] {
+						t.Fatalf("seed=%d step=%d: voice-failed weekly advanced wm.Chats[%s] %q -> %q", seed, step, chat, before.Chats[chat], after.Chats[chat])
+					}
+				}
+				totalVoiceFailureBlocked++
+				observe("voice_failure_blocked")
+
+			case 3:
+				target := chats[rng.Intn(len(chats))]
+				fa, ca := rng.Intn(2) == 0, rng.Intn(2) == 0
+				countF, countC := belowLines, belowLines
+				if fa {
+					countF = aboveLines
+				}
+				if ca {
+					countC = aboveLines
+				}
+				midDay := nextDay()
+				switch target {
+				case "chat-formal":
+					addOwnerDay("chat-formal", midDay, countF, "fail formal mid")
+				case "chat-casual":
+					addOwnerDay("chat-casual", midDay, countC, "fail casual mid")
+				case "chat-silent":
+					addSilentDay(midDay)
+				}
+				currentDay := nextDay()
+				addOwnerDay("chat-formal", currentDay, countF, "fail formal cur")
+				addOwnerDay("chat-casual", currentDay, countC, "fail casual cur")
+				addSilentDay(currentDay)
+				hub.failKBDay[target+"|"+midDay] = true
+				refreshChats()
+				before := loadWatermarks(s.st)
+				formalProc := pendingAbove["chat-formal"]
+				casualProc := pendingAbove["chat-casual"]
+				if _, err := pl.findProposals(context.Background(), s); err != nil {
+					t.Fatalf("seed=%d step=%d: weekly with kb.day failure returned %v", seed, step, err)
+				}
+				after := loadWatermarks(s.st)
+				if hub.kbDayFails == 0 {
+					t.Fatalf("seed=%d step=%d: injected kb.day failure was not hit", seed, step)
+				}
+				if hub.kbDayReads[target] == 0 {
+					t.Fatalf("seed=%d step=%d: target chat %s was not read", seed, step, target)
+				}
+				if after.Chats[target] != before.Chats[target] {
+					t.Fatalf("seed=%d step=%d: incomplete read advanced wm.Chats[%s] %q -> %q", seed, step, target, before.Chats[target], after.Chats[target])
+				}
+				if after.Chats[target] >= midDay {
+					t.Fatalf("seed=%d step=%d: failed day %s hidden under wm.Chats[%s]=%q", seed, step, midDay, target, after.Chats[target])
+				}
+				totalIncompleteBlocked++
+				observe("incomplete_blocked")
+				if target != "chat-formal" {
+					if formalProc {
+						if after.Chats["chat-formal"] != latestDay["chat-formal"] {
+							t.Fatalf("seed=%d step=%d: formal watermark = %q, want %q", seed, step, after.Chats["chat-formal"], latestDay["chat-formal"])
+						}
+						clearPending("chat-formal", after.Chats["chat-formal"])
+						pendingAbove["chat-formal"] = false
+						observe("processed_setting")
+					} else {
+						if after.Chats["chat-formal"] != before.Chats["chat-formal"] {
+							t.Fatalf("seed=%d step=%d: below-threshold formal advanced", seed, step)
+						}
+						totalBelowBlocked++
+						observe("below_threshold_blocked")
+					}
+				}
+				if target != "chat-casual" {
+					if casualProc {
+						if after.Chats["chat-casual"] != latestDay["chat-casual"] {
+							t.Fatalf("seed=%d step=%d: casual watermark = %q, want %q", seed, step, after.Chats["chat-casual"], latestDay["chat-casual"])
+						}
+						clearPending("chat-casual", after.Chats["chat-casual"])
+						pendingAbove["chat-casual"] = false
+						observe("processed_setting")
+					} else {
+						if after.Chats["chat-casual"] != before.Chats["chat-casual"] {
+							t.Fatalf("seed=%d step=%d: below-threshold casual advanced", seed, step)
+						}
+						totalBelowBlocked++
+						observe("below_threshold_blocked")
+					}
+				}
+				if target != "chat-silent" {
+					if after.Chats["chat-silent"] != latestDay["chat-silent"] {
+						t.Fatalf("seed=%d step=%d: silent watermark = %q, want %q", seed, step, after.Chats["chat-silent"], latestDay["chat-silent"])
+					}
+					totalSilentAdvanced++
+					observe("silent_advanced")
+				}
+
+			case 5:
+				day := nextDay()
+				addOwnerDay("chat-formal", day, belowLines, "below formal")
+				addOwnerDay("chat-casual", day, belowLines, "below casual")
+				addSilentDay(day)
+				refreshChats()
+				healthyWeekly(step)
+
+			case 6:
+				day := nextDay()
+				addOwnerDay("chat-formal", day, aboveLines, "partial formal")
+				addOwnerDay("chat-casual", day, belowLines, "partial formal casual")
+				addSilentDay(day)
+				refreshChats()
+				healthyWeekly(step)
+
+			case 7:
+				day := nextDay()
+				addOwnerDay("chat-formal", day, belowLines, "partial casual formal")
+				addOwnerDay("chat-casual", day, aboveLines, "partial casual")
+				addSilentDay(day)
+				refreshChats()
+				healthyWeekly(step)
+			}
+
+			wm := loadWatermarks(s.st)
+			for _, chat := range chats {
+				if wm.Chats[chat] < lastWM.Chats[chat] {
+					t.Fatalf("seed=%d step=%d: wm.Chats[%s] regressed %q -> %q", seed, step, chat, lastWM.Chats[chat], wm.Chats[chat])
+				}
+			}
+			lastWM = wm
+			assertPending(step)
+		}
+
+		for _, kind := range []string{
+			"full_scan", "healthy_weekly", "below_threshold_blocked", "silent_advanced",
+			"incomplete_blocked", "voice_failure_blocked", "partial_formal_only", "partial_casual_only",
+		} {
+			if seedCounts[kind] == 0 {
+				t.Fatalf("seed=%d anti-vacuity: post-call observed transition %q 0 times", seed, kind)
+			}
+		}
+	}
+
+	checks := []struct {
+		name  string
+		count int
+	}{
+		{"full_scan", totalFullScans},
+		{"healthy_weekly", totalHealthyWeekly},
+		{"below_threshold_blocked", totalBelowBlocked},
+		{"partial_formal_only", totalPartialFormalOnly},
+		{"partial_casual_only", totalPartialCasualOnly},
+		{"silent_advanced", totalSilentAdvanced},
+		{"incomplete_blocked", totalIncompleteBlocked},
+		{"voice_failure_blocked", totalVoiceFailureBlocked},
+		{"post_call_observations", totalObservedAfterCall},
+	}
+	for _, c := range checks {
+		if c.count == 0 {
+			t.Errorf("anti-vacuity failure: observed transition %q was exercised 0 times", c.name)
+		}
+	}
+}

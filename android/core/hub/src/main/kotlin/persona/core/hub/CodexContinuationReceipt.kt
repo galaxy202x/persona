@@ -39,10 +39,7 @@ internal object CodexContinuationReceipt {
             async = false,
             todoId = todoId,
         )
-        return compatibleRequestBody(
-            "/api/v1/sessions",
-            JsonCodec.encodeToString(payload).toRequestBody("application/json; charset=utf-8".toMediaType()),
-        )!!
+        return JsonCodec.encodeToString(payload).toRequestBody("application/json; charset=utf-8".toMediaType())
     }
 
     fun startHeaders(operationId: String): Map<String, String> {

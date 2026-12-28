@@ -255,9 +255,19 @@ func (r channelRead) targetOverride() *channel.TargetOverride {
 
 // isAssistantConversation: session on machine is one of the assistant's conversations, as the hub lists it.
 func (s *Service) isAssistantConversation(ctx context.Context, machine, session string) bool {
-	list, err := s.sessions(ctx, machine)
-	if err != nil {
+	if !s.fleetOn() {
+		row, ok := s.session(ctx, machine, session)
+		return ok && s.agentPrefs().VisibleAssistant(ctx, machine, session, row, s.deletionRows)
+	}
+	m, ok := s.fleetMachine(machine)
+	if !ok || session == "" {
 		return false
 	}
-	return slices.ContainsFunc(list, func(c proto.Session) bool { return c.SessionID == session && c.Assistant })
+	return s.agentPrefs().AssistantConversation(ctx, m.ID, session, func() (proto.Session, bool, error) {
+		row, found, err := s.fleetSessionRow(ctx, m, session)
+		if found && !row.Assistant {
+			row.Assistant = s.backgroundMatcher(ctx, m.ID).matches(&row)
+		}
+		return row, found, err
+	}, s.archivedRow, s.deletionRows)
 }

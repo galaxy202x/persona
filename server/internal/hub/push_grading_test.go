@@ -20,7 +20,7 @@ import (
 )
 
 // The device-focused test stores embed the Store interface without implementing its settings methods; newPusher now
-// reads the ln-mode state at startup, so give them no-op settings rows (they never test settings).
+// reads the grading settings at startup, so give them no-op settings rows (they never test settings).
 func (s *forgetStore) Setting(context.Context, string, any) (bool, error) { return false, nil }
 func (s *forgetStore) PutSetting(context.Context, string, any) error      { return nil }
 
@@ -449,10 +449,8 @@ func TestSourceSyncP1HeldAndCriticalP0PassesNotifyRequest(t *testing.T) {
 	apns.calls(t, 1)
 }
 
-// Push grading defaults to ON when hub.ln_mode is absent in hub_settings, while explicit saved
-// true/false rows are preserved without rewriting stored values. GET /api/v1/push/ln-mode,
-// GET /api/v1/push/grading, wsHello.PushGrading, Hello.QuietPush, effectiveGradingFor, snapshots,
-// and attention-mode restoration all stay consistent.
+// The owner switch, both routes, both hellos and delivery must agree even
+// when a rollback mirror is missing, stale or present on its own.
 func TestPushGradingDefaultEnabledAndExplicitPreserved(t *testing.T) {
 	ctx := context.Background()
 
@@ -474,95 +472,74 @@ func TestPushGradingDefaultEnabledAndExplicitPreserved(t *testing.T) {
 		return out.Enabled
 	}
 
-	// 1. No hub.ln_mode row -> default ON (and must not fabricate a hub.ln_mode row).
-	t.Run("no row defaults to on", func(t *testing.T) {
-		store := newGradingStore()
-		p := newPusher(t.TempDir(), store, t.Logf)
-		h := &Hub{push: p}
-		h.push.quiesce = &h.quiesce
-
-		if !p.pushGradingOn() {
-			t.Fatal("pushGradingOn() = false with absent hub.ln_mode row, want true")
-		}
-		for _, path := range []string{"/api/v1/push/ln-mode", "/api/v1/push/grading"} {
-			if got := getRoute(t, h, path); !got {
-				t.Fatalf("GET %s = %v with absent hub.ln_mode row, want true", path, got)
+	for _, tc := range []struct {
+		name, base, mirror string
+		on, explicit       bool
+	}{
+		{"untouched", "", "", true, false},
+		{"mirror alone", "", "false", true, false},
+		{"version only", `{"version":1}`, "", true, false},
+		{"omitted", `{"version":1}`, "false", true, false},
+		{"null", `{"version":1,"enabled":null}`, "false", true, false},
+		{"off", `{"version":1,"enabled":false}`, "true", false, true},
+		{"on", `{"version":1,"enabled":true}`, "false", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newGradingStore()
+			for key, raw := range map[string]string{pushGradingBaseSettingKey: tc.base, gradingSwitchMirrorKey: tc.mirror} {
+				if raw != "" {
+					store.vals[key] = []byte(raw)
+				}
 			}
-		}
-		if !h.hello().PushGrading {
-			t.Fatal("wsHello.PushGrading = false with absent hub.ln_mode row, want true")
-		}
-		if hello, _ := (assistantLink{h}).Hello(ctx); !hello.QuietPush || hello.PushGradingCards == nil {
-			t.Fatalf("manager Hello = {QuietPush:%v Cards:%+v}, want true with default cards", hello.QuietPush, hello.PushGradingCards)
-		}
-		cfg, baseCfg := p.effectiveGradingFor(ctx, assistantwire.AssistantID)
-		if !cfg.Enabled || cfg.By["enabled"] != "default" || !baseCfg.Enabled || baseCfg.By["enabled"] != "default" {
-			t.Fatalf("effectiveGradingFor absent row = cfg(%+v) base(%+v), want Enabled=true By=default", cfg, baseCfg)
-		}
-		if def := resolvePushGrading(nil, nil, ""); !def.Enabled || def.By["enabled"] != "default" {
-			t.Fatalf("resolvePushGrading(nil,nil) = %+v, want Enabled=true By=default", def)
-		}
-		// Must not write hub.ln_mode merely by reading the default.
-		store.mu.Lock()
-		_, wrote := store.vals[gradingSwitchSettingKey]
-		store.mu.Unlock()
-		if wrote {
-			t.Fatal("reading default push grading fabricated a hub.ln_mode row")
-		}
-	})
+			p := newPusher(t.TempDir(), store, t.Logf)
+			h := &Hub{push: p}
+			p.quiesce = &h.quiesce
+			if on, explicit := p.pushGradingState(); on != tc.on || explicit != tc.explicit {
+				t.Fatalf("switch = (%v, %v), want (%v, %v)", on, explicit, tc.on, tc.explicit)
+			}
+			for _, path := range []string{"/api/v1/push/ln-mode", "/api/v1/push/grading"} {
+				if got := getRoute(t, h, path); got != tc.on {
+					t.Fatalf("GET %s = %v, want %v", path, got, tc.on)
+				}
+			}
+			if h.hello().PushGrading != tc.on {
+				t.Fatal("client hello disagrees with the switch")
+			}
+			if hello, _ := (assistantLink{h}).Hello(ctx); hello.QuietPush != tc.on || (hello.PushGradingCards != nil) != tc.on {
+				t.Fatalf("manager Hello = {QuietPush:%v Cards:%+v}, want grading %v", hello.QuietPush, hello.PushGradingCards, tc.on)
+			}
+			source := "default"
+			if tc.explicit {
+				source = "base"
+			}
+			// A good snapshot must stand on its own, even if the switch cache is stale.
+			sw, _ := p.gradingRuntimes()
+			sw.Override(!tc.on, true)
+			cfg, base := p.effectiveGradingFor(ctx, assistantwire.AssistantID)
+			if cfg.Enabled != tc.on || base.Enabled != tc.on || cfg.By["enabled"] != source || base.By["enabled"] != source {
+				t.Fatalf("effective = %+v, base = %+v, want enabled %v by %s", cfg, base, tc.on, source)
+			}
+			preview, err := p.previewPushGrading(ctx, pushPolicy{level: assistantwire.LevelP1}, nil, false)
+			if err != nil || preview.OwnerEnabled != tc.on || preview.EffectiveGrading != tc.on || preview.Allow == tc.on {
+				t.Fatalf("preview = %+v, err=%v, want grading %v", preview, err, tc.on)
+			}
+			sw.Refresh()
+			if on, explicit := sw.State(); on != tc.on || explicit != tc.explicit {
+				t.Fatalf("refreshed switch = (%v, %v), want (%v, %v)", on, explicit, tc.on, tc.explicit)
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			if string(store.vals[pushGradingBaseSettingKey]) != tc.base || string(store.vals[gradingSwitchMirrorKey]) != tc.mirror {
+				t.Fatal("reading grading settings changed the base or rollback mirror")
+			}
+		})
+	}
 
-	// 2. Explicit false row -> stays OFF across startup/restart and overrides extension layers.
-	t.Run("explicit false stays off", func(t *testing.T) {
-		store := newGradingStore()
-		if err := store.PutSetting(ctx, gradingSwitchSettingKey, false); err != nil {
-			t.Fatal(err)
-		}
-		p := newPusher(t.TempDir(), store, t.Logf)
-		h := &Hub{push: p}
-		h.push.quiesce = &h.quiesce
+	if def := resolvePushGrading(nil, nil, ""); !def.Enabled || def.By["enabled"] != "default" {
+		t.Fatalf("resolvePushGrading(nil,nil) = %+v, want Enabled=true By=default", def)
+	}
 
-		if p.pushGradingOn() {
-			t.Fatal("pushGradingOn() = true with explicit hub.ln_mode=false, want false")
-		}
-		if got := getRoute(t, h, "/api/v1/push/ln-mode"); got {
-			t.Fatal("GET /api/v1/push/ln-mode = true with explicit false, want false")
-		}
-		if h.hello().PushGrading {
-			t.Fatal("wsHello.PushGrading = true with explicit false, want false")
-		}
-		if hello, _ := (assistantLink{h}).Hello(ctx); hello.QuietPush || hello.PushGradingCards != nil {
-			t.Fatalf("manager Hello with explicit false = {QuietPush:%v Cards:%+v}, want false nil", hello.QuietPush, hello.PushGradingCards)
-		}
-		cfg, baseCfg := p.effectiveGradingFor(ctx, assistantwire.AssistantID)
-		if cfg.Enabled || cfg.By["enabled"] != "base" || baseCfg.Enabled || baseCfg.By["enabled"] != "base" {
-			t.Fatalf("effectiveGradingFor explicit false = cfg(%+v) base(%+v), want Enabled=false By=base", cfg, baseCfg)
-		}
-	})
-
-	// 3. Explicit true row -> stays ON with base attribution.
-	t.Run("explicit true stays on", func(t *testing.T) {
-		store := newGradingStore()
-		if err := store.PutSetting(ctx, gradingSwitchSettingKey, true); err != nil {
-			t.Fatal(err)
-		}
-		p := newPusher(t.TempDir(), store, t.Logf)
-		h := &Hub{push: p}
-		h.push.quiesce = &h.quiesce
-
-		if !p.pushGradingOn() {
-			t.Fatal("pushGradingOn() = false with explicit hub.ln_mode=true, want true")
-		}
-		if got := getRoute(t, h, "/api/v1/push/ln-mode"); !got {
-			t.Fatal("GET /api/v1/push/ln-mode = false with explicit true, want true")
-		}
-		cfg, _ := p.effectiveGradingFor(ctx, assistantwire.AssistantID)
-		if !cfg.Enabled || cfg.By["enabled"] != "base" {
-			t.Fatalf("effectiveGradingFor explicit true = %+v, want Enabled=true By=base", cfg)
-		}
-	})
-
-	// 4. Attention mode ending with absent hub.ln_mode keeps default ON without mutating hub_settings.
-	t.Run("attention mode end keeps default on without writing hub.ln_mode", func(t *testing.T) {
+	t.Run("attention mode end keeps the default implicit", func(t *testing.T) {
 		h, _ := gradingHub(t)
 		attempts := gradingAttempts(h)
 		setAttention(h, assistantwire.AttentionImmersive, 10*time.Minute, nil)
@@ -581,10 +558,11 @@ func TestPushGradingDefaultEnabledAndExplicitPreserved(t *testing.T) {
 		}
 		st := h.push.store.(*gradingStore)
 		st.mu.Lock()
-		_, wrote := st.vals[gradingSwitchSettingKey]
+		_, base := st.vals[pushGradingBaseSettingKey]
+		_, mirror := st.vals[gradingSwitchMirrorKey]
 		st.mu.Unlock()
-		if wrote {
-			t.Fatal("attention mode wrote hub.ln_mode")
+		if base || mirror {
+			t.Fatal("attention mode wrote a grading setting")
 		}
 	})
 }

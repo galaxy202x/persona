@@ -32,6 +32,7 @@ import { writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
 import { keepStartPage } from "../../lib/start-page";
 import { getState, reset as resetStore } from "../../lib/store";
 import { getTranslatePrefs, setTranslatePrefs } from "../../lib/translate";
+import { Toasts } from "../../ui/atoms";
 import { SettingsV2Shell } from "./SettingsV2Shell";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -421,7 +422,10 @@ describe("Settings v2 GeneralPage", () => {
 
     // Dialog portals into document.body.
     const dialog = document.body;
-    expect(dialog.querySelector("[data-lark-chat-load-error]")).not.toBeNull();
+    const larkError = dialog.querySelector("[data-lark-chat-load-error]")!;
+    expect(larkError).not.toBeNull();
+    expect(larkError.textContent).toContain("The service ran into a problem");
+    expect(larkError.textContent).not.toContain("HTTP 500");
     expect(dialog.textContent).not.toContain("No Lark chats");
     const retry = dialog.querySelector<HTMLButtonElement>('[data-testid="lark-chat-retry"]');
     expect(retry).not.toBeNull();
@@ -661,4 +665,27 @@ describe("Settings v2 GeneralPage", () => {
       resetManagerChoice();
     }
   });
+  it("strips the HTTP status tail from a failed translation save toast", async () => {
+    const purpose = { id: "translate", revision: 4, can_disable: true, disabled: false, effective: { provider: "openai", model: "gpt-4o-mini" } };
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).includes("/model-config/purposes/translate")) return Promise.resolve(json({}));
+      if (init?.method === "PATCH") {
+        return Promise.resolve(new Response(JSON.stringify({ user_message: "Translation setting could not be saved." }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }));
+      }
+      return Promise.resolve(json({ purpose: { ...purpose }, providers: [{ id: "openai", name: "OpenAI" }] }));
+    }));
+    history.replaceState(null, "", "/settings?tab=general");
+    await act(async () => root.render(<Suspense fallback={null}><SettingsV2Shell onToggleSidebar={() => {}} /><Toasts /></Suspense>));
+    await flush();
+    await revealGroup("settings-translation");
+    const row = host.querySelector<HTMLElement>('[data-settings-row="translate-allow"]')!;
+    await act(async () => row.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    await flush();
+    expect(document.body.textContent).toContain("Translation setting could not be saved.");
+    expect(document.body.textContent).not.toContain("HTTP 500");
+  });
+
 });

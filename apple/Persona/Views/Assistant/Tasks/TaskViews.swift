@@ -898,6 +898,11 @@ struct PlanTaskRow: View {
         case .computerOffline?:
             return (String(localized: "\(machine) isn’t connected right now. [Agent Permissions]"),
                     String(localized: "Start it once the computer is back, or tap “\(edit)” to pick another one. [Agent Permissions]"))
+        case .launchFailed?:
+            let why = String(localized: "Couldn’t verify this task’s launch settings on \(machine). [Agent Permissions]")
+            let detail = (preview.unverifiedDetail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (detail.isEmpty ? why : "\(why) \(detail)",
+                    String(localized: "Tap “\(edit)” to adjust the computer, model, or launch settings, or tell Persona what to change. [Agent Permissions]"))
         case .targetUnresolved?:
             return (String(localized: "Persona couldn’t settle ahead of time the computer, folder or launcher this task needs. [Agent Permissions]"), pickComputer)
         case .unknown?, nil:

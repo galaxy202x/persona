@@ -275,7 +275,7 @@ func TestSyncLedgerHasEveryWrite(t *testing.T) {
 func TestSyncPickWaitsForAnIncompleteList(t *testing.T) {
 	w := newSyncWorld(t)
 	w.on(syncManual, false, false)
-	w.todo("todo_1", "Later", nil)
+	w.todo("todo_1", "Later", map[string]any{"item_type": "task", "origin": "conv"})
 	w.untold["todo_1"] = true
 	w.press(func(st *syncState) { st.Picks = []string{"todo_1", "todo_gone"} })
 	_ = w.run()
@@ -391,7 +391,13 @@ func TestSyncLostTodoAnswersNeverDoubleTheIssue(t *testing.T) {
 				}
 				w.todo("todo_new", "Something else", map[string]any{"owner_requested": false})
 				_ = w.run()
-				if len(w.issues) != 2 {
+				// While the personal collection fails closed on the unlisted made item, an
+				// unrelated checklist idea waits for the next readable run; it is not deleted.
+				wantNew := 2
+				if name == "not listed" {
+					wantNew = 1
+				}
+				if len(w.issues) != wantNew {
 					t.Fatalf("%d issues: the other new item waits", len(w.issues))
 				}
 				w.edit(func() { w.hubLoseAt = ""; clear(w.untold) })
@@ -483,7 +489,12 @@ func TestSyncUnreadablePicksHoldUpOnlyThemselves(t *testing.T) {
 	w.on(syncAuto, false, false)
 	for i := range 5 {
 		id := fmt.Sprintf("todo_p%d", i)
-		w.todo(id, fmt.Sprintf("Picked %d", i), map[string]any{"owner_requested": false})
+		over := map[string]any{"owner_requested": false}
+		if i < 4 { // the task side refuses these until its verdicts settle
+			over["item_type"] = "task"
+			over["origin"] = "conv"
+		}
+		w.todo(id, fmt.Sprintf("Picked %d", i), over)
 		w.untold[id] = i < 4
 	}
 	w.press(func(st *syncState) { st.Picks = []string{"todo_p0", "todo_p1", "todo_p2", "todo_p3", "todo_p4"} })
@@ -631,8 +642,14 @@ func TestSyncLinksOnlyTheTodoTheHubMade(t *testing.T) {
 				}
 			}
 			if w.link().TodoID == "" {
+				// The hub withholds its whole checklist while it cannot tell one item, and its task
+				// list has no notes to look alike by. Nothing is linked either way.
+				visible := !w.untold["todo_from_1"]
 				v, err := w.a.render(t.Context(), uiReq("en", 18, pageState{Tab: tabSync}))
-				if err != nil || !strings.Contains(viewJSON(t, v), "looks like it") {
+				if err != nil {
+					t.Fatalf("render failed: %v", err)
+				}
+				if visible && !strings.Contains(viewJSON(t, v), "looks like it") {
 					t.Fatalf("nothing on the tab: %v", err)
 				}
 			}
@@ -691,33 +708,55 @@ func TestMayLeaveNumericSecrets(t *testing.T) {
 // A list the hub calls incomplete may lack the very to-do it made. What looks like it then is not
 // linked, however well it fits; the hub is asked again.
 func TestSyncLinksNothingFromAnIncompleteList(t *testing.T) {
-	w := newSyncWorld(t)
-	w.on(syncAuto, false, true)
-	w.issue("issue-1", "Fix the footer", "st-todo")
-	w.hubLoseAt = "/from-source"
-	_ = w.run()
-	w.todo("todo_copy", "A copy of the notes", map[string]any{"owner_requested": false, "notes": w.get("todo_from_1", "notes")})
-	w.edit(func() { w.untold["todo_from_1"] = true })
-	asked := w.writes()
-	for range 3 {
+	for _, ledger := range []bool{false, true} { // only the ledger lists the copy beside what it leaves out
+		w := newSyncWorld(t)
+		w.oldTasks = ledger
+		w.on(syncAuto, false, true)
+		w.issue("issue-1", "Fix the footer", "st-todo")
+		w.hubLoseAt = "/from-source"
 		_ = w.run()
-		if l := w.link(); l.TodoID != "" || !l.Unsure {
-			t.Fatalf("linked from an incomplete list: %+v", l)
+		w.todo("todo_copy", "A copy of the notes", map[string]any{"owner_requested": false, "notes": w.get("todo_from_1", "notes")})
+		w.edit(func() { w.untold["todo_from_1"] = true })
+		asked := w.writes()
+		for range 3 {
+			_ = w.run()
+			if l := w.link(); l.TodoID != "" || l.Unsure != ledger {
+				t.Fatalf("linked from an incomplete list: %+v", l)
+			}
 		}
+		if w.only().Title != "Fix the footer" || w.get("todo_copy", "title") != "A copy of the notes" {
+			t.Fatal("a title was changed")
+		}
+		if w.writes() == asked {
+			t.Fatal("the hub was not asked again")
+		}
+		w.edit(func() { w.hubLoseAt = ""; clear(w.untold) })
+		w.mustRun()
+		w.mustRun()
+		if w.link().TodoID != "todo_from_1" || w.only().Title != "Fix the footer" || len(w.sources) != 1 {
+			t.Fatalf("%+v", w.link())
+		}
+		w.quiet()
 	}
-	if w.only().Title != "Fix the footer" || w.get("todo_copy", "title") != "A copy of the notes" {
-		t.Fatal("a title was changed")
-	}
-	if w.writes() == asked {
-		t.Fatal("the hub was not asked again")
-	}
-	w.edit(func() { w.hubLoseAt = ""; clear(w.untold) })
+}
+
+// A task the owner asked for that carries an issue's own notes is named on the tab, not made into a second
+// issue. The task list leaves the notes out, so they are read from the task itself.
+func TestSyncHoldsBackATaskWithAnIssuesNotes(t *testing.T) {
+	w := newSyncWorld(t)
+	w.on(syncAuto, false, false)
+	w.issue("issue-1", "Fix the footer", "st-todo")
 	w.mustRun()
+	w.todo("todo_task", "Follow up", map[string]any{"item_type": "task", "origin": "conv", "notes": w.get("todo_from_1", "notes")})
 	w.mustRun()
-	if w.link().TodoID != "todo_from_1" || w.only().Title != "Fix the footer" || len(w.sources) != 1 {
-		t.Fatalf("%+v", w.link())
+	if len(w.issues) != 1 || w.state().Alike["todo_task"] != "Follow up" {
+		t.Fatalf("%d issues, alike %v", len(w.issues), w.state().Alike)
 	}
-	w.quiet()
+	w.set("todo_task", "notes", "Its own words")
+	w.mustRun()
+	if len(w.issues) != 2 {
+		t.Fatalf("%d issues once the notes are its own", len(w.issues))
+	}
 }
 
 func TestMayLeaveYearsAfterChineseWords(t *testing.T) {

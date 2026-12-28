@@ -206,6 +206,7 @@ func (s *Service) ReplaceAsk(ctx context.Context, id string, ask LiveAsk) (Live,
 func (s *Service) SetExplainerConfig(ctx context.Context, id string, enabled *bool, contextVal *string, now time.Time) (Live, bool, error) {
 	changed := false
 	live, err := s.UpdateLive(ctx, id, func(l *Live) (bool, error) {
+		changed = false
 		var cur ExplainerConfig
 		if l.Explainer != nil {
 			cur = *l.Explainer
@@ -229,7 +230,10 @@ func (s *Service) SetExplainerConfig(ctx context.Context, id string, enabled *bo
 		changed = true
 		return true, nil
 	})
-	return live, changed, err
+	if err != nil {
+		return Live{}, false, err
+	}
+	return live, changed, nil
 }
 
 // AppendExplanations deduplicates items against stored explanations by NormKey,
@@ -240,6 +244,7 @@ func (s *Service) AppendExplanations(ctx context.Context, id string, cursor int,
 	}
 	added := 0
 	live, err := s.UpdateLive(ctx, id, func(l *Live) (bool, error) {
+		added = 0
 		changed := false
 		if cursor > l.ExplanationsCursor {
 			l.ExplanationsCursor = cursor
@@ -280,7 +285,10 @@ func (s *Service) AppendExplanations(ctx context.Context, id string, cursor int,
 		}
 		return changed, nil
 	})
-	return live, added, err
+	if err != nil {
+		return Live{}, 0, err
+	}
+	return live, added, nil
 }
 
 // ReplacePrivateAsk appends a private ask (or replaces a failed one with the same id)

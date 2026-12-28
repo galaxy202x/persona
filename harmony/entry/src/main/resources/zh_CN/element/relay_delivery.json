@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "relay_waiting",
-      "value": "其他对话转来的消息 · {count} 条待送达"
+      "value": "其他对话静默暂存 {count} 条"
     },
     {
       "name": "relay_deliver",
-      "value": "立即送达"
+      "value": "立即投递"
     },
     {
       "name": "relay_deliver_label",
-      "value": "立即送达其他对话转来的待送达消息"
+      "value": "立即投递其他对话暂存的消息"
     },
     {
       "name": "relay_delivering",

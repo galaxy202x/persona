@@ -39,77 +39,142 @@ export struct ConversationPhotoViewer {
   private startY: number = 0;
   private ticket: number = 0;
   private mounted: boolean = false;
+  private loadingGeneration: number = -1;
 
   aboutToAppear(): void {
-    this.mounted = true; this.index = this.request.gallery.selectedIndex; void this.load();
+    this.mounted = true;
+    this.index = this.request.gallery.selectedIndex;
+    void this.load();
   }
   aboutToDisappear(): void {
-    this.mounted = false; this.ticket++; this.animationSource = ''; this.loadedOriginal = undefined; this.loadedMime = ''; this.pixels?.release(); this.pixels = undefined;
+    this.mounted = false;
+    this.ticket++;
+    this.loading = false;
+    this.failed = false;
+    this.full = false;
+    this.loadingGeneration = -1;
+    this.animationSource = '';
+    this.loadedOriginal = undefined;
+    this.loadedMime = '';
+    this.pixels?.release();
+    this.pixels = undefined;
   }
   private owns(): boolean {
     return this.mounted && this.active && this.model.scope() === this.request.scope &&
       (this.model.profile.hubId || this.model.profile.id) === this.request.hub &&
       this.request.gallery.entries[this.index]?.target === this.model.target();
   }
-  @Monitor('active','model.profile','model.selected') ownerChanged(): void {
+  @Monitor('active','model','model.profile','model.selected') ownerChanged(): void {
     if (this.mounted && !this.owns()) this.onClose();
   }
-  @Monitor('model.connected') connectionChanged(): void {
-    if (this.owns() && this.model.connected && !this.full) void this.load();
+  @Monitor('request') requestChanged(): void {
+    if (!this.mounted) return;
+    this.ticket++;
+    this.loading = false;
+    this.failed = false;
+    this.full = false;
+    this.loadingGeneration = -1;
+    this.animationSource = '';
+    this.loadedOriginal = undefined;
+    this.loadedMime = '';
+    this.pixels?.release();
+    this.pixels = undefined;
+    this.resetZoom();
+    this.index = this.request.gallery.selectedIndex;
+    if (!this.owns()) {
+      this.onClose();
+      return;
+    }
+    void this.load();
   }
-  private cached(entry: MessageImageGalleryEntry): ArrayBuffer | undefined {
+  @Monitor('model.connected') connectionChanged(): void {
+    if (this.owns() && this.model.connected && !this.full &&
+      (!this.loading || this.loadingGeneration !== this.model.connectionGeneration())) {
+      void this.load();
+    }
+  }
+  private async cached(entry: MessageImageGalleryEntry): Promise<ArrayBuffer | undefined> {
     if (this.index === this.request.gallery.selectedIndex && this.request.thumbnail) return this.request.thumbnail;
     const host = this.getUIContext().getHostContext();
     if (!host) return undefined;
     try {
-      return readThumbnail(thumbnailCachePath(host as common.UIAbilityContext, this.request.hub,
+      return await readThumbnail(thumbnailCachePath(host as common.UIAbilityContext, this.request.hub,
         JSON.stringify([this.request.scope, entry.target, entry.key, entry.itemId, entry.remotePath])));
     } catch (_) { return undefined; }
   }
   private async renderBytes(data: ArrayBuffer, maxEdge: number, valid: () => boolean, mime: string = ''): Promise<void> {
     const source = image.createImageSource(data);
+    let pixels: image.PixelMap | undefined;
+    let committed: boolean = false;
     try {
       const info = await source.getImageInfo(), w = info.size.width, h = info.size.height;
       if (!valid()) return;
       if (!(w > 0 && h > 0) || w * h > 40000000) throw new Error('preview_unavailable');
       const factor = Math.min(1, maxEdge / Math.max(w,h));
-      const pixels = await source.createPixelMap({desiredSize:{width:Math.max(1,Math.round(w*factor)),height:Math.max(1,Math.round(h*factor))}});
-      if (!valid()) { await pixels.release(); return; }
+      pixels = await source.createPixelMap({desiredSize:{width:Math.max(1,Math.round(w*factor)),height:Math.max(1,Math.round(h*factor))}});
+      if (!valid()) return;
       const encoded = mime === 'image/gif' ? await new util.Base64Helper().encodeToString(new Uint8Array(data)) : '';
-      if (!valid()) { await pixels.release(); return; }
+      if (!valid()) return;
       this.animationSource = encoded ? 'data:image/gif;base64,' + encoded : '';
-      const old = this.pixels; this.ratio = w/h; this.pixels = pixels; old?.release();
-    } finally { await source.release(); }
+      const old = this.pixels; this.ratio = w/h; this.pixels = pixels; committed = true; old?.release();
+    } finally {
+      if (pixels && !committed) {
+        try { await pixels.release(); } catch (_) {}
+      }
+      await source.release();
+    }
   }
   private async load(): Promise<void> {
     if (!this.owns()) return;
-    const ticket = ++this.ticket, entry = this.request.gallery.entries[this.index];
-    const valid = (): boolean => ticket === this.ticket && this.owns();
-    this.failed = false; this.loading = true; this.loadedOriginal = undefined; this.loadedMime = '';
+    const owner = this.model, req = this.request, gen = owner.connectionGeneration();
+    const entry = req.gallery.entries[this.index];
+    if (!entry) return;
+    const ticket = ++this.ticket;
+    const valid = (): boolean =>
+      ticket === this.ticket && owner === this.model && req === this.request &&
+      owner.connectionGeneration() === gen && this.owns();
+    this.failed = false; this.loading = true; this.loadingGeneration = gen; this.loadedOriginal = undefined; this.loadedMime = '';
     try {
-      const original = this.request.original;
-      if (original && sameMessageImageSource(original.source, entry) && original.scope === this.request.scope &&
-        original.hub === this.request.hub && original.generation === this.model.connectionGeneration()) {
+      const original = req.original;
+      if (original && sameMessageImageSource(original.source, entry) && original.scope === req.scope &&
+        original.hub === req.hub && original.generation === gen) {
         await this.renderBytes(original.data, 3072, valid, original.mime);
         if (valid()) { this.loadedOriginal = original.data; this.loadedMime = original.mime || 'image/png'; }
       } else {
-        const saved = this.cached(entry);
+        const saved = await this.cached(entry);
+        if (!valid()) return;
         if (saved) { try { await this.renderBytes(saved, 480, valid); } catch (_) {} }
         if (!valid()) return;
-        if (!this.model.connected) { this.failed = !this.pixels; return; }
-        const data = await loadMessageImage(this.model, entry.itemId, entry.remotePath);
+        if (!owner.connected) { this.failed = !this.pixels; return; }
+        const data = await loadMessageImage(owner, entry.itemId, entry.remotePath);
         if (!valid()) return;
         await this.renderBytes(data.data, 3072, valid, data.mime);
         if (valid()) { this.loadedOriginal = data.data; this.loadedMime = data.mime || 'image/png'; }
       }
       if (valid()) this.full = true;
     } catch (_) { if (valid()) this.failed = true; }
-    finally { if (valid()) this.loading = false; }
+    finally {
+      if (ticket === this.ticket) {
+        this.loading = false;
+        this.loadingGeneration = -1;
+      }
+    }
   }
   private resetZoom(): void { this.zoom = 1; this.shiftX = 0; this.shiftY = 0; }
   private select(index: number): void {
-    if (index < 0 || index >= this.request.gallery.entries.length || index === this.index) return;
-    this.ticket++; this.animationSource = ''; this.loadedOriginal = undefined; this.loadedMime = ''; this.index = index; this.resetZoom(); this.pixels?.release(); this.pixels = undefined; this.full = false;
+    if (!this.owns() || index < 0 || index >= this.request.gallery.entries.length || index === this.index) return;
+    this.ticket++;
+    this.loading = false;
+    this.failed = false;
+    this.loadingGeneration = -1;
+    this.animationSource = '';
+    this.loadedOriginal = undefined;
+    this.loadedMime = '';
+    this.index = index;
+    this.resetZoom();
+    this.pixels?.release();
+    this.pixels = undefined;
+    this.full = false;
     void this.load();
   }
   @Computed get fitWidth(): number { return Math.max(1, Math.min(this.viewportWidth, this.viewportHeight * this.ratio)); }
@@ -153,7 +218,7 @@ export struct ConversationPhotoViewer {
         Blank()
         if (this.canAnnotate) {
           this.icon($r('sys.symbol.paintbrush_pointed'), 'annotate', !!this.loadedOriginal && this.loadedMime !== 'image/gif', () => {
-            if (this.loadedOriginal) this.onAnnotate(this.loadedOriginal, this.loadedMime || 'image/png');
+            if (this.owns() && this.loadedOriginal) this.onAnnotate(this.loadedOriginal, this.loadedMime || 'image/png');
           })
         }
         this.icon($r('sys.symbol.xmark'), 'close', true, () => this.onClose())

@@ -185,7 +185,7 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.bin = os.Args[0]
 	const workerSession = "50000000-0000-4000-8000-000000000001"
-	n.agents = map[string]host.Agent{workerSession: {Agent: "codex", PaneID: "w1:p2"}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{workerSession: {Agent: "codex", PaneID: "w1:p2"}})
 	token := bindReadonlyReport(t, n, "w1:p2", workerSession)
 	relayed := make(chan string, 4)
 	hub.mu.Lock()
@@ -269,8 +269,8 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 		t.Fatalf("worker needed a writable report outbox: %v", err)
 	}
 	n.mu.Lock()
-	n.panes.Relabel("w1:p2", "50000000-0000-4000-8000-000000000002") // as a scan does: the sweep ends the grant
-	n.agents = map[string]host.Agent{"50000000-0000-4000-8000-000000000002": {Agent: "codex", PaneID: "w1:p2"}}
+	relabelPaneLocked(n, "w1:p2", "50000000-0000-4000-8000-000000000002") // as a scan does: the sweep ends the grant
+	seedLiveAgentsLocked(n, map[string]host.Agent{"50000000-0000-4000-8000-000000000002": {Agent: "codex", PaneID: "w1:p2"}})
 	n.mu.Unlock()
 	_, err = n.issueReadonlyReports()
 	mustNoErr(t, err)
@@ -328,7 +328,7 @@ func TestReadonlySweepResolvesBeforeTheNodeLock(t *testing.T) {
 				}
 			})
 			if name != "scan" {
-				n.agents = map[string]host.Agent{remoteRaw: row}
+				seedLiveAgentsLocked(n, map[string]host.Agent{remoteRaw: row})
 			}
 			sweep(n, row)
 			if looks == 0 || held != 0 || n.readonlyReports.Has(token) {
@@ -346,7 +346,7 @@ func TestReadonlyGrantIsIssuedOutsideTheNodeLock(t *testing.T) {
 	}
 	n, _ := testNode(t)
 	left := bindReadonlyReport(t, n, herdrPane, sidA)
-	n.agents = map[string]host.Agent{sidB: {Agent: "codex", PaneID: "w1:p9"}}
+	seedLiveAgentsLocked(n, map[string]host.Agent{sidB: {Agent: "codex", PaneID: "w1:p9"}})
 	n.bin = filepath.Join(t.TempDir(), "personad")
 	mustNoErr(t, exec.Command("mkfifo", n.bin).Run())
 	issued := make(chan error, 1)
@@ -430,7 +430,7 @@ func TestReadonlyGrantsFollowTheHostsThatAnswer(t *testing.T) {
 		t.Fatal("the grant came back with its session")
 	}
 	n.hosts.Set(append(n.hosts.All(), newSetHost(host.Botmux))...)
-	n.hostAgents[host.Botmux] = nil
+	n.hostBook.AcceptAnswer(host.Botmux, 1, nil, nil)
 	off := bindReadonlyReport(t, n, "botmux:"+sidA, sidA)
 	if n.useBotmux(false, false); n.readonlyReports.Has(off) || !n.readonlyReports.Has(waits) {
 		t.Fatal("botmux off kept the grant of its pane, or ended one of a host that did not answer")
@@ -616,7 +616,7 @@ func TestReadOnlyCodexLiveResumeWithoutLocalRollout(t *testing.T) {
 	n, hh, oh := startNode(t)
 	cwd := t.TempDir()
 	n.mu.Lock()
-	n.agents[startThread] = host.Agent{Agent: "codex", Cwd: cwd, PaneID: "w1:p1", AgentStatus: proto.StatusIdle}
+	seedLiveAgentLocked(n, startThread, host.Agent{Agent: "codex", Cwd: cwd, PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
 	n.mu.Unlock()
 	if path := n.codexPath(startThread); path != "" {
 		t.Fatalf("fixture unexpectedly has a local rollout: %q", path)

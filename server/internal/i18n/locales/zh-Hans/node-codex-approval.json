@@ -1,4 +1,5 @@
 {
+  "answer_unsent": "上次的答复没送到 Codex，请再选一次。",
   "exec_allow": "持久允许命令前缀（跨会话）：{prefix}",
   "exec_scope": "更改上面列出的参数，或追加其他命令时，可能需要再次批准。",
   "network_allow": "持久允许访问主机（跨会话）：{host}",

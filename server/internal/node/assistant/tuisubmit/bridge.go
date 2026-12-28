@@ -33,7 +33,12 @@ func newBridge(pane Pane, target, text string, read screenReader, classify class
 
 func (b *bridge) Paste(ctx context.Context) error { return b.pane.SendText(ctx, b.target, b.text) }
 
-func (b *bridge) Enter(ctx context.Context) error { return b.pane.Keys(ctx, b.target, "enter") }
+func (b *bridge) Enter(ctx context.Context) error {
+	if w, ok := ctx.Value(compactAttemptKey{}).(*compactWait); ok {
+		w.arm()
+	}
+	return b.pane.Keys(ctx, b.target, "enter")
+}
 
 func (b *bridge) Sleep(ctx context.Context, d time.Duration) error {
 	if d <= 0 {

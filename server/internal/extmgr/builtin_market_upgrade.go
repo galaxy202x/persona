@@ -68,7 +68,7 @@ func (h *Manager) builtinMarketUpgradePolicy(rec extension.MarketRecord, entry *
 			return false
 		}
 	case recordingExtensionID:
-		if !recordingHandoffShape(m) || !old.Record.Granted.Covers(m.Permissions) {
+		if !recordingSlot.Complete(m) || !old.Record.Granted.Covers(m.Permissions) {
 			return false
 		}
 	}
@@ -123,7 +123,7 @@ func localReaderPermissions(manifest *extension.Manifest) bool {
 	allowed := extension.Permissions{Hub: []string{extension.ScopeMachinesRead}}
 	node := manifest.Node
 	return allowed.Covers(manifest.Permissions) && !manifest.Permissions.HubAPI && slices.Equal(manifest.Permissions.Hub, allowed.Hub) &&
-		node.Permissions.Files && node.Permissions.MacOSPrivacy && !node.Permissions.AgentRuntimes && len(node.Permissions.Network) == 0 && len(node.Secrets) == 0 &&
+		node.Permissions.Files && node.Permissions.MacOSPrivacy && len(node.Permissions.Network) == 0 && len(node.Secrets) == 0 &&
 		len(manifest.Secrets) == 0 && len(manifest.Tools) == 0 && len(manifest.HostIntegrations) == 0 && manifest.Auth == nil
 }
 

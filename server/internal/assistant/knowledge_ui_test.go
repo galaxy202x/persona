@@ -65,9 +65,7 @@ func needsKnowledgeUIModule(t testing.TB) {
 // through knowledgeuihost.Tools, in that order.
 var wantHistoryTools = []string{"kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume"}
 
-// The history import's files as the core's tests read them from the knowledge base's directory (the module's
-// kbhistory/files.go, plan.go and status.go write them): its plans, its STOP and its status.
-
+// Existing plan, stop and status records must stay readable.
 type historyPlanFile struct {
 	Source      string            `json:"source"`
 	GeneratedAt time.Time         `json:"generated_at"`
@@ -182,13 +180,7 @@ func historyIndexedNow(s *Service, data string) bool {
 	return e != nil && e.Store.Dir == data && e.Store.SearchIndexReady()
 }
 
-// With the history import module absent (left out of the build, switched off as knowledge-history, or as knowledge-ui,
-// the pages' id it had until #16266) the kb_history_* tools are not offered and answer as unknown, the selection
-// page's chat list says the source has no history and asks nothing, an installed provider's checkpoint and markers are
-// refused (there is no importer to report on) and module.knowledge-history is not announced. With it, all of these are
-// there. module.knowledge-ui, the knowledge pages Android gates, follows only its own id (and is never announced by
-// Persona Core alone, modapi.FullEditionClientModules). The marks of what the owner sent from Persona on a knowledge
-// base day are the core's: there either way.
+// The installation controls tools and candidates. Existing sent annotations survive removal.
 func TestKnowledgeUIFollowsItsModule(t *testing.T) {
 	coreOnly := update.ThisEdition == nodeproto.EditionCore
 	for _, c := range []struct {
@@ -202,7 +194,6 @@ func TestKnowledgeUIFollowsItsModule(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeHub()
-			// An installed provider bound to the caller below: without the module only the missing importer refuses it.
 			f.hello.KB = &KBSettings{History: &assistantwire.KBHistory{Enabled: true}, ImportProvider: &assistantwire.KBImportProvider{
 				Extension: "knowledge-provider", StorageID: "install", InstalledAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
 				Connector: "chat", SourceID: "d1", FiledAs: "chat"}}
@@ -215,6 +206,9 @@ func TestKnowledgeUIFollowsItsModule(t *testing.T) {
 			st := &kbSentLedgerStore{kbStore: newKBStore()}
 			s := New(Options{Hub: f, Store: func() Store { return st }, Logf: t.Logf, KB: &knowledge.Options{Dir: t.TempDir()}, ModulesOff: c.off})
 			t.Cleanup(s.knowledge.End)
+			if c.on {
+				s.knowledge.BindHistory(activeHistory)
+			}
 			if _, err := s.knowledge.HistoryTool(context.Background(), "kb_history_status", nil); (err == nil || err.Error() != "unknown tool kb_history_status") != c.on {
 				t.Fatalf("history import layer %v, want %v: %v", !c.on, c.on, err)
 			}

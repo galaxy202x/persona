@@ -285,11 +285,24 @@ func (s *Service) putPending(ctx context.Context, p syncBinding) error {
 	return err
 }
 
-func (s *Service) dropPendingState(ctx context.Context, key, state string) {
-	// Only drop this authorization, even when the request was cancelled: the owner may have started a newer one.
+func pendingMatch(b *syncBinding, want syncBinding) bool {
+	if b == nil || !b.pending() || b.Key != want.Key || !b.AuthStartedAt.Equal(want.AuthStartedAt) || b.AuthMode != want.AuthMode {
+		return false
+	}
+	if want.AuthState != "" && b.AuthState != want.AuthState {
+		return false
+	}
+	if want.AuthDeviceEnc != "" && b.AuthDeviceEnc != want.AuthDeviceEnc {
+		return false
+	}
+	return true
+}
+
+func (s *Service) dropPending(ctx context.Context, want syncBinding) {
+	// Only drop this exact authorization attempt, even when the request was cancelled: the owner may have started a newer one.
 	_, _ = s.change(context.WithoutCancel(ctx), func(st *syncState) error {
-		if b := st.binding(key); b != nil && (state == "" || b.AuthState == state) {
-			st.deleteBinding(key)
+		if b := st.binding(want.Key); pendingMatch(b, want) {
+			st.deleteBinding(want.Key)
 		}
 		return nil
 	})
@@ -350,38 +363,44 @@ func (s *Service) callbackWithPurpose(ctx context.Context, state, code string) (
 	if ua == nil {
 		return "", errUnavailable
 	}
-	st, err := s.load(ctx)
-	if err != nil {
-		return "", err
-	}
-	p := findPtr(st.bindings, func(b *syncBinding) bool {
-		return b.pending() && b.AuthState != "" && subtle.ConstantTimeCompare([]byte(b.AuthState), []byte(state)) == 1
+	// Atomically claim and remove the single-use pending state before exchanging the code so concurrent callbacks
+	// cannot replay the same state, failed adoptions cannot reopen it, and a newer authorization started while
+	// Exchange is in flight is never deleted when this callback finishes.
+	var claimed syncBinding
+	st, err := s.change(ctx, func(st *syncState) error {
+		p := findPtr(st.bindings, func(b *syncBinding) bool {
+			return b.pending() && b.AuthState != "" && subtle.ConstantTimeCompare([]byte(b.AuthState), []byte(state)) == 1
+		})
+		if p == nil || !s.clock().Before(p.AuthExpiresAt) {
+			return errState
+		}
+		claimed = *p
+		st.deleteBinding(p.Key)
+		return nil
 	})
-	if p == nil || !s.clock().Before(p.AuthExpiresAt) {
-		return "", errState
-	}
-	verifier, err := s.open(p.AuthVerifierEnc)
-	if err != nil {
-		return "", errState
-	}
-	app, err := s.app(ctx, &st, p.BotID)
 	if err != nil {
 		return "", err
 	}
-	tok, err := ua.Exchange(ctx, app, code, p.AuthRedirect, verifier)
+	verifier, err := s.open(claimed.AuthVerifierEnc)
 	if err != nil {
-		s.dropPendingState(ctx, p.Key, p.AuthState)
-		s.host.Logf("lark sync: %s: exchange: %v", p.BotID, err)
+		return "", errState
+	}
+	app, err := s.app(ctx, &st, claimed.BotID)
+	if err != nil {
+		return "", err
+	}
+	tok, err := ua.Exchange(ctx, app, code, claimed.AuthRedirect, verifier)
+	if err != nil {
+		s.host.Logf("lark sync: %s: exchange: %v", claimed.BotID, err)
 		return "", errExchange
 	}
-	scopedGrant := len(p.AuthScopes) > 0
-	if scopedGrant && tok.OpenID != p.AuthOwner {
+	scopedGrant := len(claimed.AuthScopes) > 0
+	if scopedGrant && tok.OpenID != claimed.AuthOwner {
 		// Someone else opened the page (it was forwarded): their grant is not the owner's, and is not kept.
-		s.dropPendingState(ctx, p.Key, p.AuthState)
 		s.host.Logf("lark sync: the calendar authorization was given by someone other than the owner; not kept")
 		return "", errExchange
 	}
-	if _, err = s.adoptAs(ctx, p.BotID, p.Key, p.Tier, app, tok, !scopedGrant); err != nil {
+	if _, err = s.adoptPending(ctx, claimed.BotID, nil, claimed.Tier, app, tok, !scopedGrant); err != nil {
 		return "", err
 	}
 	if scopedGrant {
@@ -405,15 +424,16 @@ func (s *Service) pollDevice(ctx context.Context, botID string) (connectorwire.P
 	if p == nil || p.AuthMode != modeDevice {
 		return connectorwire.Prompt{}, errState
 	}
+	claimed := *p
 	l := s.host.BotLang(ctx)
 	drop := func(key string) (connectorwire.Prompt, error) {
-		s.dropPendingState(ctx, p.Key, "")
+		s.dropPending(ctx, claimed)
 		return connectorwire.Prompt{Step: stepAuthorize, Error: i18n.T(l, key)}, nil
 	}
-	if !s.clock().Before(p.AuthExpiresAt) {
+	if !s.clock().Before(claimed.AuthExpiresAt) {
 		return drop("hub-larksync.auth_expired")
 	}
-	code, err := s.open(p.AuthDeviceEnc)
+	code, err := s.open(claimed.AuthDeviceEnc)
 	if err != nil || code == "" {
 		return drop("hub-larksync.auth_failed")
 	}
@@ -425,7 +445,7 @@ func (s *Service) pollDevice(ctx context.Context, botID string) (connectorwire.P
 	if ctx.Err() != nil {
 		return connectorwire.Prompt{}, ctx.Err()
 	}
-	again := connectorwire.Prompt{Step: stepAuthorize, Interval: p.AuthInterval}
+	again := connectorwire.Prompt{Step: stepAuthorize, Interval: claimed.AuthInterval}
 	if err != nil { // the network: asked again on the next poll
 		s.host.Logf("lark sync: %s: device poll: %v", botID, err)
 		return again, nil
@@ -434,16 +454,16 @@ func (s *Service) pollDevice(ctx context.Context, botID string) (connectorwire.P
 	case larksyncwire.DevicePending:
 		return again, nil
 	case larksyncwire.DeviceSlowDown:
-		again.Interval = p.AuthInterval + 5
+		again.Interval = claimed.AuthInterval + 5
 		_, _ = s.change(ctx, func(st *syncState) error {
-			if b := st.binding(p.Key); b != nil {
+			if b := st.binding(claimed.Key); pendingMatch(b, claimed) {
 				b.AuthInterval = again.Interval
 			}
 			return nil
 		})
 		return again, nil
 	case larksyncwire.DeviceDone:
-		name, err := s.adopt(ctx, botID, p.Key, p.Tier, app, res.Token)
+		name, err := s.adoptPending(ctx, botID, &claimed, claimed.Tier, app, res.Token, true)
 		if err != nil {
 			return connectorwire.Prompt{}, err
 		}
@@ -468,6 +488,14 @@ func (s *Service) adopt(ctx context.Context, botID, pending, tier string, app la
 // adoptAs is adopt; a binding it makes is enabled (synced daily) only when enable says so: an authorization given for
 // a meeting alone (meeting_grant.go) makes one that does not sync until the owner turns it on.
 func (s *Service) adoptAs(ctx context.Context, botID, pending, tier string, app larksyncwire.App, tok larksyncwire.Token, enable bool) (string, error) {
+	var ref *syncBinding
+	if pending != "" {
+		ref = &syncBinding{Key: pending}
+	}
+	return s.adoptPending(ctx, botID, ref, tier, app, tok, enable)
+}
+
+func (s *Service) adoptPending(ctx context.Context, botID string, pending *syncBinding, tier string, app larksyncwire.App, tok larksyncwire.Token, enable bool) (string, error) {
 	if tok.OpenID == "" || tok.AccessToken == "" || tok.RefreshToken == "" {
 		return "", errExchange
 	}
@@ -507,7 +535,13 @@ func (s *Service) adoptAs(ctx context.Context, botID, pending, tier string, app 
 		}
 		a.UnionID, a.Name = tok.UnionID, tok.Name
 		label = a.Label
-		st.deleteBinding(pending)
+		if pending != nil {
+			if pending.AuthStartedAt.IsZero() && pending.AuthMode == "" && pending.AuthState == "" && pending.AuthDeviceEnc == "" {
+				st.deleteBinding(pending.Key)
+			} else if b := st.binding(pending.Key); pendingMatch(b, *pending) {
+				st.deleteBinding(pending.Key)
+			}
+		}
 		b := st.binding(key)
 		if b == nil {
 			st.bindings = append(st.bindings, syncBinding{Key: key, BotID: botID, AccountID: accID, Enabled: enable})

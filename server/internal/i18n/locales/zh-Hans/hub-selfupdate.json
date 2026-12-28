@@ -58,7 +58,7 @@
   "push_failed_title": "Persona 服务器更新没成功",
   "push_failed_body": "{why}。这一版不会再自动装。",
   "reason_no_database": "连不上数据库",
-  "reason_machines_missing": "这些机器 2 分钟内没连回来：{machines}",
+  "reason_machines_missing": "有些连接方式下，更新前在线的电脑过了 2 分钟还没有一台连回来（{machines}）",
   "list_sep": "、",
   "push_updated_title": "Persona 服务器已更新到 {version}",
   "push_updated_body": "助手和 Agent 都空闲时自动装上的；各台电脑上的 Persona 也会换成这一版。",

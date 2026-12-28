@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/household/internal/model"
+	"github.com/nwverse/persona-extensions/extensions/household/internal/safefile"
 )
 
 // Limits of what is kept: drafts live a day and at most DraftsMost are kept (a new one pushes the oldest out); the
@@ -165,6 +165,8 @@ const Version = 1
 const (
 	fileName = "imports.json"
 	lockName = "imports.lock"
+	// maxFileBytes bounds the state file read at startup and each save.
+	maxFileBytes = 16 << 20
 )
 
 // Open is the store in dir; "" keeps it in memory. It reads nothing.
@@ -217,6 +219,9 @@ func (s *Store) Update(f func(st *State, now time.Time) error) error {
 		return err
 	}
 	raw = append(raw, '\n')
+	if len(raw) > maxFileBytes {
+		return safefile.ErrTooLarge
+	}
 	if s.dir == "" {
 		s.mem = raw
 		return nil
@@ -249,11 +254,11 @@ func (s *Store) load() (*State, error) {
 		raw = s.mem
 	} else {
 		var err error
-		raw, err = os.ReadFile(s.path())
+		raw, err = safefile.ReadFile(s.path(), maxFileBytes)
 		if errors.Is(err, fs.ErrNotExist) {
 			raw = nil
 		} else if err != nil {
-			return nil, fmt.Errorf("读不了导入草稿 %s：%w", s.path(), err)
+			return nil, fmt.Errorf("读不了导入草稿：%w", err)
 		}
 	}
 	st := &State{Version: Version, Drafts: []Draft{}, Applied: []Applied{}}
@@ -261,10 +266,10 @@ func (s *Store) load() (*State, error) {
 		return st, nil
 	}
 	if err := json.Unmarshal(raw, st); err != nil {
-		return nil, fmt.Errorf("导入草稿的文件 %s 坏了，没有读它，也不会覆盖它：%w", s.path(), err)
+		return nil, fmt.Errorf("导入草稿的文件坏了，没有读它，也不会覆盖它：%w", err)
 	}
 	if st.Version > Version {
-		return nil, fmt.Errorf("导入草稿的文件 %s 是更新版本的家庭管家写的（格式 %d），这个版本读不了，也不会覆盖它", s.path(), st.Version)
+		return nil, fmt.Errorf("导入草稿的文件是更新版本的家庭管家写的（格式 %d），这个版本读不了，也不会覆盖它", st.Version)
 	}
 	st.Version = Version
 	return st, nil
@@ -276,7 +281,7 @@ func (s *Store) stat() stamp {
 	if s.dir == "" {
 		return stamp{}
 	}
-	fi, err := os.Stat(s.path())
+	fi, err := os.Lstat(s.path())
 	if err != nil {
 		return stamp{}
 	}
@@ -286,48 +291,31 @@ func (s *Store) stat() stamp {
 // lock takes the cross-process lock of the store and returns the function that releases it.
 func (s *Store) lock() (func(), error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("准备导入草稿目录失败：%w", safefile.WithoutPath(err))
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			break
+	lockPath := filepath.Join(s.dir, lockName)
+	if info, err := os.Lstat(lockPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, safefile.ErrNotRegular
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("检查导入草稿锁失败：%w", safefile.WithoutPath(err))
 	}
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
+		return nil, fmt.Errorf("打开导入草稿锁失败：%w", safefile.WithoutPath(err))
+	}
+	if err := lockFile(f); err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("锁定导入草稿失败：%w", err)
 	}
 	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = unlockFile(f)
 		_ = f.Close()
 	}, nil
 }
 
 // writeAtomic writes data beside path and renames it over path.
-func writeAtomic(path string, data []byte) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err = tmp.Write(data); err != nil {
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+func writeAtomic(path string, data []byte) error {
+	return safefile.WriteAtomic(path, data)
 }

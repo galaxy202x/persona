@@ -15,14 +15,20 @@ All 24 scenarios are deterministic and every source reference is a repository fi
 import copy
 import importlib.util
 import json
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 DIR = ROOT / "spec" / "fixtures" / "needs-you" / "u8"
 SCHEMA_PATH = DIR / "schema.json"
 CASES_PATH = DIR / "cases.json"
+BASELINE_PATH = DIR / "known_differences_baseline.json"
+BASELINE_REL = "spec/fixtures/needs-you/u8/known_differences_baseline.json"
 README_PATH = DIR / "README.md"
 
 REQUIRED_CASES = (
@@ -750,7 +756,109 @@ def validate_case(case, errors):
                         )
 
 
-def validate_document(document, schema_validator, schema, schema_name="schema.json"):
+def known_difference_counts(document):
+    """The number of known_differences marks per client in a document."""
+    counts = {client: 0 for client in CLIENTS}
+    cases = document.get("cases", []) if isinstance(document, dict) else []
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        for mark in case.get("known_differences", []):
+            if isinstance(mark, dict) and mark.get("client") in counts:
+                counts[mark["client"]] += 1
+    return counts
+
+
+def validate_baseline(baseline):
+    errors = []
+    if not isinstance(baseline, dict):
+        return ["known_differences baseline must be an object"]
+    if set(baseline) != {"version", "by_client"}:
+        errors.append(f"known_differences baseline keys must be version and by_client, got {sorted(baseline)}")
+    if baseline.get("version") != 1:
+        errors.append(f"known_differences baseline version must be 1, got {baseline.get('version')!r}")
+    by_client = baseline.get("by_client")
+    if not isinstance(by_client, dict):
+        errors.append("known_differences baseline by_client must be an object")
+        return errors
+    if set(by_client) != set(CLIENTS):
+        missing = sorted(set(CLIENTS) - set(by_client))
+        extra = sorted(set(by_client) - set(CLIENTS))
+        if missing:
+            errors.append(f"known_differences baseline missing clients: {missing}")
+        if extra:
+            errors.append(f"known_differences baseline unknown clients: {extra}")
+    for client in CLIENTS:
+        value = by_client.get(client)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            errors.append(f"known_differences baseline {client} must be a non-negative integer, got {value!r}")
+    return errors
+
+
+def baseline_problems(document, baseline, base_baseline_value=None):
+    """The known_differences baseline only goes down: actual marks must equal the checked-in per-client baseline,
+    and the baseline must never rise against the base commit."""
+    errors = validate_baseline(baseline)
+    if errors:
+        return errors
+    actual = known_difference_counts(document)
+    stated = baseline["by_client"]
+    for client in CLIENTS:
+        if actual[client] > stated[client]:
+            errors.append(
+                f"known_differences baseline exceeded: {client} has {actual[client]} marks, "
+                f"baseline allows {stated[client]}"
+            )
+        elif actual[client] < stated[client]:
+            errors.append(
+                f"known_differences below baseline: {client} has {actual[client]} marks, baseline says "
+                f"{stated[client]}; lower the baseline in the same change"
+            )
+    if base_baseline_value is not None:
+        base_errors = validate_baseline(base_baseline_value)
+        if base_errors:
+            errors.extend(f"base {error}" for error in base_errors)
+        else:
+            base_stated = base_baseline_value["by_client"]
+            for client in CLIENTS:
+                if stated[client] > base_stated[client]:
+                    errors.append(
+                        f"known_differences baseline may only go down: {client} "
+                        f"{base_stated[client]} -> {stated[client]}"
+                    )
+    return errors
+
+
+def _git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=60)
+
+
+def base_baseline(root=ROOT):
+    """The baseline at the base commit (CI_BASE_SHA, else the merge base with origin's default branch), or None
+    when no base ref resolves or the file did not exist there. A base commit that exists but whose tree or file
+    cannot be read is an error, never treated as 'new there'."""
+    base = os.environ.get("CI_BASE_SHA", "").strip()
+    if not base:
+        for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+            merge = _git(root, "merge-base", "HEAD", ref)
+            if merge.returncode == 0:
+                base = merge.stdout.strip()
+                break
+    if not base:
+        return None
+    listed = _git(root, "ls-tree", "-z", "--full-tree", base, "--", BASELINE_REL)
+    if listed.returncode != 0:
+        raise RuntimeError(f"cannot read the tree of the base commit {base}: {listed.stderr.strip()}")
+    if not any(entry.partition("\t")[2] == BASELINE_REL for entry in listed.stdout.split("\0")):
+        return None
+    shown = _git(root, "show", f"{base}:{BASELINE_REL}")
+    if shown.returncode != 0:
+        raise RuntimeError(f"cannot read {base}:{BASELINE_REL}: {shown.stderr.strip()}")
+    return json.loads(shown.stdout)
+
+
+def validate_document(document, schema_validator, schema, schema_name="schema.json", baseline=None,
+                      base_baseline_value=None):
     errors = list(schema_validator.errors(schema, document, schema_name))
     cases = document.get("cases", []) if isinstance(document, dict) else []
     names = [case.get("name") for case in cases if isinstance(case, dict)]
@@ -761,6 +869,8 @@ def validate_document(document, schema_validator, schema, schema_name="schema.js
     for case in cases:
         if isinstance(case, dict):
             validate_case(case, errors)
+    if baseline is not None:
+        errors.extend(baseline_problems(document, baseline, base_baseline_value))
     return errors
 
 
@@ -769,6 +879,7 @@ class NeedsYouU8FixtureTests(unittest.TestCase):
     def setUpClass(cls):
         cls.schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         cls.document = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+        cls.baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
         cls.validator = ext.Validator({SCHEMA_PATH.name: cls.schema})
         cls.cases = {case["name"]: case for case in cls.document["cases"]}
 
@@ -782,6 +893,7 @@ class NeedsYouU8FixtureTests(unittest.TestCase):
         self.assertTrue(README_PATH.is_file())
         self.assertTrue(SCHEMA_PATH.is_file())
         self.assertTrue(CASES_PATH.is_file())
+        self.assertTrue(BASELINE_PATH.is_file())
 
     def test_document_matches_schema(self):
         errors = self.validator.errors(self.schema, self.document, SCHEMA_PATH.name)
@@ -795,22 +907,15 @@ class NeedsYouU8FixtureTests(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
 
     def test_every_case_replays_to_expected_contract(self):
-        errors = validate_document(self.document, self.validator, self.schema, SCHEMA_PATH.name)
+        errors = validate_document(self.document, self.validator, self.schema, SCHEMA_PATH.name,
+                                   self.baseline, base_baseline())
         self.assertEqual(errors, [])
 
     def test_known_differences_cover_client_drift_without_server(self):
-        clients = set()
-        count = 0
-        server = 0
-        for case in self.document["cases"]:
-            for mark in case.get("known_differences", []):
-                clients.add(mark["client"])
-                count += 1
-                if mark["client"] == "server":
-                    server += 1
-        self.assertEqual(count, 33)
-        self.assertEqual(server, 0)
-        self.assertEqual(clients, set(CLIENTS) - {"server"})
+        actual = known_difference_counts(self.document)
+        self.assertEqual(actual["server"], 0)
+        self.assertEqual(actual["web"], 0)
+        self.assertEqual(actual, self.baseline["by_client"])
 
     def test_all_sources_exist_and_lines_are_in_range(self):
         checked = 0
@@ -822,7 +927,7 @@ class NeedsYouU8FixtureTests(unittest.TestCase):
                 for ref in mark["source"]:
                     self.assertIsNone(check_source_ref(ref), ref)
                     checked += 1
-        self.assertEqual(checked, 155)
+        self.assertEqual(checked, 136)
 
     def state_from_events(self, events, mutate=None):
         case = copy.deepcopy(self.cases["unsupervised_failed_start_counted"])
@@ -1089,6 +1194,81 @@ class NeedsYouU8FixtureTests(unittest.TestCase):
         mark["replace"] = {"requests.r1.total_count": case["expected"]["requests"]["r1"]["total_count"]}
         errors = validate_document(document, self.validator, self.schema, SCHEMA_PATH.name)
         self.assertTrue(any("changes nothing" in error for error in errors), errors)
+
+    def test_known_differences_baseline_is_valid_and_only_goes_down(self):
+        self.assertEqual(validate_baseline(self.baseline), [])
+        self.assertEqual(baseline_problems(self.document, self.baseline, base_baseline()), [])
+
+    def test_tamper_new_known_difference_is_rejected_by_baseline(self):
+        document = self.tampered()
+        case = self.case(document, "supervised_failed_start_suppressed")
+        mark = case["known_differences"][0]
+        case["known_differences"].append(copy.deepcopy(mark))
+        errors = validate_document(document, self.validator, self.schema, SCHEMA_PATH.name,
+                                   self.baseline, None)
+        self.assertTrue(any("baseline exceeded" in error for error in errors), errors)
+
+    def test_removing_a_known_difference_requires_lowering_the_baseline(self):
+        document = self.tampered()
+        case = self.case(document, "supervised_failed_start_suppressed")
+        removed = case["known_differences"].pop(0)
+        errors = baseline_problems(document, self.baseline)
+        self.assertTrue(any("below baseline" in error for error in errors), errors)
+        lowered = copy.deepcopy(self.baseline)
+        lowered["by_client"][removed["client"]] -= 1
+        self.assertEqual(baseline_problems(document, lowered), [])
+
+    def test_baseline_cannot_rise_against_the_base_commit(self):
+        raised = copy.deepcopy(self.baseline)
+        raised["by_client"]["android"] += 1
+        errors = baseline_problems(self.document, raised, self.baseline)
+        self.assertTrue(any("may only go down" in error for error in errors), errors)
+
+    def test_tamper_known_differences_baseline_shape_is_rejected(self):
+        for mutate, word in (
+            (lambda b: b.update(version=2), "version"),
+            (lambda b: b["by_client"].pop("web"), "missing"),
+            (lambda b: b["by_client"].update(desktop=1), "unknown"),
+            (lambda b: b["by_client"].update(apple=-1), "non-negative"),
+            (lambda b: b["by_client"].update(android=True), "non-negative"),
+        ):
+            baseline = copy.deepcopy(self.baseline)
+            mutate(baseline)
+            errors = validate_baseline(baseline)
+            self.assertTrue(any(word in error for error in errors), (word, errors))
+
+
+class BaselineBaseTests(unittest.TestCase):
+    def test_base_baseline_reads_the_file_at_the_base_commit(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"CI_BASE_SHA": ""}):
+            root = Path(directory)
+
+            def git(*args):
+                subprocess.run(
+                    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", *args],
+                    cwd=root, check=True, capture_output=True, timeout=60,
+                )
+
+            git("init", "-q")
+            path = root / BASELINE_REL
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"version": 1, "by_client": {
+                "server": 0, "web": 0, "apple": 10, "android": 10, "harmony": 9,
+            }}) + "\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "base baseline")
+            base_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            path.write_text(json.dumps({"version": 1, "by_client": {
+                "server": 0, "web": 0, "apple": 10, "android": 9, "harmony": 9,
+            }}) + "\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "lower baseline")
+            os.environ["CI_BASE_SHA"] = base_sha
+            self.assertEqual(10, base_baseline(root)["by_client"]["android"])
+            os.environ["CI_BASE_SHA"] = ""
+            self.assertIsNone(base_baseline(root))
 
 
 if __name__ == "__main__":

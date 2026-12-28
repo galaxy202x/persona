@@ -75,7 +75,7 @@ export struct ExtensionPage {
     const uris = await new picker.DocumentViewPicker(host).select(options);
     const sources: ExtensionPickedFileSource[] = [];
     for (const uri of uris) {
-      const info = fileIo.statSync(uri);
+      const info = await fileIo.stat(uri);
       const size = Number.isSafeInteger(info.size) && info.size >= 0 ? info.size : 0;
       const name = this.leafName(uri) || 'file';
       sources.push({
@@ -83,19 +83,22 @@ export struct ExtensionPage {
         size: size,
         readChunk: async (offset: number, length: number): Promise<ArrayBuffer> => {
           const buffer = new ArrayBuffer(length);
-          const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+          const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
           try {
             let filled = 0;
             while (filled < length) {
               const part = new ArrayBuffer(length - filled);
-              const read = fileIo.readSync(file.fd, part, { offset: offset + filled, length: length - filled });
+              const read = await fileIo.read(file.fd, part, { offset: offset + filled, length: length - filled });
               if (read <= 0) throw new Error('upload_read_failed');
               new Uint8Array(buffer, filled, read).set(new Uint8Array(part, 0, read));
               filled += read;
             }
             return buffer;
           } finally {
-            fileIo.closeSync(file.fd);
+            try { await fileIo.close(file.fd); } catch (err) {
+              const code = err ? (err as Object as Record<string, Object>)['code'] : undefined;
+              console.warn('cleanup:ext_upload_close', typeof code === 'number' ? code : 0);
+            }
           }
         }
       });

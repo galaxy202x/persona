@@ -2,6 +2,7 @@ package shellread
 
 import (
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -71,7 +72,7 @@ func ghLongValueFlag(cmd, sub, flag string) bool {
 	switch flag {
 	case "--jq", "--template":
 		switch key {
-		case "pr diff", "workflow view", "gist list", "gist view",
+		case "pr diff", "workflow view", "auth status", "gist list", "gist view",
 			"ruleset list", "ruleset view", "ruleset check", "alias list", "extension list":
 			return false
 		default:
@@ -79,7 +80,7 @@ func ghLongValueFlag(cmd, sub, flag string) bool {
 		}
 	case "--json":
 		switch key {
-		case "pr diff", "workflow view", "gist list", "gist view",
+		case "pr diff", "workflow view", "auth status", "gist list", "gist view",
 			"project list", "project view", "project item-list", "project field-list",
 			"ruleset list", "ruleset view", "ruleset check", "alias list", "extension list":
 			return false
@@ -217,6 +218,46 @@ func safeReadonlyGHStatus(args []string) bool {
 	return true
 }
 
+func ghJqBracketCanYieldBlockedIdent(expr string, openIndex int) bool {
+	relativeClose := strings.IndexByte(expr[openIndex+1:], ']')
+	if relativeClose < 0 {
+		return false
+	}
+	closeIndex := openIndex + 1 + relativeClose
+	start := openIndex
+	for start > 0 {
+		previous := expr[start-1]
+		if !isJqIdentPart(previous) && previous != '.' && previous != '$' {
+			break
+		}
+		start--
+	}
+	end := closeIndex + 1
+	for end < len(expr) && isJqIdentPart(expr[end]) {
+		end++
+	}
+	candidate := expr[start:end]
+	for blocked := range jqBlockedIdents {
+		if matched, err := path.Match(candidate, blocked); err == nil && matched {
+			return true
+		}
+	}
+	matched, err := path.Match(candidate, "$ENV")
+	return err == nil && matched
+}
+
+func isSafeGHSubcommandJqFilterExpr(expr string) bool {
+	if !isSafeJqFilterExpr(expr) || strings.ContainsAny(expr, "*?") {
+		return false
+	}
+	for index := 0; index < len(expr); index++ {
+		if expr[index] == '[' && ghJqBracketCanYieldBlockedIdent(expr, index) {
+			return false
+		}
+	}
+	return true
+}
+
 // GitHubQuery validates the GitHub CLI subcommand and any value-consuming flags.
 func GitHubQuery(args []string) bool {
 	if len(args) == 0 {
@@ -292,9 +333,25 @@ func GitHubQuery(args []string) bool {
 			break
 		}
 		if strings.HasPrefix(a, "--") {
-			flag, _, inline := strings.Cut(a, "=")
+			flag, val, inline := strings.Cut(a, "=")
 			if flag == "--web" || flag == "--output" || flag == "--watch" || (isAuthStatus && flag == "--show-token") {
 				return false
+			}
+			if flag == "--jq" {
+				if !ghLongValueFlag(args[0], args[1], flag) {
+					return false
+				}
+				if !inline {
+					if j+1 >= len(args) {
+						return false
+					}
+					j++
+					val = args[j]
+				}
+				if !isSafeGHSubcommandJqFilterExpr(val) {
+					return false
+				}
+				continue
 			}
 			// Only advance when a following token exists: trailing flags such as
 			// `gh pr list --json` have no subsequent token to mask and list fields.
@@ -304,7 +361,7 @@ func GitHubQuery(args []string) bool {
 			continue
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			short, _, _ := strings.Cut(a[1:], "=")
+			short, eqVal, hasEq := strings.Cut(a[1:], "=")
 			for k := 0; k < len(short); k++ {
 				ch := short[k]
 				if (ch == 'w' && !isRunList) || (ch == 'o' && !isRulesetOrg) || (isAuthStatus && ch == 't') {
@@ -313,11 +370,23 @@ func GitHubQuery(args []string) bool {
 				// Stop scanning only when a short flag actually takes a value for this subcommand
 				// so boolean flags (e.g. `gh run view -e`) cannot skip a following --web/-w/--watch.
 				if strings.ContainsRune(valFlags, rune(ch)) {
-					if k == len(short)-1 && !strings.ContainsRune(a, '=') {
-						if j+1 >= len(args) {
-							return false
+					var val string
+					if k == len(short)-1 {
+						if hasEq {
+							val = eqVal
+						} else {
+							if j+1 >= len(args) {
+								return false
+							}
+							j++
+							val = args[j]
 						}
-						j++
+					} else {
+						// Inline short-flag value spans the rest of the token, including any '=' inside the expression.
+						val = a[1+k+1:]
+					}
+					if ch == 'q' && !isSafeGHSubcommandJqFilterExpr(val) {
+						return false
 					}
 					break
 				}
@@ -366,7 +435,7 @@ func apiRead(args []string) bool {
 			if err != nil || u.User != nil || u.IsAbs() && (u.Scheme != "https" || u.Host != "api.github.com" && u.Host != "github.com") {
 				return false
 			}
-			epPath := strings.TrimSuffix(strings.ToLower(strings.TrimPrefix(u.Path, "/")), "/")
+			epPath := strings.TrimSuffix(strings.ToLower(strings.TrimPrefix(path.Clean("/"+u.Path), "/")), "/")
 			if epPath == "graphql" || strings.HasSuffix(epPath, "/graphql") {
 				isGraphQL = true
 			}

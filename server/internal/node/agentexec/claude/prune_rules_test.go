@@ -307,13 +307,23 @@ func TestPruneKeepsOtherSyntheticFailures(t *testing.T) {
 }
 
 func TestPruneSyntheticTextRefusal(t *testing.T) {
-	lines := append([]string{}, cleanTurn("one")...)
-	lines = append(lines,
-		prunePrompt("u-r", "second"),
-		pruneSynthetic("e-r", ``, pruneText("API Error: opus's safeguards flagged this message")))
-	path := writePruneFile(t, lines)
-	if pruned, _, err := PruneClaudeRefusalFile(path); err != nil || !pruned {
-		t.Fatalf("the safeguard refusal was kept: pruned=%v err=%v", pruned, err)
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{"safeguards flagged", "API Error: opus's safeguards flagged this message"},
+		{"gemini prohibited content guidelines", "API Error: 400 Request blocked due to prohibited content guidelines. Please modify your input and retry."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := append([]string{}, cleanTurn("one")...)
+			lines = append(lines,
+				prunePrompt("u-r", "second"),
+				pruneSynthetic("e-r", ``, pruneText(tc.text)))
+			path := writePruneFile(t, lines)
+			if pruned, _, err := PruneClaudeRefusalFile(path); err != nil || !pruned {
+				t.Fatalf("the safeguard refusal was kept: pruned=%v err=%v", pruned, err)
+			}
+		})
 	}
 }
 

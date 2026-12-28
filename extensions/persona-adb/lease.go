@@ -255,6 +255,8 @@ type writeRun struct {
 	fingerprint string
 	text        string
 	err         error
+	panicked    bool
+	panicVal    any
 }
 
 func newWriteLedger(maxCompleted int) *writeLedger {
@@ -297,20 +299,32 @@ func (w *writeLedger) do(ctx context.Context, requestID, fingerprint string, fn 
 	w.runs[requestID] = cur
 	w.mu.Unlock()
 
+	go w.run(requestID, cur, fn)
+
+	select {
+	case <-cur.done:
+		if cur.panicked {
+			panic(cur.panicVal)
+		}
+		return cur.text, cur.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (w *writeLedger) run(requestID string, cur *writeRun, fn func() (string, error)) {
 	finished := false
 	defer func() {
 		if !finished {
+			cur.panicVal = recover()
+			cur.panicked = true
 			cur.err = errors.New("write action aborted")
-			w.recordDone(requestID)
-			close(cur.done)
 		}
+		w.recordDone(requestID)
+		close(cur.done)
 	}()
-
 	cur.text, cur.err = fn()
 	finished = true
-	w.recordDone(requestID)
-	close(cur.done)
-	return cur.text, cur.err
 }
 
 func (w *writeLedger) recordDone(requestID string) {

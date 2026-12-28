@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/acceptlanding"
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -468,10 +469,15 @@ func (s *Service) decisionNotDelivered(ctx context.Context, id string, askedAt t
 
 // handUndeliveredDecision tells task id's supervisor to pass on the owner's decision choice on round askedAt, which
 // did not reach the Agent, or was not seen to (cause: why).
-func (s *Service) handUndeliveredDecision(ctx context.Context, id string, askedAt time.Time, choice string, cause error) bool {
+func (s *Service) handUndeliveredDecision(ctx context.Context, id string, askedAt time.Time, choice string, cause error, hasImages ...bool) bool {
 	l := s.botLang(ctx)
 	g := superviseSignal{Todo: id, Kind: sigIdle, Key: supervisequeue.DecisionHandoffKey(askedAt), Handoff: true,
 		Detail: i18n.T(l, agentdelivery.HandoffText(cause), i18n.Args{"decision": clip(oneLine(choice), 200), "error": decisionNotDeliveredReason(cause, l)})}
+	if len(hasImages) > 0 && hasImages[0] {
+		g.DecisionImageAskKey = taskapp.DecisionReplyAskKey(askedAt)
+	} else if a, _ := s.storedDecisionAnswer(ctx, id, askedAt.Format(timeKeyLayout)); a != nil && a.Answer != nil && a.Answer.ImageCount > 0 {
+		g.DecisionImageAskKey = taskapp.DecisionReplyAskKey(askedAt)
+	}
 	return s.queueHandoff(ctx, g)
 }
 

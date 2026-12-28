@@ -203,6 +203,25 @@ func TestExpectedStopStaysHealthy(t *testing.T) {
 	}
 }
 
+func TestExpectedRestingWithoutResumeAtStaysHealthy(t *testing.T) {
+	now := time.Date(2030, 1, 2, 10, 0, 0, 0, time.UTC)
+	changed := now.Add(-time.Minute)
+	j := w.Job{UpdatedAt: now, ObservedState: w.StateRunning, AlertState: "healthy",
+		CursorChangedAt: &changed, StepTimeoutSec: 900, MaxRestSec: 86400, PollIntervalSec: 60}
+	for _, snap := range []w.JobSnapshot{
+		{State: w.StateResting, Expected: true},
+		{State: w.StateResting, ReasonCode: "intentional_stop"},
+	} {
+		got := Observe(j, snap)
+		if got.AlertState != "healthy" || got.ReasonCode != "intentional_stop" || got.IncidentOpenedAt != nil || got.StoppedAt != nil {
+			t.Fatalf("expected resting without ResumeAt raised an incident: %+v", got)
+		}
+		if want := now.Add(60 * time.Second); !got.NextPollAt.Equal(want) {
+			t.Fatalf("NextPollAt = %v, want %v", got.NextPollAt, want)
+		}
+	}
+}
+
 func TestRunningStalledToUnavailableKeepsTheSameEpisode(t *testing.T) {
 	now := time.Date(2030, 1, 2, 10, 0, 0, 0, time.UTC)
 	opened := now.Add(-10 * time.Minute)

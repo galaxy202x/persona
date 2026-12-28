@@ -78,6 +78,7 @@ export function startTextLookup(opts: {
   const refresh = async () => {
     if (stopped) return;
     if (!opts.features().includes(TEXT_LOOKUP_FEATURE)) {
+      generation++;
       apply(EMPTY);
       return;
     }
@@ -102,9 +103,10 @@ export function startTextLookup(opts: {
     let pending: ReturnType<typeof setTimeout> | undefined;
     let lastClick = 0;
     const clearPending = () => {
-      if (pending) clearTimeout(pending);
+      if (pending !== undefined) clearTimeout(pending);
       pending = undefined;
     };
+    signal.addEventListener("abort", clearPending, { once: true });
     doc.addEventListener("pointerdown", (event) => {
       const e = event as PointerEvent;
       if (e.detail > 1 || now() - lastClick < doubleClick) clearPending();

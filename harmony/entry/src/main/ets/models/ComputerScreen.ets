@@ -158,6 +158,7 @@ export class ComputerScreen {
   private controlRevision: number = 0;
   private keysReadyAt: number = 0;
   private inputTail: Promise<void> = Promise.resolve();
+  private inputDelayCancels: Set<() => void> = new Set();
   private frameTimer: number = -1;
   private lastFrameAt: number = 0;
   private responseTimer: number = -1;
@@ -402,6 +403,7 @@ export class ComputerScreen {
     }
     this.visible = false;
     this.attempt++;
+    this.cancelInputDelays(true);
     this.keysReadyAt = 0;
     this.keyboardInputFailed = false;
     this.loginStore = undefined;
@@ -535,6 +537,7 @@ export class ComputerScreen {
   releaseControl(): void {
     if (this.controlAllowed()) this.client?.releasePointer();
     this.controlRevision++;
+    this.cancelInputDelays(true);
     this.keyboardInputFailed = false;
     this.lease?.disable();
     this.controlling = false;
@@ -835,6 +838,29 @@ export class ComputerScreen {
 
   releasePointer(): void { if (this.controlAllowed()) this.client?.releasePointer(); }
 
+  private waitInputDelay(ms: number): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise<void>((resolve): void => {
+      let done = false;
+      const cancel = (): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.inputDelayCancels.delete(cancel);
+        resolve();
+      };
+      const timer = setTimeout(cancel, ms);
+      this.inputDelayCancels.add(cancel);
+    });
+  }
+
+  private cancelInputDelays(resetQueue: boolean): void {
+    const cancels = Array.from(this.inputDelayCancels);
+    this.inputDelayCancels.clear();
+    for (const cancel of cancels) cancel();
+    if (resetQueue) this.inputTail = Promise.resolve();
+  }
+
   private enqueueInput(write: (current: () => boolean) => Promise<boolean>): Promise<boolean> {
     if (!this.controlAllowed()) return Promise.resolve(false);
     const grant: number = this.controlRevision;
@@ -843,7 +869,7 @@ export class ComputerScreen {
     const result: Promise<boolean> = this.inputTail.then(async (): Promise<boolean> => {
       if (!current()) return false;
       const wait: number = this.keysReadyAt - Date.now();
-      if (wait > 0) await new Promise<void>((resolve): void => { setTimeout(resolve, wait); });
+      if (wait > 0) await this.waitInputDelay(wait);
       if (!current()) return false;
       const sent: boolean = await write(current).catch((): boolean => false);
       if (!sent && current()) this.keyboardInputFailed = true;
@@ -898,23 +924,27 @@ export class ComputerScreen {
 
   /** Reads remote clipboard via `/computer/clipboard` on Mac (fallback: RFB ServerCutText). */
   async readRemoteClipboard(): Promise<string> {
-    if (!this.isCurrent(this.attempt) || !this.row) return '';
+    const attempt = this.attempt;
+    if (!this.isCurrent(attempt) || !this.row) return '';
     if (!this.isLinuxDesktop && this.repository) {
       try {
         const res = await this.repository.call(machineComputerClipboardPath(this.row.id));
+        if (!this.isCurrent(attempt)) return '';
         const text = Wire.text(res, 'text');
         if (text) {
           this.clipboard = text;
           return text;
         }
       } catch (_) { /* Fallback to RFB ServerCutText below. */ }
+      if (!this.isCurrent(attempt)) return '';
     }
     return this.clipboard;
   }
 
   /** Sends text to remote clipboard (`POST /computer/clipboard` or RFB ClientCutText) and optionally pastes. */
   async writeRemoteClipboard(text: string, andPaste: boolean): Promise<boolean> {
-    if (!text || !this.isCurrent(this.attempt) || !this.row) return false;
+    const attempt = this.attempt;
+    if (!text || !this.isCurrent(attempt) || !this.row) return false;
     if (this.isLinuxDesktop) {
       if (!this.client) return false;
       if (!this.controlAllowed() && !this.grantControl()) return false;
@@ -929,6 +959,7 @@ export class ComputerScreen {
         'POST',
         JSON.stringify(Wire.payload(['text'], [text]))
       );
+      if (!this.isCurrent(attempt)) return false;
       if (!andPaste) return true;
       if (!this.controlAllowed()) return true;
       return await this.pressWithModifiers(0x76, [KEYSYM_COMMAND]);
@@ -982,7 +1013,7 @@ export class ComputerScreen {
         if (!this.client) return false;
         if (!this.client.pressKey(KEYSYM_SHIFT)) return false;
         if (wakePauseMs > 0) {
-          await new Promise<void>((resolve): void => { setTimeout(resolve, wakePauseMs); });
+          await this.waitInputDelay(wakePauseMs);
         }
         if (!current() || !this.client) return false;
         for (let at = 0; at < password.length; at += KEY_BATCH_SIZE) {
@@ -1306,6 +1337,11 @@ export class ComputerScreen {
   private fail(attempt: number, messageKey: string): void {
     if (attempt !== this.attempt) return;
     this.attempt++;
+    this.cancelInputDelays(true);
+    this.unlocking = false;
+    this.locking = false;
+    this.phoneScreenLoadingWindows = false;
+    this.phoneScreenPlacingId = '';
     this.rememberOnSuccess = undefined;
     this.savedAttempt = undefined;
     this.autoUnlockPending = false;

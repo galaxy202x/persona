@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -148,4 +149,45 @@ func TestConcurrentInitAndReadsNoRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestValidIDRejectsURLMetaCharactersAndPathInjection(t *testing.T) {
+	f := newFakeLobsters(t)
+	a := f.app()
+
+	for _, bad := range []string{
+		"story1?foo=bar",
+		"story1#frag",
+		"story1%2f..%2fadmin",
+		"..",
+		"a\\b",
+		"story 1",
+		"story.1",
+	} {
+		raw, _ := json.Marshal(map[string]string{"id": bad})
+		if _, err := a.callTool(t.Context(), "lobsters_story", raw); err == nil {
+			t.Errorf("lobsters_story accepted unsafe story ID %q", bad)
+		}
+	}
+	f.mu.Lock()
+	hits := len(f.hits)
+	f.mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("unsafe story IDs still reached upstream server (%d requests)", hits)
+	}
+}
+
+func TestCanceledRequestReturnsContextCanceledAndPreservesStatus(t *testing.T) {
+	f := newFakeLobsters(t)
+	a := f.app()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := a.callTool(ctx, "lobsters_stories", json.RawMessage(`{"filter":"hot"}`))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled callTool err = %v, want context.Canceled", err)
+	}
+	if st := a.status(); st["state"] != "ok" || st["error"] != nil {
+		t.Fatalf("canceled request corrupted connector status: %+v", st)
+	}
 }

@@ -3,6 +3,7 @@ import { decisionLaterKey, directUserInteraction, hasOwnWait, openSupervisorNeed
 import { decisionKey } from "./decision-pager";
 import { activeDecisionLater, coreAgentAsks, heldForBriefing, isClosedForHistory, openAsk } from "./todos";
 import { hubNeedsYou, hubNeedsYouSection, ownerDeliveryApproval } from "./todo-triage";
+import { rolePipelineDockOwnsCount, rolePipelineNeedsOwner } from "./role-pipeline-attention";
 import type { Interaction } from "./types";
 
 export { directUserInteraction };
@@ -58,7 +59,11 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
         item.todo.view?.reason === "owner_decides"
       );
       const quietOwnerAsk = Boolean(item.todo.quiet && hubNeedsYouSection(item.todo) === true && quietOwnerDecision);
-      const projectedWait = !item.approvalElsewhere && !briefing && (hub === true || quietOwnerAsk);
+      // A cardless role_pipeline owner action is one owner request on its scope surface (U8-CONSERVATION); the dock
+      // owns only a pipeline with no scope home, and a live card already represents the same task once.
+      const pipelineOwner = !item.approvalElsewhere && !briefing && !item.todo.quiet && !ownerActionDeferred &&
+        rolePipelineNeedsOwner(item.todo) && !rolePipelineDockOwnsCount(item.todo, item.asks.some(directUserInteraction));
+      const projectedWait = !item.approvalElsewhere && !briefing && (hub === true || quietOwnerAsk || pipelineOwner);
       const allowsLiveCard = hub !== undefined || (item.status !== "failed" &&
         (item.status !== "not_started" || item.todo.view !== undefined || item.todo.phase !== undefined || openSupervisorNeedsUser(item.todo)));
       // During a briefing hold only live direct cards count. Apply this after filtering routine permissions.
@@ -66,7 +71,7 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
         ? item.asks.filter((ix) => hubTaskInteraction(item.todo, ix))
         : item.asks.filter(directUserInteraction);
       const steps = item.steps && directUserWaiting(item.steps, deferred).filter((step) => step.kind === "task");
-      const ownWait = delivery || (projectedWait && (!steps || hasOwnWait({ ...item, asks }))) ||
+      const ownWait = delivery || (projectedWait && (!steps || hasOwnWait({ ...item, asks }) || (pipelineOwner && !asks.length))) ||
         (!item.approvalElsewhere && !briefing && hub === undefined && ownerDecision(item, ownerActionDeferred));
       if (steps?.length || ownWait || asks.length) {
         out.push({ ...item, asks, ...(steps && { steps }), ...(ownerActionDeferred && { decisionDeferred: true }) });
@@ -124,8 +129,3 @@ export function takeDirectWaitingRequest(conversation: string): boolean {
   return true;
 }
 
-/** Opens the In progress tray over this conversation's composer (the Today card's "N tasks in progress", S16): the one
- *  way to the list of running work. */
-export function requestRunningTray(conversation: string): void {
-  window.dispatchEvent(new CustomEvent("persona:task-running", { detail: conversation }));
-}

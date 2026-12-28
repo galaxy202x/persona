@@ -385,6 +385,18 @@ func TestFormatAsyncPendingMessageSendJSONAndOptionHelpers(t *testing.T) {
 	if IsBotGroupRuleDefault(true, inviteOpts, proto.SenderKey("larkcli:bot_invite"), "oc_team") {
 		t.Fatal("IsBotGroupRuleDefault must return false for bot_invite")
 	}
+
+	// With allowUserSender=true (assistant.outbound_user_confirm=false), a unique enabled user option
+	// is admitted under autonomous delivery, while bot_invite, disabled, duplicate, and unknown remain blocked.
+	if got, err := ResolveMessageSendOptionForApprovalWithUserSender(typedOpts, "", proto.SenderKey("larkcli:user"), true, true, errInvalid); err != nil || got == nil || got.Key != proto.SenderKey("larkcli:user") {
+		t.Fatalf("autonomous user with allowUserSender=true = (%+v, %v), want larkcli:user", got, err)
+	}
+	if _, err := ResolveMessageSendOptionForApprovalWithUserSender(inviteOpts, "", proto.SenderKey("larkcli:bot_invite"), true, true, errInvalid); !errors.Is(err, errInvalid) {
+		t.Fatalf("autonomous bot_invite with allowUserSender=true must still be rejected, got %v", err)
+	}
+	if _, err := ResolveMessageSendOptionForApprovalWithUserSender(dupOpts, "", proto.SenderKey("larkcli:bot"), true, true, errInvalid); !errors.Is(err, errInvalid) {
+		t.Fatalf("autonomous duplicate key with allowUserSender=true must still be rejected, got %v", err)
+	}
 }
 
 func TestFormatPreSendWarningsHintSanitizationBoundsAndLocales(t *testing.T) {

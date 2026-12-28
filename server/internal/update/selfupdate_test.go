@@ -339,11 +339,13 @@ func TestWatchLeavesAnUpdateConfirmedAtTheDeadline(t *testing.T) {
 			dir := t.TempDir()
 			pending := PendingPath(dir)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				os.Remove(pending) // the new version confirms (hub/updateprogram Confirm)
+				if err := ClaimConfirmation(dir); err != nil {
+					t.Errorf("confirm at deadline: %v", err)
+				}
 				tc.answer(w, r)
 			}))
 			defer srv.Close()
-			p := Pending{FromBuild: 202611021500, ToBuild: 202611021700, ToVersion: "v2", FromVersion: "v1", HealthURL: srv.URL}
+			p := Pending{FromBuild: 202611021500, ToBuild: 202611021700, ToVersion: "v2", FromVersion: "v1", HealthURL: srv.URL, InstallComplete: true}
 			if err := Save(pending, p); err != nil {
 				t.Fatal(err)
 			}
@@ -354,6 +356,9 @@ func TestWatchLeavesAnUpdateConfirmedAtTheDeadline(t *testing.T) {
 				func() error { restored = true; return nil }, func() error { restarted = true; return nil })
 			if err != nil || restored || restarted {
 				t.Fatalf("went back on a confirmed update: %v, restored %v, restarted %v", err, restored, restarted)
+			}
+			if !OwnsAdoption(dir, p) {
+				t.Fatal("the watchdog lost the confirmation's finishing record")
 			}
 			if _, err := os.Stat(RolledBackPath(dir)); !os.IsNotExist(err) {
 				t.Fatal("wrote down a rollback that did not happen")

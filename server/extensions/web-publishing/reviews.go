@@ -31,19 +31,21 @@ type reviewShareSummary struct {
 }
 
 type reviewShareComment struct {
-	ID               string  `json:"id"`
-	ParentID         *string `json:"parent_id,omitempty"`
-	SectionKey       string  `json:"section_key"`
-	SectionLabel     string  `json:"section_label,omitempty"`
-	AuthorName       string  `json:"author_name"`
-	AuthorRole       string  `json:"author_role,omitempty"`
-	Visibility       string  `json:"visibility,omitempty"`
-	InviteLabel      string  `json:"invite_label,omitempty"`
-	QuoteText        string  `json:"quote_text,omitempty"`
-	QuoteStart       *int    `json:"quote_start,omitempty"`
-	QuoteEnd         *int    `json:"quote_end,omitempty"`
-	ResolutionStatus string  `json:"resolution_status,omitempty"`
-	ResolutionNote   string  `json:"resolution_note,omitempty"`
+	ID               string    `json:"id"`
+	ParentID         *string   `json:"parent_id,omitempty"`
+	SectionKey       string    `json:"section_key"`
+	SectionLabel     string    `json:"section_label,omitempty"`
+	AuthorName       string    `json:"author_name"`
+	AuthorRole       string    `json:"author_role,omitempty"`
+	Visibility       string    `json:"visibility,omitempty"`
+	InviteLabel      string    `json:"invite_label,omitempty"`
+	QuoteText        string    `json:"quote_text,omitempty"`
+	QuoteStart       *int      `json:"quote_start,omitempty"`
+	QuoteEnd         *int      `json:"quote_end,omitempty"`
+	ResolutionStatus string    `json:"resolution_status,omitempty"`
+	ResolutionNote   string    `json:"resolution_note,omitempty"`
+	ResolvedBy       string    `json:"resolved_by,omitempty"`
+	ResolvedAt       time.Time `json:"resolved_at,omitzero"`
 
 	ResolvedInSnapshotID string    `json:"resolved_in_snapshot_id,omitempty"`
 	Body                 string    `json:"body"`
@@ -53,6 +55,7 @@ type reviewShareComment struct {
 type reviewShareCommentEvent struct {
 	ID        string `json:"id"`
 	CommentID string `json:"comment_id"`
+	ActorRole string `json:"actor_role,omitempty"`
 
 	ActorName     string    `json:"actor_name"`
 	EventKind     string    `json:"event_kind"`
@@ -221,8 +224,14 @@ func formatReviewCommentsGet(res reviewsGetResult, includeComments bool) string 
 			b.WriteByte('\n')
 		}
 		fmt.Fprintf(&b, "    body: %s\n", quoteUntrusted(c.Body))
-		if c.ResolutionNote != "" || c.ResolvedInSnapshotID != "" {
+		if c.ResolutionNote != "" || c.ResolvedInSnapshotID != "" || c.ResolvedBy != "" || !c.ResolvedAt.IsZero() {
 			fmt.Fprintf(&b, "    resolution_note: %s", quoteUntrusted(c.ResolutionNote))
+			if c.ResolvedBy != "" {
+				fmt.Fprintf(&b, " | resolved_by: %s", quoteUntrusted(c.ResolvedBy))
+			}
+			if !c.ResolvedAt.IsZero() {
+				fmt.Fprintf(&b, " | resolved_at: %s", c.ResolvedAt.UTC().Format(time.RFC3339))
+			}
 			if c.ResolvedInSnapshotID != "" {
 				fmt.Fprintf(&b, " | resolved_in_snapshot: %s", safeReviewScalar(c.ResolvedInSnapshotID))
 			}
@@ -232,11 +241,11 @@ func formatReviewCommentsGet(res reviewsGetResult, includeComments bool) string 
 	if len(res.Events) > 0 {
 		fmt.Fprintf(&b, "events (%d):\n", len(res.Events))
 		for _, ev := range res.Events {
-			fmt.Fprintf(&b, "  - comment_id: %s | kind: %s | actor: %s",
-				safeReviewScalar(ev.CommentID),
-				safeReviewScalar(ev.EventKind),
-				quoteUntrusted(ev.ActorName),
-			)
+			fmt.Fprintf(&b, "  - comment_id: %s | kind: %s", safeReviewScalar(ev.CommentID), safeReviewScalar(ev.EventKind))
+			if ev.ActorRole != "" {
+				fmt.Fprintf(&b, " | actor_role: %s", safeReviewScalar(ev.ActorRole))
+			}
+			fmt.Fprintf(&b, " | actor: %s", quoteUntrusted(ev.ActorName))
 			if ev.FromStatus != "" || ev.ToStatus != "" {
 				fmt.Fprintf(&b, " | transition: %s -> %s", safeReviewScalar(ev.FromStatus), safeReviewScalar(ev.ToStatus))
 			}

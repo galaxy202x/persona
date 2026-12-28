@@ -41,7 +41,7 @@ func (h *Manager) InspectClaimedMigrationTarget(ctx context.Context, contract mo
 		return out, fmt.Errorf("claimed module %s is not installed", contract.ID)
 	}
 	out.Problem = p.Problem
-	out.Official = officialPackage(p.Record, h.signedMarketSpec(ctx))
+	out.Official = h.installedOfficialPackage(ctx, p.Record)
 	out.Signed = out.Official
 	out.Remote = p.Record.Remote != nil
 	out.ConverterSupported = p.Full.Runtime.SpeaksRPC()

@@ -99,7 +99,7 @@ func TestOKRRollupBreakpointsAreCappedForRecordSize(t *testing.T) {
 		})
 	}
 
-	state, err := store.reconcileSeries(snapshot, series, observations, nil, now)
+	state, err := store.reconcileSeries(snapshot, series, observations, now)
 	if err != nil {
 		t.Fatal(err)
 	}

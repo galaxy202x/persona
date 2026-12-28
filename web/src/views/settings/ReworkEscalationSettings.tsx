@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import {
   DEFAULT_LADDER,
@@ -37,36 +37,65 @@ export function ReworkEscalationSettings({
   saving?: boolean;
   onSave: (wire: Record<string, unknown>) => Promise<void> | void;
 }) {
-  const [cfg, setCfg] = useState<ReworkEscalationConfig>(() => parseConfig(raw));
+  const parsedRaw = useMemo(() => parseConfig(raw), [raw]);
+  const baselineKey = useMemo(() => JSON.stringify(toWire(parsedRaw)), [parsedRaw]);
+  const [renderedBaseline, setRenderedBaseline] = useState(baselineKey);
+  const [cfg, setCfg] = useState<ReworkEscalationConfig>(() => parsedRaw);
   const [savedTick, setSavedTick] = useState(0);
-  const wire = useMemo(() => toWire(cfg), [cfg]);
-  const dirty = JSON.stringify(wire) !== JSON.stringify(toWire(parseConfig(raw)));
+  if (renderedBaseline !== baselineKey) {
+    setRenderedBaseline(baselineKey);
+    setCfg(parsedRaw);
+  }
+  const activeCfg = renderedBaseline === baselineKey ? cfg : parsedRaw;
+  const mountedRef = useRef(false);
+  const submittingRef = useRef(false);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const wire = useMemo(() => toWire(activeCfg), [activeCfg]);
+  const dirty = JSON.stringify(wire) !== baselineKey;
 
   const set = (patch: Partial<ReworkEscalationConfig>) => setCfg((c) => ({ ...c, ...patch }));
 
   const toggleKind = (kind: string, on: boolean) =>
     set({
       excluded_kinds: on
-        ? ([...cfg.excluded_kinds, kind] as ReworkEscalationConfig["excluded_kinds"])
-        : cfg.excluded_kinds.filter((k) => k !== kind),
+        ? ([...activeCfg.excluded_kinds, kind] as ReworkEscalationConfig["excluded_kinds"])
+        : activeCfg.excluded_kinds.filter((k) => k !== kind),
     });
 
   const setCell = (tier: string, index: number, action: LadderAction) => {
-    const ladder = ladderFor(cfg, tier).slice();
+    const ladder = ladderFor(activeCfg, tier).slice();
     ladder[index] = action;
-    set({ ladders: { ...cfg.ladders, [tier]: ladder } });
+    set({ ladders: { ...activeCfg.ladders, [tier]: ladder } });
   };
 
   const addCell = (tier: string) => {
-    const ladder = ladderFor(cfg, tier).slice();
+    const ladder = ladderFor(activeCfg, tier).slice();
     if (ladder.length < 10) ladder.push("stay");
-    set({ ladders: { ...cfg.ladders, [tier]: ladder } });
+    set({ ladders: { ...activeCfg.ladders, [tier]: ladder } });
   };
 
   const removeCell = (tier: string, index: number) => {
-    const ladder = ladderFor(cfg, tier).slice();
+    const ladder = ladderFor(activeCfg, tier).slice();
     ladder.splice(index, 1);
-    set({ ladders: { ...cfg.ladders, [tier]: ladder } });
+    set({ ladders: { ...activeCfg.ladders, [tier]: ladder } });
+  };
+
+  const submitSave = async () => {
+    if (disabled || saving || !dirty || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      await onSave(wire);
+      if (mountedRef.current) setSavedTick((n) => n + 1);
+    } catch {
+      // The host owns the failure toast; keep the dirty state and the check hidden.
+    } finally {
+      submittingRef.current = false;
+    }
   };
 
   return (
@@ -79,18 +108,18 @@ export function ReworkEscalationSettings({
           </p>
         </div>
         <Switch
-          on={cfg.enabled}
+          on={activeCfg.enabled}
           disabled={disabled || saving}
           label={t("settings-assistantsettings.rework_escalation")}
           onChange={(on) => set({ enabled: on })}
         />
       </div>
 
-      {cfg.enabled ? (
+      {activeCfg.enabled ? (
         <>
           <div className="flex items-center gap-2 text-xs text-ink">
             <Switch
-              on={cfg.idle_failure}
+              on={activeCfg.idle_failure}
               disabled={disabled || saving}
               label={t("settings-assistantsettings.rework_escalation_idle")}
               onChange={(on) => set({ idle_failure: on })}
@@ -106,7 +135,7 @@ export function ReworkEscalationSettings({
               <input
                 type="radio"
                 name="rework-top"
-                checked={cfg.top_action === "retry_top"}
+                checked={activeCfg.top_action === "retry_top"}
                 disabled={disabled || saving}
                 onChange={() => set({ top_action: "retry_top" })}
               />
@@ -116,7 +145,7 @@ export function ReworkEscalationSettings({
               <input
                 type="radio"
                 name="rework-top"
-                checked={cfg.top_action === "owner"}
+                checked={activeCfg.top_action === "owner"}
                 disabled={disabled || saving}
                 onChange={() => set({ top_action: "owner" })}
               />
@@ -132,7 +161,7 @@ export function ReworkEscalationSettings({
               <label key={kind} className="flex items-center gap-2 text-xs text-ink">
                 <input
                   type="checkbox"
-                  checked={cfg.excluded_kinds.includes(kind)}
+                  checked={activeCfg.excluded_kinds.includes(kind)}
                   disabled={disabled || saving}
                   onChange={(e) => toggleKind(kind, e.target.checked)}
                 />
@@ -146,7 +175,7 @@ export function ReworkEscalationSettings({
               {t("settings-assistantsettings.rework_escalation_ladder")}
             </legend>
             {LADDER_TIERS.map((tier) => {
-              const ladder = ladderFor(cfg, tier);
+              const ladder = ladderFor(activeCfg, tier);
               const isDefault = ladder.join("|") === DEFAULT_LADDER.join("|");
               return (
                 <div key={tier} className="rounded-control border border-line p-2.5">
@@ -160,7 +189,7 @@ export function ReworkEscalationSettings({
                           size="sm"
                           tone="quiet"
                           disabled={disabled || saving}
-                          onClick={() => set({ ladders: { ...cfg.ladders, [tier]: [...DEFAULT_LADDER] } })}
+                          onClick={() => set({ ladders: { ...activeCfg.ladders, [tier]: [...DEFAULT_LADDER] } })}
                         >
                           reset
                         </Button>
@@ -203,25 +232,20 @@ export function ReworkEscalationSettings({
               );
             })}
           </fieldset>
-
-          <div className="flex items-center gap-3">
-            <Button
-              tone="primary"
-              disabled={disabled || saving || !dirty}
-              onClick={async () => {
-                try {
-                  await onSave(wire);
-                  setSavedTick((n) => n + 1);
-                } catch {
-                  // The host owns the failure toast; keep the dirty state and the check hidden.
-                }
-              }}
-            >
-              {t("common.save")}
-            </Button>
-            {savedTick > 0 && !dirty && <span className="text-xs text-ok">✓</span>}
-          </div>
         </>
+      ) : null}
+
+      {activeCfg.enabled || dirty || savedTick > 0 ? (
+        <div className="flex items-center gap-3">
+          <Button
+            tone="primary"
+            disabled={disabled || saving || !dirty}
+            onClick={() => void submitSave()}
+          >
+            {t("common.save")}
+          </Button>
+          {savedTick > 0 && !dirty && <span className="text-xs text-ok">✓</span>}
+        </div>
       ) : null}
     </div>
   );

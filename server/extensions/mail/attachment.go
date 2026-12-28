@@ -160,6 +160,12 @@ func attachmentIndex(id string) (int, error) {
 // of the call. The historical digest identifies a part, never an account.
 // Resolve and authorize the requested mailbox before using that digest.
 func (s *IMAP) ReadAttachment(ctx context.Context, accountID string, uid uint32, mailbox, id string, limit int64, read func(Attachment, io.ReadSeeker) error) (Attachment, error) {
+	return s.ReadAttachmentWithValidity(ctx, accountID, uid, mailbox, 0, id, limit, read)
+}
+
+// ReadAttachmentWithValidity is ReadAttachment that optionally checks the
+// selected mailbox's UIDVALIDITY when validity is non-zero.
+func (s *IMAP) ReadAttachmentWithValidity(ctx context.Context, accountID string, uid uint32, mailbox string, validity uint32, id string, limit int64, read func(Attachment, io.ReadSeeker) error) (Attachment, error) {
 	if uid == 0 {
 		return Attachment{}, errors.New("invalid uid")
 	}
@@ -198,8 +204,12 @@ func (s *IMAP) ReadAttachment(ctx context.Context, accountID string, uid uint32,
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		if _, err := c.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-			return err
+		sel, err := c.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+		if err != nil {
+			return FailedAt("select "+mailbox, err)
+		}
+		if validity != 0 && sel.UIDValidity != validity {
+			return FailedAt("select "+mailbox, &UIDValidityError{Mailbox: mailbox, Expected: validity, Actual: sel.UIDValidity})
 		}
 		dst := &cappedSpool{file: file, left: limit}
 		part, err := fetchPart(c, imap.UID(uid), index, dst)
@@ -285,8 +295,14 @@ func spoolPart(raw io.Reader, index int, dst io.Writer) (Attachment, error) {
 
 // FetchAttachment is the bounded in-memory form for mail_save_attachment.
 func (s *IMAP) FetchAttachment(ctx context.Context, accountID string, uid uint32, mailbox, id string, limit int64) (Attachment, []byte, error) {
+	return s.FetchAttachmentWithValidity(ctx, accountID, uid, mailbox, 0, id, limit)
+}
+
+// FetchAttachmentWithValidity is FetchAttachment that optionally checks the
+// selected mailbox's UIDVALIDITY when validity is non-zero.
+func (s *IMAP) FetchAttachmentWithValidity(ctx context.Context, accountID string, uid uint32, mailbox string, validity uint32, id string, limit int64) (Attachment, []byte, error) {
 	var data []byte
-	meta, err := s.ReadAttachment(ctx, accountID, uid, mailbox, id, limit, func(a Attachment, r io.ReadSeeker) error {
+	meta, err := s.ReadAttachmentWithValidity(ctx, accountID, uid, mailbox, validity, id, limit, func(a Attachment, r io.ReadSeeker) error {
 		b, err := io.ReadAll(io.LimitReader(r, a.Size+1))
 		if err != nil {
 			return err

@@ -20,10 +20,16 @@ import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { shortDuration } from "../../lib/format-duration";
 import type { UndeliveredMessage } from "../../lib/types";
-import { deliverySummary, keptBubble, secondsLeft } from "../../lib/undelivered";
+import { deliverySummary, keptBubble } from "../../lib/undelivered";
 import { deleteUndelivered, retryUndelivered, stopBackgroundTasksAndSend } from "../../lib/undelivered-actions";
 import { toast } from "../../ui/atoms";
 import { UserBubble } from "./SegmentView";
+
+/** Whole seconds left until `deadline` (0 once past; undefined without one). */
+export function secondsLeft(deadline: string | undefined, now: number): number | undefined {
+  const at = deadline ? Date.parse(deadline) : NaN;
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
+}
 
 /** The clock a countdown draws with: ticks every `every` ms (each second by default) while `on`. */
 function useNow(on: boolean, every = 1000): number {

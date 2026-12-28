@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 )
@@ -51,6 +52,9 @@ type Resident struct {
 	// observe the same pending questions. Its zero value is ready; New builds
 	// one explicitly for the shared kernel.
 	activeAsks hooks.ActiveAsks
+
+	// keptAnswers has the approvals of owners that Codex has not confirmed yet, across Node generations.
+	keptAnswers codexask.KeptAnswers
 
 	// metricsEpoch issues a process-monotonic connection epoch for node metrics samples.
 	metricsEpoch atomic.Uint64
@@ -110,6 +114,14 @@ func (r *Resident) ActiveAsks() *hooks.ActiveAsks {
 		return &hooks.ActiveAsks{}
 	}
 	return &r.activeAsks
+}
+
+// KeptAnswers returns the process-long answers that Codex has not confirmed yet; an empty table for a nil kernel.
+func (r *Resident) KeptAnswers() *codexask.KeptAnswers {
+	if r == nil {
+		return &codexask.KeptAnswers{}
+	}
+	return &r.keptAnswers
 }
 
 // NextMetricsEpoch advances and returns the process-monotonic connection epoch for metrics samples.

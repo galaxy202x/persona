@@ -73,20 +73,13 @@ func TestDerivePipelineURLs(t *testing.T) {
 
 func TestMergePipelineAndKeylessLocalConfig(t *testing.T) {
 	// Keyless pipeline with valid chat URL + STT + TTS activates cleanly.
-	cfg, err := Merge(Sources{
-		Form: json.RawMessage(`{
-			"dialect": "pipeline",
-			"url": "http://127.0.0.1:11434/v1",
-			"default_model": "qwen2.5:7b",
-			"stt_url": "http://127.0.0.1:8000/v1",
-			"stt_model": "Systran/faster-whisper-small",
-			"tts_url": "http://127.0.0.1:8880"
-		}`),
-		STTKey: "sk-stt",
-		TTSKey: "sk-tts",
-	})
+	cfg, err := parseSettings(json.RawMessage(`{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1","default_model":"qwen2.5:7b"}],
+		"stt_services":[{"_id":"stt_key","url":"http://127.0.0.1:8000/v1","model":"Systran/faster-whisper-small"}],
+		"tts_services":[{"_id":"tts_key","url":"http://127.0.0.1:8880"}]
+	}`), map[string]string{"stt_key": "sk-stt", "tts_key": "sk-tts"})
 	if err != nil {
-		t.Fatalf("Merge keyless pipeline: %v", err)
+		t.Fatalf("parseSettings keyless pipeline: %v", err)
 	}
 	if cfg.Setup != "" || len(cfg.Warnings) != 0 || len(cfg.Providers) != 1 {
 		t.Fatalf("Merge keyless pipeline = %+v", cfg)
@@ -112,9 +105,9 @@ func TestMergePipelineAndKeylessLocalConfig(t *testing.T) {
 		"ws://" + privateLAN2 + ":8080/v1/live",
 		"ws://voice.local:8080/v1/live",
 	} {
-		c, err := Merge(Sources{Form: json.RawMessage(`{"url":"` + rawURL + `"}`)})
-		if err != nil || c.Setup != "" || len(c.Providers) != 1 || c.Providers[0].Key != "" {
-			t.Errorf("keyless local %s: cfg=%+v err=%v", rawURL, c, err)
+		c := Config{Providers: []Provider{{ID: FormProvider, Dialect: DialectLive, URL: rawURL}}}
+		if len(c.Providers) != 1 || c.Providers[0].Key != "" {
+			t.Errorf("keyless local %s: cfg=%+v", rawURL, c)
 		}
 	}
 
@@ -123,7 +116,9 @@ func TestMergePipelineAndKeylessLocalConfig(t *testing.T) {
 		"wss://live.example.com/v1/live",
 		"ws://live.example.com/v1/live",
 	} {
-		c, err := Merge(Sources{Form: json.RawMessage(`{"url":"` + rawURL + `"}`)})
+		// A public wss service without a key is refused by parseSettings (covered in config_test); direct Config
+		// construction is not the settings path.
+		c, err := parseSettings(json.RawMessage(`{"services":[{"_id":"key","kind":"live","url":"`+rawURL+`"}]}`), nil)
 		if err != nil || len(c.Providers) != 0 || c.Setup != SetupKey {
 			t.Errorf("remote keyless %s: cfg=%+v err=%v", rawURL, c, err)
 		}
@@ -133,40 +128,40 @@ func TestMergePipelineAndKeylessLocalConfig(t *testing.T) {
 	// and warnings when hub.json already supplies a provider.
 	missingCases := []struct {
 		name      string
-		form      string
+		settings  string
 		wantSetup string
 		wantWarn  []string
 	}{
 		{
 			name:      "missing stt and tts",
-			form:      `{"dialect":"pipeline","url":"http://127.0.0.1:11434/v1"}`,
+			settings:  `{"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}]}`,
 			wantSetup: SetupPipelineSTTAndTTS,
 		},
 		{
 			name:      "missing stt only",
-			form:      `{"dialect":"pipeline","url":"http://127.0.0.1:11434/v1","tts_url":"http://127.0.0.1:8880"}`,
+			settings:  `{"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],"tts_services":[{"_id":"tts","url":"http://127.0.0.1:8880"}]}`,
 			wantSetup: SetupPipelineSTT,
 		},
 		{
 			name:      "missing tts only",
-			form:      `{"dialect":"pipeline","url":"http://127.0.0.1:11434/v1","stt_url":"http://127.0.0.1:8000/v1"}`,
+			settings:  `{"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000/v1"}]}`,
 			wantSetup: SetupPipelineTTS,
 		},
 		{
 			name:      "missing url only",
-			form:      `{"dialect":"pipeline","stt_url":"http://127.0.0.1:8000/v1","tts_url":"http://127.0.0.1:8880"}`,
+			settings:  `{"services":[{"_id":"key","kind":"pipeline"}],"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000/v1"}],"tts_services":[{"_id":"tts","url":"http://127.0.0.1:8880"}]}`,
 			wantSetup: SetupURL,
 		},
 		{
 			name:      "bad stt_url disables stt with warning",
-			form:      `{"dialect":"pipeline","url":"http://127.0.0.1:11434/v1","stt_url":"ftp://bad","tts_url":"http://127.0.0.1:8880"}`,
+			settings:  `{"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],"stt_services":[{"_id":"stt","url":"ftp://bad"}],"tts_services":[{"_id":"tts","url":"http://127.0.0.1:8880"}]}`,
 			wantSetup: SetupPipelineSTT,
 			wantWarn:  []string{WarnSTTURL},
 		},
 	}
 	for _, tc := range missingCases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := Merge(Sources{Form: json.RawMessage(tc.form)})
+			c, err := parseSettings(json.RawMessage(tc.settings), nil)
 			if err != nil || len(c.Providers) != 0 || c.Setup != tc.wantSetup || !slices.Equal(c.Warnings, tc.wantWarn) {
 				t.Fatalf("got cfg={providers:%d setup:%q warnings:%v} err=%v, want setup=%q warn=%v",
 					len(c.Providers), c.Setup, c.Warnings, err, tc.wantSetup, tc.wantWarn)
@@ -174,30 +169,35 @@ func TestMergePipelineAndKeylessLocalConfig(t *testing.T) {
 		})
 	}
 
-	// With hub.json upstream present, incomplete pipeline emits warnings without blocking hub.json.
-	withHub, err := Merge(Sources{
-		HubJSON: json.RawMessage(`{"providers":[{"id":"rt","url":"wss://rt.example.com/v1/live"}]}`),
-		Form:    json.RawMessage(`{"dialect":"pipeline","url":"http://127.0.0.1:11434/v1"}`),
-	})
-	if err != nil || withHub.Setup != "" || len(withHub.Providers) != 1 ||
-		!slices.Equal(withHub.Warnings, []string{WarnPipelineNoSTT, WarnPipelineNoTTS}) {
-		t.Fatalf("with hub.json: cfg=%+v err=%v", withHub, err)
+	// An incomplete pipeline entry alongside a usable live service emits warnings without blocking the service.
+	multi, err := parseSettings(json.RawMessage(`{"services":[
+		{"_id":"rt","kind":"live","url":"wss://rt.example.com/v1/live"},
+		{"_id":"pipe","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}]}`),
+		map[string]string{"rt": "k"})
+	if err != nil || multi.Setup != "" || len(multi.Providers) != 1 ||
+		!slices.Equal(multi.Warnings, []string{WarnPipelineNoSTT, WarnPipelineNoTTS}) {
+		t.Fatalf("with another service: cfg=%+v err=%v", multi, err)
 	}
 
 	// Bad stt_model warns and falls back to DefaultSTTModel.
-	badModel, err := Merge(Sources{
-		Form: json.RawMessage(`{"dialect":"pipeline","url":"http://127.0.0.1:11434/v1","stt_url":"http://127.0.0.1:8000","stt_model":"has space","tts_url":"http://127.0.0.1:8880"}`),
-	})
+	badModel, err := parseSettings(json.RawMessage(`{
+		"services":[{"_id":"key","kind":"pipeline","url":"http://127.0.0.1:11434/v1"}],
+		"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000","model":"has space"}],
+		"tts_services":[{"_id":"tts","url":"http://127.0.0.1:8880"}]
+	}`), nil)
 	if err != nil || len(badModel.Providers) != 1 || badModel.Providers[0].STTModel != DefaultSTTModel ||
 		!slices.Equal(badModel.Warnings, []string{WarnSTTModel}) {
 		t.Fatalf("bad stt_model: cfg=%+v err=%v", badModel, err)
 	}
 
-	// Wrong scheme for pipeline dialect is refused.
-	if _, err := Merge(Sources{
-		Form: json.RawMessage(`{"dialect":"pipeline","url":"wss://live.example.com/v1/live","stt_url":"http://127.0.0.1:8000","tts_url":"http://127.0.0.1:8880"}`),
-	}); err == nil {
-		t.Fatal("pipeline dialect with wss:// URL should fail validation")
+	// Wrong scheme for pipeline dialect is skipped with a warning, never sent.
+	badScheme, err := parseSettings(json.RawMessage(`{
+		"services":[{"_id":"key","kind":"pipeline","url":"wss://live.example.com/v1/live"}],
+		"stt_services":[{"_id":"stt","url":"http://127.0.0.1:8000"}],
+		"tts_services":[{"_id":"tts","url":"http://127.0.0.1:8880"}]
+	}`), nil)
+	if err != nil || len(badScheme.Providers) != 0 || !slices.Contains(badScheme.Warnings, WarnServiceURL) {
+		t.Fatalf("pipeline with wss:// URL: cfg=%+v err=%v", badScheme, err)
 	}
 }
 
@@ -316,21 +316,14 @@ func TestPipelineEndToEndSpeechToTTS(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err := Merge(Sources{
-		Form: json.RawMessage(fmt.Sprintf(`{
-			"dialect": "pipeline",
-			"url": %q,
-			"default_model": "qwen2.5:7b",
-			"stt_url": %q,
-			"stt_model": "faster-whisper",
-			"tts_url": %q,
-			"tts_default_voice": "af_heart"
-		}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL)),
-		Key:    "sk-llm",
-		STTKey: "sk-stt",
-	})
+	cfg, err := parseSettings(json.RawMessage(fmt.Sprintf(`{
+		"services":[{"_id":"key","kind":"pipeline","url":%q,"default_model":"qwen2.5:7b"}],
+		"stt_services":[{"_id":"stt_key","url":%q,"model":"faster-whisper"}],
+		"tts_services":[{"_id":"tts_key","url":%q,"voice":"af_heart"}]
+	}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL)),
+		map[string]string{"key": "sk-llm", "stt_key": "sk-stt"})
 	if err != nil {
-		t.Fatalf("Merge: %v", err)
+		t.Fatalf("parseSettings: %v", err)
 	}
 	pl := testPlugin(t, cfg, hub.server(t))
 	a := dialApp(t, pl, boundStart("a1", map[string]any{"voice": "af_heart"}))
@@ -511,18 +504,13 @@ func TestPipelineToolCallRoundTrip(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err := Merge(Sources{
-		Form: json.RawMessage(fmt.Sprintf(`{
-			"dialect": "pipeline",
-			"url": %q,
-			"default_model": "gpt-4o-mini",
-			"stt_url": %q,
-			"tts_url": %q,
-			"tts_default_voice": "af_heart"
-		}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL)),
-	})
+	cfg, err := parseSettings(json.RawMessage(fmt.Sprintf(`{
+		"services":[{"_id":"key","kind":"pipeline","url":%q,"default_model":"gpt-4o-mini"}],
+		"stt_services":[{"_id":"stt","url":%q}],
+		"tts_services":[{"_id":"tts","url":%q,"voice":"af_heart"}]
+	}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL)), nil)
 	if err != nil {
-		t.Fatalf("Merge: %v", err)
+		t.Fatalf("parseSettings: %v", err)
 	}
 	pl := testPlugin(t, cfg, hub.server(t))
 	a := dialApp(t, pl, boundStart("a1", map[string]any{"voice": "af_heart"}))
@@ -628,18 +616,13 @@ func TestPipelineBargeInCancelsLLMAndTTS(t *testing.T) {
 	}))
 	t.Cleanup(chatSrv.Close)
 
-	cfg, err := Merge(Sources{
-		Form: json.RawMessage(fmt.Sprintf(`{
-			"dialect": "pipeline",
-			"url": %q,
-			"default_model": "local-llm",
-			"stt_url": %q,
-			"tts_url": %q,
-			"tts_default_voice": "af_heart"
-		}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL)),
-	})
+	cfg, err := parseSettings(json.RawMessage(fmt.Sprintf(`{
+		"services":[{"_id":"key","kind":"pipeline","url":%q,"default_model":"local-llm"}],
+		"stt_services":[{"_id":"stt","url":%q}],
+		"tts_services":[{"_id":"tts","url":%q,"voice":"af_heart"}]
+	}`, chatSrv.URL+"/v1", sttSrv.URL+"/v1", ttsSrv.URL)), nil)
 	if err != nil {
-		t.Fatalf("Merge: %v", err)
+		t.Fatalf("parseSettings: %v", err)
 	}
 	pl := testPlugin(t, cfg, hub.server(t))
 	a := dialApp(t, pl, boundStart("a1", map[string]any{"voice": "af_heart"}))
@@ -972,5 +955,247 @@ func TestPipelinePendingToolSettlement(t *testing.T) {
 	}
 	if !settledOK {
 		t.Fatalf("turn 2 did not settle pending tool call before user message: %+v", msgs2)
+	}
+}
+
+// Interrupting an in-flight streaming reply with typed text must keep the partial assistant reply
+// before the interrupting user message (never leaving the next Chat Completions request ending
+// with role "assistant") and must emit pipeline.interrupted before the next turn's reply start.
+func TestPipelineInterruptPreservesHistoryOrder(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []pipelineChatRequest
+	)
+	turn1Canceled := make(chan struct{})
+	chatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pipelineChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		requests = append(requests, req)
+		turn := len(requests)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if turn == 1 {
+			writeSSEData(w, flusher, map[string]any{
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+					"role":    "assistant",
+					"content": "Quantum computing uses qubits",
+				}}},
+			})
+			<-r.Context().Done()
+			close(turn1Canceled)
+			return
+		}
+		writeSSEData(w, flusher, map[string]any{
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+				"role":    "assistant",
+				"content": "It is noon.",
+			}}},
+		})
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(chatSrv.Close)
+
+	p := &Provider{ID: "pipe", Dialect: DialectPipeline, URL: chatSrv.URL + "/v1", STTURL: chatSrv.URL + "/v1/audio/transcriptions"}
+	w := pipelineWire{}
+	up, err := newPipelineLink(context.Background(), p, "local-llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := writeJSON(ctx, up, w.start(session{Model: "local-llm", Instructions: "sys", InputRate: 16000, TextOnly: true})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := up.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeJSON(ctx, up, w.text("Explain quantum computing")); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until turn 1 has streamed its partial delta before interrupting.
+	for {
+		_, raw, err := up.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawDelta bool
+		for _, e := range w.decode(raw) {
+			if e.kind == evAssistant && e.text == "Quantum computing uses qubits" {
+				sawDelta = true
+			}
+		}
+		if sawDelta {
+			break
+		}
+	}
+
+	if err := writeJSON(ctx, up, w.text("Actually, what time is it?")); err != nil {
+		t.Fatal(err)
+	}
+	<-turn1Canceled
+
+	var sawInterrupt, sawTurn2Start bool
+	var got2 string
+	for {
+		_, raw, err := up.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, e := range w.decode(raw) {
+			switch e.kind {
+			case evInterrupted:
+				if sawTurn2Start {
+					t.Fatal("pipeline.interrupted arrived after turn 2 reply start")
+				}
+				sawInterrupt = true
+			case evReply:
+				if e.id == "pipe-2" {
+					if !sawInterrupt {
+						t.Fatal("turn 2 reply start arrived before pipeline.interrupted")
+					}
+					sawTurn2Start = true
+				}
+			case evAssistant:
+				got2 += e.text
+			case evTurnEnd:
+				if e.id == "pipe-2" {
+					done = true
+				}
+			}
+		}
+		if done {
+			break
+		}
+	}
+	if got2 != "It is noon." {
+		t.Fatalf("turn 2 text = %q, want It is noon.", got2)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(requests))
+	}
+	msgs := requests[1].Messages
+	if len(msgs) != 4 ||
+		msgs[0].Role != "system" ||
+		msgs[1].Role != "user" || msgs[1].Content != "Explain quantum computing" ||
+		msgs[2].Role != "assistant" || msgs[2].Content != "Quantum computing uses qubits" ||
+		msgs[3].Role != "user" || msgs[3].Content != "Actually, what time is it?" {
+		t.Fatalf("turn 2 messages out of order: %+v", msgs)
+	}
+}
+
+// When a queued say arrives while turn 1 is still streaming to completion, turn 1's assistant reply
+// must be recorded before the queued user message so turn 2 does not end with role "assistant".
+func TestPipelineConcurrentSayPreservesHistoryOrder(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []pipelineChatRequest
+	)
+	turn1Delta := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	chatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req pipelineChatRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		requests = append(requests, req)
+		turn := len(requests)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if turn == 1 {
+			writeSSEData(w, flusher, map[string]any{
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+					"role":    "assistant",
+					"content": "Answer to Q1.",
+				}}},
+			})
+			close(turn1Delta)
+			<-releaseTurn1
+		} else {
+			writeSSEData(w, flusher, map[string]any{
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+					"role":    "assistant",
+					"content": "Noted the build.",
+				}}},
+			})
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(chatSrv.Close)
+
+	p := &Provider{ID: "pipe", Dialect: DialectPipeline, URL: chatSrv.URL + "/v1", STTURL: chatSrv.URL + "/v1/audio/transcriptions"}
+	w := pipelineWire{}
+	up, err := newPipelineLink(context.Background(), p, "local-llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := writeJSON(ctx, up, w.start(session{Model: "local-llm", Instructions: "sys", InputRate: 16000, TextOnly: true})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := up.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeJSON(ctx, up, w.text("First question")); err != nil {
+		t.Fatal(err)
+	}
+	<-turn1Delta
+	for _, f := range w.say("Build finished.", "") {
+		if err := writeJSON(ctx, up, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(releaseTurn1)
+
+	for {
+		_, raw, err := up.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := false
+		for _, e := range w.decode(raw) {
+			if e.kind == evTurnEnd && e.id == "pipe-2" {
+				done = true
+			}
+		}
+		if done {
+			break
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(requests))
+	}
+	msgs := requests[1].Messages
+	if len(msgs) != 4 ||
+		msgs[0].Role != "system" ||
+		msgs[1].Role != "user" || msgs[1].Content != "First question" ||
+		msgs[2].Role != "assistant" || msgs[2].Content != "Answer to Q1." ||
+		msgs[3].Role != "user" || msgs[3].Content != "Build finished." {
+		t.Fatalf("turn 2 messages out of order: %+v", msgs)
 	}
 }

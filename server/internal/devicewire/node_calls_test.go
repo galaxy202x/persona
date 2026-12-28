@@ -1,6 +1,7 @@
 package devicewire_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -27,7 +28,7 @@ func TestNodeControlMethodsKeepLegacyWire(t *testing.T) {
 	t.Run("sessions list", func(t *testing.T) {
 		checkNodeUpdateWire(t, devicewire.SessionsListMethod, "sessions.list", buswire.None{}, `{}`,
 			`{"sessions":[{"machine_id":"m1","session_id":"s1"}],"future_field":true}`,
-			devicewire.SessionsListReply{Sessions: []proto.Session{{MachineID: "m1", SessionID: "s1"}}})
+			devicewire.SessionsListReply{Sessions: []proto.Session{{MachineID: "m1", SessionID: "s1"}}, SessionsPresent: true})
 	})
 	t.Run("session watch", func(t *testing.T) {
 		checkNodeUpdateWire(t, devicewire.SessionWatchMethod, "session.watch",
@@ -48,4 +49,32 @@ func TestNodeControlMethodsKeepLegacyWire(t *testing.T) {
 			devicewire.TerminalUnwatchParams{SessionID: wireids.SessionID("s1")},
 			`{"session_id":"s1"}`, `{"ok":true}`, buswire.None{})
 	})
+}
+
+func TestSessionsListReplyCompleteness(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		raw      string
+		present  bool
+		complete bool
+	}{
+		{name: "empty array", raw: `{"sessions":[]}`, present: true, complete: true},
+		{name: "explicit null is an empty list", raw: `{"sessions":null}`, present: true, complete: true},
+		{name: "missing member is unknown", raw: `{}`, present: false, complete: false},
+		{name: "incomplete null", raw: `{"sessions":null,"incomplete":true}`, present: true, complete: false},
+		{name: "incomplete array", raw: `{"sessions":[],"incomplete":true}`, present: true, complete: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reply devicewire.SessionsListReply
+			if err := json.Unmarshal([]byte(tc.raw), &reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.SessionsPresent != tc.present {
+				t.Fatalf("SessionsPresent=%v, want %v", reply.SessionsPresent, tc.present)
+			}
+			if reply.Complete() != tc.complete {
+				t.Fatalf("Complete=%v, want %v", reply.Complete(), tc.complete)
+			}
+		})
+	}
 }

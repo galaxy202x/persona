@@ -102,6 +102,15 @@ internal fun orthogonalConversationGroups(
         tagFilters = filtered.conversationTagFilters,
         conditional = filtered.conversationGroupsConditional,
     )
+    val allGroupedIds = if (effectiveGroups.isNotEmpty()) {
+        val allSourcePinned = if (activeTag.isNullOrEmpty()) allPinned else orthogonalPinnedConversations(source)
+        val eligibleAll = eligibleOrthogonalRecent(source, allSourcePinned)
+        partitionConversationsByGroup(eligibleAll, effectiveGroups, Session::tags)
+            .sections
+            .flatMapTo(HashSet()) { section -> section.items.map(Session::sessionId) }
+    } else {
+        emptySet()
+    }
     val (sidebarGroups, recent) = if (trimmedQuery.isEmpty()) {
         val eligible = eligibleOrthogonalRecent(filtered, allPinned)
         if (effectiveGroups.isNotEmpty()) {
@@ -131,6 +140,8 @@ internal fun orthogonalConversationGroups(
         conversationPinsSupported = filtered.conversationPinsSupported,
         unarchivedChatCount = filtered.sidebarUnarchivedChatCount,
         sidebarGroups = sidebarGroups,
+        effectiveGroups = effectiveGroups,
+        groupedIds = allGroupedIds,
         conversationGroupsEditable = filtered.conversationGroupsConditional,
         directionsGroupable = true,
     )

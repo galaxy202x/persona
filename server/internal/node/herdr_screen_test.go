@@ -30,8 +30,8 @@ func TestHerdrTUISetModePressesShiftTabUntilTheFooterShowsIt(t *testing.T) {
 	}
 	assertTrace(t, f.trace(), []string{
 		readVisible("w1:p1"), // check for an approval before entering the mode cycle
-		readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"),
-		readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"),
+		readVisible("w1:p1"), shiftTab("w1:p1"),
+		readVisible("w1:p1"), shiftTab("w1:p1"),
 		readVisible("w1:p1"),
 	})
 
@@ -63,8 +63,9 @@ func TestHerdrTUISetModeGivesUpOnBypass(t *testing.T) {
 	}
 	want := []string{readVisible("w1:p1")}
 	for range 6 { // a full TUI mode cycle plus one extra shift+tab
-		want = append(want, readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"))
+		want = append(want, readVisible("w1:p1"), shiftTab("w1:p1"))
 	}
+	want = append(want, readVisible("w1:p1")) // what the last key did: the list shows the mode the terminal is left in
 	assertTrace(t, f.trace(), want)
 }
 
@@ -570,6 +571,17 @@ func TestTerminalPermissionFailureIsNotAGrant(t *testing.T) {
 	if e := outcome(t, events, proto.ModeRestartFailed); e.Mode != proto.ModePlan || len(drove(f)) > 0 {
 		t.Fatal(e)
 	}
+}
+
+func TestTerminalModeSwitchWaitsOutAHistoryRead(t *testing.T) {
+	testkit.CheckTerminalModeSwitchWaitsOutAHistoryRead(t, claudeQueue)
+}
+
+func TestTerminalModeSwitchUnseenIsUnknown(t *testing.T) {
+	old := paneDialogEvery
+	paneDialogEvery = 0
+	t.Cleanup(func() { paneDialogEvery = old })
+	testkit.CheckTerminalModeSwitchUnseenIsUnknown(t, claudeQueue)
 }
 
 func TestTerminalPermissionFailureReadsBackIntermediateMode(t *testing.T) {

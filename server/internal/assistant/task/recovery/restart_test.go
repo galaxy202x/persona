@@ -131,7 +131,7 @@ func (s *recoveryStore) AcquireManagerBackgroundLease(_ context.Context, name, h
 	return &db.ManagerBackgroundLease{Name: name, Holder: holder}, nil
 }
 
-func (s *recoveryStore) RenewManagerBackgroundLease(context.Context, *db.ManagerBackgroundLease, time.Duration) error {
+func (s *recoveryStore) CheckManagerBackgroundLease(context.Context, *db.ManagerBackgroundLease, time.Duration) error {
 	return nil
 }
 

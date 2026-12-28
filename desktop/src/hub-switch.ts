@@ -1,4 +1,4 @@
-import type { DesktopSwitchHubResult } from "../../spec/desktop-bridge.js";
+import type { DesktopSwitchHubResult, DesktopSwitchHubOptions } from "../../spec/desktop-bridge.js";
 import { parseSavedHubRoute, type SavedHubRoute } from "./hub-route.js";
 import { parseHubAddress, type HubAddress } from "./urls.js";
 
@@ -13,10 +13,10 @@ export type HubHandoffEntry =
   | { readonly removed: string; readonly at: number };
 
 /** Copy only address-list fields, including removal markers; nested URLs cannot smuggle credentials either. */
-function cleanHubEntries(value: unknown): HubHandoffEntry[] | undefined {
+export function cleanHubEntries(value: unknown): HubHandoffEntry[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const list: HubHandoffEntry[] = [];
-  for (const item of value) {
+  for (const item of value.slice(0, 70)) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const record = item as Record<string, unknown>;
     const key = typeof record.url === "string" ? "url" : "removed";
@@ -40,6 +40,106 @@ function cleanHubEntries(value: unknown): HubHandoffEntry[] | undefined {
     } catch { /* Invalid addresses are not carried to another Hub. */ }
   }
   return list;
+}
+
+/** Merge a Web `#hubs=` / `syncKnownHubs` list into persisted recent Hubs and labels, respecting removals and Local Settings replacement. */
+export function applyKnownHubEntries(params: {
+  readonly entries: readonly HubHandoffEntry[];
+  readonly recentHubs: readonly string[];
+  readonly hubLabels: Map<string, string>;
+  readonly limit: number;
+  readonly replacedInSetup: boolean;
+  readonly activeKey?: string | undefined;
+  readonly resolvePrimary: (address: string) => string | undefined;
+  readonly isRetained: (address: string) => boolean;
+  readonly onRemoved: (address: string) => void;
+}): string[] {
+  const normalize = (raw: string | undefined): string | undefined => {
+    if (!raw?.trim()) return undefined;
+    try { return parseHubAddress(raw).url.href.replace(/\/+$/, ""); } catch { return undefined; }
+  };
+  const canonicalAddress = (raw: string | undefined): string | undefined => {
+    if (!raw?.trim()) return undefined;
+    try { return parseHubAddress(raw).url.href; } catch { return undefined; }
+  };
+  const primaryCache = new Map<string, string | undefined>();
+  const primaryKeyOf = (raw: string | undefined): string | undefined => {
+    const key = normalize(raw);
+    if (!key) return undefined;
+    if (primaryCache.has(key)) return primaryCache.get(key);
+    const address = canonicalAddress(raw);
+    const resolved = address ? normalize(params.resolvePrimary(address)) : undefined;
+    primaryCache.set(key, resolved);
+    return resolved;
+  };
+  // Resolve alt -> primary mappings before onRemoved() forgets retained views.
+  for (const key of params.recentHubs) primaryKeyOf(key);
+  for (const key of params.hubLabels.keys()) primaryKeyOf(key);
+  primaryKeyOf(params.activeKey);
+  for (const entry of params.entries) {
+    primaryKeyOf("removed" in entry ? entry.removed : entry.url);
+  }
+
+  let recent = [...params.recentHubs];
+  const removedAt = new Map<string, number>();
+  const addedAt = new Map<string, number>();
+  const updateTime = (times: Map<string, number>, key: string | undefined, value: number) => {
+    if (key) times.set(key, Math.max(times.get(key) ?? 0, value));
+  };
+  const removedAddresses: { address: string; raw: string }[] = [];
+  for (const entry of params.entries) {
+    if ("removed" in entry) {
+      const address = parseHubAddress(entry.removed).url.href;
+      const removedKey = normalize(entry.removed);
+      const primaryKey = primaryKeyOf(entry.removed);
+      updateTime(removedAt, entry.removed, entry.at);
+      updateTime(removedAt, removedKey, entry.at);
+      updateTime(removedAt, primaryKey, entry.at);
+      removedAddresses.push({ address, raw: entry.removed });
+    } else {
+      const normalized = normalize(entry.url);
+      const added = entry.added ?? 0;
+      updateTime(addedAt, normalized, added);
+      updateTime(addedAt, primaryKeyOf(entry.url), added);
+    }
+  }
+  const latestTime = (times: Map<string, number>, raw: string | undefined): number => {
+    const key = normalize(raw);
+    const primary = primaryKeyOf(raw);
+    return Math.max(raw ? times.get(raw) ?? -1 : -1, key ? times.get(key) ?? -1 : -1,
+      primary ? times.get(primary) ?? -1 : -1);
+  };
+  const isRemoved = (raw: string | undefined): boolean => {
+    if (!raw) return false;
+    const removal = latestTime(removedAt, raw);
+    return removal >= 0 && removal >= latestTime(addedAt, raw);
+  };
+  if (removedAt.size > 0) {
+    recent = recent.filter(key => !isRemoved(key));
+    for (const key of [...params.hubLabels.keys()]) {
+      if (isRemoved(key)) params.hubLabels.delete(key);
+    }
+    for (const removed of removedAddresses) {
+      if (isRemoved(removed.raw)) params.onRemoved(removed.address);
+    }
+  }
+  const activeKey = normalize(params.activeKey);
+  if (activeKey && !isRemoved(params.activeKey)) {
+    recent = [activeKey, ...recent.filter(key => key !== activeKey)].slice(0, params.limit);
+  }
+  for (const entry of params.entries) {
+    if ("removed" in entry) continue;
+    const normalized = normalize(entry.url);
+    if (isRemoved(entry.url)) continue;
+    const label = (entry.label?.trim() || entry.name?.trim())?.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 256);
+    if (label) params.hubLabels.set(entry.url, label);
+    if (!params.replacedInSetup && normalized && recent.length < params.limit && !recent.includes(normalized)) {
+      const address = parseHubAddress(entry.url).url.href;
+      if (!params.isRetained(address)) recent = [...recent, normalized].slice(0, params.limit);
+    }
+  }
+  while (params.hubLabels.size > 20) params.hubLabels.delete(params.hubLabels.keys().next().value!);
+  return recent;
 }
 
 function cleanHubList(value: unknown): string | undefined {
@@ -107,7 +207,7 @@ interface HubSwitchDeps {
   readonly available: () => boolean;
   readonly confirm: () => boolean;
   readonly resolve: (target: HubAddress) => Promise<HubConnection>;
-  readonly open: (target: HubConnection, initialURL?: string) => Promise<void>;
+  readonly open: (target: HubConnection, initialURL?: string, options?: DesktopSwitchHubOptions) => Promise<void>;
   readonly persist: (target: HubConnection, previous: HubConnection) => Promise<void>;
   readonly commit?: () => void;
   readonly rollback?: () => void;
@@ -122,14 +222,15 @@ export class HubSwitcher {
   private tail: Promise<unknown> = Promise.resolve();
   constructor(private readonly deps: HubSwitchDeps) {}
 
-  switchHub(rawUrl: string): Promise<DesktopSwitchHubResult> {
-    const result = this.tail.catch(() => {}).then(() => this.run(rawUrl));
+  switchHub(rawUrl: string, options?: DesktopSwitchHubOptions): Promise<DesktopSwitchHubResult> {
+    const result = this.tail.catch(() => {}).then(() => this.run(rawUrl, options));
     this.tail = result;
     return result;
   }
 
-  private async run(rawUrl: string): Promise<DesktopSwitchHubResult> {
+  private async run(rawUrl: string, options?: DesktopSwitchHubOptions): Promise<DesktopSwitchHubResult> {
     const d = this.deps;
+    if (options?.managerId !== undefined && (!options.managerId.trim() || options.managerId.length > 128 || /[\u0000-\u001f\u007f]/.test(options.managerId))) return { ok: false, error: d.error("invalid") };
     const previous = d.current();
     let target: HubSwitchTarget;
     try { target = parseHubSwitch(rawUrl, previous?.hub); }
@@ -147,7 +248,7 @@ export class HubSwitcher {
       // Rebase the sanitized fragment when a saved route picks a member rather than its primary address.
       const initialURL = target.initialURL ? next.hub.url.href + new URL(target.initialURL).hash : undefined;
       replaced = true;
-      await d.open(next, initialURL);
+      await d.open(next, initialURL, options);
       if (!d.available()) {
         if (d.rollback) {
           try { d.rollback(); } catch { /* Best-effort teardown while unavailable. */ }

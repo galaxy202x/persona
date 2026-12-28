@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -31,9 +32,9 @@ func TestCodexDaemonPaneActiveOverCompletedHistory(t *testing.T) {
 			}
 			n.registerCodex(n.codexHome(), remoteRaw, path)
 			n.mu.Lock()
-			a := n.agents[remoteRaw]
+			a := n.panes.Agent(remoteRaw)
 			a.AgentStatus = hostStatus
-			n.agents[remoteRaw] = a
+			seedLiveAgentLocked(n, remoteRaw, a)
 			n.mu.Unlock()
 			if !n.codexTurnOver(remoteRaw, time.Now()) {
 				t.Fatal("fixture must have stale completed history")
@@ -127,10 +128,10 @@ func TestCodexDaemonPaneIsWorkingWhileItsTurnRuns(t *testing.T) {
 		t.Run(hostStatus, func(t *testing.T) {
 			n, f, c, _ := daemonPane(t)
 			n.mu.Lock()
-			a := n.agents[remoteRaw]
+			a := n.panes.Agent(remoteRaw)
 			a.AgentStatus = hostStatus
 			a.RawTitle = ""
-			n.agents[remoteRaw] = a
+			seedLiveAgentLocked(n, remoteRaw, a)
 			n.mu.Unlock()
 			joinPane(t, n)
 			status := func() string { return paneRow(t, n, remoteRaw).Status }
@@ -197,7 +198,7 @@ func TestCodexStaleBlockedClearedByActiveRollout(t *testing.T) {
 		hosts:   host.NewRegistry(sh),
 		state:   &stateFile{},
 		codices: newCodexRegistry(),
-		agents:  map[string]host.Agent{sid: {Agent: "codex", PaneID: "w2:p4", Cwd: dir, AgentStatus: proto.StatusBlocked, Attention: "waiting"}},
+		panes:   panes.PaneBookWithRows(map[string]host.Agent{sid: {Agent: "codex", PaneID: "w2:p4", Cwd: dir, AgentStatus: proto.StatusBlocked, Attention: "waiting"}}, nil),
 		paths:   map[string]string{sid: rollout},
 		pathsAt: map[string]time.Time{sid: now},
 		metas:   map[string]quickMeta{},
@@ -286,7 +287,7 @@ func TestCodexVisibleApprovalWithQuestionHistoryAndActivityKeepsBlocked(t *testi
 		hosts:   host.NewRegistry(sh),
 		state:   &stateFile{},
 		codices: newCodexRegistry(),
-		agents:  map[string]host.Agent{sid: {Agent: "codex", PaneID: "w2:p4", Cwd: dir, AgentStatus: proto.StatusBlocked, Attention: "waiting"}},
+		panes:   panes.PaneBookWithRows(map[string]host.Agent{sid: {Agent: "codex", PaneID: "w2:p4", Cwd: dir, AgentStatus: proto.StatusBlocked, Attention: "waiting"}}, nil),
 		paths:   map[string]string{sid: rollout},
 		pathsAt: map[string]time.Time{sid: now},
 		metas:   map[string]quickMeta{},

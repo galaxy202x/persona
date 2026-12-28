@@ -31,9 +31,6 @@ const list = () => host.querySelector<HTMLElement>("[data-page-list]")!;
 const topKeys = () => [...list().querySelectorAll<HTMLElement>("[data-page-row]")].filter((r) => !r.closest("[data-page-group]")).map((r) => r.dataset.pageRow);
 const moreKeys = () => [...list().querySelectorAll<HTMLElement>('[data-page-group="more"] [data-page-row]')].map((r) => r.dataset.pageRow);
 const rowOf = (k: string) => list().querySelector<HTMLElement>(`[data-page-row="${k}"]`)!;
-/** Pages put under More explicitly so the drag/More cases keep their original scope (#45073 made the everyday pages
- *  default to the list); the user's own `hidden` choices still win. */
-const TUCKED = ["routines", "kb", "machines", "settings"];
 /** The PUTs of the arrangement to the hub. */
 const navigationPuts = () => fetchMock.mock.calls.filter(([url, init]) => String(url).includes("/navigation") && (init as RequestInit | undefined)?.method === "PUT");
 const menuItem = (text: string) => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((el) => el.textContent?.trim() === text);
@@ -58,9 +55,6 @@ beforeEach(() => {
   setPageShown("home", true);
   setPageShown("inbox", true);
   setPageShown("todos", true);
-  // #45073 made routines/kb/machines/settings default to the list; tuck them under More explicitly so the drag and
-  // More cases keep exercising the original top-vs-More split.
-  for (const k of TUCKED) setPageShown(k, false);
   localStorage.setItem("fold:pages:more", "0"); // More open, its rows drawn
   setSidebarCollapsed(false);
   fetchMock = vi.fn(() => Promise.resolve(new Response("{}", { headers: { "Content-Type": "application/json" } })));
@@ -107,9 +101,9 @@ describe("dragging a page in the sidebar", () => {
     drag("drop", rowOf("todos"), 1);
     await flush();
     expect(topKeys()).toEqual(["inbox", "todos", "home"]);
-    // a reorder keeps the page's own choices: nothing switched on or off beyond the explicit More tucks
+    // a reorder keeps the page's own choices: nothing switched on or off
     expect(getSidebarPrefs().shown).toEqual(["home", "inbox", "todos"]);
-    expect(getSidebarPrefs().hidden).toEqual([...TUCKED]);
+    expect(getSidebarPrefs().hidden).toEqual([]);
   });
 
   it("puts a page dropped on More's heading first under More", async () => {
@@ -122,8 +116,7 @@ describe("dragging a page in the sidebar", () => {
     await flush();
     expect(topKeys()).toEqual(["home", "todos"]);
     expect(moreKeys()[0]).toBe("inbox");
-    // the pre-existing explicit More choices stay; dropping on the heading adds inbox to the hidden list
-    expect(getSidebarPrefs().hidden).toEqual(["routines", "kb", "machines", "settings", "inbox"]);
+    expect(getSidebarPrefs().hidden).toEqual(["inbox"]);
   });
 
   it("lands nothing when the page is dropped where it already is", async () => {
@@ -161,23 +154,18 @@ describe("the page's menu", () => {
 
   it("offers Reset only once the pages are arranged, and Reset brings the default back", async () => {
     resetSidebarPrefs();
-    // with no arrangement the Reset item is absent even though the everyday pages now default to the list (#45073)
     await render();
     await openMenu("inbox");
     expect(menuItem("恢复默认排列")).toBeUndefined();
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await flush();
 
-    // arrange an explicit More placement and order; the Reset item appears and Reset restores the default list
-    for (const k of ["home", "inbox", "todos"]) setPageShown(k, false);
     act(() => setPageOrder(["todos", "home", "inbox"]));
     await flush();
     expect(moreKeys().slice(0, 3)).toEqual(["todos", "home", "inbox"]);
     await openMenu("inbox");
     act(() => menuItem("恢复默认排列")!.click());
     await flush();
-    // Reset returns to the shipped default: home/inbox/todos back in the list
-    expect(topKeys().slice(0, 3)).toEqual(["home", "inbox", "todos"]);
-    expect(moreKeys()).not.toContain("inbox");
+    expect(moreKeys().slice(0, 3)).toEqual(["home", "inbox", "todos"]);
   });
 });

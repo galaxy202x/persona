@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { whenFirstMessages } from "./lib/first-screen-gate";
+import { whenFirstMessages, whenStartupSidebar } from "./lib/first-screen-gate";
 import { startLanguageSync } from "./lib/language-sync";
 import { startCompatGuard, startNewVersion } from "./lib/new-version";
 import { startBrowserTimezoneSync } from "./lib/user-timezone";
@@ -27,7 +27,7 @@ startCompatGuard({
 });
 startLanguageSync();
 // Report the browser zone to the assistant profile so usage history and title dates use the user's zone (G16/G22).
-startBrowserTimezoneSync();
+whenStartupSidebar(startBrowserTimezoneSync);
 // Show the what's-new card after a Hub/frontend upgrade (#26677).
 startWhatsNew();
 // Start owner-scoped UI placement usage counting off the first screen (#40301).

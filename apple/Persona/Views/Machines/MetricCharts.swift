@@ -446,16 +446,17 @@ struct MeterBar: View {
 
     var body: some View {
         GeometryReader { g in
+            let width = g.size.width.isFinite ? max(0, g.size.width) : 0
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.08))
                 if thickness == nil, let one = parts.first, parts.count == 1 {
                     // A machine's meter: a share drawn at least a sliver wide, its own capsule.
-                    Capsule().fill(one.color).frame(width: max(4, g.size.width * Self.clamped(one.share)))
+                    Capsule().fill(one.color).frame(width: max(4, width * Self.clamped(one.share)))
                 } else {
                     ForEach(parts.indices, id: \.self) { i in
                         Rectangle().fill(parts[i].color)
                             .scaleEffect(x: Self.clamped(parts[i].share), y: 1, anchor: .leading)
-                            .offset(x: g.size.width * Self.start(of: i, in: parts))
+                            .offset(x: width * Self.start(of: i, in: parts))
                     }
                 }
             }

@@ -124,9 +124,15 @@ export class HtmlSandboxController implements DesktopHtmlSandboxIPC {
   };
 
   private readonly onBridgeMessage = (event: Electron.IpcMainEvent, raw: unknown): void => {
+    if (this.disposed) return;
     const entry = this.viewsByContents.get(event.sender);
     if (!entry) return;
-    if (event.senderFrame !== event.sender.mainFrame) return;
+    try {
+      if (event.sender.isDestroyed()) return;
+      if (!event.senderFrame || event.senderFrame.detached || event.senderFrame !== event.sender.mainFrame) return;
+    } catch {
+      return;
+    }
     if (!raw || typeof raw !== "object") return;
     const msg = raw as Record<string, unknown>;
     if (msg.kind === "reply" && typeof msg.text === "string") {
@@ -151,7 +157,11 @@ export class HtmlSandboxController implements DesktopHtmlSandboxIPC {
 
   setForeground(active: boolean): void {
     this.foreground = active;
-    for (const entry of this.views.values()) entry.view.setVisible(active && entry.visible);
+    for (const entry of this.views.values()) {
+      try {
+        if (!entry.contents.isDestroyed()) entry.view.setVisible(active && entry.visible);
+      } catch { /* ignore teardown race */ }
+    }
   }
 
   constructor(
@@ -282,10 +292,18 @@ export class HtmlSandboxController implements DesktopHtmlSandboxIPC {
       this.emit({ id: entry.id, nonce: entry.nonce, kind: "crashed", reason: details.reason || "crashed" });
     });
 
-    view.setBackgroundColor(options.dark ? "#0b0b0c" : "#ffffff");
-    view.setBounds(options.bounds);
-    this.window.contentView.addChildView(view);
-    view.setVisible(this.foreground && entry.visible);
+    try {
+      view.setBackgroundColor(options.dark ? "#0b0b0c" : "#ffffff");
+      view.setBounds(options.bounds);
+      this.window.contentView.addChildView(view);
+      view.setVisible(this.foreground && entry.visible);
+    } catch {
+      this.destroyEntry(options.id, false);
+      return {
+        ok: false,
+        error: this.disposed || this.window.isDestroyed() || !this.verified ? "sandbox_unverified" : "view_create_failed",
+      };
+    }
 
     const dataURL = encodeDetachedHtmlDataURL(options.html);
     const pendingNav: PendingNavigation = { url: dataURL };
@@ -419,12 +437,15 @@ export class HtmlSandboxController implements DesktopHtmlSandboxIPC {
     this.authorizedDocuments.clear();
     this.trackedFrameIds.clear();
     this.ipc.removeListener("html-sandbox:bridge", this.onBridgeMessage);
-    const contentsDestroyed = typeof this.window.webContents.isDestroyed === "function"
-      ? this.window.webContents.isDestroyed()
-      : this.window.isDestroyed();
-    if (!contentsDestroyed) {
-      this.window.webContents.removeListener("will-frame-navigate", this.onWillFrameNavigate);
-      this.window.webContents.removeListener("frame-created", this.onFrameCreated);
+    if (!this.window.isDestroyed()) {
+      try {
+        const contents = this.window.webContents;
+        const contentsDestroyed = typeof contents.isDestroyed === "function" ? contents.isDestroyed() : false;
+        if (!contentsDestroyed) {
+          contents.removeListener("will-frame-navigate", this.onWillFrameNavigate);
+          contents.removeListener("frame-created", this.onFrameCreated);
+        }
+      } catch { /* ignore destroyed window/webContents teardown race */ }
     }
   }
 

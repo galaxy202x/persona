@@ -142,8 +142,8 @@ registerHooks({
           let nextFd = 100;
           export const fileIo = {
             OpenMode: { READ_ONLY: 0 },
-            openSync(uri) { const fd = ++nextFd; r.openedFiles.push(uri); return { fd }; },
-            closeSync(file) { r.closedFds.push(file.fd); }
+            async open(uri) { const fd = ++nextFd; r.openedFiles.push(uri); return { fd }; },
+            async close(file) { r.closedFds.push(file.fd); }
           };
         `
       };

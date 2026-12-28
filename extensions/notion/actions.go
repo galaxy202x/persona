@@ -7,7 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
+
+const actionWriteTimeout = 30 * time.Second
+
+func detachedWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), actionWriteTimeout)
+}
 
 type appendArgs struct {
 	PageID string `json:"page_id"`
@@ -140,13 +150,19 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return actionResult{}, err
 		}
 		fn = func() (string, error) {
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
 			child := paragraphRequest(in.Text)
 			if in.Kind == "todo" {
 				child = todoRequest(in.Text)
 			}
-			if err := cl.append(ctx, in.PageID, []blockRequest{child}); err != nil {
-				a.record(err)
+			if err := cl.append(writeCtx, in.PageID, []blockRequest{child}); err != nil {
+				a.recordFor(cl, err)
 				return "", err
+			}
+			a.recordFor(cl, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return "Appended " + in.Kind + " to Notion page " + in.PageID, nil
 		}
@@ -177,13 +193,19 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return actionResult{}, err
 		}
 		fn = func() (string, error) {
-			page, err := cl.create(ctx, in.ParentID, in.Title, in.Content)
+			writeCtx, cancel := detachedWriteContext(ctx)
+			defer cancel()
+			page, err := cl.create(writeCtx, in.ParentID, in.Title, in.Content)
 			if err != nil {
-				a.record(err)
+				a.recordFor(cl, err)
 				return "", err
 			}
 			if page.ID == "" {
 				return "", errors.New("Notion returned no page ID")
+			}
+			a.recordFor(cl, nil)
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return "Created Notion page: " + clipText(pageTitle(page), 500), nil
 		}
@@ -195,20 +217,14 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			return errors.New("Notion integration secret is not configured")
 		}
 		if !validToken(cl.token) {
-			a.record(errToken)
+			a.recordFor(cl, errToken)
 			return errToken
 		}
 		return nil
 	}
-	text, replayed, err := receipts.commitWithKeys(ctx, requestID, key, legacyKey, preflight, fn)
+	text, _, err := receipts.commitWithKeys(ctx, requestID, key, legacyKey, preflight, fn)
 	if err != nil {
 		return actionResult{}, err
-	}
-	if !replayed {
-		a.record(nil)
-		if hub != nil {
-			_ = hub.Invalidate(pageUI)
-		}
 	}
 	return actionResult{Text: text}, nil
 }

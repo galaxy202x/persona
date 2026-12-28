@@ -31,7 +31,7 @@ func (a *app) page() *wire.View {
 
 func (a *app) pageFor(locale string) *wire.View {
 	tr := textsFor(locale)
-	hubURL, defPath := a.snapshot()
+	hubURL, defPath, _ := a.snapshot()
 	if hubURL == "" {
 		return &wire.View{Title: tr.pageTitle, Sections: []wire.Section{{Items: []wire.Component{
 			text(tr.pageNoHubBody, wire.TextStyleBody),

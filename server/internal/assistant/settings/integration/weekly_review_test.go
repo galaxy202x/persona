@@ -62,7 +62,8 @@ func runBuiltinSettings(test *testing.T, store *db.DB, aliases []string) (*assis
 	test.Helper()
 	ctx := test.Context()
 	hub := newBatchTestHub("en", false, assistant.Device{ID: "server", Online: true})
-	service := newBatchService(test, hub, store)
+	off := assistant.ReadModuleSwitch(ctx, store, test.Logf)
+	service := newBatchService(test, hub, store, off...)
 	dir, err := os.MkdirTemp("", "settings-")
 	if err != nil {
 		test.Fatal(err)
@@ -79,7 +80,8 @@ func runBuiltinSettings(test *testing.T, store *db.DB, aliases []string) (*assis
 	}
 	host := extmgr.New(extmgr.Options{
 		Dir: dir, Store: store, Config: &extmgr.Config{Listen: ":18660", Token: rand.Text(), PublicURL: "http://hub.example:18660"},
-		Modules:              moduleswitch.Off(assistant.ReadModuleSwitch(ctx, store, test.Logf)...),
+		Logf:                 safeBatchLogf(test),
+		Modules:              moduleswitch.Off(off...),
 		BuiltinBootstraps:    bootstraps,
 		BuiltinModuleAliases: aliases,
 	})
@@ -115,12 +117,14 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 		service.ServeHTTP(response, req)
 		return response
 	}
+	// Only the client-only glasses choice waits for a restart. The review itself switches live.
+	restart := false
 	checkSwitch := func(method, body string, enabled bool) {
 		test.Helper()
 		response := request(method, assistantwire.ModulesPath, body)
 		var view assistantwire.ModuleSwitchView
 		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &view) != nil || !slices.Contains(view.HotReload, reviews.WeeklyID) ||
-			slices.Contains(view.Disabled, reviews.WeeklyID) == enabled || slices.Contains(view.Loaded, reviews.WeeklyID) != enabled {
+			slices.Contains(view.Disabled, reviews.WeeklyID) == enabled || slices.Contains(view.Loaded, reviews.WeeklyID) != enabled || view.RestartRequired != restart {
 			test.Fatalf("module view: %d %s", response.Code, response.Body)
 		}
 	}
@@ -148,6 +152,7 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 	if result := writeModules(legacy, nil); result.IsError {
 		test.Fatalf("change another module: %+v", result)
 	}
+	restart = true
 	if got := readModules("modules"); !slices.Equal(got.Disabled, []string{"glasses", reviews.WeeklyID}) {
 		test.Fatalf("round trip: %+v", got)
 	}
@@ -155,7 +160,8 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 	if _, err := store.Setting(ctx, db.ModulesSettingKey, &saved); err != nil || !slices.Equal(saved.Disabled, []string{"glasses", reviews.WeeklyID}) {
 		test.Fatalf("lost the previous manager's producer fence: %+v, %v", saved, err)
 	}
-	projected := db.ModuleSwitch{Disabled: []string{"glasses"}}
+	// Weekly Review is opt-in: a full replacement turns it on only by naming it in enabled.
+	projected := db.ModuleSwitch{Disabled: []string{"glasses"}, Enabled: []string{reviews.WeeklyID}}
 	if !get().IsError || request("GET", "/api/v1/weekly-reviews", "").Code != http.StatusOK {
 		test.Fatal("disabled review must expose only history")
 	}
@@ -168,7 +174,7 @@ func TestWeeklyReviewSettingThroughAssistant(test *testing.T) {
 			test.Fatalf("stale module card outcome: status=%q code=%q reason=%q kept=%+v err=%v", status, code, reason, kept, err)
 		}
 	}
-	if got := readModules("assistant.modules"); !slices.Equal(got.Disabled, projected.Disabled) {
+	if got := readModules("assistant.modules"); !slices.Equal(got.Disabled, projected.Disabled) || !slices.Equal(got.Enabled, projected.Enabled) {
 		test.Fatalf("tool did not reflect HTTP change: %+v", got)
 	}
 	if result := writeModules(legacy, nil); result.IsError {

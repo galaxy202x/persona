@@ -48,7 +48,7 @@ func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
 	root := filepath.Dir(socket)
 	events := filepath.Join(root, conv+".events")
 	ended := filepath.Join(root, conv+".ended")
-	names := []string{metaPath, events, ended, socket + ".boot", filepath.Join(root, conv+".gate"), socket}
+	names := []string{metaPath, events, ended, socket + ".boot", socket + ".owner", filepath.Join(root, conv+".gate"), socket}
 	found := false
 	for _, name := range names {
 		if _, err := os.Lstat(name); err == nil {
@@ -83,6 +83,9 @@ func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
 	if err := os.Remove(metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
+	if err := os.Remove(socket + ".owner"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
 	if err := os.RemoveAll(events); err != nil {
 		return result, err
 	}
@@ -115,7 +118,7 @@ func ReclaimAllExcept(ctx context.Context, dataDir string, keep map[string]bool)
 		}
 		for _, e := range entries {
 			name := e.Name()
-			for _, suffix := range []string{".sock.boot", ".sock", ".json", ".events", ".ended", ".gate"} {
+			for _, suffix := range []string{".sock.boot", ".sock.owner", ".sock", ".json", ".events", ".ended", ".gate"} {
 				if conv, ok := strings.CutSuffix(name, suffix); ok {
 					if validID.MatchString(conv) && !keep[conv] {
 						convs[conv] = true

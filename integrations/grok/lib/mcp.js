@@ -21,6 +21,7 @@ export function createMcpProxy({ tools, call }) {
     if (req.method !== 'POST') { res.writeHead(405).end(); return }
     let size = 0
     const chunks = []
+    let reqId
     try {
       for await (const chunk of req) {
         size += chunk.length
@@ -28,27 +29,42 @@ export function createMcpProxy({ tools, call }) {
         chunks.push(chunk)
       }
       if (closed || sessions.get(pathname) !== session) { res.writeHead(404).end(); return }
-      const msg = JSON.parse(Buffer.concat(chunks).toString())
+      let msg
+      try {
+        msg = JSON.parse(Buffer.concat(chunks).toString())
+      } catch {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }))
+        return
+      }
       if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }))
         return
       }
       if (msg.id === undefined) { res.writeHead(202).end(); return }
+      reqId = msg.id
       let result
       if (msg.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'persona', version: '0.1.0' } }
       else if (msg.method === 'ping') result = {}
       else if (msg.method === 'tools/list') result = { tools: (await tools(session)).map((t) => ({ name: t.name, description: t.description, inputSchema: t.input_schema || { type: 'object', properties: {} } })) }
       else if (msg.method === 'tools/call') {
-        const value = await call(session, msg.params?.name, msg.params?.arguments || {})
-        result = { content: (value.content || []).map((b) => b.type === 'image' ? { type: 'image', data: b.data, mimeType: b.mimeType || b.mime_type || 'image/png' } : b), isError: Boolean(value.is_error) }
+        const rawArgs = msg.params?.arguments
+        const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
+        const value = await call(session, msg.params?.name, args)
+        const content = Array.isArray(value?.content) ? value.content : []
+        result = { content: content.map((b) => b?.type === 'image' ? { type: 'image', data: b.data, mimeType: b.mimeType || b.mime_type || 'image/png' } : b), isError: Boolean(value?.is_error) }
       } else {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } }))
         return
       }
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
     } catch {
-      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Persona tool request failed' }))
-      else res.end()
+      if (!res.headersSent) {
+        if (reqId !== undefined) {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: reqId, error: { code: -32603, message: 'Persona tool request failed' } }))
+        } else {
+          res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Persona tool request failed' }))
+        }
+      } else res.end()
     }
   })
   async function ensureListening() {
@@ -98,7 +114,11 @@ export function createMcpProxy({ tools, call }) {
       sessions.set(path, session)
       return [{ type: 'http', name: 'persona', url: `http://127.0.0.1:${port}${path}`, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] }]
     },
-    release(session) { if (session?.id) sessions.delete(pathFor(session)) },
+    release(session) {
+      if (!session?.id) return
+      const path = pathFor(session)
+      if (sessions.get(path) === session) sessions.delete(path)
+    },
     stop() {
       closed = true
       sessions.clear()

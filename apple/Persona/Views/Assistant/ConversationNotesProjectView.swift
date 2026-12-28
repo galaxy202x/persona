@@ -276,6 +276,7 @@ import SwiftUI
 
     func load(
         pinnedIDs: [String],
+        groupedIDs: [String] = [],
         leaderIDs: [String],
         conversations: [Session],
         directionNames: [String: String],
@@ -298,6 +299,7 @@ import SwiftUI
         }
         entries = ConversationNotesLogic.settingsEntries(
             pinnedIDs: pinnedIDs,
+            groupedIDs: groupedIDs,
             leaderIDs: leaderIDs,
             leaders: leaders,
             conversations: conversations,
@@ -669,7 +671,16 @@ struct SettingsConversationNotesSection: View {
     @State private var listModel = SettingsConversationNotesListModel()
     @State private var expandedID: String?
 
+    private var groupedConversationIDs: [String] {
+        let groups = model.sidebarConversationGroups
+        guard !groups.isEmpty else { return [] }
+        let pinnedSet = Set(model.pinnedConversationIDs)
+        let eligible = model.assistantConversations.filter { !pinnedSet.contains($0.sessionID) }
+        return ConversationGroups.split(eligible, into: groups).sections.flatMap { $0.sessions.map(\.sessionID) }
+    }
+
     var body: some View {
+        let groupedIDs = groupedConversationIDs
         Section {
             if listModel.loading && listModel.entries.isEmpty {
                 HStack(spacing: Theme.Space.s) {
@@ -679,7 +690,7 @@ struct SettingsConversationNotesSection: View {
                         .foregroundStyle(.secondary)
                 }
             } else if listModel.entries.isEmpty {
-                Text("Pin a chat to keep it at the top and manage its standing notes here. [Conversation Notes]")
+                Text("Pin or group a chat to keep it in the sidebar and manage its standing notes here. [Conversation Notes]")
                     .font(Theme.Font.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -701,11 +712,12 @@ struct SettingsConversationNotesSection: View {
         } header: {
             Text("Chat & direction notes [Conversation Notes]")
         } footer: {
-            Text("Standing notes for pinned chats and active directions. Each chat's notes only apply to that chat and new tasks it starts. [Conversation Notes]")
+            Text("Standing notes for pinned chats, grouped chats, and active directions. Each chat's notes only apply to that chat and new tasks it starts. [Conversation Notes]")
         }
-        .task(id: "\(model.pinnedConversationIDs.joined(separator: ","))|\(model.assistantLeaders.joined(separator: ","))") {
+        .task(id: "\(model.pinnedConversationIDs.joined(separator: ","))|\(groupedIDs.joined(separator: ","))|\(model.assistantLeaders.joined(separator: ","))") {
             await listModel.load(
                 pinnedIDs: model.pinnedConversationIDs,
+                groupedIDs: groupedIDs,
                 leaderIDs: model.assistantLeaders,
                 conversations: model.assistantConversations,
                 directionNames: model.directionNames,
@@ -731,7 +743,7 @@ private struct SettingsConversationNotesRow: View {
                 toggleExpanded()
             } label: {
                 HStack(spacing: Theme.Space.s) {
-                    ThemedIcon(entry.isPinned ? Theme.Icon.pinned : Theme.Icon.directions)
+                    ThemedIcon(entry.isPinned ? Theme.Icon.pinned : (entry.isGrouped ? Theme.Icon.folder : Theme.Icon.directions))
                         .font(Theme.Font.caption)
                         .foregroundStyle(Theme.accent)
                     Text(entry.title)

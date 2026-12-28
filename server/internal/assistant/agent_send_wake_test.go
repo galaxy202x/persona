@@ -34,10 +34,10 @@ func TestAgentSendReplyBatchWaitsForEveryTarget(t *testing.T) {
 		if err := s.linkTodoAgent(ctx, todo.ID, "box", row.SessionID, row.Title, row.Cwd, "codex"); err != nil {
 			t.Fatal(err)
 		}
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 	}
 	for i, row := range rows {
-		s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 		if i < len(rows)-1 && len(pendingAgentSendWakes(s)) != 0 {
 			t.Fatalf("a wake was queued after only %d replies", i+1)
 		}
@@ -46,7 +46,7 @@ func TestAgentSendReplyBatchWaitsForEveryTarget(t *testing.T) {
 	if !g.immediate() {
 		t.Fatalf("reply wake did not bypass routine batching: %+v", g)
 	}
-	s.noteAgentSendReplyObserved("box", rows[2], sentAt.Add(time.Minute))
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", rows[2], sentAt.Add(time.Minute), s.logf))
 	if later := expectAgentSendWake(t, s, "conv1", todo.ID); later.Key != g.Key {
 		t.Fatalf("repeated observation replaced %q with %q", g.Key, later.Key)
 	}
@@ -61,15 +61,15 @@ func TestAgentSendReplyBurstRetractsWakeWhileSenderIsBusy(t *testing.T) {
 	ctx, sentAt := t.Context(), time.Now().Add(-time.Minute)
 	first, second := agentSendWakeSession("agent-a", "Auditor"), agentSendWakeSession("agent-b", "Builder")
 	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true, Status: proto.StatusWorking})
-	s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt)
-	s.noteAgentSendReplyObserved("box", first, sentAt.Add(time.Second))
+	s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", first, sentAt.Add(time.Second), s.logf))
 	old := expectAgentSendWake(t, s, "conv1", "", "Auditor")
 	s.sendDigest(ctx)
 	if got := s.queuedFor("conv1"); got != 0 {
 		t.Fatalf("the incomplete burst left %d relays behind the sender's active turn", got)
 	}
 	expectAgentSendWake(t, s, "conv1", "", "Auditor")
-	s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt.Add(2*time.Second))
+	s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt.Add(2*time.Second), agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 	if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 		t.Fatalf("registering another target left the first wake pending: %+v", wakes)
 	}
@@ -78,7 +78,7 @@ func TestAgentSendReplyBurstRetractsWakeWhileSenderIsBusy(t *testing.T) {
 	if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 		t.Fatalf("a digest retry restored the superseded wake: %+v", wakes)
 	}
-	s.noteAgentSendReplyObserved("box", second, sentAt.Add(3*time.Second))
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", second, sentAt.Add(3*time.Second), s.logf))
 	if g := expectAgentSendWake(t, s, "conv1", "", "Auditor", "Builder"); g.Key == old.Key {
 		t.Fatalf("the expanded burst reused wake key %q", old.Key)
 	}
@@ -89,8 +89,8 @@ func TestAgentSendReplyBurstRetractsWakeWhileSenderIsBusy(t *testing.T) {
 	}
 	// An identical result from a later send is a new wake, even within the semantic deduplication window.
 	for _, seconds := range []time.Duration{4, 6} {
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt.Add(seconds*time.Second))
-		s.noteAgentSendReplyObserved("box", second, sentAt.Add((seconds+1)*time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt.Add(seconds*time.Second), agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", second, sentAt.Add((seconds+1)*time.Second), s.logf))
 		g := expectAgentSendWake(t, s, "conv1", "", "Builder")
 		if strings.Contains(g.Detail, "Auditor") {
 			t.Fatalf("a delivered target carried into the next batch: %+v", g)
@@ -109,7 +109,7 @@ func TestAgentSendReplyReconcilesFastTurns(t *testing.T) {
 			sentAt := time.Now()
 			idle := agentSendWakeSession("agent-a", "Auditor")
 			idle.UpdatedAt = sentAt.Add(-time.Second)
-			s.trackAgentSendReplyWait(t.Context(), "conv1", "box", idle, sentAt)
+			s.trackAgentSendReplyWait(t.Context(), "conv1", "box", idle, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 			s.reconcileAgentSendReplyWaits("box", []proto.Session{idle}, sentAt.Add(time.Second))
 			if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 				t.Fatalf("an unchanged idle row settled the reply: %+v", wakes)
@@ -145,7 +145,7 @@ func TestAgentSendReplyBatchSettlesUnavailableTargets(t *testing.T) {
 				agentSendWakeSession("agent-c", "Checker"), agentSendWakeSession("agent-d", "Deployer"),
 			}
 			for _, row := range rows {
-				s.trackAgentSendReplyWait(t.Context(), "conv1", "box", row, sentAt)
+				s.trackAgentSendReplyWait(t.Context(), "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 			}
 			rows[0].Rev++
 			rows[1].Status, rows[1].PendingInteractions = proto.StatusBlocked, 1
@@ -155,11 +155,11 @@ func TestAgentSendReplyBatchSettlesUnavailableTargets(t *testing.T) {
 			if missing {
 				rows = rows[:3]
 			}
-			s.reconcileAgentSendReplyWaits("box", rows, sentAt.Add(agentSendOfflineGrace-time.Nanosecond))
+			s.reconcileAgentSendReplyWaits("box", rows, sentAt.Add(agentwait.ReplyOfflineGrace-time.Nanosecond))
 			if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 				t.Fatalf("the offline grace had not elapsed: %+v", wakes)
 			}
-			s.reconcileAgentSendReplyWaits("box", rows, sentAt.Add(agentSendOfflineGrace))
+			s.reconcileAgentSendReplyWaits("box", rows, sentAt.Add(agentwait.ReplyOfflineGrace))
 			g := expectAgentSendWake(t, s, "conv1", "", "Auditor (box/agent-a): replied", "Builder (box/agent-b): needs_you",
 				"Checker (box/agent-c): interrupted", "Deployer (box/agent-d): offline")
 			if !g.AgentSendIncomplete {
@@ -173,9 +173,9 @@ func TestAgentSendReplyWaitExpiresWithoutFleetEvents(t *testing.T) {
 	s.stopSuperviseTimers()
 	sentAt := time.Now()
 	row := agentSendWakeSession("agent-a", "Auditor")
-	s.trackAgentSendReplyWait(t.Context(), "conv1", "box", row, sentAt)
-	s.pruneExpiredAgentSendWaits(sentAt.Add(agentSendWaitTTL))
-	s.noteAgentSendReplyObserved("box", row, sentAt.Add(agentSendWaitTTL+time.Second))
+	s.trackAgentSendReplyWait(t.Context(), "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+	s.tasks.replyWaits.Prune(sentAt.Add(agentwait.ReplyWaitTTL))
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(agentwait.ReplyWaitTTL+time.Second), s.logf))
 	if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 		t.Fatalf("an expired wait woke its sender: %+v", wakes)
 	}
@@ -188,14 +188,14 @@ func TestAgentSendReplySweepUsesCachedOfflineRow(t *testing.T) {
 	ft.d.machines["mac"].connected = sentAt
 	ft.d.mu.Unlock()
 	row := agentSendWakeSession("agent-a", "Auditor")
-	ft.s.trackAgentSendReplyWait(t.Context(), "conv1", "mac", row, sentAt)
+	ft.s.trackAgentSendReplyWait(t.Context(), "conv1", "mac", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 	row.Status = proto.StatusOffline
 	ft.d.setSessions("mac", []proto.Session{row})
-	ft.s.sweepAgentSendReplyWaits(sentAt.Add(agentSendOfflineGrace - time.Nanosecond))
+	ft.s.sweepAgentSendReplyWaits(sentAt.Add(agentwait.ReplyOfflineGrace - time.Nanosecond))
 	if wakes := pendingAgentSendWakes(ft.s); len(wakes) != 0 {
 		t.Fatalf("the offline grace had not elapsed: %+v", wakes)
 	}
-	ft.s.sweepAgentSendReplyWaits(sentAt.Add(agentSendOfflineGrace))
+	ft.s.sweepAgentSendReplyWaits(sentAt.Add(agentwait.ReplyOfflineGrace))
 	expectAgentSendWake(t, ft.s, "conv1", "", "Auditor (mac/agent-a): offline")
 }
 func TestAgentSendReplyWakeUsesInlineObservation(t *testing.T) {
@@ -227,7 +227,7 @@ func TestAgentSendReplyWakeUsesInlineObservation(t *testing.T) {
 			if err != nil || !strings.Contains(out, `"state":"`+state+`"`) {
 				t.Fatalf("agent_send = %q, %v, want inline %s", out, err, state)
 			}
-			s.noteAgentSendReplyObserved("box", row, time.Now())
+			s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, time.Now(), s.logf))
 			if state == "timeout" {
 				expectAgentSendWake(t, s, "conv1", "", "Auditor")
 			} else if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
@@ -246,7 +246,7 @@ func TestAgentSendReplyWakeSkipsFailedSend(t *testing.T) {
 	if _, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": row.SessionID, "text": "Check the release"}); err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
 		t.Fatalf("agent_send error = %v, want %v", err, wantErr)
 	}
-	s.noteAgentSendReplyObserved("box", row, time.Now())
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, time.Now(), s.logf))
 	if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 		t.Fatalf("failed send left a reply wait: %+v", wakes)
 	}
@@ -264,7 +264,7 @@ func TestAgentSendReplyWakeSkipsExitOnlyCommandsAndHandoffs(t *testing.T) {
 			if got := sentToAgent(f); len(got) != 1 {
 				t.Fatalf("command did not dispatch: %q", got)
 			}
-			s.noteAgentSendReplyObserved("box", row, time.Now())
+			s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, time.Now(), s.logf))
 			if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 				t.Fatalf("close command waited for a reply: %+v", wakes)
 			}
@@ -277,14 +277,13 @@ func TestAgentSendReplyWakeSkipsExitOnlyCommandsAndHandoffs(t *testing.T) {
 		if err != nil || receipt["todo_id"] != origin.ID {
 			t.Fatalf("handoff not sent: %+v, %v", receipt, err)
 		}
-		s.noteAgentSendReplyObserved("box", proto.Session{SessionID: "receiver", Status: proto.StatusDone}, time.Now())
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", proto.Session{SessionID: "receiver", Status: proto.StatusDone}, time.Now(), s.logf))
 		if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 			t.Fatalf("handoff left an ordinary reply wait: %+v", wakes)
 		}
 	})
-	if !agentwait.ShouldTrackReplyWake(exitText("/exit"), 1, nil) || !agentwait.ShouldTrackReplyWake(exitText("/EXIT"), 0, nil) ||
-		!agentwait.ShouldTrackReplyWake(false, 0, &agentWaitResult{State: "unavailable"}) || agentwait.ShouldTrackReplyWake(false, 0, &agentWaitResult{State: "question"}) {
-		t.Fatal("reply tracking disagrees with command or inline observation semantics")
+	if !exitText("/exit") || exitText("/EXIT") {
+		t.Fatal("exit recognition changed")
 	}
 }
 func TestAgentSendReplyDigestCoalescesWithTodoTurn(t *testing.T) {
@@ -365,11 +364,11 @@ func TestAgentSendReplyReadBackConsumesPendingWakeAndAllowsNewReply(t *testing.T
 	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true, Status: proto.StatusWorking})
 
 	// First send settles while the sender is busy, holding the wake in pending + durable outbox.
-	s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
+	s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 	settled := row
 	settled.Status, settled.Rev, settled.UpdatedAt = proto.StatusDone, 2, sentAt.Add(2*time.Second)
 	f.setSessions("box", settled)
-	s.noteAgentSendReplyObserved("box", settled, sentAt.Add(2*time.Second))
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", settled, sentAt.Add(2*time.Second), s.logf))
 	expectAgentSendWake(t, s, "conv1", "", "Auditor (box/agent-a): replied")
 
 	// Another conversation reading the same agent must not consume conv1's wake.
@@ -395,11 +394,11 @@ func TestAgentSendReplyReadBackConsumesPendingWakeAndAllowsNewReply(t *testing.T
 	}
 	// A subsequent new agent_send from conv1 must still wake when its new reply arrives.
 	nextSentAt := time.Now()
-	s.trackAgentSendReplyWait(ctx, "conv1", "box", settled, nextSentAt)
+	s.trackAgentSendReplyWait(ctx, "conv1", "box", settled, nextSentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 	nextDone := settled
 	nextDone.Rev, nextDone.UpdatedAt = 3, nextSentAt
 	f.setSessions("box", nextDone)
-	s.noteAgentSendReplyObserved("box", nextDone, nextSentAt)
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", nextDone, nextSentAt, s.logf))
 	expectAgentSendWake(t, s, "conv1", "", "Auditor (box/agent-a): replied")
 	s.sendDigest(ctx)
 	if got := sendsToConversation(f, "conv1"); len(got) != 1 || !strings.Contains(got[0], "Auditor") {
@@ -422,7 +421,7 @@ func TestAgentSendReplyReadBeforeFleetSettlement(t *testing.T) {
 			{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "release is ready", TS: sentAt.Add(2 * time.Second)},
 			{ID: "td1", Role: "assistant", Kind: "turn_duration", TS: sentAt.Add(2 * time.Second)},
 		}
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", pre, sentAt)
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", pre, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		if _, err := runJSON(t, s, "conv1", "agent_read", map[string]any{"machine": "box", "session_id": pre.SessionID}); err != nil {
 			t.Fatal(err)
 		}
@@ -430,7 +429,7 @@ func TestAgentSendReplyReadBeforeFleetSettlement(t *testing.T) {
 		done := pre
 		done.Status, done.Rev, done.UpdatedAt = proto.StatusDone, 2, sentAt.Add(2*time.Second)
 		f.setSessions("box", done)
-		s.noteAgentSendReplyObserved("box", done, sentAt.Add(3*time.Second))
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", done, sentAt.Add(3*time.Second), s.logf))
 		s.reconcileAgentSendReplyWaits("box", []proto.Session{done}, sentAt.Add(3*time.Second))
 		if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 			t.Fatalf("fleet settlement after live read-back emitted stale wake: %+v", wakes)
@@ -454,13 +453,13 @@ func TestAgentSendReplyReadBeforeFleetSettlement(t *testing.T) {
 			{ID: "u1", Role: "user", Kind: proto.KindText, Text: "check release", TS: sentAt.Add(time.Second)},
 			{ID: "t1", Role: "assistant", Kind: proto.KindToolUse, ToolName: "bash", TS: sentAt.Add(2 * time.Second)},
 		}
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", pre, sentAt)
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", pre, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		if _, err := runJSON(t, s, "conv1", "agent_read", map[string]any{"machine": "box", "session_id": pre.SessionID}); err != nil {
 			t.Fatal(err)
 		}
 		done := pre
 		done.Status, done.Rev, done.UpdatedAt = proto.StatusDone, 2, sentAt.Add(5*time.Second)
-		s.noteAgentSendReplyObserved("box", done, sentAt.Add(5*time.Second))
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", done, sentAt.Add(5*time.Second), s.logf))
 		expectAgentSendWake(t, s, "conv1", "", "Auditor (box/agent-a): replied")
 	})
 	t.Run("pre_execution_old_idle_peek_keeps_waiting_for_reply", func(t *testing.T) {
@@ -475,7 +474,7 @@ func TestAgentSendReplyReadBeforeFleetSettlement(t *testing.T) {
 			{ID: "old-a", Role: "assistant", Kind: proto.KindText, Text: "old answer", TS: sentAt.Add(-5 * time.Second)},
 			{ID: "old-td", Role: "assistant", Kind: "turn_duration", TS: sentAt.Add(-5 * time.Second)},
 		}
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", pre, sentAt)
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", pre, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		if _, err := runJSON(t, s, "conv1", "agent_read", map[string]any{"machine": "box", "session_id": pre.SessionID}); err != nil {
 			t.Fatal(err)
 		}
@@ -504,7 +503,7 @@ func TestAgentSendReplyReadBeforeFleetSettlement(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows = append(rows, row)
-			s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
+			s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		}
 		// Two settle before agent_read, two have live closed transcripts before fleet sync.
 		for i := range rows {
@@ -521,8 +520,8 @@ func TestAgentSendReplyReadBeforeFleetSettlement(t *testing.T) {
 			{ID: "a", Role: "assistant", Kind: proto.KindText, Text: "done", TS: sentAt.Add(2 * time.Second)},
 			{ID: "td", Role: "assistant", Kind: "turn_duration", TS: sentAt.Add(2 * time.Second)},
 		}
-		s.noteAgentSendReplyObserved("box", rows[0], sentAt.Add(2*time.Second))
-		s.noteAgentSendReplyObserved("box", rows[1], sentAt.Add(2*time.Second))
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", rows[0], sentAt.Add(2*time.Second), s.logf))
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", rows[1], sentAt.Add(2*time.Second), s.logf))
 
 		for _, row := range rows {
 			if _, err := runJSON(t, s, "conv1", "agent_read", map[string]any{"machine": "box", "session_id": row.SessionID}); err != nil {
@@ -531,7 +530,7 @@ func TestAgentSendReplyReadBeforeFleetSettlement(t *testing.T) {
 		}
 		for i := 2; i < 4; i++ {
 			rows[i].Status = proto.StatusDone
-			s.noteAgentSendReplyObserved("box", rows[i], sentAt.Add(3*time.Second))
+			s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", rows[i], sentAt.Add(3*time.Second), s.logf))
 		}
 		if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 			t.Fatalf("all 4 read-back tasks still left pending wakes: %+v", wakes)
@@ -553,10 +552,10 @@ func TestAgentSendReplyPartialReadNarrowsBatchAndPreventsCarryover(t *testing.T)
 	f.setSessions("box", first, second, third)
 
 	// Both settle; reading A narrows the pending wake to B only; reading B retracts it.
-	s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt)
-	s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt)
-	s.noteAgentSendReplyObserved("box", first, sentAt.Add(time.Second))
-	s.noteAgentSendReplyObserved("box", second, sentAt.Add(time.Second))
+	s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+	s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", first, sentAt.Add(time.Second), s.logf))
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", second, sentAt.Add(time.Second), s.logf))
 	expectAgentSendWake(t, s, "conv1", "", "Auditor", "Builder")
 
 	if _, err := runJSON(t, s, "conv1", "agent_read", map[string]any{"machine": "box", "session_id": first.SessionID}); err != nil {
@@ -573,8 +572,8 @@ func TestAgentSendReplyPartialReadNarrowsBatchAndPreventsCarryover(t *testing.T)
 	if wakes := pendingAgentSendWakes(s); len(wakes) != 0 {
 		t.Fatalf("reading the last unread target left wakes pending: %+v", wakes)
 	}
-	s.trackAgentSendReplyWait(ctx, "conv1", "box", third, sentAt.Add(2*time.Second))
-	s.noteAgentSendReplyObserved("box", third, sentAt.Add(3*time.Second))
+	s.trackAgentSendReplyWait(ctx, "conv1", "box", third, sentAt.Add(2*time.Second), agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", third, sentAt.Add(3*time.Second), s.logf))
 	onlyC := expectAgentSendWake(t, s, "conv1", "", "Checker")
 	if strings.Contains(onlyC.Detail, "Auditor") || strings.Contains(onlyC.Detail, "Builder") {
 		t.Fatalf("already-read targets carried into newer batch: %+v", onlyC)
@@ -599,8 +598,8 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 		if err := s.linkTodoAgent(ctx, todo.ID, "box", row.SessionID, row.Title, row.Cwd, "codex"); err != nil {
 			t.Fatal(err)
 		}
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
-		s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 		expectAgentSendWake(t, s, "conv1", todo.ID, "Auditor")
 		if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{
 			"todo_id": todo.ID, "verdict": "rework", "note": "add unit test coverage",
@@ -616,8 +615,8 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 		}
 		// A fresh follow-up send after rework must still wake when its reply arrives.
 		nextSentAt := time.Now()
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, nextSentAt)
-		s.noteAgentSendReplyObserved("box", row, nextSentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, nextSentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, nextSentAt.Add(time.Second), s.logf))
 		expectAgentSendWake(t, s, "conv1", todo.ID, "Auditor")
 	})
 	t.Run("non_tracked_followup_agent_send_clears_prior_wait", func(t *testing.T) {
@@ -629,8 +628,8 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 				sentAt := time.Now().Add(-time.Minute)
 				row := agentSendWakeSession("agent-a", "Auditor")
 				f.setSessions("box", row)
-				s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
-				s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+				s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+				s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 				expectAgentSendWake(t, s, "conv1", "", "Auditor")
 
 				if mode == "exit" {
@@ -667,8 +666,8 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 			ctx := t.Context()
 			sentAt := time.Now().Add(-time.Minute)
 			row := agentSendWakeSession("receiver", "Receiver")
-			s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
-			s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+			s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+			s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 			expectAgentSendWake(t, s, "conv1", receiving.ID, "Receiver")
 
 			if _, err := sendHandoffTest(t, s, f, "conv1", origin.ID, receiving.ID, strings.Repeat("a", 40)); err != nil {
@@ -690,7 +689,7 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 		f.answerNode("session.interrupt", func(string, json.RawMessage) (any, error) {
 			return map[string]bool{"settled": true}, nil
 		})
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", working, sentAt)
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", working, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		if _, err := runJSON(t, s, "conv1", "agent_interrupt", map[string]any{
 			"machine": "box", "session_id": working.SessionID,
 		}); err != nil {
@@ -707,13 +706,13 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 		ft.s.stopSuperviseTimers()
 		ctx := t.Context()
 		sentAt := time.Now().Add(-time.Minute)
-		ft.s.trackAgentSendReplyWait(ctx, "conv1", "mac", row, sentAt)
+		ft.s.trackAgentSendReplyWait(ctx, "conv1", "mac", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		if _, err := archiveTool(t, ft, "agent_archive", map[string]any{
 			"machine": "mac", "session_id": row.SessionID,
 		}); err != nil {
 			t.Fatal(err)
 		}
-		ft.s.reconcileAgentSendReplyWaits("mac", nil, sentAt.Add(agentSendOfflineGrace+time.Second))
+		ft.s.reconcileAgentSendReplyWaits("mac", nil, sentAt.Add(agentwait.ReplyOfflineGrace+time.Second))
 		if wakes := pendingAgentSendWakes(ft.s); len(wakes) != 0 {
 			t.Fatalf("archived target still produced offline wake: %+v", wakes)
 		}
@@ -735,8 +734,8 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 		if err := s.linkTodoAgent(ctx, todo.ID, "box", row.SessionID, row.Title, row.Cwd, "codex"); err != nil {
 			t.Fatal(err)
 		}
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
-		s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 		expectAgentSendWake(t, s, "conv1", todo.ID, "Auditor")
 		if err := s.removeTodo(ctx, todo.ID); err != nil {
 			t.Fatal(err)
@@ -760,7 +759,7 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 		}
 		f.withQueue(ix)
 
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		s.reconcileAgentSendReplyWaits("box", []proto.Session{row}, sentAt.Add(time.Second))
 		expectAgentSendWake(t, s, "conv1", "", "Auditor (box/agent-a): needs_you")
 		if _, err := runJSON(t, s, "conv1", "interaction_answer", map[string]any{
@@ -775,7 +774,7 @@ func TestAgentSendReplyHandlingActionsRetireWaits(t *testing.T) {
 		// After the answer unblocks the agent and it finishes replying, conv1 must be woken with replied.
 		done := row
 		done.Status, done.PendingInteractions, done.Rev, done.UpdatedAt = proto.StatusDone, 0, 3, time.Now().Add(time.Second)
-		s.noteAgentSendReplyObserved("box", done, done.UpdatedAt)
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", done, done.UpdatedAt, s.logf))
 		g := expectAgentSendWake(t, s, "conv1", "", "Auditor (box/agent-a): replied")
 		if g.AgentSendIncomplete {
 			t.Fatalf("post-answer replied wake should not be marked incomplete: %+v", g)
@@ -793,16 +792,16 @@ func TestAgentSendReplyPersistenceRetractionDedupAndTriedQueueRecheck(t *testing
 		second := agentSendWakeSession("agent-b", "Builder")
 		f.setSessions("box", first, second)
 
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt)
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt)
-		s.noteAgentSendReplyObserved("box", first, sentAt.Add(time.Second))
-		s.noteAgentSendReplyObserved("box", second, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", first, sentAt.Add(time.Second), s.logf))
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", second, sentAt.Add(time.Second), s.logf))
 		orig := expectAgentSendWake(t, s, "conv1", "", "Auditor", "Builder")
-		// Simulate hub restart: in-memory agentSendWaits and supervise pending are lost, durable pending reloads.
-		simulateSupervisionRestart(t, s)
-		s.tasks.agentSendWaits.mu.Lock()
-		s.tasks.agentSendWaits.batches = nil
-		s.tasks.agentSendWaits.mu.Unlock()
+		// Keep the stored main conversation. Setting a new main would flush the pending digest.
+		f = newFakeHub().withMachine()
+		f.setSessions("box", first, second)
+		s = newServiceOn(t, f, store)
+		s.stopSuperviseTimers()
 		s.restoreSupervisePending(ctx)
 		expectAgentSendWake(t, s, "conv1", "", "Auditor", "Builder")
 		// Reading A narrows the restored wake to B only.
@@ -839,16 +838,17 @@ func TestAgentSendReplyPersistenceRetractionDedupAndTriedQueueRecheck(t *testing
 		row.MachineID = "box"
 		f.setSessions("box", row)
 
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
-		s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 		expectAgentSendWake(t, s, "conv1", "", "Auditor")
 		// Restart WITHOUT calling restoreSupervisePending yet; b.pending is empty while durable pending holds the old wake.
-		simulateSupervisionRestart(t, s)
-		s.tasks.agentSendWaits.mu.Lock()
-		s.tasks.agentSendWaits.batches = nil
-		s.tasks.agentSendWaits.mu.Unlock()
+		s = newServiceOn(t, newFakeHub().withMachine(), store)
+		s.stopSuperviseTimers()
+		if len(pendingAgentSendWakes(s)) != 0 || len(storedSupervisePending(t, s)) != 1 {
+			t.Fatal("the wake must still be in durable storage only")
+		}
 		// A new send registers a fresh wait and retracts any stale durable pending wake before restore runs.
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, time.Now())
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, time.Now(), agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 		if durable := storedSupervisePending(t, s); len(durable) != 0 {
 			t.Fatalf("pre-restore retraction left stale durable pending wake: %+v", durable)
 		}
@@ -866,22 +866,22 @@ func TestAgentSendReplyPersistenceRetractionDedupAndTriedQueueRecheck(t *testing
 		second := agentSendWakeSession("agent-b", "Builder")
 		f.setSessions("box", first, second)
 
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt)
-		s.noteAgentSendReplyObserved("box", first, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", first, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", first, sentAt.Add(time.Second), s.logf))
 		expectAgentSendWake(t, s, "conv1", "", "Auditor")
 		// While deliverDigest is sending the wake for A (before defer acks/retires), conv1 sends to B.
 		expanded := false
 		f.onAssistantSend = func(_ *fakeHub, p map[string]any) {
 			if p["session_id"] == "conv1" && !expanded {
 				expanded = true
-				s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt.Add(2*time.Second))
+				s.trackAgentSendReplyWait(ctx, "conv1", "box", second, sentAt.Add(2*time.Second), agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
 			}
 		}
 		s.sendDigest(ctx)
 		if !expanded {
 			t.Fatal("test hook did not fire during direct delivery")
 		}
-		s.noteAgentSendReplyObserved("box", second, sentAt.Add(3*time.Second))
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", second, sentAt.Add(3*time.Second), s.logf))
 		onlyB := expectAgentSendWake(t, s, "conv1", "", "Builder")
 		if strings.Contains(onlyB.Detail, "Auditor") {
 			t.Fatalf("already-delivered target carried into expanded batch: %+v", onlyB)
@@ -904,8 +904,8 @@ func TestAgentSendReplyPersistenceRetractionDedupAndTriedQueueRecheck(t *testing
 		row.MachineID = "box"
 		f.setSessions("box", row)
 
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
-		s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 		expectAgentSendWake(t, s, "conv1", "", "Auditor")
 		// Initial direct send succeeds at RPC level but never appears in transcript, queueing a tried relay.
 		f.mu.Lock()
@@ -945,8 +945,8 @@ func TestAgentSendReplyPersistenceRetractionDedupAndTriedQueueRecheck(t *testing
 		row.MachineID = "box"
 		f.setSessions("box", row)
 
-		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt)
-		s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(ctx, "conv1", "box", row, sentAt, agentwait.NewReplyWakePolicy(agentwait.ReplyWakeImmediate), "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 		g := expectAgentSendWake(t, s, "conv1", "", "Auditor")
 
 		s.sendDigest(ctx)
@@ -979,18 +979,15 @@ func TestAgentSendReplyPolicyRecoveryAndLogs(t *testing.T) {
 	first, second, third := agentSendWakeSession("agent-a", "Auditor"), agentSendWakeSession("agent-b", "Builder"), agentSendWakeSession("agent-c", "Checker")
 	sentAt := time.Now().Add(-time.Minute)
 	for _, row := range []proto.Session{first, second} {
-		s.trackAgentSendReplyWaitWithPolicy(t.Context(), "conv1", "box", row, sentAt, policy)
-		s.noteAgentSendReplyObserved("box", row, sentAt.Add(time.Second))
+		s.trackAgentSendReplyWait(t.Context(), "conv1", "box", row, sentAt, policy, "")
+		s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, sentAt.Add(time.Second), s.logf))
 	}
 	before := expectAgentSendWake(t, s, "conv1", "", "Auditor", "Builder")
-	simulateSupervisionRestart(t, s)
-	w := &s.tasks.agentSendWaits
-	w.mu.Lock()
-	w.batches = nil
-	w.mu.Unlock()
+	s = newServiceOnOpts(t, newFakeHub().withMachine(), store, Options{Logf: logs.logf})
+	s.stopSuperviseTimers()
 	s.restoreSupervisePending(t.Context())
-	s.trackAgentSendReplyWaitWithPolicy(t.Context(), "conv1", "box", third, sentAt.Add(2*time.Minute), policy)
-	s.noteAgentSendReplyObserved("box", third, sentAt.Add(3*time.Minute))
+	s.trackAgentSendReplyWait(t.Context(), "conv1", "box", third, sentAt.Add(2*time.Minute), policy, "")
+	s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", third, sentAt.Add(3*time.Minute), s.logf))
 	got := expectAgentSendWake(t, s, "conv1", "", "Auditor", "Builder", "Checker")
 	if !got.NotBefore.Equal(before.NotBefore) {
 		t.Fatalf("restart moved the deadline: before=%s after=%s", before.NotBefore, got.NotBefore)
@@ -1011,8 +1008,8 @@ func TestAgentSendReplyPolicyRecoveryAndLogs(t *testing.T) {
 			logs := &logBuffer{}
 			s.logf = logs.logf
 			row := agentSendWakeSession("agent-a", "Auditor")
-			s.trackAgentSendReplyWaitWithPolicy(t.Context(), "conv1", "box", row, time.Now(), agentwait.NewReplyWakePolicy(tc.mode, 10*time.Minute))
-			s.noteAgentSendReplyObserved("box", row, time.Now().Add(time.Second))
+			s.trackAgentSendReplyWait(t.Context(), "conv1", "box", row, time.Now(), agentwait.NewReplyWakePolicy(tc.mode, 10*time.Minute), "")
+			s.applyReplyWakes(nil, s.tasks.replyWaits.Observe("box", row, time.Now().Add(time.Second), s.logf))
 			if !strings.Contains(logs.String(), tc.want) {
 				t.Fatalf("runtime log does not contain %q: %q", tc.want, logs.String())
 			}

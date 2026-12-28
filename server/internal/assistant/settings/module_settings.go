@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -36,6 +37,8 @@ type moduleValueHost interface {
 	ReversibleSettingsEnabled(context.Context) bool
 	ReadModuleValue(context.Context, string) json.RawMessage
 	UpdateModuleValue(context.Context, string, func(*ModuleValue) error) error
+	// SettingsChanged publishes a saved change to the rest of the manager.
+	SettingsChanged(context.Context)
 }
 
 func (values ModuleValues) setting(ctx context.Context, key string) (modapi.Setting, bool) {
@@ -76,11 +79,33 @@ func (values ModuleValues) Hidden(ctx context.Context, key string) bool {
 	if key == WeeklyReviewKey {
 		return !values.weekly.Enabled(ctx)
 	}
-	if _, known := profileSettings[key]; !known {
+	_, loaded := values.setting(ctx, key)
+	if !loaded {
+		// A compiled module that declares the key but is not loaded (switched off or rejected) hides it, whether it is
+		// a legacy profile key or a self-described registered key.
+		if values.isRegisteredKey(key) {
+			return true
+		}
+		if _, known := profileSettings[key]; !known {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// isRegisteredKey reports whether a compiled module declares key even though it is not loaded in this generation
+// (switched off or rejected). Such a key is hidden and answered unavailable, like the legacy module keys.
+func (values ModuleValues) isRegisteredKey(key string) bool {
+	if values.modules == nil {
 		return false
 	}
-	_, loaded := values.setting(ctx, key)
-	return !loaded
+	for _, info := range values.modules.Manifests() {
+		if slices.Contains(info.Settings, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (values ModuleValues) Get(ctx context.Context, key string) (string, error) {
@@ -96,6 +121,13 @@ func (values ModuleValues) Get(ctx context.Context, key string) (string, error) 
 	if !ok {
 		return "", UnavailableModuleSetting(key)
 	}
+	if setting.Meta != nil {
+		stored, err := readRegisteredRaw(ctx, values.host.Store(), key)
+		if err != nil {
+			return "", err
+		}
+		return string(setting.Value(stored)), nil
+	}
 	return string(setting.Value(values.host.ReadModuleValue(ctx, key))), nil
 }
 
@@ -106,6 +138,8 @@ type ModuleValueChange struct {
 	next             json.RawMessage
 	cardText         func(i18n.Lang) string
 	profile          moduleValueHost
+	// registered is set for a self-described module setting stored as one settings-table row.
+	registered       bool
 	saveInstallation func(context.Context) (string, error)
 }
 
@@ -131,7 +165,16 @@ func (values ModuleValues) Prepare(ctx context.Context, key string, raw json.Raw
 	if err != nil {
 		return nil, "", err
 	}
-	stored := values.host.ReadModuleValue(ctx, key)
+	registered := setting.Meta != nil
+	var stored json.RawMessage
+	if registered {
+		stored, err = readRegisteredRaw(ctx, values.host.Store(), key)
+		if err != nil {
+			return nil, "", err
+		}
+	} else {
+		stored = values.host.ReadModuleValue(ctx, key)
+	}
 	before, _ := json.Marshal(stored)
 	after, _ := json.Marshal(next)
 	oldView, newView := setting.Value(stored), setting.Value(next)
@@ -143,6 +186,14 @@ func (values ModuleValues) Prepare(ctx context.Context, key string, raw json.Raw
 	}
 	if values.host.Store() == nil {
 		return nil, "", errors.New("no database on this hub")
+	}
+	if registered {
+		return &ModuleValueChange{profile: values.host, key: key, before: before, after: after, oldView: oldView, newView: newView, next: next,
+			registered: true,
+			applied:    key + " saved.",
+			cardText: func(lang i18n.Lang) string {
+				return RegisteredChangeText(lang, setting, oldView, newView)
+			}}, "", nil
 	}
 	entry := profileSettings[key]
 	return &ModuleValueChange{profile: values.host, key: key, before: before, after: after, oldView: oldView, newView: newView, next: next,
@@ -156,6 +207,13 @@ func (change *ModuleValueChange) ChecksRevision() bool { return change.saveInsta
 func (change *ModuleValueChange) Apply(ctx context.Context) (string, error) {
 	if change.ChecksRevision() {
 		return change.saveInstallation(ctx)
+	}
+	if change.registered {
+		if err := SaveRegistered(ctx, change.profile.Store(), change.key, change.next); err != nil {
+			return "", err
+		}
+		change.profile.SettingsChanged(ctx)
+		return change.applied, nil
 	}
 	if err := change.profile.UpdateModuleValue(ctx, change.key, change.Assign); err != nil {
 		return "", err

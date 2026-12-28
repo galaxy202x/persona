@@ -221,78 +221,64 @@ func mapWakeEventID(r *RegisterResult) EventID {
 	return ""
 }
 
-// applyObservation evaluates and commits the transition. isRegisterRead permits the first read to establish the
-// baseline without treating that baseline as a change.
+// applyObservation evaluates and commits the transition atomically against the live store record so concurrent
+// non-terminal updates (cursor advances, baseline establishment, read faults) cannot drop a satisfied wake.
+// isRegisterRead permits the first read to establish the baseline without treating that baseline as a change.
 func (s *Service) applyObservation(ctx context.Context, rec *Record, obs Observation, eventID string, now time.Time, isRegisterRead bool) (*RegisterResult, error) {
 	obs.ReadAt = s.nowOr(obs.ReadAt)
-	baseline := rec.BaselineValue
-	// The first register read establishes the baseline when the request supplied none.
-	establishBaseline := isRegisterRead && baseline == ""
-	satisfied := Evaluate(rec.Condition, baseline, obs)
-	if establishBaseline && rec.Condition.Trigger == TriggerChanged && !obs.Changed {
-		satisfied = false
-	}
-	if !satisfied {
-		// Persist cursor/baseline progress; then let deadline expiry win only if still unsatisfied.
-		_, _, err := s.store.UpdateCAS(ctx, rec.Key, rec.UpdatedAt, func(cur *Record) (bool, error) {
-			if cur.Outcome != OutcomeOpen {
-				return false, nil
-			}
-			cur.Cursor = firstNonEmpty(obs.Cursor, cur.Cursor)
-			if establishBaseline {
-				cur.BaselineValue = obs.Value
-			}
-			cur.UpdatedAt = now
-			return true, nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		if !now.Before(rec.Deadline) {
-			return s.expire(ctx, rec.Key, now)
-		}
-		return &RegisterResult{WaitID: rec.WaitID, Key: rec.Key, Generation: rec.Generation,
-			State: "waiting", Code: CodeWaiting, Record: rec}, nil
-	}
-
-	eventID = firstNonEmpty(eventID, wakeEventID(rec, obs))
-	var wake *Wake
-	updated, changed, err := s.store.UpdateCAS(ctx, rec.Key, rec.UpdatedAt, func(cur *Record) (bool, error) {
+	var hit bool
+	updated, changed, err := s.store.UpdateCAS(ctx, rec.Key, time.Time{}, func(cur *Record) (bool, error) {
+		hit = false
 		if cur.Outcome != OutcomeOpen {
 			return false, nil
 		}
-		cur.Outcome = OutcomeHit
+		baseline := cur.BaselineValue
+		// The first register read establishes the baseline when the request supplied none.
+		establishBaseline := isRegisterRead && baseline == ""
+		satisfied := Evaluate(cur.Condition, baseline, obs)
+		if establishBaseline && cur.Condition.Trigger == TriggerChanged && !obs.Changed {
+			satisfied = false
+		}
 		cur.Cursor = firstNonEmpty(obs.Cursor, cur.Cursor)
 		if establishBaseline {
 			cur.BaselineValue = obs.Value
 		}
-		cur.WakeEventID = EventID(eventID)
-		cur.WakeAt = now
 		cur.UpdatedAt = now
-		cur.ConsumedEvents = appendEventIDs(cur.ConsumedEvents, EventID(eventID), s.maxConsumedEvents)
+		if !satisfied {
+			return true, nil
+		}
+		hit = true
+		eid := firstNonEmpty(eventID, wakeEventID(cur, obs))
+		cur.Outcome = OutcomeHit
+		cur.WakeEventID = EventID(eid)
+		cur.WakeAt = now
+		cur.ConsumedEvents = appendEventIDs(cur.ConsumedEvents, EventID(eid), s.maxConsumedEvents)
 		return true, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	if !changed {
-		// Lost the race: another call owns the unique open→hit transition. Reload for the stable outcome but
-		// do NOT attach a Wake: only the winning call may report Woke=true for this transition. A later
-		// Register still reads the durable wake through existingRegisterResult for idempotent replay.
-		cur, lerr := s.store.Load(ctx, rec.Key)
-		if lerr != nil {
-			return nil, lerr
-		}
+		// Lost the race to a terminal outcome: do NOT attach a Wake so only the winning call reports
+		// Woke=true for this transition. A later Register still reads the durable wake through
+		// existingRegisterResult for idempotent replay.
 		state, code := "waiting", CodeWaiting
-		if cur.Outcome == OutcomeHit {
+		if updated.Outcome == OutcomeHit {
 			state, code = "satisfied", CodeSatisfied
-		} else if Terminal(cur.Outcome) {
+		} else if Terminal(updated.Outcome) {
 			state, code = "already_waiting", CodeAlreadyWaiting
 		}
-		return &RegisterResult{WaitID: cur.WaitID, Key: cur.Key, Generation: cur.Generation,
-			State: state, Code: code, Record: cur}, nil
+		return &RegisterResult{WaitID: updated.WaitID, Key: updated.Key, Generation: updated.Generation,
+			State: state, Code: code, Record: updated}, nil
 	}
-	wake = &Wake{Key: updated.Key, WaitID: updated.WaitID, EventID: updated.WakeEventID, At: updated.WakeAt, Outcome: OutcomeHit}
+	if !hit {
+		if !now.Before(updated.Deadline) {
+			return s.expire(ctx, updated.Key, now)
+		}
+		return &RegisterResult{WaitID: updated.WaitID, Key: updated.Key, Generation: updated.Generation,
+			State: "waiting", Code: CodeWaiting, Record: updated}, nil
+	}
+	wake := &Wake{Key: updated.Key, WaitID: updated.WaitID, EventID: updated.WakeEventID, At: updated.WakeAt, Outcome: OutcomeHit}
 	return &RegisterResult{WaitID: updated.WaitID, Key: updated.Key, Generation: updated.Generation,
 		State: "satisfied", Code: CodeSatisfied, Wake: wake, Record: updated}, nil
 }
@@ -301,11 +287,7 @@ func (s *Service) applyObservation(ctx context.Context, rec *Record, obs Observa
 // downgraded.
 func (s *Service) Cancel(ctx context.Context, key string) (bool, error) {
 	now := s.now().UTC()
-	rec, err := s.store.Load(ctx, key)
-	if err != nil {
-		return false, err
-	}
-	_, changed, err := s.store.UpdateCAS(ctx, key, rec.UpdatedAt, func(cur *Record) (bool, error) {
+	_, changed, err := s.store.UpdateCAS(ctx, key, time.Time{}, func(cur *Record) (bool, error) {
 		if cur.Outcome != OutcomeOpen {
 			return false, nil
 		}
@@ -323,15 +305,22 @@ func (s *Service) Expire(ctx context.Context, key string) (*ResumeResult, error)
 	if err != nil {
 		return nil, err
 	}
-	return &ResumeResult{WaitID: res.WaitID, Key: res.Key, Woke: false, Outcome: OutcomeTimeout}, nil
+	outcome := OutcomeTimeout
+	if res.Record != nil {
+		outcome = res.Record.Outcome
+	}
+	return &ResumeResult{
+		WaitID:    res.WaitID,
+		Key:       res.Key,
+		Woke:      false,
+		Outcome:   outcome,
+		EventID:   mapWakeEventID(res),
+		Duplicate: res.State != "timeout",
+	}, nil
 }
 
 func (s *Service) expire(ctx context.Context, key string, now time.Time) (*RegisterResult, error) {
-	rec, err := s.store.Load(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	updated, changed, err := s.store.UpdateCAS(ctx, key, rec.UpdatedAt, func(cur *Record) (bool, error) {
+	updated, changed, err := s.store.UpdateCAS(ctx, key, time.Time{}, func(cur *Record) (bool, error) {
 		if cur.Outcome != OutcomeOpen {
 			return false, nil
 		}
@@ -343,7 +332,16 @@ func (s *Service) expire(ctx context.Context, key string, now time.Time) (*Regis
 		return nil, err
 	}
 	if !changed {
-		return s.existingRegisterResult(updated, now), nil
+		// Lost the race to a terminal outcome: do NOT attach a Wake via existingRegisterResult,
+		// because Resume computes Woke from Wake != nil and only the winning open->hit call may wake.
+		state, code := "waiting", CodeWaiting
+		if updated.Outcome == OutcomeHit {
+			state, code = "satisfied", CodeSatisfied
+		} else if Terminal(updated.Outcome) {
+			state, code = "already_waiting", CodeAlreadyWaiting
+		}
+		return &RegisterResult{WaitID: updated.WaitID, Key: updated.Key, Generation: updated.Generation,
+			State: state, Code: code, Record: updated}, nil
 	}
 	return &RegisterResult{WaitID: updated.WaitID, Key: updated.Key, Generation: updated.Generation,
 		State: "timeout", Code: "timeout", Record: updated}, nil
@@ -386,17 +384,10 @@ func (s *Service) Recover(ctx context.Context) ([]*Wake, error) {
 }
 
 func (s *Service) recordReadFault(ctx context.Context, key string, now time.Time, rerr error) error {
-	rec, err := s.store.Load(ctx, key)
-	if err != nil {
-		return err
-	}
-	_, _, err = s.store.UpdateCAS(ctx, key, rec.UpdatedAt, func(cur *Record) (bool, error) {
+	_, _, err := s.store.UpdateCAS(ctx, key, time.Time{}, func(cur *Record) (bool, error) {
 		if cur.Outcome != OutcomeOpen {
 			return false, nil
 		}
-		// Read faults are observation health, not wait state; keep the record open and bump only the timestamp
-		// through a dedicated field via Cursor-free update is avoided: store last fault in ConsumedEvents? No.
-		// We record it on the record through a best-effort annotation field.
 		cur.LastFault = clipErr(rerr)
 		cur.UpdatedAt = now
 		return true, nil

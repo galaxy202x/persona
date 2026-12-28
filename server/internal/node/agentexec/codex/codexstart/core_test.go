@@ -111,11 +111,11 @@ func contains(env []string, want string) bool {
 }
 
 func TestSlug(t *testing.T) {
-	if got := codexstart.Slug("Hello, World!"); got != "hello-world" {
-		t.Fatalf("slug = %q", got)
-	}
-	if got := codexstart.Slug("   !!!   "); got != "chat" {
-		t.Fatalf("empty slug = %q, want chat", got)
+	for title, want := range map[string]string{"Hello, World!": "hello-world", "   !!!   ": "chat", "Fix the CSV export!": "fix-the-csv-export",
+		"修复 CSV 导出的编码": "csv", "整理周报": "chat", strings.Repeat("abcdefghij ", 6): "abcdefghij-abcdefghij-abcdefghij"} {
+		if got := codexstart.Slug(title); got != want {
+			t.Errorf("Slug(%q) = %q, want %q", title, got, want)
+		}
 	}
 }
 

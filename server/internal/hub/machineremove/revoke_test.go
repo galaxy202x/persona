@@ -23,6 +23,7 @@ type fakeRevokePort struct {
 	creds          map[wireids.MachineID][]wireids.DeviceID
 	connectors     map[wireids.MachineID]bool
 	persisted      map[wireids.MachineID]RevocationRecord
+	revokeErrs     map[wireids.MachineID]error
 	unrevokeErrs   map[wireids.MachineID]error
 	targets        []MemberRevokeTarget
 	meshErrs       map[wireids.HubID]error
@@ -44,6 +45,7 @@ func newFakeRevokePort() *fakeRevokePort {
 		creds:        map[wireids.MachineID][]wireids.DeviceID{},
 		connectors:   map[wireids.MachineID]bool{},
 		persisted:    map[wireids.MachineID]RevocationRecord{},
+		revokeErrs:   map[wireids.MachineID]error{},
 		unrevokeErrs: map[wireids.MachineID]error{},
 		meshErrs:     map[wireids.HubID]error{},
 	}
@@ -70,6 +72,9 @@ func (f *fakeRevokePort) MachinesWithUID(uid devicewire.NodeUID) []wireids.Machi
 func (f *fakeRevokePort) PersistRevoke(_ context.Context, id wireids.MachineID, uid devicewire.NodeUID, reason, actor string) (RevocationRecord, []wireids.DeviceID, bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.revokeErrs[id]; err != nil {
+		return RevocationRecord{}, nil, false, false, err
+	}
 	_, already := f.persisted[id]
 	rec := RevocationRecord{MachineID: id, MachineUID: uid, Reason: reason, RevokedBy: actor, RevokedAt: time.Now().UTC()}
 	f.persisted[id] = rec
@@ -107,10 +112,12 @@ func (f *fakeRevokePort) CloseMachineLinks(id wireids.MachineID) int {
 	return 1
 }
 func (f *fakeRevokePort) NotifyManagersRevoke(_ context.Context, id wireids.MachineID, _ devicewire.NodeUID, _ string) {
+	_, uids := f.book.Snapshot()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mgrNotified = append(f.mgrNotified, id)
 	f.configPushes++
+	f.lastPushedUIDs = uids
 }
 func (f *fakeRevokePort) PushDevicesConfig() {
 	_, uids := f.book.Snapshot()
@@ -978,6 +985,220 @@ func TestServeUnrevokePinnedAliasSequenceRapid(t *testing.T) {
 			}
 			if got, pushed := p.book.IsRevoked("", "u1"), slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("u1")); got != pushed {
 				t.Fatalf("pushed UIDs diverged from book: book=%v pushed=%v", got, p.lastPushedUIDs)
+			}
+		}
+	})
+}
+
+func TestSyncFromCenterDoesNotCascadeUnrevokeProtectedAliases(t *testing.T) {
+	t.Run("preserves_local_admin_revocation_sharing_uid", func(t *testing.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		p.uids["m-local"] = "uid-shared"
+
+		// Member admin revokes m-local locally first (before m-center exists on this member).
+		if _, err := RevokeMachine(t.Context(), p, "m-local", "uid-shared", "local-compromise", "admin", "admin"); err != nil {
+			t.Fatalf("local RevokeMachine: %v", err)
+		}
+		// Center syncs m-center sharing the same physical UID, then later removes m-center from its snapshot.
+		p.uids["m-center"] = "uid-shared"
+		SyncFromCenter(t.Context(), p, 1, 2, []devicewire.RevokedNodeEntry{
+			{MachineID: "m-center", MachineUID: "uid-shared"},
+		}, nil, nil)
+		if rec, ok := p.Book().Lookup("m-local"); !ok || rec.RevokedBy != "admin" {
+			t.Fatalf("center sync hijacked local revocation ownership: ok=%v rec=%+v", ok, rec)
+		}
+
+		SyncFromCenter(t.Context(), p, 1, 3, nil, nil, nil)
+		if p.Book().IsRevoked("m-center", "") {
+			t.Fatal("expected center-owned m-center to be unrevoked by newer empty snapshot")
+		}
+		if !p.Book().IsRevoked("m-local", "") || !p.Book().IsRevoked("", "uid-shared") {
+			t.Fatalf("SyncFromCenter wiped local admin revocation or shared UID: local=%v uid=%v",
+				p.Book().IsRevoked("m-local", ""), p.Book().IsRevoked("", "uid-shared"))
+		}
+		if _, persisted := p.persisted["m-local"]; !persisted {
+			t.Fatal("SyncFromCenter deleted persisted local admin revocation m-local")
+		}
+		if !slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("uid-shared")) {
+			t.Fatalf("last PushDevicesConfig omitted locally revoked uid-shared: %v", p.lastPushedUIDs)
+		}
+	})
+
+	t.Run("preserves_local_admin_revocation_when_unrevoking_center_alias", func(t *testing.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		p.uids["m-local"] = "uid-shared"
+		p.uids["m-center"] = "uid-shared"
+		p.persisted["m-local"] = RevocationRecord{MachineID: "m-local", MachineUID: "uid-shared", Reason: "local", RevokedBy: "admin"}
+		p.persisted["m-center"] = RevocationRecord{MachineID: "m-center", MachineUID: "uid-shared", Reason: "synced from center", RevokedBy: viaCenter}
+		p.book.Add(p.persisted["m-local"])
+		p.book.Add(p.persisted["m-center"])
+
+		SyncFromCenter(t.Context(), p, 1, 3, nil, nil, nil)
+		if p.Book().IsRevoked("m-center", "") {
+			t.Fatal("expected center-owned m-center to be unrevoked")
+		}
+		if !p.Book().IsRevoked("m-local", "") || !p.Book().IsRevoked("", "uid-shared") {
+			t.Fatalf("SyncFromCenter cascaded unrevoke onto local admin revocation: local=%v uid=%v",
+				p.Book().IsRevoked("m-local", ""), p.Book().IsRevoked("", "uid-shared"))
+		}
+		if _, persisted := p.persisted["m-local"]; !persisted {
+			t.Fatal("SyncFromCenter deleted persisted local admin revocation m-local")
+		}
+		if !slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("uid-shared")) {
+			t.Fatalf("last PushDevicesConfig omitted locally revoked uid-shared: %v", p.lastPushedUIDs)
+		}
+	})
+
+	t.Run("preserves_floor_protected_alias_on_same_version_sync", func(t *testing.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		p.uids["m-old"] = "uid-shared"
+		p.uids["m-fresh"] = "uid-shared"
+
+		// m-old was synced at rev=1 without a directUnrevokeFloor; rev=2 baseline arrives.
+		SyncFromCenter(t.Context(), p, 1, 1, []devicewire.RevokedNodeEntry{
+			{MachineID: "m-old", MachineUID: "uid-shared"},
+		}, nil, nil)
+		SyncFromCenter(t.Context(), p, 1, 2, []devicewire.RevokedNodeEntry{
+			{MachineID: "m-old", MachineUID: "uid-shared"},
+		}, nil, nil)
+
+		// Direct ServeRevoke for m-fresh at rev=2 sets directUnrevokeFloor=(1,2) on m-fresh.
+		// Simulate m-old having lost its floor (e.g. m-old was not matched by m-fresh's UID at ServeRevoke time,
+		// or m-old was synced earlier and cleared its floor on rev=2 before m-fresh arrived without UID resolution).
+		p.uids["m-old"] = ""
+		if _, err := ServeRevoke(t.Context(), p, "hub-center", json.RawMessage(`{"machine_id":"m-fresh","machine_uid":"uid-shared","reason":"urgent"}`)); err != nil {
+			t.Fatalf("ServeRevoke: %v", err)
+		}
+		// Ensure m-old has no floor while m-fresh does, and both carry uid-shared.
+		p.book.syncMu.Lock()
+		delete(p.book.directUnrevokeFloor, "m-old")
+		p.book.syncMu.Unlock()
+
+		// Replay of same-version snapshot (1,2) omitting both must NOT cascade-unrevoke floor-protected m-fresh.
+		SyncFromCenter(t.Context(), p, 1, 2, nil, nil, nil)
+		if !p.Book().IsRevoked("m-fresh", "") || !p.Book().IsRevoked("", "uid-shared") {
+			t.Fatalf("same-version SyncFromCenter cascade-unrevoked floor-protected m-fresh: fresh=%v uid=%v",
+				p.Book().IsRevoked("m-fresh", ""), p.Book().IsRevoked("", "uid-shared"))
+		}
+	})
+
+	t.Run("preserves_wanted_alias_when_legacy_empty_uid_alias_omitted", func(t *testing.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		// Legacy center row m-legacy has empty stored MachineUID, while ResolveUID resolves it to uid-shared
+		// and a transient DB error prevented backfilling m-legacy's UID during the same sync pass.
+		p.persisted["m-legacy"] = RevocationRecord{MachineID: "m-legacy", MachineUID: "", RevokedBy: viaCenter}
+		p.persisted["m-active"] = RevocationRecord{MachineID: "m-active", MachineUID: "uid-shared", RevokedBy: viaCenter}
+		p.book.Add(p.persisted["m-legacy"])
+		p.book.Add(p.persisted["m-active"])
+		p.uids["m-legacy"] = "uid-shared"
+		p.revokeErrs["m-legacy"] = errors.New("transient db write error")
+
+		// Authoritative snapshot keeps m-active / uid-shared, omitting m-legacy.
+		SyncFromCenter(t.Context(), p, 1, 4, []devicewire.RevokedNodeEntry{
+			{MachineID: "m-active", MachineUID: "uid-shared"},
+		}, nil, nil)
+		if !p.Book().IsRevoked("m-active", "") || !p.Book().IsRevoked("", "uid-shared") {
+			t.Fatalf("SyncFromCenter wiped wanted m-active via legacy alias cascade: active=%v uid=%v",
+				p.Book().IsRevoked("m-active", ""), p.Book().IsRevoked("", "uid-shared"))
+		}
+		if _, persisted := p.persisted["m-active"]; !persisted {
+			t.Fatal("SyncFromCenter deleted persisted wanted revocation m-active")
+		}
+	})
+}
+
+func TestSyncFromCenterAliasIsolationRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		const sharedUID = devicewire.NodeUID("uid-shared")
+
+		hasLocal := rapid.Bool().Draw(t, "hasLocal")
+		localEmptyUID := rapid.Bool().Draw(t, "localEmptyUID")
+		p.uids["m-local"] = sharedUID
+		p.uids["m-center"] = sharedUID
+		p.uids["m-legacy"] = sharedUID
+		if hasLocal {
+			storedUID := sharedUID
+			if localEmptyUID {
+				storedUID = ""
+			}
+			p.persisted["m-local"] = RevocationRecord{MachineID: "m-local", MachineUID: storedUID, Reason: "local", RevokedBy: "admin"}
+			p.book.Add(p.persisted["m-local"])
+			if storedUID == "" {
+				p.book.AddUID(sharedUID, "")
+			}
+		}
+		if rapid.Bool().Draw(t, "seedLegacy") {
+			p.persisted["m-legacy"] = RevocationRecord{MachineID: "m-legacy", MachineUID: "", RevokedBy: viaCenter}
+			p.book.Add(p.persisted["m-legacy"])
+		}
+
+		rev := int64(1)
+		syncedRev := int64(0)
+		steps := rapid.IntRange(1, 12).Draw(t, "steps")
+		for range steps {
+			if rapid.Bool().Draw(t, "legacyRevokeErr") {
+				p.revokeErrs["m-legacy"] = errors.New("transient db err")
+			} else {
+				delete(p.revokeErrs, "m-legacy")
+			}
+			floorRev := int64(-1)
+			if rapid.Bool().Draw(t, "directServeRevoke") {
+				if _, err := ServeRevoke(context.Background(), p, "hub-center", json.RawMessage(`{"machine_id":"m-fresh","machine_uid":"uid-shared","reason":"urgent"}`)); err != nil {
+					t.Fatalf("ServeRevoke: %v", err)
+				}
+				floorRev = syncedRev
+			}
+			advanced := rapid.Bool().Draw(t, "advanceRev")
+			if advanced {
+				rev++
+			}
+			wantCenter := rapid.Bool().Draw(t, "wantCenter")
+			var entries []devicewire.RevokedNodeEntry
+			if wantCenter {
+				entries = append(entries, devicewire.RevokedNodeEntry{MachineID: "m-center", MachineUID: sharedUID})
+			}
+			SyncFromCenter(context.Background(), p, 1, rev, entries, nil, nil)
+			if rev > syncedRev {
+				syncedRev = rev
+			}
+
+			if hasLocal {
+				rec, ok := p.Book().Lookup("m-local")
+				if !ok {
+					t.Fatalf("local admin revocation m-local was removed by SyncFromCenter(rev=%d, wantCenter=%v)", rev, wantCenter)
+				}
+				if rec.RevokedBy != "admin" {
+					t.Fatalf("local admin revocation ownership overwritten to %q", rec.RevokedBy)
+				}
+				if !p.Book().IsRevoked("", sharedUID) {
+					t.Fatalf("shared UID dropped while local admin revocation m-local remained active")
+				}
+			}
+			if floorRev == rev {
+				if !p.Book().IsRevoked("m-fresh", "") || !p.Book().IsRevoked("", sharedUID) {
+					t.Fatalf("same-version SyncFromCenter(rev=%d) unrevoked floor-protected m-fresh", rev)
+				}
+			}
+			if wantCenter {
+				if !p.Book().IsRevoked("m-center", "") || !p.Book().IsRevoked("", sharedUID) {
+					t.Fatalf("wanted m-center or shared UID missing after SyncFromCenter(rev=%d)", rev)
+				}
+			}
+			if p.configPushes > 0 {
+				if got, pushed := p.Book().IsRevoked("", sharedUID), slices.Contains(p.lastPushedUIDs, sharedUID); got != pushed {
+					t.Fatalf("last PushDevicesConfig UID state (%v) diverged from book (%v)", pushed, got)
+				}
 			}
 		}
 	})

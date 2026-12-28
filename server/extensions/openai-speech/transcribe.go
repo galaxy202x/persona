@@ -124,6 +124,7 @@ type transcriptionJob struct {
 
 	endpoint string
 	key      string
+	print    string
 	client   *http.Client
 	model    string
 	langHint string
@@ -317,6 +318,7 @@ func (j *transcriptionJob) onStart(f wire.TranscriptionFrame) {
 	}
 	j.endpoint = endpoint
 	j.key = cfg.key
+	j.print = fingerprint(cfg.key, cfg.form)
 	j.client = cfg.client
 	j.model = cfg.form.sttModel()
 	j.langHint = cfg.form.languageHint()
@@ -561,7 +563,7 @@ func (j *transcriptionJob) worker() {
 				if j.ctx.Err() != nil {
 					return
 				}
-				j.pl.board.set(serviceASR, err, 0, sourceUse)
+				j.pl.board.recordIfCurrent(j.print, serviceASR, err, 0, sourceUse)
 				consecFails++
 				code := transcriptionCode(err)
 				if !isTransient(err) || consecFails >= maxConsecFails {
@@ -598,7 +600,7 @@ func (j *transcriptionJob) worker() {
 			sessions++
 			totalSeconds += res.duration
 			if sessions == 1 {
-				j.pl.board.set(serviceASR, nil, lat, sourceUse)
+				j.pl.board.recordIfCurrent(j.print, serviceASR, nil, lat, sourceUse)
 			}
 			for _, seg := range res.sentences {
 				_ = j.send(wire.TranscriptionFrame{

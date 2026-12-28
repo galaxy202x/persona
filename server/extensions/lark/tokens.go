@@ -53,11 +53,13 @@ type tokenSource struct {
 	hub           *ext.Hub
 	appID, secret string
 
-	settling sync.Mutex // one settle at a time; held over its requests
-	mu       sync.Mutex
-	loaded   bool
-	issued   []issuedToken          // handed out, account not known yet
-	accounts map[string]accessToken // by accountKey
+	settling     sync.Mutex // one settle at a time; held over its requests
+	mu           sync.Mutex
+	loaded       bool
+	issued       []issuedToken          // handed out, account not known yet
+	accounts     map[string]accessToken // by accountKey
+	persistGen   uint64                 // bumped on every mutation to accounts
+	persistedGen uint64                 // highest persistGen durably saved via Secrets().Put
 }
 
 func newTokenSource() *tokenSource {
@@ -184,6 +186,7 @@ func (s *tokenSource) Refused(account, token string) error {
 	t := s.accounts[account]
 	if t.Token == token {
 		delete(s.accounts, account)
+		s.persistGen++
 	} else if t.Expires.After(s.now()) {
 		return nil
 	}
@@ -191,7 +194,8 @@ func (s *tokenSource) Refused(account, token string) error {
 }
 
 // settle files the tokens handed out since the last time under their accounts, which the host's call does not name, and
-// keeps the result sealed for the next start. A token whose account cannot be read now stays for the next time.
+// keeps the result sealed for the next start. A token whose account cannot be read now stays for the next time, and any
+// unpersisted account mutations (after a failed Put or a Refused deletion) are retried on the next settle.
 func (s *tokenSource) settle(ctx context.Context) error {
 	s.settling.Lock()
 	defer s.settling.Unlock()
@@ -201,8 +205,9 @@ func (s *tokenSource) settle(ctx context.Context) error {
 	s.mu.Lock()
 	issued := s.issued
 	s.issued = nil
+	needPersist := s.persistGen != s.persistedGen
 	s.mu.Unlock()
-	if len(issued) == 0 {
+	if len(issued) == 0 && !needPersist {
 		return nil
 	}
 	var failed error
@@ -217,8 +222,12 @@ func (s *tokenSource) settle(ctx context.Context) error {
 		case err == nil:
 			key := accountKey(t.domain, who.TenantKey, string(who.OpenID))
 			s.mu.Lock()
+			if s.accounts == nil {
+				s.accounts = map[string]accessToken{}
+			}
 			if t.Expires.After(s.accounts[key].Expires) {
 				s.accounts[key] = t.accessToken
+				s.persistGen++
 			}
 			s.mu.Unlock()
 		case errors.As(err, &refused) && refused.Kind == larkauth.ErrKindAuth:
@@ -232,12 +241,25 @@ func (s *tokenSource) settle(ctx context.Context) error {
 	for key, t := range s.accounts {
 		if !t.Expires.After(s.now()) {
 			delete(s.accounts, key)
+			s.persistGen++
 		}
 	}
-	raw, err := json.Marshal(s.accounts)
+	snapGen := s.persistGen
+	shouldPut := snapGen != s.persistedGen && s.hub != nil
+	var raw []byte
+	var err error
+	if shouldPut {
+		raw, err = json.Marshal(s.accounts)
+	}
 	s.mu.Unlock()
-	if err == nil {
-		_, err = s.hub.Secrets().Put(ctx, userTokensKey, string(raw))
+	if shouldPut && err == nil {
+		if _, err = s.hub.Secrets().Put(ctx, userTokensKey, string(raw)); err == nil {
+			s.mu.Lock()
+			if s.persistedGen < snapGen {
+				s.persistedGen = snapGen
+			}
+			s.mu.Unlock()
+		}
 	}
 	return errors.Join(failed, err)
 }
@@ -256,6 +278,9 @@ func (s *tokenSource) load(ctx context.Context) error {
 		if err := json.Unmarshal([]byte(kept.Value), &accounts); err != nil {
 			return err
 		}
+	}
+	if accounts == nil {
+		accounts = map[string]accessToken{}
 	}
 	s.mu.Lock()
 	s.accounts = accounts

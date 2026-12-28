@@ -50,7 +50,7 @@ func TestTaskTerminalReviewOnlyAfterAcceptance(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			s, f, task := dispatchTerminalTask(t, scenario.optIn, !scenario.noReceipt)
-			path := "/api/v1/todos/" + task.ID + "/terminal-cleanup"
+			path := "/api/v1/tasks/" + task.ID + "/terminal-cleanup"
 			r := httptest.NewRequest("DELETE", path, nil)
 			r.Header.Set(RoleHeader, roleExtension)
 			w := httptest.NewRecorder()
@@ -185,7 +185,7 @@ func TestTaskTerminalDurableAcceptanceAndWithdrawalDuringProbe(t *testing.T) {
 		if err != nil || row.DoneAt == nil || !row.DoneAt.Equal(req.AcceptedAt) || row.DoneBy != db.DoneByReview {
 			t.Errorf("node received attempt before durable acceptance: %+v, %v", row, err)
 		}
-		if r := request(s, "DELETE", "/api/v1/todos/"+task.ID+"/terminal-cleanup", ""); r.Code != http.StatusOK {
+		if r := request(s, "DELETE", "/api/v1/tasks/"+task.ID+"/terminal-cleanup", ""); r.Code != http.StatusOK {
 			t.Errorf("withdraw during node probe: %d %s", r.Code, r.Body)
 		}
 		if s.authorizeTaskTerminal(ctx, machine, req) {

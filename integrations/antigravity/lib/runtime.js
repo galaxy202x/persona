@@ -1023,7 +1023,20 @@ function ownerlessAtWork(rawId, native = readConversationStates().get(rawId)) {
   if (options.remoteAgent || !native || !nativeWorking(native) || staleWorkingAt.has(rawId) || readStaleWorking(rawId) || hasLiveWork(pid) || queuedTurns.has(pid) ||
       archived.has(rawId) || acpOf(rawId)?.isSessionLoaded(rawId)) return;
   const writtenAt = work.activityAt(rawId, parseValidMs(native.last_modified_time), conversationDir(rawId));
-  if (writtenAt > 0) return { id: rawId, steps: native.step_count ?? -1, waits: native.status === "CASCADE_RUN_STATUS_IDLE", writtenAt };
+  if (writtenAt > 0) return { id: rawId, steps: native.step_count ?? -1, waits: native.status === "CASCADE_RUN_STATUS_IDLE", writtenAt, terminal: hadTerminal(rawId) };
+}
+// Whether a terminal opened a conversation once, or one that it is a subagent of: its agy leaves presence/<id>.lock behind.
+// true where that cannot be told: only a conversation that is its own root is known to have nobody above it.
+function hadTerminal(rawId) {
+  const states = readConversationStates(), line = new Set([rawId]);
+  for (const id of line) {
+    const native = states.get(id), raw = native && summaryDb(id).lineage(id, native.last_modified_time);
+    const parents = [nativeRowParentId(id, native), raw?.parentId, knownSubagentParents.get(id)].filter(Boolean);
+    if (!raw?.rootId || raw.rootId !== id && !parents.length || line.size > 32) return true;
+    if ([agyDir, conversationDir(id)].some(dir => existsSync(join(dir, "presence", `${id}.lock`)))) return true;
+    for (const above of [...parents, raw.rootId]) line.add(above);
+  }
+  return false;
 }
 function settleDead({ id, waits, steps, writtenAt }) {
   log(`persona: agy ${id} died at work: step ${steps}, written ${new Date(writtenAt).toISOString()}`);
@@ -5860,6 +5873,7 @@ async function sendTurn(params, preserveLatest = false, policyFollowUpCount = 0)
     case "waiting": return queuedReceipt();
     case "uncertain": throw queueRejected(pid, "send", "pending_dispatch", unconfirmedQueue());
     case "confirmed": return {};
+    case "dismissed": throw new RpcError("conversation input dismissed", "input_dismissed", { delivered: "none" });
     case "withdrawn": throw new RpcError("request cancelled", "cancelled");
   }
   const onlyRunning = params.compaction_generation || params.require_idle || params.require_compaction_generation;
@@ -5890,7 +5904,10 @@ async function sendTurn(params, preserveLatest = false, policyFollowUpCount = 0)
       if (runner.setupPending) return runner.pendingSteers.push(entry), {};
     }
     const ready = release && !waiting && promiseForEntry(entry);
-    if (!ready) entry.input = acceptedInput(rawId, entry);
+    if (!ready) {
+      entry.input = acceptedInput(rawId, entry);
+      if (params.once_id) entry.input.waitingOnly = true;
+    }
     const autoDrain = !runner && waiting?.parkedBeforeWrite && !waiting.recovered && !hasLiveWork(pid) && !isNativeBusy(rawId);
     replaceQueue(pid, [...queue, entry]);
     if (autoDrain) {

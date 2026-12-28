@@ -35,14 +35,34 @@ export class SettingsV2StateStore {
 
   private cachedSnapshots: Map<string, SettingsV2AssistantSnapshot> = new Map<string, SettingsV2AssistantSnapshot>();
   private loadedCacheScopes: Set<string> = new Set<string>();
+  private assistantSeq: number = 0;
   private inFlightAssistantKey: string = '';
   private inFlightAssistantRevision: number = -1;
+  private inFlightAssistantEpoch: number = -1;
+  private inFlightAssistantSeq: number = 0;
   private pendingAssistantSync: boolean = false;
   private pendingAssistantForce: boolean = false;
+  private hubUpdateSeq: number = 0;
   private inFlightHubKey: string = '';
+  private inFlightHubEpoch: number = -1;
+  private inFlightHubSeq: number = 0;
   private fetchedRevisionByScope: Map<string, number> = new Map<string, number>();
   private fetchedAtByScope: Map<string, number> = new Map<string, number>();
   private fetchedHubAtByScope: Map<string, number> = new Map<string, number>();
+
+  private resetInFlightTracking(): void {
+    this.assistantSeq++;
+    this.hubUpdateSeq++;
+    this.inFlightAssistantKey = '';
+    this.inFlightAssistantRevision = -1;
+    this.inFlightAssistantEpoch = -1;
+    this.inFlightAssistantSeq = 0;
+    this.pendingAssistantSync = false;
+    this.pendingAssistantForce = false;
+    this.inFlightHubKey = '';
+    this.inFlightHubEpoch = -1;
+    this.inFlightHubSeq = 0;
+  }
 
   /** Returns the current Settings v2 snapshot for `model` (empty when unpaired or demo). */
   snapshotFor(model?: ClientModel): SettingsV2AssistantSnapshot {
@@ -75,6 +95,11 @@ export class SettingsV2StateStore {
     }
     const key = scopeKeyFor(model);
     if (!key) return;
+    if (key !== this.activeScopeKey) {
+      this.resetInFlightTracking();
+      this.hubUpdate = {};
+      this.hubUpdateRaw = {};
+    }
     const snap = assistantSnapshotFromRecord(raw);
     this.cachedSnapshots.set(key, snap);
     this.fetchedRevisionByScope.set(key, model.assistantSettingsRevision);
@@ -89,11 +114,15 @@ export class SettingsV2StateStore {
   /** Synchronizes assistant config and Hub update status with request coalescing. */
   sync(model?: ClientModel, force: boolean = false): void {
     if (!model || !model.profile?.id || model.demo) {
-      this.pendingAssistantSync = false;
-      this.pendingAssistantForce = false;
-      if (this.activeScopeKey !== '') {
+      this.resetInFlightTracking();
+      if (
+        this.activeScopeKey !== '' ||
+        Object.keys(this.assistantRaw).length > 0 ||
+        Object.keys(this.hubUpdateRaw).length > 0
+      ) {
         this.activeScopeKey = '';
         this.assistantSnapshot = {};
+        this.assistantRaw = {};
         this.hubUpdate = {};
         this.hubUpdateRaw = {};
         this.revision++;
@@ -103,10 +132,10 @@ export class SettingsV2StateStore {
 
     const key = scopeKeyFor(model);
     if (key !== this.activeScopeKey) {
-      this.pendingAssistantSync = false;
-      this.pendingAssistantForce = false;
+      this.resetInFlightTracking();
       this.activeScopeKey = key;
       this.assistantSnapshot = this.cachedSnapshots.get(key) || {};
+      this.assistantRaw = {};
       this.hubUpdate = {};
       this.hubUpdateRaw = {};
       this.revision++;
@@ -145,7 +174,7 @@ export class SettingsV2StateStore {
     const scope = model.scope();
     const lease = model.captureView(SNAPSHOT_STORAGE_KEY);
     lease.read().then((raw: string) => {
-      if (!raw || !model.owns(epoch, scope) || scopeKeyFor(model) !== expectedKey) return;
+      if (!raw || model.demo || !model.owns(epoch, scope) || scopeKeyFor(model) !== expectedKey) return;
       if (this.fetchedAtByScope.has(expectedKey)) return;
       const parsed = JSON.parse(raw) as Record<string, Object>;
       if (!parsed || typeof parsed !== 'object') return;
@@ -165,7 +194,9 @@ export class SettingsV2StateStore {
   }
 
   private async fetchAssistant(model: ClientModel, key: string, force: boolean, settingsRev: number): Promise<void> {
-    if (this.inFlightAssistantKey === key) {
+    const epoch = model.connectionGeneration();
+    const scope = model.scope();
+    if (this.inFlightAssistantKey === key && this.inFlightAssistantEpoch === epoch) {
       if (force || settingsRev !== this.inFlightAssistantRevision) {
         this.pendingAssistantSync = true;
         if (force) {
@@ -177,43 +208,57 @@ export class SettingsV2StateStore {
     const manager = model.profile.manager || model.rosterDefaultId || '';
     const path = assistantProfilePathForManager(manager);
     const header = managerHeader(manager);
-    const epoch = model.connectionGeneration();
-    const scope = model.scope();
+    const seq = ++this.assistantSeq;
     this.inFlightAssistantKey = key;
     this.inFlightAssistantRevision = settingsRev;
+    this.inFlightAssistantEpoch = epoch;
+    this.inFlightAssistantSeq = seq;
     this.pendingAssistantSync = false;
     this.pendingAssistantForce = false;
+    const current = (): boolean =>
+      seq === this.assistantSeq &&
+      this.activeScopeKey === key &&
+      !model.demo &&
+      model.connected &&
+      model.owns(epoch, scope) &&
+      scopeKeyFor(model) === key;
     try {
       const result = await model.repo().call(
         path,
         'GET',
         undefined,
         '',
-        undefined,
+        current,
         false,
         undefined,
         false,
         undefined,
         header
       );
-      if (!model.owns(epoch, scope) || scopeKeyFor(model) !== key) return;
+      if (!current()) return;
       const snap = assistantSnapshotFromRecord(result);
       this.cachedSnapshots.set(key, snap);
       this.fetchedRevisionByScope.set(key, settingsRev);
       this.fetchedAtByScope.set(key, Date.now());
-      if (this.activeScopeKey === key) {
-        this.assistantSnapshot = snap;
-        this.assistantRaw = result;
-        this.revision++;
-      }
+      this.assistantSnapshot = snap;
+      this.assistantRaw = result;
+      this.revision++;
       this.persistSnapshot(model, snap);
     } catch (_) {
       // Preserve last cached Settings v2 state cleanly on transient offline errors.
     } finally {
-      if (this.inFlightAssistantKey === key) {
+      if (this.inFlightAssistantSeq === seq) {
         this.inFlightAssistantKey = '';
         this.inFlightAssistantRevision = -1;
-        if (this.pendingAssistantSync && scopeKeyFor(model) === key && model.connected && !model.demo) {
+        this.inFlightAssistantEpoch = -1;
+        this.inFlightAssistantSeq = 0;
+        if (
+          this.pendingAssistantSync &&
+          this.activeScopeKey === key &&
+          scopeKeyFor(model) === key &&
+          model.connected &&
+          !model.demo
+        ) {
           const rerunForce = this.pendingAssistantForce;
           this.pendingAssistantSync = false;
           this.pendingAssistantForce = false;
@@ -227,13 +272,23 @@ export class SettingsV2StateStore {
   }
 
   private async fetchHubUpdate(model: ClientModel, key: string): Promise<void> {
-    if (this.inFlightHubKey === key) return;
     const epoch = model.connectionGeneration();
     const scope = model.scope();
+    if (this.inFlightHubKey === key && this.inFlightHubEpoch === epoch) return;
+    const seq = ++this.hubUpdateSeq;
     this.inFlightHubKey = key;
+    this.inFlightHubEpoch = epoch;
+    this.inFlightHubSeq = seq;
+    const current = (): boolean =>
+      seq === this.hubUpdateSeq &&
+      this.activeScopeKey === key &&
+      !model.demo &&
+      model.connected &&
+      model.owns(epoch, scope) &&
+      scopeKeyFor(model) === key;
     try {
-      const result = await model.repo().call('/api/v1/hub/update');
-      if (!model.owns(epoch, scope) || scopeKeyFor(model) !== key) return;
+      const result = await model.repo().call('/api/v1/hub/update', 'GET', {}, '', current);
+      if (!current()) return;
       this.fetchedHubAtByScope.set(key, Date.now());
       this.hubUpdateRaw = result;
       this.hubUpdate = hubUpdatePayloadFromRecord(result);
@@ -241,8 +296,10 @@ export class SettingsV2StateStore {
     } catch (_) {
       // Older hubs omit `/api/v1/hub/update`.
     } finally {
-      if (this.inFlightHubKey === key) {
+      if (this.inFlightHubSeq === seq) {
         this.inFlightHubKey = '';
+        this.inFlightHubEpoch = -1;
+        this.inFlightHubSeq = 0;
       }
     }
   }

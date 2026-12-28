@@ -47,6 +47,8 @@ function restrictionCopy(offer: TodoExecutionPermission, machine: string): { why
       return { why: t("assistant-decisionrow.execution_agent_settings"), next: t("assistant-decisionrow.execution_new_task_next") };
     case "computer_offline":
       return { why: t("assistant-tasks.plan_permission_offline", { name: machine }), next: t("assistant-decisionrow.execution_offline_next") };
+    case "launch_failed":
+      return { why: t("assistant-tasks.plan_permission_launch_failed", { name: machine }), next: t("assistant-decisionrow.execution_launch_failed_next") };
     case "target_unresolved":
       return { why: t("assistant-tasks.plan_permission_target"), next: t("assistant-decisionrow.execution_target_next") };
     case "card_outdated":

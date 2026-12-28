@@ -128,17 +128,28 @@ func ensureSafeDir(dir string) error {
 	return nil
 }
 
-func openWriteStore(dir string) (*writeStore, error) {
+func resolveWriteStorePath(dir string) (string, error) {
 	if dir == "" {
-		return newWriteStore(""), nil
+		return "", nil
 	}
 	cleanDir := filepath.Clean(dir)
 	if err := ensureSafeDir(cleanDir); err != nil {
-		return nil, err
+		return "", err
 	}
 	path, err := pluginkit.JoinUnder(cleanDir, "write-receipts.json")
 	if err != nil {
-		return nil, errors.New("GoodLinks write receipts path is invalid")
+		return "", errors.New("GoodLinks write receipts path is invalid")
+	}
+	return path, nil
+}
+
+func openWriteStore(dir string) (*writeStore, error) {
+	path, err := resolveWriteStorePath(dir)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return newWriteStore(""), nil
 	}
 	s := newWriteStore(path)
 

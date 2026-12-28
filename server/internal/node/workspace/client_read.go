@@ -9,17 +9,38 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+type boundaryRPCError struct {
+	err error
+}
+
+func (e boundaryRPCError) Error() string { return e.err.Error() }
+func (e boundaryRPCError) Unwrap() error { return e.err }
+func (e boundaryRPCError) As(target any) bool {
+	if dst, ok := target.(**rpc.Error); ok {
+		*dst = &rpc.Error{Code: proto.CodeMachineFileBoundary, Message: e.err.Error()}
+		return true
+	}
+	return false
+}
+
 // ReadMissing is the error of a method that reads what a client asked for (file.read, file.chunk, thumbnails, the
 // listings, the Files page's reads) as it goes back to the hub: when that path, or a folder above it, is not there,
 // proto.CodeNotFound with the same words, which the hub answers as 404 not_found and the apps show as a file that is
-// gone, not as a service that failed (#18227). Any other error is err.
+// gone, not as a service that failed (#18227); when it hits the off-limits secret boundary (localpath.ErrOffLimits),
+// proto.CodeMachineFileBoundary so the hub answers 403 forbidden instead of 502 while internal callers still match
+// errors.Is(err, localpath.ErrOffLimits) (#45523). Any other error is err.
 func ReadMissing(err error) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return &rpc.Error{Code: proto.CodeNotFound, Message: err.Error()}
+	}
+	var re *rpc.Error
+	if errors.Is(err, localpath.ErrOffLimits) && !errors.As(err, &re) {
+		return boundaryRPCError{err: err}
 	}
 	return err
 }

@@ -110,9 +110,15 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		}
 	}
 
-	// Seed shared lineage rejection tombstones from Existing and external ledger tombstones.
+	// Seed shared lineage rejection tombstones and portrait undo receipts from Existing and external ledger tombstones.
 	if opts.Existing != nil {
 		p.MergeTombstones(opts.Existing.RejectedLineages)
+		if len(opts.Existing.UndoneRetirementOps) > 0 {
+			p.UndoneRetirementOps = make([]PortraitUndoRecord, len(opts.Existing.UndoneRetirementOps))
+			for i, rec := range opts.Existing.UndoneRetirementOps {
+				p.UndoneRetirementOps[i] = rec.clone()
+			}
+		}
 	}
 	p.MergeTombstones(opts.RejectedLineages)
 
@@ -120,21 +126,59 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 	existingByID := map[string]PortraitClaim{}
 	var existingAll []PortraitClaim
 	if opts.Existing != nil {
-		for _, cl := range opts.Existing.AllClaims() {
+		existingAll = opts.Existing.AllClaims()
+		for _, cl := range existingAll {
 			if cl.ID != "" {
 				existingByID[cl.ID] = cl
 			}
-			existingAll = append(existingAll, cl)
-			if cl.Status == entry.PortraitStatusRejected {
-				p.AddLineageTombstone(entry.LineageTombstone{
-					LedgerRef:       ClaimLedgerRef(cl),
-					EvidenceIDs:     ClaimBaseEvidenceIDs(cl),
-					TextFingerprint: norm.Q(cl.Shown()),
-					MarkedBy:        "portrait_reject",
-					MarkedAt:        cl.UpdatedAt,
-					Reason:          "portrait_rejected",
-				})
+		}
+		for _, cl := range existingAll {
+			if cl.Status != entry.PortraitStatusRejected {
+				continue
 			}
+			// Only synthesize a legacy fallback tombstone when no existing tombstone already covers cl
+			// (avoiding duplicate OperationID="" tombstones or re-injecting shared evidence into op-scoped retirements).
+			if claimMatchesAnyTombstone(cl, p.RejectedLineages) {
+				continue
+			}
+			clRef := ClaimLedgerRef(cl)
+			evIDs := ClaimBaseEvidenceIDs(cl)
+			if len(evIDs) > 0 {
+				var sharedOther []string
+				for _, other := range existingAll {
+					if other.ID == cl.ID {
+						continue
+					}
+					oRef := ClaimLedgerRef(other)
+					if oRef == "" {
+						continue
+					}
+					if clRef != "" {
+						if oRef != clRef {
+							sharedOther = append(sharedOther, ClaimBaseEvidenceIDs(other)...)
+						}
+					} else if other.Status != entry.PortraitStatusRejected {
+						sharedOther = append(sharedOther, ClaimBaseEvidenceIDs(other)...)
+					}
+				}
+				for _, lr := range opts.LedgerItems {
+					lrID := strings.TrimSpace(lr.ID)
+					if lrID == "" || (clRef != "" && lrID == clRef) {
+						continue
+					}
+					_, lrBase := normalizeBaseEvidenceSlice(lr.CoveredIDs)
+					sharedOther = append(sharedOther, lrBase...)
+				}
+				evIDs = subtractPortraitIDs(evIDs, sharedOther)
+			}
+			p.AddLineageTombstone(entry.LineageTombstone{
+				LedgerRef:       clRef,
+				EvidenceIDs:     evIDs,
+				TextFingerprint: norm.Q(cl.Shown()),
+				MarkedBy:        "portrait_reject",
+				MarkedAt:        cl.UpdatedAt,
+				Reason:          "portrait_rejected",
+			})
 		}
 	}
 
@@ -229,6 +273,15 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 			continue
 		}
 		if old.Status == entry.PortraitStatusRejected {
+			// Retain rejected claims backed by an active operation-scoped tombstone so portrait refreshes
+			// never silently drop a claim before operation-scoped undo runs (rejected claims are still
+			// excluded from ExportView, BioOverview, and live counts).
+			if hasOpScopedTombstoneForClaim(old, p.RejectedLineages) {
+				if spec, ok := DimSpecOf(old.Dimension); ok {
+					enforceClaimInvariantsWithOrigin(&old, spec, preserveOrigin)
+					byDim[old.Dimension] = append(byDim[old.Dimension], rawClaim{claim: old, priority: 9, weight: 1})
+				}
+			}
 			continue
 		}
 		if claimMatchesAnyTombstone(old, p.RejectedLineages) {
@@ -236,8 +289,20 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		}
 		// Skip re-attaching if a rebuilt claim in the same dimension already covers this lineage.
 		covered := false
+		oldRef := ClaimLedgerRef(old)
 		for _, built := range allBuilt {
-			if built.claim.Dimension == old.Dimension && (claimsShareLedgerRef(built.claim, old) || claimsShareEvidenceHalf(built.claim, old)) {
+			if built.claim.Dimension != old.Dimension {
+				continue
+			}
+			if builtRef := ClaimLedgerRef(built.claim); oldRef != "" && builtRef != "" && oldRef != builtRef {
+				continue
+			}
+			// A tombstoned rebuilt claim does not cover an untombstoned user-edited/overview claim
+			// of a different lineage that merely shares an evidence ID.
+			if !claimsShareLedgerRef(built.claim, old) && claimMatchesAnyTombstone(built.claim, p.RejectedLineages) {
+				continue
+			}
+			if claimsShareLedgerRef(built.claim, old) || claimsShareEvidenceHalf(built.claim, old) {
 				keepID(built.srcEntryID)
 				covered = true
 				break
@@ -261,6 +326,45 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 	}
 
 	// 4. Preserve user decisions (negation-first), apply 4-level lineage dedup, sort, and cap per dimension.
+	// Track which base evidence IDs belong to which explicit LedgerRefs across both newly built and
+	// existing claims so enforceTombstoneOnClaim never leaks shared evidence into a single rule's
+	// tombstone and collaterally rejects sibling rules on portrait refresh.
+	evOwnedByRefs := map[string]map[string]bool{}
+	recordRefEvidence := func(cl PortraitClaim) {
+		ref := ClaimLedgerRef(cl)
+		if ref == "" {
+			return
+		}
+		for _, id := range ClaimBaseEvidenceIDs(cl) {
+			if evOwnedByRefs[id] == nil {
+				evOwnedByRefs[id] = map[string]bool{}
+			}
+			evOwnedByRefs[id][ref] = true
+		}
+	}
+	for _, built := range allBuilt {
+		recordRefEvidence(built.claim)
+	}
+	for _, old := range existingAll {
+		recordRefEvidence(old)
+	}
+	for _, lr := range opts.LedgerItems {
+		if lr.Status == entry.LedgerStatusDemoted || lr.Status == entry.LedgerStatusRetired {
+			continue
+		}
+		lrID := strings.TrimSpace(lr.ID)
+		if lrID == "" {
+			continue
+		}
+		_, lrBase := normalizeBaseEvidenceSlice(lr.CoveredIDs)
+		for _, id := range lrBase {
+			if evOwnedByRefs[id] == nil {
+				evOwnedByRefs[id] = map[string]bool{}
+			}
+			evOwnedByRefs[id][lrID] = true
+		}
+	}
+
 	var basisClaims []PortraitClaim
 	for i := range p.Sections {
 		sec := &p.Sections[i]
@@ -268,7 +372,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		raw := byDim[sec.Dimension]
 		for k := range raw {
 			cl := raw[k].claim
-			cl = applyExistingAndTombstones(cl, existingByID, existingAll, p)
+			cl = applyExistingAndTombstones(cl, existingByID, existingAll, p, evOwnedByRefs)
 			if len(cl.Quotes) == 0 && st != nil {
 				cl.Quotes = hydrateQuotesForClaim(st, claimLookupIDs(cl), MaxQuotesPerClaim)
 			}
@@ -304,9 +408,26 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 			//   Level 4: Near-duplicate semantic match (same-source Jaccard >= 0.72; cross-source Jaccard >= 0.48 or Overlap >= 0.65)
 			var matchIdxs []int
 			for idx, ex := range kept {
-				if claimMatchLevel(ex, cl) > 0 {
-					matchIdxs = append(matchIdxs, idx)
+				lvl := claimMatchLevel(ex, cl)
+				if lvl == 0 {
+					continue
 				}
+				if p != nil && ex.ID != cl.ID && !claimsShareLedgerRef(ex, cl) {
+					skip := false
+					if ex.Status == entry.PortraitStatusRejected && cl.Status != entry.PortraitStatusRejected {
+						if (len(ClaimLedgerRefs(cl)) > 0 || lvl == 2) && claimBlockedByDifferentLineageTombstone(ex, cl, p.RejectedLineages) {
+							skip = true
+						}
+					} else if cl.Status == entry.PortraitStatusRejected && ex.Status != entry.PortraitStatusRejected {
+						if (len(ClaimLedgerRefs(ex)) > 0 || lvl == 2) && claimBlockedByDifferentLineageTombstone(cl, ex, p.RejectedLineages) {
+							skip = true
+						}
+					}
+					if skip {
+						continue
+					}
+				}
+				matchIdxs = append(matchIdxs, idx)
 			}
 			if len(matchIdxs) > 0 {
 				keepID(rc.srcEntryID)
@@ -318,7 +439,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 				if preserveOrigin && spec.Group == GroupGuardrails {
 					merged.OriginSpace = foldedGuardrailOrigin(kept, matchIdxs, cl)
 				}
-				merged = enforceTombstoneOnClaim(merged, p)
+				merged = enforceTombstoneOnClaimScoped(merged, p, evOwnedByRefs)
 				enforceClaimInvariantsWithOrigin(&merged, spec, preserveOrigin)
 				kept[first] = merged
 				// Remove any transitively folded secondary indices from back to front.
@@ -328,7 +449,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 				}
 				continue
 			}
-			cl = enforceTombstoneOnClaim(cl, p)
+			cl = enforceTombstoneOnClaimScoped(cl, p, evOwnedByRefs)
 			enforceClaimInvariantsWithOrigin(&cl, spec, preserveOrigin)
 			liveKept := 0
 			for _, ex := range kept {
@@ -347,7 +468,7 @@ func buildWithKeep(st *store.State, opts BuildOptions, collectKeep bool) (*Portr
 		}
 		// Final belt-and-suspenders tombstone & mandatory quote gate pass across kept claims.
 		for k := range kept {
-			kept[k] = enforceTombstoneOnClaim(kept[k], p)
+			kept[k] = enforceTombstoneOnClaimScoped(kept[k], p, evOwnedByRefs)
 			if len(kept[k].Quotes) == 0 && st != nil {
 				kept[k].Quotes = hydrateQuotesForClaim(st, claimLookupIDs(kept[k]), MaxQuotesPerClaim)
 			}
@@ -423,15 +544,60 @@ func claimMatchesAnyTombstone(cl PortraitClaim, tombstones []entry.LineageTombst
 	return false
 }
 
+func exclusiveEvIDsForRefMap(ref string, evIDs []string, evOwnedByRefs map[string]map[string]bool) []string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || len(evIDs) == 0 || len(evOwnedByRefs) == 0 {
+		return evIDs
+	}
+	var out []string
+	for _, id := range evIDs {
+		owners := evOwnedByRefs[id]
+		sharedWithOther := false
+		for other := range owners {
+			if other != ref {
+				sharedWithOther = true
+				break
+			}
+		}
+		if !sharedWithOther {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func enforceTombstoneOnClaim(cl PortraitClaim, p *Portrait) PortraitClaim {
+	return enforceTombstoneOnClaimScoped(cl, p, nil)
+}
+
+func enforceTombstoneOnClaimScoped(cl PortraitClaim, p *Portrait, evOwnedByRefs map[string]map[string]bool) PortraitClaim {
 	if p == nil {
 		return cl
 	}
 	if cl.Status == entry.PortraitStatusRejected || claimMatchesAnyTombstone(cl, p.RejectedLineages) {
 		cl.Status = entry.PortraitStatusRejected
-		// Coalesce full merged lineage back into p.RejectedLineages (preserving distinct existing LedgerRef origins).
-		evIDs := ClaimBaseEvidenceIDs(cl)
+		// Coalesce full merged lineage back into p.RejectedLineages (preserving distinct existing
+		// LedgerRef origins and never leaking evidence shared with another explicit LedgerRef).
 		ref := ClaimLedgerRef(cl)
+		evIDs := ClaimBaseEvidenceIDs(cl)
+		if ref != "" {
+			if evOwnedByRefs != nil {
+				evIDs = exclusiveEvIDsForRefMap(ref, evIDs, evOwnedByRefs)
+			} else {
+				evIDs = p.exclusiveEvidenceIDsForRef(ref, evIDs)
+			}
+		} else if len(evOwnedByRefs) > 0 && len(evIDs) > 0 {
+			var unowned []string
+			for _, id := range evIDs {
+				if len(evOwnedByRefs[id]) == 0 {
+					unowned = append(unowned, id)
+				}
+			}
+			evIDs = unowned
+		}
 		if ref != "" || len(evIDs) > 0 || norm.Q(cl.Shown()) != "" {
 			if !claimMatchesAnyTombstone(cl, p.RejectedLineages) {
 				p.AddLineageTombstone(entry.LineageTombstone{
@@ -442,11 +608,18 @@ func enforceTombstoneOnClaim(cl PortraitClaim, p *Portrait) PortraitClaim {
 					MarkedAt:        cl.UpdatedAt,
 					Reason:          "portrait_rejected",
 				})
-			} else if len(evIDs) > 0 {
-				// Enrich matching same-origin tombstone with merged base EvidenceIDs without expanding across
-				// distinct LedgerRef origins (preserves invariant collateral boundaries).
+			} else if len(evIDs) > 0 && !hasOpScopedTombstoneForClaim(cl, p.RejectedLineages) {
+				// Enrich matching legacy same-origin tombstones with exclusive base EvidenceIDs without
+				// expanding across distinct LedgerRef origins, mutating operation-scoped tombstones,
+				// or re-injecting evidence into deliberately text-only untargeted tombstones.
 				for i := range p.RejectedLineages {
 					cur := &p.RejectedLineages[i]
+					if strings.TrimSpace(cur.OperationID) != "" {
+						continue
+					}
+					if len(cur.EvidenceIDs) == 0 && cur.TextFingerprint != "" && (cur.LedgerRef == "" || cur.LedgerRef != ref) {
+						continue
+					}
 					if cur.LedgerRef != "" && ref != "" && cur.LedgerRef != ref {
 						continue
 					}
@@ -465,24 +638,80 @@ func enforceTombstoneOnClaim(cl PortraitClaim, p *Portrait) PortraitClaim {
 	return cl
 }
 
-func applyExistingAndTombstones(cur PortraitClaim, existingByID map[string]PortraitClaim, existingAll []PortraitClaim, p *Portrait) PortraitClaim {
-	// 1. Shared lineage tombstones take absolute precedence (negation-first).
+func preserveRejectedPrevSnapshot(cur *PortraitClaim, prev PortraitClaim) {
+	if prev.Revision > cur.Revision {
+		cur.Revision = prev.Revision
+	}
+	if prev.UserEdit != nil {
+		ue := *prev.UserEdit
+		cur.UserEdit = &ue
+	}
+	if prev.Status == entry.PortraitStatusRejected {
+		if prev.ID == cur.ID && prev.Text != "" {
+			cur.Text = prev.Text
+		}
+		if prev.SourceKind != "" {
+			cur.SourceKind = prev.SourceKind
+		}
+		if prev.Confidence != "" {
+			cur.Confidence = prev.Confidence
+		}
+		if prev.UpdatedAt != "" {
+			cur.UpdatedAt = prev.UpdatedAt
+		}
+		return
+	}
+	if prev.SourceKind == SourceUserEdited {
+		cur.SourceKind = SourceUserEdited
+	}
+	if prev.Confidence == ConfidenceHigh {
+		cur.Confidence = ConfidenceHigh
+	}
+	if prev.UpdatedAt > cur.UpdatedAt {
+		cur.UpdatedAt = prev.UpdatedAt
+	}
+}
+
+func applyExistingAndTombstones(cur PortraitClaim, existingByID map[string]PortraitClaim, existingAll []PortraitClaim, p *Portrait, evOwnedByRefs map[string]map[string]bool) PortraitClaim {
+	curRef := ClaimLedgerRef(cur)
+	// 1. Shared lineage tombstones take absolute precedence (negation-first), while preserving
+	// existing per-claim Revision, UserEdit, SourceKind, Confidence, and UpdatedAt so rebuilds do
+	// not break operation-scoped undo on live-source or confirmed-hard claims.
 	if p != nil && claimMatchesAnyTombstone(cur, p.RejectedLineages) {
+		if prev, ok := existingByID[cur.ID]; ok {
+			preserveRejectedPrevSnapshot(&cur, prev)
+		} else if curRef != "" {
+			for _, prev := range existingAll {
+				if ClaimLedgerRef(prev) == curRef {
+					preserveRejectedPrevSnapshot(&cur, prev)
+					break
+				}
+			}
+		}
 		cur.Status = entry.PortraitStatusRejected
-		return enforceTombstoneOnClaim(cur, p)
+		return enforceTombstoneOnClaimScoped(cur, p, evOwnedByRefs)
 	}
 	// 2. Match existing claims by lineage (LedgerRef or EvidenceIDs overlap) FIRST, then by exact ID.
 	var matches []PortraitClaim
 	seenIdx := map[int]bool{}
 	for i, prev := range existingAll {
+		prevRef := ClaimLedgerRef(prev)
 		if prev.ID == cur.ID {
 			seenIdx[i] = true
 			matches = append(matches, prev)
 			continue
 		}
+		if curRef != "" && prevRef != "" && curRef != prevRef {
+			continue
+		}
 		if claimsShareLedgerRef(cur, prev) {
 			seenIdx[i] = true
 			matches = append(matches, prev)
+			continue
+		}
+		// Never let a distinct rejected claim blocked solely by another rule's or text-only
+		// tombstone cross-infect an explicitly rule-linked live claim that matches no tombstone.
+		if p != nil && claimBlockedByDifferentLineageTombstone(prev, cur, p.RejectedLineages) {
 			continue
 		}
 		if prev.Status == entry.PortraitStatusRejected && sharesAnyID(ClaimBaseEvidenceIDs(cur), ClaimBaseEvidenceIDs(prev)) {
@@ -511,18 +740,59 @@ func applyExistingAndTombstones(cur PortraitClaim, existingByID map[string]Portr
 	for _, prev := range matches {
 		if prev.Status == entry.PortraitStatusRejected {
 			cur = mergeExistingDecision(cur, prev)
-			return enforceTombstoneOnClaim(cur, p)
+			return enforceTombstoneOnClaimScoped(cur, p, evOwnedByRefs)
 		}
 	}
 	for _, prev := range matches {
 		cur = mergeExistingDecision(cur, prev)
 	}
-	return enforceTombstoneOnClaim(cur, p)
+	return enforceTombstoneOnClaimScoped(cur, p, evOwnedByRefs)
 }
 
 func claimsShareLedgerRef(a, b PortraitClaim) bool {
 	ra, rb := ClaimLedgerRefs(a), ClaimLedgerRefs(b)
 	return sharesAnyID(ra, rb)
+}
+
+// claimBlockedByDifferentLineageTombstone reports whether rejClaim is a distinct rejected claim
+// whose rejection is explained solely by tombstones scoped away from liveClaim (an explicit
+// rule-targeted tombstone that does not cover liveClaim by ref/evidence/text, a text-only
+// tombstone, or a narrowed untargeted tombstone that excludes liveClaim's lineage), while
+// liveClaim matches no tombstone itself.
+func claimBlockedByDifferentLineageTombstone(rejClaim, liveClaim PortraitClaim, tombstones []entry.LineageTombstone) bool {
+	if rejClaim.Status != entry.PortraitStatusRejected || len(tombstones) == 0 {
+		return false
+	}
+	if rejClaim.ID == liveClaim.ID || claimsShareLedgerRef(rejClaim, liveClaim) {
+		return false
+	}
+	if claimMatchesAnyTombstone(liveClaim, tombstones) {
+		return false
+	}
+	liveRefs := ClaimLedgerRefs(liveClaim)
+	matchedScopedAway := false
+	for _, ts := range tombstones {
+		if !claimMatchesTombstone(rejClaim, ts) {
+			continue
+		}
+		tsRef := strings.TrimSpace(ts.LedgerRef)
+		if tsRef != "" && !slices.Contains(liveRefs, tsRef) {
+			// When liveClaim is explicitly linked to a different rule, or when the tombstone carries
+			// evidence IDs that do not match liveClaim, or when it only matched an unlinked rejClaim
+			// by TextFingerprint, rejClaim is blocked by another lineage or text scope.
+			if len(liveRefs) > 0 || len(ts.EvidenceIDs) > 0 || (ts.TextFingerprint != "" && !slices.Contains(ClaimLedgerRefs(rejClaim), tsRef)) {
+				matchedScopedAway = true
+				continue
+			}
+			return false
+		}
+		if tsRef == "" && (len(ts.EvidenceIDs) > 0 || ts.TextFingerprint != "") {
+			matchedScopedAway = true
+			continue
+		}
+		return false
+	}
+	return matchedScopedAway
 }
 
 func claimsShareEvidenceHalf(a, b PortraitClaim) bool {
@@ -554,6 +824,18 @@ func crossOverlapEligible(a, b string) bool {
 //	3: exact normalized text match (norm.Q)
 //	4: near-duplicate semantic match (same-source Jaccard >= 0.72; cross-source Jaccard >= 0.48 or Overlap >= 0.65)
 func claimMatchLevel(a, b PortraitClaim) int {
+	// Never fold across distinct explicit ledger rules when either claim is rejected or when both
+	// claims are ledger-synced or user-edited rules, while preserving entry-vs-ledger dedup.
+	if ra, rb := ClaimLedgerRef(a), ClaimLedgerRef(b); ra != "" && rb != "" && ra != rb {
+		if a.Status == entry.PortraitStatusRejected || b.Status == entry.PortraitStatusRejected {
+			return 0
+		}
+		aOwned := a.SourceKind == SourceLedgerSynced || a.SourceKind == SourceUserEdited
+		bOwned := b.SourceKind == SourceLedgerSynced || b.SourceKind == SourceUserEdited
+		if aOwned && bOwned {
+			return 0
+		}
+	}
 	if claimsShareLedgerRef(a, b) {
 		return 1
 	}
@@ -582,16 +864,17 @@ func claimMatchLevel(a, b PortraitClaim) int {
 // mergeExistingDecision applies a prior user decision to cur with strict negation-first semantics:
 // once either side is rejected, the merged result ALWAYS stays rejected and can never resurrect.
 func mergeExistingDecision(cur, prev PortraitClaim) PortraitClaim {
+	if prev.Revision > cur.Revision {
+		cur.Revision = prev.Revision
+	}
 	if cur.Status == entry.PortraitStatusRejected || prev.Status == entry.PortraitStatusRejected {
+		preserveRejectedPrevSnapshot(&cur, prev)
 		cur.Status = entry.PortraitStatusRejected
 		cur.LedgerRef = firstNonEmpty(ClaimLedgerRef(cur), ClaimLedgerRef(prev))
 		for _, eid := range prev.EvidenceIDs {
 			if eid != "" && !slices.Contains(cur.EvidenceIDs, eid) {
 				cur.EvidenceIDs = append(cur.EvidenceIDs, eid)
 			}
-		}
-		if prev.UpdatedAt > cur.UpdatedAt {
-			cur.UpdatedAt = prev.UpdatedAt
 		}
 		return cur
 	}
@@ -697,6 +980,9 @@ func mergeDuplicateClaims(a, b PortraitClaim) PortraitClaim {
 	}
 	if b.UpdatedAt > a.UpdatedAt {
 		a.UpdatedAt = b.UpdatedAt
+	}
+	if b.Revision > a.Revision {
+		a.Revision = b.Revision
 	}
 	return a
 }

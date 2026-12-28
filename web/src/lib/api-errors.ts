@@ -204,7 +204,7 @@ export function agyQuotaLimit(text?: string): { resetsInMs?: number } | undefine
 
 const REFUSAL_MARKERS = ["safeguards flagged", "[frontier_llm]", "safety classifier refused", "safety_classifier", "safety refusal", "content_filter",
   "flagged for possible cybersecurity risk", "flagged for possible biological risk", "limited access to this content for safety reasons",
-  "safeguards sometimes flag", '"stop_reason":"refusal"', '"stop_reason": "refusal"'];
+  "safeguards sometimes flag", "prohibited content guidelines", '"stop_reason":"refusal"', '"stop_reason": "refusal"'];
 
 /** A turn the model's safeguards declined, whichever service says so: the hub's safetyrefusal.Text, held to the same
  *  samples (its testdata/texts.json). */

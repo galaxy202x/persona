@@ -603,16 +603,21 @@ func TestContextUnifiedRecallNoLegacyBackfill(t *testing.T) {
 			if got1 != got2 {
 				t.Fatalf("switch-off special-space golden mismatch:\ngot1:\n%s\ngot2:\n%s", got1, got2)
 			}
-			for _, want := range []string{standingMarker, sceneMarker, entityMarker, bodyMarker} {
+			for _, want := range []string{standingMarker} {
 				if !strings.Contains(got1, want) {
 					t.Fatalf("switch-off special-space context missing %q:\n%s", want, got1)
+				}
+			}
+			for _, forbidden := range []string{sceneMarker, entityMarker, bodyMarker} {
+				if strings.Contains(got1, forbidden) {
+					t.Fatalf("switch-off special-space context included legacy %q:\n%s", forbidden, got1)
 				}
 			}
 			if strings.Contains(got1, styleMarker) {
 				t.Fatalf("special space must not include communication styles:\n%s", got1)
 			}
-			if f1.ext.snapshotSceneCalls() != 1 || len(f1.ext.snapshotCalls()) != 0 {
-				t.Fatalf("sceneCalls=%d recallCalls=%d, want 1 and 0", f1.ext.snapshotSceneCalls(), len(f1.ext.snapshotCalls()))
+			if f1.ext.snapshotSceneCalls() != 0 || len(f1.ext.snapshotCalls()) != 0 {
+				t.Fatalf("sceneCalls=%d recallCalls=%d, want 0 and 0", f1.ext.snapshotSceneCalls(), len(f1.ext.snapshotCalls()))
 			}
 		})
 
@@ -662,28 +667,31 @@ func TestContextUnifiedRecallNoLegacyBackfill(t *testing.T) {
 			{name: "error", handle: recallError},
 			{name: "unsupported", handle: recallUndeclared},
 		} {
-			t.Run(tc.name+" falls back to scene, entity, and body-match", func(t *testing.T) {
+			t.Run(tc.name+" keeps standing without legacy backfill", func(t *testing.T) {
 				f := newBackfillFixture(t, false)
 				f.ext.handle = tc.handle
 				t.Setenv(memrecall.EnvMemoryRecall, "1")
 				got := f.svc.Context(ctx, params).Text
-				for _, want := range []string{standingMarker, sceneMarker, entityMarker, bodyMarker} {
-					if !strings.Contains(got, want) {
-						t.Fatalf("special-space %s fallback missing %q:\n%s", tc.name, want, got)
+				if !strings.Contains(got, standingMarker) {
+					t.Fatalf("special-space %s fallback missing %q:\n%s", tc.name, standingMarker, got)
+				}
+				for _, forbidden := range []string{sceneMarker, entityMarker, bodyMarker} {
+					if strings.Contains(got, forbidden) {
+						t.Fatalf("special-space %s fallback included legacy %q:\n%s", tc.name, forbidden, got)
 					}
 				}
 				if strings.Contains(got, styleMarker) {
 					t.Fatalf("special-space %s fallback must not include styles:\n%s", tc.name, got)
 				}
-				if f.ext.snapshotSceneCalls() != 1 {
-					t.Fatalf("special-space %s fallback sceneCalls = %d, want 1", tc.name, f.ext.snapshotSceneCalls())
+				if f.ext.snapshotSceneCalls() != 0 {
+					t.Fatalf("special-space %s fallback sceneCalls = %d, want 0", tc.name, f.ext.snapshotSceneCalls())
 				}
 			})
 		}
 	})
 
 	t.Run("task conversation path", func(t *testing.T) {
-		t.Run("special-space task normal with items and 0 items suppress legacy while fallback restores it", func(t *testing.T) {
+		t.Run("special-space task normal with items and 0 items suppress legacy; failures also omit it", func(t *testing.T) {
 			runTask := func(env string, handle func(context.Context, string, wire.MemoryRecallParams) (wire.MemoryRecallResult, error)) (string, int) {
 				f := newBackfillFixture(t, false)
 				sid := startSyntheticTaskSession(t, f.svc, "qa-ops", "TASK_SYNTH_SPACE_MARKER")
@@ -703,13 +711,18 @@ func TestContextUnifiedRecallNoLegacyBackfill(t *testing.T) {
 			if offA != offB {
 				t.Fatalf("switch-off task conversation golden mismatch:\noffA:\n%s\noffB:\n%s", offA, offB)
 			}
-			for _, want := range []string{"TASK_SYNTH_SPACE_MARKER", standingMarker, sceneMarker, entityMarker, bodyMarker} {
+			for _, want := range []string{"TASK_SYNTH_SPACE_MARKER", standingMarker} {
 				if !strings.Contains(offA, want) {
 					t.Fatalf("switch-off task context missing %q:\n%s", want, offA)
 				}
 			}
-			if sceneOffA != 1 {
-				t.Fatalf("switch-off task sceneCalls = %d, want 1", sceneOffA)
+			for _, forbidden := range []string{sceneMarker, entityMarker, bodyMarker} {
+				if strings.Contains(offA, forbidden) {
+					t.Fatalf("switch-off task context included legacy %q:\n%s", forbidden, offA)
+				}
+			}
+			if sceneOffA != 0 {
+				t.Fatalf("switch-off task sceneCalls = %d, want 0", sceneOffA)
 			}
 
 			withItems, sceneItems := runTask("1", recallWithItems)
@@ -749,13 +762,18 @@ func TestContextUnifiedRecallNoLegacyBackfill(t *testing.T) {
 				{name: "unsupported", handle: recallUndeclared},
 			} {
 				fb, sceneFB := runTask("1", tc.handle)
-				for _, want := range []string{"TASK_SYNTH_SPACE_MARKER", standingMarker, sceneMarker, entityMarker, bodyMarker} {
+				for _, want := range []string{"TASK_SYNTH_SPACE_MARKER", standingMarker} {
 					if !strings.Contains(fb, want) {
 						t.Fatalf("task context %s fallback missing %q:\n%s", tc.name, want, fb)
 					}
 				}
-				if sceneFB != 1 {
-					t.Fatalf("task context %s fallback sceneCalls = %d, want 1", tc.name, sceneFB)
+				for _, forbidden := range []string{sceneMarker, entityMarker, bodyMarker} {
+					if strings.Contains(fb, forbidden) {
+						t.Fatalf("task context %s fallback included legacy %q:\n%s", tc.name, forbidden, fb)
+					}
+				}
+				if sceneFB != 0 {
+					t.Fatalf("task context %s fallback sceneCalls = %d, want 0", tc.name, sceneFB)
 				}
 			}
 		})

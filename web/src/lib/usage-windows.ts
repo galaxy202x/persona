@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { formatDate, t as tr } from "../i18n";
 import { api, ApiError, credentialOwner, getToken, subscribeCredentialOwner } from "./api";
-import { afterFirstMessages, isFirstScreenGateOpen } from "./first-screen-gate";
+import { afterStartupSidebar, isFirstScreenGateOpen } from "./first-screen-gate";
 import { USAGE_ALERT_DEFAULT, usageAlertAt } from "./sidebar-usage";
 import { isBalanceAccount, liveAccounts } from "./usage-live";
 
@@ -736,7 +736,7 @@ function pollUsage() {
   };
   const stopCred = subscribeCredentialOwner(onCred);
   if (isFirstScreenGateOpen()) load();
-  else void afterFirstMessages().then(load);
+  else void afterStartupSidebar().then(load);
   const timer = setInterval(load, POLL_MS);
   document.addEventListener("visibilitychange", load);
   return () => {

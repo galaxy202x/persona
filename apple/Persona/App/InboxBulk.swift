@@ -20,6 +20,40 @@ nonisolated enum InboxBulk {
 
     static func needsConfirm(_ count: Int) -> Bool { count >= confirmFrom }
 
+    static func isRetryable(_ item: InboxItem) -> Bool {
+        guard item.doneAt == nil, item.suggestion == nil, !item.agentWorking else { return false }
+        return item.handling.map { $0.state == "failed" } ?? (item.now == "failed" || item.agent?.state == "failed")
+    }
+
+    static func retryTargets(visible: [InboxItem], selected: [InboxItem], hasSelection: Bool) -> [InboxItem] {
+        var seen = Set<String>()
+        return (hasSelection ? selected : visible).filter { item in
+            isRetryable(item) && seen.insert(item.key).inserted
+        }
+    }
+
+    struct RetrySummary: Sendable {
+        let queued, unchanged, skipped, failed: Int
+        let failure: String?
+
+        var message: String {
+            let summary = String(localized: "Queued for retry: \(queued) · Unchanged: \(unchanged) · Skipped: \(skipped) · Failed: \(failed)")
+            guard let failure else { return summary }
+            return String(localized: "\(summary). Some requests failed: \(failure)")
+        }
+    }
+
+    static func retry(_ targets: [InboxItem], send: (String?, [InboxItem]) async throws -> InboxBulkReply) async throws -> RetrySummary {
+        var failed = 0
+        let sent = try await byManager(batches(InboxStore.managers(targets))) { manager, items in
+            let reply = try await send(manager, items)
+            failed += reply.failed.count
+            return result(reply)
+        }
+        return RetrySummary(queued: sent.result.changed.count, unchanged: sent.result.unchanged.count,
+                            skipped: sent.result.skipped.count, failed: failed + sent.lost.count, failure: sent.failure)
+    }
+
     /// The most items one request carries: a hub from before #31188 refuses more ("too many items in one request", 413),
     /// so a manager's share goes out in requests of at most this many, one after another (the web's and Android's too).
     static let batchSize = 1000

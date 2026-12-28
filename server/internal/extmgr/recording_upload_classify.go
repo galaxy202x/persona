@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -53,7 +52,7 @@ func (h *Manager) classifyUploadOwnership(r *http.Request, hp *hubExtension) (ow
 	if hp == nil || hp.id != recordingExtensionID || r.Method != http.MethodPut {
 		return 0, nil, nil
 	}
-	id := recordingUploadID(r.URL.EscapedPath())
+	id := recordingSlot.ItemID(r.URL.EscapedPath())
 	if id == "" || r.Body == nil {
 		return 0, nil, nil
 	}
@@ -83,27 +82,13 @@ func writeUploadClassificationError(w http.ResponseWriter, err error) {
 	_, _ = w.Write([]byte(`{"code":"` + code + `","error":"` + code + `"}`))
 }
 
-// recordingUploadID extracts the single id segment of /api/v1/recordings/{id}. The resident day-audio setting never
-// reaches this point because it is excluded from migratable routes.
-func recordingUploadID(path string) string {
-	const prefix = "/api/v1/recordings/"
-	if !strings.HasPrefix(path, prefix) {
-		return ""
-	}
-	id := strings.TrimPrefix(path, prefix)
-	if id == "" || strings.ContainsAny(id, "/") {
-		return ""
-	}
-	return id
-}
-
 // lockRecordingUploadForRequest acquires the process-wide first-upload gate for a recording PUT. The bool is false
 // for other methods, literal resident routes and malformed/escaped ids, which need no ownership serialization.
 func lockUploadForRequest(r *http.Request) (func(), bool) {
 	if r.Method != http.MethodPut {
 		return func() {}, false
 	}
-	id := recordingUploadID(r.URL.EscapedPath())
+	id := recordingSlot.ItemID(r.URL.EscapedPath())
 	if id == "" {
 		return func() {}, false
 	}

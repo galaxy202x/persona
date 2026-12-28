@@ -56,7 +56,9 @@ func (p *Proxy) runtimeFetch(w http.ResponseWriter, r *http.Request, ext string,
 	deadline, _ := ctx.Deadline()
 	_ = controller.SetReadDeadline(deadline)
 	_ = controller.SetWriteDeadline(deadline)
+	afterDone := make(chan struct{})
 	stopClose := context.AfterFunc(ctx, func() {
+		defer close(afterDone)
 		// Body.Close may wait behind a Read holding net/http's body mutex.
 		// Interrupt both directions first: a raw guest may stop reading a
 		// forwarded response as well as stop sending its request body.
@@ -65,10 +67,20 @@ func (p *Proxy) runtimeFetch(w http.ResponseWriter, r *http.Request, ext string,
 		_ = controller.SetWriteDeadline(now)
 		_ = requestBody.Close()
 	})
-	defer stopClose()
+	defer func() {
+		if !stopClose() {
+			<-afterDone
+		}
+	}()
+	fail := func(msg string, code int) {
+		if ctx.Err() != nil {
+			w.Header().Set("Connection", "close")
+		}
+		http.Error(w, msg, code)
+	}
 	r = r.WithContext(ctx)
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		fail("POST required", http.StatusMethodNotAllowed)
 		return
 	}
 	var in struct {
@@ -80,22 +92,22 @@ func (p *Proxy) runtimeFetch(w http.ResponseWriter, r *http.Request, ext string,
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&in); err != nil {
-		http.Error(w, "invalid fetch request", http.StatusBadRequest)
+		fail("invalid fetch request", http.StatusBadRequest)
 		return
 	}
 	u, err := url.Parse(in.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" || u.User != nil || in.Method == "CONNECT" {
-		http.Error(w, "invalid fetch target", http.StatusBadRequest)
+		fail("invalid fetch target", http.StatusBadRequest)
 		return
 	}
 	body, err := base64.StdEncoding.DecodeString(in.Body)
 	if err != nil || len(body) > RuntimeBodyMost {
-		http.Error(w, "fetch body too large", http.StatusRequestEntityTooLarge)
+		fail("fetch body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	out, err := http.NewRequestWithContext(r.Context(), in.Method, u.String(), bytes.NewReader(body))
 	if err != nil {
-		http.Error(w, "invalid fetch method", http.StatusBadRequest)
+		fail("invalid fetch method", http.StatusBadRequest)
 		return
 	}
 	for k, v := range in.Headers {
@@ -197,7 +209,15 @@ func (p *Proxy) cancelIOLocked(ext string) {
 // even through an upstream CONNECT. A proxy must not resolve the hostname again.
 // Every address is checked before any is dialed; dialRace then tries only those.
 func (p *Proxy) runtimeDial(ctx context.Context, host, port string, configured bool) (net.Conn, error) {
-	ips, err := p.resolveAll(ctx, host)
+	upstream := p.Upstream
+	if upstream == nil {
+		upstream = fromEnvironment
+	}
+	up, err := upstream(&url.URL{Scheme: "https", Host: net.JoinHostPort(host, port)})
+	if err != nil {
+		return nil, err
+	}
+	ips, err := p.resolveForRoute(ctx, host, up)
 	if err != nil {
 		return nil, err
 	}
@@ -217,14 +237,6 @@ func (p *Proxy) runtimeDial(ctx context.Context, host, port string, configured b
 				return nil, errInternal
 			}
 		}
-	}
-	upstream := p.Upstream
-	if upstream == nil {
-		upstream = fromEnvironment
-	}
-	up, err := upstream(&url.URL{Scheme: "https", Host: net.JoinHostPort(host, port)})
-	if err != nil {
-		return nil, err
 	}
 	// The fetch transport handles both HTTP and HTTPS. Its address race uses the
 	// resolver's preference: a CONNECT hint can come from a TLS alert, and the

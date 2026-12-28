@@ -25,8 +25,8 @@ type Record struct {
 	Pages          *Pages   `json:"pages,omitempty"`
 	SidebarOmitted []string `json:"sidebar_omitted,omitzero"`
 	// SidebarEnabled lists the built-in pages (including `settings`) the user explicitly opted into showing in the
-	// sidebar / More list under `navigation_sidebar_visibility_v2`. Without a stored choice it is DefaultSidebarEnabled;
-	// a PUT with an empty list restores that default. Extension pages (`p:...`) keep their own omission/default rules.
+	// sidebar / More list under `navigation_sidebar_visibility_v2` (#44362). Absent or empty means all built-in pages
+	// stay hidden by default; extension pages (`p:...`) keep their own omission/default rules.
 	SidebarEnabled []string `json:"sidebar_enabled,omitzero"`
 	// Overview is Overview's extension cards and its own sections as the user arranged them, as the web keeps it
 	// (web/src/lib/overview-cards.ts). An empty list explicitly restores the original defaults. Keep it distinct
@@ -113,9 +113,6 @@ func (r *Record) Apply(body Record) Record {
 	}
 	if body.SidebarEnabled != nil {
 		body.SidebarEnabled = ProjectSidebarEnabled(body.SidebarEnabled)
-		if len(body.SidebarEnabled) == 0 {
-			body.SidebarEnabled = DefaultSidebarEnabled()
-		}
 		r.SidebarEnabled = body.SidebarEnabled
 	}
 	if body.Overview != nil {

@@ -134,10 +134,10 @@ func codexHooksFixFor(home, dir, bin string) func(context.Context) (bool, error)
 }
 
 func fixCodexHooksInHomes(homes []string, home, dir, bin string) (bool, error) {
-	if dir == "" || bin == "" || !codexHookBinary(bin) {
+	if dir == "" || bin == "" || !codexhooks.Binary(bin) {
 		return false, nil
 	}
-	command, err := codexHookCommandLine(home, dir, bin)
+	command, err := codexhooks.StableCommand(home, dir, bin)
 	if err != nil || command == "" {
 		return false, err
 	}
@@ -151,7 +151,7 @@ func fixCodexHooksInHomes(homes []string, home, dir, bin string) (bool, error) {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				return nil
 			}
-			changed, err := installCodexHooks(path, command)
+			changed, err := codexhooks.InstallHooks(path, command)
 			if err == nil && changed {
 				return []string{"changed"}
 			}

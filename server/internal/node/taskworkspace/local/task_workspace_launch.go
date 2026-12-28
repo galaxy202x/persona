@@ -125,7 +125,7 @@ func (e *Executor) startSession(ctx context.Context, req taskworkspace.Request, 
 			if observed := e.observedFor(ctx, in.Readonly); observed != nil {
 				return sessionReply{observed}, nil
 			}
-			if e.launchStopped(ctx) {
+			if e.launchStopped(ctx, false) {
 				j.Launch = nil
 				if err := e.save(); err != nil {
 					return nil, err
@@ -329,7 +329,7 @@ func (e *Executor) observedFor(ctx context.Context, readonly bool) *proto.Sessio
 }
 
 // A disconnected engine or an empty inventory alone cannot release a checkout.
-func (e *Executor) launchStopped(ctx context.Context) bool {
+func (e *Executor) launchStopped(ctx context.Context, releasing bool) bool {
 	l := e.journal.Launch
 	if l == nil {
 		return true
@@ -342,7 +342,7 @@ func (e *Executor) launchStopped(ctx context.Context) bool {
 	if id == "" {
 		return false
 	}
-	return e.n.host.LaunchStopped(ctx, e.journal.Plan.RootPath, id, confirmedStarted)
+	return e.n.host.LaunchStopped(ctx, e.journal.Plan.RootPath, id, confirmedStarted, releasing && l.TaskDispatch)
 }
 
 func rpcCode(err error) string {

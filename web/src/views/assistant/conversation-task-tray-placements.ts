@@ -17,6 +17,7 @@ export const CONVERSATION_TASK_TRAY_REVIEW = "core/conversation.task-tray-review
 export const CONVERSATION_TASK_TRAY_FINISHED = "core/conversation.task-tray-finished" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_TASK_TRAY_WRAPUP = "core/conversation.task-tray-wrapup" satisfies WebUIPlacementEntryID;
 export const CONVERSATION_TASK_TRAY_SUMMARY = "core/conversation.task-tray-summary" satisfies WebUIPlacementEntryID;
+export const CONVERSATION_DECISION_REPLY_IMAGES = "core/conversation.decision-reply-images" satisfies WebUIPlacementEntryID;
 
 export const conversationTaskTrayPlacementBinding = {
   region: CONVERSATION_TASK_TRAY_REGION,
@@ -30,6 +31,7 @@ export const conversationTaskTrayPlacementBinding = {
     [CONVERSATION_TASK_TRAY_FINISHED]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [CONVERSATION_TASK_TRAY_WRAPUP]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [CONVERSATION_TASK_TRAY_SUMMARY]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [CONVERSATION_DECISION_REPLY_IMAGES]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -73,6 +75,8 @@ export interface ProjectedConversationTaskTray {
   showBar: boolean;
   /** Visible task-tray capsules in projected display order (empty when `showBar` is false). */
   capsuleOrder: readonly TaskTrayCapsuleKey[];
+  /** Whether the inline image-picker button on decision custom replies is visible (`core/conversation.decision-reply-images`). */
+  showDecisionReplyImages: boolean;
 }
 
 export const DEFAULT_CONVERSATION_TASK_TRAY: ProjectedConversationTaskTray = {
@@ -80,6 +84,7 @@ export const DEFAULT_CONVERSATION_TASK_TRAY: ProjectedConversationTaskTray = {
   capsuleOrder: BUNDLED_CAPSULE_ORDER.filter(
     (key) => conversationTaskTrayPlacementBinding.entries[CAPSULE_TO_ID[key]].defaultVisibility !== "hidden",
   ),
+  showDecisionReplyImages: false,
 };
 
 export function releasedConversationTaskTraySpec(): ReleasedRegionSpec<ConversationTaskTrayEntryID> {
@@ -110,34 +115,38 @@ export function projectConversationTaskTray(
   }
 
   const showBar = visById.get(CONVERSATION_TASK_TRAY_BAR) !== "hidden";
-  if (!showBar) return { showBar: false, capsuleOrder: [] };
-  const shown = (key: TaskTrayCapsuleKey) => visById.get(CAPSULE_TO_ID[key]) !== "hidden";
-
   const capsuleOrder: TaskTrayCapsuleKey[] = [];
-  const emitted = new Set<TaskTrayCapsuleKey>();
-  let cursor = 0;
-  for (const key of BUNDLED_CAPSULE_ORDER) {
-    const id = CAPSULE_TO_ID[key];
-    if (visById.has(id)) {
-      while (cursor < presentCapsules.length) {
-        const nextKey = presentCapsules[cursor++]!;
-        if (emitted.has(nextKey)) continue;
+  if (showBar) {
+    const shown = (key: TaskTrayCapsuleKey) => visById.get(CAPSULE_TO_ID[key]) !== "hidden";
+    const emitted = new Set<TaskTrayCapsuleKey>();
+    let cursor = 0;
+    for (const key of BUNDLED_CAPSULE_ORDER) {
+      const id = CAPSULE_TO_ID[key];
+      if (visById.has(id)) {
+        while (cursor < presentCapsules.length) {
+          const nextKey = presentCapsules[cursor++]!;
+          if (emitted.has(nextKey)) continue;
+          emitted.add(nextKey);
+          if (shown(nextKey)) capsuleOrder.push(nextKey);
+          break;
+        }
+      } else if (!emitted.has(key)) {
+        emitted.add(key);
+        if (conversationTaskTrayPlacementBinding.entries[id].defaultVisibility !== "hidden") capsuleOrder.push(key);
+      }
+    }
+    for (const nextKey of presentCapsules) {
+      if (!emitted.has(nextKey)) {
         emitted.add(nextKey);
         if (shown(nextKey)) capsuleOrder.push(nextKey);
-        break;
       }
-    } else if (!emitted.has(key)) {
-      emitted.add(key);
-      if (conversationTaskTrayPlacementBinding.entries[id].defaultVisibility !== "hidden") capsuleOrder.push(key);
-    }
-  }
-  for (const nextKey of presentCapsules) {
-    if (!emitted.has(nextKey)) {
-      emitted.add(nextKey);
-      if (shown(nextKey)) capsuleOrder.push(nextKey);
     }
   }
 
   // The task tray has no More/overflow menu on Web, so region limits never drop capsules.
-  return { showBar: true, capsuleOrder };
+  return {
+    showBar,
+    capsuleOrder,
+    showDecisionReplyImages: visById.get(CONVERSATION_DECISION_REPLY_IMAGES) !== "hidden",
+  };
 }

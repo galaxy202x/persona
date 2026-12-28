@@ -21,7 +21,6 @@ const WAIT = 8000
 
 async function fixture(t, { tokenFile = true, quota, runtimeOptions = {}, initialToken } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'agy-account-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   const agyDir = join(home, 'settings')
   mkdirSync(agyDir)
   writeFileSync(join(agyDir, 'settings.json'), JSON.stringify({ model: 'Gemini Flash (High)' }))
@@ -49,6 +48,9 @@ async function fixture(t, { tokenFile = true, quota, runtimeOptions = {}, initia
     ...runtimeOptions,
   })
   t.after(() => runtime.stop())
+  // Remove the home only after the runtime and its fake ACP children are stopped: deleting while they are still
+  // writing calls/logs can leave a non-empty directory and make the after-hook rm fail under load.
+  t.after(() => rmSync(home, { recursive: true, force: true }))
   runtime.start()
   await n.ready
   const calls = () => existsSync(join(home, 'calls.jsonl'))

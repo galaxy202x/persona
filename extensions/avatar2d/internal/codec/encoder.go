@@ -58,8 +58,18 @@ type info struct {
 // The C interface in codec_api.h represents ISVCEncoder as a vtable.
 type instance struct{ V *[9]uintptr }
 type Library struct {
+	handle  uintptr
 	create  func(**instance) int32
 	destroy func(*instance)
+}
+
+func (l *Library) Close() error {
+	if l == nil || l.handle == 0 {
+		return nil
+	}
+	h := l.handle
+	l.handle = 0
+	return purego.Dlclose(h)
 }
 
 func open(path string) (*Library, error) {
@@ -67,7 +77,7 @@ func open(path string) (*Library, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot load OpenH264 (check the system C++ runtime): %w", err)
 	}
-	l := new(Library)
+	l := &Library{handle: h}
 	for name, dst := range map[string]any{"WelsCreateSVCEncoder": &l.create, "WelsDestroySVCEncoder": &l.destroy} {
 		addr, err := purego.Dlsym(h, name)
 		if err != nil {

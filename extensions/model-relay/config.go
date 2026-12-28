@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"net/url"
 	"strconv"
 	"strings"
@@ -82,9 +83,14 @@ func (s *snapshot) transportKey() transportKey {
 	if s.base != nil {
 		origin = s.base.Scheme + "://" + s.base.Host
 	}
+	var authDigest [sha256.Size]byte
+	if s.apiKey != "" || s.cfg.AuthMode != "" {
+		authDigest = sha256.Sum256([]byte(s.cfg.AuthMode + "\x00" + s.apiKey))
+	}
 	return transportKey{
-		origin:  origin,
-		timeout: time.Duration(s.cfg.UpstreamTimeoutSeconds) * time.Second,
+		origin:     origin,
+		timeout:    time.Duration(s.cfg.UpstreamTimeoutSeconds) * time.Second,
+		authDigest: authDigest,
 	}
 }
 

@@ -54,11 +54,11 @@ func TestLaunchEffortSkipsModelsWithoutLevels(t *testing.T) {
 		{"a prompt after -- is no model", env, []string{"--", "--model", "flat"}, nil, "high"},
 	}
 	for _, c := range cases {
-		if got := launchEffort("high", none, sessionModel(c.args, c.launcherArgs, c.env)); got != c.want {
+		if got := launchEffort("high", nil, none, sessionModel(c.args, c.launcherArgs, c.env)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
-	if launchEffort("high", nil, "flat") != "high" || launchEffort("", none, "flat") != "" {
+	if launchEffort("high", nil, nil, "flat") != "high" || launchEffort("", nil, none, "flat") != "" {
 		t.Error("an older node lists none / no default level")
 	}
 	// The launcher response names the same models and default level the effort rule consumes.

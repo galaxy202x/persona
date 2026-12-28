@@ -12,7 +12,7 @@ registerHooks({
    '@kit.AbilityKit':'export const abilityAccessCtrl={};export const common={};export const Permissions={};',
    '@kit.AudioKit':'export const audio={};',
    '@kit.CoreSpeechKit':'export const speechRecognizer={createEngine: (...args)=>globalThis.__nativeAsr().createEngine(...args)}; export const textToSpeech={createEngine(){throw new Error("unexpected meeting speech output");}};',
-   '@kit.CoreFileKit':'export const fileIo={OpenMode:{READ_ONLY:0},statSync:(...args)=>globalThis.__nativeAsr().stat(...args),mkdirSync(){},openSync:()=>({fd:1}),readSync:(_fd,_bytes,options)=>options.length,closeSync:()=>globalThis.__nativeAsr().closed++};',
+   '@kit.CoreFileKit':'export const fileIo={OpenMode:{READ_ONLY:0},stat:async(...args)=>globalThis.__nativeAsr().stat(...args),mkdir:async()=>{},open:async()=>({fd:1}),read:async(_fd,_bytes,options)=>options.length,close:async()=>globalThis.__nativeAsr().closed++};',
    '@kit.ArkTS':'export const util={generateRandomUUID:()=>"00000000-0000-4000-8000-000000000001"};'
   }[url.slice('native-asr:'.length)];return{format:'module',source,shortCircuit:true};}
   if(url.endsWith('NativeRecording.ets'))return{format:'module',source:stripTypeScriptTypes(readFileSync(new URL(url),'utf8')),shortCircuit:true};return next(url,context);
@@ -21,9 +21,9 @@ registerHooks({
 const {NativeMeetingSpeech,NativeRecording}=await import('../entry/src/main/ets/platform/NativeRecording.ets');
 const id='00000000-0000-4000-8000-000000000001';
 async function fixture(mode,size=19200){
- const state={frames:[],frameTimes:[],finishTimes:[],writes:0,closed:0,started:0,cancelled:0,shutdown:0,session:'',listener:undefined,
+ const state={frames:[],frameTimes:[],finishTimes:[],writes:0,closed:0,creating:0,started:0,cancelled:0,shutdown:0,session:'',listener:undefined,
   stat(path){return{size:path.endsWith('.pcm')?size:0};},
-  async createEngine(){if(this.creation)await this.creation;return{
+  async createEngine(){state.creating++;if(this.creation)await this.creation;return{
    setListener(listener){state.listener=listener;},startListening(options){state.started++;state.session=options.sessionId;state.options=options;if(mode!=='wait_start')queueMicrotask(()=>state.listener.onStart(state.session,''));},
    writeAudio(_session,audio){state.frames.push(audio.length);state.frameTimes.push(Date.now());state.writes++;state.fedMs=(state.fedMs||0)+audio.byteLength/32;if(mode==='limit'&&state.fedMs>=state.options.extraParams.maxAudioDuration)state.listener.onError(state.session,1,'audio duration limit reached');if(mode==='error'&&state.writes===1)state.listener.onError(state.session,1,'sdk detail');if(mode==='early_complete'&&state.writes===1)state.listener.onComplete(state.session,'');},
    finish(){state.finishTimes.push(Date.now());
@@ -51,7 +51,7 @@ test('two identical final clauses remain in order and foreign session callbacks 
  const {platform,state}=await fixture('repeat');assert.equal(await platform.transcribe(id,'zh-CN'),'你好。你好。');assert.equal(state.writes,15);assert.equal(state.closed,1);assert.equal(state.shutdown,1);
 });
 test('cancellation while the native engine is being created cannot start listening later',async()=>{
- const {platform,state}=await fixture('cancel');let release;state.creation=new Promise(r=>{release=r;});const pending=platform.transcribe(id,'zh-CN');const rejected=assert.rejects(pending,/transcription_cancelled/);await platform.cancelTranscription();assert.equal(state.started,0);release();await rejected;assert.equal(state.started,0);assert.equal(state.writes,0);assert.equal(state.shutdown,1);
+ const {platform,state}=await fixture('cancel');let release;state.creation=new Promise(r=>{release=r;});const pending=platform.transcribe(id,'zh-CN');const rejected=assert.rejects(pending,/transcription_cancelled/);await waitFor(()=>state.creating===1);await platform.cancelTranscription();assert.equal(state.started,0);release();await rejected;assert.equal(state.started,0);assert.equal(state.writes,0);assert.equal(state.shutdown,1);
 });
 
 test('PCM waits for the matching native onStart callback',async()=>{

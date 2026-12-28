@@ -115,7 +115,7 @@ func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interac
 		if st := s.store(); st != nil { // a plan is decoded again only once its row changed (#34657)
 			return traytell.PlanMap(ctx, &s.fleet.live.trays, ids, st.TaskPlansByID)
 		}
-		raw, _ := s.taskPlanMap(ctx, ids)
+		raw, _ := s.planReads().byID(ctx, ids)
 		return traytell.PlansFrom(raw, trayPlanFrom)
 	}
 	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, traytell.Sessions(agents, quiet), zoneOf(cfg.Timezone)) {

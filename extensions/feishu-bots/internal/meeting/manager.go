@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -112,20 +113,23 @@ type Manager struct {
 	statePersistWindow      time.Duration
 	pollErrLogWindow        time.Duration
 	calendarRefresh         CalendarTokenRefresher
+	calendarRefreshLocks    map[string]*sync.Mutex
 	tokenRefusedCode        map[int]bool
 
 	mu                 sync.Mutex
-	shutdownCtx        context.Context           // host/plugin lifecycle context; cancellation detaches watchLoops without leaving or finalizing
-	activeByMeeting    map[string]*activeSession // meetingNo or meetingID -> session
-	activeByBot        map[string]*activeSession // botID -> session
-	joiningByMeeting   map[string]string         // meetingNo or meetingID -> botID currently executing join RPC
-	joiningByBot       map[string]string         // botID -> lockKey currently executing join RPC
-	joiningSummaryChat map[string]string         // lockKey -> pending summary_chat_id while join RPC is in flight
-	seenEvents         map[string]time.Time      // calendar eventID -> joined at
-	seenExternalEvts   map[string]time.Time      // external event_key -> processed at
-	inFlightExtEvents  map[string]struct{}       // external event_key currently being processed
-	botIdentities      map[string]botIdentity    // botID -> Feishu open_id & app_name
-	lastScanByBot      map[string]BotScanStatus  // botID -> most recent ScanAutoJoin status
+	shutdownCtx        context.Context                          // host/plugin lifecycle context; cancellation detaches watchLoops without leaving or finalizing
+	activeByMeeting    map[string]*activeSession                // meetingNo or meetingID -> session
+	activeByBot        map[string]map[string]*activeSession     // botID -> recordID -> session (1:N concurrent meetings per bot)
+	joiningByMeeting   map[string]string                        // meetingNo or meetingID -> botID currently executing join RPC
+	joiningByBot       map[string]map[string]struct{}           // botID -> set of reservation keys currently executing join RPC
+	joiningSummaryChat map[string]string                        // lockKey -> pending summary_chat_id while join RPC is in flight
+	joiningCancels     map[string]map[string]context.CancelFunc // botID -> reservation key -> cancel for in-flight join RPC
+	botStopGeneration  map[string]uint64                        // botID -> increments on StopBot to fence in-flight joins
+	seenEvents         map[string]time.Time                     // calendar eventID -> joined at
+	seenExternalEvts   map[string]time.Time                     // external event_key -> processed at
+	inFlightExtEvents  map[string]struct{}                      // external event_key currently being processed
+	botIdentities      map[string]botIdentity                   // botID -> Feishu open_id & app_name
+	lastScanByBot      map[string]BotScanStatus                 // botID -> most recent ScanAutoJoin status
 }
 
 type botIdentity struct {
@@ -318,6 +322,7 @@ func NewManager(st *store.Store, hc *hub.Client, logf func(string, ...any)) *Man
 		statePersistEveryN:      statePersistEveryNLines,
 		statePersistWindow:      statePersistMinInterval,
 		pollErrLogWindow:        pollErrorLogMinInterval,
+		calendarRefreshLocks:    map[string]*sync.Mutex{},
 		tokenRefusedCode: map[int]bool{
 			99991661: true,
 			99991663: true,
@@ -326,10 +331,12 @@ func NewManager(st *store.Store, hc *hub.Client, logf func(string, ...any)) *Man
 			99991677: true,
 		},
 		activeByMeeting:    map[string]*activeSession{},
-		activeByBot:        map[string]*activeSession{},
+		activeByBot:        map[string]map[string]*activeSession{},
 		joiningByMeeting:   map[string]string{},
-		joiningByBot:       map[string]string{},
+		joiningByBot:       map[string]map[string]struct{}{},
 		joiningSummaryChat: map[string]string{},
+		joiningCancels:     map[string]map[string]context.CancelFunc{},
+		botStopGeneration:  map[string]uint64{},
 		seenEvents:         map[string]time.Time{},
 		seenExternalEvts:   map[string]time.Time{},
 		inFlightExtEvents:  map[string]struct{}{},
@@ -379,6 +386,145 @@ func (m *Manager) recordBotScan(botID string, st BotScanStatus) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) addActiveSessionLocked(sess *activeSession) {
+	if sess == nil {
+		return
+	}
+	if m.activeByBot[sess.bot.ID] == nil {
+		m.activeByBot[sess.bot.ID] = map[string]*activeSession{}
+	}
+	m.activeByBot[sess.bot.ID][sess.record.ID] = sess
+	if sess.record.MeetingID != "" {
+		m.activeByMeeting[sess.record.MeetingID] = sess
+	}
+	if sess.meetingNo != "" {
+		m.activeByMeeting[sess.meetingNo] = sess
+	}
+}
+
+func (m *Manager) removeActiveSessionLocked(sess *activeSession) {
+	if sess == nil {
+		return
+	}
+	if botSessions := m.activeByBot[sess.bot.ID]; botSessions != nil {
+		if botSessions[sess.record.ID] == sess {
+			delete(botSessions, sess.record.ID)
+		}
+		if len(botSessions) == 0 {
+			delete(m.activeByBot, sess.bot.ID)
+		}
+	}
+	if m.activeByMeeting[sess.record.MeetingID] == sess {
+		delete(m.activeByMeeting, sess.record.MeetingID)
+	}
+	if sess.meetingNo != "" && m.activeByMeeting[sess.meetingNo] == sess {
+		delete(m.activeByMeeting, sess.meetingNo)
+	}
+}
+
+func (m *Manager) addBotJoiningLocked(botID, key string) {
+	if m.joiningByBot[botID] == nil {
+		m.joiningByBot[botID] = map[string]struct{}{}
+	}
+	m.joiningByBot[botID][key] = struct{}{}
+}
+
+func (m *Manager) removeBotJoiningLocked(botID, key string) {
+	if keys := m.joiningByBot[botID]; keys != nil {
+		delete(keys, key)
+		if len(keys) == 0 {
+			delete(m.joiningByBot, botID)
+		}
+	}
+	if cancels := m.joiningCancels[botID]; cancels != nil {
+		delete(cancels, key)
+		if len(cancels) == 0 {
+			delete(m.joiningCancels, botID)
+		}
+	}
+}
+
+func (m *Manager) setBotJoiningCancelLocked(botID, key string, cancel context.CancelFunc) {
+	if m.joiningCancels[botID] == nil {
+		m.joiningCancels[botID] = map[string]context.CancelFunc{}
+	}
+	m.joiningCancels[botID][key] = cancel
+}
+
+// ActiveMeetings returns sanitized snapshots of currently active meetings,
+// optionally filtered by botID (newest first, deterministic tie-breaker by ID).
+func (m *Manager) ActiveMeetings(botID string) []store.MeetingRecord {
+	botID = strings.TrimSpace(botID)
+	m.mu.Lock()
+	var sessions []*activeSession
+	if botID != "" {
+		for _, sess := range m.activeByBot[botID] {
+			sessions = append(sessions, sess)
+		}
+	} else {
+		for _, botSessions := range m.activeByBot {
+			for _, sess := range botSessions {
+				sessions = append(sessions, sess)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if len(sessions) == 0 {
+		return nil
+	}
+	out := make([]store.MeetingRecord, 0, len(sessions))
+	for _, sess := range sessions {
+		out = append(out, sanitizePublicMeetingRecord(sess.recordSnapshot()))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].JoinedAt.Equal(out[j].JoinedAt) {
+			return out[i].JoinedAt.After(out[j].JoinedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// StopBot fences off all active meeting sessions of botID without leaving the
+// meeting or generating summaries, so deleted/disabled/rotated credentials can
+// never keep polling or sending under the old configuration.
+func (m *Manager) StopBot(botID string) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	m.mu.Lock()
+	m.botStopGeneration[botID]++
+	joiningCancels := make([]context.CancelFunc, 0, len(m.joiningCancels[botID]))
+	for _, cancel := range m.joiningCancels[botID] {
+		if cancel != nil {
+			joiningCancels = append(joiningCancels, cancel)
+		}
+	}
+	sessions := make([]*activeSession, 0, len(m.activeByBot[botID]))
+	for _, sess := range m.activeByBot[botID] {
+		sessions = append(sessions, sess)
+	}
+	m.mu.Unlock()
+	for _, cancel := range joiningCancels {
+		cancel()
+	}
+	for _, sess := range sessions {
+		if sess == nil {
+			continue
+		}
+		sess.persistMu.Lock()
+		sess.mu.Lock()
+		if !sess.finalized {
+			sess.detached = true
+		}
+		sess.mu.Unlock()
+		sess.persistMu.Unlock()
+		sess.cancel()
+	}
+}
+
 // SetBotIdentity records a bot's Feishu open_id and app_name for self-echo
 // suppression and mention/wake-word fallback matching.
 func (m *Manager) SetBotIdentity(botID, openID, appName string) {
@@ -397,16 +543,22 @@ func (m *Manager) SetBotIdentity(botID, openID, appName string) {
 		id.appName = appName
 	}
 	m.botIdentities[botID] = id
-	sess := m.activeByBot[botID]
+	var sessions []*activeSession
+	for _, sess := range m.activeByBot[botID] {
+		sessions = append(sessions, sess)
+	}
 	m.mu.Unlock()
 
-	if sess != nil {
+	for _, sess := range sessions {
+		if sess == nil {
+			continue
+		}
 		sess.mu.Lock()
 		if openID != "" {
 			sess.botOpenID = openID
 			if sess.participants != nil {
-				for name, id := range sess.participants.byName {
-					if strings.EqualFold(id, openID) {
+				for name, pid := range sess.participants.byName {
+					if strings.EqualFold(pid, openID) {
 						delete(sess.participants.byName, name)
 					}
 				}
@@ -477,27 +629,24 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 	if summaryChatID != "" && !feishu.ValidChatID(summaryChatID) {
 		return store.MeetingRecord{}, fmt.Errorf("invalid Feishu summary_chat_id %q (expected oc_...)", summaryChatID)
 	}
-	lockKey := meetingNo
+	lockKey := strings.TrimSpace(meetingNo)
 	if lockKey == "" {
-		lockKey = hintMeetingID
+		lockKey = strings.TrimSpace(hintMeetingID)
+	}
+	botJoinKey := lockKey
+	if botJoinKey == "" {
+		if cid := strings.TrimSpace(callID); cid != "" {
+			botJoinKey = "call:" + cid
+		} else {
+			botJoinKey = "anon:" + store.NewID("jk")
+		}
 	}
 
+	joinCtx, cancelJoin := context.WithCancel(ctx)
+	defer cancelJoin()
+
+	var joinGeneration uint64
 	m.mu.Lock()
-	if existing := m.activeByBot[bot.ID]; existing != nil {
-		m.mu.Unlock()
-		if summaryChatID != "" && lockKey != "" && (existing.meetingNo == lockKey || existing.recordSnapshot().MeetingID == lockKey) {
-			m.backfillSessionSummaryChatID(existing, summaryChatID)
-		}
-		rec := existing.recordSnapshot()
-		return rec, fmt.Errorf("bot %q is already attending meeting %s", bot.ID, rec.MeetingID)
-	}
-	if joiningKey, joining := m.joiningByBot[bot.ID]; joining {
-		if summaryChatID != "" && lockKey != "" && joiningKey == lockKey {
-			m.recordJoiningSummaryChatLocked(lockKey, summaryChatID)
-		}
-		m.mu.Unlock()
-		return store.MeetingRecord{}, fmt.Errorf("bot %q is already joining a meeting", bot.ID)
-	}
 	if lockKey != "" {
 		if holder := m.activeByMeeting[lockKey]; holder != nil {
 			m.mu.Unlock()
@@ -505,6 +654,9 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 				m.backfillSessionSummaryChatID(holder, summaryChatID)
 			}
 			rec := holder.recordSnapshot()
+			if holder.bot.ID == bot.ID {
+				return rec, fmt.Errorf("bot %q is already attending meeting %s", bot.ID, rec.MeetingID)
+			}
 			return rec, fmt.Errorf("meeting %s is already attended by bot %q (single-bot arbitration)", lockKey, holder.bot.ID)
 		}
 		if holderBot, joining := m.joiningByMeeting[lockKey]; joining {
@@ -512,10 +664,22 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 				m.recordJoiningSummaryChatLocked(lockKey, summaryChatID)
 			}
 			m.mu.Unlock()
+			if holderBot == bot.ID {
+				return store.MeetingRecord{}, fmt.Errorf("bot %q is already joining meeting %s", bot.ID, lockKey)
+			}
 			return store.MeetingRecord{}, fmt.Errorf("meeting %s is already being joined by bot %q (single-bot arbitration)", lockKey, holderBot)
 		}
 	}
-	m.joiningByBot[bot.ID] = lockKey
+	if _, alreadyJoining := m.joiningByBot[bot.ID][botJoinKey]; alreadyJoining {
+		if summaryChatID != "" && lockKey != "" {
+			m.recordJoiningSummaryChatLocked(lockKey, summaryChatID)
+		}
+		m.mu.Unlock()
+		return store.MeetingRecord{}, fmt.Errorf("bot %q is already joining meeting %s", bot.ID, botJoinKey)
+	}
+	joinGeneration = m.botStopGeneration[bot.ID]
+	m.addBotJoiningLocked(bot.ID, botJoinKey)
+	m.setBotJoiningCancelLocked(bot.ID, botJoinKey, cancelJoin)
 	if lockKey != "" {
 		m.joiningByMeeting[lockKey] = bot.ID
 		if summaryChatID != "" {
@@ -529,7 +693,7 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 
 	releaseReservation := func() {
 		m.mu.Lock()
-		delete(m.joiningByBot, bot.ID)
+		m.removeBotJoiningLocked(bot.ID, botJoinKey)
 		if lockKey != "" && m.joiningByMeeting[lockKey] == bot.ID {
 			delete(m.joiningByMeeting, lockKey)
 			delete(m.joiningSummaryChat, lockKey)
@@ -537,7 +701,7 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 		m.mu.Unlock()
 	}
 
-	meetingID, err := client.BotJoinMeeting(ctx, callID, meetingNo, password)
+	meetingID, err := client.BotJoinMeeting(joinCtx, callID, meetingNo, password)
 	rec := store.MeetingRecord{
 		ID:            store.NewID("mt"),
 		BotID:         bot.ID,
@@ -549,6 +713,12 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 	}
 	if err != nil {
 		releaseReservation()
+		m.mu.Lock()
+		stopped := m.botStopGeneration[bot.ID] != joinGeneration
+		m.mu.Unlock()
+		if stopped {
+			return store.MeetingRecord{}, fmt.Errorf("bot %q was stopped while joining meeting %s: %w", bot.ID, meetingNo, err)
+		}
 		rec.Status = "failed"
 		rec.Error = err.Error()
 		rec.EndedAt = m.now().UTC()
@@ -584,7 +754,7 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 	}
 
 	m.mu.Lock()
-	delete(m.joiningByBot, bot.ID)
+	m.removeBotJoiningLocked(bot.ID, botJoinKey)
 	if lockKey != "" && m.joiningByMeeting[lockKey] == bot.ID {
 		if pendingChatID := strings.TrimSpace(m.joiningSummaryChat[lockKey]); rec.SummaryChatID == "" && feishu.ValidChatID(pendingChatID) {
 			rec.SummaryChatID = pendingChatID
@@ -593,25 +763,78 @@ func (m *Manager) join(ctx context.Context, bot store.BotConfig, client *feishu.
 		delete(m.joiningByMeeting, lockKey)
 		delete(m.joiningSummaryChat, lockKey)
 	}
-	m.activeByBot[bot.ID] = sess
-	m.activeByMeeting[meetingID] = sess
-	if meetingNo != "" {
-		m.activeByMeeting[meetingNo] = sess
+	if m.botStopGeneration[bot.ID] != joinGeneration {
+		m.mu.Unlock()
+		cancel()
+		return store.MeetingRecord{}, fmt.Errorf("bot %q was stopped while joining meeting %s", bot.ID, meetingNo)
 	}
+	// Guard against call_id-only invites (where lockKey was empty) or different keys resolving
+	// to a meeting_id that is already owned by an active session.
+	if existing := m.activeByMeeting[meetingID]; existing != nil {
+		pendingChatID := rec.SummaryChatID
+		m.mu.Unlock()
+		cancel()
+		if pendingChatID != "" {
+			m.backfillSessionSummaryChatID(existing, pendingChatID)
+		}
+		existingRec := existing.recordSnapshot()
+		if existing.bot.ID == bot.ID {
+			return existingRec, fmt.Errorf("bot %q is already attending meeting %s", bot.ID, existingRec.MeetingID)
+		}
+		return existingRec, fmt.Errorf("meeting %s is already attended by bot %q (single-bot arbitration)", meetingID, existing.bot.ID)
+	}
+	m.addActiveSessionLocked(sess)
 	m.mu.Unlock()
+
+	botStopped := func() bool {
+		m.mu.Lock()
+		generationChanged := m.botStopGeneration[bot.ID] != joinGeneration
+		m.mu.Unlock()
+		if generationChanged {
+			return true
+		}
+		sess.mu.Lock()
+		stopped := sess.detached || sess.finalized
+		sess.mu.Unlock()
+		return stopped
+	}
+	abandonStopped := func() (store.MeetingRecord, error) {
+		cancel()
+		m.mu.Lock()
+		m.removeActiveSessionLocked(sess)
+		m.mu.Unlock()
+		return store.MeetingRecord{}, fmt.Errorf("bot %q was stopped while joining meeting %s", bot.ID, meetingNo)
+	}
 
 	// Persist under sess.persistMu after publishing to activeByMeeting so any concurrent
 	// post-publish SummaryChatID backfill is strictly serialized and never clobbered.
 	sess.persistMu.Lock()
-	persistedRec := sess.recordSnapshot()
-	if m.store != nil {
-		_ = m.store.SaveMeeting(persistedRec)
+	sess.mu.Lock()
+	detached := sess.detached || sess.finalized
+	sess.mu.Unlock()
+	m.mu.Lock()
+	generationChanged := m.botStopGeneration[bot.ID] != joinGeneration
+	m.mu.Unlock()
+	if !detached && !generationChanged {
+		persistedRec := sess.recordSnapshot()
+		if m.store != nil {
+			_ = m.store.SaveMeeting(persistedRec)
+		}
+		rec = persistedRec
 	}
 	sess.persistMu.Unlock()
-	rec = persistedRec
+	if detached || generationChanged {
+		return abandonStopped()
+	}
 
-	if greeting != "" {
-		_ = client.BotMeetingMessage(ctx, meetingID, greeting, "greet-"+rec.ID)
+	if botStopped() {
+		return abandonStopped()
+	}
+	if greeting != "" && sctx.Err() == nil {
+		_ = client.BotMeetingMessage(sctx, meetingID, greeting, "greet-"+rec.ID)
+	}
+	if botStopped() {
+		return abandonStopped()
 	}
 
 	go m.watchLoop(sctx, m.currentShutdownContext(), sess, maxMeetingDuration, false)
@@ -797,11 +1020,13 @@ func (m *Manager) RecoverActiveMeetings(
 			continue
 		}
 
-		// Register in active maps with single-bot and single-meeting mutual exclusion
-		// (checking both active and in-flight joining reservations so recovery never
+		// Register in active maps with single-meeting mutual exclusion while allowing
+		// the same bot to resume multiple distinct concurrent meetings (checking both
+		// active and in-flight joining reservations for this meeting so recovery never
 		// races a concurrent JoinByInvite/JoinByNumber). Because ListMeetings returns
-		// newest first, any older duplicate active record is converged to ended, while
-		// a session that is ALREADY running for this exact record.ID is simply skipped.
+		// newest first, any older duplicate active record for the same meeting is
+		// converged to ended, while a session ALREADY running for this exact record.ID
+		// is simply skipped.
 		// Keep sess.ctx independent from the plugin lifecycle ctx: sess.cancel signals
 		// explicit meeting termination (Leave / OnMeetingEnded), whereas ctx cancellation
 		// detaches watchLoop without leaving or finalizing the meeting.
@@ -826,25 +1051,22 @@ func (m *Manager) RecoverActiveMeetings(
 		seedDedupFromPersisted(sess, persisted)
 
 		m.mu.Lock()
-		activeBotSess := m.activeByBot[bot.ID]
+		activeRecSess := m.activeByBot[bot.ID][rec.ID]
 		activeMtIDSess := m.activeByMeeting[rec.MeetingID]
 		var activeMtNoSess *activeSession
 		if rec.MeetingNo != "" {
 			activeMtNoSess = m.activeByMeeting[rec.MeetingNo]
 		}
-		sameRecordRunning := (activeBotSess != nil && activeBotSess.record.ID == rec.ID) ||
+		sameRecordRunning := (activeRecSess != nil && activeRecSess.record.ID == rec.ID) ||
 			(activeMtIDSess != nil && activeMtIDSess.record.ID == rec.ID) ||
 			(activeMtNoSess != nil && activeMtNoSess.record.ID == rec.ID)
 
-		_, botJoining := m.joiningByBot[bot.ID]
 		_, mtIDJoining := m.joiningByMeeting[rec.MeetingID]
 		mtNoJoining := false
 		if rec.MeetingNo != "" {
 			_, mtNoJoining = m.joiningByMeeting[rec.MeetingNo]
 		}
-		conflict := !sameRecordRunning && (activeBotSess != nil ||
-			botJoining ||
-			activeMtIDSess != nil ||
+		conflict := !sameRecordRunning && (activeMtIDSess != nil ||
 			mtIDJoining ||
 			(rec.MeetingNo != "" && (activeMtNoSess != nil || mtNoJoining)))
 		if !sameRecordRunning && !conflict {
@@ -853,11 +1075,7 @@ func (m *Manager) RecoverActiveMeetings(
 				sess.botAppName = id.appName
 			}
 			sess.participants = buildDirectoryFromEntries(entries, sess.botOpenID)
-			m.activeByBot[bot.ID] = sess
-			m.activeByMeeting[rec.MeetingID] = sess
-			if rec.MeetingNo != "" {
-				m.activeByMeeting[rec.MeetingNo] = sess
-			}
+			m.addActiveSessionLocked(sess)
 		}
 		m.mu.Unlock()
 
@@ -910,7 +1128,7 @@ func (m *Manager) isRecordOwnedByActiveSession(rec store.MeetingRecord) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if s := m.activeByBot[rec.BotID]; s != nil && s.record.ID == rec.ID {
+	if s := m.activeByBot[rec.BotID][rec.ID]; s != nil && s.record.ID == rec.ID {
 		return true
 	}
 	if rec.MeetingID != "" {
@@ -982,8 +1200,9 @@ func (m *Manager) convergeStaleRecord(rec store.MeetingRecord, bot store.BotConf
 		m.mu.Unlock()
 		participants := buildDirectoryFromEntries(entries, botOpenID)
 		if sum, err := m.generateAndDeliverSummary(rec, bot, client, lines, participants, botOpenID); err != nil {
-			m.logf("feishu-bots [%s]: stale meeting %s summary recovery failed: %v", rec.BotID, rec.ID, err)
-			rec.Error = truncateError("summary: " + err.Error())
+			safeErr := proactive.SanitizeOutbound(err.Error())
+			m.logf("feishu-bots [%s]: stale meeting %s summary recovery failed: %s", rec.BotID, rec.ID, safeErr)
+			rec.Error = truncateError("summary: " + safeErr)
 		} else if sum != "" {
 			rec.Summary = sum
 			if strings.HasPrefix(rec.Error, "poll: ") || strings.HasPrefix(rec.Error, "summary: ") {
@@ -1038,6 +1257,10 @@ func (m *Manager) OnMeetingEnded(meetingID string) {
 }
 
 // Leave stops a bot's active meeting session and calls BotLeaveMeeting.
+// meetingID may be a Feishu meeting_id, a 9-digit meeting_no, or a persisted record ID (mt_...).
+// When meetingID is omitted: if the bot is attending exactly one active meeting, it leaves that meeting;
+// if the bot is attending two or more active meetings, Leave returns an error asking the caller to
+// specify leave_meeting_id so another live meeting is never left by mistake.
 func (m *Manager) Leave(ctx context.Context, botID, meetingID string) error {
 	botID = strings.TrimSpace(botID)
 	meetingID = strings.TrimSpace(meetingID)
@@ -1045,8 +1268,42 @@ func (m *Manager) Leave(ctx context.Context, botID, meetingID string) error {
 	var sess *activeSession
 	if meetingID != "" {
 		sess = m.activeByMeeting[meetingID]
+		if sess == nil {
+			if no := feishu.ExtractMeetingNo(meetingID); no != "" {
+				sess = m.activeByMeeting[no]
+			}
+		}
+		if sess == nil {
+			if botID != "" {
+				sess = m.activeByBot[botID][meetingID]
+			}
+			if sess == nil {
+				for _, botSessions := range m.activeByBot {
+					if candidate := botSessions[meetingID]; candidate != nil {
+						sess = candidate
+						break
+					}
+				}
+			}
+		}
 	} else {
-		sess = m.activeByBot[botID]
+		botSessions := m.activeByBot[botID]
+		if len(botSessions) > 1 {
+			ids := make([]string, 0, len(botSessions))
+			for _, candidate := range botSessions {
+				if candidate.record.MeetingID != "" {
+					ids = append(ids, candidate.record.MeetingID)
+				} else {
+					ids = append(ids, candidate.record.ID)
+				}
+			}
+			sort.Strings(ids)
+			m.mu.Unlock()
+			return fmt.Errorf("bot %q is attending %d active meetings (%s); specify leave_meeting_id to leave a specific meeting", botID, len(ids), strings.Join(ids, ", "))
+		}
+		for _, candidate := range botSessions {
+			sess = candidate
+		}
 	}
 	if sess != nil && botID != "" && sess.bot.ID != botID {
 		m.mu.Unlock()
@@ -1198,7 +1455,6 @@ func (m *Manager) ScanAutoJoinWithSummary(ctx context.Context, bots []store.BotC
 			m.mu.Unlock()
 			botJoined++
 			summary.Joined++
-			break // one meeting per bot at a time
 		}
 		if botJoined > 0 {
 			m.recordBotScan(bot.ID, BotScanStatus{
@@ -1226,54 +1482,89 @@ func (m *Manager) isTokenRefused(err error) bool {
 	return false
 }
 
+func (m *Manager) calendarRefreshLock(botID string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.calendarRefreshLocks == nil {
+		m.calendarRefreshLocks = map[string]*sync.Mutex{}
+	}
+	lock := m.calendarRefreshLocks[botID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		m.calendarRefreshLocks[botID] = lock
+	}
+	return lock
+}
+
 func (m *Manager) refreshCalendarToken(ctx context.Context, bot store.BotConfig, refresher CalendarTokenRefresher, now time.Time) (store.BotConfig, bool) {
-	tok, err := refresher(ctx, bot)
+	lock := m.calendarRefreshLock(bot.ID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	latest := bot
+	if m.store != nil {
+		cur, ok := m.store.GetBot(bot.ID)
+		if !ok {
+			return bot, false
+		}
+		latest = cur
+	}
+	changed := latest.Meeting.CalendarUserToken != bot.Meeting.CalendarUserToken ||
+		latest.Meeting.CalendarRefreshToken != bot.Meeting.CalendarRefreshToken ||
+		!latest.Meeting.CalendarTokenExpiresAt.Equal(bot.Meeting.CalendarTokenExpiresAt)
+	if userToken := strings.TrimSpace(latest.Meeting.CalendarUserToken); changed && userToken != "" &&
+		(latest.Meeting.CalendarTokenExpiresAt.IsZero() || latest.Meeting.CalendarTokenExpiresAt.After(now.Add(calendarRefreshLead))) {
+		// Another scan already refreshed this bot after our snapshot was taken.
+		return latest, true
+	}
+
+	tok, err := refresher(ctx, latest)
 	if err != nil {
-		m.logf("feishu-bots [%s]: calendar token refresh failed: %v", bot.ID, err)
+		m.logf("feishu-bots [%s]: calendar token refresh failed: %s", latest.ID, proactive.SanitizeOutbound(err.Error()))
 		if feishu.IsInvalidGrant(err) {
 			// Refresh token expired/revoked/rotated: clear dead tokens and record a clear re-auth state
 			// so subsequent scans do not loop indefinitely against Feishu's token endpoint.
-			msg := "飞书日历授权已失效，请重新点击一键授权飞书日历（" + err.Error() + "）"
+			msg := "飞书日历授权已失效，请重新点击一键授权飞书日历（" + proactive.SanitizeOutbound(err.Error()) + "）"
 			if m.store != nil {
-				if cleared, cerr := m.store.ClearBotCalendarAuth(bot.ID); cerr == nil {
-					cleared.Meeting.CalendarAuthError = msg
-					_, _ = m.store.UpsertBot(cleared)
+				if _, ferr := m.store.FailBotCalendarAuthIfRefresh(latest.ID, latest.AppID, latest.Meeting.CalendarRefreshToken, msg); ferr != nil {
+					if errors.Is(ferr, store.ErrBotNotFound) || errors.Is(ferr, store.ErrBotAppChanged) || errors.Is(ferr, store.ErrCalendarAuthChanged) {
+						return latest, false
+					}
 				}
 			}
-			m.recordBotScan(bot.ID, BotScanStatus{
+			m.recordBotScan(latest.ID, BotScanStatus{
 				LastScanAt: now,
 				Status:     "auth_expired",
 				Detail:     msg,
 			})
 		} else {
-			m.recordBotScan(bot.ID, BotScanStatus{
+			m.recordBotScan(latest.ID, BotScanStatus{
 				LastScanAt: now,
 				Status:     "error",
-				Detail:     "刷新飞书日历令牌失败：" + err.Error(),
+				Detail:     "刷新飞书日历令牌失败：" + proactive.SanitizeOutbound(err.Error()),
 			})
 		}
-		return bot, false
+		return latest, false
 	}
 
-	updated := bot
 	if m.store != nil {
-		if latest, ok := m.store.GetBot(bot.ID); ok {
-			updated = latest
+		saved, serr := m.store.UpdateBotCalendarTokenIfRefresh(latest.ID, latest.AppID, latest.Meeting.CalendarRefreshToken, tok.AccessToken, tok.RefreshToken, tok.ExpiresAt)
+		if serr == nil {
+			return saved, true
 		}
+		if errors.Is(serr, store.ErrBotNotFound) || errors.Is(serr, store.ErrBotAppChanged) || errors.Is(serr, store.ErrCalendarAuthChanged) {
+			return latest, false
+		}
+		m.logf("feishu-bots [%s]: persist refreshed calendar token failed: %v", latest.ID, serr)
+		return latest, false
 	}
+	updated := latest
 	updated.Meeting.CalendarUserToken = strings.TrimSpace(tok.AccessToken)
 	if strings.TrimSpace(tok.RefreshToken) != "" {
 		updated.Meeting.CalendarRefreshToken = strings.TrimSpace(tok.RefreshToken)
 	}
 	updated.Meeting.CalendarTokenExpiresAt = tok.ExpiresAt.UTC()
 	updated.Meeting.CalendarAuthError = ""
-	if m.store != nil {
-		if saved, serr := m.store.UpsertBot(updated); serr != nil {
-			m.logf("feishu-bots [%s]: persist refreshed calendar token failed: %v", bot.ID, serr)
-		} else {
-			updated = saved
-		}
-	}
 	return updated, true
 }
 
@@ -1284,15 +1575,7 @@ func (m *Manager) watchLoop(ctx, shutdownCtx context.Context, sess *activeSessio
 	defer sess.cancel()
 	defer func() {
 		m.mu.Lock()
-		if m.activeByBot[sess.bot.ID] == sess {
-			delete(m.activeByBot, sess.bot.ID)
-		}
-		if m.activeByMeeting[sess.record.MeetingID] == sess {
-			delete(m.activeByMeeting, sess.record.MeetingID)
-		}
-		if sess.meetingNo != "" && m.activeByMeeting[sess.meetingNo] == sess {
-			delete(m.activeByMeeting, sess.meetingNo)
-		}
+		m.removeActiveSessionLocked(sess)
 		m.mu.Unlock()
 	}()
 
@@ -1643,7 +1926,7 @@ func isPermissionScopeError(err error) bool {
 }
 
 func formatPollError(err error) string {
-	raw := strings.TrimSpace(err.Error())
+	raw := proactive.SanitizeOutbound(strings.TrimSpace(err.Error()))
 	if isPermissionScopeError(err) {
 		return truncateError("poll: " + raw + "；" + missingVCPermissionHint)
 	}
@@ -2151,11 +2434,12 @@ func (m *Manager) answerMeetingQuestion(sess *activeSession, existingRef *hub.Se
 		if shutdownCtx.Err() != nil {
 			return
 		}
-		m.logf("feishu-bots [%s]: meeting %s Q&A failed: %v", sess.bot.ID, sess.record.MeetingID, err)
+		safeErr := proactive.SanitizeOutbound(err.Error())
+		m.logf("feishu-bots [%s]: meeting %s Q&A failed: %s", sess.bot.ID, sess.record.MeetingID, safeErr)
 		sess.persistMu.Lock()
 		sess.mu.Lock()
 		if !sess.finalized && !sess.detached {
-			sess.record.Error = truncateError("qa: " + err.Error())
+			sess.record.Error = truncateError("qa: " + safeErr)
 			recCopy := sess.record
 			sess.mu.Unlock()
 			_ = m.store.SaveMeeting(recCopy)
@@ -2178,11 +2462,12 @@ func (m *Manager) answerMeetingQuestion(sess *activeSession, existingRef *hub.Se
 		if shutdownCtx.Err() != nil {
 			return
 		}
-		m.logf("feishu-bots [%s]: meeting %s reply send failed: %v", sess.bot.ID, sess.record.MeetingID, err)
+		safeErr := proactive.SanitizeOutbound(err.Error())
+		m.logf("feishu-bots [%s]: meeting %s reply send failed: %s", sess.bot.ID, sess.record.MeetingID, safeErr)
 		sess.persistMu.Lock()
 		sess.mu.Lock()
 		if !sess.finalized && !sess.detached {
-			sess.record.Error = truncateError("reply: " + err.Error())
+			sess.record.Error = truncateError("reply: " + safeErr)
 			recCopy := sess.record
 			sess.mu.Unlock()
 			_ = m.store.SaveMeeting(recCopy)
@@ -2218,12 +2503,12 @@ func (m *Manager) startReadOnlyMeetingSession(ctx context.Context, bot store.Bot
 	}
 	ref, err := m.hub.StartConversation(ctx, req)
 	if err != nil && req.Effort != "" && isUnsupportedStartEffortError(err) {
-		m.logf("feishu-bots [%s]: launcher rejected effort=%q (%v); retrying without explicit effort", bot.ID, req.Effort, err)
+		m.logf("feishu-bots [%s]: launcher rejected effort=%q (%s); retrying without explicit effort", bot.ID, req.Effort, proactive.SanitizeOutbound(err.Error()))
 		req.Effort = ""
 		ref, err = m.hub.StartConversation(ctx, req)
 	}
 	if err != nil && req.PermissionMode != "" && isUnsupportedPermissionModeError(err) {
-		m.logf("feishu-bots [%s]: launcher rejected permission_mode=%q (%v); retrying with prompt-level read-only guardrails", bot.ID, req.PermissionMode, err)
+		m.logf("feishu-bots [%s]: launcher rejected permission_mode=%q (%s); retrying with prompt-level read-only guardrails", bot.ID, req.PermissionMode, proactive.SanitizeOutbound(err.Error()))
 		req.PermissionMode = ""
 		ref, err = m.hub.StartConversation(ctx, req)
 	}
@@ -2299,7 +2584,7 @@ func (m *Manager) finalizeWithReason(sess *activeSession, reason string) {
 	// state save completes before we mark finalized and snapshot the final record.
 	sess.persistMu.Lock()
 	sess.mu.Lock()
-	if sess.finalized {
+	if sess.finalized || sess.detached {
 		sess.mu.Unlock()
 		sess.persistMu.Unlock()
 		return
@@ -2346,8 +2631,9 @@ func (m *Manager) finalizeWithReason(sess *activeSession, reason string) {
 	if len(lines) > 0 && m.hub != nil && m.hub.Ready() {
 		sum, err := m.generateAndDeliverSummary(rec, sess.bot, sess.client, lines, participants, botOpenID)
 		if err != nil {
-			m.logf("feishu-bots [%s]: meeting %s summary failed: %v", sess.bot.ID, rec.MeetingID, err)
-			rec.Error = truncateError("summary: " + err.Error())
+			safeErr := proactive.SanitizeOutbound(err.Error())
+			m.logf("feishu-bots [%s]: meeting %s summary failed: %s", sess.bot.ID, rec.MeetingID, safeErr)
+			rec.Error = truncateError("summary: " + safeErr)
 		} else if sum != "" {
 			rec.Summary = sum
 			if strings.HasPrefix(rec.Error, "summary: ") || strings.HasPrefix(rec.Error, "poll: ") {

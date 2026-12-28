@@ -29,39 +29,75 @@ export struct PhoneMeetingServices {
   @Local networkBusy:boolean=false;
   @Local networkProblem:boolean=false;
   private networkRevision:number=0;
+  private mounted:boolean=false;
+  private modalRevision:number=0;
   private supportsAudio():boolean {
     return this.model.connected && !this.model.demo && this.speech.offered &&
       ['meeting_conversation','meeting_live_view','meeting_transcription'].every((key:string)=>this.model.features.includes(key));
   }
   private async loadNetwork():Promise<void> {
+    if (!this.mounted) return;
     const n=++this.networkRevision,ctx=this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.networkReady=false;this.networkProblem=false;this.networkBusy=false;
     if (!ctx) { this.networkProblem=true;return; }
-    try { await meetingAudioNetwork.initialize(ctx);if (n===this.networkRevision) this.networkReady=true; }
-    catch (_) { if (n===this.networkRevision) this.networkProblem=true; }
+    try { await meetingAudioNetwork.initialize(ctx);if (this.mounted && n===this.networkRevision) this.networkReady=true; }
+    catch (_) { if (this.mounted && n===this.networkRevision) this.networkProblem=true; }
   }
   private async setWifi(value:boolean):Promise<void> {
-    if (!this.networkReady || this.networkBusy || !this.supportsAudio()) return;
+    if (!this.mounted || !this.networkReady || this.networkBusy || !this.supportsAudio()) return;
     const n=this.networkRevision;this.networkBusy=true;this.networkProblem=false;
     try { await meetingAudioNetwork.setWifiOnly(value); }
-    catch (_) { if (n===this.networkRevision) this.networkProblem=true; }
-    finally { if (n===this.networkRevision) this.networkBusy=false; }
+    catch (_) { if (this.mounted && n===this.networkRevision) this.networkProblem=true; }
+    finally { if (this.mounted && n===this.networkRevision) this.networkBusy=false; }
   }
   aboutToAppear():void {
+    this.mounted=true;
     const ctx=this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (ctx) this.local.initialize(ctx).catch(() => {});
-    this.speech.open(this.model);this.loadNetwork();
+    this.speech.open(this.model);void this.loadNetwork();
   }
-  aboutToDisappear():void { this.networkRevision++;this.speech.close();this.modal=false;this.panel=''; }
-  @Monitor('model.profile','model.connected','model.features') ownerChanged():void {
-    this.modal=false;this.panel='';this.draft='';this.speech.open(this.model);this.loadNetwork();
+  aboutToDisappear():void {
+    this.mounted=false;this.networkRevision++;this.networkBusy=false;this.closeModal();this.speech.close();
+  }
+  @Monitor('model','model.profile','model.connected','model.features') ownerChanged():void {
+    if (!this.mounted) return;
+    this.closeModal();this.speech.open(this.model);void this.loadNetwork();
+  }
+  private openModal(panel:string):void {
+    if (!this.mounted) return;
+    this.modalRevision++;this.capturedScope=this.model.scope();this.panel=panel;this.modal=true;
+  }
+  private closeModal():void {
+    this.modalRevision++;this.modal=false;this.panel='';this.draft='';this.capturedScope='';
+  }
+  private onModalDisappear():void {
+    if (!this.modal) this.closeModal();
   }
   private editTerms():void {
-    this.draft=this.speech.glossary.join('\n');this.capturedScope=this.model.scope();this.panel='glossary';this.modal=true;
+    if (!this.mounted) return;
+    this.draft=this.speech.glossary.join('\n');this.openModal('glossary');
   }
   private async saveTerms():Promise<void> {
-    if (!this.modal || this.panel!=='glossary' || this.capturedScope!==this.model.scope()) return;
-    if (await this.speech.choose('meeting_glossary',this.draft.split('\n')) && this.capturedScope===this.model.scope()) this.modal=false;
+    if (!this.mounted || !this.modal || this.panel!=='glossary' || this.speech.saving || this.capturedScope!==this.model.scope()) return;
+    const rev=this.modalRevision,scope=this.capturedScope;
+    if (await this.speech.choose('meeting_glossary',this.draft.split('\n')) && this.mounted && rev===this.modalRevision && this.panel==='glossary' && scope===this.model.scope()) {
+      this.closeModal();
+    }
+  }
+  private async chooseProvider(ref:string):Promise<void> {
+    if (!this.mounted || !this.modal || this.panel!=='providers' || this.speech.saving || this.capturedScope!==this.model.scope()) return;
+    const rev=this.modalRevision,scope=this.capturedScope;
+    if (await this.speech.choose('meeting_transcription_extension',ref) && this.mounted && rev===this.modalRevision && this.panel==='providers' && scope===this.model.scope()) {
+      this.closeModal();
+    }
+  }
+  private async chooseGuardOption(field:'meeting_quiet_minutes' | 'meeting_limit_minutes', minutes:number):Promise<void> {
+    const expectedPanel=field==='meeting_quiet_minutes' ? 'quiet' : 'limit';
+    if (!this.mounted || !this.modal || this.panel!==expectedPanel || this.speech.guardSaving || this.capturedScope!==this.model.scope()) return;
+    const rev=this.modalRevision,scope=this.capturedScope;
+    if (await this.speech.chooseGuard(field, minutes) && this.mounted && rev===this.modalRevision && this.panel===expectedPanel && scope===this.model.scope()) {
+      this.closeModal();
+    }
   }
   private serviceLabel(s:MeetingSpeechService):string {
     if (!s.ref) return s.name || tr('meeting_service_builtin');
@@ -159,7 +195,7 @@ export struct PhoneMeetingServices {
     List() {
       ForEach(this.speech.choices,(service:MeetingSpeechService) => {
         ListItem() { this.line(this.serviceLabel(service),this.speech.extensionRef===service.ref ? '✓':'','settings.meeting.service.'+service.ref,
-          () => { this.speech.choose('meeting_transcription_extension',service.ref).then((ok:boolean) => { if (ok) this.modal=false; }); }) }
+          () => { void this.chooseProvider(service.ref); }) }
       },(service:MeetingSpeechService)=>service.ref)
     }.padding(12).width('100%')
   }
@@ -182,7 +218,7 @@ export struct PhoneMeetingServices {
         Divider().strokeWidth(0.5).color(Colors.divider).margin({left:15})
       },(m:string)=>m)
       if (this.speech.choices.length>1) this.line(tr('meeting_service'),this.speech.serviceName() || tr('meeting_service_builtin'),
-        'settings.meeting.service',()=>{ this.panel='providers';this.modal=true; })
+        'settings.meeting.service',()=>{ this.openModal('providers'); })
       this.line(tr('meeting_glossary'),String(this.speech.glossary.length),'settings.meeting.glossary',() => this.editTerms())
     }.width('100%').backgroundColor(Colors.surface).borderRadius(12)
     this.note(tr(this.speech.mode==='device' ? 'meeting_privacy_device' : 'meeting_privacy_hub').replace('{service}',this.speech.serviceName() || tr('meeting_service_builtin')))
@@ -215,7 +251,7 @@ export struct PhoneMeetingServices {
             selected === minutes ? '✓' : '',
             'settings.meeting.guard.' + field + '.' + String(minutes),
             () => {
-              this.speech.chooseGuard(field, minutes).then((ok: boolean) => { if (ok) this.modal = false; });
+              void this.chooseGuardOption(field, minutes);
             }
           )
         }
@@ -229,14 +265,14 @@ export struct PhoneMeetingServices {
         tr('supervision_meeting_quiet_reminder'),
         this.reminderIntervalText(this.speech.quietMinutes),
         'settings.meeting.reminder.quiet',
-        () => { this.panel = 'quiet'; this.modal = true; }
+        () => { this.openModal('quiet'); }
       )
       Divider().strokeWidth(0.5).color(Colors.divider).margin({ left: 15 })
       this.line(
         tr('supervision_meeting_limit_reminder'),
         this.reminderIntervalText(this.speech.limitMinutes),
         'settings.meeting.reminder.limit',
-        () => { this.panel = 'limit'; this.modal = true; }
+        () => { this.openModal('limit'); }
       )
       Divider().strokeWidth(0.5).color(Colors.divider).margin({ left: 15 })
       Row({ space: 10 }) {
@@ -275,6 +311,6 @@ export struct PhoneMeetingServices {
       if (this.supportsAudio()) this.networkPolicy()
     }.width('100%').alignItems(HorizontalAlign.Start).id('settings.meeting.services')
     .bindSheet($$this.modal,this.sheet(),{title:{title:this.guardSheetTitle()},
-      height:this.panel==='glossary' ? SheetSize.LARGE : SheetSize.MEDIUM,showClose:true,onDisappear:() => { this.panel='';this.draft=''; }})
+      height:this.panel==='glossary' ? SheetSize.LARGE : SheetSize.MEDIUM,showClose:true,onDisappear:() => { this.onModalDisappear(); }})
   }
 }

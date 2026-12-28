@@ -254,7 +254,7 @@ export class AgentLaunchChoices {
     this.folderOwner = owner; this.folderContext = context; this.attemptedFolder = requested;
     this.loading = true; this.error = '';
     const read = (target:string):Promise<Record<string,Object>> =>
-      owner.repo().call('/api/v1/machines/' + encodeURIComponent(machine) + '/dirs?path=' + encodeURIComponent(target.trim()));
+      owner.repo().call('/api/v1/machines/' + encodeURIComponent(machine) + '/dirs?path=' + encodeURIComponent(target.trim()), 'GET', {}, '', valid);
     try {
       let value:Record<string,Object>;
       try {
@@ -295,7 +295,7 @@ export class AgentLaunchChoices {
     this.loading = true;
     try {
       const value = await owner.repo().call('/api/v1/machines/' + encodeURIComponent(machine) + '/launchers/' +
-        encodeURIComponent(launcher) + '/models?purpose=agent.new' + (refresh ? '&refresh=1' : ''));
+        encodeURIComponent(launcher) + '/models?purpose=agent.new' + (refresh ? '&refresh=1' : ''), 'GET', {}, '', valid);
       if (!valid()) return;
       this.locked = Wire.text(value,'locked');
       const modelDriver = extractDriverDescriptor(value);
@@ -321,7 +321,7 @@ export class AgentLaunchChoices {
         });
       this.updateEfforts('');
     } catch (_) { if (valid()) this.error = 'flow_models_offline'; }
-    finally { if (valid()) this.loading = false; }
+    finally { if (rev === this.revision) this.loading = false; }
   }
   selectedModelId(id:string): string {
     return id === 'default' ? '' : id;

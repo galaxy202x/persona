@@ -6,7 +6,8 @@ import "./inbox-row-focus.css";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { conversationRoute, interactionAsk, interactionTitle, isDone, itemKey, itemRoute, sameItem, markInbox, reloadInbox, STALE_ACTION_DAYS, useInbox, type InboxItem, type InboxMute, type SectionKey } from "../../lib/inbox";
 import { agentDraft, isLark, isStaleAction, liveStaleActionItems, setDone, loadOlderDone } from "../../lib/inbox-more";
-import { muteItem, sendReply, setAllDone } from "../../lib/inbox-writes";
+import { muteItem, retryFailedItems, sendReply, setAllDone } from "../../lib/inbox-writes";
+import { canRetryHandling } from "../../lib/inbox-events";
 import { loadDoneDays, loadDoneGroup, inboxSourceLabelFilter, matches, sections, TIERS, waitingAgents, doneWithHistory } from "../../lib/inbox-list";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { canAddInboxTodo, canLinkInboxTask, readPersonalTodoSections, singleManagerOf, useInboxWorkScope } from "../../lib/inbox-work";
@@ -447,6 +448,8 @@ export function InboxList({ selected, routed, picked: requestedPick = null, onPi
   const shownOpen = kind === "agent" ? [] : layout.flatMap(({ group, tiers }) => tiers.filter(({ tier }) => sectionOpen(group, tier.key))
     .flatMap(({ tier, list, groups, titled }) => (titled ? groups.filter((g) => groupOpen(group, tier.key, g.key)).flatMap((g) => g.items) : list)));
   const chosen = picking ? openInView.filter((it) => picked.has(itemKey(it))) : [];
+  const [retrying, setRetrying] = useState(false);
+  const retryTargets = picking && complete && !failed && !bulkHeld ? (picked.size ? chosen : shownOpen).filter(canRetryHandling) : [];
   const shownKeys = new Set(shownOpen.map(itemKey));
   const chosenFolded = chosen.filter((it) => !shownKeys.has(itemKey(it))).length;
   // picked rows under another choice are out of sight as a folded group's are; the bar says so in other words
@@ -967,6 +970,12 @@ export function InboxList({ selected, routed, picked: requestedPick = null, onPi
               narrower bar. By the bar's own width, not the window's: beside an item the bar is the list column's
               width (380 px) in a wide window, and labels there pushed Mark as done past the column's edge, under
               the item's pane, where a click did nothing. */}
+          {retryTargets.length > 0 && <IconButton data-ui-placement={INBOX_SELECTION_ACTIONS} icon="retry" disabled={retrying} size={32}
+            label={t(retrying ? "inbox-inboxlist.retrying" : "inbox-inboxlist.retry_failed")}
+            onClick={() => {
+              setRetrying(true);
+              void retryFailedItems(retryTargets).finally(() => setRetrying(false));
+            }} />}
           {/* merges items in the active Inbox selection */}
           <Button tone="secondary" icon="merge" disabled={!mergeable} onClick={mergeChosen} className="@max-2xl/pick-bar:hidden">{t("inbox-inboxlist.merge")}</Button>
           {/* merges selected Inbox items on narrow screens */}

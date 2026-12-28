@@ -15,6 +15,7 @@ import (
 type routeHostAdapter struct {
 	HandleTodoAndTaskFn  func(todoRoute, taskRoute string, fn http.HandlerFunc)
 	HandleFn             func(pattern string, fn http.HandlerFunc)
+	HandleTaskFn         func(pattern string, fn http.HandlerFunc)
 	FullRoleFn           func(r *http.Request) bool
 	EnabledFn            func(ctx context.Context) bool
 	LoadFn               func(ctx context.Context, todoID string) (*assistantwire.RolePipeline, error)
@@ -69,8 +70,11 @@ func (h *routeHostAdapter) HandleTodoAndTask(todoRoute, taskRoute string, fn htt
 	h.HandleTodoAndTaskFn(todoRoute, taskRoute, fn)
 }
 func (h *routeHostAdapter) Handle(pattern string, fn http.HandlerFunc) { h.HandleFn(pattern, fn) }
-func (h *routeHostAdapter) FullRole(r *http.Request) bool              { return h.FullRoleFn(r) }
-func (h *routeHostAdapter) Enabled(ctx context.Context) bool           { return h.EnabledFn(ctx) }
+func (h *routeHostAdapter) HandleTask(pattern string, fn http.HandlerFunc) {
+	h.HandleTaskFn(pattern, fn)
+}
+func (h *routeHostAdapter) FullRole(r *http.Request) bool    { return h.FullRoleFn(r) }
+func (h *routeHostAdapter) Enabled(ctx context.Context) bool { return h.EnabledFn(ctx) }
 func (h *routeHostAdapter) Load(ctx context.Context, todoID string) (*assistantwire.RolePipeline, error) {
 	return h.LoadFn(ctx, todoID)
 }

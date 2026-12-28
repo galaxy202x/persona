@@ -1,6 +1,6 @@
 // Optional per-group routing overrides for a channel (docs/extensions/channels.md). The generic settings contract has
 // no array field, so this section owns its row drafts and PUTs the whole list through the channel's partial update.
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import {
   CHANNEL_GROUP_POLICIES,
@@ -48,22 +48,46 @@ export function GroupOverridesEditor({ overrides, canWrite, save, formBusy, exte
   const [rows, setRows] = useState<DraftRow[]>(() => toDrafts(overrides));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
+  const savingRef = useRef(false);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      savingRef.current = false;
+    };
+  }, []);
 
   // The hub's canonical list arrives after a save or a remote refresh; resync only when it actually changed.
   const remoteKey = overrides.map((o) => `${o.chat_id}\u0000${o.group_policy}`).sort().join("\n");
-  useEffect(() => {
+  useLayoutEffect(() => {
+    scopeEpochRef.current += 1;
+    savingRef.current = false;
     setRows(toDrafts(overrides));
     setError(null);
+    setSaving(false);
+    return () => {
+      scopeEpochRef.current += 1;
+      savingRef.current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteKey]);
 
   const busy = saving || !!formBusy || !!externalBusy;
   const addRow = () => {
+    if (busy || savingRef.current || !canWrite) return;
     setError(null);
     setRows((rs) => [...rs, { key: nextKey(), chatId: "", policy: "hybrid" }]);
   };
-  const removeRow = (key: string) => setRows((rs) => rs.filter((r) => r.key !== key));
+  const removeRow = (key: string) => {
+    if (busy || savingRef.current || !canWrite) return;
+    setRows((rs) => rs.filter((r) => r.key !== key));
+  };
   const updateRow = (key: string, patch: Partial<DraftRow>) => {
+    if (busy || savingRef.current || !canWrite) return;
     setError(null);
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   };
@@ -84,7 +108,7 @@ export function GroupOverridesEditor({ overrides, canWrite, save, formBusy, exte
   const invalid = duplicate !== null || trimmed.some((r) => r.chat_id.length > 256);
 
   const onSave = async () => {
-    if (busy || !canWrite) return;
+    if (busy || savingRef.current || !canWrite || !mountedRef.current) return;
     if (duplicate !== null) {
       setError(t("settings-integrations.group_override_duplicate", { chat: duplicate }));
       return;
@@ -93,15 +117,22 @@ export function GroupOverridesEditor({ overrides, canWrite, save, formBusy, exte
       setError(t("settings-integrations.group_override_chat_too_long"));
       return;
     }
+    const epoch = scopeEpochRef.current;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
       await save(trimmed);
     } catch {
       // The shared resource surfaces the failure as a form/conflict notice; keep drafts for retry.
-      setError(t("settings-integrations.group_override_save_failed"));
+      if (mountedRef.current && scopeEpochRef.current === epoch) {
+        setError(t("settings-integrations.group_override_save_failed"));
+      }
     } finally {
-      setSaving(false);
+      if (scopeEpochRef.current === epoch) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   };
 

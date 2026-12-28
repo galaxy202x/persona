@@ -104,3 +104,23 @@ func TestAskingForTheClaudeVersionStopsWithTheConnection(t *testing.T) {
 		t.Fatal("still asking after the connection ended")
 	}
 }
+
+func TestDeferredClaudeVersionSkipsInitialBackoff(t *testing.T) {
+	if nodeHas(proto.NodeInfo{}, "deferred_claude_version_v1") {
+		t.Fatal("a legacy node must not opt in by default")
+	}
+	peer, asked := versionNode(t, 0, "2.1.320")
+	m := newMachine(newTestDevices(t), MachineConfig{ID: "box", Kind: "local"})
+	m.mu.Lock()
+	m.peer, m.online = peer, true
+	m.info = proto.NodeInfo{Protocol: 1, Hostname: "box", Capabilities: []string{"deferred_claude_version_v1"}}
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	m.retryClaudeVersion(ctx, peer)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if asked.Load() != 1 || m.info.ClaudeVersion != "2.1.320" || m.info.Hostname != "box" {
+		t.Fatalf("version refresh: requests=%d, version=%q", asked.Load(), m.info.ClaudeVersion)
+	}
+}

@@ -130,12 +130,12 @@ func TestCodexJoinThrottlesConcurrencyAndSharesLoadedList(t *testing.T) {
 
 	n.mu.Lock()
 	for i, tid := range ids {
-		n.agents[tid] = host.Agent{
+		seedLiveAgentLocked(n, tid, host.Agent{
 			Agent:       "codex",
 			PaneID:      fmt.Sprintf("w1:p%d", i+1),
 			Cwd:         home,
 			AgentStatus: proto.StatusIdle,
-		}
+		})
 	}
 	n.mu.Unlock()
 

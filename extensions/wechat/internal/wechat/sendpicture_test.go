@@ -141,8 +141,8 @@ func TestSendSkipsAPictureWeChatRefuses(t *testing.T) {
 		}
 	}
 
-	// sendmessage refusing a picture: asked once, the picture not uploaded again.
-	r.ilink.answer("/ilink/bot/sendmessage", fakeAnswer{body: map[string]any{"ret": -2}})
+	// sendmessage refusing a picture with a non-context reason: asked once, the picture not uploaded again.
+	r.ilink.answer("/ilink/bot/sendmessage", fakeAnswer{body: map[string]any{"ret": -2, "errmsg": "freq limit"}})
 	before := r.tally()
 	alone := wire.ChannelSendParams{Ref: "run-11:2", Kind: wire.ChannelSendKindAnswer, Images: []wire.ChannelBlob{testPicture(4), testPicture(5)}}
 	if _, err := r.bot.Send(ctx, alone); err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/todoids"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -67,6 +68,25 @@ func (h *Hub) todoRelay(kind string, by ownerOf) http.HandlerFunc {
 		id, ok := h.owner(w, r, by)
 		if !ok {
 			return
+		}
+		if kind == todoAnswerOp || kind == todoRouteOp {
+			h.bus.mu.Lock()
+			c := h.bus.current[id]
+			var target managerHTTPConnection
+			var replyImages bool
+			if c != nil && !c.replaced {
+				target = managerHTTPConnection{conn: c, bodyStream: slices.Contains(c.presence.Capabilities, assistantwire.CapabilityHTTPBodyStream)}
+				replyImages = slices.Contains(c.presence.Capabilities, assistantwire.CapabilityDecisionReplyImages)
+			}
+			h.bus.mu.Unlock()
+			if target.conn == nil {
+				writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+				return
+			}
+			if !httpauth.GuardDecisionReplyImages(w, r, replyImages) {
+				return
+			}
+			r = withManagerHTTPConnection(r, target)
 		}
 		if f, ok := r.Context().Value(todoFlightKey{}).(*todoFlight); ok {
 			f.manager = id // whose answer a later todo.answer_delivery may settle (todoSettleOf)

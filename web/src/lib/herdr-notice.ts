@@ -141,7 +141,19 @@ export class HerdrWatch {
     const apply = (raw: string | null) => {
       const parsed = parseSharedHerdrState(raw);
       if (!parsed || (parsed.sender && parsed.sender === this.senderId)) return;
-      const next = new Set(parsed.stopped.filter((id) => this.watchedIds.has(id) && !this.started.has(id) && !this.snap.starting.has(id)));
+      const scoped = parsed.key.split("|").filter(Boolean);
+      if (!scoped.length) return;
+      const stoppedSet = new Set(parsed.stopped);
+      const next = new Set(this.snap.stopped);
+      for (const id of scoped) {
+        if (this.snap.starting.has(id)) continue;
+        if (!this.watchedIds.has(id) || this.started.has(id)) {
+          next.delete(id);
+          continue;
+        }
+        if (stoppedSet.has(id)) next.add(id);
+        else next.delete(id);
+      }
       if (!sameSet(next, this.snap.stopped)) this.set({ stopped: next });
     };
     const onStorage = (e: StorageEvent) => {
@@ -200,8 +212,8 @@ export class HerdrWatch {
     }
   }
 
-  private invalidateShared(stopped: ReadonlySet<string>) {
-    this.writeShared("", stopped, 0);
+  private invalidateShared(id: string, stopped: ReadonlySet<string>) {
+    this.writeShared(id, stopped, 0);
   }
 
   /** Asks about each watched machine. A failed read keeps what the row showed (one lost poll must not flash it); a
@@ -272,7 +284,7 @@ export class HerdrWatch {
       const stopped = new Set(this.snap.stopped);
       stopped.delete(id);
       next.stopped = stopped;
-      this.invalidateShared(stopped);
+      this.invalidateShared(id, stopped);
     }
     if (failure) next.failures = new Map(this.snap.failures).set(id, failure);
     this.set(next);

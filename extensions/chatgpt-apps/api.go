@@ -54,6 +54,11 @@ func (a *App) send(ctx context.Context, method, target string, payload []byte) (
 		return nil, "", err
 	}
 	for attempt := 1; ; attempt++ {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
+		}
 		start := a.now()
 		req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
 		if err != nil {
@@ -69,7 +74,21 @@ func (a *App) send(ctx context.Context, method, target string, payload []byte) (
 		req.Header.Set("User-Agent", userAgent)
 		resp, err := a.authHTTP().Do(req)
 		if err != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 			log.Printf("%s %s: %v", method, pathOnly(target), errors.Unwrap(err))
+			if ctx != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return nil, "", fmt.Errorf("could not reach ChatGPT (%s %s): %w", method, pathOnly(target), cerr)
+				}
+			}
+			if errors.Is(err, context.Canceled) {
+				return nil, "", fmt.Errorf("could not reach ChatGPT (%s %s): %w", method, pathOnly(target), context.Canceled)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, "", fmt.Errorf("could not reach ChatGPT (%s %s): %w", method, pathOnly(target), context.DeadlineExceeded)
+			}
 			return nil, "", fmt.Errorf("could not reach ChatGPT (%s %s); try again later", method, pathOnly(target))
 		}
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, a.answerMost+1))

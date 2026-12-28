@@ -68,9 +68,9 @@ type TaskInventoryDeps interface {
 	// RunTaskSync starts the worker loop; the adapter calls the root conn
 	// method so runtime stack traces keep the node frame.
 	RunTaskSync()
-	// UpdateInventory runs the root owner/keeper/p proc lock-ordered write;
-	// the callback only receives the current/kept ownership facts.
-	UpdateInventory(change func(current, kept bool) bool)
+	// CommitTasks applies o once under the root owner/keeper/p proc locks
+	// (TaskObservation.CommitLocked) and records the list when o says so.
+	CommitTasks(o TaskObservation)
 	ControlInitialize(ctx context.Context) error
 
 	// Owner side effects for a committed inventory change.
@@ -78,6 +78,15 @@ type TaskInventoryDeps interface {
 	OwnerLogf(format string, args ...any)
 	NotifySessionsSoon()
 	SettleSoon()
+}
+
+// TaskObservation is what a process or its connection just learned about its
+// background tasks: a completed read, a reported list or a stream event.
+type TaskObservation interface {
+	// CommitLocked applies it to the inventory and reports whether the
+	// conversation's record takes the list. current: the process is its
+	// conversation's; kept: it waits for the next connection. Proc lock held.
+	CommitLocked(d TaskInventoryDeps, current, kept bool) (save bool)
 }
 
 // ForgetTaskInventory clears the recorded task inventory and its tracker.
@@ -255,34 +264,68 @@ func RunTaskSync(d TaskInventoryDeps) {
 	d.ProcUnlock()
 }
 
+// taskListRead is a completed background-terminal read asked for at revision.
+type taskListRead struct {
+	revision           uint64
+	tasks              []string
+	err                error
+	committed, changed bool
+}
+
+func (r *taskListRead) CommitLocked(d TaskInventoryDeps, current, kept bool) bool {
+	if !(current || kept) || d.Stopped() || d.TasksRevision() != r.revision || d.TasksCleaning() != 0 || d.TaskStopPending() {
+		return false
+	}
+	r.committed = true
+	d.SetTasksObserved(r.err == nil)
+	d.BumpTasksRevision()
+	if r.err == nil {
+		r.changed = !slices.Equal(d.Tasks(), r.tasks)
+		d.SetTasks(r.tasks)
+		d.SetTaskDetails(subagentlife.MergeDetails(d.TaskDetails(), r.tasks, time.Now().UTC()))
+	}
+	return current && r.err == nil
+}
+
 // CommitTaskSync applies one completed background-terminal read through the
 // root owner/keeper locking protocol.
 func CommitTaskSync(d TaskInventoryDeps, revision uint64, tasks []string, err error) {
-	committed := false
-	changed := false
-	d.UpdateInventory(func(current, kept bool) bool {
-		if !(current || kept) || d.Stopped() || d.TasksRevision() != revision || d.TasksCleaning() != 0 || d.TaskStopPending() {
-			return false
-		}
-		committed = true
-		d.SetTasksObserved(err == nil)
-		d.BumpTasksRevision()
-		if err == nil {
-			changed = !slices.Equal(d.Tasks(), tasks)
-			d.SetTasks(tasks)
-			d.SetTaskDetails(subagentlife.MergeDetails(d.TaskDetails(), tasks, time.Now().UTC()))
-		}
-		return current && err == nil
-	})
-	if committed && err != nil && !errors.Is(err, context.Canceled) {
+	read := taskListRead{revision: revision, tasks: tasks, err: err}
+	d.CommitTasks(&read)
+	if read.committed && err != nil && !errors.Is(err, context.Canceled) {
 		d.OwnerLogf("assistant codex %s: list background terminals: %v", d.ShortID(), err)
 	}
-	if changed {
+	if read.changed {
 		d.NotifySessionsSoon()
 	}
 	if d.Retiring() {
 		d.SettleSoon()
 	}
+}
+
+// taskSnapshot is the list a background_tasks_changed event carried.
+type taskSnapshot struct {
+	raw     json.RawMessage
+	now     time.Time
+	tasks   []string
+	changed bool
+	err     error
+}
+
+func (s *taskSnapshot) CommitLocked(d TaskInventoryDeps, current, _ bool) bool {
+	var incoming []proto.BackgroundTask
+	s.tasks, incoming, s.err = d.Tracker().ApplySnapshot(s.raw, d.TaskDetails(), s.now)
+	if s.err != nil {
+		InvalidateUpdateTasksLocked(d)
+		return false
+	}
+	s.changed = !slices.Equal(d.Tasks(), s.tasks)
+	d.SetTasks(s.tasks)
+	d.SetTaskDetails(incoming)
+	d.SetTasksObserved(true)
+	d.BumpTasksRevision()
+	d.SetLastActive(s.now)
+	return current
 }
 
 // RecordBackgroundTasksChanged applies a snapshot and reports whether the
@@ -292,49 +335,49 @@ func CommitTaskSync(d TaskInventoryDeps, revision uint64, tasks []string, err er
 // The process takes the list even when its conversation has gone on without
 // it; only the current process's list is recorded.
 func RecordBackgroundTasksChanged(d TaskInventoryDeps, raw json.RawMessage) (tasks []string, changed bool, err error) {
-	now := time.Now().UTC()
-	d.UpdateInventory(func(current, _ bool) bool {
-		var incoming []proto.BackgroundTask
-		tasks, incoming, err = d.Tracker().ApplySnapshot(raw, d.TaskDetails(), now)
-		if err != nil {
-			InvalidateUpdateTasksLocked(d)
-			return false
-		}
-		changed = !slices.Equal(d.Tasks(), tasks)
-		d.SetTasks(tasks)
-		d.SetTaskDetails(incoming)
-		d.SetTasksObserved(true)
-		d.BumpTasksRevision()
-		d.SetLastActive(now)
-		return current
-	})
-	return tasks, changed, err
+	s := taskSnapshot{raw: raw, now: time.Now().UTC()}
+	d.CommitTasks(&s)
+	return s.tasks, s.changed, s.err
+}
+
+// taskEvent is one task_started, task_updated or task_notification line.
+type taskEvent struct {
+	subtype          string
+	line             []byte
+	now              time.Time
+	handled, changed bool
+}
+
+func (e *taskEvent) CommitLocked(d TaskInventoryDeps, current, _ bool) bool {
+	var tasks []string
+	var details []proto.BackgroundTask
+	tasks, details, e.handled, e.changed = d.Tracker().ApplyStreamEvent(e.subtype, e.line, BackgroundTaskDetailsLocked(d), e.now)
+	if !e.handled {
+		return false
+	}
+	d.SetTasks(tasks)
+	d.SetTaskDetails(details)
+	d.BumpTasksRevision()
+	d.SetLastActive(e.now)
+	return current
 }
 
 // RecordStreamTaskEvent updates live background-task tracking from
 // task_started, task_updated and task_notification stream events (#29494),
 // under the same ownership rule as RecordBackgroundTasksChanged.
 func RecordStreamTaskEvent(d TaskInventoryDeps, subtype string, line []byte) (handled, changed bool) {
-	now := time.Now().UTC()
-	d.UpdateInventory(func(current, _ bool) bool {
-		var tasks []string
-		var details []proto.BackgroundTask
-		tasks, details, handled, changed = d.Tracker().ApplyStreamEvent(subtype, line, BackgroundTaskDetailsLocked(d), now)
-		if !handled {
-			return false
-		}
-		d.SetTasks(tasks)
-		d.SetTaskDetails(details)
-		d.BumpTasksRevision()
-		d.SetLastActive(now)
-		return current
-	})
-	return handled, changed
+	e := taskEvent{subtype: subtype, line: line, now: time.Now().UTC()}
+	d.CommitTasks(&e)
+	return e.handled, e.changed
 }
 
 // SyncClaudeTasks asks a running Claude process for its background tasks when
-// it has reported none (#3495). The node sends no initialize of its own, so
-// the first one here is not a repeat: it asks twice.
+// it has reported none (#3495). Claude Code sends background_tasks_changed only
+// when the set changes, never at start, and answers a repeated initialize
+// control request with the current set right behind its success, an empty one
+// included (its schema; 2.1.311). The node sends no initialize of its own, so
+// the first one here is not a repeat: it asks twice. A CLI that predates the
+// snapshot sends nothing, which leaves the set unknown.
 func SyncClaudeTasks(d TaskInventoryDeps, ctx context.Context) {
 	if !d.HasStdin() || !d.Alive() {
 		return // no process to ask
@@ -363,8 +406,13 @@ func SyncClaudeTasks(d TaskInventoryDeps, ctx context.Context) {
 }
 
 // RefreshClaudeTaskInventory forces a fresh inventory from a running Claude
-// process even when an earlier non-empty list was observed. Returns the
-// number of tasks recorded after the refresh.
+// process even when an earlier, possibly stale, non-empty list was observed. It
+// is the #20009 escape for an idle resident whose task list lingers after its
+// tasks finished (the clearing background_tasks_changed event was missed in a
+// long-lived conversation): the initialize control makes Claude report the
+// current set, an empty list included. A control failure or a CLI that cannot
+// answer leaves the recorded list untouched, so callers conservatively keep
+// protecting it. Returns the number of tasks recorded after the refresh.
 func RefreshClaudeTaskInventory(d TaskInventoryDeps, ctx context.Context) int {
 	if !d.HasStdin() || !d.Alive() {
 		d.ProcLock()

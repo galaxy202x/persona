@@ -18,10 +18,14 @@ export default class PersonaLiveViewCardAbility extends LiveViewCardExtensionAbi
       }
     } catch (_) {}
     const safe = projectLiveCardParams(param || {});
+    const rawFontColor = param && typeof param['ohos.extra.param.key.fontColor'] === 'string'
+      ? param['ohos.extra.param.key.fontColor'].trim()
+      : '';
+    const safeFontColor = /^#[0-9A-Fa-f]{6,8}$/.test(rawFontColor) ? rawFontColor : '';
     const storage = new LocalStorage();
     storage.setOrCreate('mode', safe['mode'] || 'fleet');
     storage.setOrCreate('phase', safe['phase'] || 'working');
-    storage.setOrCreate('title', safe['title'] || 'Persona');
+    storage.setOrCreate('title', safe['title'] || '');
     storage.setOrCreate('subtitle', safe['subtitle'] || '');
     storage.setOrCreate('needsYou', safe['needsYou'] || '0');
     storage.setOrCreate('working', safe['working'] || '0');
@@ -35,7 +39,7 @@ export default class PersonaLiveViewCardAbility extends LiveViewCardExtensionAbi
     storage.setOrCreate('autoJoin', safe['autoJoin'] || '0');
     storage.setOrCreate('targetEpochMs', safe['targetEpochMs'] || '0');
     storage.setOrCreate('startedAtEpochMs', safe['startedAtEpochMs'] || '0');
-    storage.setOrCreate('fontColor', safe['ohos.extra.param.key.fontColor'] || '');
+    storage.setOrCreate('fontColor', safeFontColor);
     const cardInfo: CardInfo = {
       pagePath: 'pages/LiveViewCardPage',
       storage: storage

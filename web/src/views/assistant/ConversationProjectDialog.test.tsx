@@ -13,13 +13,15 @@ const hub = vi.hoisted(() => ({
   notesPuts: [] as unknown[],
   notesConflictOnce: null as { notes: string; notes_at: string | null } | null,
   workspace: true,
+  customApi: null as null | ((path: string, init?: { method?: string; json?: Record<string, unknown>; signal?: AbortSignal }) => Promise<unknown>),
 }));
 vi.mock("../../lib/project-workspace", () => ({ useProjectWorkspace: () => hub.workspace }));
 vi.mock("../../lib/api", async (original) => {
   const real = await original<typeof import("../../lib/api")>();
   return {
     ...real,
-    api: vi.fn(async (path: string, init?: { method?: string; json?: Record<string, unknown> }) => {
+    api: vi.fn(async (path: string, init?: { method?: string; json?: Record<string, unknown>; signal?: AbortSignal }) => {
+      if (hub.customApi) return hub.customApi(path, init);
       if (path === "/assistant/conversations/conv1/project") {
         if (init?.method === "PUT") {
           hub.puts.push(init.json);
@@ -48,6 +50,8 @@ vi.mock("../../lib/api", async (original) => {
   };
 });
 
+import { ApiError } from "../../lib/api";
+import { createPrng } from "../../test/mbt-engine";
 import { clearConversationNotesDrafts, ConversationProjectDialog } from "./ConversationProjectDialog";
 import { t } from "../../i18n";
 
@@ -76,6 +80,7 @@ afterEach(() => {
   hub.notesPuts = [];
   hub.notesConflictOnce = null;
   hub.workspace = true;
+  hub.customApi = null;
   history.replaceState(null, "", "/");
 });
 
@@ -258,5 +263,342 @@ describe("ConversationProjectDialog", () => {
     expect(current.tagName).toBe("BUTTON");
     expect((current as HTMLButtonElement).disabled).toBe(true);
     expect(current.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("blocks duplicate synchronous submits and fences stale project/notes loads and writes across conversation switches", async () => {
+    type Deferred<T = unknown> = {
+      path: string;
+      method: string;
+      json?: Record<string, unknown>;
+      resolve: (v: T) => void;
+      reject: (e: unknown) => void;
+    };
+    const pending: Deferred[] = [];
+    hub.customApi = (path, init) => new Promise((resolve, reject) => {
+      pending.push({ path, method: init?.method ?? "GET", json: init?.json, resolve, reject });
+    });
+
+    const closed = vi.fn();
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv1" onClose={closed} projects={projects} />));
+    await flush();
+
+    // Resolve initial conv1 loads.
+    pending.find((p) => p.path === "/assistant/conversations/conv1/project" && p.method === "GET")!
+      .resolve({ conversation_id: "conv1", project: "", suggestions: [] });
+    pending.find((p) => p.path === "/assistant/directions/conv1" && p.method === "GET")!
+      .resolve({ notes: "conv1-base", notes_at: "2026-12-25T00:00:00Z" });
+    pending.length = 0;
+    await flush();
+
+    // 1. Synchronous double-click on project row must issue only ONE PUT.
+    const row = choices().find((b) => b.textContent?.includes("Release train")) as HTMLButtonElement;
+    act(() => {
+      row.click();
+      row.click();
+    });
+    const projectPuts = pending.filter((p) => p.path === "/assistant/conversations/conv1/project" && p.method === "PUT");
+    expect(projectPuts).toHaveLength(1);
+
+    // 2. Switch conversation to conv2 while conv1 PUT is still in flight; start conv2 load.
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv2" onClose={closed} projects={projects} />));
+    await flush();
+
+    // Resolve conv2 loads.
+    const conv2ProjectGet = pending.find((p) => p.path === "/assistant/conversations/conv2/project" && p.method === "GET")!;
+    const conv2NotesGet = pending.find((p) => p.path === "/assistant/directions/conv2" && p.method === "GET")!;
+    conv2ProjectGet.resolve({ conversation_id: "conv2", project: "garden", name: "Garden", suggestions: [] });
+    conv2NotesGet.resolve({ notes: "conv2-base", notes_at: "2026-12-25T02:00:00Z" });
+    await flush();
+
+    // Late conv1 PUT resolves now: must NOT overwrite conv2's project or call onClose.
+    projectPuts[0].resolve({ conversation_id: "conv1", project: "release", name: "Release train" });
+    await flush();
+    expect(closed).not.toHaveBeenCalled();
+    const gardenBtn = choices().find((b) => b.textContent?.includes("Garden"))!;
+    expect(gardenBtn.getAttribute("aria-pressed")).toBe("true");
+    const releaseBtn = choices().find((b) => b.textContent?.includes("Release train"))!;
+    expect(releaseBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // 3. Edit conv2 notes and double-click Save synchronously: only ONE PUT /notes must be issued.
+    const ta2 = document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]")!;
+    await act(async () => setTextarea(ta2, "conv2-draft-edited"));
+    const saveNotesBtn = document.querySelector<HTMLButtonElement>("[data-conversation-notes-save]")!;
+    act(() => {
+      saveNotesBtn.click();
+      saveNotesBtn.click();
+    });
+    const conv2NotesPuts = pending.filter((p) => p.path === "/assistant/directions/conv2/notes" && p.method === "PUT");
+    expect(conv2NotesPuts).toHaveLength(1);
+
+    // 4. Switch to conv3 while conv2 notes PUT is in flight; edit conv3 draft; then settle conv2 notes PUT.
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv3" onClose={closed} projects={projects} />));
+    await flush();
+    const conv3ProjectGet = pending.find((p) => p.path === "/assistant/conversations/conv3/project" && p.method === "GET")!;
+    const conv3NotesGet = pending.find((p) => p.path === "/assistant/directions/conv3" && p.method === "GET")!;
+    conv3ProjectGet.resolve({ conversation_id: "conv3", project: "", suggestions: [] });
+    conv3NotesGet.resolve({ notes: "conv3-base", notes_at: "2026-12-25T03:00:00Z" });
+    await flush();
+
+    const ta3 = document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]")!;
+    await act(async () => setTextarea(ta3, "conv3-private-draft"));
+
+    // Late conv2 notes PUT resolves: must NOT overwrite conv3 textarea or store conv3's draft under conv2!
+    conv2NotesPuts[0].resolve({ notes: "conv2-draft-edited", notes_at: "2026-12-25T02:01:00Z" });
+    await flush();
+    expect(document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]")!.value).toBe("conv3-private-draft");
+
+    // Reopen conv2: must NOT see conv3's private draft leaked into conv2's unsaved drafts!
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv2" onClose={closed} projects={projects} />));
+    await flush();
+    const conv2Reload = pending.filter((p) => p.path === "/assistant/directions/conv2" && p.method === "GET").pop()!;
+    conv2Reload.resolve({ notes: "conv2-draft-edited", notes_at: "2026-12-25T02:01:00Z" });
+    await flush();
+    expect(document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]")!.value).toBe("conv2-draft-edited");
+
+    // 5. Late conv3 loadConversationProject (stale GET resolving after abort when switching to conv1) must NOT overwrite conv1.
+    const conv1ProjGetBefore = pending.length;
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv1" onClose={closed} projects={projects} />));
+    await flush();
+    const staleConv1Get = pending.slice(conv1ProjGetBefore).find((p) => p.path === "/assistant/conversations/conv1/project" && p.method === "GET")!;
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv2" onClose={closed} projects={projects} />));
+    await flush();
+    const freshConv2Get = pending.filter((p) => p.path === "/assistant/conversations/conv2/project" && p.method === "GET").pop()!;
+    freshConv2Get.resolve({ conversation_id: "conv2", project: "garden", name: "Garden", suggestions: [] });
+    await flush();
+    // Now resolve the already-aborted conv1 GET with "release": must NOT overwrite conv2's "garden"!
+    staleConv1Get.resolve({ conversation_id: "conv1", project: "release", name: "Release train", suggestions: [] });
+    await flush();
+    expect(choices().find((b) => b.textContent?.includes("Garden"))!.getAttribute("aria-pressed")).toBe("true");
+    expect(choices().find((b) => b.textContent?.includes("Release train"))!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("maintains conversation isolation, single-flight writes, and clean late settlements across seeded interleavings", async () => {
+    const convs = ["conv1", "conv2", "conv3"] as const;
+    const expectedProj: Record<string, string> = { conv1: "release", conv2: "garden", conv3: "" };
+    const hits = {
+      duplicateProjectSaveBlocked: 0,
+      duplicateNotesSaveBlocked: 0,
+      crossConvProjectLoadDropped: 0,
+      crossConvProjectWriteDropped: 0,
+      crossConvNotesWriteDropped: 0,
+      abaSwitch: 0,
+      unmountSettledSafely: 0,
+    };
+
+    for (let seed = 1; seed <= 16; seed++) {
+      const rng = createPrng(seed * 9137);
+      clearConversationNotesDrafts();
+
+      interface PendingReq {
+        kind: "proj-get" | "proj-put" | "notes-get" | "notes-put";
+        convId: string;
+        epoch: number;
+        json?: Record<string, unknown>;
+        resolve: (v: unknown) => void;
+        reject: (e: unknown) => void;
+      }
+
+      const pending: PendingReq[] = [];
+      let mounted = true;
+      let open = true;
+      let activeConv: string = convs[0];
+      let prevConv = "";
+      let epoch = 1;
+      let closeCallsInEpoch = 0;
+      const onClose = () => { closeCallsInEpoch += 1; };
+
+      hub.customApi = (path, init) => new Promise((resolve, reject) => {
+        const method = init?.method ?? "GET";
+        let kind: PendingReq["kind"];
+        let convId = "";
+        const mProj = /^\/assistant\/conversations\/([^/]+)\/project$/.exec(path);
+        const mNotes = /^\/assistant\/directions\/([^/]+)\/notes$/.exec(path);
+        const mDir = /^\/assistant\/directions\/([^/]+)$/.exec(path);
+        if (mProj) {
+          convId = decodeURIComponent(mProj[1]);
+          kind = method === "PUT" ? "proj-put" : "proj-get";
+        } else if (mNotes) {
+          convId = decodeURIComponent(mNotes[1]);
+          kind = "notes-put";
+        } else if (mDir) {
+          convId = decodeURIComponent(mDir[1]);
+          kind = "notes-get";
+        } else {
+          reject(new ApiError(404, "not found", {}));
+          return;
+        }
+        pending.push({ kind, convId, epoch, json: init?.json, resolve, reject });
+      });
+
+      const renderDialog = () => {
+        act(() => root.render(
+          <ConversationProjectDialog open={open} conversationId={activeConv} onClose={onClose} projects={projects} />,
+        ));
+      };
+      renderDialog();
+      await flush();
+
+      for (let step = 0; step < 34; step++) {
+        const action = rng.int(100);
+        if (!mounted) {
+          // Settle a pending request while unmounted, then remount.
+          if (pending.length > 0 && rng.bool(0.7)) {
+            const idx = rng.int(pending.length);
+            const [req] = pending.splice(idx, 1);
+            if (req.kind === "proj-get" || req.kind === "proj-put") {
+              req.resolve({ conversation_id: req.convId, project: expectedProj[req.convId], suggestions: [] });
+            } else {
+              req.resolve({ notes: `saved-${req.convId}`, notes_at: "2026-12-25T05:00:00Z" });
+            }
+            await flush();
+            hits.unmountSettledSafely += 1;
+          } else {
+            host = document.createElement("div");
+            document.body.appendChild(host);
+            root = createRoot(host);
+            mounted = true;
+            open = true;
+            epoch += 1;
+            closeCallsInEpoch = 0;
+            renderDialog();
+            await flush();
+          }
+          continue;
+        }
+
+        if (action < 16) {
+          // Switch conversation (often returning to previous -> ABA).
+          const nextConv = prevConv && rng.bool(0.45) ? prevConv : rng.pick(convs);
+          if (nextConv !== activeConv) {
+            if (nextConv === prevConv) hits.abaSwitch += 1;
+            prevConv = activeConv;
+            activeConv = nextConv;
+            open = true;
+            epoch += 1;
+            closeCallsInEpoch = 0;
+            renderDialog();
+            await flush();
+          }
+        } else if (action < 24) {
+          // Toggle open false -> true.
+          open = !open;
+          epoch += 1;
+          closeCallsInEpoch = 0;
+          renderDialog();
+          await flush();
+        } else if (action < 29) {
+          // Unmount while requests may be in flight.
+          act(() => root.unmount());
+          host.remove();
+          mounted = false;
+          epoch += 1;
+          closeCallsInEpoch = 0;
+        } else if (action < 46 && open) {
+          // Try double-clicking a project choice if loaded and not busy.
+          const btns = choices().filter((b) => !(b as HTMLButtonElement).disabled && b.getAttribute("aria-pressed") !== "true") as HTMLButtonElement[];
+          if (btns.length > 0) {
+            const before = pending.filter((p) => p.kind === "proj-put").length;
+            const target = rng.pick(btns);
+            act(() => {
+              target.click();
+              target.click();
+            });
+            const after = pending.filter((p) => p.kind === "proj-put").length;
+            expect(after - before).toBeLessThanOrEqual(1);
+            if (after - before === 1) hits.duplicateProjectSaveBlocked += 1;
+            await flush();
+          }
+        } else if (action < 68 && open) {
+          // Edit notes & try double-clicking Save Notes synchronously.
+          const ta = document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]");
+          const saveBtn = document.querySelector<HTMLButtonElement>("[data-conversation-notes-save]");
+          if (ta && !ta.disabled) {
+            const draftVal = `draft-${activeConv}-s${step}`;
+            await act(async () => setTextarea(ta, draftVal));
+            if (saveBtn && !saveBtn.disabled) {
+              const before = pending.filter((p) => p.kind === "notes-put").length;
+              act(() => {
+                saveBtn.click();
+                saveBtn.click();
+              });
+              const after = pending.filter((p) => p.kind === "notes-put").length;
+              expect(after - before).toBeLessThanOrEqual(1);
+              if (after - before === 1) hits.duplicateNotesSaveBlocked += 1;
+              await flush();
+            }
+          }
+        } else if (pending.length > 0) {
+          // Settle an arbitrary pending request (bias toward stale writes and active loads so both write starts and cross-scope settlements are heavily exercised).
+          const staleWrites = pending.map((p, i) => ({ p, i })).filter(({ p }) => p.convId !== activeConv && (p.kind === "proj-put" || p.kind === "notes-put"));
+          const activeGets = pending.map((p, i) => ({ p, i })).filter(({ p }) => p.convId === activeConv && (p.kind === "proj-get" || p.kind === "notes-get"));
+          let idx: number;
+          if (staleWrites.length > 0 && rng.bool(0.5)) {
+            idx = rng.pick(staleWrites).i;
+          } else if (activeGets.length > 0 && rng.bool(0.65)) {
+            idx = rng.pick(activeGets).i;
+          } else {
+            idx = rng.int(pending.length);
+          }
+          const [req] = pending.splice(idx, 1);
+          const isStale = !open || req.convId !== activeConv || req.epoch !== epoch;
+          const fail = rng.bool(0.3);
+          const closesBefore = closeCallsInEpoch;
+          if (fail) {
+            if (req.kind === "notes-put" && rng.bool(0.5)) {
+              req.reject(new ApiError(409, "conflict", { code: "notes_changed", notes: `conflict-${req.convId}`, notes_at: "2026-12-25T09:00:00Z" }));
+            } else {
+              req.reject(new ApiError(500, `boom-${req.convId}`, {}));
+            }
+          } else if (req.kind === "proj-get") {
+            req.resolve({ conversation_id: req.convId, project: expectedProj[req.convId], suggestions: [] });
+          } else if (req.kind === "proj-put") {
+            const proj = String(req.json?.project ?? "");
+            req.resolve({ conversation_id: req.convId, project: proj, suggestions: [] });
+          } else if (req.kind === "notes-get") {
+            req.resolve({ notes: `base-${req.convId}`, notes_at: "2026-12-25T01:00:00Z" });
+          } else {
+            req.resolve({ notes: `saved-${req.convId}`, notes_at: "2026-12-25T02:00:00Z" });
+          }
+          await flush();
+
+          if (isStale) {
+            // A stale settlement must never trigger onClose or leak another conversation's error/conflict into the active dialog.
+            expect(closeCallsInEpoch).toBe(closesBefore);
+            if (req.convId !== activeConv && open) {
+              const errEl = document.querySelector("[data-conversation-notes-error]");
+              if (errEl) expect(errEl.textContent).not.toContain(`boom-${req.convId}`);
+              const ta = document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]");
+              if (ta && !ta.value.startsWith(`draft-${activeConv}`) && ta.value !== "") {
+                expect(ta.value).not.toContain(req.convId);
+              }
+            }
+            if (req.kind === "proj-get" && req.convId !== activeConv) hits.crossConvProjectLoadDropped += 1;
+            if (req.kind === "proj-put" && req.convId !== activeConv) hits.crossConvProjectWriteDropped += 1;
+            if (req.kind === "notes-put" && req.convId !== activeConv) hits.crossConvNotesWriteDropped += 1;
+          }
+        }
+      }
+
+      if (!mounted) {
+        host = document.createElement("div");
+        document.body.appendChild(host);
+        root = createRoot(host);
+      } else {
+        act(() => root.unmount());
+        host.remove();
+        host = document.createElement("div");
+        document.body.appendChild(host);
+        root = createRoot(host);
+      }
+    }
+
+    // Anti-vacuity assertions: ensure every concurrency hazard class was genuinely exercised.
+    expect(hits.duplicateProjectSaveBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.duplicateNotesSaveBlocked).toBeGreaterThanOrEqual(4);
+    expect(hits.crossConvProjectLoadDropped).toBeGreaterThanOrEqual(3);
+    expect(hits.crossConvProjectWriteDropped).toBeGreaterThanOrEqual(2);
+    expect(hits.crossConvNotesWriteDropped).toBeGreaterThanOrEqual(2);
+    expect(hits.abaSwitch).toBeGreaterThanOrEqual(4);
+    expect(hits.unmountSettledSafely).toBeGreaterThanOrEqual(3);
   });
 });

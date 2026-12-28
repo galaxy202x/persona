@@ -1,10 +1,13 @@
 package openaispeech
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -204,6 +207,273 @@ func TestSettingsCheckAndStatusPage(t *testing.T) {
 		checkRes, ok := rpcRes.(wire.SettingsCheckResult)
 		if !ok || !checkRes.Ok {
 			t.Fatalf("rpc check result=%+v", rpcRes)
+		}
+	})
+}
+
+func TestMidflightCancelPreservesStatusBoardAndCooldown(t *testing.T) {
+	t.Run("statusAction cancel preserves healthy board and rolls back cooldown", func(t *testing.T) {
+		origInterval := testInterval
+		testInterval = time.Hour
+		t.Cleanup(func() { testInterval = origInterval })
+
+		entered := make(chan struct{})
+		var enterOnce sync.Once
+		release := make(chan struct{})
+
+		var mu sync.Mutex
+		block := true
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			shouldBlock := block
+			mu.Unlock()
+			if shouldBlock {
+				enterOnce.Do(func() { close(entered) })
+				select {
+				case <-r.Context().Done():
+					return
+				case <-release:
+				}
+			}
+			if r.URL.Path == "/v1/audio/transcriptions" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"text":""}`))
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write([]byte{1, 2, 3, 4})
+		}))
+		defer srv.Close()
+		defer close(release)
+
+		dataDir := t.TempDir()
+		form := settingsForm{STTURL: srv.URL + "/v1"}
+		pl := newPlugin(form, "", "en", nil)
+		pl.client = srv.Client()
+		fp := fingerprint("", form)
+		pl.board.load(dataDir, fp)
+		pl.board.put(fp, serviceASR, &serviceState{OK: true, Latency: 12, Source: sourceUse})
+		pl.board.put(fp, serviceTTS, &serviceState{OK: true, Latency: 15, Source: sourceUse})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		type actionOutcome struct {
+			res *wire.ActionResult
+			err error
+		}
+		done := make(chan actionOutcome, 1)
+		go func() {
+			res, err := pl.statusAction(ctx, &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", Action: "test"}})
+			done <- actionOutcome{res: res, err: err}
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("probe did not reach upstream server")
+		}
+		cancel()
+
+		out := <-done
+		if !errors.Is(out.err, context.Canceled) || out.res != nil {
+			t.Fatalf("canceled statusAction = (%+v, %v), want (nil, context.Canceled)", out.res, out.err)
+		}
+		asr, tts := pl.board.get()
+		if asr == nil || !asr.OK || asr.Source != sourceUse || tts == nil || !tts.OK || tts.Source != sourceUse {
+			t.Fatalf("healthy board corrupted after cancel: asr=%+v tts=%+v", asr, tts)
+		}
+		var reloaded board
+		reloaded.load(dataDir, fp)
+		asrDisk, ttsDisk := reloaded.get()
+		if asrDisk == nil || !asrDisk.OK || asrDisk.Source != sourceUse || ttsDisk == nil || !ttsDisk.OK || ttsDisk.Source != sourceUse {
+			t.Fatalf("status.json corrupted after cancel: asr=%+v tts=%+v", asrDisk, ttsDisk)
+		}
+
+		// Cooldown must be rolled back so an immediate retry actually runs.
+		mu.Lock()
+		block = false
+		mu.Unlock()
+		retryRes, err := pl.statusAction(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", Action: "test"}})
+		if err != nil {
+			t.Fatalf("immediate retry after cancel failed: %v", err)
+		}
+		if pl.tests.Load() != 1 || retryRes.Toast == "" {
+			t.Fatalf("immediate retry was rate-limited after cancel: tests=%d toast=%q", pl.tests.Load(), retryRes.Toast)
+		}
+	})
+
+	t.Run("checkSettings cancel preserves active board on disk", func(t *testing.T) {
+		entered := make(chan struct{})
+		var enterOnce sync.Once
+		release := make(chan struct{})
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			enterOnce.Do(func() { close(entered) })
+			select {
+			case <-r.Context().Done():
+				return
+			case <-release:
+			}
+		}))
+		defer srv.Close()
+		defer close(release)
+
+		dataDir := t.TempDir()
+		form := settingsForm{STTURL: srv.URL + "/v1"}
+		pl := newPlugin(form, "", "en", nil)
+		fp := fingerprint("", form)
+		pl.board.load(dataDir, fp)
+		// ASR is healthy; TTS is untested so checkSettings probes TTS for the same fingerprint.
+		pl.board.put(fp, serviceASR, &serviceState{OK: true, Latency: 20, Source: sourceUse})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan wire.SettingsCheckResult, 1)
+		go func() {
+			done <- pl.checkSettings(ctx, form, "", srv.Client())
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("checkSettings probe did not reach upstream server")
+		}
+		cancel()
+		<-done
+
+		asr, tts := pl.board.get()
+		if asr == nil || !asr.OK || tts != nil {
+			t.Fatalf("board modified by canceled checkSettings: asr=%+v tts=%+v", asr, tts)
+		}
+		var reloaded board
+		reloaded.load(dataDir, fp)
+		asrDisk, ttsDisk := reloaded.get()
+		if asrDisk == nil || !asrDisk.OK || ttsDisk != nil {
+			t.Fatalf("status.json modified by canceled checkSettings: asr=%+v tts=%+v", asrDisk, ttsDisk)
+		}
+	})
+
+	t.Run("genuine upstream timeout still records failNetwork", func(t *testing.T) {
+		origMost := checkMost
+		checkMost = 80 * time.Millisecond
+		t.Cleanup(func() { checkMost = origMost })
+
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		defer srv.Close()
+		defer close(release)
+
+		dataDir := t.TempDir()
+		form := settingsForm{STTURL: srv.URL + "/v1"}
+		pl := newPlugin(form, "", "en", nil)
+		pl.client = srv.Client()
+		fp := fingerprint("", form)
+		pl.board.load(dataDir, fp)
+
+		res, err := pl.statusAction(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", Action: "test"}})
+		if err != nil || res == nil {
+			t.Fatalf("timeout statusAction = (%+v, %v), want non-nil view and nil err", res, err)
+		}
+		asr, tts := pl.board.get()
+		if asr == nil || asr.OK || asr.Kind != failNetwork || tts == nil || tts.OK || tts.Kind != failNetwork {
+			t.Fatalf("timeout did not record failNetwork: asr=%+v tts=%+v", asr, tts)
+		}
+	})
+}
+
+func TestCheckSettingsDoesNotCarryStaleStatusOntoChangedTarget(t *testing.T) {
+	t.Run("voice change while read_answers is off does not reuse old TTS status", func(t *testing.T) {
+		var ttsCalls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/audio/transcriptions" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"text":""}`))
+				return
+			}
+			ttsCalls++
+			if ttsCalls == 1 {
+				w.Header().Set("Content-Type", "audio/pcm")
+				_, _ = w.Write([]byte{1, 2, 3, 4})
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"unknown voice"}}`))
+		}))
+		defer srv.Close()
+
+		dataDir := t.TempDir()
+		initial := settingsForm{STTURL: srv.URL + "/v1", TTSVoice: "alloy"}
+		pl := newPlugin(initial, "", "en", nil)
+		pl.board.load(dataDir, fingerprint("", initial))
+		if res := pl.checkSettings(t.Context(), initial, "", srv.Client()); !res.Ok {
+			t.Fatalf("initial check failed: %+v", res)
+		}
+
+		// Save with a new voice while read_answers is off: ASR carries over, old TTS must not.
+		off := false
+		next := settingsForm{STTURL: srv.URL + "/v1", TTSVoice: "invalid-voice", ReadAnswers: &off}
+		if res := pl.checkSettings(t.Context(), next, "", srv.Client()); !res.Ok {
+			t.Fatalf("save with read_answers=false failed: %+v", res)
+		}
+
+		// Reload as the restarted plugin: ASR stays OK, untested new voice TTS must be nil.
+		reloaded := newPlugin(next, "", "en", nil)
+		reloaded.board.load(dataDir, fingerprint("", next))
+		asr, tts := reloaded.board.get()
+		if asr == nil || !asr.OK {
+			t.Fatalf("expected ASR OK to carry over, got %+v", asr)
+		}
+		if tts != nil {
+			t.Fatalf("old voice TTS status leaked onto changed voice while read_answers=false: %+v", tts)
+		}
+
+		// Re-enabling read_answers must probe the new voice and catch the server error.
+		on := true
+		reEnabled := settingsForm{STTURL: srv.URL + "/v1", TTSVoice: "invalid-voice", ReadAnswers: &on}
+		if res := reloaded.checkSettings(t.Context(), reEnabled, "", srv.Client()); res.Ok {
+			t.Fatalf("re-enabling read_answers skipped probing the changed voice: %+v", res)
+		}
+		if ttsCalls != 2 {
+			t.Fatalf("ttsCalls = %d, want 2", ttsCalls)
+		}
+	})
+
+	t.Run("clearing stt_url does not carry old ASR status onto TTS-only config", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/audio/transcriptions" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"text":""}`))
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			_, _ = w.Write([]byte{1, 2, 3, 4})
+		}))
+		defer srv.Close()
+
+		dataDir := t.TempDir()
+		initial := settingsForm{STTURL: srv.URL + "/v1", TTSURL: srv.URL + "/v1/audio/speech"}
+		pl := newPlugin(initial, "", "en", nil)
+		pl.board.load(dataDir, fingerprint("", initial))
+		if res := pl.checkSettings(t.Context(), initial, "", srv.Client()); !res.Ok {
+			t.Fatalf("initial check failed: %+v", res)
+		}
+
+		ttsOnly := settingsForm{TTSURL: srv.URL + "/v1/audio/speech"}
+		if res := pl.checkSettings(t.Context(), ttsOnly, "", srv.Client()); !res.Ok {
+			t.Fatalf("TTS-only check failed: %+v", res)
+		}
+
+		var reloaded board
+		reloaded.load(dataDir, fingerprint("", ttsOnly))
+		asr, tts := reloaded.get()
+		if asr != nil {
+			t.Fatalf("cleared stt_url carried stale ASR status onto TTS-only config: %+v", asr)
+		}
+		if tts == nil || !tts.OK {
+			t.Fatalf("expected unchanged TTS status to carry over, got %+v", tts)
 		}
 	})
 }

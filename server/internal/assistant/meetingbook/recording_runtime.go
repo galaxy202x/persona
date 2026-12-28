@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -82,13 +84,17 @@ func LoadWriterSetting(ctx context.Context, store WriterSettingReader) (WriterSe
 }
 
 // NewConfiguredRecordingRuntime reads the Manager selection and verifies any persisted directory identity before the
-// caller constructs a legacy Layer or starts a candidate. A disabled build never reads the selection.
-func NewConfiguredRecordingRuntime(ctx context.Context, enabled bool, store WriterSettingReader, ports *Ports) (*RecordingRuntime, error) {
-	if !enabled {
-		return NewRecordingRuntime(false, WriterLegacy, ports), nil
+// caller constructs a legacy Layer or starts a candidate. With the module off it never reads the selection. compiled is
+// RecordingCompiled in production.
+func NewConfiguredRecordingRuntime(ctx context.Context, on, compiled bool, store WriterSettingReader, ports *Ports) (*RecordingRuntime, error) {
+	if !on {
+		runtime := NewRecordingRuntime(false, WriterLegacy, ports)
+		runtime.compiled = compiled
+		return runtime, nil
 	}
 	setting, err := LoadWriterSetting(ctx, store)
 	runtime := NewRecordingRuntime(true, setting.Mode, ports)
+	runtime.compiled = compiled
 	if err != nil {
 		runtime.FailSelection(err)
 		return runtime, err
@@ -107,7 +113,9 @@ type RecordingRuntime struct {
 	mu      sync.Mutex
 	trialMu sync.Mutex
 
-	enabled           bool
+	on                bool        // the module was on when the manager started
+	compiled          bool        // this build has the built-in program
+	packaged          atomic.Bool // the official package is installed and on (SetPackaged)
 	selected          WriterMode
 	selectErr         error
 	ports             *Ports
@@ -127,8 +135,9 @@ type RecordingRuntime struct {
 	idle              chan struct{}
 }
 
+// NewRecordingRuntime is the runtime of a build with the built-in program.
 func NewRecordingRuntime(enabled bool, selected WriterMode, ports *Ports) *RecordingRuntime {
-	r := &RecordingRuntime{enabled: enabled, selected: selected, ports: ports}
+	r := &RecordingRuntime{on: enabled, compiled: true, selected: selected, ports: ports}
 	if !enabled {
 		r.selected = WriterLegacy
 		return r
@@ -143,7 +152,35 @@ func NewRecordingRuntime(enabled bool, selected WriterMode, ports *Ports) *Recor
 	return r
 }
 
-func (r *RecordingRuntime) Enabled() bool { return r != nil && r.enabled }
+// RecordingCompiled reports whether this build has the built-in recording program.
+func RecordingCompiled() bool {
+	_, compiled := builtinext.LookupProgram("recording")
+	return compiled
+}
+
+// recordingSupplied is the one rule for whether recording is present: the module is on, and the built-in program or the
+// official package supplies it.
+func recordingSupplied(on, compiled, packaged bool) bool { return on && (compiled || packaged) }
+
+// Enabled reports whether recording is present now. A build without the built-in program learns it from SetPackaged,
+// after the assistant started: ask when it is needed and never keep the answer.
+func (r *RecordingRuntime) Enabled() bool {
+	return r != nil && recordingSupplied(r.on, r.compiled, r.packaged.Load())
+}
+
+// ModuleOn reports whether the module was on when the manager started, whoever supplies it.
+func (r *RecordingRuntime) ModuleOn() bool { return r != nil && r.on }
+
+// Compiled reports whether the built-in program could supply recording.
+func (r *RecordingRuntime) Compiled() bool { return r != nil && r.compiled }
+
+// SetPackaged tells whether the recording slot holds the complete official package, switched on. Only the extension
+// manager, which owns the slot, calls it.
+func (r *RecordingRuntime) SetPackaged(packaged bool) {
+	if r != nil {
+		r.packaged.Store(packaged)
+	}
+}
 
 func (r *RecordingRuntime) Selected() WriterMode {
 	if r == nil {
@@ -164,7 +201,7 @@ func (r *RecordingRuntime) SelectionError() error {
 // RoutesControlled reports that native legacy handlers must not serve recording business routes: either the
 // candidate owns them, or startup selection/directory verification failed and every writer stays closed.
 func (r *RecordingRuntime) RoutesControlled() bool {
-	if r == nil || !r.enabled {
+	if !r.Enabled() {
 		return false
 	}
 	r.mu.Lock()
@@ -303,7 +340,7 @@ func (r *RecordingRuntime) RecordingConnectionIDs(ctx context.Context) (map[stri
 }
 
 func (r *RecordingRuntime) Ready() bool {
-	if r == nil || !r.enabled {
+	if !r.Enabled() {
 		return false
 	}
 	r.mu.Lock()
@@ -314,7 +351,7 @@ func (r *RecordingRuntime) Ready() bool {
 // Enter admits one production write/stream. The returned release is idempotent. Freeze and the admission increment
 // are serialized by r.mu, closing the check-then-freeze race.
 func (r *RecordingRuntime) Enter(ctx context.Context) (func(), error) {
-	if r == nil || !r.enabled || r.selectErr != nil {
+	if !r.Enabled() || r.selectErr != nil {
 		return nil, ErrRecordingWriterUnavailable
 	}
 	if err := ctx.Err(); err != nil {
@@ -351,7 +388,7 @@ func (r *RecordingRuntime) Enter(ctx context.Context) (func(), error) {
 }
 
 func (r *RecordingRuntime) Freeze(ctx context.Context) error {
-	if r == nil || !r.enabled {
+	if !r.Enabled() {
 		return ErrRecordingWriterUnavailable
 	}
 	if err := ctx.Err(); err != nil {
@@ -448,7 +485,7 @@ func (r *RecordingRuntime) Revoke(ctx context.Context) error {
 }
 
 func (r *RecordingRuntime) Capture() recordingwire.Capture {
-	if r == nil {
+	if !r.Enabled() {
 		return nil
 	}
 	r.mu.Lock()

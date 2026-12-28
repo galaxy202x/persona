@@ -74,7 +74,7 @@ beforeEach(() => {
     const path = String(input);
     calls.push(path);
     callHeaders.push({ path, manager: new Headers(init?.headers).get(MANAGER_HEADER) });
-    if (down) return Promise.resolve(json({ error: "hub unreachable" }, 502));
+    if (down) return Promise.resolve(json({ code: "internal", error: "hub unreachable" }, 502));
     if (path.startsWith("/api/v1/assistant/notifications") && notificationsReply) return Promise.resolve(notificationsReply());
     if (path.startsWith(`/api/v1/assistant/tasks/${task.id}/skip-next`)) {
       skipCalls.push({
@@ -215,7 +215,7 @@ describe("routine run history loading", () => {
   });
 
   it("shows successful history independently of a failed task request", async () => {
-    tasksReply = () => json({ error: "tasks unavailable" }, 500);
+    tasksReply = () => json({ code: "internal", error: "tasks unavailable" }, 500);
     runsReply = () => json({ runs: [run] });
     await render();
 

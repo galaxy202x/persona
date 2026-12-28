@@ -83,6 +83,17 @@ func HasStructuredAuthChallenge(ix Interaction) bool {
 // AutonomousApprovalEligible reports whether ix satisfies hard physical-security and
 // privacy boundaries required before an autonomous manager-attributed Allow may apply.
 func AutonomousApprovalEligible(ix Interaction) bool {
+	return autonomousApprovalEligible(ix, false)
+}
+
+// AutonomousApprovalEligibleWithUserSender mirrors AutonomousApprovalEligible and, when allowUserSender
+// is true (the owner explicitly turned assistant.outbound_user_confirm off), permits a unique enabled
+// personal ("user") SenderOption on message_send while keeping every other hard boundary intact.
+func AutonomousApprovalEligibleWithUserSender(ix Interaction, allowUserSender bool) bool {
+	return autonomousApprovalEligible(ix, allowUserSender)
+}
+
+func autonomousApprovalEligible(ix Interaction, allowUserSender bool) bool {
 	if ix.Kind != IxPermission || ix.Secret || ix.Private || len(ix.Fields) > 0 || ix.Elicitation != nil ||
 		ix.OwnerProposal || ix.DecisionClass == DecisionInPerson || ix.HasVoiceLintHardBlocks() {
 		return false
@@ -111,7 +122,8 @@ func AutonomousApprovalEligible(ix Interaction) bool {
 				matched = &ix.SenderOptions[i]
 			}
 		}
-		if matches != 1 || matched.Disabled || matched.Identity != OutboundIdentityBot || IsBotInviteSenderKey(matched.Key) {
+		identityOK := matched != nil && (matched.Identity == OutboundIdentityBot || (allowUserSender && matched.Identity == OutboundIdentityUser))
+		if matches != 1 || matched.Disabled || !identityOK || IsBotInviteSenderKey(matched.Key) {
 			return false
 		}
 	}
@@ -123,7 +135,14 @@ func AutonomousApprovalEligible(ix Interaction) bool {
 // waives physical secret forms, elicitations, Private cards, OwnerProposal, or
 // DecisionInPerson, and never alters UserAllowed's owner-only contract.
 func AutonomousAllowed(ix Interaction, r Resolution, now time.Time) bool {
-	if !AutonomousApprovalEligible(ix) {
+	return AutonomousAllowedWithUserSender(ix, r, now, false)
+}
+
+// AutonomousAllowedWithUserSender mirrors AutonomousAllowed and, when allowUserSender is true
+// (the owner explicitly turned assistant.outbound_user_confirm off), allows a verified enabled
+// personal ("user") sender option while preserving every other hard boundary.
+func AutonomousAllowedWithUserSender(ix Interaction, r Resolution, now time.Time, allowUserSender bool) bool {
+	if !autonomousApprovalEligible(ix, allowUserSender) {
 		return false
 	}
 	if IsBotInviteSenderKey(ix.DefaultSender) || IsBotInviteSenderKey(r.SelectedSender) {

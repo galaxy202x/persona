@@ -78,7 +78,7 @@ func okrApplyFreshness(state *okrwire.SeriesState, authorized bool, now time.Tim
 // okrWindowSummaries aggregates the complete reconciled ledger, not the capped recent_entries list. Timed windows
 // use each interval's ending measurement time. If any interval lacks that timestamp, timed windows are explicitly
 // unavailable rather than presenting an event-count tail as a time range.
-func okrWindowSummaries(entries []okrwire.AttributionEntry, lastMeasuredAt time.Time, now time.Time) (bool, []okrwire.WindowSummary) {
+func okrWindowSummaries(entries []okrwire.TrendEntry, lastMeasuredAt time.Time, now time.Time) (bool, []okrwire.WindowSummary) {
 	hasTimestamps := !lastMeasuredAt.IsZero()
 	for _, entry := range entries {
 		if entry.ToMeasuredAt.IsZero() {
@@ -96,32 +96,24 @@ func okrWindowSummaries(entries []okrwire.AttributionEntry, lastMeasuredAt time.
 		}
 		if hasTimestamps {
 			cutoff := now.Add(-candidate.duration)
-			okrAccumulateWindow(&summary, entries, func(entry okrwire.AttributionEntry) bool {
+			okrAccumulateWindow(&summary, entries, func(entry okrwire.TrendEntry) bool {
 				return !entry.ToMeasuredAt.Before(cutoff)
 			})
 		}
 		summaries = append(summaries, summary)
 	}
 	all := okrwire.WindowSummary{Window: "all", Available: true, HasTimestamps: hasTimestamps}
-	okrAccumulateWindow(&all, entries, func(okrwire.AttributionEntry) bool { return true })
+	okrAccumulateWindow(&all, entries, func(okrwire.TrendEntry) bool { return true })
 	summaries = append(summaries, all)
 	return hasTimestamps, summaries
 }
 
-func okrAccumulateWindow(summary *okrwire.WindowSummary, entries []okrwire.AttributionEntry, include func(okrwire.AttributionEntry) bool) {
+func okrAccumulateWindow(summary *okrwire.WindowSummary, entries []okrwire.TrendEntry, include func(okrwire.TrendEntry) bool) {
 	for _, entry := range entries {
 		if !include(entry) {
 			continue
 		}
 		summary.NetChange += entry.Delta
 		summary.EventCount++
-		switch entry.State {
-		case okrwire.StateVerifiedSelf:
-			summary.VerifiedSelf += entry.Delta
-		case okrwire.StateVerifiedExternal:
-			summary.VerifiedExternal += entry.Delta
-		default:
-			summary.Unverified += entry.Delta
-		}
 	}
 }

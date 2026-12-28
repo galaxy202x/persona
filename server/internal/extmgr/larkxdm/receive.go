@@ -310,6 +310,32 @@ func (s *Service) outcome(messageID string) string {
 	return ""
 }
 
+// rememberSource binds a newly reserved request to the channel contribution it was verified on.
+func (s *Service) rememberSource(messageID, channelID string) {
+	if channelID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req, ok := s.seen[messageID]; ok {
+		req.channel = channelID
+		s.seen[messageID] = req
+	}
+}
+
+// RequestSource returns the verified channel for an admitted request, so later
+// audit and reply callbacks use the same source. Unknown requests (for example
+// after a process restart) report false rather than guessing a name.
+func (s *Service) RequestSource(messageID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	req, ok := s.seen[messageID]
+	if !ok || req.channel == "" {
+		return "", false
+	}
+	return req.channel, true
+}
+
 // MarkAdmitted records that the assistant accepted the request. A later transport retry then receives the same
 // positive acknowledgement without starting another turn.
 func (s *Service) MarkAdmitted(messageID string) {
@@ -375,8 +401,8 @@ func (m message) refused() error {
 }
 
 // Receive handles one plugin channel.receive only after the manager's own policy admits it. It never issues an owner
-// action and never calls the ordinary channels.receive path.
-func (s *Service) Receive(ctx context.Context, h Host, raw json.RawMessage) (bool, error) {
+// action and never calls the ordinary channels.receive path. channelID is the verified contribution the call arrived on.
+func (s *Service) Receive(ctx context.Context, h Host, channelID string, raw json.RawMessage) (bool, error) {
 	var m message
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return true, err
@@ -392,6 +418,7 @@ func (s *Service) Receive(ctx context.Context, h Host, raw json.RawMessage) (boo
 	now := time.Now().UTC()
 	switch why := s.Take(key, m.ID, now, cfg.hourly, cfg.daily); why {
 	case "":
+		s.rememberSource(m.ID, channelID)
 	case "busy":
 		h.Audit("refused", guestBusy, map[string]any{"chat_id": m.ChatID, "request_id": m.ID})
 		return true, &rpc.Error{Code: assistantwire.CodeGuestBusy, Message: "another visitor request is being handed over"}

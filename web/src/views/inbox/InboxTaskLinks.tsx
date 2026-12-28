@@ -92,7 +92,7 @@ function DefaultInboxTaskLinks(props: InboxTaskLinksProps) {
   const knownDefault = useKnownDefault();
   const itemScope = useInboxWorkScope()(props.item.manager);
   const scope = props.scope ?? itemScope;
-  const projected = scope.tasksKernel && hasInboxWorkProjection(props.item, scope);
+  const projected = scope.coreTasks && hasInboxWorkProjection(props.item, scope);
   const storedTodos = useStore((s) => projected || props.todos !== undefined ? undefined : s.todos);
   const todos = props.todos ?? storedTodos ?? [];
   const fallback = props.defaultManager ?? knownDefault;
@@ -127,7 +127,7 @@ interface WorkLink {
   task?: InboxLinkedTask;
 }
 
-function legacyLinks(item: InboxItem, todos: Todo[], defaultManager: string, tasksKernel?: boolean): WorkLink[] {
+function legacyLinks(item: InboxItem, todos: Todo[], defaultManager: string, coreTasks?: boolean): WorkLink[] {
   const id = item.agent?.todo_id;
   const fwd = item.todo_forward;
   const linked = todos.filter((x) => (x.manager ?? defaultManager) === (item.manager ?? defaultManager) && (x.inbox_item === item.id || x.id === id || (fwd && x.id === fwd.todo_id)));
@@ -136,7 +136,7 @@ function legacyLinks(item: InboxItem, todos: Todo[], defaultManager: string, tas
   if (fwd?.todo_id && !tasks.some((x) => x.id === fwd.todo_id)) tasks.push({ id: fwd.todo_id });
   return tasks.map(({ id: taskID, todo }) => ({
     id: taskID,
-    kind: tasksKernel && explicitTodoItemType(todo?.item_type) === "personal" ? "personal" : "task",
+    kind: coreTasks && explicitTodoItemType(todo?.item_type) === "personal" ? "personal" : "task",
     title: todo?.title || (fwd?.todo_id === taskID ? fwd.todo_title : undefined) || taskID,
     todo,
   }));
@@ -314,10 +314,10 @@ function InboxTaskLinksView({ item, todos, defaultManager, resolveHref, onRouteC
     ...projectedTasks.filter((task) => !isSuggestedTaskLink(task)),
     ...projectedTasks.filter((task) => isSuggestedTaskLink(task)),
   ];
-  const links: WorkLink[] = scope?.tasksKernel && hasInboxWorkProjection(item, scope) ? [
+  const links: WorkLink[] = scope?.coreTasks && hasInboxWorkProjection(item, scope) ? [
     ...orderedTasks.map((task): WorkLink => ({ id: task.id, kind: "task", title: task.title, task })),
     ...(item.linked_personal_todos ?? []).map((todo): WorkLink => ({ id: todo.id, kind: "personal", title: todo.title })),
-  ] : legacyLinks(item, todos, defaultManager, scope?.tasksKernel);
+  ] : legacyLinks(item, todos, defaultManager, scope?.coreTasks);
   if (!links.length && !fwd) return null;
 
   const manager = scope?.manager || item.manager || defaultManager;
@@ -420,7 +420,7 @@ function InboxTaskLinksView({ item, todos, defaultManager, resolveHref, onRouteC
         const suggested = Boolean(task && isSuggestedTaskLink(task));
         const label = suggested
           ? undefined
-          : t(kind === "personal" ? "inbox-inboxdetail.linked_personal_todo" : scope?.tasksKernel ? "inbox-inboxdetail.linked_task" : "inbox-inboxdetail.legacy_linked_task");
+          : t(kind === "personal" ? "inbox-inboxdetail.linked_personal_todo" : scope?.coreTasks ? "inbox-inboxdetail.linked_task" : "inbox-inboxdetail.legacy_linked_task");
         const content = <>
             <Icon name="todo" size={13} />{label && <span className="shrink-0">{label}</span>}
             <span className="truncate">{title}</span>

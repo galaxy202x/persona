@@ -375,3 +375,34 @@ func TestComputerLocaleLCUPresentationAndAnswers(t *testing.T) {
 		t.Fatal("canonical parser card mutated")
 	}
 }
+
+func TestComputerLocaleLCUHighRiskCaseAndWhitespace(t *testing.T) {
+	sourceHigh := i18n.T(i18n.ZhHans, "hub-computer.lcu_high_risk")
+	for _, risk := range []string{"HIGH", " high ", "\tHigh\n"} {
+		raw := json.RawMessage(`{"mode":"form","message":"Original runtime message","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"computer-use","tool_params":{"app":"com.example.app"},"tool_params_display":[{"name":"app","value":"Example App"}],"persist":["always","session"],"riskLevel":` + mustJSONString(t, risk) + `,"warningSubtitle":"Original runtime warning"}}`)
+		original := lcuconfirm.Card(raw)
+		for _, lang := range []i18n.Lang{i18n.En, i18n.Ja} {
+			ix, _ := computerElicitPresentation(lang, raw, original)
+			wantHigh := i18n.T(lang, "hub-computer.lcu_high_risk")
+			wantApp := i18n.T(lang, "hub-computer.lcu_app", i18n.Args{"app": "Example App"})
+			if !strings.HasPrefix(ix.Summary, wantHigh+"\n") {
+				t.Fatalf("risk=%q lang=%s: summary %q does not start with localized high risk %q", risk, lang, ix.Summary, wantHigh)
+			}
+			if strings.Contains(ix.Summary, sourceHigh) {
+				t.Fatalf("risk=%q lang=%s: summary %q still contains raw source high risk %q", risk, lang, ix.Summary, sourceHigh)
+			}
+			if !strings.Contains(ix.Summary, wantApp) {
+				t.Fatalf("risk=%q lang=%s: summary %q missing localized app prompt %q", risk, lang, ix.Summary, wantApp)
+			}
+		}
+	}
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

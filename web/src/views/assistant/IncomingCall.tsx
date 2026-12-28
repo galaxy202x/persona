@@ -51,9 +51,24 @@ export function IncomingCall({ id, onGone, onFallback }: { id: string; onGone: (
   const [phase, setPhase] = useState<Phase>("ringing");
   const gone = useRef(onGone);
   gone.current = onGone;
+  const mountedRef = useRef(true);
+  const callEpochRef = useRef(0);
+  const settlingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      callEpochRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
+    callEpochRef.current += 1;
+    settlingRef.current = false;
+    setCall(null);
+    setPhase("ringing");
     api<IncomingCallView>(`/assistant/calls/${encodeURIComponent(id)}`).then(
       (c) => live && (c.state === "ringing" ? setCall(c) : gone.current()),
       () => live && gone.current(),
@@ -67,8 +82,12 @@ export function IncomingCall({ id, onGone, onFallback }: { id: string; onGone: (
     () =>
       onHubEvent("urgent_call", (m) => {
         if (m.id !== id || m.state === "ringing") return;
-        if (m.state === "answered") setPhase((p) => (p === "answering" ? p : "elsewhere"));
-        else gone.current();
+        if (m.state === "answered") {
+          setPhase((p) => (p === "answering" ? p : "elsewhere"));
+        } else {
+          callEpochRef.current += 1;
+          gone.current();
+        }
       }),
     [id],
   );
@@ -110,39 +129,51 @@ export function IncomingCall({ id, onGone, onFallback }: { id: string; onGone: (
 
   const report = (state: "answered" | "declined") => api(`/assistant/calls/${encodeURIComponent(id)}/state`, { method: "POST", json: { state } });
   const answer = async () => {
+    if (settlingRef.current) return;
+    const epoch = callEpochRef.current;
+    const answeredCall = call;
+    settlingRef.current = true;
     setPhase("answering");
     try {
       await report("answered");
     } catch (e) {
-      setPhase(e instanceof ApiError && e.status === 409 ? "elsewhere" : "ringing");
+      if (!mountedRef.current || callEpochRef.current !== epoch) return;
+      const elsewhere = e instanceof ApiError && e.status === 409;
+      if (!elsewhere) settlingRef.current = false;
+      setPhase(elsewhere ? "elsewhere" : "ringing");
       return;
     }
+    if (!mountedRef.current || callEpochRef.current !== epoch) return;
     // a module that takes this kind of call goes on with it on its own page (the weekly review's meeting walks the
     // review, #19127); else the call is the conversation's, with a voice call
-    const taken = await takeAnsweredCall({ id: call.id, kind: call.kind || "urgent", machineId: call.machine_id, conversationId: call.conversation_id, info: call as unknown as Record<string, unknown> });
+    const taken = await takeAnsweredCall({ id: answeredCall.id, kind: answeredCall.kind || "urgent", machineId: answeredCall.machine_id, conversationId: answeredCall.conversation_id, info: answeredCall as unknown as Record<string, unknown> });
+    if (!mountedRef.current || callEpochRef.current !== epoch) return;
     if (taken) {
       gone.current();
       return;
     }
     const s = getState();
-    if (call.machine_id && call.conversation_id) {
-      const fallbackAfterMs = call.context_packet?.fallback_after_ms ?? DEFAULT_REALTIME_FALLBACK_MS;
+    if (answeredCall.machine_id && answeredCall.conversation_id) {
+      const fallbackAfterMs = answeredCall.context_packet?.fallback_after_ms ?? DEFAULT_REALTIME_FALLBACK_MS;
       // Start the 2 s fallback deadline immediately at answer time through the reusable outbound block (M6).
       void launchOutboundCall({
-        callID: call.id,
-        machineID: call.machine_id,
-        conversationID: call.conversation_id,
-        contextPacket: call.context_packet,
+        callID: answeredCall.id,
+        machineID: answeredCall.machine_id,
+        conversationID: answeredCall.conversation_id,
+        contextPacket: answeredCall.context_packet,
         timeoutMs: fallbackAfterMs,
         requestRealtime: (mid, sid, outbound) => requestVoiceCall(mid, sid, undefined, outbound),
       }).then((mode) => {
-        if (mode === "walkie_talkie") onFallback?.(call);
+        if (mode === "walkie_talkie") onFallback?.(answeredCall);
       });
-      navigate(conversationRoute(call.machine_id, call.conversation_id, s.sessions, s.assistant));
+      navigate(conversationRoute(answeredCall.machine_id, answeredCall.conversation_id, s.sessions, s.assistant));
     }
     gone.current();
   };
   const decline = () => {
+    if (settlingRef.current) return;
+    settlingRef.current = true;
+    callEpochRef.current += 1;
     void report("declined").catch(() => {});
     gone.current();
   };

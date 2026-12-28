@@ -3,12 +3,11 @@ package node
 import (
 	"context"
 	"errors"
-	"strings"
-	"sync"
 	"time"
-	"unicode"
 
+	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude/inputbox"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 )
 
@@ -46,7 +45,8 @@ var (
 	boxWait   = 2 * time.Second        // how long a key may take to show in the box
 )
 
-// boxProbeHost is a host that reads screens without colors but can pin one terminal for the probe (orcaHost).
+// boxProbeHost is a host that can pin one terminal for the probe: orcaHost, whose screens have no colors, and herdrHost,
+// for a message into a box whose colors cannot be read or say nothing (holdsSuggestion).
 type boxProbeHost interface {
 	PinBox(ctx context.Context, pane host.PaneRef) (pinnedBox, error)
 }
@@ -131,7 +131,7 @@ func probeBox(ctx context.Context, b pinnedBox, before string) (v boxVerdict, wh
 		return boxUnclear(), "the box did not show the sentinel"
 	case after == boxSentinel:
 		v = boxSuggestion()
-	case sentinelAdded(before, after):
+	case inputbox.Added(before, after, boxSentinel):
 		v = boxDraft()
 	default:
 		return boxUnclear(), "the box changed another way"
@@ -149,25 +149,13 @@ func probeBox(ctx context.Context, b pinnedBox, before string) (v boxVerdict, wh
 	return boxUnclear(), "the box is not as before after the backspace"
 }
 
-// sentinelAdded: after is before with the sentinel typed in at one place. Orca's draft drops the box's trailing
-// spaces, which come back in front of a sentinel typed after them.
-func sentinelAdded(before, after string) bool {
-	trim := func(s string) string { return strings.TrimRightFunc(s, unicode.IsSpace) }
-	for i := 0; i+len(boxSentinel) <= len(after); i++ {
-		if strings.HasPrefix(after[i:], boxSentinel) && trim(after[:i]+after[i+len(boxSentinel):]) == trim(before) {
-			return true
-		}
-	}
-	return false
-}
-
 // Clearing a probed draft (#19340): a send whose user saw a draft refused and chose "clear and send" (clear_draft)
 // names the draft it may clear. Checked on an isolated Orca 1.4.284 with Claude Code 2.1.331, docs/integrations/orca.md
 // "The box probe (#17042)": ctrl+k then ctrl+u (herdr's clear, screen.ClearKeys) empty a draft that fills one row of
 // the box wherever the cursor is in it (in vim mode's INSERT state too), and Claude's suggestion comes back; over the
 // suggestion alone they change nothing on the screen; a draft of several rows (pasted lines, or one long line wrapped)
 // loses only the cursor's row. Orca's draft puts each row of the box on a line of its own, a wrapped line's rows too, so
-// a draft of one line is one row (boxOneRow): only such a draft is offered for clearing, and cleared.
+// a draft of one line is one row (inputbox.OneRow): only such a draft is offered for clearing, and cleared.
 
 // boxClearKeys are ctrl+k (the row after the cursor) and ctrl+u (the row before it), as a terminal sends them.
 var boxClearKeys = []string{"\x0b", "\x15"}
@@ -178,15 +166,12 @@ var (
 	boxSettle = 150 * time.Millisecond // how long the box must read the same after the clear before it is judged
 )
 
-// boxOneRow: the box's text (Orca's, tuiPromptText) fills one row of Claude's box, so ctrl+k ctrl+u empty it whole.
-func boxOneRow(text string) bool { return text != "" && !strings.Contains(text, "\n") }
-
 // clearBox empties the box b shows draft in, for a send whose user chose to clear that draft, and confirms it: the
 // box is probed again (it must still show draft, and draft must be typed), cleared with ctrl+k ctrl+u, read until it
 // settles, and then must be empty or show only Claude's suggestion (probed once more). boxSuggestion: the box is free
 // (draft was the suggestion after all and nothing was cleared, or it was cleared). boxDraft: text is still typed in
 // the box (left). boxUnclear: it cannot tell (left: the box as last read); why says what stopped it, for the log.
-// Only a draft of one row may be handed in (boxOneRow): the clear empties no more than the cursor's row.
+// Only a draft of one row may be handed in (inputbox.OneRow): the clear empties no more than the cursor's row.
 func clearBox(ctx context.Context, b pinnedBox, draft string) (v boxVerdict, left, why string) {
 	switch v, why := probeBox(ctx, b, draft); v {
 	case boxSuggestion():
@@ -245,50 +230,6 @@ func settledBox(ctx context.Context, b pinnedBox, was string) (string, bool) {
 	}
 }
 
-// boxDraftMemory remembers, per pane, the last text the probe found typed, so a check of the same box again (a
-// retried change, a queued switch waiting on the box) refuses without typing into it once more. It never remembers a
-// suggestion: Tab turns the suggestion into typed text that reads the same.
-type boxDraftMemory struct {
-	mu    sync.Mutex
-	texts map[string]boxDraftSeen
-}
-
-type boxDraftSeen struct {
-	text string
-	at   time.Time
-}
-
-// boxDraftKeep is how long a draft found by the probe is taken as still there when the box shows the same text.
-const boxDraftKeep = 10 * time.Minute
-
-func (m *boxDraftMemory) seen(pane, text string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s, ok := m.texts[pane]
-	return ok && s.text == text && time.Since(s.at) < boxDraftKeep
-}
-
-func (m *boxDraftMemory) note(pane, text string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.texts == nil {
-		m.texts = map[string]boxDraftSeen{}
-	}
-	for p, s := range m.texts {
-		if time.Since(s.at) >= boxDraftKeep {
-			delete(m.texts, p)
-		}
-	}
-	m.texts[pane] = boxDraftSeen{text: text, at: time.Now()}
-}
-
-// forget drops what the memory holds for pane: its draft was cleared.
-func (m *boxDraftMemory) forget(pane string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.texts, pane)
-}
-
 // probeClaudeBox tells what the text in Claude's box on a plain screen is, before a message or a command is typed
 // into it. probed is false when the pane's host cannot probe (botmux, herdr-core: then any text counts as typed). err
 // is why the terminal could not be pinned for the probe (no agent in front, a permission dialog…; v is boxUnclear),
@@ -302,7 +243,7 @@ func (n *Node) probeClaudeBox(ctx context.Context, pane, text string) (v boxVerd
 	if !ok {
 		return boxDraft(), false, nil
 	}
-	if n.boxDrafts.seen(pane, text) {
+	if n.boxDrafts.Seen(pane, text) {
 		return boxDraft(), true, nil
 	}
 	b, err := p.PinBox(ctx, ref)
@@ -316,7 +257,7 @@ func (n *Node) probeClaudeBox(ctx context.Context, pane, text string) (v boxVerd
 	v, why := probeBox(ctx, b, text)
 	switch v {
 	case boxDraft():
-		n.boxDrafts.note(pane, text)
+		n.boxDrafts.Note(pane, text)
 	case boxUnclear():
 		// Never the box's text: only what stopped the probe.
 		n.logf("box probe in %s: cannot tell: %s", pane, why)
@@ -347,14 +288,56 @@ func (n *Node) clearClaudeBox(ctx context.Context, pane, draft string) (boxState
 	v, left, why := clearBox(ctx, b, draft)
 	switch v {
 	case boxSuggestion():
-		n.boxDrafts.forget(pane)
+		n.boxDrafts.Forget(pane)
 		n.logf("box clear in %s: the box is free", pane)
 		return boxState{}, nil
 	case boxDraft():
 		n.logf("box clear in %s: text is left in the box", pane)
-		n.boxDrafts.note(pane, left)
+		n.boxDrafts.Note(pane, left)
 		return boxState{text: left, draft: true}, nil
 	}
 	n.logf("box clear in %s: cannot tell: %s", pane, why)
 	return boxState{text: left, draft: true, unclear: true}, nil
+}
+
+// herdrBox is one herdr pane held for the box probe. No process fences the keys: the box has just been read twice.
+type herdrBox struct {
+	h    *herdrHost
+	pane host.PaneRef
+}
+
+func (h *herdrHost) PinBox(_ context.Context, pane host.PaneRef) (pinnedBox, error) {
+	return herdrBox{h: h, pane: pane}, nil
+}
+
+// Read is the visible screen, or its bottom rows, where the box is, when herdr cuts a bigger answer (bottomRead).
+func (b herdrBox) Read(ctx context.Context) (s string, err error) {
+	for _, lines := range []int{60, 24, 12} {
+		if s, err = b.h.Read(ctx, b.pane, host.ReadOpts{Source: "visible", Lines: lines}); !errors.Is(err, herdr.ErrTruncated) {
+			break
+		}
+	}
+	return s, err
+}
+
+func (b herdrBox) Type(ctx context.Context, text string) error {
+	return b.h.SendText(ctx, b.pane, text)
+}
+
+// holdsSuggestion asks the box itself whether the text it shows is Claude's suggestion, which a message typed over it
+// replaces (#46483): for a box whose colors cannot tell. False when the text is typed, or may be, and with nothing typed
+// for a check that is not a message's: one that retries in the background would type into a box its owner may be using.
+func (n *Node) holdsSuggestion(ctx context.Context, pane string, opts sendOpts) bool {
+	h, ref, _ := n.paneHost(pane)
+	p, ok := h.(boxProbeHost)
+	if !ok || opts.lockedSession == "" {
+		return false
+	}
+	if b, err := p.PinBox(ctx, ref); err == nil {
+		if text, ok := boxText(ctx, b); ok && !modelpool.PromptTextEmpty(text) {
+			box, _ := n.probedBox(ctx, pane, text)
+			return !box.draft
+		}
+	}
+	return false
 }

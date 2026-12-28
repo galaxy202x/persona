@@ -393,6 +393,11 @@
       "client": "harmony",
       "root": "harmony/entry/src/main/ets/components/health/",
       "rationale": "Harmony Health business components (read-only history and export views, native health sync settings card, and Health route-switching subcomponents), matching the existing web/src/modules/health/, apple/Modules/Health/, and android/feature/assistant/src/main/kotlin/persona/feature/assistant/health/ roots. The directory holds only standalone Health page bodies and cards: the root shell and route definitions (Index.ets and ShellRoutes.ets) stay outside it, no file under it carries a protected shell or conversation symbol, and slots.json registers no host under it."
+    },
+    {
+      "client": "harmony",
+      "root": "harmony/entry/src/main/ets/components/rewind/",
+      "rationale": "Body of the HarmonyOS rewind sheet (the confirmation of what a rewind removes and the list of turns to choose from), matching Web's web/src/pages/rewind/ under web/src/pages/ and Apple's apple/Persona/Views/Rewind/ (#41771). The directory holds only that sheet: the message menu (Conversation.ets) and the stuck-turn recovery action that open it stay outside in governed conversation files, no file under it carries a protected shell or conversation symbol, and slots.json registers no host under it."
     }
   ]
 }

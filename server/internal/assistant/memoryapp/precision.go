@@ -198,6 +198,13 @@ func FuseMainFacts(query string, local, semantic []Entry, binding ...string) []E
 	subject := mainQuestions.Replace(foldDecisionList(query))
 	terms := sceneTerms(subject)
 	allTerms := splitTerms(subject, true)
+	// Relative rank alone is insufficient even for terse queries. A short
+	// topic can supply one term, while longer queries need corroboration.
+	required := 1
+	if len(terms) > 1 && len(allTerms) >= 3 {
+		required = 2
+	}
+	lower := strings.ToLower(query)
 	ids := recallNumber.FindAllString(query, -1)
 	scores := map[string]int{}
 	topics := map[string]string{}
@@ -225,7 +232,7 @@ func FuseMainFacts(query string, local, semantic []Entry, binding ...string) []E
 					matched[t] = true
 				}
 			}
-			if _, ok := slices.BinarySearch(terms, t); ok && !memrecall.EntityStopwords[t] {
+			if _, ok := slices.BinarySearch(terms, t); ok && (!memrecall.EntityStopwords[t] || !isLocal && len(allTerms) == 1) {
 				seen[t] = true
 			}
 			return false
@@ -254,7 +261,7 @@ func FuseMainFacts(query string, local, semantic []Entry, binding ...string) []E
 			if len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(recallNumber.FindAllString(text, -1), id) }) {
 				continue
 			}
-		} else if len(terms) >= 4 && len(seen) < 2 && !e.matchesRecallSubject(strings.ToLower(query)) && len(ids) == 0 {
+		} else if len(ids) == 0 && len(seen) < required && !e.matchesRecallSubject(lower) {
 			continue
 		}
 		score := len(seen)

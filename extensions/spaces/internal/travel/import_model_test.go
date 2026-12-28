@@ -187,7 +187,7 @@ func (m *bookingModel) recovery(t *testing.T, f *fixture, step int, editBeforeRe
 func TestBookingReconciliationModel(t *testing.T) {
 	// Fixed seeds make every failure reproducible. Check the model after
 	// every step and require positive coverage of every important edge.
-	for _, seed := range []uint64{1, 13, 23, 42, 97, 241, 2026, 42377} {
+	for _, seed := range []uint64{1, 13, 23, 42, 97, 241, 2026, 42377, 777, 4096, 31337, 65537} {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, seed+1))
 			f := makeTrip(t, "UTC")

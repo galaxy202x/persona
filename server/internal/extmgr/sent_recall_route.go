@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -56,38 +57,91 @@ type recallLocks struct {
 }
 
 type recallFlight struct {
-	done chan struct{}
-	row  db.SentAsUser
-	err  error
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
+	canceled bool
+	finished bool
+	row      db.SentAsUser
+	err      error
 }
 
-// do runs run once for row id, or shares the flight already running. first is true only for the caller that ran it,
-// which uses that to write one audit record. A waiter's own cancellation ends only its wait, not the shared recall.
-func (l *recallLocks) do(ctx context.Context, id int64, run func() (db.SentAsUser, error)) (row db.SentAsUser, first bool, err error) {
-	l.mu.Lock()
-	if f := l.busy[id]; f != nil {
-		l.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.row, false, f.err
-		case <-ctx.Done():
-			return db.SentAsUser{}, false, ctx.Err()
-		}
-	}
-	if l.busy == nil {
-		l.busy = map[int64]*recallFlight{}
-	}
-	f := &recallFlight{done: make(chan struct{}), err: errors.New("recall ended without a result")}
-	l.busy[id] = f
-	l.mu.Unlock()
-	defer func() {
+// do runs run once for row id, or shares the flight already running. The flight executes under a
+// cancellation-detached context that is canceled only when every attached caller has canceled, so a
+// leader disconnect never aborts an active recall for remaining live waiters. A caller arriving
+// while a fully-canceled flight is still unwinding waits for it to finish before returning its
+// success or starting a fresh flight, keeping at most one recall in flight per row.
+func (l *recallLocks) do(ctx context.Context, id int64, run func(context.Context) (db.SentAsUser, error)) (row db.SentAsUser, err error) {
+	for {
 		l.mu.Lock()
-		delete(l.busy, id)
-		close(f.done)
+		if f := l.busy[id]; f != nil {
+			if f.canceled {
+				l.mu.Unlock()
+				select {
+				case <-f.done:
+					if f.err == nil {
+						return f.row, nil
+					}
+					continue
+				case <-ctx.Done():
+					return db.SentAsUser{}, ctx.Err()
+				}
+			}
+			f.waiters++
+			l.mu.Unlock()
+			return l.wait(ctx, f)
+		}
+		if l.busy == nil {
+			l.busy = map[int64]*recallFlight{}
+		}
+		flightCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		f := &recallFlight{
+			done:    make(chan struct{}),
+			cancel:  cancel,
+			waiters: 1,
+			err:     errors.New("recall ended without a result"),
+		}
+		l.busy[id] = f
 		l.mu.Unlock()
-	}()
-	f.row, f.err = run()
-	return f.row, true, f.err
+
+		go func() {
+			defer func() {
+				cancel()
+				l.mu.Lock()
+				f.finished = true
+				if l.busy[id] == f {
+					delete(l.busy, id)
+				}
+				close(f.done)
+				l.mu.Unlock()
+			}()
+			f.row, f.err = run(flightCtx)
+		}()
+
+		return l.wait(ctx, f)
+	}
+}
+
+func (l *recallLocks) wait(ctx context.Context, f *recallFlight) (db.SentAsUser, error) {
+	select {
+	case <-f.done:
+		return f.row, f.err
+	case <-ctx.Done():
+		l.mu.Lock()
+		shouldCancel := false
+		if !f.finished {
+			f.waiters--
+			if f.waiters == 0 {
+				f.canceled = true
+				shouldCancel = true
+			}
+		}
+		l.mu.Unlock()
+		if shouldCancel {
+			f.cancel()
+		}
+		return db.SentAsUser{}, ctx.Err()
+	}
 }
 
 // sentRecallRoutes: POST /api/v1/connectors/sent/{id}/recall with {"confirm": true}.
@@ -119,9 +173,19 @@ func (h *Manager) sentRecallRoutes(api *http.ServeMux) {
 			writeErrCode(w, http.StatusBadRequest, "confirm_required", errRecallNotConfirmed)
 			return
 		}
-		row, first, err := h.recalls.do(r.Context(), id, func() (db.SentAsUser, error) {
+		leaderCtx := context.WithoutCancel(r.Context())
+		row, err := h.recalls.do(r.Context(), id, func(flightCtx context.Context) (db.SentAsUser, error) {
 			// confirm:true on the user's own full device is the user's agreement, already checked above.
-			return h.RecallSent(r.Context(), id, func(context.Context, db.SentAsUser) error { return nil })
+			got, rerr := h.RecallSent(flightCtx, id, func(context.Context, db.SentAsUser) error { return nil })
+			if rerr == nil {
+				// Who took it back, like a sign-in or a switch is recorded: the connector in the plugin column, and
+				// which row and kind of message; never its text. Recording inside the flight writes exactly one audit
+				// row before releasing any waiter, even if the initiating caller disconnected before completion.
+				auditCtx, cancel := context.WithTimeout(leaderCtx, 5*time.Second)
+				h.auditConnector(auditCtx, got.Connector, auditConnectorRecall, map[string]any{"row": got.ID, "action": got.Action})
+				cancel()
+			}
+			return got, rerr
 		})
 		if err != nil {
 			var re *RecallError
@@ -137,12 +201,6 @@ func (h *Manager) sentRecallRoutes(api *http.ServeMux) {
 			}
 			writeErr(w, http.StatusInternalServerError, err)
 			return
-		}
-		// Who took it back, like a sign-in or a switch is recorded: the connector in the plugin column, and which row and
-		// kind of message; never its text. Only the caller that ran the shared recall records it; waiters get the same
-		// answer without making a second audit row. The rest left everything as it was.
-		if first {
-			h.auditConnector(r.Context(), row.Connector, auditConnectorRecall, map[string]any{"row": row.ID, "action": row.Action})
 		}
 		writeJSON(w, map[string]any{"ok": true, "item": h.sentItems(r.Context(), []db.SentAsUser{row})[0]})
 	})

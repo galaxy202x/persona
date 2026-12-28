@@ -26,7 +26,6 @@
 (*Service).activeAutoReviewDeadlines: mu
 (*Service).activeConversationLineIDs: mu
 (*Service).activeReuseHints: mu
-(*Service).activeTodoOf: mu
 (*Service).agyUnlinkedDetail: mu
 (*Service).autoLinkTodos: mu
 (*Service).autopullDirectionActive: mu
@@ -34,7 +33,6 @@
 (*Service).autopullGroupActive: mu
 (*Service).autopullReplenishQuality: mu
 (*Service).availOpenTasks: mu
-(*Service).bindInteractionTodo: mu
 (*Service).cachedDirectorySessionSupervised: mu
 (*Service).changeDecisionDismissalLocked: mu
 (*Service).checkContinuationBlockers: mu
@@ -208,7 +206,6 @@
 (*Service).staleOpenTodos: mu
 (*Service).staleRuntimeExternalWork: mu
 (*Service).startDuplicates: mu
-(*Service).stopContinuedTaskAgents: mu
 (*Service).supersededCutoffs: mu
 (*Service).supersededStillLinked: mu
 (*Service).supersededTaskAgents: mu
@@ -235,7 +232,6 @@
 (*Service).taskSpaceMachines: mu
 (*Service).taskTerminalOwned: mu
 (*Service).taskWaitsAfter: mu
-(*Service).threadOf: mu
 (*Service).todo: mu
 (*Service).todoAfterCycleReachable: mu
 (*Service).todoDecisionEvent: mu
@@ -283,9 +279,13 @@
 (*Service).writeTodoTopology: mu
 (*entrySourcesHost).CardTodoScope: mu
 (*supervisionPolicyHost).SideEligible: mu
+(*todoBook).activeTodoForSession: mu
+(*todoBook).memoryReclaimTasks: mu
 (*todoBook).noteResumeCheck: mu
 (*todoBook).observeResumedSessions: mu
 (*todoBook).resident: mu
+(*todoBook).resourceLockCount: mu
+(*todoBook).setDispatchIsolation: mu
 (*todoBook).takeResumeTerminal: mu
 (*todoBook).unlockMutated: mu
 (*todoBook).warm: mu

@@ -22,10 +22,11 @@ type AskLater struct {
 // on the asker's machine; original reports keep their implicit author.
 // No outcome is a decision or permission to act.
 type AskRecheck struct {
-	At       time.Time         `json:"at"`
-	Outcome  RecheckOutcome    `json:"outcome"`
-	Basis    string            `json:"basis"`
-	Reporter wireids.SessionID `json:"reporter,omitempty"`
+	At       time.Time                   `json:"at"`
+	Outcome  RecheckOutcome              `json:"outcome"`
+	Basis    string                      `json:"basis"`
+	RunID    assistantwire.ScheduleRunID `json:"run_id,omitempty"`
+	Reporter wireids.SessionID           `json:"reporter,omitempty"`
 	// Older unknown reports included both uncertainty and supersession.
 	SupersessionConsidered bool `json:"supersession_considered,omitempty"`
 }

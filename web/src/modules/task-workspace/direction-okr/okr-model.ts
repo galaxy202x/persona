@@ -1,18 +1,10 @@
-// Pure view-model helpers for the Direction OKR & Effect Attribution board (#39544).
-// Keeps four numeric dimensions strictly distinct:
-// 1. Cycle target completion (`progress_ratio`) & actual optimization rate (`change_rate`)
-// 2. Selected time-window delta (24h / 7d / 30d / all)
-// 3. Trend chart bucket points
-// 4. Individual event deltas
-// Also derives independent business, data-freshness, and collection status states for Scenario D.
+// Pure view-model helpers for Direction OKR trend cards. The server owns every business judgment and measurement
+// calculation; this module only selects the primary series, reconstructs the trend from ordered intervals and formats
+// values for display.
 import { formatNumber } from "../../../i18n";
 import type {
-  OkrAttributionEntry,
-  OkrAttributionState,
-  OkrControls,
   OkrEvidence,
   OkrMetricBoard,
-  OkrMetricDirection,
   OkrMetricSpec,
   OkrSeriesState,
   OkrWindowSummary,
@@ -27,50 +19,26 @@ export interface OkrTrendPoint {
   index: number;
   label: string;
   value: number;
-  /** Single-event delta from the previous settled observation (0 for the baseline origin point). */
+  /** Single-interval delta from the previous observation (zero for the starting point). */
   eventDelta: number;
-  state: OkrAttributionState | "baseline";
-  sourceRefs: readonly string[];
   occurredAt?: string;
-  revertsEntryId?: string;
-  /** True when a definition migration happened immediately after this point (splits polyline cleanly). */
-  migrationAfter?: boolean;
-}
-
-export interface OkrWindowDeltaSummary {
-  window: OkrTimeWindow;
-  delta: number;
-  eventCount: number;
-  hasTimestamps: boolean;
 }
 
 export interface OkrWindowValues {
   available: boolean;
   hasTimestamps: boolean;
-  /** Null when a timed window is unavailable; never a fabricated zero or tail sum. */
   delta: number | null;
-  verifiedSelf: number | null;
-  verifiedExternal: number | null;
-  unverified: number | null;
   eventCount: number | null;
-  /** True when the numbers come from the server's full-ledger windows rollup. */
-  authoritative: boolean;
 }
 
-export type OkrBusinessHealth = "not_configured" | "within" | "exceeded" | "unknown";
-export type OkrDataFreshness = "fresh" | "stale" | "missing" | "untrusted" | "provisional" | "definition_changed";
-export type OkrCollectionHealth = "active" | "unauthorized" | "offline" | "unconfigured";
+export type OkrDataFreshness = "fresh" | "stale" | "missing" | "untrusted" | "provisional";
 
-export interface OkrThreeAxisStatus {
-  business: OkrBusinessHealth;
-  budgetExcess: number | null;
-  freshness: OkrDataFreshness;
-  collection: OkrCollectionHealth;
+export interface OkrFreshnessStatus {
+  state: OkrDataFreshness;
   lastMeasuredAt?: string;
-  staleAgeMs?: number;
 }
 
-/** Picks the primary comparable series for a metric board, falling back to the first series. */
+/** Picks the primary comparable series, falling back to the first series. */
 export function selectPrimarySeries(metricBoard: OkrMetricBoard): OkrSeriesState | null {
   if (!metricBoard.series.length) return null;
   if (metricBoard.primary_series_id) {
@@ -81,17 +49,12 @@ export function selectPrimarySeries(metricBoard: OkrMetricBoard): OkrSeriesState
   return primary ?? metricBoard.series[0] ?? null;
 }
 
-/**
- * Returns true only when the series carries a real current measurement rather than an absent
- * value (or a legacy server's baseline/zero fallback when no comparable current observation exists).
- */
+/** Returns true only when the series carries a real current measurement rather than an absent baseline fallback. */
 export function hasOkrCurrentMeasurement(seriesState: OkrSeriesState | null): boolean {
   if (!seriesState) return false;
   if (seriesState.current == null || !Number.isFinite(seriesState.current)) return false;
   if (seriesState.measurement_trust === "missing") return false;
-  if (seriesState.target_status === "no_measurement" || seriesState.target_status === "no_baseline") {
-    return false;
-  }
+  if (seriesState.target_status === "no_measurement" || seriesState.target_status === "no_baseline") return false;
   if (
     (seriesState.measurement_trust === "untrusted" ||
       seriesState.measurement_trust === "definition_changed") &&
@@ -103,10 +66,7 @@ export function hasOkrCurrentMeasurement(seriesState: OkrSeriesState | null): bo
   return true;
 }
 
-/**
- * Returns true when the metric/series has a configured baseline, a recorded baseline observation,
- * or a settled current measurement (otherwise baseline 0 is an uninitialized fallback).
- */
+/** Returns true when the metric or series has a usable starting value. */
 export function hasOkrBaselineValue(
   metric: OkrMetricSpec,
   seriesState: OkrSeriesState | null,
@@ -118,7 +78,7 @@ export function hasOkrBaselineValue(
   return hasOkrCurrentMeasurement(seriesState);
 }
 
-/** Formats a numeric metric value cleanly with its unit (handles %, ms, MB, LOC, ratios). */
+/** Formats a numeric metric value with its unit. */
 export function formatOkrValue(value: number | null | undefined, unit?: string): string {
   if (value == null || !Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
@@ -129,7 +89,7 @@ export function formatOkrValue(value: number | null | undefined, unit?: string):
   return `${formatted} ${unit}`;
 }
 
-/** Formats a signed delta with explicit + / − sign (Unicode minus for crisp typography). */
+/** Formats a signed delta with an explicit plus/minus sign. */
 export function formatOkrDelta(delta: number | null | undefined, unit?: string): string {
   if (delta == null || !Number.isFinite(delta)) return "—";
   if (Object.is(delta, -0) || Math.abs(delta) < 1e-9) {
@@ -144,86 +104,15 @@ export function formatOkrDelta(delta: number | null | undefined, unit?: string):
   return `${sign}${formatted} ${unit}`;
 }
 
-/** Formats a ratio (0..1+) as a whole percentage (e.g., 0.87 -> "87%"). */
-export function formatOkrPercent(ratio: number | undefined, decimals = 0): string {
-  if (ratio === undefined || !Number.isFinite(ratio)) return "—";
-  const pct = ratio * 100;
-  return `${pct.toFixed(decimals)}%`;
-}
-
-/** Formats actual optimization change_rate with explicit sign (e.g. -0.39 -> "−39.0%"). */
-export function formatOkrChangeRate(changeRate: number | undefined): string {
-  if (changeRate === undefined || !Number.isFinite(changeRate)) return "—";
-  const pct = changeRate * 100;
-  if (Math.abs(pct) < 0.05) return "0%";
-  const sign = pct > 0 ? "+" : "−";
-  return `${sign}${Math.abs(pct).toFixed(1)}%`;
-}
-
-/** Returns true when a delta moves in the metric's improvement direction. */
-export function isDeltaImprovement(delta: number, direction: OkrMetricDirection): boolean {
-  if (Math.abs(delta) < 1e-9) return false;
-  return direction === "lower_is_better" ? delta < 0 : delta > 0;
-}
-
-/** Returns true when a delta moves opposite the metric's improvement direction (regression). */
-export function isDeltaRegression(delta: number, direction: OkrMetricDirection): boolean {
-  if (Math.abs(delta) < 1e-9) return false;
-  return direction === "lower_is_better" ? delta > 0 : delta < 0;
-}
-
-/** Computes remaining distance to target (0 when already achieved or exceeded). */
-export function remainingToTarget(
-  metric: OkrMetricSpec,
-  current: number | null | undefined,
-): number | null {
-  if (
-    metric.target === undefined ||
-    !Number.isFinite(metric.target) ||
-    current == null ||
-    !Number.isFinite(current)
-  ) {
-    return null;
-  }
-  if (metric.direction === "lower_is_better") {
-    return Math.max(0, current - metric.target);
-  }
-  return Math.max(0, metric.target - current);
-}
-
-/** Computes visual clamp [0, 100] for the progress bar without mutating the authoritative progress_ratio. */
-export function progressBarPercent(progressRatio: number | undefined): number {
-  if (progressRatio === undefined || !Number.isFinite(progressRatio)) return 0;
-  return Math.max(0, Math.min(100, progressRatio * 100));
-}
-
-/**
- * Reconstructs ordered trend bucket points from baseline + settled attribution entries.
- * Each point preserves its bucket value AND its single-event delta separately.
- */
-export function buildTrendPoints(
-  seriesState: OkrSeriesState,
-  evidence: readonly OkrEvidence[] = [],
-): OkrTrendPoint[] {
+/** Reconstructs ordered trend points from the server's interval ledger. */
+export function buildTrendPoints(seriesState: OkrSeriesState): OkrTrendPoint[] {
   const entries = seriesState.recent_entries ?? [];
   const hasCurrent = hasOkrCurrentMeasurement(seriesState);
-  if (!hasCurrent && entries.length === 0) {
-    return [];
-  }
-  const timeByChangeId = new Map<string, string>();
-  for (const item of evidence) {
-    if (item.change?.id && item.occurred_at) {
-      timeByChangeId.set(item.change.id, item.occurred_at);
-    }
-  }
+  if (!hasCurrent && entries.length === 0) return [];
 
-  // Reconstruct starting anchor for the visible sequence:
-  // If recent_entries covers the full cycle, anchor == baseline; if truncated to recent N entries,
-  // back-calculate from current minus sum of recent deltas so the last point always equals current.
-  const entriesSum = entries.reduce((acc, e) => acc + e.delta, 0);
+  const entriesSum = entries.reduce((acc, entry) => acc + entry.delta, 0);
   const currentNum = seriesState.current ?? seriesState.baseline;
   const startValue = entries.length > 0 ? currentNum - entriesSum : seriesState.baseline;
-  const migrationFromId = seriesState.migration?.from_obs_id;
 
   const points: OkrTrendPoint[] = [
     {
@@ -232,35 +121,23 @@ export function buildTrendPoints(
       label: "B0",
       value: startValue,
       eventDelta: 0,
-      state: "baseline",
-      sourceRefs: [],
-      migrationAfter: Boolean(migrationFromId && migrationFromId === seriesState.baseline_observation_id),
+      occurredAt: undefined,
     },
   ];
 
   let running = startValue;
-  entries.forEach((entry, idx) => {
+  entries.forEach((entry, index) => {
     running += entry.delta;
-    const occurredAt =
-      entry.to_measured_at ||
-      (entry.change_ids ?? [])
-        .map((cid) => timeByChangeId.get(cid))
-        .find((ts): ts is string => Boolean(ts));
     points.push({
       id: entry.to_obs_id || entry.id,
-      index: idx + 1,
-      label: `#${idx + 1}`,
+      index: index + 1,
+      label: `#${index + 1}`,
       value: running,
       eventDelta: entry.delta,
-      state: entry.state,
-      sourceRefs: entry.source_refs ?? [],
-      occurredAt,
-      revertsEntryId: entry.reverts_entry_id,
-      migrationAfter: Boolean(migrationFromId && migrationFromId === entry.to_obs_id),
+      occurredAt: entry.to_measured_at || entry.from_measured_at,
     });
   });
 
-  // When there is a settled current measurement but no interval entries yet, emit the current point.
   if (
     hasCurrent &&
     entries.length === 0 &&
@@ -274,8 +151,6 @@ export function buildTrendPoints(
       label: "#1",
       value: seriesState.current,
       eventDelta: seriesState.net_change ?? 0,
-      state: "unverified",
-      sourceRefs: [],
       occurredAt: seriesState.last_measured_at,
     });
   }
@@ -289,31 +164,28 @@ const WINDOW_MS: Record<Exclude<OkrTimeWindow, "all">, number> = {
   "30d": 30 * 24 * 60 * 60 * 1000,
 };
 
-/**
- * Filters trend points for the selected time window (`24h` / `7d` / `30d` / `all`) and computes
- * the window-specific net delta (kept strictly distinct from cycle-to-date net_change).
- */
+/** Filters trend points by a time window and reports the window's net change. */
 export function filterTrendWindow(
   points: readonly OkrTrendPoint[],
   window: OkrTimeWindow,
   nowMs: number,
-): { points: OkrTrendPoint[]; summary: OkrWindowDeltaSummary } {
+): { points: OkrTrendPoint[]; summary: OkrWindowValues } {
   if (points.length === 0) {
     return {
       points: [],
-      summary: { window, delta: 0, eventCount: 0, hasTimestamps: false },
+      summary: { available: false, hasTimestamps: false, delta: null, eventCount: null },
     };
   }
   const eventPoints = points.slice(1);
   if (window === "all") {
-    const delta = eventPoints.reduce((acc, p) => acc + p.eventDelta, 0);
+    const delta = eventPoints.reduce((acc, point) => acc + point.eventDelta, 0);
     return {
       points: [...points],
       summary: {
-        window,
+        available: true,
+        hasTimestamps: eventPoints.some((point) => Boolean(point.occurredAt)),
         delta,
         eventCount: eventPoints.length,
-        hasTimestamps: eventPoints.some((p) => Boolean(p.occurredAt)),
       },
     };
   }
@@ -321,105 +193,64 @@ export function filterTrendWindow(
   const cutoff = nowMs - WINDOW_MS[window];
   const hasCompleteTimestamps =
     eventPoints.length > 0 &&
-    eventPoints.every((p) => {
-      if (!p.occurredAt) return false;
-      return Number.isFinite(Date.parse(p.occurredAt));
+    eventPoints.every((point) => {
+      if (!point.occurredAt) return false;
+      return Number.isFinite(Date.parse(point.occurredAt));
     });
   if (!hasCompleteTimestamps) {
-    // Order-only ledgers cannot support a time-window delta. In particular, never relabel an
-    // event-count tail (last 2/5/10 entries) as 24h/7d/30d. Keep all points available for inspection.
     return {
       points: [...points],
-      summary: { window, delta: 0, eventCount: 0, hasTimestamps: false },
+      summary: { available: false, hasTimestamps: false, delta: null, eventCount: null },
     };
   }
 
-  const inWindow = eventPoints.filter((p) => {
-    const ts = Date.parse(p.occurredAt!);
-    return Number.isFinite(ts) && ts >= cutoff;
+  const inWindow = eventPoints.filter((point) => {
+    const timestamp = Date.parse(point.occurredAt!);
+    return Number.isFinite(timestamp) && timestamp >= cutoff;
   });
-  const firstInWindowIdx = inWindow.length > 0 ? points.indexOf(inWindow[0]!) : -1;
-  const anchor = firstInWindowIdx > 0 ? points[firstInWindowIdx - 1]! : points[points.length - 1]!;
+  const firstIndex = inWindow.length > 0 ? points.indexOf(inWindow[0]!) : -1;
+  const anchor = firstIndex > 0 ? points[firstIndex - 1]! : points[points.length - 1]!;
   const slice = inWindow.length > 0 ? [anchor, ...inWindow] : [anchor];
-  const delta = inWindow.reduce((acc, p) => acc + p.eventDelta, 0);
+  const delta = inWindow.reduce((acc, point) => acc + point.eventDelta, 0);
   return {
     points: slice,
-    summary: { window, delta, eventCount: inWindow.length, hasTimestamps: true },
+    summary: { available: true, hasTimestamps: true, delta, eventCount: inWindow.length },
   };
 }
 
-function windowSummary(
-  seriesState: OkrSeriesState,
-  window: OkrTimeWindow,
-): OkrWindowSummary | undefined {
+function windowSummary(seriesState: OkrSeriesState, window: OkrTimeWindow): OkrWindowSummary | undefined {
   return seriesState.windows?.find((item) => item.window === window);
 }
 
-/**
- * Resolves the selected window's full-ledger numbers from the server rollup.
- * `all` can safely fall back to the series-wide reconciliation totals on older servers;
- * timed windows without an authoritative summary are unavailable rather than estimated
- * from the capped recent_entries list.
- */
+/** Resolves the server's authoritative full-ledger window summary. */
 export function resolveOkrWindowValues(
   seriesState: OkrSeriesState,
   window: OkrTimeWindow,
 ): OkrWindowValues {
   const summary = windowSummary(seriesState, window);
   if (!hasOkrCurrentMeasurement(seriesState)) {
-    return {
-      available: false,
-      hasTimestamps: false,
-      delta: null,
-      verifiedSelf: null,
-      verifiedExternal: null,
-      unverified: null,
-      eventCount: null,
-      authoritative: Boolean(summary),
-    };
+    return { available: false, hasTimestamps: false, delta: null, eventCount: null };
   }
-  const hasTimestamps =
-    seriesState.has_timestamps !== false && summary?.has_timestamps !== false;
-
   if (window === "all") {
     return {
       available: true,
       hasTimestamps: summary?.has_timestamps ?? seriesState.has_timestamps ?? false,
-      delta: summary ? summary.delta : (seriesState.net_change ?? null),
-      verifiedSelf: summary ? summary.verified_self : seriesState.verified_self,
-      verifiedExternal: summary ? summary.verified_external : seriesState.verified_external,
-      unverified: summary ? summary.unverified : seriesState.unverified,
+      delta: summary?.delta ?? seriesState.net_change ?? null,
       eventCount: summary?.event_count ?? null,
-      authoritative: Boolean(summary),
     };
   }
-
-  if (!summary || summary.available === false || !hasTimestamps) {
-    return {
-      available: false,
-      hasTimestamps: false,
-      delta: null,
-      verifiedSelf: null,
-      verifiedExternal: null,
-      unverified: null,
-      eventCount: null,
-      authoritative: Boolean(summary),
-    };
+  if (!summary || !summary.available || !summary.has_timestamps) {
+    return { available: false, hasTimestamps: false, delta: null, eventCount: null };
   }
-
   return {
     available: true,
     hasTimestamps: true,
     delta: summary.delta,
-    verifiedSelf: summary.verified_self,
-    verifiedExternal: summary.verified_external,
-    unverified: summary.unverified,
     eventCount: summary.event_count,
-    authoritative: true,
   };
 }
 
-/** True for timed windows only when the server says their full-ledger rollup is usable. */
+/** True for timed windows only when the server says the full-ledger rollup is usable. */
 export function isOkrTimedWindowAvailable(
   seriesState: OkrSeriesState | null,
   window: OkrTimeWindow,
@@ -429,153 +260,30 @@ export function isOkrTimedWindowAvailable(
   return resolveOkrWindowValues(seriesState, window).available;
 }
 
-/**
- * Derives Scenario D's three strictly independent status axes:
- * - Business status (within/exceeded budget, independent of staleness/collection)
- * - Data freshness status (fresh/stale/missing/untrusted/provisional/definition_changed)
- * - Collection health status (active/unauthorized/offline/unconfigured)
- */
-export function deriveThreeAxisStatus(
-  metric: OkrMetricSpec,
-  seriesState: OkrSeriesState | null,
-  controls: OkrControls,
-  nowMs: number,
-): OkrThreeAxisStatus {
-  if (!seriesState) {
-    return {
-      business: metric.budget_limit !== undefined ? "unknown" : "not_configured",
-      budgetExcess: null,
-      freshness: "missing",
-      collection: controls.collection_authorized ? "unconfigured" : "unauthorized",
-    };
-  }
-
-  const hasCurrent = hasOkrCurrentMeasurement(seriesState);
-  const business: OkrBusinessHealth = seriesState.budget_status;
-  let budgetExcess: number | null = null;
-  if (
-    hasCurrent &&
-    business === "exceeded" &&
-    metric.budget_limit !== undefined &&
-    seriesState.current != null
-  ) {
-    budgetExcess = Math.max(0, seriesState.current - metric.budget_limit);
-  }
-
-  const cadenceNs = seriesState.series.expected_cadence ?? 0;
-  const cadenceMs = cadenceNs > 0 ? cadenceNs / 1_000_000 : 0;
-
-  // Measurement time is authoritative and separate from the record's updated_at. Only an older Hub that omits
-  // both last_measured_at and freshness_state uses the legacy updated_at/2x-cadence staleness fallback.
+/** Derives the display freshness from the server's measured timestamp and state. */
+export function deriveOkrFreshness(seriesState: OkrSeriesState | null): OkrFreshnessStatus {
+  if (!seriesState) return { state: "missing" };
   const lastMeasuredAt = seriesState.last_measured_at || undefined;
-  const lastMeasuredMs = lastMeasuredAt ? Date.parse(lastMeasuredAt) : NaN;
-  const measuredAgeMs = Number.isFinite(lastMeasuredMs)
-    ? Math.max(0, nowMs - lastMeasuredMs)
-    : undefined;
-  const serverFreshness = seriesState.freshness_state;
-  const updatedMs = seriesState.updated_at ? Date.parse(seriesState.updated_at) : NaN;
-  const updatedAgeMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : undefined;
-  const legacyOverdue =
-    serverFreshness === undefined &&
-    lastMeasuredAt === undefined &&
-    cadenceMs > 0 &&
-    updatedAgeMs !== undefined &&
-    updatedAgeMs > cadenceMs * 2;
-
-  let freshness: OkrDataFreshness;
-  if (seriesState.measurement_trust === "definition_changed" || seriesState.migration) {
-    freshness = "definition_changed";
-  } else if (seriesState.measurement_trust === "untrusted") {
-    freshness = "untrusted";
-  } else if (
-    seriesState.measurement_trust === "missing" ||
-    serverFreshness === "missing" ||
-    !hasCurrent
-  ) {
-    freshness = "missing";
-  } else if (serverFreshness === "stale" || legacyOverdue) {
-    freshness = "stale";
-  } else if (seriesState.measurement_trust === "provisional") {
-    freshness = "provisional";
-  } else {
-    freshness = "fresh";
+  if (seriesState.measurement_trust === "untrusted" || seriesState.measurement_trust === "definition_changed") {
+    return { state: "untrusted", lastMeasuredAt };
   }
-
-  let collection: OkrCollectionHealth;
-  if (!controls.collection_authorized || seriesState.collection_state === "unauthorized") {
-    collection = "unauthorized";
-  } else if (seriesState.collection_state === "offline") {
-    collection = "offline";
-  } else if (seriesState.collection_state === "unconfigured") {
-    collection = "unconfigured";
-  } else if (seriesState.collection_state === "active") {
-    collection = "active";
-  } else if (legacyOverdue) {
-    collection = "offline";
-  } else if (seriesState.measurement_trust === "missing" && cadenceMs === 0) {
-    collection = "unconfigured";
-  } else {
-    collection = "active";
+  if (seriesState.freshness_state === "missing" || !lastMeasuredAt) {
+    return { state: "missing", lastMeasuredAt };
   }
-
-  return {
-    business,
-    budgetExcess,
-    freshness,
-    collection,
-    lastMeasuredAt,
-    staleAgeMs:
-      freshness === "stale" ? (measuredAgeMs ?? (legacyOverdue ? updatedAgeMs : undefined)) : undefined,
-  };
+  if (seriesState.freshness_state === "stale") {
+    return { state: "stale", lastMeasuredAt };
+  }
+  if (seriesState.measurement_trust === "provisional") {
+    return { state: "provisional", lastMeasuredAt };
+  }
+  return { state: "fresh", lastMeasuredAt };
 }
 
-/** Computes half-width of the metric's configured noise band around a reference value. */
-export function noiseBandHalfWidth(metric: OkrMetricSpec, referenceValue: number): number | null {
-  const policy = metric.noise_policy;
-  if (!policy) return null;
-  const abs = policy.absolute_threshold && policy.absolute_threshold > 0 ? policy.absolute_threshold : 0;
-  const rel =
-    policy.relative_threshold && policy.relative_threshold > 0
-      ? Math.abs(referenceValue) * policy.relative_threshold
-      : 0;
-  const half = Math.max(abs, rel);
-  return half > 0 ? half : null;
-}
-
-/** Summarizes three-state attribution proportions for visual stacked segments. */
-export function attributionShares(rec: Pick<OkrSeriesState, "verified_self" | "verified_external" | "unverified">): {
-  selfPct: number;
-  externalPct: number;
-  unverifiedPct: number;
-  hasAny: boolean;
-} {
-  const selfAbs = Math.abs(rec.verified_self);
-  const extAbs = Math.abs(rec.verified_external);
-  const unvAbs = Math.abs(rec.unverified);
-  const total = selfAbs + extAbs + unvAbs;
-  if (total < 1e-9) {
-    return { selfPct: 0, externalPct: 0, unverifiedPct: 0, hasAny: false };
-  }
-  return {
-    selfPct: (selfAbs / total) * 100,
-    externalPct: (extAbs / total) * 100,
-    unverifiedPct: (unvAbs / total) * 100,
-    hasAny: true,
-  };
-}
-
-/** Collects milestones from evidence records in reverse chronological order. */
+/** Collects key-result judgment milestones in reverse chronological order. */
 export function extractMilestones(evidence: readonly OkrEvidence[] | undefined): OkrEvidence[] {
   if (!evidence?.length) return [];
   return evidence
-    .filter((e) => e.kind === "milestone")
+    .filter((item) => item.kind === "milestone")
     .slice()
     .sort((a, b) => (b.occurred_at ?? "").localeCompare(a.occurred_at ?? ""));
-}
-
-/** Resolves a human-friendly short reference label from an attribution entry. */
-export function entrySummaryRefs(entry: OkrAttributionEntry): string {
-  if (entry.source_refs?.length) return entry.source_refs.join(" · ");
-  if (entry.change_ids?.length) return entry.change_ids.join(" · ");
-  return `${entry.from_obs_id} → ${entry.to_obs_id}`;
 }

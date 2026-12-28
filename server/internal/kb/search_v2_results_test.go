@@ -136,3 +136,39 @@ func TestHybridRecordingMinutesRecencyReuseRespectsMetaVisibility(t *testing.T) 
 		t.Fatal("reused snapshot with recording meta.json started_at despite meta.json being hidden")
 	}
 }
+
+func TestHybridProximityMatchesAcrossMixedCaseAndLowercaseLines(t *testing.T) {
+	t.Run("mixed case line and lowercase or CJK neighbor stay in proximity mode", func(t *testing.T) {
+		e, dir := tierTestEngine(t)
+		tierWrite(t, dir, "projects/apollo/summary.md", "Apollo launch review\n预算审批通过\nquarterly budget approved\n")
+
+		for _, query := range []string{"Apollo 预算", "Apollo budget"} {
+			rep := e.searchTiered(query, false, 10, nil)
+			if !rep.Fallback || rep.FallbackMode != fallbackProximity {
+				t.Fatalf("query=%q: expected fallbackProximity (mode=%d), got fallback=%v mode=%d hits=%+v",
+					query, fallbackProximity, rep.Fallback, rep.FallbackMode, rep.Hits)
+			}
+			if len(rep.Hits) != 1 || rep.Hits[0].Path != "projects/apollo/summary.md" {
+				t.Fatalf("query=%q: unexpected proximity hits: %+v", query, rep.Hits)
+			}
+		}
+	})
+
+	t.Run("mixed case proximity file is not dropped alongside an all-lowercase proximity file", func(t *testing.T) {
+		e, dir := tierTestEngine(t)
+		tierWrite(t, dir, "projects/lower/summary.md", "cobalt milestone\nshipment ready\n")
+		tierWrite(t, dir, "projects/mixed/summary.md", "Cobalt milestone\nshipment ready\n")
+
+		rep := e.searchTiered("cobalt shipment", false, 10, nil)
+		if !rep.Fallback || rep.FallbackMode != fallbackProximity {
+			t.Fatalf("expected fallbackProximity, got fallback=%v mode=%d hits=%+v", rep.Fallback, rep.FallbackMode, rep.Hits)
+		}
+		paths := make(map[string]bool, len(rep.Hits))
+		for _, h := range rep.Hits {
+			paths[h.Path] = true
+		}
+		if !paths["projects/lower/summary.md"] || !paths["projects/mixed/summary.md"] {
+			t.Fatalf("expected both lower and mixed proximity files, got hits=%+v", rep.Hits)
+		}
+	})
+}

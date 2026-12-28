@@ -336,6 +336,10 @@ func (s *Service) catalog(ctx context.Context, c ConnectorInfo, fresh time.Durat
 	cctx, cancel := context.WithTimeout(ctx, catalogWait)
 	defer cancel()
 	sources, err := connector.ReadCatalog(cctx, withInboxThings(c.Conn)) // with the generic inbox_things (#6381)
+	if err != nil && ctx.Err() != nil {
+		// A caller-aborted read must not overwrite or poison the shared catalog cache for the runner and other requests.
+		return sources, err
+	}
 	s.mu.Lock()
 	kept := c
 	kept.Conn = nil

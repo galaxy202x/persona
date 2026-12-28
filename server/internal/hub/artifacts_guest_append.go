@@ -130,7 +130,7 @@ func (h *Hub) busArtifactsGuestAppendSet(ctx context.Context, c *busConn, p assi
 	if err := h.requireArtifactManagerBus(c); err != nil {
 		return assistantwire.ArtifactGuestAppendSetResult{}, err
 	}
-	if h.isMember() {
+	if h.peerComponent().IsMember() {
 		var out assistantwire.ArtifactGuestAppendSetResult
 		if err := h.forwardArtifactBusRPC(ctx, c, assistantwire.MethodArtifactsGuestAppendSet.Name, p, &out); err != nil {
 			return assistantwire.ArtifactGuestAppendSetResult{}, err

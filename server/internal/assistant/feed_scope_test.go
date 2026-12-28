@@ -245,7 +245,7 @@ func TestFeedPlanRefreshChecksStoredVisibilityBeforeProjection(t *testing.T) {
 	}
 	plan.Tasks[0] = PlanTask{Title: "Check the public checklist", Cwd: "/home/owner/checklist"}
 	plan.State = planStarted
-	if moved, err := e.s.movePlan(ctx, plan, planOpen); err != nil || !moved {
+	if moved, err := e.s.movePlanVersion(ctx, plan, planOpen, nil); err != nil || !moved {
 		t.Fatalf("update plan: %v %v", moved, err)
 	}
 	for _, query := range []string{"", "?paginate=1", "?plans=ref", "?paginate=1&plans=ref"} {

@@ -20,7 +20,7 @@ import { isBackgroundSupervisor } from "../../../lib/background-supervisor";
 import { ComposerSurfaceContext } from "../../../lib/composer-collapse";
 import { conversationRoute } from "../../../lib/conversation-page";
 import { conversationTitle, newestFirst } from "../../../lib/conversations";
-import { ago, sessionTitle, shortPath, stateOf } from "../../../lib/format";
+import { sessionTitle, shortPath, stateOf } from "../../../lib/format";
 import { toggleSidebarColumn } from "../../../lib/layout";
 import { useShownManager } from "../../../lib/manager-choice";
 import { machineWithHub } from "../../../lib/mesh";
@@ -74,6 +74,7 @@ import { Button, cx, IconButton, Menu, useMenu } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { SEARCH_FOCUS } from "../../../ui/SearchField";
 import { StatusMark } from "../../../ui/StatusMark";
+import { When } from "../../../ui/When";
 import { ChatView } from "../chat/ChatView";
 import { SwarmBoardSlot } from "../../chat/SwarmBoardSlot";
 import { sidebarConversations } from "../../SidebarDirections";
@@ -334,7 +335,7 @@ function SessionPickerPopover({ sessions, machines, current, preferTab, onPick, 
                       </div>
                     )}
                   </div>
-                  {s.updated_at && <span className="shrink-0 text-xs text-ink-3">{ago(s.updated_at)}</span>}
+                  {s.updated_at && <When at={s.updated_at} className="shrink-0 text-xs text-ink-3" />}
                   {assigned && <Icon name="check" size={13} className="shrink-0 text-ink-3" />}
                 </button>
               );
@@ -649,7 +650,7 @@ const SplitPaneCard = memo(function SplitPaneCard({
                 >
                   <StatusMark state={stateOf(s)} size="sm" />
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{sessionTitle(s, preferTab)}</span>
-                  {s.updated_at && <span className="shrink-0 text-xs text-ink-3">{ago(s.updated_at)}</span>}
+                  {s.updated_at && <When at={s.updated_at} className="shrink-0 text-xs text-ink-3" />}
                 </button>
               ))}
             </div>

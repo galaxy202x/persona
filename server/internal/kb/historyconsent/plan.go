@@ -214,14 +214,15 @@ func (p Plan) chat(id ChatID) (PlanChat, bool) {
 	return PlanChat{}, false
 }
 
-// approval finds the recorded approval of chat.
-func (p Plan) approval(id ChatID) (Read, bool) {
+// approvalIndex keeps the first recorded approval per chat, preserving the order used by Accept.
+func (p Plan) approvalIndex() map[ChatID]Read {
+	index := make(map[ChatID]Read, len(p.approvals))
 	for _, a := range p.approvals {
-		if a.chat == id {
-			return a.read, true
+		if _, exists := index[a.chat]; !exists {
+			index[a.chat] = a.read
 		}
 	}
-	return Read{}, false
+	return index
 }
 
 // PlanVisitor is told the plan's identity and times, each listed chat, each approval and the unlisted approval.
@@ -265,23 +266,25 @@ func NewChatRead(chat ChatID, read Read) ChatRead { return ChatRead{chatID: chat
 // host computes it from the knowledge base selection; the consent slice compares it with the approval.
 // The zero CurrentReads is the empty set of reads.
 type CurrentReads struct {
-	items    []ChatRead
+	items    map[ChatID]Read
 	unlisted Read
 }
 
 // NewCurrentReads is the current reads of the listed chats and of the unlisted group.
 func NewCurrentReads(items []ChatRead, unlisted Read) CurrentReads {
-	return CurrentReads{items: items, unlisted: unlisted}
+	index := make(map[ChatID]Read, len(items))
+	for _, item := range items {
+		if _, exists := index[item.chatID]; !exists {
+			index[item.chatID] = item.need
+		}
+	}
+	return CurrentReads{items: index, unlisted: unlisted}
 }
 
 // forChat returns the current read of id; a chat the host did not evaluate is the zero (unread) read.
 func (r CurrentReads) forChat(id ChatID) (Read, bool) {
-	for _, cr := range r.items {
-		if cr.chatID == id {
-			return cr.need, true
-		}
-	}
-	return Read{}, false
+	need, ok := r.items[id]
+	return need, ok
 }
 
 // Widening is the result of comparing the current selection with the approval: how many listed chats now read more
@@ -316,13 +319,14 @@ func (p Plan) VisitWidening(now CurrentReads, v WideningVisitor) {
 		v.VisitWideningUnlisted(FlagOff())
 		return
 	}
+	approvals := p.approvalIndex()
 	n := 0
 	for _, c := range p.chats {
 		need, ok := now.forChat(c.id)
 		if !ok || !need.IsRead() {
 			continue
 		}
-		was, approved := p.approval(c.id)
+		was, approved := approvals[c.id]
 		if !approved || need.Wider(was) {
 			n++
 		}

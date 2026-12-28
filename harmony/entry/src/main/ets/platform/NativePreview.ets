@@ -19,8 +19,8 @@ export async function previewAttachment(context: common.UIAbilityContext, path: 
   await filePreview.openPreview(context, info);
 }
 
-function unlinkIgnoreMissing(path: string): void {
-  try { fileIo.unlinkSync(path); } catch (error) {
+async function unlinkIgnoreMissing(path: string): Promise<void> {
+  try { await fileIo.unlink(path); } catch (error) {
     if ((error as BusinessError).code === 13900002) return;
     throw error as Error;
   }
@@ -33,16 +33,18 @@ function messageImageExtension(mime: string): string {
   return mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' :
     mime === 'image/heif' || mime === 'image/heic' ? 'heic' : mime === 'image/jpeg' ? 'jpg' : '';
 }
-export function clearImagePreviews(context: common.UIAbilityContext, hub: string): void {
+export async function clearImagePreviews(context: common.UIAbilityContext, hub: string): Promise<void> {
   const directory = messagePreviewDirectory(context, hub);
   let names: string[];
-  try { names = fileIo.listFileSync(directory); } catch (error) {
+  try { names = await fileIo.listFile(directory); } catch (error) {
     if ((error as BusinessError).code === 13900002) return; throw error as Error;
   }
   for (const name of names) {
-    if (isAttachmentCopyName(name) || isMessageThumbnailName(name) || (name.endsWith('.part') && isMessageThumbnailName(name.slice(0, -5)))) unlinkIgnoreMissing(directory + '/' + name);
+    if (isAttachmentCopyName(name) || isMessageThumbnailName(name) || (name.endsWith('.part') && isMessageThumbnailName(name.slice(0, -5)))) {
+      await unlinkIgnoreMissing(directory + '/' + name);
+    }
   }
-  try { fileIo.rmdirSync(directory); } catch (error) {
+  try { await fileIo.rmdir(directory); } catch (error) {
     if ((error as BusinessError).code === 13900002) return;
     throw error as Error;
   }
@@ -52,20 +54,20 @@ export async function previewMessageImage(context: common.UIAbilityContext, hub:
   if (!valid() || !data.byteLength || data.byteLength > 32 * 1024 * 1024 || !canIUse('SystemCapability.FileManagement.FilePreview.Core')) throw new Error('preview_unavailable');
   const extension = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : mime === 'image/heif' || mime === 'image/heic' ? 'heic' : mime === 'image/jpeg' ? 'jpg' : '';
   if (!extension) throw new Error('preview_unavailable');
-  const directory = messagePreviewDirectory(context, hub); try { fileIo.statSync(directory); } catch (_) { fileIo.mkdirSync(directory, true); }
-  const files = fileIo.listFileSync(directory).filter((name: string) => isAttachmentCopyName(name));
-  while (files.length >= 16) unlinkIgnoreMissing(directory + '/' + files.shift());
+  const directory = messagePreviewDirectory(context, hub); try { await fileIo.stat(directory); } catch (_) { await fileIo.mkdir(directory, true); }
+  const files = (await fileIo.listFile(directory)).filter((name: string) => isAttachmentCopyName(name));
+  while (files.length >= 16) await unlinkIgnoreMissing(directory + '/' + files.shift());
   const path = directory + '/' + util.generateRandomUUID() + '.' + extension;
   let opened = false;
   try {
-    const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-    try { if (fileIo.writeSync(file.fd, data) !== data.byteLength) throw new Error('preview_unavailable'); } finally { fileIo.closeSync(file.fd); }
+    const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    try { if ((await fileIo.write(file.fd, data)) !== data.byteLength) throw new Error('preview_unavailable'); } finally { try { await fileIo.close(file.fd); } catch (err) { const code = err ? (err as Object as Record<string, Object>)['code'] : undefined; console.warn('cleanup:preview_close', typeof code === 'number' ? code : 0); } }
     const uri = fileUri.getUriFromPath(path);
     if (!await filePreview.canPreview(context, uri) || !valid()) throw new Error('preview_unavailable');
     await filePreview.openPreview(context, { title: tr('image'), uri: uri, mimeType: mime }); opened = true;
     if (!valid()) { await filePreview.closePreview(context); throw new Error('request_updated'); }
   } catch (error) {
-    if (!opened || !valid()) { try { fileIo.unlinkSync(path); } catch (_) {} }
+    if (!opened || !valid()) { try { await fileIo.unlink(path); } catch (_) {} }
     throw error as Error;
   }
 }
@@ -88,12 +90,12 @@ export async function previewMessageImageGallery(context: common.UIAbilityContex
   }
 
   const directory = messagePreviewDirectory(context, hub);
-  try { fileIo.statSync(directory); } catch (_) { fileIo.mkdirSync(directory, true); }
-  const existing = fileIo.listFileSync(directory).filter((name: string) => isAttachmentCopyName(name));
+  try { await fileIo.stat(directory); } catch (_) { await fileIo.mkdir(directory, true); }
+  const existing = (await fileIo.listFile(directory)).filter((name: string) => isAttachmentCopyName(name));
   while (existing.length + images.length > MAX_MESSAGE_IMAGE_GALLERY_COUNT) {
     const oldest = existing.shift();
     if (!oldest) break;
-    unlinkIgnoreMissing(directory + '/' + oldest);
+    await unlinkIgnoreMissing(directory + '/' + oldest);
   }
 
   const paths: string[] = [];
@@ -104,9 +106,9 @@ export async function previewMessageImageGallery(context: common.UIAbilityContex
       if (!valid()) throw new Error('request_updated');
       const path = directory + '/' + util.generateRandomUUID() + '.' + messageImageExtension(image.mime);
       paths.push(path);
-      const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      try { if (fileIo.writeSync(file.fd, image.data) !== image.data.byteLength) throw new Error('preview_unavailable'); }
-      finally { fileIo.closeSync(file.fd); }
+      const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      try { if ((await fileIo.write(file.fd, image.data)) !== image.data.byteLength) throw new Error('preview_unavailable'); }
+      finally { try { await fileIo.close(file.fd); } catch (err) { const code = err ? (err as Object as Record<string, Object>)['code'] : undefined; console.warn('cleanup:preview_gallery_close', typeof code === 'number' ? code : 0); } }
       const uri = fileUri.getUriFromPath(path);
       if (!await filePreview.canPreview(context, uri) || !valid()) throw new Error('preview_unavailable');
       previews.push({ title: tr('image'), uri: uri, mimeType: image.mime });
@@ -121,7 +123,7 @@ export async function previewMessageImageGallery(context: common.UIAbilityContex
     }
   } catch (error) {
     if (opened && !validWhilePresented()) { try { await filePreview.closePreview(context); } catch (_) {} }
-    for (const path of paths) { try { fileIo.unlinkSync(path); } catch (_) {} }
+    for (const path of paths) { try { await fileIo.unlink(path); } catch (_) {} }
     throw error as Error;
   }
 }
@@ -130,16 +132,16 @@ export async function previewMessageImageGallery(context: common.UIAbilityContex
 /** Supported Office, PDF, media and HTML files use the system document preview extension. */
 export async function previewDocument(context: common.UIAbilityContext, hub: string, data: ArrayBuffer, name: string, mime: string, valid: () => boolean): Promise<void> {
   if (!valid() || !data.byteLength || data.byteLength > 32 * 1024 * 1024 || !canIUse('SystemCapability.FileManagement.FilePreview.Core')) throw new Error('preview_unavailable');
-  const directory = messagePreviewDirectory(context, hub); try { fileIo.statSync(directory); } catch (_) { fileIo.mkdirSync(directory, true); }
-  const files = fileIo.listFileSync(directory).filter((value: string) => isAttachmentCopyName(value));
-  while (files.length >= 16) unlinkIgnoreMissing(directory + '/' + files.shift());
+  const directory = messagePreviewDirectory(context, hub); try { await fileIo.stat(directory); } catch (_) { await fileIo.mkdir(directory, true); }
+  const files = (await fileIo.listFile(directory)).filter((value: string) => isAttachmentCopyName(value));
+  while (files.length >= 16) await unlinkIgnoreMissing(directory + '/' + files.shift());
   const path = directory + '/' + util.generateRandomUUID() + '.' + attachmentExtension(name);
   try {
-    const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-    try { if (fileIo.writeSync(file.fd, data) !== data.byteLength) throw new Error('preview_unavailable'); } finally { fileIo.closeSync(file.fd); }
+    const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    try { if ((await fileIo.write(file.fd, data)) !== data.byteLength) throw new Error('preview_unavailable'); } finally { try { await fileIo.close(file.fd); } catch (err) { const code = err ? (err as Object as Record<string, Object>)['code'] : undefined; console.warn('cleanup:preview_close', typeof code === 'number' ? code : 0); } }
     const uri = fileUri.getUriFromPath(path);
     if (!await filePreview.canPreview(context, uri) || !valid()) throw new Error('preview_unavailable');
     await filePreview.openPreview(context, { title: name, uri: uri, mimeType: mime });
     if (!valid()) { await filePreview.closePreview(context); throw new Error('request_updated'); }
-  } catch (error) { try { fileIo.unlinkSync(path); } catch (_) {} throw error as Error; }
+  } catch (error) { try { await fileIo.unlink(path); } catch (_) {} throw error as Error; }
 }

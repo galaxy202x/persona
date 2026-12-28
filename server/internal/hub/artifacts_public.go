@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hub/artifactrules"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/pageruntime"
 	"github.com/nwverse/persona/server/internal/publicpage"
@@ -157,7 +158,7 @@ func (h *Hub) artifactsDispatcher(next http.Handler) http.Handler {
 			}
 			r2.Header.Del(hdrArtifactServedOrigin)
 			r2.Header.Del(hdrArtifactAppOrigin)
-			if h.isMember() {
+			if h.peerComponent().IsMember() {
 				// The center checks a write's Origin against the publishing origin the request arrived on, and sends a
 				// signing-in owner back to this hub's web app, where they are already signed in.
 				r2.Header.Set(hdrArtifactServedOrigin, canonOrigin)
@@ -169,7 +170,7 @@ func (h *Hub) artifactsDispatcher(next http.Handler) http.Handler {
 			compat.DelHeader(r2.Header, hdrPeerSource)
 			compat.DelHeader(r2.Header, hdrPeerTTL)
 			compat.DelHeader(r2.Header, hdrPeerLocal)
-			compat.DelHeader(r2.Header, hdrPeerAuth)
+			compat.DelHeader(r2.Header, federation.PeerAuthHeader)
 			h.memberForward(h.centerArtifacts(http.HandlerFunc(artifactNotFound))).ServeHTTP(w, r2)
 			return
 		}

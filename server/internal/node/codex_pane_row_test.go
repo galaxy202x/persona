@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -103,13 +104,13 @@ func TestCodexPaneUnderAnotherNameThanItsReportedThreadsIsLeftOut(t *testing.T) 
 	pane := host.Agent{Agent: "codex", PaneID: "w4:p1", Cwd: cwd, ForegroundCwd: cwd, AgentStatus: proto.StatusIdle,
 		Title: "别的线程 | repo", AgentSession: &host.AgentSession{Kind: "id", Value: started}}
 	n.setAgents([]host.Agent{pane})
-	if len(n.agents) != 0 {
-		t.Fatalf("the pane shows %v", n.agents)
+	if n.panes.AgentCount() != 0 {
+		t.Fatalf("the pane shows %v", n.panes.AgentsSnapshot())
 	}
 	pane.Title = "早先的线程 | repo" // its own name: the thread herdr named
 	n.setAgents([]host.Agent{pane})
-	if a, ok := n.agents[started]; !ok || a.PaneID != "w4:p1" {
-		t.Fatalf("the pane shows %v, want %s", n.agents, started)
+	if a, ok := n.panes.AgentOK(started); !ok || a.PaneID != "w4:p1" {
+		t.Fatalf("the pane shows %v, want %s", n.panes.AgentsSnapshot(), started)
 	}
 }
 
@@ -135,8 +136,8 @@ func TestCodexPaneReportingASubagentKeepsItsConversationsRowUnderAnotherTitle(t 
 	pane := host.Agent{Agent: "codex", PaneID: "w4:p1", TabID: "w4:t1", Cwd: cwd, ForegroundCwd: cwd, AgentStatus: proto.StatusIdle,
 		Title: "自己起的标题 | repo", AgentSession: &host.AgentSession{Kind: "id", Value: sub}}
 	n.setAgents([]host.Agent{pane})
-	if a, ok := n.agents[parent]; !ok || a.PaneID != "w4:p1" || len(n.agents) != 1 {
-		t.Fatalf("the pane shows %v, want its conversation %s", n.agents, parent)
+	if a, ok := n.panes.AgentOK(parent); !ok || a.PaneID != "w4:p1" || n.panes.AgentCount() != 1 {
+		t.Fatalf("the pane shows %v, want its conversation %s", n.panes.AgentsSnapshot(), parent)
 	}
 	rows := rowsOf(n, parent)
 	if len(rows) != 1 || rows[0].PaneID != "w4:p1" || rows[0].TabID != "w4:t1" {
@@ -171,8 +172,8 @@ func TestCodexPaneOfARenamedThreadKeepsItsRow(t *testing.T) {
 			pane := host.Agent{Agent: "codex", PaneID: "w4:p1", TabID: "w4:t1", Cwd: cwd, ForegroundCwd: cwd, AgentStatus: proto.StatusIdle,
 				Title: title, AgentSession: &host.AgentSession{Kind: "id", Value: thread}}
 			n.setAgents([]host.Agent{pane})
-			if a, ok := n.agents[thread]; !ok || a.PaneID != "w4:p1" || len(n.agents) != 1 {
-				t.Fatalf("the pane shows %v, want %s", n.agents, thread)
+			if a, ok := n.panes.AgentOK(thread); !ok || a.PaneID != "w4:p1" || n.panes.AgentCount() != 1 {
+				t.Fatalf("the pane shows %v, want %s", n.panes.AgentsSnapshot(), thread)
 			}
 			rows := rowsOf(n, thread)
 			if len(rows) != 1 || rows[0].PaneID != "w4:p1" || rows[0].TabID != "w4:t1" {
@@ -199,8 +200,8 @@ func TestCodexPaneOfARenamedThreadUnderANameItNeverHadIsLeftOut(t *testing.T) {
 	pane := host.Agent{Agent: "codex", PaneID: "w4:p1", Cwd: cwd, ForegroundCwd: cwd, AgentStatus: proto.StatusIdle,
 		Title: "别的线程 | repo", AgentSession: &host.AgentSession{Kind: "id", Value: thread}}
 	n.setAgents([]host.Agent{pane})
-	if len(n.agents) != 0 {
-		t.Fatalf("the pane shows %v", n.agents)
+	if n.panes.AgentCount() != 0 {
+		t.Fatalf("the pane shows %v", n.panes.AgentsSnapshot())
 	}
 }
 
@@ -249,7 +250,7 @@ func TestCodexPaneFormerTitleNamesAnotherThread(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, f, path := cxTerminalNode(t, proto.StatusIdle, "0.177.3", "example", "high")
-			pane := n.agents[cxID]
+			pane := n.panes.Agent(cxID)
 			pane.AgentSession = &host.AgentSession{Kind: "id", Value: cxID}
 			pane.Title = "Shared title | project"
 			const old = "0a000000-0000-4000-8000-000000000061"
@@ -262,7 +263,7 @@ func TestCodexPaneFormerTitleNamesAnotherThread(t *testing.T) {
 `)
 			if tc.hook {
 				n.codexHookPanes = map[string]string{cxPane: cxID}
-				n.codexHooks = map[string]codexHookState{cxID: {pane: cxPane, codexHookReport: codexHookReport{At: now, SessionID: cxID}}}
+				n.codexHooks = map[string]codexHookState{cxID: {pane: cxPane, Report: codexhooks.Report{At: now, SessionID: cxID}}}
 			}
 			n.setAgents([]host.Agent{pane})
 			if got := n.sessionOfPane(cxPane); got != cxID {

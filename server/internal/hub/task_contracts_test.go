@@ -26,14 +26,14 @@ func TestTaskContractsFollowLiveManagers(t *testing.T) {
 	const other = "m-1a2b3c"
 	tokenA := busToken(t, h, assistantwire.AssistantID, "Personal")
 	tokenB := busToken(t, h, other, "Team")
-	connect := func(id, token string, supports bool) *rawBus {
+	connect := func(id, token string, supports bool, extra ...string) *rawBus {
 		t.Helper()
 		r := dialRawBus(t, srv, token)
 		caps := []string{assistantwire.CapabilityConfigOwn}
 		if supports {
 			caps = append(caps, capability, assistantwire.CapabilityTaskReadRoutes)
 		}
-		params := map[string]any{"id": id, "capabilities": caps, "features": []string{capability}}
+		params := map[string]any{"id": id, "capabilities": append(caps, extra...), "features": []string{capability}}
 		if err := r.call(assistantwire.MethodHello, params, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +81,12 @@ func TestTaskContractsFollowLiveManagers(t *testing.T) {
 			t.Errorf("hello features contain %s: got %t, want %t", capability, got, wantCommon)
 		}
 	}
-	a := connect(assistantwire.AssistantID, tokenA, true)
+	// The kernel marker cannot replace the read routes. A fresh connection
+	// with both may advertise before its first snapshot, which can revoke it.
+	connect(assistantwire.AssistantID, tokenA, false, "tasks_kernel_ready_v1")
+	assertCapabilities(false, false, false)
+	a := connect(assistantwire.AssistantID, tokenA, true, "tasks_kernel_ready_v1")
+	assertCapabilities(true, false, true)
 	b := connect(other, tokenB, false)
 	snapshot(a, "a", 1, false)
 	assertCapabilities(false, false, false)

@@ -596,7 +596,7 @@ export struct ProjectsPage {
     }.width(this.searchMode ? this.quickHeight() : 36).height(this.searchMode ? this.quickHeight() : 36).padding(0).backgroundColor(Color.Transparent)
       .responseRegion(this.searchMode ? {x:0,y:0,width:'100%',height:'100%'} : {x:-4,y:-4,width:44,height:44}).accessibilityText(tr('agent_filter_machine'))
       .accessibilityDescription(this.hosts.find((host:ProjectHost) => host.key === this.catalog.browser.machine)?.name || tr('project_all_machines'))
-      .bindMenu(this.machineMenu).id('projects.machine')
+      .bindMenu(this.machineMenu).id('projects.machine.filter')
   }
   @Builder searchEntry() {
     Row({space:8}) {
@@ -614,7 +614,7 @@ export struct ProjectsPage {
             if (!this.mounted || !this.searchMode) return;
             try { this.getUIContext().getFocusController().requestFocus('projects.search'); } catch (_) {}
           }, 65);
-        }).id('projects.search')
+        }).id('projects.search.entry')
       if (this.hosts.length > 1 || this.catalog.browser.machine) this.machineFilter()
     }.width('100%').padding({bottom:8})
   }
@@ -1194,7 +1194,7 @@ export struct ProjectsPage {
     }.width('100%').padding({left:PhoneStyle.page,right:PhoneStyle.page,bottom:4})
     Text(this.detailTree?.title || '').fontSize(Tokens.typeSize('largeTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('largeTitle')).fontWeight(FontWeight.Bold).maxFontScale(Tokens.typeMaxScale('largeTitle'))
       .fontColor(Colors.ink).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%').textAlign(TextAlign.Start)
-      .padding({left:PhoneStyle.page,right:PhoneStyle.page,top:15,bottom:6}).id('shell.page_title')
+      .padding({left:PhoneStyle.page,right:PhoneStyle.page,top:15,bottom:6}).id('projects.detail.title')
   }
   build() {
     if (this.agentRepositories) {

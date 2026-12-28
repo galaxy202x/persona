@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 func TestParseAskValidation(t *testing.T) {
@@ -229,4 +231,161 @@ func TestAskLimitsAreScopedByRecording(t *testing.T) {
 	if _, _, created, err := full.start(otherRecording, now); err != nil || !created {
 		t.Fatalf("another recording must keep its own 100-ask budget: created=%v err=%v", created, err)
 	}
+}
+
+func TestAskRetryFailedWhileBusyPreservesFailedState(t *testing.T) {
+	now := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	b := newAskBook()
+	recID := "rec-busy-retry"
+	failedID := "11111111-0000-4000-8000-000000000001"
+
+	// 1. Start and fail an ask.
+	a1, err := ParseAsk(AskRequest{ID: failedID, RecordingID: recID, Question: "what are the action items?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, ch1, created, err := b.start(a1, now)
+	if err != nil || !created || ch1 == nil {
+		t.Fatalf("initial start: stored=%v ch=%v created=%v err=%v", stored, ch1, created, err)
+	}
+	stored.Attempts = []askAttempt{{K: 1, MsgID: "m1", SentAt: now}}
+	if !b.failFor(recID, failedID, AskErrorModelTimeout) {
+		t.Fatal("failFor must settle pending ask")
+	}
+	b.finishFor(recID, failedID, ch1)
+
+	// 2. Fill the per-recording concurrency cap with two other running asks.
+	a2, _ := ParseAsk(AskRequest{ID: "11111111-0000-4000-8000-000000000002", RecordingID: recID, Question: "second"})
+	_, ch2, _, err := b.start(a2, now.Add(time.Second))
+	if err != nil || ch2 == nil {
+		t.Fatalf("start second: ch=%v err=%v", ch2, err)
+	}
+	a3, _ := ParseAsk(AskRequest{ID: "11111111-0000-4000-8000-000000000003", RecordingID: recID, Question: "third"})
+	_, ch3, _, err := b.start(a3, now.Add(2*time.Second))
+	if err != nil || ch3 == nil {
+		t.Fatalf("start third: ch=%v err=%v", ch3, err)
+	}
+
+	// 3. Retry the failed ask while busy: must reject with ErrAskBusy without mutating the failed ask.
+	retry1, _ := ParseAsk(AskRequest{ID: failedID, RecordingID: recID, Question: "what are the action items?"})
+	if _, _, _, err := b.start(retry1, now.Add(3*time.Second)); !errors.Is(err, ErrAskBusy) {
+		t.Fatalf("retry while busy err = %v, want ErrAskBusy", err)
+	}
+	got := b.getFor(recID, failedID)
+	if got.State != AskFailed || got.Error != AskErrorModelTimeout || len(got.Attempts) != 1 {
+		t.Fatalf("busy retry corrupted failed ask: state=%s error=%q attempts=%d", got.State, got.Error, len(got.Attempts))
+	}
+
+	// 4. Once a slot frees up, retrying under the same ID must start a new runner and recover.
+	b.answerFor(recID, a2.ID, "ok", nil, now.Add(4*time.Second))
+	b.finishFor(recID, a2.ID, ch2)
+
+	retry2, _ := ParseAsk(AskRequest{ID: failedID, RecordingID: recID, Question: "what are the action items?"})
+	restarted, chRetry, createdRetry, err := b.start(retry2, now.Add(5*time.Second))
+	if err != nil || createdRetry || chRetry == nil || restarted != stored {
+		t.Fatalf("retry after slot freed: restarted=%v ch=%v created=%v err=%v", restarted, chRetry, createdRetry, err)
+	}
+	if restarted.State != AskPending || restarted.Error != "" || len(restarted.Attempts) != 0 {
+		t.Fatalf("restarted ask not cleanly reset: %+v", restarted)
+	}
+	if !b.answerFor(recID, failedID, "recovered answer", nil, now.Add(6*time.Second)) {
+		t.Fatal("recovered ask must be answerable")
+	}
+	b.finishFor(recID, failedID, chRetry)
+	b.finishFor(recID, a3.ID, ch3)
+}
+
+func TestAskBookStateMachineProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		b := newAskBook()
+		now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+		recIDs := []string{"rec-1", "rec-2"}
+		type inflight struct {
+			recID string
+			askID string
+			ch    chan struct{}
+		}
+		var running []inflight
+		type knownAsk struct {
+			recID    string
+			askID    string
+			question string
+		}
+		var known []knownAsk
+		nextIdx := 0
+
+		checkInvariants := func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			for _, recID := range recIDs {
+				if n := b.runningForRecordingLocked(recID); n > maxAsksAnswering {
+					t.Fatalf("recording %s active=%d exceeds maxAsksAnswering=%d", recID, n, maxAsksAnswering)
+				}
+			}
+			for _, a := range b.asks {
+				runners := len(b.running[makeAskRunKey(a.RecordingID, a.ID)])
+				if a.State == AskPending && runners == 0 {
+					t.Fatalf("ask %s/%s stranded in AskPending with no active runner", a.RecordingID, a.ID)
+				}
+			}
+		}
+
+		steps := rapid.IntRange(5, 40).Draw(t, "steps")
+		for step := 0; step < steps; step++ {
+			now = now.Add(time.Second)
+			op := rapid.IntRange(0, 3).Draw(t, "op")
+			switch op {
+			case 0: // start a new ask
+				recID := rapid.SampledFrom(recIDs).Draw(t, "recID")
+				id := uuidFor(nextIdx)
+				q := "question-" + itoa(nextIdx)
+				nextIdx++
+				a, err := ParseAsk(AskRequest{ID: id, RecordingID: recID, Question: q})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, ch, _, err := b.start(a, now)
+				if err == nil && ch != nil {
+					running = append(running, inflight{recID: recID, askID: id, ch: ch})
+					known = append(known, knownAsk{recID: recID, askID: id, question: q})
+				}
+			case 1: // retry a known ask under the same ID
+				if len(known) == 0 {
+					continue
+				}
+				k := rapid.SampledFrom(known).Draw(t, "retry")
+				before := *b.getFor(k.recID, k.askID)
+				a, _ := ParseAsk(AskRequest{ID: k.askID, RecordingID: k.recID, Question: k.question})
+				_, ch, _, err := b.start(a, now)
+				if err != nil {
+					after := *b.getFor(k.recID, k.askID)
+					if after.State != before.State || after.Error != before.Error {
+						t.Fatalf("rejected start (%v) mutated ask %s: before=(%s,%q) after=(%s,%q)",
+							err, k.askID, before.State, before.Error, after.State, after.Error)
+					}
+				} else if ch != nil && before.State == AskFailed {
+					running = append(running, inflight{recID: k.recID, askID: k.askID, ch: ch})
+				}
+			case 2: // finish a running ask with answer
+				if len(running) == 0 {
+					continue
+				}
+				idx := rapid.IntRange(0, len(running)-1).Draw(t, "answerIdx")
+				r := running[idx]
+				running = append(running[:idx], running[idx+1:]...)
+				b.answerFor(r.recID, r.askID, "ans", nil, now)
+				b.finishFor(r.recID, r.askID, r.ch)
+			case 3: // finish a running ask with failure
+				if len(running) == 0 {
+					continue
+				}
+				idx := rapid.IntRange(0, len(running)-1).Draw(t, "failIdx")
+				r := running[idx]
+				running = append(running[:idx], running[idx+1:]...)
+				b.failFor(r.recID, r.askID, AskErrorModelTimeout)
+				b.finishFor(r.recID, r.askID, r.ch)
+			}
+			checkInvariants()
+		}
+	})
 }

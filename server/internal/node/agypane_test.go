@@ -393,12 +393,12 @@ func TestAgyPaneConversationIsolation(t *testing.T) {
 	assertMissingItem(row2, items[0].ID)
 	t.Run("snapshot_mismatch", func(t *testing.T) {
 		n.mu.Lock()
-		row := n.agents[row2]
+		row := n.panes.Agent(row2)
 		stale := *row.AgentSession
 		stale.Value = "33333333-4444-4555-8666-777777777777"
 		row.AgentSession = &stale
 		// Leave the raw snapshot untouched so the merged row disagrees with its pane's report.
-		n.agents[row2] = row
+		seedLiveAgentLocked(n, row2, row)
 		n.mu.Unlock()
 		got, _ := agyTestItems(t, n, row2, nil)
 		if len(got) != 1 || got[0].Kind != "notice" {
@@ -726,8 +726,8 @@ func TestAgyPaneWatchConversationIsolation(t *testing.T) {
 	}
 	setSnapshot := func(pane host.Agent, others ...host.Agent) {
 		n.mu.Lock()
-		n.hostAgents = map[string][]host.Agent{host.Herdr: append([]host.Agent{pane}, others...)}
-		n.agents[agyTestRow] = pane
+		n.hostBook.AcceptAnswer(host.Herdr, 1, append([]host.Agent{pane}, others...), nil)
+		seedLiveAgentLocked(n, agyTestRow, pane)
 		n.mu.Unlock()
 	}
 	const user = `{"step_index":0,"type":"USER_INPUT","content":%q}` + "\n"

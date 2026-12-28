@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -52,8 +53,8 @@ func TestMainEntityMemoryTriggersAndGuards(t *testing.T) {
 	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-side", "acme-gateway"); strings.Contains(sec, "qa: acme-gateway runs on port 8443") || strings.Contains(sec, "private billing account") {
 		t.Fatalf("legacy entity recall on ordinary session: %q", sec)
 	}
-	if space := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-plain-1", Query: "acme-gateway"}).Text; !strings.Contains(space, "qa: acme-gateway runs on port 8443") {
-		t.Fatalf("space Context missing entity section:\n%s", space)
+	if space := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-plain-1", Query: "acme-gateway"}).Text; strings.Contains(space, "qa: acme-gateway runs on port 8443") {
+		t.Fatalf("space Context used the removed legacy entity backfill:\n%s", space)
 	}
 	if err := s.guestSet(ctx, "qa-machine", "qa-guest", []string{"qa-tool"}); err != nil {
 		t.Fatal(err)
@@ -66,12 +67,12 @@ func TestMainEntityMemoryTriggersAndGuards(t *testing.T) {
 		t.Fatalf("rollback (unset) off: %q", sec)
 	}
 	raw, _ := json.Marshal(map[string]any{"session_id": "qa-plain-1", "query": "check org/acme-gateway"})
-	out, handled, err := s.nodeAnswer(ctx, "qa-machine", "assistant.context", raw)
-	if err != nil || !handled || !strings.Contains(out.(ContextResult).Text, "qa: acme-gateway runs on port 8443") {
+	_, handled, err := s.nodeAnswer(ctx, "qa-machine", "assistant.context", raw)
+	if err != nil || !handled {
 		t.Fatalf("nodeAnswer forwarding: handled=%v err=%v", handled, err)
 	}
 }
-func TestMainEntityMemoryRespectsBudget(t *testing.T) {
+func TestMainEntityLegacyBackfillIsRemoved(t *testing.T) {
 	ctx := context.Background()
 	s, _, st, _ := memoryAssembleService(t)
 	s.memoryEntries = &memEntrySource{}
@@ -84,8 +85,8 @@ func TestMainEntityMemoryRespectsBudget(t *testing.T) {
 	}
 	s.memoryExtension = &memExtensionSource{batch: memoryExtensionTestBatch([]wire.MemoryEntriesResult{{Tagged: true, Entries: entries}})}
 	section := s.entityMemorySection(ctx, "qa-machine", "qa-plain-1", "check buildbox status")
-	if section == "" {
-		t.Fatal("expected entity memory section")
+	if section != "" {
+		t.Fatalf("legacy entity backfill remained: %q", section)
 	}
 	// Count payload bytes across bullet lines (each line starts with "  - ").
 	var payloadBytes int
@@ -94,8 +95,8 @@ func TestMainEntityMemoryRespectsBudget(t *testing.T) {
 			payloadBytes += len(body)
 		}
 	}
-	if payloadBytes == 0 || payloadBytes > 2560 {
-		t.Fatalf("payloadBytes = %d, want (0, %d]", payloadBytes, 2560)
+	if payloadBytes != 0 {
+		t.Fatalf("payloadBytes = %d, want 0 without legacy backfill", payloadBytes)
 	}
 }
 
@@ -466,11 +467,10 @@ func TestEntityProvenanceTailAndWholeLineBudget(t *testing.T) {
 			Entries: []wire.MemoryEntry{{ID: "qa-tail", Domain: "work", Text: text, Subjects: []string{"qa-origin"}, Status: "active", Where: where}}}})}
 	}
 	setEntry("qa origin rule")
-	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-plain-1", "qa-origin"); !strings.Contains(sec, "qa origin rule") || !strings.Contains(sec, "QA Origin") {
-		t.Fatalf("entity provenance tail missing: %q", sec)
-	}
-	setEntry(strings.Repeat("x", 2550))
-	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-plain-1", "qa-origin"); strings.Contains(sec, "xxxx") || strings.Contains(sec, "QA Origin") {
-		t.Fatalf("over-budget entity line was clipped or carried: %q", sec)
+	f := s.assembleForConversation(ctx, "qa-plain-1", memoryapp.RoleRecall)
+	f.Scene = f.Scene.WithQuery("qa-origin")
+	a := s.assembleExtension(ctx, f, s.cachedExtensionMemoryBatch(ctx))
+	if len(a.Entries) != 1 || !strings.HasPrefix(a.Entries[0].Text, "qa origin rule") || !strings.Contains(a.Entries[0].Text, "QA Origin") {
+		t.Fatalf("dynamic recall provenance tail missing: %+v", a.Entries)
 	}
 }

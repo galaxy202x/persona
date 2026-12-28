@@ -211,8 +211,18 @@ func (s *IMAP) ReleaseAccount(id string, l AccountLock, used bool) {
 // ConnTries is the ordinary connection budget: the first try and one reconnect.
 const ConnTries = 2
 
-// reconnectForFallback lets a read change its request after a decoder failure even if a transport retry was used.
-// It grants at most one extra reconnect within the same operation deadline.
+// maxFallbackReconnects caps how many request-downgrade retries (BODYSTRUCTURE
+// omission, single-UID/batch preview isolation, and page-wide preview omission)
+// a single read operation may add on top of ConnTries within the same deadline.
+const maxFallbackReconnects = 3
+
+// maxFallbackTries caps total tries when a read retries after decoder or
+// bounded-section fallbacks within the same operation deadline.
+const maxFallbackTries = ConnTries + maxFallbackReconnects
+
+// reconnectForFallback lets a read change its request after a decoder failure
+// or preview section overflow even if a transport retry was used. It grants at
+// most maxFallbackReconnects extra reconnects within the same operation deadline.
 type reconnectForFallback struct{ error }
 
 func (e *reconnectForFallback) Unwrap() error { return e.error }
@@ -237,9 +247,19 @@ func (s *IMAP) withConnAt(ctx context.Context, a *MailAccount, op string, fn fun
 	return s.WithConnTimeoutRetry(ctx, a, op, NetworkTimeout, fn, nil)
 }
 
+func (s *IMAP) withConnTryAt(ctx context.Context, a *MailAccount, op string, fn func(c *imapclient.Client, deadline time.Time, try, maxTries int) error) error {
+	return s.withConnTimeoutRetry(ctx, a, op, NetworkTimeout, fn, nil)
+}
+
 // WithConnTimeoutRetry lets writes stop retries as soon as the first command
 // might have reached the server. Broken connections are always discarded.
 func (s *IMAP) WithConnTimeoutRetry(ctx context.Context, a *MailAccount, op string, timeout time.Duration, fn func(c *imapclient.Client, deadline time.Time) error, canRetry func() bool) error {
+	return s.withConnTimeoutRetry(ctx, a, op, timeout, func(c *imapclient.Client, deadline time.Time, _, _ int) error {
+		return fn(c, deadline)
+	}, canRetry)
+}
+
+func (s *IMAP) withConnTimeoutRetry(ctx context.Context, a *MailAccount, op string, timeout time.Duration, fn func(c *imapclient.Client, deadline time.Time, try, maxTries int) error, canRetry func() bool) error {
 	if timeout <= 0 {
 		timeout = NetworkTimeout
 	}
@@ -264,9 +284,9 @@ func (s *IMAP) WithConnTimeoutRetry(ctx context.Context, a *MailAccount, op stri
 		}
 		return ErrTimedOut
 	}
-	run := func(c *imapclient.Client) error {
+	run := func(c *imapclient.Client, try, maxTries int) error {
 		done := make(chan error, 1)
-		go func() { done <- fn(c, deadline) }()
+		go func() { done <- fn(c, deadline, try, maxTries) }()
 		select {
 		case err := <-done:
 			return err
@@ -291,17 +311,25 @@ func (s *IMAP) WithConnTimeoutRetry(ctx context.Context, a *MailAccount, op stri
 		var lost, retryable bool
 		if err == nil {
 			used = true
-			err = run(c)
+			err = run(c, try, maxTries)
 			if err == nil {
 				return nil
 			}
 			step = ""
 			// A try past its time or given up on closed the connection itself: that is no news about the server.
-			if !errors.Is(err, ErrTimedOut) && ctx.Err() == nil && ConnEnded(c, err) {
+			// Intentional size-limit aborts (not requesting a fallback reconnect), size-probe protocol anomalies,
+			// and deterministic UIDVALIDITY conflicts also must not retry or mask the error as UnreachableError.
+			var fallback *reconnectForFallback
+			isFallback := errors.As(err, &fallback)
+			if errors.Is(err, ErrUIDValidityChanged) || errors.Is(err, ErrUnexpectedFetchResponse) {
+				if ConnEnded(c, err) {
+					why = s.Discard(a.ID.String(), c)
+				}
+			} else if !errors.Is(err, ErrTimedOut) && (!errors.Is(err, ErrMessageTooLarge) || isFallback) && ctx.Err() == nil && ConnEnded(c, err) {
 				why = s.Discard(a.ID.String(), c)
-				lost, retryable = true, true
-				var fallback *reconnectForFallback
-				if maxTries == ConnTries && errors.As(err, &fallback) {
+				retryable = true
+				lost = !errors.Is(err, ErrMessageTooLarge)
+				if isFallback && maxTries < maxFallbackTries {
 					maxTries++
 				}
 			}

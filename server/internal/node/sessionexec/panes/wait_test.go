@@ -453,7 +453,7 @@ func TestPaneBookMatchesOneMapForEachColumn(t *testing.T) {
 					}
 				}
 			case "scan": // leaves the grant to the sweep, which ends it unless it is the new session's
-				b.Relabel(p, s)
+				relabelForTest(b, g, p, s)
 				m.bound[p] = s
 				if g.sweep(); m.grants[p] != s {
 					delete(m.grants, p)

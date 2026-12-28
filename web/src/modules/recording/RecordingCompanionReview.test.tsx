@@ -171,4 +171,62 @@ describe("RecordingCompanionReview", () => {
     expect(item.textContent).not.toContain("Waiting for answer");
     expect(item.querySelector('[data-testid="companion-review-open-chat"]')).not.toBeNull();
   });
+
+  it("resets filter when navigating to another recording so single-kind recordings never render an empty locked card", async () => {
+    const detailA = makeDetail({ id: "rec-a" });
+    const recA = recordingView(detailA.kind, detailA.meta, detailA.segments)!;
+
+    await act(async () => {
+      root.render(<RecordingCompanionReview detail={detailA} rec={recA} onJump={() => {}} />);
+    });
+
+    // User filters Recording A to Private Q&A only.
+    await act(async () => {
+      (host.querySelector('[data-testid="companion-review-tab-asks"]') as HTMLButtonElement).click();
+    });
+    expect(host.querySelectorAll('[data-testid="companion-review-item"]')).toHaveLength(1);
+
+    // Navigate in place to Recording B (only explanations, no private asks -> filter bar is hidden).
+    const detailB = makeDetail({ id: "rec-b", private_asks: [] });
+    const recB = recordingView(detailB.kind, detailB.meta, detailB.segments)!;
+    await act(async () => {
+      root.render(<RecordingCompanionReview detail={detailB} rec={recB} onJump={() => {}} />);
+    });
+
+    expect(host.querySelector('[role="radiogroup"]')).toBeNull();
+    const itemsB = [...host.querySelectorAll('[data-testid="companion-review-item"]')];
+    expect(itemsB).toHaveLength(2);
+    expect(itemsB.every((el) => el.getAttribute("data-kind") === "explanation")).toBe(true);
+
+    // Navigate to Recording C (both kinds): filter must start at "all", not Recording A's "asks".
+    const detailC = makeDetail({ id: "rec-c" });
+    const recC = recordingView(detailC.kind, detailC.meta, detailC.segments)!;
+    await act(async () => {
+      root.render(<RecordingCompanionReview detail={detailC} rec={recC} onJump={() => {}} />);
+    });
+    expect(host.querySelectorAll('[data-testid="companion-review-item"]')).toHaveLength(3);
+    expect(host.querySelector('[data-testid="companion-review-tab-all"]')?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("falls back to showing all items on the same recording when one category disappears and hides the filter bar", async () => {
+    const detailFull = makeDetail({ id: "rec-live" });
+    const rec = recordingView(detailFull.kind, detailFull.meta, detailFull.segments)!;
+
+    await act(async () => {
+      root.render(<RecordingCompanionReview detail={detailFull} rec={rec} onJump={() => {}} />);
+    });
+
+    await act(async () => {
+      (host.querySelector('[data-testid="companion-review-tab-asks"]') as HTMLButtonElement).click();
+    });
+    expect(host.querySelectorAll('[data-testid="companion-review-item"]')).toHaveLength(1);
+
+    // Same recording updates so private_asks is empty and only explanations remain.
+    const detailExplanationsOnly = makeDetail({ id: "rec-live", private_asks: [] });
+    await act(async () => {
+      root.render(<RecordingCompanionReview detail={detailExplanationsOnly} rec={rec} onJump={() => {}} />);
+    });
+    expect(host.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(host.querySelectorAll('[data-testid="companion-review-item"]')).toHaveLength(2);
+  });
 });

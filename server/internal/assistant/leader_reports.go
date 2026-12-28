@@ -11,11 +11,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/directionidle"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -121,7 +121,7 @@ func (s *Service) leaderReportsLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			s.leaderReportsSync(ctx, time.Now(), true)
-			s.directionTreeSoon() // a task of the tree may be stuck now with nothing else changing (direction_tree.go)
+			s.refreshDirectionTree(false) // a task of the tree may be stuck now with nothing else changing (direction_tree.go)
 		}
 	}
 }
@@ -189,14 +189,7 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 		reached = reachedTasks
 		loc := s.location(ctx)
 		listed := make([]listedTodo, len(tasks))
-		sessions := map[[2]string]proto.Session{}
-		for machine, list := range lists {
-			for _, c := range list {
-				c.MachineID = machine
-				sessions[[2]string{machine, c.SessionID}] = c
-			}
-		}
-		look := func(m, id string) (proto.Session, bool) { c, ok := sessions[[2]string{m, id}]; return c, ok }
+		sessions := fleetinventory.IndexReportSessions(lists)
 		wantCards := map[string]map[string]bool{}
 		for i, t := range tasks {
 			listed[i] = listedTodo{Todo: t}
@@ -241,7 +234,7 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 		views := projection.Views(facts, now)
 		projByID = make(map[string]todoTriage, len(listed))
 		for i := range listed {
-			projByID[listed[i].ID] = todoTriageFromProjectionView(listed[i], views[i], look)
+			projByID[listed[i].ID] = todoTriageFromProjectionView(listed[i], views[i], sessions.Lookup)
 		}
 	}
 
@@ -380,25 +373,7 @@ func (s *Service) leaderPlans(ctx context.Context, main string, leads []string, 
 
 // openPlans are conversation's plans made since then that still wait for Start and have tasks, oldest first.
 func (s *Service) openPlans(ctx context.Context, conversation string, since time.Time) []*TaskPlan {
-	var all []*TaskPlan
-	if st := s.store(); st == nil {
-		s.tasks.mu.Lock()
-		for _, p := range s.tasks.plans {
-			if p.Conversation == conversation && p.State == planOpen {
-				cp := *p
-				cp.Tasks = slices.Clone(p.Tasks)
-				all = append(all, &cp)
-			}
-		}
-		s.tasks.mu.Unlock()
-	} else {
-		rows, err := db.OpenTaskPlansForConversation(ctx, st, conversation)
-		if err == nil {
-			for _, r := range rows {
-				all = append(all, planFromRow(r))
-			}
-		}
-	}
+	all, _ := plansFromRows(s.tasks.planBook.OpenFor(ctx, s.store(), conversation))
 	out := slices.DeleteFunc(all, func(p *TaskPlan) bool { return len(p.Tasks) == 0 || !p.CreatedAt.After(since) })
 	slices.SortFunc(out, func(a, b *TaskPlan) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out

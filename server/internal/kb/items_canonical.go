@@ -295,9 +295,17 @@ func (e *Engine) mergeCanonical(old, it *Item, source string) (*Item, error) {
 			next.TaggedAt = time.Time{}
 		}
 		changed = true
-	} else if aliases := mergeAliases(old.ID, old.Aliases, append([]string{it.ID}, it.Aliases...)); len(aliases) != len(old.Aliases) {
-		// The other names it is known by are kept whatever the revision: a later item must find it by them.
-		next.Aliases, changed = aliases, true
+	} else {
+		if aliases := mergeAliases(old.ID, old.Aliases, append([]string{it.ID}, it.Aliases...)); len(aliases) != len(old.Aliases) {
+			// The other names it is known by are kept whatever the revision: a later item must find it by them.
+			next.Aliases, changed = aliases, true
+		}
+		if next.CanonicalKey == "" && it.CanonicalKey != "" {
+			next.CanonicalKey, changed = it.CanonicalKey, true
+		}
+		if decision == larksyncwire.DecideSame && next.BodyHash == "" && it.BodyHash != "" && it.Content != "" && it.Content == old.Content {
+			next.BodyHash, changed = it.BodyHash, true
+		}
 	}
 	if mergeItemSensitivity(&next, it) {
 		changed = true
@@ -321,8 +329,16 @@ func keepCanonical(it, old *Item) {
 	}
 	it.CanonicalKey, it.Aliases, it.Sources = old.CanonicalKey, mergeAliases(it.ID, old.Aliases, it.Aliases), old.Sources
 	it.Revision = max(it.Revision, old.Revision)
-	if it.Content == "" && it.BodyHash == "" && it.BodyState == "" {
+	if len(old.Signals) > 0 {
+		it.Signals = kbwire.CanonicalSignals(append(slices.Clone(old.Signals), it.Signals...))
+	}
+	if it.Content == "" && old.Content != "" {
+		modified := it.ModifiedAt
 		it.Content, it.BodyHash = old.Content, old.BodyHash
+		it.copyBody(old)
+		if modified.After(it.ModifiedAt) {
+			it.ModifiedAt = modified
+		}
 	}
 	if it.EndAt.IsZero() && !old.EndAt.IsZero() {
 		it.EndAt = old.EndAt

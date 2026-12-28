@@ -45,7 +45,7 @@ func TestNonSpaceMainChatSkipsLegacyEntityMemoryButKeepsKBCommunicationStyle(t *
 	}
 }
 
-func TestInSpaceConversationKeepsLegacyEntityBackfill(t *testing.T) {
+func TestInSpaceConversationSkipsLegacyEntityBackfill(t *testing.T) {
 	ctx := t.Context()
 	f := newBackfillFixture(t, false)
 	t.Setenv(memrecall.EnvMemoryRecall, "")
@@ -64,16 +64,21 @@ func TestInSpaceConversationKeepsLegacyEntityBackfill(t *testing.T) {
 		Query:     "Check service-alpha canary telemetry rollback checklist with Morgan Avery",
 	}).Text
 
-	for _, want := range []string{standingMarker, sceneMarker, entityMarker, bodyMarker} {
+	for _, want := range []string{standingMarker} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("in-space context missing %q:\n%s", want, got)
+		}
+	}
+	for _, forbidden := range []string{entityMarker, sceneMarker, bodyMarker} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("in-space context unexpectedly included legacy memory %q:\n%s", forbidden, got)
 		}
 	}
 	if strings.Contains(got, styleMarker) {
 		t.Fatalf("in-space context must not include KB communication style:\n%s", got)
 	}
-	if f.ext.snapshotSceneCalls() != 1 {
-		t.Fatalf("in-space context sceneCalls = %d, want 1", f.ext.snapshotSceneCalls())
+	if f.ext.snapshotSceneCalls() != 0 {
+		t.Fatalf("in-space context sceneCalls = %d, want 0", f.ext.snapshotSceneCalls())
 	}
 }
 

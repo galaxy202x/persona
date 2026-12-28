@@ -151,6 +151,7 @@ let state: WebPushState = { loaded: false, working: false };
 let mutationVersion = 0;
 let latestIntent: "on" | "off" | null = null;
 let activeWork = 0;
+let turningOff = 0;
 const listeners = new Set<() => void>();
 function setState(next: Partial<WebPushState>) {
   state = { ...state, ...next };
@@ -315,6 +316,7 @@ export async function turnOffWebPush(): Promise<void> {
   const version = ++mutationVersion;
   latestIntent = "off";
   synced = undefined;
+  turningOff++;
   beginWork({ error: undefined });
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
@@ -340,6 +342,7 @@ export async function turnOffWebPush(): Promise<void> {
     }
     throw e;
   } finally {
+    turningOff = Math.max(0, turningOff - 1);
     endWork();
   }
 }
@@ -365,7 +368,15 @@ let syncing: { key: string; promise: Promise<void> } | undefined;
  */
 export async function syncWebPush(owner = credentialOwner()): Promise<void> {
   const key = `${owner}:${deviceId().id}`;
-  if (synced === key || !webPushFlag() || webPushSupport() !== "ok" || Notification.permission !== "granted") return;
+  if (
+    synced === key ||
+    (turningOff > 0 && latestIntent === "off") ||
+    !webPushFlag() ||
+    webPushSupport() !== "ok" ||
+    Notification.permission !== "granted"
+  ) {
+    return;
+  }
   if (syncing) {
     if (syncing.key === key) return syncing.promise;
     // A credential change while registration is under way runs after it, never as a duplicate browser subscription.

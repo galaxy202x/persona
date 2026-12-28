@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +224,39 @@ func TestUsageOptionsOnlyDefaultWhenOmitted(t *testing.T) {
 		res := call(t, st, bf, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tc.tool+`","arguments":{"range":"today",`+tc.args+`}}}`+"\n")
 		if failed := res["result"].(map[string]any)["isError"] == true; failed != tc.fail {
 			t.Errorf("%s with %s: %v", tc.tool, tc.args, res)
+		}
+	}
+}
+
+func TestBudgetStatusBalances(t *testing.T) {
+	st, bf := fixture(t)
+	for _, b := range []budget.Budget{
+		{Span: budget.Daily, Limit: 1200},
+		{Span: budget.Weekly, Model: "alpha", Limit: 1500},
+		{Span: budget.Daily, Model: "beta", Limit: 300},
+	} {
+		if err := bf.Set(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := call(t, st, bf, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"budget_status","arguments":{}}}`+"\n")
+	report := res["result"].(map[string]any)["structuredContent"].(map[string]any)
+	var decoded map[string]any
+	if json.Unmarshal([]byte(toolText(t, res)), &decoded) != nil || !reflect.DeepEqual(decoded, report) {
+		t.Fatalf("budget representations disagree: %v", res)
+	}
+	rows := report["budgets"].([]any)
+	if report["time_zone"] != loc.String() || len(rows) != 3 {
+		t.Fatalf("missing reporting zone or budgets: %v", report)
+	}
+	for i, want := range []struct {
+		used, remaining, over float64
+		reset                 string
+	}{{1300, 0, 100, "2026-11-14"}, {1000, 500, 0, "2026-11-16"}, {300, 0, 0, "2026-11-14"}} {
+		r := rows[i].(map[string]any)
+		if r["used"] != want.used || r["remaining"] != want.remaining || r["over_by"] != want.over ||
+			r["resets_on"] != want.reset || r["ratio"] == nil || r["budget"] == nil {
+			t.Errorf("row %d: %v, want %+v", i, r, want)
 		}
 	}
 }

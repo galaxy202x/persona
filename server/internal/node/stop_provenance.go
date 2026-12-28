@@ -15,14 +15,27 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-func (s *stateFile) stopped(id string, cause proto.StopCause) (at int64) {
+// stopped records cause and returns its version, and the cause it replaced.
+func (s *stateFile) stopped(id string, cause proto.StopCause) (at int64, was proto.StopCause) {
 	s.update(id, func(v *sessionState) bool {
-		v.StopCause = cause
+		was, v.StopCause = v.StopCause, cause
 		at = max(time.Now().UnixNano(), v.StopCauseAt+1)
 		v.StopCauseAt = at
 		return true
 	})
-	return at
+	return at, was
+}
+
+// restoreStopCause puts cause back over the stop written@at, unless the record has moved on since. The version still
+// goes forward: the hub keeps the stop with the later one, and an old version would leave it with written.
+func (s *stateFile) restoreStopCause(id string, cause, written proto.StopCause, at int64) {
+	s.update(id, func(v *sessionState) bool {
+		if v.StopCause != written || v.StopCauseAt != at {
+			return false
+		}
+		v.StopCause, v.StopCauseAt = cause, max(time.Now().UnixNano(), at+1)
+		return true
+	})
 }
 
 // clearStopBefore retires the Stop, Exit or restart from before an accepted input.
@@ -89,12 +102,15 @@ const (
 	restartWindow = 2 * ranAtEvery
 )
 
-// Verify the exact revision sent by state.put before changing the terminal or consuming a resume.
-func (n *Node) saveStopCause(ctx context.Context, id string, cause proto.StopCause) error {
+// Verify the exact revision sent by state.put before changing the terminal or consuming a resume. wrote gets it before that check.
+func (n *Node) saveStopCause(ctx context.Context, id string, cause proto.StopCause, wrote ...func(at int64, was proto.StopCause)) error {
 	if cause == proto.StopUser {
 		n.noteAgyStopped(id) // an agy pane's conversation is listed as stopped next (agystopped.go)
 	}
-	at := n.state.stopped(id, cause)
+	at, was := n.state.stopped(id, cause)
+	for _, f := range wrote {
+		f(at, was)
+	}
 	if _, known := n.state.get(id); (at == 0 && !known) || n.peer == nil {
 		return nil
 	}

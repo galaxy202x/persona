@@ -38,6 +38,19 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	case "rpc":
 		_ = serve.Serve(context.Background(), os.Stdin, os.Stdout, demo())
+	case "project_context":
+		_ = serve.Serve(context.Background(), os.Stdin, os.Stdout, serve.Program{
+			ID:      "demo",
+			Version: "1.0.0",
+			Namespaces: map[string]serve.Handler{
+				"mcp_tools": func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+					if method != "experimental_project_context" {
+						return nil, serve.UnknownMethod(method)
+					}
+					return json.RawMessage(os.Getenv("HOST_TEST_PROJECT_CONTEXT_JSON")), nil
+				},
+			},
+		})
 	case "badproto":
 		peer := rpc.New("p", os.Stdout)
 		peer.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {

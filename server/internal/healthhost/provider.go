@@ -75,7 +75,8 @@ func WorkoutsBlocked(p Projection) bool {
 }
 
 // Project returns the current projection. Installations without an authority store or provider source are older
-// test/embedder setups and retain the legacy behavior; a present authority store that errors fails closed.
+// test/embedder setups and retain the legacy behavior; a present authority store that errors fails closed without
+// caching the failed read across unrelated healthy callers.
 func (p *Projector) Project(ctx context.Context, legacy bool, source ProviderSource, authority Authority, force bool) Projection {
 	if source == nil && authority == nil {
 		return ProjectProvider(ProviderStatus{Authority: AuthorityLegacy}, legacy)
@@ -83,7 +84,13 @@ func (p *Projector) Project(ctx context.Context, legacy bool, source ProviderSou
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if force || p.fetched.IsZero() || time.Since(p.fetched) >= healthProjectionTTL {
-		p.status = readProviderStatus(ctx, source, authority)
+		status, err := readProviderStatus(ctx, source, authority)
+		if err != nil {
+			p.status = ProviderStatus{}
+			p.fetched = time.Time{}
+			return ProjectProvider(ProviderStatus{}, legacy)
+		}
+		p.status = status
 		p.fetched = time.Now()
 	}
 	return ProjectProvider(p.status, legacy)
@@ -96,22 +103,25 @@ func (p *Projector) Invalidate() {
 	p.mu.Unlock()
 }
 
-func readProviderStatus(ctx context.Context, source ProviderSource, authority Authority) ProviderStatus {
+func readProviderStatus(ctx context.Context, source ProviderSource, authority Authority) (ProviderStatus, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	call, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	if err := call.Err(); err != nil {
+		return ProviderStatus{}, err
+	}
 	if source != nil {
 		status, err := source.ModuleProviderStatus(call)
 		if err != nil {
-			return ProviderStatus{}
+			return ProviderStatus{}, err
 		}
-		return status
+		return status, nil
 	}
 	state, epoch, err := authority.HealthAuthorityState(call)
 	if err != nil {
-		return ProviderStatus{}
+		return ProviderStatus{}, err
 	}
-	return ProviderStatus{Authority: state, Epoch: epoch}
+	return ProviderStatus{Authority: state, Epoch: epoch}, nil
 }

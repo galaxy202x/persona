@@ -336,5 +336,10 @@
   "workflow_preview_off": "オフ：数の 1 行と、エージェントごとの四角。",
   "workflow_preview_on": "オン：フェーズごとのバーと、実行全体のバー。",
   "workflow_preview_before": "変更前",
-  "workflow_preview_after": "変更後"
+  "workflow_preview_after": "変更後",
+  "area_compaction_single_editor": "自動圧縮",
+  "compaction_single_editor_title": "自動圧縮の設定を「自動化」に一本化",
+  "compaction_single_editor_hint": "初期設定ではオフです。オンにすると、自動圧縮とアイドル時の解放の設定を「自動化」だけにまとめ、「モデル」の重複した設定を取り除き、従来のリンクと検索結果も「自動化」へ案内します。",
+  "compaction_single_editor_activation": "このブラウザの設定画面にすぐ反映されます。",
+  "compaction_single_editor_rollback": "いつでもオフにして従来の「モデル」カード、リンク、検索結果に戻せます。保存済みの設定や未保存の下書きは保持されます。"
 }

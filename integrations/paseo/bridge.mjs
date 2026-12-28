@@ -21,25 +21,53 @@ const log = (msg) => process.stderr.write(`${msg}\n`)
 const allowTools = (values['allow-tools'] ?? '').split(',').filter(Boolean)
 const bridge = createPaseoBridge({ log }, { socketPath: values.socket || undefined, home: values['paseo-home'] || paseoHome(),
   mcpConfig: values['mcp-config'] || undefined, allowTools })
-bridge.start()
 
 let stopping = false
+let started = false
 function stop(why) {
   if (stopping) return
   stopping = true
   log(`stopping (${why})`)
-  bridge.stop()
-  setTimeout(() => process.exit(0), 300).unref()
+  let code = 0
+  const fallback = setTimeout(() => process.exit(code), 300)
+  fallback.unref?.()
+  const done = () => {
+    if (!process.stdin.isTTY) process.stdin.destroy()
+    clearTimeout(fallback)
+    process.exit(code)
+  }
+  if (!started) {
+    done()
+    return
+  }
+  void Promise.resolve()
+    .then(() => bridge.stop())
+    .catch((err) => {
+      log(`stop failed: ${err?.message ?? err}`)
+      code = 1
+    })
+    .finally(done)
 }
 process.on('SIGTERM', () => stop('SIGTERM'))
 process.on('SIGINT', () => stop('SIGINT'))
 // Run by the node, stdin is a pipe it holds; from a terminal it never ends.
 if (!process.stdin.isTTY) {
-  process.stdin.on('end', () => stop('the node is gone'))
-  process.stdin.on('error', () => stop('the node is gone'))
+  const onNodeGone = () => stop('the node is gone')
+  process.stdin.on('end', onNodeGone)
+  process.stdin.on('close', onNodeGone)
+  process.stdin.on('error', onNodeGone)
   process.stdin.resume()
+  if (process.stdin.readableEnded || process.stdin.destroyed) onNodeGone()
 }
 process.on('uncaughtException', (err) => {
   log(`uncaught: ${err.stack ?? err.message}`)
   process.exit(1)
 })
+process.on('unhandledRejection', (err) => {
+  log(`unhandledRejection: ${err?.stack ?? err?.message ?? err}`)
+  process.exit(1)
+})
+if (!stopping) {
+  started = true
+  bridge.start()
+}

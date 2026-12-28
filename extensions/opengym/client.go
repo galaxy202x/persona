@@ -260,8 +260,15 @@ func (e *apiError) Error() string {
 // do sends one request with the token and decodes a 2xx answer into out. Errors never contain the token.
 func (a *app) do(ctx context.Context, method, path string, body, out any) error {
 	a.mu.Lock()
-	base, token := a.base, a.token
+	base, token, cfgErr := a.base, a.token, a.cfgErr
 	a.mu.Unlock()
+	if base == nil {
+		return cfgErr
+	}
+	return a.doWith(ctx, base, token, method, path, body, out)
+}
+
+func (a *app) doWith(ctx context.Context, base *url.URL, token, method, path string, body, out any) error {
 	if base == nil {
 		return a.health().Config
 	}
@@ -288,6 +295,9 @@ func (a *app) do(ctx context.Context, method, path string, body, out any) error 
 	}
 	res, err := a.client.Do(req)
 	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
 		return &reachError{a.redact(fmt.Errorf("连不上 openGym 服务器 %s：%w", base.Host, unwrapURL(err)), token)}
 	}
 	defer res.Body.Close()
@@ -340,11 +350,61 @@ func unwrapURL(err error) error {
 	return err
 }
 
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+func scrubURLUserinfo(text string) string {
+	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); {
+		idx := strings.Index(text[i:], "://")
+		if idx < 0 {
+			out.WriteString(text[i:])
+			break
+		}
+		authStart := i + idx + 3
+		out.WriteString(text[i:authStart])
+		rest := text[authStart:]
+		end := strings.IndexAny(rest, "/?#\\ \t\r\n\v\f\"<>")
+		if end < 0 {
+			end = len(rest)
+		}
+		if end > 0 && end < len(rest) && rest[end-1] == ':' && strings.HasPrefix(rest[end:], "//") {
+			end--
+		}
+		authority := rest[:end]
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			out.WriteString("[redacted]@")
+			out.WriteString(authority[at+1:])
+			i = authStart + end
+		} else {
+			i = authStart
+		}
+	}
+	return out.String()
+}
+
 func (a *app) redact(err error, token string) error {
-	if token == "" || !strings.Contains(err.Error(), token) {
+	if err == nil {
+		return nil
+	}
+	orig := err.Error()
+	scrubbed := scrubURLUserinfo(orig)
+	if token != "" && strings.Contains(scrubbed, token) {
+		scrubbed = strings.ReplaceAll(scrubbed, token, "…")
+	}
+	if scrubbed == orig {
 		return err
 	}
-	return errors.New(strings.ReplaceAll(err.Error(), token, "…"))
+	return &redactedError{msg: scrubbed, err: err}
 }
 
 // me is GET /api/token/me.
@@ -395,47 +455,61 @@ func (a *app) snapshot() *snapshot {
 func (a *app) sync(ctx context.Context, force bool) error {
 	a.syncMu.Lock()
 	defer a.syncMu.Unlock()
-	h := a.health()
-	if h.Config != nil {
-		return h.Config
+	a.mu.Lock()
+	gen, base, token, cfgErr := a.gen, a.base, a.token, a.cfgErr
+	checked, lastErr, failedAt := a.checked, a.lastErr, a.failedAt
+	a.mu.Unlock()
+	if cfgErr != nil {
+		return cfgErr
 	}
-	if !force && !h.Checked.IsZero() && a.now().Sub(h.Checked) < quickSync && h.Err == nil {
+	hasErr := lastErr != nil && !failedAt.Before(checked)
+	if !force && !checked.IsZero() && a.now().Sub(checked) < quickSync && !hasErr {
 		return nil
 	}
-	err := a.read(ctx)
+	err := a.readFor(ctx, gen, base, token)
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return err
+	}
 	a.mu.Lock()
-	if err != nil {
-		a.lastErr, a.failedAt = err, a.now()
-	} else {
-		a.lastErr, a.checked = nil, a.now()
+	if a.gen == gen {
+		if err != nil {
+			a.lastErr, a.failedAt = err, a.now()
+		} else {
+			a.lastErr, a.checked = nil, a.now()
+		}
 	}
 	a.mu.Unlock()
 	return err
 }
 
-func (a *app) read(ctx context.Context) error {
+func (a *app) readFor(ctx context.Context, gen uint64, base *url.URL, token string) error {
 	var who me
-	if err := a.do(ctx, http.MethodGet, "/api/token/me", nil, &who); err != nil {
+	if err := a.doWith(ctx, base, token, http.MethodGet, "/api/token/me", nil, &who); err != nil {
 		return err
 	}
-	old := a.snapshot()
+	a.mu.Lock()
+	var old *snapshot
+	if a.gen == gen {
+		old = a.snap
+	}
+	a.mu.Unlock()
 	if old != nil {
 		var rev struct {
 			Rev int    `json:"rev"`
 			Wid string `json:"wid"`
 		}
-		if err := a.do(ctx, http.MethodGet, "/api/token/data/rev", nil, &rev); err != nil {
+		if err := a.doWith(ctx, base, token, http.MethodGet, "/api/token/data/rev", nil, &rev); err != nil {
 			return err
 		}
 		if rev.Rev == old.Rev && rev.Wid == old.Wid && maps.Equal(who.Token.Scopes, old.Me.Token.Scopes) {
 			cp := *old
 			cp.Me, cp.At = who, a.now()
-			a.keep(&cp, false)
+			a.keepFor(gen, &cp, false)
 			return nil
 		}
 	}
 	var d dataAnswer
-	if err := a.do(ctx, http.MethodGet, "/api/token/data", nil, &d); err != nil {
+	if err := a.doWith(ctx, base, token, http.MethodGet, "/api/token/data", nil, &d); err != nil {
 		return err
 	}
 	s, err := a.parse(d)
@@ -443,7 +517,7 @@ func (a *app) read(ctx context.Context) error {
 		return err
 	}
 	s.Me = who
-	a.keep(s, true)
+	a.keepFor(gen, s, true)
 	return nil
 }
 
@@ -461,8 +535,12 @@ func (a *app) parse(d dataAnswer) (*snapshot, error) {
 	return s, nil
 }
 
-func (a *app) keep(s *snapshot, changed bool) {
+func (a *app) keepFor(gen uint64, s *snapshot, changed bool) {
 	a.mu.Lock()
+	if a.gen != gen {
+		a.mu.Unlock()
+		return
+	}
 	a.snap = s
 	a.mu.Unlock()
 	if changed {

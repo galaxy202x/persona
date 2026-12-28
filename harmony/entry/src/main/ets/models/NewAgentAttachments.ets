@@ -59,23 +59,28 @@ export class StagedAgentFile {
   }
 }
 
-function readUriBytes(uri: string, limitBytes: number): ArrayBuffer {
-  const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+async function readUriBytes(uri: string, limitBytes: number): Promise<ArrayBuffer> {
+  const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
   try {
-    const stat = fileIo.statSync(file.fd);
+    const stat = await fileIo.stat(file.fd);
     if (stat.size <= 0 || stat.size > limitBytes) {
       throw new Error('chat_attachment_file_too_large');
     }
     const buf = new ArrayBuffer(stat.size);
-    const read = fileIo.readSync(file.fd, buf);
+    const read = await fileIo.read(file.fd, buf);
     return read === stat.size ? buf : buf.slice(0, read);
   } finally {
-    try { fileIo.closeSync(file); } catch (_) {}
+    try { await fileIo.close(file); } catch (_) {}
   }
 }
 
 function fileNameFromUri(uri: string, fallback: string): string {
-  const decoded = decodeURIComponent(uri);
+  let decoded = uri;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch (_) {
+    decoded = uri;
+  }
   const parts = decoded.split(/[\\/]/);
   const last = parts[parts.length - 1] || '';
   return last.trim() || fallback;
@@ -91,6 +96,7 @@ export class NewAgentAttachments {
   private targetMachineKey: string = '';
   private targetMachineName: string = '';
   private sessionEpoch: number = 0;
+  private activeUploads: Set<string> = new Set();
 
   get hasItems(): boolean {
     return this.photos.length > 0 || this.files.length > 0 || this.uploadingCount > 0;
@@ -106,6 +112,7 @@ export class NewAgentAttachments {
 
   reset(): void {
     this.sessionEpoch++;
+    this.activeUploads.clear();
     this.photos = [];
     this.files = [];
     this.uploadingCount = 0;
@@ -117,6 +124,7 @@ export class NewAgentAttachments {
 
   cancelUploads(): void {
     this.sessionEpoch++;
+    this.activeUploads.clear();
     this.files = this.files.filter((f: StagedAgentFile) => f.status === 'ready');
     this.uploadingCount = 0;
   }
@@ -135,6 +143,7 @@ export class NewAgentAttachments {
     const hadComputerFiles = this.files.length > 0 || this.uploading;
     const prevName = this.targetMachineName || this.targetMachineKey;
     this.sessionEpoch++;
+    this.activeUploads.clear();
     this.files = [];
     this.uploadingCount = 0;
     this.targetMachineKey = machineKey;
@@ -151,6 +160,9 @@ export class NewAgentAttachments {
 
   removeFile(id: string): void {
     this.files = this.files.filter((f: StagedAgentFile) => f.id !== id);
+    if (this.activeUploads.delete(id)) {
+      this.uploadingCount = this.activeUploads.size;
+    }
     this.errorKey = '';
   }
 
@@ -168,6 +180,7 @@ export class NewAgentAttachments {
   async pickPhotos(owner: ClientModel, machineId: string, machineKey: string, machineName: string): Promise<void> {
     this.errorKey = '';
     this.note = '';
+    this.syncMachine(machineKey, machineName);
     const epoch = this.sessionEpoch;
     let uris: string[];
     try {
@@ -183,7 +196,8 @@ export class NewAgentAttachments {
     for (const uri of uris) {
       if (epoch !== this.sessionEpoch) return;
       try {
-        const rawBytes = readUriBytes(uri, MAX_READ_BYTES);
+        const rawBytes = await readUriBytes(uri, MAX_READ_BYTES);
+        if (epoch !== this.sessionEpoch) return;
         if (this.photos.length >= 4) {
           await this.uploadRawFile(owner, machineId, machineKey, machineName, fileNameFromUri(uri, 'photo.jpg'), rawBytes, epoch);
           continue;
@@ -204,6 +218,7 @@ export class NewAgentAttachments {
   async pickFiles(owner: ClientModel, machineId: string, machineKey: string, machineName: string): Promise<void> {
     this.errorKey = '';
     this.note = '';
+    this.syncMachine(machineKey, machineName);
     const remaining = Math.max(0, NEW_AGENT_MAX_STAGED_FILES - this.files.length);
     if (remaining <= 0) {
       this.errorKey = 'chat_attachment_limit_reached';
@@ -223,7 +238,8 @@ export class NewAgentAttachments {
       if (epoch !== this.sessionEpoch) return;
       try {
         const name = fileNameFromUri(uri, 'attachment.bin');
-        const bytes = readUriBytes(uri, NEW_AGENT_MAX_FILE_BYTES);
+        const bytes = await readUriBytes(uri, NEW_AGENT_MAX_FILE_BYTES);
+        if (epoch !== this.sessionEpoch) return;
         await this.uploadRawFile(owner, machineId, machineKey, machineName, name, bytes, epoch);
       } catch (err) {
         if (epoch === this.sessionEpoch) {
@@ -242,33 +258,62 @@ export class NewAgentAttachments {
     bytes: ArrayBuffer,
     epoch: number
   ): Promise<void> {
+    if (epoch !== this.sessionEpoch) return;
+    if (machineKey) {
+      if (!this.targetMachineKey) {
+        this.targetMachineKey = machineKey;
+        this.targetMachineName = machineName;
+      } else if (this.targetMachineKey !== machineKey) {
+        return;
+      }
+    }
     const problem = validateFirstMessageAttachmentSize(this.files.length, bytes.byteLength);
     if (problem) {
       this.errorKey = problem;
       return;
     }
-    this.syncMachine(machineKey, machineName);
     const entry = new StagedAgentFile(util.generateRandomUUID(), name, bytes.byteLength, '', 'uploading');
+    this.activeUploads.add(entry.id);
+    this.uploadingCount = this.activeUploads.size;
     this.files = this.files.concat([entry]);
-    this.uploadingCount++;
     const scope = owner.scope(), gen = owner.connectionGeneration();
-    const admit = (): boolean => epoch === this.sessionEpoch && this.targetMachineKey === machineKey && owner.owns(gen, scope);
+    const stillAttached = (): boolean =>
+      epoch === this.sessionEpoch &&
+      this.targetMachineKey === machineKey &&
+      this.activeUploads.has(entry.id) &&
+      this.files.includes(entry);
+    const admit = (): boolean => stillAttached() && owner.owns(gen, scope);
     try {
       const receipt = await owner.repo().upload('/api/v1/machines/' + segment(machineId) + '/files?name=' + segment(name), bytes, admit);
-      if (!admit()) return;
+      if (!stillAttached()) return;
+      this.activeUploads.delete(entry.id);
+      this.uploadingCount = this.activeUploads.size;
+      if (!owner.owns(gen, scope)) {
+        entry.status = 'failed';
+        entry.errorKey = 'chat_attachment_upload_failed';
+        this.errorKey = entry.errorKey;
+        this.files = this.files.slice();
+        return;
+      }
       const remotePath = Wire.text(receipt, 'path') || name;
       entry.remotePath = remotePath;
       entry.status = 'ready';
       this.files = this.files.slice();
     } catch (err) {
-      if (admit()) {
+      if (stillAttached()) {
+        this.activeUploads.delete(entry.id);
+        this.uploadingCount = this.activeUploads.size;
         entry.status = 'failed';
-        entry.errorKey = (err instanceof Error && err.message) ? err.message : 'chat_attachment_upload_failed';
+        entry.errorKey = (owner.owns(gen, scope) && err instanceof Error && err.message)
+          ? err.message
+          : 'chat_attachment_upload_failed';
         this.errorKey = entry.errorKey;
         this.files = this.files.slice();
       }
     } finally {
-      if (epoch === this.sessionEpoch && this.uploadingCount > 0) this.uploadingCount--;
+      if (this.activeUploads.delete(entry.id)) {
+        this.uploadingCount = this.activeUploads.size;
+      }
     }
   }
 

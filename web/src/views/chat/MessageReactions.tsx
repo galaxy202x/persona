@@ -141,11 +141,11 @@ export function MessageReactionForm({ source, menuClose, footer, placementId, on
   return (
     <>
       {(owner || assistant) && <div data-reaction-badge={pair ? "pair" : "single"} aria-busy={pending}
-        className={cx(pair ? "mt-1 flex w-fit overflow-hidden rounded-full border border-line bg-surface" : "absolute -top-3 right-0 z-10 flex",
+        className={cx("select-none", pair ? "mt-1 flex w-fit overflow-hidden rounded-full border border-line bg-surface" : "absolute -top-3 right-0 z-10 flex",
           pending && "opacity-75")}>
         {badge(owner, "owner")}{badge(assistant, "assistant")}
       </div>}
-      {reactions.visible && writable && <div className={cx("absolute top-0", !pair && (owner || assistant) ? "right-8" : "right-0")}>
+      {reactions.visible && writable && <div className={cx("absolute top-0 select-none", !pair && (owner || assistant) ? "right-8" : "right-0")}>
         <button type="button" ref={anchorRef} data-ui-placement={MESSAGE_REACT} aria-label={label}
           aria-haspopup="dialog" aria-expanded={!!open} onClick={pop.toggle} onPointerEnter={pop.enter} onPointerLeave={pop.leave}
           className={cx("absolute -top-3 right-0 z-10 flex size-7 items-center justify-center rounded-full border border-line bg-surface text-ink-2 shadow-sm hover:text-accent motion-safe:transition-opacity",

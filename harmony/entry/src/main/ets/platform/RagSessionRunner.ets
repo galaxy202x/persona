@@ -29,7 +29,12 @@ function formatRagError(error: Object | undefined | null): string {
   return 'rag_error';
 }
 
-function withRagTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+function withRagTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  label: string,
+  onLateResolve?: (value: T) => void
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -40,7 +45,10 @@ function withRagTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): 
 
     work.then(
       (value: T) => {
-        if (settled) return;
+        if (settled) {
+          if (onLateResolve) onLateResolve(value);
+          return;
+        }
         settled = true;
         clearTimeout(timer);
         resolve(value);
@@ -64,6 +72,7 @@ class LocalModelRagBridge extends rag.ChatLLM {
   private readonly chatRunner: (ragPrompt: string) => Promise<string>;
   private readonly cancelledIds: Set<number> = new Set();
   private seqId: number = 1;
+  private disposed: boolean = false;
 
   constructor(chatRunner: (ragPrompt: string) => Promise<string>) {
     super();
@@ -73,21 +82,31 @@ class LocalModelRagBridge extends rag.ChatLLM {
   async streamChat(query: string, callback: Callback<rag.LLMStreamAnswer>): Promise<rag.LLMRequestInfo> {
     const chatId = this.seqId++;
     if (this.seqId > 2147483640) this.seqId = 1;
+    if (this.disposed) {
+      return { chatId, status: rag.LLMRequestStatus.LLM_REQUEST_ERROR };
+    }
     try {
       const text = await this.chatRunner(query);
-      if (this.cancelledIds.has(chatId)) {
-        this.cancelledIds.delete(chatId);
+      if (this.disposed || this.cancelledIds.has(chatId)) {
         return { chatId, status: rag.LLMRequestStatus.LLM_REQUEST_ERROR };
       }
       callback({ isFinished: true, chunk: text });
       return { chatId, status: rag.LLMRequestStatus.LLM_SUCCESS };
     } catch (_) {
       return { chatId, status: rag.LLMRequestStatus.LLM_REQUEST_ERROR };
+    } finally {
+      this.cancelledIds.delete(chatId);
     }
   }
 
   cancel(chatId: number): void {
+    if (this.disposed) return;
     this.cancelledIds.add(chatId);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.cancelledIds.clear();
   }
 }
 
@@ -123,20 +142,27 @@ export async function runRagKitSession(options: RunRagKitSessionOptions): Promis
     }
   };
 
-  const session = await withRagTimeout(
-    options.adapter
-      ? options.adapter.createRagSession(options.context, config)
-      : rag.createRagSession(options.context, config),
-    options.timeoutMs,
-    'rag_create_timeout'
-  );
+  let session: rag.RagSession | undefined = undefined;
   try {
+    const activeSession = await withRagTimeout(
+      options.adapter
+        ? options.adapter.createRagSession(options.context, config)
+        : rag.createRagSession(options.context, config),
+      options.timeoutMs,
+      'rag_create_timeout',
+      (lateSession: rag.RagSession) => {
+        try {
+          Promise.resolve(lateSession.close()).catch(() => {});
+        } catch (_) {}
+      }
+    );
+    session = activeSession;
     const cleanQuestion = truncateToUtf8Bytes(options.question, 1000);
     return await withRagTimeout(
       new Promise<string>((resolve, reject) => {
         let settled = false;
         let answerBuf = '';
-        session.streamRun(
+        activeSession.streamRun(
           cleanQuestion,
           { answerTypes: [rag.StreamType.ANSWER] },
           (err: BusinessError, stream: rag.Stream) => {
@@ -166,8 +192,11 @@ export async function runRagKitSession(options: RunRagKitSessionOptions): Promis
       'rag_stream_timeout'
     );
   } finally {
-    try {
-      await session.close();
-    } catch (_) {}
+    llm.dispose();
+    if (session) {
+      try {
+        await session.close();
+      } catch (_) {}
+    }
   }
 }

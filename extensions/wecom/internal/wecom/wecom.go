@@ -35,8 +35,7 @@ type Secrets interface {
 	Delete(ctx context.Context) error
 }
 
-// errCannotSend: there is nowhere to send to yet (not set up, not connected, or nobody paired); the hub hears
-// cannot_send.
+// errCannotSend: there is nowhere to send to yet (not set up or nobody paired); the hub hears cannot_send.
 var errCannotSend = errors.New("nowhere to send to yet")
 
 // Options are the robot's; NewClient, Now and Code are what tests replace.
@@ -80,6 +79,9 @@ type Bot struct {
 	paused     bool
 	pauseCount int
 	sessionGen uint64
+	// authGen advances on every completed sign-out so an in-flight credential binding started
+	// before it cannot save or commit credentials after logout returned.
+	authGen uint64
 	// runCtx is the lifetime context of Bot.Run; genCtx / genCancel bound work belonging to
 	// the current sessionGen and are canceled on credential change, logout, or shutdown.
 	runCtx    context.Context

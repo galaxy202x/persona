@@ -82,8 +82,6 @@ internal data class AssistantConfigUpdateOrchestrationPromptsGroup(
 
 @Serializable
 internal data class AssistantConfigUpdateKernelHighlightsGroup(
-    @SerialName("tasks_kernel") val tasksKernel: FieldUpdate<Boolean>? = null,
-    @SerialName("expected_tasks_kernel") val expectedTasksKernel: Boolean? = null,
     @SerialName("timeline_highlights") val timelineHighlights: Boolean? = null,
     @SerialName("expected_timeline_highlights") val expectedTimelineHighlights: Boolean? = null,
     @SerialName("agents_highlights") val agentsHighlights: Boolean? = null,
@@ -315,8 +313,6 @@ object AssistantConfigUpdateSerializer : KSerializer<AssistantConfigUpdate> {
     )
 
     private fun AssistantConfigUpdate.toKernelHighlightsGroup(): AssistantConfigUpdateKernelHighlightsGroup = AssistantConfigUpdateKernelHighlightsGroup(
-        tasksKernel = this.tasksKernel,
-        expectedTasksKernel = this.expectedTasksKernel,
         timelineHighlights = this.timelineHighlights,
         expectedTimelineHighlights = this.expectedTimelineHighlights,
         agentsHighlights = this.agentsHighlights,
@@ -417,8 +413,6 @@ object AssistantConfigUpdateSerializer : KSerializer<AssistantConfigUpdate> {
         scheduleConclusionRelay = orchestrationPrompts.scheduleConclusionRelay,
         scheduleLauncherFallback = orchestrationPrompts.scheduleLauncherFallback,
         confirmAutonomous = orchestrationPrompts.confirmAutonomous,
-        tasksKernel = kernelHighlights.tasksKernel,
-        expectedTasksKernel = kernelHighlights.expectedTasksKernel,
         timelineHighlights = kernelHighlights.timelineHighlights,
         expectedTimelineHighlights = kernelHighlights.expectedTimelineHighlights,
         agentsHighlights = kernelHighlights.agentsHighlights,

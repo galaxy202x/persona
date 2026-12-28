@@ -2,10 +2,10 @@
   "manifest_version": 1,
   "id": "voice",
   "name": "实时语音",
-  "version": "1.3.1",
+  "version": "1.5.0",
   "publisher": "nwverse",
   "icon": "assets/icon.png",
-  "description": "在 App 里和 Persona 实时语音对话，语音来自 GPT-Live 兼容的实时服务。填服务地址和 Key 后打开；manager.json 里写的上游照常可用。",
+  "description": "在 App 里和 Persona 实时语音对话。在“通话服务”里添加一个服务（GPT-Live、Codex、OpenAI Realtime、模型网关、火山实时对话、DeepSeek 或 OpenAI 兼容流水线），并在“识别服务/合成服务”里分别配置识别与合成地址和只属于该地址的 Key；密钥不会从别的插件读取。",
   "engines": {
     "extension_protocol": 1,
     "persona": ">=202612191956"
@@ -33,9 +33,9 @@
       "todos.read"
     ],
     "network": [
-      "config:url:http",
-      "config:stt_url:http",
-      "config:tts_url:http",
+      "config:services[].url:http",
+      "config:stt_services[].url:http",
+      "config:tts_services[].url:http",
       "config:avatar_url:http",
       "config:avatar_room_url:http"
     ]
@@ -56,22 +56,6 @@
   },
   "secrets": [
     {
-      "name": "key",
-      "title": "API Key",
-      "description": "作为 Authorization: Bearer 发给上面的服务地址；本地免密服务和级联流水线协议可留空",
-      "required": true
-    },
-    {
-      "name": "stt_key",
-      "title": "STT API Key",
-      "description": "可选 API Key，作为 Authorization: Bearer 发给上面的 STT 地址"
-    },
-    {
-      "name": "tts_key",
-      "title": "TTS API Key",
-      "description": "可选 API Key，作为 Authorization: Bearer 发给上面的 TTS 地址"
-    },
-    {
       "name": "avatar_key",
       "title": "数字人服务 Key",
       "description": "可选 Key，只作为 Authorization: Bearer 发给上面的数字人服务"
@@ -90,61 +74,116 @@
   "configuration": {
     "type": "object",
     "properties": {
-      "url": {
-        "type": "string",
-        "format": "uri",
-        "title": "服务地址",
-        "description": "实时服务或聊天模型地址：实时协议填 wss://<主机>/v1/live（内网可用 ws://）；级联流水线协议填 http(s)://<主机>/v1",
-        "pattern": "^(?:wss?|https?)://[^/?#\\s]+"
-      },
-      "name": {
-        "type": "string",
-        "title": "名字",
-        "description": "有几个服务时显示在模型名后面",
-        "default": "GPT-Live"
-      },
-      "dialect": {
-        "type": "string",
-        "title": "协议",
-        "oneOf": [
-          {
-            "const": "live",
-            "title": "GPT-Live"
-          },
-          {
-            "const": "codex",
-            "title": "Codex（gpt-live-1-codex）"
-          },
-          {
-            "const": "realtime",
-            "title": "OpenAI Realtime（gpt-realtime）"
-          },
-          {
-            "const": "pipeline",
-            "title": "OpenAI 兼容流水线（STT + 对话模型 + TTS）"
+      "services": {
+        "type": "array",
+        "title": "通话服务",
+        "description": "一个或多个语音服务；每条服务的 Key 只发给该条填写的地址，修改地址会清空该条已保存的 Key。没有服务时插件仍可启动，但通话会提示先配置服务。",
+        "maxItems": 32,
+        "x-secret": {
+          "name": "key",
+          "title": "服务 API Key",
+          "description": "发给本条服务地址的密钥；本地免密服务和流水线可留空。火山实时对话使用新控制台 API Key，旧控制台的 App ID + Access Token 不能用于实时对话。"
+        },
+        "x-from": {
+          "name": "name",
+          "kind": "dialect",
+          "url": "url",
+          "default_model": "default_model"
+        },
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "名字",
+              "description": "有几个服务时显示在模型名后面",
+              "maxLength": 100
+            },
+            "kind": {
+              "type": "string",
+              "title": "服务类型",
+              "description": "实时协议、模型网关、火山实时对话或拼接式流水线",
+              "oneOf": [
+                {
+                  "const": "live",
+                  "title": "GPT-Live"
+                },
+                {
+                  "const": "codex",
+                  "title": "Codex（gpt-live-1-codex）"
+                },
+                {
+                  "const": "realtime",
+                  "title": "OpenAI Realtime（gpt-realtime）"
+                },
+                {
+                  "const": "gateway",
+                  "title": "模型网关（/v1/live，Codex 协议）"
+                },
+                {
+                  "const": "volc",
+                  "title": "火山实时对话（Seeduplex）"
+                },
+                {
+                  "const": "pipeline",
+                  "title": "OpenAI 兼容流水线（STT + 对话模型 + TTS）"
+                },
+                {
+                  "const": "deepseek",
+                  "title": "DeepSeek（固定语音接口）"
+                }
+              ]
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "title": "服务地址",
+              "description": "实时协议填 wss://<主机>/v1/live（内网可用 ws://）；模型网关填网关基础地址（自动转换为 /v1/live）；流水线填 http(s)://<主机>/v1。火山实时对话填 https://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
+              "pattern": "^(?:wss?|https?)://[^/?#\\s]+"
+            },
+            "models": {
+              "type": "string",
+              "title": "模型",
+              "description": "逗号分隔的模型列表；留空时读服务自己的模型列表或使用该协议的默认模型"
+            },
+            "default_model": {
+              "type": "string",
+              "title": "默认模型",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "app_id": {
+              "type": "string",
+              "title": "旧控制台 App ID（仅火山）",
+              "description": "只在使用火山旧版控制台的 App ID + Access Token 时填写；实时对话不接受这种凭据，填了会拒绝该服务。请改用新控制台 API Key。",
+              "pattern": "^[A-Za-z0-9_-]{0,64}$"
+            },
+            "stt": {
+              "type": "string",
+              "title": "识别服务",
+              "description": "本条流水线使用的识别服务条目名称（或条目 ID）；留空时仅在只填写了一条识别条目时自动使用该条；指定条目不可用时不会改用其他条目。"
+            },
+            "tts": {
+              "type": "string",
+              "title": "合成服务",
+              "description": "本条服务使用的合成服务条目名称（或条目 ID）；留空时仅在只填写了一条合成条目时自动使用该条；指定条目不可用时不会改用其他条目。"
+            }
           }
-        ],
-        "default": "live"
+        }
       },
       "models": {
         "type": "array",
-        "title": "模型",
-        "description": "不填时读服务自己的模型列表",
+        "title": "模型（旧版迁移）",
+        "description": "只用于从 1.3.x 旧版迁移过来的那一个服务：升级时该列表保留在顶层，由程序并入旧服务条目；新添加的服务请在各自条目的“模型”里填写。在确认没有 1.3.x 用户之后可删除本字段。",
         "items": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
         },
         "uniqueItems": true
       },
-      "default_model": {
-        "type": "string",
-        "title": "默认模型",
-        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
-      },
       "input_rate": {
         "type": "integer",
         "title": "麦克风采样率",
-        "description": "不填时 GPT-Live 用 16000，Codex 用 24000",
+        "description": "不填时 GPT-Live 用 16000，Codex/Realtime 用 24000，火山用 16000",
         "enum": [
           16000,
           24000
@@ -170,59 +209,131 @@
         "description": "那台电脑上的目录，~/ 开头或绝对路径；空着是 ~/PersonaCalls",
         "pattern": "^(~/|/)"
       },
-      "stt_url": {
-        "type": "string",
-        "format": "uri",
-        "title": "STT 服务地址",
-        "description": "级联流水线协议用的 OpenAI 兼容语音识别地址（http:// 或 https://，基础地址或完整 …/v1/audio/transcriptions）",
-        "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
+      "stt_services": {
+        "type": "array",
+        "title": "识别服务",
+        "description": "流水线通话使用的语音识别（STT）服务；每条服务的 Key 只发给该条地址，改地址会清空 Key。",
+        "maxItems": 32,
+        "x-secret": {
+          "name": "stt_key",
+          "title": "识别服务 API Key",
+          "description": "发给本条识别地址的 Bearer Key；本地免密服务可留空。"
+        },
+        "x-from": {
+          "url": "stt_url",
+          "model": "stt_model",
+          "format": "stt_format"
+        },
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "名字",
+              "maxLength": 100
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "title": "识别地址",
+              "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+              "description": "OpenAI 兼容 …/v1/audio/transcriptions 地址，或 DeepSeek 的 /v1/tools/asr。"
+            },
+            "model": {
+              "type": "string",
+              "title": "模型",
+              "maxLength": 128,
+              "pattern": "^\\S+$",
+              "description": "留空时发送 whisper-1（DeepSeek 格式由服务固定）。"
+            },
+            "format": {
+              "type": "string",
+              "title": "接口格式",
+              "section": "advanced",
+              "oneOf": [
+                {
+                  "const": "openai",
+                  "title": "OpenAI 兼容"
+                },
+                {
+                  "const": "deepseek",
+                  "title": "DeepSeek"
+                }
+              ]
+            }
+          }
+        }
       },
-      "stt_model": {
-        "type": "string",
-        "title": "STT 模型",
-        "description": "发给 STT 服务的模型名；留空时发送 \"whisper-1\"",
-        "maxLength": 128,
-        "pattern": "^\\S+$"
-      },
-      "stt_format": {
-        "type": "string",
-        "title": "识别接口格式",
-        "description": "语音识别接口的格式，接 DeepSeek 时选 deepseek",
-        "enum": [
-          "openai",
-          "deepseek"
-        ],
-        "section": "advanced"
-      },
-      "tts_url": {
-        "type": "string",
-        "format": "uri",
-        "title": "TTS 服务地址",
-        "description": "可选的 OpenAI 兼容流式 TTS 服务地址（http:// 或 https://，基础地址或完整 …/v1/audio/speech）。留空时继续使用实时服务自带的声音",
-        "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$"
-      },
-      "tts_model": {
-        "type": "string",
-        "title": "TTS 模型",
-        "description": "发给 TTS 服务的模型名；留空时发送 \"default\"",
-        "maxLength": 128,
-        "pattern": "^\\S+$"
-      },
-      "tts_format": {
-        "type": "string",
-        "title": "合成接口格式",
-        "description": "语音合成接口的格式，接 DeepSeek 时选 deepseek",
-        "enum": [
-          "openai",
-          "deepseek"
-        ],
-        "section": "advanced"
-      },
-      "tts_default_voice": {
-        "type": "string",
-        "title": "TTS 默认音色",
-        "description": "App 未选音色或所选音色不在 TTS 列表里时使用的默认音色 ID",
-        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+      "tts_services": {
+        "type": "array",
+        "title": "合成服务",
+        "description": "通话使用的流式语音合成（TTS）服务；每条服务的 Key 只发给该条地址，改地址会清空 Key。",
+        "maxItems": 32,
+        "x-secret": {
+          "name": "tts_key",
+          "title": "合成服务 API Key",
+          "description": "发给本条合成地址的 Bearer Key；本地免密服务可留空。"
+        },
+        "x-from": {
+          "url": "tts_url",
+          "model": "tts_model",
+          "format": "tts_format",
+          "voice": "tts_default_voice"
+        },
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "名字",
+              "maxLength": 100
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "title": "合成地址",
+              "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+              "description": "OpenAI 兼容 …/v1/audio/speech 地址，或 DeepSeek 的 /v1/tools/tts。"
+            },
+            "model": {
+              "type": "string",
+              "title": "模型",
+              "maxLength": 128,
+              "pattern": "^\\S+$",
+              "description": "留空时发送 default。"
+            },
+            "format": {
+              "type": "string",
+              "title": "接口格式",
+              "section": "advanced",
+              "oneOf": [
+                {
+                  "const": "openai",
+                  "title": "OpenAI 兼容"
+                },
+                {
+                  "const": "deepseek",
+                  "title": "DeepSeek"
+                }
+              ]
+            },
+            "voice": {
+              "type": "string",
+              "title": "默认音色",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+            },
+            "sample_rate": {
+              "type": "string",
+              "title": "采样率",
+              "description": "文本数字 8000–48000；响应未带采样率头时使用。"
+            },
+            "send_language": {
+              "type": "string",
+              "title": "发送回答语言",
+              "description": "true/false；默认 true。"
+            }
+          }
+        }
       },
       "tts_sample_rate": {
         "type": "integer",

@@ -32,7 +32,8 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 	// database. Each run starts and ends with the switch off and nothing held.
 	h.push.store = hubDB
 	resetGrading := func() {
-		for _, k := range []string{gradingSwitchSettingKey, heldPushesSettingKey, pushSentSettingKey} {
+		_ = hubDB.SetPushGradingSwitch(context.Background(), pushGradingBaseSettingKey, gradingSwitchMirrorKey, false)
+		for _, k := range []string{heldPushesSettingKey, pushSentSettingKey} {
 			_ = hubDB.PutSetting(context.Background(), k, nil)
 		}
 	}

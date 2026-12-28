@@ -72,8 +72,8 @@ class ChatStatusLoopTest {
     }
 
     @Test fun queuedMessagesInStatusSheetHideRawContextXml() {
-        val legacy = persona.core.contracts.ProtocolCompatibility.messageForHub(
-            "${ChatLinkContext.quote("Quoted body", "Antigravity", "1@0").xml()}\n\n先检查队列预览")
+        val legacy = "${ChatLinkContext.quote("Quoted body", "Antigravity", "1@0").xml()}\n\n先检查队列预览"
+            .replace("persona-context", "jarvis-context")
         val session = Session(machineId = "mac", sessionId = "s1", title = "Watch CI", status = "working",
             queued = listOf(legacy))
         rule.setContent {

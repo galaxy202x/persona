@@ -145,6 +145,25 @@ test('literalPrefix and notPrefixPattern keep exactly the allowed command form',
   for (const re of ['(a|b).*', 'git .*|rm .*', '.*', '\\d+ x', 'ab?c']) assert.equal(literalPrefix(re), '', re)
   assert.equal(literalPrefix('^git status$'), '', 'shorter than four characters')
   assert.equal(literalPrefix('^npm-run build'), 'npm-run')
+
+  // Without dotAll (/s), multi-line disallowed commands must still match the deny regex.
+  const denyDefaultFlags = new RegExp(`^(?:${notPrefixPattern(prefix)})$`)
+  for (const cmd of [
+    'rm -rf /\necho ok',
+    'Write-Output hi\nWrite-Output bye',
+    '\nrm -rf /\necho ok',
+    'a\nb',
+    'D:\\Antigravity\\Tools\\guard\\runXps1\necho ok',
+    'D:\\Antigravity\\Tools\\guard\\run.ps\n',
+  ]) {
+    assert.equal(denyDefaultFlags.test(cmd), true, `multiline disallowed command bypassed deny regex: ${JSON.stringify(cmd)}`)
+  }
+  for (const cmd of [
+    "D:\\Antigravity\\Tools\\guard\\run.ps1 20 'x'",
+    "d:\\ANTIGRAVITY\\tools\\guard\\run.ps1 1 'y'\n# trailing line",
+  ]) {
+    assert.equal(denyDefaultFlags.test(cmd), false, `allowed prefix command must not be denied: ${JSON.stringify(cmd)}`)
+  }
 })
 
 test('askingCopy removes every auto-approval and refuses shell when the allow list cannot be kept', () => {

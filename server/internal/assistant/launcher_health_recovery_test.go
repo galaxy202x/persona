@@ -108,7 +108,7 @@ func TestFixedTaskUsageLimitRecoversOnRetryBeforeReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	todoID := p.Tasks[0].TodoID
-	waitFor(t, "quota refusal", func() bool { return !s.taskStartOnWay(todoID) && todoNow(s, todoID).StartError != "" })
+	waitFor(t, "quota refusal", func() bool { return !s.tasks.starts.TaskStartOnWay(todoID) && todoNow(s, todoID).StartError != "" })
 	if starts := taskStartMachines(f); len(starts) != 0 {
 		t.Fatalf("exhausted quota dispatched: %v", starts)
 	}
@@ -127,7 +127,7 @@ func TestFixedTaskUsageLimitRecoversOnRetryBeforeReset(t *testing.T) {
 	}
 	waitFor(t, "quota recovery on retry", func() bool {
 		todo := todoNow(s, todoID)
-		return !s.taskStartOnWay(todoID) && (len(todo.Agents) == 1 || todo.StartError != "")
+		return !s.tasks.starts.TaskStartOnWay(todoID) && (len(todo.Agents) == 1 || todo.StartError != "")
 	})
 	if todo := todoNow(s, todoID); len(todo.Agents) != 1 || todo.StartError != "" {
 		t.Fatalf("restored quota did not recover on retry: %+v", todo)

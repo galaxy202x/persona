@@ -114,16 +114,16 @@ func (d *DB) BindAssistantStartTarget(ctx context.Context, opID proto.StartOpID,
 
 // FinishAssistantStartOp records a terminal or unknown outcome once. Like FinishClientOp and FinishMCPCallOp, it writes
 // over a pending receipt or one a next slot's startup marked unknown with recovered_at while the previous slot was
-// still finishing the start.
-func (d *DB) FinishAssistantStartOp(ctx context.Context, opID proto.StartOpID, state AssistantStartOpState, result []byte) error {
+// still finishing the start. False means the caller must not assume it wrote the winning result.
+func (d *DB) FinishAssistantStartOp(ctx context.Context, opID proto.StartOpID, state AssistantStartOpState, result []byte) (bool, error) {
 	var payload any
 	if len(result) > 0 {
 		payload = result
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE assistant_start_ops SET state = $2, result = $3, recovered_at = NULL, updated_at = now()
+	tag, err := d.pool.Exec(ctx, `UPDATE assistant_start_ops SET state = $2, result = $3, recovered_at = NULL, updated_at = now()
 		WHERE op_id = $1 AND `+unfinishedAssistantStartOp,
 		opID.String(), state.String(), payload)
-	return err
+	return tag.RowsAffected() == 1, err
 }
 
 // ForgetAssistantStartOp releases an unfinished receipt after a retryable pre-start failure so a retry with the same
@@ -136,16 +136,16 @@ func (d *DB) ForgetAssistantStartOp(ctx context.Context, opID proto.StartOpID) e
 }
 
 // ReconcileAssistantStartOp upgrades an unknown receipt to done once the node confirms via start.status(op_id) that
-// the original conversation started. Already-finalized done/failed or active pending rows are left unchanged.
-func (d *DB) ReconcileAssistantStartOp(ctx context.Context, opID proto.StartOpID, machine wireids.MachineID, result []byte) error {
+// the original conversation started. It reports whether this caller won the conditional update.
+func (d *DB) ReconcileAssistantStartOp(ctx context.Context, opID proto.StartOpID, machine wireids.MachineID, result []byte) (bool, error) {
 	var payload any
 	if len(result) > 0 {
 		payload = result
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE assistant_start_ops SET state = 'done', result = $2, recovered_at = NULL, updated_at = now()
+	tag, err := d.pool.Exec(ctx, `UPDATE assistant_start_ops SET state = 'done', result = $2, recovered_at = NULL, updated_at = now()
 		WHERE op_id = $1 AND state = 'unknown' AND target_machine_id = $3`,
 		opID.String(), payload, machine.String())
-	return err
+	return tag.RowsAffected() == 1, err
 }
 
 // DeleteExpiredAssistantStartOp deletes one non-pending receipt created at or before cutoff so an expired op_id can be

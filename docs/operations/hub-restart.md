@@ -60,7 +60,7 @@ on the Mac, ssh machines go offline for 2–8 s, and their sessions disappear fr
   the Lark bot is `botSend` in `modules/lark/message.go`; channel extensions are `channelForward` in `assistant/channels_plugin.go`) all goes through `assistant.send` (bots and channel extensions now use it only to open new chats; continuing uses `session.send_once` via `sendOnce`), and **the node on the assistant's machine** starts a headless claude:
   `zsh -ic "<launcher> \"$@\"" … -p --input-format stream-json --output-format stream-json --include-partial-messages` (`spawnClaude` in `node/assistant_start.go`),
   in its own process group (`Setpgid`), with pipes for stdin / stdout.
-- Streaming output: `readAssistant` accumulates `text_delta` in memory in `p.partial` and sends a `session.delta` every 80 ms (`readAssistant`, `emitDelta` in `node/assistant.go`); the hub forwards it to subscribers
+- Streaming output: `readAssistant` accumulates `text_delta` in memory in `p.partial` and sends a `session.delta` every 80 ms (`readAssistant`, `emitLive` in `node/assistant.go`); the hub forwards it to subscribers
   (`onEvent` in `hub/machine.go`, the `session.delta` branch). Text being generated exists only in memory; finished messages are in Claude Code's own transcript.
 - When the hub restarts: the node's connection drops → `Node.Serve` returns → `reapAssistants` stops all assistant processes (`reapAssistants` in `node/assistant_reap.go`); the local node is killed with the hub by the cgroup anyway.
   **A resident node (`node --attach`) is no different**: one `Node` per hub connection, and a new connection stops the old one (`Attach` in `node/attach.go`), taking its assistant processes with it.
@@ -185,7 +185,19 @@ When the hub shuts down it waits for the manager to exit (as it used to wait for
 The new hub first **takes** its own `hub.devices_warm` (what the stopping hub saw the managers report, if handed over within 2 minutes; the hub never reads the manager's settings) and shows the machines in hub.json accordingly; until the manager's first report, calls to these machines (subscription replay, sending messages…)
 wait for it (up to 30 s) instead of returning "offline" immediately. The new manager **takes** this record on startup, restores `NodeInfo` and session lists for the machines online at the time, shows them online as usual **for 30 s**, and reconnects the nodes in the meantime:
 clients that reconnect do not see the Mac go offline and come back. If a node has not connected after 30 s, it is shown offline the old way (sessions marked unknown) and broadcast.
-This warm start is display only: when the hub's self-update confirms "everything that was online has reconnected" before updating each node, it waits for the node to really connect. The manager's `connected` stays true during its warm start (`reachable()` answers true while scheduling waits for the reconnect, #5356), so the hub's confirmation also requires the report's `warm_until` to be zero; the manager clears it when the node connects or the grace ends, and the hub checks zero rather than comparing times because the field uses the manager's clock. The hub's own warm start counts offline until the manager reports, so it is waited for the same way.
+
+**Ordinary Hub updates** count a computer as reconnected only when its manager reports `connected` with a zero
+`warm_until`. During warm start, `reachable()` can return true while calls wait for the node (#5356). The manager
+clears `warm_until` when the node connects or the grace period ends. The Hub checks for zero because the timestamp
+uses the manager's clock. Until the first report, the Hub's own warm start provides no evidence of a connection.
+
+Once the database and any required built-in manager handover are ready, the Hub confirms as soon as all computers
+that were online before the update are back. It ignores removed computers. At two minutes, one live computer from
+that list per connection type is enough. For example, one Persona Link computer can be late if another is back.
+A local computer alone cannot establish that Persona Link works. The Hub logs the late computers on success.
+If an entire type is still offline or a required health check fails, the Hub rolls back. Controlled cutovers have
+their own confirmation rules.
+
 What the workspaces are called is used however old the record is: one that got another name at its computer meanwhile keeps its pins, mutes and to-do links ([protocol.md](../protocol/protocol.md) ("Renamed workspaces"), #41280). The record of a hub from before that says it in the session lists only.
 On the restart that upgrades to the split settings (#5457), the stopping hub has not written `hub.devices_warm` yet: for those seconds the hub shows the machines offline until the manager reports, while the manager's own warm start works as before.
 The 30 seconds end for every manager's machines alike: those no manager reported by then show offline (sessions unknown) even when another manager is back.
@@ -230,6 +242,26 @@ Machines without a resident node (where the hub starts `node --stdio` directly o
   On the hub machine the manager ends that node by closing its stdin, not with a kill, and kills it only after 10 s (`localNodeStopGrace` in `server/internal/devices/machine.go`).
   Before #4259 a blue-green switch SIGKILLed it: its Claude processes, each leading its own process group, went on beside the ones the next node resumed for the same conversations,
   and that node refused them the assistant's tools. `scripts/deploy/hub-systemd.sh` says so after a switch on a machine with no resident node (no `node-attach.sock`).
+
+### Local companion transfer during a slot switch
+
+On the hub computer a standalone node can keep the built-in Antigravity companion running across a blue-green switch.
+The checked standby offers its process identity before announcing readiness. The outgoing slot confirms only on an
+explicit release while the edge still holds traffic for that slot. The control listener closes before service shutdown.
+The node verifies both slot processes and the offer again at shutdown. Offers expire after one minute.
+
+The next standalone node owns the local sockets before it attaches at the recorded output cursor. It recovers the
+original package hash and executable identity, and waits for the companion's session list before checking for upgrades.
+Failed adoption requires reclaim before replacement. A detached local companion runner starts shutdown after one
+minute even while busy, allowing three default edge release intervals for activation or rollback. An older slot
+without a compatible offer gets the previous stop behavior. Remote nodes, external adapters and other headless
+conversations retain their existing lifecycles.
+
+If the standby fails after release, a rollback build without transfer support can skip a detached companion
+while its original launcher PID is still visible. It may start a second companion until the detached runner
+expires (60 seconds, up to one second to check, then up to five seconds before kill). A compatible owner
+checks receipts and occupied endpoints even without runner metadata. It keeps ambiguous process records,
+retries after one, two and four seconds, then checks for exit every ten seconds before resuming startup.
 
 ### Clients tolerate short disconnects
 

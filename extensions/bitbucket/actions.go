@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
+
+const detachedWriteTimeout = 30 * time.Second
 
 type reviewArgs struct {
 	Project string `json:"project"`
@@ -71,6 +74,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return actionDoResult{}, err
+	}
 	if err := validRequestID(requestID); err != nil {
 		return actionDoResult{}, err
 	}
@@ -89,35 +95,43 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err != nil {
 		return actionDoResult{}, err
 	}
+	baseCtx := context.WithoutCancel(ctx)
 	var fn func() (string, error)
 	switch name {
 	case "bitbucket_approve":
 		fn = func() (string, error) {
-			err := c.approve(ctx, in.Project, in.Repo, in.ID)
-			a.record(err)
+			writeCtx, cancelWrite := context.WithTimeout(baseCtx, detachedWriteTimeout)
+			defer cancelWrite()
+			err := c.approve(writeCtx, in.Project, in.Repo, in.ID)
+			a.recordFor(c, err)
 			if err != nil {
 				return "", err
+			}
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Approved PR #%d", in.ID), nil
 		}
 	case "bitbucket_unapprove":
 		fn = func() (string, error) {
-			err := c.unapprove(ctx, in.Project, in.Repo, in.ID)
-			a.record(err)
+			writeCtx, cancelWrite := context.WithTimeout(baseCtx, detachedWriteTimeout)
+			defer cancelWrite()
+			err := c.unapprove(writeCtx, in.Project, in.Repo, in.ID)
+			a.recordFor(c, err)
 			if err != nil {
 				return "", err
+			}
+			if hub != nil {
+				_ = hub.Invalidate(pageUI)
 			}
 			return fmt.Sprintf("Removed approval from PR #%d", in.ID), nil
 		}
 	default:
 		return actionDoResult{}, fmt.Errorf("unknown action %q", name)
 	}
-	text, replayed, err := receipts.commitCtx(ctx, requestID, string(keyData), fn)
+	text, _, err := receipts.commitCtx(ctx, requestID, string(keyData), fn)
 	if err != nil {
 		return actionDoResult{}, err
-	}
-	if !replayed && hub != nil {
-		_ = hub.Invalidate(pageUI)
 	}
 	return actionDoResult{Text: text}, nil
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -233,7 +234,7 @@ func TestAssistantTaskStateKeepsCodexVisibleAfterRestart(t *testing.T) {
 	n.state.merge(map[string]sessionState{id: legacy})
 	n.state.put(id, sessionState{})
 	tasks := []string{"watch a build"}
-	n.state.update(id, backgroundTaskState(nil, tasks))
+	n.state.update(id, func(st *sessionState) bool { st.Tasks = tasks; return true })
 	saved, err := json.Marshal(hub)
 	if err != nil {
 		t.Fatal(err)
@@ -264,6 +265,22 @@ func TestAssistantTaskStateKeepsCodexVisibleAfterRestart(t *testing.T) {
 	}
 }
 
+func TestUpdateClaudeBackgroundEventWithoutListKeepsActiveWork(t *testing.T) {
+	n := assistantNode(t)
+	p := &assistantProc{id: "11111111-2222-3333-4444-555555555555"}
+	stream := strings.NewReader("{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[{\"description\":\"synthetic work\"}]}\n" +
+		"{\"type\":\"system\",\"subtype\":\"background_tasks_changed\"}\n")
+	n.readAssistant(p, stream)
+	if _, _, err := nodeassistant.ObservedUpdateTasks(w12ProcDeps(p)); err == nil {
+		t.Fatal("omitted event list became complete empty evidence")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.tasks) != 1 {
+		t.Fatal("omitted event list erased active work")
+	}
+}
+
 func TestCommitTasksFillsMissingLaunchMetadataFromProcess(t *testing.T) {
 	n := assistantNode(t)
 	const id = "conv-1"
@@ -274,7 +291,7 @@ func TestCommitTasksFillsMissingLaunchMetadataFromProcess(t *testing.T) {
 	hub := map[string]sessionState{}
 	tasksHub(t, n, hub)
 
-	p.commitTasks(n, func(_ *Node, current, _ bool) bool { return current })
+	n.commitAssistantTasks(p, adoptedTasks{n: n})
 	if row := hub[id]; row.Cwd != cwd || row.Launcher != "codex" || !slices.Equal(row.Tasks, p.tasks) {
 		t.Fatalf("task sync did not restore missing launch metadata: %+v", row)
 	}
@@ -408,7 +425,7 @@ func TestCodexTaskSyncFollowsKeeperOwner(t *testing.T) {
 			if gap {
 				conn.receive(reply)
 				awaitCodexTaskSync(t, done)
-				tasks, revision, err := p.observedUpdateTasks()
+				tasks, revision, err := nodeassistant.ObservedUpdateTasks(w12ProcDeps(p))
 				if err != nil || revision != 1 || !slices.Equal(tasks, want) {
 					t.Fatalf("keeper did not accept the list: %v at revision %d (%v)", tasks, revision, err)
 				}
@@ -506,7 +523,7 @@ func checkTaskOwner(t *testing.T, tb rapid.TB, w codexapptest.TaskOwner, steps [
 			return done
 		},
 		Hold:  func() func() { n := node(); n.state.persistMu.Lock(); return n.state.persistMu.Unlock },
-		Held:  func() { waitForTaskGoroutine(t, "sync.Mutex.Lock", "node.(*assistantProc).commitTasks(") },
+		Held:  func() { waitForTaskGoroutine(t, "sync.Mutex.Lock", "node.(*Node).commitAssistantTasks(") },
 		Await: func(done <-chan struct{}) { awaitCodexTaskSync(t, done) },
 		Tasks: func(process int) []string {
 			p := procs[process]
@@ -565,7 +582,7 @@ func TestCodexFailedStopFollowsExactKeeperProcess(t *testing.T) {
 					replacement = &assistantProc{id: p.id}
 					next.processes.Register(p.id, "", replacement)
 					next.keeper().registerSession(replacement) // replacement generation owns the authority
-					next.state.update(p.id, backgroundTaskState(nil, []string{"replacement task"}))
+					next.state.update(p.id, func(st *sessionState) bool { st.Tasks = []string{"replacement task"}; return true })
 				}
 			}
 			conn.receive(codexMessage{ID: clean.ID, Error: &codexError{Code: -32000, Message: "cleanup refused"}})
@@ -577,7 +594,7 @@ func TestCodexFailedStopFollowsExactKeeperProcess(t *testing.T) {
 					t.Fatalf("failed Stop left the keeper able to adopt %v", adopted)
 				}
 				next.state.merge(map[string]sessionState{p.id: oldState})
-				next.clearKeptStopTaskInventories()
+				next.clearStoppedTasks()
 			}
 			if !p.stopped.Load() || codexTaskProcess(next, p.id) != replacement {
 				t.Fatal("failed Stop did not stop and detach the exact process")
@@ -849,7 +866,7 @@ func TestCodexOrdinarySendPreservesConcurrentTaskInventory(t *testing.T) {
 	defer cancel()
 	want := []string{"newly observed terminal"}
 	selected := &taskSelectionHookContext{Context: ctx, onSelection: func() {
-		conn.commitTaskSync(0, want, nil)
+		nodeassistant.CommitTaskSync(w12ConnDeps(conn), 0, want, nil)
 	}}
 	unlock := n.assistantExec().Life().Take(p.id)
 	var releaseOnce sync.Once
@@ -1001,7 +1018,7 @@ func TestRecoverAssistantTasksClearedOnceTold(t *testing.T) {
 		if id == rearmed { // the send started its process, which re-armed the watch before the send returned
 			p := &assistantProc{id: id, tasks: []string{"watch CI again"}}
 			n.publishSession(p)
-			p.commitTasks(n, func(_ *Node, current, _ bool) bool { return current }) // its background_tasks_changed
+			n.commitAssistantTasks(p, adoptedTasks{n: n}) // its background_tasks_changed
 		}
 		return nil
 	})

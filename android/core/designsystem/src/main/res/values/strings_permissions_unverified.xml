@@ -5,6 +5,7 @@
     <string name="designsystem_perm_reason_unverified_agent_unknown_any">Persona can’t tell which Agent this task’s launcher runs, so it can’t check this permission for you.</string>
     <string name="designsystem_perm_reason_unverified_agent_settings">This Agent’s own settings decide its permission, so Persona can’t allow it here.</string>
     <string name="designsystem_perm_reason_unverified_offline">%1$s isn’t connected right now.</string>
+    <string name="designsystem_perm_reason_unverified_launch_failed">Couldn’t verify this task’s launch settings on %1$s.</string>
     <string name="designsystem_perm_reason_unverified_target">Persona couldn’t settle ahead of time the computer, folder or launcher this task needs.</string>
     <string name="designsystem_perm_reason_unverified_card_outdated">This card no longer matches the task’s current conversation or folder.</string>
     <string name="designsystem_perm_reason_unverified_refresh">Couldn’t verify permissions. Refresh and try again.</string>
@@ -13,6 +14,8 @@
     <string name="designsystem_perm_reason_unverified_next_agent_settings">To go on: have Persona close this read-only task and start a new one.</string>
     <string name="designsystem_perm_reason_unverified_next_offline">Start it once the computer is back, or use Edit to pick another one.</string>
     <string name="designsystem_perm_reason_unverified_next_offline_decision">Choose this once the computer is back. To use another one, have Persona start a new task.</string>
+    <string name="designsystem_perm_reason_unverified_next_launch_failed">Use Edit to adjust the computer, model, or launch settings, or tell Persona what to change.</string>
+    <string name="designsystem_perm_reason_unverified_next_launch_failed_decision">To go on: check the computer’s launch settings or have Persona start a new task with another model or computer.</string>
     <string name="designsystem_perm_reason_unverified_next_target">Use Edit to pick a computer, or tell Persona what to change.</string>
     <string name="designsystem_perm_reason_unverified_next_target_decision">To go on: have Persona close this read-only task and start a new one that names the computer and folder.</string>
     <string name="designsystem_perm_reason_unverified_next_card_outdated">If it still says this after a refresh, ask Persona for a new card.</string>

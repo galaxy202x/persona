@@ -79,12 +79,12 @@ func TestScheduledHistoryResumesExistingAssets(t *testing.T) {
 			}
 			return json.Unmarshal([]byte(bad), v)
 		}
-		if err := ht.d.runOnce(t.Context()); err == nil || ht.src.pages != 0 || ht.driver.BusyElsewhere(ht.data) {
+		if err := ht.d.runOnce(t.Context()); err == nil || ht.src.pages != 0 || ht.driver.control.BusyElsewhere(ht.data) {
 			t.Fatalf("invalid schedule %s started work: %v", bad, err)
 		}
 	}
 	for _, instance := range []string{"package", "rollback"} {
-		driver := NewDriver(ht.driver.host, instance)
+		driver := testDriver(ht.driver.host, instance)
 		if err := driver.RunScheduled(t.Context(), ht.data, func(ctx context.Context, raw json.RawMessage, v *[]int) error { return prepared(t, ctx, raw, v) }); err != nil {
 			t.Fatal(err)
 		}

@@ -26,20 +26,23 @@ nonisolated enum RemovalRules {
     }
 
     /// A local affordance for an assistant row. The manager also checks open tasks and authoritative activity.
-    /// Pinned conversations and active direction leads are protected from accidental deletion (`conversation_protected`).
+    /// Pinned conversations, active direction leads, and chats in a custom sidebar group are protected from
+    /// accidental deletion (`conversation_protected`, #45539).
     static func conversation(
         _ row: Session,
         features: Set<String>,
         mainID: String?,
         backgroundSupervisor: String?,
         pinnedIDs: Set<String> = [],
-        leaderIDs: Set<String> = []
+        leaderIDs: Set<String> = [],
+        groupedIDs: Set<String> = []
     ) -> Bool {
         guard features.contains(conversationFeature), row.assistant, !row.unlisted, row.deleted != true,
               !row.machineID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !row.sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               row.sessionID != mainID, row.sessionID != backgroundSupervisor,
-              !pinnedIDs.contains(row.sessionID), !leaderIDs.contains(row.sessionID) else { return false }
+              !pinnedIDs.contains(row.sessionID), !leaderIDs.contains(row.sessionID),
+              !groupedIDs.contains(row.sessionID) else { return false }
         return row.starting != true && row.listWaiting != true && row.pendingInteractions == 0
             && row.queued?.isEmpty != false && (row.queuedRelayed ?? 0) <= 0
             && row.compaction?.state != .running && !row.backgroundWorking && !row.backgroundWaiting

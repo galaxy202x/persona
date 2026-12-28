@@ -149,6 +149,13 @@ class ContractDDLUnitTests(unittest.TestCase):
         )
         self.assertEqual(["add_not_null_no_default"], [item[2] for item in v])
 
+    def test_add_column_primary_key_without_default_blocked(self):
+        v = self._check(
+            "CREATE TABLE items (name text);",
+            "ALTER TABLE items ADD COLUMN id text PRIMARY KEY;",
+        )
+        self.assertEqual(["add_not_null_no_default"], [item[2] for item in v])
+
     def test_set_not_null_without_default_blocked(self):
         v = self._check(
             "CREATE TABLE items (id text PRIMARY KEY, opt text);",
@@ -493,6 +500,26 @@ class GapRuleTests(unittest.TestCase):
     def test_add_column_with_check_on_existing_table_blocked(self):
         self.assertEqual(["add_check_constraint"],
                          self._gap("ALTER TABLE items ADD COLUMN c text CHECK (c IN ('x', 'y'));"))
+
+    def test_add_column_with_inline_unique_references_or_primary_key_blocked(self):
+        for sql in (
+            "ALTER TABLE items ADD COLUMN code text UNIQUE;",
+            "ALTER TABLE items ADD COLUMN code text NOT NULL DEFAULT '' UNIQUE;",
+            "ALTER TABLE items ADD COLUMN code text CONSTRAINT items_code_key UNIQUE;",
+            "ALTER TABLE items ADD COLUMN parent_id text REFERENCES parents (id);",
+            "ALTER TABLE items ADD COLUMN parent_id text NOT NULL DEFAULT '' REFERENCES parents (id);",
+            "ALTER TABLE items ADD COLUMN pk text PRIMARY KEY DEFAULT '';",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(["add_constraint_unique_fk_exclude"], self._gap(sql))
+
+        # Quoted literals containing constraint keywords and fresh tables stay allowed.
+        self.assertEqual([], self._gap("ALTER TABLE items ADD COLUMN note text DEFAULT 'unique references primary key';"))
+        self.assertEqual([], _rules((NEW, """
+            CREATE TABLE fresh (id text PRIMARY KEY);
+            ALTER TABLE fresh ADD COLUMN code text UNIQUE;
+            ALTER TABLE fresh ADD COLUMN parent_id text REFERENCES items (id);
+        """)))
 
     def test_trigger_on_existing_table_blocked(self):
         self.assertEqual(["create_trigger"], self._gap(

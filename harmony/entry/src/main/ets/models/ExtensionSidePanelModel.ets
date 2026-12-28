@@ -88,7 +88,7 @@ export class ExtensionSidePanelModel {
       return;
     }
     try {
-      const res = await client.repo().call(extensionSidePanelSlotsPath(client.features));
+      const res = await client.repo().call(extensionSidePanelSlotsPath());
       if (seq !== this.refreshSeq || client !== this.client || owner !== this.owner || !client.owns(generation, scope)) return;
       const parsed = parseSidePanelPlaces(Wire.rows(res, 'ui'), owner);
       this.places = parsed;

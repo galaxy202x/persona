@@ -1,5 +1,5 @@
 // Side-question drafts and saved conversations share one right-hand tab strip.
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { currentLanguage, t } from "../../i18n";
 import { credentialOwner, errorText } from "../../lib/api";
 import { sessionTitle } from "../../lib/format";
@@ -17,7 +17,9 @@ import { TabPanel, Tabs, type TabItem } from "../../ui/Tabs";
 import { ChatView } from "../shell/chat/ChatView";
 import { Composer, type Outgoing } from "../shell/chat/Composer";
 
-export function SidesPanel({ mid, sid, side, at, onClose }: { mid: string; sid: string; side?: string; at?: string; onClose: () => void }) {
+export function SidesPanel({ mid, sid, side, at, kept, onClose }: { mid: string; sid: string; side?: string; at?: string; kept?: boolean; onClose: () => void }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const parent = useStore(() => getSession(mid, sid));
   const features = useStore((s) => s.features);
   const assistant = useStore((s) => s.assistant);
@@ -33,12 +35,29 @@ export function SidesPanel({ mid, sid, side, at, onClose }: { mid: string; sid: 
   const shown = sides.find((s) => s.session_id === selected) ?? (selected ? getSession(mid, selected) : undefined);
   const canCreate = canAskOnTheSide(parent, features, assistant);
   useEffect(() => {
-    if (side && side !== "empty" && !side.startsWith("draft:")) rememberSideQuestion(mid, sid, side);
-    else if (!side && !tabs.length && sides.length) {
+    if (side?.startsWith("draft:")) {
+      if (!tabs.some((r) => r.id === side && r.draft)) {
+        const next = tabs.at(-1)?.id ?? sides[0]?.session_id;
+        if (next) showSide(mid, sid, next);
+        else if (kept) { if (kids.loaded) onCloseRef.current(); }
+        else showSide(mid, sid, "empty");
+      }
+      return;
+    }
+    if (side && side !== "empty") {
+      if (!kept || shown) rememberSideQuestion(mid, sid, side);
+      else if (kids.loaded) {
+        const next = (tabs.some((r) => r.id === side) ? closeSideQuestion(mid, sid, side) : tabs.at(-1)?.id) ?? sides[0]?.session_id;
+        if (next) showSide(mid, sid, next);
+        else onCloseRef.current();
+      }
+    } else if (!side && !tabs.length && sides.length) {
       rememberSideQuestion(mid, sid, sides[0]!.session_id);
       showSide(mid, sid, sides[0]!.session_id);
+    } else if (!side && kept && kids.loaded && !tabs.length && !sides.length) {
+      onCloseRef.current();
     }
-  }, [mid, sid, side, tabs.length, sides]);
+  }, [mid, sid, side, kept, tabs, sides, shown, kids.loaded]);
   const close = (id: string) => {
     const next = closeSideQuestion(mid, sid, id);
     if (id === selected) showSide(mid, sid, next ?? "empty");

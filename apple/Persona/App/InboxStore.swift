@@ -301,6 +301,7 @@ final class InboxStore {
     /// Switch away before another hub's first reload, including entering or leaving Demo Mode.
     func forget() {
         hubVisit &+= 1
+        retryingFailed = false
         reloading?.cancel()
         reloading = nil
         pendingHint = nil
@@ -564,6 +565,35 @@ final class InboxStore {
             }
             if !sent.result.changed.isEmpty { sent.undo = .legacy(sent.result.changed) }
             return sent
+        }
+    }
+
+    private(set) var retryingFailed = false
+
+    func retryFailed(_ targets: [InboxItem]) {
+        guard !targets.isEmpty, !retryingFailed, listed, error == nil, let api = AppModel.shared.api else { return }
+        let roster = AppModel.shared.managerRoster
+        let visit = hubVisit
+        let assistant = AppModel.shared.assistantSwitches
+        retryingFailed = true
+        Task {
+            defer {
+                if visit == hubVisit {
+                    retryingFailed = false
+                    pushed()
+                }
+            }
+            do {
+                let summary = try await InboxBulk.retry(targets) { manager, items in
+                    try await api.manager(roster.map { $0.naming(manager) } ?? manager).retryFailedInbox(items)
+                }
+                guard visit == hubVisit, assistant == AppModel.shared.assistantSwitches else { return }
+                AppModel.shared.toast = Toast(summary.message, style: summary.failed > 0 ? .error : .success)
+            } catch {
+                guard visit == hubVisit, assistant == AppModel.shared.assistantSwitches else { return }
+                let reason = error.shown ?? error.localizedDescription
+                AppModel.shared.toast = Toast(String(localized: "Couldn’t retry \(targets.count) items: \(reason)"), style: .error)
+            }
         }
     }
 

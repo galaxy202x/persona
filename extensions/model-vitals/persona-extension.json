@@ -60,8 +60,8 @@
           "files": [
             {
               "path": "app.js",
-              "sha256": "67837ac17b44cc6f41a4c89565206cc7f6e91706d814957454a384103202d6b8",
-              "bytes": 97294
+              "sha256": "8b5ae233fdc5a8377b18a49ba33c4574c472590a6069344e83aa42ed632db753",
+              "bytes": 97388
             },
             {
               "path": "index.html",

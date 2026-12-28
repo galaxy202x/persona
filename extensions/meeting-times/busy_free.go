@@ -28,9 +28,10 @@ func (r *busyReader) freeBusy(c busyComponent) error {
 			return errBusyFormat
 		}
 		envelope = interval{start.at.Unix(), end.at.Unix()}
-		covered := interval{max(r.window.start, envelope.start), min(r.window.end, envelope.end)}
-		if covered.end > covered.start {
-			r.published = append(r.published, covered)
+		for _, window := range r.windows {
+			if covered, ok := intersection(window, envelope); ok {
+				r.published = append(r.published, covered)
+			}
 		}
 	}
 	for _, p := range c.periods {

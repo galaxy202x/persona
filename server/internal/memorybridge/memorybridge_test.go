@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extmgr"
+	"pgregory.net/rapid"
 )
 
 type fakeMemory struct {
@@ -703,4 +705,90 @@ func TestConcurrentReplayDispatchesOnce(t *testing.T) {
 	if mem.feedbackCount() != 1 || sent != 1 || replayed != callers-1 {
 		t.Fatalf("calls=%d sent=%d replayed=%d", mem.feedbackCount(), sent, replayed)
 	}
+}
+
+func TestBriefFailsClosedOnUnknownPaddedAndImplicitLifeOrigins(t *testing.T) {
+	mem := &fakeMemory{briefResult: wire.MemoryTensionBriefResult{
+		Mode:   "on",
+		Status: wire.MemoryTensionBriefStatusOk,
+		Analogies: []wire.MemoryTensionBriefAnalogy{
+			{FrameID: "padded-life-domain", OriginSpace: "work", OriginDomain: " life ", MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+			{FrameID: "implicit-life-space", OriginSpace: "life", OriginDomain: "", MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+			{FrameID: "uppercase-life-space", OriginSpace: "LIFE", OriginDomain: "", MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+			{FrameID: "life-space-work-domain", OriginSpace: "life", OriginDomain: "work", MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+			{FrameID: "unknown-domain", OriginSpace: "work", OriginDomain: "medical", MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+			{FrameID: "life-personal-only", OriginSpace: "space-diary", OriginDomain: "work", LifePersonalOnly: true, MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+			{FrameID: "padded-hidden-space", OriginSpace: "hidden ", OriginDomain: "work", MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+			{FrameID: "valid-work", OriginSpace: "work", OriginDomain: "work", MismatchRisk: "risk", SourceRefs: []string{"chats/allowed"}},
+		},
+	}}
+	svc := newTestService(mem, newFakeReceipts())
+	result, status, err := svc.Brief(context.Background(), readGrant(t, "work", "conv-1"), "Should we cut scope for the release?")
+	if err != nil || status != BriefOK {
+		t.Fatalf("Brief status=%q err=%v", status, err)
+	}
+	if len(result.Analogies) != 1 || result.Analogies[0].FrameID != "valid-work" {
+		t.Fatalf("unexpected analogies survived non-private gate: %+v", result.Analogies)
+	}
+
+	// AuthorizeRead with uppercase/padded "life" slug and empty domain must resolve to domain "life" (ownerPrivate).
+	grant, err := AuthorizeRead(nil, "LIFE", "", "conv-life", true, true, false, false, false)
+	if err != nil || !grant.valid || grant.domain != "life" || !grant.ownerPrivate {
+		t.Fatalf("AuthorizeRead(LIFE, '') = (%+v, %v), want valid life private grant", grant, err)
+	}
+}
+
+func TestBriefOriginDomainAndSpaceBoundaryRapid(t *testing.T) {
+	spaceChoices := []string{"", "work", "life", "LIFE", "health", "HEALTH", "hidden", " hidden", "hidden ", " work "}
+	domainChoices := []string{"", "general", "work", "life", "LIFE", " life ", "health", " health ", "medical", "finance", "future"}
+	rapid.Check(t, func(rt *rapid.T) {
+		grantSpace := rapid.SampledFrom([]string{"", "work", "life"}).Draw(rt, "grant_space")
+		outward := rapid.Bool().Draw(rt, "outward")
+		grant, err := AuthorizeRead(nil, grantSpace, "", "conv-rapid", true, true, false, false, outward)
+		if err != nil {
+			rt.Fatalf("AuthorizeRead(%q, outward=%v): %v", grantSpace, outward, err)
+		}
+
+		n := rapid.IntRange(1, 6).Draw(rt, "n_analogies")
+		analogies := make([]wire.MemoryTensionBriefAnalogy, n)
+		for i := range n {
+			analogies[i] = wire.MemoryTensionBriefAnalogy{
+				FrameID:          wire.MemoryFrameID(string(rune('a' + i))),
+				OriginSpace:      rapid.SampledFrom(spaceChoices).Draw(rt, "origin_space"),
+				OriginDomain:     rapid.SampledFrom(domainChoices).Draw(rt, "origin_domain"),
+				LifePersonalOnly: rapid.Bool().Draw(rt, "life_personal_only"),
+				MismatchRisk:     "mismatch risk",
+				SourceRefs:       []string{"chats/allowed"},
+			}
+		}
+		mem := &fakeMemory{briefResult: wire.MemoryTensionBriefResult{
+			Mode:      "on",
+			Status:    wire.MemoryTensionBriefStatusOk,
+			Analogies: analogies,
+		}}
+		svc := newTestService(mem, newFakeReceipts())
+		result, status, err := svc.Brief(context.Background(), grant, "Should we split this work?")
+		if err != nil || status != BriefOK {
+			rt.Fatalf("Brief status=%q err=%v", status, err)
+		}
+		if len(result.Analogies) > briefAnalogyMost {
+			rt.Fatalf("Brief returned %d analogies, exceeds cap %d", len(result.Analogies), briefAnalogyMost)
+		}
+		for _, kept := range result.Analogies {
+			if kept.OriginSpace != strings.TrimSpace(kept.OriginSpace) {
+				rt.Fatalf("Brief kept whitespace-padded origin space: %+v", kept)
+			}
+			if strings.EqualFold(kept.OriginSpace, "hidden") || strings.EqualFold(kept.OriginSpace, "health") {
+				rt.Fatalf("Brief leaked blocked/hidden origin space: %+v", kept)
+			}
+			d := strings.ToLower(strings.TrimSpace(kept.OriginDomain))
+			if d != "" && d != "general" && d != "work" && d != "life" {
+				rt.Fatalf("Brief leaked unknown/blocked origin domain: %+v", kept)
+			}
+			isLife := kept.LifePersonalOnly || d == "life" || strings.EqualFold(kept.OriginSpace, "life")
+			if isLife && !grant.ownerPrivate {
+				rt.Fatalf("Brief leaked life analogy into non-private grant (space=%q outward=%v): %+v", grantSpace, outward, kept)
+			}
+		}
+	})
 }

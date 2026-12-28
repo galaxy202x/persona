@@ -120,24 +120,6 @@ func (n *Node) launcherCommandIn(name, dir string, q func(string) string) string
 	return commandInProfile(cmd, dir, q)
 }
 
-// canResumeAcrossManagedClaudeProfile reports whether target launcher may resume a conversation whose transcript lives
-// in managed owner's private profile directory.
-func (n *Node) canResumeAcrossManagedClaudeProfile(owner, launcher, profile string) bool {
-	return nodeassistant.CanResumeAcrossManagedClaudeProfile(w12ProfileDeps{n: n}, owner, launcher, profile)
-}
-
-// isManagedAPIKeyClaude reports whether l is a managed Claude Messages gateway launcher whose credentials come
-// exclusively from providerEnv (ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN) without pinning a custom config/OAuth dir.
-func isManagedAPIKeyClaude(l proto.ManagedLauncher) bool {
-	return nodeassistant.IsManagedAPIKeyClaude(l, providerEnv)
-}
-
-// profileHasOAuthLogin reports whether Claude profile dir holds OAuth sign-in state that must stay isolated to its
-// owning launcher.
-func profileHasOAuthLogin(profile string) bool {
-	return nodeassistant.ProfileHasOAuthLogin(profile, fileExists)
-}
-
 // commandInProfile is shell command cmd run in Claude profile dir ("" for "default").
 func commandInProfile(cmd, dir string, q func(string) string) string {
 	return nodeassistant.CommandInProfile(cmd, dir, q, localEnvironment, localUnset)

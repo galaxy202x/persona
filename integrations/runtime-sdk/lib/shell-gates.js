@@ -642,11 +642,130 @@ export function extractShellGates(tools) {
 
 const EXEC_PREFIX = new Set(['env', 'command', 'exec', 'nohup', 'nice', 'time', 'timeout', 'sudo', '!', '{', 'then', 'do', 'else', 'elif'])
 const PREFIX_ARG_FLAGS = {
-  env: new Set(['-u', '-C', '-S', '--unset', '--chdir']),
+  env: new Set(['-u', '-C', '-S', '-P', '--unset', '--chdir', '--split-string', '--argv0', '--block-signal', '--default-signal', '--ignore-signal']),
   exec: new Set(['-a']),
   nice: new Set(['-n']),
   timeout: new Set(['-s', '-k']),
   sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-t']),
+}
+
+function splitEnvString(str) {
+  const out = []
+  let cur = ''
+  let hasTok = false
+  const flush = () => {
+    if (!hasTok) return
+    out.push(cur)
+    cur = ''
+    hasTok = false
+  }
+  const n = str.length
+  for (let i = 0; i < n; ) {
+    const ch = str[i]
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      flush()
+      i++
+      continue
+    }
+    if (ch === '#' && !hasTok) break
+    if (ch === "'") {
+      hasTok = true
+      i++
+      while (i < n && str[i] !== "'") cur += str[i++]
+      if (i < n) i++
+      continue
+    }
+    if (ch === '"') {
+      hasTok = true
+      i++
+      while (i < n && str[i] !== '"') {
+        if (str[i] === '\\' && i + 1 < n) {
+          const next = str[i + 1]
+          if (next === 'c') {
+            flush()
+            return out
+          }
+          if (next === '_') cur += ' '
+          else if (next === 't') cur += '\t'
+          else if (next === 'n') cur += '\n'
+          else if (next === 'r') cur += '\r'
+          else if (next === 'f') cur += '\f'
+          else if (next === 'v') cur += '\v'
+          else cur += next
+          i += 2
+          continue
+        }
+        cur += str[i++]
+      }
+      if (i < n) i++
+      continue
+    }
+    if (ch === '\\' && i + 1 < n) {
+      const next = str[i + 1]
+      if (next === 'c') {
+        flush()
+        return out
+      }
+      if (next === '_') {
+        flush()
+        i += 2
+        continue
+      }
+      hasTok = true
+      if (next === 't') cur += '\t'
+      else if (next === 'n') cur += '\n'
+      else if (next === 'r') cur += '\r'
+      else if (next === 'f') cur += '\f'
+      else if (next === 'v') cur += '\v'
+      else cur += next
+      i += 2
+      continue
+    }
+    hasTok = true
+    cur += ch
+    i++
+  }
+  flush()
+  return out
+}
+
+const ENV_LONG_VALUE_FLAGS = new Set(['--unset', '--chdir', '--argv0', '--block-signal', '--default-signal', '--ignore-signal'])
+const ENV_SHORT_VALUE_FLAGS = new Set(['u', 'C', 'a', 'P'])
+
+function envSplitExpansion(cmdArgs, envIdx) {
+  if (!isShellPrefix(cmdArgs, envIdx)) return null
+  for (let j = envIdx + 1; j < cmdArgs.length; j++) {
+    const arg = cmdArgs[j]
+    if (arg === '--') return null
+    if (arg === '-') continue
+    if (!arg.startsWith('-')) return null
+    if (arg.startsWith('--')) {
+      if (arg.startsWith('--split-string=')) {
+        return ['env', ...splitEnvString(arg.slice('--split-string='.length)), ...cmdArgs.slice(j + 1)]
+      }
+      if (arg === '--split-string') {
+        if (j + 1 >= cmdArgs.length) return null
+        return ['env', ...splitEnvString(cmdArgs[j + 1]), ...cmdArgs.slice(j + 2)]
+      }
+      if (ENV_LONG_VALUE_FLAGS.has(arg)) j++
+      continue
+    }
+    for (let k = 1; k < arg.length; k++) {
+      const ch = arg[k]
+      if (ch === 'S') {
+        if (k + 1 < arg.length) {
+          return ['env', ...splitEnvString(arg.slice(k + 1)), ...cmdArgs.slice(j + 1)]
+        }
+        if (j + 1 >= cmdArgs.length) return null
+        return ['env', ...splitEnvString(cmdArgs[j + 1]), ...cmdArgs.slice(j + 2)]
+      }
+      if (ENV_SHORT_VALUE_FLAGS.has(ch)) {
+        if (k + 1 === arg.length) j++
+        break
+      }
+    }
+  }
+  return null
 }
 
 function isShellPrefix(args, end) {
@@ -773,39 +892,60 @@ function shellCommandArgs(tokens, start, base) {
   return { inline: out, readsStdin }
 }
 
-// Find a gate hit, including nested commands.
-export function matchShellGate(command, gates, depth = 0) {
-  if (depth > 4 || typeof command !== 'string' || !command.trim() || !Array.isArray(gates) || gates.length === 0) {
-    return undefined
-  }
-  const { tokens, commands, embedded } = tokenizeShell(command)
+function matchTokens(tokens, gates) {
   for (const tok of tokens) {
     for (const g of gates) {
       const words = Array.isArray(g.words) ? g.words : (g.command ? [g.command] : [])
       if (words.some((w) => tokenMatchesWord(tok, w))) return g
     }
   }
-  // Check eval, nested shells and substitutions.
-  for (const { args: cmdArgs, stdins } of commands) {
-    for (let i = 0; i < cmdArgs.length; i++) {
-      const base = basenameOf(cmdArgs[i])
-      if (base === 'eval' && i + 1 < cmdArgs.length) {
-        const sub = matchShellGate(cmdArgs.slice(i + 1).join(' '), gates, depth + 1)
+  return undefined
+}
+
+function matchCommand(cmdArgs, stdins, gates, depth) {
+  if (depth > 4) return undefined
+  for (let i = 0; i < cmdArgs.length; i++) {
+    const base = basenameOf(cmdArgs[i])
+    if (base === 'eval' && i + 1 < cmdArgs.length) {
+      const sub = matchShellGate(cmdArgs.slice(i + 1).join(' '), gates, depth + 1)
+      if (sub) return sub
+    } else if (base === 'env') {
+      const expanded = envSplitExpansion(cmdArgs, i)
+      if (expanded) {
+        const direct = matchTokens(expanded, gates)
+        if (direct) return direct
+        const sub = matchCommand(expanded, stdins, gates, depth + 1)
         if (sub) return sub
-      } else if (SHELL_BINARIES.has(base)) {
-        const { inline, readsStdin } = shellCommandArgs(cmdArgs, i + 1, base)
-        for (const inner of inline) {
+      }
+    } else if (SHELL_BINARIES.has(base)) {
+      const { inline, readsStdin } = shellCommandArgs(cmdArgs, i + 1, base)
+      for (const inner of inline) {
+        const sub = matchShellGate(inner, gates, depth + 1)
+        if (sub) return sub
+      }
+      if (readsStdin && stdins.length && isShellPrefix(cmdArgs, i)) {
+        for (const inner of stdins) {
           const sub = matchShellGate(inner, gates, depth + 1)
           if (sub) return sub
         }
-        if (readsStdin && stdins.length && isShellPrefix(cmdArgs, i)) {
-          for (const inner of stdins) {
-            const sub = matchShellGate(inner, gates, depth + 1)
-            if (sub) return sub
-          }
-        }
       }
     }
+  }
+  return undefined
+}
+
+// Find a gate hit, including nested commands.
+export function matchShellGate(command, gates, depth = 0) {
+  if (depth > 4 || typeof command !== 'string' || !command.trim() || !Array.isArray(gates) || gates.length === 0) {
+    return undefined
+  }
+  const { tokens, commands, embedded } = tokenizeShell(command)
+  const direct = matchTokens(tokens, gates)
+  if (direct) return direct
+  // Check eval, env -S, nested shells and substitutions.
+  for (const { args: cmdArgs, stdins } of commands) {
+    const sub = matchCommand(cmdArgs, stdins, gates, depth)
+    if (sub) return sub
   }
   for (const inner of embedded) {
     const sub = matchShellGate(inner, gates, depth + 1)

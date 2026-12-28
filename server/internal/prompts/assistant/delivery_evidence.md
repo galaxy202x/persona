@@ -6,7 +6,8 @@
 {{- else if not (or $zh $ja)}}{{printf "%q" .Summary}}
 {{- else if eq .Reason "no_linked_pr"}}{{if $zh}}此结果未关联 PR。{{else}}この結果に関連付けられた PR はありません。{{end}}
 {{- else if eq .Reason "no_code_host"}}{{if $zh}}没有可用的代码托管服务，未核实 PR 状态。{{else}}コードホストを利用できないため、PR の状態は未確認です。{{end}}
-{{- else if or (eq .Reason "host_not_connected") (eq .Reason "verifier_not_configured")}}This evidence could not be checked on the code platform.
+{{- else if eq .Reason "verifier_not_configured"}}{{printf "%q" .Summary}}
+{{- else if eq .Reason "host_not_connected"}}This evidence could not be checked on the code platform.
 {{- else if eq .Reason "unsupported_host"}}{{if $zh}}没有代码托管服务能读取该链接，未核实 PR 状态。{{else}}このリンクを読み取れるコードホストがないため、PR の状態は未確認です。{{end}}
 {{- else if eq .Reason "pr_state_unknown"}}{{if $zh}}代码托管服务未返回可用的 PR 状态。{{else}}コードホストから有効な PR の状態が返されませんでした。{{end}}
 {{- else if eq .Reason "pr_not_merged"}}{{if $zh}}收尾报告写的是 merged=yes，实际 PR 状态为 {{.PRState}}。{{else}}完了報告は merged=yes ですが、PR の状態は {{.PRState}} です。{{end}}

@@ -15,12 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
-func fakeHubWithManagerVersion(t *testing.T, token *string, getInfo func() managerInfo) int {
+func fakeHubWithManagerVersion(t *testing.T, token *string, getInfo func() federation.ManagerInfo) int {
 	t.Helper()
 	mux := http.NewServeMux()
 	auth := func(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer "+*token }
@@ -44,7 +45,7 @@ func fakeHubWithManagerVersion(t *testing.T, token *string, getInfo func() manag
 			w.WriteHeader(401)
 			return
 		}
-		writeJSON(w, map[string]any{"managers": []managerInfo{getInfo()}})
+		writeJSON(w, map[string]any{"managers": []federation.ManagerInfo{getInfo()}})
 	})
 	mux.HandleFunc("POST /api/v1/admin/setup-code", func(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, 409, "already_set", errors.New("set"))
@@ -56,7 +57,7 @@ func fakeHubWithManagerVersion(t *testing.T, token *string, getInfo func() manag
 	return port
 }
 
-func setupServiceModeLinux(t *testing.T, getInfo func() managerInfo) (*setupEnv, *fakeCommands, string) {
+func setupServiceModeLinux(t *testing.T, getInfo func() federation.ManagerInfo) (*setupEnv, *fakeCommands, string) {
 	t.Helper()
 	home := setupTestHome(t)
 	token := "t"
@@ -100,7 +101,7 @@ func TestSetupReportsBuiltinManagerRestartedByInstall(t *testing.T) {
 		t.Run(string(tc.lang), func(t *testing.T) {
 			var mu sync.Mutex
 			polls := 0
-			e, cmds, pm := setupServiceModeLinux(t, func() managerInfo {
+			e, cmds, pm := setupServiceModeLinux(t, func() federation.ManagerInfo {
 				mu.Lock()
 				defer mu.Unlock()
 				polls++
@@ -108,7 +109,7 @@ func TestSetupReportsBuiltinManagerRestartedByInstall(t *testing.T) {
 				if polls >= 2 {
 					ver = "v2"
 				}
-				return managerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service", Version: ver}
+				return federation.ManagerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service", Version: ver}
 			})
 			e.l = tc.lang
 			installPrefix := filepath.Join(e.root, "bin", "personad") + " manager install --builtin"
@@ -143,8 +144,8 @@ func TestSetupReportsBuiltinManagerRestartedByInstall(t *testing.T) {
 // while a confirmed current executable does not spuriously restart.
 func TestSetupRestartsStaleBuiltinManagerLinux(t *testing.T) {
 	t.Run("deleted running exe", func(t *testing.T) {
-		e, cmds, pm := setupServiceModeLinux(t, func() managerInfo {
-			return managerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
+		e, cmds, pm := setupServiceModeLinux(t, func() federation.ManagerInfo {
+			return federation.ManagerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
 		})
 		sum, _ := update.FileSHA256(pm)
 		update.WriteBinaryStamp(managerconf.BuiltinServiceStamp(e.root), sum)
@@ -170,14 +171,14 @@ func TestSetupRestartsStaleBuiltinManagerLinux(t *testing.T) {
 	t.Run("version mismatch", func(t *testing.T) {
 		var mu sync.Mutex
 		restarted := false
-		e, cmds, pm := setupServiceModeLinux(t, func() managerInfo {
+		e, cmds, pm := setupServiceModeLinux(t, func() federation.ManagerInfo {
 			mu.Lock()
 			defer mu.Unlock()
 			ver := "v1"
 			if restarted {
 				ver = "v2"
 			}
-			return managerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service", Version: ver}
+			return federation.ManagerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service", Version: ver}
 		})
 		sum, _ := update.FileSHA256(pm)
 		update.WriteBinaryStamp(managerconf.BuiltinServiceStamp(e.root), sum)
@@ -203,8 +204,8 @@ func TestSetupRestartsStaleBuiltinManagerLinux(t *testing.T) {
 	})
 
 	t.Run("binary hash changed then unchanged on rerun", func(t *testing.T) {
-		e, cmds, pm := setupServiceModeLinux(t, func() managerInfo {
-			return managerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
+		e, cmds, pm := setupServiceModeLinux(t, func() federation.ManagerInfo {
+			return federation.ManagerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
 		})
 		update.WriteBinaryStamp(managerconf.BuiltinServiceStamp(e.root), "old-hash")
 		out := e.out.(interface {
@@ -237,8 +238,8 @@ func TestSetupRestartsStaleBuiltinManagerLinux(t *testing.T) {
 	})
 
 	t.Run("confirmed current exe does not restart", func(t *testing.T) {
-		e, cmds, pm := setupServiceModeLinux(t, func() managerInfo {
-			return managerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
+		e, cmds, pm := setupServiceModeLinux(t, func() federation.ManagerInfo {
+			return federation.ManagerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
 		})
 		update.WriteBinaryStamp(managerconf.BuiltinServiceStamp(e.root), "stale-stamp")
 		curInfo, err := os.Stat(pm)
@@ -259,8 +260,8 @@ func TestSetupRestartsStaleBuiltinManagerLinux(t *testing.T) {
 	})
 
 	t.Run("restart failure stops setup", func(t *testing.T) {
-		e, cmds, pm := setupServiceModeLinux(t, func() managerInfo {
-			return managerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
+		e, cmds, pm := setupServiceModeLinux(t, func() federation.ManagerInfo {
+			return federation.ManagerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
 		})
 		cmds.replies["systemctl --user show -p MainPID --value "+managerconf.BuiltinService+".service"] = fakeReply{out: "9003\n"}
 		cmds.replies["systemctl --user restart "+managerconf.BuiltinService+".service"] = fakeReply{err: true, out: "Failed to restart unit\n"}
@@ -280,8 +281,8 @@ func TestSetupRestartsStaleBuiltinManagerLinux(t *testing.T) {
 func TestSetupRestartsStaleBuiltinManagerLaunchd(t *testing.T) {
 	home := setupTestHome(t)
 	token := "t"
-	port := fakeHubWithManagerVersion(t, &token, func() managerInfo {
-		return managerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
+	port := fakeHubWithManagerVersion(t, &token, func() federation.ManagerInfo {
+		return federation.ManagerInfo{ID: "assistant", Builtin: true, Online: true, Deploy: "service"}
 	})
 	cmds := &fakeCommands{replies: map[string]fakeReply{}}
 	e, out := testSetupEnv(t, home, setupOptions{listen: ":" + strconv.Itoa(port), tls: ":18662", json: true}, cmds)

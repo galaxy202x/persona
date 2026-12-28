@@ -131,7 +131,6 @@ describe("old To-dos links", () => {
   it("cold-reads the same ID by linked Manager in a mixed roster", async () => {
     const fetcher = fetchFor((path, manager) => {
       if (path === "/api/v1/tasks/revision") return Response.json({ code: "tasks_contracts_unavailable" }, { status: 409 });
-      if (path === "/api/v1/assistant") return Response.json({ tasks_kernel: false });
       if (path.includes("/modules/personal-todos/items/")) return Response.json({ item: { id: "same" } });
       return Response.json({ todo: { id: "same", manager, title: "Legacy copy", notes: "Legacy details" } });
     });
@@ -149,24 +148,50 @@ describe("old To-dos links", () => {
     const reads = fetcher.mock.calls.map(([url, init]) => [url, init?.method ?? "GET", new Headers(init?.headers).get(MANAGER_HEADER)]);
     expect(reads.filter(([, , manager]) => manager !== work.id)).toEqual([
       ["/api/v1/tasks/revision", "GET", legacy.id],
-      ["/api/v1/assistant", "GET", legacy.id],
       ["/api/v1/todos/same", "GET", legacy.id],
       ["/api/v1/modules/personal-todos/items/same", "GET", current.id],
     ]);
   });
 
   it.each([
-    { manager: "pending", response: { tasks_kernel: true }, code: 409, message: "todos-split.link_unknown" },
-    { manager: "away", response: {}, code: 503, message: "tasks-core.offline_title" },
-    { manager: "private", response: { code: "other_manager" }, code: 403, message: "todos-split.link_forbidden" },
-  ])("keeps the URL and displays a distinct read-only state for $manager", async ({ manager, response, code, message }) => {
-    const fetcher = fetchFor((path) => path === "/api/v1/assistant" ? Response.json(response)
-      : Response.json(code === 409 ? { code: "tasks_contracts_unavailable" } : response, { status: code }));
+    { manager: "pending", status: 409, body: { code: "tasks_contracts_unavailable" }, message: "todos-split.link_unknown" },
+    { manager: "away", status: 503, body: {}, message: "tasks-core.offline_title" },
+    { manager: "private", status: 403, body: { code: "other_manager" }, message: "todos-split.link_forbidden" },
+  ])("keeps the URL and displays a distinct read-only state for $manager", async ({ manager, status, body, message }) => {
+    const fetcher = fetchFor((path) => path === "/api/v1/tasks/revision"
+      ? Response.json(body, { status })
+      : Response.json(body, { status }));
     const address = `/todos?conversation=side-chat&id=same&manager=${manager}`;
     await mount(address);
     expect(host.textContent).toContain(t(message));
     expect(location.pathname + location.search).toBe(address);
-    expect(fetcher.mock.calls.every(([url]) => url === "/api/v1/tasks/revision" || url === "/api/v1/assistant")).toBe(true);
+    expect(fetcher.mock.calls.every(([url]) => url === "/api/v1/tasks/revision")).toBe(true);
+  });
+
+  it("moves from the transient pre-roster refusal to Core Tasks once the roster publishes the contract", async () => {
+    // `starting` is absent from the initial roster: the deep link names a manager whose registration snapshot is
+    // still pending, so the scoped 409 must stay retryable rather than confirm legacy.
+    const starting = { id: "starting", name: "Starting", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true };
+    let release: ((response: Response) => void) | undefined;
+    const fetcher = fetchFor((path) => path === "/api/v1/tasks/revision"
+      ? new Promise<Response>((resolve) => { release = resolve; })
+      : Response.json({}));
+    const address = "/todos?id=same&manager=starting";
+    await mount(address);
+    expect(fetcher).toHaveBeenCalledWith("/api/v1/tasks/revision", expect.objectContaining({
+      headers: expect.any(Headers),
+    }));
+    await act(async () => release?.(Response.json({ code: "tasks_contracts_unavailable" }, { status: 409 })));
+    await settle();
+    expect(host.textContent).toContain(t("todos-split.link_unknown"));
+
+    // The manager registers and the roster publishes the contract for the same id (added once, no duplicate).
+    await act(async () => setRoster({
+      ...managers,
+      managers: [...managers.managers, starting],
+    }));
+    await settle();
+    expect(location.pathname + location.search).toBe("/tasks/same?manager=starting");
   });
 
   it("uses the target's optional module state and only offers setup for the calendar", async () => {
@@ -287,7 +312,6 @@ it("reads legacy history only on demand and pins the owner on every page", async
   const pages: string[] = [];
   fetchFor((url, manager) => {
     if (url === "/api/v1/tasks/revision") return Response.json({ code: "tasks_contracts_unavailable" }, { status: 409 });
-    if (url === "/api/v1/assistant") return Response.json({ tasks_kernel: false });
     expect(manager).toBe(legacy.id);
     const query = new URL(url, location.origin).searchParams;
     expect(query.get("fields")).toBe("list");

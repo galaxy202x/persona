@@ -45,6 +45,12 @@ func (a *app) snapshot() (*apiClient, hubNotifier, *saveStore) {
 	return a.api, a.hub, a.receipts
 }
 
+func (a *app) defaultCollectionID() int64 {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.defaultID
+}
+
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	if a == nil || in == nil {
 		return nil, errors.New("Raindrop initialization parameters are missing")

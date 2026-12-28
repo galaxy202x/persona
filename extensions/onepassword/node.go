@@ -484,7 +484,7 @@ func (n *nodeApp) status(ctx context.Context) nodeStatus {
 		st.State = n.connectionState()
 		return st
 	}
-	return nodeStatus{Installed: true, Version: clip(strings.TrimSpace(string(out)), 40), State: n.connectionState()}
+	return nodeStatus{Installed: true, Version: clip(strings.TrimSpace(string(out)), 40), State: n.clearAbsentConnState()}
 }
 
 func statusOf(st nodeStatus, err error) nodeStatus {

@@ -5,6 +5,38 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import javax.inject.Inject
+
+abstract class SyncPersonaWebAssetsTask : DefaultTask() {
+    @get:Inject
+    abstract val fs: FileSystemOperations
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun syncAssets() {
+        val target = outputDirectory.get().asFile.resolve("persona-web")
+        fs.sync {
+            from(sourceDir)
+            into(target)
+            exclude("**/*.map", "**/*.br")
+        }
+    }
+}
+
 val spaceProAppId = providers.gradleProperty("personaSpaceProApplicationId")
     .getOrElse("com.example.persona.spacepro")
 val spaceProAppLabel = providers.gradleProperty("personaSpaceProAppLabel")
@@ -77,6 +109,23 @@ android {
                 "META-INF/AL2.0",
                 "META-INF/LGPL2.1",
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+            )
+        }
+    }
+}
+
+// The optional Mac web bundle is build-time input only. It is never committed under src/main/assets.
+val personaWebDistDir = file("../../web/dist")
+if (personaWebDistDir.isDirectory && File(personaWebDistDir, "index.html").isFile) {
+    val syncPersonaWebAssets = tasks.register<SyncPersonaWebAssetsTask>("syncPersonaWebAssets") {
+        sourceDir.set(personaWebDistDir)
+        outputDirectory.set(layout.buildDirectory.dir("generated/personaWebAssets"))
+    }
+    androidComponents {
+        onVariants { variant ->
+            variant.sources.assets?.addGeneratedSourceDirectory(
+                syncPersonaWebAssets,
+                SyncPersonaWebAssetsTask::outputDirectory,
             )
         }
     }

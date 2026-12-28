@@ -81,6 +81,28 @@ type developmentState struct {
 	RequiresCurrent bool `json:"requires_current,omitempty"`
 }
 
+func loadDevelopmentState(path string) (developmentState, bool, error) {
+	var s developmentState
+	found, err := update.Load(path, &s)
+	return s, found, err
+}
+
+// reconcileDevelopmentState aligns loaded state with the running launcher.
+// A launcher change discards an ordinary follow selection so the newly
+// installed binary can serve directly, whereas a RequiresCurrent state keeps
+// its migrated worker and advances only the recorded launcher identity so
+// multi-generation handoff checks match the supervising launcher.
+func reconcileDevelopmentState(found bool, s developmentState, launcher string) (next developmentState, persistLauncher bool) {
+	if !found || (s.Launcher != launcher && !s.RequiresCurrent) {
+		return developmentState{Launcher: launcher}, false
+	}
+	if s.Launcher != launcher {
+		s.Launcher = launcher
+		return s, s.Current != nil
+	}
+	return s, false
+}
+
 func developmentStatePath(dir string) string { return filepath.Join(developmentDir(dir), "state.json") }
 
 const developmentRetryDelay = 20 * time.Second
@@ -208,8 +230,7 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 	// must still start with the supervisor's original host environment.
 	env := os.Environ()
 	statePath := developmentStatePath(dir)
-	var s developmentState
-	found, err := update.Load(statePath, &s)
+	s, found, err := loadDevelopmentState(statePath)
 	if err != nil {
 		return err
 	}
@@ -217,9 +238,7 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 	if standalone {
 		env = append(env, chainLauncherEnv+"="+launcher)
 	}
-	if !found || (s.Launcher != launcher && !s.RequiresCurrent) {
-		s = developmentState{Launcher: launcher}
-	}
+	s, _ = reconcileDevelopmentState(found, s, launcher)
 	var recovering bool
 	if standalone {
 		var installedCandidate bool
@@ -252,14 +271,22 @@ func RunDevelopment(ctx context.Context, dir string, build update.Build, log io.
 	defer unlock()
 	// A concurrent service start may have completed an update since the
 	// original process first read the state, before it became idle.
-	if found, err = update.Load(statePath, &s); err != nil {
+	s, found, err = loadDevelopmentState(statePath)
+	if err != nil {
 		return err
 	}
-	if !found || (s.Launcher != launcher && !s.RequiresCurrent) {
-		s = developmentState{Launcher: launcher}
-	}
+	var persistLauncher bool
+	s, persistLauncher = reconcileDevelopmentState(found, s, launcher)
 	if standalone && recovering {
 		if err := recoverDevelopmentCutover(dir, s); err != nil {
+			return err
+		}
+	}
+	if persistLauncher && (s.Current.check(dir) == nil || (s.Previous != nil && s.Previous.check(dir) == nil)) {
+		if err := update.Save(statePath, s); err != nil {
+			return err
+		}
+		if err := secretkey.SyncDir(filepath.Dir(statePath)); err != nil {
 			return err
 		}
 	}

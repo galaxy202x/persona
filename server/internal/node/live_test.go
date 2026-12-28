@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -43,7 +44,7 @@ func TestLiveAnswerDialog(t *testing.T) {
 	if pane == "" || option == "" {
 		t.Skip("PERSONA_LIVE_PANE / PERSONA_LIVE_OPTION not set")
 	}
-	n := &Node{hosts: herdrHosts(herdr.New()), agents: map[string]host.Agent{"live": {PaneID: pane}}}
+	n := &Node{hosts: herdrHosts(herdr.New()), panes: panes.PaneBookWithRows(map[string]host.Agent{"live": {PaneID: pane}}, nil)}
 	ctx := context.Background()
 	text, err := n.readPane(ctx, pane, "visible", screen.DialogLines)
 	if err != nil {
@@ -75,7 +76,7 @@ func TestLiveMultiSelect(t *testing.T) {
 	if pane == "" {
 		t.Skip("PERSONA_LIVE_PANE not set")
 	}
-	n := &Node{hosts: herdrHosts(herdr.New()), agents: map[string]host.Agent{"live": {PaneID: pane}}}
+	n := &Node{hosts: herdrHosts(herdr.New()), panes: panes.PaneBookWithRows(map[string]host.Agent{"live": {PaneID: pane}}, nil)}
 	ctx := context.Background()
 	text, err := n.readPane(ctx, pane, "visible", screen.DialogLines)
 	if err != nil {
@@ -113,7 +114,7 @@ func TestLiveAnswerDangerousPrompt(t *testing.T) {
 	if pane == "" || option == "" || os.Getenv("PERSONA_LIVE_DANGER") == "" {
 		t.Skip("PERSONA_LIVE_PANE / PERSONA_LIVE_OPTION / PERSONA_LIVE_DANGER not set")
 	}
-	n := &Node{hosts: herdrHosts(herdr.New()), agents: map[string]host.Agent{"live": {PaneID: pane}}}
+	n := &Node{hosts: herdrHosts(herdr.New()), panes: panes.PaneBookWithRows(map[string]host.Agent{"live": {PaneID: pane}}, nil)}
 	ctx := context.Background()
 	text, err := n.readPane(ctx, pane, "visible", screen.DialogLines)
 	if err != nil {
@@ -158,7 +159,7 @@ func TestLiveRewind(t *testing.T) {
 		o.PromptsAfter = &v
 	}
 	n := &Node{hosts: herdrHosts(herdr.New()), state: newState(),
-		agents: map[string]host.Agent{"live": {PaneID: pane, Agent: "claude", AgentStatus: "idle"}}}
+		panes: panes.PaneBookWithRows(map[string]host.Agent{"live": {PaneID: pane, Agent: "claude", AgentStatus: "idle"}}, nil)}
 	res, err := n.rewind(context.Background(), "live", o)
 	t.Logf("result %v, error %v", res, err)
 	if want := os.Getenv("PERSONA_LIVE_WANT"); want != "" {
@@ -193,8 +194,8 @@ func TestLiveTerminalRewind(t *testing.T) {
 	t.Cleanup(func() { paneDialogEvery = old })
 	ctx := context.Background()
 	n := &Node{hosts: herdrHosts(herdr.New()), state: newState(),
-		agents: map[string]host.Agent{id: {PaneID: pane, Agent: "claude", AgentStatus: "done"}},
-		paths:  map[string]string{id: path}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{},
+		panes: panes.PaneBookWithRows(map[string]host.Agent{id: {PaneID: pane, Agent: "claude", AgentStatus: "done"}}, nil),
+		paths: map[string]string{id: path}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{},
 		files: map[string]*transcript.File{}, watches: map[string]*watch{}}
 	row := func() proto.Session {
 		for _, s := range n.sessionList(ctx, false) {

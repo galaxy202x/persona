@@ -54,3 +54,39 @@ func TestRetiredRetryEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestRetrySessionReadsOnlyRetryCandidates(t *testing.T) {
+	reads := 0
+	lookup := func(machine, sid string) (proto.Session, bool) {
+		reads++
+		if machine != "device" || sid != "session" {
+			t.Fatalf("wrong session %q/%q", machine, sid)
+		}
+		return proto.Session{Status: proto.StatusDone}, true
+	}
+	e := db.SessionWork{MachineID: "device", SessionID: "session"}
+	for i := 0; i < 100; i++ {
+		e.Work.On = ""
+		agentdelivery.RetrySession(e, lookup)
+		e.Work.On = proto.WaitUser
+		agentdelivery.RetrySession(e, lookup)
+	}
+	if reads != 0 {
+		t.Fatalf("unrelated session reads = %d, want 0", reads)
+	}
+	for _, on := range []string{proto.WaitTransient, proto.WaitUser} {
+		e.Work.On = on
+		if on == proto.WaitUser {
+			e.Retries = 1
+		}
+		if c, ok := agentdelivery.RetrySession(e, lookup); !ok || c.Status != proto.StatusDone {
+			t.Fatalf("missing evidence for %q", on)
+		}
+	}
+	if reads != 2 {
+		t.Fatalf("candidate session reads = %d, want 2", reads)
+	}
+	if _, ok := agentdelivery.RetrySession(e, func(string, string) (proto.Session, bool) { return proto.Session{}, false }); ok {
+		t.Fatal("absent session supplied evidence")
+	}
+}

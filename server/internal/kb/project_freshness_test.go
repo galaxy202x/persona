@@ -984,3 +984,70 @@ func TestProjectRewriteReadsTheMostRecentlySummarizedChats(t *testing.T) {
 		t.Fatalf("after c0's new summary: first %s, %d chats", in.Chats[0].ID, len(in.Chats))
 	}
 }
+
+type timelineReadCounter struct {
+	*bytes.Reader
+	read int
+}
+
+func (r *timelineReadCounter) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.Reader.ReadAt(p, off)
+	r.read += n
+	return n, err
+}
+
+func TestProjectTimelineSinglePass(t *testing.T) {
+	raw := bytes.Repeat([]byte("- sample\r\n"), 12000)
+	end := int64(len(raw) - 10)
+	for _, from := range []int64{0, 17, end} {
+		r := &timelineReadCounter{Reader: bytes.NewReader(raw)}
+		d, ok := hashTimelineWindow(r, from, end, r.Size(), true)
+		if !ok || d.window.Hash != evidenceHash(raw[from:end]) || d.prefix.Hash != evidenceHash(raw[:end]) {
+			t.Fatalf("wrong digest at offset %d", from)
+		}
+		if _, ok := timelineHash(r, from, end, r.Size(), d.window, d.prefix); !ok || int64(r.read) != end {
+			t.Fatalf("read %d bytes for prefix of %d", r.read, end)
+		}
+	}
+	if _, ok := hashTimelineWindow(bytes.NewReader(raw[:9]), 5, 12, 12, true); ok {
+		t.Fatal("accepted a truncated read")
+	}
+}
+
+func TestProjectTimelineCachedRanges(t *testing.T) {
+	s := testEngine(t, nil).Store
+	p := &Project{Slug: "sample", Name: "Sample", Status: "active"}
+	if err := s.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	path := s.path(KindProject, p.Slug, "log.md")
+	raw := bytes.Repeat([]byte("- sample\n"), projectLogWindow+2)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	tail := s.projectTimeline(p, false)
+	if !tail.ok || tail.from == 0 || tail.prefixHash != "" {
+		t.Fatal("expected only a trailing window")
+	}
+	full := s.projectTimeline(p, true)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cached timelineDigests
+	if !s.meta.get(path, stampOf(info), &cached) || !cached.covers(full.from, full.end, true) ||
+		full.prefixHash != evidenceHash(raw) || full.hash != tail.hash {
+		t.Fatal("missing window or full prefix after inspection")
+	}
+	raw[2] = 'S'
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed := info.ModTime().Add(time.Hour)
+	if err := os.Chtimes(path, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.projectTimeline(p, true); !got.ok || got.prefixHash != evidenceHash(raw) || got.hash != tail.hash {
+		t.Fatal("same-size prefix change did not invalidate the file stamp")
+	}
+}

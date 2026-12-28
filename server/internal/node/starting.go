@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -313,7 +314,7 @@ func (n *Node) startAsyncIn(kind, id, cwd, launcher, prompt, workspaceID, mode, 
 	// for an allowlist) happens on the start path, not before the starting response.
 	policy := n.configuredAgentMCPPolicy(launcher, cwd)
 	if execution.Visitor {
-		policy = agentMCPPolicy{Mode: agentMCPPersonaOnly}
+		policy = recordwire.MCPPolicy{Mode: agentMCPPersonaOnly}
 	}
 	initial.MCPPolicy = &policy
 	if execution.taskSpace != nil {

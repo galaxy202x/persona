@@ -178,13 +178,13 @@ func TestSharingDefaultOriginAndPublicViewerThroughEntryHub(t *testing.T) {
 	// Pair the entry hub to the private primary hub and wait for sharing origin discovery + propagation.
 	joinCtx, joinCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer joinCancel()
-	code, err := center.h.newPeerCode(joinCtx)
+	code, err := center.h.peerComponent().NewPeerCode(joinCtx)
 	meshNoError(t, err)
-	if _, err := entry.h.joinPeer(joinCtx, code.Code); err != nil {
+	if _, err := entry.h.peerComponent().JoinPeer(joinCtx, code.Code); err != nil {
 		t.Fatalf("joinPeer: %v", err)
 	}
 	eventually(t, 15*time.Second, "entry hub discovers default sharing origin", func() bool {
-		if entry.h.centerID() != centerID || !entry.h.isMember() || !center.h.isCenter() {
+		if entry.h.peerComponent().CenterID() != centerID || !entry.h.peerComponent().IsMember() || !center.h.peerComponent().IsCenter() {
 			return false
 		}
 		if center.h.sharing().SharingOrigin() != entryOrigin {

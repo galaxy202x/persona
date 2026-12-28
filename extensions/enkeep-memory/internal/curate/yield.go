@@ -37,7 +37,7 @@ func (c *Curator) governDaily(ctx context.Context, day string, cp *dailyCheckpoi
 	if c.Pressure == nil {
 		return ctx, stopProg
 	}
-	gov := pressure.NewGovernor(c.Pressure, min(c.Workers, model.LimitConcurrent), func(format string, args ...any) {
+	gov := pressure.NewGovernor(c.Pressure, c.workers(), func(format string, args ...any) {
 		c.logf("daily %s: "+format, append([]any{day}, args...)...)
 	})
 	if c.TuneGovernor != nil {

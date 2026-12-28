@@ -504,6 +504,71 @@ func TestRedirectRefererSameOriginPreservedOverTLS(t *testing.T) {
 	}
 }
 
+func TestRedirectMultiHopBounceStripsCredentialsOverTLS(t *testing.T) {
+	// A -> B -> A/hop1 -> A/final: once the chain leaves origin A via B, net/http
+	// still copies Authorization/Cookie/Proxy-Authorization from via[0] onto A/final
+	// because A/final matches both via[0] and via[last]. The redirect check must
+	// inspect every predecessor in via so credentials stay stripped.
+	var gotAuth, gotCookie, gotProxyAuth, gotReferer atomicString
+	var originAURL atomicString
+
+	originB := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, originAURL.Get()+"/hop1", http.StatusFound)
+	}))
+	defer originB.Close()
+
+	originA := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, originB.URL+"/bounce", http.StatusFound)
+		case "/hop1":
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			gotAuth.Set(r.Header.Get("Authorization"))
+			gotCookie.Set(r.Header.Get("Cookie"))
+			gotProxyAuth.Set(r.Header.Get("Proxy-Authorization"))
+			gotReferer.Set(r.Header.Get("Referer"))
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer originA.Close()
+	originAURL.Set(originA.URL)
+
+	client := tlsClient(t, RedirectPolicy{AllowCrossOrigin: true}, originA, originB)
+	req, err := http.NewRequest(http.MethodGet, originA.URL+"/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer top-secret")
+	req.Header.Set("Cookie", "session=secret-cookie")
+	req.Header.Set("Proxy-Authorization", "Basic c2VjcmV0")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("multi-hop redirect chain failed: %v", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	for _, check := range []struct {
+		name string
+		got  string
+	}{
+		{"Authorization", gotAuth.Get()},
+		{"Cookie", gotCookie.Get()},
+		{"Proxy-Authorization", gotProxyAuth.Get()},
+		{"Referer", gotReferer.Get()},
+	} {
+		if check.got != "" {
+			t.Fatalf("A -> B -> A1 -> A2 leaked %s: %q", check.name, check.got)
+		}
+	}
+}
+
 // atomicString is a tiny concurrency-safe holder for a header observed by a handler.
 type atomicString struct {
 	loaded atomic.Value

@@ -69,6 +69,7 @@ export class AssistantWatchesModel {
   private readSeq: number = 0;
   private latestLoadSeq: number = 0;
   private scopeEpoch: number = 0;
+  private mutationEpoch: number = 0;
   private pendingById: Map<string, HarmonyAssistantWatch> = new Map();
   private deletedIds: Set<string> = new Set();
   private stopEvents: (() => void) | undefined = undefined;
@@ -106,6 +107,7 @@ export class AssistantWatchesModel {
 
   private resetState(model?: ClientModel): void {
     this.scopeEpoch++;
+    this.mutationEpoch++;
     this.readSeq++;
     this.latestLoadSeq = 0;
     this.boundModel = model;
@@ -138,13 +140,35 @@ export class AssistantWatchesModel {
     return headers;
   }
 
+  private bindingStillLive(
+    owner: ClientModel | undefined,
+    repo: HubRepository,
+    hub: string,
+    generation: number,
+    demo: boolean,
+    epoch: number,
+    mutEpoch?: number
+  ): boolean {
+    if (!owner || owner !== this.boundModel) return false;
+    if (epoch !== this.scopeEpoch) return false;
+    if (mutEpoch !== undefined && mutEpoch !== this.mutationEpoch) return false;
+    if (this.boundRepo !== repo || this.boundHub !== hub || this.boundGeneration !== generation || this.boundDemo !== demo) return false;
+    if (owner.profile.id !== hub || owner.demo !== demo || owner.connectionGeneration() !== generation) return false;
+    return true;
+  }
+
   private captureBinding(owner: ClientModel): void {
     const scopeChanged =
       this.boundRepo !== undefined &&
       (this.boundModel !== owner || this.boundHub !== owner.profile.id || this.boundDemo !== owner.demo);
+    const genChanged =
+      !scopeChanged &&
+      this.boundRepo !== undefined &&
+      this.boundGeneration !== owner.connectionGeneration();
     const firstCapture = !this.boundRepo || scopeChanged;
     if (scopeChanged) {
       this.scopeEpoch++;
+      this.mutationEpoch++;
       this.readSeq++;
       this.latestLoadSeq = 0;
       this.watches = undefined;
@@ -157,6 +181,11 @@ export class AssistantWatchesModel {
       this.pendingById.clear();
       this.deletedIds.clear();
       this.toggleRevision++;
+    } else if (genChanged) {
+      this.mutationEpoch++;
+      this.busyIds = [];
+      this.pendingById.clear();
+      this.deletedIds.clear();
     }
     this.boundModel = owner;
     this.boundRepo = owner.repo();
@@ -179,7 +208,16 @@ export class AssistantWatchesModel {
       return;
     }
     if (type === 'hello') {
-      void this.load(owner, undefined, true);
+      if (owner.connected || owner.demo) {
+        void this.load(owner, undefined, true);
+      } else {
+        const epoch = this.scopeEpoch;
+        Promise.resolve().then(() => {
+          if (owner === this.boundModel && epoch === this.scopeEpoch && (owner.connected || owner.demo)) {
+            void this.load(owner, undefined, true);
+          }
+        });
+      }
     }
   }
 
@@ -214,7 +252,13 @@ export class AssistantWatchesModel {
     }
 
     // Capture initial sticky binding or refresh the live repository on reconnect.
-    if (!this.boundRepo || this.boundModel !== owner || this.boundHub !== owner.profile.id || this.boundGeneration !== owner.connectionGeneration() || this.boundDemo !== owner.demo) {
+    if (
+      !this.boundRepo ||
+      this.boundModel !== owner ||
+      this.boundHub !== owner.profile.id ||
+      this.boundGeneration !== owner.connectionGeneration() ||
+      this.boundDemo !== owner.demo
+    ) {
       this.captureBinding(owner);
     }
 
@@ -227,9 +271,16 @@ export class AssistantWatchesModel {
       return;
     }
     const manager = this.boundManager;
+    const hub = this.boundHub;
+    const generation = this.boundGeneration;
+    const demo = this.boundDemo;
     const seq = ++this.readSeq;
     this.latestLoadSeq = seq;
     const epoch = this.scopeEpoch;
+    const admit = (): boolean =>
+      this.bindingStillLive(owner, repo, hub, generation, demo, epoch) &&
+      seq === this.readSeq &&
+      (owner.connected || owner.demo);
 
     if (this.watches === undefined) {
       this.loading = true;
@@ -246,14 +297,14 @@ export class AssistantWatchesModel {
         'GET',
         {},
         '',
-        undefined,
+        admit,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (seq !== this.readSeq || epoch !== this.scopeEpoch) return;
+      if (seq !== this.readSeq || !this.bindingStillLive(owner, repo, hub, generation, demo, epoch)) return;
       const parsed = parseAssistantWatchesListResponse(raw);
       const reconciled = reconcileWatchesWithPending(parsed.watches, this.pendingById, this.deletedIds);
       this.watches = reconciled;
@@ -264,7 +315,7 @@ export class AssistantWatchesModel {
       this.errorMessage = '';
       this.toggleRevision++;
     } catch (err) {
-      if (seq !== this.readSeq || epoch !== this.scopeEpoch) return;
+      if (seq !== this.readSeq || !this.bindingStillLive(owner, repo, hub, generation, demo, epoch)) return;
       const errObj = err as Object;
       const status = readFailureStatus(errObj);
       if (status === 403) {
@@ -299,16 +350,27 @@ export class AssistantWatchesModel {
   }
 
   async setWatching(watch: HarmonyAssistantWatch, watching: boolean): Promise<boolean> {
+    const owner = this.boundModel;
     const repo = this.boundRepo;
     const list = this.watches;
-    if (!repo || !list || this.isBusy(watch.id)) return false;
+    if (!owner || !repo || !list || (!owner.connected && !owner.demo)) return false;
+    if (this.isBusy(watch.id) || this.deletedIds.has(watch.id)) return false;
     const before = list.find((item: HarmonyAssistantWatch) => item.id === watch.id);
     if (!before || (before.status === 'active') === watching) return false;
 
     const epoch = this.scopeEpoch;
+    const mutEpoch = this.mutationEpoch;
+    const hub = this.boundHub;
+    const generation = this.boundGeneration;
+    const demo = this.boundDemo;
+    if (!this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch)) return false;
+
     const manager = this.boundManager;
     const headers = this.buildRequestHeaders(manager);
     const optimistic = withWatchStatus(before, watching ? 'active' : 'paused', '');
+    const admit = (): boolean =>
+      this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch) &&
+      (owner.connected || owner.demo);
 
     this.readSeq++;
     this.busyIds = this.busyIds.concat([watch.id]);
@@ -322,14 +384,14 @@ export class AssistantWatchesModel {
         'POST',
         {},
         '',
-        undefined,
+        admit,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (epoch !== this.scopeEpoch) return false;
+      if (!this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch)) return false;
       this.clearBusy(watch.id);
       this.pendingById.delete(watch.id);
       const saved = parseAssistantWatchMutationResponse(raw);
@@ -340,7 +402,7 @@ export class AssistantWatchesModel {
       toastCenter.success(tr(toastKey).replace('{title}', before.title));
       return true;
     } catch (err) {
-      if (epoch !== this.scopeEpoch) return false;
+      if (!this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch)) return false;
       this.clearBusy(watch.id);
       this.pendingById.delete(watch.id);
       const errObj = err as Object;
@@ -358,20 +420,36 @@ export class AssistantWatchesModel {
       }
       void this.load(this.boundModel, undefined, true);
       return false;
+    } finally {
+      if (epoch === this.scopeEpoch && mutEpoch === this.mutationEpoch) {
+        this.clearBusy(watch.id);
+        this.pendingById.delete(watch.id);
+      }
     }
   }
 
   async deleteWatch(watch: HarmonyAssistantWatch): Promise<boolean> {
+    const owner = this.boundModel;
     const repo = this.boundRepo;
     const list = this.watches;
-    if (!repo || !list) return false;
+    if (!owner || !repo || !list || (!owner.connected && !owner.demo)) return false;
+    if (this.isBusy(watch.id) || this.deletedIds.has(watch.id)) return false;
     const index = list.findIndex((item: HarmonyAssistantWatch) => item.id === watch.id);
     if (index < 0) return false;
 
     const before = list[index];
     const epoch = this.scopeEpoch;
+    const mutEpoch = this.mutationEpoch;
+    const hub = this.boundHub;
+    const generation = this.boundGeneration;
+    const demo = this.boundDemo;
+    if (!this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch)) return false;
+
     const manager = this.boundManager;
     const headers = this.buildRequestHeaders(manager);
+    const admit = (): boolean =>
+      this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch) &&
+      (owner.connected || owner.demo);
 
     this.readSeq++;
     this.deletedIds.add(watch.id);
@@ -383,20 +461,24 @@ export class AssistantWatchesModel {
         'DELETE',
         {},
         '',
-        undefined,
+        admit,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (epoch !== this.scopeEpoch) return false;
+      if (!this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch)) return false;
+      this.deletedIds.delete(watch.id);
+      this.readSeq++;
       toastCenter.success(tr('assistant_watches_deleted').replace('{title}', before.title));
       return true;
     } catch (err) {
-      if (epoch !== this.scopeEpoch) return false;
+      if (!this.bindingStillLive(owner, repo, hub, generation, demo, epoch, mutEpoch)) return false;
       const status = readFailureStatus(err as Object);
       if (status === 404) {
+        this.deletedIds.delete(watch.id);
+        this.readSeq++;
         return true;
       }
       this.deletedIds.delete(watch.id);
@@ -410,6 +492,10 @@ export class AssistantWatchesModel {
       }
       toastCenter.error(tr('assistant_watches_delete_failed').replace('{title}', before.title));
       return false;
+    } finally {
+      if (epoch === this.scopeEpoch && mutEpoch === this.mutationEpoch) {
+        this.deletedIds.delete(watch.id);
+      }
     }
   }
 

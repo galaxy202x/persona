@@ -88,7 +88,7 @@ func patternOf(e ast.Expr) (string, bool) {
 func TestRouteScopes(t *testing.T) {
 	patterns := routePatterns(t)
 	t.Run("criterion_evidence_refresh_requires_full_credentials", func(t *testing.T) {
-		const pattern = "POST /api/v1/todos/{id}/evidence/refresh"
+		const pattern = "POST /api/v1/tasks/{id}/evidence/refresh"
 		if !slices.Contains(patterns, pattern) {
 			t.Fatalf("missing evidence refresh route: %s", pattern)
 		}

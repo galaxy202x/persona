@@ -656,6 +656,35 @@ func TestRedactSecretsCoversSchemesAndAssignments(t *testing.T) {
 	}
 }
 
+func TestRedactSecretsHeaderParenAndQueryLeaks(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"letter authorization secret", "Authorization: mysecretkey failed", "Authorization: [REDACTED] failed"},
+		{"letter proxy-authorization secret", "Proxy-Authorization: myproxytoken failed", "Proxy-Authorization: [REDACTED] failed"},
+		{"letter bearer colon secret", "Bearer: mysecretkey failed", "Bearer: [REDACTED] failed"},
+		{"letter basic colon secret", "Basic: mybasicsecret failed", "Basic: [REDACTED] failed"},
+		{"known bearer scheme kept", "Authorization: Bearer mysecretkey failed", "Authorization: Bearer [REDACTED] failed"},
+		{"known basic scheme kept", "Proxy-Authorization: Basic mybasicsecret failed", "Proxy-Authorization: Basic [REDACTED] failed"},
+		{"paren in proxy password", "Post \"https://user:sec)ret@proxy.example:8080/v1/audio/speech\"", "Post \"https://[REDACTED]@proxy.example:8080/v1/audio/speech\""},
+		{"proxy wrapper paren keeps outer", "proxy(https://u:secretpw@h):a@b", "proxy(https://[REDACTED]@h):a@b"},
+		{"query key param", "Post \"https://api.example/v1/audio/speech?key=secretval&model=tts-1\"", "Post \"https://api.example/v1/audio/speech?key=[REDACTED]&model=tts-1\""},
+		{"query api-key param", "Post \"https://api.example/v1/audio/transcriptions?api-key=azuresecret&api-version=2024\"", "Post \"https://api.example/v1/audio/transcriptions?api-key=[REDACTED]&api-version=2024\""},
+		{"query api_key preserves next param", "Post \"https://api.example/v1/audio/speech?api_key=mysecret&model=tts-1\"", "Post \"https://api.example/v1/audio/speech?api_key=[REDACTED]&model=tts-1\""},
+		{"query access_token param", "https://api.example/v1/audio/speech?access_token=tok123&voice=alloy", "https://api.example/v1/audio/speech?access_token=[REDACTED]&voice=alloy"},
+		{"query token inside paren", "proxy(https://api.example/v1/audio/speech?token=secret123)", "proxy(https://api.example/v1/audio/speech?token=[REDACTED])"},
+		{"basic prefix is ordinary word", "basically ok", "basically ok"},
+		{"basic underscore is not scheme", "basic_auth=1", "basic_auth=1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := redactSecrets(tc.in, ""); got != tc.want {
+				t.Errorf("redactSecrets(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 // ---- Speak PCM byte circuit breaker ----
 
 func TestSpeakCapsStreamedPCM(t *testing.T) {
@@ -720,4 +749,222 @@ func TestInitConcurrentWithLangReaders(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestBoardLoadAndResetClearPath(t *testing.T) {
+	dir := t.TempDir()
+	b := board{}
+	fp := fingerprint("", settingsForm{STTURL: "http://a/v1"})
+	b.load(dir, fp)
+	if b.path == "" {
+		t.Fatal("board path not set after valid load")
+	}
+	b.load("", fp)
+	if b.path != "" {
+		t.Fatalf("board path survived empty dir: %q", b.path)
+	}
+	notADir := filepath.Join(dir, "file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.load(notADir, fp)
+	if b.path != "" {
+		t.Fatalf("board path survived non-directory: %q", b.path)
+	}
+	b.load(dir, fp)
+	b.reset()
+	if b.path != "" || b.print != "" {
+		t.Fatalf("reset left path=%q print=%q", b.path, b.print)
+	}
+}
+
+func TestInitializeUsesInitInfoDataDir(t *testing.T) {
+	t.Setenv("PERSONA_EXTENSION_DATA", "")
+	dir := t.TempDir()
+	form := settingsForm{STTURL: "http://127.0.0.1:8000/v1"}
+	fp := fingerprint("", form)
+	seed := board{}
+	seed.load(dir, fp)
+	seed.put(fp, serviceASR, &serviceState{OK: true, Latency: 9, Source: sourceUse})
+
+	pl := newPlugin(settingsForm{}, "", "en", nil)
+	rawCfg, _ := json.Marshal(form)
+	init := &ext.Init{
+		InitializeParams: wire.InitializeParams{
+			Extension: &wire.ExtensionInfo{ID: ExtensionID, DataDir: dir},
+			Config:    rawCfg,
+		},
+	}
+	if err := pl.initialize(init); err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	asr, _ := pl.board.get()
+	if asr == nil || !asr.OK || asr.Source != sourceUse {
+		t.Fatalf("initialize ignored init.Info().DataDir; loaded asr=%+v", asr)
+	}
+}
+
+func TestInFlightOperationsFenceStatusBoardByGeneration(t *testing.T) {
+	seedHealthy := func(t *testing.T, dir string, formB settingsForm) string {
+		t.Helper()
+		fpB := fingerprint("key-b", formB)
+		seed := board{}
+		seed.load(dir, fpB)
+		seed.put(fpB, serviceASR, &serviceState{OK: true, Latency: 10, Source: sourceUse})
+		seed.put(fpB, serviceTTS, &serviceState{OK: true, Latency: 11, Source: sourceUse})
+		return fpB
+	}
+	assertHealthy := func(t *testing.T, pl *Plugin, dir, fpB string) {
+		t.Helper()
+		asr, tts := pl.board.get()
+		if asr == nil || !asr.OK || asr.Source != sourceUse || tts == nil || !tts.OK || tts.Source != sourceUse {
+			t.Fatalf("new generation B memory overwritten by stale A request: asr=%+v tts=%+v", asr, tts)
+		}
+		var reloaded board
+		reloaded.load(dir, fpB)
+		asrDisk, ttsDisk := reloaded.get()
+		if asrDisk == nil || !asrDisk.OK || asrDisk.Source != sourceUse || ttsDisk == nil || !ttsDisk.OK || ttsDisk.Source != sourceUse {
+			t.Fatalf("new generation B status.json overwritten by stale A request: asr=%+v tts=%+v", asrDisk, ttsDisk)
+		}
+	}
+	reinitToB := func(t *testing.T, pl *Plugin, dir string, formB settingsForm) {
+		t.Helper()
+		rawCfg, _ := json.Marshal(formB)
+		init := &ext.Init{
+			InitializeParams: wire.InitializeParams{
+				Extension: &wire.ExtensionInfo{ID: ExtensionID, DataDir: dir},
+				Config:    rawCfg,
+				Secrets:   map[string]string{SecretKey: "key-b"},
+			},
+		}
+		if err := pl.initialize(init); err != nil {
+			t.Fatalf("re-init to generation B failed: %v", err)
+		}
+	}
+
+	t.Run("statusAction", func(t *testing.T) {
+		dir := t.TempDir()
+		formB := settingsForm{STTURL: "http://127.0.0.1:2/v1"}
+		fpB := seedHealthy(t, dir, formB)
+
+		entered := make(chan struct{})
+		var once, releaseOnce sync.Once
+		release := make(chan struct{})
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			once.Do(func() { close(entered) })
+			<-release
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"revoked"}}`))
+		}))
+		defer srvA.Close()
+		defer unblock()
+
+		formA := settingsForm{STTURL: srvA.URL + "/v1"}
+		pl := newPlugin(formA, "key-a", "en", nil)
+		pl.client = srvA.Client()
+		pl.board.load(dir, fingerprint("key-a", formA))
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := pl.statusAction(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", Action: "test"}})
+			done <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("probe did not reach server A")
+		}
+		reinitToB(t, pl, dir, formB)
+		unblock()
+		if err := <-done; err != nil {
+			t.Fatalf("statusAction error: %v", err)
+		}
+		assertHealthy(t, pl, dir, fpB)
+	})
+
+	t.Run("serveSpeak", func(t *testing.T) {
+		dir := t.TempDir()
+		formB := settingsForm{STTURL: "http://127.0.0.1:2/v1"}
+		fpB := seedHealthy(t, dir, formB)
+
+		entered := make(chan struct{})
+		var once, releaseOnce sync.Once
+		release := make(chan struct{})
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			once.Do(func() { close(entered) })
+			<-release
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"revoked"}}`))
+		}))
+		defer srvA.Close()
+		defer unblock()
+
+		formA := settingsForm{TTSURL: srvA.URL + "/v1/audio/speech"}
+		pl := newPlugin(formA, "key-a", "en", nil)
+		pl.client = srvA.Client()
+		pl.board.load(dir, fingerprint("key-a", formA))
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/speech/openai/speak", bytes.NewBufferString(`{"text":"hello"}`))
+			pl.Handler().ServeHTTP(rec, req)
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("speak did not reach server A")
+		}
+		reinitToB(t, pl, dir, formB)
+		unblock()
+		<-done
+		assertHealthy(t, pl, dir, fpB)
+	})
+
+	t.Run("transcription", func(t *testing.T) {
+		dir := t.TempDir()
+		formB := settingsForm{STTURL: "http://127.0.0.1:2/v1"}
+		fpB := seedHealthy(t, dir, formB)
+
+		entered := make(chan struct{})
+		var once, releaseOnce sync.Once
+		release := make(chan struct{})
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			once.Do(func() { close(entered) })
+			<-release
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"revoked"}}`))
+		}))
+		defer srvA.Close()
+		defer unblock()
+
+		formA := settingsForm{STTURL: srvA.URL + "/v1"}
+		pl := newPlugin(formA, "key-a", "en", nil)
+		pl.client = srvA.Client()
+		pl.board.load(dir, fingerprint("key-a", formA))
+
+		conn, closeWS := dialTestWS(t, pl)
+		defer closeWS()
+		sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive})
+		_ = readFrame(t, conn) // ready
+		sendAudio(t, conn, makeTonePCM(500*time.Millisecond, 2500))
+		sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFEnd})
+
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("transcription did not reach server A")
+		}
+		reinitToB(t, pl, dir, formB)
+		unblock()
+		f := readFrame(t, conn)
+		if f.Type != wire.TFError || !f.Fatal {
+			t.Fatalf("expected fatal error frame from server A, got %+v", f)
+		}
+		assertHealthy(t, pl, dir, fpB)
+	})
 }

@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -34,10 +34,6 @@ const maxQuestionTimeoutMinutes = 1440
 // questionTimeoutRecheck is how soon a due question whose turn could not be read is looked at again.
 var questionTimeoutRecheck = 5 * time.Minute
 
-// questionTimeoutTools are the Agent question tools whose answer may be any text: Claude Code's AskUserQuestion and
-// Codex's request_user_input. Other runtimes' questions (and Codex's asynchronous ones) keep waiting.
-var questionTimeoutTools = []string{"AskUserQuestion", "request_user_input"}
-
 // questionTimeoutMinutesOf is assistant.question_timeout_minutes in effect: 0 when off or out of range.
 func questionTimeoutMinutesOf(v Settings) int {
 	if v.QuestionTimeoutMinutes == nil || *v.QuestionTimeoutMinutes < 0 || *v.QuestionTimeoutMinutes > maxQuestionTimeoutMinutes {
@@ -50,15 +46,11 @@ func questionTimeoutMinutesOf(v Settings) int {
 // (s.fleet.mu held). Whose turn it is and its ledger source are questionTimeoutOwner's.
 func (s *Service) timeoutQuestionLocked(p *pending) bool {
 	ix := p.ix
-	if ix.Kind != proto.IxQuestion || len(ix.Questions) == 0 || !slices.Contains(questionTimeoutTools, ix.ToolName) {
-		return false
-	}
 	if p.claimed || p.local != nil || p.prepared != nil || p.handedToOwner || !p.answerDelivery.IsOpen() {
 		return false // answered already, answered on a terminal or by the manager itself, or handed to the owner
 	}
-	if secretOrForm(ix) || ix.Private || ix.OutwardWrite || ix.OwnerProposal || ix.ApprovalBatchID != "" || ix.DecisionClass != "" ||
-		ix.Delegate != nil || ix.NoExpiry || orcaOwnerItemCard(ix) || ix.Reversible != nil && !*ix.Reversible {
-		return false // the owner's: typed in person, private, outward, classified, left to them with context, cannot be undone
+	if !cardpolicy.GoesOnUnanswered(ix) {
+		return false
 	}
 	if _, escalated := s.askUp.escalated[ix.ID]; escalated {
 		return false // a supervisor handed it to the owner (ask_escalate)

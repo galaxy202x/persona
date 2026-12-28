@@ -113,9 +113,9 @@ struct ExtensionMarketView: View {
         .refreshable { await page.load(refresh: true) }
         .sheet(item: $tokenFor) { m in
             MarketTokenSheet(title: String(localized: "Token for “\(m.title)”"), asksSpec: false, hasToken: m.hasToken, marketSpec: m.spec) { _, token in
-                if let why = await page.setToken(m.id, token: token) { return why }
-                await page.load()
-                return nil
+                let outcome = await page.setToken(m.id, token: token)
+                if outcome == .saved { await page.load() }
+                return outcome
             }
         }
     }
@@ -1081,8 +1081,8 @@ private struct MarketTokenSheet: View {
     var hasToken: Bool
     /// The market's address when it has one (a new token): a GitHub market's sheet says how to get a token.
     var marketSpec = ""
-    /// nil: done; otherwise why not.
-    var save: (_ spec: String, _ token: String) async -> String?
+    /// Saved, cancelled or why not.
+    var save: (_ spec: String, _ token: String) async -> ExtensionMarketSaveResult
     @Environment(\.dismiss) private var dismiss
     @State private var spec = ""
     @State private var token = ""
@@ -1155,9 +1155,13 @@ private struct MarketTokenSheet: View {
     private func submit(clearing: Bool) {
         Task {
             busy = true
-            problem = await save(spec, clearing ? "" : token)
+            let outcome = await save(spec, clearing ? "" : token)
             busy = false
-            if problem == nil { dismiss() }
+            switch outcome {
+            case .saved: dismiss()
+            case .cancelled: break
+            case .failed(let why): problem = why
+            }
         }
     }
 }

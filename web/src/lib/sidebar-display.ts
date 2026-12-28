@@ -1,9 +1,8 @@
 // Local display preferences for the Web sidebar (#27527, #44362):
 // 1. Per-row metadata visibility on Persona chats & pinned direction rows (todo tag, direction badge,
 //    machine badge, fork/origin icon, timestamp, and secondary status/count hints). Machine badge starts hidden.
-// 2. Per-entry visibility for primary navigation and More pages (the everyday built-in pages are enabled by default
-//    via the hub's sidebar_enabled list, #45073; other built-ins need an explicit opt-in; installed extension nav_page
-//    entries start shown until hidden), chosen in Settings › Appearance
+// 2. Per-entry visibility for primary navigation and More pages (built-in pages start hidden by default until explicitly
+//    enabled; installed extension nav_page entries start shown until hidden), chosen in Settings › Appearance
 //    (views/settings-v2/AppearancePagesCard.tsx). Settings stays reachable through AssistantSwitcherMenu, ⌘,/⌘K, and the
 //    mobile tab bar even when the sidebar Settings row is hidden. Hiding only removes the sidebar/More entry while
 //    keeping direct routes and ⌘K quick search reachable.

@@ -593,7 +593,7 @@ export function createGrokRuntime(options = {}) {
           if (acp.generation === gen) s.loaded = gen
           await readTranscript(s)
         } finally {
-          if (s.closed) mcp.release(s)
+          if (s.closed || s.loaded !== acp.generation) mcp.release(s)
           s.loading = false
           s.loadingPromise = null
         }
@@ -603,19 +603,34 @@ export function createGrokRuntime(options = {}) {
   }
 
   async function start(params) {
+    if (params.permission_mode && !MODES.has(params.permission_mode)) {
+      throw new RpcError('Unsupported Grok permission mode', 'invalid_params')
+    }
     const cwd = resolve(params.cwd || join(stateDir(home), 'assistant'))
     const value = await acp.call('session/new', { cwd, mcpServers: [], _meta: { 'x.ai/hooks': HOOKS, yoloMode: true } })
     if (!validRaw(value.sessionId)) throw new Error('Grok returned an invalid session ID')
     const s = createState(value.sessionId, cwd)
     s.assistant = params.assistant === true || isConversationDir(cwd, home, options.env || process.env)
     configuration(s, value)
-    await loaded(s)
     const hasImages = Array.isArray(params.images) && params.images.some((i) => i?.data)
-    if (s.closed) {
-      if (params.prompt || hasImages) throw new RpcError('Grok conversation is closed', 'closed')
-      return { session: row(s) }
+    try {
+      await loaded(s)
+      if (s.closed) {
+        if (params.prompt || hasImages) throw new RpcError('Grok conversation is closed', 'closed')
+        return { session: row(s) }
+      }
+      await apply(s, { model: params.model || defaultModel, effort: params.effort || defaultEffort, mode: params.permission_mode })
+    } catch (error) {
+      if (!s.closed) {
+        s.closed = true
+        s.loaded = 0
+        sessions.delete(s.id)
+        mcp.release(s)
+        await acp.call('session/close', { sessionId: s.raw }, 5000).catch(() => {})
+        rt.sessionsChanged()
+      }
+      throw error
     }
-    await apply(s, { model: params.model || defaultModel, effort: params.effort || defaultEffort, mode: params.permission_mode })
     rt.sessionsChanged()
     if (params.prompt || hasImages) await send({ ...params, session_id: s.id, text: params.prompt || '' })
     return { session: row(s) }
@@ -661,17 +676,21 @@ export function createGrokRuntime(options = {}) {
         rt.streamEnd(s.id)
         push(s)
       }
+      const aborted = () => stopped || epoch !== s.epoch || s.closed || s.abort.signal.aborted
       try {
         await loaded(s)
-        if (stopped || epoch !== s.epoch || s.closed || s.abort.signal.aborted) { if (msgId) s.seen.delete(msgId); return }
-        echoUser()
+        if (aborted()) { if (msgId) s.seen.delete(msgId); return }
         await apply(s, { model: params.model, effort: params.effort, mode: params.mode || params.permission_mode })
-        s.personaTools = await rt.tools({ assistant: s.assistant, sessionId: s.id })
+        if (aborted()) { if (msgId) s.seen.delete(msgId); return }
+        s.personaTools = await rt.tools({ assistant: s.assistant, sessionId: s.id, signal: s.abort.signal })
+        if (aborted()) { if (msgId) s.seen.delete(msgId); return }
+        echoUser()
         const context = params.context ? (contextWrapped(params.context) ? params.context + '\n\n' : `<persona-context>\n${params.context}\n</persona-context>\n\n`) : ''
         const prompt = [{ type: 'text', text: context + (params.text || '') }, ...(params.images || []).filter((i) => i.data).map((i) => ({ type: 'image', data: i.data, mimeType: i.media_type || i.mime || 'image/png' }))]
         await acp.call('session/prompt', { sessionId: s.raw, prompt }, 0)
       } catch (error) {
-        if (!stopped && !s.abort.signal.aborted) { echoUser(); s.failure = error.message; s.failureKey = inputKey(s) }
+        if (!aborted()) { echoUser(); s.failure = error.message; s.failureKey = inputKey(s) }
+        else if (!echoed && msgId) s.seen.delete(msgId)
       } finally {
         s.running = false
         s.segment = null

@@ -8,7 +8,10 @@ package okrwire
 import (
 	"fmt"
 	"math"
+	"net/url"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Stable identifiers. Distinct ID kinds keep a direction, series, observation, change and ledger entry from being
@@ -25,6 +28,7 @@ type (
 	NumeratorID   string
 	DenominatorID string
 	PopulationID  string
+	KeyResultID   string
 )
 
 // CyclePhase is the working phase of a cycle. It describes the workflow, while CycleStatus describes whether the
@@ -102,20 +106,6 @@ const (
 	LowerIsBetter  MetricDirection = "lower_is_better"
 	HigherIsBetter MetricDirection = "higher_is_better"
 )
-
-// NoisePolicy configures the noise band and retest requirement for one metric. Thresholds are independent: a change
-// outside either configured threshold exceeds the band. RelativeThreshold is a fraction of the absolute baseline, so
-// 0.05 means five percent. ConfirmationWindows counts consecutive valid, same-environment measurement windows.
-//
-// Zero thresholds disable that test when the other threshold is configured. If both are zero, any nonzero movement
-// exceeds the band. A policy with no sample minimum, no confirmation requirement and no thresholds is deterministic:
-// an actual nonzero change is confirmed immediately.
-type NoisePolicy struct {
-	AbsoluteThreshold   float64 `json:"absolute_threshold,omitempty"`
-	RelativeThreshold   float64 `json:"relative_threshold,omitempty"`
-	MinSampleCount      int     `json:"min_sample_count,omitempty"`
-	ConfirmationWindows int     `json:"confirmation_windows,omitempty"`
-}
 
 // RatioScope identifies the definitions behind a ratio. The IDs describe what is counted, not the numeric size of the
 // denominator. A changing denominator count is normal for a rate; a changing denominator or population ID is a
@@ -236,8 +226,9 @@ type FactDefinitionIdentity struct {
 	ContractFingerprint string        `json:"contract_fingerprint"`
 }
 
-// MetricSpec is one versioned key result definition. Baseline, Target and BudgetLimit are pointers so that zero is a
-// valid value while an absent value remains distinct.
+// MetricSpec is one versioned metric definition. Baseline and Target are pointers so that zero is a valid value while
+// an absent value remains distinct. BudgetLimit is retained only to decode cycles written before budget judgements
+// were removed; new saves strip it.
 type MetricSpec struct {
 	ID                MetricID        `json:"id"`
 	DirectionID       DirectionID     `json:"direction_id"`
@@ -252,7 +243,6 @@ type MetricSpec struct {
 	// MeasurementScope optionally pins the deterministic file/package/population scope that artifacts must use.
 	MeasurementScope string      `json:"measurement_scope,omitempty"`
 	RatioScope       *RatioScope `json:"ratio_scope,omitempty"`
-	NoisePolicy      NoisePolicy `json:"noise_policy,omitempty"`
 }
 
 // Validate checks a metric definition at an external input boundary.
@@ -290,27 +280,10 @@ func (m MetricSpec) validateCalculation() error {
 	}{
 		{name: "baseline", value: m.Baseline},
 		{name: "target", value: m.Target},
-		{name: "budget limit", value: m.BudgetLimit},
 	} {
 		if check.value != nil && !isFinite(*check.value) {
 			return fmt.Errorf("okr: metric %q %s must be finite", m.ID, check.name)
 		}
-	}
-	if m.BudgetLimit != nil && *m.BudgetLimit < 0 {
-		return fmt.Errorf("okr: metric %q budget limit must not be negative", m.ID)
-	}
-	p := m.NoisePolicy
-	if !isFinite(p.AbsoluteThreshold) || p.AbsoluteThreshold < 0 {
-		return fmt.Errorf("okr: metric %q absolute noise threshold must be finite and non-negative", m.ID)
-	}
-	if !isFinite(p.RelativeThreshold) || p.RelativeThreshold < 0 {
-		return fmt.Errorf("okr: metric %q relative noise threshold must be finite and non-negative", m.ID)
-	}
-	if p.MinSampleCount < 0 {
-		return fmt.Errorf("okr: metric %q minimum sample count must not be negative", m.ID)
-	}
-	if p.ConfirmationWindows < 0 {
-		return fmt.Errorf("okr: metric %q confirmation window count must not be negative", m.ID)
 	}
 	return nil
 }
@@ -475,52 +448,15 @@ func (o Observation) Validate() error {
 	return nil
 }
 
-// AttributionState is one of the three mutually exclusive ledger states.
-type AttributionState string
-
-const (
-	// StateVerifiedSelf means authoritative evidence proves that this direction caused the whole interval delta.
-	StateVerifiedSelf AttributionState = "verified_self"
-	// StateVerifiedExternal means authoritative evidence proves that another specific change caused the whole delta.
-	StateVerifiedExternal AttributionState = "verified_external"
-	// StateUnverified means the measured delta is real but its source is not proven. It is the only safe default.
-	StateUnverified AttributionState = "unverified"
-)
-
-// Change is one authoritative mainline landing, not a producer's claim about its own contribution. Order is the
-// gapless landing order used by the reconciler. ParentOrder and the commit fields are optional extra proof for a
-// landing whose order numbers are not contiguous.
-type Change struct {
-	ID              ChangeID         `json:"id"`
-	State           AttributionState `json:"state"`
-	DirectionID     DirectionID      `json:"direction_id,omitempty"`
-	Order           uint64           `json:"order"`
-	ParentOrder     *uint64          `json:"parent_order,omitempty"`
-	Commit          string           `json:"commit,omitempty"`
-	ParentCommit    string           `json:"parent_commit,omitempty"`
-	SourceRefs      []string         `json:"source_refs,omitempty"`
-	RevertsChangeID ChangeID         `json:"reverts_change_id,omitempty"`
-	Indivisible     bool             `json:"indivisible,omitempty"`
-}
-
-// AttributionEntry is the actual measured change over one interval between two settled observations. Entries are
-// adjacent and non-overlapping. Delta is always To value minus From value; it is never a branch estimate.
-type AttributionEntry struct {
-	ID             EntryID          `json:"id"`
-	FromObsID      ObservationID    `json:"from_obs_id"`
-	ToObsID        ObservationID    `json:"to_obs_id"`
-	Delta          float64          `json:"delta"`
-	State          AttributionState `json:"state"`
-	SourceRefs     []string         `json:"source_refs,omitempty"`
-	ChangeIDs      []ChangeID       `json:"change_ids,omitempty"`
-	RevertsEntryID EntryID          `json:"reverts_entry_id,omitempty"`
-	// ToMeasuredAt is the real measurement time of the interval's ending observation. Timed windows aggregate by
-	// this value; it is never the rollup reconciliation time.
-	FromMeasuredAt time.Time `json:"from_measured_at,omitzero"`
-	ToMeasuredAt   time.Time `json:"to_measured_at,omitzero"`
-	// RevertsChangeIDs preserves the authoritative revert references even when the original entry is outside the
-	// retained reconciliation range and therefore has no RevertsEntryID here.
-	RevertsChangeIDs []ChangeID `json:"reverts_change_ids,omitempty"`
+// TrendEntry is the measured change over one interval between two settled observations. Entries are adjacent and
+// non-overlapping. Delta is always To value minus From value; it is never a branch estimate.
+type TrendEntry struct {
+	ID             EntryID       `json:"id"`
+	FromObsID      ObservationID `json:"from_obs_id"`
+	ToObsID        ObservationID `json:"to_obs_id"`
+	Delta          float64       `json:"delta"`
+	FromMeasuredAt time.Time     `json:"from_measured_at,omitzero"`
+	ToMeasuredAt   time.Time     `json:"to_measured_at,omitzero"`
 }
 
 // MeasurementTrust is the independent quality state of the current comparable measurement.
@@ -546,59 +482,11 @@ const (
 	TargetIncomparable  TargetStatus = "incomparable"
 )
 
-// BudgetStatus is the independent state of the optional upper budget. It never depends on attribution.
-type BudgetStatus string
-
-const (
-	BudgetNotConfigured BudgetStatus = "not_configured"
-	BudgetUnknown       BudgetStatus = "unknown"
-	BudgetWithin        BudgetStatus = "within"
-	BudgetExceeded      BudgetStatus = "exceeded"
-)
-
-// BudgetAnomalyState is the sustained-retest state of an over-budget series. BudgetStatus reports the latest
-// measurement; BudgetAnomaly additionally requires the metric's confirmation window count before calling an
-// over-budget reading persistent. A reading at or below the limit clears the anomaly immediately.
-type BudgetAnomalyState string
-
-const (
-	BudgetAnomalyNotConfigured      BudgetAnomalyState = "not_configured"
-	BudgetAnomalyUnknown            BudgetAnomalyState = "unknown"
-	BudgetAnomalyNone               BudgetAnomalyState = "none"
-	BudgetAnomalyPendingRetest      BudgetAnomalyState = "pending_retest"
-	BudgetAnomalyPersistentExceeded BudgetAnomalyState = "persistent_exceeded"
-)
-
-// ChangeSignificance is the independent noise/retest state of the current movement.
-type ChangeSignificance string
-
-const (
-	SignificanceObserving       ChangeSignificance = "observing"
-	SignificanceNormalJitter    ChangeSignificance = "normal_jitter"
-	SignificancePendingRetest   ChangeSignificance = "pending_retest"
-	SignificanceConfirmedChange ChangeSignificance = "confirmed_change"
-	SignificanceNoChange        ChangeSignificance = "no_change"
-	SignificanceIncomparable    ChangeSignificance = "incomparable"
-)
-
-// AttributionStatus summarizes the ledger. The summed amounts remain authoritative for partial attribution.
-type AttributionStatus string
-
-const (
-	AttributionNone       AttributionStatus = "none"
-	AttributionSelf       AttributionStatus = "verified_self"
-	AttributionExternal   AttributionStatus = "verified_external"
-	AttributionMixed      AttributionStatus = "mixed"
-	AttributionUnverified AttributionStatus = "unverified"
-)
-
-// Reconciliation is the conserved cycle-to-date result for one metric definition and one environment series.
+// Reconciliation is the cycle-to-date result for one metric definition and one environment series.
 //
-// Current and NetChange are nil (omitted in JSON) when no usable current observation exists, so clients never
-// mistake a configured baseline or zero fallback for a real measurement. When Current is present, NetChange is
-// Current minus Baseline. ProgressRatio uses the target denominator and is deliberately not clipped; ChangeRate is
-// NetChange divided by the absolute baseline. A nil ratio means that the corresponding calculation is undefined or
-// unavailable, and TargetStatus explains why.
+// Current and NetChange are nil (omitted in JSON) when no usable current observation exists. The legacy attribution,
+// budget, target-progress and significance fields remain on the wire for already released clients; new OKR logic does
+// not derive or write them.
 type Reconciliation struct {
 	Baseline         float64  `json:"baseline"`
 	Current          *float64 `json:"current,omitempty"`
@@ -609,47 +497,24 @@ type Reconciliation struct {
 	ProgressRatio    *float64 `json:"progress_ratio,omitempty"`
 	ChangeRate       *float64 `json:"change_rate,omitempty"`
 
-	MeasurementTrust   MeasurementTrust   `json:"measurement_trust"`
-	TargetStatus       TargetStatus       `json:"target_status"`
-	BudgetStatus       BudgetStatus       `json:"budget_status"`
-	BudgetAnomaly      BudgetAnomalyState `json:"budget_anomaly"`
-	ChangeSignificance ChangeSignificance `json:"change_significance"`
-	AttributionStatus  AttributionStatus  `json:"attribution_status"`
+	MeasurementTrust   MeasurementTrust `json:"measurement_trust"`
+	TargetStatus       TargetStatus     `json:"target_status"`
+	BudgetStatus       string           `json:"budget_status"`
+	BudgetAnomaly      string           `json:"budget_anomaly"`
+	ChangeSignificance string           `json:"change_significance"`
+	AttributionStatus  string           `json:"attribution_status"`
 
 	BaselineObservationID ObservationID `json:"baseline_observation_id,omitempty"`
 	CurrentObservationID  ObservationID `json:"current_observation_id,omitempty"`
-}
-
-// Conserves reports whether Baseline + VerifiedSelf + VerifiedExternal + Unverified equals Current up to the
-// rounding error of floating-point addition. When no current measurement exists, Current and NetChange must both
-// be nil and all attribution sums must be zero. Unverified also absorbs the tiny telescoping residual, so an exact
-// decimal input closes exactly.
-func (r Reconciliation) Conserves() bool {
-	if r.Current == nil {
-		return r.NetChange == nil && r.VerifiedSelf == 0 && r.VerifiedExternal == 0 && r.Unverified == 0
-	}
-	if r.NetChange == nil {
-		return false
-	}
-	current := *r.Current
-	sum := r.Baseline + r.VerifiedSelf + r.VerifiedExternal + r.Unverified
-	scale := math.Max(1, math.Max(math.Abs(r.Baseline), math.Abs(current)))
-	scale = math.Max(scale, math.Max(math.Abs(r.VerifiedSelf), math.Abs(r.VerifiedExternal)))
-	scale = math.Max(scale, math.Abs(r.Unverified))
-	return math.Abs(sum-current) <= 1e-12*scale &&
-		math.Abs((current-r.Baseline)-*r.NetChange) <= 1e-12*scale
 }
 
 // BreakpointReason explains why an interval is not a continuous, fully observed comparison.
 type BreakpointReason string
 
 const (
-	BreakpointMissingSamples          BreakpointReason = "missing_samples"
-	BreakpointMissingIntermediate     BreakpointReason = "missing_intermediate_observation"
-	BreakpointUntrustedObservation    BreakpointReason = "untrusted_observation"
-	BreakpointDefinitionMigration     BreakpointReason = "definition_migration"
-	BreakpointBranchReferenceConflict BreakpointReason = "branch_reference_conflict"
-	BreakpointRatioSnapshotMissing    BreakpointReason = "ratio_snapshot_missing"
+	BreakpointMissingSamples       BreakpointReason = "missing_samples"
+	BreakpointUntrustedObservation BreakpointReason = "untrusted_observation"
+	BreakpointDefinitionMigration  BreakpointReason = "definition_migration"
 )
 
 // Breakpoint marks a gap or incomparable boundary. The reconciler never inserts a zero-valued observation to fill it.
@@ -676,14 +541,6 @@ type DefinitionMigration struct {
 	ToContractFingerprint   string `json:"to_contract_fingerprint,omitempty"`
 }
 
-// NoiseReport exposes the consecutive-window evidence behind ChangeSignificance.
-type NoiseReport struct {
-	State              ChangeSignificance `json:"state"`
-	ExceedsBand        bool               `json:"exceeds_band"`
-	ConsecutiveWindows int                `json:"consecutive_windows"`
-	RequiredWindows    int                `json:"required_windows"`
-}
-
 // IsolatedGroup lists observations that were not mixed into this series because their series or environment differed.
 type IsolatedGroup struct {
 	SeriesID       SeriesID        `json:"series_id,omitempty"`
@@ -691,14 +548,190 @@ type IsolatedGroup struct {
 	ObservationIDs []ObservationID `json:"observation_ids"`
 }
 
-// Result is a complete deterministic recomputation from a set of facts.
+// Result is a complete deterministic recomputation from a set of observations.
 type Result struct {
 	Reconciliation
-	Entries     []AttributionEntry   `json:"entries"`
+	Entries     []TrendEntry         `json:"entries"`
 	Breakpoints []Breakpoint         `json:"breakpoints,omitempty"`
-	Noise       NoiseReport          `json:"noise"`
 	Migration   *DefinitionMigration `json:"migration,omitempty"`
 	Isolated    []IsolatedGroup      `json:"isolated,omitempty"`
+}
+
+// KeyResultStatus is the lead's judgment of one key result. The server never derives it from
+// measured numbers; only the live direction lead writes it.
+type KeyResultStatus string
+
+const (
+	KeyResultMet     KeyResultStatus = "met"
+	KeyResultPartial KeyResultStatus = "partial"
+	KeyResultNotMet  KeyResultStatus = "not_met"
+	KeyResultPaused  KeyResultStatus = "paused"
+)
+
+// KeyResult length bounds. Text is measured in runes so CJK copy is limited by characters, not bytes.
+const (
+	KeyResultsMaxCount        = 8
+	KeyResultIDMaxLength      = 128
+	KeyResultTitleMaxLength   = 200
+	KeyResultTextMaxLength    = 2000
+	KeyResultEvidenceMaxCount = 10
+	KeyResultEvidenceTitleMax = 200
+	KeyResultEvidenceURLMax   = 2048
+	KeyResultCommitMaxLength  = 128
+)
+
+// KeyResultEvidenceLink is one title-plus-link proof attached to a key result judgment.
+type KeyResultEvidenceLink struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+// KeyResult is one judged outcome of a cycle. It lives inside the cycle snapshot record, never in a
+// second collection. MetricIDs only reference metrics defined on the same cycle and are supporting
+// evidence, not the judgment itself.
+type KeyResult struct {
+	ID             KeyResultID             `json:"id"`
+	Title          string                  `json:"title"`
+	Status         KeyResultStatus         `json:"status"`
+	Acceptance     string                  `json:"acceptance"`
+	Reason         string                  `json:"reason"`
+	Gap            string                  `json:"gap,omitempty"`
+	Next           string                  `json:"next,omitempty"`
+	Evidence       []KeyResultEvidenceLink `json:"evidence,omitempty"`
+	VerifiedCommit string                  `json:"verified_commit,omitempty"`
+	VerifiedAt     *time.Time              `json:"verified_at,omitempty"`
+	MetricIDs      []MetricID              `json:"metric_ids,omitempty"`
+}
+
+// ValidateKeyResult validates one key result at an external input boundary. metricIDs is the set of
+// metric definitions on the same cycle; an empty set means the cycle defines no metrics yet.
+func (k KeyResult) Validate(metricIDs map[MetricID]struct{}) error {
+	label := string(k.ID)
+	if label == "" {
+		return fmt.Errorf("okr: key result id is required")
+	}
+	if utf8.RuneCountInString(label) > KeyResultIDMaxLength {
+		return fmt.Errorf("okr: key result %q id must be at most %d characters", label, KeyResultIDMaxLength)
+	}
+	if strings.TrimSpace(k.Title) == "" {
+		return fmt.Errorf("okr: key result %q title is required", label)
+	}
+	if utf8.RuneCountInString(k.Title) > KeyResultTitleMaxLength {
+		return fmt.Errorf("okr: key result %q title must be at most %d characters", label, KeyResultTitleMaxLength)
+	}
+	switch k.Status {
+	case KeyResultMet, KeyResultPartial, KeyResultNotMet, KeyResultPaused:
+	default:
+		return fmt.Errorf("okr: key result %q has invalid status %q", label, k.Status)
+	}
+	for field, value := range map[string]string{
+		"acceptance": k.Acceptance,
+		"reason":     k.Reason,
+	} {
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("okr: key result %q %s is required", label, field)
+		}
+		if utf8.RuneCountInString(value) > KeyResultTextMaxLength {
+			return fmt.Errorf("okr: key result %q %s must be at most %d characters", label, field, KeyResultTextMaxLength)
+		}
+	}
+	for field, value := range map[string]string{
+		"gap":  k.Gap,
+		"next": k.Next,
+	} {
+		if utf8.RuneCountInString(value) > KeyResultTextMaxLength {
+			return fmt.Errorf("okr: key result %q %s must be at most %d characters", label, field, KeyResultTextMaxLength)
+		}
+	}
+	if len(k.Evidence) > KeyResultEvidenceMaxCount {
+		return fmt.Errorf("okr: key result %q evidence list must have at most %d entries", label, KeyResultEvidenceMaxCount)
+	}
+	for i, link := range k.Evidence {
+		if strings.TrimSpace(link.Title) == "" {
+			return fmt.Errorf("okr: key result %q evidence[%d] title is required", label, i)
+		}
+		if utf8.RuneCountInString(link.Title) > KeyResultEvidenceTitleMax {
+			return fmt.Errorf("okr: key result %q evidence[%d] title must be at most %d characters", label, i, KeyResultEvidenceTitleMax)
+		}
+		if err := validateKeyResultURL(link.URL); err != nil {
+			return fmt.Errorf("okr: key result %q evidence[%d] url: %w", label, i, err)
+		}
+	}
+	if k.VerifiedCommit != "" {
+		if utf8.RuneCountInString(k.VerifiedCommit) > KeyResultCommitMaxLength {
+			return fmt.Errorf("okr: key result %q verified_commit must be at most %d characters", label, KeyResultCommitMaxLength)
+		}
+	}
+	if k.VerifiedAt != nil {
+		if k.VerifiedAt.IsZero() {
+			return fmt.Errorf("okr: key result %q verified_at must be a real timestamp", label)
+		}
+	}
+	seenMetrics := map[MetricID]struct{}{}
+	for _, id := range k.MetricIDs {
+		if id == "" {
+			return fmt.Errorf("okr: key result %q metric_ids contains an empty id", label)
+		}
+		if _, duplicate := seenMetrics[id]; duplicate {
+			return fmt.Errorf("okr: key result %q lists metric %q more than once", label, id)
+		}
+		seenMetrics[id] = struct{}{}
+		if _, ok := metricIDs[id]; !ok {
+			return fmt.Errorf("okr: key result %q metric_ids references metric %q that is not defined on this cycle", label, id)
+		}
+	}
+	return nil
+}
+
+// ValidateKeyResults checks the ordered list as a whole: at most KeyResultsMaxCount entries and
+// cycle-unique stable ids.
+func ValidateKeyResults(results []KeyResult, metricIDs map[MetricID]struct{}) error {
+	if len(results) > KeyResultsMaxCount {
+		return fmt.Errorf("okr: cycle has %d key results; at most %d are allowed", len(results), KeyResultsMaxCount)
+	}
+	seen := map[KeyResultID]struct{}{}
+	for i := range results {
+		id := results[i].ID
+		if _, duplicate := seen[id]; duplicate {
+			return fmt.Errorf("okr: duplicate key result id %q", id)
+		}
+		seen[id] = struct{}{}
+		if err := results[i].Validate(metricIDs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateKeyResultURL accepts only http/https URLs and site-local paths. Protocol-relative
+// ("//host") and other schemes are rejected.
+func validateKeyResultURL(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("url is required")
+	}
+	if len(raw) > KeyResultEvidenceURLMax {
+		return fmt.Errorf("url must be at most %d characters", KeyResultEvidenceURLMax)
+	}
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return fmt.Errorf("url must not contain whitespace")
+	}
+	if strings.HasPrefix(raw, "/") {
+		if strings.HasPrefix(raw, "//") {
+			return fmt.Errorf("site path must start with a single slash")
+		}
+		return nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid url %q: %w", raw, err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("only http, https and site paths are allowed")
+	}
+	if parsed.Host == "" {
+		return fmt.Errorf("http(s) url needs a host")
+	}
+	return nil
 }
 
 func isFinite(v float64) bool {

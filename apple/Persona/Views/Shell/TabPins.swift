@@ -17,7 +17,32 @@ import PersonaNavigationSchedules
     /// The cards pinned and shown on this phone, in the list's order: the first `room` that `cards` has.
     static func shown(in cards: [MorePage.Card]) -> [MorePage.Card] {
         let byID = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return nav.tabs.shown(room: room) { byID[$0.rawValue] != nil }.compactMap { byID[$0.rawValue] }
+        var seen = Set<String>()
+        var result: [MorePage.Card] = []
+        for page in nav.tabs.pages {
+            guard result.count < room, let card = card(for: page, in: byID), seen.insert(card.id).inserted else { continue }
+            result.append(card)
+        }
+        return result
+    }
+
+    /// Whether two saved pins name the same logical page: legacy `health` and extension `p:health/home` are one entry.
+    private static func samePin(_ lhs: NavigationPageID, _ rhs: NavigationPageID) -> Bool {
+        if lhs == rhs { return true }
+        return (lhs == SidebarNavigationCatalog.health && rhs == SidebarNavigationCatalog.healthExtensionHome)
+            || (lhs == SidebarNavigationCatalog.healthExtensionHome && rhs == SidebarNavigationCatalog.health)
+    }
+
+    /// Resolves saved Health pins in either legacy `health` or extension `p:health/home` form to the card on this phone.
+    private static func card(for page: NavigationPageID, in byID: [String: MorePage.Card]) -> MorePage.Card? {
+        if let card = byID[page.rawValue] { return card }
+        let alternate: NavigationPageID?
+        switch page {
+        case SidebarNavigationCatalog.health: alternate = SidebarNavigationCatalog.healthExtensionHome
+        case SidebarNavigationCatalog.healthExtensionHome: alternate = SidebarNavigationCatalog.health
+        default: alternate = nil
+        }
+        return alternate.flatMap { byID[$0.rawValue] }
     }
 
     /// The keys of the pins this phone shows: what the strip makes slots for (`ShellState.setPins`).
@@ -34,20 +59,42 @@ import PersonaNavigationSchedules
     @discardableResult static func pin(_ id: String, model: AppModel) -> Bool {
         nav.loadOwnTabs()
         let page = NavigationPageID(rawValue: id)
-        guard !nav.tabs.contains(page) else { return true }
+        guard !nav.tabs.pages.contains(where: { samePin($0, page) }) else { return true }
         guard shown(model: model).count < room, let next = nav.tabs.pinning(page) else { return false }
         nav.setTabs(next, hubKeepsTabs: model.hubKeepsTabs)
         return true
     }
 
     static func unpin(_ id: String, model: AppModel) {
-        nav.setTabs(nav.tabs.unpinning(NavigationPageID(rawValue: id)), hubKeepsTabs: model.hubKeepsTabs)
+        let page = NavigationPageID(rawValue: id)
+        let next = NavigationTabs(nav.tabs.pages.filter { !samePin($0, page) })
+        nav.setTabs(next, hubKeepsTabs: model.hubKeepsTabs)
     }
 
     /// `new` where `old` was; every other page, the ones this phone cannot show included, stays where it was.
     static func replace(_ old: String, with new: String, model: AppModel) {
-        nav.setTabs(nav.tabs.replacing(NavigationPageID(rawValue: old), with: NavigationPageID(rawValue: new)),
-                    hubKeepsTabs: model.hubKeepsTabs)
+        let oldPage = NavigationPageID(rawValue: old)
+        let newPage = NavigationPageID(rawValue: new)
+        let pages = nav.tabs.pages
+        if pages.contains(where: { samePin($0, oldPage) }) {
+            var next: [NavigationPageID] = []
+            var placed = false
+            for page in pages {
+                if !placed && samePin(page, oldPage) {
+                    next.append(newPage)
+                    placed = true
+                } else if samePin(page, newPage) || samePin(page, oldPage) {
+                    continue
+                } else {
+                    next.append(page)
+                }
+            }
+            nav.setTabs(NavigationTabs(next), hubKeepsTabs: model.hubKeepsTabs)
+        } else {
+            guard !pages.contains(where: { samePin($0, newPage) }),
+                  let next = nav.tabs.pinning(newPage) else { return }
+            nav.setTabs(next, hubKeepsTabs: model.hubKeepsTabs)
+        }
     }
     #else
     static func shown(in cards: [MorePage.Card]) -> [MorePage.Card] { [] }
@@ -83,6 +130,7 @@ struct PinnedPlace: View {
 
     @ViewBuilder private var root: some View {
         switch card.target {
+        case .shell, .space: EmptyView() // Home destinations and spaces use their real shell pages.
         case .messages: EmptyView() // Messages is placed through Conversation Layout.
         case .route(let route):
             ShellDestinations.place(route, path: $path, accounts: accounts)

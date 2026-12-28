@@ -307,16 +307,16 @@ func (m *Machine) reconcileRouteLeasesLocked(list []proto.Session) (bool, []rout
 		m.routeLeases.leases = nil
 		return false, nil
 	}
-	// Fast path for single-route machines with no active leases or pins: zero allocations.
+	// Fast path for single-route machines with no active leases, pins, or stale route_lease annotations: zero allocations.
 	if len(m.routeLeases.leases) == 0 && len(m.routeLeases.pins) == 0 {
-		hasMulti := false
+		hasWork := false
 		for i := range list {
-			if list[i].Hierarchy != nil && len(list[i].Hierarchy.Routes) > 1 {
-				hasMulti = true
+			if list[i].Hierarchy != nil && (len(list[i].Hierarchy.Routes) > 1 || list[i].Hierarchy.RouteLease != nil) {
+				hasWork = true
 				break
 			}
 		}
-		if !hasMulti {
+		if !hasWork {
 			return false, nil
 		}
 	}
@@ -348,6 +348,9 @@ func (m *Machine) reconcileRouteLeasesLocked(list []proto.Session) (bool, []rout
 					PinUnavailable: true,
 				})
 				annotated = true
+			} else if s.RouteLease() != nil {
+				s.SetRouteLease(nil)
+				annotated = true
 			}
 			continue
 		}
@@ -368,6 +371,9 @@ func (m *Machine) reconcileRouteLeasesLocked(list []proto.Session) (bool, []rout
 					Pinned:         &p,
 					PinUnavailable: true,
 				})
+				annotated = true
+			} else if s.RouteLease() != nil {
+				s.SetRouteLease(nil)
 				annotated = true
 			}
 			continue
@@ -622,15 +628,6 @@ func (d *Devices) SetSessionRoutePin(ctx context.Context, machineID, sessionID s
 	updated := slices.Clone(m.sessions)
 	changed, fences := m.reconcileRouteLeasesLocked(updated)
 	if changed || len(updated) > 0 {
-		// Also clear route_lease on canonical if pin was removed on a single-route row.
-		if route == nil {
-			for i := range updated {
-				if updated[i].SessionID == canonical && len(updated[i].Routes()) <= 1 && updated[i].RouteLease() != nil {
-					updated[i].SetRouteLease(nil)
-					changed = true
-				}
-			}
-		}
 		m.sessions = updated
 		if changed {
 			m.recordDeltaLocked(SessionDelta{full: true})

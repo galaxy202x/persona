@@ -5,9 +5,10 @@ import type { RosterMembershipRead } from './ConversationMembership';
 import type { HubRepository } from './HubRepository';
 import type { MutationRecord } from './MutationStore';
 import { HttpFailure } from '../platform/HubTransport';
-import { GROUP_COLORS, GROUPS_MAX, groupNameError, makeConversationGroup, movedConversationTags, readConversationGroups } from '../core/ConversationGroups.ts';
+import { GROUP_COLORS, GROUPS_MAX, conversationGroupOf, groupNameError, makeConversationGroup, movedConversationTags, readConversationGroups } from '../core/ConversationGroups.ts';
 import type { ConversationGroup, GroupColor } from '../core/ConversationGroups.ts';
 import {
+  applyGroupMoveToSidebarConfig,
   applyPinChangeToSidebarConfig,
   conversationPinPath,
   conversationPinsSupported,
@@ -15,7 +16,11 @@ import {
   isDirectionLeader,
   mapConversationPinErrorCode,
   removeConversationFromSidebarConfig,
-  restoreConversationToSidebarConfig
+  restoreConversationToSidebarConfig,
+  restoreSidebarConfigGroups,
+  rollbackConversationInSidebarConfig,
+  stripConversationGroupTags,
+  syncSidebarConfigGroups
 } from '../core/ConversationPins.ts';
 import { generateClientUuidV4 } from '../core/PinnedProgressModel.ts';
 
@@ -71,6 +76,7 @@ export class AllChatActions {
   private client: ClientModel | undefined = undefined;
   private scope: string = '';
   private generation: number = -1;
+  private bindingEpoch: number = 0;
   private mutationEpoch: number = 0;
 
   bind(client: ClientModel): void {
@@ -80,10 +86,16 @@ export class AllChatActions {
   }
 
   close(): void {
+    this.bindingEpoch++;
+    this.mutationEpoch++;
     this.client=undefined;
     this.hidden=[]; this.pending=[]; this.clearNotice();
   }
   clearNotice(): void { this.notice=''; this.detail=''; this.failure=false; this.undo=undefined; }
+
+  private boundTo(target: ChatActionTarget, bindEpoch: number): boolean {
+    return bindEpoch === this.bindingEpoch && this.client===target.client && this.scope===target.scope && this.generation===target.generation;
+  }
 
   private current(target: ChatActionTarget): boolean {
     return this.client===target.client && this.scope===target.scope && this.generation===target.generation &&
@@ -124,7 +136,8 @@ export class AllChatActions {
     return !!row && Wire.bool(row.readData(), 'external');
   }
   isPinnedConversation(target: ChatActionTarget): boolean {
-    return isConversationPinned(Wire.parse(target.client.sidebarConfig), target.session);
+    const row = this.row(target);
+    return isConversationPinned(Wire.parse(target.client.sidebarConfig), target.session, row ? Wire.strings(row.readData(), 'tags') : undefined);
   }
   private isOrdinaryEligible(target: ChatActionTarget): boolean {
     const row = this.row(target);
@@ -156,17 +169,18 @@ export class AllChatActions {
     dispatch?: (admitCheck: () => boolean) => Promise<Record<string,Object>>,
     gate?: WriteGate): Promise<boolean> {
     if (!this.permitted(target,path) || !admit()) return false;
+    const bindEpoch = this.bindingEpoch;
     const epoch = ++this.mutationEpoch;
     this.pending=[...this.pending,target.key]; this.clearNotice();
     const manager = this.targetManager(target);
     const headers: Record<string, string> | undefined = manager ? { 'X-Persona-Manager': manager } : undefined;
     const isPinRoute = path.endsWith('/pin');
     try {
-      const admitCheck = (): boolean => this.current(target) && admit();
+      const admitCheck = (): boolean => this.boundTo(target, bindEpoch) && this.current(target) && admit();
       const result = dispatch
         ? await dispatch(admitCheck)
         : await target.client.repo().call(path, method, body, '', admitCheck, false, undefined, false, undefined, headers);
-      if (this.current(target)) {
+      if (this.boundTo(target, bindEpoch) && this.current(target)) {
         if (gate) gate.current = epoch === this.mutationEpoch;
         acknowledge(result, epoch);
         return true;
@@ -174,7 +188,7 @@ export class AllChatActions {
       if (target.client.connected && target.client.owns(target.generation,target.scope)) target.client.refresh().catch(() => {});
       return false;
     } catch (problem) {
-      if (this.current(target) && (!gate || epoch === this.mutationEpoch)) {
+      if (this.boundTo(target, bindEpoch) && this.current(target) && (!gate || epoch === this.mutationEpoch)) {
         if (gate) gate.current = true;
         const error=problem as Error, data=error as Object as Record<string,Object>;
         const code=typeof data['code']==='string' ? String(data['code']) : error.message;
@@ -190,12 +204,13 @@ export class AllChatActions {
         this.failure=true;
       }
       return false;
-    } finally { if (this.current(target)) this.pending=this.pending.filter((key:string) => key!==target.key); }
+    } finally { if (this.boundTo(target, bindEpoch)) this.pending=this.pending.filter((key:string) => key!==target.key); }
   }
 
   async archive(target: ChatActionTarget): Promise<FilingUndo | undefined> {
     const path='/api/v1/assistant/conversations/'+encodeURIComponent(target.session)+'/archive';
     if (!this.canChangeChat(target) || !this.permitted(target,path)) return undefined;
+    const bindEpoch = this.bindingEpoch;
     this.hidden=[...this.hidden,target.key];
     let archivedOk=false;
     const created: FilingUndo[] = [];
@@ -214,11 +229,11 @@ export class AllChatActions {
         created.push(entry);
         target.client.refresh().catch(() => {});
       });
-      if (!archivedOk && this.current(target)) {
+      if (!archivedOk && this.boundTo(target, bindEpoch) && !target.client.demo && target.client.owns(target.generation, target.scope)) {
         target.client.setConversationArchived?.(target.machine,target.session,false);
       }
       return created[0];
-    } finally { if (this.current(target)) this.hidden=this.hidden.filter((key:string) => key!==target.key); }
+    } finally { if (this.boundTo(target, bindEpoch)) this.hidden=this.hidden.filter((key:string) => key!==target.key); }
   }
 
   async pinConversation(target: ChatActionTarget): Promise<boolean> {
@@ -228,6 +243,19 @@ export class AllChatActions {
     return this.write(target, path, 'POST', {}, () => this.canPinConversation(target), (_result: Record<string, Object>) => {
       const next = applyPinChangeToSidebarConfig(Wire.parse(target.client.sidebarConfig), target.session, target.machine, true);
       target.client.sidebarConfig = JSON.stringify(next);
+      // Pinning atomically moves a grouped chat out of its custom group into Pinned.
+      let tagsChanged = false;
+      const updatedRows = target.client.conversations.map((item: ResourceRow): ResourceRow => {
+        if (!this.same(target, item)) return item;
+        const stripped = stripConversationGroupTags(next, Wire.strings(item.readData(), 'tags'));
+        const updated = withConversationTags(item, stripped);
+        if (updated !== item) tagsChanged = true;
+        return updated;
+      });
+      if (tagsChanged) {
+        target.client.conversations = updatedRows;
+        if (target.membership) target.client.rosterMembershipRead?.forget(target.membership);
+      }
       this.notice = 'phone_chat_pinned_ordinary';
       target.client.refreshAssistantSettings?.().catch(() => {});
       target.client.refresh().catch(() => {});
@@ -368,6 +396,11 @@ export class GroupEditorTarget {
   }
 }
 
+interface GroupSlotMove {
+  readonly sessionId: string;
+  readonly grouped: boolean;
+}
+
 const groupSettingsPath = '/api/v1/assistant';
 const groupSettingsWritePath = '/api/v1/assistant/conversation-groups';
 const groupRenamePath = '/api/v1/assistant/conversation-groups/rename';
@@ -494,6 +527,7 @@ export class ConversationGroupActions {
       if (manager && manager !== owner.manager) throw new Error('request_updated');
       const snapshot = readConversationGroups(result);
       if (owner.manager) this.acceptMembership(owner, before, result, snapshot.supported, roster);
+      this.syncSidebarGroups(owner, snapshot.groups, result);
       this.groups = snapshot.groups;
       this.supported = snapshot.supported;
       this.loadFailed = false;
@@ -547,6 +581,41 @@ export class ConversationGroupActions {
     if (changed) client.conversations = rows;
   }
 
+  /** Keep sidebarConfig's group list (and fresh pins/leaders when returned) aligned with scoped group reads. */
+  private syncSidebarGroups(owner: GroupOwner, groups: readonly ConversationGroup[], result?: Record<string, Object>): void {
+    const client = owner.client;
+    const current = Wire.parse(client.sidebarConfig);
+    const shouldWriteGroups = groups.length > 0 || Wire.has(current, 'conversation_groups') || (!!result && Wire.has(result, 'conversation_groups'));
+    const wireGroups = shouldWriteGroups
+      ? groups.map((group: ConversationGroup): Record<string, Object> => Wire.payload(['tag', 'color'], [group.tag, group.color]))
+      : undefined;
+    const next = syncSidebarConfigGroups(current, wireGroups, result);
+    const serialized = JSON.stringify(next);
+    if (client.sidebarConfig !== serialized) client.sidebarConfig = serialized;
+  }
+
+  private groupedSessionIds(owner: GroupOwner, groups: readonly ConversationGroup[]): Set<string> {
+    const ids = new Set<string>();
+    if (!groups.length) return ids;
+    for (const row of owner.client.conversations) {
+      if (!membershipKey(owner, row)) continue;
+      if (conversationGroupOf(this.tags(row), groups)) {
+        const id = row.session || row.id;
+        if (id) ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  private ownedBy(owner: GroupOwner | undefined): boolean {
+    if (!owner || owner !== this.owner) return false;
+    try {
+      return owner.client.owns(owner.generation, owner.scope) &&
+        owner.client.repo() === owner.repo &&
+        (owner.client.profile.manager || owner.client.rosterDefaultId) === owner.manager;
+    } catch (_) { return false; }
+  }
+
   current(owner: GroupOwner | undefined): boolean { return !!owner && owner === this.owner && owner.active(); }
 
   editable(owner: GroupOwner | undefined): boolean {
@@ -562,13 +631,15 @@ export class ConversationGroupActions {
     if (!this.current(owner) || owner.client !== target.client || owner.generation !== target.generation ||
         owner.scope !== target.scope || !target.membership) return undefined;
     const client = owner.client, id = target.session, config = Wire.parse(client.sidebarConfig);
-    if (id === client.mainId || id === Wire.text(config, 'background_supervisor') || Wire.strings(config, 'leaders').includes(id)) return undefined;
+    if (!id || id.includes('@') || (id === client.mainId && (!client.mainMachineId || client.mainMachineId === target.machine)) ||
+        id === Wire.text(config, 'background_supervisor')) return undefined;
     this.indexRows(client.conversations);
     const matches = this.rowsBySession.get(id) || [];
     if (matches.length !== 1) return undefined;
     const row = matches[0], data = row.readData();
     return membershipKey(owner, row) === target.membership && !Wire.bool(data, 'archived') &&
-      !Wire.bool(data, 'deleted') && Wire.text(data, 'origin').trim() !== 'aside' ? row : undefined;
+      !Wire.bool(data, 'deleted') && !Wire.bool(data, 'external') && !Wire.bool(data, 'is_subagent') &&
+      Wire.text(data, 'origin').trim() !== 'aside' ? row : undefined;
   }
 
   tags(row: ResourceRow): string[] {
@@ -577,7 +648,8 @@ export class ConversationGroupActions {
   }
 
   private async write(snapshot: GroupActionSnapshot, path: string, method: string, body: Record<string, Object>,
-    groups: ConversationGroup[], tags: Map<string, string[]>, admit: () => boolean): Promise<string> {
+    groups: ConversationGroup[], tags: Map<string, string[]>, admit: () => boolean,
+    slotMove?: GroupSlotMove): Promise<string> {
     const owner = snapshot.owner;
     if (!this.editable(owner) || this.busy || !admit()) return 'request_updated';
     if (owner.client.operationBlocked(path)) {
@@ -592,6 +664,7 @@ export class ConversationGroupActions {
     }
     // The pre-optimistic display is only a rollback target, never the write precondition.
     const previous = this.groups;
+    const previousSidebar = owner.client.sidebarConfig;
     const operationId = generateClientUuidV4();
     const originalRows = new Map<string, string>();
     if (tags.size) for (const row of owner.client.conversations) {
@@ -599,8 +672,16 @@ export class ConversationGroupActions {
       if (tags.has(key)) originalRows.set(key, row.raw);
     }
     const requestSequence = ++this.readSequence;
+    const existingGroupedIds = slotMove ? this.groupedSessionIds(owner, previous) : undefined;
     this.groups = groups;
     this.pendingTags = tags;
+    if (slotMove) {
+      const nextSidebar = applyGroupMoveToSidebarConfig(Wire.parse(previousSidebar), slotMove.sessionId, slotMove.grouped, existingGroupedIds);
+      nextSidebar['conversation_groups'] = groups.map((group: ConversationGroup): Record<string, Object> =>
+        Wire.payload(['tag', 'color'], [group.tag, group.color]));
+      const serialized = JSON.stringify(nextSidebar);
+      if (owner.client.sidebarConfig !== serialized) owner.client.sidebarConfig = serialized;
+    }
     this.busy = true;
     const valid = (): boolean => this.editable(owner) && this.readSequence === requestSequence && admit();
     try {
@@ -612,6 +693,7 @@ export class ConversationGroupActions {
       const answer = await owner.request(path, method, body, valid, acknowledged, operationId);
       if (!this.current(owner) || this.readSequence !== requestSequence) return 'request_updated';
       if (!acknowledged(answer)) throw new Error('result_unknown');
+      this.syncSidebarGroups(owner, groups);
       if (tags.size || path === groupRenamePath) {
         // A receipt never supplies replacement tags for a roster read. Reconcile on the next bind, even for an
         // apparently empty rename: a peer may have tagged a chat we have not seen yet.
@@ -628,12 +710,25 @@ export class ConversationGroupActions {
             return updated;
           });
           if (changed) owner.client.conversations = rows;
+        } else if (slotMove && answer['changed'] === false) {
+          // A no-op receipt must not leave a predicted pin/leader transition behind.
+          owner.client.sidebarConfig = JSON.stringify(rollbackConversationInSidebarConfig(
+            Wire.parse(owner.client.sidebarConfig), Wire.parse(previousSidebar), slotMove.sessionId));
         }
       }
       return '';
     } catch (problem) {
-      if (!this.current(owner) || this.readSequence !== requestSequence) return 'request_updated';
+      if (!this.ownedBy(owner) || this.readSequence !== requestSequence) return 'request_updated';
       this.groups = previous;
+      if (slotMove) {
+        const rolled = rollbackConversationInSidebarConfig(
+          Wire.parse(owner.client.sidebarConfig), Wire.parse(previousSidebar), slotMove.sessionId);
+        owner.client.sidebarConfig = JSON.stringify(restoreSidebarConfigGroups(rolled, Wire.parse(previousSidebar)));
+      }
+      if (!this.current(owner)) {
+        this.seenRevision = -1;
+        return 'request_updated';
+      }
       const data = problem as Object as Record<string, Object>;
       const status = Wire.number(data, 'status');
       const code = Wire.text(data, 'code', (problem as Error).message);
@@ -658,7 +753,7 @@ export class ConversationGroupActions {
       if (path === groupRenamePath && status === 404) return 'conversation_groups_missing';
       return 'conversation_groups_save_failed';
     } finally {
-      if (this.current(owner) && this.readSequence === requestSequence) {
+      if (this.owner === owner && this.readSequence === requestSequence) {
         this.pendingTags = new Map();
         this.busy = false;
       }
@@ -711,7 +806,8 @@ export class ConversationGroupActions {
     const pending = new Map<string, string[]>();
     pending.set(membershipKey(owner, row), tags);
     return this.write(snapshot, groupSettingsPath + '/conversations/' + encodeURIComponent(target.session) + '/group',
-      'PUT', body, next, pending, () => !!this.chatRow(owner, target));
+      'PUT', body, next, pending, () => !!this.chatRow(owner, target),
+      { sessionId: target.session, grouped: tag.length > 0 });
   }
 
   async rename(snapshot: GroupActionSnapshot, from: string, raw: string): Promise<string> {

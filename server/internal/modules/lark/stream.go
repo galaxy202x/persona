@@ -3,12 +3,18 @@ package lark
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/extensions/lark/botcodec"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The progress card as a CardKit entity (feishubot/cardkit.go): made and sent by its id on the run's first tick, so what
@@ -46,12 +52,8 @@ type cardKit struct {
 // next is the sequence of the entity's next write: tenths of a second since kitEpoch, so it goes on growing for an
 // assistant started again, and always past the last.
 func (k *cardKit) next(now time.Time) int64 {
-	n := int64(now.Sub(kitEpoch) / (100 * time.Millisecond))
-	if n <= k.seq {
-		n = k.seq + 1
-	}
-	k.seq = n
-	return n
+	k.seq = botcodec.NextCardKitSeq(k.seq, int64(now.Sub(kitEpoch)/(100*time.Millisecond)))
+	return k.seq
 }
 
 // liveElement is the card's element the words go in, nil when it has none.
@@ -107,10 +109,14 @@ func (f feishuSink) kitPost(ctx context.Context, r *channel.Run, prog *runLive, 
 		CardID string `json:"card_id"`
 	}
 	if err := s.appCall(ctx, assistantwire.FeishuCardCreate, map[string]any{"card": c.JSON()}, &made); err != nil || made.CardID == "" {
-		s.logf("bots: progress card as a card entity: %v; sending it as a message for %s", err, kitDownFor)
-		s.t.mu.Lock()
-		s.t.kitDown = now.Add(kitDownFor)
-		s.t.mu.Unlock()
+		if err != nil && ctx.Err() == nil && botcodec.CardKitShouldDisableGlobally(kitErrCode(err), kitIsNotFound(err)) {
+			s.logf("bots: progress card as a card entity: %v; sending it as a message for %s", err, kitDownFor)
+			s.t.mu.Lock()
+			s.t.kitDown = now.Add(kitDownFor)
+			s.t.mu.Unlock()
+		} else {
+			s.logf("bots: progress card as a card entity: %v; sending it as a message", err)
+		}
 		return "", nil, false
 	}
 	mid, err = s.botPostContent(ctx, to, r.ReplyTo, botcodec.CardEntityContent(made.CardID), "", "")
@@ -135,6 +141,9 @@ func (f feishuSink) kitProgress(ctx context.Context, r *channel.Run, prog *runLi
 	if k == nil {
 		return false
 	}
+	if s.chansNow().Before(prog.quietUntil) {
+		return true
+	}
 	c = s.workbenchStamp(ctx, c.Clone()).Streaming()
 	el := liveElement(c)
 	if el == nil {
@@ -153,7 +162,7 @@ func (f feishuSink) kitProgress(ctx context.Context, r *channel.Run, prog *runLi
 		})
 		el["content"] = words
 		if err != nil {
-			return f.kitFailed(k, err)
+			return f.kitFailed(ctx, prog, k, err)
 		}
 		k.shape = shape
 		if clearing {
@@ -165,10 +174,11 @@ func (f feishuSink) kitProgress(ctx context.Context, r *channel.Run, prog *runLi
 			return map[string]any{"card_id": k.id, "element": progressLiveID, "text": words, "sequence": seq}
 		})
 		if err != nil {
-			return f.kitFailed(k, err)
+			return f.kitFailed(ctx, prog, k, err)
 		}
 		k.streamed = words
 	}
+	prog.backoff = 0
 	return true
 }
 
@@ -203,12 +213,19 @@ func (s core) forgetProgressCard(r *channel.Run, prog *runLive) {
 	prog.sentCard = [32]byte{}
 }
 
-// kitWrite makes one write into the entity; when the card stopped streaming it is turned on again and the write
-// tried once more.
+// kitWrite makes one write into the entity; on a sequence conflict (200810/300317) it steps the sequence
+// forward and retries once, and when the card stopped streaming it turns streaming back on and retries once.
 func (f feishuSink) kitWrite(ctx context.Context, k *cardKit, method string, params func(seq int64) map[string]any) error {
 	s := f.s
 	err := s.appCall(ctx, method, params(k.next(s.chansNow())), nil)
-	if feishuCode(err) != codeStreamClosed {
+	if err == nil {
+		return nil
+	}
+	code := kitErrCode(err)
+	if botcodec.CardKitSequenceCode(code) {
+		return s.appCall(ctx, method, params(k.next(s.chansNow())), nil)
+	}
+	if code != codeStreamClosed {
 		return err
 	}
 	if err := s.appCall(ctx, assistantwire.FeishuCardSettings, map[string]any{"card_id": k.id, "streaming": true, "sequence": k.next(s.chansNow())}, nil); err != nil {
@@ -217,11 +234,99 @@ func (f feishuSink) kitWrite(ctx context.Context, k *cardKit, method string, par
 	return s.appCall(ctx, method, params(k.next(s.chansNow())), nil)
 }
 
-// kitFailed leaves CardKit for the run's card: it is updated as a message from now on.
-func (f feishuSink) kitFailed(k *cardKit, err error) bool {
+// kitFailed handles a CardKit write error: caller cancellation leaves CardKit active without backing off;
+// transient rate-limit, 5xx, or transport failures back off via prog.quietUntil and return handled so the
+// caller neither disables CardKit nor fires a redundant PATCH; permanent errors fall back to message updates.
+func (f feishuSink) kitFailed(ctx context.Context, prog *runLive, k *cardKit, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if f.kitTransient(ctx, err) {
+		now := f.s.chansNow()
+		prog.backoff = min(max(2*prog.backoff, cardBackoffFirst), cardBackoffMost)
+		prog.quietUntil = now.Add(prog.backoff)
+		f.s.logf("bots: progress card entity %s: %v; quiet for %s", k.id, err, prog.backoff)
+		return true
+	}
 	k.off = true
 	f.s.logf("bots: progress card entity %s: %v; updating it as a message", k.id, err)
 	return false
+}
+
+// kitErrCode returns Feishu's business error code from either a structured RPC error or canonical error text.
+func kitErrCode(err error) int {
+	if c := feishuCode(err); c > 0 {
+		return c
+	}
+	return botcard.ErrorCode(err)
+}
+
+func kitHTTPStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+	var sc interface{ HTTPStatus() int }
+	if errors.As(err, &sc) {
+		return sc.HTTPStatus()
+	}
+	msg := err.Error()
+	for i := 0; ; {
+		j := strings.Index(msg[i:], "HTTP ")
+		if j < 0 {
+			return 0
+		}
+		start := i + j + len("HTTP ")
+		if start+3 <= len(msg) &&
+			msg[start] >= '1' && msg[start] <= '5' &&
+			msg[start+1] >= '0' && msg[start+1] <= '9' &&
+			msg[start+2] >= '0' && msg[start+2] <= '9' &&
+			(start+3 == len(msg) || msg[start+3] < '0' || msg[start+3] > '9') {
+			return int(msg[start]-'0')*100 + int(msg[start+1]-'0')*10 + int(msg[start+2]-'0')
+		}
+		i = start
+	}
+}
+
+func kitIsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if kitHTTPStatus(err) == http.StatusNotFound {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "has no method") ||
+		strings.Contains(lower, "unknown method") ||
+		strings.Contains(lower, "method not found")
+}
+
+func (f feishuSink) kitTransient(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if code := kitErrCode(err); code > 0 {
+		return botcodec.CardKitTransientCode(code)
+	}
+	if st := kitHTTPStatus(err); st > 0 {
+		return botcodec.CardKitTransientCode(st)
+	}
+	if botcard.RateLimited(err) {
+		return true
+	}
+	if kitIsNotFound(err) {
+		return false
+	}
+	if feishuCode(err) == feishuTransport {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, rpc.ErrDropped) ||
+		errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) ||
+		errors.Is(err, rpc.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		f.s.h.Offline(err) || f.s.h.Unreachable(err) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
 }
 
 // kitEnd turns the streaming of a run's entity off before its card is written for the last time (the answer, a fold,

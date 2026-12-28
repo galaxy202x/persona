@@ -27,10 +27,6 @@ type runtimeUserInputsFlightGroup struct {
 	fg transcriptindex.FlightGroup[runtimeUserInputsFlightKey, proto.UserInputIndex]
 }
 
-func canonicalIDSetKey(ids []string) string { return transcriptindex.CanonicalIDSetKey(ids) }
-func cloneUserInputIndex(in proto.UserInputIndex) proto.UserInputIndex {
-	return transcriptindex.CloneUserInputIndex(in)
-}
 func (g *runtimeUserInputsFlightGroup) invalidate(sessionID string) {
 	if g != nil && sessionID != "" {
 		g.fg.Invalidate(func(k runtimeUserInputsFlightKey) bool { return k.sessionID == sessionID })
@@ -42,7 +38,7 @@ func (g *runtimeUserInputsFlightGroup) invalidateConn(conn *runtimeConn) {
 	}
 }
 func (g *runtimeUserInputsFlightGroup) do(ctx context.Context, key runtimeUserInputsFlightKey, fn func(context.Context) (proto.UserInputIndex, error)) (proto.UserInputIndex, error) {
-	return g.fg.Do(ctx, key, 0, cloneUserInputIndex, fn)
+	return g.fg.Do(ctx, key, 0, transcriptindex.CloneUserInputIndex, fn)
 }
 
 func (n *Node) callRuntimeUserInputs(ctx context.Context, h *runtimeConn, label string, p runtimeCallParams) (proto.UserInputIndex, error) {
@@ -140,8 +136,8 @@ func (n *Node) collectRuntimeUserInputsCoalesced(ctx context.Context, conn *runt
 		highlights: highlights,
 	}
 	if highlights {
-		key.pendingKey = canonicalIDSetKey(pendingToolUseIDs)
-		key.starredKey = canonicalIDSetKey(starredItemIDs)
+		key.pendingKey = transcriptindex.CanonicalIDSetKey(pendingToolUseIDs)
+		key.starredKey = transcriptindex.CanonicalIDSetKey(starredItemIDs)
 	}
 	return n.runtimeUserInputsFlights.do(ctx, key, run)
 }

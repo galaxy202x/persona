@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
@@ -71,8 +72,9 @@ type Host interface {
 	MinutesDaysNow() int
 	RecordingAudioDaysNow() int
 	RecordingHook(e *kb.Engine)
+	// RecordingModuleOn is the module's switch when the assistant started; RecordingOn is whether recording is there now.
+	RecordingModuleOn() bool
 	RecordingOn() bool
-	RecordingRoutes(engine func(http.ResponseWriter, *http.Request) *kb.Engine)
 	RecordingTextDaysNow() int
 	RecordingWait(d time.Duration)
 	TranscriptionReadyCached() bool
@@ -129,16 +131,14 @@ type Component struct {
 	kbCounts   kbCountsSnapshot
 	// searchBudget bounds one HTTP/RPC search; zero uses kb.ForegroundSearchBudget. Tests may shorten it to exercise
 	// the interrupted-zero response without waiting for a real deadline.
-	searchBudget time.Duration
-	extReads     kbExtReadCache
-	outage       kbOutage
-	// ui is the trusted history driver (knowledge_ui.go): nil without the module, set once by
-	// LoadUI as the assistant starts, before its loops run, so it is read without a lock; a test that sets it runs no
-	// loop that reads it.
-	ui             knowledgeuihost.Layer
-	historyHost    HistoryProvider
-	historyBound   bool
+	searchBudget   time.Duration
+	extReads       kbExtReadCache
+	outage         kbOutage
+	controls       knowledgeuihost.Controls
+	runner         knowledgeuihost.Runner
+	historyHost    func(context.Context) (context.Context, context.CancelFunc, extmgr.Installation, bool)
 	memoryRetainer MemoryRetainer
+	workspaces     WorkspaceProvider
 
 	// recordingResidentMu guards the old writer's ?now=1 handler and per-id first-upload gates used by the resident
 	// phone-sync endpoints (recording_routes_c5c2.go).

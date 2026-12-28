@@ -37,21 +37,16 @@ export function todosSplitTarget(route: TodosRoute, target: TargetTasksCapabilit
   return { kind: "replace", route: { name: "tasks", ...manager, ...(id && { id }), ...(direction && { direction }), ...(conversation && { conversation }), ...(id && standalone && { standalone: true }) } };
 }
 
-/** The roster omits its Core flag until the first snapshot. A scoped 409 can also occur in that window. */
+/** The roster omits its Core flag until the first snapshot. A scoped 409 confirms the target is legacy. */
 export async function probeTodosTarget(manager: string, signal: AbortSignal): Promise<unknown> {
   // The Tasks client loads with the first probe, not with the first screen: only a to-do link opened before the
-  // roster's flag is known gets here.
-  const { isTasksContractsUnavailableError, readTasksRevision } = await import("../features/tasks/api");
+  // roster's flag is known gets here. A `tasks_contracts_unavailable` refusal is authoritative; there is no profile
+  // switch left to re-check.
+  const { readTasksRevision } = await import("../features/tasks/api");
   try {
     await readTasksRevision({ manager, signal });
   } catch (readError) {
-    if (!isTasksContractsUnavailableError(readError)) return readError;
-    try {
-      const profile = await api<{ tasks_kernel?: boolean }>("/assistant", { headers: stampedHeaders(manager), signal });
-      if (profile.tasks_kernel !== true) return readError;
-    } catch (profileError) {
-      return profileError;
-    }
+    return readError;
   }
   return undefined;
 }

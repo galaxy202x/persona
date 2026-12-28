@@ -162,7 +162,7 @@ func TestTimelineNegotiationOmitsLegacyBodiesAndRejectsPrivateQuery(t *testing.T
 		"timeline":          negotiated,
 		"presentation+time": combined,
 	} {
-		if state.Recommendation.Timeline == nil || len(state.Recommendation.Timeline.Catalog) != len(assistantwire.UIPlacementTimelineClassIDs) {
+		if state.Recommendation.Timeline == nil || len(state.Recommendation.Timeline.Catalog) != len(timelineCatalogClassIDs()) {
 			t.Fatalf("%s timeline recommendation=%+v", name, state.Recommendation.Timeline)
 		}
 		for _, entry := range state.Recommendation.Timeline.Catalog {
@@ -652,6 +652,11 @@ func TestTimelineEffectiveProjectionBeforeAndAfterPerLeafOverrides(t *testing.T)
 			t.Fatalf("%s has %d class entries, want %d", scope, len(bucket.Entries), len(assistantwire.UIPlacementTimelineClassIDs))
 		}
 		for _, entry := range bucket.Entries {
+			if _, retired := timelineRetiredCatalogClasses[entry.ClassID]; retired {
+				// Retired classes have no catalog default on an unadopted read; their position projects once a
+				// stored baseline/override exists. The entry itself stays because the domain vocabulary is unchanged.
+				continue
+			}
 			if !entry.Position.Valid() {
 				t.Fatalf("%s/%s has no valid catalog position: %q", scope, entry.ClassID, entry.Position)
 			}

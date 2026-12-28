@@ -435,4 +435,158 @@ describe("ArtifactDraftCard", () => {
     expect(calls[0]?.path).toBe("/api/v1/artifact-drafts/drf_upd_1/publish");
     expect((calls[0]?.body as Record<string, unknown>).expires_in_days).toBeUndefined();
   });
+
+  it("deduplicates rapid double-clicks on Publish and blocks concurrent Decline before React re-renders", async () => {
+    let resolvePublish!: (res: Response) => void;
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      calls.push(`${(init?.method ?? "GET").toUpperCase()} ${url.pathname}`);
+      if (url.pathname.endsWith("/publish")) {
+        return new Promise<Response>((resolve) => { resolvePublish = resolve; });
+      }
+      return jsonResponse({});
+    }));
+
+    act(() => root.render(<ArtifactDraftCard ix={makeInteraction()} fallback={<div>fallback</div>} />));
+    await flush();
+
+    const publishBtn = host.querySelector<HTMLButtonElement>('[data-action="confirm-draft-publish"]')!;
+    const declineBtn = host.querySelector<HTMLButtonElement>('[data-action="decline-draft"]')!;
+    act(() => {
+      publishBtn.click();
+      publishBtn.click();
+      declineBtn.click();
+    });
+    expect(calls).toEqual(["POST /api/v1/artifact-drafts/drf_1/publish"]);
+
+    await act(async () => {
+      resolvePublish(await jsonResponse({
+        artifact: {
+          artifact_id: "art_live_1",
+          title: "Release Report",
+          status: "active",
+          expired: false,
+          current_version: 1,
+          revision: 1,
+          network_level: "open",
+          allow_downloads: false,
+          entry_path: "index.html",
+          content_sha256: "1111111111111111111111111111111111111111111111111111111111111111",
+          total_bytes: 8192,
+          file_count: 3,
+          auto_update_enabled: false,
+          can_toggle_auto_update: false,
+          view_count: 0,
+          url: "https://pages.example.com/s/pub_tok_1/",
+          created_at: "2026-12-09T01:00:00Z",
+          updated_at: "2026-12-09T01:00:00Z",
+        },
+      }));
+    });
+    await flush();
+    expect(host.textContent).toContain("https://pages.example.com/s/pub_tok_1/");
+  });
+
+  it("resets busy state and ignores a late publish settlement when switching to a different draft interaction", async () => {
+    let resolvePublishA!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((input: string) => {
+      const url = new URL(input, "http://hub.example.com");
+      if (url.pathname === "/api/v1/artifact-drafts/drf_a/publish") {
+        return new Promise<Response>((resolve) => { resolvePublishA = resolve; });
+      }
+      return jsonResponse({});
+    }));
+
+    const ixA = { ...makeInteraction({ draft_id: "drf_a", title: "Draft A" }), id: "art_ix_a" };
+    const ixB = { ...makeInteraction({ draft_id: "drf_b", title: "Draft B" }), id: "art_ix_b" };
+
+    act(() => root.render(<ArtifactDraftCard ix={ixA} fallback={<div>fallback</div>} />));
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="confirm-draft-publish"]')!.click());
+
+    // Switch to Draft B while Draft A's publish is still in flight.
+    act(() => root.render(<ArtifactDraftCard ix={ixB} fallback={<div>fallback</div>} />));
+    await flush();
+    expect(host.querySelector<HTMLButtonElement>('[data-action="confirm-draft-publish"]')?.disabled).toBe(false);
+
+    // Late resolution of Draft A's publish must not overwrite Draft B with Draft A's published state.
+    await act(async () => {
+      resolvePublishA(await jsonResponse({
+        artifact: {
+          artifact_id: "art_a_live",
+          title: "Draft A Published",
+          status: "active",
+          expired: false,
+          current_version: 1,
+          revision: 1,
+          network_level: "open",
+          allow_downloads: false,
+          entry_path: "index.html",
+          content_sha256: "1111111111111111111111111111111111111111111111111111111111111111",
+          total_bytes: 128,
+          file_count: 1,
+          auto_update_enabled: false,
+          can_toggle_auto_update: false,
+          view_count: 0,
+          url: "https://pages.example.com/s/pub_a/",
+          created_at: "2026-12-09T01:00:00Z",
+          updated_at: "2026-12-09T01:00:00Z",
+        },
+      }));
+    });
+    await flush();
+    expect(host.textContent).toContain("Draft B");
+    expect(host.textContent).not.toContain("https://pages.example.com/s/pub_a/");
+    expect(host.querySelector('[data-action="confirm-draft-publish"]')).not.toBeNull();
+  });
+
+  it("ignores a late draft_changed reload from a previous interaction after switching drafts", async () => {
+    let resolveReloadA!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(input, "http://hub.example.com");
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.pathname === "/api/v1/artifact-drafts/drf_a/publish" && method === "POST") {
+        return jsonResponse({ code: "draft_changed", error: "Draft changed" }, 409);
+      }
+      if (url.pathname === "/api/v1/artifact-drafts/drf_a" && method === "GET") {
+        return new Promise<Response>((resolve) => { resolveReloadA = resolve; });
+      }
+      return jsonResponse({});
+    }));
+
+    const ixA = { ...makeInteraction({ draft_id: "drf_a", title: "Draft A" }), id: "art_ix_a" };
+    const ixB = { ...makeInteraction({ draft_id: "drf_b", title: "Draft B" }), id: "art_ix_b" };
+
+    act(() => root.render(<ArtifactDraftCard ix={ixA} fallback={<div>fallback</div>} />));
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>('[data-action="confirm-draft-publish"]')!.click());
+    await flush();
+
+    // Switch to Draft B while Draft A's conflict reload GET is still in flight.
+    act(() => root.render(<ArtifactDraftCard ix={ixB} fallback={<div>fallback</div>} />));
+    await flush();
+
+    await act(async () => {
+      resolveReloadA(await jsonResponse({
+        draft: {
+          draft_id: "drf_a",
+          revision: 2,
+          content_sha256: "2222222222222222222222222222222222222222222222222222222222222222",
+          title: "Stale Reloaded Draft A",
+          summary: "Should not overwrite Draft B",
+          network_level: "open",
+          allow_downloads: false,
+          suggested_expiry_days: 7,
+          allow_auto_update_opt_in: false,
+          file_count: 1,
+          total_bytes: 64,
+        },
+        preview_url: "https://pages.example.com/p/tok_preview_a2/",
+      }));
+    });
+    await flush();
+    expect(host.textContent).toContain("Draft B");
+    expect(host.textContent).not.toContain("Stale Reloaded Draft A");
+  });
 });

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -96,13 +98,29 @@ func Inventory[T any](ctx context.Context, st inventoryReader, makeRow func(db.T
 // HistoryRows attaches transient brief and stage data without publishing a
 // second copy of the inventory. A promoted row always gets the full record.
 func HistoryRows[T, B, S any](ctx context.Context, st WindowStore, transient bool, ids []string, rows map[string]*T, decode func(db.TaskBriefRow) *B, attach func(*T, *B, db.TaskBriefHeader, db.TaskBriefTodoRow, *S)) error {
-	since := time.Time{}
+	var full []db.TaskBriefRow
+	var headers map[string]db.TaskBriefHeader
+	var links []db.TaskBriefTodoRow
+	stages := map[string]*S{}
 	if transient && HeaderOnly(ctx) {
-		since = time.Now().Add(-ResidentAge)
-	}
-	full, headers, links, err := st.TaskBriefWindow(ctx, since)
-	if err != nil {
-		return err
+		// A cold page reads two independent projections for exactly the
+		// same IDs. Join them before touching any caller-owned row.
+		g, readCtx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			var err error
+			full, headers, links, err = st.TaskBriefWindow(readCtx, time.Now().Add(-ResidentAge))
+			return err
+		})
+		g.Go(func() error { return st.TodoStagesByID(readCtx, ids, &stages) })
+		if err := g.Wait(); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		full, headers, links, err = st.TaskBriefWindow(ctx, time.Time{})
+		if err != nil {
+			return err
+		}
 	}
 	byID := map[string]*B{}
 	for _, r := range full {
@@ -119,9 +137,10 @@ func HistoryRows[T, B, S any](ctx context.Context, st WindowStore, transient boo
 		}
 		byTodo[l.TodoID] = l
 	}
-	stages := map[string]*S{}
-	if err := st.TodoStagesByID(ctx, ids, &stages); err != nil {
-		return err
+	if !transient || !HeaderOnly(ctx) {
+		if err := st.TodoStagesByID(ctx, ids, &stages); err != nil {
+			return err
+		}
 	}
 	for id, t := range rows {
 		l := byTodo[id]

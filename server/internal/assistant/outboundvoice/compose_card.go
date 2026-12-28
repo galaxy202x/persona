@@ -451,6 +451,14 @@ func MessageSendAutonomousInteraction(needsPrivacyReview bool, prepOptions []ass
 // without a unique resolved, enabled bot option (never nil/unverified options, never duplicate
 // keys, never user identity).
 func ResolveMessageSendOptionForApproval(prepOptions []assistantwire.InboxOutboundOption, selectedSender, defaultSender proto.SenderKey, autonomousSend bool, errInvalidSender error) (*assistantwire.InboxOutboundOption, error) {
+	return ResolveMessageSendOptionForApprovalWithUserSender(prepOptions, selectedSender, defaultSender, autonomousSend, false, errInvalidSender)
+}
+
+// ResolveMessageSendOptionForApprovalWithUserSender mirrors ResolveMessageSendOptionForApproval and,
+// when allowUserSender is true (the owner explicitly turned assistant.outbound_user_confirm off),
+// permits a unique enabled personal ("user") sender option under autonomous delivery while still
+// rejecting disabled, duplicate, group-bot, bot_invite, or unknown-identity options.
+func ResolveMessageSendOptionForApprovalWithUserSender(prepOptions []assistantwire.InboxOutboundOption, selectedSender, defaultSender proto.SenderKey, autonomousSend, allowUserSender bool, errInvalidSender error) (*assistantwire.InboxOutboundOption, error) {
 	chosen, err := ResolveMessageSendOption(prepOptions, selectedSender, defaultSender, errInvalidSender)
 	if err != nil {
 		return nil, err
@@ -466,7 +474,8 @@ func ResolveMessageSendOptionForApproval(prepOptions []assistantwire.InboxOutbou
 				matches++
 			}
 		}
-		if chosen == nil || chosen.Disabled || chosen.Identity != connectorwire.OutboundIdentityBot || IsBotInviteOption(*chosen) || IsGroupBotKey(chosen.Key) || matches != 1 {
+		identityOK := chosen != nil && (chosen.Identity == connectorwire.OutboundIdentityBot || (allowUserSender && chosen.Identity == connectorwire.OutboundIdentityUser))
+		if chosen == nil || chosen.Disabled || !identityOK || IsBotInviteOption(*chosen) || IsGroupBotKey(chosen.Key) || matches != 1 {
 			return nil, errInvalidSender
 		}
 	}

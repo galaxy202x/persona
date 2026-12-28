@@ -2,7 +2,7 @@ import type { SidebarPrefs } from "./sidebar-pages";
 
 export const isExtensionPage = (k: string) => k.startsWith("p:");
 
-/** Built-in (non-extension) sidebar pages are hidden unless the hub's default list or an explicit opt-in names them (#45073; the everyday pages in `TOP_PAGES` are on by default). */
+/** Built-in (non-extension) sidebar pages are hidden by default until explicitly enabled (#44362). */
 export const isBuiltInSidebarPage = (k: string) => !isExtensionPage(k);
 
 // Freeze existing Core destinations independently of NAV_PAGES. A new catalog entry, top flag or
@@ -16,10 +16,9 @@ export function sidebarPageEnabled({ k, modulePage }: { k: string; modulePage?: 
   return !!prefs && (prefs.shown.includes(k) || prefs.hidden.includes(k) || Object.hasOwn(prefs.assign ?? {}, k));
 }
 
-/** Whether a catalog page is visible in the sidebar / More list given `sidebar_enabled` (the hub's list, defaulting to
- *  `DefaultSidebarEnabled` under `navigation_sidebar_visibility_v2`) and `sidebar_omitted` (omitted extension/v1
- *  pages). Built-in pages are visible only when listed in `enabledBuiltIns` and not omitted; extension pages stay
- *  visible unless omitted. */
+/** Whether a catalog page is visible in the sidebar / More list given `sidebar_enabled` (opt-in built-in pages) and
+ *  `sidebar_omitted` (omitted extension/v1 pages). Built-in pages stay hidden by default on both fresh and upgraded
+ *  accounts unless explicitly listed in `enabledBuiltIns` (and not omitted); extension pages stay visible unless omitted. */
 export function isSidebarPageVisible(
   k: string,
   enabledBuiltIns?: ReadonlySet<string>,

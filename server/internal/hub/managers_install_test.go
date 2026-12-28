@@ -23,6 +23,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
@@ -35,9 +36,9 @@ func TestManagerInstallScript(t *testing.T) {
 	h.cfg.PublicURL = "" // the commands follow the address the app used (TestManagerCommandsUseTheHubsOwnAddress)
 	t.Setenv("PERSONA_IMAGE", "")
 	var made struct {
-		Manager  managerInfo       `json:"manager"`
-		Code     string            `json:"code"`
-		Commands map[string]string `json:"commands"`
+		Manager  federation.ManagerInfo `json:"manager"`
+		Code     string                 `json:"code"`
+		Commands map[string]string      `json:"commands"`
 	}
 	if code := managersDo(t, h, srv, "POST", "/api/v1/managers", map[string]any{"name": "工作"}, &made); code != 201 {
 		t.Fatalf("make: %d", code)
@@ -137,7 +138,7 @@ func TestManagerInstallScriptDownloadsPersonad(t *testing.T) {
 		_, _ = w.Write(gz.Bytes())
 	}))
 	defer dl.Close()
-	script := managerInstallScript(managerScript{ID: "m-0a1b2c", Name: "Work", Hub: "https://hub.example.com", Code: "mi_x", DL: dl.URL,
+	script := managerInstallScript(federation.ManagerScript{ID: "m-0a1b2c", Name: "Work", Hub: "https://hub.example.com", Code: "mi_x", DL: dl.URL,
 		Version: "v1", Sums: map[string]string{"personad-" + plat + ".gz": hex.EncodeToString(sum[:])}})
 	home := t.TempDir()
 	f := filepath.Join(t.TempDir(), "install.sh")
@@ -169,7 +170,7 @@ func TestManagerInstallScriptDownloadsPersonad(t *testing.T) {
 // with the node on personad, it leaves it alone; with no persona-link anywhere, it says what to do and the install
 // still succeeds. Every place it looks is the test's own (#16580): the persona-link it runs is the test's fake.
 func TestManagerInstallScriptPutsTheNodeBackOnPersonad(t *testing.T) {
-	script := managerInstallScript(managerScript{ID: "m-0a1b2c", Name: "Work", Hub: "https://hub.example.com", Code: "mi_x"})
+	script := managerInstallScript(federation.ManagerScript{ID: "m-0a1b2c", Name: "Work", Hub: "https://hub.example.com", Code: "mi_x"})
 	if bad := placesOutside(script); len(bad) != 1 || !strings.HasPrefix(bad[0], "/Applications/") {
 		t.Fatalf("the served script looks for the Mac app in /Applications, and nothing else of this computer: %q", bad)
 	}
@@ -442,8 +443,8 @@ func TestSecondManagerBesideTheAssistant(t *testing.T) {
 		t.Fatal(err)
 	}
 	var made struct {
-		Manager managerInfo `json:"manager"`
-		Code    string      `json:"code"`
+		Manager federation.ManagerInfo `json:"manager"`
+		Code    string                 `json:"code"`
 	}
 	managersDo(t, h, srv, "POST", "/api/v1/managers", map[string]any{"name": "家"}, &made)
 	var joined struct{ ID, Token string }
@@ -508,7 +509,7 @@ func TestSecondManagerBesideTheAssistant(t *testing.T) {
 // A core-only hub's install script downloads the core edition's personad (core-<archive>, core-SHA256SUMS), and a
 // full hub's script is what it always was: no core name in it.
 func TestManagerInstallScriptKeepsTheHubsEdition(t *testing.T) {
-	m := managerScript{ID: "m-0a1b2c", Name: "Work", Hub: "https://hub.example.com", Code: "mi_x", DL: "https://dl.example/dl"}
+	m := federation.ManagerScript{ID: "m-0a1b2c", Name: "Work", Hub: "https://hub.example.com", Code: "mi_x", DL: "https://dl.example/dl"}
 	full := managerInstallScript(m)
 	if strings.Contains(full, "core-") {
 		t.Fatalf("the full edition's script names a core file:\n%s", full)

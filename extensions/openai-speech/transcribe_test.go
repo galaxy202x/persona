@@ -482,6 +482,47 @@ func TestLiveDictationKeepsAutomaticLanguageDetection(t *testing.T) {
 	}
 }
 
+func TestRecordingTimeCapLeavesAudioHeadroom(t *testing.T) {
+	if !validRecordingTime(maxRecordingSeconds) {
+		t.Fatal("maxRecordingSeconds was rejected")
+	}
+	if validRecordingTime(maxRecordingSeconds + 1) {
+		t.Fatal("time above maxRecordingSeconds was accepted")
+	}
+	start := secToSamples(maxRecordingSeconds)
+	if start <= 0 || start > math.MaxInt64-int64(durationToSamples(time.Hour)) {
+		t.Fatalf("cap leaves insufficient audio headroom: start=%d", start)
+	}
+}
+
+func TestTranscriptionRejectsOverflowingFrameTimes(t *testing.T) {
+	pl := newPlugin(settingsForm{STTURL: "http://127.0.0.1:1/v1"}, "", "en", nil)
+
+	t.Run("start with overflowing at", func(t *testing.T) {
+		conn, closeWS := dialTestWS(t, pl)
+		defer closeWS()
+		sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive, At: wire.F(1e300)})
+		f := readFrame(t, conn)
+		if f.Type != wire.TFError || !f.Fatal || f.Code != wire.TEBadFrame {
+			t.Fatalf("start with overflowing at = %+v, want fatal bad_frame", f)
+		}
+	})
+
+	t.Run("seek with overflowing at", func(t *testing.T) {
+		conn, closeWS := dialTestWS(t, pl)
+		defer closeWS()
+		sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive})
+		if f := readFrame(t, conn); f.Type != wire.TFReady {
+			t.Fatalf("expected ready, got %+v", f)
+		}
+		sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFSeek, At: wire.F(1e300)})
+		f := readFrame(t, conn)
+		if f.Type != wire.TFError || !f.Fatal || f.Code != wire.TEBadFrame {
+			t.Fatalf("seek with overflowing at = %+v, want fatal bad_frame", f)
+		}
+	})
+}
+
 func TestTranscriptionDisconnectCancelsInFlightAndQueuedWork(t *testing.T) {
 	origDelays := retryDelays
 	retryDelays = []time.Duration{0, 0, 0}

@@ -51,9 +51,9 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
   interface Answers {
     switchAll?: (sent: { dry_run: boolean; expected_revision: string }) => Response | undefined;
     switchAllAsync?: (sent: { dry_run: boolean; expected_revision: string }) => Promise<Response | undefined>;
-    restore?: () => Response | undefined;
+    restore?: () => Promise<Response | undefined> | Response | undefined;
     catalog?: () => ModelConfigurationBody;
-    other?: (url: string, method: string, sent: unknown) => Response | undefined;
+    other?: (url: string, method: string, sent: unknown, headers: Headers) => Promise<Response | undefined> | Response | undefined;
   }
 
   async function render(
@@ -66,8 +66,9 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const sent = init?.body ? JSON.parse(String(init.body)) : undefined;
-      calls.push({ url, body: sent, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
-      const other = answers.other?.(url, init?.method ?? "GET", sent);
+      const headers = new Headers(init?.headers);
+      calls.push({ url, body: sent, method: init?.method ?? "GET", headers });
+      const other = await answers.other?.(url, init?.method ?? "GET", sent, headers);
       if (other) return other;
       if (url.includes("/model-config/switch-sources")) return json(switchAll.ModelSwitchSources[0]);
       if (url.includes("/model-config/switch-all")) {
@@ -77,7 +78,7 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
         if (answer) return answer;
         return json(sent.dry_run ? { ...preview, dry_run: true, applied: false, undo_receipt: undefined } : { ...preview, dry_run: false, applied: true, undo_receipt: "receipt-1" });
       }
-      if (url.includes("/model-config/overrides/restore")) return answers.restore?.() ?? json({ restored: [] });
+      if (url.includes("/model-config/overrides/restore")) return (await answers.restore?.()) ?? json({ restored: [] });
       if (url.includes("/model-config")) return json(answers.catalog?.() ?? body);
       return json({ error: "not found" }, 404);
     }));
@@ -889,5 +890,158 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
     await flush();
     expect(q("switch-all-undo")).toBeNull();
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("drops late Undo, across-agents, and direction-pin settlements after switching Managers", async () => {
+    const calls: { url: string; body?: unknown; method?: string; headers?: Headers }[] = [];
+    const onChanged = vi.fn();
+    let releaseRestore!: (res: Response) => void;
+    const restorePending = new Promise<Response>((resolve) => { releaseRestore = resolve; });
+    let releaseAcrossPut!: (res: Response) => void;
+    const acrossPutPending = new Promise<Response>((resolve) => { releaseAcrossPut = resolve; });
+    let releaseUnpin!: (res: Response) => void;
+    const unpinPending = new Promise<Response>((resolve) => { releaseUnpin = resolve; });
+    const assistantPins = structuredClone(switchAll.ModelDirectionPins[0]) as {
+      pins: { direction_id: string; provider: string; model?: string }[];
+      leads: { direction_id: string; title: string; pinned?: boolean }[];
+    };
+
+    await render(catalog(true), calls, {
+      restore: () => restorePending,
+      other: (url, method, _sent, headers) => {
+        const mgr = headers.get(MANAGER_HEADER);
+        if (url.endsWith("/assistant/segments")) return json({ enabled: true });
+        if (url.endsWith("/assistant") && method === "PUT") return acrossPutPending;
+        if (url.endsWith("/assistant")) return json({ manager: mgr, follow_defaults_across_agents: false });
+        if (url.endsWith("/model-config/direction-pins")) {
+          return json(mgr === "assistant" ? assistantPins : { pins: [], leads: [] });
+        }
+        if (url.includes("/model-config/direction-pins/") && method === "DELETE") return unpinPending;
+        return undefined;
+      },
+    }, { directCard: true, onChanged });
+
+    // Start an Undo on Manager A ("assistant"), then switch to Manager B ("work") before it settles.
+    await click("switch-all-open");
+    await pick("switch-all-source", "launcher.claude");
+    await click("switch-all-preview");
+    await click("switch-all-apply");
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await click("switch-all-undo");
+
+    // Also start across-agents PUT and direction-pin DELETE on Manager A before switching.
+    await click("switch-all-open");
+    const acrossToggle = q("switch-all-across")!.querySelector<HTMLButtonElement>("[role=switch]")!;
+    await act(async () => acrossToggle.click());
+    await flush();
+    await click("direction-unpin-s-lead");
+
+    const toastsBeforeSwitch = toasts.length;
+    await click("change-switch-all-manager");
+
+    // Manager B should not show Manager A's direction lead or busy state.
+    expect(q("direction-pin-row-s-lead")).toBeNull();
+    const workToggle = q("switch-all-across")!.querySelector<HTMLButtonElement>("[role=switch]")!;
+    expect(workToggle.getAttribute("aria-checked")).toBe("false");
+    expect(workToggle.disabled).toBe(false);
+
+    // Settle all three stale requests from Manager A.
+    releaseRestore(json({ restored: [] }));
+    releaseAcrossPut(json({ manager: "assistant", follow_defaults_across_agents: true }));
+    releaseUnpin(json({ removed: true }));
+    await flush();
+
+    // Manager B must remain untouched: no stale reload, no overwritten toggle, no stale toasts.
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(q("switch-all-across")!.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("false");
+    expect(toasts.slice(toastsBeforeSwitch)).toEqual([]);
+  });
+
+  it("ignores rapid duplicate clicks on Apply, Undo, and direction-pin mutations", async () => {
+    const calls: { url: string; body?: unknown; method?: string; headers?: Headers }[] = [];
+    const listed = structuredClone(switchAll.ModelDirectionPins[0]) as {
+      pins: { direction_id: string; provider: string; model?: string }[];
+      leads: { direction_id: string; title: string; pinned?: boolean }[];
+    };
+    let releasePut!: (res: Response) => void;
+    let releaseDelete!: (res: Response) => void;
+    let releaseApply!: () => void;
+    let releaseRestore!: (res: Response) => void;
+    const result = structuredClone(switchAll.ModelSwitchAllResult[0]) as Record<string, unknown>;
+
+    await render(catalog(true), calls, {
+      switchAllAsync: async (sent) => {
+        if (sent.dry_run) return undefined;
+        await new Promise<void>((resolve) => { releaseApply = resolve; });
+        return json({ ...result, dry_run: false, applied: true, undo_receipt: "receipt-dbl" });
+      },
+      restore: () => new Promise<Response>((resolve) => { releaseRestore = resolve; }),
+      other: (url, method, sent) => {
+        if (url.endsWith("/model-config/direction-pins")) return json(listed);
+        if (url.includes("/model-config/direction-pins/") && method === "PUT") {
+          return new Promise<Response>((resolve) => {
+            releasePut = (res) => {
+              const id = decodeURIComponent(url.split("/").at(-1)!);
+              listed.pins.push({ direction_id: id, ...(sent as { provider: string; model?: string }) });
+              resolve(res);
+            };
+          });
+        }
+        if (url.includes("/model-config/direction-pins/") && method === "DELETE") {
+          return new Promise<Response>((resolve) => {
+            releaseDelete = (res) => {
+              listed.pins = listed.pins.filter((p) => !url.endsWith(p.direction_id));
+              resolve(res);
+            };
+          });
+        }
+        return undefined;
+      },
+    }, { directCard: true });
+
+    await click("switch-all-open");
+
+    // Rapid double-click on Save direction pin -> only 1 PUT.
+    await click("direction-pin-s-lead-2");
+    await act(async () => {
+      q("direction-pin-save")!.click();
+      q("direction-pin-save")!.click();
+    });
+    await flush();
+    expect(calls.filter((c) => c.method === "PUT" && c.url.includes("/direction-pins/"))).toHaveLength(1);
+    releasePut(json({ direction_id: "s-lead-2", provider: "launcher.claude" }));
+    await flush();
+
+    // Rapid double-click on Unpin -> only 1 DELETE.
+    await act(async () => {
+      q("direction-unpin-s-lead")!.click();
+      q("direction-unpin-s-lead")!.click();
+    });
+    await flush();
+    expect(calls.filter((c) => c.method === "DELETE" && c.url.includes("/direction-pins/"))).toHaveLength(1);
+    releaseDelete(json({ removed: true }));
+    await flush();
+
+    // Rapid double-click on Apply -> only 1 non-dry-run POST /switch-all.
+    await pick("switch-all-source", "launcher.claude");
+    await click("switch-all-preview");
+    await act(async () => {
+      q("switch-all-apply")!.click();
+      q("switch-all-apply")!.click();
+    });
+    await flush();
+    expect(calls.filter((c) => c.url.includes("/switch-all") && (c.body as { dry_run?: boolean })?.dry_run === false)).toHaveLength(1);
+    releaseApply();
+    await flush();
+
+    // Rapid double-click on Undo -> only 1 POST /overrides/restore.
+    await act(async () => {
+      q("switch-all-undo")!.click();
+      q("switch-all-undo")!.click();
+    });
+    await flush();
+    expect(calls.filter((c) => c.url.includes("/overrides/restore"))).toHaveLength(1);
+    releaseRestore(json({ restored: [] }));
+    await flush();
   });
 });

@@ -76,7 +76,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		return nil, errNotConfigured
 	}
 	if receipts == nil {
-		receipts = newWriteStore("")
+		return nil, errStoreUnavailable
 	}
 
 	var keyData []byte

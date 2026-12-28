@@ -341,25 +341,21 @@ function keepPlaceGo(go: GoFn, s: Session): GoFn {
   };
 }
 
-/** A single Agent is the conversation's child, with a separate route to any backing to-do. */
-export function ConversationAgentRow({ session, todo, needsYou, standaloneTodo, keyPrefix, reg, hover, go }: {
+/** A single Agent is the conversation's child. */
+export function ConversationAgentRow({ session, needsYou, keyPrefix, reg, hover, go }: {
   session: Session;
-  todo?: { id: string; title: string };
   needsYou?: boolean;
-  standaloneTodo?: boolean;
 } & Pick<TreeRowProps, "keyPrefix" | "reg" | "hover" | "go">) {
   const conversations = useStore((s) => s.assistant?.conversations);
   const rpgIcons = useRpgRoleIcons();
   const to = filedSessionRoute(session, session, conversations);
-  const todoRoute: Route | undefined = todo && { name: "todos", id: todo.id, ...(standaloneTodo && { standalone: true }) };
   const key = `${keyPrefix}${sessionRowKey(session.machine_id, session.session_id)}`;
   const ref = useMemo(() => reg(key), [reg, key]);
   const state = needsYou ? "needs_you" : activityOf(session);
   const title = sessionTitle(session);
-  const todoLabel = todo && t("sidebar.open_backing_todo", { title: todo.title });
 
   return (
-    <div className="relative z-10 flex min-w-0 items-center rounded-control text-tree-row hover:bg-hover" ref={ref} onMouseEnter={() => hover(key)}>
+    <div className="relative z-10 flex min-w-0 items-center rounded-control text-label hover:bg-hover" ref={ref} onMouseEnter={() => hover(key)}>
       <a
         data-conversation-agent
         href={href(to)}
@@ -369,25 +365,19 @@ export function ConversationAgentRow({ session, todo, needsYou, standaloneTodo, 
         }}
         onFocus={() => hover(key)}
         onBlur={() => hover(null)}
-        className="sidebar-row flex min-w-0 flex-1 items-center gap-1.5 rounded-control px-2 text-ink [@media(pointer:coarse)]:min-h-11"
+        className="sidebar-row flex min-w-0 flex-1 items-center gap-1.5 rounded-control px-2 text-ink-2 hover:text-ink [@media(pointer:coarse)]:min-h-11"
       >
-        <StatusMark state={state} size="sm" label={false} />
-        {rpgIcons ? <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(session)} size={18} decorative /> : <CodingAgentAvatar session={session} size={16} markSize={15} ring="canvas" decorative />}
+        <span data-conversation-agent-icon className="relative inline-flex size-4.5 shrink-0 items-center justify-center">
+          {rpgIcons ? <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(session)} size={16} decorative /> : <CodingAgentAvatar session={session} size={15} markSize={14} ring="canvas" showEngineBadge={state === "idle"} decorative />}
+          {state !== "idle" && (
+            <span data-conversation-agent-status={state} className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-canvas p-px">
+              <StatusMark state={state} size="sm" label={false} />
+            </span>
+          )}
+        </span>
         <span className="min-w-0 flex-1 truncate">{title}</span>
         <span className={cx("shrink-0 whitespace-nowrap text-submeta", state === "working" ? "text-orange" : state === "needs_you" ? "text-status-needs-ink" : "text-ink-3")}>{stateName(state)}</span>
       </a>
-      {todoRoute && (
-        <a
-          data-conversation-agent-todo
-          href={href(todoRoute)}
-          onClick={go(todoRoute)}
-          aria-label={todoLabel}
-          title={todoLabel}
-          className="flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink [@media(pointer:coarse)]:size-11"
-        >
-          <Icon name="todo" size={12} stroke={2} />
-        </a>
-      )}
     </div>
   );
 }

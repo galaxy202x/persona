@@ -998,7 +998,7 @@ export function TouchReplyBar({ text = "", copy: rawCopy, menuOpen, onMore, ts, 
 
   if (!placements?.live) {
     return (
-      <div data-reply-touch-bar className="mt-1 flex h-6 items-center gap-5">
+      <div data-reply-touch-bar className="mt-1 flex h-6 items-center gap-5 select-none">
         {/* bundled rendering for the registered copy action */}
         <button type="button" aria-label={t("chat-messageactions.copy_reply")} title={t("chat-messageactions.copy")} onClick={copy} className={button}>
           <Icon name="copy" size={14} />
@@ -1123,7 +1123,7 @@ export function TouchReplyBar({ text = "", copy: rawCopy, menuOpen, onMore, ts, 
     }
   };
   return (
-    <div data-reply-touch-bar className="mt-1 flex h-6 items-center gap-5">
+    <div data-reply-touch-bar className="mt-1 flex h-6 items-center gap-5 select-none">
       {placements.pinned.map(renderPinnedTouch)}
       {/* opens overflow for the touch footer */}
       <button type="button" aria-label={t("chat-messageactions.more")} title={t("chat-messageactions.more")}
@@ -1349,7 +1349,7 @@ export function ReplyBar({ text, copy, plain, ts, itemId, isUser, pick, more: ac
       // hidden on touch screens, which have the copy + ⋯ row (MessageActions); the keyboard shows it (:focus-visible,
       // so a click does not keep it after the pointer leaves)
       className={cx(
-        "mt-1.5 hidden h-6 items-center gap-0.5 text-ink-3 [@media(hover:hover)]:flex",
+        "mt-1.5 hidden h-6 items-center gap-0.5 text-ink-3 select-none [@media(hover:hover)]:flex",
         pinned ? "transition-colors group-hover/msg:text-ink-2 has-[:focus-visible]:text-ink-2" : cx("transition-opacity", fade),
       )}
       style={pinned ? undefined : { transitionDuration: `${REPLY_BAR_FADE_MS}ms` }}

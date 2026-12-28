@@ -113,7 +113,7 @@ func metaEntryBytes(path string, typed any) int64 {
 		}
 	case Project:
 		n += int64(len(v.Slug) + len(v.Name) + len(v.Kind) + len(v.Status) + len(v.MergedInto) +
-			len(v.Goal) + len(v.MyRole) + len(v.Note) + len(v.OneLine) + len(v.Pinned) + len(v.Mode) + len(v.SummaryOrigin))
+			len(v.Goal) + len(v.MyRole) + len(v.Note) + len(v.OneLine) + len(v.Pinned) + len(v.Mode) + len(v.SummaryPolicy) + len(v.SummaryOrigin))
 		addStrings(v.Aliases)
 		addStrings(v.People)
 		addStrings(v.Chats)
@@ -327,6 +327,10 @@ func (m *metaCache) put(p string, st metaStamp, out any) {
 		v = cloneValue(reflect.ValueOf(out).Elem())
 	}
 	size := metaEntryBytes(p, typed)
+	if _, checkpoint := out.(*HistoryState); checkpoint {
+		// Include decoded anchor windows and position maps in the shared byte budget.
+		size += 2 * st.size
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Invalidate the old stamp but keep its reservation for the replacement.

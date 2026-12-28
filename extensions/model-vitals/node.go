@@ -137,9 +137,18 @@ func (w *nodeWorker) sync(p nodeSyncParams) (*Snapshot, error) {
 func (w *nodeWorker) snapshot(p nodeSyncParams) (*Snapshot, error) {
 	w.mu.Lock()
 	if w.lastSnap != nil {
-		cp := *w.lastSnap
-		w.mu.Unlock()
-		return &cp, nil
+		tz := w.tz
+		if p.Timezone != "" {
+			tz = p.Timezone
+		}
+		now := w.now()
+		wantLoc, wantZone := resolveLocationAt(tz, now)
+		wantToday := now.In(wantLoc).Format("2006-01-02")
+		if w.lastSnap.Zone == wantZone && w.lastSnap.Today == wantToday {
+			cp := *w.lastSnap
+			w.mu.Unlock()
+			return &cp, nil
+		}
 	}
 	w.mu.Unlock()
 	return w.sync(p)

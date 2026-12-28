@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 func TestManagerStatusUpdatesOnlyItsRosterEntry(t *testing.T) {
@@ -72,7 +73,7 @@ func TestManagerStatusUpdatesOnlyItsRosterEntry(t *testing.T) {
 	checkRoster := func(wantDefault string, features []string, feedTail, pendingRestart bool) {
 		t.Helper()
 		var roster struct {
-			Managers []managerInfo `json:"managers"`
+			Managers []federation.ManagerInfo `json:"managers"`
 		}
 		if code := managersDo(t, h, srv, http.MethodGet, "/api/v1/managers", nil, &roster); code != http.StatusOK {
 			t.Fatalf("roster HTTP %d", code)

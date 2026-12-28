@@ -903,3 +903,91 @@ describe("older-hub chat opened before the list brings its row (#2450)", () => {
     }
   });
 });
+
+describe("chat switching and paced timer cleanup", () => {
+  it("does not bleed missing/error detail from a previous chat onto a newly selected live chat", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    reset();
+    Object.assign(getState(), { conn: "online", features: [SESSIONS_LOOKUP_FEATURE] });
+    const liveRow: Session = { ...row("Live chat B"), session_id: "live-b", status: "working", state: "working" };
+    upsertSession(liveRow);
+
+    const pendingB = deferred<ReturnType<typeof page>>();
+    vi.mocked(api)
+      .mockResolvedValueOnce(page([]))
+      .mockRejectedValueOnce(new ApiError(404, "Not found", {}))
+      .mockReturnValueOnce(pendingB.promise);
+
+    const renders: Array<{ sid: string; session: Session | undefined; detail: DetailState }> = [];
+    const Probe = ({ sid, online }: { sid: string; online?: boolean }) => {
+      const current = useRuntimeSession("demo", sid, online ?? true);
+      renders.push({ sid, session: current.session, detail: current.detail });
+      return null;
+    };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(Probe, { sid: "missing-a" })));
+      await act(tick);
+      expect(renders.at(-1)?.detail).toMatchObject({ missing: true, error: t("runtime-session.missing") });
+
+      // Switch to live chat B while its lookup is still pending (or disabled/offline):
+      // chat B must never inherit chat A's missing/unavailable state even on the first render.
+      renders.length = 0;
+      await act(async () => root.render(createElement(Probe, { sid: "live-b", online: false })));
+      expect(renders[0]?.detail.missing).toBe(false);
+      expect(renders[0]?.detail.error).toBe("");
+      expect(renders[0]?.session).toEqual(liveRow);
+      expect(renders[0]?.session?.read_only_reason).toBeUndefined();
+
+      renders.length = 0;
+      await act(async () => root.render(createElement(Probe, { sid: "live-b", online: true })));
+      expect(renders[0]?.detail.missing).toBe(false);
+      expect(renders[0]?.session).toEqual(liveRow);
+
+      pendingB.resolve(page([liveRow]));
+      await act(tick);
+      expect(renders.at(-1)?.detail).toMatchObject({ loading: false, missing: false, error: "", ready: true });
+    } finally {
+      act(() => root.unmount());
+      vi.mocked(api).mockReset();
+      reset();
+    }
+  });
+
+  it("cancels pending paced hint timers on stop() and ignores later hint/back calls", async () => {
+    vi.useFakeTimers();
+    const setSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const model = loader();
+      // First hint after a quiet period runs immediately and sets hintedAt.
+      model.hint();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api).toHaveBeenCalledTimes(1);
+
+      // Second hint inside DETAIL_HINT_MS arms a paced timer.
+      setSpy.mockClear();
+      model.hint();
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(setSpy).toHaveBeenCalledTimes(1);
+      const pacedTimer = setSpy.mock.results[0]?.value;
+
+      clearSpy.mockClear();
+      model.stop();
+      expect(clearSpy).toHaveBeenCalledWith(pacedTimer);
+
+      // Calling hint()/back() after stop() must not schedule any new timer.
+      setSpy.mockClear();
+      model.hint();
+      model.back();
+      expect(setSpy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api).toHaveBeenCalledTimes(1);
+    } finally {
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});

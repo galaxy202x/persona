@@ -47,11 +47,35 @@ type CorrectionEvent struct {
 	At       string         `json:"at"` // RFC3339 or YYYY-MM-DD; ordering is append order in the file
 	Type     CorrectionType `json:"type"`
 	Slot     string         `json:"slot"`
-	ValueFP  string         `json:"value_fp,omitempty"`  // Fingerprint(Slot, oldValue)
+	ValueFP  string         `json:"value_fp,omitempty"`  // Fingerprint(Slot, primary oldValue)
+	ValueFPs []string       `json:"value_fps,omitempty"` // full set of superseded old ValueFPs when multiple incumbents conflict
 	NewValue string         `json:"new_value,omitempty"` // for correct
 	Quote    string         `json:"quote,omitempty"`     // ≤120 runes short quote
 	Ref      CorrectionRef  `json:"ref"`
 	By       CorrectionBy   `json:"by"`
+}
+
+// AllValueFPs returns all unique non-empty value fingerprints targeted by ev,
+// preserving the legacy single ValueFP first for backwards compatibility.
+func (ev CorrectionEvent) AllValueFPs() []string {
+	var out []string
+	add := func(fp string) {
+		fp = strings.TrimSpace(fp)
+		if fp == "" {
+			return
+		}
+		for _, prev := range out {
+			if prev == fp {
+				return
+			}
+		}
+		out = append(out, fp)
+	}
+	add(ev.ValueFP)
+	for _, fp := range ev.ValueFPs {
+		add(fp)
+	}
+	return out
 }
 
 // MaxCorrectionQuoteRunes is the locked short-quote limit.

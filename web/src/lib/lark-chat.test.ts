@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { docOutline, readSummary, type Get } from "../views/link/feishu-doc";
+import { setPairedToken, setToken } from "./api";
 import type { LarkMessage } from "./inbox";
 import {
-  cardButtons, cardIconName, chatImages, chatMembers, draftKey, duration, fileSize, loadDraft, pressCardAction, profileRows, quickBar, readMark,
+  cardButtons, cardIconName, chatImages, chatMembers, draftKey, duration, emojiCatalog, fileSize, loadDraft, pressCardAction, profileRows, quickBar, quickReactions, readMark,
   mergeAround, ReadReceipts, readStates, saveDraft, toggledReactions, withEveryone,
 } from "./lark-chat";
 
@@ -81,6 +82,90 @@ describe("hub 请求", () => {
     expect(f.mock.calls[1][0]).toBe(`/api/v1/lark/conversations/f2/members?q=${encodeURIComponent("汤")}&limit=30`);
     expect(await readStates("f2", ["m1"])).toEqual([{ message_id: "m1", read_count: 1, unread_count: 2 }]);
     expect(JSON.parse(f.mock.calls[2][1].body)).toEqual({ message_ids: ["m1"] });
+  });
+
+  it("clears emojiCatalog and quickReactions caches on credential switch and re-pair", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    let round = 0;
+    const fetcher = vi.fn(async (url: string) => {
+      round++;
+      const body = url.includes("/lark/emojis")
+        ? { emojis: { [`E${round}`]: { label: `emoji-${round}` } }, groups: [] }
+        : { keys: [`KEY_${round}`] };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body), headers: new Headers() };
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    setToken("token-account-a");
+    const catA = await emojiCatalog("mgr-1");
+    const quickA = await quickReactions("mgr-1");
+    // Same credential reuses cached promises.
+    expect(await emojiCatalog("mgr-1")).toEqual(catA);
+    expect(await quickReactions("mgr-1")).toEqual(quickA);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // Switching to another account invalidates both caches.
+    setToken("token-account-b");
+    const catB = await emojiCatalog("mgr-1");
+    const quickB = await quickReactions("mgr-1");
+    expect(catB).not.toEqual(catA);
+    expect(quickB).not.toEqual(quickA);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    // Re-pairing with the same token still starts a fresh credential owner.
+    setPairedToken("token-account-b");
+    const catRePaired = await emojiCatalog("mgr-1");
+    expect(catRePaired).not.toEqual(catB);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+
+    setToken("");
+  });
+
+  it("does not let a stale failed emojiCatalog request evict a newer credential's cache entry", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    let rejectFirst!: (err: unknown) => void;
+    let calls = 0;
+    const fetcher = vi.fn(() => {
+      calls++;
+      if (calls === 1) {
+        return new Promise((_, reject) => { rejectFirst = reject; });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ emojis: { FRESH: { label: "fresh" } }, groups: [] }),
+        headers: new Headers(),
+      });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    setToken("token-old");
+    const stale = emojiCatalog("mgr-evict");
+    // Switch credential before the first request rejects.
+    setToken("token-new");
+    const freshPromise = emojiCatalog("mgr-evict");
+    expect(freshPromise).not.toBe(stale);
+    const fresh = await freshPromise;
+    expect(fresh.emojis.FRESH?.label).toBe("fresh");
+
+    rejectFirst(new Error("401 unauthorized"));
+    await expect(stale).rejects.toThrow();
+
+    // The newer credential's entry must remain cached instead of triggering a second fetch.
+    expect(await emojiCatalog("mgr-evict")).toEqual(fresh);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    setToken("");
   });
 });
 

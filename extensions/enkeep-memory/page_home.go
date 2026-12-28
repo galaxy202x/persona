@@ -23,8 +23,8 @@ import (
 // overview card. It is the union of the four high-leverage kinds and high-risk proposals,
 // so a proposal is counted once even when both hold. Later (shelved) proposals never join.
 // It is the Priority group of the shared review classification.
-func proposalPriority(st *store.State) []*store.Proposal {
-	return reviewGroupsClassify(st).Priority
+func (a *app) proposalPriority(st *store.State) []*store.Proposal {
+	return a.reviewGroupsClassify(st).Priority
 }
 
 // lastDailyDay skips previews and unfinished runs, as Curator.Publish does.
@@ -97,7 +97,7 @@ func (a *app) homeEntryGrid(t tr, st *store.State) wire.Component {
 		portraitBadge.Text = fmt.Sprint(portraitPending)
 	}
 
-	hard, active, _, _, promoteDue := ledgerCounts(a.ledgerSnapshot())
+	hard, active, _, _, promoteDue := ledgerCounts(a.reviewLedger())
 	ruleSub := t.s("查看和修改助手应遵守的要求", "Review and change what the assistant should follow")
 	ruleValue := ""
 	if hard+active > 0 {
@@ -126,7 +126,7 @@ func (a *app) homeEntryGrid(t tr, st *store.State) wire.Component {
 // prioritySection is the single "review first" reminder. It disappears when there is
 // nothing high-impact, so a quiet state does not manufacture an alert.
 func (a *app) prioritySection(t tr, st *store.State) wire.Section {
-	n := len(proposalPriority(st))
+	n := len(a.proposalPriority(st))
 	if n == 0 {
 		return wire.Section{}
 	}
@@ -208,7 +208,7 @@ func (a *app) homeSections(ctx context.Context, t tr, st *store.State) []wire.Se
 // sections and twelve components, so the whole card stays at one header plus one stat grid
 // and an optional open entry.
 func (a *app) todayCard(t tr, st *store.State, version int) *wire.View {
-	priority := len(proposalPriority(st))
+	priority := len(a.proposalPriority(st))
 	updated := a.lastUpdatedDay(st)
 	if updated == "" {
 		updated = t.s("还没运行", "not run yet")

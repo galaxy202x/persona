@@ -3,7 +3,11 @@ package program
 import "context"
 
 func (s *Service) GetMessage(ctx context.Context, account string, uid uint32, box string) (*MailMessage, error) {
-	out, err := s.imap().GetMessage(ctx, account, uid, box, 0)
+	return s.GetMessageWithValidity(ctx, account, uid, box, 0)
+}
+
+func (s *Service) GetMessageWithValidity(ctx context.Context, account string, uid uint32, box string, validity uint32) (*MailMessage, error) {
+	out, err := s.imap().GetMessage(ctx, account, uid, box, validity)
 	return out, hostError(err)
 }
 

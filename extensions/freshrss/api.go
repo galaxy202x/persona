@@ -63,15 +63,24 @@ func (c *client) login(ctx context.Context) (string, bool, error) {
 	req.Header.Set("Accept", "text/plain")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return "", false, fmt.Errorf("%w: %s", errUnavailable, c.redactWithAuth(err.Error(), ""))
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
+		return "", false, c.transportErr(ctx, err, "")
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 8192))
 	if err != nil {
-		return "", false, errUnavailable
+		return "", false, c.transportErr(ctx, err, "")
 	}
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 		return "", false, errToken
+	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		return "", false, errRateLimited
+	}
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return "", false, errRedirect
 	}
 	if res.StatusCode != http.StatusOK {
 		return "", false, fmt.Errorf("FreshRSS login returned HTTP %d", res.StatusCode)
@@ -171,7 +180,10 @@ func (c *client) doBytesWithAuth(ctx context.Context, auth, method, path string,
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %s", errUnavailable, c.redact(err.Error()))
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
+		return nil, 0, c.transportErr(ctx, err, auth)
 	}
 	defer res.Body.Close()
 	data, err := ext.ReadBounded(res.Body, maxResponseBody)
@@ -179,10 +191,7 @@ func (c *client) doBytesWithAuth(ctx context.Context, auth, method, path string,
 		return nil, 0, errors.New("FreshRSS returned an oversized response")
 	}
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, 0, fmt.Errorf("%w: %w", errUnavailable, ctxErr)
-		}
-		return nil, 0, errUnavailable
+		return nil, 0, c.transportErr(ctx, err, auth)
 	}
 	return data, res.StatusCode, nil
 }
@@ -261,6 +270,16 @@ func (c *client) redact(text string) string {
 	auth := c.auth
 	c.mu.Unlock()
 	return c.redactWithAuth(text, auth)
+}
+
+func (c *client) transportErr(ctx context.Context, err error, auth string) error {
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
+	}
+	return fmt.Errorf("%w: %s", errUnavailable, c.redactWithAuth(err.Error(), auth))
 }
 
 func (c *client) redactWithAuth(text, auth string) string {

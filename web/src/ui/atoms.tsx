@@ -1118,53 +1118,55 @@ function MenuPanel({
         )}
         {loadError && <div role="alert" className="relative z-10 px-2 py-1.5 text-[12px] break-words whitespace-pre-wrap text-red">{loadError}</div>}
         {!loading && !loadError && depth > 0 && items.length === 0 && <div className="relative z-10 flex h-8 items-center px-2 text-[12.5px] text-ink-3 pointer-coarse:min-h-11">{t("ui-atoms.menu_empty")}</div>}
-        {items.map((it, i) => [
-          it.divider && i > 0 && <div key={`${it.key}-sep`} role="separator" className="mx-1 my-1 h-px bg-line" />,
-          it.heading ? (
-            <div
-              key={it.key}
-              ref={(el) => {
-                els.current[i] = el;
-              }}
-              role="presentation"
-              className="relative z-10 px-2 pt-1.5 pb-1 text-[10.5px] font-medium tracking-[0.06em] text-ink-3 uppercase"
-            >
-              {it.label}
-            </div>
-          ) : it.note ? (
-            <NoteRow
-              key={it.key}
-              item={it}
-              refCb={(el) => {
-                els.current[i] = el;
-              }}
-            />
-          ) : renaming === it.key && it.rename ? (
-            <RenameRow
-              key={it.key}
-              item={it}
-              busy={busy === it.key}
-              onCommit={(name) => onRename(it, name)}
-              onCancel={onCancelRename}
-              refCb={(el) => {
-                els.current[i] = el;
-              }}
-            />
-          ) : (
-            <MenuRow
-              embedded={Boolean(embedded)}
-              key={it.key}
-              item={it}
-              asking={confirming === it.key}
-              working={busy === it.key}
-              refCb={(el) => {
-                els.current[i] = el;
-              }}
-              onHover={() => !it.disabled && onHover(i)}
-              onChoose={() => onChoose(i)}
-            />
-          ),
-        ])}
+        {items.map((it, i) => {
+          const heading = it.section ?? (it.heading ? it : undefined);
+          return [
+            it.divider && i > 0 && <div key={`${it.key}-sep`} role="separator" className="mx-1 my-1 h-px bg-line" />,
+            heading && (
+              <div
+                key={`${it.key}-heading`}
+                ref={it.heading ? (el) => { els.current[i] = el; } : undefined}
+                role="presentation"
+                className={cx("relative z-10 px-2 pt-1.5 pb-1 text-[10.5px] font-medium text-ink-3", heading.lead ? "flex items-center gap-1.5" : "tracking-[0.06em] uppercase")}
+              >
+                {heading.lead}{heading.label}
+              </div>
+            ),
+            it.heading ? null : it.note ? (
+              <NoteRow
+                key={it.key}
+                item={it}
+                refCb={(el) => {
+                  els.current[i] = el;
+                }}
+              />
+            ) : renaming === it.key && it.rename ? (
+              <RenameRow
+                key={it.key}
+                item={it}
+                busy={busy === it.key}
+                onCommit={(name) => onRename(it, name)}
+                onCancel={onCancelRename}
+                refCb={(el) => {
+                  els.current[i] = el;
+                }}
+              />
+            ) : (
+              <MenuRow
+                embedded={Boolean(embedded)}
+                key={it.key}
+                item={it}
+                asking={confirming === it.key}
+                working={busy === it.key}
+                refCb={(el) => {
+                  els.current[i] = el;
+                }}
+                onHover={() => !it.disabled && onHover(i)}
+                onChoose={() => onChoose(i)}
+              />
+            ),
+          ];
+        })}
       </div>
       {failure && (
         <div role="alert" className="mx-1 mt-1 max-h-28 overflow-y-auto border-t border-line px-1 pt-1.5 pb-1 text-submeta break-words whitespace-pre-wrap text-red">

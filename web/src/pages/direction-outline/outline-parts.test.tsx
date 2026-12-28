@@ -213,3 +213,361 @@ describe("outline routes", () => {
     expect(navigateMock).toHaveBeenLastCalledWith(expect.objectContaining({ sid: "main-1" }));
   });
 });
+
+describe("AddToOutline and OutlineRules concurrency fencing", () => {
+  it("preserves added anchors when an earlier loadAnchors list resolves late and deduplicates Add submits", async () => {
+    let resolveList!: (a: ReturnType<typeof parseOutlineAnswer>) => void;
+    let resolveAdd!: () => void;
+    const c = client({
+      list: vi.fn(() => new Promise<ReturnType<typeof parseOutlineAnswer>>((resolve) => { resolveList = resolve; })),
+      add: vi.fn(() => new Promise<never>((resolve) => { resolveAdd = () => resolve({} as never); })),
+    });
+
+    await render(<MessageOutlineAction conversation="dir-1" anchor="item-9" text="Investigate latency" client={c} />);
+    expect(c.list).toHaveBeenCalledTimes(1);
+    await press(button("Add to outline"));
+
+    // Rapid synchronous double-submit before React disables the Add button.
+    const addBtn = button("Add");
+    await act(async () => {
+      addBtn.click();
+      addBtn.click();
+    });
+    expect(c.add).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolveAdd(); });
+    expect(host.querySelector('[data-outline-message="in"]')).not.toBeNull();
+
+    // Earlier list (from before the add) now resolves empty; must not wipe item-9 from the cache.
+    await act(async () => { resolveList(parseOutlineAnswer({ sections: [] })); });
+    expect(host.querySelector('[data-outline-message="in"]')).not.toBeNull();
+  });
+
+  it("does not invoke onDone when AddToOutlineForm unmounts before add settles", async () => {
+    let resolveAdd!: () => void;
+    const done = vi.fn();
+    const c = client({
+      add: vi.fn(() => new Promise<never>((resolve) => { resolveAdd = () => resolve({} as never); })),
+    });
+    await render(<AddToOutlineForm direction="dir-1" conversation="dir-1" anchor="item-1" text="T" onDone={done} client={c} />);
+    await press(button("Add"));
+    act(() => root.unmount());
+    await act(async () => { resolveAdd(); });
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates rapid OutlineRules Save/Reset clicks while keeping scope switches unblocked", async () => {
+    let resolvePut!: () => void;
+    const c = client({
+      prompt: vi.fn(async (scope: string) => config({ scope, customInstructions: `rules-${scope}`, inherited: false })),
+      putPrompt: vi.fn((scope: string, text: string) => new Promise<OutlinePromptConfig>((resolve) => {
+        resolvePut = () => resolve(config({ scope, customInstructions: text, inherited: false }));
+      })),
+    });
+    await render(<OutlineRules client={c} direction="dir-1" directions={[{ id: "dir-2", label: "Dir 2" }]} onDone={() => {}} />);
+
+    const saveBtn = button("Save");
+    const resetBtn = button("Restore default");
+    await act(async () => {
+      saveBtn.click();
+      saveBtn.click();
+      resetBtn.click();
+    });
+    expect(c.putPrompt).toHaveBeenCalledTimes(1);
+    expect(c.resetPrompt).not.toHaveBeenCalled();
+
+    await act(async () => { resolvePut(); });
+    expect(host.textContent).toContain("Saved");
+  });
+
+  it("preserves monotonic anchor cache and rules-write fencing across bounded seeded interleavings", async () => {
+    const { runMbtAsync } = await import("../../test/mbt-engine");
+
+    type Deferred<T = unknown> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void };
+    const mkDeferred = <T = unknown>(): Deferred<T> => {
+      let resolve!: (v: T) => void;
+      let reject!: (e: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+
+    type PendingOp =
+      | { id: number; kind: "list"; dir: string; deferred: Deferred<ReturnType<typeof parseOutlineAnswer>> }
+      | { id: number; kind: "add"; anchor: string; mountedAtStart: boolean; deferred: Deferred<never> }
+      | { id: number; kind: "prompt"; seq: number; scope: string; deferred: Deferred<OutlinePromptConfig> }
+      | { id: number; kind: "put"; seq: number; scope: string; text: string; deferred: Deferred<OutlinePromptConfig> };
+
+    type Action =
+      | { kind: "open_add" }
+      | { kind: "click_add" }
+      | { kind: "switch_rules_scope"; scope: "global" | "dir-1" }
+      | { kind: "click_rules_save"; text: string }
+      | { kind: "settle"; id: number; outcome: "ok" | "error" | "not_found" };
+
+    interface ModelState {
+      anchorInOutline: boolean;
+      formOpen: boolean;
+      addInFlight: boolean;
+      rulesScope: "global" | "dir-1";
+      rulesSeq: number;
+      rulesConfigReady: boolean;
+      rulesSaving: boolean;
+      rulesDraft: string;
+      nextId: number;
+      pending: PendingOp[];
+    }
+
+    const cov = {
+      staleListAfterAddKeptAnchor: 0,
+      duplicateAddSuppressed: 0,
+      duplicateRulesSaveSuppressed: 0,
+      staleRulesReadDropped: 0,
+      staleRulesWriteDropped: 0,
+      staleError404Dropped: 0,
+      addFailedRetryable: 0,
+    };
+
+    const runSeed = async (seed: number, steps: number) => {
+      const rawLists: Array<{ dir: string; deferred: Deferred<ReturnType<typeof parseOutlineAnswer>> }> = [];
+      const rawAdds: Array<{ anchor: string; deferred: Deferred<never> }> = [];
+      const rawPrompts: Array<{ scope: string; deferred: Deferred<OutlinePromptConfig> }> = [];
+      const rawPuts: Array<{ scope: string; text: string; deferred: Deferred<OutlinePromptConfig> }> = [];
+
+      const c = client({
+        list: vi.fn((q: { direction?: string }) => {
+          const d = mkDeferred<ReturnType<typeof parseOutlineAnswer>>();
+          rawLists.push({ dir: q.direction ?? "", deferred: d });
+          return d.promise;
+        }),
+        add: vi.fn((req: { sourceMessageAnchor?: string }) => {
+          const d = mkDeferred<never>();
+          rawAdds.push({ anchor: req.sourceMessageAnchor ?? "", deferred: d });
+          return d.promise;
+        }),
+        prompt: vi.fn((scope: string) => {
+          const d = mkDeferred<OutlinePromptConfig>();
+          rawPrompts.push({ scope, deferred: d });
+          return d.promise;
+        }),
+        putPrompt: vi.fn((scope: string, text: string) => {
+          const d = mkDeferred<OutlinePromptConfig>();
+          rawPuts.push({ scope, text, deferred: d });
+          return d.promise;
+        }),
+      });
+
+      const model: import("../../test/mbt-engine").AsyncMbtModel<ModelState, Action, {
+        inOutline: boolean;
+        extraAdds: number;
+        extraPuts: number;
+        rulesTextarea: string;
+      }> = {
+        name: "outline-add-rules-fencing",
+        async initial() {
+          act(() => root.unmount());
+          resetOutlineAnchorsForTest();
+          rawLists.length = 0;
+          rawAdds.length = 0;
+          rawPrompts.length = 0;
+          rawPuts.length = 0;
+          root = createRoot(host);
+          await render(
+            <div>
+              <MessageOutlineAction conversation="dir-1" anchor="anchor-1" text="Check memory" client={c} />
+              <OutlineRules client={c} direction="dir-1" onDone={() => {}} />
+            </div>,
+          );
+          const firstList = rawLists.shift()!;
+          const firstPrompt = rawPrompts.shift()!;
+          return {
+            anchorInOutline: false,
+            formOpen: false,
+            addInFlight: false,
+            rulesScope: "dir-1",
+            rulesSeq: 1,
+            rulesConfigReady: false,
+            rulesSaving: false,
+            rulesDraft: "",
+            nextId: 3,
+            pending: [
+              { id: 1, kind: "list", dir: firstList.dir, deferred: firstList.deferred },
+              { id: 2, kind: "prompt", seq: 1, scope: firstPrompt.scope, deferred: firstPrompt.deferred },
+            ],
+          };
+        },
+        actions(s, rng) {
+          const list: Action[] = [];
+          if (!s.anchorInOutline && !s.formOpen) list.push({ kind: "open_add" }, { kind: "open_add" });
+          if (s.formOpen) {
+            list.push({ kind: "click_add" });
+            if (s.addInFlight) list.push({ kind: "click_add" });
+          }
+          list.push({ kind: "switch_rules_scope", scope: s.rulesScope === "dir-1" ? "global" : "dir-1" });
+          if (s.rulesConfigReady) {
+            list.push({ kind: "click_rules_save", text: `rule-${s.nextId}` });
+            if (s.rulesSaving) list.push({ kind: "click_rules_save", text: `dup-${s.nextId}` });
+          }
+          for (const op of s.pending) {
+            list.push({ kind: "settle", id: op.id, outcome: rng.pick(["ok", "ok", "error", "not_found"] as const) });
+          }
+          return list;
+        },
+        async step(prev, action) {
+          const s: ModelState = {
+            ...prev,
+            pending: [...prev.pending],
+          };
+
+          if (action.kind === "open_add" && !s.anchorInOutline && !s.formOpen) {
+            await press(button("Add to outline"));
+            s.formOpen = true;
+          } else if (action.kind === "click_add" && s.formOpen) {
+            const addBtn = button("Add");
+            if (s.addInFlight) {
+              cov.duplicateAddSuppressed++;
+              await act(async () => {
+                // Simulate rapid double-submit even before disabled attribute propagates.
+                addBtn.disabled = false;
+                addBtn.click();
+              });
+            } else {
+              s.addInFlight = true;
+              await act(async () => { addBtn.click(); });
+              const raw = rawAdds.shift();
+              if (!raw) throw new Error("expected client.add call");
+              s.pending.push({ id: s.nextId++, kind: "add", anchor: raw.anchor, mountedAtStart: true, deferred: raw.deferred });
+            }
+          } else if (action.kind === "switch_rules_scope") {
+            const select = host.querySelector<HTMLSelectElement>("[data-outline-rules] select")!;
+            s.rulesScope = action.scope;
+            s.rulesSeq++;
+            s.rulesConfigReady = false;
+            s.rulesSaving = false;
+            await act(async () => {
+              select.disabled = false;
+              select.value = action.scope;
+              select.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+            const raw = rawPrompts.shift();
+            if (!raw || raw.scope !== action.scope) throw new Error(`expected prompt read for ${action.scope}`);
+            s.pending.push({ id: s.nextId++, kind: "prompt", seq: s.rulesSeq, scope: action.scope, deferred: raw.deferred });
+          } else if (action.kind === "click_rules_save" && s.rulesConfigReady) {
+            const ta = host.querySelector<HTMLTextAreaElement>("[data-outline-rules] textarea")!;
+            const saveBtn = button("Save");
+            if (s.rulesSaving) {
+              cov.duplicateRulesSaveSuppressed++;
+              await act(async () => {
+                saveBtn.disabled = false;
+                saveBtn.click();
+              });
+            } else {
+              await type(ta, action.text);
+              s.rulesDraft = action.text;
+              s.rulesSeq++;
+              s.rulesSaving = true;
+              await act(async () => { saveBtn.click(); });
+              const raw = rawPuts.shift();
+              if (!raw) throw new Error("expected putPrompt call");
+              s.pending.push({ id: s.nextId++, kind: "put", seq: s.rulesSeq, scope: s.rulesScope, text: action.text, deferred: raw.deferred });
+            }
+          } else if (action.kind === "settle") {
+            const idx = s.pending.findIndex((p) => p.id === action.id);
+            const op = s.pending.splice(idx, 1)[0]!;
+            if (op.kind === "list") {
+              if (action.outcome === "ok") {
+                if (s.anchorInOutline) cov.staleListAfterAddKeptAnchor++;
+                await act(async () => { op.deferred.resolve(parseOutlineAnswer({ sections: [] })); });
+              } else {
+                await act(async () => { op.deferred.reject(new Error(action.outcome)); });
+              }
+            } else if (op.kind === "add") {
+              s.addInFlight = false;
+              if (action.outcome === "ok") {
+                await act(async () => { op.deferred.resolve({} as never); });
+                s.anchorInOutline = true;
+                s.formOpen = false;
+              } else {
+                cov.addFailedRetryable++;
+                await act(async () => { op.deferred.reject(new Error(action.outcome)); });
+              }
+            } else if (op.kind === "prompt") {
+              const live = op.seq === s.rulesSeq;
+              if (!live) {
+                cov.staleRulesReadDropped++;
+                if (action.outcome === "not_found") cov.staleError404Dropped++;
+              }
+              if (action.outcome === "ok") {
+                const text = `loaded-${op.scope}-${op.id}`;
+                await act(async () => { op.deferred.resolve(config({ scope: op.scope, customInstructions: text, inherited: false })); });
+                if (live) {
+                  s.rulesConfigReady = true;
+                  s.rulesDraft = text;
+                }
+              } else {
+                await act(async () => { op.deferred.reject(new Error(action.outcome)); });
+              }
+            } else if (op.kind === "put") {
+              const live = op.seq === s.rulesSeq;
+              if (!live) {
+                cov.staleRulesWriteDropped++;
+                if (action.outcome === "not_found") cov.staleError404Dropped++;
+              }
+              if (action.outcome === "ok") {
+                await act(async () => { op.deferred.resolve(config({ scope: op.scope, customInstructions: op.text, inherited: false })); });
+                if (live) {
+                  s.rulesSaving = false;
+                  s.rulesDraft = op.text;
+                }
+              } else {
+                await act(async () => { op.deferred.reject(new Error(action.outcome)); });
+                if (live) s.rulesSaving = false;
+              }
+            }
+          }
+
+          const inOutline = host.querySelector('[data-outline-message="in"]') !== null;
+          const ta = host.querySelector<HTMLTextAreaElement>("[data-outline-rules] textarea");
+          return {
+            state: s,
+            observed: {
+              inOutline,
+              extraAdds: rawAdds.length,
+              extraPuts: rawPuts.length,
+              rulesTextarea: ta?.value ?? "",
+            },
+          };
+        },
+        invariants({ stateAfter, observed }) {
+          const errs: string[] = [];
+          if (observed.extraAdds !== 0) errs.push(`duplicate client.add calls: ${observed.extraAdds}`);
+          if (observed.extraPuts !== 0) errs.push(`duplicate client.putPrompt calls: ${observed.extraPuts}`);
+          if (observed.inOutline !== stateAfter.anchorInOutline) {
+            errs.push(`inOutline ${observed.inOutline} != expected ${stateAfter.anchorInOutline}`);
+          }
+          if (stateAfter.rulesConfigReady && observed.rulesTextarea !== stateAfter.rulesDraft) {
+            errs.push(`rulesTextarea ${JSON.stringify(observed.rulesTextarea)} != expected ${JSON.stringify(stateAfter.rulesDraft)}`);
+          }
+          return errs;
+        },
+      };
+
+      return runMbtAsync(model, seed, { steps });
+    };
+
+    for (let seed = 7001; seed <= 7050; seed++) {
+      const res = await runSeed(seed, 35);
+      if (!res.ok) {
+        const trace = res.steps.map((st) => `${st.index}: ${JSON.stringify(st.action)}`).join("\n");
+        expect.fail(`seed ${seed} failed at step ${res.violation?.stepIndex}: ${res.violation?.message}\n${trace}`);
+      }
+    }
+
+    expect(cov.staleListAfterAddKeptAnchor).toBeGreaterThan(0);
+    expect(cov.duplicateAddSuppressed).toBeGreaterThan(0);
+    expect(cov.duplicateRulesSaveSuppressed).toBeGreaterThan(0);
+    expect(cov.staleRulesReadDropped).toBeGreaterThan(0);
+    expect(cov.staleRulesWriteDropped).toBeGreaterThan(0);
+    expect(cov.staleError404Dropped).toBeGreaterThan(0);
+    expect(cov.addFailedRetryable).toBeGreaterThan(0);
+  });
+});

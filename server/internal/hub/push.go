@@ -139,7 +139,7 @@ type Pusher struct {
 	sentMirrorMu   sync.Mutex
 	gradingWriting bool // the one saver goroutine is running
 
-	// gradingSwitch owns the user's hub.ln_mode state group: cached value, TTL
+	// gradingSwitch owns the owner's push grading switch: cached value, TTL
 	// refresh, stale-read generation and serialized writes. gradingEffective is
 	// the versioned base/layer snapshot cache that a successful switch write
 	// invalidates through the same app Cache pointer.

@@ -56,16 +56,13 @@ describe("a page switched off and on again", () => {
 
   it("keeps its place through a drag and a move to More while it is off, and its own choice of More", () => {
     setPageOrder(["home", "health", "inbox", "todos", "routines", "kb", "settings"]);
-    // Health is switched off and kept under More (its module page only stays eligible via this explicit choice); the
-    // everyday built-ins default to the list (#45073), so put them away explicitly to exercise More.
-    setPageShown("health", false);
-    for (const k of ["home", "inbox", "todos", "routines", "kb", "settings"]) setPageShown(k, false);
+    setPageShown("health", false); // under More
     placePage(shown(without("health")), "kb", { near: "home" }); // Knowledge dragged above Overview
     placePage(shown(without("health")), "routines", { group: null }); // Scheduled tasks under More
     expect(getSidebarPrefs().order).toEqual(["kb", "health", "home", "inbox", "todos", "routines", "settings"]);
     const back = arrangePages(DEFAULT_WITH_HEALTH.map((k) => ({ k })), getSidebarPrefs());
     expect(back.keys).toEqual(["kb", "health", "home", "inbox", "todos", "routines", "settings"]);
-    // the explicit choices put every page (including the switched-off Health) under More
+    // All built-in pages wait under More until explicitly shown (TOP_PAGES is empty since #44362)
     expect(back.more.map((p) => p.k)).toEqual(["kb", "health", "home", "inbox", "todos", "routines", "settings"]);
   });
 

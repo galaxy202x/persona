@@ -27,7 +27,7 @@ func retryFixture(t *testing.T, ids ...string) *historyTest {
 }
 
 func retryStatus(ht *historyTest) string {
-	tools := ht.driver
+	tools := ht.driver.control
 	return tools.historyStatusText(context.Background(), testLanguage{}, ht.e, ht.cfg, testSource)
 }
 
@@ -309,7 +309,7 @@ func TestHistoryMissingTopicMetadataWaitsForRequeue(t *testing.T) {
 				}
 				return history.HistoryPage{}, nil, false
 			}
-			if _, err := ht.driver.Call(context.Background(), "kb_history_resume",
+			if _, err := ht.driver.control.Call(context.Background(), "kb_history_resume",
 				[]byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
 				t.Fatal(err)
 			}
@@ -356,7 +356,7 @@ func TestHistoryErrorIsNotCompletion(t *testing.T) {
 	ht.run()
 	ht.src.info.History = true
 	// A scheduler restart drops the in-memory cache.
-	ht.d = NewDriver(testHost{ht.src, ht}, "restart").newRun(ht.data)
+	ht.d = testDriver(testHost{ht.src, ht}, "restart").newRun(ht.data)
 	ht.run()
 	ss := readStatus(ht.data)[testSource]
 	if len(ht.notices) != 1 {

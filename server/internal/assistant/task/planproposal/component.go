@@ -121,7 +121,7 @@ func (c *Component) Routes() {
 	c.host.Handle(assistantwire.RouteTaskPlan, c.handleGetProposed)
 }
 
-// HandleOwnerBackendStart serves POST /api/v1/todos/{id}/backend-workspace/start for full-role owners.
+// HandleOwnerBackendStart serves POST /api/v1/tasks/{id}/backend-workspace/start for full-role owners.
 func (c *Component) HandleOwnerBackendStart(w http.ResponseWriter, r *http.Request) {
 	if !requestrole.Full(r) {
 		apierr.Write(w, http.StatusForbidden, errors.New("only the owner can start a workspace task"))

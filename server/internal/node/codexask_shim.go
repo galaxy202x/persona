@@ -252,7 +252,7 @@ func (n *Node) syncCodexCards(ctx context.Context) {
 func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 	n.mu.Lock()
 	agents := map[string]codexAgent{}
-	for id, a := range n.agents {
+	for id, a := range n.panes.Agents() {
 		// botmux's sessions are answered in Feishu, as its Claude Code ones: their screens are botmux's.
 		if (a.Agent == "codex" || a.Agent == traexAgent) && a.PaneID != "" && host.ParsePane(a.PaneID).Kind != host.Botmux &&
 			(only == "" || id == only) {
@@ -822,30 +822,27 @@ func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draf
 		Paste:         func(s string) string { return pasteStart + s + pasteEnd },
 		InertControls: inertControls,
 		Screen:        n.codexScreen,
-		OnError: func(pane string, err error) {
-			if errors.Is(err, errTerminalFinished) {
-				n.refreshFinishedHerdrPane(pane)
-			}
-		},
-		Uncertain: uncertain,
+		OnError:       n.codexComposerError,
+		Uncertain:     uncertain,
 		PasteUnseen: func(view string) error {
 			return fmt.Errorf("粘贴进 Codex 的输入框后没看到它（%s），没有按回车：在电脑上看看输入框", view)
 		},
-		Timeout: 2 * time.Second,
-		Step:    codexStep,
+		Step: codexStep,
 	})
+}
+
+func (n *Node) codexComposerError(pane string, err error) {
+	if errors.Is(err, errTerminalFinished) {
+		n.refreshFinishedHerdrPane(pane)
+	}
 }
 
 // codexSubmitted confirms that a terminal send left the composer, not just that the host accepted Enter.
 // The confirmation loop lives in codexstart.ConfirmSubmitted.
 func (n *Node) codexSubmitted(ctx context.Context, pane string) error {
 	return codexstart.ConfirmSubmitted(ctx, pane, codexstart.ConfirmSubmittedPorts{
-		Screen: n.codexScreen,
-		OnError: func(pane string, err error) {
-			if errors.Is(err, errTerminalFinished) {
-				n.refreshFinishedHerdrPane(pane)
-			}
-		},
+		Screen:         n.codexScreen,
+		OnError:        n.codexComposerError,
 		Uncertain:      uncertain,
 		Wait:           sleepCtx,
 		ConfirmTimeout: codexConfirm,
@@ -861,6 +858,10 @@ func codexReplyText(card *codexCard, r proto.Resolution) (string, error) {
 	return codexask.ReplyText(ask, r)
 }
 
+func (n *Node) submitCodexQuestionReply(ctx context.Context, pane, msg string) error {
+	return codexstart.SubmitQuestionReply(ctx, pane, msg, n.codexType, n.hostPrompt, deliveryRefusal, uncertain)
+}
+
 // codexReply answers an async question: the reply envelope Codex's own clients send, as a message.
 func (n *Node) codexReply(ctx context.Context, session string, card *codexCard, r proto.Resolution) error {
 	msg, err := codexReplyText(card, r)
@@ -870,7 +871,7 @@ func (n *Node) codexReply(ctx context.Context, session string, card *codexCard, 
 	if err := n.codexReady(ctx, card.pane, true); err != nil {
 		return err
 	}
-	if err := n.codexType(ctx, card.pane, msg, codexstart.BoxShows); err != nil {
+	if err := n.submitCodexQuestionReply(ctx, card.pane, msg); err != nil {
 		return err
 	}
 	// Taken: the rollout has the reply (the question closes), or the turn queued it to send after the current step.

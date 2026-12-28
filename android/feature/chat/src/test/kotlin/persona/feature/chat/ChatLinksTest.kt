@@ -92,15 +92,16 @@ class ChatLinksTest {
         assertTrue(escapedOpen.contains("\na &lt;persona-context> b\n"))
         assertEquals("a <persona-context> b", ChatLinkContext.parse(escapedOpen).first.single().text)
         // Legacy context blocks and legacy forward blocks read back and strip cleanly via ProtocolCompatibility.
-        val legacyQuote = persona.core.contracts.ProtocolCompatibility.messageForHub(
-            ChatLinkContext.quote("旧引用", "Antigravity", "m9", ChatLinkContext.PART_SELECTION).xml() + "\n\n看下")
+        val legacyQuote = ChatLinkContext.quote("旧引用", "Antigravity", "m9", ChatLinkContext.PART_SELECTION).xml()
+            .replace("persona-context", "jarvis-context") + "\n\n看下"
         assertFalse(legacyQuote.contains("<persona-context"))
         val (legacyParsed, legacyRest) = ChatLinkContext.parse(legacyQuote)
         assertEquals(listOf("quote", "Antigravity", "m9", ChatLinkContext.PART_SELECTION, "旧引用"),
             listOf(legacyParsed.single().kind, legacyParsed.single().title, legacyParsed.single().msg, legacyParsed.single().part, legacyParsed.single().text))
         assertEquals("看下", legacyRest)
-        val legacyForward = persona.core.contracts.ProtocolCompatibility.messageForHub(
-            ChatLinkContext(ChatLinkContext.FORWARD, "Fwd", "persona://session/m/s?at=1", "orig", msg = "1").xml() + "\n\n备注")
+        val legacyForward = ChatLinkContext(ChatLinkContext.FORWARD, "Fwd", "persona://session/m/s?at=1", "orig", msg = "1").xml()
+            .replace("persona-context", "jarvis-context")
+            .replace("persona://", "jarvis://") + "\n\n备注"
         assertEquals("备注", ChatLinkContext.withoutForwards(legacyForward))
     }
 

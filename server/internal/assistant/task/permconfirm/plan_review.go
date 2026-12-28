@@ -7,6 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -81,6 +82,9 @@ func BuildPlanReview[T any](
 	for i := range out.review.Permissions { // the server says why a row is unverified and which the owner may confirm
 		p := &out.review.Permissions[i]
 		p.UnverifiedCause = unverifiedCause(*p)
+		if p.Reason != "unverified" || p.UnverifiedCause != assistantwire.PlanUnverifiedCauseLaunchFailed {
+			p.UnverifiedDetail = ""
+		}
 		p.OwnerConfirmable = OwnerConfirmable(*p)
 	}
 	return out, nil
@@ -129,6 +133,17 @@ func PreviewPlanContext(open, deferred, directWorker bool, notOpen error) error 
 		return planproposal.ErrWorkerRejected
 	}
 	return nil
+}
+
+// WithdrawnPlans is the set of plan ids that events of this kind name.
+func WithdrawnPlans(events []db.WorkEvent, kind string) map[string]bool {
+	withdrawn := map[string]bool{}
+	for _, e := range events {
+		if id, _ := e.Detail["plan"].(string); e.Kind == kind && id != "" {
+			withdrawn[id] = true
+		}
+	}
+	return withdrawn
 }
 
 // ShouldRecordPlanOutcome reports whether a started plan should record the owner outcome now.

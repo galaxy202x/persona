@@ -288,6 +288,84 @@ or ask Assistant. Your dates and time fields stay available. Upgrading never run
 - **Packing** counts each linked item once. Only checked items count as packed. Check or
   uncheck one on the page, or open it to change the item itself.
 
+### Reuse packing lists
+
+Ask Assistant “What did I actually pack on both of my last two trips
+that is missing from this one?” Choose the destination and the earlier
+trips. All must belong to the same travel space. This works on the
+original travel template, including trips without a timed itinerary.
+
+For example, use `trip_packing` with the destination `trip_id` and up
+to six distinct reference trips. Replace the example IDs with your own.
+
+```json
+{
+  "trip_id": "e9",
+  "source_ids": ["e1", "e5"],
+  "packed_only": true,
+  "min_trips": 2,
+  "section": "missing"
+}
+```
+
+- Without reference trips, inspect the current list and category totals.
+  Use `current` for all destination items, `unpacked` for unchecked ones
+  and `duplicates` to review possible repeats. Each physical row counts
+  once in progress. A repeated name is a reason to check the list,
+  not a quantity or a reason to delete anything.
+- `packed_only` selects checked reference items. Otherwise all reference
+  items count. `min_trips` applies to an exact title and category, with
+  a default of one. Multiple appearances on one trip count once in
+  `trips`. `packed_trips` counts trips with at least one checked copy.
+- `missing` lists eligible additions. `present` shows items that may
+  already be on this list. Capitalization and repeated whitespace do
+  not make a new name for that check. `variants` shows different exact
+  spellings and categories sharing one name. Review the alternatives
+  before choosing a single version. `all` shows all eligible and
+  already present variants. `summary` is the default.
+- `missing_names` and `present_names` count distinct names after the
+  filters. `candidate_count` counts exact variants. `reference_items`
+  counts all reference rows before filtering. The comparison covers
+  up to 600 entries total, including the destination.
+- Each detail page has at most eight rows. Use `next_offset` as `offset`
+  with the same `revision`, trips, section and filters. Inspecting a
+  different section from the beginning can use the same revision.
+
+#### Confirm packing changes
+
+Choose exact `copy_id` values from missing suggestions and `item_id`
+values from the destination list. Use `trip_packing` again with
+`changes` instead of a section or offset. A batch can include up to
+twelve additions and check mark changes together.
+
+```json
+{
+  "trip_id": "e9",
+  "source_ids": ["e1", "e5"],
+  "packed_only": true,
+  "min_trips": 2,
+  "revision": "<packing revision>",
+  "changes": {
+    "copy_ids": ["e3"],
+    "pack_ids": ["e10"],
+    "unpack_ids": ["e11"]
+  }
+}
+```
+
+Review the exact actions, item names, categories and projected totals.
+To accept them, pass the same request with the resulting `preview` to
+`trip_packing_apply`. The program rechecks the entire batch before
+saving. An existing item can be explicitly checked or unchecked.
+A new item always starts unchecked. It takes only the selected title
+and category. Private notes, other fields, old links and earlier check
+marks stay on the original trip.
+
+The receipt reports new item IDs and resulting progress. A change to
+a source list or the destination after review can invalidate the
+preview. If a reply is lost, read the current list before trying again.
+You can edit an item or correct its check mark in Spaces as usual.
+
 ### Find time for an activity
 
 On a trip with its itinerary enabled, ask “When could I fit in 90 minutes at
@@ -442,6 +520,83 @@ Each timed start is checked against the latest finish of earlier nonparallel pla
 One start counts at most once. A negative gap is an overlap. A gap from zero up to,
 but excluding, your chosen minimum is a short connection. Setting the minimum to zero
 keeps the overlap checks. The minimum does not estimate travel time between addresses.
+
+### Check a delay
+
+Ask Assistant “My train will arrive 50 minutes late. I can move the
+walk by up to 45 minutes. Can I still reach the timed entry with my
+usual connection allowance?” Start with an enabled itinerary. Check
+the train and walk IDs in `trip_report`. Use `trip_delay` with the
+selected trip and replace the example IDs with the saved ones.
+
+```json
+{
+  "trip_id": "e1",
+  "plan_id": "e2",
+  "mode": "arrival",
+  "delay_minutes": 50,
+  "flexible": [
+    {"plan_id": "e3", "max_delay_minutes": 45}
+  ]
+}
+```
+
+`arrival` changes only the end of the selected plan. Use `whole` when
+departure and arrival move by the same number of elapsed minutes.
+Choose 1–2,880 minutes of delay. By default all other stops remain
+fixed. List up to 12 later activities the traveler would be willing to
+start later and a limit of 1–2,880 minutes for each. Their durations
+stay unchanged. Stays and other entries marked to allow overlap do not
+constrain the sequence.
+
+#### Read the connections
+
+Consider a 10:00 arrival, an 11:00–12:00 walk and a 13:30 reservation,
+all in one zone. With a 45-minute minimum, there are 15 minutes to
+spare before the walk. A 50-minute delay requires starting the walk
+at 11:35. Finishing at 12:35 still leaves 55 minutes for the next
+connection. In this example the maximum absorbable delay rises from
+15 to 60 minutes when the walk can move by 45 minutes.
+
+- `connection_headroom` uses the original gaps, the saved minimum and
+  the explicitly allowed shifts. It considers connections only. The
+  trip boundaries, booking restrictions and live availability are
+  separate. A missing estimate can mean there is no later timed stop,
+  incomplete time information or an existing connection problem.
+- `effects` follows the original order of real instants. Each row
+  shows both local endpoints, including offsets. The latest preceding
+  finish controls a transfer. An overlap has a negative gap. The
+  required extra minutes include any overlap and the saved minimum.
+- The calculation moves a flexible activity only as far as needed to
+  compensate for this delay, up to its limit. Existing short connections
+  stay separate. Check the first new or worse gap before relying on
+  subsequent conditional times. Fixed tickets are never moved silently.
+  Once the projected latest finish returns to the original timeline,
+  later unaffected stops are omitted.
+- Review up to 40 affected rows. If any are missing, `omitted_effects`
+  reports the number and no change can be applied. The report excludes
+  prices, addresses, booking identifiers and private notes. Plan titles
+  can still be sensitive.
+
+#### Save local clock changes
+
+A preview with `can_apply` requires complete trip boundaries, no
+unresolved times on sequential plans, no current or new connection
+problems, and all dates within the trip. Linked calendar bookings
+can be simulated. A proposed edit to one prevents saving. Unchanged
+bookings can still serve as fixed constraints.
+
+After reviewing all local changes, pass the same parameters to
+`trip_delay_apply` along with the returned `revision` and `preview`.
+The storage update rebuilds the scenario and verifies the resulting
+instants before replacing any records. Only the named stop and the
+flexible plans that need adjustment change. Each keeps its own zones,
+with explicit offsets for repeated clock times. A date can roll over
+at midnight. Trip dates, costs, packing and notes are preserved.
+
+Check `trip_report` after a lost response. Applying the same preview
+again cannot add a second delay. These tools have no live transport
+data and make no changes to external reservations or calendars.
 
 ### Move or export dates
 

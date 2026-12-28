@@ -226,6 +226,7 @@ internal fun SpatialSessionFilesPane(
                 when (row) {
                     is TranscriptRow.MessageRow -> row.optimisticStatus == null &&
                         (row.text.isNotBlank() || row.imageCount > 0 || row.imageItemIds.isNotEmpty())
+                    is TranscriptRow.SupervisionRow -> true
                     is TranscriptRow.ToolGroupRow -> row.steps.isNotEmpty()
                 }
             }

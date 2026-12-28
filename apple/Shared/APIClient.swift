@@ -486,7 +486,8 @@ nonisolated struct APIClient: Sendable {
     }
 
     /// Whether a request goes by the manager the Persona page shows: the assistant's routes (`/api/v1/assistant…`),
-    /// including per-manager ordinary conversation pins (`/api/v1/assistant/conversations/{id}/pin`), but not other
+    /// including per-manager ordinary conversation pins, groups, and projects
+    /// (`/api/v1/assistant/conversations/{id}/{pin,group,project}`), but not other
     /// single-conversation routes (`/api/v1/assistant/conversations/{id}…`), which the hub sends to the conversation's
     /// own manager and a named one would override, nor the health space's (`space`), which stays the default's.
     nonisolated static func assistantRoute(_ path: String, query: [String: String]) -> Bool {
@@ -494,7 +495,8 @@ nonisolated struct APIClient: Sendable {
         guard path == base || path.hasPrefix(base + "/") || path.hasPrefix(base + "?"),
               query["space"]?.isEmpty != false, !path.contains("space=") else { return false }
         let parts = path.dropFirst(base.count).split(separator: "?", maxSplits: 1).first?.split(separator: "/") ?? []
-        if parts.count == 3 && parts[0] == "conversations" && (parts[2] == "pin" || parts[2] == "project") { return true }
+        if parts.count == 3 && parts[0] == "conversations"
+            && (parts[2] == "pin" || parts[2] == "group" || parts[2] == "project") { return true }
         return !(parts.count > 1 && parts[0] == "conversations")
     }
 
@@ -3054,6 +3056,63 @@ nonisolated struct APIClient: Sendable {
         }
     }
 
+    /// Receipt returned by `PUT /api/v1/assistant/conversations/{id}/group` and `PUT /api/v1/assistant/conversation-groups` (#25940, #45539).
+    struct ConversationGroupAnswer: Decodable, Equatable, Sendable {
+        var ok: Bool
+        var changed: Bool
+    }
+
+    private struct ConversationGroupMoveBody: Encodable {
+        var group: String
+        var color: String?
+        var expectedConversationGroups: [ConversationGroup]
+
+        enum CodingKeys: String, CodingKey {
+            case group, color
+            case expectedConversationGroups = "expected_conversation_groups"
+        }
+    }
+
+    private struct ConversationGroupsUpdateBody: Encodable {
+        var conversationGroups: [ConversationGroup]
+        var expectedConversationGroups: [ConversationGroup]
+
+        enum CodingKeys: String, CodingKey {
+            case conversationGroups = "conversation_groups"
+            case expectedConversationGroups = "expected_conversation_groups"
+        }
+    }
+
+    /// Moves a conversation into `group` (empty string removes it from its current sidebar group) with CAS
+    /// `expected_conversation_groups` (`PUT /api/v1/assistant/conversations/{id}/group`, #25940, #45539).
+    /// Moving a pinned chat atomically unpins and groups it on the hub while preserving resident leader status.
+    @discardableResult
+    func moveConversationToGroup(
+        _ id: String,
+        group: String,
+        color: String? = nil,
+        expected: [ConversationGroup],
+        opID: UUID? = nil
+    ) async throws -> ConversationGroupAnswer {
+        let body = ConversationGroupMoveBody(group: group, color: color, expectedConversationGroups: expected)
+        let data = try await request("PUT", "/api/v1/assistant/conversations/\(TodosLogic.pathComponent(id))/group",
+                                     body: body, opID: opID)
+        return try JSON.decoder.decode(ConversationGroupAnswer.self, from: data)
+    }
+
+    /// Replaces the ordered sidebar conversation group list with CAS `expected_conversation_groups`
+    /// (`PUT /api/v1/assistant/conversation-groups`, #25940).
+    @discardableResult
+    func replaceConversationGroups(
+        _ groups: [ConversationGroup],
+        expected: [ConversationGroup],
+        opID: UUID? = nil
+    ) async throws -> ConversationGroupAnswer {
+        let body = ConversationGroupsUpdateBody(conversationGroups: groups, expectedConversationGroups: expected)
+        let data = try await request("PUT", "/api/v1/assistant/conversation-groups", body: body, opID: opID)
+        return try JSON.decoder.decode(ConversationGroupAnswer.self, from: data)
+    }
+
     /// Pins an ordinary conversation for navigation (`POST /api/v1/assistant/conversations/{id}/pin`, #31269).
     @discardableResult
     func pinConversation(_ id: String) async throws -> ConversationPinReceipt {
@@ -3994,15 +4053,28 @@ nonisolated struct APIClient: Sendable {
 
     /// Settings › Claude Code › Live Replies (#1309, docs/integrations/claude-integration.md "Live replies (MessageDisplay)"):
     /// whether the Claude sessions Persona starts on the machine send their replies as Claude writes them. On unless
-    /// turned off; an older hub has no such route (404).
+    /// turned off. The general `live-replies` route also names the other engines; only `on` (Claude's choice) is read
+    /// here. A hub before v0.18.0 has only the old `claude-live-replies` route: when the new one is provably absent
+    /// (the router's pre-handler 404/405 signature, not a business refusal such as an unknown machine), the old route
+    /// is tried once.
     struct LiveReplies: Codable, Sendable, Equatable { var on: Bool }
-    func claudeLiveReplies(machine: String) async throws -> Bool {
-        try await get("/api/v1/machines/\(machine)/claude-live-replies", as: LiveReplies.self).on
+    func liveReplies(machine: String) async throws -> Bool {
+        do {
+            return try await get("/api/v1/machines/\(machine)/live-replies", as: LiveReplies.self).on
+        } catch let error as APIError where TaskRouteFallback.isPreHandlerRouteMissing(error) {
+            return try await get("/api/v1/machines/\(machine)/claude-live-replies", as: LiveReplies.self).on
+        }
     }
-    /// What the hub keeps after the change.
-    func setClaudeLiveReplies(machine: String, on: Bool) async throws -> Bool {
-        try JSON.decoder.decode(LiveReplies.self, from: try await request("PUT", "/api/v1/machines/\(machine)/claude-live-replies",
-            body: LiveReplies(on: on))).on
+    /// What the hub keeps after the change. PUT sends only `on`, which sets Claude's engine as the old route did.
+    func setLiveReplies(machine: String, on: Bool) async throws -> Bool {
+        let body = LiveReplies(on: on)
+        do {
+            return try JSON.decoder.decode(LiveReplies.self, from: try await request("PUT", "/api/v1/machines/\(machine)/live-replies",
+                body: body)).on
+        } catch let error as APIError where TaskRouteFallback.isPreHandlerRouteMissing(error) {
+            return try JSON.decoder.decode(LiveReplies.self, from: try await request("PUT", "/api/v1/machines/\(machine)/claude-live-replies",
+                body: body)).on
+        }
     }
 
     func interactions() async throws -> [Interaction] {
@@ -4183,26 +4255,34 @@ nonisolated struct APIClient: Sendable {
     }
     /// Every computer's tokens on each of the last `days` days (1–371) in the user's zone, oldest first, the last today
     /// (`GET /api/v1/usage/days`, docs/server/machines.md "Token usage history"): the assistant's on the Persona page.
-    /// 404 from a hub before it.
+    /// 404 from a hub before it. Decoded off the main actor so large histories do not stall tab switches.
     func usageDays(_ days: Int) async throws -> UsageDays {
-        struct Body: Decodable { var usage: UsageDays }
-        return try await currentAssistantSettings().get("/api/v1/usage/days", query: ["days": String(days)], as: Body.self).usage
+        nonisolated struct Body: Decodable, Sendable { var usage: UsageDays }
+        let response = try await currentAssistantSettings().getDecodedOffMain("/api/v1/usage/days", query: ["days": String(days)], as: Body.self)
+        try Task.checkCancellation()
+        return response.usage
     }
     /// The last `days` days (1–7) by the hour, each computer's share and the total (`GET /api/v1/usage/hours`).
     func usageHours(_ days: Int = 7) async throws -> UsageHours {
-        struct Body: Decodable { var usage: UsageHours }
-        return try await currentAssistantSettings().get("/api/v1/usage/hours", query: ["days": String(days)], as: Body.self).usage
+        nonisolated struct Body: Decodable, Sendable { var usage: UsageHours }
+        let response = try await currentAssistantSettings().getDecodedOffMain("/api/v1/usage/hours", query: ["days": String(days)], as: Body.self)
+        try Task.checkCancellation()
+        return response.usage
     }
     /// Today's, the last 3 and the last 7 days' tokens by project across computers (`GET /api/v1/usage/projects`, #16530,
     /// docs/server/machines.md "Token usage by project"). 404 from a hub before it.
     func usageProjects() async throws -> UsageProjects {
-        struct Body: Decodable { var usage: UsageProjects }
-        return try await currentAssistantSettings().get("/api/v1/usage/projects", as: Body.self).usage
+        nonisolated struct Body: Decodable, Sendable { var usage: UsageProjects }
+        let response = try await currentAssistantSettings().getDecodedOffMain("/api/v1/usage/projects", as: Body.self)
+        try Task.checkCancellation()
+        return response.usage
     }
     /// One project's breakdown for the same ranges (`GET /api/v1/usage/projects/detail`).
     func usageProjectDetail(_ key: String) async throws -> UsageProjectDetail {
-        struct Body: Decodable { var usage: UsageProjectDetail }
-        return try await currentAssistantSettings().get("/api/v1/usage/projects/detail", query: ["key": key], as: Body.self).usage
+        nonisolated struct Body: Decodable, Sendable { var usage: UsageProjectDetail }
+        let response = try await currentAssistantSettings().getDecodedOffMain("/api/v1/usage/projects/detail", query: ["key": key], as: Body.self)
+        try Task.checkCancellation()
+        return response.usage
     }
     /// Whether this device has the Home Screen widgets, alone: while its app is not open, the hub wakes it to write them
     /// again when the agents' counts change (#5721). An older hub keeps the field and does nothing with it.

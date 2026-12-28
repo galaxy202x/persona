@@ -1439,3 +1439,25 @@ func TestPreviewByDraftKeyAfterAcceptingProposal(t *testing.T) {
 	s.call(t, ToolGet, map[string]any{})
 	checkPreview("applied")
 }
+
+func TestSaveAndGetRejectNegativeRevisionArguments(t *testing.T) {
+	s := start(t, newWorld(t))
+	for _, args := range []map[string]any{
+		{"rollback_to": -1, "reason": "x"},
+		{"rollback_to": -1, "drafts": []string{"to_owner"}, "reason": "x"},
+	} {
+		_, err := s.try(ToolSave, args)
+		var e *ext.Error
+		if !errors.As(err, &e) || e.Code != "invalid_params" {
+			t.Fatalf("ToolSave(%v) error = %v, want invalid_params", args, err)
+		}
+	}
+	if len(s.w.proposed) != 0 {
+		t.Fatalf("negative rollback_to reached the hub: %+v", s.w.proposed)
+	}
+	_, err := s.try(ToolGet, map[string]any{"revision": -1})
+	var e *ext.Error
+	if !errors.As(err, &e) || e.Code != "invalid_params" {
+		t.Fatalf("ToolGet(revision=-1) error = %v, want invalid_params", err)
+	}
+}
